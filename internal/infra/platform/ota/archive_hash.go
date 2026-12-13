@@ -105,7 +105,7 @@ func WriteDeterministicTarZstdFile(srcPath, dstPath string) (canonical Normalize
 	outW := io.MultiWriter(f, compHash, compCounter)
 
 	zw, err := zstd.NewWriter(outW,
-		zstd.WithEncoderLevel(zstd.SpeedBetterCompression),
+		zstd.WithEncoderLevel(zstd.SpeedBestCompression),
 		zstd.WithEncoderConcurrency(1),
 	)
 	if err != nil {
