@@ -51,6 +51,12 @@ def _resolve_patch_cache_root() -> Path:
         return fallback
 
 
+def _read_patch_lf(path: Path) -> bytes:
+    # Windows 默认 core.autocrlf=true 会将 .patch 检出为 CRLF，而 Go 模块 zip 内源码为 LF，
+    # 统一归一化为 LF 保证三端缓存键一致且 git apply 恒定成功。
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
 def _compute_cache_key(version: str, mod_sum: str, patches: list[Path]) -> str:
     h = hashlib.sha256()
     h.update(version.encode("utf-8"))
@@ -60,7 +66,7 @@ def _compute_cache_key(version: str, mod_sum: str, patches: list[Path]) -> str:
         h.update(b"\0")
         h.update(p.name.encode("utf-8"))
         h.update(b"\0")
-        h.update(p.read_bytes())
+        h.update(_read_patch_lf(p))
     return f"{version}-{h.hexdigest()[:16]}"
 
 
@@ -92,11 +98,18 @@ def _ensure_patched_source(module: dict, patches: list[Path]) -> Path:
             with zipfile.ZipFile(module["Zip"]) as archive:
                 archive.extractall(stage_dir)
             stage_source = stage_dir / (MYGO_MODULE + "@" + version)
+            lf_patches: list[str] = []
+            for idx, p in enumerate(patches):
+                lf_patch = stage_dir / f".patch-{idx}-{p.name}"
+                lf_patch.write_bytes(_read_patch_lf(p))
+                lf_patches.append(str(lf_patch))
             subprocess.run(
-                ["git", "apply", *(str(p) for p in patches)],
+                ["git", "apply", "--whitespace=nowarn", *lf_patches],
                 cwd=stage_source,
                 check=True,
             )
+            for lp in lf_patches:
+                Path(lp).unlink(missing_ok=True)
             (stage_dir / ".ready").write_text(key + "\n", encoding="utf-8")
 
             if target_dir.exists():
