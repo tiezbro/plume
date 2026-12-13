@@ -363,8 +363,6 @@ jobs:
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           PLUME_RELEASE_PLUGIN_KEYS_JSON: ${{ secrets.PLUME_RELEASE_PLUGIN_KEYS_JSON }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GOOS: windows
-          GOARCH: ${{ matrix.arch }}
         run: |
           $ErrorActionPreference = "Stop"
           function Assert-PEMachine([string]$Path, [uint16]$Expected) {
@@ -388,11 +386,17 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           $prevCgo = $env:CGO_ENABLED
+          $prevGOOS = $env:GOOS
+          $prevGOARCH = $env:GOARCH
           $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = $targetArch
           $cliOut = "dist-release\plume-plugin-windows-$targetArch.exe"
           go build -trimpath -ldflags="-s -w" -o $cliOut ./internal/plugin/cli/plume-plugin
           if ($LASTEXITCODE -ne 0) { throw "go build plume-plugin failed with exit code $LASTEXITCODE" }
           if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
+          if ($null -eq $prevGOOS) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGOOS }
+          if ($null -eq $prevGOARCH) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGOARCH }
           Assert-PEMachine $cliOut $wantMachine
 
           $cfg = Get-Content mygo.json -Raw | ConvertFrom-Json
