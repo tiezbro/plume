@@ -129,12 +129,27 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 	a.AgentRuntime.Workflow.EnsureInit()
 	plans := a.AgentRuntime.Workflow.Plans
 	panelRev := a.Signals.Signal(kit.DomainPanel)
+	chatRev := a.Signals.Signal(kit.DomainChat)
 	localRev := ui.NewSignal[uint64](0)
 	bump := func() {
 		localRev.Set(localRev.Peek() + 1)
 		a.Signals.Notify(kit.DomainPanel)
 	}
-	revTick := func() uint64 { return panelRev.Get() + localRev.Get() }
+	msgCountMemo := ui.NewMemo(func() int {
+		_ = chatRev.Get()
+		sid := ""
+		if tab.Plan != nil {
+			sid = strings.TrimSpace(tab.Plan.SessionID)
+		}
+		if sid == "" {
+			sid = strings.TrimSpace(a.ActiveSessionID())
+		}
+		if v := a.Views[sid]; v != nil {
+			return len(v.Messages)
+		}
+		return 0
+	})
+	revTick := func() uint64 { return panelRev.Get() + localRev.Get() + uint64(msgCountMemo.Get()) }
 
 	sidMemo := ui.NewMemo(func() string {
 		_ = revTick()
