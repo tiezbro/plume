@@ -282,7 +282,18 @@ jobs:
           trap cleanup_dmg EXIT
           ditto --noclone "$APP_DIR" "${DMG_STAGE}/Plume.app"
           ln -s /Applications "${DMG_STAGE}/Applications"
-          hdiutil create -volname "Plume" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_OUT"
+          # GitHub macOS Runner 上 Spotlight 索引临时卷偶发导致 hdiutil create 报 Resource busy，最多重试 3 次。
+          dmg_ok=0
+          for attempt in 1 2 3; do
+            rm -f "$DMG_OUT"
+            if hdiutil create -volname "Plume" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_OUT"; then
+              dmg_ok=1
+              break
+            fi
+            echo "WARN: hdiutil create attempt ${attempt} failed, retrying in 5s..." >&2
+            sleep 5
+          done
+          test "$dmg_ok" -eq 1
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
             codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_OUT"
             if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
