@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ type managerState struct {
 	nativeViews                                                                     map[NativeViewKey]NativeViewRenderer
 	nativeInstances                                                                 map[string]*nativeViewInstance
 	nativePayloads                                                                  map[string]nativeViewPayload
+	termRelays                                                                      map[termRelayKey]*ptyRelay
 }
 
 func newManagerState() *managerState {
@@ -59,6 +61,7 @@ func newManagerState() *managerState {
 		instances: map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
 		gestures: map[string]gestureRecord{}, gestureRates: map[string][]time.Time{}, slotMeta: map[string]SlotMeta{}, nativeMounts: map[string]string{},
 		nativeViews: nativeViews, nativeInstances: map[string]*nativeViewInstance{}, nativePayloads: map[string]nativeViewPayload{},
+		termRelays: map[termRelayKey]*ptyRelay{},
 	}
 }
 
@@ -101,6 +104,7 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 		return
 	}
 	var cancelled []context.CancelFunc
+	var stoppedRelays []*ptyRelay
 	m.mu.Lock()
 	before := len(m.st.nativeMounts)
 	clearPluginNativeMountsLocked(m.st, pluginID)
@@ -114,7 +118,16 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 			changed = true
 		}
 	}
+	for rk, rl := range m.st.termRelays {
+		if rk.pluginID == pluginID {
+			stoppedRelays = append(stoppedRelays, rl)
+			delete(m.st.termRelays, rk)
+		}
+	}
 	m.mu.Unlock()
+	for _, rl := range stoppedRelays {
+		rl.stop()
+	}
 	for _, cancel := range cancelled {
 		cancel()
 	}
@@ -402,4 +415,154 @@ func marshalRaw(v any) (json.RawMessage, error) {
 		return nil, pluginapi.NewError(pluginapi.CodeHandlerError, err.Error())
 	}
 	return json.RawMessage(raw), nil
+}
+
+type termRelayKey struct {
+	pluginID string
+	connID   string
+}
+
+type relayConn struct {
+	TerminalConn
+	*io.PipeReader
+}
+
+func (c relayConn) Read(p []byte) (int, error) { return c.PipeReader.Read(p) }
+func (c relayConn) Close() error               { return c.PipeReader.Close() }
+
+type ptyRelay struct {
+	attachCh chan *io.PipeWriter
+	stopCh   chan struct{}
+	stopOnce sync.Once
+	exited   chan struct{}
+}
+
+func (r *ptyRelay) stop() {
+	if r != nil {
+		r.stopOnce.Do(func() { close(r.stopCh) })
+	}
+}
+
+func (r *ptyRelay) isDead() bool {
+	if r == nil {
+		return true
+	}
+	select {
+	case <-r.stopCh:
+		return true
+	case <-r.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+// borrowTermRelay 在 Manager 级为活跃 (pluginID, connectionID) 复用唯一 PTY 读泵并交接新管道，
+// 避免视图卸载重挂载或显隐切换重复起读协程抢读丢字节，且关闭视图端绝不误关底层 SSH PTY。
+func (m *Manager) borrowTermRelay(pluginID, connID string, pty TerminalConn) TerminalConn {
+	if m == nil || m.st == nil || pty == nil {
+		return pty
+	}
+	key := termRelayKey{pluginID: strings.TrimSpace(pluginID), connID: strings.TrimSpace(connID)}
+	pr, pw := io.Pipe()
+	var stalePW *io.PipeWriter
+	var started *ptyRelay
+
+	m.mu.Lock()
+	if m.st.closed {
+		m.mu.Unlock()
+		// 管理器已关闭时立即关闭新管道两端，防止调用方悬空等待。
+		_ = pw.Close()
+		_ = pr.Close()
+		return relayConn{TerminalConn: pty, PipeReader: pr}
+	}
+	if m.st.termRelays == nil {
+		m.st.termRelays = map[termRelayKey]*ptyRelay{}
+	}
+	r := m.st.termRelays[key]
+	if r.isDead() {
+		r = &ptyRelay{
+			attachCh: make(chan *io.PipeWriter, 1),
+			stopCh:   make(chan struct{}),
+			exited:   make(chan struct{}),
+		}
+		m.st.termRelays[key] = r
+		started = r
+	}
+	select {
+	case stalePW = <-r.attachCh:
+	default:
+	}
+	r.attachCh <- pw
+	m.mu.Unlock()
+
+	if stalePW != nil {
+		// 回收尚未被读泵接管的旧写入端，避免悬空管道。
+		_ = stalePW.Close()
+	}
+	if started != nil {
+		go m.runPTYRelay(key, started, pty)
+	}
+	return relayConn{TerminalConn: pty, PipeReader: pr}
+}
+
+// releaseTermRelay 在连接断开、租约撤销或主动断连时注销指定连接的 PTY 读泵并唤醒退出。
+func (m *Manager) releaseTermRelay(pluginID, connID string) {
+	if m == nil || m.st == nil {
+		return
+	}
+	key := termRelayKey{pluginID: strings.TrimSpace(pluginID), connID: strings.TrimSpace(connID)}
+	m.mu.Lock()
+	r := m.st.termRelays[key]
+	delete(m.st.termRelays, key)
+	m.mu.Unlock()
+	r.stop()
+}
+
+func (m *Manager) runPTYRelay(key termRelayKey, r *ptyRelay, src TerminalConn) {
+	var pw *io.PipeWriter
+	defer func() {
+		// 先在锁内关闭 exited 并摘表，阻止并发 borrowTermRelay 继续向 attachCh 投递新写入端，再彻底排空关闭管道。
+		m.mu.Lock()
+		close(r.exited)
+		if m.st != nil && m.st.termRelays[key] == r {
+			delete(m.st.termRelays, key)
+		}
+		m.mu.Unlock()
+		if pw != nil {
+			// 退出清理阶段关闭幂等，忽略重复关闭错误。
+			_ = pw.Close()
+		}
+		select {
+		case next := <-r.attachCh:
+			if next != nil {
+				// 排空尚未交接的写入端，确保对端终端读协程立即收到 EOF 退出。
+				_ = next.Close()
+			}
+		default:
+		}
+	}()
+	for buf := make([]byte, 4096); ; {
+		n, err := src.Read(buf)
+		for off := 0; off < n; {
+			if pw == nil {
+				select {
+				case pw = <-r.attachCh:
+				case <-r.stopCh:
+					return
+				case <-m.lifeCtx.Done():
+					return
+				}
+			}
+			w, werr := pw.Write(buf[off:n])
+			if off += w; werr != nil {
+				// 对端视图已解绑关闭读取端，丢弃旧写入端并保序等待下一次视图重附着。
+				_ = pw.Close()
+				pw = nil
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }

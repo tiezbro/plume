@@ -3551,6 +3551,7 @@ test("host_native presentation, NativeViewKind, StartPaneItem validation and enu
     "web_surface",
     "diff_workspace",
     "media_gallery",
+    "terminal_session",
   ]);
   for (const kind of NATIVE_VIEW_KINDS) {
     assert.equal(isValidNativeViewKind(kind), true);
@@ -4159,3 +4160,5 @@ test("dispatchDiffWorkspaceRPC, dispatchMediaGalleryRPC and createMediaMetaClien
     (err) => err instanceof PluginError && err.code === "invalid_result",
   );
 });
+
+await import("./views_device_ssh.test.mjs");

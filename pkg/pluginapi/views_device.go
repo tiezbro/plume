@@ -38,7 +38,7 @@ const (
 )
 
 func isDeviceNativeViewKind(k NativeViewKind) bool {
-	return k == NativeViewDiffWorkspace || k == NativeViewMediaGallery
+	return k == NativeViewDiffWorkspace || k == NativeViewMediaGallery || k == NativeViewTerminalSession
 }
 
 // DiffWorkspaceBadge 描述差异工作台条目上展示的通用语义徽章。

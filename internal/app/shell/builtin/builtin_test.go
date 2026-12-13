@@ -651,15 +651,17 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if _, exists := reg.Plugin("plume.image"); exists {
 		t.Fatal("plume.image has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
 	}
+	if _, exists := reg.Plugin("plume.ssh"); exists {
+		t.Fatal("plume.ssh has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
 
-	// 验证默认注册的全部 8 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions / pull-requests / image 已迁入纯契约插件运行时）。
+	// 验证默认注册的全部 7 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions / pull-requests / image / ssh 已迁入纯契约插件运行时）。
 	wantIDs := []string{
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
 		"plume.scheduled",
 		"plume.worktree",
-		"plume.ssh",
 		"plume.browser",
 		"plume.preview",
 	}
@@ -730,8 +732,8 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if cwd, err := PrepareSessionWorktreeBeforeSend(a, t.Context(), "", "", ""); err != nil || cwd != "" {
 		t.Fatalf("expected empty PrepareSessionWorktreeBeforeSend no-op, got cwd=%q err=%v", cwd, err)
 	}
-	if len(reg.RailPageContributors()) != 2 {
-		t.Fatalf("expected 2 RailPageContributors (plume.scheduled + plume.ssh), got %d", len(reg.RailPageContributors()))
+	if len(reg.RailPageContributors()) != 1 {
+		t.Fatalf("expected 1 RailPageContributor (plume.scheduled), got %d", len(reg.RailPageContributors()))
 	}
 	if reg.ActiveWelcomeLineContributor() != nil {
 		t.Fatal("expected nil ActiveWelcomeLineContributor when no external welcome_line plugin is enabled")
@@ -1228,6 +1230,7 @@ func TestLegacyBuiltinPluginCountCeiling(t *testing.T) {
 		"plume.sessions":             true,
 		"plume.pull-requests":        true,
 		"plume.image":                true,
+		"plume.ssh":                  true,
 	}
 	for _, p := range legacy {
 		id := p.Manifest().ID

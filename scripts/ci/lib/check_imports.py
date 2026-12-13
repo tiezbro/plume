@@ -55,6 +55,7 @@ APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
     "plume/internal/plugin/builtin/collab/sessions",
     "plume/internal/plugin/builtin/ops/image",
     "plume/internal/plugin/builtin/ops/sessioncards",
+    "plume/internal/plugin/builtin/ops/ssh",
     "plume/internal/plugin/builtin/ops/usage",
     "plume/internal/plugin/builtin/vcs/pullrequests",
 })
@@ -516,7 +517,8 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "noderuntime",
             "procstdio",
         }),
-        "capext": frozenset({"capimpl", "extproviders"}),
+        "capext": frozenset({"capext/sshhost", "capimpl", "extproviders"}),
+        "capext/sshhost": frozenset(),
         "extproviders": frozenset({"procstdio"}),
         "mcpbridge": frozenset({"procstdio"}),
     },
@@ -576,7 +578,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "builtin/childchat",
             "builtin/collab/subagents/nativeview",
         }),
-        "builtin/ops/ssh": frozenset({"builtin/childchat"}),
         "builtin/web/browser": frozenset({"builtin/web/capture"}),
         "builtin/web/preview": frozenset({"builtin/web/capture"}),
     },
@@ -758,6 +759,14 @@ def check_dependency_edge(imp_path: str, dep: str) -> list[str]:
                     f"UI 四级原子单向约束违例（{src_ui_tier} 禁止反向依赖 {dst_ui_tier}）: {imp_path} -> {dep}"
                 )
                 return errs
+
+    if (
+        imp_path.startswith("plume/internal/plugin/builtin/")
+        and imp_path in APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS
+        and dep.startswith("plume/internal/")
+    ):
+        errs.append(f"纯契约内置插件包 {imp_path} 禁止依赖任何内部包 plume/internal/...: {dep}")
+        return errs
 
     if is_project_import(dep):
         if src_tier == "A":

@@ -36,6 +36,7 @@ export const NATIVE_VIEW_KINDS = [
   "web_surface",
   "diff_workspace",
   "media_gallery",
+  "terminal_session",
 ] as const;
 export type NativeViewKind = (typeof NATIVE_VIEW_KINDS)[number];
 const NATIVE_VIEW_KIND_SET: ReadonlySet<string> = new Set<string>(NATIVE_VIEW_KINDS);

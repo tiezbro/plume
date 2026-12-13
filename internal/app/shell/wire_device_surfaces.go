@@ -1,4 +1,4 @@
-// wire_device_surfaces.go 装配轨道二纯契约内置插件（plume.pull-requests 与 plume.image）、
+// wire_device_surfaces.go 装配轨道二纯契约内置插件（plume.pull-requests、plume.image 与 plume.ssh）、
 // 宿主原生富视图回调（diff_workspace / media_gallery）与跨会话媒体引用授权解析。
 package shell
 
@@ -39,7 +39,7 @@ import (
 
 const clipboardLookupTimeout = 3 * time.Second
 
-// registerDeviceSurfaceContractPlugins 将 plume.pull-requests 与 plume.image 纯契约内置插件注册进微内核。
+// registerDeviceSurfaceContractPlugins 将 plume.pull-requests、plume.image 与 plume.ssh 纯契约内置插件注册进微内核。
 // 若 `<DataDir>/image-gallery/index.json` 存在旧索引数据，将其解析为纯 []opsimage.Record 一次性种子迁入插件 KV。
 func registerDeviceSurfaceContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
 	if rt == nil {
@@ -77,6 +77,9 @@ func registerDeviceSurfaceContractPlugins(a *state.App, rt *pluginruntime.Runtim
 		Manifest:  imgManifest,
 		RunStream: imgRun,
 	}); err != nil {
+		errs = append(errs, err)
+	}
+	if err := registerSSHContractPlugin(rt); err != nil {
 		errs = append(errs, err)
 	}
 

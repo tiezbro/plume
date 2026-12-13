@@ -16,7 +16,6 @@ import (
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
 	collabspawnsession "plume/internal/app/shell/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
-	opsssh "plume/internal/app/shell/builtin/ops/ssh"
 	"plume/internal/app/shell/builtin/scheduled"
 	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
 	webbrowser "plume/internal/app/shell/builtin/web/browser"
@@ -117,7 +116,7 @@ func (h *Host) orEmpty() *Host {
 }
 
 // defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内原生内置插件清单：
-// 涵盖协作/定时任务、工作树与浏览器/交互网页/SSH 分组（拉取请求与生图画廊已迁入纯契约插件运行时）。
+// 涵盖协作/定时任务、工作树与浏览器/交互网页分组（拉取请求、生图画廊与 SSH 已迁入纯契约插件运行时）。
 func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 	sh := h.orEmpty()
 	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
@@ -180,11 +179,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			RunWorktreeInit:       sh.RunWorktreeInit,
 			SetSessionArchived:    sh.SetSessionArchived,
 			SubmitComposer:        sh.SubmitComposer,
-		}),
-		opsssh.New(a, &opsssh.Host{
-			ChildChat:                     sh.ChildChat,
-			HasAnyWindowFocused:           sh.HasAnyWindowFocused,
-			SendMessageToViewWithDelivery: sendWithDelivery,
 		}),
 		webbrowser.New(a, &webbrowser.Host{
 			MainWindow:                         sh.MainWindow,

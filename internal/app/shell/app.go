@@ -65,6 +65,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 )
@@ -132,6 +133,7 @@ type app struct {
 	pluginUIMgr            *pluginui.Manager
 	extUI                  *pluginui.ExternalUIAdapter
 	screenHost             *screenhost.Service
+	sshHost                atomic.Pointer[sshhost.Service]
 	visiblePluginCards     map[string]map[string]struct{}
 	frameVisibleCodeBlocks map[string]map[string]struct{}
 	pluginRT               atomic.Pointer[pluginruntime.Runtime]
@@ -304,6 +306,9 @@ func (a *app) close() {
 	}, func() {
 		if a.screenHost != nil {
 			a.screenHost.CloseAll()
+		}
+		if svc := a.sshHost.Load(); svc != nil {
+			svc.Close()
 		}
 		if a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)

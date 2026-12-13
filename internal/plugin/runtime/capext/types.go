@@ -15,6 +15,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/resources"
+	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/plugin/runtime/capimpl"
 	"plume/internal/plugin/runtime/extproviders"
 )
@@ -437,6 +438,7 @@ type Deps struct {
 	GitOps                  GitOps
 	ChangesOps              ChangesOps
 	DesktopOps              DesktopOps
+	SSHHost                 *sshhost.Service
 	Agents                  EngineLister
 	AuditLog                func(AuditEntry)
 	TrashFn                 func(ctx context.Context, path string) error
@@ -455,4 +457,5 @@ func RegisterAll(r *capimpl.Router, deps Deps) {
 	registerEngineListHandler(r, deps)
 	registerModelMediaExtHandlers(r, deps)
 	registerDesktopHandlers(r, deps)
+	registerSSHHandlers(r, deps)
 }

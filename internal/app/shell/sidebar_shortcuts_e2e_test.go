@@ -40,11 +40,13 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	_ = attachContractPluginsForCollabE2E(t, h)
 	h.app.setGateway(testGateway)
 	h.app.SidebarOpen = true
-	// 画廊与拉取请求已迁入纯契约运行时，按外部独立页槽位 ID 装配默认快捷项以验证双导航交互全链路。
+	// 画廊、拉取请求与 SSH 已迁入纯契约运行时，按外部独立页槽位 ID 装配默认导航以验证双导航交互全链路。
 	const (
 		extGalleryPageID = "ext:plume.image:gallery"
 		extPRPageID      = "ext:plume.pull-requests:pull-requests"
+		extSSHPageID     = "ext:plume.ssh:ssh"
 	)
+	h.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, state.SidebarShortcutScheduled, extSSHPageID})
 	h.app.Prefs.SetSidebarShortcuts([]string{extGalleryPageID, state.SidebarShortcutExtensions})
 	h.notifyAll()
 	h.tester.Resize(1240, 760)
@@ -122,8 +124,8 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	}
 	dumpShortcutShot(t, h, "04_light_edit_picker_dual_nav")
 
-	// 态 5：在浮层里连续把「拉取请求」「SSH 主机」「定时任务」归入快捷列表使其达到 5 项，验证浮层 Y 坐标 0px 移动！
-	for _, label := range []string{"拉取请求 · 加入快捷列表", "移至快捷列表 SSH 主机", "移至快捷列表 定时任务"} {
+	// 态 5：在浮层里连续把「拉取请求」「SSH」「定时任务」归入快捷列表使其达到 5 项，验证浮层 Y 坐标 0px 移动！
+	for _, label := range []string{"拉取请求 · 加入快捷列表", "移至快捷列表 SSH", "移至快捷列表 定时任务"} {
 		if err := h.tester.Click(label); err != nil {
 			t.Fatalf("操作 %q 失败: %v", label, err)
 		}
@@ -155,7 +157,7 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	h.settle()
 
 	// 恢复双入口默认，并将 5 项全部放入顶部导航测试入口一「更多顶部导航」溢出菜单。
-	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", "scheduled", extGalleryPageID, extPRPageID, "ssh"})
+	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", "scheduled", extGalleryPageID, extPRPageID, extSSHPageID})
 	h.app.Signals.Notify()
 	h.settle()
 	if err := h.tester.Click("更多顶部导航"); err != nil {

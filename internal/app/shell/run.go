@@ -137,6 +137,9 @@ func Run() {
 		if a.screenHost != nil {
 			a.screenHost.CloseAll()
 		}
+		if svc := a.sshHost.Load(); svc != nil {
+			svc.Close()
+		}
 		if a.pluginUIMgr != nil {
 			a.pluginUIMgr.Close()
 		}

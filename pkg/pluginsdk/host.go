@@ -65,6 +65,12 @@ func (h *Host) Capability(ctx context.Context, capability pluginapi.Capability, 
 		budgetMs = defaultHumanRequestBudget
 	case pluginapi.CapApprovalRequest:
 		budgetMs = defaultApprovalRequestBudget
+	case pluginapi.CapSSH:
+		// 因为 run 需等待人工审批，upload/download 可能传输大文件，所以分配长请求超时预算。
+		switch action {
+		case pluginapi.SSHActionRun, pluginapi.SSHActionUpload, pluginapi.SSHActionDownload:
+			budgetMs = defaultApprovalRequestBudget
+		}
 	}
 	respBody, err := h.peer.sendRequest(ctx, pluginapi.OpCapabilityRequest, reqBody, budgetMs)
 	if err != nil {

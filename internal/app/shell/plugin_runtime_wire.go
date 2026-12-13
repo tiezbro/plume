@@ -42,6 +42,7 @@ import (
 	opsusage "plume/internal/plugin/builtin/ops/usage"
 	turnengine "plume/internal/plugin/engine"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -123,12 +124,17 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnErrorToast:       func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
 	a.wireDeviceRichNativeViews()
+	a.ensureSSHHost(dataDir)
+	a.wireDeviceTerminalNativeView()
 	a.initScreenHost(pluginRT, dataDir)
 	a.pluginUIMgr.BindProtocol()
 	pluginRT.SetUIHTMLPublishEventCallback(a.pluginUIMgr.DispatchHTMLEvent)
 	pluginRT.SetOnPluginDisabledCallback(func(id string) {
 		if a.screenHost != nil {
 			a.screenHost.ClosePlugin(id)
+		}
+		if svc := a.sshHost.Load(); svc != nil {
+			svc.RevokePlugin(id)
 		}
 		a.RT.Dispatch(func() {
 			if a.pluginUIMgr != nil {
@@ -137,6 +143,9 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		})
 	})
 	pluginRT.SetOnInstanceStoppedCallback(func(id string, instanceGen uint64) {
+		if svc := a.sshHost.Load(); svc != nil && instanceGen > 0 {
+			svc.RevokeLease(sshhost.Lease{PluginID: id, InstanceGen: instanceGen})
+		}
 		// 因为 screenhost 实例级全局快捷键与运行中贴图已由 PluginLease 按精确 instanceGen 撤销，
 		// 所以实例停止回调不再调用整插件异步清场的 screenHost.ClosePlugin，仅按代际回收原生槽位挂载状态。
 		if !shouldClearPluginNativeMountsOnInstanceStopped(instanceGen, pluginRT.InstanceGen(id)) {
@@ -448,6 +457,11 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 			picked = paths[0]
 			if a.screenHost != nil {
 				if err := a.screenHost.AllowExportDir(pluginID, picked); err != nil {
+					return nil, err
+				}
+			}
+			if svc := a.sshHost.Load(); svc != nil {
+				if err := svc.AuthorizeLocalDir(pluginID, picked); err != nil {
 					return nil, err
 				}
 			}
