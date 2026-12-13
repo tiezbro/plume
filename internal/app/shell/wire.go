@@ -21,6 +21,7 @@ import (
 	deskmedia "plume/internal/app/desktop/media"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	deskoverlays "plume/internal/app/desktop/overlays"
+	deskstage "plume/internal/app/desktop/stage"
 	deskupdater "plume/internal/app/desktop/updater"
 	deskwin "plume/internal/app/desktop/windows"
 	panelfiles "plume/internal/app/panel/files"
@@ -352,7 +353,20 @@ func (a *app) wireDesktopHosts() {
 	a.desktop.bridge = a.buildDesktopBridgeHost()
 	a.desktop.overlays = a.buildDesktopOverlaysHost()
 	a.desktop.windows = a.buildDesktopWindowsHost()
+	a.desktop.stage = deskstage.Host{
+		OnWorkspaceChanged:                func() { sidebarproj.OnWorkspaceChanged(s, &a.sidebar.projects) },
+		RestoreSessionPanelState:          func(sid string) { deskwin.RestoreSessionPanelState(s, &a.desktop.windows, sid) },
+		SessionTitleByID:                  a.sessions.SessionTitleByID,
+		SetSessionActivity:                bind2(s, sidebarsess.SetSessionActivity),
+		ShowSession:                       a.sessions.ShowSession,
+		SyncOpenPanelsWorkspace:           a.sidebar.projects.SyncOpenPanelsWorkspace,
+		SyncSessionModelAndEffortOnSwitch: s.SyncSessionModelAndEffortOnSwitch,
+	}
+	a.stage = deskstage.New(s, &a.desktop.stage)
+	a.stage.Mount()
 	a.sessions.DeskWin = &a.desktop.windows
+	a.sessions.OnSplitPaneFocusChanged = a.stage.OnPaneFocusChanged
+	a.sessions.OnSplitSessionOpened = a.stage.OnSessionOpened
 }
 
 func (a *app) buildDesktopBridgeHost() deskbridge.Host {

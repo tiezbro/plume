@@ -12,7 +12,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/infra/locales"
@@ -237,22 +236,22 @@ func pickDirectAPITurnModel(a *state.App, want string) (state.ComposerModel, boo
 	w := strings.TrimSpace(want)
 	if w != "" {
 		for _, c := range a.Models {
-			if c.Id == w && enginecaps.CanDirectAPI(c) {
+			if c.Id == w && c.EngineMeta().CanDirectAPI() {
 				return c, true
 			}
 		}
 		for _, c := range a.Models {
-			if c.ModelID == w && enginecaps.CanDirectAPI(c) {
+			if c.ModelID == w && c.EngineMeta().CanDirectAPI() {
 				return c, true
 			}
 		}
 		return state.ComposerModel{}, false
 	}
-	if active, ok := a.ActiveModel(); ok && active.Id != "" && enginecaps.CanDirectAPI(active) {
+	if active, ok := a.ActiveModel(); ok && active.Id != "" && active.EngineMeta().CanDirectAPI() {
 		return active, true
 	}
 	for _, c := range a.Models {
-		if c.Id != "" && enginecaps.CanDirectAPI(c) {
+		if c.Id != "" && c.EngineMeta().CanDirectAPI() {
 			return c, true
 		}
 	}

@@ -389,7 +389,7 @@ func (a *view) isSessionHighlighted(sid string) bool {
 	} else if a.CurrentID == sid {
 		return true
 	}
-	return a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && slices.Contains(a.RT.Ext.Plugins.VisibleStageSessionIDs(), sid)
+	return slices.Contains(a.VisibleStageSessionIDs(), sid)
 }
 
 func (a *view) buildFooterUpdateButton(r ui.Reader[theme.Palette], keyPrefix string) {

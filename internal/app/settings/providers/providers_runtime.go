@@ -4,9 +4,10 @@ package providers
 import (
 	"strings"
 
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/ops"
@@ -88,8 +89,8 @@ func (a *view) allDisplayProviders() []llm.ProviderConfig {
 func (a *view) rebuildModels() {
 	a.Models = nil
 	seen := make(map[string]struct{})
-	hostCaps := enginecaps.DefaultHarnessCapabilities()
-	hostTools := enginecaps.AllNativeToolGroups()
+	hostCaps := pluginapi.DefaultHarnessCapabilities()
+	hostTools := pluginapi.AllNativeToolGroups()
 	appendAll := func(items []state.ComposerModel) {
 		for _, m := range items {
 			if m.Id == "" {
@@ -128,7 +129,7 @@ func (a *view) rebuildModels() {
 // createTurnModel 根据当前模型所属供应商与协议构造对应的直连真 API agent.Model 客户端。
 // 非直连模型（如外部 own_models CLI 引擎）直接返回 nil，绝不误建 HTTP 客户端。
 func (a *view) createTurnModel(model state.ComposerModel) agent.Model {
-	if !enginecaps.CanDirectAPI(model) {
+	if !model.EngineMeta().CanDirectAPI() {
 		return nil
 	}
 	if model.ProviderID == MagpieVirtualProviderID || model.ManagedBy == "Magpie" {

@@ -525,6 +525,15 @@ export class TestHarness {
     await this.sendRequest("ui.unmount", body as unknown as Record<string, unknown>);
   }
 
+  emitUIMount(req: UIMountRequest): void {
+    const merged: UIMountRequest = { ...req, sessionId: req.sessionId ?? this.sessionId };
+    this.sendNotify("ui.mount", merged as unknown as Record<string, unknown>);
+  }
+
+  emitUIUnmount(body: UIUnmountBody): void {
+    this.sendNotify("ui.unmount", body as unknown as Record<string, unknown>);
+  }
+
   async callUIRPC(req: UIRPCRequest): Promise<UIRPCResponse> {
     const merged: UIRPCRequest = { ...req, sessionId: req.sessionId ?? this.sessionId };
     const resp = await this.sendRequest("ui.rpc", merged as unknown as Record<string, unknown>);

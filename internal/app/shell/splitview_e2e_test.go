@@ -1,4 +1,4 @@
-// splitview_e2e_test.go 使用完整 shell 主应用、shell/builtin.Init（真实注册 plume.split-view）与 ui.NewTester 在 1600×900 端到端复刻 smoke-split 闭环验证。
+// splitview_e2e_test.go 使用完整 shell 主应用、内建 desktop/stage 与 ui.NewTester 在 1600×900 端到端验证双会话分屏闭环。
 package shell
 
 import (
@@ -22,7 +22,6 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
-	splitdomain "plume/internal/plugin/builtin/splitview"
 )
 
 func newSplitE2EHarness(t *testing.T) *harness {
@@ -87,8 +86,11 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	m := locales.In("zh-Hans")
 
-	if !h.app.RT.Ext.Plugins.IsEnabled(splitdomain.PluginID) {
-		t.Fatalf("shellbuiltin.Init 后应默认启用 %s", splitdomain.PluginID)
+	if !h.app.Prefs.IsSplitViewEnabled() {
+		t.Fatal("内建双会话分屏应默认启用")
+	}
+	if _, exists := h.app.RT.Ext.Plugins.Plugin("plume.split-view"); exists {
+		t.Fatal("plume.split-view 已迁出插件层，不应再出现在插件注册表中")
 	}
 
 	now := time.Now().UnixMilli()
@@ -161,7 +163,7 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	}
 	leftRect := h.app.Composer.Panes.Primary.PaneRect
 	rightRect := h.app.Composer.Panes.Secondary.PaneRect
-	if leftRect.W < splitdomain.MinPaneWidth || rightRect.W < splitdomain.MinPaneWidth {
+	if leftRect.W < pane.SplitMinPaneWidth || rightRect.W < pane.SplitMinPaneWidth {
 		t.Fatalf("1600×900 下左右分屏宽均应 >= 420px: left=%+v right=%+v", leftRect, rightRect)
 	}
 	if leftRect.X+leftRect.W > rightRect.X+2 || rightRect.X+rightRect.W > 1600 {
@@ -244,7 +246,7 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	// 打开面板后核对几何：窗口最右侧仅保留 1 个右侧面板（展示当前焦点 s2 的项目文件），左右两屏均保留 >= 420px 且紧贴面板左缘。
 	leftWithPanel := h.app.Composer.Panes.Primary.PaneRect
 	rightWithPanel := h.app.Composer.Panes.Secondary.PaneRect
-	if leftWithPanel.W < splitdomain.MinPaneWidth || rightWithPanel.W < splitdomain.MinPaneWidth {
+	if leftWithPanel.W < pane.SplitMinPaneWidth || rightWithPanel.W < pane.SplitMinPaneWidth {
 		t.Fatalf("打开面板后 1600px 窗口仍应为双屏各预留 >= 420px: left=%+v right=%+v", leftWithPanel, rightWithPanel)
 	}
 	sharedPanelRect := h.panelRect()
@@ -310,10 +312,10 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	// 窗口缩到 880×900（窗口 >= 760px，但减去 Rail 48 + 侧栏 ~248 后工作区舞台 < 641px）：临时降级为当前焦点 s2 单屏。
 	h.tester.Resize(880, 900)
 	h.settle()
-	if h.app.RT.Ext.Plugins.ActiveStageLayout() == nil {
+	if !h.app.IsSplitStageActive() {
 		t.Fatal("工作区 < 641px 临时降级期间分屏内存态应保持激活以便拉宽恢复")
 	}
-	if vis := h.app.RT.Ext.Plugins.VisibleStageSessionIDs(); !slices.Equal(vis, []string{s2.ID}) {
+	if vis := h.app.VisibleStageSessionIDs(); !slices.Equal(vis, []string{s2.ID}) {
 		t.Fatalf("临时降级期间可见会话应仅剩当前焦点 s2，got=%v", vis)
 	}
 	if h.tester.HasText("左屏独家对话正文") || !h.tester.HasText("右屏独家对话正文") {
@@ -326,7 +328,7 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	// 拉宽回 1600×900：自动无损恢复双屏。
 	h.tester.Resize(1600, 900)
 	h.settle()
-	if vis := h.app.RT.Ext.Plugins.VisibleStageSessionIDs(); !slices.Equal(vis, []string{s1.ID, s2.ID}) {
+	if vis := h.app.VisibleStageSessionIDs(); !slices.Equal(vis, []string{s1.ID, s2.ID}) {
 		t.Fatalf("拉宽回 1600px 应自动恢复双屏可见集合 [s1 s2]，got=%v", vis)
 	}
 	if !h.tester.HasText("左屏独家对话正文") || !h.tester.HasText("右屏独家对话正文") {
@@ -384,7 +386,7 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 		t.Fatalf("窗口 < 760px 拒开分屏应弹出警告 Toast %q，画面=%q", m.SplitTooNarrow(), h.tester.Texts())
 	}
 
-	// 拉回 1600×900 通过菜单重开分屏，在「设置 › 插件」页确认无比例设置卡片并热停用 plume.split-view。
+	// 拉回 1600×900 通过菜单重开分屏：验证「设置 › 插件」页不再列出双会话分屏，而在「设置 › 常规」页通过开关关闭与重开。
 	h.tester.Resize(1600, 900)
 	h.settle()
 	openSplitViaSidebarMenu(t, h, m, s1.ID)
@@ -397,38 +399,51 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	h.app.Settings.SettingsSection = state.SecPlugins
 	h.app.Signals.Notify()
 	h.settle()
+	if h.tester.HasText(m.SplitPluginName()) {
+		t.Fatalf("设置 › 插件页不应再列出已内建的 %q，画面=%q", m.SplitPluginName(), h.tester.Texts())
+	}
+
+	h.app.Settings.SettingsSection = state.SecGeneral
+	h.app.Signals.Notify()
+	h.settle()
 	if !h.tester.HasText(m.SplitPluginName()) {
-		t.Fatalf("设置 › 插件页应列出 %q，画面=%q", m.SplitPluginName(), h.tester.Texts())
+		t.Fatalf("设置 › 常规页应展示内建分屏开关 %q，画面=%q", m.SplitPluginName(), h.tester.Texts())
 	}
 	if h.tester.HasText(m.SplitSettingsPreset4060()) {
-		t.Fatalf("对齐 Electron：设置页不应渲染分屏比例预设卡片，画面=%q", h.tester.Texts())
+		t.Fatalf("设置页不应渲染分屏比例预设卡片，画面=%q", h.tester.Texts())
 	}
-	if err := h.tester.Click(m.SettingsPluginsToggleLabel(m.SplitPluginName())); err != nil {
-		t.Fatalf("在设置 › 插件页热停用双会话分屏失败: %v", err)
+	var splitSwitchRect ui.Rect
+	for _, info := range h.tester.AccessAll() {
+		if info.Role == ui.RoleSwitch && info.Name == m.SplitPluginName() && info.Bounds.W > 0 {
+			splitSwitchRect = info.Bounds
+			break
+		}
 	}
+	if splitSwitchRect.W == 0 {
+		t.Fatalf("在设置 › 常规页未找到双会话分屏开关控件 %q", m.SplitPluginName())
+	}
+	h.tester.ClickAt(ui.Point{X: splitSwitchRect.X + splitSwitchRect.W/2, Y: splitSwitchRect.Y + splitSwitchRect.H/2})
 	h.settle()
-	if h.app.RT.Ext.Plugins.IsEnabled(splitdomain.PluginID) {
-		t.Fatal("热停用后注册表应标记 plume.split-view 为停用")
+	if h.app.Prefs.IsSplitViewEnabled() {
+		t.Fatal("关闭常规设置分屏开关后 Prefs.IsSplitViewEnabled() 应为 false")
 	}
 	if h.app.Composer.Panes.IsSplit() || h.app.CurrentID != activeBeforeDisable || h.app.Composer.Panes.Primary.SessionID != activeBeforeDisable {
-		t.Fatalf("热停用应优雅收拢回当前激活单屏 %q: split=%v cur=%q primary=%q",
+		t.Fatalf("关闭分屏总开关应优雅收拢回当前激活单屏 %q: split=%v cur=%q primary=%q",
 			activeBeforeDisable, h.app.Composer.Panes.IsSplit(), h.app.CurrentID, h.app.Composer.Panes.Primary.SessionID)
 	}
 	h.app.Settings.SettingsOpen = false
 	h.app.Signals.Notify()
 	h.settle()
 	if _, found := h.tester.Find(m.SplitDividerLabel()); found {
-		t.Fatal("热停用并关闭设置后主视图不应残留分屏分割线")
+		t.Fatal("关闭分屏并退出设置后主视图不应残留分屏分割线")
 	}
 
-	// 热重新启用并验证明暗双主题切换零 panic。
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, splitdomain.PluginID, true); err != nil {
-		t.Fatalf("热重新启用 plume.split-view 失败: %v", err)
-	}
+	// 重新启用并验证明暗双主题切换零 panic。
+	h.app.stage.SetEnabled(true)
 	h.settle()
 	openSplitViaSidebarMenu(t, h, m, s2.ID)
 	if !h.app.Composer.Panes.IsSplit() {
-		t.Fatal("重新启用插件后应能经菜单正常再开双屏")
+		t.Fatal("重新启用分屏开关后应能经菜单正常再开双屏")
 	}
 	for _, rm := range []string{"on", "off"} {
 		h.app.Prefs.ReduceMotion = rm
@@ -503,7 +518,7 @@ func TestSmokeSplitSeamDraftsDividerAndPanelGeometry(t *testing.T) {
 	if !ok {
 		t.Fatalf("完整主窗口开启面板后未找到分屏分割线 %q", m.SplitDividerLabel())
 	}
-	if math.Abs(float64(divRect.X-(leftRect.X+leftRect.W-splitdomain.DragHitLeft))) > 2 {
+	if math.Abs(float64(divRect.X-(leftRect.X+leftRect.W-pane.SplitDragHitLeft))) > 2 {
 		t.Errorf("分割线热区 X 应贴合左屏右缘: div=%+v left=%+v right=%+v panel=%+v", divRect, leftRect, rightRect, h.panelRect())
 	}
 	if math.Abs(float64((rightRect.X+rightRect.W)-h.panelRect().X)) > 3 {
@@ -517,7 +532,7 @@ func TestSmokeSplitSeamDraftsDividerAndPanelGeometry(t *testing.T) {
 	h.tester.MoveTo(ui.Point{X: cxPanel + 100, Y: cyPanel})
 	h.tester.Release(ui.Point{X: cxPanel + 100, Y: cyPanel})
 	h.settle()
-	if h.app.Composer.Panes.Primary.PaneRect.W <= leftRect.W || h.app.Composer.Panes.Secondary.PaneRect.W < splitdomain.MinPaneWidth-1 {
+	if h.app.Composer.Panes.Primary.PaneRect.W <= leftRect.W || h.app.Composer.Panes.Secondary.PaneRect.W < pane.SplitMinPaneWidth-1 {
 		t.Errorf("开启面板拖拽后左屏应增大且右屏严格不低于 320px: beforeLeft=%v afterLeft=%v afterRight=%v",
 			leftRect.W, h.app.Composer.Panes.Primary.PaneRect.W, h.app.Composer.Panes.Secondary.PaneRect.W)
 	}
@@ -575,18 +590,16 @@ func TestSmokeSplitSeamDraftsDividerAndPanelGeometry(t *testing.T) {
 		t.Errorf("关闭非焦点左屏退回单屏后，s2 草稿应无缝迁回主输入框 %q，实际=%q", "右屏未发草稿", h.app.Composer.Input)
 	}
 
-	// 4. 重开分屏并在当前激活屏写入草稿，通过热停用插件收拢单屏：同样应保留当前激活屏草稿。
+	// 4. 重开分屏并在当前激活屏写入草稿，通过关闭分屏开关收拢单屏：同样应保留当前激活屏草稿。
 	openSplitViaSidebarMenu(t, h, m, s1.ID)
 	if !h.app.Composer.Panes.IsSplit() {
 		t.Fatal("重开分屏失败")
 	}
-	h.app.Composer.Panes.Active().Composer.Input = "热停用保留草稿"
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, splitdomain.PluginID, false); err != nil {
-		t.Fatalf("热停用失败: %v", err)
-	}
+	h.app.Composer.Panes.Active().Composer.Input = "关闭开关保留草稿"
+	h.app.stage.SetEnabled(false)
 	h.settle()
-	if h.app.Composer.Input != "热停用保留草稿" {
-		t.Errorf("热停用分屏插件收拢单屏后，当前激活屏草稿应迁回主输入框 %q，实际=%q", "热停用保留草稿", h.app.Composer.Input)
+	if h.app.Composer.Input != "关闭开关保留草稿" {
+		t.Errorf("关闭分屏开关收拢单屏后，当前激活屏草稿应迁回主输入框 %q，实际=%q", "关闭开关保留草稿", h.app.Composer.Input)
 	}
 }
 
@@ -727,13 +740,13 @@ func TestSmokeSplitSharedRightPanelFollowsFocusedPane(t *testing.T) {
 	// 5. 1280×900（常见笔记本宽，侧栏开 + 右侧面板开）下左右两个会话与右侧面板三栏共存，不隐藏非焦点会话。
 	h.tester.Resize(1280, 900)
 	h.settle()
-	if vis := h.app.RT.Ext.Plugins.VisibleStageSessionIDs(); !slices.Equal(vis, []string{s1.ID, s2.ID}) {
+	if vis := h.app.VisibleStageSessionIDs(); !slices.Equal(vis, []string{s1.ID, s2.ID}) {
 		t.Fatalf("1280×900 侧栏与右侧面板全开时应保持双会话同时可见，got=%v", vis)
 	}
 	left1280 := h.app.Composer.Panes.Primary.PaneRect
 	right1280 := h.app.Composer.Panes.Secondary.PaneRect
 	panel1280 := h.panelRect()
-	if left1280.W < splitdomain.MinPaneWidth-1 || right1280.W < splitdomain.MinPaneWidth-1 || panel1280.W < 260 {
+	if left1280.W < pane.SplitMinPaneWidth-1 || right1280.W < pane.SplitMinPaneWidth-1 || panel1280.W < 260 {
 		t.Fatalf("1280×900 三栏并排尺寸异常: left=%+v right=%+v panel=%+v", left1280, right1280, panel1280)
 	}
 	if !h.tester.HasText("左屏正文") || !h.tester.HasText("右屏正文") || !h.tester.HasText("左屏独立终端") {

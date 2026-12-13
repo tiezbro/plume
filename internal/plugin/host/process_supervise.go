@@ -29,6 +29,28 @@ func (inst *runningInstance) setToolConcurrency(n int) {
 	inst.toolSem = make(chan struct{}, n)
 }
 
+// setHelloFeatures 仅在 hello 握手完成、实例发布为 Ready 之前写入该实例协商的特性集合，之后并发只读。
+func (inst *runningInstance) setHelloFeatures(features []string) {
+	if len(features) == 0 {
+		inst.helloFeatures = nil
+		return
+	}
+	set := make(map[string]struct{}, len(features))
+	for _, f := range features {
+		set[f] = struct{}{}
+	}
+	inst.helloFeatures = set
+}
+
+// supportsFeature 报告该运行实例在 hello 握手中是否宣告了指定特性。
+func (inst *runningInstance) supportsFeature(feature string) bool {
+	if inst == nil || len(inst.helloFeatures) == 0 {
+		return false
+	}
+	_, ok := inst.helloFeatures[feature]
+	return ok
+}
+
 func (inst *runningInstance) tryAcquireTool() bool {
 	select {
 	case inst.toolSem <- struct{}{}:
@@ -111,22 +133,33 @@ func (inst *runningInstance) isBusyLocked() bool {
 	return inst.inflightBusiness > 0
 }
 
-// beginSurfaceMount 为即将发起的 ui.mount 分配该 surfaceID 的单调递增序号，用于拦截迟到响应覆写卸载态。
-func (inst *runningInstance) beginSurfaceMount(surfaceID string) uint64 {
+// beginSurfaceMount 为即将发起的 ui.mount 确定该 surfaceID 的单调序号。
+// requestedSeq == 0 时沿用宿主自增序号；requestedSeq > 0 时若已落后于最新 surfaceSeq 或已卸载 unmountedSeq 则返回 ok=false。
+func (inst *runningInstance) beginSurfaceMount(surfaceID string, requestedSeq uint64) (uint64, bool) {
 	if surfaceID == "" {
-		return 0
+		return 0, false
 	}
 	inst.mu.Lock()
+	defer inst.mu.Unlock()
 	if inst.surfaceSeq == nil {
 		inst.surfaceSeq = make(map[string]uint64)
 	}
-	inst.surfaceSeq[surfaceID]++
-	seq := inst.surfaceSeq[surfaceID]
-	inst.mu.Unlock()
-	return seq
+	if requestedSeq == 0 {
+		next := inst.surfaceSeq[surfaceID] + 1
+		if u := inst.unmountedSeq[surfaceID]; next <= u {
+			next = u + 1
+		}
+		inst.surfaceSeq[surfaceID] = next
+		return next, true
+	}
+	if requestedSeq < inst.surfaceSeq[surfaceID] || requestedSeq <= inst.unmountedSeq[surfaceID] {
+		return 0, false
+	}
+	inst.surfaceSeq[surfaceID] = requestedSeq
+	return requestedSeq, true
 }
 
-// commitSurfaceMount 仅当 surfaceID 仍停留在本次挂载序号 seq 时写入活跃挂载态；若期间已被卸载或新挂载覆盖则跳过并返回 false。
+// commitSurfaceMount 仅当 surfaceID 仍停留在本次挂载序号 seq 且未被同代或更新卸载覆盖时写入活跃挂载态。
 func (inst *runningInstance) commitSurfaceMount(surfaceID string, seq uint64) bool {
 	if surfaceID == "" || seq == 0 {
 		return false
@@ -137,7 +170,7 @@ func (inst *runningInstance) commitSurfaceMount(surfaceID string, seq uint64) bo
 	}
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
-	if inst.surfaceSeq[surfaceID] != seq {
+	if inst.surfaceSeq[surfaceID] != seq || seq <= inst.unmountedSeq[surfaceID] {
 		return false
 	}
 	if inst.mountedSurfaces == nil {
@@ -150,25 +183,51 @@ func (inst *runningInstance) commitSurfaceMount(surfaceID string, seq uint64) bo
 	return true
 }
 
-// markSurfaceUnmounted 推进 surfaceID 的单调序号并清除活跃挂载记录，使更早发出的在途 MountUI 迟到后无法回写。
-func (inst *runningInstance) markSurfaceUnmounted(surfaceID string) {
+// markSurfaceUnmounted 按可选实例序号 mountSeq 撤销宿主活跃挂载登记并推进已卸载高水位。
+// 当 mountSeq > 0 时，只要当前已提交的 mountedSeq 不高于 mountSeq 均会清理 mountedSurfaces（防止新挂载失败后旧登记残留）；
+// 同时当 mountSeq 落后于当前 surfaceSeq 或既有已卸载高水位时返回 stale=true，避免向不支持序号的旧客户端下发无序号 ui.unmount。
+func (inst *runningInstance) markSurfaceUnmounted(surfaceID string, mountSeq uint64) (stale bool) {
 	if surfaceID == "" {
-		return
+		return false
 	}
 	var now time.Time
 	if inst.host != nil && inst.host.clock != nil {
 		now = inst.host.clock.Now()
 	}
 	inst.mu.Lock()
+	defer inst.mu.Unlock()
 	if inst.surfaceSeq == nil {
 		inst.surfaceSeq = make(map[string]uint64)
 	}
-	inst.surfaceSeq[surfaceID]++
-	delete(inst.mountedSurfaces, surfaceID)
-	if !now.IsZero() {
-		inst.lastBusinessAt = now
+	if inst.unmountedSeq == nil {
+		inst.unmountedSeq = make(map[string]uint64)
 	}
-	inst.mu.Unlock()
+	if mountSeq == 0 {
+		inst.surfaceSeq[surfaceID]++
+		cur := inst.surfaceSeq[surfaceID]
+		if cur > inst.unmountedSeq[surfaceID] {
+			inst.unmountedSeq[surfaceID] = cur
+		}
+		delete(inst.mountedSurfaces, surfaceID)
+		if !now.IsZero() {
+			inst.lastBusinessAt = now
+		}
+		return false
+	}
+	prevUnmounted := inst.unmountedSeq[surfaceID]
+	if mountSeq > inst.unmountedSeq[surfaceID] {
+		inst.unmountedSeq[surfaceID] = mountSeq
+	}
+	// 因为更新的 MountUI 可能在推进 surfaceSeq 后 RPC 失败而未提交，
+	// 所以只要已提交的 mountedSurfaces[surfaceID] <= mountSeq 必须清理，防止旧挂载残留阻止 onDemand 空闲回收。
+	if mountedSeq, ok := inst.mountedSurfaces[surfaceID]; ok && mountedSeq <= mountSeq {
+		delete(inst.mountedSurfaces, surfaceID)
+		if !now.IsZero() {
+			inst.lastBusinessAt = now
+		}
+	}
+	curSeq := inst.surfaceSeq[surfaceID]
+	return mountSeq < curSeq || mountSeq <= prevUnmounted
 }
 
 func (inst *runningInstance) handleTransportFatal(_ error, protocolFault bool) {
@@ -178,7 +237,12 @@ func (inst *runningInstance) handleTransportFatal(_ error, protocolFault bool) {
 	if stopping {
 		return
 	}
-	go inst.crashAndCleanup(protocolFault, "")
+	go func() {
+		if inst.transportReady != nil {
+			<-inst.transportReady
+		}
+		inst.crashAndCleanup(protocolFault, "")
+	}()
 }
 
 func (inst *runningInstance) handleChildExited() {
@@ -384,9 +448,9 @@ func (inst *runningInstance) sessionEventDispatchLoop() {
 }
 
 // StartAutoPlugins 按插件 ID 确定性顺序预热拉起所有处于启用态、未等待依赖且声明 ActivationOnStartup 的未运行常驻插件，
-// 严格受 MaxRunning 与熔断器约束，单插件失败仅记录诊断而不影响其余插件或阻塞宿主刷新。
+// 外部插件严格受 SandboxLauncher 与 MaxRunning 约束，内置契约插件不受外部进程配额限制；单插件失败仅记录诊断而不阻塞宿主刷新。
 func (h *Host) StartAutoPlugins(ctx context.Context) {
-	if h == nil || h.closed.Load() || !h.launcher.Available() {
+	if h == nil || h.closed.Load() {
 		return
 	}
 	if ctx == nil {
@@ -396,39 +460,48 @@ func (h *Host) StartAutoPlugins(ctx context.Context) {
 		ctx = context.Background()
 	}
 
+	launcherOK := h.launcher.Available()
+	type autoTarget struct {
+		ep        *externalPlugin
+		isBuiltin bool
+	}
+
 	h.mu.RLock()
 	if h.closed.Load() {
 		h.mu.RUnlock()
 		return
 	}
 	ids := make([]string, 0, len(h.externals))
+	builtinByID := make(map[string]bool)
 	for id, ep := range h.externals {
 		ep.mu.Lock()
-		eligible := ep.isAutoStartCandidateLocked()
+		isBuiltin := ep.current != nil && ep.current.Origin == OriginBuiltin
+		eligible := ep.isAutoStartCandidateLocked() && (launcherOK || isBuiltin)
 		ep.mu.Unlock()
 		if eligible {
 			ids = append(ids, id)
+			builtinByID[id] = isBuiltin
 		}
 	}
 	sort.Strings(ids)
-	targets := make([]*externalPlugin, 0, len(ids))
+	targets := make([]autoTarget, 0, len(ids))
 	for _, id := range ids {
 		if ep := h.externals[id]; ep != nil {
-			targets = append(targets, ep)
+			targets = append(targets, autoTarget{ep: ep, isBuiltin: builtinByID[id]})
 		}
 	}
 	h.mu.RUnlock()
 
-	for _, ep := range targets {
+	for _, target := range targets {
 		if ctx.Err() != nil || h.closed.Load() {
 			return
 		}
-		if h.countRunningProcesses() >= h.cfg.MaxRunning {
-			h.reportDiagnostic("auto_start", ep.id, pluginapi.NewError(pluginapi.CodeBusy, "maximum running plugin processes reached"))
-			return
+		if !target.isBuiltin && h.countRunningProcesses() >= h.cfg.MaxRunning {
+			h.reportDiagnostic("auto_start", target.ep.id, pluginapi.NewError(pluginapi.CodeBusy, "maximum running plugin processes reached"))
+			continue
 		}
-		if err := h.startAutoPlugin(ctx, ep); err != nil {
-			h.reportDiagnostic("auto_start", ep.id, err)
+		if err := h.startAutoPlugin(ctx, target.ep); err != nil {
+			h.reportDiagnostic("auto_start", target.ep.id, err)
 		}
 	}
 }

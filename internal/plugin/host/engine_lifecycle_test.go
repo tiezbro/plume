@@ -464,7 +464,7 @@ func TestHostEngineDelegatesAndNonBlockingSteer(t *testing.T) {
 	}
 }
 
-func TestOnInstanceClosedFiresOnceAcrossCrashDisableAndHostClose(t *testing.T) {
+func TestOnInstanceStoppedFiresOnceAcrossCrashDisableAndHostClose(t *testing.T) {
 	pub, priv := generateTestKeypair(t)
 	dataDir := t.TempDir()
 	pluginsDir := filepath.Join(dataDir, "plugins")
@@ -479,59 +479,63 @@ func TestOnInstanceClosedFiresOnceAcrossCrashDisableAndHostClose(t *testing.T) {
 		return pluginapi.EngineModelsResponse{Models: []pluginapi.EngineModel{{EngineID: "eng", ModelID: "m", Name: "M"}}}, nil
 	}
 
-	type closedEvent struct{ pluginID, gen string }
+	type stoppedEvent struct {
+		pluginID string
+		gen      uint64
+	}
 	var (
 		mu     sync.Mutex
-		counts = make(map[string]int)
+		counts = make(map[stoppedEvent]int)
 		host   *Host
 	)
-	closedCh := make(chan closedEvent, 8)
-	recordTo := func(dst chan<- closedEvent) func(string, string) {
-		return func(pluginID, instanceGen string) {
+	stoppedCh := make(chan stoppedEvent, 8)
+	recordTo := func(dst chan<- stoppedEvent) func(string, uint64) {
+		return func(pluginID string, instanceGen uint64) {
 			// 回调内重入宿主只读查询，验证触发时未持有任何 L1/L2/L3 锁，绝不死锁。
 			if host != nil {
 				_ = host.List()
 				_ = host.Stats()
 			}
+			ev := stoppedEvent{pluginID: pluginID, gen: instanceGen}
 			mu.Lock()
-			counts[pluginID+"|"+instanceGen]++
+			counts[ev]++
 			mu.Unlock()
-			dst <- closedEvent{pluginID: pluginID, gen: instanceGen}
+			dst <- ev
 		}
 	}
 
 	host = New(Config{
-		DataDir:          dataDir,
-		TrustPolicy:      TrustPolicy{Keys: []TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"demo."}}}},
-		Launcher:         launcher,
-		OnInstanceClosed: recordTo(closedCh),
+		DataDir:           dataDir,
+		TrustPolicy:       TrustPolicy{Keys: []TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"demo."}}}},
+		Launcher:          launcher,
+		OnInstanceStopped: recordTo(stoppedCh),
 	})
 	if _, err := host.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh failed: %v", err)
 	}
 
-	// 1. 进程崩溃：OnInstanceClosed 精确触发一次。
+	// 1. 进程崩溃：OnInstanceStopped 精确触发一次。
 	if _, err := host.ListEngineModels(context.Background(), "demo.life", pluginapi.EngineModelsRequest{}); err != nil {
 		t.Fatalf("first start failed: %v", err)
 	}
-	gen1, ok := host.InstanceGeneration("demo.life")
-	if !ok || gen1 == "" {
-		t.Fatalf("expected active generation after start")
+	gen1, ok := host.InstanceGen("demo.life")
+	if !ok || gen1 == 0 {
+		t.Fatalf("expected active instanceGen after start")
 	}
 	launcher.crashPlugin("demo.life")
 	select {
-	case ev := <-closedCh:
+	case ev := <-stoppedCh:
 		if ev.pluginID != "demo.life" || ev.gen != gen1 {
-			t.Fatalf("crash closed event = %+v, want gen=%q", ev, gen1)
+			t.Fatalf("crash stopped event = %+v, want gen=%d", ev, gen1)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for OnInstanceClosed on crash")
+		t.Fatal("timed out waiting for OnInstanceStopped on crash")
 	}
 	pollTick := time.NewTicker(5 * time.Millisecond)
 	defer pollTick.Stop()
 	pollTimeout := time.After(2 * time.Second)
 	for {
-		if _, alive := host.InstanceGeneration("demo.life"); !alive {
+		if _, alive := host.InstanceGen("demo.life"); !alive {
 			break
 		}
 		select {
@@ -541,26 +545,26 @@ func TestOnInstanceClosedFiresOnceAcrossCrashDisableAndHostClose(t *testing.T) {
 		}
 	}
 
-	// 2. 通过 SetInstanceClosedCallback 替换回调，再测 SetUserEnabled(false) 停用路径。
-	disableClosedCh := make(chan closedEvent, 4)
-	host.SetInstanceClosedCallback(recordTo(disableClosedCh))
+	// 2. 通过 SetInstanceStoppedCallback 替换回调，再测 SetUserEnabled(false) 停用路径。
+	disableStoppedCh := make(chan stoppedEvent, 4)
+	host.SetInstanceStoppedCallback(recordTo(disableStoppedCh))
 	if _, err := host.ListEngineModels(context.Background(), "demo.life", pluginapi.EngineModelsRequest{}); err != nil {
 		t.Fatalf("second start failed: %v", err)
 	}
-	gen2, ok := host.InstanceGeneration("demo.life")
-	if !ok || gen2 == "" || gen2 == gen1 {
-		t.Fatalf("expected fresh generation gen2 != %q, got %q", gen1, gen2)
+	gen2, ok := host.InstanceGen("demo.life")
+	if !ok || gen2 <= gen1 {
+		t.Fatalf("expected strictly increasing gen2 > %d, got %d", gen1, gen2)
 	}
 	if err := host.SetUserEnabled(context.Background(), "demo.life", false); err != nil {
 		t.Fatalf("SetUserEnabled(false) failed: %v", err)
 	}
 	select {
-	case ev := <-disableClosedCh:
+	case ev := <-disableStoppedCh:
 		if ev.pluginID != "demo.life" || ev.gen != gen2 {
-			t.Fatalf("disable closed event = %+v, want gen=%q", ev, gen2)
+			t.Fatalf("disable stopped event = %+v, want gen=%d", ev, gen2)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for OnInstanceClosed on disable")
+		t.Fatal("timed out waiting for OnInstanceStopped on disable")
 	}
 
 	// 3. 重新启用并启动，再测 Host.Close 路径：Close 返回前即精确触发一次。
@@ -570,27 +574,28 @@ func TestOnInstanceClosedFiresOnceAcrossCrashDisableAndHostClose(t *testing.T) {
 	if _, err := host.ListEngineModels(context.Background(), "demo.life", pluginapi.EngineModelsRequest{}); err != nil {
 		t.Fatalf("third start failed: %v", err)
 	}
-	gen3, ok := host.InstanceGeneration("demo.life")
-	if !ok || gen3 == "" || gen3 == gen2 {
-		t.Fatalf("expected fresh generation gen3 != %q, got %q", gen2, gen3)
+	gen3, ok := host.InstanceGen("demo.life")
+	if !ok || gen3 <= gen2 {
+		t.Fatalf("expected strictly increasing gen3 > %d, got %d", gen2, gen3)
 	}
 	if err := host.Close(context.Background()); err != nil {
 		t.Fatalf("Host.Close failed: %v", err)
 	}
 	select {
-	case ev := <-disableClosedCh:
+	case ev := <-disableStoppedCh:
 		if ev.pluginID != "demo.life" || ev.gen != gen3 {
-			t.Fatalf("close event = %+v, want gen=%q", ev, gen3)
+			t.Fatalf("close event = %+v, want gen=%d", ev, gen3)
 		}
 	default:
-		t.Fatal("expected OnInstanceClosed to fire before Host.Close returns")
+		t.Fatal("expected OnInstanceStopped to fire before Host.Close returns")
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	for _, gen := range []string{gen1, gen2, gen3} {
-		if key := "demo.life|" + gen; counts[key] != 1 {
-			t.Fatalf("closed callback count for %q = %d, want 1", key, counts[key])
+	for _, gen := range []uint64{gen1, gen2, gen3} {
+		ev := stoppedEvent{pluginID: "demo.life", gen: gen}
+		if counts[ev] != 1 {
+			t.Fatalf("stopped callback count for %+v = %d, want 1", ev, counts[ev])
 		}
 	}
 }

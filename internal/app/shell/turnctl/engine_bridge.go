@@ -1,4 +1,4 @@
-// engine_bridge.go 将 Controller 桥接至 turnctl/engine 统一 TurnEngine 与 4 动作 SessionSyncBarrier，
+// engine_bridge.go 将 Controller 桥接至 internal/plugin/engine 统一 TurnEngine 与 4 动作 SessionSyncBarrier，
 // 提供零特权引擎路由、压缩分流、外部引擎标题生成与一次性重置访问入口。
 package turnctl
 
@@ -9,17 +9,18 @@ import (
 	"log"
 	"strings"
 
-	turnengine "plume/internal/app/shell/turnctl/engine"
+	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost"
+	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace/filechanges"
+	"plume/internal/core/workspace"
+	turnengine "plume/internal/plugin/engine"
 )
 
 func (t *Controller) ensureEngineState() {
@@ -29,13 +30,85 @@ func (t *Controller) ensureEngineState() {
 	t.engineOnce.Do(func() {
 		t.resets = &turnengine.ResetTracker{}
 		t.barrier = turnengine.NewSessionSyncBarrier(turnengine.SyncBarrierDeps{
-			App: t.App,
+			StoreFn: func() *session.Store {
+				if t.App != nil && t.App.RT != nil && t.App.RT.Data != nil {
+					return t.App.RT.Data.Store
+				}
+				return nil
+			},
 			RunnerFn: func() turnengine.Runner {
 				return t.EngineRunner
 			},
 			Resets: t.resets,
+			DirtyTracker: func(ensure bool) *workspace.WorkspaceDirtyTracker {
+				if t.App == nil {
+					return nil
+				}
+				if ensure {
+					// 因为 Workflow 为主线程无锁状态，所以仅在 UI 主线程写路径（ensure=true）触发惰性初始化。
+					t.App.AgentRuntime.Workflow.EnsureInit()
+				}
+				return t.App.AgentRuntime.Workflow.WorkspaceDirty
+			},
+			DispatchUI: func(fn func()) {
+				if t.App != nil && t.App.RT != nil {
+					t.App.RT.Dispatch(fn)
+				}
+			},
+			HasDispatchUI: func() bool {
+				return t.App != nil && t.App.RT != nil && t.App.RT.HasDispatch()
+			},
 		})
 	})
+}
+
+func composerModelSpec(m state.ComposerModel) turnengine.ModelSpec {
+	return turnengine.ModelSpec{
+		ID:           m.Id,
+		ProviderID:   m.ProviderID,
+		ModelID:      m.ModelID,
+		API:          string(m.Api),
+		BaseURL:      m.BaseURL,
+		AgentID:      m.AgentID,
+		PluginID:     m.PluginID,
+		ModelMode:    m.EngineModelMode,
+		Capabilities: m.EngineCaps,
+		NativeTools:  m.NativeTools,
+	}
+}
+
+func (t *Controller) buildEngineDeps(store *session.Store) turnengine.Deps {
+	deps := turnengine.Deps{
+		Store:                           store,
+		SessionAttachmentMediaNamespace: sessionops.SessionAttachmentMediaNamespace,
+	}
+	if t == nil || t.App == nil || t.App.RT == nil {
+		return deps
+	}
+	rt := t.App.RT
+	if rt.Data != nil {
+		if deps.Store == nil {
+			deps.Store = rt.Data.Store
+		}
+		deps.FileChanges = rt.Data.FileChanges
+		deps.ScratchMgr = rt.Data.ScratchMgr
+		deps.DataDir = rt.Data.DataDir
+	}
+	deps.OnSubagentEvent = func(ev turnengine.SubagentEvent) {
+		shellbuiltin.ReportEngineSubagentEvent(rt, shellbuiltin.EngineSubagentEvent{
+			SessionID:  ev.SessionID,
+			TurnID:     ev.TurnID,
+			Kind:       ev.Kind,
+			ToolCallID: ev.ToolCallID,
+			ToolInput:  ev.ToolInput,
+			ToolOutput: ev.ToolOutput,
+			IsError:    ev.IsError,
+		})
+	}
+	deps.OnFinishSubagents = func(sessionID, turnID string, aborted bool) {
+		shellbuiltin.FinishEngineSubagents(rt, sessionID, turnID, aborted)
+	}
+	return deps
 }
 
 func (t *Controller) resetTracker() *turnengine.ResetTracker {
@@ -64,28 +137,13 @@ func (t *Controller) TurnEngineFor(
 	pricing *llm.ModelPricing,
 	recomputePerm func(cwd string) (agent.PermissionMode, bool),
 ) turnengine.TurnEngine {
-	if enginecaps.IsExternalEngine(model) {
-		var (
-			rt      *state.Runtime
-			fcMgr   *filechanges.Manager
-			dataDir string
-		)
-		if t != nil && t.App != nil {
-			rt = t.App.RT
-			if rt != nil {
-				fcMgr = rt.Data.FileChanges
-				dataDir = rt.Data.DataDir
-			}
-		}
+	if model.EngineMeta().IsExternalEngine() {
 		return turnengine.NewPluginTurnEngine(turnengine.PluginEngineConfig{
-			Runner:      t.EngineRunner,
-			Model:       model,
-			Store:       store,
-			Runtime:     rt,
-			FileChanges: fcMgr,
-			DataDir:     dataDir,
-			Resets:      t.resetTracker(),
-			Barrier:     t.SyncBarrier(),
+			Runner:  t.EngineRunner,
+			Model:   composerModelSpec(model),
+			Deps:    t.buildEngineDeps(store),
+			Resets:  t.resetTracker(),
+			Barrier: t.SyncBarrier(),
 			ActiveHooks: turnengine.ActiveRunHooks{
 				Register:   t.registerActiveEngine,
 				Unregister: t.unregisterActiveEngine,
@@ -172,7 +230,7 @@ func (t *Controller) buildCompactFunc(sid string, mdl state.ComposerModel) turnh
 		store, turnAgent = t.App.RT.Data.Store, t.App.RT.Agent
 	}
 	cwd := t.App.SessionCWD(sid)
-	if !enginecaps.IsExternalEngine(mdl) {
+	if !mdl.EngineMeta().IsExternalEngine() {
 		turnModel = t.createTurnModelIfNeeded(mdl)
 		pricing = sidebarsess.ResolveComposerModelPricing(t.App, t.SidebarSess, mdl)
 	}
@@ -240,7 +298,7 @@ func (t *Controller) executeEngineCompact(
 }
 
 func (t *Controller) shouldStartEngineAutoTitle(sessionID, text string, mainModel state.ComposerModel) bool {
-	if t == nil || t.App == nil || t.EngineRunner == nil || !enginecaps.IsExternalEngine(mainModel) || !enginecaps.SupportsAutoTitle(mainModel) {
+	if t == nil || t.App == nil || t.EngineRunner == nil || !mainModel.EngineMeta().IsExternalEngine() || !mainModel.EngineMeta().SupportsAutoTitle() {
 		return false
 	}
 	a, trimmed := t.App, strings.TrimSpace(text)

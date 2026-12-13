@@ -12,23 +12,14 @@ import (
 	"plume/internal/core/llm"
 )
 
-type sessionCtxKey struct{}
-
-// WithSessionID 在 ctx 中绑定会话 ID，使 BeforeModel 在多会话并发时精准消费该会话的钩子上下文注入。
+// WithSessionID 在 ctx 中绑定会话 ID，直接委托 agent.WithSessionID 共享同一上下文键。
 func WithSessionID(ctx context.Context, sessionID string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, sessionCtxKey{}, strings.TrimSpace(sessionID))
+	return agent.WithSessionID(ctx, sessionID)
 }
 
-// SessionIDFromContext 从 ctx 中取出由 WithSessionID 绑定的会话 ID。
+// SessionIDFromContext 从 ctx 中取出由 WithSessionID 绑定的会话 ID，直接委托 agent.SessionIDFromContext。
 func SessionIDFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	v, _ := ctx.Value(sessionCtxKey{}).(string)
-	return strings.TrimSpace(v)
+	return agent.SessionIDFromContext(ctx)
 }
 
 // ApplyPendingInjections 将指定会话挂起的 additionalContext 按精准槽位注入消息历史并清空已消费队列。

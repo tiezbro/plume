@@ -16,11 +16,24 @@ import (
 
 // MountUI 在界面与事件通道通知插件挂载 HTML 视图或原生轻槽位（按需冷启动）。
 func (h *Host) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+	if req.MountSeq > uint64(pluginapi.MaxSafeInt) {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "mountSeq exceeds MaxSafeInt")
+	}
 	return dispatchChannelRPC(h, ctx, pluginID, slotUIEvent, defaultUIMountTimeoutMs, "uim", func(c context.Context, inst *runningInstance) (json.RawMessage, error) {
-		// 因为 UnmountUI 可能在 MountUI RPC 往返期间并发到达，所以先分配单调序号再发 RPC；
-		// 若响应迟到且序号已推进，commitSurfaceMount 返回 false 仅跳过登记，绝不补发补偿 UnmountUI。
-		seq := inst.beginSurfaceMount(req.SurfaceID)
-		resp, err := inst.transport.MountUI(c, req)
+		// 因为 UnmountUI 或新挂载可能先于本次 RPC 到达，所以先校验/分配单调序号；
+		// 若 req.MountSeq 已落后于宿主记录则短路返回，避免下发过期挂载或覆写当前活跃表面。
+		seq, ok := inst.beginSurfaceMount(req.SurfaceID, req.MountSeq)
+		if !ok {
+			return json.RawMessage(`{}`), nil
+		}
+		wireReq := req
+		// 因为旧外部插件可能使用严格未知字段解码，所以仅在对端宣告 FeatureUIMountSeq 时序列化 mountSeq。
+		if inst.supportsFeature(pluginapi.FeatureUIMountSeq) {
+			wireReq.MountSeq = seq
+		} else {
+			wireReq.MountSeq = 0
+		}
+		resp, err := inst.transport.MountUI(c, wireReq)
 		if err != nil {
 			return nil, err
 		}
@@ -37,6 +50,9 @@ func (h *Host) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UI
 	if body.SurfaceID == "" {
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "surfaceId is required")
 	}
+	if body.MountSeq > uint64(pluginapi.MaxSafeInt) {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "mountSeq exceeds MaxSafeInt")
+	}
 	ep, err := h.lookupExternal(pluginID)
 	if err != nil {
 		return err
@@ -48,8 +64,17 @@ func (h *Host) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UI
 	if inst == nil || !ready {
 		return nil
 	}
-	inst.markSurfaceUnmounted(body.SurfaceID)
-	return inst.transport.UnmountUI(ctx, body)
+	stale := inst.markSurfaceUnmounted(body.SurfaceID, body.MountSeq)
+	supportsMountSeq := inst.supportsFeature(pluginapi.FeatureUIMountSeq)
+	// 因为旧客户端无法按 mountSeq 过滤，所以过期卸载绝不下发无序号 ui.unmount，避免误卸新表面。
+	if !supportsMountSeq && stale {
+		return nil
+	}
+	wireBody := body
+	if !supportsMountSeq {
+		wireBody.MountSeq = 0
+	}
+	return inst.transport.UnmountUI(ctx, wireBody)
 }
 
 // InvokeUIRPC 在界面与事件通道将 HTML 前端 Bridge RPC 转发至插件后端（ui.rpc，绝不被慢工具阻塞）。

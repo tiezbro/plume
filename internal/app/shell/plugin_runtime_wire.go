@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	turnengine "plume/internal/app/shell/turnctl/engine"
+	turnengine "plume/internal/plugin/engine"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -63,9 +63,11 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 			}
 		})
 	})
-	pluginRT.SetOnInstanceClosedCallback(func(id, instanceGen string) {
-		if a.screenHost != nil && shouldCloseScreenHostOnInstanceClosed(id, instanceGen, pluginRT.InstanceGen(id)) {
-			a.screenHost.ClosePlugin(id)
+	pluginRT.SetOnInstanceStoppedCallback(func(id string, instanceGen uint64) {
+		// 因为 screenhost 实例级全局快捷键与运行中贴图已由 PluginLease 按精确 instanceGen 撤销，
+		// 所以实例停止回调不再调用整插件异步清场的 screenHost.ClosePlugin，仅按代际回收原生槽位挂载状态。
+		if !shouldClearPluginNativeMountsOnInstanceStopped(instanceGen, pluginRT.InstanceGen(id)) {
+			return
 		}
 		if a.pluginUIMgr != nil {
 			a.pluginUIMgr.ClearNativeMounts(id)
@@ -73,18 +75,14 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 	})
 }
 
-// shouldCloseScreenHostOnInstanceClosed 判定退出回调的实例代际是否仍需触发 screenHost.ClosePlugin。
-// 因为 host 传入的 instanceGen 固定为 "inst:<pluginID>:<uint64>"，当插件已切换至更新的活跃代际
-// （curGen > 0 且退出实例代际不匹配）时跳过关闭，避免旧代际异步退出误清当前活跃实例的热键、贴图或采集覆盖窗。
-func shouldCloseScreenHostOnInstanceClosed(pluginID, instanceGen string, curGen uint64) bool {
+// shouldClearPluginNativeMountsOnInstanceStopped 判定实例停止回调是否仍需清空插件原生槽位挂载状态。
+// 因为插件可能已热重启切换至更新代际（curGen > 0 且 stoppedGen != curGen），此时跳过 ClearNativeMounts，
+// 避免旧代际异步停止误伤当前活跃实例；screenhost 实例级快捷键与贴图由 PluginLease 按精确 instanceGen 撤销。
+func shouldClearPluginNativeMountsOnInstanceStopped(stoppedGen, curGen uint64) bool {
 	if curGen == 0 {
 		return true
 	}
-	closed := strings.TrimSpace(instanceGen)
-	if closed == "" {
-		return false
-	}
-	return closed == fmt.Sprintf("inst:%s:%d", strings.TrimSpace(pluginID), curGen)
+	return stoppedGen > 0 && stoppedGen == curGen
 }
 
 // pluginBackendWireDeps 汇集外部插件纯后端运行时装配所需的底座句柄，编译期严禁持有 *app 或 *state.App。

@@ -58,10 +58,12 @@ func (h *Host) CallToolWithContext(
 	}
 
 	ep.mu.Lock()
-	if _, cerr := ep.checkCallableLocked(); cerr != nil {
+	cand, cerr := ep.checkCallableLocked()
+	if cerr != nil {
 		ep.mu.Unlock()
 		return pluginapi.ToolResult{}, cerr
 	}
+	origin := cand.Origin
 	canonical := localName
 	if mapped, isAlias := ep.toolAliases[localName]; isAlias {
 		canonical = mapped
@@ -71,7 +73,7 @@ func (h *Host) CallToolWithContext(
 	if !toolExists {
 		return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("tool %q not found", localName))
 	}
-	if !h.launcher.Available() {
+	if !h.canLaunchOrigin(origin) {
 		return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
 	}
 	if err := pluginapi.ValidateJSONValue(td.InputSchema, call.Input); err != nil {
@@ -349,12 +351,16 @@ func (h *Host) prepareReadyPluginCall(ctx context.Context, pluginID string, defa
 		return nil, nil, nil, nil, false, err
 	}
 	ep.mu.Lock()
-	_, cerr := ep.checkCallableLocked()
+	cand, cerr := ep.checkCallableLocked()
+	var origin PluginOrigin
+	if cerr == nil {
+		origin = cand.Origin
+	}
 	ep.mu.Unlock()
 	if cerr != nil {
 		return nil, nil, nil, nil, false, cerr
 	}
-	if !h.launcher.Available() {
+	if !h.canLaunchOrigin(origin) {
 		return nil, nil, nil, nil, false, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
 	}
 	if perr := checkPreAbortedContext(ctx); perr != nil {

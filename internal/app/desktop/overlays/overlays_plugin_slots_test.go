@@ -19,10 +19,8 @@ import (
 )
 
 type stubOverlayPlugin struct {
-	stageOn  bool
-	stageVis []string
-	lastSID  string
-	ran      int
+	lastSID string
+	ran     int
 }
 
 func (p *stubOverlayPlugin) Manifest() stateplugins.BuiltinManifest {
@@ -35,17 +33,6 @@ func (p *stubOverlayPlugin) Manifest() stateplugins.BuiltinManifest {
 }
 func (p *stubOverlayPlugin) Activate(stateplugins.HostContext) error { return nil }
 func (p *stubOverlayPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubOverlayPlugin) IsStageActive() bool                     { return p.stageOn }
-func (p *stubOverlayPlugin) ActiveSessionID() string {
-	if len(p.stageVis) > 0 {
-		return p.stageVis[0]
-	}
-	return ""
-}
-func (p *stubOverlayPlugin) VisibleSessionIDs() []string { return append([]string(nil), p.stageVis...) }
-func (p *stubOverlayPlugin) BuildStageBody(float32, float32, func(stateplugins.PaneRenderReq)) bool {
-	return false
-}
 func (p *stubOverlayPlugin) CmdKEntries(sessionID string, _ locales.Messages) []stateplugins.PluginCmdKEntry {
 	p.lastSID = sessionID
 	return []stateplugins.PluginCmdKEntry{
@@ -126,16 +113,6 @@ func TestCmdKMergesPluginEntriesAndExecutesOnClickAndEnter(t *testing.T) {
 }
 
 func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubOverlayPlugin{
-		stageOn:  true,
-		stageVis: []string{"s-left", "s-right"},
-	}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
 	a := &state.App{
 		CurrentID: "s-left",
 		Overlays:  state.OverlayUIState{LastWinW: 1280},
@@ -151,8 +128,12 @@ func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
 				"s-bg":    state.ActivityDone,
 			},
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
+	// 开启内建双屏并将焦点停在左屏 s-left（右屏为非焦点 s-right）。
+	ctrl := a.EnsureSplitStage()
+	ctrl.OpenSplit("s-left", "s-right", 1280)
+	ctrl.SelectSession("s-right", "s-left")
+
 	h := &Host{
 		SessionActionsHost: SessionActionsHost{
 			HasPendingApprovalForSession: func(string) bool { return false },
@@ -171,8 +152,7 @@ func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
 		t.Fatalf("通知菜单应仅展示不可见的后台完成会话，实际 %+v", entries)
 	}
 
-	// 窄屏退化期间 VisibleSessionIDs 仅保留当前焦点屏，隐藏的 s-right 恢复显示未读失败提醒。
-	stub.stageVis = []string{"s-left"}
+	// 窄屏退化期间 VisibleStageSessionIDs 自动仅保留当前焦点屏，隐藏的 s-right 恢复显示未读失败提醒。
 	a.Overlays.LastWinW = 700
 	if got := UnreadNotificationCount(a, h); got != 2 {
 		t.Fatalf("退化隐藏副屏后应恢复提示其未读失败，want=2 got=%d", got)

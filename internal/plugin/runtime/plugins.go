@@ -14,7 +14,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/core/agent"
-	mcpstore "plume/internal/core/agent/runtime/mcp/store"
 	"plume/internal/infra/storage/vault"
 	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/host/capgate"
@@ -43,7 +42,7 @@ type Runtime struct {
 	svcReg       *services.Registry
 	svcRouter    *services.Router
 	hostServices HostServices
-	dynamicMCP   map[string]map[string]mcpstore.ServerConfig
+	dynamicMCP   map[string]map[string]dynamicMCPEntry
 	cmdHub       *extproviders.CommandHub
 	mentionHub   *extproviders.MentionHub
 	agentReg     *extproviders.AgentRegistry
@@ -61,7 +60,7 @@ type Runtime struct {
 	setSurfaces         func([]pluginsurface.Surface)
 	onError             func(error)
 	onPluginDisabled    func(pluginID string)
-	onInstanceClosed    func(pluginID, instanceGen string)
+	onInstanceStopped   func(pluginID string, instanceGen uint64)
 	onCatalogChanged    func()
 	htmlEventCb         func(pluginID, surfaceID, topic string, payload any)
 	uiBridge            uiBridgeCallbacks
@@ -69,6 +68,9 @@ type Runtime struct {
 	enabledOrder        map[string]uint64
 	enableSeq           uint64
 	knownPlugins        map[string]struct{}
+	dynamicToolGen      map[string]uint64
+	dynamicToolDefs     map[string][]pluginapi.ToolDef
+	manifestTools       map[string]manifestToolsSnapshot
 	manifestResMu       sync.Mutex
 	resourceRouterBound bool
 	manifestResources   map[string]map[string]string
@@ -77,6 +79,13 @@ type Runtime struct {
 	restartRunning      bool
 	needAutoStart       bool
 	stateSyncFn         func(ctx context.Context, pluginID string, body pluginapi.StateSyncBody) error
+
+	// toolsSyncMu 串行化 tools.sync、实例停止静态工具恢复与目录工具同步；
+	// 严格遵循单向锁序 toolsSyncMu -> leaseMu -> rt.mu -> br.mu，持锁期间绝不调用 rt.host.*。
+	toolsSyncMu   sync.Mutex
+	leaseMu       sync.Mutex
+	leases        map[LeaseKey]*PluginLease
+	revokedLeases map[string]map[uint64]struct{}
 
 	catalogVersion    atomic.Uint64
 	stateSyncSeq      atomic.Uint64
@@ -171,13 +180,8 @@ func NewWithConfig(cfg pluginhost.Config, update func(fn func())) *Runtime {
 	rt.initSubsystems(&cfg)
 	rt.host = pluginhost.New(cfg)
 	rt.wireHostCallbacks()
-	rt.host.SetToolsSyncCallback(func(pluginID string, tools []pluginapi.ToolDef) {
-		rt.mu.RLock()
-		br := rt.agentBridge
-		rt.mu.RUnlock()
-		if br != nil {
-			br.SyncPluginTools(pluginID, tools)
-		}
+	rt.host.SetToolsSyncCallback(func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef) {
+		rt.handleToolsSync(pluginID, instanceGen, tools)
 	})
 	return rt
 }
@@ -309,16 +313,6 @@ func (rt *Runtime) SetErrorCallback(fn func(error)) {
 	rt.mu.Unlock()
 }
 
-// SetOnInstanceClosedCallback 注册插件子进程实例退出（异常崩溃、超时强杀或空闲回收）时的回调通知。
-func (rt *Runtime) SetOnInstanceClosedCallback(fn func(pluginID, instanceGen string)) {
-	if rt == nil {
-		return
-	}
-	rt.mu.Lock()
-	rt.onInstanceClosed = fn
-	rt.mu.Unlock()
-}
-
 func (rt *Runtime) reportError(op string, err error) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
@@ -361,7 +355,7 @@ func (rt *Runtime) StartAsync(ctx context.Context) {
 	}()
 }
 
-// Close 在应用退出前有界关闭宿主与合批器，回收全部子进程与观察流定时器。
+// Close 在应用退出前有界关闭宿主与合批器，回收全部子进程、活跃租约与观察流定时器。
 func (rt *Runtime) Close(ctx context.Context) error {
 	if rt == nil || rt.host == nil {
 		return nil
@@ -370,5 +364,7 @@ func (rt *Runtime) Close(ctx context.Context) error {
 	if rt.baseCancel != nil {
 		rt.baseCancel()
 	}
-	return rt.host.Close(ctx)
+	err := rt.host.Close(ctx)
+	rt.closeAllLeases()
+	return err
 }

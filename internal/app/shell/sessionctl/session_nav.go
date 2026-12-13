@@ -119,6 +119,11 @@ func (s *Controller) FocusPane(target *pane.ChatPane) {
 	}
 	a.SyncSessionModelAndEffortOnSwitch()
 	sidebarproj.OnWorkspaceChanged(a, s.SidebarProj)
+	if s.OnSplitPaneFocusChanged != nil {
+		s.OnSplitPaneFocusChanged(sessionID)
+	} else {
+		a.SyncSplitOnPaneFocusChanged(sessionID)
+	}
 	s.publishSessionMetaEvent(stateplugins.EventPaneFocusChanged, sessionID, target.ID)
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar, kit.DomainLayout, kit.DomainPanel)
 }
@@ -150,6 +155,11 @@ func (s *Controller) commitSessionSwitch(prevID, sessionID string, keepFocus boo
 	if prevID != sessionID {
 		s.publishSessionMetaEvent(stateplugins.EventSessionClosed, prevID, "")
 		s.publishSessionMetaEvent(stateplugins.EventSessionOpened, sessionID, "")
+		if s.OnSplitSessionOpened != nil {
+			s.OnSplitSessionOpened(sessionID)
+		} else {
+			a.SyncSplitOnSessionOpened(sessionID)
+		}
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar, kit.DomainLayout, kit.DomainPanel)
 }

@@ -86,7 +86,7 @@ func (rt *Runtime) syncManifestResources(cat pluginhost.Catalog) {
 
 	desired := make(map[string]map[string]string)
 	for _, p := range cat.Plugins {
-		if pluginapi.IsBuiltinNamespace(p.ID) || p.Status != pluginhost.StatusEnabled || p.UserDisabled || len(p.Resources) == 0 {
+		if isUntrustedBuiltinNamespaceSpoof(p) || p.Status != pluginhost.StatusEnabled || p.UserDisabled || len(p.Resources) == 0 {
 			continue
 		}
 		for _, decl := range p.Resources {
@@ -211,7 +211,7 @@ func (rt *Runtime) onCapStateChanged(pluginID, scope, sessionID, key string) {
 		defer cancel()
 
 		dataRaw, eventPayload := rt.buildStateChangedPayload(sctx, pid, wireScope, sid, k, rev)
-		if _, running := rt.host.RunningPID(pid); running {
+		if _, running := rt.host.InstanceGen(pid); running {
 			body := pluginapi.StateSyncBody{
 				Scope:     wireScope,
 				SessionID: sid,

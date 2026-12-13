@@ -82,8 +82,9 @@ type ExportFileResult struct {
 
 // DesktopOps 抽象 v2.2 桌面快捷键、原生屏幕采集/贴图、剪贴板写入与受控目录导出能力。
 type DesktopOps interface {
-	RegisterShortcut(ctx context.Context, pluginID, id, accelerator string) (ShortcutStatus, error)
-	UnregisterShortcut(ctx context.Context, pluginID, id string) error
+	RegisterShortcut(ctx context.Context, pluginID, id, accelerator string, instanceGen uint64) (ShortcutStatus, error)
+	UnregisterShortcut(ctx context.Context, pluginID, id string, instanceGen uint64) error
+	ReleaseShortcut(pluginID, id string, instanceGen uint64)
 	ShortcutStatus(ctx context.Context, pluginID, id string) (ShortcutStatus, error)
 
 	ScreenPermissionCheck(ctx context.Context) (ScreenPermission, error)
@@ -103,14 +104,15 @@ type DesktopOps interface {
 
 func registerDesktopHandlers(r *capimpl.Router, deps Deps) {
 	ops := deps.DesktopOps
+	regCleanup := deps.RegisterInstanceCleanup
 	registerAudited(r, deps, pluginapi.CapGlobalShortcut, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-		return handleGlobalShortcut(ctx, ops, req)
+		return handleGlobalShortcut(ctx, ops, regCleanup, req)
 	})
 	registerAudited(r, deps, pluginapi.CapScreenCapture, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
 		return handleScreenCapture(ctx, ops, req)
 	})
 	registerAudited(r, deps, pluginapi.CapScreenPin, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-		return handleScreenPin(ctx, ops, req)
+		return handleScreenPin(ctx, ops, regCleanup, req)
 	})
 	registerAudited(r, deps, pluginapi.CapClipboardWrite, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
 		return handleClipboardWrite(ctx, ops, req)
@@ -120,11 +122,17 @@ func registerDesktopHandlers(r *capimpl.Router, deps Deps) {
 	})
 }
 
-func handleGlobalShortcut(ctx context.Context, ops DesktopOps, req capgate.Request) (json.RawMessage, error) {
+func handleGlobalShortcut(
+	ctx context.Context,
+	ops DesktopOps,
+	regCleanup func(pluginID string, instanceGen uint64, key string, cleanup func()) bool,
+	req capgate.Request,
+) (json.RawMessage, error) {
 	if ops == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "global.shortcut host service unavailable")
 	}
 	pid := strings.TrimSpace(req.Caller.PluginID)
+	gen := req.Caller.InstanceGen
 	switch strings.TrimSpace(req.Action) {
 	case "register":
 		var in struct {
@@ -134,11 +142,35 @@ func handleGlobalShortcut(ctx context.Context, ops DesktopOps, req capgate.Reque
 		if err := DecodePayload(req.Payload, &in); err != nil {
 			return nil, err
 		}
-		if !IsSafeID(strings.TrimSpace(in.ID)) {
+		id := strings.TrimSpace(in.ID)
+		if !IsSafeID(id) {
 			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "global.shortcut register requires valid id")
 		}
-		res, err := ops.RegisterShortcut(ctx, pid, strings.TrimSpace(in.ID), strings.TrimSpace(in.Accelerator))
-		return marshalResult(ctx, res, `{}`, err)
+		cleanupKey := "screenhost.shortcut:" + id
+		var cleanup func()
+		if gen > 0 && regCleanup != nil {
+			cleanup = func() {
+				// 因为租约撤销可能在 UI 主线程停用插件时同步触发，所以必须走非阻塞且按代际精确校验的 ReleaseShortcut。
+				ops.ReleaseShortcut(pid, id, gen)
+			}
+			// 因为已撤销实例不得再触及主线程快捷键表，所以先预登记租约清理闭包作为准入守卫。
+			if !regCleanup(pid, gen, cleanupKey, cleanup) {
+				return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance stopped")
+			}
+		}
+		res, err := ops.RegisterShortcut(ctx, pid, id, strings.TrimSpace(in.Accelerator), gen)
+		if err != nil {
+			return nil, MapErr(ctx, err)
+		}
+		if gen > 0 && regCleanup != nil {
+			// 注册完成后复检租约（活跃态按 key 原地更新幂等，撤销态返回 false）：
+			// 若注册在途期间实例恰被撤销，立即补投非阻塞 ReleaseShortcut 回滚，防止已停用代际遗留热键。
+			if !regCleanup(pid, gen, cleanupKey, cleanup) {
+				ops.ReleaseShortcut(pid, id, gen)
+				return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance stopped")
+			}
+		}
+		return marshalResult(ctx, res, `{}`, nil)
 	case "unregister":
 		var in struct {
 			ID string `json:"id"`
@@ -146,10 +178,11 @@ func handleGlobalShortcut(ctx context.Context, ops DesktopOps, req capgate.Reque
 		if err := DecodePayload(req.Payload, &in); err != nil {
 			return nil, err
 		}
-		if !IsSafeID(strings.TrimSpace(in.ID)) {
+		id := strings.TrimSpace(in.ID)
+		if !IsSafeID(id) {
 			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "global.shortcut unregister requires valid id")
 		}
-		if err := ops.UnregisterShortcut(ctx, pid, strings.TrimSpace(in.ID)); err != nil {
+		if err := ops.UnregisterShortcut(ctx, pid, id, gen); err != nil {
 			return nil, MapErr(ctx, err)
 		}
 		return json.RawMessage(`{"ok":true}`), nil
@@ -207,7 +240,12 @@ func handleScreenCapture(ctx context.Context, ops DesktopOps, req capgate.Reques
 	}
 }
 
-func handleScreenPin(ctx context.Context, ops DesktopOps, req capgate.Request) (json.RawMessage, error) {
+func handleScreenPin(
+	ctx context.Context,
+	ops DesktopOps,
+	regCleanup func(pluginID string, instanceGen uint64, key string, cleanup func()) bool,
+	req capgate.Request,
+) (json.RawMessage, error) {
 	if ops == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "screen.pin host service unavailable")
 	}
@@ -225,6 +263,17 @@ func handleScreenPin(ctx context.Context, ops DesktopOps, req capgate.Request) (
 		pinID, err := ops.OpenPin(ctx, pid, in)
 		if err != nil {
 			return nil, MapErr(ctx, err)
+		}
+		if gen := req.Caller.InstanceGen; gen > 0 && regCleanup != nil {
+			closedPinID := pinID
+			if !regCleanup(pid, gen, "screenhost.pin:"+closedPinID, func() {
+				// 租约撤销时关闭该实例代际打开的贴图窗；若用户已提前手动关闭则按幂等忽略。
+				_ = ops.ClosePin(context.Background(), pid, closedPinID)
+			}) {
+				// 目标实例租约已撤销，立即回收刚创建的贴图窗防止窗口泄漏。
+				_ = ops.ClosePin(context.Background(), pid, closedPinID)
+				return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance stopped")
+			}
 		}
 		return MarshalJSON(map[string]string{"pinId": pinID})
 	case "close":

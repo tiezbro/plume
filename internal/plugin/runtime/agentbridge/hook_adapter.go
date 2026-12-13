@@ -90,7 +90,7 @@ func InterceptTimeout(hook pluginapi.InterceptorHook) time.Duration {
 // SyncPluginInterceptors 将插件最新声明的拦截器同步到 agent.Registry（经 RegisterPluginHook 零重复叠加并清理旧条目）。
 func (a *HookAdapter) SyncPluginInterceptors(pluginID string, decls []pluginapi.InterceptorDecl) {
 	pid := strings.TrimSpace(pluginID)
-	if a == nil || pid == "" || pluginapi.IsBuiltinNamespace(pid) {
+	if a == nil || pid == "" {
 		return
 	}
 	a.mu.Lock()
@@ -122,7 +122,7 @@ func (a *HookAdapter) SyncPluginInterceptors(pluginID string, decls []pluginapi.
 
 // RemovePluginInterceptors 卸载指定插件的全部拦截钩子并清理其熔断状态，不影响该插件的工具或其他钩子。
 func (a *HookAdapter) RemovePluginInterceptors(pluginID string) {
-	if pid := strings.TrimSpace(pluginID); a != nil && pid != "" && !pluginapi.IsBuiltinNamespace(pid) {
+	if pid := strings.TrimSpace(pluginID); a != nil && pid != "" {
 		a.SyncPluginInterceptors(pid, nil)
 		a.mu.Lock()
 		delete(a.breakers, pid)

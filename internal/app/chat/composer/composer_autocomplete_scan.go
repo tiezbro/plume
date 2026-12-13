@@ -16,7 +16,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/commands"
 	"plume/internal/infra/locales"
 )
@@ -398,7 +397,7 @@ func (a *view) guardUnsupportedCompactFor(sessionID, raw string) bool {
 		return false
 	}
 	model, ok := a.contextTargetModel(cmp.Or(sessionID, a.CurrentID))
-	if !ok || enginecaps.SupportsCompact(model) {
+	if !ok || model.EngineMeta().SupportsCompact() {
 		return false
 	}
 	name := cmp.Or(strings.TrimSpace(model.Provider), strings.TrimSpace(model.Name), model.Id)

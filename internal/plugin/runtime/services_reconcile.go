@@ -20,6 +20,12 @@ import (
 
 const serviceRestartTimeout = 15 * time.Second
 
+// isUntrustedBuiltinNamespaceSpoof 拦截非 OriginBuiltin 来源（如磁盘目录）伪造的 plume.* 命名空间，
+// 同时放行经 RegisterBuiltinContractPlugin 注册的 OriginBuiltin v2 契约插件进入完整运行时协调。
+func isUntrustedBuiltinNamespaceSpoof(p pluginhost.PluginEntry) bool {
+	return p.Origin != pluginhost.OriginBuiltin && pluginapi.IsBuiltinNamespace(p.ID)
+}
+
 func (rt *Runtime) syncSubsystems() {
 	rt.syncSubsystemsWithDisabled("")
 }
@@ -41,7 +47,7 @@ func (rt *Runtime) syncSubsystemsWithDisabled(explicitDisabledID string) {
 	seenIDs := make(map[string]struct{}, len(cat.Plugins))
 	nextActive := make(map[string]struct{}, len(cat.Plugins))
 	for _, p := range cat.Plugins {
-		if pluginapi.IsBuiltinNamespace(p.ID) {
+		if isUntrustedBuiltinNamespaceSpoof(p) {
 			continue
 		}
 		seenIDs[p.ID] = struct{}{}
@@ -79,15 +85,7 @@ func (rt *Runtime) syncPluginSubsystems(
 	ha *agentbridge.HookAdapter,
 	ph *extproviders.ProviderHub,
 ) {
-	if br != nil {
-		if active {
-			br.SyncPluginTools(p.ID, p.ToolDefs)
-			br.SetPluginEnabled(p.ID, true)
-		} else {
-			br.RemovePluginTools(p.ID)
-			br.SetPluginEnabled(p.ID, false)
-		}
-	}
+	rt.syncPluginBridgeTools(p, active, br)
 	if ha != nil {
 		if active && len(p.Interceptors) > 0 {
 			ha.SyncPluginInterceptors(p.ID, p.Interceptors)
@@ -150,13 +148,7 @@ func (rt *Runtime) pruneRemovedSubsystems(
 	rt.mu.RUnlock()
 	slices.Sort(removed)
 	for _, id := range removed {
-		if pluginapi.IsBuiltinNamespace(id) {
-			continue
-		}
-		if br != nil {
-			br.RemovePluginTools(id)
-			br.SetPluginEnabled(id, false)
-		}
+		rt.prunePluginBridgeTools(id, br)
 		if ha != nil {
 			ha.RemovePluginInterceptors(id)
 		}
@@ -254,7 +246,7 @@ func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) services.Transition
 		},
 	}}
 	for _, p := range cat.Plugins {
-		if pluginapi.IsBuiltinNamespace(p.ID) {
+		if isUntrustedBuiltinNamespaceSpoof(p) {
 			continue
 		}
 		enabled := (p.Status == pluginhost.StatusEnabled || p.DisabledCode == pluginapi.CodeDependencyMissing) && !p.UserDisabled

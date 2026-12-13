@@ -30,6 +30,9 @@ func attachManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], fn func(s
 	cat := rt.host.List()
 	seenIDs := make(map[string]struct{}, len(cat.Plugins))
 	for _, p := range cat.Plugins {
+		if isUntrustedBuiltinNamespaceSpoof(p) {
+			continue
+		}
 		seenIDs[p.ID] = struct{}{}
 		active := p.Status == pluginhost.StatusEnabled && !p.UserDisabled
 		syncManifestRules(rt, s, p.ID, active, p.UISlots, extract)

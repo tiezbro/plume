@@ -13,17 +13,19 @@ import (
 
 // Controller 封装主线程会话导航、草稿、引用与导出/附件编排。
 type Controller struct {
-	App               *state.App
-	SyncOpenPanels    func(force bool)
-	SyncStageGeometry func()
-	OnSessionLoaded   func(sessionID string)
-	SidebarProj       *sidebarproj.Host
-	SidebarSess       *sidebarsess.Host
-	DeskWin           *deskwin.Host
-	ChatComposer      *chatcomposer.Host
-	selectionWrites   map[selectionKey]*selectionWrites
-	selectionRevision uint64
-	reloadGeneration  uint64
+	App                     *state.App
+	SyncOpenPanels          func(force bool)
+	SyncStageGeometry       func()
+	OnSessionLoaded         func(sessionID string)
+	OnSplitPaneFocusChanged func(sessionID string)
+	OnSplitSessionOpened    func(sessionID string)
+	SidebarProj             *sidebarproj.Host
+	SidebarSess             *sidebarsess.Host
+	DeskWin                 *deskwin.Host
+	ChatComposer            *chatcomposer.Host
+	selectionWrites         map[selectionKey]*selectionWrites
+	selectionRevision       uint64
+	reloadGeneration        uint64
 
 	lastTitleSID map[string]string
 }

@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -54,6 +57,92 @@ func (rt *Runtime) StagedUIAssets(pluginID string) (dir, generation string, asse
 		return "", "", nil, false
 	}
 	return rt.host.StagedUIAssets(pluginID)
+}
+
+// OpenUIAsset 尝试从已注册内置契约插件的 UIFiles fs.FS 打开只读 UI 静态资源；
+// 非内置契约插件或未绑定 UIFiles 时返回 ok=false，由上层继续读取外部插件 staging 目录。
+func (rt *Runtime) OpenUIAsset(pluginID, relPath string) (rc io.ReadCloser, size int64, ok bool, err error) {
+	if rt == nil || rt.host == nil {
+		return nil, 0, false, nil
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return nil, 0, false, nil
+	}
+	fsys, assets, isBuiltin := rt.host.BuiltinUIAssetsFS(pid)
+	cleanRel := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
+	if !pluginapi.IsSafeRelativePath(cleanRel) {
+		if !isBuiltin || fsys == nil {
+			return nil, 0, false, nil
+		}
+		return nil, 0, true, fmt.Errorf("unsafe ui asset path: %w", fs.ErrPermission)
+	}
+	if !isBuiltin || fsys == nil {
+		return nil, 0, false, nil
+	}
+
+	var candidates []string
+	if len(assets) > 0 {
+		prefixed := cleanRel
+		if !strings.HasPrefix(prefixed, "ui/") {
+			prefixed = "ui/" + cleanRel
+		}
+		matched := ""
+		for _, a := range assets {
+			if ap := strings.TrimSpace(a.Path); pluginapi.IsSafeRelativePath(ap) && (ap == cleanRel || ap == prefixed) {
+				matched = ap
+				break
+			}
+		}
+		if matched == "" {
+			return nil, 0, true, fs.ErrNotExist
+		}
+		candidates = append(candidates, matched)
+		if stripped := strings.TrimPrefix(matched, "ui/"); stripped != matched && pluginapi.IsSafeRelativePath(stripped) {
+			candidates = append(candidates, stripped)
+		}
+	} else {
+		candidates = append(candidates, cleanRel)
+		if strings.HasPrefix(cleanRel, "ui/") {
+			if stripped := strings.TrimPrefix(cleanRel, "ui/"); pluginapi.IsSafeRelativePath(stripped) {
+				candidates = append(candidates, stripped)
+			}
+		} else {
+			if prefixed := "ui/" + cleanRel; pluginapi.IsSafeRelativePath(prefixed) {
+				candidates = append(candidates, prefixed)
+			}
+		}
+	}
+
+	var lastErr error
+	for _, cand := range candidates {
+		f, openErr := fsys.Open(cand)
+		if openErr != nil {
+			lastErr = openErr
+			continue
+		}
+		info, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close() // 只读 fs.FS 文件句柄关闭失败无可恢复动作
+			return nil, 0, true, statErr
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			_ = f.Close() // 拒绝目录或非常规资源并回收句柄
+			return nil, 0, true, fmt.Errorf("ui asset %q is not a regular file: %w", cand, fs.ErrPermission)
+		}
+		if info.Size() < 0 || info.Size() > pluginapi.MaxUIAssetsTotalBytes {
+			_ = f.Close() // 超出单个 UI 资产上限时立即关闭并报错
+			return nil, info.Size(), true, pluginapi.NewError(
+				pluginapi.CodeQuotaExceeded,
+				fmt.Sprintf("ui asset exceeds %d byte limit", pluginapi.MaxUIAssetsTotalBytes),
+			)
+		}
+		return f, info.Size(), true, nil
+	}
+	if lastErr != nil && !errors.Is(lastErr, fs.ErrNotExist) {
+		return nil, 0, true, lastErr
+	}
+	return nil, 0, true, fs.ErrNotExist
 }
 
 // OnAction 异步在后台核对实例代际并派发原生轻槽位 UI 动作，绝不在主 UI 线程阻塞等待 IPC。

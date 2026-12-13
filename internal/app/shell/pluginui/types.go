@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"net/url"
 	"slices"
 	"strings"
@@ -126,6 +127,7 @@ type ExternalSlotEntry struct {
 type BridgeReceiver interface {
 	AuthorizeCallerPage(pluginID, surfaceID string, caller *mygo.Page) bool
 	ResolveStagedFile(pluginID, surfaceID, relPath string) (absPath string, allowed bool)
+	OpenUIAsset(pluginID, surfaceID, relPath string) (rc io.ReadCloser, size int64, status int)
 	ResolveThemeCSS(pluginID, surfaceID string) string
 	ResolveDocumentFile(pluginID, surfaceID, requestedPath string) (absPath string, allowed bool)
 	ResolveMediaFile(pluginID, surfaceID, mediaRef string) (absPath, mimeType string, err error)
@@ -136,6 +138,7 @@ type BridgeReceiver interface {
 // RuntimeFacade 抽象 pluginui 依赖的最小外部插件运行时能力，支持无头测试注入假后端。
 type RuntimeFacade interface {
 	StagedUIAssets(pluginID string) (dir, generation string, assets []pluginapi.AssetDigest, ok bool)
+	OpenUIAsset(pluginID, relPath string) (rc io.ReadCloser, size int64, ok bool, err error)
 	MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, error)
 	UnmountUI(ctx context.Context, pluginID string, body pluginapi.UIUnmountBody) error
 	InvokeUIRPC(ctx context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
@@ -150,6 +153,7 @@ type surfaceInstance struct {
 	handle      WebViewHandle
 	page        *mygo.Page
 	mountCancel context.CancelFunc
+	mountSeq    uint64
 	visible     bool
 	height      float32
 	lastUsedSeq uint64

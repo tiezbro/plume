@@ -21,18 +21,21 @@ import (
 	pluginruntime "plume/internal/plugin/runtime"
 )
 
-func TestShouldCloseScreenHostOnInstanceClosed(t *testing.T) {
-	if shouldCloseScreenHostOnInstanceClosed("ext.demo", "inst:ext.demo:1", 2) {
-		t.Fatal("过期代际退出回调不应触发 screenHost.ClosePlugin")
+func TestShouldClearPluginNativeMountsOnInstanceStopped(t *testing.T) {
+	if shouldClearPluginNativeMountsOnInstanceStopped(1, 2) {
+		t.Fatal("过期代际停止回调不应触发 ClearNativeMounts")
 	}
-	if shouldCloseScreenHostOnInstanceClosed("ext.demo", "", 2) {
-		t.Fatal("存在活跃实例时空的退出代际不应触发 screenHost.ClosePlugin")
+	if shouldClearPluginNativeMountsOnInstanceStopped(0, 2) {
+		t.Fatal("存在活跃实例时零代际停止回调不应误伤新活跃实例")
 	}
-	if !shouldCloseScreenHostOnInstanceClosed("ext.demo", "inst:ext.demo:2", 2) {
-		t.Fatal("当前活跃代际退出应触发 screenHost.ClosePlugin")
+	if !shouldClearPluginNativeMountsOnInstanceStopped(2, 2) {
+		t.Fatal("当前活跃代际停止应正常触发 ClearNativeMounts")
 	}
-	if !shouldCloseScreenHostOnInstanceClosed("ext.demo", "inst:ext.demo:1", 0) {
-		t.Fatal("已无活跃实例时应正常触发 screenHost.ClosePlugin 清理")
+	if !shouldClearPluginNativeMountsOnInstanceStopped(1, 0) {
+		t.Fatal("已无活跃实例时应正常触发原生槽位挂载状态清理")
+	}
+	if !shouldClearPluginNativeMountsOnInstanceStopped(0, 0) {
+		t.Fatal("无活跃实例且停止代际为 0 时应允许兜底清理")
 	}
 }
 

@@ -144,7 +144,7 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 			ui.DynamicOn(func() bool {
 				_ = st.pageRev.Get()
 				cur := liveItem()
-				return cur.Source == stateplugins.SourceBuiltin && cur.Status != stateplugins.StatusEnabled
+				return cur.Source == stateplugins.SourceBuiltin && !cur.DesiredEnabled
 			}, func(disabledHint bool) {
 				if disabledHint {
 					buildPluginDetailDisabledHint(m, item)
@@ -182,7 +182,7 @@ func buildPluginDetailTitleLine(m locales.Messages, item stateplugins.PluginOver
 			}
 			ui.Text(ver).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
 		}
-		statusLabel, statusTone := pluginStatusBadge(item.Status, m)
+		statusLabel, statusTone := pluginPhaseBadge(item, m)
 		display.Badge(display.BadgeSpec{Text: func() string { return statusLabel }, Tone: statusTone, Dot: true})
 		if item.Source == stateplugins.SourceBuiltin {
 			if cat := pluginCategoryLabel(item.Category, m); cat != "" {

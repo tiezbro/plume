@@ -50,7 +50,11 @@ func ResolveCatalogItemState(
 
 	src, hasSrc := findResolvedPluginSource(sources, entry.ID)
 	meta, hasMeta := pluginMeta[entry.ID]
-	metaPresent := hasMeta && (strings.TrimSpace(meta.Dir) != "" || strings.TrimSpace(meta.Origin) != "" || strings.TrimSpace(meta.Status) != "")
+	metaPresent := hasMeta && (strings.TrimSpace(meta.Dir) != "" ||
+		strings.TrimSpace(meta.Origin) != "" ||
+		strings.TrimSpace(meta.Status) != "" ||
+		strings.TrimSpace(meta.Phase) != "" ||
+		meta.DesiredEnabled)
 	if !marketInstalled && !hasSrc && !metaPresent {
 		return CatalogItemState{}
 	}
@@ -63,18 +67,39 @@ func ResolveCatalogItemState(
 		CanUpdate: marketInstalled && marketActive && snap.IsOutdated(entry) && entry.CanDirectInstall(),
 	}
 	if hasMeta {
-		switch strings.ToLower(strings.TrimSpace(meta.Status)) {
-		case "disabled":
-			out.Disabled = true
-		case "unavailable":
+		status := strings.ToLower(strings.TrimSpace(meta.Status))
+		phase := strings.ToLower(strings.TrimSpace(meta.Phase))
+		switch phase {
+		case "faulted", "degraded":
 			if meta.LocalTrustPending {
 				out.PendingTrust = true
 			} else {
 				out.Failed = true
 			}
-		case "":
+		case "stopped":
 			if meta.LocalTrustPending {
 				out.PendingTrust = true
+			} else if !meta.DesiredEnabled && status != "enabled" {
+				out.Disabled = true
+			}
+		case "ready", "starting":
+			if meta.LocalTrustPending {
+				out.PendingTrust = true
+			}
+		default:
+			switch status {
+			case "disabled":
+				out.Disabled = true
+			case "unavailable":
+				if meta.LocalTrustPending {
+					out.PendingTrust = true
+				} else {
+					out.Failed = true
+				}
+			case "":
+				if meta.LocalTrustPending {
+					out.PendingTrust = true
+				}
 			}
 		}
 	}

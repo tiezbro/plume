@@ -30,6 +30,7 @@ type (
 	PluginOrigin      = trust.PluginOrigin
 	PluginRoot        = trust.PluginRoot
 	PluginStatus      = trust.PluginStatus
+	RuntimePhase      = trust.RuntimePhase
 	QualifiedTool     = trust.QualifiedTool
 	PluginEntry       = trust.PluginEntry
 	Catalog           = trust.Catalog
@@ -54,6 +55,11 @@ const (
 	OriginMarket                  = trust.OriginMarket
 	StatusEnabled                 = trust.StatusEnabled
 	StatusDisabled                = trust.StatusDisabled
+	PhaseStopped                  = trust.PhaseStopped
+	PhaseStarting                 = trust.PhaseStarting
+	PhaseReady                    = trust.PhaseReady
+	PhaseDegraded                 = trust.PhaseDegraded
+	PhaseFaulted                  = trust.PhaseFaulted
 	MaxBinaryBytes                = trust.MaxBinaryBytes
 	DevAllowUnsignedEnv           = trust.DevAllowUnsignedEnv
 	LocalTrustReasonRequired      = trust.LocalTrustReasonRequired
@@ -96,14 +102,14 @@ type Config struct {
 	CircuitThreshold    int
 	CloseBudget         time.Duration
 
-	OnToolsSync        func(pluginID string, tools []pluginapi.ToolDef)
+	OnToolsSync        func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)
 	OnHostAction       func(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
 	OnUIHTMLPublish    func(pluginID string, body pluginapi.UIPublishBody)
 	OnServiceCall      func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
 	OnProviderChanged  func(pluginID string, body pluginapi.ProviderChangedBody)
 	OnStateSync        func(pluginID string, body pluginapi.StateSyncBody)
-	OnInstanceClosed   func(pluginID, instanceGen string)
 	OnInstanceStopped  func(pluginID string, instanceGen uint64)
+	OnCatalogChanged   func()
 	OnDiagnostic       func(op, pluginID string, err error)
 	InitialEnabledFn   func(pluginID string) bool
 	NodeBinaryResolver func(context.Context) (string, error)
@@ -217,14 +223,14 @@ type Host struct {
 
 	cbMu               sync.RWMutex
 	capRouter          capgate.Router
-	onToolsSync        func(pluginID string, tools []pluginapi.ToolDef)
+	onToolsSync        func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)
 	onHostAction       func(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
 	onUIHTMLPublish    func(pluginID string, body pluginapi.UIPublishBody)
 	onServiceCall      func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
 	onProviderChanged  func(pluginID string, body pluginapi.ProviderChangedBody)
 	onStateSync        func(pluginID string, body pluginapi.StateSyncBody)
-	onInstanceClosed   func(pluginID, instanceGen string)
 	onInstanceStopped  func(pluginID string, instanceGen uint64)
+	onCatalogChanged   func()
 	onDiagnostic       func(op, pluginID string, err error)
 	nodeBinaryResolver func(context.Context) (string, error)
 
@@ -233,12 +239,14 @@ type Host struct {
 
 	mu               sync.RWMutex
 	snapshotSeq      uint64
+	builtinSpecs     map[string]*builtinSpecRecord
 	externals        map[string]*externalPlugin
 	catalog          Catalog
 	serviceConflicts map[string]string
-	reservedProcs    int // 原子追踪从 Starting 入口直至 child.Wait() 结束的全局进程名额
+	reservedProcs    int // 原子追踪从 Starting 入口直至外部子进程 child.Wait() 结束的全局外部进程名额
 	allInsts         map[*runningInstance]struct{}
 	zeroProcsCh      chan struct{}
+	zeroInstsCh      chan struct{}
 	closeStarted     bool
 	closeDone        chan struct{}
 	closeErrs        []error
@@ -360,10 +368,11 @@ func New(cfg Config) *Host {
 		onServiceCall:      cfg.OnServiceCall,
 		onProviderChanged:  cfg.OnProviderChanged,
 		onStateSync:        cfg.OnStateSync,
-		onInstanceClosed:   cfg.OnInstanceClosed,
 		onInstanceStopped:  cfg.OnInstanceStopped,
+		onCatalogChanged:   cfg.OnCatalogChanged,
 		onDiagnostic:       cfg.OnDiagnostic,
 		nodeBinaryResolver: cfg.NodeBinaryResolver,
+		builtinSpecs:       make(map[string]*builtinSpecRecord),
 		externals:          make(map[string]*externalPlugin),
 		serviceConflicts:   make(map[string]string),
 		allInsts:           make(map[*runningInstance]struct{}),

@@ -12,7 +12,6 @@ import (
 
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
@@ -348,7 +347,7 @@ func TestQueueDequeueBumpsOpGenPreventsStaleRollbackResurrection(t *testing.T) {
 		}
 
 		tc, _, a, st, updates, engModel := newEngineTestHarness(t, runner)
-		sum, err := st.CreateWithOptions(ctx, session.CreateOptions{Model: engModel.Id, HarnessID: enginecaps.HarnessID(engModel)})
+		sum, err := st.CreateWithOptions(ctx, session.CreateOptions{Model: engModel.Id, HarnessID: engModel.EngineMeta().HarnessID()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -418,7 +417,7 @@ func TestQueueDequeueBumpsOpGenPreventsStaleRollbackResurrection(t *testing.T) {
 
 		tc, _, a, st, updates, engModel := newEngineTestHarness(t, runner)
 		bus := a.RT.Agent.DeliveryBus()
-		sum, err := st.CreateWithOptions(ctx, session.CreateOptions{Model: engModel.Id, HarnessID: enginecaps.HarnessID(engModel)})
+		sum, err := st.CreateWithOptions(ctx, session.CreateOptions{Model: engModel.Id, HarnessID: engModel.EngineMeta().HarnessID()})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -23,6 +23,7 @@ import (
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	deskoverlays "plume/internal/app/desktop/overlays"
+	deskstage "plume/internal/app/desktop/stage"
 	deskupdater "plume/internal/app/desktop/updater"
 	deskwin "plume/internal/app/desktop/windows"
 	panelfiles "plume/internal/app/panel/files"
@@ -93,6 +94,7 @@ type desktopHosts struct {
 	bridge     deskbridge.Host
 	onboarding deskonboarding.Host
 	overlays   deskoverlays.Host
+	stage      deskstage.Host
 	updater    deskupdater.Host
 	windows    deskwin.Host
 }
@@ -113,6 +115,7 @@ type app struct {
 	state.App
 	sessions               *sessionctl.Controller
 	turns                  *turnctl.Controller
+	stage                  *deskstage.Controller
 	overlayBuilders        deskoverlays.OverlayBuilders
 	settings               settingsHosts
 	panels                 panelHosts
@@ -138,6 +141,8 @@ type app struct {
 func newApp(dataDir string, store *session.Store, pref state.Preferences, update func(fn func())) *app {
 	pref.SidebarWidth = state.NormalizeSidebarWidth(pref.SidebarWidth)
 	pref.PanelWidth = state.NormalizePanelWidth(pref.PanelWidth)
+	migratedSplit := pref.MigrateSplitViewPref()
+	migratedNativeUI := pref.MigrateNativeUIPref()
 
 	var a *app
 	rt := state.NewRuntime(state.RuntimeOptions{
@@ -206,6 +211,10 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	})
 	a.Composer.InitDefaults()
 	a.EnsurePanes()
+	a.EnsureSplitStage()
+	if migratedSplit || migratedNativeUI {
+		a.SavePreferences()
+	}
 	a.AgentRuntime.Workflow.EnsureInit()
 	a.AgentRuntime.Workflow.FileChanges = rt.Data.FileChanges
 	a.sessions = sessionctl.New(&a.App)
@@ -218,8 +227,16 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	if store != nil {
 		reg := agent.NewRegistry()
 		tools.RegisterBuiltins(reg)
+		reg.RegisterTool(agent.NewNativeUIHelpTool())
+		reg.RegisterHook(agent.NewNativeUIHook(rt.Data.NativeUIDiags, func() bool {
+			return rt.Config().NativeUIEnabled()
+		}))
 		skinstudio.RegisterTool(reg, a.SkinStudio.Store)
 		rt.Agent = agent.NewKernel(store, reg)
+		rt.Agent.SetSessionToolFilter(agent.NativeUISessionToolFilter(
+			func() bool { return rt.Config().NativeUIEnabled() },
+			a.IsTopLevelSession,
+		))
 		rt.Agent.SetAlwaysAllowStore(rt.Data.AlwaysAllow)
 		rt.Agent.SetPresetStore(rt.Data.PromptPresets)
 		rt.Agent.SetScratchManager(rt.Data.ScratchMgr)
@@ -367,7 +384,8 @@ func (a *app) installedPluginMetaMap() map[string]turnhost.InstalledPluginMeta {
 		}
 		out[e.ID] = turnhost.InstalledPluginMeta{
 			ID: e.ID, Dir: e.Dir, Origin: e.Origin, Runtime: e.Runtime,
-			Status: e.Status, Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
+			Status: e.Status, DesiredEnabled: e.DesiredEnabled, Phase: e.Phase,
+			Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
 			Capabilities: append([]string(nil), e.Capabilities...),
 			HasSettings:  e.HasSettings, LocalTrustPending: e.LocalTrustPending,
 			ServiceConflicts: conflicts,

@@ -7,6 +7,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	pluginruntime "plume/internal/plugin/runtime"
 )
 
 func TestPublishTurnFinishedNotifiesSidebarDomain(t *testing.T) {
@@ -29,5 +30,21 @@ func TestPublishTurnFinishedNotifiesSidebarDomain(t *testing.T) {
 	}
 	if len(gotEvents) != 1 || gotEvents[0].Kind != stateplugins.EventTurnFinished || gotEvents[0].Outcome != "completed" {
 		t.Fatalf("PublishTurnFinished 应广播 EventTurnFinished，got=%+v", gotEvents)
+	}
+}
+
+func TestMapExternalOverviewPreservesDesiredEnabledAndPhase(t *testing.T) {
+	ov := mapExternalOverview(pluginruntime.ExternalPluginEntry{
+		ID:             "vendor.faulty",
+		Name:           "Faulty Worker",
+		Version:        "1.0.0",
+		Status:         "unavailable",
+		DesiredEnabled: true,
+		Phase:          "faulted",
+		Reason:         "process_exited: crash",
+		CanDisable:     true,
+	})
+	if !ov.DesiredEnabled || ov.Phase != "faulted" || ov.Status != stateplugins.StatusUnavailable || ov.Reason != "process_exited: crash" {
+		t.Fatalf("mapExternalOverview 必须透传 DesiredEnabled 与 Phase，got=%+v", ov)
 	}
 }

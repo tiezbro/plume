@@ -60,6 +60,8 @@ func mapExternalOverview(e pluginruntime.ExternalPluginEntry) stateplugins.Plugi
 		Source:            stateplugins.SourceExternal,
 		Category:          stateplugins.CategoryExtension,
 		Status:            mapExternalStatus(e.Status),
+		DesiredEnabled:    e.DesiredEnabled,
+		Phase:             e.Phase,
 		Reason:            e.Reason,
 		CanDisable:        e.CanDisable,
 		HasSettings:       e.HasSettings,

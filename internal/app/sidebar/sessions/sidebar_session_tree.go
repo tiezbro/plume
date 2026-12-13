@@ -59,12 +59,10 @@ func (a *view) sidebarGroups() *state.SidebarGroupsCache {
 	for _, id := range paneVis {
 		sig = kit.FnvMixString(sig, "pane:"+id)
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		stageVis := a.RT.Ext.Plugins.VisibleStageSessionIDs()
-		sig = kit.FnvMixUint64(sig, uint64(len(stageVis)))
-		for _, id := range stageVis {
-			sig = kit.FnvMixString(sig, "stage:"+id)
-		}
+	stageVis := a.VisibleStageSessionIDs()
+	sig = kit.FnvMixUint64(sig, uint64(len(stageVis)))
+	for _, id := range stageVis {
+		sig = kit.FnvMixString(sig, "stage:"+id)
 	}
 	sig = kit.FnvMixUint64(sig, uint64(a.SavedDraftCount()))
 	for _, item := range a.Sessions {

@@ -90,13 +90,6 @@ func (p *fullStubPlugin) AllowToolForSession(sessionID, _ string) bool {
 	return p.blockedSessID == "" || sessionID != p.blockedSessID
 }
 
-func (p *fullStubPlugin) IsStageActive() bool         { return p.stageActive }
-func (p *fullStubPlugin) ActiveSessionID() string     { return p.activeSessID }
-func (p *fullStubPlugin) VisibleSessionIDs() []string { return slices.Clone(p.visibleSess) }
-func (p *fullStubPlugin) BuildStageBody(_, _ float32, _ func(PaneRenderReq)) bool {
-	return p.stageActive
-}
-
 func (p *fullStubPlugin) SessionBadges(_ SidebarSessionReq, _ locales.Messages) []SidebarBadge {
 	return []SidebarBadge{{Key: p.manifest.ID, Label: p.manifest.ID}}
 }
@@ -189,7 +182,7 @@ func TestRegistryRegistrationValidation(t *testing.T) {
 		}
 	}
 
-	okPlugin := &fullStubPlugin{manifest: BuiltinManifest{ID: "plume.split-view", DefaultEnabled: true, CanDisable: true}}
+	okPlugin := &fullStubPlugin{manifest: BuiltinManifest{ID: "plume.side-chat", DefaultEnabled: true, CanDisable: true}}
 	if err := reg.Register(okPlugin); err != nil {
 		t.Fatalf("valid plugin register failed: %v", err)
 	}
@@ -272,14 +265,25 @@ func TestRegistryLifecycleHotToggleAndCanDisable(t *testing.T) {
 		t.Fatal("failed activation must leave plugin disabled")
 	}
 	cat := reg.Catalog(locales.Messages{})
-	var foundScheduled PluginOverview
+	var foundScheduled, foundLocked, foundSide PluginOverview
 	for _, ov := range cat {
-		if ov.ID == "plume.scheduled" {
+		switch ov.ID {
+		case "plume.scheduled":
 			foundScheduled = ov
+		case "plume.core-locked":
+			foundLocked = ov
+		case "plume.side-chat":
+			foundSide = ov
 		}
 	}
-	if foundScheduled.Status != StatusUnavailable || foundScheduled.Reason != "init failed" {
-		t.Fatalf("expected unavailable status with reason, got %+v", foundScheduled)
+	if foundScheduled.Status != StatusUnavailable || foundScheduled.DesiredEnabled || foundScheduled.Phase != "faulted" || foundScheduled.Reason != "init failed" {
+		t.Fatalf("expected unavailable/faulted status with reason, got %+v", foundScheduled)
+	}
+	if !foundLocked.DesiredEnabled || foundLocked.Phase != "ready" {
+		t.Fatalf("expected core-locked DesiredEnabled=true Phase=ready, got %+v", foundLocked)
+	}
+	if foundSide.DesiredEnabled || foundSide.Phase != "stopped" {
+		t.Fatalf("expected side-chat DesiredEnabled=false Phase=stopped, got %+v", foundSide)
 	}
 
 	var nilErr error
@@ -379,12 +383,6 @@ func TestRegistryDeterministicOrderCatalogAndEvents(t *testing.T) {
 	}
 
 	// 验证各 Contributor 确定性派发。
-	if got := reg.ActiveStageSessionID(); got != "sess-a" {
-		t.Fatalf("ActiveStageSessionID = %q, want sess-a", got)
-	}
-	if vis := reg.VisibleStageSessionIDs(); !slices.Equal(vis, []string{"sess-a", "sess-b"}) {
-		t.Fatalf("VisibleStageSessionIDs = %v", vis)
-	}
 	if badges := reg.SidebarBadges(SidebarSessionReq{SessionID: "s1"}, locales.Messages{}); len(badges) != 3 || badges[0].Key != "plume.alpha" {
 		t.Fatalf("unexpected badges: %+v", badges)
 	}

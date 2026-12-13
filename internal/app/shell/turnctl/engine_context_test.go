@@ -3,7 +3,7 @@ package turnctl
 import (
 	"context"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	turnengine "plume/internal/app/shell/turnctl/engine"
+	turnengine "plume/internal/plugin/engine"
 	"slices"
 	"strings"
 	"testing"

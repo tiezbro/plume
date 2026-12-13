@@ -17,7 +17,6 @@ import (
 
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	coreproviders "plume/internal/core/providers"
@@ -161,12 +160,12 @@ func TestRebuildModelsSynthesizesDirectMagpieAndExternalAgents(t *testing.T) {
 	}
 
 	direct, ok := byID["openai/gpt-5"]
-	if !ok || direct.EngineModelMode != pluginapi.EngineModelModeHostModels || !enginecaps.CanDirectAPI(direct) || !direct.EngineCaps.Compact {
+	if !ok || direct.EngineModelMode != pluginapi.EngineModelModeHostModels || !direct.EngineMeta().CanDirectAPI() || !direct.EngineCaps.Compact {
 		t.Fatalf("直连 API 模型能力矩阵不符：%+v", direct)
 	}
 
 	mp, ok := byID["magpie/claude-sonnet-4"]
-	if !ok || mp.EngineModelMode != pluginapi.EngineModelModeHostModels || !enginecaps.CanDirectAPI(mp) || !mp.EngineCaps.Compact || !mp.EngineCaps.AutoTitle || len(mp.NativeTools) == 0 {
+	if !ok || mp.EngineModelMode != pluginapi.EngineModelModeHostModels || !mp.EngineMeta().CanDirectAPI() || !mp.EngineCaps.Compact || !mp.EngineCaps.AutoTitle || len(mp.NativeTools) == 0 {
 		t.Fatalf("Magpie 模型必须自动挂载 host_models 与默认内置 Harness 能力位：%+v", mp)
 	}
 
@@ -176,7 +175,7 @@ func TestRebuildModelsSynthesizesDirectMagpieAndExternalAgents(t *testing.T) {
 	}
 	if codex.AgentID != "codex" || codex.PluginID != "com.plume.codex" || codex.ProviderID != "codex" ||
 		codex.EngineModelMode != pluginapi.EngineModelModeOwnModels || codex.EngineIcon != "codex" ||
-		codex.Route != "" || enginecaps.CanDirectAPI(codex) || !enginecaps.IsExternalEngine(codex) ||
+		codex.Route != "" || codex.EngineMeta().CanDirectAPI() || !codex.EngineMeta().IsExternalEngine() ||
 		!codex.EngineCaps.MCPBridge || !codex.EngineCaps.SessionLock || codex.EngineCaps.Compact ||
 		!slices.Equal(codex.NativeTools, []string{"shell", "file_edit"}) {
 		t.Fatalf("外部引擎 ComposerModel 元数据不符：%+v", codex)

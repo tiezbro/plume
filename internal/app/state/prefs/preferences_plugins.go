@@ -10,6 +10,10 @@ import (
 )
 
 const (
+	// SplitViewMigratedPluginID 是旧内置分屏插件在 Plugins 持久化表中的历史键名，仅用于一次性无损迁移。
+	SplitViewMigratedPluginID = "plume.split-view"
+	// NativeUIMigratedPluginID 是旧内置原生界面块插件在 Plugins 持久化表中的历史键名，仅用于一次性无损迁移。
+	NativeUIMigratedPluginID = "plume.native-ui"
 	// DefaultChatSplitRatio 是双会话分屏未配置时的默认左右宽度占比。
 	DefaultChatSplitRatio float32 = 0.5
 	// MinChatSplitRatio 是双会话分屏允许的最小左屏占比。
@@ -17,6 +21,72 @@ const (
 	// MaxChatSplitRatio 是双会话分屏允许的最大左屏占比。
 	MaxChatSplitRatio float32 = 0.8
 )
+
+// IsSplitViewEnabled 返回是否启用双会话分屏舞台能力（缺省 nil 表示开启）。
+func (p Preferences) IsSplitViewEnabled() bool {
+	return p.SplitViewEnabled == nil || *p.SplitViewEnabled
+}
+
+// SetSplitViewEnabled 显式设置双会话分屏舞台开关状态。
+func (p *Preferences) SetSplitViewEnabled(enabled bool) {
+	if p == nil {
+		return
+	}
+	p.SplitViewEnabled = BoolPtr(enabled)
+}
+
+// MigrateSplitViewPref 将历史 Plugins["plume.split-view"].Enabled 启停意图幂等一次性迁移至 SplitViewEnabled，
+// 清理旧插件键并完整保留其他插件记录；仅当实际发生迁移或旧键清理时返回 true。
+func (p *Preferences) MigrateSplitViewPref() bool {
+	if p == nil || len(p.Plugins) == 0 {
+		return false
+	}
+	old, ok := p.Plugins[SplitViewMigratedPluginID]
+	if !ok {
+		return false
+	}
+	if p.SplitViewEnabled == nil && old.Enabled != nil {
+		p.SplitViewEnabled = BoolPtr(*old.Enabled)
+	}
+	delete(p.Plugins, SplitViewMigratedPluginID)
+	if len(p.Plugins) == 0 {
+		p.Plugins = nil
+	}
+	return true
+}
+
+// IsNativeUIEnabled 返回是否启用原生界面块（```ui）与 :followup 下一步建议能力（缺省 nil 表示开启）。
+func (p Preferences) IsNativeUIEnabled() bool {
+	return p.NativeUIEnabled == nil || *p.NativeUIEnabled
+}
+
+// SetNativeUIEnabled 显式设置原生界面块与 :followup 开关状态。
+func (p *Preferences) SetNativeUIEnabled(enabled bool) {
+	if p == nil {
+		return
+	}
+	p.NativeUIEnabled = BoolPtr(enabled)
+}
+
+// MigrateNativeUIPref 将历史 Plugins["plume.native-ui"].Enabled 启停意图幂等一次性迁移至 NativeUIEnabled，
+// 清理旧插件键并完整保留其他插件记录；仅当实际发生迁移或旧键清理时返回 true。
+func (p *Preferences) MigrateNativeUIPref() bool {
+	if p == nil || len(p.Plugins) == 0 {
+		return false
+	}
+	old, ok := p.Plugins[NativeUIMigratedPluginID]
+	if !ok {
+		return false
+	}
+	if p.NativeUIEnabled == nil && old.Enabled != nil {
+		p.NativeUIEnabled = BoolPtr(*old.Enabled)
+	}
+	delete(p.Plugins, NativeUIMigratedPluginID)
+	if len(p.Plugins) == 0 {
+		p.Plugins = nil
+	}
+	return true
+}
 
 // PluginPref 持久化单个内置插件的显式启停状态与专属 JSON 设置载荷。
 type PluginPref struct {

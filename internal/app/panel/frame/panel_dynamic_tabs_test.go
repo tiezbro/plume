@@ -18,14 +18,13 @@ import (
 )
 
 type stubDynamicPanelPlugin struct {
-	id             string
-	specs          []stateplugins.PluginPanelSpec
-	reqs           []stateplugins.PanelBodyReq
-	cleaned        []string
-	consumeEsc     bool
-	consumeCalls   int
-	deactivated    int
-	stageSessionID string
+	id           string
+	specs        []stateplugins.PluginPanelSpec
+	reqs         []stateplugins.PanelBodyReq
+	cleaned      []string
+	consumeEsc   bool
+	consumeCalls int
+	deactivated  int
 }
 
 func (p *stubDynamicPanelPlugin) Manifest() stateplugins.BuiltinManifest {
@@ -40,17 +39,6 @@ func (p *stubDynamicPanelPlugin) Activate(stateplugins.HostContext) error { retu
 func (p *stubDynamicPanelPlugin) Deactivate(context.Context) error {
 	p.deactivated++
 	return nil
-}
-func (p *stubDynamicPanelPlugin) IsStageActive() bool     { return p.stageSessionID != "" }
-func (p *stubDynamicPanelPlugin) ActiveSessionID() string { return p.stageSessionID }
-func (p *stubDynamicPanelPlugin) VisibleSessionIDs() []string {
-	if p.stageSessionID == "" {
-		return nil
-	}
-	return []string{p.stageSessionID}
-}
-func (p *stubDynamicPanelPlugin) BuildStageBody(float32, float32, func(stateplugins.PaneRenderReq)) bool {
-	return false
 }
 func (p *stubDynamicPanelPlugin) PanelSpecs(locales.Messages) []stateplugins.PluginPanelSpec {
 	return p.specs
@@ -95,8 +83,7 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 				Order:       20,
 			},
 		},
-		consumeEsc:     true,
-		stageSessionID: "sess-right",
+		consumeEsc: true,
 	}
 	if err := reg.Register(plug); err != nil {
 		t.Fatal(err)
@@ -107,7 +94,7 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 	}
 
 	a := &state.App{
-		CurrentID: "sess-left",
+		CurrentID: "sess-right",
 		Prefs:     state.Preferences{PanelWidth: 380},
 		Sessions: []session.Summary{
 			{ID: "sess-left", Title: "左会话", CWD: "/tmp/left"},
@@ -121,6 +108,7 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 		},
 		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
+	a.EnsureSplitStage().OpenSplit("sess-left", "sess-right", 1280)
 	h := &Host{
 		SyncCurrentSessionPanelPersistence: func() {},
 		PopoutPanelTab:                     func(int) {},

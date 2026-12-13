@@ -5,12 +5,12 @@ package builtin
 import (
 	"cmp"
 	"encoding/json"
-	"slices"
 	"strings"
 
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/state"
 	subnative "plume/internal/plugin/builtin/collab/subagents/native"
+	pluginengine "plume/internal/plugin/engine"
 	"plume/internal/plugin/runtime/extproviders"
 )
 
@@ -102,75 +102,13 @@ func BindNativeSubagentMetaResolver(regFn func() *extproviders.AgentRegistry) {
 // NormalizePlumeMCPToolName 将 Plume 本地 MCP 桥接暴露的工具名前缀（mcp__plume__ / mcp__plume_direct__）
 // 归一化为宿主原始工具名，以便对话流工具卡片与摘要格式化器无缝匹配。
 func NormalizePlumeMCPToolName(name string) (string, bool) {
-	trimmed := strings.TrimSpace(name)
-	for _, prefix := range []string{"mcp__plume_direct__", "mcp__plume-direct__", "mcp__plume__"} {
-		if strings.HasPrefix(trimmed, prefix) {
-			if bare := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix)); bare != "" {
-				return bare, true
-			}
-		}
-	}
-	return trimmed, false
+	return pluginengine.NormalizePlumeMCPToolName(name)
 }
 
 // ExternalEngineToolsPrompt 严格依据经差集过滤后实际暴露的宿主工具列表生成简洁路由指引，
 // 不硬编码假设外部引擎必然具备或缺少任何原生工具组。
 func ExternalEngineToolsPrompt(exposedTools []string) string {
-	have := make(map[string]bool, len(exposedTools))
-	names := make([]string, 0, len(exposedTools))
-	for _, raw := range exposedTools {
-		n := strings.TrimSpace(raw)
-		if n == "" || have[n] {
-			continue
-		}
-		have[n] = true
-		names = append(names, n)
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	slices.Sort(names)
-
-	lines := []string{
-		"<plume_orchestration_routing>",
-		"Plume host tools exposed over MCP for this session:",
-	}
-	handled := map[string]bool{}
-	if have["task"] {
-		line := "- Use Plume's `task` tool when delegating to Plume roles (such as `@explore`, `@review`, `@verify`, `@plan`, or custom `.plume/agents/` roles)."
-		handled["task"] = true
-		if have["stop_subagent"] {
-			line += " Use `stop_subagent` to cancel a running Plume sub-agent."
-			handled["stop_subagent"] = true
-		}
-		lines = append(lines, line)
-	} else if have["stop_subagent"] {
-		lines = append(lines, "- Use Plume's `stop_subagent` tool to cancel a running Plume sub-agent.")
-		handled["stop_subagent"] = true
-	}
-	if have["yield"] {
-		lines = append(lines, "- Use Plume's `yield` tool to return structured sub-agent output to the parent session.")
-		handled["yield"] = true
-	}
-	if have["spawn_session"] {
-		lines = append(lines, "- Use Plume's `spawn_session` tool to open an independent sibling Plume session or git worktree.")
-		handled["spawn_session"] = true
-	}
-	if have["submit_plan"] {
-		lines = append(lines, "- Use Plume's `submit_plan` tool to submit a structured implementation plan for user approval.")
-		handled["submit_plan"] = true
-	}
-	var others []string
-	for _, n := range names {
-		if !handled[n] {
-			others = append(others, n)
-		}
-	}
-	if len(others) > 0 {
-		lines = append(lines, "- Additional host tools: "+strings.Join(others, ", ")+".")
-	}
-	lines = append(lines, "</plume_orchestration_routing>")
-	return strings.Join(lines, "\n")
+	return pluginengine.ExternalEngineToolsPrompt(exposedTools)
 }
 
 // ReportEngineSubagentEvent 线程安全地将外部引擎原生 subagent 事件投影写入已启用的 plume.subagents 插件。

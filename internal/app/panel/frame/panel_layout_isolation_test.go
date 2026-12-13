@@ -88,16 +88,8 @@ func TestPanelWidthStrictlyIsolatedPerSessionWithDynamic40PercentDefault(t *test
 }
 
 func TestPanelDefaultWidthInvariantAcrossSidebarToggle(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubStagePlugin{active: false}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
 	a := &state.App{
 		CurrentID: "sess-undragged",
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 
 	const winW float32 = 1508
@@ -109,7 +101,7 @@ func TestPanelDefaultWidthInvariantAcrossSidebarToggle(t *testing.T) {
 	}
 
 	// 双分屏模式下收起侧栏同样保持默认宽度稳定。
-	stub.active = true
+	a.EnsureSplitStage().OpenSplit("sess-undragged", "sess-other", winW)
 	wSplitOpen, _, _ := PanelWidthFor(a, winW, kit.SidebarDefaultWidth)
 	wSplitCollapsed, _, _ := PanelWidthFor(a, winW, 0)
 	if wSplitOpen != wSplitCollapsed {
@@ -117,7 +109,7 @@ func TestPanelDefaultWidthInvariantAcrossSidebarToggle(t *testing.T) {
 	}
 
 	// 窄窗触发 ContentMinWidth 空间保护时，仍按当前可用宽度的 maxWidth 钳制。
-	stub.active = false
+	a.EnsureSplitStage().Reset()
 	wTight, _, maxTight := PanelWidthFor(a, 1050, 320)
 	wantTightMax := float32(1050) - 320 - kit.CardInset - kit.ContentMinWidth
 	if maxTight != wantTightMax || wTight != wantTightMax {

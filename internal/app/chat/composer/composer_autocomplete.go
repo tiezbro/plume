@@ -14,7 +14,6 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent/runtime/mcp"
 	"plume/internal/core/commands"
 	"plume/internal/core/commands/skills"
@@ -240,7 +239,7 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 	targetSID := cmp.Or(sessionID, a.CurrentID)
 	model, hasModel := a.contextTargetModel(targetSID)
 	all := kit.SlashCommandEntries(m, disk)
-	if hasModel && !enginecaps.SupportsCompact(model) {
+	if hasModel && !model.EngineMeta().SupportsCompact() {
 		all = slices.DeleteFunc(all, func(e commands.Entry) bool {
 			return e.Action == commands.ActionCompact || strings.EqualFold(strings.TrimSpace(e.Name), "compact")
 		})
@@ -260,9 +259,9 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 			}
 		}
 	}
-	if a.host.EngineSlashCommands != nil && hasModel && enginecaps.IsExternalEngine(model) {
+	if a.host.EngineSlashCommands != nil && hasModel && model.EngineMeta().IsExternalEngine() {
 		cwd := ""
-		if enginecaps.SupportsCWDCommands(model) {
+		if model.EngineMeta().SupportsCWDCommands() {
 			cwd = a.SessionCWD(targetSID)
 		}
 		raw := a.host.EngineSlashCommands(cmp.Or(strings.TrimSpace(model.AgentID), strings.TrimSpace(model.ProviderID)), cwd)

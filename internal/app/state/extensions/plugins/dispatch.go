@@ -54,37 +54,6 @@ func (r *Registry) SessionToolFilter() agent.SessionToolFilter {
 	}
 }
 
-// StageLayoutContributors 返回所有已启用的 StageLayoutContributor。
-func (r *Registry) StageLayoutContributors() []StageLayoutContributor {
-	return collectContributors[StageLayoutContributor](r)
-}
-
-// ActiveStageLayout 返回首个处于激活状态（IsStageActive 为真）的舞台布局贡献者。
-func (r *Registry) ActiveStageLayout() StageLayoutContributor {
-	for _, sl := range r.StageLayoutContributors() {
-		if sl.IsStageActive() {
-			return sl
-		}
-	}
-	return nil
-}
-
-// ActiveStageSessionID 返回当前激活舞台布局贡献者解析出的焦点会话 ID；无激活贡献者时返回空串。
-func (r *Registry) ActiveStageSessionID() string {
-	if sl := r.ActiveStageLayout(); sl != nil {
-		return sl.ActiveSessionID()
-	}
-	return ""
-}
-
-// VisibleStageSessionIDs 返回当前激活舞台布局贡献者报告的所有屏上可见会话 ID；无激活贡献者时返回 nil。
-func (r *Registry) VisibleStageSessionIDs() []string {
-	if sl := r.ActiveStageLayout(); sl != nil {
-		return sl.VisibleSessionIDs()
-	}
-	return nil
-}
-
 // SidebarContributors 返回所有已启用的 SidebarContributor（含内置与外部）。
 func (r *Registry) SidebarContributors() []SidebarContributor {
 	return collectMergedContributors[SidebarContributor](r, false)

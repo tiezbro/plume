@@ -128,7 +128,7 @@ func New(identity pluginapi.Identity) *Server {
 		toolConcurrency:     pluginapi.DefaultToolConcurrency,
 		syncHookConcurrency: defaultSyncHookConcurrency,
 		uiEventConcurrency:  defaultUIEventConcurrency,
-		features:            []string{"channels-v2"},
+		features:            []string{"channels-v2", pluginapi.FeatureUIMountSeq},
 		tools:               make(map[string]ToolHandler),
 		toolSchemas:         make(map[string]json.RawMessage),
 		toolAliases:         make(map[string]string),
@@ -328,6 +328,9 @@ func (s *Server) copyFeatures() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cp := append([]string(nil), s.features...)
+	if !slices.Contains(cp, pluginapi.FeatureUIMountSeq) && len(cp) < 32 {
+		cp = append(cp, pluginapi.FeatureUIMountSeq)
+	}
 	if len(s.engines) > 0 && !slices.Contains(cp, pluginapi.FeatureEngineExtV1) && len(cp) < 32 {
 		cp = append(cp, pluginapi.FeatureEngineExtV1)
 	}

@@ -15,7 +15,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/llm"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
@@ -366,7 +365,7 @@ func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {
 	}
 	if a.host.CreateTurnModel != nil {
 		for _, m := range a.directCommitModelCandidates() {
-			if !enginecaps.CanDirectAPI(m) {
+			if !m.EngineMeta().CanDirectAPI() {
 				continue
 			}
 			if !instantiate {
@@ -377,11 +376,11 @@ func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {
 			}
 		}
 	}
-	if active, ok := a.ActiveModel(); ok && enginecaps.IsExternalEngine(active) {
-		if enginecaps.SupportsOneshotText(active) && a.host.RunOneshotText != nil {
+	if active, ok := a.ActiveModel(); ok && active.EngineMeta().IsExternalEngine() {
+		if active.EngineMeta().SupportsOneshotText() && a.host.RunOneshotText != nil {
 			return commitGenPlan{tier: commitGenTierOneshot, modelCfg: active, pricing: pricingOf(active)}
 		}
-		if !enginecaps.SupportsOneshotText(active) {
+		if !active.EngineMeta().SupportsOneshotText() {
 			name := cmp.Or(strings.TrimSpace(active.AgentID), strings.TrimSpace(active.Name), strings.TrimSpace(active.ModelID))
 			return commitGenPlan{tier: commitGenTierUnavailable, reason: commitGenUnavailableReason(i18n.Locale(), "no_oneshot", name)}
 		}

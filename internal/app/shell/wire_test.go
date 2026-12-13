@@ -10,10 +10,10 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
-	turnengine "plume/internal/app/shell/turnctl/engine"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
+	turnengine "plume/internal/plugin/engine"
 	"plume/internal/plugin/runtime/extproviders"
 )
 
@@ -101,8 +101,8 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 	a := newApp(t.TempDir(), nil, state.DefaultPreferences(), nil)
 	t.Cleanup(a.close)
 
-	if a.sessions == nil || a.turns == nil {
-		t.Fatalf("期望 newApp 初始化 sessions/turns 控制器：sessions=%v turns=%v", a.sessions != nil, a.turns != nil)
+	if a.sessions == nil || a.turns == nil || a.stage == nil {
+		t.Fatalf("期望 newApp 初始化 sessions/turns/stage 控制器：sessions=%v turns=%v stage=%v", a.sessions != nil, a.turns != nil, a.stage != nil)
 	}
 	assertAllFuncFieldsWired(t, "overlays.OverlayBuilders", reflect.ValueOf(a.overlayBuilders))
 	assertAllFuncFieldsWired(t, "settings.providers.Host", reflect.ValueOf(a.settings.providers))
@@ -124,6 +124,7 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 	assertAllFuncFieldsWired(t, "desktop.updater.Host", reflect.ValueOf(a.desktop.updater))
 	assertAllFuncFieldsWired(t, "desktop.bridge.Host", reflect.ValueOf(a.desktop.bridge))
 	assertAllFuncFieldsWired(t, "desktop.overlays.Host", reflect.ValueOf(a.desktop.overlays))
+	assertAllFuncFieldsWired(t, "desktop.stage.Host", reflect.ValueOf(a.desktop.stage))
 	assertAllFuncFieldsWired(t, "desktop.windows.Host", reflect.ValueOf(a.desktop.windows))
 	assertAllFuncFieldsWired(t, "chat.filelink.Host", reflect.ValueOf(a.chat.filelink))
 	assertAllFuncFieldsWired(t, "chat.modelmenu.Host", reflect.ValueOf(a.chat.modelmenu))
@@ -141,6 +142,28 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 		t.Fatalf("newApp 必须装配全部剪贴板宿主桥接：readImg=%v readFiles=%v writeText=%v writeImg=%v",
 			a.Host.ReadClipboardImage != nil, a.Host.ReadClipboardFiles != nil,
 			a.Host.WriteClipboardText != nil, a.Host.WriteClipboardImage != nil)
+	}
+}
+
+func TestNewAppMigratesLegacySplitViewPref(t *testing.T) {
+	pref := state.DefaultPreferences()
+	pref.SetPluginEnabled("plume.split-view", false)
+	pref.SetPluginEnabled("plume.side-chat", false)
+
+	a := newApp(t.TempDir(), nil, pref, nil)
+	t.Cleanup(a.close)
+
+	if a.Prefs.IsSplitViewEnabled() {
+		t.Fatal("newApp 应将历史 plugins[\"plume.split-view\"].enabled=false 迁移为内建分屏关闭")
+	}
+	if _, exists := a.Prefs.Plugins["plume.split-view"]; exists {
+		t.Fatal("newApp 迁移后应移除旧 plume.split-view 插件偏好键")
+	}
+	if a.Prefs.PluginEnabled("plume.side-chat", true) {
+		t.Fatal("迁移分屏偏好不应破坏其他插件偏好")
+	}
+	if a.Panels.ExtraVisibilityCheck != nil {
+		t.Fatal("分屏被迁移为关闭态时不应挂载分屏额外可见性钩子")
 	}
 }
 

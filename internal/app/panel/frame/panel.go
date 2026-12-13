@@ -223,7 +223,7 @@ func panelTabTooltip(tab *state.PanelTab, m locales.Messages) string {
 // panelWidthFor 给出当前窗口和侧栏宽度下面板实际显示的宽度与拖拽上下限；严格按会话独立记忆，
 // 未拖过宽度时按不随侧栏开合变化的窗口基准宽取单屏 40% / 双分屏 30%（上限 420px），仅在触碰当前可用空间上限时钳制。
 func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
-	splitActive := a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.ActiveStageLayout() != nil
+	splitActive := a.IsSplitStageActive()
 	if windowWidth <= 0 {
 		preferred := a.sessionPanelPreferredWidth(a.CurrentID, 0, splitActive)
 		return preferred, kit.PanelMinWidth, preferred
@@ -290,7 +290,7 @@ func (a *view) buildPanelResizer(
 	resetting := false
 	defW := kit.PanelDefaultWidth
 	if a.CurrentID != "" {
-		splitActive := a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.ActiveStageLayout() != nil
+		splitActive := a.IsSplitStageActive()
 		defW = min(maxPanelW, max(minPanelW, defaultSessionPanelWidth(winW, splitActive)))
 	}
 	onCommit := func() {
@@ -323,7 +323,7 @@ func (a *view) buildPanelResizer(
 			pw, minW, maxW := a.panelWidthFor(ww, liveSideW(ww))
 			dw := kit.PanelDefaultWidth
 			if a.CurrentID != "" {
-				splitActive := a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.ActiveStageLayout() != nil
+				splitActive := a.IsSplitStageActive()
 				dw = min(maxW, max(minW, defaultSessionPanelWidth(ww, splitActive)))
 			}
 			return pw, minW, maxW, dw

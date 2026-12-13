@@ -58,6 +58,31 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 				a.Signals.Notify(kit.DomainSettings)
 			},
 		)
+		a.buildBoolSettingRow("set-split-view", m.SplitPluginName(), m.SplitPluginDesc(),
+			ss.SplitViewEnabled, func(on bool) {
+				if a.host.SetSplitViewEnabled != nil {
+					a.host.SetSplitViewEnabled(on)
+					return
+				}
+				if !on {
+					a.CollapseSplitToActiveSinglePane()
+				}
+				a.Prefs.SetSplitViewEnabled(on)
+				a.SavePreferences()
+				a.SyncSettingsSignals()
+				a.Signals.Notify(kit.DomainSettings, kit.DomainLayout, kit.DomainChat, kit.DomainSidebar)
+			},
+		)
+		a.buildBoolSettingRow("set-native-ui", m.RichUiPluginName(), m.RichUiPluginDesc(),
+			ss.NativeUIEnabled, func(on bool) {
+				if !on {
+					a.ClearAllNativeUIDiagnostics()
+				}
+				a.Prefs.SetNativeUIEnabled(on)
+				a.SavePreferences()
+				a.Signals.Notify(kit.DomainSettings, kit.DomainChat)
+			},
+		)
 		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			for _, gc := range a.RT.Ext.Plugins.GeneralSettingsContributors() {
 				gc.BuildGeneralSettingsRows(m)

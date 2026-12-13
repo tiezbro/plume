@@ -1,43 +1,19 @@
 package composer
 
 import (
-	"context"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
 
-type stubNativeUIPlugin struct{}
-
-func (p *stubNativeUIPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.native-ui",
-		Version:        "1.0.0",
-		Category:       stateplugins.CategoryExtension,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubNativeUIPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubNativeUIPlugin) Deactivate(context.Context) error        { return nil }
-
 func TestComposerFollowupGhostAndTabAccept(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&stubNativeUIPlugin{}); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("activate: %v", err)
-	}
-
 	sv := &state.SessionView{
 		Id: "s-top",
 		Messages: []*state.ChatMessage{
@@ -55,7 +31,6 @@ func TestComposerFollowupGhostAndTabAccept(t *testing.T) {
 			"s-sub": {Id: "s-sub", Messages: sv.Messages},
 		},
 	}
-	a.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
 	v := newView(a, nil)
 	p := kit.PlumePalette(false, s.RGB(51, 156, 255), 0.5)
 	cp := a.EnsurePanes().Primary
@@ -105,15 +80,13 @@ func TestComposerFollowupGhostAndTabAccept(t *testing.T) {
 	}
 	assertCleanReactive(t, tt)
 
-	// 3. 热停用插件后清空输入框也不再展示幽灵建议。
+	// 3. 关闭偏好开关后清空输入框也不再展示幽灵建议。
 	a.Composer.Input = ""
-	a.Signals.Notify(kit.DomainComposer)
-	if err := reg.SetEnabled("plume.native-ui", false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("disable: %v", err)
-	}
+	a.Prefs.SetNativeUIEnabled(false)
+	a.Signals.Notify(kit.DomainComposer, kit.DomainSettings)
 	pcAfter := v.composerBinding(cp)
 	if got := v.activeFollowupSuggestionFor(sv, &pcAfter, false); got != "" {
-		t.Fatalf("插件停用后不应展示 :followup，got=%q", got)
+		t.Fatalf("原生界面开关关闭后不应展示 :followup，got=%q", got)
 	}
 }
 

@@ -112,6 +112,12 @@ func InitJobsRuntime(s *state.App, reg *agent.Registry, termHost *panelterminal.
 		s.RT.OnClose(store.OnDeleted(func(sessionID string) {
 			bgMgr.TerminateSession(sessionID)
 			wakeMgr.CancelSession(sessionID)
+			if s.RT != nil && s.RT.Data != nil && s.RT.Data.NativeUIDiags != nil {
+				s.RT.Data.NativeUIDiags.Clear(sessionID)
+			}
+			if err := store.ClearNativeUIStates(context.Background(), sessionID); err != nil {
+				log.Printf("plume: clear native ui states for session %q failed: %v", sessionID, err)
+			}
 			if diagStore != nil {
 				if err := diagStore.DeleteSession(sessionID); err != nil {
 					log.Printf("plume: delete diagnostics for session %q failed: %v", sessionID, err)

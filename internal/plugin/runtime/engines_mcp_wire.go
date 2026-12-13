@@ -76,6 +76,16 @@ func (rt *Runtime) BindTurnMCPBridge(
 			instanceGen = gen
 		}
 	}
+	if pid != "" && instanceGen > 0 {
+		// 先校验并绑定运行实例租约再触碰 mcpBridge，避免已撤销旧代际抢先轮换新代际会话令牌或踢掉活跃回合。
+		if !rt.registerLeaseCleanupUnique(pid, instanceGen, "mcpbridge", func() {
+			if rt.mcpBridge != nil {
+				rt.mcpBridge.CloseInstance(pid, instanceGen)
+			}
+		}) {
+			return pluginapi.EngineMCPServer{}, false, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance already stopped")
+		}
+	}
 	ep, ok, err := rt.mcpBridge.BindTurn(mcpbridge.TurnBinding{
 		SessionID:   sessionID,
 		TurnID:      turnID,
@@ -89,6 +99,11 @@ func (rt *Runtime) BindTurnMCPBridge(
 	})
 	if err != nil || !ok {
 		return pluginapi.EngineMCPServer{}, false, err
+	}
+	if pid != "" && instanceGen > 0 && rt.isLeaseRevoked(pid, instanceGen) {
+		// 若目标代际恰好在 BindTurn 窗口内停止撤销，仅按精确 (pid, instanceGen) 回收本代残留路由，绝不误伤更新代际。
+		rt.mcpBridge.CloseInstance(pid, instanceGen)
+		return pluginapi.EngineMCPServer{}, false, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance already stopped")
 	}
 	return pluginapi.EngineMCPServer{
 		Name:    ep.Name,
@@ -128,9 +143,9 @@ func (rt *Runtime) PluginMCPTransport(server store.ServerConfig, _ []string, _ [
 		rt.mu.RLock()
 		enabled := rt.hostServices.BuiltinEnabled
 		var original store.ServerConfig
-		for _, config := range rt.dynamicMCP[server.Plugin] {
-			if config.ID == server.ID {
-				original = config
+		for _, entry := range rt.dynamicMCP[server.Plugin] {
+			if entry.config.ID == server.ID {
+				original = entry.config
 				break
 			}
 		}

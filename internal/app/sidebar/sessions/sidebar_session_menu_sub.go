@@ -280,6 +280,19 @@ func (a *view) buildSessionOpenInSubmenu(
 					}
 				},
 			})
+			if !menu.BelowAnchor && summary.ID != "" && a.Prefs.IsSplitViewEnabled() && a.host.OpenSplitSession != nil {
+				overlay.MenuItem(overlay.MenuItemSpec{
+					Key:      "smenu-open-split",
+					Icon:     icons.Columns,
+					IconSize: 13,
+					Title:    locales.SplitMenuOpenIn(),
+					OnClick: func() {
+						a.CloseSessionMenu()
+						a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+						a.host.OpenSplitSession(summary.ID)
+					},
+				})
+			}
 			a.renderSidebarPluginMenuItems("smenu-openin-plugin", openInItems)
 		},
 	})

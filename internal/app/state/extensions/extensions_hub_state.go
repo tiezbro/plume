@@ -96,6 +96,8 @@ type InstalledPluginMeta struct {
 	Origin            string
 	Runtime           string
 	Status            string // "enabled" | "disabled" | "unavailable"
+	DesiredEnabled    bool   // 用户持久启用意图，与运行阶段 Phase 严格分离
+	Phase             string // 当前运行健康阶段："stopped" | "starting" | "ready" | "degraded" | "faulted"
 	Reason            string
 	Observe           string
 	Manage            string

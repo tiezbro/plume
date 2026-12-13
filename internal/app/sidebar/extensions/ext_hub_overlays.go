@@ -281,10 +281,10 @@ func detailCallbacksFor(st *stateext.HubState, sig *extmarket.HubSignals, host H
 				return false, false
 			}
 			curMeta, ok := host.pluginMeta()[entry.ID]
-			if !ok || curMeta.Status == "" || curMeta.LocalTrustPending {
+			if !ok || curMeta.LocalTrustPending || (curMeta.Status == "" && curMeta.Phase == "" && !curMeta.DesiredEnabled) {
 				return false, false
 			}
-			return curMeta.Status == "enabled", true
+			return curMeta.DesiredEnabled, true
 		},
 		ServiceConflicts: func() []stateext.PluginServiceConflict {
 			if curMeta, ok := host.pluginMeta()[entry.ID]; ok {

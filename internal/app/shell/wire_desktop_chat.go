@@ -96,7 +96,7 @@ func (a *app) wireChatHosts() {
 		OpenSingleMarkdownImageLightbox: bind3(s, deskoverlays.OpenSingleMarkdownImageLightbox),
 		OpenURL:                         a.openURL,
 		RecordNativeUIDiagnostic: func(sid, blockKey, message string) {
-			shellbuiltin.RecordNativeUIDiagnostic(s, sid, blockKey, message)
+			s.RecordNativeUIDiagnostic(sid, blockKey, message)
 		},
 		RunCommandInTerminal: func(raw string) { panelterminal.RunCommandInTerminal(s, &a.panels.terminal, raw) },
 		SaveNativeUIState:    bind3(s, turnhost.SaveNativeUIState),

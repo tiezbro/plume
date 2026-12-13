@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	turnengine "plume/internal/app/shell/turnctl/engine"
+	turnengine "plume/internal/plugin/engine"
 	"slices"
 	"strings"
 	"sync"

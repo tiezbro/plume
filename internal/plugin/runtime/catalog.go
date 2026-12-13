@@ -31,6 +31,8 @@ type ExternalPluginEntry struct {
 	Runtime           string
 	Dir               string
 	Shadows           []string
+	DesiredEnabled    bool
+	Phase             string // "stopped" | "starting" | "ready" | "degraded" | "faulted"
 	Status            string // "enabled" | "disabled" | "unavailable"
 	Reason            string
 	ToolCount         int
@@ -63,7 +65,7 @@ func (rt *Runtime) SetOnPluginDisabledCallback(fn func(pluginID string)) {
 	rt.mu.Unlock()
 }
 
-// SetOnCatalogChangedCallback 绑定目录变化完成 syncSubsystems 后的通知回调（供壳层刷新命令/提及与 UI 槽位缓存）。
+// SetOnCatalogChangedCallback 绑定目录变化完成 syncSubsystems 或宿主阶段跃迁后的通知回调（供壳层刷新命令/提及与 UI 槽位缓存）。
 func (rt *Runtime) SetOnCatalogChangedCallback(fn func()) {
 	if rt == nil {
 		return
@@ -71,6 +73,19 @@ func (rt *Runtime) SetOnCatalogChangedCallback(fn func()) {
 	rt.mu.Lock()
 	rt.onCatalogChanged = fn
 	rt.mu.Unlock()
+}
+
+func (rt *Runtime) notifyCatalogChanged() {
+	if rt == nil {
+		return
+	}
+	rt.catalogVersion.Add(1)
+	rt.mu.RLock()
+	onChanged := rt.onCatalogChanged
+	rt.mu.RUnlock()
+	if onChanged != nil {
+		onChanged()
+	}
 }
 
 // CatalogSnapshot 读取宿主当前已校验的不可变外部插件目录快照（绝不触发磁盘扫描或拉起进程）。
@@ -133,6 +148,8 @@ func (rt *Runtime) CatalogSnapshot() []ExternalPluginEntry {
 			Runtime:           string(p.Runtime),
 			Dir:               p.Dir,
 			Shadows:           append([]string(nil), p.Shadows...),
+			DesiredEnabled:    p.DesiredEnabled,
+			Phase:             mapExternalPhase(p, status),
 			Status:            status,
 			Reason:            reason,
 			ToolCount:         len(p.Tools),
@@ -157,27 +174,46 @@ func mapExternalStatus(p pluginhost.PluginEntry) (status, reason string) {
 	if p.UserDisabled {
 		return "disabled", ""
 	}
+	reason = formatExternalReason(p)
 	if p.Status == pluginhost.StatusEnabled {
-		return "enabled", ""
+		return "enabled", reason
 	}
+	if strings.TrimSpace(string(p.DisabledCode)) != "" || p.LocalTrustPending {
+		return "unavailable", reason
+	}
+	return "disabled", reason
+}
+
+func formatExternalReason(p pluginhost.PluginEntry) string {
 	code := strings.TrimSpace(string(p.DisabledCode))
 	detail := strings.TrimSpace(p.DisabledReason)
 	switch {
 	case code != "" && detail != "":
 		if strings.HasPrefix(detail, code+":") {
-			reason = detail
-		} else {
-			reason = code + ": " + detail
+			return detail
 		}
+		return code + ": " + detail
 	case code != "":
-		reason = code
+		return code
 	default:
-		reason = detail
+		return detail
 	}
-	if code != "" || p.LocalTrustPending {
-		return "unavailable", reason
+}
+
+func mapExternalPhase(p pluginhost.PluginEntry, status string) string {
+	if phase := strings.TrimSpace(string(p.Phase)); phase != "" {
+		return phase
 	}
-	return "disabled", reason
+	if p.UserDisabled {
+		return string(pluginhost.PhaseStopped)
+	}
+	if status == "unavailable" {
+		if p.LocalTrustPending || p.DisabledCode == pluginapi.CodeDependencyMissing {
+			return string(pluginhost.PhaseDegraded)
+		}
+		return string(pluginhost.PhaseFaulted)
+	}
+	return string(pluginhost.PhaseStopped)
 }
 
 // EmitHook 将应用壳层事件异步、有界地转发至宿主 Host.Emit，绝不阻塞调用方且不冷启动未运行的外部插件。

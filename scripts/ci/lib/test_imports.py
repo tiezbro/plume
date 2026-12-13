@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_imports as ci
@@ -41,6 +42,9 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/app/panel/git", "plume/internal/app/panel/frame/startpane"),
             ("plume/internal/app/panel/git", "plume/internal/app/panel/terminal"),
             ("plume/internal/app/chat/filelink", "plume/internal/app/chat/markdown"),
+            ("plume/internal/app/desktop/windows", "plume/internal/app/desktop/stage"),
+            ("plume/internal/app/desktop/stage", "plume/internal/app/desktop/overlays"),
+            ("plume/internal/app/desktop/overlays", "plume/internal/app/desktop/stage"),
             ("plume/internal/app/shell/builtin/ops/image", "plume/internal/app/shell/builtin/ops/ssh"),
             ("plume/internal/plugin/builtin/ops/image", "plume/internal/plugin/builtin/ops/ssh"),
         ]
@@ -94,6 +98,7 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/app/panel/frame", "plume/internal/app/panel/git"),
             ("plume/internal/app/panel/frame", "plume/internal/app/panel/frame/startpane"),
             ("plume/internal/app/chat/transcript", "plume/internal/app/chat/composer"),
+            ("plume/internal/app/desktop/stage", "plume/internal/app/desktop/windows"),
             ("plume/internal/app/desktop/windows", "plume/internal/app/desktop/overlays"),
             ("plume/internal/app/sidebar/rail", "plume/internal/app/sidebar/projects"),
         ]
@@ -130,6 +135,45 @@ class TestTwoTierImportRules(unittest.TestCase):
                 if color.get(node, 0) == 0:
                     dfs(node)
 
+    def test_plugin_engine_boundary_and_zero_gui(self):
+        self.assertTrue(ci.is_zero_gui_package("plume/internal/plugin/engine"))
+        self.assertEqual(ci.classify_package("plume/internal/plugin/engine"), ("B", "plugin/engine", ""))
+
+        positive = [
+            ("plume/internal/plugin/engine", f"{ci.P}/pluginapi"),
+            ("plume/internal/plugin/engine", "plume/internal/core/agent"),
+            ("plume/internal/plugin/engine", "plume/internal/core/llm"),
+            ("plume/internal/plugin/engine", "plume/internal/core/session"),
+            ("plume/internal/plugin/engine", "plume/internal/core/workspace"),
+            ("plume/internal/plugin/engine", "plume/internal/plugin/harness"),
+            ("plume/internal/plugin/engine", "plume/internal/plugin/runtime"),
+            ("plume/internal/app/shell", "plume/internal/plugin/engine"),
+            ("plume/internal/app/shell/turnctl", "plume/internal/plugin/engine"),
+            ("plume/internal/app/state", f"{ci.P}/pluginapi"),
+        ]
+        for src, dst in positive:
+            with self.subTest(positive=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertEqual(errs, [], f"期望放行合法边 {src} -> {dst}，却报错: {errs}")
+
+        negative = [
+            ("plume/internal/plugin/engine", "plume/internal/infra/storage/actor"),
+            ("plume/internal/plugin/engine", "plume/internal/app/state"),
+            ("plume/internal/plugin/engine", "plume/internal/app/state/workflow"),
+            ("plume/internal/plugin/engine", "plume/internal/app/shell/builtin"),
+            ("plume/internal/plugin/engine", "plume/internal/app/shell/turnhost/sessionops"),
+            ("plume/internal/plugin/engine", "plume/internal/ui/tokens/theme"),
+            ("plume/internal/plugin/engine", "github.com/egoist/mygo"),
+            ("plume/internal/plugin/engine", "github.com/egoist/mygo/ui"),
+            ("plume/internal/plugin/engine", "plume/internal/plugin/host"),
+            ("plume/internal/app/state", "plume/internal/plugin/engine"),
+            ("plume/internal/app/chat/composer", "plume/internal/plugin/engine"),
+        ]
+        for src, dst in negative:
+            with self.subTest(negative=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝越界/GUI 边 {src} -> {dst}，但被放行")
+
 
 class TestPerPlatformTransitiveChecks(unittest.TestCase):
     def test_clean_and_e2e_deps_reject_esbuild_on_any_platform(self):
@@ -152,6 +196,65 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
 
         self.assertEqual(ci.check_clean_deps(["fmt", "plume/internal/app/shell"], "windows"), [])
         self.assertEqual(ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG], "linux"), [])
+
+    def test_approved_builtin_contract_plugin_sdk_whitelist(self):
+        approved_pkg = "plume/internal/plugin/builtin/demo/contract"
+        unapproved_pkg = "plume/internal/plugin/builtin/demo/legacy"
+        sdk = f"{ci.P}/pluginsdk"
+        api = f"{ci.P}/pluginapi"
+        ui_schema = f"{ci.P}/uischema"
+
+        # 白名单为空时：内置包导入 pluginsdk 与桌面/E2E 传递依赖中的 pluginsdk 均必须拦截。
+        with mock.patch.object(ci, "APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS", frozenset()):
+            self.assertTrue(ci.check_dependency_edge(approved_pkg, sdk))
+            for plat in ("darwin", "linux", "windows"):
+                self.assertTrue(ci.check_clean_deps(["fmt", sdk], plat))
+                self.assertTrue(ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG, sdk], plat))
+
+        # 仅当目标内置包进入白名单时，允许其直引 pluginsdk/pluginapi/uischema，并放行桌面/E2E 传递依赖中的 pluginsdk。
+        with mock.patch.object(ci, "APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS", frozenset({approved_pkg})):
+            for dep in (sdk, api, ui_schema):
+                self.assertEqual(ci.check_dependency_edge(approved_pkg, dep), [])
+
+            # 未入白名单的内置包、plugin/host、internal/app、internal/ui 仍严禁直引 pluginsdk。
+            for forbidden_src in (
+                unapproved_pkg,
+                "plume/internal/plugin/host",
+                "plume/internal/app/shell",
+                "plume/internal/app/settings/dialog",
+                "plume/internal/ui/atoms/action",
+            ):
+                self.assertTrue(
+                    ci.check_dependency_edge(forbidden_src, sdk),
+                    f"期望拒绝 {forbidden_src} -> {sdk}",
+                )
+
+            # 即使白名单包也禁止引用 plugintest、plugin/host 或 GUI 库。
+            self.assertTrue(ci.check_dependency_edge(approved_pkg, f"{ci.P}/pluginsdk/plugintest"))
+            self.assertTrue(ci.check_dependency_edge(approved_pkg, "plume/internal/plugin/host"))
+            self.assertTrue(ci.check_dependency_edge(approved_pkg, "github.com/egoist/mygo/ui"))
+
+            # 桌面/E2E 传递依赖放行 pluginsdk，但仍拦截 fixture、esbuild 与非 e2e 的 automation。
+            for plat in ("darwin", "linux", "windows"):
+                self.assertEqual(ci.check_clean_deps(["fmt", sdk], plat), [])
+                self.assertEqual(ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG, sdk], plat), [])
+                self.assertTrue(ci.check_clean_deps(["fmt", sdk, ci.FIXTURE_ROOT], plat))
+                self.assertTrue(ci.check_clean_deps(["fmt", sdk, ci.AUTOMATION_PKG], plat))
+                self.assertTrue(ci.check_clean_deps(["fmt", sdk, "github.com/evanw/esbuild/pkg/api"], plat))
+                self.assertTrue(ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG, sdk, ci.FIXTURE_ROOT], plat))
+                self.assertTrue(
+                    ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG, sdk, "github.com/evanw/esbuild/pkg/api"], plat)
+                )
+
+        # 非 internal/plugin/builtin/** 包即便被误填入白名单，也绝不能绕过 host/app/ui 禁引 pluginsdk 红线。
+        with mock.patch.object(
+            ci,
+            "APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS",
+            frozenset({"plume/internal/plugin/host", "plume/internal/app/shell", "plume/internal/ui/atoms/action"}),
+        ):
+            self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/host", sdk))
+            self.assertTrue(ci.check_dependency_edge("plume/internal/app/shell", sdk))
+            self.assertTrue(ci.check_dependency_edge("plume/internal/ui/atoms/action", sdk))
 
     def test_e2e_deps_require_exact_one_automation(self):
         errs_zero = ci.check_e2e_deps(["fmt", "plume/internal/app/shell"], "linux")

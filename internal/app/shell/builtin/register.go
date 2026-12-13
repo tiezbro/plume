@@ -19,12 +19,10 @@ import (
 	collabspawnsession "plume/internal/app/shell/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	opsimage "plume/internal/app/shell/builtin/ops/image"
-	opsnativeui "plume/internal/app/shell/builtin/ops/nativeui"
 	"plume/internal/app/shell/builtin/ops/sessioncards"
 	opsssh "plume/internal/app/shell/builtin/ops/ssh"
 	opsusage "plume/internal/app/shell/builtin/ops/usage"
 	"plume/internal/app/shell/builtin/scheduled"
-	"plume/internal/app/shell/builtin/splitview"
 	vcspr "plume/internal/app/shell/builtin/vcs/pullrequests"
 	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
 	webbrowser "plume/internal/app/shell/builtin/web/browser"
@@ -125,7 +123,7 @@ func (h *Host) orEmpty() *Host {
 }
 
 // defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内原生内置插件清单：
-// 涵盖协作/分屏/定时任务、工作树/拉取请求与浏览器/交互网页/SSH/统计/生图画廊分组。
+// 涵盖协作/定时任务、工作树/拉取请求与浏览器/交互网页/SSH/统计/生图画廊分组。
 func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 	sh := h.orEmpty()
 	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
@@ -147,15 +145,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 		}
 	}
 	return []stateplugins.BuiltinPlugin{
-		splitview.New(a, &splitview.Host{
-			OnWorkspaceChanged:                sh.OnWorkspaceChanged,
-			RestoreSessionPanelState:          sh.RestoreSessionPanelState,
-			SessionTitleByID:                  sh.SessionTitleByID,
-			SetSessionActivity:                sh.SetSessionActivity,
-			ShowSession:                       sh.ShowSession,
-			SyncOpenPanelsWorkspace:           sh.SyncOpenPanelsWorkspace,
-			SyncSessionModelAndEffortOnSwitch: sh.SyncSessionModelAndEffortOnSwitch,
-		}),
 		collabsubagents.New(a, &collabsubagents.Host{
 			ChildChat:                          sh.ChildChat,
 			HasPendingApprovalForSession:       sh.HasPendingApprovalForSession,
@@ -211,7 +200,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			OpenURL:          sh.OpenURL,
 			PlumeEditorTheme: sh.PlumeEditorTheme,
 		}),
-		opsnativeui.New(a),
 		opsssh.New(a, &opsssh.Host{
 			ChildChat:                     sh.ChildChat,
 			HasAnyWindowFocused:           sh.HasAnyWindowFocused,
@@ -310,13 +298,20 @@ func InitWithPlugins(a *state.App, rt *pluginruntime.Runtime, h *Host, list ...s
 	return errors.Join(errs...)
 }
 
-func combineSessionToolFilter(reg *stateplugins.Registry, rt *pluginruntime.Runtime) agent.SessionToolFilter {
+func combineSessionToolFilter(a *state.App, reg *stateplugins.Registry, rt *pluginruntime.Runtime) agent.SessionToolFilter {
+	nativeUIFilter := agent.NativeUISessionToolFilter(
+		func() bool { return a == nil || a.RT == nil || a.RT.Config().NativeUIEnabled() },
+		func(sessionID string) bool { return a == nil || a.IsTopLevelSession(sessionID) },
+	)
 	builtinFilter := reg.SessionToolFilter()
-	if rt == nil {
-		return builtinFilter
+	var extFilter agent.SessionToolFilter
+	if rt != nil {
+		extFilter = rt.ToolFilter()
 	}
-	extFilter := rt.ToolFilter()
 	return func(sessionID string, t agent.Tool) bool {
+		if !nativeUIFilter(sessionID, t) {
+			return false
+		}
 		if builtinFilter != nil && !builtinFilter(sessionID, t) {
 			return false
 		}
@@ -339,7 +334,7 @@ func prepareAgentPluginStates(a *state.App, reg *stateplugins.Registry, rt *plug
 		id := p.Manifest().ID
 		agentReg.SetPluginEnabled(id, reg.IsEnabled(id))
 	}
-	a.RT.Agent.SetSessionToolFilter(combineSessionToolFilter(reg, rt))
+	a.RT.Agent.SetSessionToolFilter(combineSessionToolFilter(a, reg, rt))
 }
 
 func syncAgentContributions(a *state.App, reg *stateplugins.Registry, rt *pluginruntime.Runtime, list []stateplugins.BuiltinPlugin) {
@@ -352,7 +347,7 @@ func syncAgentContributions(a *state.App, reg *stateplugins.Registry, rt *plugin
 	if rt != nil {
 		rt.SyncAgentTools()
 	}
-	a.RT.Agent.SetSessionToolFilter(combineSessionToolFilter(reg, rt))
+	a.RT.Agent.SetSessionToolFilter(combineSessionToolFilter(a, reg, rt))
 }
 
 func syncPluginAgentContribution(a *state.App, reg *stateplugins.Registry, p stateplugins.BuiltinPlugin) {

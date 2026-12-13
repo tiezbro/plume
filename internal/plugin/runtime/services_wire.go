@@ -82,6 +82,12 @@ func (rt *Runtime) wireHostCallbacks() {
 		}
 	})
 	rt.host.SetStateSyncCallback(rt.handlePluginStateSync)
+	rt.host.SetCatalogChangedCallback(func() {
+		if rt.baseCtx != nil && rt.baseCtx.Err() != nil {
+			return
+		}
+		rt.notifyCatalogChanged()
+	})
 	rt.host.SetDiagnosticCallback(func(op, pluginID string, err error) {
 		if op == "service_conflict" {
 			return // reconcileServices 已统一经 reportError("service-conflict", ...) 上报，避免重复触发。
@@ -135,6 +141,9 @@ func (rt *Runtime) BindExtendedCapabilities(deps capext.Deps) {
 	}
 	if deps.Agents == nil && rt.agentReg != nil {
 		deps.Agents = rt.agentReg
+	}
+	if deps.RegisterInstanceCleanup == nil {
+		deps.RegisterInstanceCleanup = rt.registerLeaseCleanupUnique
 	}
 	if deps.Store != nil {
 		lookup := func(ctx context.Context, pluginID, sid string) bool {
@@ -327,16 +336,9 @@ func (rt *Runtime) closeSubsystems() {
 	rt.clearServiceLifecycleQueue()
 }
 
-func (rt *Runtime) notifyInstanceClosed(pluginID, instanceGen string) {
-	if rt == nil {
-		return
-	}
-	rt.mu.RLock()
-	fn := rt.onInstanceClosed
-	rt.mu.RUnlock()
-	if fn != nil {
-		fn(pluginID, instanceGen)
-	}
+type dynamicMCPEntry struct {
+	config      mcpstore.ServerConfig
+	instanceGen uint64 // 0 表示目录/内置静态归属；>0 表示绑定单个运行实例代际
 }
 
 // HostServices 定义宿主计划服务与动态 MCP 服务的生产适配依赖。
@@ -408,33 +410,86 @@ func (rt *Runtime) callMCPService(ctx context.Context, caller capgate.CallerIden
 			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid connector config: "+code)
 		}
 	}
-	id := "dynamic__" + caller.PluginID + "__" + payload.Name
+	pid, name, gen := caller.PluginID, payload.Name, caller.InstanceGen
+	id := "dynamic__" + pid + "__" + name
 	config.ID = id
-	config.Name = payload.Name
+	config.Name = name
 	config.ManagedBy = mcpstore.ManagedByPlugin
-	config.Plugin = caller.PluginID
-	rt.mu.Lock()
-	_, enabled := rt.activePlugins[caller.PluginID]
-	if !enabled && rt.hostServices.BuiltinEnabled != nil && pluginapi.IsBuiltinNamespace(caller.PluginID) {
-		enabled = rt.hostServices.BuiltinEnabled(caller.PluginID)
+	config.Plugin = pid
+
+	rt.mu.RLock()
+	builtinEnabledFn := rt.hostServices.BuiltinEnabled
+	rt.mu.RUnlock()
+	builtinActive := builtinEnabledFn != nil && pluginapi.IsBuiltinNamespace(pid) && builtinEnabledFn(pid)
+
+	if req.Method == "register" && gen > 0 {
+		rt.mu.RLock()
+		_, enabled := rt.activePlugins[pid]
+		existing, hasExisting := rt.dynamicMCP[pid][name]
+		rt.mu.RUnlock()
+		if !enabled && !builtinActive {
+			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "connector owner is disabled")
+		}
+		if hasExisting && existing.instanceGen > gen {
+			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance superseded")
+		}
+		// 必须先校验并绑定运行实例租约再写入 dynamicMCP，防止已撤销或旧代际实例覆写新代连接器。
+		if !rt.registerLeaseCleanupUnique(pid, gen, "dynamic_mcp:"+name, func() {
+			rt.clearDynamicMCPForInstanceEntry(pid, gen, name)
+		}) {
+			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance already stopped")
+		}
 	}
-	if !enabled {
+
+	lockedLease := req.Method == "register" && gen > 0
+	if lockedLease {
+		// 遵循单向锁序 leaseMu -> rt.mu，确认租约未撤销的同时原子提交写入，避免停止回调与写入交错泄漏。
+		rt.leaseMu.Lock()
+		if rt.isLeaseRevokedLocked(pid, gen) {
+			rt.leaseMu.Unlock()
+			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance already stopped")
+		}
+	}
+	rt.mu.Lock()
+	_, enabled := rt.activePlugins[pid]
+	if !enabled && !builtinActive {
 		rt.mu.Unlock()
+		if lockedLease {
+			rt.leaseMu.Unlock()
+		}
 		return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "connector owner is disabled")
 	}
-	if rt.dynamicMCP == nil {
-		rt.dynamicMCP = make(map[string]map[string]mcpstore.ServerConfig)
+	if gen > 0 {
+		if existing, ok := rt.dynamicMCP[pid][name]; ok && existing.instanceGen > gen {
+			rt.mu.Unlock()
+			if lockedLease {
+				rt.leaseMu.Unlock()
+			}
+			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance superseded")
+		}
 	}
 	if req.Method == "register" {
-		if rt.dynamicMCP[caller.PluginID] == nil {
-			rt.dynamicMCP[caller.PluginID] = make(map[string]mcpstore.ServerConfig)
+		if rt.dynamicMCP == nil {
+			rt.dynamicMCP = make(map[string]map[string]dynamicMCPEntry)
 		}
-		rt.dynamicMCP[caller.PluginID][payload.Name] = config
+		if rt.dynamicMCP[pid] == nil {
+			rt.dynamicMCP[pid] = make(map[string]dynamicMCPEntry)
+		}
+		rt.dynamicMCP[pid][name] = dynamicMCPEntry{
+			config:      config,
+			instanceGen: gen,
+		}
 	} else {
-		delete(rt.dynamicMCP[caller.PluginID], payload.Name)
+		delete(rt.dynamicMCP[pid], name)
+		if len(rt.dynamicMCP[pid]) == 0 {
+			delete(rt.dynamicMCP, pid)
+		}
 	}
 	changed := rt.hostServices.Changed
 	rt.mu.Unlock()
+	if lockedLease {
+		rt.leaseMu.Unlock()
+	}
 	if changed != nil {
 		changed()
 	}
@@ -447,9 +502,9 @@ func (rt *Runtime) DynamicMCPServers() []mcpstore.ServerConfig {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
 	var out []mcpstore.ServerConfig
-	for _, configs := range rt.dynamicMCP {
-		for _, config := range configs {
-			out = append(out, config.Clone())
+	for _, entries := range rt.dynamicMCP {
+		for _, entry := range entries {
+			out = append(out, entry.config.Clone())
 		}
 	}
 	slices.SortFunc(out, func(a, b mcpstore.ServerConfig) int { return strings.Compare(a.ID, b.ID) })
@@ -463,6 +518,51 @@ func (rt *Runtime) clearDynamicMCP(pluginID string) {
 	changed := rt.hostServices.Changed
 	rt.mu.Unlock()
 	if had && changed != nil {
+		changed()
+	}
+}
+
+func (rt *Runtime) clearDynamicMCPForInstanceEntry(pluginID string, instanceGen uint64, name string) {
+	if rt == nil || instanceGen == 0 {
+		return
+	}
+	rt.mu.Lock()
+	entries := rt.dynamicMCP[pluginID]
+	entry, ok := entries[name]
+	removed := false
+	if ok && entry.instanceGen == instanceGen {
+		delete(entries, name)
+		if len(entries) == 0 {
+			delete(rt.dynamicMCP, pluginID)
+		}
+		removed = true
+	}
+	changed := rt.hostServices.Changed
+	rt.mu.Unlock()
+	if removed && changed != nil {
+		changed()
+	}
+}
+
+func (rt *Runtime) clearDynamicMCPForInstance(pluginID string, instanceGen uint64) {
+	if rt == nil || instanceGen == 0 {
+		return
+	}
+	rt.mu.Lock()
+	entries := rt.dynamicMCP[pluginID]
+	removed := false
+	for name, entry := range entries {
+		if entry.instanceGen == instanceGen {
+			delete(entries, name)
+			removed = true
+		}
+	}
+	if removed && len(entries) == 0 {
+		delete(rt.dynamicMCP, pluginID)
+	}
+	changed := rt.hostServices.Changed
+	rt.mu.Unlock()
+	if removed && changed != nil {
 		changed()
 	}
 }

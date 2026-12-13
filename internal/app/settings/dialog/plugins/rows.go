@@ -156,7 +156,7 @@ func buildPluginConfigButton(m locales.Messages, st *State, host Host, item stat
 
 func buildPluginToggleSwitch(m locales.Messages, st *State, host Host, item stateplugins.PluginOverview) {
 	id := item.ID
-	checked := ui.NewSignal(item.Status == stateplugins.StatusEnabled)
+	checked := ui.NewSignal(item.DesiredEnabled)
 	firstSync := true
 	ui.Watch(st.pageRev.Get, func(_, _ uint64) {
 		if firstSync {
@@ -164,7 +164,7 @@ func buildPluginToggleSwitch(m locales.Messages, st *State, host Host, item stat
 			return
 		}
 		if cur, ok := findPluginByID(catalogOf(host, m), id); ok {
-			on := cur.Status == stateplugins.StatusEnabled
+			on := cur.DesiredEnabled
 			if checked.Peek() != on {
 				checked.Set(on)
 			}
@@ -202,32 +202,40 @@ func buildPluginLeadingIcon(icon *ui.SVG) {
 }
 
 type pluginTitleKey struct {
-	name      string
-	version   string
-	status    stateplugins.PluginStatus
-	source    stateplugins.PluginSource
-	category  stateplugins.PluginCategory
-	runtime   string
-	origin    string
-	toolCount int
+	name              string
+	version           string
+	status            stateplugins.PluginStatus
+	desiredEnabled    bool
+	phase             string
+	localTrustPending bool
+	source            stateplugins.PluginSource
+	category          stateplugins.PluginCategory
+	runtime           string
+	origin            string
+	toolCount         int
 }
 
 func makePluginTitleKey(item stateplugins.PluginOverview) pluginTitleKey {
 	return pluginTitleKey{
-		name:      item.Name,
-		version:   strings.TrimSpace(item.Version),
-		status:    item.Status,
-		source:    item.Source,
-		category:  item.Category,
-		runtime:   strings.TrimSpace(item.Runtime),
-		origin:    strings.TrimSpace(item.Origin),
-		toolCount: item.ToolCount,
+		name:              item.Name,
+		version:           strings.TrimSpace(item.Version),
+		status:            item.Status,
+		desiredEnabled:    item.DesiredEnabled,
+		phase:             strings.ToLower(strings.TrimSpace(item.Phase)),
+		localTrustPending: item.LocalTrustPending,
+		source:            item.Source,
+		category:          item.Category,
+		runtime:           strings.TrimSpace(item.Runtime),
+		origin:            strings.TrimSpace(item.Origin),
+		toolCount:         item.ToolCount,
 	}
 }
 
 type pluginDiagKey struct {
 	present           bool
 	status            stateplugins.PluginStatus
+	desiredEnabled    bool
+	phase             string
 	reason            string
 	localTrustPending bool
 }
@@ -236,6 +244,8 @@ func makePluginDiagKey(item stateplugins.PluginOverview) pluginDiagKey {
 	return pluginDiagKey{
 		present:           true,
 		status:            item.Status,
+		desiredEnabled:    item.DesiredEnabled,
+		phase:             strings.ToLower(strings.TrimSpace(item.Phase)),
 		reason:            strings.TrimSpace(item.Reason),
 		localTrustPending: item.LocalTrustPending,
 	}
@@ -251,7 +261,7 @@ func buildPluginTitleLine(m locales.Messages, item stateplugins.PluginOverview) 
 			}
 			ui.Text(ver).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
 		}
-		statusLabel, statusTone := pluginStatusBadge(item.Status, m)
+		statusLabel, statusTone := pluginPhaseBadge(item, m)
 		display.Badge(display.BadgeSpec{Text: func() string { return statusLabel }, Tone: statusTone, Dot: true})
 		if item.Source == stateplugins.SourceBuiltin {
 			if cat := pluginCategoryLabel(item.Category, m); cat != "" {
@@ -352,7 +362,7 @@ func externalDiagnosticTone(item stateplugins.PluginOverview, code string) displ
 	case "local_approval_required", "local_digest_changed", "quota_exceeded":
 		return display.BadgeWarning
 	}
-	if item.Status == stateplugins.StatusUnavailable && !item.LocalTrustPending {
+	if (strings.EqualFold(strings.TrimSpace(item.Phase), "faulted") || item.Status == stateplugins.StatusUnavailable) && !item.LocalTrustPending {
 		return display.BadgeDanger
 	}
 	return display.BadgeWarning
@@ -379,6 +389,29 @@ func externalOriginLabel(raw string) string {
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return strings.TrimSpace(raw)
+	}
+}
+
+func pluginPhaseBadge(item stateplugins.PluginOverview, m locales.Messages) (string, display.BadgeTone) {
+	switch strings.ToLower(strings.TrimSpace(item.Phase)) {
+	case "ready":
+		return m.SettingsPluginsStatusEnabled(), display.BadgeSuccess
+	case "starting":
+		return m.ExtStateConnecting(), display.BadgeInfo
+	case "degraded":
+		return m.SettingsPluginsStatusUnavailable(), display.BadgeWarning
+	case "faulted":
+		if item.LocalTrustPending {
+			return m.ExtMarketStatusPendingTrust(), display.BadgeWarning
+		}
+		return m.ExtMarketStatusLoadFailed(), display.BadgeDanger
+	case "stopped":
+		if item.DesiredEnabled {
+			return m.ToolStatusStopped(), display.BadgeNeutral
+		}
+		return m.SettingsPluginsStatusDisabled(), display.BadgeNeutral
+	default:
+		return pluginStatusBadge(item.Status, m)
 	}
 }
 

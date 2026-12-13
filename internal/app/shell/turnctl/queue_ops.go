@@ -11,7 +11,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskmedia "plume/internal/app/desktop/media"
-	turnengine "plume/internal/app/shell/turnctl/engine"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
@@ -19,6 +18,7 @@ import (
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	turnengine "plume/internal/plugin/engine"
 )
 
 // EnqueueSteeredToView 将消息作为步骤边界插话项插入队首插话段并同步到 DeliveryBus 与 SQLite。

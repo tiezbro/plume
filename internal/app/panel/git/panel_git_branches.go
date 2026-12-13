@@ -16,7 +16,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	llmops "plume/internal/core/llm/ops"
 	"plume/internal/core/workspace/gitutil"
@@ -456,7 +455,7 @@ func generateCommitMessageThreeTier(
 		}
 		return msg, err
 	case commitGenTierOneshot:
-		if runOneshot == nil || !enginecaps.SupportsOneshotText(plan.modelCfg) {
+		if runOneshot == nil || !plan.modelCfg.EngineMeta().SupportsOneshotText() {
 			return "", errors.New(plan.reason)
 		}
 		if strings.TrimSpace(patch) == "" {

@@ -14,6 +14,7 @@ import {
   DEFAULT_HUMAN_REQUEST_TIMEOUT_MS,
   ENGINE_TURN_ACTIONS,
   ENGINE_TURN_EVENT_KINDS,
+  FEATURE_UI_MOUNT_SEQ,
   MAX_ASK_HUMAN_ACTION_LABEL_LEN,
   MAX_ASK_HUMAN_ACTION_URL_LEN,
   MAX_BINARIES_PER_CAP,
@@ -37,6 +38,7 @@ import {
   isValidCapability,
   isValidEngineTurnAction,
   isValidEngineTurnEventKind,
+  isValidMountSeq,
   isValidOp,
   isValidUISlotKind,
   UI_SLOT_KINDS,
@@ -196,7 +198,7 @@ test("v2 hello handshake negotiation, identity mismatch rejection, and graceful 
   assert.equal(hello.nonce, TEST_NONCE);
   assert.deepEqual(hello.selected, { major: 2, minor: 0 });
   assert.equal(hello.concurrency, 3);
-  assert.deepEqual(hello.features, ["channels-v2", "ui.html"]);
+  assert.deepEqual(hello.features, ["channels-v2", "ui.html", FEATURE_UI_MOUNT_SEQ]);
   await session.shutdown("h:2");
 
   // 身份不匹配时必须返回 incompatible 并终止会话。
@@ -2969,4 +2971,407 @@ test("v2.1 engine.models commands 128 cap and strict validation in server.ts and
 test("protocol accepts page_sidebar native slot kind", () => {
   assert.ok(UI_SLOT_KINDS.includes("page_sidebar"));
   assert.equal(isValidUISlotKind("page_sidebar"), true);
+});
+
+test("ui.mount_seq feature advertisement and stale mount/unmount guard across request and notify paths", async () => {
+  assert.equal(FEATURE_UI_MOUNT_SEQ, "ui.mount_seq");
+  assert.equal(isValidMountSeq(1), true);
+  assert.equal(isValidMountSeq(Number.MAX_SAFE_INTEGER), true);
+  assert.equal(isValidMountSeq(0), false);
+  assert.equal(isValidMountSeq(-1), false);
+  assert.equal(isValidMountSeq(1.5), false);
+  assert.equal(isValidMountSeq(Number.MAX_SAFE_INTEGER + 1), false);
+
+  // 32 项自定义特性不得超出 hello 32 项上限。
+  const full32Plugin = definePlugin({
+    id: "com.example.uiseq.cap",
+    version: "1.0.0",
+    features: Array.from({ length: 32 }, (_, i) => `feat-${i}`),
+    setup() {},
+  });
+  const capHarness = await createTestHarness(full32Plugin);
+  try {
+    assert.equal(capHarness.hello.features?.length, 32);
+  } finally {
+    await capHarness.close();
+  }
+
+  const activeSlots = new Map();
+  const mountedEvents = [];
+  const unmountedEvents = [];
+  let notifyMountB = createDeferred();
+  let notifyUnmountDone = createDeferred();
+
+  const plugin = definePlugin({
+    id: "com.example.uiseq.guard",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.onUIMount((req) => {
+        activeSlots.set(req.surfaceId, req.slotId);
+        mountedEvents.push({ surfaceId: req.surfaceId, slotId: req.slotId, mountSeq: req.mountSeq });
+        if (req.surfaceId === "surf-ntf" && req.mountSeq === 11) {
+          notifyMountB.resolve();
+        }
+      });
+      ctx.onUIUnmount((body) => {
+        activeSlots.delete(body.surfaceId);
+        unmountedEvents.push({ surfaceId: body.surfaceId, reason: body.reason, mountSeq: body.mountSeq });
+        if (body.surfaceId === "surf-ntf") {
+          notifyUnmountDone.resolve();
+        }
+      });
+      ctx.onUIRPC("ping", (_args, req) => {
+        const slot = activeSlots.get(req.surfaceId);
+        if (!slot) {
+          throw new PluginError("not_found", "surface not mounted");
+        }
+        return { slot, surfaceId: req.surfaceId };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin);
+  try {
+    assert.ok(harness.hello.features?.includes(FEATURE_UI_MOUNT_SEQ));
+
+    // 1. 请求入口：mount A(1) -> mount B(2) -> 延迟 unmount A(1) -> 延迟 mount A(1) -> B 仍正常收发 ui.rpc。
+    await harness.mountUI({ surfaceId: "surf-req", slotId: "slot-A", kind: "panel", mountSeq: 1 });
+    await harness.mountUI({ surfaceId: "surf-req", slotId: "slot-B", kind: "panel", mountSeq: 2 });
+    await harness.unmountUI({ surfaceId: "surf-req", reason: "replaced", mountSeq: 1 });
+    await harness.mountUI({ surfaceId: "surf-req", slotId: "slot-A", kind: "panel", mountSeq: 1 });
+
+    assert.deepEqual(
+      (await harness.callUIRPC({ surfaceId: "surf-req", method: "ping" })).result,
+      { slot: "slot-B", surfaceId: "surf-req" },
+    );
+    assert.equal(unmountedEvents.length, 0);
+
+    // 非法 mountSeq 必须拒绝。
+    for (const badSeq of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(
+        () => harness.unmountUI({ surfaceId: "surf-req", mountSeq: badSeq }),
+        (err) => err instanceof PluginError && err.code === "invalid_argument",
+      );
+    }
+
+    // 匹配序号卸载 B(2) 成功清理。
+    await harness.unmountUI({ surfaceId: "surf-req", reason: "closed", mountSeq: 2 });
+    assert.equal(unmountedEvents.length, 1);
+    assert.deepEqual(unmountedEvents[0], { surfaceId: "surf-req", reason: "closed", mountSeq: 2 });
+
+    // 2. 通知入口：mount A(10) -> mount B(11) -> 延迟 unmount A(10) -> 延迟 mount A(10) -> B 仍正常收发 ui.rpc。
+    harness.emitUIMount({ surfaceId: "surf-ntf", slotId: "slot-A", kind: "panel", mountSeq: 10 });
+    harness.emitUIMount({ surfaceId: "surf-ntf", slotId: "slot-B", kind: "panel", mountSeq: 11 });
+    await notifyMountB.promise;
+    harness.emitUIUnmount({ surfaceId: "surf-ntf", reason: "replaced", mountSeq: 10 });
+    harness.emitUIMount({ surfaceId: "surf-ntf", slotId: "slot-A", kind: "panel", mountSeq: 10 });
+    await harness.ping();
+
+    assert.deepEqual(
+      (await harness.callUIRPC({ surfaceId: "surf-ntf", method: "ping" })).result,
+      { slot: "slot-B", surfaceId: "surf-ntf" },
+    );
+    assert.equal(unmountedEvents.length, 1);
+
+    // 通知入口匹配序号卸载 B(11) 成功卸载。
+    harness.emitUIUnmount({ surfaceId: "surf-ntf", reason: "closed", mountSeq: 11 });
+    await notifyUnmountDone.promise;
+    assert.equal(unmountedEvents.length, 2);
+    assert.deepEqual(unmountedEvents[1], { surfaceId: "surf-ntf", reason: "closed", mountSeq: 11 });
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "surf-ntf", method: "ping" }),
+      (err) => err instanceof PluginError && err.code === "not_found",
+    );
+
+    // 无序号兼容卸载直接生效。
+    notifyUnmountDone = createDeferred();
+    await harness.mountUI({ surfaceId: "surf-ntf", slotId: "slot-C", kind: "panel", mountSeq: 12 });
+    harness.emitUIUnmount({ surfaceId: "surf-ntf", reason: "legacy_close" });
+    await notifyUnmountDone.promise;
+    assert.equal(unmountedEvents.length, 3);
+    assert.equal(unmountedEvents[2].mountSeq, undefined);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("ui.mount_seq retains monotonic unmountedSeq high-water mark across explicit and legacy unmounts", async () => {
+  const activeSlots = new Map();
+  const mounted = [];
+  const unmounted = [];
+
+  const plugin = definePlugin({
+    id: "com.example.uiseq.hwm",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.onUIMount((req) => {
+        activeSlots.set(req.surfaceId, req.slotId);
+        mounted.push({ surfaceId: req.surfaceId, slotId: req.slotId, mountSeq: req.mountSeq });
+      });
+      ctx.onUIUnmount((body) => {
+        activeSlots.delete(body.surfaceId);
+        unmounted.push({ surfaceId: body.surfaceId, reason: body.reason, mountSeq: body.mountSeq });
+      });
+      ctx.onUIRPC("ping", (_args, req) => {
+        const slot = activeSlots.get(req.surfaceId);
+        if (!slot) {
+          throw new PluginError("not_found", "surface not mounted");
+        }
+        return { slot };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin);
+  try {
+    // 1. 先到 unmount(1) 再到延迟 mount(1)：不得复活已卸载表面。
+    await harness.unmountUI({ surfaceId: "surf-early", reason: "closed", mountSeq: 1 });
+    await harness.mountUI({ surfaceId: "surf-early", slotId: "slot-A", kind: "panel", mountSeq: 1 });
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "surf-early", method: "ping" }),
+      (err) => err instanceof PluginError && err.code === "not_found",
+    );
+
+    // 2. mount(1) -> mount(2) -> unmount(2) -> stale mount(1) / stale unmount(1) 均被忽略，后续 mount(3) 正常生效。
+    await harness.mountUI({ surfaceId: "surf-seq", slotId: "slot-A", kind: "panel", mountSeq: 1 });
+    await harness.mountUI({ surfaceId: "surf-seq", slotId: "slot-B", kind: "panel", mountSeq: 2 });
+    await harness.unmountUI({ surfaceId: "surf-seq", reason: "closed", mountSeq: 2 });
+    await harness.mountUI({ surfaceId: "surf-seq", slotId: "slot-A", kind: "panel", mountSeq: 1 });
+    await harness.unmountUI({ surfaceId: "surf-seq", reason: "replaced", mountSeq: 1 });
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "surf-seq", method: "ping" }),
+      (err) => err instanceof PluginError && err.code === "not_found",
+    );
+    await harness.mountUI({ surfaceId: "surf-seq", slotId: "slot-C", kind: "panel", mountSeq: 3 });
+    assert.deepEqual(
+      (await harness.callUIRPC({ surfaceId: "surf-seq", method: "ping" })).result,
+      { slot: "slot-C" },
+    );
+
+    // 3. mount(10) -> 无序号 unmount -> stale mount(10) 仍被高水位拦截；无序号重挂后迟到 unmount(10) 也被拦截。
+    await harness.mountUI({ surfaceId: "surf-legacy", slotId: "slot-10", kind: "panel", mountSeq: 10 });
+    await harness.unmountUI({ surfaceId: "surf-legacy", reason: "legacy_close" });
+    await harness.mountUI({ surfaceId: "surf-legacy", slotId: "slot-10", kind: "panel", mountSeq: 10 });
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "surf-legacy", method: "ping" }),
+      (err) => err instanceof PluginError && err.code === "not_found",
+    );
+    await harness.mountUI({ surfaceId: "surf-legacy", slotId: "slot-unseq", kind: "panel" });
+    await harness.unmountUI({ surfaceId: "surf-legacy", reason: "stale", mountSeq: 10 });
+    assert.deepEqual(
+      (await harness.callUIRPC({ surfaceId: "surf-legacy", method: "ping" })).result,
+      { slot: "slot-unseq" },
+    );
+
+    assert.equal(mounted.length, 5);
+    assert.equal(unmounted.length, 3);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("ui.mount and ui.unmount serialize FIFO per surfaceId without blocking other surfaces or read loop", async () => {
+  const activeSlots = new Map();
+  const trace = [];
+  const unmount1Started = createDeferred();
+  const releaseUnmount1 = createDeferred();
+  const unmountCStarted = createDeferred();
+  const releaseUnmountC = createDeferred();
+  let mount2Started = false;
+  let cancel2Started = false;
+  let cancel3Started = false;
+
+  const plugin = definePlugin({
+    id: "com.example.uiseq.fifo",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.onUIMount(async (req) => {
+        if (req.surfaceId === "surf-race" && req.mountSeq === 2) {
+          mount2Started = true;
+        }
+        if (req.surfaceId === "surf-cancel" && req.mountSeq === 2) {
+          cancel2Started = true;
+        }
+        if (req.surfaceId === "surf-cancel" && req.mountSeq === 3) {
+          cancel3Started = true;
+        }
+        if (req.surfaceId === "surf-race") {
+          trace.push(`mount:${req.mountSeq}:start`);
+        }
+        activeSlots.set(req.surfaceId, req.slotId);
+        if (req.surfaceId === "surf-race") {
+          trace.push(`mount:${req.mountSeq}:end`);
+        }
+      });
+      ctx.onUIUnmount(async (body) => {
+        if (body.surfaceId === "surf-race" && body.mountSeq === 1) {
+          trace.push("unmount:1:start");
+          unmount1Started.resolve();
+          await releaseUnmount1.promise;
+          activeSlots.delete(body.surfaceId);
+          trace.push("unmount:1:end");
+          return;
+        }
+        if (body.surfaceId === "surf-cancel" && body.mountSeq === 1) {
+          unmountCStarted.resolve();
+          await releaseUnmountC.promise;
+        }
+        activeSlots.delete(body.surfaceId);
+      });
+      ctx.onUIRPC("ping", (_args, req) => {
+        const slot = activeSlots.get(req.surfaceId);
+        if (!slot) {
+          throw new PluginError("not_found", "surface not mounted");
+        }
+        return { slot };
+      });
+    },
+  });
+
+  const session = createRawSession(plugin);
+  try {
+    await session.handshake("com.example.uiseq.fifo", "1.0.0", 4);
+
+    // 1. 挂载 A(1) 后无人工同步屏障连续发 notify unmount(1) 紧接 request mount(2)。
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:2",
+      op: "ui.mount",
+      timeoutMs: 1_000,
+      body: { surfaceId: "surf-race", slotId: "slot-A", kind: "panel", mountSeq: 1 },
+    });
+    assert.equal((await session.read()).ok, true);
+
+    session.send({
+      v: 2,
+      kind: "notify",
+      op: "ui.unmount",
+      body: { surfaceId: "surf-race", reason: "replaced", mountSeq: 1 },
+    });
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:3",
+      op: "ui.mount",
+      timeoutMs: 2_000,
+      body: { surfaceId: "surf-race", slotId: "slot-B", kind: "panel", mountSeq: 2 },
+    });
+
+    await unmount1Started.promise;
+
+    // 慢 unmount(1) 暂停期间：跨 surfaceId 挂载与 ping 并行完成，同 surfaceId 的 mount(2) 不得抢跑。
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:4",
+      op: "ui.mount",
+      timeoutMs: 1_000,
+      body: { surfaceId: "surf-other", slotId: "slot-other", kind: "panel", mountSeq: 1 },
+    });
+    const otherResp = await session.read();
+    assert.equal(otherResp.id, "h:4");
+    assert.equal(otherResp.ok, true);
+
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:5",
+      op: "ping",
+      timeoutMs: 1_000,
+      body: {},
+    });
+    const pingResp = await session.read();
+    assert.equal(pingResp.id, "h:5");
+    assert.equal(pingResp.ok, true);
+    assert.equal(mount2Started, false);
+
+    releaseUnmount1.resolve();
+    const mount2Resp = await session.read();
+    assert.equal(mount2Resp.id, "h:3");
+    assert.equal(mount2Resp.ok, true);
+
+    assert.deepEqual(trace, [
+      "mount:1:start",
+      "mount:1:end",
+      "unmount:1:start",
+      "unmount:1:end",
+      "mount:2:start",
+      "mount:2:end",
+    ]);
+
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:6",
+      op: "ui.rpc",
+      timeoutMs: 1_000,
+      body: { surfaceId: "surf-race", method: "ping" },
+    });
+    const rpcResp = await session.read();
+    assert.equal(rpcResp.id, "h:6");
+    assert.equal(rpcResp.ok, true);
+    assert.deepEqual(rpcResp.body.result, { slot: "slot-B" });
+
+    // 2. 排队期间被取消的请求提前返回 cancelled、跳过 handler，且后继仍等待前驱完成后再执行。
+    session.send({
+      v: 2,
+      kind: "notify",
+      op: "ui.unmount",
+      body: { surfaceId: "surf-cancel", reason: "replaced", mountSeq: 1 },
+    });
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:7",
+      op: "ui.mount",
+      timeoutMs: 2_000,
+      body: { surfaceId: "surf-cancel", slotId: "slot-cancelled", kind: "panel", mountSeq: 2 },
+    });
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:8",
+      op: "ui.mount",
+      timeoutMs: 2_000,
+      body: { surfaceId: "surf-cancel", slotId: "slot-after", kind: "panel", mountSeq: 3 },
+    });
+    await unmountCStarted.promise;
+
+    session.send({
+      v: 2,
+      kind: "notify",
+      op: "cancel",
+      body: { requestId: "h:7" },
+    });
+    const cancelResp = await session.read();
+    assert.equal(cancelResp.id, "h:7");
+    assert.equal(cancelResp.ok, false);
+    assert.equal(cancelResp.error.code, "cancelled");
+    assert.equal(cancel2Started, false);
+    assert.equal(cancel3Started, false);
+
+    releaseUnmountC.resolve();
+    const afterResp = await session.read();
+    assert.equal(afterResp.id, "h:8");
+    assert.equal(afterResp.ok, true);
+
+    session.send({
+      v: 2,
+      kind: "request",
+      id: "h:9",
+      op: "ui.rpc",
+      timeoutMs: 1_000,
+      body: { surfaceId: "surf-cancel", method: "ping" },
+    });
+    const afterRpc = await session.read();
+    assert.equal(afterRpc.id, "h:9");
+    assert.equal(afterRpc.ok, true);
+    assert.deepEqual(afterRpc.body.result, { slot: "slot-after" });
+
+    await session.shutdown("h:10");
+  } finally {
+    releaseUnmount1.resolve();
+    releaseUnmountC.resolve();
+  }
 });

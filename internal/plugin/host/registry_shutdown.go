@@ -40,11 +40,12 @@ func (h *Host) Close(ctx context.Context) error {
 
 func (h *Host) verifyCloseSettled() error {
 	h.mu.RLock()
-	rem := h.reservedProcs
+	remProcs := h.reservedProcs
+	remInsts := len(h.allInsts)
 	closeErr := h.closeErr
 	h.mu.RUnlock()
-	if rem != 0 {
-		remErr := fmt.Errorf("plugin host close finished with %d outstanding process reservations", rem)
+	if remProcs != 0 || remInsts != 0 {
+		remErr := fmt.Errorf("plugin host close finished with %d outstanding process reservations and %d active instances", remProcs, remInsts)
 		if closeErr != nil {
 			return errors.Join(closeErr, remErr)
 		}
@@ -167,11 +168,13 @@ func (h *Host) runCloseOnce(
 	wg.Wait()
 	h.startWG.Wait()
 
-	// 兜底强杀在途启动尾声新登记的实例，并严格等待全部全局进程名额（含 Refresh 摘表中的退役实例 Wait）归零。
+	// 兜底强杀在途启动尾声新登记的实例，并严格等待全部外部进程名额与全部受管实例（含进程内内置协程）归零。
 	for {
 		h.mu.Lock()
-		rem := h.reservedProcs
-		zeroCh := h.zeroProcsCh
+		remProcs := h.reservedProcs
+		zeroProcsCh := h.zeroProcsCh
+		remInsts := len(h.allInsts)
+		zeroInstsCh := h.zeroInstsCh
 		var leftover []*runningInstance
 		for inst := range h.allInsts {
 			leftover = append(leftover, inst)
@@ -184,10 +187,15 @@ func (h *Host) runCloseOnce(
 			_ = ri.terminate(false, 0)
 			ri.reportCloseCleanupErr()
 		}
-		if rem == 0 || zeroCh == nil {
+		if remProcs == 0 && remInsts == 0 {
 			break
 		}
-		<-zeroCh
+		if remProcs > 0 && zeroProcsCh != nil {
+			<-zeroProcsCh
+		}
+		if remInsts > 0 && zeroInstsCh != nil {
+			<-zeroInstsCh
+		}
 	}
 
 	// 在发布 doneCh 前再次汇总所有涉及实例的实际清理错误，确保首次、并发与重复 Close 看到同一共享结果。
@@ -293,7 +301,7 @@ func (h *Host) StagedUIAssets(pluginID string) (dir string, generation string, a
 
 	ep.mu.Lock()
 	cand := ep.current
-	if cand == nil || cand.Disabled() || ep.userDisabled || ep.waitingDeps || len(cand.Manifest.UIAssets) == 0 {
+	if cand == nil || cand.Disabled() || cand.Origin == OriginBuiltin || ep.userDisabled || ep.waitingDeps || len(cand.Manifest.UIAssets) == 0 {
 		ep.mu.Unlock()
 		return "", "", nil, false
 	}
@@ -322,7 +330,7 @@ func (h *Host) StagedUIAssets(pluginID string) (dir string, generation string, a
 		!ep.userDisabled &&
 		!ep.waitingDeps &&
 		ep.current.Generation == snap.Generation &&
-		isCandidateStillTrusted(h.cfg.TrustPolicy, &snap)
+		h.isCandidateStillTrustedLocked(&snap)
 	if stillValid {
 		cp := img
 		ep.stagedImage = &cp
@@ -379,17 +387,19 @@ func (h *Host) RestartPlugin(ctx context.Context, pluginID string) error {
 		return pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("plugin %q not found", id))
 	}
 	ep.mu.Lock()
+	ep.lastStartErr = nil
 	collectAndClearRunningLocked(ep, &toCancels, &toStop)
 	ep.resetDynamicToolsLocked()
 	if ep.state == StateReady || ep.state == StateStarting || ep.state == StateStopping {
 		ep.state = ep.idleFallbackStateLocked()
 	}
-	shouldAutoStart = h.launcher.Available() && ep.isAutoStartCandidateLocked()
+	shouldAutoStart = ep.isAutoStartCandidateLocked() && (h.launcher.Available() || ep.current.Origin == OriginBuiltin)
 	ep.mu.Unlock()
 	h.rebuildCatalogLocked()
 	h.mu.Unlock()
 
 	h.stopInstances(toCancels, toStop, nil)
+	h.notifyCatalogChanged()
 	if !shouldAutoStart {
 		return nil
 	}

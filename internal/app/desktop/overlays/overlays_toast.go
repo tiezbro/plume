@@ -44,10 +44,8 @@ func (a *view) isSessionVisibleOnScreen(sid string) bool {
 	if a.CurrentID == sid {
 		return true
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if sl := a.RT.Ext.Plugins.ActiveStageLayout(); sl != nil {
-			return slices.Contains(sl.VisibleSessionIDs(), sid)
-		}
+	if a.IsSplitStageActive() {
+		return slices.Contains(a.VisibleStageSessionIDs(), sid)
 	}
 	return !a.IsCompactWindow() && a.Composer.Panes.HasSession(sid)
 }

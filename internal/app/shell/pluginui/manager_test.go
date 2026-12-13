@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,13 +91,14 @@ type stagedFixture struct {
 }
 
 type fakeRuntime struct {
-	mu       sync.Mutex
-	staged   map[string]stagedFixture
-	mountCh  chan pluginapi.UIMountRequest
-	unmounts []pluginapi.UIUnmountBody
-	rpcs     []pluginapi.UIRPCRequest
-	rpcFn    func(pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
-	caps     []pluginapi.Capability
+	mu          sync.Mutex
+	staged      map[string]stagedFixture
+	openAssetFn func(pluginID, relPath string) (io.ReadCloser, int64, bool, error)
+	mountCh     chan pluginapi.UIMountRequest
+	unmounts    []pluginapi.UIUnmountBody
+	rpcs        []pluginapi.UIRPCRequest
+	rpcFn       func(pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
+	caps        []pluginapi.Capability
 }
 
 func newFakeRuntime() *fakeRuntime {
@@ -108,6 +110,16 @@ func (r *fakeRuntime) StagedUIAssets(pluginID string) (string, string, []plugina
 	defer r.mu.Unlock()
 	f, ok := r.staged[pluginID]
 	return f.dir, f.gen, append([]pluginapi.AssetDigest(nil), f.assets...), ok
+}
+
+func (r *fakeRuntime) OpenUIAsset(pluginID, relPath string) (io.ReadCloser, int64, bool, error) {
+	r.mu.Lock()
+	fn := r.openAssetFn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(pluginID, relPath)
+	}
+	return nil, 0, false, nil
 }
 
 func (r *fakeRuntime) MountUI(_ context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {

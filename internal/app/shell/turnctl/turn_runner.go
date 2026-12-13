@@ -16,20 +16,19 @@ import (
 	deskwin "plume/internal/app/desktop/windows"
 	setproviders "plume/internal/app/settings/providers"
 	shellbuiltin "plume/internal/app/shell/builtin"
-	turnengine "plume/internal/app/shell/turnctl/engine"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
+	turnengine "plume/internal/plugin/engine"
 )
 
 // turnLaunchMeta 描述出队或打断启动本轮时附加的来源与打断语义，与 Delivery 正交避免误标 Synthetic。
@@ -340,7 +339,7 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 			ProjectID:      snap.newProjectID,
 			CWD:            snap.newCWD,
 			Model:          snap.modelSnap.Id,
-			HarnessID:      enginecaps.HarnessID(snap.modelSnap),
+			HarnessID:      snap.modelSnap.EngineMeta().HarnessID(),
 			ThinkingEffort: snap.chosenEffortSnap,
 		})
 		if err != nil {
@@ -573,7 +572,7 @@ func (t *Controller) ScheduleIdleCompactionForView(view *state.SessionView) {
 		return
 	}
 	mdl, ok := a.ModelForSession(view.Id)
-	if !ok || !enginecaps.SupportsIdleCompaction(mdl) {
+	if !ok || !mdl.EngineMeta().SupportsIdleCompaction() {
 		return
 	}
 	used := 0

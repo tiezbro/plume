@@ -213,17 +213,6 @@ type SessionNativeUIStates struct {
 	Loading bool
 }
 
-// IsNativeUIPluginEnabled 判断内置插件 plume.native-ui 当前是否启用；未挂载插件注册表时默认启用。
-func (a *App) IsNativeUIPluginEnabled() bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
-		return true
-	}
-	if _, exists := a.RT.Ext.Plugins.Plugin("plume.native-ui"); !exists {
-		return true
-	}
-	return a.RT.Ext.Plugins.IsEnabled("plume.native-ui")
-}
-
 // SettledReplyDoc 返回或惰性构建缓存的 PreparedDocument；不足切分阈值时返回 nil。
 func (m *ChatMessage) SettledReplyDoc() *markdown.PreparedDocument {
 	return m.SettledReplyDocFor(m.Text)

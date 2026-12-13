@@ -16,6 +16,7 @@ import {
   DEFAULT_SYNC_HOOK_CONCURRENCY,
   DEFAULT_TOOL_CONCURRENCY,
   DEFAULT_UI_EVENT_CONCURRENCY,
+  FEATURE_UI_MOUNT_SEQ,
   MAX_ENGINES_PER_MANIFEST,
   MAX_ENGINE_SLASH_COMMANDS,
   MAX_FRAME_BYTES,
@@ -37,6 +38,7 @@ import {
   isLowerHex64,
   isPlainObject,
   isValidCapability,
+  isValidDisplayText,
   isValidEngineSlashCommandName,
   isValidEngineStopReason,
   isValidEngineTurnAction,
@@ -44,6 +46,7 @@ import {
   isValidEventHook,
   isValidInterceptorHook,
   isValidLocalName,
+  isValidMountSeq,
   isValidPluginId,
   isValidSemver,
   isValidTagName,
@@ -621,6 +624,11 @@ interface PendingOutbound {
   cleanupAbort?: () => void;
 }
 
+interface UISurfaceSeqState {
+  activeSeq: number;
+  unmountedSeq: number;
+}
+
 class PeerSession {
   private readonly server: PluginServer;
   private readonly writer: BoundedFrameWriter;
@@ -638,6 +646,8 @@ class PeerSession {
     { engineId: string; sessionId: string; controller: AbortController }
   >();
   private readonly pendingOutbound = new Map<string, PendingOutbound>();
+  private readonly uiMountState = new Map<string, UISurfaceSeqState>();
+  private readonly uiSurfaceChains = new Map<string, Promise<void>>();
   private readonly tombstones = new TombstoneRing();
   private readonly activeTasks = new Set<Promise<void>>();
 
@@ -690,6 +700,108 @@ class PeerSession {
 
   getActiveTurnEngineId(turnId: string): string | undefined {
     return this.activeTurns.get(turnId)?.engineId;
+  }
+
+  /** 校验并推进 surfaceId 当前活跃挂载序号，始终受单调递增的 unmountedSeq 高水位约束。 */
+  acceptUIMount(surfaceId: string, mountSeq?: number): boolean {
+    if (mountSeq === undefined) {
+      return true;
+    }
+    const state = this.uiMountState.get(surfaceId) ?? { activeSeq: 0, unmountedSeq: 0 };
+    if (mountSeq < state.activeSeq || mountSeq <= state.unmountedSeq) {
+      return false;
+    }
+    state.activeSeq = mountSeq;
+    this.uiMountState.set(surfaceId, state);
+    return true;
+  }
+
+  /** 校验并清理 surfaceId 活跃挂载序号，同时单调推进且永不清零 unmountedSeq 高水位。 */
+  acceptUIUnmount(surfaceId: string, mountSeq?: number): boolean {
+    const state = this.uiMountState.get(surfaceId) ?? { activeSeq: 0, unmountedSeq: 0 };
+    if (mountSeq === undefined) {
+      // 无序号兼容卸载须先按当前活跃序号抬高高水位，再清零 activeSeq，避免迟到旧序号穿透围栏。
+      if (state.activeSeq > state.unmountedSeq) {
+        state.unmountedSeq = state.activeSeq;
+      }
+      state.activeSeq = 0;
+      if (state.unmountedSeq > 0) {
+        this.uiMountState.set(surfaceId, state);
+      }
+      return true;
+    }
+    const stale = mountSeq < state.activeSeq || mountSeq <= state.unmountedSeq;
+    if (mountSeq > state.unmountedSeq) {
+      state.unmountedSeq = mountSeq;
+    }
+    if (stale) {
+      this.uiMountState.set(surfaceId, state);
+      return false;
+    }
+    state.activeSeq = 0;
+    this.uiMountState.set(surfaceId, state);
+    return true;
+  }
+
+  /**
+   * 按 surfaceId 维护同步挂接的 FIFO Promise 串行链：
+   * 在任何 await 前同步更新队尾，确保同 surfaceId 的 ui.mount / ui.unmount 严格按到达顺序执行，
+   * 同时保持跨 surfaceId 并行；链尾完成后清理 Map 条目防止内存泄漏。
+   */
+  serializeUISurface<T>(surfaceId: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const prev = this.uiSurfaceChains.get(surfaceId);
+    let settled = false;
+    let onAbort: (() => void) | undefined;
+    const run = async (): Promise<T> => {
+      if (onAbort && signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      if (settled || signal?.aborted) {
+        throw signal ? abortReasonToPluginError(signal) : new PluginError("cancelled", "request cancelled");
+      }
+      return await fn();
+    };
+    // 统一经 Promise 链延后启动 fn，确保 uiSurfaceChains.set 先于任何回调执行完成挂接。
+    const turn = prev ? prev.then(run, run) : Promise.resolve().then(run);
+    const tail = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.uiSurfaceChains.set(surfaceId, tail);
+    void tail.finally(() => {
+      if (this.uiSurfaceChains.get(surfaceId) === tail) {
+        this.uiSurfaceChains.delete(surfaceId);
+      }
+    });
+    if (!prev || !signal) {
+      return turn;
+    }
+    return new Promise<T>((resolve, reject) => {
+      onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(abortReasonToPluginError(signal));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      turn.then(
+        (val) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort!);
+          resolve(val);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort!);
+          reject(err);
+        },
+      );
+    });
   }
 
   async run(input: Readable): Promise<void> {
@@ -1350,7 +1462,14 @@ export class PluginServer {
     this.toolConcurrency = toolConc;
     this.syncHookConcurrency = syncConc;
     this.uiEventConcurrency = uiConc;
-    this.features = Object.freeze(def.features ? [...def.features] : ["channels-v2"]);
+    const baseFeatures = def.features ? [...def.features] : ["channels-v2"];
+    if (baseFeatures.length > 32) {
+      throw new PluginError("invalid_argument", "features exceeds 32 items");
+    }
+    if (!baseFeatures.includes(FEATURE_UI_MOUNT_SEQ) && baseFeatures.length < 32) {
+      baseFeatures.push(FEATURE_UI_MOUNT_SEQ);
+    }
+    this.features = Object.freeze(baseFeatures);
 
     const ctx = this.createPluginContext();
     const maybePromise = def.setup(ctx);
@@ -1446,9 +1565,9 @@ export class PluginServer {
       case "service.call":
         return this.execServiceCall(env, signal, deadlineMs);
       case "ui.mount":
-        return this.execUIMount(env, signal, deadlineMs);
+        return this.execUIMount(peer, env, signal, deadlineMs);
       case "ui.unmount":
-        return this.execUIUnmount(env, signal, deadlineMs);
+        return this.execUIUnmount(peer, env, signal, deadlineMs);
       case "ui.rpc":
         return this.execUIRPC(env, signal, deadlineMs);
       case "ui.action":
@@ -1467,7 +1586,7 @@ export class PluginServer {
   }
 
   async executeNotifyOp(
-    _peer: PeerSession,
+    peer: PeerSession,
     op: NotifyOp,
     body: Record<string, unknown>,
     signal: AbortSignal,
@@ -1505,25 +1624,39 @@ export class PluginServer {
       }
       case "ui.mount": {
         const req = parseUIMountRequest(body);
-        const fn = this.uiMountHandler;
-        if (fn) {
-          await this.scopeStorage.run(
-            { sessionId: req.sessionId, surfaceId: req.surfaceId, slotId: req.slotId, signal },
-            () => fn(req, signal),
-          );
-        }
+        await peer.serializeUISurface(
+          req.surfaceId,
+          async () => {
+            if (!peer.acceptUIMount(req.surfaceId, req.mountSeq)) {
+              return;
+            }
+            const fn = this.uiMountHandler;
+            if (fn) {
+              await this.scopeStorage.run(
+                { sessionId: req.sessionId, surfaceId: req.surfaceId, slotId: req.slotId, signal },
+                () => fn(req, signal),
+              );
+            }
+          },
+          signal,
+        );
         return;
       }
       case "ui.unmount": {
-        if (typeof body.surfaceId !== "string" || !body.surfaceId) return;
-        const fn = this.uiUnmountHandler;
-        if (fn) {
-          const unmount: UIUnmountBody = {
-            surfaceId: body.surfaceId,
-            reason: typeof body.reason === "string" ? body.reason : undefined,
-          };
-          await this.scopeStorage.run({ surfaceId: unmount.surfaceId, signal }, () => fn(unmount, signal));
-        }
+        const unmount = parseUIUnmountBody(body);
+        await peer.serializeUISurface(
+          unmount.surfaceId,
+          async () => {
+            if (!peer.acceptUIUnmount(unmount.surfaceId, unmount.mountSeq)) {
+              return;
+            }
+            const fn = this.uiUnmountHandler;
+            if (fn) {
+              await this.scopeStorage.run({ surfaceId: unmount.surfaceId, signal }, () => fn(unmount, signal));
+            }
+          },
+          signal,
+        );
         return;
       }
       default:
@@ -1802,41 +1935,64 @@ export class PluginServer {
   }
 
   private async execUIMount(
+    peer: PeerSession,
     env: RequestEnvelope,
     signal: AbortSignal,
     deadlineMs: number,
   ): Promise<Record<string, unknown>> {
     const req = parseUIMountRequest(env.body);
-    if (!this.uiMountHandler) {
+    const fn = this.uiMountHandler;
+    if (!fn) {
       throw new PluginError("unsupported", "ui.mount handler not registered");
     }
-    await this.scopeStorage.run(
-      { requestId: env.id, sessionId: req.sessionId, surfaceId: req.surfaceId, slotId: req.slotId, signal, deadlineMs },
-      () => this.uiMountHandler!(req, signal),
+    return await peer.serializeUISurface(
+      req.surfaceId,
+      async () => {
+        if (!peer.acceptUIMount(req.surfaceId, req.mountSeq)) {
+          return {};
+        }
+        await this.scopeStorage.run(
+          {
+            requestId: env.id,
+            sessionId: req.sessionId,
+            surfaceId: req.surfaceId,
+            slotId: req.slotId,
+            signal,
+            deadlineMs,
+          },
+          () => fn(req, signal),
+        );
+        return {};
+      },
+      signal,
     );
-    return {};
   }
 
   private async execUIUnmount(
+    peer: PeerSession,
     env: RequestEnvelope,
     signal: AbortSignal,
     deadlineMs: number,
   ): Promise<Record<string, unknown>> {
-    if (typeof env.body.surfaceId !== "string" || !env.body.surfaceId) {
-      throw new PluginError("invalid_argument", "invalid ui.unmount body");
-    }
-    if (!this.uiUnmountHandler) {
+    const body = parseUIUnmountBody(env.body);
+    const fn = this.uiUnmountHandler;
+    if (!fn) {
       throw new PluginError("unsupported", "ui.unmount handler not registered");
     }
-    const body: UIUnmountBody = {
-      surfaceId: env.body.surfaceId,
-      reason: typeof env.body.reason === "string" ? env.body.reason : undefined,
-    };
-    await this.scopeStorage.run(
-      { requestId: env.id, surfaceId: body.surfaceId, signal, deadlineMs },
-      () => this.uiUnmountHandler!(body, signal),
+    return await peer.serializeUISurface(
+      body.surfaceId,
+      async () => {
+        if (!peer.acceptUIUnmount(body.surfaceId, body.mountSeq)) {
+          return {};
+        }
+        await this.scopeStorage.run(
+          { requestId: env.id, surfaceId: body.surfaceId, signal, deadlineMs },
+          () => fn(body, signal),
+        );
+        return {};
+      },
+      signal,
     );
-    return {};
   }
 
   private async execUIRPC(
@@ -3317,12 +3473,37 @@ function parseStateSyncBody(body: Record<string, unknown>): StateSyncBody {
   };
 }
 
+const ALLOWED_UI_MOUNT_KEYS = new Set(["surfaceId", "slotId", "kind", "sessionId", "context", "mountSeq"]);
+const ALLOWED_UI_UNMOUNT_KEYS = new Set(["surfaceId", "reason", "mountSeq"]);
+
 function parseUIMountRequest(body: Record<string, unknown>): UIMountRequest {
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_UI_MOUNT_KEYS.has(key)) {
+      throw new PluginError("invalid_argument", `unknown ui.mount field: ${key}`);
+    }
+    if (body[key] === null) {
+      throw new PluginError("invalid_argument", `ui.mount field ${key} must not be null`);
+    }
+  }
   const surfaceId = typeof body.surfaceId === "string" ? body.surfaceId : "";
   const slotId = typeof body.slotId === "string" ? body.slotId : "";
   const kind = typeof body.kind === "string" ? body.kind : "";
-  if (!surfaceId || !slotId || !isValidUISlotKind(kind)) {
+  if (
+    !isValidDisplayText(surfaceId, 1, 256) ||
+    !isValidDisplayText(slotId, 1, 128) ||
+    !isValidUISlotKind(kind)
+  ) {
     throw new PluginError("invalid_argument", "invalid ui.mount request");
+  }
+  if (body.sessionId !== undefined && typeof body.sessionId !== "string") {
+    throw new PluginError("invalid_argument", "invalid ui.mount sessionId");
+  }
+  let mountSeq: number | undefined;
+  if (body.mountSeq !== undefined) {
+    if (!isValidMountSeq(body.mountSeq)) {
+      throw new PluginError("invalid_argument", "ui.mount mountSeq must be in 1..2^53-1");
+    }
+    mountSeq = body.mountSeq;
   }
   return {
     surfaceId,
@@ -3330,5 +3511,36 @@ function parseUIMountRequest(body: Record<string, unknown>): UIMountRequest {
     kind,
     sessionId: typeof body.sessionId === "string" ? body.sessionId : undefined,
     context: body.context,
+    mountSeq,
+  };
+}
+
+function parseUIUnmountBody(body: Record<string, unknown>): UIUnmountBody {
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_UI_UNMOUNT_KEYS.has(key)) {
+      throw new PluginError("invalid_argument", `unknown ui.unmount field: ${key}`);
+    }
+    if (body[key] === null) {
+      throw new PluginError("invalid_argument", `ui.unmount field ${key} must not be null`);
+    }
+  }
+  const surfaceId = typeof body.surfaceId === "string" ? body.surfaceId : "";
+  if (!isValidDisplayText(surfaceId, 1, 256)) {
+    throw new PluginError("invalid_argument", "invalid ui.unmount body");
+  }
+  if (body.reason !== undefined && typeof body.reason !== "string") {
+    throw new PluginError("invalid_argument", "invalid ui.unmount reason");
+  }
+  let mountSeq: number | undefined;
+  if (body.mountSeq !== undefined) {
+    if (!isValidMountSeq(body.mountSeq)) {
+      throw new PluginError("invalid_argument", "ui.unmount mountSeq must be in 1..2^53-1");
+    }
+    mountSeq = body.mountSeq;
+  }
+  return {
+    surfaceId,
+    reason: typeof body.reason === "string" ? body.reason : undefined,
+    mountSeq,
   };
 }

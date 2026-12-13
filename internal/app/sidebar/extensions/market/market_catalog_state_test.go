@@ -3,6 +3,9 @@ package market
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
 	stateext "plume/internal/app/state/extensions"
 	coremarket "plume/internal/core/commands/market"
 )
@@ -88,5 +91,93 @@ func TestResolveCatalogItemStateAndOutdatedCount(t *testing.T) {
 		DetailInstalledBannerText(coremarket.OriginEnvPath) != "开发路径版本" ||
 		DetailInstalledBannerText(coremarket.OriginMarket) != "已安装到本地" {
 		t.Fatalf("DetailInstalledBannerText 文案不符合预期")
+	}
+}
+
+func TestResolveCatalogItemStateConsumesPhaseAndDesiredEnabled(t *testing.T) {
+	entryFaulted := coremarket.Entry{ID: "vendor.faulted", Kind: coremarket.KindPlugin, Name: "Faulted Plugin", Version: "1.0.0"}
+	entryStandby := coremarket.Entry{ID: "vendor.standby", Kind: coremarket.KindPlugin, Name: "Standby Plugin", Version: "1.0.0"}
+	entryDisabled := coremarket.Entry{ID: "vendor.disabled", Kind: coremarket.KindPlugin, Name: "Disabled Plugin", Version: "1.0.0"}
+	entryMetaOnly := coremarket.Entry{ID: "vendor.metaonly", Kind: coremarket.KindPlugin, Name: "MetaOnly Faulted", Version: "1.0.0"}
+	entryDegraded := coremarket.Entry{ID: "vendor.degraded", Kind: coremarket.KindPlugin, Name: "Degraded Plugin", Version: "1.0.0"}
+	entryTrustFault := coremarket.Entry{ID: "vendor.trustfault", Kind: coremarket.KindPlugin, Name: "Trust Faulted", Version: "1.0.0"}
+	entryReady := coremarket.Entry{ID: "vendor.ready", Kind: coremarket.KindPlugin, Name: "Ready Plugin", Version: "1.0.0"}
+
+	snap := coremarket.CatalogSnapshot{
+		Loaded: true,
+		Entries: []coremarket.Entry{
+			entryFaulted, entryStandby, entryDisabled, entryMetaOnly, entryDegraded, entryTrustFault, entryReady,
+		},
+	}
+	sources := []coremarket.ResolvedPluginSource{
+		{ID: entryFaulted.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.faulted"},
+		{ID: entryStandby.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.standby"},
+		{ID: entryDisabled.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.disabled"},
+		{ID: entryDegraded.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.degraded"},
+		{ID: entryTrustFault.ID, Origin: coremarket.OriginEnvPath, Dir: "/tmp/dev/vendor.trustfault"},
+		{ID: entryReady.ID, Origin: coremarket.OriginLocal, Dir: "/tmp/local/vendor.ready"},
+	}
+	meta := map[string]stateext.InstalledPluginMeta{
+		entryFaulted.ID:    {ID: entryFaulted.ID, Origin: "local", Dir: "/tmp/local/vendor.faulted", Status: "enabled", DesiredEnabled: true, Phase: "faulted", Reason: "process_exited: boom"},
+		entryStandby.ID:    {ID: entryStandby.ID, Origin: "local", Dir: "/tmp/local/vendor.standby", Status: "enabled", DesiredEnabled: true, Phase: "stopped"},
+		entryDisabled.ID:   {ID: entryDisabled.ID, Origin: "local", Dir: "/tmp/local/vendor.disabled", Status: "disabled", DesiredEnabled: false, Phase: "stopped"},
+		entryMetaOnly.ID:   {DesiredEnabled: true, Phase: "faulted"},
+		entryDegraded.ID:   {ID: entryDegraded.ID, Origin: "local", Status: "unavailable", DesiredEnabled: true, Phase: "degraded"},
+		entryTrustFault.ID: {ID: entryTrustFault.ID, Origin: "env", Status: "unavailable", DesiredEnabled: true, Phase: "faulted", LocalTrustPending: true},
+		entryReady.ID:      {ID: entryReady.ID, Origin: "local", Status: "enabled", DesiredEnabled: true, Phase: "ready"},
+	}
+
+	gotFaulted := ResolveCatalogItemState(snap, entryFaulted, sources, meta)
+	if !gotFaulted.Installed || !gotFaulted.Failed || gotFaulted.Disabled || gotFaulted.PendingTrust {
+		t.Fatalf("Status=enabled + DesiredEnabled=true + Phase=faulted 必须映射为已安装加载失败态，got=%+v", gotFaulted)
+	}
+
+	gotStandby := ResolveCatalogItemState(snap, entryStandby, sources, meta)
+	if !gotStandby.Installed || gotStandby.Disabled || gotStandby.Failed || gotStandby.PendingTrust {
+		t.Fatalf("Status=enabled + DesiredEnabled=true + Phase=stopped 按需待机态应保持健康已安装，got=%+v", gotStandby)
+	}
+
+	gotDisabled := ResolveCatalogItemState(snap, entryDisabled, sources, meta)
+	if !gotDisabled.Installed || !gotDisabled.Disabled || gotDisabled.Failed || gotDisabled.PendingTrust {
+		t.Fatalf("Status=disabled + DesiredEnabled=false + Phase=stopped 必须映射为已停用，got=%+v", gotDisabled)
+	}
+
+	gotMetaOnly := ResolveCatalogItemState(snap, entryMetaOnly, nil, meta)
+	if !gotMetaOnly.Installed || !gotMetaOnly.Failed || gotMetaOnly.Disabled || gotMetaOnly.PendingTrust {
+		t.Fatalf("仅填充 Phase=faulted 与 DesiredEnabled=true 时 metaPresent 必须识别为已安装故障态，got=%+v", gotMetaOnly)
+	}
+
+	gotDegraded := ResolveCatalogItemState(snap, entryDegraded, sources, meta)
+	if !gotDegraded.Installed || !gotDegraded.Failed || gotDegraded.Disabled || gotDegraded.PendingTrust {
+		t.Fatalf("Phase=degraded 应映射为加载失败提示态，got=%+v", gotDegraded)
+	}
+
+	gotTrustFault := ResolveCatalogItemState(snap, entryTrustFault, sources, meta)
+	if !gotTrustFault.Installed || !gotTrustFault.PendingTrust || gotTrustFault.Failed || gotTrustFault.Disabled {
+		t.Fatalf("Phase=faulted 且 LocalTrustPending=true 应优先映射为待授权态，got=%+v", gotTrustFault)
+	}
+
+	gotReady := ResolveCatalogItemState(snap, entryReady, sources, meta)
+	if !gotReady.Installed || gotReady.Failed || gotReady.Disabled || gotReady.PendingTrust {
+		t.Fatalf("Phase=ready 应保持健康已安装态，got=%+v", gotReady)
+	}
+
+	// 验证真实市场卡片在 Status=enabled + DesiredEnabled=true + Phase=faulted 下渲染「加载失败」而非误显「本地版」。
+	p := testMarketPalette()
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		BuildCatalogCard(entryFaulted, snap, nil, "", "", CatalogCallbacks{
+			PluginSources: func() []coremarket.ResolvedPluginSource { return sources },
+			PluginMeta:    func() map[string]stateext.InstalledPluginMeta { return meta },
+		})
+	}, 420, 180)
+	tester.SetLocale("zh-Hans")
+	defer tester.SetLocale("")
+	tester.Frame()
+	if _, ok := tester.Find("加载失败"); !ok {
+		t.Fatalf("Phase=faulted 的已启用插件卡片必须渲染「加载失败」，texts=%v", tester.Texts())
+	}
+	if _, ok := tester.Find("本地版"); ok {
+		t.Fatalf("Phase=faulted 的已启用插件卡片不应误显健康「本地版」徽标，texts=%v", tester.Texts())
 	}
 }

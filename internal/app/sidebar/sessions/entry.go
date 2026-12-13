@@ -24,6 +24,7 @@ type Host struct {
 	MoveSessionToProject         func(sessionID, projectID string)
 	OnSessionArchivedOrDeleted   func(sessionID string, deleted, wasArchived bool)
 	OpenSessionWindow            func(sessionID string)
+	OpenSplitSession             func(sessionID string)
 	OpenTracePanel               func(sessionID string)
 	ReloadSessions               func()
 	ResetActiveSession           func()

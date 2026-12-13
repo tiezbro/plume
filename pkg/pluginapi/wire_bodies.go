@@ -346,3 +346,71 @@ func DecodeUIPublishBody(raw json.RawMessage) (UIPublishBody, error) {
 	}
 	return out, nil
 }
+
+// DecodeUIMountRequest 严格解码并校验 v2 ui.mount 载荷，校验字段白名单、槽位类型与可选 mountSeq（1..2^53-1）。
+func DecodeUIMountRequest(raw json.RawMessage) (UIMountRequest, error) {
+	req := []string{"surfaceId", "slotId", "kind"}
+	opt := []string{"sessionId", "context", "mountSeq"}
+	root, err := parseWireObject(raw, CodeInvalidArgument, "ui.mount", req, opt)
+	if err != nil {
+		return UIMountRequest{}, err
+	}
+	r := strictjson.FieldReader{Node: root}
+	out := UIMountRequest{
+		SurfaceID: r.ReqStr("surfaceId"),
+		SlotID:    r.ReqStr("slotId"),
+		Kind:      UISlotKind(r.ReqStr("kind")),
+		SessionID: r.OptStr("sessionId"),
+		Context:   r.RawMax("context", false, false, MaxPayloadBytes),
+	}
+	if r.Err != nil {
+		return UIMountRequest{}, NewError(CodeInvalidArgument, "ui.mount: "+r.Err.Error())
+	}
+	if !manifestcheck.IsValidDisplayText(out.SurfaceID, 1, 256) || !manifestcheck.IsValidDisplayText(out.SlotID, 1, 128) {
+		return UIMountRequest{}, NewError(CodeInvalidArgument, "invalid ui.mount surfaceId or slotId")
+	}
+	if !ValidUISlotKind(out.Kind) {
+		return UIMountRequest{}, NewError(CodeInvalidArgument, "invalid ui.mount kind")
+	}
+	if out.SessionID != "" && !manifestcheck.IsValidOpaqueRef(out.SessionID) {
+		return UIMountRequest{}, NewError(CodeInvalidArgument, "invalid ui.mount sessionId")
+	}
+	if mn := root.Get("mountSeq"); mn != nil {
+		seq, err := mn.AsUint64()
+		if err != nil || seq < 1 || seq > uint64(MaxSafeInt) {
+			return UIMountRequest{}, NewError(CodeInvalidArgument, "ui.mount mountSeq must be in 1..2^53-1")
+		}
+		out.MountSeq = seq
+	}
+	return out, nil
+}
+
+// DecodeUIUnmountBody 严格解码并校验 v2 ui.unmount 载荷，校验字段白名单与可选 mountSeq（1..2^53-1）。
+func DecodeUIUnmountBody(raw json.RawMessage) (UIUnmountBody, error) {
+	root, err := parseWireObject(raw, CodeInvalidArgument, "ui.unmount", []string{"surfaceId"}, []string{"reason", "mountSeq"})
+	if err != nil {
+		return UIUnmountBody{}, err
+	}
+	r := strictjson.FieldReader{Node: root}
+	out := UIUnmountBody{
+		SurfaceID: r.ReqStr("surfaceId"),
+		Reason:    r.OptStr("reason"),
+	}
+	if r.Err != nil {
+		return UIUnmountBody{}, NewError(CodeInvalidArgument, "ui.unmount: "+r.Err.Error())
+	}
+	if !manifestcheck.IsValidDisplayText(out.SurfaceID, 1, 256) {
+		return UIUnmountBody{}, NewError(CodeInvalidArgument, "invalid ui.unmount surfaceId")
+	}
+	if out.Reason != "" && !manifestcheck.IsValidDisplayText(out.Reason, 1, 256) {
+		return UIUnmountBody{}, NewError(CodeInvalidArgument, "invalid ui.unmount reason")
+	}
+	if mn := root.Get("mountSeq"); mn != nil {
+		seq, err := mn.AsUint64()
+		if err != nil || seq < 1 || seq > uint64(MaxSafeInt) {
+			return UIUnmountBody{}, NewError(CodeInvalidArgument, "ui.unmount mountSeq must be in 1..2^53-1")
+		}
+		out.MountSeq = seq
+	}
+	return out, nil
+}

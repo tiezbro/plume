@@ -26,12 +26,13 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		return h.List(), pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
 
-	discovered, err := trust.DiscoverPluginRoots(h.cfg.PluginRoots, h.verifier, h.cfg.TrustPolicy, h.cfg.HostAPI, h.cfg.Target)
+	discoveredDisk, err := trust.DiscoverPluginRoots(h.cfg.PluginRoots, h.verifier, h.cfg.TrustPolicy, h.cfg.HostAPI, h.cfg.Target)
 	if err != nil {
 		return h.List(), err
 	}
 
-	// 第一阶段（L1 -> L2 只读采集）：找出已激活或已暂存旧映像的插件及首次发现的插件 ID，便于在锁外完成 staging 与冷启禁用态判定。
+	// 第一阶段（L1 -> L2 只读采集）：找出已激活或已暂存旧映像的外部插件及首次发现的插件 ID，便于在锁外完成 staging 与冷启禁用态判定。
+	// 同 ID 的内置契约插件在第二阶段恒优先并跳过磁盘 staging。
 	type preCheckItem struct {
 		cand *trust.DiscoveredPlugin
 	}
@@ -47,7 +48,10 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		h.mu.RUnlock()
 		return cloneCatalog(cat), pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
-	for _, cand := range discovered {
+	for _, cand := range discoveredDisk {
+		if _, isBuiltin := h.builtinSpecs[cand.ID]; isBuiltin {
+			continue
+		}
 		ep, ok := h.externals[cand.ID]
 		if !ok {
 			newCandIDs = append(newCandIDs, cand.ID)
@@ -102,6 +106,9 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		return cloneCatalog(cat), pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
 
+	// 在持 L1 锁的原子交接阶段实时合并不可变 builtinSpecs，确保并发 RegisterInProcessPlugin 或连续 Refresh 绝不丢失内置契约插件。
+	discovered := mergeDiscoveredWithBuiltins(discoveredDisk, h.builtinSpecs)
+
 	seen := make(map[string]struct{}, len(discovered))
 	for _, cand := range discovered {
 		seen[cand.ID] = struct{}{}
@@ -152,6 +159,7 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 
 	h.stopInstances(toCancels, toStop, toForceKill)
 	h.reconcileStewardAfterRefresh()
+	h.notifyCatalogChanged()
 	if scheduleAutoStart {
 		go func() {
 			defer h.startWG.Done()
@@ -162,12 +170,10 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 }
 
 func (h *Host) hasAutoStartCandidatesLocked() bool {
-	if !h.launcher.Available() {
-		return false
-	}
+	launcherOK := h.launcher.Available()
 	for _, ep := range h.externals {
 		ep.mu.Lock()
-		eligible := ep.isAutoStartCandidateLocked()
+		eligible := ep.isAutoStartCandidateLocked() && (launcherOK || ep.current.Origin == OriginBuiltin)
 		ep.mu.Unlock()
 		if eligible {
 			return true
@@ -193,13 +199,11 @@ func (h *Host) reconcileExistingPluginLocked(
 	toForceKill *[]*runningInstance,
 	toCancels *[]context.CancelFunc,
 ) {
-	policy := h.cfg.TrustPolicy
-
 	// 1. 按各代自身签名/本地指纹身份独立重核：已撤销/不再受信的退役、活跃与在途实例必须立即强杀并清理回合映射。
 	if len(existing.retired) > 0 {
 		keptRetired := existing.retired[:0]
 		for _, ri := range existing.retired {
-			if !isInstanceStillTrusted(policy, existing.id, ri) {
+			if !h.isInstanceStillTrustedLocked(existing.id, ri) {
 				existing.clearTurnsForInstanceLocked(ri)
 				*toForceKill = append(*toForceKill, ri)
 			} else {
@@ -208,11 +212,11 @@ func (h *Host) reconcileExistingPluginLocked(
 		}
 		existing.retired = keptRetired
 	}
-	if existing.startCancel != nil && !existing.isStartingStillTrustedLocked(policy) {
+	if existing.startCancel != nil && !existing.isStartingStillTrustedLocked(h) {
 		*toCancels = append(*toCancels, existing.startCancel)
 		existing.clearStartingLocked()
 	}
-	if existing.activeInst != nil && !isInstanceStillTrusted(policy, existing.id, existing.activeInst) {
+	if existing.activeInst != nil && !h.isInstanceStillTrustedLocked(existing.id, existing.activeInst) {
 		existing.clearTurnsForInstanceLocked(existing.activeInst)
 		*toForceKill = append(*toForceKill, existing.activeInst)
 		existing.activeInst = nil
@@ -222,7 +226,7 @@ func (h *Host) reconcileExistingPluginLocked(
 	}
 
 	oldCand := existing.current
-	oldTrustOK := oldCand != nil && !oldCand.Disabled() && isCandidateStillTrusted(policy, oldCand)
+	oldTrustOK := oldCand != nil && !oldCand.Disabled() && h.isCandidateStillTrustedLocked(oldCand)
 	if !oldTrustOK {
 		existing.stagedImage = nil
 	}
@@ -230,7 +234,7 @@ func (h *Host) reconcileExistingPluginLocked(
 		existing.startCancel != nil &&
 		existing.startingImage != nil &&
 		existing.startingImage.Generation == oldCand.Generation &&
-		existing.isStartingStillTrustedLocked(policy)
+		existing.isStartingStillTrustedLocked(h)
 	oldUsable := oldTrustOK && (existing.activeInst != nil || oldStagedValid[cand.ID] || inFlightVerified)
 
 	// 2. 独立评估磁盘新候选 cand：本地信任内容被改或签名被篡改验签失败时立即隔离并强杀全代际实例。
@@ -245,7 +249,10 @@ func (h *Host) reconcileExistingPluginLocked(
 
 	// 3. 新候选清单与双轨信任均合法。
 	if oldCand == nil || oldCand.Disabled() || !oldTrustOK || candidateChanged(oldCand, cand) {
-		if ps, checked := preStaged[cand.ID]; checked && ps.gen == cand.Generation {
+		if cand.Origin == OriginBuiltin {
+			// 内置契约插件在进程内运行，不经磁盘 staging。
+			existing.stagedImage = nil
+		} else if ps, checked := preStaged[cand.ID]; checked && ps.gen == cand.Generation {
 			if ps.err != nil {
 				if oldUsable {
 					// 新候选产物或 UI 资产不完整/摘要不符：保留仍受信的旧版映像与存活 PID，绝不撤旧。
@@ -288,6 +295,7 @@ func (h *Host) reconcileExistingPluginLocked(
 			}
 		}
 		existing.current = cand
+		existing.lastStartErr = nil
 		existing.hasDynamicTools = false
 		existing.dynamicTools = nil
 		existing.tools, existing.toolAliases = toolMapsFromCand(cand)

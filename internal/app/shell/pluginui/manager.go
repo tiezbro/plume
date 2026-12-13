@@ -35,7 +35,7 @@ var _ BridgeReceiver = (*Manager)(nil)
 
 type managerState struct {
 	closed, modalOccluded, mainModalOpen, settingsModalOpen, secondaryAboveSettings bool
-	seq                                                                             uint64
+	seq, mountSeq                                                                   uint64
 	themeCSS, themeHash, bgColor                                                    string
 	instances                                                                       map[string]*surfaceInstance
 	boundPages                                                                      map[*mygo.Page]pageBinding

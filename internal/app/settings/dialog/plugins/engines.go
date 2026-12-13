@@ -119,7 +119,7 @@ func buildPluginEngineEntry(
 			fromCache:    curEng.FromCache,
 			probing:      st.isProbing(aid),
 			errMsg:       errMsg,
-			enabled:      curItem.Status == stateplugins.StatusEnabled,
+			enabled:      curItem.DesiredEnabled,
 			hasRefresh:   curEng.Refresh != nil,
 		}, curEng
 	}

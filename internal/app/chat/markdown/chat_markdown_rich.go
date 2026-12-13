@@ -169,11 +169,11 @@ func (a *view) buildNativeUIBlock(
 				enabled bool
 				locale  string
 			} {
-				_ = a.Signals.Watch(kit.DomainPlugins)
+				_ = a.Signals.Watch(kit.DomainSettings)
 				return struct {
 					enabled bool
 					locale  string
-				}{enabled: a.IsNativeUIPluginEnabled() && kind != KindThinking, locale: readLocale()}
+				}{enabled: a.NativeUIEnabled() && kind != KindThinking, locale: readLocale()}
 			})
 			ui.DynamicOn(openMemo.Get, func(okState struct {
 				enabled bool
@@ -200,8 +200,8 @@ func (a *view) buildNativeUIBlock(
 		// 已闭合块：一旦消息完成、落库序号就绪且会话持久化状态已加载，即停止订阅全局 DomainChat，
 		// 彻底杜绝后续新消息流式输出销毁重建旧消息的交互表单与下拉框。
 		keyMemo := ui.NewMemo(func() nativeUIBlockKey {
-			_ = a.Signals.Watch(kit.DomainPlugins)
-			enabled := a.IsNativeUIPluginEnabled() && kind != KindThinking
+			_ = a.Signals.Watch(kit.DomainSettings)
+			enabled := a.NativeUIEnabled() && kind != KindThinking
 			if !enabled {
 				return nativeUIBlockKey{enabled: false}
 			}

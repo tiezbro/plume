@@ -96,12 +96,12 @@ func TestShortcutsSuspendConflictAndPluginCleanup(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	st, err := svc.RegisterShortcut(ctx, "com.plumeai.screenshot", "capture", "option + a")
+	st, err := svc.RegisterShortcut(ctx, "com.plumeai.screenshot", "capture", "option + a", 1)
 	if err != nil || !st.Registered || st.Accelerator != "Alt+A" {
 		t.Fatalf("RegisterShortcut failed: st=%+v err=%v", st, err)
 	}
 	// 跨插件抢占同一组合键应返回冲突。
-	st2, err := svc.RegisterShortcut(ctx, "com.other.plugin", "capture", "Alt+A")
+	st2, err := svc.RegisterShortcut(ctx, "com.other.plugin", "capture", "Alt+A", 1)
 	if err != nil || !st2.Conflict || st2.Registered {
 		t.Fatalf("expected cross-plugin conflict, got st=%+v err=%v", st2, err)
 	}
@@ -370,12 +370,12 @@ func TestShortcutsConcurrentRegisterAndMainThreadSuspendNoDeadlock(t *testing.T)
 			if i%2 == 1 {
 				acc = "Alt+B"
 			}
-			if _, err := svc.RegisterShortcut(ctx, "com.test.shot", "capture", acc); err != nil {
+			if _, err := svc.RegisterShortcut(ctx, "com.test.shot", "capture", acc, 1); err != nil {
 				done <- err
 				return
 			}
 			if i%5 == 0 {
-				if err := svc.UnregisterShortcut(ctx, "com.test.shot", "capture"); err != nil {
+				if err := svc.UnregisterShortcut(ctx, "com.test.shot", "capture", 1); err != nil {
 					done <- err
 					return
 				}
@@ -428,13 +428,265 @@ func TestShortcutsConcurrentRegisterAndMainThreadSuspendNoDeadlock(t *testing.T)
 	if got := binder.offMainCalls.Load(); got != 0 {
 		t.Fatalf("expected all HotkeyBinder calls on main thread, got %d off-main calls", got)
 	}
-	st, err := svc.RegisterShortcut(ctx, "com.test.shot", "capture", "Alt+C")
+	st, err := svc.RegisterShortcut(ctx, "com.test.shot", "capture", "Alt+C", 1)
 	if err != nil || !st.Registered || st.Accelerator != "Alt+C" {
 		t.Fatalf("final RegisterShortcut failed: st=%+v err=%v", st, err)
 	}
 	binder.trigger("Alt+C")
 	if triggered.Load() == 0 {
 		t.Fatal("expected final registered shortcut to trigger")
+	}
+}
+
+func TestShortcutsMainThreadSyncReleaseNoDeadlockAndGenIsolation(t *testing.T) {
+	loop := newFakeMainLoop()
+	defer loop.close()
+
+	binder := &mainSyncBinder{
+		loop:     loop,
+		handlers: map[string]func(){},
+	}
+	var triggered atomic.Int32
+	svc := New(Config{
+		PostUI:       loop.post,
+		HotkeyBinder: binder,
+		OnShortcutTriggered: func(_ string, _ pluginapi.ShortcutTriggeredEvent) {
+			triggered.Add(1)
+		},
+	})
+
+	ctx := context.Background()
+	const (
+		pid  = "com.plumeai.screenshot"
+		sid  = "capture"
+		gen1 = uint64(1)
+		gen2 = uint64(2)
+	)
+
+	// 1. gen1 注册热键后，在模拟 UI 主线程回调中直接同步调用 ReleaseShortcut（模拟停用插件触发 lease.Revoke），
+	// 严禁发生主线程自锁，且在主循环下一拍完成后必须彻底解绑。
+	st, err := svc.RegisterShortcut(ctx, pid, sid, "Alt+A", gen1)
+	if err != nil || !st.Registered || st.Accelerator != "Alt+A" {
+		t.Fatalf("gen1 RegisterShortcut failed: st=%+v err=%v", st, err)
+	}
+	binder.trigger("Alt+A")
+	if triggered.Load() != 1 {
+		t.Fatalf("expected gen1 shortcut to trigger once, got %d", triggered.Load())
+	}
+
+	releaseDone := make(chan struct{})
+	loop.post(func() {
+		svc.ReleaseShortcut(pid, sid, gen1)
+		close(releaseDone)
+	})
+	select {
+	case <-releaseDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock detected when ReleaseShortcut is called synchronously on UI main thread")
+	}
+	loop.flush()
+
+	statusAfter, err := svc.ShortcutStatus(ctx, pid, sid)
+	if err != nil || statusAfter.Registered {
+		t.Fatalf("expected gen1 shortcut released after main-thread flush, got st=%+v err=%v", statusAfter, err)
+	}
+	binder.trigger("Alt+A")
+	if triggered.Load() != 1 {
+		t.Fatalf("released gen1 shortcut must not fire, got %d triggers", triggered.Load())
+	}
+
+	// 2. gen2 接管同名热键后，在模拟主线程回调中同步调用旧代 ReleaseShortcut(..., gen1) 绝不误删 gen2 热键。
+	if _, err := svc.RegisterShortcut(ctx, pid, sid, "Alt+A", gen1); err != nil {
+		t.Fatalf("re-register gen1 failed: %v", err)
+	}
+	st2, err := svc.RegisterShortcut(ctx, pid, sid, "Alt+B", gen2)
+	if err != nil || !st2.Registered || st2.Accelerator != "Alt+B" {
+		t.Fatalf("gen2 takeover RegisterShortcut failed: st=%+v err=%v", st2, err)
+	}
+
+	staleReleaseDone := make(chan struct{})
+	loop.post(func() {
+		svc.ReleaseShortcut(pid, sid, gen1)
+		close(staleReleaseDone)
+	})
+	select {
+	case <-staleReleaseDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock detected during stale gen1 main-thread ReleaseShortcut")
+	}
+	loop.flush()
+
+	statusGen2, err := svc.ShortcutStatus(ctx, pid, sid)
+	if err != nil || !statusGen2.Registered || statusGen2.Accelerator != "Alt+B" {
+		t.Fatalf("stale gen1 ReleaseShortcut must preserve gen2 shortcut Alt+B, got st=%+v err=%v", statusGen2, err)
+	}
+	binder.trigger("Alt+A")
+	if triggered.Load() != 1 {
+		t.Fatalf("old gen1 accelerator Alt+A must stay unbound, got %d triggers", triggered.Load())
+	}
+	binder.trigger("Alt+B")
+	if triggered.Load() != 2 {
+		t.Fatalf("gen2 accelerator Alt+B must still fire after stale gen1 release, got %d triggers", triggered.Load())
+	}
+
+	// 3. 主线程同步释放 gen2 后解绑，且全过程 HotkeyBinder 调用均收敛在主线程。
+	gen2ReleaseDone := make(chan struct{})
+	loop.post(func() {
+		svc.ReleaseShortcut(pid, sid, gen2)
+		close(gen2ReleaseDone)
+	})
+	select {
+	case <-gen2ReleaseDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlock detected during gen2 main-thread ReleaseShortcut")
+	}
+	loop.flush()
+
+	statusFinal, err := svc.ShortcutStatus(ctx, pid, sid)
+	if err != nil || statusFinal.Registered {
+		t.Fatalf("expected gen2 shortcut released, got st=%+v err=%v", statusFinal, err)
+	}
+	if got := binder.offMainCalls.Load(); got != 0 {
+		t.Fatalf("expected all HotkeyBinder calls on main thread, got %d off-main calls", got)
+	}
+}
+
+func TestShortcutsCrossGenConcurrentInterleavingAndReleaseRace(t *testing.T) {
+	loop := newFakeMainLoop()
+	defer loop.close()
+
+	binder := &mainSyncBinder{
+		loop:     loop,
+		handlers: map[string]func(){},
+	}
+	var triggered atomic.Int32
+	svc := New(Config{
+		PostUI:       loop.post,
+		HotkeyBinder: binder,
+		OnShortcutTriggered: func(_ string, _ pluginapi.ShortcutTriggeredEvent) {
+			triggered.Add(1)
+		},
+	})
+
+	ctx := context.Background()
+	const (
+		pid  = "com.plumeai.screenshot"
+		sid  = "capture"
+		gen1 = uint64(1)
+		gen2 = uint64(2)
+	)
+
+	// 1. 确定性跨代拦截：gen2 注册后，迟到 gen1 的非空注册、空串注销注册与显式注销全部返回 CodeProcessExited。
+	st2, err := svc.RegisterShortcut(ctx, pid, sid, "Alt+2", gen2)
+	if err != nil || !st2.Registered || st2.Accelerator != "Alt+2" {
+		t.Fatalf("gen2 RegisterShortcut failed: st=%+v err=%v", st2, err)
+	}
+	assertProcessExited := func(op string, gotErr error) {
+		t.Helper()
+		var perr *pluginapi.Error
+		if !errors.As(gotErr, &perr) || perr.Code != pluginapi.CodeProcessExited {
+			t.Fatalf("%s must return CodeProcessExited, got %v", op, gotErr)
+		}
+	}
+	_, err = svc.RegisterShortcut(ctx, pid, sid, "Alt+1", gen1)
+	assertProcessExited("late gen1 RegisterShortcut(Alt+1)", err)
+	_, err = svc.RegisterShortcut(ctx, pid, sid, "", gen1)
+	assertProcessExited("late gen1 RegisterShortcut(empty)", err)
+	err = svc.UnregisterShortcut(ctx, pid, sid, gen1)
+	assertProcessExited("late gen1 UnregisterShortcut", err)
+
+	binder.trigger("Alt+2")
+	if triggered.Load() != 1 {
+		t.Fatalf("gen2 shortcut Alt+2 must keep firing after late gen1 calls, got %d", triggered.Load())
+	}
+
+	// 2. 跨代并发交错：多协程并发发起 gen1 覆写/空串注销/显式注销/主线程释放与 gen2 刷新，gen2 必须始终完好。
+	for round := range 30 {
+		var wg sync.WaitGroup
+		errCh := make(chan error, 4)
+		wg.Add(5)
+		go func() {
+			defer wg.Done()
+			if _, rerr := svc.RegisterShortcut(ctx, pid, sid, "Alt+1", gen1); rerr == nil {
+				errCh <- errors.New("stale gen1 RegisterShortcut unexpectedly succeeded")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, rerr := svc.RegisterShortcut(ctx, pid, sid, "", gen1); rerr == nil {
+				errCh <- errors.New("stale gen1 empty RegisterShortcut unexpectedly succeeded")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if uerr := svc.UnregisterShortcut(ctx, pid, sid, gen1); uerr == nil {
+				errCh <- errors.New("stale gen1 UnregisterShortcut unexpectedly succeeded")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			stepDone := make(chan struct{})
+			loop.post(func() {
+				svc.ReleaseShortcut(pid, sid, gen1)
+				close(stepDone)
+			})
+			<-stepDone
+		}()
+		go func() {
+			defer wg.Done()
+			if _, rerr := svc.RegisterShortcut(ctx, pid, sid, "Alt+2", gen2); rerr != nil {
+				errCh <- rerr
+			}
+		}()
+		wg.Wait()
+		close(errCh)
+		for cerr := range errCh {
+			t.Fatalf("round %d cross-gen race error: %v", round, cerr)
+		}
+		loop.flush()
+
+		st, stErr := svc.ShortcutStatus(ctx, pid, sid)
+		if stErr != nil || !st.Registered || st.Accelerator != "Alt+2" {
+			t.Fatalf("round %d gen2 shortcut corrupted: st=%+v err=%v", round, st, stErr)
+		}
+	}
+	beforeTrig := triggered.Load()
+	binder.trigger("Alt+2")
+	if triggered.Load() != beforeTrig+1 {
+		t.Fatal("gen2 shortcut Alt+2 failed to trigger after concurrent cross-gen interleaving")
+	}
+
+	// 3. 同代并发交错：gen 并发执行 RegisterShortcut 与 ReleaseShortcut，配合注册后复检补投释放，无竞态且零残留。
+	const ephemeralID = "ephemeral"
+	for round := range 30 {
+		gen := uint64(100 + round)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = svc.RegisterShortcut(ctx, pid, ephemeralID, "Alt+E", gen)
+		}()
+		go func() {
+			defer wg.Done()
+			stepDone := make(chan struct{})
+			loop.post(func() {
+				svc.ReleaseShortcut(pid, ephemeralID, gen)
+				close(stepDone)
+			})
+			<-stepDone
+		}()
+		wg.Wait()
+		// 模拟 capext 注册返回后复检发现租约已撤时补投的非阻塞 ReleaseShortcut。
+		svc.ReleaseShortcut(pid, ephemeralID, gen)
+		loop.flush()
+
+		st, stErr := svc.ShortcutStatus(ctx, pid, ephemeralID)
+		if stErr != nil || st.Registered {
+			t.Fatalf("round %d same-gen race leaked shortcut: st=%+v err=%v", round, st, stErr)
+		}
+	}
+	if got := binder.offMainCalls.Load(); got != 0 {
+		t.Fatalf("expected all HotkeyBinder calls on main thread, got %d off-main calls", got)
 	}
 }
 

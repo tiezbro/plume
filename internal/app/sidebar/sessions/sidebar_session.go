@@ -304,8 +304,10 @@ func (a *view) notifySessionArchivedOrDeleted(id string, deleted, wasArchived bo
 		return
 	}
 	if deleted {
+		a.HandleSplitSessionRemoval(id, false)
 		a.publishSessionLifecycleEvent(stateplugins.EventSessionDeleted, id, true, false)
 	} else if !wasArchived {
+		a.HandleSplitSessionRemoval(id, true)
 		a.publishSessionLifecycleEvent(stateplugins.EventSessionArchived, id, false, true)
 	}
 }
@@ -378,7 +380,7 @@ func (a *view) isSessionVisibleInStage(id string) bool {
 	if id == a.CurrentID || slices.Contains(a.Composer.Panes.VisibleSessionIDs(), id) {
 		return true
 	}
-	return a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && slices.Contains(a.RT.Ext.Plugins.VisibleStageSessionIDs(), id)
+	return slices.Contains(a.VisibleStageSessionIDs(), id)
 }
 
 // shouldShowSessionInSidebar 过滤掉隐藏子会话与 0 消息无标题空壳会话（保留顶层 SpawnedFrom 会话及有事/有草稿会话）。

@@ -16,7 +16,6 @@ import (
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
@@ -283,7 +282,7 @@ func BuildPlanSessionLauncher(
 }
 
 func composerModelHarnessID(m state.ComposerModel) string {
-	if !enginecaps.IsExternalEngine(m) {
+	if !m.EngineMeta().IsExternalEngine() {
 		return ""
 	}
 	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))

@@ -209,20 +209,21 @@ type ChangesOps interface {
 
 // Deps 汇集 Phase 4 高阶能力网关依赖，允许按需局部注入并在单测中精准替身。
 type Deps struct {
-	Store          *session.Store
-	SessionOps     SessionOps
-	StewardOps     StewardOps
-	ModelOps       ModelOps
-	MediaOps       MediaOps
-	Resources      *resources.Router
-	ResourceBridge ResourceBridge
-	GitOps         GitOps
-	ChangesOps     ChangesOps
-	DesktopOps     DesktopOps
-	Agents         EngineLister
-	AuditLog       func(AuditEntry)
-	TrashFn        func(ctx context.Context, path string) error
-	DataDir        string
+	Store                   *session.Store
+	SessionOps              SessionOps
+	StewardOps              StewardOps
+	ModelOps                ModelOps
+	MediaOps                MediaOps
+	Resources               *resources.Router
+	ResourceBridge          ResourceBridge
+	GitOps                  GitOps
+	ChangesOps              ChangesOps
+	DesktopOps              DesktopOps
+	Agents                  EngineLister
+	AuditLog                func(AuditEntry)
+	TrashFn                 func(ctx context.Context, path string) error
+	RegisterInstanceCleanup func(pluginID string, instanceGen uint64, key string, cleanup func()) bool
+	DataDir                 string
 }
 
 // RegisterAll 将 SessionAccess、Steward 代管、engine.list 及模型/媒体/资源/Git/变更/回收站全部能力处理器注册到 capimpl.Router。

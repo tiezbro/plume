@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -550,6 +551,9 @@ type staticSlotTestFacade struct {
 
 func (*staticSlotTestFacade) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
 	return "", "", nil, false
+}
+func (*staticSlotTestFacade) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
+	return nil, 0, false, nil
 }
 func (*staticSlotTestFacade) MountUI(context.Context, string, pluginapi.UIMountRequest) (json.RawMessage, error) {
 	return nil, nil

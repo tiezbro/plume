@@ -181,6 +181,10 @@ type ServiceCallResponse struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// FeatureUIMountSeq 宣告插件支持 ui.mount / ui.unmount 载荷中的实例级单调序号 mountSeq，
+// 用于在异步替换与延迟卸载竞态下过滤过期的挂载或卸载消息。
+const FeatureUIMountSeq = "ui.mount_seq"
+
 // UIMountRequest 是宿主挂载 HTML 视图或原生槽位时发送的 ui.mount 载荷。
 type UIMountRequest struct {
 	SurfaceID string          `json:"surfaceId"`
@@ -188,12 +192,14 @@ type UIMountRequest struct {
 	Kind      UISlotKind      `json:"kind"`
 	SessionID string          `json:"sessionId,omitempty"`
 	Context   json.RawMessage `json:"context,omitempty"`
+	MountSeq  uint64          `json:"mountSeq,omitempty"`
 }
 
 // UIUnmountBody 是宿主销毁视图时发送的 ui.unmount 通知载荷。
 type UIUnmountBody struct {
 	SurfaceID string `json:"surfaceId"`
 	Reason    string `json:"reason,omitempty"`
+	MountSeq  uint64 `json:"mountSeq,omitempty"`
 }
 
 // UIRPCRequest 是 HTML 前端经 Bridge 发起并由宿主转发到插件后端的 ui.rpc 请求载荷。

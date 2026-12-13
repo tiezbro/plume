@@ -100,13 +100,15 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 		evicted = append(evicted, prev)
 	}
 	m.st.seq++
+	m.st.mountSeq++
+	mountSeq := m.st.mountSeq
 	height := m.st.heights[norm.SurfaceID]
 	if height <= 0 && norm.PreferredHeight > 0 {
 		height = clampSurfaceHeight(norm.PreferredHeight)
 	}
 	inst := &surfaceInstance{
 		desc: norm, win: win, handle: handle, page: pg, mountCancel: mountCancel,
-		visible: true, height: height, lastUsedSeq: m.st.seq,
+		mountSeq: mountSeq, visible: true, height: height, lastUsedSeq: m.st.seq,
 	}
 	m.st.instances[norm.SurfaceID] = inst
 	if pg != nil {
@@ -124,7 +126,7 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 		m.reportError(norm.PluginID, lErr)
 		return nil, lErr
 	}
-	m.notifyMountAsync(mountCtx, norm)
+	m.notifyMountAsync(mountCtx, norm, mountSeq)
 	return mounted, nil
 }
 
@@ -394,15 +396,16 @@ func (m *Manager) teardownInstance(inst *surfaceInstance, reason string) {
 	if m.cfg.Runtime != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), unmountRPCTimeout)
 		defer cancel()
+		// 因为卸载可能晚于同表面新实例挂载到达，所以必须携带该被卸载实例原本的 mountSeq。
 		if err := m.cfg.Runtime.UnmountUI(ctx, inst.desc.PluginID, pluginapi.UIUnmountBody{
-			SurfaceID: inst.desc.SurfaceID, Reason: reason,
+			SurfaceID: inst.desc.SurfaceID, Reason: reason, MountSeq: inst.mountSeq,
 		}); err != nil {
 			m.reportError(inst.desc.PluginID, err)
 		}
 	}
 }
 
-func (m *Manager) notifyMountAsync(mountCtx context.Context, desc SurfaceDescriptor) {
+func (m *Manager) notifyMountAsync(mountCtx context.Context, desc SurfaceDescriptor, mountSeq uint64) {
 	if m.cfg.Runtime == nil {
 		return
 	}
@@ -425,7 +428,7 @@ func (m *Manager) notifyMountAsync(mountCtx context.Context, desc SurfaceDescrip
 		defer cancel()
 		if _, err := m.cfg.Runtime.MountUI(ctx, desc.PluginID, pluginapi.UIMountRequest{
 			SurfaceID: desc.SurfaceID, SlotID: slotID, Kind: pluginapi.UISlotKind(desc.Slot),
-			SessionID: sid, Context: initCtx,
+			SessionID: sid, Context: initCtx, MountSeq: mountSeq,
 		}); err != nil {
 			m.reportError(desc.PluginID, err)
 		}

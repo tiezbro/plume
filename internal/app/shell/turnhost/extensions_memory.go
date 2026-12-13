@@ -15,7 +15,6 @@ import (
 	sidebarext "plume/internal/app/sidebar/extensions"
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	coremarket "plume/internal/core/commands/market"
@@ -257,7 +256,7 @@ func (sum *appMemorySummarizer) summarizeViaOneshot(
 	spendSID, cwd, sysPrompt, userPrompt string,
 ) (memory.SummarizeResult, error) {
 	runOneshot := sum.h.orEmpty().RunOneshotText
-	if runOneshot == nil || !enginecaps.SupportsOneshotText(target.cfg) {
+	if runOneshot == nil || !target.cfg.EngineMeta().SupportsOneshotText() {
 		return memory.SummarizeResult{Incomplete: true}, nil
 	}
 	startedAt := time.Now().UnixMilli()
@@ -378,7 +377,7 @@ func resolveMemorySummarizeTargetOnUI(s *state.App, h *Host, preferredID string)
 	}
 	candidates = append(candidates, s.Models...)
 	for _, m := range candidates {
-		if host.CreateTurnModel == nil || !enginecaps.CanDirectAPI(m) {
+		if host.CreateTurnModel == nil || !m.EngineMeta().CanDirectAPI() {
 			continue
 		}
 		if tm := host.CreateTurnModel(m); tm != nil {
@@ -388,9 +387,9 @@ func resolveMemorySummarizeTargetOnUI(s *state.App, h *Host, preferredID string)
 	}
 	// 第二级 / 第三级：无可用直连模型时，仅考察显式指定或当前选中的外部引擎是否声明 OneshotText。
 	extCfg, hasExt := state.ComposerModel{}, false
-	if m, ok := findModel(preferredID); ok && enginecaps.IsExternalEngine(m) {
+	if m, ok := findModel(preferredID); ok && m.EngineMeta().IsExternalEngine() {
 		extCfg, hasExt = m, true
-	} else if active, ok := s.ActiveModel(); ok && enginecaps.IsExternalEngine(active) {
+	} else if active, ok := s.ActiveModel(); ok && active.EngineMeta().IsExternalEngine() {
 		extCfg, hasExt = active, true
 	}
 	agentID := cmp.Or(strings.TrimSpace(extCfg.AgentID), strings.TrimSpace(extCfg.PluginID), strings.TrimSpace(extCfg.ProviderID))

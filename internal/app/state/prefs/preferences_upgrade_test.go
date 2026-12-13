@@ -186,3 +186,83 @@ func TestLoadPreferencesUpgradesAccentFallbacks(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPreferencesMigratesLegacySplitViewPluginIdempotently(t *testing.T) {
+	t.Run("disabled_preserves_other_plugins", func(t *testing.T) {
+		dir := t.TempDir()
+		oldJSON := `{
+  "plugins": {
+    "plume.split-view": {"enabled": false},
+    "plume.side-chat": {"enabled": false}
+  }
+}`
+		if err := WritePreferences(dir, []byte(oldJSON)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.IsSplitViewEnabled() {
+			t.Fatal("迁移旧 plugins[\"plume.split-view\"].enabled=false 后应关闭内建分屏")
+		}
+		if _, exists := got.Plugins[SplitViewMigratedPluginID]; exists {
+			t.Fatal("迁移后应移除 plugins 中的 plume.split-view 旧键")
+		}
+		if got.PluginEnabled("plume.side-chat", true) {
+			t.Fatal("迁移分屏偏好不得破坏其他插件记录")
+		}
+
+		rewritten, err := os.ReadFile(PreferencesPath(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal(rewritten, &rawMap); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := rawMap["splitViewEnabled"].(bool); !ok || v {
+			t.Fatalf("回写 JSON 应包含 splitViewEnabled=false: %s", string(rewritten))
+		}
+		if pluginsMap, ok := rawMap["plugins"].(map[string]any); !ok {
+			t.Fatalf("回写 JSON 应保留其他插件 plugins 映射: %s", string(rewritten))
+		} else if _, exists := pluginsMap[SplitViewMigratedPluginID]; exists {
+			t.Fatalf("回写 JSON 不应残留 plume.split-view 键: %s", string(rewritten))
+		}
+
+		reloaded, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(reloaded, got) {
+			t.Fatalf("二次加载结果不一致: got=%+v want=%+v", reloaded, got)
+		}
+		upgradedAgain, err := UpgradeRawPreferences(rewritten, &reloaded)
+		if err != nil || upgradedAgain {
+			t.Fatalf("回写后二次升级必须幂等: upgraded=%v err=%v", upgradedAgain, err)
+		}
+	})
+
+	t.Run("explicit_new_field_wins_and_cleans_only_legacy_entry", func(t *testing.T) {
+		dir := t.TempDir()
+		oldJSON := `{
+  "splitViewEnabled": true,
+  "plugins": {
+    "plume.split-view": {"enabled": false}
+  }
+}`
+		if err := WritePreferences(dir, []byte(oldJSON)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.IsSplitViewEnabled() {
+			t.Fatal("显式 splitViewEnabled=true 不应被旧插件键覆盖")
+		}
+		if len(got.Plugins) != 0 {
+			t.Fatalf("仅含旧分屏键的 plugins 映射清理后应为空，got=%+v", got.Plugins)
+		}
+	})
+}

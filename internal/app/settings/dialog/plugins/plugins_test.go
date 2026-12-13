@@ -15,6 +15,7 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -69,7 +70,7 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 	pSplit := &configurableTestPlugin{
 		testPlugin: testPlugin{
 			manifest: stateplugins.BuiltinManifest{
-				ID:             "plume.split-view",
+				ID:             "plume.sample-workspace",
 				Version:        "1.0.0",
 				Name:           func(locales.Messages) string { return "双会话分屏" },
 				Desc:           func(locales.Messages) string { return "并排打开两个独立会话窗格" },
@@ -121,8 +122,10 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 	})
 	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
 		readyStatus := stateplugins.StatusDisabled
+		readyPhase := "stopped"
 		if extReadyEnabled {
 			readyStatus = stateplugins.StatusEnabled
+			readyPhase = "ready"
 		}
 		return []stateplugins.PluginOverview{
 			{
@@ -133,21 +136,24 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 				Origin:       "market",
 				Runtime:      "native-bin",
 				Status:       stateplugins.StatusUnavailable,
+				Phase:        "faulted",
 				Reason:       "isolation_unavailable: sandbox disabled",
 				ToolCount:    1,
 				Capabilities: []string{"workspace.read"},
 			},
 			{
-				ID:           "vendor.ext-ready",
-				Name:         "External Ready Tool",
-				Version:      "1.2.0",
-				Source:       stateplugins.SourceExternal,
-				Origin:       "local",
-				Runtime:      "node",
-				Status:       readyStatus,
-				CanDisable:   true,
-				ToolCount:    3,
-				Capabilities: []string{"workspace.read", "workspace.write", "net.fetch", "store.read", "ui.publish", "model.complete"},
+				ID:             "vendor.ext-ready",
+				Name:           "External Ready Tool",
+				Version:        "1.2.0",
+				Source:         stateplugins.SourceExternal,
+				Origin:         "local",
+				Runtime:        "node",
+				Status:         readyStatus,
+				DesiredEnabled: extReadyEnabled,
+				Phase:          readyPhase,
+				CanDisable:     true,
+				ToolCount:      3,
+				Capabilities:   []string{"workspace.read", "workspace.write", "net.fetch", "store.read", "ui.publish", "model.complete"},
 			},
 		}
 	})
@@ -241,7 +247,7 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 		t.Fatalf("点击配置按钮失败: %v", err)
 	}
 	tester.Frame()
-	if !st.InDetail() || st.SelectedID() != "plume.split-view" || len(openedDetails) != 1 || openedDetails[0] != "plume.split-view" {
+	if !st.InDetail() || st.SelectedID() != "plume.sample-workspace" || len(openedDetails) != 1 || openedDetails[0] != "plume.sample-workspace" {
 		t.Fatalf("进入详情页状态异常: selected=%q opened=%v", st.SelectedID(), openedDetails)
 	}
 	if !tester.HasText("分屏默认比例配置表单") || !tester.HasText(m.SettingsPluginsConfigTitle()) || !tester.HasText(m.CommonBack()) {
@@ -282,9 +288,9 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 		t.Fatalf("点击内置插件开关失败: %v", err)
 	}
 	tester.Frame()
-	if toggleCalls != 1 || reg.IsEnabled("plume.split-view") || pref.PluginEnabled("plume.split-view", true) {
+	if toggleCalls != 1 || reg.IsEnabled("plume.sample-workspace") || pref.PluginEnabled("plume.sample-workspace", true) {
 		t.Fatalf("停用后注册表与偏好应同步为 false: calls=%d enabled=%v pref=%v",
-			toggleCalls, reg.IsEnabled("plume.split-view"), pref.PluginEnabled("plume.split-view", true))
+			toggleCalls, reg.IsEnabled("plume.sample-workspace"), pref.PluginEnabled("plume.sample-workspace", true))
 	}
 
 	// 模拟重新启用失败：展示内联错误横幅。
@@ -303,8 +309,8 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 		t.Fatalf("恢复后点击开关失败: %v", err)
 	}
 	tester.Frame()
-	if !reg.IsEnabled("plume.split-view") || !pref.PluginEnabled("plume.split-view", false) || st.Error != "" {
-		t.Fatalf("恢复启用失败: enabled=%v pref=%v err=%q", reg.IsEnabled("plume.split-view"), pref.PluginEnabled("plume.split-view", false), st.Error)
+	if !reg.IsEnabled("plume.sample-workspace") || !pref.PluginEnabled("plume.sample-workspace", false) || st.Error != "" {
+		t.Fatalf("恢复启用失败: enabled=%v pref=%v err=%q", reg.IsEnabled("plume.sample-workspace"), pref.PluginEnabled("plume.sample-workspace", false), st.Error)
 	}
 
 	// 4. 点击外部插件开关：验证触发 host.SetEnabled、委托外部切换并支持失败报错与恢复。
@@ -334,7 +340,7 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 	}
 
 	// 5. 外部通过 OpenDetail / CloseDetail / Notify 同步二级详情态与切暗色主题多帧渲染无 panic，且零响应式缺陷。
-	st.OpenDetail("plume.split-view")
+	st.OpenDetail("plume.sample-workspace")
 	tester.Frame()
 	if !tester.HasText("分屏默认比例配置表单") {
 		t.Fatalf("OpenDetail 应响应式切换至二级配置详情页，实际文本：%q", tester.Texts())
@@ -535,15 +541,17 @@ func TestPluginsSettingsExternalEngineProbeRowDetailAndErrors(t *testing.T) {
 		Reduced: true,
 		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
 			return []stateplugins.PluginOverview{{
-				ID:          "com.plume.codex",
-				Name:        "Codex Plugin",
-				Version:     "1.0.0",
-				Source:      stateplugins.SourceExternal,
-				Origin:      "local",
-				Runtime:     "node",
-				Status:      stateplugins.StatusEnabled,
-				CanDisable:  true,
-				HasSettings: true,
+				ID:             "com.plume.codex",
+				Name:           "Codex Plugin",
+				Version:        "1.0.0",
+				Source:         stateplugins.SourceExternal,
+				Origin:         "local",
+				Runtime:        "node",
+				Status:         stateplugins.StatusEnabled,
+				DesiredEnabled: true,
+				Phase:          "ready",
+				CanDisable:     true,
+				HasSettings:    true,
 				Engines: []stateplugins.PluginEngineOverview{{
 					AgentID:      "codex",
 					EngineID:     "codex",
@@ -730,6 +738,97 @@ func TestPluginsSettingsMarketAutoUpdateSwitch(t *testing.T) {
 	tester.Frame()
 	if autoUpdate || len(calls) != 2 || calls[1] {
 		t.Fatalf("外部同步后再次点击应再次关闭，autoUpdate=%v calls=%v", autoUpdate, calls)
+	}
+	assertNoReactiveIssues(t, tester)
+}
+
+func TestPluginsSettingsDesiredEnabledFaultedSwitchStaysOn(t *testing.T) {
+	m := locales.In("zh-Hans")
+
+	// 1. 验证全部 5 个运行阶段的徽章文案与语义色映射。
+	badgeCases := []struct {
+		name     string
+		item     stateplugins.PluginOverview
+		wantText string
+		wantTone display.BadgeTone
+	}{
+		{"ready", stateplugins.PluginOverview{DesiredEnabled: true, Phase: "ready"}, m.SettingsPluginsStatusEnabled(), display.BadgeSuccess},
+		{"starting", stateplugins.PluginOverview{DesiredEnabled: true, Phase: "starting"}, m.ExtStateConnecting(), display.BadgeInfo},
+		{"stopped-desired-on", stateplugins.PluginOverview{DesiredEnabled: true, Phase: "stopped"}, m.ToolStatusStopped(), display.BadgeNeutral},
+		{"stopped-desired-off", stateplugins.PluginOverview{DesiredEnabled: false, Phase: "stopped"}, m.SettingsPluginsStatusDisabled(), display.BadgeNeutral},
+		{"degraded", stateplugins.PluginOverview{DesiredEnabled: true, Phase: "degraded"}, m.SettingsPluginsStatusUnavailable(), display.BadgeWarning},
+		{"faulted", stateplugins.PluginOverview{DesiredEnabled: true, Phase: "faulted"}, m.ExtMarketStatusLoadFailed(), display.BadgeDanger},
+		{"faulted-pending-trust", stateplugins.PluginOverview{DesiredEnabled: true, Phase: "faulted", LocalTrustPending: true}, m.ExtMarketStatusPendingTrust(), display.BadgeWarning},
+	}
+	for _, tc := range badgeCases {
+		gotText, gotTone := pluginPhaseBadge(tc.item, m)
+		if gotText != tc.wantText || gotTone != tc.wantTone {
+			t.Fatalf("pluginPhaseBadge(%s) = (%q, %v), want (%q, %v)", tc.name, gotText, gotTone, tc.wantText, tc.wantTone)
+		}
+	}
+
+	// 2. 验证 DesiredEnabled=true 且 Phase="faulted" 时开关保持开启、呈现故障徽章与诊断原因，且不因 Status=unavailable 误翻关闭。
+	st := NewState()
+	curDesired := true
+	curPhase := "starting"
+	curReason := ""
+	var toggleEvents []bool
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			return []stateplugins.PluginOverview{{
+				ID:             "vendor.faulty",
+				Name:           "Faulty Worker",
+				Version:        "1.0.0",
+				Source:         stateplugins.SourceExternal,
+				Origin:         "local",
+				Runtime:        "native-bin",
+				Status:         stateplugins.StatusUnavailable,
+				DesiredEnabled: curDesired,
+				Phase:          curPhase,
+				Reason:         curReason,
+				CanDisable:     true,
+			}}
+		},
+		SetEnabled: func(_ string, enabled bool) error {
+			curDesired = enabled
+			toggleEvents = append(toggleEvents, enabled)
+			return nil
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(false, s.Hex("#3B82F6"), 0)
+		theme.With(p, func() {
+			ui.ScrollView().Key("faulted-phase-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildPage(m, st, host)
+			})
+		})
+	}, 780, 720)
+
+	tester.Frame()
+	if !tester.HasText(m.ExtStateConnecting()) {
+		t.Fatalf("starting 阶段应展示连接中徽章 %q，texts=%v", m.ExtStateConnecting(), tester.Texts())
+	}
+
+	// 阶段跃迁至 faulted 且携带诊断原因：徽章切为故障态、诊断原因可见，开关仍保持开启。
+	curPhase = "faulted"
+	curReason = "process_exited: crash on boot"
+	st.Notify()
+	tester.Frame()
+	for _, want := range []string{m.ExtMarketStatusLoadFailed(), "process_exited", "crash on boot"} {
+		if !tester.HasText(want) {
+			t.Fatalf("faulted 阶段缺少预期文本 %q，texts=%v", want, tester.Texts())
+		}
+	}
+
+	// 点击开关应发出 enabled=false（证明此前开关处于开启态，而非被 StatusUnavailable 覆写成关闭态）。
+	if err := tester.Click(m.SettingsPluginsToggleLabel("Faulty Worker")); err != nil {
+		t.Fatalf("点击故障插件开关失败：%v", err)
+	}
+	tester.Frame()
+	if len(toggleEvents) != 1 || toggleEvents[0] != false {
+		t.Fatalf("DesiredEnabled=true 且 Phase=faulted 时开关必须保持开启，首次点击应触发 false，got=%v", toggleEvents)
 	}
 	assertNoReactiveIssues(t, tester)
 }

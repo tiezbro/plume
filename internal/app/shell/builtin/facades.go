@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
-	opsnativeui "plume/internal/app/shell/builtin/ops/nativeui"
 	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
@@ -47,13 +46,6 @@ func OpenURL(
 		return fallback(rawURL, sessionID, forceExternal)
 	}
 	return nil
-}
-
-// RecordNativeUIDiagnostic 向已启用的原生界面块插件记录单条诊断。
-func RecordNativeUIDiagnostic(a *state.App, sessionID, blockKey, message string) {
-	if np, ok := enabledPlugin[*opsnativeui.Plugin](a, "plume.native-ui"); ok {
-		np.RecordDiagnostic(sessionID, blockKey, message)
-	}
 }
 
 // SessionWorktreeMark 返回指定会话的纯内存 Worktree 分支、收回与冲突标记。

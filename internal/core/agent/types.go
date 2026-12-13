@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"plume/internal/core/agent/compaction"
@@ -398,4 +399,23 @@ func newApprovalID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return "apr-" + hex.EncodeToString(b[:])
+}
+
+type sessionIDContextKey struct{}
+
+// WithSessionID 在 ctx 中绑定会话 ID，使 BeforeModel 等钩子在多会话并发时精准匹配所属会话。
+func WithSessionID(ctx context.Context, sessionID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, sessionIDContextKey{}, strings.TrimSpace(sessionID))
+}
+
+// SessionIDFromContext 从 ctx 中取出由 WithSessionID 绑定的会话 ID。
+func SessionIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(sessionIDContextKey{}).(string)
+	return strings.TrimSpace(v)
 }

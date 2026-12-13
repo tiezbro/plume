@@ -10,7 +10,6 @@ import (
 	"time"
 
 	chattranscript "plume/internal/app/chat/transcript"
-	turnengine "plume/internal/app/shell/turnctl/engine"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
@@ -19,6 +18,7 @@ import (
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	turnengine "plume/internal/plugin/engine"
 )
 
 type steerBoundaryModel struct {

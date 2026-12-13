@@ -28,7 +28,6 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 
 	// 1. 校验 shellbuiltin.Init 默认注册并激活全部内置插件。
 	wantPlugins := []string{
-		"plume.split-view",
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
@@ -37,7 +36,6 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 		"plume.scheduled",
 		"plume.worktree",
 		"plume.pull-requests",
-		"plume.native-ui",
 		"plume.ssh",
 		"plume.usage",
 		"plume.browser",

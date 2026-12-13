@@ -219,10 +219,15 @@ func (p *externalPlugin) recordCallOutcome(inst *runningInstance, isProbe bool, 
 	now := p.host.clock.Now()
 	p.mu.Lock()
 	opened := p.breaker.recordInfraFailure(now, token, isProbe)
+	stateChanged := false
 	if opened && p.state != StateQuarantined && p.state != StateDisabledByUser && p.state != StateWaitingDeps && p.state != StateStopping {
 		p.state = StateOpenCircuit
+		stateChanged = true
 	}
 	p.mu.Unlock()
+	if stateChanged {
+		p.host.refreshCatalogAfterStateChange()
+	}
 }
 
 func (p *externalPlugin) onInstanceFailure(inst *runningInstance, token string, _ bool) {
@@ -244,11 +249,14 @@ func (p *externalPlugin) onInstanceFailure(inst *runningInstance, token string, 
 		p.state = p.idleFallbackStateLocked()
 	}
 	p.mu.Unlock()
+	p.host.refreshCatalogAfterStateChange()
 }
 
 func (p *externalPlugin) detachInstance(inst *runningInstance) {
 	p.mu.Lock()
+	detachedActive := false
 	if p.activeInst == inst {
+		detachedActive = true
 		p.activeInst = nil
 		p.resetDynamicToolsLocked()
 		if open, _ := p.breaker.isOpen(p.host.clock.Now()); open {
@@ -260,6 +268,9 @@ func (p *externalPlugin) detachInstance(inst *runningInstance) {
 	p.removeRetiredLocked(inst)
 	p.clearTurnsForInstanceLocked(inst)
 	p.mu.Unlock()
+	if detachedActive {
+		p.host.refreshCatalogAfterStateChange()
+	}
 }
 
 func (p *externalPlugin) resetDynamicToolsLocked() {
@@ -345,7 +356,10 @@ func (h *Host) startAutoPlugin(ctx context.Context, ep *externalPlugin) error {
 	if h == nil || ep == nil || h.closed.Load() {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
-	if !h.launcher.Available() {
+	ep.mu.Lock()
+	isBuiltin := ep.current != nil && ep.current.Origin == OriginBuiltin
+	ep.mu.Unlock()
+	if !isBuiltin && !h.launcher.Available() {
 		return pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "OS isolation backend is unavailable")
 	}
 	if ctx == nil {

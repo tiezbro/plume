@@ -9,6 +9,7 @@ import (
 
 	stateext "plume/internal/app/state/extensions"
 	coremarket "plume/internal/core/commands/market"
+	"plume/internal/infra/locales"
 )
 
 func TestMarketCatalogShowsInstalledStateForLocalPluginsAndSuppressesShadowedUpdate(t *testing.T) {
@@ -213,5 +214,99 @@ func TestMarketCatalogReflectsPluginRuntimeStatesDisabledPendingAndFailed(t *tes
 	}
 	if _, ok := tester.Find("安装"); ok {
 		t.Fatalf("本机已存在的停用/待授权/失败插件不应再显示「安装」按钮，texts=%v", tester.Texts())
+	}
+}
+
+func TestDetailCallbacksPluginEnabledUsesDesiredEnabledWhenFaulted(t *testing.T) {
+	hub := &stateext.HubState{ActiveTab: stateext.TabPlugins}
+	hub.EnsureInit()
+	entry := coremarket.Entry{
+		ID: "vendor.faulty", Kind: coremarket.KindPlugin, Name: "Faulty Plugin",
+		Description: "故障但用户仍希望启用的插件", Version: "1.0.0", Category: "引擎",
+		Runtime: coremarket.RuntimeNativeBin, ProtocolVersion: coremarket.ProtocolVersionV2,
+	}
+	hub.Market.Catalog = coremarket.CatalogSnapshot{
+		Loaded:  true,
+		Entries: []coremarket.Entry{entry},
+	}
+
+	curMeta := stateext.InstalledPluginMeta{
+		ID:             entry.ID,
+		Origin:         "local",
+		Dir:            "/tmp/local-plugins/vendor.faulty",
+		Status:         "unavailable",
+		DesiredEnabled: true,
+		Phase:          "faulted",
+		Reason:         "process_exited: boom",
+	}
+	var toggleCalls []bool
+	host := HubHost{
+		WorkspaceContextHost: WorkspaceContextHost{Reduced: true},
+		MarketOpsHost: MarketOpsHost{
+			PluginSources: func() []coremarket.ResolvedPluginSource {
+				return []coremarket.ResolvedPluginSource{
+					{ID: entry.ID, Origin: coremarket.OriginLocal, Dir: curMeta.Dir},
+				}
+			},
+			PluginMeta: func() map[string]stateext.InstalledPluginMeta {
+				return map[string]stateext.InstalledPluginMeta{entry.ID: curMeta}
+			},
+		},
+		OnTogglePlugin: func(_ string, enabled bool) error {
+			curMeta.DesiredEnabled = enabled
+			toggleCalls = append(toggleCalls, enabled)
+			return nil
+		},
+	}
+
+	// 1. 直接验证 detailCallbacksFor.PluginEnabled 绑定 DesiredEnabled 而非 Status=="enabled"。
+	cb := detailCallbacksFor(hub, nil, host, entry)
+	if on, canToggle := cb.PluginEnabled(); !on || !canToggle {
+		t.Fatalf("DesiredEnabled=true 且 Phase=faulted/Status=unavailable 时应返回 (true, true)，got=(%v, %v)", on, canToggle)
+	}
+
+	curMeta.Status = "disabled"
+	curMeta.Phase = "stopped"
+	curMeta.DesiredEnabled = false
+	if on, canToggle := cb.PluginEnabled(); on || !canToggle {
+		t.Fatalf("DesiredEnabled=false 且 Phase=stopped 时应返回 (false, true)，got=(%v, %v)", on, canToggle)
+	}
+
+	curMeta.Status = ""
+	curMeta.Phase = "stopped"
+	curMeta.DesiredEnabled = true
+	if on, canToggle := cb.PluginEnabled(); !on || !canToggle {
+		t.Fatalf("仅 Phase/DesiredEnabled 非空时仍应可切换且返回 (true, true)，got=(%v, %v)", on, canToggle)
+	}
+
+	curMeta.LocalTrustPending = true
+	if on, canToggle := cb.PluginEnabled(); on || canToggle {
+		t.Fatalf("LocalTrustPending=true 时必须禁止切换并返回 (false, false)，got=(%v, %v)", on, canToggle)
+	}
+
+	// 2. 渲染真实详情页并点击启停开关：DesiredEnabled=true 且 Phase=faulted 时开关默认开启，首次点击应触发 enabled=false。
+	curMeta.LocalTrustPending = false
+	curMeta.Status = "unavailable"
+	curMeta.Phase = "faulted"
+	curMeta.DesiredEnabled = true
+	hub.Market.OpenDetail(entry.ID)
+
+	p := testPalette()
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		BuildHubPage(hub, host)
+	}, 1160, 820)
+	tester.SetLocale("zh-Hans")
+	defer tester.SetLocale("")
+	tester.Frame()
+	tester.Frame()
+
+	toggleLabel := locales.In("zh-Hans").ExtMarketDetailToggleLabel()
+	if err := tester.Click(toggleLabel); err != nil {
+		t.Fatalf("点击详情页插件启停开关 %q 失败：%v（texts=%v）", toggleLabel, err, tester.Texts())
+	}
+	tester.Frame()
+	if len(toggleCalls) != 1 || toggleCalls[0] != false {
+		t.Fatalf("DesiredEnabled=true 且 Phase=faulted 时详情页开关应处于开启态，首次点击应触发 false，got=%v", toggleCalls)
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/session"
 	domain "plume/internal/plugin/builtin/scheduled"
 )
@@ -303,7 +302,7 @@ func resolveTaskWorkspace(a *state.App, projectID, cwd string) (string, string) 
 var errBoundEngineMissing = errors.New("scheduled: bound engine/model unavailable; refusing silent fallback")
 
 func scheduledModelHarnessID(m state.ComposerModel) string {
-	if !enginecaps.IsExternalEngine(m) {
+	if !m.EngineMeta().IsExternalEngine() {
 		return ""
 	}
 	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))

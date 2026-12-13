@@ -81,10 +81,13 @@ func (r *Registry) Catalog(m locales.Messages) []PluginOverview {
 	seen := make(map[string]struct{}, len(r.sorted))
 	for _, e := range r.sorted {
 		status := StatusDisabled
+		phase := "stopped"
 		if e.enabled {
 			status = StatusEnabled
+			phase = "ready"
 		} else if e.lastErr != "" {
 			status = StatusUnavailable
+			phase = "faulted"
 		}
 		_, hasSettings := e.plugin.(SettingsContributor)
 		cat := e.manifest.Category
@@ -92,20 +95,22 @@ func (r *Registry) Catalog(m locales.Messages) []PluginOverview {
 			cat = CategoryExtension
 		}
 		out = append(out, PluginOverview{
-			ID:           e.manifest.ID,
-			Name:         e.manifest.DisplayName(m),
-			Desc:         e.manifest.Description(m),
-			Version:      e.manifest.Version,
-			Source:       SourceBuiltin,
-			Category:     cat,
-			Icon:         e.manifest.Icon,
-			Status:       status,
-			Reason:       e.lastErr,
-			CanDisable:   e.manifest.CanDisable,
-			HasSettings:  hasSettings,
-			ToolCount:    e.toolCount,
-			SoftDeps:     slices.Clone(e.manifest.SoftDeps),
-			Capabilities: slices.Clone(e.manifest.Capabilities),
+			ID:             e.manifest.ID,
+			Name:           e.manifest.DisplayName(m),
+			Desc:           e.manifest.Description(m),
+			Version:        e.manifest.Version,
+			Source:         SourceBuiltin,
+			Category:       cat,
+			Icon:           e.manifest.Icon,
+			Status:         status,
+			DesiredEnabled: e.enabled,
+			Phase:          phase,
+			Reason:         e.lastErr,
+			CanDisable:     e.manifest.CanDisable,
+			HasSettings:    hasSettings,
+			ToolCount:      e.toolCount,
+			SoftDeps:       slices.Clone(e.manifest.SoftDeps),
+			Capabilities:   slices.Clone(e.manifest.Capabilities),
 		})
 		seen[e.manifest.ID] = struct{}{}
 	}

@@ -67,10 +67,8 @@ func (a *view) currentPanelSessionID() string {
 	if a.Overlays.RenderPane != nil {
 		return strings.TrimSpace(a.Overlays.RenderPane.SessionID)
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if sid := strings.TrimSpace(a.RT.Ext.Plugins.ActiveStageSessionID()); sid != "" {
-			return sid
-		}
+	if sid := strings.TrimSpace(a.ActiveStageSessionID()); sid != "" {
+		return sid
 	}
 	return strings.TrimSpace(a.ActiveSessionID())
 }
@@ -308,8 +306,8 @@ func (a *view) resolvePanelSessionContext(tab *state.PanelTab) (
 	if sessionID == "" && a.Overlays.RenderPane != nil && a.Overlays.RenderPane.SessionID != "" {
 		sessionID = a.Overlays.RenderPane.SessionID
 	}
-	if sessionID == "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		sessionID = a.RT.Ext.Plugins.ActiveStageSessionID()
+	if sessionID == "" {
+		sessionID = a.ActiveStageSessionID()
 	}
 	if sessionID == "" {
 		sessionID = a.ActiveSessionID()

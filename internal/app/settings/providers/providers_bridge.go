@@ -337,7 +337,7 @@ func ParseModelRefString(fullID string) providers.ModelRef {
 	return providers.ModelRef{ProviderID: providerID, ModelID: modelID}
 }
 
-// ResolveTurnModel 严格限定仅从直连真 API 模型（EngineModelMode == host_models，即 enginecaps.CanDirectAPI，含 Magpie）
+// ResolveTurnModel 严格限定仅从直连真 API 模型（EngineModelMode == host_models，即 EngineMeta().CanDirectAPI()，含 Magpie）
 // 解析并构造可执行对话模型实例；绝不匹配或误调无 HTTP 端点的外部 CLI 引擎。
 func ResolveTurnModel(a *state.App, want string) (agent.Model, string) {
 	if a == nil {

@@ -531,3 +531,67 @@ func TestWireV2NegativeFrames(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeUIMountAndUnmountMountSeq(t *testing.T) {
+	if FeatureUIMountSeq != "ui.mount_seq" {
+		t.Fatalf("unexpected FeatureUIMountSeq: %q", FeatureUIMountSeq)
+	}
+
+	// 合法 ui.mount：省略 mountSeq、最小合法值 1 与最大安全整数 MaxSafeInt。
+	m0, err := DecodeUIMountRequest(json.RawMessage(`{"surfaceId":"surf-1","slotId":"main","kind":"panel"}`))
+	if err != nil || m0.SurfaceID != "surf-1" || m0.SlotID != "main" || m0.Kind != UISlotPanel || m0.MountSeq != 0 {
+		t.Fatalf("DecodeUIMountRequest without mountSeq failed: %+v err=%v", m0, err)
+	}
+	mMax, err := DecodeUIMountRequest(json.RawMessage(`{"surfaceId":"ext:com.demo:panel:1","slotId":"slot-A","kind":"panel","sessionId":"s-1","context":{"k":1},"mountSeq":9007199254740991}`))
+	if err != nil || mMax.MountSeq != uint64(MaxSafeInt) || mMax.SessionID != "s-1" || string(mMax.Context) != `{"k":1}` {
+		t.Fatalf("DecodeUIMountRequest maxSafeInt failed: %+v err=%v", mMax, err)
+	}
+
+	// 合法 ui.unmount：省略 mountSeq、带 reason 与合法 mountSeq。
+	u0, err := DecodeUIUnmountBody(json.RawMessage(`{"surfaceId":"surf-1"}`))
+	if err != nil || u0.SurfaceID != "surf-1" || u0.MountSeq != 0 {
+		t.Fatalf("DecodeUIUnmountBody without mountSeq failed: %+v err=%v", u0, err)
+	}
+	uMax, err := DecodeUIUnmountBody(json.RawMessage(`{"surfaceId":"surf-1","reason":"replaced","mountSeq":9007199254740991}`))
+	if err != nil || uMax.Reason != "replaced" || uMax.MountSeq != uint64(MaxSafeInt) {
+		t.Fatalf("DecodeUIUnmountBody maxSafeInt failed: %+v err=%v", uMax, err)
+	}
+
+	badMounts := []string{
+		`{"surfaceId":"","slotId":"main","kind":"panel"}`,
+		`{"surfaceId":"s1","slotId":"","kind":"panel"}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"unknown_slot"}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","mountSeq":0}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","mountSeq":-1}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","mountSeq":1.5}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","mountSeq":"1"}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","mountSeq":9007199254740992}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","extra":true}`,
+		`{"surfaceId":"s1","slotId":"main","kind":"panel","mountSeq":null}`,
+	}
+	for _, raw := range badMounts {
+		_, err := DecodeUIMountRequest(json.RawMessage(raw))
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Code != CodeInvalidArgument {
+			t.Fatalf("DecodeUIMountRequest(%s) expected invalid_argument, got %v", raw, err)
+		}
+	}
+
+	badUnmounts := []string{
+		`{"surfaceId":""}`,
+		`{"surfaceId":"s1","mountSeq":0}`,
+		`{"surfaceId":"s1","mountSeq":-2}`,
+		`{"surfaceId":"s1","mountSeq":2.5}`,
+		`{"surfaceId":"s1","mountSeq":"2"}`,
+		`{"surfaceId":"s1","mountSeq":9007199254740992}`,
+		`{"surfaceId":"s1","unknown":1}`,
+		`{"surfaceId":"s1","mountSeq":null}`,
+	}
+	for _, raw := range badUnmounts {
+		_, err := DecodeUIUnmountBody(json.RawMessage(raw))
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Code != CodeInvalidArgument {
+			t.Fatalf("DecodeUIUnmountBody(%s) expected invalid_argument, got %v", raw, err)
+		}
+	}
+}

@@ -155,6 +155,11 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 		a.History[a.HistoryIdx] = summary.ID
 	}
 	shellbuiltin.PublishSessionOpened(a, summary.ID)
+	if t.Sessions != nil && t.Sessions.OnSplitSessionOpened != nil {
+		t.Sessions.OnSplitSessionOpened(summary.ID)
+	} else {
+		a.SyncSplitOnSessionOpened(summary.ID)
+	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainSidebar, kit.DomainLayout)
 	if a.Host.RefreshTray != nil {
 		a.Host.RefreshTray()

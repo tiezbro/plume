@@ -97,7 +97,7 @@ func transcriptAppBuildFlags(a *state.App, v *state.SessionView, isChild bool) t
 	}
 	f := transcriptAppFlags{
 		blockingBg:          cards.HasBlockingBackgroundWork(a, v.Id),
-		stripFollowup:       !isChild && a.IsNativeUIPluginEnabled(),
+		stripFollowup:       !isChild && a.NativeUIEnabled(),
 		hideIncompleteTodos: !isChild && cards.HasVisiblePlanCard(a, v, v.Id),
 	}
 	if f.stripFollowup && v.Id != "" {
@@ -300,7 +300,7 @@ func hasTurnFileChanges(turnMsgs []*state.ChatMessage) bool {
 }
 
 func (a *view) canUseNativeUIFor(view *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage) bool {
-	if m == nil || m.Mine || !a.IsNativeUIPluginEnabled() || (cp != nil && cp.IsChild()) {
+	if m == nil || m.Mine || !a.NativeUIEnabled() || (cp != nil && cp.IsChild()) {
 		return false
 	}
 	if sid := paneSessionID(cp, view); sid != "" {

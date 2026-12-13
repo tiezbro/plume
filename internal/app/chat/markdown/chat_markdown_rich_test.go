@@ -13,26 +13,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	uimd "plume/internal/ui/engines/markdown"
 	"plume/internal/ui/engines/nativeui"
 )
-
-type toggleNativeUIPlugin struct{}
-
-func (p *toggleNativeUIPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.native-ui",
-		Version:        "1.0.0",
-		Category:       stateplugins.CategoryExtension,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *toggleNativeUIPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *toggleNativeUIPlugin) Deactivate(context.Context) error        { return nil }
 
 func TestMathAndMermaidRenderAndFallbackSafely(t *testing.T) {
 	md := strings.Join([]string{
@@ -103,14 +88,6 @@ func TestNativeUIBlockInteractiveSendDiagnosticAndHotToggle(t *testing.T) {
 		"```",
 	}, "\n")
 
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&toggleNativeUIPlugin{}); err != nil {
-		t.Fatalf("register plugin: %v", err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("activate: %v", err)
-	}
-
 	view := &state.SessionView{
 		Id: "sess-ui",
 		Messages: []*state.ChatMessage{
@@ -122,7 +99,6 @@ func TestNativeUIBlockInteractiveSendDiagnosticAndHotToggle(t *testing.T) {
 	var savedKey string
 	var savedRaw json.RawMessage
 	app := &state.App{
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		CurrentID: "sess-ui",
 		Sessions:  []session.Summary{{ID: "sess-ui"}},
 		Views:     map[string]*state.SessionView{"sess-ui": view},
@@ -173,14 +149,12 @@ func TestNativeUIBlockInteractiveSendDiagnosticAndHotToggle(t *testing.T) {
 		t.Fatalf("发送后按钮应锁定为「已发送」，texts=%q", tt.Texts())
 	}
 
-	// 热停用插件后，同一 ```ui 块应退回源码显示。
-	if err := reg.SetEnabled("plume.native-ui", false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("disable plugin: %v", err)
-	}
-	app.Signals.Notify(kit.DomainPlugins)
+	// 关闭偏好开关后，同一 ```ui 块应退回源码显示。
+	app.Prefs.SetNativeUIEnabled(false)
+	app.Signals.Notify(kit.DomainSettings, kit.DomainChat)
 	tt.Frame()
 	if !tt.HasText(`<Card title="部署确认">`) {
-		t.Fatalf("热停用后 ```ui 应退回源码块，texts=%q", tt.Texts())
+		t.Fatalf("关闭开关后 ```ui 应退回源码块，texts=%q", tt.Texts())
 	}
 	assertCleanReactive(t, tt)
 }

@@ -410,7 +410,7 @@ func TestEngineWiringProcStdioRoutingAndInstanceCloseCleanup(t *testing.T) {
 		}
 	}
 
-	// 4. 模拟插件进程退出，验证 Host.OnInstanceClosed 自动调用 procMgr.ClosePlugin 回收子进程。
+	// 4. 模拟插件进程退出，验证 Host.OnInstanceStopped 自动调用 procMgr.CloseInstance 回收子进程。
 	e2eMust(t, ch.Kill(), "kill plugin instance")
 	e2eWaitUntil(t, 3*time.Second, "procstdio subprocess reaped on instance close", func() bool {
 		return rt.ProcStdio().ActiveCount(pluginID) == 0

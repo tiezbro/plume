@@ -12,7 +12,6 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent/guard"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
@@ -147,7 +146,7 @@ func (r *appRunner) LatestChildOutput(sessionID string) (string, guard.TodoProgr
 }
 
 func childModelHarnessID(m state.ComposerModel) string {
-	if !enginecaps.IsExternalEngine(m) {
+	if !m.EngineMeta().IsExternalEngine() {
 		return ""
 	}
 	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))

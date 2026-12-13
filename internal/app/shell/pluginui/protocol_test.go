@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,6 +51,21 @@ func (s *stubBridgeReceiver) ResolveStagedFile(pluginID, surfaceID, relPath stri
 	s.stagedHits++
 	p, ok := s.stagedFiles[s.pageKey(pluginID, surfaceID)+"/"+relPath]
 	return p, ok
+}
+
+func (s *stubBridgeReceiver) OpenUIAsset(pluginID, surfaceID, relPath string) (io.ReadCloser, int64, int) {
+	absPath, allowed := s.ResolveStagedFile(pluginID, surfaceID, relPath)
+	if !allowed || !isCleanAbsolutePath(absPath) {
+		return nil, 0, http.StatusNotFound
+	}
+	f, info, status := openRegularNoSymlink(absPath, pluginapi.MaxUIAssetsTotalBytes)
+	if f == nil {
+		if status == http.StatusForbidden {
+			return nil, 0, http.StatusNotFound
+		}
+		return nil, 0, status
+	}
+	return f, info.Size(), http.StatusOK
 }
 
 func (s *stubBridgeReceiver) ResolveThemeCSS(_, _ string) string {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,10 @@ func newBlockingMountRuntime() *blockingMountRuntime {
 
 func (r *blockingMountRuntime) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
 	return "", "", nil, false
+}
+
+func (r *blockingMountRuntime) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
+	return nil, 0, false, nil
 }
 
 func (r *blockingMountRuntime) MountUI(ctx context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
@@ -162,6 +167,137 @@ func TestUnmountMatchingRunsPredicateOutsideLock(t *testing.T) {
 	}
 	if got := mgr.SlotBadgeCount("com.demo.pred", "badge-reentry", 0); got != 3 {
 		t.Fatalf("expected re-entrant badge update=3, got %d", got)
+	}
+}
+
+type recordingMountSeqRuntime struct {
+	mountCh   chan pluginapi.UIMountRequest
+	unmountCh chan pluginapi.UIUnmountBody
+}
+
+func newRecordingMountSeqRuntime() *recordingMountSeqRuntime {
+	return &recordingMountSeqRuntime{
+		mountCh:   make(chan pluginapi.UIMountRequest, 8),
+		unmountCh: make(chan pluginapi.UIUnmountBody, 8),
+	}
+}
+
+func (r *recordingMountSeqRuntime) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
+	return "", "", nil, false
+}
+
+func (r *recordingMountSeqRuntime) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
+	return nil, 0, false, nil
+}
+
+func (r *recordingMountSeqRuntime) MountUI(_ context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+	r.mountCh <- req
+	return json.RawMessage(`{}`), nil
+}
+
+func (r *recordingMountSeqRuntime) UnmountUI(_ context.Context, _ string, body pluginapi.UIUnmountBody) error {
+	r.unmountCh <- body
+	return nil
+}
+
+func (r *recordingMountSeqRuntime) InvokeUIRPC(context.Context, string, pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+	return pluginapi.UIRPCResponse{}, nil
+}
+
+func (r *recordingMountSeqRuntime) InvokeCapability(context.Context, string, pluginapi.Capability, string, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, nil
+}
+
+func TestEnsureMountedReplaceAndDelayedTeardownUseOriginalMountSeq(t *testing.T) {
+	rt := newRecordingMountSeqRuntime()
+	mgr := NewManager(ManagerConfig{
+		Runtime: rt,
+		WebViewFactory: func(_ *mygo.Window, opts mygo.WebViewOptions) (WebViewHandle, error) {
+			return newFakeWebView(opts), nil
+		},
+	})
+	t.Cleanup(mgr.Close)
+
+	// 1. 首次挂载实例 A：同步分配 mountSeq >= 1，异步 MountUI 携带该原序号。
+	instA, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.demo.seq", Generation: "gen-1", SurfaceID: "surf-seq", SlotID: "main",
+		Slot: uischema.SlotPanel, Entry: "ui/v1.html",
+	})
+	if err != nil {
+		t.Fatalf("mount A failed: %v", err)
+	}
+	if instA.mountSeq == 0 {
+		t.Fatal("expected instA.mountSeq >= 1")
+	}
+	select {
+	case req := <-rt.mountCh:
+		if req.SurfaceID != "surf-seq" || req.MountSeq != instA.mountSeq {
+			t.Fatalf("expected MountUI(A) mountSeq=%d, got %+v", instA.mountSeq, req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for MountUI(A)")
+	}
+
+	// 2. 同实例复用保持原 mountSeq 不变，且不重复触发 MountUI。
+	reusedA, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.demo.seq", Generation: "gen-1", SurfaceID: "surf-seq", SlotID: "main",
+		Slot: uischema.SlotPanel, Entry: "ui/v1.html", InitialContext: json.RawMessage(`{"refresh":true}`),
+	})
+	if err != nil {
+		t.Fatalf("reuse A failed: %v", err)
+	}
+	if reusedA.mountSeq != instA.mountSeq {
+		t.Fatalf("reused instance must preserve mountSeq=%d, got %d", instA.mountSeq, reusedA.mountSeq)
+	}
+
+	// 3. 切换代际触发替换挂载实例 B：旧实例 A 卸载携带 instA.mountSeq，新实例 B 分配更大 mountSeq。
+	instB, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.demo.seq", Generation: "gen-2", SurfaceID: "surf-seq", SlotID: "main",
+		Slot: uischema.SlotPanel, Entry: "ui/v2.html",
+	})
+	if err != nil {
+		t.Fatalf("replace mount B failed: %v", err)
+	}
+	if instB.mountSeq <= instA.mountSeq {
+		t.Fatalf("expected instB.mountSeq (%d) > instA.mountSeq (%d)", instB.mountSeq, instA.mountSeq)
+	}
+	select {
+	case body := <-rt.unmountCh:
+		if body.SurfaceID != "surf-seq" || body.Reason != "replaced" || body.MountSeq != instA.mountSeq {
+			t.Fatalf("replaced unmount must carry old instA.mountSeq=%d, got %+v", instA.mountSeq, body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for replaced UnmountUI(A)")
+	}
+	select {
+	case req := <-rt.mountCh:
+		if req.SurfaceID != "surf-seq" || req.MountSeq != instB.mountSeq {
+			t.Fatalf("expected MountUI(B) mountSeq=%d, got %+v", instB.mountSeq, req)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for MountUI(B)")
+	}
+
+	// 4. 在 B 已活跃且全局 mountSeq 已推进后，即使延迟执行对旧实例 A 的 teardownInstance，发送的仍是 A 的原序号。
+	mgr.teardownInstance(instA, "delayed_old_teardown")
+	select {
+	case body := <-rt.unmountCh:
+		if body.MountSeq != instA.mountSeq || body.MountSeq == instB.mountSeq {
+			t.Fatalf("delayed teardown of A must send original instA.mountSeq=%d (not B=%d), got %+v", instA.mountSeq, instB.mountSeq, body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for delayed teardown UnmountUI(A)")
+	}
+
+	// 5. 主动卸载当前活跃表面 B 携带 instB.mountSeq。
+	mgr.UnmountSurface("surf-seq", "user_closed")
+	select {
+	case body := <-rt.unmountCh:
+		if body.SurfaceID != "surf-seq" || body.Reason != "user_closed" || body.MountSeq != instB.mountSeq {
+			t.Fatalf("expected UnmountUI(B) mountSeq=%d, got %+v", instB.mountSeq, body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for UnmountUI(B)")
 	}
 }
 

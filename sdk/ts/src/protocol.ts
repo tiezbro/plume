@@ -44,6 +44,9 @@ export const MIN_RESIZE_HEIGHT = 32;
 export const MAX_RESIZE_HEIGHT = 2400;
 export const MAX_GESTURE_TOKEN_LEN = 128;
 
+/** 宣告插件支持 ui.mount / ui.unmount 载荷中的实例级单调序号 mountSeq，用于过滤过期挂载或卸载。 */
+export const FEATURE_UI_MOUNT_SEQ = "ui.mount_seq" as const;
+
 export interface Version {
   major: number;
   minor: number;
@@ -924,11 +927,13 @@ export interface UIMountRequest {
   kind: UISlotKind;
   sessionId?: string;
   context?: unknown;
+  mountSeq?: number;
 }
 
 export interface UIUnmountBody {
   surfaceId: string;
   reason?: string;
+  mountSeq?: number;
 }
 
 export interface UIRPCRequest {
@@ -1656,6 +1661,11 @@ export function isLowerHex64(s: string): boolean {
 
 export function isLowerHex32(s: string): boolean {
   return LOWER_HEX_32_RE.test(s);
+}
+
+/** 校验可选实例挂载序号 mountSeq 是否为 1..Number.MAX_SAFE_INTEGER 范围内的正安全整数。 */
+export function isValidMountSeq(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
 }
 
 export function parseRequestId(id: string): { prefix: "h" | "p"; seq: number } | null {

@@ -4,7 +4,6 @@ package modelmenu
 import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 )
@@ -69,7 +68,7 @@ func (a *view) selectModel(id string, index int, active bool) bool {
 	chosen := a.Models[index]
 	if id == "" {
 		a.Composer.DraftModelID = chosen.Id
-	} else if !a.saveSelection(id, session.ModelChange{Model: chosen.Id, HarnessID: enginecaps.HarnessID(chosen), UpdateHarness: true}) {
+	} else if !a.saveSelection(id, session.ModelChange{Model: chosen.Id, HarnessID: chosen.EngineMeta().HarnessID(), UpdateHarness: true}) {
 		return false
 	}
 	if active {

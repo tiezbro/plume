@@ -39,12 +39,14 @@ type runningInstance struct {
 	pid            int
 	tempDir        string
 	transport      *transport.HostTransport
+	transportReady chan struct{}
 
 	// 四通道有界并发信号量：控制通道无阻塞，其余三通道严格有界隔离。
-	toolLimit  int
-	toolSem    chan struct{}
-	hookSem    chan struct{}
-	uiEventSem chan struct{}
+	toolLimit     int
+	toolSem       chan struct{}
+	hookSem       chan struct{}
+	uiEventSem    chan struct{}
+	helloFeatures map[string]struct{}
 
 	releaseGlobalOnce sync.Once
 	releaseGlobal     func()
@@ -61,6 +63,7 @@ type runningInstance struct {
 	inflightBusiness  int
 	mountedSurfaces   map[string]uint64
 	surfaceSeq        map[string]uint64
+	unmountedSeq      map[string]uint64
 	stopOnce          sync.Once
 	forceKillOnce     sync.Once
 	forceKillCh       chan struct{}
@@ -115,10 +118,12 @@ func newRunningInstance(
 		hookSem:           make(chan struct{}, defaultHookChannelConcurrency),
 		uiEventSem:        make(chan struct{}, defaultUIEventChannelConcurrency),
 		releaseGlobal:     releaseGlobal,
+		transportReady:    make(chan struct{}),
 		waitDone:          make(chan struct{}),
 		lastBusinessAt:    now,
 		mountedSurfaces:   make(map[string]uint64),
 		surfaceSeq:        make(map[string]uint64),
+		unmountedSeq:      make(map[string]uint64),
 		forceKillCh:       make(chan struct{}),
 		stopSupervisor:    make(chan struct{}),
 		supervisorDone:    make(chan struct{}),
@@ -126,10 +131,12 @@ func newRunningInstance(
 		hookLoopDone:      make(chan struct{}),
 		sessionEventQueue: make(chan pluginapi.SessionEventBody, defaultSessionEventQueueCapacity),
 		sessionLoopDone:   make(chan struct{}),
-		instanceFailToken: fmt.Sprintf("inst:%s:%d:%d", p.id, child.PID(), now.UnixNano()),
+		instanceFailToken: fmt.Sprintf("inst:%s:%d:%d:%d", p.id, instanceGen, child.PID(), now.UnixNano()),
 	}
 
 	inst.transport = transport.NewHostTransport(child, buildTransportCallbacks(host, p, inst))
+	// 关闭通道以建立 happens-before，保证提前触发的 OnFatal 清理协程看到已就绪的 inst.transport。
+	close(inst.transportReady)
 
 	// 在启动唯一 Wait 协程前先将实例登记到宿主全局受管表，确保 Close 绝不漏掉已被摘表或仍在握手的实例。
 	if bindInst != nil {
@@ -349,9 +356,6 @@ func (inst *runningInstance) terminate(graceful bool, grace time.Duration) error
 
 func (inst *runningInstance) notifyClosed() {
 	inst.closedNotifyOnce.Do(func() {
-		if cb := loadCallback(&inst.host.cbMu, &inst.host.onInstanceClosed); cb != nil {
-			cb(inst.plugin.id, inst.instanceGenTag)
-		}
 		if cb := loadCallback(&inst.host.cbMu, &inst.host.onInstanceStopped); cb != nil {
 			cb(inst.plugin.id, inst.instanceGen)
 		}

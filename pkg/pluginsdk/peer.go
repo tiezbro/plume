@@ -36,6 +36,8 @@ type peer struct {
 	nextPluginSeq   uint64
 	activeInbound   map[string]context.CancelFunc
 	pendingOutbound map[string]chan outboundResponse
+	uiMountState    map[string]uiSurfaceSeqState
+	uiSurfaceTail   map[string]chan struct{}
 	tombstones      *tombstoneRing
 	termErr         error
 	shutdownDone    chan struct{}
@@ -56,6 +58,8 @@ func newPeer(parent context.Context, server *Server, out io.Writer) *peer {
 		sessionCtx:      sctx,
 		activeInbound:   make(map[string]context.CancelFunc),
 		pendingOutbound: make(map[string]chan outboundResponse),
+		uiMountState:    make(map[string]uiSurfaceSeqState),
+		uiSurfaceTail:   make(map[string]chan struct{}),
 		tombstones:      newTombstoneRing(),
 		shutdownDone:    make(chan struct{}),
 	}
@@ -216,6 +220,7 @@ func (p *peer) handleInboundRequest(env pluginapi.Envelope) error {
 		return nil
 	}
 
+	surfaceID := uiLifecycleSurfaceID(env.Op, env.Body)
 	p.mu.Lock()
 	if p.inFlight[ch] >= p.limits[ch] {
 		p.mu.Unlock()
@@ -225,11 +230,28 @@ func (p *peer) handleInboundRequest(env pluginapi.Envelope) error {
 	p.inFlight[ch]++
 	reqCtx, reqCancel := context.WithTimeout(p.sessionCtx, time.Duration(env.TimeoutMs)*time.Millisecond)
 	p.activeInbound[env.ID] = reqCancel
+	// 因为同一 surfaceId 的 ui.mount / ui.unmount 必须严格按线序执行且不能阻塞 runReadLoop，
+	// 所以在单线程读环派生协程前原子获取该 surfaceId 的 FIFO 通道接力令牌。
+	var prevDone, myDone chan struct{}
+	if surfaceID != "" {
+		prevDone, myDone = p.acquireUISurfaceTurnLocked(surfaceID)
+	}
 	p.mu.Unlock()
 
 	p.businessWG.Add(1)
 	go func() {
 		defer p.businessWG.Done()
+		if myDone != nil {
+			defer p.releaseUISurfaceTurn(surfaceID, myDone)
+			if !p.waitUISurfaceTurn(reqCtx, prevDone) {
+				p.abortQueuedRequest(reqCtx, env, ch, reqCancel)
+				// 因为前驱可能仍在执行同 surfaceId 回调，所以必须等前驱完成后再关闭 myDone，避免后继与前驱交错。
+				if prevDone != nil {
+					<-prevDone
+				}
+				return
+			}
+		}
 		p.dispatchRequest(reqCtx, env, ch, reqCancel)
 	}()
 	return nil
@@ -375,6 +397,7 @@ func (p *peer) handleInboundNotify(env pluginapi.Envelope) error {
 		return nil
 	}
 
+	surfaceID := uiLifecycleSurfaceID(env.Op, env.Body)
 	p.mu.Lock()
 	if p.inFlight[ch] >= p.limits[ch] {
 		p.mu.Unlock()
@@ -382,11 +405,25 @@ func (p *peer) handleInboundNotify(env pluginapi.Envelope) error {
 		return nil
 	}
 	p.inFlight[ch]++
+	var prevDone, myDone chan struct{}
+	if surfaceID != "" {
+		prevDone, myDone = p.acquireUISurfaceTurnLocked(surfaceID)
+	}
 	p.mu.Unlock()
 
 	p.businessWG.Add(1)
 	go func() {
 		defer p.businessWG.Done()
+		if myDone != nil {
+			defer p.releaseUISurfaceTurn(surfaceID, myDone)
+			if !p.waitUISurfaceTurn(p.sessionCtx, prevDone) {
+				p.releaseNotifySlot(ch)
+				if prevDone != nil {
+					<-prevDone
+				}
+				return
+			}
+		}
 		p.dispatchNotify(env, ch)
 	}()
 	return nil

@@ -2,7 +2,6 @@
 package shell
 
 import (
-	"context"
 	"image/color"
 	"testing"
 
@@ -10,40 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit/pane"
 )
-
-type stubSplitStageForBackdrop struct {
-	leftSID  string
-	rightSID string
-}
-
-func (st *stubSplitStageForBackdrop) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-backdrop-split",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (st *stubSplitStageForBackdrop) Activate(stateplugins.HostContext) error { return nil }
-func (st *stubSplitStageForBackdrop) Deactivate(context.Context) error        { return nil }
-func (st *stubSplitStageForBackdrop) IsStageActive() bool                     { return true }
-func (st *stubSplitStageForBackdrop) ActiveSessionID() string                 { return st.leftSID }
-func (st *stubSplitStageForBackdrop) VisibleSessionIDs() []string {
-	return []string{st.leftSID, st.rightSID}
-}
-func (st *stubSplitStageForBackdrop) BuildStageBody(width, height float32, renderPane func(stateplugins.PaneRenderReq)) bool {
-	ui.Row().Key("test-split-row").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Box().Key("test-split-left").Style(s.Width(width/2), s.Height(s.Fill)).Children(func() {
-			renderPane(stateplugins.PaneRenderReq{PaneID: "left", SessionID: st.leftSID, Split: true, Width: width / 2, Height: height, Focused: true})
-		})
-		ui.Box().Key("test-split-right").Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
-			renderPane(stateplugins.PaneRenderReq{PaneID: "right", SessionID: st.rightSID, Split: true, Width: width / 2, Height: height})
-		})
-	})
-	return true
-}
 
 // TestBackdropLayerPrecedesForegroundAndSplitsPerPane 验证外圈与对话背景层均位于前景下方（不遮盖前景元素），
 // 且双分屏下左右两屏各自根据本屏消息是否为空独立判定 new_chat 与 in_chat。
@@ -84,24 +51,20 @@ func TestBackdropLayerPrecedesForegroundAndSplitsPerPane(t *testing.T) {
 	}
 
 	// 2. 双分屏按单窗格独立判定作用域：左屏空会话 -> new_chat，右屏有消息 -> in_chat。
-	reg := stateplugins.NewRegistry()
-	splitStub := &stubSplitStageForBackdrop{leftSID: "empty-sess", rightSID: "busy-sess"}
-	if err := reg.Register(splitStub); err != nil {
-		t.Fatal(err)
+	scopes = nil
+	h.app.buildBackdropLayer = func(scope string) {
+		scopes = append(scopes, scope)
 	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	h.app.RT.Ext.Plugins = reg
 	h.app.CurrentID = "empty-sess"
 	h.app.Views["empty-sess"] = &state.SessionView{Id: "empty-sess"}
 	h.app.Views["busy-sess"] = &state.SessionView{
 		Id:       "busy-sess",
 		Messages: []*state.ChatMessage{{Id: 1, Mine: true, Text: "hello", Done: true}},
 	}
-
-	scopes = nil
-	h.app.buildBackdropLayer = func(scope string) {
-		scopes = append(scopes, scope)
+	if !h.app.stage.OpenSplit("busy-sess") {
+		t.Fatal("未能打开内建双分屏")
 	}
+	h.app.stage.FocusPane(pane.PrimaryID)
 	h.notifyAll()
 	h.settle()
 

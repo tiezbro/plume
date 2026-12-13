@@ -193,3 +193,57 @@ func TestMCPBridgeOnTurnActivityHookTracksPluginAndTurn(t *testing.T) {
 		t.Fatalf("unexpected OnTurnActivity tracking: acq=%d rel=%d plugin=%q turn=%q", acquired, released, gotPlugin, gotTurn)
 	}
 }
+
+func TestMCPBridgeCloseInstanceIsScopedByPluginAndGen(t *testing.T) {
+	reg := agent.NewRegistry()
+	reg.RegisterTool(mcpWireStubTool{name: "memory_search", readOnly: true})
+	srv := mcpbridge.NewServer(mcpbridge.ServerConfig{Registry: reg})
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+
+	bind := func(sid, pid string, gen uint64) mcpbridge.Endpoint {
+		t.Helper()
+		ep, ok, err := srv.BindTurn(mcpbridge.TurnBinding{
+			SessionID:   sid,
+			TurnID:      "turn-" + sid,
+			PluginID:    pid,
+			InstanceGen: gen,
+			IsTopLevel:  true,
+			ToolCtx:     &agent.ToolContext{SessionID: sid},
+		})
+		if err != nil || !ok {
+			t.Fatalf("BindTurn(%s,%s,%d) failed: ok=%v err=%v", sid, pid, gen, ok, err)
+		}
+		return ep
+	}
+
+	epGen1 := bind("sess-g1", "vendor.alpha", 1)
+	epGen2 := bind("sess-g2", "vendor.alpha", 2)
+	epDir := bind("sess-g0", "vendor.alpha", 0)
+	epOther := bind("sess-other", "vendor.beta", 1)
+
+	if removed := srv.CloseInstance("vendor.alpha", 0); removed != 0 {
+		t.Fatalf("CloseInstance with gen=0 must be no-op, removed=%d", removed)
+	}
+	if removed := srv.CloseInstance("vendor.alpha", 1); removed != 1 {
+		t.Fatalf("CloseInstance(vendor.alpha, 1) removed=%d, want 1", removed)
+	}
+
+	// gen=1 路由返回 404，其余 gen=2、gen=0 与另一插件路由均不受影响。
+	req, _ := http.NewRequest(http.MethodPost, epGen1.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", epGen1.Headers["Authorization"])
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("probe closed route: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for closed gen1 route, got %d", resp.StatusCode)
+	}
+
+	for name, ep := range map[string]mcpbridge.Endpoint{"gen2": epGen2, "dir(gen0)": epDir, "other-plugin": epOther} {
+		if tools := listBridgeToolsHTTP(t, ep.URL, ep.Headers["Authorization"]); !slices.Contains(tools, "memory_search") {
+			t.Fatalf("route %s must remain active after closing vendor.alpha gen1, got %v", name, tools)
+		}
+	}
+}

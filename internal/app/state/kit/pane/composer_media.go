@@ -197,6 +197,22 @@ type ComposerModel struct {
 	NativeTools     []string
 }
 
+// EngineMeta 返回用于插件协议层纯值引擎能力与绑定判定的只读元数据视图。
+func (m ComposerModel) EngineMeta() pluginapi.EngineModelMeta {
+	return pluginapi.EngineModelMeta{
+		ID:           m.Id,
+		ProviderID:   m.ProviderID,
+		ModelID:      m.ModelID,
+		API:          string(m.Api),
+		BaseURL:      m.BaseURL,
+		AgentID:      m.AgentID,
+		PluginID:     m.PluginID,
+		ModelMode:    m.EngineModelMode,
+		Capabilities: m.EngineCaps,
+		NativeTools:  m.NativeTools,
+	}
+}
+
 // ModelSearchEntry 保存菜单目录版本内的搜索词与品牌，模型配置本身只提供输入。
 type ModelSearchEntry struct {
 	Brand       kit.ModelBrand

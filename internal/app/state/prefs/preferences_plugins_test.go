@@ -10,7 +10,7 @@ import (
 func TestPluginPrefsDefaultsAndRoundTrip(t *testing.T) {
 	p := DefaultPreferences()
 
-	if !p.PluginEnabled("plume.split-view", true) {
+	if !p.PluginEnabled("plume.side-chat", true) {
 		t.Fatal("unset plugin should inherit defaultEnabled=true")
 	}
 	if p.PluginEnabled("plume.scheduled", false) {
@@ -111,5 +111,83 @@ func TestResolvedChatSplitRatioClamping(t *testing.T) {
 		if got := p.ResolvedChatSplitRatio(); got != tc.want {
 			t.Errorf("%s: ResolvedChatSplitRatio(%v) = %v, want %v", tc.name, tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestSplitViewPrefDefaultToggleAndMigration(t *testing.T) {
+	p := DefaultPreferences()
+	if !p.IsSplitViewEnabled() {
+		t.Fatal("SplitViewEnabled should default to true")
+	}
+	if p.MigrateSplitViewPref() {
+		t.Fatal("default preferences without legacy plugin entry should not migrate")
+	}
+
+	p.SetSplitViewEnabled(false)
+	if p.IsSplitViewEnabled() {
+		t.Fatal("SetSplitViewEnabled(false) should persist false")
+	}
+	p.SetSplitViewEnabled(true)
+	if !p.IsSplitViewEnabled() {
+		t.Fatal("SetSplitViewEnabled(true) should persist true")
+	}
+
+	// 旧插件记录 enabled=false：迁移继承关闭意图并清除旧键，保留其他插件记录，二次调用幂等。
+	legacy := DefaultPreferences()
+	legacy.SetPluginEnabled(SplitViewMigratedPluginID, false)
+	legacy.SetPluginEnabled("plume.side-chat", false)
+	if !legacy.MigrateSplitViewPref() {
+		t.Fatal("expected MigrateSplitViewPref to migrate legacy disabled entry")
+	}
+	if legacy.IsSplitViewEnabled() {
+		t.Fatal("legacy disabled plume.split-view must migrate to SplitViewEnabled=false")
+	}
+	if _, exists := legacy.Plugins[SplitViewMigratedPluginID]; exists {
+		t.Fatal("legacy plume.split-view key must be deleted after migration")
+	}
+	if legacy.PluginEnabled("plume.side-chat", true) {
+		t.Fatal("other plugin prefs must remain untouched during split-view migration")
+	}
+	if legacy.MigrateSplitViewPref() {
+		t.Fatal("second MigrateSplitViewPref call must be a no-op")
+	}
+}
+
+func TestNativeUIPrefDefaultToggleAndMigration(t *testing.T) {
+	p := DefaultPreferences()
+	if !p.IsNativeUIEnabled() {
+		t.Fatal("NativeUIEnabled should default to true")
+	}
+	if p.MigrateNativeUIPref() {
+		t.Fatal("default preferences without legacy plugin entry should not migrate")
+	}
+
+	p.SetNativeUIEnabled(false)
+	if p.IsNativeUIEnabled() {
+		t.Fatal("SetNativeUIEnabled(false) should persist false")
+	}
+	p.SetNativeUIEnabled(true)
+	if !p.IsNativeUIEnabled() {
+		t.Fatal("SetNativeUIEnabled(true) should persist true")
+	}
+
+	// 旧插件记录 enabled=false：迁移继承关闭意图并清除旧键，保留其他插件记录，二次调用幂等。
+	legacy := DefaultPreferences()
+	legacy.SetPluginEnabled(NativeUIMigratedPluginID, false)
+	legacy.SetPluginEnabled("plume.side-chat", false)
+	if !legacy.MigrateNativeUIPref() {
+		t.Fatal("expected MigrateNativeUIPref to migrate legacy disabled entry")
+	}
+	if legacy.IsNativeUIEnabled() {
+		t.Fatal("legacy disabled plume.native-ui must migrate to NativeUIEnabled=false")
+	}
+	if _, exists := legacy.Plugins[NativeUIMigratedPluginID]; exists {
+		t.Fatal("legacy plume.native-ui key must be deleted after migration")
+	}
+	if legacy.PluginEnabled("plume.side-chat", true) {
+		t.Fatal("other plugin prefs must remain untouched during native-ui migration")
+	}
+	if legacy.MigrateNativeUIPref() {
+		t.Fatal("second MigrateNativeUIPref call must be a no-op")
 	}
 }

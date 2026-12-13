@@ -47,14 +47,7 @@ func (rt *Runtime) wireEngineHostCallbacks() {
 		BaseCtx: rt.workerBaseCtx(),
 	})
 	rt.agentReg.OnCWDCommandsChanged(rt.notifyEngineCommandsChanged)
-	rt.host.SetInstanceStoppedCallback(func(pluginID string, instanceGen uint64) {
-		if rt.procMgr != nil {
-			rt.procMgr.CloseInstance(pluginID, instanceGen)
-		}
-	})
-	rt.host.SetInstanceClosedCallback(func(pluginID, instanceGen string) {
-		rt.notifyInstanceClosed(pluginID, instanceGen)
-	})
+	rt.host.SetInstanceStoppedCallback(rt.handleInstanceStopped)
 }
 
 func (rt *Runtime) closeEngineAndProcSubsystems() {

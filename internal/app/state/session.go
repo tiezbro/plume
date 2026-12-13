@@ -5,9 +5,9 @@ import (
 	"context"
 	"fmt"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
@@ -339,7 +339,7 @@ func (a *App) ResolveSessionModel(id string) (ComposerModel, error) {
 	idx := a.ModelIndexForSession(id)
 	if id != "" {
 		if summary, ok := a.FindSession(id); ok {
-			return enginecaps.ResolveBoundModel(a.Models, idx, summary.HarnessID, summary.Model, summary.Owner)
+			return pluginapi.ResolveBoundModel(a.Models, idx, summary.HarnessID, summary.Model, summary.Owner)
 		}
 	}
 	if idx < 0 {

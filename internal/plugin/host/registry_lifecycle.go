@@ -16,8 +16,8 @@ import (
 // SetCapabilityRouter 动态绑定或替换受控能力下游路由器（经宿主 capgate 统一鉴权与限流）。
 func (h *Host) SetCapabilityRouter(r capgate.Router) { storeCallback(h, &h.capRouter, r) }
 
-// SetToolsSyncCallback 注册插件运行期 tools.sync 动态工具变更回调。
-func (h *Host) SetToolsSyncCallback(fn func(pluginID string, tools []pluginapi.ToolDef)) {
+// SetToolsSyncCallback 注册插件运行期 tools.sync 动态工具变更回调（显式携带触发实例代际 instanceGen）。
+func (h *Host) SetToolsSyncCallback(fn func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)) {
 	storeCallback(h, &h.onToolsSync, fn)
 }
 
@@ -51,14 +51,37 @@ func (h *Host) SetDiagnosticCallback(fn func(op, pluginID string, err error)) {
 	storeCallback(h, &h.onDiagnostic, fn)
 }
 
-// SetInstanceClosedCallback 注册插件实例退出收尾回调（在释放全部宿主锁后精确触发一次）。
-func (h *Host) SetInstanceClosedCallback(fn func(pluginID, instanceGen string)) {
-	storeCallback(h, &h.onInstanceClosed, fn)
-}
-
 // SetInstanceStoppedCallback 注册按单调数值代际触发的插件实例停止回调（在释放全部宿主锁后精确触发一次）。
 func (h *Host) SetInstanceStoppedCallback(fn func(pluginID string, instanceGen uint64)) {
 	storeCallback(h, &h.onInstanceStopped, fn)
+}
+
+// SetCatalogChangedCallback 注册插件目录快照与运行健康阶段跃迁通知回调（始终在释放全部宿主锁后触发）。
+func (h *Host) SetCatalogChangedCallback(fn func()) {
+	storeCallback(h, &h.onCatalogChanged, fn)
+}
+
+func (h *Host) notifyCatalogChanged() {
+	if h == nil || h.closed.Load() {
+		return
+	}
+	if cb := loadCallback(&h.cbMu, &h.onCatalogChanged); cb != nil {
+		cb()
+	}
+}
+
+func (h *Host) refreshCatalogAfterStateChange() {
+	if h == nil || h.closed.Load() {
+		return
+	}
+	h.mu.Lock()
+	if h.closed.Load() {
+		h.mu.Unlock()
+		return
+	}
+	h.rebuildCatalogLocked()
+	h.mu.Unlock()
+	h.notifyCatalogChanged()
 }
 
 // SetNodeBinaryResolver 注入托管 Node 可执行文件解析器（透传启动 ctx 供 Node 轨插件按需下载并填充 LaunchPolicy.NodeBinaryPath）。
@@ -94,6 +117,7 @@ func (h *Host) SetUserEnabled(_ context.Context, pluginID string, enabled bool) 
 	}
 
 	ep.mu.Lock()
+	ep.lastStartErr = nil
 	if !enabled {
 		ep.userDisabled = true
 		collectAndClearRunningLocked(ep, &toCancels, &toStop)
@@ -119,6 +143,7 @@ func (h *Host) SetUserEnabled(_ context.Context, pluginID string, enabled bool) 
 		}
 		h.reconcileStewardAfterRefresh()
 	}
+	h.notifyCatalogChanged()
 	return nil
 }
 
@@ -154,6 +179,7 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 	ep.waitingDeps = waiting
 	ep.waitingDepsWhy = trimmedReason
 	if waiting {
+		ep.lastStartErr = nil
 		collectAndClearRunningLocked(ep, &toCancels, &toStop)
 		ep.resetDynamicToolsLocked()
 		if ep.current != nil && !ep.current.Disabled() && !ep.userDisabled {
@@ -174,6 +200,7 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 			h.reportDiagnostic("waiting_deps", id, errors.New(trimmedReason))
 		}
 	}
+	h.notifyCatalogChanged()
 }
 
 // SetServiceConflict 记录或清除跨插件命名服务冲突诊断（diagnostic 为空时清除该服务的历史冲突记录），并上报宿主诊断告警。
@@ -319,10 +346,11 @@ func (h *Host) RevokeLocalTrust(ctx context.Context, pluginID string) error {
 }
 
 func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pluginapi.ToolDef) {
-	if h == nil || h.closed.Load() {
+	if h == nil || h.closed.Load() || inst == nil {
 		return
 	}
 	cloned := cloneToolDefs(tools)
+	instanceGen := inst.instanceGen
 	updated := false
 
 	h.mu.Lock()
@@ -346,11 +374,12 @@ func (h *Host) applyToolsSync(pluginID string, inst *runningInstance, tools []pl
 	if !updated {
 		return
 	}
+	h.notifyCatalogChanged()
 	h.cbMu.RLock()
 	cb := h.onToolsSync
 	h.cbMu.RUnlock()
 	if cb != nil {
-		cb(pluginID, cloneToolDefs(cloned))
+		cb(pluginID, instanceGen, cloneToolDefs(cloned))
 	}
 }
 

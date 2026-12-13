@@ -7,6 +7,7 @@ package mcpbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -426,6 +427,20 @@ func TestHardening2BearerTokenRotationOnPluginSwitchOrGenerationChange(t *testin
 	if resp, _ := postJSONRPC(t, client, epA2, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "ping"}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("new token after instanceGen bump expected 200, got %d", resp.StatusCode)
 	}
+	// 同插件旧代际（instanceGen 1 < 2）必须被拒绝且不得轮换新代际令牌。
+	if _, okStale, errStale := srv.BindTurn(TurnBinding{
+		SessionID: "sess-rot", TurnID: "t3-stale", PluginID: "vendor.alpha", InstanceGen: 1, IsTopLevel: true,
+	}); errStale == nil || okStale {
+		t.Fatalf("stale instanceGen 1 after 2 must be rejected, got ok=%v err=%v", okStale, errStale)
+	} else {
+		var perr *pluginapi.Error
+		if !errors.As(errStale, &perr) || perr.Code != pluginapi.CodeProcessExited {
+			t.Fatalf("stale instanceGen error = %v, want CodeProcessExited", errStale)
+		}
+	}
+	if resp, _ := postJSONRPC(t, client, epA2, map[string]any{"jsonrpc": "2.0", "id": 21, "method": "ping"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("gen2 token must remain valid after rejected stale gen1 bind, got %d", resp.StatusCode)
+	}
 
 	// 2. 同会话切换插件（vendor.alpha -> vendor.beta）：立即轮换 Bearer 令牌，旧插件令牌 401。
 	epB1, ok, err := srv.BindTurn(TurnBinding{
@@ -444,8 +459,12 @@ func TestHardening2BearerTokenRotationOnPluginSwitchOrGenerationChange(t *testin
 		t.Fatalf("new token after plugin switch expected 200, got %d", resp.StatusCode)
 	}
 
-	// 3. 并发换代与请求竞态回归：确保 -race 零数据竞争。
-	var wg sync.WaitGroup
+	// 3. 并发换代与请求竞态回归：确保 -race 零数据竞争，乱序落后的同插件旧代际返回 CodeProcessExited。
+	var (
+		wg          sync.WaitGroup
+		succeeded   atomic.Int64
+		staleReject atomic.Int64
+	)
 	for g := range 4 {
 		wg.Add(1)
 		go func(id int) {
@@ -459,10 +478,20 @@ func TestHardening2BearerTokenRotationOnPluginSwitchOrGenerationChange(t *testin
 					InstanceGen: uint64(i + 1),
 					IsTopLevel:  true,
 				})
-				if berr != nil || !ok {
-					t.Errorf("concurrent BindTurn failed: ok=%v err=%v", ok, berr)
+				if berr != nil {
+					var perr *pluginapi.Error
+					if errors.As(berr, &perr) && perr.Code == pluginapi.CodeProcessExited && !ok {
+						staleReject.Add(1)
+						continue
+					}
+					t.Errorf("concurrent BindTurn unexpected failure: ok=%v err=%v", ok, berr)
 					return
 				}
+				if !ok {
+					t.Errorf("concurrent BindTurn returned ok=false with nil error")
+					return
+				}
+				succeeded.Add(1)
 				req, _ := http.NewRequest(http.MethodPost, ep.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Authorization", ep.Headers["Authorization"])
@@ -480,6 +509,9 @@ func TestHardening2BearerTokenRotationOnPluginSwitchOrGenerationChange(t *testin
 		}(g)
 	}
 	wg.Wait()
+	if succeeded.Load() == 0 {
+		t.Fatalf("expected concurrent BindTurn rotations to succeed at least once (staleReject=%d)", staleReject.Load())
+	}
 }
 
 func TestHardening3PureResourceBridgeWhenZeroToolsAllowed(t *testing.T) {

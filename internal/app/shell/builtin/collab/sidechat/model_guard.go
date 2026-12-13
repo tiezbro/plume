@@ -9,12 +9,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/session"
 )
 
 func sideChatModelHarnessID(m state.ComposerModel) string {
-	if !enginecaps.IsExternalEngine(m) {
+	if !m.EngineMeta().IsExternalEngine() {
 		return ""
 	}
 	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))

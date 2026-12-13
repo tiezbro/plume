@@ -18,8 +18,6 @@ import (
 
 type stubRailPlugin struct {
 	badgesBySession map[string][]stateplugins.SidebarBadge
-	stageVis        []string
-	stageOn         bool
 	interceptedSID  string
 	interceptedMods ui.Modifiers
 	interceptCount  int
@@ -35,12 +33,6 @@ func (p *stubRailPlugin) Manifest() stateplugins.BuiltinManifest {
 }
 func (p *stubRailPlugin) Activate(stateplugins.HostContext) error { return nil }
 func (p *stubRailPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubRailPlugin) IsStageActive() bool                     { return p.stageOn }
-func (p *stubRailPlugin) ActiveSessionID() string                 { return "" }
-func (p *stubRailPlugin) VisibleSessionIDs() []string             { return p.stageVis }
-func (p *stubRailPlugin) BuildStageBody(float32, float32, func(stateplugins.PaneRenderReq)) bool {
-	return false
-}
 func (p *stubRailPlugin) SessionBadges(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
 	return p.badgesBySession[req.SessionID]
 }
@@ -63,8 +55,6 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 		badgesBySession: map[string][]stateplugins.SidebarBadge{
 			"s2": {{Key: "right", Label: "R"}},
 		},
-		stageOn:  true,
-		stageVis: []string{"s1", "s2"},
 	}
 	if err := reg.Register(stub); err != nil {
 		t.Fatal(err)
@@ -81,6 +71,9 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 		SessionList: sidebarsess.NewSessionListState(),
 		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
+	ctrl := a.EnsureSplitStage()
+	ctrl.OpenSplit("s1", "s2", 1200)
+	ctrl.SelectSession("s2", "s1")
 	sessHost := &sidebarsess.Host{
 		HasPendingApprovalForSession: func(string) bool { return false },
 		HasAnyOverlayOpen:            func() bool { return false },

@@ -13,7 +13,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
@@ -328,7 +327,7 @@ func (a *view) buildAutocompleteItemsFor(pc paneComposer, m locales.Messages, tr
 				Icon:     icons.Paperclip,
 			})
 		}
-		if model, ok := a.contextTargetModel(sid); !ok || enginecaps.SupportsCompact(model) {
+		if model, ok := a.contextTargetModel(sid); !ok || model.EngineMeta().SupportsCompact() {
 			out = appendAtCompactItem(out, m, q)
 		}
 		return a.appendAtSkillAcItems(ac, out, m, q)
@@ -371,7 +370,7 @@ func (a *view) activeFollowupSuggestionFor(view *state.SessionView, pc *paneComp
 	if pc == nil || view == nil || running || pc.cp == nil || pc.cp.IsChild() {
 		return ""
 	}
-	if !a.IsNativeUIPluginEnabled() || len(view.Messages) == 0 {
+	if !a.NativeUIEnabled() || len(view.Messages) == 0 {
 		return ""
 	}
 	if pc.draft.Input != "" || len(pc.draft.Attachments) > 0 || len(pc.draft.Quotes) > 0 {

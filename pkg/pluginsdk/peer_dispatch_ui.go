@@ -144,16 +144,145 @@ func (p *peer) execServiceCall(reqCtx context.Context, env pluginapi.Envelope) (
 	return encoded, nil
 }
 
+type uiSurfaceSeqState struct {
+	activeSeq    uint64
+	unmountedSeq uint64
+}
+
+func uiLifecycleSurfaceID(op pluginapi.Op, body json.RawMessage) string {
+	switch op {
+	case pluginapi.OpUIMount:
+		if req, err := pluginapi.DecodeUIMountRequest(body); err == nil {
+			return req.SurfaceID
+		}
+	case pluginapi.OpUIUnmount:
+		if u, err := pluginapi.DecodeUIUnmountBody(body); err == nil {
+			return u.SurfaceID
+		}
+	}
+	return ""
+}
+
+func (p *peer) acquireUISurfaceTurnLocked(surfaceID string) (prevDone, myDone chan struct{}) {
+	if p.uiSurfaceTail == nil {
+		p.uiSurfaceTail = make(map[string]chan struct{})
+	}
+	prevDone = p.uiSurfaceTail[surfaceID]
+	myDone = make(chan struct{})
+	p.uiSurfaceTail[surfaceID] = myDone
+	return prevDone, myDone
+}
+
+func (p *peer) releaseUISurfaceTurn(surfaceID string, myDone chan struct{}) {
+	if myDone == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.uiSurfaceTail[surfaceID] == myDone {
+		delete(p.uiSurfaceTail, surfaceID)
+	}
+	p.mu.Unlock()
+	close(myDone)
+}
+
+func (p *peer) waitUISurfaceTurn(ctx context.Context, prevDone chan struct{}) bool {
+	if prevDone == nil {
+		return ctx.Err() == nil
+	}
+	select {
+	case <-prevDone:
+		return ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (p *peer) abortQueuedRequest(reqCtx context.Context, env pluginapi.Envelope, ch channelKind, reqCancel context.CancelFunc) {
+	callErr := mapHandlerError(reqCtx, reqCtx.Err())
+	reqCancel()
+	p.mu.Lock()
+	p.sendResponseError(env.ID, callErr)
+	delete(p.activeInbound, env.ID)
+	if p.inFlight[ch] > 0 {
+		p.inFlight[ch]--
+	}
+	p.mu.Unlock()
+}
+
+func (p *peer) releaseNotifySlot(ch channelKind) {
+	p.mu.Lock()
+	if p.inFlight[ch] > 0 {
+		p.inFlight[ch]--
+	}
+	p.mu.Unlock()
+}
+
+func (p *peer) acceptUIMount(surfaceID string, mountSeq uint64) bool {
+	if mountSeq == 0 {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.uiMountState[surfaceID]
+	if mountSeq < state.activeSeq || mountSeq <= state.unmountedSeq {
+		return false
+	}
+	if p.uiMountState == nil {
+		p.uiMountState = make(map[string]uiSurfaceSeqState)
+	}
+	state.activeSeq = mountSeq
+	p.uiMountState[surfaceID] = state
+	return true
+}
+
+func (p *peer) acceptUIUnmount(surfaceID string, mountSeq uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.uiMountState[surfaceID]
+	if mountSeq == 0 {
+		// 因为无序号兼容卸载后仍可能到达旧序号的延迟挂载/卸载，所以先按当前 activeSeq 抬高 unmountedSeq 再清零 activeSeq。
+		if state.activeSeq > state.unmountedSeq {
+			state.unmountedSeq = state.activeSeq
+		}
+		state.activeSeq = 0
+		if state.unmountedSeq > 0 {
+			if p.uiMountState == nil {
+				p.uiMountState = make(map[string]uiSurfaceSeqState)
+			}
+			p.uiMountState[surfaceID] = state
+		}
+		return true
+	}
+	stale := mountSeq < state.activeSeq || mountSeq <= state.unmountedSeq
+	if mountSeq > state.unmountedSeq {
+		state.unmountedSeq = mountSeq
+	}
+	if p.uiMountState == nil {
+		p.uiMountState = make(map[string]uiSurfaceSeqState)
+	}
+	if stale {
+		p.uiMountState[surfaceID] = state
+		return false
+	}
+	state.activeSeq = 0
+	p.uiMountState[surfaceID] = state
+	return true
+}
+
 func (p *peer) execUIMount(reqCtx context.Context, env pluginapi.Envelope) (json.RawMessage, *pluginapi.Error) {
-	var req pluginapi.UIMountRequest
-	if err := decodeStrictStruct(env.Body, &req); err != nil || req.SurfaceID == "" || req.SlotID == "" || !pluginapi.ValidUISlotKind(req.Kind) {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid ui.mount request")
+	req, err := pluginapi.DecodeUIMountRequest(env.Body)
+	if err != nil {
+		return nil, toPluginError(err, pluginapi.CodeInvalidArgument)
 	}
 	p.server.mu.RLock()
 	fn := p.server.onUIMount
 	p.server.mu.RUnlock()
 	if fn == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "ui.mount handler not registered")
+	}
+	// 因为异步替换可能使旧实例挂载晚于新实例到达，所以落后于当前活跃 mountSeq 的挂载直接忽略。
+	if !p.acceptUIMount(req.SurfaceID, req.MountSeq) {
+		return json.RawMessage(`{}`), nil
 	}
 
 	scope := &callScope{requestID: env.ID, sessionID: req.SessionID, surfaceID: req.SurfaceID, slotID: req.SlotID}
@@ -167,15 +296,19 @@ func (p *peer) execUIMount(reqCtx context.Context, env pluginapi.Envelope) (json
 }
 
 func (p *peer) execUIUnmount(reqCtx context.Context, env pluginapi.Envelope) (json.RawMessage, *pluginapi.Error) {
-	var body pluginapi.UIUnmountBody
-	if err := decodeStrictStruct(env.Body, &body); err != nil || body.SurfaceID == "" {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid ui.unmount body")
+	body, err := pluginapi.DecodeUIUnmountBody(env.Body)
+	if err != nil {
+		return nil, toPluginError(err, pluginapi.CodeInvalidArgument)
 	}
 	p.server.mu.RLock()
 	fn := p.server.onUIUnmount
 	p.server.mu.RUnlock()
 	if fn == nil {
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "ui.unmount handler not registered")
+	}
+	// 因为旧表面异步卸载可能晚于新表面挂载到达，所以 mountSeq 落后于当前活跃表面时不得误卸。
+	if !p.acceptUIUnmount(body.SurfaceID, body.MountSeq) {
+		return json.RawMessage(`{}`), nil
 	}
 
 	scope := &callScope{requestID: env.ID, surfaceID: body.SurfaceID}
@@ -297,8 +430,11 @@ func (p *peer) dispatchNotify(env pluginapi.Envelope, ch channelKind) {
 		}
 		p.dispatchStateSync(body)
 	case pluginapi.OpUIMount:
-		var req pluginapi.UIMountRequest
-		if err := decodeStrictStruct(env.Body, &req); err != nil || req.SurfaceID == "" || req.SlotID == "" || !pluginapi.ValidUISlotKind(req.Kind) {
+		req, err := pluginapi.DecodeUIMountRequest(env.Body)
+		if err != nil {
+			return
+		}
+		if !p.acceptUIMount(req.SurfaceID, req.MountSeq) {
 			return
 		}
 		p.server.mu.RLock()
@@ -311,8 +447,11 @@ func (p *peer) dispatchNotify(env pluginapi.Envelope, ch channelKind) {
 			_ = fn(withCallScope(p.sessionCtx, scope), req, p.host)
 		}
 	case pluginapi.OpUIUnmount:
-		var body pluginapi.UIUnmountBody
-		if err := decodeStrictStruct(env.Body, &body); err != nil || body.SurfaceID == "" {
+		body, err := pluginapi.DecodeUIUnmountBody(env.Body)
+		if err != nil {
+			return
+		}
+		if !p.acceptUIUnmount(body.SurfaceID, body.MountSeq) {
 			return
 		}
 		p.server.mu.RLock()

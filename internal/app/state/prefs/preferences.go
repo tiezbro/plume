@@ -150,6 +150,10 @@ type Preferences struct {
 	MarketAutoUpdate *bool `json:"marketAutoUpdate,omitempty"`
 	// ChatSplitRatio 记住双会话分屏的左右宽度比例（默认 0.5，合法区间 [0.2, 0.8]）。
 	ChatSplitRatio float32 `json:"chatSplitRatio,omitempty"`
+	// SplitViewEnabled 控制是否启用双会话分屏舞台能力（缺省 nil 表示开启）。
+	SplitViewEnabled *bool `json:"splitViewEnabled,omitempty"`
+	// NativeUIEnabled 控制是否启用原生界面块（```ui）与 :followup 下一步建议能力（缺省 nil 表示开启）。
+	NativeUIEnabled *bool `json:"nativeUIEnabled,omitempty"`
 	// Grain 控制全局微噪点磨砂质感（"" 关闭，"grain" 开启），与首页背景图解耦。
 	Grain string `json:"grain,omitempty"`
 	// ChatBackground 持久化全局首页/对话区背景图及滤镜、铺放、浓度与显示位置。

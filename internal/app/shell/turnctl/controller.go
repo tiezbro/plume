@@ -14,13 +14,11 @@ import (
 	chatcomposer "plume/internal/app/chat/composer"
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/shell/sessionctl"
-	turnengine "plume/internal/app/shell/turnctl/engine"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/prompt"
@@ -28,6 +26,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/project"
+	turnengine "plume/internal/plugin/engine"
 )
 
 // DefaultApprovalTimeout 是审批卡默认超时自动拒绝时长。
@@ -183,7 +182,7 @@ func (t *Controller) ResolveAutoTitleTarget(sessionID, text string, mainModel st
 		}
 		target = a.Models[idx]
 	}
-	if !enginecaps.CanDirectAPI(target) {
+	if !target.EngineMeta().CanDirectAPI() {
 		return nil, "", "", nil, false
 	}
 	return setproviders.CreateTurnModel(a, target), target.ProviderID, target.ModelID, sidebarsess.ResolveComposerModelPricing(a, t.SidebarSess, target), true
@@ -251,7 +250,7 @@ func (t *Controller) buildTurnPermRecomputer(
 }
 
 func (t *Controller) createTurnModelIfNeeded(model state.ComposerModel) agent.Model {
-	if !enginecaps.CanDirectAPI(model) {
+	if !model.EngineMeta().CanDirectAPI() {
 		return nil
 	}
 	return setproviders.CreateTurnModel(t.App, model)

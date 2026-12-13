@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/kit/pane"
 	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
@@ -65,6 +66,7 @@ type App struct {
 	SessionMenuAnchorHandle, ChatTitleMenuHandle ui.Element
 	ChatPaneHandle                               ui.Element
 	ChatSplit                                    ChatSplitState
+	SplitStage                                   *pane.SplitController
 
 	// 命名子域状态（显式命名字段，取消匿名嵌入）
 	Host      HostBridgeState
@@ -183,7 +185,7 @@ func (a *App) CommitActiveSession(sessionID string) {
 
 // BuildRuntimeConfig 从主线程偏好构造只读运行时配置快照，深拷贝插件显式启停状态供后台无锁并发读取。
 func BuildRuntimeConfig(p Preferences) RuntimeConfig {
-	cfg := RuntimeConfig{RetryPolicy: p.ResolvedRetryPolicy()}
+	cfg := RuntimeConfig{RetryPolicy: p.ResolvedRetryPolicy(), nativeUIDisabled: !p.IsNativeUIEnabled()}
 	if len(p.Plugins) == 0 {
 		return cfg
 	}

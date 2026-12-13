@@ -22,6 +22,7 @@ type shortcutEntry struct {
 	pluginID    string
 	id          string
 	accelerator string
+	instanceGen uint64
 	seq         uint64
 	bound       bool
 	conflict    bool
@@ -82,8 +83,9 @@ func NormalizeAccelerator(raw string) string {
 	return strings.Join(out, "+")
 }
 
-// RegisterShortcut 为指定插件注册或替换全局快捷键；accelerator 为空等价于注销。
-func (s *Service) RegisterShortcut(ctx context.Context, pluginID, id, accelerator string) (capext.ShortcutStatus, error) {
+// RegisterShortcut 为指定插件与实例代际注册或替换全局快捷键；accelerator 为空等价于注销。
+// 若该快捷键已由更新代际接管，则在主线程锁内原子拒绝并返回 CodeProcessExited，绝不覆写或触发 HotkeyBinder。
+func (s *Service) RegisterShortcut(ctx context.Context, pluginID, id, accelerator string, instanceGen uint64) (capext.ShortcutStatus, error) {
 	if s == nil {
 		return capext.ShortcutStatus{}, pluginapi.NewError(pluginapi.CodeProcessExited, "screenhost unavailable")
 	}
@@ -94,29 +96,57 @@ func (s *Service) RegisterShortcut(ctx context.Context, pluginID, id, accelerato
 	}
 	acc := NormalizeAccelerator(accelerator)
 	if acc == "" {
-		if err := s.UnregisterShortcut(ctx, pid, sid); err != nil {
+		if err := s.UnregisterShortcut(ctx, pid, sid, instanceGen); err != nil {
 			return capext.ShortcutStatus{}, err
 		}
 		return capext.ShortcutStatus{Suspended: s.suspended.Load()}, nil
 	}
 
-	var status capext.ShortcutStatus
+	var (
+		status capext.ShortcutStatus
+		opErr  error
+	)
 	if err := s.runOnMain(ctx, func() {
-		status = s.registerShortcutOnMain(pid, sid, acc)
+		status, opErr = s.registerShortcutOnMain(pid, sid, acc, instanceGen)
 	}); err != nil {
 		return capext.ShortcutStatus{}, err
+	}
+	if opErr != nil {
+		return capext.ShortcutStatus{}, opErr
 	}
 	return status, nil
 }
 
-// UnregisterShortcut 注销指定插件的某条全局快捷键。
-func (s *Service) UnregisterShortcut(ctx context.Context, pluginID, id string) error {
+// UnregisterShortcut 注销指定插件的某条全局快捷键；若已被更新实例代际接管则返回 CodeProcessExited 且绝不误删。
+func (s *Service) UnregisterShortcut(ctx context.Context, pluginID, id string, instanceGen uint64) error {
 	if s == nil {
 		return nil
 	}
 	key := shortcutKey{pluginID: strings.TrimSpace(pluginID), id: strings.TrimSpace(id)}
-	return s.runOnMain(ctx, func() {
-		s.unregisterKeyOnMain(key)
+	var opErr error
+	if err := s.runOnMain(ctx, func() {
+		opErr = s.unregisterKeyOnMain(key, instanceGen)
+	}); err != nil {
+		return err
+	}
+	return opErr
+}
+
+// ReleaseShortcut 以非阻塞方式按精确实例代际释放全局快捷键，专供 PluginLease 撤销回调调用。
+func (s *Service) ReleaseShortcut(pluginID, id string, instanceGen uint64) {
+	if s == nil {
+		return
+	}
+	pid := strings.TrimSpace(pluginID)
+	sid := strings.TrimSpace(id)
+	if pid == "" || sid == "" {
+		return
+	}
+	key := shortcutKey{pluginID: pid, id: sid}
+	// 因为租约撤销可能在 UI 主线程停用插件时同步触发，同步调用 runOnMain 等待 PostUI 会造成主线程永久自锁，
+	// 所以统一经 postUI 非阻塞投递至主线程 FIFO 队列串行校验代际并解绑。
+	s.postUI(func() {
+		s.releaseShortcutOnMain(key, instanceGen)
 	})
 }
 
@@ -151,16 +181,22 @@ func (s *Service) SetShortcutsSuspended(suspended bool) {
 	})
 }
 
-func (s *Service) registerShortcutOnMain(pid, sid, acc string) capext.ShortcutStatus {
+func (s *Service) registerShortcutOnMain(pid, sid, acc string, instanceGen uint64) (capext.ShortcutStatus, error) {
 	key := shortcutKey{pluginID: pid, id: sid}
 	entry := &shortcutEntry{
 		pluginID:    pid,
 		id:          sid,
 		accelerator: acc,
+		instanceGen: instanceGen,
 		seq:         s.gestureSeq.Add(1),
 	}
 
 	s.shortcutMu.Lock()
+	// 在主线程单一归属表锁内原子校验代际，防止迟到旧代际覆写更新代际或触发 HotkeyBinder。
+	if cur := s.shortcuts[key]; cur != nil && instanceGen > 0 && cur.instanceGen > instanceGen {
+		s.shortcutMu.Unlock()
+		return capext.ShortcutStatus{}, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance stopped")
+	}
 	accToUnreg := s.detachBoundLocked(key)
 	s.shortcuts[key] = entry
 	s.shortcutMu.Unlock()
@@ -173,11 +209,32 @@ func (s *Service) registerShortcutOnMain(pid, sid, acc string) capext.ShortcutSt
 	s.shortcutMu.RLock()
 	status := s.entryStatusLocked(entry)
 	s.shortcutMu.RUnlock()
-	return status
+	return status, nil
 }
 
-func (s *Service) unregisterKeyOnMain(key shortcutKey) {
+func (s *Service) unregisterKeyOnMain(key shortcutKey, instanceGen uint64) error {
 	s.shortcutMu.Lock()
+	if cur := s.shortcuts[key]; cur != nil && instanceGen > 0 && cur.instanceGen > instanceGen {
+		s.shortcutMu.Unlock()
+		return pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance stopped")
+	}
+	accToUnreg := s.detachBoundLocked(key)
+	delete(s.shortcuts, key)
+	s.shortcutMu.Unlock()
+	if accToUnreg != "" {
+		s.cfg.HotkeyBinder.Unregister(accToUnreg)
+	}
+	return nil
+}
+
+func (s *Service) releaseShortcutOnMain(key shortcutKey, instanceGen uint64) {
+	s.shortcutMu.Lock()
+	cur, ok := s.shortcuts[key]
+	// 仅在精确匹配实例代际时摘除绑定，确保旧代际租约撤销绝不误删新代际同名热键。
+	if !ok || cur == nil || (instanceGen > 0 && cur.instanceGen != instanceGen) {
+		s.shortcutMu.Unlock()
+		return
+	}
 	accToUnreg := s.detachBoundLocked(key)
 	delete(s.shortcuts, key)
 	s.shortcutMu.Unlock()

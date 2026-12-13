@@ -139,6 +139,8 @@ type PluginOverview struct {
 	Category          PluginCategory
 	Icon              *ui.SVG
 	Status            PluginStatus
+	DesiredEnabled    bool   // 用户持久启用意图，与运行阶段 Phase 严格分离
+	Phase             string // 当前运行健康阶段："stopped" | "starting" | "ready" | "degraded" | "faulted"
 	Reason            string
 	CanDisable        bool
 	HasSettings       bool

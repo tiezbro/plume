@@ -18,8 +18,6 @@ import (
 
 type stubSidebarPlugin struct {
 	id        string
-	stageVis  []string
-	stageOn   bool
 	menuReqs  []stateplugins.SidebarSessionReq
 	openInHit int
 	mainHit   int
@@ -37,17 +35,6 @@ func (p *stubSidebarPlugin) Manifest() stateplugins.BuiltinManifest {
 }
 func (p *stubSidebarPlugin) Activate(stateplugins.HostContext) error { return nil }
 func (p *stubSidebarPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubSidebarPlugin) IsStageActive() bool                     { return p.stageOn }
-func (p *stubSidebarPlugin) ActiveSessionID() string {
-	if len(p.stageVis) > 0 {
-		return p.stageVis[0]
-	}
-	return ""
-}
-func (p *stubSidebarPlugin) VisibleSessionIDs() []string { return append([]string(nil), p.stageVis...) }
-func (p *stubSidebarPlugin) BuildStageBody(float32, float32, func(stateplugins.PaneRenderReq)) bool {
-	return false
-}
 func (p *stubSidebarPlugin) SessionBadges(stateplugins.SidebarSessionReq, locales.Messages) []stateplugins.SidebarBadge {
 	return nil
 }
@@ -116,12 +103,11 @@ func TestSidebarGroupsShowsSecondaryAndStageVisibleEmptySession(t *testing.T) {
 		t.Fatalf("副屏打开新会话后侧栏应立即展示它，实际 %+v", g1.Loose)
 	}
 
-	// StageLayoutContributor 报告可见的空壳会话也必须使签名失效并显示。
-	stub.stageOn = true
-	stub.stageVis = []string{"s-main", "s-empty-stage"}
+	// 内建分屏舞台报告可见的空壳会话也必须使签名失效并显示。
+	a.EnsureSplitStage().OpenSplit("s-empty-stage", "s-main", 1200)
 	g2 := SidebarGroups(a, h)
 	if len(g2.Loose) != 3 {
-		t.Fatalf("StageLayout 可见的新会话应立即展示在侧栏，实际 %+v", g2.Loose)
+		t.Fatalf("内建双屏可见的新会话应立即展示在侧栏，实际 %+v", g2.Loose)
 	}
 }
 
@@ -272,4 +258,64 @@ func TestDeleteDiscardsDraftRestoredByWindowClose(t *testing.T) {
 	if app.HasSessionDraft("deleted") {
 		t.Fatal("关窗写回的草稿不应在删除后残留")
 	}
+}
+
+func TestSidebarOpenInSubmenuBuiltInSplitEntry(t *testing.T) {
+	a := &state.App{
+		Sessions:    []session.Summary{{ID: "s1", Title: "测试会话", MessageCount: 1}},
+		CurrentID:   "s1",
+		SessionList: NewSessionListState(),
+	}
+	var splitOpened []string
+	h := &Host{
+		OpenSessionWindow:     func(string) {},
+		OpenSplitSession:      func(sid string) { splitOpened = append(splitOpened, sid) },
+		ExportSessionSQLite:   func(string) {},
+		ExportSessionMarkdown: func(string) {},
+	}
+	tester := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.Box().Key("title-anchor").Style(s.Width(28), s.Height(28)).Ref(&a.ChatTitleMenuHandle)
+			ui.Box().Key("row-anchor").Style(s.Width(28), s.Height(28)).Ref(&a.SessionMenuAnchorHandle)
+			BuildSessionMenu(a, h)
+		})
+	}, 960, 640)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+
+	// 1. 启用分屏时侧栏菜单的「打开方式」展示内建分屏项并可点击。
+	OpenSessionMenuAtAnchor(a, "s1", "row-1")
+	a.SessionList.Menu.OpenInSubmenu = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if !tester.HasText(locales.In("zh-Hans").SplitMenuOpenIn()) {
+		t.Fatalf("侧栏打开方式子菜单应展示内建分屏项，实际文本：%q", tester.Texts())
+	}
+	if err := tester.Click(locales.In("zh-Hans").SplitMenuOpenIn()); err != nil {
+		t.Fatalf("点击内建分屏菜单项失败: %v", err)
+	}
+	tester.Frame()
+	if len(splitOpened) != 1 || splitOpened[0] != "s1" {
+		t.Fatalf("点击内建分屏菜单项应回调 OpenSplitSession(\"s1\")，实际 %v", splitOpened)
+	}
+
+	// 2. 标题栏菜单省略分屏项。
+	OpenSessionMenuBelowAnchor(a, "s1")
+	a.SessionList.Menu.OpenInSubmenu = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if tester.HasText(locales.In("zh-Hans").SplitMenuOpenIn()) {
+		t.Fatalf("标题栏菜单不应展示内建分屏项，实际文本：%q", tester.Texts())
+	}
+
+	// 3. 常规设置关闭分屏后，侧栏打开方式子菜单隐藏内建分屏项。
+	a.Prefs.SetSplitViewEnabled(false)
+	OpenSessionMenuAtAnchor(a, "s1", "row-1")
+	a.SessionList.Menu.OpenInSubmenu = true
+	a.Signals.Notify(kit.DomainOverlays)
+	tester.Frame()
+	if tester.HasText(locales.In("zh-Hans").SplitMenuOpenIn()) {
+		t.Fatalf("关闭分屏总开关后不应展示内建分屏项，实际文本：%q", tester.Texts())
+	}
+	assertCleanSessionSignals(t, tester)
 }

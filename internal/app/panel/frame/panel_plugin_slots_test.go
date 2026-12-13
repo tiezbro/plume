@@ -1,49 +1,18 @@
 package frame
 
 import (
-	"context"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 )
 
-type stubStagePlugin struct {
-	active bool
-}
-
-func (p *stubStagePlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-panel-stage",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubStagePlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubStagePlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubStagePlugin) IsStageActive() bool                     { return p.active }
-func (p *stubStagePlugin) ActiveSessionID() string                 { return "" }
-func (p *stubStagePlugin) VisibleSessionIDs() []string             { return nil }
-func (p *stubStagePlugin) BuildStageBody(float32, float32, func(stateplugins.PaneRenderReq)) bool {
-	return p.active
-}
-
 func TestPanelWidthForReservesDualSplitWidthWithoutAffectingSingleScreen(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubStagePlugin{active: false}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
 	a := &state.App{
 		Prefs: state.Preferences{PanelWidth: 500},
-		RT:    &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 
 	avail1500 := float32(1500) - kit.RailWidth - kit.CardInset - 248
@@ -55,7 +24,7 @@ func TestPanelWidthForReservesDualSplitWidthWithoutAffectingSingleScreen(t *test
 	}
 
 	// 2. 双分屏激活：在 1240px（avail=936 >= 642+260）下为中央双屏预留 2*320+2 = 642px，右侧面板最小压到 260px，三栏仍可共存。
-	stub.active = true
+	a.EnsureSplitStage().OpenSplit("", "s2", 1240)
 	avail1240 := float32(1240) - kit.RailWidth - kit.CardInset - 248
 	wSplit, minSplit, maxSplit := PanelWidthFor(a, 1240, 248)
 	wantMax := avail1240 - (splitPaneMinWidth*2 + 2)

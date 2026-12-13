@@ -41,7 +41,6 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 
 	// 1. 校验全部默认内置插件注册激活并在「设置 › 插件」页渲染呈现。
 	want7 := []string{
-		"plume.split-view",
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
@@ -50,7 +49,6 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		"plume.scheduled",
 		"plume.worktree",
 		"plume.pull-requests",
-		"plume.native-ui",
 		"plume.ssh",
 		"plume.usage",
 		"plume.browser",

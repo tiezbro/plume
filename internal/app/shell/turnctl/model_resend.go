@@ -4,9 +4,10 @@ package turnctl
 import (
 	"slices"
 
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit/enginecaps"
 )
 
 // resendModel 只允许未绑定模型的旧会话使用请求中的显式选择，已改选的会话拒绝过期请求。
@@ -20,7 +21,7 @@ func (t *Controller) resendModel(id, requested string) (state.ComposerModel, boo
 		return state.ComposerModel{}, false
 	}
 	idx := a.ModelIndexByID(requested)
-	model, err := enginecaps.ResolveBoundModel(a.Models, idx, row.HarnessID, row.Model, row.Owner)
+	model, err := pluginapi.ResolveBoundModel(a.Models, idx, row.HarnessID, row.Model, row.Owner)
 	return model, err == nil && model.Id == requested
 }
 

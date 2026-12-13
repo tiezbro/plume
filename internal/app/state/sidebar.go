@@ -23,6 +23,8 @@ type ChatSplitState struct {
 	StageH float32
 	// Share 记录当前内存态分屏左屏占比（仅用于同帧布局签名检测，不持久化落盘）。
 	Share float32
+	// LastStageW 记录最近一次分屏舞台布局测得的净宽，供跨子域在窄屏退化时判定双屏是否实际可见。
+	LastStageW float32
 }
 
 type ProjectMenuState struct {

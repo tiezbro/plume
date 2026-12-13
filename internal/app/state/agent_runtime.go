@@ -54,8 +54,9 @@ var (
 
 // RuntimeConfig 是主线程单向发布给后台协程的只读配置快照，作为两域之间唯一的运行期热读配置通道。
 type RuntimeConfig struct {
-	RetryPolicy   llm.RetryPolicy
-	pluginEnabled map[string]bool
+	RetryPolicy      llm.RetryPolicy
+	pluginEnabled    map[string]bool
+	nativeUIDisabled bool
 }
 
 // RuntimeOptions 描述 NewRuntime 构造期所需的持久化存储与回调配置。
@@ -353,6 +354,7 @@ type DataHub struct {
 	DataDir       string
 	Store         *session.Store
 	Diagnostics   *corediag.Store
+	NativeUIDiags *agent.NativeUIDiagnostics
 	PrefsWriter   *storageprefs.Writer
 	DBWriter      *actor.SerialQueue
 	ProjectWriter *actor.SerialQueue
@@ -556,6 +558,7 @@ func NewRuntime(opts RuntimeOptions) *Runtime {
 	data := &DataHub{
 		DataDir:       opts.DataDir,
 		Store:         opts.Store,
+		NativeUIDiags: agent.NewNativeUIDiagnostics(),
 		AlwaysAllow:   agent.NewAlwaysAllowStore(opts.DataDir),
 		PrefsWriter:   storageprefs.NewWriter(opts.DataDir, opts.OnPrefsWriteErr),
 		DBWriter:      actor.NewSerialQueue(),

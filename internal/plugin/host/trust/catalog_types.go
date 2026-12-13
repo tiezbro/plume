@@ -38,9 +38,22 @@ type PluginRoot struct {
 // PluginStatus 表示目录项当前的可用状态。
 type PluginStatus string
 
+// StatusEnabled 与 StatusDisabled 定义目录快照中插件是否处于可调用启用状态。
 const (
 	StatusEnabled  PluginStatus = "enabled"
 	StatusDisabled PluginStatus = "disabled"
+)
+
+// RuntimePhase 标识插件当前真实的运行时健康阶段，与用户持久启用意图 DesiredEnabled 严格分离。
+type RuntimePhase string
+
+// PhaseStopped 等常量定义插件当前在目录快照中呈现的 5 个真实运行时健康阶段。
+const (
+	PhaseStopped  RuntimePhase = "stopped"
+	PhaseStarting RuntimePhase = "starting"
+	PhaseReady    RuntimePhase = "ready"
+	PhaseDegraded RuntimePhase = "degraded"
+	PhaseFaulted  RuntimePhase = "faulted"
 )
 
 // QualifiedTool 表示经宿主命名空间限定（pluginID/localName）的可调用工具元数据。
@@ -81,6 +94,8 @@ type PluginEntry struct {
 	Providers         bool
 	HasSettings       bool
 	UserDisabled      bool
+	DesiredEnabled    bool
+	Phase             RuntimePhase
 	LocalTrustPending bool
 	StagedUIDir       string
 }

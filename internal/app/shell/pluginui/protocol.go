@@ -203,26 +203,32 @@ func serveStagedAsset(w http.ResponseWriter, r *http.Request, recv BridgeReceive
 		http.NotFound(w, r)
 		return
 	}
-	absPath, allowed := recv.ResolveStagedFile(pluginID, surfaceID, relPath)
-	if !allowed || !isCleanAbsolutePath(absPath) {
-		http.NotFound(w, r)
-		return
-	}
-	f, info, status := openRegularNoSymlink(absPath, pluginapi.MaxUIAssetsTotalBytes)
-	if f == nil {
-		if status == http.StatusForbidden {
+	rc, size, status := recv.OpenUIAsset(pluginID, surfaceID, relPath)
+	if rc == nil || status != http.StatusOK {
+		if rc != nil {
+			_ = rc.Close() // 异常状态码下主动释放只读资产流，避免句柄泄漏
+		}
+		if status == 0 || status == http.StatusNotFound {
 			http.NotFound(w, r)
 			return
 		}
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	defer func() { _ = f.Close() }() // 只读文件句柄关闭失败无可恢复动作
+	defer func() { _ = rc.Close() }() // 只读资产流关闭失败无可恢复动作
+	if size < 0 || size > pluginapi.MaxUIAssetsTotalBytes {
+		http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+		return
+	}
 
 	if ext := strings.ToLower(path.Ext(relPath)); ext == ".html" || ext == ".htm" {
-		rawHTML, err := io.ReadAll(io.LimitReader(f, pluginapi.MaxUIAssetsTotalBytes+1))
-		if err != nil || int64(len(rawHTML)) > pluginapi.MaxUIAssetsTotalBytes {
+		rawHTML, err := io.ReadAll(io.LimitReader(rc, pluginapi.MaxUIAssetsTotalBytes+1))
+		if err != nil {
 			http.Error(w, "failed to read html asset", http.StatusInternalServerError)
+			return
+		}
+		if int64(len(rawHTML)) > pluginapi.MaxUIAssetsTotalBytes {
+			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
 			return
 		}
 		injected := InjectBridgeAndThemeHTML(string(rawHTML), pluginID, surfaceID, recv.ResolveThemeCSS(pluginID, surfaceID))
@@ -234,15 +240,15 @@ func serveStagedAsset(w http.ResponseWriter, r *http.Request, recv BridgeReceive
 		}
 		return
 	}
-	writeFileStream(w, r, assetMIME(strings.ToLower(path.Ext(relPath))), info.Size(), f)
+	writeFileStream(w, r, assetMIME(strings.ToLower(path.Ext(relPath))), size, rc)
 }
 
-func writeFileStream(w http.ResponseWriter, r *http.Request, contentType string, size int64, f *os.File) {
+func writeFileStream(w http.ResponseWriter, r *http.Request, contentType string, size int64, src io.Reader) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_, _ = io.Copy(w, io.LimitReader(f, size))
+		_, _ = io.Copy(w, io.LimitReader(src, size))
 	}
 }
 

@@ -6,7 +6,11 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -238,6 +242,78 @@ func (m *Manager) isClosed() bool {
 	closed := m.st.closed
 	m.mu.RUnlock()
 	return closed
+}
+
+// OpenUIAsset 统一按只读方式打开插件 UI 静态资产流：
+// 内置契约插件经 Runtime.OpenUIAsset 读取 fs.FS，外部插件沿用 ResolveStagedFile + 非软链常规文件校验，
+// 使两者共享同一套表面归属、大小上限、主题/Bridge 注入与严格 CSP 管线。
+func (m *Manager) OpenUIAsset(pluginID, surfaceID, relPath string) (io.ReadCloser, int64, int) {
+	pluginID, surfaceID = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
+	if m == nil || m.cfg.Runtime == nil || pluginID == "" || surfaceID == "" || m.isClosed() {
+		return nil, 0, http.StatusNotFound
+	}
+	cleanRel := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
+	if !pluginapi.IsSafeRelativePath(cleanRel) {
+		return nil, 0, http.StatusNotFound
+	}
+	if rc, size, ok, err := m.cfg.Runtime.OpenUIAsset(pluginID, cleanRel); ok {
+		if err != nil {
+			if rc != nil {
+				_ = rc.Close() // 打开失败时主动释放句柄，避免泄漏
+			}
+			return nil, 0, builtinUIAssetErrStatus(err, size)
+		}
+		if rc == nil {
+			return nil, 0, http.StatusNotFound
+		}
+		if size < 0 {
+			_ = rc.Close() // 资产长度为负属非法元数据，拒绝输出并释放句柄
+			return nil, 0, http.StatusForbidden
+		}
+		if size > pluginapi.MaxUIAssetsTotalBytes {
+			_ = rc.Close() // 超出 UI 资产总字节上限，拒绝输出并释放句柄
+			return nil, 0, http.StatusRequestEntityTooLarge
+		}
+		return rc, size, http.StatusOK
+	}
+	absPath, allowed := m.ResolveStagedFile(pluginID, surfaceID, cleanRel)
+	if !allowed || !isCleanAbsolutePath(absPath) {
+		return nil, 0, http.StatusNotFound
+	}
+	f, info, status := openRegularNoSymlink(absPath, pluginapi.MaxUIAssetsTotalBytes)
+	if f == nil {
+		// 因为外部 staging 软链或非常规文件需对外隐藏存在性，沿用 404 语义；超限 413 原样透传。
+		if status == http.StatusForbidden {
+			return nil, 0, http.StatusNotFound
+		}
+		return nil, 0, status
+	}
+	return f, info.Size(), http.StatusOK
+}
+
+func builtinUIAssetErrStatus(err error, size int64) int {
+	if size > pluginapi.MaxUIAssetsTotalBytes {
+		return http.StatusRequestEntityTooLarge
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return http.StatusNotFound
+	}
+	var pe *pluginapi.Error
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case pluginapi.CodeNotFound:
+			return http.StatusNotFound
+		case pluginapi.CodeQuotaExceeded:
+			return http.StatusRequestEntityTooLarge
+		case pluginapi.CodePermissionDenied, pluginapi.CodeInvalidArgument, pluginapi.CodeUntrusted:
+			return http.StatusForbidden
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "too large") || strings.Contains(lower, "exceeds") {
+		return http.StatusRequestEntityTooLarge
+	}
+	return http.StatusForbidden
 }
 
 // ResolveStagedFile 仅放行位于 Runtime.StagedUIAssets 哈希白名单内、无符号链接且不越出 staging 根的静态资源。

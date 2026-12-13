@@ -52,6 +52,7 @@ type Host struct {
 	RequestPermissionModeChange       func(mode agent.PermissionMode)
 	SetSessionArchived                func(id string, archived bool)
 	SetSideChatDefaultModel           func(modelID string) error
+	SetSplitViewEnabled               func(enabled bool)
 	SideChatDefaultModel              func() (modelID string, enabled bool)
 	SyncSessionModelAndEffortOnSwitch func()
 	ToggleCmdK                        func()

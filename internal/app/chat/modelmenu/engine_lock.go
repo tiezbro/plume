@@ -10,7 +10,6 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -33,7 +32,7 @@ func externalEngineIdentity(m state.ComposerModel) (pluginID, agentID, providerI
 }
 
 func (l sessionEngineLock) matchesExternalEngine(m state.ComposerModel) bool {
-	if !enginecaps.IsExternalEngine(m) {
+	if !m.EngineMeta().IsExternalEngine() {
 		return false
 	}
 	pluginID, agentID, providerID := externalEngineIdentity(m)
@@ -61,7 +60,7 @@ func (l sessionEngineLock) Allows(m state.ComposerModel) bool {
 	if l.IsPlugin {
 		return l.matchesExternalEngine(m)
 	}
-	return !enginecaps.SupportsSessionLock(m)
+	return !m.EngineMeta().SupportsSessionLock()
 }
 
 // sessionHasStarted 判断目标会话（或空白页草稿）是否已产生消息，未发过消息的新会话不施加引擎锁定。
@@ -97,8 +96,8 @@ func (a *view) sessionEngineLockFor(sessionID string) sessionEngineLock {
 		return sessionEngineLock{}
 	}
 	cur := a.Models[curIdx]
-	if enginecaps.IsExternalEngine(cur) {
-		if !enginecaps.SupportsSessionLock(cur) {
+	if cur.EngineMeta().IsExternalEngine() {
+		if !cur.EngineMeta().SupportsSessionLock() {
 			return sessionEngineLock{}
 		}
 		pluginID, agentID, providerID := externalEngineIdentity(cur)

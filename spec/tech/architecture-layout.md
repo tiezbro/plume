@@ -17,7 +17,7 @@ Plume 采用双模块原子化分层架构（ADR-0005），所有目录规模与
 
 - 根目录外所有 Go 源码必须落在 `internal/` 或 `pkg/`，禁止新建其他顶层 Go 目录。
 - `internal/` 顶层仅保留 **5 个大域**：`infra/`（L0 底座）、`core/`（L1 核心业务领域）、`plugin/`（L1/L3 插件微内核）、`ui/`（L2 四级原生 UI 原子体系）、`app/`（L3 垂直业务原子应用）。`internal/` 与 `internal/app/` 根目录严禁平铺 `.go` 文件。
-- **目录扇出默认红线 ≤ 7（仅精确非递归集合放宽宽度）**：`internal/` 与 `pkg/` 下任意非叶子代码目录的直接子目录数默认不得超过 **7 个**；仅 `scripts/ci/lib/check_package_layout.py` 中的 `EXACT_RELAXED_FANOUT_DIRS` 精确非递归放宽宽度，限于 `internal/plugin/builtin` 及其显式分组目录、`internal/app/shell/builtin` 及其显式分组目录、`internal/app/panel`、`internal/app/settings/dialog`（不递归放宽其下未登记子目录）。
+- **目录扇出默认红线 ≤ 7（仅精确非递归集合放宽宽度）**：`internal/` 与 `pkg/` 下任意非叶子代码目录的直接子目录数默认不得超过 **7 个**；仅 `scripts/ci/lib/check_package_layout.py` 中的 `EXACT_RELAXED_FANOUT_DIRS` 精确非递归放宽宽度，限于 `internal/plugin/builtin` 及其显式分组目录、`internal/app/shell/builtin` 及其显式分组目录、`internal/app/desktop`、`internal/app/panel`、`internal/app/settings/dialog`（不递归放宽其下未登记子目录）。
 - **全仓单包上限 ≤ 20（零豁免）**：全仓任意单个 Go 包（含 `internal/app/shell`）手写生产 `.go` 文件数不得超过 **20 个**（单文件上限 ≤ 650 行；仅自动排除包声明前带 `// Code generated .* DO NOT EDIT.` 的机器生成文件）。
 
 ### 3. 两级默认拒绝依赖门禁与单向边界

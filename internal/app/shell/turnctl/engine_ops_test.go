@@ -6,7 +6,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"os"
 	"path/filepath"
-	turnengine "plume/internal/app/shell/turnctl/engine"
+	turnengine "plume/internal/plugin/engine"
 	"strings"
 	"sync"
 	"sync/atomic"

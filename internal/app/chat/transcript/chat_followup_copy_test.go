@@ -1,40 +1,16 @@
 package transcript
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
 	"plume/internal/ui/engines/nativeui"
 )
 
-type stubNativeUIPlugin struct{}
-
-func (p *stubNativeUIPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.native-ui",
-		Version:        "1.0.0",
-		Category:       stateplugins.CategoryExtension,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubNativeUIPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubNativeUIPlugin) Deactivate(context.Context) error        { return nil }
-
 func TestFollowupVisibilityAndCopyFormatting(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&stubNativeUIPlugin{}); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("activate: %v", err)
-	}
-
 	replyText := strings.Join([]string{
 		"本季度指标如下：",
 		"",
@@ -62,7 +38,6 @@ func TestFollowupVisibilityAndCopyFormatting(t *testing.T) {
 		},
 	}
 	app := &state.App{
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		CurrentID: "top-1",
 		Sessions: []session.Summary{
 			{ID: "top-1"},
@@ -124,28 +99,18 @@ func TestFollowupVisibilityAndCopyFormatting(t *testing.T) {
 	}
 	childPane.SessionID = "top-1"
 
-	// 插件热停用后，:followup 原样显示且复制不再剥离。
-	if err := reg.SetEnabled("plume.native-ui", false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("disable: %v", err)
-	}
+	// 关闭原生界面开关后，:followup 原样显示且复制不再剥离。
+	app.Prefs.SetNativeUIEnabled(false)
 	if v.shouldHideFollowupFor(sessView, cp, replyMsg) {
-		t.Fatalf("插件停用时应原样显示 :followup")
+		t.Fatalf("开关关闭时应原样显示 :followup")
 	}
 	rawCopied := v.formatMessageForCopy(sessView, cp, replyMsg)
 	if !strings.Contains(rawCopied, ":followup[把这份 Q3 报表导出为 CSV]") {
-		t.Fatalf("插件停用时复制应保留原始 :followup 行，got=%q", rawCopied)
+		t.Fatalf("开关关闭时复制应保留原始 :followup 行，got=%q", rawCopied)
 	}
 }
 
 func TestNativeUICopyWithToolCallsSparseIndexAndChildPaneFollowup(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&stubNativeUIPlugin{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
-
 	// 1. 稀疏代码块索引精确映射（如 idx:0 为 go 块、idx:2 为 ui 块），绝不压平张冠李戴。
 	st2 := nativeui.NewBlockState()
 	st2.SetValue("note", "块2值")
@@ -166,7 +131,6 @@ func TestNativeUICopyWithToolCallsSparseIndexAndChildPaneFollowup(t *testing.T) 
 		Text:      "说明\n```ui\n<Card title=\"工具卡\"><Text text=\"完成\" /></Card>\n```\n:followup[保持原样]",
 	}
 	app := &state.App{
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		CurrentID: "top-sparse",
 		Sessions:  []session.Summary{{ID: "top-sparse"}},
 		Views:     map[string]*state.SessionView{"top-sparse": sv},

@@ -616,7 +616,7 @@ func TestBuiltinConcurrentRaceSafety(t *testing.T) {
 	wg.Wait()
 }
 
-func TestInitRegistersDefaultSplitViewPlugin(t *testing.T) {
+func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	a, _ := newTestApp(t)
 	if err := Init(a, nil, nil); err != nil {
 		t.Fatalf("Init failed: %v", err)
@@ -627,33 +627,15 @@ func TestInitRegistersDefaultSplitViewPlugin(t *testing.T) {
 	if reg == nil {
 		t.Fatal("expected plugin registry initialized")
 	}
-	if !reg.IsEnabled("plume.split-view") {
-		t.Fatal("expected plume.split-view registered and enabled by default")
+	if _, exists := reg.Plugin("plume.split-view"); exists {
+		t.Fatal("plume.split-view has been promoted to built-in desktop/stage and must not register as a plugin")
 	}
-	if reg.SettingsContributorFor("plume.split-view") != nil {
-		t.Fatal("plume.split-view must not expose a SettingsContributor card (aligned with Electron)")
-	}
-	if len(reg.StageLayoutContributors()) == 0 || len(reg.SidebarContributors()) == 0 {
-		t.Fatal("expected plume.split-view stage/sidebar contributors enabled")
+	if _, exists := reg.Plugin("plume.native-ui"); exists {
+		t.Fatal("plume.native-ui has been promoted to built-in core/agent and must not register as a plugin")
 	}
 
-	// 热停用后应立即注销并可重新启用。
-	if err := SetPluginEnabled(a, nil, "plume.split-view", false); err != nil {
-		t.Fatalf("disable plume.split-view failed: %v", err)
-	}
-	if reg.IsEnabled("plume.split-view") || len(reg.StageLayoutContributors()) != 0 {
-		t.Fatal("expected plume.split-view contributors removed after hot disable")
-	}
-	if err := SetPluginEnabled(a, nil, "plume.split-view", true); err != nil {
-		t.Fatalf("re-enable plume.split-view failed: %v", err)
-	}
-	if !reg.IsEnabled("plume.split-view") {
-		t.Fatal("expected plume.split-view enabled after re-enable")
-	}
-
-	// 验证默认注册的全部 17 个进程内原生内置插件均已激活就绪。
+	// 验证默认注册的全部 14 个进程内原生内置插件均已激活就绪。
 	wantIDs := []string{
-		"plume.split-view",
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
@@ -662,7 +644,6 @@ func TestInitRegistersDefaultSplitViewPlugin(t *testing.T) {
 		"plume.scheduled",
 		"plume.worktree",
 		"plume.pull-requests",
-		"plume.native-ui",
 		"plume.ssh",
 		"plume.usage",
 		"plume.browser",
@@ -671,9 +652,8 @@ func TestInitRegistersDefaultSplitViewPlugin(t *testing.T) {
 		"plume.image",
 	}
 	noSettingsIDs := map[string]bool{
-		"plume.split-view": true,
-		"plume.preview":    true,
-		"plume.image":      true,
+		"plume.preview": true,
+		"plume.image":   true,
 	}
 	// 挂载到「设置 › 常规」行为分组而非插件独立设置页的内置插件。
 	generalSettingsIDs := map[string]bool{

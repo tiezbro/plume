@@ -223,6 +223,38 @@ func (s *Server) DeleteSession(sessionID string) {
 	prev.cancel()
 }
 
+// CloseInstance 按 (pluginID, instanceGen) 精确撤销该插件运行实例代际绑定的活跃 MCP 会话路由与回合槽，
+// 取消在途工具调用并作废旧 Bearer 令牌，绝不误伤目录级（instanceGen==0）或更新代际的路由。
+func (s *Server) CloseInstance(pluginID string, instanceGen uint64) int {
+	if s == nil || instanceGen == 0 {
+		return 0
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return 0
+	}
+	var stale []*activeTurn
+	removed := 0
+	s.mu.Lock()
+	for sid, route := range s.bySession {
+		if route == nil || route.pluginID != pid || route.instanceGen != instanceGen {
+			continue
+		}
+		if route.active != nil {
+			stale = append(stale, route.active)
+			route.active = nil
+		}
+		delete(s.bySession, sid)
+		delete(s.byRouteID, route.routeID)
+		removed++
+	}
+	s.mu.Unlock()
+	for _, turn := range stale {
+		turn.cancel()
+	}
+	return removed
+}
+
 // Close 优雅关闭回环 HTTP 服务器、取消全部在途回合调用并清空会话路由；重复调用幂等安全。
 func (s *Server) Close(ctx context.Context) error {
 	if s == nil {

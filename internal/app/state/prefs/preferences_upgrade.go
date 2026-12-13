@@ -101,6 +101,16 @@ func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 		}
 	}
 
+	// 6. plugins["plume.split-view"].enabled -> splitViewEnabled（一次性迁移后清理旧键，保留其他插件记录）
+	if prefs.MigrateSplitViewPref() {
+		upgraded = true
+	}
+
+	// 7. plugins["plume.native-ui"].enabled -> nativeUIEnabled（一次性迁移后清理旧键，保留其他插件记录）
+	if prefs.MigrateNativeUIPref() {
+		upgraded = true
+	}
+
 	return upgraded, nil
 }
 

@@ -14,8 +14,9 @@ import (
 	"plume/internal/plugin/host/trust"
 )
 
-// tryBeginExternalStart 在仅持 L1 (h.mu) 下原子预留全局进程名额并登记在途启动，覆盖 Starting 直至 child.Wait() 完成。
-func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string) (
+// tryBeginExternalStart 在仅持 L1 (h.mu) 下原子登记在途启动，并在 countExternalQuota=true 时预留外部子进程配额。
+// 所有受管实例（含进程内内置契约插件）均纳入 allInsts 与 zeroInstsCh 以便 Close 完整等待退出。
+func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string, countExternalQuota bool) (
 	startID uint64,
 	startCtx context.Context,
 	startCancel context.CancelFunc,
@@ -29,13 +30,15 @@ func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string) (
 	if h.closed.Load() {
 		return 0, nil, nil, nil, nil, nil, pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
-	if h.reservedProcs >= h.cfg.MaxRunning {
-		return 0, nil, nil, nil, nil, nil, pluginapi.NewError(pluginapi.CodeBusy, "maximum running plugin processes reached")
+	if countExternalQuota {
+		if h.reservedProcs >= h.cfg.MaxRunning {
+			return 0, nil, nil, nil, nil, nil, pluginapi.NewError(pluginapi.CodeBusy, "maximum running plugin processes reached")
+		}
+		if h.reservedProcs == 0 {
+			h.zeroProcsCh = make(chan struct{})
+		}
+		h.reservedProcs++
 	}
-	if h.reservedProcs == 0 {
-		h.zeroProcsCh = make(chan struct{})
-	}
-	h.reservedProcs++
 	h.nextStartID++
 	startID = h.nextStartID
 	startCtx, startCancel = context.WithCancel(callCtx)
@@ -49,6 +52,9 @@ func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string) (
 	bindInst = func(inst *runningInstance) {
 		boundInst.Store(inst)
 		h.mu.Lock()
+		if len(h.allInsts) == 0 {
+			h.zeroInstsCh = make(chan struct{})
+		}
 		h.allInsts[inst] = struct{}{}
 		alreadyClosed := h.closed.Load()
 		h.mu.Unlock()
@@ -62,8 +68,12 @@ func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string) (
 			h.mu.Lock()
 			if inst != nil {
 				delete(h.allInsts, inst)
+				if len(h.allInsts) == 0 && h.zeroInstsCh != nil {
+					close(h.zeroInstsCh)
+					h.zeroInstsCh = nil
+				}
 			}
-			if h.reservedProcs > 0 {
+			if countExternalQuota && h.reservedProcs > 0 {
 				h.reservedProcs--
 				if h.reservedProcs == 0 && h.zeroProcsCh != nil {
 					close(h.zeroProcsCh)
@@ -86,6 +96,10 @@ func (h *Host) tryBeginExternalStart(callCtx context.Context, pluginID string) (
 	return startID, startCtx, startCancel, bindInst, releaseGlobal, finishStart, nil
 }
 
+func (h *Host) canLaunchOrigin(origin trust.PluginOrigin) bool {
+	return origin == OriginBuiltin || h.launcher.Available()
+}
+
 func (h *Host) rebuildCatalogLocked() {
 	h.snapshotSeq++
 	var (
@@ -99,6 +113,7 @@ func (h *Host) rebuildCatalogLocked() {
 	}
 	sort.Strings(extIDs)
 	launcherOK := h.launcher.Available()
+	now := h.clock.Now()
 
 	for _, id := range extIDs {
 		ep := h.externals[id]
@@ -107,6 +122,10 @@ func (h *Host) rebuildCatalogLocked() {
 		userDisabled := ep.userDisabled
 		waitingDeps := ep.waitingDeps
 		waitingDepsWhy := ep.waitingDepsWhy
+		state := ep.state
+		hasActiveInst := ep.activeInst != nil
+		breakerOpen, _ := ep.breaker.isOpen(now)
+		lastStartErr := ep.lastStartErr
 		hasDynamic := ep.hasDynamicTools
 		dynTools := cloneToolDefs(ep.dynamicTools)
 		stagedUIDir := ""
@@ -120,8 +139,10 @@ func (h *Host) rebuildCatalogLocked() {
 
 		entry := buildBasePluginEntry(cand)
 		entry.UserDisabled = userDisabled
+		entry.DesiredEnabled = !userDisabled
 		entry.LocalTrustPending = cand.LocalTrustPending
 		entry.StagedUIDir = stagedUIDir
+		launcherUnavailable := !launcherOK && cand.Origin != OriginBuiltin
 
 		switch {
 		case cand.Disabled():
@@ -139,7 +160,7 @@ func (h *Host) rebuildCatalogLocked() {
 			} else {
 				entry.DisabledReason = "waiting for required plugin dependencies"
 			}
-		case !launcherOK:
+		case launcherUnavailable:
 			entry.Status = StatusDisabled
 			entry.DisabledCode = pluginapi.CodeIsolationUnavailable
 			entry.DisabledReason = "OS isolation backend is unavailable"
@@ -163,6 +184,36 @@ func (h *Host) rebuildCatalogLocked() {
 			entry.Status = StatusEnabled
 			entry.Tools = qtools
 		}
+
+		switch {
+		case userDisabled:
+			entry.Phase = PhaseStopped
+		case cand.Disabled(),
+			state == StateQuarantined,
+			state == StateOpenCircuit,
+			breakerOpen,
+			launcherUnavailable,
+			(!hasActiveInst && state != StateStarting && lastStartErr != nil):
+			entry.Phase = PhaseFaulted
+			if entry.DisabledReason == "" {
+				if lastStartErr != nil {
+					entry.DisabledReason = lastStartErr.Error()
+					entry.DisabledCode = lastStartErr.Code
+				} else if state == StateOpenCircuit || breakerOpen {
+					entry.DisabledCode = pluginapi.CodeCircuitOpen
+					entry.DisabledReason = "plugin circuit breaker is open"
+				}
+			}
+		case waitingDeps:
+			entry.Phase = PhaseDegraded
+		case state == StateStarting:
+			entry.Phase = PhaseStarting
+		case state == StateReady && hasActiveInst:
+			entry.Phase = PhaseReady
+		default:
+			entry.Phase = PhaseStopped
+		}
+
 		entries = append(entries, entry)
 	}
 
@@ -230,12 +281,16 @@ func hasCapabilityGrant(grants []pluginapi.CapabilityGrant, target pluginapi.Cap
 	return false
 }
 
-func isIdentityStillTrusted(
-	policy TrustPolicy,
+func (h *Host) isIdentityStillTrustedLocked(
 	origin trust.PluginOrigin,
 	pluginID, dirPath, manifestSHA, artifactSHA, uiDigest, keyID string,
 	unsigned, localTrusted bool,
 ) bool {
+	if origin == OriginBuiltin {
+		rec, ok := h.builtinSpecs[pluginID]
+		return ok && rec != nil && rec.template.ManifestSHA256 == manifestSHA && rec.template.UIAssetsDigest == uiDigest
+	}
+	policy := h.cfg.TrustPolicy
 	if localTrusted {
 		if origin == OriginLocal {
 			return true
@@ -249,31 +304,31 @@ func isIdentityStillTrusted(
 	return trust.IsPolicyTrustingManifest(policy, keyID, pluginID, unsigned)
 }
 
-func isCandidateStillTrusted(policy TrustPolicy, cand *trust.DiscoveredPlugin) bool {
+func (h *Host) isCandidateStillTrustedLocked(cand *trust.DiscoveredPlugin) bool {
 	if cand == nil {
 		return false
 	}
-	return isIdentityStillTrusted(
-		policy, cand.Origin, cand.ID, cand.DirPath,
+	return h.isIdentityStillTrustedLocked(
+		cand.Origin, cand.ID, cand.DirPath,
 		cand.ManifestSHA256, cand.ArtifactSHA256, cand.UIAssetsDigest,
 		cand.KeyID, cand.Unsigned, cand.LocalTrusted,
 	)
 }
 
-func isInstanceStillTrusted(policy TrustPolicy, pluginID string, inst *runningInstance) bool {
+func (h *Host) isInstanceStillTrustedLocked(pluginID string, inst *runningInstance) bool {
 	if inst == nil {
 		return false
 	}
-	return isIdentityStillTrusted(
-		policy, inst.origin, pluginID, inst.originDir,
+	return h.isIdentityStillTrustedLocked(
+		inst.origin, pluginID, inst.originDir,
 		inst.manifestSHA256, inst.artifactSHA256, inst.uiAssetsDigest,
 		inst.signerKeyID, inst.devUnsigned, inst.localTrusted,
 	)
 }
 
-func (ep *externalPlugin) isStartingStillTrustedLocked(policy TrustPolicy) bool {
-	return isIdentityStillTrusted(
-		policy, ep.startingOrigin, ep.id, ep.startingDirPath,
+func (ep *externalPlugin) isStartingStillTrustedLocked(h *Host) bool {
+	return h.isIdentityStillTrustedLocked(
+		ep.startingOrigin, ep.id, ep.startingDirPath,
 		ep.startingManifestSHA, ep.startingArtifactSHA, ep.startingUIDigest,
 		ep.startingKeyID, ep.startingUnsigned, ep.startingLocalTrust,
 	)

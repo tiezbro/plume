@@ -2,13 +2,10 @@ package shell
 
 import (
 	"context"
-	"plume/internal/ui/tokens/theme"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -23,10 +20,6 @@ import (
 
 type hostSlotTestPlugin struct {
 	id           string
-	stageActive  bool
-	leftSID      string
-	rightSID     string
-	activeSide   string
 	openInHits   int
 	cmdKHits     int
 	shortcutHits int
@@ -46,73 +39,9 @@ func (p *hostSlotTestPlugin) Manifest() stateplugins.BuiltinManifest {
 	}
 }
 func (p *hostSlotTestPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *hostSlotTestPlugin) Deactivate(context.Context) error {
-	p.stageActive = false
-	return nil
-}
+func (p *hostSlotTestPlugin) Deactivate(context.Context) error        { return nil }
 
-func (p *hostSlotTestPlugin) IsStageActive() bool { return p.stageActive }
-func (p *hostSlotTestPlugin) ActiveSessionID() string {
-	if p.activeSide == "right" {
-		return p.rightSID
-	}
-	return p.leftSID
-}
-func (p *hostSlotTestPlugin) VisibleSessionIDs() []string {
-	if !p.stageActive {
-		return nil
-	}
-	var out []string
-	if p.leftSID != "" {
-		out = append(out, p.leftSID)
-	}
-	if p.rightSID != "" {
-		out = append(out, p.rightSID)
-	}
-	return out
-}
-func (p *hostSlotTestPlugin) BuildStageBody(width, height float32, renderPane func(stateplugins.PaneRenderReq)) bool {
-	if !p.stageActive {
-		return false
-	}
-	half := max(float32(1), (width-1)/2)
-	ui.Row().Key("test-stage-split").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		ui.Column().Key("test-stage-left").Style(s.Width(half), s.Height(s.Fill)).Children(func() {
-			ui.Text("STAGE-LEFT-HEADER").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
-			renderPane(stateplugins.PaneRenderReq{
-				PaneID:    "left",
-				SessionID: p.leftSID,
-				Focused:   p.activeSide != "right",
-				Split:     true,
-				Width:     half,
-				Height:    height,
-			})
-		})
-		ui.Column().Key("test-stage-right").Style(s.Width(half), s.Height(s.Fill)).Children(func() {
-			ui.Text("STAGE-RIGHT-HEADER").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
-			renderPane(stateplugins.PaneRenderReq{
-				PaneID:    "right",
-				SessionID: p.rightSID,
-				Focused:   p.activeSide == "right",
-				Split:     true,
-				Width:     half,
-				Height:    height,
-			})
-		})
-	})
-	return true
-}
-
-func (p *hostSlotTestPlugin) SessionBadges(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
-	if !p.stageActive {
-		return nil
-	}
-	if req.SessionID == p.leftSID {
-		return []stateplugins.SidebarBadge{{Key: "l", Label: "L"}}
-	}
-	if req.SessionID == p.rightSID {
-		return []stateplugins.SidebarBadge{{Key: "r", Label: "R"}}
-	}
+func (p *hostSlotTestPlugin) SessionBadges(stateplugins.SidebarSessionReq, locales.Messages) []stateplugins.SidebarBadge {
 	return nil
 }
 
@@ -262,8 +191,10 @@ func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 func TestHostSlotsStageLayoutTakeoverAndFallback(t *testing.T) {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
-	plug := &hostSlotTestPlugin{id: "plume.host-stage-test"}
-	registerHostSlotTestPlugin(t, &h.app.App, plug)
+	h.tester.SetLocale("zh-Hans")
+	h.tester.Resize(1280, 760)
+	h.settle()
+	m := locales.In("zh-Hans")
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "左屏标题", []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "左边内容唯一标"}}, Timestamp: now - 2000}})
@@ -277,52 +208,41 @@ func TestHostSlotsStageLayoutTakeoverAndFallback(t *testing.T) {
 
 	singleSig := h.app.ChatSplit.ColumnSig
 
-	// 激活 StageLayoutContributor，验证左右两屏同时渲染（含副屏冷加载）、columnSig 更新与 macOS 隐藏单会话标题。
-	h.app.EnsurePanes()
-	h.app.Composer.Panes.OpenSecondary(s2.ID)
-	h.app.Composer.Panes.SetActive(pane.PrimaryID)
-	plug.stageActive = true
-	plug.leftSID = s1.ID
-	plug.rightSID = s2.ID
-	plug.activeSide = "left"
-	h.app.Signals.Notify()
-	h.settle()
+	// 激活内建 desktop/stage 双分屏，验证左右两屏同时渲染（含副屏冷加载）与 columnSig 更新。
+	if !h.app.stage.OpenSplit(s2.ID) {
+		t.Fatal("内建双分屏 OpenSplit 失败")
+	}
+	h.app.stage.FocusPane(pane.PrimaryID)
 	h.applyUntil("加载右屏会话", func() bool {
 		v := h.app.Views[s2.ID]
 		return v != nil && !v.Loading
 	})
 	h.settle()
 
-	for _, want := range []string{"STAGE-LEFT-HEADER", "STAGE-RIGHT-HEADER", "左边内容唯一标", "右边内容唯一标"} {
+	for _, want := range []string{"左屏标题", "右屏标题", "左边内容唯一标", "右边内容唯一标"} {
 		if !h.tester.HasText(want) {
 			t.Fatalf("双分屏舞台应同时渲染两屏标题与正文，缺少 %q，实际：%q", want, h.tester.Texts())
 		}
+	}
+	if _, found := h.tester.Find(m.SplitDividerLabel()); !found {
+		t.Fatalf("双分屏激活时应渲染分割线热区 %q", m.SplitDividerLabel())
 	}
 	if h.app.ChatSplit.ColumnSig == singleSig {
 		t.Fatal("切入双分屏后 columnSig 应变化避免误命中单屏缓存")
 	}
 	splitSigHalf := h.app.ChatSplit.ColumnSig
-	h.app.ChatSplit.Share = 0.62
+	h.app.SetSplitShare(0.62)
 	h.app.Signals.Notify()
 	h.settle()
 	if h.app.ChatSplit.ColumnSig == splitSigHalf {
 		t.Fatal("修改内存分屏比例 ChatSplit.Share 后 columnSig 应随比例变化")
 	}
-	if runtime.GOOS == "darwin" {
-		if _, found := h.tester.Find("会话操作"); found {
-			t.Fatal("macOS 双分屏激活时顶行单会话标题操作按钮应隐藏")
-		}
-	}
 
-	// 热停用插件后平滑回退单屏并恢复单会话渲染。
-	if err := h.app.RT.Ext.Plugins.SetEnabled(plug.id, false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("热停用插件失败: %v", err)
-	}
-	h.app.Composer.Panes.ClosePane(pane.SecondaryID)
-	h.app.Signals.Notify()
+	// 关闭分屏总开关后平滑回退单屏并恢复单会话渲染。
+	h.app.stage.SetEnabled(false)
 	h.settle()
-	if h.tester.HasText("STAGE-LEFT-HEADER") || h.tester.HasText("STAGE-RIGHT-HEADER") {
-		t.Fatalf("停用舞台插件后应回退单屏，不应残留分屏头：%q", h.tester.Texts())
+	if _, found := h.tester.Find(m.SplitDividerLabel()); found {
+		t.Fatal("关闭内建分屏后应回退单屏，不应残留分屏分割线")
 	}
 	if !h.tester.HasText("左边内容唯一标") {
 		t.Fatalf("回退单屏后应保留当前会话内容，实际：%q", h.tester.Texts())

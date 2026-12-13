@@ -16,7 +16,6 @@ import (
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
@@ -183,11 +182,11 @@ func TestCapextCompleteAndAgentRegistrySynthesisGuard(t *testing.T) {
 	for _, m := range a.Models {
 		switch m.Id {
 		case "openai/gpt-5":
-			hasDirect = enginecaps.CanDirectAPI(m)
+			hasDirect = m.EngineMeta().CanDirectAPI()
 		case "magpie/claude-sonnet":
-			hasMagpie = enginecaps.CanDirectAPI(m) && m.EngineModelMode == pluginapi.EngineModelModeHostModels
+			hasMagpie = m.EngineMeta().CanDirectAPI() && m.EngineModelMode == pluginapi.EngineModelModeHostModels
 		case codexModelID:
-			hasCodex = !enginecaps.CanDirectAPI(m) && m.AgentID == codexAgentID && m.PluginID == "com.plume.codex" && m.EngineIcon == "codex"
+			hasCodex = !m.EngineMeta().CanDirectAPI() && m.AgentID == codexAgentID && m.PluginID == "com.plume.codex" && m.EngineIcon == "codex"
 		}
 	}
 	if !hasDirect || !hasMagpie || !hasCodex {

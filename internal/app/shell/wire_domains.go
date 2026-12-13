@@ -40,7 +40,6 @@ import (
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
@@ -127,12 +126,17 @@ func (a *app) wireSettingsHosts() {
 				a.screenHost.SetShortcutsSuspended(true)
 			}
 		},
-		OpenSession:                       a.sessions.OpenSession,
-		OpenSessionDeleteConfirm:          func(sum session.Summary) { sidebarsess.OpenSessionDeleteConfirm(s, &a.sidebar.sessions, sum) },
-		RefreshPendingHooks:               bind1(s, turnhost.RefreshPendingHooksForWorkspace),
-		RequestPermissionModeChange:       func(mode agent.PermissionMode) { chattools.RequestPermissionModeChange(s, &a.chat.tools, mode) },
-		SetSessionArchived:                func(id string, archived bool) { sidebarsess.SetSessionArchived(s, &a.sidebar.sessions, id, archived) },
-		SetSideChatDefaultModel:           func(modelID string) error { return shellbuiltin.SetSideChatDefaultModel(s, modelID) },
+		OpenSession:                 a.sessions.OpenSession,
+		OpenSessionDeleteConfirm:    func(sum session.Summary) { sidebarsess.OpenSessionDeleteConfirm(s, &a.sidebar.sessions, sum) },
+		RefreshPendingHooks:         bind1(s, turnhost.RefreshPendingHooksForWorkspace),
+		RequestPermissionModeChange: func(mode agent.PermissionMode) { chattools.RequestPermissionModeChange(s, &a.chat.tools, mode) },
+		SetSessionArchived:          func(id string, archived bool) { sidebarsess.SetSessionArchived(s, &a.sidebar.sessions, id, archived) },
+		SetSideChatDefaultModel:     func(modelID string) error { return shellbuiltin.SetSideChatDefaultModel(s, modelID) },
+		SetSplitViewEnabled: func(on bool) {
+			if a.stage != nil {
+				a.stage.SetEnabled(on)
+			}
+		},
 		SideChatDefaultModel:              func() (string, bool) { return shellbuiltin.SideChatDefaultModel(s) },
 		SyncSessionModelAndEffortOnSwitch: syncModelEffort,
 		ToggleCmdK:                        bind0(s, deskoverlays.ToggleCmdK),
@@ -265,9 +269,21 @@ func (a *app) wireSidebarHosts() {
 				turnhost.OnSessionArchivedRuntime(s, sid)
 			}
 			deskwin.OnSessionArchivedOrDeleted(s, &a.desktop.windows, sid, deleted, wasArchived)
+			if a.stage != nil {
+				if deleted {
+					a.stage.OnSessionDeleted(sid)
+				} else if !wasArchived {
+					a.stage.OnSessionArchived(sid, true)
+				}
+			}
 			shellbuiltin.PublishSessionArchiveOrDelete(s, sid, deleted, wasArchived)
 		},
-		OpenSessionWindow:        func(sid string) { deskwin.OpenSessionWindow(s, &a.desktop.windows, sid) },
+		OpenSessionWindow: func(sid string) { deskwin.OpenSessionWindow(s, &a.desktop.windows, sid) },
+		OpenSplitSession: func(sid string) {
+			if a.stage != nil {
+				a.stage.OpenSplit(sid)
+			}
+		},
 		OpenTracePanel:           func(sid string) { panelframe.OpenTracePanel(s, &a.panels.frame, sid) },
 		ReloadSessions:           a.sessions.ReloadSessions,
 		ResetActiveSession:       a.sessions.ResetActiveSession,
@@ -336,7 +352,7 @@ func (a *app) runOneshotText(ctx context.Context, model state.ComposerModel, ses
 	}
 	var turnModel agent.Model
 	var pricing *llm.ModelPricing
-	if !enginecaps.IsExternalEngine(model) {
+	if !model.EngineMeta().IsExternalEngine() {
 		if !a.RT.CallUI(ctx, func() {
 			turnModel = setproviders.CreateTurnModel(&a.App, model)
 			pricing = a.resolveComposerModelPricing(model)

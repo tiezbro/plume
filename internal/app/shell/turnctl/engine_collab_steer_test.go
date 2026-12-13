@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	turnengine "plume/internal/app/shell/turnctl/engine"
+	turnengine "plume/internal/plugin/engine"
 	"strings"
 	"sync/atomic"
 	"testing"

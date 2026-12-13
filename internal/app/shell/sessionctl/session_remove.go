@@ -28,6 +28,7 @@ func (s *Controller) CleanupDeletedSessions(ids []string, settled map[string]boo
 		if !settled[id] {
 			app.RT.OnSessionDeleted(id)
 		}
+		app.ClearNativeUIDiagnostics(id)
 		sidebarsess.NotifySessionDeleted(app, s.SidebarSess, id)
 	}
 	if len(removed) == 0 {

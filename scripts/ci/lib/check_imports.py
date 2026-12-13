@@ -48,6 +48,10 @@ ALLOWED_E2E_DIRECT = frozenset({
     AUTOMATION_PKG,
 })
 
+# 经批准的纯契约内置插件包白名单（仅限 plume/internal/plugin/builtin/**）：
+# 放行其直引 pkg/{pluginsdk,pluginapi,uischema}，并在非空时放行桌面普通/E2E 传递依赖中的 pkg/pluginsdk。
+APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset()
+
 BIZ_DOMAINS = frozenset({"panel", "settings", "desktop", "sidebar", "chat"})
 UI_TIER_RANKS = {"tokens": 0, "atoms": 1, "molecules": 2, "engines": 3}
 
@@ -78,13 +82,13 @@ ALLOWED_MATRIX = {
         "plume/internal/app/shell",
     },
     "plume/internal/app/state": {
+        f"{P}/pluginapi",
         "plume/internal/app/state/anim",
         "plume/internal/app/state/diagnostics",
         "plume/internal/app/state/environment",
         "plume/internal/app/state/extensions",
         "plume/internal/app/state/extensions/plugins",
         "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
         "plume/internal/app/state/kit/pane",
         "plume/internal/app/state/prefs",
         "plume/internal/app/state/workflow",
@@ -371,6 +375,15 @@ TIER_B_ALLOWED_TARGET_DOMAINS: dict[str, frozenset[str]] = {
     "core/agent": frozenset({"infra", "core/llm", "core/session", "core/workspace", "core/commands"}),
     "core/skinstudio": frozenset({"infra", "core/llm", "core/agent"}),
     "plugin/builtin": frozenset({"infra"}) | CORE_DOMAINS,
+    "plugin/engine": frozenset({
+        "pkg:pluginapi",
+        "core/agent",
+        "core/llm",
+        "core/session",
+        "core/workspace",
+        "plugin/harness",
+        "plugin/runtime",
+    }),
     "plugin/harness": frozenset({"infra"}) | CORE_DOMAINS,
     "plugin/cli": frozenset({"infra", "pkg:pluginapi"}),
     "plugin/runtime": frozenset({
@@ -399,6 +412,7 @@ TIER_B_ALLOWED_TARGET_DOMAINS: dict[str, frozenset[str]] = {
         "pkg:pluginapi",
         "pkg:uischema",
         "plugin/builtin",
+        "plugin/engine",
         "plugin/harness",
         "plugin/runtime",
     }) | CORE_DOMAINS,
@@ -481,6 +495,7 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
         "collab/subagents/native": frozenset({"collab/subagents"}),
         "vcs/pullrequests": frozenset({"vcs/pullrequests/forge"}),
     },
+    "plugin/engine": {},
     "plugin/harness": {},
     "plugin/cli": {
         "plume-plugin": frozenset({""}),
@@ -501,7 +516,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
     },
     "app/state/*": {
         "extensions/plugins": frozenset({"environment"}),
-        "kit/enginecaps": frozenset({"kit/pane"}),
         "kit/modelpicker": frozenset({"anim", "kit"}),
         "kit/pane": frozenset({"kit"}),
         "prefs": frozenset({"environment", "kit"}),
@@ -514,6 +528,7 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
         "markdown": frozenset({"filelink"}),
     },
     "app/desktop": {
+        "stage": frozenset({"windows"}),
         "windows": frozenset({"bridge", "overlays"}),
         "overlays": frozenset({"annotate", "media", "overlays/*"}),
         "annotate": frozenset({"media"}),
@@ -538,18 +553,15 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "screenhost",
             "sessionctl",
             "turnctl",
-            "turnctl/engine",
             "turnhost",
             "turnhost/sessionops",
         }),
         "turnctl": frozenset({
-            "turnctl/engine",
             "sessionctl",
             "turnhost",
             "turnhost/sessionops",
             "builtin",
         }),
-        "turnctl/engine": frozenset({"builtin", "turnhost/sessionops"}),
         "sessionctl": frozenset({"builtin", "turnhost/sessionops"}),
         "turnhost": frozenset({"turnhost/marketops", "turnhost/sessionops"}),
         "builtin": frozenset({"builtin/*"}),
@@ -594,7 +606,7 @@ def classify_package(pkg: str) -> tuple[str, str, str] | None:
             return ("B", f"core/{sub}", pkg[len(base):].lstrip("/"))
     if pkg.startswith("plume/internal/plugin/builtin/"):
         return ("B", "plugin/builtin", pkg[len("plume/internal/plugin/builtin/"):])
-    for sub in ("harness", "cli", "runtime"):
+    for sub in ("engine", "harness", "cli", "runtime"):
         base = f"plume/internal/plugin/{sub}"
         if pkg == base or pkg.startswith(base + "/"):
             return ("B", f"plugin/{sub}", pkg[len(base):].lstrip("/"))
@@ -638,6 +650,8 @@ def is_zero_gui_package(imp_path: str) -> bool:
         or imp_path.startswith("plume/internal/plugin/builtin/")
         or imp_path == "plume/internal/plugin/cli"
         or imp_path.startswith("plume/internal/plugin/cli/")
+        or imp_path == "plume/internal/plugin/engine"
+        or imp_path.startswith("plume/internal/plugin/engine/")
         or imp_path == "plume/internal/plugin/harness"
         or imp_path.startswith("plume/internal/plugin/harness/")
         or imp_path == "plume/internal/plugin/host"
@@ -659,6 +673,15 @@ def is_same_domain_allowed(domain: str, src_rel: str, dst_rel: str) -> bool:
         if pat.endswith("/*") and dst_rel.startswith(pat[:-1]):
             return True
     return False
+
+
+def is_approved_builtin_contract_dep(imp_path: str, dep: str) -> bool:
+    """判定经批准的纯契约内置插件包（仅限 internal/plugin/builtin/**）是否允许直引契约与 SDK 包。"""
+    return (
+        imp_path.startswith("plume/internal/plugin/builtin/")
+        and imp_path in APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS
+        and dep in (f"{P}/pluginsdk", f"{P}/pluginapi", f"{P}/uischema")
+    )
 
 
 def check_dependency_edge(imp_path: str, dep: str) -> list[str]:
@@ -743,7 +766,10 @@ def check_dependency_edge(imp_path: str, dep: str) -> list[str]:
                 if src_domain == dst_domain:
                     if not is_same_domain_allowed(src_domain, src_rel, dst_rel):
                         errs.append(f"Tier B 同域 DAG 禁止的依赖（{src_domain}）: {imp_path} -> {dep}")
-                elif (imp_path, dep) not in TIER_B_EXACT_CROSS_DOMAIN_ALLOW:
+                elif (
+                    (imp_path, dep) not in TIER_B_EXACT_CROSS_DOMAIN_ALLOW
+                    and not is_approved_builtin_contract_dep(imp_path, dep)
+                ):
                     allowed_domains = TIER_B_ALLOWED_TARGET_DOMAINS.get(src_domain, frozenset())
                     if dst_domain not in allowed_domains:
                         errs.append(
@@ -852,11 +878,14 @@ def check_fixture_deps(dep_objs: list[dict]) -> list[str]:
 
 
 def check_clean_deps(deps: list[str], platform: str) -> list[str]:
-    """按平台校验桌面普通构建（GOFLAGS=\"\"）传递依赖非空且不含夹具、pluginsdk、automation 或 esbuild。"""
+    """按平台校验桌面普通构建（GOFLAGS=\"\"）传递依赖非空且不含夹具、未批准 pluginsdk、automation 或 esbuild。"""
     errs: list[str] = []
     if not deps:
         return [f'[{platform}] 干净 GOFLAGS="" 构建的根包传递依赖列表为空']
-    for forbidden in (FIXTURE_ROOT, f"{P}/pluginsdk", AUTOMATION_PKG):
+    forbidden_list = [FIXTURE_ROOT, AUTOMATION_PKG]
+    if not APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS:
+        forbidden_list.append(f"{P}/pluginsdk")
+    for forbidden in forbidden_list:
         if forbidden in deps:
             errs.append(f'[{platform}] 干净 GOFLAGS="" 构建的根包依赖中禁止包含 {forbidden}')
     for dep in deps:
@@ -866,14 +895,17 @@ def check_clean_deps(deps: list[str], platform: str) -> list[str]:
 
 
 def check_e2e_deps(deps: list[str], platform: str) -> list[str]:
-    """按平台校验桌面 E2E 构建（-tags=e2e）传递依赖恰含 1 份 automation，且不含夹具、pluginsdk 或 esbuild。"""
+    """按平台校验桌面 E2E 构建（-tags=e2e）传递依赖恰含 1 份 automation，且不含夹具、未批准 pluginsdk 或 esbuild。"""
     errs: list[str] = []
     if not deps:
         return [f"[{platform}] -tags=e2e 构建的根包传递依赖列表为空"]
     auto_count = sum(1 for d in deps if d == AUTOMATION_PKG)
     if auto_count != 1:
         errs.append(f"[{platform}] -tags=e2e 下 {AUTOMATION_PKG} 期望计数为 1，实际为 {auto_count}")
-    for forbidden in (FIXTURE_ROOT, f"{P}/pluginsdk"):
+    forbidden_list = [FIXTURE_ROOT]
+    if not APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS:
+        forbidden_list.append(f"{P}/pluginsdk")
+    for forbidden in forbidden_list:
         if forbidden in deps:
             errs.append(f"[{platform}] -tags=e2e 构建的根包传递依赖中同样禁止包含 {forbidden}")
     for dep in deps:

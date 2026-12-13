@@ -12,7 +12,6 @@ import (
 	chatrun "plume/internal/app/chat/running"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
-	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -38,10 +37,10 @@ func (a *view) contextUsageForSession(sessionID string) (state.ContextUsageInfo,
 		return state.ContextUsageInfo{}, false
 	}
 	model, hasModel := a.contextTargetModel(sessionID)
-	if hasModel && !enginecaps.SupportsContextEstimate(model) {
+	if hasModel && !model.EngineMeta().SupportsContextEstimate() {
 		return state.ContextUsageInfo{}, false
 	}
-	isExternal := hasModel && enginecaps.IsExternalEngine(model)
+	isExternal := hasModel && model.EngineMeta().IsExternalEngine()
 	winTotal := model.ContextTokens
 	if (isExternal || winTotal <= 0) && view.ContextEstimate != nil && view.ContextEstimate.WindowTokens > 0 {
 		winTotal = view.ContextEstimate.WindowTokens
