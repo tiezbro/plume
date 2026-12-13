@@ -237,19 +237,19 @@ func TestR2WindowIDFactorySwitchAndPendingPopupsTTL(t *testing.T) {
 	now := base
 	drv.nowFn = func() time.Time { return now }
 
-	drv.markPendingPopup()
+	drv.markPendingPopup(nil, "")
 	now = base.Add(9 * time.Second)
-	if !drv.consumePendingPopup() {
+	if _, ok := drv.consumePendingPopup(); !ok {
 		t.Fatal("pending popup within 10s TTL should be consumed")
 	}
-	if drv.consumePendingPopup() {
+	if _, ok := drv.consumePendingPopup(); ok {
 		t.Fatal("pending popup queue should be empty after consuming the single entry")
 	}
 
 	// 模拟系统取消建窗：挂起一条记录但 11s 内无窗口创建 -> 过期后自动清理，绝不误伤后续普通窗口。
-	drv.markPendingPopup()
+	drv.markPendingPopup(nil, "")
 	now = base.Add(20 * time.Second)
-	if drv.consumePendingPopup() {
+	if _, ok := drv.consumePendingPopup(); ok {
 		t.Fatal("expired pending popup (>10s TTL) must be pruned and NOT consumed by later normal window")
 	}
 }

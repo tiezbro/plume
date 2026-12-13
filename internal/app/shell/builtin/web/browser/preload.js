@@ -21,6 +21,7 @@
   let agentMode = false;
   let inspectMode = false;
   const dialogLog = [];
+  const refMap = new Map();
   let lastInspect = null;
 
   const nativeAlert = window.alert ? window.alert.bind(window) : () => {};
@@ -240,12 +241,27 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function resolvePointTarget(selector, x, y) {
+  function resolveRef(ref) {
+    const key = String(ref || "").trim();
+    if (!key) return null;
+    const el = refMap.get(key);
+    if (!el || !el.isConnected) return null;
+    return el;
+  }
+
+  function resolvePointTarget(selector, x, y, ref) {
     let el = null;
     let cx = x || 0;
     let cy = y || 0;
     let rect = null;
-    if (selector) {
+    if (ref) {
+      el = resolveRef(ref);
+      if (!el) return { err: "element ref not found or detached: " + ref };
+      el.scrollIntoView({ block: "center", inline: "center" });
+      rect = el.getBoundingClientRect();
+      cx = Math.round(rect.left + rect.width / 2);
+      cy = Math.round(rect.top + rect.height / 2);
+    } else if (selector) {
       el = document.querySelector(selector);
       if (!el) return { err: "element not found: " + selector };
       el.scrollIntoView({ block: "center", inline: "center" });
@@ -291,22 +307,76 @@
     const slice = chars.slice(off, off + limit).join("");
     const nextOffset = off + limit < totalChars ? off + limit : 0;
 
-    const interactiveSel = "a[href],button,input,textarea,select,[role='button'],[role='link'],[tabindex]:not([tabindex='-1'])";
+    refMap.clear();
+    const interactiveSel =
+      "a[href],button,input,textarea,select,summary,label[for]," +
+      "[role='button'],[role='link'],[role='menuitem'],[role='tab'],[role='checkbox']," +
+      "[role='switch'],[role='option'],[role='radio'],[role='combobox']," +
+      "[onclick],[contenteditable]:not([contenteditable='false']),[tabindex]:not([tabindex='-1'])";
     const elements = [];
-    const nodes = document.querySelectorAll(interactiveSel);
-    for (let i = 0; i < nodes.length && elements.length < 120; i++) {
-      const el = nodes[i];
-      if (!isVisible(el)) continue;
+    const seen = new Set();
+    function pushElement(el) {
+      if (elements.length >= 120 || !el || seen.has(el) || isOverlayEl(el) || !isVisible(el)) return;
+      seen.add(el);
+      const ref = "e" + (elements.length + 1);
+      refMap.set(ref, el);
       elements.push({
         index: elements.length,
+        ref,
         tag: el.tagName.toLowerCase(),
         role: el.getAttribute("role") || "",
         type: el.getAttribute("type") || "",
-        text: (el.innerText || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "").trim().slice(0, 120),
+        text: (
+          el.innerText ||
+          el.value ||
+          el.getAttribute("aria-label") ||
+          el.getAttribute("placeholder") ||
+          el.getAttribute("title") ||
+          el.getAttribute("alt") ||
+          ""
+        ).trim().slice(0, 120),
         selector: cssPath(el),
         href: el.getAttribute("href") || "",
         disabled: !!el.disabled,
       });
+    }
+    const nodes = document.querySelectorAll(interactiveSel);
+    for (let i = 0; i < nodes.length && elements.length < 120; i++) {
+      pushElement(nodes[i]);
+    }
+    // 补充扫描具有 cursor:pointer 的可点击自定义控件（跳过已收录元素的子节点与全屏大容器）。
+    if (elements.length < 120) {
+      const extraNodes = document.querySelectorAll("div,span,li,article,section,tr,td,img,svg,p,h1,h2,h3,h4,dt,dd");
+      const maxScan = Math.min(extraNodes.length, 1500);
+      for (let i = 0; i < maxScan && elements.length < 120; i++) {
+        const el = extraNodes[i];
+        if (seen.has(el) || isOverlayEl(el) || !isVisible(el)) continue;
+        const cs = window.getComputedStyle(el);
+        if (!cs || cs.cursor !== "pointer") continue;
+        let hasSeenAncestor = false;
+        let p = el.parentElement;
+        while (p && p !== document.body && p !== document.documentElement) {
+          if (seen.has(p)) {
+            hasSeenAncestor = true;
+            break;
+          }
+          p = p.parentElement;
+        }
+        if (hasSeenAncestor) continue;
+        const r = el.getBoundingClientRect();
+        if (window.innerWidth > 0 && window.innerHeight > 0 && r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.9) {
+          continue;
+        }
+        const label = (
+          el.innerText ||
+          el.getAttribute("aria-label") ||
+          el.getAttribute("title") ||
+          el.getAttribute("alt") ||
+          ""
+        ).trim();
+        if (!label && (r.width > 120 || r.height > 120)) continue;
+        pushElement(el);
+      }
     }
     return stringifyJSON({
       url: location.href,
@@ -335,9 +405,9 @@
     const action = (req && req.action) || "";
     const reqLabel = (req && req.label ? String(req.label) : "").trim();
     if (action === "click" || action === "hover" || action === "type" || action === "move") {
-      const res = resolvePointTarget(req.selector, req.x, req.y);
+      const res = resolvePointTarget(req.selector, req.x, req.y, req.ref);
       if (res.err) {
-        if (action === "move" && !req.selector) {
+        if (action === "move" && !req.selector && !req.ref) {
           const mx = req.x || 0, my = req.y || 0;
           moveVirtualCursor(mx, my, reqLabel || "移动", {});
           return { ok: true, message: "moved to " + mx + "," + my };
@@ -360,8 +430,13 @@
         dispatchPointerAndMouse(el, ["pointerover", "pointerenter", "pointermove", "mouseover", "mouseenter", "mousemove", "pointerdown", "mousedown"], cx, cy, 1);
         el.focus && el.focus();
         dispatchPointerAndMouse(el, ["pointerup", "mouseup"], cx, cy, 0);
+        const submitBtn = el.closest && el.closest("button,input[type='submit']");
+        const mayNavigate = !!(
+          (el.closest && el.closest("a[href]")) ||
+          (submitBtn && submitBtn.type === "submit" && !!submitBtn.form)
+        );
         el.click();
-        return { ok: true, message: "clicked " + cssPath(el), targetText };
+        return { ok: true, message: "clicked " + cssPath(el), targetText, mayNavigate };
       }
       if (action === "hover" || action === "move") {
         moveVirtualCursor(cx, cy, targetText || (action === "hover" ? "悬停" : "移动"), {});
@@ -378,11 +453,11 @@
       }
     }
     if (action === "drag") {
-      const start = resolvePointTarget(req.selector, req.x, req.y);
+      const start = resolvePointTarget(req.selector, req.x, req.y, req.ref);
       if (start.err) return { ok: false, message: "drag start: " + start.err };
       let tx = req.toX || 0, ty = req.toY || 0, endEl = null, endRect = null;
-      if (req.toSelector) {
-        const endRes = resolvePointTarget(req.toSelector, 0, 0);
+      if (req.toRef || req.toSelector) {
+        const endRes = resolvePointTarget(req.toSelector, 0, 0, req.toRef);
         if (endRes.err) return { ok: false, message: "drag target: " + endRes.err };
         tx = endRes.cx;
         ty = endRes.cy;
@@ -438,7 +513,9 @@
       if (key.length === 1 || key === "Enter") {
         target.dispatchEvent(new KeyboardEvent("keypress", keyEvt));
       }
+      let mayNavigate = false;
       if (downOk && key === "Enter" && target && target.form) {
+        mayNavigate = true;
         try {
           if (typeof target.form.requestSubmit === "function") target.form.requestSubmit();
           else target.form.submit();
@@ -447,13 +524,13 @@
         target.blur();
       }
       target.dispatchEvent(new KeyboardEvent("keyup", keyEvt));
-      return { ok: true, message: "pressed " + key };
+      return { ok: true, message: "pressed " + key, mayNavigate };
     }
     if (action === "wait_for") {
       const state = (req.state || "visible").toLowerCase();
       let selMatched = true;
-      if (req.selector) {
-        const found = document.querySelector(req.selector);
+      if (req.ref || req.selector) {
+        const found = req.ref ? resolveRef(req.ref) : document.querySelector(req.selector);
         if (state === "attached") selMatched = !!found;
         else if (state === "detached") selMatched = !found;
         else if (state === "hidden") selMatched = !found || !isVisible(found);
@@ -468,7 +545,7 @@
       if (selMatched && textMatched) {
         return { ok: true, message: "condition satisfied" };
       }
-      return { ok: false, message: "waiting for condition (" + (req.selector || req.text || state) + ")" };
+      return { ok: false, message: "waiting for condition (" + (req.ref || req.selector || req.text || state) + ")" };
     }
     if (action === "eval") {
       if (!agentMode) {

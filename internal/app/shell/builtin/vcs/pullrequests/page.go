@@ -129,10 +129,16 @@ func (p *Plugin) buildSignedOutStagePane(r ui.Reader[theme.Palette]) {
 	})
 }
 
-func (p *Plugin) selectPR(pr forge.PRSummary, _ bool) {
+func (p *Plugin) selectPR(pr forge.PRSummary, markRead bool) {
 	key := pr.Key()
 	changed := p.selectedKey != key
 	p.selectedKey = key
+	if markRead {
+		if svc := p.Service(); svc != nil {
+			// 仅在用户显式点开 PR 时标记已读，避免首屏默认选中静默清掉未读小点。
+			_ = svc.MarkRead(pr)
+		}
+	}
 	if changed {
 		p.detailScroll, p.codeScroll, p.detailOpenedKey = nil, nil, ""
 		p.summaryOpen, p.checksOpen, p.activityOpen = true, false, false
@@ -254,6 +260,21 @@ func (p *Plugin) buildSidebarPRRow(
 		return
 	}
 	selectedMemo := p.pageRevBoolMemo(func() bool { return p.selectedKey == itemKey })
+	isUnreadMemo := ui.NewMemo(func() bool {
+		_ = p.pageRevFn()
+		if !unreadDot {
+			return false
+		}
+		svc := p.Service()
+		if svc == nil {
+			return false
+		}
+		cur, ok := lookupFn(itemKey)
+		if !ok {
+			cur = initItem
+		}
+		return svc.IsUnread(cur)
+	})
 	hasHLMemo := ui.NewMemo(func() bool {
 		_ = p.pageRevFn()
 		now := p.now()
@@ -343,8 +364,8 @@ func (p *Plugin) buildSidebarPRRow(
 							}),
 						)
 						ui.Show(func() bool { return !reveal() }, func() {
-							ui.Show(func() bool { return unreadDot && hasHLMemo.Get() }, func() {
-								ui.Box().Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(accent), s.NoShrink(true))
+							ui.Show(isUnreadMemo.Get, func() {
+								ui.Box().Key(rowKey+"-unread-dot").Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(accent), s.NoShrink(true))
 							})
 							if !initItem.UpdatedAt.IsZero() {
 								ui.Text(func() string { return kit.SessionAgeFor(locales.In(c.Locale()), initItem.UpdatedAt, p.now()) }).Style(

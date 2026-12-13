@@ -129,6 +129,10 @@ func renderScriptsEntry(ctx ProviderContext) {
 			ActionLabel:    actionLabel,
 			ActionDisabled: rt != nil && rt.BusyScriptID == run.ScriptID && run.ScriptID != "",
 			OnAction:       onStop,
+			Open:           openFunc,
+			MenuLabel:      ctx.Messages.EnvRegScriptActions(),
+			Anchor:         anchor,
+			OnMenuClick:    toggleMenu,
 		})
 		return
 	}
@@ -296,6 +300,7 @@ func renderScriptMenuRow(key string, sc scripts.ProjectScript, ctx ProviderConte
 			}
 		})
 		runBtn.Children(func() {
+			isRunning := ctx.RunningScript != nil && ctx.RunningScript.ScriptID == sc.ID && sc.ID != ""
 			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
 				ui.Icon(ic.ScriptIcon(sc.Icon)).Style(s.Width(14), s.Height(14), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.NoShrink(true))
 				ui.Text(sc.Name).Style(
@@ -305,6 +310,12 @@ func renderScriptMenuRow(key string, sc scripts.ProjectScript, ctx ProviderConte
 					s.Grow(1),
 					s.MinWidth(0),
 				)
+				if isRunning {
+					ui.Box().Style(
+						s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+						s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ok })),
+					)
+				}
 			})
 		})
 		if ctx.OnEditScript != nil {

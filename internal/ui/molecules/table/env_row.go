@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -64,15 +65,20 @@ type EnvironmentRowSpec struct {
 	ActionLabel    string
 	ActionDisabled bool
 	OnAction       func()
+	Open           func() bool // 可选右侧下拉菜单展开态读取器
+	MenuLabel      string
+	Anchor         *ui.Element // 可选锚点引用（与 OnMenuClick 配套供下拉浮层锚定）
+	OnMenuClick    func()
 }
 
-// EnvironmentRow 渲染环境卡片标准行（32px 最小行高、16×16 图标列、可选运行绿点/双行说明/底部进度条与悬停动作按钮）。
+// EnvironmentRow 渲染环境卡片标准行（32px 最小行高、16×16 图标列、可选运行绿点/双行说明/底部进度条、悬停动作按钮与右侧下拉菜单）。
 func EnvironmentRow(spec EnvironmentRowSpec) ui.Element {
 	r := theme.Reader()
 	stacked := spec.Detail != ""
 	hasAction := spec.ActionLabel != "" && spec.OnAction != nil
+	hasMenu := spec.OnMenuClick != nil
 	hasProgress := spec.Progress != nil
-	interactive := spec.OnClick != nil || hasAction
+	interactive := spec.OnClick != nil || hasAction || hasMenu
 
 	rowAttrs := make([]s.Attr, 0, 5)
 	rowAttrs = append(rowAttrs,
@@ -82,15 +88,22 @@ func EnvironmentRow(spec EnvironmentRowSpec) ui.Element {
 			if !interactive {
 				return s.Radius(cur.RBtn)
 			}
-			return s.Of(
+			attrs := []s.Attr{
 				s.Radius(cur.RBtn),
 				s.Hover(s.Background(cur.CardHover)),
 				s.FocusWithin(s.Background(cur.CardHover)),
 				theme.HoverAttr(cur.Animating),
-			)
+			}
+			if spec.Open != nil {
+				attrs = append(attrs, s.When(spec.Open, s.Background(cur.CardHover)))
+			}
+			return s.Of(attrs...)
 		}),
 	)
 	row := applyKey(ui.Box(), spec.Key).Style(rowAttrs...)
+	if spec.Anchor != nil {
+		row.Ref(spec.Anchor)
+	}
 	if interactive {
 		row.Group()
 	}
@@ -212,10 +225,13 @@ func EnvironmentRow(spec EnvironmentRowSpec) ui.Element {
 					renderFact()
 				}
 			}
+			if hasMenu {
+				renderEnvRowMenuTrigger(r, spec.MenuLabel, spec.Open, spec.OnMenuClick)
+			}
 		})
 		if hasAction {
 			ui.Show(rowActive, func() {
-				renderEnvRowAction(r, spec.ActionLabel, spec.ActionDisabled, stacked, spec.OnAction)
+				renderEnvRowAction(r, spec.ActionLabel, spec.ActionDisabled, stacked, hasMenu, spec.OnAction)
 			})
 		}
 	})
@@ -265,14 +281,62 @@ func renderEnvIcon(r ui.Reader[theme.Palette], svg *ui.SVG, bmp *ui.Bitmap, icon
 	return box
 }
 
-func renderEnvRowAction(r ui.Reader[theme.Palette], label string, disabled, stacked bool, onAction func()) {
+func renderEnvRowMenuTrigger(r ui.Reader[theme.Palette], label string, open func() bool, onClick func()) {
+	ui.Box().Style(
+		envSplitSepBaseStyle,
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			sep := cur.LineSoft
+			attrs := []s.Attr{s.Background(s.Transparent), s.GroupHover(s.Background(sep)), s.GroupFocusWithin(s.Background(sep)), theme.HoverAttr(cur.Animating)}
+			if open != nil {
+				attrs = append(attrs, s.When(open, s.Background(sep)))
+			}
+			return s.Of(attrs...)
+		}),
+	)
+	menuLabel := label
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:         "menu",
+		Label:       func() string { return menuLabel },
+		Tone:        primitive.ToneBare,
+		Radius:      primitive.RadiusBtn,
+		Expanded:    open,
+		HasExpanded: true,
+		ExtraStyle: []s.Attr{
+			envSplitMenuBaseStyle,
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
+			}),
+		},
+		OnClick: onClick,
+		Children: func(primitive.InteractiveState) {
+			ui.Icon(icons.ChevronDown).Style(
+				s.Width(13), s.Height(13),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					attrs := []s.Attr{s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating)}
+					if open != nil {
+						attrs = append(attrs, s.When(open, s.TextColor(cur.Ink)))
+					}
+					return s.Of(attrs...)
+				}),
+			)
+		},
+	})
+}
+
+func renderEnvRowAction(r ui.Reader[theme.Palette], label string, disabled, stacked, hasMenu bool, onAction func()) {
 	top := float32(5)
 	if stacked {
 		top = theme.Space6
 	}
-	extra := make([]s.Attr, 0, 4)
+	rightOffset := theme.Space8
+	if hasMenu {
+		// 存在右侧 32px 下拉按钮时向左让位，避免悬停动作按钮盖住下拉箭头。
+		rightOffset = theme.HeightForm + theme.Space6
+	}
+	extra := make([]s.Attr, 0, 5)
 	extra = append(extra,
 		envActionBaseStyle,
+		s.Right(rightOffset),
 		s.Top(top),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			base := []s.Attr{s.Background(cur.Elevated), s.TextColor(cur.Ink), theme.HoverAttr(cur.Animating)}

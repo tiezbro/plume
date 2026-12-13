@@ -104,6 +104,10 @@ func (t monitorTool) Execute(ctx context.Context, tc *agent.ToolContext, input j
 	maxEvents, idleTimeout := bgjobs.ClampMonitorLimits(args.MaxEvents, rawIdle)
 
 	label := CommandLabel(args.Description, args.Command)
+	relBg, bgErr := acquireBackgroundMutation(tc, args.Command)
+	if bgErr != nil {
+		return StartCommandError(bgErr, label)
+	}
 	snap, err := mgr.Launch(bgjobs.LaunchRequest{
 		SessionID:       tc.SessionID,
 		ToolCallID:      tc.CallID,
@@ -119,8 +123,12 @@ func (t monitorTool) Execute(ctx context.Context, tc *agent.ToolContext, input j
 		MinInterval:     bgjobs.MonitorMinInterval,
 	})
 	if err != nil {
+		if relBg != nil {
+			relBg()
+		}
 		return StartCommandError(err, label)
 	}
+	trackBackgroundMutation(mgr, tc.SessionID, snap.ID, relBg)
 
 	det, _ := json.Marshal(map[string]any{
 		"kind":        "monitor",

@@ -80,15 +80,15 @@ func BuildHumanRequester(a *state.App, h *Host, sessionID string) workflow.Human
 				// #010-D：计划草案由对话流计划卡片直接承接审核与编辑，不再自动弹出右侧计划侧边栏。
 			}
 			notifyDomains(a, kit.DomainOverlays, kit.DomainChat)
-			if a.Host.NotifyDesktop != nil {
-				if targetID, ok := a.ResolveDesktopNotifySessionID(reqCopy.SessionID); ok {
-					title := locales.NotifyDesktopQuestionTitle()
-					if kind == statewf.RequestKindPlan {
-						title = locales.NotifyDesktopPlanTitle()
-					}
-					a.Host.NotifyDesktop(targetID, title, strings.TrimSpace(reqCopy.Title))
-				}
+			title := locales.NotifyDesktopQuestionTitle()
+			if kind == statewf.RequestKindPlan {
+				title = locales.NotifyDesktopPlanTitle()
 			}
+			dedupKey := strings.TrimSpace(reqCopy.CallID)
+			if dedupKey == "" {
+				dedupKey = strings.TrimSpace(reqCopy.ID)
+			}
+			a.NotifyApprovalDesktop(reqCopy.SessionID, dedupKey, title, strings.TrimSpace(reqCopy.Title))
 			deskwin.NotifyPopoutWindows(a)
 		})
 

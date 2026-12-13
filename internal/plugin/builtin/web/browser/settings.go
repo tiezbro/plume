@@ -49,10 +49,17 @@ type Bookmark struct {
 	URL   string `json:"url"`
 }
 
+// BuiltinZoomPresets 返回内置浏览器设置页可选的默认缩放比例挡位。
+func BuiltinZoomPresets() []float64 {
+	return []float64{0.75, 0.9, 1.0, 1.1, 1.25, 1.5}
+}
+
 // Settings 是 plume.browser 持久化配置结构。
 type Settings struct {
 	// DefaultOpenLinks 为 true 时应用内 http/https 链接优先在内置浏览器打开（Shift 点击始终走系统浏览器）。
 	DefaultOpenLinks bool `json:"defaultOpenLinks"`
+	// DefaultZoom 指定新建浏览器标签页的默认缩放倍率（0.5..2.0，默认 1.0）。
+	DefaultZoom float64 `json:"defaultZoom,omitempty"`
 	// SearchEngine 为预置搜索引擎 ID（google|bing|duckduckgo|baidu|custom）。
 	SearchEngine string `json:"searchEngine"`
 	// CustomSearchURL 仅在 SearchEngine == "custom" 时生效，包含 %s 或 {query} 占位符。
@@ -71,6 +78,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		DefaultOpenLinks: true,
+		DefaultZoom:      1.0,
 		SearchEngine:     defaultEngineID,
 		ChromeCookieSync: false,
 		ChromeProfile:    "",
@@ -80,6 +88,13 @@ func DefaultSettings() Settings {
 // Normalize 清洗并补齐缺失字段，确保配置始终合法。
 func (s Settings) Normalize() Settings {
 	out := s
+	if out.DefaultZoom <= 0 {
+		out.DefaultZoom = 1.0
+	} else if out.DefaultZoom < 0.5 {
+		out.DefaultZoom = 0.5
+	} else if out.DefaultZoom > 2.0 {
+		out.DefaultZoom = 2.0
+	}
 	out.SearchEngine = strings.TrimSpace(strings.ToLower(out.SearchEngine))
 	validEngine := out.SearchEngine == customEngineID
 	for _, p := range BuiltinSearchEngines() {

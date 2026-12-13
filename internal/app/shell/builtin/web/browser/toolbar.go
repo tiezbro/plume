@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -219,10 +221,14 @@ func (p *Plugin) buildToolbar(
 			Active:     vpOpenMemo.Get,
 			Disabled:   navDisabledFn,
 			OnClick: func() {
-				if stateMemo.Peek().agentLock.Locked {
+				st := stateMemo.Peek()
+				if st.agentLock.Locked {
 					return
 				}
 				p.viewportMenuOpen = !p.viewportMenuOpen
+				if p.viewportMenuOpen {
+					p.syncCustomViewportDraft(st.curVP)
+				}
 				p.bumpOverlay()
 			},
 		})
@@ -381,18 +387,33 @@ func buildReactiveToggleIconBtn(
 	return btn
 }
 
+func (p *Plugin) syncCustomViewportDraft(vp domain.ViewportSpec) {
+	p.ensureSignals()
+	w, h := vp.Width, vp.Height
+	if w <= 0 {
+		w = 1280
+	}
+	if h <= 0 {
+		h = 800
+	}
+	p.vpCustomWSig.Set(strconv.Itoa(w))
+	p.vpCustomHSig.Set(strconv.Itoa(h))
+}
+
 func (p *Plugin) buildViewportPopover(
 	r ui.Reader[theme.Palette],
 	sessionID string, stateMemo *ui.Memo[*browserPanelSnap],
 ) {
+	p.ensureSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
+	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	overlay.Popover(overlay.PopoverSpec{
 		Key:          "browser-vp-popover",
 		Anchor:       p.viewportAnchor,
 		Placement:    overlay.PlacementBottom,
 		Align:        overlay.AlignEnd,
-		Width:        220,
+		Width:        244,
 		HandleEscape: true,
 		Label:        func() string { return locNow().BrowserViewportLabel() },
 		OnClose: func() {
@@ -400,61 +421,140 @@ func (p *Plugin) buildViewportPopover(
 			p.bumpOverlay()
 		},
 		Body: func(_ ui.Element) {
-			ui.DynamicOn(func() domain.ViewportSpec { return stateMemo.Get().curVP }, func(curVP domain.ViewportSpec) {
-				curM := locNow()
-				presets := []struct {
-					preset domain.ViewportPreset
-					label  string
-				}{
-					{domain.ViewportResponsive, curM.BrowserViewportResponsive()},
-					{domain.ViewportDesktop, curM.BrowserViewportDesktop()},
-					{domain.ViewportTablet, curM.BrowserViewportTablet()},
-					{domain.ViewportMobile, curM.BrowserViewportMobile()},
-				}
-				for _, item := range presets {
-					pr := item.preset
-					overlay.MenuItem(overlay.MenuItemSpec{
-						Key:      "browser-vp-" + string(pr),
-						Title:    item.label,
-						Selected: func() bool { return curVP.Preset == pr },
-						OnClick: func() {
-							if st := stateMemo.Peek(); st.activeTab != nil {
-								p.applyViewportFromUI(sessionID, st.activeTab.ID, domain.ViewportSpec{Preset: pr, Zoom: curVP.Zoom})
-							}
-							p.viewportMenuOpen = false
-							p.bumpOverlay()
-							p.bumpPanel()
-						},
-					})
-				}
-				overlay.MenuSeparator()
-				ui.Row().Key("browser-zoom-row").Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					ui.Text(locFn(locales.Messages.BrowserZoomLabel)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
-					updateZoom := func(delta float64) {
+			curM := locNow()
+			presets := []struct {
+				preset domain.ViewportPreset
+				label  string
+			}{
+				{domain.ViewportResponsive, curM.BrowserViewportResponsive()},
+				{domain.ViewportDesktop, curM.BrowserViewportDesktop()},
+				{domain.ViewportTablet, curM.BrowserViewportTablet()},
+				{domain.ViewportMobile, curM.BrowserViewportMobile()},
+			}
+			for _, item := range presets {
+				pr := item.preset
+				overlay.MenuItem(overlay.MenuItemSpec{
+					Key:      "browser-vp-" + string(pr),
+					Title:    item.label,
+					Selected: func() bool { return stateMemo.Get().curVP.Preset == pr },
+					OnClick: func() {
 						if st := stateMemo.Peek(); st.activeTab != nil {
-							p.applyViewportFromUI(sessionID, st.activeTab.ID, domain.ViewportSpec{
-								Preset: curVP.Preset, Width: curVP.Width, Height: curVP.Height, Zoom: curVP.Zoom + delta,
-							})
-							p.bumpPanel()
+							p.applyViewportFromUI(sessionID, st.activeTab.ID, domain.ViewportSpec{Preset: pr, Zoom: st.curVP.Zoom})
 						}
+						p.viewportMenuOpen = false
+						p.bumpOverlay()
+						p.bumpPanel()
+					},
+				})
+			}
+			overlay.MenuSeparator()
+			applyCustom := func() {
+				w, wErr := strconv.Atoi(strings.TrimSpace(p.vpCustomWSig.Peek()))
+				h, hErr := strconv.Atoi(strings.TrimSpace(p.vpCustomHSig.Peek()))
+				if wErr != nil || hErr != nil || w <= 0 || h <= 0 {
+					return
+				}
+				st := stateMemo.Peek()
+				if st.activeTab == nil {
+					return
+				}
+				norm := domain.NormalizeViewport(domain.ViewportSpec{
+					Preset: domain.ViewportCustom, Width: w, Height: h, Zoom: st.curVP.Zoom,
+				})
+				p.vpCustomWSig.Set(strconv.Itoa(norm.Width))
+				p.vpCustomHSig.Set(strconv.Itoa(norm.Height))
+				p.applyViewportFromUI(sessionID, st.activeTab.ID, norm)
+				p.viewportMenuOpen = false
+				p.bumpOverlay()
+				p.bumpPanel()
+			}
+			ui.Column().Key("browser-vp-custom-box").Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Gap(theme.Space6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Text(locFn(locales.Messages.BrowserViewportCustom)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
+					ui.Text(func() string {
+						vp := stateMemo.Get().curVP
+						if vp.Preset == domain.ViewportCustom && vp.Width > 0 && vp.Height > 0 {
+							return fmt.Sprintf("%d×%d", vp.Width, vp.Height)
+						}
+						return ""
+					}).Style(s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
+				})
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
+					ui.Box().Style(s.Width(68)).Children(func() {
+						_, _ = form.TextField(form.TextFieldSpec{
+							BoxKey:      "browser-vp-w-box",
+							InputKey:    "browser-vp-w-in",
+							Value:       p.vpCustomWSig,
+							Label:       func() string { return "W" },
+							Placeholder: func() string { return "1280" },
+							Height:      theme.HeightXS,
+							FontSize:    theme.FontCaption,
+							CardBg:      true,
+							OnTextKey: func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEnter {
+									applyCustom()
+									return true
+								}
+								return false
+							},
+						})
+					})
+					ui.Text("×").Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.NoShrink(true))
+					ui.Box().Style(s.Width(68)).Children(func() {
+						_, _ = form.TextField(form.TextFieldSpec{
+							BoxKey:      "browser-vp-h-box",
+							InputKey:    "browser-vp-h-in",
+							Value:       p.vpCustomHSig,
+							Label:       func() string { return "H" },
+							Placeholder: func() string { return "800" },
+							Height:      theme.HeightXS,
+							FontSize:    theme.FontCaption,
+							CardBg:      true,
+							OnTextKey: func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEnter {
+									applyCustom()
+									return true
+								}
+								return false
+							},
+						})
+					})
+					action.Button(action.ButtonSpec{
+						Key:     "browser-vp-apply",
+						Label:   locFn(locales.Messages.BrowserViewportApply),
+						Tone:    action.ToneOutline,
+						Size:    action.SizeXS,
+						OnClick: applyCustom,
+					})
+				})
+			})
+			overlay.MenuSeparator()
+			ui.Row().Key("browser-zoom-row").Style(s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+				ui.Text(locFn(locales.Messages.BrowserZoomLabel)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
+				updateZoom := func(delta float64) {
+					if st := stateMemo.Peek(); st.activeTab != nil {
+						p.applyViewportFromUI(sessionID, st.activeTab.ID, domain.ViewportSpec{
+							Preset: st.curVP.Preset, Width: st.curVP.Width, Height: st.curVP.Height, Zoom: st.curVP.Zoom + delta,
+						})
+						p.bumpPanel()
 					}
-					action.IconButton(action.IconSpec{
-						Key:      "browser-zoom-out",
-						Icon:     icons.Minus,
-						Label:    func() string { return "-" },
-						Size:     theme.HeightXS,
-						IconSize: 12,
-						OnClick:  func() { updateZoom(-0.1) },
-					})
-					ui.Text(fmt.Sprintf("%.0f%%", curVP.Zoom*100)).Style(s.FontSize(theme.FontCaption), s.TextColor(ink))
-					action.IconButton(action.IconSpec{
-						Key:      "browser-zoom-in",
-						Icon:     icons.Plus,
-						Label:    func() string { return "+" },
-						Size:     theme.HeightXS,
-						IconSize: 12,
-						OnClick:  func() { updateZoom(0.1) },
-					})
+				}
+				action.IconButton(action.IconSpec{
+					Key:      "browser-zoom-out",
+					Icon:     icons.Minus,
+					Label:    func() string { return "-" },
+					Size:     theme.HeightXS,
+					IconSize: 12,
+					OnClick:  func() { updateZoom(-0.1) },
+				})
+				ui.Text(func() string { return fmt.Sprintf("%.0f%%", stateMemo.Get().curVP.Zoom*100) }).Style(s.FontSize(theme.FontCaption), s.TextColor(ink))
+				action.IconButton(action.IconSpec{
+					Key:      "browser-zoom-in",
+					Icon:     icons.Plus,
+					Label:    func() string { return "+" },
+					Size:     theme.HeightXS,
+					IconSize: 12,
+					OnClick:  func() { updateZoom(0.1) },
 				})
 			})
 		},

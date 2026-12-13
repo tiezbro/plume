@@ -282,7 +282,8 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		t.ScheduleIdleCompactionForView(view)
 	}
 
-	if view.Id != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil && a.RT.Ext.BgJobs.PendingCount(view.Id) > 0 {
+	pendingBg := view.Id != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil && a.RT.Ext.BgJobs.PendingCount(view.Id) > 0
+	if pendingBg {
 		bgJobs, sid, lifeCtx := a.RT.Ext.BgJobs, view.Id, a.RT.LifeCtx
 		a.RT.Spawn(func() {
 			bgJobs.ProbeStanding(lifeCtx, sid)
@@ -318,13 +319,19 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		} else if !hiddenSub {
 			sidebarsess.SetSessionActivity(a, sessionID, state.ActivityNone)
 		}
-		if a.Prefs.NotificationsEnabled() && a.Host.NotifyDesktop != nil {
-			if target, ok := sessionops.ResolveDesktopNotifyTarget(a, sessionID); ok {
-				body := locales.AppNotifyReplyDone()
-				if failed {
-					body = locales.NotifyStatusFailed()
+		// 若本轮正常收束但仍有会触发跟进轮的活跃后台任务在运行，暂扣「回复已完成」桌面通知，待后台任务最终收尾再通知。
+		if !failed && pendingBg {
+			a.MarkPendingDoneNotify(sessionID)
+		} else {
+			a.ClearPendingDoneNotify(sessionID)
+			if a.Prefs.NotificationsEnabled() && a.Host.NotifyDesktop != nil {
+				if target, ok := sessionops.ResolveDesktopNotifyTarget(a, sessionID); ok {
+					body := locales.AppNotifyReplyDone()
+					if failed {
+						body = locales.NotifyStatusFailed()
+					}
+					a.Host.NotifyDesktop(target.ID, t.Sessions.SessionTitleByID(target.ID), body)
 				}
-				a.Host.NotifyDesktop(target.ID, t.Sessions.SessionTitleByID(target.ID), body)
 			}
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
@@ -64,6 +65,64 @@ func BuildReviewPane(a *state.App, h *Host, tab *state.PanelTab) {
 // OpenReviewPanel 打开或复用隐藏的交付审核标签页。
 func OpenReviewPanel(a *state.App, h *Host, sessionID, cwd, turnKey, title, singleFile string, sum filechanges.Summary) {
 	(&view{App: a, host: h.orEmpty()}).openReviewPanel(sessionID, cwd, turnKey, title, singleFile, sum)
+}
+
+// PrepareRestoredReviewPanel 从当前会话交付缓存或持久化消息快照回填重启恢复的审核变更面板摘要与默认展开项。
+func PrepareRestoredReviewPanel(a *state.App, sessionID string, st *statewf.ReviewPanelState) {
+	if a == nil || st == nil {
+		return
+	}
+	a.AgentRuntime.Workflow.EnsureInit()
+	if st.OpenFiles == nil {
+		st.OpenFiles = map[string]bool{}
+	}
+	if st.DiffStates == nil {
+		st.DiffStates = map[string]*editor.DiffState{}
+	}
+	applySummary := func(sum filechanges.Summary, undoing bool) {
+		if len(sum.Files) == 0 {
+			return
+		}
+		st.Undoing = undoing
+		st.Summary = sum
+		for _, f := range sum.Files {
+			if st.SingleFile == "" || f.Path == st.SingleFile || f.DisplayPath == st.SingleFile {
+				st.OpenFiles[f.Path] = true
+			}
+		}
+	}
+	if st.TurnKey != "" && a.AgentRuntime.Workflow.Delivery != nil {
+		if de, ok := a.AgentRuntime.Workflow.Delivery.Entries[st.TurnKey]; ok && de != nil && len(de.Summary.Files) > 0 {
+			applySummary(de.Summary, de.Undoing)
+			return
+		}
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = strings.TrimSpace(st.SessionID)
+	}
+	if sid == "" || a.AgentRuntime.Workflow.FileChanges == nil {
+		return
+	}
+	inputs := a.CaptureRestoredReviewInputs(sid, st.CWD, st.TurnKey)
+	if a.RT == nil || !a.RT.HasDispatch() {
+		applySummary(state.BuildRestoredReviewSummary(inputs), false)
+		return
+	}
+	rt := a.RT
+	rt.Spawn(func() {
+		collected := state.BuildRestoredReviewSummary(inputs)
+		if len(collected.Files) == 0 {
+			return
+		}
+		rt.Dispatch(func() {
+			if len(st.Summary.Files) > 0 {
+				return
+			}
+			applySummary(collected, false)
+			a.Signals.Notify(kit.DomainPanel)
+		})
+	})
 }
 
 // FocusPreviewPanel 聚焦最近打开的文件预览标签页（无预览标签时打开文件树面板）。

@@ -2,6 +2,11 @@
 package kit
 
 import (
+	"bytes"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -201,4 +206,27 @@ func AttachFollowListPhysics(
 			}
 		},
 	})
+}
+
+const (
+	diffImageMaxSide   = 1024
+	diffImageMaxPixels = 64 * 1000 * 1000
+)
+
+// DecodeDiffImageBitmap 在校验像素上限防解压炸弹后，按最大边长 1024 缩放解码图片差异对比位图。
+func DecodeDiffImageBitmap(raw []byte) (bmp *ui.Bitmap, w, h int) {
+	if len(raw) == 0 {
+		return nil, 0, 0
+	}
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil {
+		if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > diffImageMaxPixels {
+			return nil, 0, 0
+		}
+	}
+	b, err := ui.DecodeBitmapScaled(raw, diffImageMaxSide)
+	if err != nil || b == nil {
+		return nil, 0, 0
+	}
+	iw, ih := b.Size()
+	return b, iw, ih
 }

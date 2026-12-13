@@ -87,6 +87,8 @@ func (a *view) switchGitPanelCWD(st *state.GitPanelState, cwd string) {
 	st.Branches = gitutil.BranchList{}
 	st.CompareBase = ""
 	st.CompareHead = ""
+	st.CompareBaseMenuOpen = false
+	st.CompareHeadMenuOpen = false
 	st.CompareFiles = nil
 	st.CompareOpenFiles = map[string]bool{}
 	st.DiscardConfirm = nil

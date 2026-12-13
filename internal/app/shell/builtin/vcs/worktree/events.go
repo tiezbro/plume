@@ -3,6 +3,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -150,6 +151,13 @@ func (p *Plugin) PrepareSessionWorktreeBeforeSend(ctx context.Context, sessionID
 		SourceCWD: srcCWD,
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			// 用户主动点击停止中断建树拉取时，不留失败告警记录，也不污染会话顶栏。
+			_ = p.engine.Store().DeleteSession(sid) // 清理建树阶段因取消落盘的失败记录
+			p.removeSnapshot(sid)
+			p.requestRepaint()
+			return "", context.Canceled
+		}
 		p.setRecordSnapshot(sid, rec, nil)
 		p.requestRepaint()
 		return "", err

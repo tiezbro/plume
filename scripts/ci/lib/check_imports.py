@@ -1717,6 +1717,7 @@ ALLOWED_MATRIX = {
     },
     "plume/internal/core/workspace/gitutil": {
         "plume/internal/infra/locales",
+        "plume/internal/infra/platform",
     },
     "plume/internal/core/workspace/gitutil/worktree": {
         "plume/internal/core/workspace/gitutil",

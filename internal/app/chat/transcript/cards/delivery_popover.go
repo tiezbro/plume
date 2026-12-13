@@ -209,25 +209,52 @@ func buildDeliveryDiffPopover(
 	pal := theme.Reader()
 	curP := pal.Peek()
 	wantKey := f.Path + ":" + entry.Signature
-	if entry.PreviewDiff == nil || *diffCacheKey != wantKey {
-		entry.PreviewDiff, *diffCacheKey = buildCompactDiffState(f), wantKey
-	}
-	ds := entry.PreviewDiff
-	if h.PlumeEditorTheme != nil {
-		ds.Theme = h.PlumeEditorTheme(curP, curP.Float)
-	}
-	ds.Font = editor.Font{Family: a.ResolvedCodeFont(), Size: max(float32(11), a.Prefs.CodeFontSizeValue()-1.5)}
-	ds.LineHeight = a.Prefs.CodeLineHeightValue()
-	ds.Indicators = a.Prefs.DiffIndicators()
-	ds.Wrap = a.Prefs.DiffWrapEnabled()
+	var (
+		ds        *editor.DiffState
+		mountedDS *editor.DiffState
+		imgDiff   *statewf.ReviewImageDiff
+	)
+	if f.IsImage {
+		if entry.PreviewImages == nil {
+			entry.PreviewImages = map[string]*statewf.ReviewImageDiff{}
+		}
+		imgDiff = entry.PreviewImages[wantKey]
+		if imgDiff == nil {
+			oldBmp, oldW, oldH := kit.DecodeDiffImageBitmap(f.BeforeBytes)
+			newBmp, newW, newH := kit.DecodeDiffImageBitmap(f.AfterBytes)
+			imgDiff = &statewf.ReviewImageDiff{
+				OldBmp:       oldBmp,
+				OldW:         oldW,
+				OldH:         oldH,
+				OldSizeBytes: int64(len(f.BeforeBytes)),
+				NewBmp:       newBmp,
+				NewW:         newW,
+				NewH:         newH,
+				NewSizeBytes: int64(len(f.AfterBytes)),
+			}
+			entry.PreviewImages[wantKey] = imgDiff
+		}
+	} else {
+		if entry.PreviewDiff == nil || *diffCacheKey != wantKey {
+			entry.PreviewDiff, *diffCacheKey = buildCompactDiffState(f), wantKey
+		}
+		ds = entry.PreviewDiff
+		if h.PlumeEditorTheme != nil {
+			ds.Theme = h.PlumeEditorTheme(curP, curP.Float)
+		}
+		ds.Font = editor.Font{Family: a.ResolvedCodeFont(), Size: max(float32(11), a.Prefs.CodeFontSizeValue()-1.5)}
+		ds.LineHeight = a.Prefs.CodeLineHeightValue()
+		ds.Indicators = a.Prefs.DiffIndicators()
+		ds.Wrap = a.Prefs.DiffWrapEnabled()
 
-	paneID := ""
-	if pp := a.WindowPopoutPane(); pp != nil {
-		paneID = pp.ID
-	} else if a.Overlays.RenderPane != nil {
-		paneID = a.Overlays.RenderPane.ID
+		paneID := ""
+		if pp := a.WindowPopoutPane(); pp != nil {
+			paneID = pp.ID
+		} else if a.Overlays.RenderPane != nil {
+			paneID = a.Overlays.RenderPane.ID
+		}
+		mountedDS = kit.AcquireDiffState(fmt.Sprintf("delivery-pop-%s-%s", paneID, entry.TurnKey), ds)
 	}
-	mountedDS := kit.AcquireDiffState(fmt.Sprintf("delivery-pop-%s-%s", paneID, entry.TurnKey), ds)
 
 	popW := anchor.Bounds().W
 	if popW <= 0 {
@@ -285,6 +312,10 @@ func buildDeliveryDiffPopover(
 				layout.NativeScroll("delivery-pop-scroll-"+entry.TurnKey, nil, layout.NativeScrollOptions{
 					MaxHeight: 372, GuardNested: true, TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
+					if f.IsImage && imgDiff != nil {
+						buildDeliveryImagePreview(entry.TurnKey, f, imgDiff)
+						return
+					}
 					diffEl := kit.DiffView(mountedDS).Key("delivery-pop-diff-" + entry.TurnKey).Style(s.Width(s.Fill))
 					if h.PlumeEditorTheme != nil {
 						firstThemeSync := true
@@ -361,6 +392,65 @@ func buildCompactDiffState(f filechanges.ChangedFile) *editor.DiffState {
 		Old: oldBuf, New: newBuf, Layout: editor.DiffUnified,
 		Inline: editor.DiffInlineWordAlt, ContextLines: 2, FitContent: true,
 	}
+}
+
+func buildDeliveryImagePreview(turnKey string, f filechanges.ChangedFile, img *statewf.ReviewImageDiff) {
+	c, pal := ui.Current(), theme.Reader()
+	ui.DynamicOn(c.Locale, func(loc string) {
+		lm := locales.In(loc)
+		if img.OldBmp == nil && img.NewBmp == nil {
+			sz := max(img.OldSizeBytes, img.NewSizeBytes)
+			msg := lm.GitDiffBinary()
+			if sz > 0 {
+				msg = lm.GitDiffBinarySized(kit.FormatByteSize(sz))
+			}
+			ui.Box().Key("delivery-pop-img-bin-"+turnKey).Style(s.Width(s.Fill), s.Padding(12)).Children(func() {
+				ui.Text(msg).Style(s.FontSize(theme.FontCaption), s.TextColor(palMuted(pal)))
+			})
+			return
+		}
+		renderPane := func(key, label string, bmp *ui.Bitmap, w, h int, bytes int64) {
+			ui.Column().Key(key).Style(
+				s.Grow(1), s.MinWidth(0), s.Gap(6), s.Padding(8), s.BorderWidth(1),
+				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+					return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
+				}),
+			).Children(func() {
+				meta := ""
+				if w > 0 && h > 0 {
+					meta = fmt.Sprintf("%d×%d", w, h)
+				}
+				if bytes > 0 {
+					if meta != "" {
+						meta += " · "
+					}
+					meta += kit.FormatByteSize(bytes)
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(label).Style(s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)))
+					if meta != "" {
+						ui.Text(meta).Style(s.FontSize(theme.FontLabel), s.TextColor(palMuted(pal)))
+					}
+				})
+				if bmp != nil {
+					src := bmp
+					ui.Box().Style(s.Width(s.Fill), s.MaxHeight(220), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Children(func() {
+						ui.Image(func() ui.ImageSource { return src }).Fit(ui.Contain).Style(s.MaxWidth(s.Fill), s.MaxHeight(216))
+					})
+				} else {
+					ui.Text(lm.GitP8ImageEmpty()).Style(s.FontSize(theme.FontCaption), s.TextColor(palMuted(pal)))
+				}
+			})
+		}
+		ui.Row().Key("delivery-pop-img-"+turnKey).Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(10), s.Align(s.Stretch)).Children(func() {
+			if !f.IsNew {
+				renderPane("delivery-pop-img-old-"+turnKey, lm.GitP8ImageBefore(), img.OldBmp, img.OldW, img.OldH, img.OldSizeBytes)
+			}
+			if !f.IsDeleted {
+				renderPane("delivery-pop-img-new-"+turnKey, lm.GitP8ImageAfter(), img.NewBmp, img.NewW, img.NewH, img.NewSizeBytes)
+			}
+		})
+	})
 }
 
 func findChangedFile(files []filechanges.ChangedFile, path string) (filechanges.ChangedFile, bool) {

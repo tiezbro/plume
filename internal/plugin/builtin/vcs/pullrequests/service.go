@@ -40,6 +40,7 @@ type AccountDraft struct {
 // Service 提供面向 L3 UI 与 Agent 工具的线程安全拉取请求核心业务门面。
 type Service struct {
 	store     *Store
+	readState *ReadState
 	factory   ClientFactory
 	transport http.RoundTripper
 	clock     func() time.Time
@@ -68,6 +69,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	return &Service{
 		store:       st,
+		readState:   NewReadState(opts.DataDir),
 		factory:     fac,
 		transport:   opts.Transport,
 		clock:       clk,
@@ -77,6 +79,22 @@ func NewService(opts ServiceOptions) (*Service, error) {
 
 // Store 返回底层的账号与加密凭据存储句柄。
 func (s *Service) Store() *Store { return s.store }
+
+// IsUnread 报告指定拉取请求是否存在尚未查看的更新（持久化状态化未读）。
+func (s *Service) IsUnread(pr forge.PRSummary) bool {
+	if s == nil || s.readState == nil {
+		return false
+	}
+	return s.readState.IsUnread(pr)
+}
+
+// MarkRead 将指定拉取请求当前版本标记为已读并持久化落盘。
+func (s *Service) MarkRead(pr forge.PRSummary) error {
+	if s == nil || s.readState == nil {
+		return nil
+	}
+	return s.readState.MarkRead(pr)
+}
 
 // Snapshot 返回最近一次聚合刷新得到的只读快照副本。
 func (s *Service) Snapshot() Snapshot {
@@ -222,6 +240,13 @@ func (s *Service) RefreshAll(ctx context.Context) Snapshot {
 		s.snapshotGen = gen
 	}
 	s.mu.Unlock()
+	if len(errs) == 0 && s.readState != nil && len(enabledViews) > 0 {
+		activeKeys := make(map[string]bool, len(all))
+		for _, item := range all {
+			activeKeys[item.Key()] = true
+		}
+		_ = s.readState.Prune(activeKeys) // 仅在全账号刷新无报错时按当前全量快照修剪历史已读键
+	}
 	return s.Snapshot()
 }
 

@@ -3706,5 +3706,15 @@
   "sidebarNavGalleryDesc": "Generated images and editing",
   "sidebarNavPullRequestsDesc": "Pull requests and reviews",
   "sidebarNavSSHDesc": "Remote monitoring and terminals",
-  "sidebarNavPluginDesc": "Plugin workspace"
+  "sidebarNavPluginDesc": "Plugin workspace",
+  "trayShowWindow": "Show Plume",
+  "trayHideWindow": "Hide Plume",
+  "settingsKeepAwakePolicyTitle": "Keep-awake policy",
+  "settingsKeepAwakePolicyDetail": "Applies while replies or background jobs are running, optionally keeping the display awake",
+  "settingsKeepAwakeSystem": "Keep system awake",
+  "settingsKeepAwakeDisplay": "Keep system & display awake",
+  "browserViewportCustom": "Custom size",
+  "browserViewportApply": "Apply",
+  "browserSettingsDefaultZoom": "Default zoom",
+  "browserSettingsDefaultZoomDesc": "Initial zoom level applied to newly opened built-in browser tabs"
 }

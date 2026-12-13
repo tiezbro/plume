@@ -11,7 +11,8 @@ You have access to Plume's built-in browser plugin (`browser_open`, `browser_act
 3. **Fast, chained interactions (`browser_act`)**:
    - Supports `read`, `click`, `type`, `hover`, `move`, `drag`, `scroll`, `press`, `eval`, `wait`, `wait_for`, `back`, `forward`, and `reload`.
    - For predictable consecutive actions (e.g. fill query -> click search -> `wait_for` results -> click item), **prefer packing them into a single `browser_act` call via `steps: [...]` with `read: true`** to eliminate extra model round-trips and keep operations fast.
-   - Prefer `wait_for` (waiting for a selector/text to appear or disappear) over fixed `wait` delays.
+   - Prefer short `ref` IDs returned in `elements` (e.g. `"e1"`, `"e12"`) over brittle CSS selectors when targeting clicked/typed/dragged/waited elements.
+   - Prefer `wait_for` (waiting for a ref/selector/text to appear or disappear) over fixed `wait` delays. `back`, `forward`, `reload`, and navigation-triggering clicks automatically wait for page stability.
    - Provide a concise human-readable `label` (e.g. `"搜索框"`, `"登录按钮"`) on key actions so the virtual cursor badge and chat transcript show clearly what you are operating on.
    - Text reading defaults to 8000 chars (`maxChars <= 40000`) with `nextOffset` pagination. If a `selector` fails on `read`, it automatically falls back to the full page.
    - If a `click` fails because another element covers the target, inspect the reported occluding element, dismiss overlays/banners or scroll first, then retry.
@@ -20,5 +21,5 @@ You have access to Plume's built-in browser plugin (`browser_open`, `browser_act
    - When a result includes `wall: "sign-in"` or `wall: "verification"`, Plume automatically unlocks the browser so the user can take over. DO NOT attempt to bypass CAPTCHAs, anti-bot challenges, or guess credentials. Call `ask_user` to let the user complete sign-in/verification, then continue after they confirm.
 5. **Tabs, viewport & screenshots**:
    - `browser_tabs` lists, switches (Agent target only, without stealing user focus), or closes tabs (max 20 per session, deduplicated by URL).
-   - `browser_viewport` sets zoom or viewport presets (`desktop`, `tablet`, `mobile`, `responsive`) or custom dimensions.
+   - `browser_viewport` sets zoom or viewport presets (`desktop`, `tablet`, `mobile`, `responsive`, `custom`) or custom dimensions.
    - `browser_screenshot` requires no approval and returns a PNG snapshot for visual inspection.

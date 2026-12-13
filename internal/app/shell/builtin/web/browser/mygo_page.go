@@ -29,6 +29,7 @@ type mygoPage struct {
 	wv          *mygo.WebView
 	st          atomic.Pointer[mygoPageState]
 	mounted     atomic.Bool
+	closed      atomic.Bool
 	captureGate capture.Gate
 	captureFn   func() ([]byte, error)
 	offs        []func()
@@ -261,6 +262,32 @@ func (p *mygoPage) URL() string {
 	return u
 }
 
+func (p *mygoPage) SessionID() string { return p.sessionID }
+func (p *mygoPage) TabID() string     { return p.tabID }
+
+func (p *mygoPage) IsClosed() bool {
+	return p == nil || p.closed.Load() || (p.wv != nil && p.wv.IsDestroyed())
+}
+
+func (p *mygoPage) ReloadForPopupWriteback() { p.ReloadNonBlocking() }
+
+func (p *mygoPage) ApplyPopupWriteback(res domain.PopupLoginResult) {
+	if p == nil {
+		return
+	}
+	cp := res
+	p.updateState(func(s *mygoPageState) {
+		s.lastPopupLogin = &cp
+		if u := strings.TrimSpace(res.OpenerURL); u != "" && !strings.HasPrefix(u, domain.LocalScheme+"://") {
+			s.lastURL = u
+		}
+		if title := strings.TrimSpace(res.OpenerTitle); title != "" {
+			s.lastTitle = title
+		}
+	})
+	p.notifyMetaUI()
+}
+
 func (p *mygoPage) Title() string      { return p.loadState().lastTitle }
 func (p *mygoPage) IsLoading() bool    { return p.loadState().loading }
 func (p *mygoPage) CanGoBack() bool    { return p.loadState().canGoBack }
@@ -361,12 +388,19 @@ func (p *mygoPage) Act(ctx context.Context, req domain.ActRequest) (domain.ActOu
 	}
 	switch req.Action {
 	case "back":
+		if pg.CanGoBack() {
+			p.updateState(func(s *mygoPageState) { s.loading = true })
+		}
 		pg.GoBack()
 		return domain.ActOutcome{OK: true, Message: "navigated back", Dialogs: p.drainDialogs(ctx)}, nil
 	case "forward":
+		if pg.CanGoForward() {
+			p.updateState(func(s *mygoPageState) { s.loading = true })
+		}
 		pg.GoForward()
 		return domain.ActOutcome{OK: true, Message: "navigated forward", Dialogs: p.drainDialogs(ctx)}, nil
 	case "reload":
+		p.updateState(func(s *mygoPageState) { s.loading = true })
 		pg.Reload()
 		return domain.ActOutcome{OK: true, Message: "reloaded", Dialogs: p.drainDialogs(ctx)}, nil
 	case "wait":
@@ -433,6 +467,7 @@ func (p *mygoPage) Screenshot(ctx context.Context) (domain.ScreenshotResult, err
 }
 
 func (p *mygoPage) Close() {
+	p.closed.Store(true)
 	var tok string
 	p.updateState(func(s *mygoPageState) {
 		tok = s.localToken

@@ -44136,3 +44136,123 @@ func SidebarNavPluginDesc() string {
 func (msgs Messages) SidebarNavPluginDesc() string {
 	return Catalog.Format(msgs.locale, "sidebarNavPluginDesc", nil)
 }
+
+// TrayShowWindow says "显示 Plume"
+// in the language the app shows.
+func TrayShowWindow() string {
+	return i18n.Say(func(l string) string { return In(l).TrayShowWindow() })
+}
+
+// TrayShowWindow says "显示 Plume"
+// in the language of msgs.
+func (msgs Messages) TrayShowWindow() string {
+	return Catalog.Format(msgs.locale, "trayShowWindow", nil)
+}
+
+// TrayHideWindow says "隐藏 Plume"
+// in the language the app shows.
+func TrayHideWindow() string {
+	return i18n.Say(func(l string) string { return In(l).TrayHideWindow() })
+}
+
+// TrayHideWindow says "隐藏 Plume"
+// in the language of msgs.
+func (msgs Messages) TrayHideWindow() string {
+	return Catalog.Format(msgs.locale, "trayHideWindow", nil)
+}
+
+// SettingsKeepAwakePolicyTitle says "防休眠策略"
+// in the language the app shows.
+func SettingsKeepAwakePolicyTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsKeepAwakePolicyTitle() })
+}
+
+// SettingsKeepAwakePolicyTitle says "防休眠策略"
+// in the language of msgs.
+func (msgs Messages) SettingsKeepAwakePolicyTitle() string {
+	return Catalog.Format(msgs.locale, "settingsKeepAwakePolicyTitle", nil)
+}
+
+// SettingsKeepAwakePolicyDetail says "覆盖正在生成的对话与活跃后台任务，可按需同时阻止屏幕息屏"
+// in the language the app shows.
+func SettingsKeepAwakePolicyDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsKeepAwakePolicyDetail() })
+}
+
+// SettingsKeepAwakePolicyDetail says "覆盖正在生成的对话与活跃后台任务，可按需同时阻止屏幕息屏"
+// in the language of msgs.
+func (msgs Messages) SettingsKeepAwakePolicyDetail() string {
+	return Catalog.Format(msgs.locale, "settingsKeepAwakePolicyDetail", nil)
+}
+
+// SettingsKeepAwakeSystem says "仅防系统休眠"
+// in the language the app shows.
+func SettingsKeepAwakeSystem() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsKeepAwakeSystem() })
+}
+
+// SettingsKeepAwakeSystem says "仅防系统休眠"
+// in the language of msgs.
+func (msgs Messages) SettingsKeepAwakeSystem() string {
+	return Catalog.Format(msgs.locale, "settingsKeepAwakeSystem", nil)
+}
+
+// SettingsKeepAwakeDisplay says "防休眠且保持亮屏"
+// in the language the app shows.
+func SettingsKeepAwakeDisplay() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsKeepAwakeDisplay() })
+}
+
+// SettingsKeepAwakeDisplay says "防休眠且保持亮屏"
+// in the language of msgs.
+func (msgs Messages) SettingsKeepAwakeDisplay() string {
+	return Catalog.Format(msgs.locale, "settingsKeepAwakeDisplay", nil)
+}
+
+// BrowserViewportCustom says "自定义尺寸"
+// in the language the app shows.
+func BrowserViewportCustom() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserViewportCustom() })
+}
+
+// BrowserViewportCustom says "自定义尺寸"
+// in the language of msgs.
+func (msgs Messages) BrowserViewportCustom() string {
+	return Catalog.Format(msgs.locale, "browserViewportCustom", nil)
+}
+
+// BrowserViewportApply says "应用"
+// in the language the app shows.
+func BrowserViewportApply() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserViewportApply() })
+}
+
+// BrowserViewportApply says "应用"
+// in the language of msgs.
+func (msgs Messages) BrowserViewportApply() string {
+	return Catalog.Format(msgs.locale, "browserViewportApply", nil)
+}
+
+// BrowserSettingsDefaultZoom says "默认缩放比例"
+// in the language the app shows.
+func BrowserSettingsDefaultZoom() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsDefaultZoom() })
+}
+
+// BrowserSettingsDefaultZoom says "默认缩放比例"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsDefaultZoom() string {
+	return Catalog.Format(msgs.locale, "browserSettingsDefaultZoom", nil)
+}
+
+// BrowserSettingsDefaultZoomDesc says "新建内置浏览器标签页时采用的初始缩放比例"
+// in the language the app shows.
+func BrowserSettingsDefaultZoomDesc() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsDefaultZoomDesc() })
+}
+
+// BrowserSettingsDefaultZoomDesc says "新建内置浏览器标签页时采用的初始缩放比例"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsDefaultZoomDesc() string {
+	return Catalog.Format(msgs.locale, "browserSettingsDefaultZoomDesc", nil)
+}

@@ -15,11 +15,12 @@ import (
 
 type lockSyncFakePage struct {
 	fakePage
-	lockMu    sync.Mutex
-	lockLog   []AgentLockState
-	waitHits  atomic.Int32
-	waitNeed  int32
-	occludeAt string
+	lockMu      sync.Mutex
+	lockLog     []AgentLockState
+	waitHits    atomic.Int32
+	waitNeed    int32
+	occludeAt   string
+	mayNavDelay time.Duration
 }
 
 func (p *lockSyncFakePage) SyncAgentLock(st AgentLockState) {
@@ -47,6 +48,22 @@ func (p *lockSyncFakePage) Act(ctx context.Context, req ActRequest) (ActOutcome,
 	}
 	if req.Action == "click" && p.occludeAt != "" && req.Selector == p.occludeAt {
 		return ActOutcome{OK: false, Occluded: true, OccludedBy: "div.modal", OccludedSelector: "div.modal"}, nil
+	}
+	if req.Action == "click" {
+		p.mu.Lock()
+		delay := p.mayNavDelay
+		p.mayNavDelay = 0
+		p.mu.Unlock()
+		if delay > 0 {
+			go func() {
+				time.Sleep(delay)
+				p.mu.Lock()
+				p.loading = true
+				p.url = "https://example.com/async-nav"
+				p.mu.Unlock()
+			}()
+			return ActOutcome{OK: true, Message: "clicked link", MayNavigate: true}, nil
+		}
 	}
 	return p.fakePage.Act(ctx, req)
 }
@@ -266,5 +283,161 @@ func TestBatchStepsExecutionShortCircuitWaitForAndRedaction(t *testing.T) {
 	lbl := DescribeActLabel(ActRequest{Action: "type", Selector: "input[type=password]", Text: "s3cr3t!"})
 	if strings.Contains(lbl, "s3cr3t") || !strings.Contains(lbl, "敏感") {
 		t.Fatalf("expected password act label redacted, got %q", lbl)
+	}
+}
+
+func TestBrowserRefsNavSettleCustomViewportAndDefaultZoom(t *testing.T) {
+	// 1) 自定义视口归一化、范围钳位与设置页 DefaultZoom 默认缩放生效。
+	if got := NormalizeViewport(ViewportSpec{Width: 1024, Height: 768}); got.Preset != ViewportCustom || got.Width != 1024 || got.Height != 768 {
+		t.Fatalf("expected custom viewport inferred from dimensions, got %+v", got)
+	}
+	if got := NormalizeViewport(ViewportSpec{Preset: ViewportCustom, Width: 100, Height: 9999}); got.Width != MinCustomViewportWidth || got.Height != MaxCustomViewportHeight {
+		t.Fatalf("expected custom viewport clamped to bounds, got %+v", got)
+	}
+	if got := NormalizeViewport(ViewportSpec{Preset: ViewportResponsive, Width: 1024, Height: 768}); got.Preset != ViewportResponsive || got.Width != 0 || got.Height != 0 {
+		t.Fatalf("expected responsive preset to clear custom dimensions, got %+v", got)
+	}
+
+	dir := t.TempDir()
+	store := NewSettingsStore(dir)
+	if _, err := store.Update(func(s *Settings) { s.DefaultZoom = 1.25 }); err != nil {
+		t.Fatalf("update DefaultZoom failed: %v", err)
+	}
+	reloaded := NewSettingsStore(dir)
+	if got := reloaded.Get().DefaultZoom; got != 1.25 {
+		t.Fatalf("expected persisted DefaultZoom=1.25, got %v", got)
+	}
+	if clamped := (Settings{DefaultZoom: 5.0}).Normalize().DefaultZoom; clamped != 2.0 {
+		t.Fatalf("expected DefaultZoom clamped to 2.0, got %v", clamped)
+	}
+
+	// 2) 新建标签页自动套用 DefaultZoom，并通过 SetViewport 推送到底层页面。
+	drv := &lockSyncFakeDriver{}
+	mgr := NewManager(drv, reloaded)
+	var settleCalls atomic.Int32
+	mgr.stableWaitFn = func(ctx context.Context, h PageHandle, _ time.Duration) (PageSnapshot, error) {
+		settleCalls.Add(1)
+		return h.ReadSnapshot(ctx, PageReadRequest{MaxChars: DefaultReadChars})
+	}
+	tools, _ := NewTools(mgr, ToolOptions{})
+	var openT, actT, vpT agent.Tool
+	for _, tl := range tools {
+		switch tl.Definition().Name {
+		case ToolOpen:
+			openT = tl
+		case ToolAct:
+			actT = tl
+		case ToolViewport:
+			vpT = tl
+		}
+	}
+	tc := newAutomationToolContext("sess-64")
+	out := openT.Execute(context.Background(), tc, json.RawMessage(`{"url":"https://example.com/start"}`))
+	if out.IsError {
+		t.Fatalf("open failed: %s", out.Content)
+	}
+	tabs := mgr.ListTabs("sess-64")
+	if len(tabs) != 1 || tabs[0].Viewport.Zoom != 1.25 {
+		t.Fatalf("expected new tab to inherit DefaultZoom=1.25, got %+v", tabs)
+	}
+	pg := drv.pages[tabs[0].ID]
+	pg.mu.Lock()
+	gotAppliedZoom := pg.viewport.Zoom
+	pg.mu.Unlock()
+	if gotAppliedZoom != 1.25 {
+		t.Fatalf("expected SetViewport called with DefaultZoom=1.25, got %v", gotAppliedZoom)
+	}
+
+	// 3) 短引用 ref / toRef 透传、wait_for(ref) 与 DescribeActLabel 回退。
+	if lbl := DescribeActLabel(ActRequest{Action: "click", Ref: "e3"}); !strings.Contains(lbl, "e3") {
+		t.Fatalf("expected DescribeActLabel to fall back to ref, got %q", lbl)
+	}
+	refSteps := `{"steps":[
+		{"action":"click","ref":"e1"},
+		{"action":"drag","ref":"e2","toRef":"e5"},
+		{"action":"wait_for","ref":"e6","timeoutMs":1000}
+	]}`
+	beforeSettle := settleCalls.Load()
+	if refOut := actT.Execute(context.Background(), tc, json.RawMessage(refSteps)); refOut.IsError {
+		t.Fatalf("ref steps failed: %s", refOut.Content)
+	}
+	if settleCalls.Load() != beforeSettle {
+		t.Fatalf("non-navigating click/drag/wait_for must NOT trigger extra WaitStable, before=%d after=%d", beforeSettle, settleCalls.Load())
+	}
+	pg.mu.Lock()
+	recorded := append([]ActRequest(nil), pg.acts...)
+	pg.mu.Unlock()
+	if len(recorded) < 2 || recorded[0].Ref != "e1" || recorded[1].Ref != "e2" || recorded[1].ToRef != "e5" {
+		t.Fatalf("expected ref/toRef forwarded to PageHandle.Act, got %+v", recorded)
+	}
+
+	// 4) back / forward / reload 与触发换页的 click 均自动触发 WaitStable。
+	for _, navAct := range []string{"back", "forward", "reload"} {
+		prev := settleCalls.Load()
+		navOut := actT.Execute(context.Background(), tc, json.RawMessage(`{"action":"`+navAct+`"}`))
+		if navOut.IsError {
+			t.Fatalf("%s failed: %s", navAct, navOut.Content)
+		}
+		if settleCalls.Load() != prev+1 {
+			t.Fatalf("expected %s to call WaitStable once, delta=%d", navAct, settleCalls.Load()-prev)
+		}
+	}
+
+	// 模拟 click 触发页面跳转（URL 变更并命中登录墙）：必须触发 WaitStable 并自动解锁。
+	pg.mu.Lock()
+	pg.loading = true
+	pg.url = "https://example.com/after-click"
+	pg.wallSignals = WallSignals{URL: "https://example.com/after-click", Inputs: []WallInputSignal{{Type: "password", Visible: true}}}
+	pg.mu.Unlock()
+	prev := settleCalls.Load()
+	if clickOut := actT.Execute(context.Background(), tc, json.RawMessage(`{"action":"click","ref":"e9"}`)); clickOut.IsError {
+		t.Fatalf("navigating click failed: %s", clickOut.Content)
+	}
+	if settleCalls.Load() != prev+1 {
+		t.Fatalf("expected navigating click to call WaitStable, delta=%d", settleCalls.Load()-prev)
+	}
+	if lk := mgr.AgentLock("sess-64"); lk.Locked {
+		t.Fatalf("expected wall on settled navigation page to unlock agent lock, got %+v", lk)
+	}
+
+	// 5) browser_viewport 支持 custom 预设与自定义宽高；省略 zoom 时保留当前页缩放倍率而不回退 1.0。
+	vpOut := vpT.Execute(context.Background(), tc, json.RawMessage(`{"preset":"custom","width":1100,"height":720,"zoom":1.1}`))
+	if vpOut.IsError || !strings.Contains(vpOut.Content, `"custom"`) {
+		t.Fatalf("expected custom viewport tool success, got %s", vpOut.Content)
+	}
+	vpPresetOnly := vpT.Execute(context.Background(), tc, json.RawMessage(`{"preset":"mobile"}`))
+	if vpPresetOnly.IsError || !strings.Contains(vpPresetOnly.Content, `"zoom":1.1`) {
+		t.Fatalf("切换预设且省略 zoom 时应保留当前缩放 1.1，got %s", vpPresetOnly.Content)
+	}
+
+	// 6) PopupLoginResult 写入后随首次 read 返回一次并立即消费清空，避免后续读取重复携带陈旧弹窗状态。
+	mgr.RecordPopupLoginResult("sess-64", tabs[0].ID, PopupLoginResult{
+		PopupURL: "https://oauth.example.com/done", OpenerURL: "https://example.com/home",
+		OpenerTitle: "Home", Wall: WallNone, WallCleared: true,
+	})
+	pg.mu.Lock()
+	pg.loading = false
+	pg.wallSignals = WallSignals{}
+	pg.mu.Unlock()
+	readOut := actT.Execute(context.Background(), tc, json.RawMessage(`{"action":"read"}`))
+	if readOut.IsError || !strings.Contains(readOut.Content, `"popupLogin"`) || !strings.Contains(readOut.Content, `"wallCleared":true`) {
+		t.Fatalf("expected popupLogin metadata in first read snapshot, got %s", readOut.Content)
+	}
+	readOut2 := actT.Execute(context.Background(), tc, json.RawMessage(`{"action":"read"}`))
+	if readOut2.IsError || strings.Contains(readOut2.Content, `"popupLogin"`) {
+		t.Fatalf("消费后的第二次 read 不应重复携带陈旧 popupLogin 元数据，got %s", readOut2.Content)
+	}
+
+	// 7) 异步导航探测：点击链接后 15ms 原生回调才将 loading 置 true，MayNavigate 短探测应捕获并调用 WaitStable。
+	pg.mu.Lock()
+	pg.loading = false
+	pg.mayNavDelay = 15 * time.Millisecond
+	pg.mu.Unlock()
+	prevAsync := settleCalls.Load()
+	if asyncOut := actT.Execute(context.Background(), tc, json.RawMessage(`{"action":"click","ref":"e10"}`)); asyncOut.IsError {
+		t.Fatalf("async navigating click failed: %s", asyncOut.Content)
+	}
+	if settleCalls.Load() != prevAsync+1 {
+		t.Fatalf("MayNavigate 异步换页探测应捕获延迟到达的 loading 并触发 WaitStable，delta=%d", settleCalls.Load()-prevAsync)
 	}
 }

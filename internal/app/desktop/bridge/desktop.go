@@ -100,9 +100,26 @@ type DesktopBridge struct {
 	offLocaleChanged func()
 	offFocus         func()
 	offBlur          func()
+	offShow          func()
+	offHide          func()
+	offMinimize      func()
+	offRestore       func()
 
 	awakeMu      sync.Mutex
 	awakeRelease func()
+	awakeDisplay bool
+}
+
+// shouldPreventMainWindowClose 判定点击关闭按钮时是否拦截为隐藏到托盘：
+// 主动退出时直接放行；Windows 若系统托盘创建失败（hasTray == false）也必须放行，防止无托盘入口导致窗口彻底失联。
+func shouldPreventMainWindowClose(goos string, quitting, hasTray bool) bool {
+	if quitting {
+		return false
+	}
+	if goos == "windows" && !hasTray {
+		return false
+	}
+	return goos == "darwin" || goos == "windows"
 }
 
 type windowFocusTarget interface {
@@ -136,6 +153,9 @@ func bindMainWindowFocusBridge(a *state.App, h *Host, win windowFocusTarget) (of
 			if host.NotifyPopoutWindows != nil {
 				host.NotifyPopoutWindows()
 			}
+			if a.Host.RefreshTray != nil {
+				a.Host.RefreshTray()
+			}
 			a.Signals.Notify(kit.DomainOverlays)
 		})
 	})
@@ -145,6 +165,9 @@ func bindMainWindowFocusBridge(a *state.App, h *Host, win windowFocusTarget) (of
 			a.Overlays.ShiftHeld = false
 			if host.NotifyPopoutWindows != nil {
 				host.NotifyPopoutWindows()
+			}
+			if a.Host.RefreshTray != nil {
+				a.Host.RefreshTray()
 			}
 			a.Signals.Notify(kit.DomainOverlays)
 		})
@@ -176,6 +199,7 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 	showMain := func() {
 		window.Show()
 		window.Focus()
+		b.refreshTrayMenu()
 	}
 
 	a.Host.MainWindowBounds = func() mygo.Rectangle { return window.Bounds() }
@@ -276,19 +300,26 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 		go func() { _ = n.Show() }()
 	}
 
-	// 3. 防休眠钩子：有会话在跑时持有 KeepAwake，全部结束后释放。
-	a.Host.SetKeepAwake = func(active bool) {
+	// 3. 防休眠钩子：按策略档位（仅防系统休眠 / 防休眠且保持亮屏）持有或切换 KeepAwake，全部结束后释放。
+	a.Host.SetKeepAwake = func(active, keepDisplay bool) {
 		b.awakeMu.Lock()
 		defer b.awakeMu.Unlock()
 		if active {
-			if b.awakeRelease == nil {
-				b.awakeRelease = mygo.Power.KeepAwake(locales.PowerKeepAwakeReason(), false)
+			if b.awakeRelease != nil && b.awakeDisplay == keepDisplay {
+				return
 			}
+			if b.awakeRelease != nil {
+				b.awakeRelease()
+				b.awakeRelease = nil
+			}
+			b.awakeRelease = mygo.Power.KeepAwake(locales.PowerKeepAwakeReason(), keepDisplay)
+			b.awakeDisplay = keepDisplay
 			return
 		}
 		if b.awakeRelease != nil {
 			b.awakeRelease()
 			b.awakeRelease = nil
+			b.awakeDisplay = false
 		}
 	}
 
@@ -301,6 +332,10 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 
 	// 5. 系统托盘（左键显隐 + 右键完整菜单）与关窗隐藏到托盘（macOS 与 Windows 统一保留后台任务与终端）。
 	b.setupTray(showMain)
+	b.offShow = window.OnShow(b.refreshTrayMenu)
+	b.offHide = window.OnHide(b.refreshTrayMenu)
+	b.offMinimize = window.OnMinimize(b.refreshTrayMenu)
+	b.offRestore = window.OnRestore(b.refreshTrayMenu)
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) { b.quitting = true })
 		mygo.App.OnQuitCanceled(func() { b.quitting = false })
@@ -308,10 +343,11 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 			if b.hideAfterFS {
 				b.hideAfterFS = false
 				window.Hide()
+				b.refreshTrayMenu()
 			}
 		})
 		window.OnClose(func(e *mygo.CloseEvent) {
-			if b.quitting {
+			if !shouldPreventMainWindowClose(runtime.GOOS, b.quitting, b.tray != nil) {
 				return
 			}
 			e.PreventDefault()
@@ -322,6 +358,7 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 				return
 			}
 			window.Hide()
+			b.refreshTrayMenu()
 		})
 		if runtime.GOOS == "darwin" {
 			mygo.App.OnActivate(func(hasVisibleWindows bool) {
@@ -359,17 +396,15 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 
 	window.OnClosed(func() {
 		host.SaveCurrentSessionPanelState()
-		if b.offLocaleChanged != nil {
-			b.offLocaleChanged()
-		}
-		if b.offFocus != nil {
-			b.offFocus()
-		}
-		if b.offBlur != nil {
-			b.offBlur()
+		for _, off := range []func(){
+			b.offLocaleChanged, b.offFocus, b.offBlur, b.offShow, b.offHide, b.offMinimize, b.offRestore,
+		} {
+			if off != nil {
+				off()
+			}
 		}
 		b.stopOnce.Do(func() { close(b.stopUpdate) })
-		a.Host.SetKeepAwake(false)
+		a.Host.SetKeepAwake(false, false)
 		host.CloseAllSessionTerminals()
 		if pluginRT != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

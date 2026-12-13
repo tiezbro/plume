@@ -39,7 +39,7 @@ func buildJobExpandedBody(st *statediag.JobsPanelState, host TasksHost, bridge *
 			ui.Text(func() string {
 				job, _ := lookupJob(jobID)
 				return "$ " + job.Command
-			}).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
+			}).Selectable().Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
 		})
 
 		ui.Show(func() bool {
@@ -109,7 +109,12 @@ func buildJobExpandedBody(st *statediag.JobsPanelState, host TasksHost, bridge *
 							_ = bridge.rev.Get()
 							_ = bridge.tick.Get()
 							return cache.Text
-						}).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.LineHeight(1.45), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.CodeFg })))
+						}).Selectable().Style(
+							s.Font("monospace"),
+							s.FontSize(theme.FontLabel),
+							s.LineHeight(1.45),
+							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.CodeFg })),
+						)
 					case 2:
 						ui.Text(locales.DiagLoading).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 					default:

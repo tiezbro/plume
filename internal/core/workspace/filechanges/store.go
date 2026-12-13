@@ -2,6 +2,7 @@
 package filechanges
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -73,14 +74,17 @@ func sameIdentity(a, b *FileIdentity) bool {
 
 // RecordedChange 是单次文件变更的私有快照结构。
 type RecordedChange struct {
-	ID         string        `json:"id"`
-	Path       string        `json:"path"`
-	Before     *string       `json:"before"`
-	After      *string       `json:"after"`
-	Source     ChangeSource  `json:"source"`
-	Timestamp  int64         `json:"timestamp"`
-	BeforeStat *FileIdentity `json:"beforeStat,omitempty"`
-	AfterStat  *FileIdentity `json:"afterStat,omitempty"`
+	ID          string        `json:"id"`
+	Path        string        `json:"path"`
+	Before      *string       `json:"before"`
+	After       *string       `json:"after"`
+	IsImage     bool          `json:"isImage,omitempty"`
+	BeforeBytes []byte        `json:"beforeBytes,omitempty"`
+	AfterBytes  []byte        `json:"afterBytes,omitempty"`
+	Source      ChangeSource  `json:"source"`
+	Timestamp   int64         `json:"timestamp"`
+	BeforeStat  *FileIdentity `json:"beforeStat,omitempty"`
+	AfterStat   *FileIdentity `json:"afterStat,omitempty"`
 }
 
 // ChangedFile 是按路径聚合后的净变化视图（供文件交付卡与 DiffStream 审核面板渲染）。
@@ -89,6 +93,9 @@ type ChangedFile struct {
 	DisplayPath string
 	Before      *string
 	After       *string
+	IsImage     bool
+	BeforeBytes []byte
+	AfterBytes  []byte
 	Added       int
 	Removed     int
 	CanUndo     bool
@@ -136,7 +143,17 @@ func newUUIDv4() string {
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-// Record 将单次变更以 O_CREATE|O_EXCL 0600 私有写入快照目录；前后内容完全一致时不落盘返回空 ID。
+// IsPreviewableImagePath 判定路径是否属于交付审核支持图片对比的常见位图格式（SVG 仍按 UTF-8 文本处理）。
+func IsPreviewableImagePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico":
+		return true
+	default:
+		return false
+	}
+}
+
+// Record 将单次文本变更以 O_CREATE|O_EXCL 0600 私有写入快照目录；前后内容完全一致时不落盘返回空 ID。
 func (s *Store) Record(sessionID, absPath string, before, after *string, source ChangeSource, beforeStat, afterStat *FileIdentity) (string, error) {
 	if s == nil || s.dataDir == "" || strings.TrimSpace(sessionID) == "" {
 		return "", nil
@@ -144,9 +161,7 @@ func (s *Store) Record(sessionID, absPath string, before, after *string, source 
 	if equalStrPtr(before, after) {
 		return "", nil
 	}
-	id := newUUIDv4()
-	rec := RecordedChange{
-		ID:         id,
+	return s.persistRecord(sessionID, RecordedChange{
 		Path:       workspace.Canonical(absPath),
 		Before:     before,
 		After:      after,
@@ -154,7 +169,39 @@ func (s *Store) Record(sessionID, absPath string, before, after *string, source 
 		Timestamp:  time.Now().UnixMilli(),
 		BeforeStat: beforeStat,
 		AfterStat:  afterStat,
+	})
+}
+
+// RecordImage 将单次图片变更前后原始字节以 0600 私有快照落盘；nil 表示该侧文件不存在。
+func (s *Store) RecordImage(sessionID, absPath string, before, after []byte, source ChangeSource, beforeStat, afterStat *FileIdentity) (string, error) {
+	if s == nil || s.dataDir == "" || strings.TrimSpace(sessionID) == "" {
+		return "", nil
 	}
+	if equalBytesPtr(before, after) {
+		return "", nil
+	}
+	var beforeCopy, afterCopy []byte
+	if before != nil {
+		beforeCopy = append([]byte(nil), before...)
+	}
+	if after != nil {
+		afterCopy = append([]byte(nil), after...)
+	}
+	return s.persistRecord(sessionID, RecordedChange{
+		Path:        workspace.Canonical(absPath),
+		IsImage:     true,
+		BeforeBytes: beforeCopy,
+		AfterBytes:  afterCopy,
+		Source:      source,
+		Timestamp:   time.Now().UnixMilli(),
+		BeforeStat:  beforeStat,
+		AfterStat:   afterStat,
+	})
+}
+
+func (s *Store) persistRecord(sessionID string, rec RecordedChange) (string, error) {
+	id := newUUIDv4()
+	rec.ID = id
 	body, err := json.Marshal(rec)
 	if err != nil {
 		return "", err
@@ -284,29 +331,42 @@ func (s *Store) Collect(sessionID, cwd string, ids []string, extraWarnings []str
 	for _, p := range order {
 		chain := byPath[p]
 		first, last := chain[0], chain[len(chain)-1]
-		if equalStrPtr(first.Before, last.After) {
+		isImg := first.IsImage || last.IsImage
+		if isImg {
+			if equalBytesPtr(recordBeforeBytes(first), recordAfterBytes(last)) {
+				continue // 净变化为零，不展示
+			}
+		} else if equalStrPtr(first.Before, last.After) {
 			continue // 净变化为零，不展示
 		}
-		added, removed := countLineDiffStats(strPtrVal(first.Before), strPtrVal(last.After))
+		var added, removed int
+		if !isImg {
+			added, removed = countLineDiffStats(strPtrVal(first.Before), strPtrVal(last.After))
+		}
 		prob := checkChainUndoProblem(cwd, chain)
 		canUndo := !missing && prob == ProblemNone
 		chainIDs := make([]string, len(chain))
 		for i, c := range chain {
 			chainIDs[i] = c.ID
 		}
+		beforeBytes := recordBeforeBytes(first)
+		afterBytes := recordAfterBytes(last)
 		cf := ChangedFile{
 			Path:        p,
 			DisplayPath: filepath.ToSlash(workspace.DisplayPath(cwd, p)),
 			Before:      first.Before,
 			After:       last.After,
+			IsImage:     isImg,
+			BeforeBytes: beforeBytes,
+			AfterBytes:  afterBytes,
 			Added:       added,
 			Removed:     removed,
 			CanUndo:     canUndo,
 			UndoProblem: prob,
 			UndoReason:  undoProblemReason(prob),
 			ChangeIDs:   chainIDs,
-			IsNew:       first.Before == nil,
-			IsDeleted:   last.After == nil,
+			IsNew:       first.Before == nil && beforeBytes == nil,
+			IsDeleted:   last.After == nil && afterBytes == nil,
 		}
 		out.Files = append(out.Files, cf)
 		out.TotalAdded += added
@@ -326,6 +386,42 @@ func equalStrPtr(a, b *string) bool {
 		return false
 	}
 	return *a == *b
+}
+
+func equalBytesPtr(a, b []byte) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return bytes.Equal(a, b)
+}
+
+func recordBeforeBytes(r *RecordedChange) []byte {
+	if r == nil {
+		return nil
+	}
+	if r.IsImage {
+		return r.BeforeBytes
+	}
+	if r.Before == nil {
+		return nil
+	}
+	return []byte(*r.Before)
+}
+
+func recordAfterBytes(r *RecordedChange) []byte {
+	if r == nil {
+		return nil
+	}
+	if r.IsImage {
+		return r.AfterBytes
+	}
+	if r.After == nil {
+		return nil
+	}
+	return []byte(*r.After)
 }
 
 func strPtrVal(p *string) string {

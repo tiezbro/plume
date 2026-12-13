@@ -4,6 +4,8 @@ package browser
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,11 +25,11 @@ import (
 )
 
 type browserSettingsUIState struct {
-	engineMenuOpen, customInit, clearConfirmOpen                           bool
+	engineMenuOpen, zoomMenuOpen, customInit, clearConfirmOpen             bool
 	syncConfirmOpen                                                        bool
-	engineAnchor                                                           ui.Element
+	engineAnchor, zoomAnchor                                               ui.Element
 	customDraft, newBookmarkTitle, newBookmarkURL, bookmarkErr             string
-	engineMenuOpenSig                                                      *ui.Signal[bool]
+	engineMenuOpenSig, zoomMenuOpenSig                                     *ui.Signal[bool]
 	customDraftSig, newBookmarkTitleSig, newBookmarkURLSig, bookmarkErrSig *ui.Signal[string]
 }
 
@@ -38,6 +40,9 @@ func (p *Plugin) ensureSettingsSignals(st domain.Settings) {
 	}
 	if su.engineMenuOpenSig == nil {
 		su.engineMenuOpenSig = ui.NewSignal(su.engineMenuOpen)
+	}
+	if su.zoomMenuOpenSig == nil {
+		su.zoomMenuOpenSig = ui.NewSignal(su.zoomMenuOpen)
 	}
 	if su.customDraftSig == nil {
 		su.customDraftSig = ui.NewSignal(su.customDraft)
@@ -66,12 +71,16 @@ func (p *Plugin) BuildSettingsBody(_ locales.Messages) {
 	revFn := func() [3]uint64 { return [3]uint64{p.settingsRev.Get(), p.bookmarkRev.Get(), notifVer.Get()} }
 
 	defaultOpenSig := ui.NewSignal(initSt.DefaultOpenLinks)
+	defaultZoomSig := ui.NewSignal(initSt.DefaultZoom)
 	chromeSyncSig := ui.NewSignal(initSt.ChromeCookieSync)
 	engineSig := ui.NewSignal(initSt.SearchEngine)
 	ui.Watch(revFn, func(_, _ [3]uint64) {
 		cur := p.settings.Get()
 		if defaultOpenSig.Peek() != cur.DefaultOpenLinks {
 			defaultOpenSig.Set(cur.DefaultOpenLinks)
+		}
+		if defaultZoomSig.Peek() != cur.DefaultZoom {
+			defaultZoomSig.Set(cur.DefaultZoom)
 		}
 		if chromeSyncSig.Peek() != cur.ChromeCookieSync {
 			chromeSyncSig.Set(cur.ChromeCookieSync)
@@ -116,6 +125,7 @@ func (p *Plugin) BuildSettingsBody(_ locales.Messages) {
 					Open:  p.settingsUI.engineMenuOpenSig.Get,
 					Ref:   &p.settingsUI.engineAnchor,
 					OnClick: func() {
+						p.setZoomMenuOpen(false)
 						p.setEngineMenuOpen(!p.settingsUI.engineMenuOpen)
 						p.bumpSettings()
 					},
@@ -139,6 +149,29 @@ func (p *Plugin) BuildSettingsBody(_ locales.Messages) {
 							return true
 						}
 						return false
+					},
+				})
+			})
+		})
+
+		// 2.5 默认缩放比例偏好（新建标签页自动套用）。
+		p.buildSettingsCard(r, "browser-set-zoom", func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
+					ui.Text(locFn(locales.Messages.BrowserSettingsDefaultZoom)).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
+					ui.Text(locFn(locales.Messages.BrowserSettingsDefaultZoomDesc)).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+				})
+				form.Select(form.SelectSpec{
+					Key:   "browser-set-zoom-sel",
+					Label: initM.BrowserSettingsDefaultZoom(),
+					Value: func() string { return formatZoomPercent(defaultZoomSig.Get()) },
+					Width: 112,
+					Open:  p.settingsUI.zoomMenuOpenSig.Get,
+					Ref:   &p.settingsUI.zoomAnchor,
+					OnClick: func() {
+						p.setEngineMenuOpen(false)
+						p.setZoomMenuOpen(!p.settingsUI.zoomMenuOpen)
+						p.bumpSettings()
 					},
 				})
 			})
@@ -381,7 +414,7 @@ func (p *Plugin) buildSettingsCard(r ui.Reader[theme.Palette], key string, body 
 // --- SettingsOverlayContributor ---
 
 func (p *Plugin) HasSettingsOverlay() bool {
-	return p.settingsUI.engineMenuOpen || p.settingsUI.clearConfirmOpen || p.settingsUI.syncConfirmOpen
+	return p.settingsUI.engineMenuOpen || p.settingsUI.zoomMenuOpen || p.settingsUI.clearConfirmOpen || p.settingsUI.syncConfirmOpen
 }
 
 func (p *Plugin) setChromeSync(enabled bool) {
@@ -405,6 +438,13 @@ func (p *Plugin) setEngineMenuOpen(open bool) {
 	}
 }
 
+func (p *Plugin) setZoomMenuOpen(open bool) {
+	p.settingsUI.zoomMenuOpen = open
+	if p.settingsUI.zoomMenuOpenSig != nil && !p.inBuild {
+		p.settingsUI.zoomMenuOpenSig.Set(open)
+	}
+}
+
 func (p *Plugin) setSyncConfirmOpen(open bool) {
 	p.settingsUI.syncConfirmOpen = open
 	p.bumpSettings()
@@ -420,8 +460,14 @@ func (p *Plugin) closeEngineMenu() {
 	p.bumpSettings()
 }
 
+func (p *Plugin) closeZoomMenu() {
+	p.setZoomMenuOpen(false)
+	p.bumpSettings()
+}
+
 func (p *Plugin) ResetSettingsOverlays() {
 	p.setEngineMenuOpen(false)
+	p.setZoomMenuOpen(false)
 	p.settingsUI.clearConfirmOpen = false
 	p.settingsUI.syncConfirmOpen = false
 	p.bumpSettings()
@@ -486,6 +532,39 @@ func (p *Plugin) BuildSettingsOverlays(_ locales.Messages) {
 		})
 	})
 
+	overlay.PopoverHost(func() bool {
+		_ = p.settingsRev.Get()
+		return p.settingsUI.zoomMenuOpen
+	}, overlay.PopoverHostOptions{}, func() {
+		curZoom, curM := p.settings.Get().DefaultZoom, locNow()
+		overlay.Popover(overlay.PopoverSpec{
+			Key:          "browser-zoom-popover",
+			Anchor:       p.settingsUI.zoomAnchor,
+			Placement:    overlay.PlacementBottom,
+			Align:        overlay.AlignEnd,
+			Width:        136,
+			HandleEscape: true,
+			Label:        func() string { return curM.BrowserSettingsDefaultZoom() },
+			OnClose:      p.closeZoomMenu,
+			Body: func(_ ui.Element) {
+				for _, z := range domain.BuiltinZoomPresets() {
+					zoom := z
+					overlay.MenuItem(overlay.MenuItemSpec{
+						Key:              fmt.Sprintf("browser-zoom-opt-%d", int(math.Round(zoom*100))),
+						Title:            formatZoomPercent(zoom),
+						Selected:         func() bool { return math.Abs(curZoom-zoom) < 0.01 },
+						ReserveCheckSlot: true,
+						OnClick: func() {
+							_, _ = p.settings.Update(func(ds *domain.Settings) { ds.DefaultZoom = zoom })
+							p.setZoomMenuOpen(false)
+							p.bumpSettings()
+						},
+					})
+				}
+			},
+		})
+	})
+
 	showClearConfirm := func() bool {
 		_ = p.settingsRev.Get()
 		return p.settingsUI.clearConfirmOpen
@@ -519,6 +598,13 @@ func (p *Plugin) BuildSettingsOverlays(_ locales.Messages) {
 			},
 		})
 	})
+}
+
+func formatZoomPercent(z float64) string {
+	if z <= 0 {
+		z = 1.0
+	}
+	return fmt.Sprintf("%d%%", int(math.Round(z*100)))
 }
 
 func searchEngineLabel(id string) string {

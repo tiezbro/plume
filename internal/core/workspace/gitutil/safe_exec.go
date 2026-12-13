@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"plume/internal/infra/locales"
+	"plume/internal/infra/platform"
 )
 
 const (
@@ -128,6 +129,7 @@ func runGitExecKeepOutput(runCtx context.Context, dir string, maxStdout int64, s
 	}
 	fullArgs := append(prefix, args...)
 	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
+	platform.ConfigureProcessGroup(cmd)
 	cmd.Dir = dir
 	cmd.Env = cleanGitEnv(strictRead)
 	var out bytes.Buffer

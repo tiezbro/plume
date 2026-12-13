@@ -2,6 +2,7 @@
 package filechanges
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -72,7 +73,7 @@ func checkChainUndoProblem(cwd string, chain []*RecordedChange) UndoProblem {
 		}
 		if i > 0 {
 			prev := chain[i-1]
-			if !equalStrPtr(c.Before, prev.After) || !sameIdentity(c.BeforeStat, prev.AfterStat) {
+			if !equalBytesPtr(recordBeforeBytes(c), recordAfterBytes(prev)) || !sameIdentity(c.BeforeStat, prev.AfterStat) {
 				return ProblemInterleaved
 			}
 		}
@@ -84,7 +85,8 @@ func checkChainUndoProblem(cwd string, chain []*RecordedChange) UndoProblem {
 		return ProblemOutside
 	}
 	// 校验当前磁盘状态精确等于最后一次写入（防软链与外部修改）。
-	if last.After == nil {
+	expectedAfter := recordAfterBytes(last)
+	if expectedAfter == nil {
 		if _, err := os.Lstat(target); err == nil {
 			return ProblemModified
 		}
@@ -105,7 +107,7 @@ func checkChainUndoProblem(cwd string, chain []*RecordedChange) UndoProblem {
 		return ProblemOutside
 	}
 	raw, err := os.ReadFile(target)
-	if err != nil || string(raw) != *last.After {
+	if err != nil || !bytes.Equal(raw, expectedAfter) {
 		return ProblemModified
 	}
 	return ProblemNone
@@ -113,9 +115,9 @@ func checkChainUndoProblem(cwd string, chain []*RecordedChange) UndoProblem {
 
 type undoOp struct {
 	path        string
-	expected    *string // 撤销前应当看到的当前磁盘内容
+	expected    []byte // 撤销前应当看到的当前磁盘内容（nil 表示文件应不存在）
 	expectedID  *FileIdentity
-	restore     *string // 撤销后要恢复的目标内容（nil 表示删除新建文件）
+	restore     []byte // 撤销后要恢复的目标内容（nil 表示删除新建文件）
 	restorePerm os.FileMode
 }
 
@@ -164,7 +166,9 @@ func (s *Store) ExecuteUndoWithRollback(lock *ChangeLock, sessionID, cwd string,
 	for _, p := range order {
 		chain := byPath[p]
 		first, last := chain[0], chain[len(chain)-1]
-		if equalStrPtr(first.Before, last.After) {
+		beforeBytes := recordBeforeBytes(first)
+		afterBytes := recordAfterBytes(last)
+		if equalBytesPtr(beforeBytes, afterBytes) {
 			continue
 		}
 		if prob := checkChainUndoProblem(cwd, chain); prob != ProblemNone {
@@ -178,9 +182,9 @@ func (s *Store) ExecuteUndoWithRollback(lock *ChangeLock, sessionID, cwd string,
 		}
 		ops = append(ops, undoOp{
 			path:        p,
-			expected:    last.After,
+			expected:    afterBytes,
 			expectedID:  last.AfterStat,
-			restore:     first.Before,
+			restore:     beforeBytes,
 			restorePerm: perm,
 		})
 	}
@@ -328,7 +332,7 @@ func applySingleUndoOp(cwd string, op undoOp) error {
 			return errors.New(undoProblemReason(ProblemOutside))
 		}
 		raw, err := os.ReadFile(op.path)
-		if err != nil || string(raw) != *op.expected {
+		if err != nil || !bytes.Equal(raw, op.expected) {
 			return errors.New(undoProblemReason(ProblemModified))
 		}
 	}
@@ -344,14 +348,14 @@ func applySingleUndoOp(cwd string, op undoOp) error {
 		return err
 	}
 	if op.restorePerm == 0o600 {
-		return atomicfile.WritePrivate(op.path, []byte(*op.restore))
+		return atomicfile.WritePrivate(op.path, op.restore)
 	}
 	tmpPath := filepath.Join(dir, ".plume-undo-"+newUUIDv4())
 	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, op.restorePerm)
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(*op.restore); err != nil {
+	if _, err := f.Write(op.restore); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
 		return err

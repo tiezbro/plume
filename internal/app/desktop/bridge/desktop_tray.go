@@ -14,14 +14,15 @@ import (
 	"plume/internal/infra/locales"
 )
 
-// recentSessionsForTray 返回最多 limit 条未归档会话（按最近更新倒序），供系统托盘「最近会话」子菜单使用。
+// RecentSessionsForTray 返回最多 limit 条未归档的顶层会话（按最近更新倒序），
+// 过滤隐藏子会话与插件独立会话，供系统托盘「最近会话」子菜单使用。
 func RecentSessionsForTray(sessions []session.Summary, limit int) []session.Summary {
 	if limit <= 0 {
 		limit = 8
 	}
 	out := make([]session.Summary, 0, min(len(sessions), limit))
 	for _, s := range sessions {
-		if s.Archived {
+		if s.Archived || s.SessionKind() != session.SessionKindTop {
 			continue
 		}
 		out = append(out, s)
@@ -33,21 +34,39 @@ func RecentSessionsForTray(sessions []session.Summary, limit int) []session.Summ
 	return out
 }
 
-func (b *DesktopBridge) toggleMainWindow(showMain func()) {
+func (b *DesktopBridge) shouldHideMainWindow() bool {
+	if b == nil || b.window == nil {
+		return false
+	}
 	if runtime.GOOS == "windows" {
 		// Windows 点击托盘图标时任务栏会先抢走焦点，按可见且未最小化判定显隐切换。
-		if b.window.IsVisible() && !b.window.IsMinimized() {
-			b.window.Hide()
-			return
-		}
-		showMain()
-		return
+		return b.window.IsVisible() && !b.window.IsMinimized()
 	}
-	if b.window.IsVisible() && b.window.IsFocused() {
+	return b.window.IsVisible() && !b.window.IsMinimized() && b.window.IsFocused()
+}
+
+func (b *DesktopBridge) toggleMainWindow(showMain func()) {
+	if b.shouldHideMainWindow() {
 		b.window.Hide()
+		b.refreshTrayMenu()
 		return
 	}
 	showMain()
+	b.refreshTrayMenu()
+}
+
+func (b *DesktopBridge) refreshTrayMenu() {
+	if b != nil && b.App != nil && b.App.Host.RefreshTray != nil {
+		b.App.Host.RefreshTray()
+	}
+}
+
+// trayWindowActionLabel 根据主窗当前是否处于可隐藏态返回动态托盘文案（隐藏/显示 Plume）。
+func trayWindowActionLabel(m locales.Messages, canHide bool) string {
+	if canHide {
+		return m.TrayHideWindow()
+	}
+	return m.TrayShowWindow()
 }
 
 func (b *DesktopBridge) setupTray(showMain func()) {
@@ -121,7 +140,7 @@ func (b *DesktopBridge) BuildTrayMenuFor(m locales.Messages, showMain func()) *m
 
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{
-			Label: m.TrayToggleWindow(),
+			Label: trayWindowActionLabel(m, b.shouldHideMainWindow()),
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				b.toggleMainWindow(showMain)
 			},

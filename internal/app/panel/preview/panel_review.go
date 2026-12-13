@@ -399,6 +399,10 @@ func reviewStatusBadge(f filechanges.ChangedFile, p theme.Palette) (string, s.Co
 
 func (a *view) buildReviewDiffBody(tabID int, st *statewf.ReviewPanelState, f filechanges.ChangedFile, rowKey string, canSplitMemo *ui.Memo[bool]) {
 	c, pal := ui.Current(), theme.Reader()
+	if f.IsImage {
+		a.buildReviewImageDiffBody(st, f, rowKey)
+		return
+	}
 	ds := st.DiffStates[f.Path]
 	if ds == nil {
 		oldText, newText := "", ""
@@ -475,5 +479,86 @@ func (a *view) buildReviewDiffBody(tabID int, st *statewf.ReviewPanelState, f fi
 			})
 		}
 		kit.DiffView(mountedDS).Key(rowKey + "-diff").Style(s.Width(s.Fill))
+	})
+}
+
+func reviewImageDiffMode(f filechanges.ChangedFile) diffstream.ImageDiffMode {
+	if f.IsNew {
+		return diffstream.ImageDiffAfterOnly
+	}
+	if f.IsDeleted {
+		return diffstream.ImageDiffBeforeOnly
+	}
+	return diffstream.ImageDiffSideBySide
+}
+
+func (a *view) buildReviewImageDiffBody(st *statewf.ReviewPanelState, f filechanges.ChangedFile, rowKey string) {
+	c, pal := ui.Current(), theme.Reader()
+	if st.ImageDiffs == nil {
+		st.ImageDiffs = map[string]*statewf.ReviewImageDiff{}
+	}
+	img := st.ImageDiffs[f.Path]
+	if img == nil {
+		oldBmp, oldW, oldH := kit.DecodeDiffImageBitmap(f.BeforeBytes)
+		newBmp, newW, newH := kit.DecodeDiffImageBitmap(f.AfterBytes)
+		img = &statewf.ReviewImageDiff{
+			OldBmp:       oldBmp,
+			OldW:         oldW,
+			OldH:         oldH,
+			OldSizeBytes: int64(len(f.BeforeBytes)),
+			NewBmp:       newBmp,
+			NewW:         newW,
+			NewH:         newH,
+			NewSizeBytes: int64(len(f.AfterBytes)),
+		}
+		st.ImageDiffs[f.Path] = img
+	}
+	mode := reviewImageDiffMode(f)
+	sz := max(img.OldSizeBytes, img.NewSizeBytes)
+	ui.Column().Key(rowKey+"-body").Style(
+		s.Width(s.Fill),
+		s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Shell })),
+	).Children(func() {
+		if !f.CanUndo && f.UndoReason != "" {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(4, 12), s.Gap(6), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
+				theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Of(s.Background(cur.Card), s.BorderColor(cur.LineSoft)) }),
+			).Children(func() {
+				ui.Icon(icons.TriangleAlert).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Warning })))
+				ui.Text(f.UndoReason).Style(s.FontSize(11.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.Grow(1), s.MinWidth(0))
+				if f.Path != "" && !f.IsDeleted {
+					action.Button(action.ButtonSpec{
+						Key:     rowKey + "-reveal",
+						Label:   locales.SettingsRevealInFinder,
+						Tone:    action.ToneGhost,
+						Size:    action.SizeSM,
+						OnClick: func() { mygo.Shell.ShowItemInFolder(f.Path) },
+					})
+				}
+			})
+		}
+		ui.DynamicOn(c.Locale, func(loc string) {
+			m := locales.In(loc)
+			fallback := m.GitDiffBinary()
+			if sz > 0 {
+				fallback = m.GitDiffBinarySized(kit.FormatByteSize(sz))
+			}
+			diffstream.ImageDiff(diffstream.ImageDiffSpec{
+				Key:                rowKey + "-img-diff",
+				Mode:               mode,
+				OldBmp:             img.OldBmp,
+				OldWidth:           img.OldW,
+				OldHeight:          img.OldH,
+				OldSizeBytes:       img.OldSizeBytes,
+				NewBmp:             img.NewBmp,
+				NewWidth:           img.NewW,
+				NewHeight:          img.NewH,
+				NewSizeBytes:       img.NewSizeBytes,
+				BeforeLabel:        m.GitP8ImageBefore(),
+				AfterLabel:         m.GitP8ImageAfter(),
+				EmptyLabel:         m.GitP8ImageEmpty(),
+				BinaryFallbackText: fallback,
+			})
+		})
 	})
 }

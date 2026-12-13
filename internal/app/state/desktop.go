@@ -561,6 +561,9 @@ const (
 	SidebarShortcutMaxVisible            = stateprefs.SidebarShortcutMaxVisible
 	UpdateChannelStable                  = stateprefs.UpdateChannelStable
 	UpdateChannelBeta                    = stateprefs.UpdateChannelBeta
+	KeepAwakePolicyOff                   = stateprefs.KeepAwakePolicyOff
+	KeepAwakePolicySystem                = stateprefs.KeepAwakePolicySystem
+	KeepAwakePolicyDisplay               = stateprefs.KeepAwakePolicyDisplay
 
 	// 跨垂直大域共享的媒体缩略图尺寸与虚拟供应商标识常量。
 	MediaThumbLargeMax, MediaThumbCardMax, MediaThumbSmallMax = 800, 256, 128

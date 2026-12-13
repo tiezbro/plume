@@ -205,6 +205,9 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 		if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
 			t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
 		}
+		if info.LastPopupLogin != nil {
+			t.mgr.ClearPopupLoginResult(sid, info.ID)
+		}
 		return formatPageSnapshotOutput(info, snap, nil, "已读取页面内容")
 	}
 
@@ -246,8 +249,9 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 		}
 
 		var (
-			outcome ActOutcome
-			aErr    error
+			outcome   ActOutcome
+			aErr      error
+			beforeURL = handle.URL()
 		)
 		switch stepReq.Action {
 		case "read":
@@ -301,6 +305,23 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 			payload, _ := json.Marshal(payloadMap)
 			return agent.ToolOutput{Content: string(payload), IsError: true, Summary: msg}
 		}
+		if settledSnap, settled, sErr := settleNavigationAfterAct(ctx, t.mgr, handle, stepReq.Action, beforeURL, outcome.MayNavigate); sErr != nil {
+			if ctx.Err() != nil {
+				t.mgr.ReleaseAgentLock(sid, "cancelled")
+			}
+			t.sc.RecordFailure(tc, sErr.Error())
+			return agent.ToolOutput{Content: sErr.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 等待页面稳定失败", stepReq.Action)}
+		} else if settled {
+			allDialogs = MergeDialogs(allDialogs, settledSnap.Dialogs)
+			t.mgr.syncTabMeta(sid, info.ID, handle)
+			if strings.TrimSpace(handle.URL()) != strings.TrimSpace(beforeURL) {
+				t.mgr.ClearPopupLoginResult(sid, info.ID)
+				info.LastPopupLogin = nil
+			}
+			if wall := DetectWall(settledSnap.WallSignals); wall.Wall != WallNone {
+				t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
+			}
+		}
 		if batchMode {
 			rec := map[string]any{"index": idx, "action": stepReq.Action, "ok": true, "message": outcome.Message}
 			if outcome.TargetText != "" {
@@ -332,6 +353,9 @@ func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.R
 		summary := fmt.Sprintf("已执行 %s 并读取页面", steps[len(steps)-1].Action)
 		if batchMode {
 			summary = fmt.Sprintf("已完成 %d 步浏览器操作并读取页面", len(steps))
+		}
+		if info.LastPopupLogin != nil {
+			t.mgr.ClearPopupLoginResult(sid, info.ID)
 		}
 		return formatPageSnapshotOutput(info, snap, &lastOutcome, summary)
 	}

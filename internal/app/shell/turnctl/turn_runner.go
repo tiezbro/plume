@@ -171,6 +171,7 @@ func (t *Controller) armTurnCancelOnUI(view *state.SessionView) context.Context 
 	view.Cancel = cancel
 	a.SyncKeepAwake()
 	if view.Id != "" {
+		a.ClearPendingDoneNotify(view.Id)
 		sidebarsess.SetSessionActivity(a, view.Id, state.ActivityNone)
 	}
 	return ctx

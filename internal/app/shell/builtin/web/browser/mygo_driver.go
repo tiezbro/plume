@@ -61,7 +61,17 @@ func FormatInspectPrompt(cap *InspectCapture) string {
 	return b.String()
 }
 
-const pendingPopupTTL = 10 * time.Second
+const (
+	pendingPopupTTL     = 10 * time.Second
+	popupSettleTimeout  = 8 * time.Second
+	popupSettleInterval = 80 * time.Millisecond
+)
+
+type pendingPopupEntry struct {
+	createdAt  time.Time
+	opener     popupOpenerAdapter
+	initialURL string
+}
 
 type sessionWebViewFactory struct {
 	popout     bool
@@ -81,18 +91,26 @@ type MyGoDriver struct {
 	onBgOpen         func(sessionID, rawURL string)
 	onPageNote       func()
 	onPageMeta       func(sessionID, tabID string)
-	pendingPopups    atomic.Pointer[[]time.Time]
+	onPopupLogin     func(sessionID, tabID string, res domain.PopupLoginResult)
+	popupSettleFn    func(ctx context.Context, opener popupOpenerAdapter) (domain.PageSnapshot, error)
+	pendingPopups    atomic.Pointer[[]pendingPopupEntry]
 	nowFn            func() time.Time
 	popupHookOff     atomic.Pointer[func()]
+	closed           atomic.Bool
+	closeCtx         context.Context
+	closeCancel      context.CancelFunc
 }
 
 // NewMyGoDriver 构造 MyGo 原生 WebView 驱动。
 func NewMyGoDriver(a *state.App, mainWindow func() *mygo.Window, onBgOpen func(sessionID, rawURL string), onPageNote func()) *MyGoDriver {
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	return &MyGoDriver{
-		app:        a,
-		mainWindow: mainWindow,
-		onBgOpen:   onBgOpen,
-		onPageNote: onPageNote,
+		app:         a,
+		mainWindow:  mainWindow,
+		onBgOpen:    onBgOpen,
+		onPageNote:  onPageNote,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 	}
 }
 
@@ -161,6 +179,10 @@ func (d *MyGoDriver) ClearSessionFactory(sessionID string) {
 
 // Close 释放驱动注册的全局真弹窗守卫回调并清理工厂缓存与挂起记录。
 func (d *MyGoDriver) Close() {
+	d.closed.Store(true)
+	if d.closeCancel != nil {
+		d.closeCancel()
+	}
 	oldOff := d.popupHookOff.Swap(nil)
 	d.pendingPopups.Store(nil)
 	d.sessionFactories.Range(func(k, _ any) bool {
@@ -195,15 +217,15 @@ func (d *MyGoDriver) now() time.Time {
 	return time.Now()
 }
 
-func prunePendingPopupsSlice(src []time.Time, now time.Time) []time.Time {
+func prunePendingPopupsSlice(src []pendingPopupEntry, now time.Time) []pendingPopupEntry {
 	if len(src) == 0 {
 		return nil
 	}
 	cutoff := now.Add(-pendingPopupTTL)
-	keep := make([]time.Time, 0, len(src))
-	for _, ts := range src {
-		if !ts.Before(cutoff) {
-			keep = append(keep, ts)
+	keep := make([]pendingPopupEntry, 0, len(src))
+	for _, entry := range src {
+		if !entry.createdAt.Before(cutoff) {
+			keep = append(keep, entry)
 		}
 	}
 	return keep
@@ -217,54 +239,160 @@ func (d *MyGoDriver) ensurePopupWindowGuard() {
 		if w == nil || w.Page() == nil {
 			return
 		}
-		if !d.consumePendingPopup() {
+		entry, ok := d.consumePendingPopup()
+		if !ok {
 			return
 		}
-		configurePopupPage(w.Page())
+		d.attachPopupWindow(w.Page(), w.OnClosed, entry)
 	})
 	if !d.popupHookOff.CompareAndSwap(nil, &off) && off != nil {
 		off()
 	}
 }
 
-func (d *MyGoDriver) markPendingPopup() {
+func (d *MyGoDriver) attachPopupWindow(pg popupPageAdapter, onClosed func(func()) func(), entry pendingPopupEntry) {
+	var lastPopupURL atomic.Pointer[string]
+	if initURL := strings.TrimSpace(entry.initialURL); initURL != "" {
+		cp := initURL
+		lastPopupURL.Store(&cp)
+	}
+	configurePopupPageWithTracker(pg, func(u string) {
+		cp := u
+		lastPopupURL.Store(&cp)
+	})
+	if onClosed == nil || entry.opener == nil {
+		return
+	}
+	var once sync.Once
+	onClosed(func() {
+		once.Do(func() {
+			popupURL := ""
+			if ptr := lastPopupURL.Load(); ptr != nil {
+				popupURL = *ptr
+			}
+			d.handlePopupClosed(entry, popupURL)
+		})
+	})
+}
+
+func (d *MyGoDriver) handlePopupClosed(entry pendingPopupEntry, popupURL string) {
+	if d.closed.Load() || entry.opener == nil || entry.opener.IsClosed() {
+		return
+	}
+	entry.opener.ReloadForPopupWriteback()
+	baseCtx := d.closeCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(baseCtx, popupSettleTimeout)
+		defer cancel()
+		snap, err := d.settlePopupOpener(ctx, entry.opener)
+		if err != nil || d.closed.Load() || entry.opener.IsClosed() || ctx.Err() != nil {
+			return
+		}
+		wall := domain.DetectWall(snap.WallSignals)
+		res := domain.PopupLoginResult{
+			PopupURL:    popupURL,
+			OpenerURL:   firstNonEmptyString(snap.URL, entry.opener.URL()),
+			OpenerTitle: firstNonEmptyString(snap.Title, entry.opener.Title()),
+			Wall:        wall.Wall,
+			WallCleared: wall.Wall == domain.WallNone,
+			CompletedAt: d.now(),
+		}
+		entry.opener.ApplyPopupWriteback(res)
+		if d.onPopupLogin != nil {
+			d.onPopupLogin(entry.opener.SessionID(), entry.opener.TabID(), res)
+		}
+	}()
+}
+
+func (d *MyGoDriver) settlePopupOpener(ctx context.Context, opener popupOpenerAdapter) (domain.PageSnapshot, error) {
+	if d.popupSettleFn != nil {
+		return d.popupSettleFn(ctx, opener)
+	}
+	ticker := time.NewTicker(popupSettleInterval)
+	defer ticker.Stop()
+	var lastSnap domain.PageSnapshot
+	var lastSig string
+	stableHits := 0
+	sample := func() (domain.PageSnapshot, bool, error) {
+		if opener.IsClosed() {
+			return domain.PageSnapshot{}, false, context.Canceled
+		}
+		snap, err := opener.ReadSnapshot(ctx, domain.PageReadRequest{MaxChars: domain.DefaultReadChars})
+		if err != nil {
+			return lastSnap, false, err
+		}
+		lastSnap = snap
+		sig := fmt.Sprintf("%s|%s|%d|%d", snap.URL, snap.Title, snap.TotalChars, len(snap.Elements))
+		if !opener.IsLoading() && sig == lastSig && (snap.TotalChars > 0 || len(snap.Elements) > 0 || strings.TrimSpace(snap.Title) != "") {
+			stableHits++
+			if stableHits >= 2 {
+				return lastSnap, true, nil
+			}
+		} else {
+			lastSig = sig
+			stableHits = 0
+		}
+		return lastSnap, false, nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return lastSnap, nil
+		case <-ticker.C:
+			snap, done, err := sample()
+			if err != nil {
+				return lastSnap, err
+			}
+			if done {
+				return snap, nil
+			}
+		}
+	}
+}
+
+func (d *MyGoDriver) markPendingPopup(opener popupOpenerAdapter, initialURL string) {
 	d.ensurePopupWindowGuard()
 	now := d.now()
+	entry := pendingPopupEntry{createdAt: now, opener: opener, initialURL: strings.TrimSpace(initialURL)}
 	for {
 		cur := d.pendingPopups.Load()
-		var base []time.Time
+		var base []pendingPopupEntry
 		if cur != nil {
 			base = *cur
 		}
-		next := append(prunePendingPopupsSlice(base, now), now)
+		next := append(prunePendingPopupsSlice(base, now), entry)
 		if d.pendingPopups.CompareAndSwap(cur, &next) {
 			return
 		}
 	}
 }
 
-func (d *MyGoDriver) consumePendingPopup() bool {
+func (d *MyGoDriver) consumePendingPopup() (pendingPopupEntry, bool) {
 	now := d.now()
 	for {
 		cur := d.pendingPopups.Load()
-		var base []time.Time
+		var base []pendingPopupEntry
 		if cur != nil {
 			base = *cur
 		}
 		kept := prunePendingPopupsSlice(base, now)
 		if len(kept) == 0 {
 			if cur == nil || d.pendingPopups.CompareAndSwap(cur, nil) {
-				return false
+				return pendingPopupEntry{}, false
 			}
 			continue
 		}
+		first := kept[0]
 		next := kept[1:]
-		var nextPtr *[]time.Time
+		var nextPtr *[]pendingPopupEntry
 		if len(next) > 0 {
 			nextPtr = &next
 		}
 		if d.pendingPopups.CompareAndSwap(cur, nextPtr) {
-			return true
+			return first, true
 		}
 	}
 }

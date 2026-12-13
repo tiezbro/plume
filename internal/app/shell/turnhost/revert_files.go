@@ -47,21 +47,76 @@ func CollectChangeRefsFromSeq(view *state.SessionView, fromSeq int) ([]*llm.File
 	return refs, ids
 }
 
-// RunningCWDs 返回除 excludeSessionID 外所有正在运行的会话工作目录列表，供同项目运行锁校验。
+// RunningCWDs 返回除 excludeSessionID 外所有正在运行的会话、独立后台任务与项目托管脚本的工作目录列表，供同项目运行锁校验。
 func RunningCWDs(a *state.App, excludeSessionID string) []string {
 	if a == nil {
 		return nil
 	}
 	var out []string
+	seen := map[string]bool{}
+	add := func(dir string) {
+		clean := strings.TrimSpace(dir)
+		if clean == "" || seen[clean] {
+			return
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
 	for sid, v := range a.Views {
 		if sid == excludeSessionID || v == nil || v.Cancel == nil || v.Disposed {
 			continue
 		}
-		if cwd := a.SessionCWD(sid); cwd != "" {
-			out = append(out, cwd)
+		add(a.SessionCWD(sid))
+	}
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil {
+		for _, job := range a.RT.Ext.BgJobs.ListRunning() {
+			if job.CWD != "" {
+				add(job.CWD)
+			} else if job.SessionID != "" {
+				add(a.SessionCWD(job.SessionID))
+			}
 		}
 	}
+	for sid, sc := range a.AgentRuntime.RunningScripts {
+		if sc == nil {
+			continue
+		}
+		add(a.SessionCWD(sid))
+	}
 	return out
+}
+
+// hasActiveBackgroundWorkForUndo 核验目标会话或与 targetCWD 重叠目录下是否仍有运行中的独立后台任务（含 monitor）或托管项目脚本。
+func hasActiveBackgroundWorkForUndo(a *state.App, sessionID, targetCWD string) bool {
+	if a == nil {
+		return false
+	}
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil {
+		for _, job := range a.RT.Ext.BgJobs.ListRunning() {
+			if sessionID != "" && job.SessionID == sessionID {
+				return true
+			}
+			jobCWD := strings.TrimSpace(job.CWD)
+			if jobCWD == "" && job.SessionID != "" {
+				jobCWD = strings.TrimSpace(a.SessionCWD(job.SessionID))
+			}
+			if targetCWD != "" && jobCWD != "" && filechanges.HasOverlappingRunningSession(targetCWD, []string{jobCWD}) {
+				return true
+			}
+		}
+	}
+	for sid, sc := range a.AgentRuntime.RunningScripts {
+		if sc == nil {
+			continue
+		}
+		if sessionID != "" && sid == sessionID {
+			return true
+		}
+		if scCWD := strings.TrimSpace(a.SessionCWD(sid)); targetCWD != "" && scCWD != "" && filechanges.HasOverlappingRunningSession(targetCWD, []string{scCWD}) {
+			return true
+		}
+	}
+	return false
 }
 
 // RequestRevertWithFiles 处理用户消息撤回（兼容旧签名，自动按消息归属定位目标会话）。

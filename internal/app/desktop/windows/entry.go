@@ -70,9 +70,12 @@ type PanelPopoutMetaHost struct {
 	ResetPanelHeaderTransient  func()
 }
 
-// PanelPopoutContentHost 封装独立面板弹出窗内文件树、预览、Git 与终端生命周期回调（6 字段）。
+// PanelPopoutContentHost 封装独立面板弹出窗与会话面板恢复所需的生命周期回调（9 字段）。
 type PanelPopoutContentHost struct {
 	LoadFilePreview         func(st *state.PreviewPanelState)
+	PreparePlanPanel        func(sessionID string, st *state.PlanPanelState)
+	PrepareReviewPanel      func(sessionID string, st *state.ReviewPanelState)
+	PrepareTracePanel       func(sessionID string)
 	PreviewRelPath          func(clean string) string
 	RebindFilesPanel        func(st *state.FilesPanelState, cwd string, extra []string, force bool)
 	RefreshGitPanel         func(st *state.GitPanelState)
@@ -184,6 +187,11 @@ func SubmitSessionWindowComposer(a *state.App, h *Host, sw *state.SessionPopoutW
 
 func RestoreSessionPanelState(a *state.App, h *Host, sessionID string) {
 	(&view{App: a, host: h.orEmpty()}).restoreSessionPanelState(sessionID)
+}
+
+// RehydrateDeferredPluginPanels 在外部插件异步注册完成后，为指定会话补恢复冷启动阶段暂存的外部插件面板标签。
+func RehydrateDeferredPluginPanels(a *state.App, h *Host, sessionID string) bool {
+	return (&view{App: a, host: h.orEmpty()}).rehydrateDeferredPluginPanels(sessionID)
 }
 
 // PreserveSplitPanelOpenState 在双分屏形态下稳定右侧单面板的展开态：

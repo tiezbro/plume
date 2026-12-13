@@ -96,6 +96,8 @@ type Preferences struct {
 	SystemNotifications *bool `json:"systemNotifications,omitempty"`
 	// KeepAwake 控制有会话在跑时是否阻止系统休眠，默认开。
 	KeepAwake *bool `json:"keepAwake,omitempty"`
+	// KeepAwakePolicy 控制防休眠策略档位："off"（关闭）、"system"（默认，仅防系统休眠）、"display"（防系统休眠并保持亮屏）。
+	KeepAwakePolicy string `json:"keepAwakePolicy,omitempty"`
 
 	// SidebarWidth 是人拖过的侧栏偏好宽度；SidebarTopNav / SidebarShortcuts 分别保存新对话上方胶囊导航与下方快捷列表顺序。
 	SidebarWidth     float32   `json:"sidebarWidth,omitempty"`
@@ -156,12 +158,16 @@ type Preferences struct {
 	OnboardingCompleted bool `json:"onboardingCompleted,omitempty"`
 }
 
-// savedPanelTab 是落盘到 preferences.json 的单个可恢复面板标签。
+// SavedPanelTab 是落盘到 preferences.json 的单个可恢复面板标签。
 type SavedPanelTab struct {
 	Kind        string  `json:"kind"`
+	Title       string  `json:"title,omitempty"`
 	FilePath    string  `json:"filePath,omitempty"`
 	Dir         string  `json:"dir,omitempty"`
 	CustomTitle string  `json:"customTitle,omitempty"`
+	RequestID   string  `json:"requestId,omitempty"`
+	TurnKey     string  `json:"turnKey,omitempty"`
+	SingleFile  string  `json:"singleFile,omitempty"`
 	ScrollY     float32 `json:"scrollY,omitempty"`
 	ShowSource  bool    `json:"showSource,omitempty"`
 	Wrap        *bool   `json:"wrap,omitempty"`
@@ -241,8 +247,37 @@ func (p Preferences) NotificationsEnabled() bool {
 	return p.SystemNotifications == nil || *p.SystemNotifications
 }
 
+// 防休眠策略档位常量。
+const (
+	KeepAwakePolicyOff     = "off"
+	KeepAwakePolicySystem  = "system"
+	KeepAwakePolicyDisplay = "display"
+)
+
+// ResolvedKeepAwakePolicy 返回归一化后的防休眠策略档位，向后兼容旧版 KeepAwake 布尔偏好。
+func (p Preferences) ResolvedKeepAwakePolicy() string {
+	switch strings.ToLower(strings.TrimSpace(p.KeepAwakePolicy)) {
+	case KeepAwakePolicyOff:
+		return KeepAwakePolicyOff
+	case KeepAwakePolicyDisplay:
+		return KeepAwakePolicyDisplay
+	case KeepAwakePolicySystem:
+		return KeepAwakePolicySystem
+	default:
+		if p.KeepAwake != nil && !*p.KeepAwake {
+			return KeepAwakePolicyOff
+		}
+		return KeepAwakePolicySystem
+	}
+}
+
 func (p Preferences) KeepAwakeEnabled() bool {
-	return p.KeepAwake == nil || *p.KeepAwake
+	return p.ResolvedKeepAwakePolicy() != KeepAwakePolicyOff
+}
+
+// KeepAwakeDisplayEnabled 返回当前防休眠策略是否要求同时阻止屏幕息屏。
+func (p Preferences) KeepAwakeDisplayEnabled() bool {
+	return p.ResolvedKeepAwakePolicy() == KeepAwakePolicyDisplay
 }
 
 func (p Preferences) ResolvedPermissionMode() agent.PermissionMode {

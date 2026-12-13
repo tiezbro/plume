@@ -62,6 +62,10 @@ func ExecuteDeliveryUndo(a *state.App, h *Host) {
 		a.PushToast(ui.Toast{Title: locales.FileUndoFailedToast(filechanges.ErrUndoRunning.Error()), Type: "error"})
 		return
 	}
+	if hasActiveBackgroundWorkForUndo(a, req.SessionID, req.CWD) {
+		a.PushToast(ui.Toast{Title: locales.FileUndoFailedToast(filechanges.ErrUndoRunning.Error()), Type: "error"})
+		return
+	}
 	a.AgentRuntime.Workflow.EnsureInit()
 	entry := a.AgentRuntime.Workflow.Delivery.Entry(req.TurnKey)
 	if entry.Undoing {

@@ -30,6 +30,7 @@ type mygoPageState struct {
 	loading         bool
 	canGoBack       bool
 	canGoForward    bool
+	lastPopupLogin  *domain.PopupLoginResult
 }
 
 func newMyGoPage(driver *MyGoDriver, sessionID, tabID string, wv *mygo.WebView, lastURL, lastTitle string, polOpts domain.PolicyOptions) *mygoPage {
@@ -208,6 +209,19 @@ type popupPageAdapter interface {
 	OnWillNavigate(fn func(e *mygo.NavigateEvent)) (off func())
 }
 
+// popupOpenerAdapter 抽象登录弹窗来源页的重载、快照读取与回写接口，便于无头回归测试。
+type popupOpenerAdapter interface {
+	SessionID() string
+	TabID() string
+	IsClosed() bool
+	ReloadForPopupWriteback()
+	ReadSnapshot(ctx context.Context, req domain.PageReadRequest) (domain.PageSnapshot, error)
+	IsLoading() bool
+	URL() string
+	Title() string
+	ApplyPopupWriteback(res domain.PopupLoginResult)
+}
+
 // buildPopupWindowOptions 构造带尺寸真弹窗的安全 WindowOptions（显式 Untrusted:true）。
 // 仅在 URL 已通过 ResolveTarget 校验为 http/https 后允许创建，绝不放行 file://、javascript: 或 plume-preview://。
 func buildPopupWindowOptions(req mygo.WindowOpenRequest, parent *mygo.Window, sess *mygo.Session) *mygo.WindowOptions {
@@ -242,6 +256,10 @@ func isAllowedPopupNavURL(rawURL string) bool {
 
 // configurePopupPage 为真弹窗页面强制挂载全拒权限、禁止二次弹窗与仅放行 http/https 的 OnWillNavigate 守卫。
 func configurePopupPage(pg popupPageAdapter) {
+	configurePopupPageWithTracker(pg, nil)
+}
+
+func configurePopupPageWithTracker(pg popupPageAdapter, onAllowedURL func(string)) {
 	if pg == nil {
 		return
 	}
@@ -253,6 +271,10 @@ func configurePopupPage(pg popupPageAdapter) {
 		}
 		if !isAllowedPopupNavURL(e.URL) {
 			e.PreventDefault()
+			return
+		}
+		if onAllowedURL != nil && strings.TrimSpace(e.URL) != "" {
+			onAllowedURL(strings.TrimSpace(e.URL))
 		}
 	})
 }
@@ -274,7 +296,7 @@ func (p *mygoPage) handleWindowOpen(req mygo.WindowOpenRequest) *mygo.WindowOpti
 			return nil
 		}
 		if p.driver != nil {
-			p.driver.markPendingPopup()
+			p.driver.markPendingPopup(p, req.URL)
 		}
 		return opts
 	}

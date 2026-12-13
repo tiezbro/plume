@@ -23,6 +23,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -51,6 +52,47 @@ func (a *view) loadGitBranches(st *state.GitPanelState, force bool) {
 	}()
 }
 
+func gitCompareBranchChoices(st *state.GitPanelState) (locals []string, remotes []string) {
+	if st == nil {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	for _, br := range st.Branches.Local {
+		if br != "" && !seen[br] {
+			seen[br] = true
+			locals = append(locals, br)
+		}
+	}
+	if up := strings.TrimSpace(st.Status.Upstream); up != "" && !seen[up] {
+		seen[up] = true
+		remotes = append(remotes, up)
+	}
+	for _, br := range st.Branches.Remote {
+		if br != "" && !seen[br] {
+			seen[br] = true
+			remotes = append(remotes, br)
+		}
+	}
+	return locals, remotes
+}
+
+func defaultGitComparePair(st *state.GitPanelState) (base, head string, ok bool) {
+	locals, remotes := gitCompareBranchChoices(st)
+	all := make([]string, 0, len(locals)+len(remotes))
+	all = append(all, locals...)
+	all = append(all, remotes...)
+	if len(all) < 2 {
+		return "", "", false
+	}
+	head = cmp.Or(st.Branches.Current, st.Status.Branch, all[0])
+	for _, cand := range all {
+		if cand != head {
+			return cand, head, true
+		}
+	}
+	return "", "", false
+}
+
 func (a *view) startGitBranchCompare(st *state.GitPanelState, base, head string) {
 	if st == nil || !st.Status.IsRepo || st.Status.Root == "" || base == "" || head == "" {
 		return
@@ -58,10 +100,12 @@ func (a *view) startGitBranchCompare(st *state.GitPanelState, base, head string)
 	st.EnsureMaps()
 	st.CompareBase = base
 	st.CompareHead = head
+	st.CompareBaseMenuOpen = false
+	st.CompareHeadMenuOpen = false
 	st.CompareLoading = true
 	st.CompareFiles = nil
 	st.CompareOpenFiles, st.CompareGen = map[string]bool{}, st.CompareGen+1
-	a.Signals.Notify(kit.DomainPanel)
+	a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 	gen, root, update := st.CompareGen, st.Status.Root, a.RT.Dispatch
 	go func() {
 		files, err := gitutil.RefDiffFiles(context.Background(), root, base, head)
@@ -187,7 +231,7 @@ func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, can
 			totalRem += f.Removed
 		}
 		ui.Row().Key(fmt.Sprintf("git-cmp-head-%d", tabID)).Style(
-			s.Width(s.Fill), s.Padding(6, 4, 8, 4), s.Gap(6), s.Margin(0, 0, 4, 0), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
+			s.Width(s.Fill), s.Padding(6, 4, 8, 4), s.Gap(4), s.Margin(0, 0, 4, 0), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 			s.BorderColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineSoft })),
 		).Children(func() {
 			action.IconButton(action.IconSpec{
@@ -201,18 +245,31 @@ func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, can
 				ShrinkZero: true,
 				OnClick: func() {
 					st.CompareBase, st.CompareHead, st.CompareFiles = "", "", nil
-					a.Signals.Notify(kit.DomainPanel)
+					st.CompareBaseMenuOpen, st.CompareHeadMenuOpen = false, false
+					a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 				},
 			})
-			inkCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
-			ui.Text(st.CompareBase).Style(s.FontSize(13), s.TextColor(inkCol), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-			ui.Text("→").Style(s.FontSize(12.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.SingleLine(true), s.NoShrink(true))
-			ui.Text(st.CompareHead).Style(s.FontSize(13), s.TextColor(inkCol), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+			a.buildGitCompareBranchPicker(tabID, st, true, st.CompareBase)
+			action.IconButton(action.IconSpec{
+				Key:        fmt.Sprintf("git-cmp-swap-%d", tabID),
+				Icon:       icons.ArrowRightLeft,
+				Label:      func() string { return m.GitBranchesCompare() },
+				Tooltip:    func() string { return m.GitBranchesCompare() },
+				Size:       22,
+				IconSize:   12,
+				Radius:     pal.Peek().RBtn,
+				ShrinkZero: true,
+				OnClick: func() {
+					a.startGitBranchCompare(st, st.CompareHead, st.CompareBase)
+				},
+			})
+			a.buildGitCompareBranchPicker(tabID, st, false, st.CompareHead)
 			ui.Spacer().Style(s.MinWidth(4))
 			if !ck.loading {
 				gitDiffStatRow(totalAdd, totalRem, false)
 			}
 		})
+		a.buildGitCompareBranchPopovers(tabID, st)
 		switch {
 		case ck.loading:
 			ui.Box().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
@@ -272,6 +329,27 @@ func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
 			s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(faintCol), s.SingleLine(true), s.NoShrink(true),
 		)
 		ui.Spacer().Style(s.MinWidth(4))
+		ui.Show(watchRev(panelRev, func() bool {
+			_, _, ok := defaultGitComparePair(st)
+			return ok
+		}), func() {
+			action.IconButton(action.IconSpec{
+				Key:        fmt.Sprintf("git-br-cmp-any-%d", tabID),
+				Icon:       icons.GitCompare,
+				Label:      locales.GitBranchesCompare,
+				Tooltip:    locales.GitBranchesCompare,
+				Size:       22,
+				IconSize:   12.5,
+				Radius:     pal.Peek().RBtn,
+				Disabled:   busyFn,
+				ShrinkZero: true,
+				OnClick: func() {
+					if base, head, ok := defaultGitComparePair(st); ok {
+						a.startGitBranchCompare(st, base, head)
+					}
+				},
+			})
+		})
 		newTipFn := func() string {
 			if creatingMemo.Get() {
 				return locales.GitBranchesCancelNew()
@@ -432,4 +510,116 @@ func (a *view) finishCommitGenIntoDialog(st *state.GitPanelState, msg string, er
 		st.CommitMsg = strings.TrimSpace(msg)
 	}
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+}
+
+func (a *view) buildGitCompareBranchPicker(tabID int, st *state.GitPanelState, isBase bool, currentBranch string) {
+	side := "head"
+	anchorRef := &st.CompareHeadAnchor
+	openFn := a.watchOverlayBool(func() bool { return st.CompareHeadMenuOpen })
+	if isBase {
+		side = "base"
+		anchorRef = &st.CompareBaseAnchor
+		openFn = a.watchOverlayBool(func() bool { return st.CompareBaseMenuOpen })
+	}
+	*anchorRef = action.Button(action.ButtonSpec{
+		Key:          fmt.Sprintf("git-cmp-pick-%s-%d", side, tabID),
+		Label:        func() string { return currentBranch },
+		Tooltip:      func() string { return currentBranch },
+		Icon:         icons.GitBranch,
+		TrailingIcon: icons.ChevronDown,
+		IconSize:     11.5,
+		Tone:         action.ToneGhost,
+		Size:         action.SizeSM,
+		FontWeight:   500,
+		MaxWidth:     150,
+		Expanded:     openFn,
+		HasExpanded:  true,
+		OnClick: a.onOverlayAction(func() {
+			if isBase {
+				st.CompareBaseMenuOpen = !st.CompareBaseMenuOpen
+				st.CompareHeadMenuOpen = false
+			} else {
+				st.CompareHeadMenuOpen = !st.CompareHeadMenuOpen
+				st.CompareBaseMenuOpen = false
+			}
+		}),
+	})
+}
+
+func (a *view) buildGitCompareBranchPopovers(tabID int, st *state.GitPanelState) {
+	c := ui.Current()
+	renderPicker := func(isBase bool) {
+		side := "head"
+		if isBase {
+			side = "base"
+		}
+		overlay.PopoverHost(func() bool {
+			_ = a.Signals.Watch(kit.DomainOverlays)
+			if isBase {
+				return st.CompareBaseMenuOpen
+			}
+			return st.CompareHeadMenuOpen
+		}, overlay.PopoverHostOptions{}, func() {
+			anchor := st.CompareHeadAnchor
+			selected := st.CompareHead
+			if isBase {
+				anchor = st.CompareBaseAnchor
+				selected = st.CompareBase
+			}
+			locals, remotes := gitCompareBranchChoices(st)
+			overlay.Popover(overlay.PopoverSpec{
+				Key:       fmt.Sprintf("git-cmp-menu-%s-%d", side, tabID),
+				Anchor:    anchor,
+				Placement: overlay.PlacementBottom,
+				Align:     overlay.AlignStart,
+				Width:     overlay.PopoverWidthDefault,
+				MaxHeight: 260,
+				Label:     locales.GitBranchesCompare,
+				OnClose: a.onOverlayAction(func() {
+					if isBase {
+						st.CompareBaseMenuOpen = false
+					} else {
+						st.CompareHeadMenuOpen = false
+					}
+				}),
+				Body: func(ui.Element) {
+					ui.DynamicOn(c.Locale, func(loc string) {
+						m := locales.In(loc)
+						emitList := func(sectionTitle string, items []string) {
+							if len(items) == 0 {
+								return
+							}
+							overlay.MenuSection("", sectionTitle, 4)
+							for _, br := range items {
+								branchName := br
+								overlay.MenuItem(overlay.MenuItemSpec{
+									Key:      fmt.Sprintf("git-cmp-opt-%s-%d-%s", side, tabID, branchName),
+									Title:    branchName,
+									Icon:     icons.GitBranch,
+									IconSize: 12,
+									Selected: func() bool { return branchName == selected },
+									OnClick: func() {
+										nextBase, nextHead := st.CompareBase, st.CompareHead
+										if isBase {
+											nextBase = branchName
+										} else {
+											nextHead = branchName
+										}
+										a.startGitBranchCompare(st, nextBase, nextHead)
+									},
+								})
+							}
+						}
+						emitList(m.GitBranchesLocal(), locals)
+						if len(locals) > 0 && len(remotes) > 0 {
+							overlay.MenuSeparator()
+						}
+						emitList(m.GitBranchesRemote(), remotes)
+					})
+				},
+			})
+		})
+	}
+	renderPicker(true)
+	renderPicker(false)
 }

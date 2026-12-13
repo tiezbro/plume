@@ -2,6 +2,7 @@
 package plan
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/theme"
 )
@@ -47,6 +49,23 @@ type view struct {
 // OpenPlanPanel 打开或复用隐藏的右侧「计划面板」标签页（不列入开始页或「+」面板菜单）。
 func OpenPlanPanel(a *state.App, h *Host, sessionID, reqID, title, filePath, md string) {
 	(&view{App: a, host: h.orEmpty()}).openPlanPanel(sessionID, reqID, title, filePath, md)
+}
+
+// PrepareRestoredPlanPanel 为重启恢复的计划面板补齐已批准计划列表并按需异步加载仍存在的计划 Markdown 文件。
+func PrepareRestoredPlanPanel(a *state.App, h *Host, sessionID string, st *statewf.PlanPanelState) {
+	if a == nil || st == nil {
+		return
+	}
+	v := &view{App: a, host: h.orEmpty()}
+	st.Plans = collectApprovedPlansCached(a, a.Views[sessionID])
+	if path := strings.TrimSpace(st.FilePath); path != "" {
+		if _, err := os.Stat(path); err == nil {
+			v.loadPlanContentIfNeeded(st)
+		} else {
+			// 重启后原计划文件已不存在时清空失效路径，避免回落加载报错 Toast。
+			st.FilePath = ""
+		}
+	}
 }
 
 // BuildPlanPane 渲染右侧「计划面板」：存在结构化统一计划时展示极简节点详情视图，

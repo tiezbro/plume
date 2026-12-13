@@ -4,6 +4,7 @@ package terminal
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -148,14 +149,17 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 		factory = terminal.New
 	}
 	dir := tab.Dir
+	ownerSID := a.ownerSessionForTerminalTab(tab)
+	homeDir, _ := os.UserHomeDir()
 	if dir == "" {
 		dir = a.CurrentSessionCWD()
-		if dir == "" {
-			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				dir = home
-			}
+		if dir == "" && homeDir != "" {
+			dir = homeDir
+			tab.DirIsFallbackHome = true
 		}
 		tab.Dir = dir
+	} else if ownerSID == "" && homeDir != "" && filepath.Clean(dir) == filepath.Clean(homeDir) {
+		tab.DirIsFallbackHome = true
 	}
 	initTheme := plumeTerminalLightTheme
 	if a.Prefs.Theme == string(mygo.ThemeDark) {
@@ -164,6 +168,14 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 	initFontFamily := a.ResolvedCodeFont()
 	initFontSize := a.Prefs.CodeFontSizeValue()
 	env := mergeTerminalEnv(platform.FreshTerminalEnv(), extraEnv)
+	// 无活动会话且仅回退到用户默认家目录时，不注册 OpenLink，避免终端把默认家目录路径画成可点击链接；
+	// 此时 MyGo 仍会自动把显式 URL/OSC 8 链接交给系统处理。
+	var openLinkFn func(link string) bool
+	if ownerSID != "" || !tab.DirIsFallbackHome {
+		openLinkFn = func(link string) bool {
+			return a.handleTerminalOpenLink(tab, link)
+		}
+	}
 	term, err := factory(terminal.Options{
 		Dir:              dir,
 		Env:              env,
@@ -204,9 +216,7 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				}
 			})
 		},
-		OpenLink: func(link string) bool {
-			return a.handleTerminalOpenLink(tab, link)
-		},
+		OpenLink: openLinkFn,
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
 			return a.handleTerminalOnKey(tab, mods, key)
 		},

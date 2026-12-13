@@ -80,11 +80,19 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 		a.buildBoolSettingRow("set-keepawake", m.SettingsKeepAwakeTitle(), m.SettingsKeepAwakeDetail(),
 			ss.KeepAwake, func(on bool) {
 				a.Prefs.KeepAwake = state.BoolPtr(on)
+				if !on {
+					a.Prefs.KeepAwakePolicy = state.KeepAwakePolicyOff
+				} else if a.Prefs.KeepAwakePolicy == "" || a.Prefs.KeepAwakePolicy == state.KeepAwakePolicyOff {
+					a.Prefs.KeepAwakePolicy = state.KeepAwakePolicySystem
+				}
 				a.SavePreferences()
 				a.SyncKeepAwake()
 				a.Signals.Notify(kit.DomainSettings)
 			},
 		)
+		ui.Show(ss.KeepAwake.Get, func() {
+			a.buildKeepAwakePolicyRow(m)
+		})
 		if a.Host.SetOpenAtLogin != nil {
 			a.buildOpenAtLoginRow(m)
 		}
@@ -104,6 +112,40 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 func (a *view) buildBoolSettingRow(key, title, detail string, sig *ui.Signal[bool], onChange func(bool)) {
 	kit.SettingsRow(title, detail, func() {
 		kit.SettingsSwitch(key, title, sig, onChange)
+	})
+}
+
+func (a *view) buildKeepAwakePolicyRow(m locales.Messages) {
+	settingsRev := a.Signals.Signal(kit.DomainSettings)
+	applyPolicy := func(policy string) {
+		a.Prefs.KeepAwake = state.BoolPtr(policy != state.KeepAwakePolicyOff)
+		a.Prefs.KeepAwakePolicy = policy
+		a.SavePreferences()
+		a.SyncKeepAwake()
+		a.Signals.Notify(kit.DomainSettings)
+	}
+	kit.SettingsRow(m.SettingsKeepAwakePolicyTitle(), m.SettingsKeepAwakePolicyDetail(), func() {
+		sel := form.Select(form.SelectSpec{
+			Key:   "set-keepawake-policy",
+			Label: m.SettingsKeepAwakePolicyTitle(),
+			Value: func() string {
+				_ = settingsRev.Get()
+				if a.Prefs.KeepAwakeDisplayEnabled() {
+					return m.SettingsKeepAwakeDisplay()
+				}
+				return m.SettingsKeepAwakeSystem()
+			},
+			Width: 184,
+		})
+		sel.Menu(func(menu *ui.Menu) {
+			displayOn := a.Prefs.KeepAwakeDisplayEnabled()
+			menu.Item(m.SettingsKeepAwakeSystem()).Checked(!displayOn).OnClick(func() {
+				applyPolicy(state.KeepAwakePolicySystem)
+			})
+			menu.Item(m.SettingsKeepAwakeDisplay()).Checked(displayOn).OnClick(func() {
+				applyPolicy(state.KeepAwakePolicyDisplay)
+			})
+		})
 	})
 }
 

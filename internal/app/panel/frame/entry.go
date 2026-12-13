@@ -67,6 +67,23 @@ func AddTerminalTab(a *state.App, h *Host) {
 	(&view{App: a, host: h.orEmpty()}).addTerminalTab()
 }
 
+// PrepareRestoredTracePanel 为重启恢复的调用轨迹面板绑定会话并触发异步轨迹刷新。
+func PrepareRestoredTracePanel(a *state.App, h *Host, sessionID string) {
+	if a == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = a.CurrentID
+	}
+	if sid == "" {
+		return
+	}
+	v := &view{App: a, host: h.orEmpty()}
+	v.AgentRuntime.TracePanel.SwitchSession(sid)
+	v.refreshTraceEntriesAsync(sid)
+}
+
 // PanelLiveLayout 描述右侧并排面板的响应式几何源，拖拽调宽或开合滑行期间仅更新样式而不重建正文子树。
 type PanelLiveLayout struct {
 	InnerPanelW    func() float32

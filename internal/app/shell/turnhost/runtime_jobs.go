@@ -32,7 +32,17 @@ func InitJobsRuntime(s *state.App, reg *agent.Registry, termHost *panelterminal.
 	}
 	notifyUI := func(sessionID string) {
 		if s.RT.HasDispatch() {
-			s.RT.Dispatch(func() { notifyDomains(s, kit.DomainChat, kit.DomainSidebar) })
+			s.RT.Dispatch(func() {
+				s.SyncKeepAwake()
+				if sid := strings.TrimSpace(sessionID); sid != "" {
+					title := locales.TrayNewSessionFallback()
+					if sum, ok := s.FindSession(sid); ok && strings.TrimSpace(sum.Title) != "" {
+						title = strings.TrimSpace(sum.Title)
+					}
+					s.TryFlushPendingDoneNotify(sid, title, locales.AppNotifyReplyDone())
+				}
+				notifyDomains(s, kit.DomainChat, kit.DomainSidebar)
+			})
 		}
 	}
 	bgMgr := bgjobs.NewManager(s.RT.Data.ScratchMgr, func(sessionID, jobID, payload string) {
@@ -236,6 +246,7 @@ func clearRunningScriptForTab(s *state.App, sessionID, tabID string) {
 	}
 	if tabID == "" || info.JobID == tabID {
 		delete(s.AgentRuntime.RunningScripts, sessionID)
+		s.SyncKeepAwake()
 		notifyDomains(s, kit.DomainPanel, kit.DomainComposer, kit.DomainOverlays)
 	}
 }
@@ -257,6 +268,9 @@ func RunProjectScript(s *state.App, sessionID, projectID, cwd, scriptID string) 
 	}
 	if target == nil {
 		return
+	}
+	if prev := s.AgentRuntime.RunningScripts[sessionID]; prev != nil && prev.JobID != "" {
+		StopProjectScript(s, sessionID, prev.JobID)
 	}
 	projectRoot := cwd
 	if proj := s.ProjectForSession(sessionID); proj != nil && strings.TrimSpace(proj.Path) != "" {
@@ -301,10 +315,17 @@ func RunProjectScript(s *state.App, sessionID, projectID, cwd, scriptID string) 
 	s.AgentRuntime.RunningScripts[sessionID] = &envview.RunningScriptInfo{
 		ScriptID: target.ID, Name: target.Name, JobID: res.TabID, URL: target.PreviewURL,
 	}
+	s.SyncKeepAwake()
 	notifyDomains(s, kit.DomainPanel, kit.DomainComposer, kit.DomainOverlays)
 	if target.AutoOpenPreview && strings.TrimSpace(target.PreviewURL) != "" {
-		if err := mygo.Shell.OpenExternal(target.PreviewURL); err != nil {
-			s.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+		var openErr error
+		if s.Host.OpenURL != nil {
+			openErr = s.Host.OpenURL(target.PreviewURL, sessionID, false)
+		} else {
+			openErr = mygo.Shell.OpenExternal(target.PreviewURL)
+		}
+		if openErr != nil {
+			s.PushToast(ui.Toast{Title: openErr.Error(), Type: "error"})
 		}
 	}
 }

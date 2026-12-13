@@ -175,20 +175,24 @@ type GitPanelState struct {
 	CommitOpenFiles    map[string]bool
 
 	// 分支视图状态。
-	BranchesLoaded   bool
-	BranchesLoading  bool
-	BranchesGen      int
-	Branches         gitutil.BranchList
-	BranchesScroll   *ui.ScrollState
-	CreatingBranch   bool
-	NewBranchName    string
-	NewBranchInput   ui.Element
-	CompareBase      string
-	CompareHead      string
-	CompareLoading   bool
-	CompareGen       int
-	CompareFiles     []gitutil.RefFileChange
-	CompareOpenFiles map[string]bool
+	BranchesLoaded      bool
+	BranchesLoading     bool
+	BranchesGen         int
+	Branches            gitutil.BranchList
+	BranchesScroll      *ui.ScrollState
+	CreatingBranch      bool
+	NewBranchName       string
+	NewBranchInput      ui.Element
+	CompareBase         string
+	CompareHead         string
+	CompareBaseMenuOpen bool
+	CompareHeadMenuOpen bool
+	CompareBaseAnchor   ui.Element
+	CompareHeadAnchor   ui.Element
+	CompareLoading      bool
+	CompareGen          int
+	CompareFiles        []gitutil.RefFileChange
+	CompareOpenFiles    map[string]bool
 }
 
 func (st *GitPanelState) EnsureMaps() {

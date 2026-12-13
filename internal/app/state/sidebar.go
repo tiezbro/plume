@@ -427,3 +427,49 @@ const (
 	SectionKeyPinned, SectionKeyRecent, SectionKeyProjects = "§pinned", "§recent", "§projects"
 	ProjectKeyPrefix, SidebarDragThreshold                 = "proj:", float32(4)
 )
+
+// MarkPendingDoneNotify 标记指定会话的完成桌面通知正等待活跃后台任务全部结束。
+func (a *App) MarkPendingDoneNotify(sessionID string) {
+	if a == nil || sessionID == "" {
+		return
+	}
+	if a.Host.PendingDoneNotify == nil {
+		a.Host.PendingDoneNotify = map[string]bool{}
+	}
+	a.Host.PendingDoneNotify[sessionID] = true
+}
+
+// ClearPendingDoneNotify 清理指定会话的待补发完成通知标记（新回合启动或已即时通知时调用）。
+func (a *App) ClearPendingDoneNotify(sessionID string) {
+	if a == nil || sessionID == "" || a.Host.PendingDoneNotify == nil {
+		return
+	}
+	delete(a.Host.PendingDoneNotify, sessionID)
+}
+
+// TryFlushPendingDoneNotify 在活跃后台任务全部收束且无待唤醒跟进轮时，补发此前暂扣的完成桌面通知。
+func (a *App) TryFlushPendingDoneNotify(sessionID, title, body string) bool {
+	if a == nil || sessionID == "" || !a.Host.PendingDoneNotify[sessionID] {
+		return false
+	}
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil && a.RT.Ext.BgJobs.PendingCount(sessionID) > 0 {
+		return false
+	}
+	if v := a.Views[sessionID]; v != nil && v.Cancel != nil {
+		delete(a.Host.PendingDoneNotify, sessionID)
+		return false
+	}
+	if a.RT != nil && a.RT.Agent != nil && a.RT.Agent.DeliveryBus().PendingBackgroundNoticeCount(sessionID) > 0 {
+		return false
+	}
+	delete(a.Host.PendingDoneNotify, sessionID)
+	if !a.Prefs.NotificationsEnabled() || a.Host.NotifyDesktop == nil {
+		return false
+	}
+	targetID, ok := a.ResolveDesktopNotifySessionID(sessionID)
+	if !ok {
+		return false
+	}
+	a.Host.NotifyDesktop(targetID, title, body)
+	return true
+}

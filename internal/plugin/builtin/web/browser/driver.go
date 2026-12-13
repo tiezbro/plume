@@ -19,6 +19,12 @@ const (
 	ViewportDesktop    ViewportPreset = "desktop"
 	ViewportTablet     ViewportPreset = "tablet"
 	ViewportMobile     ViewportPreset = "mobile"
+	ViewportCustom     ViewportPreset = "custom"
+
+	MinCustomViewportWidth  = 320
+	MaxCustomViewportWidth  = 3840
+	MinCustomViewportHeight = 240
+	MaxCustomViewportHeight = 2160
 )
 
 // ViewportSpec 描述单个标签页的缩放与视口配置。
@@ -29,10 +35,14 @@ type ViewportSpec struct {
 	Zoom   float64        `json:"zoom,omitempty"`
 }
 
-// NormalizeViewport 归一化视口预设与缩放倍率（缩放钳位到 0.25..3.0）。
+// NormalizeViewport 归一化视口预设与缩放倍率（缩放钳位到 0.25..3.0，自定义宽高钳位到 320..3840 × 240..2160）。
 func NormalizeViewport(v ViewportSpec) ViewportSpec {
 	out := v
-	switch strings.ToLower(strings.TrimSpace(string(out.Preset))) {
+	preset := strings.ToLower(strings.TrimSpace(string(out.Preset)))
+	if preset == "" && (out.Width > 0 || out.Height > 0) {
+		preset = string(ViewportCustom)
+	}
+	switch preset {
 	case string(ViewportDesktop):
 		out.Preset = ViewportDesktop
 		if out.Width <= 0 {
@@ -57,8 +67,20 @@ func NormalizeViewport(v ViewportSpec) ViewportSpec {
 		if out.Height <= 0 {
 			out.Height = 844
 		}
+	case string(ViewportCustom):
+		out.Preset = ViewportCustom
+		if out.Width <= 0 {
+			out.Width = 1280
+		}
+		if out.Height <= 0 {
+			out.Height = 800
+		}
+		out.Width = min(max(out.Width, MinCustomViewportWidth), MaxCustomViewportWidth)
+		out.Height = min(max(out.Height, MinCustomViewportHeight), MaxCustomViewportHeight)
 	default:
 		out.Preset = ViewportResponsive
+		out.Width = 0
+		out.Height = 0
 	}
 	if out.Width < 0 {
 		out.Width = 0
@@ -79,6 +101,7 @@ func NormalizeViewport(v ViewportSpec) ViewportSpec {
 // InteractiveElement 描述页面上可被 Agent 交互的单个 DOM 元素摘要。
 type InteractiveElement struct {
 	Index    int    `json:"index"`
+	Ref      string `json:"ref,omitempty"`
 	Tag      string `json:"tag"`
 	Role     string `json:"role,omitempty"`
 	Type     string `json:"type,omitempty"`
@@ -86,6 +109,16 @@ type InteractiveElement struct {
 	Selector string `json:"selector"`
 	Href     string `json:"href,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
+}
+
+// PopupLoginResult 记录登录真弹窗关闭后自动回写、刷新来源页并重新校验登录/验证墙的结果。
+type PopupLoginResult struct {
+	PopupURL    string    `json:"popupUrl,omitempty"`
+	OpenerURL   string    `json:"openerUrl,omitempty"`
+	OpenerTitle string    `json:"openerTitle,omitempty"`
+	Wall        WallKind  `json:"wall,omitempty"`
+	WallCleared bool      `json:"wallCleared"`
+	CompletedAt time.Time `json:"completedAt,omitempty"`
 }
 
 // PageReadRequest 指定正文与元素读取范围。
@@ -136,12 +169,14 @@ type PageSnapshot struct {
 // ActRequest 描述 browser_act 的单次交互参数（JSON 字段名与 preload.js 桥接契约严格一致）。
 type ActRequest struct {
 	Action     string `json:"action"`
+	Ref        string `json:"ref,omitempty"`
 	Selector   string `json:"selector,omitempty"`
 	Text       string `json:"text,omitempty"`
 	X          int    `json:"x,omitempty"`
 	Y          int    `json:"y,omitempty"`
 	ToX        int    `json:"toX,omitempty"`
 	ToY        int    `json:"toY,omitempty"`
+	ToRef      string `json:"toRef,omitempty"`
 	ToSelector string `json:"toSelector,omitempty"`
 	DX         int    `json:"dx,omitempty"`
 	DY         int    `json:"dy,omitempty"`
@@ -162,6 +197,7 @@ type ActOutcome struct {
 	Occluded         bool           `json:"occluded,omitempty"`
 	OccludedBy       string         `json:"occludedBy,omitempty"`
 	OccludedSelector string         `json:"occludedSelector,omitempty"`
+	MayNavigate      bool           `json:"mayNavigate,omitempty"`
 	Dialogs          []DialogRecord `json:"dialogs,omitempty"`
 }
 
@@ -221,17 +257,18 @@ type BrowserDriver interface {
 
 // TabInfo 是对外暴露的只读标签页元信息快照。
 type TabInfo struct {
-	ID            string       `json:"id"`
-	SessionID     string       `json:"sessionId"`
-	URL           string       `json:"url"`
-	Title         string       `json:"title"`
-	LocalPath     string       `json:"localPath,omitempty"`
-	ActiveForUser bool         `json:"activeForUser"`
-	ActiveForBot  bool         `json:"activeForAgent"`
-	Loaded        bool         `json:"loaded"`
-	Loading       bool         `json:"loading"`
-	Creating      bool         `json:"creating,omitempty"`
-	Viewport      ViewportSpec `json:"viewport"`
+	ID             string            `json:"id"`
+	SessionID      string            `json:"sessionId"`
+	URL            string            `json:"url"`
+	Title          string            `json:"title"`
+	LocalPath      string            `json:"localPath,omitempty"`
+	ActiveForUser  bool              `json:"activeForUser"`
+	ActiveForBot   bool              `json:"activeForAgent"`
+	Loaded         bool              `json:"loaded"`
+	Loading        bool              `json:"loading"`
+	Creating       bool              `json:"creating,omitempty"`
+	Viewport       ViewportSpec      `json:"viewport"`
+	LastPopupLogin *PopupLoginResult `json:"lastPopupLogin,omitempty"`
 }
 
 // PreparedOpenTab 保存 PrepareOpenTab 同步预留的标签页槽位状态，供 UI 主线程零阻塞建槽并交由后台协程完成建页。
@@ -258,17 +295,18 @@ var (
 )
 
 type managedTab struct {
-	id         string
-	sessionID  string
-	target     ResolvedTarget
-	url        string
-	title      string
-	viewport   ViewportSpec
-	handle     PageHandle
-	loaded     bool
-	creating   bool
-	createDone chan struct{}
-	gen        uint64
+	id             string
+	sessionID      string
+	target         ResolvedTarget
+	url            string
+	title          string
+	viewport       ViewportSpec
+	handle         PageHandle
+	loaded         bool
+	creating       bool
+	createDone     chan struct{}
+	gen            uint64
+	lastPopupLogin *PopupLoginResult
 }
 
 func (m *Manager) ensurePoolLocked(sid string) *sessionPool {
@@ -385,17 +423,23 @@ func findTabLocked(pool *sessionPool, tabID string) *managedTab {
 // tabToInfoLocked 在持有 m.mu 期间仅拷贝纯内存元数据并返回句柄引用，
 // 严禁在锁内调用任何 PageHandle 方法（防止后台持 m.mu 调 mygo.onMain 与主线程抢锁发生 AB-BA 死锁）。
 func tabToInfoLocked(pool *sessionPool, t *managedTab) (TabInfo, PageHandle) {
+	var popupCopy *PopupLoginResult
+	if t.lastPopupLogin != nil {
+		cp := *t.lastPopupLogin
+		popupCopy = &cp
+	}
 	return TabInfo{
-		ID:            t.id,
-		SessionID:     t.sessionID,
-		URL:           t.url,
-		Title:         t.title,
-		LocalPath:     t.target.LocalPath,
-		ActiveForUser: pool.userActiveID == t.id,
-		ActiveForBot:  pool.agentActiveID == t.id,
-		Loaded:        t.loaded && t.handle != nil,
-		Creating:      t.creating,
-		Viewport:      t.viewport,
+		ID:             t.id,
+		SessionID:      t.sessionID,
+		URL:            t.url,
+		Title:          t.title,
+		LocalPath:      t.target.LocalPath,
+		ActiveForUser:  pool.userActiveID == t.id,
+		ActiveForBot:   pool.agentActiveID == t.id,
+		Loaded:         t.loaded && t.handle != nil,
+		Creating:       t.creating,
+		Viewport:       t.viewport,
+		LastPopupLogin: popupCopy,
 	}, t.handle
 }
 
@@ -441,7 +485,7 @@ func DescribeActLabel(req ActRequest) string {
 	act := strings.ToLower(strings.TrimSpace(req.Action))
 	target := strings.TrimSpace(req.Label)
 	if target == "" {
-		target = compactSelectorLabel(req.Selector)
+		target = compactSelectorLabel(firstNonEmpty(req.Selector, req.Ref))
 	}
 	switch act {
 	case "click":
@@ -524,4 +568,52 @@ func trimRunes(s string, maxLen int) string {
 		return string(r)
 	}
 	return string(r[:maxLen]) + "…"
+}
+
+// ClearPopupLoginResult 清除指定标签页已消费或因新导航失效的登录弹窗回写快照。
+func (m *Manager) ClearPopupLoginResult(sessionID, tabID string) {
+	sid := normalizeSessionID(sessionID)
+	m.mu.Lock()
+	if pool := m.sessions[sid]; pool != nil {
+		if t := findTabLocked(pool, tabID); t != nil {
+			t.lastPopupLogin = nil
+		}
+	}
+	m.mu.Unlock()
+}
+
+func preserveZoomIfUnset(vp ViewportSpec, currentZoom, defaultZoom float64) ViewportSpec {
+	if vp.Zoom <= 0 {
+		if currentZoom > 0 {
+			vp.Zoom = currentZoom
+		} else {
+			vp.Zoom = defaultZoom
+		}
+	}
+	return NormalizeViewport(vp)
+}
+
+// probeAsyncNavigationStart 在真实 WebView（实现 AgentLockSyncPage）执行可能触发换页的点击/提交后，
+// 短暂等待原生导航回调到达，避免同步返回瞬间漏判加载中状态。
+func probeAsyncNavigationStart(ctx context.Context, h PageHandle, beforeURL string) bool {
+	if _, isVisual := h.(AgentLockSyncPage); !isVisual {
+		return false
+	}
+	trimmedBefore := strings.TrimSpace(beforeURL)
+	deadline := time.NewTimer(45 * time.Millisecond)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return h.IsLoading() || strings.TrimSpace(h.URL()) != trimmedBefore
+		case <-ticker.C:
+			if h.IsLoading() || strings.TrimSpace(h.URL()) != trimmedBefore {
+				return true
+			}
+		}
+	}
 }

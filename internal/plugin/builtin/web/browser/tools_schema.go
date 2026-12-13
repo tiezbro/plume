@@ -21,12 +21,14 @@ type openInput struct {
 
 type actStepInput struct {
 	Action     string `json:"action"`
+	Ref        string `json:"ref,omitempty"`
 	Selector   string `json:"selector,omitempty"`
 	Text       string `json:"text,omitempty"`
 	X          int    `json:"x,omitempty"`
 	Y          int    `json:"y,omitempty"`
 	ToX        int    `json:"toX,omitempty"`
 	ToY        int    `json:"toY,omitempty"`
+	ToRef      string `json:"toRef,omitempty"`
 	ToSelector string `json:"toSelector,omitempty"`
 	DX         int    `json:"dx,omitempty"`
 	DY         int    `json:"dy,omitempty"`
@@ -41,12 +43,14 @@ type actStepInput struct {
 type actInput struct {
 	TabID      string         `json:"tabId,omitempty"`
 	Action     string         `json:"action,omitempty"`
+	Ref        string         `json:"ref,omitempty"`
 	Selector   string         `json:"selector,omitempty"`
 	Text       string         `json:"text,omitempty"`
 	X          int            `json:"x,omitempty"`
 	Y          int            `json:"y,omitempty"`
 	ToX        int            `json:"toX,omitempty"`
 	ToY        int            `json:"toY,omitempty"`
+	ToRef      string         `json:"toRef,omitempty"`
 	ToSelector string         `json:"toSelector,omitempty"`
 	DX         int            `json:"dx,omitempty"`
 	DY         int            `json:"dy,omitempty"`
@@ -252,12 +256,14 @@ func actStepSchemaProps() map[string]any {
 	}
 	return map[string]any{
 		"action":     map[string]any{"type": "string", "enum": actions},
+		"ref":        map[string]any{"type": "string", "description": "Short element ref ID from the latest snapshot (e.g. 'e1')."},
 		"selector":   map[string]any{"type": "string"},
 		"text":       map[string]any{"type": "string"},
 		"x":          map[string]any{"type": "integer"},
 		"y":          map[string]any{"type": "integer"},
 		"toX":        map[string]any{"type": "integer"},
 		"toY":        map[string]any{"type": "integer"},
+		"toRef":      map[string]any{"type": "string", "description": "Short target element ref ID for drag."},
 		"toSelector": map[string]any{"type": "string"},
 		"dx":         map[string]any{"type": "integer"},
 		"dy":         map[string]any{"type": "integer"},
@@ -318,7 +324,7 @@ func viewportToolDef() llm.ToolDefinition {
 			"type": "object",
 			"properties": map[string]any{
 				"tabId":  map[string]any{"type": "string"},
-				"preset": map[string]any{"type": "string", "enum": []string{"responsive", "desktop", "tablet", "mobile"}},
+				"preset": map[string]any{"type": "string", "enum": []string{"responsive", "desktop", "tablet", "mobile", "custom"}},
 				"width":  map[string]any{"type": "integer"},
 				"height": map[string]any{"type": "integer"},
 				"zoom":   map[string]any{"type": "number"},
@@ -429,6 +435,9 @@ func formatPageSnapshotOutput(info TabInfo, snap PageSnapshot, outcome *ActOutco
 		payload["wallReason"] = wall.Reason
 		payload["wallHint"] = wall.Hint
 	}
+	if info.LastPopupLogin != nil {
+		payload["popupLogin"] = info.LastPopupLogin
+	}
 	raw, _ := json.Marshal(payload)
 	return agent.ToolOutput{Content: string(raw), Details: raw, Summary: summary}
 }
@@ -493,12 +502,14 @@ func stepToActRequest(st actStepInput) ActRequest {
 	}
 	return ActRequest{
 		Action:     strings.ToLower(strings.TrimSpace(st.Action)),
+		Ref:        strings.TrimSpace(st.Ref),
 		Selector:   strings.TrimSpace(st.Selector),
 		Text:       st.Text,
 		X:          st.X,
 		Y:          st.Y,
 		ToX:        st.ToX,
 		ToY:        st.ToY,
+		ToRef:      strings.TrimSpace(st.ToRef),
 		ToSelector: strings.TrimSpace(st.ToSelector),
 		DX:         st.DX,
 		DY:         st.DY,
@@ -527,8 +538,8 @@ func buildActSteps(in actInput) ([]ActRequest, error) {
 		return out, nil
 	}
 	req := stepToActRequest(actStepInput{
-		Action: in.Action, Selector: in.Selector, Text: in.Text,
-		X: in.X, Y: in.Y, ToX: in.ToX, ToY: in.ToY, ToSelector: in.ToSelector,
+		Action: in.Action, Ref: in.Ref, Selector: in.Selector, Text: in.Text,
+		X: in.X, Y: in.Y, ToX: in.ToX, ToY: in.ToY, ToRef: in.ToRef, ToSelector: in.ToSelector,
 		DX: in.DX, DY: in.DY, Key: in.Key, Script: in.Script,
 		WaitMs: in.WaitMs, TimeoutMs: in.TimeoutMs, State: in.State, Label: in.Label,
 	})

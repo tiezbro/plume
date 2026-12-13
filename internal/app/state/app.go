@@ -100,7 +100,11 @@ type HostBridgeState struct {
 	SetVibrancy, SetFontSmoothing              func(bool)
 	ApplyThemeSource                           func(mygo.ThemeSource)
 	NotifyDesktop                              func(sessionID, title, body string)
-	SetKeepAwake                               func(active bool)
+	NotifiedApprovalKeys                       map[string]bool
+	NotifiedApprovalOrder                      []string
+	PendingDoneNotify                          map[string]bool
+	OpenURL                                    func(rawURL, sessionID string, forceExternal bool) error
+	SetKeepAwake                               func(active, keepDisplay bool)
 	MainWindowBounds                           func() mygo.Rectangle
 	IsWindowFocused                            func() bool
 	FocusMainWindow, MinimizeMainWindow        func()
@@ -123,6 +127,7 @@ type HostBridgeState struct {
 	OpenPathFn, OpenCommandFileFn, TrashPathFn func(path string) error
 	RevealPathFn                               func(path string)
 	KeepAwakeActive                            bool
+	KeepAwakeDisplayActive                     bool
 }
 
 // WorkspaceUIState 封装项目菜单、多源目录、Git 分支状态、项目配置与按目录索引的 WorkspaceCache。
@@ -491,31 +496,6 @@ func (a *App) ChatMaxWidth() float32 {
 		return kit.ContentWideMaxWidth
 	}
 	return kit.ContentMaxWidth
-}
-
-// AnyRunning 返回是否存在任意正在执行模型轮次的会话或草稿。
-func (a *App) AnyRunning() bool {
-	if a.Draft != nil && a.Draft.Cancel != nil {
-		return true
-	}
-	for _, view := range a.Views {
-		if view != nil && view.Cancel != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// SyncKeepAwake 根据偏好与运行状态同步防休眠锁。
-func (a *App) SyncKeepAwake() {
-	want := a.Prefs.KeepAwakeEnabled() && a.AnyRunning()
-	if want == a.Host.KeepAwakeActive {
-		return
-	}
-	a.Host.KeepAwakeActive = want
-	if a.Host.SetKeepAwake != nil {
-		a.Host.SetKeepAwake(want)
-	}
 }
 
 // CloseTransientPopovers 统一关闭全部临时下拉弹层、右键菜单、悬停预览卡与划词浮条。

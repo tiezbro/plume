@@ -3,10 +3,14 @@ package windows
 
 import (
 	"os"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
 	"plume/internal/app/state"
+	"plume/internal/infra/locales"
 )
 
 // windows.go 实现按会话保存/恢复面板标签页，以及基于 MyGo 原生多窗口（mygo.NewWindow）的会话独立窗口与面板独立窗口。
@@ -28,6 +32,57 @@ func (a *view) hasFocusedPopoutWindow() bool {
 }
 
 // --- 按会话保存与重启恢复面板状态 ---
+
+const externalPluginPanelPrefix = "ext:"
+
+// findActivePluginPanel 在已启用的插件面板注册表中按 kind 查找标题、图标与是否允许同种多开。
+func (a *view) findActivePluginPanel(kind string) (title string, icon *ui.SVG, multiple, ok bool) {
+	trimmed := strings.TrimSpace(kind)
+	if a == nil || a.App == nil || trimmed == "" {
+		return "", nil, false, false
+	}
+	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+		return "", nil, false, false
+	}
+	loc := ""
+	if a.Host.ChosenLocale != nil {
+		loc = strings.TrimSpace(a.Host.ChosenLocale())
+	}
+	if loc == "" {
+		loc = locales.ActiveLocale()
+	}
+	m := locales.In(loc)
+	for _, pc := range a.RT.Ext.Plugins.PanelTabContributors() {
+		for _, spec := range pc.PanelSpecs(m) {
+			if spec.Kind == trimmed {
+				return strings.TrimSpace(spec.Title), spec.Icon, spec.Multiple, true
+			}
+		}
+	}
+	return "", nil, false, false
+}
+
+func isDeprecatedLegacyPanelKind(kind string) bool {
+	return strings.TrimSpace(kind) == "skin-studio"
+}
+
+func hasRestoredTabKind(tabs []*state.PanelTab, kind state.PanelTabKind) bool {
+	for _, tab := range tabs {
+		if tab != nil && tab.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSavedTabKind(tabs []state.SavedPanelTab, kind string) bool {
+	for _, tab := range tabs {
+		if tab.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
 
 func (a *view) panelStateForSave(open bool, width float32, tabs []*state.PanelTab, activeID int) state.SavedPanelState {
 	out := state.SavedPanelState{
@@ -72,9 +127,57 @@ func (a *view) panelStateForSave(open bool, width float32, tabs []*state.PanelTa
 			}
 			saved = state.SavedPanelTab{Kind: string(state.PanelGit), Dir: dir}
 		case state.PanelTerminal:
-			saved = state.SavedPanelTab{Kind: string(state.PanelTerminal), Dir: tab.Dir, CustomTitle: tab.CustomTitle}
+			dir := tab.Dir
+			if tab.DirIsFallbackHome {
+				dir = ""
+			}
+			saved = state.SavedPanelTab{Kind: string(state.PanelTerminal), Dir: dir, CustomTitle: tab.CustomTitle}
+		case state.PanelTasks, state.PanelTrace:
+			if hasSavedTabKind(out.Tabs, string(tab.Kind)) {
+				continue
+			}
+			saved = state.SavedPanelTab{Kind: string(tab.Kind)}
+		case state.PanelPlan:
+			if hasSavedTabKind(out.Tabs, string(state.PanelPlan)) {
+				continue
+			}
+			saved = state.SavedPanelTab{Kind: string(state.PanelPlan)}
+			if tab.Plan != nil {
+				saved.Title = tab.Plan.Title
+				saved.FilePath = tab.Plan.FilePath
+				saved.RequestID = tab.Plan.RequestID
+				saved.ShowSource = tab.Plan.ShowSource
+			}
+		case state.PanelReview:
+			if hasSavedTabKind(out.Tabs, string(state.PanelReview)) {
+				continue
+			}
+			saved = state.SavedPanelTab{Kind: string(state.PanelReview)}
+			if tab.Review != nil {
+				saved.Dir = tab.Review.CWD
+				saved.Title = tab.Review.Title
+				saved.TurnKey = tab.Review.TurnKey
+				saved.SingleFile = tab.Review.SingleFile
+			}
 		default:
-			continue
+			kindStr := strings.TrimSpace(string(tab.Kind))
+			if kindStr == "" || isDeprecatedLegacyPanelKind(kindStr) {
+				continue
+			}
+			// 若已挂插件注册表则校验为有效插件面板；未挂注册表（如独立测试夹具）直接放行非废弃动态面板。
+			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+				_, _, multiple, ok := a.findActivePluginPanel(kindStr)
+				if !ok {
+					continue
+				}
+				if !multiple && hasSavedTabKind(out.Tabs, kindStr) {
+					continue
+				}
+			}
+			saved = state.SavedPanelTab{
+				Kind:  kindStr,
+				Title: strings.TrimSpace(tab.Title),
+			}
 		}
 		if tab.Id == activeID {
 			activeIdx = len(out.Tabs)
@@ -93,6 +196,15 @@ func (a *view) syncCurrentSessionPanelPersistence() {
 	st.Tabs = a.Panels.PanelTabs
 	st.ActiveTabID = a.Panels.ActivePanelTabID
 	saved := a.panelStateForSave(a.Panels.PanelOpen, st.Width, a.Panels.PanelTabs, a.Panels.ActivePanelTabID)
+	// 冷启动外部插件尚未注册完成前，保留暂存的 ext: 插件标签，防止中间保存将其从磁盘抹除。
+	for _, deferred := range st.DeferredTabs {
+		if !hasSavedTabKind(saved.Tabs, deferred.Kind) {
+			saved.Tabs = append(saved.Tabs, deferred)
+		}
+	}
+	if len(st.DeferredTabs) > 0 && st.DeferredOpen {
+		saved.Open = true
+	}
 	if a.Prefs.PanelSessions == nil {
 		a.Prefs.PanelSessions = map[string]state.SavedPanelState{}
 	}
@@ -152,6 +264,8 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 	}
 
 	var restored []*state.PanelTab
+	var deferred []state.SavedPanelTab
+	var deferredActive string
 	var activeID int
 	cwd := a.CurrentSessionCWD()
 	var extra []string
@@ -219,6 +333,92 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if a.host.StartTerminal != nil {
 				a.host.StartTerminal(tab)
 			}
+		case state.PanelTasks:
+			if hasRestoredTabKind(restored, state.PanelTasks) {
+				continue
+			}
+			a.Panels.NextPanelTabID++
+			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelTasks}
+		case state.PanelTrace:
+			if hasRestoredTabKind(restored, state.PanelTrace) {
+				continue
+			}
+			a.Panels.NextPanelTabID++
+			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelTrace}
+			if a.host.PrepareTracePanel != nil && sessionID != "" {
+				a.host.PrepareTracePanel(sessionID)
+			}
+		case state.PanelPlan:
+			if hasRestoredTabKind(restored, state.PanelPlan) {
+				continue
+			}
+			a.Panels.NextPanelTabID++
+			pst := &state.PlanPanelState{
+				SessionID:  sessionID,
+				RequestID:  st.RequestID,
+				Title:      st.Title,
+				FilePath:   st.FilePath,
+				ShowSource: st.ShowSource,
+			}
+			if a.host.PreparePlanPanel != nil {
+				a.host.PreparePlanPanel(sessionID, pst)
+			}
+			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPlan, Plan: pst}
+		case state.PanelReview:
+			if hasRestoredTabKind(restored, state.PanelReview) {
+				continue
+			}
+			dir := st.Dir
+			if dir == "" {
+				dir = cwd
+			}
+			a.Panels.NextPanelTabID++
+			rst := &state.ReviewPanelState{
+				SessionID:  sessionID,
+				CWD:        dir,
+				Title:      st.Title,
+				TurnKey:    st.TurnKey,
+				SingleFile: st.SingleFile,
+				OpenFiles:  map[string]bool{},
+				DiffStates: map[string]*editor.DiffState{},
+			}
+			if a.host.PrepareReviewPanel != nil {
+				a.host.PrepareReviewPanel(sessionID, rst)
+			}
+			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelReview, Review: rst}
+		default:
+			kindStr := strings.TrimSpace(st.Kind)
+			if kindStr == "" || isDeprecatedLegacyPanelKind(kindStr) {
+				continue
+			}
+			specTitle, specIcon, specMultiple, ok := a.findActivePluginPanel(kindStr)
+			if !ok {
+				// 外部插件（ext:）在应用启动时异步加载，暂存待目录就绪后补恢复；已停用/废弃面板直接跳过。
+				if strings.HasPrefix(kindStr, externalPluginPanelPrefix) {
+					deferred = append(deferred, st)
+					if idx == saved.ActiveIdx {
+						deferredActive = kindStr
+					}
+				}
+				continue
+			}
+			if !specMultiple && hasRestoredTabKind(restored, state.PanelTabKind(kindStr)) {
+				continue
+			}
+			title := specTitle
+			if title == "" {
+				title = strings.TrimSpace(st.Title)
+			}
+			if title == "" {
+				title = kindStr
+			}
+			a.Panels.NextPanelTabID++
+			tab = &state.PanelTab{
+				Id:    a.Panels.NextPanelTabID,
+				Kind:  state.PanelTabKind(kindStr),
+				Title: title,
+				Icon:  specIcon,
+			}
 		}
 		if tab != nil {
 			restored = append(restored, tab)
@@ -237,6 +437,90 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 	st.Open = a.Panels.PanelOpen
 	st.Tabs = restored
 	st.ActiveTabID = activeID
+	st.DeferredTabs = deferred
+	st.DeferredOpen = saved.Open && len(deferred) > 0
+	st.DeferredActive = deferredActive
+}
+
+func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
+	if a == nil || a.App == nil || a.Panels.SessionPanels == nil {
+		return false
+	}
+	restoredAny := false
+	rehydrateOne := func(sid string, st *state.SessionPanelState) bool {
+		if st == nil || len(st.DeferredTabs) == 0 {
+			return false
+		}
+		var remaining []state.SavedPanelTab
+		changed := false
+		for _, saved := range st.DeferredTabs {
+			kindStr := strings.TrimSpace(saved.Kind)
+			specTitle, specIcon, specMultiple, ok := a.findActivePluginPanel(kindStr)
+			if !ok {
+				remaining = append(remaining, saved)
+				continue
+			}
+			if !specMultiple && hasRestoredTabKind(st.Tabs, state.PanelTabKind(kindStr)) {
+				continue
+			}
+			title := specTitle
+			if title == "" {
+				title = strings.TrimSpace(saved.Title)
+			}
+			if title == "" {
+				title = kindStr
+			}
+			a.Panels.NextPanelTabID++
+			tab := &state.PanelTab{
+				Id:    a.Panels.NextPanelTabID,
+				Kind:  state.PanelTabKind(kindStr),
+				Title: title,
+				Icon:  specIcon,
+			}
+			st.Tabs = append(st.Tabs, tab)
+			if st.ActiveTabID == 0 || (st.DeferredActive != "" && st.DeferredActive == kindStr) {
+				st.ActiveTabID = tab.Id
+				if st.DeferredActive == kindStr {
+					st.DeferredActive = ""
+				}
+			}
+			changed = true
+		}
+		st.DeferredTabs = remaining
+		if len(remaining) == 0 {
+			st.DeferredOpen = false
+			st.DeferredActive = ""
+		}
+		if !changed {
+			return false
+		}
+		if st.DeferredOpen || len(st.Tabs) > 0 {
+			if saved, ok := a.Prefs.PanelSessions[sid]; ok && saved.Open {
+				st.Open = true
+			}
+		}
+		if a.CurrentID == sid {
+			a.Panels.PanelTabs = st.Tabs
+			a.Panels.ActivePanelTabID = st.ActiveTabID
+			a.Panels.PanelOpen = st.Open
+			if a.host.SyncStageGeometry != nil {
+				a.host.SyncStageGeometry()
+			}
+		}
+		return true
+	}
+	if st := a.Panels.SessionPanels[sessionID]; st != nil && rehydrateOne(sessionID, st) {
+		restoredAny = true
+	}
+	for sid, st := range a.Panels.SessionPanels {
+		if sid == sessionID {
+			continue
+		}
+		if rehydrateOne(sid, st) {
+			restoredAny = true
+		}
+	}
+	return restoredAny
 }
 
 func (a *view) migrateDraftPanelState(newSessionID string) {

@@ -12,6 +12,16 @@ import (
 	"plume/internal/core/workspace/filechanges"
 )
 
+// ReviewImageDiff 缓存交付审核与悬停预览中单个图片变更的解码位图与尺寸信息。
+type ReviewImageDiff struct {
+	OldBmp       *ui.Bitmap
+	OldW, OldH   int
+	OldSizeBytes int64
+	NewBmp       *ui.Bitmap
+	NewW, NewH   int
+	NewSizeBytes int64
+}
+
 // DeliveryEntry 保存单个回合末尾「文件交付卡」的折叠态、异步采集签名、悬停预览计时与撤销锁。
 type DeliveryEntry struct {
 	TurnKey            string
@@ -29,6 +39,7 @@ type DeliveryEntry struct {
 	PreviewFocus       bool
 	DismissedFocusPath string
 	PreviewDiff        *editor.DiffState
+	PreviewImages      map[string]*ReviewImageDiff
 	RowHandles         map[string]*ui.Element
 }
 
@@ -96,6 +107,7 @@ type ReviewPanelState struct {
 	Summary    filechanges.Summary
 	OpenFiles  map[string]bool
 	DiffStates map[string]*editor.DiffState
+	ImageDiffs map[string]*ReviewImageDiff
 	Scroll     *ui.ScrollState
 	Undoing    bool
 }

@@ -112,6 +112,12 @@ func (p *Plugin) ensureSignals() {
 			*dst = ui.NewSignal[uint64](0)
 		}
 	}
+	if p.vpCustomWSig == nil {
+		p.vpCustomWSig = ui.NewSignal("1280")
+	}
+	if p.vpCustomHSig == nil {
+		p.vpCustomHSig = ui.NewSignal("800")
+	}
 }
 
 func (p *Plugin) bumpSignal(sig *ui.Signal[uint64]) {

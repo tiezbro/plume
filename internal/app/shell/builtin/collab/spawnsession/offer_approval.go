@@ -60,15 +60,11 @@ func (h *hostAdapter) OnOfferPending(offer domain.PendingOffer) {
 		if !replaced {
 			a.Overlays.Approvals = append(a.Overlays.Approvals, pa)
 		}
-		if a.Host.NotifyDesktop != nil {
-			if targetID, ok := a.ResolveDesktopNotifySessionID(offer.SessionID); ok {
-				body := strings.TrimSpace(offer.Title)
-				if body == "" {
-					body = txt.offerHeadline
-				}
-				a.Host.NotifyDesktop(targetID, locales.NotifyDesktopApprovalTitle(), body)
-			}
+		body := strings.TrimSpace(offer.Title)
+		if body == "" {
+			body = txt.offerHeadline
 		}
+		a.NotifyApprovalDesktop(offer.SessionID, offerID, locales.NotifyDesktopApprovalTitle(), body)
 		p.requestRepaint()
 	})
 }

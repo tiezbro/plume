@@ -260,9 +260,9 @@ func (a *view) handleTerminalOpenLink(tab *state.PanelTab, raw string) bool {
 		}
 		return true
 	}
-	// 无会话且无工作目录时不解析裸路径链，避免误打开无关本机路径。
+	// 无会话且无有效工作目录（含仅回退默认家目录）时不解析裸路径链，避免误打开无关本机路径。
 	cwd := a.SessionCWD(ownerSID)
-	if cwd == "" && tab != nil {
+	if cwd == "" && tab != nil && !tab.DirIsFallbackHome {
 		cwd = tab.Dir
 	}
 	if ownerSID == "" && cwd == "" {
@@ -317,7 +317,7 @@ func (a *view) resolveTerminalFileLink(tab *state.PanelTab, raw string) (string,
 		}
 	}
 	var roots []string
-	if tab != nil && tab.Dir != "" {
+	if tab != nil && tab.Dir != "" && (!tab.DirIsFallbackHome || a.SessionCWD(ownerSID) != "") {
 		roots = append(roots, tab.Dir)
 	}
 	if cwd := a.SessionCWD(ownerSID); cwd != "" {

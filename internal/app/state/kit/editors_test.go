@@ -48,6 +48,36 @@ func TestScanInstalledEditorsCapturesAppPath(t *testing.T) {
 	}
 }
 
+func TestScanInstalledEditorsIncludesTerminalAndTextEditorTargets(t *testing.T) {
+	installed := map[string]string{
+		"ghostty":  "/Applications/Ghostty.app",
+		"terminal": "/System/Applications/Utilities/Terminal.app",
+		"textedit": "/System/Applications/TextEdit.app",
+		"notepad":  `C:\Windows\System32\notepad.exe`,
+	}
+	found := kit.ScanInstalledEditors(installed)
+	byID := map[string]kit.DetectedEditor{}
+	for _, ed := range found {
+		byID[ed.ID] = ed
+	}
+	if ed, ok := byID["ghostty"]; !ok || !ed.IsTerminal {
+		t.Fatalf("应识别常见终端应用 Ghostty 并标记 IsTerminal=true：ok=%v ed=%+v", ok, ed)
+	}
+	if runtime.GOOS == "darwin" {
+		if ed, ok := byID["terminal"]; !ok || !ed.IsTerminal {
+			t.Fatalf("macOS 应识别系统 Terminal：ok=%v ed=%+v", ok, ed)
+		}
+		if _, ok := byID["textedit"]; !ok {
+			t.Fatal("macOS 应识别系统 TextEdit")
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if _, ok := byID["notepad"]; !ok {
+			t.Fatal("Windows 应识别记事本 Notepad")
+		}
+	}
+}
+
 func TestInstalledEditorSnapshotsAreIndependent(t *testing.T) {
 	installed := []kit.DetectedEditor{{ID: "zed"}, {ID: "vscode"}}
 	t.Cleanup(kit.SetEditorsCacheForTest(installed))
@@ -148,5 +178,33 @@ func TestHydrateEditorIconsDecodesMenuIconAndBitmap(t *testing.T) {
 	}
 	if eds[3].MenuIcon != nil || eds[3].Bitmap != nil {
 		t.Fatalf("无 AppPath 条目不应生成图标：%+v", eds[3])
+	}
+}
+
+func TestSelectPreferredEditorSkipsTerminalsAndPlainTextInAutoMode(t *testing.T) {
+	onlyFallbackTargets := []kit.DetectedEditor{
+		{ID: "terminal", Name: "Terminal", IsTerminal: true},
+		{ID: "textedit", Name: "TextEdit", SkipAutoSelect: true},
+		{ID: "notepad", Name: "Notepad", SkipAutoSelect: true},
+	}
+	t.Cleanup(kit.SetEditorsCacheForTest(onlyFallbackTargets))
+	if ed, ok := kit.PreferredEditorFor(""); ok {
+		t.Fatalf("自动模式不应选中终端或纯文本编辑器作为默认外部编辑器，got=%+v", ed)
+	}
+	if ed, ok := kit.PreferredEditorFor("missing-ide"); ok {
+		t.Fatalf("原配置编辑器卸载后自动回退也不应劫持到终端或纯文本编辑器，got=%+v", ed)
+	}
+	if ed, ok := kit.PreferredEditorFor("terminal"); !ok || ed.ID != "terminal" {
+		t.Fatalf("显式指定 terminal 时必须仍能命中：ok=%v ed=%+v", ok, ed)
+	}
+	if ed, ok := kit.PreferredEditorFor("textedit"); !ok || ed.ID != "textedit" {
+		t.Fatalf("显式指定 textedit 时必须仍能命中：ok=%v ed=%+v", ok, ed)
+	}
+
+	mixed := append([]kit.DetectedEditor(nil), onlyFallbackTargets...)
+	mixed = append(mixed, kit.DetectedEditor{ID: "vscode", Name: "VS Code"})
+	kit.SetEditorsCacheForTest(mixed)
+	if ed, ok := kit.PreferredEditorFor(""); !ok || ed.ID != "vscode" {
+		t.Fatalf("存在代码编辑器时自动模式应跳过终端/纯文本并选中 vscode：ok=%v ed=%+v", ok, ed)
 	}
 }

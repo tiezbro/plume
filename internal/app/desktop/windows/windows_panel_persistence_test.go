@@ -17,6 +17,7 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/storage/prefs"
@@ -278,5 +279,215 @@ func TestPanelPopoutWindowOwnsMarkdownImageLightboxAndCleansUpOnClose(t *testing
 	ClosePanelWindow(a, h, pw, true)
 	if a.Overlays.Lightbox.Active != nil {
 		t.Fatalf("关闭独立面板窗后不应残留归属该窗的灯箱：got=%+v", a.Overlays.Lightbox.Active)
+	}
+}
+
+type stubPanelPersistencePlugin struct {
+	id    string
+	specs []stateplugins.PluginPanelSpec
+}
+
+func (p *stubPanelPersistencePlugin) Manifest() stateplugins.BuiltinManifest {
+	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
+}
+func (p *stubPanelPersistencePlugin) Activate(stateplugins.HostContext) error { return nil }
+func (p *stubPanelPersistencePlugin) Deactivate(context.Context) error        { return nil }
+func (p *stubPanelPersistencePlugin) PanelSpecs(_ locales.Messages) []stateplugins.PluginPanelSpec {
+	return p.specs
+}
+func (p *stubPanelPersistencePlugin) BuildPanelBody(_ locales.Messages, _ stateplugins.PanelBodyReq) {
+}
+func (p *stubPanelPersistencePlugin) CleanupPanelTab(int, string)          {}
+func (p *stubPanelPersistencePlugin) PanelConsumesEscape(int, string) bool { return false }
+
+var _ stateplugins.PanelTabContributor = (*stubPanelPersistencePlugin)(nil)
+
+func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
+	dir := t.TempDir()
+	pw := prefs.NewWriter(dir, nil)
+	t.Cleanup(pw.Close)
+
+	reg := stateplugins.NewRegistry()
+	builtinPlug := &stubPanelPersistencePlugin{
+		id: "plume.test-panels",
+		specs: []stateplugins.PluginPanelSpec{
+			{Kind: "browser", Title: "浏览器", Icon: icons.Globe},
+			{Kind: "side-chat", Title: "侧边聊天", Icon: icons.MessageSquare},
+			{Kind: "subagents", Title: "子智能体", Icon: icons.Sparkles},
+			{Kind: "web-preview", Title: "交互预览", Icon: icons.Eye},
+		},
+	}
+	if err := reg.Register(builtinPlug); err != nil {
+		t.Fatal(err)
+	}
+	reg.ConfigureEnabled(func(string, bool) bool { return true })
+	if err := reg.ActivateAll(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	extSpecs := []stateplugins.PluginPanelSpec{{Kind: "ext:demo:board", Title: "外部看板", Icon: icons.Puzzle}}
+	extPlug := &stubPanelPersistencePlugin{id: "plume.test-ext-adapter", specs: extSpecs}
+	unregExt := reg.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.test-ext-adapter", Contributor: extPlug})
+
+	a := &state.App{
+		CurrentID: "s-multi",
+		Panels: state.PanelHostState{
+			PanelOpen:        true,
+			ActivePanelTabID: 6,
+			PanelTabs: []*state.PanelTab{
+				{Id: 1, Kind: state.PanelTasks},
+				{Id: 2, Kind: state.PanelTrace},
+				{Id: 3, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: "s-multi", Title: "发布计划", FilePath: filepath.Join(dir, "plan.md"), ShowSource: true}},
+				{Id: 4, Kind: state.PanelReview, Review: &statewf.ReviewPanelState{SessionID: "s-multi", CWD: dir, Title: "本轮交付", TurnKey: "s-multi:t1", SingleFile: "a.go"}},
+				{Id: 5, Kind: state.PanelTabKind("browser"), Title: "浏览器"},
+				{Id: 6, Kind: state.PanelTabKind("side-chat"), Title: "侧边聊天"},
+				{Id: 7, Kind: state.PanelTabKind("subagents"), Title: "子智能体"},
+				{Id: 8, Kind: state.PanelTabKind("ext:demo:board"), Title: "外部看板"},
+			},
+		},
+		RT: &state.Runtime{
+			Data: &state.DataHub{PrefsWriter: pw},
+			Ext:  &state.ExtensionHub{Plugins: reg},
+		},
+	}
+
+	var tracePrepared string
+	var planPrepared *statewf.PlanPanelState
+	var reviewPrepared *statewf.ReviewPanelState
+	h := &Host{
+		PanelPopoutContentHost: PanelPopoutContentHost{
+			PrepareTracePanel:  func(sid string) { tracePrepared = sid },
+			PreparePlanPanel:   func(_ string, st *statewf.PlanPanelState) { planPrepared = st },
+			PrepareReviewPanel: func(_ string, st *statewf.ReviewPanelState) { reviewPrepared = st },
+		},
+	}
+
+	// 1. 落盘保存全部内建与插件面板。
+	SyncCurrentSessionPanelPersistence(a)
+	saved := a.Prefs.PanelSessions["s-multi"]
+	if len(saved.Tabs) != 8 || saved.ActiveIdx != 5 {
+		t.Fatalf("期望落盘 8 个面板且 activeIdx=5，实际 tabs=%d activeIdx=%d", len(saved.Tabs), saved.ActiveIdx)
+	}
+
+	// 2. 模拟冷重启：外部插件尚未就绪时恢复会话，7 个立即可用面板立即还原，外部面板暂存延迟队列。
+	unregExt()
+	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
+	a.Panels.PanelTabs = nil
+	a.Panels.ActivePanelTabID = 0
+	a.Panels.PanelOpen = false
+	RestoreSessionPanelState(a, h, "s-multi")
+
+	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 7 {
+		t.Fatalf("冷启动阶段应先恢复 7 个立即可用面板，实际 open=%v tabs=%d", a.Panels.PanelOpen, len(a.Panels.PanelTabs))
+	}
+	if tracePrepared != "s-multi" || planPrepared == nil || planPrepared.Title != "发布计划" || !planPrepared.ShowSource {
+		t.Fatalf("轨迹或计划面板恢复状态不符合预期：trace=%q plan=%+v", tracePrepared, planPrepared)
+	}
+	if reviewPrepared == nil || reviewPrepared.TurnKey != "s-multi:t1" || reviewPrepared.SingleFile != "a.go" {
+		t.Fatalf("审核面板恢复状态不符合预期：review=%+v", reviewPrepared)
+	}
+	if act := a.ActivePanelTab(); act == nil || act.Kind != state.PanelTabKind("side-chat") {
+		t.Fatalf("激活标签应恢复为 side-chat，实际=%+v", act)
+	}
+
+	// 中间发生一次保存时，不得抹掉尚待外部插件加载的 ext: 持久化项。
+	SyncCurrentSessionPanelPersistence(a)
+	if len(a.Prefs.PanelSessions["s-multi"].Tabs) != 8 {
+		t.Fatalf("等待外部插件就绪期间的保存不应丢失延迟面板，实际 tabs=%d", len(a.Prefs.PanelSessions["s-multi"].Tabs))
+	}
+
+	// 3. 外部插件异步就绪后调用补恢复，ext:demo:board 自动补齐。
+	reg.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.test-ext-adapter", Contributor: extPlug})
+	if !RehydrateDeferredPluginPanels(a, h, "s-multi") {
+		t.Fatal("外部插件就绪后 RehydrateDeferredPluginPanels 应返回 true")
+	}
+	if len(a.Panels.PanelTabs) != 8 || a.Panels.PanelTabs[7].Kind != state.PanelTabKind("ext:demo:board") {
+		t.Fatalf("延迟外部插件面板应已恢复，实际 tabs=%d", len(a.Panels.PanelTabs))
+	}
+
+	// 4. 插件停用后重启恢复应安全跳过已停用内置插件面板。
+	if err := reg.SetEnabled("plume.test-panels", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
+	RestoreSessionPanelState(a, h, "s-multi")
+	for _, tab := range a.Panels.PanelTabs {
+		if tab.Kind == "browser" || tab.Kind == "side-chat" || tab.Kind == "subagents" {
+			t.Fatalf("已停用插件的面板 %q 不应被恢复", tab.Kind)
+		}
+	}
+}
+
+type localeAwarePanelPlugin struct {
+	id   string
+	kind string
+}
+
+func (p *localeAwarePanelPlugin) Manifest() stateplugins.BuiltinManifest {
+	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
+}
+func (p *localeAwarePanelPlugin) Activate(stateplugins.HostContext) error { return nil }
+func (p *localeAwarePanelPlugin) Deactivate(context.Context) error        { return nil }
+func (p *localeAwarePanelPlugin) PanelSpecs(m locales.Messages) []stateplugins.PluginPanelSpec {
+	title := "外部看板"
+	if m.EnvToggleLabel() == locales.In("en").EnvToggleLabel() {
+		title = "External Board"
+	}
+	return []stateplugins.PluginPanelSpec{{Kind: p.kind, Title: title, Icon: icons.Puzzle}}
+}
+func (p *localeAwarePanelPlugin) BuildPanelBody(_ locales.Messages, _ stateplugins.PanelBodyReq) {}
+func (p *localeAwarePanelPlugin) CleanupPanelTab(int, string)                                    {}
+func (p *localeAwarePanelPlugin) PanelConsumesEscape(int, string) bool                           { return false }
+
+func TestPanelPersistenceFallbackHomeLocaleAndMultiSessionRehydrate(t *testing.T) {
+	dir := t.TempDir()
+	pw := prefs.NewWriter(dir, nil)
+	t.Cleanup(pw.Close)
+
+	reg := stateplugins.NewRegistry()
+	extPlug := &localeAwarePanelPlugin{id: "plume.locale-ext", kind: "ext:locale:board"}
+
+	a := &state.App{
+		CurrentID: "s-bg",
+		Host: state.HostBridgeState{
+			ChosenLocale: func() string { return "en" },
+		},
+		Panels: state.PanelHostState{
+			PanelOpen:        true,
+			ActivePanelTabID: 1,
+			PanelTabs: []*state.PanelTab{
+				{Id: 1, Kind: state.PanelTerminal, Dir: "/tmp/fake-home", DirIsFallbackHome: true},
+			},
+			SessionPanels: map[string]*state.SessionPanelState{
+				"s-bg": {
+					Open:         true,
+					DeferredTabs: []state.SavedPanelTab{{Kind: "ext:locale:board"}},
+				},
+			},
+		},
+		RT: &state.Runtime{
+			Data: &state.DataHub{PrefsWriter: pw},
+			Ext:  &state.ExtensionHub{Plugins: reg},
+		},
+	}
+
+	// 1. 回退家目录的终端落盘时 Dir 必须留空，避免下次重启误把家目录固化为显式工作目录。
+	saved := PanelStateForSave(a, a.Panels.PanelOpen, 0, a.Panels.PanelTabs, a.Panels.ActivePanelTabID)
+	if len(saved.Tabs) != 1 || saved.Tabs[0].Dir != "" {
+		t.Fatalf("DirIsFallbackHome=true 的终端落盘 Dir 应为空，实际=%+v", saved.Tabs)
+	}
+
+	// 2. 冷启动期间切到另一个会话 s-cur 后，外部插件异步就绪时应同时补恢复后台会话 s-bg 的延迟面板，并按英语语言包取标题。
+	a.CurrentID = "s-cur"
+	reg.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.locale-ext", Contributor: extPlug})
+	if !RehydrateDeferredPluginPanels(a, &Host{}, "s-cur") {
+		t.Fatal("外部插件就绪后应补恢复后台会话 s-bg 的延迟面板")
+	}
+	bgState := a.Panels.SessionPanels["s-bg"]
+	if bgState == nil || len(bgState.DeferredTabs) != 0 || len(bgState.Tabs) != 1 {
+		t.Fatalf("后台会话 s-bg 延迟面板应已补恢复并清空队列，实际=%+v", bgState)
+	}
+	if bgState.Tabs[0].Title != "External Board" {
+		t.Fatalf("插件面板恢复标题应跟随活跃语言包 en，实际=%q", bgState.Tabs[0].Title)
 	}
 }

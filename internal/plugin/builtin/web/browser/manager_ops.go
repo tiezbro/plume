@@ -3,6 +3,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -213,7 +214,7 @@ func (m *Manager) CloseTab(sessionID, tabID string) error {
 // UpdateViewportNonBlocking 在 UI 主线程安全记录标签页视口与缩放配置（绝不阻塞等待建页）：
 // 立即写入内存目标视口（建页中/休眠中的标签在建页完成时自动应用），若已有活句柄则一并返回供异步应用。
 func (m *Manager) UpdateViewportNonBlocking(sessionID, tabID string, vp ViewportSpec) (TabInfo, PageHandle, bool) {
-	norm := NormalizeViewport(vp)
+	defaultZoom := m.defaultViewport().Zoom
 	sid := normalizeSessionID(sessionID)
 	m.mu.Lock()
 	pool := m.sessions[sid]
@@ -230,7 +231,7 @@ func (m *Manager) UpdateViewportNonBlocking(sessionID, tabID string, vp Viewport
 		m.mu.Unlock()
 		return TabInfo{}, nil, false
 	}
-	t.viewport = norm
+	t.viewport = preserveZoomIfUnset(vp, t.viewport.Zoom, defaultZoom)
 	info, h := tabToInfoLocked(pool, t)
 	cb := m.onChange
 	m.mu.Unlock()
@@ -245,11 +246,11 @@ func (m *Manager) UpdateViewportNonBlocking(sessionID, tabID string, vp Viewport
 
 // UpdateViewport 记录并应用标签页视口与缩放配置。
 func (m *Manager) UpdateViewport(ctx context.Context, sessionID, tabID string, vp ViewportSpec, forAgent bool) (TabInfo, error) {
-	norm := NormalizeViewport(vp)
 	info, handle, err := m.ResolveHandle(ctx, sessionID, tabID, forAgent)
 	if err != nil {
 		return TabInfo{}, err
 	}
+	norm := preserveZoomIfUnset(vp, info.Viewport.Zoom, m.defaultViewport().Zoom)
 	if err := handle.SetViewport(ctx, norm); err != nil {
 		return TabInfo{}, err
 	}
@@ -514,8 +515,8 @@ func paceBatchVisualStep(ctx context.Context, h PageHandle, curAction, nextActio
 
 // runWaitForCondition 按 50ms 周期轮询条件是否就绪（支持 ctx 随时取消），命中即立刻放行。
 func runWaitForCondition(ctx context.Context, h PageHandle, req ActRequest) (ActOutcome, error) {
-	if req.Selector == "" && strings.TrimSpace(req.Text) == "" {
-		return ActOutcome{OK: false, Message: "wait_for requires selector or text"}, nil
+	if req.Selector == "" && req.Ref == "" && strings.TrimSpace(req.Text) == "" {
+		return ActOutcome{OK: false, Message: "wait_for requires ref, selector, or text"}, nil
 	}
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
@@ -564,4 +565,71 @@ func runWaitForCondition(ctx context.Context, h PageHandle, req ActRequest) (Act
 			}
 		}
 	}
+}
+
+func (m *Manager) defaultViewport() ViewportSpec {
+	zoom := 1.0
+	if m.settings != nil {
+		zoom = m.settings.Get().DefaultZoom
+	}
+	return NormalizeViewport(ViewportSpec{Zoom: zoom})
+}
+
+// RecordPopupLoginResult 记录登录弹窗关闭后的回写结果并同步来源页元数据与 UI 通知。
+func (m *Manager) RecordPopupLoginResult(sessionID, tabID string, res PopupLoginResult) {
+	sid := normalizeSessionID(sessionID)
+	m.mu.Lock()
+	var cb func()
+	if pool := m.sessions[sid]; pool != nil {
+		if t := findTabLocked(pool, tabID); t != nil {
+			cp := res
+			t.lastPopupLogin = &cp
+			if u := strings.TrimSpace(res.OpenerURL); u != "" && !strings.HasPrefix(u, LocalScheme+"://") {
+				t.url = u
+			}
+			if title := strings.TrimSpace(res.OpenerTitle); title != "" {
+				t.title = title
+			}
+			cb = m.onChange
+		}
+	}
+	m.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// LastPopupLoginResult 返回指定标签页最近一次登录弹窗回写结果快照。
+func (m *Manager) LastPopupLoginResult(sessionID, tabID string) (PopupLoginResult, bool) {
+	sid := normalizeSessionID(sessionID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pool := m.sessions[sid]; pool != nil {
+		if t := findTabLocked(pool, tabID); t != nil && t.lastPopupLogin != nil {
+			return *t.lastPopupLogin, true
+		}
+	}
+	return PopupLoginResult{}, false
+}
+
+// settleNavigationAfterAct 在导航类动作（back/forward/reload）或触发加载/换页的 click/press 后等待页面稳定。
+func settleNavigationAfterAct(ctx context.Context, mgr *Manager, h PageHandle, action, beforeURL string, mayNavigate bool) (PageSnapshot, bool, error) {
+	if mgr == nil || h == nil {
+		return PageSnapshot{}, false, nil
+	}
+	needsSettle := action == "back" || action == "forward" || action == "reload"
+	if !needsSettle && (action == "click" || action == "press") {
+		needsSettle = h.IsLoading() || strings.TrimSpace(h.URL()) != strings.TrimSpace(beforeURL)
+		if !needsSettle && mayNavigate {
+			needsSettle = probeAsyncNavigationStart(ctx, h, beforeURL)
+		}
+	}
+	if !needsSettle {
+		return PageSnapshot{}, false, nil
+	}
+	snap, err := mgr.WaitStable(ctx, h, time.Duration(DefaultStableWaitMs)*time.Millisecond)
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return snap, true, err
+	}
+	return snap, true, nil
 }

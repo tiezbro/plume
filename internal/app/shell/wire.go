@@ -41,6 +41,7 @@ import (
 	sidebarrail "plume/internal/app/sidebar/rail"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
 )
@@ -101,6 +102,7 @@ func bindVar1[A any](s *state.App, fn func(*state.App, ...A)) func(...A) {
 // wireHosts 按固定顺序一次性装配全部垂直域 Host、浮层构建器与运行时宿主回调。
 func (a *app) wireHosts() {
 	s := &a.App
+	s.Host.OpenURL = a.openURL
 	a.wireSettingsHosts()
 	a.wirePanelHosts()
 	a.wireSidebarHosts()
@@ -469,7 +471,12 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			ResetPanelHeaderTransient:  bind0(s, panelframe.ResetPanelHeaderTransient),
 		},
 		PanelPopoutContentHost: deskwin.PanelPopoutContentHost{
-			LoadFilePreview:         func(st *state.PreviewPanelState) { panelpreview.LoadFilePreview(s, &a.panels.preview, st) },
+			LoadFilePreview: func(st *state.PreviewPanelState) { panelpreview.LoadFilePreview(s, &a.panels.preview, st) },
+			PreparePlanPanel: func(sid string, st *statewf.PlanPanelState) {
+				panelplan.PrepareRestoredPlanPanel(s, &a.panels.plan, sid, st)
+			},
+			PrepareReviewPanel:      func(sid string, st *statewf.ReviewPanelState) { panelpreview.PrepareRestoredReviewPanel(s, sid, st) },
+			PrepareTracePanel:       func(sid string) { panelframe.PrepareRestoredTracePanel(s, &a.panels.frame, sid) },
 			PreviewRelPath:          bind1R(s, panelpreview.PreviewRelPath),
 			RebindFilesPanel:        bind4H(s, &a.panels.files, panelfiles.RebindFilesPanel),
 			RefreshGitPanel:         func(st *state.GitPanelState) { panelgit.RefreshGitPanel(s, &a.panels.git, st) },

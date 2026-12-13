@@ -33,11 +33,12 @@ func (a *view) enqueueApproval(req agent.ApprovalRequest, respCh chan agent.Appr
 	}
 	a.Overlays.Approvals = append(a.Overlays.Approvals, pa)
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
-	if a.Host.NotifyDesktop != nil {
-		if targetID, ok := a.ResolveDesktopNotifySessionID(req.SessionID); ok {
-			a.Host.NotifyDesktop(targetID, locales.NotifyDesktopApprovalTitle(), cmp.Or(strings.TrimSpace(req.Title), strings.TrimSpace(req.Summary)))
-		}
-	}
+	a.NotifyApprovalDesktop(
+		req.SessionID,
+		cmp.Or(strings.TrimSpace(req.CallID), strings.TrimSpace(req.ID)),
+		locales.NotifyDesktopApprovalTitle(),
+		cmp.Or(strings.TrimSpace(req.Title), strings.TrimSpace(req.Summary)),
+	)
 }
 
 func (a *view) removeApprovalAt(i int, id string) {

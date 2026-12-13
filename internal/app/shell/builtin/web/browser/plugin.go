@@ -90,6 +90,7 @@ type Plugin struct {
 	popoutState                                                          map[int]bool // tabID -> 上一帧是否独立窗（变化时卸载该会话句柄按新工厂重建）
 	viewportMenuOpen                                                     bool
 	viewportAnchor                                                       ui.Element
+	vpCustomWSig, vpCustomHSig                                           *ui.Signal[string]
 	inspectActive                                                        bool
 	inspectCard                                                          *InspectCapture
 	inspectSession                                                       string
@@ -121,10 +122,15 @@ func New(a *state.App, h *Host) *Plugin {
 		addrEls:       map[string]*ui.Element{},
 		emptyAddrEls:  map[string]*ui.Element{},
 		popoutState:   map[int]bool{},
+		vpCustomWSig:  ui.NewSignal("1280"),
+		vpCustomHSig:  ui.NewSignal("800"),
 	}
 	p.driver = NewMyGoDriver(a, sh.MainWindow, p.openBackgroundTab, p.notifyLocalUI)
 	p.driver.onPageMeta = p.onPageMetaChanged
 	p.mgr = domain.NewManager(p.driver, st)
+	p.driver.onPopupLogin = func(sessionID, tabID string, res domain.PopupLoginResult) {
+		p.mgr.RecordPopupLoginResult(sessionID, tabID, res)
+	}
 	p.mgr.SetOnChange(p.requestRepaint)
 	p.mgr.SetRevokeCallbacks(RevokeLocalHTMLByTab, RevokeLocalHTMLBySession, RevokeAllLocalHTML)
 	p.driver.SetApprovedOriginChecker(p.mgr.IsOriginApproved)

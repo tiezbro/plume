@@ -5,6 +5,8 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -13,7 +15,10 @@ import (
 
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/core/skinstudio"
+	"plume/internal/core/workspace/filechanges"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -27,6 +32,8 @@ type (
 	StartPaneLinkItem       = statewf.StartPaneLinkItem
 	StartPaneRailPageItem   = statewf.StartPaneRailPageItem
 	StartPanePluginSnapshot = statewf.StartPanePluginSnapshot
+	PlanPanelState          = statewf.PlanPanelState
+	ReviewPanelState        = statewf.ReviewPanelState
 )
 
 // PluginPanelMeta 缓存动态插件面板在停用或重连前的最后展示元信息（主线程独占，零锁）。
@@ -35,13 +42,16 @@ type PluginPanelMeta struct {
 	Icon  *ui.SVG
 }
 
-// SessionPanelState 在内存中保留每个会话的常驻面板（终端/文件树/预览/Git），切会话或分屏切焦时不重建，
+// SessionPanelState 在内存中保留每个会话的常驻面板（含内建与插件标签），切会话或分屏切焦时不重建，
 // 右侧单面板在切焦时直接按当前聚焦会话恢复其展开态、宽度、堆叠比例与标签页列表。
 type SessionPanelState struct {
 	Open, Maximized                bool
 	Width, VerticalShare           float32
 	Tabs                           []*PanelTab
 	ActiveTabID                    int
+	DeferredTabs                   []SavedPanelTab
+	DeferredOpen                   bool
+	DeferredActive                 string
 	VertDragActive                 bool
 	VertDragStartH, VertDragDeltaY float32
 }
@@ -116,6 +126,7 @@ type PanelTab struct {
 	Number             int
 	Gen                int
 	Dir                string
+	DirIsFallbackHome  bool
 	Term               *terminal.Terminal
 	Title              string
 	Icon               *ui.SVG
@@ -294,6 +305,154 @@ func (a *App) DropActiveStartTab() {
 }
 
 // ActivePanelTab 返回当前激活的右侧面板标签页（越界时回退到首标签）。
+// DeliveryTurnPrefix 提取交付轮次键中跨重启稳定的「delivery-t<N>-」前缀，规避内存消息自增 ID 重启后漂移。
+func DeliveryTurnPrefix(turnKey string) string {
+	idx := strings.Index(turnKey, "delivery-t")
+	if idx < 0 {
+		return ""
+	}
+	rest := turnKey[idx+len("delivery-t"):]
+	dash := strings.IndexByte(rest, '-')
+	if dash <= 0 {
+		return ""
+	}
+	return "delivery-t" + rest[:dash+1]
+}
+
+// RestoredReviewInputs 封装在 UI 主线程采集好的审核面板补算输入，供后台协程安全执行而不触碰 App 主线程字段。
+type RestoredReviewInputs struct {
+	SessionID string
+	CWD       string
+	TurnKey   string
+	mgr       *filechanges.Manager
+	store     *session.Store
+	uiRefs    []*llm.FileChangeRef
+}
+
+// CaptureRestoredReviewInputs 在 UI 主线程捕获离线审核面板补算所需的不可变句柄与当前视图变更引用。
+func (a *App) CaptureRestoredReviewInputs(sessionID, cwd, turnKey string) RestoredReviewInputs {
+	if a == nil || sessionID == "" {
+		return RestoredReviewInputs{}
+	}
+	in := RestoredReviewInputs{
+		SessionID: sessionID,
+		CWD:       cwd,
+		TurnKey:   turnKey,
+		mgr:       a.AgentRuntime.Workflow.FileChanges,
+	}
+	if a.RT != nil && a.RT.Data != nil {
+		in.store = a.RT.Data.Store
+	}
+	if v := a.Views[sessionID]; v != nil && len(v.Messages) > 0 {
+		in.uiRefs = collectRefsFromChatMessages(v.Messages, parseDeliveryTurnNum(turnKey))
+	}
+	return in
+}
+
+// BuildRestoredReviewSummary 在重启恢复审核变更面板且视口交付卡未水合时，利用已捕获引用或持久化消息库补算目标轮次文件摘要。
+func BuildRestoredReviewSummary(in RestoredReviewInputs) filechanges.Summary {
+	if in.SessionID == "" || in.mgr == nil {
+		return filechanges.Summary{}
+	}
+	if len(in.uiRefs) > 0 {
+		return in.mgr.CollectTurnSummary(in.SessionID, in.CWD, in.uiRefs)
+	}
+	if in.store != nil {
+		if stored, err := in.store.Messages(context.Background(), in.SessionID); err == nil && len(stored) > 0 {
+			if refs := collectRefsFromLLMMessages(stored, parseDeliveryTurnNum(in.TurnKey)); len(refs) > 0 {
+				return in.mgr.CollectTurnSummary(in.SessionID, in.CWD, refs)
+			}
+		}
+	}
+	return filechanges.Summary{}
+}
+
+func parseDeliveryTurnNum(turnKey string) int {
+	if pref := DeliveryTurnPrefix(turnKey); pref != "" {
+		numStr := strings.TrimSuffix(strings.TrimPrefix(pref, "delivery-t"), "-")
+		if n, err := strconv.Atoi(numStr); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func collectRefsFromChatMessages(msgs []*ChatMessage, wantTurn int) []*llm.FileChangeRef {
+	turn := 0
+	var matched, latest []*llm.FileChangeRef
+	var cur []*llm.FileChangeRef
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		if wantTurn > 0 && turn == wantTurn {
+			matched = append([]*llm.FileChangeRef(nil), cur...)
+		}
+		latest = append([]*llm.FileChangeRef(nil), cur...)
+		cur = nil
+	}
+	for _, m := range msgs {
+		if m == nil {
+			continue
+		}
+		if m.Mine && m.Delivery == nil && m.Peer == nil {
+			flush()
+			turn++
+			continue
+		}
+		if m.FileChanges != nil && (len(m.FileChanges.IDs) > 0 || m.FileChanges.Warning != "") {
+			cur = append(cur, m.FileChanges)
+		}
+		for _, tc := range m.ToolCalls {
+			if tc != nil && tc.Changes != nil && (len(tc.Changes.IDs) > 0 || tc.Changes.Warning != "") {
+				cur = append(cur, tc.Changes)
+			}
+		}
+	}
+	flush()
+	if len(matched) > 0 {
+		return matched
+	}
+	return latest
+}
+
+func collectRefsFromLLMMessages(msgs []llm.Message, wantTurn int) []*llm.FileChangeRef {
+	turn := 0
+	var matched, latest []*llm.FileChangeRef
+	var cur []*llm.FileChangeRef
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		if wantTurn > 0 && turn == wantTurn {
+			matched = append([]*llm.FileChangeRef(nil), cur...)
+		}
+		latest = append([]*llm.FileChangeRef(nil), cur...)
+		cur = nil
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		if m.Role == llm.RoleUser && !m.IsToolResultOnly() && !m.Synthetic && !m.MidTurn && !m.Steered {
+			flush()
+			turn++
+			continue
+		}
+		if m.FileChanges != nil && (len(m.FileChanges.IDs) > 0 || m.FileChanges.Warning != "") {
+			cur = append(cur, m.FileChanges)
+		}
+		for j := range m.Content {
+			if c := m.Content[j].Changes; c != nil && (len(c.IDs) > 0 || c.Warning != "") {
+				cur = append(cur, c)
+			}
+		}
+	}
+	flush()
+	if len(matched) > 0 {
+		return matched
+	}
+	return latest
+}
+
 func (a *App) ActivePanelTab() *PanelTab {
 	for _, tab := range a.Panels.PanelTabs {
 		if tab.Id == a.Panels.ActivePanelTabID {

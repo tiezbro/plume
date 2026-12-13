@@ -24,6 +24,8 @@ const (
 
 type snapshotEntry struct {
 	content *string
+	raw     []byte // 图片采样时的原始字节；nil 表示不存在
+	isImage bool
 	skipped string // 非空表示因超限/二进制/密钥跳过采样
 	warn    string // 仅在命令前后确认该路径确有改动时再上报，避免无关脏 .env/大文件污染整轮交付卡
 	stat    *FileIdentity
@@ -151,13 +153,13 @@ func (o *CommandObserver) Finish(ctx context.Context) *llm.FileChangeRef {
 			continue
 		}
 		if !hadBefore {
-			// 启动前未修改的文件：从固定命令前 HEAD 提交取原文（若当时不存在则视作新建 nil）。
-			headText, headBytes, headWarn := readGitHeadContent(ctx, o.repoRoot, o.headSHA, rel, abs, o.dataDir)
+			// 启动前未修改的文件：从固定命令前 HEAD 提交取原文或图片字节（若当时不存在则视作新建 nil）。
+			headEnt, headBytes, headWarn := readGitHeadContent(ctx, o.repoRoot, o.headSHA, rel, abs, o.dataDir)
 			if headWarn != "" {
 				o.warnings = append(o.warnings, headWarn)
 				continue
 			}
-			beforeEnt = snapshotEntry{content: headText}
+			beforeEnt = headEnt
 			total += headBytes
 		}
 		if afterWarn != "" {
@@ -172,10 +174,23 @@ func (o *CommandObserver) Finish(ctx context.Context) *llm.FileChangeRef {
 			o.warnings = append(o.warnings, "命令变更总量超过 16 MiB，其余改动未完整记录")
 			break
 		}
-		if equalStrPtr(beforeEnt.content, afterEnt.content) {
-			continue
+		var (
+			id  string
+			err error
+		)
+		if beforeEnt.isImage || afterEnt.isImage || IsPreviewableImagePath(abs) {
+			beforeRaw := snapshotEntryBytes(beforeEnt)
+			afterRaw := snapshotEntryBytes(afterEnt)
+			if equalBytesPtr(beforeRaw, afterRaw) {
+				continue
+			}
+			id, err = o.store.RecordImage(o.sessionID, abs, beforeRaw, afterRaw, SourceCommand, beforeEnt.stat, afterEnt.stat)
+		} else {
+			if equalStrPtr(beforeEnt.content, afterEnt.content) {
+				continue
+			}
+			id, err = o.store.Record(o.sessionID, abs, beforeEnt.content, afterEnt.content, SourceCommand, beforeEnt.stat, afterEnt.stat)
 		}
-		id, err := o.store.Record(o.sessionID, abs, beforeEnt.content, afterEnt.content, SourceCommand, beforeEnt.stat, afterEnt.stat)
 		if err != nil {
 			o.warnings = append(o.warnings, "保存命令文件快照失败")
 			continue
@@ -276,34 +291,61 @@ func sampleFileForObservation(repoRoot, abs, dataDir string) (snapshotEntry, int
 		return snapshotEntry{skipped: "err", stat: id}, 0, ""
 	}
 	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		if IsPreviewableImagePath(abs) {
+			return snapshotEntry{raw: raw, isImage: true, stat: id}, int64(len(raw)), ""
+		}
 		return snapshotEntry{skipped: "binary", stat: id}, 0, "涉及二进制文件，未保存快照"
+	}
+	if IsPreviewableImagePath(abs) {
+		return snapshotEntry{raw: raw, isImage: true, stat: id}, int64(len(raw)), ""
 	}
 	s := string(raw)
 	return snapshotEntry{content: &s, stat: id}, int64(len(raw)), ""
 }
 
-func readGitHeadContent(ctx context.Context, dir, headSHA, rel, abs, dataDir string) (*string, int64, string) {
+func snapshotEntryBytes(ent snapshotEntry) []byte {
+	if ent.isImage {
+		return ent.raw
+	}
+	if ent.content == nil {
+		return nil
+	}
+	return []byte(*ent.content)
+}
+
+func readGitHeadContent(ctx context.Context, dir, headSHA, rel, abs, dataDir string) (snapshotEntry, int64, string) {
 	if headSHA == "" {
-		return nil, 0, ""
+		return snapshotEntry{}, 0, ""
 	}
 	if workspace.IsSecretPath(abs) || (dataDir != "" && workspace.IsDataDirPath(dataDir, abs)) {
-		return nil, 0, "涉及敏感凭据文件，未保存快照"
+		return snapshotEntry{}, 0, "涉及敏感凭据文件，未保存快照"
 	}
 	// 先确认该路径在命令前 HEAD 提交中是否存在（--literal-pathspecs 避免文件名含通配符误匹配）。
 	treeOut, err := gitutil.RunSafeReadLimited(ctx, dir, 64*1024, "--literal-pathspecs", "ls-tree", "-z", headSHA, "--", rel)
 	if err != nil || strings.TrimSpace(treeOut) == "" {
-		return nil, 0, ""
+		return snapshotEntry{}, 0, ""
+	}
+	if IsPreviewableImagePath(abs) {
+		raw, err := gitutil.RunSafeReadLimited(ctx, dir, MaxObservedFileBytes+1, "cat-file", "blob", headSHA+":"+rel)
+		if err != nil {
+			return snapshotEntry{}, 0, "涉及超过 2 MiB 或不可读的历史文件，未保存快照"
+		}
+		if int64(len(raw)) > MaxObservedFileBytes {
+			return snapshotEntry{}, 0, "涉及超过 2 MiB 的大文件，未保存快照"
+		}
+		b := []byte(raw)
+		return snapshotEntry{raw: b, isImage: true}, int64(len(b)), ""
 	}
 	// 隔离视图已压空全部仓库外部过滤器，--filters 仅应用 Git 内置换行/编码转换，避免 CRLF 误报。
 	raw, err := gitutil.RunSafeReadLimited(ctx, dir, MaxObservedFileBytes+1, "cat-file", "--filters", headSHA+":"+rel)
 	if err != nil {
-		return nil, 0, "涉及超过 2 MiB 或不可读的历史文件，未保存快照"
+		return snapshotEntry{}, 0, "涉及超过 2 MiB 或不可读的历史文件，未保存快照"
 	}
 	if int64(len(raw)) > MaxObservedFileBytes {
-		return nil, 0, "涉及超过 2 MiB 的大文件，未保存快照"
+		return snapshotEntry{}, 0, "涉及超过 2 MiB 的大文件，未保存快照"
 	}
 	if strings.IndexByte(raw, 0) >= 0 || !utf8.ValidString(raw) {
-		return nil, 0, "涉及二进制文件，未保存快照"
+		return snapshotEntry{}, 0, "涉及二进制文件，未保存快照"
 	}
-	return &raw, int64(len(raw)), ""
+	return snapshotEntry{content: &raw}, int64(len(raw)), ""
 }

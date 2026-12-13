@@ -72,6 +72,7 @@ func (m *Manager) Settings() *SettingsStore { return m.settings }
 func (m *Manager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab bool, fromAgent bool) (PreparedOpenTab, error) {
 	sid := normalizeSessionID(sessionID)
 	urlKey := CanonicalURLKey(target.URL)
+	defaultVP := m.defaultViewport()
 
 	m.mu.Lock()
 	if m.driver == nil {
@@ -111,11 +112,14 @@ func (m *Manager) PrepareOpenTab(sessionID string, target ResolvedTarget, newTab
 			target:    target,
 			url:       target.URL,
 			title:     target.DisplayLabel,
-			viewport:  NormalizeViewport(ViewportSpec{}),
+			viewport:  defaultVP,
 		}
 		pool.tabs = append(pool.tabs, tab)
 		createdNewTab = true
 	} else {
+		if CanonicalURLKey(tab.url) != urlKey {
+			tab.lastPopupLogin = nil
+		}
 		tab.target = target
 		tab.url = target.URL
 		if tab.title == "" {

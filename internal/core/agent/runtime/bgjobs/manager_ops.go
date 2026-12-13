@@ -203,6 +203,50 @@ func (m *Manager) List(sessionID string) []JobSnapshot {
 	return out
 }
 
+// ListRunning 返回全局所有仍处于运行或停止中状态的独立后台任务快照（含后台 bash 与 monitor）。
+func (m *Manager) ListRunning() []JobSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	var list []*jobEntry
+	for _, e := range m.jobs {
+		e.mu.Lock()
+		active := e.finishedAt == nil && (e.status == StatusRunning || e.status == StatusStopping)
+		e.mu.Unlock()
+		if active {
+			list = append(list, e)
+		}
+	}
+	m.mu.Unlock()
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]JobSnapshot, 0, len(list))
+	for _, e := range list {
+		out = append(out, e.snapshot())
+	}
+	return out
+}
+
+// HasAnyRunning 快速报告全局是否存在仍在运行的独立后台任务（供防休眠策略与撤销锁核验复用）。
+func (m *Manager) HasAnyRunning() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.jobs {
+		e.mu.Lock()
+		active := e.finishedAt == nil && (e.status == StatusRunning || e.status == StatusStopping)
+		e.mu.Unlock()
+		if active {
+			return true
+		}
+	}
+	return false
+}
+
 // PendingCount 返回会阻塞会话进入 idle 的非 standing 运行中后台任务数（dev server 与 monitor 不计数）。
 func (m *Manager) PendingCount(sessionID string) int {
 	m.mu.Lock()

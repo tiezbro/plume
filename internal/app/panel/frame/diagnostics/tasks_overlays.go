@@ -216,7 +216,12 @@ func buildFullLogModal(st *statediag.JobsPanelState, host TasksHost, bridge *tas
 								ui.Text(func() string {
 									_ = bridge.rev.Get()
 									return st.FullLogText
-								}).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.LineHeight(1.45), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.CodeFg })))
+								}).Selectable().Style(
+									s.Font("monospace"),
+									s.FontSize(theme.FontLabel),
+									s.LineHeight(1.45),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.CodeFg })),
+								)
 							default:
 								ui.Text(locales.DiagNoOutput).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 							}

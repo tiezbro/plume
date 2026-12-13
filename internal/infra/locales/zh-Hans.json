@@ -8949,5 +8949,15 @@
   "sidebarNavGalleryDesc": "AI 生图作品相册与改图",
   "sidebarNavPullRequestsDesc": "代码托管 PR 列表与审查",
   "sidebarNavSSHDesc": "远程服务器监控与终端会话",
-  "sidebarNavPluginDesc": "插件独立工作台页面"
+  "sidebarNavPluginDesc": "插件独立工作台页面",
+  "trayShowWindow": "显示 Plume",
+  "trayHideWindow": "隐藏 Plume",
+  "settingsKeepAwakePolicyTitle": "防休眠策略",
+  "settingsKeepAwakePolicyDetail": "覆盖正在生成的对话与活跃后台任务，可按需同时阻止屏幕息屏",
+  "settingsKeepAwakeSystem": "仅防系统休眠",
+  "settingsKeepAwakeDisplay": "防休眠且保持亮屏",
+  "browserViewportCustom": "自定义尺寸",
+  "browserViewportApply": "应用",
+  "browserSettingsDefaultZoom": "默认缩放比例",
+  "browserSettingsDefaultZoomDesc": "新建内置浏览器标签页时采用的初始缩放比例"
 }

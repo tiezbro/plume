@@ -41,24 +41,29 @@ func KnownEditorDisplayName(id string) string {
 	return id
 }
 
-// DetectedEditor 表示探测到的本机代码编辑器，供设置页与文件签右键菜单共用。
+// DetectedEditor 表示探测到的本机外部打开目标（代码编辑器、终端应用或记事本），供设置页与文件签右键菜单共用。
 type DetectedEditor struct {
-	ID       string
-	Name     string
-	AppName  string
-	AppPath  string
-	Cmd      string
-	MenuIcon ui.MenuIcon
-	Bitmap   *ui.Bitmap
+	ID             string
+	Name           string
+	AppName        string
+	AppPath        string
+	Cmd            string
+	IsTerminal     bool
+	SkipAutoSelect bool
+	MenuIcon       ui.MenuIcon
+	Bitmap         *ui.Bitmap
 }
 
 type editorCandidateDef struct {
-	id      string
-	name    string
-	appName string
-	cmds    []string
-	macApps []string
-	winExes []string
+	id             string
+	name           string
+	appName        string
+	cmds           []string
+	macApps        []string
+	winExes        []string
+	isTerminal     bool
+	skipAutoSelect bool
+	onlyOS         string
 }
 
 var knownEditorDefs = []editorCandidateDef{
@@ -75,7 +80,37 @@ var knownEditorDefs = []editorCandidateDef{
 	},
 	{id: "goland", name: "GoLand", appName: "GoLand", cmds: []string{"goland"}, macApps: []string{"/Applications/GoLand.app"}},
 	{id: "webstorm", name: "WebStorm", appName: "WebStorm", cmds: []string{"webstorm"}, macApps: []string{"/Applications/WebStorm.app"}},
-	{id: "xcode", name: "Xcode", appName: "Xcode", cmds: []string{"xed"}, macApps: []string{"/Applications/Xcode.app"}},
+	{id: "xcode", name: "Xcode", appName: "Xcode", cmds: []string{"xed"}, macApps: []string{"/Applications/Xcode.app"}, onlyOS: "darwin"},
+	// 常见终端应用（按目录打开，传入文件时自动切至父目录）。
+	{id: "ghostty", name: "Ghostty", appName: "Ghostty", cmds: []string{"ghostty"}, macApps: []string{"/Applications/Ghostty.app"}, isTerminal: true},
+	{id: "warp", name: "Warp", appName: "Warp", cmds: []string{"warp"}, macApps: []string{"/Applications/Warp.app"}, winExes: []string{`Programs\Warp\warp.exe`}, isTerminal: true},
+	{id: "iterm2", name: "iTerm2", appName: "iTerm", macApps: []string{"/Applications/iTerm.app"}, isTerminal: true, onlyOS: "darwin"},
+	{
+		id:         "wezterm",
+		name:       "WezTerm",
+		appName:    "WezTerm",
+		cmds:       []string{"wezterm"},
+		macApps:    []string{"/Applications/WezTerm.app"},
+		winExes:    []string{`WezTerm\wezterm-gui.exe`},
+		isTerminal: true,
+	},
+	{id: "terminal", name: "Terminal", appName: "Terminal", macApps: []string{"/System/Applications/Utilities/Terminal.app"}, isTerminal: true, onlyOS: "darwin"},
+	{
+		id:         "windows-terminal",
+		name:       "Windows Terminal",
+		appName:    "Windows Terminal",
+		cmds:       []string{"wt", "wt.exe"},
+		winExes:    []string{`Microsoft\WindowsApps\wt.exe`},
+		isTerminal: true,
+		onlyOS:     "windows",
+	},
+	{id: "kitty", name: "Kitty", appName: "kitty", cmds: []string{"kitty"}, isTerminal: true, onlyOS: "linux"},
+	{id: "alacritty", name: "Alacritty", appName: "Alacritty", cmds: []string{"alacritty"}, isTerminal: true, onlyOS: "linux"},
+	{id: "gnome-terminal", name: "GNOME Terminal", appName: "gnome-terminal", cmds: []string{"gnome-terminal"}, isTerminal: true, onlyOS: "linux"},
+	{id: "konsole", name: "Konsole", appName: "konsole", cmds: []string{"konsole"}, isTerminal: true, onlyOS: "linux"},
+	// 常见轻量文本编辑器 / 记事本（仅用户显式选用，不抢占自动默认代码编辑器）。
+	{id: "textedit", name: "TextEdit", appName: "TextEdit", macApps: []string{"/System/Applications/TextEdit.app"}, skipAutoSelect: true, onlyOS: "darwin"},
+	{id: "notepad", name: "Notepad", appName: "Notepad", cmds: []string{"notepad.exe", "notepad"}, skipAutoSelect: true, onlyOS: "windows"},
 }
 
 var (
@@ -243,6 +278,9 @@ func ScanInstalledEditors(installedPaths map[string]string) []DetectedEditor {
 	var found []DetectedEditor
 	home, _ := os.UserHomeDir()
 	for _, def := range knownEditorDefs {
+		if def.onlyOS != "" && def.onlyOS != runtime.GOOS {
+			continue
+		}
 		cmdPath := ""
 		for _, c := range def.cmds {
 			if p, err := exec.LookPath(c); err == nil && p != "" {
@@ -297,18 +335,21 @@ func ScanInstalledEditors(installedPaths map[string]string) []DetectedEditor {
 		}
 		if hasApp || cmdPath != "" {
 			found = append(found, DetectedEditor{
-				ID:      def.id,
-				Name:    def.name,
-				AppName: def.appName,
-				AppPath: appPath,
-				Cmd:     cmdPath,
+				ID:             def.id,
+				Name:           def.name,
+				AppName:        def.appName,
+				AppPath:        appPath,
+				Cmd:            cmdPath,
+				IsTerminal:     def.isTerminal,
+				SkipAutoSelect: def.skipAutoSelect,
 			})
 		}
 	}
 	return found
 }
 
-// SelectPreferredEditor 在给定列表中选择偏好编辑器；自动或未安装时选首项，显式 reveal 时不选。
+// SelectPreferredEditor 在给定列表中选择偏好外部打开目标；
+// 显式指定 ID 时支持选中终端与记事本；自动模式或偏好未安装时仅回退至常规代码编辑器，绝不自动把文件交给终端或记事本。
 func SelectPreferredEditor(editors []DetectedEditor, preference string) (DetectedEditor, bool) {
 	preferred := strings.TrimSpace(preference)
 	if preferred == PreferredEditorReveal || len(editors) == 0 {
@@ -321,7 +362,12 @@ func SelectPreferredEditor(editors []DetectedEditor, preference string) (Detecte
 			}
 		}
 	}
-	return editors[0], true
+	for _, editor := range editors {
+		if !editor.IsTerminal && !editor.SkipAutoSelect {
+			return editor, true
+		}
+	}
+	return DetectedEditor{}, false
 }
 
 // PreferredEditorFor 供打开文件时选择编辑器；显式 reveal 时跳过磁盘探测。
@@ -344,8 +390,11 @@ func startDetachedCommand(cmd *exec.Cmd) error {
 	return nil
 }
 
-// OpenPathInEditor 使用指定外部编辑器打开绝对路径（支持主流编辑器行号跳转）。
+// OpenPathInEditor 使用指定外部目标（代码编辑器、终端应用或记事本）打开绝对路径，支持主流编辑器行号跳转。
 func OpenPathInEditor(ed DetectedEditor, absPath string, line int) error {
+	if ed.IsTerminal {
+		return openDirInTerminalApp(ed, resolveTerminalTargetDir(absPath))
+	}
 	if ed.Cmd != "" {
 		arg := absPath
 		if line > 0 && (ed.ID == "zed" || ed.ID == "cursor" || ed.ID == "vscode" || ed.ID == "sublime") {
@@ -358,6 +407,44 @@ func OpenPathInEditor(ed DetectedEditor, absPath string, line int) error {
 	}
 	if runtime.GOOS == "darwin" && ed.AppName != "" {
 		return startDetachedCommand(exec.Command("open", "-a", ed.AppName, absPath))
+	}
+	return exec.ErrNotFound
+}
+
+func resolveTerminalTargetDir(absPath string) string {
+	clean := filepath.Clean(strings.TrimSpace(absPath))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	if info, err := os.Stat(clean); err == nil && !info.IsDir() {
+		return filepath.Dir(clean)
+	}
+	return clean
+}
+
+func openDirInTerminalApp(ed DetectedEditor, targetDir string) error {
+	if runtime.GOOS == "darwin" && ed.AppName != "" {
+		return startDetachedCommand(exec.Command("open", "-a", ed.AppName, targetDir))
+	}
+	if ed.Cmd != "" {
+		switch ed.ID {
+		case "windows-terminal":
+			return startDetachedCommand(exec.Command(ed.Cmd, "-d", targetDir))
+		case "wezterm":
+			return startDetachedCommand(exec.Command(ed.Cmd, "start", "--cwd", targetDir))
+		case "ghostty":
+			return startDetachedCommand(exec.Command(ed.Cmd, "--working-directory="+targetDir))
+		case "kitty":
+			return startDetachedCommand(exec.Command(ed.Cmd, "--directory", targetDir))
+		case "alacritty":
+			return startDetachedCommand(exec.Command(ed.Cmd, "--working-directory", targetDir))
+		case "gnome-terminal":
+			return startDetachedCommand(exec.Command(ed.Cmd, "--working-directory="+targetDir))
+		case "konsole":
+			return startDetachedCommand(exec.Command(ed.Cmd, "--workdir", targetDir))
+		default:
+			return startDetachedCommand(exec.Command(ed.Cmd, targetDir))
+		}
 	}
 	return exec.ErrNotFound
 }

@@ -561,3 +561,74 @@ func (a *App) IsSessionStewardActive(sessionID string) bool {
 	summary, err := a.RT.Data.Store.Get(context.Background(), sessionID)
 	return err == nil && summary.Steward != ""
 }
+
+// NotifyApprovalDesktop 按单次调用/请求标识去重发送桌面审批或人工请求通知，防止同一调用重入重复刷屏。
+func (a *App) NotifyApprovalDesktop(sessionID, dedupKey, title, body string) {
+	if a == nil || a.Host.NotifyDesktop == nil {
+		return
+	}
+	targetID, ok := a.ResolveDesktopNotifySessionID(sessionID)
+	if !ok {
+		return
+	}
+	key := strings.TrimSpace(dedupKey)
+	if key != "" {
+		scopedKey := targetID + "\x00" + key
+		if a.Host.NotifiedApprovalKeys == nil {
+			a.Host.NotifiedApprovalKeys = map[string]bool{}
+		}
+		if a.Host.NotifiedApprovalKeys[scopedKey] {
+			return
+		}
+		if len(a.Host.NotifiedApprovalOrder) >= 256 {
+			for _, old := range a.Host.NotifiedApprovalOrder[:64] {
+				delete(a.Host.NotifiedApprovalKeys, old)
+			}
+			a.Host.NotifiedApprovalOrder = append([]string(nil), a.Host.NotifiedApprovalOrder[64:]...)
+		}
+		a.Host.NotifiedApprovalKeys[scopedKey] = true
+		a.Host.NotifiedApprovalOrder = append(a.Host.NotifiedApprovalOrder, scopedKey)
+	}
+	a.Host.NotifyDesktop(targetID, title, body)
+}
+
+// AnyRunning 返回是否存在任意正在执行模型轮次的会话或草稿。
+func (a *App) AnyRunning() bool {
+	if a.Draft != nil && a.Draft.Cancel != nil {
+		return true
+	}
+	for _, view := range a.Views {
+		if view != nil && view.Cancel != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsKeepAwake 返回当前是否存在正在执行的对话轮次、运行中的独立后台任务或托管项目脚本。
+func (a *App) NeedsKeepAwake() bool {
+	if a == nil {
+		return false
+	}
+	if a.AnyRunning() {
+		return true
+	}
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil && a.RT.Ext.BgJobs.HasAnyRunning() {
+		return true
+	}
+	return len(a.AgentRuntime.RunningScripts) > 0
+}
+
+// SyncKeepAwake 根据防休眠策略档位与运行态（含主对话与活跃后台任务）同步系统保活锁。
+func (a *App) SyncKeepAwake() {
+	want := a.Prefs.KeepAwakeEnabled() && a.NeedsKeepAwake()
+	wantDisplay := want && a.Prefs.KeepAwakeDisplayEnabled()
+	if want == a.Host.KeepAwakeActive && wantDisplay == a.Host.KeepAwakeDisplayActive {
+		return
+	}
+	a.Host.KeepAwakeActive = want
+	a.Host.KeepAwakeDisplayActive = wantDisplay
+	if a.Host.SetKeepAwake != nil {
+		a.Host.SetKeepAwake(want, wantDisplay)
+	}
+}
