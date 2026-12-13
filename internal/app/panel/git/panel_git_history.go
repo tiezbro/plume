@@ -21,6 +21,7 @@ import (
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -195,8 +196,6 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 }
 
 func (a *view) buildGitCommitRow(tabID int, st *state.GitPanelState, row gitutil.GraphRow, graphW float32, canSplitFn func() bool, now time.Time, m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	pal, panelRev := theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	commit := row.Commit
 	expandedMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.ExpandedCommit == commit.SHA }))
@@ -207,46 +206,55 @@ func (a *view) buildGitCommitRow(tabID int, st *state.GitPanelState, row gitutil
 			})
 			theme.RepaintOn(gBox, pal)
 
-			btn := ui.ButtonBase().Key(fmt.Sprintf("git-cm-row-%d-%s", tabID, commit.SHA)).Style(
-				s.Grow(1), s.MinWidth(0), s.Height(gitCommitRowHeight), s.Padding(0, 6), s.Cursor(controlCursor),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-				}),
-			).Expanded(expandedMemo.Get).Label(commit.Subject)
-
 			rel := formatGitRelativeTime(commit.Date, now, m)
 			meta := commit.Author
 			if rel != "" {
 				meta = commit.Author + " · " + rel
 			}
 			faintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
-			btn.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(commit.Subject).Style(s.FontSize(13), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })), s.SingleLine(true))
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Text(commit.ShortSHA).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(faintCol), s.SingleLine(true), s.NoShrink(true))
-							ui.Text(meta).Style(s.FontSize(11.5), s.TextColor(faintCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        fmt.Sprintf("git-cm-row-%d-%s", tabID, commit.SHA),
+				Label:      func() string { return commit.Subject },
+				Tone:       primitive.ToneGhost,
+				Radius:     primitive.RadiusBtn,
+				Height:     gitCommitRowHeight,
+				Padding:    s.Padding(0, 6),
+				Expanded:   expandedMemo.Get,
+				ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+				OnClick:    func() { a.toggleGitHistoryCommit(st, commit.SHA) },
+				Children: func(primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Text(commit.Subject).Style(
+								s.FontSize(13), s.SingleLine(true),
+								s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+							)
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+								ui.Text(commit.ShortSHA).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(faintCol), s.SingleLine(true), s.NoShrink(true))
+								ui.Text(meta).Style(s.FontSize(11.5), s.TextColor(faintCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
 						})
+						if len(commit.Refs) > 0 {
+							ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(4)).Children(func() {
+								for i := range min(2, len(commit.Refs)) {
+									ref := commit.Refs[i]
+									ui.Box().Style(
+										s.MaxWidth(132), s.Padding(1, 5), s.BorderWidth(1),
+										theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+											return s.Of(s.Radius(cur.RSM), s.Background(cur.Shell.MixOklab(cur.Card, 0.70)), s.BorderColor(cur.Line))
+										}),
+									).Tooltip(ref).Children(func() {
+										ui.Text(ref).Style(
+											s.FontSize(11.5), s.SingleLine(true),
+											s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+										)
+									})
+								}
+							})
+						}
 					})
-					if len(commit.Refs) > 0 {
-						ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(4)).Children(func() {
-							for i := range min(2, len(commit.Refs)) {
-								ref := commit.Refs[i]
-								ui.Box().Style(
-									s.MaxWidth(132), s.Padding(1, 5), s.BorderWidth(1),
-									theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-										return s.Of(s.Radius(cur.RSM), s.Background(cur.Shell.MixOklab(cur.Card, 0.70)), s.BorderColor(cur.Line))
-									}),
-								).Tooltip(ref).Children(func() {
-									ui.Text(ref).Style(s.FontSize(11.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.SingleLine(true))
-								})
-							}
-						})
-					}
-				})
+				},
 			})
-			btn.OnClick(func() { a.toggleGitHistoryCommit(st, commit.SHA) })
 		})
 
 		ui.Show(expandedMemo.Get, func() {

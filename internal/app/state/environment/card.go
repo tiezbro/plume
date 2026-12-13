@@ -10,8 +10,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -292,8 +294,6 @@ func BuildCard(m locales.Messages, st *State, host Host, stageWidth float32, sec
 }
 
 func buildCardTopHeader(r ui.Reader[theme.Palette], st *State, host Host) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	titleFn := func() string {
 		loc := strings.TrimSpace(strings.ToLower(c.Locale()))
@@ -323,37 +323,49 @@ func buildCardTopHeader(r ui.Reader[theme.Palette], st *State, host Host) {
 			s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 		)
 		// 顶部 ⋮ 显隐管理锚点按钮：严禁挂载 PressScale，避免弹出菜单微幅右抖。
-		moreBtn := ui.ButtonBase().Key("env-card-more-btn").Style(
-			s.Width(22), s.Height(22), s.NoShrink(true),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg, fg := s.Transparent, cur.InkFaint
-				if menuOpenFn() {
-					bg, fg = cur.Elevated, cur.Ink
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:              "env-card-more-btn",
+			Label:            moreLabelFn,
+			Tooltip:          moreLabelFn,
+			TooltipPlacement: theme.TooltipLeft,
+			Tone:             primitive.ToneBare,
+			Radius:           primitive.RadiusSM,
+			Width:            22,
+			Height:           22,
+			ShrinkZero:       true,
+			Align:            s.Center,
+			Justify:          s.Center,
+			Expanded:         menuOpenFn,
+			Ref:              &st.SectionsAnchor,
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					bg, fg := s.Transparent, cur.InkFaint
+					if menuOpenFn() {
+						bg, fg = cur.Elevated, cur.Ink
+					}
+					return s.Of(
+						s.Radius(cur.RSM), s.Background(bg), s.TextColor(fg),
+						s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+						s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+						theme.HoverAttr(cur.Animating),
+					)
+				}),
+			},
+			OnClick: func() {
+				wasOpen := st.SectionsMenu && !st.UsePointAnchor
+				st.CloseMenus()
+				if host.OnCloseSubMenus != nil {
+					host.OnCloseSubMenus()
 				}
-				return s.Of(
-					s.Radius(cur.RSM), s.Background(bg), s.TextColor(fg),
-					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}),
-		).Label(moreLabelFn).Expanded(menuOpenFn).Ref(&st.SectionsAnchor)
-		theme.AttachTooltip(moreBtn, moreLabelFn, theme.TooltipLeft)
-		moreBtn.OnClick(func() {
-			wasOpen := st.SectionsMenu && !st.UsePointAnchor
-			st.CloseMenus()
-			if host.OnCloseSubMenus != nil {
-				host.OnCloseSubMenus()
-			}
-			if !wasOpen {
-				st.SectionsMenu = true
-				st.UsePointAnchor = false
-				st.Touch()
-			}
-		})
-		moreBtn.Children(func() {
-			ui.Icon(icons.MoreVertical).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+				if !wasOpen {
+					st.SectionsMenu = true
+					st.UsePointAnchor = false
+					st.Touch()
+				}
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Icon(icons.MoreVertical).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+			},
 		})
 	})
 }
@@ -442,8 +454,6 @@ func buildGroup(r ui.Reader[theme.Palette], host Host, sec SectionSnapshot, with
 }
 
 func buildGroupWithReveal(r ui.Reader[theme.Palette], host Host, sec SectionSnapshot, withTopBorder bool, readReduced func() bool, reveal bool) {
-	controlCursor := theme.ControlCursor()
-
 	secID := sec.ID
 	isCollapsed := ui.NewMemo(func() bool {
 		return host.currentPrefs().IsCollapsed(secID)
@@ -461,72 +471,75 @@ func buildGroupWithReveal(r ui.Reader[theme.Palette], host Host, sec SectionSnap
 	}
 	groupEl.Children(func() {
 		ui.Box().Key("env-group-head-" + string(secID)).Style(s.Width(s.Fill)).Children(func() {
-			hoveredSig := ui.NewSignal(false)
-			btn := ui.ButtonBase().Key("env-group-toggle-"+string(secID)).Group().Style(
-				s.Width(s.Fill), s.Padding(theme.Space4, theme.Space10),
-				s.Radius(func() float32 { return r.Get().RSM }), s.Cursor(controlCursor),
-			).Label(sec.Label).Expanded(isOpen)
-			btn.OnHover(func(in bool) { hoveredSig.Set(in) })
-			btn.OnClick(func() {
-				if host.OnSavePrefs != nil {
-					host.OnSavePrefs(host.currentPrefs().ToggleCollapsed(secID))
-				}
-			})
-			hotFn := func() bool { return hoveredSig.Get() || btn.Focused() }
+			var btn ui.Element
+			// 因为 sec.Label 可能携带 MyGo i18n.Say 响应式翻译标记，必须将 string 直接传入 .Label(...) 才能在切换语言时原位更新。
+			action.RowSurface(primitive.ClickableBoxSpec{
+				Key:      "env-group-toggle-" + string(secID),
+				Tone:     primitive.ToneBare,
+				Padding:  s.Padding(theme.Space4, theme.Space10),
+				Expanded: isOpen,
+				Ref:      &btn,
+				OnClick: func() {
+					if host.OnSavePrefs != nil {
+						host.OnSavePrefs(host.currentPrefs().ToggleCollapsed(secID))
+					}
+				},
+				Children: func(st primitive.InteractiveState) {
+					hotFn := func() bool { return st.Hovered() || btn.Focused() }
 
-			rotAnim := theme.AnimateToOrJump(func() float32 {
-				if isOpen() {
-					return 90
-				}
-				return 0
-			}, ui.Animation{Duration: groupCaretAnimDur, Ease: theme.EasePlumeOut}, readReduced)
-			alphaAnim := theme.AnimateToOrJump(func() float32 {
-				if hotFn() || isCollapsed.Get() {
-					return 1
-				}
-				return 0
-			}, ui.Animation{Duration: groupCaretAnimDur, Ease: theme.EasePlumeOut, NonMotion: true}, readReduced)
+					rotAnim := theme.AnimateToOrJump(func() float32 {
+						if isOpen() {
+							return 90
+						}
+						return 0
+					}, ui.Animation{Duration: groupCaretAnimDur, Ease: theme.EasePlumeOut}, readReduced)
+					alphaAnim := theme.AnimateToOrJump(func() float32 {
+						if hotFn() || isCollapsed.Get() {
+							return 1
+						}
+						return 0
+					}, ui.Animation{Duration: groupCaretAnimDur, Ease: theme.EasePlumeOut, NonMotion: true}, readReduced)
 
-			textAttr := s.Of(
-				s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-				}),
-			)
-			btn.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
-					ui.Text(sec.Label).Style(textAttr)
-					ui.Show(func() bool { return (sec.ShowCount || isCollapsed.Get()) && sec.ItemCount > 0 }, func() {
-						ui.Box().Key("env-group-count-"+string(secID)).Style(
-							s.Padding(1, 6), s.Radius(999), s.NoShrink(true),
-							s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Elevated })),
-						).Children(func() {
-							ui.Text(strconv.Itoa(sec.ItemCount)).Style(
-								s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.FontWeight(theme.WeightMedium),
-								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-									return cur.Ink.Alpha(theme.Lerp(0.60, 0.78, cur.DarkMix))
-								})),
-								s.SingleLine(true),
-							)
-						})
-					})
-					ui.Show(func() bool { return sec.Running }, func() {
-						ui.Box().Key("env-group-running-"+string(secID)).Style(
-							s.Width(groupRunningDotSize), s.Height(groupRunningDotSize),
-							s.Radius(groupRunningDotSize/2), s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ok })), s.NoShrink(true),
-						).IgnoreInput(true)
-					})
-					ui.Spacer()
-					ui.Icon(icons.Chevron).Key("env-group-caret-"+string(secID)).Style(
-						s.Width(groupCaretSize), s.Height(groupCaretSize), s.NoShrink(true),
+					textAttr := s.Of(
+						s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupFocusWithin(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+							return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
 						}),
-						ui.LivePose(ui.AnimatedPose{Rotate: rotAnim}),
-						ui.LiveOpacity(alphaAnim),
 					)
-				})
-			})
+					ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
+						ui.Text(sec.Label).Style(textAttr)
+						ui.Show(func() bool { return (sec.ShowCount || isCollapsed.Get()) && sec.ItemCount > 0 }, func() {
+							ui.Box().Key("env-group-count-"+string(secID)).Style(
+								s.Padding(1, 6), s.Radius(999), s.NoShrink(true),
+								s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Elevated })),
+							).Children(func() {
+								ui.Text(strconv.Itoa(sec.ItemCount)).Style(
+									s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.FontWeight(theme.WeightMedium),
+									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+										return cur.Ink.Alpha(theme.Lerp(0.60, 0.78, cur.DarkMix))
+									})),
+									s.SingleLine(true),
+								)
+							})
+						})
+						ui.Show(func() bool { return sec.Running }, func() {
+							ui.Box().Key("env-group-running-"+string(secID)).Style(
+								s.Width(groupRunningDotSize), s.Height(groupRunningDotSize),
+								s.Radius(groupRunningDotSize/2), s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ok })), s.NoShrink(true),
+							).IgnoreInput(true)
+						})
+						ui.Spacer()
+						ui.Icon(icons.Chevron).Key("env-group-caret-"+string(secID)).Style(
+							s.Width(groupCaretSize), s.Height(groupCaretSize), s.NoShrink(true),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupFocusWithin(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+							}),
+							ui.LivePose(ui.AnimatedPose{Rotate: rotAnim}),
+							ui.LiveOpacity(alphaAnim),
+						)
+					})
+				},
+			}).Label(sec.Label)
 		})
 		if sec.Render != nil {
 			render := sec.Render

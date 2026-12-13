@@ -16,6 +16,7 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/image"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -197,8 +198,6 @@ func (p *Plugin) revealCardImageInFileManager(rec domain.Record) {
 }
 
 func buildCardHoverActionBar(m locales.Messages, rec domain.Record, onEdit, onDownload func()) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	ui.Row().Key("imggen-hover-acts-"+rec.ID).Style(
@@ -206,42 +205,52 @@ func buildCardHoverActionBar(m locales.Messages, rec domain.Record, onEdit, onDo
 		s.Align(s.End), s.Justify(s.SpaceBetween),
 	).PassThrough(true).Children(func() {
 		editLbl := func() string { return liveMessages(c, m).ImgGenEditBtn() }
-		editBtn := ui.ButtonBase().Key("imggen-h-edit-"+rec.ID).Group().
-			Label(editLbl).
-			Style(
-				s.Height(32), s.Padding(0, 12),
-				s.Align(s.Center), s.Cursor(controlCursor),
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     "imggen-h-edit-" + rec.ID,
+			Label:   editLbl,
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusBtn,
+			Height:  32,
+			Padding: s.Padding(0, 12),
+			Align:   s.Center,
+			ExtraStyle: []s.Attr{
 				s.Background(s.RGBA(0, 0, 0, 0.42)),
 				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.58))),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
 				theme.HoverOf(r),
-			)
-		editBtn.Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				action.AnimatedIconGroup("imggen-h-edit-ic-"+rec.ID, icons.Pencil, 14, s.RGBA(255, 255, 255, 0.96))
-				ui.Text(editLbl).Style(
-					s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
-					s.TextColor(s.RGBA(255, 255, 255, 0.96)), s.SingleLine(true),
-				)
-			})
+			},
+			OnClick: onEdit,
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					action.AnimatedIconGroup("imggen-h-edit-ic-"+rec.ID, icons.Pencil, 14, s.RGBA(255, 255, 255, 0.96))
+					ui.Text(editLbl).Style(
+						s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
+						s.TextColor(s.RGBA(255, 255, 255, 0.96)), s.SingleLine(true),
+					)
+				})
+			},
 		})
-		editBtn.OnClick(onEdit)
 
 		dlLbl := func() string { return liveMessages(c, m).ImgGenDownloadBtn() }
-		dlBtn := ui.ButtonBase().Key("imggen-h-dl-"+rec.ID).Group().
-			Label(dlLbl).Tooltip(dlLbl).
-			Style(
-				s.Width(32), s.Height(32),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     "imggen-h-dl-" + rec.ID,
+			Label:   dlLbl,
+			Tooltip: dlLbl,
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusBtn,
+			Width:   32,
+			Height:  32,
+			Align:   s.Center,
+			Justify: s.Center,
+			ExtraStyle: []s.Attr{
 				s.Background(s.RGBA(0, 0, 0, 0.42)),
 				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.58))),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
 				theme.HoverOf(r),
-			)
-		dlBtn.Children(func() {
-			action.AnimatedIconGroup("imggen-h-dl-ic-"+rec.ID, icons.Download, 15, s.RGBA(255, 255, 255, 0.96))
+			},
+			OnClick: onDownload,
+			Children: func(_ primitive.InteractiveState) {
+				action.AnimatedIconGroup("imggen-h-dl-ic-"+rec.ID, icons.Download, 15, s.RGBA(255, 255, 255, 0.96))
+			},
 		})
-		dlBtn.OnClick(onDownload)
 	})
 }
 

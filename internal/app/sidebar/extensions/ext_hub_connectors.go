@@ -19,6 +19,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/theme"
 )
@@ -215,8 +216,6 @@ func buildConnectorCard(lc extmarket.LiveColors, st *stateext.HubState, sig *ext
 }
 
 func buildConnectorCardHeader(lc extmarket.LiveColors, st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, serverID string, initItem stateext.ConnectorItem) {
-	controlCursor := theme.ControlCursor()
-
 	readItem := func() stateext.ConnectorItem {
 		if cur, ok := findConnectorByID(host.connectors(), serverID); ok {
 			return cur
@@ -241,19 +240,22 @@ func buildConnectorCardHeader(lc extmarket.LiveColors, st *stateext.HubState, si
 						return s.Background(col)
 					}),
 				)
-				titleBtn := ui.ButtonBase().Key("ext-conn-select-"+serverID).
-					Style(s.Cursor(controlCursor), s.MinWidth(0), s.Shrink(1)).
-					Label(initItem.Config.Name)
-				titleBtn.OnClick(func() {
-					st.SelectedServerID = serverID
-					sig.SyncFromState()
-				})
-				titleBtn.Children(func() {
-					nameFn := extmarket.OnRev(sig.Rev, func() string { return readItem().Config.Name })
-					ui.Text(nameFn).Style(
-						s.FontSize(theme.FontTitle), s.FontWeight(s.Weight(theme.WeightMedium)),
-						s.TextColor(lc.Ink), s.SingleLine(true),
-					)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "ext-conn-select-" + serverID,
+					Label:      func() string { return initItem.Config.Name },
+					Tone:       primitive.ToneBare,
+					ExtraStyle: []s.Attr{s.MinWidth(0), s.Shrink(1)},
+					OnClick: func() {
+						st.SelectedServerID = serverID
+						sig.SyncFromState()
+					},
+					Children: func(_ primitive.InteractiveState) {
+						nameFn := extmarket.OnRev(sig.Rev, func() string { return readItem().Config.Name })
+						ui.Text(nameFn).Style(
+							s.FontSize(theme.FontTitle), s.FontWeight(s.Weight(theme.WeightMedium)),
+							s.TextColor(lc.Ink), s.SingleLine(true),
+						)
+					},
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {

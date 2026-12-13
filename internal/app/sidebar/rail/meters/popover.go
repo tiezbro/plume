@@ -14,6 +14,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -219,21 +220,22 @@ func (a *view) buildRailMeterPopoverHeader(r ui.Reader[theme.Palette], item stat
 	})
 }
 
-func (a *view) buildRailMeterHeaderIconBtn(r ui.Reader[theme.Palette], key string, label func() string, icon *ui.SVG, onClick func()) {
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(label)
-	theme.ApplyPressMotion(btn)
-	btn.Children(func() { ui.Icon(icon).Style(s.Width(12), s.Height(12)) })
-	btn.OnClick(onClick)
+func (a *view) buildRailMeterHeaderIconBtn(_ ui.Reader[theme.Palette], key string, label func() string, icon *ui.SVG, onClick func()) {
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        key,
+		Label:      label,
+		Tone:       primitive.ToneSubtle,
+		Radius:     primitive.RadiusSM,
+		Width:      24,
+		Height:     24,
+		Justify:    s.Center,
+		Align:      s.Center,
+		PressScale: theme.PressScaleDown,
+		OnClick:    onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Icon(icon).Style(s.Width(12), s.Height(12))
+		},
+	})
 }
 
 func buildRailMeterPopoverBody(r ui.Reader[theme.Palette], item state.RailMeterItem) {

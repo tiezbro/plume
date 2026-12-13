@@ -13,6 +13,7 @@ import (
 	corescripts "plume/internal/core/workspace/project/scripts"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/motion"
@@ -127,8 +128,6 @@ func buildScriptEditorDialog(st *statediag.ScriptsSettingsState, sig *stateSigna
 }
 
 func buildEditorFormFields(r ui.Reader[theme.Palette], ed *statediag.ScriptEditorForm, es *editorSignals, ic Icons) {
-	controlCursor := theme.ControlCursor()
-
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -171,30 +170,40 @@ func buildEditorFormFields(r ui.Reader[theme.Palette], ed *statediag.ScriptEdito
 						name = string(kind)
 					}
 					isActive := func() bool { return es.icon.Get() == kind }
-					btn := ui.ButtonBase().Key("scripts-ed-icon-"+string(kind)).Style(
-						s.Height(theme.HeightMD), s.Padding(0, theme.Space10),
-						s.Cursor(controlCursor), s.BorderWidth(1),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted),
-								s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-								s.When(isActive,
-									s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent),
-									s.Hover(s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent)),
-								),
-								theme.HoverAttr(cur.Animating),
-							)
-						}),
-					).Label(name).OnClick(func() {
-						ed.Icon = kind
-						es.icon.Set(kind)
+					// 因为 scriptIconName 返回携带 MyGo i18n.Say 印记的 string，须直接传给 .Label(...) 保留切语言原地更新。
+					btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:     "scripts-ed-icon-" + string(kind),
+						Tone:    primitive.ToneBare,
+						Radius:  primitive.RadiusBtn,
+						Height:  theme.HeightMD,
+						Padding: s.Padding(0, theme.Space10),
+						Active:  isActive,
+						ExtraStyle: []s.Attr{
+							s.BorderWidth(1),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted),
+									s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+									s.When(isActive,
+										s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent),
+										s.Hover(s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent)),
+									),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						},
+						OnClick: func() {
+							ed.Icon = kind
+							es.icon.Set(kind)
+						},
+						Children: func(_ primitive.InteractiveState) {
+							ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+								ui.Icon(ic.ForScript(kind)).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+								ui.Text(name).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true))
+							})
+						},
 					})
-					btn.Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-							ui.Icon(ic.ForScript(kind)).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-							ui.Text(name).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true))
-						})
-					})
+					btn.Label(name)
 				}
 			})
 		})

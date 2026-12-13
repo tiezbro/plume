@@ -12,6 +12,7 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/collab/spawnsession"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -249,55 +250,61 @@ func (p *Plugin) buildPendingSpawnCard(r ui.Reader[theme.Palette], m locales.Mes
 }
 
 func buildWorktreeIconToggle(r ui.Reader[theme.Palette], readTxt func() uiStrings, key string, onFn, disabledFn func() bool, onChange func(bool)) {
-	controlCursor := theme.ControlCursor()
-
 	enabledFn := func() bool { return !disabledFn() }
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Width(26), s.Height(26),
-		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			on := onFn()
-			bg, hoverBg := s.Transparent, cur.CardHover
-			if on {
-				bg, hoverBg = cur.AccentDim, cur.Accent.Alpha(0.15)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:   key,
+		Label: func() string { return readTxt().cardWorktreeLabel },
+		Tooltip: func() string {
+			txt := readTxt()
+			if onFn() {
+				return txt.worktreeOnTip
 			}
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(bg),
-				s.When(enabledFn,
-					s.Cursor(controlCursor()),
-					s.Hover(s.Background(hoverBg)),
-					s.Focused(s.Background(hoverBg)),
-					s.Pressed(s.Background(cur.Elevated)),
-				),
-			)
-		}),
-		theme.HoverOf(r),
-	).Label(func() string { return readTxt().cardWorktreeLabel }).Tooltip(func() string {
-		txt := readTxt()
-		if onFn() {
-			return txt.worktreeOnTip
-		}
-		return txt.worktreeOffTip
-	}).Disabled(disabledFn)
-	btn.Children(func() {
-		ui.Icon(icons.GitFork).Style(
-			s.Width(16), s.Height(16),
+			return txt.worktreeOffTip
+		},
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusBtn,
+		Width:      26,
+		Height:     26,
+		Justify:    s.Center,
+		ShrinkZero: true,
+		Disabled:   disabledFn,
+		ExtraStyle: []s.Attr{
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				if onFn() {
-					return s.TextColor(cur.Accent)
+				on := onFn()
+				bg, hoverBg := s.Transparent, cur.CardHover
+				if on {
+					bg, hoverBg = cur.AccentDim, cur.Accent.Alpha(0.15)
 				}
 				return s.Of(
-					s.TextColor(cur.InkFaint),
-					s.When(enabledFn, s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink))),
+					s.Background(bg),
+					s.When(enabledFn,
+						s.Hover(s.Background(hoverBg)),
+						s.Focused(s.Background(hoverBg)),
+						s.Pressed(s.Background(cur.Elevated)),
+					),
 				)
 			}),
 			theme.HoverOf(r),
-		)
-	})
-	btn.OnClick(func() {
-		if !disabledFn() {
+			s.Disabled(s.Opacity(0.42)),
+		},
+		OnClick: func() {
 			onChange(!onFn())
-		}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Icon(icons.GitFork).Style(
+				s.Width(16), s.Height(16),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					if onFn() {
+						return s.TextColor(cur.Accent)
+					}
+					return s.Of(
+						s.TextColor(cur.InkFaint),
+						s.When(enabledFn, s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink))),
+					)
+				}),
+				theme.HoverOf(r),
+			)
+		},
 	})
 }
 

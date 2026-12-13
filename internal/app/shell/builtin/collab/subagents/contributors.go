@@ -17,6 +17,7 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/collab/subagents"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	agentstatus "plume/internal/ui/molecules/agentplan/status"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -93,8 +94,6 @@ func (p *Plugin) renderEnvironmentSection(
 	m locales.Messages, sid string,
 	tasksSnap []domain.TaskRecord, avatars map[string]display.Avatar, anyRunning bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	r, readMsg := theme.Reader(), readBundleForUI(currentUIContext(), m)
 	revSig := p.mountUISignal()
 	tickSig := ui.NewSignal[uint64](0)
@@ -133,68 +132,86 @@ func (p *Plugin) renderEnvironmentSection(
 				}
 			})
 			ui.Row().Key("env-subagent-wrap-"+tid).Style(s.Width(s.Fill), s.Height(theme.HeightMD), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-				btn := ui.ButtonBase().Key("env-subagent-row-"+tid).Style(
-					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, theme.Space6),
-					s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover))) }),
-					theme.HoverOf(r),
-				).Label(func() string {
-					sn := snapMemo.Get()
-					return "@" + sn.agent + " " + sn.desc
-				}).Tooltip(func() string {
-					return "@" + snapMemo.Get().agent
-				})
-				btn.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						avatarKeyFn := func() string {
-							sn := snapMemo.Get()
-							return fmt.Sprintf("%s|%s|%v", sn.agent, sn.state, sn.waiting)
-						}
-						ui.DynamicOn(avatarKeyFn, func(string) {
-							sn := snapMemo.Peek()
-							display.AgentAvatar(p.taskAvatar(sid, tid, sn.agent, avatars), 16, taskAvatarMood(sn.state, sn.waiting))
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key: "env-subagent-row-" + tid,
+					Label: func() string {
+						sn := snapMemo.Get()
+						return "@" + sn.agent + " " + sn.desc
+					},
+					Tooltip: func() string {
+						return "@" + snapMemo.Get().agent
+					},
+					Tone:    primitive.ToneGhost,
+					Radius:  primitive.RadiusSM,
+					Padding: s.Padding(0, theme.Space6),
+					Align:   s.Center,
+					ExtraStyle: []s.Attr{
+						s.Grow(1),
+						s.MinWidth(0),
+						s.Height(s.Fill),
+					},
+					OnClick: func() { p.OpenPanelForTask(sid, tid) },
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+							avatarKeyFn := func() string {
+								sn := snapMemo.Get()
+								return fmt.Sprintf("%s|%s|%v", sn.agent, sn.state, sn.waiting)
+							}
+							ui.DynamicOn(avatarKeyFn, func(string) {
+								sn := snapMemo.Peek()
+								display.AgentAvatar(p.taskAvatar(sid, tid, sn.agent, avatars), 16, taskAvatarMood(sn.state, sn.waiting))
+							})
+							ui.Text(func() string { return snapMemo.Get().desc }).Style(s.FontSize(theme.FontLabel), s.TextColor(palInk(r)), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							ui.Text(func() string { return snapMemo.Get().rightText }).Style(
+								s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+								s.TextColor(func() s.Color {
+									cur, sn := r.Get(), snapMemo.Get()
+									return chooseColor(sn.waiting, cur.Accent, chooseColor(sn.state == domain.TaskFailed, cur.Danger, cur.InkFaint))
+								}),
+							)
 						})
-						ui.Text(func() string { return snapMemo.Get().desc }).Style(s.FontSize(theme.FontLabel), s.TextColor(palInk(r)), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						ui.Text(func() string { return snapMemo.Get().rightText }).Style(
-							s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-							s.TextColor(func() s.Color {
-								cur, sn := r.Get(), snapMemo.Get()
-								return chooseColor(sn.waiting, cur.Accent, chooseColor(sn.state == domain.TaskFailed, cur.Danger, cur.InkFaint))
-							}),
-						)
-					})
+					},
 				})
-				btn.OnClick(func() { p.OpenPanelForTask(sid, tid) })
 
 				ui.Show(func() bool { return snapMemo.Get().canStop }, func() {
 					stoppingFn := func() bool { return snapMemo.Get().isStopping }
-					stopBtn := ui.ButtonBase().Key("env-subagent-stop-"+tid).Group().Style(
-						s.Height(theme.HeightXS), s.Padding(0, theme.Space6), s.Align(s.Center), s.NoShrink(true), s.Background(s.Transparent),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							if stoppingFn() {
-								return s.Radius(cur.RSM)
-							}
-							return s.Of(s.Radius(cur.RSM), s.Cursor(controlCursor()), s.Hover(s.Background(cur.Danger.Alpha(0.10))))
-						}),
-						theme.HoverOf(r),
-					).Label(func() string { return readMsg().StopBtn }).Tooltip(func() string { return readMsg().StopTaskTip }).Disabled(stoppingFn)
-					stopBtn.OnClick(func() {
-						if !stoppingFn() {
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:        "env-subagent-stop-" + tid,
+						Label:      func() string { return readMsg().StopBtn },
+						Tooltip:    func() string { return readMsg().StopTaskTip },
+						Tone:       primitive.ToneBare,
+						Radius:     primitive.RadiusSM,
+						Height:     theme.HeightXS,
+						Padding:    s.Padding(0, theme.Space6),
+						Align:      s.Center,
+						ShrinkZero: true,
+						Disabled:   stoppingFn,
+						ExtraStyle: []s.Attr{
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								if stoppingFn() {
+									return s.Attr{}
+								}
+								return s.Hover(s.Background(cur.Danger.Alpha(0.10)))
+							}),
+							theme.HoverOf(r),
+							s.Disabled(s.Opacity(0.42)),
+						},
+						OnClick: func() {
 							p.ui.stoppingTasks[tid] = true
 							_, _ = p.Registry().StopTask("", tid)
 							p.bumpUI(kit.DomainPanel, kit.DomainPlugins)
-						}
-					})
-					stopBtn.Children(func() {
-						ui.Text(func() string { return readMsg().StopBtn }).Style(
-							s.FontSize(theme.FontLabel), s.SingleLine(true),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								if stoppingFn() {
-									return s.TextColor(cur.InkFaint)
-								}
-								return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Danger)))
-							}),
-						)
+						},
+						Children: func(_ primitive.InteractiveState) {
+							ui.Text(func() string { return readMsg().StopBtn }).Style(
+								s.FontSize(theme.FontLabel), s.SingleLine(true),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									if stoppingFn() {
+										return s.TextColor(cur.InkFaint)
+									}
+									return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Danger)))
+								}),
+							)
+						},
 					})
 				})
 			})

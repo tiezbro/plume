@@ -18,6 +18,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/theme"
 )
@@ -230,8 +231,6 @@ func buildSkillPluginBundlesSection(lc extmarket.LiveColors, st *stateext.HubSta
 }
 
 func buildSkillBundleCard(lc extmarket.LiveColors, st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, bundleGroupID string) {
-	controlCursor := theme.ControlCursor()
-
 	lookup := func() (skillDirGroup, bool) {
 		_, _, bundles, _ := partitionVisibleSkills(stateext.VisibleSkills(host.skillResult(), sig.SkillsQuery.Peek()), host.PersonalSkillsDir)
 		for _, b := range bundles {
@@ -288,19 +287,22 @@ func buildSkillBundleCard(lc extmarket.LiveColors, st *stateext.HubState, sig *e
 		extmarket.BuildEntryIconDynamic(grp.title, st.Market.IconForEntryOrID(bundleID, bundleRoot, ""), 40, lc.R.Peek().RBtn, dimmedFn)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.MinHeight(26)).Children(func() {
-				openBtn := ui.ButtonBase().Key("ext-skill-bundle-open-"+grp.id).
-					Style(style.Grow(1), style.MinWidth(0), style.Cursor(controlCursor)).
-					Label(grp.title)
-				openBtn.OnClick(func() {
-					st.EnterCollection(colID)
-					sig.SyncFromState()
-				})
-				openBtn.Children(func() {
-					ui.Text(grp.title).Style(
-						style.FontSize(theme.FontTitle), style.FontWeight(style.Weight(theme.WeightMedium)),
-						style.TextColor(dimColor(lc.R, dimmedFn, true)),
-						style.SingleLine(true), style.Width(style.Fill),
-					)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "ext-skill-bundle-open-" + grp.id,
+					Label:      func() string { return grp.title },
+					Tone:       primitive.ToneBare,
+					ExtraStyle: []style.Attr{style.Grow(1), style.MinWidth(0)},
+					OnClick: func() {
+						st.EnterCollection(colID)
+						sig.SyncFromState()
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Text(grp.title).Style(
+							style.FontSize(theme.FontTitle), style.FontWeight(style.Weight(theme.WeightMedium)),
+							style.TextColor(dimColor(lc.R, dimmedFn, true)),
+							style.SingleLine(true), style.Width(style.Fill),
+						)
+					},
 				})
 				ui.Box().Style(style.Padding(1, theme.Space6), style.NoShrink(true), theme.StyleOf(lc.R, func(cur theme.Palette) style.Attr {
 					return style.Of(style.Radius(cur.RXS), style.Background(cur.Violet.Alpha(0.14)))

@@ -12,6 +12,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -171,8 +172,6 @@ func buildProjectMemorySection(r ui.Reader[theme.Palette], st *State, host Host,
 }
 
 func buildProjectContextBar(r ui.Reader[theme.Palette], st *State, host Host, wsRoot, wsName string, ic Icons, reducedFn func() bool) {
-	controlCursor := theme.ControlCursor()
-
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -197,24 +196,6 @@ func buildProjectContextBar(r ui.Reader[theme.Palette], st *State, host Host, ws
 	).Children(func() {
 		if len(host.Projects) > 1 {
 			openSig := st.projectMenuSig
-			btn := ui.ButtonBase().Key("memory-ws-select").
-				Style(
-					s.Height(theme.HeightMD), s.MaxWidth(240), s.Padding(0, theme.Space8, 0, theme.Space10),
-					s.Align(s.Center), s.Cursor(controlCursor), s.BorderWidth(1),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						openBorder := cur.Accent.Alpha(theme.Lerp(0.45, 0.55, cur.DarkMix))
-						return s.Of(
-							s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.Line),
-							s.Hover(s.Background(cur.CardHover)),
-							s.When(openSig, s.Background(cur.CardHover), s.BorderColor(openBorder)),
-							theme.HoverAttr(cur.Animating),
-						)
-					}),
-				).
-				Label(locales.MemWorkspaceLabel).
-				Expanded(openSig).
-				Ref(&st.ProjectAnchor)
-
 			caretDeg := theme.AnimateToOrJump(func() float32 {
 				if openSig.Get() {
 					return 180
@@ -222,27 +203,51 @@ func buildProjectContextBar(r ui.Reader[theme.Palette], st *State, host Host, ws
 				return 0
 			}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, reducedFn)
 
-			btn.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-					ui.Icon(ctxIcon).Style(
-						s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-						s.TextColor(func() s.Color {
-							cur := r.Get()
-							if openSig.Get() {
-								return cur.Accent
-							}
-							return cur.InkMuted
-						}),
-					)
-					ui.Text(wsName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
-					ui.Icon(ic.ChevronDown).Style(
-						s.Width(13), s.Height(13), s.TextColor(inkFaint), s.NoShrink(true),
-						ui.LivePose(func() s.Transform { return s.Transform{Rotate: caretDeg.Get()} }),
-					)
-				})
-			})
-			btn.OnClick(func() {
-				st.setProjectMenuOpen(!st.ProjectMenuOpen)
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:      "memory-ws-select",
+				Label:    locales.MemWorkspaceLabel,
+				Tone:     primitive.ToneBare,
+				Radius:   primitive.RadiusBtn,
+				Height:   theme.HeightMD,
+				MaxWidth: 240,
+				Padding:  s.Padding(0, theme.Space8, 0, theme.Space10),
+				Align:    s.Center,
+				Expanded: openSig.Get,
+				Ref:      &st.ProjectAnchor,
+				ExtraStyle: []s.Attr{
+					s.BorderWidth(1),
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						openBorder := cur.Accent.Alpha(theme.Lerp(0.45, 0.55, cur.DarkMix))
+						return s.Of(
+							s.Background(cur.Card), s.BorderColor(cur.Line),
+							s.Hover(s.Background(cur.CardHover)),
+							s.When(openSig, s.Background(cur.CardHover), s.BorderColor(openBorder)),
+							theme.HoverAttr(cur.Animating),
+						)
+					}),
+				},
+				OnClick: func() {
+					st.setProjectMenuOpen(!st.ProjectMenuOpen)
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+						ui.Icon(ctxIcon).Style(
+							s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+							s.TextColor(func() s.Color {
+								cur := r.Get()
+								if openSig.Get() {
+									return cur.Accent
+								}
+								return cur.InkMuted
+							}),
+						)
+						ui.Text(wsName).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+						ui.Icon(ic.ChevronDown).Style(
+							s.Width(13), s.Height(13), s.TextColor(inkFaint), s.NoShrink(true),
+							ui.LivePose(func() s.Transform { return s.Transform{Rotate: caretDeg.Get()} }),
+						)
+					})
+				},
 			})
 		} else {
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
@@ -282,8 +287,6 @@ type memoryRowSpec struct {
 }
 
 func buildMemoryFileRow(r ui.Reader[theme.Palette], spec memoryRowSpec, ic Icons) {
-	controlCursor := theme.ControlCursor()
-
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -305,38 +308,42 @@ func buildMemoryFileRow(r ui.Reader[theme.Palette], spec memoryRowSpec, ic Icons
 
 	// 左侧点击整行打开只读查看弹窗，右侧独立清空按钮，避免按钮嵌套。
 	row.Children(func() {
-		viewBtn := ui.ButtonBase().Key(spec.Key+"-view").Style(
-			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
-			s.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16),
-			s.Cursor(controlCursor),
-		).Label(func() string { return locales.MemViewNamed(spec.Title()) })
-		viewBtn.OnHover(viewHovered.Set)
-		viewBtn.OnClick(spec.OnView)
-		viewBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
-				ui.Box().Style(
-					s.Width(30), s.Height(30), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RSM), s.Background(cur.Elevated))
-					}),
-				).Children(func() {
-					ui.Icon(spec.Icon).Style(s.Width(15), s.Height(15), s.TextColor(inkMuted))
-				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true)).Children(func() {
-						ui.Text(spec.Title).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
-						display.Badge(display.BadgeSpec{Text: spec.Badge, Tone: spec.BadgeTone})
-						ui.Text(spec.StatusText).Style(s.FontSize(theme.FontLabel), s.TextColor(inkMuted))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     spec.Key + "-view",
+			Label:   func() string { return locales.MemViewNamed(spec.Title()) },
+			Tone:    primitive.ToneBare,
+			Padding: s.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16),
+			ExtraStyle: []s.Attr{
+				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
+			},
+			OnHover: viewHovered.Set,
+			OnClick: spec.OnView,
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+					ui.Box().Style(
+						s.Width(30), s.Height(30), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							return s.Of(s.Radius(cur.RSM), s.Background(cur.Elevated))
+						}),
+					).Children(func() {
+						ui.Icon(spec.Icon).Style(s.Width(15), s.Height(15), s.TextColor(inkMuted))
 					})
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true)).Children(func() {
-						ui.Icon(ic.Clock).Style(s.Width(11.5), s.Height(11.5), s.TextColor(inkFaint), s.NoShrink(true))
-						ui.Text(promptedText).Style(s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.TextColor(inkFaint))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true)).Children(func() {
+							ui.Text(spec.Title).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
+							display.Badge(display.BadgeSpec{Text: spec.Badge, Tone: spec.BadgeTone})
+							ui.Text(spec.StatusText).Style(s.FontSize(theme.FontLabel), s.TextColor(inkMuted))
+						})
+						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true)).Children(func() {
+							ui.Icon(ic.Clock).Style(s.Width(11.5), s.Height(11.5), s.TextColor(inkFaint), s.NoShrink(true))
+							ui.Text(promptedText).Style(s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.TextColor(inkFaint))
+						})
+						if spec.Path != "" {
+							ui.Text(spec.Path).Style(s.Font("monospace"), s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.SingleLine(true), s.Ellipsis("…"))
+						}
 					})
-					if spec.Path != "" {
-						ui.Text(spec.Path).Style(s.Font("monospace"), s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.SingleLine(true), s.Ellipsis("…"))
-					}
 				})
-			})
+			},
 		})
 
 		ui.Row().Key(spec.Key+"-acts").Style(s.NoShrink(true), s.Align(s.Center), s.Gap(theme.Space4), s.Padding(0, theme.Space16, 0, theme.Space4)).Children(func() {

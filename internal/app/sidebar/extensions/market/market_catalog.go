@@ -14,6 +14,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -281,8 +282,6 @@ func buildCatalogCardFrame(
 	r ui.Reader[theme.Palette], item coremarket.Entry,
 	logo *ui.Bitmap, otherLabel string, cb CatalogCallbacks, renderAction func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	card := ui.Row().Key("market-card-"+item.ID).Style(
@@ -295,31 +294,42 @@ func buildCatalogCardFrame(
 		BuildEntryIcon(item.Name, logo, 40, r.Peek().RBtn, false)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.MinHeight(26)).Children(func() {
-				titleBtn := ui.ButtonBase().Key("market-card-open-"+item.ID).Style(s.Grow(1), s.MinWidth(0), s.Cursor(controlCursor)).Label(item.Name)
-				titleBtn.OnClick(func() {
-					if cb.OnOpenDetail != nil {
-						cb.OnOpenDetail(item)
-					}
-				})
-				titleBtn.Children(func() {
-					ui.Text(item.Name).Style(s.FontSize(marketFontLabel), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill))
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "market-card-open-" + item.ID,
+					Label:      func() string { return item.Name },
+					Tone:       primitive.ToneBare,
+					ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+					OnClick: func() {
+						if cb.OnOpenDetail != nil {
+							cb.OnOpenDetail(item)
+						}
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Text(item.Name).Style(s.FontSize(marketFontLabel), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill))
+					},
 				})
 				renderAction()
 			})
 			rawDesc := strings.TrimSpace(item.Description)
-			descBtn := ui.ButtonBase().Key("market-card-desc-"+item.ID).Style(s.Width(s.Fill), s.Cursor(controlCursor)).Label(item.Name)
-			descBtn.OnClick(func() {
-				if cb.OnOpenDetail != nil {
-					cb.OnOpenDetail(item)
-				}
-			})
-			descBtn.Children(func() {
-				descStyle := []s.Attr{s.FontSize(marketFontDetail), s.LineHeight(1.48), s.TextColor(inkMuted), s.MaxLines(2), s.Width(s.Fill)}
-				if rawDesc != "" {
-					ui.Text(rawDesc).Style(descStyle...)
-				} else {
-					ui.Text(locales.ExtMarketNoDescription).Style(descStyle...)
-				}
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:       "market-card-desc-" + item.ID,
+				Label:     func() string { return item.Name },
+				Tone:      primitive.ToneBare,
+				FillWidth: true,
+				Align:     s.Stretch,
+				OnClick: func() {
+					if cb.OnOpenDetail != nil {
+						cb.OnOpenDetail(item)
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					descStyle := []s.Attr{s.FontSize(marketFontDetail), s.LineHeight(1.48), s.TextColor(inkMuted), s.MaxLines(2), s.Width(s.Fill)}
+					if rawDesc != "" {
+						ui.Text(rawDesc).Style(descStyle...)
+					} else {
+						ui.Text(locales.ExtMarketNoDescription).Style(descStyle...)
+					}
+				},
 			})
 			ui.Spacer().Style(s.MinHeight(theme.Space4))
 			buildCatalogCardFooter(r, item, otherLabel)

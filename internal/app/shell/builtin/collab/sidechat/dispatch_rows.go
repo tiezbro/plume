@@ -28,8 +28,6 @@ func buildDispatchDestRow(
 	trailing func(),
 	onPick func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	enabledFn := func() bool { return !disabledFn() }
 	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	row := ui.Row().Key(key).Group().Style(
@@ -48,27 +46,37 @@ func buildDispatchDestRow(
 	)
 
 	row.Children(func() {
-		pick := ui.ButtonBase().Key(key+"-pick").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center),
-			s.Dynamic(func() s.Attr { return s.When(enabledFn(), s.Cursor(controlCursor())) }),
-		).Label(labelFn).Tooltip(tipFn).Disabled(disabledFn)
-		pick.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-				ui.Show(busyFn, func() {
-					anim.DrawStatusSpinner(15, mutedCol, appReduced)
-				}, func() {
-					ui.Icon(icon).Style(s.Width(15), s.Height(15), s.TextColor(mutedCol), s.NoShrink(true))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:      key + "-pick",
+			Label:    labelFn,
+			Tooltip:  tipFn,
+			Tone:     primitive.ToneBare,
+			Align:    s.Center,
+			Disabled: disabledFn,
+			ExtraStyle: []s.Attr{
+				s.Grow(1),
+				s.MinWidth(0),
+				s.Height(s.Fill),
+				s.Disabled(s.Opacity(0.42)),
+			},
+			OnClick: func() {
+				if onPick != nil {
+					onPick()
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+					ui.Show(busyFn, func() {
+						anim.DrawStatusSpinner(15, mutedCol, appReduced)
+					}, func() {
+						ui.Icon(icon).Style(s.Width(15), s.Height(15), s.TextColor(mutedCol), s.NoShrink(true))
+					})
+					ui.Text(labelFn).Style(
+						s.FontSize(theme.FontSmall), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+						s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+					)
 				})
-				ui.Text(labelFn).Style(
-					s.FontSize(theme.FontSmall), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-				)
-			})
-		})
-		pick.OnClick(func() {
-			if !disabledFn() && onPick != nil {
-				onPick()
-			}
+			},
 		})
 
 		if trailing != nil {
@@ -204,26 +212,34 @@ func (p *Plugin) buildResolvedDispatchRow(
 
 	tipFn := func() string { return phMemo.Get().errText }
 	if canJump {
-		btn := ui.ButtonBase().Key(cardKey+"-jump-"+targetID).Group().Style(
-			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24),
-			s.Padding(0), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-			theme.HoverOf(r),
-		).Label(func() string {
-			tr := readTr()
-			targetLabel := strings.TrimSpace(st.TargetTitle)
-			if targetLabel == "" {
-				targetLabel = rawTitle
-			}
-			if targetLabel == "" {
-				targetLabel = tr.DispatchCardBadge()
-			}
-			return tr.DispatchOpenSessionTip() + ": " + targetLabel
-		}).Tooltip(tipFn)
-		btn.Children(func() {
-			renderInner(true)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key: cardKey + "-jump-" + targetID,
+			Label: func() string {
+				tr := readTr()
+				targetLabel := strings.TrimSpace(st.TargetTitle)
+				if targetLabel == "" {
+					targetLabel = rawTitle
+				}
+				if targetLabel == "" {
+					targetLabel = tr.DispatchCardBadge()
+				}
+				return tr.DispatchOpenSessionTip() + ": " + targetLabel
+			},
+			Tooltip: tipFn,
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusSM,
+			Height:  24,
+			Align:   s.Center,
+			ExtraStyle: []s.Attr{
+				s.AlignSelf(s.Start),
+				s.MaxWidth(s.Percent(100)),
+				theme.HoverOf(r),
+			},
+			OnClick: func() { p.openSession(targetID) },
+			Children: func(_ primitive.InteractiveState) {
+				renderInner(true)
+			},
 		})
-		btn.OnClick(func() { p.openSession(targetID) })
 		return
 	}
 
@@ -313,101 +329,100 @@ func (p *Plugin) buildNewSessionModelAndEffortControls(
 	cardKey string,
 	st *dispatchCardUIState,
 	stRev *ui.Signal[uint64],
-	enabledFn, disabledFn func() bool,
+	_, disabledFn func() bool,
 	mdlOpenSig *ui.Signal[bool],
 ) {
-	controlCursor := theme.ControlCursor()
-
 	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
 	// 模型选择按钮（对齐 Electron ui.ModelControls：厂商标 + Ink 字色 + 下拉箭头）
-	mdlBtn := ui.ButtonBase().Key(cardKey+"-model-select").Style(
-		s.Height(26), s.Padding(0, 6),
-		s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			attrs := []s.Attr{s.Radius(cur.RBtn)}
-			if enabledFn() {
-				attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
-				if mdlOpenSig.Get() {
-					attrs = append(attrs, s.Background(cur.CardHover))
-				}
-			}
-			return s.Of(attrs...)
-		}),
-		theme.HoverOf(r),
-	).Label(func() string {
-		_ = stRev.Get()
-		return p.modelDisplayLabel(st.ModelID, readTr().DispatchModelInherit())
-	}).Tooltip(func() string { return readTr().DispatchModelLabel() }).Disabled(disabledFn).Ref(&st.mp.Anchor)
-	mdlBtn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(3), s.MinWidth(0)).Children(func() {
-			ui.DynamicOn(func() kit.ModelBrand {
-				_ = stRev.Get()
-				if mdlInfo, hasMdl := p.resolveDispatchModelInfo(st.ModelID); hasMdl {
-					return kit.BrandOfModel(mdlInfo.ModelID, mdlInfo.Name)
-				}
-				return ""
-			}, func(brand kit.ModelBrand) {
-				if brand != "" {
-					kit.BuildModelBrandIcon(brand, 12)
-				}
-			})
-			ui.Text(func() string {
-				_ = stRev.Get()
-				return p.modelDisplayLabel(st.ModelID, readTr().DispatchModelInherit())
-			}).Style(
-				s.FontSize(12.5), s.TextColor(inkCol),
-				s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(96),
-			)
-			ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(mutedCol), s.NoShrink(true))
-		})
-	})
-	mdlBtn.OnClick(func() {
-		if !disabledFn() {
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key: cardKey + "-model-select",
+		Label: func() string {
+			_ = stRev.Get()
+			return p.modelDisplayLabel(st.ModelID, readTr().DispatchModelInherit())
+		},
+		Tooltip:  func() string { return readTr().DispatchModelLabel() },
+		Tone:     primitive.ToneGhost,
+		Radius:   primitive.RadiusBtn,
+		Height:   26,
+		Padding:  s.Padding(0, 6),
+		Align:    s.Center,
+		Active:   mdlOpenSig.Get,
+		Disabled: disabledFn,
+		Ref:      &st.mp.Anchor,
+		ExtraStyle: []s.Attr{
+			s.Shrink(1),
+			s.MinWidth(0),
+			s.Disabled(s.Opacity(0.42)),
+		},
+		OnClick: func() {
 			st.EffortMenuOpen = false
 			st.mp.Toggle()
 			st.bump()
-		}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(3), s.MinWidth(0)).Children(func() {
+				ui.DynamicOn(func() kit.ModelBrand {
+					_ = stRev.Get()
+					if mdlInfo, hasMdl := p.resolveDispatchModelInfo(st.ModelID); hasMdl {
+						return kit.BrandOfModel(mdlInfo.ModelID, mdlInfo.Name)
+					}
+					return ""
+				}, func(brand kit.ModelBrand) {
+					if brand != "" {
+						kit.BuildModelBrandIcon(brand, 12)
+					}
+				})
+				ui.Text(func() string {
+					_ = stRev.Get()
+					return p.modelDisplayLabel(st.ModelID, readTr().DispatchModelInherit())
+				}).Style(
+					s.FontSize(12.5), s.TextColor(inkCol),
+					s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(96),
+				)
+				ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(mutedCol), s.NoShrink(true))
+			})
+		},
 	})
 
 	// 思考档位选择按钮（对齐 Electron EffortTrigger：Brain 图标 + Ink 字色 + 下拉箭头）
-	effBtn := ui.ButtonBase().Key(cardKey+"-effort-select").Style(
-		s.Height(26), s.Padding(0, 6),
-		s.Align(s.Center), s.NoShrink(true), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			attrs := []s.Attr{s.Radius(cur.RBtn)}
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key: cardKey + "-effort-select",
+		Label: func() string {
 			_ = stRev.Get()
-			if enabledFn() {
-				attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
-				if st.EffortMenuOpen {
-					attrs = append(attrs, s.Background(cur.CardHover))
-				}
-			}
-			return s.Of(attrs...)
-		}),
-		theme.HoverOf(r),
-	).Label(func() string {
-		_ = stRev.Get()
-		return p.effortDisplayLabel(st.ThinkingEffort, readTr(), readM())
-	}).Tooltip(func() string { return readTr().DispatchEffortLabel() }).Disabled(disabledFn).Ref(&st.effortAnchor)
-	effBtn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
-			ui.Icon(icons.Brain).Style(s.Width(13), s.Height(13), s.TextColor(inkCol), s.NoShrink(true))
-			ui.Text(func() string {
-				_ = stRev.Get()
-				return p.effortDisplayLabel(st.ThinkingEffort, readTr(), readM())
-			}).Style(s.FontSize(12.5), s.TextColor(inkCol), s.SingleLine(true), s.MaxWidth(64))
-			ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(mutedCol), s.NoShrink(true))
-		})
-	})
-	effBtn.OnClick(func() {
-		if !disabledFn() {
+			return p.effortDisplayLabel(st.ThinkingEffort, readTr(), readM())
+		},
+		Tooltip:    func() string { return readTr().DispatchEffortLabel() },
+		Tone:       primitive.ToneGhost,
+		Radius:     primitive.RadiusBtn,
+		Height:     26,
+		Padding:    s.Padding(0, 6),
+		Align:      s.Center,
+		ShrinkZero: true,
+		Active: func() bool {
+			_ = stRev.Get()
+			return st.EffortMenuOpen
+		},
+		Disabled:   disabledFn,
+		Ref:        &st.effortAnchor,
+		ExtraStyle: []s.Attr{s.Disabled(s.Opacity(0.42))},
+		OnClick: func() {
 			st.EffortMenuOpen = !st.EffortMenuOpen
 			if st.EffortMenuOpen {
 				st.mp.Close()
 			}
 			st.bump()
-		}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+				ui.Icon(icons.Brain).Style(s.Width(13), s.Height(13), s.TextColor(inkCol), s.NoShrink(true))
+				ui.Text(func() string {
+					_ = stRev.Get()
+					return p.effortDisplayLabel(st.ThinkingEffort, readTr(), readM())
+				}).Style(s.FontSize(12.5), s.TextColor(inkCol), s.SingleLine(true), s.MaxWidth(64))
+				ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(mutedCol), s.NoShrink(true))
+			})
+		},
 	})
 }

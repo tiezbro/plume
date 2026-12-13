@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/theme"
@@ -75,8 +76,6 @@ func buildReactiveAppearanceRow(r ui.Reader[theme.Palette], titleFn func() strin
 }
 
 func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -116,42 +115,52 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 					for i := range theme.LightAppearancePresets {
 						idx := i
 						labelFn := func() string { return presetAt(darkMemo.Get(), idx).Label }
-						dot := ui.ButtonBase().Key(fmt.Sprintf("color-preset-slot-%d", idx)).Style(
-							s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.Cursor(controlCursor),
-							s.Dynamic(func() s.Attr {
-								dark := darkMemo.Get()
-								_ = ss.ModeColors.Get()
-								cur := r.Get()
-								pr := presetAt(dark, idx)
-								accentHex, bgHex, fgHex := a.readModeColors(r, dark, false)
-								if accentHex == pr.Accent && bgHex == pr.Bg && fgHex == pr.Fg {
-									return s.Of(s.Radius(cur.RSM), s.BorderWidth(2), s.BorderColor(cur.Ink))
-								}
-								return s.Of(s.Radius(cur.RSM), s.BorderWidth(0))
-							}),
-						).Label(labelFn).Tooltip(labelFn)
-						dot.Children(func() {
-							ui.Box().Style(
-								s.Width(16), s.Height(16), s.BorderWidth(1),
-								s.Background(func() s.Color { return presetAt(darkMemo.Get(), idx).Preview }),
-								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-									return s.Of(s.Radius(cur.RXS), s.BorderColor(cur.Ink.Alpha(0.15)))
+						primitive.ClickableBox(primitive.ClickableBoxSpec{
+							Key:     fmt.Sprintf("color-preset-slot-%d", idx),
+							Label:   labelFn,
+							Tooltip: labelFn,
+							Tone:    primitive.ToneBare,
+							Radius:  primitive.RadiusSM,
+							Width:   24,
+							Height:  24,
+							Justify: s.Center,
+							Align:   s.Center,
+							ExtraStyle: []s.Attr{
+								s.Dynamic(func() s.Attr {
+									dark := darkMemo.Get()
+									_ = ss.ModeColors.Get()
+									cur := r.Get()
+									pr := presetAt(dark, idx)
+									accentHex, bgHex, fgHex := a.readModeColors(r, dark, false)
+									if accentHex == pr.Accent && bgHex == pr.Bg && fgHex == pr.Fg {
+										return s.Of(s.BorderWidth(2), s.BorderColor(cur.Ink))
+									}
+									return s.BorderWidth(0)
 								}),
-							)
-						})
-						dot.OnClick(func() {
-							dark := darkMemo.Peek()
-							pr := presetAt(dark, idx)
-							if dark {
-								a.prefs.DarkAccentColor = pr.Accent
-								a.prefs.DarkBackground = pr.Bg
-								a.prefs.DarkForeground = pr.Fg
-							} else {
-								a.prefs.LightAccentColor = pr.Accent
-								a.prefs.LightBackground = pr.Bg
-								a.prefs.LightForeground = pr.Fg
-							}
-							a.saveAndNotify()
+							},
+							OnClick: func() {
+								dark := darkMemo.Peek()
+								pr := presetAt(dark, idx)
+								if dark {
+									a.prefs.DarkAccentColor = pr.Accent
+									a.prefs.DarkBackground = pr.Bg
+									a.prefs.DarkForeground = pr.Fg
+								} else {
+									a.prefs.LightAccentColor = pr.Accent
+									a.prefs.LightBackground = pr.Bg
+									a.prefs.LightForeground = pr.Fg
+								}
+								a.saveAndNotify()
+							},
+							Children: func(_ primitive.InteractiveState) {
+								ui.Box().Style(
+									s.Width(16), s.Height(16), s.BorderWidth(1),
+									s.Background(func() s.Color { return presetAt(darkMemo.Get(), idx).Preview }),
+									theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+										return s.Of(s.Radius(cur.RXS), s.BorderColor(cur.Ink.Alpha(0.15)))
+									}),
+								)
+							},
 						})
 					}
 				})

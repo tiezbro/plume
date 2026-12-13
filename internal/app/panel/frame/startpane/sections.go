@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -81,8 +82,6 @@ func buildSectionFooter(
 	expanded, hasMore bool,
 	notify func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	ui.Row().Key(secKey+"-foot").Style(
 		s.Width(s.Fill), s.Padding(theme.Space2, theme.Space10, 0, theme.Space10),
@@ -93,20 +92,32 @@ func buildSectionFooter(
 			if expanded {
 				toggleText = lbl.ShowLess
 			}
-			btn := ui.ButtonBase().Key(secKey+"-toggle").Label(toggleText).Style(
-				s.Height(24), s.Padding(0, theme.Space2), s.Cursor(controlCursor), s.Align(s.Center),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkMuted), s.Hover(s.TextColor(cur.Ink)), s.Pressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-				}),
-			)
-			btn.Children(func() {
-				ui.Text(toggleText).Style(
-					s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
-				)
-			})
-			btn.OnClick(func() {
-				st.ToggleExpanded(string(sec.ID))
-				notify()
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     secKey + "-toggle",
+				Label:   func() string { return toggleText },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusSM,
+				Height:  24,
+				Padding: s.Padding(0, theme.Space2),
+				Align:   s.Center,
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						return s.Of(
+							s.Radius(cur.RSM), s.TextColor(cur.InkMuted),
+							s.Hover(s.TextColor(cur.Ink)), s.Pressed(s.TextColor(cur.Ink)),
+							theme.HoverAttr(cur.Animating),
+						)
+					}),
+				},
+				OnClick: func() {
+					st.ToggleExpanded(string(sec.ID))
+					notify()
+				},
+				Children: func(primitive.InteractiveState) {
+					ui.Text(toggleText).Style(
+						s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
+					)
+				},
 			})
 		}
 		if expanded && sec.OnViewAll != nil {
@@ -114,17 +125,29 @@ func buildSectionFooter(
 			if panelLabel == "" {
 				panelLabel = lbl.OpenInPanel
 			}
-			openBtn := ui.ButtonBase().Key(secKey+"-open-panel").Label(panelLabel).Style(
-				s.Height(24), s.Padding(0, theme.Space2), s.Cursor(controlCursor), s.Align(s.Center),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkFaint), s.Hover(s.TextColor(cur.Accent)), s.Pressed(s.TextColor(cur.Accent)), theme.HoverAttr(cur.Animating))
-				}),
-			)
-			openBtn.Children(func() {
-				ui.Text(panelLabel).Style(s.FontSize(theme.FontLabel), s.SingleLine(true))
-			})
-			openBtn.OnClick(func() {
-				sec.OnViewAll()
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     secKey + "-open-panel",
+				Label:   func() string { return panelLabel },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusSM,
+				Height:  24,
+				Padding: s.Padding(0, theme.Space2),
+				Align:   s.Center,
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						return s.Of(
+							s.Radius(cur.RSM), s.TextColor(cur.InkFaint),
+							s.Hover(s.TextColor(cur.Accent)), s.Pressed(s.TextColor(cur.Accent)),
+							theme.HoverAttr(cur.Animating),
+						)
+					}),
+				},
+				OnClick: func() {
+					sec.OnViewAll()
+				},
+				Children: func(primitive.InteractiveState) {
+					ui.Text(panelLabel).Style(s.FontSize(theme.FontLabel), s.SingleLine(true))
+				},
 			})
 		}
 	})
@@ -142,19 +165,10 @@ func buildSectionItemRow(
 		itemKey = fmt.Sprintf("row-%d", idx)
 	}
 	rowKey := secKey + "-it-" + itemKey
-	row := ui.ButtonBase().Key(rowKey).Group().Label(item.Title).Style(
-		s.Width(s.Fill), s.Height(sectionRowHeight),
-		s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-		theme.LivePressMotion(),
-	)
+	var tipFn func() string
 	if item.Tooltip != "" {
-		theme.AttachTooltip(row, item.Tooltip, theme.TooltipLeft)
+		tip := item.Tooltip
+		tipFn = func() string { return tip }
 	}
 
 	icon := item.Icon
@@ -170,42 +184,53 @@ func buildSectionItemRow(
 		}))
 	}
 
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-			ui.Box().Style(iconAttrs...).Children(func() {
-				action.AnimatedIconGroup(rowKey+"-ic", icon, 14, s.Color{})
-			})
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				titleEl := ui.Text(item.Title).Style(
-					s.FontSize(theme.FontBody), s.FontWeight(theme.WeightRegular),
-					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })), s.SingleLine(true),
-				)
-				if item.Subtitle == "" {
-					titleEl.Style(s.Grow(1), s.MinWidth(0))
-				} else {
-					titleEl.Style(s.Shrink(1), s.MinWidth(0))
-					ui.Text(item.Subtitle).Style(
-						s.FontSize(theme.FontLabel), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-						s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:              rowKey,
+		Label:            func() string { return item.Title },
+		Tooltip:          tipFn,
+		TooltipPlacement: theme.TooltipLeft,
+		Tone:             primitive.ToneGhost,
+		Radius:           primitive.RadiusBtn,
+		Height:           sectionRowHeight,
+		Padding:          s.Padding(0, theme.Space10),
+		ExtraStyle:       []s.Attr{theme.LivePressMotion()},
+		OnClick: func() {
+			if item.OnClick != nil {
+				item.OnClick()
+			}
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+				ui.Box().Style(iconAttrs...).Children(func() {
+					action.AnimatedIconGroup(rowKey+"-ic", icon, 14, s.Color{})
+				})
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					titleEl := ui.Text(item.Title).Style(
+						s.FontSize(theme.FontBody), s.FontWeight(theme.WeightRegular),
+						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })), s.SingleLine(true),
+					)
+					if item.Subtitle == "" {
+						titleEl.Style(s.Grow(1), s.MinWidth(0))
+					} else {
+						titleEl.Style(s.Shrink(1), s.MinWidth(0))
+						ui.Text(item.Subtitle).Style(
+							s.FontSize(theme.FontLabel), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+							s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						)
+					}
+				})
+				if item.Running {
+					feedback.StatusDot(6, toneColor(pal.Peek(), item.Tone, pal.Peek().Accent), false)
+				}
+				if item.Trailing != "" {
+					ui.Text(item.Trailing).Style(
+						s.FontSize(11), s.FontFeatures("tnum"),
+						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return toneColor(cur, item.Tone, cur.InkFaint) })),
+						s.SingleLine(true), s.NoShrink(true),
 					)
 				}
 			})
-			if item.Running {
-				feedback.StatusDot(6, toneColor(pal.Peek(), item.Tone, pal.Peek().Accent), false)
-			}
-			if item.Trailing != "" {
-				ui.Text(item.Trailing).Style(
-					s.FontSize(11), s.FontFeatures("tnum"),
-					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return toneColor(cur, item.Tone, cur.InkFaint) })),
-					s.SingleLine(true), s.NoShrink(true),
-				)
-			}
-		})
-	})
-	row.OnClick(func() {
-		if item.OnClick != nil {
-			item.OnClick()
-		}
+		},
 	})
 }
 
@@ -223,38 +248,38 @@ func buildBrowserFallbackRow(
 		icon = icons.Globe
 		text = lbl.OpenURLInBrowser(trimmed)
 	}
-	row := ui.ButtonBase().Key(keyPrefix+"panel-start-browser-fallback").Group().Label(text).Style(
-		s.Width(s.Fill), s.Height(quickRowHeight),
-		s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-		theme.LivePressMotion(),
-	)
-
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
-			ui.Box().Style(
-				s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })),
-			).Children(func() {
-				action.AnimatedIconGroup(keyPrefix+"panel-start-fallback-ic", icon, 15, s.Color{})
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        keyPrefix + "panel-start-browser-fallback",
+		Label:      func() string { return text },
+		Tone:       primitive.ToneGhost,
+		Radius:     primitive.RadiusBtn,
+		Height:     quickRowHeight,
+		Padding:    s.Padding(0, theme.Space10),
+		ExtraStyle: []s.Attr{theme.LivePressMotion()},
+		OnClick: func() {
+			if host.OpenBrowserOmnibox != nil {
+				host.OpenBrowserOmnibox(trimmed)
+			}
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
+				ui.Box().Style(
+					s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })),
+				).Children(func() {
+					action.AnimatedIconGroup(keyPrefix+"panel-start-fallback-ic", icon, 15, s.Color{})
+				})
+				ui.Text(text).Style(
+					s.FontSize(theme.FontBody),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+				)
+				ui.Icon(icons.ExternalLink).Style(
+					s.Width(12), s.Height(12), s.NoShrink(true),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+				)
 			})
-			ui.Text(text).Style(
-				s.FontSize(theme.FontBody),
-				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-			)
-			ui.Icon(icons.ExternalLink).Style(s.Width(12), s.Height(12), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.NoShrink(true))
-		})
-	})
-	row.OnClick(func() {
-		if host.OpenBrowserOmnibox != nil {
-			host.OpenBrowserOmnibox(trimmed)
-		}
+		},
 	})
 }
 

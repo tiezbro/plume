@@ -14,6 +14,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/providers"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -158,8 +159,6 @@ func computeModelValidation(d *state.ModelEditorModalState, id, ctxRaw, outRaw s
 }
 
 func buildModelThinkingLevels(d *state.ModelEditorModalState, rev *ui.Signal[uint64], m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -179,38 +178,46 @@ func buildModelThinkingLevels(d *state.ModelEditorModalState, rev *ui.Signal[uin
 			for _, rawLevel := range llm.StandardThinkingLevels {
 				level := rawLevel
 				label := kit.ThinkingEffortOption(level).Label(m)
-				btn := ui.ButtonBase().Key("medit-thinking-level-"+string(level)).Style(
-					s.Padding(theme.Space4, theme.Space8), s.Cursor(controlCursor), s.BorderWidth(1),
-					s.Dynamic(func() s.Attr {
-						cur := r.Get()
-						bg := cur.Input
-						if isSelected(level) {
-							bg = cur.Elevated
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:      "medit-thinking-level-" + string(level),
+					Label:    func() string { return label },
+					Tone:     primitive.ToneBare,
+					Radius:   primitive.RadiusBtn,
+					Padding:  s.Padding(theme.Space4, theme.Space8),
+					Selected: func() bool { return isSelected(level) },
+					ExtraStyle: []s.Attr{
+						s.BorderWidth(1),
+						s.Dynamic(func() s.Attr {
+							cur := r.Get()
+							bg := cur.Input
+							if isSelected(level) {
+								bg = cur.Elevated
+							}
+							return s.Of(
+								s.Background(bg), s.BorderColor(cur.Line),
+								s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
+							)
+						}),
+					},
+					OnClick: func() {
+						current := llm.ModelThinkingOptions(true, llm.EncodeThinkingOptions(d.ThinkingOptions))
+						selected := make(map[llm.ThinkingEffort]bool, len(current))
+						for _, option := range current {
+							selected[option.ID] = true
 						}
-						return s.Of(
-							s.Radius(cur.RBtn), s.Background(bg), s.BorderColor(cur.Line),
-							s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
-						)
-					}),
-				).Label(label)
-				btn.Children(func() {
-					ui.Text(label).Style(s.FontSize(theme.FontLabel), s.TextColor(ink), s.SingleLine(true))
-				})
-				btn.OnClick(func() {
-					current := llm.ModelThinkingOptions(true, llm.EncodeThinkingOptions(d.ThinkingOptions))
-					selected := make(map[llm.ThinkingEffort]bool, len(current))
-					for _, option := range current {
-						selected[option.ID] = true
-					}
-					selected[level] = !selected[level]
-					levels := make([]llm.ThinkingEffort, 0, len(selected))
-					for _, candidate := range llm.StandardThinkingLevels {
-						if selected[candidate] {
-							levels = append(levels, candidate)
+						selected[level] = !selected[level]
+						levels := make([]llm.ThinkingEffort, 0, len(selected))
+						for _, candidate := range llm.StandardThinkingLevels {
+							if selected[candidate] {
+								levels = append(levels, candidate)
+							}
 						}
-					}
-					d.ThinkingOptions = llm.ThinkingOptionsWithLevels(current, levels)
-					rev.Set(rev.Peek() + 1)
+						d.ThinkingOptions = llm.ThinkingOptionsWithLevels(current, levels)
+						rev.Set(rev.Peek() + 1)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Text(label).Style(s.FontSize(theme.FontLabel), s.TextColor(ink), s.SingleLine(true))
+					},
 				})
 			}
 		})

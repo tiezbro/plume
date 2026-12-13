@@ -13,6 +13,7 @@ import (
 	domain "plume/internal/plugin/builtin/vcs/pullrequests"
 	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
@@ -38,33 +39,32 @@ func prPressAttr(_ ui.Reader[theme.Palette], _ func() bool) s.Attr {
 
 // buildSubtlePillButton 渲染详情顶栏摘要/代码切换按钮（常驻响应激活态、主题与多语言）。
 func buildSubtlePillButton(r ui.Reader[theme.Palette], key string, labelFn func() string, activeFn func() bool, onClick func()) {
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Height(26), s.Padding(0, theme.Space10), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(theme.ControlCursor()), s.NoShrink(true),
-		s.Dynamic(func() s.Attr {
-			cur, bg := r.Get(), s.Transparent
-			if activeFn() {
-				bg = cur.CardHover
-			}
-			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(labelFn)
-	btn.Children(func() {
-		ui.Text(labelFn).Style(
-			s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightRegular), s.SingleLine(true),
-			s.Dynamic(func() s.Attr {
-				cur := r.Get()
-				fg := cur.InkMuted
-				if activeFn() {
-					fg = cur.Ink
-				}
-				return s.Of(s.TextColor(fg), s.GroupHover(s.TextColor(cur.Ink)))
-			}),
-		)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        key,
+		Label:      labelFn,
+		Tone:       primitive.ToneGhost,
+		Radius:     primitive.RadiusBtn,
+		Height:     26,
+		Padding:    s.Padding(0, theme.Space10),
+		Align:      s.Center,
+		Justify:    s.Center,
+		ShrinkZero: true,
+		Active:     activeFn,
+		OnClick:    onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Text(labelFn).Style(
+				s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightRegular), s.SingleLine(true),
+				s.Dynamic(func() s.Attr {
+					cur := r.Get()
+					fg := cur.InkMuted
+					if activeFn() {
+						fg = cur.Ink
+					}
+					return s.Of(s.TextColor(fg), s.GroupHover(s.TextColor(cur.Ink)))
+				}),
+			)
+		},
 	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
 }
 
 func (p *Plugin) pageRevFn() [2]uint64 {

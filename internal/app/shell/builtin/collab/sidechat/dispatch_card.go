@@ -14,6 +14,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	sidechatdomain "plume/internal/plugin/builtin/collab/sidechat"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -265,8 +266,6 @@ func (p *Plugin) buildNewSessionDestRow(
 	disabledFn func() bool,
 	appReduced bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	enabledFn := func() bool { return !disabledFn() }
 	reportOn := func() bool {
 		_ = stRev.Get()
@@ -283,54 +282,62 @@ func (p *Plugin) buildNewSessionDestRow(
 		}, disabledFn, appReduced, func() {
 			ui.Row().Key(cardKey+"-new-controls").Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
 				// 做完送回开关（图标按钮，对齐 Electron ComposerToggle size="sm" 26×26 iconOnly）
-				repBtn := ui.ButtonBase().Key(cardKey+"-report-back").Group().Style(
-					s.Width(26), s.Height(26),
-					s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-					s.Background(s.Transparent),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						on := reportOn()
-						en := enabledFn()
-						attrs := []s.Attr{s.Radius(cur.RBtn)}
-						if on {
-							attrs = append(attrs, s.Background(cur.AccentDim))
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:   cardKey + "-report-back",
+					Label: func() string { return readTr().DispatchReportBack() },
+					Tooltip: func() string {
+						tr := readTr()
+						if reportOn() {
+							return tr.DispatchReportBackOnTip()
 						}
-						if en {
-							hoverBg := cur.Elevated
-							if on {
-								hoverBg = cur.Accent.Alpha(0.15)
-							}
-							attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(hoverBg)))
-						}
-						return s.Of(attrs...)
-					}),
-					theme.HoverOf(r),
-				).Label(func() string { return readTr().DispatchReportBack() }).Tooltip(func() string {
-					tr := readTr()
-					if reportOn() {
-						return tr.DispatchReportBackOnTip()
-					}
-					return tr.DispatchReportBackOffTip()
-				}).Disabled(disabledFn)
-				repBtn.Children(func() {
-					ui.Icon(icons.CornerDownLeft).Style(
-						s.Width(16), s.Height(16),
+						return tr.DispatchReportBackOffTip()
+					},
+					Tone:       primitive.ToneBare,
+					Radius:     primitive.RadiusBtn,
+					Width:      26,
+					Height:     26,
+					Justify:    s.Center,
+					ShrinkZero: true,
+					Disabled:   disabledFn,
+					ExtraStyle: []s.Attr{
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							if reportOn() {
-								return s.TextColor(cur.Accent)
+							on := reportOn()
+							en := enabledFn()
+							attrs := make([]s.Attr, 0, 2)
+							if on {
+								attrs = append(attrs, s.Background(cur.AccentDim))
 							}
-							if enabledFn() {
-								return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Ink)))
+							if en {
+								hoverBg := cur.Elevated
+								if on {
+									hoverBg = cur.Accent.Alpha(0.15)
+								}
+								attrs = append(attrs, s.Hover(s.Background(hoverBg)))
 							}
-							return s.TextColor(cur.InkFaint)
+							return s.Of(attrs...)
 						}),
 						theme.HoverOf(r),
-					)
-				})
-				repBtn.OnClick(func() {
-					if !disabledFn() {
+						s.Disabled(s.Opacity(0.42)),
+					},
+					OnClick: func() {
 						st.ReportBack = !st.ReportBack
 						st.bump()
-					}
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Icon(icons.CornerDownLeft).Style(
+							s.Width(16), s.Height(16),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								if reportOn() {
+									return s.TextColor(cur.Accent)
+								}
+								if enabledFn() {
+									return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Ink)))
+								}
+								return s.TextColor(cur.InkFaint)
+							}),
+							theme.HoverOf(r),
+						)
+					},
 				})
 
 				p.buildNewSessionModelAndEffortControls(r, readM, readTr, cardKey, st, stRev, enabledFn, disabledFn, mdlOpenSig)

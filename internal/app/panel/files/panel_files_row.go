@@ -14,7 +14,9 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -173,12 +175,26 @@ func (a *view) buildFileTreeNodeRow(
 	hoveredSig := ui.NewSignal(false)
 	var dragSuppressed bool
 
-	row := ui.ButtonBase().Key("ftree-"+nodePath).Group().
-		Role(ui.RoleTreeItem).Label(r.Name).
-		Style(
-			s.Width(s.Fill), s.Height(h),
-			s.Padding(0, 6, 0, 8+14*float32(r.Depth)),
-			s.Align(s.Center), s.Cursor(theme.ControlCursor()),
+	isOpen := func() bool {
+		_ = panelRev.Get()
+		cur := findFileTreeNode(st.Roots, nodePath)
+		return cur != nil && cur.Open
+	}
+	var expandedFn func() bool
+	if r.IsDir {
+		expandedFn = isOpen
+	}
+
+	row := action.RowSurface(primitive.ClickableBoxSpec{
+		Key:      "ftree-" + nodePath,
+		Role:     ui.RoleTreeItem,
+		Label:    func() string { return r.Name },
+		Tone:     primitive.ToneBare,
+		Height:   h,
+		Padding:  s.Padding(0, 6, 0, 8+14*float32(r.Depth)),
+		Expanded: expandedFn,
+		OnHover:  hoveredSig.Set,
+		ExtraStyle: []s.Attr{
 			s.Dynamic(func() s.Attr {
 				_ = panelRev.Get()
 				cur := pal.Get()
@@ -202,7 +218,91 @@ func (a *view) buildFileTreeNodeRow(
 					theme.HoverAttr(cur.Animating),
 				)
 			}),
-		)
+		},
+		OnClick: func() {
+			if dragSuppressed {
+				dragSuppressed = false
+				return
+			}
+			rows := rowsFn()
+			idx := findFlatRowIndex(rows, nodePath)
+			if idx < 0 {
+				return
+			}
+			mods := c.Modifiers()
+			a.selectFileTreeNode(st, rows, idx, mods)
+			if mods&(ui.Cmd|ui.Ctrl|ui.Shift) == 0 {
+				curNode := findFileTreeNode(st.Roots, nodePath)
+				if r.IsDir && curNode != nil {
+					curNode.Open = !curNode.Open
+					if curNode.Open && !curNode.Loaded && !curNode.Loading {
+						a.loadFileTreeDir(st, curNode, nil)
+					}
+				} else if !r.IsDir && a.host.OpenFilePreview != nil {
+					a.host.OpenFilePreview(nodePath)
+				}
+			}
+			a.signals.Notify(kit.DomainPanel)
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+				if r.IsDir {
+					anim.RotatingChevron(isOpen, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, false).Style(
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							return s.Of(s.GroupHover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+						}),
+					)
+					ui.Icon(func() *ui.SVG {
+						return icons.FileLookFor(r.Name, true, isOpen()).Icon
+					}).Style(
+						s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+						s.TextColor(func() s.Color {
+							return icons.FileLookFor(r.Name, true, isOpen()).Color(pal.Get().DarkMix)
+						}),
+					)
+				} else {
+					ui.Box().Style(s.Width(11), s.NoShrink(true))
+					look := icons.FileLookFor(r.Name, false, false)
+					ui.Icon(look.Icon).Style(
+						s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return look.Color(cur.DarkMix) })),
+					)
+				}
+				isDot := strings.HasPrefix(r.Name, ".")
+				nameAttrs := []s.Attr{
+					s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+						if isDot {
+							return cur.InkMuted
+						}
+						return cur.Ink
+					})),
+				}
+				if multiRoot && r.IsRoot {
+					nameAttrs = append(nameAttrs, s.FontWeight(theme.WeightSemibold))
+				}
+				ui.Text(r.Name).Style(nameAttrs...)
+
+				if multiRoot && r.IsRoot {
+					ui.Show(func() bool { return !hoveredSig.Get() }, func() {
+						ui.Text(kit.ShortenHomePath(nodePath)).Style(
+							s.FontSize(10.5), s.SingleLine(true), s.Shrink(1),
+							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+						)
+					})
+				}
+				ui.Show(hoveredSig, func() {
+					kit.MiniActionButton("ft-cp-"+nodePath, icons.Copy, locales.SettingsModelsCopyPath, func() {
+						c.WriteClipboard(nodePath)
+						a.pushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
+					})
+					kit.MiniActionButton("ft-rev-"+nodePath, icons.ExternalLink, locales.SettingsRevealInFinder, func() {
+						mygo.Shell.ShowItemInFolder(nodePath)
+					})
+				})
+			})
+		},
+	})
 
 	rowEls[nodePath] = row
 	ui.OnCleanup(func() {
@@ -234,101 +334,7 @@ func (a *view) buildFileTreeNodeRow(
 		}
 	})
 
-	isOpen := func() bool {
-		_ = panelRev.Get()
-		cur := findFileTreeNode(st.Roots, nodePath)
-		return cur != nil && cur.Open
-	}
-	if r.IsDir {
-		row.Expanded(isOpen)
-	}
-	row.OnHover(func(in bool) { hoveredSig.Set(in) })
 	a.bindFileTreeShortcuts(st, rowsFn, nodePath, r.IsDir, row)
 	a.attachFileTreeContextMenu(st, nodePath, r.IsDir, r.IsRoot, row)
 	a.bindFileTreeRowDrag(st, rowsFn, rowEls, nodePath, r.IsRoot, row, &dragSuppressed)
-
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
-			if r.IsDir {
-				anim.RotatingChevron(isOpen, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, false).Style(
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.Of(s.GroupHover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
-					}),
-				)
-				ui.Icon(func() *ui.SVG {
-					return icons.FileLookFor(r.Name, true, isOpen()).Icon
-				}).Style(
-					s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-					s.TextColor(func() s.Color {
-						return icons.FileLookFor(r.Name, true, isOpen()).Color(pal.Get().DarkMix)
-					}),
-				)
-			} else {
-				ui.Box().Style(s.Width(11), s.NoShrink(true))
-				look := icons.FileLookFor(r.Name, false, false)
-				ui.Icon(look.Icon).Style(
-					s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return look.Color(cur.DarkMix) })),
-				)
-			}
-			isDot := strings.HasPrefix(r.Name, ".")
-			nameAttrs := []s.Attr{
-				s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
-					if isDot {
-						return cur.InkMuted
-					}
-					return cur.Ink
-				})),
-			}
-			if multiRoot && r.IsRoot {
-				nameAttrs = append(nameAttrs, s.FontWeight(theme.WeightSemibold))
-			}
-			ui.Text(r.Name).Style(nameAttrs...)
-
-			if multiRoot && r.IsRoot {
-				ui.Show(func() bool { return !hoveredSig.Get() }, func() {
-					ui.Text(kit.ShortenHomePath(nodePath)).Style(
-						s.FontSize(10.5), s.SingleLine(true), s.Shrink(1),
-						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-					)
-				})
-			}
-			ui.Show(hoveredSig, func() {
-				kit.MiniActionButton("ft-cp-"+nodePath, icons.Copy, locales.SettingsModelsCopyPath, func() {
-					c.WriteClipboard(nodePath)
-					a.pushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
-				})
-				kit.MiniActionButton("ft-rev-"+nodePath, icons.ExternalLink, locales.SettingsRevealInFinder, func() {
-					mygo.Shell.ShowItemInFolder(nodePath)
-				})
-			})
-		})
-	})
-
-	row.OnClick(func() {
-		if dragSuppressed {
-			dragSuppressed = false
-			return
-		}
-		rows := rowsFn()
-		idx := findFlatRowIndex(rows, nodePath)
-		if idx < 0 {
-			return
-		}
-		mods := c.Modifiers()
-		a.selectFileTreeNode(st, rows, idx, mods)
-		if mods&(ui.Cmd|ui.Ctrl|ui.Shift) == 0 {
-			curNode := findFileTreeNode(st.Roots, nodePath)
-			if r.IsDir && curNode != nil {
-				curNode.Open = !curNode.Open
-				if curNode.Open && !curNode.Loaded && !curNode.Loading {
-					a.loadFileTreeDir(st, curNode, nil)
-				}
-			} else if !r.IsDir && a.host.OpenFilePreview != nil {
-				a.host.OpenFilePreview(nodePath)
-			}
-		}
-		a.signals.Notify(kit.DomainPanel)
-	})
 }

@@ -19,6 +19,7 @@ import (
 	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -166,8 +167,6 @@ func (p *Plugin) buildSidebarAccountPills(
 	r ui.Reader[theme.Palette], kp string,
 	listSnapMemo *ui.Memo[*prListSnap], reducedFn func() bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	acctIDsMemo := ui.NewMemoFunc(func() []string {
 		accts := listSnapMemo.Get().enabledAccts
 		ids := make([]string, len(accts))
@@ -189,23 +188,30 @@ func (p *Plugin) buildSidebarAccountPills(
 		})
 	}
 	emitPill := func(key string, labelFn func() string, activeFn func() bool, maxW float32, onClick func(), inner func(textAttr s.Attr)) {
-		attrs := []s.Attr{
-			s.Height(24), s.Padding(0, 7), s.Cursor(controlCursor), s.NoShrink(true),
-			s.Dynamic(func() s.Attr {
-				cur, bg := r.Get(), s.Transparent
-				if activeFn() {
-					bg = cur.Ink.Alpha(theme.Lerp(0.07, 0.12, cur.DarkMix))
-				}
-				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-			}),
-			prPressAttr(r, reducedFn),
-		}
-		if maxW > 0 {
-			attrs = append(attrs, s.MaxWidth(maxW))
-		}
-		btn := ui.ButtonBase().Key(key).Group().Style(attrs...).Label(labelFn)
-		btn.Children(func() { inner(pillTextAttr(activeFn)) })
-		btn.OnClick(onClick)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        key,
+			Label:      labelFn,
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			Height:     24,
+			MaxWidth:   maxW,
+			ShrinkZero: true,
+			Padding:    s.Padding(0, 7),
+			ExtraStyle: []s.Attr{
+				s.Dynamic(func() s.Attr {
+					cur, bg := r.Get(), s.Transparent
+					if activeFn() {
+						bg = cur.Ink.Alpha(theme.Lerp(0.07, 0.12, cur.DarkMix))
+					}
+					return s.Of(s.Background(bg), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
+				}),
+				prPressAttr(r, reducedFn),
+			},
+			OnClick: onClick,
+			Children: func(_ primitive.InteractiveState) {
+				inner(pillTextAttr(activeFn))
+			},
+		})
 	}
 
 	ui.Row().Key(kp+"pr-acct-tabs").Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
@@ -248,8 +254,6 @@ func (p *Plugin) buildSidebarPRRow(
 	group forge.PRGroup, itemKey string, lookupFn func(string) (forge.PRSummary, bool),
 	unreadDot bool, reducedFn func() bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	var initItem forge.PRSummary
 	found := ui.Untrack(func() bool {
 		var ok bool
@@ -325,91 +329,97 @@ func (p *Plugin) buildSidebarPRRow(
 	dangerCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 
 	shell.Children(func() {
-		mainBtn := ui.ButtonBase().Key(rowKey+"-btn").Style(
-			s.Width(s.Fill), s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
-			prPressAttr(r, reducedFn),
-			s.Dynamic(func() s.Attr {
-				if reveal() && initItem.WebURL != "" {
-					return s.Padding(6, 34, 6, 10)
+		rowLabel := fmt.Sprintf("%s %s", subRepo, initItem.Title)
+		action.RowSurface(primitive.ClickableBoxSpec{
+			Key:              rowKey + "-btn",
+			Label:            func() string { return rowLabel },
+			Tooltip:          func() string { return tip },
+			TooltipPlacement: theme.TooltipRight,
+			Tone:             primitive.ToneBare,
+			Radius:           primitive.RadiusBtn,
+			ExtraStyle: []s.Attr{
+				prPressAttr(r, reducedFn),
+				s.Dynamic(func() s.Attr {
+					if reveal() && initItem.WebURL != "" {
+						return s.Padding(6, 34, 6, 10)
+					}
+					return s.Padding(6, 8, 6, 10)
+				}),
+			},
+			OnClick: func() {
+				prCopy := initItem
+				_ = ui.Untrack(func() bool {
+					if latest, ok := lookupFn(itemKey); ok {
+						prCopy = latest
+					}
+					return true
+				})
+				p.selectPR(prCopy, true)
+				if kp != "" && p.app != nil {
+					p.app.SidebarOpen = false
 				}
-				return s.Padding(6, 8, 6, 10)
-			}),
-		).Label(fmt.Sprintf("%s %s", subRepo, initItem.Title))
-		theme.AttachTooltip(mainBtn, tip, theme.TooltipRight)
-		mainBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Icon(stIcon).Style(
-					s.Width(14), s.Height(14), s.NoShrink(true),
-					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-						_, col := prStatusIconAndColor(cur, initItem)
-						return col
-					})),
-				)
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-						ui.Text(func() string {
-							if cur, ok := lookupFn(itemKey); ok {
-								return cur.Title
-							}
-							return initItem.Title
-						}).Style(
-							s.FontSize(13), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-							s.Dynamic(func() s.Attr {
-								w := theme.WeightRegular
-								if selectedMemo.Get() {
-									w = theme.WeightMedium
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Icon(stIcon).Style(
+						s.Width(14), s.Height(14), s.NoShrink(true),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+							_, col := prStatusIconAndColor(cur, initItem)
+							return col
+						})),
+					)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+							ui.Text(func() string {
+								if cur, ok := lookupFn(itemKey); ok {
+									return cur.Title
 								}
-								return s.Of(s.FontWeight(w), s.TextColor(r.Get().Ink))
-							}),
-						)
-						ui.Show(func() bool { return !reveal() }, func() {
-							ui.Show(isUnreadMemo.Get, func() {
-								ui.Box().Key(rowKey+"-unread-dot").Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(accent), s.NoShrink(true))
+								return initItem.Title
+							}).Style(
+								s.FontSize(13), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+								s.Dynamic(func() s.Attr {
+									w := theme.WeightRegular
+									if selectedMemo.Get() {
+										w = theme.WeightMedium
+									}
+									return s.Of(s.FontWeight(w), s.TextColor(r.Get().Ink))
+								}),
+							)
+							ui.Show(func() bool { return !reveal() }, func() {
+								ui.Show(isUnreadMemo.Get, func() {
+									ui.Box().Key(rowKey+"-unread-dot").Style(s.Width(5), s.Height(5), s.Radius(2.5), s.Background(accent), s.NoShrink(true))
+								})
+								if !initItem.UpdatedAt.IsZero() {
+									ui.Text(func() string { return kit.SessionAgeFor(locales.In(c.Locale()), initItem.UpdatedAt, p.now()) }).Style(
+										s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true),
+									)
+								}
 							})
-							if !initItem.UpdatedAt.IsZero() {
-								ui.Text(func() string { return kit.SessionAgeFor(locales.In(c.Locale()), initItem.UpdatedAt, p.now()) }).Style(
-									s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true),
-								)
-							}
 						})
-					})
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-						p.buildAvatar(r, initItem.Author, initItem.AuthorAvatar, initItem.BaseURL, 13)
-						ui.Text(subRepo).Style(s.FontSize(11.5), s.TextColor(inkMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						ui.Show(func() bool { return !reveal() }, func() {
-							if initItem.Checks != forge.CheckNone {
-								ui.Box().Style(
-									s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-									s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return prCheckDotColor(cur, initItem.Checks) })),
-								)
-							}
-							switch strings.ToUpper(initItem.ReviewState) {
-							case "APPROVED":
-								ui.Icon(icons.Check).Style(s.Width(11), s.Height(11), s.TextColor(okCol), s.NoShrink(true))
-							case "CHANGES_REQUESTED":
-								ui.Icon(icons.TriangleAlert).Style(s.Width(11), s.Height(11), s.TextColor(dangerCol), s.NoShrink(true))
-							}
-							if initItem.Additions > 0 || initItem.Deletions > 0 {
-								display.DiffStat(initItem.Additions, initItem.Deletions, 11, 3, false, false)
-							}
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+							p.buildAvatar(r, initItem.Author, initItem.AuthorAvatar, initItem.BaseURL, 13)
+							ui.Text(subRepo).Style(s.FontSize(11.5), s.TextColor(inkMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							ui.Show(func() bool { return !reveal() }, func() {
+								if initItem.Checks != forge.CheckNone {
+									ui.Box().Style(
+										s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+										s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return prCheckDotColor(cur, initItem.Checks) })),
+									)
+								}
+								switch strings.ToUpper(initItem.ReviewState) {
+								case "APPROVED":
+									ui.Icon(icons.Check).Style(s.Width(11), s.Height(11), s.TextColor(okCol), s.NoShrink(true))
+								case "CHANGES_REQUESTED":
+									ui.Icon(icons.TriangleAlert).Style(s.Width(11), s.Height(11), s.TextColor(dangerCol), s.NoShrink(true))
+								}
+								if initItem.Additions > 0 || initItem.Deletions > 0 {
+									display.DiffStat(initItem.Additions, initItem.Deletions, 11, 3, false, false)
+								}
+							})
 						})
 					})
 				})
-			})
-		})
-		mainBtn.OnClick(func() {
-			prCopy := initItem
-			_ = ui.Untrack(func() bool {
-				if latest, ok := lookupFn(itemKey); ok {
-					prCopy = latest
-				}
-				return true
-			})
-			p.selectPR(prCopy, true)
-			if kp != "" && p.app != nil {
-				p.app.SidebarOpen = false
-			}
+			},
 		})
 		if initItem.WebURL != "" {
 			url := initItem.WebURL

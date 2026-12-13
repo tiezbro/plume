@@ -17,6 +17,8 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -302,42 +304,46 @@ type deliveryHeadBtnSpec struct {
 
 // buildDeliveryHeadButton 对齐旧版 Electron Button size="sm"（26px 高、RBtn 圆角、12px 水平内边距、13px 图标与 caption 字号）。
 func buildDeliveryHeadButton(pal ui.Reader[theme.Palette], spec deliveryHeadBtnSpec) {
-	attrs := []s.Attr{
-		s.Height(theme.HeightCompact), s.Padding(0, theme.Space12),
-		s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			bg, fg := s.Transparent, cur.InkMuted
-			if spec.Soft {
-				bg, fg = cur.Card, cur.Ink
-			}
-			if spec.Loading {
-				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), s.Opacity(0.6))
-			}
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-			)
-		}),
+	boxSpec := primitive.ClickableBoxSpec{
+		Key:      spec.Key,
+		Label:    spec.Label,
+		Tooltip:  spec.Tooltip,
+		Tone:     primitive.ToneBare,
+		Radius:   primitive.RadiusBtn,
+		Height:   theme.HeightCompact,
+		Padding:  s.Padding(0, theme.Space12),
+		Justify:  s.Center,
+		Disabled: func() bool { return spec.Loading },
+		ExtraStyle: []s.Attr{
+			theme.HoverOf(pal),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				bg, fg := s.Transparent, cur.InkMuted
+				if spec.Soft {
+					bg, fg = cur.Card, cur.Ink
+				}
+				if spec.Loading {
+					return s.Of(s.Background(bg), s.TextColor(fg), s.Opacity(0.6))
+				}
+				return s.Of(
+					s.Background(bg), s.TextColor(fg),
+					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+				)
+			}),
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				if spec.Icon != nil {
+					ui.Icon(spec.Icon).Style(s.Width(13), s.Height(13), s.Shrink(0))
+				}
+				ui.Text(spec.Label).Style(s.FontSize(spec.FontSize), s.SingleLine(true))
+			})
+		},
 	}
 	if !spec.Loading {
-		attrs = append(attrs, s.Cursor(theme.ControlCursor()))
+		boxSpec.OnClick = spec.OnClick
 	}
-	btn := ui.ButtonBase().Key(spec.Key).Style(attrs...).Label(spec.Label).Disabled(spec.Loading)
-	if spec.Tooltip != nil {
-		btn.Tooltip(spec.Tooltip)
-	}
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-			if spec.Icon != nil {
-				ui.Icon(spec.Icon).Style(s.Width(13), s.Height(13), s.Shrink(0))
-			}
-			ui.Text(spec.Label).Style(s.FontSize(spec.FontSize), s.SingleLine(true))
-		})
-	})
-	if !spec.Loading && spec.OnClick != nil {
-		btn.OnClick(spec.OnClick)
-	}
+	primitive.ClickableBox(boxSpec)
 }
 
 func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFile) {
@@ -421,33 +427,33 @@ func buildDeliveryExpandFooter(
 		}
 		return readMsgs().DeliveryShowMoreFiles(hiddenCount)
 	}
-	btn := ui.ButtonBase().Key("delivery-expand-"+cacheKey).Style(
-		s.Width(s.Fill), s.Height(theme.HeightSM), s.Padding(0, theme.Space8), s.Gap(theme.Space4),
-		s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-			)
-		}),
-	).Label(labelFn).Expanded(expandedSig)
-	btn.Children(func() {
-		ui.Text(labelFn).Style(s.FontSize(captionSize), s.SingleLine(true))
-		anim.RotatingDropdownChevron(expandedSig, 13, palMuted(pal), ui.Untrack(readRed))
-	})
-	btn.OnClick(func() {
-		ctrl.clear()
-		next := !expandedSig.Peek()
-		shrinking := float32(0)
-		if !next && extraShown != nil {
-			shrinking = extraShown.Peek()
-		}
-		if view != nil {
-			ctx.holdTranscript(popoutPane, view, ui.Current().Now(), shrinking)
-		}
-		entry.Expanded = next
-		expandedSig.Set(next)
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:      "delivery-expand-" + cacheKey,
+		Label:    labelFn,
+		Tone:     primitive.ToneSubtle,
+		Radius:   primitive.RadiusSM,
+		Height:   theme.HeightSM,
+		Padding:  s.Padding(0, theme.Space8),
+		Gap:      theme.Space4,
+		Justify:  s.Center,
+		Expanded: expandedSig.Get,
+		OnClick: func() {
+			ctrl.clear()
+			next := !expandedSig.Peek()
+			shrinking := float32(0)
+			if !next && extraShown != nil {
+				shrinking = extraShown.Peek()
+			}
+			if view != nil {
+				ctx.holdTranscript(popoutPane, view, ui.Current().Now(), shrinking)
+			}
+			entry.Expanded = next
+			expandedSig.Set(next)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Text(labelFn).Style(s.FontSize(captionSize), s.SingleLine(true))
+			anim.RotatingDropdownChevron(expandedSig, 13, palMuted(pal), ui.Untrack(readRed))
+		},
 	})
 }
 

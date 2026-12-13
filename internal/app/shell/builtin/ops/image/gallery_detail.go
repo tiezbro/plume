@@ -14,6 +14,7 @@ import (
 	domain "plume/internal/plugin/builtin/ops/image"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -336,9 +337,23 @@ func (p *Plugin) buildGalleryDetailStage(
 				return leaving || p.detailMotion.flyingOpen() || anim.LightboxOwnsSource(c, entry.Record.MediaPath)
 			}
 			var frame ui.Element
-			frame = ui.ButtonBase().Key("gallery-stage-frame-"+entry.Record.MediaPath).Ref(&frame).
-				Label(func() string { return liveMessages(c, m).GalleryZoom() }).
-				Style(
+			var onClick func()
+			if !leaving {
+				onClick = func() {
+					rect := frame.Bounds()
+					if rect.W <= 0 || rect.H <= 0 {
+						rect = p.detailMotion.stageRect
+					}
+					p.openGalleryLightboxFrom(entry, rect, r.Peek().RCard)
+				}
+			}
+			frame = primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:    "gallery-stage-frame-" + entry.Record.MediaPath,
+				Ref:    &frame,
+				Label:  func() string { return liveMessages(c, m).GalleryZoom() },
+				Tone:   primitive.ToneBare,
+				Radius: primitive.RadiusCard,
+				ExtraStyle: []s.Attr{
 					s.Width(func() s.Length { return s.Px(boxDims.Get()[0]) }),
 					s.Height(func() s.Length { return s.Px(boxDims.Get()[1]) }),
 					s.Overflow(s.Clip), s.Cursor(s.CursorZoomIn),
@@ -348,51 +363,44 @@ func (p *Plugin) buildGalleryDetailStage(
 						if hideStatic() {
 							bg = s.Transparent
 						}
-						return s.Of(s.Radius(cur.RCard), s.Background(bg))
+						return s.Background(bg)
 					}),
-				)
+				},
+				OnClick: onClick,
+				Children: func(_ primitive.InteractiveState) {
+					ui.Show(func() bool { return !hideStatic() }, func() {
+						thumbBmp, _ := p.thumbBitmapState(entry.Record.MediaPath, galleryTileThumb)
+						fullBmp, _ := p.fullBitmapState(entry.Record.MediaPath)
+						if thumbBmp != nil {
+							ui.Image(thumbBmp).Fit(ui.Cover).Style(
+								s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+							)
+						}
+						if fullBmp != nil {
+							ui.Image(fullBmp).Fit(ui.Cover).Style(
+								s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+							)
+						}
+						if thumbBmp == nil && fullBmp == nil {
+							ui.Box().Style(
+								s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+								s.Align(s.Center), s.Justify(s.Center),
+							).Children(func() {
+								ui.Icon(icons.Images).Style(
+									s.Width(28), s.Height(28),
+									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+								)
+							})
+						}
+					})
+				},
+			})
 			if !leaving {
 				frame.Draw(func(_ *ui.Painter, rect ui.Rect) {
 					p.detailMotion.stageRect = rect
 					if p.detailMotion.flyingOpen() {
 						p.detailMotion.track.SetTarget(rect, r.Peek().RCard)
 					}
-				})
-			}
-			frame.Children(func() {
-				ui.Show(func() bool { return !hideStatic() }, func() {
-					thumbBmp, _ := p.thumbBitmapState(entry.Record.MediaPath, galleryTileThumb)
-					fullBmp, _ := p.fullBitmapState(entry.Record.MediaPath)
-					if thumbBmp != nil {
-						ui.Image(thumbBmp).Fit(ui.Cover).Style(
-							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-						)
-					}
-					if fullBmp != nil {
-						ui.Image(fullBmp).Fit(ui.Cover).Style(
-							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-						)
-					}
-					if thumbBmp == nil && fullBmp == nil {
-						ui.Box().Style(
-							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-							s.Align(s.Center), s.Justify(s.Center),
-						).Children(func() {
-							ui.Icon(icons.Images).Style(
-								s.Width(28), s.Height(28),
-								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-							)
-						})
-					}
-				})
-			})
-			if !leaving {
-				frame.OnClick(func() {
-					rect := frame.Bounds()
-					if rect.W <= 0 || rect.H <= 0 {
-						rect = p.detailMotion.stageRect
-					}
-					p.openGalleryLightboxFrom(entry, rect, r.Peek().RCard)
 				})
 			}
 		})

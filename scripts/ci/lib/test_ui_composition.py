@@ -574,6 +574,30 @@ func Attach(w widget) {
             [],
         ),
         (
+            "U5e-row-surface-selected",
+            "internal/app/sidebar/bad_row_sel.go",
+            """package sidebar
+
+type rowSpec struct{}
+
+type rowEl interface {
+	Selected(any) rowEl
+}
+
+type actionPkg struct{}
+
+func (actionPkg) RowSurface(rowSpec) rowEl { return nil }
+
+func BuildRow(action actionPkg) {
+	el := action.RowSurface(rowSpec{})
+	el.Selected(true)
+}
+""",
+            "[U5]",
+            "internal/app/sidebar/bad_row_sel.go:15",
+            [],
+        ),
+        (
             "U6a-emoji-direct-literal",
             "internal/ui/atoms/bad/emoji.go",
             """package bad
@@ -659,10 +683,24 @@ func BadDynCore() {
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    # 6. 双向棘轮基线全生命周期自测矩阵
+    # 6. 默认零豁免锁门与显式双向棘轮基线全生命周期自测矩阵
     base_tmp = tempfile.mkdtemp(prefix="plume-uicomp-base-")
     try:
         make_clean_fixture(base_tmp)
+        base_file = os.path.join(base_tmp, "scripts/ci/ui-composition-baseline.txt")
+        ratchet_env = {"PLUME_UI_COMP_BASELINE": base_file}
+
+        # 6a-0. 洁净仓库运行 --update-baseline 生成 0 条目基线，默认零豁免模式 PASS
+        rc, out, err = run_gate(repo_root, base_tmp, ["--update-baseline"])
+        if rc != 0:
+            failures.append(f"[BASE-clean-update] 洁净仓库 --update-baseline 失败 (rc={rc}): {err}")
+        else:
+            rc2, out2, err2 = run_gate(repo_root, base_tmp)
+            if rc2 != 0:
+                failures.append(f"[BASE-clean-zero-default] 0 条目基线默认校验应通过 (rc={rc2}): {err2}")
+            else:
+                record_pass("BASE-clean-zero-default")
+
         write_file(
             base_tmp,
             "internal/app/legacy/legacy_view.go",
@@ -679,12 +717,11 @@ func LegacyButtons() (ui.Element, ui.Element, s.Color) {
 """,
         )
 
-        # 6a. --update-baseline 生成规范字典序基线，且默认校验精确匹配 PASS
+        # 6a. --update-baseline 生成规范字典序基线
         rc, out, err = run_gate(repo_root, base_tmp, ["--update-baseline"])
         if rc != 0:
             failures.append(f"[BASE-update] --update-baseline 失败 (rc={rc}): {err}")
         else:
-            base_file = os.path.join(base_tmp, "scripts/ci/ui-composition-baseline.txt")
             data_lines = [
                 ln.strip()
                 for ln in open(base_file, encoding="utf-8").read().splitlines()
@@ -699,23 +736,30 @@ func LegacyButtons() (ui.Element, ui.Element, s.Color) {
             else:
                 record_pass("BASE-update-and-format")
 
+        # 6a-2. 生产默认零豁免锁门：即使默认基线文件含匹配条目，无 PLUME_UI_COMP_BASELINE 仍必须 FAIL
         rc, out, err = run_gate(repo_root, base_tmp)
+        if rc == 0 or "已锁死零基线" not in err:
+            failures.append(f"[BASE-default-zero-lock] 默认模式应拒绝非空基线豁免，实际 rc={rc} out={out} err={err}")
+        else:
+            record_pass("BASE-default-zero-lock")
+
+        # 6b. 显式 PLUME_UI_COMP_BASELINE 启用双向棘轮：精确匹配 PASS（含自定义路径）
+        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
         if rc != 0:
-            failures.append(f"[BASE-exact-pass] 生成基线后校验应通过 (rc={rc}): {err}")
+            failures.append(f"[BASE-exact-pass] 显式基线精确匹配应通过 (rc={rc}): {err}")
         else:
             record_pass("BASE-exact-pass")
 
-        # 6b. PLUME_UI_COMP_BASELINE 环境变量覆盖测试
         alt_base = os.path.join(base_tmp, "custom-baseline.txt")
-        shutil.copyfile(os.path.join(base_tmp, "scripts/ci/ui-composition-baseline.txt"), alt_base)
+        shutil.copyfile(base_file, alt_base)
         rc, out, err = run_gate(repo_root, base_tmp, [], {"PLUME_UI_COMP_BASELINE": alt_base})
         if rc != 0:
             failures.append(f"[BASE-env-override] 自定义基线路径应通过 (rc={rc}): {err}")
         else:
             record_pass("BASE-env-override")
 
-        # 6c. --no-baseline 忽略基线报红；--report 返回 0 且包含规则统计
-        rc, out, err = run_gate(repo_root, base_tmp, ["--no-baseline"])
+        # 6c. --no-baseline 忽略显式基线报红；--report 返回 0 且包含规则统计
+        rc, out, err = run_gate(repo_root, base_tmp, ["--no-baseline"], ratchet_env)
         if rc == 0 or "internal/app/legacy/legacy_view.go:9 [U1]" not in err:
             failures.append(f"[BASE-no-baseline] 期望忽略基线报红，实际 rc={rc} err={err}")
         else:
@@ -738,7 +782,7 @@ import "github.com/egoist/mygo/ui"
 func NewBad() ui.Element { return ui.ButtonBase() }
 """,
         )
-        rc, out, err = run_gate(repo_root, base_tmp)
+        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
         if rc == 0 or "internal/app/legacy/new_bad.go" not in err:
             failures.append(f"[BASE-new-file-fail] 新增文件违规应被拦截，实际 rc={rc} err={err}")
         else:
@@ -761,7 +805,7 @@ func LegacyButtons() (ui.Element, ui.Element, ui.Element, s.Color) {
 }
 """,
         )
-        rc, out, err = run_gate(repo_root, base_tmp)
+        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
         if rc == 0 or "实际 3 > 基线 2" not in err:
             failures.append(f"[BASE-exceed-fail] 超基线计数应拦截，实际 rc={rc} err={err}")
         else:
@@ -783,7 +827,7 @@ func LegacyButtons() (ui.Element, s.Color) {
 }
 """,
         )
-        rc, out, err = run_gate(repo_root, base_tmp)
+        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
         if rc == 0 or "实际 1 < 基线 2" not in err:
             failures.append(f"[BASE-ratchet-lower-fail] 实际低于基线必须 FAIL 提示下调，实际 rc={rc} out={out} err={err}")
         else:
@@ -798,7 +842,7 @@ func LegacyButtons() (ui.Element, s.Color) {
 func LegacyButtons() int { return 0 }
 """,
         )
-        rc, out, err = run_gate(repo_root, base_tmp)
+        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
         if rc == 0 or "实际 0 < 基线 2" not in err or "实际 0 < 基线 1" not in err:
             failures.append(f"[BASE-ratchet-zero-fail] 已清零基线条目必须 FAIL 提示删除，实际 rc={rc} err={err}")
         else:
@@ -806,7 +850,7 @@ func LegacyButtons() int { return 0 }
 
         # 6h. 双向棘轮核心断言：基线内文件已被删除 -> FAIL 并提示清理过期项！
         os.remove(os.path.join(base_tmp, "internal/app/legacy/legacy_view.go"))
-        rc, out, err = run_gate(repo_root, base_tmp)
+        rc, out, err = run_gate(repo_root, base_tmp, [], ratchet_env)
         if rc == 0 or "已不存在或非手写生产文件" not in err:
             failures.append(f"[BASE-stale-deleted-fail] 已删除基线文件必须 FAIL 提示清理，实际 rc={rc} err={err}")
         else:
@@ -832,7 +876,7 @@ func LegacyButtons() int { return 0 }
 
     print(
         f"OK  check-ui-composition --self-test: 3 正例 + {len(cli_cases)} 参数校验 + "
-        f"1 安全缓存回退 + 1 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 11 双向棘轮基线用例"
+        f"1 安全缓存回退 + 1 防空扫描守卫 + {len(neg_cases)} 独立单责反例 + 13 零基线锁门与双向棘轮用例"
         f"（共 {passed} 项）全部精确通过（{elapsed:.2f}s）！"
     )
     return 0

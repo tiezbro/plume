@@ -18,6 +18,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/theme"
 )
@@ -265,8 +266,6 @@ func buildPendingHookCard(
 	lc extmarket.LiveColors, st *stateext.PendingHooksState, sig *pendingHooksSignals,
 	host PendingHooksHost, item hooks.ResolvedHook, ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	r := lc.R
 	fp := item.Fingerprint
 	def := item.Definition
@@ -284,22 +283,28 @@ func buildPendingHookCard(
 		}),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-			chkBtn := ui.ButtonBase().Key("ext-ph-chk-"+fp).Style(
-				s.Width(22), s.Height(22), s.Radius(func() float32 { return r.Get().RXS }),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-			).Label("勾选钩子 " + fp)
-			chkBtn.OnClick(func() {
-				st.ToggleSelected(fp)
-				sig.sync()
-			})
-			chkBtn.Children(func() {
-				ui.DynamicOn(checkedFn, func(checked bool) {
-					if checked {
-						ui.Icon(ic.CheckSquare).Style(s.Width(15), s.Height(15), s.TextColor(lc.Accent))
-						return
-					}
-					ui.Icon(ic.Square).Style(s.Width(15), s.Height(15), s.TextColor(lc.InkMuted))
-				})
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     "ext-ph-chk-" + fp,
+				Label:   func() string { return "勾选钩子 " + fp },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusXS,
+				Width:   22,
+				Height:  22,
+				Align:   s.Center,
+				Justify: s.Center,
+				OnClick: func() {
+					st.ToggleSelected(fp)
+					sig.sync()
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.DynamicOn(checkedFn, func(checked bool) {
+						if checked {
+							ui.Icon(ic.CheckSquare).Style(s.Width(15), s.Height(15), s.TextColor(lc.Accent))
+							return
+						}
+						ui.Icon(ic.Square).Style(s.Width(15), s.Height(15), s.TextColor(lc.InkMuted))
+					})
+				},
 			})
 
 			display.Badge(display.BadgeSpec{Text: func() string { return string(item.Event) }, Tone: display.BadgeInfo})

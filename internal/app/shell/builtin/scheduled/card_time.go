@@ -9,6 +9,7 @@ import (
 
 	domain "plume/internal/plugin/builtin/scheduled"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/theme"
 )
@@ -94,32 +95,28 @@ func buildTimeSelectTrigger(
 ) {
 	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaintCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Height(theme.HeightDefault),
-		s.Padding(0, theme.Space10, 0, theme.Space12),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn),
-				s.Background(cur.Card),
-				s.Hover(s.Background(cur.CardHover)),
-				s.When(open, s.Background(cur.CardHover)),
-			)
-		}),
-		theme.HoverOf(r),
-	).Label(label).Expanded(open).Ref(anchor)
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-			ui.Text(value).Style(
-				s.FontSize(theme.FontControl), s.FontFeatures("tnum"),
-				s.TextColor(inkCol), s.SingleLine(true),
-			)
-			action.DropdownChevron(key+"-chev", open, 13, inkFaintCol)
-		})
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:      key,
+		Label:    label,
+		Tone:     primitive.ToneSoft,
+		Radius:   primitive.RadiusBtn,
+		Height:   theme.HeightDefault,
+		Padding:  s.Padding(0, theme.Space10, 0, theme.Space12),
+		Align:    s.Center,
+		Active:   open.Get,
+		Expanded: open.Get,
+		Ref:      anchor,
+		OnClick:  onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+				ui.Text(value).Style(
+					s.FontSize(theme.FontControl), s.FontFeatures("tnum"),
+					s.TextColor(inkCol), s.SingleLine(true),
+				)
+				action.DropdownChevron(key+"-chev", open, 13, inkFaintCol)
+			})
+		},
 	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
 }
 
 func (p *Plugin) buildTimeFieldPopover(t uiText, tasks []domain.Task) {

@@ -21,6 +21,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -259,8 +260,6 @@ func renderExtraCountMetaText(readExtra func() int, format func(int) string, met
 }
 
 func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingApproval, srcLabel string, readExtra func() int, sid string, pal ui.Reader[theme.Palette]) {
-	controlCursor := theme.ControlCursor()
-
 	if a.tryBuildPluginRequestCard(cp, pa, srcLabel, readExtra, true) {
 		return
 	}
@@ -293,51 +292,61 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 	card.Children(func() {
 		hdrHovered := ui.NewSignal(false)
 		caretCol := cardChevronColor(pal, hdrHovered.Get)
-		hdr := ui.ButtonBase().Key(paneScopedKey(cp, "approval-head-"+req.ID)).Style(s.Width(s.Fill), s.Align(s.Center), s.Cursor(controlCursor), s.Dynamic(func() s.Attr {
-			if collapsedSig.Get() {
-				return s.Padding(9, 16)
-			}
-			return s.Padding(10, 14, 4, 16)
-		})).Label(func() string {
-			if collapsedSig.Get() {
-				return locales.ApprovalExpandCard()
-			}
-			return locales.ApprovalCollapseCard()
-		}).Tooltip(req.Title).Expanded(openReader).OnHover(hdrHovered.Set)
-
-		hdr.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				if badge := approvalLeadingBadge(req); badge != nil {
-					renderColoredBadgeReactive(badge, 16, pal)
-				} else {
-					ui.Icon(icons.ShieldAlert).Style(s.Width(15), s.Height(15), s.TextColor(palIcon(pal)), s.NoShrink(true))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       paneScopedKey(cp, "approval-head-"+req.ID),
+			Tone:      primitive.ToneBare,
+			FillWidth: true,
+			Label: func() string {
+				if collapsedSig.Get() {
+					return locales.ApprovalExpandCard()
 				}
-				ui.Text(req.Title).Style(
-					s.FontSize(theme.FontControl), s.FontWeight(theme.WeightSemibold), s.LineHeight(1.35),
-					s.TextColor(palInk(pal)), s.MaxLines(2), s.Grow(1), s.MinWidth(0),
-				)
-				if srcLabel != "" {
-					buildApprovalSourceBadge(paneScopedKey(cp, "approval-src-"+req.ID), srcLabel)
+				return locales.ApprovalCollapseCard()
+			},
+			Tooltip:  func() string { return req.Title },
+			Expanded: openReader,
+			OnHover:  hdrHovered.Set,
+			ExtraStyle: []s.Attr{
+				s.Dynamic(func() s.Attr {
+					if collapsedSig.Get() {
+						return s.Padding(9, 16)
+					}
+					return s.Padding(10, 14, 4, 16)
+				}),
+			},
+			OnClick: func() {
+				next := !collapsedSig.Peek()
+				if collapsedPtr != nil {
+					if *collapsedPtr = ""; next {
+						*collapsedPtr = req.ID
+					}
 				}
-				if kindLabelFn != nil {
-					ui.Text(kindLabelFn).Style(metaStyle)
-				}
-				renderExpiryMetaText(expiryReader, metaStyle)
-				renderExtraCountMetaText(readExtra, func(n int) string { return fmt.Sprintf("+%d", n) }, metaStyle)
-				ui.Box().Style(s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
-					anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+				collapsedSig.Set(next)
+				a.signals.Notify(kit.DomainOverlays)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					if badge := approvalLeadingBadge(req); badge != nil {
+						renderColoredBadgeReactive(badge, 16, pal)
+					} else {
+						ui.Icon(icons.ShieldAlert).Style(s.Width(15), s.Height(15), s.TextColor(palIcon(pal)), s.NoShrink(true))
+					}
+					ui.Text(req.Title).Style(
+						s.FontSize(theme.FontControl), s.FontWeight(theme.WeightSemibold), s.LineHeight(1.35),
+						s.TextColor(palInk(pal)), s.MaxLines(2), s.Grow(1), s.MinWidth(0),
+					)
+					if srcLabel != "" {
+						buildApprovalSourceBadge(paneScopedKey(cp, "approval-src-"+req.ID), srcLabel)
+					}
+					if kindLabelFn != nil {
+						ui.Text(kindLabelFn).Style(metaStyle)
+					}
+					renderExpiryMetaText(expiryReader, metaStyle)
+					renderExtraCountMetaText(readExtra, func(n int) string { return fmt.Sprintf("+%d", n) }, metaStyle)
+					ui.Box().Style(s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+						anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+					})
 				})
-			})
-		})
-		hdr.OnClick(func() {
-			next := !collapsedSig.Peek()
-			if collapsedPtr != nil {
-				if *collapsedPtr = ""; next {
-					*collapsedPtr = req.ID
-				}
-			}
-			collapsedSig.Set(next)
-			a.signals.Notify(kit.DomainOverlays)
+			},
 		})
 		anim.PlumeCollapsibleBlockOnSurface(
 			paneScopedKey(cp, "approval-collapse-"+req.ID),

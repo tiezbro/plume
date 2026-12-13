@@ -15,6 +15,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -246,8 +247,6 @@ func buildFlatDisclosure(
 	r ui.Reader[theme.Palette], key string, titleFn func() string, count string,
 	isFirst bool, openMemo *ui.Memo[bool], reducedFn func() bool, trailing, onToggle, body func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	secAttrs := []s.Attr{s.Width(s.Fill)}
 	if !isFirst {
@@ -255,36 +254,41 @@ func buildFlatDisclosure(
 	}
 	ui.Column().Key(key).Style(secAttrs...).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-			btn := ui.ButtonBase().Key(key+"-toggle").Group().Style(
-				s.Grow(1), s.MinWidth(0), s.Padding(theme.Space10, theme.Space6, theme.Space10, 0), s.Cursor(controlCursor),
-			).Expanded(openMemo.Get).Label(titleFn)
-			btn.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					ui.DynamicOn(openMemo.Get, func(open bool) {
-						chev := icons.Chevron
-						if open {
-							chev = icons.ChevronDown
-						}
-						ui.Icon(chev).Style(
-							s.Width(13), s.Height(13), s.NoShrink(true),
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        key + "-toggle",
+				Label:      titleFn,
+				Tone:       primitive.ToneBare,
+				Padding:    s.Padding(theme.Space10, theme.Space6, theme.Space10, 0),
+				Expanded:   openMemo.Get,
+				ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+				OnClick:    onToggle,
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+						ui.DynamicOn(openMemo.Get, func(open bool) {
+							chev := icons.Chevron
+							if open {
+								chev = icons.ChevronDown
+							}
+							ui.Icon(chev).Style(
+								s.Width(13), s.Height(13), s.NoShrink(true),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)))
+								}),
+							)
+						})
+						ui.Text(titleFn).Style(
+							s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.NoShrink(true),
 							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)))
+								return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
 							}),
 						)
+						if count != "" {
+							ui.Text(count).Style(s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true))
+						}
+						ui.Spacer()
 					})
-					ui.Text(titleFn).Style(
-						s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.NoShrink(true),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
-						}),
-					)
-					if count != "" {
-						ui.Text(count).Style(s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true))
-					}
-					ui.Spacer()
-				})
+				},
 			})
-			btn.OnClick(onToggle)
 			if trailing != nil {
 				trailing()
 			}

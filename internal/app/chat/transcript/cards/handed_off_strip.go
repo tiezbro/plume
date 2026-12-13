@@ -160,9 +160,8 @@ func buildHandedOffStripRow(pal ui.Reader[theme.Palette], readMsgs func() locale
 		_, _, a := resolveHandedOffRowDisplay(rowMemo.Get().item, readMsgs())
 		return a
 	}
-	attrs := []s.Attr{
-		s.Width(s.Fill), s.Height(36), s.Padding(0, 12), s.Align(s.Center),
-		s.Background(s.Transparent), theme.HoverOf(pal),
+	extra := []s.Attr{
+		theme.HoverOf(pal),
 		s.Dynamic(func() s.Attr {
 			if rowMemo.Get().idx > 0 {
 				return s.Of(s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.Get().LineSoft))
@@ -171,73 +170,83 @@ func buildHandedOffStripRow(pal ui.Reader[theme.Palette], readMsgs func() locale
 		}),
 	}
 	if clickable {
-		attrs = append(attrs, s.Cursor(theme.ControlCursor()), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+		extra = append(extra, theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Hover(s.Background(cur.CardHover)), s.Focused(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
 		}))
 	}
-	row := ui.ButtonBase().Key(pfx + "handed-off-row-" + sid).Style(attrs...).Label(ariaFn).Disabled(!clickable).DimDisabled(false)
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-			statusKeyMemo := ui.NewMemo(func() struct {
-				st         HandedOffStatus
-				useSpinner bool
-			} {
-				it := rowMemo.Get().item
-				return struct {
+	spec := primitive.ClickableBoxSpec{
+		Key:        pfx + "handed-off-row-" + sid,
+		Label:      ariaFn,
+		Tone:       primitive.ToneBare,
+		FillWidth:  true,
+		Height:     36,
+		Padding:    s.Padding(0, 12),
+		Disabled:   func() bool { return !clickable },
+		ExtraStyle: extra,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+				statusKeyMemo := ui.NewMemo(func() struct {
 					st         HandedOffStatus
 					useSpinner bool
-				}{it.Status, it.UseSpinner}
-			})
-			ui.DynamicOn(statusKeyMemo.Get, func(k struct {
-				st         HandedOffStatus
-				useSpinner bool
-			}) {
-				buildHandedOffStatusSlot(k.st, k.useSpinner, ui.Untrack(readRed), pal)
-			})
-			ui.Text(titleFn).Style(
-				s.FontSize(13), s.TextColor(palMuted(pal)),
-				s.MaxWidth(s.Percent(45)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(0),
-			)
-			ui.Show(func() bool { return stepFn() != "" }, func() {
-				ui.Show(func() bool { return rowMemo.Get().item.Status == HandedOffRunning }, func() {
-					ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
-						primitive.Text(primitive.TextSpec{
-							Value:         stepFn,
-							FontSize:      13,
-							Color:         palFaint(pal),
-							GlideLitColor: palInk(pal),
-							TabularNums:   true,
-							SingleLine:    true,
-							Glide:         func() bool { return !readRed() },
+				} {
+					it := rowMemo.Get().item
+					return struct {
+						st         HandedOffStatus
+						useSpinner bool
+					}{it.Status, it.UseSpinner}
+				})
+				ui.DynamicOn(statusKeyMemo.Get, func(k struct {
+					st         HandedOffStatus
+					useSpinner bool
+				}) {
+					buildHandedOffStatusSlot(k.st, k.useSpinner, ui.Untrack(readRed), pal)
+				})
+				ui.Text(titleFn).Style(
+					s.FontSize(13), s.TextColor(palMuted(pal)),
+					s.MaxWidth(s.Percent(45)), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(0),
+				)
+				ui.Show(func() bool { return stepFn() != "" }, func() {
+					ui.Show(func() bool { return rowMemo.Get().item.Status == HandedOffRunning }, func() {
+						ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip)).Children(func() {
+							primitive.Text(primitive.TextSpec{
+								Value:         stepFn,
+								FontSize:      13,
+								Color:         palFaint(pal),
+								GlideLitColor: palInk(pal),
+								TabularNums:   true,
+								SingleLine:    true,
+								Glide:         func() bool { return !readRed() },
+							})
 						})
+					}, func() {
+						ui.Text(stepFn).Style(
+							s.FontSize(13), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+							s.TextColor(func() s.Color {
+								cur := pal.Get()
+								switch rowMemo.Get().item.Status {
+								case HandedOffWaiting:
+									return cur.Warning
+								case HandedOffFailed:
+									return cur.Danger
+								default:
+									return cur.InkFaint
+								}
+							}),
+						)
 					})
 				}, func() {
-					ui.Text(stepFn).Style(
-						s.FontSize(13), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-						s.TextColor(func() s.Color {
-							cur := pal.Get()
-							switch rowMemo.Get().item.Status {
-							case HandedOffWaiting:
-								return cur.Warning
-							case HandedOffFailed:
-								return cur.Danger
-							default:
-								return cur.InkFaint
-							}
-						}),
-					)
+					ui.Spacer().Style(s.MinWidth(4))
 				})
-			}, func() {
-				ui.Spacer().Style(s.MinWidth(4))
+				if clickable {
+					ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(pal)), s.Shrink(0))
+				}
 			})
-			if clickable {
-				ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(pal)), s.Shrink(0))
-			}
-		})
-	})
-	if clickable {
-		row.OnClick(func() { onOpen(sid) })
+		},
 	}
+	if clickable {
+		spec.OnClick = func() { onOpen(sid) }
+	}
+	primitive.ClickableBox(spec)
 }
 
 func collectHandedOffItems(a *state.App, oid string, paletteReduced bool) []HandedOffItem {

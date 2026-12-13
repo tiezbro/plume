@@ -17,6 +17,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/mascot"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -172,28 +173,39 @@ func buildCompactTrigger(r ui.Reader[theme.Palette], spec compactTriggerSpec) {
 		cur := r.Get()
 		return chooseColor(spec.MutedFn(), cur.InkMuted, cur.Ink)
 	}
-	btn := ui.ButtonBase().Key(spec.Key).Style(
-		s.Height(theme.HeightMD), s.MaxWidth(spec.MaxW), s.Padding(0, theme.Space8),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent), s.BorderWidth(1), theme.HoverOf(r),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn),
-				s.BorderColor(cur.LineSoft),
-				s.Hover(s.Background(cur.CardHover)),
-				s.When(spec.Open, s.Background(cur.CardHover), s.BorderColor(cur.Accent.Alpha(0.5))),
-			)
-		}),
-	).Label(spec.AriaFn).Expanded(spec.Open).Ref(spec.Anchor)
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.MinWidth(0)).Children(func() {
-			if spec.Lead != nil {
-				spec.Lead(fgFn)
-			}
-			ui.Text(spec.TextFn).Style(s.FontSize(theme.FontCaption), s.TextColor(fgFn), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-			ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(r)), s.NoShrink(true))
-		})
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:      spec.Key,
+		Label:    spec.AriaFn,
+		Tone:     primitive.ToneBare,
+		Radius:   primitive.RadiusBtn,
+		Height:   theme.HeightMD,
+		MaxWidth: spec.MaxW,
+		Padding:  s.Padding(0, theme.Space8),
+		Align:    s.Center,
+		Expanded: spec.Open,
+		Ref:      spec.Anchor,
+		ExtraStyle: []s.Attr{
+			s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.BorderColor(cur.LineSoft),
+					s.Hover(s.Background(cur.CardHover)),
+					s.When(spec.Open, s.Background(cur.CardHover), s.BorderColor(cur.Accent.Alpha(0.5))),
+				)
+			}),
+			theme.HoverOf(r),
+		},
+		OnClick: spec.OnClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4), s.MinWidth(0)).Children(func() {
+				if spec.Lead != nil {
+					spec.Lead(fgFn)
+				}
+				ui.Text(spec.TextFn).Style(s.FontSize(theme.FontCaption), s.TextColor(fgFn), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(r)), s.NoShrink(true))
+			})
+		},
 	})
-	btn.OnClick(spec.OnClick)
 }
 
 func (p *Plugin) buildModelPopover(m locales.Messages, sm settingsMsg, cwd, name string) {

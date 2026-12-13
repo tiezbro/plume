@@ -16,6 +16,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -404,8 +405,6 @@ func buildEmbeddedSearchFooter(st *IndexState, host IndexHost, wsRoot string, ic
 }
 
 func buildSearchResultsList(res symbols.SearchResult, host IndexHost, wsRoot string) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -429,39 +428,46 @@ func buildSearchResultsList(res symbols.SearchResult, host IndexHost, wsRoot str
 				if sym.Container != "" {
 					symTitle = sym.Container + "." + sym.Name
 				}
-				row := ui.ButtonBase().Key(fmt.Sprintf("index-hit-%d-%s-%d", idx, sym.File, sym.Line)).
-					Style(
-						s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Cursor(controlCursor), s.Background(s.Transparent),
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:       fmt.Sprintf("index-hit-%d-%s-%d", idx, sym.File, sym.Line),
+					Label:     func() string { return fmt.Sprintf("%s %s", symTitle, loc) },
+					Tone:      primitive.ToneBare,
+					Radius:    primitive.RadiusNone,
+					FillWidth: true,
+					Padding:   s.Padding(theme.Space8, theme.Space12),
+					ExtraStyle: []s.Attr{
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(s.Hover(s.Background(cur.CardHover.Alpha(0.7))), theme.HoverAttr(cur.Animating))
 						}),
-					).Label(fmt.Sprintf("%s %s", symTitle, loc)).OnClick(func() {
-					if host.OnOpenFileAtLine != nil {
-						target := sym.File
-						if wsRoot != "" {
-							target = filepath.Join(wsRoot, filepath.FromSlash(sym.File))
+					},
+					OnClick: func() {
+						if host.OnOpenFileAtLine != nil {
+							target := sym.File
+							if wsRoot != "" {
+								target = filepath.Join(wsRoot, filepath.FromSlash(sym.File))
+							}
+							host.OnOpenFileAtLine(target, sym.Line)
 						}
-						host.OnOpenFileAtLine(target, sym.Line)
-					}
-				})
-				row.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						display.Badge(display.BadgeSpec{
-							Text: func() string { return string(sym.Kind) },
-							Tone: kindBadgeTone(sym.Kind),
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+							display.Badge(display.BadgeSpec{
+								Text: func() string { return string(sym.Kind) },
+								Tone: kindBadgeTone(sym.Kind),
+							})
+							ui.Text(symTitle).Style(
+								s.Font("monospace"), s.FontSize(theme.FontSmall),
+								s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(ink),
+								s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(40),
+							)
+							ui.Spacer()
+							ui.Text(loc).Style(
+								s.Font("monospace"), s.FontFeatures("tnum"),
+								s.FontSize(theme.FontLabel), s.TextColor(inkMuted),
+								s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+							)
 						})
-						ui.Text(symTitle).Style(
-							s.Font("monospace"), s.FontSize(theme.FontSmall),
-							s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(ink),
-							s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(40),
-						)
-						ui.Spacer()
-						ui.Text(loc).Style(
-							s.Font("monospace"), s.FontFeatures("tnum"),
-							s.FontSize(theme.FontLabel), s.TextColor(inkMuted),
-							s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-						)
-					})
+					},
 				})
 			}
 		})

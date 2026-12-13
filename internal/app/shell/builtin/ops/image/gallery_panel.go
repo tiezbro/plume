@@ -14,6 +14,7 @@ import (
 	domain "plume/internal/plugin/builtin/ops/image"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -78,8 +79,6 @@ func (p *Plugin) buildGallerySessionSection(
 	entry domain.GalleryEntry,
 	idx domain.GalleryIndex,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	drawing, hasDrawing := domain.DrawingFor(entry, idx)
@@ -108,26 +107,31 @@ func (p *Plugin) buildGallerySessionSection(
 	hasWhen := !entry.Record.CreatedAt.IsZero() || projName != ""
 
 	ui.Column().Key("gallery-detail-session-sec").Style(s.Width(s.Fill)).Children(func() {
-		sessAttrs := []s.Attr{s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center)}
+		var onLocate func()
 		if hasDrawing {
-			sessAttrs = append(sessAttrs, s.Cursor(controlCursor))
+			onLocate = func() { p.locateInTranscript(drawing.Record) }
 		}
-		sessBtn := ui.ButtonBase().Key("gallery-detail-session").Group().
-			Label(sessTitleFn).Disabled(!hasDrawing).Style(sessAttrs...)
-		sessBtn.Children(func() {
-			tAttrs := []s.Attr{
-				s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightSemibold),
-				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-				s.SingleLine(true),
-			}
-			if hasDrawing {
-				tAttrs = append(tAttrs, s.GroupHover(s.Underline(true)))
-			}
-			ui.Text(sessTitleFn).Style(tAttrs...)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       "gallery-detail-session",
+			Label:     sessTitleFn,
+			Tone:      primitive.ToneBare,
+			FillWidth: true,
+			Justify:   s.Start,
+			Align:     s.Center,
+			Disabled:  func() bool { return !hasDrawing },
+			OnClick:   onLocate,
+			Children: func(_ primitive.InteractiveState) {
+				tAttrs := []s.Attr{
+					s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightSemibold),
+					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+					s.SingleLine(true),
+				}
+				if hasDrawing {
+					tAttrs = append(tAttrs, s.GroupHover(s.Underline(true)))
+				}
+				ui.Text(sessTitleFn).Style(tAttrs...)
+			},
 		})
-		if hasDrawing {
-			sessBtn.OnClick(func() { p.locateInTranscript(drawing.Record) })
-		}
 		if hasWhen {
 			ui.Text(whenFn).Style(
 				s.Margin(4, 0, 0, 0), s.FontSize(theme.FontCaption), s.SingleLine(true),

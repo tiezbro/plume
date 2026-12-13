@@ -15,6 +15,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -206,8 +207,6 @@ func watchMediaTick[T any](tick ui.Reader[int], read func() T) func() T {
 }
 
 func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
-	controlCursor := theme.ControlCursor()
-
 	cur := ui.Current()
 	pal := theme.Reader()
 	playingMemo := ui.NewMemo(ms.playing)
@@ -240,21 +239,22 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 	})
 
 	mediaToggleBtn := func(btnKey string, labelFn func() string, iconFn func() *ui.SVG, onClick func()) {
-		btn := ui.ButtonBase().Key(btnKey).Style(
-			s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(pal, func(cp theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cp.RSM), s.Background(s.Transparent), s.TextColor(cp.Icon),
-					s.Hover(s.Background(cp.CardHover), s.TextColor(cp.Ink)),
-					s.Pressed(s.Background(cp.Elevated), s.TextColor(cp.Ink)),
-					theme.HoverAttr(cp.Animating),
-				)
-			}),
-		).Label(labelFn).Tooltip(labelFn)
-		btn.Children(func() {
-			ui.Icon(iconFn).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        btnKey,
+			Label:      labelFn,
+			Tooltip:    labelFn,
+			Tone:       primitive.ToneGhost,
+			Radius:     primitive.RadiusSM,
+			Width:      24,
+			Height:     24,
+			ShrinkZero: true,
+			Align:      s.Center,
+			Justify:    s.Center,
+			OnClick:    onClick,
+			Children: func(ist primitive.InteractiveState) {
+				ui.Icon(iconFn).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(ist.IconColor))
+			},
 		})
-		btn.OnClick(onClick)
 	}
 
 	ui.Row().Key(key).Style(
@@ -313,31 +313,36 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 		}, ms.onMute)
 
 		speedTipFn := locales.PreviewMediaSpeed
-		rateBtn := ui.ButtonBase().Key(key+"-rate").Style(
-			s.Height(24), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(pal, func(cp theme.Palette) s.Attr {
-				return s.Of(s.Radius(cp.RSM), s.Background(s.Transparent), s.Hover(s.Background(cp.CardHover)), theme.HoverAttr(cp.Animating))
-			}),
-		).Label(speedTipFn).Tooltip(speedTipFn)
-		rateBtn.Children(func() {
-			ui.Text(func() string {
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     key + "-rate",
+			Label:   speedTipFn,
+			Tooltip: speedTipFn,
+			Tone:    primitive.ToneGhost,
+			Radius:  primitive.RadiusSM,
+			Height:  24,
+			Padding: s.Padding(0, 6),
+			Align:   s.Center,
+			Justify: s.Center,
+			OnClick: func() {
 				r := ms.rate()
-				if r <= 0 {
-					r = 1
+				next := 1.0
+				switch {
+				case r < 1.25:
+					next = 1.5
+				case r < 1.75:
+					next = 2.0
 				}
-				return strconv.FormatFloat(r, 'f', -1, 64) + "x"
-			}).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(theme.ColorOf(pal, func(cp theme.Palette) s.Color { return cp.InkMuted })))
-		})
-		rateBtn.OnClick(func() {
-			r := ms.rate()
-			next := 1.0
-			switch {
-			case r < 1.25:
-				next = 1.5
-			case r < 1.75:
-				next = 2.0
-			}
-			ms.onRate(next)
+				ms.onRate(next)
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Text(func() string {
+					r := ms.rate()
+					if r <= 0 {
+						r = 1
+					}
+					return strconv.FormatFloat(r, 'f', -1, 64) + "x"
+				}).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(theme.ColorOf(pal, func(cp theme.Palette) s.Color { return cp.InkMuted })))
+			},
 		})
 
 		loopLabelFn := locales.PreviewMediaLoop

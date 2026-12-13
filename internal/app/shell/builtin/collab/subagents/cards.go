@@ -19,6 +19,7 @@ import (
 	domain "plume/internal/plugin/builtin/collab/subagents"
 	subnative "plume/internal/plugin/builtin/collab/subagents/native"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	agentstatus "plume/internal/ui/molecules/agentplan/status"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -94,54 +95,67 @@ func (p *Plugin) buildToolCardContent(r ui.Reader[theme.Palette], readMsg func()
 		sn := snapMemo.Get()
 		return sn.agent + " · " + chooseStr(sn.desc != "", sn.desc, readMsg().DefaultTaskTitle)
 	}
-	row := ui.ButtonBase().Key(cardKey).Group().Style(
-		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Padding(0, theme.Space4, 0, 0),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover.Alpha(0.6))))
-		}), theme.HoverOf(r),
-	).Label(labelFn).Tooltip(func() string { return readMsg().OpenPanelTip }).OnHover(cardHover.Set).OnClick(func() {
-		p.OpenPanelForTask(req.SessionID, snapMemo.Peek().taskID)
-	})
-	row.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
-			avatarKeyFn := func() string {
-				sn := snapMemo.Get()
-				return sn.taskID + "|" + sn.agent
-			}
-			ui.DynamicOn(avatarKeyFn, func(string) {
-				sn := snapMemo.Peek()
-				av := p.taskAvatar(req.SessionID, sn.taskID, sn.agent, p.avatarMapFor(p.sessionCWD(req.SessionID)))
-				display.AgentAvatarAnimated(
-					cardKey+"-av", av, 16,
-					func() display.AvatarMood {
-						cur := snapMemo.Get()
-						return taskAvatarMood(cur.state, cur.waiting)
-					},
-					cardHover,
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     cardKey,
+		Label:   labelFn,
+		Tooltip: func() string { return readMsg().OpenPanelTip },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Height:  24,
+		Padding: s.Padding(0, theme.Space4, 0, 0),
+		Align:   s.Center,
+		ExtraStyle: []s.Attr{
+			s.AlignSelf(s.Start),
+			s.MaxWidth(s.Percent(100)),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Hover(s.Background(cur.CardHover.Alpha(0.6)))
+			}),
+			theme.HoverOf(r),
+		},
+		OnHover: cardHover.Set,
+		OnClick: func() {
+			p.OpenPanelForTask(req.SessionID, snapMemo.Peek().taskID)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
+				avatarKeyFn := func() string {
+					sn := snapMemo.Get()
+					return sn.taskID + "|" + sn.agent
+				}
+				ui.DynamicOn(avatarKeyFn, func(string) {
+					sn := snapMemo.Peek()
+					av := p.taskAvatar(req.SessionID, sn.taskID, sn.agent, p.avatarMapFor(p.sessionCWD(req.SessionID)))
+					display.AgentAvatarAnimated(
+						cardKey+"-av", av, 16,
+						func() display.AvatarMood {
+							cur := snapMemo.Get()
+							return taskAvatarMood(cur.state, cur.waiting)
+						},
+						cardHover,
+					)
+				})
+				ui.Text(func() string { return snapMemo.Get().agent }).Style(
+					s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.NoShrink(true),
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
+					}),
+				)
+				ui.Box().Style(
+					s.Width(2), s.Height(2), s.Radius(1), s.NoShrink(true),
+					s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint.Alpha(0.55) })),
+				)
+				ui.Text(func() string {
+					sn := snapMemo.Get()
+					return chooseStr(sn.desc != "", sn.desc, readMsg().DefaultTaskTitle)
+				}).Style(
+					s.FontSize(theme.FontCaption), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+					s.TextColor(func() s.Color {
+						cur, sn := r.Get(), snapMemo.Get()
+						return chooseColor(sn.state == domain.TaskFailed, cur.Danger, cur.Ink)
+					}),
 				)
 			})
-			ui.Text(func() string { return snapMemo.Get().agent }).Style(
-				s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.SingleLine(true), s.NoShrink(true),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
-				}),
-			)
-			ui.Box().Style(
-				s.Width(2), s.Height(2), s.Radius(1), s.NoShrink(true),
-				s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint.Alpha(0.55) })),
-			)
-			ui.Text(func() string {
-				sn := snapMemo.Get()
-				return chooseStr(sn.desc != "", sn.desc, readMsg().DefaultTaskTitle)
-			}).Style(
-				s.FontSize(theme.FontCaption), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-				s.TextColor(func() s.Color {
-					cur, sn := r.Get(), snapMemo.Get()
-					return chooseColor(sn.state == domain.TaskFailed, cur.Danger, cur.Ink)
-				}),
-			)
-		})
+		},
 	})
 }
 
@@ -176,17 +190,6 @@ func (p *Plugin) BuildDeliveryRow(m locales.Messages, req stateplugins.DeliveryR
 	}
 
 	rowKey := fmt.Sprintf("subagents-deliv-%s-%s-%d-%s", strings.TrimSpace(req.PaneID), req.SessionID, req.MessageSeq, first.TaskID)
-	btn := ui.ButtonBase().Key(rowKey).Group().Style(
-		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Padding(0), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }), theme.HoverOf(r),
-	).Label(tooltipFn)
-	var btnHover *ui.Signal[bool]
-	if len(entries) > 1 {
-		btnHover = ui.NewSignal(false)
-		theme.AttachTooltipWithHover(btn, tooltipFn, theme.TooltipTop, btnHover.Set)
-	} else {
-		btn.Tooltip(tooltipFn)
-	}
 	flowDot := func() {
 		ui.Box().Style(s.Width(2), s.Height(2), s.Radius(1), s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint.Alpha(0.45) })), s.NoShrink(true))
 	}
@@ -194,55 +197,69 @@ func (p *Plugin) BuildDeliveryRow(m locales.Messages, req stateplugins.DeliveryR
 		return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
 	})}
 	failAttr := []s.Attr{s.FontSize(theme.FontLabel), s.TextColor(palDanger(r)), s.SingleLine(true), s.NoShrink(true)}
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
-			if len(entries) == 1 {
-				mood, _, isFail := deliveryEntryMoodAndOutcome(first, msgBundle{})
-				display.AgentAvatar(p.taskAvatar(req.SessionID, first.TaskID, first.Agent, avatars), 14, mood)
-				ui.Text(func() string { return fmt.Sprintf(readMsg().DeliveryFromOne, first.Agent) }).Style(labelAttr...)
-				if first.Description != "" {
-					flowDot()
-					ui.Text(first.Description).Style(s.FontSize(theme.FontCaption), s.TextColor(palFaint(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     rowKey,
+		Label:   tooltipFn,
+		Tooltip: tooltipFn,
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Height:  24,
+		Align:   s.Center,
+		ExtraStyle: []s.Attr{
+			s.AlignSelf(s.Start),
+			s.MaxWidth(s.Percent(100)),
+			theme.HoverOf(r),
+		},
+		OnClick: func() {
+			targetID := first.TaskID
+			if targetID == "" && first.SessionID != "" {
+				if t, ok := p.Registry().Store().FindBySession(first.SessionID); ok {
+					targetID = t.ID
 				}
-				if isFail {
-					outcomeFn := func() string {
-						_, out, _ := deliveryEntryMoodAndOutcome(first, readMsg())
-						return out
+			}
+			p.OpenPanelForTask(req.SessionID, targetID)
+		},
+		Children: func(st primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
+				if len(entries) == 1 {
+					mood, _, isFail := deliveryEntryMoodAndOutcome(first, msgBundle{})
+					display.AgentAvatar(p.taskAvatar(req.SessionID, first.TaskID, first.Agent, avatars), 14, mood)
+					ui.Text(func() string { return fmt.Sprintf(readMsg().DeliveryFromOne, first.Agent) }).Style(labelAttr...)
+					if first.Description != "" {
+						flowDot()
+						ui.Text(first.Description).Style(s.FontSize(theme.FontCaption), s.TextColor(palFaint(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 					}
-					ui.Text(outcomeFn).Style(failAttr...)
+					if isFail {
+						outcomeFn := func() string {
+							_, out, _ := deliveryEntryMoodAndOutcome(first, readMsg())
+							return out
+						}
+						ui.Text(outcomeFn).Style(failAttr...)
+					}
+				} else {
+					pileItems, names := make([]display.AvatarPileItem, 0, len(entries)), make([]string, 0, len(entries))
+					for _, e := range entries {
+						mood, _, _ := deliveryEntryMoodAndOutcome(e, msgBundle{})
+						pileItems = append(pileItems, display.AvatarPileItem{ID: e.TaskID + ":" + e.Agent, Avatar: p.taskAvatar(req.SessionID, e.TaskID, e.Agent, avatars), Mood: mood})
+						names = append(names, "@"+e.Agent)
+					}
+					display.AvatarPile(display.AvatarPileOptions{
+						Key:      rowKey + "-pile",
+						Items:    pileItems,
+						Size:     14,
+						Max:      4,
+						Expanded: st.Hovered,
+					})
+					ui.Text(func() string { return fmt.Sprintf(readMsg().DeliveryFromMany, len(entries)) }).Style(labelAttr...)
+					flowDot()
+					ui.Text(strings.Join(names, " · ")).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(palFaint(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					if failedCount > 0 {
+						ui.Text(func() string { return fmt.Sprintf(readMsg().DeliveryFailedMany, failedCount) }).Style(failAttr...)
+					}
 				}
-			} else {
-				pileItems, names := make([]display.AvatarPileItem, 0, len(entries)), make([]string, 0, len(entries))
-				for _, e := range entries {
-					mood, _, _ := deliveryEntryMoodAndOutcome(e, msgBundle{})
-					pileItems = append(pileItems, display.AvatarPileItem{ID: e.TaskID + ":" + e.Agent, Avatar: p.taskAvatar(req.SessionID, e.TaskID, e.Agent, avatars), Mood: mood})
-					names = append(names, "@"+e.Agent)
-				}
-				display.AvatarPile(display.AvatarPileOptions{
-					Key:      rowKey + "-pile",
-					Items:    pileItems,
-					Size:     14,
-					Max:      4,
-					Expanded: btnHover.Get,
-				})
-				ui.Text(func() string { return fmt.Sprintf(readMsg().DeliveryFromMany, len(entries)) }).Style(labelAttr...)
-				flowDot()
-				ui.Text(strings.Join(names, " · ")).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(palFaint(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-				if failedCount > 0 {
-					ui.Text(func() string { return fmt.Sprintf(readMsg().DeliveryFailedMany, failedCount) }).Style(failAttr...)
-				}
-			}
-			ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(r)), s.NoShrink(true))
-		})
-	})
-	btn.OnClick(func() {
-		targetID := first.TaskID
-		if targetID == "" && first.SessionID != "" {
-			if t, ok := p.Registry().Store().FindBySession(first.SessionID); ok {
-				targetID = t.ID
-			}
-		}
-		p.OpenPanelForTask(req.SessionID, targetID)
+				ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(r)), s.NoShrink(true))
+			})
+		},
 	})
 }
 

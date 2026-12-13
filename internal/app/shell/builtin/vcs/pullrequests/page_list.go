@@ -19,6 +19,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -136,23 +137,29 @@ func sidebarCapsuleAttr(cur theme.Palette, disabled bool) s.Attr {
 
 func (p *Plugin) buildAddAccountCapsule(r ui.Reader[theme.Palette], kp string, reducedFn func() bool) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	row := ui.ButtonBase().Key(kp+"pr-add-account-btn").Group().Style(
-		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Cursor(theme.ControlCursor()), s.TextColor(ink),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return sidebarCapsuleAttr(cur, false) }),
-		prPressAttr(r, reducedFn),
-	).Label(prLocFn(locales.Messages.PrEmptyAddAccount))
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			kit.AnimatedIconGroup(kp+"pr-add-account-ic", icons.UserPlus, 15, s.Color{})
-			ui.Text(prLocFn(locales.Messages.PrEmptyAddAccount)).Style(s.FontSize(13.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
-		})
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:     kp + "pr-add-account-btn",
+		Label:   prLocFn(locales.Messages.PrEmptyAddAccount),
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusBtn,
+		Height:  32,
+		Padding: s.Padding(0, 10),
+		ExtraStyle: []s.Attr{
+			s.TextColor(ink),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return sidebarCapsuleAttr(cur, false) }),
+			prPressAttr(r, reducedFn),
+		},
+		OnClick: func() { p.openHostingSettings() },
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				kit.AnimatedIconGroup(kp+"pr-add-account-ic", icons.UserPlus, 15, s.Color{})
+				ui.Text(prLocFn(locales.Messages.PrEmptyAddAccount)).Style(s.FontSize(13.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
+			})
+		},
 	})
-	row.OnClick(func() { p.openHostingSettings() })
 }
 
 func (p *Plugin) buildSidebarTopActionRow(r ui.Reader[theme.Palette], kp string, reducedFn func() bool) {
-	controlCursor := theme.ControlCursor()
-
 	refreshingMemo := p.pageRevBoolMemo(func() bool { return p.refreshing.Load() })
 	fgFn := func() s.Color {
 		cur := r.Get()
@@ -169,38 +176,61 @@ func (p *Plugin) buildSidebarTopActionRow(r ui.Reader[theme.Palette], kp string,
 	}
 
 	ui.Row().Key(kp+"pr-sidebar-top-row").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-		refBtn := ui.ButtonBase().Key(kp+"pr-refresh-btn").Group().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0, 10), s.Cursor(controlCursor), s.TextColor(fgFn),
-			s.Dynamic(func() s.Attr {
-				return sidebarCapsuleAttr(r.Get(), refreshingMemo.Get())
-			}),
-			prPressAttr(r, reducedFn),
-		).Disabled(refreshingMemo.Get).Label(refreshLabelFn)
-		refBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Show(refreshingMemo.Get, func() {
-					ui.Icon(icons.RefreshCw).Style(s.Width(14.5), s.Height(14.5), s.TextColor(fgFn), s.NoShrink(true))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:      kp + "pr-refresh-btn",
+			Label:    refreshLabelFn,
+			Tone:     primitive.ToneBare,
+			Radius:   primitive.RadiusBtn,
+			Height:   32,
+			Padding:  s.Padding(0, 10),
+			Disabled: refreshingMemo.Get,
+			ExtraStyle: []s.Attr{
+				s.Grow(1), s.MinWidth(0), s.TextColor(fgFn),
+				s.Dynamic(func() s.Attr {
+					return sidebarCapsuleAttr(r.Get(), refreshingMemo.Get())
+				}),
+				prPressAttr(r, reducedFn),
+			},
+			OnClick: func() {
+				p.triggerRefreshAsync(true)
+				p.bumpPage()
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Show(refreshingMemo.Get, func() {
+						ui.Icon(icons.RefreshCw).Style(s.Width(14.5), s.Height(14.5), s.TextColor(fgFn), s.NoShrink(true))
+					})
+					ui.Show(func() bool { return !refreshingMemo.Get() }, func() {
+						kit.AnimatedIconGroup(kp+"pr-refresh-ic", icons.RefreshCw, 14.5, s.Color{})
+					})
+					ui.Text(refreshLabelFn).Style(s.FontSize(13.5), s.FontWeight(theme.WeightMedium), s.TextColor(fgFn), s.SingleLine(true), s.MinWidth(0))
 				})
-				ui.Show(func() bool { return !refreshingMemo.Get() }, func() {
-					kit.AnimatedIconGroup(kp+"pr-refresh-ic", icons.RefreshCw, 14.5, s.Color{})
-				})
-				ui.Text(refreshLabelFn).Style(s.FontSize(13.5), s.FontWeight(theme.WeightMedium), s.TextColor(fgFn), s.SingleLine(true), s.MinWidth(0))
-			})
-		})
-		refBtn.OnClick(func() {
-			p.triggerRefreshAsync(true)
-			p.bumpPage()
+			},
 		})
 
-		setBtn := ui.ButtonBase().Key(kp+"pr-settings-btn").Group().Style(
-			s.Width(32), s.Height(32), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(controlCursor),
-			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Icon })),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return sidebarCapsuleAttr(cur, false) }),
-			prPressAttr(r, reducedFn),
-		).Label(prLocFn(locales.Messages.SettingsNavHosting))
-		theme.AttachTooltip(setBtn, prLocFn(locales.Messages.SettingsNavHosting), theme.TooltipBottom)
-		setBtn.Children(func() { kit.AnimatedIconGroup(kp+"pr-settings-ic", icons.Settings2, 14.5, s.Color{}) })
-		setBtn.OnClick(func() { p.openHostingSettings() })
+		settingsLbl := prLocFn(locales.Messages.SettingsNavHosting)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:              kp + "pr-settings-btn",
+			Label:            settingsLbl,
+			Tooltip:          settingsLbl,
+			TooltipPlacement: theme.TooltipBottom,
+			Tone:             primitive.ToneBare,
+			Radius:           primitive.RadiusBtn,
+			Width:            32,
+			Height:           32,
+			Align:            s.Center,
+			Justify:          s.Center,
+			ShrinkZero:       true,
+			ExtraStyle: []s.Attr{
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Icon })),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return sidebarCapsuleAttr(cur, false) }),
+				prPressAttr(r, reducedFn),
+			},
+			OnClick: func() { p.openHostingSettings() },
+			Children: func(_ primitive.InteractiveState) {
+				kit.AnimatedIconGroup(kp+"pr-settings-ic", icons.Settings2, 14.5, s.Color{})
+			},
+		})
 	})
 }
 
@@ -254,8 +284,6 @@ func (p *Plugin) buildSidebarSearchBox(r ui.Reader[theme.Palette], kp string) {
 }
 
 func (p *Plugin) buildSidebarFilterBar(r ui.Reader[theme.Palette], kp string, reducedFn func() bool) {
-	controlCursor := theme.ControlCursor()
-
 	items := []struct {
 		id  string
 		lbl func(locales.Messages) string
@@ -276,34 +304,44 @@ func (p *Plugin) buildSidebarFilterBar(r ui.Reader[theme.Palette], kp string, re
 				return cur == f.id
 			})
 			labelFn := prLocFn(f.lbl)
-			btn := ui.ButtonBase().Key(kp+"pr-filter-"+f.id).Group().Style(
-				s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-				s.Dynamic(func() s.Attr {
-					cur, act := r.Get(), activeMemo.Get()
-					bg := cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))
-					if act {
-						bg = cur.Ink.Alpha(theme.Lerp(0.08, 0.13, cur.DarkMix))
-					}
-					return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
-				}),
-				prPressAttr(r, reducedFn),
-			).Label(labelFn)
-			btn.Children(func() {
-				ui.Text(labelFn).Style(
-					s.FontSize(12), s.SingleLine(true), s.MinWidth(0),
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     kp + "pr-filter-" + f.id,
+				Label:   labelFn,
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusBtn,
+				Height:  28,
+				Padding: s.Padding(0, 6),
+				Align:   s.Center,
+				Justify: s.Center,
+				ExtraStyle: []s.Attr{
+					s.Grow(1), s.MinWidth(0),
 					s.Dynamic(func() s.Attr {
 						cur, act := r.Get(), activeMemo.Get()
-						fg, w := cur.InkMuted, theme.WeightRegular
+						bg := cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))
 						if act {
-							fg, w = cur.Ink, theme.WeightMedium
+							bg = cur.Ink.Alpha(theme.Lerp(0.08, 0.13, cur.DarkMix))
 						}
-						return s.Of(s.FontWeight(w), s.TextColor(fg), s.GroupHover(s.TextColor(cur.Ink)))
+						return s.Of(s.Background(bg), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
 					}),
-				)
-			})
-			btn.OnClick(func() {
-				p.listFilter = f.id
-				p.bumpPage()
+					prPressAttr(r, reducedFn),
+				},
+				OnClick: func() {
+					p.listFilter = f.id
+					p.bumpPage()
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Text(labelFn).Style(
+						s.FontSize(12), s.SingleLine(true), s.MinWidth(0),
+						s.Dynamic(func() s.Attr {
+							cur, act := r.Get(), activeMemo.Get()
+							fg, w := cur.InkMuted, theme.WeightRegular
+							if act {
+								fg, w = cur.Ink, theme.WeightMedium
+							}
+							return s.Of(s.FontWeight(w), s.TextColor(fg), s.GroupHover(s.TextColor(cur.Ink)))
+						}),
+					)
+				},
 			})
 		}
 	})
@@ -315,8 +353,6 @@ func (p *Plugin) buildPRGroupSection(
 	listSnapMemo *ui.Memo[*prListSnap], req stateplugins.PageSidebarReq,
 	scroll *ui.ScrollState, scrollTopY func() float32, reducedFn func() bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	searchingMemo := ui.NewMemo(func() bool { return strings.TrimSpace(p.filterQuerySig.Get()) != "" })
 	openMemo := p.pageRevBoolMemo(func() bool { return searchingMemo.Get() || !p.groupCollapsed[group] })
 	keysMemo := ui.NewMemoFunc(func() []string {
@@ -375,32 +411,37 @@ func (p *Plugin) buildPRGroupSection(
 		}
 		hdrBox = ui.Box().Key("box-" + secKey).Ref(&hdrBox).Style(hdrAttrs...).OnHover(hdrHoverSig.Set)
 		hdrBox.Children(func() {
-			hdr := ui.ButtonBase().Key(secKey).Group().Style(
-				s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Cursor(controlCursor),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
-			).Expanded(openMemo.Get).Label(titleFn)
-			hdr.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
-					ui.Text(titleFn).Style(s.FontSize(13), s.FontWeight(500), groupLabelColor, s.SingleLine(true), s.MinWidth(0))
-					ui.Show(func() bool { return !searchingMemo.Get() }, func() {
-						anim.RotatingChevronReveal(openMemo, hdrHoverSig, 12, inkFaint, appReduced)
+			action.RowSurface(primitive.ClickableBoxSpec{
+				Key:      secKey,
+				Label:    titleFn,
+				Tone:     primitive.ToneBare,
+				Radius:   primitive.RadiusBtn,
+				Height:   28,
+				Padding:  s.Padding(0, 8),
+				Expanded: openMemo.Get,
+				OnClick: func() {
+					if !searchingMemo.Peek() {
+						p.groupCollapsed[group] = !p.groupCollapsed[group]
+						p.bumpPage()
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+						ui.Text(titleFn).Style(s.FontSize(13), s.FontWeight(500), groupLabelColor, s.SingleLine(true), s.MinWidth(0))
+						ui.Show(func() bool { return !searchingMemo.Get() }, func() {
+							anim.RotatingChevronReveal(openMemo, hdrHoverSig, 12, inkFaint, appReduced)
+						})
+						ui.Spacer()
+						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							if emphasize {
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(accent), s.NoShrink(true))
+							}
+							ui.Text(func() string { return strconv.Itoa(len(keysMemo.Get())) }).Style(
+								s.FontSize(11.5), s.FontFeatures("tnum"), groupLabelColor, s.SingleLine(true),
+							)
+						})
 					})
-					ui.Spacer()
-					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-						if emphasize {
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(accent), s.NoShrink(true))
-						}
-						ui.Text(func() string { return strconv.Itoa(len(keysMemo.Get())) }).Style(
-							s.FontSize(11.5), s.FontFeatures("tnum"), groupLabelColor, s.SingleLine(true),
-						)
-					})
-				})
-			})
-			hdr.OnClick(func() {
-				if !searchingMemo.Peek() {
-					p.groupCollapsed[group] = !p.groupCollapsed[group]
-					p.bumpPage()
-				}
+				},
 			})
 		})
 		anim.PlumeCollapseDynamic(kp+"pr-col-"+string(group), openMemo, reducedFn, func() {

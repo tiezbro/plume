@@ -19,6 +19,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/nativeui"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
@@ -338,25 +339,26 @@ func (a *view) buildSelectionQuoteHostCore(
 }
 
 func (a *view) selectionPopoverActionBtn(key string, icon *ui.SVG, labelFn func() string, tip string, pal ui.Reader[theme.Palette], onClick func()) {
-	hovered := ui.NewSignal(false)
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal),
-		s.Background(func() s.Color {
-			if hovered.Get() {
-				return pal.Get().CardHover
+	spec := primitive.ClickableBoxSpec{
+		Key:     key,
+		Label:   labelFn,
+		Tone:    primitive.ToneGhost,
+		Height:  28,
+		Padding: s.Padding(0, 10),
+		Gap:     6,
+		Role:    ui.RoleMenuItem,
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			if icon != nil {
+				ui.Icon(icon).Style(s.Width(12.5), s.Height(12.5), s.TextColor(palMuted(pal)))
 			}
-			return s.Transparent
-		}),
-	).KeepFocus().Role(ui.RoleMenuItem).Label(labelFn).OnHover(hovered.Set).OnClick(onClick)
-	if tip != "" {
-		btn.Tooltip(tip)
+			ui.Text(labelFn).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)), s.SingleLine(true))
+		},
 	}
-	btn.Children(func() {
-		if icon != nil {
-			ui.Icon(icon).Style(s.Width(12.5), s.Height(12.5), s.TextColor(palMuted(pal)))
-		}
-		ui.Text(labelFn).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)), s.SingleLine(true))
-	})
+	if tip != "" {
+		spec.Tooltip = func() string { return tip }
+	}
+	primitive.ClickableBox(spec).KeepFocus()
 }
 
 func nativeUIStatesByIndexForMessage(view *state.SessionView, m *state.ChatMessage) map[int]*nativeui.BlockState {

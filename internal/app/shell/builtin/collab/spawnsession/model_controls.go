@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/state/kit/modelpicker"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -27,8 +28,6 @@ func (p *Plugin) buildCompactModelControls(
 	draft *cardDraftState,
 	appReduced, preferTop bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	draftRev := draft.ensureRev()
 	resolveSelection := func(txt uiStrings) (shownModelID, modelName, shownEffort string, brand kit.ModelBrand, hasMdl bool, thinkOpts []kit.ThinkingOption) {
 		defaultModel, defaultEffort := p.defaultModelAndEffort()
@@ -62,114 +61,123 @@ func (p *Plugin) buildCompactModelControls(
 	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
-	mdlBtn := ui.ButtonBase().Key(keyPrefix+"-model-sel").Style(
-		s.Height(28), s.Padding(0, 6, 0, 8),
-		s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
-		s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			attrs := []s.Attr{s.Radius(cur.RBtn)}
-			if !modelDisabledFn() {
-				attrs = append(attrs,
-					s.Cursor(controlCursor()),
-					s.Hover(s.Background(cur.CardHover)),
-					s.Focused(s.Background(cur.CardHover)),
-				)
-				if mdlOpenSig.Get() {
-					attrs = append(attrs, s.Background(cur.CardHover))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:   keyPrefix + "-model-sel",
+		Label: func() string { return readTxt().cardModelLabel },
+		Tooltip: func() string {
+			_ = draftRev.Get()
+			_, name, _, _, _, _ := resolveSelection(readTxt())
+			return name
+		},
+		Tone:     primitive.ToneGhost,
+		Radius:   primitive.RadiusBtn,
+		Height:   28,
+		Padding:  s.Padding(0, 6, 0, 8),
+		Align:    s.Center,
+		Active:   mdlOpenSig.Get,
+		Disabled: modelDisabledFn,
+		Ref:      &draft.mp.Anchor,
+		ExtraStyle: []s.Attr{
+			s.Shrink(1),
+			s.MinWidth(0),
+			s.Overflow(s.Clip),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				if modelDisabledFn() {
+					return s.Attr{}
 				}
+				return s.Focused(s.Background(cur.CardHover))
+			}),
+			s.Disabled(s.Opacity(0.42)),
+		},
+		OnClick: func() {
+			if draft.starting || (p.app != nil && len(p.app.Models) == 0) {
+				return
 			}
-			return s.Of(attrs...)
-		}),
-		theme.HoverOf(r),
-	).Label(func() string { return readTxt().cardModelLabel }).Tooltip(func() string {
-		_ = draftRev.Get()
-		_, name, _, _, _, _ := resolveSelection(readTxt())
-		return name
-	}).Disabled(modelDisabledFn).Ref(&draft.mp.Anchor)
-
-	mdlBtn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Shrink(1)).Children(func() {
-			ui.DynamicOn(func() kit.ModelBrand {
-				_ = draftRev.Get()
-				_, _, _, brand, hasMdl, _ := resolveSelection(ui.Untrack(readTxt))
-				if !hasMdl {
-					return ""
-				}
-				return brand
-			}, func(brand kit.ModelBrand) {
-				if brand != "" {
-					kit.BuildModelBrandIcon(brand, 13)
-				}
+			draft.effortPicker = false
+			draft.mp.Toggle()
+			draft.bump()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.MinWidth(0), s.Shrink(1)).Children(func() {
+				ui.DynamicOn(func() kit.ModelBrand {
+					_ = draftRev.Get()
+					_, _, _, brand, hasMdl, _ := resolveSelection(ui.Untrack(readTxt))
+					if !hasMdl {
+						return ""
+					}
+					return brand
+				}, func(brand kit.ModelBrand) {
+					if brand != "" {
+						kit.BuildModelBrandIcon(brand, 13)
+					}
+				})
+				ui.Text(func() string {
+					_ = draftRev.Get()
+					_, modelName, _, _, _, _ := resolveSelection(readTxt())
+					return modelName
+				}).Style(
+					s.FontSize(13.5), s.TextColor(inkCol),
+					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				)
+				ui.Icon(icons.ChevronDown).Style(s.Width(14), s.Height(14), s.TextColor(mutedCol), s.NoShrink(true))
 			})
-			ui.Text(func() string {
-				_ = draftRev.Get()
-				_, modelName, _, _, _, _ := resolveSelection(readTxt())
-				return modelName
-			}).Style(
-				s.FontSize(13.5), s.TextColor(inkCol),
-				s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-			)
-			ui.Icon(icons.ChevronDown).Style(s.Width(14), s.Height(14), s.TextColor(mutedCol), s.NoShrink(true))
-		})
-	})
-	mdlBtn.OnClick(func() {
-		if draft.starting || (p.app != nil && len(p.app.Models) == 0) {
-			return
-		}
-		draft.effortPicker = false
-		draft.mp.Toggle()
-		draft.bump()
+		},
 	})
 
 	effDisabledFn := func() bool {
 		_ = draftRev.Get()
 		return draft.starting
 	}
-	effBtn := ui.ButtonBase().Key(keyPrefix+"-effort-sel").Style(
-		s.Height(28), s.Padding(0, 6),
-		s.Align(s.Center), s.NoShrink(true), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			attrs := []s.Attr{s.Radius(cur.RBtn)}
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:   keyPrefix + "-effort-sel",
+		Label: func() string { return readTxt().cardEffortLabel },
+		Tooltip: func() string {
 			_ = draftRev.Get()
-			if !effDisabledFn() {
-				attrs = append(attrs,
-					s.Cursor(controlCursor()),
-					s.Hover(s.Background(cur.CardHover)),
-					s.Focused(s.Background(cur.CardHover)),
-				)
-				if draft.effortPicker {
-					attrs = append(attrs, s.Background(cur.CardHover))
+			txt := readTxt()
+			_, _, eff, _, _, _ := resolveSelection(txt)
+			return txt.cardEffortLabel + ": " + txt.effortLabel(eff)
+		},
+		Tone:       primitive.ToneGhost,
+		Radius:     primitive.RadiusBtn,
+		Height:     28,
+		Padding:    s.Padding(0, 6),
+		Align:      s.Center,
+		ShrinkZero: true,
+		Active: func() bool {
+			_ = draftRev.Get()
+			return draft.effortPicker
+		},
+		Disabled: effDisabledFn,
+		Ref:      &draft.effortAnchor,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				if effDisabledFn() {
+					return s.Attr{}
 				}
+				return s.Focused(s.Background(cur.CardHover))
+			}),
+			s.Disabled(s.Opacity(0.42)),
+		},
+		OnClick: func() {
+			if draft.starting {
+				return
 			}
-			return s.Of(attrs...)
-		}),
-		theme.HoverOf(r),
-	).Label(func() string { return readTxt().cardEffortLabel }).Tooltip(func() string {
-		_ = draftRev.Get()
-		txt := readTxt()
-		_, _, eff, _, _, _ := resolveSelection(txt)
-		return txt.cardEffortLabel + ": " + txt.effortLabel(eff)
-	}).Disabled(effDisabledFn).Ref(&draft.effortAnchor)
-
-	effBtn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.Icon(icons.Brain).Style(s.Width(15), s.Height(15), s.TextColor(inkCol), s.NoShrink(true))
-			ui.Text(func() string {
-				_ = draftRev.Get()
-				txt := readTxt()
-				_, _, eff, _, _, _ := resolveSelection(txt)
-				return txt.effortLabel(eff)
-			}).Style(s.FontSize(13.5), s.TextColor(inkCol), s.SingleLine(true))
-			ui.Icon(icons.ChevronDown).Style(s.Width(14), s.Height(14), s.TextColor(mutedCol), s.NoShrink(true))
-		})
-	})
-	effBtn.OnClick(func() {
-		if draft.starting {
-			return
-		}
-		draft.effortPicker = !draft.effortPicker
-		draft.mp.Close()
-		draft.bump()
+			draft.effortPicker = !draft.effortPicker
+			draft.mp.Close()
+			draft.bump()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				ui.Icon(icons.Brain).Style(s.Width(15), s.Height(15), s.TextColor(inkCol), s.NoShrink(true))
+				ui.Text(func() string {
+					_ = draftRev.Get()
+					txt := readTxt()
+					_, _, eff, _, _, _ := resolveSelection(txt)
+					return txt.effortLabel(eff)
+				}).Style(s.FontSize(13.5), s.TextColor(inkCol), s.SingleLine(true))
+				ui.Icon(icons.ChevronDown).Style(s.Width(14), s.Height(14), s.TextColor(mutedCol), s.NoShrink(true))
+			})
+		},
 	})
 
 	popPlace, ovPlace := overlay.PlacementBottom, overlay.PlacementBottom

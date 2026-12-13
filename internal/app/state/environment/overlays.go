@@ -6,6 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -120,8 +122,6 @@ func buildOpenInPopover(m locales.Messages, st *State, host Host) {
 }
 
 func buildSectionsPopover(m locales.Messages, st *State, host Host, sections []SectionSnapshot) {
-	controlCursor := theme.ControlCursor()
-
 	catalog := MenuCatalog(sections)
 	if len(catalog) == 0 {
 		ui.Current().Post(func() {
@@ -168,26 +168,26 @@ func buildSectionsPopover(m locales.Messages, st *State, host Host, sections []S
 				ui.Show(func() bool {
 					return len(host.currentPrefs().Hidden) > 0 && host.OnSavePrefs != nil
 				}, func() {
-					resetBtn := ui.ButtonBase().Key("env-sec-show-all").Label(showAllText).Style(
-						s.Height(20), s.Padding(0, theme.Space4), s.Cursor(controlCursor), s.Align(s.Center),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.Radius(cur.RSM), s.Background(s.Transparent),
-								s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:     "env-sec-show-all",
+						Label:   func() string { return showAllText },
+						Tone:    primitive.ToneGhost,
+						Radius:  primitive.RadiusSM,
+						Height:  20,
+						Padding: s.Padding(0, theme.Space4),
+						Align:   s.Center,
+						OnClick: func() {
+							next := host.currentPrefs().Normalized()
+							next.Hidden = nil
+							host.OnSavePrefs(next)
+						},
+						Children: func(primitive.InteractiveState) {
+							ui.Text(showAllText).Style(
+								s.FontSize(theme.FontMicro), s.FontWeight(theme.WeightMedium),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
+								s.SingleLine(true),
 							)
-						}),
-					)
-					resetBtn.Children(func() {
-						ui.Text(showAllText).Style(
-							s.FontSize(theme.FontMicro), s.FontWeight(theme.WeightMedium),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
-							s.SingleLine(true),
-						)
-					})
-					resetBtn.OnClick(func() {
-						next := host.currentPrefs().Normalized()
-						next.Hidden = nil
-						host.OnSavePrefs(next)
+						},
 					})
 				})
 			})
@@ -225,40 +225,36 @@ func buildSectionsPopover(m locales.Messages, st *State, host Host, sections []S
 
 func buildBitmapMenuItem(key, title string, bmp *ui.Bitmap, selected bool, onClick func()) {
 	r := theme.Reader()
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Width(s.Fill), s.Height(overlay.PopoverMenuRowH),
-		s.Padding(0, theme.Space8), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		s.Radius(overlay.PopoverRowRadius()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Role(ui.RoleMenuItem).Label(title)
-	btn.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(openInMenuIconSlotW), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Image(bmp).Fit(ui.Contain).Style(s.Width(openInMenuBitmapSize), s.Height(openInMenuBitmapSize))
-			})
-			ui.Text(title).Style(
-				s.FontSize(theme.FontTitle),
-				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-				s.SingleLine(true),
-				s.Grow(1),
-				s.MinWidth(0),
-			)
-			if selected {
-				ui.Icon(icons.Check).Style(
-					s.Width(openInMenuCheckSize),
-					s.Height(openInMenuCheckSize),
-					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
-					s.NoShrink(true),
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        key,
+		Role:       ui.RoleMenuItem,
+		Label:      func() string { return title },
+		Tone:       primitive.ToneGhost,
+		Height:     overlay.PopoverMenuRowH,
+		Padding:    s.Padding(0, theme.Space8),
+		ExtraStyle: []s.Attr{s.Radius(overlay.PopoverRowRadius())},
+		OnClick:    onClick,
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(s.Width(openInMenuIconSlotW), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Image(bmp).Fit(ui.Contain).Style(s.Width(openInMenuBitmapSize), s.Height(openInMenuBitmapSize))
+				})
+				ui.Text(title).Style(
+					s.FontSize(theme.FontTitle),
+					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+					s.SingleLine(true),
+					s.Grow(1),
+					s.MinWidth(0),
 				)
-			}
-		})
+				if selected {
+					ui.Icon(icons.Check).Style(
+						s.Width(openInMenuCheckSize),
+						s.Height(openInMenuCheckSize),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
+						s.NoShrink(true),
+					)
+				}
+			})
+		},
 	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
 }

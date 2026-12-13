@@ -16,6 +16,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/theme"
 )
@@ -321,8 +322,6 @@ func buildTaskGroup(
 	kind string, title func() string, countFn func() int, alertTipFn func() string,
 	openSig *ui.Signal[bool], onToggle func(), ic Icons, body func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ui.Column().Key("diag-tasks-group-"+kind).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
@@ -344,12 +343,21 @@ func buildTaskGroup(
 				})
 			}
 			if onToggle != nil && openSig != nil {
-				ui.ButtonBase().Key("diag-tasks-group-toggle-"+kind).Style(
-					s.Padding(theme.Space2, theme.Space4), s.Cursor(controlCursor),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkFaint), s.Hover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
-					}),
-				).Label(title).Expanded(openSig).OnClick(onToggle).Children(renderTitle)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:      "diag-tasks-group-toggle-" + kind,
+					Label:    title,
+					Tone:     primitive.ToneBare,
+					Radius:   primitive.RadiusSM,
+					Padding:  s.Padding(theme.Space2, theme.Space4),
+					Expanded: openSig.Get,
+					ExtraStyle: []s.Attr{
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkFaint), s.Hover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+						}),
+					},
+					OnClick:  onToggle,
+					Children: func(primitive.InteractiveState) { renderTitle() },
+				})
 			} else {
 				ui.Box().Style(s.Padding(theme.Space2, theme.Space4), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted }))).Children(renderTitle)
 			}

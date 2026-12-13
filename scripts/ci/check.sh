@@ -207,7 +207,8 @@ launch_p1 "check-size" bash scripts/ci/check-file-size.sh
 launch_p1 "check-layout" bash scripts/ci/check-package-layout.sh
 launch_p1 "check-concurrency" bash scripts/ci/check-app-concurrency.sh
 launch_p1 "check-readability" bash scripts/ci/check-code-readability.sh
-launch_p1 "check-ui-composition" bash scripts/ci/check-ui-composition.sh
+# U1–U7 历史基线已彻底清零，生产门禁强制剥离 PLUME_UI_COMP_BASELINE 并以零豁免模式执行（同时阻断回添基线条目）。
+launch_p1 "check-ui-composition" env -u PLUME_UI_COMP_BASELINE bash scripts/ci/check-ui-composition.sh
 launch_p1 "check-backend-contracts" bash scripts/ci/check-backend-contracts.sh
 flush_p1
 

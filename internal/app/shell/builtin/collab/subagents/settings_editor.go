@@ -16,6 +16,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
@@ -209,32 +210,47 @@ func (p *Plugin) buildEditorFields(r ui.Reader[theme.Palette], readSM func() set
 }
 
 func (p *Plugin) buildEditorAvatarBox(r ui.Reader[theme.Palette], readSM func() settingsMsg, ed *agentEditorState) {
-	controlCursor := theme.ControlCursor()
-
 	pickTip, shuffleTip := func() string { return readSM().pickAvatar }, func() string { return readSM().shuffleAvatar }
 	ui.Row().Key("subagents-ed-avatar-wrap").Style(s.Align(s.End), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
 		avHover := ui.NewSignal(false)
-		btn := ui.ButtonBase().Key("subagents-ed-avatar-btn").Style(
-			s.Width(44), s.Height(44), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.BorderWidth(1), theme.HoverOf(r),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)),
-					s.When(ed.avatarPickerOpenSig, s.Background(cur.CardHover), s.BorderColor(cur.Accent.Alpha(0.55))))
-			}),
-		).Label(pickTip).Tooltip(pickTip).Expanded(ed.avatarPickerOpenSig).Ref(&ed.avatarBtn)
-		btn.OnHover(avHover.Set)
-		btn.Children(func() {
-			ui.DynamicOn(ed.avatarSig.Get, func(string) {
-				display.AgentMascotStatic("subagents-ed-av-face", editorFace(ed), 36, func() display.AvatarMood {
-					if avHover.Get() || ed.avatarPickerOpenSig.Get() {
-						return display.AvatarMoodListening
-					}
-					return display.AvatarMoodIdle
-				}, avHover, ui.Untrack(readSM).pickAvatar)
-			})
-		})
-		btn.OnClick(func() {
-			ed.setAvatarPickerOpen(!ed.avatarPickerOpenSig.Peek())
-			ed.setScopeOpen(false)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:      "subagents-ed-avatar-btn",
+			Label:    pickTip,
+			Tooltip:  pickTip,
+			Tone:     primitive.ToneBare,
+			Radius:   primitive.RadiusCard,
+			Width:    44,
+			Height:   44,
+			Justify:  s.Center,
+			Expanded: ed.avatarPickerOpenSig.Get,
+			Ref:      &ed.avatarBtn,
+			ExtraStyle: []s.Attr{
+				s.BorderWidth(1),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(
+						s.Background(cur.Card),
+						s.BorderColor(cur.Line),
+						s.Hover(s.Background(cur.CardHover)),
+						s.When(ed.avatarPickerOpenSig, s.Background(cur.CardHover), s.BorderColor(cur.Accent.Alpha(0.55))),
+					)
+				}),
+				theme.HoverOf(r),
+			},
+			OnHover: avHover.Set,
+			OnClick: func() {
+				ed.setAvatarPickerOpen(!ed.avatarPickerOpenSig.Peek())
+				ed.setScopeOpen(false)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.DynamicOn(ed.avatarSig.Get, func(string) {
+					display.AgentMascotStatic("subagents-ed-av-face", editorFace(ed), 36, func() display.AvatarMood {
+						if avHover.Get() || ed.avatarPickerOpenSig.Get() {
+							return display.AvatarMoodListening
+						}
+						return display.AvatarMoodIdle
+					}, avHover, ui.Untrack(readSM).pickAvatar)
+				})
+			},
 		})
 		action.IconButton(action.IconSpec{
 			Key:      "subagents-ed-avatar-shuffle",
@@ -306,59 +322,75 @@ func (p *Plugin) buildEditorToolsField(r ui.Reader[theme.Palette], readSM func()
 }
 
 func (p *Plugin) buildToolChip(r ui.Reader[theme.Palette], name string, checkedFn func() bool, risky bool, onToggle func()) {
-	btn := ui.ButtonBase().Key("subagents-tool-"+name).Style(
-		s.Height(theme.HeightMD), s.Width(134), s.Padding(0, theme.Space8), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1), theme.HoverOf(r),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)))
-		}),
-	).Label(name)
-	btn.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-			ui.Box().Style(
-				s.Width(15), s.Height(15), s.Radius(4), s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					if checkedFn() {
-						return s.Of(s.Background(cur.Ink), s.BorderColor(cur.Ink))
-					}
-					return s.Of(s.Background(s.Transparent), s.BorderColor(cur.Line))
-				}),
-			).Children(func() {
-				ui.Show(checkedFn, func() { ui.Icon(icons.Check).Style(s.Width(11), s.Height(11), s.TextColor(palShell(r))) })
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     "subagents-tool-" + name,
+		Label:   func() string { return name },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusBtn,
+		Width:   134,
+		Height:  theme.HeightMD,
+		Padding: s.Padding(0, theme.Space8),
+		Align:   s.Center,
+		ExtraStyle: []s.Attr{
+			s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)))
+			}),
+			theme.HoverOf(r),
+		},
+		OnClick: onToggle,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+				ui.Box().Style(
+					s.Width(15), s.Height(15), s.Radius(4), s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						if checkedFn() {
+							return s.Of(s.Background(cur.Ink), s.BorderColor(cur.Ink))
+						}
+						return s.Of(s.Background(s.Transparent), s.BorderColor(cur.Line))
+					}),
+				).Children(func() {
+					ui.Show(checkedFn, func() { ui.Icon(icons.Check).Style(s.Width(11), s.Height(11), s.TextColor(palShell(r))) })
+				})
+				ui.Text(name).Style(s.Font("monospace"), s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(r)), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				if risky {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(palDanger(r)), s.NoShrink(true))
+				}
 			})
-			ui.Text(name).Style(s.Font("monospace"), s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(r)), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			if risky {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(palDanger(r)), s.NoShrink(true))
-			}
-		})
+		},
 	})
-	btn.OnClick(onToggle)
 }
 
 func (p *Plugin) buildEditorAdvancedDisclosure(r ui.Reader[theme.Palette], readSM func() settingsMsg, readReduced func() bool, ed *agentEditorState) {
-	controlCursor := theme.ControlCursor()
-
 	def := ed.record.Definition
 	ui.Column().Key("subagents-ed-adv").Style(s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
 		})).Children(func() {
-		hdr := ui.ButtonBase().Key("subagents-ed-adv-btn").Style(
-			s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space10), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Hover(s.Background(cur.CardHover)) }), theme.HoverOf(r),
-		).Label(func() string { return readSM().advancedTitle }).Expanded(ed.advancedOpenSig)
-		hdr.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				rot := theme.AnimateToOrJump(func() float32 {
-					if ed.advancedOpenSig.Get() {
-						return 90
-					}
-					return 0
-				}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, readReduced)
-				ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palMuted(r)), s.NoShrink(true), ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }))
-				ui.Text(func() string { return readSM().advancedTitle }).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(r)), s.SingleLine(true))
-			})
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       "subagents-ed-adv-btn",
+			Label:     func() string { return readSM().advancedTitle },
+			Tone:      primitive.ToneGhost,
+			Radius:    primitive.RadiusNone,
+			FillWidth: true,
+			Height:    theme.HeightMD,
+			Padding:   s.Padding(0, theme.Space10),
+			Align:     s.Center,
+			Expanded:  ed.advancedOpenSig.Get,
+			OnClick:   func() { ed.setAdvancedOpen(!ed.advancedOpenSig.Peek()) },
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+					rot := theme.AnimateToOrJump(func() float32 {
+						if ed.advancedOpenSig.Get() {
+							return 90
+						}
+						return 0
+					}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, readReduced)
+					ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(palMuted(r)), s.NoShrink(true), ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }))
+					ui.Text(func() string { return readSM().advancedTitle }).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(r)), s.SingleLine(true))
+				})
+			},
 		})
-		hdr.OnClick(func() { ed.setAdvancedOpen(!ed.advancedOpenSig.Peek()) })
 		display.CollapseDynamic("subagents-ed-adv-body", ed.advancedOpenSig.Get, readReduced, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space10), s.Gap(theme.Space6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(palLineSoft(r))).Children(func() {
 				ui.Text(func() string { return readSM().advancedNote }).Style(s.FontSize(theme.FontLabel), s.LineHeight(1.4), s.TextColor(palMuted(r)))

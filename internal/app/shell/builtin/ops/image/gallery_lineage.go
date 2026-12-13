@@ -13,6 +13,8 @@ import (
 
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/image"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -103,92 +105,95 @@ func (p *Plugin) buildGalleryLineageRow(
 	active bool,
 	column float32,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	wordsFn := func() string { return lineageStepWords(liveMessages(c, m), entry) }
 	metaFn := func() string { return lineageStepMeta(liveMessages(c, m), node, entry) }
+	targetID := node.ID
 
 	ui.Box().Key("glin-row-"+node.ID).Style(
 		s.Width(s.Fill), s.Height(lineageRowH), s.Padding(0, 0, 0, column-lineageInset),
 	).Children(func() {
-		btn := ui.ButtonBase().Key("glin-step-"+node.ID).Label(wordsFn).Tooltip(wordsFn).Style(
-			s.Width(s.Fill), s.Height(s.Fill),
-			s.Padding(0, 12, 0, lineageInset), s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				if active {
-					return s.Of(s.Radius(cur.RBtn), s.Background(cur.CardHover))
-				}
-				return s.Of(
-					s.Radius(cur.RBtn), s.Background(s.Transparent),
-					s.Hover(s.Background(cur.CardHover.Alpha(0.60))),
-				)
-			}),
-			theme.HoverOf(r),
-		)
-
-		btn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-				thumb := ui.Box().Key("glin-thumb-"+node.ID).Style(
-					s.Width(lineageThumb), s.Height(lineageThumb), s.NoShrink(true),
-				)
-				if active {
-					theme.RepaintOn(thumb, r)
-					// 在 44×44 缩略图外侧隔 2px 画 1.5px 强调色外框，不偏移列几何坐标。
-					thumb.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
-						cur := r.Peek()
-						out := ui.Rect{X: rect.X - 2.75, Y: rect.Y - 2.75, W: rect.W + 5.5, H: rect.H + 5.5}
-						painter.Border(out, cur.Accent, 1.5, cur.RBtn+2.75)
-					})
-				}
-				thumb.Children(func() {
-					ui.Box().Style(
-						s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-						s.Overflow(s.Clip),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card))
-						}),
-					).Children(func() {
-						if bmp, _ := p.thumbBitmapState(node.ID, lineageThumbPx); bmp != nil {
-							ui.Image(bmp).Fit(ui.Cover).Style(
-								s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-							)
-						} else {
-							ui.Box().Style(
-								s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-								s.Align(s.Center), s.Justify(s.Center),
-							).Children(func() {
-								ui.Icon(icons.Images).Style(
-									s.Width(16), s.Height(16),
-									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+		action.RowSurface(primitive.ClickableBoxSpec{
+			Key:     "glin-step-" + node.ID,
+			Label:   wordsFn,
+			Tooltip: wordsFn,
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusBtn,
+			Padding: s.Padding(0, 12, 0, lineageInset),
+			ExtraStyle: []s.Attr{
+				s.Height(s.Fill),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					if active {
+						return s.Background(cur.CardHover)
+					}
+					return s.Of(
+						s.Background(s.Transparent),
+						s.Hover(s.Background(cur.CardHover.Alpha(0.60))),
+					)
+				}),
+				theme.HoverOf(r),
+			},
+			OnClick: func() {
+				p.openGalleryMedia(targetID)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+					thumb := ui.Box().Key("glin-thumb-"+node.ID).Style(
+						s.Width(lineageThumb), s.Height(lineageThumb), s.NoShrink(true),
+					)
+					if active {
+						theme.RepaintOn(thumb, r)
+						// 在 44×44 缩略图外侧隔 2px 画 1.5px 强调色外框，不偏移列几何坐标。
+						thumb.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
+							cur := r.Peek()
+							out := ui.Rect{X: rect.X - 2.75, Y: rect.Y - 2.75, W: rect.W + 5.5, H: rect.H + 5.5}
+							painter.Border(out, cur.Accent, 1.5, cur.RBtn+2.75)
+						})
+					}
+					thumb.Children(func() {
+						ui.Box().Style(
+							s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+							s.Overflow(s.Clip),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card))
+							}),
+						).Children(func() {
+							if bmp, _ := p.thumbBitmapState(node.ID, lineageThumbPx); bmp != nil {
+								ui.Image(bmp).Fit(ui.Cover).Style(
+									s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 								)
-							})
-						}
+							} else {
+								ui.Box().Style(
+									s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+									s.Align(s.Center), s.Justify(s.Center),
+								).Children(func() {
+									ui.Icon(icons.Images).Style(
+										s.Width(16), s.Height(16),
+										s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+									)
+								})
+							}
+						})
+					})
+
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(wordsFn).Style(
+							s.FontSize(theme.FontControl), s.SingleLine(true),
+							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+								if entry.IsGiven() {
+									return cur.InkMuted
+								}
+								return cur.Ink
+							})),
+						)
+						ui.Text(metaFn).Style(
+							s.FontSize(theme.FontCaption), s.SingleLine(true),
+							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+						)
 					})
 				})
-
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(wordsFn).Style(
-						s.FontSize(theme.FontControl), s.SingleLine(true),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-							if entry.IsGiven() {
-								return cur.InkMuted
-							}
-							return cur.Ink
-						})),
-					)
-					ui.Text(metaFn).Style(
-						s.FontSize(theme.FontCaption), s.SingleLine(true),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-					)
-				})
-			})
-		})
-
-		targetID := node.ID
-		btn.OnClick(func() {
-			p.openGalleryMedia(targetID)
+			},
 		})
 	})
 }

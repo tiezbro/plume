@@ -17,6 +17,7 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/image"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -33,8 +34,6 @@ func (p *Plugin) buildGalleryEditBar(
 	m locales.Messages,
 	entry domain.GalleryEntry,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	placeholderFn := func() string {
@@ -98,21 +97,25 @@ func (p *Plugin) buildGalleryEditBar(
 					})
 				})
 				unmarkTip := func() string { return liveMessages(c, m).GalleryUnmark() }
-				unmark := ui.ButtonBase().Key("gallery-unmark").
-					Label(unmarkTip).Tooltip(unmarkTip).
-					Style(
-						s.Position(s.Absolute), s.Top(-6), s.Right(-6),
-						s.Width(16), s.Height(16), s.Radius(8),
-						s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-					)
-				unmark.Children(func() {
-					ui.Icon(icons.Close).Style(
-						s.Width(10), s.Height(10),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
-					)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:          "gallery-unmark",
+					Label:        unmarkTip,
+					Tooltip:      unmarkTip,
+					Tone:         primitive.TonePrimary,
+					CustomRadius: 8,
+					Width:        16,
+					Height:       16,
+					Align:        s.Center,
+					Justify:      s.Center,
+					ExtraStyle:   []s.Attr{s.Position(s.Absolute), s.Top(-6), s.Right(-6)},
+					OnClick:      p.clearMarkedImage,
+					Children: func(_ primitive.InteractiveState) {
+						ui.Icon(icons.Close).Style(
+							s.Width(10), s.Height(10),
+							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
+						)
+					},
 				})
-				unmark.OnClick(p.clearMarkedImage)
 			})
 		})
 
@@ -165,64 +168,81 @@ func (p *Plugin) buildGalleryEditBar(
 			switch mode {
 			case editModeRunning:
 				stopLbl := func() string { return liveMessages(c, m).CommonStop() }
-				actBtn := ui.ButtonBase().Key("gallery-edit-action").Group().
-					Label(stopLbl).Tooltip(stopLbl).
-					Style(
-						s.Width(28), s.Height(28), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "gallery-edit-action",
+					Label:      stopLbl,
+					Tooltip:    stopLbl,
+					Tone:       primitive.ToneBare,
+					Radius:     primitive.RadiusBtn,
+					Width:      28,
+					Height:     28,
+					ShrinkZero: true,
+					Align:      s.Center,
+					Justify:    s.Center,
+					ExtraStyle: []s.Attr{
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
-								s.Radius(cur.RBtn), s.Background(cur.Elevated),
-								s.Hover(s.Background(cur.CardHover)), s.TextColor(cur.Ink),
+								s.Background(cur.Elevated),
+								s.Hover(s.Background(cur.CardHover)),
+								s.TextColor(cur.Ink),
 							)
 						}),
 						theme.HoverOf(r),
-					)
-				actBtn.Children(func() {
-					action.AnimatedIconGroup("gallery-edit-stop-ic", icons.Stop, 18, s.Color{})
-				})
-				actBtn.OnClick(func() {
-					if p.shellHost.StopSession != nil && strings.TrimSpace(entry.Record.SessionID) != "" {
-						p.shellHost.StopSession(entry.Record.SessionID)
-					}
+					},
+					OnClick: func() {
+						if p.shellHost.StopSession != nil && strings.TrimSpace(entry.Record.SessionID) != "" {
+							p.shellHost.StopSession(entry.Record.SessionID)
+						}
+					},
+					Children: func(_ primitive.InteractiveState) {
+						action.AnimatedIconGroup("gallery-edit-stop-ic", icons.Stop, 18, s.Color{})
+					},
 				})
 			case editModeReady:
 				sendLbl := func() string { return liveMessages(c, m).GalleryEditSend() }
-				actBtn := ui.ButtonBase().Key("gallery-edit-action").Group().
-					Label(sendLbl).Tooltip(sendLbl).
-					Style(
-						s.Width(28), s.Height(28), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.Radius(cur.RBtn), s.Background(cur.Ink),
-								s.Hover(s.Background(cur.Ink.Alpha(0.80))), s.TextColor(cur.Shell),
-							)
-						}),
-						theme.HoverOf(r),
-					)
-				actBtn.Children(func() {
-					action.AnimatedIconGroup("gallery-edit-send-ic", icons.Send, 15, s.Color{})
-				})
-				actBtn.OnClick(func() {
-					p.submitGalleryEdit(peekMessages(c, m), entry, p.editDraft)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "gallery-edit-action",
+					Label:      sendLbl,
+					Tooltip:    sendLbl,
+					Tone:       primitive.TonePrimary,
+					Radius:     primitive.RadiusBtn,
+					Width:      28,
+					Height:     28,
+					ShrinkZero: true,
+					Align:      s.Center,
+					Justify:    s.Center,
+					OnClick: func() {
+						p.submitGalleryEdit(peekMessages(c, m), entry, p.editDraft)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						action.AnimatedIconGroup("gallery-edit-send-ic", icons.Send, 15, s.Color{})
+					},
 				})
 			default:
 				sendLbl := func() string { return liveMessages(c, m).GalleryEditSend() }
-				actBtn := ui.ButtonBase().Key("gallery-edit-action").Disabled(true).
-					Label(sendLbl).Tooltip(sendLbl).
-					Style(
-						s.Width(28), s.Height(28), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center),
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "gallery-edit-action",
+					Label:      sendLbl,
+					Tooltip:    sendLbl,
+					Tone:       primitive.ToneBare,
+					Radius:     primitive.RadiusBtn,
+					Width:      28,
+					Height:     28,
+					ShrinkZero: true,
+					Align:      s.Center,
+					Justify:    s.Center,
+					Disabled:   func() bool { return true },
+					ExtraStyle: []s.Attr{
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Radius(cur.RBtn), s.Background(cur.CardHover.Alpha(0.70)))
+							return s.Background(cur.CardHover.Alpha(0.70))
 						}),
-					)
-				actBtn.Children(func() {
-					ui.Icon(icons.Send).Style(
-						s.Width(15), s.Height(15),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-					)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Icon(icons.Send).Style(
+							s.Width(15), s.Height(15),
+							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+						)
+					},
 				})
 			}
 		})

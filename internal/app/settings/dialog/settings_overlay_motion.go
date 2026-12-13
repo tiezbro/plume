@@ -16,6 +16,7 @@ import (
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -159,8 +160,6 @@ func (a *view) findExternalSettingsNavEntry(m locales.Messages, pluginID string)
 }
 
 func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	ss := a.settingsSignals()
@@ -197,31 +196,6 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 				return ss.Section.Get() == id
 			}
 			hovered := ui.NewSignal(false)
-			attrs := []s.Attr{
-				s.Height(theme.HeightForm), s.Width(s.Fill), s.Overflow(s.Clip),
-				s.Cursor(controlCursor), s.Background(s.Transparent),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(
-						s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)),
-						s.When(isSel, s.Background(cur.CardHover)),
-						s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating),
-					)
-				}),
-				theme.LivePressMotion(),
-			}
-			if nk.metrics.compact {
-				attrs = append(attrs, s.Align(s.Center), s.Justify(s.Center))
-			} else {
-				attrs = append(attrs, s.Padding(0, theme.Space8))
-			}
-			btn := ui.ButtonBase().Key("snav-" + string(id)).Style(attrs...).Label(label).FocusRing(false).
-				OnHover(func(in bool) { hovered.Set(in) })
-			if ui.Untrack(isSel) && a.settings.SettingsOpen {
-				btn.AutoFocus()
-			}
-			if nk.metrics.compact || nk.metrics.tight {
-				btn.Tooltip(label)
-			}
 			iconColor := func() s.Color {
 				cur := r.Get()
 				if isSel() {
@@ -229,34 +203,62 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 				}
 				return cur.Icon
 			}
-			btn.Children(func() {
-				if nk.metrics.compact {
-					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-						kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
+			spec := primitive.ClickableBoxSpec{
+				Key:       "snav-" + string(id),
+				Label:     func() string { return label },
+				Tone:      primitive.ToneGhost,
+				Radius:    primitive.RadiusBtn,
+				FillWidth: true,
+				Height:    theme.HeightForm,
+				Active:    isSel,
+				FocusRing: &primitive.FocusRingSpec{Disabled: true},
+				ExtraStyle: []s.Attr{
+					s.Overflow(s.Clip),
+					theme.LivePressMotion(),
+				},
+				OnHover: func(in bool) { hovered.Set(in) },
+				OnClick: func() {
+					if !a.settings.SettingsOpen {
+						return
+					}
+					if a.settings.SettingsSection != id {
+						a.switchSettingsSection(id)
+					} else if id == state.SecPlugins && a.pluginsState().InDetail() {
+						a.closePluginDetail()
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					if nk.metrics.compact {
+						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
+						})
+						return
+					}
+					ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+						ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
+							kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
+						})
+						ui.Text(label).Style(
+							s.FontSize(ss.FontSize.Get), s.TextColor(ink),
+							s.FontWeight(theme.WeightRegular), s.When(isSel, s.FontWeight(theme.WeightMedium)),
+							s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+						)
 					})
-					return
-				}
-				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-						kit.AnimatedIcon("snav-ic-"+string(id), icon, 16, s.Color{}, hovered)
-					})
-					ui.Text(label).Style(
-						s.FontSize(ss.FontSize.Get), s.TextColor(ink),
-						s.FontWeight(theme.WeightRegular), s.When(isSel, s.FontWeight(theme.WeightMedium)),
-						s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-					)
-				})
-			})
-			btn.OnClick(func() {
-				if !a.settings.SettingsOpen {
-					return
-				}
-				if a.settings.SettingsSection != id {
-					a.switchSettingsSection(id)
-				} else if id == state.SecPlugins && a.pluginsState().InDetail() {
-					a.closePluginDetail()
-				}
-			})
+				},
+			}
+			if nk.metrics.compact {
+				spec.Align = s.Center
+				spec.Justify = s.Center
+			} else {
+				spec.Padding = s.Padding(0, theme.Space8)
+			}
+			if nk.metrics.compact || nk.metrics.tight {
+				spec.Tooltip = func() string { return label }
+			}
+			btn := primitive.ClickableBox(spec)
+			if ui.Untrack(isSel) && a.settings.SettingsOpen {
+				btn.AutoFocus()
+			}
 		}
 		ui.Column().Key("settings-nav").Style(
 			s.Width(navWidth), s.NoShrink(true), s.Height(s.Fill), s.BorderWidth(0, 1, 0, 0),

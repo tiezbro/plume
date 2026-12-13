@@ -12,6 +12,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -33,8 +34,6 @@ func buildProviderRow(
 	reducedFn func() bool,
 	ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -78,40 +77,47 @@ func buildProviderRow(
 		).OnHover(func(in bool) { rowHovered.Set(in) })
 
 		row.Children(func() {
-			pick := ui.ButtonBase().Key("websearch-select-"+spec.ID).Style(
-				s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)),
-				s.Align(s.Center), s.Cursor(controlCursor),
-			).Label(name).OnClick(func() {
-				prev := st.View.Provider
-				if err := ToggleSearchProvider(st, host, spec.ID); err != nil {
-					return
-				}
-				if st.View.Provider == spec.ID && spec.NeedsKey && !st.View.Keys[spec.KeyID] {
-					st.setExpanded(spec.KeyID)
-					st.setFocus("key-" + string(spec.KeyID))
-				} else if prev == spec.ID && st.View.Provider == "" && spec.NeedsKey && st.ExpandedKey == spec.KeyID && strings.TrimSpace(st.DraftKeys[spec.KeyID]) == "" {
-					st.setExpanded("")
-					st.setFocus("")
-				}
-			})
-			pick.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
-					type radioKey struct{ selected, autoActive bool }
-					ui.DynamicOn(func() radioKey {
-						rs := rowState.Get()
-						return radioKey{selected: rs.selected, autoActive: rs.autoActive}
-					}, func(rk radioKey) {
-						buildRadioCircle(rk.selected, rk.autoActive, rowHovered, ic)
-					})
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.GapX(theme.Space8), s.GapY(2), s.Wrap(true)).Children(func() {
-							ui.Text(name).Style(s.FontSize(theme.FontBody), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(ink))
-							ui.Text(spec.costText).Style(s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
+			// 因为 name 可能携带 MyGo i18n.Say 印记，须直接以 string 传给 .Label(...) 保留语言热切换。
+			selectBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:   "websearch-select-" + spec.ID,
+				Tone:  primitive.ToneBare,
+				Align: s.Center,
+				ExtraStyle: []s.Attr{
+					s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)),
+				},
+				OnClick: func() {
+					prev := st.View.Provider
+					if err := ToggleSearchProvider(st, host, spec.ID); err != nil {
+						return
+					}
+					if st.View.Provider == spec.ID && spec.NeedsKey && !st.View.Keys[spec.KeyID] {
+						st.setExpanded(spec.KeyID)
+						st.setFocus("key-" + string(spec.KeyID))
+					} else if prev == spec.ID && st.View.Provider == "" && spec.NeedsKey && st.ExpandedKey == spec.KeyID && strings.TrimSpace(st.DraftKeys[spec.KeyID]) == "" {
+						st.setExpanded("")
+						st.setFocus("")
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+						type radioKey struct{ selected, autoActive bool }
+						ui.DynamicOn(func() radioKey {
+							rs := rowState.Get()
+							return radioKey{selected: rs.selected, autoActive: rs.autoActive}
+						}, func(rk radioKey) {
+							buildRadioCircle(rk.selected, rk.autoActive, rowHovered, ic)
 						})
-						ui.Text(spec.descText).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.GapX(theme.Space8), s.GapY(2), s.Wrap(true)).Children(func() {
+								ui.Text(name).Style(s.FontSize(theme.FontBody), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(ink))
+								ui.Text(spec.costText).Style(s.FontSize(theme.FontLabel), s.TextColor(inkFaint))
+							})
+							ui.Text(spec.descText).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+						})
 					})
-				})
+				},
 			})
+			selectBtn.Label(name)
 
 			if spec.NeedsKey {
 				ui.DynamicOn(rowState.Get, func(rs providerRowState) {

@@ -12,6 +12,7 @@ import (
 
 	"plume/internal/app/state/anim"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/theme"
 )
@@ -19,8 +20,6 @@ import (
 // buildMarkdownDetails 对单个或跨空行合并闭合的 <details>...</details> HTMLBlock 渲染轻量折叠卡片
 // （对齐 Electron Disclosure variant="framed"）。未闭合片段返回 false 交由默认渲染。
 func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *markdown.Options, msgID int, sessionID, paneID string) bool {
-	controlCursor := theme.ControlCursor()
-
 	b := d.Block(blockIdx)
 	raw := markdown.CurrentHTMLBlockSource()
 	if raw == "" {
@@ -64,21 +63,46 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 		}),
 	)
 	card.Children(func() {
-		hdr := ui.ButtonBase().Key("mddetails-hdr-"+detailsKey).Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Gap(6), s.Align(s.Center), s.Cursor(controlCursor),
-		).Label(headerLabelFn).Expanded(open).OnHover(hovered.Set)
-		hdr.Children(func() {
-			anim.RotatingChevron(open, 13, arrowCol.Get, 0, a.reduceMotion())
-			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				if summary != "" {
-					markdown.View(summary, opts).Key("mddetails-summary-md-" + detailsKey)
-				} else {
-					ui.Text(defaultSummaryFn).Style(
-						s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
-						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-					)
+		var getShrinking func() float32
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       "mddetails-hdr-" + detailsKey,
+			Label:     headerLabelFn,
+			Tone:      primitive.ToneBare,
+			FillWidth: true,
+			Padding:   s.Padding(8, 12),
+			Gap:       6,
+			Expanded:  open.Get,
+			OnHover:   hovered.Set,
+			OnClick: func() {
+				next := !open.Peek()
+				shrinking := float32(0)
+				if !next && getShrinking != nil {
+					shrinking = getShrinking()
 				}
-			})
+				if msgID > 0 {
+					if view := a.resolveSessionView(sessionID); view != nil {
+						now := time.Now()
+						if cur := activeUICtx(c); cur != nil {
+							now = cur.Now()
+						}
+						a.holdTranscript(a.windowPopoutPane(), view, now, shrinking)
+					}
+				}
+				open.Set(next)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				anim.RotatingChevron(open, 13, arrowCol.Get, 0, a.reduceMotion())
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					if summary != "" {
+						markdown.View(summary, opts).Key("mddetails-summary-md-" + detailsKey)
+					} else {
+						ui.Text(defaultSummaryFn).Style(
+							s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
+							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+						)
+					}
+				})
+			},
 		})
 		bodyShown := anim.PlumeCollapseDynamic("mddetails-body-"+detailsKey, open, readRed, func() {
 			if body == "" {
@@ -88,23 +112,12 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 				markdown.View(body, opts).Key("mddetails-md-" + detailsKey)
 			})
 		})
-		hdr.OnClick(func() {
-			next := !open.Peek()
-			shrinking := float32(0)
-			if !next && bodyShown != nil {
-				shrinking = bodyShown.Peek()
+		getShrinking = func() float32 {
+			if bodyShown != nil {
+				return bodyShown.Peek()
 			}
-			if msgID > 0 {
-				if view := a.resolveSessionView(sessionID); view != nil {
-					now := time.Now()
-					if cur := activeUICtx(c); cur != nil {
-						now = cur.Now()
-					}
-					a.holdTranscript(a.windowPopoutPane(), view, now, shrinking)
-				}
-			}
-			open.Set(next)
-		})
+			return 0
+		}
 	})
 	return true
 }

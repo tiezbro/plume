@@ -18,6 +18,7 @@ import (
 
 	"plume/internal/infra/locales"
 	"plume/internal/plugin/runtime/capext"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -195,7 +196,6 @@ func (s *Service) openPinWindowOnUI(pluginID, pinID, title string, img *image.NR
 }
 
 func buildPinWindowView(bmp *ui.Bitmap, onClose func()) {
-	controlCursor := theme.ControlCursor()
 	c := ui.Current()
 	palReader := theme.Reader()
 	c.Root().Style(st.Background(st.Transparent))
@@ -217,24 +217,31 @@ func buildPinWindowView(bmp *ui.Bitmap, onClose func()) {
 	})
 	root.Children(func() {
 		ui.Show(hovered, func() {
-			closeBtn := ui.ButtonBase().Key("shot-pin-close").Style(
-				st.Position(st.Absolute), st.Top(6), st.Right(6),
-				st.Width(24), st.Height(24), st.Radius(12),
-				st.Align(st.Center), st.Justify(st.Center),
-				st.Background(st.RGBA(0, 0, 0, 0.65)),
-				st.Hover(st.Background(st.RGBA(0, 0, 0, 0.85))),
-				st.BorderWidth(1), st.BorderColor(st.RGBA(255, 255, 255, 0.20)),
-				st.Shadow(st.BoxShadow{Y: 4, Blur: 12, Color: st.RGBA(0, 0, 0, 0.35)}),
-				st.Cursor(controlCursor),
-				theme.HoverOf(palReader),
-			).Label(locales.ShotPinnedClose)
-			closeBtn.Children(func() {
-				ui.Icon(icons.Close).Style(st.Width(13), st.Height(13), st.TextColor(st.RGB(255, 255, 255)))
-			})
-			closeBtn.OnClick(func() {
-				if onClose != nil {
-					onClose()
-				}
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:          "shot-pin-close",
+				Label:        locales.ShotPinnedClose,
+				Tone:         primitive.ToneBare,
+				CustomRadius: 12,
+				Width:        24,
+				Height:       24,
+				Align:        st.Center,
+				Justify:      st.Center,
+				ExtraStyle: []st.Attr{
+					st.Position(st.Absolute), st.Top(6), st.Right(6),
+					st.Background(st.RGBA(0, 0, 0, 0.65)),
+					st.Hover(st.Background(st.RGBA(0, 0, 0, 0.85))),
+					st.BorderWidth(1), st.BorderColor(st.RGBA(255, 255, 255, 0.20)),
+					st.Shadow(st.BoxShadow{Y: 4, Blur: 12, Color: st.RGBA(0, 0, 0, 0.35)}),
+					theme.HoverOf(palReader),
+				},
+				OnClick: func() {
+					if onClose != nil {
+						onClose()
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Icon(icons.Close).Style(st.Width(13), st.Height(13), st.TextColor(st.RGB(255, 255, 255)))
+				},
 			})
 		})
 	})

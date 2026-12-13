@@ -15,6 +15,7 @@ import (
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -213,8 +214,6 @@ func (c *Controller) buildChatProjectBreadcrumb(
 	canPickProj bool,
 	fontSizeFn func() float32,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	a := c.App
 	tip := formatProjectBreadcrumbTooltip(proj)
 	inkMutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -235,52 +234,51 @@ func (c *Controller) buildChatProjectBreadcrumb(
 				}
 				return win.AnchorPaneID == "" || cp == nil || win.AnchorPaneID == cp.ID
 			}
-			hovered := ui.NewSignal(false)
-			btn := ui.ButtonBase().Key(keyPrefix+"-project-btn").Style(
-				s.Height(chatTitleProjectHeight), s.Padding(0, 5), s.Align(s.Center),
-				s.MinWidth(0), s.Shrink(1), s.MaxWidth(chatTitleProjectMaxWidth),
-				s.Cursor(controlCursor),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					bg := s.Transparent
-					if pickerOpenFn() {
-						bg = cur.CardHover
-					}
-					return s.Of(
-						s.Radius(cur.RBtn),
-						s.Background(bg),
-						s.Hover(s.Background(cur.CardHover)),
-						s.Pressed(s.Background(cur.Elevated)),
-					)
-				}),
-				theme.HoverOf(r),
-			).Label(func() string { return readMsgs().WorkspaceProjectLabel(proj.Name) }).Expanded(pickerOpenFn)
-			theme.AttachTooltipWithHover(btn, func() string {
-				if pickerOpenFn() {
-					return ""
-				}
-				return tip
-			}, theme.TooltipBottom, hovered.Set)
+			refPtr := &a.Workspace.ProjectPickerHandle
+			bindWorkspaceRef := false
 			if cp != nil {
-				btn.Ref(&cp.ProjectPickerHandle)
+				refPtr = &cp.ProjectPickerHandle
+				bindWorkspaceRef = cp.IsPrimary() && !a.Composer.Panes.IsSplit()
 			}
-			if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
+			btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:   keyPrefix + "-project-btn",
+				Label: func() string { return readMsgs().WorkspaceProjectLabel(proj.Name) },
+				Tooltip: func() string {
+					if pickerOpenFn() {
+						return ""
+					}
+					return tip
+				},
+				TooltipPlacement: theme.TooltipBottom,
+				Tone:             primitive.ToneGhost,
+				Radius:           primitive.RadiusBtn,
+				Height:           chatTitleProjectHeight,
+				MaxWidth:         chatTitleProjectMaxWidth,
+				Padding:          s.Padding(0, 5),
+				Align:            s.Center,
+				Active:           pickerOpenFn,
+				Expanded:         pickerOpenFn,
+				Ref:              refPtr,
+				ExtraStyle:       []s.Attr{s.Shrink(1)},
+				OnClick: func() {
+					sidebarproj.ToggleProjectPickerFor(a, cp)
+				},
+				Children: func(st primitive.InteractiveState) {
+					ui.Text(proj.Name).Style(
+						s.FontSize(fontSizeFn), s.FontWeight(theme.WeightRegular),
+						s.TextColor(func() s.Color {
+							cur := r.Get()
+							if pickerOpenFn() || st.Hovered() {
+								return cur.Ink
+							}
+							return cur.InkMuted
+						}), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+					)
+				},
+			})
+			if bindWorkspaceRef {
 				btn.Ref(&a.Workspace.ProjectPickerHandle)
 			}
-			btn.Children(func() {
-				ui.Text(proj.Name).Style(
-					s.FontSize(fontSizeFn), s.FontWeight(theme.WeightRegular),
-					s.TextColor(func() s.Color {
-						cur := r.Get()
-						if pickerOpenFn() || hovered.Get() {
-							return cur.Ink
-						}
-						return cur.InkMuted
-					}), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-				)
-			})
-			btn.OnClick(func() {
-				sidebarproj.ToggleProjectPickerFor(a, cp)
-			})
 		} else {
 			tag := ui.Row().Key(keyPrefix+"-project-tag").Style(
 				s.Height(chatTitleProjectHeight), s.Padding(0, 5), s.Align(s.Center),

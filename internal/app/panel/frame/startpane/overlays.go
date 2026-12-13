@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -54,8 +55,6 @@ func buildCustomizePopover(
 	rev *ui.Signal[uint64],
 	notify func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	counts := make(map[SectionID]int, len(data.Sections))
 	for _, sec := range data.Sections {
@@ -150,22 +149,24 @@ func buildCustomizePopover(
 					_ = rev.Get()
 					return host.ShowAllSections != nil && host.HiddenCount != nil && host.HiddenCount() > 0
 				}, func() {
-					reset := ui.ButtonBase().Key(data.KeyPrefix+"panel-start-customize-reset").
-						Label(lbl.ShowAllSections).Style(
-						s.Height(20), s.Padding(0, theme.Space4), s.Cursor(controlCursor), s.Align(s.Center),
-						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-						}),
-					)
-					reset.Children(func() {
-						ui.Text(lbl.ShowAllSections).Style(
-							s.FontSize(11), s.FontWeight(theme.WeightMedium),
-							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })), s.SingleLine(true),
-						)
-					})
-					reset.OnClick(func() {
-						host.ShowAllSections()
-						notify()
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:     data.KeyPrefix + "panel-start-customize-reset",
+						Label:   func() string { return lbl.ShowAllSections },
+						Tone:    primitive.ToneGhost,
+						Radius:  primitive.RadiusSM,
+						Height:  20,
+						Padding: s.Padding(0, theme.Space4),
+						Align:   s.Center,
+						OnClick: func() {
+							host.ShowAllSections()
+							notify()
+						},
+						Children: func(primitive.InteractiveState) {
+							ui.Text(lbl.ShowAllSections).Style(
+								s.FontSize(11), s.FontWeight(theme.WeightMedium),
+								s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })), s.SingleLine(true),
+							)
+						},
 					})
 				})
 			})

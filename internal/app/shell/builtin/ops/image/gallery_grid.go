@@ -14,6 +14,7 @@ import (
 
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/image"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -144,18 +145,39 @@ func (p *Plugin) buildGalleryTile(
 		_ = p.motionRev.Get()
 		return p.detailMotion.hidesTile(media)
 	}
-	tile = ui.ButtonBase().Key("gtile-"+media).Ref(&tile).Label(words).Style(
-		s.Width(tileW), s.Height(tileH), s.NoShrink(true),
-		s.Overflow(s.Clip), s.Cursor(theme.ControlCursor()),
-		s.Dynamic(func() s.Attr {
-			cur := r.Get()
-			bg := cur.Card
-			if hideForFlight() {
-				bg = s.Transparent
+	tile = primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        "gtile-" + media,
+		Ref:        &tile,
+		Label:      func() string { return words },
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusBtn,
+		Width:      tileW,
+		Height:     tileH,
+		ShrinkZero: true,
+		ExtraStyle: []s.Attr{
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				cur := r.Get()
+				bg := cur.Card
+				if hideForFlight() {
+					bg = s.Transparent
+				}
+				return s.Background(bg)
+			}),
+		},
+		OnHover: hoveredSig.Set,
+		OnClick: func() {
+			rect := tile.Bounds()
+			if rect.W <= 0 || rect.H <= 0 {
+				rect = p.detailMotion.tileBounds[media]
 			}
-			return s.Of(s.Radius(cur.RBtn), s.Background(bg))
-		}),
-	).OnHover(hoveredSig.Set)
+			curNow := time.Now()
+			if ctx := ui.Current(); ctx != nil {
+				curNow = ctx.Now()
+			}
+			p.openGalleryMediaFrom(media, rect, r.Peek().RBtn, curNow, ui.Untrack(reducedFn))
+		},
+	})
 	tile.Draw(func(_ *ui.Painter, rect ui.Rect) {
 		p.detailMotion.recordTileBounds(media, rect)
 	})
@@ -243,18 +265,6 @@ func (p *Plugin) buildGalleryTile(
 				})
 			})
 		})
-	})
-
-	tile.OnClick(func() {
-		rect := tile.Bounds()
-		if rect.W <= 0 || rect.H <= 0 {
-			rect = p.detailMotion.tileBounds[media]
-		}
-		curNow := time.Now()
-		if ctx := ui.Current(); ctx != nil {
-			curNow = ctx.Now()
-		}
-		p.openGalleryMediaFrom(media, rect, r.Peek().RBtn, curNow, ui.Untrack(reducedFn))
 	})
 }
 

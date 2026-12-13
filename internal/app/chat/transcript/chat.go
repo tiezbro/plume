@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -207,36 +208,28 @@ func (a *view) buildEmptyPanePlaceholder(cp *pane.ChatPane, isPopout bool, textF
 }
 
 func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.Messages, pal ui.Reader[theme.Palette]) {
-	controlCursor := theme.ControlCursor()
-
 	errMemo := ui.NewMemo(func() string {
 		a.watchDomains(kit.DomainChat, kit.DomainOverlays)
 		return a.getErrorText()
 	})
 	ui.Show(func() bool { return errMemo.Get() != "" }, func() {
 		ui.Row().Key(paneScopedKey(cp, "error-banner")).Style(
-			s.Width(s.Fill),
-			s.Padding(8, 16),
-			s.Gap(8),
-			s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(8, 16), s.Gap(8), s.Align(s.Center),
 			s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger.Alpha(0.10) })),
 			theme.MotionAttr(motion.CollapseSpec()),
 		).Children(func() {
 			ui.Text(errMemo.Get).Style(s.FontSize(12.5), s.TextColor(palDanger(pal)), s.Grow(1), s.MinWidth(0)).Selectable()
-			ui.ButtonBase().Key(paneScopedKey(cp, "error-dismiss")).Style(
-				s.Width(22),
-				s.Height(22),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(controlCursor),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-			).Label(func() string {
-				return readMsgs().CommonDismissToast()
-			}).OnClick(func() {
-				a.clearErrorText()
-				a.signals.Notify(kit.DomainChat, kit.DomainOverlays)
-			}).Children(func() {
-				ui.Icon(icons.Close).Style(s.Width(12), s.Height(12), s.TextColor(palDanger(pal)))
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key: paneScopedKey(cp, "error-dismiss"), Tone: primitive.ToneBare,
+				Radius: primitive.RadiusSM, Width: 22, Height: 22, Justify: s.Center,
+				Label: func() string { return readMsgs().CommonDismissToast() },
+				OnClick: func() {
+					a.clearErrorText()
+					a.signals.Notify(kit.DomainChat, kit.DomainOverlays)
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Icon(icons.Close).Style(s.Width(12), s.Height(12), s.TextColor(palDanger(pal)))
+				},
 			})
 		})
 	})
@@ -254,13 +247,8 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 		return ""
 	})
 	ui.Show(func() bool { return stewardMemo.Get() != "" }, func() {
-		stopHovered := ui.NewSignal(false)
 		ui.Row().Key(paneScopedKey(cp, "steward-active-banner")).Style(
-			s.Width(s.Fill),
-			s.Padding(8, 16),
-			s.Gap(8),
-			s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0),
+			s.Width(s.Fill), s.Padding(8, 16), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Background(cur.Accent.Alpha(0.11)), s.BorderColor(cur.Accent.Alpha(0.28)))
 			}),
@@ -268,29 +256,20 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 		).Children(func() {
 			ui.Icon(icons.ShieldCheck).Style(s.Width(14), s.Height(14), s.TextColor(palAccent(pal)), s.NoShrink(true))
 			ui.Text(stewardMemo.Get).Style(s.FontSize(12.5), s.TextColor(palInk(pal)), s.Grow(1), s.MinWidth(0))
-			ui.ButtonBase().Key(paneScopedKey(cp, "steward-stop-btn")).Style(
-				s.Height(24),
-				s.Padding(0, 10),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.Cursor(controlCursor),
-				s.BorderWidth(1),
-				theme.HoverOf(pal),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					bg := cur.Card
-					if stopHovered.Get() {
-						bg = cur.CardHover
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key: paneScopedKey(cp, "steward-stop-btn"), Tone: primitive.ToneCard,
+				Radius: primitive.RadiusSM, Height: 24, Padding: s.Padding(0, 10), Justify: s.Center,
+				Label: func() string { return readMsgs().StewardStopButton() },
+				OnClick: func() {
+					if a.agentRuntime.Steward.Active && a.host.StopSteward != nil {
+						a.host.StopSteward()
+					} else if summary, ok := a.findSession(paneSessionID(cp, a.currentView())); ok && summary.Steward != "" && a.host.StopSessionSteward != nil {
+						a.host.StopSessionSteward(summary.ID)
 					}
-					return s.Of(s.Radius(cur.RSM), s.BorderColor(cur.Line), s.Background(bg))
-				}),
-			).Label(func() string { return readMsgs().StewardStopButton() }).OnHover(stopHovered.Set).OnClick(func() {
-				if a.agentRuntime.Steward.Active && a.host.StopSteward != nil {
-					a.host.StopSteward()
-				} else if summary, ok := a.findSession(paneSessionID(cp, a.currentView())); ok && summary.Steward != "" && a.host.StopSessionSteward != nil {
-					a.host.StopSessionSteward(summary.ID)
-				}
-			}).Children(func() {
-				ui.Text(func() string { return readMsgs().StewardStopButton() }).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)))
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Text(func() string { return readMsgs().StewardStopButton() }).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)))
+				},
 			})
 		})
 	})

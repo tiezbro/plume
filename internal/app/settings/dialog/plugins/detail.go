@@ -11,13 +11,12 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
 func buildPluginDetailPage(m locales.Messages, st *State, host Host, item stateplugins.PluginOverview) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -32,35 +31,30 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 	ui.Column().Key("plugin-detail-page-"+id).Style(s.Width(s.Fill), s.Gap(theme.Space20)).Children(func() {
 		// 1. 返回列表操作栏（左侧 2px 内边距与下方概览卡片及小节标题对齐）
 		ui.Row().Key("plugin-detail-back-bar").Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-			hovered := ui.NewSignal(false)
-			back := ui.ButtonBase().Key("plugin-detail-back").Style(
-				s.Height(theme.HeightSM), s.Padding(0, theme.Space8, 0, theme.Space2),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
-				}),
-			).Label(m.CommonBack()).OnHover(func(in bool) { hovered.Set(in) })
-			fg := func() s.Color {
-				cur := r.Get()
-				if hovered.Get() {
-					return cur.Ink
-				}
-				return cur.InkMuted
-			}
-			back.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-					ui.Icon(icons.ArrowLeft).Style(s.Width(13), s.Height(13), s.TextColor(fg))
-					ui.Text(m.CommonBack()).Style(
-						s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
-						s.TextColor(fg), s.SingleLine(true),
-					)
-				})
-			})
-			back.OnClick(func() {
-				st.CloseDetail()
-				if host.OnCloseDetail != nil {
-					host.OnCloseDetail()
-				}
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     "plugin-detail-back",
+				Label:   func() string { return m.CommonBack() },
+				Tone:    primitive.ToneSubtle,
+				Radius:  primitive.RadiusSM,
+				Height:  theme.HeightSM,
+				Padding: s.Padding(0, theme.Space8, 0, theme.Space2),
+				Align:   s.Center,
+				Justify: s.Center,
+				OnClick: func() {
+					st.CloseDetail()
+					if host.OnCloseDetail != nil {
+						host.OnCloseDetail()
+					}
+				},
+				Children: func(st primitive.InteractiveState) {
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+						ui.Icon(icons.ArrowLeft).Style(s.Width(13), s.Height(13), s.TextColor(st.Fg))
+						ui.Text(m.CommonBack()).Style(
+							s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
+							s.TextColor(st.Fg), s.SingleLine(true),
+						)
+					})
+				},
 			})
 		})
 

@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -209,26 +210,33 @@ func (p *Plugin) buildTaskStripRow(r ui.Reader[theme.Palette], readTr func() sid
 }
 
 func buildTaskHoverIconBtn(r ui.Reader[theme.Palette], key string, icon *ui.SVG, labelFn func() string, onClick func()) {
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Width(18), s.Height(18),
-		s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(theme.ControlCursor()), s.NoShrink(true),
-		s.Background(s.Transparent), s.Opacity(0),
-		s.GroupHover(s.Opacity(1)),
-		s.GroupFocusWithin(s.Opacity(1)),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RXS),
-				s.Hover(s.Background(cur.Elevated), s.Opacity(1)),
-				s.Focused(s.Background(cur.Elevated), s.Opacity(1)),
-			)
-		}),
-		theme.HoverOf(r),
-	).Label(labelFn).Tooltip(labelFn)
-	btn.Children(func() {
-		ui.Icon(icon).Style(s.Width(11), s.Height(11), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        key,
+		Label:      labelFn,
+		Tooltip:    labelFn,
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusXS,
+		Width:      18,
+		Height:     18,
+		Justify:    s.Center,
+		ShrinkZero: true,
+		ExtraStyle: []s.Attr{
+			s.Opacity(0),
+			s.GroupHover(s.Opacity(1)),
+			s.GroupFocusWithin(s.Opacity(1)),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.Hover(s.Background(cur.Elevated), s.Opacity(1)),
+					s.Focused(s.Background(cur.Elevated), s.Opacity(1)),
+				)
+			}),
+			theme.HoverOf(r),
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Icon(icon).Style(s.Width(11), s.Height(11), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
+		},
 	})
-	btn.OnClick(onClick)
 }
 
 func (p *Plugin) cancelDispatchedTask(parentID, taskID string) {

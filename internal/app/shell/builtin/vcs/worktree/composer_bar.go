@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -234,29 +235,41 @@ func (p *Plugin) buildCreateFailedChip(r ui.Reader[theme.Palette], slotKey, sid 
 	anchorPtr := p.failAnchorFor(slotKey)
 	titleFn := wtLocFn(locales.Messages.WtFailedTitle)
 
-	btn := ui.ButtonBase().Key("wt-fail-chip-"+slotKey).Group().Style(
-		s.Height(24), s.Padding(0, 7), s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.Warning),
-				s.Hover(s.Background(cur.CardHover)),
-				s.When(openMemo, s.Background(cur.CardHover)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(titleFn).Expanded(openMemo).Ref(anchorPtr)
-	theme.AttachTooltip(btn, titleFn, theme.TooltipTop)
-	btn.Children(func() {
-		action.AnimatedIconGroup("wt-fail-ico-"+slotKey, icons.CircleAlert, 14, s.Color{})
-	})
-	btn.OnClick(func() {
-		if p.composer.failOpen && p.composer.failSessionID == sid && p.composer.failSlotKey == slotKey {
-			p.composer.failOpen, p.composer.failSessionID, p.composer.failSlotKey = false, "", ""
-		} else {
-			p.composer.menuOpen, p.composer.menuSessionID, p.composer.menuSlotKey = false, "", ""
-			p.composer.failOpen, p.composer.failSessionID, p.composer.failSlotKey = true, sid, slotKey
-		}
-		p.notifyMenuUI()
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              "wt-fail-chip-" + slotKey,
+		Label:            titleFn,
+		Tooltip:          titleFn,
+		TooltipPlacement: theme.TooltipTop,
+		Tone:             primitive.ToneBare,
+		Radius:           primitive.RadiusBtn,
+		Height:           24,
+		Padding:          s.Padding(0, 7),
+		Align:            s.Center,
+		ShrinkZero:       true,
+		Expanded:         openMemo.Get,
+		Ref:              anchorPtr,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.Background(s.Transparent), s.TextColor(cur.Warning),
+					s.Hover(s.Background(cur.CardHover)),
+					s.When(openMemo, s.Background(cur.CardHover)),
+					theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() {
+			if p.composer.failOpen && p.composer.failSessionID == sid && p.composer.failSlotKey == slotKey {
+				p.composer.failOpen, p.composer.failSessionID, p.composer.failSlotKey = false, "", ""
+			} else {
+				p.composer.menuOpen, p.composer.menuSessionID, p.composer.menuSlotKey = false, "", ""
+				p.composer.failOpen, p.composer.failSessionID, p.composer.failSlotKey = true, sid, slotKey
+			}
+			p.notifyMenuUI()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			action.AnimatedIconGroup("wt-fail-ico-"+slotKey, icons.CircleAlert, 14, s.Color{})
+		},
 	})
 }
 
@@ -322,53 +335,64 @@ func (p *Plugin) buildWorktreeChip(r ui.Reader[theme.Palette], slotKey, sid, bra
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	warn := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning })
 
-	btn := ui.ButtonBase().Key("wt-chip-"+slotKey).Group().Style(
-		s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.MinWidth(0), s.Shrink(1), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				s.When(openMemo, s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(branch).Expanded(openMemo).Ref(anchorPtr)
-	theme.AttachTooltip(btn, func() string { return locales.WtChipTip(branch) }, theme.TooltipTop)
-
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
-			action.AnimatedIconGroup("wt-chip-ico-"+slotKey, icons.GitFork, 14, s.Color{})
-			nameAttrs := []s.Attr{s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.MaxWidth(180), s.SingleLine(true), s.MinWidth(0)}
-			if detached {
-				nameAttrs = append(nameAttrs, s.TextColor(inkFaint))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              "wt-chip-" + slotKey,
+		Label:            func() string { return branch },
+		Tooltip:          func() string { return locales.WtChipTip(branch) },
+		TooltipPlacement: theme.TooltipTop,
+		Tone:             primitive.ToneBare,
+		Radius:           primitive.RadiusBtn,
+		Height:           24,
+		Padding:          s.Padding(0, 8),
+		Align:            s.Center,
+		Expanded:         openMemo.Get,
+		Ref:              anchorPtr,
+		ExtraStyle: []s.Attr{
+			s.MinWidth(0), s.Shrink(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.Background(s.Transparent), s.TextColor(cur.InkMuted),
+					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+					s.When(openMemo, s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+					theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() {
+			if p.composer.menuOpen && p.composer.menuSessionID == sid && p.composer.menuSlotKey == slotKey {
+				p.composer.menuOpen, p.composer.menuSessionID, p.composer.menuSlotKey = false, "", ""
+			} else {
+				p.composer.failOpen, p.composer.failSessionID, p.composer.failSlotKey = false, "", ""
+				p.composer.menuOpen, p.composer.menuSessionID, p.composer.menuSlotKey = true, sid, slotKey
+				p.composer.menuNote = nil
+				p.refreshProbeAsync(sid)
 			}
-			ui.Text(branch).Style(nameAttrs...)
-			if ahead > 0 || behind > 0 || conflicted {
-				markSize := max(float32(11), uiSize-1.5)
-				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-					if ahead > 0 {
-						ui.Text(fmt.Sprintf("↑%d", ahead)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
-					}
-					if behind > 0 {
-						ui.Text(fmt.Sprintf("↓%d", behind)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
-					}
-					if conflicted {
-						ui.Icon(icons.CircleAlert).Style(s.Width(12), s.Height(12), s.TextColor(warn), s.NoShrink(true))
-					}
-				})
-			}
-			action.DropdownChevron("wt-chip-chev-"+slotKey, openMemo, 12, inkFaint)
-		})
-	})
-	btn.OnClick(func() {
-		if p.composer.menuOpen && p.composer.menuSessionID == sid && p.composer.menuSlotKey == slotKey {
-			p.composer.menuOpen, p.composer.menuSessionID, p.composer.menuSlotKey = false, "", ""
-		} else {
-			p.composer.failOpen, p.composer.failSessionID, p.composer.failSlotKey = false, "", ""
-			p.composer.menuOpen, p.composer.menuSessionID, p.composer.menuSlotKey = true, sid, slotKey
-			p.composer.menuNote = nil
-			p.refreshProbeAsync(sid)
-		}
-		p.notifyMenuUI()
+			p.notifyMenuUI()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
+				action.AnimatedIconGroup("wt-chip-ico-"+slotKey, icons.GitFork, 14, s.Color{})
+				nameAttrs := []s.Attr{s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.MaxWidth(180), s.SingleLine(true), s.MinWidth(0)}
+				if detached {
+					nameAttrs = append(nameAttrs, s.TextColor(inkFaint))
+				}
+				ui.Text(branch).Style(nameAttrs...)
+				if ahead > 0 || behind > 0 || conflicted {
+					markSize := max(float32(11), uiSize-1.5)
+					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+						if ahead > 0 {
+							ui.Text(fmt.Sprintf("↑%d", ahead)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
+						}
+						if behind > 0 {
+							ui.Text(fmt.Sprintf("↓%d", behind)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
+						}
+						if conflicted {
+							ui.Icon(icons.CircleAlert).Style(s.Width(12), s.Height(12), s.TextColor(warn), s.NoShrink(true))
+						}
+					})
+				}
+				action.DropdownChevron("wt-chip-chev-"+slotKey, openMemo, 12, inkFaint)
+			})
+		},
 	})
 }

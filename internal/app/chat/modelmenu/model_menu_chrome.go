@@ -9,6 +9,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -127,19 +128,18 @@ func (a *view) buildModelRail(
 	})
 }
 
-func buildModelRailButton(pal ui.Reader[theme.Palette], key string, label func() string, active func() bool, icon func(), onPress func()) {
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.HoverOf(pal),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn),
-				s.Hover(s.Background(cur.CardHover)),
-				s.When(active, s.Background(cur.CardHover)),
-			)
-		}),
-	).Label(label).Tooltip(label)
-	btn.Children(icon)
-	btn.OnClick(onPress)
+func buildModelRailButton(_ ui.Reader[theme.Palette], key string, label func() string, active func() bool, icon func(), onPress func()) {
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:      key,
+		Label:    label,
+		Tooltip:  label,
+		Tone:     primitive.ToneGhost,
+		Radius:   primitive.RadiusBtn,
+		Width:    26,
+		Height:   26,
+		Justify:  s.Center,
+		Active:   active,
+		OnClick:  onPress,
+		Children: func(_ primitive.InteractiveState) { icon() },
+	})
 }

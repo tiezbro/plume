@@ -11,6 +11,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -172,8 +173,6 @@ func (a *view) buildSidebarShortcutRow(
 	r ui.Reader[theme.Palette], keyPrefix string, initItem sidebarShortcutItem, snapMemo *ui.Memo[*shortcutListSnap],
 	closingFn func() bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	st := &a.sessionList.Shortcuts
 	itemID, rowKey := initItem.ID, keyPrefix+"shortcut-"+initItem.ID
 	liveItem := func() sidebarShortcutItem {
@@ -256,14 +255,69 @@ func (a *view) buildSidebarShortcutRow(
 	}, ui.Animation{Duration: anim.PlumeDurationBase, Ease: anim.EasePlumeOut, NonMotion: true}, reducedFn)
 
 	shell.Children(func() {
-		mainBtn := ui.ButtonBase().Key(rowKey+"-btn").Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10),
-			s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(controlCursor),
-		).Label(func() string { return liveItem().Title }).IgnoreInput(closingFn)
+		var consumeGesture func() bool
+		hotFn := func() bool { return activeFn() || (!closingFn() && (hoveredSig.Get() || pressedSig.Get())) }
+		mainBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        rowKey + "-btn",
+			Label:      func() string { return liveItem().Title },
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			FillWidth:  true,
+			Align:      s.Center,
+			Padding:    s.Padding(0, 8, 0, 10),
+			ExtraStyle: []s.Attr{s.Height(s.Fill)},
+			OnClick: func() {
+				if consumeGesture == nil || !consumeGesture() {
+					a.activateShortcut(itemID)
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.TextColor(func() s.Color {
+						cur := r.Get()
+						if hotFn() {
+							return cur.Ink
+						}
+						return cur.Icon
+					})).Children(func() {
+						kit.AnimatedIcon(rowKey+"-icon", initItem.Icon, 15, s.Color{}, func() bool {
+							return !closingFn() && hoveredSig.Get() && !isDragging()
+						})
+					})
+					ui.Box().Key(rowKey+"-ic-gap").Style(s.Width(8), s.NoShrink(true))
+					ui.Text(func() string { return liveItem().Title }).Style(
+						s.FontSize(13.5), s.LineHeight(1.2), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							w, col := theme.WeightRegular, cur.InkMuted
+							if activeFn() {
+								w = theme.WeightMedium
+							}
+							if hotFn() {
+								col = cur.Ink
+							}
+							return s.Of(s.FontWeight(w), s.TextColor(col))
+						}),
+					)
+					type badgeKey struct {
+						count  int
+						danger bool
+						show   bool
+					}
+					ui.DynamicOn(func() badgeKey {
+						it := liveItem()
+						return badgeKey{count: it.BadgeCount, danger: it.BadgeDanger, show: it.BadgeCount > 0 && !activeFn()}
+					}, func(bk badgeKey) {
+						if bk.show {
+							buildShortcutBadgePill(rowKey+"-badge", bk.count, bk.danger)
+						}
+					})
+				})
+			},
+		}).IgnoreInput(closingFn)
 		mainBtn.OnPress(func(down bool) { pressedSig.Set(down) })
 		theme.ApplyPressMotion(mainBtn)
 
-		consumeGesture := a.bindNavItemGesture(mainBtn, navGestureSpec{
+		consumeGesture = a.bindNavItemGesture(mainBtn, navGestureSpec{
 			Slot: state.SidebarNavSlotShortcutList, ItemID: itemID, Title: initItem.Title,
 			CanDrag:      func() bool { return isShortcutDraggable(snapMemo.Peek(), itemID) },
 			Index:        func() int { return snapMemo.Peek().pinnedIndex[itemID] },
@@ -277,55 +331,6 @@ func (a *view) buildSidebarShortcutRow(
 					a.savePreferences()
 				}
 			},
-		})
-
-		hotFn := func() bool { return activeFn() || (!closingFn() && (hoveredSig.Get() || pressedSig.Get())) }
-		mainBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.TextColor(func() s.Color {
-					cur := r.Get()
-					if hotFn() {
-						return cur.Ink
-					}
-					return cur.Icon
-				})).Children(func() {
-					kit.AnimatedIcon(rowKey+"-icon", initItem.Icon, 15, s.Color{}, func() bool {
-						return !closingFn() && hoveredSig.Get() && !isDragging()
-					})
-				})
-				ui.Box().Key(rowKey+"-ic-gap").Style(s.Width(8), s.NoShrink(true))
-				ui.Text(func() string { return liveItem().Title }).Style(
-					s.FontSize(13.5), s.LineHeight(1.2), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						w, col := theme.WeightRegular, cur.InkMuted
-						if activeFn() {
-							w = theme.WeightMedium
-						}
-						if hotFn() {
-							col = cur.Ink
-						}
-						return s.Of(s.FontWeight(w), s.TextColor(col))
-					}),
-				)
-				type badgeKey struct {
-					count  int
-					danger bool
-					show   bool
-				}
-				ui.DynamicOn(func() badgeKey {
-					it := liveItem()
-					return badgeKey{count: it.BadgeCount, danger: it.BadgeDanger, show: it.BadgeCount > 0 && !activeFn()}
-				}, func(bk badgeKey) {
-					if bk.show {
-						buildShortcutBadgePill(rowKey+"-badge", bk.count, bk.danger)
-					}
-				})
-			})
-		})
-		mainBtn.OnClick(func() {
-			if !consumeGesture() {
-				a.activateShortcut(itemID)
-			}
 		})
 
 		buildShortcutActivePill(rowKey+"-pill", pillP, r)

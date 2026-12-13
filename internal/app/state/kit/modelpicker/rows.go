@@ -11,7 +11,9 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -109,7 +111,7 @@ func buildBrandRail(rc *pickerRenderCtx, housesMemo *ui.Memo[[]kit.ModelBrand], 
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(6), s.Gap(2), s.Align(s.Center)).Children(func() {
 				allActive := func() bool { return pickSel.Is(railPickAll) }
-				buildRailButton(r, st, rc.popKey+"-rail-all", func() string { return rc.msgs().ModelMenuAll() }, allActive, func() {
+				buildRailButton(st, rc.popKey+"-rail-all", func() string { return rc.msgs().ModelMenuAll() }, allActive, func() {
 					ui.Icon(icons.Grid2x2).Style(
 						s.Width(15), s.Height(15),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
@@ -123,7 +125,7 @@ func buildBrandRail(rc *pickerRenderCtx, housesMemo *ui.Memo[[]kit.ModelBrand], 
 				ui.For(housesMemo, func(h kit.ModelBrand) kit.ModelBrand { return h }, func(h kit.ModelBrand) {
 					key := string(h)
 					isActive := func() bool { return pickSel.Is(key) }
-					buildRailButton(r, st, rc.popKey+"-rail-"+key, func() string { return kit.BrandDisplayName(rc.msgs(), h) }, isActive, func() {
+					buildRailButton(st, rc.popKey+"-rail-"+key, func() string { return kit.BrandDisplayName(rc.msgs(), h) }, isActive, func() {
 						kit.BuildModelBrandIcon(h, 16)
 					}, func() {
 						st.SetPick(key)
@@ -134,21 +136,28 @@ func buildBrandRail(rc *pickerRenderCtx, housesMemo *ui.Memo[[]kit.ModelBrand], 
 	})
 }
 
-func buildRailButton(r ui.Reader[theme.Palette], st *State, key string, labelFn func() string, isActive func() bool, icon func(), onPress func()) {
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.When(isActive, s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(labelFn)
-	theme.AttachTooltip(btn, labelFn, theme.TooltipRight)
-	btn.Children(icon)
-	btn.OnClick(func() {
-		onPress()
-		if st.SearchHandle.Valid() {
-			st.SearchHandle.Focus()
-		}
+func buildRailButton(st *State, key string, labelFn func() string, isActive func() bool, icon func(), onPress func()) {
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              key,
+		Label:            labelFn,
+		Tooltip:          labelFn,
+		TooltipPlacement: theme.TooltipRight,
+		Tone:             primitive.ToneGhost,
+		Radius:           primitive.RadiusBtn,
+		Width:            26,
+		Height:           26,
+		Align:            s.Center,
+		Justify:          s.Center,
+		Active:           isActive,
+		OnClick: func() {
+			onPress()
+			if st.SearchHandle.Valid() {
+				st.SearchHandle.Focus()
+			}
+		},
+		Children: func(primitive.InteractiveState) {
+			icon()
+		},
 	})
 }
 
@@ -164,31 +173,30 @@ func buildSectionHead(rc *pickerRenderCtx, row visibleRow) {
 		_ = st.collapseRev.Get()
 		return st.querySig.Get() != "" || !st.IsCollapsed(row.provider)
 	}
-	head := ui.ButtonBase().Key(row.key).Group().Style(
-		s.Width(s.Fill), s.Height(pickerSectionHeadH),
-		s.Padding(0, 8), s.Gap(6), s.Align(s.Center),
-		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		s.Radius(overlay.PopoverRowRadius()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Expanded(openFn)
-
 	mutedText := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 		return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
 	})
-	head.Children(func() {
-		anim.RotatingChevron(openFn, 11, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, rc.reduced).Style(
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.GroupHover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
-			}),
-		)
-		ui.Text(titleFn).Style(s.FontSize(12), mutedText, s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-		ui.Text(fmt.Sprintf("%d", row.groupCount)).Style(s.FontSize(12), mutedText, s.FontFeatures("tnum"), s.NoShrink(true))
-	})
-	head.OnClick(func() {
-		folded := st.querySig.Peek() == "" && st.IsCollapsed(row.provider)
-		st.SetCollapsed(row.provider, !folded)
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        row.key,
+		Tone:       primitive.ToneGhost,
+		Height:     pickerSectionHeadH,
+		Padding:    s.Padding(0, 8),
+		Gap:        6,
+		Expanded:   openFn,
+		ExtraStyle: []s.Attr{s.Radius(overlay.PopoverRowRadius())},
+		OnClick: func() {
+			folded := st.querySig.Peek() == "" && st.IsCollapsed(row.provider)
+			st.SetCollapsed(row.provider, !folded)
+		},
+		Children: func(primitive.InteractiveState) {
+			anim.RotatingChevron(openFn, 11, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, rc.reduced).Style(
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(s.GroupHover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+				}),
+			)
+			ui.Text(titleFn).Style(s.FontSize(12), mutedText, s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			ui.Text(fmt.Sprintf("%d", row.groupCount)).Style(s.FontSize(12), mutedText, s.FontFeatures("tnum"), s.NoShrink(true))
+		},
 	})
 }
 
@@ -230,9 +238,7 @@ func buildSpecialRow(rc *pickerRenderCtx, row visibleRow) {
 		return rc.selectedMemo.Get() == ""
 	}
 	hovered := ui.NewSignal(false)
-	attrs := []s.Attr{
-		s.Width(s.Fill), s.Height(pickerRowHeight),
-		s.Padding(0, 10, 0, 8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
+	extra := []s.Attr{
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			useAct := rc.searchable || st.keyedSig.Get()
@@ -243,50 +249,58 @@ func buildSpecialRow(rc *pickerRenderCtx, row visibleRow) {
 		}),
 	}
 	if row.topGap > 0 {
-		attrs = append(attrs, s.Margin(row.topGap, 0, 0, 0))
+		extra = append(extra, s.Margin(row.topGap, 0, 0, 0))
 	}
-	btn := ui.ButtonBase().Key(row.key).Style(attrs...).Role(ui.RoleMenuItem).Label(accessLabel)
-	btn.OnHover(func(in bool) {
-		hovered.Set(in)
-		if in && rc.pointerGate.CanHoverSelect() {
-			rc.onRowHover(row.flatIdx)
-		}
+	btn := action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        row.key,
+		Role:       ui.RoleMenuItem,
+		Label:      accessLabel,
+		Tone:       primitive.ToneBare,
+		Height:     pickerRowHeight,
+		Padding:    s.Padding(0, 10, 0, 8),
+		ExtraStyle: extra,
+		OnHover: func(in bool) {
+			hovered.Set(in)
+			if in && rc.pointerGate.CanHoverSelect() {
+				rc.onRowHover(row.flatIdx)
+			}
+		},
+		OnClick: func() {
+			rc.choose(row.optionIdx)
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+				ui.Box().Style(s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(icons.Sparkles).Style(s.Width(13.5), s.Height(13.5), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
+				})
+				ui.Text(row.title).Style(
+					s.FontSize(14),
+					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+					s.SingleLine(true),
+					s.Ellipsis("…"),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				if h := strings.TrimSpace(row.hint); h != "" {
+					ui.Text(h).Style(
+						s.FontSize(12),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+						s.SingleLine(true),
+						s.Ellipsis("…"),
+						s.MaxWidth(130),
+						s.Shrink(1),
+					)
+				}
+				ui.Show(isSelected, func() {
+					ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
+				})
+			})
+		},
 	})
 	btn.OnPointerMove(func(lx, ly float32) {
 		if rc.pointerGate.OnPointerMove(btn, lx, ly) {
 			rc.onRowHover(row.flatIdx)
 		}
-	})
-	btn.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-			ui.Box().Style(s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(icons.Sparkles).Style(s.Width(13.5), s.Height(13.5), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })))
-			})
-			ui.Text(row.title).Style(
-				s.FontSize(14),
-				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-				s.Grow(1),
-				s.MinWidth(0),
-			)
-			if h := strings.TrimSpace(row.hint); h != "" {
-				ui.Text(h).Style(
-					s.FontSize(12),
-					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-					s.MaxWidth(130),
-					s.Shrink(1),
-				)
-			}
-			ui.Show(isSelected, func() {
-				ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
-			})
-		})
-	})
-	btn.OnClick(func() {
-		rc.choose(row.optionIdx)
 	})
 }
 
@@ -302,9 +316,7 @@ func buildModelRow(rc *pickerRenderCtx, row visibleRow) {
 		return rc.selectedMemo.Get() == row.optionID
 	}
 	hovered := ui.NewSignal(false)
-	attrs := []s.Attr{
-		s.Width(s.Fill), s.Height(pickerRowHeight),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
+	extra := []s.Attr{
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			useAct := rc.searchable || st.keyedSig.Get()
@@ -315,48 +327,55 @@ func buildModelRow(rc *pickerRenderCtx, row visibleRow) {
 		}),
 	}
 	if row.topGap > 0 {
-		attrs = append(attrs, s.Margin(row.topGap, 0, 0, 0))
+		extra = append(extra, s.Margin(row.topGap, 0, 0, 0))
 	}
-	btn := ui.ButtonBase().Key(row.key).Style(attrs...).Role(ui.RoleMenuItem).Label(accessLabel)
-	btn.OnHover(func(in bool) {
-		hovered.Set(in)
-		if in && rc.pointerGate.CanHoverSelect() {
-			rc.onRowHover(row.flatIdx)
-		}
+	btn := action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        row.key,
+		Role:       ui.RoleMenuItem,
+		Label:      accessLabel,
+		Tone:       primitive.ToneBare,
+		Height:     pickerRowHeight,
+		ExtraStyle: extra,
+		OnHover: func(in bool) {
+			hovered.Set(in)
+			if in && rc.pointerGate.CanHoverSelect() {
+				rc.onRowHover(row.flatIdx)
+			}
+		},
+		OnClick: func() {
+			rc.choose(row.optionIdx)
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+				s.Padding(0, 4, 0, 8), s.Gap(8), s.Align(s.Center),
+			).Children(func() {
+				ui.Box().Style(s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					kit.BuildModelBrandIcon(row.brand, 14)
+				})
+				anim.PlumeScrollText(row.key+"-name", func() string {
+					_ = st.openSig.Get()
+					return row.displayLabel
+				}, 14, 400, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink }), hovered, rc.reduced)
+			})
+			ui.Show(func() bool { return row.window != "" || isSelected() }, func() {
+				ui.Row().Style(
+					s.Height(s.Fill), s.NoShrink(true),
+					s.Padding(0, 10, 0, 8), s.Gap(6), s.Align(s.Center),
+				).Children(func() {
+					if row.window != "" {
+						ui.Text(row.window).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
+					}
+					ui.Show(isSelected, func() {
+						ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
+					})
+				})
+			})
+		},
 	})
 	btn.OnPointerMove(func(lx, ly float32) {
 		if rc.pointerGate.OnPointerMove(btn, lx, ly) {
 			rc.onRowHover(row.flatIdx)
 		}
-	})
-	btn.Children(func() {
-		ui.Row().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
-			s.Padding(0, 4, 0, 8), s.Gap(8), s.Align(s.Center),
-		).Children(func() {
-			ui.Box().Style(s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				kit.BuildModelBrandIcon(row.brand, 14)
-			})
-			anim.PlumeScrollText(row.key+"-name", func() string {
-				_ = st.openSig.Get()
-				return row.displayLabel
-			}, 14, 400, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink }), hovered, rc.reduced)
-		})
-		ui.Show(func() bool { return row.window != "" || isSelected() }, func() {
-			ui.Row().Style(
-				s.Height(s.Fill), s.NoShrink(true),
-				s.Padding(0, 10, 0, 8), s.Gap(6), s.Align(s.Center),
-			).Children(func() {
-				if row.window != "" {
-					ui.Text(row.window).Style(s.Font("monospace"), s.FontSize(12), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
-				}
-				ui.Show(isSelected, func() {
-					ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
-				})
-			})
-		})
-	})
-	btn.OnClick(func() {
-		rc.choose(row.optionIdx)
 	})
 }

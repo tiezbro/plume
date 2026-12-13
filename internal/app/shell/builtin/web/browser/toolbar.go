@@ -16,10 +16,10 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/web/browser"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
-	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -182,7 +182,7 @@ func (p *Plugin) buildToolbar(
 			})
 		})
 
-		// 收藏书签星标按钮（常驻 ButtonBase 保持稳定 nodeID 与 Tooltip）。
+		// 收藏书签星标按钮（常驻 ClickableBox 保持稳定 nodeID 与 Tooltip）。
 		starTip := func() string {
 			if lockedMemo.Get() {
 				return locales.BrowserAgentLockTooltip()
@@ -338,53 +338,37 @@ func lockAwareTip(locked bool, normal string) string {
 	return normal
 }
 
-// buildReactiveToggleIconBtn 保持外层 ButtonBase 常驻（稳定 nodeID 与 Tooltip），仅按状态切换内部图标与样式。
+// buildReactiveToggleIconBtn 保持外层 ClickableBox 常驻（稳定 nodeID 与 Tooltip），仅按状态切换内部图标与样式。
 func buildReactiveToggleIconBtn(
-	r ui.Reader[theme.Palette], key string, tipFn func() string,
+	_ ui.Reader[theme.Palette], key string, tipFn func() string,
 	onFn, activeFn, disabledFn func() bool, offIcon, onIcon *ui.SVG, onClick func(),
 ) ui.Element {
-	controlCursor := theme.ControlCursor()
-
-	reducedFn := theme.ReducedOf(r)
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Width(theme.HeightSM), s.Height(theme.HeightSM), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		s.Dynamic(func() s.Attr {
-			cur, dis, act := r.Get(), disabledFn(), activeFn()
-			if dis {
-				return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.InkFaint), s.Cursor(s.CursorDefault), theme.HoverAttr(cur.Animating))
-			}
-			bg, fg := s.Transparent, cur.Icon
-			if act {
-				bg, fg = cur.CardHover, cur.Ink
-			}
-			parts := []s.Attr{s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink))}
-			if !reducedFn() {
-				parts = append(parts,
-					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink), s.Scale(theme.PressScaleDown)),
-					theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
-				)
-			} else {
-				parts = append(parts, s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-			}
-			return s.Of(parts...)
-		}),
-	).Label(tipFn).Disabled(disabledFn).DimDisabled(false)
-	theme.AttachTooltip(btn, tipFn, theme.TooltipTop)
-	btn.Children(func() {
-		ui.DynamicOn(onFn, func(on bool) {
-			ic := offIcon
-			if on {
-				ic = onIcon
-			}
-			ui.Icon(ic).Style(s.Width(13.5), s.Height(13.5), s.NoShrink(true))
-		})
+	return primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              key,
+		Label:            tipFn,
+		Tooltip:          tipFn,
+		TooltipPlacement: theme.TooltipTop,
+		Tone:             primitive.ToneGhost,
+		Radius:           primitive.RadiusBtn,
+		Width:            theme.HeightSM,
+		Height:           theme.HeightSM,
+		Align:            s.Center,
+		Justify:          s.Center,
+		ShrinkZero:       true,
+		PressScale:       theme.PressScaleDown,
+		Active:           activeFn,
+		Disabled:         disabledFn,
+		OnClick:          onClick,
+		Children: func(st primitive.InteractiveState) {
+			ui.DynamicOn(onFn, func(on bool) {
+				ic := offIcon
+				if on {
+					ic = onIcon
+				}
+				ui.Icon(ic).Style(s.Width(13.5), s.Height(13.5), s.TextColor(st.IconColor), s.NoShrink(true))
+			})
+		},
 	})
-	btn.OnClick(func() {
-		if !ui.Untrack(disabledFn) {
-			onClick()
-		}
-	})
-	return btn
 }
 
 func (p *Plugin) syncCustomViewportDraft(vp domain.ViewportSpec) {

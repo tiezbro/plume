@@ -18,6 +18,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/image"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -210,8 +211,6 @@ func (p *Plugin) buildCompletedShot(
 	flashActive *bool,
 	flashStartAt *time.Time,
 ) ui.Element {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	reducedFn := p.reduceMotionFn(r)
 	ratio := recordAspectRatio(rec, fallbackRatio)
@@ -276,33 +275,37 @@ func (p *Plugin) buildCompletedShot(
 			return
 		}
 
-		openBtn := ui.ButtonBase().Key("imggen-open-"+rec.ID).
-			Label(func() string { return liveMessages(c, m).ImgGenMenuView() }).
-			Style(
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:   "imggen-open-" + rec.ID,
+			Label: func() string { return liveMessages(c, m).ImgGenMenuView() },
+			Tone:  primitive.ToneBare,
+			ExtraStyle: []s.Attr{
 				s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-				s.Cursor(controlCursor),
-			)
-		openBtn.Children(func() {
-			if !loaded {
-				return
-			}
-			ui.Show(func() bool { return !anim.LightboxOwnsSource(c, rec.MediaPath) }, func() {
-				imgEl := ui.Image(bmp).Fit(ui.Cover)
-				attrs := []s.Attr{s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)}
-				if !ui.Untrack(reducedFn) {
-					reveal := ui.NewAnimated(0, ui.Animation{
-						Duration:  time.Duration(cardFadeDurMs) * time.Millisecond,
-						Ease:      theme.EasePlumeOut,
-						NonMotion: true,
-					})
-					cancelReveal := ui.Current().After(0, func() { reveal.Set(1) })
-					ui.OnCleanup(cancelReveal)
-					attrs = append(attrs, ui.LiveOpacity(reveal))
+			},
+			OnClick: func() {
+				p.openCardLightboxFor(paneID, peekMessages(c, m), allRecs, idx, tile.Bounds(), r.Peek().RCard)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				if !loaded {
+					return
 				}
-				imgEl.Style(attrs...)
-			})
+				ui.Show(func() bool { return !anim.LightboxOwnsSource(c, rec.MediaPath) }, func() {
+					imgEl := ui.Image(bmp).Fit(ui.Cover)
+					attrs := []s.Attr{s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0)}
+					if !ui.Untrack(reducedFn) {
+						reveal := ui.NewAnimated(0, ui.Animation{
+							Duration:  time.Duration(cardFadeDurMs) * time.Millisecond,
+							Ease:      theme.EasePlumeOut,
+							NonMotion: true,
+						})
+						cancelReveal := ui.Current().After(0, func() { reveal.Set(1) })
+						ui.OnCleanup(cancelReveal)
+						attrs = append(attrs, ui.LiveOpacity(reveal))
+					}
+					imgEl.Style(attrs...)
+				})
+			},
 		})
-		openBtn.OnClick(func() { p.openCardLightboxFor(paneID, peekMessages(c, m), allRecs, idx, tile.Bounds(), r.Peek().RCard) })
 
 		ui.Show(func() bool {
 			return loaded && (hoveredSig.Get() || tile.FocusWithin())

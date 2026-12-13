@@ -16,6 +16,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -178,8 +179,6 @@ func buildSubagentCard(
 	lookupSub func(string) (statediag.SubagentItem, bool),
 	ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	subTitle := func(sub statediag.SubagentItem) string {
@@ -198,39 +197,42 @@ func buildSubagentCard(
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
 		}),
 	).Children(func() {
-		openBtn := ui.ButtonBase().Key("diag-sub-open-"+subID).Style(
-			s.Grow(1), s.MinWidth(0), s.MinHeight(theme.HeightForm),
-			s.Padding(theme.Space4, theme.Space8), s.Cursor(controlCursor), s.Background(s.Transparent),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(func() string {
-			sub, _ := lookupSub(subID)
-			return subTitle(sub)
-		}).OnClick(func() {
-			if host.OnOpenSubagent != nil {
-				host.OnOpenSubagent(host.currentSessionID(), subID)
-			}
-		})
-		openBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string {
-					sub, _ := lookupSub(subID)
-					return subTitle(sub)
-				}).Style(
-					s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
-					s.TextColor(func() s.Color {
-						cur := pal.Get()
-						sub, ok := lookupSub(subID)
-						if ok && !sub.Active() {
-							return cur.InkMuted
-						}
-						return cur.Ink
-					}),
-					s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-				)
-				ui.Icon(ic.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true))
-			})
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key: "diag-sub-open-" + subID,
+			Label: func() string {
+				sub, _ := lookupSub(subID)
+				return subTitle(sub)
+			},
+			Tone:       primitive.ToneGhost,
+			Radius:     primitive.RadiusBtn,
+			MinHeight:  theme.HeightForm,
+			Padding:    s.Padding(theme.Space4, theme.Space8),
+			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+			OnClick: func() {
+				if host.OnOpenSubagent != nil {
+					host.OnOpenSubagent(host.currentSessionID(), subID)
+				}
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
+					ui.Text(func() string {
+						sub, _ := lookupSub(subID)
+						return subTitle(sub)
+					}).Style(
+						s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
+						s.TextColor(func() s.Color {
+							cur := pal.Get()
+							sub, ok := lookupSub(subID)
+							if ok && !sub.Active() {
+								return cur.InkMuted
+							}
+							return cur.Ink
+						}),
+						s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+					)
+					ui.Icon(ic.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true))
+				})
+			},
 		})
 
 		type subPhase struct {

@@ -16,6 +16,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -186,39 +187,46 @@ func buildTimelineBar(bridge *traceBridge, entID string, trackSize ui.Reader[ui.
 
 	pal := theme.Reader()
 	initEnt := ui.Untrack(timelineMemo.Get).byID[entID]
-	ui.ButtonBase().Key("diag-tl-bar-"+entID).Style(
-		s.Position(s.Absolute),
-		s.Left(func() s.Length { return s.Px(geomMemo.Get().left) }),
-		s.Top(func() s.Length { return s.Px(geomMemo.Get().top) }),
-		s.Width(func() s.Length { return s.Px(geomMemo.Get().width) }),
-		s.Height(timelineBarHeight), s.Cursor(theme.ControlCursor()),
-		s.Background(func() s.Color {
-			cur := pal.Get()
-			ent := timelineMemo.Get().byID[entID]
-			if ent.Status == corediag.StatusError {
-				return cur.Danger
-			}
-			if ent.Source == corediag.SourceToolCall {
-				return cur.Ok
-			}
-			return cur.Accent
-		}),
-		s.Opacity(0.68),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			activeBar := s.Of(s.Opacity(1), s.BorderWidth(1), s.BorderColor(cur.InkMuted))
-			attrs := []s.Attr{s.Radius(cur.RXS), s.Hover(activeBar), theme.HoverAttr(cur.Animating)}
-			if bridge.selectedID.Get() == entID {
-				attrs = append(attrs, activeBar)
-			}
-			return s.Of(attrs...)
-		}),
-	).Label(func() string { return timelineMemo.Get().byID[entID].Summary }).
-		Tooltip(timelineTip(initEnt)).
-		OnClick(func() {
+	tipText := timelineTip(initEnt)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     "diag-tl-bar-" + entID,
+		Label:   func() string { return timelineMemo.Get().byID[entID].Summary },
+		Tooltip: func() string { return tipText },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusXS,
+		Height:  timelineBarHeight,
+		ExtraStyle: []s.Attr{
+			s.Position(s.Absolute),
+			s.Left(func() s.Length { return s.Px(geomMemo.Get().left) }),
+			s.Top(func() s.Length { return s.Px(geomMemo.Get().top) }),
+			s.Width(func() s.Length { return s.Px(geomMemo.Get().width) }),
+			s.Background(func() s.Color {
+				cur := pal.Get()
+				ent := timelineMemo.Get().byID[entID]
+				if ent.Status == corediag.StatusError {
+					return cur.Danger
+				}
+				if ent.Source == corediag.SourceToolCall {
+					return cur.Ok
+				}
+				return cur.Accent
+			}),
+			s.Opacity(0.68),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				activeBar := s.Of(s.Opacity(1), s.BorderWidth(1), s.BorderColor(cur.InkMuted))
+				attrs := []s.Attr{s.Radius(cur.RXS), s.Hover(activeBar), theme.HoverAttr(cur.Animating)}
+				if bridge.selectedID.Get() == entID {
+					attrs = append(attrs, activeBar)
+				}
+				return s.Of(attrs...)
+			}),
+		},
+		OnClick: func() {
 			if ent, ok := timelineMemo.Peek().byID[entID]; ok {
 				bridge.selectEntry(ent)
 			}
-		})
+		},
+	})
 }
 
 func buildTimelineRangeOverlay(st *statediag.TracePanelState, bridge *traceBridge, trackSize ui.Reader[ui.Size], timelineMemo *ui.Memo[*traceTimelineSnapshot]) {
@@ -309,27 +317,33 @@ func buildTurnHeaderRow(st *statediag.TracePanelState, bridge *traceBridge, turn
 	pal := theme.Reader()
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	isOpen := watchRev(bridge.rev, func() bool { return !st.CollapsedTurns[turn] })
-	ui.ButtonBase().Key(fmt.Sprintf("diag-turn-%d-%d", turn, idx)).Style(
-		s.Width(s.Fill), s.Height(traceRowHeight), s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RSM), s.Background(cur.Card), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(locales.DiagTurnLabel(turn)).Expanded(isOpen).OnClick(func() {
-		st.ToggleTurnCollapse(turn)
-		bridge.bump()
-	}).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
-			ui.Icon(ic.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true),
-				s.Rotate(func() float32 {
-					if isOpen() {
-						return 90
-					}
-					return 0
-				}))
-			ui.Text(locales.DiagTurnLabel(turn)).Style(
-				s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(inkFaint), s.SingleLine(true))
-		})
-	})
+	turnLabel := locales.DiagTurnLabel(turn)
+	// 因为 turnLabel 携带 MyGo i18n.Say 印记，须直接以 string 传入 .Label(...) 保留切语言原地更新。
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:      fmt.Sprintf("diag-turn-%d-%d", turn, idx),
+		Tone:     primitive.ToneSoft,
+		Radius:   primitive.RadiusSM,
+		Height:   traceRowHeight,
+		Padding:  s.Padding(0, theme.Space10),
+		Expanded: isOpen,
+		OnClick: func() {
+			st.ToggleTurnCollapse(turn)
+			bridge.bump()
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
+				ui.Icon(ic.Chevron).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true),
+					s.Rotate(func() float32 {
+						if isOpen() {
+							return 90
+						}
+						return 0
+					}))
+				ui.Text(turnLabel).Style(
+					s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(inkFaint), s.SingleLine(true))
+			})
+		},
+	}).Label(turnLabel)
 }
 
 func buildTraceEntryRow(st *statediag.TracePanelState, bridge *traceBridge, entID string, filteredMemo *ui.Memo[*traceEntriesSnapshot]) {
@@ -348,69 +362,81 @@ func buildTraceEntryRow(st *statediag.TracePanelState, bridge *traceBridge, entI
 		}
 		return diagSourceText(ent.Source)
 	}
-	row := ui.ButtonBase().Key("diag-entry-"+entID).Style(
-		s.Width(s.Fill), s.Height(traceRowHeight), s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			bg := s.Transparent
-			if bridge.selectedID.Get() == entID {
-				bg = cur.CardHover
+	row := action.RowSurface(primitive.ClickableBoxSpec{
+		Key:     "diag-entry-" + entID,
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Height:  traceRowHeight,
+		Padding: s.Padding(0, theme.Space10),
+		Label: func() string {
+			ent, _ := lookup()
+			return fmt.Sprintf("#%d %s %s", ent.Seq, diagSourceText(ent.Source), entrySummary(ent))
+		},
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				bg := s.Transparent
+				if bridge.selectedID.Get() == entID {
+					bg = cur.CardHover
+				}
+				return s.Of(
+					s.Radius(cur.RSM), s.Background(bg),
+					s.Hover(s.Background(cur.CardHover.Alpha(0.65))),
+					s.Pressed(s.Background(cur.CardHover)),
+					theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() {
+			if ent, ok := filteredMemo.Peek().lookup(entID); ok {
+				bridge.selectEntry(ent)
 			}
-			return s.Of(s.Radius(cur.RSM), s.Background(bg), s.Hover(s.Background(cur.CardHover.Alpha(0.65))), s.Pressed(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(func() string {
-		ent, _ := lookup()
-		return fmt.Sprintf("#%d %s %s", ent.Seq, diagSourceText(ent.Source), entrySummary(ent))
+		},
+		Children: func(primitive.InteractiveState) {
+			faintNum := s.Of(s.FontSize(theme.FontCaption), s.FontFeatures("tnum"), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true))
+			readText := func(fn func(corediag.Entry) string) func() string {
+				return func() string {
+					ent, _ := lookup()
+					return fn(ent)
+				}
+			}
+			readStatus := func() corediag.Status {
+				ent, _ := lookup()
+				return ent.Status
+			}
+			hasDuration := func() bool {
+				ent, ok := lookup()
+				return ok && ent.DurationMs > 0
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
+				ui.Text(readText(func(ent corediag.Entry) string {
+					return strconv.FormatInt(ent.Seq, 10)
+				})).Style(s.Width(28), s.TextAlign(s.End), faintNum)
+				ui.DynamicOn(readStatus, func(status corediag.Status) {
+					feedback.StatusDot(6, traceStatusColor(pal.Peek(), status), false)
+				})
+				ui.Text(readText(func(ent corediag.Entry) string {
+					return diagSourceText(ent.Source)
+				})).Style(
+					s.Width(74), s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true),
+				)
+				ui.Text(readText(entrySummary)).Style(
+					s.FontSize(theme.FontSmall),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+					s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+				)
+				ui.Show(hasDuration, func() {
+					ui.Text(readText(func(ent corediag.Entry) string {
+						return FormatDurationMs(ent.DurationMs)
+					})).Style(faintNum)
+				})
+			})
+		},
 	})
 	ui.Watch(bridge.targetEntryID.Get, func(target, _ string) {
 		if target == entID && row.Valid() {
 			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			st.TargetEntryID = ""
 		}
-	})
-	row.OnClick(func() {
-		if ent, ok := filteredMemo.Peek().lookup(entID); ok {
-			bridge.selectEntry(ent)
-		}
-	})
-	row.Children(func() {
-		faintNum := s.Of(s.FontSize(theme.FontCaption), s.FontFeatures("tnum"), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true))
-		readText := func(fn func(corediag.Entry) string) func() string {
-			return func() string {
-				ent, _ := lookup()
-				return fn(ent)
-			}
-		}
-		readStatus := func() corediag.Status {
-			ent, _ := lookup()
-			return ent.Status
-		}
-		hasDuration := func() bool {
-			ent, ok := lookup()
-			return ok && ent.DurationMs > 0
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
-			ui.Text(readText(func(ent corediag.Entry) string {
-				return strconv.FormatInt(ent.Seq, 10)
-			})).Style(s.Width(28), s.TextAlign(s.End), faintNum)
-			ui.DynamicOn(readStatus, func(status corediag.Status) {
-				feedback.StatusDot(6, traceStatusColor(pal.Peek(), status), false)
-			})
-			ui.Text(readText(func(ent corediag.Entry) string {
-				return diagSourceText(ent.Source)
-			})).Style(
-				s.Width(74), s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.Ellipsis("…"), s.NoShrink(true),
-			)
-			ui.Text(readText(entrySummary)).Style(
-				s.FontSize(theme.FontSmall),
-				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-				s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-			)
-			ui.Show(hasDuration, func() {
-				ui.Text(readText(func(ent corediag.Entry) string {
-					return FormatDurationMs(ent.DurationMs)
-				})).Style(faintNum)
-			})
-		})
 	})
 }
 

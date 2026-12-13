@@ -28,6 +28,7 @@ import (
 	"plume/internal/infra/locales"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/extproviders"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -55,34 +56,43 @@ func (a *app) buildMainSessionToolbar(palRes ui.Reader[theme.Palette], stageW fl
 	}
 	if a.CurrentID != "" && a.CurrentProject() == nil {
 		if chatCWD := a.CurrentSessionCWD(); a.IsChatWorkspacePath(chatCWD) {
-			btn := ui.ButtonBase().Key("chat-ws-top-btn").Style(
-				s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-				theme.StyleOf(palRes, func(cur theme.Palette) s.Attr {
-					return s.Of(
-						s.Radius(cur.RBtn),
-						s.Background(cur.Ink.Alpha(theme.Lerp(0.04, 0.06, cur.DarkMix))),
-						s.Hover(s.Background(cur.CardHover)),
-						s.Pressed(s.Background(cur.Elevated)),
-						theme.HoverAttr(cur.Animating),
-					)
-				}),
-			).Label("临时工作区").OnClick(func() { panelfiles.OpenFilesPanel(&a.App, &a.panels.files) })
-			theme.AttachTooltip(btn, "临时工作区："+chatCWD+" · 点击查看文件", theme.TooltipBottom)
-			btn.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-					ui.Icon(icons.FolderOpen).Style(
-						s.Width(12.5),
-						s.Height(12.5),
-						s.TextColor(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Icon })),
-						s.NoShrink(true),
-					)
-					ui.Text("临时工作区").Style(
-						s.FontSize(11.5),
-						s.FontWeight(theme.WeightMedium),
-						s.TextColor(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-						s.SingleLine(true),
-					)
-				})
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:              "chat-ws-top-btn",
+				Label:            func() string { return "临时工作区" },
+				Tooltip:          func() string { return "临时工作区：" + chatCWD + " · 点击查看文件" },
+				TooltipPlacement: theme.TooltipBottom,
+				Tone:             primitive.ToneBare,
+				Radius:           primitive.RadiusBtn,
+				Height:           24,
+				Padding:          s.Padding(0, 8),
+				Align:            s.Center,
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(palRes, func(cur theme.Palette) s.Attr {
+						return s.Of(
+							s.Background(cur.Ink.Alpha(theme.Lerp(0.04, 0.06, cur.DarkMix))),
+							s.Hover(s.Background(cur.CardHover)),
+							s.Pressed(s.Background(cur.Elevated)),
+							theme.HoverAttr(cur.Animating),
+						)
+					}),
+				},
+				OnClick: func() { panelfiles.OpenFilesPanel(&a.App, &a.panels.files) },
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						ui.Icon(icons.FolderOpen).Style(
+							s.Width(12.5),
+							s.Height(12.5),
+							s.TextColor(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Icon })),
+							s.NoShrink(true),
+						)
+						ui.Text("临时工作区").Style(
+							s.FontSize(11.5),
+							s.FontWeight(theme.WeightMedium),
+							s.TextColor(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+							s.SingleLine(true),
+						)
+					})
+				},
 			})
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -151,12 +152,67 @@ func bindSessionRowRefreshTimer(c *ui.Context, refreshTick *ui.Signal[uint64], d
 
 func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 	const controlsReserve float32 = 22*3 + 2*2 + 6 + 8
-	mainBtn := ui.ButtonBase().Key(ctx.rowKey+"-btn").Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(ctx.r, func(cur theme.Palette) s.Attr {
-			return s.Radius(cur.RBtn)
-		}),
-	).Label(ctx.title)
+	consumeDrag := func() bool { return false }
+	mainBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        ctx.rowKey + "-btn",
+		Label:      func() string { return ctx.title },
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusBtn,
+		FillWidth:  true,
+		Align:      s.Center,
+		Padding:    s.Padding(0, 8, 0, 10),
+		ExtraStyle: []s.Attr{s.Height(s.Fill)},
+		OnClick: func() {
+			if consumeDrag() {
+				return
+			}
+			a.sessionList.Shortcuts.ExitAllEditModes()
+			a.pressSidebarHoverCard(state.HoverCardSession, ctx.sessionID, false, ui.Point{})
+			mods := ctx.c.Modifiers()
+			if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || !a.rt.Ext.Plugins.InterceptSidebarClick(ctx.sessionID, mods) {
+				if a.host.OpenSession != nil {
+					a.host.OpenSession(ctx.sessionID)
+				}
+			}
+			a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				if ctx.opts.nested {
+					sidebarsess.DrawThreadBranchConnector(ctx.r.Peek().InkFaint)
+				}
+				a.buildSessionRowLeadingStatus(ctx)
+				anim.PlumeScrollTextWithClear(
+					ctx.rowKey+"-title", ctx.title, 14, theme.WeightRegular,
+					func() s.Color { return sidebarRowTitleColor(ctx.decMemo.Get(), ctx.r.Get()) },
+					func() bool { return ctx.hoveredSig.Get() && !ctx.menuOpenFn() },
+					ctx.revealMemo, controlsReserve-6, false,
+				)
+				ui.Show(func() bool { return !ctx.revealMemo.Get() }, func() {
+					ui.DynamicOn(func() sidebarTrailKey {
+						_ = a.signals.Watch(kit.DomainSidebar)
+						_ = a.signals.Watch(kit.DomainComposer)
+						_ = a.signals.Watch(kit.DomainPlugins)
+						dec := ctx.decMemo.Get()
+						var widgetTick uint64
+						if dec.Active && dec.RefreshAfterMs > 0 {
+							widgetTick = ctx.refreshTk.Get()
+						}
+						return a.computeSidebarTrailKey(
+							ctx.summary, ctx.opts, ctx.selected(), ctx.collapsed(),
+							dec, a.reduceMotion() || ctx.r.Peek().Reduced,
+							widgetTick, ctx.now, ctx.c.Locale(),
+						)
+					}, func(tk sidebarTrailKey) {
+						a.buildSidebarRowTrailing(
+							ctx.rowKey, ctx.summary, ctx.opts, tk.sel, tk.col, ctx.decMemo.Peek(),
+							tk.reduced, ctx.now, ctx.r, locales.In(tk.locale),
+						)
+					})
+				})
+			})
+		},
+	})
 	mainBtn.OnPress(func(down bool) {
 		ctx.pressedSig.Set(down)
 		if down {
@@ -179,7 +235,6 @@ func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 	mainBtn.OnShortcut(0, ui.KeyContextMenu, openMenuByKey)
 	mainBtn.OnShortcut(ui.Shift, ui.KeyF10, openMenuByKey)
 
-	consumeDrag := func() bool { return false }
 	if ctx.opts.canDrag {
 		dragEl := ctx.opts.dragHost
 		if dragEl == (ui.Element{}) {
@@ -204,58 +259,6 @@ func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 		if ev.Button == 0 {
 			a.pressSidebarHoverCard(state.HoverCardSession, ctx.sessionID, true, ev.Window)
 		}
-	})
-
-	mainBtn.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			if ctx.opts.nested {
-				sidebarsess.DrawThreadBranchConnector(ctx.r.Peek().InkFaint)
-			}
-			a.buildSessionRowLeadingStatus(ctx)
-			anim.PlumeScrollTextWithClear(
-				ctx.rowKey+"-title", ctx.title, 14, theme.WeightRegular,
-				func() s.Color { return sidebarRowTitleColor(ctx.decMemo.Get(), ctx.r.Get()) },
-				func() bool { return ctx.hoveredSig.Get() && !ctx.menuOpenFn() },
-				ctx.revealMemo, controlsReserve-6, false,
-			)
-			ui.Show(func() bool { return !ctx.revealMemo.Get() }, func() {
-				ui.DynamicOn(func() sidebarTrailKey {
-					_ = a.signals.Watch(kit.DomainSidebar)
-					_ = a.signals.Watch(kit.DomainComposer)
-					_ = a.signals.Watch(kit.DomainPlugins)
-					dec := ctx.decMemo.Get()
-					var widgetTick uint64
-					if dec.Active && dec.RefreshAfterMs > 0 {
-						widgetTick = ctx.refreshTk.Get()
-					}
-					return a.computeSidebarTrailKey(
-						ctx.summary, ctx.opts, ctx.selected(), ctx.collapsed(),
-						dec, a.reduceMotion() || ctx.r.Peek().Reduced,
-						widgetTick, ctx.now, ctx.c.Locale(),
-					)
-				}, func(tk sidebarTrailKey) {
-					a.buildSidebarRowTrailing(
-						ctx.rowKey, ctx.summary, ctx.opts, tk.sel, tk.col, ctx.decMemo.Peek(),
-						tk.reduced, ctx.now, ctx.r, locales.In(tk.locale),
-					)
-				})
-			})
-		})
-	})
-
-	mainBtn.OnClick(func() {
-		if consumeDrag() {
-			return
-		}
-		a.sessionList.Shortcuts.ExitAllEditModes()
-		a.pressSidebarHoverCard(state.HoverCardSession, ctx.sessionID, false, ui.Point{})
-		mods := ctx.c.Modifiers()
-		if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || !a.rt.Ext.Plugins.InterceptSidebarClick(ctx.sessionID, mods) {
-			if a.host.OpenSession != nil {
-				a.host.OpenSession(ctx.sessionID)
-			}
-		}
-		a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 	})
 }
 

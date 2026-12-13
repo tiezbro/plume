@@ -14,6 +14,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -160,8 +161,6 @@ func (a *view) buildModelsPage(m locales.Messages) {
 }
 
 func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -199,46 +198,53 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 							_ = a.signals.Watch(kit.DomainSettings)
 							return a.settings.SettingsModels.SelectedID == id
 						}
-						btn := ui.ButtonBase().Key("provider-item-"+id).Style(
-							s.Width(s.Fill), s.Height(36), s.Padding(0, theme.Space8),
-							s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(
-									s.Radius(cur.RBtn),
-									s.Hover(s.Background(cur.CardHover.Alpha(0.6))),
-									s.When(isSelected, s.Background(cur.CardHover), s.Hover(s.Background(cur.CardHover))),
-									s.Pressed(s.Background(cur.Elevated)),
-									theme.HoverAttr(cur.Animating),
-								)
-							}),
-						).Label(item.Name)
-						btn.Children(func() {
-							buildProviderAvatar(item.Name, 22, !item.Enabled)
-							nameFg := ink
-							if !item.Enabled {
-								nameFg = inkMuted
-							}
-							ui.Text(item.Name).Style(
-								s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
-								s.TextColor(nameFg), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-							)
-							if item.ManagedBy != "" {
+						action.RowSurface(primitive.ClickableBoxSpec{
+							Key:      "provider-item-" + id,
+							Label:    func() string { return item.Name },
+							Tone:     primitive.ToneBare,
+							Radius:   primitive.RadiusBtn,
+							Height:   36,
+							Padding:  s.Padding(0, theme.Space8),
+							Gap:      theme.Space8,
+							Selected: isSelected,
+							ExtraStyle: []s.Attr{
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(
+										s.Hover(s.Background(cur.CardHover.Alpha(0.6))),
+										s.When(isSelected, s.Background(cur.CardHover), s.Hover(s.Background(cur.CardHover))),
+										s.Pressed(s.Background(cur.Elevated)),
+										theme.HoverAttr(cur.Animating),
+									)
+								}),
+							},
+							OnClick: func() { a.selectSettingsProvider(id) },
+							Children: func(_ primitive.InteractiveState) {
+								buildProviderAvatar(item.Name, 22, !item.Enabled)
+								nameFg := ink
 								if !item.Enabled {
+									nameFg = inkMuted
+								}
+								ui.Text(item.Name).Style(
+									s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
+									s.TextColor(nameFg), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+								)
+								if item.ManagedBy != "" {
+									if !item.Enabled {
+										ui.Text(m.ModelSettingsDisabled()).Style(s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.NoShrink(true))
+									}
+									display.Badge(display.BadgeSpec{
+										Text:     func() string { return m.ModelSettingsPluginTag() },
+										Tone:     display.BadgeNeutral,
+										Outlined: true,
+										FontSize: theme.FontMicro,
+									})
+								} else if item.Enabled {
+									ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(okColor), s.NoShrink(true))
+								} else {
 									ui.Text(m.ModelSettingsDisabled()).Style(s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.NoShrink(true))
 								}
-								display.Badge(display.BadgeSpec{
-									Text:     func() string { return m.ModelSettingsPluginTag() },
-									Tone:     display.BadgeNeutral,
-									Outlined: true,
-									FontSize: theme.FontMicro,
-								})
-							} else if item.Enabled {
-								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(okColor), s.NoShrink(true))
-							} else {
-								ui.Text(m.ModelSettingsDisabled()).Style(s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.NoShrink(true))
-							}
+							},
 						})
-						btn.OnClick(func() { a.selectSettingsProvider(id) })
 					}
 				})
 			})

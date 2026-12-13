@@ -15,6 +15,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -216,8 +217,6 @@ func (a *view) buildProjectHeaderShell(
 	rowKey, secKey string, projIdx int, proj project.Project, sessions []session.Summary,
 	open func() bool, canDragProj bool, onAfterToggle func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	reduced := a.reduceMotion() || r.Peek().Reduced
@@ -278,10 +277,47 @@ func (a *view) buildProjectHeaderShell(
 	shell.OnFocusLeave(func() { kbModeSig.Set(false) })
 
 	shell.Children(func() {
-		btn := ui.ButtonBase().Key(rowKey+"-btn").Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10),
-			s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(controlCursor),
-		).Label(func() string { return locales.SidebarProjectLabel(proj.Name) })
+		var consumeDrag func() bool
+		pid := proj.ID
+		btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        rowKey + "-btn",
+			Label:      func() string { return locales.SidebarProjectLabel(proj.Name) },
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			FillWidth:  true,
+			Align:      s.Center,
+			Padding:    s.Padding(0, 8, 0, 10),
+			ExtraStyle: []s.Attr{s.Height(s.Fill)},
+			OnClick: func() {
+				if consumeDrag != nil && consumeDrag() {
+					return
+				}
+				a.pressSidebarHoverCard(state.HoverCardProject, proj.ID, false, ui.Point{})
+				a.toggleSectionCollapsed(secKey)
+				if onAfterToggle != nil {
+					onAfterToggle()
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.DynamicOn(open, func(isOpen bool) {
+						folderIcon := icons.Folder
+						if isOpen {
+							folderIcon = icons.FolderOpen
+						}
+						ui.Icon(folderIcon).Style(s.Width(16), s.Height(16), s.TextColor(inkMuted), s.NoShrink(true))
+					})
+					anim.PlumeScrollTextWithClear(
+						rowKey+"-name", proj.Name, 14, theme.WeightRegular, inkMuted,
+						func() bool { return hoveredSig.Get() && !menuOpen() },
+						revealMemo, controlsReserve-8, reduced,
+					)
+					ui.Show(func() bool { return !open() && !revealMemo.Get() }, func() {
+						a.buildGroupActivity(sessions, len(sessions), s.Color{})
+					})
+				})
+			},
+		})
 		btn.OnPress(func(down bool) {
 			if down {
 				kbModeSig.Set(false)
@@ -293,38 +329,7 @@ func (a *view) buildProjectHeaderShell(
 				kbModeSig.Set(true)
 			}
 		})
-		consumeDrag := a.bindProjectRowDrag(btn, projIdx, proj, canDragProj, openMenuAtPoint)
-
-		btn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.DynamicOn(open, func(isOpen bool) {
-					folderIcon := icons.Folder
-					if isOpen {
-						folderIcon = icons.FolderOpen
-					}
-					ui.Icon(folderIcon).Style(s.Width(16), s.Height(16), s.TextColor(inkMuted), s.NoShrink(true))
-				})
-				anim.PlumeScrollTextWithClear(
-					rowKey+"-name", proj.Name, 14, theme.WeightRegular, inkMuted,
-					func() bool { return hoveredSig.Get() && !menuOpen() },
-					revealMemo, controlsReserve-8, reduced,
-				)
-				ui.Show(func() bool { return !open() && !revealMemo.Get() }, func() {
-					a.buildGroupActivity(sessions, len(sessions), s.Color{})
-				})
-			})
-		})
-		pid := proj.ID
-		btn.OnClick(func() {
-			if consumeDrag() {
-				return
-			}
-			a.pressSidebarHoverCard(state.HoverCardProject, proj.ID, false, ui.Point{})
-			a.toggleSectionCollapsed(secKey)
-			if onAfterToggle != nil {
-				onAfterToggle()
-			}
-		})
+		consumeDrag = a.bindProjectRowDrag(btn, projIdx, proj, canDragProj, openMenuAtPoint)
 
 		ui.Show(revealMemo, func() {
 			theme.ApplyMotion(

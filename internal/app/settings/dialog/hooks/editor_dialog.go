@@ -11,6 +11,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/motion"
@@ -193,8 +194,6 @@ func buildHookEditorDialog(st *State, host Host, ic Icons) {
 }
 
 func buildEditorFields(r ui.Reader[theme.Palette], isProject bool, ed *EditorState, es *hookEditorSignals, ic Icons) {
-	controlCursor := theme.ControlCursor()
-
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -225,26 +224,35 @@ func buildEditorFields(r ui.Reader[theme.Palette], isProject bool, ed *EditorSta
 				for _, rawEv := range corehooks.AllEvents {
 					ev := rawEv
 					isActive := func() bool { return es.event.Get() == ev }
-					btn := ui.ButtonBase().Key("hooks-ed-ev-"+string(ev)).Style(
-						s.Height(theme.HeightCompact), s.Padding(0, theme.Space8),
-						s.Cursor(controlCursor), s.BorderWidth(1),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.Radius(cur.RSM), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted),
-								s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-								s.When(isActive,
-									s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent),
-									s.Hover(s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent)),
-								),
-								theme.HoverAttr(cur.Animating),
-							)
-						}),
-					).Label(string(ev)).OnClick(func() {
-						ed.Event = ev
-						es.event.Set(ev)
-					})
-					btn.Children(func() {
-						ui.Text(string(ev)).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.SingleLine(true))
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:     "hooks-ed-ev-" + string(ev),
+						Label:   func() string { return string(ev) },
+						Tone:    primitive.ToneBare,
+						Radius:  primitive.RadiusSM,
+						Height:  theme.HeightCompact,
+						Padding: s.Padding(0, theme.Space8),
+						Active:  isActive,
+						ExtraStyle: []s.Attr{
+							s.BorderWidth(1),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted),
+									s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+									s.When(isActive,
+										s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent),
+										s.Hover(s.Background(cur.AccentDim), s.BorderColor(cur.Accent), s.TextColor(cur.Accent)),
+									),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						},
+						OnClick: func() {
+							ed.Event = ev
+							es.event.Set(ev)
+						},
+						Children: func(_ primitive.InteractiveState) {
+							ui.Text(string(ev)).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.SingleLine(true))
+						},
 					})
 				}
 			})

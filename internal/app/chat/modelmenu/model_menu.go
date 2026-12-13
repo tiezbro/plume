@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/theme"
 )
@@ -251,24 +252,6 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 		outerGap, innerGap, padH = 3, 3, 8
 	}
 
-	btn := ui.ButtonBase().Key(paneScopedKey(cp, "composer-model-btn")).Style(
-		s.Height(28), s.Shrink(1), s.MinWidth(0), s.MaxWidth(260), s.Overflow(s.Clip),
-		s.Padding(padEdges), s.Gap(outerGap),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		s.Background(s.Transparent),
-		theme.HoverOf(pal),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn),
-				s.Hover(s.Background(cur.CardHover)),
-				s.When(openHereMemo, s.Background(cur.CardHover)),
-			)
-		}),
-	).Tooltip(tipMemo)
-	if cp != nil {
-		cp.ModelBtnHandle = btn
-	}
-
 	// 厂商标和名字按模型换 key：外层宽度以无过冲临界阻尼弹簧平滑伸缩，内部先轻快退旧再接力落新，丝滑且零重影。
 	roll := anim.VerticalRollTransition()
 	textStyle := s.Of(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium))
@@ -295,60 +278,74 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 		}
 	})
 	fadeSpec := ui.Animation{Duration: 110 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true}
-	btn.Children(func() {
-		ui.DynamicOn(scopeMemo.Get, func(scope string) {
-			curLabel := ui.Untrack(modelSnapMemo.Get).label
-			fadeCross := slotMounted && scope != lastScope && curLabel != lastModelLabel && !ui.Untrack(isReduced)
-			slotMounted, lastScope, lastModelLabel = true, scope, curLabel
-			animW := anim.AnimateToOrJump(targetSlotWMemo.Get, ui.Animation{
-				Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0},
-			}, isReduced)
-			slot := ui.Box().Key(paneScopedKey(cp, "composer-model-slot:"+scope)).Style(
-				s.Height(24), s.Shrink(1), s.MinWidth(0), s.Justify(s.Center), s.Align(s.Start), s.Overflow(s.Clip),
-				s.Width(func() s.Length { return s.Px(animW.Get()) }),
-			)
-			if fadeCross {
-				fadeAnim := ui.NewAnimated(float32(0.25), fadeSpec)
-				fadeAnim.Animate(1, fadeSpec)
-				slot.Style(ui.LiveOpacity(fadeAnim))
+	btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        paneScopedKey(cp, "composer-model-btn"),
+		Tooltip:    tipMemo.Get,
+		Tone:       primitive.ToneGhost,
+		Radius:     primitive.RadiusBtn,
+		Height:     28,
+		MaxWidth:   260,
+		Padding:    s.Padding(padEdges),
+		Gap:        outerGap,
+		Active:     openHereMemo.Get,
+		ExtraStyle: []s.Attr{s.Shrink(1), s.Overflow(s.Clip)},
+		OnClick: func() {
+			if openHereMemo.Peek() {
+				a.closeModelMenuFor(ps)
+			} else {
+				a.openModelMenuFor(cp)
 			}
-			slot.Children(func() {
-				ui.DynamicOn(modelSnapMemo.Get, func(ms triggerModelSnap) {
-					row := ui.Row().Key(paneScopedKey(cp, "composer-model-"+ms.id)).Style(
-						s.Width(s.Fill), s.Height(24), s.Gap(innerGap), s.Align(s.Center),
-						s.Dynamic(func() s.Attr {
-							if isReduced() {
-								return ui.Animate(nil)
-							}
-							return theme.MotionAttr(roll)
-						}),
-					)
-					row.Children(func() {
-						kit.BuildModelBrandIcon(ms.brand, 14)
-						ui.Text(ms.label).Style(
-							s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(inkCol),
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.DynamicOn(scopeMemo.Get, func(scope string) {
+				curLabel := ui.Untrack(modelSnapMemo.Get).label
+				fadeCross := slotMounted && scope != lastScope && curLabel != lastModelLabel && !ui.Untrack(isReduced)
+				slotMounted, lastScope, lastModelLabel = true, scope, curLabel
+				animW := anim.AnimateToOrJump(targetSlotWMemo.Get, ui.Animation{
+					Spring: ui.SpringOptions{Duration: 240 * time.Millisecond, Bounce: 0},
+				}, isReduced)
+				slot := ui.Box().Key(paneScopedKey(cp, "composer-model-slot:"+scope)).Style(
+					s.Height(24), s.Shrink(1), s.MinWidth(0), s.Justify(s.Center), s.Align(s.Start), s.Overflow(s.Clip),
+					s.Width(func() s.Length { return s.Px(animW.Get()) }),
+				)
+				if fadeCross {
+					fadeAnim := ui.NewAnimated(float32(0.25), fadeSpec)
+					fadeAnim.Animate(1, fadeSpec)
+					slot.Style(ui.LiveOpacity(fadeAnim))
+				}
+				slot.Children(func() {
+					ui.DynamicOn(modelSnapMemo.Get, func(ms triggerModelSnap) {
+						row := ui.Row().Key(paneScopedKey(cp, "composer-model-"+ms.id)).Style(
+							s.Width(s.Fill), s.Height(24), s.Gap(innerGap), s.Align(s.Center),
 							s.Dynamic(func() s.Attr {
-								movingW := !isReduced() && math.Abs(float64(animW.Get()-targetSlotWMemo.Get())) > 0.5
-								if movingW {
-									return s.NoWrap(true)
+								if isReduced() {
+									return ui.Animate(nil)
 								}
-								return s.Of(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+								return theme.MotionAttr(roll)
 							}),
 						)
+						row.Children(func() {
+							kit.BuildModelBrandIcon(ms.brand, 14)
+							ui.Text(ms.label).Style(
+								s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(inkCol),
+								s.Dynamic(func() s.Attr {
+									movingW := !isReduced() && math.Abs(float64(animW.Get()-targetSlotWMemo.Get())) > 0.5
+									if movingW {
+										return s.NoWrap(true)
+									}
+									return s.Of(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+								}),
+							)
+						})
 					})
 				})
 			})
-		})
-		kit.DropdownChevron(chevKey, openHereMemo, 12, iconMutedCol)
+			kit.DropdownChevron(chevKey, openHereMemo, 12, iconMutedCol)
+		},
 	})
-
-	btn.OnClick(func() {
-		if openHereMemo.Peek() {
-			a.closeModelMenuFor(ps)
-		} else {
-			a.openModelMenuFor(cp)
-		}
-	})
+	if cp != nil {
+		cp.ModelBtnHandle = btn
+	}
 }
 
 type readOnlyBadgeSnap struct {

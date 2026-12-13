@@ -223,26 +223,35 @@ func (a *view) buildSingleBgJobBadge(cp *state.ChatPane, groupKey string, snap b
 		startAt = fallbackStart
 	}
 	elapsedReader := elapsedClockSignal(startAt)
-	ui.ButtonBase().Key(paneScopedKey(cp, "toolgrp-bgbadge-"+groupKey)).Style(
-		s.Height(20), s.Padding(0, 7), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			bg := cur.AccentDim
-			if stopping {
-				bg = cur.Warning.Alpha(0.14)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     paneScopedKey(cp, "toolgrp-bgbadge-"+groupKey),
+		Label:   labelFn,
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Height:  20,
+		Padding: s.Padding(0, 7),
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				bg := cur.AccentDim
+				if stopping {
+					bg = cur.Warning.Alpha(0.14)
+				}
+				return s.Of(s.Background(bg), s.Hover(s.Background(bg.Alpha(0.85))), theme.HoverAttr(cur.Animating))
+			}),
+		},
+		OnClick: func() {
+			if a.host.OpenTasksPanel != nil {
+				a.host.OpenTasksPanel(snap.ID)
 			}
-			return s.Of(s.Radius(cur.RSM), s.Background(bg), s.Hover(s.Background(bg.Alpha(0.85))), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(labelFn).Children(func() {
-		ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-			ui.Text(labelFn).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(fgFn), s.SingleLine(true))
-			ui.Show(func() bool { return elapsedReader.Get() != "" }, func() {
-				ui.Text(elapsedReader.Get).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return fgFn().Alpha(0.85) }), s.SingleLine(true))
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
+				ui.Text(labelFn).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(fgFn), s.SingleLine(true))
+				ui.Show(func() bool { return elapsedReader.Get() != "" }, func() {
+					ui.Text(elapsedReader.Get).Style(s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(func() s.Color { return fgFn().Alpha(0.85) }), s.SingleLine(true))
+				})
 			})
-		})
-	}).OnClick(func() {
-		if a.host.OpenTasksPanel != nil {
-			a.host.OpenTasksPanel(snap.ID)
-		}
+		},
 	})
 }
 

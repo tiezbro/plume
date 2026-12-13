@@ -27,8 +27,6 @@ type spawnBtnSpec struct {
 
 // buildSpawnActionBtn 按 Electron button.size.md(32px) / sm(26px) 与 primary / subtle 语义渲染按钮。
 func buildSpawnActionBtn(r ui.Reader[theme.Palette], spec spawnBtnSpec) {
-	controlCursor := theme.ControlCursor()
-
 	h := spec.height
 	if h <= 0 {
 		h = 32
@@ -60,31 +58,16 @@ func buildSpawnActionBtn(r ui.Reader[theme.Palette], spec spawnBtnSpec) {
 			hoverBg, pressBg = cur.CardHover, cur.Elevated
 			hoverFg, pressFg = cur.Ink, cur.Ink
 		}
-		base := s.Of(s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg))
+		base := s.Of(s.Background(bg), s.TextColor(fg))
 		return s.Of(
 			base,
 			s.When(enabledFn,
-				s.Cursor(controlCursor()),
 				s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
 				s.Focused(s.Background(hoverBg), s.TextColor(hoverFg)),
 				s.Pressed(s.Background(pressBg), s.TextColor(pressFg)),
 			),
 		)
 	})
-	btn := ui.ButtonBase().Key(spec.key).Group().Style(
-		s.Height(h), s.Padding(0, 12),
-		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		btnStyle, theme.HoverOf(r),
-	)
-	if spec.label != nil {
-		btn.Label(spec.label)
-	}
-	if spec.disabled != nil {
-		btn.Disabled(spec.disabled)
-	}
-	if spec.tooltip != nil {
-		btn.Tooltip(spec.tooltip)
-	}
 
 	fgStyle := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 		if spec.primary {
@@ -100,28 +83,41 @@ func buildSpawnActionBtn(r ui.Reader[theme.Palette], spec spawnBtnSpec) {
 			),
 		)
 	})
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-			if spec.icon != nil {
-				sz := spec.iconSize
-				if sz <= 0 {
-					sz = 14
-				}
-				ui.Icon(spec.icon).Style(s.Width(sz), s.Height(sz), s.NoShrink(true), fgStyle)
-			}
-			txtAttrs := []s.Attr{s.FontSize(fs), s.FontWeight(weight), s.SingleLine(true), fgStyle}
-			if spec.label != nil {
-				ui.Text(spec.label).Style(txtAttrs...)
-			}
-		})
-	})
-	if spec.onClick != nil {
-		btn.OnClick(func() {
-			if !isDisabled() {
-				spec.onClick()
-			}
-		})
+
+	extra := []s.Attr{btnStyle, theme.HoverOf(r)}
+	if spec.disabled != nil {
+		extra = append(extra, s.Disabled(s.Opacity(0.42)))
 	}
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        spec.key,
+		Label:      spec.label,
+		Tooltip:    spec.tooltip,
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusBtn,
+		Height:     h,
+		Padding:    s.Padding(0, 12),
+		Align:      s.Center,
+		Justify:    s.Center,
+		ShrinkZero: true,
+		Disabled:   spec.disabled,
+		ExtraStyle: extra,
+		OnClick:    spec.onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				if spec.icon != nil {
+					sz := spec.iconSize
+					if sz <= 0 {
+						sz = 14
+					}
+					ui.Icon(spec.icon).Style(s.Width(sz), s.Height(sz), s.NoShrink(true), fgStyle)
+				}
+				txtAttrs := []s.Attr{s.FontSize(fs), s.FontWeight(weight), s.SingleLine(true), fgStyle}
+				if spec.label != nil {
+					ui.Text(spec.label).Style(txtAttrs...)
+				}
+			})
+		},
+	})
 }
 
 type spawnFlowRowSpec struct {
@@ -225,23 +221,31 @@ func buildSpawnFlowRow(r ui.Reader[theme.Palette], spec spawnFlowRowSpec) {
 		return
 	}
 
-	btn := ui.ButtonBase().Key(spec.key).Group().Style(
-		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24),
-		s.Padding(0), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-		theme.HoverOf(r),
-	)
-	if spec.label != nil {
-		btn.Label(spec.label)
-	} else if ariaLabel := strings.TrimSpace(spec.summary); ariaLabel != "" {
-		btn.Label(ariaLabel)
-	} else if spec.verb != nil {
-		btn.Label(spec.verb)
+	labelFn := spec.label
+	if labelFn == nil {
+		if ariaLabel := strings.TrimSpace(spec.summary); ariaLabel != "" {
+			labelFn = func() string { return ariaLabel }
+		} else if spec.verb != nil {
+			labelFn = spec.verb
+		}
 	}
-	btn.Children(func() {
-		renderInner(true)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:    spec.key,
+		Label:  labelFn,
+		Tone:   primitive.ToneBare,
+		Radius: primitive.RadiusSM,
+		Height: 24,
+		Align:  s.Center,
+		ExtraStyle: []s.Attr{
+			s.AlignSelf(s.Start),
+			s.MaxWidth(s.Percent(100)),
+			theme.HoverOf(r),
+		},
+		OnClick: spec.onClick,
+		Children: func(_ primitive.InteractiveState) {
+			renderInner(true)
+		},
 	})
-	btn.OnClick(spec.onClick)
 }
 
 func (p *Plugin) buildWritingSpawnRow(r ui.Reader[theme.Palette], readTxt func() uiStrings, cardKey, title string) {

@@ -20,6 +20,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -221,8 +222,6 @@ func (a *view) submitPlanRevision(st *planCardState) {
 }
 
 func (a *view) buildPlanCardHeader(st *planCardState) {
-	controlCursor := theme.ControlCursor()
-
 	pp := st.pa.PlanPayload
 	meta := approvalCardMetaStyle(st.pal)
 	ui.Row().Key(paneScopedKey(st.cp, "plan-head-"+st.reqID)).Style(
@@ -242,14 +241,23 @@ func (a *view) buildPlanCardHeader(st *planCardState) {
 		renderExtraCountMetaText(st.readExtra, func(n int) string { return fmt.Sprintf("+%d", n) }, meta)
 		if a.host.OpenPlanPanel != nil {
 			openLbl := func() string { return st.readMsgs().PlanOpenPanelButton() }
-			ui.ButtonBase().Key(paneScopedKey(st.cp, "plan-open-panel-"+st.reqID)).Style(s.NoShrink(true), s.Padding(2, 4), s.Cursor(controlCursor), s.Background(s.Transparent),
-				theme.StyleOf(st.pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.AccentDim)), theme.HoverAttr(cur.Animating))
-				})).
-				Label(openLbl).OnClick(func() { a.host.OpenPlanPanel(st.pa.Req.SessionID, st.reqID, st.subject, pp.File, pp.Plan) }).
-				Children(func() {
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        paneScopedKey(st.cp, "plan-open-panel-"+st.reqID),
+				Label:      openLbl,
+				Tone:       primitive.ToneBare,
+				Radius:     primitive.RadiusSM,
+				Padding:    s.Padding(2, 4),
+				ShrinkZero: true,
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(st.pal, func(cur theme.Palette) s.Attr {
+						return s.Of(s.Hover(s.Background(cur.AccentDim)), theme.HoverAttr(cur.Animating))
+					}),
+				},
+				OnClick: func() { a.host.OpenPlanPanel(st.pa.Req.SessionID, st.reqID, st.subject, pp.File, pp.Plan) },
+				Children: func(_ primitive.InteractiveState) {
 					ui.Text(openLbl).Style(s.FontSize(theme.FontSmall), s.TextColor(palAccent(st.pal)), s.SingleLine(true))
-				})
+				},
+			})
 		}
 	})
 }
@@ -430,8 +438,6 @@ func (a *view) buildPlanActions(st *planCardState) {
 }
 
 func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, planBtn planActionBtnFunc) {
-	controlCursor := theme.ControlCursor()
-
 	handoffLabel, tip := m.PlanHandoffButton(), m.PlanHandoffModelDetail()
 	models := a.models()
 	var chosen *state.ComposerModel
@@ -457,30 +463,42 @@ func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, plan
 		} else if def, ok := a.activeModel(); ok {
 			tip = def.Provider + " · " + def.Name + " · " + tip
 		}
-		modelBtn := ui.ButtonBase().Key(paneScopedKey(st.cp, "plan-model-btn-"+st.reqID)).Style(
-			s.NoShrink(true), s.Height(theme.HeightMD), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center),
-			s.Dynamic(func() s.Attr {
-				cur := st.pal.Get()
-				if st.pa.Answering {
-					return s.Of(s.Radius(cur.RBtn), s.Opacity(0.42), s.Background(cur.Card))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        paneScopedKey(st.cp, "plan-model-btn-"+st.reqID),
+			Label:      func() string { return m.PlanHandoffModelAria() },
+			Tooltip:    func() string { return tip },
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			Height:     theme.HeightMD,
+			Padding:    s.Padding(0, 6),
+			Justify:    s.Center,
+			ShrinkZero: true,
+			Disabled:   func() bool { return st.pa.Answering },
+			Ref:        &st.rev.ModelBtnHandle,
+			ExtraStyle: []s.Attr{
+				s.Dynamic(func() s.Attr {
+					cur := st.pal.Get()
+					if st.pa.Answering {
+						return s.Of(s.Opacity(0.42), s.Background(cur.Card))
+					}
+					bg, hover := cur.Card, s.Hover(s.Background(cur.CardHover))
+					if st.mp.OpenSignal().Get() {
+						bg, hover = cur.Elevated, s.Attr{}
+					}
+					return s.Of(theme.HoverAttr(cur.Animating), s.Background(bg), hover)
+				}),
+			},
+			OnClick: func() {
+				want := !st.rev.ModelMenuOpen
+				if want {
+					a.paneScopeFor(st.cp).CloseTransientPopovers()
 				}
-				bg, hover := cur.Card, s.Hover(s.Background(cur.CardHover))
-				if st.mp.OpenSignal().Get() {
-					bg, hover = cur.Elevated, s.Attr{}
-				}
-				return s.Of(s.Radius(cur.RBtn), theme.HoverAttr(cur.Animating), s.Cursor(controlCursor()), s.Background(bg), hover)
-			}),
-		).Ref(&st.rev.ModelBtnHandle).Disabled(st.pa.Answering).Label(m.PlanHandoffModelAria()).Tooltip(tip)
-		modelBtn.Children(func() {
-			ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(st.pal)))
-		})
-		modelBtn.OnClick(func() {
-			want := !st.rev.ModelMenuOpen
-			if want {
-				a.paneScopeFor(st.cp).CloseTransientPopovers()
-			}
-			st.rev.ModelMenuOpen = want
-			st.mp.SetOpen(want)
+				st.rev.ModelMenuOpen = want
+				st.mp.SetOpen(want)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Icon(icons.ChevronDown).Style(s.Width(12), s.Height(12), s.TextColor(palFaint(st.pal)))
+			},
 		})
 	})
 }

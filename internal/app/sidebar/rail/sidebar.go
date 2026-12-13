@@ -28,19 +28,52 @@ func (a *view) newChatRow() {
 
 	chargeSig := ui.NewSignal[float32](0)
 	var row ui.Element
-	row = ui.ButtonBase().Key("btn-new-chat").Group().Style(
-		s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Padding(0, 10), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
-			hoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.11, cur.DarkMix))
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(baseBg), s.TextColor(cur.Ink),
-				s.Hover(s.Background(hoverBg)), s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(locales.MenuNewChat)
-	theme.AttachTooltip(row, func() string { return locales.SidebarNewChatTooltip(kit.ShortcutLabel("N")) }, theme.TooltipBottom)
+	var consumeGesture func() bool
+	row = primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              "btn-new-chat",
+		Label:            locales.MenuNewChat,
+		Tooltip:          func() string { return locales.SidebarNewChatTooltip(kit.ShortcutLabel("N")) },
+		TooltipPlacement: theme.TooltipBottom,
+		Tone:             primitive.ToneBare,
+		Radius:           primitive.RadiusBtn,
+		FillWidth:        true,
+		Height:           32,
+		Align:            s.Center,
+		Padding:          s.Padding(0, 10),
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
+				hoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.11, cur.DarkMix))
+				return s.Of(
+					s.Background(baseBg), s.TextColor(cur.Ink),
+					s.Hover(s.Background(hoverBg)), s.Pressed(s.Background(cur.Elevated)),
+					theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() {
+			if consumeGesture != nil && consumeGesture() {
+				return
+			}
+			a.sessionList.Shortcuts.ExitAllEditModes()
+			a.leavePluginRailPage()
+			a.agentRuntime.LeaveExtensions()
+			sidebarext.SyncRailNavState(&a.agentRuntime.SidebarNav)
+			a.openLooseNewChat()
+			if winW := c.Size().Peek().Width; winW > 0 && winW < kit.CompactWindowWidth {
+				*a.sidebarOpen = false
+			}
+			a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				kit.AnimatedIconGroup("btn-new-chat-plus", icons.Plus, 15, s.Color{})
+				ui.Text(locales.MenuNewChat).Style(
+					s.FontSize(13.5), s.LineHeight(1.2), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true),
+				)
+			})
+		},
+	})
 	theme.ApplyPressMotion(row)
 	row.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
 		if prog := chargeSig.Peek(); prog > 0.01 {
@@ -49,36 +82,14 @@ func (a *view) newChatRow() {
 		}
 	})
 	theme.RepaintOn(row, r)
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			kit.AnimatedIconGroup("btn-new-chat-plus", icons.Plus, 15, s.Color{})
-			ui.Text(locales.MenuNewChat).Style(
-				s.FontSize(13.5), s.LineHeight(1.2), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true),
-			)
-		})
-	})
 
-	consumeGesture := a.bindNavItemGesture(row, navGestureSpec{
+	consumeGesture = a.bindNavItemGesture(row, navGestureSpec{
 		Slot:         state.SidebarNavSlotShortcutList,
 		ItemID:       shortcutLongPressNewChat,
 		Host:         func() ui.Element { return row },
 		Charge:       chargeSig,
 		OnRightClick: func(pt ui.Point) { a.openShortcutContextMenuAt(pt, "", "") },
 		OnLongPress:  func() { a.openUnifiedNavCustomizer(false) },
-	})
-	row.OnClick(func() {
-		if consumeGesture() {
-			return
-		}
-		a.sessionList.Shortcuts.ExitAllEditModes()
-		a.leavePluginRailPage()
-		a.agentRuntime.LeaveExtensions()
-		sidebarext.SyncRailNavState(&a.agentRuntime.SidebarNav)
-		a.openLooseNewChat()
-		if winW := c.Size().Peek().Width; winW > 0 && winW < kit.CompactWindowWidth {
-			*a.sidebarOpen = false
-		}
-		a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
 	})
 }
 

@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -23,8 +24,6 @@ const choiceSettleMS int64 = 1000
 // tryBuildChoicesBlock 尝试将顶层助手正文中的 ```choices 围栏块渲染为交互决策选择卡；
 // 返回 true 表示已接管（含流式隐藏、已关闭隐藏、已打字取代移除或正常渲染），返回 false 表示非顶层助手正文。
 func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID string) bool {
-	controlCursor := theme.ControlCursor()
-
 	if !strings.EqualFold(strings.TrimSpace(b.Language), "choices") {
 		return false
 	}
@@ -213,24 +212,34 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 					ui.Text(sk.errMsg).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })))
 				}
 				if sk.canSend && a.host.DismissChoiceCard != nil {
-					closeBtn := ui.ButtonBase().Key("choice-close-"+renderKey).Group().Style(
-						s.Position(s.Absolute), s.Top(8), s.Right(8), s.Width(theme.HeightMD), s.Height(theme.HeightMD),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.Radius(cur.RBtn), s.TextColor(cur.InkFaint),
-								s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-								s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-								theme.HoverAttr(cur.Animating),
-							)
-						}),
-					).Label(m.ChoiceCardDismissTip()).Tooltip(m.ChoiceCardDismissTip())
-					closeBtn.Children(func() {
-						kit.AnimatedIconGroup("choice-close-ico-"+renderKey, icons.Close, 16, s.Color{})
-					})
-					closeBtn.OnClick(func() {
-						a.host.DismissChoiceCard(targetSessionID, sk.persistKey)
-						a.signals.Notify(kit.DomainChat)
+					dismissTip := func() string { return m.ChoiceCardDismissTip() }
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:     "choice-close-" + renderKey,
+						Label:   dismissTip,
+						Tooltip: dismissTip,
+						Tone:    primitive.ToneBare,
+						Radius:  primitive.RadiusBtn,
+						Width:   theme.HeightMD,
+						Height:  theme.HeightMD,
+						Justify: s.Center,
+						ExtraStyle: []s.Attr{
+							s.Position(s.Absolute), s.Top(8), s.Right(8),
+							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.TextColor(cur.InkFaint),
+									s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+									s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						},
+						OnClick: func() {
+							a.host.DismissChoiceCard(targetSessionID, sk.persistKey)
+							a.signals.Notify(kit.DomainChat)
+						},
+						Children: func(_ primitive.InteractiveState) {
+							kit.AnimatedIconGroup("choice-close-ico-"+renderKey, icons.Close, 16, s.Color{})
+						},
 					})
 				}
 			})
@@ -240,55 +249,63 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 }
 
 func (a *view) renderChoiceOptionButton(pal ui.Reader[theme.Palette], renderKey string, idx int, targetSessionID, cardKey string, it workflow.ChoiceItem, canSend bool) {
-	controlCursor := theme.ControlCursor()
-
 	weight := theme.WeightRegular
 	if it.Recommended {
 		weight = theme.WeightMedium
 	}
-	attrs := []s.Attr{
-		s.MinHeight(32), s.MaxWidth(s.Percent(100)), s.MinWidth(0), s.Padding(4, 12), s.Align(s.Center), s.Justify(s.Start),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			parts := []s.Attr{s.Radius(cur.RBtn), theme.HoverAttr(cur.Animating)}
-			if it.Recommended {
-				parts = append(parts, s.Background(cur.Ink))
-				if !canSend {
-					parts = append(parts, s.Opacity(0.40))
-				} else {
-					parts = append(parts, s.Cursor(controlCursor()), s.Hover(s.Background(cur.Ink.Mix(cur.Shell, 0.10))), s.Pressed(s.Background(cur.Ink.Mix(cur.Shell, 0.18))))
-				}
-			} else {
-				parts = append(parts, s.Background(cur.Ink.Alpha(0.05)))
-				if !canSend {
-					parts = append(parts, s.Opacity(0.45))
-				} else {
-					parts = append(parts, s.Cursor(controlCursor()), s.Hover(s.Background(cur.Ink.Alpha(0.10))), s.Pressed(s.Background(cur.Ink.Alpha(0.14))))
-				}
-			}
-			return s.Of(parts...)
-		}),
-	}
-	btn := ui.ButtonBase().Key(fmt.Sprintf("choice-opt-%s-%d", renderKey, idx)).Style(attrs...).Disabled(!canSend).Label(it.Label)
-	btn.Children(func() {
-		ui.Text(it.Label).Style(
-			s.FontSize(theme.FontTitle), s.FontWeight(weight), s.LineHeight(1.5), s.TextAlign(s.Start), s.MinWidth(0), s.Shrink(1),
-			s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+	spec := primitive.ClickableBoxSpec{
+		Key:       fmt.Sprintf("choice-opt-%s-%d", renderKey, idx),
+		Label:     func() string { return it.Label },
+		Tone:      primitive.ToneBare,
+		Radius:    primitive.RadiusBtn,
+		MinHeight: 32,
+		Padding:   s.Padding(4, 12),
+		Justify:   s.Start,
+		Disabled:  func() bool { return !canSend },
+		ExtraStyle: []s.Attr{
+			s.MaxWidth(s.Percent(100)), s.MinWidth(0),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				parts := []s.Attr{theme.HoverAttr(cur.Animating)}
 				if it.Recommended {
-					return cur.Shell
+					parts = append(parts, s.Background(cur.Ink))
+					if !canSend {
+						parts = append(parts, s.Opacity(0.40))
+					} else {
+						parts = append(parts, s.Hover(s.Background(cur.Ink.Mix(cur.Shell, 0.10))), s.Pressed(s.Background(cur.Ink.Mix(cur.Shell, 0.18))))
+					}
+				} else {
+					parts = append(parts, s.Background(cur.Ink.Alpha(0.05)))
+					if !canSend {
+						parts = append(parts, s.Opacity(0.45))
+					} else {
+						parts = append(parts, s.Hover(s.Background(cur.Ink.Alpha(0.10))), s.Pressed(s.Background(cur.Ink.Alpha(0.14))))
+					}
 				}
-				return cur.Ink
-			})),
-		)
-	})
+				return s.Of(parts...)
+			}),
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Text(it.Label).Style(
+				s.FontSize(theme.FontTitle), s.FontWeight(weight), s.LineHeight(1.5), s.TextAlign(s.Start), s.MinWidth(0), s.Shrink(1),
+				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+					if it.Recommended {
+						return cur.Shell
+					}
+					return cur.Ink
+				})),
+			)
+		},
+	}
 	if canSend {
-		btn.OnClick(func() {
+		spec.OnClick = func() {
 			a.agentRuntime.Workflow.PrimeChoicePickLabel(cardKey, it.Label)
 			if a.host.SendChoiceCardMessage != nil {
 				a.host.SendChoiceCardMessage(targetSessionID, cardKey, it.Send)
 			}
 			a.signals.Notify(kit.DomainChat)
-		})
+		}
 	}
+	primitive.ClickableBox(spec)
 }
 
 // resolveChoicePicking 维护点击后的瞬时已选过渡态，对齐 Electron SETTLE_MS(1000ms) 结算释放逻辑。

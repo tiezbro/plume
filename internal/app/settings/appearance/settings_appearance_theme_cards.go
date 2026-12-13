@@ -11,12 +11,12 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
 func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -57,77 +57,84 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 				hasSkinFn := func() bool {
 					return skinMemo.Get().hasSkin
 				}
-				card := ui.ButtonBase().Key("set-theme-card-"+string(source)).Style(
-					s.Grow(1), s.MinWidth(0), s.Padding(6, 6, 8, 6), s.BorderWidth(1),
-					s.Dynamic(func() s.Attr {
-						_ = ss.Theme.Get()
-						_ = skinMemo.Get()
-						cur := r.Get()
-						sel, hasSkin := resolveSelection()
-						selected := sel == source
-						borderCol := cur.Line
-						if selected {
-							borderCol = cur.Ink
-						}
-						attrs := []s.Attr{s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(borderCol)}
-						if hasSkin {
-							attrs = append(attrs, s.Opacity(0.75))
-						} else {
-							attrs = append(attrs, s.Cursor(controlCursor()), theme.HoverAttr(cur.Animating))
-							if !selected {
-								attrs = append(attrs, s.Hover(s.BorderColor(cur.InkFaint)))
+				action.CardSurface(primitive.ClickableBoxSpec{
+					Key:      "set-theme-card-" + string(source),
+					Label:    func() string { return label },
+					Tone:     primitive.ToneBare,
+					Padding:  s.Padding(6, 6, 8, 6),
+					Disabled: hasSkinFn,
+					ExtraStyle: []s.Attr{
+						s.Grow(1), s.MinWidth(0), s.BorderWidth(1),
+						s.Dynamic(func() s.Attr {
+							_ = ss.Theme.Get()
+							_ = skinMemo.Get()
+							cur := r.Get()
+							sel, hasSkin := resolveSelection()
+							selected := sel == source
+							borderCol := cur.Line
+							if selected {
+								borderCol = cur.Ink
 							}
+							attrs := []s.Attr{s.Background(cur.Card), s.BorderColor(borderCol)}
+							if hasSkin {
+								attrs = append(attrs, s.Opacity(0.75))
+							} else {
+								attrs = append(attrs, theme.HoverAttr(cur.Animating))
+								if !selected {
+									attrs = append(attrs, s.Hover(s.BorderColor(cur.InkFaint)))
+								}
+							}
+							return s.Of(attrs...)
+						}),
+					},
+					OnClick: func() {
+						if _, hasSkin := resolveSelection(); hasSkin {
+							return
 						}
-						return s.Of(attrs...)
-					}),
-				).Disabled(hasSkinFn).Label(label)
-				card.Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-						boxPal := lightPal
-						if source == mygo.ThemeDark {
-							boxPal = darkPal
-						}
-						var canvas ui.Element
-						theme.ThemedBox(boxPal, func() {
-							localR := theme.Reader()
-							canvas = ui.Box().Style(
-								s.Width(s.Fill), s.Height(74), s.Overflow(s.Clip),
-								theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-							)
-							canvas.Draw(func(painter *ui.Painter, rect ui.Rect) {
-								drawThemePreviewMini(painter, rect, source, lightPal, darkPal, localR.Peek(), previewAccent())
+						a.setThemeSource(source)
+						a.syncSettingsSignals()
+						a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+							boxPal := lightPal
+							if source == mygo.ThemeDark {
+								boxPal = darkPal
+							}
+							var canvas ui.Element
+							theme.ThemedBox(boxPal, func() {
+								localR := theme.Reader()
+								canvas = ui.Box().Style(
+									s.Width(s.Fill), s.Height(74), s.Overflow(s.Clip),
+									theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
+								)
+								canvas.Draw(func(painter *ui.Painter, rect ui.Rect) {
+									drawThemePreviewMini(painter, rect, source, lightPal, darkPal, localR.Peek(), previewAccent())
+								})
+								theme.RepaintOn(canvas, r)
+							}).Style(s.Width(s.Fill))
+							type cardRepaintKey struct {
+								dark   bool
+								colors state.AppearanceColorsSnap
+								skin   skinBannerKey
+							}
+							firstSync := true
+							ui.Watch(func() cardRepaintKey {
+								return cardRepaintKey{
+									dark:   darkMemo.Get(),
+									colors: ss.ModeColors.Get(),
+									skin:   skinMemo.Get(),
+								}
+							}, func(_, _ cardRepaintKey) {
+								if firstSync {
+									firstSync = false
+									return
+								}
+								canvas.Repaint()
 							})
-							theme.RepaintOn(canvas, r)
-						}).Style(s.Width(s.Fill))
-						type cardRepaintKey struct {
-							dark   bool
-							colors state.AppearanceColorsSnap
-							skin   skinBannerKey
-						}
-						firstSync := true
-						ui.Watch(func() cardRepaintKey {
-							return cardRepaintKey{
-								dark:   darkMemo.Get(),
-								colors: ss.ModeColors.Get(),
-								skin:   skinMemo.Get(),
-							}
-						}, func(_, _ cardRepaintKey) {
-							if firstSync {
-								firstSync = false
-								return
-							}
-							canvas.Repaint()
+							ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
 						})
-						ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
-					})
-				})
-				card.OnClick(func() {
-					if _, hasSkin := resolveSelection(); hasSkin {
-						return
-					}
-					a.setThemeSource(source)
-					a.syncSettingsSignals()
-					a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
+					},
 				})
 			}
 		})

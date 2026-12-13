@@ -15,7 +15,9 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -132,8 +134,6 @@ func relInsideRoot(root, cleanPath, canonPath string) (string, bool) {
 
 // buildPreviewFileTree 渲染预览顶栏下拉 Popover 内的紧凑文件树（顶部搜索已由 PopoverSpec.Header 承载，此处独占唯一滚动区）。
 func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string)) {
-	controlCursor := theme.ControlCursor()
-
 	if st == nil {
 		return
 	}
@@ -228,11 +228,23 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 					n := r.Node
 					multiRoot := len(st.Roots) > 1
 					isCurrent := !n.IsDir && isSameOpenPath(n.Path)
-					row := ui.ButtonBase().Key(keyPrefix+"-n-"+n.Path).
-						Role(ui.RoleTreeItem).Label(n.Name).
-						Style(
-							s.Width(s.Fill), s.Height(26),
-							s.Padding(0, 6, 0, 8+14*float32(r.Depth)), s.Align(s.Center), s.Cursor(controlCursor),
+					isOpen := func() bool {
+						_ = panelRev.Get()
+						return n.Open
+					}
+					var expandedFn func() bool
+					if n.IsDir {
+						expandedFn = isOpen
+					}
+					action.RowSurface(primitive.ClickableBoxSpec{
+						Key:      keyPrefix + "-n-" + n.Path,
+						Role:     ui.RoleTreeItem,
+						Label:    func() string { return n.Name },
+						Tone:     primitive.ToneBare,
+						Height:   26,
+						Padding:  s.Padding(0, 6, 0, 8+14*float32(r.Depth)),
+						Expanded: expandedFn,
+						ExtraStyle: []s.Attr{
 							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 								baseBg := s.Transparent
 								if isCurrent {
@@ -241,70 +253,65 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 									baseBg = cur.Card.Alpha(0.75)
 								}
 								return s.Of(
-									s.Radius(cur.RSM), s.Background(baseBg),
+									s.Radius(cur.RSM),
+									s.Background(baseBg),
 									s.Hover(s.Background(cur.CardHover.Alpha(0.65))),
 									s.FocusVisible(s.Background(cur.CardHover.Alpha(0.65))),
 									theme.HoverAttr(cur.Animating),
 								)
 							}),
-						)
-					isOpen := func() bool {
-						_ = panelRev.Get()
-						return n.Open
-					}
-					if n.IsDir {
-						row.Expanded(isOpen)
-					}
-					row.Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+						},
+						OnClick: func() {
 							if n.IsDir {
-								anim.RotatingChevron(isOpen, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, false)
-								ui.Icon(func() *ui.SVG {
-									_ = panelRev.Get()
-									return icons.FileLookFor(n.Name, true, n.Open).Icon
-								}).Style(
-									s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-									s.TextColor(func() s.Color {
+								n.Open = !n.Open
+								if n.Open && !n.Loaded && !n.Loading {
+									a.loadFileTreeDir(st, n, nil)
+								}
+								a.signals.Notify(kit.DomainPanel)
+								return
+							}
+							if onPick != nil {
+								onPick(n.Path)
+							}
+						},
+						Children: func(primitive.InteractiveState) {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {
+								if n.IsDir {
+									anim.RotatingChevron(isOpen, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint }), 0, false)
+									ui.Icon(func() *ui.SVG {
 										_ = panelRev.Get()
-										return icons.FileLookFor(n.Name, true, n.Open).Color(pal.Get().DarkMix)
-									}),
-								)
-							} else {
-								ui.Box().Style(s.Width(11), s.NoShrink(true))
-								look := icons.FileLookFor(n.Name, false, false)
-								ui.Icon(look.Icon).Style(
-									s.Width(13.5), s.Height(13.5), s.NoShrink(true),
-									s.TextColor(func() s.Color { return look.Color(pal.Get().DarkMix) }),
-								)
-							}
-							isDot := strings.HasPrefix(n.Name, ".")
-							nameAttrs := []s.Attr{
-								s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-								s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
-									if isDot {
-										return cur.InkMuted
-									}
-									return cur.Ink
-								})),
-							}
-							if isCurrent || (multiRoot && r.IsRoot) {
-								nameAttrs = append(nameAttrs, s.FontWeight(theme.WeightMedium))
-							}
-							ui.Text(n.Name).Style(nameAttrs...)
-						})
-					})
-					row.OnClick(func() {
-						if n.IsDir {
-							n.Open = !n.Open
-							if n.Open && !n.Loaded && !n.Loading {
-								a.loadFileTreeDir(st, n, nil)
-							}
-							a.signals.Notify(kit.DomainPanel)
-							return
-						}
-						if onPick != nil {
-							onPick(n.Path)
-						}
+										return icons.FileLookFor(n.Name, true, n.Open).Icon
+									}).Style(
+										s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+										s.TextColor(func() s.Color {
+											_ = panelRev.Get()
+											return icons.FileLookFor(n.Name, true, n.Open).Color(pal.Get().DarkMix)
+										}),
+									)
+								} else {
+									ui.Box().Style(s.Width(11), s.NoShrink(true))
+									look := icons.FileLookFor(n.Name, false, false)
+									ui.Icon(look.Icon).Style(
+										s.Width(13.5), s.Height(13.5), s.NoShrink(true),
+										s.TextColor(func() s.Color { return look.Color(pal.Get().DarkMix) }),
+									)
+								}
+								isDot := strings.HasPrefix(n.Name, ".")
+								nameAttrs := []s.Attr{
+									s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+										if isDot {
+											return cur.InkMuted
+										}
+										return cur.Ink
+									})),
+								}
+								if isCurrent || (multiRoot && r.IsRoot) {
+									nameAttrs = append(nameAttrs, s.FontWeight(theme.WeightMedium))
+								}
+								ui.Text(n.Name).Style(nameAttrs...)
+							})
+						},
 					})
 				})
 				listEl.Key(keyPrefix + "-list")
@@ -326,8 +333,6 @@ func (a *view) buildEmbeddedFileSearchResults(
 	isSameOpenPath func(string) bool,
 	onPick func(path string),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	modeFn := func() searchViewMode {
 		_ = panelRev.Get()
@@ -362,27 +367,42 @@ func (a *view) buildEmbeddedFileSearchResults(
 			popSearchWrap.Children(func() {
 				listEl := ui.List(hitsMemo, func(hit state.FileSearchHit) string { return hit.Path }, func(hit state.FileSearchHit, _ ui.ListRow) {
 					same := isSameOpenPath(hit.Path)
-					row := ui.ButtonBase().Key(fmt.Sprintf("%s-hit-%s", keyPrefix, hit.Path)).Label(hit.Rel).Style(
-						s.Width(s.Fill), s.Height(26), s.Padding(0, 8), s.Align(s.Center), s.Cursor(controlCursor),
-						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-							baseBg := s.Transparent
-							if same {
-								baseBg = cur.CardHover
+					action.RowSurface(primitive.ClickableBoxSpec{
+						Key:     fmt.Sprintf("%s-hit-%s", keyPrefix, hit.Path),
+						Label:   func() string { return hit.Rel },
+						Tone:    primitive.ToneBare,
+						Height:  26,
+						Padding: s.Padding(0, 8),
+						ExtraStyle: []s.Attr{
+							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+								baseBg := s.Transparent
+								if same {
+									baseBg = cur.CardHover
+								}
+								return s.Of(
+									s.Radius(cur.RSM),
+									s.Background(baseBg),
+									s.Hover(s.Background(cur.CardHover.Alpha(0.7))),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						},
+						OnClick: func() {
+							if onPick != nil {
+								onPick(hit.Path)
 							}
-							return s.Of(s.Radius(cur.RSM), s.Background(baseBg), s.Hover(s.Background(cur.CardHover.Alpha(0.7))), theme.HoverAttr(cur.Animating))
-						}),
-					)
-					row.Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-							look := icons.FileLookFor(hit.Rel, false, false)
-							ui.Icon(look.Icon).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(func() s.Color { return look.Color(pal.Get().DarkMix) }))
-							ui.Text(hit.Rel).Style(s.FontSize(12.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						})
-					})
-					row.OnClick(func() {
-						if onPick != nil {
-							onPick(hit.Path)
-						}
+						},
+						Children: func(primitive.InteractiveState) {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+								look := icons.FileLookFor(hit.Rel, false, false)
+								ui.Icon(look.Icon).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(func() s.Color { return look.Color(pal.Get().DarkMix) }))
+								ui.Text(hit.Rel).Style(
+									s.FontSize(12.5),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+									s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+								)
+							})
+						},
 					})
 				})
 				listEl.Key(keyPrefix + "-search-list")

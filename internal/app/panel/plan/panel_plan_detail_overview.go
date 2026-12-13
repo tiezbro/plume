@@ -11,6 +11,8 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	corewf "plume/internal/core/agent/workflow"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -112,8 +114,6 @@ func buildPlanStepActivitySection(
 	zhFn func() bool,
 	onOpenFile func(string),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	showAll := showAllSig.Peek()
 	visible := subs
 	if !showAll && len(visible) > planActivityPreviewLimit {
@@ -178,12 +178,17 @@ func buildPlanStepActivitySection(
 
 			if clickable {
 				target := fp
-				btn := ui.ButtonBase().Key(rowKey).Label(textFn).Tooltip(target).Style(
-					s.Width(s.Fill), s.MinHeight(26), s.Padding(3, 6), s.Cursor(controlCursor),
-					s.Align(s.Center), planHoverRowStyle(rc.pal, true),
-				)
-				btn.OnClick(func() { onOpenFile(target) })
-				btn.Children(rowContent)
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:       rowKey,
+					Label:     textFn,
+					Tooltip:   func() string { return target },
+					Tone:      primitive.ToneGhost,
+					Radius:    primitive.RadiusXS,
+					MinHeight: 26,
+					Padding:   s.Padding(3, 6),
+					OnClick:   func() { onOpenFile(target) },
+					Children:  func(primitive.InteractiveState) { rowContent() },
+				})
 			} else {
 				ui.Box().Key(rowKey).Style(
 					s.Width(s.Fill), s.MinHeight(24), s.Padding(2, 6), s.Align(s.Center),
@@ -205,16 +210,21 @@ func buildPlanStepActivitySection(
 				}
 				return fmt.Sprintf("Show %d more", rem)
 			}
-			btn := ui.ButtonBase().Key(key+"-more").Label(toggleLbl).Style(
-				s.Height(24), s.Padding(0, 6), s.Cursor(controlCursor), s.Align(s.Center),
-				planHoverRowStyle(rc.pal, true),
-			)
-			btn.OnClick(func() { showAllSig.Set(!showAllSig.Peek()) })
-			btn.Children(func() {
-				ui.Text(toggleLbl).Style(
-					s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium),
-					s.TextColor(rc.inkMuted), s.SingleLine(true),
-				)
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     key + "-more",
+				Label:   toggleLbl,
+				Tone:    primitive.ToneGhost,
+				Radius:  primitive.RadiusXS,
+				Height:  24,
+				Padding: s.Padding(0, 6),
+				Align:   s.Center,
+				OnClick: func() { showAllSig.Set(!showAllSig.Peek()) },
+				Children: func(primitive.InteractiveState) {
+					ui.Text(toggleLbl).Style(
+						s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium),
+						s.TextColor(rc.inkMuted), s.SingleLine(true),
+					)
+				},
 			})
 		}
 	})
@@ -272,8 +282,6 @@ func buildPlanAllStepsOutline(
 	reducedFn func() bool,
 	onSelect func(string),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	planSectionHeading(func() string {
 		if zhFn() {
 			return "全部步骤"
@@ -287,67 +295,75 @@ func buildPlanAllStepsOutline(
 			active := it.id == selectedID
 			stepStatus := it.state
 			rowKey := fmt.Sprintf("%s-step-%s", key, it.id)
-			btn := ui.ButtonBase().Key(rowKey).Label(it.title).Style(
-				s.Width(s.Fill), s.MinHeight(30), s.Padding(5, 8), s.Cursor(controlCursor),
-				s.Align(s.Center),
-				theme.StyleOf(rc.pal, func(cur theme.Palette) s.Attr {
-					bg := s.Transparent
-					if active {
-						bg = cur.Accent.Alpha(theme.Lerp(0.08, 0.14, cur.DarkMix))
-					}
-					return s.Of(
-						s.Radius(cur.RSM), s.Background(bg),
-						s.Hover(s.Background(cur.CardHover)),
-						s.Pressed(s.Background(cur.Elevated)),
-						theme.HoverAttr(cur.Animating),
-					)
-				}),
-			)
+			var onClick func()
 			if onSelect != nil {
 				targetID := it.id
-				btn.OnClick(func() { onSelect(targetID) })
+				onClick = func() { onSelect(targetID) }
 			}
-			btn.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-					ui.Box().Style(
-						s.Width(2), s.Height(14), s.Radius(1), s.NoShrink(true),
-						s.Background(theme.ColorOf(rc.pal, func(cur theme.Palette) s.Color {
-							if active {
-								return cur.Accent
-							}
-							return s.Transparent
-						})),
-					)
-					planStatusGlyphStatic(rowKey+"-st", stepStatus, reducedFn)
-					ui.Text(fmt.Sprintf("%02d", idx+1)).Style(
-						s.FontSize(theme.FontMicro), s.FontFeatures("tnum"),
-						s.TextColor(rc.inkFaint), s.SingleLine(true), s.NoShrink(true),
-					)
-					titleWeight := theme.WeightRegular
-					if active || stepStatus == corewf.TodoInProgress {
-						titleWeight = theme.WeightMedium
-					}
-					ui.Text(it.title).Style(
-						s.FontSize(theme.FontCaption),
-						s.FontWeight(titleWeight),
-						s.TextColor(theme.ColorOf(rc.pal, func(cur theme.Palette) s.Color {
-							if active || stepStatus == corewf.TodoInProgress {
-								return cur.Ink
-							}
-							if stepStatus == corewf.TodoCompleted || stepStatus == corewf.TodoSkipped {
-								return cur.InkMuted
-							}
-							return cur.Ink.Alpha(0.88)
-						})),
-						s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-					)
-					if dur := formatPlanDuration(it.durationSec); dur != "" {
-						ui.Text(dur).Style(
+			action.RowSurface(primitive.ClickableBoxSpec{
+				Key:       rowKey,
+				Label:     func() string { return it.title },
+				Tone:      primitive.ToneBare,
+				Radius:    primitive.RadiusSM,
+				MinHeight: 30,
+				Padding:   s.Padding(5, 8),
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(rc.pal, func(cur theme.Palette) s.Attr {
+						bg := s.Transparent
+						if active {
+							bg = cur.Accent.Alpha(theme.Lerp(0.08, 0.14, cur.DarkMix))
+						}
+						return s.Of(
+							s.Radius(cur.RSM), s.Background(bg),
+							s.Hover(s.Background(cur.CardHover)),
+							s.Pressed(s.Background(cur.Elevated)),
+							theme.HoverAttr(cur.Animating),
+						)
+					}),
+				},
+				OnClick: onClick,
+				Children: func(primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
+						ui.Box().Style(
+							s.Width(2), s.Height(14), s.Radius(1), s.NoShrink(true),
+							s.Background(theme.ColorOf(rc.pal, func(cur theme.Palette) s.Color {
+								if active {
+									return cur.Accent
+								}
+								return s.Transparent
+							})),
+						)
+						planStatusGlyphStatic(rowKey+"-st", stepStatus, reducedFn)
+						ui.Text(fmt.Sprintf("%02d", idx+1)).Style(
 							s.FontSize(theme.FontMicro), s.FontFeatures("tnum"),
 							s.TextColor(rc.inkFaint), s.SingleLine(true), s.NoShrink(true),
 						)
-					}
-				})
+						titleWeight := theme.WeightRegular
+						if active || stepStatus == corewf.TodoInProgress {
+							titleWeight = theme.WeightMedium
+						}
+						ui.Text(it.title).Style(
+							s.FontSize(theme.FontCaption),
+							s.FontWeight(titleWeight),
+							s.TextColor(theme.ColorOf(rc.pal, func(cur theme.Palette) s.Color {
+								if active || stepStatus == corewf.TodoInProgress {
+									return cur.Ink
+								}
+								if stepStatus == corewf.TodoCompleted || stepStatus == corewf.TodoSkipped {
+									return cur.InkMuted
+								}
+								return cur.Ink.Alpha(0.88)
+							})),
+							s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+						)
+						if dur := formatPlanDuration(it.durationSec); dur != "" {
+							ui.Text(dur).Style(
+								s.FontSize(theme.FontMicro), s.FontFeatures("tnum"),
+								s.TextColor(rc.inkFaint), s.SingleLine(true), s.NoShrink(true),
+							)
+						}
+					})
+				},
 			})
 		}
 	})
@@ -411,26 +427,35 @@ func formatPlanSubstepLabel(sub statewf.TodoSubstepMeta, m locales.Messages) str
 
 func buildDraftModeTab(key string, labelFn func() string, activeFn func() bool, onClick func()) {
 	pal := theme.Reader()
-	btn := ui.ButtonBase().Key(key).Label(labelFn).Style(
-		s.Height(theme.HeightXS), s.Padding(0, 8),
-		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			if activeFn() {
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        key,
+		Label:      labelFn,
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusXS,
+		Height:     theme.HeightXS,
+		Padding:    s.Padding(0, 8),
+		Align:      s.Center,
+		Justify:    s.Center,
+		ShrinkZero: true,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				if activeFn() {
+					return s.Of(
+						s.Radius(cur.RXS), s.Background(cur.Float), s.TextColor(cur.Ink),
+						s.BorderWidth(1), s.BorderColor(cur.LineSoft), theme.HoverAttr(cur.Animating),
+					)
+				}
 				return s.Of(
-					s.Radius(cur.RXS), s.Background(cur.Float), s.TextColor(cur.Ink),
-					s.BorderWidth(1), s.BorderColor(cur.LineSoft), theme.HoverAttr(cur.Animating),
+					s.Radius(cur.RXS), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
+					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating),
 				)
-			}
-			return s.Of(
-				s.Radius(cur.RXS), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating),
-			)
-		}),
-	)
-	btn.Children(func() {
-		ui.Text(labelFn).Style(s.FontSize(theme.FontLabel), s.SingleLine(true))
+			}),
+		},
+		OnClick: onClick,
+		Children: func(primitive.InteractiveState) {
+			ui.Text(labelFn).Style(s.FontSize(theme.FontLabel), s.SingleLine(true))
+		},
 	})
-	btn.OnClick(onClick)
 }
 
 func buildDraftInputShell(pal ui.Reader[theme.Palette], padY, padX float32, child func()) {

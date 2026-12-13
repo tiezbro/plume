@@ -19,6 +19,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -239,8 +240,6 @@ func (p *Plugin) buildHostSectionHeader(
 	applyStickyBg func(ui.Element),
 	reducedFn func() bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	key := kp + "ssh-sec-" + secKey
@@ -315,14 +314,21 @@ func (p *Plugin) buildHostSectionHeader(
 			})
 		}
 		if collapsible {
-			hdr := ui.ButtonBase().Key(key).Style(
-				s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Cursor(controlCursor),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
-			).Label(titleFn)
-			hdr.Children(renderContent)
-			hdr.OnClick(func() {
-				p.toggleHostSectionCollapsed(secKey)
-				p.notifyHosts()
+			action.RowSurface(primitive.ClickableBoxSpec{
+				Key:      key,
+				Label:    titleFn,
+				Tone:     primitive.ToneBare,
+				Radius:   primitive.RadiusBtn,
+				Height:   28,
+				Padding:  s.Padding(0, 8),
+				Expanded: openFn,
+				OnClick: func() {
+					p.toggleHostSectionCollapsed(secKey)
+					p.notifyHosts()
+				},
+				Children: func(_ primitive.InteractiveState) {
+					renderContent()
+				},
 			})
 		} else {
 			ui.Row().Key(key).Style(s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Align(s.Center)).Children(renderContent)

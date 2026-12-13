@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/diffstream"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -63,8 +64,6 @@ func refFileDiffItem(keyPrefix string, fc gitutil.RefFileChange) gitutil.DiffIte
 
 // buildGitDiffFileItem 是改动、历史提交与分支对比三视图共用的手风琴文件行（单文件独立 ui.Show 展开不重建兄弟 DiffView）。
 func (a *view) buildGitDiffFileItem(spec gitDiffFileItemSpec) {
-	controlCursor := theme.ControlCursor()
-
 	tabID := spec.tabID
 	st := spec.st
 	item := spec.item
@@ -142,44 +141,50 @@ func (a *view) buildGitDiffFileItem(spec gitDiffFileItemSpec) {
 				if renamed {
 					tip = item.OldPath + " → " + item.Path
 				}
-				toggle := ui.ButtonBase().Key(fmt.Sprintf("git-df-tg-%d-%s", tabID, item.Key)).Style(
-					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Cursor(controlCursor),
-				).Expanded(openMemo.Get).Label(item.Path).Tooltip(tip)
-				toggle.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-						anim.RotatingChevron(openMemo.Get, 12, func() s.Color {
-							cur := pal.Get()
-							if openMemo.Get() {
-								return cur.InkMuted
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        fmt.Sprintf("git-df-tg-%d-%s", tabID, item.Key),
+					Label:      func() string { return item.Path },
+					Tooltip:    func() string { return tip },
+					Tone:       primitive.ToneBare,
+					Align:      s.Center,
+					Expanded:   openMemo.Get,
+					ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0), s.Height(s.Fill)},
+					OnClick:    onToggle,
+					Children: func(primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+							anim.RotatingChevron(openMemo.Get, 12, func() s.Color {
+								cur := pal.Get()
+								if openMemo.Get() {
+									return cur.InkMuted
+								}
+								return cur.InkFaint
+							}, 0, false).Style(theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.GroupHover(s.TextColor(cur.InkMuted)) }))
+							fileIcon, _ := gitFileLookFor(name, isDir, pal.Peek())
+							ui.Icon(fileIcon).Style(
+								s.Width(13), s.Height(13), s.NoShrink(true),
+								s.TextColor(func() s.Color {
+									_, col := gitFileLookFor(name, isDir, pal.Get())
+									return col
+								}),
+							)
+							nameAttrs := []s.Attr{s.FontSize(13), s.FontWeight(500), s.SingleLine(true), s.NoShrink(true)}
+							if deleted {
+								nameAttrs = append(nameAttrs, s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.Strikethrough(true))
+							} else {
+								nameAttrs = append(nameAttrs, s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })))
 							}
-							return cur.InkFaint
-						}, 0, false).Style(theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.GroupHover(s.TextColor(cur.InkMuted)) }))
-						fileIcon, _ := gitFileLookFor(name, isDir, pal.Peek())
-						ui.Icon(fileIcon).Style(
-							s.Width(13), s.Height(13), s.NoShrink(true),
-							s.TextColor(func() s.Color {
-								_, col := gitFileLookFor(name, isDir, pal.Get())
-								return col
-							}),
-						)
-						nameAttrs := []s.Attr{s.FontSize(13), s.FontWeight(500), s.SingleLine(true), s.NoShrink(true)}
-						if deleted {
-							nameAttrs = append(nameAttrs, s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.Strikethrough(true))
-						} else {
-							nameAttrs = append(nameAttrs, s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })))
-						}
-						ui.Text(name).Style(nameAttrs...)
-						faint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
-						if renamed {
-							ui.Text(item.OldPath+" → "+item.Path).Style(s.FontSize(12), s.TextColor(faint), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						} else if showDir && dir != "" {
-							ui.Text(dir).Style(s.FontSize(12), s.TextColor(faint), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-						} else {
-							ui.Spacer()
-						}
-					})
+							ui.Text(name).Style(nameAttrs...)
+							faint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
+							if renamed {
+								ui.Text(item.OldPath+" → "+item.Path).Style(s.FontSize(12), s.TextColor(faint), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							} else if showDir && dir != "" {
+								ui.Text(dir).Style(s.FontSize(12), s.TextColor(faint), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							} else {
+								ui.Spacer()
+							}
+						})
+					},
 				})
-				toggle.OnClick(onToggle)
 				ui.Show(showActions, func() {
 					ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(2)).Children(func() {
 						btn, _ := kit.CopyIconButton(kit.CopyButtonSpec{
@@ -446,48 +451,56 @@ func (a *view) buildGitDiffTreeNodes(spec gitDiffTreeSpec) {
 		expMemo := ui.NewMemo(watchRev(panelRev, func() bool {
 			return !spec.st.CollapsedDirs[dirKey]
 		}))
-		row := ui.ButtonBase().Key(fmt.Sprintf("git-tree-dir-%d-%s", spec.tabID, dirKey)).Group().Style(
-			s.Width(s.Fill), s.Height(30), s.Padding(0, 12, 0, indent), s.BorderWidth(0, 0, 1, 0), s.Cursor(theme.ControlCursor()),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				return s.Of(s.BorderColor(cur.LineSoft), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-			}),
-		).Expanded(expMemo.Get).Label(n.Name)
-		row.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				chevronColor := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
-				anim.RotatingChevron(expMemo.Get, 11, chevronColor, 0, false).Style(
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.GroupHover(s.TextColor(cur.InkMuted))
-					}),
-				)
-				ui.Icon(func() *ui.SVG {
-					if expMemo.Get() {
-						return icons.FolderOpen
-					}
-					return icons.Folder
-				}).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(func() s.Color {
-					if expMemo.Get() {
-						return pal.Get().Accent.Alpha(0.80)
-					}
-					return pal.Get().InkFaint
-				}))
-				ui.Text(n.Name).Style(s.FontSize(12.5), s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       fmt.Sprintf("git-tree-dir-%d-%s", spec.tabID, dirKey),
+			Label:     func() string { return n.Name },
+			Tone:      primitive.ToneGhost,
+			Radius:    primitive.RadiusNone,
+			FillWidth: true,
+			Height:    30,
+			Padding:   s.Padding(0, 12, 0, indent),
+			Expanded:  expMemo.Get,
+			ExtraStyle: []s.Attr{
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineSoft })),
+			},
+			OnClick: func() {
+				if spec.st.CollapsedDirs[dirKey] {
+					delete(spec.st.CollapsedDirs, dirKey)
+				} else {
+					spec.st.CollapsedDirs[dirKey] = true
+				}
+				a.signals.Notify(kit.DomainPanel)
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					chevronColor := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
+					anim.RotatingChevron(expMemo.Get, 11, chevronColor, 0, false).Style(
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							return s.GroupHover(s.TextColor(cur.InkMuted))
+						}),
+					)
+					ui.Icon(func() *ui.SVG {
+						if expMemo.Get() {
+							return icons.FolderOpen
+						}
+						return icons.Folder
+					}).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(func() s.Color {
+						if expMemo.Get() {
+							return pal.Get().Accent.Alpha(0.80)
+						}
+						return pal.Get().InkFaint
 					}))
-				ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-					gitDiffStatRow(n.Added, n.Removed, true)
-					ui.Box().Style(s.Width(18), s.NoShrink(true))
+					ui.Text(n.Name).Style(s.FontSize(12.5), s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
+						}))
+					ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+						gitDiffStatRow(n.Added, n.Removed, true)
+						ui.Box().Style(s.Width(18), s.NoShrink(true))
+					})
 				})
-			})
-		})
-		row.OnClick(func() {
-			if spec.st.CollapsedDirs[dirKey] {
-				delete(spec.st.CollapsedDirs, dirKey)
-			} else {
-				spec.st.CollapsedDirs[dirKey] = true
-			}
-			a.signals.Notify(kit.DomainPanel)
+			},
 		})
 		ui.Show(expMemo.Get, func() {
 			childSpec := spec

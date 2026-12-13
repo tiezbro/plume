@@ -8,6 +8,7 @@ import (
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -25,22 +26,6 @@ func buildProjectScopeButton(st *stateext.HubState, sig *HubSignals, spec KindHe
 		return nil
 	}
 	menuOpenFn := func() bool { return sig.OpenMenu.Get() == "project" }
-	btn := ui.ButtonBase().Key("market-project-scope").Ref(&st.Market.ProjectMenuAnchor).Style(
-		s.Height(theme.HeightForm), s.MaxWidth(240), s.Padding(0, theme.Space12),
-		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent), s.BorderWidth(1),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.BorderColor(cur.Line),
-				s.Hover(s.Background(cur.CardHover)),
-				s.When(menuOpenFn, s.Background(cur.CardHover)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(labelReader(spec.PersonalLabel))
-	btn.OnClick(func() {
-		st.Market.ToggleMenu("project")
-		sig.SyncFromState()
-	})
 	type scopeSnap struct {
 		label  string
 		isProj bool
@@ -53,18 +38,33 @@ func buildProjectScopeButton(st *stateext.HubState, sig *HubSignals, spec KindHe
 		}
 		return scopeSnap{label: readLabel(spec.PersonalLabel), isProj: false}
 	})
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-			ui.DynamicOn(func() bool { return scopeMemo.Get().isProj }, func(isProj bool) {
-				ic := icons.Monitor
-				if isProj {
-					ic = icons.Folder
-				}
-				ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(inkMuted), s.NoShrink(true))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:      "market-project-scope",
+		Label:    labelReader(spec.PersonalLabel),
+		Ref:      &st.Market.ProjectMenuAnchor,
+		Tone:     primitive.ToneOutline,
+		Radius:   primitive.RadiusBtn,
+		Height:   theme.HeightForm,
+		MaxWidth: 240,
+		Padding:  s.Padding(0, theme.Space12),
+		Active:   menuOpenFn,
+		OnClick: func() {
+			st.Market.ToggleMenu("project")
+			sig.SyncFromState()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+				ui.DynamicOn(func() bool { return scopeMemo.Get().isProj }, func(isProj bool) {
+					ic := icons.Monitor
+					if isProj {
+						ic = icons.Folder
+					}
+					ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(inkMuted), s.NoShrink(true))
+				})
+				ui.Text(func() string { return scopeMemo.Get().label }).Style(s.FontSize(marketFontLabel), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				action.DropdownChevron("market-project-chev", menuOpenFn, 13, inkFaint)
 			})
-			ui.Text(func() string { return scopeMemo.Get().label }).Style(s.FontSize(marketFontLabel), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			action.DropdownChevron("market-project-chev", menuOpenFn, 13, inkFaint)
-		})
+		},
 	})
 
 	overlay.PopoverHost(menuOpenFn, overlay.PopoverHostOptions{}, func() {
@@ -133,28 +133,27 @@ func buildDarkMenuButton(
 	r := theme.Reader()
 	shellCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })
 	shellSoft := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell.Alpha(0.75) })
-	btn := ui.ButtonBase().Key(key).Ref(anchorRef).Style(
-		s.Height(theme.HeightLG), s.Padding(0, theme.Space16), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(cur.Ink),
-				s.Hover(s.Background(cur.Ink.Alpha(0.88))),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(labelFn)
-	btn.OnClick(func() {
-		st.Market.ToggleMenu(menuID)
-		sig.SyncFromState()
-	})
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-			ui.Icon(icons.Plus).Style(s.Width(14), s.Height(14), s.TextColor(shellCol), s.NoShrink(true))
-			ui.Text(labelFn).Style(s.FontSize(marketFontLabel), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(shellCol), s.SingleLine(true))
-			if showChevron {
-				action.DropdownChevron(key+"-chev", func() bool { return sig.OpenMenu.Get() == menuID }, 13, shellSoft)
-			}
-		})
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     key,
+		Label:   labelFn,
+		Ref:     anchorRef,
+		Tone:    primitive.TonePrimary,
+		Radius:  primitive.RadiusBtn,
+		Height:  theme.HeightLG,
+		Padding: s.Padding(0, theme.Space16),
+		OnClick: func() {
+			st.Market.ToggleMenu(menuID)
+			sig.SyncFromState()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+				ui.Icon(icons.Plus).Style(s.Width(14), s.Height(14), s.TextColor(shellCol), s.NoShrink(true))
+				ui.Text(labelFn).Style(s.FontSize(marketFontLabel), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(shellCol), s.SingleLine(true))
+				if showChevron {
+					action.DropdownChevron(key+"-chev", func() bool { return sig.OpenMenu.Get() == menuID }, 13, shellSoft)
+				}
+			})
+		},
 	})
 	overlay.Popover(overlay.PopoverSpec{
 		Key: key + "-popover", Open: func() bool { return sig.OpenMenu.Get() == menuID }, Anchor: *anchorRef,

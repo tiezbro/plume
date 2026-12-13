@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -35,8 +36,6 @@ func (a *view) thinkingModelAndOptions(cp *state.ChatPane) ([]kit.ThinkingOption
 
 // buildThinkingTriggerFor 为指定 ChatPane 画输入框右侧与模型选择器成对的推理强度按钮。
 func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
-	controlCursor := theme.ControlCursor()
-
 	ui.Show(func() bool {
 		_ = a.signals.Watch(kit.DomainSettings)
 		return a.hasModels()
@@ -75,111 +74,118 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 		})
 		activeHover := ui.NewMemo(func() bool { return snapMemo.Get().menuOpen || hoveredSig.Get() })
 
-		attrs := []s.Attr{
-			s.NoShrink(true), s.Cursor(controlCursor), theme.HoverOf(pal),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				bg := s.Transparent
-				if activeHover.Get() {
-					bg = cur.CardHover
-				}
-				return s.Of(s.Radius(cur.RBtn), s.Background(bg))
-			}),
-		}
-		if iconOnly {
-			attrs = append(attrs, s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center))
-		} else {
-			attrs = append(attrs, s.Height(28), s.Padding(0, 6), s.Gap(3), s.Align(s.Center))
-		}
-
-		btn := ui.ButtonBase().Key(paneScopedKey(cp, "thinking-btn")).Style(attrs...).
-			Label(func() string { return snapMemo.Get().tip }).
-			Tooltip(func() string { return snapMemo.Get().tip }).
-			OnHover(hoveredSig.Set)
-		if cp != nil {
-			cp.ThinkingBtnHandle = btn
-		}
-
 		roll := anim.VerticalRollTransition()
-		btn.Children(func() {
-			textCol := func() s.Color {
-				cur := pal.Get()
-				if activeHover.Get() {
-					return cur.Ink
-				}
-				return cur.InkMuted
-			}
-			iconCol := func() s.Color {
-				cur := pal.Get()
-				if activeHover.Get() {
-					return cur.Ink
-				}
-				return cur.Icon
-			}
-			ui.Box().Style(s.TextColor(iconCol), s.NoShrink(true)).Children(func() {
-				kit.AnimatedIcon(paneScopedKey(cp, "effort-brain"), icons.Brain, 14, s.Color{}, activeHover)
-			})
-			if !iconOnly {
-				lastScope := ui.Untrack(scopeMemo.Get)
-				lastOptLabel := ui.Untrack(snapMemo.Get).optLabel
-				slotMounted := false
-				ui.Watch(snapMemo.Get, func(sn, _ triggerSnap) {
-					if scopeMemo.Peek() == lastScope {
-						lastOptLabel = sn.optLabel
+		spec := primitive.ClickableBoxSpec{
+			Key:        paneScopedKey(cp, "thinking-btn"),
+			Label:      func() string { return snapMemo.Get().tip },
+			Tooltip:    func() string { return snapMemo.Get().tip },
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			Height:     28,
+			ShrinkZero: true,
+			OnHover:    hoveredSig.Set,
+			ExtraStyle: []s.Attr{
+				theme.HoverOf(pal),
+				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+					bg := s.Transparent
+					if activeHover.Get() {
+						bg = cur.CardHover
 					}
+					return s.Background(bg)
+				}),
+			},
+			OnClick: func() {
+				if ps == nil {
+					return
+				}
+				open := !snapMemo.Peek().menuOpen
+				// 因为左右分屏与独立副窗思考档位弹层互不干扰，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
+				ps.CloseTransientPopovers()
+				if open {
+					_, idx := a.thinkingModelAndOptions(cp)
+					ps.ThinkingOpen = true
+					ps.ThinkingHelpOpen = false
+					win.SetAnchorPane(cp)
+					ps.ThinkingSliderVal = float64(idx)
+				} else if win != nil && win.AnchorPaneID == ps.PaneID {
+					win.ClearAnchorPane()
+				}
+				ps.SyncThinkingSignals()
+			},
+			Children: func(_ primitive.InteractiveState) {
+				textCol := func() s.Color {
+					cur := pal.Get()
+					if activeHover.Get() {
+						return cur.Ink
+					}
+					return cur.InkMuted
+				}
+				iconCol := func() s.Color {
+					cur := pal.Get()
+					if activeHover.Get() {
+						return cur.Ink
+					}
+					return cur.Icon
+				}
+				ui.Box().Style(s.TextColor(iconCol), s.NoShrink(true)).Children(func() {
+					kit.AnimatedIcon(paneScopedKey(cp, "effort-brain"), icons.Brain, 14, s.Color{}, activeHover)
 				})
-				fadeSpec := ui.Animation{Duration: 110 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true}
-				ui.DynamicOn(scopeMemo.Get, func(scope string) {
-					curLabel := ui.Untrack(snapMemo.Get).optLabel
-					fadeCross := slotMounted && scope != lastScope && curLabel != lastOptLabel && !ui.Untrack(readRed)
-					slotMounted, lastScope, lastOptLabel = true, scope, curLabel
-					slot := ui.Box().Key(paneScopedKey(cp, "effort-trigger-slot:"+scope)).Style(
-						s.Height(22), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
-					)
-					if fadeCross {
-						fadeAnim := ui.NewAnimated(float32(0.25), fadeSpec)
-						fadeAnim.Animate(1, fadeSpec)
-						slot.Style(ui.LiveOpacity(fadeAnim))
-					}
-					slot.Children(func() {
-						ui.DynamicOn(func() string { return snapMemo.Get().optVal }, func(val string) {
-							lblBox := ui.Box().Key(paneScopedKey(cp, "effort-trigger-label-"+val))
-							if !ui.Untrack(readRed) {
-								theme.ApplyMotion(lblBox, roll)
-							}
-							lblBox.Children(func() {
-								ui.Text(func() string { return snapMemo.Get().optLabel }).Style(
-									s.FontSize(theme.FontControl), s.FontWeight(theme.WeightRegular), s.TextColor(textCol), s.SingleLine(true),
-								)
+				if !iconOnly {
+					lastScope := ui.Untrack(scopeMemo.Get)
+					lastOptLabel := ui.Untrack(snapMemo.Get).optLabel
+					slotMounted := false
+					ui.Watch(snapMemo.Get, func(sn, _ triggerSnap) {
+						if scopeMemo.Peek() == lastScope {
+							lastOptLabel = sn.optLabel
+						}
+					})
+					fadeSpec := ui.Animation{Duration: 110 * time.Millisecond, Ease: anim.EasePlumeOut, NonMotion: true}
+					ui.DynamicOn(scopeMemo.Get, func(scope string) {
+						curLabel := ui.Untrack(snapMemo.Get).optLabel
+						fadeCross := slotMounted && scope != lastScope && curLabel != lastOptLabel && !ui.Untrack(readRed)
+						slotMounted, lastScope, lastOptLabel = true, scope, curLabel
+						slot := ui.Box().Key(paneScopedKey(cp, "effort-trigger-slot:"+scope)).Style(
+							s.Height(22), s.Justify(s.Center), s.Align(s.Center), s.Overflow(s.Clip),
+						)
+						if fadeCross {
+							fadeAnim := ui.NewAnimated(float32(0.25), fadeSpec)
+							fadeAnim.Animate(1, fadeSpec)
+							slot.Style(ui.LiveOpacity(fadeAnim))
+						}
+						slot.Children(func() {
+							ui.DynamicOn(func() string { return snapMemo.Get().optVal }, func(val string) {
+								lblBox := ui.Box().Key(paneScopedKey(cp, "effort-trigger-label-"+val))
+								if !ui.Untrack(readRed) {
+									theme.ApplyMotion(lblBox, roll)
+								}
+								lblBox.Children(func() {
+									ui.Text(func() string { return snapMemo.Get().optLabel }).Style(
+										s.FontSize(theme.FontControl), s.FontWeight(theme.WeightRegular), s.TextColor(textCol), s.SingleLine(true),
+									)
+								})
 							})
 						})
 					})
-				})
-				kit.DropdownChevron(
-					paneScopedKey(cp, "effort-chev"),
-					func() bool { return snapMemo.Get().menuOpen },
-					12,
-					theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.IconMuted }),
-				)
-			}
-		})
-		btn.OnClick(func() {
-			if ps == nil {
-				return
-			}
-			open := !snapMemo.Peek().menuOpen
-			// 因为左右分屏与独立副窗思考档位弹层互不干扰，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
-			ps.CloseTransientPopovers()
-			if open {
-				_, idx := a.thinkingModelAndOptions(cp)
-				ps.ThinkingOpen = true
-				ps.ThinkingHelpOpen = false
-				win.SetAnchorPane(cp)
-				ps.ThinkingSliderVal = float64(idx)
-			} else if win != nil && win.AnchorPaneID == ps.PaneID {
-				win.ClearAnchorPane()
-			}
-			ps.SyncThinkingSignals()
-		})
+					kit.DropdownChevron(
+						paneScopedKey(cp, "effort-chev"),
+						func() bool { return snapMemo.Get().menuOpen },
+						12,
+						theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.IconMuted }),
+					)
+				}
+			},
+		}
+		if iconOnly {
+			spec.Width = 28
+			spec.Justify = s.Center
+		} else {
+			spec.Padding = s.Padding(0, 6)
+			spec.Gap = 3
+		}
+		btn := primitive.ClickableBox(spec)
+		if cp != nil {
+			cp.ThinkingBtnHandle = btn
+		}
 	})
 }
 

@@ -12,7 +12,9 @@ import (
 	stateext "plume/internal/app/state/extensions"
 	coremarket "plume/internal/core/commands/market"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
@@ -142,49 +144,50 @@ func buildDetailStewardSection(st *stateext.HubState, sig *HubSignals, entry cor
 }
 
 func buildStewardSwitch(key string, labelFn func() string, checkedFn, disabledFn func() bool, onToggle func()) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
-	track := ui.ButtonBase().Key(key).Style(
-		style.Width(38), style.Height(22), style.Padding(3), style.Radius(11),
-		theme.StyleOf(r, func(cur theme.Palette) style.Attr {
-			checked := checkedFn()
-			disabled := disabledFn()
-			bg := cur.Line
-			if checked {
-				bg = cur.Warning
-			}
-			parts := []style.Attr{style.Background(bg), theme.HoverAttr(cur.Animating)}
-			if !disabled {
-				parts = append(parts, style.Cursor(controlCursor()), style.Hover(style.Background(bg.Alpha(0.86))))
-			} else {
-				parts = append(parts, style.Opacity(0.42), style.Cursor(style.CursorDefault))
-			}
-			return style.Of(parts...)
-		}),
-	).Label(labelFn).Disabled(disabledFn)
-	if onToggle != nil {
-		track.OnClick(func() {
-			if !ui.Untrack(disabledFn) {
-				onToggle()
-			}
-		})
-	}
-	track.Children(func() {
-		ui.Row().Style(
-			style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center),
-			style.Dynamic(func() style.Attr {
-				if checkedFn() {
-					return style.Justify(style.End)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:          key,
+		Label:        labelFn,
+		Tone:         primitive.ToneBare,
+		CustomRadius: 11,
+		Width:        38,
+		Height:       22,
+		Padding:      style.Padding(3),
+		Disabled:     disabledFn,
+		ExtraStyle: []style.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) style.Attr {
+				checked := checkedFn()
+				disabled := disabledFn()
+				bg := cur.Line
+				if checked {
+					bg = cur.Warning
 				}
-				return style.Justify(style.Start)
+				parts := []style.Attr{style.Background(bg), theme.HoverAttr(cur.Animating)}
+				if !disabled {
+					parts = append(parts, style.Hover(style.Background(bg.Alpha(0.86))))
+				} else {
+					parts = append(parts, style.Opacity(0.42))
+				}
+				return style.Of(parts...)
 			}),
-		).Children(func() {
-			ui.Box().Style(
-				style.Width(16), style.Height(16), style.Radius(8),
-				style.Background(theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.Shell })),
-			)
-		})
+		},
+		OnClick: onToggle,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(
+				style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center),
+				style.Dynamic(func() style.Attr {
+					if checkedFn() {
+						return style.Justify(style.End)
+					}
+					return style.Justify(style.Start)
+				}),
+			).Children(func() {
+				ui.Box().Style(
+					style.Width(16), style.Height(16), style.Radius(8),
+					style.Background(theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.Shell })),
+				)
+			})
+		},
 	})
 }
 
@@ -306,8 +309,6 @@ func SafeReadmeImageLoader(pluginDir string) func(rawURL string) (ui.ImageSource
 }
 
 func buildDetailPromptsSection(entry coremarket.Entry, onTry func(string)) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.InkMuted })
@@ -319,22 +320,26 @@ func buildDetailPromptsSection(entry coremarket.Entry, onTry func(string)) {
 			if promptText == "" {
 				continue
 			}
-			btn := ui.ButtonBase().Key(fmt.Sprintf("market-detail-prompt-%s-%d", entry.ID, i)).Style(
-				style.Width(style.Fill), style.Padding(theme.Space10, theme.Space12+2),
-				style.Cursor(controlCursor), style.BorderWidth(1),
-				theme.StyleOf(r, func(cur theme.Palette) style.Attr {
-					return style.Of(
-						style.Radius(cur.RBtn), style.Background(cur.Card), style.BorderColor(cur.LineSoft),
-						style.Hover(style.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
-					)
-				}),
-			).Label(promptText)
-			btn.OnClick(func() { onTry(promptText) })
-			btn.Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-					ui.Icon(icons.Sparkles).Style(style.Width(14), style.Height(14), style.TextColor(accent), style.NoShrink(true))
-					ui.Text(promptText).Style(style.FontSize(marketFontLabel), style.TextColor(ink), style.Grow(1), style.MinWidth(0))
-				})
+			action.CardSurface(primitive.ClickableBoxSpec{
+				Key:       fmt.Sprintf("market-detail-prompt-%s-%d", entry.ID, i),
+				Label:     func() string { return promptText },
+				Tone:      primitive.ToneCard,
+				Radius:    primitive.RadiusBtn,
+				FillWidth: true,
+				Align:     style.Center,
+				Padding:   style.Padding(theme.Space10, theme.Space12+2),
+				ExtraStyle: []style.Attr{
+					theme.StyleOf(r, func(cur theme.Palette) style.Attr {
+						return style.BorderColor(cur.LineSoft)
+					}),
+				},
+				OnClick: func() { onTry(promptText) },
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+						ui.Icon(icons.Sparkles).Style(style.Width(14), style.Height(14), style.TextColor(accent), style.NoShrink(true))
+						ui.Text(promptText).Style(style.FontSize(marketFontLabel), style.TextColor(ink), style.Grow(1), style.MinWidth(0))
+					})
+				},
 			})
 		}
 	})

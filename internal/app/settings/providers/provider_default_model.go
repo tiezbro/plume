@@ -14,6 +14,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -78,32 +79,43 @@ func (a *view) buildProviderTestButton(
 			tip = fmt.Sprintf("%s · %s", m.CommonCancel(), run.target)
 		}
 		tickSig := a.settings.SettingsModels.EnsureTestElapsedTick()
-		btn := ui.ButtonBase().Key(key).Style(
-			s.Height(theme.HeightForm), s.Padding(0, theme.Space12),
-			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RBtn), s.Background(cur.Accent.Alpha(0.08)), s.BorderColor(cur.Accent.Alpha(0.35)),
-					s.Hover(s.Background(cur.Accent.Alpha(0.13))),
-					s.Pressed(s.Background(cur.Accent.Alpha(0.18))),
-					theme.HoverAttr(cur.Animating),
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     key,
+			Label:   func() string { return m.ProviderTesting() },
+			Tooltip: func() string { return tip },
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusBtn,
+			Height:  theme.HeightForm,
+			Padding: s.Padding(0, theme.Space12),
+			Gap:     theme.Space6,
+			Justify: s.Center,
+			Align:   s.Center,
+			ExtraStyle: []s.Attr{
+				s.BorderWidth(1),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(
+						s.Background(cur.Accent.Alpha(0.08)), s.BorderColor(cur.Accent.Alpha(0.35)),
+						s.Hover(s.Background(cur.Accent.Alpha(0.13))),
+						s.Pressed(s.Background(cur.Accent.Alpha(0.18))),
+						theme.HoverAttr(cur.Animating),
+					)
+				}),
+			},
+			OnClick: func() { a.cancelProviderTest(providerID, "") },
+			Children: func(_ primitive.InteractiveState) {
+				a.drawActionSpinner(13, r.Peek().Accent)
+				ui.Text(func() string {
+					_ = tickSig.Get()
+					if elapsed := a.providerTestElapsedSeconds(a.activeTestRun(providerID, "")); elapsed > 0 {
+						return fmt.Sprintf("%s %ds", m.ProviderTesting(), elapsed)
+					}
+					return m.ProviderTesting()
+				}).Style(
+					s.FontFeatures("tnum"), s.FontSize(theme.FontControl),
+					s.FontWeight(theme.WeightMedium), s.TextColor(accent), s.SingleLine(true),
 				)
-			}),
-		).Label(m.ProviderTesting()).Tooltip(tip)
-		btn.Children(func() {
-			a.drawActionSpinner(13, r.Peek().Accent)
-			ui.Text(func() string {
-				_ = tickSig.Get()
-				if elapsed := a.providerTestElapsedSeconds(a.activeTestRun(providerID, "")); elapsed > 0 {
-					return fmt.Sprintf("%s %ds", m.ProviderTesting(), elapsed)
-				}
-				return m.ProviderTesting()
-			}).Style(
-				s.FontFeatures("tnum"), s.FontSize(theme.FontControl),
-				s.FontWeight(theme.WeightMedium), s.TextColor(accent), s.SingleLine(true),
-			)
+			},
 		})
-		btn.OnClick(func() { a.cancelProviderTest(providerID, "") })
 	case hasRes && !res.OK:
 		action.Button(action.ButtonSpec{
 			Key:     key,
@@ -120,26 +132,37 @@ func (a *view) buildProviderTestButton(
 			lbl = fmt.Sprintf("%dms", res.LatencyMs)
 			tip = fmt.Sprintf("%s · %d ms", res.Message, res.LatencyMs)
 		}
-		btn := ui.ButtonBase().Key(key).Style(
-			s.Height(theme.HeightForm), s.Padding(0, theme.Space12),
-			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RBtn), s.Background(cur.Ok.Alpha(0.10)), s.BorderColor(cur.Ok.Alpha(0.35)),
-					s.Hover(s.Background(cur.Ok.Alpha(0.15))),
-					s.Pressed(s.Background(cur.Ok.Alpha(0.20))),
-					theme.HoverAttr(cur.Animating),
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     key,
+			Label:   func() string { return m.ProviderTest() },
+			Tooltip: func() string { return tip },
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusBtn,
+			Height:  theme.HeightForm,
+			Padding: s.Padding(0, theme.Space12),
+			Gap:     theme.Space6,
+			Justify: s.Center,
+			Align:   s.Center,
+			ExtraStyle: []s.Attr{
+				s.BorderWidth(1),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(
+						s.Background(cur.Ok.Alpha(0.10)), s.BorderColor(cur.Ok.Alpha(0.35)),
+						s.Hover(s.Background(cur.Ok.Alpha(0.15))),
+						s.Pressed(s.Background(cur.Ok.Alpha(0.20))),
+						theme.HoverAttr(cur.Animating),
+					)
+				}),
+			},
+			OnClick: triggerTest,
+			Children: func(_ primitive.InteractiveState) {
+				ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(okColor), s.NoShrink(true))
+				ui.Text(lbl).Style(
+					s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(theme.FontCaption),
+					s.FontWeight(theme.WeightMedium), s.TextColor(okColor), s.SingleLine(true),
 				)
-			}),
-		).Label(m.ProviderTest()).Tooltip(tip)
-		btn.Children(func() {
-			ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(okColor), s.NoShrink(true))
-			ui.Text(lbl).Style(
-				s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(theme.FontCaption),
-				s.FontWeight(theme.WeightMedium), s.TextColor(okColor), s.SingleLine(true),
-			)
+			},
 		})
-		btn.OnClick(triggerTest)
 	default:
 		action.Button(action.ButtonSpec{
 			Key:     key,
@@ -232,20 +255,29 @@ func (a *view) buildModelTestButton(
 		return
 	}
 	r := theme.Reader()
-	btn := ui.ButtonBase().Key(key).Style(
-		s.Width(theme.HeightCompact), s.Height(theme.HeightCompact),
-		s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RSM), s.Background(cur.Accent.Alpha(0.08)),
-				s.Hover(s.Background(cur.Accent.Alpha(0.13))),
-				s.Pressed(s.Background(cur.Accent.Alpha(0.18))),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(m.CommonCancel() + " " + modelID).Tooltip(m.CommonCancel())
-	btn.Children(func() {
-		a.drawActionSpinner(12, r.Peek().Accent)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     key,
+		Label:   func() string { return m.CommonCancel() + " " + modelID },
+		Tooltip: func() string { return m.CommonCancel() },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Width:   theme.HeightCompact,
+		Height:  theme.HeightCompact,
+		Justify: s.Center,
+		Align:   s.Center,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.Background(cur.Accent.Alpha(0.08)),
+					s.Hover(s.Background(cur.Accent.Alpha(0.13))),
+					s.Pressed(s.Background(cur.Accent.Alpha(0.18))),
+					theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() { a.cancelProviderTest(providerID, modelID) },
+		Children: func(_ primitive.InteractiveState) {
+			a.drawActionSpinner(12, r.Peek().Accent)
+		},
 	})
-	btn.OnClick(func() { a.cancelProviderTest(providerID, modelID) })
 }

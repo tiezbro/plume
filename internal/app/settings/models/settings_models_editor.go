@@ -14,6 +14,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -126,8 +127,6 @@ func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
 }
 
 func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	st := &a.settings.SettingsModels
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -207,29 +206,33 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 					Label(m.ProviderRename()).Ref(&st.RenameH).AutoFocus()
 			}, func() {
 				ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center)).Children(func() {
-					nameBtn := ui.ButtonBase().Key("provider-name-btn-"+providerID).Style(
-						s.Padding(2, 6, 2, 0),
-						s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
-						s.Justify(s.Start), s.Cursor(controlCursor), s.Background(s.Transparent),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-						}),
-					).Label(m.ProviderRename()).Tooltip(m.ProviderRename())
-					nameBtn.Children(func() {
-						ui.Text(func() string {
-							_ = a.signals.Watch(kit.DomainSettings)
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:     "provider-name-btn-" + providerID,
+						Label:   func() string { return m.ProviderRename() },
+						Tooltip: func() string { return m.ProviderRename() },
+						Tone:    primitive.ToneGhost,
+						Radius:  primitive.RadiusSM,
+						Padding: s.Padding(2, 6, 2, 0),
+						Justify: s.Start,
+						ExtraStyle: []s.Attr{
+							s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
+						},
+						OnClick: func() {
 							if cur := a.findDisplayProvider(providerID); cur != nil {
-								return cur.Name
+								st.DraftName = cur.Name
 							}
-							return ""
-						}).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-					})
-					nameBtn.OnClick(func() {
-						if cur := a.findDisplayProvider(providerID); cur != nil {
-							st.DraftName = cur.Name
-						}
-						st.Renaming = true
-						a.signals.Notify(kit.DomainSettings)
+							st.Renaming = true
+							a.signals.Notify(kit.DomainSettings)
+						},
+						Children: func(_ primitive.InteractiveState) {
+							ui.Text(func() string {
+								_ = a.signals.Watch(kit.DomainSettings)
+								if cur := a.findDisplayProvider(providerID); cur != nil {
+									return cur.Name
+								}
+								return ""
+							}).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+						},
 					})
 				})
 			})

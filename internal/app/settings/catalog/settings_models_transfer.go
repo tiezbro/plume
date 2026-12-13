@@ -15,6 +15,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -163,83 +164,91 @@ func buildProviderImportRow(entry transfer.ProviderImportEntry, d *state.Provide
 		_ = selRev.Get()
 		return d.Selected[id]
 	})
-	row := ui.ButtonBase().Key("pimp-row-"+id).Style(
-		s.Width(s.Fill), s.Padding(theme.Space10), s.Gap(theme.Space10),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg, border, hoverBg := cur.Card, cur.Line, cur.CardHover.Alpha(0.4)
-			if isChecked.Get() {
-				bg, border, hoverBg = cur.Accent.Alpha(0.04), cur.Accent.Alpha(0.4), cur.Accent.Alpha(0.04)
-			}
-			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.BorderColor(border), s.Hover(s.Background(hoverBg)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(entry.Provider.Name).Checked(isChecked)
-	row.Children(func() {
-		ui.Show(isChecked, func() {
-			ui.Icon(icons.CheckSquare).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })))
-		}, func() {
-			ui.Icon(icons.Square).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(inkFaint))
-		})
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
-				ui.Text(entry.Provider.Name).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.SingleLine(true), s.MinWidth(0))
-				badgeTxt, badgeTone := m.ProviderTransferBadgeAdd(), display.BadgeNeutral
-				if entry.Action == "replace" {
-					badgeTxt, badgeTone = m.ProviderTransferBadgeReplace(), display.BadgeInfo
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:      "pimp-row-" + id,
+		Label:    func() string { return entry.Provider.Name },
+		Tone:     primitive.ToneBare,
+		Radius:   primitive.RadiusBtn,
+		Padding:  s.Padding(theme.Space10),
+		Gap:      theme.Space10,
+		Selected: isChecked.Get,
+		ExtraStyle: []s.Attr{
+			s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				bg, border, hoverBg := cur.Card, cur.Line, cur.CardHover.Alpha(0.4)
+				if isChecked.Get() {
+					bg, border, hoverBg = cur.Accent.Alpha(0.04), cur.Accent.Alpha(0.4), cur.Accent.Alpha(0.04)
 				}
-				display.Badge(display.BadgeSpec{
-					Text:     func() string { return badgeTxt },
-					Tone:     badgeTone,
-					FontSize: theme.FontMicro,
-				})
+				return s.Of(s.Background(bg), s.BorderColor(border), s.Hover(s.Background(hoverBg)), theme.HoverAttr(cur.Animating))
+			}),
+		},
+		OnClick: func() {
+			if d.Selected == nil {
+				d.Selected = map[string]bool{}
+			}
+			if d.Selected[id] {
+				delete(d.Selected, id)
+			} else {
+				d.Selected[id] = true
+			}
+			if onToggle != nil {
+				onToggle()
+			}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Show(isChecked, func() {
+				ui.Icon(icons.CheckSquare).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })))
+			}, func() {
+				ui.Icon(icons.Square).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(inkFaint))
 			})
-			ui.Text(entry.Provider.BaseURL).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(inkFaint), s.SingleLine(true), s.MinWidth(0))
-			if entry.KeepsLocalKey && entry.HostChanged {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space4), s.Align(s.Center)).Children(func() {
-					ui.Icon(icons.TriangleAlert).Style(s.Width(12), s.Height(12), s.TextColor(warning), s.NoShrink(true))
-					ui.Text(m.ProviderTransferKeyKeptHostChanged()).Style(
-						s.FontSize(theme.FontCaption), s.TextColor(warning), s.MaxLines(2), s.Grow(1), s.MinWidth(0),
-					)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
+					ui.Text(entry.Provider.Name).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.SingleLine(true), s.MinWidth(0))
+					badgeTxt, badgeTone := m.ProviderTransferBadgeAdd(), display.BadgeNeutral
+					if entry.Action == "replace" {
+						badgeTxt, badgeTone = m.ProviderTransferBadgeReplace(), display.BadgeInfo
+					}
+					display.Badge(display.BadgeSpec{
+						Text:     func() string { return badgeTxt },
+						Tone:     badgeTone,
+						FontSize: theme.FontMicro,
+					})
 				})
+				ui.Text(entry.Provider.BaseURL).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(inkFaint), s.SingleLine(true), s.MinWidth(0))
+				if entry.KeepsLocalKey && entry.HostChanged {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space4), s.Align(s.Center)).Children(func() {
+						ui.Icon(icons.TriangleAlert).Style(s.Width(12), s.Height(12), s.TextColor(warning), s.NoShrink(true))
+						ui.Text(m.ProviderTransferKeyKeptHostChanged()).Style(
+							s.FontSize(theme.FontCaption), s.TextColor(warning), s.MaxLines(2), s.Grow(1), s.MinWidth(0),
+						)
+					})
+				}
+			})
+			ui.Box().Style(s.Padding(theme.Space2, theme.Space6), s.NoShrink(true), theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Radius(cur.RXS), s.Background(cur.Shell))
+			})).Children(func() {
+				ui.Text(m.ProviderTransferModelCount(entry.ModelCount)).Style(
+					s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true),
+				)
+			})
+			// 三种状态，因为「文件里没有 key」有两种意思：沿用本机的，或导入后要自己填。
+			keyTip := m.ProviderTransferKeyMissing()
+			keyColFn := func(cur theme.Palette) s.Color { return cur.Danger }
+			switch {
+			case entry.HasAPIKey:
+				keyTip = m.ProviderTransferKeyIncluded()
+				keyColFn = func(cur theme.Palette) s.Color { return cur.Ok }
+			case entry.KeepsLocalKey:
+				keyTip = m.ProviderTransferKeyKept()
+				keyColFn = func(cur theme.Palette) s.Color { return cur.InkFaint }
+				if entry.HostChanged {
+					keyTip = m.ProviderTransferKeyKeptHostChanged()
+					keyColFn = func(cur theme.Palette) s.Color { return cur.Warning }
+				}
 			}
-		})
-		ui.Box().Style(s.Padding(theme.Space2, theme.Space6), s.NoShrink(true), theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RXS), s.Background(cur.Shell))
-		})).Children(func() {
-			ui.Text(m.ProviderTransferModelCount(entry.ModelCount)).Style(
-				s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true),
-			)
-		})
-		// 三种状态，因为「文件里没有 key」有两种意思：沿用本机的，或导入后要自己填。
-		keyTip := m.ProviderTransferKeyMissing()
-		keyColFn := func(cur theme.Palette) s.Color { return cur.Danger }
-		switch {
-		case entry.HasAPIKey:
-			keyTip = m.ProviderTransferKeyIncluded()
-			keyColFn = func(cur theme.Palette) s.Color { return cur.Ok }
-		case entry.KeepsLocalKey:
-			keyTip = m.ProviderTransferKeyKept()
-			keyColFn = func(cur theme.Palette) s.Color { return cur.InkFaint }
-			if entry.HostChanged {
-				keyTip = m.ProviderTransferKeyKeptHostChanged()
-				keyColFn = func(cur theme.Palette) s.Color { return cur.Warning }
-			}
-		}
-		ui.Box().Style(s.NoShrink(true)).Label(keyTip).Tooltip(keyTip).Children(func() {
-			ui.Icon(icons.Lock).Style(s.Width(14), s.Height(14), s.TextColor(theme.ColorOf(r, keyColFn)))
-		})
-	})
-	row.OnClick(func() {
-		if d.Selected == nil {
-			d.Selected = map[string]bool{}
-		}
-		if d.Selected[id] {
-			delete(d.Selected, id)
-		} else {
-			d.Selected[id] = true
-		}
-		if onToggle != nil {
-			onToggle()
-		}
+			ui.Box().Style(s.NoShrink(true)).Label(keyTip).Tooltip(keyTip).Children(func() {
+				ui.Icon(icons.Lock).Style(s.Width(14), s.Height(14), s.TextColor(theme.ColorOf(r, keyColFn)))
+			})
+		},
 	})
 }

@@ -17,6 +17,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/modelpicker"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/codeview"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/theme"
@@ -319,26 +320,33 @@ func (a *view) buildToolCardFileHeader(key, shownPath, openPath, copyText string
 
 func (a *view) buildToolPathHeader(key, shownPath, openPath string, m locales.Messages) {
 	pal := theme.Reader()
-	btn := ui.ButtonBase().Key(key).Style(
-		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(22), s.Padding(0, 5),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Shrink(1), s.MinWidth(0), s.Background(s.Transparent),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			hoverBg := cur.Ink.Alpha(theme.Lerp(0.06, 0.10, cur.DarkMix))
-			return s.Of(
-				s.Radius(cur.RSM),
-				s.TextColor(cur.InkMuted),
-				s.Hover(s.Background(hoverBg), s.TextColor(cur.Ink)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(m.ToolOpenFileLabel(shownPath)).Tooltip(m.ToolOpenInPreviewTooltip())
-	btn.Children(func() {
-		ui.Text(shownPath).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true)).TruncateMiddle()
-	})
-	btn.OnClick(func() {
-		if a.host.OpenFilePreview != nil {
-			a.host.OpenFilePreview(openPath)
-		}
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     key,
+		Label:   func() string { return m.ToolOpenFileLabel(shownPath) },
+		Tooltip: func() string { return m.ToolOpenInPreviewTooltip() },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Height:  22,
+		Padding: s.Padding(0, 5),
+		ExtraStyle: []s.Attr{
+			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Shrink(1), s.MinWidth(0),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				hoverBg := cur.Ink.Alpha(theme.Lerp(0.06, 0.10, cur.DarkMix))
+				return s.Of(
+					s.TextColor(cur.InkMuted),
+					s.Hover(s.Background(hoverBg), s.TextColor(cur.Ink)),
+					theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() {
+			if a.host.OpenFilePreview != nil {
+				a.host.OpenFilePreview(openPath)
+			}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Text(shownPath).Style(s.Font("monospace"), s.FontSize(11.5), s.SingleLine(true)).TruncateMiddle()
+		},
 	})
 }
 

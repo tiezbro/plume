@@ -10,6 +10,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -308,55 +309,56 @@ func buildQuickEntries(
 	for _, item := range entries {
 		entry := item
 		rowKey := keyPrefix + "panel-start-item-" + entry.Key
-		row := ui.ButtonBase().Key(rowKey).Group().Label(entry.Title).Style(
-			s.Width(s.Fill), s.Height(quickRowHeight),
-			s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}),
-			theme.LivePressMotion(),
-		)
+		var tipFn func() string
 		if entry.Description != "" {
-			theme.AttachTooltip(row, entry.Description, theme.TooltipLeft)
+			desc := entry.Description
+			tipFn = func() string { return desc }
 		}
-
-		row.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
-				ui.Box().Style(
-					s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.Of(
-							s.TextColor(cur.Icon), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)),
-							theme.HoverAttr(cur.Animating),
-						)
-					}),
-				).Children(func() {
-					action.AnimatedIconGroup(keyPrefix+"panel-start-ic-"+entry.Key, entry.Icon, 15, s.Color{})
-				})
-				ui.Text(entry.Title).Style(
-					s.FontSize(theme.FontBody), s.FontWeight(theme.WeightRegular),
-					s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-				)
-				if entry.ShortcutHint != "" {
-					ui.Text(entry.ShortcutHint).Style(
-						s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+		action.RowSurface(primitive.ClickableBoxSpec{
+			Key:              rowKey,
+			Label:            func() string { return entry.Title },
+			Tooltip:          tipFn,
+			TooltipPlacement: theme.TooltipLeft,
+			Tone:             primitive.ToneGhost,
+			Radius:           primitive.RadiusBtn,
+			Height:           quickRowHeight,
+			Padding:          s.Padding(0, theme.Space10),
+			ExtraStyle:       []s.Attr{theme.LivePressMotion()},
+			OnClick: func() {
+				if entry.OnClick != nil {
+					entry.OnClick()
+				}
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
+					ui.Box().Style(
+						s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 							return s.Of(
-								s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupPressed(s.TextColor(cur.InkMuted)),
+								s.TextColor(cur.Icon), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)),
 								theme.HoverAttr(cur.Animating),
 							)
 						}),
+					).Children(func() {
+						action.AnimatedIconGroup(keyPrefix+"panel-start-ic-"+entry.Key, entry.Icon, 15, s.Color{})
+					})
+					ui.Text(entry.Title).Style(
+						s.FontSize(theme.FontBody), s.FontWeight(theme.WeightRegular),
+						s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 					)
-				}
-			})
-		})
-		row.OnClick(func() {
-			if entry.OnClick != nil {
-				entry.OnClick()
-			}
+					if entry.ShortcutHint != "" {
+						ui.Text(entry.ShortcutHint).Style(
+							s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupPressed(s.TextColor(cur.InkMuted)),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						)
+					}
+				})
+			},
 		})
 	}
 }
@@ -376,59 +378,52 @@ func buildPluginsRow(
 	})
 	entryLabelFn := func() string { return lblFn().PluginsEntry }
 
-	row := ui.ButtonBase().Key(keyPrefix+"panel-start-plugins-btn").Group().
-		Label(entryLabelFn).Ref(&st.PluginsBtnHandle).Style(
-		s.Width(s.Fill), s.Height(quickRowHeight),
-		s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			bg := s.Transparent
-			if pluginsOpen.Get() {
-				bg = cur.Elevated
-			}
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(bg),
-				s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-		theme.LivePressMotion(),
-	)
-
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
-			ui.Box().Style(
-				s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					col := cur.Icon
-					if pluginsOpen.Get() {
-						col = cur.Ink
-					}
-					return s.Of(s.TextColor(col), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-				}),
-			).Children(func() {
-				action.AnimatedIconGroup(keyPrefix+"panel-start-ic-plugins", icons.Puzzle, 15, s.Color{})
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        keyPrefix + "panel-start-plugins-btn",
+		Label:      entryLabelFn,
+		Tone:       primitive.ToneSubtle,
+		Radius:     primitive.RadiusBtn,
+		Height:     quickRowHeight,
+		Padding:    s.Padding(0, theme.Space10),
+		Active:     pluginsOpen.Get,
+		Ref:        &st.PluginsBtnHandle,
+		ExtraStyle: []s.Attr{theme.LivePressMotion()},
+		OnClick: func() {
+			next := !st.PluginsMenuOpen
+			st.CloseMenus()
+			st.PluginsMenuOpen = next
+			notify()
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
+				ui.Box().Style(
+					s.Width(18), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						col := cur.Icon
+						if pluginsOpen.Get() {
+							col = cur.Ink
+						}
+						return s.Of(s.TextColor(col), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
+					}),
+				).Children(func() {
+					action.AnimatedIconGroup(keyPrefix+"panel-start-ic-plugins", icons.Puzzle, 15, s.Color{})
+				})
+				ui.Text(entryLabelFn).Style(
+					s.FontSize(theme.FontBody), s.FontWeight(theme.WeightRegular),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+					s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+				)
+				ui.Icon(icons.Chevron).Style(
+					s.Width(13), s.Height(13), s.NoShrink(true),
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						col := cur.InkFaint
+						if pluginsOpen.Get() {
+							col = cur.InkMuted
+						}
+						return s.Of(s.TextColor(col), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupPressed(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+					}),
+				)
 			})
-			ui.Text(entryLabelFn).Style(
-				s.FontSize(theme.FontBody), s.FontWeight(theme.WeightRegular),
-				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-			)
-			ui.Icon(icons.Chevron).Style(
-				s.Width(13), s.Height(13), s.NoShrink(true),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					col := cur.InkFaint
-					if pluginsOpen.Get() {
-						col = cur.InkMuted
-					}
-					return s.Of(s.TextColor(col), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupPressed(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
-				}),
-			)
-		})
-	})
-	row.OnClick(func() {
-		next := !st.PluginsMenuOpen
-		st.CloseMenus()
-		st.PluginsMenuOpen = next
-		notify()
+		},
 	})
 }

@@ -15,6 +15,7 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/infra/locales"
 	uiaction "plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -75,39 +76,6 @@ func (a *view) buildPermissionTriggerFor(iconOnly bool, cp *state.ChatPane) {
 		}
 		return icons.Shield
 	})
-	attrs := []s.Attr{
-		s.Height(28), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-		s.Dynamic(func() s.Attr {
-			cur, sn, bg := pal.Get(), snapMemo.Get(), s.Transparent
-			if sn.menuOpen || hoveredSig.Get() {
-				if bg = cur.CardHover; sn.eff == agent.PermissionFull {
-					bg = cur.Danger.Alpha(0.10)
-				}
-			}
-			return s.Of(s.Radius(cur.RBtn), s.Background(bg), theme.HoverAttr(cur.Animating))
-		}),
-	}
-	if iconOnly {
-		attrs = append(attrs, s.Width(28), s.Justify(s.Center))
-	} else {
-		attrs = append(attrs, s.Padding(0, 7), s.Gap(4))
-	}
-	btn := ui.ButtonBase().Key(paneScopedKey(cp, "composer-perm-btn")).Style(attrs...).
-		Label(func() string {
-			m := readMsgs()
-			return m.PermTriggerLabel(PermissionModeLabelFor(m, snapMemo.Get().eff))
-		}).
-		Tooltip(func() string {
-			m, sn := readMsgs(), snapMemo.Get()
-			if lbl := PermissionModeLabelFor(m, sn.eff); sn.tightened {
-				return m.PermRestrictedTooltip(lbl)
-			} else {
-				return lbl
-			}
-		}).OnHover(hoveredSig.Set)
-	if cp != nil {
-		cp.PermBtnHandle = btn
-	}
 	permFg := func(useHover bool, normal func(theme.Palette) s.Color) func() s.Color {
 		return func() s.Color {
 			cur := pal.Get()
@@ -120,43 +88,84 @@ func (a *view) buildPermissionTriggerFor(iconOnly bool, cp *state.ChatPane) {
 			return normal(cur)
 		}
 	}
-	btn.Children(func() {
-		ui.Box().Style(s.TextColor(permFg(true, func(cur theme.Palette) s.Color { return cur.Icon })), s.NoShrink(true)).Children(func() {
-			ui.DynamicOn(iconKindMemo.Get, func(icon *ui.SVG) {
-				kit.AnimatedIcon(paneScopedKey(cp, "composer-perm-ico"), icon, 14, s.Color{}, activeHover)
+	spec := primitive.ClickableBoxSpec{
+		Key:    paneScopedKey(cp, "composer-perm-btn"),
+		Tone:   primitive.ToneBare,
+		Radius: primitive.RadiusBtn,
+		Height: 28,
+		Label: func() string {
+			m := readMsgs()
+			return m.PermTriggerLabel(PermissionModeLabelFor(m, snapMemo.Get().eff))
+		},
+		Tooltip: func() string {
+			m, sn := readMsgs(), snapMemo.Get()
+			if lbl := PermissionModeLabelFor(m, sn.eff); sn.tightened {
+				return m.PermRestrictedTooltip(lbl)
+			} else {
+				return lbl
+			}
+		},
+		OnHover: hoveredSig.Set,
+		ExtraStyle: []s.Attr{
+			s.Dynamic(func() s.Attr {
+				cur, sn, bg := pal.Get(), snapMemo.Get(), s.Transparent
+				if sn.menuOpen || hoveredSig.Get() {
+					if bg = cur.CardHover; sn.eff == agent.PermissionFull {
+						bg = cur.Danger.Alpha(0.10)
+					}
+				}
+				return s.Of(s.Background(bg), theme.HoverAttr(cur.Animating))
+			}),
+		},
+		OnClick: func() {
+			if ps == nil {
+				return
+			}
+			open := !snapMemo.Peek().menuOpen
+			// 因为左右分屏与独立副窗权限菜单按窗格隔离，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
+			ps.CloseTransientPopovers()
+			ps.PermOpen = open
+			if open {
+				win.SetAnchorPane(cp)
+			} else if win != nil && win.AnchorPaneID == ps.PaneID {
+				win.ClearAnchorPane()
+			}
+			ps.SyncPermSignals()
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Box().Style(s.TextColor(permFg(true, func(cur theme.Palette) s.Color { return cur.Icon })), s.NoShrink(true)).Children(func() {
+				ui.DynamicOn(iconKindMemo.Get, func(icon *ui.SVG) {
+					kit.AnimatedIcon(paneScopedKey(cp, "composer-perm-ico"), icon, 14, s.Color{}, activeHover)
+				})
 			})
-		})
-		if !iconOnly {
-			ui.Text(func() string {
-				return PermissionModeLabelFor(readMsgs(), snapMemo.Get().eff)
-			}).Style(
-				s.FontSize(theme.FontControl),
-				s.TextColor(permFg(true, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-				s.SingleLine(true),
-			)
-			kit.DropdownChevron(
-				paneScopedKey(cp, "composer-perm-chev"),
-				func() bool { return snapMemo.Get().menuOpen },
-				12,
-				permFg(false, func(cur theme.Palette) s.Color { return cur.IconMuted }),
-			)
-		}
-	})
-	btn.OnClick(func() {
-		if ps == nil {
-			return
-		}
-		open := !snapMemo.Peek().menuOpen
-		// 因为左右分屏与独立副窗权限菜单按窗格隔离，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
-		ps.CloseTransientPopovers()
-		ps.PermOpen = open
-		if open {
-			win.SetAnchorPane(cp)
-		} else if win != nil && win.AnchorPaneID == ps.PaneID {
-			win.ClearAnchorPane()
-		}
-		ps.SyncPermSignals()
-	})
+			if !iconOnly {
+				ui.Text(func() string {
+					return PermissionModeLabelFor(readMsgs(), snapMemo.Get().eff)
+				}).Style(
+					s.FontSize(theme.FontControl),
+					s.TextColor(permFg(true, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+					s.SingleLine(true),
+				)
+				kit.DropdownChevron(
+					paneScopedKey(cp, "composer-perm-chev"),
+					func() bool { return snapMemo.Get().menuOpen },
+					12,
+					permFg(false, func(cur theme.Palette) s.Color { return cur.IconMuted }),
+				)
+			}
+		},
+	}
+	if iconOnly {
+		spec.Width = 28
+		spec.Justify = s.Center
+	} else {
+		spec.Padding = s.Padding(0, 7)
+		spec.Gap = 4
+	}
+	btn := primitive.ClickableBox(spec)
+	if cp != nil {
+		cp.PermBtnHandle = btn
+	}
 }
 
 // buildPermissionMenuFor 为指定窗口与持久窗格作用域渲染权限模式弹出菜单，按窗格锚定列宽与按钮句柄。

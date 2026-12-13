@@ -11,7 +11,9 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout/viewport"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -194,42 +196,41 @@ func buildModelSectionHead(rc *menuRenderCtx, ref visibleRowRef) {
 		_ = rc.collapseRev.Get()
 		return rc.querySig.Get() != "" || !rc.ps.ModelMenu.Collapsed[ref.sectionKey]
 	}
-	head := ui.ButtonBase().Key(ref.key).Group().Style(
-		s.Width(s.Fill), s.Height(modelMenuSectionHeadHeight), s.Padding(0, 8), s.Gap(6),
-		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.HoverOf(pal),
-		s.Radius(overlay.PopoverRowRadius()),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Hover(s.Background(cur.CardHover))
-		}),
-	).Expanded(openFn)
-
 	groupHoverMuted := theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 		return s.GroupHover(s.TextColor(cur.InkMuted))
 	})
-	head.Children(func() {
-		anim.RotatingChevron(openFn, 11, inkFaintCol, 0, ui.Untrack(rc.readRed)).Style(
-			groupHoverMuted,
-			theme.HoverOf(pal),
-		)
-		ui.Text(func() string { return rowData.Get().sectionTitle }).Style(
-			s.FontSize(12), s.TextColor(inkFaintCol), groupHoverMuted,
-			s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-			theme.HoverOf(pal),
-		)
-		ui.Text(countFn).Style(
-			s.FontSize(12), s.TextColor(inkFaintCol), groupHoverMuted,
-			s.FontFeatures("tnum"), s.NoShrink(true),
-			theme.HoverOf(pal),
-		)
-	})
-	head.OnClick(func() {
-		folded := rc.querySig.Peek() == "" && rc.ps.ModelMenu.Collapsed[ref.sectionKey]
-		if rc.ps.ModelMenu.Collapsed == nil {
-			rc.ps.ModelMenu.Collapsed = map[string]bool{}
-		}
-		rc.ps.ModelMenu.Collapsed[ref.sectionKey] = !folded
-		rc.collapseRev.Set(rc.collapseRev.Peek() + 1)
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:        ref.key,
+		Tone:       primitive.ToneGhost,
+		Height:     modelMenuSectionHeadHeight,
+		Padding:    s.Padding(0, 8),
+		Gap:        6,
+		Expanded:   openFn,
+		ExtraStyle: []s.Attr{s.Radius(overlay.PopoverRowRadius())},
+		OnClick: func() {
+			folded := rc.querySig.Peek() == "" && rc.ps.ModelMenu.Collapsed[ref.sectionKey]
+			if rc.ps.ModelMenu.Collapsed == nil {
+				rc.ps.ModelMenu.Collapsed = map[string]bool{}
+			}
+			rc.ps.ModelMenu.Collapsed[ref.sectionKey] = !folded
+			rc.collapseRev.Set(rc.collapseRev.Peek() + 1)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			anim.RotatingChevron(openFn, 11, inkFaintCol, 0, ui.Untrack(rc.readRed)).Style(
+				groupHoverMuted,
+				theme.HoverOf(pal),
+			)
+			ui.Text(func() string { return rowData.Get().sectionTitle }).Style(
+				s.FontSize(12), s.TextColor(inkFaintCol), groupHoverMuted,
+				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+				theme.HoverOf(pal),
+			)
+			ui.Text(countFn).Style(
+				s.FontSize(12), s.TextColor(inkFaintCol), groupHoverMuted,
+				s.FontFeatures("tnum"), s.NoShrink(true),
+				theme.HoverOf(pal),
+			)
+		},
 	})
 }
 
@@ -258,8 +259,6 @@ func modelRowBackground(p theme.Palette, selected, isActive, hovered, useActive 
 
 // buildModelMenuRow 渲染 28px 单条模型行（厂商标、滚读名、数字快捷键、悬停窗口↔收藏星交换）。
 func buildModelMenuRow(rc *menuRenderCtx, ref visibleRowRef) {
-	controlCursor := theme.ControlCursor()
-
 	pal := rc.pal
 	inkCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -353,41 +352,45 @@ func buildModelMenuRow(rc *menuRenderCtx, ref visibleRowRef) {
 				ui.LiveOpacity(func() float32 { return 1 - swapProg.Get() }),
 			).IgnoreInput(true)
 
-			starHovered := ui.NewSignal(false)
-			star := ui.ButtonBase().Key(ref.key+"-star").Style(
-				s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-				s.Padding(0, 12, 0, 0),
-				s.Align(s.Center), s.Justify(s.End), s.Cursor(controlCursor),
-				ui.LivePose(func() s.Transform { return s.Transform{Y: 4 * (1 - swapProg.Get())} }),
-				ui.LiveOpacity(swapProg),
-			).Label(func() string { return starTipMemo.Get() + " " + rowData.Get().modelName }).
-				Tooltip(starTipMemo).IgnoreInput(func() bool { return !hovered.Get() })
-			star.OnHover(starHovered.Set)
-			star.Children(func() {
-				ui.Icon(func() *ui.SVG {
-					if starredMemo.Get() {
-						return icons.StarFilled
-					}
-					return icons.Star
-				}).Style(
-					s.Width(12.5), s.Height(12.5),
-					s.TextColor(func() s.Color {
-						cur := pal.Get()
+			star := primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     ref.key + "-star",
+				Label:   func() string { return starTipMemo.Get() + " " + rowData.Get().modelName },
+				Tooltip: starTipMemo.Get,
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusSM,
+				Padding: s.Padding(0, 12, 0, 0),
+				Justify: s.End,
+				ExtraStyle: []s.Attr{
+					s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+					ui.LivePose(func() s.Transform { return s.Transform{Y: 4 * (1 - swapProg.Get())} }),
+					ui.LiveOpacity(swapProg),
+				},
+				OnClick: func() {
+					rc.a.toggleModelStar(rowData.Peek().modelID)
+					rc.ps.SyncModelMenuSignals()
+				},
+				Children: func(st primitive.InteractiveState) {
+					ui.Icon(func() *ui.SVG {
 						if starredMemo.Get() {
-							return cur.Accent
+							return icons.StarFilled
 						}
-						if starHovered.Get() {
-							return cur.Ink
-						}
-						return cur.InkFaint
-					}),
-				)
+						return icons.Star
+					}).Style(
+						s.Width(12.5), s.Height(12.5),
+						s.TextColor(func() s.Color {
+							cur := pal.Get()
+							if starredMemo.Get() {
+								return cur.Accent
+							}
+							if st.Hovered() {
+								return cur.Ink
+							}
+							return cur.InkFaint
+						}),
+					)
+				},
 			})
-			star.OnClick(func() {
-				rc.a.toggleModelStar(rowData.Peek().modelID)
-				rc.ps.SyncModelMenuSignals()
-			})
+			star.IgnoreInput(func() bool { return !hovered.Get() })
 		})
 	})
 }

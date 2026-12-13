@@ -10,6 +10,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -93,32 +94,39 @@ func (p *Plugin) buildNewHostCapsule(m locales.Messages, kp string) {
 	c := ui.Current()
 	r := theme.Reader()
 	addLbl := func() string { return liveMessages(c, m).SshHostsAdd() }
-	row := ui.ButtonBase().Key(kp+"ssh-add-host-btn").Group().Style(
-		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Cursor(theme.ControlCursor()),
-		s.Dynamic(func() s.Attr {
-			cur := r.Get()
-			baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
-			hoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.11, cur.DarkMix))
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(baseBg), s.TextColor(cur.Ink),
-				s.Hover(s.Background(hoverBg)),
-				s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
-			)
-		}),
-		theme.LivePressMotionState(),
-	).Label(addLbl)
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			kit.AnimatedIconGroup(kp+"ssh-add-host-plus", icons.Plus, 15, s.Color{})
-			ui.Text(addLbl).Style(
-				s.FontSize(13.5), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
-				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-			)
-		})
-	})
-	row.OnClick(func() {
-		p.openNewHostModal("")
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:     kp + "ssh-add-host-btn",
+		Label:   addLbl,
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusBtn,
+		Height:  32,
+		Padding: s.Padding(0, 10),
+		ExtraStyle: []s.Attr{
+			s.Dynamic(func() s.Attr {
+				cur := r.Get()
+				baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
+				hoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.11, cur.DarkMix))
+				return s.Of(
+					s.Background(baseBg), s.TextColor(cur.Ink),
+					s.Hover(s.Background(hoverBg)),
+					s.Pressed(s.Background(cur.Elevated)),
+					theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
+				)
+			}),
+			theme.LivePressMotionState(),
+		},
+		OnClick: func() {
+			p.openNewHostModal("")
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				kit.AnimatedIconGroup(kp+"ssh-add-host-plus", icons.Plus, 15, s.Color{})
+				ui.Text(addLbl).Style(
+					s.FontSize(13.5), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
+					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+				)
+			})
+		},
 	})
 }
 
@@ -213,29 +221,35 @@ func (p *Plugin) buildSidebarOpsBar(m locales.Messages, kp string) {
 
 func (p *Plugin) buildSidebarOpsButton(key string, labelFn func() string, icon *ui.SVG, onClick func()) {
 	r := theme.Reader()
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Cursor(theme.ControlCursor()),
-		s.Dynamic(func() s.Attr {
-			cur := r.Get()
-			return s.Of(
-				s.Radius(cur.RBtn),
-				s.Background(cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))),
-				s.TextColor(cur.InkMuted),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-				theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
-			)
-		}),
-		theme.LivePressMotionState(),
-	).Label(labelFn)
-	theme.AttachTooltip(btn, labelFn, theme.TooltipBottom)
-	btn.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			kit.AnimatedIconGroup(key+"-ic", icon, 13.5, s.Color{})
-			ui.Text(labelFn).Style(s.FontSize(12), s.FontWeight(theme.WeightRegular), s.SingleLine(true), s.MinWidth(0))
-		})
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              key,
+		Label:            labelFn,
+		Tooltip:          labelFn,
+		TooltipPlacement: theme.TooltipBottom,
+		Tone:             primitive.ToneBare,
+		Radius:           primitive.RadiusBtn,
+		Height:           28,
+		Padding:          s.Padding(0, 6),
+		ExtraStyle: []s.Attr{
+			s.Grow(1), s.MinWidth(0),
+			s.Dynamic(func() s.Attr {
+				cur := r.Get()
+				return s.Of(
+					s.Background(cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))),
+					s.TextColor(cur.InkMuted),
+					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+					theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
+				)
+			}),
+			theme.LivePressMotionState(),
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				kit.AnimatedIconGroup(key+"-ic", icon, 13.5, s.Color{})
+				ui.Text(labelFn).Style(s.FontSize(12), s.FontWeight(theme.WeightRegular), s.SingleLine(true), s.MinWidth(0))
+			})
+		},
 	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
 }

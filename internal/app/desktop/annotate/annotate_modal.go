@@ -23,6 +23,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/infra/storage/atomicfile"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	eng "plume/internal/ui/engines/annotate"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -181,8 +182,6 @@ func commitSaveAs(a *state.App, h *Host, m locales.Messages) error {
 }
 
 func buildOverlay(a *state.App, h *Host) {
-	controlCursor := theme.ControlCursor()
-
 	if h == nil {
 		return
 	}
@@ -222,18 +221,25 @@ func buildOverlay(a *state.App, h *Host) {
 					)
 					ui.Spacer()
 					cancelTip := locales.AnnotateCancel
-					closeBtn := ui.ButtonBase().Key("annotate-close").Style(
-						s.Width(30), s.Height(30), s.Radius(15),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Cursor(controlCursor),
-						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
-						theme.HoverOf(r),
-					).Group().Label(cancelTip)
-					theme.AttachTooltip(closeBtn, cancelTip, theme.TooltipBottom)
-					closeBtn.Children(func() {
-						action.AnimatedIconGroup("annotate-close-ico", icons.Close, 15, s.RGB(255, 255, 255))
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:              "annotate-close",
+						Label:            cancelTip,
+						Tooltip:          cancelTip,
+						TooltipPlacement: theme.TooltipBottom,
+						Tone:             primitive.ToneBare,
+						Width:            30,
+						Height:           30,
+						CustomRadius:     15,
+						Justify:          s.Center,
+						ExtraStyle: []s.Attr{
+							s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+							theme.HoverOf(r),
+						},
+						OnClick: func() { Close(h) },
+						Children: func(_ primitive.InteractiveState) {
+							action.AnimatedIconGroup("annotate-close-ico", icons.Close, 15, s.RGB(255, 255, 255))
+						},
 					})
-					closeBtn.OnClick(func() { Close(h) })
 				})
 
 				// 主画布区

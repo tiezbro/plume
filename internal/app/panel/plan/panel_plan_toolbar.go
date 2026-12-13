@@ -14,6 +14,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -27,8 +28,6 @@ func (a *view) buildPlanToolbar(
 	bump func(),
 	onBackUnified func(),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	pal := theme.Reader()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
@@ -99,32 +98,31 @@ func (a *view) buildPlanToolbar(
 				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })),
 			)
 			ui.Show(multiChoice, func() {
-				btn := ui.ButtonBase().Key(fmt.Sprintf("plan-picker-btn-%d", tabID)).
-					Label(labelFn).Tooltip(pathFn).
-					Style(
-						s.Padding(3, 6), s.Cursor(controlCursor),
-						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-							bg := s.Transparent
-							if snapMemo.Get().pickerOpen {
-								bg = cur.CardHover
-							}
-							return s.Of(s.Radius(cur.RSM), s.Background(bg), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-						}),
-					)
+				var pickerRef *ui.Element
 				if tab.Plan != nil {
-					btn.Ref(&tab.Plan.PickerBtnHandle)
+					pickerRef = &tab.Plan.PickerBtnHandle
 				}
-				btn.Children(func() {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-						ui.Text(labelFn).Style(s.FontSize(12.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
-						action.DropdownChevron(fmt.Sprintf("plan-picker-chev-%d", tabID), func() bool { return snapMemo.Get().pickerOpen }, 11, inkFaint)
-					})
-				})
-				btn.OnClick(func() {
-					if tab.Plan != nil {
-						tab.Plan.PickerOpen = !tab.Plan.PickerOpen
-						bump()
-					}
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:     fmt.Sprintf("plan-picker-btn-%d", tabID),
+					Label:   labelFn,
+					Tooltip: pathFn,
+					Tone:    primitive.ToneGhost,
+					Radius:  primitive.RadiusSM,
+					Padding: s.Padding(3, 6),
+					Active:  func() bool { return snapMemo.Get().pickerOpen },
+					Ref:     pickerRef,
+					OnClick: func() {
+						if tab.Plan != nil {
+							tab.Plan.PickerOpen = !tab.Plan.PickerOpen
+							bump()
+						}
+					},
+					Children: func(primitive.InteractiveState) {
+						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+							ui.Text(labelFn).Style(s.FontSize(12.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
+							action.DropdownChevron(fmt.Sprintf("plan-picker-chev-%d", tabID), func() bool { return snapMemo.Get().pickerOpen }, 11, inkFaint)
+						})
+					},
 				})
 			}, func() {
 				ui.Text(labelFn).Tooltip(pathFn).Style(

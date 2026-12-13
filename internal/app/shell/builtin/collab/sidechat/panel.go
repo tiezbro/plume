@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	sidechatdomain "plume/internal/plugin/builtin/collab/sidechat"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
@@ -218,8 +219,6 @@ func buildSideChatEmptyState(m locales.Messages) {
 }
 
 func (p *Plugin) buildCloseConfirmDialog(m locales.Messages, st *closeTabConfirmState) {
-	controlCursor := theme.ControlCursor()
-
 	if st == nil {
 		return
 	}
@@ -248,18 +247,22 @@ func (p *Plugin) buildCloseConfirmDialog(m locales.Messages, st *closeTabConfirm
 			ui.Row().Key("sidechat-close-dontask-row").Style(
 				s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(theme.Space4, 0, 0, 0),
 			).Children(func() {
-				lblBtn := ui.ButtonBase().Key("sidechat-close-dontask-lbl").Style(
-					s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Cursor(controlCursor),
-				).Label(func() string { return readTr().CloseConfirmDontAsk() })
-				lblBtn.Children(func() {
-					ui.Row().Style(s.Width(s.Fill)).Children(func() {
-						ui.Text(func() string { return readTr().CloseConfirmDontAsk() }).Style(
-							s.FontSize(theme.FontSmall),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-						)
-					})
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "sidechat-close-dontask-lbl",
+					Label:      func() string { return readTr().CloseConfirmDontAsk() },
+					Tone:       primitive.ToneBare,
+					Align:      s.Center,
+					ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+					OnClick:    func() { toggleDontAsk(!dontAskSig.Peek()) },
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill)).Children(func() {
+							ui.Text(func() string { return readTr().CloseConfirmDontAsk() }).Style(
+								s.FontSize(theme.FontSmall),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+							)
+						})
+					},
 				})
-				lblBtn.OnClick(func() { toggleDontAsk(!dontAskSig.Peek()) })
 				sw := form.Switch("sidechat-close-dontask-sw", tr.CloseConfirmDontAsk()+" switch", dontAskSig, toggleDontAsk)
 				sw.Label(func() string { return readTr().CloseConfirmDontAsk() + " switch" })
 			})

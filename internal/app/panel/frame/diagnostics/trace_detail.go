@@ -12,6 +12,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/theme"
 )
@@ -196,13 +197,37 @@ func buildTraceDetailResizer(st *statediag.TracePanelState, bridge *traceBridge)
 	pal := theme.Reader()
 	var dragStartWinX float32
 
-	sep := ui.ButtonBase().Key("diag-trace-resizer").Group().Style(
-		s.Width(8), s.Height(s.Fill), s.NoShrink(true),
-		s.Cursor(s.CursorResizeColumn), s.Background(s.Transparent),
-		theme.HoverOf(pal),
-	).Role(ui.RoleSeparator).Label(locales.DiagResizeDetail).
-		Ref(&st.DetailResizeFocus).
-		FocusBind(bridge.focusField, "trace-resizer")
+	sep := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        "diag-trace-resizer",
+		Role:       ui.RoleSeparator,
+		Label:      locales.DiagResizeDetail,
+		Tone:       primitive.ToneBare,
+		Width:      8,
+		ShrinkZero: true,
+		Ref:        &st.DetailResizeFocus,
+		ExtraStyle: []s.Attr{
+			s.Height(s.Fill),
+			s.Cursor(s.CursorResizeColumn),
+			theme.HoverOf(pal),
+		},
+		OnClick: func() {
+			st.FocusField = "trace-resizer"
+			bridge.focusField.Set("trace-resizer")
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Box().Style(
+				s.Width(2), s.Height(s.Fill),
+				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+					bg := s.Transparent
+					if bridge.detailResizing.Get() || (st.DetailResizeFocus.Valid() && st.DetailResizeFocus.Focused()) {
+						bg = cur.Accent.Alpha(0.45)
+					}
+					return s.Of(s.Background(bg), s.GroupHover(s.Background(cur.Accent.Alpha(0.45))), theme.HoverAttr(cur.Animating))
+				}),
+			).IgnoreInput(true)
+		},
+	})
+	sep.FocusBind(bridge.focusField, "trace-resizer")
 
 	sep.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
@@ -233,11 +258,6 @@ func buildTraceDetailResizer(st *statediag.TracePanelState, bridge *traceBridge)
 		}
 	})
 
-	sep.OnClick(func() {
-		st.FocusField = "trace-resizer"
-		bridge.focusField.Set("trace-resizer")
-	})
-
 	// 键盘左右方向键微调宽度：左键加宽 +20px，右键收窄 -20px，限位 360–720px。
 	sep.OnShortcut(0, ui.KeyLeft, func() {
 		next := st.StepDetailWidth(statediag.DetailStepWidth)
@@ -246,19 +266,6 @@ func buildTraceDetailResizer(st *statediag.TracePanelState, bridge *traceBridge)
 	sep.OnShortcut(0, ui.KeyRight, func() {
 		next := st.StepDetailWidth(-statediag.DetailStepWidth)
 		bridge.detailWidth.Set(next)
-	})
-
-	sep.Children(func() {
-		ui.Box().Style(
-			s.Width(2), s.Height(s.Fill),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				bg := s.Transparent
-				if bridge.detailResizing.Get() || sep.Focused() {
-					bg = cur.Accent.Alpha(0.45)
-				}
-				return s.Of(s.Background(bg), s.GroupHover(s.Background(cur.Accent.Alpha(0.45))), theme.HoverAttr(cur.Animating))
-			}),
-		).IgnoreInput(true)
 	})
 }
 
@@ -382,8 +389,6 @@ func buildDetailContentTab(
 	host TraceHost,
 	ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	ink := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -409,20 +414,23 @@ func buildDetailContentTab(
 			ui.Text(locales.DiagRelated).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 			for _, raw := range related {
 				other := raw
-				btn := ui.ButtonBase().Key("diag-rel-"+other.ID).Style(
-					s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space8), s.Cursor(controlCursor),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-					}),
-				).Label(fmt.Sprintf("#%d · %s", other.Seq, diagSourceText(other.Source))).
-					OnClick(func() { bridge.selectEntry(other) })
-				btn.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						ui.Text(fmt.Sprintf("#%d · %s", other.Seq, diagSourceText(other.Source))).Style(
-							s.FontSize(theme.FontSmall), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-						)
-						ui.Icon(ic.LinkJump).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true))
-					})
+				relLabel := fmt.Sprintf("#%d · %s", other.Seq, diagSourceText(other.Source))
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:     "diag-rel-" + other.ID,
+					Label:   func() string { return relLabel },
+					Tone:    primitive.ToneGhost,
+					Radius:  primitive.RadiusSM,
+					Height:  theme.HeightMD,
+					Padding: s.Padding(0, theme.Space8),
+					OnClick: func() { bridge.selectEntry(other) },
+					Children: func(primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+							ui.Text(relLabel).Style(
+								s.FontSize(theme.FontSmall), s.TextColor(ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+							)
+							ui.Icon(ic.LinkJump).Style(s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true))
+						})
+					},
 				})
 			}
 		})

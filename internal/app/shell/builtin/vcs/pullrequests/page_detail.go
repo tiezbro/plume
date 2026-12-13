@@ -15,6 +15,7 @@ import (
 	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -272,8 +273,6 @@ func buildActivityEntries(m locales.Messages, pr forge.PRSummary, detail *forge.
 }
 
 func (p *Plugin) buildActivityList(r ui.Reader[theme.Palette], prKey, baseURL string, entries []activityEntry, now time.Time, reducedFn func() bool) {
-	controlCursor := theme.ControlCursor()
-
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -313,51 +312,56 @@ func (p *Plugin) buildActivityList(r ui.Reader[theme.Palette], prKey, baseURL st
 				s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.LineSoft)) }),
 			).Children(func() {
-				hd := ui.ButtonBase().Key("pr-cmt-hd-"+prKey+"-"+e.key).Group().Style(
-					s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Cursor(controlCursor),
-				).Expanded(openMemo.Get).Label(e.author)
-				hd.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						ui.DynamicOn(openMemo.Get, func(isOpen bool) {
-							chev := icons.Chevron
-							if isOpen {
-								chev = icons.ChevronDown
-							}
-							ui.Icon(chev).Style(
-								s.Width(12), s.Height(12), s.NoShrink(true),
-								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-									return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)))
-								}),
-							)
-						})
-						p.buildAvatar(r, e.author, e.avatarURL, baseURL, 18)
-						ui.Text(e.author).Style(s.FontSize(theme.FontSmall), s.TextColor(ink), s.SingleLine(true), s.NoShrink(true))
-						if e.reviewState != "" {
-							ui.Text(func() string { return prVerdictLabel(locales.In(locales.ActiveLocale()), e.reviewState) }).Style(
-								s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true),
-							)
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:      "pr-cmt-hd-" + prKey + "-" + e.key,
+					Label:    func() string { return e.author },
+					Tone:     primitive.ToneBare,
+					Radius:   primitive.RadiusBtn,
+					Padding:  s.Padding(theme.Space8, theme.Space12),
+					Expanded: openMemo.Get,
+					OnClick: func() {
+						if hasBody {
+							p.activityItemExp[e.key] = !p.activityItemExp[e.key]
+							p.bumpPage()
 						}
-						ui.Show(func() bool { return !openMemo.Get() }, func() {
-							ui.Text(func() string {
-								if preview := firstBodyLine(e.body); preview != "" {
-									return preview
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+							ui.DynamicOn(openMemo.Get, func(isOpen bool) {
+								chev := icons.Chevron
+								if isOpen {
+									chev = icons.ChevronDown
 								}
-								return locales.PrActivityNoText()
-							}).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								ui.Icon(chev).Style(
+									s.Width(12), s.Height(12), s.NoShrink(true),
+									theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+										return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)))
+									}),
+								)
+							})
+							p.buildAvatar(r, e.author, e.avatarURL, baseURL, 18)
+							ui.Text(e.author).Style(s.FontSize(theme.FontSmall), s.TextColor(ink), s.SingleLine(true), s.NoShrink(true))
+							if e.reviewState != "" {
+								ui.Text(func() string { return prVerdictLabel(locales.In(locales.ActiveLocale()), e.reviewState) }).Style(
+									s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true),
+								)
+							}
+							ui.Show(func() bool { return !openMemo.Get() }, func() {
+								ui.Text(func() string {
+									if preview := firstBodyLine(e.body); preview != "" {
+										return preview
+									}
+									return locales.PrActivityNoText()
+								}).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+							ui.Show(openMemo.Get, func() { ui.Spacer() })
+							if !e.at.IsZero() {
+								ui.Text(func() string { return kit.SessionAgeFor(locales.In(locales.ActiveLocale()), e.at, now) }).Style(
+									s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true),
+								)
+							}
 						})
-						ui.Show(openMemo.Get, func() { ui.Spacer() })
-						if !e.at.IsZero() {
-							ui.Text(func() string { return kit.SessionAgeFor(locales.In(locales.ActiveLocale()), e.at, now) }).Style(
-								s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true),
-							)
-						}
-					})
-				})
-				hd.OnClick(func() {
-					if hasBody {
-						p.activityItemExp[e.key] = !p.activityItemExp[e.key]
-						p.bumpPage()
-					}
+					},
 				})
 				display.CollapseDynamic("pr-cmt-body-"+prKey+"-"+e.key, openMemo, reducedFn, func() {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(0, theme.Space12, theme.Space12, theme.Space12)).Children(func() {

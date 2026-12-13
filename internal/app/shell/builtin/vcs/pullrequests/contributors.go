@@ -18,6 +18,8 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/vcs/pullrequests"
 	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -111,8 +113,6 @@ func (p *Plugin) HandleGlobalShortcut(_ string) bool { return false }
 // EnvironmentSections 当当前工作区分支命中 origin 且存在于「由我创建」的 PR 列表中时，
 // 在环境卡片 VCS 分区展示对应 PR 与检查状态，点击直达拉取请求页并自动选中。
 func (p *Plugin) EnvironmentSections(req stateplugins.EnvironmentSectionReq, m locales.Messages) []environment.SectionSnapshot {
-	controlCursor := theme.ControlCursor()
-
 	if !p.enabled.Load() || strings.TrimSpace(req.CWD) == "" {
 		return nil
 	}
@@ -151,40 +151,40 @@ func (p *Plugin) EnvironmentSections(req stateplugins.EnvironmentSectionReq, m l
 			Render: func() {
 				c, r := ui.Current(), theme.Reader()
 				checkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return checkStateColor(cur, targetPR.Checks) })
-				row := ui.ButtonBase().Key("env-pr-row-"+targetPR.Key()).Style(
-					s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Cursor(controlCursor),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-					}),
-				).Label(fmt.Sprintf("#%d %s", targetPR.Number, targetPR.Title))
-				row.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						ui.Icon(icons.GitPullRequestArrow).Style(
-							s.Width(13), s.Height(13), s.NoShrink(true),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
-						)
-						ui.Text(fmt.Sprintf("#%d %s", targetPR.Number, targetPR.Title)).Style(
-							s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-							s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-						)
-						ui.Box().Style(
-							s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								col := checkStateColor(cur, targetPR.Checks)
-								if targetPR.Checks == forge.CheckNone {
-									return s.Of(s.BorderWidth(1.2), s.BorderColor(col))
-								}
-								return s.Background(col)
-							}),
-						)
-						ui.Text(func() string { return envCheckLabel(locales.In(c.Locale()), targetPR.Checks) }).Style(
-							s.FontSize(11), s.TextColor(checkCol), s.SingleLine(true), s.NoShrink(true),
-						)
-					})
-				})
-				row.OnClick(func() {
-					p.OpenPullRequestsPage(targetPR.Key())
+				rowLabel := fmt.Sprintf("#%d %s", targetPR.Number, targetPR.Title)
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:     "env-pr-row-" + targetPR.Key(),
+					Label:   func() string { return rowLabel },
+					Padding: s.Padding(theme.Space6, theme.Space8),
+					OnClick: func() {
+						p.OpenPullRequestsPage(targetPR.Key())
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+							ui.Icon(icons.GitPullRequestArrow).Style(
+								s.Width(13), s.Height(13), s.NoShrink(true),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
+							)
+							ui.Text(rowLabel).Style(
+								s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+								s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+							)
+							ui.Box().Style(
+								s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									col := checkStateColor(cur, targetPR.Checks)
+									if targetPR.Checks == forge.CheckNone {
+										return s.Of(s.BorderWidth(1.2), s.BorderColor(col))
+									}
+									return s.Background(col)
+								}),
+							)
+							ui.Text(func() string { return envCheckLabel(locales.In(c.Locale()), targetPR.Checks) }).Style(
+								s.FontSize(11), s.TextColor(checkCol), s.SingleLine(true), s.NoShrink(true),
+							)
+						})
+					},
 				})
 			},
 		},

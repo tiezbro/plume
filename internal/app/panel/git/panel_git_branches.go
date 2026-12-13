@@ -22,6 +22,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -300,8 +301,6 @@ func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, can
 }
 
 func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	creatingMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.CreatingBranch }))
 	busyFn := a.gitBusyReader(st)
@@ -355,23 +354,30 @@ func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
 			}
 			return locales.GitBranchesNew()
 		}
-		btn := ui.ButtonBase().Key(fmt.Sprintf("git-br-new-toggle-%d", tabID)).Style(
-			s.Width(22), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.Icon), s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(newTipFn).Tooltip(newTipFn).Disabled(busyFn)
-		btn.Children(func() {
-			ui.Icon(func() *ui.SVG {
-				if creatingMemo.Get() {
-					return icons.Close
-				}
-				return icons.GitBranchPlus
-			}).Style(s.Width(13), s.Height(13), s.NoShrink(true))
-		})
-		btn.OnClick(func() {
-			st.CreatingBranch, st.NewBranchName = !st.CreatingBranch, ""
-			a.signals.Notify(kit.DomainPanel)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        fmt.Sprintf("git-br-new-toggle-%d", tabID),
+			Label:      newTipFn,
+			Tooltip:    newTipFn,
+			Tone:       primitive.ToneGhost,
+			Radius:     primitive.RadiusBtn,
+			Width:      22,
+			Height:     22,
+			ShrinkZero: true,
+			Align:      s.Center,
+			Justify:    s.Center,
+			Disabled:   busyFn,
+			OnClick: func() {
+				st.CreatingBranch, st.NewBranchName = !st.CreatingBranch, ""
+				a.signals.Notify(kit.DomainPanel)
+			},
+			Children: func(ist primitive.InteractiveState) {
+				ui.Icon(func() *ui.SVG {
+					if creatingMemo.Get() {
+						return icons.Close
+					}
+					return icons.GitBranchPlus
+				}).Style(s.Width(13), s.Height(13), s.NoShrink(true), s.TextColor(ist.IconColor))
+			},
 		})
 	})
 

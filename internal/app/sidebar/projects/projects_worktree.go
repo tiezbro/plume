@@ -12,6 +12,7 @@ import (
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -59,42 +60,52 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 		}
 		uiSize := max(float32(12), a.prefs.FontSizeValue()-1)
 
-		btn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-wt-toggle")).Style(
-			s.Height(24), s.MinWidth(24), s.Padding(0, 5),
-			s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg, fgCol := s.Transparent, cur.InkFaint
-				hoverBg, hoverFg := cur.CardHover, cur.Ink
-				pressBg, pressFg := cur.Elevated, cur.Ink
-				if enabled {
-					bg, fgCol = cur.AccentDim, cur.Accent
-					hoverBg, hoverFg = cur.Accent.Alpha(theme.Lerp(0.15, 0.22, cur.DarkMix)), cur.Accent
-					pressBg, pressFg = hoverBg, cur.Accent
-				}
-				return s.Of(
-					s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fgCol),
-					s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
-					s.Pressed(s.Background(pressBg), s.TextColor(pressFg)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}),
-		).Label(tip).Tooltip(tip)
-		btn.Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-				ui.Icon(icons.GitFork).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-				if enabled {
-					ui.Text(m.WtToggleLabel()).Style(
-						s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.SingleLine(true), s.Padding(0, 2, 0, 0),
-					)
-				}
-			})
-		})
 		projID := curProj.ID
-		btn.OnClick(func() {
-			if a.host.SetWorktreePickForProject != nil {
-				a.host.SetWorktreePickForProject(projID, !enabled)
-			}
-			a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        paneScopedKey(cp, "workspace-wt-toggle"),
+			Label:      func() string { return tip },
+			Tooltip:    func() string { return tip },
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			Height:     24,
+			MinWidth:   24,
+			Padding:    s.Padding(0, 5),
+			Align:      s.Center,
+			ShrinkZero: true,
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					bg, fgCol := s.Transparent, cur.InkFaint
+					hoverBg, hoverFg := cur.CardHover, cur.Ink
+					pressBg, pressFg := cur.Elevated, cur.Ink
+					if enabled {
+						bg, fgCol = cur.AccentDim, cur.Accent
+						hoverBg, hoverFg = cur.Accent.Alpha(theme.Lerp(0.15, 0.22, cur.DarkMix)), cur.Accent
+						pressBg, pressFg = hoverBg, cur.Accent
+					}
+					return s.Of(
+						s.Background(bg), s.TextColor(fgCol),
+						s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
+						s.Pressed(s.Background(pressBg), s.TextColor(pressFg)),
+						theme.HoverAttr(cur.Animating),
+					)
+				}),
+			},
+			OnClick: func() {
+				if a.host.SetWorktreePickForProject != nil {
+					a.host.SetWorktreePickForProject(projID, !enabled)
+				}
+				a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+					ui.Icon(icons.GitFork).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+					if enabled {
+						ui.Text(m.WtToggleLabel()).Style(
+							s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.SingleLine(true), s.Padding(0, 2, 0, 0),
+						)
+					}
+				})
+			},
 		})
 		return
 	}

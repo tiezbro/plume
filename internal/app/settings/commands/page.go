@@ -13,6 +13,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -61,23 +62,6 @@ func buildScopeButton(r ui.Reader[theme.Palette], m locales.Messages, st *State,
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	openSig := st.scopeMenuSig
-	btn := ui.ButtonBase().Key("cmd-scope-btn").
-		Style(
-			s.Height(theme.HeightLG), s.MaxWidth(240), s.Padding(0, 14),
-			s.BorderWidth(1), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RBtn), s.BorderColor(cur.Line),
-					s.Hover(s.Background(cur.CardHover)),
-					s.When(openSig, s.Background(cur.CardHover)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}),
-		).
-		Label(m.CmdProjectScope()).
-		Expanded(openSig).
-		Ref(&st.ScopeBtn)
-
 	caretDeg := theme.AnimateToOrJump(func() float32 {
 		if openSig.Get() {
 			return 180
@@ -85,33 +69,45 @@ func buildScopeButton(r ui.Reader[theme.Palette], m locales.Messages, st *State,
 		return 0
 	}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, reducedFn)
 
-	btn.Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-			ui.Icon(func() *ui.SVG {
-				_ = st.pageRev.Get()
-				if st.ActiveProject(DeduplicateProjects(host.currentProjects())) != nil {
-					return icons.Folder
-				}
-				return icons.Monitor
-			}).Style(s.Width(14), s.Height(14), s.TextColor(ink), s.NoShrink(true))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:      "cmd-scope-btn",
+		Label:    func() string { return m.CmdProjectScope() },
+		Tone:     primitive.ToneOutline,
+		Radius:   primitive.RadiusBtn,
+		Height:   theme.HeightLG,
+		MaxWidth: 240,
+		Padding:  s.Padding(0, 14),
+		Align:    s.Center,
+		Active:   openSig.Get,
+		Expanded: openSig.Get,
+		Ref:      &st.ScopeBtn,
+		OnClick: func() {
+			st.setScopeMenuOpen(!st.ScopeMenuOpen)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+				ui.Icon(func() *ui.SVG {
+					_ = st.pageRev.Get()
+					if st.ActiveProject(DeduplicateProjects(host.currentProjects())) != nil {
+						return icons.Folder
+					}
+					return icons.Monitor
+				}).Style(s.Width(14), s.Height(14), s.TextColor(ink), s.NoShrink(true))
 
-			ui.Text(func() string {
-				_ = st.pageRev.Get()
-				if proj := st.ActiveProject(DeduplicateProjects(host.currentProjects())); proj != nil {
-					return proj.Name
-				}
-				return m.CmdSourcePersonal()
-			}).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				ui.Text(func() string {
+					_ = st.pageRev.Get()
+					if proj := st.ActiveProject(DeduplicateProjects(host.currentProjects())); proj != nil {
+						return proj.Name
+					}
+					return m.CmdSourcePersonal()
+				}).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 
-			ui.Icon(icons.ChevronDown).Style(
-				s.Width(13), s.Height(13), s.TextColor(inkFaint), s.NoShrink(true),
-				ui.LivePose(func() s.Transform { return s.Transform{Rotate: caretDeg.Get()} }),
-			)
-		})
-	})
-
-	btn.OnClick(func() {
-		st.setScopeMenuOpen(!st.ScopeMenuOpen)
+				ui.Icon(icons.ChevronDown).Style(
+					s.Width(13), s.Height(13), s.TextColor(inkFaint), s.NoShrink(true),
+					ui.LivePose(func() s.Transform { return s.Transform{Rotate: caretDeg.Get()} }),
+				)
+			})
+		},
 	})
 }
 
@@ -249,8 +245,6 @@ func buildInstalledBody(r ui.Reader[theme.Palette], m locales.Messages, st *Stat
 }
 
 func buildInstalledRow(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host, cmd commands.DiskCommand) {
-	controlCursor := theme.ControlCursor()
-
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	editHovered := ui.NewSignal(false)
 	row := ui.Row().Key("cmd-row-"+cmd.Path).Style(
@@ -262,26 +256,30 @@ func buildInstalledRow(r ui.Reader[theme.Palette], m locales.Messages, st *State
 
 	// 点击编辑区与行尾来源/删除区并列放置，避免嵌套按钮误触打开文件。
 	row.Children(func() {
-		editBtn := ui.ButtonBase().Key("cmd-edit-"+cmd.Path).Style(
-			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
-			s.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16),
-			s.Cursor(controlCursor),
-		).Label(m.CmdEditNamed(cmd.Name))
-		editBtn.OnHover(editHovered.Set)
-		editBtn.Children(func() {
-			desc := cmd.Description
-			if desc == "" {
-				desc = cmd.Path
-			}
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12), s.MinWidth(0)).Children(func() {
-				buildCommandMark(r)
-				buildCommandBody(r, cmd.Name, cmd.ArgumentHint, desc)
-			})
-		})
-		editBtn.OnClick(func() {
-			if host.OnOpenPath != nil {
-				host.OnOpenPath(cmd.Path)
-			}
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     "cmd-edit-" + cmd.Path,
+			Label:   func() string { return m.CmdEditNamed(cmd.Name) },
+			Tone:    primitive.ToneBare,
+			Padding: s.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16),
+			ExtraStyle: []s.Attr{
+				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
+			},
+			OnHover: editHovered.Set,
+			OnClick: func() {
+				if host.OnOpenPath != nil {
+					host.OnOpenPath(cmd.Path)
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				desc := cmd.Description
+				if desc == "" {
+					desc = cmd.Path
+				}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12), s.MinWidth(0)).Children(func() {
+					buildCommandMark(r)
+					buildCommandBody(r, cmd.Name, cmd.ArgumentHint, desc)
+				})
+			},
 		})
 
 		ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(0, theme.Space16, 0, theme.Space4)).Children(func() {

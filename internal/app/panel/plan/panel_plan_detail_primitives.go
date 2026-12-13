@@ -15,6 +15,7 @@ import (
 	corewf "plume/internal/core/agent/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -52,15 +53,6 @@ func newPlanReactiveColors() planReactiveColors {
 	}
 }
 
-func planHoverRowStyle(pal ui.Reader[theme.Palette], radiusXS bool) s.Attr {
-	return theme.StyleOf(pal, func(p theme.Palette) s.Attr {
-		rad := p.RSM
-		if radiusXS {
-			rad = p.RXS
-		}
-		return s.Of(s.Radius(rad), s.Background(s.Transparent), s.Hover(s.Background(p.CardHover)), theme.HoverAttr(p.Animating))
-	})
-}
 func planRadiusXSStyle(pal ui.Reader[theme.Palette]) s.Attr {
 	return theme.StyleOf(pal, func(p theme.Palette) s.Attr { return s.Radius(p.RXS) })
 }
@@ -314,8 +306,6 @@ func planFileRow(key, path string, onOpen func(string), onRemove func()) {
 }
 
 func planFileRowInDir(key, path, cwd string, onOpen func(string), onRemove func()) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	rc := newPlanReactiveColors()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
@@ -346,14 +336,24 @@ func planFileRowInDir(key, path, cwd string, onOpen func(string), onRemove func(
 			}
 		}
 		if onOpen != nil {
-			btn := ui.ButtonBase().Key(key+"-open").Label(tipPath).
-				Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.Padding(4, 6), s.Cursor(controlCursor), planHoverRowStyle(rc.pal, false))
-			theme.AttachTooltip(btn, func() string { return msgsFn().PlanNodeOpenFileTip() + ": " + tipPath }, theme.TooltipLeft)
-			btn.Children(func() {
-				renderLabel()
-				ui.Icon(icons.ArrowUpRight).Style(s.Width(11), s.Height(11), s.TextColor(rc.inkFaint), s.NoShrink(true))
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:              key + "-open",
+				Label:            func() string { return tipPath },
+				Tooltip:          func() string { return msgsFn().PlanNodeOpenFileTip() + ": " + tipPath },
+				TooltipPlacement: theme.TooltipLeft,
+				Tone:             primitive.ToneGhost,
+				Radius:           primitive.RadiusSM,
+				Align:            s.Center,
+				Justify:          s.Start,
+				Gap:              6,
+				Padding:          s.Padding(4, 6),
+				ExtraStyle:       []s.Attr{s.Grow(1), s.MinWidth(0)},
+				OnClick:          func() { onOpen(path) },
+				Children: func(primitive.InteractiveState) {
+					renderLabel()
+					ui.Icon(icons.ArrowUpRight).Style(s.Width(11), s.Height(11), s.TextColor(rc.inkFaint), s.NoShrink(true))
+				},
 			})
-			btn.OnClick(func() { onOpen(path) })
 		} else {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Padding(4, 6)).Children(renderLabel)
 		}

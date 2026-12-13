@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -61,8 +62,6 @@ func collabStatusColor(status string, p theme.Palette) s.Color {
 
 // BuildPeerLetterRow 渲染可折叠的「来自 X」跨会话来信行，支持展开阅读全文与行尾 ArrowUpRight 跳转来源会话。
 func BuildPeerLetterRow(_ locales.Messages, spec PeerLetterSpec) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal := ui.Current(), theme.Reader()
 	readRed := reducedReader(nil, pal, spec.Reduced)
 	rawFrom := strings.TrimSpace(spec.FromLabel)
@@ -117,60 +116,67 @@ func BuildPeerLetterRow(_ locales.Messages, spec PeerLetterSpec) {
 		ui.Row().Key(rowKey+"-hdr").Style(
 			s.Width(s.Fill), s.MinHeight(32), s.Padding(0, 6, 0, 4), s.Align(s.Center), s.Gap(4),
 		).Children(func() {
-			attrs := []s.Attr{
-				s.Grow(1), s.MinWidth(0), s.MinHeight(30), s.Padding(4, 6), s.Align(s.Center),
-				s.Background(s.Transparent), theme.HoverOf(pal),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					if !hasBody {
-						return s.Radius(cur.RSM)
-					}
-					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), s.Focused(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
-				}),
-			}
+			extra := []s.Attr{s.Grow(1), s.MinWidth(0), theme.HoverOf(pal)}
 			if hasBody {
-				attrs = append(attrs, s.Cursor(controlCursor))
+				extra = append(extra, theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+					return s.Of(s.Hover(s.Background(cur.CardHover)), s.Focused(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
+				}))
 			}
-			toggle := ui.ButtonBase().Key(rowKey + "-toggle").Style(attrs...).
-				Label(headlineFn).Expanded(openSig).Disabled(!hasBody).DimDisabled(false)
-			if hasBody {
-				bindHotState(toggle, hotSig)
-				toggle.OnClick(func() { openSig.Set(!openSig.Peek()) })
-			}
-			toggle.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					if hasBody {
-						ui.Icon(icons.Chevron).Key(rowKey+"-chev").Style(
-							s.Width(12), s.Height(12), s.TextColor(chevCol.Get), s.Shrink(0),
-							ui.LivePose(func() s.Transform { return s.Transform{Rotate: chevDeg.Get()} }),
-						)
-					}
-					ui.Icon(func() *ui.SVG {
-						if openSig.Get() {
-							return icons.MailOpen
+			toggleSpec := primitive.ClickableBoxSpec{
+				Key:        rowKey + "-toggle",
+				Label:      headlineFn,
+				Tone:       primitive.ToneBare,
+				Radius:     primitive.RadiusSM,
+				MinHeight:  30,
+				Padding:    s.Padding(4, 6),
+				Expanded:   openSig.Get,
+				Disabled:   func() bool { return !hasBody },
+				ExtraStyle: extra,
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						if hasBody {
+							ui.Icon(icons.Chevron).Key(rowKey+"-chev").Style(
+								s.Width(12), s.Height(12), s.TextColor(chevCol.Get), s.Shrink(0),
+								ui.LivePose(func() s.Transform { return s.Transform{Rotate: chevDeg.Get()} }),
+							)
 						}
-						return icons.Mail
-					}).Style(s.Width(12.5), s.Height(12.5), s.TextColor(palMuted(pal)), s.Shrink(0))
-					ui.Text(headlineFn).Style(
-						s.FontSize(12.5), s.FontWeight(500), s.TextColor(palInk(pal)), s.SingleLine(true), s.Shrink(0),
-					)
-					ui.Show(func() bool { return !openSig.Get() && preview != "" }, func() {
-						ui.Text(preview).Style(
-							s.FontSize(12), s.TextColor(palMuted(pal)), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						ui.Icon(func() *ui.SVG {
+							if openSig.Get() {
+								return icons.MailOpen
+							}
+							return icons.Mail
+						}).Style(s.Width(12.5), s.Height(12.5), s.TextColor(palMuted(pal)), s.Shrink(0))
+						ui.Text(headlineFn).Style(
+							s.FontSize(12.5), s.FontWeight(500), s.TextColor(palInk(pal)), s.SingleLine(true), s.Shrink(0),
 						)
-					}, func() {
-						ui.Spacer().Style(s.MinWidth(4))
-					})
-					if st := strings.TrimSpace(spec.Status); st != "" {
-						stColFn := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return collabStatusColor(st, cur) })
-						ui.Box().Key(rowKey+"-status").Style(
-							s.Height(16), s.Padding(0, 5), s.Radius(4), s.Shrink(0),
-							s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color { return stColFn().Alpha(0.12) }),
-						).Children(func() {
-							ui.Text(st).Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(stColFn), s.SingleLine(true))
+						ui.Show(func() bool { return !openSig.Get() && preview != "" }, func() {
+							ui.Text(preview).Style(
+								s.FontSize(12), s.TextColor(palMuted(pal)), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+							)
+						}, func() {
+							ui.Spacer().Style(s.MinWidth(4))
 						})
-					}
-				})
-			})
+						if st := strings.TrimSpace(spec.Status); st != "" {
+							stColFn := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return collabStatusColor(st, cur) })
+							ui.Box().Key(rowKey+"-status").Style(
+								s.Height(16), s.Padding(0, 5), s.Radius(4), s.Shrink(0),
+								s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color { return stColFn().Alpha(0.12) }),
+							).Children(func() {
+								ui.Text(st).Style(s.FontSize(10.5), s.FontWeight(500), s.TextColor(stColFn), s.SingleLine(true))
+							})
+						}
+					})
+				},
+			}
+			var onFocus func(bool)
+			if hasBody {
+				toggleSpec.OnHover, onFocus = makeHotStateHandlers(hotSig)
+				toggleSpec.OnClick = func() { openSig.Set(!openSig.Peek()) }
+			}
+			toggle := primitive.ClickableBox(toggleSpec)
+			if onFocus != nil {
+				toggle.OnFocus(onFocus)
+			}
 
 			if spec.OnOpenSource != nil && strings.TrimSpace(spec.FromSessionID) != "" {
 				targetID, curP := strings.TrimSpace(spec.FromSessionID), pal.Peek()

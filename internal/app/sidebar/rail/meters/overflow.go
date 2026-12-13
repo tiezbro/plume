@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -26,66 +27,68 @@ func (a *view) buildTopRightMeterOverflowButton(r ui.Reader[theme.Palette], keyP
 		return rm.ShownID == OverflowID
 	}
 
-	btn := ui.ButtonBase().Key(keyPrefix+"top-meters-more").Style(
-		s.Width(topMeterSlotSize), s.Height(topMeterSlotSize),
-		s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			bg, fg := s.Transparent, cur.Icon
-			if isActive() {
-				bg, fg = cur.CardHover, cur.Ink
-			}
-			return s.Of(
-				s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg),
-				s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-				s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(func() string { return fmt.Sprintf(locales.RailMeterMoreStatusCount(), hiddenLen) })
+	_, hasAlert := overflowMeterAlertColor(hidden, r.Peek())
 	// 指标浮层锚点禁用按压缩放，避免弹层随按钮回弹偏移。
-
-	btn.OnHover(func(in bool) {
-		if in {
-			a.enterRailMeterHover(OverflowID)
-			return
-		}
-		a.leaveRailMeterHover(OverflowID)
+	btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     keyPrefix + "top-meters-more",
+		Label:   func() string { return fmt.Sprintf(locales.RailMeterMoreStatusCount(), hiddenLen) },
+		Tone:    primitive.ToneGhost,
+		Radius:  primitive.RadiusBtn,
+		Width:   topMeterSlotSize,
+		Height:  topMeterSlotSize,
+		Justify: s.Center,
+		Align:   s.Center,
+		Active:  isActive,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				fg := cur.Icon
+				if isActive() {
+					fg = cur.Ink
+				}
+				return s.Of(s.TextColor(fg), s.Hover(s.TextColor(cur.Ink)), s.Pressed(s.TextColor(cur.Ink)))
+			}),
+		},
+		OnHover: func(in bool) {
+			if in {
+				a.enterRailMeterHover(OverflowID)
+				return
+			}
+			a.leaveRailMeterHover(OverflowID)
+		},
+		OnClick: func() {
+			if rm.ShownID == OverflowID {
+				rm.ShownID = ""
+				rm.Suppressed = OverflowID
+				rm.HoverSince = time.Time{}
+				rm.LeaveSince = time.Time{}
+				a.signals.Notify(kit.DomainOverlays)
+				return
+			}
+			a.closePopovers()
+			rm.Suppressed = ""
+			rm.ShownID = OverflowID
+			rm.HoverSince = time.Time{}
+			rm.LeaveSince = time.Time{}
+			a.signals.Notify(kit.DomainOverlays)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Icon(icons.MoreHorizontal).Style(s.Width(14), s.Height(14))
+			if hasAlert {
+				ui.Box().Style(
+					s.Position(s.Absolute), s.Right(3), s.Top(3),
+					s.Width(5), s.Height(5), s.Radius(2.5), s.NoShrink(true),
+					s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+						col, _ := overflowMeterAlertColor(hidden, cur)
+						return col
+					})),
+				)
+			}
+		},
 	})
 	btn.OnPress(func(down bool) {
 		if down {
 			a.leaveRailMeterHover(OverflowID)
 		}
-	})
-
-	_, hasAlert := overflowMeterAlertColor(hidden, r.Peek())
-	btn.Children(func() {
-		ui.Icon(icons.MoreHorizontal).Style(s.Width(14), s.Height(14))
-		if hasAlert {
-			ui.Box().Style(
-				s.Position(s.Absolute), s.Right(3), s.Top(3),
-				s.Width(5), s.Height(5), s.Radius(2.5), s.NoShrink(true),
-				s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color {
-					col, _ := overflowMeterAlertColor(hidden, cur)
-					return col
-				})),
-			)
-		}
-	})
-	btn.OnClick(func() {
-		if rm.ShownID == OverflowID {
-			rm.ShownID = ""
-			rm.Suppressed = OverflowID
-			rm.HoverSince = time.Time{}
-			rm.LeaveSince = time.Time{}
-			a.signals.Notify(kit.DomainOverlays)
-			return
-		}
-		a.closePopovers()
-		rm.Suppressed = ""
-		rm.ShownID = OverflowID
-		rm.HoverSince = time.Time{}
-		rm.LeaveSince = time.Time{}
-		a.signals.Notify(kit.DomainOverlays)
 	})
 	return btn
 }
@@ -220,8 +223,6 @@ func (a *view) buildOverflowMeterBody(r ui.Reader[theme.Palette], hidden []state
 }
 
 func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.RailMeterItem) {
-	controlCursor := theme.ControlCursor()
-
 	key := "rail-meter-ovf-row-" + item.ID
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -236,75 +237,90 @@ func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.Rail
 			)
 		}),
 	).Children(func() {
-		mainBtn := ui.ButtonBase().Key(key+"-main").Style(
-			s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8), s.Cursor(controlCursor),
-		).Label(item.Title)
-		mainBtn.Children(func() {
-			glyph := ui.Box().Key(key+"-glyph").Style(
-				s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
-			)
-			glyph.Draw(func(painter *ui.Painter, rect ui.Rect) {
-				cur := r.Peek()
-				trackCol := cur.Ink.Alpha(theme.Lerp(0.12, 0.16, cur.DarkMix))
-				drawMeterRingGlyph(painter, rect, item, trackCol, cur, true)
-			})
-			theme.RepaintOn(glyph, r)
-			glyph.Children(func() {
-				svg, mono := resolveRailMeterVisualIcon(item.IconName, item.Icon)
-				iconSz := float32(9.5)
-				if !item.Disabled && len(item.Rings) >= 2 {
-					iconSz = 8
-				}
-				attrs := []s.Attr{s.Width(iconSz), s.Height(iconSz), s.NoShrink(true)}
-				if mono {
-					attrs = append(attrs, s.TextColor(ink))
-				}
-				if item.Disabled {
-					attrs = append(attrs, s.Opacity(0.45))
-				}
-				ui.Image(svg).Fit(ui.Contain).Style(attrs...)
-			})
-
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
-					ui.Text(item.Title).Style(
-						s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
-						s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-					)
-					if plan := strings.TrimSpace(item.Subtitle); plan != "" {
-						ui.Box().Style(
-							s.Padding(1, 5), s.BorderWidth(1), s.NoShrink(true),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(s.Radius(cur.RSM), s.Background(cur.Sidebar), s.BorderColor(cur.LineSoft))
-							}),
-						).Children(func() {
-							ui.Text(plan).Style(s.FontSize(theme.FontMicro), s.TextColor(inkMuted), s.SingleLine(true))
-						})
-					}
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        key + "-main",
+			Label:      func() string { return item.Title },
+			Tone:       primitive.ToneBare,
+			Align:      s.Center,
+			Gap:        8,
+			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+			OnClick: func() {
+				a.openSettings(OverflowID, item.PluginID)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				glyph := ui.Box().Key(key+"-glyph").Style(
+					s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
+				)
+				glyph.Draw(func(painter *ui.Painter, rect ui.Rect) {
+					cur := r.Peek()
+					trackCol := cur.Ink.Alpha(theme.Lerp(0.12, 0.16, cur.DarkMix))
+					drawMeterRingGlyph(painter, rect, item, trackCol, cur, true)
 				})
-				buildOverflowMeterSummaryLine(r, item)
-			})
-		})
-		mainBtn.OnClick(func() {
-			a.openSettings(OverflowID, item.PluginID)
+				theme.RepaintOn(glyph, r)
+				glyph.Children(func() {
+					svg, mono := resolveRailMeterVisualIcon(item.IconName, item.Icon)
+					iconSz := float32(9.5)
+					if !item.Disabled && len(item.Rings) >= 2 {
+						iconSz = 8
+					}
+					attrs := []s.Attr{s.Width(iconSz), s.Height(iconSz), s.NoShrink(true)}
+					if mono {
+						attrs = append(attrs, s.TextColor(ink))
+					}
+					if item.Disabled {
+						attrs = append(attrs, s.Opacity(0.45))
+					}
+					ui.Image(svg).Fit(ui.Contain).Style(attrs...)
+				})
+
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(5)).Children(func() {
+						ui.Text(item.Title).Style(
+							s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
+							s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+						)
+						if plan := strings.TrimSpace(item.Subtitle); plan != "" {
+							ui.Box().Style(
+								s.Padding(1, 5), s.BorderWidth(1), s.NoShrink(true),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(s.Radius(cur.RSM), s.Background(cur.Sidebar), s.BorderColor(cur.LineSoft))
+								}),
+							).Children(func() {
+								ui.Text(plan).Style(s.FontSize(theme.FontMicro), s.TextColor(inkMuted), s.SingleLine(true))
+							})
+						}
+					})
+					buildOverflowMeterSummaryLine(r, item)
+				})
+			},
 		})
 
 		if item.OnRefresh != nil {
-			btn := ui.ButtonBase().Key(key+"-refresh").Style(
-				s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center),
-				s.NoShrink(true), s.Cursor(controlCursor),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					rHoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.14, cur.DarkMix))
-					return s.Of(
-						s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-						s.Hover(s.Background(rHoverBg), s.TextColor(cur.Ink)),
-						s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-						theme.HoverAttr(cur.Animating),
-					)
-				}),
-			).Label(func() string { return fmt.Sprintf(locales.RailMeterRefreshItem(), item.Title) })
-			btn.Children(func() { ui.Icon(icons.RefreshCw).Style(s.Width(11.5), s.Height(11.5)) })
-			btn.OnClick(item.OnRefresh)
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     key + "-refresh",
+				Label:   func() string { return fmt.Sprintf(locales.RailMeterRefreshItem(), item.Title) },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusSM,
+				Width:   24,
+				Height:  24,
+				Justify: s.Center,
+				Align:   s.Center,
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						rHoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.14, cur.DarkMix))
+						return s.Of(
+							s.Background(s.Transparent), s.TextColor(cur.InkMuted),
+							s.Hover(s.Background(rHoverBg), s.TextColor(cur.Ink)),
+							s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+							theme.HoverAttr(cur.Animating),
+						)
+					}),
+				},
+				OnClick: item.OnRefresh,
+				Children: func(_ primitive.InteractiveState) {
+					ui.Icon(icons.RefreshCw).Style(s.Width(11.5), s.Height(11.5))
+				},
+			})
 		}
 	})
 }

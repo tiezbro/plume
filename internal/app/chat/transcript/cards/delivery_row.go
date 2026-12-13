@@ -17,6 +17,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -132,8 +133,6 @@ func resolveDeliveryTitle(a *state.App, spec DeliveryRowSpec) string {
 }
 
 func buildFallbackDeliveryRow(a *state.App, h *Host, spec DeliveryRowSpec) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal := ui.Current(), theme.Reader()
 	readMsgs := localeMsgsReader(c, locales.Messages{})
 	readRed := reducedReader(a, pal, spec.Reduced)
@@ -193,65 +192,71 @@ func buildFallbackDeliveryRow(a *state.App, h *Host, spec DeliveryRowSpec) {
 		ui.Row().Key(rowKey+"-hdr").Style(
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Align(s.Center), s.Gap(4),
 		).Children(func() {
-			attrs := []s.Attr{
-				s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Padding(0), s.Align(s.Center),
-				theme.HoverOf(pal), theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-			}
-			if hasBody {
-				attrs = append(attrs, s.Cursor(controlCursor))
-			}
-			toggle := ui.ButtonBase().Key(rowKey + "-toggle").Style(attrs...).
-				Label(ariaLabelFn).Expanded(openSig).Disabled(!hasBody).DimDisabled(false)
-			if hasBody {
-				bindHotState(toggle, hotSig)
-				toggle.OnClick(func() { openSig.Set(!openSig.Peek()) })
-			}
-
-			toggle.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MaxWidth(s.Percent(100))).Children(func() {
-					leadColAttr := s.TextColor(fgAnim.Get)
-					if failed {
-						leadColAttr = s.TextColor(palDanger(pal))
-					}
-					ui.Icon(leadIcon).Style(s.Width(13), s.Height(13), leadColAttr, s.Shrink(0))
-					if targetID != "" {
-						ui.RichText(func() {
-							ui.Spans(func() []ui.Span {
-								cur := pal.Get()
-								prefixCol := cur.InkMuted
-								if openSig.Get() {
-									prefixCol = cur.Ink
-								}
-								spans := []ui.Span{{Text: fromPrefixFn(), Style: s.Of(s.FontSize(13), s.TextColor(prefixCol))}}
-								if title != "" {
-									spans = append(spans, ui.Span{Text: " " + title, Style: s.Of(s.FontSize(13), s.TextColor(cur.Ink))})
-								}
-								return spans
-							})
-						}).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
-					} else {
-						ui.Text(title).Style(
-							s.FontSize(13), s.TextColor(fgAnim.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-						)
-					}
-					if hasOutcome {
-						outColAttr := s.TextColor(fgAnim.Get)
+			toggleSpec := primitive.ClickableBoxSpec{
+				Key:        rowKey + "-toggle",
+				Label:      ariaLabelFn,
+				Tone:       primitive.ToneBare,
+				Radius:     primitive.RadiusSM,
+				Height:     24,
+				Padding:    s.Padding(0),
+				Expanded:   openSig.Get,
+				Disabled:   func() bool { return !hasBody },
+				ExtraStyle: []s.Attr{s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), theme.HoverOf(pal)},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MaxWidth(s.Percent(100))).Children(func() {
+						leadColAttr := s.TextColor(fgAnim.Get)
 						if failed {
-							outColAttr = s.TextColor(palDanger(pal))
+							leadColAttr = s.TextColor(palDanger(pal))
 						}
-						ui.Text(outcomeTextFn).Style(
-							s.FontSize(13), outColAttr, s.Margin(0, 0, 0, 2), s.SingleLine(true), s.Shrink(0),
-						)
-					}
-					if hasBody {
-						ui.Icon(icons.Chevron).Key(rowKey+"-chev").Style(
-							s.Width(12), s.Height(12), s.Shrink(0),
-							s.TextColor(func() s.Color { return fgAnim.Get().Alpha(0.80) }),
-							ui.LivePose(func() s.Transform { return s.Transform{Rotate: chevDeg.Get()} }),
-						)
-					}
-				})
-			})
+						ui.Icon(leadIcon).Style(s.Width(13), s.Height(13), leadColAttr, s.Shrink(0))
+						if targetID != "" {
+							ui.RichText(func() {
+								ui.Spans(func() []ui.Span {
+									cur := pal.Get()
+									prefixCol := cur.InkMuted
+									if openSig.Get() {
+										prefixCol = cur.Ink
+									}
+									spans := []ui.Span{{Text: fromPrefixFn(), Style: s.Of(s.FontSize(13), s.TextColor(prefixCol))}}
+									if title != "" {
+										spans = append(spans, ui.Span{Text: " " + title, Style: s.Of(s.FontSize(13), s.TextColor(cur.Ink))})
+									}
+									return spans
+								})
+							}).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
+						} else {
+							ui.Text(title).Style(
+								s.FontSize(13), s.TextColor(fgAnim.Get), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+							)
+						}
+						if hasOutcome {
+							outColAttr := s.TextColor(fgAnim.Get)
+							if failed {
+								outColAttr = s.TextColor(palDanger(pal))
+							}
+							ui.Text(outcomeTextFn).Style(
+								s.FontSize(13), outColAttr, s.Margin(0, 0, 0, 2), s.SingleLine(true), s.Shrink(0),
+							)
+						}
+						if hasBody {
+							ui.Icon(icons.Chevron).Key(rowKey+"-chev").Style(
+								s.Width(12), s.Height(12), s.Shrink(0),
+								s.TextColor(func() s.Color { return fgAnim.Get().Alpha(0.80) }),
+								ui.LivePose(func() s.Transform { return s.Transform{Rotate: chevDeg.Get()} }),
+							)
+						}
+					})
+				},
+			}
+			var onFocus func(bool)
+			if hasBody {
+				toggleSpec.OnHover, onFocus = makeHotStateHandlers(hotSig)
+				toggleSpec.OnClick = func() { openSig.Set(!openSig.Peek()) }
+			}
+			toggle := primitive.ClickableBox(toggleSpec)
+			if onFocus != nil {
+				toggle.OnFocus(onFocus)
+			}
 
 			if onJump != nil {
 				curP := pal.Peek()
@@ -403,19 +408,18 @@ func watchAppDomains(a *state.App, domains ...kit.UIDomain) {
 	}
 }
 
-func bindHotState(el ui.Element, hotSig *ui.Signal[bool]) {
+func makeHotStateHandlers(hotSig *ui.Signal[bool]) (onHover func(bool), onFocus func(bool)) {
 	var hovered, focused bool
 	syncHot := func() {
 		hotSig.Set(hovered || focused)
 	}
-	el.OnHover(func(in bool) {
-		hovered = in
-		syncHot()
-	})
-	el.OnFocus(func(in bool) {
-		focused = in
-		syncHot()
-	})
+	return func(in bool) {
+			hovered = in
+			syncHot()
+		}, func(in bool) {
+			focused = in
+			syncHot()
+		}
 }
 
 func faintToMutedHoverColor[H ui.BoolValue](pal ui.Reader[theme.Palette], hot H) *ui.AnimatedColor {

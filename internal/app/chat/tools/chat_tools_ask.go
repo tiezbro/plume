@@ -16,6 +16,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -146,8 +147,6 @@ func (a *view) buildAskHeader(
 	disabled bool,
 	pal ui.Reader[theme.Palette],
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 	openReader := func() bool { return !collapsedSig.Get() }
@@ -171,29 +170,36 @@ func (a *view) buildAskHeader(
 		}
 		return s.Of(s.Padding(10, 12, 3, 16), s.Align(s.Start))
 	})).Children(func() {
-		hdr := ui.ButtonBase().Key(paneScopedKey(cp, "ask-head-"+reqID)).Style(s.Grow(1), s.MinWidth(0), s.Cursor(controlCursor)).
-			Label(func() string { return readMsgs().AskUserCardTitle() }).Expanded(openReader).OnHover(hdrHovered.Set)
-		hdr.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Dynamic(func() s.Attr {
-				if collapsedSig.Get() {
-					return s.Align(s.Center)
-				}
-				return s.Align(s.Start)
-			})).Children(func() {
-				ui.Icon(icons.CircleHelp).Style(s.Width(15), s.Height(15), s.TextColor(palIcon(pal)), s.NoShrink(true), s.When(openReader, s.Margin(2, 0, 0, 0)))
-				ui.Text(func() string {
-					if headline != "" {
-						return headline
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        paneScopedKey(cp, "ask-head-"+reqID),
+			Label:      func() string { return readMsgs().AskUserCardTitle() },
+			Tone:       primitive.ToneBare,
+			Align:      s.Stretch,
+			Expanded:   openReader,
+			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+			OnHover:    hdrHovered.Set,
+			OnClick:    toggleCollapse,
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Dynamic(func() s.Attr {
+					if collapsedSig.Get() {
+						return s.Align(s.Center)
 					}
-					return readMsgs().AskUserCardTitle()
-				}).Style(
-					s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.LineHeight(1.4),
-					s.TextColor(palInk(pal)), s.Grow(1), s.MinWidth(0),
-					s.When(collapsedSig.Get, s.SingleLine(true)),
-				)
-			})
+					return s.Align(s.Start)
+				})).Children(func() {
+					ui.Icon(icons.CircleHelp).Style(s.Width(15), s.Height(15), s.TextColor(palIcon(pal)), s.NoShrink(true), s.When(openReader, s.Margin(2, 0, 0, 0)))
+					ui.Text(func() string {
+						if headline != "" {
+							return headline
+						}
+						return readMsgs().AskUserCardTitle()
+					}).Style(
+						s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.LineHeight(1.4),
+						s.TextColor(palInk(pal)), s.Grow(1), s.MinWidth(0),
+						s.When(collapsedSig.Get, s.SingleLine(true)),
+					)
+				})
+			},
 		})
-		hdr.OnClick(toggleCollapse)
 		ui.Row().Style(s.NoShrink(true), s.Gap(4), s.Align(s.Center)).Children(func() {
 			if isMulti {
 				ui.Box().Style(s.Padding(1, 6), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
@@ -207,20 +213,27 @@ func (a *view) buildAskHeader(
 			}
 			renderExtraCountMetaText(readExtra, func(n int) string { return fmt.Sprintf("1/%d", n+1) }, metaStyle)
 			renderExpiryMetaText(expiryReader, metaStyle)
-			tBtn := ui.ButtonBase().Key(paneScopedKey(cp, "ask-toggle-"+reqID)).Style(
-				s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center),
-				s.NoShrink(true), s.Cursor(controlCursor), s.Background(s.Transparent),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-				}),
-			).Label(func() string {
-				if collapsedSig.Get() {
-					return readMsgs().ApprovalExpandCard()
-				}
-				return readMsgs().ApprovalCollapseCard()
-			}).Expanded(openReader).OnHover(toggleHovered.Set)
-			tBtn.Children(func() { anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion()) })
-			tBtn.OnClick(toggleCollapse)
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        paneScopedKey(cp, "ask-toggle-"+reqID),
+				Tone:       primitive.ToneGhost,
+				Radius:     primitive.RadiusSM,
+				Width:      22,
+				Height:     22,
+				Justify:    s.Center,
+				ShrinkZero: true,
+				Label: func() string {
+					if collapsedSig.Get() {
+						return readMsgs().ApprovalExpandCard()
+					}
+					return readMsgs().ApprovalCollapseCard()
+				},
+				Expanded: openReader,
+				OnHover:  toggleHovered.Set,
+				OnClick:  toggleCollapse,
+				Children: func(_ primitive.InteractiveState) {
+					anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion())
+				},
+			})
 			dismissFn := func() string { return readMsgs().AskUserDismissButton() }
 			action.IconButton(action.IconSpec{
 				Key:      paneScopedKey(cp, "ask-decline-"+reqID),
@@ -302,48 +315,54 @@ func renderAskKeycap(pal ui.Reader[theme.Palette], digit string, isMulti bool, s
 
 func (a *view) buildAskOptionRow(cp *state.ChatPane, reqID string, i int, o statewf.AskUserOption, isMulti bool, st *askCardState, pal ui.Reader[theme.Palette]) {
 	pickedMemo := ui.NewMemo(func() bool { return st.selected.Get()[i] })
-	row := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("ask-opt-%s-%d", reqID, i))).Style(
-		s.Width(s.Fill), s.Padding(5, 7), s.Cursor(theme.ControlCursor()), s.Dynamic(func() s.Attr { return askChoiceAttr(pal.Get(), pickedMemo.Get()) }),
-	).Label(o.Label)
-	row.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Start)).Children(func() {
-			renderAskKeycap(pal, fmt.Sprintf("%d", i+1), isMulti, pickedMemo, 1)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-				ui.Text(o.Label).Style(s.FontSize(theme.FontControl), s.LineHeight(1.4), s.TextColor(palInk(pal)), s.Dynamic(func() s.Attr {
-					if pickedMemo.Get() {
-						return s.FontWeight(theme.WeightMedium)
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:      paneScopedKey(cp, fmt.Sprintf("ask-opt-%s-%d", reqID, i)),
+		Label:    func() string { return o.Label },
+		Tone:     primitive.ToneBare,
+		Radius:   primitive.RadiusBtn,
+		Padding:  s.Padding(5, 7),
+		Selected: pickedMemo.Get,
+		ExtraStyle: []s.Attr{
+			s.Dynamic(func() s.Attr { return askChoiceAttr(pal.Get(), pickedMemo.Get()) }),
+		},
+		OnClick: func() { st.toggleOption(i, isMulti) },
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Start)).Children(func() {
+				renderAskKeycap(pal, fmt.Sprintf("%d", i+1), isMulti, pickedMemo, 1)
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(o.Label).Style(s.FontSize(theme.FontControl), s.LineHeight(1.4), s.TextColor(palInk(pal)), s.Dynamic(func() s.Attr {
+						if pickedMemo.Get() {
+							return s.FontWeight(theme.WeightMedium)
+						}
+						return s.FontWeight(theme.WeightRegular)
+					}))
+					if o.Description != "" {
+						ui.Text(o.Description).Style(s.FontSize(theme.FontLabel), s.LineHeight(1.35), s.TextColor(palMuted(pal)))
 					}
-					return s.FontWeight(theme.WeightRegular)
-				}))
-				if o.Description != "" {
-					ui.Text(o.Description).Style(s.FontSize(theme.FontLabel), s.LineHeight(1.35), s.TextColor(palMuted(pal)))
+				})
+				if o.Recommended {
+					ui.Box().Style(s.Margin(1, 0, 0, 0), s.Padding(1, 6), s.NoShrink(true), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						return s.Of(s.Radius(cur.RPill), s.Background(cur.Accent.Alpha(theme.Lerp(0.10, 0.18, cur.DarkMix))))
+					})).Children(func() {
+						ui.Text(locales.AskUserRecommendedBadge).Style(s.FontSize(11), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
+							s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
+								return cur.Accent.Mix(s.RGB(255, 255, 255), theme.Lerp(0, 0.28, cur.DarkMix))
+							})))
+					})
+				}
+				if !isMulti {
+					ui.Show(pickedMemo, func() {
+						ui.Box().Style(s.Margin(3, 2, 0, 0), s.NoShrink(true)).Children(func() {
+							ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(palMuted(pal)))
+						})
+					})
 				}
 			})
-			if o.Recommended {
-				ui.Box().Style(s.Margin(1, 0, 0, 0), s.Padding(1, 6), s.NoShrink(true), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RPill), s.Background(cur.Accent.Alpha(theme.Lerp(0.10, 0.18, cur.DarkMix))))
-				})).Children(func() {
-					ui.Text(locales.AskUserRecommendedBadge).Style(s.FontSize(11), s.FontWeight(theme.WeightMedium), s.SingleLine(true),
-						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {
-							return cur.Accent.Mix(s.RGB(255, 255, 255), theme.Lerp(0, 0.28, cur.DarkMix))
-						})))
-				})
-			}
-			if !isMulti {
-				ui.Show(pickedMemo, func() {
-					ui.Box().Style(s.Margin(3, 2, 0, 0), s.NoShrink(true)).Children(func() {
-						ui.Icon(icons.Check).Style(s.Width(13), s.Height(13), s.TextColor(palMuted(pal)))
-					})
-				})
-			}
-		})
+		},
 	})
-	row.OnClick(func() { st.toggleOption(i, isMulti) })
 }
 
 func (a *view) buildAskCustomRow(cp *state.ChatPane, reqID string, optCount int, isMulti bool, st *askCardState, pal ui.Reader[theme.Palette], submitAnswer func()) {
-	controlCursor := theme.ControlCursor()
-
 	readMsgs, digit := func() locales.Messages { return locales.In(ui.Current().Locale()) }, "0"
 	if optCount < 9 {
 		digit = fmt.Sprintf("%d", optCount+1)
@@ -353,22 +372,25 @@ func (a *view) buildAskCustomRow(cp *state.ChatPane, reqID string, optCount int,
 		ui.Row().Key(paneScopedKey(cp, "ask-custom-"+reqID)).Style(
 			s.Width(s.Fill), s.Padding(5, 7), s.Gap(9), s.Align(s.Center), s.Dynamic(func() s.Attr { return askChoiceAttr(pal.Get(), st.customOn.Get()) }),
 		).Children(func() {
-			lblBtn := ui.ButtonBase().Key(paneScopedKey(cp, "ask-other-lbl-"+reqID)).Style(
-				s.Cursor(controlCursor), s.NoShrink(true),
-			).Label(func() string { return readMsgs().AskUserOtherLabel() })
-			lblBtn.Children(func() {
-				ui.Row().Style(s.Gap(9), s.Align(s.Center)).Children(func() {
-					renderAskKeycap(pal, digit, isMulti, st.customOn, 0)
-					ui.Text(func() string { return readMsgs().AskUserOtherLabel() }).Style(s.FontSize(theme.FontControl), s.SingleLine(true), s.Dynamic(func() s.Attr {
-						cur := pal.Get()
-						if st.customOn.Get() {
-							return s.Of(s.FontWeight(theme.WeightMedium), s.TextColor(cur.Ink))
-						}
-						return s.Of(s.FontWeight(theme.WeightRegular), s.TextColor(cur.InkMuted))
-					}))
-				})
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        paneScopedKey(cp, "ask-other-lbl-"+reqID),
+				Label:      func() string { return readMsgs().AskUserOtherLabel() },
+				Tone:       primitive.ToneBare,
+				ShrinkZero: true,
+				OnClick:    func() { st.selectCustom(isMulti, true) },
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Gap(9), s.Align(s.Center)).Children(func() {
+						renderAskKeycap(pal, digit, isMulti, st.customOn, 0)
+						ui.Text(func() string { return readMsgs().AskUserOtherLabel() }).Style(s.FontSize(theme.FontControl), s.SingleLine(true), s.Dynamic(func() s.Attr {
+							cur := pal.Get()
+							if st.customOn.Get() {
+								return s.Of(s.FontWeight(theme.WeightMedium), s.TextColor(cur.Ink))
+							}
+							return s.Of(s.FontWeight(theme.WeightRegular), s.TextColor(cur.InkMuted))
+						}))
+					})
+				},
 			})
-			lblBtn.OnClick(func() { st.selectCustom(isMulti, true) })
 			ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(22), s.Align(s.Center)).Children(func() {
 				inp := ui.TextInputBase(st.customText).Placeholder(func() string { return readMsgs().AskUserCustomPlaceholder() }).OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEnter && k.Mods == 0 {

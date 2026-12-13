@@ -13,6 +13,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -214,8 +215,6 @@ func (a *view) buildArchivedToolbar(
 }
 
 func (a *view) buildArchivedGroupHeaderRow(row archivedFlatRow, querySig *ui.Signal[string], ap archivedPalette) {
-	controlCursor := theme.ControlCursor()
-
 	gKey := row.groupKey
 	isForced := func() bool {
 		_ = a.signals.Watch(kit.DomainSettings)
@@ -226,20 +225,18 @@ func (a *view) buildArchivedGroupHeaderRow(row archivedFlatRow, querySig *ui.Sig
 		return isForced() || a.settings.ArchivedExpandedGroups[gKey]
 	}
 	hovered := ui.NewSignal(false)
-	attrs := []s.Attr{
-		s.Width(s.Fill), s.Height(38), s.Padding(0, 14), s.Align(s.Center), s.Background(s.Transparent),
+	extra := []s.Attr{
 		s.Dynamic(func() s.Attr {
 			cur := ap.r.Get()
 			if isForced() {
-				return theme.HoverAttr(cur.Animating)
+				return s.Of(s.Cursor(s.CursorDefault), theme.HoverAttr(cur.Animating))
 			}
-			return s.Of(s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover.Alpha(0.6))), theme.HoverAttr(cur.Animating))
+			return s.Of(s.Hover(s.Background(cur.CardHover.Alpha(0.6))), theme.HoverAttr(cur.Animating))
 		}),
 	}
 	if !row.first {
-		attrs = append(attrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(ap.lineSoft))
+		extra = append(extra, s.BorderWidth(1, 0, 0, 0), s.BorderColor(ap.lineSoft))
 	}
-	hdr := ui.ButtonBase().Key("arch-grp-hdr-" + gKey).Style(attrs...).Label(row.label).Expanded(isExpanded).OnHover(func(in bool) { hovered.Set(in) })
 	arrowCol := ui.AnimateColorTo(func() s.Color {
 		if hovered.Get() {
 			return ap.r.Get().InkMuted
@@ -252,21 +249,38 @@ func (a *view) buildArchivedGroupHeaderRow(row archivedFlatRow, querySig *ui.Sig
 		}
 		return 0
 	}, ui.Animation{Duration: anim.PlumeDurationBase, Ease: theme.EasePlumeOut}, a.reduceMotion)
-	hdr.Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Show(func() bool { return !isForced() }, func() {
-				ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(arrowCol.Get), ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        "arch-grp-hdr-" + gKey,
+		Label:      func() string { return row.label },
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusNone,
+		FillWidth:  true,
+		Height:     38,
+		Padding:    s.Padding(0, 14),
+		Align:      s.Center,
+		Expanded:   isExpanded,
+		ExtraStyle: extra,
+		OnHover:    func(in bool) { hovered.Set(in) },
+		OnClick: func() {
+			if !ui.Untrack(isForced) {
+				a.settings.ArchivedExpandedGroups[gKey] = !a.settings.ArchivedExpandedGroups[gKey]
+				a.signals.Notify(kit.DomainSettings)
+			}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Show(func() bool { return !isForced() }, func() {
+					ui.Icon(icons.Chevron).Style(
+						s.Width(12), s.Height(12), s.NoShrink(true),
+						s.TextColor(arrowCol.Get),
+						ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
+					)
+				})
+				ui.Icon(icons.Folder).Style(s.Width(14), s.Height(14), s.TextColor(ap.inkMuted), s.NoShrink(true))
+				ui.Text(row.label).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ap.ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				ui.Text(fmt.Sprintf("%d", row.count)).Style(s.FontSize(11.5), s.TextColor(ap.inkFaint), s.FontFeatures("tnum"), s.NoShrink(true))
 			})
-			ui.Icon(icons.Folder).Style(s.Width(14), s.Height(14), s.TextColor(ap.inkMuted), s.NoShrink(true))
-			ui.Text(row.label).Style(s.FontSize(13), s.FontWeight(500), s.TextColor(ap.ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			ui.Text(fmt.Sprintf("%d", row.count)).Style(s.FontSize(11.5), s.TextColor(ap.inkFaint), s.FontFeatures("tnum"), s.NoShrink(true))
-		})
-	})
-	hdr.OnClick(func() {
-		if !ui.Untrack(isForced) {
-			a.settings.ArchivedExpandedGroups[gKey] = !a.settings.ArchivedExpandedGroups[gKey]
-			a.signals.Notify(kit.DomainSettings)
-		}
+		},
 	})
 }
 
@@ -320,8 +334,6 @@ func (a *view) buildArchivedBatchBar(resolveData func(bool) archivedViewData, ap
 }
 
 func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette, m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	title := sess.Title
 	if title == "" {
@@ -337,50 +349,60 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 		s.Width(s.Fill), s.Padding(10, 16, 10, 32), s.Gap(12), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(ap.lineSoft),
 	).Children(func() {
 		ui.Show(watchSettingsBool(func() bool { return a.settings.ArchivedSelectMode }), func() {
-			cb := ui.ButtonBase().Key("arch-cb-"+sess.ID).Style(
-				s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-				theme.StyleOf(ap.r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
-			).Label(m.SettingsArchivedSelectItemLabel(title))
-			cb.Children(func() {
-				ui.DynamicOn(watchSettingsBool(func() bool { return a.settings.ArchivedSelected[sess.ID] }), func(checked bool) {
-					ic, col := icons.Square, ap.inkFaint
-					if checked {
-						ic, col = icons.CheckSquare, ap.accent
-					}
-					ui.Icon(ic).Style(s.Width(15), s.Height(15), s.TextColor(col))
-				})
-			})
-			cb.OnClick(func() { a.toggleArchivedSelected(sess.ID) })
-		})
-		openBtn := ui.ButtonBase().Key("arch-open-"+sess.ID).Style(
-			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(4, 6), s.Cursor(controlCursor), s.Background(s.Transparent),
-			theme.StyleOf(ap.r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(m.SettingsArchivedOpenItemLabel(title))
-		openBtn.Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-					if sess.Pinned {
-						ui.Icon(icons.Pin).Style(s.Width(12), s.Height(12), s.TextColor(ap.accent), s.NoShrink(true))
-					}
-					ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(ap.ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				})
-				ui.Text(func() string {
-					_ = a.signals.Watch(kit.DomainSettings)
-					return m.SettingsArchivedItemDetail(sess.MessageCount, kit.SessionAgeIfValid(m, sess.UpdatedAt, kit.WallNow(c)))
-				}).Style(s.FontSize(12), s.TextColor(ap.inkFaint), s.SingleLine(true))
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     "arch-cb-" + sess.ID,
+				Label:   func() string { return m.SettingsArchivedSelectItemLabel(title) },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusSM,
+				Width:   22,
+				Height:  22,
+				Align:   s.Center,
+				Justify: s.Center,
+				OnClick: func() { a.toggleArchivedSelected(sess.ID) },
+				Children: func(_ primitive.InteractiveState) {
+					ui.DynamicOn(watchSettingsBool(func() bool { return a.settings.ArchivedSelected[sess.ID] }), func(checked bool) {
+						ic, col := icons.Square, ap.inkFaint
+						if checked {
+							ic, col = icons.CheckSquare, ap.accent
+						}
+						ui.Icon(ic).Style(s.Width(15), s.Height(15), s.TextColor(col))
+					})
+				},
 			})
 		})
-		openBtn.OnClick(func() {
-			if a.settings.ArchivedSelectMode {
-				a.toggleArchivedSelected(sess.ID)
-				return
-			}
-			a.closeSettings()
-			if a.host.OpenSession != nil {
-				a.host.OpenSession(sess.ID)
-			}
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     "arch-open-" + sess.ID,
+			Label:   func() string { return m.SettingsArchivedOpenItemLabel(title) },
+			Tone:    primitive.ToneGhost,
+			Radius:  primitive.RadiusSM,
+			Padding: s.Padding(4, 6),
+			ExtraStyle: []s.Attr{
+				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
+			},
+			OnClick: func() {
+				if a.settings.ArchivedSelectMode {
+					a.toggleArchivedSelected(sess.ID)
+					return
+				}
+				a.closeSettings()
+				if a.host.OpenSession != nil {
+					a.host.OpenSession(sess.ID)
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+						if sess.Pinned {
+							ui.Icon(icons.Pin).Style(s.Width(12), s.Height(12), s.TextColor(ap.accent), s.NoShrink(true))
+						}
+						ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(ap.ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					})
+					ui.Text(func() string {
+						_ = a.signals.Watch(kit.DomainSettings)
+						return m.SettingsArchivedItemDetail(sess.MessageCount, kit.SessionAgeIfValid(m, sess.UpdatedAt, kit.WallNow(c)))
+					}).Style(s.FontSize(12), s.TextColor(ap.inkFaint), s.SingleLine(true))
+				})
+			},
 		})
 		ui.Show(watchSettingsBool(func() bool { return !a.settings.ArchivedSelectMode }), func() {
 			ui.Row().Style(s.NoShrink(true), s.Gap(6), s.Align(s.Center)).Children(func() {

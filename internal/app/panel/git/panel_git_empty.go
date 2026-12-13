@@ -19,6 +19,7 @@ import (
 	"plume/internal/infra/locales"
 	uiaction "plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -66,8 +67,6 @@ func (a *view) buildGitBrokenRepoEmpty(tabID int, st *state.GitPanelState) {
 }
 
 func (a *view) buildGitNoRepoEmpty(tabID int, st *state.GitPanelState) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal := ui.Current(), theme.Reader()
 	busyFn := a.gitBusyReader(st)
 	ui.DynamicOn(c.Locale, func(loc string) {
@@ -96,23 +95,39 @@ func (a *view) buildGitNoRepoEmpty(tabID int, st *state.GitPanelState) {
 								if r, rerr := filepath.Rel(st.Cwd, targetDir); rerr == nil && r != "" {
 									rel = r
 								}
-								btn := ui.ButtonBase().Key("git-subrepo-"+targetDir).Style(
-									s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.BorderWidth(1), s.Align(s.Center), s.Cursor(controlCursor),
-									theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-										return s.Of(s.Radius(cur.RSM), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-									}),
-								).Label(rel).Tooltip(kit.ShortenHomePath(targetDir))
-								btn.Children(func() {
-									ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-										ui.Icon(icons.GitBranch).Style(s.Width(12.5), s.Height(12.5), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.NoShrink(true))
-										ui.Text(rel).Style(
-											s.FontSize(12),
-											s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-											s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-										).TruncateMiddle()
-									})
+								shortPath := kit.ShortenHomePath(targetDir)
+								uiaction.RowSurface(primitive.ClickableBoxSpec{
+									Key:     "git-subrepo-" + targetDir,
+									Label:   func() string { return rel },
+									Tooltip: func() string { return shortPath },
+									Tone:    primitive.ToneBare,
+									Radius:  primitive.RadiusSM,
+									Height:  28,
+									Padding: s.Padding(0, 8),
+									ExtraStyle: []s.Attr{
+										s.BorderWidth(1),
+										theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+											return s.Of(
+												s.Radius(cur.RSM), s.Background(cur.Card), s.BorderColor(cur.LineSoft),
+												s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
+											)
+										}),
+									},
+									OnClick: func() { a.switchGitPanelCWD(st, targetDir) },
+									Children: func(primitive.InteractiveState) {
+										ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+											ui.Icon(icons.GitBranch).Style(
+												s.Width(12.5), s.Height(12.5), s.NoShrink(true),
+												s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+											)
+											ui.Text(rel).Style(
+												s.FontSize(12),
+												s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+												s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+											).TruncateMiddle()
+										})
+									},
 								})
-								btn.OnClick(func() { a.switchGitPanelCWD(st, targetDir) })
 							}
 						})
 					}

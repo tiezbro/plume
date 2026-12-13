@@ -11,6 +11,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -99,8 +100,6 @@ func (a *view) buildRetryFaultRow(
 	title, detail string,
 	reducedFn func() bool,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	keyPrefix := "set-retry-" + string(kind)
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -113,11 +112,6 @@ func (a *view) buildRetryFaultRow(
 	hovered := ui.NewSignal(false)
 
 	ui.Column().Key(keyPrefix).Style(s.Width(s.Fill)).Children(func() {
-		// 悬停标题行不铺灰底色（对齐 Electron Disclosure），仅由箭头前景色平缓加深。
-		hdr := ui.ButtonBase().Key(keyPrefix+"-hdr").Style(
-			s.Width(s.Fill), s.Padding(12, 16), s.Cursor(controlCursor),
-		).Label(title).Expanded(openReader).OnHover(func(in bool) { hovered.Set(in) })
-
 		arrowCol := ui.AnimateColorTo(func() s.Color {
 			cur := r.Get()
 			if hovered.Get() {
@@ -139,31 +133,42 @@ func (a *view) buildRetryFaultRow(
 			Ease:     theme.EasePlumeOut,
 		}, reducedFn)
 
-		hdr.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Icon(icons.Chevron).Style(
-					s.Width(13), s.Height(13), s.NoShrink(true),
-					s.TextColor(arrowCol.Get),
-					ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
-				)
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-					ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(ink))
-					ui.Text(detail).Style(s.FontSize(11.5), s.TextColor(inkFaint))
+		// 悬停标题行不铺灰底色（对齐 Electron Disclosure），仅由箭头前景色平缓加深。
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       keyPrefix + "-hdr",
+			Label:     func() string { return title },
+			Tone:      primitive.ToneBare,
+			Radius:    primitive.RadiusNone,
+			FillWidth: true,
+			Padding:   s.Padding(12, 16),
+			Expanded:  openReader,
+			OnHover:   func(in bool) { hovered.Set(in) },
+			OnClick: func() {
+				if a.settings.RetryOpenKind == kind {
+					a.settings.RetryOpenKind = ""
+				} else {
+					a.settings.RetryOpenKind = kind
+				}
+				a.syncSettingsSignals()
+				a.signals.Notify(kit.DomainSettings)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Icon(icons.Chevron).Style(
+						s.Width(13), s.Height(13), s.NoShrink(true),
+						s.TextColor(arrowCol.Get),
+						ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
+					)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+						ui.Text(title).Style(s.FontSize(13.5), s.FontWeight(500), s.TextColor(ink))
+						ui.Text(detail).Style(s.FontSize(11.5), s.TextColor(inkFaint))
+					})
+					ui.Text(func() string {
+						_ = ss.RetryRev.Get()
+						return formatRetryRuleSummary(m, a.retryRuleFor(kind))
+					}).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(inkMuted), s.NoShrink(true))
 				})
-				ui.Text(func() string {
-					_ = ss.RetryRev.Get()
-					return formatRetryRuleSummary(m, a.retryRuleFor(kind))
-				}).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(inkMuted), s.NoShrink(true))
-			})
-		})
-		hdr.OnClick(func() {
-			if a.settings.RetryOpenKind == kind {
-				a.settings.RetryOpenKind = ""
-			} else {
-				a.settings.RetryOpenKind = kind
-			}
-			a.syncSettingsSignals()
-			a.signals.Notify(kit.DomainSettings)
+			},
 		})
 
 		anim.PlumeCollapseDynamic(keyPrefix+"-body", openReader, reducedFn, func() {

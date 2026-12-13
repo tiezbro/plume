@@ -13,6 +13,7 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/collab/spawnsession"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -20,8 +21,6 @@ import (
 // buildOfferCard 渲染输入框上方毛玻璃阴影询问卡（可折叠顶栏、倒计时、+N 排队计数、左侧「以后不再问」、右侧同款模型/档位 + 32px「开新会话」）。
 // 当 hostManagedMotion 为 true（由宿主 FloatCardPresence 统一托管入退场生命周期）时，避免内部抢先卸载触发 flagExiting 导致父槽坍塌下坠。
 func (p *Plugin) buildOfferCard(m locales.Messages, paneID string, offer domain.PendingOffer, readExtra func() int, hostManagedMotion bool) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	c := currentUIContext()
 	readM := kit.ReadLocalesForUI(c, m)
@@ -75,55 +74,60 @@ func (p *Plugin) buildOfferCard(m locales.Messages, paneID string, offer domain.
 		})
 
 		card.Children(func() {
-			hdr := ui.ButtonBase().Key(barKey+"-head").Group().Style(
-				s.Width(s.Fill), s.Padding(10, 16), s.Align(s.Center), s.Cursor(controlCursor),
-			).Label(func() string {
-				txt := readTxt()
-				if collapsedSig.Get() {
-					return txt.offerExpandTip
-				}
-				return txt.offerCollapseTip
-			}).Expanded(func() bool { return !collapsedSig.Get() })
-
-			hdr.Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Icon(icons.SquarePen).Style(s.Width(15), s.Height(15), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
-					ui.Text(func() string { return readTxt().offerHeadline }).Style(
-						s.FontSize(14), s.FontWeight(theme.WeightMedium), s.TextColor(inkCol),
-						s.MaxLines(2), s.Grow(1), s.MinWidth(0),
-					)
-					ui.Show(func() bool { return expirySig != nil && expirySig.Get() != "" }, func() {
-						ui.Text(func() string { return expirySig.Get() }).Style(
-							s.FontSize(12), s.TextColor(faintCol), s.FontFeatures("tnum"),
-							s.SingleLine(true), s.NoShrink(true),
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key: barKey + "-head",
+				Label: func() string {
+					txt := readTxt()
+					if collapsedSig.Get() {
+						return txt.offerExpandTip
+					}
+					return txt.offerCollapseTip
+				},
+				Tone:      primitive.ToneBare,
+				FillWidth: true,
+				Padding:   s.Padding(10, 16),
+				Align:     s.Center,
+				Expanded:  func() bool { return !collapsedSig.Get() },
+				OnClick: func() {
+					if p.collapsedOfferID == offer.ID {
+						p.collapsedOfferID = ""
+						collapsedSig.Set(false)
+					} else {
+						p.collapsedOfferID = offer.ID
+						collapsedSig.Set(true)
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Icon(icons.SquarePen).Style(s.Width(15), s.Height(15), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
+						ui.Text(func() string { return readTxt().offerHeadline }).Style(
+							s.FontSize(14), s.FontWeight(theme.WeightMedium), s.TextColor(inkCol),
+							s.MaxLines(2), s.Grow(1), s.MinWidth(0),
 						)
+						ui.Show(func() bool { return expirySig != nil && expirySig.Get() != "" }, func() {
+							ui.Text(func() string { return expirySig.Get() }).Style(
+								s.FontSize(12), s.TextColor(faintCol), s.FontFeatures("tnum"),
+								s.SingleLine(true), s.NoShrink(true),
+							)
+						})
+						ui.Show(func() bool { return readExtra != nil && readExtra() > 0 }, func() {
+							ui.Text(func() string { return fmt.Sprintf("+%d", readExtra()) }).Style(
+								s.FontSize(12), s.TextColor(faintCol), s.FontFeatures("tnum"),
+								s.SingleLine(true), s.NoShrink(true),
+							)
+						})
+						ui.Box().Style(
+							s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+						).Children(func() {
+							anim.RotatingChevron(func() bool { return !collapsedSig.Get() }, 15, faintCol, 0, appReduced).Style(
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink)))
+								}),
+								theme.HoverOf(r),
+							)
+						})
 					})
-					ui.Show(func() bool { return readExtra != nil && readExtra() > 0 }, func() {
-						ui.Text(func() string { return fmt.Sprintf("+%d", readExtra()) }).Style(
-							s.FontSize(12), s.TextColor(faintCol), s.FontFeatures("tnum"),
-							s.SingleLine(true), s.NoShrink(true),
-						)
-					})
-					ui.Box().Style(
-						s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-					).Children(func() {
-						anim.RotatingChevron(func() bool { return !collapsedSig.Get() }, 15, faintCol, 0, appReduced).Style(
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(s.GroupHover(s.TextColor(cur.Ink)), s.GroupFocusWithin(s.TextColor(cur.Ink)))
-							}),
-							theme.HoverOf(r),
-						)
-					})
-				})
-			})
-			hdr.OnClick(func() {
-				if p.collapsedOfferID == offer.ID {
-					p.collapsedOfferID = ""
-					collapsedSig.Set(false)
-				} else {
-					p.collapsedOfferID = offer.ID
-					collapsedSig.Set(true)
-				}
+				},
 			})
 
 			display.CollapseDynamic(barKey+"-collapse", func() bool { return !collapsedSig.Get() }, readReduced, func() {

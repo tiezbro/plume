@@ -14,6 +14,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -197,8 +198,6 @@ func BuildPluginSourceCard(
 	st *stateext.HubState,
 	src coremarket.ResolvedPluginSource, cb PluginSourceCardCallbacks,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	originFn := locales.ExtMarketSourceMarket
 	switch src.Origin {
 	case coremarket.OriginLocal:
@@ -230,17 +229,24 @@ func BuildPluginSourceCard(
 		BuildEntryIcon(id, st.Market.IconForEntryOrID(id, src.Dir, ""), 40, r.Peek().RBtn, false)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-				titleAttrs := []s.Attr{s.Grow(1), s.MinWidth(0)}
-				if cb.OnOpenDetail != nil {
-					titleAttrs = append(titleAttrs, s.Cursor(controlCursor))
+				titleSpec := primitive.ClickableBoxSpec{
+					Key:        "ext-plugin-src-open-" + id,
+					Label:      func() string { return id },
+					Tone:       primitive.ToneBare,
+					ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Text(id).Style(
+							s.Font("monospace"), s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightMedium),
+							s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill),
+						)
+					},
 				}
-				titleBtn := ui.ButtonBase().Key("ext-plugin-src-open-" + id).Style(titleAttrs...).Label(id)
 				if cb.OnOpenDetail != nil {
-					titleBtn.OnClick(func() { cb.OnOpenDetail(id) })
+					titleSpec.OnClick = func() { cb.OnOpenDetail(id) }
+				} else {
+					titleSpec.ExtraStyle = append(titleSpec.ExtraStyle, s.Cursor(s.CursorDefault))
 				}
-				titleBtn.Children(func() {
-					ui.Text(id).Style(s.Font("monospace"), s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.Width(s.Fill))
-				})
+				primitive.ClickableBox(titleSpec)
 				display.Badge(display.BadgeSpec{Text: originFn, Tone: display.BadgeInfo})
 				if shadowsMarket {
 					display.Badge(display.BadgeSpec{
@@ -255,11 +261,16 @@ func BuildPluginSourceCard(
 			}
 			if detail != "" {
 				if cb.OnOpenDetail != nil {
-					descBtn := ui.ButtonBase().Key("ext-plugin-src-desc-"+id).Style(s.Width(s.Fill), s.Cursor(controlCursor)).
-						Label(func() string { return locales.ExtMarketViewDetailNamed(id) })
-					descBtn.OnClick(func() { cb.OnOpenDetail(id) })
-					descBtn.Children(func() {
-						ui.Text(detail).Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.MaxLines(2), s.Width(s.Fill))
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:       "ext-plugin-src-desc-" + id,
+						Label:     func() string { return locales.ExtMarketViewDetailNamed(id) },
+						Tone:      primitive.ToneBare,
+						FillWidth: true,
+						Align:     s.Stretch,
+						OnClick:   func() { cb.OnOpenDetail(id) },
+						Children: func(_ primitive.InteractiveState) {
+							ui.Text(detail).Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.MaxLines(2), s.Width(s.Fill))
+						},
 					})
 				} else {
 					ui.Text(detail).Style(s.FontSize(theme.FontControl), s.TextColor(inkFaint), s.MaxLines(2))

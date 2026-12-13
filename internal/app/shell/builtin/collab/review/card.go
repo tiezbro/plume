@@ -15,6 +15,7 @@ import (
 	reviewdomain "plume/internal/plugin/builtin/collab/review"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -32,8 +33,6 @@ func (p *Plugin) MatchToolCard(req stateplugins.ToolCardReq) bool {
 
 // BuildToolCard 渲染 ReviewBriefCard：展示审阅简报背景、关注点、涉及文件数与已批准计划标签，并支持一键打开右侧预览。
 func (p *Plugin) BuildToolCard(m locales.Messages, req stateplugins.ToolCardReq) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	readT := readTextForUI(currentUIContext(), m)
 	det := parseBriefDetails(req)
@@ -146,31 +145,30 @@ func (p *Plugin) BuildToolCard(m locales.Messages, req stateplugins.ToolCardReq)
 					relLabel = reviewdomain.IntentRelPath
 				}
 				faintCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-				link := ui.ButtonBase().Key(cardKey+"-path-link").Style(
-					s.Width(s.Fill), s.Padding(theme.Space4, theme.Space6),
-					s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(
-							s.Radius(cur.RSM),
-							s.Hover(s.Background(cur.CardHover)),
-							s.Focused(s.Background(cur.CardHover)),
-							s.Pressed(s.Background(cur.Elevated)),
-						)
-					}),
-					theme.HoverOf(r),
-				).Label(relLabel)
-				link.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
-						ui.Icon(icons.FileText).Style(s.Width(12), s.Height(12), s.TextColor(faintCol), s.NoShrink(true))
-						ui.Text(relLabel).Style(
-							s.Font("monospace"), s.FontSize(theme.FontLabel),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-						)
-						ui.Icon(icons.ArrowUpRight).Style(s.Width(12), s.Height(12), s.TextColor(faintCol), s.NoShrink(true))
-					})
-				})
-				link.OnClick(func() {
-					p.openIntentPreview(intentPath)
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:     cardKey + "-path-link",
+					Label:   func() string { return relLabel },
+					Tone:    primitive.ToneGhost,
+					Radius:  primitive.RadiusSM,
+					Padding: s.Padding(theme.Space4, theme.Space6),
+					ExtraStyle: []s.Attr{
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							return s.Focused(s.Background(cur.CardHover))
+						}),
+					},
+					OnClick: func() {
+						p.openIntentPreview(intentPath)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+							ui.Icon(icons.FileText).Style(s.Width(12), s.Height(12), s.TextColor(faintCol), s.NoShrink(true))
+							ui.Text(relLabel).Style(
+								s.Font("monospace"), s.FontSize(theme.FontLabel),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+							)
+							ui.Icon(icons.ArrowUpRight).Style(s.Width(12), s.Height(12), s.TextColor(faintCol), s.NoShrink(true))
+						})
+					},
 				})
 			}
 		})

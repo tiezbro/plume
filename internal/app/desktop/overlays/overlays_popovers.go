@@ -11,7 +11,9 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -21,7 +23,6 @@ func (a *view) buildNotifyMenu(win *state.WindowScope) {
 	if win == nil {
 		win = a.mainWindow()
 	}
-	controlCursor := theme.ControlCursor()
 
 	r := theme.Reader()
 	overlay.PopoverHost(func() bool {
@@ -96,48 +97,49 @@ func (a *view) buildNotifyMenu(win *state.WindowScope) {
 						}
 						return NotificationEntry{}
 					}
-					row := ui.ButtonBase().Key(rowKey).Style(
-						s.Width(s.Fill), s.Padding(8, 8), s.Cursor(controlCursor),
-						s.Radius(overlay.PopoverRowRadius()),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-						}),
-					).Role(ui.RoleMenuItem).Label(func() string {
-						e := lookup()
-						return e.Title + " · " + e.Status
-					})
-					row.Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-							ui.Box().Style(
-								s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
-								s.Background(func() s.Color { return lookup().Color }),
-							)
-							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-								ui.Text(func() string { return lookup().Title }).Style(s.FontSize(13), s.TextColor(inkCol), s.SingleLine(true))
-								ui.Text(func() string { return lookup().Status }).Style(
-									s.FontSize(11.5), s.SingleLine(true),
-									s.TextColor(func() s.Color { return lookup().Color }),
+					action.RowSurface(primitive.ClickableBoxSpec{
+						Key:     rowKey,
+						Tone:    primitive.ToneGhost,
+						Padding: s.Padding(8, 8),
+						Role:    ui.RoleMenuItem,
+						Label: func() string {
+							e := lookup()
+							return e.Title + " · " + e.Status
+						},
+						ExtraStyle: []s.Attr{s.Radius(overlay.PopoverRowRadius())},
+						OnClick: func() {
+							snap := snapMemo.Peek()
+							idx, ok := snap.byKey[rowKey]
+							win.NotifyOpen = false
+							a.signals.Notify(kit.DomainOverlays)
+							if !ok || idx >= len(snap.entries) {
+								return
+							}
+							e := snap.entries[idx]
+							if e.OnClick != nil {
+								e.OnClick()
+								return
+							}
+							if e.SessionID != "" && a.host.OpenSession != nil {
+								a.host.OpenSession(e.SessionID)
+							}
+						},
+						Children: func(_ primitive.InteractiveState) {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Box().Style(
+									s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
+									s.Background(func() s.Color { return lookup().Color }),
 								)
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+									ui.Text(func() string { return lookup().Title }).Style(s.FontSize(13), s.TextColor(inkCol), s.SingleLine(true))
+									ui.Text(func() string { return lookup().Status }).Style(
+										s.FontSize(11.5), s.SingleLine(true),
+										s.TextColor(func() s.Color { return lookup().Color }),
+									)
+								})
+								ui.Icon(icons.ArrowUpRight).Style(s.Width(13), s.Height(13), s.TextColor(inkFaintCol), s.NoShrink(true))
 							})
-							ui.Icon(icons.ArrowUpRight).Style(s.Width(13), s.Height(13), s.TextColor(inkFaintCol), s.NoShrink(true))
-						})
-					})
-					row.OnClick(func() {
-						snap := snapMemo.Peek()
-						idx, ok := snap.byKey[rowKey]
-						win.NotifyOpen = false
-						a.signals.Notify(kit.DomainOverlays)
-						if !ok || idx >= len(snap.entries) {
-							return
-						}
-						e := snap.entries[idx]
-						if e.OnClick != nil {
-							e.OnClick()
-							return
-						}
-						if e.SessionID != "" && a.host.OpenSession != nil {
-							a.host.OpenSession(e.SessionID)
-						}
+						},
 					})
 				})
 			})
@@ -154,7 +156,6 @@ func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.Pan
 	if ps == nil {
 		ps = win.ActivePaneScope()
 	}
-	controlCursor := theme.ControlCursor()
 
 	r := theme.Reader()
 	overlay.PopoverHostKeyed(func() string {
@@ -210,27 +211,36 @@ func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.Pan
 						).Selectable()
 					})
 					rmTip := locales.ChatRemoveQuote
-					rm := ui.ButtonBase().Key("quote-preview-rm").Style(
-						s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-						s.Cursor(controlCursor),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.Radius(cur.RXS), s.TextColor(cur.InkFaint),
-								s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-								theme.HoverAttr(cur.Animating),
-							)
-						}),
-					).Group().Label(rmTip)
-					theme.AttachTooltip(rm, rmTip, theme.TooltipTop)
-					rm.Children(func() {
-						kit.AnimatedIconGroup("quote-preview-rm-ic", icons.Close, 12, s.Color{})
-					})
-					rm.OnClick(func() {
-						draft.RemoveQuoteByID(current.Id)
-						if ps != nil && win.AnchorPaneID == ps.PaneID {
-							win.ClearAnchorPane()
-						}
-						a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+					primitive.ClickableBox(primitive.ClickableBoxSpec{
+						Key:              "quote-preview-rm",
+						Label:            rmTip,
+						Tooltip:          rmTip,
+						TooltipPlacement: theme.TooltipTop,
+						Tone:             primitive.ToneBare,
+						Radius:           primitive.RadiusXS,
+						Width:            22,
+						Height:           22,
+						Justify:          s.Center,
+						ShrinkZero:       true,
+						ExtraStyle: []s.Attr{
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.TextColor(cur.InkFaint),
+									s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						},
+						OnClick: func() {
+							draft.RemoveQuoteByID(current.Id)
+							if ps != nil && win.AnchorPaneID == ps.PaneID {
+								win.ClearAnchorPane()
+							}
+							a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+						},
+						Children: func(_ primitive.InteractiveState) {
+							kit.AnimatedIconGroup("quote-preview-rm-ic", icons.Close, 12, s.Color{})
+						},
 					})
 				})
 			},

@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/skinstudio/background"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -329,25 +330,34 @@ func (a *view) buildBackdropPlacementRow(pal ui.Reader[theme.Palette], msgsFn fu
 }
 
 func (a *view) buildBackdropOptionPill(key string, labelFn func() string, activeFn func() bool, pal ui.Reader[theme.Palette], onClick func()) {
-	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Height(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			if activeFn() {
-				return s.Of(s.Radius(cur.RBtn), s.Background(cur.AccentDim), s.BorderColor(cur.Accent), theme.HoverAttr(cur.Animating))
-			}
-			return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(labelFn)
-	btn.Children(func() {
-		ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.SingleLine(true), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			if activeFn() {
-				return s.Of(s.FontWeight(theme.WeightSemibold), s.TextColor(cur.Accent))
-			}
-			return s.Of(s.FontWeight(theme.WeightRegular), s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
-		}))
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     key,
+		Label:   labelFn,
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusBtn,
+		Height:  26,
+		Padding: s.Padding(0, 9),
+		Align:   s.Center,
+		Justify: s.Center,
+		ExtraStyle: []s.Attr{
+			s.BorderWidth(1),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				if activeFn() {
+					return s.Of(s.Radius(cur.RBtn), s.Background(cur.AccentDim), s.BorderColor(cur.Accent), theme.HoverAttr(cur.Animating))
+				}
+				return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
+			}),
+		},
+		OnClick: onClick,
+		Children: func(primitive.InteractiveState) {
+			ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.SingleLine(true), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				if activeFn() {
+					return s.Of(s.FontWeight(theme.WeightSemibold), s.TextColor(cur.Accent))
+				}
+				return s.Of(s.FontWeight(theme.WeightRegular), s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
+			}))
+		},
 	})
-	btn.OnClick(onClick)
 }
 
 func backdropEffectLabel(m locales.Messages, eff background.EffectMode) string {

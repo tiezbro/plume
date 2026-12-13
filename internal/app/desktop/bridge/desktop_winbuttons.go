@@ -11,6 +11,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -152,14 +153,15 @@ func (a *view) buildWindowsCaptionButtonsContentLive(
 }
 
 func (a *view) winCaptionBtn(key string, labelFn func() string, icon *ui.SVG, danger, maximize bool, r ui.Reader[theme.Palette], onClick func()) {
-	btn := ui.ButtonBase().Key(key).
-		Label(labelFn).
-		Tooltip(labelFn).
-		Style(
-			s.Width(44), s.Height(s.Fill),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(theme.ControlCursor()),
-			s.Background(s.Transparent),
+	btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     key,
+		Label:   labelFn,
+		Tooltip: labelFn,
+		Tone:    primitive.ToneBare,
+		Width:   44,
+		Justify: s.Center,
+		ExtraStyle: []s.Attr{
+			s.Height(s.Fill),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				hoverBg, hoverFg := cur.CardHover, cur.Ink
 				if danger {
@@ -172,16 +174,14 @@ func (a *view) winCaptionBtn(key string, labelFn func() string, icon *ui.SVG, da
 					theme.HoverAttr(cur.Animating),
 				)
 			}),
-		)
-	btn.Group()
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			action.AnimatedIconGroup(key+"-ico", icon, 12.5, s.Color{})
+		},
+	})
 	if maximize {
 		btn.MaximizeButton()
-	}
-	btn.Children(func() {
-		action.AnimatedIconGroup(key+"-ico", icon, 12.5, s.Color{})
-	})
-	if onClick != nil {
-		btn.OnClick(onClick)
 	}
 }
 

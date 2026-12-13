@@ -18,6 +18,7 @@ import (
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -168,8 +169,6 @@ type commitDialogSnap struct {
 }
 
 func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal := ui.Current(), theme.Reader()
 	msgSig, newBrSig := ui.NewSignal(st.CommitMsg), ui.NewSignal(st.CommitNewBranch)
 	overlayRev, panelRev := a.signals.Signal(kit.DomainOverlays), a.signals.Signal(kit.DomainPanel)
@@ -272,32 +271,51 @@ func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
 					}).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					ui.Show(hasChangesMemo.Get, func() {
 						a.buildGitCommitGenButton(tabID, st, genUnavailableTipFn, genDisabledMemo.Get)
-						langBtn := ui.ButtonBase().Key(fmt.Sprintf("git-cm-lang-%d", tabID)).Style(
-							s.Height(24), s.Padding(0, 8), s.BorderWidth(1), s.Cursor(controlCursor),
-							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-								bg := cur.Card
-								if genDisabledMemo.Get() {
-									bg = cur.Shell
-								} else if langOpenReader() {
-									bg = cur.CardHover
-								}
-								return s.Of(s.Radius(cur.RSM), s.Background(bg), s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-							}),
-						).Disabled(genDisabledMemo.Get).Label(langLabelReader).Expanded(langOpenReader).Ref(&st.CommitLangAnchor)
-						langBtn.Tooltip(genUnavailableTipFn)
-						langBtn.Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-								ui.Text(langLabelReader).Style(s.FontSize(11.5), s.SingleLine(true), s.TextColor(func() s.Color {
-									cur := pal.Get()
-									if genDisabledMemo.Get() {
-										return cur.InkFaint
+						primitive.ClickableBox(primitive.ClickableBoxSpec{
+							Key:      fmt.Sprintf("git-cm-lang-%d", tabID),
+							Label:    langLabelReader,
+							Tooltip:  genUnavailableTipFn,
+							Tone:     primitive.ToneBare,
+							Radius:   primitive.RadiusSM,
+							Height:   24,
+							Padding:  s.Padding(0, 8),
+							Disabled: genDisabledMemo.Get,
+							Expanded: langOpenReader,
+							Ref:      &st.CommitLangAnchor,
+							ExtraStyle: []s.Attr{
+								s.BorderWidth(1),
+								theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+									dis := genDisabledMemo.Get()
+									bg := cur.Card
+									if dis {
+										bg = cur.Shell
+									} else if langOpenReader() {
+										bg = cur.CardHover
 									}
-									return cur.InkMuted
-								}))
-								ui.Icon(icons.ChevronDown).Style(s.Width(11), s.Height(11), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.NoShrink(true))
-							})
+									attrs := []s.Attr{s.Radius(cur.RSM), s.Background(bg), s.BorderColor(cur.LineSoft), theme.HoverAttr(cur.Animating)}
+									if !dis {
+										attrs = append(attrs, s.Hover(s.Background(cur.CardHover)))
+									}
+									return s.Of(attrs...)
+								}),
+							},
+							OnClick: a.onOverlayAction(func() { st.CommitLangMenuOpen = !st.CommitLangMenuOpen }),
+							Children: func(primitive.InteractiveState) {
+								ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+									ui.Text(langLabelReader).Style(s.FontSize(11.5), s.SingleLine(true), s.TextColor(func() s.Color {
+										cur := pal.Get()
+										if genDisabledMemo.Get() {
+											return cur.InkFaint
+										}
+										return cur.InkMuted
+									}))
+									ui.Icon(icons.ChevronDown).Style(
+										s.Width(11), s.Height(11), s.NoShrink(true),
+										s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+									)
+								})
+							},
 						})
-						langBtn.OnClick(a.onOverlayAction(func() { st.CommitLangMenuOpen = !st.CommitLangMenuOpen }))
 					})
 				})
 
@@ -347,39 +365,41 @@ func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
 				})
 				ui.Show(func() bool { return snapMemo.Get().unstagedCount > 0 }, func() {
 					incChecked := ui.NewMemo(watchRev(overlayRev, func() bool { return st.CommitIncludeUnstaged }))
-					incRow := ui.ButtonBase().Key(fmt.Sprintf("git-inc-unstaged-%d", tabID)).Style(
-						s.Width(s.Fill), s.Padding(6, 6), s.Cursor(controlCursor),
-						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-							return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-						}),
-					).Disabled(disabledMemo.Get).Label(locales.GitCommitIncludeUnstaged)
-					incRow.Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-							ui.Icon(func() *ui.SVG {
-								if incChecked.Get() {
-									return icons.CheckSquare
-								}
-								return icons.Square
-							}).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
-								if incChecked.Get() {
-									return pal.Get().Accent
-								}
-								return pal.Get().InkFaint
-							}))
-							ui.Text(locales.GitCommitIncludeUnstaged).Style(
-								s.FontSize(12.5),
-								s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-								s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-							)
-							ui.DynamicOn(func() [2]int {
-								snap := snapMemo.Get()
-								return [2]int{snap.unstagedAdded, snap.unstagedRemoved}
-							}, func(d [2]int) {
-								gitDiffStatRow(d[0], d[1], false)
+					action.RowSurface(primitive.ClickableBoxSpec{
+						Key:      fmt.Sprintf("git-inc-unstaged-%d", tabID),
+						Label:    locales.GitCommitIncludeUnstaged,
+						Tone:     primitive.ToneGhost,
+						Radius:   primitive.RadiusSM,
+						Padding:  s.Padding(6, 6),
+						Disabled: disabledMemo.Get,
+						OnClick:  a.onOverlayAction(func() { st.CommitIncludeUnstaged = !st.CommitIncludeUnstaged }),
+						Children: func(primitive.InteractiveState) {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+								ui.Icon(func() *ui.SVG {
+									if incChecked.Get() {
+										return icons.CheckSquare
+									}
+									return icons.Square
+								}).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
+									if incChecked.Get() {
+										return pal.Get().Accent
+									}
+									return pal.Get().InkFaint
+								}))
+								ui.Text(locales.GitCommitIncludeUnstaged).Style(
+									s.FontSize(12.5),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+									s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+								)
+								ui.DynamicOn(func() [2]int {
+									snap := snapMemo.Get()
+									return [2]int{snap.unstagedAdded, snap.unstagedRemoved}
+								}, func(d [2]int) {
+									gitDiffStatRow(d[0], d[1], false)
+								})
 							})
-						})
+						},
 					})
-					incRow.OnClick(a.onOverlayAction(func() { st.CommitIncludeUnstaged = !st.CommitIncludeUnstaged }))
 				})
 			})
 

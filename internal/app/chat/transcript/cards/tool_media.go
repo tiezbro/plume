@@ -18,6 +18,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/core/llm"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -231,8 +232,6 @@ func collectToolMediaItems(members []state.ToolGroupMember, msgImages []llm.Cont
 }
 
 func buildToolImageThumbRow(a *state.App, h *Host, paneID, keyPrefix string, images []toolMediaImage) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	lbImages := make([]state.LightboxImage, len(images))
 	for i, img := range images {
@@ -243,45 +242,55 @@ func buildToolImageThumbRow(a *state.App, h *Host, paneID, keyPrefix string, ima
 		for idx, item := range images {
 			img, imgIdx := item, idx
 			var tileEl ui.Element
-			tile := ui.ButtonBase().Key(fmt.Sprintf("%s-img-%d", keyPrefix, idx)).Ref(&tileEl).Style(
-				s.Width(76), s.Height(76), s.BorderWidth(1), s.Overflow(s.Clip),
-				s.Cursor(controlCursor), s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal),
-				s.Opacity(func() float32 {
-					if anim.LightboxOwnsSource(c, img.Path) {
-						return 0
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     fmt.Sprintf("%s-img-%d", keyPrefix, idx),
+				Label:   func() string { return img.Title },
+				Tooltip: func() string { return img.Title },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusBtn,
+				Width:   76,
+				Height:  76,
+				Justify: s.Center,
+				Ref:     &tileEl,
+				ExtraStyle: []s.Attr{
+					s.BorderWidth(1), s.Overflow(s.Clip), theme.HoverOf(pal),
+					s.Opacity(func() float32 {
+						if anim.LightboxOwnsSource(c, img.Path) {
+							return 0
+						}
+						return 1
+					}),
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						return s.Of(s.BorderColor(cur.Line), s.Background(cur.Card), s.Hover(s.BorderColor(cur.LineFloat), s.Opacity(0.92)))
+					}),
+				},
+				OnClick: func() {
+					if img.Path != "" || img.Data != "" {
+						copied := append([]state.LightboxImage(nil), lbImages...)
+						if imgIdx >= 0 && imgIdx < len(copied) && tileEl.Valid() {
+							copied[imgIdx].OriginRect = tileEl.Bounds()
+							copied[imgIdx].OriginRadius = pal.Peek().RBtn
+						}
+						a.OpenImageLightboxFor(paneID, copied, imgIdx)
 					}
-					return 1
-				}),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.Line), s.Background(cur.Card), s.Hover(s.BorderColor(cur.LineFloat), s.Opacity(0.92)))
-				}),
-			).Label(img.Title).Tooltip(img.Title)
-			tile.Children(func() {
-				srcMemo := ui.NewMemo(func() ui.ImageSource {
-					if src := resolveToolMediaImageSource(a, h, img); src != nil {
-						return src
-					}
-					_ = a.Composer.MediaBitmaps.EnsureVersion().Get()
-					return resolveToolMediaImageSource(a, h, img)
-				})
-				// 结构只取决于图片是否就绪，位图变化由 Image 的响应式绑定原地更新。
-				ui.DynamicOn(func() bool { return srcMemo.Get() != nil }, func(ready bool) {
-					if ready {
-						ui.Image(srcMemo.Get).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
-						return
-					}
-					ui.Icon(icons.Image).Style(s.Width(18), s.Height(18), s.TextColor(palMuted(pal)))
-				})
-			})
-			tile.OnClick(func() {
-				if img.Path != "" || img.Data != "" {
-					copied := append([]state.LightboxImage(nil), lbImages...)
-					if imgIdx >= 0 && imgIdx < len(copied) && tileEl.Valid() {
-						copied[imgIdx].OriginRect = tileEl.Bounds()
-						copied[imgIdx].OriginRadius = pal.Peek().RBtn
-					}
-					a.OpenImageLightboxFor(paneID, copied, imgIdx)
-				}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					srcMemo := ui.NewMemo(func() ui.ImageSource {
+						if src := resolveToolMediaImageSource(a, h, img); src != nil {
+							return src
+						}
+						_ = a.Composer.MediaBitmaps.EnsureVersion().Get()
+						return resolveToolMediaImageSource(a, h, img)
+					})
+					// 结构只取决于图片是否就绪，位图变化由 Image 的响应式绑定原地更新。
+					ui.DynamicOn(func() bool { return srcMemo.Get() != nil }, func(ready bool) {
+						if ready {
+							ui.Image(srcMemo.Get).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+							return
+						}
+						ui.Icon(icons.Image).Style(s.Width(18), s.Height(18), s.TextColor(palMuted(pal)))
+					})
+				},
 			})
 		}
 	})

@@ -16,6 +16,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -176,23 +177,52 @@ func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctx
 	menuOpenHere := func() bool {
 		return paneSig != nil && paneSig.ContextMenuOpen.Get()
 	}
-	attrs := []s.Attr{s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) })}
+	var extra []s.Attr
 	if disabled {
-		attrs = append(attrs, s.Opacity(0.45))
+		extra = append(extra, s.Opacity(0.45))
 	} else {
-		attrs = append(attrs, s.Cursor(theme.ControlCursor()), theme.HoverOf(pal), s.Opacity(func() float32 {
+		extra = append(extra, theme.HoverOf(pal), s.Opacity(func() float32 {
 			if menuOpenHere() || hovered.Get() {
 				return 1.0
 			}
 			return 0.80
 		}))
 	}
-	btn := ui.ButtonBase().Key(pc.scoped("ctx-meter-btn")).Style(attrs...).
-		Label(func() string { return readMsgs().ChatContextUsageLabel() }).
-		Tooltip(func() string {
+	spec := primitive.ClickableBoxSpec{
+		Key:   pc.scoped("ctx-meter-btn"),
+		Label: func() string { return readMsgs().ChatContextUsageLabel() },
+		Tooltip: func() string {
 			sn := snapMemo.Get()
 			return readMsgs().ChatContextUsageTooltip(sn.pct, kit.FormatTokens(sn.usedTok), kit.FormatTokens(sn.winTok))
-		}).Disabled(disabled).Ref(&pc.cp.ContextBtnHandle)
+		},
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusBtn,
+		Width:      28,
+		Height:     28,
+		Justify:    s.Center,
+		Disabled:   func() bool { return disabled },
+		Ref:        &pc.cp.ContextBtnHandle,
+		ExtraStyle: extra,
+	}
+	if !disabled {
+		spec.OnHover = hovered.Set
+		spec.OnClick = func() {
+			if ps == nil {
+				return
+			}
+			open := !ui.Untrack(menuOpenHere)
+			// 因为左右分屏与独立副窗上下文用量弹层互不干扰，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
+			ps.CloseTransientPopovers()
+			ps.ContextOpen = open
+			if open {
+				win.SetAnchorPane(pc.cp)
+			} else if win != nil && win.AnchorPaneID == ps.PaneID {
+				win.ClearAnchorPane()
+			}
+			ps.SyncContextPopoverSignals()
+		}
+	}
+	btn := primitive.ClickableBox(spec)
 	ui.Watch(snapMemo.Get, func(_, _ ctxRingSnap) { btn.Repaint() })
 	theme.RepaintOn(btn, pal)
 	btn.Draw(func(painter *ui.Painter, r ui.Rect) {
@@ -208,23 +238,6 @@ func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctx
 			painter.StrokePath(circleFromTop(cx, cy, radius).Cap(ui.RoundCap).Trim(0, max(float32(0.03), sn.ratio)), strokeW, arcCol)
 		}
 	})
-	if !disabled {
-		btn.OnHover(hovered.Set).OnClick(func() {
-			if ps == nil {
-				return
-			}
-			open := !ui.Untrack(menuOpenHere)
-			// 因为左右分屏与独立副窗上下文用量弹层互不干扰，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
-			ps.CloseTransientPopovers()
-			ps.ContextOpen = open
-			if open {
-				win.SetAnchorPane(pc.cp)
-			} else if win != nil && win.AnchorPaneID == ps.PaneID {
-				win.ClearAnchorPane()
-			}
-			ps.SyncContextPopoverSignals()
-		})
-	}
 }
 
 // circleFromTop 构造从 12 点钟方向顺时针起笔的闭合圆路径（对齐 Electron ContextMeter rotate(-90) 表盘直觉）。

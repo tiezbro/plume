@@ -10,7 +10,9 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -257,8 +259,6 @@ func (a *view) buildCmdKRow(
 	leavingReader func() bool, animating ui.Reader[bool], pointerGate *overlay.PointerHoverGate,
 	execEntry func(CmdKEntry),
 ) {
-	controlCursor := theme.ControlCursor()
-
 	initEntry, _, _ := snapMemo.Peek().lookup(rowKey)
 	hoveredSig := ui.NewSignal(false)
 	curEntry := func() CmdKEntry {
@@ -293,27 +293,54 @@ func (a *view) buildCmdKRow(
 			)
 		})
 
-		row := ui.ButtonBase().Key("cmdk-row-"+rowKey).Style(
-			s.Width(s.Fill), s.Height(34), s.Padding(0, 10),
-			s.Align(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg, fg := s.Transparent, cur.Icon
-				if isSelected() {
-					bg, fg = cur.CardHover, cur.Ink
+		var row ui.Element
+		row = action.RowSurface(primitive.ClickableBoxSpec{
+			Key:      "cmdk-row-" + rowKey,
+			Label:    func() string { return curEntry().Title },
+			Tone:     primitive.ToneBare,
+			Radius:   primitive.RadiusBtn,
+			Height:   34,
+			Padding:  s.Padding(0, 10),
+			Selected: isSelected,
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					bg, fg := s.Transparent, cur.Icon
+					if isSelected() {
+						bg, fg = cur.CardHover, cur.Ink
+					}
+					return s.Of(s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
+				}),
+			},
+			OnHover: func(in bool) {
+				hoveredSig.Set(in)
+				if !in || !win.CmdK.Open || animating.Peek() || !pointerGate.CanHoverSelect() {
+					return
 				}
-				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(func() string { return curEntry().Title })
-
-		row.OnHover(func(in bool) {
-			hoveredSig.Set(in)
-			if !in || !win.CmdK.Open || animating.Peek() || !pointerGate.CanHoverSelect() {
-				return
-			}
-			if _, idx, ok := snapMemo.Peek().lookup(rowKey); ok && activeSig.Peek() != idx {
-				win.CmdK.Active = idx
-				activeSig.Set(idx)
-			}
+				if _, idx, ok := snapMemo.Peek().lookup(rowKey); ok && activeSig.Peek() != idx {
+					win.CmdK.Active = idx
+					activeSig.Set(idx)
+				}
+			},
+			OnClick: func() {
+				if e, _, ok := snapMemo.Peek().lookup(rowKey); ok {
+					execEntry(e)
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+					kit.AnimatedIcon("cmdk-ic-"+rowKey, initEntry.Icon, 15, s.Color{}, func() bool {
+						return isSelected() || hoveredSig.Get()
+					})
+					ui.Text(func() string { return curEntry().Title }).Style(
+						s.FontSize(13.5), s.TextColor(inkCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+					)
+					ui.Show(func() bool { return curEntry().Subtitle != "" }, func() {
+						ui.Text(func() string { return curEntry().Subtitle }).Style(
+							s.FontSize(12), s.TextColor(inkFaintCol), s.SingleLine(true), s.NoShrink(true),
+						)
+					})
+				})
+			},
 		})
 		row.OnPointerMove(func(lx, ly float32) {
 			if !win.CmdK.Open || animating.Peek() {
@@ -324,26 +351,6 @@ func (a *view) buildCmdKRow(
 					win.CmdK.Active = idx
 					activeSig.Set(idx)
 				}
-			}
-		})
-		row.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-				kit.AnimatedIcon("cmdk-ic-"+rowKey, initEntry.Icon, 15, s.Color{}, func() bool {
-					return isSelected() || hoveredSig.Get()
-				})
-				ui.Text(func() string { return curEntry().Title }).Style(
-					s.FontSize(13.5), s.TextColor(inkCol), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-				)
-				ui.Show(func() bool { return curEntry().Subtitle != "" }, func() {
-					ui.Text(func() string { return curEntry().Subtitle }).Style(
-						s.FontSize(12), s.TextColor(inkFaintCol), s.SingleLine(true), s.NoShrink(true),
-					)
-				})
-			})
-		})
-		row.OnClick(func() {
-			if e, _, ok := snapMemo.Peek().lookup(rowKey); ok {
-				execEntry(e)
 			}
 		})
 	})

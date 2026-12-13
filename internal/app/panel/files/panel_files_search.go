@@ -18,7 +18,9 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -238,8 +240,6 @@ const (
 )
 
 func (a *view) buildFilesSearchResults(tab *state.PanelTab, st *state.FilesPanelState, panelRev *ui.Signal[uint64]) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	modeFn := func() searchViewMode {
 		_ = panelRev.Get()
@@ -283,43 +283,48 @@ func (a *view) buildFilesSearchResults(tab *state.PanelTab, st *state.FilesPanel
 			)
 			searchWrap.Children(func() {
 				listEl := ui.List(hitsMemo, func(hit state.FileSearchHit) string { return hit.Path }, func(hit state.FileSearchHit, _ ui.ListRow) {
-					row := ui.ButtonBase().Key(fmt.Sprintf("fhit-%d-%s", tab.Id, hit.Path)).Label(hit.Rel).Style(
-						s.Width(s.Fill), s.Height(28), s.Padding(0, 8),
-						s.Align(s.Center), s.Cursor(controlCursor),
-						s.Dynamic(func() s.Attr {
-							_ = panelRev.Get()
-							cur := pal.Get()
-							bg := s.Transparent
-							if st.SelectedPath == hit.Path {
-								bg = cur.CardHover
+					action.RowSurface(primitive.ClickableBoxSpec{
+						Key:     fmt.Sprintf("fhit-%d-%s", tab.Id, hit.Path),
+						Label:   func() string { return hit.Rel },
+						Tone:    primitive.ToneBare,
+						Height:  28,
+						Padding: s.Padding(0, 8),
+						ExtraStyle: []s.Attr{
+							s.Dynamic(func() s.Attr {
+								_ = panelRev.Get()
+								cur := pal.Get()
+								bg := s.Transparent
+								if st.SelectedPath == hit.Path {
+									bg = cur.CardHover
+								}
+								return s.Of(
+									s.Radius(cur.RSM),
+									s.Background(bg),
+									s.Hover(s.Background(cur.CardHover.Alpha(0.7))),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+						},
+						OnClick: func() {
+							st.SelectedPath = hit.Path
+							a.signals.Notify(kit.DomainPanel)
+							if a.host.OpenFilePreview != nil {
+								a.host.OpenFilePreview(hit.Path)
 							}
-							return s.Of(
-								s.Radius(cur.RSM),
-								s.Background(bg),
-								s.Hover(s.Background(cur.CardHover.Alpha(0.7))),
-								theme.HoverAttr(cur.Animating),
-							)
-						}),
-					)
-					row.Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-							look := icons.FileLookFor(hit.Rel, false, false)
-							ui.Icon(look.Icon).Style(
-								s.Width(13), s.Height(13), s.NoShrink(true),
-								s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return look.Color(cur.DarkMix) })),
-							)
-							ui.Text(hit.Rel).Style(
-								s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-								s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-							)
-						})
-					})
-					row.OnClick(func() {
-						st.SelectedPath = hit.Path
-						a.signals.Notify(kit.DomainPanel)
-						if a.host.OpenFilePreview != nil {
-							a.host.OpenFilePreview(hit.Path)
-						}
+						},
+						Children: func(primitive.InteractiveState) {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+								look := icons.FileLookFor(hit.Rel, false, false)
+								ui.Icon(look.Icon).Style(
+									s.Width(13), s.Height(13), s.NoShrink(true),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return look.Color(cur.DarkMix) })),
+								)
+								ui.Text(hit.Rel).Style(
+									s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+								)
+							})
+						},
 					})
 				})
 				listEl.Key(fmt.Sprintf("files-search-list-%d", tab.Id))

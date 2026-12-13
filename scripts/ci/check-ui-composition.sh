@@ -10,10 +10,10 @@
 #
 # 环境变量：
 #   PLUME_CHECK_ROOT          指定待检查仓库根目录（默认 git 顶层，支持临时夹具隔离自测）
-#   PLUME_UI_COMP_BASELINE    显式覆盖双向棘轮基线文件路径
+#   PLUME_UI_COMP_BASELINE    显式启用双向棘轮基线文件路径（仅用于自测或专项基线校验；生产默认零豁免）
 # 参数：
-#   (无参数)                  按双向棘轮基线执行校验（实际 > 基线或新文件违规 FAIL；实际 < 基线/清零/过期同样 FAIL）
-#   --self-test               运行 U1–U7 全规则正反例、白名单与双向棘轮自测矩阵
+#   (无参数)                  默认执行全仓零豁免检查（等价 --no-baseline，并禁止默认基线文件回添条目）；显式设置 PLUME_UI_COMP_BASELINE 时按双向棘轮校验
+#   --self-test               运行 U1–U7 全规则正反例、白名单、零豁免锁门与双向棘轮自测矩阵
 #   --no-baseline             忽略基线执行全仓零容忍检查（有违规退出 1）
 #   --report                  忽略基线输出完整违规明细与按规则/垂直域汇总统计（退出 0）
 #   --summary-only            配合 --report 仅输出汇总统计与 Top 25 重灾文件
@@ -27,8 +27,8 @@ usage() {
 用法: scripts/ci/check-ui-composition.sh [选项]
 
 选项:
-  (无参数)              按双向棘轮基线对仓库（或 PLUME_CHECK_ROOT）执行 Go AST UI 组合规范校验
-  --self-test           运行全部 U1–U7 正反例、白名单及双向棘轮基线自测矩阵
+  (无参数)              默认对仓库（或 PLUME_CHECK_ROOT）执行 U1–U7 零豁免校验（且禁止默认基线回添条目）；设置 PLUME_UI_COMP_BASELINE 时走双向棘轮校验
+  --self-test           运行全部 U1–U7 正反例、白名单、零豁免锁门及双向棘轮自测矩阵
   --no-baseline         忽略基线执行全仓扫描（存在违规返回非 0）
   --report              忽略基线输出完整违规明细、分规则/分域分布与 Top 25 文件（退出 0）
   --summary-only        仅配合 --report 使用，跳过逐行明细只输出汇总统计与 Top 文件
@@ -156,7 +156,20 @@ is_safe_private_bin() {
 ARGS=(-root "$CHECK_ROOT")
 case "$MODE" in
 	check)
-		ARGS+=(-baseline "$BASELINE_PATH")
+		if [ -n "${PLUME_UI_COMP_BASELINE:-}" ]; then
+			ARGS+=(-baseline "$BASELINE_PATH")
+		else
+			# 生产默认零豁免锁门：U1–U7 历史基线已全部清零，严禁在默认基线文件中回添豁免条目。
+			if [ -f "$BASELINE_PATH" ]; then
+				non_empty_entries="$(awk '!/^[[:space:]]*($|#)/ { print NR ": " $0 }' "$BASELINE_PATH")"
+				if [ -n "$non_empty_entries" ]; then
+					echo "FAIL: check-ui-composition 生产门禁已锁死零基线（U1–U7 全清零），严禁在 ${BASELINE_PATH} 中回添豁免条目：" >&2
+					printf '%s\n' "$non_empty_entries" >&2
+					exit 1
+				fi
+			fi
+			ARGS+=(-no-baseline)
+		fi
 		;;
 	no-baseline)
 		ARGS+=(-no-baseline)

@@ -13,6 +13,7 @@ import (
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/ssh"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
@@ -83,8 +84,6 @@ func (p *Plugin) buildSidebarHostRow(
 	kp, hostID string,
 	snapMemo *ui.Memo[*sidebarHostsSnap],
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	rowKey := kp + "ssh-host-row-" + hostID
@@ -124,73 +123,77 @@ func (p *Plugin) buildSidebarHostRow(
 	shell.OnHover(func(in bool) { hoveredSig.Set(in) })
 
 	shell.Children(func() {
-		mainBtn := ui.ButtonBase().Key(rowKey+"-btn").Style(
-			s.Width(s.Fill), s.Cursor(controlCursor),
-			s.Dynamic(func() s.Attr {
-				cur := r.Get()
-				rightPad := float32(8)
-				if revealMemo.Get() {
-					// 3 颗 22px 悬停操作按钮 + 间距，防与主机名/地址叠字。
-					rightPad = 78
+		mainBtn := action.RowSurface(primitive.ClickableBoxSpec{
+			Key:              rowKey + "-btn",
+			Label:            func() string { return readHost().Name },
+			Tooltip:          func() string { return formatHostRowTooltip(readHost()) },
+			TooltipPlacement: theme.TooltipRight,
+			Tone:             primitive.ToneBare,
+			Radius:           primitive.RadiusBtn,
+			ExtraStyle: []s.Attr{
+				s.Dynamic(func() s.Attr {
+					rightPad := float32(8)
+					if revealMemo.Get() {
+						// 3 颗 22px 悬停操作按钮 + 间距，防与主机名/地址叠字。
+						rightPad = 78
+					}
+					return s.Padding(6, rightPad, 6, 10)
+				}),
+				theme.LivePressMotion(),
+			},
+			OnClick: func() {
+				if !p.focusConnectedHostTab(hostID) {
+					p.connectHostAsync(hostID)
 				}
-				return s.Of(s.Padding(6, rightPad, 6, 10), s.Radius(cur.RBtn))
-			}),
-			theme.LivePressMotion(),
-		).Label(func() string { return readHost().Name })
-		mainBtn.OnPress(func(down bool) { pressedSig.Set(down) })
-		theme.AttachTooltip(mainBtn, func() string { return formatHostRowTooltip(readHost()) }, theme.TooltipRight)
-
-		mainBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(
-					s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
-					s.Dynamic(func() s.Attr {
-						cur := r.Get()
-						if isConnected() {
-							return s.Of(s.Background(cur.Ok), s.BorderWidth(0))
-						}
-						return s.Of(s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(cur.InkFaint.Alpha(0.55)))
-					}),
-				)
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
-						ui.Text(func() string { return readHost().Name }).Style(
-							s.FontSize(13.5), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
-							s.Dynamic(func() s.Attr {
-								cur := r.Get()
-								w := theme.WeightRegular
-								if isActive() {
-									w = theme.WeightMedium
-								}
-								return s.Of(s.FontWeight(w), s.TextColor(cur.Ink))
-							}),
-						)
-						ui.Show(func() bool { return readHost().Favorite && !revealMemo.Get() }, func() {
-							ui.Icon(icons.StarFilled).Style(
-								s.Width(10.5), s.Height(10.5), s.NoShrink(true),
-								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning.Alpha(0.85) })),
-							)
-						})
-					})
-					ui.Text(func() string {
-						item := readHost()
-						baseSub := fmt.Sprintf("%s@%s", item.User, item.Endpoint())
-						if !revealMemo.Get() && len(item.Tags) > 0 {
-							return baseSub + " · " + item.Tags[0]
-						}
-						return baseSub
-					}).Style(
-						s.FontSize(11.5), s.SingleLine(true), s.MinWidth(0),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(
+						s.Width(7), s.Height(7), s.Radius(3.5), s.NoShrink(true),
+						s.Dynamic(func() s.Attr {
+							cur := r.Get()
+							if isConnected() {
+								return s.Of(s.Background(cur.Ok), s.BorderWidth(0))
+							}
+							return s.Of(s.Background(s.Transparent), s.BorderWidth(1.2), s.BorderColor(cur.InkFaint.Alpha(0.55)))
+						}),
 					)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
+							ui.Text(func() string { return readHost().Name }).Style(
+								s.FontSize(13.5), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+								s.Dynamic(func() s.Attr {
+									cur := r.Get()
+									w := theme.WeightRegular
+									if isActive() {
+										w = theme.WeightMedium
+									}
+									return s.Of(s.FontWeight(w), s.TextColor(cur.Ink))
+								}),
+							)
+							ui.Show(func() bool { return readHost().Favorite && !revealMemo.Get() }, func() {
+								ui.Icon(icons.StarFilled).Style(
+									s.Width(10.5), s.Height(10.5), s.NoShrink(true),
+									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning.Alpha(0.85) })),
+								)
+							})
+						})
+						ui.Text(func() string {
+							item := readHost()
+							baseSub := fmt.Sprintf("%s@%s", item.User, item.Endpoint())
+							if !revealMemo.Get() && len(item.Tags) > 0 {
+								return baseSub + " · " + item.Tags[0]
+							}
+							return baseSub
+						}).Style(
+							s.FontSize(11.5), s.SingleLine(true), s.MinWidth(0),
+							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+						)
+					})
 				})
-			})
+			},
 		})
-		mainBtn.OnClick(func() {
-			if !p.focusConnectedHostTab(hostID) {
-				p.connectHostAsync(hostID)
-			}
-		})
+		mainBtn.OnPress(func(down bool) { pressedSig.Set(down) })
 
 		ui.Show(revealMemo, func() {
 			theme.ApplyMotion(

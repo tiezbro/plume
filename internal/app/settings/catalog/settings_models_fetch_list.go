@@ -13,6 +13,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -21,30 +22,32 @@ import (
 func buildFetchAddRow(name string, onAdd func(), m locales.Messages) {
 	r := theme.Reader()
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	row := ui.ButtonBase().Key("fetch-add-typed").Style(
-		s.Width(s.Fill), s.Height(34), s.Padding(0, theme.Space10),
-		s.Gap(theme.Space10), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(m.FetchModelsAddTyped() + " " + name)
-	row.Children(func() {
-		ui.Icon(icons.Plus).Style(s.Width(14), s.Height(14), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
-		ui.Text(name).Style(
-			s.Font("monospace"),
-			s.FontSize(theme.FontControl),
-			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-			s.SingleLine(true), s.MinWidth(0),
-		)
-		ui.Spacer()
-		ui.Text(m.FetchModelsAddTyped()).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true))
-		ui.Box().Style(s.Padding(0, theme.Space4), s.BorderWidth(1), s.NoShrink(true), theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RXS), s.BorderColor(cur.LineSoft))
-		})).Children(func() {
-			ui.Text("↵").Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
-		})
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:     "fetch-add-typed",
+		Label:   func() string { return m.FetchModelsAddTyped() + " " + name },
+		Tone:    primitive.ToneGhost,
+		Radius:  primitive.RadiusBtn,
+		Height:  34,
+		Padding: s.Padding(0, theme.Space10),
+		Gap:     theme.Space10,
+		OnClick: onAdd,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Icon(icons.Plus).Style(s.Width(14), s.Height(14), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
+			ui.Text(name).Style(
+				s.Font("monospace"),
+				s.FontSize(theme.FontControl),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+				s.SingleLine(true), s.MinWidth(0),
+			)
+			ui.Spacer()
+			ui.Text(m.FetchModelsAddTyped()).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.NoShrink(true))
+			ui.Box().Style(s.Padding(0, theme.Space4), s.BorderWidth(1), s.NoShrink(true), theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Radius(cur.RXS), s.BorderColor(cur.LineSoft))
+			})).Children(func() {
+				ui.Text("↵").Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
+			})
+		},
 	})
-	row.OnClick(onAdd)
 }
 
 // buildFetchGroup 渲染带标题的一组行，各组各有全选：两组取消勾选的意思相反（删掉已配置的 / 跳过新列出的），不能共用一颗。
@@ -124,64 +127,67 @@ func buildFetchModelRow(
 	if row.Existing != nil {
 		name = row.Existing.Name
 	}
-	btn := ui.ButtonBase().Key("fetch-row-"+groupKey+"-"+mid).Style(
-		s.Width(s.Fill), s.Height(32), s.Padding(0, theme.Space8),
-		s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(mid).Checked(checked)
-	btn.Children(func() {
-		cbIc := icons.Square
-		if checked {
-			cbIc = icons.CheckSquare
-		}
-		ui.Icon(cbIc).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
+	// 勾上不上色，因此仅通过无障碍 Checked 暴露选中态，不传 spec.Selected 触发高亮底色。
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:     "fetch-row-" + groupKey + "-" + mid,
+		Label:   func() string { return mid },
+		Tone:    primitive.ToneGhost,
+		Radius:  primitive.RadiusSM,
+		Height:  32,
+		Padding: s.Padding(0, theme.Space8),
+		Gap:     theme.Space8,
+		OnClick: func() { setChecked([]string{mid}, !checked) },
+		Children: func(_ primitive.InteractiveState) {
+			cbIc := icons.Square
 			if checked {
-				return r.Get().Accent
+				cbIc = icons.CheckSquare
 			}
-			return r.Get().InkFaint
-		}))
-		kit.BuildModelBrandIcon(kit.BrandOfModel(mid, name), 13)
-		lblAttrs := []s.Attr{s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+			ui.Icon(cbIc).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
+				if checked {
+					return r.Get().Accent
+				}
+				return r.Get().InkFaint
+			}))
+			kit.BuildModelBrandIcon(kit.BrandOfModel(mid, name), 13)
+			lblAttrs := []s.Attr{s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+				if removing {
+					return cur.InkFaint
+				}
+				return cur.Ink
+			})), s.SingleLine(true), s.MinWidth(0)}
 			if removing {
-				return cur.InkFaint
+				lblAttrs = append(lblAttrs, s.Strikethrough(true))
 			}
-			return cur.Ink
-		})), s.SingleLine(true), s.MinWidth(0)}
-		if removing {
-			lblAttrs = append(lblAttrs, s.Strikethrough(true))
-		}
-		ui.Text(mid).Style(lblAttrs...)
-		switch {
-		case image:
-			display.Badge(display.BadgeSpec{
-				Text:     func() string { return m.ModelCapImageOutput() },
-				Tone:     display.BadgeInfo,
-				FontSize: theme.FontMicro,
-			})
-		case removing:
-			display.Badge(display.BadgeSpec{
-				Text:     func() string { return m.FetchModelsWillRemove() },
-				Tone:     display.BadgeDanger,
-				FontSize: theme.FontMicro,
-			})
-		case row.Custom:
-			display.Badge(display.BadgeSpec{
-				Text:     func() string { return m.FetchModelsTyped() },
-				Tone:     display.BadgeInfo,
-				FontSize: theme.FontMicro,
-			})
-		case row.Existing != nil && !row.Listed:
-			display.Badge(display.BadgeSpec{
-				Text:     func() string { return m.FetchModelsUnlisted() },
-				Tone:     display.BadgeNeutral,
-				FontSize: theme.FontMicro,
-			}).
-				Tooltip(m.FetchModelsUnlistedDetail())
-		}
-		ui.Spacer()
-		ui.Text(window).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.NoShrink(true))
-	})
-	btn.OnClick(func() { setChecked([]string{mid}, !checked) })
+			ui.Text(mid).Style(lblAttrs...)
+			switch {
+			case image:
+				display.Badge(display.BadgeSpec{
+					Text:     func() string { return m.ModelCapImageOutput() },
+					Tone:     display.BadgeInfo,
+					FontSize: theme.FontMicro,
+				})
+			case removing:
+				display.Badge(display.BadgeSpec{
+					Text:     func() string { return m.FetchModelsWillRemove() },
+					Tone:     display.BadgeDanger,
+					FontSize: theme.FontMicro,
+				})
+			case row.Custom:
+				display.Badge(display.BadgeSpec{
+					Text:     func() string { return m.FetchModelsTyped() },
+					Tone:     display.BadgeInfo,
+					FontSize: theme.FontMicro,
+				})
+			case row.Existing != nil && !row.Listed:
+				display.Badge(display.BadgeSpec{
+					Text:     func() string { return m.FetchModelsUnlisted() },
+					Tone:     display.BadgeNeutral,
+					FontSize: theme.FontMicro,
+				}).
+					Tooltip(m.FetchModelsUnlistedDetail())
+			}
+			ui.Spacer()
+			ui.Text(window).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.NoShrink(true))
+		},
+	}).Checked(checked)
 }

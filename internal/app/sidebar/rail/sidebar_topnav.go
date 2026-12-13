@@ -109,8 +109,6 @@ func (a *view) buildTopNavCapsuleItem(
 	r ui.Reader[theme.Palette], keyPrefix string, idx int,
 	initItem sidebarShortcutItem, snapMemo *ui.Memo[*topNavSnap],
 ) {
-	controlCursor := theme.ControlCursor()
-
 	st := &a.sessionList.Shortcuts
 	itemID, itemKey, radius := initItem.ID, keyPrefix+"topnav-"+initItem.ID, topNavItemHeight/2
 	liveItem := func() sidebarShortcutItem {
@@ -202,18 +200,65 @@ func (a *view) buildTopNavCapsuleItem(
 	theme.RepaintOn(slot, r)
 
 	slot.Children(func() {
-		btn := ui.ButtonBase().Key(itemKey+"-btn").Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius), s.Cursor(controlCursor),
-		).Label(func() string { return liveItem().Title })
-		theme.AttachTooltip(btn, func() string {
-			if activeFn() {
-				return ""
-			}
-			return liveItem().Tooltip
-		}, theme.TooltipBottom)
+		var consumeGesture func() bool
+		btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:   itemKey + "-btn",
+			Label: func() string { return liveItem().Title },
+			Tooltip: func() string {
+				if activeFn() {
+					return ""
+				}
+				return liveItem().Tooltip
+			},
+			TooltipPlacement: theme.TooltipBottom,
+			Tone:             primitive.ToneBare,
+			CustomRadius:     radius,
+			FillWidth:        true,
+			ExtraStyle:       []s.Attr{s.Height(s.Fill)},
+			OnClick: func() {
+				if consumeGesture == nil || !consumeGesture() {
+					a.activateNavItem(itemID)
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 9), s.Align(s.Center)).Children(func() {
+					ui.Box().Key(itemKey+"-ic-box").Style(
+						s.Width(16), s.Height(16), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+						s.TextColor(iconFgAnim.Get),
+					).Children(func() {
+						kit.AnimatedIcon(itemKey+"-ic", initItem.Icon, 15.5, s.Color{}, func() bool {
+							return hoveredSig.Get() && !isDragging()
+						})
+					})
+					ui.Show(func() bool {
+						return labelWrapWidth.Get()*clamp01(expand.Get()) > 1
+					}, func() {
+						ui.Row().Key(itemKey+"-label-wrap").Style(
+							s.Height(topNavItemHeight), s.Padding(0, 10, 0, 5), s.Align(s.Center), s.Overflow(s.Clip),
+							s.Width(func() s.Length {
+								return s.Px(max(float32(0), labelWrapWidth.Get()*clamp01(expand.Get())))
+							}),
+							ui.LiveOpacity(func() float32 { return clamp01((clamp01(expand.Get()) - 0.22) / 0.78) }),
+							ui.LivePose(func() s.Transform {
+								ev := clamp01(expand.Get())
+								if ev >= 0.995 {
+									return s.Transform{}
+								}
+								return s.Transform{X: -4 * (1 - ev)}
+							}),
+						).Children(func() {
+							ui.Text(func() string { return liveItem().Title }).Style(
+								s.FontSize(13), s.FontWeight(theme.WeightMedium), s.TextColor(textFgAnim.Get),
+								s.SingleLine(true), s.MinWidth(0),
+							)
+						})
+					})
+				})
+			},
+		})
 		theme.ApplyPressMotion(btn)
 
-		consumeGesture := a.bindNavItemGesture(btn, navGestureSpec{
+		consumeGesture = a.bindNavItemGesture(btn, navGestureSpec{
 			Slot: state.SidebarNavSlotTopBar, ItemID: itemID, Title: initItem.Title, Horizontal: true,
 			CanDrag: func() bool { return snapMemo.Peek().canDragAny && !initItem.Locked },
 			Index:   func() int { return idx },
@@ -239,47 +284,6 @@ func (a *view) buildTopNavCapsuleItem(
 				pressedSig.Set(true)
 			} else if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
 				pressedSig.Set(false)
-			}
-		})
-
-		btn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, 0, 0, 9), s.Align(s.Center)).Children(func() {
-				ui.Box().Key(itemKey+"-ic-box").Style(
-					s.Width(16), s.Height(16), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
-					s.TextColor(iconFgAnim.Get),
-				).Children(func() {
-					kit.AnimatedIcon(itemKey+"-ic", initItem.Icon, 15.5, s.Color{}, func() bool {
-						return hoveredSig.Get() && !isDragging()
-					})
-				})
-				ui.Show(func() bool {
-					return labelWrapWidth.Get()*clamp01(expand.Get()) > 1
-				}, func() {
-					ui.Row().Key(itemKey+"-label-wrap").Style(
-						s.Height(topNavItemHeight), s.Padding(0, 10, 0, 5), s.Align(s.Center), s.Overflow(s.Clip),
-						s.Width(func() s.Length {
-							return s.Px(max(float32(0), labelWrapWidth.Get()*clamp01(expand.Get())))
-						}),
-						ui.LiveOpacity(func() float32 { return clamp01((clamp01(expand.Get()) - 0.22) / 0.78) }),
-						ui.LivePose(func() s.Transform {
-							ev := clamp01(expand.Get())
-							if ev >= 0.995 {
-								return s.Transform{}
-							}
-							return s.Transform{X: -4 * (1 - ev)}
-						}),
-					).Children(func() {
-						ui.Text(func() string { return liveItem().Title }).Style(
-							s.FontSize(13), s.FontWeight(theme.WeightMedium), s.TextColor(textFgAnim.Get),
-							s.SingleLine(true), s.MinWidth(0),
-						)
-					})
-				})
-			})
-		})
-		btn.OnClick(func() {
-			if !consumeGesture() {
-				a.activateNavItem(itemID)
 			}
 		})
 

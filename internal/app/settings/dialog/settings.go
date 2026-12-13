@@ -14,6 +14,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -275,8 +276,6 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 }
 
 func (a *view) buildSettingsBreadcrumb() {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -301,27 +300,24 @@ func (a *view) buildSettingsBreadcrumb() {
 				ui.Text(secName).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				return
 			}
-			hovered := ui.NewSignal(false)
-			crumb := ui.ButtonBase().Key("settings-breadcrumb-plugins").Style(
-				s.Height(24), s.Padding(0, theme.Space6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.NoShrink(true),
-				s.Background(s.Transparent),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
-				}),
-			).Label(secName).OnHover(func(in bool) { hovered.Set(in) })
-			crumb.Children(func() {
-				ui.Text(secName).Style(s.FontSize(14), s.FontWeight(500), s.SingleLine(true), s.TextColor(func() s.Color {
-					cur := r.Get()
-					if hovered.Get() {
-						return cur.Ink
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        "settings-breadcrumb-plugins",
+				Label:      func() string { return secName },
+				Tone:       primitive.ToneSubtle,
+				Radius:     primitive.RadiusSM,
+				Height:     24,
+				Padding:    s.Padding(0, theme.Space6),
+				Align:      s.Center,
+				Justify:    s.Center,
+				ShrinkZero: true,
+				OnClick: func() {
+					if a.settings.SettingsOpen {
+						a.closePluginDetail()
 					}
-					return cur.InkMuted
-				}))
-			})
-			crumb.OnClick(func() {
-				if a.settings.SettingsOpen {
-					a.closePluginDetail()
-				}
+				},
+				Children: func(st primitive.InteractiveState) {
+					ui.Text(secName).Style(s.FontSize(14), s.FontWeight(500), s.SingleLine(true), s.TextColor(st.Fg))
+				},
 			})
 			ui.Text("/").Style(s.FontSize(14), s.TextColor(inkFaint), s.NoShrink(true))
 			ui.Text(ck.detailName).Style(s.FontSize(14), s.FontWeight(500), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))

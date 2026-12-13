@@ -14,6 +14,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -115,8 +116,6 @@ func buildJobCardHeader(
 	isExpanded func() bool,
 	ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	jobTitle := func(job bgjobs.JobSnapshot) string {
 		title := strings.TrimSpace(job.Description)
 		if title == "" {
@@ -132,64 +131,65 @@ func buildJobCardHeader(
 		s.Width(s.Fill), s.Padding(theme.Space4, theme.Space10, theme.Space4, theme.Space4),
 		s.Gap(theme.Space6), s.Align(s.Center),
 	).Children(func() {
-		toggle := ui.ButtonBase().Key("diag-job-toggle-"+jobID).Style(
-			s.Grow(1), s.MinWidth(0), s.MinHeight(theme.HeightForm),
-			s.Padding(theme.Space4, theme.Space8), s.Cursor(controlCursor),
-			s.Background(s.Transparent),
-			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(func() string {
-			job, _ := lookupJob(jobID)
-			return jobTitle(job)
-		}).Tooltip(initJob.Command).Expanded(isExpanded)
-
-		toggle.OnClick(func() {
-			nowExpanded := st.ToggleExpanded(jobID)
-			if nowExpanded {
-				if job, ok := peekJob(host, jobID); ok {
-					cache := st.OutputCacheFor(jobID)
-					if !cache.Loaded {
-						readJobTailIntoCache(cache, host, job, host.nowAt(bridge.tick.Peek()))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key: "diag-job-toggle-" + jobID,
+			Label: func() string {
+				job, _ := lookupJob(jobID)
+				return jobTitle(job)
+			},
+			Tooltip:    func() string { return initJob.Command },
+			Tone:       primitive.ToneGhost,
+			Radius:     primitive.RadiusBtn,
+			MinHeight:  theme.HeightForm,
+			Padding:    s.Padding(theme.Space4, theme.Space8),
+			Expanded:   isExpanded,
+			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
+			OnClick: func() {
+				nowExpanded := st.ToggleExpanded(jobID)
+				if nowExpanded {
+					if job, ok := peekJob(host, jobID); ok {
+						cache := st.OutputCacheFor(jobID)
+						if !cache.Loaded {
+							readJobTailIntoCache(cache, host, job, host.nowAt(bridge.tick.Peek()))
+						}
 					}
 				}
-			}
-			bridge.syncFromState()
-		})
-
-		toggle.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
-				ui.Icon(ic.Chevron).Style(
-					s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true),
-					s.Rotate(func() float32 {
-						if isExpanded() {
-							return 90
-						}
-						return 0
-					}),
-				)
-				ui.Text(func() string {
-					job, _ := lookupJob(jobID)
-					return jobTitle(job)
-				}).Style(
-					s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
-					s.TextColor(func() s.Color {
-						cur := pal.Get()
+				bridge.syncFromState()
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
+					ui.Icon(ic.Chevron).Style(
+						s.Width(12), s.Height(12), s.TextColor(inkFaint), s.NoShrink(true),
+						s.Rotate(func() float32 {
+							if isExpanded() {
+								return 90
+							}
+							return 0
+						}),
+					)
+					ui.Text(func() string {
+						job, _ := lookupJob(jobID)
+						return jobTitle(job)
+					}).Style(
+						s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
+						s.TextColor(func() s.Color {
+							cur := pal.Get()
+							job, ok := lookupJob(jobID)
+							if ok && job.FinishedAt != nil {
+								return cur.InkMuted
+							}
+							return cur.Ink
+						}),
+						s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+					)
+					ui.Show(func() bool {
 						job, ok := lookupJob(jobID)
-						if ok && job.FinishedAt != nil {
-							return cur.InkMuted
-						}
-						return cur.Ink
-					}),
-					s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-				)
-				ui.Show(func() bool {
-					job, ok := lookupJob(jobID)
-					return ok && job.Kind == bgjobs.KindMonitor
-				}, func() {
-					display.Badge(display.BadgeSpec{Text: locales.DiagMonitorBadge, Tone: display.BadgeInfo})
+						return ok && job.Kind == bgjobs.KindMonitor
+					}, func() {
+						display.Badge(display.BadgeSpec{Text: locales.DiagMonitorBadge, Tone: display.BadgeInfo})
+					})
 				})
-			})
+			},
 		})
 
 		// 右侧状态区按「已结束 / 停止中 / 运行中」三态响应式切换，零全卡重建。
@@ -241,41 +241,60 @@ func buildJobCardHeader(
 
 			if ph.stopping {
 				display.Badge(display.BadgeSpec{Text: locales.DiagJobStopping, Tone: display.BadgeWarning})
-				ui.ButtonBase().Key("diag-job-kill-"+jobID).Style(
-					s.Width(theme.HeightSM), s.Height(theme.HeightSM),
-					s.Align(s.Center), s.Justify(s.Center),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Danger.Alpha(0.14)), theme.HoverAttr(cur.Animating)}
-						if !ph.busy {
-							attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.Danger.Alpha(0.22))))
-						}
-						return s.Of(attrs...)
-					}),
-				).Label(locales.DiagForceKill).Tooltip(locales.DiagForceKill).Disabled(ph.busy).
-					OnClick(func() {
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:      "diag-job-kill-" + jobID,
+					Label:    locales.DiagForceKill,
+					Tooltip:  locales.DiagForceKill,
+					Tone:     primitive.ToneBare,
+					Radius:   primitive.RadiusSM,
+					Width:    theme.HeightSM,
+					Height:   theme.HeightSM,
+					Align:    s.Center,
+					Justify:  s.Center,
+					Disabled: func() bool { return ph.busy },
+					ExtraStyle: []s.Attr{
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Danger.Alpha(0.14)), theme.HoverAttr(cur.Animating)}
+							if !ph.busy {
+								attrs = append(attrs, s.Hover(s.Background(cur.Danger.Alpha(0.22))))
+							}
+							return s.Of(attrs...)
+						}),
+					},
+					OnClick: func() {
 						if job, ok := peekJob(host, jobID); ok {
 							st.RequestForceKill(job)
 							bridge.syncFromState()
 						}
-					}).
-					Children(func() {
+					},
+					Children: func(primitive.InteractiveState) {
 						ui.Icon(ic.ForceKill).Style(s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })))
-					})
+					},
+				})
 				return
 			}
 
-			ui.ButtonBase().Key("diag-job-stop-"+jobID).Style(
-				s.Width(theme.HeightSM), s.Height(theme.HeightSM),
-				s.Align(s.Center), s.Justify(s.Center),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Elevated), theme.HoverAttr(cur.Animating)}
-					if !ph.busy {
-						attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
-					}
-					return s.Of(attrs...)
-				}),
-			).Label(locales.DiagStop).Tooltip(locales.DiagStop).Disabled(ph.busy).
-				OnClick(func() {
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:      "diag-job-stop-" + jobID,
+				Label:    locales.DiagStop,
+				Tooltip:  locales.DiagStop,
+				Tone:     primitive.ToneBare,
+				Radius:   primitive.RadiusSM,
+				Width:    theme.HeightSM,
+				Height:   theme.HeightSM,
+				Align:    s.Center,
+				Justify:  s.Center,
+				Disabled: func() bool { return ph.busy },
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Elevated), theme.HoverAttr(cur.Animating)}
+						if !ph.busy {
+							attrs = append(attrs, s.Hover(s.Background(cur.CardHover)))
+						}
+						return s.Of(attrs...)
+					}),
+				},
+				OnClick: func() {
 					if host.OnStopJob == nil {
 						return
 					}
@@ -287,10 +306,11 @@ func buildJobCardHeader(
 						st.ActionError = err.Error()
 					}
 					bridge.syncFromState()
-				}).
-				Children(func() {
+				},
+				Children: func(primitive.InteractiveState) {
 					ui.Icon(ic.Stop).Style(s.Width(10), s.Height(10), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })))
-				})
+				},
+			})
 		})
 	})
 }
@@ -301,8 +321,6 @@ func buildJobEndpoints(
 	epsReader ui.Reader[[]bgjobs.ServiceEndpoint],
 	ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	inkMuted := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	type epEntry struct {
@@ -334,27 +352,43 @@ func buildJobEndpoints(
 			}
 			rowKey := fmt.Sprintf("diag-job-ep-%s-%d", jobID, idx)
 			ui.Row().Key(rowKey).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-				chip := ui.ButtonBase().Key(rowKey+"-chip").Style(
-					s.Height(theme.HeightXS), s.Padding(0, theme.Space8), s.Align(s.Center),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Elevated), theme.HoverAttr(cur.Animating)}
-						if ep.URL != "" {
-							attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
-						}
-						return s.Of(attrs...)
-					}),
-				).Label(addr)
+				var tipFn func() string
+				var onClick func()
 				if ep.URL != "" {
-					chip.Tooltip(ep.URL).OnClick(func() {
+					url := ep.URL
+					tipFn = func() string { return url }
+					onClick = func() {
 						if host.OnOpenURL != nil {
-							host.OnOpenURL(ep.URL, host.currentSessionID())
+							host.OnOpenURL(url, host.currentSessionID())
 						} else if host.OnOpenExternal != nil {
-							host.OnOpenExternal(ep.URL)
+							host.OnOpenExternal(url)
 						}
-					})
+					}
 				}
-				chip.Children(func() {
-					ui.Text(addr).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(inkMuted), s.SingleLine(true))
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:     rowKey + "-chip",
+					Label:   func() string { return addr },
+					Tooltip: tipFn,
+					Tone:    primitive.ToneBare,
+					Radius:  primitive.RadiusSM,
+					Height:  theme.HeightXS,
+					Padding: s.Padding(0, theme.Space8),
+					Align:   s.Center,
+					ExtraStyle: []s.Attr{
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Elevated), theme.HoverAttr(cur.Animating)}
+							if ep.URL != "" {
+								attrs = append(attrs, s.Hover(s.Background(cur.CardHover)))
+							} else {
+								attrs = append(attrs, s.Cursor(s.CursorDefault))
+							}
+							return s.Of(attrs...)
+						}),
+					},
+					OnClick: onClick,
+					Children: func(primitive.InteractiveState) {
+						ui.Text(addr).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(inkMuted), s.SingleLine(true))
+					},
 				})
 
 				ui.Spacer()

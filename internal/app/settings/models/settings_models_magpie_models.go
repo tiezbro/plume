@@ -20,6 +20,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -211,8 +212,6 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 }
 
 func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderModel, topDivider, canEdit bool, m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	st := &a.settings.SettingsModels
 	fullID := prov.ID + "/" + mod.ModelID
 	activeModel, hasActive := a.activeModel()
@@ -251,64 +250,73 @@ func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderMode
 			if selecting {
 				rowLabel = m.SettingsArchivedSelectItemLabel(mod.ModelID)
 			}
-			mainBtn := ui.ButtonBase().Key(rowKey+"-main").Style(
-				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(theme.Space2, 0),
-				s.Gap(theme.Space10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(controlCursor),
-			).Label(rowLabel).Tooltip(mod.ModelID)
-			mainBtn.Children(func() {
-				if selecting {
-					cbIcon := icons.Square
-					if checked {
-						cbIcon = icons.CheckSquare
-					}
-					ui.Icon(cbIcon).Style(s.Width(15), s.Height(15), s.NoShrink(true), s.TextColor(func() s.Color {
-						if checked {
-							return r.Get().Accent
-						}
-						return r.Get().InkFaint
-					}))
-				}
-				ui.Box().Style(
-					s.Width(24), s.Height(24), s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RSM), s.Background(cur.Shell), s.BorderColor(cur.LineSoft))
-					}),
-				).Children(func() {
-					kit.BuildModelBrandIcon(brand, 13)
-				})
-				ui.Text(mod.ModelID).Style(
-					s.Font("monospace"), s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
-					s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-				)
-				if alias != "" {
-					ui.Text(alias).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-				}
-				if isDefault {
-					display.Badge(display.BadgeSpec{
-						Text:     func() string { return m.ProviderModelsDefaultBadge() },
-						Tone:     display.BadgeInfo,
-						FontSize: theme.FontMicro,
-					})
-				}
-			})
 			modSnap := mod
-			mainBtn.OnClick(func() {
-				if selecting {
-					if st.SelectedModels == nil {
-						st.SelectedModels = map[string]bool{}
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     rowKey + "-main",
+				Label:   func() string { return rowLabel },
+				Tooltip: func() string { return mod.ModelID },
+				Tone:    primitive.ToneBare,
+				Padding: s.Padding(theme.Space2, 0),
+				Gap:     theme.Space10,
+				Align:   s.Center,
+				Justify: s.Start,
+				ExtraStyle: []s.Attr{
+					s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
+				},
+				OnClick: func() {
+					if selecting {
+						if st.SelectedModels == nil {
+							st.SelectedModels = map[string]bool{}
+						}
+						if st.SelectedModels[modSnap.ModelID] {
+							delete(st.SelectedModels, modSnap.ModelID)
+						} else {
+							st.SelectedModels[modSnap.ModelID] = true
+						}
+						a.signals.Notify(kit.DomainSettings)
+						return
 					}
-					if st.SelectedModels[modSnap.ModelID] {
-						delete(st.SelectedModels, modSnap.ModelID)
-					} else {
-						st.SelectedModels[modSnap.ModelID] = true
+					if canEdit {
+						st.OpenModelModal(prov, &modSnap)
+						a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					}
-					a.signals.Notify(kit.DomainSettings)
-					return
-				}
-				if canEdit {
-					st.OpenModelModal(prov, &modSnap)
-					a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-				}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					if selecting {
+						cbIcon := icons.Square
+						if checked {
+							cbIcon = icons.CheckSquare
+						}
+						ui.Icon(cbIcon).Style(s.Width(15), s.Height(15), s.NoShrink(true), s.TextColor(func() s.Color {
+							if checked {
+								return r.Get().Accent
+							}
+							return r.Get().InkFaint
+						}))
+					}
+					ui.Box().Style(
+						s.Width(24), s.Height(24), s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							return s.Of(s.Radius(cur.RSM), s.Background(cur.Shell), s.BorderColor(cur.LineSoft))
+						}),
+					).Children(func() {
+						kit.BuildModelBrandIcon(brand, 13)
+					})
+					ui.Text(mod.ModelID).Style(
+						s.Font("monospace"), s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium),
+						s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+					)
+					if alias != "" {
+						ui.Text(alias).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+					}
+					if isDefault {
+						display.Badge(display.BadgeSpec{
+							Text:     func() string { return m.ProviderModelsDefaultBadge() },
+							Tone:     display.BadgeInfo,
+							FontSize: theme.FontMicro,
+						})
+					}
+				},
 			})
 
 			ui.Row().Style(s.NoShrink(true), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {

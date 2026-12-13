@@ -16,6 +16,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -253,8 +254,6 @@ func BuildRetryRowFor(scopeKey func(string) string, reduced bool, m *state.ChatM
 
 // BuildRetryRowForLive 订阅 DomainChat 实时刷新自动重试状态行，并在所有重试完成后立即停掉 500ms 倒计时定时器。
 func BuildRetryRowForLive(a *state.App, scopeKey func(string) string, reduced bool, m *state.ChatMessage, onHold func(time.Time, float32)) {
-	controlCursor := theme.ControlCursor()
-
 	if m == nil {
 		return
 	}
@@ -380,25 +379,32 @@ func BuildRetryRowForLive(a *state.App, scopeKey func(string) string, reduced bo
 				expSig, btnHovered := ui.NewSignal(entry.Expanded), ui.NewSignal(false)
 				arrowCol := faintToMutedHoverColor(pal, btnHovered)
 				var detailShown ui.Reader[float32]
-				ui.ButtonBase().Key(scopeKey(rowKey+"-hdr")).Style(
-					s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)),
-					s.Padding(2, 2), s.Align(s.Center), s.Cursor(controlCursor),
-				).Label(summaryFn).Expanded(expSig).OnHover(btnHovered.Set).OnClick(func() {
-					shrinking := float32(0)
-					if entry.Expanded && detailShown != nil {
-						shrinking = ui.Untrack(detailShown.Get)
-					}
-					if onHold != nil {
-						onHold(c.Now(), shrinking)
-					}
-					entry.Expanded = !entry.Expanded
-					m.RetryExpanded = entry.Expanded
-					expSig.Set(entry.Expanded)
-				}).Children(func() {
-					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MaxWidth(s.Percent(100))).Children(func() {
-						renderLeadAndText()
-						anim.RotatingChevron(expSig, 10, arrowCol.Get, 0.25, ui.Untrack(readRed))
-					})
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        scopeKey(rowKey + "-hdr"),
+					Label:      summaryFn,
+					Tone:       primitive.ToneBare,
+					Padding:    s.Padding(2, 2),
+					Expanded:   expSig.Get,
+					OnHover:    btnHovered.Set,
+					ExtraStyle: []s.Attr{s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100))},
+					OnClick: func() {
+						shrinking := float32(0)
+						if entry.Expanded && detailShown != nil {
+							shrinking = ui.Untrack(detailShown.Get)
+						}
+						if onHold != nil {
+							onHold(c.Now(), shrinking)
+						}
+						entry.Expanded = !entry.Expanded
+						m.RetryExpanded = entry.Expanded
+						expSig.Set(entry.Expanded)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MaxWidth(s.Percent(100))).Children(func() {
+							renderLeadAndText()
+							anim.RotatingChevron(expSig, 10, arrowCol.Get, 0.25, ui.Untrack(readRed))
+						})
+					},
 				})
 				detailShown = anim.PlumeCollapseDynamic(scopeKey(rowKey+"-detail-collapse"), expSig, readRed, func() {
 					ui.Box().Key(scopeKey(rowKey+"-detail")).Style(

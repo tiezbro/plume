@@ -14,6 +14,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -230,8 +231,6 @@ func (ctrl *skinQuickPopoverCtrl) reconcileClosed(now time.Time) {
 }
 
 func (a *view) buildQuickPopoverHeader(pal ui.Reader[theme.Palette]) {
-	controlCursor := theme.ControlCursor()
-
 	ui.Row().Key("skin-quick-header").Style(
 		s.Width(s.Fill), s.Padding(8, 8, 8, 12), s.Align(s.Center), s.Gap(6),
 	).Children(func() {
@@ -244,26 +243,27 @@ func (a *view) buildQuickPopoverHeader(pal ui.Reader[theme.Palette]) {
 			s.TextColor(func() s.Color { return pal.Get().Ink }),
 			s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 		)
-		moreBtn := ui.ButtonBase().Key("skin-quick-open-modal").Group().Style(
-			s.Height(24), s.Padding(0, 6), s.Radius(func() float32 { return pal.Get().RSM }),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-			s.Background(s.Transparent),
-			s.Dynamic(func() s.Attr {
-				cur := pal.Get()
-				return s.Of(s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(ui.Untrack(locales.SkinStudioOpenPanel))
-		moreBtn.Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
-				fgDyn := s.Dynamic(func() s.Attr {
-					cur := pal.Get()
-					return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     "skin-quick-open-modal",
+			Label:   locales.SkinStudioOpenPanel,
+			Tone:    primitive.ToneGhost,
+			Radius:  primitive.RadiusSM,
+			Height:  24,
+			Padding: s.Padding(0, 6),
+			Align:   s.Center,
+			Justify: s.Center,
+			OnClick: func() { a.openSkinStudio() },
+			Children: func(primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
+					fgDyn := s.Dynamic(func() s.Attr {
+						cur := pal.Get()
+						return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)))
+					})
+					ui.Text(locales.CommonMore).Style(s.FontSize(theme.FontCaption), s.SingleLine(true), fgDyn)
+					ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.NoShrink(true), fgDyn)
 				})
-				ui.Text(locales.CommonMore).Style(s.FontSize(theme.FontCaption), s.SingleLine(true), fgDyn)
-				ui.Icon(icons.Chevron).Style(s.Width(12), s.Height(12), s.NoShrink(true), fgDyn)
-			})
+			},
 		})
-		moreBtn.OnClick(func() { a.openSkinStudio() })
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -123,8 +124,6 @@ func (a *view) buildThreadFoldedBadge(children []session.Summary, reduced bool) 
 
 // buildThreadFoldButton 画有后续会话的父行行首 20×20（size=xs）折叠箭头按钮，悬停或聚焦时盖在状态槽原位。
 func (a *view) buildThreadFoldButton(key, sessionID, title string, collapsed, reduced bool, onRightClick func(ui.Element)) ui.Element {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	tip := func() string {
 		if collapsed {
@@ -147,18 +146,40 @@ func (a *view) buildThreadFoldButton(key, sessionID, title string, collapsed, re
 		anim.HoverRevealTransition(),
 	)
 	wrap.Children(func() {
-		btn = ui.ButtonBase().Key(key).Style(
-			s.Width(20), s.Height(20),
-			s.Justify(s.Center), s.Align(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}),
-		).Label(ariaLabel).Tooltip(tip)
+		sid := sessionID
+		btn = primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     key,
+			Label:   ariaLabel,
+			Tooltip: tip,
+			Tone:    primitive.ToneSubtle,
+			Radius:  primitive.RadiusSM,
+			Width:   20,
+			Height:  20,
+			Justify: s.Center,
+			Align:   s.Center,
+			OnClick: func() {
+				a.toggleParentSessionCollapsed(sid)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				rot := float32(0)
+				if !collapsed {
+					rot = 90
+				}
+				icAttrs := []s.Attr{
+					s.Width(12), s.Height(12), s.NoShrink(true),
+					s.Pose(s.Transform{Rotate: rot}),
+				}
+				if !reduced && !r.Peek().Reduced {
+					icAttrs = append(icAttrs, theme.MotionAttr(motion.Spec{
+						Transition: ui.Transition{
+							Animation: ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong},
+							Pose:      true,
+						},
+					}))
+				}
+				ui.Icon(icons.ChevronBold).Key(key + "-icon").Style(icAttrs...)
+			},
+		})
 		if onRightClick != nil {
 			btn.OnPointer(func(ev ui.PointerEvent) {
 				if ev.Kind == ui.PointerPress && ev.Button == 1 {
@@ -166,29 +187,6 @@ func (a *view) buildThreadFoldButton(key, sessionID, title string, collapsed, re
 				}
 			})
 		}
-		btn.Children(func() {
-			rot := float32(0)
-			if !collapsed {
-				rot = 90
-			}
-			icAttrs := []s.Attr{
-				s.Width(12), s.Height(12), s.NoShrink(true),
-				s.Pose(s.Transform{Rotate: rot}),
-			}
-			if !reduced && !r.Peek().Reduced {
-				icAttrs = append(icAttrs, theme.MotionAttr(motion.Spec{
-					Transition: ui.Transition{
-						Animation: ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong},
-						Pose:      true,
-					},
-				}))
-			}
-			ui.Icon(icons.ChevronBold).Key(key + "-icon").Style(icAttrs...)
-		})
-		sid := sessionID
-		btn.OnClick(func() {
-			a.toggleParentSessionCollapsed(sid)
-		})
 	})
 	return btn
 }

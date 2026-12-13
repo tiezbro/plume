@@ -153,8 +153,6 @@ func (a *view) buildQuestionNavFor(
 	scrollSt *ui.ScrollState,
 	bumpWindow func(), bottomInset func() float32,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal := ui.Current(), theme.Reader()
 	vp := a.transcriptViewportFor(cp, view)
 	readRed := a.reducedReader(pal)
@@ -271,15 +269,24 @@ func (a *view) buildQuestionNavFor(
 				return qnavRangeKey{st, ed, len(qs)}
 			})
 			winStepBtn := func(key string, icon *ui.SVG, labelFn func() string, delta int) {
-				ui.ButtonBase().Key(paneScopedKey(cp, key)).Style(
-					s.Width(28), s.Height(14), s.Padding(0, 0, 0, 6), s.Align(s.Center), s.Cursor(controlCursor),
-				).Label(labelFn).OnClick(func() {
-					rk := rangeMemo.Peek()
-					next := min(rk.total-1, max(0, qnavCenter.Peek()+delta))
-					vp.QnavEngaged, vp.QnavCenter = true, next
-					qnavEngaged.Set(true)
-					qnavCenter.Set(next)
-				}).Children(func() { ui.Icon(icon).Style(s.Width(10), s.Height(10), s.TextColor(palFaint(pal))) })
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:     paneScopedKey(cp, key),
+					Label:   labelFn,
+					Tone:    primitive.ToneBare,
+					Width:   28,
+					Height:  14,
+					Padding: s.Padding(0, 0, 0, 6),
+					OnClick: func() {
+						rk := rangeMemo.Peek()
+						next := min(rk.total-1, max(0, qnavCenter.Peek()+delta))
+						vp.QnavEngaged, vp.QnavCenter = true, next
+						qnavEngaged.Set(true)
+						qnavCenter.Set(next)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Icon(icon).Style(s.Width(10), s.Height(10), s.TextColor(palFaint(pal)))
+					},
+				})
 			}
 
 			rail.Children(func() {
@@ -291,25 +298,6 @@ func (a *view) buildQuestionNavFor(
 					for slot := 0; slot < rk.end-rk.start && rk.start+slot < len(qs); slot++ {
 						at := rk.start + slot
 						q := qs[at]
-						btn := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("qnav-mark-%d", q.msgID))).Style(
-							s.Width(28), s.Height(12), s.Padding(0, 0, 0, 6), s.Align(s.Center), s.Cursor(controlCursor),
-						).Label(func() string { return readMsgs().ChatQuestionNavJump(at+1, q.text) }).OnHover(func(in bool) {
-							if in {
-								dis := qnavDismissed.Peek()
-								if at != qnavHovered.Peek() {
-									dis = false
-								}
-								setState(false, true, dis, at, qnavCenter.Peek())
-							}
-						}).OnClick(func() {
-							sn, curQs := ui.Untrack(readSnap), ui.Untrack(questionsMemo.Get)
-							targetQ := q
-							if at < len(curQs) {
-								targetQ = curQs[at]
-							}
-							setState(false, true, true, qnavHovered.Peek(), qnavCenter.Peek())
-							jumpToNavQuestion(vp, targetQ, sn.totalRounds, sn.roundWeights, bumpWindow)
-						})
 						barW := anim.AnimateToOrJump(func() float32 {
 							hov := qnavHovered.Get()
 							if hov >= 0 {
@@ -321,20 +309,46 @@ func (a *view) buildQuestionNavFor(
 							}
 							return 6
 						}, ui.Animation{Duration: 150 * time.Millisecond, Ease: anim.EasePlumeOut}, func() bool { return readRed() || qnavDismissed.Get() })
-						btn.Children(func() {
-							ui.Box().Key(paneScopedKey(cp, fmt.Sprintf("qnav-bar-%d", q.msgID))).Style(
-								s.Height(2), s.Radius(1), s.Width(func() s.Length { return s.Px(barW.Get()) }),
-								s.Background(func() s.Color {
-									cur := pal.Get()
-									if qnavHovered.Get() == at {
-										return cur.Ink
+						primitive.ClickableBox(primitive.ClickableBoxSpec{
+							Key:     paneScopedKey(cp, fmt.Sprintf("qnav-mark-%d", q.msgID)),
+							Label:   func() string { return readMsgs().ChatQuestionNavJump(at+1, q.text) },
+							Tone:    primitive.ToneBare,
+							Width:   28,
+							Height:  12,
+							Padding: s.Padding(0, 0, 0, 6),
+							OnHover: func(in bool) {
+								if in {
+									dis := qnavDismissed.Peek()
+									if at != qnavHovered.Peek() {
+										dis = false
 									}
-									if at == activePosMemo.Get() {
-										return cur.InkMuted
-									}
-									return cur.InkFaint.Alpha(0.40)
-								}),
-							)
+									setState(false, true, dis, at, qnavCenter.Peek())
+								}
+							},
+							OnClick: func() {
+								sn, curQs := ui.Untrack(readSnap), ui.Untrack(questionsMemo.Get)
+								targetQ := q
+								if at < len(curQs) {
+									targetQ = curQs[at]
+								}
+								setState(false, true, true, qnavHovered.Peek(), qnavCenter.Peek())
+								jumpToNavQuestion(vp, targetQ, sn.totalRounds, sn.roundWeights, bumpWindow)
+							},
+							Children: func(_ primitive.InteractiveState) {
+								ui.Box().Key(paneScopedKey(cp, fmt.Sprintf("qnav-bar-%d", q.msgID))).Style(
+									s.Height(2), s.Radius(1), s.Width(func() s.Length { return s.Px(barW.Get()) }),
+									s.Background(func() s.Color {
+										cur := pal.Get()
+										if qnavHovered.Get() == at {
+											return cur.Ink
+										}
+										if at == activePosMemo.Get() {
+											return cur.InkMuted
+										}
+										return cur.InkFaint.Alpha(0.40)
+									}),
+								)
+							},
 						})
 					}
 				})

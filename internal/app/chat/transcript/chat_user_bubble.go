@@ -17,6 +17,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -151,8 +152,6 @@ func (a *view) buildUserBubbleImagesFor(
 	readMsgs func() locales.Messages,
 	pal ui.Reader[theme.Palette],
 ) {
-	controlCursor := theme.ControlCursor()
-
 	if len(m.Images) == 0 {
 		return
 	}
@@ -174,48 +173,59 @@ func (a *view) buildUserBubbleImagesFor(
 				a.openImageLightboxFor(paneID(cp), copied, imgIdx)
 			}
 			hovered := ui.NewSignal(false)
-			tile := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("uimg-%d-%d", m.Id, idx))).Ref(&tileEl).Style(
-				s.Width(80), s.Height(80), s.BorderWidth(1), s.Overflow(s.Clip),
-				s.Cursor(controlCursor), s.Align(s.Center), s.Justify(s.Center),
-				s.Opacity(func() float32 {
-					if anim.LightboxOwnsSource(c, img.Path) {
-						return 0
-					}
-					if hovered.Get() {
-						return 0.92
-					}
-					return 1
-				}),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					if hovered.Get() {
-						return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineFloat))
-					}
-					return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.Line))
-				}),
-			).Label(func() string { return readMsgs().ChatViewImageLabel(lbImages[imgIdx].Title) }).Tooltip(lbImages[imgIdx].Title).
-				OnHover(hovered.Set).OnClick(previewImg).
-				ContextMenu(func(menu *ui.Menu) {
-					a.buildSentAttachmentContextMenu(sentImg, previewImg, menu)
-				})
-			tile.Children(func() {
-				bmpMemo := ui.NewMemo(func() *ui.Bitmap {
-					if a.host.MediaThumbBitmapState == nil {
-						return nil
-					}
-					if bmp, _ := a.host.MediaThumbBitmapState(img.Path, state.MediaThumbCardMax); bmp != nil {
+			tile := primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     paneScopedKey(cp, fmt.Sprintf("uimg-%d-%d", m.Id, idx)),
+				Label:   func() string { return readMsgs().ChatViewImageLabel(lbImages[imgIdx].Title) },
+				Tooltip: func() string { return lbImages[imgIdx].Title },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusBtn,
+				Width:   80,
+				Height:  80,
+				Justify: s.Center,
+				Ref:     &tileEl,
+				OnHover: hovered.Set,
+				ExtraStyle: []s.Attr{
+					s.BorderWidth(1), s.Overflow(s.Clip),
+					s.Opacity(func() float32 {
+						if anim.LightboxOwnsSource(c, img.Path) {
+							return 0
+						}
+						if hovered.Get() {
+							return 0.92
+						}
+						return 1
+					}),
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						if hovered.Get() {
+							return s.Of(s.Background(cur.Card), s.BorderColor(cur.LineFloat))
+						}
+						return s.Of(s.Background(cur.Card), s.BorderColor(cur.Line))
+					}),
+				},
+				OnClick: previewImg,
+				Children: func(_ primitive.InteractiveState) {
+					bmpMemo := ui.NewMemo(func() *ui.Bitmap {
+						if a.host.MediaThumbBitmapState == nil {
+							return nil
+						}
+						if bmp, _ := a.host.MediaThumbBitmapState(img.Path, state.MediaThumbCardMax); bmp != nil {
+							return bmp
+						}
+						_ = a.composer.MediaBitmaps.EnsureVersion().Get()
+						bmp, _ := a.host.MediaThumbBitmapState(img.Path, state.MediaThumbCardMax)
 						return bmp
-					}
-					_ = a.composer.MediaBitmaps.EnsureVersion().Get()
-					bmp, _ := a.host.MediaThumbBitmapState(img.Path, state.MediaThumbCardMax)
-					return bmp
-				})
-				ui.DynamicOn(bmpMemo.Get, func(bmp *ui.Bitmap) {
-					if bmp != nil {
-						ui.Image(bmp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
-					} else {
-						ui.Icon(icons.Image).Style(s.Width(18), s.Height(18), s.TextColor(palFaint(pal)))
-					}
-				})
+					})
+					ui.DynamicOn(bmpMemo.Get, func(bmp *ui.Bitmap) {
+						if bmp != nil {
+							ui.Image(bmp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+						} else {
+							ui.Icon(icons.Image).Style(s.Width(18), s.Height(18), s.TextColor(palFaint(pal)))
+						}
+					})
+				},
+			})
+			tile.ContextMenu(func(menu *ui.Menu) {
+				a.buildSentAttachmentContextMenu(sentImg, previewImg, menu)
 			})
 		}
 	})
@@ -234,8 +244,6 @@ func (a *view) buildUserBubbleBodyFor(
 	pal ui.Reader[theme.Palette],
 	chipCopyMap map[ui.Element]map[int]string,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	spoken := bubble.Spoken
 	if strings.TrimSpace(spoken) == "" {
 		return
@@ -332,40 +340,39 @@ func (a *view) buildUserBubbleBodyFor(
 		})
 
 		if foldable {
-			btnHovered := ui.NewSignal(false)
 			toggleLabel := func() string {
 				if expandedSig.Get() {
 					return readMsgs().ChatCollapse()
 				}
 				return readMsgs().ChatExpandFull()
 			}
-			btn := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("ubfold-%d", m.Id))).Style(
-				s.AlignSelf(s.Start), s.Margin(6, 0, 0, -6), s.Height(22), s.Padding(0, 6),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), theme.HoverOf(pal),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					bg := s.Transparent
-					if btnHovered.Get() {
-						bg = cur.CardHover
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        paneScopedKey(cp, fmt.Sprintf("ubfold-%d", m.Id)),
+				Label:      toggleLabel,
+				Tone:       primitive.ToneGhost,
+				Radius:     primitive.RadiusSM,
+				Height:     22,
+				Padding:    s.Padding(0, 6),
+				Justify:    s.Center,
+				ExtraStyle: []s.Attr{s.AlignSelf(s.Start), s.Margin(6, 0, 0, -6)},
+				OnClick: func() {
+					shrinking := float32(0)
+					if m.BubbleExpanded {
+						shrinking = bodyBox.Bounds().H
 					}
-					return s.Of(s.Radius(cur.RSM), s.Background(bg))
-				}),
-			).Label(toggleLabel).OnHover(btnHovered.Set).OnClick(func() {
-				shrinking := float32(0)
-				if m.BubbleExpanded {
-					shrinking = bodyBox.Bounds().H
-				}
-				a.holdTranscriptFor(cp, view, c.Now(), shrinking)
-				m.BubbleExpanded = !m.BubbleExpanded
-				expandedSig.Set(m.BubbleExpanded)
-			})
-			btn.Children(func() {
-				ui.Text(toggleLabel).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(func() s.Color {
-					cur := pal.Get()
-					if btnHovered.Get() {
-						return cur.Ink
-					}
-					return cur.InkMuted
-				}))
+					a.holdTranscriptFor(cp, view, c.Now(), shrinking)
+					m.BubbleExpanded = !m.BubbleExpanded
+					expandedSig.Set(m.BubbleExpanded)
+				},
+				Children: func(st primitive.InteractiveState) {
+					ui.Text(toggleLabel).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(func() s.Color {
+						cur := pal.Get()
+						if st.Hovered() {
+							return cur.Ink
+						}
+						return cur.InkMuted
+					}))
+				},
 			})
 		}
 	})

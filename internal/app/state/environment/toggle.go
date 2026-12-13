@@ -9,6 +9,7 @@ import (
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -28,8 +29,6 @@ func BuildToggle(m locales.Messages, st *State, host Host, sections []SectionSna
 
 // BuildToggleScoped 按指定键前缀渲染环境卡片开关按钮，支持双分屏左右顶栏并行渲染而不发生键碰撞。
 func BuildToggleScoped(m locales.Messages, st *State, host Host, sections []SectionSnapshot, keyPrefix string, bindHandle bool) {
-	controlCursor := theme.ControlCursor()
-
 	if st == nil {
 		return
 	}
@@ -77,60 +76,71 @@ func BuildToggleScoped(m locales.Messages, st *State, host Host, sections []Sect
 		})
 
 		btnKey := keyPrefix + "env-toggle"
-		btn := ui.ButtonBase().Key(btnKey).Group().Style(
-			s.Width(theme.HeightMD), s.Height(theme.HeightMD), s.NoShrink(true),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg, fg := s.Transparent, cur.Icon
-				if stateMemo.Get().open {
-					bg, fg = cur.Elevated, cur.Ink
+		btnSpec := primitive.ClickableBoxSpec{
+			Key:              btnKey,
+			Label:            func() string { return stateMemo.Get().label },
+			Tooltip:          func() string { return stateMemo.Get().label },
+			TooltipPlacement: theme.TooltipTop,
+			Tone:             primitive.ToneBare,
+			Radius:           primitive.RadiusBtn,
+			Width:            theme.HeightMD,
+			Height:           theme.HeightMD,
+			ShrinkZero:       true,
+			Align:            s.Center,
+			Justify:          s.Center,
+			Expanded:         func() bool { return stateMemo.Get().open },
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					bg, fg := s.Transparent, cur.Icon
+					if stateMemo.Get().open {
+						bg, fg = cur.Elevated, cur.Ink
+					}
+					return s.Of(
+						s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg),
+						s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+						s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+						theme.HoverAttr(cur.Animating),
+					)
+				}),
+			},
+			OnClick: func() {
+				st.TogglePressedInside = false
+				curMode := host.Mode
+				if st.LastStageWidth > 0 {
+					curMode = ResolveCardMode(st.LastStageWidth)
 				}
-				return s.Of(
-					s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg),
-					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}),
-		).Label(func() string { return stateMemo.Get().label }).Expanded(func() bool { return stateMemo.Get().open })
-		theme.AttachTooltip(btn, func() string { return stateMemo.Get().label }, theme.TooltipTop)
-		if bindHandle {
-			btn.Ref(&st.ToggleBtn)
-		}
-		btn.Children(func() {
-			action.AnimatedIconGroup(btnKey+"-anim", icons.SquareMenu, toggleIconSize, s.Color{})
-		})
-		btn.OnClick(func() {
-			st.TogglePressedInside = false
-			curMode := host.Mode
-			if st.LastStageWidth > 0 {
-				curMode = ResolveCardMode(st.LastStageWidth)
-			}
-			if curMode == ModeOverlay {
-				st.OverlayOpen = !st.OverlayOpen
-				if !st.OverlayOpen {
+				if curMode == ModeOverlay {
+					st.OverlayOpen = !st.OverlayOpen
+					if !st.OverlayOpen {
+						st.CloseMenus()
+						if host.OnCloseSubMenus != nil {
+							host.OnCloseSubMenus()
+						}
+					}
+					st.Touch()
+					return
+				}
+				next := host.currentPrefs().Normalized()
+				next.Open = !next.Open
+				if !next.Open {
 					st.CloseMenus()
 					if host.OnCloseSubMenus != nil {
 						host.OnCloseSubMenus()
 					}
 				}
-				st.Touch()
-				return
-			}
-			next := host.currentPrefs().Normalized()
-			next.Open = !next.Open
-			if !next.Open {
-				st.CloseMenus()
-				if host.OnCloseSubMenus != nil {
-					host.OnCloseSubMenus()
+				if host.OnSavePrefs != nil {
+					host.OnSavePrefs(next)
 				}
-			}
-			if host.OnSavePrefs != nil {
-				host.OnSavePrefs(next)
-			}
-			st.Touch()
-		})
+				st.Touch()
+			},
+			Children: func(primitive.InteractiveState) {
+				action.AnimatedIconGroup(btnKey+"-anim", icons.SquareMenu, toggleIconSize, s.Color{})
+			},
+		}
+		if bindHandle {
+			btnSpec.Ref = &st.ToggleBtn
+		}
+		primitive.ClickableBox(btnSpec)
 		ui.Show(func() bool { return stateMemo.Get().hasDot }, func() {
 			ui.Box().Key(keyPrefix+"env-toggle-dot").Style(
 				s.Position(s.Absolute), s.Top(toggleDotTop), s.Right(toggleDotRight),
@@ -152,8 +162,6 @@ func buildToggleLabel(base string, noted []string) string {
 }
 
 func buildEmptySectionsPrompt(m locales.Messages, st *State) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	labelFn := func() string {
@@ -163,32 +171,39 @@ func buildEmptySectionsPrompt(m locales.Messages, st *State) {
 		return m.EnvChooseSections()
 	}
 	ui.Column().Key("env-card-empty").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(theme.Space6)).Children(func() {
-		btn := ui.ButtonBase().Key("env-card-choose-sections").Group().Style(
-			s.Width(s.Fill), s.MinHeight(theme.HeightForm),
-			s.Padding(0, theme.Space10), s.Cursor(controlCursor), s.Background(s.Transparent),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(
-					s.Radius(cur.RBtn),
-					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.InkMuted)),
-					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.InkMuted)),
-					s.TextColor(cur.InkFaint), theme.HoverAttr(cur.Animating),
-				)
-			}),
-		).Label(labelFn).Ref(&st.SectionsAnchor)
-		btn.OnClick(func() {
-			wasOpen := st.SectionsMenu && !st.UsePointAnchor
-			st.CloseMenus()
-			if !wasOpen {
-				st.SectionsMenu = true
-				st.UsePointAnchor = false
-				st.Touch()
-			}
-		})
-		btn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.MinHeight(theme.HeightForm), s.Gap(theme.Space10), s.Align(s.Center)).Children(func() {
-				ui.Icon(icons.Settings2).Style(s.Width(14), s.Height(14), s.NoShrink(true))
-				ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.SingleLine(true))
-			})
+		action.RowSurface(primitive.ClickableBoxSpec{
+			Key:       "env-card-choose-sections",
+			Label:     labelFn,
+			Tone:      primitive.ToneBare,
+			Radius:    primitive.RadiusBtn,
+			MinHeight: theme.HeightForm,
+			Padding:   s.Padding(0, theme.Space10),
+			Ref:       &st.SectionsAnchor,
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(
+						s.Radius(cur.RBtn),
+						s.Hover(s.Background(cur.CardHover), s.TextColor(cur.InkMuted)),
+						s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.InkMuted)),
+						s.TextColor(cur.InkFaint), theme.HoverAttr(cur.Animating),
+					)
+				}),
+			},
+			OnClick: func() {
+				wasOpen := st.SectionsMenu && !st.UsePointAnchor
+				st.CloseMenus()
+				if !wasOpen {
+					st.SectionsMenu = true
+					st.UsePointAnchor = false
+					st.Touch()
+				}
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.MinHeight(theme.HeightForm), s.Gap(theme.Space10), s.Align(s.Center)).Children(func() {
+					ui.Icon(icons.Settings2).Style(s.Width(14), s.Height(14), s.NoShrink(true))
+					ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.SingleLine(true))
+				})
+			},
 		})
 	})
 }

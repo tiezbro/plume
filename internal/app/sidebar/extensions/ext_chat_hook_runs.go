@@ -20,6 +20,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/theme"
 )
@@ -264,45 +265,51 @@ func buildHookRunsFilters(lc extmarket.LiveColors, st *stateext.HookRunsModalSta
 }
 
 func buildHookRunRow(lc extmarket.LiveColors, st *stateext.HookRunsModalState, sig *hookRunsSignals, host HookRunsHost, rec hooks.RunRecord, ic Icons) {
-	controlCursor := theme.ControlCursor()
-
 	r := lc.R
 	expandedFn := extmarket.OnRev(sig.rev, func() bool { return st.ExpandedIDs[rec.ID] })
 	ui.Column().Key("ext-hr-row-"+rec.ID).Style(
 		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip), lc.CardBox(),
 	).Children(func() {
-		head := ui.ButtonBase().Key("ext-hr-head-"+rec.ID).Style(
-			s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Cursor(controlCursor),
-			s.Background(s.Transparent),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(rec.ID).Expanded(expandedFn)
-		head.OnClick(func() {
-			st.ToggleExpanded(rec.ID)
-			sig.sync()
-		})
-		head.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.MinWidth(0)).Children(func() {
-				ui.Icon(ic.Chevron).Style(
-					s.Width(12), s.Height(12), s.TextColor(lc.InkMuted), s.NoShrink(true),
-					s.Rotate(func() float32 {
-						if expandedFn() {
-							return 90
-						}
-						return 0
-					}),
-				)
-				display.Badge(display.BadgeSpec{
-					Text: func() string { return hookStatusLabel(rec.Status) },
-					Tone: hookRunBadgeTone(rec.Status),
-					Dot:  true,
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       "ext-hr-head-" + rec.ID,
+			Label:     func() string { return rec.ID },
+			Tone:      primitive.ToneGhost,
+			Radius:    primitive.RadiusNone,
+			FillWidth: true,
+			Padding:   s.Padding(theme.Space8, theme.Space10),
+			Expanded:  expandedFn,
+			OnClick: func() {
+				st.ToggleExpanded(rec.ID)
+				sig.sync()
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.MinWidth(0)).Children(func() {
+					ui.Icon(ic.Chevron).Style(
+						s.Width(12), s.Height(12), s.TextColor(lc.InkMuted), s.NoShrink(true),
+						s.Rotate(func() float32 {
+							if expandedFn() {
+								return 90
+							}
+							return 0
+						}),
+					)
+					display.Badge(display.BadgeSpec{
+						Text: func() string { return hookStatusLabel(rec.Status) },
+						Tone: hookRunBadgeTone(rec.Status),
+						Dot:  true,
+					})
+					display.Badge(display.BadgeSpec{Text: func() string { return string(rec.Event) }, Tone: display.BadgeNeutral})
+					ui.Text(rec.Command).Style(s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(lc.Ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					ui.Textf("exit %d", rec.ExitCode).Style(
+						s.Font("monospace"), s.FontSize(theme.FontLabel), s.FontFeatures("tnum"),
+						s.TextColor(lc.InkMuted), s.NoShrink(true),
+					)
+					ui.Text(formatDurationMs(rec.DurationMs)).Style(
+						s.Font("monospace"), s.FontSize(theme.FontLabel), s.FontFeatures("tnum"),
+						s.TextColor(lc.InkFaint), s.NoShrink(true),
+					)
 				})
-				display.Badge(display.BadgeSpec{Text: func() string { return string(rec.Event) }, Tone: display.BadgeNeutral})
-				ui.Text(rec.Command).Style(s.Font("monospace"), s.FontSize(theme.FontCaption), s.TextColor(lc.Ink), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-				ui.Textf("exit %d", rec.ExitCode).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.TextColor(lc.InkMuted), s.NoShrink(true))
-				ui.Text(formatDurationMs(rec.DurationMs)).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.FontFeatures("tnum"), s.TextColor(lc.InkFaint), s.NoShrink(true))
-			})
+			},
 		})
 
 		ui.Show(expandedFn, func() {

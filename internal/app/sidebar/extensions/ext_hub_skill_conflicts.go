@@ -16,6 +16,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -94,8 +95,6 @@ func buildSkillConflictsSection(
 	st *stateext.HubState, sig *extmarket.HubSignals, host HubHost,
 	conflicts []skills.ConflictGroup, ic Icons,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	openFn := sig.ConflictsOpen.Get
@@ -111,31 +110,36 @@ func buildSkillConflictsSection(
 		drawDashedBorder(painter, rect, cur.Line.Alpha(theme.Lerp(0.85, 0.95, cur.DarkMix)), 6, 4, 1)
 	})
 	box.Children(func() {
-		headBtn := ui.ButtonBase().Key("ext-skill-conflicts-head").Style(s.Width(s.Fill), s.Height(38), s.Cursor(controlCursor)).Label(locales.ExtConflictSection)
-		headBtn.OnClick(func() {
-			if st.DiffConflict != nil {
-				st.CloseConflictDiff()
-				st.Market.ConflictsOpen = false
+		action.RowSurface(primitive.ClickableBoxSpec{
+			Key:    "ext-skill-conflicts-head",
+			Label:  locales.ExtConflictSection,
+			Tone:   primitive.ToneBare,
+			Height: 38,
+			OnClick: func() {
+				if st.DiffConflict != nil {
+					st.CloseConflictDiff()
+					st.Market.ConflictsOpen = false
+					sig.SyncFromState()
+					return
+				}
+				st.Market.ConflictsOpen = !st.Market.ConflictsOpen
 				sig.SyncFromState()
-				return
-			}
-			st.Market.ConflictsOpen = !st.Market.ConflictsOpen
-			sig.SyncFromState()
-		})
-		headBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-				ui.Icon(ic.Chevron).Style(
-					s.Width(13), s.Height(13), s.TextColor(inkMuted), s.NoShrink(true),
-					s.Rotate(func() float32 {
-						if openFn() {
-							return 90
-						}
-						return 0
-					}),
-				)
-				ui.Textf("%d 组%s", len(conflicts), locales.ExtConflictSection()).
-					Style(s.FontSize(theme.FontSmall), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(inkMuted))
-			})
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+					ui.Icon(ic.Chevron).Style(
+						s.Width(13), s.Height(13), s.TextColor(inkMuted), s.NoShrink(true),
+						s.Rotate(func() float32 {
+							if openFn() {
+								return 90
+							}
+							return 0
+						}),
+					)
+					ui.Textf("%d 组%s", len(conflicts), locales.ExtConflictSection()).
+						Style(s.FontSize(theme.FontSmall), s.FontWeight(s.Weight(theme.WeightMedium)), s.TextColor(inkMuted))
+				})
+			},
 		})
 		ui.Show(openFn, func() {
 			for _, grp := range conflicts {

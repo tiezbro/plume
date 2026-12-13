@@ -12,6 +12,7 @@ import (
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -126,8 +127,6 @@ func (a *view) buildWorkspaceProjectChip(
 	cp *state.ChatPane, projName string, hasProj bool,
 	pickerOpenHere func() bool, uiSize float32, r ui.Reader[theme.Palette], m locales.Messages,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	projLabel, projIcon, projTip := m.SidebarSectionChats(), icons.MessageSquare, m.SidebarSectionChats()
 	if hasProj {
 		projLabel, projIcon, projTip = projName, icons.Folder, projName
@@ -139,51 +138,60 @@ func (a *view) buildWorkspaceProjectChip(
 	projWrap := ui.Box().Key(paneScopedKey(cp, "workspace-project-wrap")).Style(s.MinWidth(0), s.Shrink(1))
 	projWrap.OnHover(func(in bool) { wrapHovered.Set(in) })
 	projWrap.Children(func() {
-		pBtn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-project-chip")).Style(
-			s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(controlCursor),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				bg, fg := s.Transparent, cur.InkMuted
-				if projHover() {
-					bg, fg = cur.CardHover, cur.Ink
+		pBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     paneScopedKey(cp, "workspace-project-chip"),
+			Label:   func() string { return m.WorkspaceProjectLabel(projLabel) },
+			Tooltip: func() string { return projTip },
+			Tone:    primitive.ToneBare,
+			Radius:  primitive.RadiusBtn,
+			Height:  24,
+			Padding: s.Padding(0, 8),
+			Align:   s.Center,
+			ExtraStyle: []s.Attr{
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					bg, fg := s.Transparent, cur.InkMuted
+					if projHover() {
+						bg, fg = cur.CardHover, cur.Ink
+					}
+					return s.Of(s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
+				}),
+			},
+			OnClick: func() {
+				if pickerOpenHere() {
+					a.closeProjectPickerFor(a.windowForPane(cp))
+				} else {
+					a.openProjectPickerFor(cp)
 				}
-				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
-			}),
-		).Label(m.WorkspaceProjectLabel(projLabel)).Tooltip(projTip)
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
+					ui.Box().Style(s.NoShrink(true), s.TextColor(func() s.Color {
+						cur := r.Get()
+						if projHover() {
+							return cur.Ink
+						}
+						return cur.Icon
+					})).Children(func() {
+						kit.AnimatedIcon(paneScopedKey(cp, "ws-proj-ico"), projIcon, 14, s.Color{}, projHover)
+					})
+					ui.Text(projLabel).Style(
+						s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.MaxWidth(200), s.SingleLine(true), s.MinWidth(0),
+					)
+					ui.Show(func() bool { return !showClear() }, func() {
+						kit.DropdownChevron(paneScopedKey(cp, "ws-proj-chev"), pickerOpenHere, 12, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.IconMuted }))
+					})
+					ui.Show(showClear, func() {
+						ui.Box().Style(s.Width(12), s.Height(12), s.NoShrink(true))
+					})
+				})
+			},
+		})
 		if cp != nil {
 			cp.ProjectPickerHandle = pBtn
 		}
 		if cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
 			a.workspace.ProjectPickerHandle = pBtn
 		}
-		pBtn.Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
-				ui.Box().Style(s.NoShrink(true), s.TextColor(func() s.Color {
-					cur := r.Get()
-					if projHover() {
-						return cur.Ink
-					}
-					return cur.Icon
-				})).Children(func() {
-					kit.AnimatedIcon(paneScopedKey(cp, "ws-proj-ico"), projIcon, 14, s.Color{}, projHover)
-				})
-				ui.Text(projLabel).Style(
-					s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.MaxWidth(200), s.SingleLine(true), s.MinWidth(0),
-				)
-				ui.Show(func() bool { return !showClear() }, func() {
-					kit.DropdownChevron(paneScopedKey(cp, "ws-proj-chev"), pickerOpenHere, 12, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.IconMuted }))
-				})
-				ui.Show(showClear, func() {
-					ui.Box().Style(s.Width(12), s.Height(12), s.NoShrink(true))
-				})
-			})
-		})
-		pBtn.OnClick(func() {
-			if pickerOpenHere() {
-				a.closeProjectPickerFor(a.windowForPane(cp))
-			} else {
-				a.openProjectPickerFor(cp)
-			}
-		})
 
 		ui.Show(showClear, func() {
 			action.IconButton(action.IconSpec{
@@ -235,65 +243,73 @@ func (a *view) buildWorkspaceGitChip(
 
 		gHovered := ui.NewSignal(false)
 		gHover := func() bool { return branchOpenHere() || gHovered.Get() }
-		attrs := []s.Attr{
-			s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
+		extraStyle := []s.Attr{
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fg := s.Transparent, cur.InkMuted
 				if gHover() {
 					bg, fg = cur.CardHover, cur.Ink
 				}
-				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
+				return s.Of(s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
 			}),
 		}
 		if a.workspace.BranchSwitching {
-			attrs = append(attrs, s.Opacity(0.6))
+			extraStyle = append(extraStyle, s.Opacity(0.6))
 		}
-		gBtn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-git-chip")).Style(attrs...).
-			Label(m.WorkspaceGitBranchLabel(branch)).Tooltip(gitTip)
-		gBtn.OnHover(func(in bool) { gHovered.Set(in) })
+		targetCWD := cwd
+		gBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:        paneScopedKey(cp, "workspace-git-chip"),
+			Label:      func() string { return m.WorkspaceGitBranchLabel(branch) },
+			Tooltip:    func() string { return gitTip },
+			Tone:       primitive.ToneBare,
+			Radius:     primitive.RadiusBtn,
+			Height:     24,
+			Padding:    s.Padding(0, 8),
+			Align:      s.Center,
+			ExtraStyle: extraStyle,
+			OnHover:    func(in bool) { gHovered.Set(in) },
+			OnClick: func() {
+				if branchOpenHere() {
+					a.closeBranchMenuFor(a.windowForPane(cp))
+				} else {
+					a.openBranchMenuFor(cp, targetCWD)
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
+					ui.Box().Style(s.NoShrink(true), s.TextColor(func() s.Color {
+						cur := r.Get()
+						if gHover() {
+							return cur.Ink
+						}
+						return cur.Icon
+					})).Children(func() {
+						kit.AnimatedIcon(paneScopedKey(cp, "ws-git-ico"), icons.GitBranch, 14, s.Color{}, gHover)
+					})
+					ui.Text(branch).Style(
+						s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.MaxWidth(180), s.SingleLine(true), s.MinWidth(0),
+					)
+					if gitSt.Ahead > 0 || gitSt.Behind > 0 {
+						markSize := max(float32(11), uiSize-1.5)
+						ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+							if gitSt.Ahead > 0 {
+								ui.Text(fmt.Sprintf("↑%d", gitSt.Ahead)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
+							}
+							if gitSt.Behind > 0 {
+								ui.Text(fmt.Sprintf("↓%d", gitSt.Behind)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
+							}
+						})
+					}
+					kit.DropdownChevron(paneScopedKey(cp, "ws-git-chev"), branchOpenHere, 12, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.IconMuted }))
+				})
+			},
+		})
 		if cp != nil {
 			cp.BranchChipHandle = gBtn
 		}
 		if cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
 			a.workspace.BranchChipHandle = gBtn
 		}
-		gBtn.Children(func() {
-			inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-			ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
-				ui.Box().Style(s.NoShrink(true), s.TextColor(func() s.Color {
-					cur := r.Get()
-					if gHover() {
-						return cur.Ink
-					}
-					return cur.Icon
-				})).Children(func() {
-					kit.AnimatedIcon(paneScopedKey(cp, "ws-git-ico"), icons.GitBranch, 14, s.Color{}, gHover)
-				})
-				ui.Text(branch).Style(
-					s.FontSize(uiSize), s.FontWeight(theme.WeightRegular), s.MaxWidth(180), s.SingleLine(true), s.MinWidth(0),
-				)
-				if gitSt.Ahead > 0 || gitSt.Behind > 0 {
-					markSize := max(float32(11), uiSize-1.5)
-					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-						if gitSt.Ahead > 0 {
-							ui.Text(fmt.Sprintf("↑%d", gitSt.Ahead)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
-						}
-						if gitSt.Behind > 0 {
-							ui.Text(fmt.Sprintf("↓%d", gitSt.Behind)).Style(s.FontSize(markSize), s.TextColor(inkFaint), s.FontFeatures("tnum"), s.SingleLine(true))
-						}
-					})
-				}
-				kit.DropdownChevron(paneScopedKey(cp, "ws-git-chev"), branchOpenHere, 12, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.IconMuted }))
-			})
-		})
-		targetCWD := cwd
-		gBtn.OnClick(func() {
-			if branchOpenHere() {
-				a.closeBranchMenuFor(a.windowForPane(cp))
-			} else {
-				a.openBranchMenuFor(cp, targetCWD)
-			}
-		})
 		return
 	}
 	if gitSt.ErrReason != "" {
@@ -331,14 +347,21 @@ func (a *view) buildWorkspaceChangesControls(cp *state.ChatPane, cwd string, git
 		}
 	}
 
-	cBtn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-git-changes")).Style(
-		s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(m.WorkspaceUncommittedLabel(addedText, removedText)).Tooltip(m.WorkspaceUncommittedTooltip(fileCount))
-	cBtn.Children(func() { kit.DiffStat(gitSt.Added, gitSt.Removed, statSize, 6, true, true) })
-	cBtn.OnClick(openGit)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        paneScopedKey(cp, "workspace-git-changes"),
+		Label:      func() string { return m.WorkspaceUncommittedLabel(addedText, removedText) },
+		Tooltip:    func() string { return m.WorkspaceUncommittedTooltip(fileCount) },
+		Tone:       primitive.ToneGhost,
+		Radius:     primitive.RadiusBtn,
+		Height:     24,
+		Padding:    s.Padding(0, 8),
+		Align:      s.Center,
+		ShrinkZero: true,
+		OnClick:    openGit,
+		Children: func(_ primitive.InteractiveState) {
+			kit.DiffStat(gitSt.Added, gitSt.Removed, statSize, 6, true, true)
+		},
+	})
 
 	action.IconButton(action.IconSpec{
 		Key:        paneScopedKey(cp, "workspace-git-open"),

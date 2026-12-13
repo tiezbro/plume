@@ -10,6 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -126,8 +128,6 @@ func BuildReferencesSection(m locales.Messages, st *State, host Host) SectionSna
 }
 
 func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	// 文件数量较少时以利落单行文件项呈现（对标参考图），较多时采用紧凑流式标签避免撑爆浮卡视口。
 	if len(files) <= 4 {
@@ -139,40 +139,37 @@ func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
 				if ic == nil {
 					ic = icons.File
 				}
-				row := ui.ButtonBase().Key("env-ref-file-"+strconv.Itoa(i)).Group().Style(
-					s.Width(s.Fill), s.Height(26), s.MinWidth(0),
-					s.Padding(0, theme.Space10),
-					s.Align(s.Center), s.Justify(s.Start), s.Cursor(controlCursor), s.Background(s.Transparent),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(
-							s.Radius(cur.RSM),
-							s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-							theme.HoverAttr(cur.Animating),
-						)
-					}),
-				).Label(f.Name)
-				theme.AttachTooltip(row, f.Name, theme.TooltipLeft)
-				row.OnClick(func() {
-					if onOpenFile != nil {
-						onOpenFile(f.Path)
-					}
-				})
-				row.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10), s.MinWidth(0)).Children(func() {
-						ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							ui.Icon(ic).Style(
-								s.Width(14), s.Height(14),
-								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:              "env-ref-file-" + strconv.Itoa(i),
+					Label:            func() string { return f.Name },
+					Tooltip:          func() string { return f.Name },
+					TooltipPlacement: theme.TooltipLeft,
+					Tone:             primitive.ToneGhost,
+					Height:           26,
+					Padding:          s.Padding(0, theme.Space10),
+					Justify:          s.Start,
+					OnClick: func() {
+						if onOpenFile != nil {
+							onOpenFile(f.Path)
+						}
+					},
+					Children: func(primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10), s.MinWidth(0)).Children(func() {
+							ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+								ui.Icon(ic).Style(
+									s.Width(14), s.Height(14),
+									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+								)
+							})
+							ui.Text(f.Name).Style(
+								s.FontSize(theme.FontCaption),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(s.TextColor(cur.Ink.Alpha(0.86)), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
+								}),
+								s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
 							)
 						})
-						ui.Text(f.Name).Style(
-							s.FontSize(theme.FontCaption),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(s.TextColor(cur.Ink.Alpha(0.86)), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-							}),
-							s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-						)
-					})
+					},
 				})
 			}
 		})
@@ -181,45 +178,42 @@ func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
 	ui.Row().Key("env-refs-files").Style(s.Width(s.Fill), s.Padding(0, theme.Space10), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
 		for i, file := range files {
 			f := file
-			chip := ui.ButtonBase().Key("env-ref-file-"+strconv.Itoa(i)).Group().Style(
-				s.Height(theme.HeightSM), s.MaxWidth(s.Percent(100)), s.MinWidth(0),
-				s.Padding(0, theme.Space8, 0, theme.Space6), s.Gap(refChipGap),
-				s.Align(s.Center), s.Cursor(controlCursor),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(
-						s.Radius(cur.RSM), s.Background(cur.CardHover),
-						s.Hover(s.Background(cur.Elevated)), s.Pressed(s.Background(cur.Elevated)),
-						theme.HoverAttr(cur.Animating),
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        "env-ref-file-" + strconv.Itoa(i),
+				Label:      func() string { return f.Name },
+				Tooltip:    func() string { return f.Path },
+				Tone:       primitive.ToneSecondary,
+				Radius:     primitive.RadiusSM,
+				Height:     theme.HeightSM,
+				Padding:    s.Padding(0, theme.Space8, 0, theme.Space6),
+				Gap:        refChipGap,
+				ExtraStyle: []s.Attr{s.MaxWidth(s.Percent(100)), s.MinWidth(0)},
+				OnClick: func() {
+					if onOpenFile != nil {
+						onOpenFile(f.Path)
+					}
+				},
+				Children: func(primitive.InteractiveState) {
+					ui.Icon(icons.File).Style(
+						s.Width(refChipIconSize),
+						s.Height(refChipIconSize),
+						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+						s.NoShrink(true),
 					)
-				}),
-			).Label(f.Name).Tooltip(f.Path)
-			chip.OnClick(func() {
-				if onOpenFile != nil {
-					onOpenFile(f.Path)
-				}
-			})
-			chip.Children(func() {
-				ui.Icon(icons.File).Style(
-					s.Width(refChipIconSize),
-					s.Height(refChipIconSize),
-					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-					s.NoShrink(true),
-				)
-				ui.Text(f.Name).Style(
-					s.FontSize(theme.FontCaption),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-					}),
-					s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
-				)
+					ui.Text(f.Name).Style(
+						s.FontSize(theme.FontCaption),
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
+						}),
+						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+					)
+				},
 			})
 		}
 	})
 }
 
 func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpenImage func(int)) {
-	controlCursor := theme.ControlCursor()
-
 	r := theme.Reader()
 	prefix := m.EnvSectionReferences()
 	// 当图片附带可读文件名时以清晰单行「图标/缩略图 + 文件名」呈现；否则以紧凑缩略图条呈现。
@@ -239,49 +233,47 @@ func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpe
 				if name == "" {
 					name = label
 				}
-				row := ui.ButtonBase().Key("env-ref-img-"+strconv.Itoa(imgIdx)).Group().Style(
-					s.Width(s.Fill), s.Height(26), s.MinWidth(0),
-					s.Padding(0, theme.Space10), s.Align(s.Center), s.Justify(s.Start),
-					s.Cursor(controlCursor), s.Background(s.Transparent),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(
-							s.Radius(cur.RSM),
-							s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
-							theme.HoverAttr(cur.Animating),
-						)
-					}),
-				).Label(label)
-				theme.AttachTooltip(row, name, theme.TooltipLeft)
-				row.OnClick(func() {
-					if onOpenImage != nil {
-						onOpenImage(imgIdx)
-					}
-				})
-				row.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10), s.MinWidth(0)).Children(func() {
-						if img.Bitmap != nil {
-							ui.Box().Style(
-								s.Width(16), s.Height(16), s.Radius(3), s.Overflow(s.Clip), s.NoShrink(true),
-								s.BorderWidth(1), s.BorderColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineFloat })),
-							).Children(func() {
-								ui.Image(img.Bitmap).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
-							})
-						} else {
-							ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-								ui.Icon(icons.Image).Style(
-									s.Width(14), s.Height(14),
-									s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-								)
-							})
+				bmp := img.Bitmap
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:              "env-ref-img-" + strconv.Itoa(imgIdx),
+					Label:            func() string { return label },
+					Tooltip:          func() string { return name },
+					TooltipPlacement: theme.TooltipLeft,
+					Tone:             primitive.ToneGhost,
+					Height:           26,
+					Padding:          s.Padding(0, theme.Space10),
+					Justify:          s.Start,
+					OnClick: func() {
+						if onOpenImage != nil {
+							onOpenImage(imgIdx)
 						}
-						ui.Text(name).Style(
-							s.FontSize(theme.FontCaption),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(s.TextColor(cur.Ink.Alpha(0.86)), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
-							}),
-							s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
-						)
-					})
+					},
+					Children: func(primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space10), s.MinWidth(0)).Children(func() {
+							if bmp != nil {
+								ui.Box().Style(
+									s.Width(16), s.Height(16), s.Radius(3), s.Overflow(s.Clip), s.NoShrink(true),
+									s.BorderWidth(1), s.BorderColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineFloat })),
+								).Children(func() {
+									ui.Image(bmp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+								})
+							} else {
+								ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+									ui.Icon(icons.Image).Style(
+										s.Width(14), s.Height(14),
+										s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+									)
+								})
+							}
+							ui.Text(name).Style(
+								s.FontSize(theme.FontCaption),
+								theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+									return s.Of(s.TextColor(cur.Ink.Alpha(0.86)), s.GroupHover(s.TextColor(cur.Ink)), s.GroupPressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
+								}),
+								s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0),
+							)
+						})
+					},
 				})
 			}
 		})
@@ -291,25 +283,35 @@ func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpe
 		for i, img := range images {
 			imgIdx := i
 			label := prefix + " " + strconv.Itoa(imgIdx+1)
-			tile := ui.ButtonBase().Key("env-ref-img-"+strconv.Itoa(imgIdx)).Style(
-				s.Width(refThumbWidth), s.Height(refThumbHeight), s.BorderWidth(1),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RSM), s.BorderColor(cur.LineFloat), s.Background(cur.Card))
-				}),
-				s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
-				s.Cursor(controlCursor), s.Hover(s.Opacity(0.92)),
-			).Label(label)
-			tile.OnClick(func() {
-				if onOpenImage != nil {
-					onOpenImage(imgIdx)
-				}
-			})
-			tile.Children(func() {
-				if img.Bitmap != nil {
-					ui.Image(img.Bitmap).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
-				} else {
-					ui.Icon(icons.Image).Style(s.Width(refThumbIconSize), s.Height(refThumbIconSize), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
-				}
+			bmp := img.Bitmap
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:     "env-ref-img-" + strconv.Itoa(imgIdx),
+				Label:   func() string { return label },
+				Tone:    primitive.ToneBare,
+				Radius:  primitive.RadiusSM,
+				Width:   refThumbWidth,
+				Height:  refThumbHeight,
+				Align:   s.Center,
+				Justify: s.Center,
+				ExtraStyle: []s.Attr{
+					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+						return s.Of(s.BorderWidth(1), s.Radius(cur.RSM), s.BorderColor(cur.LineFloat), s.Background(cur.Card))
+					}),
+					s.Overflow(s.Clip),
+					s.Hover(s.Opacity(0.92)),
+				},
+				OnClick: func() {
+					if onOpenImage != nil {
+						onOpenImage(imgIdx)
+					}
+				},
+				Children: func(primitive.InteractiveState) {
+					if bmp != nil {
+						ui.Image(bmp).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+					} else {
+						ui.Icon(icons.Image).Style(s.Width(refThumbIconSize), s.Height(refThumbIconSize), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
+					}
+				},
 			})
 		}
 	})
@@ -317,29 +319,31 @@ func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpe
 
 func renderReferenceMoreButton(label string, st *State) {
 	r := theme.Reader()
-	btn := ui.ButtonBase().Key("env-refs-more").Group().Style(
-		s.Height(theme.HeightSM), s.Padding(0, theme.Space6), s.Radius(func() float32 { return r.Get().RSM }),
-		s.Background(s.Transparent), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
-	).Label(label)
-	btn.OnClick(func() {
-		st.AllReferences = true
-		st.Touch()
-	})
-	btn.Children(func() {
-		ui.Text(label).Style(
-			s.FontSize(theme.FontCaption),
-			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupPressed(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
-			}),
-			s.SingleLine(true),
-		)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:     "env-refs-more",
+		Label:   func() string { return label },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusSM,
+		Height:  theme.HeightSM,
+		Padding: s.Padding(0, theme.Space6),
+		OnClick: func() {
+			st.AllReferences = true
+			st.Touch()
+		},
+		Children: func(primitive.InteractiveState) {
+			ui.Text(label).Style(
+				s.FontSize(theme.FontCaption),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.InkMuted)), s.GroupPressed(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
+				}),
+				s.SingleLine(true),
+			)
+		},
 	})
 }
 
 // BuildPlansSection 构建环境卡片输出区「计划」分节（PlaceOutput, Order 80），列出本会话已批准落盘的计划文件。
 func BuildPlansSection(m locales.Messages, _ *State, host Host) SectionSnapshot {
-	controlCursor := theme.ControlCursor()
-
 	snap := SectionSnapshot{
 		ID:        SectionPlans,
 		Place:     PlaceOutput,
@@ -362,37 +366,44 @@ func BuildPlansSection(m locales.Messages, _ *State, host Host) SectionSnapshot 
 				if lbl == "" {
 					lbl = filepath.Base(pl.FilePath)
 				}
-				btn := ui.ButtonBase().Key("env-plan-"+strconv.Itoa(i)).Style(
-					s.Width(s.Fill), s.Height(theme.HeightSM),
-					s.Padding(0, theme.Space6), s.Align(s.Center), s.Cursor(controlCursor), s.BorderWidth(1),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(
-							s.Radius(cur.RSM), s.Background(cur.Card), s.Hover(s.Background(cur.CardHover)),
-							s.BorderColor(cur.LineSoft), theme.HoverAttr(cur.Animating),
-						)
-					}),
-				).Label(lbl).Tooltip(pl.FilePath)
-				btn.Children(func() {
-					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Icon(icons.FileText).Style(
-							s.Width(refChipIconSize),
-							s.Height(refChipIconSize),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
-							s.NoShrink(true),
-						)
-						ui.Text(lbl).Style(
-							s.FontSize(theme.FontCaption),
-							s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-							s.SingleLine(true),
-							s.Grow(1),
-							s.MinWidth(0),
-						)
-					})
-				})
-				btn.OnClick(func() {
-					if host.OnOpenPlan != nil {
-						host.OnOpenPlan(pl)
-					}
+				action.RowSurface(primitive.ClickableBoxSpec{
+					Key:     "env-plan-" + strconv.Itoa(i),
+					Label:   func() string { return lbl },
+					Tooltip: func() string { return pl.FilePath },
+					Tone:    primitive.ToneBare,
+					Height:  theme.HeightSM,
+					Padding: s.Padding(0, theme.Space6),
+					ExtraStyle: []s.Attr{
+						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+							return s.Of(
+								s.BorderWidth(1), s.Radius(cur.RSM), s.Background(cur.Card),
+								s.Hover(s.Background(cur.CardHover)), s.BorderColor(cur.LineSoft),
+								theme.HoverAttr(cur.Animating),
+							)
+						}),
+					},
+					OnClick: func() {
+						if host.OnOpenPlan != nil {
+							host.OnOpenPlan(pl)
+						}
+					},
+					Children: func(primitive.InteractiveState) {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Icon(icons.FileText).Style(
+								s.Width(refChipIconSize),
+								s.Height(refChipIconSize),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
+								s.NoShrink(true),
+							)
+							ui.Text(lbl).Style(
+								s.FontSize(theme.FontCaption),
+								s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+								s.SingleLine(true),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+						})
+					},
 				})
 			}
 		})

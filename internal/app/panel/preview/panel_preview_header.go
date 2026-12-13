@@ -16,6 +16,7 @@ import (
 	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -91,8 +92,6 @@ type previewHeaderSnap struct {
 }
 
 func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelState) {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	pal := theme.Reader()
 	hdrMemo := ui.NewMemo(func() previewHeaderSnap {
@@ -149,26 +148,33 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 					_ = a.signals.Watch(kit.DomainOverlays)
 					return st.TreePopoverOpen
 				}
-				treeBtn := ui.ButtonBase().Key(fmt.Sprintf("prev-tree-btn-%d", tab.Id)).Style(
-					s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center),
-					s.NoShrink(true), s.Cursor(controlCursor),
-					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-						bg := s.Transparent
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        fmt.Sprintf("prev-tree-btn-%d", tab.Id),
+					Label:      locales.MenuProjectFiles,
+					Tone:       primitive.ToneGhost,
+					Radius:     primitive.RadiusSM,
+					Width:      20,
+					Height:     20,
+					ShrinkZero: true,
+					Align:      s.Center,
+					Justify:    s.Center,
+					Active:     treeOpenReader,
+					Expanded:   treeOpenReader,
+					Tooltip: func() string {
 						if treeOpenReader() {
-							bg = cur.CardHover
+							return ""
 						}
-						return s.Of(s.Radius(cur.RSM), s.Background(bg), s.TextColor(cur.InkMuted), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-					}),
-				).Label(locales.MenuProjectFiles).Expanded(treeOpenReader).Tooltip(func() string {
-					if treeOpenReader() {
-						return ""
-					}
-					return locales.MenuProjectFiles()
-				}).Ref(&st.TreeAnchorHandle)
-				treeBtn.Children(func() {
-					action.DropdownChevron(fmt.Sprintf("prev-tree-ic-%d", tab.Id), treeOpenReader, 11, theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted }))
+						return locales.MenuProjectFiles()
+					},
+					Ref:     &st.TreeAnchorHandle,
+					OnClick: func() { a.togglePreviewFileTree(tab, st) },
+					Children: func(primitive.InteractiveState) {
+						action.DropdownChevron(
+							fmt.Sprintf("prev-tree-ic-%d", tab.Id), treeOpenReader, 11,
+							theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted }),
+						)
+					},
 				})
-				treeBtn.OnClick(func() { a.togglePreviewFileTree(tab, st) })
 			})
 			ui.Spacer()
 		})
@@ -199,40 +205,36 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 				}
 				return locales.PreviewMarkdownToggleLabel(locales.PreviewMarkdownSource())
 			}
-			btn := ui.ButtonBase().Key(fmt.Sprintf("prev-md-mode-%d", tab.Id)).Style(
-				s.Width(20), s.Height(20), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					bg, fg := s.Transparent, cur.Icon
-					if hdrMemo.Get().showSource {
-						bg, fg = cur.CardHover, cur.Ink
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:        fmt.Sprintf("prev-md-mode-%d", tab.Id),
+				Label:      mdLabel,
+				Tooltip:    mdTip,
+				Tone:       primitive.ToneGhost,
+				Radius:     primitive.RadiusSM,
+				Width:      20,
+				Height:     20,
+				ShrinkZero: true,
+				Align:      s.Center,
+				Justify:    s.Center,
+				Active:     func() bool { return hdrMemo.Get().showSource },
+				OnClick: func() {
+					st.ShowSource = !st.ShowSource
+					if st.ShowSource {
+						a.cleanupPluginDocumentViewer(tab, st)
 					}
-					return s.Of(
-						s.Radius(cur.RSM),
-						s.Background(bg),
-						s.TextColor(fg),
-						s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-						s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-						theme.HoverAttr(cur.Animating),
-					)
-				}),
-			).Label(mdLabel).Tooltip(mdTip)
-			btn.Children(func() {
-				ui.Icon(func() *ui.SVG {
-					if hdrMemo.Get().showSource {
-						return icons.Eye
+					if a.host.WindowSyncer != nil {
+						a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 					}
-					return icons.Code
-				}).Style(s.Width(12), s.Height(12), s.NoShrink(true))
-			})
-			btn.OnClick(func() {
-				st.ShowSource = !st.ShowSource
-				if st.ShowSource {
-					a.cleanupPluginDocumentViewer(tab, st)
-				}
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-				}
-				a.signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
+				},
+				Children: func(ist primitive.InteractiveState) {
+					ui.Icon(func() *ui.SVG {
+						if hdrMemo.Get().showSource {
+							return icons.Eye
+						}
+						return icons.Code
+					}).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(ist.IconColor))
+				},
 			})
 		})
 

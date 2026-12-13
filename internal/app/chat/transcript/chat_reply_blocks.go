@@ -17,6 +17,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/engines/nativeui"
 	"plume/internal/ui/tokens/theme"
@@ -304,8 +305,6 @@ func (a *view) buildThinkingBlockFor(view *state.SessionView, cp *pane.ChatPane,
 	a.buildThinkingBlockLiveFor(view, cp, m, func() bool { return live })
 }
 func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage, readLive func() bool) {
-	controlCursor := theme.ControlCursor()
-
 	c, pal, cwd := ui.Current(), theme.Reader(), a.paneCWD(cp, view)
 	readRed := a.reducedReader(pal)
 	readMsgs := localeMsgsReader(c)
@@ -360,48 +359,59 @@ func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatP
 		).OnHover(headHovered.Set).Children(func() {
 			modelID, modelName := a.resolveMessageModel(cp, view, m)
 			kit.DrawModelBrandMark(paneScopedKey(cp, "think-brand-"+stateKey), modelID, modelName, 20, liveMemo, headHovered, ui.Untrack(readRed))
-			hdr := ui.ButtonBase().Key(paneScopedKey(cp, "think-hdr-"+stateKey)).Style(
-				s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(26), s.Padding(0, 8, 0, 2), s.Align(s.Center), s.Cursor(controlCursor), theme.HoverOf(pal),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					bg := s.Transparent
-					if hdrHovered.Get() {
-						bg = cur.CardHover
+			hdr := primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:      paneScopedKey(cp, "think-hdr-"+stateKey),
+				Label:    func() string { return readMsgs().ChatThinkingLabel(summaryMemo.Get()[0]) },
+				Tone:     primitive.ToneBare,
+				Radius:   primitive.RadiusPill,
+				Height:   26,
+				Padding:  s.Padding(0, 8, 0, 2),
+				Expanded: openSig.Get,
+				OnHover:  hdrHovered.Set,
+				ExtraStyle: []s.Attr{
+					s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), theme.HoverOf(pal),
+					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						bg := s.Transparent
+						if hdrHovered.Get() {
+							bg = cur.CardHover
+						}
+						return s.Background(bg)
+					}),
+				},
+				OnClick: func() {
+					next, shrinking := !openSig.Peek(), float32(0)
+					if !next {
+						if bodyShown != nil {
+							shrinking = ui.Untrack(bodyShown.Get)
+						}
+						if bodyBoxEl.Valid() {
+							shrinking = max(shrinking, bodyBoxEl.Bounds().H)
+						}
 					}
-					return s.Of(s.Radius(cur.RPill), s.Background(bg))
-				}),
-			).Label(func() string { return readMsgs().ChatThinkingLabel(summaryMemo.Get()[0]) }).Expanded(openSig).OnHover(hdrHovered.Set).OnClick(func() {
-				next, shrinking := !openSig.Peek(), float32(0)
-				if !next {
-					if bodyShown != nil {
-						shrinking = ui.Untrack(bodyShown.Get)
+					a.holdTranscriptFor(cp, view, c.Now(), shrinking)
+					view.SetGroupOpen(stateKey, next)
+					m.ThinkingOpen = next
+					if next && liveMemo.Peek() {
+						m.ThinkingPinned = true
 					}
-					if bodyBoxEl.Valid() {
-						shrinking = max(shrinking, bodyBoxEl.Bounds().H)
-					}
-				}
-				a.holdTranscriptFor(cp, view, c.Now(), shrinking)
-				view.SetGroupOpen(stateKey, next)
-				m.ThinkingOpen = next
-				if next && liveMemo.Peek() {
-					m.ThinkingPinned = true
-				}
-				openSig.Set(next)
+					openSig.Set(next)
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.MaxWidth(s.Percent(100))).Children(func() {
+						ui.Show(liveMemo.Get, func() {
+							renderThinkWord("live", true)
+							ui.Show(func() bool { return summaryMemo.Get()[1] != "" }, func() {
+								ui.Box().Style(s.Width(2), s.Height(2), s.Radius(1), s.Background(func() s.Color { return fgAnim.Get().Alpha(0.45) }), s.NoShrink(true))
+								ui.Text(func() string { return summaryMemo.Get()[1] }).Style(s.FontSize(12.5), s.TextColor(fgAnim.Get), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+							})
+						}, func() {
+							renderThinkWord("done", false)
+							anim.RotatingChevron(openSig, 12, func() s.Color { return pal.Get().InkMuted.Alpha(0.75) }, 0.25, ui.Untrack(readRed))
+						})
+					})
+				},
 			})
 			theme.ApplyPressMotion(hdr)
-			hdr.Children(func() {
-				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.MaxWidth(s.Percent(100))).Children(func() {
-					ui.Show(liveMemo.Get, func() {
-						renderThinkWord("live", true)
-						ui.Show(func() bool { return summaryMemo.Get()[1] != "" }, func() {
-							ui.Box().Style(s.Width(2), s.Height(2), s.Radius(1), s.Background(func() s.Color { return fgAnim.Get().Alpha(0.45) }), s.NoShrink(true))
-							ui.Text(func() string { return summaryMemo.Get()[1] }).Style(s.FontSize(12.5), s.TextColor(fgAnim.Get), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
-						})
-					}, func() {
-						renderThinkWord("done", false)
-						anim.RotatingChevron(openSig, 12, func() s.Color { return pal.Get().InkMuted.Alpha(0.75) }, 0.25, ui.Untrack(readRed))
-					})
-				})
-			})
 		})
 		bodyShown = anim.PlumeCollapseDynamic(paneScopedKey(cp, "think-body-"+stateKey), openSig, readRed, func() {
 			bodyBoxEl = ui.Box().Style(

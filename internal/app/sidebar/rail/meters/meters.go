@@ -11,6 +11,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -331,31 +332,41 @@ func (a *view) buildRailMeterButton(r ui.Reader[theme.Palette], item state.RailM
 		}
 	}
 
-	btn := ui.ButtonBase().Key("rail-meter-"+item.ID).Style(
-		s.Width(size), s.Height(size), s.Radius(radius), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
-		s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			_ = a.signals.Watch(kit.DomainOverlays)
-			bg := s.Transparent
-			if a.meter.ShownID == item.ID {
-				bg = cur.CardHover
-			}
-			return s.Of(
-				s.Background(bg),
-				s.Hover(s.Background(cur.CardHover)),
-				s.Pressed(s.Background(cur.Elevated)),
-				theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(item.Title)
 	// 指标详情浮层锚点禁用按压缩放，避免弹层随按钮回弹偏移。
-
-	btn.OnHover(func(in bool) {
-		if in {
-			a.enterRailMeterHover(item.ID)
-			return
-		}
-		a.leaveRailMeterHover(item.ID)
+	btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:          "rail-meter-" + item.ID,
+		Label:        func() string { return item.Title },
+		Tone:         primitive.ToneGhost,
+		CustomRadius: radius,
+		Width:        size,
+		Height:       size,
+		Justify:      s.Center,
+		Align:        s.Center,
+		Active: func() bool {
+			_ = a.signals.Watch(kit.DomainOverlays)
+			return a.meter.ShownID == item.ID
+		},
+		OnHover: func(in bool) {
+			if in {
+				a.enterRailMeterHover(item.ID)
+				return
+			}
+			a.leaveRailMeterHover(item.ID)
+		},
+		OnClick: func() {
+			a.openSettings(item.ID, item.PluginID)
+		},
+		Children: func(_ primitive.InteractiveState) {
+			svg, mono := resolveRailMeterVisualIcon(item.IconName, item.Icon)
+			attrs := []s.Attr{s.Width(iconSize), s.Height(iconSize), s.NoShrink(true)}
+			if mono {
+				attrs = append(attrs, s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })))
+			}
+			if item.Disabled {
+				attrs = append(attrs, s.Opacity(0.45))
+			}
+			ui.Image(svg).Fit(ui.Contain).Style(attrs...)
+		},
 	})
 	btn.OnPress(func(down bool) {
 		if down {
@@ -369,22 +380,6 @@ func (a *view) buildRailMeterButton(r ui.Reader[theme.Palette], item state.RailM
 		drawMeterRingGlyph(painter, rect, item, trackCol, cur, compact)
 	})
 	theme.RepaintOn(btn, r)
-
-	btn.Children(func() {
-		svg, mono := resolveRailMeterVisualIcon(item.IconName, item.Icon)
-		attrs := []s.Attr{s.Width(iconSize), s.Height(iconSize), s.NoShrink(true)}
-		if mono {
-			attrs = append(attrs, s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })))
-		}
-		if item.Disabled {
-			attrs = append(attrs, s.Opacity(0.45))
-		}
-		ui.Image(svg).Fit(ui.Contain).Style(attrs...)
-	})
-
-	btn.OnClick(func() {
-		a.openSettings(item.ID, item.PluginID)
-	})
 	return btn
 }
 

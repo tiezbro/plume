@@ -13,7 +13,9 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/catalog"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -129,37 +131,43 @@ func buildCatalogResultRow(
 		price = m.CatalogPrice(strconv.FormatFloat(*entry.Model.InputPrice, 'f', -1, 64), strconv.FormatFloat(*entry.Model.OutputPrice, 'f', -1, 64))
 	}
 	detail := entry.ProviderID + " · " + kit.FormatWindow(entry.Model.ContextWindow) + " · " + price
-	row := ui.ButtonBase().Key("medit-catalog-row-"+entry.ProviderID+"/"+entry.Model.ID).Style(
-		s.Width(s.Fill), s.Padding(theme.Space8), s.Gap(theme.Space2),
-		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.Accent.Alpha(0.10))), theme.HoverAttr(cur.Animating))
-		}),
-	).Label(prefix + entry.Model.ID + " " + detail)
-	row.Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-			ui.Text(prefix+entry.Model.ID).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.MinWidth(0))
-			ui.Text(detail).Style(s.FontSize(theme.FontLabel), s.TextColor(inkMuted), s.MinWidth(0))
-		})
-	})
 	model := entry.Model
-	row.OnClick(func() {
-		// 只是填一次，之后怎么改都行；模型 ID 和显示名不动。
-		filled := catalog.ApplyCatalogFill(llm.ProviderModel{}, model)
-		d.ContextWindow = kit.FormatInt(filled.ContextWindow)
-		d.MaxOutputTokens = kit.FormatInt(filled.MaxOutputTokens)
-		d.SupportsThinking = filled.SupportsThinking
-		d.ThinkingOptions = llm.DecodeThinkingOptions(filled.ThinkingOptions)
-		d.SupportsImages = filled.SupportsImages
-		d.SupportsTools = filled.SupportsTools
-		if !d.ImageTouched {
-			d.ImageOutput = llm.IsImageModelID(strings.TrimSpace(d.ModelID))
-		}
-		d.SetStoredPricing(filled.Pricing)
-		d.CatalogQuery = ""
-		querySig.Set("")
-		if onFilled != nil {
-			onFilled()
-		}
+	action.RowSurface(primitive.ClickableBoxSpec{
+		Key:     "medit-catalog-row-" + entry.ProviderID + "/" + entry.Model.ID,
+		Label:   func() string { return prefix + entry.Model.ID + " " + detail },
+		Tone:    primitive.ToneBare,
+		Radius:  primitive.RadiusBtn,
+		Padding: s.Padding(theme.Space8),
+		Gap:     theme.Space2,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(s.Hover(s.Background(cur.Accent.Alpha(0.10))), theme.HoverAttr(cur.Animating))
+			}),
+		},
+		OnClick: func() {
+			// 只是填一次，之后怎么改都行；模型 ID 和显示名不动。
+			filled := catalog.ApplyCatalogFill(llm.ProviderModel{}, model)
+			d.ContextWindow = kit.FormatInt(filled.ContextWindow)
+			d.MaxOutputTokens = kit.FormatInt(filled.MaxOutputTokens)
+			d.SupportsThinking = filled.SupportsThinking
+			d.ThinkingOptions = llm.DecodeThinkingOptions(filled.ThinkingOptions)
+			d.SupportsImages = filled.SupportsImages
+			d.SupportsTools = filled.SupportsTools
+			if !d.ImageTouched {
+				d.ImageOutput = llm.IsImageModelID(strings.TrimSpace(d.ModelID))
+			}
+			d.SetStoredPricing(filled.Pricing)
+			d.CatalogQuery = ""
+			querySig.Set("")
+			if onFilled != nil {
+				onFilled()
+			}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
+				ui.Text(prefix+entry.Model.ID).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.MinWidth(0))
+				ui.Text(detail).Style(s.FontSize(theme.FontLabel), s.TextColor(inkMuted), s.MinWidth(0))
+			})
+		},
 	})
 }

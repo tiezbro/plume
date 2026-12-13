@@ -17,6 +17,7 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
@@ -194,8 +195,6 @@ func (p *Plugin) buildSettingsToolbar(
 	r ui.Reader[theme.Palette], readSM func() settingsMsg,
 	revSig *ui.Signal[uint64], querySig *ui.Signal[string], snapMemo *ui.Memo[settingsSnap],
 ) {
-	controlCursor := theme.ControlCursor()
-
 	st, menuSig, smInit := p.settings, p.settings.ensureMenuSig(), ui.Untrack(readSM)
 	scopeOpen := func() bool { return menuSig.Get() == "scope" }
 	projNameMemo := ui.NewMemo(func() string {
@@ -214,56 +213,62 @@ func (p *Plugin) buildSettingsToolbar(
 		s.GapY(theme.Space8),
 	).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space10), s.MaxWidth(s.Percent(100))).Children(func() {
-			btn := ui.ButtonBase().Key("subagents-scope-btn").Style(
-				s.Height(theme.HeightDefault), s.MaxWidth(220), s.Padding(0, theme.Space10),
-				s.BorderWidth(1), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
-				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)), s.When(scopeOpen, s.Background(cur.CardHover)))
-				}), theme.HoverOf(r),
-			).Label(func() string { return readSM().projectScope }).Expanded(scopeOpen).Ref(&st.scopeBtn)
-			btn.Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0), s.Shrink(1)).Children(func() {
-						ui.DynamicOn(func() bool { return projNameMemo.Get() != "" }, func(hasProj bool) {
-							ic := icons.Monitor
-							if hasProj {
-								ic = icons.Folder
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:      "subagents-scope-btn",
+				Label:    func() string { return readSM().projectScope },
+				Tone:     primitive.ToneOutline,
+				Radius:   primitive.RadiusBtn,
+				Height:   theme.HeightDefault,
+				MaxWidth: 220,
+				Padding:  s.Padding(0, theme.Space10),
+				Align:    s.Center,
+				Active:   scopeOpen,
+				Expanded: scopeOpen,
+				Ref:      &st.scopeBtn,
+				OnClick: func() {
+					st.scopeMenuOpen = !st.scopeMenuOpen
+					st.modelMenuAgent = ""
+					st.thinkingMenuAgent = ""
+					st.modelPicker.Close()
+					st.syncMenus()
+					p.bumpOverlay()
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0), s.Shrink(1)).Children(func() {
+							ui.DynamicOn(func() bool { return projNameMemo.Get() != "" }, func(hasProj bool) {
+								ic := icons.Monitor
+								if hasProj {
+									ic = icons.Folder
+								}
+								ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(palInk(r)), s.NoShrink(true))
+							})
+							scopeTitleFn := func() string {
+								return chooseStr(projNameMemo.Get() != "", projNameMemo.Get(), readSM().user)
 							}
-							ui.Icon(ic).Style(s.Width(14), s.Height(14), s.TextColor(palInk(r)), s.NoShrink(true))
+							ui.Text(scopeTitleFn).Style(
+								s.FontSize(theme.FontControl),
+								s.TextColor(palInk(r)),
+								s.SingleLine(true),
+								s.Shrink(1),
+								s.MinWidth(0),
+							)
 						})
-						scopeTitleFn := func() string {
-							return chooseStr(projNameMemo.Get() != "", projNameMemo.Get(), readSM().user)
-						}
-						ui.Text(scopeTitleFn).Style(
-							s.FontSize(theme.FontControl),
-							s.TextColor(palInk(r)),
-							s.SingleLine(true),
-							s.Shrink(1),
-							s.MinWidth(0),
+						rot := theme.AnimateToOrJump(func() float32 {
+							if scopeOpen() {
+								return 180
+							}
+							return 0
+						}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, p.reducedReader(r))
+						ui.Icon(icons.ChevronDown).Style(
+							s.Width(13),
+							s.Height(13),
+							s.TextColor(palFaint(r)),
+							s.NoShrink(true),
+							ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
 						)
 					})
-					rot := theme.AnimateToOrJump(func() float32 {
-						if scopeOpen() {
-							return 180
-						}
-						return 0
-					}, ui.Animation{Duration: motion.DurationSmall, Ease: motion.EaseOutStrong}, p.reducedReader(r))
-					ui.Icon(icons.ChevronDown).Style(
-						s.Width(13),
-						s.Height(13),
-						s.TextColor(palFaint(r)),
-						s.NoShrink(true),
-						ui.LivePose(func() s.Transform { return s.Transform{Rotate: rot.Get()} }),
-					)
-				})
-			})
-			btn.OnClick(func() {
-				st.scopeMenuOpen = !st.scopeMenuOpen
-				st.modelMenuAgent = ""
-				st.thinkingMenuAgent = ""
-				st.modelPicker.Close()
-				st.syncMenus()
-				p.bumpOverlay()
+				},
 			})
 			ui.Box().Style(s.Width(1), s.Height(16), s.Background(palLine(r)), s.NoShrink(true))
 			ui.Row().Style(s.Align(s.Baseline), s.Gap(theme.Space6), s.NoShrink(true)).Children(func() {
@@ -336,8 +341,6 @@ func (p *Plugin) buildSettingsGroup(
 }
 
 func (p *Plugin) buildAgentRow(r ui.Reader[theme.Palette], readSM func() settingsMsg, snapMemo *ui.Memo[settingsSnap], name string) {
-	controlCursor := theme.ControlCursor()
-
 	st := p.settings
 	openFresh := func(copyMode bool) {
 		sn := snapMemo.Peek()
@@ -371,43 +374,52 @@ func (p *Plugin) buildAgentRow(r ui.Reader[theme.Palette], readSM func() setting
 		}),
 	)
 	row.Children(func() {
-		editBtn := ui.ButtonBase().Key("subagents-edit-"+name).Style(
-			s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
-			s.Padding(theme.Space12, theme.Space10, theme.Space12, theme.Space16), s.Cursor(controlCursor),
-		).Label(func() string { return fmt.Sprintf(readSM().editNamed, name) })
-		editBtn.OnHover(editHovered.Set)
-		editBtn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12), s.MinWidth(0)).Children(func() {
-				ui.DynamicOn(avatarMemo.Get, func(av display.Avatar) {
-					display.AgentMascotStatic("subagents-row-av-"+name, av, 34, hoverMood, editHovered, name)
-				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
-						ui.Text(name).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
-						buildRowMetaTag(
-							func() bool { return snapMemo.Get().byName[name].Scope == domain.AgentScopeProject },
-							func() string { return readSM().project },
-							metaAttr,
-						)
-						buildRowMetaTag(
-							func() bool { return snapMemo.Get().byName[name].Customized },
-							func() string { return readSM().builtinCustomised },
-							metaAttr,
-						)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:     "subagents-edit-" + name,
+			Label:   func() string { return fmt.Sprintf(readSM().editNamed, name) },
+			Tone:    primitive.ToneBare,
+			Padding: s.Padding(theme.Space12, theme.Space10, theme.Space12, theme.Space16),
+			ExtraStyle: []s.Attr{
+				s.Grow(1),
+				s.Basis(220),
+				s.MinWidth(0),
+				s.MaxWidth(s.Percent(100)),
+				s.Overflow(s.Clip),
+			},
+			OnHover: editHovered.Set,
+			OnClick: func() { openFresh(false) },
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space12), s.MinWidth(0)).Children(func() {
+					ui.DynamicOn(avatarMemo.Get, func(av display.Avatar) {
+						display.AgentMascotStatic("subagents-row-av-"+name, av, 34, hoverMood, editHovered, name)
+					})
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MinWidth(0)).Children(func() {
+							ui.Text(name).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+							buildRowMetaTag(
+								func() bool { return snapMemo.Get().byName[name].Scope == domain.AgentScopeProject },
+								func() string { return readSM().project },
+								metaAttr,
+							)
+							buildRowMetaTag(
+								func() bool { return snapMemo.Get().byName[name].Customized },
+								func() string { return readSM().builtinCustomised },
+								metaAttr,
+							)
+							ui.Text(func() string {
+								sn := snapMemo.Get()
+								return toolCountText(sn.byName[name].Definition, sn.pctx.sm)
+							}).Style(metaAttr...)
+						})
 						ui.Text(func() string {
 							sn := snapMemo.Get()
-							return toolCountText(sn.byName[name].Definition, sn.pctx.sm)
-						}).Style(metaAttr...)
+							desc := strings.TrimSpace(sn.pctx.msg.roleDesc(sn.byName[name].Definition))
+							return chooseStr(desc != "", desc, sn.pctx.sm.noDescription)
+						}).Style(s.FontSize(theme.FontCaption), s.TextColor(palMuted(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 					})
-					ui.Text(func() string {
-						sn := snapMemo.Get()
-						desc := strings.TrimSpace(sn.pctx.msg.roleDesc(sn.byName[name].Definition))
-						return chooseStr(desc != "", desc, sn.pctx.sm.noDescription)
-					}).Style(s.FontSize(theme.FontCaption), s.TextColor(palMuted(r)), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				})
-			})
+			},
 		})
-		editBtn.OnClick(func() { openFresh(false) })
 		p.buildAgentRowControls(r, readSM, snapMemo, name, openFresh)
 	})
 }

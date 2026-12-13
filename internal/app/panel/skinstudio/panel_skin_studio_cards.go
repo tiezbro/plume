@@ -12,6 +12,7 @@ import (
 	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -40,8 +41,6 @@ func (a *view) buildSkinStudioGrid(msgsFn func() locales.Messages, cols int, sel
 }
 
 func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstudio.StudioSkin, selMemo *ui.Memo[quickSelectionSnap]) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	skinID := skin.ID
 	nameFn := func() string { return SkinStudioDisplayName(msgsFn(), skin) }
@@ -89,36 +88,43 @@ func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstud
 	revealRightPad := 10 + actionsW + 6
 
 	card.Children(func() {
-		choice := ui.ButtonBase().Key("skin-pick-"+skinID).Style(
-			s.Width(s.Fill), s.Cursor(controlCursor),
-		).Label(func() string { return msgsFn().SkinStudioApply(nameFn()) })
-		choice.Children(func() {
-			ui.Column().Style(s.Width(s.Fill)).Children(func() {
-				buildSkinThumb("skin-thumb-"+skinID, skin.ToSkin(), skinStudioThumbHeight)
-				ui.Row().Style(
-					s.Width(s.Fill), s.MinHeight(skinStudioNameHeight),
-					s.Padding(6, 10, 6, 10),
-					s.GroupHover(s.Padding(6, revealRightPad, 6, 10)),
-					s.GroupFocusWithin(s.Padding(6, revealRightPad, 6, 10)),
-					s.Gap(5), s.Align(s.Center),
-				).Children(func() {
-					if skin.PluginID != "" {
-						ui.Box().Key("skin-plugin-badge-" + skinID).Style(s.NoShrink(true)).Tooltip(skin.PluginID).Children(func() {
-							ui.Icon(icons.Puzzle).Style(s.Width(12), s.Height(12), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })))
-						})
-					}
-					ui.Text(nameFn).Style(
-						s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
-						s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-					)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:       "skin-pick-" + skinID,
+			Label:     func() string { return msgsFn().SkinStudioApply(nameFn()) },
+			Tone:      primitive.ToneBare,
+			FillWidth: true,
+			Align:     s.Stretch,
+			OnClick: func() {
+				if !isSelected.Peek() {
+					id := skinID
+					a.applySkinStudioID(&id)
+				}
+			},
+			Children: func(primitive.InteractiveState) {
+				ui.Column().Style(s.Width(s.Fill)).Children(func() {
+					buildSkinThumb("skin-thumb-"+skinID, skin.ToSkin(), skinStudioThumbHeight)
+					ui.Row().Style(
+						s.Width(s.Fill), s.MinHeight(skinStudioNameHeight),
+						s.Padding(6, 10, 6, 10),
+						s.GroupHover(s.Padding(6, revealRightPad, 6, 10)),
+						s.GroupFocusWithin(s.Padding(6, revealRightPad, 6, 10)),
+						s.Gap(5), s.Align(s.Center),
+					).Children(func() {
+						if skin.PluginID != "" {
+							ui.Box().Key("skin-plugin-badge-" + skinID).Style(s.NoShrink(true)).Tooltip(skin.PluginID).Children(func() {
+								ui.Icon(icons.Puzzle).Style(
+									s.Width(12), s.Height(12),
+									s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+								)
+							})
+						}
+						ui.Text(nameFn).Style(
+							s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })),
+							s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+						)
+					})
 				})
-			})
-		})
-		choice.OnClick(func() {
-			if !isSelected.Peek() {
-				id := skinID
-				a.applySkinStudioID(&id)
-			}
+			},
 		})
 
 		ui.Show(isSelected, func() {
@@ -175,58 +181,66 @@ func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstud
 }
 
 func (a *view) buildSkinStudioAddCard(msgsFn func() locales.Messages, selMemo *ui.Memo[quickSelectionSnap]) {
-	controlCursor := theme.ControlCursor()
-
 	pal := theme.Reader()
 	hasActiveMemo := ui.NewMemo(func() bool { return selMemo.Get().hasActive })
 	saveLabelFn := func() string { return msgsFn().SkinStudioSaveCurrent() }
-	btn := ui.ButtonBase().Key("skin-save-current").Group().Style(
-		s.Grow(1), s.MinWidth(0), s.MinHeight(skinStudioAddMinHeight),
-		s.Padding(8), s.BorderWidth(1), s.BorderStyle(s.Dashed), s.Background(s.Transparent),
-		s.Align(s.Center), s.Justify(s.Center),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			if !hasActiveMemo.Get() {
-				return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.Line), s.Opacity(0.45))
-			}
-			return s.Of(
-				s.Radius(cur.RCard), s.BorderColor(cur.Line), s.Cursor(controlCursor()),
-				s.Hover(s.BorderColor(cur.Accent), s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
-			)
-		}),
-	).Label(saveLabelFn).Tooltip(func() string {
-		if hasActiveMemo.Get() {
-			return ""
-		}
-		return msgsFn().SkinStudioSaveNeedsSkin()
-	}).Disabled(func() bool { return !hasActiveMemo.Get() })
-	btn.Children(func() {
-		fgDyn := theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+	action.CardSurface(primitive.ClickableBoxSpec{
+		Key:       "skin-save-current",
+		Label:     saveLabelFn,
+		Tone:      primitive.ToneBare,
+		Radius:    primitive.RadiusCard,
+		MinHeight: skinStudioAddMinHeight,
+		Padding:   s.Padding(8),
+		Align:     s.Center,
+		Justify:   s.Center,
+		Disabled:  func() bool { return !hasActiveMemo.Get() },
+		Tooltip: func() string {
 			if hasActiveMemo.Get() {
-				return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Accent)))
+				return ""
 			}
-			return s.TextColor(cur.InkFaint)
-		})
-		ui.Column().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Icon(icons.Plus).Style(s.Width(20), s.Height(20), fgDyn)
-			ui.Text(saveLabelFn).Style(s.FontSize(theme.FontControl), s.SingleLine(true), fgDyn)
-		})
-	})
-	btn.OnClick(func() {
-		active, hasActive := a.activeStudioSkin()
-		if !hasActive {
-			return
-		}
-		m := msgsFn()
-		a.skinStudio.ActionErr = nil
-		baseName := SkinStudioDisplayName(m, active)
-		if strings.TrimSpace(baseName) == "" {
-			a.skinStudio.SaveName = m.SkinStudioCurrentCopyName()
-		} else {
-			a.skinStudio.SaveName = m.SkinStudioCopyName(baseName)
-		}
-		a.skinStudio.SaveDialogOpen = true
-		a.skinStudio.SaveFocusPending = true
-		a.signals.Notify(kit.DomainOverlays)
+			return msgsFn().SkinStudioSaveNeedsSkin()
+		},
+		ExtraStyle: []s.Attr{
+			s.Grow(1), s.MinWidth(0), s.BorderWidth(1), s.BorderStyle(s.Dashed),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				if !hasActiveMemo.Get() {
+					return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.Line), s.Opacity(0.45))
+				}
+				return s.Of(
+					s.Radius(cur.RCard), s.BorderColor(cur.Line),
+					s.Hover(s.BorderColor(cur.Accent), s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
+				)
+			}),
+		},
+		OnClick: func() {
+			active, hasActive := a.activeStudioSkin()
+			if !hasActive {
+				return
+			}
+			m := msgsFn()
+			a.skinStudio.ActionErr = nil
+			baseName := SkinStudioDisplayName(m, active)
+			if strings.TrimSpace(baseName) == "" {
+				a.skinStudio.SaveName = m.SkinStudioCurrentCopyName()
+			} else {
+				a.skinStudio.SaveName = m.SkinStudioCopyName(baseName)
+			}
+			a.skinStudio.SaveDialogOpen = true
+			a.skinStudio.SaveFocusPending = true
+			a.signals.Notify(kit.DomainOverlays)
+		},
+		Children: func(primitive.InteractiveState) {
+			fgDyn := theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				if hasActiveMemo.Get() {
+					return s.Of(s.TextColor(cur.InkFaint), s.GroupHover(s.TextColor(cur.Accent)))
+				}
+				return s.TextColor(cur.InkFaint)
+			})
+			ui.Column().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Icon(icons.Plus).Style(s.Width(20), s.Height(20), fgDyn)
+				ui.Text(saveLabelFn).Style(s.FontSize(theme.FontControl), s.SingleLine(true), fgDyn)
+			})
+		},
 	})
 }
 

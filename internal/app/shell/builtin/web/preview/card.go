@@ -18,6 +18,7 @@ import (
 	domain "plume/internal/plugin/builtin/web/preview"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -348,48 +349,54 @@ func (p *Plugin) buildCardStage(r ui.Reader[theme.Palette], cardKey, sessionID s
 	}
 
 	// 未激活、窗口失焦或无原生 WebView：有静帧海报时全幅居中铺底、右下角叠放轻量悬浮激活胶囊。
-	hoveredSig := ui.NewSignal(false)
-	stage := ui.ButtonBase().Key(cardKey+"-poster").Style(
-		s.Width(s.Fill), s.Height(min(sk.cardH, 300)), s.Overflow(s.Clip),
-		s.Background(sidebarBg), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(r),
-	).Label(locFn(locales.Messages.PreviewWebClickToActivate)).OnHover(hoveredSig.Set).OnClick(func() {
-		p.hostMgr.ActivateInChatForSession(sessionID, sk.snapID)
-		p.bumpUI()
-	})
-	stage.Children(func() {
-		if sk.posterBmp != nil {
-			bmp := sk.posterBmp
-			ui.Image(func() ui.ImageSource { return bmp }).Fit(ui.Contain).Style(
-				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.ZIndex(-1),
-			).IgnoreInput(true)
-		}
-		labelFn := func() string {
-			if sk.blurred && sk.activeInChat {
-				return locales.PreviewWebPausedBlur()
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        cardKey + "-poster",
+		Label:      locFn(locales.Messages.PreviewWebClickToActivate),
+		Tone:       primitive.ToneBare,
+		FillWidth:  true,
+		Height:     min(sk.cardH, 300),
+		Justify:    s.Center,
+		Align:      s.Center,
+		ExtraStyle: []s.Attr{s.Overflow(s.Clip), s.Background(sidebarBg), theme.HoverOf(r)},
+		OnClick: func() {
+			p.hostMgr.ActivateInChatForSession(sessionID, sk.snapID)
+			p.bumpUI()
+		},
+		Children: func(st primitive.InteractiveState) {
+			if sk.posterBmp != nil {
+				bmp := sk.posterBmp
+				ui.Image(func() ui.ImageSource { return bmp }).Fit(ui.Contain).Style(
+					s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0), s.ZIndex(-1),
+				).IgnoreInput(true)
 			}
-			if !mygo.WebViewAvailable() {
-				return locales.PreviewWebUnavailable()
-			}
-			return locales.PreviewWebClickToActivate()
-		}
-		pillAttrs := []s.Attr{
-			s.ZIndex(1), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(theme.Space4, theme.Space10), s.BorderWidth(1),
-			s.Dynamic(func() s.Attr {
-				cur := r.Get()
-				bg := cur.Card.Alpha(0.84)
-				if hoveredSig.Get() {
-					bg = cur.Card.Alpha(0.96)
+			labelFn := func() string {
+				if sk.blurred && sk.activeInChat {
+					return locales.PreviewWebPausedBlur()
 				}
-				return s.Of(s.Radius(min(cur.RPill, float32(14))), s.BorderColor(cur.LineSoft), s.Background(bg), theme.HoverAttr(cur.Animating))
-			}),
-		}
-		if sk.posterBmp != nil {
-			pillAttrs = append(pillAttrs, s.Position(s.Absolute), s.Right(10), s.Bottom(10))
-		}
-		ui.Row().Key(cardKey + "-poster-badge").Style(pillAttrs...).IgnoreInput(true).Children(func() {
-			ui.Icon(icons.Play).Style(s.Width(12), s.Height(12), s.TextColor(accent), s.NoShrink(true))
-			ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
-		})
+				if !mygo.WebViewAvailable() {
+					return locales.PreviewWebUnavailable()
+				}
+				return locales.PreviewWebClickToActivate()
+			}
+			pillAttrs := []s.Attr{
+				s.ZIndex(1), s.Align(s.Center), s.Gap(theme.Space6), s.Padding(theme.Space4, theme.Space10), s.BorderWidth(1),
+				s.Dynamic(func() s.Attr {
+					cur := r.Get()
+					bg := cur.Card.Alpha(0.84)
+					if st.Hovered() {
+						bg = cur.Card.Alpha(0.96)
+					}
+					return s.Of(s.Radius(min(cur.RPill, float32(14))), s.BorderColor(cur.LineSoft), s.Background(bg), theme.HoverAttr(cur.Animating))
+				}),
+			}
+			if sk.posterBmp != nil {
+				pillAttrs = append(pillAttrs, s.Position(s.Absolute), s.Right(10), s.Bottom(10))
+			}
+			ui.Row().Key(cardKey + "-poster-badge").Style(pillAttrs...).IgnoreInput(true).Children(func() {
+				ui.Icon(icons.Play).Style(s.Width(12), s.Height(12), s.TextColor(accent), s.NoShrink(true))
+				ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true))
+			})
+		},
 	})
 }
 

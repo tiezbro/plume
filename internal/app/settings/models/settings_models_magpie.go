@@ -17,6 +17,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -103,8 +104,6 @@ func (a *view) buildMagpieManagedEditor(m locales.Messages) {
 }
 
 func (a *view) buildMagpieHeading(m locales.Messages) {
-	controlCursor := theme.ControlCursor()
-
 	st := &a.settings.SettingsModels
 	provID := setproviders.MagpieVirtualProviderID
 	r := theme.Reader()
@@ -176,25 +175,30 @@ func (a *view) buildMagpieHeading(m locales.Messages) {
 						Label(m.ProviderRename()).Ref(&st.RenameH).AutoFocus()
 				}, func() {
 					ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Center)).Children(func() {
-						nameBtn := ui.ButtonBase().Key("magpie-name-btn").Style(
-							s.Padding(2, 6, 2, 0), s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
-							s.Justify(s.Start), s.Cursor(controlCursor), s.Background(s.Transparent),
-							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-								return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-							}),
-						).Label(m.ProviderRename()).Tooltip(m.ProviderRename())
-						nameBtn.Children(func() {
-							ui.Text(func() string {
-								_ = a.signals.Watch(kit.DomainSettings)
-								return curName()
-							}).Style(
-								s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
-							)
-						})
-						nameBtn.OnClick(func() {
-							st.DraftName = curName()
-							st.Renaming = true
-							a.signals.Notify(kit.DomainSettings)
+						primitive.ClickableBox(primitive.ClickableBoxSpec{
+							Key:     "magpie-name-btn",
+							Label:   func() string { return m.ProviderRename() },
+							Tooltip: func() string { return m.ProviderRename() },
+							Tone:    primitive.ToneGhost,
+							Radius:  primitive.RadiusSM,
+							Padding: s.Padding(2, 6, 2, 0),
+							Justify: s.Start,
+							ExtraStyle: []s.Attr{
+								s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
+							},
+							OnClick: func() {
+								st.DraftName = curName()
+								st.Renaming = true
+								a.signals.Notify(kit.DomainSettings)
+							},
+							Children: func(_ primitive.InteractiveState) {
+								ui.Text(func() string {
+									_ = a.signals.Watch(kit.DomainSettings)
+									return curName()
+								}).Style(
+									s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(ink), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+								)
+							},
 						})
 					})
 				})

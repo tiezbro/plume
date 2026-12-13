@@ -15,6 +15,7 @@ import (
 	domain "plume/internal/plugin/builtin/scheduled"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -198,28 +199,35 @@ func (p *Plugin) BuildRailPage(m locales.Messages, pageID string, width, _ float
 }
 
 func buildHeaderAddButton(r ui.Reader[theme.Palette], readText func() uiText, onClick func()) {
-	btn := ui.ButtonBase().Key("scheduled-new-task-btn").Group().Style(
-		s.Width(26), s.Height(26),
-		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		s.Cursor(theme.ControlCursor()),
-		s.Background(s.Transparent), s.BorderWidth(1),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			return s.Of(
-				s.Radius(cur.RBtn),
-				s.BorderColor(cur.Line),
-				s.TextColor(cur.Ink),
-				s.Hover(s.Background(cur.CardHover), s.BorderColor(cur.InkFaint)),
-				s.Pressed(s.Background(cur.Elevated), s.BorderColor(cur.InkFaint)),
-			)
-		}),
-		theme.HoverOf(r),
-	).Label(func() string { return readText().NewBtn }).Tooltip(func() string { return readText().NewBtn })
-	btn.Children(func() {
-		action.AnimatedIconGroup("scheduled-new-task-ico", icons.Plus, 12, s.Color{})
+	newLbl := func() string { return readText().NewBtn }
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:        "scheduled-new-task-btn",
+		Label:      newLbl,
+		Tooltip:    newLbl,
+		Tone:       primitive.ToneBare,
+		Radius:     primitive.RadiusBtn,
+		Width:      26,
+		Height:     26,
+		Align:      s.Center,
+		Justify:    s.Center,
+		ShrinkZero: true,
+		ExtraStyle: []s.Attr{
+			s.Background(s.Transparent), s.BorderWidth(1),
+			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+				return s.Of(
+					s.BorderColor(cur.Line),
+					s.TextColor(cur.Ink),
+					s.Hover(s.Background(cur.CardHover), s.BorderColor(cur.InkFaint)),
+					s.Pressed(s.Background(cur.Elevated), s.BorderColor(cur.InkFaint)),
+				)
+			}),
+			theme.HoverOf(r),
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			action.AnimatedIconGroup("scheduled-new-task-ico", icons.Plus, 12, s.Color{})
+		},
 	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
 }
 
 func (p *Plugin) createTaskImmediately(t uiText) {

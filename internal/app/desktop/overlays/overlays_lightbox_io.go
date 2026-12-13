@@ -17,6 +17,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -173,8 +174,6 @@ func (a *view) openContentImagesLightboxFor(paneID string, imgs []llm.Content, i
 }
 
 func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()) {
-	controlCursor := theme.ControlCursor()
-
 	r, c := ctrl.r, ctrl.c
 	curMsg := func() locales.Messages { return locales.In(ui.Untrack(c.Locale)) }
 	locStr := func(fn func(locales.Messages) string) func() string {
@@ -185,10 +184,22 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 	})
 	hoverAttr := theme.HoverOf(r)
 	glassIconBtn := func(key string, ic *ui.SVG, label, tip func(locales.Messages) string, tipSide theme.TooltipPlacement, onClick func()) {
-		btn := ui.ButtonBase().Key(key).Style(lbIconBtnAttr, hoverAttr).Group().Label(locStr(label))
-		theme.AttachTooltip(btn, locStr(tip), tipSide)
-		btn.Children(func() { kit.AnimatedIconGroup(key+"-ic", ic, 15, lbWhite) })
-		btn.OnClick(onClick)
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:              key,
+			Label:            locStr(label),
+			Tooltip:          locStr(tip),
+			TooltipPlacement: tipSide,
+			Tone:             primitive.ToneBare,
+			Width:            30,
+			Height:           30,
+			CustomRadius:     15,
+			Justify:          s.Center,
+			ExtraStyle:       []s.Attr{lbIconBtnAttr, hoverAttr},
+			OnClick:          onClick,
+			Children: func(_ primitive.InteractiveState) {
+				kit.AnimatedIconGroup(key+"-ic", ic, 15, lbWhite)
+			},
+		})
 	}
 
 	// 顶栏：仅右上角毛玻璃工具条（不渲染左上角文件名）。
@@ -211,19 +222,29 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 					a.openLightboxAnnotate(ctrl.imageAt(ctrl.idxSig.Peek()), curMsg(), openAnnotate)
 				})
 			}
-			cpBtn := ui.ButtonBase().Key("lightbox-copy").Style(lbIconBtnAttr, hoverAttr).Group().Label(locStr(locales.Messages.LightboxCopyLabel))
-			theme.AttachTooltip(cpBtn, locStr(locales.Messages.LightboxCopyTooltip), theme.TooltipBottom)
-			cpBtn.Children(func() {
-				ui.Show(ctrl.copiedSig.Get, func() {
-					ui.Icon(icons.Check).Style(s.Width(15), s.Height(15), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ok })))
-				}, func() {
-					kit.AnimatedIconGroup("lightbox-copy-ic", icons.Copy, 15, lbWhite)
-				})
-			})
-			cpBtn.OnClick(func() {
-				if a.copyLightboxImage(ctrl.imageAt(ctrl.idxSig.Peek()), curMsg()) {
-					ctrl.markCopied()
-				}
+			primitive.ClickableBox(primitive.ClickableBoxSpec{
+				Key:              "lightbox-copy",
+				Label:            locStr(locales.Messages.LightboxCopyLabel),
+				Tooltip:          locStr(locales.Messages.LightboxCopyTooltip),
+				TooltipPlacement: theme.TooltipBottom,
+				Tone:             primitive.ToneBare,
+				Width:            30,
+				Height:           30,
+				CustomRadius:     15,
+				Justify:          s.Center,
+				ExtraStyle:       []s.Attr{lbIconBtnAttr, hoverAttr},
+				OnClick: func() {
+					if a.copyLightboxImage(ctrl.imageAt(ctrl.idxSig.Peek()), curMsg()) {
+						ctrl.markCopied()
+					}
+				},
+				Children: func(_ primitive.InteractiveState) {
+					ui.Show(ctrl.copiedSig.Get, func() {
+						ui.Icon(icons.Check).Style(s.Width(15), s.Height(15), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ok })))
+					}, func() {
+						kit.AnimatedIconGroup("lightbox-copy-ic", icons.Copy, 15, lbWhite)
+					})
+				},
 			})
 			glassIconBtn("lightbox-save", icons.Download, locales.Messages.LightboxSaveAsLabel, locales.Messages.LightboxSaveAsTooltip, theme.TooltipBottom, func() {
 				a.saveLightboxImage(ctrl.imageAt(ctrl.idxSig.Peek()), curMsg())
@@ -239,17 +260,27 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 	)
 	zoomBar.Children(func() {
 		glassIconBtn("lightbox-zoom-out", icons.ZoomOut, locales.Messages.LightboxZoomOutLabel, locales.Messages.LightboxZoomOutTooltip, theme.TooltipTop, zoomOut)
-		pctBtn := ui.ButtonBase().Key("lightbox-zoom-pct").Style(
-			s.Height(28), s.Padding(0, 8), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(controlCursor), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))), hoverAttr,
-		).Label(locStr(locales.Messages.LightboxZoomResetLabel))
-		theme.AttachTooltip(pctBtn, locStr(locales.Messages.LightboxZoomResetTooltip), theme.TooltipTop)
-		pctBtn.Children(func() {
-			ui.Text(func() string {
-				return fmt.Sprintf("%d%%", max(1, int(math.Round(float64(ctrl.fitScaleSig.Get()*ctrl.scaleSig.Get())*100))))
-			}).Style(s.FontSize(12), s.TextColor(lbWhite), s.FontFeatures("tnum"), s.SingleLine(true))
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:              "lightbox-zoom-pct",
+			Label:            locStr(locales.Messages.LightboxZoomResetLabel),
+			Tooltip:          locStr(locales.Messages.LightboxZoomResetTooltip),
+			TooltipPlacement: theme.TooltipTop,
+			Tone:             primitive.ToneBare,
+			Height:           28,
+			Padding:          s.Padding(0, 8),
+			CustomRadius:     14,
+			Justify:          s.Center,
+			ExtraStyle: []s.Attr{
+				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
+				hoverAttr,
+			},
+			OnClick: ctrl.resetTransform,
+			Children: func(_ primitive.InteractiveState) {
+				ui.Text(func() string {
+					return fmt.Sprintf("%d%%", max(1, int(math.Round(float64(ctrl.fitScaleSig.Get()*ctrl.scaleSig.Get())*100))))
+				}).Style(s.FontSize(12), s.TextColor(lbWhite), s.FontFeatures("tnum"), s.SingleLine(true))
+			},
 		})
-		pctBtn.OnClick(ctrl.resetTransform)
 		glassIconBtn("lightbox-zoom-in", icons.ZoomIn, locales.Messages.LightboxZoomInLabel, locales.Messages.LightboxZoomInTooltip, theme.TooltipTop, zoomIn)
 		ui.Show(ctrl.transformedSig.Get, func() {
 			glassIconBtn("lightbox-zoom-fit", icons.Maximize2, locales.Messages.LightboxZoomFitLabel, locales.Messages.LightboxZoomFitTooltip, theme.TooltipTop, ctrl.resetTransform)
@@ -265,8 +296,6 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 }
 
 func (a *view) buildLightboxPager(ctrl *lightboxModalCtrl, chromeMotionAttr s.Attr) {
-	controlCursor := theme.ControlCursor()
-
 	pagerWrap := ui.Row().Key("lightbox-pager-wrap").Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(22), s.Justify(s.Center), chromeMotionAttr,
 	).PassThrough(true)
@@ -286,14 +315,25 @@ func (a *view) buildLightboxPager(ctrl *lightboxModalCtrl, chromeMotionAttr s.At
 	})
 	navTopFn := func() s.Length { return s.Px(max(float32(60), (ctrl.winSize.Get().Height-36)/2)) }
 	buildNavBtn := func(key string, sideAttr s.Attr, ic *ui.SVG, labelFn func() string, delta int) {
-		btn := ui.ButtonBase().Key(key).Style(
-			s.Position(s.Absolute), sideAttr, s.Top(navTopFn), s.Width(36), s.Height(36), s.Radius(18),
-			s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24))),
-			chromeMotionAttr,
-		).Group().Label(labelFn)
-		btn.Children(func() { kit.AnimatedIconGroup(key+"-ic", ic, 18, lbWhite) })
-		btn.OnClick(func() { ctrl.stepIndex(delta) })
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key:          key,
+			Label:        labelFn,
+			Tone:         primitive.ToneBare,
+			Width:        36,
+			Height:       36,
+			CustomRadius: 18,
+			Justify:      s.Center,
+			ExtraStyle: []s.Attr{
+				s.Position(s.Absolute), sideAttr, s.Top(navTopFn),
+				s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder),
+				s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24))),
+				chromeMotionAttr,
+			},
+			OnClick: func() { ctrl.stepIndex(delta) },
+			Children: func(_ primitive.InteractiveState) {
+				kit.AnimatedIconGroup(key+"-ic", ic, 18, lbWhite)
+			},
+		})
 	}
 	buildNavBtn("lightbox-prev", s.Left(20), icons.ChevronLeft, locales.LightboxPrev, -1)
 	buildNavBtn("lightbox-next", s.Right(20), icons.Chevron, locales.LightboxNext, 1)

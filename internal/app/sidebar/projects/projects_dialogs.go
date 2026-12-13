@@ -16,6 +16,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -222,8 +223,6 @@ func (a *view) buildProjectRemoveDialog() {
 
 // buildProjectCreateDialog 画对齐旧 Plume ProjectDialog.tsx（新建模式）的 520px 对话框。
 func (a *view) buildProjectCreateDialog() {
-	controlCursor := theme.ControlCursor()
-
 	c := ui.Current()
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -326,23 +325,23 @@ func (a *view) buildProjectCreateDialog() {
 								for index, folder := range st.Folders {
 									a.buildProjectCreateFolderRow(r, st, index, folder, reducedFn)
 								}
-								addRow := ui.ButtonBase().Key("pcreate-add-folder").Style(
-									s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.Cursor(controlCursor),
-									theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-										return s.Of(
-											s.Background(s.Transparent), s.TextColor(cur.InkMuted),
-											s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-											theme.HoverAttr(cur.Animating),
-										)
-									}),
-								).Label(locales.ProjectCreateAddFolderButton())
-								addRow.Children(func() {
-									ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-										ui.Icon(icons.FolderPlus).Style(s.Width(15), s.Height(15), s.NoShrink(true))
-										ui.Text(locales.ProjectCreateAddFolderButton()).Style(s.FontSize(14), s.SingleLine(true))
-									})
+								primitive.ClickableBox(primitive.ClickableBoxSpec{
+									Key:       "pcreate-add-folder",
+									Label:     locales.ProjectCreateAddFolderButton,
+									Tone:      primitive.ToneSubtle,
+									Radius:    primitive.RadiusNone,
+									FillWidth: true,
+									Height:    44,
+									Padding:   s.Padding(0, 16),
+									Align:     s.Center,
+									OnClick:   a.pickProjectCreateFolder,
+									Children: func(_ primitive.InteractiveState) {
+										ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+											ui.Icon(icons.FolderPlus).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+											ui.Text(locales.ProjectCreateAddFolderButton()).Style(s.FontSize(14), s.SingleLine(true))
+										})
+									},
 								})
-								addRow.OnClick(a.pickProjectCreateFolder)
 							})
 						})
 					})

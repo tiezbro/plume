@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -170,9 +171,9 @@ type composerBarCtx struct {
 func (a *view) buildComposerAttachBtn(bc composerBarCtx) {
 	pal, pc, readMsgs := bc.pal, bc.pc, bc.readMsgs
 	attHovered, attPressed := ui.NewSignal(false), ui.NewSignal(false)
-	attAttrs := []s.Attr{s.Width(28), s.Height(28), s.NoShrink(true), s.Radius(14), s.Align(s.Center), s.Justify(s.Center)}
+	var extra []s.Attr
 	if bc.disabled {
-		attAttrs = append(attAttrs, s.Opacity(0.45))
+		extra = append(extra, s.Opacity(0.45))
 	} else {
 		attScale := anim.AnimateToOrJump(func() float32 {
 			if attPressed.Get() {
@@ -183,7 +184,7 @@ func (a *view) buildComposerAttachBtn(bc composerBarCtx) {
 			}
 			return 1
 		}, bc.microSpring, bc.readRed)
-		attAttrs = append(attAttrs, centerScalePose(attScale), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+		extra = append(extra, centerScalePose(attScale), theme.HoverOf(pal), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			if attPressed.Get() {
 				return s.Background(cur.Elevated)
 			}
@@ -193,22 +194,35 @@ func (a *view) buildComposerAttachBtn(bc composerBarCtx) {
 			return s.Background(s.Transparent)
 		}))
 	}
-	btn := ui.ButtonBase().Key(pc.scoped("composer-attach")).Style(attAttrs...).
-		Label(func() string { return readMsgs().AppAttachDialogTitle() }).
-		Tooltip(func() string { return readMsgs().ChatAttachTooltip() }).
-		Disabled(bc.disabled)
+	spec := primitive.ClickableBoxSpec{
+		Key:          pc.scoped("composer-attach"),
+		Label:        func() string { return readMsgs().AppAttachDialogTitle() },
+		Tooltip:      func() string { return readMsgs().ChatAttachTooltip() },
+		Tone:         primitive.ToneBare,
+		Width:        28,
+		Height:       28,
+		CustomRadius: 14,
+		Justify:      s.Center,
+		ShrinkZero:   true,
+		Disabled:     func() bool { return bc.disabled },
+		ExtraStyle:   extra,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Box().Style(s.TextColor(palIcon(pal)), s.NoShrink(true)).Children(func() {
+				kit.AnimatedIcon(
+					pc.scoped("composer-attach-plus"), icons.Plus, 15, s.Color{},
+					func() bool { return !bc.disabled && attHovered.Get() },
+				)
+			})
+		},
+	}
 	if !bc.disabled {
-		btn.OnHover(attHovered.Set).OnClick(func() { a.openAttachmentsDialogFor(pc) })
+		spec.OnHover = attHovered.Set
+		spec.OnClick = func() { a.openAttachmentsDialogFor(pc) }
+	}
+	btn := primitive.ClickableBox(spec)
+	if !bc.disabled {
 		bindPressState(btn, nil, attPressed)
 	}
-	btn.Children(func() {
-		ui.Box().Style(s.TextColor(palIcon(pal)), s.NoShrink(true)).Children(func() {
-			kit.AnimatedIcon(
-				pc.scoped("composer-attach-plus"), icons.Plus, 15, s.Color{},
-				func() bool { return !bc.disabled && attHovered.Get() },
-			)
-		})
-	})
 }
 
 // buildComposerToolbarFor 为目标 ChatPane 渲染 Retained 响应式底部工具栏（零输入框重建与失焦）。
@@ -294,8 +308,6 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 }
 
 func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func() bool, submit func()) {
-	controlCursor := theme.ControlCursor()
-
 	pal, pc, readMsgs := bc.pal, bc.pc, bc.readMsgs
 	steer, disabled := bc.steer, bc.disabled
 	readRed, microSpring := bc.readRed, bc.microSpring
@@ -327,51 +339,67 @@ func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func
 		}
 		return readMsgs().CommonSend()
 	}
-	action := ui.ButtonBase().Key(pc.scoped("send-stop")).Style(
-		s.Width(ComposerSendButtonSize), s.Height(ComposerSendButtonSize), s.NoShrink(true), s.Radius(ComposerSendButtonSize/2),
-		s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal), centerScalePose(sendScale),
-		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			if actMode.Get() == 0 {
-				return s.Background(cur.Ink.Alpha(0.14))
-			}
-			bg := cur.Ink
-			if actPressed.Get() {
-				bg = cur.Ink.Alpha(0.76)
-			} else if actHovered.Get() {
-				bg = cur.Ink.Alpha(0.86)
-			}
-			return s.Of(s.Background(bg), s.Cursor(controlCursor()))
-		}),
-	).Disabled(func() bool { return actMode.Get() == 0 }).Label(actLabel).Tooltip(actLabel).OnHover(actHovered.Set).OnClick(func() {
-		if actMode.Peek() == 1 {
-			if sid := pc.sid(); sid != "" && a.host.StopSession != nil {
-				a.host.StopSession(sid)
-			} else if a.host.StopCurrent != nil {
-				a.host.StopCurrent()
-			}
-		} else if actMode.Peek() == 2 {
-			submit()
-		}
-	})
-	bindPressState(action, func() bool { return actMode.Peek() != 0 }, actPressed)
 	isStopMemo := ui.NewMemo(func() bool { return actMode.Get() == 1 })
-	action.Children(func() {
-		ui.Box().Style(s.TextColor(func() s.Color {
-			cur := pal.Get()
-			if actMode.Get() == 0 {
-				return cur.Icon.Alpha(0.62)
-			}
-			return cur.Float
-		}), s.NoShrink(true)).Children(func() {
-			ui.DynamicOn(isStopMemo.Get, func(isStop bool) {
-				icon, iconSize := icons.Send, float32(15)
-				if isStop {
-					icon, iconSize = icons.Stop, 12
+	sendBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:          pc.scoped("send-stop"),
+		Label:        actLabel,
+		Tooltip:      actLabel,
+		Tone:         primitive.ToneBare,
+		Width:        ComposerSendButtonSize,
+		Height:       ComposerSendButtonSize,
+		CustomRadius: ComposerSendButtonSize / 2,
+		Justify:      s.Center,
+		ShrinkZero:   true,
+		Disabled:     func() bool { return actMode.Get() == 0 },
+		OnHover:      actHovered.Set,
+		ExtraStyle: []s.Attr{
+			theme.HoverOf(pal),
+			centerScalePose(sendScale),
+			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+				if actMode.Get() == 0 {
+					return s.Background(cur.Ink.Alpha(0.14))
 				}
-				kit.AnimatedIcon(pc.scoped("send-stop-ico"), icon, iconSize, s.Color{}, func() bool { return actMode.Get() != 0 && actHovered.Get() })
+				bg := cur.Ink
+				if actPressed.Get() {
+					bg = cur.Ink.Alpha(0.76)
+				} else if actHovered.Get() {
+					bg = cur.Ink.Alpha(0.86)
+				}
+				return s.Background(bg)
+			}),
+		},
+		OnClick: func() {
+			if actMode.Peek() == 1 {
+				if sid := pc.sid(); sid != "" && a.host.StopSession != nil {
+					a.host.StopSession(sid)
+				} else if a.host.StopCurrent != nil {
+					a.host.StopCurrent()
+				}
+			} else if actMode.Peek() == 2 {
+				submit()
+			}
+		},
+		Children: func(_ primitive.InteractiveState) {
+			ui.Box().Style(s.TextColor(func() s.Color {
+				cur := pal.Get()
+				if actMode.Get() == 0 {
+					return cur.Icon.Alpha(0.62)
+				}
+				return cur.Float
+			}), s.NoShrink(true)).Children(func() {
+				ui.DynamicOn(isStopMemo.Get, func(isStop bool) {
+					icon, iconSize := icons.Send, float32(15)
+					if isStop {
+						icon, iconSize = icons.Stop, 12
+					}
+					kit.AnimatedIcon(pc.scoped("send-stop-ico"), icon, iconSize, s.Color{}, func() bool { return actMode.Get() != 0 && actHovered.Get() })
+				})
 			})
-		})
+		},
 	})
+	// 因为空输入禁用态依赖 MyGo 原生禁用透明度降暗，所以此处恢复 DimDisabled(true) 以保持与既有视觉一致。
+	sendBtn.DimDisabled(true)
+	bindPressState(sendBtn, func() bool { return actMode.Peek() != 0 }, actPressed)
 }
 
 // applyComposerDockFlight 通过 FLIP 几何记录追踪欢迎页发送首条消息后的过渡，以 LivePose + OnFrame 飞落至底部停靠位。

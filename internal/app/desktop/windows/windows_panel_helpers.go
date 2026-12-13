@@ -9,6 +9,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -73,47 +74,54 @@ func (a *view) popoutPinButton(key string, pinnedSig *ui.Signal[bool], palReader
 		}
 		return locales.WindowPin()
 	}
-	btn := ui.ButtonBase().Key(key).Label(tipFn).Style(
-		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.Cursor(theme.ControlCursor()),
-		theme.StyleOf(palReader, func(cur theme.Palette) s.Attr {
-			pinned := pinnedSig.Get()
-			bg, hoverBg, pressBg := s.Transparent, cur.CardHover, cur.Elevated
-			fg, hoverFg, pressFg := cur.Icon, cur.Ink, cur.Ink
-			if pinned {
-				bg, hoverBg, pressBg = cur.AccentDim, cur.AccentDim, cur.AccentDim
-				fg, hoverFg, pressFg = cur.Accent, cur.Accent, cur.Accent
-			}
-			attrs := []s.Attr{
-				s.Radius(cur.RSM),
-				s.Background(bg), s.TextColor(fg),
-				s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
-			}
-			if !cur.Reduced {
-				attrs = append(attrs,
-					s.Pressed(s.Background(pressBg), s.TextColor(pressFg), s.Scale(theme.PressScaleDown)),
-					theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
-				)
-			} else {
-				attrs = append(attrs,
-					s.Pressed(s.Background(pressBg), s.TextColor(pressFg)),
-					theme.HoverAttr(cur.Animating),
-				)
-			}
-			return s.Of(attrs...)
-		}),
-	)
-	btn.Group()
-	theme.AttachTooltip(btn, tipFn, theme.TooltipTop)
-	btn.Children(func() {
-		ui.Show(pinnedSig.Get, func() {
-			kit.AnimatedIconGroup(key+"-unpin", icons.PinOff, 13.5, s.Color{})
-		}, func() {
-			kit.AnimatedIconGroup(key+"-pin", icons.Pin, 13.5, s.Color{})
-		})
+	reducedFn := theme.ReducedOf(palReader)
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              key,
+		Label:            tipFn,
+		Tooltip:          tipFn,
+		TooltipPlacement: theme.TooltipTop,
+		Tone:             primitive.ToneBare,
+		Radius:           primitive.RadiusSM,
+		Width:            26,
+		Height:           26,
+		Justify:          s.Center,
+		Active:           pinnedSig.Get,
+		ExtraStyle: []s.Attr{
+			theme.StyleOf(palReader, func(cur theme.Palette) s.Attr {
+				pinned := pinnedSig.Get()
+				bg, hoverBg, pressBg := s.Transparent, cur.CardHover, cur.Elevated
+				fg, hoverFg, pressFg := cur.Icon, cur.Ink, cur.Ink
+				if pinned {
+					bg, hoverBg, pressBg = cur.AccentDim, cur.AccentDim, cur.AccentDim
+					fg, hoverFg, pressFg = cur.Accent, cur.Accent, cur.Accent
+				}
+				attrs := []s.Attr{
+					s.Background(bg), s.TextColor(fg),
+					s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
+				}
+				if !reducedFn() {
+					attrs = append(attrs,
+						s.Pressed(s.Background(pressBg), s.TextColor(pressFg), s.Scale(theme.PressScaleDown)),
+						theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
+					)
+				} else {
+					attrs = append(attrs,
+						s.Pressed(s.Background(pressBg), s.TextColor(pressFg)),
+						theme.HoverAttr(cur.Animating),
+					)
+				}
+				return s.Of(attrs...)
+			}),
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Show(pinnedSig.Get, func() {
+				kit.AnimatedIconGroup(key+"-unpin", icons.PinOff, 13.5, s.Color{})
+			}, func() {
+				kit.AnimatedIconGroup(key+"-pin", icons.Pin, 13.5, s.Color{})
+			})
+		},
 	})
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
 }
 
 // buildPanelWindowExtras 为独立面板弹出窗挂载插件面板关闭确认浮层。

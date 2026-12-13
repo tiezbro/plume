@@ -11,6 +11,7 @@ import (
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -76,8 +77,6 @@ func BuildBreadcrumbsDynamic(
 	st *stateext.HubState,
 	rootLabelFn, tabLabelFn, leafLabelFn func() string,
 ) {
-	controlCursor := theme.ControlCursor()
-
 	if st == nil {
 		return
 	}
@@ -132,34 +131,35 @@ func BuildBreadcrumbsDynamic(
 					continue
 				}
 				item := crumb
-				btn := ui.ButtonBase().Key("market-crumb-"+item.ID).Group().Style(
-					s.Height(theme.HeightCompact), s.Padding(0, theme.Space8),
-					s.Cursor(controlCursor), s.Background(s.Transparent),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
-					}),
-				).Label(item.Label)
-				btn.OnClick(func() {
-					st.Market.CloseDetail()
-					if item.ID == "root" {
-						st.SetTab(stateext.TabPlugins)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:     "market-crumb-" + item.ID,
+					Label:   func() string { return item.Label },
+					Tone:    primitive.ToneGhost,
+					Radius:  primitive.RadiusBtn,
+					Height:  theme.HeightCompact,
+					Padding: s.Padding(0, theme.Space8),
+					OnClick: func() {
+						st.Market.CloseDetail()
+						if item.ID == "root" {
+							st.SetTab(stateext.TabPlugins)
+							sig.SyncFromState()
+							return
+						}
+						st.SetTab(item.TargetTab)
+						if item.DrillCollectionID == "" {
+							st.ExitCollection()
+						}
 						sig.SyncFromState()
-						return
-					}
-					st.SetTab(item.TargetTab)
-					if item.DrillCollectionID == "" {
-						st.ExitCollection()
-					}
-					sig.SyncFromState()
-				})
-				btn.Children(func() {
-					ui.Text(item.Label).Style(
-						s.FontSize(marketFontLabel), s.FontWeight(s.Weight(theme.WeightRegular)),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
-						}),
-						s.SingleLine(true),
-					)
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Text(item.Label).Style(
+							s.FontSize(marketFontLabel), s.FontWeight(s.Weight(theme.WeightRegular)),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(s.TextColor(cur.InkMuted), s.GroupHover(s.TextColor(cur.Ink)))
+							}),
+							s.SingleLine(true),
+						)
+					},
 				})
 			}
 		})
@@ -182,8 +182,6 @@ func labelReader(fn func() string) func() string {
 
 // BuildKindHeader 渲染 Electron KindTabs 大标题字页头（插件 / 技能 / 连接器）与右端工具条。
 func BuildKindHeader(st *stateext.HubState, spec KindHeaderSpec) {
-	controlCursor := theme.ControlCursor()
-
 	if st == nil {
 		return
 	}
@@ -216,30 +214,33 @@ func BuildKindHeader(st *stateext.HubState, spec KindHeaderSpec) {
 			for _, t := range tabs {
 				tab := t
 				activeFn := func() bool { return sig.ActiveTab.Get() == tab.id }
-				btn := ui.ButtonBase().Key("market-kind-tab-"+string(tab.id)).Group().Style(
-					s.Padding(theme.Space2, 0), s.Cursor(controlCursor),
-					theme.LivePressMotion(),
-				).Label(tab.label)
-				btn.OnClick(func() {
-					st.SetTab(tab.id)
-					sig.SyncFromState()
-					if spec.OnSelectTab != nil {
-						spec.OnSelectTab(tab.id)
-					}
-				})
-				btn.Children(func() {
-					ui.Text(tab.label).Style(
-						s.FontSize(marketFontDisplay), s.FontWeight(s.Weight(theme.WeightSemibold)),
-						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-							return s.Of(
-								s.TextColor(cur.InkFaint),
-								s.GroupHover(s.TextColor(cur.InkMuted)),
-								s.When(activeFn, s.TextColor(cur.Ink)),
-								theme.HoverAttr(cur.Animating),
-							)
-						}),
-						s.SingleLine(true),
-					)
+				primitive.ClickableBox(primitive.ClickableBoxSpec{
+					Key:        "market-kind-tab-" + string(tab.id),
+					Label:      tab.label,
+					Tone:       primitive.ToneBare,
+					Padding:    s.Padding(theme.Space2, 0),
+					ExtraStyle: []s.Attr{theme.LivePressMotion()},
+					OnClick: func() {
+						st.SetTab(tab.id)
+						sig.SyncFromState()
+						if spec.OnSelectTab != nil {
+							spec.OnSelectTab(tab.id)
+						}
+					},
+					Children: func(_ primitive.InteractiveState) {
+						ui.Text(tab.label).Style(
+							s.FontSize(marketFontDisplay), s.FontWeight(s.Weight(theme.WeightSemibold)),
+							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+								return s.Of(
+									s.TextColor(cur.InkFaint),
+									s.GroupHover(s.TextColor(cur.InkMuted)),
+									s.When(activeFn, s.TextColor(cur.Ink)),
+									theme.HoverAttr(cur.Animating),
+								)
+							}),
+							s.SingleLine(true),
+						)
+					},
 				})
 			}
 		})
