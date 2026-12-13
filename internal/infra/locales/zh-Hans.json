@@ -5022,6 +5022,16 @@
       }
     }
   },
+  "askUserTimeoutDefault": "超时自动按推荐：{label}",
+  "@askUserTimeoutDefault": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "askUserTimeoutAuto": "超时将由助手自行继续",
+  "askUserJumpButton": "前往回答",
   "askUserSubmitButton": "确认选择",
   "askUserSendButton": "发送回答",
   "choiceCardPickedLabel": "已选择：{label}",
@@ -5682,7 +5692,7 @@
   "browserBack": "后退",
   "browserForward": "前进",
   "browserReload": "刷新",
-  "browserAddressPlaceholder": "输入网址、本地 .html 路径或搜索关键词…",
+  "browserAddressPlaceholder": "搜索或输入网址",
   "browserEmptyTitle": "内置浏览器",
   "browserEmptySubtitle": "输入网址开始浏览，或点选下方已收藏书签",
   "browserBookmarksTitle": "书签",

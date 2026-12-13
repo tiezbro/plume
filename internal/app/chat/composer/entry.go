@@ -525,7 +525,22 @@ func (a *view) buildComposerAuxSlot(
 					}
 					if !isChild {
 						a.buildHandedOffStripForSession(locales.In(k.loc), pc.cp.ID, k.sid)
-						a.buildDockedComposerPlanLive(k.sv)
+						anim.InlineRelayFade(
+							pc.scoped("plan-dock-relay"),
+							suppressTodo,
+							func() bool {
+								win := a.currentWindow()
+								prev := win.RenderPane
+								win.RenderPane = pc.cp
+								ok := a.hasDockedComposerPlan(k.sv, k.sv.UiKey())
+								win.RenderPane = prev
+								return ok
+							},
+							readRed,
+							func() {
+								a.buildDockedComposerPlanLive(k.sv, suppressTodo)
+							},
+						)
 					}
 					anim.InlineRelayFade(
 						pc.scoped("todo-inline-relay"),

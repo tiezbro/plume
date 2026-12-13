@@ -1,4 +1,4 @@
-// ask_user.go 定义 30 分钟非审批人工请求契约（HumanRequester）与 ask_user 输入/答复后端二次校验。
+// ask_user.go 定义非审批人工请求契约（HumanRequester：ask_user 默认 5 分钟、submit_plan 30 分钟）与 ask_user 输入/答复后端二次校验。
 package workflow
 
 import (
@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
+
+// DefaultAskUserTimeout 是 ask_user 问答卡片的默认等待超时时长（5 分钟；超时自动按推荐/默认项继续）。
+const DefaultAskUserTimeout = 5 * time.Minute
 
 // HumanRequestKind 区分非审批人工请求通道中的问答与计划审批两类请求。
 type HumanRequestKind string
@@ -110,11 +114,33 @@ func ValidateAskUserInput(in AskUserInput) (AskUserInput, error) {
 	return in, nil
 }
 
+// ResolveAskUserDefaultOption 返回 ask_user 在跳过或超时时的优先回退选项：
+// 优先采用显式指定的 DefaultOptionIndex，其次采用首个标记 Recommended 的选项。
+func ResolveAskUserDefaultOption(in AskUserInput) (AskOption, bool) {
+	if in.DefaultOptionIndex != nil {
+		idx := *in.DefaultOptionIndex
+		if idx >= 0 && idx < len(in.Options) {
+			return in.Options[idx], true
+		}
+	}
+	for _, opt := range in.Options {
+		if opt.Recommended {
+			return opt, true
+		}
+	}
+	return AskOption{}, false
+}
+
 // CheckAskReply 对前端传回的 ask_user 答复做后端二次校验，返回摘要、回传给模型的正文、工具状态与错误。
-// 取消（Declined）返回 status="denied"（「已取消」），超时（Expired）返回 status="unanswered"（「没人回答」），两者均不标 IsError。
+// 取消（Declined）返回 status="denied"（「已取消」），超时（Expired）返回 status="unanswered"（优先按推荐/默认项继续），两者均不标 IsError。
 func CheckAskReply(in AskUserInput, reply AskUserReply) (summary, resultText, status string, err error) {
 	if reply.Expired {
-		return "没人回答", "The user did not answer within 30 minutes (expired). Proceed with a sensible default or pause and explain what is needed.", "unanswered", nil
+		if def, ok := ResolveAskUserDefaultOption(in); ok {
+			return "超时未作答（按推荐：" + def.Label + "）",
+				fmt.Sprintf("The user did not answer within 5 minutes (expired). Proceed with the recommended default option: %q. If this option requires a manual user action you cannot perform yourself (such as logging into a website), do not assume it was completed—pick a safe fallback you can execute or pause and explain what is needed.", def.Label),
+				"unanswered", nil
+		}
+		return "没人回答", "The user did not answer within 5 minutes (expired). Proceed with a sensible, safe default or pause and explain what is needed.", "unanswered", nil
 	}
 	if reply.Declined {
 		return "已取消", "The user dismissed the question without answering.", "denied", nil

@@ -331,16 +331,19 @@ func TestLightboxSlideTransitionAndModalTabFocus(t *testing.T) {
 		t.Fatalf("Modal Tab 焦点不应逃逸到底层背景按钮：bgClicks=%d", bgClicks)
 	}
 
-	// 7. #013 Q5：1× 正常预览态单击图片本体直接关闭；放大后单击图片不误关，点击暗幕空白处关闭。
+	// 7. 单击图片本体切换缩放不关闭：1× 态单击放大到 2×，放大态单击回正 1×；点击暗幕空白处才关闭。
 	tester.ClickAt(ui.Point{X: 500, Y: 350})
 	tester.Frame()
-	if a.MainWindow().Lightbox.Active != nil {
-		t.Fatal("1× 态单击图片本体应直接关闭灯箱")
+	if a.MainWindow().Lightbox.Active == nil || a.MainWindow().Lightbox.Active.Scale <= 1.05 {
+		t.Fatalf("1× 态单击图片本体应放大到 2× 且绝不关闭灯箱，got=%+v", a.MainWindow().Lightbox.Active)
+	}
+	tester.ClickAt(ui.Point{X: 500, Y: 350})
+	tester.Frame()
+	if a.MainWindow().Lightbox.Active == nil || a.MainWindow().Lightbox.Active.Scale > 1.05 {
+		t.Fatalf("放大态单击图片本体应回正 1× 且绝不关闭灯箱，got=%+v", a.MainWindow().Lightbox.Active)
 	}
 
-	// 重新打开并放大至 2×：点击图片本体与拖拽不误关，点击暗幕空白处关闭。
-	a.OpenImageLightbox([]state.LightboxImage{{Title: "red.png", Path: redPath}}, 0)
-	tester.Frame()
+	// + 快捷键进入放大态后单击图片本体同样只回正不误关；最后点击暗幕空白处关闭。
 	tester.Key(0, ui.KeyEqual)
 	tester.Frame()
 	if a.MainWindow().Lightbox.Active == nil || a.MainWindow().Lightbox.Active.Scale <= 1.05 {
@@ -354,7 +357,7 @@ func TestLightboxSlideTransitionAndModalTabFocus(t *testing.T) {
 	tester.ClickAt(ui.Point{X: 10, Y: 10})
 	tester.Frame()
 	if a.MainWindow().Lightbox.Active != nil {
-		t.Fatal("放大态点击暗幕空白区域应关闭灯箱")
+		t.Fatal("点击暗幕空白区域应关闭灯箱")
 	}
 }
 

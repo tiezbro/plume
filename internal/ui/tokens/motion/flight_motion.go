@@ -114,7 +114,7 @@ func InterpolateFlightPose(from, to FlightPose, t float32) FlightPose {
 	}
 }
 
-// FlightOpenAnim 返回灯箱原位展开动画（340ms SatinOpen；reduced 时瞬切 Duration: -1）。
+// FlightOpenAnim 返回灯箱原位展开动画（320ms SatinOpen；reduced 时瞬切 Duration: -1）。
 func FlightOpenAnim(reduced bool) ui.Animation {
 	if reduced {
 		return ui.Animation{Duration: -1}

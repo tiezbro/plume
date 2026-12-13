@@ -2,8 +2,11 @@
 package shell
 
 import (
+	"math"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	"plume/internal/app/state"
@@ -175,4 +178,67 @@ func TestComposerToolbarFitPreventsSendOverflow(t *testing.T) {
 	if got, limit := sendRectWide.X+sendRectWide.W, cardRightWide-8; got > limit {
 		t.Fatalf("宽窗口下发送按钮位置异常：sendRight=%.1f > limit=%.1f", got, limit)
 	}
+}
+
+func TestComposerSingleLineTextVerticalCentering(t *testing.T) {
+	h := newHarness(t)
+	h.app.setGateway(testGateway)
+	h.app.Composer.Input = "Hello Plume 中文测试"
+	h.notifyAll()
+	h.settle()
+
+	cardRect := h.app.ActivePane().EnsureComposer().ComposerHandle.Bounds()
+	inputRect, ok := h.tester.Find("消息")
+	if !ok || inputRect.H <= 0 {
+		t.Fatalf("未找到输入框文本域，texts=%q", h.tester.Texts())
+	}
+	attachRect, ok := h.tester.Find("添加附件")
+	if !ok || attachRect.H <= 0 {
+		t.Fatalf("未找到底部工具栏按钮，texts=%q", h.tester.Texts())
+	}
+
+	// 实测单行文本渲染后像素墨迹与输入盒在「卡片顶内沿 ↔ 工具栏按钮顶沿」之间的真实上下留白。
+	// 先点画布空白处失焦以排除插入符像素干扰，再在纯内容列采样真实字形墨迹。
+	h.tester.ClickAt(ui.Point{X: 10, Y: 10})
+	h.settle()
+	img := h.tester.Image()
+	bg := img.RGBAAt(int(inputRect.X+inputRect.W-6), int(inputRect.Y+inputRect.H/2))
+	x0, x1 := int(inputRect.X+22), int(inputRect.X+220)
+	y0, y1 := int(cardRect.Y+4), int(attachRect.Y-1)
+	inkMinY, inkMaxY := -1, -1
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			px := img.RGBAAt(x, y)
+			if absDiffU8(px.R, bg.R)+absDiffU8(px.G, bg.G)+absDiffU8(px.B, bg.B) > 24 {
+				if inkMinY < 0 {
+					inkMinY = y
+				}
+				inkMaxY = y
+				break
+			}
+		}
+	}
+	if inkMinY < 0 {
+		t.Fatalf("输入区内未采样到可见文字像素：card=%+v input=%+v attach=%+v", cardRect, inputRect, attachRect)
+	}
+	topBand := float64(inkMinY) - float64(cardRect.Y+1)
+	botBand := float64(attachRect.Y) - float64(inkMaxY+1)
+	topGap := float64(inputRect.Y) - float64(cardRect.Y+1)
+	botGap := float64(attachRect.Y) - float64(inputRect.Y+inputRect.H)
+	t.Logf("single-line metrics: boxGap top=%.1f bot=%.1f | glyphInk top=%.1f bot=%.1f (inkY=%d..%d cardTop=%.1f attachTop=%.1f)",
+		topGap, botGap, topBand, botBand, inkMinY, inkMaxY, cardRect.Y+1, attachRect.Y)
+
+	if math.Abs(topGap-botGap) > 1.0 {
+		t.Fatalf("单行输入盒上下留白失衡：top=%.1f bot=%.1f（期望精确对称，差值 <= 1.0px）", topGap, botGap)
+	}
+	if math.Abs(topBand-botBand) > 3.5 {
+		t.Fatalf("单行文字墨迹在输入区内垂直偏心：topInkGap=%.1f botInkGap=%.1f", topBand, botBand)
+	}
+}
+
+func absDiffU8(a, b uint8) int {
+	if a > b {
+		return int(a - b)
+	}
+	return int(b - a)
 }

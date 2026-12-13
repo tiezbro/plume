@@ -271,7 +271,7 @@ func TestChatQuotesQueueAttachmentsLightboxAndResume(t *testing.T) {
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
 
-	// 3. 图片附件 56×56 缩略图点击打开看图器，多图翻页与点击图片本身不关闭，Esc 关闭。
+	// 3. 图片附件 56×56 缩略图点击打开看图器，多图翻页、单击图片本体切换缩放，Esc 关闭。
 	att1, err := deskmedia.SaveImageAttachment(&h.app.App, "shot-1.png", makeDemoPNG(t, 120, 80, color.RGBA{40, 120, 220, 255}, color.RGBA{20, 60, 140, 255}), "image/png")
 	if err != nil {
 		t.Fatal(err)
@@ -298,11 +298,22 @@ func TestChatQuotesQueueAttachmentsLightboxAndResume(t *testing.T) {
 	if slices.Contains(h.tester.Texts(), "shot-1.png") {
 		t.Fatalf("全屏看图器放大时不应显示图片名称，画面上是 %q", h.tester.Texts())
 	}
-	// #013 Q5：1× 正常预览态单击图片本体直接原位回飞关闭。
+	// 新交互规范：1× 预览态单击图片本体放大到 2×（不关闭），放大态再单击回正 1×。
 	h.tester.ClickAt(ui.Point{X: 620, Y: 380})
 	h.settle()
+	if h.app.MainWindow().Lightbox.Active == nil || h.app.MainWindow().Lightbox.Active.Scale <= 1.05 {
+		t.Fatal("1× 预览态单击图片本体应放大且不关闭看图器")
+	}
+	h.tester.ClickAt(ui.Point{X: 620, Y: 380})
+	h.settle()
+	if h.app.MainWindow().Lightbox.Active == nil || h.app.MainWindow().Lightbox.Active.Scale > 1.05 {
+		t.Fatal("放大态再单击图片本体应回正 1× 且不关闭看图器")
+	}
+	// 新交互下单击不再关闭，改按 Esc 关闭后重新打开验证多图翻页。
+	h.tester.Key(0, ui.KeyEscape)
+	h.settle()
 	if h.app.MainWindow().Lightbox.Active != nil {
-		t.Fatal("1× 正常预览态单击图片本体应直接关闭看图器")
+		t.Fatal("按 Esc 应关闭看图器")
 	}
 	// 重新打开并点下一张切到 2 / 2，随后 Esc 关闭看图器。
 	if err := h.tester.Click("预览图片：shot-1.png"); err != nil {
@@ -319,7 +330,7 @@ func TestChatQuotesQueueAttachmentsLightboxAndResume(t *testing.T) {
 	if slices.Contains(h.tester.Texts(), "shot-2.png") {
 		t.Fatalf("切换图片后全屏看图器仍不应显示图片名称，画面上是 %q", h.tester.Texts())
 	}
-	// 放大态下点击图片本体不误关，按 Esc 关闭看图器。
+	// 放大态点击图片本体回正 1× 不误关，按 Esc 关闭看图器。
 	h.tester.Key(0, ui.KeyEqual)
 	h.settle()
 	h.tester.ClickAt(ui.Point{X: 620, Y: 380})

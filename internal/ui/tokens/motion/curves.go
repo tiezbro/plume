@@ -21,7 +21,7 @@ const (
 	DurationLightboxBackdrop = 260 * time.Millisecond // 灯箱暗幕同步淡入/淡出
 	DurationMedium           = 280 * time.Millisecond // 中型进入：对话框、抽屉（250–350ms）
 	DurationMediumOut        = 190 * time.Millisecond // 中型离开（短约三分之一）
-	DurationLightboxOpen     = 340 * time.Millisecond // 灯箱从原位可见区非线性展开
+	DurationLightboxOpen     = 320 * time.Millisecond // 灯箱从原位可见区非线性展开（前载曲线尾段近乎静止，较 340ms 收短 20ms 去拖尾）
 	DurationLarge            = 400 * time.Millisecond // 大型整页切换、全屏面板（350–500ms）
 	DurationStagger          = 40 * time.Millisecond  // 子元素错峰（20–50ms）
 	DurationSpring           = 270 * time.Millisecond // 弹簧、过冲（同档 1.5 倍）
@@ -114,10 +114,11 @@ var (
 	EaseSpring = linearStops(0, 0.32, 0.78, 1.04, 1.09, 1.06, 1.02, 1, 0.99, 0.99, 1)
 	// EaseLinear 仅用于旋转加载与匀速进度条。
 	EaseLinear ui.Easing = func(t float32) float32 { return t }
-	// SatinOpen 对齐 Satin cubic-bezier(0.2, 0.9, 0.3, 1.0)：灯箱 340ms 展开与菜单 150ms 原位微缩入场，丝滑零回弹。
+	// SatinOpen 对齐 Satin cubic-bezier(0.2, 0.9, 0.3, 1.0)：灯箱 320ms 展开与菜单 150ms 原位微缩入场，丝滑零回弹。
 	SatinOpen = cubicBezier(0.2, 0.9, 0.3, 1.0)
-	// SatinBack 对齐 Satin cubic-bezier(0.26, 0.68, 0.3, 1.0)：灯箱 260ms 原位回飞，起手轻柔不突跳、落地干脆。
-	SatinBack = cubicBezier(0.26, 0.68, 0.3, 1.0)
+	// SatinBack 对齐 cubic-bezier(0.30, 0.60, 0.58, 1.0)：灯箱 260ms 原位回飞，
+	// 初速 ≈2.0× 匀速保证敏捷响应，中点 u=0.5 真实进度 ≈77%（u=0.7 达 92%），避免前段过猛与尾段近静止拖尾。
+	SatinBack = cubicBezier(0.30, 0.60, 0.58, 1.0)
 	// SatinInOut 对齐 Satin cubic-bezier(0.4, 0.0, 0.2, 1.0)：灯箱 220ms 缩放/平移态回正至 1×。
 	SatinInOut = cubicBezier(0.4, 0.0, 0.2, 1.0)
 )

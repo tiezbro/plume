@@ -81,6 +81,7 @@ type view struct {
 	isActivePane             func(*state.ChatPane) bool
 	ensurePanes              func()
 	clearCollapsedApprovalID func(string)
+	syncHumanWaitMetrics     func(string, time.Time)
 	activeSessionID          func() string
 	sessionCWD               func(string) string
 	findSession              func(string) (session.Summary, bool)
@@ -127,6 +128,7 @@ func newView(a *state.App, h *Host) *view {
 		isActivePane:             a.IsActivePane,
 		ensurePanes:              func() { _ = a.EnsurePanes() },
 		clearCollapsedApprovalID: a.ClearCollapsedApprovalID,
+		syncHumanWaitMetrics:     a.SyncHumanWaitMetrics,
 		activeSessionID:          a.ActiveSessionID,
 		sessionCWD:               a.SessionCWD,
 		findSession:              a.FindSession,
@@ -159,6 +161,11 @@ func BuildApprovalBanner(a *state.App, h *Host) {
 // BuildApprovalBannerFor 为指定 ChatPane 渲染会话隔离的审批/问答横幅与非可见会话提示条。
 func BuildApprovalBannerFor(a *state.App, h *Host, cp *state.ChatPane) {
 	newView(a, h).buildApprovalBannerFor(cp)
+}
+
+// BuildNonChatApprovalBanner 在主页、插件市场、拉取请求、定时任务等非对话页面底部渲染全局待审批/待回答跳转条。
+func BuildNonChatApprovalBanner(a *state.App, h *Host) {
+	newView(a, h).buildNonChatApprovalBanner()
 }
 func BuildPlanApprovalCard(a *state.App, h *Host, pa *state.PendingApproval, extraCount int) {
 	BuildPlanApprovalCardFor(a, h, a.ActivePane(), pa, extraCount)

@@ -190,6 +190,7 @@ type view struct {
 	hasProjectDialog                func() bool
 	retryConfirmationInWindow       func(*state.RetryConfirmState, string) bool
 	savePreferences                 func()
+	setLastChosenThinkingEffort     func(string)
 	pushToast                       func(ui.Toast)
 	openLocalPath                   func(string)
 	syncMemorySettingsSignal        func(string, bool)
@@ -248,6 +249,7 @@ func newView(a *state.App, h *Host) *view {
 		hasProjectDialog:                a.HasProjectDialog,
 		retryConfirmationInWindow:       a.RetryConfirmationInWindow,
 		savePreferences:                 a.SavePreferences,
+		setLastChosenThinkingEffort:     func(v string) { a.LastChosenThinkingEffort = v },
 		pushToast:                       a.PushToast,
 		openLocalPath:                   a.OpenLocalPath,
 		syncMemorySettingsSignal:        a.SyncMemorySettingsSignal,

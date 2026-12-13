@@ -4,6 +4,7 @@ package state
 import (
 	"encoding/json"
 	"github.com/egoist/mygo/ui/editor"
+	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
@@ -302,6 +303,133 @@ func (a *App) DismissApprovalsForSession(sessionID string) {
 		a.ClearCollapsedApprovalID(pa.Req.ID)
 	}
 	a.AgentRuntime.Approvals = kept
+	a.SyncHumanWaitMetrics(sessionID, time.Now())
+}
+
+// TurnRunMetrics 追踪整轮对话的运行行状态（跨多步工具调用保持连续，对齐旧 Plume RunningIndicator）。
+// HumanWaitStart/HumanWaitTotal 用于在等待审批、ask_user 提问或计划确认期间暂停秒表，避免把人工等待耗时算入后续命令执行时长。
+type TurnRunMetrics struct {
+	TurnKey        int
+	StartedAt      time.Time
+	HumanWaitStart time.Time
+	HumanWaitTotal time.Duration
+	ProgressStep   int
+	ProgressLen    int
+	ProgressAt     time.Time
+	SeenProgress   bool
+	ProseMsgID     int
+	ProseLen       int
+	ProseAt        time.Time
+	RateSamples    []RateSample
+	LiveRate       float64
+	Arrivals       []anim.TextArrival
+	TraceMsgID     int
+	TraceChars     int
+}
+
+// BeginHumanWait 标记本轮进入等待人工确认/回答状态（幂等，保留首次进入时刻）。
+func (m *TurnRunMetrics) BeginHumanWait(now time.Time) {
+	if m == nil || now.IsZero() || !m.HumanWaitStart.IsZero() {
+		return
+	}
+	m.HumanWaitStart = now
+}
+
+// EndHumanWait 结算本段人工等待耗时并重置静默基准，防止恢复执行首帧误报静默超时。
+func (m *TurnRunMetrics) EndHumanWait(now time.Time) {
+	if m == nil || m.HumanWaitStart.IsZero() {
+		return
+	}
+	if !now.IsZero() {
+		if d := now.Sub(m.HumanWaitStart); d > 0 {
+			m.HumanWaitTotal += d
+		}
+		m.ProgressAt = now
+		m.ProseAt = now
+	}
+	m.HumanWaitStart = time.Time{}
+}
+
+// ActiveElapsed 返回扣除全部人工等待时长后的本轮净运行耗时。
+func (m *TurnRunMetrics) ActiveElapsed(turnStart, now time.Time) time.Duration {
+	if turnStart.IsZero() {
+		return 0
+	}
+	total := now.Sub(turnStart)
+	if m != nil {
+		total -= m.HumanWaitTotal
+		if !m.HumanWaitStart.IsZero() && now.After(m.HumanWaitStart) {
+			total -= now.Sub(m.HumanWaitStart)
+		}
+	}
+	return max(total, 0)
+}
+
+// activeTurnAnchor 返回当前末尾活跃回合的首条助手消息 ID 与开始时间（与运行行 turnKey 计算保持一致）。
+func (v *SessionView) activeTurnAnchor() (int, time.Time) {
+	if v == nil || len(v.Messages) == 0 {
+		return 0, time.Time{}
+	}
+	var first *ChatMessage
+	for i := len(v.Messages) - 1; i >= 0; i-- {
+		m := v.Messages[i]
+		if m == nil {
+			continue
+		}
+		if m.Mine {
+			break
+		}
+		first = m
+	}
+	if first == nil {
+		return 0, time.Time{}
+	}
+	start := first.RunStartedAt
+	if start.IsZero() {
+		start = first.StartedAt
+	}
+	return first.Id, start
+}
+
+// SyncHumanWaitMetrics 在主线程按会话待审批/提问队列启停秒表人工等待扣除，
+// 保证用户切去其他会话或主页期间也能完整扣除等待时长。
+func (a *App) SyncHumanWaitMetrics(sessionID string, now time.Time) {
+	if a == nil || sessionID == "" || now.IsZero() {
+		return
+	}
+	sv := a.Views[sessionID]
+	if sv == nil && a.Draft != nil && a.Draft.Id == sessionID {
+		sv = a.Draft
+	}
+	if sv == nil {
+		return
+	}
+	turnKey, turnStart := sv.activeTurnAnchor()
+	if turnKey != 0 && sv.TurnRun.TurnKey != turnKey {
+		sv.TurnRun = TurnRunMetrics{TurnKey: turnKey, StartedAt: turnStart}
+	}
+	if sv.TurnRun.StartedAt.IsZero() && !turnStart.IsZero() {
+		sv.TurnRun.StartedAt = turnStart
+	}
+	// 测试虚拟时钟与真实墙钟偏差超过 12 小时时跳过写回，避免混用时钟污染单测虚拟秒表。
+	if !sv.TurnRun.StartedAt.IsZero() {
+		delta := now.Sub(sv.TurnRun.StartedAt)
+		if delta < -12*time.Hour || delta > 12*time.Hour {
+			return
+		}
+	}
+	waiting := false
+	for _, pa := range a.AgentRuntime.Approvals {
+		if pa != nil && (pa.Req.SessionID == "" || pa.Req.SessionID == sessionID) {
+			waiting = true
+			break
+		}
+	}
+	if waiting {
+		sv.TurnRun.BeginHumanWait(now)
+	} else {
+		sv.TurnRun.EndHumanWait(now)
+	}
 }
 
 // ClearCollapsedApprovalID 清除所有主舞台窗格与独立弹出窗中匹配指定请求 ID 的折叠审批标记。

@@ -23,34 +23,35 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	signals                  *kit.UISignals
-	prefs                    *state.Preferences
-	composer                 *state.ComposerUIState
-	panels                   *state.PanelHostState
-	host                     *Host
-	models                   func() []state.ComposerModel
-	modelCatalogGen          func() uint64
-	setModelIdx              func(int)
-	currentComposerModel     func() state.ComposerModel
-	isModelStarred           func(string) bool
-	savePreferences          func()
-	reduceMotion             func() bool
-	activePane               func() *state.ChatPane
-	isActivePane             func(*state.ChatPane) bool
-	activeSessionID          func() string
-	sessionView              func(string) *state.SessionView
-	findSession              func(string) (session.Summary, bool)
-	sessionCWD               func(string) string
-	applySessionModelChange  func(string, session.ModelChange)
-	explicitSessionModelID   func(string) string
-	modelIndexByID           func(string) int
-	modelIndexForSession     func(string) int
-	thinkingEffortForSession func(string) llm.ThinkingEffort
-	projectModelOverrideFor  func(string) (state.ProjectModelOverride, bool)
-	mainWindow               func() *state.WindowScope
-	windowForPane            func(*state.ChatPane) *state.WindowScope
-	paneScopeFor             func(*state.ChatPane) *state.PaneScope
-	activePaneScope          func() *state.PaneScope
+	signals                     *kit.UISignals
+	prefs                       *state.Preferences
+	composer                    *state.ComposerUIState
+	panels                      *state.PanelHostState
+	host                        *Host
+	models                      func() []state.ComposerModel
+	modelCatalogGen             func() uint64
+	setModelIdx                 func(int)
+	currentComposerModel        func() state.ComposerModel
+	isModelStarred              func(string) bool
+	savePreferences             func()
+	reduceMotion                func() bool
+	activePane                  func() *state.ChatPane
+	isActivePane                func(*state.ChatPane) bool
+	activeSessionID             func() string
+	sessionView                 func(string) *state.SessionView
+	findSession                 func(string) (session.Summary, bool)
+	sessionCWD                  func(string) string
+	applySessionModelChange     func(string, session.ModelChange)
+	explicitSessionModelID      func(string) string
+	modelIndexByID              func(string) int
+	modelIndexForSession        func(string) int
+	thinkingEffortForSession    func(string) llm.ThinkingEffort
+	setLastChosenThinkingEffort func(string)
+	projectModelOverrideFor     func(string) (state.ProjectModelOverride, bool)
+	mainWindow                  func() *state.WindowScope
+	windowForPane               func(*state.ChatPane) *state.WindowScope
+	paneScopeFor                func(*state.ChatPane) *state.PaneScope
+	activePaneScope             func() *state.PaneScope
 }
 
 func newView(a *state.App, h *Host) *view {
@@ -90,10 +91,11 @@ func newView(a *state.App, h *Host) *view {
 				}
 			}
 		},
-		explicitSessionModelID:   a.ExplicitSessionModelIDFor,
-		modelIndexByID:           a.ModelIndexByID,
-		modelIndexForSession:     a.ModelIndexForSession,
-		thinkingEffortForSession: a.ThinkingEffortForSession,
+		explicitSessionModelID:      a.ExplicitSessionModelIDFor,
+		modelIndexByID:              a.ModelIndexByID,
+		modelIndexForSession:        a.ModelIndexForSession,
+		thinkingEffortForSession:    a.ThinkingEffortForSession,
+		setLastChosenThinkingEffort: func(v string) { a.LastChosenThinkingEffort = v },
 		projectModelOverrideFor: func(cwd string) (state.ProjectModelOverride, bool) {
 			if a.ProjectModelOverrideFor == nil {
 				return state.ProjectModelOverride{}, false

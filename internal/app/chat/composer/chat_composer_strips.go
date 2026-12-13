@@ -619,7 +619,7 @@ func (a *view) hasComposerAuxContent(
 		}
 		a.agentRuntime.Workflow.EnsureInit()
 		_ = a.agentRuntime.Workflow.Plans.SessionSignal(sv.UiKey()).Get()
-		if !rightDocked {
+		if !rightDocked && (suppressTodo == nil || !suppressTodo()) {
 			win := a.currentWindow()
 			prev := win.RenderPane
 			win.RenderPane = pc.cp

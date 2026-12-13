@@ -48,14 +48,14 @@ func (todoWriteTool) Execute(_ context.Context, tc *agent.ToolContext, raw json.
 	return agent.ToolOutput{Content: content, Summary: summary, Details: det}
 }
 
-// askUserTool 向用户发出单选/多选问题卡片（走 30 分钟非审批通道，绕过权限模式与 alwaysAllow）。
+// askUserTool 向用户发出单选/多选问题卡片（默认 5 分钟非审批通道，超时按推荐项继续，绕过权限模式与 alwaysAllow）。
 type askUserTool struct{}
 
 // Definition 返回 ask_user 工具的 JSON Schema 定义。
 func (askUserTool) Definition() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name:        "ask_user",
-		Description: "Ask the user a structured single-select or multi-select clarification question and wait for their answer.",
+		Description: "Ask the user a structured single-select or multi-select clarification question and wait for their answer (default 5-minute timeout; if unanswered, automatically proceeds with the default/recommended option, so mark the best safe choice with recommended=true).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -126,11 +126,17 @@ func (askUserTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.
 	if cerr != nil {
 		return agent.ToolOutput{Content: cerr.Error(), IsError: true, Summary: "回答校验失败"}
 	}
-	det, _ := json.Marshal(map[string]any{
+	detMap := map[string]any{
 		"question": norm.Question,
 		"reply":    reply,
 		"status":   status,
-	})
+	}
+	if reply.Expired {
+		if def, ok := workflow.ResolveAskUserDefaultOption(norm); ok {
+			detMap["defaultOption"] = def.Label
+		}
+	}
+	det, _ := json.Marshal(detMap)
 	return agent.ToolOutput{
 		Content: text,
 		Status:  status,

@@ -90,6 +90,8 @@ type Plugin struct {
 	popoutState                                                          map[int]bool // tabID -> 上一帧是否独立窗（变化时卸载该会话句柄按新工厂重建）
 	viewportMenuOpen                                                     bool
 	viewportAnchor                                                       ui.Element
+	moreMenuOpen                                                         bool
+	moreAnchor                                                           ui.Element
 	vpCustomWSig, vpCustomHSig                                           *ui.Signal[string]
 	inspectActive                                                        bool
 	inspectCard                                                          *InspectCapture

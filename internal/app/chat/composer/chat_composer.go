@@ -449,7 +449,7 @@ func (a *view) buildComposerRichInput(p composerRichInputParams) {
 		MaxHeight:    func() float32 { return winSize.Get().Height / 3 },
 		PadTop:       14,
 		PadRight:     18,
-		PadBottom:    8,
+		PadBottom:    11, // 叠加下方 composer-bar 的 PaddingTop(2) 与按钮行内居中余量(1) 合计 14px，与 PadTop(14) 精确对称居中
 		PadLeft:      18,
 		AutoFocus:    (centered && !hasHumanCard) || pendingFocus,
 		Ref:          pc.inputEl,

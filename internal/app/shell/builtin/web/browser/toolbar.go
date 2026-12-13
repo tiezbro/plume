@@ -3,13 +3,10 @@
 package browser
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -23,9 +20,12 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+// browserToolbarCompactThreshold 低于该宽度的窄面板自动收纳次级开发按钮到「更多」菜单，避免工具栏裁切。
+const browserToolbarCompactThreshold float32 = 380
+
 func (p *Plugin) buildToolbar(
 	r ui.Reader[theme.Palette], c *ui.Context,
-	sessionID, cwd string, stateMemo *ui.Memo[*browserPanelSnap],
+	sessionID, cwd string, initPanelW float32, stateMemo *ui.Memo[*browserPanelSnap],
 ) {
 	initSnap := stateMemo.Peek()
 	draftSig := p.addrDraftSig(sessionID, initSnap.curURL)
@@ -69,7 +69,7 @@ func (p *Plugin) buildToolbar(
 		_ = p.inspectRev.Get()
 		return p.inspectActive && !lockedMemo.Get()
 	})
-	// 进入 Agent 独占锁定态时，自动把地址栏同步为当前操作页地址并收起冲突的视口/元素检查浮层。
+	// 进入 Agent 独占锁定态时，自动把地址栏同步为当前操作页地址并收起冲突的视口/更多/元素检查浮层。
 	firstLockSync := true
 	ui.Watch(func() string {
 		st := stateMemo.Get()
@@ -85,8 +85,9 @@ func (p *Plugin) buildToolbar(
 		if cur != "" {
 			p.setAddrDraft(sessionID, cur)
 		}
-		if p.viewportMenuOpen {
+		if p.viewportMenuOpen || p.moreMenuOpen {
 			p.viewportMenuOpen = false
+			p.moreMenuOpen = false
 			p.bumpOverlay()
 		}
 		if p.inspectActive {
@@ -96,11 +97,24 @@ func (p *Plugin) buildToolbar(
 		}
 	})
 
-	ui.Row().Key("browser-toolbar-"+sessionID).Style(
+	tb := ui.Row().Key("browser-toolbar-"+sessionID).Style(
 		s.Width(s.Fill), s.Height(40), s.NoShrink(true),
 		s.Padding(0, theme.Space8), s.Gap(theme.Space4), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.BorderColor(cur.LineSoft), s.Background(cur.Shell)) }),
-	).Children(func() {
+	)
+	tbSize := tb.Size()
+	compactMemo := ui.NewMemo(func() bool {
+		w := tbSize.Get().Width
+		if w <= 0 {
+			w = initPanelW
+		}
+		return w > 0 && w < browserToolbarCompactThreshold
+	})
+	moreOpenMemo := ui.NewMemo(func() bool {
+		_ = p.overlayRev.Get()
+		return p.moreMenuOpen && compactMemo.Get() && stateMemo.Get().activeTab != nil && !lockedMemo.Get()
+	})
+	tb.Children(func() {
 		action.IconButton(action.IconSpec{
 			Key:        "browser-back-" + sessionID,
 			Icon:       icons.ArrowLeft,
@@ -147,8 +161,16 @@ func (p *Plugin) buildToolbar(
 			},
 		)
 
-		// 地址与书签搜索输入框（Agent 锁定时置灰禁用，防止人工改址打断自动化）。
-		ui.Row().Key("browser-addr-wrap-"+sessionID).Style(s.Grow(1), s.MinWidth(120), s.Align(s.Center)).Children(func() {
+		// 地址与书签搜索输入框（窄面板自动收窄最小宽度避免挤压右侧操作；Agent 锁定时置灰禁用）。
+		ui.Row().Key("browser-addr-wrap-"+sessionID).Style(
+			s.Grow(1), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				if compactMemo.Get() {
+					return s.MinWidth(56)
+				}
+				return s.MinWidth(120)
+			}),
+		).Children(func() {
 			ui.DynamicOn(lockedMemo.Get, func(locked bool) {
 				_, _ = form.TextField(form.TextFieldSpec{
 					BoxKey:      "browser-addr-box-" + sessionID,
@@ -209,90 +231,103 @@ func (p *Plugin) buildToolbar(
 			},
 		)
 
-		action.IconButton(action.IconSpec{
-			Key:        "browser-vp-btn-" + sessionID,
-			Icon:       icons.Monitor,
-			Label:      locFn(locales.Messages.BrowserViewportLabel),
-			Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserViewportLabel()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Ref:        &p.viewportAnchor,
-			Active:     vpOpenMemo.Get,
-			Disabled:   navDisabledFn,
-			OnClick: func() {
-				st := stateMemo.Peek()
-				if st.agentLock.Locked {
-					return
-				}
-				p.viewportMenuOpen = !p.viewportMenuOpen
-				if p.viewportMenuOpen {
-					p.syncCustomViewportDraft(st.curVP)
-				}
-				p.bumpOverlay()
-			},
-		})
-		action.IconButton(action.IconSpec{
-			Key:        "browser-inspect-btn-" + sessionID,
-			Icon:       icons.Telescope,
-			Label:      locFn(locales.Messages.BrowserInspect),
-			Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserInspect()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Active:     inspectActiveMemo.Get,
-			Disabled:   navDisabledFn,
-			OnClick: func() {
-				if stateMemo.Peek().agentLock.Locked {
-					return
-				}
-				p.toggleInspectMode(sessionID, stateMemo.Peek().handle)
-			},
-		})
-		action.IconButton(action.IconSpec{
-			Key:        "browser-devtools-" + sessionID,
-			Icon:       icons.Code2,
-			Label:      locFn(locales.Messages.BrowserDevTools),
-			Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserDevTools()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Disabled:   navDisabledFn,
-			OnClick: func() {
-				if stateMemo.Peek().agentLock.Locked {
-					return
-				}
-				if mp, ok := stateMemo.Peek().handle.(*mygoPage); ok {
-					mp.ToggleDevTools()
-				}
-			},
-		})
-		action.IconButton(action.IconSpec{
-			Key:        "browser-ext-open-" + sessionID,
-			Icon:       icons.ExternalLink,
-			Label:      locFn(locales.Messages.BrowserOpenExternal),
-			Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserOpenExternal()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Disabled:   urlActionDisabledFn,
-			OnClick: func() {
-				st := stateMemo.Peek()
-				if st.agentLock.Locked || st.curURL == "" {
-					return
-				}
-				if _, isLocal, vErr := domain.ValidateOpenURLScheme(st.curURL); vErr != nil || isLocal {
-					p.notifyToast(locNow().BrowserSchemeBlocked(), true)
-					return
-				}
-				if err := mygo.Shell.OpenExternal(st.curURL); err != nil {
-					p.notifyToast(err.Error(), true)
-				}
-			},
+		// 窄面板收纳 4 个次级开发工具进「更多」浮层，宽面板保持直接展开。
+		ui.Show(compactMemo.Get, func() {
+			action.IconButton(action.IconSpec{
+				Key:        "browser-more-btn-" + sessionID,
+				Icon:       icons.MoreHorizontal,
+				Label:      locFn(locales.Messages.CommonMore),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.CommonMore()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Ref:        &p.moreAnchor,
+				Active:     func() bool { return moreOpenMemo.Get() || vpOpenMemo.Get() || inspectActiveMemo.Get() },
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if stateMemo.Peek().agentLock.Locked {
+						return
+					}
+					p.viewportMenuOpen = false
+					p.moreMenuOpen = !p.moreMenuOpen
+					p.bumpOverlay()
+				},
+			})
+		}, func() {
+			action.IconButton(action.IconSpec{
+				Key:        "browser-vp-btn-" + sessionID,
+				Icon:       icons.Monitor,
+				Label:      locFn(locales.Messages.BrowserViewportLabel),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserViewportLabel()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Ref:        &p.viewportAnchor,
+				Active:     vpOpenMemo.Get,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					st := stateMemo.Peek()
+					if st.agentLock.Locked {
+						return
+					}
+					p.viewportMenuOpen = !p.viewportMenuOpen
+					if p.viewportMenuOpen {
+						p.syncCustomViewportDraft(st.curVP)
+					}
+					p.bumpOverlay()
+				},
+			})
+			action.IconButton(action.IconSpec{
+				Key:        "browser-inspect-btn-" + sessionID,
+				Icon:       icons.Telescope,
+				Label:      locFn(locales.Messages.BrowserInspect),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserInspect()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Active:     inspectActiveMemo.Get,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if stateMemo.Peek().agentLock.Locked {
+						return
+					}
+					p.toggleInspectMode(sessionID, stateMemo.Peek().handle)
+				},
+			})
+			action.IconButton(action.IconSpec{
+				Key:        "browser-devtools-" + sessionID,
+				Icon:       icons.Code2,
+				Label:      locFn(locales.Messages.BrowserDevTools),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserDevTools()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if stateMemo.Peek().agentLock.Locked {
+						return
+					}
+					if mp, ok := stateMemo.Peek().handle.(*mygoPage); ok {
+						mp.ToggleDevTools()
+					}
+				},
+			})
+			action.IconButton(action.IconSpec{
+				Key:        "browser-ext-open-" + sessionID,
+				Icon:       icons.ExternalLink,
+				Label:      locFn(locales.Messages.BrowserOpenExternal),
+				Tooltip:    func() string { return lockAwareTip(lockedMemo.Get(), locales.BrowserOpenExternal()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Disabled:   urlActionDisabledFn,
+				OnClick:    func() { p.openExternalFromToolbar(stateMemo.Peek()) },
+			})
 		})
 	})
 
-	ui.Show(vpOpenMemo.Get, func() { p.buildViewportPopover(r, sessionID, stateMemo) })
+	ui.Show(moreOpenMemo.Get, func() { p.buildMoreToolsPopover(sessionID, stateMemo, inspectActiveMemo) })
+	ui.Show(vpOpenMemo.Get, func() { p.buildViewportPopover(r, sessionID, compactMemo, stateMemo) })
 
 	// 地址栏输入与当前 URL 不同且命中书签时，展示轻量书签联想快捷行（锁定期间隐藏）。
 	type suggestKey struct {
@@ -386,15 +421,19 @@ func (p *Plugin) syncCustomViewportDraft(vp domain.ViewportSpec) {
 
 func (p *Plugin) buildViewportPopover(
 	r ui.Reader[theme.Palette],
-	sessionID string, stateMemo *ui.Memo[*browserPanelSnap],
+	sessionID string, compactMemo *ui.Memo[bool], stateMemo *ui.Memo[*browserPanelSnap],
 ) {
 	p.ensureSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
+	anchor := p.viewportAnchor
+	if compactMemo.Peek() && p.moreAnchor.Valid() {
+		anchor = p.moreAnchor
+	}
 	overlay.Popover(overlay.PopoverSpec{
 		Key:          "browser-vp-popover",
-		Anchor:       p.viewportAnchor,
+		Anchor:       anchor,
 		Placement:    overlay.PlacementBottom,
 		Align:        overlay.AlignEnd,
 		Width:        244,
@@ -543,81 +582,4 @@ func (p *Plugin) buildViewportPopover(
 			})
 		},
 	})
-}
-
-func (p *Plugin) consumePendingNewTab(sessionID string) bool {
-	openNew := p.pendingNewTab[sessionID]
-	delete(p.pendingNewTab, sessionID)
-	return openNew
-}
-
-func (p *Plugin) runToolbarNavAction(handle domain.PageHandle, actionName string) {
-	if handle == nil {
-		return
-	}
-	if mp, ok := handle.(*mygoPage); ok {
-		switch actionName {
-		case "back":
-			mp.GoBackNonBlocking()
-		case "forward":
-			mp.GoForwardNonBlocking()
-		case "reload":
-			mp.ReloadNonBlocking()
-		}
-		return
-	}
-	p.runAsyncIfEnabled(func(runCtx context.Context) {
-		ctx, cancel := context.WithTimeout(runCtx, browserAsyncOpTimeout)
-		defer cancel()
-		_, _ = handle.Act(ctx, domain.ActRequest{Action: actionName})
-	})
-}
-
-func (p *Plugin) applyViewportFromUI(sessionID, tabID string, vp domain.ViewportSpec) {
-	info, h, ok := p.mgr.UpdateViewportNonBlocking(sessionID, tabID, vp)
-	if !ok || h == nil {
-		return
-	}
-	norm := info.Viewport
-	p.runAsyncIfEnabled(func(runCtx context.Context) {
-		ctx, cancel := context.WithTimeout(runCtx, browserAsyncOpTimeout)
-		defer cancel()
-		_ = h.SetViewport(ctx, norm)
-	})
-}
-
-func (p *Plugin) navigateFromOmnibox(m locales.Messages, sessionID, cwd, raw string, newTab bool) {
-	dataDir := ""
-	if p.app != nil {
-		dataDir = p.app.DataDir
-	}
-	target, err := domain.ResolveOmniboxInput(raw, p.settings.Get(), domain.PolicyOptions{CWD: cwd, DataDir: dataDir})
-	if err != nil {
-		var sb *domain.SchemeBlockedError
-		if errors.As(err, &sb) {
-			p.notifyToast(m.BrowserSchemeBlocked(), true)
-			return
-		}
-		p.notifyToast(err.Error(), true)
-		return
-	}
-	if _, err := p.openTargetFromUI(sessionID, target, newTab, false); err != nil {
-		p.notifyToast(err.Error(), true)
-	}
-}
-
-func (p *Plugin) toggleInspectMode(sessionID string, handle domain.PageHandle) {
-	next := !p.inspectActive
-	p.inspectActive, p.inspectSession = next, sessionID
-	if !next {
-		p.inspectCard = nil
-		p.stopInspectPoller()
-	}
-	if mp, ok := handle.(*mygoPage); ok {
-		mp.SetInspectMode(next)
-		if next {
-			p.startInspectPoller(sessionID, mp)
-		}
-	}
-	p.bumpInspect()
 }

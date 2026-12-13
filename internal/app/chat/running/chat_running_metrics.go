@@ -86,7 +86,7 @@ type latestCallInfo struct {
 	ok         bool
 }
 
-func observeTurnProgress(run *state.TurnRunMetrics, turnMsgs []*state.ChatMessage, m *state.ChatMessage, now time.Time) {
+func ensureTurnRunIdentity(run *state.TurnRunMetrics, turnMsgs []*state.ChatMessage, m *state.ChatMessage, now time.Time) {
 	if run == nil || m == nil {
 		return
 	}
@@ -113,6 +113,13 @@ func observeTurnProgress(run *state.TurnRunMetrics, turnMsgs []*state.ChatMessag
 	if m.RunStartedAt.IsZero() {
 		m.RunStartedAt = now
 	}
+}
+
+func observeTurnProgress(run *state.TurnRunMetrics, turnMsgs []*state.ChatMessage, m *state.ChatMessage, now time.Time) {
+	if run == nil || m == nil {
+		return
+	}
+	ensureTurnRunIdentity(run, turnMsgs, m, now)
 
 	totalBytes, producedChars, draftChars := replyActiveBytesAndChars(m)
 	stepCount := len(turnMsgs)

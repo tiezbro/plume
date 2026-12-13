@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	chattools "plume/internal/app/chat/tools"
 	chattranscript "plume/internal/app/chat/transcript"
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskonboarding "plume/internal/app/desktop/onboarding"
@@ -546,6 +547,15 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 					})
 				})
 			}
+		})
+		ui.Show(func() bool { return pageMemo.Get().mode != "chat" }, func() {
+			ui.Row().Key("non-chat-approval-float").Style(
+				s.Position(s.Absolute), s.Left(16), s.Right(16), s.Bottom(16), s.ZIndex(35), s.Justify(s.Center),
+			).PassThrough(true).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(680)).PassThrough(true).Children(func() {
+					chattools.BuildNonChatApprovalBanner(&a.App, &a.chat.tools)
+				})
+			})
 		})
 	})
 }

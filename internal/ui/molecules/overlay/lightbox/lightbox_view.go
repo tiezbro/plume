@@ -1,6 +1,7 @@
 // lightbox_view.go 实现 Satin 标杆级单层连续灯箱视图：
 // 同一 Overlay 容器连续承载展开/稳态/回正/回飞全过程（废除三层定时切换），
-// 支持 1× 单击图片本体或暗幕原位回飞关闭、双击 1×↔2×、滚轮缩放、放大态拖拽不误关与同帧显隐零白闪。
+// 支持单击图片本体切换缩放（1×→2×、放大/平移态回正 1×）、单击暗幕原位回飞关闭、
+// 滚轮/触控板与捏合按比例缩放、放大态拖拽不误关与同帧显隐零白闪。
 package lightbox
 
 import (
@@ -17,7 +18,42 @@ import (
 const (
 	dragThresholdPx float32 = 5
 	zoomPoseDur             = 140 * time.Millisecond
+	minZoomScale    float32 = 0.25
+	maxZoomScale    float32 = 5.0
 )
+
+// scrollZoomFactor 将滚轮/触控板滚动事件转换为单帧缩放比例；
+// 忽略触控板松手后的惯性滚动（Momentum）与横向主导的双指划动，避免失控缩放。
+func scrollZoomFactor(ev ui.ScrollEvent) (float32, bool) {
+	if ev.Momentum || ev.DY == 0 {
+		return 1, false
+	}
+	if ev.Precise && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY)) {
+		return 1, false
+	}
+	// 指数映射按 delta 比例缩放：macOS 滚轮一格 DY≈40 DIP → 每格 ≈1.09×；
+	// 触控板精确小 DY 高频事件平滑累积无跳档。单事件 factor 夹在 [0.5, 2] 防御异常大 delta。
+	factor := float32(math.Exp(float64(-ev.DY) * 0.0022))
+	return min(float32(2), max(float32(0.5), factor)), true
+}
+
+// anchoredZoomOffset 计算以窗口坐标 (anchorX, anchorY) 为焦点从 oldScale 缩放到 newScale 时的新平移偏移。
+// 焦点先钳位到当前图片可见边界内，结果偏移亦钳位在放大后图片溢出范围内，防止在暗幕角落缩放时把图甩出视口。
+func anchoredZoomOffset(rest ui.Rect, oldScale, newScale, oldOffX, oldOffY, anchorX, anchorY float32) (float32, float32) {
+	if newScale <= 1.01 || oldScale <= 0 || rest.W <= 0 || rest.H <= 0 {
+		return 0, 0
+	}
+	cx0, cy0 := rest.X+rest.W*0.5, rest.Y+rest.H*0.5
+	halfW, halfH := rest.W*oldScale*0.5, rest.H*oldScale*0.5
+	px := min(oldOffX+halfW, max(oldOffX-halfW, anchorX-cx0))
+	py := min(oldOffY+halfH, max(oldOffY-halfH, anchorY-cy0))
+	ratio := newScale / oldScale
+	newOffX := px - (px-oldOffX)*ratio
+	newOffY := py - (py-oldOffY)*ratio
+	maxOffX := rest.W * (newScale - 1) * 0.5
+	maxOffY := rest.H * (newScale - 1) * 0.5
+	return min(maxOffX, max(-maxOffX, newOffX)), min(maxOffY, max(-maxOffY, newOffY))
+}
 
 var (
 	lbFullAbs  = s.Of(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0))
@@ -61,13 +97,13 @@ type ViewSpec struct {
 	OnRestRectUpdated func(rest ui.Rect)
 	// OnFitScaleChanged 当图片 1× 适配自然像素比例变化时回调（供底部缩放百分比展示）。
 	OnFitScaleChanged func(fitScale float32)
-	// OnRequestClose 在用户单击 1× 图片本体、单击暗幕或按 Esc 时回调。
+	// OnRequestClose 在用户单击暗幕或按 Esc 时回调（单击图片本体只切换缩放，不触发关闭）。
 	OnRequestClose func()
-	// OnSetScale 请求调整缩放倍率（滚轮、双击、快捷键 +/-）。
+	// OnSetScale 请求调整缩放倍率（滚轮/触控板、捏合、单击/双击图片本体、快捷键 +/-）。
 	OnSetScale func(nextScale float32)
 	// OnPanDelta 请求累加平移偏移量（放大态拖拽）。
 	OnPanDelta func(dx, dy float32)
-	// OnResetTransform 请求将缩放与平移复原为 1× 居中态（快捷键 0、双击还原）。
+	// OnResetTransform 请求将缩放与平移复原为 1× 居中态（快捷键 0、单击/双击放大或平移态图片本体）。
 	OnResetTransform func()
 	// OnStepIndex 请求切换上/下一张图片（快捷键 ←/→，delta 为 -1 或 +1）。
 	OnStepIndex func(delta int)
@@ -163,6 +199,9 @@ func buildContinuousOverlay(
 	animX := ui.NewAnimated(ui.Untrack(readOffX), lbPoseSpec)
 	animY := ui.NewAnimated(ui.Untrack(readOffY), lbPoseSpec)
 	animScale := ui.NewAnimated(ui.Untrack(readScale), lbPoseSpec)
+	// instantPose 仅由主线程手势回调置位：触控板捏合、精密滚动与放大拖拽直通 Jump 零滞后，
+	// 单击图片本体、离散滚轮与快捷键/按钮仍保持 140ms EaseOutStrong 丝滑补间。
+	instantPose := false
 
 	type poseSnap struct {
 		x, y, sc float32
@@ -174,7 +213,9 @@ func buildContinuousOverlay(
 		if next == prev {
 			return
 		}
-		if next.reduced {
+		jump := next.reduced || instantPose
+		instantPose = false
+		if jump {
 			animX.Jump(next.x)
 			animY.Jump(next.y)
 			animScale.Jump(next.sc)
@@ -184,6 +225,48 @@ func buildContinuousOverlay(
 		animY.Animate(next.y, lbPoseSpec)
 		animScale.Animate(next.sc, lbPoseSpec)
 	})
+
+	applyAnchoredZoom := func(nextScale, anchorX, anchorY float32, hasAnchor, instant bool) {
+		if spec.OnSetScale == nil || spec.Flight.Animating() {
+			return
+		}
+		oldScale := ui.Untrack(readScale)
+		oldOffX, oldOffY := ui.Untrack(readOffX), ui.Untrack(readOffY)
+		clamped := min(maxZoomScale, max(minZoomScale, nextScale))
+		if instant {
+			instantPose = true
+		}
+		spec.OnSetScale(clamped)
+		if !hasAnchor || spec.OnPanDelta == nil || spec.LastRest == nil {
+			return
+		}
+		if clamped <= 1.01 {
+			// 调用方的 OnSetScale 未必在 1× 以下自动归零偏移，L2 自行确保缩回基准态时居中无残偏。
+			curOffX, curOffY := ui.Untrack(readOffX), ui.Untrack(readOffY)
+			if math.Abs(float64(curOffX)) > 0.25 || math.Abs(float64(curOffY)) > 0.25 {
+				if instant {
+					instantPose = true
+				}
+				spec.OnPanDelta(-curOffX, -curOffY)
+			}
+			return
+		}
+		newOffX, newOffY := anchoredZoomOffset(*spec.LastRest, oldScale, clamped, oldOffX, oldOffY, anchorX, anchorY)
+		dx, dy := newOffX-oldOffX, newOffY-oldOffY
+		if math.Abs(float64(dx)) > 0.25 || math.Abs(float64(dy)) > 0.25 {
+			if instant {
+				instantPose = true
+			}
+			spec.OnPanDelta(dx, dy)
+		}
+	}
+	panInstant := func(dx, dy float32) {
+		if spec.OnPanDelta == nil || spec.Flight.Animating() {
+			return
+		}
+		instantPose = true
+		spec.OnPanDelta(dx, dy)
+	}
 
 	closeReq := func() {
 		if spec.OnRequestClose != nil {
@@ -239,6 +322,21 @@ func buildContinuousOverlay(
 			}
 			dlg.OverlayShortcut(0, ui.KeyLeft, func() { stepIdx(-1) })
 			dlg.OverlayShortcut(0, ui.KeyRight, func() { stepIdx(1) })
+			// 滚轮与触控板捏合绑定在全屏 dlg 上：指针位于图片四周暗幕或缩小时仍全程可缩放，
+			// 且始终消费滚动事件避免穿透到底层对话流。
+			dlg.OnScroll(func(ev ui.ScrollEvent) bool {
+				if factor, ok := scrollZoomFactor(ev); ok {
+					applyAnchoredZoom(ui.Untrack(readScale)*factor, ev.X, ev.Y, true, ev.Precise)
+				}
+				return true
+			})
+			dlg.OnPinch(func(ev ui.Pinch) {
+				if ev.Scale <= 0 {
+					return
+				}
+				factor := min(float32(2), max(float32(0.5), ev.Scale))
+				applyAnchoredZoom(ui.Untrack(readScale)*factor, ev.X, ev.Y, true, true)
+			})
 			dlg.Children(func() {
 				// 透明点击接收层承载暗幕空白区点击关闭（暗幕像素由连续画布层同步绘制，零断层）。
 				hitBg := ui.Box().Key(key + "-backdrop-hit").Style(lbFullAbs)
@@ -248,7 +346,7 @@ func buildContinuousOverlay(
 					c, r, winSize, dprSig, animSig, slideSig,
 					animX, animY, animScale,
 					readIdx, readScale, readOffX, readOffY,
-					spec, closeReq, resetTx,
+					spec, resetTx, applyAnchoredZoom, panInstant,
 				)
 				if spec.RenderChrome != nil {
 					spec.RenderChrome(zoomIn, zoomOut)
@@ -268,7 +366,9 @@ func buildLightboxStage(
 	readIdx func() int,
 	readScale, readOffX, readOffY func() float32,
 	spec ViewSpec,
-	closeReq, resetTx func(),
+	resetTx func(),
+	applyAnchoredZoom func(nextScale, anchorX, anchorY float32, hasAnchor, instant bool),
+	panInstant func(dx, dy float32),
 ) {
 	controlCursor := theme.ControlCursor()
 	key := spec.Key
@@ -305,7 +405,7 @@ func buildLightboxStage(
 				spec.Flight.SetTarget(rect, r.Peek().RCard)
 			}
 		})
-		bindLightboxStagePointer(stage, readScale, readOffX, readOffY, spec, closeReq, resetTx)
+		bindLightboxStagePointer(stage, readScale, readOffX, readOffY, spec, resetTx, applyAnchoredZoom, panInstant)
 		stage.Children(func() {
 			buildLightboxStageMedia(c, r, dprSig, animSig, slideSig, readIdx, maxWVal, maxHVal, maxWFn, maxHFn, spec)
 		})
@@ -316,35 +416,22 @@ func bindLightboxStagePointer(
 	stage ui.Element,
 	readScale, readOffX, readOffY func() float32,
 	spec ViewSpec,
-	closeReq, resetTx func(),
+	resetTx func(),
+	applyAnchoredZoom func(nextScale, anchorX, anchorY float32, hasAnchor, instant bool),
+	panInstant func(dx, dy float32),
 ) {
-	stage.OnScroll(func(ev ui.ScrollEvent) bool {
-		if ev.DY == 0 || spec.OnSetScale == nil {
-			return false
-		}
-		factor := float32(1.08)
-		if ev.DY > 0 {
-			factor = 1 / factor
-		}
-		spec.OnSetScale(ui.Untrack(readScale) * factor)
-		return true
-	})
-
 	var pressing, dragging, dragged bool
 	var downX, downY, lastX, lastY float32
 	stage.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
-			if ev.Button != 0 {
+			if ev.Button != 0 || spec.Flight.Animating() {
 				return
 			}
 			if ev.Clicks >= 2 {
+				// 双击的第二击仅清拖拽态：单击缩放/回正已在第一击 release 完成，
+				// 若第二击 release 再触发切换会相互抵消；双击净效果与单击切换一致。
 				pressing, dragging, dragged = false, false, false
-				if ui.Untrack(readScale) > 1.05 {
-					resetTx()
-				} else if spec.OnSetScale != nil {
-					spec.OnSetScale(2.0)
-				}
 				return
 			}
 			pressing, dragged = true, false
@@ -361,24 +448,26 @@ func bindLightboxStagePointer(
 					dragged = true
 				}
 			}
-			if dragging && spec.OnPanDelta != nil {
+			if dragging {
 				dx, dy := ev.Window.X-lastX, ev.Window.Y-lastY
 				lastX, lastY = ev.Window.X, ev.Window.Y
 				if dx != 0 || dy != 0 {
-					spec.OnPanDelta(dx, dy)
+					panInstant(dx, dy)
 				}
 			}
 		case ui.PointerRelease:
 			wasPress, wasDragged := pressing, dragged
 			pressing, dragging, dragged = false, false, false
-			if !wasPress || wasDragged {
+			if !wasPress || wasDragged || spec.Flight.Animating() {
 				return
 			}
-			// Satin / #013 Q5 交互规范：1× 正常预览态单击图片本体直接原位回飞关闭；
-			// 放大或平移态单击图片不误关（可继续拖拽查看、双击还原或点击暗幕/Esc 先回正再回飞）。
-			if !IsTransformed(ui.Untrack(readScale), ui.Untrack(readOffX), ui.Untrack(readOffY)) {
-				closeReq()
+			// 单击图片本体切换缩放：1× 居中态以点击位置为焦点放大到 2×，放大或平移态回正 1× 居中；
+			// 关闭仅由单击暗幕、Esc 或顶栏关闭按钮触发（单击图片不再关闭）。
+			if IsTransformed(ui.Untrack(readScale), ui.Untrack(readOffX), ui.Untrack(readOffY)) {
+				resetTx()
+				return
 			}
+			applyAnchoredZoom(2.0, ev.Window.X, ev.Window.Y, true, false)
 		case ui.PointerCancel:
 			pressing, dragging, dragged = false, false, false
 		}

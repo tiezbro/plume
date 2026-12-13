@@ -21385,6 +21385,42 @@ func (msgs Messages) AskUserSkipWithDefault(label string) string {
 	return Catalog.Format(msgs.locale, "askUserSkipWithDefault", map[string]any{"label": label})
 }
 
+// AskUserTimeoutDefault says "超时自动按推荐：{label}"
+// in the language the app shows.
+func AskUserTimeoutDefault(label string) string {
+	return i18n.Say(func(l string) string { return In(l).AskUserTimeoutDefault(label) })
+}
+
+// AskUserTimeoutDefault says "超时自动按推荐：{label}"
+// in the language of msgs.
+func (msgs Messages) AskUserTimeoutDefault(label string) string {
+	return Catalog.Format(msgs.locale, "askUserTimeoutDefault", map[string]any{"label": label})
+}
+
+// AskUserTimeoutAuto says "超时将由助手自行继续"
+// in the language the app shows.
+func AskUserTimeoutAuto() string {
+	return i18n.Say(func(l string) string { return In(l).AskUserTimeoutAuto() })
+}
+
+// AskUserTimeoutAuto says "超时将由助手自行继续"
+// in the language of msgs.
+func (msgs Messages) AskUserTimeoutAuto() string {
+	return Catalog.Format(msgs.locale, "askUserTimeoutAuto", nil)
+}
+
+// AskUserJumpButton says "前往回答"
+// in the language the app shows.
+func AskUserJumpButton() string {
+	return i18n.Say(func(l string) string { return In(l).AskUserJumpButton() })
+}
+
+// AskUserJumpButton says "前往回答"
+// in the language of msgs.
+func (msgs Messages) AskUserJumpButton() string {
+	return Catalog.Format(msgs.locale, "askUserJumpButton", nil)
+}
+
 // AskUserSubmitButton says "确认选择"
 // in the language the app shows.
 func AskUserSubmitButton() string {
@@ -25689,13 +25725,13 @@ func (msgs Messages) BrowserReload() string {
 	return Catalog.Format(msgs.locale, "browserReload", nil)
 }
 
-// BrowserAddressPlaceholder says "输入网址、本地 .html 路径或搜索关键词…"
+// BrowserAddressPlaceholder says "搜索或输入网址"
 // in the language the app shows.
 func BrowserAddressPlaceholder() string {
 	return i18n.Say(func(l string) string { return In(l).BrowserAddressPlaceholder() })
 }
 
-// BrowserAddressPlaceholder says "输入网址、本地 .html 路径或搜索关键词…"
+// BrowserAddressPlaceholder says "搜索或输入网址"
 // in the language of msgs.
 func (msgs Messages) BrowserAddressPlaceholder() string {
 	return Catalog.Format(msgs.locale, "browserAddressPlaceholder", nil)

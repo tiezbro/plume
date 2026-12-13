@@ -369,14 +369,17 @@ func BuildInlineTodoCardLive(a *state.App, h *Host, view *state.SessionView, col
 }
 
 // BuildDockedComposerPlanLive 在底部输入框正上方专属停靠区常驻渲染执行/暂停/收起态统一计划卡片（完成后自动平滑消失）。
-// 宽屏右侧独立栏承接计划卡时单帧让位，缩窄或打开右侧面板后无缝回落至此停靠区。
-func BuildDockedComposerPlanLive(a *state.App, h *Host, view *state.SessionView) {
+// 宽屏右侧独立栏承接计划卡或审批/提问浮卡占用输入区上方槽位时单帧让位，关闭或缩窄后无缝回落至此停靠区。
+func BuildDockedComposerPlanLive(a *state.App, h *Host, view *state.SessionView, suppressedFn func() bool) {
 	if a == nil || view == nil {
 		return
 	}
 	renderPane, winSize := a.CurrentWindow().RenderPane, ui.Current().Size()
 	buildTodoSlot(a, h, view, &todoCardMotionState{}, "todo-composer-dock-slot", false, false, true, func() bool {
-		_ = a.Signals.Watch(kit.DomainLayout)
+		_, _ = a.Signals.Watch(kit.DomainLayout), a.Signals.Watch(kit.DomainOverlays)
+		if suppressedFn != nil && suppressedFn() {
+			return false
+		}
 		envState := a.EnvCardStateFor(renderPane)
 		if envState != nil {
 			_ = envState.Version()

@@ -86,7 +86,13 @@ func (a *view) buildRunningIndicatorReactive(
 		if len(turnMsgs) > 0 && turnMsgs[0] != nil {
 			turnKey = turnMsgs[0].Id
 		}
+		run := &fallbackRun
+		if sv != nil {
+			run = &sv.TurnRun
+		}
 		if reqKind, customWait := a.activeHumanRequestWaiting(sid); reqKind != "" {
+			ensureTurnRunIdentity(run, turnMsgs, m, now)
+			run.BeginHumanWait(now)
 			waitText := customWait
 			if waitText == "" {
 				waitText = locales.ChatWaitingApproval()
@@ -99,14 +105,11 @@ func (a *view) buildRunningIndicatorReactive(
 			return runningViewSnap{mode: 0, turnKey: turnKey, waitText: waitText}
 		}
 
-		run := &fallbackRun
-		if sv != nil {
-			run = &sv.TurnRun
-		}
 		turnActive := sv != nil && sv.Cancel != nil
 		if !m.Done {
 			observeTurnProgress(run, turnMsgs, m, now)
 		}
+		run.EndHumanWait(now)
 		activeCalls := TurnRunningCalls(turnMsgs)
 		toolsBusy, retrying := len(activeCalls) > 0, m.Retry != nil
 		answering := RunningRowShouldHide(turnMsgs, m)
@@ -133,7 +136,7 @@ func (a *view) buildRunningIndicatorReactive(
 		if turnStart.IsZero() {
 			turnStart = now
 		}
-		elapsed, awaiting := max(now.Sub(turnStart), 0), !hasDraft
+		elapsed, awaiting := run.ActiveElapsed(turnStart, now), !hasDraft
 		latestCall := latestTurnCall(turnMsgs, sv)
 		freshTool := latestCall.ok && (latestCall.running || (!latestCall.finishedAt.IsZero() && max(now.Sub(latestCall.finishedAt), 0) < runningToolHold))
 		inToolStage := !retrying && (toolsBusy || (freshTool && awaiting))

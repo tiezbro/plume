@@ -115,6 +115,10 @@ func (a *view) chooseThinkingEffortForCurrent(nextEffort llm.ThinkingEffort) {
 
 func (a *view) chooseThinkingEffortForPane(cp *state.ChatPane, nextEffort llm.ThinkingEffort) {
 	targetSID := a.paneSessionID(cp)
+	// 记录用户最近一次显式选择的档位：新会话未显式指定时继承它，实现跨会话记忆。
+	if a.setLastChosenThinkingEffort != nil {
+		a.setLastChosenThinkingEffort(string(nextEffort))
+	}
 	if targetSID == "" {
 		a.composer.DraftThinkingEffort = string(nextEffort)
 		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)

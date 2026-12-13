@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
@@ -438,4 +439,94 @@ func (p *Plugin) runAsyncIfEnabled(fn func(context.Context)) {
 		fn(runCtx)
 		p.requestRepaint()
 	}()
+}
+
+func (p *Plugin) consumePendingNewTab(sessionID string) bool {
+	openNew := p.pendingNewTab[sessionID]
+	delete(p.pendingNewTab, sessionID)
+	return openNew
+}
+
+func (p *Plugin) runToolbarNavAction(handle domain.PageHandle, actionName string) {
+	if handle == nil {
+		return
+	}
+	if mp, ok := handle.(*mygoPage); ok {
+		switch actionName {
+		case "back":
+			mp.GoBackNonBlocking()
+		case "forward":
+			mp.GoForwardNonBlocking()
+		case "reload":
+			mp.ReloadNonBlocking()
+		}
+		return
+	}
+	p.runAsyncIfEnabled(func(runCtx context.Context) {
+		ctx, cancel := context.WithTimeout(runCtx, browserAsyncOpTimeout)
+		defer cancel()
+		_, _ = handle.Act(ctx, domain.ActRequest{Action: actionName})
+	})
+}
+
+func (p *Plugin) applyViewportFromUI(sessionID, tabID string, vp domain.ViewportSpec) {
+	info, h, ok := p.mgr.UpdateViewportNonBlocking(sessionID, tabID, vp)
+	if !ok || h == nil {
+		return
+	}
+	norm := info.Viewport
+	p.runAsyncIfEnabled(func(runCtx context.Context) {
+		ctx, cancel := context.WithTimeout(runCtx, browserAsyncOpTimeout)
+		defer cancel()
+		_ = h.SetViewport(ctx, norm)
+	})
+}
+
+func (p *Plugin) navigateFromOmnibox(m locales.Messages, sessionID, cwd, raw string, newTab bool) {
+	dataDir := ""
+	if p.app != nil {
+		dataDir = p.app.DataDir
+	}
+	target, err := domain.ResolveOmniboxInput(raw, p.settings.Get(), domain.PolicyOptions{CWD: cwd, DataDir: dataDir})
+	if err != nil {
+		var sb *domain.SchemeBlockedError
+		if errors.As(err, &sb) {
+			p.notifyToast(m.BrowserSchemeBlocked(), true)
+			return
+		}
+		p.notifyToast(err.Error(), true)
+		return
+	}
+	if _, err := p.openTargetFromUI(sessionID, target, newTab, false); err != nil {
+		p.notifyToast(err.Error(), true)
+	}
+}
+
+func (p *Plugin) openExternalFromToolbar(st *browserPanelSnap) {
+	if st == nil || st.agentLock.Locked || st.curURL == "" {
+		return
+	}
+	if _, isLocal, vErr := domain.ValidateOpenURLScheme(st.curURL); vErr != nil || isLocal {
+		p.notifyToast(locNow().BrowserSchemeBlocked(), true)
+		return
+	}
+	if err := mygo.Shell.OpenExternal(st.curURL); err != nil {
+		p.notifyToast(err.Error(), true)
+	}
+}
+
+func (p *Plugin) toggleInspectMode(sessionID string, handle domain.PageHandle) {
+	next := !p.inspectActive
+	p.inspectActive, p.inspectSession = next, sessionID
+	if !next {
+		p.inspectCard = nil
+		p.stopInspectPoller()
+	}
+	if mp, ok := handle.(*mygoPage); ok {
+		mp.SetInspectMode(next)
+		if next {
+			p.startInspectPoller(sessionID, mp)
+		}
+	}
+	p.bumpInspect()
 }

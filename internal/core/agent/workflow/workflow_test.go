@@ -93,17 +93,28 @@ func TestAskUserValidationAndReplyChecks(t *testing.T) {
 	if err != nil || status != "" || !strings.Contains(text, "LRU") {
 		t.Fatalf("skip default failed: text=%q status=%q err=%v", text, status, err)
 	}
-	// 取消返回 denied（「已取消」），超时返回 unanswered（「没人回答」），两者均无错误。
+	// 取消返回 denied（「已取消」），超时返回 unanswered：有默认/推荐项时自动回传推荐项，无推荐项时回退「没人回答」。
 	sum, _, status, err = CheckAskReply(in, AskUserReply{Declined: true})
 	if err != nil || status != "denied" || sum != "已取消" {
 		t.Fatalf("declined expected denied/已取消: sum=%q status=%q err=%v", sum, status, err)
 	}
-	sum, _, status, err = CheckAskReply(in, AskUserReply{Expired: true})
-	if err != nil || status != "unanswered" || sum != "没人回答" {
-		t.Fatalf("expired expected unanswered/没人回答: sum=%q status=%q err=%v", sum, status, err)
+	sum, text, status, err = CheckAskReply(in, AskUserReply{Expired: true})
+	if err != nil || status != "unanswered" || sum != "超时未作答（按推荐：LRU）" || !strings.Contains(text, "5 minutes") || !strings.Contains(text, "LRU") {
+		t.Fatalf("expired with default/recommended expected auto-adopt LRU: sum=%q text=%q status=%q err=%v", sum, text, status, err)
+	}
+	recOnlyIn, err := ValidateAskUserInput(AskUserInput{
+		Question: "选哪种压缩算法？",
+		Options:  []AskOption{{Label: "gzip"}, {Label: "zstd", Recommended: true}},
+	})
+	if err != nil {
+		t.Fatalf("recOnlyIn failed: %v", err)
+	}
+	sum, text, status, err = CheckAskReply(recOnlyIn, AskUserReply{Expired: true})
+	if err != nil || status != "unanswered" || sum != "超时未作答（按推荐：zstd）" || !strings.Contains(text, "zstd") {
+		t.Fatalf("expired with recommended only expected auto-adopt zstd: sum=%q text=%q status=%q err=%v", sum, text, status, err)
 	}
 
-	// 多选允许自定义输入。
+	// 多选允许自定义输入（无默认且无推荐项时，超时回退「没人回答」）。
 	multiIn, err := ValidateAskUserInput(AskUserInput{
 		Question:         "勾选目标平台",
 		Options:          []AskOption{{Label: "macOS"}, {Label: "Windows"}},
@@ -112,6 +123,10 @@ func TestAskUserValidationAndReplyChecks(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("multi input failed: %v", err)
+	}
+	sum, text, status, err = CheckAskReply(multiIn, AskUserReply{Expired: true})
+	if err != nil || status != "unanswered" || sum != "没人回答" || !strings.Contains(text, "5 minutes") {
+		t.Fatalf("expired without recommended expected unanswered/没人回答: sum=%q text=%q status=%q err=%v", sum, text, status, err)
 	}
 	_, text, _, err = CheckAskReply(multiIn, AskUserReply{Answer: []any{"macOS", "Linux"}})
 	if err != nil || !strings.Contains(text, "macOS, Linux") {
