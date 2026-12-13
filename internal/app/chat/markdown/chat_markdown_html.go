@@ -19,6 +19,8 @@ import (
 // buildMarkdownDetails 对单块完整闭合的 <details>...</details> HTMLBlock 渲染轻量折叠卡片
 // （对齐旧 Plume Disclosure variant="framed"）。被空行拆分成多块的片段返回 false 交由默认渲染。
 func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *markdown.Options, msgID int, sessionID, paneID string) bool {
+	controlCursor := theme.ControlCursor()
+
 	b := d.Block(blockIdx)
 	raw := strings.TrimRight(d.Lines(blockIdx), "\n")
 	summary, body, defaultOpen, ok := ParseDetailsHTML(raw)
@@ -60,7 +62,7 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 	)
 	card.Children(func() {
 		hdr := ui.ButtonBase().Key("mddetails-hdr-"+detailsKey).Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Gap(6), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Padding(8, 12), s.Gap(6), s.Align(s.Center), s.Cursor(controlCursor),
 		).Label(headerLabelFn).Expanded(open).OnHover(hovered.Set)
 		hdr.Children(func() {
 			anim.RotatingChevron(open, 13, arrowCol.Get, 0, a.ReduceMotion())

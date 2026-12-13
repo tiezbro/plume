@@ -281,6 +281,8 @@ func buildCatalogCardFrame(
 	r ui.Reader[theme.Palette], item coremarket.Entry,
 	logo *ui.Bitmap, otherLabel string, cb CatalogCallbacks, renderAction func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	card := ui.Row().Key("market-card-"+item.ID).Style(
@@ -293,7 +295,7 @@ func buildCatalogCardFrame(
 		BuildEntryIcon(item.Name, logo, 40, r.Peek().RBtn, false)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.MinHeight(26)).Children(func() {
-				titleBtn := ui.ButtonBase().Key("market-card-open-"+item.ID).Style(s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer)).Label(item.Name)
+				titleBtn := ui.ButtonBase().Key("market-card-open-"+item.ID).Style(s.Grow(1), s.MinWidth(0), s.Cursor(controlCursor)).Label(item.Name)
 				titleBtn.OnClick(func() {
 					if cb.OnOpenDetail != nil {
 						cb.OnOpenDetail(item)
@@ -305,7 +307,7 @@ func buildCatalogCardFrame(
 				renderAction()
 			})
 			rawDesc := strings.TrimSpace(item.Description)
-			descBtn := ui.ButtonBase().Key("market-card-desc-"+item.ID).Style(s.Width(s.Fill), s.Cursor(s.CursorPointer)).Label(item.Name)
+			descBtn := ui.ButtonBase().Key("market-card-desc-"+item.ID).Style(s.Width(s.Fill), s.Cursor(controlCursor)).Label(item.Name)
 			descBtn.OnClick(func() {
 				if cb.OnOpenDetail != nil {
 					cb.OnOpenDetail(item)

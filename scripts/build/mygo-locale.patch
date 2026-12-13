@@ -1,0 +1,78 @@
+--- a/internal/i18nlink/i18nlink.go
++++ b/internal/i18nlink/i18nlink.go
+@@ -23,3 +23,14 @@
+ var LocaleReads atomic.Uint64
+-
++
++// 应用启动后只有原生 UI 线程参与语言订阅。无头测试用 Tester 自己的执行协程。
++var UIThread atomic.Pointer[func() bool]
++var TestUIThread func() bool
++
++func OnUIThread() bool {
++	if check := UIThread.Load(); check != nil {
++		return (*check)()
++	}
++	return TestUIThread == nil || TestUIThread()
++}
++
+ // Translated is set once the app registered a catalog, whose language may
+--- a/locale.go
++++ b/locale.go
+@@ -135,3 +135,5 @@
+ func (a *Application) Locale() string {
+-	i18nlink.LocaleReads.Add(1)
++	if i18nlink.OnUIThread() {
++		i18nlink.LocaleReads.Add(1)
++	}
+ 	if s := locales.shown.Load(); s != nil {
+@@ -337,2 +339,4 @@
+ func (a *Application) startLocale() {
++	check := isMainThread
++	i18nlink.UIThread.Store(&check)
+ 	locales.mu.Lock()
+--- a/i18n/catalog.go
++++ b/i18n/catalog.go
+@@ -462,3 +462,9 @@
+ func Locale() string {
+-	i18nlink.LocaleReads.Add(1)
++	if i18nlink.OnUIThread() {
++		i18nlink.LocaleReads.Add(1)
++	}
++	return currentLanguage()
++}
++
++func currentLanguage() string {
+ 	if l := i18nlink.TesterLocale.Load(); l != nil {
+@@ -479,5 +485,9 @@
+ func Say(say func(locale string) string) string {
+-	s := say(Locale())
++	if !i18nlink.OnUIThread() {
++		return say(currentLanguage())
++	}
++	at := i18nlink.LocaleReads.Add(1)
++	s := say(currentLanguage())
+ 	if h := i18nlink.Said.Load(); h != nil {
+-		(*h)(s, i18nlink.LocaleReads.Load(), say)
++		(*h)(s, at, say)
+ 	}
+--- a/ui/tester_turn.go
++++ b/ui/tester_turn.go
+@@ -6,2 +6,4 @@
+ 	"sync"
++
++	"github.com/egoist/mygo/internal/i18nlink"
+ )
+@@ -97,3 +99,12 @@
+ }
+-
++
++func init() {
++	i18nlink.TestUIThread = func() bool {
++		b := &testersBusy
++		b.mu.Lock()
++		defer b.mu.Unlock()
++		return b.g == 0 || b.g == goroutineID(b.stack[:])
++	}
++}
++
+ // testerBusy marks a Tester's frame as under way, and returns the

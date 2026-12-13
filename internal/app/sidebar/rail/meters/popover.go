@@ -221,7 +221,7 @@ func (a *view) buildRailMeterPopoverHeader(r ui.Reader[theme.Palette], item stat
 
 func (a *view) buildRailMeterHeaderIconBtn(r ui.Reader[theme.Palette], key string, label func() string, icon *ui.SVG, onClick func()) {
 	btn := ui.ButtonBase().Key(key).Style(
-		s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),

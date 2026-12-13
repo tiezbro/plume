@@ -26,6 +26,7 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	mcpstore "plume/internal/core/agent/runtime/mcp/store"
 	"plume/internal/core/commands"
 	"plume/internal/core/providers"
 	"plume/internal/core/session"
@@ -75,6 +76,21 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		return func() {}
 	}
 	rt := a.RT
+	if rt != nil && rt.Ext != nil {
+		rt.Ext.DynamicMCPServers = pluginRT.DynamicMCPServers
+		if rt.Ext.ExtBundle != nil && rt.Ext.ExtBundle.MCP != nil {
+			rt.Ext.ExtBundle.MCP.SetPluginTransportFactory(pluginRT.PluginMCPTransport)
+		}
+		rt.Ext.PluginMCPDirs = func() []mcpstore.PluginDir {
+			var dirs []mcpstore.PluginDir
+			for _, entry := range pluginRT.CatalogSnapshot() {
+				if entry.Status == "enabled" {
+					dirs = append(dirs, mcpstore.PluginDir{Name: entry.ID, Dir: entry.Dir})
+				}
+			}
+			return dirs
+		}
+	}
 	extUI := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: a.pluginUIMgr, Surfaces: a.PluginSurfaces, WindowFn: a.mainWin.Load, CatalogVersionFn: pluginRT.CatalogVersion,
 		CatalogFn: func() (out []pluginui.ExternalSlotEntry) {
@@ -98,7 +114,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		extUI.InvalidateCatalogCache()
 		if rt != nil {
 			rt.Dispatch(func() {
-				turnhost.InvalidateExtensionsHubCache(&a.App)
+				turnhost.SyncMCPServersForApp(&a.App, false)
 				a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings)
 			})
 		}

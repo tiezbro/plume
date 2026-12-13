@@ -409,6 +409,16 @@ func floatingDockBottom(floating bool, height *ui.Signal[float32], extra, fallba
 	return s.Bottom(func() s.Length { return s.Px(max(0, height.Get()) + extra) })
 }
 
+func transcriptScrollbarBottomInset(floating bool, measured float32) float32 {
+	if !floating {
+		return 10
+	}
+	if measured <= 0.5 {
+		measured = initialDockHeight
+	}
+	return measured
+}
+
 func transcriptBottomPadding(floating bool, effective, measured, viewport float32) float32 {
 	inset := transcriptBottomInset
 	if floating {

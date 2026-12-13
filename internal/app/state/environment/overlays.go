@@ -120,6 +120,8 @@ func buildOpenInPopover(m locales.Messages, st *State, host Host) {
 }
 
 func buildSectionsPopover(m locales.Messages, st *State, host Host, sections []SectionSnapshot) {
+	controlCursor := theme.ControlCursor()
+
 	catalog := MenuCatalog(sections)
 	if len(catalog) == 0 {
 		ui.Current().Post(func() {
@@ -167,7 +169,7 @@ func buildSectionsPopover(m locales.Messages, st *State, host Host, sections []S
 					return len(host.currentPrefs().Hidden) > 0 && host.OnSavePrefs != nil
 				}, func() {
 					resetBtn := ui.ButtonBase().Key("env-sec-show-all").Label(showAllText).Style(
-						s.Height(20), s.Padding(0, theme.Space4), s.Cursor(s.CursorPointer), s.Align(s.Center),
+						s.Height(20), s.Padding(0, theme.Space4), s.Cursor(controlCursor), s.Align(s.Center),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RSM), s.Background(s.Transparent),
@@ -225,7 +227,7 @@ func buildBitmapMenuItem(key, title string, bmp *ui.Bitmap, selected bool, onCli
 	r := theme.Reader()
 	btn := ui.ButtonBase().Key(key).Style(
 		s.Width(s.Fill), s.Height(overlay.PopoverMenuRowH),
-		s.Padding(0, theme.Space8), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Padding(0, theme.Space8), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(

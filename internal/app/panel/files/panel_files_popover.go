@@ -132,6 +132,8 @@ func relInsideRoot(root, cleanPath, canonPath string) (string, bool) {
 
 // buildPreviewFileTree 渲染预览顶栏下拉 Popover 内的紧凑文件树（顶部搜索已由 PopoverSpec.Header 承载，此处独占唯一滚动区）。
 func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string)) {
+	controlCursor := theme.ControlCursor()
+
 	if st == nil {
 		return
 	}
@@ -230,7 +232,7 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 						Role(ui.RoleTreeItem).Label(n.Name).
 						Style(
 							s.Width(s.Fill), s.Height(26),
-							s.Padding(0, 6, 0, 8+14*float32(r.Depth)), s.Align(s.Center), s.Cursor(s.CursorPointer),
+							s.Padding(0, 6, 0, 8+14*float32(r.Depth)), s.Align(s.Center), s.Cursor(controlCursor),
 							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 								baseBg := s.Transparent
 								if isCurrent {
@@ -310,7 +312,7 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 				listEl.TrackScroll(scrollSt).Scrollbars(false).Role(ui.RoleTree)
 				layout.AttachNativeListPhysics(keyPrefix+"-list", popTreeWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				})
 			})
 		})
@@ -324,6 +326,8 @@ func (a *view) buildEmbeddedFileSearchResults(
 	isSameOpenPath func(string) bool,
 	onPick func(path string),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	modeFn := func() searchViewMode {
 		_ = panelRev.Get()
@@ -359,7 +363,7 @@ func (a *view) buildEmbeddedFileSearchResults(
 				listEl := ui.List(hitsMemo, func(hit state.FileSearchHit) string { return hit.Path }, func(hit state.FileSearchHit, _ ui.ListRow) {
 					same := isSameOpenPath(hit.Path)
 					row := ui.ButtonBase().Key(fmt.Sprintf("%s-hit-%s", keyPrefix, hit.Path)).Label(hit.Rel).Style(
-						s.Width(s.Fill), s.Height(26), s.Padding(0, 8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+						s.Width(s.Fill), s.Height(26), s.Padding(0, 8), s.Align(s.Center), s.Cursor(controlCursor),
 						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 							baseBg := s.Transparent
 							if same {
@@ -386,7 +390,7 @@ func (a *view) buildEmbeddedFileSearchResults(
 				listEl.TrackScroll(scrollSt).Scrollbars(false)
 				layout.AttachNativeListPhysics(keyPrefix+"-search-list", popSearchWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				})
 			})
 		}

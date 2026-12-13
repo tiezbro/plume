@@ -18,6 +18,7 @@ import (
 	"plume/internal/core/agent/prompt"
 	"plume/internal/core/agent/runtime/bgjobs"
 	corediag "plume/internal/core/agent/runtime/diagnostics"
+	mcpstore "plume/internal/core/agent/runtime/mcp/store"
 	"plume/internal/core/agent/runtime/wakeups"
 	toolsext "plume/internal/core/agent/tools/ext"
 	"plume/internal/core/commands/market"
@@ -468,6 +469,8 @@ func (c *CollabHub) Close() {
 // ExtensionHub 聚合后台任务、定时唤醒、仓库脚本/工作树、扩展包、插件市场与插件注册表。
 type ExtensionHub struct {
 	Plugins            *stateplugins.Registry
+	PluginMCPDirs      func() []mcpstore.PluginDir
+	DynamicMCPServers  func() []mcpstore.ServerConfig
 	BgJobs             *bgjobs.Manager
 	Wakeups            *wakeups.Manager
 	Scripts            *corescripts.Store
@@ -547,7 +550,8 @@ func (r *Runtime) ensureUI() *UIDispatcher {
 
 // NewRuntime 一次性创建并初始化 UI 派发器、数据写队列、协作协调器与扩展子域句柄。
 func NewRuntime(opts RuntimeOptions) *Runtime {
-	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	lifeCtx, cancelLife := context.WithCancelCause(context.Background())
+	lifeCancel := func() { cancelLife(agent.ErrTurnInterrupted) }
 
 	data := &DataHub{
 		DataDir:       opts.DataDir,

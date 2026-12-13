@@ -137,7 +137,7 @@ func buildBrandRail(rc *pickerRenderCtx, housesMemo *ui.Memo[[]kit.ModelBrand], 
 func buildRailButton(r ui.Reader[theme.Palette], st *State, key string, labelFn func() string, isActive func() bool, icon func(), onPress func()) {
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.When(isActive, s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 		}),
@@ -167,7 +167,7 @@ func buildSectionHead(rc *pickerRenderCtx, row visibleRow) {
 	head := ui.ButtonBase().Key(row.key).Group().Style(
 		s.Width(s.Fill), s.Height(pickerSectionHeadH),
 		s.Padding(0, 8), s.Gap(6), s.Align(s.Center),
-		s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
@@ -232,7 +232,7 @@ func buildSpecialRow(rc *pickerRenderCtx, row visibleRow) {
 	hovered := ui.NewSignal(false)
 	attrs := []s.Attr{
 		s.Width(s.Fill), s.Height(pickerRowHeight),
-		s.Padding(0, 10, 0, 8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Padding(0, 10, 0, 8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			useAct := rc.searchable || st.keyedSig.Get()
@@ -304,7 +304,7 @@ func buildModelRow(rc *pickerRenderCtx, row visibleRow) {
 	hovered := ui.NewSignal(false)
 	attrs := []s.Attr{
 		s.Width(s.Fill), s.Height(pickerRowHeight),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			useAct := rc.searchable || st.keyedSig.Get()

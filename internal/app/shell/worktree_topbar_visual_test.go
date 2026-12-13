@@ -171,7 +171,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	wtPlugin := rawPlugin.(*vcsworktree.Plugin)
 	wtSID := "wt-sess-12345678"
 	h.app.Sessions = []session.Summary{{ID: wtSID, ProjectID: proj.ID, CWD: repo, Title: "Worktree demo"}}
-	wtCWD, err := wtPlugin.PrepareSessionWorktreeBeforeSend(wtSID, proj.ID, repo)
+	wtCWD, err := wtPlugin.PrepareSessionWorktreeBeforeSend(t.Context(), wtSID, proj.ID, repo)
 	if err != nil || wtCWD == "" || wtCWD == repo {
 		t.Fatalf("首轮建树失败：cwd=%q err=%v", wtCWD, err)
 	}

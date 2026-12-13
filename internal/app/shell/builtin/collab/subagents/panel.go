@@ -105,6 +105,7 @@ func (p *Plugin) BuildPanelBody(m locales.Messages, req stateplugins.PanelBodyRe
 		return len(listTasks()) > 0
 	})
 
+	lastSelectedID := ""
 	ui.Column().Key(fmt.Sprintf("subagents-panel-%d-%s", req.TabID, req.SessionID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(palShell(r)), s.Overflow(s.Clip),
 	).Children(func() {
@@ -120,7 +121,8 @@ func (p *Plugin) BuildPanelBody(m locales.Messages, req stateplugins.PanelBodyRe
 			return panelBodyKey{empty: true}
 		}, func(bk panelBodyKey) {
 			if p.enabled.Load() {
-				p.buildPanelBodyFlow(r, readMsg, req, bk, watchRev, listTasks)
+				p.buildPanelBodyFlow(r, readMsg, req, bk, watchRev, listTasks, lastSelectedID != "" && lastSelectedID != bk.selectedID)
+				lastSelectedID = bk.selectedID
 			}
 		})
 	})
@@ -140,7 +142,7 @@ func buildCenteredEmptyState(key, title, subtitle string) {
 
 func (p *Plugin) buildPanelBodyFlow(
 	r ui.Reader[theme.Palette], readMsg func() msgBundle, req stateplugins.PanelBodyReq,
-	bk panelBodyKey, watchRev func() [3]uint64, listTasks func() []domain.TaskRecord,
+	bk panelBodyKey, watchRev func() [3]uint64, listTasks func() []domain.TaskRecord, animateSelection bool,
 ) {
 	msg := ui.Untrack(readMsg)
 	if bk.empty {
@@ -218,7 +220,7 @@ func (p *Plugin) buildPanelBodyFlow(
 	// 与顶栏 AI Mascot 420ms 融合节奏统一：切换智能体时正文以 140ms 轻柔淡入（ReduceMotion 瞬切），零硬切割裂感。
 	reduced := ui.Untrack(p.reducedReader(r))
 	flowWrap := ui.Column().Key(fmt.Sprintf("subagents-body-%d-%s", req.TabID, selected.ID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
-	if !reduced {
+	if animateSelection && !reduced {
 		fadeSpec := ui.Animation{Duration: 140 * time.Millisecond, Ease: theme.EasePlumeOut}
 		op := ui.NewAnimated(0, fadeSpec)
 		op.Animate(1, fadeSpec)

@@ -32,6 +32,8 @@ func (p *Plugin) MatchToolCard(req stateplugins.ToolCardReq) bool {
 
 // BuildToolCard 渲染 ReviewBriefCard：展示审阅简报背景、关注点、涉及文件数与已批准计划标签，并支持一键打开右侧预览。
 func (p *Plugin) BuildToolCard(m locales.Messages, req stateplugins.ToolCardReq) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	readT := readTextForUI(currentUIContext(), m)
 	det := parseBriefDetails(req)
@@ -146,7 +148,7 @@ func (p *Plugin) BuildToolCard(m locales.Messages, req stateplugins.ToolCardReq)
 				faintCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 				link := ui.ButtonBase().Key(cardKey+"-path-link").Style(
 					s.Width(s.Fill), s.Padding(theme.Space4, theme.Space6),
-					s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+					s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(
 							s.Radius(cur.RSM),

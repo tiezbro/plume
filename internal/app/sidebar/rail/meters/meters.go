@@ -333,7 +333,7 @@ func (a *view) buildRailMeterButton(r ui.Reader[theme.Palette], item state.RailM
 
 	btn := ui.ButtonBase().Key("rail-meter-"+item.ID).Style(
 		s.Width(size), s.Height(size), s.Radius(radius), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
-		s.Cursor(s.CursorPointer),
+		s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			_ = a.signals.Watch(kit.DomainOverlays)
 			bg := s.Transparent

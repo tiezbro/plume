@@ -156,6 +156,9 @@ func WrapTurnOnlyApprover(caps pluginapi.EngineCapabilities, tightened bool, bas
 func ResolveStopOutcome(ctx context.Context, res pluginapi.EngineTurnResult, runErr error) (string, session.TurnStopReason, string, error) {
 	switch {
 	case ctx.Err() != nil && (runErr == nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)):
+		if errors.Is(context.Cause(ctx), agent.ErrTurnInterrupted) {
+			return llm.StopAborted, session.StopReasonInterrupted, "", nil
+		}
 		return llm.StopAborted, session.StopReasonAborted, "", nil
 	case runErr != nil:
 		return llm.StopError, session.StopReasonError, runErr.Error(), runErr
@@ -301,7 +304,11 @@ func PersistMidTurnDeliveryMessage(ctx context.Context, store *session.Store, se
 		MidTurn:   true,
 		Timestamp: time.Now().UnixMilli(),
 	}
-	seq, err := store.AppendRecord(context.WithoutCancel(ctx), sessionID, session.Record{Message: msg, Delivery: meta})
+	record := session.Record{Message: msg, Delivery: meta}
+	if meta != nil {
+		record.FromPlugin = meta.FromPlugin
+	}
+	seq, err := store.AppendRecord(context.WithoutCancel(ctx), sessionID, record)
 	if err != nil {
 		log.Printf("plume: persist mid-turn engine delivery for %q failed: %v", sessionID, err)
 		return -1

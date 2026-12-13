@@ -87,8 +87,8 @@ check-full: ## 强制无缓存 + 必跑离线 SDK 反例的完整 CI 等价校�
 	PLUME_CHECK_FULL=1 PLUME_NO_CACHE=1 bash scripts/ci/check.sh
 
 test: ## L2 双模块无头单元测试（并发且启用 Go 测试缓存，未改包秒过）
-	@(cd pkg && CGO_ENABLED=0 go test ./...) & p1=$$!; \
-	CGO_ENABLED=0 go test ./... & p2=$$!; \
+	@(cd pkg && CGO_ENABLED=0 go test -trimpath=false ./...) & p1=$$!; \
+	CGO_ENABLED=0 python3 scripts/build/mygo_locale.py go test -trimpath=false -tags=plume_mygo ./... & p2=$$!; \
 	rc=0; wait $$p1 || rc=1; wait $$p2 || rc=1; exit $$rc
 
 test-nocache: ## 双模块无缓存全量无头单元测试（shell 多进程分片并发）
@@ -111,14 +111,13 @@ optimize-assets: ## 无损压缩全仓内嵌 PNG/SVG 并同步生成确定性 mo
 	python3 scripts/build/optimize_assets.py
 
 build: optimize-assets ## 构建当前平台原生桌面安装包并执行 dylib strip 与重签名（跳过 DMG）
-	GOFLAGS="" go tool mygo build -skip-dmg
-	bash scripts/build/slim_macos_app.sh
+	bash scripts/build/build_desktop.sh
 
 build-plugin-cli: ## 构建当前平台纯 Go 开发者命令行工具 plume-plugin
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o build/plume-plugin ./internal/plugin/cli/plume-plugin
 
 dev: ## 启动本地开发模式桌面端
-	GOFLAGS="" go tool mygo dev
+	GOFLAGS="" python3 scripts/build/mygo_locale.py go tool mygo dev
 
 trim-cache: ## 安全裁剪超限 Go 构建缓存与过期 TMPDIR/go-build*（保留近 2 小时热缓存）
 	python3 scripts/ci/lib/trim_go_cache.py --force --verbose

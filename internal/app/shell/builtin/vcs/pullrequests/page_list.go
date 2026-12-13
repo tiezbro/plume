@@ -78,7 +78,7 @@ func (p *Plugin) BuildRailPageSidebar(_ locales.Messages, req stateplugins.PageS
 			return 0
 		}
 		layout.NativeScroll(kp+"pr-list-scroll", scroll, layout.NativeScrollOptions{
-			TopInset: 4, BottomInset: 4,
+			TopInset: 4, BottomInset: func() float32 { return 4 },
 			OnScrollElement: func(sc ui.Element) {
 				scrollEl = sc
 				edgefade.AttachVerticalScroll(sc, scroll, 14, 22)
@@ -137,7 +137,7 @@ func sidebarCapsuleAttr(cur theme.Palette, disabled bool) s.Attr {
 func (p *Plugin) buildAddAccountCapsule(r ui.Reader[theme.Palette], kp string, reducedFn func() bool) {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	row := ui.ButtonBase().Key(kp+"pr-add-account-btn").Group().Style(
-		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Cursor(s.CursorPointer), s.TextColor(ink),
+		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Cursor(theme.ControlCursor()), s.TextColor(ink),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return sidebarCapsuleAttr(cur, false) }),
 		prPressAttr(r, reducedFn),
 	).Label(prLocFn(locales.Messages.PrEmptyAddAccount))
@@ -151,6 +151,8 @@ func (p *Plugin) buildAddAccountCapsule(r ui.Reader[theme.Palette], kp string, r
 }
 
 func (p *Plugin) buildSidebarTopActionRow(r ui.Reader[theme.Palette], kp string, reducedFn func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	refreshingMemo := p.pageRevBoolMemo(func() bool { return p.refreshing.Load() })
 	fgFn := func() s.Color {
 		cur := r.Get()
@@ -168,7 +170,7 @@ func (p *Plugin) buildSidebarTopActionRow(r ui.Reader[theme.Palette], kp string,
 
 	ui.Row().Key(kp+"pr-sidebar-top-row").Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		refBtn := ui.ButtonBase().Key(kp+"pr-refresh-btn").Group().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0, 10), s.Cursor(s.CursorPointer), s.TextColor(fgFn),
+			s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0, 10), s.Cursor(controlCursor), s.TextColor(fgFn),
 			s.Dynamic(func() s.Attr {
 				return sidebarCapsuleAttr(r.Get(), refreshingMemo.Get())
 			}),
@@ -191,7 +193,7 @@ func (p *Plugin) buildSidebarTopActionRow(r ui.Reader[theme.Palette], kp string,
 		})
 
 		setBtn := ui.ButtonBase().Key(kp+"pr-settings-btn").Group().Style(
-			s.Width(32), s.Height(32), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+			s.Width(32), s.Height(32), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(controlCursor),
 			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Icon })),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return sidebarCapsuleAttr(cur, false) }),
 			prPressAttr(r, reducedFn),
@@ -252,6 +254,8 @@ func (p *Plugin) buildSidebarSearchBox(r ui.Reader[theme.Palette], kp string) {
 }
 
 func (p *Plugin) buildSidebarFilterBar(r ui.Reader[theme.Palette], kp string, reducedFn func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	items := []struct {
 		id  string
 		lbl func(locales.Messages) string
@@ -273,7 +277,7 @@ func (p *Plugin) buildSidebarFilterBar(r ui.Reader[theme.Palette], kp string, re
 			})
 			labelFn := prLocFn(f.lbl)
 			btn := ui.ButtonBase().Key(kp+"pr-filter-"+f.id).Group().Style(
-				s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 				s.Dynamic(func() s.Attr {
 					cur, act := r.Get(), activeMemo.Get()
 					bg := cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))
@@ -311,6 +315,8 @@ func (p *Plugin) buildPRGroupSection(
 	listSnapMemo *ui.Memo[*prListSnap], req stateplugins.PageSidebarReq,
 	scroll *ui.ScrollState, scrollTopY func() float32, reducedFn func() bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	searchingMemo := ui.NewMemo(func() bool { return strings.TrimSpace(p.filterQuerySig.Get()) != "" })
 	openMemo := p.pageRevBoolMemo(func() bool { return searchingMemo.Get() || !p.groupCollapsed[group] })
 	keysMemo := ui.NewMemoFunc(func() []string {
@@ -370,7 +376,7 @@ func (p *Plugin) buildPRGroupSection(
 		hdrBox = ui.Box().Key("box-" + secKey).Ref(&hdrBox).Style(hdrAttrs...).OnHover(hdrHoverSig.Set)
 		hdrBox.Children(func() {
 			hdr := ui.ButtonBase().Key(secKey).Group().Style(
-				s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Cursor(s.CursorPointer),
+				s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
 			).Expanded(openMemo.Get).Label(titleFn)
 			hdr.Children(func() {

@@ -141,7 +141,7 @@ func (p *Plugin) BuildRailPage(m locales.Messages, pageID string, width, height 
 		album.Children(func() {
 			layout.NativeScroll("gallery-scroll", kit.EnsureScroll(&p.galleryScroll), layout.NativeScrollOptions{
 				TopInset:    6,
-				BottomInset: 6,
+				BottomInset: func() float32 { return 6 },
 			}, func() {
 				ui.Column().Key("gallery-center").Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 					ui.Column().Key("gallery-content").Style(

@@ -168,7 +168,7 @@ func (p *Plugin) buildPRDiffSection(
 
 		layout.NativeScroll("pr-code-scroll-"+prKey, kit.EnsureScroll(&p.codeScroll), layout.NativeScrollOptions{
 			TopInset:    2,
-			BottomInset: 10,
+			BottomInset: func() float32 { return 10 },
 		}, func() {
 			ui.Column().Key("pr-code-body-"+prKey).Style(s.Width(s.Fill), s.Padding(0, theme.Space8, theme.Space16, theme.Space8)).Children(func() {
 				for idx, file := range diff.Files {

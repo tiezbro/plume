@@ -4,12 +4,12 @@ package scripts
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"plume/internal/core/agent/runtime/bgjobs"
+	"plume/internal/infra/locales"
 )
 
 // StopOnArchiveTag 标记勾选「归档会话时停止」的项目脚本所启动的独立终端标签。
@@ -133,44 +133,32 @@ func (r *DefaultWorktreeInitRunner) RunWorktreeInit(ctx context.Context, req Wor
 		defer onState(SetupBarState{Active: false, SessionID: req.SessionID})
 	}
 
+	out := WorktreeInitOutcome{Started: true, Waited: true, TabID: res.TabID}
 	if res.Completion == nil {
-		return WorktreeInitOutcome{
-			Started:   true,
-			Waited:    true,
-			TabID:     res.TabID,
-			NoticeLvl: "warning",
-			NoticeMsg: fmt.Sprintf("Worktree setup script %q ended without an exit code.", script.Name),
-		}, nil
+		out.NoticeLvl = "error"
+		out.NoticeMsg = locales.ScriptsSetupMissingCode(script.Name)
+		return out, errors.New(out.NoticeMsg)
 	}
-
 	select {
 	case done := <-res.Completion:
-		out := WorktreeInitOutcome{
-			Started:  true,
-			Waited:   true,
-			TabID:    res.TabID,
-			ExitCode: done.ExitCode,
-			HasCode:  done.HasCode,
+		if ctx.Err() != nil {
+			return out, ctx.Err()
 		}
-		if done.Err != nil {
-			out.NoticeLvl = "error"
-			out.NoticeMsg = fmt.Sprintf("Worktree setup script %q failed: %v", script.Name, done.Err)
-			return out, done.Err
-		}
-		if !done.HasCode {
-			if ctx.Err() == nil {
-				out.NoticeLvl = "warning"
-				out.NoticeMsg = fmt.Sprintf("Worktree setup script %q stopped before reporting an exit code.", script.Name)
-			}
+		out.ExitCode, out.HasCode = done.ExitCode, done.HasCode
+		switch {
+		case done.Err != nil:
+			out.NoticeMsg = locales.ScriptsSetupFailed(script.Name, done.Err.Error())
+		case !done.HasCode:
+			out.NoticeMsg = locales.ScriptsSetupMissingCode(script.Name)
+		case done.ExitCode != 0:
+			out.NoticeMsg = locales.ScriptsSetupExitError(script.Name, done.ExitCode)
+		default:
 			return out, nil
 		}
-		if done.ExitCode != 0 {
-			out.NoticeLvl = "error"
-			out.NoticeMsg = fmt.Sprintf("Worktree setup script %q exited with code %d.", script.Name, done.ExitCode)
-		}
-		return out, nil
+		out.NoticeLvl = "error"
+		return out, locales.Wrap(out.NoticeMsg, done.Err)
 	case <-ctx.Done():
-		return WorktreeInitOutcome{Started: true, Waited: true, TabID: res.TabID}, ctx.Err()
+		return out, ctx.Err()
 	}
 }
 

@@ -23,6 +23,8 @@ const choiceSettleMS int64 = 1000
 // tryBuildChoicesBlock 尝试将顶层助手正文中的 ```choices 围栏块渲染为交互决策选择卡；
 // 返回 true 表示已接管（含流式隐藏、已关闭隐藏、已打字取代移除或正常渲染），返回 false 表示非顶层助手正文。
 func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID string) bool {
+	controlCursor := theme.ControlCursor()
+
 	if !strings.EqualFold(strings.TrimSpace(b.Language), "choices") {
 		return false
 	}
@@ -205,7 +207,7 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 				if sk.canSend && a.host.DismissChoiceCard != nil {
 					closeBtn := ui.ButtonBase().Key("choice-close-"+renderKey).Group().Style(
 						s.Position(s.Absolute), s.Top(8), s.Right(8), s.Width(theme.HeightMD), s.Height(theme.HeightMD),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RBtn), s.TextColor(cur.InkFaint),
@@ -230,6 +232,8 @@ func (a *view) tryBuildChoicesBlock(b *markdown.CodeBlockView, msgID int, sessio
 }
 
 func (a *view) renderChoiceOptionButton(pal ui.Reader[theme.Palette], renderKey string, idx int, targetSessionID, cardKey string, it workflow.ChoiceItem, canSend bool) {
+	controlCursor := theme.ControlCursor()
+
 	weight := theme.WeightRegular
 	if it.Recommended {
 		weight = theme.WeightMedium
@@ -243,14 +247,14 @@ func (a *view) renderChoiceOptionButton(pal ui.Reader[theme.Palette], renderKey 
 				if !canSend {
 					parts = append(parts, s.Opacity(0.40))
 				} else {
-					parts = append(parts, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.Ink.Mix(cur.Shell, 0.10))), s.Pressed(s.Background(cur.Ink.Mix(cur.Shell, 0.18))))
+					parts = append(parts, s.Cursor(controlCursor()), s.Hover(s.Background(cur.Ink.Mix(cur.Shell, 0.10))), s.Pressed(s.Background(cur.Ink.Mix(cur.Shell, 0.18))))
 				}
 			} else {
 				parts = append(parts, s.Background(cur.Ink.Alpha(0.05)))
 				if !canSend {
 					parts = append(parts, s.Opacity(0.45))
 				} else {
-					parts = append(parts, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.Ink.Alpha(0.10))), s.Pressed(s.Background(cur.Ink.Alpha(0.14))))
+					parts = append(parts, s.Cursor(controlCursor()), s.Hover(s.Background(cur.Ink.Alpha(0.10))), s.Pressed(s.Background(cur.Ink.Alpha(0.14))))
 				}
 			}
 			return s.Of(parts...)

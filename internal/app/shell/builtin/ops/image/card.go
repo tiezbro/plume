@@ -210,6 +210,8 @@ func (p *Plugin) buildCompletedShot(
 	flashActive *bool,
 	flashStartAt *time.Time,
 ) ui.Element {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	reducedFn := p.reduceMotionFn(r)
 	ratio := recordAspectRatio(rec, fallbackRatio)
@@ -278,7 +280,7 @@ func (p *Plugin) buildCompletedShot(
 			Label(func() string { return liveMessages(c, m).ImgGenMenuView() }).
 			Style(
 				s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor),
 			)
 		openBtn.Children(func() {
 			if !loaded {

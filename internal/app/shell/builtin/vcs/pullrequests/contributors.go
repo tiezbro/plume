@@ -111,6 +111,8 @@ func (p *Plugin) HandleGlobalShortcut(_ string) bool { return false }
 // EnvironmentSections 当当前工作区分支命中 origin 且存在于「由我创建」的 PR 列表中时，
 // 在环境卡片 VCS 分区展示对应 PR 与检查状态，点击直达拉取请求页并自动选中。
 func (p *Plugin) EnvironmentSections(req stateplugins.EnvironmentSectionReq, m locales.Messages) []environment.SectionSnapshot {
+	controlCursor := theme.ControlCursor()
+
 	if !p.enabled.Load() || strings.TrimSpace(req.CWD) == "" {
 		return nil
 	}
@@ -150,7 +152,7 @@ func (p *Plugin) EnvironmentSections(req stateplugins.EnvironmentSectionReq, m l
 				c, r := ui.Current(), theme.Reader()
 				checkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return checkStateColor(cur, targetPR.Checks) })
 				row := ui.ButtonBase().Key("env-pr-row-"+targetPR.Key()).Style(
-					s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Cursor(s.CursorPointer),
+					s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Cursor(controlCursor),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 					}),

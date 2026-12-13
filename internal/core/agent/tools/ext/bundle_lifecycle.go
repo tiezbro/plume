@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/prompt"
@@ -393,4 +394,25 @@ func BindAgentLifecycle(ag *agent.Kernel, b *Bundle) {
 		OnCompacted: b.OnSessionCompacted,
 		OnStepRetry: hb.RestoreLastDrained,
 	})
+	if ag.Store() != nil && hb != nil {
+		const (
+			recoveredClaimTimeout  = 5 * time.Second
+			recoveredNotifyTimeout = 10 * time.Second
+		)
+		// 在扩展装配完成后认领通知，恢复事件无需等待用户打开对应会话。
+		claimCtx, cancelClaim := context.WithTimeout(context.Background(), recoveredClaimTimeout)
+		failures, err := ag.Store().TakeRecoveredStopFailures(claimCtx)
+		cancelClaim()
+		if err != nil {
+			b.reportError(fmt.Errorf("claim recovered StopFailure: %w", err))
+			return
+		}
+		for _, failure := range failures {
+			ctx, cancel := context.WithTimeout(context.Background(), recoveredNotifyTimeout)
+			if _, err := hb.DispatchStopFailure(ctx, failure.SessionID, failure.TurnID, failure.CWD, failure.Permission, hooks.StopFailureInterrupted); err != nil {
+				b.reportError(fmt.Errorf("recovered StopFailure (%s): %w", failure.SessionID, err))
+			}
+			cancel()
+		}
+	}
 }

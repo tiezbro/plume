@@ -128,7 +128,7 @@ func buildReadOnlyPreviewDialog(st *State, host Host, ic Icons) {
 					MaxHeight:   400,
 					Grow:        true,
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.Box().Style(
 						s.Width(s.Fill), s.Padding(theme.Space12), s.BorderWidth(1),

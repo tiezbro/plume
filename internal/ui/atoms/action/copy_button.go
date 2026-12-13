@@ -141,8 +141,6 @@ func CopyButton(spec CopySpec) (ui.Element, *ui.Signal[bool]) {
 
 	btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
 		Key:          spec.Key,
-		Label:        func() string { return label },
-		Tooltip:      func() string { return tip },
 		Tone:         primitive.ToneGhost,
 		Radius:       radTok,
 		CustomRadius: spec.Radius,
@@ -169,6 +167,10 @@ func CopyButton(spec CopySpec) (ui.Element, *ui.Signal[bool]) {
 			})
 		},
 	})
+	// 因为调用方常直接传入经 i18n.Say 生成的本地化 string，所以须原样以 string 传给 Label/Tooltip，
+	// 交由 MyGo bindString(sayAgain) 认领为语言响应式绑定，避免匿名闭包绕过认领导致整窗 langInBody 重载。
+	btn.Label(label)
+	btn.Tooltip(tip)
 	return btn, copied
 }
 

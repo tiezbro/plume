@@ -397,3 +397,10 @@ func checkPreAbortedContext(ctx context.Context) error {
 	}
 	return nil
 }
+
+// SetSessionStewardLookup 绑定可信单会话代管归属查询，外部传输同样经统一能力网关裁决。
+func (h *Host) SetSessionStewardLookup(lookup func(context.Context, string, string) bool) {
+	if h != nil && h.capGate != nil {
+		h.capGate.SetSessionSteward(lookup)
+	}
+}

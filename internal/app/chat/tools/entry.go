@@ -313,7 +313,7 @@ func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingAp
 			"detail":      pa.Req.Detail,
 			"diffPath":    pa.Req.DiffPath,
 			"subject":     pa.Req.Subject,
-			"allowAlways": pa.Req.AllowAlways && !a.IsStewardActiveNow(),
+			"allowAlways": pa.Req.AllowAlways && !a.IsSessionStewardActive(pa.Req.SessionID),
 		}
 		if len(pa.Req.ToolInput) > 0 && json.Valid(pa.Req.ToolInput) {
 			obj["toolInput"] = pa.Req.ToolInput

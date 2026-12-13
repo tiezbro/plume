@@ -30,6 +30,14 @@ type TurnStop struct {
 	Error  string         `json:"error,omitempty"`
 }
 
+// RecoveredStopFailure 保存进程重启后需要派发一次的中断回合元数据。
+type RecoveredStopFailure struct {
+	SessionID  string `json:"sessionId"`
+	TurnID     string `json:"turnId"`
+	CWD        string `json:"cwd,omitempty"`
+	Permission string `json:"permission,omitempty"`
+}
+
 // MemoryFileToken 记录单份项目指令或记忆文件在上下文中的字符与 token 估算。
 type MemoryFileToken struct {
 	Path   string `json:"path"`
@@ -89,22 +97,24 @@ type CompactionRun struct {
 
 // ContextRecord 对应 sessions.context 列内的统一 JSON 结构，同时承载 Prompt 冻结、停机原因与上下文压缩状态。
 type ContextRecord struct {
-	Prompt              json.RawMessage     `json:"prompt,omitempty"`
-	Stop                *TurnStop           `json:"stop,omitempty"`
-	Compactions         []CompactionEntry   `json:"compactions,omitempty"`
-	Withheld            []string            `json:"withheld,omitempty"`
-	Views               map[string][]string `json:"views,omitempty"`
-	ViewsAt             int64               `json:"viewsAt,omitempty"`
-	Runs                []CompactionRun     `json:"runs,omitempty"`
-	Estimate            *ContextEstimate    `json:"estimate,omitempty"`
-	PlanMode            bool                `json:"planMode,omitempty"`
-	DismissedChoiceCard string              `json:"dismissedChoiceCard,omitempty"`
+	Prompt              json.RawMessage       `json:"prompt,omitempty"`
+	PendingStopFailure  *RecoveredStopFailure `json:"pendingStopFailure,omitempty"`
+	Stop                *TurnStop             `json:"stop,omitempty"`
+	Compactions         []CompactionEntry     `json:"compactions,omitempty"`
+	Withheld            []string              `json:"withheld,omitempty"`
+	Views               map[string][]string   `json:"views,omitempty"`
+	ViewsAt             int64                 `json:"viewsAt,omitempty"`
+	Runs                []CompactionRun       `json:"runs,omitempty"`
+	Estimate            *ContextEstimate      `json:"estimate,omitempty"`
+	PlanMode            bool                  `json:"planMode,omitempty"`
+	DismissedChoiceCard string                `json:"dismissedChoiceCard,omitempty"`
 }
 
 // IsEmpty 报告上下文记录是否不含任何需要落盘的数据。
 func (r ContextRecord) IsEmpty() bool {
 	return len(r.Prompt) == 0 &&
 		r.Stop == nil &&
+		r.PendingStopFailure == nil &&
 		len(r.Compactions) == 0 &&
 		len(r.Withheld) == 0 &&
 		len(r.Views) == 0 &&
@@ -191,6 +201,49 @@ func (s *Store) SetTurnStop(ctx context.Context, sessionID string, stop *TurnSto
 		_, err = rw.Execute(ctx, "UPDATE sessions SET context = ? WHERE id = ?", string(body), sessionID)
 		return err
 	})
+}
+
+// TakeRecoveredStopFailures 在单写事务中认领并清除重启恢复通知，防止再次启动或重复绑定时重新派发。
+func (s *Store) TakeRecoveredStopFailures(ctx context.Context) ([]RecoveredStopFailure, error) {
+	if s == nil || s.eng == nil {
+		return nil, nil
+	}
+	var claimed []RecoveredStopFailure
+	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		rows, err := rw.Query(ctx, `SELECT id, context FROM sessions WHERE context LIKE '%"pendingStopFailure"%'`)
+		if err != nil {
+			return err
+		}
+		var statements []sqlitedb.Statement
+		for _, raw := range rows.Values {
+			row := sqlitedb.RowOf(raw)
+			rec := parseContextRecord(row.String(1))
+			if rec.PendingStopFailure == nil {
+				continue
+			}
+			failure := *rec.PendingStopFailure
+			failure.SessionID = row.String(0)
+			claimed = append(claimed, failure)
+			rec.PendingStopFailure = nil
+			body, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+			statements = append(statements, sqlitedb.Statement{
+				SQL:  "UPDATE sessions SET context = ? WHERE id = ?",
+				Args: []any{string(body), failure.SessionID},
+			})
+		}
+		if len(statements) == 0 {
+			return nil
+		}
+		_, err = rw.Transaction(ctx, statements)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
 }
 
 // TurnStop 返回指定会话持久化保存的最近一轮停机原因。

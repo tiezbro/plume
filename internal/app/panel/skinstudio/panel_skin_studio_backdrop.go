@@ -274,7 +274,7 @@ func (a *view) buildBackdropPlacementRow(pal ui.Reader[theme.Palette], msgsFn fu
 func (a *view) buildBackdropOptionPill(key string, labelFn func() string, activeFn func() bool, pal ui.Reader[theme.Palette], onClick func()) {
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		s.Height(26), s.Padding(0, 9), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.BorderWidth(1),
+		s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			if activeFn() {
 				return s.Of(s.Radius(cur.RBtn), s.Background(cur.AccentDim), s.BorderColor(cur.Accent), theme.HoverAttr(cur.Animating))

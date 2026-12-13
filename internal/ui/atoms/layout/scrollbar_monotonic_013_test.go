@@ -49,7 +49,7 @@ func buildUnmeasuredTallHistoryListHarness(t *testing.T, key string, totalRows, 
 				listEl.TrackScroll(st).Scrollbars(false)
 				AttachNativeListPhysics(key, wrap, listEl.Element, st, NativeScrollOptions{
 					TopInset:      6,
-					BottomInset:   10,
+					BottomInset:   func() float32 { return 10 },
 					AlwaysShowBar: true,
 					OnScrollEvent: func(ev ui.ScrollEvent) {
 						if ev.DY < 0 && listEl != nil {

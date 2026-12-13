@@ -138,6 +138,8 @@ func (a *view) renderToolGroupWrap(
 	pal ui.Reader[theme.Palette],
 	snapMemo *ui.Memo[toolGroupSnap],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	readRed := func() bool { return a.ReduceMotion() || theme.ReducedOf(pal)() }
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 	wrap := ui.Column().Key(paneScopedKey(cp, "toolgrp-"+groupKey)).Style(s.Width(s.Fill))
@@ -172,7 +174,7 @@ func (a *view) renderToolGroupWrap(
 			hdr = ui.ButtonBase().Key(paneScopedKey(cp, "toolgrp-hdr-"+groupKey)).Style(
 				s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinHeight(26),
 				s.Padding(3, 10, 3, 9), s.Align(s.Center), s.BorderWidth(1),
-				s.When(expMemo.Get, s.Cursor(s.CursorPointer)),
+				s.Dynamic(func() s.Attr { return s.When(expMemo.Get(), s.Cursor(controlCursor())) }),
 				s.Dynamic(func() s.Attr {
 					cur, border := pal.Get(), s.Transparent
 					if openMemo.Get() {
@@ -356,6 +358,8 @@ func (a *view) buildToolGroupRows(sv *state.SessionView, cp *state.ChatPane, gro
 }
 
 func (a *view) buildToolCallRow(sv *state.SessionView, cp *state.ChatPane, groupKey string, idx int, tc *state.ToolCallEntry, cwd string) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal, sid := ui.Current(), theme.Reader(), ""
 	readRed, readMsgs := func() bool { return a.ReduceMotion() || theme.ReducedOf(pal)() }, func() locales.Messages { return locales.In(c.Locale()) }
 	if sv != nil {
@@ -415,7 +419,7 @@ func (a *view) buildToolCallRow(sv *state.SessionView, cp *state.ChatPane, group
 		row := ui.ButtonBase().Key(itemKey+"-row").Style(
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinHeight(32),
 			s.Padding(4, 10), s.Align(s.Center),
-			s.When(func() bool { return rMemo.Get().expandable }, s.Cursor(s.CursorPointer)),
+			s.Dynamic(func() s.Attr { return s.When(rMemo.Get().expandable, s.Cursor(controlCursor())) }),
 			s.Dynamic(func() s.Attr {
 				cur, bg := pal.Get(), s.Transparent
 				if rMemo.Get().expandable && rowHovered.Get() {

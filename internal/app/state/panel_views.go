@@ -3,6 +3,7 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"time"
 
@@ -13,8 +14,54 @@ import (
 
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/gitutil"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/markdown"
 )
+
+// OpenLocalPath 在后台解析实际文件，只在 UI 线程调用系统应用和显示错误。
+func (a *App) OpenLocalPath(path string) {
+	apply := func(target workspace.LocalOpenTarget, err error) {
+		if err == nil {
+			err = a.Host.openTarget(target)
+		}
+		if err != nil {
+			a.PushToast(ui.Toast{Title: fmt.Sprintf("%s：%v", locales.PreviewOpenFailedTitle(), err), Type: "error"})
+		}
+	}
+	dispatch := a.RT.DispatchFn()
+	if dispatch == nil {
+		apply(workspace.ResolveLocalOpen(path))
+		return
+	}
+	a.RT.Spawn(func() {
+		target, err := workspace.ResolveLocalOpen(path)
+		dispatch(func() { apply(target, err) })
+	})
+}
+
+// OpenLocalPathChecked 供需要同步返回错误的宿主回调使用。
+func (h *HostBridgeState) OpenLocalPathChecked(path string) error {
+	target, err := workspace.ResolveLocalOpen(path)
+	if err != nil {
+		return err
+	}
+	return h.openTarget(target)
+}
+
+func (h *HostBridgeState) openTarget(target workspace.LocalOpenTarget) error {
+	if target.Reveal {
+		reveal := h.RevealPathFn
+		if reveal == nil {
+			reveal = mygo.Shell.ShowItemInFolder
+		}
+		reveal(target.Path)
+		return nil
+	}
+	if h.OpenPathFn != nil {
+		return h.OpenPathFn(target.Path)
+	}
+	return mygo.Shell.OpenPath(target.Path)
+}
 
 type GitPanelView uint8
 

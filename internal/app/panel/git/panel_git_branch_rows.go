@@ -38,7 +38,7 @@ func (a *view) buildGitCheckoutRow(key string, st *state.GitPanelState, entry gi
 	pal := theme.Reader()
 	here := entry.Path == st.Status.Root || entry.Path == st.Cwd
 	row := ui.ButtonBase().Key(key).Group().Style(
-		s.Width(s.Fill), s.Padding(4, 6), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Padding(4, 6), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 		}),
@@ -169,6 +169,8 @@ func (a *view) buildGitBranchRow(tabID int, st *state.GitPanelState, name string
 }
 
 func (a *view) buildGitCommitTargetBranchRow(tabID int, st *state.GitPanelState, newBrSig *ui.Signal[string], branchReader func() string, disabled func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Text(locales.GitCommitTo).Style(
@@ -216,7 +218,7 @@ func (a *view) buildGitCommitTargetBranchRow(tabID int, st *state.GitPanelState,
 			}
 			menuOpen := a.watchOverlayBool(func() bool { return st.CommitBranchMenuOpen })
 			brBtn := ui.ButtonBase().Key(fmt.Sprintf("git-target-br-%d", tabID)).Style(
-				s.Height(26), s.Padding(0, 8), s.Cursor(s.CursorPointer),
+				s.Height(26), s.Padding(0, 8), s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					bg := s.Transparent
 					if menuOpen() {
@@ -408,7 +410,7 @@ func (a *view) buildGitCommitGenButton(tabID int, st *state.GitPanelState, unava
 		return "AI 生成"
 	}
 	genBtn := ui.ButtonBase().Key(fmt.Sprintf("git-cm-gen-%d", tabID)).Style(
-		s.Height(24), s.Padding(0, 8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+		s.Height(24), s.Padding(0, 8), s.BorderWidth(1), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			bg := cur.Card
 			if genDisabled() {

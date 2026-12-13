@@ -116,9 +116,29 @@ func (e *PluginTurnEngine) Capabilities() pluginapi.EngineCapabilities { return 
 // ① 入口分配唯一 turnID；
 // ② 执行 Kernel.RunBeforePromptSubmit（允许阻断或动态改写 req.Scope.CWD）；
 // ③ 按最终确定的 finalCWD 复算收紧权限与 turn_only 门控、获取 BeginPromptFor(finalCWD) 变更锁并绑定 mcpbridge。
-func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req agent.TurnRequest, cb agent.TurnCallbacks) (agent.TurnResult, error) {
-	result := agent.TurnResult{UserSeq: -1, ReplySeq: -1}
+func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req agent.TurnRequest, cb agent.TurnCallbacks) (result agent.TurnResult, runErr error) {
+	result = agent.TurnResult{UserSeq: -1, ReplySeq: -1}
 	store := e.resolveStore(k)
+	turnID := strings.TrimSpace(req.TurnID)
+	if turnID == "" {
+		turnID = NextTurnID("eng", req.SessionID)
+	}
+	req.TurnID = turnID
+	defer func() {
+		if result.Stop.Reason == "" && runErr != nil {
+			_, reason, detail, _ := ResolveStopOutcome(ctx, pluginapi.EngineTurnResult{}, runErr)
+			result.Stop = PersistTurnStop(ctx, store, req.SessionID, reason, detail)
+		}
+		if k == nil || result.Stop.Reason == "" || result.Stop.Reason == session.StopReasonDone {
+			return
+		}
+		if notify := k.TurnLifecycle().OnStopFailure; notify != nil {
+			const stopFailureNotifyTimeout = 10 * time.Second
+			notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopFailureNotifyTimeout)
+			defer cancel()
+			notify(notifyCtx, req.SessionID, req.TurnID, req.Scope.CWD, string(agent.NormalizePermissionMode(req.Permission)), string(result.Stop.Reason))
+		}
+	}()
 	fail := func(err error) (agent.TurnResult, error) {
 		result.Stop = PersistTurnStop(ctx, store, req.SessionID, session.StopReasonError, err.Error())
 		return result, err
@@ -130,13 +150,6 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 	if !ok {
 		return fail(fmt.Errorf("plugin engine provider %q not found", cmp.Or(e.cfg.AgentID, e.cfg.Model.ProviderID)))
 	}
-
-	// ① 入口先分配唯一 turnID。
-	turnID := strings.TrimSpace(req.TurnID)
-	if turnID == "" {
-		turnID = NextTurnID("eng", req.SessionID)
-	}
-	req.TurnID = turnID
 
 	// ② 执行 Kernel.RunBeforePromptSubmit（允许阻断或改写 req.Scope.CWD）。
 	origCWD := strings.TrimSpace(req.Scope.CWD)
@@ -336,7 +349,11 @@ func appendEngineUserMessage(ctx context.Context, store *session.Store, req agen
 		Synthetic: req.Delivery != nil, Timestamp: time.Now().UnixMilli(),
 		Attachments: append([]llm.FileAttachment(nil), req.FileRefs...),
 	}
-	return store.AppendRecord(ctx, req.SessionID, session.Record{Message: user, Delivery: req.Delivery})
+	record := session.Record{Message: user, Delivery: req.Delivery}
+	if req.Delivery != nil {
+		record.FromPlugin = req.Delivery.FromPlugin
+	}
+	return store.AppendRecord(ctx, req.SessionID, record)
 }
 
 // BuildToolContext 为外部执行引擎回合构造工具执行上下文。

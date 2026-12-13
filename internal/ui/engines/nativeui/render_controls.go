@@ -17,6 +17,8 @@ import (
 
 // renderSlider 基于 MyGo 1.0 原生 ui.SliderBase 实现步进连续滑杆，自动支持指针点击拖拽、键盘方向键步进与跨窗格同步。
 func (r *renderCtx) renderSlider(n *ResolvedNode) {
+	controlCursor := theme.ControlCursor()
+
 	pal := r.reader()
 	name := propString(n.Props, "name", "id")
 	lbl := propString(n.Props, "label", "title")
@@ -59,7 +61,7 @@ func (r *renderCtx) renderSlider(n *ResolvedNode) {
 		if disabled {
 			trackAttrs = append(trackAttrs, s.Opacity(0.45))
 		} else {
-			trackAttrs = append(trackAttrs, s.Cursor(s.CursorPointer))
+			trackAttrs = append(trackAttrs, s.Cursor(controlCursor))
 		}
 
 		track := ui.SliderBase(valSig, minV, maxV, ui.SliderOptions{Step: step}).

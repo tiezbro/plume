@@ -292,6 +292,8 @@ func BuildCard(m locales.Messages, st *State, host Host, stageWidth float32, sec
 }
 
 func buildCardTopHeader(r ui.Reader[theme.Palette], st *State, host Host) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	titleFn := func() string {
 		loc := strings.TrimSpace(strings.ToLower(c.Locale()))
@@ -323,7 +325,7 @@ func buildCardTopHeader(r ui.Reader[theme.Palette], st *State, host Host) {
 		// 顶部 ⋮ 显隐管理锚点按钮：严禁挂载 PressScale，避免弹出菜单微幅右抖。
 		moreBtn := ui.ButtonBase().Key("env-card-more-btn").Style(
 			s.Width(22), s.Height(22), s.NoShrink(true),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fg := s.Transparent, cur.InkFaint
 				if menuOpenFn() {
@@ -398,7 +400,7 @@ func buildCardBodyScroll(
 		FitContent:  true,
 		GuardNested: true,
 		TopInset:    2,
-		BottomInset: 6,
+		BottomInset: func() float32 { return 6 },
 	}, func() {
 		ui.Column().Key("env-card-body-inner").Style(s.Width(s.Fill), s.Padding(0, 0, theme.Space8, 0)).Children(func() {
 			for i, sec := range sections {
@@ -440,6 +442,8 @@ func buildGroup(r ui.Reader[theme.Palette], host Host, sec SectionSnapshot, with
 }
 
 func buildGroupWithReveal(r ui.Reader[theme.Palette], host Host, sec SectionSnapshot, withTopBorder bool, readReduced func() bool, reveal bool) {
+	controlCursor := theme.ControlCursor()
+
 	secID := sec.ID
 	isCollapsed := ui.NewMemo(func() bool {
 		return host.currentPrefs().IsCollapsed(secID)
@@ -460,7 +464,7 @@ func buildGroupWithReveal(r ui.Reader[theme.Palette], host Host, sec SectionSnap
 			hoveredSig := ui.NewSignal(false)
 			btn := ui.ButtonBase().Key("env-group-toggle-"+string(secID)).Group().Style(
 				s.Width(s.Fill), s.Padding(theme.Space4, theme.Space10),
-				s.Radius(func() float32 { return r.Get().RSM }), s.Cursor(s.CursorPointer),
+				s.Radius(func() float32 { return r.Get().RSM }), s.Cursor(controlCursor),
 			).Label(sec.Label).Expanded(isOpen)
 			btn.OnHover(func(in bool) { hoveredSig.Set(in) })
 			btn.OnClick(func() {

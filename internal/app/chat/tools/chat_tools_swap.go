@@ -224,7 +224,7 @@ func (a *view) buildSingleBgJobBadge(cp *state.ChatPane, groupKey string, snap b
 	}
 	elapsedReader := elapsedClockSignal(startAt)
 	ui.ButtonBase().Key(paneScopedKey(cp, "toolgrp-bgbadge-"+groupKey)).Style(
-		s.Height(20), s.Padding(0, 7), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(20), s.Padding(0, 7), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			bg := cur.AccentDim
 			if stopping {

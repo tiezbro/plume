@@ -5,6 +5,7 @@ package browser
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,7 +189,7 @@ func (p *Plugin) Activate(ctx stateplugins.HostContext) error {
 	if ctx != nil && strings.TrimSpace(ctx.DataDir()) != "" && p.settings.Path() == "" {
 		p.settings = domain.NewSettingsStore(ctx.DataDir())
 	}
-	_ = p.settings.Reload()
+	settingsErr := p.settings.Reload()
 	cur := p.settings.Get()
 
 	if ctx != nil {
@@ -209,15 +210,37 @@ func (p *Plugin) Activate(ctx stateplugins.HostContext) error {
 		}
 	}
 
-	if cur.ChromeCookieSync {
-		go func() {
-			if !p.enabled.Load() || runCtx.Err() != nil {
-				return
-			}
-			_ = p.syncer.Configure(runCtx, true, cur.ChromeProfile)
-		}()
+	if settingsErr != nil {
+		p.notifyToast(locales.BrowserSettingsChromePaused(), true)
+		return nil
+	}
+	if path := p.settings.Path(); path != "" {
+		if err := p.syncer.LoadCleanupIndex(filepath.Join(filepath.Dir(path), "chrome-cleanup.json")); err != nil {
+			p.notifyToast(locales.BrowserSettingsChromeCleanupFailed(), true)
+			return nil
+		}
+	}
+	status := p.syncer.Status()
+	resume := cur.ChromeCookieSync && cur.ChromeSyncConfirmed && !status.Paused
+	cleanup := !cur.ChromeCookieSync && status.SyncedCount > 0
+	if resume || cleanup {
+		p.applyChromeSettings()
 	}
 	return nil
+}
+
+// applyChromeSettings 只应用最后一次明确的开关状态，防止旧的异步请求在关闭后重新启动轮询。
+func (p *Plugin) applyChromeSettings() {
+	cur := p.settings.Get()
+	if cur.ChromeCookieSync && !cur.ChromeSyncConfirmed {
+		return
+	}
+	apply := p.syncer.RequestConfiguration(cur.ChromeCookieSync, cur.ChromeProfile)
+	p.runAsyncIfEnabled(func(ctx context.Context) {
+		if err := apply(ctx); err != nil && ctx.Err() == nil {
+			p.notifyLocalUI()
+		}
+	})
 }
 
 // Deactivate 停用并立即取消插件运行上下文、释放后台同步协程、吊销全部本地令牌与关闭 WebView 句柄。

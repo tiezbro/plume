@@ -5,11 +5,134 @@ package browser
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func (s *ChromeSyncer) waitWorkerDoneForTest(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	s.mu.Lock()
+	done := s.doneCh
+	s.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		t.Fatal("后台同步轮询协程未在预期时间内停止")
+	}
+}
+
+type timedTestReader struct {
+	fakeCookieReader
+	stamp atomic.Int64
+	reads atomic.Int32
+}
+
+func (r *timedTestReader) ModifiedAt(string) time.Time {
+	return time.Unix(r.stamp.Load(), 0)
+}
+
+func (r *timedTestReader) ReadCookies(ctx context.Context, profile string) ([]SyncCookie, error) {
+	r.reads.Add(1)
+	return r.fakeCookieReader.ReadCookies(ctx, profile)
+}
+
+func TestChromePollingTracksChangesAndStopsAfterLaterDenial(t *testing.T) {
+	r := &timedTestReader{}
+	s := NewChromeSyncer(r, newFakeCookieSink())
+	s.status.Supported = true
+	s.SetInterval(5 * time.Millisecond)
+	defer s.Stop()
+	older := s.RequestConfiguration(true, "Default")
+	if err := s.Configure(t.Context(), false, "Default"); err != nil {
+		t.Fatal(err)
+	}
+	if err := older(t.Context()); !errors.Is(err, context.Canceled) || r.reads.Load() != 0 {
+		t.Fatal("关闭后过期的启用请求不应访问来源")
+	}
+	if err := s.Configure(t.Context(), true, "Default"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncOnce(t.Context(), false); err != nil || r.reads.Load() != 1 {
+		t.Fatalf("未变化的来源不应反复读取：%v", err)
+	}
+	r.stamp.Add(1)
+	if err := s.syncOnce(t.Context(), false); err != nil || r.reads.Load() != 2 {
+		t.Fatalf("来源更新后应只处理一次：%v", err)
+	}
+	r.mu.Lock()
+	r.err = ErrKeychainUnavailable
+	r.mu.Unlock()
+	r.stamp.Add(1)
+	s.waitWorkerDoneForTest(t, 2*time.Second)
+	if !s.Status().Paused || s.Status().LastErrMessage == "" {
+		t.Fatal("授权失效后应显示暂停状态")
+	}
+}
+
+func TestChromeAccessFailureStopsPolling(t *testing.T) {
+	for _, denied := range []error{ErrKeychainUnavailable, ErrFDARequired} {
+		reader := &fakeCookieReader{err: denied}
+		s := NewChromeSyncer(reader, newFakeCookieSink())
+		path := filepath.Join(t.TempDir(), "cleanup.json")
+		if err := s.LoadCleanupIndex(path); err != nil {
+			t.Fatal(err)
+		}
+		s.status.Supported = true
+		defer s.Stop()
+		if err := s.Configure(t.Context(), true, "Default"); !errors.Is(err, denied) {
+			t.Fatalf("首次拒绝应保留错误分类，got=%v", err)
+		}
+		s.waitWorkerDoneForTest(t, time.Second)
+		restarted := NewChromeSyncer(reader, newFakeCookieSink())
+		if err := restarted.LoadCleanupIndex(path); err != nil || !restarted.Status().Paused {
+			t.Fatalf("重启后应保留授权暂停状态：%v", err)
+		}
+		reader.mu.Lock()
+		reader.err = nil
+		reader.mu.Unlock()
+		if err := s.Configure(t.Context(), true, "Default"); err != nil || s.Status().LastErrMessage != "" {
+			t.Fatalf("主动重试后状态未恢复：%v", err)
+		}
+	}
+}
+
+func TestChromeDisableAfterRestartKeepsLocalEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cleanup.json")
+	source := SyncCookie{Domain: "remote.example.com", Name: "fixture", Path: "/", Value: "synthetic-test-only"}
+	local := SyncCookie{Domain: "local.example.com", Name: "fixture", Path: "/"}
+	reader := &fakeCookieReader{cookies: []SyncCookie{source}}
+	sink := newFakeCookieSink()
+	if err := sink.SetCookie(local); err != nil {
+		t.Fatal(err)
+	}
+	first := NewChromeSyncer(reader, sink)
+	if err := first.LoadCleanupIndex(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.SyncOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first.Stop()
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), source.Value) || !sink.Has(source) {
+		t.Fatalf("清理索引必须仅包含定位信息，err=%v", err)
+	}
+	next := NewChromeSyncer(&fakeCookieReader{err: ErrKeychainUnavailable}, sink)
+	if err := next.LoadCleanupIndex(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Configure(t.Context(), false, "Default"); err != nil || sink.Has(source) || !sink.Has(local) {
+		t.Fatalf("重启后关闭应精确清理以前的导入项，err=%v", err)
+	}
+}
 
 type fakeCookieReader struct {
 	mu      sync.Mutex

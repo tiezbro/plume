@@ -156,7 +156,7 @@ func (a *view) buildGitBranchesView(tab *state.PanelTab, st *state.GitPanelState
 				return
 			}
 			layout.NativeScroll(fmt.Sprintf("git-br-scroll-%d", tab.Id), sc, layout.NativeScrollOptions{
-				TopInset: 4, BottomInset: 4,
+				TopInset: 4, BottomInset: func() float32 { return 4 },
 			}, func() {
 				ui.Column().Key(fmt.Sprintf("git-br-list-%d", tab.Id)).Style(s.Width(s.Fill), s.Padding(4, 6, 10, 6)).Children(func() {
 					if bk.cmpBase != "" && bk.cmpHead != "" {
@@ -244,6 +244,8 @@ func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, can
 }
 
 func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
 	creatingMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.CreatingBranch }))
 	busyFn := a.gitBusyReader(st)
@@ -277,7 +279,7 @@ func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
 			return locales.GitBranchesNew()
 		}
 		btn := ui.ButtonBase().Key(fmt.Sprintf("git-br-new-toggle-%d", tabID)).Style(
-			s.Width(22), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Width(22), s.Height(22), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.Icon), s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
 			}),

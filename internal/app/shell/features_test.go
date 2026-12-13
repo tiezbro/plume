@@ -630,9 +630,11 @@ func TestCmdKNotificationsSettingsAndDeepLink(t *testing.T) {
 	exportMD := filepath.Join(t.TempDir(), "out.md")
 	h.app.Host.SaveFileDialog = func(_ mygo.SaveDialogOptions) (string, error) { return exportMD, nil }
 	h.app.sessions.ExportSessionMarkdown(s1.ID)
-	h.applyUntil("导出完成", func() bool {
-		_, err := os.Stat(exportMD)
-		return err == nil
+	// 后台原子写文件与 UI 收到完成通知是两个独立步骤，不能用文件出现代替通知已送达。
+	h.applyUntil("导出文件并显示成功通知", func() bool {
+		h.tester.Frame()
+		info, err := os.Stat(exportMD)
+		return err == nil && info.Size() > 0 && h.tester.HasText("已导出为 Markdown")
 	})
 	h.tester.Frame()
 	if !h.tester.HasText("已导出为 Markdown") {

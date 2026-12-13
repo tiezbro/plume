@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -14,9 +15,12 @@ import (
 
 // DraftHead 保存正在流式生成中的助手消息元信息（存入 drafts.head）。
 type DraftHead struct {
-	Model     string `json:"model,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	Timestamp int64  `json:"timestamp,omitempty"`
+	TurnID     string `json:"turnId,omitempty"`
+	CWD        string `json:"cwd,omitempty"`
+	Permission string `json:"permission,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Timestamp  int64  `json:"timestamp,omitempty"`
 }
 
 // DraftPiece 表示单个增量块片段（与旧版 {i, type, text, reset?} 语义一致）。
@@ -183,7 +187,7 @@ func assembleDraftContent(chunks [][]DraftPiece) []llm.Content {
 func (s *Store) recoverDrafts(ctx context.Context) error {
 	return s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
 		rows, err := rw.Query(ctx, `
-			SELECT d.session_id, d.head, d.updated_at, s.summary
+			SELECT d.session_id, d.head, d.updated_at, s.summary, s.context
 			FROM drafts d
 			JOIN sessions s ON s.id = d.session_id
 		`)
@@ -210,19 +214,49 @@ func (s *Store) recoverDrafts(ctx context.Context) error {
 					chunks = append(chunks, pcs)
 				}
 			}
+			var head DraftHead
+			if err := json.Unmarshal([]byte(rawHead), &head); err != nil {
+				// 保留旧草稿头损坏时仍恢复正文的行为，缺少的通知标识由会话与时间戳补齐。
+				head = DraftHead{}
+			}
+			if head.Timestamp == 0 {
+				head.Timestamp = draftUpdated
+			}
+			var summary Summary
+			if err := json.Unmarshal([]byte(rawSummary), &summary); err != nil {
+				summary = Summary{ID: sid, CreatedAt: draftUpdated, UpdatedAt: draftUpdated}
+			}
+			if head.TurnID == "" {
+				head.TurnID = fmt.Sprintf("recovered-%s-%d", sid, head.Timestamp)
+			}
+			if head.CWD == "" {
+				head.CWD = summary.CWD
+			}
+			contextRecord := parseContextRecord(row.String(4))
+			contextRecord.Stop = &TurnStop{Reason: StopReasonInterrupted}
+			contextRecord.PendingStopFailure = &RecoveredStopFailure{
+				SessionID: sid, TurnID: head.TurnID, CWD: head.CWD, Permission: head.Permission,
+			}
+			contextJSON, err := json.Marshal(contextRecord)
+			if err != nil {
+				return err
+			}
+			contextStatement := sqlitedb.Statement{
+				SQL:  "UPDATE sessions SET context = ? WHERE id = ?",
+				Args: []any{string(contextJSON), sid},
+			}
 			content := assembleDraftContent(chunks)
 			if len(content) == 0 {
-				if _, err := rw.Execute(ctx, "DELETE FROM drafts WHERE session_id = ?", sid); err != nil {
+				_, err := rw.Transaction(ctx, []sqlitedb.Statement{
+					contextStatement,
+					{SQL: "DELETE FROM drafts WHERE session_id = ?", Args: []any{sid}},
+				})
+				if err != nil {
 					return err
 				}
 				continue
 			}
 
-			var head DraftHead
-			_ = json.Unmarshal([]byte(rawHead), &head)
-			if head.Timestamp == 0 {
-				head.Timestamp = draftUpdated
-			}
 			msg := llm.Message{
 				Role:       llm.RoleAssistant,
 				Content:    content,
@@ -247,10 +281,7 @@ func (s *Store) recoverDrafts(ctx context.Context) error {
 				nextSeq = sr.Int(0)
 				count = sr.Int(1)
 			}
-			var summary Summary
-			if json.Unmarshal([]byte(rawSummary), &summary) != nil {
-				summary = Summary{ID: sid, CreatedAt: draftUpdated, UpdatedAt: draftUpdated}
-			}
+
 			if summary.ID == "" {
 				summary.ID = sid
 			}
@@ -263,6 +294,7 @@ func (s *Store) recoverDrafts(ctx context.Context) error {
 				return err
 			}
 			stmts := []sqlitedb.Statement{
+				contextStatement,
 				{
 					SQL:  "INSERT INTO records (session_id, seq, body) VALUES (?, ?, ?)",
 					Args: []any{sid, nextSeq, string(msgJSON)},

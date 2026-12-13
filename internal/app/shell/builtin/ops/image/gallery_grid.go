@@ -146,7 +146,7 @@ func (p *Plugin) buildGalleryTile(
 	}
 	tile = ui.ButtonBase().Key("gtile-"+media).Ref(&tile).Label(words).Style(
 		s.Width(tileW), s.Height(tileH), s.NoShrink(true),
-		s.Overflow(s.Clip), s.Cursor(s.CursorPointer),
+		s.Overflow(s.Clip), s.Cursor(theme.ControlCursor()),
 		s.Dynamic(func() s.Attr {
 			cur := r.Get()
 			bg := cur.Card

@@ -62,7 +62,7 @@ func buildStreamingListHarness(t *testing.T, key string, initRows int) (
 				listEl.TrackScroll(st).Scrollbars(false)
 				AttachNativeListPhysics(key, wrap, listEl.Element, st, NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 					OnScrollEvent: func(ev ui.ScrollEvent) {
 						if ev.DY < 0 && listEl != nil {
 							listEl.HoldPlace()

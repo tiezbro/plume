@@ -206,6 +206,8 @@ func watchMediaTick[T any](tick ui.Reader[int], read func() T) func() T {
 }
 
 func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
+	controlCursor := theme.ControlCursor()
+
 	cur := ui.Current()
 	pal := theme.Reader()
 	playingMemo := ui.NewMemo(ms.playing)
@@ -239,7 +241,7 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 
 	mediaToggleBtn := func(btnKey string, labelFn func() string, iconFn func() *ui.SVG, onClick func()) {
 		btn := ui.ButtonBase().Key(btnKey).Style(
-			s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Width(24), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(pal, func(cp theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cp.RSM), s.Background(s.Transparent), s.TextColor(cp.Icon),
@@ -312,7 +314,7 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 
 		speedTipFn := locales.PreviewMediaSpeed
 		rateBtn := ui.ButtonBase().Key(key+"-rate").Style(
-			s.Height(24), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Height(24), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(pal, func(cp theme.Palette) s.Attr {
 				return s.Of(s.Radius(cp.RSM), s.Background(s.Transparent), s.Hover(s.Background(cp.CardHover)), theme.HoverAttr(cp.Animating))
 			}),
@@ -373,7 +375,7 @@ func (a *view) buildPDFPreviewPane(tab *state.PanelTab, st *state.PreviewPanelSt
 		return
 	}
 	layout.NativeScroll(fmt.Sprintf("prev-pdf-scroll-%d", tab.Id), nil, layout.NativeScrollOptions{
-		TopInset: 6, BottomInset: 6,
+		TopInset: 6, BottomInset: func() float32 { return 6 },
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(16), s.Gap(12)).Children(func() {
 			if st.Bitmap != nil {

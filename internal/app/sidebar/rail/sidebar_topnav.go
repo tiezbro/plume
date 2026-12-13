@@ -109,6 +109,8 @@ func (a *view) buildTopNavCapsuleItem(
 	r ui.Reader[theme.Palette], keyPrefix string, idx int,
 	initItem sidebarShortcutItem, snapMemo *ui.Memo[*topNavSnap],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	st := &a.SessionList.Shortcuts
 	itemID, itemKey, radius := initItem.ID, keyPrefix+"topnav-"+initItem.ID, topNavItemHeight/2
 	liveItem := func() sidebarShortcutItem {
@@ -201,7 +203,7 @@ func (a *view) buildTopNavCapsuleItem(
 
 	slot.Children(func() {
 		btn := ui.ButtonBase().Key(itemKey+"-btn").Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius), s.Cursor(controlCursor),
 		).Label(func() string { return liveItem().Title })
 		theme.AttachTooltip(btn, func() string {
 			if activeFn() {
@@ -301,6 +303,8 @@ func (a *view) buildTopNavCapsuleItem(
 }
 
 func (a *view) buildTopNavMoreButton(r ui.Reader[theme.Palette], keyPrefix string, snapMemo *ui.Memo[*topNavSnap]) {
+	controlCursor := theme.ControlCursor()
+
 	st := &a.SessionList.Shortcuts
 	btnKey, radius := keyPrefix+"topnav-more", topNavItemHeight/2
 
@@ -333,7 +337,7 @@ func (a *view) buildTopNavMoreButton(r ui.Reader[theme.Palette], keyPrefix strin
 			Key: btnKey + "-btn", Label: locales.SidebarNavMoreTop, Tooltip: tipFn,
 			TooltipPlacement: theme.TooltipBottom, Tone: primitive.ToneBare,
 			ExtraStyle: []s.Attr{
-				s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius), s.Cursor(s.CursorPointer),
+				s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius), s.Cursor(controlCursor),
 				s.Justify(s.Center), s.Align(s.Center),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					fg := cur.Icon

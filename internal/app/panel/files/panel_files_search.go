@@ -238,6 +238,8 @@ const (
 )
 
 func (a *view) buildFilesSearchResults(tab *state.PanelTab, st *state.FilesPanelState, panelRev *ui.Signal[uint64]) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	modeFn := func() searchViewMode {
 		_ = panelRev.Get()
@@ -283,7 +285,7 @@ func (a *view) buildFilesSearchResults(tab *state.PanelTab, st *state.FilesPanel
 				listEl := ui.List(hitsMemo, func(hit state.FileSearchHit) string { return hit.Path }, func(hit state.FileSearchHit, _ ui.ListRow) {
 					row := ui.ButtonBase().Key(fmt.Sprintf("fhit-%d-%s", tab.Id, hit.Path)).Label(hit.Rel).Style(
 						s.Width(s.Fill), s.Height(28), s.Padding(0, 8),
-						s.Align(s.Center), s.Cursor(s.CursorPointer),
+						s.Align(s.Center), s.Cursor(controlCursor),
 						s.Dynamic(func() s.Attr {
 							_ = panelRev.Get()
 							cur := pal.Get()
@@ -327,7 +329,7 @@ func (a *view) buildFilesSearchResults(tab *state.PanelTab, st *state.FilesPanel
 				ui.OnCleanup(func() { st.SearchScrollTo = nil })
 				layout.AttachNativeListPhysics(fmt.Sprintf("files-search-list-%d", tab.Id), searchWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				})
 			})
 		}

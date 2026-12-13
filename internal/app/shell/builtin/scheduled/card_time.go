@@ -97,7 +97,7 @@ func buildTimeSelectTrigger(
 	btn := ui.ButtonBase().Key(key).Style(
 		s.Height(theme.HeightDefault),
 		s.Padding(0, theme.Space10, 0, theme.Space12),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn),

@@ -309,7 +309,7 @@ func renderContextItemRow(spec contextItemRowSpec) {
 		}).Group().Style(
 			s.Width(s.Fill), s.Height(contextRowHeight),
 			s.Padding(0, theme.Space10), s.Align(s.Center), s.Justify(s.Start),
-			s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RSM),
@@ -342,7 +342,7 @@ func renderEnvViewAllLink(key, label string, onClick func()) {
 		Key: key, Label: func() string { return label },
 		Tone: primitive.ToneGhost, Radius: primitive.RadiusSM,
 	}).Style(
-		s.Height(24), s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer),
+		s.Height(24), s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
 		s.Align(s.Center), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(

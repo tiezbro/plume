@@ -164,7 +164,7 @@ func BuildHookRunsModal(st *stateext.HookRunsModalState, host HookRunsHost) {
 					})
 					ui.Show(func() bool { return len(filteredMemo.Get()) > 0 }, func() {
 						layout.NativeScroll("ext-hook-runs-scroll", st.ScrollState(), layout.NativeScrollOptions{
-							MinHeight: 200, MaxHeight: 400, Grow: true, TopInset: 4, BottomInset: 4,
+							MinHeight: 200, MaxHeight: 400, Grow: true, TopInset: 4, BottomInset: func() float32 { return 4 },
 						}, func() {
 							ui.Column().Key("ext-hook-runs-list").Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
 								ui.For(filteredMemo, func(rec hooks.RunRecord) string { return rec.ID }, func(rec hooks.RunRecord) {
@@ -264,13 +264,15 @@ func buildHookRunsFilters(lc extmarket.LiveColors, st *stateext.HookRunsModalSta
 }
 
 func buildHookRunRow(lc extmarket.LiveColors, st *stateext.HookRunsModalState, sig *hookRunsSignals, host HookRunsHost, rec hooks.RunRecord, ic Icons) {
+	controlCursor := theme.ControlCursor()
+
 	r := lc.R
 	expandedFn := extmarket.OnRev(sig.rev, func() bool { return st.ExpandedIDs[rec.ID] })
 	ui.Column().Key("ext-hr-row-"+rec.ID).Style(
 		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip), lc.CardBox(),
 	).Children(func() {
 		head := ui.ButtonBase().Key("ext-hr-head-"+rec.ID).Style(
-			s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Padding(theme.Space8, theme.Space10), s.Cursor(controlCursor),
 			s.Background(s.Transparent),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))

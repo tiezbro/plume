@@ -32,7 +32,7 @@ type NativeScrollOptions struct {
 	AlwaysShowBar  bool           // 常驻显示滚动条（如长日志）
 	ShowBarOnHover bool           // 悬停滚动容器任意区域时以柔和透明度浮现滚动条，提高可滚动可发现性
 	TopInset       float32        // 滚动条顶部内缩
-	BottomInset    float32        // 滚动条底部内缩
+	BottomInset    func() float32 // 响应式底部内缩，nil 时为零
 	RightInset     float32        // 滚动条右侧内缩
 	EdgeFadeColor  func() s.Color // 可选上下渐隐虚化遮罩底色读取器（nil 时不绘制，支持主题零重建同步）
 	EdgeFadeHeight float32        // 上下渐隐遮罩高度（<=0 时默认 26）
@@ -150,9 +150,10 @@ func attachVerticalScrollChrome(
 			EdgeHovered:   func() bool { return edgeHotSig.Get() && hostHoveredSig.Get() },
 			TopInset:      opts.TopInset,
 			BottomInset:   opts.BottomInset,
-			RightInset:    opts.RightInset,
-			AlwaysShow:    opts.AlwaysShowBar,
-			ShowOnHover:   opts.ShowBarOnHover,
+
+			RightInset:  opts.RightInset,
+			AlwaysShow:  opts.AlwaysShowBar,
+			ShowOnHover: opts.ShowBarOnHover,
 			OnUserDrag: func() {
 				drv.cancel()
 				if opts.OnUserDrag != nil {
@@ -362,7 +363,10 @@ func (ph *nativeScrollPhysics) handleEdgeHover(
 		return false
 	}
 	topInset := max(float32(0), opts.TopInset)
-	bottomInset := max(float32(0), opts.BottomInset)
+	bottomInset := float32(0)
+	if opts.BottomInset != nil {
+		bottomInset = max(float32(0), ui.Untrack(opts.BottomInset))
+	}
 	inEdge := viewW > overlayBarWakeWidth &&
 		x >= viewW-overlayBarWakeWidth &&
 		y >= topInset &&

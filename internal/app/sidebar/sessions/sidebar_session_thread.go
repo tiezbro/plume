@@ -123,6 +123,8 @@ func (a *view) buildThreadFoldedBadge(children []session.Summary, reduced bool) 
 
 // buildThreadFoldButton 画有后续会话的父行行首 20×20（size=xs）折叠箭头按钮，悬停或聚焦时盖在状态槽原位。
 func (a *view) buildThreadFoldButton(key, sessionID, title string, collapsed, reduced bool, onRightClick func(ui.Element)) ui.Element {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	tip := func() string {
 		if collapsed {
@@ -147,7 +149,7 @@ func (a *view) buildThreadFoldButton(key, sessionID, title string, collapsed, re
 	wrap.Children(func() {
 		btn = ui.ButtonBase().Key(key).Style(
 			s.Width(20), s.Height(20),
-			s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Justify(s.Center), s.Align(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),

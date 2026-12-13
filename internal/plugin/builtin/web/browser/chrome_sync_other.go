@@ -7,6 +7,11 @@ import "context"
 
 func isChromeSyncSupported() bool { return false }
 
+// ListChromeProfiles 在非 macOS 平台固定返回不支持错误。
+func ListChromeProfiles() ([]ChromeProfileInfo, error) {
+	return nil, ErrChromeSyncUnsupported
+}
+
 func defaultChromeCookieReader() ChromeCookieReader {
 	return unsupportedChromeReader{}
 }

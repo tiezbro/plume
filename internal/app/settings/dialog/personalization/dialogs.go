@@ -150,7 +150,7 @@ func buildPresetEditorDialog(m locales.Messages, st *State, host Host) {
 
 				layout.NativeScroll("pers-ed-scroll", nil, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				}, func() {
 					buildPresetEditorFields(r, m, ed, errSig, confirmCancelSig)
 				})

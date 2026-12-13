@@ -187,7 +187,7 @@ func (a *OTAUpdaterAdapter) CleanupOldFiles() error {
 }
 
 // ResolveCurrentAppPath 探测当前运行进程对应的安装根目录：
-// macOS 返回外层 .app Bundle 目录，Windows 返回可执行文件所在目录，Linux 优先返回 APPIMAGE 路径。
+// macOS 返回外层 .app Bundle 目录，Windows 返回可执行文件所在目录，Linux 优先 APPIMAGE，再识别安装清单目录。
 func ResolveCurrentAppPath() string {
 	if runtime.GOOS == "linux" {
 		if appImage := strings.TrimSpace(os.Getenv("APPIMAGE")); appImage != "" {
@@ -216,6 +216,8 @@ func ResolveCurrentAppPath() string {
 		}
 	case "windows":
 		return filepath.Dir(exe)
+	case "linux":
+		return ota.ResolveLinuxAppPath(exe)
 	default:
 		return exe
 	}

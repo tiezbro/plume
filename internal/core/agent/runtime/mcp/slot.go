@@ -246,6 +246,15 @@ func (m *Manager) startSlot(sl *slot) {
 	}
 
 	factory := m.opts.TransportFactory
+	if resolved.ManagedBy == store.ManagedByPlugin {
+		m.mu.RLock()
+		factory = m.pluginTransportFactory
+		m.mu.RUnlock()
+		if factory == nil {
+			m.handleConnectFailure(sl, gen, isShared, errors.New("plugin MCP transport is unavailable"))
+			return
+		}
+	}
 	if factory == nil {
 		factory = defaultTransportFor
 	}

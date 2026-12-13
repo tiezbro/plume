@@ -128,6 +128,18 @@ func (a *Authorizer) HTTPClient() *http.Client {
 	}
 }
 
+// HTTPClientWithTransport 为受限插件连接器保留 OAuth，同时让所有认证与刷新请求遵守指定网络护栏。
+func (a *Authorizer) HTTPClientWithTransport(base http.RoundTripper) *http.Client {
+	if a == nil {
+		return &http.Client{Transport: base, CheckRedirect: checkSameOriginRedirect}
+	}
+	authorizer := NewAuthorizer(a.store, a.server, base, a.refresher, a.now)
+	a.warnMu.RLock()
+	authorizer.warn = a.warn
+	a.warnMu.RUnlock()
+	return authorizer.HTTPClient()
+}
+
 // RoundTrip 在发往 MCP 服务的同源 HTTP 请求中注入 Bearer 令牌，按需单飞刷新并处理 401/403 鉴权边界。
 func (a *Authorizer) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()

@@ -112,6 +112,8 @@ func buildPlanStepActivitySection(
 	zhFn func() bool,
 	onOpenFile func(string),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	showAll := showAllSig.Peek()
 	visible := subs
 	if !showAll && len(visible) > planActivityPreviewLimit {
@@ -177,7 +179,7 @@ func buildPlanStepActivitySection(
 			if clickable {
 				target := fp
 				btn := ui.ButtonBase().Key(rowKey).Label(textFn).Tooltip(target).Style(
-					s.Width(s.Fill), s.MinHeight(26), s.Padding(3, 6), s.Cursor(s.CursorPointer),
+					s.Width(s.Fill), s.MinHeight(26), s.Padding(3, 6), s.Cursor(controlCursor),
 					s.Align(s.Center), planHoverRowStyle(rc.pal, true),
 				)
 				btn.OnClick(func() { onOpenFile(target) })
@@ -204,7 +206,7 @@ func buildPlanStepActivitySection(
 				return fmt.Sprintf("Show %d more", rem)
 			}
 			btn := ui.ButtonBase().Key(key+"-more").Label(toggleLbl).Style(
-				s.Height(24), s.Padding(0, 6), s.Cursor(s.CursorPointer), s.Align(s.Center),
+				s.Height(24), s.Padding(0, 6), s.Cursor(controlCursor), s.Align(s.Center),
 				planHoverRowStyle(rc.pal, true),
 			)
 			btn.OnClick(func() { showAllSig.Set(!showAllSig.Peek()) })
@@ -270,6 +272,8 @@ func buildPlanAllStepsOutline(
 	reducedFn func() bool,
 	onSelect func(string),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	planSectionHeading(func() string {
 		if zhFn() {
 			return "全部步骤"
@@ -284,7 +288,7 @@ func buildPlanAllStepsOutline(
 			stepStatus := it.state
 			rowKey := fmt.Sprintf("%s-step-%s", key, it.id)
 			btn := ui.ButtonBase().Key(rowKey).Label(it.title).Style(
-				s.Width(s.Fill), s.MinHeight(30), s.Padding(5, 8), s.Cursor(s.CursorPointer),
+				s.Width(s.Fill), s.MinHeight(30), s.Padding(5, 8), s.Cursor(controlCursor),
 				s.Align(s.Center),
 				theme.StyleOf(rc.pal, func(cur theme.Palette) s.Attr {
 					bg := s.Transparent
@@ -409,7 +413,7 @@ func buildDraftModeTab(key string, labelFn func() string, activeFn func() bool, 
 	pal := theme.Reader()
 	btn := ui.ButtonBase().Key(key).Label(labelFn).Style(
 		s.Height(theme.HeightXS), s.Padding(0, 8),
-		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			if activeFn() {
 				return s.Of(

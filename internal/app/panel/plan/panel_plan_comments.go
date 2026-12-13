@@ -95,7 +95,7 @@ func (a *view) buildPlanReviewCommentBar(
 				MaxHeight:   160,
 				GuardNested: true,
 				TopInset:    4,
-				BottomInset: 4,
+				BottomInset: func() float32 { return 4 },
 			}, func() {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 					type planCommentItem struct {

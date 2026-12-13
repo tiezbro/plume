@@ -186,7 +186,7 @@ func (a *view) buildComposerAttachBtn(bc composerBarCtx) {
 			}
 			return 1
 		}, bc.microSpring, bc.readRed)
-		attAttrs = append(attAttrs, centerScalePose(attScale), s.Cursor(s.CursorPointer), theme.HoverOf(pal), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+		attAttrs = append(attAttrs, centerScalePose(attScale), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			if attPressed.Get() {
 				return s.Background(cur.Elevated)
 			}
@@ -296,6 +296,8 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 }
 
 func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func() bool, submit func()) {
+	controlCursor := theme.ControlCursor()
+
 	pal, pc, readMsgs := bc.pal, bc.pc, bc.readMsgs
 	steer, disabled := bc.steer, bc.disabled
 	readRed, microSpring := bc.readRed, bc.microSpring
@@ -340,7 +342,7 @@ func (a *view) buildComposerSendBtn(bc composerBarCtx, runningFn, canSendFn func
 			} else if actHovered.Get() {
 				bg = cur.Ink.Alpha(0.86)
 			}
-			return s.Of(s.Background(bg), s.Cursor(s.CursorPointer))
+			return s.Of(s.Background(bg), s.Cursor(controlCursor()))
 		}),
 	).Disabled(func() bool { return actMode.Get() == 0 }).Label(actLabel).Tooltip(actLabel).OnHover(actHovered.Set).OnClick(func() {
 		if actMode.Peek() == 1 {

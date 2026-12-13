@@ -137,7 +137,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 			wrapSize := scrollWrap.Size()
 			scrollWrap.Children(func() {
 				layout.NativeScroll(fmt.Sprintf("git-changes-scroll-%d", tab.Id), sc, layout.NativeScrollOptions{
-					TopInset: 4, BottomInset: 4,
+					TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.DynamicOn(func() gitChangesListKey {
 						_ = panelRev.Get()

@@ -265,6 +265,8 @@ func (p *Plugin) buildNewSessionDestRow(
 	disabledFn func() bool,
 	appReduced bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	enabledFn := func() bool { return !disabledFn() }
 	reportOn := func() bool {
 		_ = stRev.Get()
@@ -297,7 +299,7 @@ func (p *Plugin) buildNewSessionDestRow(
 							if on {
 								hoverBg = cur.Accent.Alpha(0.15)
 							}
-							attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(hoverBg)))
+							attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(hoverBg)))
 						}
 						return s.Of(attrs...)
 					}),

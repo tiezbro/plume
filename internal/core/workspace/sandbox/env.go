@@ -53,50 +53,72 @@ var (
 	loginEnvCached map[string]string
 )
 
-// PrimeLoginEnv 在非 Windows 环境下异步或同步采集用户登录 Shell 的完整环境变量并缓存（单飞防并发重复拉起）。
-func PrimeLoginEnv(always bool) {
+// startOrGetLoginEnvWait 返回已缓存的登录 Shell 环境；若尚未采集完成则启动唯一单飞后台探测并返回等待通道。
+func startOrGetLoginEnvWait(always bool) (map[string]string, bool, <-chan struct{}) {
 	if runtime.GOOS == "windows" {
-		return
+		return nil, true, nil
 	}
 	if !always && !shouldProbeLoginEnv(os.Environ()) {
-		return
+		return nil, true, nil
 	}
 	loginEnvMu.Lock()
 	if loginEnvDone {
+		cached := loginEnvCached
 		loginEnvMu.Unlock()
-		return
+		return cached, true, nil
 	}
 	if wait := loginEnvWaitCh; wait != nil {
 		loginEnvMu.Unlock()
-		<-wait
-		return
+		return nil, false, wait
 	}
 	wait := make(chan struct{})
 	loginEnvWaitCh = wait
 	loginEnvMu.Unlock()
 
-	captured := probeLoginShellEnv()
-	loginEnvMu.Lock()
-	loginEnvCached = captured
-	loginEnvDone = true
-	loginEnvWaitCh = nil
-	close(wait)
-	loginEnvMu.Unlock()
+	// 单飞探测内部受 envProbeTimeout(5s) 有界限制；异步执行让短预算调用方可在超时后安全回退且不重复拉起。
+	go func() {
+		captured := probeLoginShellEnv()
+		loginEnvMu.Lock()
+		loginEnvCached = captured
+		loginEnvDone = true
+		loginEnvWaitCh = nil
+		close(wait)
+		loginEnvMu.Unlock()
+	}()
+	return nil, false, wait
+}
+
+// PrimeLoginEnv 在非 Windows 环境下采集用户登录 Shell 的完整环境变量并缓存（单飞防并发重复拉起）。
+func PrimeLoginEnv(always bool) {
+	_, done, wait := startOrGetLoginEnvWait(always)
+	if !done && wait != nil {
+		<-wait
+	}
 }
 
 // CommandEnv 生成供命令沙箱使用的干净环境变量切片：
 // 合并当前环境与登录 Shell 环境，剔除终端瞬态键，补齐常用工具 PATH 与 PLUME_RIPGREP，并注入 9 项安静变量。
 // Windows 下按键名大小写不敏感去重合并，避免 Temp/TEMP 或 Path/PATH 重复键导致私有临时目录失效。
 func CommandEnv(extra map[string]string) []string {
+	return CommandEnvContext(nil, extra)
+}
+
+// CommandEnvContext 生成干净环境变量切片，并尊重 ctx 对首次登录 Shell 探测的等待上限；
+// 当 ctx 提前截止时立即回退到当前环境与常用工具路径补全，避免慢速登录 Shell 探测吃光业务命令预算。
+func CommandEnvContext(ctx context.Context, extra map[string]string) []string {
 	caseInsensitive := runtime.GOOS == "windows"
 	merged := envSliceToMapCaseAware(os.Environ(), caseInsensitive)
 	if !caseInsensitive {
-		loginEnvMu.Lock()
-		cached := loginEnvCached
-		done := loginEnvDone
-		loginEnvMu.Unlock()
-		if !done && shouldProbeLoginEnv(os.Environ()) {
-			PrimeLoginEnv(false)
+		cached, done, wait := startOrGetLoginEnvWait(false)
+		if !done && wait != nil {
+			if ctx == nil {
+				<-wait
+			} else {
+				select {
+				case <-wait:
+				case <-ctx.Done():
+				}
+			}
 			loginEnvMu.Lock()
 			cached = loginEnvCached
 			loginEnvMu.Unlock()

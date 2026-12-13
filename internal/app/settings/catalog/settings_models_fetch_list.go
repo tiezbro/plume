@@ -23,7 +23,7 @@ func buildFetchAddRow(name string, onAdd func(), m locales.Messages) {
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	row := ui.ButtonBase().Key("fetch-add-typed").Style(
 		s.Width(s.Fill), s.Height(34), s.Padding(0, theme.Space10),
-		s.Gap(theme.Space10), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Gap(theme.Space10), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 		}),
@@ -126,7 +126,7 @@ func buildFetchModelRow(
 	}
 	btn := ui.ButtonBase().Key("fetch-row-"+groupKey+"-"+mid).Style(
 		s.Width(s.Fill), s.Height(32), s.Padding(0, theme.Space8),
-		s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 		}),

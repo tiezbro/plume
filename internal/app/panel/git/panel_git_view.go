@@ -254,6 +254,8 @@ func (a *view) buildGitHeader(tabID int, st *state.GitPanelState) {
 }
 
 func (a *view) buildGitViewNav(tabID int, st *state.GitPanelState) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
 	navRow := ui.Row().Key(fmt.Sprintf("git-views-%d", tabID)).Style(
 		s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 12, 8, 10), s.Gap(2), s.Align(s.Center),
@@ -324,7 +326,7 @@ func (a *view) buildGitViewNav(tabID int, st *state.GitPanelState) {
 					continue
 				}
 				btn := ui.ButtonBase().Key(fmt.Sprintf("git-nav-%s-%d", item.key, tabID)).Group().Style(
-					s.Height(26), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true),
+					s.Height(26), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.NoShrink(true),
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						if activeFn() {
 							return s.Of(s.Radius(cur.RBtn), s.Background(cur.CardHover), theme.HoverAttr(cur.Animating))
@@ -371,6 +373,8 @@ type gitSyncControlSpec struct {
 }
 
 func (a *view) buildGitSyncControl(spec gitSyncControlSpec) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	tip := spec.state.Tip
 	if spec.running && spec.cancellable {
@@ -412,7 +416,7 @@ func (a *view) buildGitSyncControl(spec gitSyncControlSpec) {
 				return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.Opacity(0.40), theme.HoverAttr(cur.Animating))
 			}
 			return s.Of(
-				s.Radius(cur.RBtn), s.Background(s.Transparent), s.Cursor(s.CursorPointer),
+				s.Radius(cur.RBtn), s.Background(s.Transparent), s.Cursor(controlCursor()),
 				s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
 				theme.HoverAttr(cur.Animating),
 			)
@@ -454,7 +458,7 @@ func (a *view) buildGitRepoPickerBar(tabID int, st *state.GitPanelState) {
 	})
 	openReader := a.watchOverlayBool(func() bool { return st.RepoMenuOpen })
 	bar := ui.ButtonBase().Key(fmt.Sprintf("git-repo-picker-%d", tabID)).Style(
-		s.NoShrink(true), s.Width(s.Fill), s.Height(32), s.Padding(0, 12), s.BorderWidth(0, 0, 1, 0), s.Cursor(s.CursorPointer),
+		s.NoShrink(true), s.Width(s.Fill), s.Height(32), s.Padding(0, 12), s.BorderWidth(0, 0, 1, 0), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			bg := s.Transparent
 			if openReader() {

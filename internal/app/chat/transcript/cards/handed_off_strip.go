@@ -171,7 +171,7 @@ func buildHandedOffStripRow(pal ui.Reader[theme.Palette], readMsgs func() locale
 		}),
 	}
 	if clickable {
-		attrs = append(attrs, s.Cursor(s.CursorPointer), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+		attrs = append(attrs, s.Cursor(theme.ControlCursor()), theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Hover(s.Background(cur.CardHover)), s.Focused(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
 		}))
 	}

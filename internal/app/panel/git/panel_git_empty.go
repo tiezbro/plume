@@ -38,7 +38,7 @@ func (a *view) buildGitBrokenRepoEmpty(tabID int, st *state.GitPanelState) {
 			Actions: func() {
 				ui.Column().Style(s.Width(280), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Gap(12)).Children(func() {
 					layout.NativeScroll(fmt.Sprintf("git-problem-scroll-%d", tabID), nil, layout.NativeScrollOptions{
-						MaxHeight: 144, DisableBounce: true, TopInset: 4, BottomInset: 4,
+						MaxHeight: 144, DisableBounce: true, TopInset: 4, BottomInset: func() float32 { return 4 },
 					}, func() {
 						ui.Box().Style(s.Width(s.Fill), s.Padding(10)).Children(func() {
 							ui.Text(watchRev(panelRev, func() string { return st.ErrText })).Style(
@@ -66,6 +66,8 @@ func (a *view) buildGitBrokenRepoEmpty(tabID int, st *state.GitPanelState) {
 }
 
 func (a *view) buildGitNoRepoEmpty(tabID int, st *state.GitPanelState) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	busyFn := a.gitBusyReader(st)
 	ui.DynamicOn(c.Locale, func(loc string) {
@@ -95,7 +97,7 @@ func (a *view) buildGitNoRepoEmpty(tabID int, st *state.GitPanelState) {
 									rel = r
 								}
 								btn := ui.ButtonBase().Key("git-subrepo-"+targetDir).Style(
-									s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.BorderWidth(1), s.Align(s.Center), s.Cursor(s.CursorPointer),
+									s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.BorderWidth(1), s.Align(s.Center), s.Cursor(controlCursor),
 									theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 										return s.Of(s.Radius(cur.RSM), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 									}),

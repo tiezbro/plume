@@ -272,6 +272,8 @@ func buildActivityEntries(m locales.Messages, pr forge.PRSummary, detail *forge.
 }
 
 func (p *Plugin) buildActivityList(r ui.Reader[theme.Palette], prKey, baseURL string, entries []activityEntry, now time.Time, reducedFn func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -312,7 +314,7 @@ func (p *Plugin) buildActivityList(r ui.Reader[theme.Palette], prKey, baseURL st
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.LineSoft)) }),
 			).Children(func() {
 				hd := ui.ButtonBase().Key("pr-cmt-hd-"+prKey+"-"+e.key).Group().Style(
-					s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Cursor(s.CursorPointer),
+					s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Cursor(controlCursor),
 				).Expanded(openMemo.Get).Label(e.author)
 				hd.Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {

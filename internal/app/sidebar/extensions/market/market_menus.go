@@ -27,7 +27,7 @@ func buildProjectScopeButton(st *stateext.HubState, sig *HubSignals, spec KindHe
 	menuOpenFn := func() bool { return sig.OpenMenu.Get() == "project" }
 	btn := ui.ButtonBase().Key("market-project-scope").Ref(&st.Market.ProjectMenuAnchor).Style(
 		s.Height(theme.HeightForm), s.MaxWidth(240), s.Padding(0, theme.Space12),
-		s.Cursor(s.CursorPointer), s.Background(s.Transparent), s.BorderWidth(1),
+		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.BorderColor(cur.Line),
@@ -134,7 +134,7 @@ func buildDarkMenuButton(
 	shellCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })
 	shellSoft := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell.Alpha(0.75) })
 	btn := ui.ButtonBase().Key(key).Ref(anchorRef).Style(
-		s.Height(theme.HeightLG), s.Padding(0, theme.Space16), s.Cursor(s.CursorPointer),
+		s.Height(theme.HeightLG), s.Padding(0, theme.Space16), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.Background(cur.Ink),

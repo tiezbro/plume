@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	"plume/internal/ui/tokens/theme"
 )
 
 // ImageState 是图片源在异步缓存中的状态。
@@ -309,11 +311,11 @@ func isHTTPSImageURL(dest string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(dest)), "https://")
 }
 
-// newMarkdownImageActionButton 统一封装 Markdown 图片块内无全局主题耦合的交互按钮（被拦截外链按钮与灯箱预览触发区）。
-// engines/markdown 采用独立 markdown.Theme 零 tokens/theme 依赖，按需求 #015 D7 列入 U1 独立排版引擎白名单，严禁引入 tokens/theme 或 atoms/primitive。
-func newMarkdownImageActionButton(role ui.AccessRole, label, tip string, onClick func(), children func(), attrs ...style.Attr) ui.Element {
+// newMarkdownImageActionButton 统一封装 Markdown 图片块内交互按钮（被拦截外链按钮与灯箱预览触发区）。
+// 按需求 #015 D7 列入 U1 独立排版引擎白名单；外链交互传入固定手型，图片预览传入宿主指针偏好。
+func newMarkdownImageActionButton(role ui.AccessRole, label, tip string, cursorAttr style.Attr, onClick func(), children func(), attrs ...style.Attr) ui.Element {
 	styleAttrs := make([]style.Attr, 0, len(attrs)+1)
-	styleAttrs = append(styleAttrs, style.Cursor(style.CursorPointer))
+	styleAttrs = append(styleAttrs, cursorAttr)
 	styleAttrs = append(styleAttrs, attrs...)
 	btn := ui.ButtonBase().Style(styleAttrs...).Label(label)
 	if role != 0 {
@@ -349,7 +351,7 @@ func (st *viewState) images(r *blockRow) {
 					dest := ref.dest
 					onLink = func() { st.o.OnLink(dest) }
 				}
-				newMarkdownImageActionButton(0, label, ref.dest, onLink, func() {
+				newMarkdownImageActionButton(0, label, ref.dest, style.Cursor(style.CursorPointer), onLink, func() {
 					ui.Text(label).Style(
 						style.TextColor(st.themeColor(func(t *Theme) style.Color { return t.Link })),
 						style.FontSize(th.Em(0.875)),
@@ -389,6 +391,7 @@ func (st *viewState) images(r *blockRow) {
 							ui.RoleImage,
 							ref.alt,
 							"",
+							style.Cursor(theme.ControlCursor()),
 							func() { st.o.OpenImage(info) },
 							func() { renderImg() },
 							style.Padding(0),
@@ -398,7 +401,7 @@ func (st *viewState) images(r *blockRow) {
 					}
 					img := renderImg().Label(ref.alt)
 					if st.o.OnImageClick != nil {
-						img.Style(style.Cursor(style.CursorPointer)).OnClick(func() { st.o.OnImageClick(ref.dest, ref.alt) })
+						img.Style(style.Cursor(theme.ControlCursor())).OnClick(func() { st.o.OnImageClick(ref.dest, ref.alt) })
 					}
 				})
 			})

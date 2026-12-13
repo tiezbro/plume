@@ -472,7 +472,7 @@ func BuildCardLive(st *State, spec CardLiveSpec) {
 						FitContent:  true,
 						GuardNested: true,
 						TopInset:    2,
-						BottomInset: 6,
+						BottomInset: func() float32 { return 6 },
 					}, func() {
 						ui.Column().Key("env-card-body-inner").Style(s.Width(s.Fill), s.Padding(0, 0, theme.Space8, 0)).Children(func() {
 							ui.DynamicOn(bodyKey.Get, func(k CardBandKey) {

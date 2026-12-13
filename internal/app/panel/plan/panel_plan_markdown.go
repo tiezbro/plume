@@ -225,13 +225,13 @@ func (a *view) buildMarkdownPlanPane(
 						TrackScroll(scrollSt).Scrollbars(false).
 						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill))
 					layout.AttachNativeListPhysics(fmt.Sprintf("plan-scroll-%d", tab.Id), docEl, listEl.Element, scrollSt, layout.NativeScrollOptions{
-						TopInset: 6, BottomInset: 6,
+						TopInset: 6, BottomInset: func() float32 { return 6 },
 					})
 				})
 				return
 			}
 			layout.NativeScroll(fmt.Sprintf("plan-scroll-%d", tab.Id), st.ScrollState(), layout.NativeScrollOptions{
-				TopInset: 6, BottomInset: 6,
+				TopInset: 6, BottomInset: func() float32 { return 6 },
 			}, func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 					docEl = ui.Box().Key(fmt.Sprintf("plan-doc-wrap-%d", tab.Id)).

@@ -160,7 +160,7 @@ func BuildElicitationCard(st *stateext.ElicitationState, host ElicitationHost) {
 				})
 			})
 			layout.NativeScroll("ext-elicit-scroll", st.ScrollState(), layout.NativeScrollOptions{
-				MaxHeight: 280, GuardNested: true, TopInset: 2, BottomInset: 2,
+				MaxHeight: 280, GuardNested: true, TopInset: 2, BottomInset: func() float32 { return 2 },
 			}, func() {
 				ui.Column().Key("ext-elicit-body").Style(s.Width(s.Fill), s.Padding(2, 14, 6, 14), s.Gap(theme.Space10)).Children(func() {
 					if msg := strings.TrimSpace(req.Request.Message); msg != "" {

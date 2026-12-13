@@ -3,6 +3,7 @@ package liquidglass
 
 import (
 	"math"
+	"plume/internal/ui/tokens/theme"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -92,7 +93,7 @@ func BuildSlideToConfirm(lp Palette, st *SlideState, spec SlideSpec) {
 
 	var host ui.Element
 	host = ui.Box().Key(spec.Key).
-		Style(s.Of(sizeAttrs...), s.NoShrink(true), s.Cursor(s.CursorPointer)).
+		Style(s.Of(sizeAttrs...), s.NoShrink(true), s.Cursor(theme.ControlCursor())).
 		Role(ui.RoleButton).
 		Ref(&host).
 		Ref(&st.Element)

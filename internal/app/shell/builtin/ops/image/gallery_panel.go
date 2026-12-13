@@ -57,7 +57,7 @@ func (p *Plugin) buildGalleryDetailPanel(
 	}
 	panel.Children(func() {
 		layout.NativeScroll("gallery-detail-scroll", kit.EnsureScroll(&p.detailScroll), layout.NativeScrollOptions{
-			TopInset: 4, BottomInset: 4,
+			TopInset: 4, BottomInset: func() float32 { return 4 },
 		}, func() {
 			ui.Column().Key("gallery-detail-panel-content").Style(
 				s.Width(s.Fill), s.Padding(16, 20, 32, 20), s.Gap(28),
@@ -78,6 +78,8 @@ func (p *Plugin) buildGallerySessionSection(
 	entry domain.GalleryEntry,
 	idx domain.GalleryIndex,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	drawing, hasDrawing := domain.DrawingFor(entry, idx)
@@ -108,7 +110,7 @@ func (p *Plugin) buildGallerySessionSection(
 	ui.Column().Key("gallery-detail-session-sec").Style(s.Width(s.Fill)).Children(func() {
 		sessAttrs := []s.Attr{s.Width(s.Fill), s.Justify(s.Start), s.Align(s.Center)}
 		if hasDrawing {
-			sessAttrs = append(sessAttrs, s.Cursor(s.CursorPointer))
+			sessAttrs = append(sessAttrs, s.Cursor(controlCursor))
 		}
 		sessBtn := ui.ButtonBase().Key("gallery-detail-session").Group().
 			Label(sessTitleFn).Disabled(!hasDrawing).Style(sessAttrs...)

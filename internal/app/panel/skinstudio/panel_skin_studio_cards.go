@@ -40,6 +40,8 @@ func (a *view) buildSkinStudioGrid(msgsFn func() locales.Messages, cols int, sel
 }
 
 func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstudio.StudioSkin, selMemo *ui.Memo[quickSelectionSnap]) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	skinID := skin.ID
 	nameFn := func() string { return SkinStudioDisplayName(msgsFn(), skin) }
@@ -88,7 +90,7 @@ func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstud
 
 	card.Children(func() {
 		choice := ui.ButtonBase().Key("skin-pick-"+skinID).Style(
-			s.Width(s.Fill), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Cursor(controlCursor),
 		).Label(func() string { return msgsFn().SkinStudioApply(nameFn()) })
 		choice.Children(func() {
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
@@ -173,6 +175,8 @@ func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstud
 }
 
 func (a *view) buildSkinStudioAddCard(msgsFn func() locales.Messages, selMemo *ui.Memo[quickSelectionSnap]) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	hasActiveMemo := ui.NewMemo(func() bool { return selMemo.Get().hasActive })
 	saveLabelFn := func() string { return msgsFn().SkinStudioSaveCurrent() }
@@ -185,7 +189,7 @@ func (a *view) buildSkinStudioAddCard(msgsFn func() locales.Messages, selMemo *u
 				return s.Of(s.Radius(cur.RCard), s.BorderColor(cur.Line), s.Opacity(0.45))
 			}
 			return s.Of(
-				s.Radius(cur.RCard), s.BorderColor(cur.Line), s.Cursor(s.CursorPointer),
+				s.Radius(cur.RCard), s.BorderColor(cur.Line), s.Cursor(controlCursor()),
 				s.Hover(s.BorderColor(cur.Accent), s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating),
 			)
 		}),

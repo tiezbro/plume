@@ -235,7 +235,7 @@ func (a *view) buildSkinStudioBody(winSize ui.Reader[ui.Size]) {
 
 	var scrollSize ui.Reader[ui.Size]
 	layout.NativeScroll("skin-studio-scroll", kit.EnsureScroll(&a.SkinStudio.Scroll), layout.NativeScrollOptions{
-		TopInset: 6, BottomInset: 6,
+		TopInset: 6, BottomInset: func() float32 { return 6 },
 		OnScrollElement: func(sc ui.Element) { scrollSize = sc.Size() },
 	}, func() {
 		colsMemo := ui.NewMemo(func() int {

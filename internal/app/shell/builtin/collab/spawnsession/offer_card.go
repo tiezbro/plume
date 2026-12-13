@@ -20,6 +20,8 @@ import (
 // buildOfferCard 渲染输入框上方毛玻璃阴影询问卡（可折叠顶栏、倒计时、+N 排队计数、左侧「以后不再问」、右侧同款模型/档位 + 32px「开新会话」）。
 // 当 hostManagedMotion 为 true（由宿主 FloatCardPresence 统一托管入退场生命周期）时，避免内部抢先卸载触发 flagExiting 导致父槽坍塌下坠。
 func (p *Plugin) buildOfferCard(m locales.Messages, paneID string, offer domain.PendingOffer, readExtra func() int, hostManagedMotion bool) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	c := currentUIContext()
 	readM := kit.ReadLocalesForUI(c, m)
@@ -74,7 +76,7 @@ func (p *Plugin) buildOfferCard(m locales.Messages, paneID string, offer domain.
 
 		card.Children(func() {
 			hdr := ui.ButtonBase().Key(barKey+"-head").Group().Style(
-				s.Width(s.Fill), s.Padding(10, 16), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.Width(s.Fill), s.Padding(10, 16), s.Align(s.Center), s.Cursor(controlCursor),
 			).Label(func() string {
 				txt := readTxt()
 				if collapsedSig.Get() {

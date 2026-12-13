@@ -222,15 +222,7 @@ func (a *view) openPreviewExternally(st *state.PreviewPanelState) {
 			return
 		}
 	}
-	var err error
-	if a.Host.OpenPathFn != nil {
-		err = a.Host.OpenPathFn(st.Path)
-	} else {
-		err = mygo.Shell.OpenPath(st.Path)
-	}
-	if err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-	}
+	a.OpenLocalPath(st.Path)
 }
 
 func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, useExternalHelper bool, st *state.PreviewPanelState) {
@@ -245,9 +237,7 @@ func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, 
 					a.openPreviewExternally(st)
 					return
 				}
-				if err := mygo.Shell.OpenPath(filePath); err != nil {
-					a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-				}
+				a.OpenLocalPath(filePath)
 			},
 		})
 		action.Button(action.ButtonSpec{
@@ -351,14 +341,14 @@ func (a *view) renderPreviewMarkdown(tab *state.PanelTab, st *state.PreviewPanel
 				TrackScroll(scrollSt).Scrollbars(false).
 				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill))
 			layout.AttachNativeListPhysics(fmt.Sprintf("prev-md-scroll-%d-%d", tab.Id, st.ContentGen), wrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
-				TopInset: 6, BottomInset: 6,
+				TopInset: 6, BottomInset: func() float32 { return 6 },
 				OnScrollEvent: func(_ ui.ScrollEvent) { anchor.ClearLock() },
 			})
 		})
 		return
 	}
 	layout.NativeScroll(fmt.Sprintf("prev-md-scroll-%d", tab.Id), scrollSt, layout.NativeScrollOptions{
-		TopInset: 6, BottomInset: 6,
+		TopInset: 6, BottomInset: func() float32 { return 6 },
 	}, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 			ui.Box().Key(fmt.Sprintf("prev-md-wrap-%d", tab.Id)).Style(

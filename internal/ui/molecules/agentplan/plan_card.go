@@ -188,7 +188,7 @@ func Card(opts Options) ui.Element {
 						FitContent:      true,
 						GuardNested:     true,
 						TopInset:        2,
-						BottomInset:     2,
+						BottomInset:     func() float32 { return 2 },
 						OnScrollElement: func(sc ui.Element) { sc.Style(s.Dynamic(maxHAttr)) },
 					}, func() {
 						ui.Column().Style(

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -23,6 +24,9 @@ import (
 	"plume/internal/core/workspace/resources"
 	"plume/internal/core/workspace/scratch"
 )
+
+// ErrTurnInterrupted 标记应用生命周期结束导致的停轮，区别于用户主动停止。
+var ErrTurnInterrupted = errors.New("application interrupted the turn")
 
 // Model 是一轮用到的基础模型调用，`llm.Anthropic` 实现它，测试里换成假的。
 type Model interface {
@@ -157,22 +161,23 @@ const (
 
 // ApprovalRequest 描述一张需要人工确认的审批卡内容。
 type ApprovalRequest struct {
-	ID           string          `json:"id,omitempty"`
-	CallID       string          `json:"callId,omitempty"`
-	SessionID    string          `json:"sessionId,omitempty"`
-	ToolName     string          `json:"toolName,omitempty"`
-	Title        string          `json:"title,omitempty"`
-	Summary      string          `json:"summary,omitempty"`
-	Reason       string          `json:"reason,omitempty"`
-	Detail       string          `json:"detail,omitempty"`
-	DiffPath     string          `json:"diffPath,omitempty"`
-	DiffOld      string          `json:"diffOld,omitempty"`
-	DiffNew      string          `json:"diffNew,omitempty"`
-	Subject      string          `json:"subject,omitempty"`
-	Plugin       string          `json:"plugin,omitempty"`    // 提出方命名空间：空表示核心，非空表示对应插件/内置工具集
-	ToolInput    json.RawMessage `json:"toolInput,omitempty"` // 当前工具调用原始/改写后入参，供外层审批护栏与 PermissionRequest 钩子核验
-	AllowAlways  bool            `json:"allowAlways,omitempty"`
-	IsEscalation bool            `json:"isEscalation,omitempty"` // 显式标记提权审批，任何外层 tool.approve 钩子均不可改为放行
+	RecordAnswerer func(string)    `json:"-"`
+	ID             string          `json:"id,omitempty"`
+	CallID         string          `json:"callId,omitempty"`
+	SessionID      string          `json:"sessionId,omitempty"`
+	ToolName       string          `json:"toolName,omitempty"`
+	Title          string          `json:"title,omitempty"`
+	Summary        string          `json:"summary,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
+	Detail         string          `json:"detail,omitempty"`
+	DiffPath       string          `json:"diffPath,omitempty"`
+	DiffOld        string          `json:"diffOld,omitempty"`
+	DiffNew        string          `json:"diffNew,omitempty"`
+	Subject        string          `json:"subject,omitempty"`
+	Plugin         string          `json:"plugin,omitempty"`    // 提出方命名空间：空表示核心，非空表示对应插件/内置工具集
+	ToolInput      json.RawMessage `json:"toolInput,omitempty"` // 当前工具调用原始/改写后入参，供外层审批护栏与 PermissionRequest 钩子核验
+	AllowAlways    bool            `json:"allowAlways,omitempty"`
+	IsEscalation   bool            `json:"isEscalation,omitempty"` // 显式标记提权审批，任何外层 tool.approve 钩子均不可改为放行
 }
 
 // Approver 由宿主界面实现：阻塞等待人在审批卡上作答或 ctx 取消。
@@ -196,6 +201,7 @@ type ToolOutput struct {
 
 // ToolContext 为一次工具调用提供工作区边界、权限档、审批、资源路由与只读会话库访问。
 type ToolContext struct {
+	AnsweredBy         string
 	SessionID          string
 	TurnID             string
 	CallID             string
@@ -244,7 +250,9 @@ func (tc *ToolContext) AskHuman(ctx context.Context, req workflow.HumanRequest) 
 	if req.CallID == "" {
 		req.CallID = tc.CallID
 	}
-	return tc.HumanRequester(ctx, req)
+	resp, err := tc.HumanRequester(ctx, req)
+	tc.AnsweredBy = resp.AnsweredBy
+	return resp, err
 }
 
 // EmitOutput 向界面推送工具执行期间的增量输出。
@@ -263,7 +271,19 @@ func (tc *ToolContext) Approve(ctx context.Context, req ApprovalRequest) (bool, 
 
 // ApproveDecision 请求人工审批并返回最终裁决（deny / allow_once / always_allow），完整保留洋葱钩子与安全不变量。
 func (tc *ToolContext) ApproveDecision(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error) {
-	return tc.approveDecisionWithHooks(ctx, req)
+	answerers := make(chan string, 1)
+	req.RecordAnswerer = func(pluginID string) {
+		select {
+		case answerers <- pluginID:
+		default:
+		}
+	}
+	decision, err := tc.approveDecisionWithHooks(ctx, req)
+	select {
+	case tc.AnsweredBy = <-answerers:
+	default:
+	}
+	return decision, err
 }
 
 // SetApprover 注入审批回调，供脱离默认主循环的受控调用与跨包单测配置人工审批卡。

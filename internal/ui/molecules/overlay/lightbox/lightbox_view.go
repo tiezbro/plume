@@ -270,6 +270,7 @@ func buildLightboxStage(
 	spec ViewSpec,
 	closeReq, resetTx func(),
 ) {
+	controlCursor := theme.ControlCursor()
 	key := spec.Key
 	if key == "" {
 		key = "lightbox"
@@ -289,7 +290,7 @@ func buildLightboxStage(
 				if readScale() > 1.01 {
 					return s.CursorGrab
 				}
-				return s.CursorPointer
+				return controlCursor()
 			}),
 			ui.LivePose(ui.AnimatedPose{X: animX, Y: animY, Scale: animScale}),
 		)

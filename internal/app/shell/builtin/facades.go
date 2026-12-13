@@ -2,6 +2,7 @@
 package builtin
 
 import (
+	"context"
 	"strings"
 
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
@@ -115,17 +116,17 @@ func WorktreeDeleteWarning(a *state.App, sessionID string) (uncommitted []string
 }
 
 // PrepareSessionWorktreeBeforeSend 在首轮发送前按项目设置创建会话隔离 Worktree。
-func PrepareSessionWorktreeBeforeSend(a *state.App, sessionID, projectID, cwd string) (string, error) {
+func PrepareSessionWorktreeBeforeSend(a *state.App, ctx context.Context, sessionID, projectID, cwd string) (string, error) {
 	if wp, ok := enabledPlugin[*vcsworktree.Plugin](a, vcsworktree.PluginID); ok {
-		return wp.PrepareSessionWorktreeBeforeSend(sessionID, projectID, cwd)
+		return wp.PrepareSessionWorktreeBeforeSend(ctx, sessionID, projectID, cwd)
 	}
 	return "", nil
 }
 
 // RestoreSessionWorktreeIfNeeded 在已有会话续聊或取消归档前检查并恢复缺失的 Worktree 目录。
-func RestoreSessionWorktreeIfNeeded(a *state.App, sessionID string) (string, error) {
+func RestoreSessionWorktreeIfNeeded(a *state.App, ctx context.Context, sessionID string) (string, error) {
 	if wp, ok := enabledPlugin[*vcsworktree.Plugin](a, vcsworktree.PluginID); ok {
-		return wp.RestoreSessionWorktreeIfNeeded(sessionID)
+		return wp.RestoreSessionWorktreeIfNeeded(ctx, sessionID)
 	}
 	return "", nil
 }

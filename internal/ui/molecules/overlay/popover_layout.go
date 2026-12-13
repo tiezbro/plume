@@ -189,7 +189,7 @@ func buildPopoverContent(spec PopoverSpec, card ui.Element) {
 		overflowing := ui.NewMemo(func() bool { return scrollState.MaxY() > 0.5 })
 
 		scrollWrap.Children(func() {
-			layout.NativeScroll(spec.Key+"-scroll", scrollState, layout.NativeScrollOptions{TopInset: 4, BottomInset: 4}, func() {
+			layout.NativeScroll(spec.Key+"-scroll", scrollState, layout.NativeScrollOptions{TopInset: 4, BottomInset: func() float32 { return 4 }}, func() {
 				bodyAttrs := []style.Attr{style.Width(style.Fill)}
 				if spec.Surface == SurfaceMenu {
 					bodyAttrs = append(bodyAttrs, style.When(overflowing, style.Padding(0, 12, 0, 0)))

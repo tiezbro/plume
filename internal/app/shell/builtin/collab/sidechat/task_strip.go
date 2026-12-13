@@ -212,7 +212,7 @@ func buildTaskHoverIconBtn(r ui.Reader[theme.Palette], key string, icon *ui.SVG,
 	btn := ui.ButtonBase().Key(key).Style(
 		s.Width(18), s.Height(18),
 		s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Cursor(theme.ControlCursor()), s.NoShrink(true),
 		s.Background(s.Transparent), s.Opacity(0),
 		s.GroupHover(s.Opacity(1)),
 		s.GroupFocusWithin(s.Opacity(1)),

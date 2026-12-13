@@ -283,7 +283,7 @@ func buildDeliveryDiffPopover(
 					}
 				})
 				layout.NativeScroll("delivery-pop-scroll-"+entry.TurnKey, nil, layout.NativeScrollOptions{
-					MaxHeight: 372, GuardNested: true, TopInset: 4, BottomInset: 4,
+					MaxHeight: 372, GuardNested: true, TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					diffEl := kit.DiffView(mountedDS).Key("delivery-pop-diff-" + entry.TurnKey).Style(s.Width(s.Fill))
 					if h.PlumeEditorTheme != nil {

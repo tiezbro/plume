@@ -216,6 +216,8 @@ func (a *view) buildProjectHeaderShell(
 	rowKey, secKey string, projIdx int, proj project.Project, sessions []session.Summary,
 	open func() bool, canDragProj bool, onAfterToggle func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	reduced := a.ReduceMotion() || r.Peek().Reduced
@@ -278,7 +280,7 @@ func (a *view) buildProjectHeaderShell(
 	shell.Children(func() {
 		btn := ui.ButtonBase().Key(rowKey+"-btn").Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10),
-			s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(s.CursorPointer),
+			s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(controlCursor),
 		).Label(func() string { return locales.SidebarProjectLabel(proj.Name) })
 		btn.OnPress(func(down bool) {
 			if down {

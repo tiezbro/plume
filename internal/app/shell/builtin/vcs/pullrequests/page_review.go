@@ -40,7 +40,7 @@ func prPressAttr(_ ui.Reader[theme.Palette], _ func() bool) s.Attr {
 func buildSubtlePillButton(r ui.Reader[theme.Palette], key string, labelFn func() string, activeFn func() bool, onClick func()) {
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		s.Height(26), s.Padding(0, theme.Space10), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Cursor(theme.ControlCursor()), s.NoShrink(true),
 		s.Dynamic(func() s.Attr {
 			cur, bg := r.Get(), s.Transparent
 			if activeFn() {

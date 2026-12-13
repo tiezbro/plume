@@ -431,7 +431,7 @@ func (a *view) buildFooterUpdateButton(r ui.Reader[theme.Palette], keyPrefix str
 		TooltipPlacement: theme.TooltipTop, Tone: primitive.ToneBare,
 		ExtraStyle: []s.Attr{
 			s.Width(28), s.Height(28), s.Radius(14), s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true),
-			s.Cursor(s.CursorPointer), s.BorderWidth(1),
+			s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				st, _, _ := readUpd()
 				col := statusCol(cur, st)

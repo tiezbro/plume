@@ -2,7 +2,12 @@
 package lsp
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -392,4 +397,93 @@ func lookupEnvCaseAware(env []string, key string, caseInsensitive bool) string {
 		}
 	}
 	return ""
+}
+
+// bundledTypeScriptSpec 只从应用可执行目录读取构建期锁定的语言服务，所有包内容复核后才解析托管 Node。
+func bundledTypeScriptSpec(ctx context.Context, resolveNode func(context.Context) (string, error)) (ServerSpec, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return ServerSpec{}, err
+	}
+	root := bundledTypeScriptRootForExecutable(executable, runtime.GOOS)
+	if err := verifyBundledTypeScript(root); err != nil {
+		return ServerSpec{}, err
+	}
+	node, err := resolveNode(ctx)
+	if err != nil {
+		return ServerSpec{}, fmt.Errorf("resolve managed Node for TypeScript: %w", err)
+	}
+	return ServerSpec{
+		Language: LangTypeScript,
+		Name:     "typescript-language-server",
+		Command:  node,
+		Args:     []string{filepath.Join(root, "typescript-language-server", "lib", "cli.mjs"), "--stdio"},
+		Env:      sandbox.CommandEnv(nil),
+	}, nil
+}
+
+// bundledTypeScriptRootForExecutable 解析可执行文件对应的随包 TypeScript node_modules 目录。
+// 因为 Linux 原生包（.deb/.rpm/install.sh）可能经 /usr/bin/plume 等符号链接启动，所以先解析符号链接再定位资源目录。
+func bundledTypeScriptRootForExecutable(executable, goos string) string {
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil && resolved != "" {
+		executable = resolved
+	}
+	binDir := filepath.Dir(executable)
+	resourceDir := binDir
+	if goos == "darwin" && filepath.Base(binDir) == "MacOS" && filepath.Base(filepath.Dir(binDir)) == "Contents" {
+		resourceDir = filepath.Join(binDir, "..", "Resources")
+	}
+	return filepath.Join(resourceDir, "tools", "typescript", "node_modules")
+}
+
+func verifyBundledTypeScript(root string) error {
+	// 摘要由锁定 npm 官方归档内所有普通文件的路径与内容组成，包含标准库和许可证，拒绝删件、加件与软链。
+	packages := []struct{ name, digest string }{
+		{"typescript-language-server", "d6e440d0009db3835eb6bf2f253f5c9695b2c9136c2a5886814eb5353af4d3f7"},
+		{"typescript", "68a454533d107d0a11bb8a0ee25b8e31420166f294da8e7f2261cd9b15fc3bb3"},
+	}
+	for _, pkg := range packages {
+		packageRoot := filepath.Join(root, pkg.name)
+		hash := sha256.New()
+		err := filepath.WalkDir(packageRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("bundled TypeScript symlink: %s", entry.Name())
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			if !entry.Type().IsRegular() {
+				return fmt.Errorf("bundled TypeScript special file: %s", entry.Name())
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			contentHash := sha256.New()
+			_, readErr := io.Copy(contentHash, file)
+			closeErr := file.Close()
+			if readErr != nil {
+				return readErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+			rel, err := filepath.Rel(packageRoot, path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(hash, "%s%c%s\n", filepath.ToSlash(rel), byte(0), hex.EncodeToString(contentHash.Sum(nil)))
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("bundled %s unavailable: %w", pkg.name, err)
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != pkg.digest {
+			return fmt.Errorf("bundled %s integrity mismatch", pkg.name)
+		}
+	}
+	return nil
 }

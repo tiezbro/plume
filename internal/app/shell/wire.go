@@ -2,6 +2,8 @@
 package shell
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/egoist/mygo"
@@ -186,10 +188,10 @@ func (a *app) wireRuntimeHosts() {
 	s := &a.App
 	a.turnHost = a.buildTurnHost()
 	a.builtinHost = a.buildBuiltinHost()
-	a.turns.PrepareSessionWorktreeBeforeSend = func(sid, pid, cwd string) (string, error) {
-		return shellbuiltin.PrepareSessionWorktreeBeforeSend(s, sid, pid, cwd)
+	a.turns.PrepareSessionWorktreeBeforeSend = func(ctx context.Context, sid, pid, cwd string) (string, error) {
+		return shellbuiltin.PrepareSessionWorktreeBeforeSend(s, ctx, sid, pid, cwd)
 	}
-	a.turns.RestoreSessionWorktreeIfNeeded = bind1R2(s, shellbuiltin.RestoreSessionWorktreeIfNeeded)
+	a.turns.RestoreSessionWorktreeIfNeeded = bind2R2(s, shellbuiltin.RestoreSessionWorktreeIfNeeded)
 }
 
 func (a *app) buildTurnHost() turnhost.Host {
@@ -284,6 +286,17 @@ func (a *app) buildBuiltinHost() shellbuiltin.Host {
 			OpenAnnotateWithCallback: bind3H(s, &a.desktop.annotate, deskannotate.OpenWithCallback),
 		},
 		ExtensionOps: shellbuiltin.ExtensionOps{
+			CallPluginService: func(ctx context.Context, pid, service, method, sid string, payload json.RawMessage) (json.RawMessage, error) {
+				if rt := a.pluginRT.Load(); rt != nil {
+					return rt.CallBuiltinService(ctx, pid, service, method, sid, payload)
+				}
+				return nil, errors.New("plugin runtime unavailable")
+			},
+			ClearPluginServiceResources: func(pid string) {
+				if rt := a.pluginRT.Load(); rt != nil {
+					rt.ClearPluginServiceResources(pid)
+				}
+			},
 			AllDisplayProviders: bind0R(s, setproviders.AllDisplayProviders),
 			OpenExternal:        a.defaultOpenExternalURL,
 			OpenURL:             a.openURL,

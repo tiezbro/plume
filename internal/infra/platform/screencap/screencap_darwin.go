@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"structs"
 	"sync"
 	"unsafe"
 
@@ -27,16 +28,19 @@ const (
 )
 
 type cgPoint struct {
+	_ structs.HostLayout
 	X float64
 	Y float64
 }
 
 type cgSize struct {
+	_      structs.HostLayout
 	Width  float64
 	Height float64
 }
 
 type cgRect struct {
+	_      structs.HostLayout
 	Origin cgPoint
 	Size   cgSize
 }
@@ -46,8 +50,8 @@ var (
 	macCGOK   bool
 
 	fnCGMainDisplayID                        func() uint32
-	fnCGDisplayPixelsWide                    func(display uint32) uintptr
-	fnCGDisplayPixelsHigh                    func(display uint32) uintptr
+	fnCGDisplayBounds                        func(display uint32) cgRect
+	fnCGGetActiveDisplayList                 func(maxDisplays uint32, displays *uint32, count *uint32) int32
 	fnCGWindowListCopyWindowInfo             func(option uint32, relativeTo uint32) uintptr
 	fnCGRectMakeWithDictionaryRepresentation func(dict uintptr, rect *cgRect) bool
 	fnCFArrayGetCount                        func(arr uintptr) int64
@@ -67,8 +71,8 @@ func initMacCoreGraphics() bool {
 			return
 		}
 		purego.RegisterLibFunc(&fnCGMainDisplayID, cg, "CGMainDisplayID")
-		purego.RegisterLibFunc(&fnCGDisplayPixelsWide, cg, "CGDisplayPixelsWide")
-		purego.RegisterLibFunc(&fnCGDisplayPixelsHigh, cg, "CGDisplayPixelsHigh")
+		purego.RegisterLibFunc(&fnCGDisplayBounds, cg, "CGDisplayBounds")
+		purego.RegisterLibFunc(&fnCGGetActiveDisplayList, cg, "CGGetActiveDisplayList")
 		purego.RegisterLibFunc(&fnCGWindowListCopyWindowInfo, cg, "CGWindowListCopyWindowInfo")
 		purego.RegisterLibFunc(&fnCGRectMakeWithDictionaryRepresentation, cg, "CGRectMakeWithDictionaryRepresentation")
 		purego.RegisterLibFunc(&fnCFArrayGetCount, cf, "CFArrayGetCount")
@@ -148,6 +152,10 @@ func (darwinCapturer) ListWindows(_ context.Context) ([]WindowRect, error) {
 }
 
 func (d darwinCapturer) CaptureScreen(ctx context.Context) (*CaptureResult, error) {
+	display, err := pointerDarwinDisplay()
+	if err != nil {
+		return nil, err
+	}
 	tmp, err := os.CreateTemp("", "plume-shot-*.png")
 	if err != nil {
 		return nil, err
@@ -157,7 +165,7 @@ func (d darwinCapturer) CaptureScreen(ctx context.Context) (*CaptureResult, erro
 	defer func() { _ = os.Remove(tmpPath) }()
 
 	// -x 关闭快门声，-t png 输出无损原图，兼容 macOS 录屏权限体系且零 cgo。
-	cmd := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-t", "png", tmpPath)
+	cmd := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-D", fmt.Sprint(display.index), "-t", "png", tmpPath)
 	if out, runErr := cmd.CombinedOutput(); runErr != nil {
 		return nil, fmt.Errorf("screencapture failed: %w (%s)", runErr, string(bytes.TrimSpace(out)))
 	}
@@ -170,23 +178,25 @@ func (d darwinCapturer) CaptureScreen(ctx context.Context) (*CaptureResult, erro
 		return nil, err
 	}
 	nrgba := toNRGBA(decoded)
-	wins, _ := d.ListWindows(ctx)
-	logW, logH := mainDisplayLogicalSize()
-	return buildDarwinCaptureResult(nrgba, wins, logW, logH), nil
+	wins, err := d.ListWindows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return display.captureResult(nrgba, wins), nil
 }
 
 // buildDarwinCaptureResult 严格遵循 CaptureResult 逻辑坐标（DIPs）契约：
-// Bounds 返回桌面逻辑范围（仅 logW/logH <= 0 时回落像素尺寸），Windows 保持原始逻辑坐标不提前乘缩放比。
-func buildDarwinCaptureResult(nrgba *image.NRGBA, wins []WindowRect, logW, logH int) *CaptureResult {
+// Bounds 保留目标显示器的桌面原点，Windows 保持全局逻辑坐标不提前乘缩放比。
+func buildDarwinCaptureResult(nrgba *image.NRGBA, wins []WindowRect, displayBounds image.Rectangle) *CaptureResult {
 	var imgBounds image.Rectangle
 	if nrgba != nil {
 		imgBounds = nrgba.Bounds()
 	}
 	bounds := imgBounds
 	scale := 1.0
-	if logW > 0 && logH > 0 {
-		bounds = image.Rect(0, 0, logW, logH)
-		scale = computeDisplayScale(logW, logH, imgBounds.Dx(), imgBounds.Dy())
+	if !displayBounds.Empty() {
+		bounds = displayBounds
+		scale = computeDisplayScale(bounds.Dx(), bounds.Dy(), imgBounds.Dx(), imgBounds.Dy())
 	}
 	return &CaptureResult{
 		Image:   nrgba,
@@ -204,7 +214,8 @@ func mainDisplayLogicalSize() (int, int) {
 	if disp == 0 {
 		return 0, 0
 	}
-	return int(fnCGDisplayPixelsWide(disp)), int(fnCGDisplayPixelsHigh(disp))
+	bounds := fnCGDisplayBounds(disp)
+	return int(math.Round(bounds.Size.Width)), int(math.Round(bounds.Size.Height))
 }
 
 func makeCFString(s string) uintptr {

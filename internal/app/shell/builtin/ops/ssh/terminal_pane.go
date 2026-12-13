@@ -43,6 +43,8 @@ func (p *Plugin) findTab(sessionID string) *sshTab {
 }
 
 func (p *Plugin) buildCenterTerminalPane(m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 
@@ -68,7 +70,7 @@ func (p *Plugin) buildCenterTerminalPane(m locales.Messages) {
 			ui.For(tabIDsMemo, func(id string) string { return id }, func(sid string) {
 				pill := ui.Row().Key("ssh-tab-"+sid).Style(
 					s.Height(theme.HeightCompact), s.Padding(0, theme.Space8),
-					s.Gap(theme.Space6), s.Align(s.Center), s.MinWidth(0), s.Cursor(s.CursorPointer),
+					s.Gap(theme.Space6), s.Align(s.Center), s.MinWidth(0), s.Cursor(controlCursor),
 					s.Dynamic(func() s.Attr {
 						_ = p.watchTabs()
 						cur := r.Get()

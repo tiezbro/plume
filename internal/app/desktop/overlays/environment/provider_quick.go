@@ -106,7 +106,7 @@ func renderQuickPanelRow(
 	}).Group().Style(
 		s.Width(s.Fill), s.Height(quickPanelRowHeight),
 		s.Padding(0, theme.Space10), s.Align(s.Center), s.Justify(s.Start),
-		s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			baseBg := s.Transparent
 			if openFn != nil && openFn() {

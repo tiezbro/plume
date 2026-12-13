@@ -160,6 +160,8 @@ func (p *Plugin) buildSidebarAccountPills(
 	r ui.Reader[theme.Palette], kp string,
 	listSnapMemo *ui.Memo[*prListSnap], reducedFn func() bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	acctIDsMemo := ui.NewMemoFunc(func() []string {
 		accts := listSnapMemo.Get().enabledAccts
 		ids := make([]string, len(accts))
@@ -182,7 +184,7 @@ func (p *Plugin) buildSidebarAccountPills(
 	}
 	emitPill := func(key string, labelFn func() string, activeFn func() bool, maxW float32, onClick func(), inner func(textAttr s.Attr)) {
 		attrs := []s.Attr{
-			s.Height(24), s.Padding(0, 7), s.Cursor(s.CursorPointer), s.NoShrink(true),
+			s.Height(24), s.Padding(0, 7), s.Cursor(controlCursor), s.NoShrink(true),
 			s.Dynamic(func() s.Attr {
 				cur, bg := r.Get(), s.Transparent
 				if activeFn() {
@@ -240,6 +242,8 @@ func (p *Plugin) buildSidebarPRRow(
 	group forge.PRGroup, itemKey string, lookupFn func(string) (forge.PRSummary, bool),
 	unreadDot bool, reducedFn func() bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	var initItem forge.PRSummary
 	found := ui.Untrack(func() bool {
 		var ok bool
@@ -301,7 +305,7 @@ func (p *Plugin) buildSidebarPRRow(
 
 	shell.Children(func() {
 		mainBtn := ui.ButtonBase().Key(rowKey+"-btn").Style(
-			s.Width(s.Fill), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
 			prPressAttr(r, reducedFn),
 			s.Dynamic(func() s.Attr {

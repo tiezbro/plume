@@ -18,6 +18,8 @@ import (
 )
 
 func (a *view) buildNotifyMenu() {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	overlay.PopoverHost(func() bool {
 		a.Signals.Watch(kit.DomainOverlays)
@@ -92,7 +94,7 @@ func (a *view) buildNotifyMenu() {
 						return NotificationEntry{}
 					}
 					row := ui.ButtonBase().Key(rowKey).Style(
-						s.Width(s.Fill), s.Padding(8, 8), s.Cursor(s.CursorPointer),
+						s.Width(s.Fill), s.Padding(8, 8), s.Cursor(controlCursor),
 						s.Radius(overlay.PopoverRowRadius()),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
@@ -143,6 +145,8 @@ func (a *view) buildNotifyMenu() {
 
 // buildQuotePreviewPopover 点开行内引文芯片后在其正上方弹出 6 行完整引文及右上角移除图标按钮。
 func (a *view) buildQuotePreviewPopover() {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	overlay.PopoverHostKeyed(func() string {
 		a.Signals.Watch(kit.DomainOverlays)
@@ -195,7 +199,7 @@ func (a *view) buildQuotePreviewPopover() {
 					rmTip := locales.ChatRemoveQuote
 					rm := ui.ButtonBase().Key("quote-preview-rm").Style(
 						s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-						s.Cursor(s.CursorPointer),
+						s.Cursor(controlCursor),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RXS), s.TextColor(cur.InkFaint),

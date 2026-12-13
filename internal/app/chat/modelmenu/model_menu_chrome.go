@@ -130,7 +130,7 @@ func (a *view) buildModelRail(
 func buildModelRailButton(pal ui.Reader[theme.Palette], key string, label func() string, active func() bool, icon func(), onPress func()) {
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.HoverOf(pal),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(

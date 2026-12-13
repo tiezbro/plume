@@ -286,7 +286,7 @@ func (a *view) buildPlanDetailScrollBody(
 ) {
 	layout.NativeScroll(key, scrollSt, layout.NativeScrollOptions{
 		TopInset:    6,
-		BottomInset: 6,
+		BottomInset: func() float32 { return 6 },
 	}, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 			ui.Column().Style(

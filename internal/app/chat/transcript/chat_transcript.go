@@ -67,7 +67,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 	userDragging, followReleasedSig *ui.Signal[bool], focusedFrom *ui.Signal[string], quoteTick *ui.Signal[uint64],
 	chipCopyMap map[ui.Element]map[int]string, readRed func() bool, readMsgs func() locales.Messages,
 	bumpWindow func(), stopHoldTimer func(), setHoldTimer func(time.Duration),
-	setFollowAnim func(ui.Animation), sid, sessionKey string,
+	setFollowAnim func(ui.Animation), sid, sessionKey string, bottomInset func() float32,
 ) {
 	followReleaseGen := uint64(0)
 	ui.WatchFunc(snapMemo.Get, func(sn, _ transcriptSnap) {
@@ -91,7 +91,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 			quoteTick.Set(quoteTick.Peek() + 1)
 		}
 	})
-	kit.AttachFollowListPhysics(paneScopedKey(cp, "transcript-thumb-"+sessionKey), wrap, listEl.Element, scrollSt, userDragging, 6, 10, resizeAnchor.ClearLock, func() {
+	kit.AttachFollowListPhysics(paneScopedKey(cp, "transcript-thumb-"+sessionKey), wrap, listEl.Element, scrollSt, userDragging, 6, bottomInset, resizeAnchor.ClearLock, func() {
 		resizeAnchor.ClearLock()
 		followReleaseGen++
 		vp.PendingScrollToEnd = false
@@ -393,13 +393,15 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 				c, view, cp, vp, wrap, selectHost, listEl, scrollSt, snapMemo, resizeAnchor,
 				userDragging, followReleasedSig, focusedFrom, quoteTick, chipCopyMap, readRed, readMsgs,
 				bumpWindow, stopHoldTimer, setHoldTimer, setFollowAnim, sid, sessionKey,
+				func() float32 { return transcriptScrollbarBottomInset(floatingComposer, dockHSig.Get()) },
 			)
 			watchTranscriptDockGrowth(effDockH, listEl, scrollSt, func() bool {
 				return followReleasedSig.Peek() || vp.Returning || userDragging.Peek() || c.Now().Before(vp.HoldUntil) || vp.Slack > 0 || ui.Untrack(snapMemo.Get).hasLater
 			})
 			buildTranscriptEdgeFades(paneScopedKey(cp, "transcript"), listEl, scrollSt, floatingComposer, dockHSig)
 			a.buildSelectionQuoteHostFor(view, cp, selectHost, listEl, scrollSt, focusedRowRect, focusedFrom, quoteTick, chipCopyMap, pal)
-			a.buildQuestionNavFor(view, cp, snapMemo.Get, listW.Get, scrollSt, bumpWindow)
+			a.buildQuestionNavFor(view, cp, snapMemo.Get, listW.Get, scrollSt, bumpWindow,
+				func() float32 { return transcriptScrollbarBottomInset(floatingComposer, dockHSig.Get()) + 2 })
 			bottom := floatingDockBottom(floatingComposer, dockHSig, 12, 16)
 			a.buildBackToLatestButton(cp, vp, listEl, scrollSt, snapMemo.Get, bumpWindow, readRed, readMsgs, pal, readDockW, bottom)
 			if !isChild {
@@ -449,7 +451,7 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 		}
 		if it.Msg != nil && it.Msg.Peer != nil {
 			a.buildPeerLetterMessageFor(cp, it.Msg)
-		} else if it.Msg != nil && (it.Msg.Delivery != nil || cards.IsSpawnedReportDelivery(it.Msg)) {
+		} else if it.Msg != nil && (it.Msg.Delivery != nil || cards.IsSpawnedReportDelivery(it.Msg)) && it.Msg.FromPlugin == "" {
 			a.buildDeliveryMessageFor(view, cp, it.Msg, ui.Untrack(readBubbleW))
 		} else if isChildFirstUserMsg(view, cp, it.Msg) && cp.Child.RenderFirstUserMsg(it.Msg.SpokenText(), it.Msg.Id, ui.Untrack(readBubbleW)) {
 		} else {

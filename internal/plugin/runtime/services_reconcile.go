@@ -29,7 +29,7 @@ func (rt *Runtime) syncSubsystemsWithDisabled(explicitDisabledID string) {
 		return
 	}
 	cat := rt.host.List()
-	rt.reconcileServices(cat)
+	servicePlan := rt.reconcileServices(cat)
 	cat = rt.host.List()
 
 	rt.mu.RLock()
@@ -58,9 +58,12 @@ func (rt *Runtime) syncSubsystemsWithDisabled(explicitDisabledID string) {
 	rt.syncManifestResources(cat)
 
 	newlyDisabled, onDisabled, onChanged := rt.finishCatalogSyncState(seenIDs, nextActive, explicitDisabledID)
+	// 先发布启用归属再启动 onStartup 处理器，防止其登记资源时看到旧的停用快照。
+	rt.scheduleServiceLifecycle(servicePlan.RestartOrder, len(servicePlan.Ready) > 0)
 	rt.catalogVersion.Add(1)
-	if onDisabled != nil {
-		for _, id := range newlyDisabled {
+	for _, id := range newlyDisabled {
+		rt.clearDynamicMCP(id)
+		if onDisabled != nil {
 			onDisabled(id)
 		}
 	}
@@ -239,11 +242,17 @@ func hasMentionSlot(slots []pluginapi.UISlotDecl) bool {
 	return false
 }
 
-func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) {
+func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) services.TransitionPlan {
 	if rt.svcReg == nil || rt.host == nil {
-		return
+		return services.TransitionPlan{}
 	}
-	specs := make([]services.PluginSpec, 0, len(cat.Plugins))
+	specs := []services.PluginSpec{{
+		PluginID: "plume.host", Generation: "1", Enabled: true,
+		Provides: []pluginapi.ServiceDecl{
+			{Name: "plume.plan", Version: "1"},
+			{Name: "plume.mcp", Version: "1"},
+		},
+	}}
 	for _, p := range cat.Plugins {
 		if pluginapi.IsBuiltinNamespace(p.ID) {
 			continue
@@ -257,7 +266,7 @@ func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) {
 			PluginID:   p.ID,
 			Generation: gen,
 			Enabled:    enabled,
-			Provides:   p.Provides,
+			Provides:   externalServiceDecls(p.Provides),
 			Inject:     p.Inject,
 		})
 	}
@@ -290,7 +299,7 @@ func (rt *Runtime) reconcileServices(cat pluginhost.Catalog) {
 		}
 	}
 
-	rt.scheduleServiceLifecycle(plan.RestartOrder, len(plan.Ready) > 0)
+	return plan
 }
 
 func (rt *Runtime) scheduleServiceLifecycle(restartOrder []string, triggerAutoStart bool) {
@@ -387,4 +396,14 @@ func (rt *Runtime) clearServiceLifecycleQueue() {
 	rt.needAutoStart = false
 	rt.restartRunning = false
 	rt.mu.Unlock()
+}
+
+func externalServiceDecls(decls []pluginapi.ServiceDecl) []pluginapi.ServiceDecl {
+	var out []pluginapi.ServiceDecl
+	for _, decl := range decls {
+		if decl.Name != "plume.plan" && decl.Name != "plume.mcp" {
+			out = append(out, decl)
+		}
+	}
+	return out
 }

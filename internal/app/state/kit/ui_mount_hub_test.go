@@ -1,10 +1,13 @@
 package kit
 
 import (
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
@@ -181,5 +184,45 @@ func TestEditorAndDiffViewPreserveRootAcrossLocaleSwitch(t *testing.T) {
 	if len(tt.Untracked()) > 0 || len(tt.OwnedWrites()) > 0 || len(tt.StaticEffects()) > 0 {
 		t.Fatalf("EditorView/DiffView 语言往返不应产生响应式诊断异常：untracked=%v ownedWrites=%v staticEffects=%v",
 			tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects())
+	}
+}
+
+func TestEditorMenuAndCollapsedDiffFollowLocale(t *testing.T) {
+	for _, layout := range []editor.DiffLayout{editor.DiffUnified, editor.DiffSplit} {
+		common := strings.Repeat("line\n", 20)
+		diff := &editor.DiffState{
+			Old: editor.NewBuffer(common + "old\n"), New: editor.NewBuffer(common + "new\n"),
+			Layout: layout, FitContent: true, LineSelection: true,
+		}
+		ed := &editor.State{Buffer: editor.NewBuffer("package sample\n"), ReadOnly: true}
+		var ref ui.Element
+		builds := 0
+		tt := ui.NewTester(func() {
+			builds++
+			EditorViewWithRef(ed, &ref).Style(s.Width(s.Fill), s.Height(120))
+			DiffView(diff).Style(s.Width(s.Fill))
+		}, 900, 640)
+		defer tt.Close()
+		tt.SetSystemMenus(true)
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		ref.Focus()
+		ed.Select(0, 7)
+		tt.SetLocale("en")
+		tt.Frame()
+		if builds != 1 || !tt.HasText("New text") || !strings.Contains(strings.Join(tt.Texts(), " "), "unmodified lines") {
+			t.Fatalf("长差异视图切换语言后根挂载=%d，文案=%v", builds, tt.Texts())
+		}
+		if !ref.Valid() || !ref.Focused() || ed.SelectedText() != "package" {
+			t.Fatalf("编辑器状态丢失，焦点=%t，选区=%q", ed.Focused(), ed.SelectedText())
+		}
+		if err := tt.RightClick("Code editor"); err != nil || !slices.Contains(tt.Menu(), "Copy") {
+			t.Fatalf("切换后英文菜单异常：%v %v", tt.Menu(), err)
+		}
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		if err := tt.RightClick("代码编辑器"); err != nil || !slices.Contains(tt.Menu(), "复制") || builds != 1 {
+			t.Fatalf("中文菜单未恢复或整窗重建：%v %v，根挂载=%d", tt.Menu(), err, builds)
+		}
 	}
 }

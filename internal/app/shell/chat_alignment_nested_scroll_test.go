@@ -166,7 +166,7 @@ func TestToolNestedScrollWaitsForSecondActiveScroll(t *testing.T) {
 								MaxHeight:   200,
 								GuardNested: true,
 								TopInset:    2,
-								BottomInset: 2,
+								BottomInset: func() float32 { return 2 },
 							}, func() {
 								ui.Box().Style(style.Width(style.Fill), style.Padding(6)).Children(func() {
 									ui.Text(longOut).Style(style.Font("monospace"), style.FontSize(12), style.LineHeight(1.5))

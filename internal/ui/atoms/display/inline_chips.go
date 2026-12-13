@@ -70,6 +70,8 @@ func inlineChipBgColor(cur theme.Palette, hovered bool) s.Color {
 // InlineChipParagraph 渲染包含行内附件芯片的只读富文本段落，支持自动折行、悬停平滑底色、左键点击与右键菜单。
 // 返回段落元素及「对象 rune 偏移 -> 【label】」映射，供外层容器在 CopyData 与划词引用中还原干净文本。
 func InlineChipParagraph(spec InlineChipParagraphSpec) (ui.Element, map[int]string) {
+	controlCursor := theme.ControlCursor()
+
 	palReader := theme.Reader()
 	fontSize := spec.FontSize
 	if fontSize <= 0 {
@@ -126,7 +128,7 @@ func InlineChipParagraph(spec InlineChipParagraphSpec) (ui.Element, map[int]stri
 					s.Width(vis.width),
 					s.Height(vis.height),
 					s.BaselineShift(-vis.descent),
-					s.Cursor(s.CursorPointer),
+					s.Cursor(controlCursor),
 				).
 				OnHover(hovered.Set).
 				Draw(func(pa *ui.Painter, rect ui.Rect) {

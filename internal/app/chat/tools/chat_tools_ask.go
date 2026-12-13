@@ -108,7 +108,10 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 				ui.Box().Style(s.Width(s.Fill), s.Padding(2, 16, 4, 16)).Children(func() { buildAskActionURLRow(cp, a, pa) })
 			}
 			if len(ap.Options) > 0 {
-				layout.NativeScroll(paneScopedKey(cp, "ask-scroll-"+reqID), st.scroll, layout.NativeScrollOptions{MaxHeight: 240, GuardNested: true, TopInset: 2, BottomInset: 2}, func() {
+				layout.NativeScroll(paneScopedKey(cp, "ask-scroll-"+reqID), st.scroll, layout.NativeScrollOptions{
+					MaxHeight: 240, GuardNested: true, TopInset: 2,
+					BottomInset: func() float32 { return 2 },
+				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(2, 8), s.Gap(2)).Children(func() {
 						for idx, opt := range ap.Options {
 							a.buildAskOptionRow(cp, reqID, idx, opt, isMulti, st, pal)
@@ -143,6 +146,8 @@ func (a *view) buildAskHeader(
 	disabled bool,
 	pal ui.Reader[theme.Palette],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 	openReader := func() bool { return !collapsedSig.Get() }
@@ -164,7 +169,7 @@ func (a *view) buildAskHeader(
 		}
 		return s.Of(s.Padding(10, 12, 3, 16), s.Align(s.Start))
 	})).Children(func() {
-		hdr := ui.ButtonBase().Key(paneScopedKey(cp, "ask-head-"+reqID)).Style(s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer)).
+		hdr := ui.ButtonBase().Key(paneScopedKey(cp, "ask-head-"+reqID)).Style(s.Grow(1), s.MinWidth(0), s.Cursor(controlCursor)).
 			Label(func() string { return readMsgs().AskUserCardTitle() }).Expanded(openReader).OnHover(hdrHovered.Set)
 		hdr.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Dynamic(func() s.Attr {
@@ -202,7 +207,7 @@ func (a *view) buildAskHeader(
 			renderExpiryMetaText(expiryReader, metaStyle)
 			tBtn := ui.ButtonBase().Key(paneScopedKey(cp, "ask-toggle-"+reqID)).Style(
 				s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center),
-				s.NoShrink(true), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+				s.NoShrink(true), s.Cursor(controlCursor), s.Background(s.Transparent),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 				}),
@@ -296,7 +301,7 @@ func renderAskKeycap(pal ui.Reader[theme.Palette], digit string, isMulti bool, s
 func (a *view) buildAskOptionRow(cp *state.ChatPane, reqID string, i int, o statewf.AskUserOption, isMulti bool, st *askCardState, pal ui.Reader[theme.Palette]) {
 	pickedMemo := ui.NewMemo(func() bool { return st.selected.Get()[i] })
 	row := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("ask-opt-%s-%d", reqID, i))).Style(
-		s.Width(s.Fill), s.Padding(5, 7), s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr { return askChoiceAttr(pal.Get(), pickedMemo.Get()) }),
+		s.Width(s.Fill), s.Padding(5, 7), s.Cursor(theme.ControlCursor()), s.Dynamic(func() s.Attr { return askChoiceAttr(pal.Get(), pickedMemo.Get()) }),
 	).Label(o.Label)
 	row.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(9), s.Align(s.Start)).Children(func() {
@@ -335,6 +340,8 @@ func (a *view) buildAskOptionRow(cp *state.ChatPane, reqID string, i int, o stat
 }
 
 func (a *view) buildAskCustomRow(cp *state.ChatPane, reqID string, optCount int, isMulti bool, st *askCardState, pal ui.Reader[theme.Palette], submitAnswer func()) {
+	controlCursor := theme.ControlCursor()
+
 	readMsgs, digit := func() locales.Messages { return locales.In(ui.Current().Locale()) }, "0"
 	if optCount < 9 {
 		digit = fmt.Sprintf("%d", optCount+1)
@@ -345,7 +352,7 @@ func (a *view) buildAskCustomRow(cp *state.ChatPane, reqID string, optCount int,
 			s.Width(s.Fill), s.Padding(5, 7), s.Gap(9), s.Align(s.Center), s.Dynamic(func() s.Attr { return askChoiceAttr(pal.Get(), st.customOn.Get()) }),
 		).Children(func() {
 			lblBtn := ui.ButtonBase().Key(paneScopedKey(cp, "ask-other-lbl-"+reqID)).Style(
-				s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Cursor(controlCursor), s.NoShrink(true),
 			).Label(func() string { return readMsgs().AskUserOtherLabel() })
 			lblBtn.Children(func() {
 				ui.Row().Style(s.Gap(9), s.Align(s.Center)).Children(func() {

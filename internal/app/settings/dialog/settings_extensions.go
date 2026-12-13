@@ -109,9 +109,7 @@ func (a *view) indexSettingsHost() searchset.IndexHost {
 				a.host.OpenFilePreviewAtLine(filePath, line)
 				return
 			}
-			if err := mygo.Shell.OpenPath(filePath); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-			}
+			a.OpenLocalPath(filePath)
 		},
 		OnCopyText: func(text, toastMsg string) {
 			ui.Current().WriteClipboard(text)
@@ -147,9 +145,7 @@ func (a *view) memorySettingsHost() memset.Host {
 		WorkspaceDir: a.CurrentSessionCWD(), Projects: projects, Reduced: a.ReduceMotion(),
 		AutoSummarizeDisabledReason: disabledReason,
 		OnOpenPath: func(path string) {
-			if err := mygo.Shell.OpenPath(path); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-			}
+			a.OpenLocalPath(path)
 		},
 		OnChanged: func() {
 			mst := a.memorySettingsState()

@@ -736,7 +736,7 @@ func TestInitRegistersDefaultSplitViewPlugin(t *testing.T) {
 	if _, _, _, ok := SessionWorktreeMark(a, "nonexistent"); ok {
 		t.Fatal("expected SessionWorktreeMark false for nonexistent session")
 	}
-	if cwd, err := PrepareSessionWorktreeBeforeSend(a, "", "", ""); err != nil || cwd != "" {
+	if cwd, err := PrepareSessionWorktreeBeforeSend(a, t.Context(), "", "", ""); err != nil || cwd != "" {
 		t.Fatalf("expected empty PrepareSessionWorktreeBeforeSend no-op, got cwd=%q err=%v", cwd, err)
 	}
 	if len(reg.RailPageContributors()) != 4 {

@@ -74,7 +74,7 @@ func (a *view) popoutPinButton(key string, pinnedSig *ui.Signal[bool], palReader
 		return locales.WindowPin()
 	}
 	btn := ui.ButtonBase().Key(key).Label(tipFn).Style(
-		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(palReader, func(cur theme.Palette) s.Attr {
 			pinned := pinnedSig.Get()
 			bg, hoverBg, pressBg := s.Transparent, cur.CardHover, cur.Elevated

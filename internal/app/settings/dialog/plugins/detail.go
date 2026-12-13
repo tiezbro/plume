@@ -16,6 +16,8 @@ import (
 )
 
 func buildPluginDetailPage(m locales.Messages, st *State, host Host, item stateplugins.PluginOverview) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -33,7 +35,7 @@ func buildPluginDetailPage(m locales.Messages, st *State, host Host, item statep
 			hovered := ui.NewSignal(false)
 			back := ui.ButtonBase().Key("plugin-detail-back").Style(
 				s.Height(theme.HeightSM), s.Padding(0, theme.Space8, 0, theme.Space2),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))
 				}),

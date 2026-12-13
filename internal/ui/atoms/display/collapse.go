@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
@@ -16,19 +17,6 @@ const (
 	collapseDuration = 240 * time.Millisecond
 	revealRowsTauMs  = 70.0
 )
-
-func collapseBottomFade(base s.Color) ui.LinearGradient {
-	return ui.LinearGradient{
-		Angle: 0,
-		Stops: []ui.GradientStop{
-			{Color: base.Alpha(1.00), At: 0.00},
-			{Color: base.Alpha(0.88), At: 0.24},
-			{Color: base.Alpha(0.56), At: 0.56},
-			{Color: base.Alpha(0.18), At: 0.84},
-			{Color: base.Alpha(0.00), At: 1.00},
-		},
-	}
-}
 
 // CollapseTransition 返回柔和展开上浮过渡规格（不保留收起残影，避免下方兄弟行上移重叠）。
 func CollapseTransition() motion.Spec {
@@ -61,9 +49,8 @@ func CollapseDynamic[V ui.BoolValue](key string, open V, reducedFn func() bool, 
 	return CollapseDynamicWithFadeBg(key, open, reducedFn, s.Color{}, fn)
 }
 
-// CollapseDynamicWithFadeBg 与 CollapseDynamic 行为一致，并在 surfaceBg 非透明时用其作为裁切底边柔化渐隐色，
-// 避免毛玻璃/抬升浮卡（p.Float）折叠途中误叠全局背景色（p.Shell）产生暗边色差。
-func CollapseDynamicWithFadeBg[V ui.BoolValue](key string, open V, reducedFn func() bool, surfaceBg s.Color, fn func()) ui.Reader[float32] {
+// CollapseDynamicWithFadeBg 保留表面参数的调用契约，裁切底缘统一通过真 Alpha 渐隐透出实际背景。
+func CollapseDynamicWithFadeBg[V ui.BoolValue](key string, open V, reducedFn func() bool, _ s.Color, fn func()) ui.Reader[float32] {
 	themeReduced := theme.Reduced()
 	effReduced := func() bool {
 		return (reducedFn != nil && reducedFn()) || themeReduced()
@@ -117,25 +104,16 @@ func CollapseDynamicWithFadeBg[V ui.BoolValue](key string, open V, reducedFn fun
 			if fn != nil {
 				body.Children(fn)
 			}
-			ui.Show(func() bool {
-				g := grow.Get()
-				return g > 0.02 && g < 0.995 && g*bodySize.Get().Height > 8
-			}, func() {
-				ui.Box().Key(key+"-clip-fade").Style(
-					s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.ZIndex(20),
-					s.Height(func() s.Length {
-						return s.Px(min(float32(22), grow.Get()*bodySize.Get().Height*0.42))
-					}),
-				).IgnoreInput(true).Draw(func(painter *ui.Painter, r ui.Rect) {
-					fadeBg := surfaceBg
-					if fadeBg.A == 0 {
-						fadeBg = painter.Theme().Resolve(s.Palette.Background)
-					}
-					if fadeBg.A > 0 {
-						painter.FillGradient(r, collapseBottomFade(fadeBg), 0)
-					}
-				})
-			})
+
+		})
+
+		edgefade.Attach(clip, func() edgefade.Spec {
+			g := grow.Get()
+			h := g * bodySize.Get().Height
+			if g <= 0.02 || g >= 0.995 || h <= 8 {
+				return edgefade.Spec{}
+			}
+			return edgefade.Spec{BottomFade: min(float32(22), h*0.42)}
 		})
 
 		clip.Style(s.Dynamic(func() s.Attr {

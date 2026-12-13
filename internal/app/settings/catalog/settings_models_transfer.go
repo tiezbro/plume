@@ -114,7 +114,7 @@ func (a *view) buildProviderImportDialogBody(d *state.ProviderImportModalState, 
 				layout.NativeScroll("provider-import-scroll", scrollSt, layout.NativeScrollOptions{
 					MaxHeight:   300,
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
 						for _, entry := range d.Preview.Entries {
@@ -165,7 +165,7 @@ func buildProviderImportRow(entry transfer.ProviderImportEntry, d *state.Provide
 	})
 	row := ui.ButtonBase().Key("pimp-row-"+id).Style(
 		s.Width(s.Fill), s.Padding(theme.Space10), s.Gap(theme.Space10),
-		s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			bg, border, hoverBg := cur.Card, cur.Line, cur.CardHover.Alpha(0.4)
 			if isChecked.Get() {

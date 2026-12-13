@@ -292,7 +292,7 @@ class BackgroundPlumeSession:
         if dylibs:
             out_bin = tmp_dir / "plume-e2e"
             subprocess.run(
-                ["go", "build", "-tags=e2e", "-o", str(out_bin), "."],
+                [sys.executable, "scripts/build/mygo_locale.py", "go", "build", "-tags=e2e", "-o", str(out_bin), "."],
                 cwd=str(self.repo_root),
                 env=env,
                 check=True,
@@ -307,7 +307,7 @@ class BackgroundPlumeSession:
         dist_dir = tmp_dir / "e2e-dist"
         env["GOFLAGS"] = "-tags=e2e"
         subprocess.run(
-            ["go", "tool", "mygo", "build", "-debug", "-skip-dmg", "-o", str(dist_dir)],
+            [sys.executable, "scripts/build/mygo_locale.py", "go", "tool", "mygo", "build", "-debug", "-skip-dmg", "-o", str(dist_dir)],
             cwd=str(self.repo_root),
             env=env,
             check=True,

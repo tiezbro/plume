@@ -43,7 +43,7 @@ func BuildApprover(d CallbackDeps) agent.Approver {
 			req.SessionID = d.SessionID
 		}
 		// 后端硬门禁：Steward 代管激活期强制剥离 AllowAlways，并在结算时二次复核降级。
-		if d.App != nil && d.App.IsStewardActiveNow() {
+		if d.App != nil && d.App.IsSessionStewardActive(req.SessionID) {
 			req.AllowAlways = false
 		}
 		respCh, timeout := make(chan agent.ApprovalDecision, 1), d.ApprovalTimeout
@@ -55,7 +55,7 @@ func BuildApprover(d CallbackDeps) agent.Approver {
 		defer timer.Stop()
 		select {
 		case dec := <-respCh:
-			if dec == agent.DecisionAlwaysAllow && d.App != nil && d.App.IsStewardActiveNow() {
+			if dec == agent.DecisionAlwaysAllow && d.App != nil && d.App.IsSessionStewardActive(req.SessionID) {
 				dec = agent.DecisionAllowOnce
 			}
 			return dec, nil
@@ -332,6 +332,7 @@ func applyToolDone(d CallbackDeps, call, tr llm.Content) {
 	target.DiffNew = tr.DiffNew
 	target.Changes = tr.Changes
 	target.Details = tr.Details
+	target.AnsweredBy = tr.AnsweredBy
 	if tr.Changes != nil {
 		d.App.AgentRuntime.Workflow.EnsureInit()
 		d.App.AgentRuntime.Workflow.Delivery.Bump()

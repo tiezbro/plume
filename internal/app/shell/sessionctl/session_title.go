@@ -127,6 +127,22 @@ func (c *Controller) BuildChatTitleControlForPane(sessionID string, cp *state.Ch
 		)
 	}
 
+	type stewardTitleKey struct{ owner, locale string }
+	ui.DynamicOn(func() stewardTitleKey {
+		_ = a.Signals.Watch(kit.DomainSidebar)
+		summary, _ := a.FindSession(sessionID)
+		return stewardTitleKey{owner: summary.Steward, locale: ctx.Locale()}
+	}, func(key stewardTitleKey) {
+		if key.owner == "" {
+			return
+		}
+		messages := locales.In(key.locale)
+		action.Chip(action.ChipSpec{
+			Key: keyPrefix + "-steward", Label: messages.SessionStewardActiveNotice(key.owner), Icon: icons.ShieldCheck,
+			Tooltip: messages.StewardStopButton(), OnClick: func() { sidebarsess.StopSessionSteward(a, c.SidebarSess, sessionID) },
+		})
+	})
+
 	if !hasSession {
 		return
 	}
@@ -190,6 +206,8 @@ func (c *Controller) buildChatProjectBreadcrumb(
 	canPickProj bool,
 	fontSizeFn func() float32,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	a := c.App
 	tip := formatProjectBreadcrumbTooltip(proj)
 	inkMutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -207,7 +225,7 @@ func (c *Controller) buildChatProjectBreadcrumb(
 			btn := ui.ButtonBase().Key(keyPrefix+"-project-btn").Style(
 				s.Height(chatTitleProjectHeight), s.Padding(0, 5), s.Align(s.Center),
 				s.MinWidth(0), s.Shrink(1), s.MaxWidth(chatTitleProjectMaxWidth),
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					bg := s.Transparent
 					if pickerOpenFn() {

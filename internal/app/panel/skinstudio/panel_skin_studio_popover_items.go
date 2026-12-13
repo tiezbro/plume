@@ -13,6 +13,8 @@ import (
 )
 
 func (a *view) buildQuickSystemThemeSeg(pal ui.Reader[theme.Palette], m locales.Messages, ready bool, selMemo *ui.Memo[quickSelectionSnap]) {
+	controlCursor := theme.ControlCursor()
+
 	themeLabels := kit.ThemeOptionLabels(m)
 	ui.Row().Key("skin-quick-sys-seg").Style(
 		s.Width(s.Fill), s.Align(s.Center),
@@ -38,9 +40,9 @@ func (a *view) buildQuickSystemThemeSeg(pal ui.Reader[theme.Palette], m locales.
 					case !ready:
 						attrs = append(attrs, s.Background(s.Transparent), s.Opacity(0.45))
 					case selected:
-						attrs = append(attrs, s.Background(cur.AccentDim), s.Cursor(s.CursorPointer))
+						attrs = append(attrs, s.Background(cur.AccentDim), s.Cursor(controlCursor()))
 					default:
-						attrs = append(attrs, s.Background(s.Transparent), s.Cursor(s.CursorPointer),
+						attrs = append(attrs, s.Background(s.Transparent), s.Cursor(controlCursor()),
 							s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
 					}
 					return s.Of(attrs...)
@@ -74,7 +76,7 @@ func (a *view) buildQuickSkinChip(pal ui.Reader[theme.Palette], m locales.Messag
 	})
 	btn := ui.ButtonBase().Key("skin-quick-item-"+skinID).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(34),
-		s.Padding(0, 7, 0, 7), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+		s.Padding(0, 7, 0, 7), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 		s.Dynamic(func() s.Attr {
 			cur, selected := pal.Get(), isSelected.Get()
 			if selected {
@@ -113,6 +115,8 @@ func (a *view) buildQuickSkinChip(pal ui.Reader[theme.Palette], m locales.Messag
 
 // buildSkinStudioSystemThemeRow 渲染标签紧邻连通三态分段器（对齐 .skin-studio-row + .skin-studio-seg）。
 func (a *view) buildSkinStudioSystemThemeRow(msgsFn func() locales.Messages, selMemo *ui.Memo[quickSelectionSnap]) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	ui.Row().Key("skin-studio-default-row").Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(12)).Children(func() {
 		ui.Text(func() string { return msgsFn().SkinStudioSystemTheme() }).Style(
@@ -142,9 +146,9 @@ func (a *view) buildSkinStudioSystemThemeRow(msgsFn func() locales.Messages, sel
 						case !ready:
 							attrs = append(attrs, s.Background(s.Transparent), s.Opacity(0.45))
 						case selected:
-							attrs = append(attrs, s.Background(cur.AccentDim), s.Cursor(s.CursorPointer))
+							attrs = append(attrs, s.Background(cur.AccentDim), s.Cursor(controlCursor()))
 						default:
-							attrs = append(attrs, s.Background(s.Transparent), s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
+							attrs = append(attrs, s.Background(s.Transparent), s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)))
 						}
 						return s.Of(attrs...)
 					}),

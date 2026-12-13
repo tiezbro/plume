@@ -322,7 +322,7 @@ func (a *view) buildToolPathHeader(key, shownPath, openPath string, m locales.Me
 	pal := theme.Reader()
 	btn := ui.ButtonBase().Key(key).Style(
 		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(22), s.Padding(0, 5),
-		s.Align(s.Center), s.Cursor(s.CursorPointer), s.Shrink(1), s.MinWidth(0), s.Background(s.Transparent),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Shrink(1), s.MinWidth(0), s.Background(s.Transparent),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			hoverBg := cur.Ink.Alpha(theme.Lerp(0.06, 0.10, cur.DarkMix))
 			return s.Of(

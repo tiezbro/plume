@@ -214,12 +214,18 @@ func writeDeterministicDir(tw *tar.Writer, root string) error {
 		if rerr != nil {
 			return rerr
 		}
+		relSlash := filepath.ToSlash(rel)
+		// 因为 Windows NSIS 原生安装会在应用根目录额外生成 Uninstall.exe，而发版 OTA 基线归档与便携包不含该文件，
+		// 所以此处跳过顶层 Uninstall.exe，保证原生安装目录与发版清单基线哈希一致以命中差分补丁。
+		if strings.EqualFold(relSlash, "Uninstall.exe") {
+			return nil
+		}
 		info, ierr := os.Lstat(p)
 		if ierr != nil {
 			return ierr
 		}
 		entries = append(entries, tarEntrySpec{
-			relSlash: filepath.ToSlash(rel),
+			relSlash: relSlash,
 			fullPath: p,
 			info:     info,
 		})

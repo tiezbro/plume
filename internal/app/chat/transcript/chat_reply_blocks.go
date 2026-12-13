@@ -304,6 +304,8 @@ func (a *view) buildThinkingBlockFor(view *state.SessionView, cp *pane.ChatPane,
 	a.buildThinkingBlockLiveFor(view, cp, m, func() bool { return live })
 }
 func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage, readLive func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal, cwd := ui.Current(), theme.Reader(), a.paneCWD(cp, view)
 	readRed := a.reducedReader(pal)
 	readMsgs := localeMsgsReader(c)
@@ -359,7 +361,7 @@ func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatP
 			modelID, modelName := a.ResolveMessageModel(cp, view, m)
 			kit.DrawModelBrandMark(paneScopedKey(cp, "think-brand-"+stateKey), modelID, modelName, 20, liveMemo, headHovered, ui.Untrack(readRed))
 			hdr := ui.ButtonBase().Key(paneScopedKey(cp, "think-hdr-"+stateKey)).Style(
-				s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(26), s.Padding(0, 8, 0, 2), s.Align(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+				s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(26), s.Padding(0, 8, 0, 2), s.Align(s.Center), s.Cursor(controlCursor), theme.HoverOf(pal),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					bg := s.Transparent
 					if hdrHovered.Get() {

@@ -22,7 +22,7 @@ func TestDarwinCaptureResultLogicalDIPContract(t *testing.T) {
 	wins := []WindowRect{
 		{ID: 7, Title: "Editor", Bounds: image.Rect(100, 50, 700, 550)},
 	}
-	res := buildDarwinCaptureResult(img, wins, 1440, 900)
+	res := buildDarwinCaptureResult(img, wins, image.Rect(0, 0, 1440, 900))
 	wantBounds := image.Rect(0, 0, 1440, 900)
 	if res.Bounds != wantBounds {
 		t.Fatalf("darwin CaptureResult.Bounds = %v, want logical %v", res.Bounds, wantBounds)
@@ -35,8 +35,31 @@ func TestDarwinCaptureResultLogicalDIPContract(t *testing.T) {
 	}
 
 	// logW/logH <= 0 时安全回落像素边界与 1.0 缩放比
-	fallback := buildDarwinCaptureResult(img, wins, 0, 0)
+	fallback := buildDarwinCaptureResult(img, wins, image.Rectangle{})
 	if fallback.Bounds != img.Bounds() || fallback.Scale != 1.0 {
 		t.Fatalf("fallback bounds/scale mismatch: bounds=%v scale=%v", fallback.Bounds, fallback.Scale)
+	}
+}
+
+func TestDarwinSecondaryDisplayRetainsGlobalOriginAndRetinaScale(t *testing.T) {
+	displays := []darwinDisplay{
+		{index: 1, bounds: image.Rect(0, 0, 1440, 900)},
+		{index: 2, bounds: image.Rect(-1920, -180, 0, 900)},
+		{index: 3, bounds: image.Rect(1440, 100, 3360, 1180)},
+	}
+	for _, display := range displays {
+		got, err := selectDarwinDisplay(displays, display.bounds.Min.Add(image.Pt(40, 40)))
+		if err != nil || got != display {
+			t.Fatalf("display selection=%+v err=%v want=%+v", got, err, display)
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, display.bounds.Dx()*2, display.bounds.Dy()*2))
+		window := WindowRect{ID: 2, Bounds: display.bounds.Inset(100)}
+		result := buildDarwinCaptureResult(img, []WindowRect{window}, display.bounds)
+		if result.Bounds != display.bounds || result.Scale != 2 || result.Windows[0].Bounds != window.Bounds {
+			t.Fatalf("lost display coordinates: %+v", result)
+		}
+	}
+	if _, err := selectDarwinDisplay(displays, image.Pt(4000, 4000)); err == nil {
+		t.Fatal("outside display point accepted")
 	}
 }

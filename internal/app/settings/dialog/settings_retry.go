@@ -99,6 +99,8 @@ func (a *view) buildRetryFaultRow(
 	title, detail string,
 	reducedFn func() bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	keyPrefix := "set-retry-" + string(kind)
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -113,7 +115,7 @@ func (a *view) buildRetryFaultRow(
 	ui.Column().Key(keyPrefix).Style(s.Width(s.Fill)).Children(func() {
 		// 悬停标题行不铺灰底色（对齐 Electron Disclosure），仅由箭头前景色平缓加深。
 		hdr := ui.ButtonBase().Key(keyPrefix+"-hdr").Style(
-			s.Width(s.Fill), s.Padding(12, 16), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Padding(12, 16), s.Cursor(controlCursor),
 		).Label(title).Expanded(openReader).OnHover(func(in bool) { hovered.Set(in) })
 
 		arrowCol := ui.AnimateColorTo(func() s.Color {

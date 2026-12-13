@@ -215,6 +215,8 @@ func buildConnectorCard(lc extmarket.LiveColors, st *stateext.HubState, sig *ext
 }
 
 func buildConnectorCardHeader(lc extmarket.LiveColors, st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, serverID string, initItem stateext.ConnectorItem) {
+	controlCursor := theme.ControlCursor()
+
 	readItem := func() stateext.ConnectorItem {
 		if cur, ok := findConnectorByID(host.connectors(), serverID); ok {
 			return cur
@@ -240,7 +242,7 @@ func buildConnectorCardHeader(lc extmarket.LiveColors, st *stateext.HubState, si
 					}),
 				)
 				titleBtn := ui.ButtonBase().Key("ext-conn-select-"+serverID).
-					Style(s.Cursor(s.CursorPointer), s.MinWidth(0), s.Shrink(1)).
+					Style(s.Cursor(controlCursor), s.MinWidth(0), s.Shrink(1)).
 					Label(initItem.Config.Name)
 				titleBtn.OnClick(func() {
 					st.SelectedServerID = serverID

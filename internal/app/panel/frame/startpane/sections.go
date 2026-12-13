@@ -81,6 +81,8 @@ func buildSectionFooter(
 	expanded, hasMore bool,
 	notify func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	ui.Row().Key(secKey+"-foot").Style(
 		s.Width(s.Fill), s.Padding(theme.Space2, theme.Space10, 0, theme.Space10),
@@ -92,7 +94,7 @@ func buildSectionFooter(
 				toggleText = lbl.ShowLess
 			}
 			btn := ui.ButtonBase().Key(secKey+"-toggle").Label(toggleText).Style(
-				s.Height(24), s.Padding(0, theme.Space2), s.Cursor(s.CursorPointer), s.Align(s.Center),
+				s.Height(24), s.Padding(0, theme.Space2), s.Cursor(controlCursor), s.Align(s.Center),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkMuted), s.Hover(s.TextColor(cur.Ink)), s.Pressed(s.TextColor(cur.Ink)), theme.HoverAttr(cur.Animating))
 				}),
@@ -113,7 +115,7 @@ func buildSectionFooter(
 				panelLabel = lbl.OpenInPanel
 			}
 			openBtn := ui.ButtonBase().Key(secKey+"-open-panel").Label(panelLabel).Style(
-				s.Height(24), s.Padding(0, theme.Space2), s.Cursor(s.CursorPointer), s.Align(s.Center),
+				s.Height(24), s.Padding(0, theme.Space2), s.Cursor(controlCursor), s.Align(s.Center),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkFaint), s.Hover(s.TextColor(cur.Accent)), s.Pressed(s.TextColor(cur.Accent)), theme.HoverAttr(cur.Animating))
 				}),
@@ -142,7 +144,7 @@ func buildSectionItemRow(
 	rowKey := secKey + "-it-" + itemKey
 	row := ui.ButtonBase().Key(rowKey).Group().Label(item.Title).Style(
 		s.Width(s.Fill), s.Height(sectionRowHeight),
-		s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
@@ -223,7 +225,7 @@ func buildBrowserFallbackRow(
 	}
 	row := ui.ButtonBase().Key(keyPrefix+"panel-start-browser-fallback").Group().Label(text).Style(
 		s.Width(s.Fill), s.Height(quickRowHeight),
-		s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),

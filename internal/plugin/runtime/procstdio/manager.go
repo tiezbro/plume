@@ -97,6 +97,15 @@ func (m *Manager) Resolve(req ResolveRequest) (ResolveResult, error) {
 
 // Spawn 在双层并发配额与安全沙箱护栏下按 (pluginID, ctx.InstanceGen) 代际归属拉起受控子进程并开始保序流式转发。
 func (m *Manager) Spawn(ctx context.Context, pluginID string, req SpawnRequest) (SpawnResult, error) {
+	return m.spawn(ctx, pluginID, req, nil)
+}
+
+// SpawnWithEvents 供可信宿主协议适配器复用同一配额、隔离与回收通道，并独占接收该进程的输出事件。
+func (m *Manager) SpawnWithEvents(ctx context.Context, pluginID string, req SpawnRequest, onEvent func(string, pluginapi.ProcessStdioEvent)) (SpawnResult, error) {
+	return m.spawn(ctx, pluginID, req, onEvent)
+}
+
+func (m *Manager) spawn(ctx context.Context, pluginID string, req SpawnRequest, onEvent func(string, pluginapi.ProcessStdioEvent)) (SpawnResult, error) {
 	if err := capgate.ContextError(ctx); err != nil {
 		return SpawnResult{}, err
 	}
@@ -126,6 +135,9 @@ func (m *Manager) Spawn(ctx context.Context, pluginID string, req SpawnRequest) 
 	emit := m.cfg.OnEvent
 	if m.cfg.OnInstanceEvent != nil {
 		emit = func(id string, ev pluginapi.ProcessStdioEvent) { m.cfg.OnInstanceEvent(id, gen, ev) }
+	}
+	if onEvent != nil {
+		emit = onEvent
 	}
 	procID := fmt.Sprintf("proc-%d", m.seq.Add(1))
 	proc, outR, errR, err := startManagedProc(prep, procID, pluginID, emit)

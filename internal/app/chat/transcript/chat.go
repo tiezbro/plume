@@ -210,6 +210,8 @@ func (a *view) buildEmptyPanePlaceholder(cp *pane.ChatPane, isPopout bool, textF
 }
 
 func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.Messages, pal ui.Reader[theme.Palette]) {
+	controlCursor := theme.ControlCursor()
+
 	errMemo := ui.NewMemo(func() string {
 		a.watchDomains(kit.DomainChat, kit.DomainOverlays)
 		return a.ErrorText
@@ -229,7 +231,7 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 				s.Height(22),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 			).Label(func() string {
 				return readMsgs().CommonDismissToast()
@@ -243,12 +245,16 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 	})
 	stewardMemo := ui.NewMemo(func() string {
 		a.watchDomains(kit.DomainChat, kit.DomainPlugins)
-		if st := a.AgentRuntime.Steward; !st.Active {
-			return ""
-		} else if st.RelayNotice != "" {
-			return st.RelayNotice
+		if st := a.AgentRuntime.Steward; st.Active {
+			if st.RelayNotice != "" {
+				return st.RelayNotice
+			}
+			return readMsgs().StewardActiveNotice(st.DisplayName)
 		}
-		return readMsgs().StewardActiveNotice(a.AgentRuntime.Steward.DisplayName)
+		if summary, ok := a.FindSession(paneSessionID(cp, a.CurrentView())); ok && summary.Steward != "" {
+			return readMsgs().SessionStewardActiveNotice(summary.Steward)
+		}
+		return ""
 	})
 	ui.Show(func() bool { return stewardMemo.Get() != "" }, func() {
 		stopHovered := ui.NewSignal(false)
@@ -270,7 +276,7 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 				s.Padding(0, 10),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor),
 				s.BorderWidth(1),
 				theme.HoverOf(pal),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
@@ -281,8 +287,10 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 					return s.Of(s.Radius(cur.RSM), s.BorderColor(cur.Line), s.Background(bg))
 				}),
 			).Label(func() string { return readMsgs().StewardStopButton() }).OnHover(stopHovered.Set).OnClick(func() {
-				if a.host.StopSteward != nil {
+				if a.AgentRuntime.Steward.Active && a.host.StopSteward != nil {
 					a.host.StopSteward()
+				} else if summary, ok := a.FindSession(paneSessionID(cp, a.CurrentView())); ok && summary.Steward != "" && a.host.StopSessionSteward != nil {
+					a.host.StopSessionSteward(summary.ID)
 				}
 			}).Children(func() {
 				ui.Text(func() string { return readMsgs().StewardStopButton() }).Style(s.FontSize(12), s.FontWeight(theme.WeightMedium), s.TextColor(palInk(pal)))

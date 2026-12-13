@@ -303,7 +303,7 @@ func buildDeliveryHeadButton(pal ui.Reader[theme.Palette], spec deliveryHeadBtnS
 		}),
 	}
 	if !spec.Loading {
-		attrs = append(attrs, s.Cursor(s.CursorPointer))
+		attrs = append(attrs, s.Cursor(theme.ControlCursor()))
 	}
 	btn := ui.ButtonBase().Key(spec.Key).Style(attrs...).Label(spec.Label).Disabled(spec.Loading)
 	if spec.Tooltip != nil {
@@ -338,7 +338,7 @@ func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFi
 	rowKey := fmt.Sprintf("delivery-row-%s-%d", cacheKey, idx)
 	row := ui.Row().Key(rowKey).Focusable().Style(
 		s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space8),
-		s.Gap(theme.Space10), s.Align(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+		s.Gap(theme.Space10), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			bg := s.Transparent
 			if ctrl.previewPathSig.Get() == f.Path {
@@ -407,7 +407,7 @@ func buildDeliveryExpandFooter(
 	}
 	btn := ui.ButtonBase().Key("delivery-expand-"+cacheKey).Style(
 		s.Width(s.Fill), s.Height(theme.HeightSM), s.Padding(0, theme.Space8), s.Gap(theme.Space4),
-		s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+		s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RSM), s.Background(s.Transparent), s.TextColor(cur.InkMuted),

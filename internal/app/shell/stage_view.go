@@ -247,8 +247,8 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 		s.Padding(0, kit.CardInset, 0, 0), s.Align(s.Stretch),
 	).Children(func() {
 		type topKey struct {
-			standalone, fullyMax, singleStacked, splitTop bool
-			railID                                        string
+			standalone, singleStacked, splitTop bool
+			railID                              string
 		}
 		topMemo := ui.NewMemo(func() topKey {
 			ls, g := vs.layoutMemo.Get(), vs.geomMemo.Get()
@@ -256,12 +256,12 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 				return topKey{standalone: true, railID: ls.railPageID}
 			}
 			var splitTop bool
-			if !g.slide.FullyMaximized && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 				if ts, ok := a.RT.Ext.Plugins.ActiveStageLayout().(stateplugins.StageTopRowContributor); ok {
 					splitTop = ts.IsSplitRendered(ls.winW, g.stageW)
 				}
 			}
-			return topKey{fullyMax: g.slide.FullyMaximized, singleStacked: g.slide.SingleStacked, splitTop: splitTop}
+			return topKey{singleStacked: g.slide.SingleStacked, splitTop: splitTop}
 		})
 		ui.DynamicOn(topMemo.Get, func(tk topKey) {
 			if tk.standalone {
@@ -282,56 +282,54 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 				})
 				return
 			}
-			if !tk.fullyMax {
-				baseTopW := func() float32 {
-					g := vs.geomMemo.Get()
-					if g.curSidebarW < 0.5 {
-						return g.stageW + 1
-					}
-					return g.stageW
+			baseTopW := func() float32 {
+				g := vs.geomMemo.Get()
+				if g.curSidebarW < 0.5 {
+					return g.stageW + 1
 				}
-				a.buildStageTopSlot(palRes, baseTopW, vs.stageFrozen, vs.maxProgress, vs.vibrancy, func() {
-					if tk.splitTop {
-						ui.DynamicOn(func() [4]float32 {
-							g := vs.geomMemo.Get()
-							return [4]float32{g.stageW, g.stageH, g.titlePadLeft, g.chatPadRight}
-						}, func(dims [4]float32) {
-							if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-								if ts, ok := a.RT.Ext.Plugins.ActiveStageLayout().(stateplugins.StageTopRowContributor); ok {
-									ts.BuildStageTopRow(dims[0], dims[1], dims[2], dims[3], a.makeStageTitleRenderer(palRes))
-								}
+				return g.stageW
+			}
+			a.buildStageTopSlot(palRes, baseTopW, vs.stageFrozen, vs.stageVeilProgress, vs.vibrancy, func() {
+				if tk.splitTop {
+					ui.DynamicOn(func() [4]float32 {
+						g := vs.geomMemo.Get()
+						return [4]float32{g.stageW, g.stageH, g.titlePadLeft, g.chatPadRight}
+					}, func(dims [4]float32) {
+						if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+							if ts, ok := a.RT.Ext.Plugins.ActiveStageLayout().(stateplugins.StageTopRowContributor); ok {
+								ts.BuildStageTopRow(dims[0], dims[1], dims[2], dims[3], a.makeStageTitleRenderer(palRes))
 							}
-						})
-						return
-					}
-					ui.Row().Key("chat-top-row").Style(
-						s.Grow(1),
-						s.MinWidth(0),
-						s.Height(s.Fill),
-						s.Align(s.Center),
-						s.Gap(6),
-						s.Padding(func() s.Edges {
-							g := vs.geomMemo.Get()
-							return s.Pad(0, g.chatPadRight, 0, g.titlePadLeft)
-						}),
-					).DragWindow().Children(func() {
-						ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
-							stageW := vs.geomMemo.Peek().stageW
-							if tk.show {
-								if _, changed := a.Overlays.EnvCard.SyncStageWidthQuiet(stageW); changed {
-									ui.Current().Post(a.Overlays.EnvCard.Touch)
-								}
-								a.sessions.BuildChatTitleControl()
-								ui.Spacer().Style(s.MinWidth(4))
-								a.buildMainSessionToolbar(palRes, stageW)
-							} else {
-								ui.Spacer()
-								sidebarrail.BuildTopRightMetersInline(&a.App, &a.sidebar.rail, stageW, false)
+						}
+					})
+					return
+				}
+				ui.Row().Key("chat-top-row").Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.Height(s.Fill),
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(func() s.Edges {
+						g := vs.geomMemo.Get()
+						return s.Pad(0, g.chatPadRight, 0, g.titlePadLeft)
+					}),
+				).DragWindow().Children(func() {
+					ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
+						stageW := vs.geomMemo.Peek().stageW
+						if tk.show {
+							if _, changed := a.Overlays.EnvCard.SyncStageWidthQuiet(stageW); changed {
+								ui.Current().Post(a.Overlays.EnvCard.Touch)
 							}
-						})
+							a.sessions.BuildChatTitleControl()
+							ui.Spacer().Style(s.MinWidth(4))
+							a.buildMainSessionToolbar(palRes, stageW)
+						} else {
+							ui.Spacer()
+							sidebarrail.BuildTopRightMetersInline(&a.App, &a.sidebar.rail, stageW, false)
+						}
 					})
 				})
-			}
+			})
 			if !tk.singleStacked {
 				panelframe.BuildPanelTopRowLive(&a.App, &a.panels.frame, panelframe.PanelTopRowLiveLayout{
 					PanelW:        func() float32 { return 1 + vs.geomMemo.Get().geom.TargetInnerW },

@@ -26,6 +26,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
+	"plume/internal/core/agent/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
 	"plume/internal/core/llm/images"
@@ -61,6 +62,34 @@ func (a *app) bindPluginExtendedCapabilities(pluginRT *pluginruntime.Runtime, st
 		})
 	}
 	pluginRT.BindExtendedCapabilities(a.buildCapextDeps(store))
+	pluginRT.BindHostServices(pluginruntime.HostServices{
+		BuiltinEnabled: func(id string) bool { return a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.IsEnabled(id) },
+		Changed:        func() { a.RT.PostUI(func() { turnhost.SyncMCPServersForApp(&a.App, false) }) },
+		Plan: func(ctx context.Context, _, sid string, open bool) (json.RawMessage, error) {
+			var plan *workflow.UnifiedPlan
+			if err := (&capextHost{app: a, rt: a.RT}).runUI(ctx, func() {
+				if sid == "" {
+					sid = a.ActiveSessionID()
+				}
+				plan = a.AgentRuntime.Workflow.Plans.ActivePlan(sid)
+			}); err != nil {
+				return nil, err
+			}
+			if plan == nil && store != nil {
+				messages, err := store.Messages(ctx, sid)
+				if err != nil {
+					return nil, err
+				}
+				plan = workflow.LatestUnifiedPlan(messages)
+			}
+			if open && plan != nil {
+				if err := (&capextHost{app: a, rt: a.RT}).runUI(ctx, func() { a.openPlanPanel(sid, "", plan.Title, plan.PlanFile, plan.RenderMarkdown()) }); err != nil {
+					return nil, err
+				}
+			}
+			return json.Marshal(map[string]any{"sessionId": sid, "plan": plan, "opened": open && plan != nil})
+		},
+	})
 }
 
 func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
@@ -218,7 +247,7 @@ func (h *capextHost) LaunchSession(ctx context.Context, params json.RawMessage) 
 	title := strings.TrimSpace(in.Title)
 	in.Title = title
 	in.TitleEdited = title != ""
-	in.Steward = ""
+	in.Steward = capext.SessionStewardFromContext(ctx)
 	in.AllowReportWithoutToolCall = false
 	sum, err := h.store.CreateWithOptions(ctx, in.CreateOptions)
 	if err != nil {
@@ -226,7 +255,11 @@ func (h *capextHost) LaunchSession(ctx context.Context, params json.RawMessage) 
 	}
 	h.rt.Dispatch(func() { h.app.sessions.ReloadSessions() })
 	if p := strings.TrimSpace(in.Prompt); p != "" {
-		_, err = h.StartSession(ctx, sum.ID, p)
+		if in.Steward != "" {
+			_, err = (capextStewardOps{h}).PostMessage(ctx, in.Steward, sum.ID, p, "")
+		} else {
+			_, err = h.StartSession(ctx, sum.ID, p)
+		}
 	}
 	return sum, err
 }
@@ -344,7 +377,20 @@ func (s capextStewardOps) PostMessage(ctx context.Context, pid, sid, text, notic
 	if n := strings.TrimSpace(notice); n != "" {
 		text = "[" + n + "]\n" + text
 	}
-	turnID, err := s.SendSession(ctx, sid, text)
+	var turnID string
+	err := s.ui(ctx, func() error {
+		v := s.app.Views[sid]
+		if v == nil {
+			v = &state.SessionView{Id: sid}
+			if s.app.Views == nil {
+				s.app.Views = map[string]*state.SessionView{}
+			}
+			s.app.Views[sid] = v
+		}
+		s.app.turns.DeliverBackgroundBatchToView(v, text, &session.RecordDeliveryMeta{Kind: "steward", FromPlugin: pid})
+		turnID = fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano())
+		return nil
+	})
 	return map[string]any{"posted": err == nil, "sessionId": sid, "pluginId": pid, "turnId": turnID}, err
 }
 
@@ -355,7 +401,7 @@ var stewardApprovalDecisions = map[string]agent.ApprovalDecision{
 	"deny":       agent.DecisionDeny,
 }
 
-func (s capextStewardOps) RespondApproval(ctx context.Context, _, sid, approvalID, decision string) error {
+func (s capextStewardOps) RespondApproval(ctx context.Context, pid, sid, approvalID, decision string) error {
 	dec, ok := stewardApprovalDecisions[strings.ToLower(strings.TrimSpace(decision))]
 	if !ok {
 		return fmt.Errorf("steward approval only allows allow_once/deny, got %q: %w", decision, os.ErrPermission)
@@ -373,16 +419,20 @@ func (s capextStewardOps) RespondApproval(ctx context.Context, _, sid, approvalI
 		if isEsc, isDataDir := agent.IsProtectedApproval(scope, pa.Req); pa.Req.IsEscalation || isEsc || isDataDir {
 			return fmt.Errorf("steward cannot approve escalation or protected data-dir request: %w", os.ErrPermission)
 		}
+		if pa.Req.RecordAnswerer != nil {
+			pa.Req.RecordAnswerer(pid)
+		}
 		chattools.ResolveApproval(&s.app.App, approvalID, dec)
 		return nil
 	})
 }
-func (s capextStewardOps) AnswerHuman(ctx context.Context, _, sid, reqID string, answer json.RawMessage) error {
+func (s capextStewardOps) AnswerHuman(ctx context.Context, pid, sid, reqID string, answer json.RawMessage) error {
 	return s.ui(ctx, func() error {
 		target := findPendingApproval(s.app.Overlays.Approvals, sid, reqID)
 		if target == nil {
 			return fmt.Errorf("human request %q not found", reqID)
 		}
+		target.AnsweredBy = pid
 		if target.Kind == statewf.RequestKindPlan {
 			var r statewf.PlanReply
 			if err := json.Unmarshal(answer, &r); err != nil {

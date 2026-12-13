@@ -52,12 +52,6 @@ func applyTooltipLook(tip ui.Element) {
 	)
 }
 
-func (a *view) openLocalPathChecked(p string) {
-	if err := mygo.Shell.OpenPath(p); err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-	}
-}
-
 func (a *view) openFilePreviewFromContext(target string, line int, fromPopout bool) {
 	if a.host.OpenFilePreviewAtLine != nil {
 		a.host.OpenFilePreviewAtLine(target, line)
@@ -141,7 +135,7 @@ func (a *view) handleMarkdownLinkClickFor(dest, cwd, sessionID string) {
 			return
 		}
 		if ref.IsDir {
-			a.openLocalPathChecked(ref.AbsPath)
+			a.OpenLocalPath(ref.AbsPath)
 			return
 		}
 		a.openFilePreviewFromContext(ref.AbsPath, ref.Line, a.WindowPopout() != nil)
@@ -230,7 +224,7 @@ func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID 
 		if ref.IsDir {
 			if !isBundle {
 				m.Item(locales.MdContextOpen()).OnClick(func() {
-					a.openLocalPathChecked(ref.AbsPath)
+					a.OpenLocalPath(ref.AbsPath)
 				})
 			}
 		} else {
@@ -240,7 +234,7 @@ func (a *view) buildMarkdownLinkContextMenuFor(m *ui.Menu, dest, cwd, sessionID 
 			if !isBundle {
 				msgs := locales.In(c.Locale())
 				addDefault := func(sub *ui.Menu) {
-					sub.Item(msgs.MdContextOpenDefault()).OnClick(func() { a.openLocalPathChecked(ref.AbsPath) })
+					sub.Item(msgs.MdContextOpenDefault()).OnClick(func() { a.OpenLocalPath(ref.AbsPath) })
 				}
 				if !BuildEditorMenu(m, ref, msgs, a.Prefs.PreferredEditor, a.PushToast, addDefault) {
 					m.Submenu(msgs.MdContextOpenWith(), addDefault)
@@ -339,7 +333,7 @@ func (a *view) renderFileCandidatesPopover(st *state.FileCandidatesMenuState) {
 				ui.Text(markdown.FormatPathWithLine(st.Raw, st.Line, 0)).Style(s.FontSize(12), s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })))
 				listMaxH := min(float32(320), max(float32(140), winSize.Peek().Height-200))
 				layout.NativeScroll("fcand-scroll", nil, layout.NativeScrollOptions{
-					MaxHeight: listMaxH, TopInset: 4, BottomInset: 4,
+					MaxHeight: listMaxH, TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Gap(2), s.Padding(4, 0, 0, 0)).Children(func() {
 						for _, cand := range st.Candidates {

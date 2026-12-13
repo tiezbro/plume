@@ -96,7 +96,7 @@ func (p *Plugin) buildToolCardContent(r ui.Reader[theme.Palette], readMsg func()
 	}
 	row := ui.ButtonBase().Key(cardKey).Group().Style(
 		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Padding(0, theme.Space4, 0, 0),
-		s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover.Alpha(0.6))))
 		}), theme.HoverOf(r),
@@ -177,7 +177,7 @@ func (p *Plugin) BuildDeliveryRow(m locales.Messages, req stateplugins.DeliveryR
 
 	rowKey := fmt.Sprintf("subagents-deliv-%s-%s-%d-%s", strings.TrimSpace(req.PaneID), req.SessionID, req.MessageSeq, first.TaskID)
 	btn := ui.ButtonBase().Key(rowKey).Group().Style(
-		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Padding(0), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Padding(0), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }), theme.HoverOf(r),
 	).Label(tooltipFn)
 	var btnHover *ui.Signal[bool]

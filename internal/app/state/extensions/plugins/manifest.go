@@ -5,6 +5,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -216,6 +217,11 @@ type HostContext interface {
 	RequestRepaint()
 	RegisterAgentTool(t agent.Tool)
 	RegisterAgentHook(h agent.Hook)
+}
+
+// ServiceCaller 为可信内置插件提供宿主命名服务入口，身份由激活上下文固定绑定。
+type ServiceCaller interface {
+	CallService(ctx context.Context, service, method, sessionID string, payload json.RawMessage) (json.RawMessage, error)
 }
 
 // BuiltinPlugin 是进程内原生内置插件必须实现的基础生命周期接口。

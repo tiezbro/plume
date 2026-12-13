@@ -218,7 +218,7 @@ func (p *Plugin) buildSFTPRow(m locales.Messages, entPath string, entryMapMemo *
 
 	row := ui.Row().Key("ssh-sftp-row-"+entPath).Style(
 		s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space8),
-		s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		s.Dynamic(func() s.Attr {
 			_ = p.watchSFTP()
 			cur := r.Get()

@@ -90,6 +90,39 @@ func TestScriptsStoreInvariantsRepoImportDedupeAndReset(t *testing.T) {
 	}
 }
 
+func TestWorktreeInitRequiresSuccessfulExit(t *testing.T) {
+	store := NewStore(t.TempDir())
+	script := ProjectScript{ID: "setup", Name: "Setup", Command: "setup", RunOnWorktreeCreate: true, WaitForSetup: true}
+	if err := store.SetForProject("p", []ProjectScript{script}, script.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		exit bgjobs.TerminalExitResult
+	}{
+		{"未提供完成通道", bgjobs.TerminalExitResult{}},
+		{"终端关闭", bgjobs.TerminalExitResult{}},
+		{"非零退出", bgjobs.TerminalExitResult{HasCode: true, ExitCode: 7}},
+		{"终端失败", bgjobs.TerminalExitResult{Err: errors.New("terminal failure")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var done chan bgjobs.TerminalExitResult
+			if tc.name != "未提供完成通道" {
+				done = make(chan bgjobs.TerminalExitResult, 1)
+				done <- tc.exit
+			}
+			runner := DefaultWorktreeInitRunner{Store: store, Executor: &mockTermExec{compCh: done}}
+			var bars []bool
+			out, err := runner.RunWorktreeInit(t.Context(), WorktreeInitRequest{ProjectID: "p"}, func(st SetupBarState) {
+				bars = append(bars, st.Active)
+			})
+			if err == nil || out.NoticeLvl != "error" || out.NoticeMsg == "" || len(bars) != 2 || !bars[0] || bars[1] {
+				t.Fatalf("初始化失败必须阻止发送并清除等待条，out=%+v err=%v bars=%v", out, err, bars)
+			}
+		})
+	}
+}
+
 func TestWorktreeInitRunnerSyncBarrierEnvAndCmdExeError(t *testing.T) {
 	st := NewStore(t.TempDir())
 	if err := st.SetForProject("p1", []ProjectScript{

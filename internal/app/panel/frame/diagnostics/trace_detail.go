@@ -66,7 +66,7 @@ func buildTraceDetailDrawer(
 
 		layout.NativeScroll("diag-trace-detail-scroll", st.DetailScrollState(), layout.NativeScrollOptions{
 			TopInset:    4,
-			BottomInset: 4,
+			BottomInset: func() float32 { return 4 },
 		}, func() {
 			c := ui.Current()
 			ui.Column().Key("diag-trace-detail-body").Style(s.Width(s.Fill), s.Padding(theme.Space12), s.Gap(theme.Space10)).Children(func() {
@@ -382,6 +382,8 @@ func buildDetailContentTab(
 	host TraceHost,
 	ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	ink := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -408,7 +410,7 @@ func buildDetailContentTab(
 			for _, raw := range related {
 				other := raw
 				btn := ui.ButtonBase().Key("diag-rel-"+other.ID).Style(
-					s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space8), s.Cursor(s.CursorPointer),
+					s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space8), s.Cursor(controlCursor),
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 					}),

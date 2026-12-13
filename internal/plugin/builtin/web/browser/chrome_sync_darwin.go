@@ -12,6 +12,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -37,59 +38,194 @@ func defaultChromeCookieReader() ChromeCookieReader {
 	return &darwinChromeReader{}
 }
 
-type darwinChromeReader struct {
-	keyMu    sync.Mutex
-	keyReady bool
-	aesKey   []byte
+// ListChromeProfiles 返回当前 macOS 用户 Chrome 数据目录下发现的脱敏配置文件列表。
+func ListChromeProfiles() ([]ChromeProfileInfo, error) {
+	root, err := defaultChromeDataDir()
+	if err != nil {
+		return nil, err
+	}
+	profiles, _, err := discoverChromeProfilesInDir(root)
+	return profiles, err
 }
 
-func chromeCookiesPath(profile string) (string, error) {
+type darwinChromeReader struct {
+	dataDir   string
+	keyLoader func(context.Context) ([]byte, error)
+	keyMu     sync.Mutex
+	keyReady  bool
+	aesKey    []byte
+}
+
+func defaultChromeDataDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", errors.New("browser: home directory unavailable")
 	}
-	prof := strings.TrimSpace(profile)
-	if prof == "" || strings.ContainsAny(prof, `/\`) || strings.Contains(prof, "..") {
-		prof = "Default"
+	return filepath.Join(home, "Library", "Application Support", "Google", "Chrome"), nil
+}
+
+// resolveChromeCookieSourceInDir 解析配置目录与 Cookies 路径：
+// 空值自动识别 Local State 当前配置；非空优先直查目录，其次按展示名映射；
+// 若旧配置保存了 "Default" 且磁盘无 Default 库，自动回退至 Local State 有效活跃配置。
+func resolveChromeCookieSourceInDir(root, requestedProfile string) (string, string, error) {
+	req := strings.TrimSpace(requestedProfile)
+	if req == "" {
+		_, activeDir, err := discoverChromeProfilesInDir(root)
+		if err != nil {
+			return "", "", err
+		}
+		cPath, pErr := resolveProfileCookiesPath(root, activeDir)
+		return activeDir, cPath, pErr
 	}
-	return filepath.Join(home, "Library", "Application Support", "Google", "Chrome", prof, "Cookies"), nil
+	if strings.ContainsAny(req, "/\\\x00") || strings.Contains(req, "..") {
+		return "", "", errors.New("browser: invalid chrome profile")
+	}
+	if isSafeChromeProfileDir(req) {
+		cPath, err := resolveProfileCookiesPath(root, req)
+		if err == nil {
+			return req, cPath, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return req, "", err
+		}
+	}
+	profiles, activeDir, err := discoverChromeProfilesInDir(root)
+	if err != nil {
+		return "", "", err
+	}
+	for _, prof := range profiles {
+		if strings.EqualFold(prof.DisplayName, req) && prof.CookiesPath != "" {
+			return prof.Dir, prof.CookiesPath, nil
+		}
+	}
+	if req == "Default" && activeDir != "" && activeDir != "Default" {
+		cPath, pErr := resolveProfileCookiesPath(root, activeDir)
+		if pErr == nil {
+			return activeDir, cPath, nil
+		}
+		if !errors.Is(pErr, os.ErrNotExist) {
+			return activeDir, "", pErr
+		}
+	}
+	return req, "", os.ErrNotExist
+}
+
+// chromeSourceModTime 综合主库与 WAL/SHM 的最新修改时间，避免 WAL 未 checkpoint 时误判文件未变。
+func chromeSourceModTime(cookiesPath string) time.Time {
+	if strings.TrimSpace(cookiesPath) == "" {
+		return time.Time{}
+	}
+	var latest time.Time
+	for _, suf := range []string{"", "-wal", "-shm"} {
+		info, err := os.Stat(cookiesPath + suf)
+		if err == nil && !info.IsDir() && info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+	}
+	return latest
+}
+
+// chromeSourceFingerprint 结合生效配置目录、路径以及主库/WAL/SHM 大小与修改时间生成去重指纹。
+func chromeSourceFingerprint(resolvedProfile, cookiesPath string) string {
+	if strings.TrimSpace(cookiesPath) == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(resolvedProfile)
+	b.WriteByte('\x00')
+	b.WriteString(cookiesPath)
+	for _, suf := range []string{"", "-wal", "-shm"} {
+		b.WriteByte('|')
+		info, err := os.Stat(cookiesPath + suf)
+		if err != nil || info.IsDir() {
+			b.WriteString("-")
+			continue
+		}
+		fmt.Fprintf(&b, "%d:%d", info.Size(), info.ModTime().UnixNano())
+	}
+	return b.String()
+}
+
+func (r *darwinChromeReader) resolveSource(profile string) (string, string, error) {
+	root := strings.TrimSpace(r.dataDir)
+	if root == "" {
+		var err error
+		root, err = defaultChromeDataDir()
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return resolveChromeCookieSourceInDir(root, profile)
+}
+
+func (r *darwinChromeReader) ResolvedProfile(profile string) string {
+	resolved, _, err := r.resolveSource(profile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	return resolved
 }
 
 func (r *darwinChromeReader) CheckAccess(profile string) error {
-	p, err := chromeCookiesPath(profile)
+	_, p, err := r.resolveSource(profile)
 	if err != nil {
-		return err
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			return ErrFDARequired
-		}
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	_ = f.Close()
+	for _, cand := range []string{p, p + "-wal"} {
+		f, openErr := os.Open(cand)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrPermission) {
+				return ErrFDARequired
+			}
+			if errors.Is(openErr, os.ErrNotExist) {
+				continue
+			}
+			return openErr
+		}
+		// 只读权限探测句柄关闭错误不影响探测结果。
+		_ = f.Close()
+	}
 	return nil
 }
 
-func (r *darwinChromeReader) ReadCookies(ctx context.Context, profile string) ([]SyncCookie, error) {
-	srcPath, err := chromeCookiesPath(profile)
+// ModifiedAt 综合 Cookies 主文件与 WAL/SHM 的最新修改时间，避免文件未变时反复请求授权。
+func (r *darwinChromeReader) ModifiedAt(profile string) time.Time {
+	_, path, err := r.resolveSource(profile)
 	if err != nil {
-		return nil, err
+		return time.Time{}
 	}
-	if _, statErr := os.Stat(srcPath); errors.Is(statErr, os.ErrNotExist) {
-		return nil, nil
-	} else if errors.Is(statErr, os.ErrPermission) {
-		return nil, ErrFDARequired
+	return chromeSourceModTime(path)
+}
+
+// SourceFingerprint 结合解析到的配置目录、现代/旧版路径及主库/WAL/SHM 元数据生成去重指纹。
+func (r *darwinChromeReader) SourceFingerprint(profile string) string {
+	resolved, path, err := r.resolveSource(profile)
+	if err != nil {
+		return ""
+	}
+	return chromeSourceFingerprint(resolved, path)
+}
+
+func (r *darwinChromeReader) ReadCookies(ctx context.Context, profile string) ([]SyncCookie, error) {
+	_, srcPath, err := r.resolveSource(profile)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "plume-chrome-cookies-*")
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+	defer func() {
+		// 临时副本清理失败不影响已完成的只读内存快照。
+		_ = os.RemoveAll(tmpDir)
+	}()
 
 	dstDB := filepath.Join(tmpDir, "Cookies")
 	if err := copyFileReadOnly(srcPath, dstDB); err != nil {
@@ -99,55 +235,90 @@ func (r *darwinChromeReader) ReadCookies(ctx context.Context, profile string) ([
 		return nil, err
 	}
 	for _, suf := range []string{"-wal", "-shm"} {
-		_ = copyFileReadOnly(srcPath+suf, dstDB+suf)
+		if cpErr := copyFileReadOnly(srcPath+suf, dstDB+suf); cpErr != nil {
+			if errors.Is(cpErr, os.ErrNotExist) {
+				continue
+			}
+			if errors.Is(cpErr, os.ErrPermission) {
+				return nil, ErrFDARequired
+			}
+			return nil, cpErr
+		}
 	}
 
-	key, keyErr := r.deriveKey(ctx)
 	db, err := sqlite.Open(ctx, dstDB, sqlite.OpenOptions{})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() {
+		// 临时只读副本在退出时即被 RemoveAll，关闭错误可安全忽略。
+		_ = db.Close()
+	}()
 
-	// Chrome v114+ 存在 top_frame_site_key 与 has_cross_site_ancestor 列；若旧表缺少则回退基础查询。
+	rows, partCols, err := queryChromeCookieRows(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+
+	var key []byte
+	var keyErr error
+	if rowsNeedDecryption(rows) {
+		key, keyErr = r.deriveKey(ctx)
+		if keyErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// 用户取消或拒绝钥匙串授权时立即中止本轮，绝不把空结果误认为应清理的成功快照。
+			return nil, ErrKeychainUnavailable
+		}
+	}
+	return parseChromeCookieRows(rows, partCols, key, keyErr, time.Now())
+}
+
+// queryChromeCookieRows 兼容 Chrome v124+（双分区列）、v114–v123（仅 top_frame_site_key）及更旧表结构。
+func queryChromeCookieRows(ctx context.Context, db *sqlite.DB) ([][]any, int, error) {
 	rows, err := db.Query(ctx,
 		`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite,
 		        COALESCE(top_frame_site_key, ''), COALESCE(has_cross_site_ancestor, 0)
 		 FROM cookies`)
-	withPartitionCols := true
-	if err != nil {
-		withPartitionCols = false
-		rows, err = db.Query(ctx,
-			`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite
-			 FROM cookies`)
-		if err != nil {
-			return nil, err
-		}
+	if err == nil {
+		return rows.Values, 2, nil
 	}
-
-	return parseChromeCookieRows(rows.Values, withPartitionCols, key, keyErr, time.Now())
+	rows, err = db.Query(ctx,
+		`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite,
+		        COALESCE(top_frame_site_key, '')
+		 FROM cookies`)
+	if err == nil {
+		return rows.Values, 1, nil
+	}
+	rows, err = db.Query(ctx,
+		`SELECT host_key, name, path, value, encrypted_value, expires_utc, is_secure, is_httponly, samesite
+		 FROM cookies`)
+	if err != nil {
+		return nil, 0, err
+	}
+	return rows.Values, 0, nil
 }
 
-func parseChromeCookieRows(rows [][]any, withPartitionCols bool, key []byte, keyErr error, now time.Time) ([]SyncCookie, error) {
+func rowsNeedDecryption(rows [][]any) bool {
+	for _, row := range rows {
+		if len(row) >= 9 && sqlStr(row[3]) == "" && len(sqlBytes(row[4])) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func parseChromeCookieRows(rows [][]any, partitionCols int, key []byte, keyErr error, now time.Time) ([]SyncCookie, error) {
 	var out []SyncCookie
 	for _, row := range rows {
 		if len(row) < 9 {
 			continue
 		}
-		host := sqlStr(row[0])
-		name := sqlStr(row[1])
-		path := sqlStr(row[2])
-		plainVal := sqlStr(row[3])
-		encVal := sqlBytes(row[4])
-		expiresUTC := sqlInt64(row[5])
-		isSecure := sqlInt64(row[6])
-		isHTTPOnly := sqlInt64(row[7])
-		sameSite := sqlInt64(row[8])
-		partitioned := false
-		if withPartitionCols && len(row) >= 11 {
-			partitioned = strings.TrimSpace(sqlStr(row[9])) != "" || sqlInt64(row[10]) != 0
-		}
-		val := plainVal
+		host, name, path := sqlStr(row[0]), sqlStr(row[1]), sqlStr(row[2])
+		val, encVal := sqlStr(row[3]), sqlBytes(row[4])
+		partitioned := (partitionCols >= 1 && len(row) >= 10 && strings.TrimSpace(sqlStr(row[9])) != "") ||
+			(partitionCols >= 2 && len(row) >= 11 && sqlInt64(row[10]) != 0)
 		if val == "" && len(encVal) > 0 {
 			// Keychain 解密失败时绝不写入空值 Cookie 覆写已有登录态，立即返回脱敏错误。
 			if keyErr != nil || len(key) != chromeKeyLen {
@@ -159,20 +330,14 @@ func parseChromeCookieRows(rows [][]any, withPartitionCols bool, key []byte, key
 			}
 			val = dec
 		}
-		exp := chromeExpiresToTime(expiresUTC)
+		exp := chromeExpiresToTime(sqlInt64(row[5]))
 		if !exp.IsZero() && exp.Before(now) {
 			continue
 		}
 		out = append(out, SyncCookie{
-			Name:        name,
-			Value:       val,
-			Domain:      host,
-			Path:        path,
-			Expires:     exp,
-			Secure:      isSecure != 0,
-			HTTPOnly:    isHTTPOnly != 0,
-			SameSite:    chromeSameSite(sameSite),
-			Partitioned: partitioned,
+			Name: name, Value: val, Domain: host, Path: path, Expires: exp,
+			Secure: sqlInt64(row[6]) != 0, HTTPOnly: sqlInt64(row[7]) != 0,
+			SameSite: chromeSameSite(sqlInt64(row[8])), Partitioned: partitioned,
 		})
 	}
 	return out, nil
@@ -220,24 +385,48 @@ func (r *darwinChromeReader) deriveKey(ctx context.Context) ([]byte, error) {
 	}
 	r.keyMu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	loader := r.keyLoader
+	if loader == nil {
+		loader = readChromeKeychainKey
+	}
+	derived, err := loader(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrKeychainUnavailable
+	}
+	if len(derived) != chromeKeyLen {
+		return nil, ErrKeychainUnavailable
+	}
+	r.keyMu.Lock()
+	r.aesKey = append([]byte(nil), derived...)
+	r.keyReady = true
+	cp := append([]byte(nil), derived...)
+	r.keyMu.Unlock()
+	return cp, nil
+}
+
+func readChromeKeychainKey(ctx context.Context) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "security", "find-generic-password", "-w", "-s", "Chrome Safe Storage", "-a", "Chrome")
 	rawSecret, err := cmd.Output()
 	if err != nil {
 		return nil, ErrKeychainUnavailable
 	}
+	defer func() {
+		// 清空原始口令缓冲，防止敏感口令残留在堆内存中。
+		for i := range rawSecret {
+			rawSecret[i] = 0
+		}
+	}()
 	pass := bytes.TrimSpace(rawSecret)
-	derived := pbkdf2.Key(pass, []byte(chromeSalt), chromePBKDF2Iterations, chromeKeyLen, sha1.New)
-	// 清空原始口令缓冲。
-	for i := range rawSecret {
-		rawSecret[i] = 0
+	if len(pass) == 0 {
+		return nil, ErrKeychainUnavailable
 	}
-
-	r.keyMu.Lock()
-	r.aesKey = derived
-	r.keyReady = true
-	cp := append([]byte(nil), derived...)
-	r.keyMu.Unlock()
-	return cp, nil
+	return pbkdf2.Key(pass, []byte(chromeSalt), chromePBKDF2Iterations, chromeKeyLen, sha1.New), nil
 }
 
 // decryptChromeCookieValue 解密 macOS Chrome v10 AES-128-CBC 加密 Cookie，兼容 Chrome v130+ 32 字节域 SHA-256 前缀。
@@ -315,7 +504,10 @@ func copyFileReadOnly(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }()
+	defer func() {
+		// 只读源文件句柄在拷贝完成后关闭，关闭错误不影响已读数据。
+		_ = in.Close()
+	}()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err

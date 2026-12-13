@@ -82,10 +82,7 @@ func (a *view) tasksHost(shown bool) diagpanel.TasksHost {
 		}
 		return nil
 	}
-	openFile := mygo.Shell.OpenPath
-	if a.Host.OpenPathFn != nil {
-		openFile = a.Host.OpenPathFn
-	}
+	openFile := a.Host.OpenLocalPathChecked
 	return diagpanel.TasksHost{
 		SessionID:           curSID,
 		Shown:               shown,

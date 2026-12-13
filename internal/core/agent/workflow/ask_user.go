@@ -55,9 +55,10 @@ type HumanRequest struct {
 
 // HumanResponse 返回用户在非审批交互卡片上的序列化答复或取消/超时状态。
 type HumanResponse struct {
-	Payload  json.RawMessage
-	Declined bool
-	Expired  bool
+	AnsweredBy string
+	Payload    json.RawMessage
+	Declined   bool
+	Expired    bool
 }
 
 // HumanRequester 由宿主实现：挂入 30 分钟独立队列并绕过权限模式/alwaysAllow/tool.approve 钩子。

@@ -96,6 +96,8 @@ func (p *Plugin) summarizeIslandHeadline(
 
 // buildTaskBrief 渲染左对齐全宽「主 Agent 交代的任务」简报卡（Markdown 正文，长文折叠至 ~148px + 底渐隐 + 展开/收起）。
 func (p *Plugin) buildTaskBrief(msg msgBundle, idKey, body string) {
+	controlCursor := theme.ControlCursor()
+
 	r, c, keyBase := theme.Reader(), currentUIContext(), "subagents-brief-"+idKey
 	readMsg := func() msgBundle {
 		if c != nil {
@@ -138,7 +140,7 @@ func (p *Plugin) buildTaskBrief(msg msgBundle, idKey, body string) {
 			toggle := ui.ButtonBase().Key(keyBase+"-toggle").Group().Style(
 				s.AlignSelf(s.Start),
 				s.Padding(theme.Space2, theme.Space4),
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 				theme.HoverOf(r),
 			).Label(labelFn)
@@ -192,6 +194,8 @@ func (p *Plugin) buildReportCard(
 	hasStructured bool,
 	answer, errText string,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	// 严格对齐 Electron ui.tsx:480 优先级：partial（红框+警示） > !reported（常框+未送达） > reported（汇报给主 Agent）。
 	partial, hdrIcon := metrics.Incomplete || t.State == domain.TaskFailed, icons.CornerLeftUp
 	if partial {
@@ -224,7 +228,7 @@ func (p *Plugin) buildReportCard(
 			if metrics.ReportCopyText != "" {
 				tipFn := func() string { return chooseStr(copiedSig.Get(), readMsg().CopiedLabel, readMsg().CopyReportLabel) }
 				copyBtn := ui.ButtonBase().Key(repKey+"-copy").Style(
-					s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent), theme.HoverOf(r),
+					s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent), theme.HoverOf(r),
 					s.Opacity(0), s.GroupHover(s.Opacity(1)), s.Hover(s.Opacity(1)), s.Focused(s.Opacity(1)), s.When(copiedSig, s.Opacity(1)),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover))) }),
 				).Label(tipFn).Tooltip(func() string { return readMsg().CopyReportLabel })

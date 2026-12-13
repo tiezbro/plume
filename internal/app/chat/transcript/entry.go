@@ -47,6 +47,7 @@ type Host struct {
 	SyncSessionWindowDraft, OpenSession, ContinueSession func(string)
 	RetryLastTurnFor, OpenHookRunsModal                  func(string)
 	HasModalBackdropOpen, HasAnyOverlayOpen              func() bool
+	StopSessionSteward                                   func(string)
 	ContinueCurrent, StopSteward                         func()
 	FocusPane                                            func(target *state.ChatPane)
 	AttachFilePaths                                      func(cp *pane.ChatPane, paths []string)

@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/evanw/esbuild/pkg/api"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/plugin/host/trust"
 )
@@ -87,7 +87,7 @@ func buildNodePlugin(absDir string, m pluginapi.Manifest, sdkVersion string, std
 		strings.HasSuffix(existing.Path, ".mjs") {
 		artPath = existing.Path
 	}
-	if err := tryBundleNodeTS(absDir, artPath, stdout, stderr); err != nil {
+	if err := tryBundleNodeTS(absDir, artPath); err != nil {
 		return err
 	}
 	if err := verifyNodeDistClean(absDir); err != nil {
@@ -153,7 +153,7 @@ func writeUpdatedManifestAndBuildMeta(absDir string, m pluginapi.Manifest, meta 
 	return writeFileAtomic(filepath.Join(absDir, "dist", "build.json"), metaRaw, 0o600)
 }
 
-func tryBundleNodeTS(absDir, artPath string, stdout, stderr io.Writer) error {
+func tryBundleNodeTS(absDir, artPath string) error {
 	entryPath := filepath.Join(absDir, "src", "index.ts")
 	info, err := os.Lstat(entryPath)
 	if err != nil {
@@ -167,77 +167,32 @@ func tryBundleNodeTS(absDir, artPath string, stdout, stderr io.Writer) error {
 	}
 
 	outPath := filepath.Join(absDir, filepath.FromSlash(artPath))
-	hasExistingBundle := false
-	if st, serr := os.Lstat(outPath); serr == nil && st.Mode().IsRegular() && st.Mode()&os.ModeSymlink == 0 {
-		hasExistingBundle = true
+	// 编译结果先留在内存，语法错误或依赖缺失时必须保留上一份产物与清单，并向调用者返回失败。
+	result := api.Build(api.BuildOptions{
+		AbsWorkingDir: absDir,
+		EntryPoints:   []string{"src/index.ts"},
+		Bundle:        true,
+		Format:        api.FormatESModule,
+		Platform:      api.PlatformNode,
+		Engines:       []api.Engine{{Name: api.EngineNode, Version: "22"}},
+		Outfile:       outPath,
+		Write:         false,
+		LogLevel:      api.LogLevelSilent,
+	})
+	if len(result.Errors) > 0 {
+		messages := api.FormatMessages(result.Errors, api.FormatMessagesOptions{Kind: api.ErrorMessage, Color: false})
+		return fmt.Errorf("esbuild 打包 src/index.ts 失败：%s", strings.Join(messages, "\n"))
 	}
-
-	bundlerBin, bundlerArgs := resolveNodeBundler(absDir)
-	if bundlerBin == "" {
-		return nil
+	if len(result.OutputFiles) != 1 {
+		return errors.New("esbuild 必须生成单文件 ESM 产物")
+	}
+	if err := validateNodeBundleContent(result.OutputFiles[0].Contents); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 		return err
 	}
-	tmpOut := outPath + ".bundle.tmp"
-	_ = os.Remove(tmpOut) // 清理历史残留临时打包产物
-	defer func() { _ = os.Remove(tmpOut) }()
-
-	fullArgs := append(bundlerArgs,
-		"src/index.ts",
-		"--bundle",
-		"--format=esm",
-		"--platform=node",
-		"--target=node22",
-		"--outfile="+tmpOut,
-	)
-	cmd := exec.Command(bundlerBin, fullArgs...)
-	cmd.Dir = absDir
-	var outBuf, errBuf strings.Builder
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		if hasExistingBundle {
-			// 未安装本地依赖或离线环境时保留已存在的有效单文件 dist/index.mjs。
-			return nil
-		}
-		if stdout != nil && outBuf.Len() > 0 {
-			_, _ = io.WriteString(stdout, outBuf.String())
-		}
-		if stderr != nil && errBuf.Len() > 0 {
-			_, _ = io.WriteString(stderr, errBuf.String())
-		}
-		return fmt.Errorf("esbuild 打包 src/index.ts 失败且缺少现有 %s：%w", artPath, err)
-	}
-	if stdout != nil && outBuf.Len() > 0 {
-		_, _ = io.WriteString(stdout, outBuf.String())
-	}
-	bundled, err := os.ReadFile(tmpOut)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(outPath, bundled, 0o600)
-}
-
-func resolveNodeBundler(absDir string) (string, []string) {
-	localName := "esbuild"
-	if runtime.GOOS == "windows" {
-		localName = "esbuild.cmd"
-	}
-	localEsbuild := filepath.Join(absDir, "node_modules", ".bin", localName)
-	if st, err := os.Stat(localEsbuild); err == nil && !st.IsDir() {
-		return localEsbuild, nil
-	}
-	if esbuildPath, err := exec.LookPath("esbuild"); err == nil {
-		return esbuildPath, nil
-	}
-	// 仅在存在本地 node_modules 时才经 npx --no-install 调用，避免离线环境联网阻塞。
-	if nm, err := os.Stat(filepath.Join(absDir, "node_modules")); err == nil && nm.IsDir() {
-		if npxPath, err := exec.LookPath("npx"); err == nil {
-			return npxPath, []string{"--no-install", "esbuild"}
-		}
-	}
-	return "", nil
+	return writeFileAtomic(outPath, result.OutputFiles[0].Contents, 0o600)
 }
 
 func verifyNodeDistClean(absDir string) error {

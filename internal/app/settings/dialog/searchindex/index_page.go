@@ -404,6 +404,8 @@ func buildEmbeddedSearchFooter(st *IndexState, host IndexHost, wsRoot string, ic
 }
 
 func buildSearchResultsList(res symbols.SearchResult, host IndexHost, wsRoot string) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -429,7 +431,7 @@ func buildSearchResultsList(res symbols.SearchResult, host IndexHost, wsRoot str
 				}
 				row := ui.ButtonBase().Key(fmt.Sprintf("index-hit-%d-%s-%d", idx, sym.File, sym.Line)).
 					Style(
-						s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+						s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Cursor(controlCursor), s.Background(s.Transparent),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(s.Hover(s.Background(cur.CardHover.Alpha(0.7))), theme.HoverAttr(cur.Animating))
 						}),

@@ -210,7 +210,7 @@ func BuildPendingHooksDialog(st *stateext.PendingHooksState, host PendingHooksHo
 					})
 
 					layout.NativeScroll("ext-pending-hooks-scroll", st.ScrollState(), layout.NativeScrollOptions{
-						MinHeight: 120, MaxHeight: 360, Grow: true, TopInset: 4, BottomInset: 4,
+						MinHeight: 120, MaxHeight: 360, Grow: true, TopInset: 4, BottomInset: func() float32 { return 4 },
 					}, func() {
 						ui.Column().Key("ext-pending-hooks-list").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
 							ui.For(fpsMemo, func(fp string) string { return fp }, func(fp string) {
@@ -265,6 +265,8 @@ func buildPendingHookCard(
 	lc extmarket.LiveColors, st *stateext.PendingHooksState, sig *pendingHooksSignals,
 	host PendingHooksHost, item hooks.ResolvedHook, ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	r := lc.R
 	fp := item.Fingerprint
 	def := item.Definition
@@ -284,7 +286,7 @@ func buildPendingHookCard(
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
 			chkBtn := ui.ButtonBase().Key("ext-ph-chk-"+fp).Style(
 				s.Width(22), s.Height(22), s.Radius(func() float32 { return r.Get().RXS }),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 			).Label("勾选钩子 " + fp)
 			chkBtn.OnClick(func() {
 				st.ToggleSelected(fp)

@@ -91,6 +91,8 @@ type previewHeaderSnap struct {
 }
 
 func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelState) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	pal := theme.Reader()
 	hdrMemo := ui.NewMemo(func() previewHeaderSnap {
@@ -149,7 +151,7 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 				}
 				treeBtn := ui.ButtonBase().Key(fmt.Sprintf("prev-tree-btn-%d", tab.Id)).Style(
 					s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center),
-					s.NoShrink(true), s.Cursor(s.CursorPointer),
+					s.NoShrink(true), s.Cursor(controlCursor),
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						bg := s.Transparent
 						if treeOpenReader() {
@@ -198,7 +200,7 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 				return locales.PreviewMarkdownToggleLabel(locales.PreviewMarkdownSource())
 			}
 			btn := ui.ButtonBase().Key(fmt.Sprintf("prev-md-mode-%d", tab.Id)).Style(
-				s.Width(20), s.Height(20), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Width(20), s.Height(20), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					bg, fg := s.Transparent, cur.Icon
 					if hdrMemo.Get().showSource {

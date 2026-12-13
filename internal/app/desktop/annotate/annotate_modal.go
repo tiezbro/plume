@@ -181,6 +181,8 @@ func commitSaveAs(a *state.App, h *Host, m locales.Messages) error {
 }
 
 func buildOverlay(a *state.App, h *Host) {
+	controlCursor := theme.ControlCursor()
+
 	if h == nil {
 		return
 	}
@@ -223,7 +225,7 @@ func buildOverlay(a *state.App, h *Host) {
 					closeBtn := ui.ButtonBase().Key("annotate-close").Style(
 						s.Width(30), s.Height(30), s.Radius(15),
 						s.Align(s.Center), s.Justify(s.Center),
-						s.Cursor(s.CursorPointer),
+						s.Cursor(controlCursor),
 						s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))),
 						theme.HoverOf(r),
 					).Group().Label(cancelTip)

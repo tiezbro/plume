@@ -242,36 +242,26 @@ func PrepareSessionSwitch(a *state.App, sessionID string) {
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainChat, kit.DomainPlugins)
 }
 
-// PrepareTurnWorktree 在新会话首轮发送前触发 Worktree 建树，或在已有会话发下轮前自动恢复缺失工作树目录，
-// 并原地更新本轮作用域工作目录（纯回调驱动，零 *state.App 依赖，可直接在后台协程调用）。
+// PrepareTurnWorktree 返回本轮可用的工作目录。已建树但初始化失败时必须中止发送；
+// 无可用工作树时沿用建树插件的原目录回落及提示策略。
 func PrepareTurnWorktree(
-	prepare func(sessionID, projectID, fallbackCWD string) (string, error),
-	restore func(sessionID string) (string, error),
+	ctx context.Context,
+	prepare func(context.Context, string, string, string) (string, error),
+	restore func(context.Context, string) (string, error),
 	sessionID, projectID, fallbackCWD string,
 	isNew bool,
-	scopeCWD *string,
-) string {
-	if strings.TrimSpace(sessionID) == "" {
-		return ""
-	}
-	var wtCWD string
-	if isNew {
-		if prepare == nil || projectID == "" || fallbackCWD == "" {
-			return ""
-		}
-		if next, err := prepare(sessionID, projectID, fallbackCWD); err == nil {
-			wtCWD = strings.TrimSpace(next)
-		}
-	} else {
-		if restore == nil {
-			return ""
-		}
-		if next, err := restore(sessionID); err == nil {
-			wtCWD = strings.TrimSpace(next)
+) (string, error) {
+	var cwd string
+	var err error
+	if sessionID != "" {
+		if isNew && prepare != nil && projectID != "" && fallbackCWD != "" {
+			cwd, err = prepare(ctx, sessionID, projectID, fallbackCWD)
+		} else if !isNew && restore != nil {
+			cwd, err = restore(ctx, sessionID)
 		}
 	}
-	if wtCWD != "" && scopeCWD != nil {
-		*scopeCWD = wtCWD
+	if ctx.Err() != nil || strings.TrimSpace(cwd) == "" {
+		return fallbackCWD, ctx.Err()
 	}
-	return wtCWD
+	return cwd, err
 }

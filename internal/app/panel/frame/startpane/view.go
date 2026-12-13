@@ -74,7 +74,7 @@ func Build(st *state.StartPaneState, data ViewData, host Host) {
 
 	layout.NativeScroll(data.ScrollKey, scrollSt, layout.NativeScrollOptions{
 		TopInset:    6,
-		BottomInset: 10,
+		BottomInset: func() float32 { return 10 },
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 			ui.Column().Key(data.KeyPrefix+"panel-start-inner").Style(
@@ -310,7 +310,7 @@ func buildQuickEntries(
 		rowKey := keyPrefix + "panel-start-item-" + entry.Key
 		row := ui.ButtonBase().Key(rowKey).Group().Label(entry.Title).Style(
 			s.Width(s.Fill), s.Height(quickRowHeight),
-			s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)),
@@ -379,7 +379,7 @@ func buildPluginsRow(
 	row := ui.ButtonBase().Key(keyPrefix+"panel-start-plugins-btn").Group().
 		Label(entryLabelFn).Ref(&st.PluginsBtnHandle).Style(
 		s.Width(s.Fill), s.Height(quickRowHeight),
-		s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer),
+		s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			bg := s.Transparent
 			if pluginsOpen.Get() {

@@ -33,6 +33,7 @@ var (
 )
 
 func glassBtnCursorAttr(grabbingFn, disabledFn func() bool) s.Attr {
+	controlCursor := theme.ControlCursor()
 	return s.Cursor(func() s.CursorShape {
 		if grabbingFn != nil && grabbingFn() {
 			return s.CursorGrabbing
@@ -40,7 +41,7 @@ func glassBtnCursorAttr(grabbingFn, disabledFn func() bool) s.Attr {
 		if disabledFn != nil && disabledFn() {
 			return s.CursorDefault
 		}
-		return s.CursorPointer
+		return controlCursor()
 	})
 }
 

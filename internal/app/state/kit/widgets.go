@@ -178,7 +178,7 @@ func ShouldUpdateFollowAnim(followSet bool, prev, next ui.Animation) bool {
 // 保证向上滚动与滑块按压第 0 帧立刻通知脱离跟底，并将拖拽态实时写入 userDragging 信号。
 func AttachFollowListPhysics(
 	key string, wrap, listEl ui.Element, st *ui.ScrollState,
-	userDragging *ui.Signal[bool], topInset, bottomInset float32,
+	userDragging *ui.Signal[bool], topInset float32, bottomInset func() float32,
 	onScrollAny, onReleaseFollow func(),
 ) {
 	layout.AttachNativeListPhysics(key, wrap, listEl, st, layout.NativeScrollOptions{

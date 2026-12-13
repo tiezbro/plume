@@ -14,10 +14,11 @@ var _ Router = (*Gate)(nil)
 
 // Gate 是宿主传输层与能力实装层之间的统一能力网关，负责鉴权、限流与分发路由。
 type Gate struct {
-	mu         sync.RWMutex
-	handlers   map[pluginapi.Capability]Handler
-	downstream Router
-	limiter    *QuotaLimiter
+	mu             sync.RWMutex
+	handlers       map[pluginapi.Capability]Handler
+	downstream     Router
+	limiter        *QuotaLimiter
+	sessionSteward func(context.Context, string, string) bool
 }
 
 // NewGate 构造能力网关，按 quota 配置初始化每插件限流器并绑定可选下游路由器。
@@ -53,6 +54,13 @@ func (g *Gate) SetDownstream(downstream Router) {
 	g.mu.Unlock()
 }
 
+// SetSessionSteward 绑定可信会话归属查询，用于将管理权限严格限制在调用方拥有的单会话。
+func (g *Gate) SetSessionSteward(lookup func(context.Context, string, string) bool) {
+	g.mu.Lock()
+	g.sessionSteward = lookup
+	g.mu.Unlock()
+}
+
 // Invoke 按固定顺序执行鉴权 -> 限流 -> 局部 Handler -> 下游 Router；两者均未注册时返回 CodeUnsupported。
 func (g *Gate) Invoke(ctx context.Context, req Request) (json.RawMessage, error) {
 	if g == nil {
@@ -63,6 +71,24 @@ func (g *Gate) Invoke(ctx context.Context, req Request) (json.RawMessage, error)
 	}
 	if req.Caller.InstanceGen > 0 {
 		ctx = WithInstanceGen(ctx, req.Caller.InstanceGen)
+	}
+	if req.Capability == pluginapi.CapSessionManage && !req.Caller.StewardActive {
+		g.mu.RLock()
+		lookup := g.sessionSteward
+		g.mu.RUnlock()
+		sid := req.SessionID
+		var payload struct {
+			SessionID *string `json:"sessionId"`
+		}
+		if len(req.Payload) > 0 && json.Unmarshal(req.Payload, &payload) != nil {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid session.manage payload")
+		}
+		if payload.SessionID != nil {
+			sid = *payload.SessionID
+		}
+		if lookup != nil && sid != "" {
+			req.Caller.StewardActive = lookup(ctx, req.Caller.PluginID, sid)
+		}
 	}
 	if err := CheckAccess(req.Caller, req.Capability, req.Action, req.Payload); err != nil {
 		return nil, err

@@ -15,6 +15,8 @@ import (
 )
 
 func buildPresetsSection(m locales.Messages, st *State, host Host) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -60,7 +62,7 @@ func buildPresetsSection(m locales.Messages, st *State, host Host) {
 
 				addBtn := ui.ButtonBase().Key("pers-preset-create").Style(
 					s.Width(s.Fill), s.Height(theme.HeightLG), s.Padding(0, theme.Space16),
-					s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Align(s.Center), s.Cursor(controlCursor),
 					s.BorderWidth(1, 0, 0, 0), s.Background(s.Transparent),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
@@ -85,6 +87,8 @@ func buildPresetsSection(m locales.Messages, st *State, host Host) {
 }
 
 func buildPresetRow(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host, item prompt.PresetItem, selected, topDivider bool) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	accent := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })
@@ -102,7 +106,7 @@ func buildPresetRow(r ui.Reader[theme.Palette], m locales.Messages, st *State, h
 
 	row.Children(func() {
 		pick := ui.ButtonBase().Key("pers-preset-pick-"+item.ID).Style(
-			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Start), s.Cursor(s.CursorPointer),
+			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Start), s.Cursor(controlCursor),
 		).Label(presetDisplayName(item, m))
 		pick.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(theme.Space10)).Children(func() {

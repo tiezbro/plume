@@ -77,7 +77,7 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 
 	ui.Box().Key(keyPrefix+"sidebar-scroll-host").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		layout.NativeScroll(keyPrefix+"sidebar-scroll", scroll, layout.NativeScrollOptions{
-			TopInset: 4, BottomInset: 4,
+			TopInset: 4, BottomInset: func() float32 { return 4 },
 			OnScrollElement: func(sc ui.Element) {
 				sticky.AttachScroll(sc)
 				edgefade.Attach(sc, func() edgefade.Spec {

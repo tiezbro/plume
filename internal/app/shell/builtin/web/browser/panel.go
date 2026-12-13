@@ -250,6 +250,7 @@ func (p *Plugin) buildInnerTabStrip(
 	r ui.Reader[theme.Palette],
 	sessionID string, stateMemo *ui.Memo[*browserPanelSnap],
 ) {
+	controlCursor := theme.ControlCursor()
 	lockedMemo := ui.NewMemo(func() bool { return stateMemo.Get().agentLock.Locked })
 	tabIDsMemo := ui.NewMemoFunc(func() []string {
 		tabs := stateMemo.Get().tabs
@@ -288,7 +289,7 @@ func (p *Plugin) buildInnerTabStrip(
 					if active {
 						bg, border = cur.Card, cur.LineSoft
 					}
-					cursor := s.CursorPointer
+					cursor := controlCursor()
 					if locked {
 						cursor = s.CursorDefault
 					}

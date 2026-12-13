@@ -314,6 +314,8 @@ func planFileRow(key, path string, onOpen func(string), onRemove func()) {
 }
 
 func planFileRowInDir(key, path, cwd string, onOpen func(string), onRemove func()) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	rc := newPlanReactiveColors()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
@@ -345,7 +347,7 @@ func planFileRowInDir(key, path, cwd string, onOpen func(string), onRemove func(
 		}
 		if onOpen != nil {
 			btn := ui.ButtonBase().Key(key+"-open").Label(tipPath).
-				Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.Padding(4, 6), s.Cursor(s.CursorPointer), planHoverRowStyle(rc.pal, false))
+				Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(6), s.Padding(4, 6), s.Cursor(controlCursor), planHoverRowStyle(rc.pal, false))
 			theme.AttachTooltip(btn, func() string { return msgsFn().PlanNodeOpenFileTip() + ": " + tipPath }, theme.TooltipLeft)
 			btn.Children(func() {
 				renderLabel()

@@ -37,6 +37,7 @@ const (
 
 // ServerConfig 描述单台 MCP 服务器的完整配置，并经 Extra 完整保留未知 JSON 字段。
 type ServerConfig struct {
+	Variables     []Placeholder              `json:"-"`
 	ID            string                     `json:"id"`
 	Name          string                     `json:"name"`
 	Transport     TransportKind              `json:"transport"`
@@ -58,6 +59,7 @@ type ServerConfig struct {
 // Clone 深拷贝 ServerConfig，避免跨协程共享可变 map/slice。
 func (s ServerConfig) Clone() ServerConfig {
 	out := s
+	out.Variables = append([]Placeholder(nil), s.Variables...)
 	if s.Args != nil {
 		out.Args = append([]string(nil), s.Args...)
 	}

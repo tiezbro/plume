@@ -103,6 +103,8 @@ func (p *Plugin) buildGalleryLineageRow(
 	active bool,
 	column float32,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	wordsFn := func() string { return lineageStepWords(liveMessages(c, m), entry) }
@@ -113,7 +115,7 @@ func (p *Plugin) buildGalleryLineageRow(
 	).Children(func() {
 		btn := ui.ButtonBase().Key("glin-step-"+node.ID).Label(wordsFn).Tooltip(wordsFn).Style(
 			s.Width(s.Fill), s.Height(s.Fill),
-			s.Padding(0, 12, 0, lineageInset), s.Cursor(s.CursorPointer),
+			s.Padding(0, 12, 0, lineageInset), s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				if active {
 					return s.Of(s.Radius(cur.RBtn), s.Background(cur.CardHover))

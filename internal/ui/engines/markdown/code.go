@@ -2,6 +2,7 @@
 package markdown
 
 import (
+	"plume/internal/ui/tokens/theme"
 	"slices"
 	"time"
 
@@ -308,7 +309,7 @@ func (b *CodeBlockView) CopyButton() ui.Element {
 	c, st, th, cs := ui.Current(), b.st, &b.st.th, b.cs
 	btn := ui.Row().Style(
 		style.Align(style.Center), style.Padding(th.Em(0.2), th.Em(0.45)), style.Radius(5), style.Gap(th.Em(0.3)),
-		style.Cursor(style.CursorPointer), style.TextColor(st.mutedColor()), style.FontSize(th.Em(0.8)),
+		style.Cursor(theme.ControlCursor()), style.TextColor(st.mutedColor()), style.FontSize(th.Em(0.8)),
 		style.Dynamic(func() style.Attr {
 			st.watchTheme()
 			return style.Hover(style.Background(st.th.Text.Alpha(0.08)))

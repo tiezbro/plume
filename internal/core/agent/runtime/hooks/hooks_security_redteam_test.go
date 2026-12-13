@@ -488,3 +488,29 @@ func TestRedTeamSessionEndQuitWaitDelayAlignsWithBudget(t *testing.T) {
 		t.Fatalf("SessionEnd(quit) WaitDelay broke budget cap: elapsed=%s (want <= 1.2s for 300ms budget)", elapsed)
 	}
 }
+
+func TestComputeHookEnvProbeBudgetProtectsCommandExecution(t *testing.T) {
+	ctx2s, cancel2s := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2s()
+	if got := computeHookEnvProbeBudget(ctx2s, DefaultTimeout); got <= 0 || got > maxHookEnvProbeWait {
+		t.Fatalf("2s budget probe wait = %s, want (0, %s]", got, maxHookEnvProbeWait)
+	}
+
+	ctx10s, cancel10s := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel10s()
+	if got := computeHookEnvProbeBudget(ctx10s, DefaultTimeout); got != maxHookEnvProbeWait {
+		t.Fatalf("10s budget probe wait = %s, want %s", got, maxHookEnvProbeWait)
+	}
+
+	ctx200ms, cancel200ms := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel200ms()
+	if got := computeHookEnvProbeBudget(ctx200ms, DefaultTimeout); got <= 0 || got > 55*time.Millisecond {
+		t.Fatalf("200ms budget probe wait = %s, want (0, 55ms]", got)
+	}
+
+	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if got := computeHookEnvProbeBudget(expiredCtx, DefaultTimeout); got != 0 {
+		t.Fatalf("expired context probe wait = %s, want 0", got)
+	}
+}

@@ -152,8 +152,10 @@ func (a *view) buildQuestionNavFor(
 	readSnap func() transcriptSnap,
 	readPaneW func() float32,
 	scrollSt *ui.ScrollState,
-	bumpWindow func(),
+	bumpWindow func(), bottomInset func() float32,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	vp := a.TranscriptViewportFor(cp, view)
 	readRed := a.reducedReader(pal)
@@ -223,7 +225,7 @@ func (a *view) buildQuestionNavFor(
 		})
 
 		nav := ui.Box().Key(paneScopedKey(cp, "question-nav-rail")).Style(
-			s.Position(s.Absolute), s.Top(12), s.Bottom(12), s.Width(28), s.Justify(s.Center), s.ZIndex(20),
+			s.Position(s.Absolute), s.Top(12), s.Bottom(func() s.Length { return s.Px(bottomInset()) }), s.Width(28), s.Justify(s.Center), s.ZIndex(20),
 			s.Left(func() s.Length {
 				if readPaneW() >= 520 {
 					return s.Px(12)
@@ -271,7 +273,7 @@ func (a *view) buildQuestionNavFor(
 			})
 			winStepBtn := func(key string, icon *ui.SVG, labelFn func() string, delta int) {
 				ui.ButtonBase().Key(paneScopedKey(cp, key)).Style(
-					s.Width(28), s.Height(14), s.Padding(0, 0, 0, 6), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Width(28), s.Height(14), s.Padding(0, 0, 0, 6), s.Align(s.Center), s.Cursor(controlCursor),
 				).Label(labelFn).OnClick(func() {
 					rk := rangeMemo.Peek()
 					next := min(rk.total-1, max(0, qnavCenter.Peek()+delta))
@@ -291,7 +293,7 @@ func (a *view) buildQuestionNavFor(
 						at := rk.start + slot
 						q := qs[at]
 						btn := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("qnav-mark-%d", q.msgID))).Style(
-							s.Width(28), s.Height(12), s.Padding(0, 0, 0, 6), s.Align(s.Center), s.Cursor(s.CursorPointer),
+							s.Width(28), s.Height(12), s.Padding(0, 0, 0, 6), s.Align(s.Center), s.Cursor(controlCursor),
 						).Label(func() string { return readMsgs().ChatQuestionNavJump(at+1, q.text) }).OnHover(func(in bool) {
 							if in {
 								dis := qnavDismissed.Peek()

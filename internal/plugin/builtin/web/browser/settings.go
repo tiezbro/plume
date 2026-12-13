@@ -3,12 +3,14 @@
 package browser
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -59,7 +61,9 @@ type Settings struct {
 	Bookmarks []Bookmark `json:"bookmarks,omitempty"`
 	// ChromeCookieSync 控制 macOS 下是否启用单向 Chrome Cookie 同步（默认关闭）。
 	ChromeCookieSync bool `json:"chromeCookieSync"`
-	// ChromeProfile 指定 macOS Chrome 配置目录名（默认 "Default"）。
+	// ChromeSyncConfirmed 标记用户是否已在开启前通过温和确认弹窗明确授权。
+	ChromeSyncConfirmed bool `json:"chromeSyncConfirmed,omitempty"`
+	// ChromeProfile 指定 macOS Chrome 配置目录名（为空时按 Local State 自动识别当前活跃配置）。
 	ChromeProfile string `json:"chromeProfile,omitempty"`
 }
 
@@ -69,7 +73,7 @@ func DefaultSettings() Settings {
 		DefaultOpenLinks: true,
 		SearchEngine:     defaultEngineID,
 		ChromeCookieSync: false,
-		ChromeProfile:    "Default",
+		ChromeProfile:    "",
 	}
 }
 
@@ -92,8 +96,8 @@ func (s Settings) Normalize() Settings {
 		out.CustomSearchURL = defaultCustomTmpl
 	}
 	out.ChromeProfile = strings.TrimSpace(out.ChromeProfile)
-	if out.ChromeProfile == "" {
-		out.ChromeProfile = "Default"
+	if out.ChromeProfile != "" && !isSafeChromeProfileDir(out.ChromeProfile) {
+		out.ChromeProfile = ""
 	}
 	if len(out.Bookmarks) > 0 {
 		seen := make(map[string]struct{}, len(out.Bookmarks))
@@ -179,6 +183,7 @@ func NewSettingsStore(dataDir string) *SettingsStore {
 		cur:  DefaultSettings(),
 	}
 	if s.path != "" {
+		// 构造阶段允许配置文件尚未落盘；真正启动期由 Plugin.Activate 显式校验 Reload 错误。
 		_ = s.Reload()
 	}
 	return s
@@ -264,15 +269,18 @@ func (s *SettingsStore) Update(fn func(*Settings)) (Settings, error) {
 		fn(&next)
 	}
 	next = next.Normalize()
-	s.cur = next
 	p := s.path
 	cb := s.onChange
-	err := writeSettingsAtomic(p, next)
+	if err := writeSettingsAtomic(p, next); err != nil {
+		s.mu.Unlock()
+		return s.Get(), err
+	}
+	s.cur = next
 	s.mu.Unlock()
 	if cb != nil {
 		cb(next)
 	}
-	return next, err
+	return next, nil
 }
 
 // AddBookmark 新增或更新一条书签（按 URL 忽略大小写去重）。
@@ -362,4 +370,237 @@ func writeSettingsAtomic(path string, st Settings) error {
 		Indent: true,
 	})
 	return js.Save(st)
+}
+
+// isSafeChromeProfileDir 校验配置目录名不含路径穿越字符且非访客/系统临时目录。
+func isSafeChromeProfileDir(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed != name {
+		return false
+	}
+	if trimmed == "." || trimmed == ".." ||
+		strings.Contains(trimmed, "..") ||
+		strings.ContainsAny(trimmed, "/\\\x00") ||
+		filepath.Base(trimmed) != trimmed {
+		return false
+	}
+	if strings.EqualFold(trimmed, "Guest Profile") || strings.EqualFold(trimmed, "System Profile") {
+		return false
+	}
+	return true
+}
+
+type chromeLocalState struct {
+	Profile struct {
+		LastUsed           string                         `json:"last_used"`
+		LastActiveProfiles []string                       `json:"last_active_profiles"`
+		InfoCache          map[string]chromeProfileRecord `json:"info_cache"`
+	} `json:"profile"`
+}
+
+type chromeProfileRecord struct {
+	Name         string `json:"name"`
+	ShortcutName string `json:"shortcut_name"`
+	GAIAName     string `json:"gaia_name"`
+	IsEphemeral  bool   `json:"is_ephemeral"`
+}
+
+func readChromeLocalState(root string) (chromeLocalState, error) {
+	var state chromeLocalState
+	raw, err := os.ReadFile(filepath.Join(root, "Local State"))
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return state, ErrFDARequired
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return state, nil
+		}
+		return state, err
+	}
+	if json.Unmarshal(raw, &state) != nil {
+		// Local State 正被改写或损坏时降级为磁盘目录扫描，避免阻断正常同步。
+		return chromeLocalState{}, nil
+	}
+	return state, nil
+}
+
+// resolveProfileCookiesPath 按现代路径（<Profile>/Network/Cookies）优先、
+// 旧路径（<Profile>/Cookies）回退定位 Cookie 数据库；遇权限受限时立即返回 ErrFDARequired。
+func resolveProfileCookiesPath(root, profileDir string) (string, error) {
+	if !isSafeChromeProfileDir(profileDir) {
+		return "", errors.New("browser: invalid chrome profile")
+	}
+	for _, cand := range []string{
+		filepath.Join(root, profileDir, "Network", "Cookies"),
+		filepath.Join(root, profileDir, "Cookies"),
+	} {
+		info, err := os.Stat(cand)
+		if err == nil && !info.IsDir() {
+			return cand, nil
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return "", ErrFDARequired
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, profileDir)); errors.Is(err, os.ErrPermission) {
+		return "", ErrFDARequired
+	}
+	return "", os.ErrNotExist
+}
+
+func profileDisplayName(dir string, rec chromeProfileRecord) string {
+	for _, cand := range []string{rec.Name, rec.ShortcutName, rec.GAIAName} {
+		if trimmed := strings.TrimSpace(cand); trimmed != "" {
+			return trimmed
+		}
+	}
+	return dir
+}
+
+func isUsableLocalStateProfile(dir string, cache map[string]chromeProfileRecord) bool {
+	if !isSafeChromeProfileDir(dir) {
+		return false
+	}
+	if rec, ok := cache[dir]; ok && rec.IsEphemeral {
+		return false
+	}
+	return true
+}
+
+// discoverChromeProfilesInDir 综合 Local State 与磁盘子目录列出可用配置并判定当前活跃目录。
+func discoverChromeProfilesInDir(root string) ([]ChromeProfileInfo, string, error) {
+	ls, err := readChromeLocalState(root)
+	if err != nil {
+		return nil, "", err
+	}
+	cache := ls.Profile.InfoCache
+	lastUsed := ""
+	if isUsableLocalStateProfile(ls.Profile.LastUsed, cache) {
+		lastUsed = ls.Profile.LastUsed
+	} else {
+		for _, cand := range ls.Profile.LastActiveProfiles {
+			if isUsableLocalStateProfile(cand, cache) {
+				lastUsed = cand
+				break
+			}
+		}
+	}
+
+	candidates := make(map[string]struct{}, len(cache)+2)
+	for dir, rec := range cache {
+		if isSafeChromeProfileDir(dir) && !rec.IsEphemeral {
+			candidates[dir] = struct{}{}
+		}
+	}
+	if lastUsed != "" {
+		candidates[lastUsed] = struct{}{}
+	}
+	for _, dir := range ls.Profile.LastActiveProfiles {
+		if isUsableLocalStateProfile(dir, cache) {
+			candidates[dir] = struct{}{}
+		}
+	}
+
+	entries, readErr := os.ReadDir(root)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		if errors.Is(readErr, os.ErrPermission) {
+			return nil, "", ErrFDARequired
+		}
+		return nil, "", readErr
+	}
+	for _, ent := range entries {
+		dir := ent.Name()
+		if !ent.IsDir() || !isUsableLocalStateProfile(dir, cache) {
+			continue
+		}
+		if _, seen := candidates[dir]; seen {
+			continue
+		}
+		p, pErr := resolveProfileCookiesPath(root, dir)
+		if errors.Is(pErr, ErrFDARequired) {
+			return nil, "", ErrFDARequired
+		}
+		if pErr == nil && p != "" {
+			candidates[dir] = struct{}{}
+		}
+	}
+
+	profiles := make([]ChromeProfileInfo, 0, len(candidates))
+	cookiePathByDir := make(map[string]string, len(candidates))
+	for dir := range candidates {
+		cPath, pErr := resolveProfileCookiesPath(root, dir)
+		if errors.Is(pErr, ErrFDARequired) {
+			return nil, "", ErrFDARequired
+		}
+		if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
+			return nil, "", pErr
+		}
+		rec, inCache := cache[dir]
+		if !inCache && cPath == "" {
+			continue
+		}
+		cookiePathByDir[dir] = cPath
+		profiles = append(profiles, ChromeProfileInfo{
+			Dir:         dir,
+			DisplayName: profileDisplayName(dir, rec),
+			Active:      dir == lastUsed,
+			CookiesPath: cPath,
+		})
+	}
+	slices.SortFunc(profiles, compareChromeProfiles)
+	activeDir := pickActiveChromeProfile(lastUsed, ls.Profile.LastActiveProfiles, profiles, cookiePathByDir)
+	return profiles, activeDir, nil
+}
+
+func compareChromeProfiles(a, b ChromeProfileInfo) int {
+	if a.Active != b.Active {
+		if a.Active {
+			return -1
+		}
+		return 1
+	}
+	if (a.CookiesPath != "") != (b.CookiesPath != "") {
+		if a.CookiesPath != "" {
+			return -1
+		}
+		return 1
+	}
+	if a.Dir == "Default" && b.Dir != "Default" {
+		return -1
+	}
+	if b.Dir == "Default" && a.Dir != "Default" {
+		return 1
+	}
+	return cmp.Compare(a.Dir, b.Dir)
+}
+
+func pickActiveChromeProfile(
+	lastUsed string,
+	lastActive []string,
+	profiles []ChromeProfileInfo,
+	cookiePathByDir map[string]string,
+) string {
+	if lastUsed != "" && cookiePathByDir[lastUsed] != "" {
+		return lastUsed
+	}
+	for _, cand := range lastActive {
+		if cookiePathByDir[cand] != "" {
+			return cand
+		}
+	}
+	if cookiePathByDir["Default"] != "" {
+		return "Default"
+	}
+	for _, prof := range profiles {
+		if prof.CookiesPath != "" {
+			return prof.Dir
+		}
+	}
+	if lastUsed != "" {
+		return lastUsed
+	}
+	return "Default"
 }

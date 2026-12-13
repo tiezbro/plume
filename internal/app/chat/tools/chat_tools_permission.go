@@ -73,7 +73,7 @@ func (a *view) buildPermissionTriggerFor(iconOnly bool, cp *state.ChatPane) {
 		return icons.Shield
 	})
 	attrs := []s.Attr{
-		s.Height(28), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(28), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		s.Dynamic(func() s.Attr {
 			cur, sn, bg := pal.Get(), snapMemo.Get(), s.Transparent
 			if sn.menuOpen || hoveredSig.Get() {
@@ -314,7 +314,7 @@ func (a *view) requestPermissionModeChange(mode agent.PermissionMode) {
 	if mode == cur {
 		return
 	}
-	if a.IsStewardActiveNow() && permModeRank(mode) > permModeRank(cur) {
+	if a.IsSessionStewardActive(a.ActiveSessionID()) && permModeRank(mode) > permModeRank(cur) {
 		a.PushToast(ui.Toast{Title: "远程代管期间仅允许收紧权限，禁止提升为自动或完全访问", Type: "warning"})
 		return
 	}
@@ -338,7 +338,7 @@ func (a *view) confirmEnableFullAccess() {
 	}
 	a.Overlays.Confirms.FullAccess = false
 	a.ClearConfirmTarget()
-	if a.IsStewardActiveNow() {
+	if a.IsSessionStewardActive(sid) {
 		a.Signals.Notify(kit.DomainOverlays)
 		a.PushToast(ui.Toast{Title: "远程代管期间禁止启用完全访问权限", Type: "warning"})
 		return

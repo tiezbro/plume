@@ -51,6 +51,8 @@ func (a *view) buildProjectShowMore(
 	canCollapse, reduced bool,
 	onShowMore, onCollapse func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	if hidden <= 0 && !canCollapse {
 		return
 	}
@@ -87,7 +89,7 @@ func (a *view) buildProjectShowMore(
 	if hidden > 0 && !canCollapse {
 		hov := ui.NewSignal(false)
 		btn := ui.ButtonBase().Key(keyPrefix+"-more").Style(
-			s.Width(s.Fill), s.Height(32), s.Padding(0, 8, 0, 10), s.Cursor(s.CursorPointer), linkStyle(false),
+			s.Width(s.Fill), s.Height(32), s.Padding(0, 8, 0, 10), s.Cursor(theme.ControlCursor()), linkStyle(false),
 		).Label(moreText)
 		btn.OnHover(func(in bool) { hov.Set(in) })
 		btn.Children(func() { renderMoreContent(hov) })
@@ -97,7 +99,7 @@ func (a *view) buildProjectShowMore(
 
 	if hidden <= 0 {
 		btn := ui.ButtonBase().Key(keyPrefix+"-collapse").Style(
-			s.Width(s.Fill), s.Height(32), s.Padding(0, 8, 0, 10), s.Cursor(s.CursorPointer), linkStyle(false),
+			s.Width(s.Fill), s.Height(32), s.Padding(0, 8, 0, 10), s.Cursor(theme.ControlCursor()), linkStyle(false),
 		).Label(collapseText)
 		btn.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -114,14 +116,14 @@ func (a *view) buildProjectShowMore(
 	ui.Row().Key(keyPrefix+"-split").Style(s.Width(s.Fill), s.Height(32), s.Gap(4), s.Align(s.Center)).Children(func() {
 		hov := ui.NewSignal(false)
 		moreBtn := ui.ButtonBase().Key(keyPrefix+"-split-more").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0, 6, 0, 10), s.Cursor(s.CursorPointer), linkStyle(false),
+			s.Grow(1), s.MinWidth(0), s.Height(32), s.Padding(0, 6, 0, 10), s.Cursor(controlCursor), linkStyle(false),
 		).Label(moreText)
 		moreBtn.OnHover(func(in bool) { hov.Set(in) })
 		moreBtn.Children(func() { renderMoreContent(hov) })
 		moreBtn.OnClick(onShowMore)
 
 		colBtn := ui.ButtonBase().Key(keyPrefix+"-split-collapse").Style(
-			s.NoShrink(true), s.Height(32), s.Padding(0, 6), s.Cursor(s.CursorPointer), linkStyle(true),
+			s.NoShrink(true), s.Height(32), s.Padding(0, 6), s.Cursor(controlCursor), linkStyle(true),
 		).Label(collapseText)
 		colBtn.Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {

@@ -126,6 +126,8 @@ func BuildReferencesSection(m locales.Messages, st *State, host Host) SectionSna
 }
 
 func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	// 文件数量较少时以利落单行文件项呈现（对标参考图），较多时采用紧凑流式标签避免撑爆浮卡视口。
 	if len(files) <= 4 {
@@ -140,7 +142,7 @@ func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
 				row := ui.ButtonBase().Key("env-ref-file-"+strconv.Itoa(i)).Group().Style(
 					s.Width(s.Fill), s.Height(26), s.MinWidth(0),
 					s.Padding(0, theme.Space10),
-					s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+					s.Align(s.Center), s.Justify(s.Start), s.Cursor(controlCursor), s.Background(s.Transparent),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(
 							s.Radius(cur.RSM),
@@ -182,7 +184,7 @@ func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
 			chip := ui.ButtonBase().Key("env-ref-file-"+strconv.Itoa(i)).Group().Style(
 				s.Height(theme.HeightSM), s.MaxWidth(s.Percent(100)), s.MinWidth(0),
 				s.Padding(0, theme.Space8, 0, theme.Space6), s.Gap(refChipGap),
-				s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(
 						s.Radius(cur.RSM), s.Background(cur.CardHover),
@@ -216,6 +218,8 @@ func renderReferenceFilesRow(files []ReferenceFile, onOpenFile func(string)) {
 }
 
 func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpenImage func(int)) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	prefix := m.EnvSectionReferences()
 	// 当图片附带可读文件名时以清晰单行「图标/缩略图 + 文件名」呈现；否则以紧凑缩略图条呈现。
@@ -238,7 +242,7 @@ func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpe
 				row := ui.ButtonBase().Key("env-ref-img-"+strconv.Itoa(imgIdx)).Group().Style(
 					s.Width(s.Fill), s.Height(26), s.MinWidth(0),
 					s.Padding(0, theme.Space10), s.Align(s.Center), s.Justify(s.Start),
-					s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+					s.Cursor(controlCursor), s.Background(s.Transparent),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(
 							s.Radius(cur.RSM),
@@ -293,7 +297,7 @@ func renderReferenceImagesRow(m locales.Messages, images []ReferenceImage, onOpe
 					return s.Of(s.Radius(cur.RSM), s.BorderColor(cur.LineFloat), s.Background(cur.Card))
 				}),
 				s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center),
-				s.Cursor(s.CursorPointer), s.Hover(s.Opacity(0.92)),
+				s.Cursor(controlCursor), s.Hover(s.Opacity(0.92)),
 			).Label(label)
 			tile.OnClick(func() {
 				if onOpenImage != nil {
@@ -315,7 +319,7 @@ func renderReferenceMoreButton(label string, st *State) {
 	r := theme.Reader()
 	btn := ui.ButtonBase().Key("env-refs-more").Group().Style(
 		s.Height(theme.HeightSM), s.Padding(0, theme.Space6), s.Radius(func() float32 { return r.Get().RSM }),
-		s.Background(s.Transparent), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(s.Transparent), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 	).Label(label)
 	btn.OnClick(func() {
 		st.AllReferences = true
@@ -334,6 +338,7 @@ func renderReferenceMoreButton(label string, st *State) {
 
 // BuildPlansSection 构建环境卡片输出区「计划」分节（PlaceOutput, Order 80），列出本会话已批准落盘的计划文件。
 func BuildPlansSection(m locales.Messages, _ *State, host Host) SectionSnapshot {
+	controlCursor := theme.ControlCursor()
 
 	snap := SectionSnapshot{
 		ID:        SectionPlans,
@@ -359,7 +364,7 @@ func BuildPlansSection(m locales.Messages, _ *State, host Host) SectionSnapshot 
 				}
 				btn := ui.ButtonBase().Key("env-plan-"+strconv.Itoa(i)).Style(
 					s.Width(s.Fill), s.Height(theme.HeightSM),
-					s.Padding(0, theme.Space6), s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+					s.Padding(0, theme.Space6), s.Align(s.Center), s.Cursor(controlCursor), s.BorderWidth(1),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(
 							s.Radius(cur.RSM), s.Background(cur.Card), s.Hover(s.Background(cur.CardHover)),

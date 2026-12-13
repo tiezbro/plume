@@ -89,7 +89,7 @@ func buildJobExpandedBody(st *statediag.JobsPanelState, host TasksHost, bridge *
 				MaxHeight:   statediag.JobOutputBoxHeight - theme.Space12,
 				GuardNested: true,
 				TopInset:    2,
-				BottomInset: 2,
+				BottomInset: func() float32 { return 2 },
 			}, func() {
 				outKind := ui.NewMemo(func() int {
 					_ = bridge.rev.Get()
@@ -173,6 +173,8 @@ func buildSubagentCard(
 	lookupSub func(string) (statediag.SubagentItem, bool),
 	ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	subTitle := func(sub statediag.SubagentItem) string {
@@ -193,7 +195,7 @@ func buildSubagentCard(
 	).Children(func() {
 		openBtn := ui.ButtonBase().Key("diag-sub-open-"+subID).Style(
 			s.Grow(1), s.MinWidth(0), s.MinHeight(theme.HeightForm),
-			s.Padding(theme.Space4, theme.Space8), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.Padding(theme.Space4, theme.Space8), s.Cursor(controlCursor), s.Background(s.Transparent),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 			}),

@@ -115,6 +115,8 @@ func buildJobCardHeader(
 	isExpanded func() bool,
 	ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	jobTitle := func(job bgjobs.JobSnapshot) string {
 		title := strings.TrimSpace(job.Description)
 		if title == "" {
@@ -132,7 +134,7 @@ func buildJobCardHeader(
 	).Children(func() {
 		toggle := ui.ButtonBase().Key("diag-job-toggle-"+jobID).Style(
 			s.Grow(1), s.MinWidth(0), s.MinHeight(theme.HeightForm),
-			s.Padding(theme.Space4, theme.Space8), s.Cursor(s.CursorPointer),
+			s.Padding(theme.Space4, theme.Space8), s.Cursor(controlCursor),
 			s.Background(s.Transparent),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
@@ -245,7 +247,7 @@ func buildJobCardHeader(
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Danger.Alpha(0.14)), theme.HoverAttr(cur.Animating)}
 						if !ph.busy {
-							attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.Danger.Alpha(0.22))))
+							attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.Danger.Alpha(0.22))))
 						}
 						return s.Of(attrs...)
 					}),
@@ -268,7 +270,7 @@ func buildJobCardHeader(
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Elevated), theme.HoverAttr(cur.Animating)}
 					if !ph.busy {
-						attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover)))
+						attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
 					}
 					return s.Of(attrs...)
 				}),
@@ -299,6 +301,8 @@ func buildJobEndpoints(
 	epsReader ui.Reader[[]bgjobs.ServiceEndpoint],
 	ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	inkMuted := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	type epEntry struct {
@@ -335,7 +339,7 @@ func buildJobEndpoints(
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						attrs := []s.Attr{s.Radius(cur.RSM), s.Background(cur.Elevated), theme.HoverAttr(cur.Animating)}
 						if ep.URL != "" {
-							attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover)))
+							attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
 						}
 						return s.Of(attrs...)
 					}),

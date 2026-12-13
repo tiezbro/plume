@@ -215,7 +215,7 @@ func (a *view) buildCmdKOverlayBody(
 
 			ui.Column().Key("cmdk-list-wrap").Style(s.Width(s.Fill), s.Height(maxListHFn)).Children(func() {
 				layout.NativeScroll("cmdk-scroll", scrollSt, layout.NativeScrollOptions{
-					TopInset: 4, BottomInset: 4,
+					TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(6, 6, 14, 6), s.Gap(2)).Children(func() {
 						ui.Show(func() bool { return len(keysMemo.Get()) == 0 }, func() {
@@ -248,6 +248,8 @@ func (a *view) buildCmdKRow(
 	leavingReader func() bool, animating ui.Reader[bool], pointerGate *overlay.PointerHoverGate,
 	execEntry func(CmdKEntry),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	initEntry, _, _ := snapMemo.Peek().lookup(rowKey)
 	hoveredSig := ui.NewSignal(false)
 	curEntry := func() CmdKEntry {
@@ -284,7 +286,7 @@ func (a *view) buildCmdKRow(
 
 		row := ui.ButtonBase().Key("cmdk-row-"+rowKey).Style(
 			s.Width(s.Fill), s.Height(34), s.Padding(0, 10),
-			s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Align(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fg := s.Transparent, cur.Icon
 				if isSelected() {

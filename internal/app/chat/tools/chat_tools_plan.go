@@ -139,7 +139,7 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 		).Children(func() {
 			ui.Show(func() bool { return vpMemo.Get().compact }, func() {
 				layout.NativeScroll(paneScopedKey(cp, "plan-body-"+reqID), nil, layout.NativeScrollOptions{
-					MaxHeight: 260, Shrink: true, GuardNested: true, TopInset: 2, BottomInset: 2,
+					MaxHeight: 260, Shrink: true, GuardNested: true, TopInset: 2, BottomInset: func() float32 { return 2 },
 				}, func() {
 					docDir := ""
 					if pp.File != "" {
@@ -188,7 +188,7 @@ func (a *view) registerPlanCardShortcuts(st *planCardState, card ui.Element) {
 	})
 	ui.Show(func() bool {
 		_ = a.Signals.Watch(kit.DomainPlugins)
-		return canConsumeMemo.Get() && !st.revMemo.Get().editing && st.showAutoAccept && !a.IsStewardActiveNow()
+		return canConsumeMemo.Get() && !st.revMemo.Get().editing && st.showAutoAccept && !a.IsSessionStewardActive(st.pa.Req.SessionID)
 	}, func() { ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() { a.acceptPlanApproval(st, true, false) }) })
 }
 
@@ -222,6 +222,8 @@ func (a *view) submitPlanRevision(st *planCardState) {
 }
 
 func (a *view) buildPlanCardHeader(st *planCardState) {
+	controlCursor := theme.ControlCursor()
+
 	pp := st.pa.PlanPayload
 	meta := approvalCardMetaStyle(st.pal)
 	ui.Row().Key(paneScopedKey(st.cp, "plan-head-"+st.reqID)).Style(
@@ -241,7 +243,7 @@ func (a *view) buildPlanCardHeader(st *planCardState) {
 		renderExtraCountMetaText(st.readExtra, func(n int) string { return fmt.Sprintf("+%d", n) }, meta)
 		if a.host.OpenPlanPanel != nil {
 			openLbl := func() string { return st.readMsgs().PlanOpenPanelButton() }
-			ui.ButtonBase().Key(paneScopedKey(st.cp, "plan-open-panel-"+st.reqID)).Style(s.NoShrink(true), s.Padding(2, 4), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			ui.ButtonBase().Key(paneScopedKey(st.cp, "plan-open-panel-"+st.reqID)).Style(s.NoShrink(true), s.Padding(2, 4), s.Cursor(controlCursor), s.Background(s.Transparent),
 				theme.StyleOf(st.pal, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.AccentDim)), theme.HoverAttr(cur.Animating))
 				})).
@@ -254,7 +256,7 @@ func (a *view) buildPlanCardHeader(st *planCardState) {
 }
 
 func (a *view) buildPlanCommentsList(st *planCardState) {
-	scrollOpts := layout.NativeScrollOptions{MaxHeight: 240, Shrink: true, GuardNested: true, TopInset: 2, BottomInset: 2}
+	scrollOpts := layout.NativeScrollOptions{MaxHeight: 240, Shrink: true, GuardNested: true, TopInset: 2, BottomInset: func() float32 { return 2 }}
 	layout.NativeScroll(paneScopedKey(st.cp, "plan-comments-"+st.reqID), nil, scrollOpts, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			idsMemo := ui.NewMemoFunc(func() []string {
@@ -356,7 +358,7 @@ func (a *view) buildPlanActions(st *planCardState) {
 			rs:           st.revMemo.Get(),
 			showKeys:     st.metricsMemo.Get().showKeys,
 			answering:    st.pa.Answering,
-			autoAllowed:  st.showAutoAccept && !a.IsStewardActiveNow(),
+			autoAllowed:  st.showAutoAccept && !a.IsSessionStewardActive(st.pa.Req.SessionID),
 			handoffModel: st.rev.HandoffModel,
 			locale:       c.Locale(),
 			commentCount: len(st.rev.Comments),
@@ -429,6 +431,8 @@ func (a *view) buildPlanActions(st *planCardState) {
 }
 
 func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, planBtn planActionBtnFunc) {
+	controlCursor := theme.ControlCursor()
+
 	handoffLabel, tip := m.PlanHandoffButton(), m.PlanHandoffModelDetail()
 	var chosen *state.ComposerModel
 	for i := range a.Models {
@@ -464,7 +468,7 @@ func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, plan
 				if st.mp.OpenSignal().Get() {
 					bg, hover = cur.Elevated, s.Attr{}
 				}
-				return s.Of(s.Radius(cur.RBtn), theme.HoverAttr(cur.Animating), s.Cursor(s.CursorPointer), s.Background(bg), hover)
+				return s.Of(s.Radius(cur.RBtn), theme.HoverAttr(cur.Animating), s.Cursor(controlCursor()), s.Background(bg), hover)
 			}),
 		).Ref(&st.rev.ModelBtnHandle).Disabled(st.pa.Answering).Label(m.PlanHandoffModelAria()).Tooltip(tip)
 		modelBtn.Children(func() {

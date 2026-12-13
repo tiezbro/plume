@@ -21,7 +21,10 @@ import (
 // DefaultHarnessID 是 Plume 一号内置默认代理插件的稳定标识符。
 const DefaultHarnessID = "plume.default-harness"
 
-const defaultMaxSteps = guard.DefaultMaxSteps
+const (
+	defaultMaxSteps          = guard.DefaultMaxSteps
+	stopFailureNotifyTimeout = 10 * time.Second
+)
 
 // DefaultHarness 封装内置默认 LLM 推理循环、8 段提示词冻结与上下文压缩/超长恢复能力。
 // 它是轻量级无状态调度壳，跨轮状态均收敛在注入的 *agent.Kernel 中。
@@ -55,8 +58,8 @@ func (h *DefaultHarness) Send(ctx context.Context, model agent.Model, sessionID,
 }
 
 // RunTurn 执行一轮完整多步推理对话（有注册工具且模型返回 tool_use 时自动多步循环）。
-func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req agent.TurnRequest, cb agent.TurnCallbacks) (agent.TurnResult, error) {
-	result := agent.TurnResult{UserSeq: -1, ReplySeq: -1}
+func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req agent.TurnRequest, cb agent.TurnCallbacks) (result agent.TurnResult, runErr error) {
+	result = agent.TurnResult{UserSeq: -1, ReplySeq: -1}
 	if h == nil || h.kernel == nil {
 		return result, errors.New("agent kernel unavailable")
 	}
@@ -66,6 +69,28 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 	origCWD := strings.TrimSpace(req.Scope.CWD)
 	perm := agent.NormalizePermissionMode(req.Permission)
 	lc := k.TurnLifecycle()
+	// 所有停轮分支在返回时统一派发，确保首字前取消、护栏停轮与早期错误也只通知一次。
+	defer func() {
+		if ctx.Err() != nil && (result.Stop.Reason == session.StopReasonAborted || runErr != nil) {
+			reason := session.StopReasonAborted
+			if errors.Is(context.Cause(ctx), agent.ErrTurnInterrupted) {
+				reason = session.StopReasonInterrupted
+			}
+			result.Stop = k.FinishTurnStop(ctx, req.SessionID, reason, "")
+		} else if result.Stop.Reason == "" && runErr != nil {
+			result.Stop = k.FinishTurnStop(ctx, req.SessionID, session.StopReasonError, runErr.Error())
+		}
+		switch result.Stop.Reason {
+		case session.StopReasonError, session.StopReasonAborted, session.StopReasonMaxTurns,
+			session.StopReasonStalled, session.StopReasonInterrupted:
+			if lc.OnStopFailure != nil {
+				// 通知类钩子有独立预算，避免继承已取消的对话上下文后被直接跳过。
+				notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopFailureNotifyTimeout)
+				defer cancel()
+				lc.OnStopFailure(notifyCtx, req.SessionID, req.TurnID, req.Scope.CWD, string(perm), string(result.Stop.Reason))
+			}
+		}
+	}()
 	if lc.OnSessionStart != nil {
 		lc.OnSessionStart(ctx, req.SessionID, req.Scope.CWD, string(perm), req.Continue)
 	}
@@ -106,7 +131,11 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 			Timestamp:   time.Now().UnixMilli(),
 			Attachments: append([]llm.FileAttachment(nil), req.FileRefs...),
 		}
-		seq, err := store.AppendRecord(ctx, req.SessionID, session.Record{Message: user, Delivery: req.Delivery})
+		rec := session.Record{Message: user, Delivery: req.Delivery}
+		if req.Delivery != nil {
+			rec.FromPlugin = req.Delivery.FromPlugin
+		}
+		seq, err := store.AppendRecord(ctx, req.SessionID, rec)
 		if err != nil {
 			return result, err
 		}
@@ -187,7 +216,10 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		if prepared.System != "" {
 			opts.System = prepared.System
 		}
-		head := session.DraftHead{Provider: req.ProviderID, Model: req.ModelID, Timestamp: startedAt}
+		head := session.DraftHead{
+			Provider: req.ProviderID, Model: req.ModelID, Timestamp: startedAt,
+			TurnID: req.TurnID, CWD: req.Scope.CWD, Permission: string(perm),
+		}
 		stepCB := h.wrapStepCallbacks(turn, step, cb)
 		reply, thinkingMS, discardedOut, modelErr := h.streamStep(ctx, model, req.SessionID, head, startedAt, prepared.Messages, opts, stepCB)
 		stepSpend := buildStepSpendContext(prepared, ctxRec, discardedOut)
@@ -243,9 +275,6 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 					errText = modelErr.Error()
 				}
 				result.Stop = k.FinishTurnStop(ctx, req.SessionID, session.StopReasonError, errText)
-			}
-			if lc.OnStopFailure != nil {
-				lc.OnStopFailure(ctx, req.SessionID, req.TurnID, req.Scope.CWD, string(perm), errText)
 			}
 			h.recordStepSpend(ctx, req.SessionID, req.ProviderID, req.ModelID, req.Pricing, reply, thinkingMS, 0, 0, 0, stepSpend)
 			return result, modelErr

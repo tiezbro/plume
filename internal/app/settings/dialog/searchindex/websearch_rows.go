@@ -33,6 +33,8 @@ func buildProviderRow(
 	reducedFn func() bool,
 	ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -78,7 +80,7 @@ func buildProviderRow(
 		row.Children(func() {
 			pick := ui.ButtonBase().Key("websearch-select-"+spec.ID).Style(
 				s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)),
-				s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Cursor(controlCursor),
 			).Label(name).OnClick(func() {
 				prev := st.View.Provider
 				if err := ToggleSearchProvider(st, host, spec.ID); err != nil {

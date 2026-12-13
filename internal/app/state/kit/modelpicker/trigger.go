@@ -74,7 +74,7 @@ func BuildTrigger(st *State, spec TriggerSpec) ui.Element {
 	btn := ui.ButtonBase().Key(spec.Key).Style(
 		s.Height(theme.HeightDefault), s.Width(w),
 		s.Padding(0, theme.Space8, 0, theme.Space10),
-		s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.BorderColor(cur.Line), s.Background(cur.Card),

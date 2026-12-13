@@ -27,6 +27,8 @@ func (p *Plugin) buildCompactModelControls(
 	draft *cardDraftState,
 	appReduced, preferTop bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	draftRev := draft.ensureRev()
 	resolveSelection := func(txt uiStrings) (shownModelID, modelName, shownEffort string, brand kit.ModelBrand, hasMdl bool, thinkOpts []kit.ThinkingOption) {
 		defaultModel, defaultEffort := p.defaultModelAndEffort()
@@ -68,7 +70,7 @@ func (p *Plugin) buildCompactModelControls(
 			attrs := []s.Attr{s.Radius(cur.RBtn)}
 			if !modelDisabledFn() {
 				attrs = append(attrs,
-					s.Cursor(s.CursorPointer),
+					s.Cursor(controlCursor()),
 					s.Hover(s.Background(cur.CardHover)),
 					s.Focused(s.Background(cur.CardHover)),
 				)
@@ -131,7 +133,7 @@ func (p *Plugin) buildCompactModelControls(
 			_ = draftRev.Get()
 			if !effDisabledFn() {
 				attrs = append(attrs,
-					s.Cursor(s.CursorPointer),
+					s.Cursor(controlCursor()),
 					s.Hover(s.Background(cur.CardHover)),
 					s.Focused(s.Background(cur.CardHover)),
 				)

@@ -153,6 +153,7 @@ func (h *DefaultHarness) executeToolBatch(
 			out.Content = compaction.FreshView(tc.Artifacts, tc.SessionID, call.Name, out.Content)
 		}
 		res := llm.Content{
+			AnsweredBy: callTC.AnsweredBy,
 			Type:       "tool_result",
 			ToolUseID:  call.ID,
 			Name:       call.Name,

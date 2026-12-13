@@ -80,9 +80,7 @@ func (a *view) openCWDWithTarget(targetID, cwd string) {
 		}
 		return
 	}
-	if err := mygo.Shell.OpenPath(cwd); err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-	}
+	a.OpenLocalPath(cwd)
 }
 
 func (a *view) saveEnvironmentCardPrefs(next envview.Prefs) {

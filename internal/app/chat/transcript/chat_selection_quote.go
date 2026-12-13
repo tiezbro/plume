@@ -336,7 +336,7 @@ func (a *view) buildSelectionQuoteHostCore(
 func (a *view) selectionPopoverActionBtn(key string, icon *ui.SVG, labelFn func() string, tip string, pal ui.Reader[theme.Palette], onClick func()) {
 	hovered := ui.NewSignal(false)
 	btn := ui.ButtonBase().Key(key).Style(
-		s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+		s.Height(28), s.Padding(0, 10), s.Gap(6), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(pal),
 		s.Background(func() s.Color {
 			if hovered.Get() {
 				return pal.Get().CardHover

@@ -49,7 +49,7 @@ func Slider(spec SliderSpec) ui.Element {
 	if spec.Disabled {
 		attrs = append(attrs, style.Opacity(0.45))
 	} else {
-		attrs = append(attrs, style.Cursor(style.CursorPointer))
+		attrs = append(attrs, style.Cursor(theme.ControlCursor()))
 	}
 
 	sl := ui.SliderBase(val, minVal, maxVal).Key(spec.Key).Style(attrs...).

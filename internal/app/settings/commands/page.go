@@ -64,7 +64,7 @@ func buildScopeButton(r ui.Reader[theme.Palette], m locales.Messages, st *State,
 	btn := ui.ButtonBase().Key("cmd-scope-btn").
 		Style(
 			s.Height(theme.HeightLG), s.MaxWidth(240), s.Padding(0, 14),
-			s.BorderWidth(1), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.BorderWidth(1), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RBtn), s.BorderColor(cur.Line),
@@ -249,6 +249,8 @@ func buildInstalledBody(r ui.Reader[theme.Palette], m locales.Messages, st *Stat
 }
 
 func buildInstalledRow(r ui.Reader[theme.Palette], m locales.Messages, st *State, host Host, cmd commands.DiskCommand) {
+	controlCursor := theme.ControlCursor()
+
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	editHovered := ui.NewSignal(false)
 	row := ui.Row().Key("cmd-row-"+cmd.Path).Style(
@@ -263,7 +265,7 @@ func buildInstalledRow(r ui.Reader[theme.Palette], m locales.Messages, st *State
 		editBtn := ui.ButtonBase().Key("cmd-edit-"+cmd.Path).Style(
 			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
 			s.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16),
-			s.Cursor(s.CursorPointer),
+			s.Cursor(controlCursor),
 		).Label(m.CmdEditNamed(cmd.Name))
 		editBtn.OnHover(editHovered.Set)
 		editBtn.Children(func() {

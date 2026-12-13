@@ -191,7 +191,7 @@ func buildTimelineBar(bridge *traceBridge, entID string, trackSize ui.Reader[ui.
 		s.Left(func() s.Length { return s.Px(geomMemo.Get().left) }),
 		s.Top(func() s.Length { return s.Px(geomMemo.Get().top) }),
 		s.Width(func() s.Length { return s.Px(geomMemo.Get().width) }),
-		s.Height(timelineBarHeight), s.Cursor(s.CursorPointer),
+		s.Height(timelineBarHeight), s.Cursor(theme.ControlCursor()),
 		s.Background(func() s.Color {
 			cur := pal.Get()
 			ent := timelineMemo.Get().byID[entID]
@@ -283,7 +283,7 @@ func buildTraceList(
 	}, slices.Equal)
 
 	layout.NativeScroll("diag-trace-list-scroll", listScroll, layout.NativeScrollOptions{
-		TopInset: 4, BottomInset: 4,
+		TopInset: 4, BottomInset: func() float32 { return 4 },
 		OnScrollEvent: func(ev ui.ScrollEvent) {
 			if ev.DY < 0 {
 				st.FollowLatest = false
@@ -310,7 +310,7 @@ func buildTurnHeaderRow(st *statediag.TracePanelState, bridge *traceBridge, turn
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	isOpen := watchRev(bridge.rev, func() bool { return !st.CollapsedTurns[turn] })
 	ui.ButtonBase().Key(fmt.Sprintf("diag-turn-%d-%d", turn, idx)).Style(
-		s.Width(s.Fill), s.Height(traceRowHeight), s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(traceRowHeight), s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RSM), s.Background(cur.Card), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 		}),
@@ -349,7 +349,7 @@ func buildTraceEntryRow(st *statediag.TracePanelState, bridge *traceBridge, entI
 		return diagSourceText(ent.Source)
 	}
 	row := ui.ButtonBase().Key("diag-entry-"+entID).Style(
-		s.Width(s.Fill), s.Height(traceRowHeight), s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(traceRowHeight), s.Padding(0, theme.Space10), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 			bg := s.Transparent
 			if bridge.selectedID.Get() == entID {

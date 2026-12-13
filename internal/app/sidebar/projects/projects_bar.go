@@ -123,6 +123,8 @@ func (a *view) buildWorkspaceProjectChip(
 	cp *state.ChatPane, projName string, hasProj bool,
 	pickerOpenHere func() bool, uiSize float32, r ui.Reader[theme.Palette], m locales.Messages,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	projLabel, projIcon, projTip := m.SidebarSectionChats(), icons.MessageSquare, m.SidebarSectionChats()
 	if hasProj {
 		projLabel, projIcon, projTip = projName, icons.Folder, projName
@@ -135,7 +137,7 @@ func (a *view) buildWorkspaceProjectChip(
 	projWrap.OnHover(func(in bool) { wrapHovered.Set(in) })
 	projWrap.Children(func() {
 		pBtn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-project-chip")).Style(
-			s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fg := s.Transparent, cur.InkMuted
 				if projHover() {
@@ -231,7 +233,7 @@ func (a *view) buildWorkspaceGitChip(
 		gHovered := ui.NewSignal(false)
 		gHover := func() bool { return branchOpenHere() || gHovered.Get() }
 		attrs := []s.Attr{
-			s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fg := s.Transparent, cur.InkMuted
 				if gHover() {
@@ -327,7 +329,7 @@ func (a *view) buildWorkspaceChangesControls(cp *state.ChatPane, cwd string, git
 	}
 
 	cBtn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-git-changes")).Style(
-		s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 		}),

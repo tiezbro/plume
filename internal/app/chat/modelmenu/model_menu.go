@@ -228,7 +228,7 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 	btn := ui.ButtonBase().Key(paneScopedKey(cp, "composer-model-btn")).Style(
 		s.Height(28), s.Shrink(1), s.MinWidth(0), s.MaxWidth(260), s.Overflow(s.Clip),
 		s.Padding(padEdges), s.Gap(outerGap),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		s.Background(s.Transparent),
 		theme.HoverOf(pal),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {

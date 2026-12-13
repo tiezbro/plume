@@ -24,6 +24,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 		h := newHarness(t)
 		h.app.setGateway(testGateway)
 		h.app.Prefs.ReduceMotion = reduceMotion
+		h.app.Signals.Notify(kit.DomainTheme)
 		h.tester.Resize(1240, 760)
 		now := time.Now().UnixMilli()
 		s := seedTestSession(t, h, "面板展开动画验证", []llm.Message{
@@ -275,6 +276,8 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 			t.Fatalf("前置条件失败：窄窗底部面板高度异常 %.1f", normalH)
 		}
 
+		initialShell := h.app.Panels.PanelHandle
+		initialInput := h.app.ActivePane().EnsureComposer().InputHandle
 		if err := h.tester.Click("全屏"); err != nil {
 			t.Fatalf("窄窗点击全屏失败：%v", err)
 		}
@@ -284,6 +287,9 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 				h.tester.Advance(16 * time.Millisecond)
 			}
 			h.tester.Frame()
+			if h.app.Panels.PanelHandle != initialShell || !initialInput.Valid() {
+				t.Fatal("窄窗放大还原销毁了面板或主输入框")
+			}
 			pr := h.panelRect()
 			expandHeights = append(expandHeights, pr.H)
 			if pr.W > 0 && pr.W < chatBefore.W-4 {
@@ -315,6 +321,9 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 				h.tester.Advance(16 * time.Millisecond)
 			}
 			h.tester.Frame()
+			if h.app.Panels.PanelHandle != initialShell || !initialInput.Valid() {
+				t.Fatal("窄窗放大还原销毁了面板或主输入框")
+			}
 			pr := h.panelRect()
 			restoreHeights = append(restoreHeights, pr.H)
 			if pr.W > 0 && pr.W < chatBefore.W-4 {

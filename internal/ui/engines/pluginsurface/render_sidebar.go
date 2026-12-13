@@ -86,7 +86,7 @@ func (st *State) BuildPageSidebarPane(scrollKey, keyPrefix, owner, slotID string
 	host.Children(func() {
 		layout.NativeScroll(scrollKey, scroll, layout.NativeScrollOptions{
 			TopInset:        4,
-			BottomInset:     4,
+			BottomInset:     func() float32 { return 4 },
 			OnScrollElement: func(sc ui.Element) { edgefade.AttachVerticalScroll(sc, scroll, 14, 22) },
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10, 8, 10), s.Gap(theme.Space8)).Children(func() {

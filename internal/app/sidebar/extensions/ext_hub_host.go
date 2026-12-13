@@ -251,7 +251,12 @@ func BuildHubPage(st *stateext.HubState, host HubHost) {
 	extmarket.WatchExternalRevision(host.Revision, sig.SyncFromState)
 	ic := host.Icons.Resolve()
 	if host.OnEnsureMarketCatalog != nil && !st.Market.Catalog.Loaded && !st.Market.CatalogLoading && st.Market.Catalog.CatalogError == "" {
-		host.OnEnsureMarketCatalog(false)
+		// 首次拉取会修改 loading 与宿主信号，必须离开保留视图反应体后再执行。
+		ui.Current().Post(func() {
+			if !st.Market.Catalog.Loaded && !st.Market.CatalogLoading && st.Market.Catalog.CatalogError == "" {
+				host.OnEnsureMarketCatalog(false)
+			}
+		})
 	}
 
 	page := ui.Column().Key("ext-hub-page").Style(
@@ -281,7 +286,7 @@ func BuildHubPage(st *stateext.HubState, host HubHost) {
 			).Children(func() { BuildHubTopBar(st, host) })
 		}
 		layout.NativeScroll("ext-hub-scroll", st.HubScrollState(), layout.NativeScrollOptions{
-			TopInset: 6, BottomInset: 6,
+			TopInset: 6, BottomInset: func() float32 { return 6 },
 			OnScrollElement: func(sc ui.Element) {
 				scSize := sc.Size()
 				ui.Watch(scSize.Get, func(sz, _ ui.Size) {

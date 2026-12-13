@@ -142,6 +142,8 @@ func (a *view) buildPanelTabChip(
 	scrollSt *ui.ScrollState,
 	wrapSize ui.Reader[ui.Size],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := currentUIContext()
 	pal := theme.Reader()
 	msgsFn := func() locales.Messages {
@@ -262,7 +264,7 @@ func (a *view) buildPanelTabChip(
 			Key: fmt.Sprintf("panel-tab-sel-%d", tabID), Role: ui.RoleTab, Label: labelFn,
 			Tooltip: tooltipFn, TooltipPlacement: theme.TooltipBottom, Tone: primitive.ToneBare,
 			OnClick: func() { a.selectPanelTab(tabID) }, ExtraStyle: []s.Attr{
-				s.Height(s.Fill), s.Padding(0, 4, 0, 8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.Height(s.Fill), s.Padding(0, 4, 0, 8), s.Align(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					fg := cur.Icon
 					if isCurrent() {
@@ -305,7 +307,7 @@ func (a *view) buildPanelTabChip(
 			OnHover: closeHoverSig.Set, OnClick: func() { a.closePanelTab(tabID) },
 			ExtraStyle: []s.Attr{
 				s.Width(16), s.Height(16), s.NoShrink(true),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					ch := closeHoverSig.Get()
 					bgCol := s.Transparent

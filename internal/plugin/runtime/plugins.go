@@ -14,6 +14,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/core/agent"
+	mcpstore "plume/internal/core/agent/runtime/mcp/store"
 	"plume/internal/infra/storage/vault"
 	pluginhost "plume/internal/plugin/host"
 	"plume/internal/plugin/host/capgate"
@@ -35,21 +36,23 @@ const EnvPluginPaths = "PLUME_PLUGIN_PATHS"
 // Runtime 封装桌面端插件宿主、能力实装网关、Agent 工具桥接与按帧 UI 合批器。
 // 生产装配默认注入跨平台 OS 隔离启动器与正式发行 Ed25519 公钥表，且绝不向 internal/ui/* 暴露 *pluginhost.Host。
 type Runtime struct {
-	host       *pluginhost.Host
-	capRouter  *capimpl.Router
-	capGate    *capgate.Gate
-	nodeRT     *noderuntime.Manager
-	svcReg     *services.Registry
-	svcRouter  *services.Router
-	cmdHub     *extproviders.CommandHub
-	mentionHub *extproviders.MentionHub
-	agentReg   *extproviders.AgentRegistry
-	procMgr    *procstdio.Manager
-	mcpBridge  *mcpbridge.Server
-	obsHub     *capext.ObservationHub
-	dataDir    string
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
+	host         *pluginhost.Host
+	capRouter    *capimpl.Router
+	capGate      *capgate.Gate
+	nodeRT       *noderuntime.Manager
+	svcReg       *services.Registry
+	svcRouter    *services.Router
+	hostServices HostServices
+	dynamicMCP   map[string]map[string]mcpstore.ServerConfig
+	cmdHub       *extproviders.CommandHub
+	mentionHub   *extproviders.MentionHub
+	agentReg     *extproviders.AgentRegistry
+	procMgr      *procstdio.Manager
+	mcpBridge    *mcpbridge.Server
+	obsHub       *capext.ObservationHub
+	dataDir      string
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
 
 	mu                  sync.RWMutex
 	agentBridge         *agentbridge.Bridge

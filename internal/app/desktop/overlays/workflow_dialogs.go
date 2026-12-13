@@ -127,7 +127,7 @@ func buildRevertPlanBody(checking bool, plan filechanges.RevertPlan, r ui.Reader
 		layout.NativeScroll("revert-files-list", nil, layout.NativeScrollOptions{
 			MaxHeight:   200,
 			TopInset:    4,
-			BottomInset: 4,
+			BottomInset: func() float32 { return 4 },
 		}, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(4, 0)).Children(func() {
 				for idx, f := range plan.Files {

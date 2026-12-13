@@ -196,7 +196,7 @@ func BuildTasksPanel(st *statediag.JobsPanelState, host TasksHost) {
 			})
 		}, func() {
 			layout.NativeScroll("diag-tasks-scroll", st.ScrollState(), layout.NativeScrollOptions{
-				TopInset: 4, BottomInset: 4,
+				TopInset: 4, BottomInset: func() float32 { return 4 },
 			}, func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 					ui.Column().Key("diag-tasks-list").Style(
@@ -321,6 +321,8 @@ func buildTaskGroup(
 	kind string, title func() string, countFn func() int, alertTipFn func() string,
 	openSig *ui.Signal[bool], onToggle func(), ic Icons, body func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ui.Column().Key("diag-tasks-group-"+kind).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
@@ -343,7 +345,7 @@ func buildTaskGroup(
 			}
 			if onToggle != nil && openSig != nil {
 				ui.ButtonBase().Key("diag-tasks-group-toggle-"+kind).Style(
-					s.Padding(theme.Space2, theme.Space4), s.Cursor(s.CursorPointer),
+					s.Padding(theme.Space2, theme.Space4), s.Cursor(controlCursor),
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						return s.Of(s.Radius(cur.RSM), s.TextColor(cur.InkFaint), s.Hover(s.TextColor(cur.InkMuted)), theme.HoverAttr(cur.Animating))
 					}),

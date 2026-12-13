@@ -75,8 +75,8 @@ type turnLaunchSnapshot struct {
 	isSubsessionSnap    bool
 	planModeSnap        bool
 	timeout             time.Duration
-	prepareWorktree     func(sessionID, projectID, fallbackCWD string) (string, error)
-	restoreWorktree     func(sessionID string) (string, error)
+	prepareWorktree     func(ctx context.Context, sessionID, projectID, fallbackCWD string) (string, error)
+	restoreWorktree     func(ctx context.Context, sessionID string) (string, error)
 }
 
 func (t *Controller) startTurnCore(
@@ -142,6 +142,9 @@ func (t *Controller) appendTurnMessagesOnUI(
 		user.Images = images
 		user.FileRefs = append([]llm.FileAttachment(nil), fileRefs...)
 		user.Delivery = deliveryMeta
+		if deliveryMeta != nil {
+			user.FromPlugin = deliveryMeta.FromPlugin
+		}
 		user.Done = true
 		if !fromWelcome {
 			user.SentAt = now
@@ -332,9 +335,6 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 			return "", false
 		}
 		sessionID = summary.ID
-		if wtCWD := sessionops.PrepareTurnWorktree(snap.prepareWorktree, snap.restoreWorktree, sessionID, snap.newProjectID, snap.newCWD, true, &snap.scopeSnap.CWD); wtCWD != "" {
-			summary.CWD = wtCWD
-		}
 		if snap.planModeSnap {
 			_ = store.UpdateContext(context.WithoutCancel(ctx), sessionID, func(cur *session.ContextRecord) {
 				cur.PlanMode = true
@@ -343,9 +343,20 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 		snap.UpdateAndNotify(func() {
 			t.adoptDraft(snap.view, summary, snap.planModeSnap)
 		})
-	} else {
-		sessionops.PrepareTurnWorktree(snap.prepareWorktree, snap.restoreWorktree, sessionID, "", snap.scopeSnap.CWD, false, &snap.scopeSnap.CWD)
 	}
+	// 先让草稿绑定新会话，等待条和「查看终端」才能命中正在初始化的会话。
+	cwd, err := sessionops.PrepareTurnWorktree(ctx, snap.prepareWorktree, snap.restoreWorktree, sessionID, snap.newProjectID, snap.scopeSnap.CWD, snap.sessionID == "")
+	if err != nil {
+		snap.UpdateAndNotify(func() {
+			if ctx.Err() != nil {
+				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
+				return
+			}
+			t.FinishReply(snap.view, curReply, agent.TurnResult{}, err)
+		})
+		return "", false
+	}
+	snap.scopeSnap.CWD = cwd
 	if ctx.Err() == nil && snap.wantAutoTitle && snap.titleModel != nil {
 		t.StartAutoTitleAsync(snap.view, turnAgent, snap.titleModel, sessionID, snap.titleText, snap.titleProv, snap.titleModID, snap.titlePricing, snap.UpdateAndNotify)
 	} else if ctx.Err() == nil && snap.wantEngineAutoTitle {

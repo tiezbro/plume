@@ -142,6 +142,8 @@ func buildDetailStewardSection(st *stateext.HubState, sig *HubSignals, entry cor
 }
 
 func buildStewardSwitch(key string, labelFn func() string, checkedFn, disabledFn func() bool, onToggle func()) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	track := ui.ButtonBase().Key(key).Style(
 		style.Width(38), style.Height(22), style.Padding(3), style.Radius(11),
@@ -154,7 +156,7 @@ func buildStewardSwitch(key string, labelFn func() string, checkedFn, disabledFn
 			}
 			parts := []style.Attr{style.Background(bg), theme.HoverAttr(cur.Animating)}
 			if !disabled {
-				parts = append(parts, style.Cursor(style.CursorPointer), style.Hover(style.Background(bg.Alpha(0.86))))
+				parts = append(parts, style.Cursor(controlCursor()), style.Hover(style.Background(bg.Alpha(0.86))))
 			} else {
 				parts = append(parts, style.Opacity(0.42), style.Cursor(style.CursorDefault))
 			}
@@ -304,6 +306,8 @@ func SafeReadmeImageLoader(pluginDir string) func(rawURL string) (ui.ImageSource
 }
 
 func buildDetailPromptsSection(entry coremarket.Entry, onTry func(string)) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.InkMuted })
@@ -317,7 +321,7 @@ func buildDetailPromptsSection(entry coremarket.Entry, onTry func(string)) {
 			}
 			btn := ui.ButtonBase().Key(fmt.Sprintf("market-detail-prompt-%s-%d", entry.ID, i)).Style(
 				style.Width(style.Fill), style.Padding(theme.Space10, theme.Space12+2),
-				style.Cursor(style.CursorPointer), style.BorderWidth(1),
+				style.Cursor(controlCursor), style.BorderWidth(1),
 				theme.StyleOf(r, func(cur theme.Palette) style.Attr {
 					return style.Of(
 						style.Radius(cur.RBtn), style.Background(cur.Card), style.BorderColor(cur.LineSoft),

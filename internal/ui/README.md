@@ -47,7 +47,7 @@ Tier 0 · tokens (4)    : motion (0) | icons (0) | theme (-> motion) | codetheme
                              ▲
 Tier 1 · atoms (8)     : layout/viewport (0) | edgefade (0) | mascot (-> theme)
                          primitive (-> motion, theme) | layout (-> primitive, motion, theme)
-                         feedback (-> primitive, theme) | display (-> mascot, primitive, motion, theme)
+                         feedback (-> primitive, theme) | display (-> edgefade, mascot, primitive, motion, theme)
                          action (-> primitive, icons, theme)
                              ▲
 Tier 2 · molecules (9) : overlay/lightbox (-> primitive, motion, theme) | table (-> layout, primitive, icons, motion, theme)

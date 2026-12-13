@@ -253,6 +253,8 @@ func BuildRetryRowFor(scopeKey func(string) string, reduced bool, m *state.ChatM
 
 // BuildRetryRowForLive 订阅 DomainChat 实时刷新自动重试状态行，并在所有重试完成后立即停掉 500ms 倒计时定时器。
 func BuildRetryRowForLive(a *state.App, scopeKey func(string) string, reduced bool, m *state.ChatMessage, onHold func(time.Time, float32)) {
+	controlCursor := theme.ControlCursor()
+
 	if m == nil {
 		return
 	}
@@ -380,7 +382,7 @@ func BuildRetryRowForLive(a *state.App, scopeKey func(string) string, reduced bo
 				var detailShown ui.Reader[float32]
 				ui.ButtonBase().Key(scopeKey(rowKey+"-hdr")).Style(
 					s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)),
-					s.Padding(2, 2), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Padding(2, 2), s.Align(s.Center), s.Cursor(controlCursor),
 				).Label(summaryFn).Expanded(expSig).OnHover(btnHovered.Set).OnClick(func() {
 					shrinking := float32(0)
 					if entry.Expanded && detailShown != nil {

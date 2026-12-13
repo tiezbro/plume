@@ -168,6 +168,8 @@ type commitDialogSnap struct {
 }
 
 func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	msgSig, newBrSig := ui.NewSignal(st.CommitMsg), ui.NewSignal(st.CommitNewBranch)
 	overlayRev, panelRev := a.Signals.Signal(kit.DomainOverlays), a.Signals.Signal(kit.DomainPanel)
@@ -271,7 +273,7 @@ func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
 					ui.Show(hasChangesMemo.Get, func() {
 						a.buildGitCommitGenButton(tabID, st, genUnavailableTipFn, genDisabledMemo.Get)
 						langBtn := ui.ButtonBase().Key(fmt.Sprintf("git-cm-lang-%d", tabID)).Style(
-							s.Height(24), s.Padding(0, 8), s.BorderWidth(1), s.Cursor(s.CursorPointer),
+							s.Height(24), s.Padding(0, 8), s.BorderWidth(1), s.Cursor(controlCursor),
 							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 								bg := cur.Card
 								if genDisabledMemo.Get() {
@@ -346,7 +348,7 @@ func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
 				ui.Show(func() bool { return snapMemo.Get().unstagedCount > 0 }, func() {
 					incChecked := ui.NewMemo(watchRev(overlayRev, func() bool { return st.CommitIncludeUnstaged }))
 					incRow := ui.ButtonBase().Key(fmt.Sprintf("git-inc-unstaged-%d", tabID)).Style(
-						s.Width(s.Fill), s.Padding(6, 6), s.Cursor(s.CursorPointer),
+						s.Width(s.Fill), s.Padding(6, 6), s.Cursor(controlCursor),
 						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 							return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 						}),

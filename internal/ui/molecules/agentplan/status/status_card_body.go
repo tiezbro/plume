@@ -87,7 +87,7 @@ func buildMinimalPopoverBody(
 
 		ui.Box().Key(key+"-box").Style(s.Width(s.Fill), s.Dynamic(maxHAttr)).Children(func() {
 			wrap := layout.NativeScroll(key+"-scroll", scrollSt, layout.NativeScrollOptions{
-				FitContent: true, GuardNested: true, TopInset: 2, BottomInset: 2,
+				FitContent: true, GuardNested: true, TopInset: 2, BottomInset: func() float32 { return 2 },
 				OnScrollElement: func(sc ui.Element) { sc.Style(s.Dynamic(maxHAttr)) },
 			}, func() {
 				ui.Column().Key(key+"-items").Style(s.Width(s.Fill), s.Gap(1)).Children(func() {

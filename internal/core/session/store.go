@@ -211,6 +211,7 @@ func boolToInt(v bool) int {
 
 // RecordDeliveryMeta 预留单条消息记录的后台投递/汇报关联元数据。
 type RecordDeliveryMeta struct {
+	FromPlugin    string          `json:"fromPlugin,omitempty"`
 	Kind          string          `json:"kind,omitempty"`
 	SourceSession string          `json:"sourceSession,omitempty"`
 	TargetSession string          `json:"targetSession,omitempty"`

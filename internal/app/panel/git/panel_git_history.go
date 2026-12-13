@@ -165,7 +165,7 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 			}
 			rows, widths, now := st.CachedGraphRows, st.CachedGraphWidths, c.Now()
 			layout.NativeScroll(fmt.Sprintf("git-hist-scroll-%d", tab.Id), sc, layout.NativeScrollOptions{
-				TopInset: 4, BottomInset: 4,
+				TopInset: 4, BottomInset: func() float32 { return 4 },
 			}, func() {
 				ui.Column().Key(fmt.Sprintf("git-hist-list-%d", tab.Id)).Style(s.Width(s.Fill), s.Padding(4, 6, 10, 6)).Children(func() {
 					for idx, row := range rows {
@@ -182,6 +182,8 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 }
 
 func (a *view) buildGitCommitRow(tabID int, st *state.GitPanelState, row gitutil.GraphRow, graphW float32, canSplitFn func() bool, now time.Time, m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	pal, panelRev := theme.Reader(), a.Signals.Signal(kit.DomainPanel)
 	commit := row.Commit
 	expandedMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.ExpandedCommit == commit.SHA }))
@@ -193,7 +195,7 @@ func (a *view) buildGitCommitRow(tabID int, st *state.GitPanelState, row gitutil
 			theme.RepaintOn(gBox, pal)
 
 			btn := ui.ButtonBase().Key(fmt.Sprintf("git-cm-row-%d-%s", tabID, commit.SHA)).Style(
-				s.Grow(1), s.MinWidth(0), s.Height(gitCommitRowHeight), s.Padding(0, 6), s.Cursor(s.CursorPointer),
+				s.Grow(1), s.MinWidth(0), s.Height(gitCommitRowHeight), s.Padding(0, 6), s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RBtn), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 				}),

@@ -33,6 +33,8 @@ func (p *Plugin) buildGalleryEditBar(
 	m locales.Messages,
 	entry domain.GalleryEntry,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	placeholderFn := func() string {
@@ -102,7 +104,7 @@ func (p *Plugin) buildGalleryEditBar(
 						s.Position(s.Absolute), s.Top(-6), s.Right(-6),
 						s.Width(16), s.Height(16), s.Radius(8),
 						s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 					)
 				unmark.Children(func() {
 					ui.Icon(icons.Close).Style(
@@ -167,7 +169,7 @@ func (p *Plugin) buildGalleryEditBar(
 					Label(stopLbl).Tooltip(stopLbl).
 					Style(
 						s.Width(28), s.Height(28), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RBtn), s.Background(cur.Elevated),
@@ -190,7 +192,7 @@ func (p *Plugin) buildGalleryEditBar(
 					Label(sendLbl).Tooltip(sendLbl).
 					Style(
 						s.Width(28), s.Height(28), s.NoShrink(true),
-						s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+						s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RBtn), s.Background(cur.Ink),

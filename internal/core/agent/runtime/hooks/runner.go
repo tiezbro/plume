@@ -50,7 +50,31 @@ const (
 	defaultHookWaitDelay = 2 * time.Second
 	minHookWaitDelay     = 20 * time.Millisecond
 	maxQuitHookWaitDelay = 150 * time.Millisecond
+	maxHookEnvProbeWait  = 500 * time.Millisecond
 )
+
+// computeHookEnvProbeBudget 限制冷启动登录 Shell 环境探测可占用的最大等待窗口，
+// 防止首次无 TTY 探测（最高 5s）吃光短超时钩子的执行预算。
+func computeHookEnvProbeBudget(ctx context.Context, hookTimeout time.Duration) time.Duration {
+	budget := hookTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			return 0
+		}
+		if budget <= 0 || rem < budget {
+			budget = rem
+		}
+	}
+	if budget <= 0 {
+		return maxHookEnvProbeWait
+	}
+	probe := budget / 4
+	if probe > maxHookEnvProbeWait {
+		probe = maxHookEnvProbeWait
+	}
+	return probe
+}
 
 func computeHookWaitDelay(ctx context.Context, event Event, hookTimeout time.Duration) time.Duration {
 	delay := defaultHookWaitDelay
@@ -97,7 +121,7 @@ func (osCommandExecutor) Execute(ctx context.Context, req ExecRequest) ExecResul
 	if timeout <= 0 {
 		timeout = req.Hook.EffectiveTimeout()
 	}
-	env := buildHookEnv(req)
+	env := buildHookEnv(ctx, req, timeout)
 	waitDelay := computeHookWaitDelay(ctx, req.Event, timeout)
 	effectiveTimeout := timeout
 	if dl, ok := ctx.Deadline(); ok {
@@ -210,7 +234,7 @@ func buildHookCommand(ctx context.Context, req ExecRequest) (*exec.Cmd, func(), 
 	return exec.CommandContext(ctx, spec.Path, shellArgs...), cleanup, nil
 }
 
-func buildHookEnv(req ExecRequest) []string {
+func buildHookEnv(ctx context.Context, req ExecRequest, hookTimeout time.Duration) []string {
 	extra := map[string]string{
 		"CLAUDE_PROJECT_DIR": req.WorkDir,
 		"PLUME_PROJECT_DIR":  req.WorkDir,
@@ -224,7 +248,11 @@ func buildHookEnv(req ExecRequest) []string {
 			extra[k] = expandPlaceholders(v, req.WorkDir, req.SessionID)
 		}
 	}
-	return sandbox.CommandEnv(extra)
+	// 因为首次登录 Shell 探测最长可能阻塞 5s，所以用有界子上下文隔离等待时间，保留主体预算给钩子命令本身。
+	probeBudget := computeHookEnvProbeBudget(ctx, hookTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, probeBudget)
+	defer cancel()
+	return sandbox.CommandEnvContext(probeCtx, extra)
 }
 
 func expandPlaceholders(raw, projectDir, sessionID string) string {

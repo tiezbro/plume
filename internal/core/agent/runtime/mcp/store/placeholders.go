@@ -255,7 +255,10 @@ func sortedMapValues(m map[string]string) []string {
 
 // SlotsView 生成插件连接器声明占位符的安全视图列表。
 func SlotsView(server ServerConfig) []VarView {
-	phs := PlaceholdersOf(server)
+	phs := server.Variables
+	if len(phs) == 0 {
+		phs = PlaceholdersOf(server)
+	}
 	out := make([]VarView, 0, len(phs))
 	for _, p := range phs {
 		val := server.Env[p.Name]

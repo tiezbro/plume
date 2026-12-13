@@ -18,25 +18,73 @@ import (
 	"plume/internal/plugin/runtime"
 )
 
-// parseDeepLinkSessionID 解析 plume://open-session?id=<sessionID> 深链地址。
+// ParseDeepLinkSessionID 解析 plume://open-session?id=<sessionID>，允许已有会话使用的 ASCII 标识符。
 func ParseDeepLinkSessionID(raw string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
+	if err != nil || !strings.EqualFold(u.Scheme, "plume") || u.User != nil || u.Fragment != "" {
 		return "", false
 	}
-	if !strings.EqualFold(u.Scheme, "plume") {
+	if !(strings.EqualFold(u.Host, "open-session") && (u.Path == "" || u.Path == "/") || u.Host == "" && strings.EqualFold(u.Path, "/open-session")) {
 		return "", false
 	}
-	host := strings.ToLower(u.Host)
-	path := strings.Trim(strings.ToLower(u.Path), "/")
-	if host != "open-session" && path != "open-session" {
+	query, err := url.ParseQuery(u.RawQuery)
+	ids := query["id"]
+	if err != nil || len(ids) != 1 || len(ids[0]) == 0 || len(ids[0]) > 256 {
 		return "", false
 	}
-	id := strings.TrimSpace(u.Query().Get("id"))
-	if id == "" {
-		return "", false
+	for _, c := range ids[0] {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return "", false
+		}
 	}
-	return id, true
+	return ids[0], true
+}
+
+// DeepLinkBuffer 在 MyGo 主线程缓存窗口就绪前的最后一个合法链接，Bind 后立即投递。
+// 注册、Receive、Bind 与 Close 均由主线程调用，避免把启动期 Apple Event 丢在窗口装配之前。
+type DeepLinkBuffer struct {
+	pending string
+	open    func(string)
+	off     func()
+}
+
+// NewDeepLinkBuffer 必须在 App.Run 前调用，使冷启动链接先进入缓存。
+func NewDeepLinkBuffer() *DeepLinkBuffer {
+	b := &DeepLinkBuffer{}
+	b.off = mygo.App.OnOpenURL(b.Receive)
+	return b
+}
+
+// Receive 校验并投递链接，窗口尚未就绪时仅保留最后一个导航目标。
+func (b *DeepLinkBuffer) Receive(raw string) {
+	if _, ok := ParseDeepLinkSessionID(raw); !ok {
+		return
+	}
+	if b.open != nil {
+		b.open(raw)
+		return
+	}
+	b.pending = raw
+}
+
+// Bind 接入窗口导航并重放启动期缓存。
+func (b *DeepLinkBuffer) Bind(open func(string)) {
+	b.open = open
+	if b.pending != "" && open != nil {
+		pending := b.pending
+		b.pending = ""
+		open(pending)
+	}
+}
+
+// Close 注销 MyGo 订阅，释放窗口导航引用。
+func (b *DeepLinkBuffer) Close() {
+	if b.off != nil {
+		b.off()
+		b.off = nil
+	}
+	b.open = nil
+	b.pending = ""
 }
 
 // DesktopBridge 集中管理主窗口的 MyGo 原生桌面能力：菜单栏、托盘、深链、文件拖放、系统通知、防休眠、多窗口协调与自动更新停止。
@@ -120,7 +168,7 @@ func (a *view) changeLocale(tag string) {
 	a.Host.SetLocale(tag)
 }
 
-func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pluginruntime.Runtime) *DesktopBridge {
+func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pluginruntime.Runtime, deepLinks *DeepLinkBuffer) *DesktopBridge {
 	host := h.orEmpty()
 	b := &DesktopBridge{window: window, App: a, host: host, stopUpdate: make(chan struct{})}
 	v := &view{App: a, host: host}
@@ -298,7 +346,7 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 	})
 
 	// 7. 深链与二次启动唤醒。
-	mygo.App.OnOpenURL(openDeepLink)
+	deepLinks.Bind(openDeepLink)
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		showMain()
 		for _, arg := range args {

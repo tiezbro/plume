@@ -171,8 +171,11 @@ func seedInitialHover(sess *captureSession, res *screencap.CaptureResult, bounds
 	imgB := res.Image.Bounds()
 	sx := float64(imgB.Dx()) / max(1.0, float64(bounds.Dx()))
 	sy := float64(imgB.Dy()) / max(1.0, float64(bounds.Dy()))
-	sess.hoverX = float32(float64(pt.X-bounds.Min.X) * sx)
-	sess.hoverY = float32(float64(pt.Y-bounds.Min.Y) * sy)
+	sess.hoverX, sess.hoverY = clampImagePoint(
+		float64(imgB.Min.X)+float64(pt.X-bounds.Min.X)*sx,
+		float64(imgB.Min.Y)+float64(pt.Y-bounds.Min.Y)*sy,
+		imgB,
+	)
 	sess.hasHover = true
 }
 

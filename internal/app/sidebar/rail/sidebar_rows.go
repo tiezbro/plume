@@ -153,7 +153,7 @@ func bindSessionRowRefreshTimer(c *ui.Context, refreshTick *ui.Signal[uint64], d
 func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 	const controlsReserve float32 = 22*3 + 2*2 + 6 + 8
 	mainBtn := ui.ButtonBase().Key(ctx.rowKey+"-btn").Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(ctx.r, func(cur theme.Palette) s.Attr {
 			if d := ctx.decMemo.Get(); d.Active && d.Radius > 0 {
 				return s.Radius(d.Radius)

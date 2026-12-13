@@ -83,7 +83,7 @@ func (p *Plugin) buildAgentEditorDialog(r ui.Reader[theme.Palette], readSM func(
 					ui.Text(titleFn).Style(s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold), s.TextColor(palInk(r)))
 					ui.Text(subtitleFn).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(palMuted(r)))
 				})
-				layout.NativeScroll("subagents-ed-scroll", ed.ensureScroll(), layout.NativeScrollOptions{TopInset: 4, BottomInset: 4}, func() {
+				layout.NativeScroll("subagents-ed-scroll", ed.ensureScroll(), layout.NativeScrollOptions{TopInset: 4, BottomInset: func() float32 { return 4 }}, func() {
 					p.buildEditorFields(r, readSM, readReduced, ed, editing, tools)
 				})
 				p.buildEditorFooter(r, readSM, ed, editing, submit)
@@ -209,11 +209,13 @@ func (p *Plugin) buildEditorFields(r ui.Reader[theme.Palette], readSM func() set
 }
 
 func (p *Plugin) buildEditorAvatarBox(r ui.Reader[theme.Palette], readSM func() settingsMsg, ed *agentEditorState) {
+	controlCursor := theme.ControlCursor()
+
 	pickTip, shuffleTip := func() string { return readSM().pickAvatar }, func() string { return readSM().shuffleAvatar }
 	ui.Row().Key("subagents-ed-avatar-wrap").Style(s.Align(s.End), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
 		avHover := ui.NewSignal(false)
 		btn := ui.ButtonBase().Key("subagents-ed-avatar-btn").Style(
-			s.Width(44), s.Height(44), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1), theme.HoverOf(r),
+			s.Width(44), s.Height(44), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.BorderWidth(1), theme.HoverOf(r),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)),
 					s.When(ed.avatarPickerOpenSig, s.Background(cur.CardHover), s.BorderColor(cur.Accent.Alpha(0.55))))
@@ -305,7 +307,7 @@ func (p *Plugin) buildEditorToolsField(r ui.Reader[theme.Palette], readSM func()
 
 func (p *Plugin) buildToolChip(r ui.Reader[theme.Palette], name string, checkedFn func() bool, risky bool, onToggle func()) {
 	btn := ui.ButtonBase().Key("subagents-tool-"+name).Style(
-		s.Height(theme.HeightMD), s.Width(134), s.Padding(0, theme.Space8), s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1), theme.HoverOf(r),
+		s.Height(theme.HeightMD), s.Width(134), s.Padding(0, theme.Space8), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1), theme.HoverOf(r),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.Hover(s.Background(cur.CardHover)))
 		}),
@@ -333,13 +335,15 @@ func (p *Plugin) buildToolChip(r ui.Reader[theme.Palette], name string, checkedF
 }
 
 func (p *Plugin) buildEditorAdvancedDisclosure(r ui.Reader[theme.Palette], readSM func() settingsMsg, readReduced func() bool, ed *agentEditorState) {
+	controlCursor := theme.ControlCursor()
+
 	def := ed.record.Definition
 	ui.Column().Key("subagents-ed-adv").Style(s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
 		})).Children(func() {
 		hdr := ui.ButtonBase().Key("subagents-ed-adv-btn").Style(
-			s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space10), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.Width(s.Fill), s.Height(theme.HeightMD), s.Padding(0, theme.Space10), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Hover(s.Background(cur.CardHover)) }), theme.HoverOf(r),
 		).Label(func() string { return readSM().advancedTitle }).Expanded(ed.advancedOpenSig)
 		hdr.Children(func() {

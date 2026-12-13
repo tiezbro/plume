@@ -88,11 +88,17 @@ func loadExtensionsHubSnapshot(s *state.App, th *Host, cwd string) *extensionsHu
 			magpieSkillCount++
 		}
 	}
+	magpieServers := 0
+	for _, server := range extSrvs {
+		if server.ManagedBy == mcp.ManagedByExternal {
+			magpieServers++
+		}
+	}
 	magpieSum := stateext.MagpieSummary{
-		Connected:      s.Gateway.Connected || len(extSrvs) > 0,
+		Connected:      s.Gateway.Connected || magpieServers > 0,
 		RootDir:        magpieRoot,
 		SkillCount:     magpieSkillCount,
-		MCPServerCount: len(extSrvs),
+		MCPServerCount: magpieServers,
 	}
 	if b != nil {
 		if gi, err := skills.LoadMagpieGlobalInstruction(magpieRoot, false); err == nil && gi != nil && strings.TrimSpace(gi.Content) != "" {

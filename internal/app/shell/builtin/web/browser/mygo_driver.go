@@ -307,7 +307,7 @@ func (d *MyGoDriver) Session() *mygo.Session {
 func (d *MyGoDriver) SetCookie(c domain.SyncCookie) error {
 	sess := d.Session()
 	if sess == nil {
-		return nil
+		return domain.ErrDriverUnavailable
 	}
 	return sess.Cookies.Set(toMyGoCookie(c))
 }
@@ -316,7 +316,7 @@ func (d *MyGoDriver) SetCookie(c domain.SyncCookie) error {
 func (d *MyGoDriver) DeleteCookie(c domain.SyncCookie) error {
 	sess := d.Session()
 	if sess == nil {
-		return nil
+		return domain.ErrDriverUnavailable
 	}
 	return sess.Cookies.Delete(toMyGoCookie(c))
 }

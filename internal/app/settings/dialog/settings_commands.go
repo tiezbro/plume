@@ -135,9 +135,7 @@ func (a *view) buildCommandDiagnosticsExtras(st *commandsview.State, _ commandsv
 			return strings.TrimSpace(a.commandsSettingsActiveCWD())
 		},
 		OnOpenDir: func(dir string) {
-			if err := mygo.Shell.OpenPath(dir); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-			}
+			a.OpenLocalPath(dir)
 		},
 	})
 }
@@ -223,18 +221,11 @@ func (a *view) openCommandFile(path string) {
 	} else if ed, ok := kit.PreferredEditorFor(a.Prefs.PreferredEditor); ok {
 		err = kit.OpenPathInEditor(ed, path, 0)
 	} else {
-		err = a.openSystemPath(path)
+		err = a.Host.OpenLocalPathChecked(path)
 	}
 	if err != nil {
 		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 	}
-}
-
-func (a *view) openSystemPath(path string) error {
-	if a.Host.OpenPathFn != nil {
-		return a.Host.OpenPathFn(path)
-	}
-	return mygo.Shell.OpenPath(path)
 }
 
 func (a *view) openCommandFolder(scope commands.Scope, cwd string, m locales.Messages) {
@@ -247,7 +238,7 @@ func (a *view) openCommandFolder(scope commands.Scope, cwd string, m locales.Mes
 		a.PushToast(ui.Toast{Title: msg, Type: "error"})
 		return
 	}
-	if err := a.openSystemPath(dir); err != nil {
+	if err := a.Host.OpenLocalPathChecked(dir); err != nil {
 		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 	}
 }

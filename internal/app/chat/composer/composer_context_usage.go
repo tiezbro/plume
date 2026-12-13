@@ -183,7 +183,7 @@ func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctx
 	if disabled {
 		attrs = append(attrs, s.Opacity(0.45))
 	} else {
-		attrs = append(attrs, s.Cursor(s.CursorPointer), theme.HoverOf(pal), s.Opacity(func() float32 {
+		attrs = append(attrs, s.Cursor(theme.ControlCursor()), theme.HoverOf(pal), s.Opacity(func() float32 {
 			if menuOpenHere() || hovered.Get() {
 				return 1.0
 			}

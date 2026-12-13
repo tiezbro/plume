@@ -34,7 +34,7 @@ type OverlayScrollbarSpec struct {
 	HostHovered    func() bool    // 可选宿主悬停状态读取器（nil 默认 false）
 	EdgeHovered    func() bool    // 可选右缘热区悬停状态读取器（nil 默认 false）
 	TopInset       float32
-	BottomInset    float32
+	BottomInset    func() float32
 	RightInset     float32
 	AlwaysShow     bool
 	ShowOnHover    bool
@@ -47,7 +47,7 @@ type overlayScrollbarCfg struct {
 	spec           OverlayScrollbarSpec
 	barKey         string
 	topInset       float32
-	bottomInset    float32
+	bottomInset    func() float32
 	rightInset     float32
 	readViewH      func() float32
 	readOverscroll func() float32
@@ -57,10 +57,15 @@ type overlayScrollbarCfg struct {
 
 func normalizeOverlayScrollbarSpec(spec OverlayScrollbarSpec) overlayScrollbarCfg {
 	cfg := overlayScrollbarCfg{
-		spec:           spec,
-		barKey:         spec.Key,
-		topInset:       max(float32(0), spec.TopInset),
-		bottomInset:    max(float32(0), spec.BottomInset),
+		spec:     spec,
+		barKey:   spec.Key,
+		topInset: max(float32(0), spec.TopInset),
+		bottomInset: func() float32 {
+			if spec.BottomInset != nil {
+				return max(float32(0), spec.BottomInset())
+			}
+			return 0
+		},
 		rightInset:     spec.RightInset,
 		readViewH:      spec.ViewHeight,
 		readOverscroll: spec.Overscroll,
@@ -195,13 +200,13 @@ func (rt *overlayScrollbarRuntime) bindMetricsAndMotion() {
 	rt.metrics = ui.NewMemo(func() overlayBarMetrics {
 		// 拖拽期间由指尖 1:1 位置直接驱动滑块几何，彻底隔离流式 MaxY 暴涨与虚拟列表估算漂移引起的重排跳动。
 		if rt.draggingSig.Get() && rt.dragStartTravel > 0 {
-			return computeDraggedBarMetrics(rt.cfg.readViewH(), rt.cfg.topInset, rt.cfg.bottomInset, rt.dragThumbTopSig.Get(), rt.dragStartThumbH, rt.dragStartTravel)
+			return computeDraggedBarMetrics(rt.cfg.readViewH(), rt.cfg.topInset, rt.cfg.bottomInset(), rt.dragThumbTopSig.Get(), rt.dragStartThumbH, rt.dragStartTravel)
 		}
 		extDir, extAt := 0, time.Time{}
 		if rt.cfg.spec.ScrollIntentFn != nil {
 			extDir, extAt = rt.cfg.spec.ScrollIntentFn()
 		}
-		return rt.stab.resolve(rt.c.Now(), rt.cfg.readViewH(), rt.cfg.topInset, rt.cfg.bottomInset, rt.st.Y(), rt.st.MaxY(), rt.cfg.readOverscroll(), rt.reducedFn(), extDir, extAt)
+		return rt.stab.resolve(rt.c.Now(), rt.cfg.readViewH(), rt.cfg.topInset, rt.cfg.bottomInset(), rt.st.Y(), rt.st.MaxY(), rt.cfg.readOverscroll(), rt.reducedFn(), extDir, extAt)
 	})
 
 	targetOpacityFn := func() float32 {
@@ -303,7 +308,7 @@ func (rt *overlayScrollbarRuntime) beginGrabDrag(ev ui.PointerEvent) {
 	rt.dragLastObsStY, rt.dragTargetY = curY, curY
 	m0 := rt.metrics.Peek()
 	if m0.travel <= 0 {
-		m0 = computeOverlayBarMetrics(ui.Untrack(rt.cfg.readViewH), rt.cfg.topInset, rt.cfg.bottomInset, curY, curMaxY, 0)
+		m0 = computeOverlayBarMetrics(ui.Untrack(rt.cfg.readViewH), rt.cfg.topInset, rt.cfg.bottomInset(), curY, curMaxY, 0)
 	}
 	rt.dragStartThumbTop, rt.dragStartThumbH, rt.dragStartTravel = m0.thumbTop, m0.thumbH, m0.travel
 	if rt.dragStartTravel > 0 && curMaxY > 0 {
@@ -443,7 +448,7 @@ func OverlayScrollbar(spec OverlayScrollbarSpec) {
 
 	hasOverflow := ui.NewMemo(func() bool {
 		vh := cfg.readViewH()
-		return spec.State.MaxY() > 1 && vh-cfg.topInset-cfg.bottomInset > overlayBarMinSquish+4
+		return spec.State.MaxY() > 1 && vh-cfg.topInset-cfg.bottomInset() > overlayBarMinSquish+4
 	})
 
 	ui.Show(hasOverflow, func() {

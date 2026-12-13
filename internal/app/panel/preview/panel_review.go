@@ -231,7 +231,7 @@ func (a *view) renderReviewContent(tabID int, st *statewf.ReviewPanelState, canS
 		return st.Undoing
 	})
 	layout.NativeScroll(fmt.Sprintf("review-scroll-%d", tabID), st.ScrollState(), layout.NativeScrollOptions{
-		TopInset: 4, BottomInset: 4,
+		TopInset: 4, BottomInset: func() float32 { return 4 },
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 16, 0)).Children(func() {
 			for idx, item := range files {
@@ -345,9 +345,7 @@ func (a *view) buildReviewContextMenu(tabID int, st *statewf.ReviewPanelState, c
 							a.openFilePreview(menu.Path)
 						})
 						addItem("rctx-default", icons.FileCode, m.PreviewOpenDefault(), func() {
-							if err := mygo.Shell.OpenPath(menu.Path); err != nil {
-								a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-							}
+							a.OpenLocalPath(menu.Path)
 						})
 						addItem("rctx-reveal", icons.FolderOpen, m.SettingsRevealInFinder(), func() {
 							mygo.Shell.ShowItemInFolder(menu.Path)

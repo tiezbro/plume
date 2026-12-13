@@ -258,6 +258,8 @@ func buildScriptsMenuPopover(ctx ProviderContext) {
 }
 
 func renderScriptMenuRow(key string, sc scripts.ProjectScript, ctx ProviderContext) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ic := ctx.icons()
 	rt := ctx.Runtime
@@ -282,7 +284,7 @@ func renderScriptMenuRow(key string, sc scripts.ProjectScript, ctx ProviderConte
 			s.Height(s.Fill),
 			s.Padding(0, theme.Space8),
 			s.Align(s.Center),
-			s.Cursor(s.CursorPointer),
+			s.Cursor(controlCursor),
 		).Role(ui.RoleMenuItem).Label(sc.Name)
 		runBtn.OnClick(func() {
 			if rt != nil {

@@ -332,7 +332,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 			}
 		} else {
 			file.Actions = []markdown.FileLinkAction{
-				{Label: curMsgs.MdContextOpenDefault(), Icon: icons.ExternalLink, OnClick: func() { a.openMarkdownPathDefault(ref.AbsPath) }},
+				{Label: curMsgs.MdContextOpenDefault(), Icon: icons.ExternalLink, OnClick: func() { a.OpenLocalPath(ref.AbsPath) }},
 				{Label: curMsgs.SettingsRevealInFinder(), Icon: icons.CornerUpRight, OnClick: func() { mygo.Shell.ShowItemInFolder(ref.AbsPath) }},
 			}
 		}

@@ -194,6 +194,8 @@ func (p *Plugin) buildSettingsToolbar(
 	r ui.Reader[theme.Palette], readSM func() settingsMsg,
 	revSig *ui.Signal[uint64], querySig *ui.Signal[string], snapMemo *ui.Memo[settingsSnap],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	st, menuSig, smInit := p.settings, p.settings.ensureMenuSig(), ui.Untrack(readSM)
 	scopeOpen := func() bool { return menuSig.Get() == "scope" }
 	projNameMemo := ui.NewMemo(func() string {
@@ -214,7 +216,7 @@ func (p *Plugin) buildSettingsToolbar(
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space10), s.MaxWidth(s.Percent(100))).Children(func() {
 			btn := ui.ButtonBase().Key("subagents-scope-btn").Style(
 				s.Height(theme.HeightDefault), s.MaxWidth(220), s.Padding(0, theme.Space10),
-				s.BorderWidth(1), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+				s.BorderWidth(1), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)), s.When(scopeOpen, s.Background(cur.CardHover)))
 				}), theme.HoverOf(r),
@@ -334,6 +336,8 @@ func (p *Plugin) buildSettingsGroup(
 }
 
 func (p *Plugin) buildAgentRow(r ui.Reader[theme.Palette], readSM func() settingsMsg, snapMemo *ui.Memo[settingsSnap], name string) {
+	controlCursor := theme.ControlCursor()
+
 	st := p.settings
 	openFresh := func(copyMode bool) {
 		sn := snapMemo.Peek()
@@ -369,7 +373,7 @@ func (p *Plugin) buildAgentRow(r ui.Reader[theme.Palette], readSM func() setting
 	row.Children(func() {
 		editBtn := ui.ButtonBase().Key("subagents-edit-"+name).Style(
 			s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
-			s.Padding(theme.Space12, theme.Space10, theme.Space12, theme.Space16), s.Cursor(s.CursorPointer),
+			s.Padding(theme.Space12, theme.Space10, theme.Space12, theme.Space16), s.Cursor(controlCursor),
 		).Label(func() string { return fmt.Sprintf(readSM().editNamed, name) })
 		editBtn.OnHover(editHovered.Set)
 		editBtn.Children(func() {

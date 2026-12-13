@@ -158,6 +158,8 @@ func computeModelValidation(d *state.ModelEditorModalState, id, ctxRaw, outRaw s
 }
 
 func buildModelThinkingLevels(d *state.ModelEditorModalState, rev *ui.Signal[uint64], m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -178,7 +180,7 @@ func buildModelThinkingLevels(d *state.ModelEditorModalState, rev *ui.Signal[uin
 				level := rawLevel
 				label := kit.ThinkingEffortOption(level).Label(m)
 				btn := ui.ButtonBase().Key("medit-thinking-level-"+string(level)).Style(
-					s.Padding(theme.Space4, theme.Space8), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+					s.Padding(theme.Space4, theme.Space8), s.Cursor(controlCursor), s.BorderWidth(1),
 					s.Dynamic(func() s.Attr {
 						cur := r.Get()
 						bg := cur.Input

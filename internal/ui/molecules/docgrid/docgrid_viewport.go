@@ -98,7 +98,7 @@ func buildGridViewport(r ui.Reader[theme.Palette], st *State, spec Spec, tabIdx 
 				// 竖向滚动正文：全站统一 layout.NativeScroll + ui.For 虚拟化行窗口切片
 				layout.NativeScroll(fmt.Sprintf("%s-vscroll-%d", spec.Key, tabIdx), st.VScroll, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 10,
+					BottomInset: func() float32 { return 10 },
 				}, func() {
 					visWindow := ui.NewMemo(func() rowWindow {
 						viewH := hostSize.Get().Height

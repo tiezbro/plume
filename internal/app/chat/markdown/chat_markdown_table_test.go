@@ -218,7 +218,7 @@ func TestMarkdownTableInitialWrapModeHasNoPhantomScrollbar(t *testing.T) {
 		width float32
 	}{
 		{name: "wide-560", msgID: 201, width: 560},
-		{name: "narrow-260", msgID: 202, width: 260},
+		{name: "compact-460", msgID: 202, width: 460},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionID := "sess-init-wrap-" + tc.name

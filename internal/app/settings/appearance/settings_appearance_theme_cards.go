@@ -15,6 +15,8 @@ import (
 )
 
 func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ss := a.SettingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -71,7 +73,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 						if hasSkin {
 							attrs = append(attrs, s.Opacity(0.75))
 						} else {
-							attrs = append(attrs, s.Cursor(s.CursorPointer), theme.HoverAttr(cur.Animating))
+							attrs = append(attrs, s.Cursor(controlCursor()), theme.HoverAttr(cur.Animating))
 							if !selected {
 								attrs = append(attrs, s.Hover(s.BorderColor(cur.InkFaint)))
 							}

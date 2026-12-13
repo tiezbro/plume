@@ -52,13 +52,9 @@ jobs:
         include:
           - arch: arm64
             runner: macos-15
-            rg_target: aarch64-apple-darwin
-            rg_sha256: "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1"
             lipo_arch: arm64
           - arch: amd64
             runner: macos-15-intel
-            rg_target: x86_64-apple-darwin
-            rg_sha256: "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa"
             lipo_arch: x86_64
     steps:
       - name: Checkout
@@ -75,18 +71,6 @@ jobs:
           CLI_ARCH="$(lipo -archs "dist-release/plume-plugin-darwin-${{ matrix.arch }}")"
           test "$CLI_ARCH" = "${{ matrix.lipo_arch }}"
 
-          RG_VER="16.0.0"
-          curl -fsSL "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VER}/ripgrep-${RG_VER}-${{ matrix.rg_target }}.tar.gz" -o /tmp/rg.tgz
-          GOT_SHA="$(shasum -a 256 /tmp/rg.tgz | awk '{print $1}')"
-          test "$GOT_SHA" = "${{ matrix.rg_sha256 }}"
-          rm -rf /tmp/rg-extract && mkdir -p /tmp/rg-extract
-          tar -xzf /tmp/rg.tgz -C /tmp/rg-extract
-          RG_BIN="$(find /tmp/rg-extract -name rg -type f | head -n 1)"
-          test -n "$RG_BIN"
-          cp "$RG_BIN" "dist-release/rg-darwin-${{ matrix.arch }}"
-          chmod +x "dist-release/rg-darwin-${{ matrix.arch }}"
-          RG_ARCH="$(lipo -archs "dist-release/rg-darwin-${{ matrix.arch }}")"
-          test "$RG_ARCH" = "${{ matrix.lipo_arch }}"
       - name: Finalize macOS app (bundle CLI -> slim -> codesign -> DMG/ZIP -> Delta OTA)
         env:
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -149,19 +133,15 @@ jobs:
 
           # 2. 先编译主应用（显式清空 MYGO_UPDATER_PRIVATE_KEY，确保不会对未定型 .app 产出错误清单）。
           env -u MYGO_UPDATER_PRIVATE_KEY GOARCH="${TARGET_ARCH}" \
-            go tool mygo build -platform "darwin/${TARGET_ARCH}" -skip-dmg
+            python3 scripts/build/mygo_locale.py go tool mygo build -platform "darwin/${TARGET_ARCH}" -skip-dmg
           OUT_DIR="build/darwin-${TARGET_ARCH}"
           APP_DIR="${OUT_DIR}/Plume.app"
           APP_ARCH="$(lipo -archs "${APP_DIR}/Contents/MacOS/Plume")"
           test "$APP_ARCH" = "${{ matrix.lipo_arch }}"
 
-          # 3. 注入对应架构的 plume-plugin CLI 到 Plume.app/Contents/MacOS。
-          BUNDLED_CLI="${APP_DIR}/Contents/MacOS/plume-plugin"
-          cp "dist-release/plume-plugin-darwin-${TARGET_ARCH}" "$BUNDLED_CLI"
-          chmod +x "$BUNDLED_CLI"
-          test -x "$BUNDLED_CLI"
-          BUNDLED_CLI_ARCH="$(lipo -archs "$BUNDLED_CLI")"
-          test "$BUNDLED_CLI_ARCH" = "${{ matrix.lipo_arch }}"
+          # 3. 本地打包与 Release 共用工具注入，完整验证 rg、CLI 架构及 JS/TS 资源。
+          python3 scripts/build/bundle_tools.py stage --platform "darwin/${TARGET_ARCH}" \
+            --out "${APP_DIR}/Contents/MacOS" --cli "dist-release/plume-plugin-darwin-${TARGET_ARCH}"
 
           # 4. 执行无损瘦身（dylib strip -x、图标去重压缩）与由内向外最终 codesign + strict 验签。
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
@@ -193,9 +173,8 @@ jobs:
             fi
           fi
           hdiutil attach -readonly -nobrowse -mountpoint "$DMG_MNT" "$DMG_OUT"
-          test -x "${DMG_MNT}/Plume.app/Contents/MacOS/plume-plugin"
-          DMG_CLI_ARCH="$(lipo -archs "${DMG_MNT}/Plume.app/Contents/MacOS/plume-plugin")"
-          test "$DMG_CLI_ARCH" = "${{ matrix.lipo_arch }}"
+          python3 scripts/build/bundle_tools.py verify --platform "darwin/${TARGET_ARCH}" \
+            --out "${DMG_MNT}/Plume.app/Contents/MacOS"
           hdiutil detach "$DMG_MNT"
 
           ZIP_OUT="${OUT_DIR}/plume-${APP_VER}-darwin-${TARGET_ARCH}.zip"
@@ -239,12 +218,8 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            rg_target: x86_64-pc-windows-msvc
-            rg_sha256: "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"
             pe_machine: "0x8664"
           - arch: arm64
-            rg_target: aarch64-pc-windows-msvc
-            rg_sha256: "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a"
             pe_machine: "0xAA64"
     steps:
       - name: Checkout
@@ -307,7 +282,8 @@ jobs:
           # 经 mygo 平台资源目录将对应架构 plume-plugin.exe 一并打包进 NSIS 安装包，安装后与 Plume.exe 同级。
           $resArchDir = "resources\windows-$targetArch"
           New-Item -ItemType Directory -Force -Path $resArchDir | Out-Null
-          Copy-Item -LiteralPath $cliOut -Destination (Join-Path $resArchDir "plume-plugin.exe") -Force
+          python scripts/build/bundle_tools.py stage --platform "windows/$targetArch" --out $resArchDir --cli $cliOut
+          if ($LASTEXITCODE -ne 0) { throw "bundle tools failed for windows/$targetArch" }
 
           $ldflags = @()
           if (-not [string]::IsNullOrWhiteSpace($env:PLUME_RELEASE_PLUGIN_KEYS_JSON)) {
@@ -329,50 +305,45 @@ jobs:
           # 显式清空 MYGO_UPDATER_PRIVATE_KEY，改由定型后 otagen 统一签名与生成滚动差分。
           Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
           try {
-            go tool mygo build -platform "windows/$targetArch"
+            python scripts/build/mygo_locale.py go tool mygo build -platform "windows/$targetArch"
             if ($LASTEXITCODE -ne 0) { throw "go tool mygo build failed with exit code $LASTEXITCODE" }
           } finally {
             Remove-Item -Recurse -Force $resArchDir -ErrorAction SilentlyContinue
           }
 
-          $rgVer = "16.0.0"
-          $zipPath = "$env:TEMP\rg.zip"
-          Invoke-WebRequest -Uri "https://github.com/BurntSushi/ripgrep/releases/download/$rgVer/ripgrep-$rgVer-${{ matrix.rg_target }}.zip" -OutFile $zipPath
-          $gotHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-          if ($gotHash -ne "${{ matrix.rg_sha256 }}") {
-            throw "ripgrep SHA-256 mismatch: got $gotHash"
-          }
-          $rgExtract = "$env:TEMP\rg-extract"
-          if (Test-Path $rgExtract) { Remove-Item -Recurse -Force $rgExtract }
-          Expand-Archive -Path $zipPath -DestinationPath $rgExtract -Force
-          $rgSrc = Get-ChildItem $rgExtract -Recurse -Filter "rg.exe" -File | Select-Object -First 1
-          if (-not $rgSrc) { throw "rg.exe not found in archive" }
-          $rgOut = "dist-release\rg-windows-$targetArch.exe"
-          Copy-Item $rgSrc.FullName $rgOut
-          Assert-PEMachine $rgOut $wantMachine
-
           $winOutDir = "build\windows-$targetArch"
           $appExe = Get-ChildItem $winOutDir -Recurse -Filter "Plume.exe" -File -ErrorAction Stop | Select-Object -First 1
           if (-not $appExe) { throw "Plume.exe not found in $winOutDir" }
           Assert-PEMachine $appExe.FullName $wantMachine
-          $bundledCli = Join-Path $appExe.DirectoryName "plume-plugin.exe"
-          if (-not (Test-Path -LiteralPath $bundledCli -PathType Leaf)) {
-            throw "Bundled plume-plugin.exe missing beside Plume.exe at $bundledCli"
-          }
-          Assert-PEMachine $bundledCli $wantMachine
+          python scripts/build/bundle_tools.py verify --platform "windows/$targetArch" --out $appExe.DirectoryName
+          if ($LASTEXITCODE -ne 0) { throw "bundled tools verification failed" }
 
-          $installers = @(Get-ChildItem $winOutDir -File -ErrorAction Stop | Where-Object { $_.Extension -in ".exe", ".zip" -and $_.Name -ne "plume-plugin.exe" })
+          $installers = @(Get-ChildItem $winOutDir -File -ErrorAction Stop | Where-Object {
+            $_.Name -like "*-setup-*.exe" -or $_.Extension -eq ".zip"
+          })
           if ($installers.Count -eq 0) { throw "No Windows installer/archive produced in $winOutDir" }
+          if (-not ($installers | Where-Object { $_.Name -like "*-setup-*.exe" })) {
+            throw "Windows NSIS setup installer missing in $winOutDir"
+          }
           $installers | ForEach-Object { Copy-Item $_.FullName "dist-release\" }
 
-          # 对最终定型的 Windows 应用目录生成确定性 .tar.zst、最近 3 个历史正式版 .patch 与签名 update-windows-<arch>.json。
+          # 严格按 .mygo-files 清单装配最终定型的 Windows 应用目录，防止误打入安装器/压缩包/install.ps1 破坏原生安装基线。
+          $manifestPath = Join-Path $appExe.DirectoryName ".mygo-files"
+          if (-not (Test-Path $manifestPath)) { throw "missing .mygo-files in $($appExe.DirectoryName)" }
           $otaStageDir = Join-Path $env:TEMP "plume-win-ota-$targetArch"
           if (Test-Path $otaStageDir) { Remove-Item -Recurse -Force $otaStageDir }
           New-Item -ItemType Directory -Force -Path $otaStageDir | Out-Null
-          Copy-Item -Path (Join-Path $appExe.DirectoryName "*") -Destination $otaStageDir -Recurse -Force
-          Get-ChildItem $otaStageDir -File -ErrorAction SilentlyContinue | Where-Object {
-            $_.Name -like "*setup*.exe" -or $_.Name -like "*installer*.exe" -or $_.Extension -in ".zip", ".patch", ".json"
-          } | Remove-Item -Force -ErrorAction SilentlyContinue
+          foreach ($rawEntry in Get-Content -Path $manifestPath -Encoding UTF8) {
+            $entry = $rawEntry.Trim()
+            if ([string]::IsNullOrEmpty($entry)) { continue }
+            if ($entry -eq "." -or $entry -eq ".." -or $entry.Contains("/") -or $entry.Contains("\")) {
+              throw "FAIL: unsafe Windows installed file entry: $entry"
+            }
+            Copy-Item -Path (Join-Path $appExe.DirectoryName $entry) -Destination (Join-Path $otaStageDir $entry) -Recurse -Force
+          }
+          Copy-Item -Path $manifestPath -Destination (Join-Path $otaStageDir ".mygo-files") -Force
+          python scripts/build/bundle_tools.py verify --platform "windows/$targetArch" --out $otaStageDir
+          if ($LASTEXITCODE -ne 0) { throw "OTA bundled tools verification failed" }
 
           if (-not [string]::IsNullOrWhiteSpace($env:PLUME_UPDATER_PRIVATE_KEY)) {
             & pwsh -File scripts/release/gen_ota_artifacts.ps1 release `
@@ -490,24 +461,32 @@ jobs:
 
           RES_ARCH_DIR="resources/linux-${TARGET_ARCH}"
           mkdir -p "$RES_ARCH_DIR"
-          cp "dist-release/plume-plugin-linux-${TARGET_ARCH}" "${RES_ARCH_DIR}/plume-plugin"
-          chmod +x "${RES_ARCH_DIR}/plume-plugin"
+          python3 scripts/build/bundle_tools.py stage --platform "linux/${TARGET_ARCH}" \
+            --out "$RES_ARCH_DIR" --cli "dist-release/plume-plugin-linux-${TARGET_ARCH}"
           cleanup_linux_res() {
             rm -rf "$RES_ARCH_DIR"
           }
           trap cleanup_linux_res EXIT
 
           env -u MYGO_UPDATER_PRIVATE_KEY GOARCH="${TARGET_ARCH}" \
-            go tool mygo build -platform "linux/${TARGET_ARCH}"
+            python3 scripts/build/mygo_locale.py go tool mygo build -platform "linux/${TARGET_ARCH}"
 
           LINUX_OUT_DIR="build/linux-${TARGET_ARCH}"
           APP_BIN="$(find "$LINUX_OUT_DIR" -maxdepth 3 -type f \( -name 'Plume' -o -name 'plume' \) | head -n 1)"
           test -n "$APP_BIN"
           APP_STAGE_DIR="$(mktemp -d /tmp/plume-linux-ota.XXXXXX)"
-          cp -a "$(dirname "$APP_BIN")/." "$APP_STAGE_DIR/"
-          cp "dist-release/plume-plugin-linux-${TARGET_ARCH}" "${APP_STAGE_DIR}/plume-plugin"
-          chmod +x "${APP_STAGE_DIR}/plume-plugin"
-          find "$APP_STAGE_DIR" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.patch' -o -name 'update-*.json' \) -delete
+          APP_DIR="$(dirname "$APP_BIN")"
+          test -f "$APP_DIR/.mygo-files"
+          while IFS= read -r entry || [ -n "$entry" ]; do
+            test -n "$entry" || continue
+            case "$entry" in
+              .|..|*/*|*\\*) echo "FAIL: unsafe installed file entry: $entry" >&2; exit 1 ;;
+            esac
+            cp -a "$APP_DIR/$entry" "$APP_STAGE_DIR/$entry"
+          done < "$APP_DIR/.mygo-files"
+          cp "$APP_DIR/.mygo-files" "$APP_STAGE_DIR/"
+          python3 scripts/build/bundle_tools.py verify --platform "linux/${TARGET_ARCH}" --out "$APP_DIR"
+          python3 scripts/build/bundle_tools.py verify --platform "linux/${TARGET_ARCH}" --out "$APP_STAGE_DIR"
 
           shopt -s nullglob
           for pkg in "${LINUX_OUT_DIR}"/*.tar.gz "${LINUX_OUT_DIR}"/*.AppImage "${LINUX_OUT_DIR}"/*.deb; do

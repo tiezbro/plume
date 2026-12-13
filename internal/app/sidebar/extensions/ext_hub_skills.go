@@ -230,6 +230,8 @@ func buildSkillPluginBundlesSection(lc extmarket.LiveColors, st *stateext.HubSta
 }
 
 func buildSkillBundleCard(lc extmarket.LiveColors, st *stateext.HubState, sig *extmarket.HubSignals, host HubHost, bundleGroupID string) {
+	controlCursor := theme.ControlCursor()
+
 	lookup := func() (skillDirGroup, bool) {
 		_, _, bundles, _ := partitionVisibleSkills(stateext.VisibleSkills(host.skillResult(), sig.SkillsQuery.Peek()), host.PersonalSkillsDir)
 		for _, b := range bundles {
@@ -287,7 +289,7 @@ func buildSkillBundleCard(lc extmarket.LiveColors, st *stateext.HubState, sig *e
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.MinHeight(26)).Children(func() {
 				openBtn := ui.ButtonBase().Key("ext-skill-bundle-open-"+grp.id).
-					Style(style.Grow(1), style.MinWidth(0), style.Cursor(style.CursorPointer)).
+					Style(style.Grow(1), style.MinWidth(0), style.Cursor(controlCursor)).
 					Label(grp.title)
 				openBtn.OnClick(func() {
 					st.EnterCollection(colID)

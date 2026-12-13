@@ -154,7 +154,7 @@ func (a *view) buildFetchModelsDialogBody(d *state.FetchModelsModalState, baseUR
 				).Children(func() {
 					layout.NativeScroll("fetch-models-scroll", scrollSt, layout.NativeScrollOptions{
 						TopInset:    4,
-						BottomInset: 4,
+						BottomInset: func() float32 { return 4 },
 					}, func() {
 						type fetchListKey struct {
 							query   string

@@ -58,6 +58,16 @@ func (h *sessionHandler) subLaunch(ctx context.Context, req capgate.Request) (js
 		trimmed = []byte("{}")
 	}
 	cp := append(json.RawMessage(nil), trimmed...)
+	var launch struct{ Steward string }
+	if err := json.Unmarshal(cp, &launch); err != nil {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid launch params")
+	}
+	if launch.Steward != "" {
+		if req.Caller.Manage != pluginapi.StewardManageSessions || !hasCapability(req.Caller, pluginapi.CapSessionManage) {
+			return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "session stewardship requires session.manage and manage=sessions")
+		}
+		ctx = capgate.WithStewardPlugin(ctx, req.Caller.PluginID)
+	}
 	res, err := h.deps.SessionOps.LaunchSession(ctx, cp)
 	if err != nil {
 		return nil, MapErr(ctx, err)
@@ -251,4 +261,18 @@ func sessMarshalLaunchResult(res any) (json.RawMessage, error) {
 		return raw, nil
 	}
 	return MarshalJSON(map[string]any{"result": res})
+}
+
+func hasCapability(caller capgate.CallerIdentity, capability pluginapi.Capability) bool {
+	for _, grant := range caller.Capabilities {
+		if grant.Name == capability {
+			return true
+		}
+	}
+	return false
+}
+
+// SessionStewardFromContext 暴露可信能力路由确认的单会话代管归属，供桌面适配器落盘。
+func SessionStewardFromContext(ctx context.Context) string {
+	return capgate.StewardPluginFromContext(ctx)
 }

@@ -100,7 +100,7 @@ func (p *Plugin) buildProviderMenuItem(value string, labelFn func() string) {
 	selected := strings.EqualFold(p.filter.Provider, value)
 	row := ui.ButtonBase().Key("usage-prov-opt-"+value).Style(
 		s.Width(s.Fill), s.Height(overlay.PopoverMenuRowH),
-		s.Padding(0, theme.Space8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Padding(0, theme.Space8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			if selected {
@@ -133,6 +133,8 @@ func (p *Plugin) buildProviderMenuItem(value string, labelFn func() string) {
 }
 
 func (p *Plugin) buildToolbar(m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	ui.Column().Key("usage-toolbar").Style(s.Width(s.Fill), s.Gap(theme.Space8)).Children(func() {
@@ -210,7 +212,7 @@ func (p *Plugin) buildToolbar(m locales.Messages) {
 			}
 			provBtn := ui.ButtonBase().Key("usage-provider-btn").Style(
 				s.Height(theme.HeightMD), s.Padding(0, theme.Space10), s.Gap(theme.Space6),
-				s.BorderWidth(1), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.BorderWidth(1), s.Align(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(
 						s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft),

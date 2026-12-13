@@ -2,10 +2,13 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSanitizeAndQuietEnvInjection(t *testing.T) {
@@ -101,5 +104,39 @@ func TestWindowsCapabilitySIDAndLooksDenied(t *testing.T) {
 	}
 	if LooksDenied("git@github.com: Permission denied (publickey).") {
 		t.Fatal("LooksDenied 不应误判 SSH 公钥认证失败")
+	}
+}
+
+func TestCommandEnvContextBoundsSlowLoginProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不执行 Unix 登录 Shell 探测")
+	}
+	t.Setenv("TERM", "dumb")
+	t.Setenv("TERM_PROGRAM", "")
+
+	// 模拟进行中的慢速登录 Shell 探测，验证有界 ctx 会按时回退而不饿死调用方预算。
+	blockCh := make(chan struct{})
+	loginEnvMu.Lock()
+	origDone, origWait, origCached := loginEnvDone, loginEnvWaitCh, loginEnvCached
+	loginEnvDone = false
+	loginEnvWaitCh = blockCh
+	loginEnvCached = nil
+	loginEnvMu.Unlock()
+	t.Cleanup(func() {
+		close(blockCh)
+		loginEnvMu.Lock()
+		loginEnvDone, loginEnvWaitCh, loginEnvCached = origDone, origWait, origCached
+		loginEnvMu.Unlock()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	envMap := envSliceToMap(CommandEnvContext(ctx, map[string]string{"HOOK_EXTRA": "ok"}))
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("CommandEnvContext 未在 ctx 超时内回退：elapsed=%s", elapsed)
+	}
+	if envMap["HOOK_EXTRA"] != "ok" || envMap["NO_COLOR"] != "1" || envMap["TERM"] != "dumb" {
+		t.Fatalf("回退环境缺少预期键：extra=%q no_color=%q term=%q", envMap["HOOK_EXTRA"], envMap["NO_COLOR"], envMap["TERM"])
 	}
 }

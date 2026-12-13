@@ -66,12 +66,12 @@ func (a *view) cancelApproval(id string) {
 }
 func (a *view) resolveApproval(id string, dec agent.ApprovalDecision) {
 	// 后端硬门禁：Steward 代管期间严禁任何路径沉淀 DecisionAlwaysAllow 永久白名单。
-	if dec == agent.DecisionAlwaysAllow && a.IsStewardActiveNow() {
-		dec = agent.DecisionAllowOnce
-	}
 	for i, pa := range a.Overlays.Approvals {
 		if pa.Req.ID != id {
 			continue
+		}
+		if dec == agent.DecisionAlwaysAllow && a.IsSessionStewardActive(pa.Req.SessionID) {
+			dec = agent.DecisionAllowOnce
 		}
 		settled := false
 		pa.SettleOnce.Do(func() { pa.Answering, settled = true, true })
@@ -258,6 +258,8 @@ func renderExtraCountMetaText(readExtra func() int, format func(int) string, met
 }
 
 func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingApproval, srcLabel string, readExtra func() int, sid string, pal ui.Reader[theme.Palette]) {
+	controlCursor := theme.ControlCursor()
+
 	if a.tryBuildPluginRequestCard(cp, pa, srcLabel, readExtra, true) {
 		return
 	}
@@ -290,7 +292,7 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 	card.Children(func() {
 		hdrHovered := ui.NewSignal(false)
 		caretCol := cardChevronColor(pal, hdrHovered.Get)
-		hdr := ui.ButtonBase().Key(paneScopedKey(cp, "approval-head-"+req.ID)).Style(s.Width(s.Fill), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Dynamic(func() s.Attr {
+		hdr := ui.ButtonBase().Key(paneScopedKey(cp, "approval-head-"+req.ID)).Style(s.Width(s.Fill), s.Align(s.Center), s.Cursor(controlCursor), s.Dynamic(func() s.Attr {
 			if collapsedSig.Get() {
 				return s.Padding(9, 16)
 			}
@@ -346,7 +348,10 @@ func (a *view) renderApprovalHeadCard(cp *state.ChatPane, pa *state.PendingAppro
 
 func (a *view) buildApprovalCardBody(cp *state.ChatPane, pa *state.PendingApproval, sid string, pal ui.Reader[theme.Palette]) {
 	req, reqID, mutedCol := pa.Req, pa.Req.ID, palMuted(pal)
-	layout.NativeScroll(paneScopedKey(cp, "approval-body-scroll-"+req.ID), nil, layout.NativeScrollOptions{MaxHeight: 220, GuardNested: true, TopInset: 2, BottomInset: 2}, func() {
+	layout.NativeScroll(paneScopedKey(cp, "approval-body-scroll-"+req.ID), nil, layout.NativeScrollOptions{
+		MaxHeight: 220, GuardNested: true, TopInset: 2,
+		BottomInset: func() float32 { return 2 },
+	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(2, 16, 6, 16), s.Gap(6)).Children(func() {
 			if sum := strings.TrimSpace(req.Summary); sum != "" && sum != strings.TrimSpace(req.Title) && sum != strings.TrimSpace(req.Reason) && !strings.Contains(req.Reason, sum) {
 				ui.Text(sum).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(mutedCol))
@@ -417,7 +422,7 @@ func (a *view) buildApprovalCardBody(cp *state.ChatPane, pa *state.PendingApprov
 			}
 			ui.Show(func() bool {
 				_, _ = a.Signals.Watch(kit.DomainPlugins), a.Signals.Watch(kit.DomainChat)
-				return !a.IsStewardActiveNow()
+				return !a.IsSessionStewardActive(sid)
 			}, func() {
 				a.approvalButton(
 					paneScopedKey(cp, "approve-always-"+reqID), icons.ShieldCheck, nil,

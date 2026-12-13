@@ -56,7 +56,7 @@ func (a *app) buildMainSessionToolbar(palRes ui.Reader[theme.Palette], stageW fl
 	if a.CurrentID != "" && a.CurrentProject() == nil {
 		if chatCWD := a.CurrentSessionCWD(); a.IsChatWorkspacePath(chatCWD) {
 			btn := ui.ButtonBase().Key("chat-ws-top-btn").Style(
-				s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 				theme.StyleOf(palRes, func(cur theme.Palette) s.Attr {
 					return s.Of(
 						s.Radius(cur.RBtn),

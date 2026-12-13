@@ -5,6 +5,7 @@ package builtin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -227,4 +228,16 @@ func (s *pluginPrefStore) Save(src any) error {
 	}
 	s.app.SavePreferences()
 	return nil
+}
+
+// CallService 以本激活上下文的固定内置插件身份调用宿主服务，停用后立即拒绝。
+func (h *HostContext) CallService(ctx context.Context, service, method, sessionID string, payload json.RawMessage) (json.RawMessage, error) {
+	reg := h.registry()
+	if reg == nil || !reg.IsEnabled(h.pluginID) {
+		return nil, errors.New("builtin plugin is disabled")
+	}
+	if h.shellHost.CallPluginService == nil {
+		return nil, errors.New("host service is unavailable")
+	}
+	return h.shellHost.CallPluginService(ctx, h.pluginID, service, method, sessionID, payload)
 }

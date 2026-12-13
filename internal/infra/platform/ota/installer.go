@@ -1,4 +1,4 @@
-// installer.go 定义跨平台原子安装器公共接口及 macOS / Windows / Linux 三端事务替换与失败回滚核心实现。
+// installer.go 定义跨平台原子安装器公共接口、Linux 多文件安装路径识别及 macOS / Windows / Linux 三端事务替换与失败回滚核心实现。
 package ota
 
 import (
@@ -17,7 +17,7 @@ import (
 
 // InstallRequest 描述一次原子安装替换的目标路径、已验签更新包路径、重启策略与可注入测试钩子。
 type InstallRequest struct {
-	// TargetPath 是本地待替换路径：macOS 为 Plume.app 目录，Windows 为应用根目录，Linux 为可执行文件或 AppImage 路径。
+	// TargetPath 是本地待替换路径：macOS 为 Plume.app 目录，Windows 为应用根目录，Linux 为安装目录、可执行文件或 AppImage。
 	TargetPath string
 	// AppImagePath 可选：Linux 环境下覆盖目标路径的 AppImage 文件绝对路径（默认由平台安装器读取 APPIMAGE）。
 	AppImagePath string
@@ -145,6 +145,13 @@ func installDarwinBundle(ctx context.Context, req InstallRequest, hooks installe
 // 将运行中的 plume.exe 及附属可执行/DLL（如 plume-plugin.exe）重命名为 .old，
 // 原子移入新版本文件，任一环节失败则逆序全量回滚恢复，最后无黑框拉起新进程。
 func installWindowsDirectory(ctx context.Context, req InstallRequest, hooks installerHooks) error {
+	return installDirectoryFiles(ctx, req, hooks, false)
+}
+
+// installDirectoryFiles 执行多文件应用目录的逐文件原子替换事务：
+// 当 cleanAllOldAfterCommit 为 true（Linux 多文件安装）时提交后立即清理全部 .old 备份；
+// 为 false（Windows）时仅保留 .exe/.dll 的 .old 备份供重启后清理，立即清理静态资源 .old 避免干扰随包工具校验。
+func installDirectoryFiles(ctx context.Context, req InstallRequest, hooks installerHooks, cleanAllOldAfterCommit bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -244,6 +251,16 @@ func installWindowsDirectory(ctx context.Context, req InstallRequest, hooks inst
 		applied[len(applied)-1].installed = true
 	}
 
+	for _, entry := range applied {
+		if !entry.hadOld || entry.backupPath == "" {
+			continue
+		}
+		if cleanAllOldAfterCommit || !keepWindowsOldBackup(entry.dstPath) {
+			// 静态资源或 POSIX 平台文件替换后立即可安全移除，删除失败（如瞬时占用）留待下次启动静默清理。
+			_ = os.Remove(entry.backupPath)
+		}
+	}
+
 	if req.Relaunch && hooks.launchProcess != nil {
 		exePath := resolveWindowsLaunchExe(targetDir, req.ExecutableName)
 		if exePath == "" {
@@ -256,7 +273,22 @@ func installWindowsDirectory(ctx context.Context, req InstallRequest, hooks inst
 	return nil
 }
 
-// installLinuxTarget 执行 Linux AppImage 或可执行二进制同目录原子替换（保留 0755 权限）与失败回滚。
+// ResolveLinuxAppPath 识别 MyGo 安装清单（.mygo-files），对登记了当前可执行文件的 Linux 多文件安装返回安装目录，其余保留单文件路径。
+func ResolveLinuxAppPath(executable string) string {
+	root := filepath.Dir(executable)
+	manifest, err := os.ReadFile(filepath.Join(root, ".mygo-files"))
+	if err != nil {
+		return executable
+	}
+	for _, entry := range strings.Split(string(manifest), "\n") {
+		if strings.TrimSpace(entry) == filepath.Base(executable) {
+			return root
+		}
+	}
+	return executable
+}
+
+// installLinuxTarget 对 Linux 单文件执行同目录替换，对多文件安装执行逐文件事务并保留无关文件。
 func installLinuxTarget(ctx context.Context, req InstallRequest, hooks installerHooks) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -304,50 +336,37 @@ func installLinuxTarget(ctx context.Context, req InstallRequest, hooks installer
 		return nil
 	}
 
-	// 若载荷为目录且目标自身是单个可执行文件，尝试从载荷中定位同名或首个可执行文件。
-	if info, serr := os.Stat(target); serr == nil && !info.IsDir() {
-		cand := findLinuxExecutableInDir(extractDir, filepath.Base(target))
-		if cand == "" {
-			return errors.New("ota/linux: extracted package contains no executable matching target file")
+	if strings.TrimSpace(req.AppImagePath) != "" {
+		candidate := findLinuxExecutableInDir(extractDir, filepath.Base(target))
+		if candidate == "" {
+			return errors.New("ota/linux: extracted package contains no executable matching AppImage")
 		}
-		if err := replaceLinuxSingleBinary(cand, target, hooks.rename); err != nil {
+		if err := replaceLinuxSingleBinary(candidate, target, hooks.rename); err != nil {
 			return err
 		}
 		if req.Relaunch && hooks.launchProcess != nil {
-			if err := hooks.launchProcess(target, req.RelaunchArgs); err != nil {
-				return fmt.Errorf("ota/linux: relaunch updated binary: %w", err)
-			}
+			return hooks.launchProcess(target, req.RelaunchArgs)
 		}
 		return nil
 	}
 
-	// 目录模式原子替换。
-	sameVolNew := filepath.Join(parentDir, fmt.Sprintf(".plume-ota-new-%d", time.Now().UnixNano()))
-	if err := moveOrCopyDir(extractDir, sameVolNew, hooks.rename); err != nil {
-		return fmt.Errorf("ota/linux: stage directory on target volume: %w", err)
+	// Linux 安装目录可能与其他文件共存，因此复用逐文件事务，避免替换父目录时删除无关内容。
+	if info, err := os.Stat(target); err == nil && !info.IsDir() {
+		req.ExecutableName = filepath.Base(target)
+		target = filepath.Dir(target)
 	}
-	cleanupNew := true
-	defer func() {
-		if cleanupNew {
-			_ = os.RemoveAll(sameVolNew)
+	if req.ExecutableName == "" {
+		if found := findLinuxExecutableInDir(extractDir, ""); found != "" {
+			req.ExecutableName = filepath.Base(found)
 		}
-	}()
+	}
+	req.TargetPath = target
+	return installDirectoryFiles(ctx, req, hooks, true)
+}
 
-	if err := atomicReplacePathWithPrev(sameVolNew, target, hooks.rename, true); err != nil {
-		return fmt.Errorf("ota/linux: %w", err)
-	}
-	cleanupNew = false
-
-	if req.Relaunch && hooks.launchProcess != nil {
-		launchBin := findLinuxExecutableInDir(target, req.ExecutableName)
-		if launchBin == "" {
-			return errors.New("ota/linux: cannot locate executable in updated directory")
-		}
-		if err := hooks.launchProcess(launchBin, req.RelaunchArgs); err != nil {
-			return fmt.Errorf("ota/linux: relaunch updated app: %w", err)
-		}
-	}
-	return nil
+func keepWindowsOldBackup(dstPath string) bool {
+	ext := strings.ToLower(filepath.Ext(dstPath))
+	return ext == ".exe" || ext == ".dll"
 }
 
 func replaceLinuxSingleBinary(srcBin, target string, rename func(src, dst string) error) error {

@@ -3,9 +3,7 @@ package markdown
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -18,29 +16,6 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/markdown"
 )
-
-var markdownExecutableExtensions = map[string]map[string]bool{
-	"all": {
-		".sh": true, ".bash": true, ".zsh": true, ".csh": true, ".tcsh": true,
-		".ksh": true, ".fish": true, ".command": true, ".py": true, ".pyw": true,
-		".pyz": true, ".jar": true, ".jnlp": true,
-	},
-	"windows": {
-		".exe": true, ".com": true, ".scr": true, ".pif": true, ".bat": true,
-		".cmd": true, ".ps1": true, ".psm1": true, ".vbs": true, ".vbe": true,
-		".js": true, ".jse": true, ".wsf": true, ".wsh": true, ".hta": true,
-		".msc": true, ".msi": true, ".msix": true, ".appx": true, ".lnk": true,
-		".url": true, ".cpl": true, ".reg": true, ".chm": true,
-	},
-	"darwin": {
-		".app": true, ".dmg": true, ".tool": true, ".scpt": true, ".scptd": true,
-		".applescript": true, ".workflow": true, ".action": true, ".pkg": true,
-		".mpkg": true, ".terminal": true, ".fileloc": true, ".inetloc": true,
-		".webloc": true, ".prefpane": true, ".saver": true, ".osax": true,
-		".mobileconfig": true,
-	},
-	"linux": {".desktop": true, ".appimage": true, ".run": true},
-}
 
 func activeUICtx(captured *ui.Context) *ui.Context {
 	return captured
@@ -61,7 +36,7 @@ func (a *view) openMarkdownFileFor(ref state.WorkspaceFileRef, fromPopout bool) 
 		return
 	}
 	if ref.IsDir {
-		a.openMarkdownPathDefault(ref.AbsPath)
+		a.OpenLocalPath(ref.AbsPath)
 		return
 	}
 	if a.host.OpenFilePreviewAtLine != nil {
@@ -100,7 +75,7 @@ func (a *view) buildMarkdownFileMenu(menu *ui.Menu, ref state.WorkspaceFileRef, 
 	if ref.IsDir {
 		if !filelink.IsAppBundlePath(ref.AbsPath) {
 			menu.Item(msgs.MdContextOpen()).OnClick(func() {
-				a.openMarkdownPathDefault(ref.AbsPath)
+				a.OpenLocalPath(ref.AbsPath)
 			})
 		}
 	} else {
@@ -113,7 +88,7 @@ func (a *view) buildMarkdownFileMenu(menu *ui.Menu, ref state.WorkspaceFileRef, 
 				defaultLabel = fmt.Sprintf("%s（%s）", defaultLabel, name)
 			}
 			addDefault := func(parent *ui.Menu) {
-				parent.Item(defaultLabel).OnClick(func() { a.openMarkdownPathDefault(ref.AbsPath) })
+				parent.Item(defaultLabel).OnClick(func() { a.OpenLocalPath(ref.AbsPath) })
 			}
 			if !filelink.BuildEditorMenu(menu, ref, msgs, a.Prefs.PreferredEditor, a.PushToast, addDefault) {
 				addDefault(menu)
@@ -148,75 +123,6 @@ func (a *view) copyMarkdownText(ctx *ui.Context, text string, msgs locales.Messa
 		c.WriteClipboard(text)
 	}
 	a.PushToast(ui.Toast{Title: msgs.SettingsModelsCopiedPathToast(), Type: "success"})
-}
-
-func (a *view) openMarkdownPathDefault(path string) {
-	apply := func(reveal bool, err error) {
-		if err != nil {
-			a.PushToast(ui.Toast{Title: fmt.Sprintf("%s：%v", locales.PreviewOpenFailedTitle(), err), Type: "error"})
-			return
-		}
-		if reveal {
-			mygo.Shell.ShowItemInFolder(path)
-			return
-		}
-		if err := mygo.Shell.OpenPath(path); err != nil {
-			a.PushToast(ui.Toast{Title: fmt.Sprintf("%s：%v", locales.PreviewOpenFailedTitle(), err), Type: "error"})
-		}
-	}
-	if a.RT == nil || !a.RT.HasDispatch() {
-		reveal, err := markdownPathNeedsReveal(path, runtime.GOOS)
-		apply(reveal, err)
-		return
-	}
-	update := a.RT.Dispatch
-	go func() {
-		reveal, err := markdownPathNeedsReveal(path, runtime.GOOS)
-		update(func() { apply(reveal, err) })
-	}()
-}
-
-func markdownPathNeedsReveal(path, platform string) (bool, error) {
-	if strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") || filelink.IsAppBundlePath(path) {
-		return true, nil
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return false, err
-	}
-	if markdownPathRunsProgram(path, info, platform) {
-		return true, nil
-	}
-	realPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false, err
-	}
-	if realPath == path {
-		return false, nil
-	}
-	realInfo, err := os.Stat(realPath)
-	if err != nil {
-		return false, err
-	}
-	return markdownPathRunsProgram(realPath, realInfo, platform), nil
-}
-
-func markdownPathRunsProgram(path string, info os.FileInfo, platform string) bool {
-	name := filepath.Base(path)
-	if platform == "windows" {
-		name = strings.TrimRight(name, ". ")
-		if strings.Contains(name, ":") {
-			return true
-		}
-	}
-	ext := strings.ToLower(filepath.Ext(name))
-	if info.IsDir() {
-		return platform == "darwin" && markdownExecutableExtensions["darwin"][ext]
-	}
-	if ext == "" {
-		return platform != "windows" && info.Mode().Perm()&0o111 != 0
-	}
-	return markdownExecutableExtensions["all"][ext] || markdownExecutableExtensions[platform][ext]
 }
 
 // bindMarkdownLinkHandlers 按值捕获当次绑定的 cwd/sessionID/msgs/ctx 挂接 OnLink 与 LinkMenu，

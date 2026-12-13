@@ -62,6 +62,17 @@ func loadMCPConfigs(s *state.App) (store.ConfigFile, []store.ServerConfig, []sto
 			})
 		}
 	}
+	if s != nil && s.RT != nil && s.RT.Ext != nil && s.RT.Ext.PluginMCPDirs != nil {
+		taken := append(append(append([]store.ServerConfig(nil), userCfg.Servers...), projSrvs...), extSrvs...)
+		pluginServers := store.ReadPluginServers(s.RT.Ext.PluginMCPDirs(), taken, userCfg.Plugins, func(msg string) {
+			log.Printf("plume: plugin mcp warning: %s", msg)
+		})
+		extSrvs = append(extSrvs, pluginServers...)
+	}
+	if s != nil && s.RT != nil && s.RT.Ext != nil && s.RT.Ext.DynamicMCPServers != nil {
+		taken := append(append(append([]store.ServerConfig(nil), userCfg.Servers...), projSrvs...), extSrvs...)
+		extSrvs = append(extSrvs, store.MergePluginServers(s.RT.Ext.DynamicMCPServers(), taken, userCfg.Plugins)...)
+	}
 	return userCfg, projSrvs, extSrvs
 }
 
@@ -138,6 +149,10 @@ func buildConnectorItems(s *state.App, b *toolsext.Bundle, userCfg store.ConfigF
 }
 
 func buildServerVarViews(srv mcp.ServerConfig) []mcp.VarView {
+	if srv.ManagedBy == mcp.ManagedByPlugin {
+		return store.SlotsView(srv)
+	}
+
 	src := srv.Env
 	if srv.Transport != mcp.TransportStdio {
 		src = srv.Headers

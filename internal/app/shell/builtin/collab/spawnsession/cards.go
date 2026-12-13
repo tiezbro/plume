@@ -249,6 +249,8 @@ func (p *Plugin) buildPendingSpawnCard(r ui.Reader[theme.Palette], m locales.Mes
 }
 
 func buildWorktreeIconToggle(r ui.Reader[theme.Palette], readTxt func() uiStrings, key string, onFn, disabledFn func() bool, onChange func(bool)) {
+	controlCursor := theme.ControlCursor()
+
 	enabledFn := func() bool { return !disabledFn() }
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		s.Width(26), s.Height(26),
@@ -262,7 +264,7 @@ func buildWorktreeIconToggle(r ui.Reader[theme.Palette], readTxt func() uiString
 			return s.Of(
 				s.Radius(cur.RBtn), s.Background(bg),
 				s.When(enabledFn,
-					s.Cursor(s.CursorPointer),
+					s.Cursor(controlCursor()),
 					s.Hover(s.Background(hoverBg)),
 					s.Focused(s.Background(hoverBg)),
 					s.Pressed(s.Background(cur.Elevated)),

@@ -96,7 +96,7 @@ func (a *view) buildModelCatalogFill(
 				Label:       m.CatalogResults(),
 				GuardNested: true,
 				TopInset:    4,
-				BottomInset: 4,
+				BottomInset: func() float32 { return 4 },
 			}, func() {
 				ui.DynamicOn(func() string {
 					return strings.TrimSpace(querySig.Get())
@@ -131,7 +131,7 @@ func buildCatalogResultRow(
 	detail := entry.ProviderID + " · " + kit.FormatWindow(entry.Model.ContextWindow) + " · " + price
 	row := ui.ButtonBase().Key("medit-catalog-row-"+entry.ProviderID+"/"+entry.Model.ID).Style(
 		s.Width(s.Fill), s.Padding(theme.Space8), s.Gap(theme.Space2),
-		s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.Accent.Alpha(0.10))), theme.HoverAttr(cur.Animating))
 		}),

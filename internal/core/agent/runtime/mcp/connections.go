@@ -20,12 +20,13 @@ import (
 
 // Manager 是 Plume MCP 连接器全栈运行时总控，并发安全，支持多服务独立连接与每会话隔离进程。
 type Manager struct {
-	opts           ManagerOptions
-	policy         ReconnectPolicy
-	clock          Clock
-	connectTimeout time.Duration
-	callTimeout    time.Duration
-	deferThreshold int
+	opts                   ManagerOptions
+	pluginTransportFactory TransportFactory
+	policy                 ReconnectPolicy
+	clock                  Clock
+	connectTimeout         time.Duration
+	callTimeout            time.Duration
+	deferThreshold         int
 
 	oauthStore *oauth.Store
 	oauthLogin *oauth.Coordinator
@@ -369,4 +370,11 @@ func (m *Manager) warnf(msg string) {
 	if m.opts.Warn != nil && msg != "" {
 		m.opts.Warn(msg)
 	}
+}
+
+// SetPluginTransportFactory 绑定插件托管连接器的受控传输工厂，生产插件配置禁止回落到用户裸进程路径。
+func (m *Manager) SetPluginTransportFactory(factory TransportFactory) {
+	m.mu.Lock()
+	m.pluginTransportFactory = factory
+	m.mu.Unlock()
 }

@@ -76,6 +76,8 @@ func BuildBreadcrumbsDynamic(
 	st *stateext.HubState,
 	rootLabelFn, tabLabelFn, leafLabelFn func() string,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	if st == nil {
 		return
 	}
@@ -132,7 +134,7 @@ func BuildBreadcrumbsDynamic(
 				item := crumb
 				btn := ui.ButtonBase().Key("market-crumb-"+item.ID).Group().Style(
 					s.Height(theme.HeightCompact), s.Padding(0, theme.Space8),
-					s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+					s.Cursor(controlCursor), s.Background(s.Transparent),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 					}),
@@ -180,6 +182,8 @@ func labelReader(fn func() string) func() string {
 
 // BuildKindHeader 渲染 Electron KindTabs 大标题字页头（插件 / 技能 / 连接器）与右端工具条。
 func BuildKindHeader(st *stateext.HubState, spec KindHeaderSpec) {
+	controlCursor := theme.ControlCursor()
+
 	if st == nil {
 		return
 	}
@@ -213,7 +217,7 @@ func BuildKindHeader(st *stateext.HubState, spec KindHeaderSpec) {
 				tab := t
 				activeFn := func() bool { return sig.ActiveTab.Get() == tab.id }
 				btn := ui.ButtonBase().Key("market-kind-tab-"+string(tab.id)).Group().Style(
-					s.Padding(theme.Space2, 0), s.Cursor(s.CursorPointer),
+					s.Padding(theme.Space2, 0), s.Cursor(controlCursor),
 					theme.LivePressMotion(),
 				).Label(tab.label)
 				btn.OnClick(func() {

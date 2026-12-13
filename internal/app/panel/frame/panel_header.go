@@ -79,12 +79,12 @@ func (a *view) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 			fullInnerW: fullInnerW, innerW: innerW,
 			fullClipW: max(float32(0), 1+fullInnerW-rp), clipW: max(float32(0), 1+innerW-rp),
 			dividerAlpha: divA, fullyMaximized: fullyMax, collapsed: collapsed,
-			compact: readB(live.Compact), animating: pp < 1 || mp > 0,
+			compact: readB(live.Compact), animating: pp < 1 || (mp > 0 && !fullyMax),
 		}
 	})
 	modeMemo := ui.NewMemo(func() panelShellMode {
 		m := metricsMemo.Get()
-		return panelShellMode{collapsed: m.collapsed, fullyMaximized: m.fullyMaximized, compact: m.compact}
+		return panelShellMode{collapsed: m.collapsed, compact: m.compact}
 	})
 	animatingFn := func() bool { return metricsMemo.Get().animating }
 
@@ -93,22 +93,7 @@ func (a *view) buildPanelTopRowLive(live PanelTopRowLiveLayout) {
 			ui.Box().Key("panel-top-row").Style(s.Width(0), s.NoShrink(true), s.Height(s.Fill), s.Overflow(s.Clip))
 			return
 		}
-		if mode.fullyMaximized {
-			ui.Row().Key("panel-top-row").Style(
-				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
-			).Children(func() {
-				ui.Row().Key("panel-top-inner").Style(
-					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center),
-					s.Padding(func() s.Edges {
-						m := metricsMemo.Get()
-						return s.Pad(0, m.rightPad, 0, m.leftPad)
-					}),
-				).Children(func() {
-					a.buildPanelHeaderControls(mode.compact, false, func() bool { return false })
-				})
-			})
-			return
-		}
+
 		pal := theme.Reader()
 		topRow := ui.Row().Key("panel-top-row").Style(
 			s.Width(func() s.Length { return s.Px(1 + metricsMemo.Get().innerW) }),

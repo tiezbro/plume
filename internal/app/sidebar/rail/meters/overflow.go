@@ -28,7 +28,7 @@ func (a *view) buildTopRightMeterOverflowButton(r ui.Reader[theme.Palette], keyP
 
 	btn := ui.ButtonBase().Key(keyPrefix+"top-meters-more").Style(
 		s.Width(topMeterSlotSize), s.Height(topMeterSlotSize),
-		s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Justify(s.Center), s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			bg, fg := s.Transparent, cur.Icon
 			if isActive() {
@@ -220,6 +220,8 @@ func (a *view) buildOverflowMeterBody(r ui.Reader[theme.Palette], hidden []state
 }
 
 func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.RailMeterItem) {
+	controlCursor := theme.ControlCursor()
+
 	key := "rail-meter-ovf-row-" + item.ID
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -235,7 +237,7 @@ func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.Rail
 		}),
 	).Children(func() {
 		mainBtn := ui.ButtonBase().Key(key+"-main").Style(
-			s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8), s.Cursor(s.CursorPointer),
+			s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(8), s.Cursor(controlCursor),
 		).Label(item.Title)
 		mainBtn.Children(func() {
 			glyph := ui.Box().Key(key+"-glyph").Style(
@@ -290,7 +292,7 @@ func (a *view) buildOverflowMeterRow(r ui.Reader[theme.Palette], item state.Rail
 		if item.OnRefresh != nil {
 			btn := ui.ButtonBase().Key(key+"-refresh").Style(
 				s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center),
-				s.NoShrink(true), s.Cursor(s.CursorPointer),
+				s.NoShrink(true), s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					rHoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.14, cur.DarkMix))
 					return s.Of(

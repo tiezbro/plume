@@ -95,7 +95,7 @@ func (a *view) buildProjectFoldersDialog() {
 					})
 				})
 				layout.NativeScroll("pfolders-scroll", nil, layout.NativeScrollOptions{
-					MaxHeight: 240, TopInset: 4, BottomInset: 4,
+					MaxHeight: 240, TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.DynamicOn(func() string {
 						_ = a.Signals.Watch(kit.DomainSidebar)
@@ -222,6 +222,8 @@ func (a *view) buildProjectRemoveDialog() {
 
 // buildProjectCreateDialog 画对齐旧 Plume ProjectDialog.tsx（新建模式）的 520px 对话框。
 func (a *view) buildProjectCreateDialog() {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -257,7 +259,7 @@ func (a *view) buildProjectCreateDialog() {
 				})
 				layout.NativeScroll("pcreate-scroll", nil, layout.NativeScrollOptions{
 					MaxHeight: min(float32(420), max(float32(220), winH*0.5)),
-					TopInset:  4, BottomInset: 4,
+					TopInset:  4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(16, 20, 4, 20)).Children(func() {
 						namePlaceholder := locales.ProjectCreateNamePlaceholder()
@@ -325,7 +327,7 @@ func (a *view) buildProjectCreateDialog() {
 									a.buildProjectCreateFolderRow(r, st, index, folder, reducedFn)
 								}
 								addRow := ui.ButtonBase().Key("pcreate-add-folder").Style(
-									s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.Cursor(s.CursorPointer),
+									s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.Cursor(controlCursor),
 									theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 										return s.Of(
 											s.Background(s.Transparent), s.TextColor(cur.InkMuted),

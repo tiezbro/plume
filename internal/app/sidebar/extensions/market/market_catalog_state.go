@@ -172,6 +172,8 @@ func BuildPluginSourceCard(
 	st *stateext.HubState,
 	src coremarket.ResolvedPluginSource, cb PluginSourceCardCallbacks,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	originFn := locales.ExtMarketSourceMarket
 	switch src.Origin {
 	case coremarket.OriginLocal:
@@ -205,7 +207,7 @@ func BuildPluginSourceCard(
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 				titleAttrs := []s.Attr{s.Grow(1), s.MinWidth(0)}
 				if cb.OnOpenDetail != nil {
-					titleAttrs = append(titleAttrs, s.Cursor(s.CursorPointer))
+					titleAttrs = append(titleAttrs, s.Cursor(controlCursor))
 				}
 				titleBtn := ui.ButtonBase().Key("ext-plugin-src-open-" + id).Style(titleAttrs...).Label(id)
 				if cb.OnOpenDetail != nil {
@@ -228,7 +230,7 @@ func BuildPluginSourceCard(
 			}
 			if detail != "" {
 				if cb.OnOpenDetail != nil {
-					descBtn := ui.ButtonBase().Key("ext-plugin-src-desc-"+id).Style(s.Width(s.Fill), s.Cursor(s.CursorPointer)).
+					descBtn := ui.ButtonBase().Key("ext-plugin-src-desc-"+id).Style(s.Width(s.Fill), s.Cursor(controlCursor)).
 						Label(func() string { return locales.ExtMarketViewDetailNamed(id) })
 					descBtn.OnClick(func() { cb.OnOpenDetail(id) })
 					descBtn.Children(func() {

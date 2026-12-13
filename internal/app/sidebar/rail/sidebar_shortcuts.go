@@ -172,6 +172,8 @@ func (a *view) buildSidebarShortcutRow(
 	r ui.Reader[theme.Palette], keyPrefix string, initItem sidebarShortcutItem, snapMemo *ui.Memo[*shortcutListSnap],
 	closingFn func() bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	st := &a.SessionList.Shortcuts
 	itemID, rowKey := initItem.ID, keyPrefix+"shortcut-"+initItem.ID
 	liveItem := func() sidebarShortcutItem {
@@ -256,7 +258,7 @@ func (a *view) buildSidebarShortcutRow(
 	shell.Children(func() {
 		mainBtn := ui.ButtonBase().Key(rowKey+"-btn").Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 10),
-			s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(s.CursorPointer),
+			s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(controlCursor),
 		).Label(func() string { return liveItem().Title }).IgnoreInput(closingFn)
 		mainBtn.OnPress(func(down bool) { pressedSig.Set(down) })
 		theme.ApplyPressMotion(mainBtn)

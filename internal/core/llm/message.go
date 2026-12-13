@@ -58,7 +58,8 @@ type ToolDefinition struct {
 
 // Content 是消息里的一段内容：text、thinking、image、tool_use 或 tool_result。
 type Content struct {
-	Type string `json:"type"`
+	AnsweredBy string `json:"answeredBy,omitempty"`
+	Type       string `json:"type"`
 	// Type == "text"
 	Text string `json:"text,omitempty"`
 	// Type == "thinking"

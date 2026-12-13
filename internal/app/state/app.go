@@ -121,6 +121,7 @@ type HostBridgeState struct {
 	WriteClipboardText                         func(string)
 	WriteClipboardImage                        func([]byte) error
 	OpenPathFn, OpenCommandFileFn, TrashPathFn func(path string) error
+	RevealPathFn                               func(path string)
 	KeepAwakeActive                            bool
 }
 

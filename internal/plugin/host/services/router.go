@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
@@ -19,8 +20,10 @@ type ServiceInvoker interface {
 
 // Router 结合命名服务注册表与调用器，执行跨插件 service.call 的参数校验、inject 鉴权与目标路由。
 type Router struct {
-	reg     *Registry
-	invoker ServiceInvoker
+	reg          *Registry
+	invoker      ServiceInvoker
+	mu           sync.RWMutex
+	hostHandlers map[string]HostHandler
 }
 
 // NewRouter 构造跨插件命名服务调用路由器。
@@ -29,6 +32,19 @@ func NewRouter(reg *Registry, invoker ServiceInvoker) *Router {
 		reg:     reg,
 		invoker: invoker,
 	}
+}
+
+// HostHandler 处理由宿主直接提供的服务，接收路由已校验的实时调用方身份。
+type HostHandler func(context.Context, capgate.CallerIdentity, pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
+
+// RegisterHost 将宿主服务接入同一 inject 鉴权与依赖图路由。
+func (rt *Router) RegisterHost(service string, handler HostHandler) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.hostHandlers == nil {
+		rt.hostHandlers = make(map[string]HostHandler)
+	}
+	rt.hostHandlers[service] = handler
 }
 
 // Route 校验请求参数、调用方 inject 显式依赖与防自调用约束，查找就绪提供方后转发至 ServiceInvoker。
@@ -92,6 +108,12 @@ func (rt *Router) Route(
 		)
 	}
 
+	rt.mu.RLock()
+	hostHandler := rt.hostHandlers[req.Service]
+	rt.mu.RUnlock()
+	if providerID == "plume.host" && hostHandler != nil {
+		return hostHandler(ctx, caller, req)
+	}
 	if rt.invoker == nil {
 		return pluginapi.ServiceCallResponse{}, pluginapi.NewError(
 			pluginapi.CodeUnsupported,

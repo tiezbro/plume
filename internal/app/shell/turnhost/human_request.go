@@ -143,7 +143,16 @@ func ResolveAskUser(a *state.App, id string, reply statewf.AskUserReply) {
 
 // ResolvePlanApproval 将用户在计划审批卡上的决策（接受/自动/新会话/修订/拒绝）送回等待中的 submit_plan。
 func ResolvePlanApproval(a *state.App, id string, reply statewf.PlanReply) {
-	if a != nil && a.IsStewardActiveNow() && reply.EnableAuto {
+	stewardActive := false
+	if a != nil {
+		for _, pending := range a.Overlays.Approvals {
+			if pending != nil && pending.Req.ID == id {
+				stewardActive = a.IsSessionStewardActive(pending.Req.SessionID)
+				break
+			}
+		}
+	}
+	if stewardActive && reply.EnableAuto {
 		// Steward 代管期间禁止通过计划审批永久切换为全自动执行模式。
 		reply.EnableAuto = false
 	}
@@ -222,6 +231,7 @@ func settleHumanRequest(a *state.App, id string, resp workflow.HumanResponse) {
 		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			a.RT.Ext.Plugins.CleanupRequestCard(id)
 		}
+		resp.AnsweredBy = pa.AnsweredBy
 		if pa.HumanRespCh != nil {
 			select {
 			case pa.HumanRespCh <- resp:

@@ -233,6 +233,12 @@ func (a *view) renderSessionMenuMainItems(ctx sessionMenuMainCtx) {
 	popoutPaneID, isRunning, mainPluginItems := ctx.popoutPaneID, ctx.isRunning, ctx.mainPluginItems
 	closeMenu, stopLeaveTimer, scheduleSubmenuLeave := ctx.closeMenu, ctx.stopLeaveTimer, ctx.scheduleSubmenuLeave
 	disposed, openInRowHovered := ctx.disposed, ctx.openInRowHovered
+	if summary.Steward != "" {
+		a.sessionMenuItem("smenu-stop-steward", icons.ShieldCheck, m.StewardStopButton(), false, 0, func() {
+			closeMenu()
+			StopSessionSteward(a.App, a.host, summary.ID)
+		})
+	}
 	if !summary.Archived {
 		pinIcon, pinLabel := icons.Pin, m.SessionMenuPin()
 		if summary.Pinned {

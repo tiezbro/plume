@@ -273,9 +273,7 @@ func (a *view) handleTerminalOpenLink(tab *state.PanelTab, raw string) bool {
 		return false
 	}
 	if a.Overlays.ShiftHeld {
-		if err := mygo.Shell.OpenPath(resolved); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-		}
+		a.OpenLocalPath(resolved)
 		return true
 	}
 	openPreview := func() {

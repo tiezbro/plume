@@ -116,7 +116,7 @@ func (a *view) buildFilesTreeList(tab *state.PanelTab, st *state.FilesPanelState
 		})
 		layout.AttachNativeListPhysics(fmt.Sprintf("files-tree-list-%d", tab.Id), treeWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
 			TopInset:    4,
-			BottomInset: 4,
+			BottomInset: func() float32 { return 4 },
 		})
 	})
 }
@@ -178,7 +178,7 @@ func (a *view) buildFileTreeNodeRow(
 		Style(
 			s.Width(s.Fill), s.Height(h),
 			s.Padding(0, 6, 0, 8+14*float32(r.Depth)),
-			s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 			s.Dynamic(func() s.Attr {
 				_ = panelRev.Get()
 				cur := pal.Get()

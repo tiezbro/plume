@@ -27,6 +27,8 @@ type spawnBtnSpec struct {
 
 // buildSpawnActionBtn 按 Electron button.size.md(32px) / sm(26px) 与 primary / subtle 语义渲染按钮。
 func buildSpawnActionBtn(r ui.Reader[theme.Palette], spec spawnBtnSpec) {
+	controlCursor := theme.ControlCursor()
+
 	h := spec.height
 	if h <= 0 {
 		h = 32
@@ -62,7 +64,7 @@ func buildSpawnActionBtn(r ui.Reader[theme.Palette], spec spawnBtnSpec) {
 		return s.Of(
 			base,
 			s.When(enabledFn,
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor()),
 				s.Hover(s.Background(hoverBg), s.TextColor(hoverFg)),
 				s.Focused(s.Background(hoverBg), s.TextColor(hoverFg)),
 				s.Pressed(s.Background(pressBg), s.TextColor(pressFg)),
@@ -225,7 +227,7 @@ func buildSpawnFlowRow(r ui.Reader[theme.Palette], spec spawnFlowRowSpec) {
 
 	btn := ui.ButtonBase().Key(spec.key).Group().Style(
 		s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24),
-		s.Padding(0), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Padding(0), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 		theme.HoverOf(r),
 	)

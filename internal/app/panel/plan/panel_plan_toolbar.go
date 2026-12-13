@@ -27,6 +27,8 @@ func (a *view) buildPlanToolbar(
 	bump func(),
 	onBackUnified func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	pal := theme.Reader()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
@@ -100,7 +102,7 @@ func (a *view) buildPlanToolbar(
 				btn := ui.ButtonBase().Key(fmt.Sprintf("plan-picker-btn-%d", tabID)).
 					Label(labelFn).Tooltip(pathFn).
 					Style(
-						s.Padding(3, 6), s.Cursor(s.CursorPointer),
+						s.Padding(3, 6), s.Cursor(controlCursor),
 						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 							bg := s.Transparent
 							if snapMemo.Get().pickerOpen {
@@ -325,9 +327,7 @@ func (a *view) openPlanFileExternal(path string) {
 		}
 		return
 	}
-	if err := mygo.Shell.OpenPath(path); err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-	}
+	a.OpenLocalPath(path)
 }
 
 func (a *view) buildPlanExternalAppMenu(
@@ -385,9 +385,7 @@ func (a *view) buildPlanExternalAppMenu(
 					Selected: func() bool { return pref == "" },
 					OnClick: func() {
 						open.Set(false)
-						if err := mygo.Shell.OpenPath(filePath); err != nil {
-							a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-						}
+						a.OpenLocalPath(filePath)
 					},
 				})
 				overlay.MenuItem(overlay.MenuItemSpec{

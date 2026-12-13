@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -232,6 +231,8 @@ func collectToolMediaItems(members []state.ToolGroupMember, msgImages []llm.Cont
 }
 
 func buildToolImageThumbRow(a *state.App, h *Host, paneID, keyPrefix string, images []toolMediaImage) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	lbImages := make([]state.LightboxImage, len(images))
 	for i, img := range images {
@@ -244,7 +245,7 @@ func buildToolImageThumbRow(a *state.App, h *Host, paneID, keyPrefix string, ima
 			var tileEl ui.Element
 			tile := ui.ButtonBase().Key(fmt.Sprintf("%s-img-%d", keyPrefix, idx)).Ref(&tileEl).Style(
 				s.Width(76), s.Height(76), s.BorderWidth(1), s.Overflow(s.Clip),
-				s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal),
+				s.Cursor(controlCursor), s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal),
 				s.Opacity(func() float32 {
 					if anim.LightboxOwnsSource(c, img.Path) {
 						return 0
@@ -263,9 +264,10 @@ func buildToolImageThumbRow(a *state.App, h *Host, paneID, keyPrefix string, ima
 					_ = a.Composer.MediaBitmaps.EnsureVersion().Get()
 					return resolveToolMediaImageSource(a, h, img)
 				})
-				ui.DynamicOn(srcMemo.Get, func(src ui.ImageSource) {
-					if src != nil {
-						ui.Image(func() ui.ImageSource { return src }).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+				// 结构只取决于图片是否就绪，位图变化由 Image 的响应式绑定原地更新。
+				ui.DynamicOn(func() bool { return srcMemo.Get() != nil }, func(ready bool) {
+					if ready {
+						ui.Image(srcMemo.Get).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
 						return
 					}
 					ui.Icon(icons.Image).Style(s.Width(18), s.Height(18), s.TextColor(palMuted(pal)))
@@ -386,9 +388,7 @@ func buildToolDocumentCards(a *state.App, h *Host, cp *state.ChatPane, sid, keyP
 							a.PushToast(ui.Toast{Title: "文档快照不可用", Type: "warning"})
 							return
 						}
-						if err := mygo.Shell.OpenPath(docPath); err != nil {
-							a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-						}
+						a.OpenLocalPath(docPath)
 					},
 				})
 			})

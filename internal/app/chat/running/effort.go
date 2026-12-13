@@ -36,6 +36,8 @@ func (a *view) thinkingModelAndOptions(cp *state.ChatPane) ([]kit.ThinkingOption
 
 // buildThinkingTriggerFor 为指定 ChatPane 画输入框右侧与模型选择器成对的推理强度按钮。
 func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
+	controlCursor := theme.ControlCursor()
+
 	ui.Show(func() bool {
 		_ = a.Signals.Watch(kit.DomainSettings)
 		return len(a.Models) > 0
@@ -72,7 +74,7 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 		activeHover := ui.NewMemo(func() bool { return snapMemo.Get().menuOpen || hoveredSig.Get() })
 
 		attrs := []s.Attr{
-			s.NoShrink(true), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+			s.NoShrink(true), s.Cursor(controlCursor), theme.HoverOf(pal),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				bg := s.Transparent
 				if activeHover.Get() {
@@ -348,7 +350,7 @@ func (a *view) buildEffortDotSlider(
 ) {
 	sliderSig := ui.NewSignal(float64(ui.Untrack(curIdxMemo.Get)))
 	slider := ui.SliderBase(sliderSig, 0.0, float64(maxIdx), ui.SliderOptions{Step: 1}).Key("effort-slider").Style(
-		s.Width(s.Fill), s.Height(24), s.Padding(0, 8), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(24), s.Padding(0, 8), s.Cursor(theme.ControlCursor()),
 	).Label(func() string { return readMsgs().EffortSliderLabel() })
 
 	animRatio := anim.AnimateToOrJump(func() float32 {

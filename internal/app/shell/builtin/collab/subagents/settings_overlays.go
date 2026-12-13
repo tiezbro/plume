@@ -174,7 +174,7 @@ func buildCompactTrigger(r ui.Reader[theme.Palette], spec compactTriggerSpec) {
 	}
 	btn := ui.ButtonBase().Key(spec.Key).Style(
 		s.Height(theme.HeightMD), s.MaxWidth(spec.MaxW), s.Padding(0, theme.Space8),
-		s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent), s.BorderWidth(1), theme.HoverOf(r),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent), s.BorderWidth(1), theme.HoverOf(r),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn),

@@ -32,6 +32,7 @@ const (
 
 // SpawnRequest 描述拉起受控长生命周期子进程的请求（与 v2.1 process.stdio/spawn 契约 1:1 对齐）。
 type SpawnRequest struct {
+	RequireIsolation bool                         `json:"-"`
 	Binary           string                       `json:"binary"`
 	OverridePath     string                       `json:"overridePath,omitempty"`
 	Args             []string                     `json:"args,omitempty"`
@@ -97,6 +98,18 @@ var (
 )
 
 func prepareSpawn(req SpawnRequest, dataDir string) (*preparedSpawn, error) {
+	if req.RequireIsolation {
+		available := false
+		switch runtime.GOOS {
+		case "darwin":
+			_, available = sandbox.ProbeSeatbelt()
+		case "linux":
+			_, available = probeLinuxBwrap()
+		}
+		if !available || req.SandboxMode == SandboxModeNone {
+			return nil, pluginapi.NewError(pluginapi.CodeIsolationUnavailable, "isolated MCP process backend is unavailable")
+		}
+	}
 	if err := validateSpawnArgsAndModes(req); err != nil {
 		return nil, err
 	}

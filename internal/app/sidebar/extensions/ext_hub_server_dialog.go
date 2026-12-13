@@ -61,7 +61,7 @@ func buildServerEditorDialog(_ ui.Reader[theme.Palette], st *stateext.HubState, 
 						ui.Icon(ic.Connectors).Style(s.Width(16), s.Height(16), s.TextColor(lc.InkMuted), s.NoShrink(true))
 						ui.Text(titleFn).Style(s.FontSize(theme.FontH2), s.FontWeight(s.Weight(theme.WeightSemibold)), s.TextColor(lc.Ink))
 					})
-					layout.NativeScroll("ext-srv-ed-scroll", nil, layout.NativeScrollOptions{TopInset: 4, BottomInset: 4}, func() {
+					layout.NativeScroll("ext-srv-ed-scroll", nil, layout.NativeScrollOptions{TopInset: 4, BottomInset: func() float32 { return 4 }}, func() {
 						buildServerEditorFields(lc, ed, sig, ic)
 					})
 					ui.Show(func() bool { return sig.ServerEditorError.Get() != "" }, func() {

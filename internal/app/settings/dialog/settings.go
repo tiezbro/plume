@@ -262,7 +262,7 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 				scrollSt := kit.EnsureScroll(&a.Settings.SettingsScroll)
 				layout.NativeScroll("settings-scroll", scrollSt, layout.NativeScrollOptions{
 					TopInset:    6,
-					BottomInset: 6,
+					BottomInset: func() float32 { return 6 },
 				}, func() {
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center), padAttr(24, 40, 28)).Children(func() {
 						ui.Column().Key("settings-page-"+string(pk.sec)).Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(720), s.Gap(24)).Children(func() {
@@ -276,6 +276,8 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 }
 
 func (a *view) buildSettingsBreadcrumb() {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -302,7 +304,7 @@ func (a *view) buildSettingsBreadcrumb() {
 			}
 			hovered := ui.NewSignal(false)
 			crumb := ui.ButtonBase().Key("settings-breadcrumb-plugins").Style(
-				s.Height(24), s.Padding(0, theme.Space6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Height(24), s.Padding(0, theme.Space6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.NoShrink(true),
 				s.Background(s.Transparent),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), s.Pressed(s.Background(cur.Elevated)), theme.HoverAttr(cur.Animating))

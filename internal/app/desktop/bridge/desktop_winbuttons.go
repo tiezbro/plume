@@ -152,7 +152,7 @@ func (a *view) winCaptionBtn(key string, labelFn func() string, icon *ui.SVG, da
 		Style(
 			s.Width(44), s.Height(s.Fill),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(s.CursorPointer),
+			s.Cursor(theme.ControlCursor()),
 			s.Background(s.Transparent),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				hoverBg, hoverFg := cur.CardHover, cur.Ink

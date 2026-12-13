@@ -30,7 +30,7 @@ func (a *view) newChatRow() {
 	chargeSig := ui.NewSignal[float32](0)
 	var row ui.Element
 	row = ui.ButtonBase().Key("btn-new-chat").Group().Style(
-		s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Padding(0, 10), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Padding(0, 10), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
 			hoverBg := cur.Ink.Alpha(theme.Lerp(0.08, 0.11, cur.DarkMix))

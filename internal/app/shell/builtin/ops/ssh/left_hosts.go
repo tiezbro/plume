@@ -149,7 +149,7 @@ func (p *Plugin) BuildRailPageSidebar(m locales.Messages, req stateplugins.PageS
 
 	layout.NativeScroll(kp+"ssh-hosts-scroll", scroll, layout.NativeScrollOptions{
 		TopInset:    4,
-		BottomInset: 4,
+		BottomInset: func() float32 { return 4 },
 		OnScrollElement: func(sc ui.Element) {
 			edgefade.AttachVerticalScroll(sc, scroll, 14, 22)
 			sz := sc.Size()
@@ -239,6 +239,8 @@ func (p *Plugin) buildHostSectionHeader(
 	applyStickyBg func(ui.Element),
 	reducedFn func() bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	key := kp + "ssh-sec-" + secKey
@@ -314,7 +316,7 @@ func (p *Plugin) buildHostSectionHeader(
 		}
 		if collapsible {
 			hdr := ui.ButtonBase().Key(key).Style(
-				s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Cursor(s.CursorPointer),
+				s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Cursor(controlCursor),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
 			).Label(titleFn)
 			hdr.Children(renderContent)

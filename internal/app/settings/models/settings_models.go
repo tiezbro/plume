@@ -160,6 +160,8 @@ func (a *view) buildModelsPage(m locales.Messages) {
 }
 
 func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -181,7 +183,7 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 	ui.Column().Key("models-provider-pane").Style(paneAttrs...).Children(func() {
 		layout.NativeScroll("models-provider-scroll", scrollSt, layout.NativeScrollOptions{
 			TopInset:    4,
-			BottomInset: 4,
+			BottomInset: func() float32 { return 4 },
 		}, func() {
 			ui.DynamicOn(func() uint64 {
 				_ = a.Signals.Watch(kit.DomainSettings)
@@ -199,7 +201,7 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 						}
 						btn := ui.ButtonBase().Key("provider-item-"+id).Style(
 							s.Width(s.Fill), s.Height(36), s.Padding(0, theme.Space8),
-							s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+							s.Gap(theme.Space8), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 							theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 								return s.Of(
 									s.Radius(cur.RBtn),

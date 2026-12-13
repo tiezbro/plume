@@ -30,6 +30,8 @@ type shapedMonthLabel struct {
 }
 
 func (p *Plugin) buildHeatmapCard(m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	hm := p.report.Heatmap
@@ -74,7 +76,7 @@ func (p *Plugin) buildHeatmapCard(m locales.Messages) {
 
 		// 53×7 自绘网格画布
 		canvas := ui.Box().Key("usage-heatmap-canvas").Style(
-			s.Width(s.Fill), s.Height(112), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Height(112), s.Cursor(controlCursor),
 		)
 		canvas.OnPointerMove(func(px, py float32) {
 			if b := canvas.Bounds(); b.W > 0 && b.H > 0 {
@@ -169,7 +171,7 @@ func (p *Plugin) buildHeatmapCard(m locales.Messages) {
 				hidden := p.hiddenHeatLvl[level]
 				attrs := []s.Attr{
 					s.Height(theme.HeightXS), s.Padding(0, theme.Space6), s.Gap(theme.Space4),
-					s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Align(s.Center), s.Cursor(controlCursor),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						return s.Of(
 							s.Radius(cur.RSM),

@@ -98,26 +98,68 @@ func DialogActionButton[L ui.StringValue](key string, label L, tone DialogAction
 	overlay.DialogActionButton(key, label, tone, disabled, onClick)
 }
 
-// EditorView 在 ui.Untrack 中挂载 MyGo editor.View：
-// MyGo v1.0.0-beta.8 的 editor.mount 在挂载体直接读取 c.Locale()，未隔离时会置位整窗 e.langInBody=true
-// 导致打开任意代码预览后切换语言触发整棵主窗口重建；Untrack 保留当前 Owner 仅免除该次语言读取。
+// EditorView 让挂载时缓存的菜单词条跟随语言，同时复用编辑器的缓冲区与选区。
 func EditorView(st *editor.State) ui.Element {
-	return ui.Untrack(func() ui.Element { return editor.View(st) })
+	return EditorViewWithRef(st, nil)
 }
 
-// DiffView 在局部 ui.Dynamic 内挂载 MyGo editor.DiffView：
-// MyGo v1.0.0-beta.8 的 DiffView 会在 root.Children 回调（重新 EnterBody）中再次调用 d.eds[i].mount -> c.Locale()，
-// 仅用 ui.Untrack 无法拦截子体内的 c.Locale()；借助 ui.Dynamic 保持非空 observer，既可防止置位整窗 e.langInBody=true，
-// 又能在切语言时仅原地刷新 DiffView 自身本地化标签（复用同一 *editor.DiffState 与滚动/缓冲区状态）。
+// EditorViewWithRef 将面板句柄绑定到真正接收键盘输入的元素。
+func EditorViewWithRef(st *editor.State, ref *ui.Element) ui.Element {
+	return localizedEditor(st.FitContent, func() ui.Element {
+		focused := st.Focused()
+		ed := editor.View(st)
+		if ref != nil {
+			ed.Ref(ref)
+		}
+		if focused {
+			ed.Focus()
+		}
+		return ed
+	})
+}
+
+// DiffView 隔离差异视图在初次挂载及布局期挂载默认部件（分隔条、行号槽按钮、变更块操作）时的语言读取，
+// 避免 MyGo 布局期 EnterBody 内直接调用 Locale() 置位整窗 langInBody 触发重载；语言切换统一由外层 ui.Dynamic 原地刷新。
 func DiffView(st *editor.DiffState) ui.Element {
+	if st.RenderSeparator == nil {
+		// 因为 DefaultSeparator 在布局期经 Children(EnterBody) 调用 c.Locale()，所以用 ui.Untrack 隔离，改由外层 ui.Dynamic 统一响应语言变化。
+		st.RenderSeparator = func(el ui.Element, sep *editor.DiffSeparator) {
+			ui.Untrack(func() struct{} {
+				editor.DefaultSeparator(el, sep)
+				return struct{}{}
+			})
+		}
+	}
+	if st.RenderGutterButton == nil {
+		// 因为 DefaultGutterButton 在悬停行号槽布局期调用 ui.Current().Locale()，不隔离会置位整窗 langInBody 导致切语言重载。
+		st.RenderGutterButton = func(el ui.Element, r editor.DiffLineRange) {
+			ui.Untrack(func() struct{} {
+				editor.DefaultGutterButton(el, r)
+				return struct{}{}
+			})
+		}
+	}
+	if st.RenderHunkActions == nil {
+		// 因为 DefaultHunkActions 在布局期调用 ui.Current().Locale()，同样需要隔离以免污染整窗语言订阅。
+		st.RenderHunkActions = func(el ui.Element, a *editor.DiffHunkActions) {
+			ui.Untrack(func() struct{} {
+				editor.DefaultHunkActions(el, a)
+				return struct{}{}
+			})
+		}
+	}
+	return localizedEditor(st.FitContent, func() ui.Element { return editor.DiffView(st) })
+}
+
+func localizedEditor(fitContent bool, mount func() ui.Element) ui.Element {
 	host := ui.Box()
 	host.Children(func() {
 		ui.Dynamic(func() {
 			attrs := []s.Attr{s.Width(s.Fill)}
-			if st != nil && !st.FitContent {
+			if !fitContent {
 				attrs = append(attrs, s.Height(s.Fill))
 			}
-			editor.DiffView(st).Style(attrs...)
+			mount().Style(attrs...)
 		})
 	})
 	return host

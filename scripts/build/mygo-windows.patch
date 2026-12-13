@@ -1,0 +1,12 @@
+--- a/cmd/mygo/nsis.go
++++ b/cmd/mygo/nsis.go
+@@ -231,6 +231,9 @@
+ Function CreateDesktopShortcut
+   SetOutPath "$INSTDIR"
+   CreateShortCut "$DESKTOP\` + shortcut + `" "$INSTDIR\` + nsisEscape(exe) + `"
++  !ifmacrodef customDesktopShortcut
++    !insertmacro customDesktopShortcut
++  !endif
+ FunctionEnd
+ 
+ ; Deletes the shortcut on the stack, trying again for 5 s while it is in

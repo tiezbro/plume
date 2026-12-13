@@ -74,7 +74,7 @@ func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
 
 	layout.NativeScroll("provider-editor-scroll-"+providerID, scrollSt, layout.NativeScrollOptions{
 		TopInset:    6,
-		BottomInset: 6,
+		BottomInset: func() float32 { return 6 },
 	}, func() {
 		ui.Column().Key("provider-editor-"+providerID).Style(
 			s.Width(s.Fill), s.Gap(theme.Space20),
@@ -128,6 +128,8 @@ func (a *view) buildProviderEditor(providerID string, m locales.Messages) {
 }
 
 func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	st := &a.Settings.SettingsModels
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -210,7 +212,7 @@ func (a *view) buildProviderHeading(providerID string, m locales.Messages) {
 					nameBtn := ui.ButtonBase().Key("provider-name-btn-"+providerID).Style(
 						s.Padding(2, 6, 2, 0),
 						s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Overflow(s.Clip),
-						s.Justify(s.Start), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+						s.Justify(s.Start), s.Cursor(controlCursor), s.Background(s.Transparent),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 						}),

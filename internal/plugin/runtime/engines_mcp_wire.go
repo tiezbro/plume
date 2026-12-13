@@ -4,6 +4,15 @@ package pluginruntime
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"plume/internal/core/agent/runtime/mcp"
+	"plume/internal/core/agent/runtime/mcp/oauth"
+	"plume/internal/core/agent/runtime/mcp/store"
+	"plume/internal/core/agent/runtime/mcp/transport"
+	"plume/internal/infra/netguard"
+	"plume/internal/plugin/host/capgate"
 	"strings"
 	"time"
 
@@ -102,4 +111,64 @@ func (rt *Runtime) DeleteSessionMCPBridge(sessionID string) {
 		return
 	}
 	rt.mcpBridge.DeleteSession(sessionID)
+}
+
+// PluginMCPTransport 为插件声明或动态登记的连接器复用受控进程通道与域名/SSRF 网络护栏。
+func (rt *Runtime) PluginMCPTransport(server store.ServerConfig, _ []string, _ []string, _ func(string), auth *oauth.Authorizer) (transport.Transport, error) {
+	var caller capgate.CallerIdentity
+	found := false
+	for _, entry := range rt.host.List().Plugins {
+		if entry.ID == server.Plugin && !entry.UserDisabled && string(entry.Status) == "enabled" {
+			caller = capgate.CallerIdentity{PluginID: entry.ID, Capabilities: entry.Capabilities}
+			found = true
+			break
+		}
+	}
+	if !found && pluginapi.IsBuiltinNamespace(server.Plugin) {
+		rt.mu.RLock()
+		enabled := rt.hostServices.BuiltinEnabled
+		var original store.ServerConfig
+		for _, config := range rt.dynamicMCP[server.Plugin] {
+			if config.ID == server.ID {
+				original = config
+				break
+			}
+		}
+		rt.mu.RUnlock()
+		if original.ID != "" && enabled != nil && enabled(server.Plugin) {
+			caller = capgate.CallerIdentity{PluginID: server.Plugin, Capabilities: []pluginapi.CapabilityGrant{builtinConnectorGrant(original)}}
+			found = true
+		}
+	}
+	if !found {
+		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "connector owner is disabled or unavailable")
+	}
+	if server.Transport == mcp.TransportStdio {
+		body, _ := json.Marshal(map[string]string{"binary": filepath.Base(server.Command)})
+		if err := capgate.CheckAccess(caller, pluginapi.CapProcessStdio, "spawn", body); err != nil {
+			return nil, err
+		}
+		return mcpbridge.NewManagedTransport(rt.procMgr, caller.PluginID, server), nil
+	}
+	body, _ := json.Marshal(map[string]string{"url": server.URL})
+	if err := capgate.CheckAccess(caller, pluginapi.CapNetFetch, "fetch", body); err != nil {
+		return nil, err
+	}
+	client := netguard.NewClient(netguard.Options{AllowHTTP: true, HostValidator: func(host string) error {
+		for _, grant := range caller.Capabilities {
+			if grant.Name == pluginapi.CapNetFetch && capgate.MatchDomain(host, grant.Domains) {
+				return nil
+			}
+		}
+		return fmt.Errorf("connector domain is not granted")
+	}})
+	if auth != nil {
+		guarded := client
+		client = auth.HTTPClientWithTransport(guarded.Transport)
+		client.CheckRedirect = guarded.CheckRedirect
+	}
+	if server.Transport == mcp.TransportSSE {
+		return transport.NewSSETransport(transport.SSEOptions{URL: server.URL, Headers: server.Headers, HTTPClient: client}), nil
+	}
+	return transport.NewStreamableHTTPTransport(transport.StreamableHTTPOptions{URL: server.URL, Headers: server.Headers, HTTPClient: client}), nil
 }

@@ -10,6 +10,7 @@
 import argparse
 import concurrent.futures
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -77,6 +78,13 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="plume-shard-test-") as tmp_dir:
         bin_path = os.path.join(tmp_dir, "pkg.test")
         build_cmd = ["go", "test", "-trimpath=false", "-c", "-o", bin_path]
+        if args.package == "./internal/app/shell":
+            # SQLite 原生库清单在测试运行时读取，依赖副本必须活到最后一个分片退出。
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "build"))
+            from mygo_locale import prepare_module
+
+            modfile = prepare_module(Path(tmp_dir).resolve())
+            build_cmd.extend([f"-modfile={modfile}", "-tags=plume_mygo"])
         if args.race:
             build_cmd.append("-race")
         build_cmd.append(args.package)

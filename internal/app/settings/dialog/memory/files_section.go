@@ -171,6 +171,8 @@ func buildProjectMemorySection(r ui.Reader[theme.Palette], st *State, host Host,
 }
 
 func buildProjectContextBar(r ui.Reader[theme.Palette], st *State, host Host, wsRoot, wsName string, ic Icons, reducedFn func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -198,7 +200,7 @@ func buildProjectContextBar(r ui.Reader[theme.Palette], st *State, host Host, ws
 			btn := ui.ButtonBase().Key("memory-ws-select").
 				Style(
 					s.Height(theme.HeightMD), s.MaxWidth(240), s.Padding(0, theme.Space8, 0, theme.Space10),
-					s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+					s.Align(s.Center), s.Cursor(controlCursor), s.BorderWidth(1),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 						openBorder := cur.Accent.Alpha(theme.Lerp(0.45, 0.55, cur.DarkMix))
 						return s.Of(
@@ -280,6 +282,8 @@ type memoryRowSpec struct {
 }
 
 func buildMemoryFileRow(r ui.Reader[theme.Palette], spec memoryRowSpec, ic Icons) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -304,7 +308,7 @@ func buildMemoryFileRow(r ui.Reader[theme.Palette], spec memoryRowSpec, ic Icons
 		viewBtn := ui.ButtonBase().Key(spec.Key+"-view").Style(
 			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip),
 			s.Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16),
-			s.Cursor(s.CursorPointer),
+			s.Cursor(controlCursor),
 		).Label(func() string { return locales.MemViewNamed(spec.Title()) })
 		viewBtn.OnHover(viewHovered.Set)
 		viewBtn.OnClick(spec.OnView)

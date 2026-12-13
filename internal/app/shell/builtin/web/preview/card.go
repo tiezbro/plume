@@ -351,7 +351,7 @@ func (p *Plugin) buildCardStage(r ui.Reader[theme.Palette], cardKey, sessionID s
 	hoveredSig := ui.NewSignal(false)
 	stage := ui.ButtonBase().Key(cardKey+"-poster").Style(
 		s.Width(s.Fill), s.Height(min(sk.cardH, 300)), s.Overflow(s.Clip),
-		s.Background(sidebarBg), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(r),
+		s.Background(sidebarBg), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), theme.HoverOf(r),
 	).Label(locFn(locales.Messages.PreviewWebClickToActivate)).OnHover(hoveredSig.Set).OnClick(func() {
 		p.hostMgr.ActivateInChatForSession(sessionID, sk.snapID)
 		p.bumpUI()

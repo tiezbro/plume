@@ -45,6 +45,8 @@ import (
 // Run 启动 Plume 桌面端主进程：完成单实例检测、数据目录与偏好加载、SQLite 会话库打开、
 // 插件与网关初始化、原生主窗口构建并阻塞运行 MyGo 事件循环直到应用退出。
 func Run() {
+	deepLinks := deskbridge.NewDeepLinkBuffer()
+	defer deepLinks.Close()
 	// 正常启动启用单实例锁，重复启动时唤醒已有窗口；设了 PLUME_MYGO_HOME（隔离验证/测试实例）时不互锁。
 	if os.Getenv("PLUME_MYGO_HOME") == "" && !mygo.App.RequestSingleInstanceLock() {
 		return
@@ -97,6 +99,7 @@ func Run() {
 	if err := shellbuiltin.Init(&a.App, pluginRT, &a.builtinHost); err != nil {
 		log.Printf("builtin plugins init warning: %v", err)
 	}
+	a.RT.Ext.ExtBundle.LSP.SetTypeScriptNodeResolver(pluginRT.NodeRuntime().Resolver())
 	unregPluginV2 := a.wirePluginRuntimeV2(pluginRT, store)
 	defer unregPluginV2()
 	pluginRT.SetStewardSummaryCallback(func(active bool, pluginID, displayName, relayNotice string) {
@@ -235,7 +238,7 @@ func Run() {
 			}
 		}
 		deskwin.RestoreSessionPanelState(&a.App, &a.desktop.windows, "")
-		_ = deskbridge.SetupDesktopBridge(win, &a.App, &a.desktop.bridge, pluginRT)
+		_ = deskbridge.SetupDesktopBridge(win, &a.App, &a.desktop.bridge, pluginRT, deepLinks)
 		deskmedia.GarbageCollectMediaAsync(&a.App)
 		deskmedia.PruneOrphanScratchAsync(&a.App)
 		pluginRT.StartAsync(appCtx)

@@ -157,7 +157,7 @@ func (a *view) buildModelEditorDialogBody(d *state.ModelEditorModalState, m loca
 					layout.NativeScroll("medit-body-scroll", scrollSt, layout.NativeScrollOptions{
 						FitContent:      true,
 						TopInset:        4,
-						BottomInset:     4,
+						BottomInset:     func() float32 { return 4 },
 						OnScrollElement: func(sc ui.Element) { sc.Style(s.MaxHeight(maxScrollH)) },
 					}, func() {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space16), s.Padding(0, theme.Space2)).Children(func() {

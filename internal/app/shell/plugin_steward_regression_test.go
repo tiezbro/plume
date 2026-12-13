@@ -1,0 +1,243 @@
+// plugin_steward_regression_test.go 验证单会话代管来源显示、停止隔离和落盘。
+package shell
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/agent"
+	"plume/internal/core/agent/workflow"
+	"plume/internal/plugin/host/capgate"
+	pluginruntime "plume/internal/plugin/runtime"
+	"testing"
+
+	shellbuiltin "plume/internal/app/shell/builtin"
+	"plume/internal/app/sidebar/sessions"
+	"plume/internal/core/llm"
+	"plume/internal/core/session"
+)
+
+func TestSessionStewardUIAndStopIsolation(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	first, err := h.store.CreateWithOptions(ctx, session.CreateOptions{Title: "managed first", Steward: "com.example.fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := h.store.CreateWithOptions(ctx, session.CreateOptions{Title: "managed second", Steward: "com.example.fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.store.AppendRecord(ctx, first.ID, session.Record{FromPlugin: "com.example.fixture", Delivery: &session.RecordDeliveryMeta{Kind: "steward", FromPlugin: "com.example.fixture"}, Message: llm.Message{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "relayed prompt"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Append(ctx, first.ID, llm.Message{Role: llm.RoleAssistant, StopReason: llm.StopToolUse, Content: []llm.Content{{Type: "tool_use", ID: "answered-question", Name: "ask_user", Input: json.RawMessage(`{"question":"synthetic question"}`)}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.Append(ctx, first.ID, llm.Message{Role: llm.RoleUser, Content: []llm.Content{{Type: "tool_result", ToolUseID: "answered-question", Name: "ask_user", Result: "ok", AnsweredBy: "com.example.fixture"}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.app.Sessions, err = h.store.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.sessions.OpenSession(first.ID)
+	h.applyUntil("managed session loaded", func() bool { return !h.app.CurrentView().Loading })
+	h.settle()
+	if !h.tester.HasText("由 com.example.fixture 转话，来源未经本机用户核实") {
+		t.Fatalf("转话未渲染来源 %q", h.tester.Texts())
+	}
+	if !h.tester.HasText("由 com.example.fixture 代答") {
+		t.Fatalf("历史代答注脚缺失 %q", h.tester.Texts())
+	}
+	if !h.tester.HasText("停止代管") || !h.tester.HasText("com.example.fixture") {
+		t.Fatalf("单会话代管标记缺失 %q", h.tester.Texts())
+	}
+	sessions.StopSessionSteward(&h.app.App, &h.app.sidebar.sessions, first.ID)
+	h.applyUntil("single stewardship cleared", func() bool { sum, ok := h.app.FindSession(first.ID); return ok && sum.Steward == "" })
+	saved, err := h.store.Get(ctx, first.ID)
+	if err != nil || saved.Steward != "" {
+		t.Fatalf("停止未落盘 %+v %v", saved, err)
+	}
+	other, err := h.store.Get(ctx, second.ID)
+	if err != nil || other.Steward != "com.example.fixture" {
+		t.Fatalf("影响其他会话 %+v %v", other, err)
+	}
+}
+
+func TestSessionStewardGateAndTrustedPersistence(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	runtime := pluginruntime.New(h.app.DataDir, nil)
+	t.Cleanup(func() {
+		if err := runtime.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	runtime.BindExtendedCapabilities(h.app.buildCapextDeps(h.store))
+	caller := capgate.CallerIdentity{PluginID: "com.example.fixture", Manage: pluginapi.StewardManageSessions, Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapSessionsSubsession}, {Name: pluginapi.CapSessionManage}}}
+	gate := capgate.NewGate(runtime.CapRouter(), capgate.QuotaConfig{})
+	gate.SetSessionSteward(func(ctx context.Context, pid, sid string) bool {
+		summary, err := h.store.Get(ctx, sid)
+		return err == nil && summary.Steward == pid
+	})
+	invoke := func(request capgate.Request) (json.RawMessage, error) {
+		type outcome struct {
+			data json.RawMessage
+			err  error
+		}
+		done := make(chan outcome, 1)
+		go func() { data, err := gate.Invoke(ctx, request); done <- outcome{data: data, err: err} }()
+		var result outcome
+		h.applyUntil("capability completed", func() bool {
+			select {
+			case result = <-done:
+				return true
+			default:
+				return false
+			}
+		})
+		return result.data, result.err
+	}
+	raw, err := invoke(capgate.Request{Caller: caller, Capability: pluginapi.CapSessionsSubsession, Action: "launch", Payload: json.RawMessage(`{"Title":"trusted managed","Steward":"com.example.forged"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := h.store.Get(ctx, result.SessionID)
+	if err != nil || summary.Steward != caller.PluginID {
+		t.Fatalf("可信归属未落盘 %+v %v %s", summary, err, raw)
+	}
+	decisions := make(chan agent.ApprovalDecision, 1)
+	answerer := ""
+	h.app.Overlays.Approvals = []*state.PendingApproval{{Kind: statewf.RequestKindApproval, Req: agent.ApprovalRequest{ID: "approval-1", SessionID: summary.ID, ToolName: "bash", RecordAnswerer: func(pid string) { answerer = pid }}, RespCh: decisions}}
+	request := capgate.Request{Caller: caller, Capability: pluginapi.CapSessionManage, Action: "respond", SessionID: summary.ID, Payload: json.RawMessage(`{"approvalId":"approval-1","decision":"allow_once"}`)}
+	if _, err := invoke(request); err != nil {
+		t.Fatal(err)
+	}
+	if answerer != caller.PluginID {
+		t.Fatalf("审批缺失代答来源 %q", answerer)
+	}
+	other := request
+	other.Caller.PluginID = "com.example.other"
+	if _, err := invoke(other); err == nil {
+		t.Fatal("跨插件代答被放行")
+	}
+	if _, err := h.store.StopSteward(ctx, summary.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invoke(request); err == nil {
+		t.Fatal("停止单会话代管后仍可代答")
+	}
+}
+
+func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
+	h := newHarness(t)
+	if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	summary, err := h.store.CreateWithOptions(ctx, session.CreateOptions{Title: "plan fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, _ := json.Marshal(workflow.PlanDetails{PlanID: "plan-fixture", Title: "Stored fixture plan", Plan: "# Stored fixture plan\n\n- Verify host service", Status: "approved"})
+	if err := h.store.Append(ctx, summary.ID, llm.Message{Role: llm.RoleUser, Content: []llm.Content{{Type: "tool_result", Name: "submit_plan", ToolUseID: "plan-call", Details: details}}}); err != nil {
+		t.Fatal(err)
+	}
+	rt := pluginruntime.New(h.app.DataDir, nil)
+	t.Cleanup(func() {
+		if err := rt.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	h.app.bindPluginExtendedCapabilities(rt, h.store)
+	if err := rt.RefreshAndSync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		raw json.RawMessage
+		err error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		raw, err := rt.CallBuiltinService(ctx, "plume.sessions", "plume.plan", "open", summary.ID, json.RawMessage(`{}`))
+		result <- outcome{raw: raw, err: err}
+	}()
+	var out outcome
+	h.applyUntil("host plan opened", func() bool {
+		select {
+		case out = <-result:
+			return true
+		default:
+			return false
+		}
+	})
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	var response struct {
+		Opened bool
+		Plan   *workflow.UnifiedPlan
+	}
+	if err := json.Unmarshal(out.raw, &response); err != nil || !response.Opened || response.Plan == nil || response.Plan.Title != "Stored fixture plan" {
+		t.Fatalf("计划响应错误 %s %v", out.raw, err)
+	}
+	tab := h.app.FindPanelTabByKind(state.PanelPlan)
+	if tab == nil || tab.Plan == nil || tab.Plan.SessionID != summary.ID {
+		t.Fatalf("计划面板未打开 %+v", tab)
+	}
+}
+
+func TestSessionAndGlobalStewardStopIndependently(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	summary, err := h.store.CreateWithOptions(ctx, session.CreateOptions{Title: "dual stewardship", Steward: "com.example.session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.Sessions, err = h.store.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.sessions.OpenSession(summary.ID)
+	h.applyUntil("dual session loaded", func() bool { return !h.app.CurrentView().Loading })
+	h.app.AgentRuntime.Steward = state.StewardBannerState{Active: true, PluginID: "com.example.global", DisplayName: "Global fixture", RelayNotice: "global stewardship fixture"}
+	stoppedGlobal := 0
+	h.app.chat.transcript.StopSteward = func() {
+		stoppedGlobal++
+		h.app.AgentRuntime.Steward = state.StewardBannerState{}
+		h.app.Signals.Notify()
+	}
+	h.app.Signals.Notify()
+	h.settle()
+	if !h.tester.HasText("global stewardship fixture") || !h.tester.HasText("此会话由 com.example.session 代管") {
+		t.Fatalf("双态来源缺失 %q", h.tester.Texts())
+	}
+	if err := h.tester.Click("停止代管"); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	saved, err := h.store.Get(ctx, summary.ID)
+	if err != nil || saved.Steward != "com.example.session" || stoppedGlobal != 1 {
+		t.Fatalf("全局停止影响单会话 %+v %v global=%d", saved, err, stoppedGlobal)
+	}
+	h.app.AgentRuntime.Steward = state.StewardBannerState{Active: true, PluginID: "com.example.global", DisplayName: "Global fixture", RelayNotice: "global stewardship fixture"}
+	h.app.Signals.Notify()
+	h.settle()
+	if err := h.tester.Click("此会话由 com.example.session 代管"); err != nil {
+		t.Fatal(err)
+	}
+	h.applyUntil("single state cleared", func() bool { saved, _ := h.store.Get(ctx, summary.ID); return saved.Steward == "" })
+	if !h.app.AgentRuntime.Steward.Active || stoppedGlobal != 1 {
+		t.Fatalf("单会话停止影响全局 %+v calls=%d", h.app.AgentRuntime.Steward, stoppedGlobal)
+	}
+}

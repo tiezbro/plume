@@ -61,7 +61,7 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 
 		btn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-wt-toggle")).Style(
 			s.Height(24), s.MinWidth(24), s.Padding(0, 5),
-			s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+			s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fgCol := s.Transparent, cur.InkFaint
 				hoverBg, hoverFg := cur.CardHover, cur.Ink

@@ -549,3 +549,15 @@ func CloseThinkingTimer(msg *ChatMessage) {
 		msg.ThinkingDurationMs = max(int64(1), time.Since(msg.ThinkingStartedAt).Milliseconds())
 	}
 }
+
+// IsSessionStewardActive 同时查询全局与目标会话的可信代管归属，支持后台审批即时复核。
+func (a *App) IsSessionStewardActive(sessionID string) bool {
+	if a.IsStewardActiveNow() {
+		return true
+	}
+	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil || sessionID == "" {
+		return false
+	}
+	summary, err := a.RT.Data.Store.Get(context.Background(), sessionID)
+	return err == nil && summary.Steward != ""
+}

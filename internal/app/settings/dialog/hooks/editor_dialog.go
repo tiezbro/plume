@@ -173,7 +173,7 @@ func buildHookEditorDialog(st *State, host Host, ic Icons) {
 
 				layout.NativeScroll("hooks-editor-scroll", nil, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				}, func() {
 					buildEditorFields(r, st.Scope == ScopeProject, ed, es, ic)
 				})
@@ -193,6 +193,8 @@ func buildHookEditorDialog(st *State, host Host, ic Icons) {
 }
 
 func buildEditorFields(r ui.Reader[theme.Palette], isProject bool, ed *EditorState, es *hookEditorSignals, ic Icons) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -225,7 +227,7 @@ func buildEditorFields(r ui.Reader[theme.Palette], isProject bool, ed *EditorSta
 					isActive := func() bool { return es.event.Get() == ev }
 					btn := ui.ButtonBase().Key("hooks-ed-ev-"+string(ev)).Style(
 						s.Height(theme.HeightCompact), s.Padding(0, theme.Space8),
-						s.Cursor(s.CursorPointer), s.BorderWidth(1),
+						s.Cursor(controlCursor), s.BorderWidth(1),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RSM), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted),

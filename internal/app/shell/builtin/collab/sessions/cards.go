@@ -144,6 +144,8 @@ func (p *Plugin) sampleSentRow(msg uiMessages, req stateplugins.ToolCardReq, det
 // BuildToolCard 渲染发信回执状态行 SentRow：
 // 实时读取 LetterLedger 显示「排队中 / 等对方开口 / 已送达 / 已回复 / 未送达」，行尾提供 ArrowUpRight 跳转目标会话。
 func (p *Plugin) BuildToolCard(m locales.Messages, req stateplugins.ToolCardReq) {
+	controlCursor := theme.ControlCursor()
+
 	if !p.enabled.Load() {
 		return
 	}
@@ -194,7 +196,7 @@ func (p *Plugin) BuildToolCard(m locales.Messages, req stateplugins.ToolCardReq)
 						return s.Of(
 							s.Radius(cur.RSM),
 							s.When(canExpand,
-								s.Cursor(s.CursorPointer),
+								s.Cursor(controlCursor()),
 								s.Hover(s.Background(cur.CardHover)),
 								s.Focused(s.Background(cur.CardHover)),
 								s.Pressed(s.Background(cur.Elevated)),

@@ -115,6 +115,8 @@ func (a *view) buildQuoteChipContextMenuFor(pc paneComposer, cardW float32, q st
 }
 
 func (a *view) buildAttachmentStripFor(pc paneComposer, cardW func() float32) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	readRed, readMsgs := a.reducedReader(pal), func() locales.Messages { return locales.In(c.Locale()) }
 	inkFaintCol, inkMutedCol := palFaint(pal), palMuted(pal)
@@ -156,7 +158,7 @@ func (a *view) buildAttachmentStripFor(pc paneComposer, cardW func() float32) {
 					wrapHovered, rmHovered := ui.NewSignal(false), ui.NewSignal(false)
 					ui.Box().Key(pc.scoped("att-wrap-"+attID)).Style(s.NoShrink(true), theme.MotionAttr(motion.TagPopSpec())).OnHover(wrapHovered.Set).Children(func() {
 						ui.ButtonBase().Key(pc.scoped("att-tile-"+attID)).Style(
-							s.Width(56), s.Height(56), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal),
+							s.Width(56), s.Height(56), s.BorderWidth(1), s.Overflow(s.Clip), s.Cursor(controlCursor), s.Align(s.Center), s.Justify(s.Center), theme.HoverOf(pal),
 							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 								return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.Line), s.Background(cur.Card), s.Hover(s.BorderColor(cur.LineFloat), s.Opacity(0.92)))
 							}),
@@ -202,7 +204,7 @@ func (a *view) buildAttachmentStripFor(pc paneComposer, cardW func() float32) {
 						rmAlpha := anim.AnimateToOrJump(func() float32 { return anim.FadeRevealOpacity(wrapHovered.Get()) }, anim.HoverFadeAnimation(), readRed)
 						ui.ButtonBase().Key(pc.scoped("att-rm-"+attID)).Style(
 							s.Position(s.Absolute), s.Top(s.Offset(-6)), s.Right(s.Offset(-6)), s.Width(18), s.Height(18), s.Radius(9),
-							s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), ui.LiveOpacity(rmAlpha),
+							s.BorderWidth(1), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), ui.LiveOpacity(rmAlpha),
 							theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 								return s.Of(s.Background(cur.Float), s.BorderColor(cur.Line), s.Hover(s.Background(cur.CardHover)))
 							}),
@@ -241,9 +243,7 @@ func (a *view) openSentAttachmentTargetFor(sid string, target kit.SentAttachment
 		if !a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
 			return
 		}
-		if err := mygo.Shell.OpenPath(target.Path); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-		}
+		a.OpenLocalPath(target.Path)
 		return
 	}
 	if target.IsImage {
@@ -345,7 +345,7 @@ func (a *view) buildConnectMagpieButtonFor(pc paneComposer) {
 		return cur.InkMuted
 	}
 	ui.ButtonBase().Key(pc.scoped("connect-magpie")).Style(
-		s.Height(28), s.Shrink(1), s.MinWidth(0), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent), theme.HoverOf(pal),
+		s.Height(28), s.Shrink(1), s.MinWidth(0), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent), theme.HoverOf(pal),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover))) }),
 	).Label(readLabel).OnHover(hovered.Set).OnClick(func() {
 		if a.Gateway.Connected && a.host.SelectSettingsProvider != nil {
@@ -416,9 +416,7 @@ func (a *view) openSentAttachmentExternal(m locales.Messages, target kit.SentAtt
 			return
 		}
 	}
-	if err := mygo.Shell.OpenPath(target.Path); err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-	}
+	a.OpenLocalPath(target.Path)
 }
 
 const bgQueueDeliveredHeader = "[Background delivery — automated notification from a finished background task or subagent, not a direct user message.]"

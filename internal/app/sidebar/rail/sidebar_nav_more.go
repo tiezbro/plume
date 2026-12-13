@@ -257,6 +257,8 @@ func (a *view) buildAnimatedShortcutMoreSlot(keyPrefix string, snapMemo *ui.Memo
 
 // buildShortcutListMoreRow 渲染入口二（新对话下方快捷列表）超出条数后的底端「更多」收纳行。
 func (a *view) buildShortcutListMoreRow(r ui.Reader[theme.Palette], keyPrefix string, overflowFn func() ([]sidebarShortcutItem, int), interactiveFn func() bool) {
+	controlCursor := theme.ControlCursor()
+
 	st, rowKey := &a.SessionList.Shortcuts, keyPrefix+"shortcut-list-more"
 	hoveredSig, pressedSig := ui.NewSignal(false), ui.NewSignal(false)
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -296,7 +298,7 @@ func (a *view) buildShortcutListMoreRow(r ui.Reader[theme.Palette], keyPrefix st
 			Key: rowKey + "-btn", Label: locales.SidebarNavMoreList, Tone: primitive.ToneBare,
 			ExtraStyle: []s.Attr{
 				s.Width(s.Fill), s.Height(30), s.Padding(0, 8, 0, 10),
-				s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(s.CursorPointer),
+				s.Radius(func() float32 { return r.Get().RBtn }), s.Cursor(controlCursor),
 			},
 		}).IgnoreInput(func() bool { return !interactiveFn() })
 		btn.OnPress(func(down bool) { pressedSig.Set(down) })

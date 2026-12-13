@@ -28,6 +28,8 @@ func BuildToggle(m locales.Messages, st *State, host Host, sections []SectionSna
 
 // BuildToggleScoped 按指定键前缀渲染环境卡片开关按钮，支持双分屏左右顶栏并行渲染而不发生键碰撞。
 func BuildToggleScoped(m locales.Messages, st *State, host Host, sections []SectionSnapshot, keyPrefix string, bindHandle bool) {
+	controlCursor := theme.ControlCursor()
+
 	if st == nil {
 		return
 	}
@@ -78,7 +80,7 @@ func BuildToggleScoped(m locales.Messages, st *State, host Host, sections []Sect
 		btn := ui.ButtonBase().Key(btnKey).Group().Style(
 			s.Width(theme.HeightMD), s.Height(theme.HeightMD), s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(s.CursorPointer),
+			s.Cursor(controlCursor),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				bg, fg := s.Transparent, cur.Icon
 				if stateMemo.Get().open {
@@ -150,6 +152,8 @@ func buildToggleLabel(base string, noted []string) string {
 }
 
 func buildEmptySectionsPrompt(m locales.Messages, st *State) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	labelFn := func() string {
@@ -161,7 +165,7 @@ func buildEmptySectionsPrompt(m locales.Messages, st *State) {
 	ui.Column().Key("env-card-empty").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(theme.Space6)).Children(func() {
 		btn := ui.ButtonBase().Key("env-card-choose-sections").Group().Style(
 			s.Width(s.Fill), s.MinHeight(theme.HeightForm),
-			s.Padding(0, theme.Space10), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.Padding(0, theme.Space10), s.Cursor(controlCursor), s.Background(s.Transparent),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RBtn),

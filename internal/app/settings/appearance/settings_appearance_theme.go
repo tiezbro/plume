@@ -75,6 +75,8 @@ func buildReactiveAppearanceRow(r ui.Reader[theme.Palette], titleFn func() strin
 }
 
 func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool], skinMemo *ui.Memo[skinBannerKey]) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	ss := a.SettingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -115,7 +117,7 @@ func (a *view) buildModeColorSection(m locales.Messages, darkMemo *ui.Memo[bool]
 						idx := i
 						labelFn := func() string { return presetAt(darkMemo.Get(), idx).Label }
 						dot := ui.ButtonBase().Key(fmt.Sprintf("color-preset-slot-%d", idx)).Style(
-							s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+							s.Width(24), s.Height(24), s.Justify(s.Center), s.Align(s.Center), s.Cursor(controlCursor),
 							s.Dynamic(func() s.Attr {
 								dark := darkMemo.Get()
 								_ = ss.ModeColors.Get()

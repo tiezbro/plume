@@ -130,17 +130,13 @@ func (s *Service) closeAllPinsAny() {
 
 func (s *Service) openPinWindowOnUI(pluginID, pinID, title string, img *image.NRGBA, at mygo.Rectangle) bool {
 	bmp := ui.NewBitmap(img)
-	initX, initY := at.X, at.Y
-	if initX == 0 && initY == 0 {
-		// 规避 MyGo X==0 && Y==0 自动 Center:true。
-		initX = 1
-	}
-
+	pos := mygo.Point{X: at.X, Y: at.Y}
 	var win WindowHandle
 	opts := mygo.WindowOptions{
 		Title:         title,
-		X:             initX,
-		Y:             initY,
+		X:             pos.X,
+		Y:             pos.Y,
+		Position:      &pos,
 		Width:         at.Width,
 		Height:        at.Height,
 		Hidden:        true,
@@ -152,6 +148,9 @@ func (s *Service) openPinWindowOnUI(pluginID, pinID, title string, img *image.NR
 		DisableShadow: false,
 		SkipTaskbar:   true,
 		Content: ui.View(func() {
+			if s.cfg.UsePointerCursor != nil {
+				theme.BindPointerCursor(ui.NewMemo(s.cfg.UsePointerCursor))
+			}
 			buildPinWindowView(bmp, func() {
 				if win != nil {
 					win.Close()
@@ -184,11 +183,19 @@ func (s *Service) openPinWindowOnUI(pluginID, pinID, title string, img *image.NR
 		} else if sh, ok := win.(interface{ Show() }); ok {
 			sh.Show()
 		}
+		if gb, ok := win.(interface{ Bounds() mygo.Rectangle }); ok {
+			if sb, ok := win.(interface{ SetBounds(mygo.Rectangle) }); ok {
+				if overlayBoundsOff(gb.Bounds(), at) {
+					sb.SetBounds(at)
+				}
+			}
+		}
 	})
 	return true
 }
 
 func buildPinWindowView(bmp *ui.Bitmap, onClose func()) {
+	controlCursor := theme.ControlCursor()
 	c := ui.Current()
 	palReader := theme.Reader()
 	c.Root().Style(st.Background(st.Transparent))
@@ -218,7 +225,7 @@ func buildPinWindowView(bmp *ui.Bitmap, onClose func()) {
 				st.Hover(st.Background(st.RGBA(0, 0, 0, 0.85))),
 				st.BorderWidth(1), st.BorderColor(st.RGBA(255, 255, 255, 0.20)),
 				st.Shadow(st.BoxShadow{Y: 4, Blur: 12, Color: st.RGBA(0, 0, 0, 0.35)}),
-				st.Cursor(st.CursorPointer),
+				st.Cursor(controlCursor),
 				theme.HoverOf(palReader),
 			).Label(locales.ShotPinnedClose)
 			closeBtn.Children(func() {

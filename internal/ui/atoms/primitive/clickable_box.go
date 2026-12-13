@@ -284,7 +284,14 @@ func ClickableBox(spec ClickableBoxSpec) ui.Element {
 	readDisabled := func() bool { return spec.Disabled != nil && spec.Disabled() }
 	readReduced := theme.ReducedOf(r)
 
+	controlCursor := theme.ControlCursor()
 	attrs := buildClickableLayoutAttrs(spec)
+	attrs = append(attrs, s.Cursor(func() s.CursorShape {
+		if readDisabled() {
+			return s.CursorDefault
+		}
+		return controlCursor()
+	}))
 	if spec.PressScale > 0 {
 		attrs = append(attrs, theme.HoverWithOf(r, motion.InteractivePressSpec()))
 	} else if spec.Tone != ToneBare {
@@ -490,7 +497,6 @@ func clickableLookAttr(cur theme.Palette, spec ClickableBoxSpec, st clickableLoo
 		parts = append(parts, s.Cursor(s.CursorDefault))
 		return s.Of(parts...)
 	}
-	parts = append(parts, s.Cursor(s.CursorPointer))
 	hoverParts := make([]s.Attr, 0, 3)
 	if col.HoverBg.IsSet() {
 		hoverParts = append(hoverParts, s.Background(col.HoverBg))

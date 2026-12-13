@@ -26193,6 +26193,66 @@ func (msgs Messages) BrowserSettingsChromeFdaGuide() string {
 	return Catalog.Format(msgs.locale, "browserSettingsChromeFdaGuide", nil)
 }
 
+// BrowserSettingsChromeConfirm says "允许 Plume 同步 Chrome 登录状态吗？内置浏览器将能以你的身份访问已登录网站。macOS …"
+// in the language the app shows.
+func BrowserSettingsChromeConfirm() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeConfirm() })
+}
+
+// BrowserSettingsChromeConfirm says "允许 Plume 同步 Chrome 登录状态吗？内置浏览器将能以你的身份访问已登录网站。macOS …"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeConfirm() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeConfirm", nil)
+}
+
+// BrowserSettingsChromeAllow says "允许同步"
+// in the language the app shows.
+func BrowserSettingsChromeAllow() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeAllow() })
+}
+
+// BrowserSettingsChromeAllow says "允许同步"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeAllow() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeAllow", nil)
+}
+
+// BrowserSettingsChromePaused says "同步已暂停。请检查访问权限后手动重试。"
+// in the language the app shows.
+func BrowserSettingsChromePaused() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromePaused() })
+}
+
+// BrowserSettingsChromePaused says "同步已暂停。请检查访问权限后手动重试。"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromePaused() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromePaused", nil)
+}
+
+// BrowserSettingsChromeCount says "已同步 {count} 项"
+// in the language the app shows.
+func BrowserSettingsChromeCount(count int) string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeCount(count) })
+}
+
+// BrowserSettingsChromeCount says "已同步 {count} 项"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeCount(count int) string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeCount", map[string]any{"count": count})
+}
+
+// BrowserSettingsChromeCleanupFailed says "清理未完成，请重试。"
+// in the language the app shows.
+func BrowserSettingsChromeCleanupFailed() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeCleanupFailed() })
+}
+
+// BrowserSettingsChromeCleanupFailed says "清理未完成，请重试。"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeCleanupFailed() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeCleanupFailed", nil)
+}
+
 // BrowserSettingsChromeSyncNow says "立即同步"
 // in the language the app shows.
 func BrowserSettingsChromeSyncNow() string {
@@ -33997,6 +34057,30 @@ func (msgs Messages) StewardActiveNotice(name string) string {
 	return Catalog.Format(msgs.locale, "stewardActiveNotice", map[string]any{"name": name})
 }
 
+// SessionStewardActiveNotice says "此会话由 {name} 代管"
+// in the language the app shows.
+func SessionStewardActiveNotice(name string) string {
+	return i18n.Say(func(l string) string { return In(l).SessionStewardActiveNotice(name) })
+}
+
+// SessionStewardActiveNotice says "此会话由 {name} 代管"
+// in the language of msgs.
+func (msgs Messages) SessionStewardActiveNotice(name string) string {
+	return Catalog.Format(msgs.locale, "sessionStewardActiveNotice", map[string]any{"name": name})
+}
+
+// StewardRelaySource says "由 {name} 转话，来源未经本机用户核实"
+// in the language the app shows.
+func StewardRelaySource(name string) string {
+	return i18n.Say(func(l string) string { return In(l).StewardRelaySource(name) })
+}
+
+// StewardRelaySource says "由 {name} 转话，来源未经本机用户核实"
+// in the language of msgs.
+func (msgs Messages) StewardRelaySource(name string) string {
+	return Catalog.Format(msgs.locale, "stewardRelaySource", map[string]any{"name": name})
+}
+
 // StewardStopButton says "停止代管"
 // in the language the app shows.
 func StewardStopButton() string {
@@ -37751,6 +37835,42 @@ func ScriptsBadgeDev() string {
 // in the language of msgs.
 func (msgs Messages) ScriptsBadgeDev() string {
 	return Catalog.Format(msgs.locale, "scriptsBadgeDev", nil)
+}
+
+// ScriptsSetupMissingCode says "工作树初始化脚本「{name}」未返回退出码，已停止发送。"
+// in the language the app shows.
+func ScriptsSetupMissingCode(name string) string {
+	return i18n.Say(func(l string) string { return In(l).ScriptsSetupMissingCode(name) })
+}
+
+// ScriptsSetupMissingCode says "工作树初始化脚本「{name}」未返回退出码，已停止发送。"
+// in the language of msgs.
+func (msgs Messages) ScriptsSetupMissingCode(name string) string {
+	return Catalog.Format(msgs.locale, "scriptsSetupMissingCode", map[string]any{"name": name})
+}
+
+// ScriptsSetupExitError says "工作树初始化脚本「{name}」退出码为 {code}，已停止发送。"
+// in the language the app shows.
+func ScriptsSetupExitError(name string, code int) string {
+	return i18n.Say(func(l string) string { return In(l).ScriptsSetupExitError(name, code) })
+}
+
+// ScriptsSetupExitError says "工作树初始化脚本「{name}」退出码为 {code}，已停止发送。"
+// in the language of msgs.
+func (msgs Messages) ScriptsSetupExitError(name string, code int) string {
+	return Catalog.Format(msgs.locale, "scriptsSetupExitError", map[string]any{"name": name, "code": code})
+}
+
+// ScriptsSetupFailed says "工作树初始化脚本「{name}」失败，已停止发送。{reason}"
+// in the language the app shows.
+func ScriptsSetupFailed(name string, reason string) string {
+	return i18n.Say(func(l string) string { return In(l).ScriptsSetupFailed(name, reason) })
+}
+
+// ScriptsSetupFailed says "工作树初始化脚本「{name}」失败，已停止发送。{reason}"
+// in the language of msgs.
+func (msgs Messages) ScriptsSetupFailed(name string, reason string) string {
+	return Catalog.Format(msgs.locale, "scriptsSetupFailed", map[string]any{"name": name, "reason": reason})
 }
 
 // ScriptsSetupRunning says "正在运行工作树初始化脚本「{name}」…"

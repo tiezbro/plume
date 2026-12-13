@@ -214,8 +214,17 @@ func overlayRectToImg(r, bounds ui.Rect, imgB image.Rectangle) image.Rectangle {
 	).Canon().Intersect(imgB)
 }
 
+func clampImagePoint(x, y float64, imgB image.Rectangle) (float32, float32) {
+	if imgB.Empty() {
+		return 0, 0
+	}
+	cx := min(float64(imgB.Max.X-1), max(float64(imgB.Min.X), x))
+	cy := min(float64(imgB.Max.Y-1), max(float64(imgB.Min.Y), y))
+	return float32(cx), float32(cy)
+}
+
 // pickWindowRectInImage 将图像局部像素点叠加虚拟桌面起点偏移 res.Bounds.Min 与缩放映射回桌面逻辑坐标选窗，
-// 再把命中的窗口矩形减回 Min 偏移并缩放回图像像素空间，修复 Windows 左侧负坐标副屏与 Retina 错位。
+// 再把命中的窗口矩形减回 Min 偏移并缩放回图像像素空间，修复左侧/上方负坐标副屏与 Retina 错位。
 func pickWindowRectInImage(res *screencap.CaptureResult, imgX, imgY float32) (image.Rectangle, bool) {
 	if res == nil || res.Image == nil {
 		return image.Rectangle{}, false
@@ -227,8 +236,12 @@ func pickWindowRectInImage(res *screencap.CaptureResult, imgX, imgY float32) (im
 	}
 	logPerImgX := float64(capB.Dx()) / max(1.0, float64(imgB.Dx()))
 	logPerImgY := float64(capB.Dy()) / max(1.0, float64(imgB.Dy()))
-	screenX := capB.Min.X + int(math.Round(float64(imgX)*logPerImgX))
-	screenY := capB.Min.Y + int(math.Round(float64(imgY)*logPerImgY))
+	// 使用 Floor 将同一逻辑点覆盖的多个物理像素（如 Retina 2x 的 2k/2k+1）一致映射回该逻辑点，
+	// 避免窗口右/底最后 1 物理像素因 Round 进位到 Max 边界而漏选。
+	screenX := capB.Min.X + int(math.Floor(float64(imgX-float32(imgB.Min.X))*logPerImgX))
+	screenY := capB.Min.Y + int(math.Floor(float64(imgY-float32(imgB.Min.Y))*logPerImgY))
+	screenX = min(capB.Max.X-1, max(capB.Min.X, screenX))
+	screenY = min(capB.Max.Y-1, max(capB.Min.Y, screenY))
 	winRect, ok := screencap.PickWindowAt(res.Windows, screenX, screenY)
 	if !ok {
 		return image.Rectangle{}, false
@@ -237,10 +250,10 @@ func pickWindowRectInImage(res *screencap.CaptureResult, imgX, imgY float32) (im
 	imgPerLogX := float64(imgB.Dx()) / max(1.0, float64(capB.Dx()))
 	imgPerLogY := float64(imgB.Dy()) / max(1.0, float64(capB.Dy()))
 	mapped := image.Rect(
-		int(math.Round(float64(rel.Min.X)*imgPerLogX)),
-		int(math.Round(float64(rel.Min.Y)*imgPerLogY)),
-		int(math.Round(float64(rel.Max.X)*imgPerLogX)),
-		int(math.Round(float64(rel.Max.Y)*imgPerLogY)),
+		imgB.Min.X+int(math.Round(float64(rel.Min.X)*imgPerLogX)),
+		imgB.Min.Y+int(math.Round(float64(rel.Min.Y)*imgPerLogY)),
+		imgB.Min.X+int(math.Round(float64(rel.Max.X)*imgPerLogX)),
+		imgB.Min.Y+int(math.Round(float64(rel.Max.Y)*imgPerLogY)),
 	).Intersect(imgB)
 	if mapped.Empty() {
 		return image.Rectangle{}, false

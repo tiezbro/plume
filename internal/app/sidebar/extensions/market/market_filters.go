@@ -185,7 +185,7 @@ func buildOverflowShelvesButton(
 
 	btn := ui.ButtonBase().Key("market-f-more-"+string(tab)).Group().Style(
 		style.Height(theme.HeightForm), style.Padding(0, 14), style.Radius(16),
-		style.Cursor(style.CursorPointer), style.Background(style.Transparent),
+		style.Cursor(theme.ControlCursor()), style.Background(style.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) style.Attr {
 			return style.Of(
 				style.Hover(style.Background(cur.CardHover.Alpha(0.6))),
@@ -284,7 +284,7 @@ func buildFilterChip(key string, label func() string, icon *ui.SVG, activeFn fun
 	r := theme.Reader()
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		style.Height(theme.HeightForm), style.Padding(0, 14), style.Radius(16),
-		style.Cursor(style.CursorPointer), style.Background(style.Transparent),
+		style.Cursor(theme.ControlCursor()), style.Background(style.Transparent),
 		theme.StyleOf(r, func(cur theme.Palette) style.Attr {
 			return style.Of(
 				style.Hover(style.Background(cur.CardHover.Alpha(0.6))),

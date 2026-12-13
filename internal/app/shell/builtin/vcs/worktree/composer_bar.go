@@ -233,7 +233,7 @@ func (p *Plugin) buildCreateFailedChip(r ui.Reader[theme.Palette], slotKey, sid 
 	titleFn := wtLocFn(locales.Messages.WtFailedTitle)
 
 	btn := ui.ButtonBase().Key("wt-fail-chip-"+slotKey).Group().Style(
-		s.Height(24), s.Padding(0, 7), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Height(24), s.Padding(0, 7), s.Align(s.Center), s.NoShrink(true), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.Warning),
@@ -321,7 +321,7 @@ func (p *Plugin) buildWorktreeChip(r ui.Reader[theme.Palette], slotKey, sid, bra
 	warn := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning })
 
 	btn := ui.ButtonBase().Key("wt-chip-"+slotKey).Group().Style(
-		s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.MinWidth(0), s.Shrink(1), s.Cursor(s.CursorPointer),
+		s.Height(24), s.Padding(0, 8), s.Align(s.Center), s.MinWidth(0), s.Shrink(1), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RBtn), s.Background(s.Transparent), s.TextColor(cur.InkMuted),

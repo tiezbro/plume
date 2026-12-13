@@ -337,6 +337,8 @@ func (v *ctxPopoverView) renderMetricRowEl(
 	labelFn func(locales.Messages) string, tokensFn, totalFn func() int,
 	activeSig *ui.Signal[string], selfKey string, expandableFn func() bool,
 ) ui.Element {
+	controlCursor := theme.ControlCursor()
+
 	opAnim := anim.AnimateToOrJump(func() float32 {
 		act := activeSig.Get()
 		if act != "" && act != selfKey {
@@ -355,7 +357,7 @@ func (v *ctxPopoverView) renderMetricRowEl(
 		ui.LiveOpacity(opAnim),
 		s.Dynamic(func() s.Attr {
 			if expandableFn != nil && expandableFn() {
-				return s.Cursor(s.CursorPointer)
+				return s.Cursor(controlCursor())
 			}
 			return s.Attr{}
 		}),

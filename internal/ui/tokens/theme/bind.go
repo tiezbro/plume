@@ -48,6 +48,7 @@ type fontReaderProvider interface {
 type windowBinding struct {
 	palette ui.Reader[Palette]
 	font    ui.Reader[string]
+	pointer ui.Reader[bool]
 }
 
 var (
@@ -85,7 +86,10 @@ func Bind(r ui.Reader[Palette]) {
 	if c == nil || r == nil {
 		return
 	}
-	wb := windowBinding{palette: r}
+	boundMu.RLock()
+	wb := windowBindings[c]
+	boundMu.RUnlock()
+	wb.palette = r
 	if fp, ok := r.(fontReaderProvider); ok {
 		wb.font = fp.Font()
 	}
@@ -94,8 +98,13 @@ func Bind(r ui.Reader[Palette]) {
 	boundMu.Unlock()
 	ui.OnCleanup(func() {
 		boundMu.Lock()
-		if windowBindings[c].palette == r {
-			delete(windowBindings, c)
+		if wb := windowBindings[c]; wb.palette == r {
+			wb.palette, wb.font = nil, nil
+			if wb.pointer == nil {
+				delete(windowBindings, c)
+			} else {
+				windowBindings[c] = wb
+			}
 		}
 		boundMu.Unlock()
 	})
@@ -395,10 +404,11 @@ func HoverOf(r ui.Reader[Palette]) s.Attr {
 		r = Reader()
 	}
 	if sr, ok := r.(staticPaletteReader); ok {
-		return HoverAttr(sr.p.Animating)
+		return HoverAttr(sr.p.Animating || sr.p.Reduced)
 	}
 	return s.Dynamic(func() s.Attr {
-		return HoverAttr(r.Get().Animating)
+		cur := r.Get()
+		return HoverAttr(cur.Animating || cur.Reduced)
 	})
 }
 
@@ -408,10 +418,17 @@ func HoverWithOf(r ui.Reader[Palette], sp motion.Spec) s.Attr {
 		r = Reader()
 	}
 	if sr, ok := r.(staticPaletteReader); ok {
+		if sr.p.Reduced {
+			return ui.Animate(nil)
+		}
 		return HoverWithAttr(sp, sr.p.Animating)
 	}
 	return s.Dynamic(func() s.Attr {
-		return HoverWithAttr(sp, r.Get().Animating)
+		cur := r.Get()
+		if cur.Reduced {
+			return ui.Animate(nil)
+		}
+		return HoverWithAttr(sp, cur.Animating)
 	})
 }
 
@@ -452,4 +469,41 @@ func RepaintOnTheme(el ui.Element) {
 		return
 	}
 	RepaintOn(el, Reader())
+}
+
+// BindPointerCursor 将当前窗口的普通控件光标绑定到宿主偏好，保留链接、文本与拖拽等专用光标。
+func BindPointerCursor(enabled ui.Reader[bool]) {
+	c := ui.Current()
+	boundMu.Lock()
+	wb := windowBindings[c]
+	wb.pointer = enabled
+	windowBindings[c] = wb
+	boundMu.Unlock()
+	ui.OnCleanup(func() {
+		boundMu.Lock()
+		wb := windowBindings[c]
+		if wb.pointer == enabled {
+			wb.pointer = nil
+			if wb.palette == nil {
+				delete(windowBindings, c)
+			} else {
+				windowBindings[c] = wb
+			}
+		}
+		boundMu.Unlock()
+	})
+}
+
+// ControlCursor 返回当前窗口普通交互控件的响应式光标，未接入宿主偏好的独立组件沿用默认手型。
+func ControlCursor() func() s.CursorShape {
+	c := safeCurrentContext()
+	boundMu.RLock()
+	pointer := windowBindings[c].pointer
+	boundMu.RUnlock()
+	return func() s.CursorShape {
+		if pointer != nil && !pointer.Get() {
+			return s.CursorDefault
+		}
+		return s.CursorPointer
+	}
 }

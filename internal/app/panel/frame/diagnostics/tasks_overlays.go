@@ -195,7 +195,7 @@ func buildFullLogModal(st *statediag.JobsPanelState, host TasksHost, bridge *tas
 					layout.NativeScroll("diag-fulllog-scroll", st.FullLogScrollState(), layout.NativeScrollOptions{
 						AlwaysShowBar: true,
 						TopInset:      2,
-						BottomInset:   2,
+						BottomInset:   func() float32 { return 2 },
 					}, func() {
 						logState := ui.NewMemo(func() int {
 							_ = bridge.rev.Get()

@@ -213,7 +213,7 @@ func buildLegendToggle(key string, labelFn func() string, value string, colorFn 
 	r := theme.Reader()
 	attrs := []s.Attr{
 		s.Height(theme.HeightXS), s.Padding(0, theme.Space8), s.Gap(theme.Space6),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RSM),

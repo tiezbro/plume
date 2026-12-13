@@ -95,7 +95,7 @@ func buildScriptEditorDialog(st *statediag.ScriptsSettingsState, sig *stateSigna
 
 				layout.NativeScroll("scripts-editor-scroll", nil, layout.NativeScrollOptions{
 					TopInset:    4,
-					BottomInset: 4,
+					BottomInset: func() float32 { return 4 },
 				}, func() {
 					buildEditorFormFields(r, ed, es, ic)
 				})
@@ -127,6 +127,8 @@ func buildScriptEditorDialog(st *statediag.ScriptsSettingsState, sig *stateSigna
 }
 
 func buildEditorFormFields(r ui.Reader[theme.Palette], ed *statediag.ScriptEditorForm, es *editorSignals, ic Icons) {
+	controlCursor := theme.ControlCursor()
+
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -171,7 +173,7 @@ func buildEditorFormFields(r ui.Reader[theme.Palette], ed *statediag.ScriptEdito
 					isActive := func() bool { return es.icon.Get() == kind }
 					btn := ui.ButtonBase().Key("scripts-ed-icon-"+string(kind)).Style(
 						s.Height(theme.HeightMD), s.Padding(0, theme.Space10),
-						s.Cursor(s.CursorPointer), s.BorderWidth(1),
+						s.Cursor(controlCursor), s.BorderWidth(1),
 						theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 							return s.Of(
 								s.Radius(cur.RBtn), s.Background(cur.Card), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted),

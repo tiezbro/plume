@@ -230,6 +230,8 @@ func (ctrl *skinQuickPopoverCtrl) reconcileClosed(now time.Time) {
 }
 
 func (a *view) buildQuickPopoverHeader(pal ui.Reader[theme.Palette]) {
+	controlCursor := theme.ControlCursor()
+
 	ui.Row().Key("skin-quick-header").Style(
 		s.Width(s.Fill), s.Padding(8, 8, 8, 12), s.Align(s.Center), s.Gap(6),
 	).Children(func() {
@@ -244,7 +246,7 @@ func (a *view) buildQuickPopoverHeader(pal ui.Reader[theme.Palette]) {
 		)
 		moreBtn := ui.ButtonBase().Key("skin-quick-open-modal").Group().Style(
 			s.Height(24), s.Padding(0, 6), s.Radius(func() float32 { return pal.Get().RSM }),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 			s.Background(s.Transparent),
 			s.Dynamic(func() s.Attr {
 				cur := pal.Get()
@@ -305,7 +307,7 @@ func (a *view) buildQuickPopoverBody(pal ui.Reader[theme.Palette], scrollMaxH fl
 			}
 			layout.NativeScroll("skin-quick-scroll", kit.EnsureScroll(&st.QuickScroll), layout.NativeScrollOptions{
 				MaxHeight: scrollMaxH, Shrink: true, DisableBounce: true,
-				TopInset: 2, BottomInset: 2,
+				TopInset: 2, BottomInset: func() float32 { return 2 },
 			}, func() {
 				skins := st.View.Skins
 				ui.Column().Key("skin-quick-grid").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {

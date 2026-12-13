@@ -664,6 +664,8 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/theme",
     },
     "plume/internal/app/shell": {
+        "plume/internal/core/agent/runtime/mcp/store",
+        "plume/internal/core/agent/workflow",
         "plume/internal/app/chat/composer",
         "plume/internal/app/chat/filelink",
         "plume/internal/app/chat/markdown",
@@ -1331,6 +1333,7 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/theme",
     },
     "plume/internal/app/state": {
+        "plume/internal/core/agent/runtime/mcp/store",
         "plume/internal/app/state/anim",
         "plume/internal/app/state/diagnostics",
         "plume/internal/app/state/environment",
@@ -1725,6 +1728,7 @@ ALLOWED_MATRIX = {
     },
     "plume/internal/core/workspace/project/scripts": {
         "plume/internal/core/agent/runtime/bgjobs",
+        "plume/internal/infra/locales",
         "plume/internal/infra/storage/atomicfile",
     },
     "plume/internal/core/workspace/resources": {
@@ -1939,6 +1943,11 @@ ALLOWED_MATRIX = {
         f"{P}/uischema",
     },
     "plume/internal/plugin/runtime": {
+        "plume/internal/core/agent/runtime/mcp",
+        "plume/internal/core/agent/runtime/mcp/oauth",
+        "plume/internal/core/agent/runtime/mcp/store",
+        "plume/internal/core/agent/runtime/mcp/transport",
+        "plume/internal/infra/netguard",
         f"{P}/pluginapi",
         f"{P}/uischema",
         "plume/internal/core/agent",
@@ -1996,6 +2005,9 @@ ALLOWED_MATRIX = {
         "plume/internal/plugin/runtime/procstdio",
     },
     "plume/internal/plugin/runtime/mcpbridge": {
+        "plume/internal/core/agent/runtime/mcp/store",
+        "plume/internal/core/agent/runtime/mcp/transport",
+        "plume/internal/plugin/runtime/procstdio",
         f"{P}/pluginapi",
         "plume/internal/core/agent",
         "plume/internal/core/llm",
@@ -2023,6 +2035,7 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/theme",
     },
     "plume/internal/ui/atoms/display": {
+        "plume/internal/ui/atoms/edgefade",
         "plume/internal/ui/atoms/mascot",
         "plume/internal/ui/atoms/primitive",
         "plume/internal/ui/tokens/motion",
@@ -2060,6 +2073,7 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/engines/markdown/spans",
         "plume/internal/ui/engines/markdown/syntax",
         "plume/internal/ui/engines/markdown/tail",
+        "plume/internal/ui/tokens/theme",
     },
     "plume/internal/ui/engines/markdown/diagram": {
         "plume/internal/ui/tokens/theme",

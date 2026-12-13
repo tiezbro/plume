@@ -130,8 +130,25 @@ func OfferedServers(offers []ServerOffer, taken []ServerConfig, warn func(string
 func ReadPluginServers(plugins []PluginDir, taken []ServerConfig, states map[string]PluginServerState, warn func(string)) []ServerConfig {
 	var out []ServerConfig
 	for _, pl := range plugins {
-		raw, err := os.ReadFile(filepath.Join(pl.Dir, ".mcp.json"))
+		configPath := filepath.Join(pl.Dir, ".mcp.json")
+		info, err := os.Lstat(configPath)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) && warn != nil {
+				warn(fmt.Sprintf("插件 %s 的 MCP 配置不可读", pl.Name))
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || info.Size() > 256*1024 {
+			if warn != nil {
+				warn(fmt.Sprintf("插件 %s 的 MCP 配置不是大小受限的普通文件", pl.Name))
+			}
+			continue
+		}
+		raw, err := os.ReadFile(configPath)
+		if err != nil {
+			if warn != nil {
+				warn(fmt.Sprintf("插件 %s 的 MCP 配置读取失败", pl.Name))
+			}
 			continue
 		}
 		var doc map[string]any
@@ -148,10 +165,7 @@ func ReadPluginServers(plugins []PluginDir, taken []ServerConfig, states map[str
 			}
 			continue
 		}
-		label := readPluginDisplayName(pl.Dir)
-		if label == "" {
-			label = pl.Name
-		}
+		label := pl.Name
 		names := make([]string, 0, len(mcpServers))
 		for name := range mcpServers {
 			names = append(names, name)
@@ -179,6 +193,8 @@ func ReadPluginServers(plugins []PluginDir, taken []ServerConfig, states map[str
 				}
 				continue
 			}
+			srv.Plugin = pl.Name
+			srv.Variables = PlaceholdersOf(srv)
 			if st, exists := states[id]; exists {
 				if st.Enabled != nil {
 					srv.Enabled = *st.Enabled
@@ -263,22 +279,6 @@ func CanFillVars(s ServerConfig) bool {
 	return s.ManagedBy != ManagedByExternal
 }
 
-func readPluginDisplayName(dir string) string {
-	raw, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	if err != nil {
-		return ""
-	}
-	var manifest struct {
-		Plume struct {
-			DisplayName string `json:"displayName"`
-		} `json:"plume"`
-	}
-	if json.Unmarshal(raw, &manifest) != nil {
-		return ""
-	}
-	return strings.TrimSpace(manifest.Plume.DisplayName)
-}
-
 func hasNameOrIDConflict(srv ServerConfig, groups ...[]ServerConfig) bool {
 	low := strings.ToLower(strings.TrimSpace(srv.Name))
 	for _, list := range groups {
@@ -289,4 +289,26 @@ func hasNameOrIDConflict(srv ServerConfig, groups ...[]ServerConfig) bool {
 		}
 	}
 	return false
+}
+
+// MergePluginServers 将动态插件连接器按用户优先的冲突规则合并，并叠加独立开关和变量。
+func MergePluginServers(servers, taken []ServerConfig, states map[string]PluginServerState) []ServerConfig {
+	var out []ServerConfig
+	for _, config := range servers {
+		if hasNameOrIDConflict(config, taken, out) {
+			continue
+		}
+		config.Variables = PlaceholdersOf(config)
+		if state, ok := states[config.ID]; ok {
+			if state.Enabled != nil {
+				config.Enabled = *state.Enabled
+			}
+			if config.Env == nil {
+				config.Env = make(map[string]string)
+			}
+			maps.Copy(config.Env, state.Env)
+		}
+		out = append(out, config)
+	}
+	return out
 }

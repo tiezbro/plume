@@ -339,6 +339,8 @@ func (a *view) buildSessionWindowOverlays(cp *state.ChatPane) {
 }
 
 func (v *ctxPopoverView) renderMemoryFilesSegment(tokensFn, totalFn func() int) {
+	controlCursor := theme.ControlCursor()
+
 	hasFiles := func() bool { return len(v.usage.Get().info.MemoryFiles) > 0 }
 	row := v.renderMetricRowEl("ctx-seg-memoryFiles", ctxSwatchSquare,
 		func(cur theme.Palette) s.Color { return kit.ContextSegmentColor("memoryFiles", cur) },
@@ -363,7 +365,7 @@ func (v *ctxPopoverView) renderMemoryFilesSegment(tokensFn, totalFn func() int) 
 		ui.Column().Key("ctx-mem-files").Style(s.Width(s.Fill), s.Padding(2, 2, 4, 22), s.Gap(2)).Children(func() {
 			ui.For(pathsMemo, func(p string) string { return p }, func(filePath string) {
 				fRow := ui.Row().Key("ctx-mf-"+filePath).Style(
-					s.Width(s.Fill), s.Padding(3, 6), s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(s.CursorPointer),
+					s.Width(s.Fill), s.Padding(3, 6), s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(controlCursor),
 					theme.StyleOf(v.r, func(cur theme.Palette) s.Attr {
 						return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 					}),

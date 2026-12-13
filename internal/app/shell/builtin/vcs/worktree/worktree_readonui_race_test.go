@@ -91,7 +91,7 @@ func TestPrepareAndRestoreWorktree_TimeoutNeverSilentlySkips(t *testing.T) {
 	}
 	plNoSnap := New(aNoSnap, nil)
 	plNoSnap.enabled.Store(true)
-	cwd, err := plNoSnap.PrepareSessionWorktreeBeforeSend("sess-timeout-1", "p-unknown", repo)
+	cwd, err := plNoSnap.PrepareSessionWorktreeBeforeSend(t.Context(), "sess-timeout-1", "p-unknown", repo)
 	if err == nil || cwd != "" {
 		t.Fatalf("无项目快照且 readOnUI 失败时绝不得静默返回 nil：cwd=%q err=%v", cwd, err)
 	}
@@ -122,7 +122,7 @@ func TestPrepareAndRestoreWorktree_TimeoutNeverSilentlySkips(t *testing.T) {
 	}
 	plSnap.SetWorktreePickForProject("p1", true)
 	uiBlocked = true
-	wtCWD, err := plSnap.PrepareSessionWorktreeBeforeSend("sess-snap-ok", "p1", repo)
+	wtCWD, err := plSnap.PrepareSessionWorktreeBeforeSend(t.Context(), "sess-snap-ok", "p1", repo)
 	if err != nil || wtCWD == "" || wtCWD == repo {
 		t.Fatalf("已有主线程同步项目开关快照时，即使 UI 阻塞超时也应完成建树：cwd=%q err=%v", wtCWD, err)
 	}
@@ -143,7 +143,7 @@ func TestPrepareAndRestoreWorktree_TimeoutNeverSilentlySkips(t *testing.T) {
 	plRestore := New(aRestore, nil)
 	plRestore.engine = plSnap.engine
 	plRestore.enabled.Store(true)
-	if _, err := plRestore.RestoreSessionWorktreeIfNeeded("sess-snap-ok"); err == nil {
+	if _, err := plRestore.RestoreSessionWorktreeIfNeeded(t.Context(), "sess-snap-ok"); err == nil {
 		t.Fatal("RestoreSessionWorktreeIfNeeded 在 readOnUI 返回 !ok 时必须返回错误而不继续")
 	}
 

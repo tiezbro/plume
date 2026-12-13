@@ -114,6 +114,15 @@ type mdTableGridCtx struct {
 	overflowMemo *ui.Memo[bool]
 }
 
+// wrappedMinWidth 同时约束单元格与滚动内容的最小宽度，末列为折行开关预留空间。
+func (ctx mdTableGridCtx) wrappedMinWidth(index int, natural float32) float32 {
+	width := min(float32(84), natural)
+	if index == len(ctx.aligns)-1 {
+		width = max(width, ctx.padX+44+12)
+	}
+	return width
+}
+
 func buildMarkdownTableGrid(ctx mdTableGridCtx, hscroll *ui.ScrollState, headRowSize *ui.Reader[ui.Size]) {
 	cols := len(ctx.aligns)
 	sc := ui.ScrollView().Key("mdtbl-sc-"+ctx.tableKey).Style(
@@ -126,7 +135,16 @@ func buildMarkdownTableGrid(ctx mdTableGridCtx, hscroll *ui.ScrollState, headRow
 			s.Dynamic(func() s.Attr {
 				if ctx.wrappedSig.Get() || !ctx.overflowMemo.Get() {
 					if aw := ctx.availWMemo.Get(); aw > 0 {
-						return s.Of(s.Width(s.Px(aw)), s.NoShrink(true))
+						width := aw
+						if ctx.wrappedSig.Get() {
+							minWidth := float32(0)
+							for i, col := range ctx.colAnims {
+								minWidth += ctx.wrappedMinWidth(i, col.Get())
+							}
+							// ScrollView 以直接子元素布局宽计算滚动上限，必须把折行列最小总宽计入 grid。
+							width = max(width, minWidth)
+						}
+						return s.Of(s.Width(s.Px(width)), s.NoShrink(true))
 					}
 					return s.Width(s.Fill)
 				}
@@ -195,10 +213,7 @@ func buildMarkdownTableCell(ctx mdTableGridCtx, rd tableRowData, colIdx, cols in
 		}
 		switch {
 		case wrapCells:
-			minW := min(float32(84), colW)
-			if colIdx == cols-1 {
-				minW = max(minW, ctx.padX+44+12)
-			}
+			minW := ctx.wrappedMinWidth(colIdx, colW)
 			return s.Of(base, s.Basis(minW), s.Grow(max(float32(1), colW)), s.MinWidth(minW))
 		case fillParent:
 			return s.Of(base, s.Basis(colW), s.MinWidth(colW), s.Grow(max(float32(1), colW)))

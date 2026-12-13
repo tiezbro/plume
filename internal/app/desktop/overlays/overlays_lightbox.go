@@ -24,7 +24,7 @@ var (
 	lbWhite       = s.RGB(255, 255, 255)
 	lbIconBtnAttr = s.Of(
 		s.Width(30), s.Height(30), s.Radius(15), s.Align(s.Center), s.Justify(s.Center),
-		s.Cursor(s.CursorPointer), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.16))),
+		s.Cursor(theme.ControlCursor()), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.16))),
 	)
 )
 

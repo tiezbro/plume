@@ -5724,6 +5724,18 @@
   "browserSettingsChromeSyncUnsupported": "Chrome 登录态同步仅在 macOS 上可用。",
   "browserSettingsChromeFdaNeeded": "需要授予 macOS「完全磁盘访问权限」以读取 Chrome Cookies。",
   "browserSettingsChromeFdaGuide": "前往系统设置授权",
+  "browserSettingsChromeConfirm": "允许 Plume 同步 Chrome 登录状态吗？内置浏览器将能以你的身份访问已登录网站。macOS 可能会请求授权。",
+  "browserSettingsChromeAllow": "允许同步",
+  "browserSettingsChromePaused": "同步已暂停。请检查访问权限后手动重试。",
+  "browserSettingsChromeCount": "已同步 {count} 项",
+  "@browserSettingsChromeCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "browserSettingsChromeCleanupFailed": "清理未完成，请重试。",
   "browserSettingsChromeSyncNow": "立即同步",
   "browserSettingsClearDataBtn": "清除内置浏览器站点数据",
   "browserSettingsClearDataConfirmTitle": "清除内置浏览器数据？",
@@ -7257,6 +7269,22 @@
       }
     }
   },
+  "sessionStewardActiveNotice": "此会话由 {name} 代管",
+  "@sessionStewardActiveNotice": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "stewardRelaySource": "由 {name} 转话，来源未经本机用户核实",
+  "@stewardRelaySource": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "stewardStopButton": "停止代管",
   "sidxWebTitle": "网页搜索",
   "sidxWebSubtitle": "让 Agent 免费联网检索最新资料：默认通过内置浏览器搜必应，也可按需配置高速 API 搜索源。",
@@ -7848,6 +7876,36 @@
   "scriptsBadgeStopOnArchive": "归档时停止",
   "scriptsBadgePreview": "自动预览",
   "scriptsBadgeDev": "dev",
+  "scriptsSetupMissingCode": "工作树初始化脚本「{name}」未返回退出码，已停止发送。",
+  "@scriptsSetupMissingCode": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "scriptsSetupExitError": "工作树初始化脚本「{name}」退出码为 {code}，已停止发送。",
+  "@scriptsSetupExitError": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "scriptsSetupFailed": "工作树初始化脚本「{name}」失败，已停止发送。{reason}",
+  "@scriptsSetupFailed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
   "scriptsSetupRunning": "正在运行工作树初始化脚本「{name}」…",
   "@scriptsSetupRunning": {
     "placeholders": {

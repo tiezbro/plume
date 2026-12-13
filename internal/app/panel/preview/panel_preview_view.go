@@ -321,7 +321,7 @@ func (a *view) renderPreviewEditor(tab *state.PanelTab, st *state.PreviewPanelSt
 	})
 
 	if !isLargeSoftWrapPreview(st) {
-		kit.EditorView(mountedEd).Key(key).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Ref(&tab.Handle)
+		kit.EditorViewWithRef(mountedEd, &tab.Handle).Key(key).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 		return
 	}
 	// 大软换行代码/文本文件在分屏拖拽期间冻结排版宽度并由外层实时裁切，松手后一次性重排。
@@ -334,7 +334,7 @@ func (a *view) renderPreviewEditor(tab *state.PanelTab, st *state.PreviewPanelSt
 		}
 	})
 	clip.Children(func() {
-		kit.EditorView(mountedEd).Key(key).Style(s.Height(s.Fill), s.Dynamic(func() s.Attr {
+		kit.EditorViewWithRef(mountedEd, &tab.Handle).Key(key).Style(s.Height(s.Fill), s.Dynamic(func() s.Attr {
 			if a.Panels.PanelResizer.IsDragging() || a.SidebarResizer.IsDragging() {
 				w := lastStableW
 				if w <= 0 {
@@ -345,7 +345,7 @@ func (a *view) renderPreviewEditor(tab *state.PanelTab, st *state.PreviewPanelSt
 				}
 			}
 			return s.Of(s.Grow(1), s.MinWidth(0))
-		})).Ref(&tab.Handle)
+		}))
 	})
 }
 

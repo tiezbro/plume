@@ -37,6 +37,8 @@ type Options struct {
 	OnServerStopped func(workspaceRoot string, lang Language, reason string)
 	// OnError 接收后台停机或回收过程中的异步清理错误，避免静默吞错。
 	OnError func(err error)
+	// TypeScriptNodeResolver 为随包 TypeScript 服务解析经校验的托管 Node。
+	TypeScriptNodeResolver func(context.Context) (string, error)
 }
 
 // ServerStatus 描述进程池中单个语言服务器的只读运行快照。
@@ -139,6 +141,15 @@ func (m *Manager) acquireWithPolicy(ctx context.Context, workspaceRoot string, l
 		return m.waitForClient(ctx, key, cli)
 	}
 	spec, err := ResolveServerSpecWithOptions(canon, lang, m.opts.ServerOverrides, m.opts.EnvFunc, m.opts.LookPath, allowProjectBinaries)
+	_, overridden := m.opts.ServerOverrides[lang]
+	if errors.Is(err, ErrServerNotFound) && lang == LangTypeScript && !overridden {
+		m.mu.Lock()
+		resolveNode := m.opts.TypeScriptNodeResolver
+		m.mu.Unlock()
+		if resolveNode != nil {
+			spec, err = bundledTypeScriptSpec(ctx, resolveNode)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -319,4 +330,11 @@ func (m *Manager) shutdownClients(clients []*Client, reason string) error {
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// SetTypeScriptNodeResolver 在宿主插件运行时装配后接入同一份托管 Node，供随包 JS/TS 语言服务使用。
+func (m *Manager) SetTypeScriptNodeResolver(resolve func(context.Context) (string, error)) {
+	m.mu.Lock()
+	m.opts.TypeScriptNodeResolver = resolve
+	m.mu.Unlock()
 }

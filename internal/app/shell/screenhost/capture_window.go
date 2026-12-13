@@ -16,6 +16,7 @@ import (
 	"plume/internal/infra/platform/screencap"
 	"plume/internal/plugin/runtime/capext"
 	eng "plume/internal/ui/engines/annotate"
+	"plume/internal/ui/tokens/theme"
 )
 
 type capturePhase uint8
@@ -252,15 +253,12 @@ func (s *Service) openCaptureOverlayWindow(sess *captureSession) {
 	seedInitialHover(sess, sess.res, bounds)
 	winW := max(320, bounds.Dx())
 	winH := max(240, bounds.Dy())
-	initX, initY := bounds.Min.X, bounds.Min.Y
-	if initX == 0 && initY == 0 {
-		// 规避 MyGo X==0 && Y==0 自动 Center:true 导致多屏或带菜单栏屏幕错位。
-		initX = 1
-	}
+	pos := mygo.Point{X: bounds.Min.X, Y: bounds.Min.Y}
 	opts := mygo.WindowOptions{
 		Title:         "Plume Screen Capture",
-		X:             initX,
-		Y:             initY,
+		X:             pos.X,
+		Y:             pos.Y,
+		Position:      &pos,
 		Width:         winW,
 		Height:        winH,
 		Hidden:        true,
@@ -272,7 +270,12 @@ func (s *Service) openCaptureOverlayWindow(sess *captureSession) {
 		DisableMove:   true,
 		DisableShadow: true,
 		SkipTaskbar:   true,
-		Content:       ui.View(func() { s.buildCaptureOverlayView(sess) }),
+		Content: ui.View(func() {
+			if s.cfg.UsePointerCursor != nil {
+				theme.BindPointerCursor(ui.NewMemo(s.cfg.UsePointerCursor))
+			}
+			s.buildCaptureOverlayView(sess)
+		}),
 	}
 	s.activeCapture.Store(sess)
 

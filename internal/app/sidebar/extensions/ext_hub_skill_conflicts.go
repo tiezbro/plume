@@ -94,6 +94,8 @@ func buildSkillConflictsSection(
 	st *stateext.HubState, sig *extmarket.HubSignals, host HubHost,
 	conflicts []skills.ConflictGroup, ic Icons,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	openFn := sig.ConflictsOpen.Get
@@ -109,7 +111,7 @@ func buildSkillConflictsSection(
 		drawDashedBorder(painter, rect, cur.Line.Alpha(theme.Lerp(0.85, 0.95, cur.DarkMix)), 6, 4, 1)
 	})
 	box.Children(func() {
-		headBtn := ui.ButtonBase().Key("ext-skill-conflicts-head").Style(s.Width(s.Fill), s.Height(38), s.Cursor(s.CursorPointer)).Label(locales.ExtConflictSection)
+		headBtn := ui.ButtonBase().Key("ext-skill-conflicts-head").Style(s.Width(s.Fill), s.Height(38), s.Cursor(controlCursor)).Label(locales.ExtConflictSection)
 		headBtn.OnClick(func() {
 			if st.DiffConflict != nil {
 				st.CloseConflictDiff()

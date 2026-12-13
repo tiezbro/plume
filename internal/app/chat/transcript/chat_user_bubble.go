@@ -115,6 +115,9 @@ func (a *view) buildUserBubbleFor(
 				return
 			}
 			messages := ui.Untrack(readMsgs)
+			if m.FromPlugin != "" {
+				ui.Text(func() string { return readMsgs().StewardRelaySource(m.FromPlugin) }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
+			}
 			bubble := kit.ResolveSentBubble(m.Text, m.DisplayText, m.Images, m.FileRefs, messages)
 			lbImages := make([]state.LightboxImage, 0, len(m.Images))
 			for _, image := range m.Images {
@@ -141,6 +144,8 @@ func (a *view) buildUserBubbleImagesFor(
 	readMsgs func() locales.Messages,
 	pal ui.Reader[theme.Palette],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	if len(m.Images) == 0 {
 		return
 	}
@@ -164,7 +169,7 @@ func (a *view) buildUserBubbleImagesFor(
 			hovered := ui.NewSignal(false)
 			tile := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("uimg-%d-%d", m.Id, idx))).Ref(&tileEl).Style(
 				s.Width(80), s.Height(80), s.BorderWidth(1), s.Overflow(s.Clip),
-				s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(controlCursor), s.Align(s.Center), s.Justify(s.Center),
 				s.Opacity(func() float32 {
 					if anim.LightboxOwnsSource(c, img.Path) {
 						return 0
@@ -222,6 +227,8 @@ func (a *view) buildUserBubbleBodyFor(
 	pal ui.Reader[theme.Palette],
 	chipCopyMap map[ui.Element]map[int]string,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	spoken := bubble.Spoken
 	if strings.TrimSpace(spoken) == "" {
 		return
@@ -327,7 +334,7 @@ func (a *view) buildUserBubbleBodyFor(
 			}
 			btn := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("ubfold-%d", m.Id))).Style(
 				s.AlignSelf(s.Start), s.Margin(6, 0, 0, -6), s.Height(22), s.Padding(0, 6),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), theme.HoverOf(pal),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					bg := s.Transparent
 					if btnHovered.Get() {

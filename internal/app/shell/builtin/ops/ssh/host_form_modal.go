@@ -83,6 +83,8 @@ func (p *Plugin) buildSidebarHostRow(
 	kp, hostID string,
 	snapMemo *ui.Memo[*sidebarHostsSnap],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	rowKey := kp + "ssh-host-row-" + hostID
@@ -123,7 +125,7 @@ func (p *Plugin) buildSidebarHostRow(
 
 	shell.Children(func() {
 		mainBtn := ui.ButtonBase().Key(rowKey+"-btn").Style(
-			s.Width(s.Fill), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Cursor(controlCursor),
 			s.Dynamic(func() s.Attr {
 				cur := r.Get()
 				rightPad := float32(8)

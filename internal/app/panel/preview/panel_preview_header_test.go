@@ -129,8 +129,10 @@ func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
 	}
 
 	var opened []string
+	var revealed string
 	app := &state.App{
 		Host: state.HostBridgeState{
+			RevealPathFn: func(path string) { revealed = path },
 			OpenPathFn: func(path string) error {
 				opened = append(opened, path)
 				return nil
@@ -145,10 +147,31 @@ func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
 	if got := v.previewExternalOpenTooltip(m, state.PreviewCode); got != m.PreviewOpenDefault() {
 		t.Fatalf("reveal 偏好下打开按钮 Tooltip 应为默认应用，got=%q", got)
 	}
-	v.openPreviewExternally(&state.PreviewPanelState{Path: "/tmp/a.jpg", Mode: state.PreviewImage})
-	v.openPreviewExternally(&state.PreviewPanelState{Path: "/tmp/b.go", Mode: state.PreviewCode})
-	if len(opened) != 2 || opened[0] != "/tmp/a.jpg" || opened[1] != "/tmp/b.go" {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, source := filepath.Join(dir, "a.jpg"), filepath.Join(dir, "b.go")
+	for _, path := range []string{image, source} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v.openPreviewExternally(&state.PreviewPanelState{Path: image, Mode: state.PreviewImage})
+	v.openPreviewExternally(&state.PreviewPanelState{Path: source, Mode: state.PreviewCode})
+	if len(opened) != 2 || opened[0] != image || opened[1] != source {
 		t.Fatalf("默认打开钩子调用记录不符预期：%v", opened)
+	}
+	script := filepath.Join(dir, "task.sh")
+	if err := os.WriteFile(script, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v.openPreviewExternally(&state.PreviewPanelState{Path: script, Mode: state.PreviewCode})
+	if len(opened) != 2 {
+		t.Fatalf("脚本被传给默认应用：%v", opened)
+	}
+	if revealed != script {
+		t.Fatalf("应在文件管理器定位脚本，实际为 %q", revealed)
 	}
 }
 

@@ -22,6 +22,8 @@ func (a *view) buildProviderModelRow(
 	topDivider, managed bool,
 	m locales.Messages,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	st := a.models
 	fullID := prov.ID + "/" + mod.ModelID
 	activeModel, hasActive := a.activeModel()
@@ -74,7 +76,7 @@ func (a *view) buildProviderModelRow(
 			}
 			disabled := managed && !prov.Enabled
 			if !disabled {
-				mainAttrs = append(mainAttrs, s.Cursor(s.CursorPointer))
+				mainAttrs = append(mainAttrs, s.Cursor(controlCursor))
 			}
 			mainBtn := ui.ButtonBase().Key(rowKey + "-main").Style(mainAttrs...).
 				Disabled(disabled).Label(rowLabel).Tooltip(mod.ModelID)

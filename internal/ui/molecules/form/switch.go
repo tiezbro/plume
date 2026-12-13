@@ -32,7 +32,7 @@ func SwitchDisabled[L ui.StringValue](key string, label L, checked *ui.Signal[bo
 	sw := ui.SwitchBase(checked).Key(key).Style(
 		s.Width(38), s.Height(22),
 		s.Radius(11),
-		s.Cursor(s.CursorPointer),
+		s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Background(cur.Line),

@@ -49,6 +49,7 @@ type Config struct {
 	LifeCtx             func() context.Context
 	PostUI              func(fn func())
 	ReduceMotion        func() bool
+	UsePointerCursor    func() bool
 	SaveMedia           func(ctx context.Context, mime string, data []byte) (string, error)
 	ReadMedia           func(ctx context.Context, mediaRef string) (string, []byte, error)
 	WriteClipboardText  func(text string)

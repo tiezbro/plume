@@ -197,6 +197,8 @@ func (p *Plugin) revealCardImageInFileManager(rec domain.Record) {
 }
 
 func buildCardHoverActionBar(m locales.Messages, rec domain.Record, onEdit, onDownload func()) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	ui.Row().Key("imggen-hover-acts-"+rec.ID).Style(
@@ -208,7 +210,7 @@ func buildCardHoverActionBar(m locales.Messages, rec domain.Record, onEdit, onDo
 			Label(editLbl).
 			Style(
 				s.Height(32), s.Padding(0, 12),
-				s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Cursor(controlCursor),
 				s.Background(s.RGBA(0, 0, 0, 0.42)),
 				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.58))),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),
@@ -230,7 +232,7 @@ func buildCardHoverActionBar(m locales.Messages, rec domain.Record, onEdit, onDo
 			Label(dlLbl).Tooltip(dlLbl).
 			Style(
 				s.Width(32), s.Height(32),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 				s.Background(s.RGBA(0, 0, 0, 0.42)),
 				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.58))),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) }),

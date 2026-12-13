@@ -359,7 +359,7 @@ func OpenPathInEditor(ed DetectedEditor, absPath string, line int) error {
 	if runtime.GOOS == "darwin" && ed.AppName != "" {
 		return startDetachedCommand(exec.Command("open", "-a", ed.AppName, absPath))
 	}
-	return mygo.Shell.OpenPath(absPath)
+	return exec.ErrNotFound
 }
 
 // DetectDefaultBrowserName 返回已缓存的系统默认浏览器展示名。

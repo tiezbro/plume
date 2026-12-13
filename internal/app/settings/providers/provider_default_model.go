@@ -80,7 +80,7 @@ func (a *view) buildProviderTestButton(
 		tickSig := a.Settings.SettingsModels.EnsureTestElapsedTick()
 		btn := ui.ButtonBase().Key(key).Style(
 			s.Height(theme.HeightForm), s.Padding(0, theme.Space12),
-			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RBtn), s.Background(cur.Accent.Alpha(0.08)), s.BorderColor(cur.Accent.Alpha(0.35)),
@@ -122,7 +122,7 @@ func (a *view) buildProviderTestButton(
 		}
 		btn := ui.ButtonBase().Key(key).Style(
 			s.Height(theme.HeightForm), s.Padding(0, theme.Space12),
-			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), s.BorderWidth(1),
+			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RBtn), s.Background(cur.Ok.Alpha(0.10)), s.BorderColor(cur.Ok.Alpha(0.35)),
@@ -234,7 +234,7 @@ func (a *view) buildModelTestButton(
 	r := theme.Reader()
 	btn := ui.ButtonBase().Key(key).Style(
 		s.Width(theme.HeightCompact), s.Height(theme.HeightCompact),
-		s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RSM), s.Background(cur.Accent.Alpha(0.08)),

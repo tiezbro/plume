@@ -61,6 +61,8 @@ func collabStatusColor(status string, p theme.Palette) s.Color {
 
 // BuildPeerLetterRow 渲染可折叠的「来自 X」跨会话来信行，支持展开阅读全文与行尾 ArrowUpRight 跳转来源会话。
 func BuildPeerLetterRow(_ locales.Messages, spec PeerLetterSpec) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	readRed := reducedReader(nil, pal, spec.Reduced)
 	rawFrom := strings.TrimSpace(spec.FromLabel)
@@ -126,7 +128,7 @@ func BuildPeerLetterRow(_ locales.Messages, spec PeerLetterSpec) {
 				}),
 			}
 			if hasBody {
-				attrs = append(attrs, s.Cursor(s.CursorPointer))
+				attrs = append(attrs, s.Cursor(controlCursor))
 			}
 			toggle := ui.ButtonBase().Key(rowKey + "-toggle").Style(attrs...).
 				Label(headlineFn).Expanded(openSig).Disabled(!hasBody).DimDisabled(false)

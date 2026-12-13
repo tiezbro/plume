@@ -94,7 +94,7 @@ func (p *Plugin) buildNewHostCapsule(m locales.Messages, kp string) {
 	r := theme.Reader()
 	addLbl := func() string { return liveMessages(c, m).SshHostsAdd() }
 	row := ui.ButtonBase().Key(kp+"ssh-add-host-btn").Group().Style(
-		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Cursor(theme.ControlCursor()),
 		s.Dynamic(func() s.Attr {
 			cur := r.Get()
 			baseBg := cur.Ink.Alpha(theme.Lerp(0.045, 0.06, cur.DarkMix))
@@ -214,7 +214,7 @@ func (p *Plugin) buildSidebarOpsBar(m locales.Messages, kp string) {
 func (p *Plugin) buildSidebarOpsButton(key string, labelFn func() string, icon *ui.SVG, onClick func()) {
 	r := theme.Reader()
 	btn := ui.ButtonBase().Key(key).Group().Style(
-		s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Cursor(s.CursorPointer),
+		s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Cursor(theme.ControlCursor()),
 		s.Dynamic(func() s.Attr {
 			cur := r.Get()
 			return s.Of(

@@ -36,6 +36,8 @@ func Segmented(key string, selected *ui.Signal[int], labels []string, compact bo
 // 自带单选组无障碍（RoleRadioGroup/RoleRadio）、方向键/Home/End 键盘导航与 NewSelector 精准响应；
 // 液态指示块通过 motion.EdgeTrack 在 Draw 阶段基于无 Pose 布局相对坐标按 painter.Now() 推进，免疫离屏 Effect/Cache 与外层缩放偏移。
 func SegmentedOptions(key string, selected *ui.Signal[int], opts []SegmentedOption, compact bool, onChange ...func(int)) ui.Element {
+	controlCursor := theme.ControlCursor()
+
 	n := len(opts)
 	if n == 0 {
 		return ui.Element{}
@@ -99,7 +101,7 @@ func SegmentedOptions(key string, selected *ui.Signal[int], opts []SegmentedOpti
 			seg := parts.Segment().Key(fmt.Sprintf("%s-opt-%d", key, idx)).Group().Style(
 				s.Height(cellH), s.Padding(0, cellPadX),
 				s.Align(s.Center), s.Justify(s.Center),
-				s.Cursor(s.CursorPointer),
+				s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					return s.Of(
 						s.Radius(railRadius(cur)),

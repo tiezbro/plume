@@ -104,7 +104,7 @@ func (p *Plugin) BuildRailPage(m locales.Messages, pageID string, width, _ float
 	).Children(func() {
 		layout.NativeScroll("scheduled-page-scroll", kit.EnsureScroll(&p.pageScroll), layout.NativeScrollOptions{
 			TopInset:    6,
-			BottomInset: 6,
+			BottomInset: func() float32 { return 6 },
 		}, func() {
 			ui.Column().Key("scheduled-page-center").Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Column().Key("scheduled-page-content").Style(
@@ -201,7 +201,7 @@ func buildHeaderAddButton(r ui.Reader[theme.Palette], readText func() uiText, on
 	btn := ui.ButtonBase().Key("scheduled-new-task-btn").Group().Style(
 		s.Width(26), s.Height(26),
 		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		s.Cursor(s.CursorPointer),
+		s.Cursor(theme.ControlCursor()),
 		s.Background(s.Transparent), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(

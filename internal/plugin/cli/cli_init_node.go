@@ -133,37 +133,8 @@ func renderNodePackageJSON(baseSlug string) string {
 }
 
 func renderNodeSourceTS(pluginID string) string {
-	return fmt.Sprintf(`import { pathToFileURL } from "node:url";
-import { definePlugin, PluginError } from "@plumeai/plugin-sdk";
-
-const plugin = definePlugin({
-  id: %q,
-  version: "0.1.0",
-  setup(ctx) {
-    ctx.tool<{ message?: string }>("ping", {
-      async run(input) {
-        if (input.message !== undefined && typeof input.message !== "string") {
-          throw new PluginError("invalid_argument", "message must be a string");
-        }
-        const reply = "pong:" + (input.message ?? "");
-        return { content: reply, output: { reply } };
-      },
-    });
-
-    ctx.onUIRPC("ping", async (args) => ({
-      ok: true,
-      pluginId: %q,
-      echo: args ?? null,
-    }));
-  },
-});
-
-export default plugin;
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  void plugin.run();
-}
-`, pluginID, pluginID)
+	// 零依赖脚手架的源码与初始产物共用协议实现，首次 build 即可编译，避免两份入口行为漂移。
+	return renderNodeDistEntry(pluginID)
 }
 
 func renderNodeDistEntry(pluginID string) string {

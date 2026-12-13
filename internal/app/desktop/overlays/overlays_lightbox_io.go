@@ -178,6 +178,8 @@ func (a *view) openContentImagesLightboxFor(paneID string, imgs []llm.Content, i
 }
 
 func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()) {
+	controlCursor := theme.ControlCursor()
+
 	r, c := ctrl.r, ctrl.c
 	curMsg := func() locales.Messages { return locales.In(ui.Untrack(c.Locale)) }
 	locStr := func(fn func(locales.Messages) string) func() string {
@@ -244,7 +246,7 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 		glassIconBtn("lightbox-zoom-out", icons.ZoomOut, locales.Messages.LightboxZoomOutLabel, locales.Messages.LightboxZoomOutTooltip, theme.TooltipTop, zoomOut)
 		pctBtn := ui.ButtonBase().Key("lightbox-zoom-pct").Style(
 			s.Height(28), s.Padding(0, 8), s.Radius(14), s.Align(s.Center), s.Justify(s.Center),
-			s.Cursor(s.CursorPointer), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))), hoverAttr,
+			s.Cursor(controlCursor), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.14))), hoverAttr,
 		).Label(locStr(locales.Messages.LightboxZoomResetLabel))
 		theme.AttachTooltip(pctBtn, locStr(locales.Messages.LightboxZoomResetTooltip), theme.TooltipTop)
 		pctBtn.Children(func() {
@@ -268,6 +270,8 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 }
 
 func (a *view) buildLightboxPager(ctrl *lightboxModalCtrl, chromeMotionAttr s.Attr) {
+	controlCursor := theme.ControlCursor()
+
 	pagerWrap := ui.Row().Key("lightbox-pager-wrap").Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(22), s.Justify(s.Center), chromeMotionAttr,
 	).PassThrough(true)
@@ -290,7 +294,7 @@ func (a *view) buildLightboxPager(ctrl *lightboxModalCtrl, chromeMotionAttr s.At
 		btn := ui.ButtonBase().Key(key).Style(
 			s.Position(s.Absolute), sideAttr, s.Top(navTopFn), s.Width(36), s.Height(36), s.Radius(18),
 			s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder),
-			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24))),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.24))),
 			chromeMotionAttr,
 		).Group().Label(labelFn)
 		btn.Children(func() { kit.AnimatedIconGroup(key+"-ic", ic, 18, lbWhite) })

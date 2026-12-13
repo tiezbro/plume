@@ -28,6 +28,8 @@ func buildDispatchDestRow(
 	trailing func(),
 	onPick func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	enabledFn := func() bool { return !disabledFn() }
 	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	row := ui.Row().Key(key).Group().Style(
@@ -48,7 +50,7 @@ func buildDispatchDestRow(
 	row.Children(func() {
 		pick := ui.ButtonBase().Key(key+"-pick").Style(
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center),
-			s.When(enabledFn, s.Cursor(s.CursorPointer)),
+			s.Dynamic(func() s.Attr { return s.When(enabledFn(), s.Cursor(controlCursor())) }),
 		).Label(labelFn).Tooltip(tipFn).Disabled(disabledFn)
 		pick.Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
@@ -204,7 +206,7 @@ func (p *Plugin) buildResolvedDispatchRow(
 	if canJump {
 		btn := ui.ButtonBase().Key(cardKey+"-jump-"+targetID).Group().Style(
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24),
-			s.Padding(0), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Padding(0), s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 			theme.HoverOf(r),
 		).Label(func() string {
@@ -314,6 +316,8 @@ func (p *Plugin) buildNewSessionModelAndEffortControls(
 	enabledFn, disabledFn func() bool,
 	mdlOpenSig *ui.Signal[bool],
 ) {
+	controlCursor := theme.ControlCursor()
+
 	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
@@ -324,7 +328,7 @@ func (p *Plugin) buildNewSessionModelAndEffortControls(
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			attrs := []s.Attr{s.Radius(cur.RBtn)}
 			if enabledFn() {
-				attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover)))
+				attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
 				if mdlOpenSig.Get() {
 					attrs = append(attrs, s.Background(cur.CardHover))
 				}
@@ -375,7 +379,7 @@ func (p *Plugin) buildNewSessionModelAndEffortControls(
 			attrs := []s.Attr{s.Radius(cur.RBtn)}
 			_ = stRev.Get()
 			if enabledFn() {
-				attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover)))
+				attrs = append(attrs, s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover)))
 				if st.EffortMenuOpen {
 					attrs = append(attrs, s.Background(cur.CardHover))
 				}

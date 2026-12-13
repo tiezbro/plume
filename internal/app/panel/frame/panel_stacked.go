@@ -162,6 +162,9 @@ func BuildMainStageLayout(a *state.App, h *Host, cfg MainStageLayout, chatConten
 			).IgnoreInput(func() bool {
 				snap := snapMemo.Get()
 				return snap.stacked && snap.maxProgress > 0
+			}).Hidden(func() bool {
+				snap := snapMemo.Get()
+				return snap.stacked && snap.maxProgress >= 1 && snap.panelOpen
 			})
 			chatClip.Children(func() {
 				chatInner := ui.Row().Key("single-stacked-chat-inner").Style(
@@ -347,7 +350,9 @@ func BuildFrozenStageSlot(
 	clip := ui.Row().Key(clipKey).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch),
 		s.When(clipCond, s.Overflow(s.Clip)),
-	).IgnoreInput(clipCond)
+	).IgnoreInput(clipCond).Hidden(func() bool {
+		return maxProgress != nil && maxProgress() >= 1
+	})
 	clip.Children(func() {
 		inner := ui.Row().Key(innerKey).Style(
 			s.Height(s.Fill), s.Align(s.Stretch),

@@ -210,7 +210,7 @@ func BuildMemoryFileModal(st *stateext.MemoryPreviewState, host MemoryModalHost)
 					})
 
 					layout.NativeScroll("ext-mem-scroll", st.ScrollState(), layout.NativeScrollOptions{
-						MinHeight: 180, MaxHeight: 380, Grow: true, TopInset: 4, BottomInset: 4,
+						MinHeight: 180, MaxHeight: 380, Grow: true, TopInset: 4, BottomInset: func() float32 { return 4 },
 					}, func() {
 						ui.Column().Key("ext-mem-content").Style(s.Width(s.Fill), s.Padding(theme.Space12), s.Gap(theme.Space6)).Children(func() {
 							ui.DynamicOn(contentFn, func(content string) {

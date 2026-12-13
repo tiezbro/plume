@@ -4,7 +4,6 @@ package browser
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -25,6 +24,7 @@ import (
 
 type browserSettingsUIState struct {
 	engineMenuOpen, customInit, clearConfirmOpen                           bool
+	syncConfirmOpen                                                        bool
 	engineAnchor                                                           ui.Element
 	customDraft, newBookmarkTitle, newBookmarkURL, bookmarkErr             string
 	engineMenuOpenSig                                                      *ui.Signal[bool]
@@ -253,11 +253,14 @@ func (p *Plugin) buildChromeSyncSettingsCard(
 				ui.Text(locFn(locales.Messages.BrowserSettingsChromeSyncDesc)).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
 			})
 			if runtime.GOOS == "darwin" {
-				form.Switch("browser-set-chrome-switch", locNow().BrowserSettingsChromeSyncTitle(), chromeSyncSig, func(on bool) {
-					profile := p.settings.Get().ChromeProfile
-					_, _ = p.settings.Update(func(ds *domain.Settings) { ds.ChromeCookieSync = on })
-					p.runAsyncIfEnabled(func(runCtx context.Context) { _ = p.syncer.Configure(runCtx, on, profile) })
-					p.bumpSettings()
+				form.Switch("browser-set-chrome-switch", locFn(locales.Messages.BrowserSettingsChromeSyncTitle), chromeSyncSig, func(on bool) {
+					if on {
+						// 因为 SwitchBase 在回调前已翻转信号，在用户点击弹窗「允许同步」前先恢复关闭态避免状态区闪现。
+						chromeSyncSig.Set(false)
+						p.setSyncConfirmOpen(true)
+						return
+					}
+					p.setChromeSync(false)
 				})
 			} else {
 				display.Badge(display.BadgeSpec{
@@ -271,15 +274,34 @@ func (p *Plugin) buildChromeSyncSettingsCard(
 			ui.Text(locFn(locales.Messages.BrowserSettingsChromeSyncUnsupported)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 		} else {
 			type syncViewKey struct {
-				enabled, fda bool
-				count        int
+				enabled, fda, paused, cleanupFailed bool
+				count                               int
 			}
 			ui.DynamicOn(func() syncViewKey {
 				_ = revFn()
+				cur := p.settings.Get()
 				st := p.syncer.Status()
-				return syncViewKey{chromeSyncSig.Get(), st.NeedsFDA, st.SyncedCount}
+				return syncViewKey{
+					enabled: cur.ChromeCookieSync, fda: st.NeedsFDA, count: st.SyncedCount,
+					paused:        st.Paused || !cur.ChromeSyncConfirmed,
+					cleanupFailed: !st.Enabled && st.LastErrMessage != "",
+				}
 			}, func(sk syncViewKey) {
 				if !sk.enabled {
+					if sk.cleanupFailed {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
+							ui.Icon(icons.ShieldAlert).Style(s.Width(14), s.Height(14), s.TextColor(warn), s.NoShrink(true))
+							ui.Text(locFn(locales.Messages.BrowserSettingsChromeCleanupFailed)).Style(s.FontSize(theme.FontCaption), s.TextColor(warn), s.Grow(1), s.MinWidth(0))
+							action.Button(action.ButtonSpec{
+								Key:     "browser-retry-cleanup",
+								Label:   locFn(locales.Messages.CommonRetry),
+								Icon:    icons.RefreshCw,
+								Tone:    action.ToneOutline,
+								Size:    action.SizeXS,
+								OnClick: p.applyChromeSettings,
+							})
+						})
+					}
 					return
 				}
 				if sk.fda {
@@ -292,26 +314,40 @@ func (p *Plugin) buildChromeSyncSettingsCard(
 							Tone:  action.ToneOutline,
 							Size:  action.SizeXS,
 							OnClick: func() {
+								errText := locNow().BrowserSettingsChromePaused()
 								p.runAsyncIfEnabled(func(runCtx context.Context) {
-									_, _ = permissionflow.Guide(runCtx, permissionflow.FullDiskAccess, permissionflow.GuideOptions{})
-									if p.enabled.Load() && runCtx.Err() == nil {
-										_ = p.syncer.SyncOnce(runCtx)
+									if _, err := permissionflow.Guide(runCtx, permissionflow.FullDiskAccess, permissionflow.GuideOptions{}); err != nil && runCtx.Err() == nil {
+										p.notifyToast(errText, true)
 									}
 								})
 							},
 						})
 					})
-					return
 				}
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-					ui.Text(fmt.Sprintf("Synced: %d", sk.count)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
+					if sk.paused {
+						ui.Text(locFn(locales.Messages.BrowserSettingsChromePaused)).Style(s.FontSize(theme.FontCaption), s.TextColor(warn), s.Grow(1), s.MinWidth(0))
+					} else {
+						ui.Text(locFn(func(m locales.Messages) string { return m.BrowserSettingsChromeCount(sk.count) })).Style(s.FontSize(theme.FontCaption), s.TextColor(inkMuted), s.Grow(1))
+					}
 					action.Button(action.ButtonSpec{
-						Key:     "browser-chrome-sync-now",
-						Label:   locFn(locales.Messages.BrowserSettingsChromeSyncNow),
-						Icon:    icons.RefreshCw,
-						Tone:    action.ToneOutline,
-						Size:    action.SizeXS,
-						OnClick: func() { p.runAsyncIfEnabled(func(runCtx context.Context) { _ = p.syncer.SyncOnce(runCtx) }) },
+						Key: "browser-chrome-sync-now",
+						Label: locFn(func(m locales.Messages) string {
+							if sk.paused {
+								return m.CommonRetry()
+							}
+							return m.BrowserSettingsChromeSyncNow()
+						}),
+						Icon: icons.RefreshCw,
+						Tone: action.ToneOutline,
+						Size: action.SizeXS,
+						OnClick: func() {
+							if !p.settings.Get().ChromeSyncConfirmed {
+								p.setSyncConfirmOpen(true)
+								return
+							}
+							p.applyChromeSettings()
+						},
 					})
 				})
 			})
@@ -345,7 +381,21 @@ func (p *Plugin) buildSettingsCard(r ui.Reader[theme.Palette], key string, body 
 // --- SettingsOverlayContributor ---
 
 func (p *Plugin) HasSettingsOverlay() bool {
-	return p.settingsUI.engineMenuOpen || p.settingsUI.clearConfirmOpen
+	return p.settingsUI.engineMenuOpen || p.settingsUI.clearConfirmOpen || p.settingsUI.syncConfirmOpen
+}
+
+func (p *Plugin) setChromeSync(enabled bool) {
+	p.settingsUI.syncConfirmOpen = false
+	_, err := p.settings.Update(func(st *domain.Settings) {
+		st.ChromeCookieSync = enabled
+		st.ChromeSyncConfirmed = enabled
+	})
+	p.bumpSettings()
+	if err != nil {
+		p.notifyToast(locNow().BrowserSettingsChromePaused(), true)
+		return
+	}
+	p.applyChromeSettings()
 }
 
 func (p *Plugin) setEngineMenuOpen(open bool) {
@@ -353,6 +403,11 @@ func (p *Plugin) setEngineMenuOpen(open bool) {
 	if p.settingsUI.engineMenuOpenSig != nil && !p.inBuild {
 		p.settingsUI.engineMenuOpenSig.Set(open)
 	}
+}
+
+func (p *Plugin) setSyncConfirmOpen(open bool) {
+	p.settingsUI.syncConfirmOpen = open
+	p.bumpSettings()
 }
 
 func (p *Plugin) setClearConfirmOpen(open bool) {
@@ -368,12 +423,27 @@ func (p *Plugin) closeEngineMenu() {
 func (p *Plugin) ResetSettingsOverlays() {
 	p.setEngineMenuOpen(false)
 	p.settingsUI.clearConfirmOpen = false
+	p.settingsUI.syncConfirmOpen = false
 	p.bumpSettings()
 }
 
 func (p *Plugin) BuildSettingsOverlays(_ locales.Messages) {
 	p.ensureSignals()
 	r := theme.Reader()
+	ui.Show(func() bool {
+		_ = p.settingsRev.Get()
+		return p.settingsUI.syncConfirmOpen
+	}, func() {
+		m := locNow()
+		overlay.ConfirmDialog(overlay.ConfirmDialogSpec{
+			BackdropKey: "browser-sync-backdrop", DialogKey: "browser-sync-dialog",
+			Title: m.BrowserSettingsChromeSyncTitle(), Detail: m.BrowserSettingsChromeConfirm(),
+			Icon: icons.ShieldAlert, IconColor: r.Peek().Warning,
+			CancelKey: "browser-sync-cancel", CancelLabel: locFn(locales.Messages.BrowserInspectCancel),
+			ConfirmKey: "browser-sync-ok", ConfirmLabel: m.BrowserSettingsChromeAllow(), ConfirmTone: overlay.DialogTonePrimary,
+			OnCancel: func() { p.setSyncConfirmOpen(false) }, OnConfirm: func() { p.setChromeSync(true) },
+		})
+	})
 
 	overlay.PopoverHost(func() bool {
 		_ = p.settingsRev.Get()

@@ -97,7 +97,7 @@ func TestPlugin_PrepareAndSendDiffComments(t *testing.T) {
 	pl.SetWorktreePickForProject("p1", true)
 
 	// 1. 首条发送前建树：应消费并复位内存开关、创建工作树、更新会话 CWD、触发 Host.RunWorktreeInit。
-	newCWD, err := pl.PrepareSessionWorktreeBeforeSend("sess12345678", "p1", repo)
+	newCWD, err := pl.PrepareSessionWorktreeBeforeSend(t.Context(), "sess12345678", "p1", repo)
 	if err != nil || newCWD == "" || newCWD == repo {
 		t.Fatalf("应创建隔离工作树并返回新 CWD：cwd=%q err=%v", newCWD, err)
 	}
@@ -404,8 +404,8 @@ func TestPlugin_ConcurrentLifecycleZeroRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			sid := "s-bg-" + string(rune('a'+idx))
-			_, _ = pl.PrepareSessionWorktreeBeforeSend(sid, "p-other", repo)
-			_, _ = pl.RestoreSessionWorktreeIfNeeded(sid)
+			_, _ = pl.PrepareSessionWorktreeBeforeSend(t.Context(), sid, "p-other", repo)
+			_, _ = pl.RestoreSessionWorktreeIfNeeded(t.Context(), sid)
 			_ = pl.isSessionRunningAsync(context.Background(), "s-race-1")
 		}()
 	}

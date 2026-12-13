@@ -76,6 +76,8 @@ func (p *Plugin) renderEnvironmentSection(
 	m locales.Messages, sid string,
 	tasksSnap []domain.TaskRecord, avatars map[string]display.Avatar, anyRunning bool,
 ) {
+	controlCursor := theme.ControlCursor()
+
 	r, readMsg := theme.Reader(), readBundleForUI(currentUIContext(), m)
 	revSig := p.mountUISignal()
 	tickSig := ui.NewSignal[uint64](0)
@@ -116,7 +118,7 @@ func (p *Plugin) renderEnvironmentSection(
 			ui.Row().Key("env-subagent-wrap-"+tid).Style(s.Width(s.Fill), s.Height(theme.HeightMD), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 				btn := ui.ButtonBase().Key("env-subagent-row-"+tid).Style(
 					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, theme.Space6),
-					s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+					s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 					theme.StyleOf(r, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover))) }),
 					theme.HoverOf(r),
 				).Label(func() string {
@@ -155,7 +157,7 @@ func (p *Plugin) renderEnvironmentSection(
 							if stoppingFn() {
 								return s.Radius(cur.RSM)
 							}
-							return s.Of(s.Radius(cur.RSM), s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.Danger.Alpha(0.10))))
+							return s.Of(s.Radius(cur.RSM), s.Cursor(controlCursor()), s.Hover(s.Background(cur.Danger.Alpha(0.10))))
 						}),
 						theme.HoverOf(r),
 					).Label(func() string { return readMsg().StopBtn }).Tooltip(func() string { return readMsg().StopTaskTip }).Disabled(stoppingFn)

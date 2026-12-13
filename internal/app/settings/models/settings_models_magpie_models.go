@@ -211,6 +211,8 @@ func (a *view) buildMagpieModelsSection(prov llm.ProviderConfig, m locales.Messa
 }
 
 func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderModel, topDivider, canEdit bool, m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	st := &a.Settings.SettingsModels
 	fullID := prov.ID + "/" + mod.ModelID
 	activeModel, hasActive := a.ActiveModel()
@@ -251,7 +253,7 @@ func (a *view) buildMagpieModelRow(prov llm.ProviderConfig, mod llm.ProviderMode
 			}
 			mainBtn := ui.ButtonBase().Key(rowKey+"-main").Style(
 				s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(theme.Space2, 0),
-				s.Gap(theme.Space10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer),
+				s.Gap(theme.Space10), s.Align(s.Center), s.Justify(s.Start), s.Cursor(controlCursor),
 			).Label(rowLabel).Tooltip(mod.ModelID)
 			mainBtn.Children(func() {
 				if selecting {

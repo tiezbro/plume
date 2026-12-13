@@ -222,7 +222,7 @@ func (a *view) buildWelcomeFor(cp *state.ChatPane, buildComposer func()) {
 
 	layout.NativeScroll(paneScopedKey(cp, screenKey), welcomeScroll, layout.NativeScrollOptions{
 		TopInset:        6,
-		BottomInset:     6,
+		BottomInset:     func() float32 { return 6 },
 		OnScrollElement: func(sc ui.Element) { scSize = sc.Size() },
 	}, func() {
 		ui.Column().Style(

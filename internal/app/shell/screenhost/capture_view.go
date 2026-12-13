@@ -158,8 +158,7 @@ func (s *Service) buildPickPhase(palReader ui.Reader[theme.Palette], locFn func(
 			return
 		}
 		sx, sy := scaleFactors()
-		sess.hoverX = float32(float64(x) * sx)
-		sess.hoverY = float32(float64(y) * sy)
+		sess.hoverX, sess.hoverY = clampImagePoint(float64(imgB.Min.X)+float64(x)*sx, float64(imgB.Min.Y)+float64(y)*sy, imgB)
 		sess.hasHover = true
 		sess.loupeCopied = false
 		sess.bump()
@@ -171,8 +170,7 @@ func (s *Service) buildPickPhase(palReader ui.Reader[theme.Palette], locFn func(
 			if ev.Button != 0 {
 				return
 			}
-			sess.hoverX = float32(float64(ev.X) * sx)
-			sess.hoverY = float32(float64(ev.Y) * sy)
+			sess.hoverX, sess.hoverY = clampImagePoint(float64(imgB.Min.X)+float64(ev.X)*sx, float64(imgB.Min.Y)+float64(ev.Y)*sy, imgB)
 			sess.hasHover = true
 			sess.loupeCopied = false
 			sess.dragging = true

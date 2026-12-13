@@ -63,6 +63,8 @@ func refFileDiffItem(keyPrefix string, fc gitutil.RefFileChange) gitutil.DiffIte
 
 // buildGitDiffFileItem 是改动、历史提交与分支对比三视图共用的手风琴文件行（单文件独立 ui.Show 展开不重建兄弟 DiffView）。
 func (a *view) buildGitDiffFileItem(spec gitDiffFileItemSpec) {
+	controlCursor := theme.ControlCursor()
+
 	tabID := spec.tabID
 	st := spec.st
 	item := spec.item
@@ -141,7 +143,7 @@ func (a *view) buildGitDiffFileItem(spec gitDiffFileItemSpec) {
 					tip = item.OldPath + " → " + item.Path
 				}
 				toggle := ui.ButtonBase().Key(fmt.Sprintf("git-df-tg-%d-%s", tabID, item.Key)).Style(
-					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Center), s.Cursor(controlCursor),
 				).Expanded(openMemo.Get).Label(item.Path).Tooltip(tip)
 				toggle.Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -445,7 +447,7 @@ func (a *view) buildGitDiffTreeNodes(spec gitDiffTreeSpec) {
 			return !spec.st.CollapsedDirs[dirKey]
 		}))
 		row := ui.ButtonBase().Key(fmt.Sprintf("git-tree-dir-%d-%s", spec.tabID, dirKey)).Group().Style(
-			s.Width(s.Fill), s.Height(30), s.Padding(0, 12, 0, indent), s.BorderWidth(0, 0, 1, 0), s.Cursor(s.CursorPointer),
+			s.Width(s.Fill), s.Height(30), s.Padding(0, 12, 0, indent), s.BorderWidth(0, 0, 1, 0), s.Cursor(theme.ControlCursor()),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 				return s.Of(s.BorderColor(cur.LineSoft), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 			}),

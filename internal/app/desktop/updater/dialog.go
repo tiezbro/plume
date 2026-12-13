@@ -176,7 +176,7 @@ func (a *view) buildUpdateDialogContent() {
 							layout.NativeScroll("upd-dialog-notes-scroll", kit.EnsureScroll(&a.Host.Upd.NotesScroll), layout.NativeScrollOptions{
 								FitContent:  true,
 								TopInset:    4,
-								BottomInset: 4,
+								BottomInset: func() float32 { return 4 },
 							}, func() {
 								ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(6)).Children(func() {
 									primitive.Text(primitive.TextSpec{

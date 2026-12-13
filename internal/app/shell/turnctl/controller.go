@@ -40,8 +40,8 @@ type Controller struct {
 	SidebarSess                      *sidebarsess.Host
 	ChatComposer                     *chatcomposer.Host
 	TurnHost                         *turnhost.Host
-	PrepareSessionWorktreeBeforeSend func(sessionID, projectID, fallbackCWD string) (string, error)
-	RestoreSessionWorktreeIfNeeded   func(sessionID string) (string, error)
+	PrepareSessionWorktreeBeforeSend func(ctx context.Context, sessionID, projectID, fallbackCWD string) (string, error)
+	RestoreSessionWorktreeIfNeeded   func(ctx context.Context, sessionID string) (string, error)
 	WakeCollabSession                func(sessionID string)
 	ApprovalTimeout                  time.Duration
 	EngineRunner                     turnengine.Runner

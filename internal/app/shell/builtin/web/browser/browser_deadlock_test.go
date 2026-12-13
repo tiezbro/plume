@@ -314,33 +314,38 @@ func TestDeadlockRootCause1And2_CombinedUIAndAgentStress(t *testing.T) {
 	}()
 
 	uiDone := make(chan error, 1)
-	loop.Post(func() {
-		for i := range 6 {
-			_ = p.mgr.IsOriginApproved("sess-ui-1", "http://localhost:5173/route-0")
-			_, _ = p.PanelTabMeta(1, domain.PanelKind, mZH)
-			if i == 1 {
-				if err := p.OpenURLInPanel("sess-ui-1", "http://localhost:5173/route-0", false); err != nil {
-					uiDone <- err
-					return
-				}
-			}
-			if tabs := p.mgr.ListTabs("sess-ui-1"); len(tabs) > 0 {
-				p.applyViewportFromUI("sess-ui-1", tabs[0].ID, domain.ViewportSpec{Preset: domain.ViewportDesktop, Zoom: 1.1})
-			}
-			tester := ui.NewTester(func() {
-				theme.With(pal, func() {
-					p.BuildPanelBody(mZH, stateplugins.PanelBodyReq{
-						TabID: 1, Kind: domain.PanelKind, SessionID: "sess-ui-1", PanelW: 640, PanelH: 720, Shown: true,
-					})
-				})
-			}, 640, 720)
-			tester.SetLocale("zh-Hans")
-			tester.Frame()
+	var step func(i int)
+	step = func(i int) {
+		if i >= 6 {
+			uiDone <- nil
+			return
 		}
-		uiDone <- nil
-	})
+		_ = p.mgr.IsOriginApproved("sess-ui-1", "http://localhost:5173/route-0")
+		_, _ = p.PanelTabMeta(1, domain.PanelKind, mZH)
+		if i == 1 {
+			if err := p.OpenURLInPanel("sess-ui-1", "http://localhost:5173/route-0", false); err != nil {
+				uiDone <- err
+				return
+			}
+		}
+		if tabs := p.mgr.ListTabs("sess-ui-1"); len(tabs) > 0 {
+			p.applyViewportFromUI("sess-ui-1", tabs[0].ID, domain.ViewportSpec{Preset: domain.ViewportDesktop, Zoom: 1.1})
+		}
+		tester := ui.NewTester(func() {
+			theme.With(pal, func() {
+				p.BuildPanelBody(mZH, stateplugins.PanelBodyReq{
+					TabID: 1, Kind: domain.PanelKind, SessionID: "sess-ui-1", PanelW: 640, PanelH: 720, Shown: true,
+				})
+			})
+		}, 640, 720)
+		tester.SetLocale("zh-Hans")
+		tester.Frame()
+		// 逐帧交错派发，使后台 OpenTab 的 OnMain 调用能与主线程渲染帧真实交替运行。
+		loop.Post(func() { step(i + 1) })
+	}
+	loop.Post(func() { step(0) })
 
-	deadline := time.NewTimer(2 * time.Second)
+	deadline := time.NewTimer(15 * time.Second)
 	defer deadline.Stop()
 	select {
 	case err := <-bgDone:

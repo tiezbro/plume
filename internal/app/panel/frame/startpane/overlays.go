@@ -54,6 +54,8 @@ func buildCustomizePopover(
 	rev *ui.Signal[uint64],
 	notify func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	pal := theme.Reader()
 	counts := make(map[SectionID]int, len(data.Sections))
 	for _, sec := range data.Sections {
@@ -150,7 +152,7 @@ func buildCustomizePopover(
 				}, func() {
 					reset := ui.ButtonBase().Key(data.KeyPrefix+"panel-start-customize-reset").
 						Label(lbl.ShowAllSections).Style(
-						s.Height(20), s.Padding(0, theme.Space4), s.Cursor(s.CursorPointer), s.Align(s.Center),
+						s.Height(20), s.Padding(0, theme.Space4), s.Cursor(controlCursor), s.Align(s.Center),
 						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 							return s.Of(s.Radius(cur.RSM), s.Background(s.Transparent), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 						}),

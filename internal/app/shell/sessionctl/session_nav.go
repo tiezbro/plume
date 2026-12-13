@@ -350,6 +350,7 @@ func (s *Controller) applyLoadedSession(
 					tc.DiffNew = rb.DiffNew
 					tc.Changes = rb.Changes
 					tc.Details = rb.Details
+					tc.AnsweredBy = rb.AnsweredBy
 					if records[i+1].AnsweredBy != "" {
 						tc.AnsweredBy = records[i+1].AnsweredBy
 					}

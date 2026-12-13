@@ -53,6 +53,8 @@ func queueMoreActionsHash(acts []stateplugins.QueueActionItem) uint64 {
 
 // buildQueueStripFor 复刻现代极简排队卡片：独立圆角浮层白卡 + 可折叠顶栏 + 极净消息列表与 1.0 OnPointer 拖拽排序。
 func (a *view) buildQueueStripFor(view *state.SessionView, pc paneComposer) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	readRed, readMsgs := a.reducedReader(pal), func() locales.Messages { return locales.In(c.Locale()) }
 	inkMutedCol, inkFaintCol := palMuted(pal), palFaint(pal)
@@ -94,7 +96,7 @@ func (a *view) buildQueueStripFor(view *state.SessionView, pc paneComposer) {
 		}),
 	).Role(ui.RoleList).Label(func() string { return readMsgs().ChatQueueListLabel() }).Children(func() {
 		ui.ButtonBase().Key(pc.scoped("queue-head")).Style(
-			s.Width(s.Fill), s.Height(26), s.Padding(0, 2), s.Align(s.Center), s.Cursor(s.CursorPointer), theme.HoverOf(pal),
+			s.Width(s.Fill), s.Height(26), s.Padding(0, 2), s.Align(s.Center), s.Cursor(controlCursor), theme.HoverOf(pal),
 			theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 		).Label(func() string {
 			return fmt.Sprintf("%s (%d)", readMsgs().ChatQueueListLabel(), len(queueIDsMemo.Get()))

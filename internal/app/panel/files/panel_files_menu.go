@@ -293,9 +293,7 @@ func (a *view) attachFileTreeContextMenu(st *state.FilesPanelState, nodePath str
 			menu.Separator()
 		}
 		menu.Item(locales.PreviewOpenDefault()).OnClick(func() {
-			if err := mygo.Shell.OpenPath(nodePath); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-			}
+			a.OpenLocalPath(nodePath)
 		})
 		menu.Item(locales.SettingsRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(nodePath) })
 		menu.Item(locales.FilesOpenInTerminal()).OnClick(func() { a.openDirInTerminalTab(targetDir) })

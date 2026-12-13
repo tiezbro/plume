@@ -337,6 +337,8 @@ func buildReactiveToggleIconBtn(
 	r ui.Reader[theme.Palette], key string, tipFn func() string,
 	onFn, activeFn, disabledFn func() bool, offIcon, onIcon *ui.SVG, onClick func(),
 ) ui.Element {
+	controlCursor := theme.ControlCursor()
+
 	reducedFn := theme.ReducedOf(r)
 	btn := ui.ButtonBase().Key(key).Group().Style(
 		s.Width(theme.HeightSM), s.Height(theme.HeightSM), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
@@ -349,7 +351,7 @@ func buildReactiveToggleIconBtn(
 			if act {
 				bg, fg = cur.CardHover, cur.Ink
 			}
-			parts := []s.Attr{s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink))}
+			parts := []s.Attr{s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink))}
 			if !reducedFn() {
 				parts = append(parts,
 					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink), s.Scale(theme.PressScaleDown)),

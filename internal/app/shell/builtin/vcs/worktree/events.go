@@ -70,7 +70,7 @@ func (p *Plugin) handleArchiveDetach(sessionID string, activeSnap map[string]boo
 }
 
 func (p *Plugin) handleUnarchiveRestore(sessionID string, activeSnap map[string]bool) {
-	if _, err := p.RestoreSessionWorktreeIfNeeded(sessionID); err != nil {
+	if _, err := p.RestoreSessionWorktreeIfNeeded(p.lifeContext(), sessionID); err != nil {
 		return
 	}
 	p.refreshManagedListWithSnapshot(activeSnap)
@@ -87,8 +87,8 @@ func (p *Plugin) handleSessionDelete(sessionID string, activeSnap map[string]boo
 }
 
 // PrepareSessionWorktreeBeforeSend 在新对话首条消息发送前按项目开关与 Git 状态创建隔离 Worktree，
-// 持久化更新会话 CWD，并异步联动既有的 Host.RunWorktreeInit 驱动 SetupBar。
-func (p *Plugin) PrepareSessionWorktreeBeforeSend(sessionID, projectID, cwd string) (string, error) {
+// 持久化更新会话 CWD，由脚本执行器决定启动即返或等待成功退出。
+func (p *Plugin) PrepareSessionWorktreeBeforeSend(ctx context.Context, sessionID, projectID, cwd string) (string, error) {
 	if !p.enabled.Load() || p.engine == nil || p.app == nil {
 		return "", nil
 	}
@@ -98,7 +98,10 @@ func (p *Plugin) PrepareSessionWorktreeBeforeSend(sessionID, projectID, cwd stri
 	if sid == "" || pid == "" || srcCWD == "" {
 		return "", nil
 	}
-	ctx := p.lifeContext()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(p.lifeContext(), cancel)
+	defer stop()
 	var (
 		wtEnabled  bool
 		projRoot   string
@@ -155,13 +158,12 @@ func (p *Plugin) PrepareSessionWorktreeBeforeSend(sessionID, projectID, cwd stri
 	st := wt.ProbeSession(ctx, rec)
 	p.setRecordSnapshot(sid, rec, &st)
 	p.syncSessionCWD(sid, pid, rec.CWD)
-	p.triggerWorktreeInitScript(sid, pid, rec, projRoot, runInitFn)
 	p.refreshManagedListWithSnapshot(activeSnap)
-	return rec.CWD, nil
+	return rec.CWD, runWorktreeInit(ctx, sid, pid, rec, projRoot, runInitFn)
 }
 
 // RestoreSessionWorktreeIfNeeded 在已有会话下一轮发送前或取消归档时检查缺失的工作树目录并原处检出，失败安全回落项目目录。
-func (p *Plugin) RestoreSessionWorktreeIfNeeded(sessionID string) (string, error) {
+func (p *Plugin) RestoreSessionWorktreeIfNeeded(ctx context.Context, sessionID string) (string, error) {
 	if !p.enabled.Load() || p.engine == nil || p.app == nil {
 		return "", nil
 	}
@@ -174,7 +176,10 @@ func (p *Plugin) RestoreSessionWorktreeIfNeeded(sessionID string) (string, error
 		return "", err
 	}
 
-	ctx := p.lifeContext()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(p.lifeContext(), cancel)
+	defer stop()
 	var (
 		fallbackRoot string
 		runInitFn    func(context.Context, corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
@@ -203,7 +208,7 @@ func (p *Plugin) RestoreSessionWorktreeIfNeeded(sessionID string) (string, error
 			p.syncSessionCWD(sid, res.Record.Project, res.CWD)
 		}
 		if res.Restored {
-			p.triggerWorktreeInitScript(sid, res.Record.Project, res.Record, fallbackRoot, runInitFn)
+			return res.CWD, runWorktreeInit(ctx, sid, res.Record.Project, res.Record, fallbackRoot, runInitFn)
 		}
 		return res.CWD, nil
 	}
@@ -240,14 +245,15 @@ func (p *Plugin) syncSessionCWD(sessionID, projectID, newCWD string) {
 	})
 }
 
-func (p *Plugin) triggerWorktreeInitScript(
+func runWorktreeInit(
+	ctx context.Context,
 	sessionID, projectID string,
 	rec wt.SessionRecord,
 	projRoot string,
 	runInitFn func(context.Context, corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error),
-) {
+) error {
 	if runInitFn == nil || strings.TrimSpace(rec.CWD) == "" {
-		return
+		return nil
 	}
 	if strings.TrimSpace(projRoot) == "" {
 		projRoot = rec.RepoRoot
@@ -258,11 +264,8 @@ func (p *Plugin) triggerWorktreeInitScript(
 		ProjectRoot:  projRoot,
 		WorktreePath: rec.CWD,
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(p.lifeContext(), 2*time.Minute)
-		defer cancel()
-		_, _ = runInitFn(ctx, req)
-	}()
+	_, err := runInitFn(ctx, req)
+	return err
 }
 
 func (p *Plugin) projectPathOnUI(projectID string) string {

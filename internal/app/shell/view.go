@@ -54,8 +54,15 @@ func (vs *shellViewState) stageW() float32        { return vs.geomMemo.Get().sta
 func (vs *shellViewState) stageH() float32        { return vs.geomMemo.Get().stageH }
 func (vs *shellViewState) panelProgress() float32 { return vs.geomMemo.Get().slide.PanelProgress }
 func (vs *shellViewState) maxProgress() float32   { return vs.geomMemo.Get().slide.MaxProgress }
-func (vs *shellViewState) singleStacked() bool    { return vs.geomMemo.Get().slide.SingleStacked }
-func (vs *shellViewState) narrowDrawer() bool     { return vs.layoutMemo.Get().narrowDrawer }
+
+func (vs *shellViewState) stageVeilProgress() float32 {
+	if !vs.layoutMemo.Get().panelOpen || vs.singleStacked() {
+		return 0
+	}
+	return vs.maxProgress()
+}
+func (vs *shellViewState) singleStacked() bool { return vs.geomMemo.Get().slide.SingleStacked }
+func (vs *shellViewState) narrowDrawer() bool  { return vs.layoutMemo.Get().narrowDrawer }
 
 func (a *app) view() {
 	c := ui.Current()
@@ -64,6 +71,10 @@ func (a *app) view() {
 	anim.BindWindowLightboxOwnership(c)
 	palRes := panelskinstudio.NewThemeResolver(&a.App, &a.panels.skinstudio)
 	theme.Bind(palRes)
+	theme.BindPointerCursor(ui.NewMemo(func() bool {
+		a.Signals.Watch(kit.DomainSettings)
+		return a.Prefs.UsePointerCursorEnabled()
+	}))
 
 	a.MountPendingToastConsumer(c, nil, &a.PendingToasts, func() bool { return !a.Overlays.OnboardingOpen })
 	firstFlushPanel := true
@@ -247,7 +258,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		panelP, _ := snapSplitProgress(panelOpenAnim.Get(), ls.panelOpen)
 		maxP, maxMoving := snapSplitProgress(panelMaxAnim.Get(), ls.wantPanelMax)
 		fullyMax := ls.wantPanelMax && maxP >= 1 && panelP >= 1
-		stacked := baseStackedAt(ls, openP) && !fullyMax
+		stacked := baseStackedAt(ls, openP)
 		slide := panelframe.PanelSlideLayout{
 			Open:           ls.panelOpen,
 			WantMax:        ls.wantPanelMax,
@@ -263,7 +274,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			frameInnerW = max(float32(1), ls.winW-curSidebarW-leftInset-kit.CardInset-2)
 		}
 		geom := slide.HorizontalGeometry(frameInnerW, 0, ls.panelW)
-		if !fullyMax && ls.winW > 0 {
+		if ls.winW > 0 {
 			stageW = a.computeStageWidth(ls.winW, curSidebarW, geom.BasePanelW, leftInset)
 		}
 		if ls.winH > 0 {
@@ -513,16 +524,14 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 					}
 				})
 			default:
-				ui.Show(func() bool { return !vs.geomMemo.Get().slide.FullyMaximized }, func() {
-					a.buildStageBodySlot(palRes, vs.stageW, vs.stageFrozen, vs.maxProgress, func() {
-						panelframe.BuildMainStageLayout(&a.App, &a.panels.frame, panelframe.MainStageLayout{
-							StageH:        vs.stageH,
-							PanelProgress: vs.panelProgress,
-							MaxProgress:   vs.maxProgress,
-							Stacked:       vs.singleStacked,
-							Compact:       vs.narrowDrawer,
-						}, func() { a.buildChatStageContent(palRes, inCardChatTop, vs.geomMemo) })
-					})
+				a.buildStageBodySlot(palRes, vs.stageW, vs.stageFrozen, vs.stageVeilProgress, func() {
+					panelframe.BuildMainStageLayout(&a.App, &a.panels.frame, panelframe.MainStageLayout{
+						StageH:        vs.stageH,
+						PanelProgress: vs.panelProgress,
+						MaxProgress:   vs.maxProgress,
+						Stacked:       vs.singleStacked,
+						Compact:       vs.narrowDrawer,
+					}, func() { a.buildChatStageContent(palRes, inCardChatTop, vs.geomMemo) })
 				})
 				ui.Show(func() bool { return !vs.singleStacked() }, func() {
 					panelframe.BuildPanelLive(&a.App, &a.panels.frame, panelframe.PanelLiveLayout{

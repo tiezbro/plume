@@ -108,6 +108,8 @@ func (a *view) mountPluginOrPlainCodeBlock(b *markdown.CodeBlockView, msgID int,
 }
 
 func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID string) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	pal := theme.Reader()
 	readLoc := func() string {
@@ -173,7 +175,7 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 				runTip := func() string { return locales.In(readLoc()).MdRunInTerminal() }
 				runBtn := ui.ButtonBase().Key("code-run-"+copyKey).Group().Style(
 					s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
-					s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+					s.Cursor(controlCursor), s.Background(s.Transparent),
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						ink := codeInkOf(cur)
 						return s.Of(
@@ -256,7 +258,7 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 			}
 			btn := ui.ButtonBase().Key("mdcode-toggle-"+copyKey).Style(
 				s.Width(s.Fill), s.Height(28), s.Padding(0, 10), s.Gap(4),
-				s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+				s.Justify(s.Center), s.Align(s.Center), s.Cursor(controlCursor), s.Background(s.Transparent),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					return s.Of(
 						s.TextColor(cur.InkMuted),

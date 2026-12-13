@@ -218,6 +218,8 @@ func buildSideChatEmptyState(m locales.Messages) {
 }
 
 func (p *Plugin) buildCloseConfirmDialog(m locales.Messages, st *closeTabConfirmState) {
+	controlCursor := theme.ControlCursor()
+
 	if st == nil {
 		return
 	}
@@ -247,7 +249,7 @@ func (p *Plugin) buildCloseConfirmDialog(m locales.Messages, st *closeTabConfirm
 				s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Padding(theme.Space4, 0, 0, 0),
 			).Children(func() {
 				lblBtn := ui.ButtonBase().Key("sidechat-close-dontask-lbl").Style(
-					s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Cursor(controlCursor),
 				).Label(func() string { return readTr().CloseConfirmDontAsk() })
 				lblBtn.Children(func() {
 					ui.Row().Style(s.Width(s.Fill)).Children(func() {

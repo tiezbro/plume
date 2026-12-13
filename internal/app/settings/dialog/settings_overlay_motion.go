@@ -160,6 +160,8 @@ func (a *view) findExternalSettingsNavEntry(m locales.Messages, pluginID string)
 }
 
 func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	r := theme.Reader()
 	ss := a.SettingsSignals()
@@ -198,7 +200,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 			hovered := ui.NewSignal(false)
 			attrs := []s.Attr{
 				s.Height(theme.HeightForm), s.Width(s.Fill), s.Overflow(s.Clip),
-				s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+				s.Cursor(controlCursor), s.Background(s.Transparent),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(
 						s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover)),
@@ -264,7 +266,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 			}),
 		).Children(func() {
 			layout.NativeScroll("settings-nav-scroll", nil, layout.NativeScrollOptions{
-				TopInset: 4, BottomInset: 4,
+				TopInset: 4, BottomInset: func() float32 { return 4 },
 			}, func() {
 				ui.Column().Style(s.Padding(padTop, padX, theme.Space16, padX), s.Gap(theme.Space8)).Children(func() {
 					for _, group := range SettingsNavGroups {

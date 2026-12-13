@@ -71,6 +71,7 @@ const RequestKindOffer = statewf.RequestKindOffer
 
 // PendingApproval 描述统一待审批/问答/计划/另开会话请求队列中的单条挂起项。
 type PendingApproval struct {
+	AnsweredBy  string
 	Kind        statewf.HumanRequestKind
 	Req         agent.ApprovalRequest
 	RespCh      chan agent.ApprovalDecision

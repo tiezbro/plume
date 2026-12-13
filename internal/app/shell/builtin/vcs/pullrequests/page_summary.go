@@ -30,7 +30,7 @@ func (p *Plugin) buildSummaryView(
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	layout.NativeScroll("pr-detail-scroll-"+key, kit.EnsureScroll(&p.detailScroll), layout.NativeScrollOptions{
-		TopInset: 4, BottomInset: 10,
+		TopInset: 4, BottomInset: func() float32 { return 10 },
 	}, func() {
 		ui.Column().Key("pr-summary-body-"+key).Style(
 			s.Width(s.Fill), s.Padding(theme.Space4, theme.Space20, theme.Space24, theme.Space20),
@@ -246,6 +246,8 @@ func buildFlatDisclosure(
 	r ui.Reader[theme.Palette], key string, titleFn func() string, count string,
 	isFirst bool, openMemo *ui.Memo[bool], reducedFn func() bool, trailing, onToggle, body func(),
 ) {
+	controlCursor := theme.ControlCursor()
+
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	secAttrs := []s.Attr{s.Width(s.Fill)}
 	if !isFirst {
@@ -254,7 +256,7 @@ func buildFlatDisclosure(
 	ui.Column().Key(key).Style(secAttrs...).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 			btn := ui.ButtonBase().Key(key+"-toggle").Group().Style(
-				s.Grow(1), s.MinWidth(0), s.Padding(theme.Space10, theme.Space6, theme.Space10, 0), s.Cursor(s.CursorPointer),
+				s.Grow(1), s.MinWidth(0), s.Padding(theme.Space10, theme.Space6, theme.Space10, 0), s.Cursor(controlCursor),
 			).Expanded(openMemo.Get).Label(titleFn)
 			btn.Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {

@@ -105,7 +105,7 @@ func (a *view) buildArchivedPage(m locales.Messages) {
 				})
 				listEl.Key("arch-groups-list").Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0))
 				listEl.TrackScroll(scrollSt).Scrollbars(false)
-				layout.AttachNativeListPhysics("arch-groups-list", archWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{TopInset: 4, BottomInset: 4})
+				layout.AttachNativeListPhysics("arch-groups-list", archWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{TopInset: 4, BottomInset: func() float32 { return 4 }})
 			})
 		})
 	})
@@ -214,6 +214,8 @@ func (a *view) buildArchivedToolbar(
 }
 
 func (a *view) buildArchivedGroupHeaderRow(row archivedFlatRow, querySig *ui.Signal[string], ap archivedPalette) {
+	controlCursor := theme.ControlCursor()
+
 	gKey := row.groupKey
 	isForced := func() bool {
 		_ = a.Signals.Watch(kit.DomainSettings)
@@ -231,7 +233,7 @@ func (a *view) buildArchivedGroupHeaderRow(row archivedFlatRow, querySig *ui.Sig
 			if isForced() {
 				return theme.HoverAttr(cur.Animating)
 			}
-			return s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(cur.CardHover.Alpha(0.6))), theme.HoverAttr(cur.Animating))
+			return s.Of(s.Cursor(controlCursor()), s.Hover(s.Background(cur.CardHover.Alpha(0.6))), theme.HoverAttr(cur.Animating))
 		}),
 	}
 	if !row.first {
@@ -316,6 +318,8 @@ func (a *view) buildArchivedBatchBar(resolveData func(bool) archivedViewData, ap
 }
 
 func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette, m locales.Messages) {
+	controlCursor := theme.ControlCursor()
+
 	c := ui.Current()
 	title := sess.Title
 	if title == "" {
@@ -332,7 +336,7 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 	).Children(func() {
 		ui.Show(watchSettingsBool(func() bool { return a.Settings.ArchivedSelectMode }), func() {
 			cb := ui.ButtonBase().Key("arch-cb-"+sess.ID).Style(
-				s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(ap.r, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 			).Label(m.SettingsArchivedSelectItemLabel(title))
 			cb.Children(func() {
@@ -347,7 +351,7 @@ func (a *view) buildArchivedSessionRow(sess session.Summary, ap archivedPalette,
 			cb.OnClick(func() { a.toggleArchivedSelected(sess.ID) })
 		})
 		openBtn := ui.ButtonBase().Key("arch-open-"+sess.ID).Style(
-			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(4, 6), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+			s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Padding(4, 6), s.Cursor(controlCursor), s.Background(s.Transparent),
 			theme.StyleOf(ap.r, func(cur theme.Palette) s.Attr {
 				return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
 			}),

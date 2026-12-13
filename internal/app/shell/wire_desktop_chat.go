@@ -29,6 +29,7 @@ import (
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
+	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/filechanges"
@@ -197,7 +198,8 @@ func (a *app) wireChatHosts() {
 		SubmitInlineEdit: func(cp *state.ChatPane, msg *state.ChatMessage) {
 			sessionops.SubmitInlineEditFor(s, paneSID(cp), msg, reqEditResend, a.turns.TruncateAndRunTurn)
 		},
-		CancelInlineEdit: sessionops.CancelInlineEdit,
+		CancelInlineEdit:   sessionops.CancelInlineEdit,
+		StopSessionSteward: func(sid string) { sidebarsess.StopSessionSteward(s, &a.sidebar.sessions, sid) },
 		StopSteward: func() {
 			if a.stopStewardFn != nil {
 				a.stopStewardFn()

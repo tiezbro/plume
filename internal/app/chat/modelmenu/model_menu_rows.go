@@ -193,7 +193,7 @@ func buildModelSectionHead(rc *menuRenderCtx, ref visibleRowRef) {
 	}
 	head := ui.ButtonBase().Key(ref.key).Group().Style(
 		s.Width(s.Fill), s.Height(modelMenuSectionHeadHeight), s.Padding(0, 8), s.Gap(6),
-		s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(s.Transparent),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent),
 		theme.HoverOf(pal),
 		s.Radius(overlay.PopoverRowRadius()),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
@@ -255,6 +255,8 @@ func modelRowBackground(p theme.Palette, selected, isActive, hovered, useActive 
 
 // buildModelMenuRow 渲染 28px 单条模型行（厂商标、滚读名、数字快捷键、悬停窗口↔收藏星交换）。
 func buildModelMenuRow(rc *menuRenderCtx, ref visibleRowRef) {
+	controlCursor := theme.ControlCursor()
+
 	pal := rc.pal
 	inkCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -266,7 +268,7 @@ func buildModelMenuRow(rc *menuRenderCtx, ref visibleRowRef) {
 	isSelected := func() bool { return rc.snapMemo.Get().selectedIdx == ref.modelIndex }
 	rowEl := ui.Row().Key(ref.key).Style(
 		s.Width(s.Fill), s.Height(modelMenuRowHeight),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Cursor(theme.ControlCursor()),
 		theme.HoverOf(pal),
 		s.Radius(overlay.PopoverRowRadius()),
 		s.Background(func() s.Color {
@@ -353,7 +355,7 @@ func buildModelMenuRow(rc *menuRenderCtx, ref visibleRowRef) {
 				s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 				s.Padding(0, 12, 0, 0),
-				s.Align(s.Center), s.Justify(s.End), s.Cursor(s.CursorPointer),
+				s.Align(s.Center), s.Justify(s.End), s.Cursor(controlCursor),
 				ui.LivePose(func() s.Transform { return s.Transform{Y: 4 * (1 - swapProg.Get())} }),
 				ui.LiveOpacity(swapProg),
 			).Label(func() string { return starTipMemo.Get() + " " + rowData.Get().modelName }).

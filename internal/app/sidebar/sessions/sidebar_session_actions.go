@@ -360,3 +360,23 @@ func (a *view) canStepHistory(delta int) bool {
 	_, ok := a.historyStepTarget(delta)
 	return ok
 }
+
+// StopSessionSteward 将单个会话退回普通模式，串行落盘并同步所有窗口的会话摘要。
+func StopSessionSteward(a *state.App, h *Host, sid string) {
+	v := &view{App: a, host: h.orEmpty()}
+	if a == nil || a.RT == nil || a.RT.Data.Store == nil {
+		return
+	}
+	rt, store := a.RT, a.RT.Data.Store
+	v.submitSessionDBWrite(func() {
+		updated, err := store.StopSteward(context.Background(), sid)
+		rt.PostUI(func() {
+			if err != nil {
+				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				return
+			}
+			v.replaceSessionSummary(updated)
+			a.Signals.Notify(kit.DomainChat, kit.DomainPlugins, kit.DomainSidebar)
+		})
+	})
+}

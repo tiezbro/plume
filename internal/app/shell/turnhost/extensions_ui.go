@@ -71,7 +71,7 @@ func buildHubWorkspaceContext(
 			invalidateSkills()
 		},
 		OnSelectProject: func(_ string) { invalidateHub() },
-		OnOpenPath:      func(path string) error { return mygo.Shell.OpenPath(path) },
+		OnOpenPath:      s.Host.OpenLocalPathChecked,
 		OnOpenURL: func(rawURL string) {
 			if err := mygo.Shell.OpenExternal(rawURL); err != nil {
 				s.AgentRuntime.ExtensionsHub.ActionError = err.Error()
@@ -146,7 +146,7 @@ func buildHubSkillsOps(
 				notify()
 				return
 			}
-			if err := mygo.Shell.OpenPath(personalSkillsDir); err != nil {
+			if err := s.Host.OpenLocalPathChecked(personalSkillsDir); err != nil {
 				s.AgentRuntime.ExtensionsHub.ActionError = err.Error()
 				notify()
 			}
@@ -342,7 +342,7 @@ func BuildExtensionsOverlays(s *state.App, h *Host) {
 	})
 	sidebarext.BuildMemoryFileModal(&s.AgentRuntime.MemoryPreview, sidebarext.MemoryModalHost{
 		Revision:   overlayRev,
-		OnOpenPath: mygo.Shell.OpenPath,
+		OnOpenPath: s.Host.OpenLocalPathChecked,
 		OnCopyText: func(text string) { copyTextToClipboard(s, text) },
 	})
 }

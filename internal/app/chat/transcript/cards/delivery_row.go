@@ -132,6 +132,8 @@ func resolveDeliveryTitle(a *state.App, spec DeliveryRowSpec) string {
 }
 
 func buildFallbackDeliveryRow(a *state.App, h *Host, spec DeliveryRowSpec) {
+	controlCursor := theme.ControlCursor()
+
 	c, pal := ui.Current(), theme.Reader()
 	readMsgs := localeMsgsReader(c, locales.Messages{})
 	readRed := reducedReader(a, pal, spec.Reduced)
@@ -196,7 +198,7 @@ func buildFallbackDeliveryRow(a *state.App, h *Host, spec DeliveryRowSpec) {
 				theme.HoverOf(pal), theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RSM) }),
 			}
 			if hasBody {
-				attrs = append(attrs, s.Cursor(s.CursorPointer))
+				attrs = append(attrs, s.Cursor(controlCursor))
 			}
 			toggle := ui.ButtonBase().Key(rowKey + "-toggle").Style(attrs...).
 				Label(ariaLabelFn).Expanded(openSig).Disabled(!hasBody).DimDisabled(false)

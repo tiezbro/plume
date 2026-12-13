@@ -3,6 +3,7 @@ package builtin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 
@@ -99,10 +100,12 @@ type OverlayOps struct {
 
 // ExtensionOps 封装内置插件访问供应商清单、外链与编辑器主题的显式回调（4 字段）。
 type ExtensionOps struct {
-	AllDisplayProviders func() []llm.ProviderConfig
-	OpenExternal        func(rawURL, sessionID string, forceExternal bool) error
-	OpenURL             func(rawURL, sessionID string, forceExternal bool) error
-	PlumeEditorTheme    func(pal theme.Palette, bg s.Color) *editor.Theme
+	CallPluginService           func(context.Context, string, string, string, string, json.RawMessage) (json.RawMessage, error)
+	ClearPluginServiceResources func(string)
+	AllDisplayProviders         func() []llm.ProviderConfig
+	OpenExternal                func(rawURL, sessionID string, forceExternal bool) error
+	OpenURL                     func(rawURL, sessionID string, forceExternal bool) error
+	PlumeEditorTheme            func(pal theme.Palette, bg s.Color) *editor.Theme
 }
 
 // Host 组合全部内置插件与 HostContext 所需的五个正交子契约。
@@ -376,9 +379,14 @@ func SetPluginEnabled(a *state.App, h *Host, pluginID string, enabled bool) erro
 	}
 	sh := h.orEmpty()
 	reg := a.RT.Ext.Plugins
-	if err := reg.SetEnabled(pluginID, enabled, func(id string) stateplugins.HostContext {
+	err := reg.SetEnabled(pluginID, enabled, func(id string) stateplugins.HostContext {
 		return NewHostContext(a, sh, reg, id)
-	}); err != nil {
+	})
+	// Deactivate 报错时注册表也已撤销启用态，仍须回收此前登记的宿主资源。
+	if !reg.IsEnabled(pluginID) && sh.ClearPluginServiceResources != nil {
+		sh.ClearPluginServiceResources(pluginID)
+	}
+	if err != nil {
 		return err
 	}
 	if enabled {

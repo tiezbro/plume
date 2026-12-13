@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	"plume/internal/ui/tokens/theme"
 )
 
 func (st *viewState) syncList(r *blockRow, j, listDepth int, base spanStyle) {
@@ -164,7 +166,7 @@ func (st *viewState) checkBox(item *blockRow) {
 		})
 		ui.Watch(checked, func(bool, bool) { cb.Repaint() })
 		if onTask := st.o.OnTask; onTask != nil {
-			cb.Focusable().OnClick(func() { onTask(item.line, item.task.Peek() != parser.Checked) })
+			cb.Style(style.Cursor(theme.ControlCursor())).Focusable().OnClick(func() { onTask(item.line, item.task.Peek() != parser.Checked) })
 		} else {
 			cb.ReadOnly(true)
 		}
