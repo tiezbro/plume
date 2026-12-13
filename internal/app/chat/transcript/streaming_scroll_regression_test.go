@@ -84,7 +84,9 @@ func firstVisibleHistoryAnchor(tt *ui.Tester, listRect ui.Rect) (string, ui.Rect
 	for _, acc := range tt.AccessAll() {
 		if strings.Contains(acc.Name, "HISTORY-ANCHOR-") && acc.Bounds.H > 0 &&
 			acc.Bounds.Y >= listRect.Y+4 && acc.Bounds.Y+acc.Bounds.H <= listRect.Y+listRect.H-4 {
-			return acc.Name, acc.Bounds, true
+			if r, ok := tt.Find(acc.Name); ok {
+				return acc.Name, r, true
+			}
 		}
 	}
 	return "", ui.Rect{}, false
@@ -209,7 +211,7 @@ func TestStreaming012TranscriptScrollbarDragTrackClickTrackpadAndWheel(t *testin
 		for step := 10; step <= 30; step++ {
 			appendStreamChunk(a, reply, step)
 			tt.Advance(32 * time.Millisecond)
-			curRect, ok := findAccessRectContaining(tt, anchorName)
+			curRect, ok := tt.Find(anchorName)
 			if !ok || math.Abs(float64(curRect.Y-anchorRect.Y)) > 1.5 {
 				t.Fatalf("触控板停手后流式第 %d 帧历史锚点漂移或反拉：baseY=%.1f curY=%.1f ok=%v", step, anchorRect.Y, curRect.Y, ok)
 			}

@@ -79,7 +79,7 @@ func TestUI01SendMessageScrollsToLatestBottomFromTopAndHistoryWindow(t *testing.
 	if !vp.ListEl.AtEnd() && dist > 2 {
 		t.Fatalf("发新消息后列表应滚到最底部：AtEnd=%v Y=%.1f MaxY=%.1f dist=%.1f", vp.ListEl.AtEnd(), vp.ScrollState.Y(), vp.ScrollState.MaxY(), dist)
 	}
-	rect, ok := tt.Find("UI-01 回归哨兵消息第一行 第二行用于拉高用户气泡高度 第三行确保底边完整落在可视区内")
+	rect, ok := tt.Find("UI-01 回归哨兵消息第一行\n第二行用于拉高用户气泡高度\n第三行确保底边完整落在可视区内")
 	if !ok {
 		t.Fatalf("发新消息后新用户气泡文本应在可视区域内渲染，当前可见文本=%q", tt.Texts())
 	}

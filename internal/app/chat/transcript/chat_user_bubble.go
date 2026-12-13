@@ -28,10 +28,15 @@ func BuildStaticMarkdown(a *state.App, key, text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	opts := &markdown.Options{}
-	if a != nil && a.Composer.MdTheme != nil {
-		mdTheme := a.Composer.MdTheme
-		opts.Theme = func() *markdown.Theme { return mdTheme }
+	opts := &markdown.Options{HardBreaks: true}
+	if a != nil {
+		if theme.IsBound() {
+			pal := theme.Reader()
+			opts.Theme = func() *markdown.Theme { return chatmd.ReplyMarkdownTheme(a, pal.Get()) }
+		} else if a.Composer.MdTheme != nil {
+			mdTheme := a.Composer.MdTheme
+			opts.Theme = func() *markdown.Theme { return mdTheme }
+		}
 	}
 	markdown.View(text, opts).Key(key)
 }
