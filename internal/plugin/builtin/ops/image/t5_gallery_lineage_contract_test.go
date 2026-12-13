@@ -1,23 +1,22 @@
-// t5_gallery_lineage_contract_test.go 覆盖需求 #011 T5 的旧 ParentImageID 持久化索引解码、谱系连通、追加保存与重开往返。
+// t5_gallery_lineage_contract_test.go 覆盖旧 ParentImageID 持久化索引在插件 KV 中的解码、
+// 谱系连通、追加保存与重启往返契约（零直接磁盘 IO）。
 package image
 
 import (
-	"os"
-	"path/filepath"
+	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 )
 
 func TestT5LegacyParentImageIDIndexRoundTripAndMixedLineage(t *testing.T) {
-	dataDir := t.TempDir()
-	idxDir := filepath.Join(dataDir, "image-gallery")
-	if err := os.MkdirAll(idxDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. 构造旧格式 index.json：省略 kind（应按 drawn 兼容）且仅用 parentImageId 描述衍生关系，无 sourceMedia。
-	legacyJSON := `{
+	// 1. 构造旧格式 index.json 种子：省略 kind（按 drawn 兼容）且仅用 parentImageId 描述衍生关系，无 sourceMedia。
+	legacyRaw := json.RawMessage(`{
   "version": 1,
   "records": [
     {
@@ -40,58 +39,104 @@ func TestT5LegacyParentImageIDIndexRoundTripAndMixedLineage(t *testing.T) {
       "createdAt": "2026-01-01T10:05:00Z"
     }
   ]
-}`
-	if err := os.WriteFile(filepath.Join(idxDir, "index.json"), []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
+}`)
 
-	st, err := NewStore(dataDir)
+	srv1, _ := NewServer(pluginapi.Identity{})
+	h1 := plugintest.New(t, srv1,
+		plugintest.WithSessionID("s1"),
+		plugintest.WithCapabilities(allImageCapabilities()...),
+		plugintest.WithStore(map[string]any{
+			StoreKVKey: legacyRaw,
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapModelImage, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			raw, _ := json.Marshal(pluginsdk.ImageGenResult{
+				Images: []pluginsdk.GeneratedImage{{
+					Ref:    "media://s1/lantern-fox.png",
+					Mime:   "image/png",
+					Width:  1024,
+					Height: 1024,
+				}},
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+	)
+
+	// 2. 通过 media_gallery.detail 验证旧 ParentImageID 谱系与 FamilySize 完整连通。
+	detResp, err := h1.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: gallerySlotID,
+		Method:    pluginapi.MediaGalleryRPCDetail,
+		Args:      json.RawMessage(`{"itemId":"img-legacy-edit"}`),
+	})
 	if err != nil {
-		t.Fatalf("加载旧格式画廊索引失败：%v", err)
+		t.Fatalf("detail img-legacy-edit failed: %v", err)
+	}
+	var det1 pluginapi.MediaGalleryDetailResponse
+	if err := json.Unmarshal(detResp.Result, &det1); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if !slices.Equal(det1.Item.ParentIDs, []string{"img-root"}) || det1.Item.FamilySize != 2 {
+		t.Fatalf("legacy ParentImageID lineage broken: item=%+v", det1.Item)
+	}
+	if len(det1.Edges) != 1 || det1.Edges[0].ParentID != "img-root" || det1.Edges[0].ChildID != "img-legacy-edit" {
+		t.Fatalf("unexpected legacy edges: %+v", det1.Edges)
 	}
 
-	// 2. 验证旧 ParentImageID 谱系与 IndexRecords 家族规模。
-	anc, kids := st.Lineage("img-legacy-edit")
-	if len(anc) != 1 || anc[0].ID != "img-root" || len(kids) != 0 {
-		t.Fatalf("旧记录 Lineage 解析异常：anc=%+v kids=%+v", anc, kids)
+	// 3. 在旧索引上以 #1（最新图 img-legacy-edit）继续改图，生成三代衍生节点并持久化回 KV。
+	out, err := h1.CallTool(ToolName, json.RawMessage(`{"prompt":"a red fox in snow with lantern","images":["#1"]}`))
+	if err != nil || out.Result.IsError {
+		t.Fatalf("generate third generation failed: err=%v res=%+v", err, out.Result)
 	}
-	idx := IndexRecords(st.ListTopLevelRecords())
-	if !slices.Equal(idx.Nodes["snow-fox.png"].Parents, []string{"root-fox.png"}) {
-		t.Fatalf("IndexRecords 未将旧 ParentImageID 映射为父媒体路径：got=%v", idx.Nodes["snow-fox.png"].Parents)
+	var toolDet ToolOutputDetails
+	if err := json.Unmarshal(out.Result.Details, &toolDet); err != nil || len(toolDet.Records) != 1 {
+		t.Fatalf("unexpected tool details: err=%v det=%+v", err, toolDet)
 	}
-	if idx.FamilySizes["root-fox.png"] != 2 || idx.FamilySizes["snow-fox.png"] != 2 {
-		t.Fatalf("旧谱系家族连通规模异常：%+v", idx.FamilySizes)
+	gen3ID := toolDet.Records[0].ID
+
+	savedKV, ok := h1.StoreValue(StoreKVKey)
+	if !ok {
+		t.Fatalf("expected persisted KV %q after generation", StoreKVKey)
 	}
 
-	// 3. 在旧索引上追加新格式衍生记录（同时含 SourceMedia 与 ParentImageID），保存并重开往返。
-	if err := st.Add(Record{
-		ID:            "img-modern-edit",
-		Kind:          RecordKindDrawn,
-		SessionID:     "s1",
-		Prompt:        "a red fox in snow with lantern",
-		Model:         "gpt-image-1",
-		MediaPath:     "lantern-fox.png",
-		MediaType:     "image/png",
-		ParentImageID: "img-legacy-edit",
-		SourceMedia:   []string{"snow-fox.png"},
-		CreatedAt:     time.Date(2026, 1, 1, 10, 10, 0, 0, time.UTC),
-	}); err != nil {
-		t.Fatalf("追加新格式衍生记录失败：%v", err)
-	}
+	// 4. 使用新的 Server 实例重开相同 KV，验证三代谱系往返完全一致且无重复父边。
+	srv2, _ := NewServer(pluginapi.Identity{})
+	h2 := plugintest.New(t, srv2,
+		plugintest.WithSessionID("s1"),
+		plugintest.WithCapabilities(allImageCapabilities()...),
+		plugintest.WithStore(map[string]any{
+			StoreKVKey: savedKV,
+		}),
+	)
 
-	reopened, err := NewStore(dataDir)
+	detResp2, err := h2.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: gallerySlotID,
+		Method:    pluginapi.MediaGalleryRPCDetail,
+		Args:      json.RawMessage(`{"itemId":"` + gen3ID + `"}`),
+	})
 	if err != nil {
-		t.Fatalf("重开保存后的画廊索引失败：%v", err)
+		t.Fatalf("reopened detail failed: %v", err)
 	}
-	anc2, _ := reopened.Lineage("img-modern-edit")
-	if len(anc2) != 2 || anc2[0].ID != "img-root" || anc2[1].ID != "img-legacy-edit" {
-		t.Fatalf("重开后三代谱系链路断裂：anc=%+v", anc2)
+	var det2 pluginapi.MediaGalleryDetailResponse
+	if err := json.Unmarshal(detResp2.Result, &det2); err != nil {
+		t.Fatalf("decode reopened detail: %v", err)
 	}
-	idx2 := IndexRecords(reopened.ListTopLevelRecords())
-	if !slices.Equal(idx2.Nodes["lantern-fox.png"].Parents, []string{"snow-fox.png"}) {
-		t.Fatalf("同时带 SourceMedia 与 ParentImageID 时应自动去重为单一父媒体：got=%v", idx2.Nodes["lantern-fox.png"].Parents)
+	if !slices.Equal(det2.Item.ParentIDs, []string{"img-legacy-edit"}) {
+		t.Fatalf("expected deduplicated single parent img-legacy-edit, got %v", det2.Item.ParentIDs)
 	}
-	if idx2.FamilySizes["root-fox.png"] != 3 || idx2.FamilySizes["lantern-fox.png"] != 3 {
-		t.Fatalf("重开后三代家族连通规模异常：%+v", idx2.FamilySizes)
+	if det2.Item.FamilySize != 3 || len(det2.Family) != 3 || len(det2.Edges) != 2 {
+		t.Fatalf("expected 3-generation lineage after reopen, got family=%d edges=%+v", len(det2.Family), det2.Edges)
+	}
+
+	// 同时验证内存 Store.Lineage 与 IndexRecords 兼容三代混合谱系。
+	var persisted persistedIndex
+	if err := json.Unmarshal(savedKV, &persisted); err != nil {
+		t.Fatalf("decode savedKV: %v", err)
+	}
+	reopenedStore := NewStore(persisted.Records...)
+	anc, _ := reopenedStore.Lineage(gen3ID)
+	if len(anc) != 2 || anc[0].ID != "img-root" || anc[1].ID != "img-legacy-edit" {
+		t.Fatalf("reopened Store.Lineage broken: anc=%+v", anc)
+	}
+	if reopenedStore.ListTopLevelRecords()[0].CreatedAt.After(time.Now().Add(time.Minute)) {
+		t.Fatal("unexpected record timestamp")
 	}
 }

@@ -1,133 +1,125 @@
+// tool_progress_error_test.go 验证 image_generate 流式 ToolProgress 通知、
+// LastProgressPayload 解析、三类错误分类（billing / key / blocked）以及 StripAttachmentMarkers。
 package image
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
-	"plume/internal/core/agent"
-	imgclient "plume/internal/core/llm/images"
-	"plume/internal/core/workspace"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 )
 
-func TestToolProgressPayloadRetryAndClassifiedErrors(t *testing.T) {
-	dir := t.TempDir()
-	wsDir := t.TempDir()
-	imgB64 := base64.StdEncoding.EncodeToString(makeTestPNGBytes(t, 90, 140, 210))
+func TestToolProgressStreamAndClassifiedErrors(t *testing.T) {
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithSessionID("s-progress"),
+		plugintest.WithCapabilities(allImageCapabilities()...),
+		plugintest.WithSessions(pluginsdk.SessionSummary{
+			ID:         "s-progress",
+			Title:      "海报设计",
+			IsTopLevel: true,
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapModelImage, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			raw, _ := json.Marshal(pluginsdk.ImageGenResult{
+				Images: []pluginsdk.GeneratedImage{{
+					Ref:     "media://s-progress/harbor.png",
+					Mime:    "image/png",
+					Width:   1536,
+					Height:  1024,
+					Caption: "detailed misty harbor",
+				}},
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+	)
 
-	var attempts atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if attempts.Add(1) == 1 {
-			w.Header().Set("Retry-After", "0.01")
-			http.Error(w, "temporary gateway timeout", http.StatusGatewayTimeout)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{{"b64_json": imgB64, "revised_prompt": "detailed misty harbor"}},
-		})
-	}))
-	defer srv.Close()
-
-	st, err := NewStore(dir)
+	outcome, err := h.CallTool(ToolName, json.RawMessage(`{"prompt":"harbor at dawn","aspect_ratio":"16:9","count":2,"quality":"high","model":"gpt-image-1"}`))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CallTool failed: %v", err)
 	}
-	tool := NewTool(ToolHost{
-		DataDir: dir,
-		Store:   st,
-		Client:  imgclient.NewClient(nil),
-		ResolveModel: func(context.Context, string) (ModelEndpoint, error) {
-			return ModelEndpoint{BaseURL: srv.URL, ModelID: "gpt-image-1", Name: "GPT Image 1"}, nil
-		},
-		SessionMetaFor: func(string) SessionMeta {
-			return SessionMeta{Title: "海报设计"}
-		},
-	})
-
-	var mu sync.Mutex
-	var liveLog strings.Builder
-	tc := &agent.ToolContext{
-		SessionID: "s-progress",
-		CallID:    "call-progress",
-		Scope:     workspace.Scope{CWD: wsDir},
-		OnOutput: func(chunk string) {
-			mu.Lock()
-			liveLog.WriteString(chunk)
-			mu.Unlock()
-		},
+	if outcome.Result.IsError {
+		t.Fatalf("unexpected tool error: %s", outcome.Result.Content)
+	}
+	if len(outcome.Progress) < 2 {
+		t.Fatalf("expected streaming tool.progress events, got %d (%+v)", len(outcome.Progress), outcome.Progress)
+	}
+	if outcome.Progress[0].Stage != "generating" || outcome.Progress[0].Message == "" {
+		t.Fatalf("expected first progress stage=generating, got %+v", outcome.Progress[0])
 	}
 
-	out := tool.Execute(context.Background(), tc, json.RawMessage(`{"prompt":"harbor at dawn","aspect_ratio":"16:9","count":2,"quality":"high"}`))
-	if out.IsError {
-		t.Fatalf("expected retry to recover and succeed: %s", out.Content)
+	var rawChunks strings.Builder
+	for _, p := range outcome.Progress {
+		rawChunks.WriteString(p.Chunk)
 	}
-	mu.Lock()
-	rawLog := liveLog.String()
-	mu.Unlock()
-	if !strings.Contains(rawLog, `"retry"`) {
-		t.Fatalf("expected retry progress chunk in live log, got %q", rawLog)
-	}
-	last, ok := LastProgressPayload(rawLog)
-	if !ok || last.Model != "gpt-image-1" || last.ModelName != "GPT Image 1" || last.Count != 2 || last.StartedAt <= 0 {
+	last, ok := LastProgressPayload(rawChunks.String())
+	if !ok || last.Model != "gpt-image-1" || last.Count != 1 || last.StartedAt <= 0 {
 		t.Fatalf("unexpected LastProgressPayload: ok=%v payload=%+v", ok, last)
+	}
+	first, ok := LastProgressPayload(outcome.Progress[0].Chunk)
+	if !ok || first.Stage != "generating" || first.Count != 2 || first.Quality != "high" || first.AspectRatio != "16:9" {
+		t.Fatalf("unexpected initial ProgressPayload: ok=%v payload=%+v", ok, first)
 	}
 
 	var det ToolOutputDetails
-	if err := json.Unmarshal(out.Details, &det); err != nil {
-		t.Fatal(err)
+	if err := json.Unmarshal(outcome.Result.Details, &det); err != nil {
+		t.Fatalf("decode details: %v", err)
 	}
-	if det.ModelName != "GPT Image 1" || det.RequestedCount != 2 || len(det.Records) != 1 || det.DurationMs <= 0 {
+	if det.Model != "gpt-image-1" || det.RequestedCount != 2 || len(det.Records) != 1 || det.DurationMs <= 0 {
 		t.Fatalf("unexpected details metadata: %+v", det)
 	}
 	if det.RevisedPrompt != "detailed misty harbor" {
 		t.Fatalf("expected revisedPrompt propagated, got %q", det.RevisedPrompt)
 	}
 
-	// 验证三类结构化错误分类
+	// 验证三类结构化错误分类端到端通过 image_generate 返回 ErrorInfo。
 	errCases := []struct {
 		name         string
-		status       int
-		retryAfter   string
-		body         string
+		capErr       *pluginapi.Error
 		wantHint     string
 		wantRetryMin int64
 	}{
-		{"billing", 429, "90", `{"error":"insufficient_quota"}`, ErrorHintBilling, 90_000},
-		{"auth", 403, "", `{"error":"invalid_api_key"}`, ErrorHintKey, 0},
-		{"blocked", 400, "", `{"error":"content_policy rejected"}`, ErrorHintBlocked, 0},
+		{
+			name:         "billing",
+			capErr:       pluginapi.NewRetryableError(pluginapi.CodeQuotaExceeded, "429 insufficient_quota", 90000),
+			wantHint:     ErrorHintBilling,
+			wantRetryMin: 90000,
+		},
+		{
+			name:     "key",
+			capErr:   pluginapi.NewError(pluginapi.CodeHandlerError, "403 invalid_api_key"),
+			wantHint: ErrorHintKey,
+		},
+		{
+			name:     "blocked",
+			capErr:   pluginapi.NewError(pluginapi.CodeHandlerError, "400 content_policy rejected"),
+			wantHint: ErrorHintBlocked,
+		},
 	}
+
 	for _, ec := range errCases {
 		t.Run(ec.name, func(t *testing.T) {
-			es := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if ec.retryAfter != "" {
-					w.Header().Set("Retry-After", ec.retryAfter)
-				}
-				http.Error(w, ec.body, ec.status)
-			}))
-			defer es.Close()
-
-			et := NewTool(ToolHost{
-				DataDir: dir,
-				Store:   st,
-				Client:  imgclient.NewClient(nil),
-				ResolveModel: func(context.Context, string) (ModelEndpoint, error) {
-					return ModelEndpoint{BaseURL: es.URL, ModelID: "gpt-image-1", Name: "GPT Image 1"}, nil
-				},
-			})
-			eOut := et.Execute(context.Background(), &agent.ToolContext{SessionID: "s-err", CallID: "c-" + ec.name}, json.RawMessage(`{"prompt":"test"}`))
-			if !eOut.IsError {
-				t.Fatalf("expected error output for %s", ec.name)
+			esrv, _ := NewServer(pluginapi.Identity{})
+			eh := plugintest.New(t, esrv,
+				plugintest.WithSessionID("s-err"),
+				plugintest.WithCapabilities(allImageCapabilities()...),
+				plugintest.WithCapabilityHandler(pluginapi.CapModelImage, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+					return pluginapi.CapabilityResult{}, ec.capErr
+				}),
+			)
+			eOut, err := eh.CallTool(ToolName, json.RawMessage(`{"prompt":"test"}`))
+			if err != nil {
+				t.Fatalf("CallTool transport err: %v", err)
+			}
+			if !eOut.Result.IsError {
+				t.Fatalf("expected error tool result for %s", ec.name)
 			}
 			var eDet ToolOutputDetails
-			if err := json.Unmarshal(eOut.Details, &eDet); err != nil {
-				t.Fatal(err)
+			if err := json.Unmarshal(eOut.Result.Details, &eDet); err != nil {
+				t.Fatalf("decode error details: %v", err)
 			}
 			if eDet.ErrorInfo == nil || eDet.ErrorInfo.Hint != ec.wantHint {
 				t.Fatalf("want hint %q, got %+v", ec.wantHint, eDet.ErrorInfo)
@@ -136,6 +128,21 @@ func TestToolProgressPayloadRetryAndClassifiedErrors(t *testing.T) {
 				t.Fatalf("want retryAfterMs >= %d, got %d", ec.wantRetryMin, eDet.ErrorInfo.RetryAfterMs)
 			}
 		})
+	}
+}
+
+func TestClassifyErrorMessageDirect(t *testing.T) {
+	if got := ClassifyErrorMessage(pluginapi.CodeQuotaExceeded, "rate limit exceeded", 15000); got == nil || got.Hint != ErrorHintBilling || got.RetryAfterMs != 15000 {
+		t.Fatalf("unexpected billing classification: %+v", got)
+	}
+	if got := ClassifyErrorMessage(pluginapi.CodePermissionDenied, "unauthorized", 0); got == nil || got.Hint != ErrorHintKey {
+		t.Fatalf("unexpected key classification: %+v", got)
+	}
+	if got := ClassifyErrorMessage(pluginapi.CodeHandlerError, "request blocked by safety moderation", 0); got == nil || got.Hint != ErrorHintBlocked {
+		t.Fatalf("unexpected blocked classification: %+v", got)
+	}
+	if got := ClassifyErrorMessage("", "", 0); got != nil {
+		t.Fatalf("expected nil for empty error, got %+v", got)
 	}
 }
 

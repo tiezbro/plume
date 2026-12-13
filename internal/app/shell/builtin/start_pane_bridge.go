@@ -10,8 +10,6 @@ import (
 
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
-	opsimage "plume/internal/app/shell/builtin/ops/image"
-	vcspullrequests "plume/internal/app/shell/builtin/vcs/pullrequests"
 	webbrowser "plume/internal/app/shell/builtin/web/browser"
 	webpreview "plume/internal/app/shell/builtin/web/preview"
 	"plume/internal/app/state"
@@ -28,9 +26,6 @@ func CollectStartPanePlugins(a *state.App, sessionID, cwd string, m locales.Mess
 	}
 	sid := strings.TrimSpace(sessionID)
 
-	if prp, ok := enabledPlugin[*vcspullrequests.Plugin](a, "plume.pull-requests"); ok {
-		snap.PullRequests = prp.ListStartPanePRs(cwd)
-	}
 	if sap, ok := enabledPlugin[*collabsubagents.Plugin](a, "plume.subagents"); ok && sid != "" {
 		if reg := sap.Registry(); reg != nil {
 			tasks := reg.Store().ListTasks(sid)
@@ -63,9 +58,6 @@ func CollectStartPanePlugins(a *state.App, sessionID, cwd string, m locales.Mess
 	}
 	if pvp, ok := enabledPlugin[*webpreview.Plugin](a, "plume.preview"); ok && sid != "" {
 		snap.PreviewArtifacts = pvp.ListStartPaneArtifacts(sid)
-	}
-	if imp, ok := enabledPlugin[*opsimage.Plugin](a, "plume.image"); ok && sid != "" {
-		snap.ImageArtifacts = imp.ListStartPaneImages(sid)
 	}
 	if bp, ok := enabledPlugin[*webbrowser.Plugin](a, "plume.browser"); ok && sid != "" {
 		snap.BrowserLinks = bp.SessionTabLinks(sid)
@@ -121,13 +113,6 @@ func OpenBrowserOmnibox(a *state.App, sessionID, cwd, raw string) {
 		if a != nil {
 			a.Signals.Notify(kit.DomainPanel)
 		}
-	}
-}
-
-// OpenPullRequest 从开始页直达拉取请求页并选中指定 PR。
-func OpenPullRequest(a *state.App, prKey string) {
-	if prp, ok := enabledPlugin[*vcspullrequests.Plugin](a, "plume.pull-requests"); ok {
-		prp.OpenPullRequestsPage(prKey)
 	}
 }
 

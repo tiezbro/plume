@@ -105,6 +105,9 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	}); err != nil {
 		errs = append(errs, err)
 	}
+	if err := registerDeviceSurfaceContractPlugins(a, rt); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -119,6 +122,7 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnError:            func(pluginID string, err error) { log.Printf("pluginui %s error: %v", pluginID, err) },
 		OnErrorToast:       func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
+	a.wireDeviceRichNativeViews()
 	a.initScreenHost(pluginRT, dataDir)
 	a.pluginUIMgr.BindProtocol()
 	pluginRT.SetUIHTMLPublishEventCallback(a.pluginUIMgr.DispatchHTMLEvent)
@@ -478,6 +482,10 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 				}
 				panelpreview.OpenFilePreview(&a.App, &a.panels.preview, resolvedPath)
 				res["panel"], res["path"] = "file_preview", resolvedPath
+				break
+			}
+			if a.openHostRailPageIfRegistered(pluginID, panelTarget) {
+				res["panel"] = panelTarget
 				break
 			}
 			kind := a.resolveHostPanelKind(pluginID, panelTarget)

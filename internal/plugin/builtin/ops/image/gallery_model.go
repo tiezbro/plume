@@ -3,11 +3,13 @@
 package image
 
 import (
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 )
 
 var (
@@ -31,9 +33,9 @@ func (e GalleryEntry) IsGiven() bool { return e.Kind == RecordKindGiven }
 type GalleryIndex struct {
 	// Drawn 仅包含生成图，按创建时间倒序、同批按 BatchIndex 倒序排列。
 	Drawn []GalleryEntry
-	// ByMedia 按 session-media 文件名索引所有生成图与参考输入图（同媒体名 drawn 覆盖 given）。
+	// ByMedia 按规范媒体键索引所有生成图与参考输入图（同媒体键 drawn 覆盖 given）。
 	ByMedia map[string]GalleryEntry
-	// Nodes 按媒体文件名索引谱系节点，供 FamilyOf 与 BuildLineageTree 使用。
+	// Nodes 按规范媒体键索引谱系节点，供 FamilyOf 与 BuildLineageTree 使用。
 	Nodes map[string]FamilyNode
 	// FamilySizes 缓存每个媒体所属连通谱系家族的节点数。
 	FamilySizes map[string]int
@@ -54,13 +56,22 @@ func cloneRecord(r Record) Record {
 	return out
 }
 
-func normalizeMediaName(path string) string {
-	trimmed := strings.TrimSpace(path)
+// normalizeMediaName 归一化媒体键：合法 media:// 引用保留完整会话命名空间防同名碰撞；
+// 其余旧格式路径提取安全文件名以兼容旧索引。
+func normalizeMediaName(rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return ""
 	}
-	base := filepath.Base(trimmed)
-	if base == "" || base == "." || base == string(filepath.Separator) {
+	if strings.HasPrefix(trimmed, mediaRefPrefix) {
+		if !pluginapi.IsSafeMediaRef(trimmed) {
+			return ""
+		}
+		return trimmed
+	}
+	clean := strings.ReplaceAll(trimmed, `\`, "/")
+	base := path.Base(clean)
+	if base == "" || base == "." || base == "/" || base == ".." {
 		return ""
 	}
 	return base
@@ -95,6 +106,22 @@ func resolveRecordParents(rec Record, kind string, idToMedia map[string]string) 
 		}
 	}
 	return out
+}
+
+func matchExistingMediaKey(candidate string, byMedia map[string]GalleryEntry) (string, bool) {
+	if _, ok := byMedia[candidate]; ok {
+		return candidate, true
+	}
+	// 兼容旧索引文件名（foo.png）与新 media://<sid>/foo.png 混用时的谱系连接。
+	if strings.HasPrefix(candidate, mediaRefPrefix) {
+		base := MediaFilename(candidate)
+		if base != "" {
+			if _, ok := byMedia[base]; ok {
+				return base, true
+			}
+		}
+	}
+	return "", false
 }
 
 // IndexRecords 将原始记录整理为画廊索引：先索引 given 再索引 drawn（同媒体 drawn 胜出），
@@ -142,10 +169,14 @@ func IndexRecords(records []Record) GalleryIndex {
 	for media, entry := range byMedia {
 		rawParents := resolveRecordParents(entry.Record, entry.Kind, idToMedia)
 		var parents []string
+		seenParent := make(map[string]bool, len(rawParents))
 		for _, p := range rawParents {
-			if _, ok := byMedia[p]; ok {
-				parents = append(parents, p)
+			resolved, ok := matchExistingMediaKey(p, byMedia)
+			if !ok || resolved == media || seenParent[resolved] {
+				continue
 			}
+			seenParent[resolved] = true
+			parents = append(parents, resolved)
 		}
 		idx := -1
 		if entry.IsDrawn() {
@@ -263,7 +294,7 @@ func CleanAskText(text string, attachmentNames []string) string {
 	return strings.TrimSpace(text)
 }
 
-// MatchesQuery 按空白切分多词做大小写不敏感 AND 匹配，比对范围包括用户原话、生成提示词与会话标题。
+// MatchesQuery 按空白切分多词做大小写不敏感 AND 匹配，比对范围包括用户原话、生成提示词、模型名与会话标题。
 func MatchesQuery(entry GalleryEntry, sessionTitle, query string) bool {
 	needle := strings.ToLower(strings.TrimSpace(query))
 	if needle == "" {
@@ -311,16 +342,29 @@ func DrawingFor(entry GalleryEntry, idx GalleryIndex) (GalleryEntry, bool) {
 
 func drawnUsesMedia(d GalleryEntry, idx GalleryIndex, target string) bool {
 	for _, src := range d.Record.SourceMedia {
-		if normalizeMediaName(src) == target {
+		if mediaKeysEquivalent(normalizeMediaName(src), target) {
 			return true
 		}
 	}
 	if node, ok := idx.Nodes[d.Record.MediaPath]; ok {
 		for _, p := range node.Parents {
-			if p == target {
+			if mediaKeysEquivalent(p, target) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+func mediaKeysEquivalent(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if strings.HasPrefix(a, mediaRefPrefix) != strings.HasPrefix(b, mediaRefPrefix) {
+		return MediaFilename(a) != "" && MediaFilename(a) == MediaFilename(b)
 	}
 	return false
 }
@@ -339,7 +383,7 @@ func EditedFrom(records []Record, fromMedia string, since time.Time) (Record, bo
 		if id := strings.TrimSpace(rec.ID); id != "" && media != "" {
 			idToMedia[id] = media
 		}
-		if rec.Kind == RecordKindGiven && normalizeMediaName(rec.FromMedia) == target && media != "" {
+		if rec.Kind == RecordKindGiven && mediaKeysEquivalent(normalizeMediaName(rec.FromMedia), target) && media != "" {
 			copies[media] = true
 		}
 	}
@@ -353,7 +397,7 @@ func EditedFrom(records []Record, fromMedia string, since time.Time) (Record, bo
 		sources := resolveRecordParents(rec, RecordKindDrawn, idToMedia)
 		matched := false
 		for _, src := range sources {
-			if src == target || copies[src] {
+			if mediaKeysEquivalent(src, target) || copies[src] {
 				matched = true
 				break
 			}

@@ -20,7 +20,7 @@ func ValidUISlotPresentation(p UISlotPresentation) bool {
 // NativeViewKind 表示宿主原生视图渲染器支持的通用视图原型枚举（零 PluginID 硬编码）。
 type NativeViewKind string
 
-// NativeViewSummaryCard 等常量定义宿主原生挂载表支持的 6 类通用视图原型。
+// NativeViewSummaryCard 等常量定义宿主原生挂载表支持的基础通用视图原型（其余扩展原型见 views_device.go）。
 const (
 	NativeViewSummaryCard  NativeViewKind = "summary_card"
 	NativeViewDiff         NativeViewKind = "diff"
@@ -37,7 +37,7 @@ func ValidNativeViewKind(k NativeViewKind) bool {
 		NativeViewChildSession, NativeViewTerminal, NativeViewWebSurface:
 		return true
 	default:
-		return false
+		return isDeviceNativeViewKind(k)
 	}
 }
 

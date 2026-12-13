@@ -240,7 +240,7 @@ func (a *app) wirePanelHosts() {
 		},
 		OpenRailPage:            func(pageID string) { shellbuiltin.OpenRailPage(s, pageID) },
 		CollectStartPanePlugins: bind3R(s, shellbuiltin.CollectStartPanePlugins),
-		OpenPullRequest:         func(prKey string) { shellbuiltin.OpenPullRequest(s, prKey) },
+		OpenPullRequest:         func(prKey string) { a.openDevicePullRequestSlot(prKey) },
 		OpenSubagentTask:        func(sid, taskID string) { shellbuiltin.OpenSubagentTask(s, sid, taskID) },
 		OpenSideChatSession:     func(pid, sideID string) { shellbuiltin.OpenSideChatSession(s, pid, sideID) },
 		OpenPreviewArtifact:     func(sid, snapID string) { shellbuiltin.OpenPreviewArtifact(s, sid, snapID) },

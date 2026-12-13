@@ -1,208 +1,292 @@
-// tool_refs.go 负责 image_generate 的参考图输入解析：支持 #1/#2 历史图索引、本地路径安全校验与项目外审批。
+// tool_refs.go 负责 image_generate 纯契约参考图输入解析：
+// 支持 #1/#2 会话历史图由新到旧确定性聚合（画廊索引 + media.rw/list_meta）、media:// 引用、
+// 工作区路径读取与严格魔数校验、以及工作区外/敏感路径经 approval.request 的显式用户审批拦截。
 package image
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
-	"image"
-	"io"
-	"os"
-	"path/filepath"
+	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"plume/internal/core/agent"
-	"plume/internal/core/llm"
-	imgclient "plume/internal/core/llm/images"
-	"plume/internal/core/workspace/approval"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
 const (
-	maxRefImageBytes = 20 * 1024 * 1024
-	maxAskRunes      = 600
+	maxRefImageBytes     = 16 * 1024 * 1024
+	maxAskRunes          = 600
+	maxListMetaPages     = 5
+	approveActionExtRead = "read_external_image"
 )
 
 var hashRefRe = regexp.MustCompile(`^#(\d+)$`)
 
 type resolvedInputImages struct {
-	Inputs        []imgclient.InputImage
 	ParentImageID string
 	SourceMedias  []string
 	ShapeHint     float64
 	GivenNodes    []Record
+	EditCount     int
 }
 
 type sessionImageCandidate struct {
-	Path      string
-	Data      string
-	MediaType string
-	RecordID  string
-	AskText   string
-	At        time.Time
+	MediaRef   string
+	MediaType  string
+	RecordID   string
+	AskText    string
+	Width      int
+	Height     int
+	At         time.Time
+	KnownDrawn bool
+	BatchIndex int
+	ListOrder  int
 }
 
-func (t *Tool) collectSessionHistoryImages(ctx context.Context, tc *agent.ToolContext) []sessionImageCandidate {
-	var out []sessionImageCandidate
-	seen := map[string]bool{}
-	add := func(cand sessionImageCandidate) {
-		key := cand.Path
-		if key == "" {
-			key = "inline:" + cand.Data
-		}
-		if key == "" || seen[key] {
+// collectSessionHistoryImages 聚合画廊索引中的本会话生成图与 media.rw/list_meta 返回的会话媒体，
+// 按时间由新到旧确定性排序，确保 #1 恒为当前会话最新一张图片。
+func collectSessionHistoryImages(ctx context.Context, run pluginsdk.ToolRun, store *Store) []sessionImageCandidate {
+	sid := strings.TrimSpace(run.Call.SessionID)
+	if sid == "" {
+		return nil
+	}
+
+	byKey := make(map[string]*sessionImageCandidate)
+	orderKeys := make([]string, 0, 16)
+	baseToKey := make(map[string]string)
+
+	upsert := func(cand sessionImageCandidate) {
+		normRef, ok := NormalizeMediaRef(cand.MediaRef, sid)
+		if !ok {
 			return
 		}
-		seen[key] = true
-		out = append(out, cand)
-	}
-	if tc != nil && tc.Store != nil && tc.SessionID != "" {
-		if msgs, err := tc.Store.Messages(ctx, tc.SessionID); err == nil {
-			// 与旧版 pictures.ts 对齐：按消息从新到旧遍历，消息内保持原顺序并同时收齐顶层图片与 tool_result 嵌套图片（生成图/读图），确保 #1 恒为最新一张。
-			for i := len(msgs) - 1; i >= 0; i-- {
-				msg := msgs[i]
-				msgAsk := ""
-				if isHumanUserMessage(msg) {
-					msgAsk = extractUserAskText(msg)
-				}
-				var msgAt time.Time
-				if msg.Timestamp > 0 {
-					msgAt = time.UnixMilli(msg.Timestamp)
-				}
-				addImg := func(img llm.Content) {
-					if img.Path == "" && img.Data == "" {
-						return
-					}
-					recID := ""
-					if t.host.Store != nil && img.Path != "" {
-						if rec, ok := t.host.Store.FindByMediaPath(tc.SessionID, img.Path); ok {
-							recID = rec.ID
-						}
-					}
-					add(sessionImageCandidate{Path: img.Path, Data: img.Data, MediaType: img.MediaType, RecordID: recID, AskText: msgAsk, At: msgAt})
-				}
-				for _, blk := range msg.Content {
-					if blk.Type == "image" {
-						addImg(blk)
-					} else if blk.Type == "tool_result" {
-						for _, img := range blk.Images {
-							addImg(img)
-						}
-					}
+		cand.MediaRef = normRef
+		base := MediaFilename(normRef)
+		if existing, exists := byKey[normRef]; exists {
+			mergeCandidate(existing, cand)
+			return
+		}
+		if base != "" {
+			if prevKey, exists := baseToKey[base]; exists {
+				if existing, ok := byKey[prevKey]; ok {
+					mergeCandidate(existing, cand)
+					return
 				}
 			}
 		}
-	}
-	if t.host.Store != nil && tc != nil && tc.SessionID != "" {
-		recs := t.host.Store.SessionRecords(tc.SessionID)
-		for i := len(recs) - 1; i >= 0; i-- {
-			rec := recs[i]
-			add(sessionImageCandidate{Path: rec.MediaPath, MediaType: rec.MediaType, RecordID: rec.ID})
+		cp := cand
+		byKey[normRef] = &cp
+		orderKeys = append(orderKeys, normRef)
+		if base != "" {
+			baseToKey[base] = normRef
 		}
 	}
+
+	// 1. 画廊索引中本会话生成图（携带精确时间戳、RecordID、BatchIndex 与 AskText）。
+	if store != nil {
+		for _, rec := range store.SessionRecords(sid) {
+			ref := RecordMediaRef(rec)
+			if ref == "" {
+				continue
+			}
+			upsert(sessionImageCandidate{
+				MediaRef:   ref,
+				MediaType:  rec.MediaType,
+				RecordID:   rec.ID,
+				AskText:    rec.AskText,
+				Width:      rec.Width,
+				Height:     rec.Height,
+				At:         rec.CreatedAt,
+				KnownDrawn: true,
+				BatchIndex: rec.BatchIndex,
+				ListOrder:  -1,
+			})
+		}
+	}
+
+	// 2. 宿主 media.rw/list_meta 返回的本会话媒体元数据（含用户上传附件、截图与标注副本）。
+	if run.Host != nil {
+		metaItems := fetchSessionMediaMeta(ctx, run.Media(), sid)
+		for idx, item := range metaItems {
+			if item.MIME != "" && !isSupportedImageMIME(item.MIME) {
+				continue
+			}
+			var at time.Time
+			if item.UpdatedAtUnix > 0 {
+				at = time.Unix(item.UpdatedAtUnix, 0)
+			}
+			recID := ""
+			knownDrawn := false
+			if store != nil {
+				if rec, ok := store.FindByMediaPath(sid, item.MediaRef); ok {
+					recID = rec.ID
+					knownDrawn = true
+				}
+			}
+			upsert(sessionImageCandidate{
+				MediaRef:   item.MediaRef,
+				MediaType:  item.MIME,
+				RecordID:   recID,
+				Width:      item.Width,
+				Height:     item.Height,
+				At:         at,
+				KnownDrawn: knownDrawn,
+				BatchIndex: -1,
+				ListOrder:  idx,
+			})
+		}
+	}
+
+	out := make([]sessionImageCandidate, 0, len(orderKeys))
+	for _, k := range orderKeys {
+		out = append(out, *byKey[k])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return compareSessionCandidateNewestFirst(out[i], out[j]) < 0
+	})
 	return out
 }
 
-func isHumanUserMessage(msg llm.Message) bool {
-	return msg.Role == llm.RoleUser && !msg.Synthetic && len(msg.ToolResults()) == 0
+func mergeCandidate(dst *sessionImageCandidate, src sessionImageCandidate) {
+	if dst.RecordID == "" && src.RecordID != "" {
+		dst.RecordID = src.RecordID
+	}
+	if src.KnownDrawn {
+		dst.KnownDrawn = true
+	}
+	if dst.MediaType == "" && src.MediaType != "" {
+		dst.MediaType = src.MediaType
+	}
+	if dst.AskText == "" && src.AskText != "" {
+		dst.AskText = src.AskText
+	}
+	if dst.Width <= 0 && src.Width > 0 {
+		dst.Width = src.Width
+	}
+	if dst.Height <= 0 && src.Height > 0 {
+		dst.Height = src.Height
+	}
+	if dst.BatchIndex < 0 && src.BatchIndex >= 0 {
+		dst.BatchIndex = src.BatchIndex
+	}
+	if dst.ListOrder < 0 && src.ListOrder >= 0 {
+		dst.ListOrder = src.ListOrder
+	}
+	if dst.At.IsZero() && !src.At.IsZero() {
+		dst.At = src.At
+	} else if !dst.At.IsZero() && !src.At.IsZero() {
+		// 若画廊已有精确毫秒时间戳且与 list_meta 秒级时间相同，保留更精确的画廊时间；否则取较新时间。
+		if src.At.Unix() > dst.At.Unix() || (src.At.Unix() == dst.At.Unix() && dst.At.Nanosecond() == 0 && src.At.Nanosecond() > 0) {
+			dst.At = src.At
+		}
+	}
 }
 
-func extractUserAskText(msg llm.Message) string {
-	raw := msg.DisplayText
-	if raw == "" {
-		var parts []string
-		for _, blk := range msg.Content {
-			if blk.Type == "text" {
-				parts = append(parts, blk.Text)
-			}
+func compareSessionCandidateNewestFirst(a, b sessionImageCandidate) int {
+	if !a.At.Equal(b.At) {
+		if a.At.After(b.At) {
+			return -1
 		}
-		raw = strings.Join(parts, "\n\n")
+		return 1
 	}
-	var attNames []string
-	appendName := func(label, name string) {
-		if n := strings.TrimSpace(label); n != "" {
-			attNames = append(attNames, n)
-		} else if n := strings.TrimSpace(name); n != "" {
-			attNames = append(attNames, n)
+	// 同时间戳时，保留 list_meta 原始同消息先后顺序（如 upload-A 在 upload-B 之前），其次按 BatchIndex 升序与引用字典序。
+	if a.ListOrder >= 0 && b.ListOrder >= 0 && a.ListOrder != b.ListOrder {
+		if a.ListOrder < b.ListOrder {
+			return -1
 		}
+		return 1
 	}
-	for _, blk := range msg.Content {
-		if blk.Type == "image" {
-			appendName(blk.Label, blk.Name)
+	if a.BatchIndex >= 0 && b.BatchIndex >= 0 && a.BatchIndex != b.BatchIndex {
+		if a.BatchIndex < b.BatchIndex {
+			return -1
 		}
+		return 1
 	}
-	for _, att := range msg.Attachments {
-		appendName(att.Label, att.Name)
-	}
-	cleaned := CleanAskText(raw, attNames)
-	if runes := []rune(cleaned); len(runes) > maxAskRunes {
-		return string(runes[:maxAskRunes])
-	}
-	return cleaned
+	return strings.Compare(a.MediaRef, b.MediaRef)
 }
 
-func (t *Tool) latestUserAskText(ctx context.Context, tc *agent.ToolContext) string {
-	if tc == nil || tc.Store == nil || tc.SessionID == "" {
-		return ""
+func fetchSessionMediaMeta(ctx context.Context, media *pluginsdk.MediaClient, sessionID string) []pluginapi.MediaMetaItem {
+	if media == nil || sessionID == "" {
+		return nil
 	}
-	msgs, err := tc.Store.Messages(ctx, tc.SessionID)
-	if err != nil {
-		return ""
-	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if isHumanUserMessage(msgs[i]) {
-			return extractUserAskText(msgs[i])
+	var all []pluginapi.MediaMetaItem
+	offset := 0
+	for page := 0; page < maxListMetaPages; page++ {
+		resp, err := media.ListMeta(ctx, pluginapi.MediaListMetaRequest{
+			SessionID: sessionID,
+			Offset:    offset,
+			Limit:     pluginapi.MaxViewListLimit,
+		})
+		if err != nil {
+			// 宿主未提供 list_meta 或测试未开启该动作时平滑降级到画廊索引，不阻断主链路。
+			return all
 		}
+		all = append(all, resp.Items...)
+		if !resp.HasMore || len(resp.Items) == 0 {
+			break
+		}
+		offset += len(resp.Items)
 	}
-	return ""
+	return all
 }
 
-func (t *Tool) resolveInputImages(ctx context.Context, tc *agent.ToolContext, refs []string) (resolvedInputImages, bool, error) {
+func isSupportedImageMIME(mt string) bool {
+	low := strings.ToLower(strings.TrimSpace(mt))
+	if semi := strings.IndexByte(low, ';'); semi >= 0 {
+		low = strings.TrimSpace(low[:semi])
+	}
+	switch low {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveInputImages(ctx context.Context, run pluginsdk.ToolRun, store *Store, refs []string) (resolvedInputImages, bool, error) {
 	var res resolvedInputImages
 	if len(refs) == 0 {
 		return res, false, nil
 	}
+
+	sid := strings.TrimSpace(run.Call.SessionID)
 	var history []sessionImageCandidate
 	historyLoaded := false
-	seenSource, seenGiven := map[string]bool{}, map[string]bool{}
-	isDrawn := func(mediaName string) bool {
-		_, ok := t.host.Store.FindByMediaPath("", mediaName)
+	seenSource := make(map[string]bool)
+	seenGiven := make(map[string]bool)
+
+	isDrawn := func(mediaRef string) bool {
+		if store == nil {
+			return false
+		}
+		_, ok := store.FindByMediaPath("", mediaRef)
 		return ok
 	}
-	recordSource := func(raw []byte, mt, mediaName string, knownDrawn bool, askText string, at time.Time) {
-		w, h := 0, 0
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(raw)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
-			w, h = cfg.Width, cfg.Height
-			if res.ShapeHint <= 0 {
-				res.ShapeHint = float64(w) / float64(h)
-			}
+
+	recordSource := func(mediaRef, mediaType string, w, h int, knownDrawn bool, askText string, at time.Time) {
+		if w > 0 && h > 0 && res.ShapeHint <= 0 {
+			res.ShapeHint = float64(w) / float64(h)
 		}
-		resolvedMT := mt
-		if mediaName == "" && strings.TrimSpace(t.host.DataDir) != "" {
-			if savedName, sw, sh, smt, err := SaveContentAddressed(t.host.DataDir, raw, mt); err == nil {
-				mediaName, resolvedMT = savedName, smt
-				if sw > 0 && sh > 0 {
-					w, h = sw, sh
-				}
-			}
-		}
-		mediaName = normalizeMediaName(mediaName)
-		if mediaName == "" {
+		normRef, ok := NormalizeMediaRef(mediaRef, sid)
+		if !ok {
 			return
 		}
-		if !seenSource[mediaName] {
-			seenSource[mediaName] = true
-			res.SourceMedias = append(res.SourceMedias, mediaName)
+		if !seenSource[normRef] {
+			seenSource[normRef] = true
+			res.SourceMedias = append(res.SourceMedias, normRef)
 		}
-		if !knownDrawn && !seenGiven[mediaName] && !isDrawn(mediaName) {
-			seenGiven[mediaName] = true
+		if !knownDrawn && !seenGiven[normRef] && !isDrawn(normRef) {
+			seenGiven[normRef] = true
 			res.GivenNodes = append(res.GivenNodes, Record{
 				Kind:      RecordKindGiven,
-				MediaPath: mediaName,
-				MediaType: resolvedMT,
+				MediaPath: normRef,
+				MediaType: mediaType,
 				Width:     w,
 				Height:    h,
 				AskText:   askText,
@@ -216,9 +300,11 @@ func (t *Tool) resolveInputImages(ctx context.Context, tc *agent.ToolContext, re
 		if ref == "" {
 			continue
 		}
+
+		// 1. #N 会话历史图索引（由新到旧，#1 为最新一张）。
 		if m := hashRefRe.FindStringSubmatch(ref); len(m) == 2 {
 			if !historyLoaded {
-				history = t.collectSessionHistoryImages(ctx, tc)
+				history = collectSessionHistoryImages(ctx, run, store)
 				historyLoaded = true
 			}
 			idx, _ := strconv.Atoi(m[1])
@@ -229,151 +315,296 @@ func (t *Tool) resolveInputImages(ctx context.Context, tc *agent.ToolContext, re
 			if res.ParentImageID == "" && cand.RecordID != "" {
 				res.ParentImageID = cand.RecordID
 			}
-			data, mt, err := t.readCandidateBytes(cand)
+			mt, w, h, err := probeMediaRef(ctx, run, cand.MediaRef, cand.MediaType, cand.Width, cand.Height, cand.KnownDrawn)
 			if err != nil {
 				return resolvedInputImages{}, false, fmt.Errorf("read %s: %w", ref, err)
 			}
-			name := filepath.Base(cand.Path)
-			if name == "" || name == "." {
-				name = fmt.Sprintf("ref-%d.png", idx)
-			}
-			mediaName := ""
-			if cand.Path != "" && (!filepath.IsAbs(cand.Path) || (t.host.DataDir != "" && pathWithinDir(MediaDir(t.host.DataDir), cand.Path))) {
-				mediaName = filepath.Base(cand.Path)
-			}
-			recordSource(data, mt, mediaName, cand.RecordID != "", cand.AskText, cand.At)
-			res.Inputs = append(res.Inputs, imgclient.InputImage{Name: name, MediaType: mt, Data: data})
+			recordSource(cand.MediaRef, mt, w, h, cand.KnownDrawn, cand.AskText, cand.At)
+			res.EditCount++
 			continue
 		}
 
-		// 本地路径：统一委托 approval.EvaluateRead 裁决（遵循三档权限矩阵与密钥/DataDir 硬保护）。
-		if tc == nil {
-			return resolvedInputImages{}, true, nil
-		}
-		scope := tc.Scope
-		if strings.TrimSpace(scope.DataDir) == "" && strings.TrimSpace(t.host.DataDir) != "" {
-			scope.DataDir = t.host.DataDir
-		}
-		readDec := approval.EvaluateRead(scope, ref, approval.PermissionMode(tc.Permission))
-		resolved := readDec.Path
-		if resolved == "" {
-			var rErr error
-			resolved, rErr = resolveAbsRealPath(ref)
-			if rErr != nil {
-				return resolvedInputImages{}, false, rErr
+		// 2. 直接 media:// 媒体引用。
+		if strings.HasPrefix(ref, mediaRefPrefix) {
+			if !pluginapi.IsSafeMediaRef(ref) {
+				return resolvedInputImages{}, false, fmt.Errorf("unsafe media reference %q", ref)
 			}
-		}
-		if readDec.NeedAsk {
-			allowed, appErr := tc.Approve(ctx, agent.ApprovalRequest{
-				ToolName:     ToolName,
-				Title:        "Read image outside project",
-				Summary:      resolved,
-				Reason:       readDec.Reason,
-				Detail:       resolved,
-				Subject:      readDec.Subject,
-				Plugin:       readDec.Plugin,
-				AllowAlways:  readDec.AllowAlways && !readDec.MustAskHuman,
-				IsEscalation: readDec.MustAskHuman,
-			})
-			if appErr != nil {
-				return resolvedInputImages{}, false, appErr
+			knownDrawn := false
+			if store != nil {
+				if rec, ok := store.FindByMediaPath(sid, ref); ok {
+					knownDrawn = true
+					if res.ParentImageID == "" {
+						res.ParentImageID = rec.ID
+					}
+				} else if rec, ok := store.FindByMediaPath("", ref); ok {
+					knownDrawn = true
+					if res.ParentImageID == "" {
+						res.ParentImageID = rec.ID
+					}
+				}
 			}
-			if !allowed {
+			mt, w, h, err := probeMediaRef(ctx, run, ref, mimeFromMediaRef(ref), 0, 0, knownDrawn)
+			if err != nil {
+				return resolvedInputImages{}, false, fmt.Errorf("reference %q: %w", ref, err)
+			}
+			recordSource(ref, mt, w, h, knownDrawn, "", time.Time{})
+			res.EditCount++
+			continue
+		}
+
+		// 3. 文件路径引用：区分工作区内相对路径 vs 越界/绝对/敏感路径。
+		pathInfo, pathErr := classifyPathReference(ref, run.Call.CWD)
+		if pathErr != nil {
+			return resolvedInputImages{}, false, fmt.Errorf("invalid image path %q: %w", ref, pathErr)
+		}
+		if pathInfo.OutsideWorkspace || pathInfo.Sensitive {
+			allowed, appErr := requestExternalImageApproval(ctx, run, ref, pathInfo)
+			if appErr != nil || !allowed {
 				return resolvedInputImages{}, true, nil
 			}
 		}
-		data, err := readBoundedRegularFile(resolved, maxRefImageBytes)
-		if err != nil {
-			return resolvedInputImages{}, false, fmt.Errorf("invalid image file %q: %w", ref, err)
+
+		fileRes, readErr := run.Workspace().Read(ctx, pathInfo.ReadPath)
+		if readErr != nil {
+			return resolvedInputImages{}, false, fmt.Errorf("read image file %q: %w", ref, readErr)
 		}
-		mt, _, err := validateImageBytes(data)
-		if err != nil {
-			return resolvedInputImages{}, false, fmt.Errorf("reference %q is not a valid image: %w", ref, err)
+		raw, mt, w, h, valErr := decodeWorkspaceImageContent(fileRes.Content)
+		if valErr != nil {
+			return resolvedInputImages{}, false, fmt.Errorf("reference %q is not a valid image: %w", ref, valErr)
 		}
-		mediaName := ""
-		knownDrawn := false
-		if t.host.DataDir != "" && pathWithinDir(MediaDir(t.host.DataDir), resolved) {
-			mediaName = filepath.Base(resolved)
-			if rec, ok := t.host.Store.FindByMediaPath("", mediaName); ok {
-				knownDrawn = true
-				if res.ParentImageID == "" {
-					res.ParentImageID = rec.ID
-				}
-			}
+
+		savedRef := saveReferenceToMedia(ctx, run, MediaFilename(pathInfo.ReadPath), mt, raw)
+		if savedRef != "" {
+			recordSource(savedRef, mt, w, h, false, "", time.Time{})
+		} else if w > 0 && h > 0 && res.ShapeHint <= 0 {
+			res.ShapeHint = float64(w) / float64(h)
 		}
-		recordSource(data, mt, mediaName, knownDrawn, "", time.Time{})
-		res.Inputs = append(res.Inputs, imgclient.InputImage{Name: filepath.Base(resolved), MediaType: mt, Data: data})
+		res.EditCount++
 	}
+
 	return res, false, nil
 }
 
-func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+// decodeWorkspaceImageContent 解析经 workspace.read 返回的图片内容：
+// 因为 workspace.read 走 UTF-8 JSON 字符串通道，所以先校验原始字节，
+// 再兼容 data:image/*;base64, 与标准 Base64 编码载荷，无论哪种形式均须通过 ValidateImageBytes 严格魔数与尺寸校验。
+func decodeWorkspaceImageContent(content string) (raw []byte, mediaType string, width, height int, err error) {
+	if len(content) == 0 {
+		return nil, "", 0, 0, errors.New("empty image file")
 	}
-	defer func() { _ = f.Close() }() // 只读文件关闭错误不覆盖主体返回
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBytes {
-		return nil, fmt.Errorf("file must be a regular non-empty file <= %d bytes", maxBytes)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) == 0 || int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("file size out of bounds (max %d bytes)", maxBytes)
-	}
-	return data, nil
-}
-
-func (t *Tool) readCandidateBytes(cand sessionImageCandidate) ([]byte, string, error) {
-	var raw []byte
-	var err error
-	if cand.Path == "" && cand.Data != "" {
-		raw, err = base64.StdEncoding.DecodeString(cand.Data)
-	} else {
-		full := cand.Path
-		if !filepath.IsAbs(full) {
-			full = filepath.Join(MediaDir(t.host.DataDir), filepath.Base(full))
+	direct := []byte(content)
+	if len(direct) <= maxRefImageBytes {
+		if mt, _, w, h, vErr := ValidateImageBytes(direct); vErr == nil {
+			return direct, mt, w, h, nil
 		}
-		raw, err = readBoundedRegularFile(full, maxRefImageBytes)
 	}
-	if err != nil {
-		return nil, "", err
+
+	trimmed := strings.TrimSpace(content)
+	b64Body := trimmed
+	if strings.HasPrefix(strings.ToLower(trimmed), "data:image/") {
+		if idx := strings.Index(trimmed, ";base64,"); idx > 0 {
+			b64Body = strings.TrimSpace(trimmed[idx+len(";base64,"):])
+		}
 	}
-	mt, _, err := validateImageBytes(raw)
-	if err != nil {
-		return nil, "", err
+	if len(b64Body) >= 16 && len(b64Body) <= ((maxRefImageBytes+2)/3)*4+64 {
+		if decoded, decErr := base64.StdEncoding.DecodeString(b64Body); decErr == nil && len(decoded) > 0 && len(decoded) <= maxRefImageBytes {
+			if mt, _, w, h, vErr := ValidateImageBytes(decoded); vErr == nil {
+				return decoded, mt, w, h, nil
+			} else {
+				return nil, "", 0, 0, vErr
+			}
+		}
 	}
-	return raw, mt, nil
+	if len(direct) > maxRefImageBytes {
+		return nil, "", 0, 0, fmt.Errorf("image file size out of bounds (max %d bytes)", maxRefImageBytes)
+	}
+	_, _, _, _, vErr := ValidateImageBytes(direct)
+	return nil, "", 0, 0, vErr
 }
 
-func resolveAbsRealPath(raw string) (string, error) {
-	abs, err := filepath.Abs(raw)
-	if err != nil {
-		return "", err
+func probeMediaRef(
+	ctx context.Context,
+	run pluginsdk.ToolRun,
+	mediaRef, hintMIME string,
+	hintW, hintH int,
+	allowMetaFallback bool,
+) (mediaType string, width, height int, err error) {
+	if run.Host != nil {
+		obj, readErr := run.Media().Read(ctx, mediaRef)
+		if readErr == nil && strings.TrimSpace(obj.DataBase64) != "" {
+			raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(obj.DataBase64))
+			if decErr != nil {
+				return "", 0, 0, fmt.Errorf("invalid base64 media content: %w", decErr)
+			}
+			mt, _, w, h, valErr := ValidateImageBytes(raw)
+			if valErr != nil {
+				return "", 0, 0, valErr
+			}
+			return mt, w, h, nil
+		}
+		if readErr != nil {
+			var perr *pluginapi.Error
+			isNotFound := errors.As(readErr, &perr) && (perr.Code == pluginapi.CodeNotFound || perr.Code == pluginapi.CodeUnsupported)
+			if !isNotFound || (!allowMetaFallback && (hintW <= 0 || hintH <= 0)) {
+				return "", 0, 0, readErr
+			}
+		}
 	}
-	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
-		return realPath, nil
+	mt := strings.TrimSpace(hintMIME)
+	if mt == "" {
+		mt = mimeFromMediaRef(mediaRef)
 	}
-	return abs, nil
+	if mt == "" {
+		mt = "image/png"
+	}
+	return mt, hintW, hintH, nil
 }
 
-func pathWithinDir(root, target string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
+func saveReferenceToMedia(ctx context.Context, run pluginsdk.ToolRun, name, mimeType string, raw []byte) string {
+	if run.Host == nil || len(raw) == 0 {
+		return ""
 	}
-	absRoot, err := resolveAbsRealPath(root)
+	obj, err := run.Media().Save(ctx, pluginsdk.MediaSaveRequest{
+		Name:       name,
+		MimeType:   mimeType,
+		DataBase64: base64.StdEncoding.EncodeToString(raw),
+	})
 	if err != nil {
-		return false
+		return ""
 	}
-	rel, err := filepath.Rel(absRoot, target)
+	ref, ok := NormalizeMediaRef(obj.URI, run.Call.SessionID)
+	if !ok {
+		return ""
+	}
+	return ref
+}
+
+type pathRefClassification struct {
+	ReadPath         string
+	OutsideWorkspace bool
+	Sensitive        bool
+	Reason           string
+}
+
+func classifyPathReference(rawRef, cwd string) (pathRefClassification, error) {
+	ref := strings.TrimSpace(rawRef)
+	if ref == "" || strings.ContainsRune(ref, '\x00') {
+		return pathRefClassification{}, errors.New("empty or null-byte path")
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f {
+			return pathRefClassification{}, errors.New("path contains control character")
+		}
+	}
+
+	slashRef := strings.ReplaceAll(ref, `\`, "/")
+	isHome := slashRef == "~" || strings.HasPrefix(slashRef, "~/")
+	isWinDrive := len(slashRef) >= 2 && ((slashRef[0] >= 'a' && slashRef[0] <= 'z') || (slashRef[0] >= 'A' && slashRef[0] <= 'Z')) && slashRef[1] == ':'
+	isUNC := strings.HasPrefix(slashRef, "//")
+	isAbs := strings.HasPrefix(slashRef, "/") || isWinDrive || isUNC
+
+	info := pathRefClassification{
+		ReadPath:  ref,
+		Sensitive: isSensitivePath(slashRef),
+	}
+	switch {
+	case isHome:
+		info.OutsideWorkspace = true
+	case isAbs:
+		if rel, inside := relativeWithinCWD(slashRef, cwd); inside {
+			info.ReadPath = rel
+		} else {
+			info.OutsideWorkspace = true
+		}
+	default:
+		cleaned := path.Clean(slashRef)
+		outside := cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/")
+		if !outside && !info.Sensitive {
+			info.ReadPath = cleaned
+			return info, nil
+		}
+		info.OutsideWorkspace = outside
+	}
+	if info.OutsideWorkspace || info.Sensitive {
+		info.Reason = buildPathApprovalReason(info)
+	}
+	return info, nil
+}
+
+func relativeWithinCWD(absSlash, cwd string) (string, bool) {
+	normCWD := strings.TrimSpace(strings.ReplaceAll(cwd, `\`, "/"))
+	if normCWD == "" {
+		return "", false
+	}
+	cleanCWD := strings.TrimRight(path.Clean(normCWD), "/")
+	cleanAbs := path.Clean(absSlash)
+	if cleanCWD == "" || cleanCWD == "." {
+		return "", false
+	}
+	prefix := cleanCWD + "/"
+	if !strings.HasPrefix(cleanAbs, prefix) {
+		return "", false
+	}
+	rel := strings.TrimPrefix(cleanAbs, prefix)
+	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return rel, true
+}
+
+func isSensitivePath(slashPath string) bool {
+	lower := strings.ToLower(slashPath)
+	segs := strings.Split(lower, "/")
+	for _, seg := range segs {
+		switch seg {
+		case ".ssh", ".aws", ".gnupg", ".kube", "credentials.json", "auth.json",
+			"id_rsa", "id_ed25519", "id_ecdsa", ".npmrc", ".netrc", ".env":
+			return true
+		}
+		if strings.HasPrefix(seg, ".env.") {
+			return true
+		}
+	}
+	return false
+}
+
+func buildPathApprovalReason(info pathRefClassification) string {
+	if info.Sensitive {
+		return "Requested reference image points to a protected credential or secret path and requires explicit user approval."
+	}
+	if info.OutsideWorkspace {
+		return "Requested reference image path is outside the project workspace and requires explicit user approval."
+	}
+	return "Requested reference image requires explicit user approval."
+}
+
+func requestExternalImageApproval(
+	ctx context.Context,
+	run pluginsdk.ToolRun,
+	rawRef string,
+	info pathRefClassification,
+) (bool, error) {
+	if run.Host == nil {
+		return false, nil
+	}
+	title := "Read image outside workspace"
+	risk := "medium"
+	if info.Sensitive {
+		title = "Read protected path as reference image"
+		risk = "high"
+	}
+	res, err := run.Approve(ctx, pluginsdk.ApproveRequest{
+		Title:       title,
+		Description: info.Reason,
+		Reason:      info.Reason,
+		Action:      approveActionExtRead,
+		Risk:        risk,
+		// 敏感路径严禁勾选「总是允许」，杜绝凭据目录提权。
+		AllowAlways: !info.Sensitive,
+		Subject:     rawRef,
+	})
 	if err != nil {
-		return false
+		return false, err
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	return res.Approved, nil
 }

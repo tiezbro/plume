@@ -1,25 +1,14 @@
+// gallery_test.go 覆盖画廊排版算法（Justify/AspectOf/GroupByLocalDay）、
+// 谱系拓扑树（FamilyOf/BuildLineageTree）与画廊索引/多词搜索（IndexRecords/MatchesQuery/DrawingFor/EditedFrom）。
 package image
 
 import (
-	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
-
-	"plume/internal/core/agent"
-	"plume/internal/core/llm"
-	imgclient "plume/internal/core/llm/images"
-	"plume/internal/core/session"
-	"plume/internal/core/workspace"
 )
 
 func assertNear32(t *testing.T, actual, expected float32, label string) {
@@ -69,7 +58,7 @@ func treeLinkStrings(tree LineageTree) []string {
 	return out
 }
 
-// --- Layout Tests (ported from gallery-layout.test.ts) ---
+// --- Layout Tests ---
 
 func TestGalleryLayoutJustifyAndAspect(t *testing.T) {
 	t.Run("full rows fill column width and preserve aspect ratio", func(t *testing.T) {
@@ -183,7 +172,7 @@ func TestGalleryLayoutJustifyAndAspect(t *testing.T) {
 	})
 }
 
-// --- Lineage Tree Tests (ported from gallery-lineage-tree.test.ts) ---
+// --- Lineage Tree Tests ---
 
 func TestGalleryLineageTreeTopology(t *testing.T) {
 	t.Run("linear chain uses straight links with zero lanes", func(t *testing.T) {
@@ -312,7 +301,7 @@ func TestGalleryLineageTreeTopology(t *testing.T) {
 	})
 }
 
-// --- Model Tests (ported from gallery-model.test.ts + legacy compatibility) ---
+// --- Model Tests ---
 
 func TestGalleryModelIndexSearchAndMatching(t *testing.T) {
 	t.Run("drawn newest first tie-break BatchIndex desc and excludes given from Drawn", func(t *testing.T) {
@@ -476,198 +465,4 @@ func TestGalleryModelIndexSearchAndMatching(t *testing.T) {
 			t.Fatalf("EditedFrom legacy = %+v ok=%v", edited, ok)
 		}
 	})
-}
-
-// --- Store Persistence & EnsureGiven Tests ---
-
-func TestStorePanelWidthEnsureGivenAndLegacyLoad(t *testing.T) {
-	dir := t.TempDir()
-	// 1. 先写入旧版 index.json（无 kind/panelWidth/sourceMedia）验证向后兼容加载
-	idxPath := filepath.Join(dir, "image-gallery", "index.json")
-	if err := os.MkdirAll(filepath.Dir(idxPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyJSON := `{"version":1,"records":[{"id":"old-1","sessionId":"s1","prompt":"sunset","model":"m1","mediaPath":"old1.png","mediaType":"image/png","createdAt":"2026-10-10T10:00:00Z"}]}`
-	if err := os.WriteFile(idxPath, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	st, err := NewStore(dir)
-	if err != nil {
-		t.Fatalf("NewStore legacy: %v", err)
-	}
-	if st.PanelWidth() != 0 {
-		t.Fatalf("default PanelWidth = %v, want 0", st.PanelWidth())
-	}
-	if err := st.SetPanelWidth(380); err != nil {
-		t.Fatalf("SetPanelWidth: %v", err)
-	}
-
-	// 2. EnsureGiven 幂等与冲突语义：已有 drawn 忽略、已有 given 仅补空 FromMedia/AskText
-	if err := st.EnsureGiven(Record{MediaPath: "old1.png", AskText: "should ignore"}); err != nil {
-		t.Fatalf("EnsureGiven on drawn: %v", err)
-	}
-	if err := st.EnsureGiven(Record{SessionID: "s1", MediaPath: "ref1.png", MediaType: "image/png"}); err != nil {
-		t.Fatalf("EnsureGiven new: %v", err)
-	}
-	if err := st.EnsureGiven(Record{SessionID: "s1", MediaPath: "ref1.png", FromMedia: "old1.png", AskText: "圈出来改"}); err != nil {
-		t.Fatalf("EnsureGiven fill empty: %v", err)
-	}
-	if err := st.EnsureGiven(Record{SessionID: "s1", MediaPath: "ref1.png", FromMedia: "other.png", AskText: "不应覆盖"}); err != nil {
-		t.Fatalf("EnsureGiven preserve non-empty: %v", err)
-	}
-	// 子会话记录应同时被 ListTopLevelRecords 与 ListTopLevelByDay 过滤
-	if err := st.Add(Record{ID: "sub-1", Kind: RecordKindDrawn, SessionID: "sub", ParentSessionID: "s1", MediaPath: "sub.png"}); err != nil {
-		t.Fatalf("Add subsession: %v", err)
-	}
-
-	reloaded, err := NewStore(dir)
-	if err != nil {
-		t.Fatalf("reload store: %v", err)
-	}
-	if reloaded.PanelWidth() != 380 {
-		t.Fatalf("reloaded PanelWidth = %v, want 380", reloaded.PanelWidth())
-	}
-	topAll := reloaded.ListTopLevelRecords()
-	if len(topAll) != 2 {
-		t.Fatalf("ListTopLevelRecords len = %d, want 2 (1 drawn + 1 given)", len(topAll))
-	}
-	var givenRec Record
-	for _, r := range topAll {
-		if r.MediaPath == "ref1.png" {
-			givenRec = r
-		}
-	}
-	if givenRec.Kind != RecordKindGiven || givenRec.FromMedia != "old1.png" || givenRec.AskText != "圈出来改" {
-		t.Fatalf("unexpected given record: %+v", givenRec)
-	}
-	dayGroups := reloaded.ListTopLevelByDay("")
-	totalDrawn := 0
-	for _, g := range dayGroups {
-		totalDrawn += len(g.Records)
-	}
-	if totalDrawn != 1 || dayGroups[0].Records[0].ID != "old-1" {
-		t.Fatalf("ListTopLevelByDay must return only top-level drawn records, got %+v", dayGroups)
-	}
-}
-
-// --- Tool Metadata, AskText Extraction & Given Registration Tests ---
-
-func TestToolExecutePopulatesGalleryMetadataAndGivenInputs(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	wsDir := t.TempDir()
-
-	wsPNG := makeTestPNGBytes(t, 12, 34, 56)
-	if err := os.WriteFile(filepath.Join(wsDir, "ref.png"), wsPNG, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	inlinePNG := makeTestPNGBytes(t, 78, 90, 12)
-	inlineB64 := base64.StdEncoding.EncodeToString(inlinePNG)
-	out1B64 := base64.StdEncoding.EncodeToString(makeTestPNGBytes(t, 200, 10, 10))
-	out2B64 := base64.StdEncoding.EncodeToString(makeTestPNGBytes(t, 10, 200, 10))
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{{"b64_json": out1B64}, {"b64_json": out2B64}},
-		})
-	}))
-	defer srv.Close()
-
-	sessStore, err := session.Open(ctx, filepath.Join(dir, "sessions.db"))
-	if err != nil {
-		t.Fatalf("open session store: %v", err)
-	}
-	defer func() { _ = sessStore.Close() }()
-	sum, err := sessStore.Create(ctx)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
-
-	longPrefix := "把 【图片 1】 里的主角和 【spec.md】 的配色融合【保留】 " + strings.Repeat("画", 700)
-	if err := sessStore.Append(ctx, sum.ID, llm.Message{
-		Role:        llm.RoleUser,
-		DisplayText: longPrefix,
-		Content: []llm.Content{
-			{Type: "text", Text: "expanded body"},
-			{Type: "image", Name: "shot.png", Label: "图片 1", MediaType: "image/png", Data: inlineB64},
-		},
-		Attachments: []llm.FileAttachment{{Name: "spec.md", Label: "spec.md"}},
-		Timestamp:   time.Now().Add(-2 * time.Second).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// 后面的合成消息与 tool_result 消息必须被忽略
-	if err := sessStore.Append(ctx, sum.ID, llm.Message{
-		Role:      llm.RoleUser,
-		Synthetic: true,
-		Content:   []llm.Content{{Type: "text", Text: "synthetic continue"}},
-		Timestamp: time.Now().Add(-time.Second).UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := sessStore.Append(ctx, sum.ID, llm.Message{
-		Role:      llm.RoleUser,
-		Content:   []llm.Content{{Type: "tool_result", ToolUseID: "t0", Result: "ok"}},
-		Timestamp: time.Now().UnixMilli(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	st, err := NewStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tool := NewTool(ToolHost{
-		DataDir: dir,
-		Store:   st,
-		Client:  imgclient.NewClient(nil),
-		ResolveModel: func(context.Context, string) (ModelEndpoint, error) {
-			return ModelEndpoint{BaseURL: srv.URL, ModelID: "gpt-image-1", Name: "GPT Image 1"}, nil
-		},
-		SessionMetaFor: func(string) SessionMeta { return SessionMeta{Title: "海报会话"} },
-	})
-
-	tc := &agent.ToolContext{
-		SessionID: sum.ID,
-		CallID:    "call-meta",
-		Store:     sessStore,
-		Scope:     workspace.Scope{CWD: wsDir},
-	}
-	out := tool.Execute(ctx, tc, json.RawMessage(`{"prompt":"blend characters","images":["#1","ref.png","ref.png"],"count":2}`))
-	if out.IsError {
-		t.Fatalf("Execute failed: %s", out.Content)
-	}
-
-	var det ToolOutputDetails
-	if err := json.Unmarshal(out.Details, &det); err != nil {
-		t.Fatalf("unmarshal details: %v", err)
-	}
-	if len(det.Records) != 2 {
-		t.Fatalf("got %d records, want 2", len(det.Records))
-	}
-	r0, r1 := det.Records[0], det.Records[1]
-	if r0.Kind != RecordKindDrawn || r0.ModelName != "GPT Image 1" || r0.BatchIndex != 0 || r0.BatchCount != 2 || r1.BatchIndex != 1 || r1.BatchCount != 2 {
-		t.Fatalf("unexpected batch/model metadata: r0=%+v r1=%+v", r0, r1)
-	}
-	if r0.DurationMs < 0 {
-		t.Fatalf("DurationMs should be non-negative, got %d", r0.DurationMs)
-	}
-	if len([]rune(r0.AskText)) != maxAskRunes || !strings.HasPrefix(r0.AskText, "把 里的主角和 的配色融合【保留】 ") {
-		t.Fatalf("unexpected cleaned/truncated AskText (len=%d): %q", len([]rune(r0.AskText)), r0.AskText[:min(80, len(r0.AskText))])
-	}
-	if len(r0.SourceMedia) != 2 {
-		t.Fatalf("expected 2 deduplicated SourceMedia entries (#1 inline + ref.png), got %v", r0.SourceMedia)
-	}
-	idx := IndexRecords(st.ListTopLevelRecords())
-	if len(idx.Drawn) != 2 {
-		t.Fatalf("expected 2 drawn in index, got %d", len(idx.Drawn))
-	}
-	for _, src := range r0.SourceMedia {
-		entry, ok := idx.ByMedia[src]
-		if !ok || !entry.IsGiven() {
-			t.Fatalf("expected source %q registered as given in Store, got %+v ok=%v", src, entry, ok)
-		}
-	}
 }

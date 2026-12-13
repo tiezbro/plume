@@ -45,14 +45,15 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
 	t.Cleanup(unregV2)
-	h.applyUntil("plume.review 与 plume.sessions 纯契约插件就绪", func() bool {
+	h.applyUntil("纯契约内置插件就绪", func() bool {
 		ready := map[string]bool{}
 		for _, e := range pluginRT.CatalogSnapshot() {
 			if e.Phase == "ready" {
 				ready[e.ID] = true
 			}
 		}
-		return ready["plume.review"] && ready["plume.sessions"]
+		return ready["plume.review"] && ready["plume.sessions"] &&
+			ready["plume.pull-requests"] && ready["plume.image"]
 	})
 	return pluginRT
 }
@@ -63,24 +64,22 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 	reg := h.app.RT.Ext.Plugins
 	agentReg := h.app.RT.Agent.Registry()
 
-	// 1. 校验 shellbuiltin.Init 仅注册 10 个旧式内置插件（review/sessions 已迁入纯契约插件运行时），
-	//    随后接入 RegisterBuiltinContractPlugins 验证全部 14 个内置插件（10 旧式 + 4 纯契约）在目录与设置页统一呈现。
+	// 1. 校验 shellbuiltin.Init 仅注册 8 个旧式内置插件（review/sessions/pull-requests/image 已迁入纯契约插件运行时），
+	//    随后接入 RegisterBuiltinContractPlugins 验证全部 14 个内置插件（8 旧式 + 6 纯契约）在目录与设置页统一呈现。
 	wantLegacyPlugins := []string{
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
 		"plume.scheduled",
 		"plume.worktree",
-		"plume.pull-requests",
 		"plume.ssh",
 		"plume.browser",
 		"plume.preview",
-		"plume.image",
 	}
 	if legacyCat := reg.Catalog(m); len(legacyCat) != len(wantLegacyPlugins) {
 		t.Fatalf("默认旧式内置插件目录应包含 %d 个插件，实际=%d (%+v)", len(wantLegacyPlugins), len(legacyCat), legacyCat)
 	}
-	for _, migrated := range []string{"plume.sessions", "plume.review"} {
+	for _, migrated := range []string{"plume.sessions", "plume.review", "plume.pull-requests", "plume.image"} {
 		if _, exists := reg.Plugin(migrated); exists {
 			t.Fatalf("已迁移纯契约插件 %q 不应继续注册为旧式 BuiltinPlugin", migrated)
 		}
@@ -95,6 +94,8 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 		"plume.usage",
 		"plume.review",
 		"plume.sessions",
+		"plume.pull-requests",
+		"plume.image",
 	)
 	cat := reg.Catalog(m)
 	if len(cat) != len(wantAllPlugins) {

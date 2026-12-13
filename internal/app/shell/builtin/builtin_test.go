@@ -645,23 +645,26 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if _, exists := reg.Plugin("plume.sessions"); exists {
 		t.Fatal("plume.sessions has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
 	}
+	if _, exists := reg.Plugin("plume.pull-requests"); exists {
+		t.Fatal("plume.pull-requests has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
+	if _, exists := reg.Plugin("plume.image"); exists {
+		t.Fatal("plume.image has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
 
-	// 验证默认注册的全部 10 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions 已迁入纯契约插件运行时）。
+	// 验证默认注册的全部 8 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions / pull-requests / image 已迁入纯契约插件运行时）。
 	wantIDs := []string{
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
 		"plume.scheduled",
 		"plume.worktree",
-		"plume.pull-requests",
 		"plume.ssh",
 		"plume.browser",
 		"plume.preview",
-		"plume.image",
 	}
 	noSettingsIDs := map[string]bool{
 		"plume.preview": true,
-		"plume.image":   true,
 	}
 	// 挂载到「设置 › 常规」行为分组而非插件独立设置页的内置插件。
 	generalSettingsIDs := map[string]bool{
@@ -727,8 +730,8 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if cwd, err := PrepareSessionWorktreeBeforeSend(a, t.Context(), "", "", ""); err != nil || cwd != "" {
 		t.Fatalf("expected empty PrepareSessionWorktreeBeforeSend no-op, got cwd=%q err=%v", cwd, err)
 	}
-	if len(reg.RailPageContributors()) != 4 {
-		t.Fatalf("expected 4 RailPageContributors (plume.scheduled + plume.pull-requests + plume.ssh + plume.image), got %d", len(reg.RailPageContributors()))
+	if len(reg.RailPageContributors()) != 2 {
+		t.Fatalf("expected 2 RailPageContributors (plume.scheduled + plume.ssh), got %d", len(reg.RailPageContributors()))
 	}
 	if reg.ActiveWelcomeLineContributor() != nil {
 		t.Fatal("expected nil ActiveWelcomeLineContributor when no external welcome_line plugin is enabled")
@@ -1223,6 +1226,8 @@ func TestLegacyBuiltinPluginCountCeiling(t *testing.T) {
 		"plume.session-status-cards": true,
 		"plume.review":               true,
 		"plume.sessions":             true,
+		"plume.pull-requests":        true,
+		"plume.image":                true,
 	}
 	for _, p := range legacy {
 		id := p.Manifest().ID

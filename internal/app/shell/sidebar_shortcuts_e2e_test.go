@@ -37,8 +37,16 @@ func dumpShortcutShot(t *testing.T, h *harness, name string) {
 
 func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	h := newSplitE2EHarness(t)
+	_ = attachContractPluginsForCollabE2E(t, h)
 	h.app.setGateway(testGateway)
 	h.app.SidebarOpen = true
+	// 画廊与拉取请求已迁入纯契约运行时，按外部独立页槽位 ID 装配默认快捷项以验证双导航交互全链路。
+	const (
+		extGalleryPageID = "ext:plume.image:gallery"
+		extPRPageID      = "ext:plume.pull-requests:pull-requests"
+	)
+	h.app.Prefs.SetSidebarShortcuts([]string{extGalleryPageID, state.SidebarShortcutExtensions})
+	h.notifyAll()
 	h.tester.Resize(1240, 760)
 	h.tester.SetLocale("zh-Hans")
 
@@ -147,7 +155,7 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	h.settle()
 
 	// 恢复双入口默认，并将 5 项全部放入顶部导航测试入口一「更多顶部导航」溢出菜单。
-	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", "scheduled", "gallery", "pull-requests", "ssh"})
+	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", "scheduled", extGalleryPageID, extPRPageID, "ssh"})
 	h.app.Signals.Notify()
 	h.settle()
 	if err := h.tester.Click("更多顶部导航"); err != nil {

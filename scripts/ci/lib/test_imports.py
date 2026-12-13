@@ -45,7 +45,7 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/app/desktop/windows", "plume/internal/app/desktop/stage"),
             ("plume/internal/app/desktop/stage", "plume/internal/app/desktop/overlays"),
             ("plume/internal/app/desktop/overlays", "plume/internal/app/desktop/stage"),
-            ("plume/internal/app/shell/builtin/ops/image", "plume/internal/app/shell/builtin/ops/ssh"),
+            ("plume/internal/app/shell/builtin/web/browser", "plume/internal/app/shell/builtin/ops/ssh"),
             ("plume/internal/plugin/builtin/ops/image", "plume/internal/plugin/builtin/ops/ssh"),
         ]
         for src, dst in cases:
@@ -263,8 +263,10 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
         expected = frozenset({
             "plume/internal/plugin/builtin/collab/review",
             "plume/internal/plugin/builtin/collab/sessions",
+            "plume/internal/plugin/builtin/ops/image",
             "plume/internal/plugin/builtin/ops/sessioncards",
             "plume/internal/plugin/builtin/ops/usage",
+            "plume/internal/plugin/builtin/vcs/pullrequests",
         })
         self.assertTrue(expected.issubset(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS))
         for pkg in sorted(expected):
@@ -274,7 +276,7 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/plugin/host"))
             self.assertTrue(ci.check_dependency_edge(pkg, "github.com/egoist/mygo/ui"))
         # 未登记的内置插件仍严禁直引 pluginsdk。
-        self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/ops/image", sdk))
+        self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/ops/ssh", sdk))
 
     def test_e2e_deps_require_exact_one_automation(self):
         errs_zero = ci.check_e2e_deps(["fmt", "plume/internal/app/shell"], "linux")

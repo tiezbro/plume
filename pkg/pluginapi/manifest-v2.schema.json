@@ -399,7 +399,7 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "entry": { "type": "string", "pattern": "^ui/.+\\.html$" },
         "presentation": { "enum": ["html", "host_native"] },
-        "nativeView": { "enum": ["summary_card", "diff", "gallery", "child_session", "terminal", "web_surface"] },
+        "nativeView": { "enum": ["summary_card", "diff", "gallery", "child_session", "terminal", "web_surface", "diff_workspace", "media_gallery"] },
         "icon": { "type": "string", "minLength": 1, "maxLength": 64 },
         "pageId": { "$ref": "#/$defs/tagName" },
         "extensions": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 16 } },

@@ -1,150 +1,124 @@
-// store.go 实现代码托管账号持久化与 Vault 加密 PAT 管理：前缀 "forge:" + accountID、零回显、防 vault.key 不可读清空密文、停用暂停读取、删除清令牌。
+// store.go 实现基于插件 KV 与 secrets.seal/unseal 的代码托管账号元数据、加密 PAT 与已读状态持久化。
 package pullrequests
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"plume/internal/infra/storage/atomicfile"
-	"plume/internal/infra/storage/vault"
-	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-const accountsFileName = "pull-requests-accounts.json"
+const (
+	accountsKVKey       = "accounts"
+	readStateKVKey      = "read_state"
+	sealedTokenKVPrefix = "sealed_token:"
+)
 
-// AccountView 是面向界面与日志的安全只读视图，严禁包含任何明文 PAT。
-type AccountView struct {
-	forge.Account
-	HasToken        bool
-	VaultUnreadable bool
+type accountsKVDoc struct {
+	Version  int       `json:"version"`
+	Accounts []Account `json:"accounts"`
 }
 
-type accountsFile struct {
-	Version  int             `json:"version"`
-	Accounts []forge.Account `json:"accounts"`
+type readStateKVDoc struct {
+	Version int               `json:"version"`
+	ReadSig map[string]string `json:"readSig"`
 }
 
-// Store 串行化管理托管账号元数据与 Vault 中的加密 PAT。
+// SealedTokenKey 返回指定账号加密 PAT 在插件 KV 中的存储键名。
+func SealedTokenKey(accountID string) string {
+	return sealedTokenKVPrefix + strings.TrimSpace(accountID)
+}
+
+// Store 并发安全地管理托管账号非敏感元数据、经宿主 secrets.seal 加密的不透明令牌密文与 PR 已读签名。
+// 锁序：writeMu（串行化 KV 写盘）-> mu（保护内存切片与映射），严禁持 mu 发起跨通道 RPC。
 type Store struct {
-	mu         sync.RWMutex
-	path       string
-	vault      *vault.Vault
-	accounts   []forge.Account
-	hasToken   map[string]bool
-	unreadable map[string]bool // 记录因 vault.key 不可读而受保护的 "forge:<id>" 键，防误清空磁盘密文
-	vaultErr   error
-	clock      func() time.Time
+	writeMu sync.Mutex
+	mu      sync.RWMutex
+
+	clock        func() time.Time
+	accounts     []Account
+	sealedTokens map[string]string // accountID -> 不透明密文串（绝不存明文）
+	readSig      map[string]string // prKey -> PRReadSignature
 }
 
-// SecretKey 返回指定账号在 Vault 中的规范凭据键名（"forge:" + accountID）。
-func SecretKey(accountID string) string {
-	return VaultKeyPrefix + strings.TrimSpace(accountID)
+// NewStore 构造空的内存 Store，调用 Load 从宿主 KV 加载历史账号与已读状态。
+func NewStore(clock func() time.Time) *Store {
+	if clock == nil {
+		clock = time.Now
+	}
+	return &Store{
+		clock:        clock,
+		sealedTokens: make(map[string]string),
+		readSig:      make(map[string]string),
+	}
 }
 
-// NewStore 加载磁盘账号清单并探查 Vault 令牌状态（若 vault.key 不可读，降级保护磁盘密文不阻断启动）。
-func NewStore(dataDir string, v *vault.Vault) (*Store, error) {
-	dir := strings.TrimSpace(dataDir)
-	if v == nil && dir != "" {
-		v = vault.New(dir)
-	}
-	var filePath string
-	if dir != "" {
-		filePath = filepath.Join(filepath.Clean(dir), accountsFileName)
-	}
-	st := &Store{
-		path:       filePath,
-		vault:      v,
-		hasToken:   map[string]bool{},
-		unreadable: map[string]bool{},
-		clock:      time.Now,
-	}
-	if err := st.loadDisk(); err != nil {
-		return nil, err
-	}
-	st.refreshVaultStatusLocked()
-	return st, nil
-}
-
-func (s *Store) loadDisk() error {
-	if s.path == "" {
+// Load 从宿主插件 KV 读取账号清单、对应密文句柄与已读状态（启动期零 secrets.unseal 调用）。
+func (s *Store) Load(ctx context.Context, host *pluginsdk.Host) error {
+	if host == nil {
 		return nil
 	}
-	raw, err := os.ReadFile(s.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	var loadedAccounts []Account
+	if raw, found, err := host.Store().Get(ctx, accountsKVKey); err == nil && found && len(bytes.TrimSpace(raw)) > 0 {
+		var doc accountsKVDoc
+		if json.Unmarshal(raw, &doc) == nil {
+			loadedAccounts = doc.Accounts
 		}
-		return err
 	}
-	var doc accountsFile
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		ts := s.clock().UTC().Format("20060102T150405")
-		backupPath := fmt.Sprintf("%s.bad-%s", s.path, ts)
-		if rerr := atomicfile.RenameWithRetry(s.path, backupPath); rerr != nil {
-			return fmt.Errorf("accounts file corrupted (%s): %w (backup rename failed: %v)", s.path, err, rerr)
+
+	sealedMap := make(map[string]string, len(loadedAccounts))
+	for _, acct := range loadedAccounts {
+		id := strings.TrimSpace(acct.ID)
+		if id == "" {
+			continue
 		}
-		return fmt.Errorf("accounts file corrupted and backed up to %s: %w", backupPath, err)
+		if raw, found, err := host.Store().Get(ctx, SealedTokenKey(id)); err == nil && found && len(bytes.TrimSpace(raw)) > 0 {
+			var sealed string
+			if json.Unmarshal(raw, &sealed) == nil && strings.TrimSpace(sealed) != "" {
+				sealedMap[id] = strings.TrimSpace(sealed)
+			}
+		}
 	}
-	s.accounts = doc.Accounts
+
+	loadedRead := make(map[string]string)
+	if raw, found, err := host.Store().Get(ctx, readStateKVKey); err == nil && found && len(bytes.TrimSpace(raw)) > 0 {
+		var doc readStateKVDoc
+		if json.Unmarshal(raw, &doc) == nil {
+			for k, v := range doc.ReadSig {
+				if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+					loadedRead[k] = v
+				}
+			}
+		}
+	}
+
+	s.mu.Lock()
+	s.accounts = loadedAccounts
+	s.sealedTokens = sealedMap
+	s.readSig = loadedRead
+	s.mu.Unlock()
 	return nil
 }
 
-func (s *Store) refreshVaultStatusLocked() {
-	clear(s.hasToken)
-	s.vaultErr = nil
-	if s.vault == nil {
-		return
-	}
-	secrets, err := s.vault.Secrets()
-	if err != nil {
-		s.vaultErr = err
-		// vault.key 不可读时标记全部已知账号受保护，避免后续保存配置将盘上密文误清空。
-		for _, a := range s.accounts {
-			s.unreadable[SecretKey(a.ID)] = true
-		}
-		return
-	}
-	clear(s.unreadable)
-	for _, a := range s.accounts {
-		if tok := strings.TrimSpace(secrets[SecretKey(a.ID)]); tok != "" {
-			s.hasToken[a.ID] = true
-		}
-	}
-}
-
-// RefreshVaultStatus 重新检查 Vault 可读状态（例如用户修复 vault.key 权限后刷新）。
-func (s *Store) RefreshVaultStatus() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.refreshVaultStatusLocked()
-}
-
-// VaultUnreadable 报告当前 Vault 密钥是否不可读（界面应展示保护警告而非空白令牌）。
-func (s *Store) VaultUnreadable() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.vaultErr != nil || len(s.unreadable) > 0
-}
-
-// List 返回所有账号的安全只读视图（零明文回显）。
+// List 返回所有账号的安全只读视图（仅标注 HasToken，零明文且零密文回显）。
 func (s *Store) List() []AccountView {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]AccountView, 0, len(s.accounts))
 	for _, a := range s.accounts {
-		sid := SecretKey(a.ID)
 		out = append(out, AccountView{
-			Account:         a,
-			HasToken:        s.hasToken[a.ID],
-			VaultUnreadable: s.unreadable[sid],
+			Account:  a,
+			HasToken: strings.TrimSpace(s.sealedTokens[a.ID]) != "",
 		})
 	}
 	return out
@@ -152,149 +126,182 @@ func (s *Store) List() []AccountView {
 
 // Get 返回单个账号的安全只读视图。
 func (s *Store) Get(accountID string) (AccountView, bool) {
+	id := strings.TrimSpace(accountID)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	id := strings.TrimSpace(accountID)
 	for _, a := range s.accounts {
 		if a.ID == id {
-			sid := SecretKey(a.ID)
 			return AccountView{
-				Account:         a,
-				HasToken:        s.hasToken[a.ID],
-				VaultUnreadable: s.unreadable[sid],
+				Account:  a,
+				HasToken: strings.TrimSpace(s.sealedTokens[a.ID]) != "",
 			}, true
 		}
 	}
 	return AccountView{}, false
 }
 
-// TokenForEnabled 仅在账号处于启用态时从 Vault 解密读取 PAT；已停用账号暂停读取并返回 ErrAccountDisabled。
-func (s *Store) TokenForEnabled(accountID string) (forge.Account, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// TokenForEnabled 仅在账号处于启用态时按需经宿主 secrets.unseal 解密 PAT；
+// 已停用账号直接返回 ErrAccountDisabled，严禁触发任何解密 RPC。
+func (s *Store) TokenForEnabled(ctx context.Context, host *pluginsdk.Host, accountID string) (Account, string, error) {
 	id := strings.TrimSpace(accountID)
-	var found *forge.Account
-	for i := range s.accounts {
-		if s.accounts[i].ID == id {
-			found = &s.accounts[i]
+	s.mu.RLock()
+	var (
+		acct   Account
+		found  bool
+		sealed string
+	)
+	for _, a := range s.accounts {
+		if a.ID == id {
+			acct = a
+			found = true
+			sealed = strings.TrimSpace(s.sealedTokens[id])
 			break
 		}
 	}
-	if found == nil {
-		return forge.Account{}, "", ErrAccountNotFound
+	s.mu.RUnlock()
+
+	if !found {
+		return Account{}, "", ErrAccountNotFound
 	}
-	if !found.Enabled {
-		return *found, "", ErrAccountDisabled
+	if !acct.Enabled {
+		return acct, "", ErrAccountDisabled
 	}
-	if s.vault == nil {
-		return *found, "", ErrTokenUnavailable
+	if sealed == "" || host == nil {
+		return acct, "", ErrTokenUnavailable
 	}
-	secrets, err := s.vault.Secrets()
+
+	plain, err := host.Secrets().Unseal(ctx, sealed)
 	if err != nil {
-		s.vaultErr = err
-		s.unreadable[SecretKey(id)] = true
-		return *found, "", fmt.Errorf("%w: %v", ErrTokenUnavailable, err)
+		return acct, "", fmt.Errorf("%w: %s", ErrTokenUnavailable, RedactText(err.Error(), sealed))
 	}
-	delete(s.unreadable, SecretKey(id))
-	tok := strings.TrimSpace(secrets[SecretKey(id)])
+	tok := strings.TrimSpace(plain)
 	if tok == "" {
-		s.hasToken[id] = false
-		return *found, "", ErrTokenUnavailable
+		return acct, "", ErrTokenUnavailable
 	}
-	s.hasToken[id] = true
-	return *found, tok, nil
+	return acct, tok, nil
 }
 
-// Upsert 保存或更新账号元数据与可选新 PAT（token 为空时保留盘上已有密文，绝不误清空 unreadable 键）。
-func (s *Store) Upsert(acct forge.Account, plainToken string) (forge.Account, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// Upsert 保存或更新账号元数据与可选新 PAT：
+// 当 plainToken 非空时先经宿主 secrets.seal 加密为不透明密文写入独立 KV 键，再落盘账号元数据。
+func (s *Store) Upsert(ctx context.Context, host *pluginsdk.Host, acct Account, plainToken string) (Account, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	now := s.clock().UTC()
-	if strings.TrimSpace(acct.ID) == "" {
+	acct.ID = strings.TrimSpace(acct.ID)
+	if acct.ID == "" {
 		acct.ID = newAccountID()
 	}
-	acct.ID = strings.TrimSpace(acct.ID)
 	acct.Label = strings.TrimSpace(acct.Label)
 	acct.Username = strings.TrimSpace(acct.Username)
 	acct.DisplayName = strings.TrimSpace(acct.DisplayName)
 	acct.AvatarURL = strings.TrimSpace(acct.AvatarURL)
 
+	s.mu.RLock()
 	idx := -1
-	for i := range s.accounts {
-		if s.accounts[i].ID == acct.ID {
+	next := make([]Account, len(s.accounts))
+	copy(next, s.accounts)
+	for i := range next {
+		if next[i].ID == acct.ID {
 			idx = i
 			break
 		}
 	}
-	if idx >= 0 {
-		acct.CreatedAt = s.accounts[idx].CreatedAt
-	} else {
-		acct.CreatedAt = now
-	}
-	acct.UpdatedAt = now
+	existingSealed := s.sealedTokens[acct.ID]
+	s.mu.RUnlock()
 
-	tok := strings.TrimSpace(plainToken)
-	sid := SecretKey(acct.ID)
-	if tok != "" {
-		if s.vault == nil {
-			return forge.Account{}, ErrTokenUnavailable
-		}
-		// 仅更新目标账号键，保留所有其他前缀键与所有受保护的其他 forge: 键。
-		if err := s.vault.PutSecrets(map[string]string{sid: tok}, func(existingID string) bool {
-			return existingID != sid
-		}); err != nil {
-			return forge.Account{}, err
-		}
-		delete(s.unreadable, sid)
-		s.hasToken[acct.ID] = true
-	}
-
-	next := make([]forge.Account, len(s.accounts))
-	copy(next, s.accounts)
 	if idx >= 0 {
+		acct.CreatedAt = next[idx].CreatedAt
 		next[idx] = acct
 	} else {
+		acct.CreatedAt = now
 		next = append(next, acct)
 	}
-	if err := s.persistLocked(next); err != nil {
-		return forge.Account{}, err
+	acct.UpdatedAt = now
+	if idx >= 0 {
+		next[idx].UpdatedAt = now
+	} else {
+		next[len(next)-1].UpdatedAt = now
 	}
+
+	tok := strings.TrimSpace(plainToken)
+	finalSealed := existingSealed
+	if tok != "" {
+		if host == nil {
+			return Account{}, ErrTokenUnavailable
+		}
+		sealed, err := host.Secrets().Seal(ctx, tok)
+		if err != nil {
+			return Account{}, fmt.Errorf("封存令牌失败：%s", RedactText(err.Error(), tok))
+		}
+		sealed = strings.TrimSpace(sealed)
+		if sealed == "" || sealed == tok {
+			return Account{}, fmt.Errorf("%w: 宿主未返回有效密文", ErrTokenUnavailable)
+		}
+		if err := host.Store().Set(ctx, SealedTokenKey(acct.ID), sealed); err != nil {
+			return Account{}, fmt.Errorf("写入加密令牌失败：%s", RedactText(err.Error(), tok, sealed))
+		}
+		finalSealed = sealed
+	}
+
+	if host != nil {
+		if err := host.Store().Set(ctx, accountsKVKey, accountsKVDoc{Version: 1, Accounts: next}); err != nil {
+			return Account{}, fmt.Errorf("保存账号清单失败：%s", RedactText(err.Error(), tok))
+		}
+	}
+
+	s.mu.Lock()
 	s.accounts = next
+	if finalSealed != "" {
+		s.sealedTokens[acct.ID] = finalSealed
+	}
+	s.mu.Unlock()
 	return acct, nil
 }
 
-// SetEnabled 切换账号启停态（停用时暂停读取，保留磁盘密文不删除）。
-func (s *Store) SetEnabled(accountID string, enabled bool) (forge.Account, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// SetEnabled 切换账号启停态（停用时仅暂停令牌读取，保留 KV 密文不删除）。
+func (s *Store) SetEnabled(ctx context.Context, host *pluginsdk.Host, accountID string, enabled bool) (Account, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	id := strings.TrimSpace(accountID)
+	s.mu.RLock()
 	idx := -1
-	for i := range s.accounts {
-		if s.accounts[i].ID == id {
+	next := make([]Account, len(s.accounts))
+	copy(next, s.accounts)
+	for i := range next {
+		if next[i].ID == id {
 			idx = i
 			break
 		}
 	}
+	s.mu.RUnlock()
+
 	if idx < 0 {
-		return forge.Account{}, ErrAccountNotFound
+		return Account{}, ErrAccountNotFound
 	}
-	next := make([]forge.Account, len(s.accounts))
-	copy(next, s.accounts)
 	next[idx].Enabled = enabled
 	next[idx].UpdatedAt = s.clock().UTC()
-	if err := s.persistLocked(next); err != nil {
-		return forge.Account{}, err
+
+	if host != nil {
+		if err := host.Store().Set(ctx, accountsKVKey, accountsKVDoc{Version: 1, Accounts: next}); err != nil {
+			return Account{}, err
+		}
 	}
+
+	s.mu.Lock()
 	s.accounts = next
+	s.mu.Unlock()
 	return next[idx], nil
 }
 
-// Delete 移除账号元数据，并显式删除 Vault 中对应的 "forge:" + accountID 加密令牌。
-func (s *Store) Delete(accountID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// Delete 移除账号元数据并同步删除 KV 中对应的密文令牌键。
+func (s *Store) Delete(ctx context.Context, host *pluginsdk.Host, accountID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	id := strings.TrimSpace(accountID)
+	s.mu.RLock()
 	idx := -1
 	for i := range s.accounts {
 		if s.accounts[i].ID == id {
@@ -302,48 +309,150 @@ func (s *Store) Delete(accountID string) error {
 			break
 		}
 	}
+	var next []Account
+	if idx >= 0 {
+		next = make([]Account, 0, len(s.accounts)-1)
+		next = append(next, s.accounts[:idx]...)
+		next = append(next, s.accounts[idx+1:]...)
+	}
+	s.mu.RUnlock()
+
 	if idx < 0 {
 		return ErrAccountNotFound
 	}
 
-	sid := SecretKey(id)
-	if s.vault != nil {
-		if err := s.vault.PutSecrets(map[string]string{sid: ""}, func(existingID string) bool {
-			return existingID != sid
-		}); err != nil {
+	if host != nil {
+		if err := host.Store().Delete(ctx, SealedTokenKey(id)); err != nil {
+			return err
+		}
+		if err := host.Store().Set(ctx, accountsKVKey, accountsKVDoc{Version: 1, Accounts: next}); err != nil {
 			return err
 		}
 	}
 
-	next := make([]forge.Account, 0, len(s.accounts)-1)
-	next = append(next, s.accounts[:idx]...)
-	next = append(next, s.accounts[idx+1:]...)
-	if err := s.persistLocked(next); err != nil {
-		return err
-	}
+	s.mu.Lock()
 	s.accounts = next
-	delete(s.hasToken, id)
-	delete(s.unreadable, sid)
+	delete(s.sealedTokens, id)
+	s.mu.Unlock()
 	return nil
 }
 
-func (s *Store) persistLocked(list []forge.Account) error {
-	if s.path == "" {
+// IsUnread 报告指定 PR 当前是否存在尚未查看的更新（未读过或签名相对上次已读发生变化）。
+func (s *Store) IsUnread(pr PRSummary) bool {
+	if s == nil {
+		return false
+	}
+	key := strings.TrimSpace(pr.Key())
+	if key == "" {
+		return false
+	}
+	s.mu.RLock()
+	seen := s.readSig[key]
+	s.mu.RUnlock()
+	return seen != PRReadSignature(pr)
+}
+
+// MarkRead 将指定 PR 当前版本签名标记为已读并持久化到插件 KV。
+func (s *Store) MarkRead(ctx context.Context, host *pluginsdk.Host, pr PRSummary) error {
+	return s.updateReadState(ctx, host, pr.Key(), PRReadSignature(pr), true)
+}
+
+// MarkUnread 将指定 PR 标记为未读（移除其已读签名）并持久化到插件 KV。
+func (s *Store) MarkUnread(ctx context.Context, host *pluginsdk.Host, pr PRSummary) error {
+	return s.updateReadState(ctx, host, pr.Key(), "", false)
+}
+
+// ToggleRead 切换指定 PR 的已读/未读状态并返回切换后的未读标记。
+func (s *Store) ToggleRead(ctx context.Context, host *pluginsdk.Host, pr PRSummary) (bool, error) {
+	if s.IsUnread(pr) {
+		if err := s.MarkRead(ctx, host, pr); err != nil {
+			return true, err
+		}
+		return false, nil
+	}
+	if err := s.MarkUnread(ctx, host, pr); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) updateReadState(ctx context.Context, host *pluginsdk.Host, prKey, sig string, markRead bool) error {
+	key := strings.TrimSpace(prKey)
+	if key == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.mu.RLock()
+	cur, existed := s.readSig[key]
+	if (markRead && cur == sig) || (!markRead && !existed) {
+		s.mu.RUnlock()
+		return nil
 	}
-	payload, err := json.MarshalIndent(accountsFile{Version: 1, Accounts: list}, "", "  ")
-	if err != nil {
-		return err
+	cp := make(map[string]string, len(s.readSig)+1)
+	for k, v := range s.readSig {
+		cp[k] = v
 	}
-	payload = append(payload, '\n')
-	return atomicfile.WritePrivate(s.path, payload)
+	s.mu.RUnlock()
+
+	if markRead {
+		cp[key] = sig
+	} else {
+		delete(cp, key)
+	}
+	if host != nil {
+		if err := host.Store().Set(ctx, readStateKVKey, readStateKVDoc{Version: 1, ReadSig: cp}); err != nil {
+			return err
+		}
+	}
+
+	s.mu.Lock()
+	s.readSig = cp
+	s.mu.Unlock()
+	return nil
+}
+
+// PruneReadState 剪枝已不在当前全量快照中的历史 PR 已读键，避免 KV 持续膨胀。
+func (s *Store) PruneReadState(ctx context.Context, host *pluginsdk.Host, activeKeys map[string]bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.mu.RLock()
+	changed := false
+	for k := range s.readSig {
+		if !activeKeys[k] {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		s.mu.RUnlock()
+		return nil
+	}
+	cp := make(map[string]string, len(s.readSig))
+	for k, v := range s.readSig {
+		if activeKeys[k] {
+			cp[k] = v
+		}
+	}
+	s.mu.RUnlock()
+
+	if host != nil {
+		if err := host.Store().Set(ctx, readStateKVKey, readStateKVDoc{Version: 1, ReadSig: cp}); err != nil {
+			return err
+		}
+	}
+
+	s.mu.Lock()
+	s.readSig = cp
+	s.mu.Unlock()
+	return nil
 }
 
 func newAccountID() string {
 	var b [8]byte
+	// crypto/rand 在支持的平台上恒成功，此处无失败分支需要处理。
 	_, _ = rand.Read(b[:])
 	return "acc-" + hex.EncodeToString(b[:])
 }

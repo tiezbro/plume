@@ -148,16 +148,6 @@ import "os"
 func ExportTrace(dst string, data []byte) error { return os.WriteFile(dst, data, 0o600) }
 """,
         ),
-        (
-            "internal/app/shell/builtin/ops/image/actions.go",
-            """// Package image 提供图片显式另存导出能力。
-package image
-
-import "os"
-
-func SaveExport(tmp, dst string) error { return os.Rename(tmp, dst) }
-""",
-        ),
     ]
     for rel, content in b2_whitelist_files:
         write_file(root, rel, content)

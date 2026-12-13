@@ -410,20 +410,27 @@ func (g *extGateway) handleMediaRW(ctx context.Context, req capgate.Request) (js
 		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "media capability is not configured")
 	}
 	sessionID := g.boundSessionID(req, "")
-	if !IsSafeID(sessionID) {
+	// 因为独立画廊等无活跃会话界面仍需只读访问受控共享命名空间，所以仅在非空且非法时前置拒绝；
+	// 写操作 save 强制要求非空会话，其余动作交由 AuthorizeMediaSession / ValidateAuthorizedMediaRef 统一裁决。
+	if sessionID != "" && !IsSafeID(sessionID) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "media.rw requires valid sessionId")
 	}
 	switch action := strings.ToLower(strings.TrimSpace(req.Action)); action {
 	case "save":
+		if sessionID == "" {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "media.save requires valid sessionId")
+		}
 		return extMediaSave(ctx, g.deps.MediaOps, sessionID, req.Payload)
 	case "read":
 		return extMediaRead(ctx, g.deps.MediaOps, sessionID, req.Payload)
 	case "list":
-		items, err := g.deps.MediaOps.List(ctx, sessionID)
-		if items == nil {
-			items = []string{}
-		}
-		return marshalResult(ctx, map[string]any{"items": items, "mediaRefs": items}, "{}", err)
+		return extMediaList(ctx, g.deps.MediaOps, sessionID, req.Payload)
+	case "list_meta":
+		return extMediaListMeta(ctx, g.deps.MediaOps, sessionID, req.Payload)
+	case "validate_attach":
+		return extMediaValidateAttach(sessionID, req.Payload)
+	case "validate_clipboard":
+		return extMediaValidateClipboard(sessionID, req.Payload)
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown media.rw action %q", action))
 	}
@@ -463,9 +470,13 @@ func extMediaRead(ctx context.Context, ops MediaOps, sessionID string, payload j
 	if err := DecodePayload(payload, &in); err != nil {
 		return nil, err
 	}
+	if in.Offset < 0 || in.MaxBytes < 0 {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "media.read requires non-negative range")
+	}
 	ref := strings.TrimSpace(pickFirst(in.MediaRef, in.URI))
-	if !strings.HasPrefix(ref, "media://") || !pluginapi.IsSafeRelativePath(strings.TrimPrefix(ref, "media://")) || in.Offset < 0 || in.MaxBytes < 0 {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "media.read requires safe media:// ref and non-negative range")
+	// 因为底层 MediaOps 实现可能是自定义存储或测试替身，所以在网关层强制执行跨会话授权校验，杜绝越权读盘。
+	if _, _, err := ValidateAuthorizedMediaRef(sessionID, ref); err != nil {
+		return nil, err
 	}
 	var (
 		mediaType string

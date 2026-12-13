@@ -16,10 +16,8 @@ import (
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
 	collabspawnsession "plume/internal/app/shell/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
-	opsimage "plume/internal/app/shell/builtin/ops/image"
 	opsssh "plume/internal/app/shell/builtin/ops/ssh"
 	"plume/internal/app/shell/builtin/scheduled"
-	vcspr "plume/internal/app/shell/builtin/vcs/pullrequests"
 	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
 	webbrowser "plume/internal/app/shell/builtin/web/browser"
 	webpreview "plume/internal/app/shell/builtin/web/preview"
@@ -119,7 +117,7 @@ func (h *Host) orEmpty() *Host {
 }
 
 // defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内原生内置插件清单：
-// 涵盖协作/定时任务、工作树/拉取请求与浏览器/交互网页/SSH/统计/生图画廊分组。
+// 涵盖协作/定时任务、工作树与浏览器/交互网页/SSH 分组（拉取请求与生图画廊已迁入纯契约插件运行时）。
 func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 	sh := h.orEmpty()
 	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
@@ -183,11 +181,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			SetSessionArchived:    sh.SetSessionArchived,
 			SubmitComposer:        sh.SubmitComposer,
 		}),
-		vcspr.New(a, &vcspr.Host{
-			NewChatInProject: sh.NewChatInProject,
-			OpenURL:          sh.OpenURL,
-			PlumeEditorTheme: sh.PlumeEditorTheme,
-		}),
 		opsssh.New(a, &opsssh.Host{
 			ChildChat:                     sh.ChildChat,
 			HasAnyWindowFocused:           sh.HasAnyWindowFocused,
@@ -203,21 +196,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			HasAnyWindowFocused:                sh.HasAnyWindowFocused,
 			SendMessageToViewWithDelivery:      sendWithDelivery,
 			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-		}),
-		opsimage.New(a, &opsimage.Host{
-			AllDisplayProviders:           sh.AllDisplayProviders,
-			ApplyComposerDraft:            sh.ApplyComposerDraft,
-			AttachFilePaths:               sh.AttachFilePaths,
-			CopyImageToClipboard:          sh.CopyImageToClipboard,
-			HasAnnotateOpen:               sh.HasAnnotateOpen,
-			MediaBitmapState:              sh.MediaBitmapState,
-			MediaThumbBitmapState:         sh.MediaThumbBitmapState,
-			OpenAnnotateWithCallback:      sh.OpenAnnotateWithCallback,
-			OpenFilePreview:               sh.OpenFilePreview,
-			OpenSession:                   sh.OpenSession,
-			RevealPath:                    sh.RevealPath,
-			SendMessageToViewWithDelivery: sendWithDelivery,
-			StopSession:                   sh.StopSession,
 		}),
 	}
 }

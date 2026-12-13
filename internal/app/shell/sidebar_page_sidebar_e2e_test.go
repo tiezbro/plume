@@ -1,23 +1,28 @@
 package shell
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"image/png"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/uischema"
 
 	builtinssh "plume/internal/app/shell/builtin/ops/ssh"
-	builtinpr "plume/internal/app/shell/builtin/vcs/pullrequests"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	domainssh "plume/internal/plugin/builtin/ops/ssh"
 	domainpr "plume/internal/plugin/builtin/vcs/pullrequests"
-	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
+	"plume/internal/plugin/host/capgate"
 )
 
 func dumpSSHSidebarShot(t *testing.T, h *harness, name string) {
@@ -180,31 +185,75 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	}
 }
 
-type e2eMockForgeClient struct {
-	prs     []forge.PRSummary
-	details map[int]forge.PRDetail
-}
-
-func (c *e2eMockForgeClient) Platform() forge.Platform { return forge.PlatformGitHub }
-func (c *e2eMockForgeClient) Verify(context.Context) (forge.Identity, error) {
-	return forge.Identity{Username: "reviewer", DisplayName: "Reviewer"}, nil
-}
-func (c *e2eMockForgeClient) ListPRs(context.Context, string) ([]forge.PRSummary, error) {
-	return append([]forge.PRSummary(nil), c.prs...), nil
-}
-func (c *e2eMockForgeClient) GetDetail(_ context.Context, _ string, num int, _, _ bool) (forge.PRDetail, error) {
-	return c.details[num], nil
-}
-func (c *e2eMockForgeClient) SubmitReview(context.Context, forge.ReviewRequest) error { return nil }
-
 func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 	h := newSplitE2EHarness(t)
+	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	h.app.setGateway(testGateway)
 	h.app.SidebarOpen = true
-	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", domainpr.RailPageID})
+
+	prPageID := "ext:" + domainpr.PluginID + ":" + domainpr.RailPageID
+	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", prPageID})
 	h.notifyAll()
 	h.tester.Resize(1280, 760)
 	h.tester.SetLocale("zh-Hans")
+
+	tNow := time.Now().UTC().Format(time.RFC3339)
+	tPrev := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+
+	// 经宿主 CapNetFetch 注入受控 Mock GitHub API，不访问真实外网。
+	pluginRT.CapRouter().RegisterExtra(pluginapi.CapNetFetch, func(
+		_ context.Context, capReq capgate.Request,
+	) (json.RawMessage, error) {
+		var req struct {
+			Method  string            `json:"method"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		}
+		if err := json.Unmarshal(capReq.Payload, &req); err != nil {
+			return nil, err
+		}
+		reply := func(status int, body string) (json.RawMessage, error) {
+			return json.Marshal(map[string]any{
+				"status":  status,
+				"headers": map[string]string{"Content-Type": "application/json"},
+				"body":    body,
+			})
+		}
+		parsed, err := url.Parse(req.URL)
+		if err != nil {
+			return reply(400, `{"message":"bad url"}`)
+		}
+		switch {
+		case parsed.Path == "/user":
+			return reply(200, `{"login":"reviewer","name":"Reviewer"}`)
+		case parsed.Path == "/search/issues":
+			q := parsed.Query().Get("q")
+			switch {
+			case strings.Contains(q, "review-requested:@me"):
+				return reply(200, `{"items":[{"number":101,"title":"Fix sidebar alignment","state":"open","html_url":"https://github.com/acme/core/pull/101","repository_url":"https://api.github.com/repos/acme/core","updated_at":"`+tNow+`","user":{"login":"alice"}}]}`)
+			case strings.Contains(q, "author:@me") && !strings.Contains(q, "-author:@me"):
+				return reply(200, `{"items":[{"number":102,"title":"Add PR sidebar","state":"open","html_url":"https://github.com/acme/ui/pull/102","repository_url":"https://api.github.com/repos/acme/ui","updated_at":"`+tPrev+`","user":{"login":"reviewer"}}]}`)
+			default:
+				return reply(200, `{"items":[]}`)
+			}
+		case parsed.Path == "/repos/acme/core/pulls/101":
+			if strings.Contains(req.Headers["Accept"], ".diff") {
+				return reply(200, "diff --git a/sidebar.go b/sidebar.go\n--- a/sidebar.go\n+++ b/sidebar.go\n@@ -1,1 +1,1 @@\n-old\n+new\n")
+			}
+			return reply(200, `{"number":101,"title":"Fix sidebar alignment","body":"Alignment fix details.","state":"open","html_url":"https://github.com/acme/core/pull/101","updated_at":"`+tNow+`","additions":1,"deletions":1,"changed_files":1,"user":{"login":"alice"},"head":{"ref":"fix/sidebar","sha":"sha101"},"base":{"ref":"main"}}`)
+		case parsed.Path == "/repos/acme/ui/pulls/102":
+			if strings.Contains(req.Headers["Accept"], ".diff") {
+				return reply(200, "diff --git a/pr_bar.go b/pr_bar.go\n--- a/pr_bar.go\n+++ b/pr_bar.go\n@@ -1,1 +1,1 @@\n-before\n+after\n")
+			}
+			return reply(200, `{"number":102,"title":"Add PR sidebar","body":"PR sidebar details.","state":"open","html_url":"https://github.com/acme/ui/pull/102","updated_at":"`+tPrev+`","additions":1,"deletions":1,"changed_files":1,"user":{"login":"reviewer"},"head":{"ref":"feat/pr-sidebar","sha":"sha102"},"base":{"ref":"main"}}`)
+		case strings.HasSuffix(parsed.Path, "/check-runs"):
+			return reply(200, `{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}`)
+		case strings.HasSuffix(parsed.Path, "/comments"), strings.HasSuffix(parsed.Path, "/files"):
+			return reply(200, `[]`)
+		default:
+			return reply(404, `{"message":"not found"}`)
+		}
+	})
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "日常聊天记录", []llm.Message{
@@ -219,101 +268,77 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 	h.settle()
 
 	m := locales.In("zh-Hans")
-	newChatRect, okNewChat := h.tester.Find(m.MenuNewChat())
-	if !okNewChat {
+	if _, okNewChat := h.tester.Find(m.MenuNewChat()); !okNewChat {
 		t.Fatalf("默认主页应渲染「新对话」胶囊，texts=%v", h.tester.Texts())
 	}
 
-	// 1. 点击顶部横向导航胶囊「拉取请求」切入独立页（未配置账号态）。
+	// 1. 点击顶部横向导航胶囊「拉取请求」切入纯契约 diff_workspace 独立页（未配置账号态）。
 	if err := h.tester.Click(m.PrPageTitle()); err != nil {
 		t.Fatalf("点击顶部导航「拉取请求」失败: %v", err)
 	}
-	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != domainpr.RailPageID {
-		t.Fatalf("期望激活拉取请求独立页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
-	}
-	if h.tester.HasText(m.MenuNewChat()) || h.tester.HasText("日常聊天记录") {
-		t.Fatalf("切入拉取请求页后默认会话侧栏内容应已被替换，texts=%v", h.tester.Texts())
-	}
-	addAcctRect, okAddAcct := h.tester.Find(m.PrEmptyAddAccount())
-	if !okAddAcct {
-		t.Fatalf("未登录态 PR 自定义侧栏应展示「添加托管账号」胶囊，texts=%v", h.tester.Texts())
-	}
-	if math.Abs(float64(addAcctRect.Y-newChatRect.Y)) > 1.5 {
-		t.Fatalf("PR 侧栏首行主胶囊应与默认侧栏「新对话」垂直像素对齐：newChatY=%.2f prTopY=%.2f", newChatRect.Y, addAcctRect.Y)
-	}
+	h.applyUntil("切入拉取请求独立页并呈现空态提示", func() bool {
+		h.tester.Frame()
+		return h.app.MainWindow().ActivePluginRailPage == prPageID &&
+			h.tester.HasText("尚未连接代码托管账号")
+	})
 	if !h.tester.HasText(m.SettingsTitle()) {
 		t.Fatalf("切入拉取请求页应保留底部「设置」栏，texts=%v", h.tester.Texts())
 	}
 
-	// 2. 向内置 plume.pull-requests 注入 mock 账号与 PR，验证已登录侧栏刷新胶囊齐平、分组列表与选中切换。
-	rawPlug, ok := h.app.RT.Ext.Plugins.Plugin(domainpr.PluginID)
-	if !ok {
-		t.Fatal("未找到已注册的 plume.pull-requests 内置插件")
-	}
-	prPlug, ok := rawPlug.(*builtinpr.Plugin)
-	if !ok {
-		t.Fatalf("plume.pull-requests 插件类型不符: %T", rawPlug)
-	}
-	mc := &e2eMockForgeClient{}
-	prPlug.SetTestOverrides(func(forge.ClientOptions) (forge.Client, error) { return mc, nil }, nil, time.Now)
-	if err := prPlug.Activate(nil); err != nil {
-		t.Fatalf("重新激活 pullrequests 失败: %v", err)
-	}
-	acct, err := prPlug.Service().VerifyAndSaveAccount(context.Background(), domainpr.AccountDraft{
-		Platform: forge.PlatformGitHub, BaseURL: "https://github.com", Token: "pat_e2e_ok", Label: "公司 GitHub",
+	// 2. 通过纯契约设置表单保存 Mock 托管账号，点击工作台刷新按钮拉取 PR 列表并切换两条 PR 详情。
+	var (
+		prGen string
+		prRev uint64
+	)
+	h.applyUntil("plume.pull-requests 发布 native_settings 表面", func() bool {
+		surfs := h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID)
+		if len(surfs) > 0 && surfs[0].Generation != "" && surfs[0].Revision > 0 {
+			prGen = surfs[0].Generation
+			prRev = surfs[0].Revision
+			return true
+		}
+		return false
 	})
-	if err != nil {
-		t.Fatalf("保存 mock 托管账号失败: %v", err)
+	if err := pluginRT.OnAction(domainpr.PluginID, prGen, uischema.ActionEvent{
+		Slot:       uischema.SlotNativeSettings,
+		DocumentID: "settings",
+		Revision:   prRev,
+		ActionID:   "save_account",
+		Values: map[string]json.RawMessage{
+			"form_platform": json.RawMessage(`"github"`),
+			"form_base_url": json.RawMessage(`"https://github.com"`),
+			"form_label":    json.RawMessage(`"公司 GitHub"`),
+			"form_token":    json.RawMessage(`"ghp_e2eMockToken1234567890"`),
+		},
+	}); err != nil {
+		t.Fatalf("派发保存 mock 托管账号动作失败: %v", err)
 	}
-	tNow := time.Now().UTC()
-	pr1 := forge.PRSummary{
-		AccountID: acct.ID, AccountLabel: "公司 GitHub", Platform: forge.PlatformGitHub, BaseURL: "https://github.com",
-		RepoFullName: "acme/core", Number: 101, Title: "Fix sidebar alignment", Author: "alice",
-		HeadBranch: "fix/sidebar", BaseBranch: "main", WebURL: "https://github.com/acme/core/pull/101",
-		UpdatedAt: tNow, Groups: []forge.PRGroup{forge.GroupWaitingReview}, Checks: forge.CheckSuccess,
+	h.applyUntil("保存纯契约托管账号完成", func() bool {
+		for _, surf := range h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID) {
+			raw, _ := json.Marshal(surf)
+			if bytes.Contains(raw, []byte("账号已验真并加密保存。")) {
+				return true
+			}
+		}
+		return false
+	})
+
+	if err := h.tester.Click("Refresh"); err != nil {
+		t.Fatalf("点击差异工作台刷新按钮失败: %v", err)
 	}
-	pr2 := forge.PRSummary{
-		AccountID: acct.ID, AccountLabel: "公司 GitHub", Platform: forge.PlatformGitHub, BaseURL: "https://github.com",
-		RepoFullName: "acme/ui", Number: 102, Title: "Add PR sidebar", Author: "reviewer",
-		HeadBranch: "feat/pr-sidebar", BaseBranch: "main", WebURL: "https://github.com/acme/ui/pull/102",
-		UpdatedAt: tNow.Add(-time.Minute), Groups: []forge.PRGroup{forge.GroupAuthored}, Checks: forge.CheckPending,
+	h.applyUntil("加载 PR 列表项", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("Fix sidebar alignment") && h.tester.HasText("Add PR sidebar")
+	})
+
+	// 点击第一条 PR，主舞台加载其详情正文。
+	if err := h.tester.Click("Fix sidebar alignment"); err != nil {
+		t.Fatalf("点击第一条 PR 失败: %v", err)
 	}
-	mc.prs = []forge.PRSummary{pr1, pr2}
-	mc.details = map[int]forge.PRDetail{
-		101: {Summary: pr1, Body: "Alignment fix details."},
-		102: {Summary: pr2, Body: "PR sidebar details."},
-	}
-	prPlug.Service().RefreshAll(context.Background())
-	h.notifyAll()
-	h.settle()
-	h.applyUntil("加载首个 PR 详情", func() bool {
+	h.applyUntil("加载第一条 PR 详情", func() bool {
 		h.tester.Frame()
 		return h.tester.HasText("Alignment fix details.")
 	})
-
-	refreshRect, okRef := h.tester.Find(m.PrRefresh())
-	if !okRef {
-		t.Fatalf("已登录态 PR 自定义侧栏应展示顶部刷新胶囊，texts=%v", h.tester.Texts())
-	}
-	if math.Abs(float64(refreshRect.Y-newChatRect.Y)) > 1.5 {
-		t.Fatalf("已登录态 PR 顶部刷新胶囊应与「新对话」垂直像素对齐：newChatY=%.2f refreshY=%.2f", newChatRect.Y, refreshRect.Y)
-	}
-	for _, want := range []string{m.PrGroupWaitingReview(), m.PrGroupAuthored(), "Fix sidebar alignment", "Add PR sidebar", "Alignment fix details."} {
-		if !h.tester.HasText(want) {
-			t.Fatalf("PR 联合页面缺少预期文本 %q，texts=%v", want, h.tester.Texts())
-		}
-	}
-
-	// 折叠/展开「等你审查」分组
-	if err := h.tester.Click(m.PrGroupWaitingReview()); err != nil {
-		t.Fatalf("点击「等你审查」分组折叠失败: %v", err)
-	}
-	h.settle()
-	if err := h.tester.Click(m.PrGroupWaitingReview()); err != nil {
-		t.Fatalf("再次点击「等你审查」分组展开失败: %v", err)
-	}
-	h.settle()
 
 	// 点击第二条 PR，主舞台切换到对应详情。
 	if err := h.tester.Click("Add PR sidebar"); err != nil {
@@ -324,7 +349,7 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 		return h.tester.HasText("PR sidebar details.")
 	})
 
-	// 3. 点击顶部「主页」返回默认会话侧栏。
+	// 3. 点击顶部「主页」返回默认会话侧栏与主聊天区。
 	if err := h.tester.Click("主页"); err != nil {
 		t.Fatalf("点击「主页」返回失败: %v", err)
 	}

@@ -594,15 +594,9 @@ func findPendingApproval(list []*state.PendingApproval, sid, id string) *state.P
 	return nil
 }
 func (a *app) handleDraftInSessionHostAction(sid, text string, act uischema.HostAction) {
-	var attachPaths []string
 	rawRefs, _ := act.Payload["attachMediaRefs"].([]any)
-	for _, item := range rawRefs {
-		if ref, _ := item.(string); strings.TrimSpace(ref) != "" {
-			if absPath, _, err := (sessionops.PluginMediaStore{DataDir: a.DataDir}).ResolveMediaFile(ref); err == nil {
-				attachPaths = append(attachPaths, absPath)
-			}
-		}
-	}
+	targetSID := cmp.Or(strings.TrimSpace(sid), a.ActiveSessionID())
+	attachPaths := resolveAuthorizedAttachMediaPaths(a.DataDir, targetSID, rawRefs)
 	a.sessions.ApplyComposerDraft(sid, text, act.Payload["append"] == true, attachPaths)
 	if win := a.mainWin.Load(); act.Payload["focusWindow"] == true && win != nil {
 		win.Show()

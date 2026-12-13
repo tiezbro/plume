@@ -1,0 +1,229 @@
+// gallery_actions.go 实现 media_gallery.action 动作处理逻辑：
+// 支持 select（谱系跳转）、attach（附加输入框）、copy（复制图片）、annotate（标注与批注回调登记）、
+// record_annotation（批注衍生节点与 FromMedia 边持久化）与 open_session（跳转来源会话）。
+package image
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+)
+
+func (s *imageService) handleGalleryAction(
+	ctx context.Context,
+	req pluginapi.MediaGalleryActionRequest,
+	host *pluginsdk.Host,
+) (pluginapi.MediaGalleryActionResponse, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.MediaGalleryActionResponse{}, err
+	}
+
+	locale := s.currentLocale(host)
+	txt := textsForLocale(locale)
+	targetHost := s.resolveHost(host)
+
+	records := s.store.ListTopLevelRecords()
+	idx := IndexRecords(records)
+
+	switch strings.TrimSpace(req.ActionID) {
+	case galleryActionSelect:
+		targetQuery := firstNonEmpty(req.Params["targetItemId"], req.Params["selectItemId"], req.ItemID)
+		mediaKey, entry, ok := findGalleryEntry(idx, targetQuery)
+		if !ok {
+			return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "target gallery item not found")
+		}
+		return pluginapi.MediaGalleryActionResponse{
+			OK:           true,
+			SelectItemID: galleryItemID(entry.Record, mediaKey),
+		}, nil
+
+	case galleryActionAttach:
+		entry, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
+		if err != nil {
+			return pluginapi.MediaGalleryActionResponse{}, err
+		}
+		attachRefs := []string{mediaRef}
+		if extra := strings.TrimSpace(req.Params["extraMediaRef"]); extra != "" && extra != mediaRef {
+			if !pluginapi.IsSafeMediaRef(extra) {
+				return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid extraMediaRef")
+			}
+			attachRefs = append(attachRefs, extra)
+		}
+		return pluginapi.MediaGalleryActionResponse{
+			OK:              true,
+			Message:         txt.msgAttached,
+			AttachMediaRefs: attachRefs,
+			DraftText:       buildAttachDraftText(txt, entry.Record, req.Params),
+		}, nil
+
+	case galleryActionCopy:
+		_, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
+		if err != nil {
+			return pluginapi.MediaGalleryActionResponse{}, err
+		}
+		return pluginapi.MediaGalleryActionResponse{
+			OK:           true,
+			Message:      txt.msgCopied,
+			CopyMediaRef: mediaRef,
+		}, nil
+
+	case galleryActionAnnotate:
+		// 宿主灯箱批注保存后可复用 annotate 动作并附带派生 mediaRef；此时直接登记衍生节点并写入谱系边。
+		if firstNonEmpty(req.Params["mediaRef"], req.Params["annotatedMediaRef"], req.Params["uri"]) != "" {
+			return s.handleRecordAnnotationAction(ctx, targetHost, idx, req, txt)
+		}
+		_, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
+		if err != nil {
+			return pluginapi.MediaGalleryActionResponse{}, err
+		}
+		return pluginapi.MediaGalleryActionResponse{
+			OK:               true,
+			Message:          txt.msgAnnotateReady,
+			AnnotateMediaRef: mediaRef,
+		}, nil
+
+	case galleryActionRecordAnnotation:
+		return s.handleRecordAnnotationAction(ctx, targetHost, idx, req, txt)
+
+	case galleryActionOpenSession:
+		_, entry, ok := findGalleryEntry(idx, req.ItemID)
+		if !ok {
+			return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "gallery item not found")
+		}
+		sid := resolveOpenSessionID(entry, idx)
+		if sid == "" {
+			return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "gallery item has no associated session")
+		}
+		return pluginapi.MediaGalleryActionResponse{
+			OK:            true,
+			OpenSessionID: sid,
+		}, nil
+
+	default:
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(
+			pluginapi.CodeInvalidArgument,
+			fmt.Sprintf("unsupported media_gallery action %q", req.ActionID),
+		)
+	}
+}
+
+func (s *imageService) handleRecordAnnotationAction(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	idx GalleryIndex,
+	req pluginapi.MediaGalleryActionRequest,
+	txt imageTexts,
+) (pluginapi.MediaGalleryActionResponse, error) {
+	sourceKey, sourceEntry, ok := findGalleryEntry(idx, req.ItemID)
+	if !ok {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "source gallery item not found")
+	}
+
+	annotatedRef := firstNonEmpty(req.Params["mediaRef"], req.Params["annotatedMediaRef"], req.Params["uri"])
+	if !pluginapi.IsSafeMediaRef(annotatedRef) {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "record_annotation requires valid media:// mediaRef")
+	}
+	annotatedKey := normalizeMediaName(annotatedRef)
+	if annotatedKey == "" || mediaKeysEquivalent(annotatedKey, sourceKey) {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "annotated mediaRef must differ from source image")
+	}
+
+	w := parseNonNegInt(req.Params["width"])
+	h := parseNonNegInt(req.Params["height"])
+	mt := strings.TrimSpace(firstNonEmpty(req.Params["mime"], req.Params["mimeType"]))
+
+	if (w <= 0 || h <= 0 || mt == "") && host != nil {
+		if obj, readErr := host.Media().Read(ctx, annotatedRef); readErr == nil && strings.TrimSpace(obj.DataBase64) != "" {
+			raw, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(obj.DataBase64))
+			if decErr != nil {
+				return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "annotated media has invalid base64 payload")
+			}
+			valMT, _, valW, valH, valErr := ValidateImageBytes(raw)
+			if valErr != nil {
+				return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "annotated media failed image validation: "+valErr.Error())
+			}
+			mt = valMT
+			w = valW
+			h = valH
+		} else if readErr != nil {
+			var perr *pluginapi.Error
+			if !errors.As(readErr, &perr) || (perr.Code != pluginapi.CodeNotFound && perr.Code != pluginapi.CodeUnsupported && perr.Code != pluginapi.CodePermissionDenied) {
+				return pluginapi.MediaGalleryActionResponse{}, readErr
+			}
+		}
+	}
+	if mt == "" {
+		mt = mimeFromMediaRef(annotatedRef)
+	}
+	if mt == "" {
+		mt = "image/png"
+	}
+
+	sid := firstNonEmpty(req.Params["sessionId"], sourceEntry.Record.SessionID)
+	askText := truncateRunes(strings.TrimSpace(req.Params["askText"]), maxAskRunes)
+
+	givenRec := Record{
+		Kind:         RecordKindGiven,
+		SessionID:    sid,
+		SessionTitle: sourceEntry.Record.SessionTitle,
+		MediaPath:    annotatedRef,
+		MediaType:    mt,
+		Width:        w,
+		Height:       h,
+		FromMedia:    sourceKey,
+		AskText:      askText,
+		CreatedAt:    time.Now(),
+	}
+	saved, _, err := s.store.EnsureGivenAndSave(ctx, host, givenRec)
+	if err != nil {
+		return pluginapi.MediaGalleryActionResponse{}, err
+	}
+	selectID := galleryItemID(saved, normalizeMediaName(saved.MediaPath))
+	return pluginapi.MediaGalleryActionResponse{
+		OK:           true,
+		Message:      txt.msgAnnotationSaved,
+		Refresh:      true,
+		SelectItemID: selectID,
+	}, nil
+}
+
+func requireGalleryMediaRef(idx GalleryIndex, itemID string) (GalleryEntry, string, error) {
+	_, entry, ok := findGalleryEntry(idx, itemID)
+	if !ok {
+		return GalleryEntry{}, "", pluginapi.NewError(pluginapi.CodeNotFound, "gallery item not found")
+	}
+	mediaRef := RecordMediaRef(entry.Record)
+	if mediaRef == "" {
+		return GalleryEntry{}, "", pluginapi.NewError(pluginapi.CodeNotFound, "gallery item has no valid media reference")
+	}
+	return entry, mediaRef, nil
+}
+
+func buildAttachDraftText(txt imageTexts, rec Record, params map[string]string) string {
+	if custom := strings.TrimSpace(firstNonEmpty(params["draftText"], params["instruction"])); custom != "" {
+		return sanitizeMultiLine(custom, pluginapi.MaxViewTextBytes)
+	}
+	base := strings.TrimSpace(rec.Prompt)
+	if base == "" {
+		base = strings.TrimSpace(rec.AskText)
+	}
+	if base == "" {
+		return txt.draftEditFallback
+	}
+	return sanitizeMultiLine(txt.draftEditPrefix+truncateRunes(base, 240), pluginapi.MaxViewTextBytes)
+}
+
+func parseNonNegInt(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
