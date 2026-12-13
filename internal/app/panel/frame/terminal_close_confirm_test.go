@@ -11,6 +11,7 @@ import (
 
 	panelframe "plume/internal/app/panel/frame"
 	panelgit "plume/internal/app/panel/git"
+	panelpreview "plume/internal/app/panel/preview"
 	panelterminal "plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/core/workspace/project"
@@ -132,9 +133,21 @@ func TestTerminalProcessTitleLinksAndCloseConfirm(t *testing.T) {
 		t.Fatalf("forceClosePanelTab 应直接移除标签，got=%d", len(a.Panels.PanelTabs))
 	}
 
-	// 验证 CleanupPanelTab 新签名在传入 Git Host 与 nil Host 时均安全执行。
+	// 验证 CleanupPanelTab 新签名在传入 Git/Preview Host 与 nil Host 时均安全执行。
 	gitTab := &state.PanelTab{Id: 9, Kind: state.PanelGit, Git: &state.GitPanelState{}}
 	frameHost.Git = &panelgit.Host{}
 	panelframe.CleanupPanelTab(a, frameHost, gitTab)
 	panelframe.CleanupPanelTab(a, nil, gitTab)
+
+	frameHost.Preview = &panelpreview.Host{}
+	prevTab := &state.PanelTab{
+		Id:      10,
+		Kind:    state.PanelPreview,
+		Preview: &state.PreviewPanelState{DocMemoryID: "doc-10", DocMemoryBytes: []byte("payload")},
+	}
+	panelframe.CleanupPanelTab(a, frameHost, prevTab)
+	if prevTab.Preview.DocMemoryBytes != nil {
+		t.Fatal("CleanupPanelTab(PanelPreview) 应清理预览媒体与内存字节并释放 Host.docStates")
+	}
+	panelframe.CleanupPanelTab(a, nil, prevTab)
 }

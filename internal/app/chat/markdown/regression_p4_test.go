@@ -10,7 +10,6 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	uimd "plume/internal/ui/engines/markdown"
-	"plume/internal/ui/engines/nativeui"
 )
 
 // TestSamePaneMultiMessageOptionsAndTableScrollIsolated 回归验证 P0 串号根治：
@@ -96,7 +95,7 @@ func TestSamePaneMultiMessageOptionsAndTableScrollIsolated(t *testing.T) {
 		t.Fatal("新消息流式广播 DomainChat 不应销毁重建旧消息的 ui 交互块并踢掉焦点")
 	}
 	tt.Type("-ok")
-	if got := sv.NativeUI.Live["seq:1:idx:1"].(*nativeui.BlockState).Values["note"]; got != "init-ok" {
+	if got := sv.NativeUI.Live["seq:1:idx:1"].Values["note"]; got != "init-ok" {
 		t.Fatalf("流式期间旧消息 ui 块输入应保持有效，got=%v", got)
 	}
 

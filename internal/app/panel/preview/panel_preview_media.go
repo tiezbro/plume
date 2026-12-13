@@ -62,6 +62,33 @@ func openAudioPreview(path string) (*audio.Player, *os.File, error) {
 	return p, f, nil
 }
 
+func (a *view) tabIDForPreviewState(st *state.PreviewPanelState) int {
+	if a == nil || a.App == nil || st == nil {
+		return 0
+	}
+	for _, tab := range a.Panels.PanelTabs {
+		if tab != nil && tab.Preview == st {
+			return tab.Id
+		}
+	}
+	for _, pw := range a.Panels.PanelWindows {
+		if pw != nil && pw.Tab != nil && pw.Tab.Preview == st {
+			return pw.Tab.Id
+		}
+	}
+	for _, sp := range a.Panels.SessionPanels {
+		if sp == nil {
+			continue
+		}
+		for _, tab := range sp.Tabs {
+			if tab != nil && tab.Preview == st {
+				return tab.Id
+			}
+		}
+	}
+	return 0
+}
+
 func (a *view) ownerSessionForPreviewState(st *state.PreviewPanelState) string {
 	if st != nil {
 		for _, pw := range a.Panels.PanelWindows {

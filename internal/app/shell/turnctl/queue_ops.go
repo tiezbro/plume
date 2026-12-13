@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskmedia "plume/internal/app/desktop/media"
@@ -20,7 +19,6 @@ import (
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
-	"plume/internal/infra/locales"
 )
 
 // EnqueueSteeredToView 将消息作为步骤边界插话项插入队首插话段并同步到 DeliveryBus 与 SQLite。
@@ -29,10 +27,12 @@ func (t *Controller) EnqueueSteeredToView(view *state.SessionView, text string, 
 	item := sessionops.NewQueueItem(text, images, fileRefs...)
 	item.Steered = true
 	view.Queue = delivery.InsertSteeredInSlice(view.Queue, item)
+	view.QueueOpGen++
+	opGen := view.QueueOpGen
 	if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
 		a.RT.Agent.DeliveryBus().PushSteered(view.Id, item)
 	}
-	t.PersistQueueItem(view, item, 0)
+	t.persistQueueItemWithGen(view, item, 0, opGen)
 	t.NotifyQueueChanged()
 	t.dispatchEngineSteerAsync(view, item)
 }
@@ -59,7 +59,9 @@ func (t *Controller) enqueueToViewWithDelivery(
 		item.Origin = "background"
 	}
 	view.Queue = append(view.Queue, item)
-	t.PersistQueueItem(view, item, 0)
+	view.QueueOpGen++
+	opGen := view.QueueOpGen
+	t.persistQueueItemWithGen(view, item, 0, opGen)
 	t.NotifyQueueChanged()
 }
 
@@ -76,10 +78,12 @@ func (t *Controller) PrependToQueue(view *state.SessionView, item session.QueueI
 	}
 	if item.Steered {
 		view.Queue = delivery.InsertSteeredInSlice(view.Queue, item)
+		view.QueueOpGen++
+		opGen := view.QueueOpGen
 		if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
 			a.RT.Agent.DeliveryBus().PushSteered(view.Id, item)
 		}
-		t.PersistQueueItem(view, item, 0)
+		t.persistQueueItemWithGen(view, item, 0, opGen)
 		t.NotifyQueueChanged()
 		return
 	}
@@ -92,7 +96,9 @@ func (t *Controller) PrependToQueue(view *state.SessionView, item session.QueueI
 	next = append(next, item)
 	next = append(next, view.Queue[steeredCount:]...)
 	view.Queue = next
-	t.PersistQueueItem(view, item, len(view.Queue)-1-steeredCount)
+	view.QueueOpGen++
+	opGen := view.QueueOpGen
+	t.persistQueueItemWithGen(view, item, len(view.Queue)-1-steeredCount, opGen)
 	t.NotifyQueueChanged()
 }
 
@@ -103,10 +109,12 @@ func (t *Controller) TakeQueueItem(view *state.SessionView, itemID string) (sess
 		if view.Queue[i].ID == itemID {
 			picked := view.Queue[i]
 			view.Queue = append(view.Queue[:i], view.Queue[i+1:]...)
+			view.QueueOpGen++
+			opGen := view.QueueOpGen
 			if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
 				a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, itemID)
 			}
-			t.RemoveQueueItemDB(view.Id, itemID)
+			t.removeQueueItemForViewDB(view, itemID, opGen)
 			t.NotifyQueueChanged()
 			return picked, true
 		}
@@ -149,11 +157,13 @@ func (t *Controller) MoveQueueItem(view *state.SessionView, itemID string, delta
 	moved := view.Queue[idx]
 	rest := append(append([]session.QueueItem(nil), view.Queue[:idx]...), view.Queue[idx+1:]...)
 	view.Queue = append(append(append([]session.QueueItem(nil), rest[:target]...), moved), rest[target:]...)
+	view.QueueOpGen++
+	opGen := view.QueueOpGen
 	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
-		store, update, sid := a.RT.Data.Store, a.RT.DispatchFn(), view.Id
+		rt, store, sid := a.RT, a.RT.Data.Store, view.Id
 		if !t.SubmitQueueDB(func() {
-			if err := store.MoveQueueItem(context.Background(), sid, itemID, delta); err != nil && update != nil {
-				update(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
+			if err := store.MoveQueueItem(context.Background(), sid, itemID, delta); err != nil {
+				t.recoverQueueWriteFailure(rt, store, view, sid, "MoveQueueItem", opGen, true, err)
 			}
 		}) {
 			log.Printf("turnctl: drop MoveQueueItem session=%s item=%s delta=%d: queue db writer closed", sid, itemID, delta)
@@ -183,6 +193,8 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 		return
 	}
 	view.Queue = next
+	view.QueueOpGen++
+	opGen := view.QueueOpGen
 	a.ResetTranscriptToLatestForSession(view)
 	if allowSteer {
 		if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
@@ -191,10 +203,10 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 		sessionops.MarkHumanSteer(a.RT, view.Id)
 	}
 	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
-		store, update, sid, steer := a.RT.Data.Store, a.RT.DispatchFn(), view.Id, allowSteer
+		rt, store, sid, steer := a.RT, a.RT.Data.Store, view.Id, allowSteer
 		if !t.SubmitQueueDB(func() {
-			if err := store.PromoteQueueItem(context.Background(), sid, itemID, steer); err != nil && update != nil {
-				update(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
+			if err := store.PromoteQueueItem(context.Background(), sid, itemID, steer); err != nil {
+				t.recoverQueueWriteFailure(rt, store, view, sid, "PromoteQueueItem", opGen, true, err)
 			}
 		}) {
 			log.Printf("turnctl: drop PromoteQueueItem session=%s item=%s: queue db writer closed", sid, itemID)
@@ -228,6 +240,8 @@ func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 	}
 	picked := view.Queue[idx]
 	view.Queue = append(view.Queue[:idx], view.Queue[idx+1:]...)
+	// 推进 QueueOpGen，防止此前在途写败回调把已立刻发出或挂入 PendingSendNow 的旧队列状态回滚覆盖。
+	view.QueueOpGen++
 	if a.RT.Agent != nil && view.Id != "" {
 		a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, picked.ID)
 	}
@@ -356,8 +370,21 @@ func (t *Controller) applyAcceptedEngineSteer(parentCtx context.Context, view *s
 func (t *Controller) dispatchSteeredBubbleToView(view *state.SessionView, item session.QueueItem, seq int) {
 	rt := t.App.RT
 	rt.Dispatch(func() {
-		t.TakeQueueItem(view, item.ID)
-		if view == nil || view.Disposed {
+		if view == nil {
+			return
+		}
+		if item.ID != "" {
+			// 因为外部引擎已受理该插话，所以禁止走 TakeQueueItem（hasOpGen=true），防止删库失败复活重发。
+			sessionops.RemoveQueueItemMemory(view, item.ID)
+			if rt.Agent != nil && view.Id != "" {
+				if bus := rt.Agent.DeliveryBus(); bus != nil {
+					bus.RemoveSteered(view.Id, item.ID)
+				}
+			}
+			t.RemoveQueueItemDB(view.Id, item.ID)
+			t.NotifyQueueChanged()
+		}
+		if view.Disposed {
 			return
 		}
 		now := time.Now()

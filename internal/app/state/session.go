@@ -378,9 +378,11 @@ type SessionView struct {
 	// id 为空时是还没存进会话库的新对话。
 	Id string
 	// viewKey 是稳定的界面节点 key，避免新对话 adoptDraft 拿到正式 id 时重建整棵转录树。
-	ViewKey    string
-	Messages   []*ChatMessage
-	Queue      []session.QueueItem
+	ViewKey  string
+	Messages []*ChatMessage
+	Queue    []session.QueueItem
+	// QueueOpGen 在主线程每次乐观修改 Queue 时单调递增，防止后台写败回读快照覆盖后续新状态。
+	QueueOpGen uint64
 	Loading    bool
 	Truncating bool
 	// disposed 为真表示该会话视图已被删除或被切项目弃置，禁止在途回调再次重启新轮或复活会话。

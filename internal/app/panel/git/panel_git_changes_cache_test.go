@@ -165,3 +165,74 @@ func TestGitChangesTreeViewUsesHostCacheAndDisposesCleanly(t *testing.T) {
 		t.Fatal("DisposeTabCache 后 Host.changesCaches[27] 应已清空")
 	}
 }
+
+func TestGitGraphCachePerTabReuseInvalidateAndDispose(t *testing.T) {
+	st := &state.GitPanelState{
+		Cwd:           "/repo-graph",
+		View:          state.GitViewHistory,
+		HistoryLoaded: true,
+		CommitsRev:    1,
+		Commits: []gitutil.CommitEntry{
+			{SHA: "aaaa1111", ShortSHA: "aaaa111", Subject: "feat: head", Parents: []string{"bbbb2222"}},
+			{SHA: "bbbb2222", ShortSHA: "bbbb222", Subject: "chore: root"},
+		},
+	}
+	h := &Host{}
+	v := &view{App: &state.App{}, host: h}
+	tabA := &state.PanelTab{Id: 41, Kind: state.PanelGit, Git: st}
+	tabB := &state.PanelTab{Id: 42, Kind: state.PanelGit, Git: st}
+
+	// 1. 首次构建写入 Host.changesCaches[41] 的 graph* 槽位，同版本复读直接命中同一底层切片。
+	rows1, widths1 := v.ensureGitGraphCache(tabA, st)
+	if len(rows1) != 2 || len(widths1) != 2 {
+		t.Fatalf("期望生成 2 行提交图布局，got rows=%d widths=%d", len(rows1), len(widths1))
+	}
+	c1 := h.changesCaches[41]
+	if c1 == nil || c1.graphRev != 1 || c1.graphCount != 2 || c1.graphHeadSHA != "aaaa1111" {
+		t.Fatalf("Host.changesCaches[41] graph 元数据异常：%+v", c1)
+	}
+	prevRowPtr := &rows1[0]
+	prevWidthPtr := &widths1[0]
+
+	rows2, widths2 := v.ensureGitGraphCache(tabA, st)
+	if &rows2[0] != prevRowPtr || &widths2[0] != prevWidthPtr {
+		t.Fatal("CommitsRev/数量/headSHA 未变时应直接复用已缓存提交图切片")
+	}
+
+	// 2. headSHA 变化或 CommitsRev 递增时触发失效重算。
+	st.Commits = []gitutil.CommitEntry{
+		{SHA: "cccc3333", ShortSHA: "cccc333", Subject: "fix: new head", Parents: []string{"aaaa1111"}},
+		{SHA: "aaaa1111", ShortSHA: "aaaa111", Subject: "feat: head"},
+	}
+	rows3, _ := v.ensureGitGraphCache(tabA, st)
+	if &rows3[0] == prevRowPtr || h.changesCaches[41].graphHeadSHA != "cccc3333" {
+		t.Fatal("headSHA 变化后应重建提交图缓存")
+	}
+
+	prevRow3Ptr := &rows3[0]
+	st.CommitsRev = 2
+	rows4, _ := v.ensureGitGraphCache(tabA, st)
+	if &rows4[0] == prevRow3Ptr || h.changesCaches[41].graphRev != 2 {
+		t.Fatal("CommitsRev 递增后应重建提交图缓存")
+	}
+
+	// 3. tab.Id <= 0 或 nil Host 不写入 map；DisposeTabCache 同步释放对应 tab 的提交图缓存。
+	for _, invalidTab := range []*state.PanelTab{nil, {Id: 0, Kind: state.PanelGit, Git: st}, {Id: -1, Kind: state.PanelGit, Git: st}} {
+		rTmp, wTmp := v.ensureGitGraphCache(invalidTab, st)
+		if len(rTmp) != 2 || len(wTmp) != 2 {
+			t.Fatalf("非正数 tab.Id 仍应返回有效局部提交图结果，got=%d/%d", len(rTmp), len(wTmp))
+		}
+	}
+	if len(h.changesCaches) != 1 {
+		t.Fatalf("非正数 tab.Id 不应污染 Host.changesCaches，got=%d", len(h.changesCaches))
+	}
+
+	v.ensureGitGraphCache(tabB, st)
+	DisposeTabCache(h, 41)
+	if _, exists := h.changesCaches[41]; exists {
+		t.Fatal("DisposeTabCache(41) 应释放提交图与改动联合缓存")
+	}
+	if cB := h.changesCaches[42]; cB == nil || len(cB.graphRows) != 2 {
+		t.Fatalf("DisposeTabCache(41) 不应影响 tab.Id=42 的提交图缓存：%+v", cB)
+	}
+}

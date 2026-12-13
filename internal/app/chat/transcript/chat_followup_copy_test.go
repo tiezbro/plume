@@ -56,7 +56,7 @@ func TestFollowupVisibilityAndCopyFormatting(t *testing.T) {
 	sessView := &state.SessionView{
 		Id: "top-1",
 		NativeUI: state.SessionNativeUIStates{
-			Live: map[string]any{
+			Live: map[string]*nativeui.BlockState{
 				"seq:3:idx:0": st,
 			},
 		},
@@ -152,7 +152,7 @@ func TestNativeUICopyWithToolCallsSparseIndexAndChildPaneFollowup(t *testing.T) 
 	sv := &state.SessionView{
 		Id: "top-sparse",
 		NativeUI: state.SessionNativeUIStates{
-			Live: map[string]any{
+			Live: map[string]*nativeui.BlockState{
 				"seq:5:idx:2": st2,
 			},
 		},

@@ -315,3 +315,67 @@ func TestPanelAddMenuPopoverAndScrollWheelFilter(t *testing.T) {
 	}
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestStartPaneHarvestCacheHitAndSessionSwitchGenInvalidation(t *testing.T) {
+	a := &state.App{
+		CurrentID: "sess-1",
+		Views: map[string]*state.SessionView{
+			"sess-1": {
+				Id: "sess-1",
+				Messages: []*state.ChatMessage{
+					{Seq: 1, Mine: true, Text: "查看 https://example.com/one"},
+				},
+			},
+			"sess-2": {
+				Id: "sess-2",
+				Messages: []*state.ChatMessage{
+					{Seq: 1, Mine: true, Text: "查看 https://example.com/two"},
+				},
+			},
+		},
+	}
+	var cache startpane.HarvestCache
+	a.Panels.StartPane.SyncSession("sess-1")
+	gen1 := a.Panels.StartPane.CacheGen
+	if gen1 == 0 {
+		t.Fatalf("首次 SyncSession(sess-1) 后 CacheGen 应递增为非零，got=%d", gen1)
+	}
+
+	sec1 := startpane.CollectAllSections(a, &cache, "sess-1", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
+	if a.Panels.StartPane.CacheSessionID != "sess-1" || a.Panels.StartPane.CacheSignature == "" {
+		t.Fatalf("首次采集后应写回签名：sid=%q sig=%q", a.Panels.StartPane.CacheSessionID, a.Panels.StartPane.CacheSignature)
+	}
+	// 同会话同签名再次采集应直接命中 HarvestCache。
+	sec1Again := startpane.CollectAllSections(a, &cache, "sess-1", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
+	var links1, links1Again []startpane.SectionItem
+	for _, s := range sec1 {
+		if s.ID == startpane.SectionLinks {
+			links1 = s.Items
+		}
+	}
+	for _, s := range sec1Again {
+		if s.ID == startpane.SectionLinks {
+			links1Again = s.Items
+		}
+	}
+	if len(links1) != 1 || len(links1Again) != 1 || links1[0].Tooltip != "https://example.com/one" {
+		t.Fatalf("sess-1 链接采集异常：%+v", links1)
+	}
+
+	// 切换会话应递增 CacheGen 并清空签名，触发 HarvestCache 自动失效重建。
+	a.Panels.StartPane.SyncSession("sess-2")
+	if a.Panels.StartPane.CacheGen != gen1+1 || a.Panels.StartPane.CacheSessionID != "" || a.Panels.StartPane.CacheSignature != "" {
+		t.Fatalf("切会话后应递增 CacheGen 并清空旧签名：gen=%d->%d sid=%q sig=%q",
+			gen1, a.Panels.StartPane.CacheGen, a.Panels.StartPane.CacheSessionID, a.Panels.StartPane.CacheSignature)
+	}
+	sec2 := startpane.CollectAllSections(a, &cache, "sess-2", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
+	var links2 []startpane.SectionItem
+	for _, s := range sec2 {
+		if s.ID == startpane.SectionLinks {
+			links2 = s.Items
+		}
+	}
+	if len(links2) != 1 || links2[0].Tooltip != "https://example.com/two" {
+		t.Fatalf("切会话后 HarvestCache 应失效重建 sess-2 数据，got=%+v", links2)
+	}
+}

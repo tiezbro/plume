@@ -116,6 +116,7 @@ ALLOWED_MATRIX = {
         "plume/internal/infra/storage/actor",
         "plume/internal/infra/storage/prefs",
         "plume/internal/ui/engines/markdown",
+        "plume/internal/ui/engines/nativeui",
         "plume/internal/ui/engines/pluginsurface",
         "plume/internal/ui/tokens/icons",
         "plume/internal/ui/tokens/theme",

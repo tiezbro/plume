@@ -47,7 +47,7 @@ type Host struct {
 	changesCaches map[int]*gitChangesCache
 }
 
-// gitChangesCache 缓存单个 Git 标签页改动视图的派生列表与紧凑目录树，按 tab.Id 归属 Host 生命周期。
+// gitChangesCache 缓存单个 Git 标签页改动视图的派生列表/紧凑目录树与历史视图的提交图布局，按 tab.Id 归属 Host 生命周期。
 type gitChangesCache struct {
 	rev             int
 	count           int
@@ -60,9 +60,15 @@ type gitChangesCache struct {
 	unstagedRemoved int
 	stagedTree      *gitutil.TreeNode
 	unstagedTree    *gitutil.TreeNode
+
+	graphRev     int
+	graphCount   int
+	graphHeadSHA string
+	graphRows    []gitutil.GraphRow
+	graphWidths  []float32
 }
 
-// DisposeTabCache 释放指定 Git 标签页在 Host 中缓存的改动列表与目录树派生数据。
+// DisposeTabCache 释放指定 Git 标签页在 Host 中缓存的改动列表、目录树与提交图布局派生数据。
 func DisposeTabCache(h *Host, tabID int) {
 	if h == nil || h.changesCaches == nil {
 		return

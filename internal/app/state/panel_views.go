@@ -152,11 +152,6 @@ type GitPanelState struct {
 	HistoryGen         int
 	Commits            []gitutil.CommitEntry
 	CommitsRev         int
-	CachedGraphRev     int
-	CachedGraphCount   int
-	CachedGraphHeadSHA string
-	CachedGraphRows    []gitutil.GraphRow
-	CachedGraphWidths  []float32
 	HistoryScroll      *ui.ScrollState
 	ExpandedCommit     string
 	CommitFilesLoading bool
@@ -286,7 +281,6 @@ type PreviewPanelState struct {
 	PdfFallbackTried       bool
 	DocWebView             *mygo.WebView
 	DocWebViewFailed       bool
-	DocState               any    // 办公文档/SQLite 只读预览解析结果与网格交互状态
 	DocMemoryID            string // 非空表示来自 MCP 内存只读文档源而非磁盘文件
 	DocMemoryName          string
 	DocMemoryBytes         []byte
@@ -365,7 +359,6 @@ func (st *PreviewPanelState) ClearMediaResources() {
 		}
 		st.DocWebView = nil
 	}
-	st.DocState = nil
 }
 
 func (st *PreviewPanelState) CleanupMedia() {

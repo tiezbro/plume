@@ -123,7 +123,7 @@ func NewQueueItem(text string, images []llm.Content, fileRefs ...llm.FileAttachm
 	}
 }
 
-// RemoveQueueItemMemory 从目标会话内存队列中按 ID 移除指定条目。
+// RemoveQueueItemMemory 从目标会话内存队列中按 ID 移除指定条目，并推进 QueueOpGen 防止旧写败回读复活已消费项。
 func RemoveQueueItemMemory(view *state.SessionView, itemID string) {
 	if view == nil || itemID == "" {
 		return
@@ -131,12 +131,13 @@ func RemoveQueueItemMemory(view *state.SessionView, itemID string) {
 	for i := range view.Queue {
 		if view.Queue[i].ID == itemID {
 			view.Queue = append(view.Queue[:i], view.Queue[i+1:]...)
+			view.QueueOpGen++
 			return
 		}
 	}
 }
 
-// UnsteerSessionQueueSlice 将会话内存队列中未消费的 Steered 项洗白为普通排队项，返回是否发生变更。
+// UnsteerSessionQueueSlice 将会话内存队列中未消费的 Steered 项洗白为普通排队项，发生变更时推进 QueueOpGen 并返回 true。
 func UnsteerSessionQueueSlice(view *state.SessionView, moveToTail bool) bool {
 	if view == nil {
 		return false
@@ -158,6 +159,7 @@ func UnsteerSessionQueueSlice(view *state.SessionView, moveToTail bool) bool {
 	} else {
 		view.Queue = append(demoted, normal...)
 	}
+	view.QueueOpGen++
 	return true
 }
 

@@ -79,6 +79,7 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/infra/platform", "plume/internal/infra/storage/atomicfile"),
             ("plume/internal/ui/engines/pluginsurface", f"{ci.P}/uischema"),
             ("plume/internal/app/state", "plume/internal/app/state/kit"),
+            ("plume/internal/app/state", "plume/internal/ui/engines/nativeui"),
             ("plume/internal/plugin/host", "plume/internal/plugin/host/capgate"),
             # Tier B 合法跨层边与最小精确例外
             ("plume/internal/core/workspace", "plume/internal/infra/locales"),

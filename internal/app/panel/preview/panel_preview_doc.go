@@ -68,11 +68,8 @@ func convertToDocGridTables(src []documents.GridTable) []docgrid.TableData {
 	return out
 }
 
-func docMemorySessionID(st *state.PreviewPanelState) string {
-	if st == nil {
-		return ""
-	}
-	if rt, ok := st.DocState.(*docPreviewRuntimeState); ok && rt != nil {
+func docMemorySessionID(h *Host, tabID int) string {
+	if rt := h.docStateFor(tabID); rt != nil {
 		return strings.TrimSpace(rt.SessionID)
 	}
 	return ""
@@ -118,12 +115,12 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 		sp.Open = true
 		for _, tab := range sp.Tabs {
 			if tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil &&
-				tab.Preview.DocMemoryID == cleanID && docMemorySessionID(tab.Preview) == targetSID {
+				tab.Preview.DocMemoryID == cleanID && docMemorySessionID(a.host, tab.Id) == targetSID {
 				st := tab.Preview
 				st.DocMemoryName, st.DocMemoryBytes = cleanName, cloned
 				st.RelPath, st.SizeBytes = cleanName, int64(len(cloned))
 				sp.ActiveTabID = tab.Id
-				a.loadMemoryDocumentPreview(st, targetSID)
+				a.loadMemoryDocumentPreview(tab.Id, st, targetSID)
 				return nil
 			}
 		}
@@ -131,12 +128,11 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 		st := &state.PreviewPanelState{
 			RelPath: cleanName, Mode: state.PreviewLoading, SizeBytes: int64(len(cloned)),
 			DocMemoryID: cleanID, DocMemoryName: cleanName, DocMemoryBytes: cloned,
-			DocState: &docPreviewRuntimeState{SessionID: targetSID},
 		}
 		tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
 		sp.Tabs = append(sp.Tabs, tab)
 		sp.ActiveTabID = tab.Id
-		a.loadMemoryDocumentPreview(st, targetSID)
+		a.loadMemoryDocumentPreview(tab.Id, st, targetSID)
 		return nil
 	}
 
@@ -144,7 +140,7 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 	a.Panels.PanelOpen = true
 	for _, tab := range a.Panels.PanelTabs {
 		if tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.DocMemoryID == cleanID {
-			owner := docMemorySessionID(tab.Preview)
+			owner := docMemorySessionID(a.host, tab.Id)
 			if owner != "" && effectiveSID != "" && owner != effectiveSID {
 				continue
 			}
@@ -154,7 +150,7 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 			a.DropActiveStartTab()
 			a.Panels.ActivePanelTabID = tab.Id
 			a.Panels.PanelHeader.RevealActiveTab = true
-			a.loadMemoryDocumentPreview(st, effectiveSID)
+			a.loadMemoryDocumentPreview(tab.Id, st, effectiveSID)
 			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 			return nil
 		}
@@ -164,23 +160,23 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 	st := &state.PreviewPanelState{
 		RelPath: cleanName, Mode: state.PreviewLoading, SizeBytes: int64(len(cloned)),
 		DocMemoryID: cleanID, DocMemoryName: cleanName, DocMemoryBytes: cloned,
-		DocState: &docPreviewRuntimeState{SessionID: effectiveSID},
 	}
 	tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
 	a.InsertPanelTab(tab)
-	a.loadMemoryDocumentPreview(st, effectiveSID)
+	a.loadMemoryDocumentPreview(tab.Id, st, effectiveSID)
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	return nil
 }
 
 func (a *view) loadDiskDocumentPreview(
 	ctx context.Context,
+	tabID int,
 	st *state.PreviewPanelState,
 	sessionID string,
 	filePath string,
 	size int64,
 	modTime time.Time,
-	commit func(onStale, apply func()),
+	commit func(onStale func(), apply func(resolvedTabID int)),
 	commitError func(errText string, size int64, modTime time.Time),
 ) {
 	prev, err := documents.ParseFile(ctx, filePath)
@@ -192,21 +188,26 @@ func (a *view) loadDiskDocumentPreview(
 		return
 	}
 	rt := buildDocRuntimeState(prev, sessionID)
-	commit(nil, func() {
+	commit(nil, func(resolvedTabID int) {
+		if resolvedTabID <= 0 {
+			resolvedTabID = tabID
+		}
 		st.SizeBytes = size
 		st.ModTime = modTime
-		st.DocState = rt
+		a.host.setDocState(resolvedTabID, rt)
 		st.DocWebViewFailed = false
 		st.Mode = state.PreviewDocument
 	})
 }
 
-func (a *view) loadMemoryDocumentPreview(st *state.PreviewPanelState, sessionID string) {
+func (a *view) loadMemoryDocumentPreview(tabID int, st *state.PreviewPanelState, sessionID string) {
 	if st == nil || st.DocMemoryID == "" {
 		return
 	}
-	// 先取出已克隆的只读字节快照再调 ClearMediaResources，避免 ClearMediaResources 清空 DocMemoryBytes 后读到空切片，
-	// 同时无需二次 bytes.Clone。
+	if tabID <= 0 {
+		tabID = a.tabIDForPreviewState(st)
+	}
+	// 先取出已克隆的只读字节快照与原归属会话再重置媒体资源，避免重载时读到空切片或丢失会话隔离归属。
 	raw := st.DocMemoryBytes
 	size := int64(len(raw))
 	name := st.DocMemoryName
@@ -215,11 +216,13 @@ func (a *view) loadMemoryDocumentPreview(st *state.PreviewPanelState, sessionID 
 	}
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
-		sid = docMemorySessionID(st)
+		sid = docMemorySessionID(a.host, tabID)
 	}
 	if sid == "" {
 		sid = a.CurrentID
 	}
+	// 当 tabID <= 0（或 host == nil）时仅在局部栈上持有临时态，不写入 Host.docStates。
+	localRT := &docPreviewRuntimeState{SessionID: sid}
 
 	st.StopLoad()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -232,20 +235,26 @@ func (a *view) loadMemoryDocumentPreview(st *state.PreviewPanelState, sessionID 
 	st.DocWebViewFailed = false
 	st.Mode = state.PreviewLoading
 	st.ContentGen++
-	st.DocState = &docPreviewRuntimeState{SessionID: sid}
+	a.host.setDocState(tabID, localRT)
 
-	applyResult := func(prev *documents.Preview, err error) {
+	applyResult := func(targetTabID int, prev *documents.Preview, err error) {
 		if st.LoadGen != gen {
 			return
+		}
+		if targetTabID <= 0 {
+			targetTabID = a.tabIDForPreviewState(st)
 		}
 		st.Loading = false
 		st.ClearMediaResources()
 		st.SizeBytes = size
 		if err != nil {
+			localRT = &docPreviewRuntimeState{SessionID: sid}
+			a.host.setDocState(targetTabID, localRT)
 			st.Mode = state.PreviewError
 			st.ErrText = err.Error()
 		} else {
-			st.DocState = buildDocRuntimeState(prev, sid)
+			localRT = buildDocRuntimeState(prev, sid)
+			a.host.setDocState(targetTabID, localRT)
 			st.Mode = state.PreviewDocument
 		}
 		st.ContentGen++
@@ -259,7 +268,7 @@ func (a *view) loadMemoryDocumentPreview(st *state.PreviewPanelState, sessionID 
 	update := a.RT.DispatchFn()
 	if update == nil {
 		prev, err := documents.ParseBytes(ctx, name, raw)
-		applyResult(prev, err)
+		applyResult(tabID, prev, err)
 		return
 	}
 
@@ -268,18 +277,22 @@ func (a *view) loadMemoryDocumentPreview(st *state.PreviewPanelState, sessionID 
 		if ctx.Err() != nil && !errors.Is(err, documents.ErrParseTimeout) {
 			return
 		}
-		update(func() { applyResult(prev, err) })
+		update(func() { applyResult(tabID, prev, err) })
 	}()
 }
 
 func (a *view) buildDocumentPreviewPane(tab *state.PanelTab, st *state.PreviewPanelState) {
 	c, pal := ui.Current(), theme.Reader()
-	rt, ok := st.DocState.(*docPreviewRuntimeState)
-	if !ok || rt == nil || rt.Preview == nil {
+	var tabID int
+	if tab != nil {
+		tabID = tab.Id
+	}
+	rt := a.host.docStateFor(tabID)
+	if rt == nil || rt.Preview == nil {
 		// 文档预览各占位/表格的文案经组件转进子体，无法被认领：以语言为键只重建对应这块。
 		ui.DynamicOn(c.Locale, func(loc string) {
 			kit.PanelPlaceholder(kit.PlaceholderSpec{
-				Key:       fmt.Sprintf("prev-doc-empty-%d", tab.Id),
+				Key:       fmt.Sprintf("prev-doc-empty-%d", tabID),
 				Icon:      icons.FileText,
 				IconSize:  24,
 				IconColor: pal.Peek().InkFaint,

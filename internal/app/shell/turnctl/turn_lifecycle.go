@@ -105,22 +105,35 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 				}
 			}
 		}
-		store, update, sid := a.RT.Data.Store, a.RT.DispatchFn(), summary.ID
+		opGen := view.QueueOpGen
+		rt, store, sid := a.RT, a.RT.Data.Store, summary.ID
 		if !t.SubmitQueueDB(func() {
+			var (
+				firstErr error
+				failedOp string
+			)
 			for _, item := range pending {
-				var qErr error
+				var (
+					opName = "Enqueue"
+					qErr   error
+				)
 				if item.Steered {
+					opName = "PushSteered"
 					_, qErr = store.PushSteered(context.Background(), sid, item)
 				} else {
 					_, qErr = store.Enqueue(context.Background(), sid, item)
 				}
 				if qErr != nil {
 					log.Printf("plume: adoptDraft persist queue item %q failed: %v", item.ID, qErr)
-					if update != nil {
-						errMsg := qErr.Error()
-						update(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(errMsg), Type: "error"}) })
+					if firstErr == nil {
+						firstErr = qErr
+						failedOp = opName
 					}
 				}
+			}
+			// 批量转正写盘全部尝试完毕后仅按最终 SQLite 权威快照回滚自愈一次，避免中途部分失败的旧快照覆盖后续已落盘项。
+			if firstErr != nil {
+				t.recoverQueueWriteFailure(rt, store, view, sid, failedOp, opGen, true, firstErr)
 			}
 		}) {
 			log.Printf("plume: adoptDraft drop %d pending queue items for session %q: queue db writer closed", len(pending), sid)
@@ -231,6 +244,7 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		view.PendingResend = nil
 		view.PendingSendNow = nil
 		view.Queue = nil
+		view.QueueOpGen++
 		deskwin.NotifyPopoutWindows(a)
 		if a.Host.RefreshTray != nil {
 			a.Host.RefreshTray()

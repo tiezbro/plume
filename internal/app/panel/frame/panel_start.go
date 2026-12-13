@@ -168,7 +168,11 @@ func (a *view) prepareStartPaneView(
 		}
 		plan.OpenPlanPanel(a.App, a.host.Plan, targetSID, reqID, title, filePath, md)
 	}
-	sections := startpane.CollectAllSections(a.App, sid, cwd, pluginSnap, startpane.CollectCallbacks{
+	var harvestCache *startpane.HarvestCache
+	if a.host != nil {
+		harvestCache = &a.host.startHarvest
+	}
+	sections := startpane.CollectAllSections(a.App, harvestCache, sid, cwd, pluginSnap, startpane.CollectCallbacks{
 		LaunchKind: func(kind state.PanelTabKind) {
 			if onLaunch != nil {
 				onLaunch(kind)

@@ -366,6 +366,8 @@ func (s *Controller) applyLoadedSession(
 		view.Messages = append(view.Messages, m)
 	}
 	view.Queue = mergeLoadedQueue(queue, view.Queue)
+	// 因为磁盘队列已合并覆盖到视图内存队列，所以递增 QueueOpGen 防止加载期间的旧写败回读覆写合并结果。
+	view.QueueOpGen++
 	if view.LastStop == nil && len(view.Messages) > 0 {
 		last := view.Messages[len(view.Messages)-1]
 		if !last.Mine && !last.Stopped && last.Failed == "" {

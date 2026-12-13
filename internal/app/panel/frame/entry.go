@@ -9,6 +9,7 @@ import (
 
 	"plume/internal/app/panel/files"
 	diagpanel "plume/internal/app/panel/frame/diagnostics"
+	"plume/internal/app/panel/frame/startpane"
 	"plume/internal/app/panel/git"
 	"plume/internal/app/panel/plan"
 	"plume/internal/app/panel/preview"
@@ -48,6 +49,7 @@ type Host struct {
 	OpenPreviewArtifact     func(sessionID, snapID string)
 
 	pendingTermFocusID int
+	startHarvest       startpane.HarvestCache
 }
 
 func (h *Host) orEmpty() *Host {
@@ -164,7 +166,7 @@ func BuildSinglePanelTabContent(a *state.App, h *Host, tab *state.PanelTab, froz
 	(&view{App: a, host: h.orEmpty()}).buildSinglePanelTabContent(tab, nil, func() float32 { return frozenTermW })
 }
 
-// CleanupPanelTab 回收单个面板标签页占用的终端进程、监听、Git 派生缓存或插件资源。
+// CleanupPanelTab 回收单个面板标签页占用的终端进程、监听、预览/Git 派生缓存或插件资源。
 func CleanupPanelTab(a *state.App, h *Host, tab *state.PanelTab) {
 	(&view{App: a, host: h.orEmpty()}).cleanupPanelTab(tab)
 }

@@ -8,6 +8,7 @@ import (
 
 	"plume/internal/app/panel/files"
 	"plume/internal/app/panel/git"
+	panelpreview "plume/internal/app/panel/preview"
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
@@ -388,6 +389,9 @@ func (a *view) cleanupPanelTab(tab *state.PanelTab) {
 		if tab.Preview != nil {
 			tab.Preview.StopLoad()
 			tab.Preview.CleanupMedia()
+		}
+		if a.host != nil {
+			panelpreview.DisposeTabDocState(a.host.Preview, tab.Id)
 		}
 		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			a.RT.Ext.Plugins.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))

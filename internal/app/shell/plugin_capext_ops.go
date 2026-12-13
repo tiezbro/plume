@@ -1,4 +1,5 @@
-// plugin_capext_ops.go 实现高阶插件能力网关生产适配器，所有 *state.App 读写均经 Runtime.CallUI 回主线程执行。
+// plugin_capext_ops.go 实现零 *state.App 耦合的纯后端能力宿主 capextBackendHost，
+// 并由桌面壳层 capextHost 在其上叠加需经 Runtime.CallUI 切回主线程的窗口/会话 UI 桥接能力。
 package shell
 
 import (
@@ -28,142 +29,107 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/commands"
-	"plume/internal/core/llm"
 	"plume/internal/core/llm/images"
+	"plume/internal/core/providers"
 	"plume/internal/core/session"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 )
 
-// bindPluginExtendedCapabilities 将高阶会话、代管、模型、媒体、只读 Git、变更追踪、废纸篓与 AgentRegistry 模型/强刷桥接装配至 pluginRT。
-func (a *app) bindPluginExtendedCapabilities(pluginRT *pluginruntime.Runtime, store *session.Store) {
-	if a == nil || a.RT == nil || pluginRT == nil {
-		return
-	}
-	a.bindExternalEngineModels(pluginRT)
-	if reg := pluginRT.AgentRegistry(); reg != nil && a.RT.Ext.Plugins != nil {
-		a.RT.Ext.Plugins.SetExternalEngineEnricher(func(pluginID string) (out []stateplugins.PluginEngineOverview) {
-			cwd := a.CurrentSessionCWD()
-			for _, ag := range reg.ListAgents() {
-				if ag.Builtin || ag.PluginID != pluginID {
-					continue
-				}
-				out = append(out, stateplugins.PluginEngineOverview{
-					AgentID: ag.ID, EngineID: ag.EngineID, DisplayName: ag.DisplayName, ModelMode: string(ag.ModelMode),
-					Status: string(ag.Status), ModelCount: ag.ModelCount, CommandCount: len(reg.SlashCommands(ag.ID, cwd)),
-					FromCache: ag.FromCache, LastError: ag.LastError,
-					Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, ag.DisplayName, func(ctx context.Context, pCWD string) (int, error) {
-						m, err := reg.RefreshAgent(ctx, ag.ID, pCWD)
-						return len(m), err
-					}),
-				})
-			}
-			return out
-		})
-	}
-	pluginRT.BindExtendedCapabilities(a.buildCapextDeps(store))
-	pluginRT.BindHostServices(pluginruntime.HostServices{
-		BuiltinEnabled: func(id string) bool { return a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.IsEnabled(id) },
-		Changed:        func() { a.RT.PostUI(func() { turnhost.SyncMCPServersForApp(&a.App, false) }) },
-		Plan: func(ctx context.Context, _, sid string, open bool) (json.RawMessage, error) {
-			var plan *workflow.UnifiedPlan
-			if err := (&capextHost{app: a, rt: a.RT}).runUI(ctx, func() {
-				if sid == "" {
-					sid = a.ActiveSessionID()
-				}
-				plan = a.AgentRuntime.Workflow.Plans.ActivePlan(sid)
-			}); err != nil {
-				return nil, err
-			}
-			if plan == nil && store != nil {
-				messages, err := store.Messages(ctx, sid)
-				if err != nil {
-					return nil, err
-				}
-				plan = workflow.LatestUnifiedPlan(messages)
-			}
-			if open && plan != nil {
-				if err := (&capextHost{app: a, rt: a.RT}).runUI(ctx, func() { a.openPlanPanel(sid, "", plan.Title, plan.PlanFile, plan.RenderMarkdown()) }); err != nil {
-					return nil, err
-				}
-			}
-			return json.Marshal(map[string]any{"sessionId": sid, "plan": plan, "opened": open && plan != nil})
-		},
-	})
+// capextBackendHost 承载与窗口及 *state.App 完全隔离的纯后端高阶插件能力宿主实现。
+type capextBackendHost struct {
+	rt      *state.Runtime
+	store   *session.Store
+	dataDir string
+	provReg *providers.Registry
 }
 
-func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
-	h := &capextHost{app: a, rt: a.RT, store: store, dataDir: a.DataDir}
-	deps := capext.Deps{
-		Store: store, DataDir: a.DataDir, SessionOps: h, StewardOps: capextStewardOps{h}, ModelOps: h,
-		MediaOps: sessionops.PluginMediaStore{DataDir: a.DataDir}, GitOps: capextGitOps{}, ChangesOps: h,
-		DesktopOps: a.screenHost, TrashFn: func(_ context.Context, path string) error { return mygo.Shell.TrashItem(path) },
-		AuditLog: func(entry capext.AuditEntry) { log.Printf("plume: capext %s", capext.FormatAuditEntry(entry)) },
+var (
+	_ capext.SessionOps = (*capextBackendHost)(nil)
+	_ capext.ModelOps   = (*capextBackendHost)(nil)
+	_ capext.ChangesOps = (*capextBackendHost)(nil)
+)
+
+func newCapextBackendHost(rt *state.Runtime, store *session.Store, dataDir string, provReg *providers.Registry) *capextBackendHost {
+	if store == nil && rt != nil && rt.Data != nil {
+		store = rt.Data.Store
 	}
-	if a.RT != nil && a.RT.Agent != nil {
-		deps.Resources = a.RT.Agent.ResourceRouter()
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" && rt != nil && rt.Data != nil {
+		dataDir = strings.TrimSpace(rt.Data.DataDir)
+	}
+	return &capextBackendHost{
+		rt:      rt,
+		store:   store,
+		dataDir: dataDir,
+		provReg: provReg,
+	}
+}
+
+func (h *capextBackendHost) buildCapextDeps() capext.Deps {
+	deps := capext.Deps{
+		Store:      h.store,
+		DataDir:    h.dataDir,
+		SessionOps: h,
+		ModelOps:   h,
+		MediaOps:   sessionops.PluginMediaStore{DataDir: h.dataDir},
+		GitOps:     capextGitOps{},
+		ChangesOps: h,
+		AuditLog: func(entry capext.AuditEntry) {
+			log.Printf("plume: capext %s", capext.FormatAuditEntry(entry))
+		},
+	}
+	if h.rt != nil && h.rt.Agent != nil {
+		deps.Resources = h.rt.Agent.ResourceRouter()
 	}
 	return deps
 }
 
-type capextHost struct {
-	app     *app
-	rt      *state.Runtime
-	store   *session.Store
-	dataDir string
-}
-
-func (h *capextHost) ui(ctx context.Context, fn func() error) (err error) {
-	if !h.rt.CallUI(ctx, func() { err = fn() }) {
-		return uiDispatchErr(ctx)
-	}
-	return err
-}
-func (h *capextHost) runUI(ctx context.Context, fn func()) error {
-	return h.ui(ctx, func() error {
-		fn()
-		return nil
-	})
-}
 func formatOptionalUTC(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339)
 }
-func (h *capextHost) ListJobs(_ context.Context, sid string) (any, error) {
-	if h.rt.Ext.BgJobs == nil {
+
+func (h *capextBackendHost) ListJobs(_ context.Context, sid string) (any, error) {
+	if h.rt == nil || h.rt.Ext == nil || h.rt.Ext.BgJobs == nil {
 		return []any{}, nil
 	}
 	return h.rt.Ext.BgJobs.List(sid), nil
 }
-func (h *capextHost) StopJob(_ context.Context, _, jobID string) error {
-	if h.rt.Ext.BgJobs == nil {
+
+func (h *capextBackendHost) StopJob(_ context.Context, _, jobID string) error {
+	if h.rt == nil || h.rt.Ext == nil || h.rt.Ext.BgJobs == nil {
 		return errors.New("background jobs manager unavailable")
 	}
 	return h.rt.Ext.BgJobs.Kill(jobID, false)
 }
-func (h *capextHost) JobOutput(ctx context.Context, sid, jobID string) (string, error) {
-	if h.rt.Ext.BgJobs == nil {
+
+func (h *capextBackendHost) JobOutput(ctx context.Context, sid, jobID string) (string, error) {
+	if h.rt == nil || h.rt.Ext == nil || h.rt.Ext.BgJobs == nil {
 		return "", errors.New("background jobs manager unavailable")
 	}
 	res, err := h.rt.Ext.BgJobs.ReadOutput(ctx, sid, jobID, false)
 	return res.Output, err
 }
-func (h *capextHost) ScratchDir(_ context.Context, sid string) (string, error) {
-	if h.rt.Data.ScratchMgr == nil {
+
+func (h *capextBackendHost) ScratchDir(_ context.Context, sid string) (string, error) {
+	if h.rt == nil || h.rt.Data == nil || h.rt.Data.ScratchMgr == nil {
 		return "", errors.New("scratch manager unavailable")
 	}
 	return h.rt.Data.ScratchMgr.EnsureSessionDir(sid)
 }
-func (h *capextHost) ListWakeups(_ context.Context, sid string) (any, error) {
-	if h.rt.Ext.Wakeups == nil {
+
+func (h *capextBackendHost) ListWakeups(_ context.Context, sid string) (any, error) {
+	if h.rt == nil || h.rt.Ext == nil || h.rt.Ext.Wakeups == nil {
 		return []any{}, nil
 	}
 	return h.rt.Ext.Wakeups.List(sid), nil
 }
-func (h *capextHost) ScheduleWakeup(_ context.Context, req capext.WakeupScheduleRequest) (capext.WakeupInfo, error) {
-	if h.rt.Ext.Wakeups == nil {
+
+func (h *capextBackendHost) ScheduleWakeup(_ context.Context, req capext.WakeupScheduleRequest) (capext.WakeupInfo, error) {
+	if h.rt == nil || h.rt.Ext == nil || h.rt.Ext.Wakeups == nil {
 		return capext.WakeupInfo{}, errors.New("wakeups manager unavailable")
 	}
 	reason, cron := cmp.Or(strings.TrimSpace(req.Reason), "plugin wakeup"), strings.TrimSpace(req.CronExpr)
@@ -199,8 +165,9 @@ func (h *capextHost) ScheduleWakeup(_ context.Context, req capext.WakeupSchedule
 		Clamped:   clamped,
 	}, nil
 }
-func (h *capextHost) CancelWakeup(_ context.Context, sid, wid string) error {
-	if h.rt.Ext.Wakeups == nil {
+
+func (h *capextBackendHost) CancelWakeup(_ context.Context, sid, wid string) error {
+	if h.rt == nil || h.rt.Ext == nil || h.rt.Ext.Wakeups == nil {
 		return errors.New("wakeups manager unavailable")
 	}
 	if _, ok := h.rt.Ext.Wakeups.Delete(sid, wid); !ok {
@@ -208,61 +175,208 @@ func (h *capextHost) CancelWakeup(_ context.Context, sid, wid string) error {
 	}
 	return nil
 }
+
+// bindPluginExtendedCapabilities 在纯后端能力宿主之上叠加会话控制、代管、模型补全、桌面抓屏、废纸篓与 AgentRegistry 模型/强刷 UI 桥接。
+func (a *app) bindPluginExtendedCapabilities(pluginRT *pluginruntime.Runtime, store *session.Store) {
+	if a == nil || a.RT == nil || pluginRT == nil {
+		return
+	}
+	a.bindExternalEngineModels(pluginRT)
+	if reg := pluginRT.AgentRegistry(); reg != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+		a.RT.Ext.Plugins.SetExternalEngineEnricher(func(pluginID string) (out []stateplugins.PluginEngineOverview) {
+			cwd := a.CurrentSessionCWD()
+			for _, ag := range reg.ListAgents() {
+				if ag.Builtin || ag.PluginID != pluginID {
+					continue
+				}
+				out = append(out, stateplugins.PluginEngineOverview{
+					AgentID: ag.ID, EngineID: ag.EngineID, DisplayName: ag.DisplayName, ModelMode: string(ag.ModelMode),
+					Status: string(ag.Status), ModelCount: ag.ModelCount, CommandCount: len(reg.SlashCommands(ag.ID, cwd)),
+					FromCache: ag.FromCache, LastError: ag.LastError,
+					Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, ag.DisplayName, func(ctx context.Context, pCWD string) (int, error) {
+						m, err := reg.RefreshAgent(ctx, ag.ID, pCWD)
+						return len(m), err
+					}),
+				})
+			}
+			return out
+		})
+	}
+	pluginRT.BindExtendedCapabilities(a.buildCapextDeps(store))
+	bh := newCapextBackendHost(a.RT, store, a.DataDir, a.ProviderRegistry)
+	uiHost := &capextHost{app: a, rt: a.RT, store: store, dataDir: a.DataDir}
+	hs := bh.hostServices()
+	hs.Changed = func() {
+		a.RT.PostUI(func() { turnhost.SyncMCPServersForApp(&a.App, false) })
+	}
+	hs.Plan = func(ctx context.Context, _, sid string, open bool) (json.RawMessage, error) {
+		var plan *workflow.UnifiedPlan
+		if err := uiHost.runUI(ctx, func() {
+			if sid == "" {
+				sid = a.ActiveSessionID()
+			}
+			plan = a.AgentRuntime.Workflow.Plans.ActivePlan(sid)
+		}); err != nil {
+			return nil, err
+		}
+		if plan == nil && store != nil {
+			messages, err := store.Messages(ctx, sid)
+			if err != nil {
+				return nil, err
+			}
+			plan = workflow.LatestUnifiedPlan(messages)
+		}
+		if open && plan != nil {
+			if err := uiHost.runUI(ctx, func() {
+				a.openPlanPanel(sid, "", plan.Title, plan.PlanFile, plan.RenderMarkdown())
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return json.Marshal(map[string]any{"sessionId": sid, "plan": plan, "opened": open && plan != nil})
+	}
+	pluginRT.BindHostServices(hs)
+}
+
+func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
+	bh := newCapextBackendHost(a.RT, store, a.DataDir, a.ProviderRegistry)
+	h := &capextHost{app: a, rt: a.RT, store: bh.store, dataDir: bh.dataDir}
+	deps := bh.buildCapextDeps()
+	deps.SessionOps = h
+	deps.StewardOps = capextStewardOps{h}
+	deps.ModelOps = h
+	deps.ChangesOps = h
+	deps.DesktopOps = a.screenHost
+	deps.TrashFn = func(_ context.Context, path string) error {
+		return mygo.Shell.TrashItem(path)
+	}
+	return deps
+}
+
+type capextHost struct {
+	app     *app
+	rt      *state.Runtime
+	store   *session.Store
+	dataDir string
+}
+
+func (h *capextHost) backend() *capextBackendHost {
+	var provReg *providers.Registry
+	if h.app != nil {
+		provReg = h.app.ProviderRegistry
+	}
+	return newCapextBackendHost(h.rt, h.store, h.dataDir, provReg)
+}
+
+func (h *capextHost) ui(ctx context.Context, fn func() error) (err error) {
+	if !h.rt.CallUI(ctx, func() { err = fn() }) {
+		return uiDispatchErr(ctx)
+	}
+	return err
+}
+
+func (h *capextHost) runUI(ctx context.Context, fn func()) error {
+	return h.ui(ctx, func() error {
+		fn()
+		return nil
+	})
+}
+
+func (h *capextHost) ListJobs(ctx context.Context, sid string) (any, error) {
+	return h.backend().ListJobs(ctx, sid)
+}
+
+func (h *capextHost) StopJob(ctx context.Context, sid, jobID string) error {
+	return h.backend().StopJob(ctx, sid, jobID)
+}
+
+func (h *capextHost) JobOutput(ctx context.Context, sid, jobID string) (string, error) {
+	return h.backend().JobOutput(ctx, sid, jobID)
+}
+
+func (h *capextHost) ScratchDir(ctx context.Context, sid string) (string, error) {
+	return h.backend().ScratchDir(ctx, sid)
+}
+
+func (h *capextHost) ListWakeups(ctx context.Context, sid string) (any, error) {
+	return h.backend().ListWakeups(ctx, sid)
+}
+
+func (h *capextHost) ScheduleWakeup(ctx context.Context, req capext.WakeupScheduleRequest) (capext.WakeupInfo, error) {
+	return h.backend().ScheduleWakeup(ctx, req)
+}
+
+func (h *capextHost) CancelWakeup(ctx context.Context, sid, wid string) error {
+	return h.backend().CancelWakeup(ctx, sid, wid)
+}
+
+func (h *capextHost) ScanUsage(ctx context.Context, req capext.UsageScanRequest) (json.RawMessage, error) {
+	return h.backend().ScanUsage(ctx, req)
+}
+
+func (h *capextHost) List(ctx context.Context, sid string) (any, error) {
+	return h.backend().List(ctx, sid)
+}
+
+func (h *capextHost) Include(ctx context.Context, sid, path string) error {
+	return h.backend().Include(ctx, sid, path)
+}
+
+func (h *capextHost) Revert(ctx context.Context, sid, path string) error {
+	var running []string
+	if err := h.runUI(ctx, func() { running = turnhost.RunningCWDs(&h.app.App, sid) }); err != nil {
+		return err
+	}
+	return h.backend().revertWithRunningCWDs(ctx, sid, path, running)
+}
+
 func (h *capextHost) SteerSession(ctx context.Context, sid, text string) error {
 	return h.ui(ctx, func() error {
 		_, err := h.app.sendToSessionOnUI(sid, text, commands.DeliverySteer)
 		return err
 	})
 }
+
 func (h *capextHost) DraftSession(ctx context.Context, sid, text string) error {
 	return h.runUI(ctx, func() { h.app.sessions.ApplyComposerDraft(sid, text, false, nil) })
 }
+
 func (h *capextHost) SendSession(ctx context.Context, sid, text string) (turnID string, err error) {
 	return turnID, h.ui(ctx, func() error {
 		turnID, err = h.app.sendToSessionOnUI(sid, text, commands.DeliveryFollowUp)
 		return err
 	})
 }
+
 func (h *capextHost) StopSession(ctx context.Context, sid string) error {
 	return h.runUI(ctx, func() { h.app.turns.StopSession(sid) })
 }
+
 func (h *capextHost) CompactSession(ctx context.Context, sid, inst string) (any, error) {
 	err := h.runUI(ctx, func() { h.app.turns.ExecuteCompactForSession(sid, inst, nil, nil) })
 	return map[string]any{"scheduled": err == nil, "sessionId": sid}, err
 }
+
 func (h *capextHost) ListProjects(ctx context.Context) (out any, err error) {
 	return out, h.runUI(ctx, func() { out = slices.Clone(h.app.Projects) })
 }
+
 func (h *capextHost) LaunchSession(ctx context.Context, params json.RawMessage) (any, error) {
-	if h.store == nil {
-		return nil, errors.New("session store unavailable")
-	}
-	var in struct {
-		session.CreateOptions
-		Prompt string
-	}
-	if len(params) > 0 && json.Unmarshal(params, &in) != nil {
-		return nil, errors.New("invalid launch session params")
-	}
-	title := strings.TrimSpace(in.Title)
-	in.Title = title
-	in.TitleEdited = title != ""
-	in.Steward = capext.SessionStewardFromContext(ctx)
-	in.AllowReportWithoutToolCall = false
-	sum, err := h.store.CreateWithOptions(ctx, in.CreateOptions)
+	sum, prompt, steward, err := h.backend().createSessionRecord(ctx, params)
 	if err != nil {
 		return nil, err
 	}
 	h.rt.Dispatch(func() { h.app.sessions.ReloadSessions() })
-	if p := strings.TrimSpace(in.Prompt); p != "" {
-		if in.Steward != "" {
-			_, err = (capextStewardOps{h}).PostMessage(ctx, in.Steward, sum.ID, p, "")
+	if prompt != "" {
+		if steward != "" {
+			_, err = (capextStewardOps{h}).PostMessage(ctx, steward, sum.ID, prompt, "")
 		} else {
-			_, err = h.StartSession(ctx, sum.ID, p)
+			_, err = h.StartSession(ctx, sum.ID, prompt)
 		}
 	}
 	return sum, err
 }
+
 func (h *capextHost) StartSession(ctx context.Context, sid, prompt string) (any, error) {
 	if h.store != nil {
 		if _, err := h.store.Get(ctx, sid); err != nil {
@@ -272,45 +386,13 @@ func (h *capextHost) StartSession(ctx context.Context, sid, prompt string) (any,
 	turnID, err := h.SendSession(ctx, sid, prompt)
 	return map[string]any{"started": err == nil, "sessionId": sid, "turnId": turnID}, err
 }
+
 func (h *capextHost) WaitSession(ctx context.Context, sid string, timeout time.Duration) (any, error) {
-	if _, hasDL := ctx.Deadline(); !hasDL && timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	if h.rt.Agent != nil {
-		done := make(chan struct{})
-		h.rt.Agent.DeliveryBus().OnIdle(sid, func() { close(done) })
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return h.ReportSession(ctx, sid)
+	return h.backend().WaitSession(ctx, sid, timeout)
 }
+
 func (h *capextHost) ReportSession(ctx context.Context, sid string) (any, error) {
-	if h.store == nil {
-		return nil, errors.New("session store unavailable")
-	}
-	sum, err := h.store.Get(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
-	msgs, err := h.store.Messages(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
-	lastReply, status := "", "idle"
-	for i := len(msgs) - 1; i >= 0 && lastReply == ""; i-- {
-		if msgs[i].Role == llm.RoleAssistant {
-			lastReply = strings.TrimSpace(msgs[i].Text())
-		}
-	}
-	if h.rt.Agent != nil {
-		status = string(h.rt.Agent.DeliveryBus().State(sid))
-	}
-	return map[string]any{"sessionId": sum.ID, "title": sum.Title, "status": status, "messageCount": len(msgs), "lastReply": lastReply}, nil
+	return h.backend().ReportSession(ctx, sid)
 }
 func (h *capextHost) ListModels(ctx context.Context) (out any, err error) {
 	return out, h.runUI(ctx, func() { out = setproviders.FormatCapextModels(h.app.Models) })

@@ -312,11 +312,11 @@ func TestNativeUIBlockSQLitePersistenceCap200AndReload(t *testing.T) {
 		t.Fatalf("等待异步 LoadNativeUIStates 超时")
 	}
 	tt.Frame()
-	stAny, ok := view.NativeUI.Live["seq:204:idx:1"]
-	if !ok || stAny == nil {
+	st, ok := view.NativeUI.Live["seq:204:idx:1"]
+	if !ok || st == nil {
 		t.Fatalf("应存在 Live 状态键 seq:204:idx:1，keys=%v", view.NativeUI.Live)
 	}
-	if got := stAny.(*nativeui.BlockState).Values["env"]; got != "v-204" {
+	if got := st.Values["env"]; got != "v-204" {
 		t.Fatalf("应从 SQLite 恢复 seq:204:idx:1 的持久化值 v-204，实际=%v", got)
 	}
 	assertCleanReactive(t, tt)

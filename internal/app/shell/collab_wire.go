@@ -1,9 +1,10 @@
-// collab_wire.go 将 L1 delivery.CollabHub 接入桌面端主线程调度与 Agent 步骤边界：
-// 负责空闲目标会话自动唤醒、10 轮熔断提示、信件保信/结清重绘以及会话截断时的作废与重复检测清理。
+// collab_wire.go 将 L1 delivery.CollabHub 接入桌面端主线程调度与 Agent 步骤边界，
+// 并提供 capextBackendHost 的纯后端用量扫描与文件变更追踪能力及 HTML 插件请求审批桥接。
 package shell
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,11 +25,13 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
+	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
+	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 )
 
@@ -162,17 +165,181 @@ func (a *app) wakeCollabSessionOnUI(sessionID string) {
 	}
 }
 
-func (h *capextHost) ScanUsage(ctx context.Context, req capext.UsageScanRequest) (json.RawMessage, error) {
+func (h *capextBackendHost) hostServices() pluginruntime.HostServices {
+	return pluginruntime.HostServices{
+		BuiltinEnabled: func(id string) bool {
+			return h.rt != nil && h.rt.Ext != nil && h.rt.Ext.Plugins != nil && h.rt.Ext.Plugins.IsEnabled(id)
+		},
+		Plan: h.queryStoredPlan,
+	}
+}
+
+func (h *capextBackendHost) queryStoredPlan(ctx context.Context, _, sid string, open bool) (json.RawMessage, error) {
+	sid = strings.TrimSpace(sid)
+	if sid == "" && h.rt != nil {
+		sid = strings.TrimSpace(h.rt.CurrentSessionID())
+	}
+	var plan *workflow.UnifiedPlan
+	if h.store != nil && sid != "" {
+		messages, err := h.store.Messages(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		plan = workflow.LatestUnifiedPlan(messages)
+	}
+	if open && plan != nil {
+		return nil, errors.New("ui plan panel unavailable")
+	}
+	return json.Marshal(map[string]any{"sessionId": sid, "plan": plan, "opened": false})
+}
+
+func (h *capextBackendHost) createSessionRecord(ctx context.Context, params json.RawMessage) (session.Summary, string, string, error) {
+	if h.store == nil {
+		return session.Summary{}, "", "", errors.New("session store unavailable")
+	}
+	var in struct {
+		session.CreateOptions
+		Prompt string
+	}
+	if len(params) > 0 && json.Unmarshal(params, &in) != nil {
+		return session.Summary{}, "", "", errors.New("invalid launch session params")
+	}
+	title := strings.TrimSpace(in.Title)
+	in.Title = title
+	in.TitleEdited = title != ""
+	in.Steward = capext.SessionStewardFromContext(ctx)
+	in.AllowReportWithoutToolCall = false
+	sum, err := h.store.CreateWithOptions(ctx, in.CreateOptions)
+	if err != nil {
+		return session.Summary{}, "", "", err
+	}
+	return sum, strings.TrimSpace(in.Prompt), in.Steward, nil
+}
+
+func (h *capextBackendHost) LaunchSession(ctx context.Context, params json.RawMessage) (any, error) {
+	sum, prompt, _, err := h.createSessionRecord(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if prompt != "" {
+		return sum, errors.New("ui session controller unavailable")
+	}
+	return sum, nil
+}
+
+func (h *capextBackendHost) WaitSession(ctx context.Context, sid string, timeout time.Duration) (any, error) {
+	if _, hasDL := ctx.Deadline(); !hasDL && timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if h.rt != nil && h.rt.Agent != nil {
+		done := make(chan struct{})
+		h.rt.Agent.DeliveryBus().OnIdle(sid, func() { close(done) })
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return h.ReportSession(ctx, sid)
+}
+
+func (h *capextBackendHost) ReportSession(ctx context.Context, sid string) (any, error) {
 	if h.store == nil {
 		return nil, errors.New("session store unavailable")
 	}
-	parseMs := func(raw string) int64 {
+	sum, err := h.store.Get(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := h.store.Messages(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	lastReply, status := "", "idle"
+	for i := len(msgs) - 1; i >= 0 && lastReply == ""; i-- {
+		if msgs[i].Role == llm.RoleAssistant {
+			lastReply = strings.TrimSpace(msgs[i].Text())
+		}
+	}
+	if h.rt != nil && h.rt.Agent != nil {
+		status = string(h.rt.Agent.DeliveryBus().State(sid))
+	}
+	return map[string]any{"sessionId": sum.ID, "title": sum.Title, "status": status, "messageCount": len(msgs), "lastReply": lastReply}, nil
+}
+
+func (h *capextBackendHost) ListModels(_ context.Context) (any, error) {
+	out := make([]map[string]any, 0)
+	if h.provReg == nil {
+		return out, nil
+	}
+	for _, p := range h.provReg.Providers() {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			out = append(out, map[string]any{
+				"id":               p.ID + "/" + m.ModelID,
+				"providerId":       p.ID,
+				"modelId":          m.ModelID,
+				"name":             cmp.Or(m.Name, m.ModelID),
+				"provider":         cmp.Or(p.Name, p.ID),
+				"contextTokens":    m.ContextWindow,
+				"supportsThinking": m.SupportsThinking,
+				"supportsImages":   m.SupportsImages,
+				"supportsTools":    m.SupportsTools,
+			})
+		}
+	}
+	return out, nil
+}
+
+func (*capextBackendHost) SteerSession(context.Context, string, string) error {
+	return errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) DraftSession(context.Context, string, string) error {
+	return errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) SendSession(context.Context, string, string) (string, error) {
+	return "", errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) StopSession(context.Context, string) error {
+	return errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) CompactSession(context.Context, string, string) (any, error) {
+	return nil, errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) StartSession(context.Context, string, string) (any, error) {
+	return nil, errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) ListProjects(context.Context) (any, error) {
+	return nil, errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) PendingApproval(context.Context, string) (any, error) {
+	return nil, errors.New("ui session controller unavailable")
+}
+func (*capextBackendHost) Complete(context.Context, capext.ModelCompleteRequest) (capext.ModelCompleteResponse, error) {
+	return capext.ModelCompleteResponse{}, errors.New("no available model configured")
+}
+func (*capextBackendHost) GenerateImage(context.Context, capext.ModelImageRequest) (capext.ModelImageResponse, error) {
+	return capext.ModelImageResponse{}, errors.New("no image generation model configured")
+}
+
+func (h *capextBackendHost) ScanUsage(ctx context.Context, req capext.UsageScanRequest) (json.RawMessage, error) {
+	if h.store == nil {
+		return nil, errors.New("session store unavailable")
+	}
+	parseMs := func(raw string, unixSec int64) int64 {
 		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 			return t.UnixMilli()
 		}
+		if unixSec > 0 {
+			return unixSec * 1000
+		}
 		return 0
 	}
-	recs, err := h.store.QuerySpend(ctx, parseMs(req.SinceRFC), parseMs(req.UntilRFC))
+	recs, err := h.store.QuerySpend(ctx, parseMs(req.SinceRFC, req.SinceUnix), parseMs(req.UntilRFC, req.UntilUnix))
 	if err != nil {
 		return nil, err
 	}
@@ -188,11 +355,18 @@ func (h *capextHost) ScanUsage(ctx context.Context, req capext.UsageScanRequest)
 			cost += r.Cost
 		}
 	}
-	return marshalHostActionJSON(map[string]any{"entries": n, "totalCost": cost, "inputTokens": in, "outputTokens": out, "cacheReadTokens": cr, "cacheWriteTokens": cw})
+	return marshalHostActionJSON(map[string]any{
+		"entries":          n,
+		"totalCost":        cost,
+		"inputTokens":      in,
+		"outputTokens":     out,
+		"cacheReadTokens":  cr,
+		"cacheWriteTokens": cw,
+	})
 }
 
-func (h *capextHost) collectChanges(ctx context.Context, sid string) (session.Summary, filechanges.Summary, error) {
-	if h.rt.Data.FileChanges == nil || h.store == nil {
+func (h *capextBackendHost) collectChanges(ctx context.Context, sid string) (session.Summary, filechanges.Summary, error) {
+	if h.rt == nil || h.rt.Data == nil || h.rt.Data.FileChanges == nil || h.store == nil {
 		return session.Summary{}, filechanges.Summary{}, errors.New("file changes unavailable")
 	}
 	sum, err := h.store.Get(ctx, sid)
@@ -214,13 +388,13 @@ func (h *capextHost) collectChanges(ctx context.Context, sid string) (session.Su
 	return sum, h.rt.Data.FileChanges.CollectTurnSummary(sid, sum.CWD, refs), nil
 }
 
-func (h *capextHost) List(ctx context.Context, sid string) (any, error) {
+func (h *capextBackendHost) List(ctx context.Context, sid string) (any, error) {
 	_, summary, err := h.collectChanges(ctx, sid)
 	return summary.Files, err
 }
 
-func (h *capextHost) Include(_ context.Context, sid, path string) error {
-	if h.rt.Data.FileChanges == nil || h.rt.Data.FileChanges.Store == nil {
+func (h *capextBackendHost) Include(_ context.Context, sid, path string) error {
+	if h.rt == nil || h.rt.Data == nil || h.rt.Data.FileChanges == nil || h.rt.Data.FileChanges.Store == nil {
 		return errors.New("file changes unavailable")
 	}
 	release, cur, stat, warn, err := h.rt.Data.FileChanges.CaptureBeforeToolWrite(path, h.dataDir)
@@ -238,7 +412,11 @@ func (h *capextHost) Include(_ context.Context, sid, path string) error {
 	return err
 }
 
-func (h *capextHost) Revert(ctx context.Context, sid, path string) error {
+func (h *capextBackendHost) Revert(ctx context.Context, sid, path string) error {
+	return h.revertWithRunningCWDs(ctx, sid, path, nil)
+}
+
+func (h *capextBackendHost) revertWithRunningCWDs(ctx context.Context, sid, path string, running []string) error {
 	sum, summary, err := h.collectChanges(ctx, sid)
 	if err != nil {
 		return err
@@ -251,10 +429,6 @@ func (h *capextHost) Revert(ctx context.Context, sid, path string) error {
 	}
 	if len(ids) == 0 {
 		return fmt.Errorf("no recorded file changes for %q", path)
-	}
-	var running []string
-	if err = h.runUI(ctx, func() { running = turnhost.RunningCWDs(&h.app.App, sid) }); err != nil {
-		return err
 	}
 	_, err = h.rt.Data.FileChanges.UndoFiles(sid, sum.CWD, ids, running)
 	return err

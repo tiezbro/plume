@@ -108,10 +108,10 @@ func (a *view) applyPreviewRevealHighlight(st *state.PreviewPanelState, pal ui.R
 
 // refreshPreviewIfChanged 通过单次轻量 os.Stat 比对磁盘 mtime/size，零常驻 FD 实现外部改动热刷新。
 func (a *view) refreshPreviewIfChanged(st *state.PreviewPanelState) {
-	a.refreshPreviewIfChangedAt(st, 0)
+	a.refreshPreviewIfChangedAt(a.tabIDForPreviewState(st), st, 0)
 }
 
-func (a *view) refreshPreviewIfChangedAt(st *state.PreviewPanelState, targetLine int) {
+func (a *view) refreshPreviewIfChangedAt(tabID int, st *state.PreviewPanelState, targetLine int) {
 	if st == nil || st.Path == "" || !a.RT.HasDispatch() || st.Loading {
 		return
 	}
@@ -150,7 +150,7 @@ func (a *view) refreshPreviewIfChangedAt(st *state.PreviewPanelState, targetLine
 			} else {
 				capturePreviewScroll(st)
 			}
-			a.loadFilePreviewWithOptions(st, previewLoadOpts{
+			a.loadFilePreviewForTab(tabID, st, previewLoadOpts{
 				keepTextSlice: true,
 				keepContent:   st.Mode != state.PreviewError,
 			})
@@ -231,7 +231,9 @@ func (a *view) buildPreviewPane(tab *state.PanelTab) {
 					Title:     locales.PreviewOpenFailedTitle,
 					Subtitle:  func() string { return st.ErrText },
 					Actions: func() {
-						kit.PanelActionButton(fmt.Sprintf("prev-err-retry-%d", tab.Id), locales.CommonRetry, func() { a.loadFilePreview(st) })
+						kit.PanelActionButton(fmt.Sprintf("prev-err-retry-%d", tab.Id), locales.CommonRetry, func() {
+							a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
+						})
 					},
 				})
 			case state.PreviewCode:
@@ -384,7 +386,7 @@ func (a *view) buildLargeTextBanner(tab *state.PanelTab, st *state.PreviewPanelS
 				st.TextSlice, st.TextForceFull = nextSlice, false
 				st.RevealLine, st.RevealAt, st.PendingScrollY = 0, time.Time{}, 0
 				kit.EnsureScroll(&st.ScrollState).ScrollTo(0, 0)
-				a.loadFilePreviewWithOptions(st, previewLoadOpts{keepTextSlice: true})
+				a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{keepTextSlice: true})
 			},
 		})
 		if st.SizeBytes <= state.MaxPreviewForceFullTextBytes {
@@ -396,7 +398,7 @@ func (a *view) buildLargeTextBanner(tab *state.PanelTab, st *state.PreviewPanelS
 				OnClick: func() {
 					st.TextSlice, st.TextForceFull, st.PendingScrollY = state.PreviewSliceFull, true, 0
 					kit.EnsureScroll(&st.ScrollState).ScrollTo(0, 0)
-					a.loadFilePreviewWithOptions(st, previewLoadOpts{keepTextSlice: true})
+					a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{keepTextSlice: true})
 				},
 			})
 		}

@@ -252,6 +252,7 @@ func (p *Plugin) cancelDispatchedTask(parentID, taskID string) {
 				}
 			}
 			v.Queue = kept
+			v.QueueOpGen++
 		}
 	}
 }
@@ -279,6 +280,7 @@ func (p *Plugin) runDispatchedTaskNow(parentID string, tk delivery.ChildTask) {
 			}
 		}
 		v.Queue = kept
+		v.QueueOpGen++
 	}
 	if p.app.RT.Collab.ChildTasks() != nil {
 		p.app.RT.Collab.ChildTasks().MarkRunning(tk.ID)

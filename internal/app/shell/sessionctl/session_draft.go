@@ -100,6 +100,7 @@ func (s *Controller) DisposeSessionView(view *state.SessionView) {
 	view.PendingSendNow = nil
 	view.PendingResend = nil
 	view.Queue = nil
+	view.QueueOpGen++
 	if a.RT != nil && a.RT.Agent != nil && view.Id != "" {
 		a.RT.Agent.DeliveryBus().ForgetSession(view.Id)
 	}

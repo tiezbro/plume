@@ -542,13 +542,14 @@ func (t *Controller) UnsteerSessionQueue(view *state.SessionView, moveToTail boo
 	if !sessionops.UnsteerSessionQueueSlice(view, moveToTail) {
 		return
 	}
+	opGen := view.QueueOpGen
 	if view.Id == "" || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
 	}
 	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
 	if !t.SubmitQueueDB(func() {
 		if err := store.DemoteSteered(context.Background(), sid, moveToTail); err != nil {
-			rt.Dispatch(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
+			t.recoverQueueWriteFailure(rt, store, view, sid, "DemoteSteered", opGen, true, err)
 		}
 	}) {
 		log.Printf("turnctl: drop DemoteSteered session=%s: queue db writer closed", sid)

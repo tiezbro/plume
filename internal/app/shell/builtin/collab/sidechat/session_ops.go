@@ -261,6 +261,7 @@ func (p *Plugin) sendToSessionView(sessionID, text string, atts []state.PendingA
 		DisplayText: text,
 		CreatedAt:   time.Now().UnixMilli(),
 	})
+	v.QueueOpGen++
 	return true
 }
 
@@ -303,6 +304,7 @@ func (p *Plugin) cancelInFlightTasksOnParentTruncated(parentID string) {
 				kept = append(kept, it)
 			}
 			v.Queue = kept
+			v.QueueOpGen++
 			p.notifyDomains(kit.DomainChat, kit.DomainPanel)
 		})
 	}

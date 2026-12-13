@@ -80,6 +80,7 @@ func (a *view) switchGitPanelCWD(st *state.GitPanelState, cwd string) {
 	st.DiffCache = map[string]*state.GitDiffEntry{}
 	st.HistoryLoaded = false
 	st.Commits = nil
+	st.CommitsRev++
 	st.ExpandedCommit = ""
 	st.CommitFiles = nil
 	st.CommitOpenFiles = map[string]bool{}

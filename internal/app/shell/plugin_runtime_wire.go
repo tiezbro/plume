@@ -1,4 +1,5 @@
-// plugin_runtime_wire.go 将外部插件 v2 子系统（双层 UI 槽位、工具行规则、命令/提及、观察流、HostAction、会话清理、模型供应商及媒体存储）接入桌面壳层。
+// plugin_runtime_wire.go 提供零 *state.App 耦合的纯后端插件装配入口 wirePluginBackendRuntime，
+// 并将双层 UI 槽位、工具行规则、命令/提及、HostAction 与供应商 UI 刷新接入桌面壳层。
 package shell
 
 import (
@@ -11,6 +12,7 @@ import (
 	turnengine "plume/internal/app/shell/turnctl/engine"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -85,12 +87,30 @@ func shouldCloseScreenHostOnInstanceClosed(pluginID, instanceGen string, curGen 
 	return closed == fmt.Sprintf("inst:%s:%d", strings.TrimSpace(pluginID), curGen)
 }
 
-// wirePluginRuntimeV2 完成外部插件双层 UI、工具行求值、命令/提及、观察流、HostAction、会话清理及高阶能力网关接线，返回幂等反注册闭包。
-func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *session.Store) func() {
-	if a == nil || pluginRT == nil {
+// pluginBackendWireDeps 汇集外部插件纯后端运行时装配所需的底座句柄，编译期严禁持有 *app 或 *state.App。
+type pluginBackendWireDeps struct {
+	RT          *state.Runtime
+	PluginRT    *pluginruntime.Runtime
+	Store       *session.Store
+	DataDir     string
+	ProviderReg *providers.Registry
+}
+
+// wirePluginBackendRuntime 装配外部插件纯后端能力宿主、动态 MCP、供应商注册表、观察流转发与会话删除清理，返回幂等反注册闭包。
+func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
+	pluginRT := deps.PluginRT
+	if pluginRT == nil {
 		return func() {}
 	}
-	rt := a.RT
+	rt := deps.RT
+	store := deps.Store
+	if store == nil && rt != nil && rt.Data != nil {
+		store = rt.Data.Store
+	}
+	dataDir := strings.TrimSpace(deps.DataDir)
+	if dataDir == "" && rt != nil && rt.Data != nil {
+		dataDir = strings.TrimSpace(rt.Data.DataDir)
+	}
 	if rt != nil && rt.Ext != nil {
 		rt.Ext.DynamicMCPServers = pluginRT.DynamicMCPServers
 		if rt.Ext.ExtBundle != nil && rt.Ext.ExtBundle.MCP != nil {
@@ -106,6 +126,62 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			return dirs
 		}
 	}
+	if rt != nil && rt.Agent != nil {
+		pluginRT.BindMCPBridgeAgent(rt.Agent)
+	}
+	if deps.ProviderReg != nil {
+		pluginRT.BindProviderRegistry(deps.ProviderReg)
+	}
+	unsubObs := func() {}
+	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+		unsubObs = rt.Ext.Plugins.Subscribe(func(ev stateplugins.SessionEvent) {
+			switch ev.Kind {
+			case stateplugins.EventSessionOpened, stateplugins.EventSessionClosed, stateplugins.EventSessionDeleted,
+				stateplugins.EventSessionArchived, stateplugins.EventTurnStarted, stateplugins.EventTurnFinished:
+				pluginRT.PublishObservationEvent(string(ev.Kind), ev.SessionID, ev.Outcome, false)
+			}
+		})
+	}
+	unsubStore := func() {}
+	unregisterStoreCleanup := func() {}
+	if cr := pluginRT.CapRouter(); store != nil && cr != nil {
+		unsubStore = store.OnDeleted(func(sessionID string) {
+			pluginRT.DeleteSessionMCPBridge(sessionID)
+			if err := cr.DeleteSessionData(sessionID); err != nil {
+				log.Printf("plugin session data cleanup %s warning: %v", sessionID, err)
+			}
+		})
+		if rt != nil {
+			unregisterStoreCleanup = rt.OnClose(unsubStore)
+		}
+	}
+	backendHost := newCapextBackendHost(rt, store, dataDir, deps.ProviderReg)
+	pluginRT.BindExtendedCapabilities(backendHost.buildCapextDeps())
+	pluginRT.BindHostServices(backendHost.hostServices())
+	var cleaned atomic.Bool
+	return func() {
+		if !cleaned.CompareAndSwap(false, true) {
+			return
+		}
+		unsubObs()
+		unregisterStoreCleanup()
+		unsubStore()
+	}
+}
+
+// wirePluginRuntimeV2 在纯后端插件装配之上叠加双层 UI、工具行求值、命令/提及、HostAction 与 UI 能力桥接，返回幂等反注册闭包。
+func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *session.Store) func() {
+	if a == nil || pluginRT == nil {
+		return func() {}
+	}
+	rt := a.RT
+	unregBackend := wirePluginBackendRuntime(pluginBackendWireDeps{
+		RT:          rt,
+		PluginRT:    pluginRT,
+		Store:       store,
+		DataDir:     a.DataDir,
+		ProviderReg: a.ProviderRegistry,
+	})
 	extUI := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: a.pluginUIMgr, Surfaces: a.PluginSurfaces, WindowFn: a.mainWin.Load, CatalogVersionFn: pluginRT.CatalogVersion,
 		CatalogFn: func() (out []pluginui.ExternalSlotEntry) {
@@ -136,17 +212,11 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			})
 		}
 	})
-	unregUI, unregCmd, unsubObs := func() {}, func() {}, func() {}
+	unregUI := func() {}
+	unregCmd := func() {}
 	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
 		unregUI = rt.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.external-ui-adapter", Contributor: extUI})
 		unregCmd = rt.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.external-commands-mentions", Contributor: cmdBridge})
-		unsubObs = rt.Ext.Plugins.Subscribe(func(ev stateplugins.SessionEvent) {
-			switch ev.Kind {
-			case stateplugins.EventSessionOpened, stateplugins.EventSessionClosed, stateplugins.EventSessionDeleted,
-				stateplugins.EventSessionArchived, stateplugins.EventTurnStarted, stateplugins.EventTurnFinished:
-				pluginRT.PublishObservationEvent(string(ev.Kind), ev.SessionID, ev.Outcome, false)
-			}
-		})
 	}
 	pluginRT.AttachToolLineRules(func(owner string, rules []uischema.ToolLineRule) {
 		if copied := slices.Clone(rules); rt != nil {
@@ -190,26 +260,11 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		return ev.Verb, cmp.Or(ev.Target, ev.Path), ev.Detail, expand, hit
 	})
 	pluginRT.SetHostActionBridge(a.handlePluginHostAction)
-	unsubStore := func() {}
-	unregisterStoreCleanup := func() {}
-	if cr := pluginRT.CapRouter(); store != nil && cr != nil {
-		unsubStore = store.OnDeleted(func(sessionID string) {
-			pluginRT.DeleteSessionMCPBridge(sessionID)
-			if err := cr.DeleteSessionData(sessionID); err != nil {
-				log.Printf("plugin session data cleanup %s warning: %v", sessionID, err)
-			}
-		})
-		if rt != nil {
-			unregisterStoreCleanup = rt.OnClose(unsubStore)
-		}
-	}
 	a.bindPluginExtendedCapabilities(pluginRT, store)
 	return func() {
 		unregUI()
 		unregCmd()
-		unsubObs()
-		unregisterStoreCleanup()
-		unsubStore()
+		unregBackend()
 		chattools.SetToolLineEvaluator(nil)
 	}
 }

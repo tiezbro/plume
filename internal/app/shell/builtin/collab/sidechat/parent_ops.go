@@ -212,6 +212,7 @@ func (c *appParentController) EnqueueFromChild(ctx context.Context, parentID, ch
 		if v := c.plugin.ensureSessionView(parentID); v != nil {
 			if !slices.ContainsFunc(v.Queue, func(existing session.QueueItem) bool { return existing.ID == item.ID }) {
 				v.Queue = append(v.Queue, item)
+				v.QueueOpGen++
 			}
 			if v.Cancel == nil && !v.Loading && !v.Truncating && !v.Compacting && c.plugin.shellHost.PumpIdleQueueHead != nil {
 				if startedID, ok := c.plugin.shellHost.PumpIdleQueueHead(v); ok && startedID != "" && a.RT.Collab.ChildTasks() != nil {
@@ -267,6 +268,7 @@ func (c *appParentController) ClearChildQueue(ctx context.Context, parentID stri
 			kept = append(kept, it)
 		}
 		v.Queue = kept
+		v.QueueOpGen++
 		if memCleared > 0 {
 			c.plugin.notifyDomains(kit.DomainChat, kit.DomainPanel)
 		}

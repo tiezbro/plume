@@ -330,9 +330,9 @@ func resolveBlockState(view *state.SessionView, persistKey string) *nativeui.Blo
 		return nativeui.NewBlockState()
 	}
 	if view.NativeUI.Live == nil {
-		view.NativeUI.Live = map[string]any{}
+		view.NativeUI.Live = map[string]*nativeui.BlockState{}
 	}
-	if existing, ok := view.NativeUI.Live[persistKey].(*nativeui.BlockState); ok && existing != nil {
+	if existing := view.NativeUI.Live[persistKey]; existing != nil {
 		return existing
 	}
 	var st *nativeui.BlockState
@@ -367,7 +367,7 @@ func (a *view) ensureSessionNativeUIStatesLoaded(view *state.SessionView, sessio
 			if _, exists := view.NativeUI.Raw[k]; !exists {
 				view.NativeUI.Raw[k] = raw
 			}
-			if cur, ok := view.NativeUI.Live[k].(*nativeui.BlockState); ok && cur != nil && !cur.Dirty {
+			if cur := view.NativeUI.Live[k]; cur != nil && !cur.Dirty {
 				view.NativeUI.Live[k] = nativeui.UnmarshalState(raw)
 			}
 		}

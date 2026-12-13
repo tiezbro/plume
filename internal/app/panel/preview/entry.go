@@ -37,6 +37,37 @@ type Host struct {
 	ReplyMarkdownTheme               func(p theme.Palette) *markdown.Theme
 	RequestDeliveryUndo              func(sessionID, cwd, turnKey, singlePath string, changeIDs []string)
 	WindowSyncer                     state.PanelWindowSyncer
+
+	docStates map[int]*docPreviewRuntimeState
+}
+
+// DisposeTabDocState 释放指定文件预览标签页在 Host 中缓存的只读文档解析结果与表格交互状态。
+func DisposeTabDocState(h *Host, tabID int) {
+	if h == nil || h.docStates == nil {
+		return
+	}
+	delete(h.docStates, tabID)
+}
+
+func (h *Host) docStateFor(tabID int) *docPreviewRuntimeState {
+	if h == nil || tabID <= 0 || h.docStates == nil {
+		return nil
+	}
+	return h.docStates[tabID]
+}
+
+func (h *Host) setDocState(tabID int, rt *docPreviewRuntimeState) {
+	if h == nil || tabID <= 0 {
+		return
+	}
+	if rt == nil {
+		DisposeTabDocState(h, tabID)
+		return
+	}
+	if h.docStates == nil {
+		h.docStates = map[int]*docPreviewRuntimeState{}
+	}
+	h.docStates[tabID] = rt
 }
 
 func (h *Host) orEmpty() *Host {

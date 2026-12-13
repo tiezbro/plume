@@ -22,7 +22,7 @@ type StartPaneState struct {
 
 	CacheSessionID string
 	CacheSignature string
-	CacheData      any
+	CacheGen       uint64
 }
 
 // HasOpenMenu 报告开始页自定义分区浮层或插件扩展子菜单是否处于展开态。
@@ -50,7 +50,7 @@ func (s *StartPaneState) CloseMenus() {
 	}
 }
 
-// SyncSession 在切换会话时自动清理上一会话的搜索筛选词、局部展开态与旧浮层，保留持久显隐偏好。
+// SyncSession 在切换会话时自动清理上一会话的搜索筛选词、局部展开态与旧浮层，并递增缓存世代号保留持久显隐偏好。
 func (s *StartPaneState) SyncSession(sid string) {
 	if s == nil || s.SessionID == sid {
 		return
@@ -61,7 +61,7 @@ func (s *StartPaneState) SyncSession(sid string) {
 	s.CloseMenus()
 	s.CacheSessionID = ""
 	s.CacheSignature = ""
-	s.CacheData = nil
+	s.CacheGen++
 }
 
 // IsExpanded 返回指定动态分区是否处于「查看全部」展开态。

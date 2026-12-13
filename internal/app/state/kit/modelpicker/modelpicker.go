@@ -62,19 +62,6 @@ type State struct {
 	collapseRev *ui.Signal[uint64]
 }
 
-// StateFor 惰性初始化并从 *any 槽位取回强类型 *State。
-func StateFor(slot *any) *State {
-	if slot == nil {
-		return &State{}
-	}
-	if existing, ok := (*slot).(*State); ok && existing != nil {
-		return existing
-	}
-	st := &State{}
-	*slot = st
-	return st
-}
-
 func (s *State) ensureSignals() {
 	if s == nil {
 		return

@@ -268,6 +268,7 @@ func (p *Plugin) TransferQueueItemToSideChat(parentSessionID, itemID string) boo
 			for i, it := range srcView.Queue {
 				if it.ID == itemID {
 					srcView.Queue = append(srcView.Queue[:i], srcView.Queue[i+1:]...)
+					srcView.QueueOpGen++
 					break
 				}
 			}

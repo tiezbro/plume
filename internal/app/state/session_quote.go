@@ -14,6 +14,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/workspace"
 	"plume/internal/ui/engines/markdown"
+	"plume/internal/ui/engines/nativeui"
 )
 
 const (
@@ -207,7 +208,7 @@ func (m *ChatMessage) ReplyChunkReady() bool {
 // SessionNativeUIStates 缓存单个会话从 SQLite 加载的原生界面块持久状态与运行期内存态。
 type SessionNativeUIStates struct {
 	Raw     map[string]json.RawMessage
-	Live    map[string]any // blockKey -> *nativeui.BlockState（由渲染层惰性解码，保持 state 包零耦合）
+	Live    map[string]*nativeui.BlockState
 	Loaded  bool
 	Loading bool
 }

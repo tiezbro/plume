@@ -26,13 +26,18 @@ func (nopWindowSyncer) SyncCurrentSessionPanelPersistence() {}
 
 func buildMinimalXLSXForPreview(t *testing.T) []byte {
 	t.Helper()
+	return buildCustomXLSXForPreview(t, "预算", "项目名", "2048")
+}
+
+func buildCustomXLSXForPreview(t *testing.T, sheetName, headerText, numText string) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	entries := map[string]string{
-		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="预算" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+		"xl/workbook.xml":            `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="` + sheetName + `" sheetId="1" r:id="rId1"/></sheets></workbook>`,
 		"xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
-		"xl/sharedStrings.xml":       `<?xml version="1.0"?><sst><si><t>项目名</t></si></sst>`,
-		"xl/worksheets/sheet1.xml":   `<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>2048</v></c></row></sheetData></worksheet>`,
+		"xl/sharedStrings.xml":       `<?xml version="1.0"?><sst><si><t>` + headerText + `</t></si></sst>`,
+		"xl/worksheets/sheet1.xml":   `<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>` + numText + `</v></c></row></sheetData></worksheet>`,
 	}
 	for k, v := range entries {
 		w, err := zw.Create(k)
@@ -162,7 +167,7 @@ func TestOpenMemoryDocumentPreviewSessionIsolationNoLeak(t *testing.T) {
 	if spBG == nil || !spBG.Open || len(spBG.Tabs) != 1 {
 		t.Fatalf("应写入 SessionPanels[sess-bg]：sp=%+v", spBG)
 	}
-	if gotSID := docMemorySessionID(spBG.Tabs[0].Preview); gotSID != "sess-bg" {
+	if gotSID := docMemorySessionID(h, spBG.Tabs[0].Id); gotSID != "sess-bg" {
 		t.Fatalf("后台标签所属会话应为 sess-bg，got=%q", gotSID)
 	}
 
@@ -202,6 +207,8 @@ func TestLoadDiskDocumentPreviewZeroRaceWithCurrentID(t *testing.T) {
 	h := &Host{WindowSyncer: nopWindowSyncer{}}
 
 	st := &state.PreviewPanelState{Path: xlsxPath}
+	tab := &state.PanelTab{Id: 7, Kind: state.PanelPreview, Preview: st}
+	a.Panels.PanelTabs = []*state.PanelTab{tab}
 	v := &view{App: a, host: h}
 	v.loadFilePreview(st)
 
@@ -219,9 +226,73 @@ func TestLoadDiskDocumentPreviewZeroRaceWithCurrentID(t *testing.T) {
 	if st.Mode != state.PreviewDocument {
 		t.Fatalf("磁盘 xlsx 应加载为 PreviewDocument，got mode=%v err=%q", st.Mode, st.ErrText)
 	}
-	if gotSID := docMemorySessionID(st); gotSID != "sess-doc-owner" {
+	if gotSID := docMemorySessionID(h, tab.Id); gotSID != "sess-doc-owner" {
 		t.Fatalf("异步加载应保留启动时捕获的所属会话 sess-doc-owner，got=%q", gotSID)
 	}
+}
+
+func TestSameMemoryDocIDAcrossSessionsAndDisposeTabDocState(t *testing.T) {
+	a := &state.App{CurrentID: "sess-a"}
+	h := &Host{}
+	rawA := buildCustomXLSXForPreview(t, "表A", "甲会话指标", "101")
+	rawB := buildCustomXLSXForPreview(t, "表B", "乙会话指标", "202")
+
+	// 1. 会话 A 与会话 B 在同一面板队列中先后打开相同 docID（"doc-dup"），必须按会话隔离新建独立标签与 Host.docStates 条目。
+	if err := OpenMemoryDocumentPreview(a, h, "sess-a", "doc-dup", "report-a.xlsx", rawA); err != nil {
+		t.Fatalf("sess-a open failed: %v", err)
+	}
+	a.CurrentID = "sess-b"
+	if err := OpenMemoryDocumentPreview(a, h, "sess-b", "doc-dup", "report-b.xlsx", rawB); err != nil {
+		t.Fatalf("sess-b open failed: %v", err)
+	}
+	if len(a.Panels.PanelTabs) != 2 {
+		t.Fatalf("不同会话打开相同内存文档 ID 应隔离为 2 个独立标签，got=%d", len(a.Panels.PanelTabs))
+	}
+	tabA, tabB := a.Panels.PanelTabs[0], a.Panels.PanelTabs[1]
+	if tabA.Id == tabB.Id || docMemorySessionID(h, tabA.Id) != "sess-a" || docMemorySessionID(h, tabB.Id) != "sess-b" {
+		t.Fatalf("tabID 或归属会话隔离异常：tabA=(%d,%q) tabB=(%d,%q)",
+			tabA.Id, docMemorySessionID(h, tabA.Id), tabB.Id, docMemorySessionID(h, tabB.Id))
+	}
+	if h.docStates[tabA.Id] == nil || h.docStates[tabB.Id] == nil || h.docStates[tabA.Id] == h.docStates[tabB.Id] {
+		t.Fatalf("Host.docStates 应按 tab.Id 独立保存两份运行态：%+v", h.docStates)
+	}
+
+	// 2. tabID <= 0 或 nil Host 下加载仅走栈上临时态，绝不污染 Host.docStates。
+	orphan := &state.PreviewPanelState{
+		RelPath: "orphan.xlsx", DocMemoryID: "doc-orphan", DocMemoryName: "orphan.xlsx", DocMemoryBytes: rawA,
+	}
+	(&view{App: a, host: h}).loadMemoryDocumentPreview(0, orphan, "sess-b")
+	(&view{App: a, host: nil}).loadMemoryDocumentPreview(99, orphan, "sess-b")
+	if len(h.docStates) != 2 {
+		t.Fatalf("tabID <= 0 或 nil Host 不得写入 Host.docStates，len=%d", len(h.docStates))
+	}
+
+	// 3. DisposeTabDocState 判空安全且精确回收目标 tabID，不影响另一会话标签的渲染数据。
+	DisposeTabDocState(nil, tabA.Id)
+	DisposeTabDocState(h, 9999)
+	DisposeTabDocState(h, tabA.Id)
+	if _, exists := h.docStates[tabA.Id]; exists {
+		t.Fatalf("DisposeTabDocState(%d) 后不应残留条目", tabA.Id)
+	}
+	if h.docStates[tabB.Id] == nil || h.docStates[tabB.Id].Preview == nil {
+		t.Fatal("DisposeTabDocState(tabA) 不应误删 tabB 的文档预览状态")
+	}
+
+	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			BuildPreviewPane(a, h, tabB)
+		})
+	}, 640, 400)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	for _, want := range []string{"report-b.xlsx", "表B", "乙会话指标", "202"} {
+		if !tester.HasText(want) {
+			t.Fatalf("tabB 预览应完整保留乙会话表格内容 %q，texts=%q", want, tester.Texts())
+		}
+	}
+	assertPreviewSignalHygiene(t, tester)
 }
 
 func TestPDFWebViewUntrustedOptionsAndNavigatePolicy(t *testing.T) {

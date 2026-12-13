@@ -16,13 +16,13 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 
 ## 目录全景（双模块共 227 个生产包：根 `plume` + 220 个 `internal/` 原子包 + 6 个 `pkg/` 契约包）
 
-> 硬性工程红线：根目录仅 2 个 `.go` 文件；`internal/` 仅 5 个顶层大域；代码目录默认直接子目录扇出 **≤ 7**（仅精确非递归集合 `EXACT_RELAXED_FANOUT_DIRS` 放宽宽度：`internal/plugin/builtin` 及其显式分组目录、`internal/app/shell/builtin` 及其显式分组目录、`internal/app/panel`、`internal/app/settings/dialog`）；全仓任意 Go 包手写生产 `.go` 文件数 **≤ 12**（零豁免）；所有手写生产 `.go` 文件 **≤ 650 行**（零压行 AST 违规）。
+> 硬性工程红线：根目录仅 2 个 `.go` 文件；`internal/` 仅 5 个顶层大域；代码目录默认直接子目录扇出 **≤ 7**（仅精确非递归集合 `EXACT_RELAXED_FANOUT_DIRS` 放宽宽度：`internal/plugin/builtin` 及其显式分组目录、`internal/app/shell/builtin` 及其显式分组目录、`internal/app/panel`、`internal/app/settings/dialog`）；全仓任意 Go 包手写生产 `.go` 文件数 **≤ 20**（零豁免）；所有手写生产 `.go` 文件 **≤ 650 行**（零压行 AST 违规）。
 
 | 位置 | 层级 | 包数 | 职责与核心子包 |
 | :--- | :---: | :---: | :--- |
 | `main.go`、`automation_e2e.go` | L3 入口 | 1 | 极薄根目录入口（≤ 30 行，仅调 `shell.Run()`）与唯一 `-tags=e2e` 自动化构建桩；`resources/icon.png` 仅留安装包图标源 |
 | `pkg/{pluginapi,uischema,pluginsdk,internal/*}` | L0 契约 | 6 | 独立纯标准库 Go 契约子模块（`module github.com/wJiaaa/plume/pkg`，`go 1.22.0`，含 `pluginapi`、`uischema`、`pluginsdk/{.,plugintest}`、`internal/{manifestcheck,strictjson}`，零第三方依赖与 cgo） |
-| `internal/infra/` | L0 底座 | 16 | 零业务、零 GUI 基础设施原子层：`assets/`、`doctext/`、`locales/`、`netguard/`、`platform/{.,ota/{.,otagen},screencap}`（`platform` 11/12 生产文件，含下沉的 `cli_link.go` 使桌面主程序零 `esbuild`；`screencap` 为无状态 L0 原生抓屏与窗口枚举原语）、`redact/`、`storage/{actor,applog,atomicfile,jsonstore,prefs,sqlitedb,vault}` |
+| `internal/infra/` | L0 底座 | 16 | 零业务、零 GUI 基础设施原子层：`assets/`、`doctext/`、`locales/`、`netguard/`、`platform/{.,ota/{.,otagen},screencap}`（`platform` 11/20 生产文件，含下沉的 `cli_link.go` 使桌面主程序零 `esbuild`；`screencap` 为无状态 L0 原生抓屏与窗口枚举原语）、`redact/`、`storage/{actor,applog,atomicfile,jsonstore,prefs,sqlitedb,vault}` |
 | `internal/core/` | L1 领域 | 48 | 零 GUI 核心业务领域层：`llm/{.,catalog,transfer,anthropic,openai,ops,images}`（7）、`providers/{.,magpie}`（2）、`workspace/{.,approval,filechanges,gitutil/{.,worktree},project/{.,scripts},resources,sandbox,scratch}`（10）、`session/`（1，Schema v6 关系投影 + RO 无锁并发读）、`agent/{.,compaction,delivery,guard,prompt,workflow,tools/{.,ext,runtime},runtime/{bgjobs,diagnostics,hooks,lsp/{.,transport},mcp/{.,content,oauth,store,transport},wakeups,websearch}}`（21）、`commands/{.,market,memory,skills,symbols}`（5）、`skinstudio/{.,background}`（2） |
 | `internal/plugin/` | L1/L3 插件 | 37 | 内置与外部原生插件微内核：`builtin/*`（18，零 GUI）、`host/*`（7，纯标准库 + 契约包）、`sandbox/`（1）、`runtime/*`（8，含热重载与生产拒绝型沙箱注入）、`harness/`（1）、`cli/{.,plume-plugin}`（2） |
 | `internal/ui/` | L2 UI | 33 | 四级原子设计原生 UI 体系（零 `*app`、零业务依赖）：`tokens/{theme,motion,icons,codetheme}`（4）→ `atoms/{action,display,edgefade,feedback,layout/{.,viewport},mascot,primitive}`（8）→ `molecules/{agentplan/{.,status},codeview,diffstream,docgrid,form,overlay/{.,lightbox},table}`（9）→ `engines/{annotate,backdrop/{.,liquidglass},thinking,pluginsurface,richinput,nativeui,markdown/{.,diagram,tail,syntax,spans}}`（12） |

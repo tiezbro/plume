@@ -380,11 +380,9 @@ func nativeUIStatesByIndexForMessage(view *state.SessionView, m *state.ChatMessa
 			states[idx] = nativeui.UnmarshalState(raw)
 		}
 	}
-	for k, raw := range view.NativeUI.Live {
-		if idx, ok := matchPrefix(k); ok {
-			if st, ok := raw.(*nativeui.BlockState); ok && st != nil {
-				states[idx] = st
-			}
+	for k, st := range view.NativeUI.Live {
+		if idx, ok := matchPrefix(k); ok && st != nil {
+			states[idx] = st
 		}
 	}
 	if len(states) == 0 {

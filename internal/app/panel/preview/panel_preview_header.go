@@ -310,7 +310,7 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 				if keep {
 					capturePreviewScroll(st)
 				}
-				a.loadFilePreviewWithOptions(st, previewLoadOpts{keepTextSlice: true, keepContent: keep})
+				a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{keepTextSlice: true, keepContent: keep})
 			},
 		})
 	})
@@ -423,9 +423,9 @@ func (a *view) pickPreviewFileFromTree(tab *state.PanelTab, st *state.PreviewPan
 		if pw != nil && pw.Tab == tab {
 			if filepath.Clean(st.Path) == clean && st.Mode != state.PreviewError {
 				if st.Mode == state.PreviewLoading && !st.Loading {
-					a.loadFilePreview(st)
+					a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 				} else if st.Mode != state.PreviewLoading {
-					a.refreshPreviewIfChanged(st)
+					a.refreshPreviewIfChangedAt(tab.Id, st, 0)
 				}
 				a.Signals.Notify(kit.DomainPanel)
 				return
@@ -434,7 +434,7 @@ func (a *view) pickPreviewFileFromTree(tab *state.PanelTab, st *state.PreviewPan
 			st.Path, st.RelPath = clean, previewRelPathInRoots(clean, roots)
 			st.TargetLine, st.RevealLine, st.PendingScrollY, st.ShowSource = 0, 0, 0, false
 			st.RevealAt, st.ModTime, st.ScrollState = time.Time{}, time.Time{}, ui.NewScrollState()
-			a.loadFilePreview(st)
+			a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 			if setter, ok := pw.Win.(interface{ SetTitle(string) }); ok {
 				setter.SetTitle(filepath.Base(clean) + " — Plume")
 			}

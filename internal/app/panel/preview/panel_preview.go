@@ -62,10 +62,10 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 			}
 			switch st.Mode {
 			case state.PreviewError:
-				a.loadFilePreview(st)
+				a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 			case state.PreviewLoading:
 				if !st.Loading || (line > 0 && st.TextSlice == state.PreviewSliceTail) {
-					a.loadFilePreview(st)
+					a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 				}
 			default:
 				if line > 0 && st.Ed != nil && st.TextSlice != state.PreviewSliceTail {
@@ -76,12 +76,12 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 					if cur := tryPreviewUI(); cur != nil {
 						st.RevealAt = cur.Now()
 					}
-					a.refreshPreviewIfChangedAt(st, line)
+					a.refreshPreviewIfChangedAt(tab.Id, st, line)
 				} else if line > 0 && st.TextSlice == state.PreviewSliceTail {
-					a.loadFilePreview(st)
+					a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 				} else {
 					st.TargetLine = 0
-					a.refreshPreviewIfChanged(st)
+					a.refreshPreviewIfChangedAt(tab.Id, st, 0)
 				}
 			}
 			if (!wasOpen || prevActiveID != tab.Id || len(a.Panels.PanelTabs) != prevTabCount || st.ShowSource != prevShowSource) &&
@@ -98,8 +98,9 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 		Path: clean, RelPath: rel, Mode: state.PreviewLoading, Wrap: true,
 		TargetLine: line, RevealLine: line, ShowSource: line > 0,
 	}
-	a.InsertPanelTab(&state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st})
-	a.loadFilePreview(st)
+	tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
+	a.InsertPanelTab(tab)
+	a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
@@ -140,11 +141,12 @@ func capturePreviewScroll(st *state.PreviewPanelState) {
 	}
 }
 
-func clearPreviewPayload(st *state.PreviewPanelState) {
+func (a *view) clearPreviewPayload(tabID int, st *state.PreviewPanelState) {
 	if st == nil {
 		return
 	}
 	st.ClearMediaResources()
+	DisposeTabDocState(a.host, tabID)
 	st.ErrText, st.PdfWebViewFailed, st.PdfFallbackTried = "", false, false
 	st.SizeBytes, st.ModTime, st.Text = 0, time.Time{}, ""
 	st.Ed = nil
@@ -156,16 +158,19 @@ func clearPreviewPayload(st *state.PreviewPanelState) {
 }
 
 func (a *view) loadFilePreview(st *state.PreviewPanelState) {
-	a.loadFilePreviewWithOptions(st, previewLoadOpts{})
+	a.loadFilePreviewForTab(a.tabIDForPreviewState(st), st, previewLoadOpts{})
 }
 
-func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts previewLoadOpts) {
+func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opts previewLoadOpts) {
 	if st == nil {
 		return
 	}
+	if tabID <= 0 {
+		tabID = a.tabIDForPreviewState(st)
+	}
 	if st.Path == "" {
 		if st.DocMemoryID != "" {
-			a.loadMemoryDocumentPreview(st, "")
+			a.loadMemoryDocumentPreview(tabID, st, "")
 		}
 		return
 	}
@@ -181,7 +186,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 	}
 	if !opts.keepContent {
 		st.CleanupMedia()
-		clearPreviewPayload(st)
+		a.clearPreviewPayload(tabID, st)
 		st.Mode = state.PreviewLoading
 		st.ContentGen++
 	}
@@ -189,7 +194,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 	wsRoots := a.currentWorkspaceRoots()
 	if err := workspace.IsSafeLocalPreviewPath(filePath, wsRoots); err != nil {
 		st.Loading = false
-		clearPreviewPayload(st)
+		a.clearPreviewPayload(tabID, st)
 		st.Mode = state.PreviewError
 		st.ErrText = err.Error()
 		st.ContentGen++
@@ -209,7 +214,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 			}
 		})
 	}
-	commit := func(onStale, apply func()) {
+	commit := func(onStale func(), apply func(resolvedTabID int)) {
 		update(func() {
 			if st.LoadGen != gen {
 				if onStale != nil {
@@ -217,17 +222,21 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 				}
 				return
 			}
+			resolvedTabID := tabID
+			if resolvedTabID <= 0 {
+				resolvedTabID = a.tabIDForPreviewState(st)
+			}
 			st.Loading = false
 			if opts.keepContent && st.TargetLine == 0 && st.PendingScrollY == 0 {
 				capturePreviewScroll(st)
 			}
-			clearPreviewPayload(st)
-			apply()
+			a.clearPreviewPayload(resolvedTabID, st)
+			apply(resolvedTabID)
 			st.ContentGen++
 		})
 	}
 	commitError := func(errText string, size int64, modTime time.Time) {
-		commit(nil, func() {
+		commit(nil, func(_ int) {
 			st.SizeBytes = size
 			st.ModTime = modTime
 			st.Mode = state.PreviewError
@@ -265,7 +274,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 				closeVP()
 				return
 			}
-			commit(closeVP, func() {
+			commit(closeVP, func(_ int) {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				if vpErr == nil && vp != nil {
@@ -291,7 +300,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 				closeAudio()
 				return
 			}
-			commit(closeAudio, func() {
+			commit(closeAudio, func(_ int) {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				if apErr == nil && ap != nil {
@@ -309,7 +318,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 			if res.Canceled || ctx.Err() != nil {
 				return
 			}
-			commit(nil, func() {
+			commit(nil, func(_ int) {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				st.ImgW, st.ImgH = res.ImgW, res.ImgH
@@ -329,7 +338,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 
 		// PDF 预览：优先走原生 WebView 多页展示，仅在 WebView 不可用时再按需懒降级为 macOS sips 首页位图。
 		if ext == ".pdf" {
-			commit(nil, func() {
+			commit(nil, func(_ int) {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				st.Mode = state.PreviewPDF
@@ -338,7 +347,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 		}
 		// 办公文档与 SQLite 只读预览（XLSX/XLSB/XLS/ODS/SQLite 走 docgrid，DOCX/PPTX 走受限只读 WebView）。
 		if isPreviewDocumentExt(ext) {
-			a.loadDiskDocumentPreview(ctx, st, ownerSID, filePath, size, modTime, commit, commitError)
+			a.loadDiskDocumentPreview(ctx, tabID, st, ownerSID, filePath, size, modTime, commit, commitError)
 			return
 		}
 
@@ -352,7 +361,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 			return
 		}
 		if res.Binary {
-			commit(nil, func() {
+			commit(nil, func(_ int) {
 				st.SizeBytes = res.ActualSize
 				st.ModTime = modTime
 				st.FallbackReason = state.PreviewFallbackBinary
@@ -368,7 +377,7 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 			preparedMD = preparePreviewMarkdown(res.Text)
 		}
 
-		commit(nil, func() {
+		commit(nil, func(_ int) {
 			st.SizeBytes, st.ModTime, st.Text = res.ActualSize, modTime, res.Text
 			st.TextTruncated, st.TextSlice, st.TextShownBytes = res.Truncated, res.Slice, res.ShownBytes
 			if res.Truncated {

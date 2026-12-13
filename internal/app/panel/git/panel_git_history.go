@@ -120,6 +120,24 @@ type gitHistoryListKey struct {
 	loc        string
 }
 
+func (a *view) ensureGitGraphCache(tab *state.PanelTab, st *state.GitPanelState) ([]gitutil.GraphRow, []float32) {
+	if st == nil || len(st.Commits) == 0 {
+		return nil, nil
+	}
+	cache := a.changesCacheFor(tab)
+	headSHA := st.Commits[0].SHA
+	if cache.graphRev != st.CommitsRev || cache.graphCount != len(st.Commits) ||
+		cache.graphHeadSHA != headSHA || len(cache.graphRows) != len(st.Commits) ||
+		len(cache.graphWidths) != len(st.Commits) {
+		cache.graphRows = gitutil.BuildCommitGraph(st.Commits)
+		cache.graphWidths = gitutil.CommitGraphWidths(cache.graphRows, GitGraphLaneWidth)
+		cache.graphRev = st.CommitsRev
+		cache.graphCount = len(st.Commits)
+		cache.graphHeadSHA = headSHA
+	}
+	return cache.graphRows, cache.graphWidths
+}
+
 func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
 	if !st.HistoryLoaded && !st.HistoryLoading {
@@ -157,13 +175,8 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 				return
 			}
 
-			headSHA := st.Commits[0].SHA
-			if st.CachedGraphRev != st.CommitsRev || st.CachedGraphCount != len(st.Commits) || st.CachedGraphHeadSHA != headSHA || len(st.CachedGraphRows) != len(st.Commits) {
-				st.CachedGraphRows = gitutil.BuildCommitGraph(st.Commits)
-				st.CachedGraphWidths = gitutil.CommitGraphWidths(st.CachedGraphRows, GitGraphLaneWidth)
-				st.CachedGraphRev, st.CachedGraphCount, st.CachedGraphHeadSHA = st.CommitsRev, len(st.Commits), headSHA
-			}
-			rows, widths, now := st.CachedGraphRows, st.CachedGraphWidths, c.Now()
+			rows, widths := a.ensureGitGraphCache(tab, st)
+			now := c.Now()
 			layout.NativeScroll(fmt.Sprintf("git-hist-scroll-%d", tab.Id), sc, layout.NativeScrollOptions{
 				TopInset: 4, BottomInset: func() float32 { return 4 },
 			}, func() {

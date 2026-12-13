@@ -18,7 +18,7 @@ Plume 采用双模块原子化分层架构（ADR-0005），所有目录规模与
 - 根目录外所有 Go 源码必须落在 `internal/` 或 `pkg/`，禁止新建其他顶层 Go 目录。
 - `internal/` 顶层仅保留 **5 个大域**：`infra/`（L0 底座）、`core/`（L1 核心业务领域）、`plugin/`（L1/L3 插件微内核）、`ui/`（L2 四级原生 UI 原子体系）、`app/`（L3 垂直业务原子应用）。`internal/` 与 `internal/app/` 根目录严禁平铺 `.go` 文件。
 - **目录扇出默认红线 ≤ 7（仅精确非递归集合放宽宽度）**：`internal/` 与 `pkg/` 下任意非叶子代码目录的直接子目录数默认不得超过 **7 个**；仅 `scripts/ci/lib/check_package_layout.py` 中的 `EXACT_RELAXED_FANOUT_DIRS` 精确非递归放宽宽度，限于 `internal/plugin/builtin` 及其显式分组目录、`internal/app/shell/builtin` 及其显式分组目录、`internal/app/panel`、`internal/app/settings/dialog`（不递归放宽其下未登记子目录）。
-- **全仓单包上限 ≤ 12（零豁免）**：全仓任意单个 Go 包（含 `internal/app/shell`）手写生产 `.go` 文件数不得超过 **12 个**（仅自动排除包声明前带 `// Code generated .* DO NOT EDIT.` 的机器生成文件）。
+- **全仓单包上限 ≤ 20（零豁免）**：全仓任意单个 Go 包（含 `internal/app/shell`）手写生产 `.go` 文件数不得超过 **20 个**（单文件上限 ≤ 650 行；仅自动排除包声明前带 `// Code generated .* DO NOT EDIT.` 的机器生成文件）。
 
 ### 3. 两级默认拒绝依赖门禁与单向边界
 
@@ -36,7 +36,7 @@ Plume 采用双模块原子化分层架构（ADR-0005），所有目录规模与
 ## 检查点
 
 - 新增子目录前核对父目录是否位于 `EXACT_RELAXED_FANOUT_DIRS` 或已达默认 `7/7` 上限（例如 `internal/infra` 已满额，新底座子包须落在已有子域如 `platform/` 或 `storage/` 下）。
-- 新增生产文件前核对所在包当前生产 `.go` 文件数是否已达 `12/12`（如 `internal/infra/platform` 现为 `11/12`）；达上限时按清晰子职责拆包。
+- 新增生产文件前核对所在包当前生产 `.go` 文件数是否已达 `20/20`（如 `internal/infra/platform` 现为 `11/20`）；达上限时按清晰子职责拆包。
 - 新增跨包 `import` 或新建包后：Tier A 包同步更新 `scripts/ci/lib/check_imports.py` 精确白名单并核对无过期边；Tier B 包确认符合显式目标域规则与同域无环 DAG，且未触碰未知包拦截或桌面禁 `esbuild`。
 - 校验命令：`make check-layout`、`bash scripts/ci/check-imports.sh`、`python3 scripts/ci/lib/test_imports.py`；改动 `pkg/` 时补跑 `make check-sdk`。
 

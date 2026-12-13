@@ -14,6 +14,15 @@ import (
 	"plume/internal/core/llm"
 )
 
+// HarvestCache 在 UI 主线程缓存右侧面板「开始」页最近一次会话消息流摘要采集结果，
+// 配合 state.StartPaneState 的 CacheGen 世代号与会话签名实现增量命中与切会话失效重建。
+type HarvestCache struct {
+	sessionID string
+	signature string
+	gen       uint64
+	data      *sessionMessageHarvest
+}
+
 type harvestPlan struct {
 	title    string
 	filePath string
@@ -51,11 +60,13 @@ func sessionScratchRoot(a *state.App, sid string) string {
 	return filepath.Clean(filepath.Join(dataDir, "scratch", sid))
 }
 
-func harvestSessionCached(cache *state.StartPaneState, sv *state.SessionView, sid, cwd, scratchRoot string) *sessionMessageHarvest {
-	if sid == "" {
-		return &sessionMessageHarvest{}
-	}
-	if sv == nil || len(sv.Messages) == 0 {
+func harvestSessionCached(
+	st *state.StartPaneState,
+	cache *HarvestCache,
+	sv *state.SessionView,
+	sid, cwd, scratchRoot string,
+) *sessionMessageHarvest {
+	if sid == "" || sv == nil || len(sv.Messages) == 0 {
 		return &sessionMessageHarvest{}
 	}
 	last := sv.Messages[len(sv.Messages)-1]
@@ -64,16 +75,27 @@ func harvestSessionCached(cache *state.StartPaneState, sv *state.SessionView, si
 		lastSig = last.Seq*31 + len(last.Text) + len(last.ToolCalls)*7 + len(last.Images)*3 + len(last.FileRefs)*5
 	}
 	sig := fmt.Sprintf("m:%d:l:%d:t:%d:c:%s:s:%s", len(sv.Messages), lastSig, len(sv.TouchedFiles), cwd, scratchRoot)
-	if cache.CacheSessionID == sid && cache.CacheSignature == sig {
-		if cached, ok := cache.CacheData.(*sessionMessageHarvest); ok && cached != nil {
-			return cached
-		}
+	var wantGen uint64
+	if st != nil {
+		wantGen = st.CacheGen
+	}
+	if cache != nil && cache.data != nil &&
+		cache.gen == wantGen && cache.sessionID == sid && cache.signature == sig &&
+		(st == nil || (st.CacheSessionID == sid && st.CacheSignature == sig)) {
+		return cache.data
 	}
 
 	out := harvestSessionMessages(sv, cwd, scratchRoot)
-	cache.CacheSessionID = sid
-	cache.CacheSignature = sig
-	cache.CacheData = out
+	if st != nil {
+		st.CacheSessionID = sid
+		st.CacheSignature = sig
+	}
+	if cache != nil {
+		cache.sessionID = sid
+		cache.signature = sig
+		cache.gen = wantGen
+		cache.data = out
+	}
 	return out
 }
 

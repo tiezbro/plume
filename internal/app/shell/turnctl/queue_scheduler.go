@@ -315,10 +315,13 @@ func (t *Controller) PumpIdleQueueHead(view *state.SessionView) (string, bool) {
 	}
 	if len(view.Queue) > 0 && view.Queue[0].ID == next.ID {
 		view.Queue = view.Queue[1:]
+		// 因为队首项已弹出并启动执行，所以推进 QueueOpGen 使前序在途写败回调失效，防止旧快照复活已启动项。
+		view.QueueOpGen++
 	}
 	if a.RT.Agent != nil && view.Id != "" {
 		a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
 	}
+	// 出队项已进入执行态，删库走 RemoveQueueItemDB（不回写权威快照），避免删库失败反将运行中条目复活回队列。
 	t.RemoveQueueItemDB(view.Id, next.ID)
 	t.NotifyQueueChanged()
 	return next.ID, true
@@ -409,9 +412,12 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 		t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...)
 		next := view.Queue[0]
 		view.Queue = view.Queue[1:]
+		// 因为队首项已弹出并即将启动执行，所以推进 QueueOpGen，防止上方入队或更早在途写败回读复活正在执行的队首项。
+		view.QueueOpGen++
 		if a.RT.Agent != nil && view.Id != "" {
 			a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
 		}
+		// 出队项即将进入执行态，删库走 RemoveQueueItemDB（不回写权威快照），避免删库失败复活运行中条目。
 		t.RemoveQueueItemDB(view.Id, next.ID)
 		meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
 		t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
