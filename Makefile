@@ -132,7 +132,7 @@ build-plugin-cli: ## 构建当前平台纯 Go 开发者命令行工具 plume-plu
 dev: ## 启动本地开发模式桌面端
 	GOFLAGS="" python3 scripts/build/mygo_locale.py go tool mygo dev
 
-trim-cache: ## 安全裁剪超限 Go 构建缓存与过期 TMPDIR/go-build*（保留近 2 小时热缓存）
+trim-cache: ## 安全裁剪超限 Go 构建缓存与过期 TMPDIR/go-build*（保留近 1 小时热缓存）
 	python3 scripts/ci/lib/trim_go_cache.py --force --verbose
 
 clean: ## 清理本地构建产物与缓存

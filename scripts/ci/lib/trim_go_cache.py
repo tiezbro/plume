@@ -2,8 +2,8 @@
 """并发安全的 Go 构建缓存（GOCACHE）与残留 TMPDIR/go-build* 裁剪器。
 
 设计原则（与 Go 官方 cmd/go/internal/cache/cache.go 的 mtime 裁剪协议保持一致）：
-1. Go 命中缓存时会在 mtime 超过 1 小时后 Chtimes 刷新 mtime，因此只要保留近 2 小时
-   （PLUME_GOCACHE_PROTECT_MIN=120）内的新/热条目，就不会干扰任何并发运行的 go/mygo 进程；
+1. Go 命中缓存时会在 mtime 超过 1 小时后 Chtimes 刷新 mtime，因此保留近 1 小时
+   （PLUME_GOCACHE_PROTECT_MIN=60）内的新/热条目，既不干扰并发运行的 go/mygo 进程，也避免密集多会话把缓存堆到几十 GB；
 2. 本地默认上限 12 GB（PLUME_GOCACHE_MAX_GB），超限时按 mtime 从旧到新 LRU 裁至 6 GB
    （PLUME_GOCACHE_TARGET_GB），并顺带清理超过 6 小时未动的孤立 TMPDIR/go-build*；
 3. 自动模式（--auto）受 30 分钟节流 + 非阻塞文件锁保护，多代理并发零排队、常态耗时 <30ms，
@@ -303,7 +303,7 @@ def run(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true", help="Print summary even when no files were removed")
     parser.add_argument("--max-gb", type=float, default=_env_float("PLUME_GOCACHE_MAX_GB", 12.0))
     parser.add_argument("--target-gb", type=float, default=_env_float("PLUME_GOCACHE_TARGET_GB", 6.0))
-    parser.add_argument("--protect-min", type=float, default=_env_float("PLUME_GOCACHE_PROTECT_MIN", 120.0))
+    parser.add_argument("--protect-min", type=float, default=_env_float("PLUME_GOCACHE_PROTECT_MIN", 60.0))
     parser.add_argument("--interval-min", type=float, default=_env_float("PLUME_GOCACHE_CHECK_INTERVAL_MIN", 30.0))
     parser.add_argument("--tmp-age-min", type=float, default=_env_float("PLUME_TMP_GOBUILD_AGE_MIN", 360.0))
     parser.add_argument("--gocache", default=None)

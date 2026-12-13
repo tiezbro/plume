@@ -316,7 +316,7 @@ fi
 
 flush_tasks
 
-# 定时检查并按 LRU 裁剪超限 Go 缓存与过期 TMPDIR/go-build*（30m 节流、非阻塞锁、保留近 2h 热缓存）。
+# 定时检查并按 LRU 裁剪超限 Go 缓存与过期 TMPDIR/go-build*（30m 节流、非阻塞锁、保留近 1h 热缓存）。
 python3 scripts/ci/lib/trim_go_cache.py --auto || true
 
 if [ "$failed" -ne 0 ]; then
