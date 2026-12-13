@@ -112,7 +112,7 @@ func buildFullLogModal(st *statediag.JobsPanelState, host TasksHost, bridge *tas
 					}, func() {
 						action.Button(action.ButtonSpec{
 							Key:   "diag-fulllog-open-editor",
-							Label: func() string { return "用编辑器打开" },
+							Label: locales.DiagOpenInEditor,
 							Icon:  ic.OpenSystem,
 							Tone:  action.ToneOutline,
 							Size:  action.SizeSM,

@@ -34,7 +34,7 @@ func (p *Plugin) buildTokenPartsDonut(m locales.Messages) {
 		}),
 	).Children(func() {
 		ui.Row().Key("usage-token-donut-hdr").Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8),
+			s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space6),
 		).Children(func() {
 			ui.Text(func() string { return liveMessages(c, m).UsageTokenPartsTitle() }).Style(
 				s.FontSize(theme.FontTitle), s.FontWeight(theme.WeightSemibold),
@@ -42,12 +42,29 @@ func (p *Plugin) buildTokenPartsDonut(m locales.Messages) {
 				s.Grow(1), s.MinWidth(0),
 			)
 			ui.DynamicOn(c.Locale, func(loc string) {
-				display.Badge(display.BadgeSpec{
-					Key: "usage-cache-share-badge",
-					Text: func() string {
-						return fmt.Sprintf("%s %.1f%%", locales.In(loc).UsageCacheInputShare(), tb.CacheInputShare*100)
-					},
-					Tone: display.BadgeSuccess,
+				lm := locales.In(loc)
+				ui.Row().Key("usage-input-cache-shares").Style(s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
+					display.Badge(display.BadgeSpec{
+						Key: "usage-cache-share-badge",
+						Text: func() string {
+							return fmt.Sprintf("%s %.1f%%", lm.UsageCacheReadShare(), tb.CacheInputShare*100)
+						},
+						Tone: display.BadgeSuccess,
+					})
+					display.Badge(display.BadgeSpec{
+						Key: "usage-cache-write-badge",
+						Text: func() string {
+							return fmt.Sprintf("%s %.1f%%", lm.UsageCacheWriteShare(), tb.CacheWriteShare*100)
+						},
+						Tone: display.BadgeInfo,
+					})
+					display.Badge(display.BadgeSpec{
+						Key: "usage-uncached-input-badge",
+						Text: func() string {
+							return fmt.Sprintf("%s %.1f%%", lm.UsageUncachedInputShare(), tb.UncachedInputShare*100)
+						},
+						Tone: display.BadgeNeutral,
+					})
 				})
 			})
 		})

@@ -28,7 +28,7 @@ func computeTokenBreakdown(rows []session.SpendRecord) TokenBreakdown {
 		"output_thinking", "output_reply",
 	}
 	sums := make([]float64, len(keys))
-	var promptTot, cacheRead int64
+	var promptTot, cacheRead, cacheWrite, uncachedInput int64
 
 	add := func(idx int, p *float64) {
 		if p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) && *p > 0 {
@@ -36,8 +36,13 @@ func computeTokenBreakdown(rows []session.SpendRecord) TokenBreakdown {
 		}
 	}
 	for _, r := range rows {
-		promptTot += int64(max(0, r.Input) + max(0, r.CacheRead) + max(0, r.CacheWrite))
-		cacheRead += int64(max(0, r.CacheRead))
+		inT := int64(max(0, r.Input))
+		crT := int64(max(0, r.CacheRead))
+		cwT := int64(max(0, r.CacheWrite))
+		promptTot += inT + crT + cwT
+		cacheRead += crT
+		cacheWrite += cwT
+		uncachedInput += inT
 		add(0, r.Parts.System)
 		add(1, r.Parts.Instructions)
 		add(2, r.Parts.Skills)
@@ -61,16 +66,23 @@ func computeTokenBreakdown(rows []session.SpendRecord) TokenBreakdown {
 		}
 		slicesOut[i] = PartSlice{Key: k, Value: sums[i], Share: share}
 	}
-	cacheShare := 0.0
+	var cacheShare, cacheWriteShare, uncachedShare float64
 	if promptTot > 0 {
-		cacheShare = float64(cacheRead) / float64(promptTot)
+		denom := float64(promptTot)
+		cacheShare = float64(cacheRead) / denom
+		cacheWriteShare = float64(cacheWrite) / denom
+		uncachedShare = float64(uncachedInput) / denom
 	}
 	return TokenBreakdown{
-		Slices:          slicesOut,
-		TotalParts:      total,
-		PromptTotal:     promptTot,
-		CacheReadTokens: cacheRead,
-		CacheInputShare: cacheShare,
+		Slices:             slicesOut,
+		TotalParts:         total,
+		PromptTotal:        promptTot,
+		CacheReadTokens:    cacheRead,
+		CacheWriteTokens:   cacheWrite,
+		UncachedTokens:     uncachedInput,
+		CacheInputShare:    cacheShare,
+		CacheWriteShare:    cacheWriteShare,
+		UncachedInputShare: uncachedShare,
 	}
 }
 

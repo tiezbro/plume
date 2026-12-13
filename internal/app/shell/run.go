@@ -96,8 +96,9 @@ func Run() {
 	a.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 	a.initPluginUIManager(pluginRT, dataDir)
-	if err := shellbuiltin.Init(&a.App, pluginRT, &a.builtinHost); err != nil {
-		log.Printf("builtin plugins init warning: %v", err)
+	builtinInitErr := shellbuiltin.Init(&a.App, pluginRT, &a.builtinHost)
+	if builtinInitErr != nil {
+		log.Printf("builtin plugins init warning: %v", builtinInitErr)
 	}
 	a.RT.Ext.ExtBundle.LSP.SetTypeScriptNodeResolver(pluginRT.NodeRuntime().Resolver())
 	unregPluginV2 := a.wirePluginRuntimeV2(pluginRT, store)
@@ -219,6 +220,12 @@ func Run() {
 		win := mygo.NewWindow(options)
 		a.mainWin.Store(win)
 		a.RT.BindDispatch(win.Update)
+		if builtinInitErr != nil {
+			a.PushToast(ui.Toast{
+				Title: locales.BuiltinPluginsInitFailedToast(builtinInitErr.Error()),
+				Type:  "error",
+			})
+		}
 		// 窗口就绪后立即拉取一次 Steward 状态，防止窗口创建前发生的代管切换丢失。
 		if st := pluginRT.StewardState(); st.Active {
 			a.AgentRuntime.Steward = state.StewardBannerState{
@@ -258,10 +265,11 @@ func Run() {
 		})
 		if a.RT.Ext.MarketClient != nil && a.RT.Ext.MarketStore != nil {
 			autoUpd := market.NewAutoUpdater(market.AutoUpdaterConfig{
-				Client:   a.RT.Ext.MarketClient,
-				Store:    a.RT.Ext.MarketStore,
-				Interval: market.DefaultAutoUpdateInterval,
-				Enabled:  true,
+				Client:        a.RT.Ext.MarketClient,
+				Store:         a.RT.Ext.MarketStore,
+				Interval:      market.DefaultAutoUpdateInterval,
+				RetryInterval: market.DefaultAutoUpdateRetryInterval,
+				Enabled:       a.Prefs.MarketAutoUpdateEnabled(),
 				IsIdle: func() bool {
 					idleCtx, idleCancel := context.WithTimeout(appCtx, 2*time.Second)
 					defer idleCancel()

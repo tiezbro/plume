@@ -276,6 +276,28 @@ func detailCallbacksFor(st *stateext.HubState, sig *extmarket.HubSignals, host H
 		OnClaimSteward:       host.OnClaimSteward,
 		OnStopSteward:        host.OnStopSteward,
 		OnOpenPluginSettings: host.OnOpenPluginSettings,
+		PluginEnabled: func() (enabled bool, canToggle bool) {
+			if entry.Kind != coremarket.KindPlugin || host.OnTogglePlugin == nil {
+				return false, false
+			}
+			curMeta, ok := host.pluginMeta()[entry.ID]
+			if !ok || curMeta.Status == "" || curMeta.LocalTrustPending {
+				return false, false
+			}
+			return curMeta.Status == "enabled", true
+		},
+		ServiceConflicts: func() []stateext.PluginServiceConflict {
+			if curMeta, ok := host.pluginMeta()[entry.ID]; ok {
+				return curMeta.ServiceConflicts
+			}
+			return nil
+		},
+	}
+	if entry.Kind == coremarket.KindPlugin && host.OnTogglePlugin != nil {
+		id := entry.ID
+		cb.OnTogglePlugin = func(enabled bool) error {
+			return host.OnTogglePlugin(id, enabled)
+		}
 	}
 	if hasSrc && src.Origin == coremarket.OriginLocal && host.OnUninstallLocalPlugin != nil {
 		id := entry.ID

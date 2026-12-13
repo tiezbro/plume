@@ -145,9 +145,9 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			a.buildInlineCodeCustomRows(m, darkMemo)
 		})
 
-		kit.SettingsRow("行内代码描边", "为行内代码标签显示细描边，增强与正文的边界区分。", func() {
+		kit.SettingsRow(m.SettingsInlineCodeBorderTitle(), m.SettingsInlineCodeBorderDetail(), func() {
 			borderSig := watchFineSignal(ss.CodeStyle, func() bool { return a.Prefs.InlineCodeBorderEnabled() })
-			kit.SettingsSwitch("set-inline-code-border", "行内代码描边", borderSig, func(on bool) {
+			kit.SettingsSwitch("set-inline-code-border", m.SettingsInlineCodeBorderTitle(), borderSig, func(on bool) {
 				a.Prefs.InlineCodeBorder = state.BoolPtr(on)
 				a.saveAndNotify(kit.DomainSettings)
 			})
@@ -229,11 +229,11 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			})
 		})
 
-		kit.SettingsRow("代码字距", "调整代码块与编辑器的字符间距（单位 em，范围 -0.05 至 0.20）。", func() {
+		kit.SettingsRow(m.SettingsCodeLetterSpacingTitle(), m.SettingsCodeLetterSpacingDetail(), func() {
 			lsSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.Prefs.CodeLetterSpacingValue()) })
 			form.NumberField(form.NumberFieldSpec{
 				Key:   "set-code-letter-spacing",
-				Label: "代码字距",
+				Label: m.SettingsCodeLetterSpacingTitle(),
 				Value: lsSig,
 				Min:   -0.05,
 				Max:   0.20,

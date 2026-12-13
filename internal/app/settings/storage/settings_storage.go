@@ -43,41 +43,103 @@ func (a *view) canPurgeSessions() bool {
 	return a.host.CleanupDeletedSessions != nil && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil
 }
 
-func (a *view) purgeSessionsOlderThan(days int) {
-	if !a.canPurgeSessions() || a.Settings.StoragePurgeBusy {
+func (a *view) cancelRunningViews(ids []string) {
+	for _, id := range ids {
+		if v := a.Views[id]; v != nil && v.Cancel != nil {
+			v.Cancel()
+		}
+	}
+}
+
+// executePurgeSessions 按「后台只读预览 → 主线程先停跑命中会话 → 后台按冻结顶层 ID 级联删库 → 主线程收尾」顺序执行清理。
+func (a *view) executePurgeSessions(
+	busyPtr *bool,
+	useCutoff bool,
+	cutoffMs, startMs, endMs int64,
+	noneToast func() string,
+	doneToast func(int) string,
+) {
+	if !a.canPurgeSessions() || *busyPtr {
 		return
 	}
-	a.Settings.StoragePurgeBusy = true
+	update := a.RT.DispatchFn()
+	if update == nil {
+		return
+	}
+	*busyPtr = true
 	a.Signals.Notify(kit.DomainSettings)
-	cutoff := time.Now().AddDate(0, 0, -days).UnixMilli()
-	store, update := a.RT.Data.Store, a.RT.Dispatch
+	store := a.RT.Data.Store
 	go func() {
-		ids, err := store.PurgeBeforeIDs(context.Background(), cutoff)
+		var (
+			rootIDs  []string
+			childIDs []string
+			err      error
+		)
+		if useCutoff {
+			prev, perr := store.PreviewPurgeBefore(context.Background(), cutoffMs)
+			rootIDs, childIDs, err = prev.RootIDs, prev.ChildIDs, perr
+		} else {
+			prev, perr := store.PreviewPurgeBetween(context.Background(), startMs, endMs)
+			rootIDs, childIDs, err = prev.RootIDs, prev.ChildIDs, perr
+		}
 		update(func() {
-			a.Settings.StoragePurgeBusy = false
 			if err != nil {
+				*busyPtr = false
 				a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(err.Error()), Type: "error"})
 				a.Signals.Notify(kit.DomainSettings)
 				return
 			}
-			a.host.CleanupDeletedSessions(ids)
-			if a.host.ForgetSessionScratchAsync != nil {
-				a.host.ForgetSessionScratchAsync(ids...)
-			}
-			if a.host.GarbageCollectMediaAsync != nil {
-				a.host.GarbageCollectMediaAsync()
-			}
-			if a.host.ReloadSessions != nil {
-				a.host.ReloadSessions()
-			}
-			a.refreshStorageInfo()
-			if len(ids) == 0 {
-				a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeNone(days)})
+			if len(rootIDs) == 0 {
+				*busyPtr = false
+				a.Signals.Notify(kit.DomainSettings)
+				a.PushToast(ui.Toast{Title: noneToast()})
 				return
 			}
-			a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeDone(len(ids)), Type: "success"})
+			// 因为写库会直接移除会话记录，所以必须先在主线程停掉命中的顶层与子会话，避免边跑边删库竞态。
+			a.cancelRunningViews(rootIDs)
+			a.cancelRunningViews(childIDs)
+			frozenRoots := append([]string(nil), rootIDs...)
+			go func() {
+				ids, derr := store.DeleteSessionsByIDs(context.Background(), frozenRoots)
+				update(func() {
+					*busyPtr = false
+					if derr != nil {
+						a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(derr.Error()), Type: "error"})
+						a.Signals.Notify(kit.DomainSettings)
+						return
+					}
+					a.host.CleanupDeletedSessions(ids)
+					if a.host.ForgetSessionScratchAsync != nil {
+						a.host.ForgetSessionScratchAsync(ids...)
+					}
+					if a.host.GarbageCollectMediaAsync != nil {
+						a.host.GarbageCollectMediaAsync()
+					}
+					if a.host.ReloadSessions != nil {
+						a.host.ReloadSessions()
+					}
+					a.refreshStorageInfo()
+					if len(ids) == 0 {
+						a.PushToast(ui.Toast{Title: noneToast()})
+						return
+					}
+					a.PushToast(ui.Toast{Title: doneToast(len(ids)), Type: "success"})
+				})
+			}()
 		})
 	}()
+}
+
+func (a *view) purgeSessionsOlderThan(days int, cutoffMs int64) {
+	if cutoffMs <= 0 {
+		cutoffMs = time.Now().AddDate(0, 0, -days).UnixMilli()
+	}
+	a.executePurgeSessions(
+		&a.Settings.StoragePurgeBusy,
+		true, cutoffMs, 0, 0,
+		func() string { return locales.SettingsStoragePurgeNone(days) },
+		locales.SettingsStoragePurgeDone,
+	)
 }
 
 func (a *view) deleteAllArchivedSessions() {
@@ -263,45 +325,21 @@ func (a *view) buildStoragePage(m locales.Messages) {
 	})
 }
 
-func (a *view) purgeSessionsInDateRange() {
-	if !a.canPurgeSessions() || a.Settings.StorageRangeBusy {
-		return
-	}
-	startMs, endMs, ok := form.ParseDateRange(a.Settings.StorageDateStart, a.Settings.StorageDateEnd)
-	if !ok {
-		a.Settings.StorageDateErr = locales.SettingsStorageDateInvalid()
-		a.Signals.Notify(kit.DomainSettings)
-		return
+func (a *view) purgeSessionsInDateRange(startMs, endMs int64) {
+	if startMs <= 0 || endMs <= 0 {
+		parsedStart, parsedEnd, ok := form.ParseDateRange(a.Settings.StorageDateStart, a.Settings.StorageDateEnd)
+		if !ok {
+			a.Settings.StorageDateErr = locales.SettingsStorageDateInvalid()
+			a.Signals.Notify(kit.DomainSettings)
+			return
+		}
+		startMs, endMs = parsedStart, parsedEnd
 	}
 	a.Settings.StorageDateErr = ""
-	a.Settings.StorageRangeBusy = true
-	a.Signals.Notify(kit.DomainSettings)
-	store, update := a.RT.Data.Store, a.RT.Dispatch
-	go func() {
-		ids, err := store.PurgeBetweenIDs(context.Background(), startMs, endMs)
-		update(func() {
-			a.Settings.StorageRangeBusy = false
-			if err != nil {
-				a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(err.Error()), Type: "error"})
-				a.Signals.Notify(kit.DomainSettings)
-				return
-			}
-			a.host.CleanupDeletedSessions(ids)
-			if a.host.ForgetSessionScratchAsync != nil {
-				a.host.ForgetSessionScratchAsync(ids...)
-			}
-			if a.host.GarbageCollectMediaAsync != nil {
-				a.host.GarbageCollectMediaAsync()
-			}
-			if a.host.ReloadSessions != nil {
-				a.host.ReloadSessions()
-			}
-			a.refreshStorageInfo()
-			if len(ids) == 0 {
-				a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeRangeNone()})
-				return
-			}
-			a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeRangeDone(len(ids)), Type: "success"})
-		})
-	}()
+	a.executePurgeSessions(
+		&a.Settings.StorageRangeBusy,
+		false, 0, startMs, endMs,
+		locales.SettingsStoragePurgeRangeNone,
+		locales.SettingsStoragePurgeRangeDone,
+	)
 }

@@ -101,15 +101,8 @@ func buildAgentPlanLabels(m locales.Messages) agentplan.Labels {
 		DeleteStep:         m.PlanDraftDeleteStep(),
 		StepTitleLabel:     m.PlanDraftStepTitleLabel(),
 		InspectStep:        m.PlanDraftInspectStep(),
-		OpenDetail:         planDetailButtonLabel(m),
+		OpenDetail:         m.TodoPlanDetailButton(),
 	}
-}
-
-func planDetailButtonLabel(m locales.Messages) string {
-	if m.TodoPlanTitle() == "计划" {
-		return "详情"
-	}
-	return "Details"
 }
 
 func buildAgentPlanHooks(sid string, readModel func() (string, string), readReduced func() bool) agentplan.Hooks {

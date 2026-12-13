@@ -11,11 +11,15 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"unicode"
+
+	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
 	coremarket "plume/internal/core/commands/market"
 	"plume/internal/core/commands/skills"
+	"plume/internal/infra/locales"
 )
 
 func makeTinyPNG(t *testing.T) []byte {
@@ -131,5 +135,40 @@ func TestMarketOpsNotifiesSignalsAndDecodesIcons(t *testing.T) {
 	})
 	if !hasBmp || after <= before {
 		t.Fatalf("LoadLocalBundleIconsAsync 应解码位图并递增信号: hasBmp=%v rev=%d->%d", hasBmp, before, after)
+	}
+}
+
+func TestSyncAutoUpdateResultLocaleToast(t *testing.T) {
+	tt := ui.NewTester(func() {}, 10, 10)
+	defer tt.Close()
+	defer tt.SetLocale("")
+	sum := coremarket.UpdateAllSummary{
+		Updated: []coremarket.InstalledItem{{ID: "demo.ext", Name: "Demo"}},
+	}
+
+	tt.SetLocale("zh-Hans")
+	appZh := &state.App{}
+	SyncAutoUpdateResult(appZh, Deps{}, sum)
+	if len(appZh.PendingToasts) == 0 || appZh.PendingToasts[0].Title != locales.In("zh-Hans").ExtMarketUpdatedToast(1) {
+		t.Fatalf("中文态市场自动更新 Toast 不符：%+v", appZh.PendingToasts)
+	}
+
+	tt.SetLocale("en")
+	appEn := &state.App{}
+	SyncAutoUpdateResult(appEn, Deps{}, sum)
+	if len(appEn.PendingToasts) == 0 || appEn.PendingToasts[0].Title != locales.In("en").ExtMarketUpdatedToast(1) {
+		t.Fatalf("英文态市场自动更新 Toast 不符：%+v", appEn.PendingToasts)
+	}
+	for _, r := range appEn.PendingToasts[0].Title {
+		if unicode.Is(unicode.Han, r) {
+			t.Fatalf("英文态市场自动更新 Toast 残留中文字符: %q", appEn.PendingToasts[0].Title)
+		}
+	}
+
+	tt.SetLocale("zh-Hans")
+	appBack := &state.App{}
+	SyncAutoUpdateResult(appBack, Deps{}, sum)
+	if len(appBack.PendingToasts) == 0 || appBack.PendingToasts[0].Title != locales.In("zh-Hans").ExtMarketUpdatedToast(1) {
+		t.Fatalf("切回中文后市场自动更新 Toast 未恢复：%+v", appBack.PendingToasts)
 	}
 }

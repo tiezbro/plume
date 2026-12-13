@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,6 +19,7 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -544,4 +546,21 @@ func TestTodoCardIntegratedHooksChevronAndSwapStatus(t *testing.T) {
 		t.Fatalf("热切 ReduceMotion=on 后步骤列表与进度应保持可见，画面=%q", tt.Texts())
 	}
 	assertCleanReactive(t, tt)
+}
+
+func TestTodoPlanDetailButtonLocaleRoundTrip(t *testing.T) {
+	zh := locales.In("zh-Hans")
+	en := locales.In("en")
+	if got := buildAgentPlanLabels(zh).OpenDetail; got != zh.TodoPlanDetailButton() {
+		t.Fatalf("中文态计划详情按钮文案不符：got=%q want=%q", got, zh.TodoPlanDetailButton())
+	}
+	enLabel := buildAgentPlanLabels(en).OpenDetail
+	if enLabel != en.TodoPlanDetailButton() || enLabel == zh.TodoPlanDetailButton() {
+		t.Fatalf("英文态计划详情按钮文案不符：got=%q want=%q", enLabel, en.TodoPlanDetailButton())
+	}
+	for _, r := range enLabel {
+		if unicode.Is(unicode.Han, r) {
+			t.Fatalf("英文态计划详情按钮残留中文字符: %q", enLabel)
+		}
+	}
 }

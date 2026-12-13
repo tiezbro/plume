@@ -63,9 +63,21 @@ func (m *ChatGPTOAuthManager) AuthFilePath() string {
 	return filepath.Join(m.cfg.DataDir, chatGPTAuthFileName)
 }
 
-// Authorize 执行完整的 DCR + PKCE S256 + 环回回调授权流程。
+// ChatGPTAuthorizeOptions 控制单次 ChatGPT 订阅 OAuth 授权行为。
+type ChatGPTAuthorizeOptions struct {
+	// RotateHostID 为真时生成全新 AgentHostID 重新注册客户端，用于切换 ChatGPT 工作区。
+	RotateHostID bool
+}
+
+// Authorize 执行完整的 DCR + PKCE S256 + 环回回调授权流程（默认复用既有 AgentHostID）。
 // 若已有已登录账号（换号场景），在 stateMu 内读取最新盘面并先验证加密落盘新凭据与新 client_id，成功后才用旧 client_id 吊销最新旧 refresh_token。
 func (m *ChatGPTOAuthManager) Authorize(ctx context.Context) (ChatGPTAuthState, error) {
+	return m.AuthorizeWithOptions(ctx, ChatGPTAuthorizeOptions{})
+}
+
+// AuthorizeWithOptions 按指定选项执行 DCR + PKCE S256 + 环回回调授权流程；
+// 当 RotateHostID 为真时使用全新 AgentHostID 发起授权并在落盘成功后替换旧凭据，授权失败或取消时绝不破坏本地旧凭据。
+func (m *ChatGPTOAuthManager) AuthorizeWithOptions(ctx context.Context, opts ChatGPTAuthorizeOptions) (ChatGPTAuthState, error) {
 	if m.cfg.OpenBrowser == nil {
 		return ChatGPTAuthState{}, errors.New("oauth open browser callback is required")
 	}
@@ -77,7 +89,7 @@ func (m *ChatGPTOAuthManager) Authorize(ctx context.Context) (ChatGPTAuthState, 
 		return ChatGPTAuthState{}, loadErr
 	}
 	hostID := initPrev.AgentHostID
-	if hostID == "" {
+	if opts.RotateHostID || hostID == "" {
 		hostID = newAgentHostUUID()
 	}
 
@@ -188,7 +200,7 @@ func (m *ChatGPTOAuthManager) Authorize(ctx context.Context) (ChatGPTAuthState, 
 		m.stateMu.Unlock()
 		return ChatGPTAuthState{}, lerr
 	}
-	if latestPrev.AgentHostID != "" {
+	if !opts.RotateHostID && latestPrev.AgentHostID != "" {
 		hostID = latestPrev.AgentHostID
 	}
 	next := ChatGPTAuthState{

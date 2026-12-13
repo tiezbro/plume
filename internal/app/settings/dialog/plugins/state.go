@@ -26,12 +26,14 @@ type State struct {
 
 // Host 由 settings/dialog 注入的宿主能力契约，使本包保持零 *state.App 依赖并支持纯无头测试。
 type Host struct {
-	Reduced           bool
-	Catalog           func(m locales.Messages) []stateplugins.PluginOverview
-	SetEnabled        func(pluginID string, enabled bool) error
-	BuildSettingsBody func(pluginID string, m locales.Messages) bool
-	OnOpenDetail      func(pluginID string)
-	OnCloseDetail     func()
+	Reduced                  bool
+	Catalog                  func(m locales.Messages) []stateplugins.PluginOverview
+	SetEnabled               func(pluginID string, enabled bool) error
+	BuildSettingsBody        func(pluginID string, m locales.Messages) bool
+	OnOpenDetail             func(pluginID string)
+	OnCloseDetail            func()
+	MarketAutoUpdateEnabled  func() bool
+	OnToggleMarketAutoUpdate func(enabled bool)
 }
 
 // StateFor 惰性初始化并从 *any 槽位取回强类型 *State，避免 state 包反向依赖本包。

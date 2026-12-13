@@ -68,5 +68,37 @@ func TestProviderUIWidgetsSignalsClean(t *testing.T) {
 	if _, ok := tester.Find("401 unauthorized"); !ok {
 		t.Fatalf("应渲染失败横幅文案，texts=%v", tester.Texts())
 	}
+	if _, ok := tester.Find(m.ProviderChatGPTSwitchWorkspace()); !ok {
+		t.Fatalf("ChatGPT 订阅卡片应渲染切换工作区按钮，texts=%v", tester.Texts())
+	}
 	assertCleanProviderSignals(t, tester)
+
+	// 验证「切换工作区」按钮在 zh-Hans -> en -> zh-Hans 切换下正确更新且英文态无中文残留。
+	en := locales.In("en")
+	testerLocale := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		ui.DynamicOn(ui.Current().Locale, func(loc string) {
+			lm := locales.In(loc)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(16)).Children(func() {
+				setproviders.BuildReadOnlyProviderConnectionCard(a, host, prov, false, true, llm.ProviderTestResult{OK: true, LatencyMs: 42, Message: "ok"}, lm)
+			})
+		})
+	}, 960, 400)
+	defer testerLocale.SetLocale("")
+	testerLocale.SetLocale("zh-Hans")
+	testerLocale.Frame()
+	if !testerLocale.HasText(m.ProviderChatGPTSwitchWorkspace()) {
+		t.Fatalf("中文态应显示切换工作区按钮，texts=%v", testerLocale.Texts())
+	}
+	testerLocale.SetLocale("en")
+	testerLocale.Frame()
+	if !testerLocale.HasText(en.ProviderChatGPTSwitchWorkspace()) || testerLocale.HasText(m.ProviderChatGPTSwitchWorkspace()) {
+		t.Fatalf("英文态应切换为 %q 且不残留中文，texts=%v", en.ProviderChatGPTSwitchWorkspace(), testerLocale.Texts())
+	}
+	testerLocale.SetLocale("zh-Hans")
+	testerLocale.Frame()
+	if !testerLocale.HasText(m.ProviderChatGPTSwitchWorkspace()) {
+		t.Fatalf("切回中文后应恢复切换工作区按钮，texts=%v", testerLocale.Texts())
+	}
+	assertCleanProviderSignals(t, testerLocale)
 }

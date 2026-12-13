@@ -15,6 +15,8 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
+	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -42,6 +44,9 @@ type DetailCallbacks struct {
 	OnStopSteward         func()
 	OnOpenPluginSettings  func(pluginID string)
 	BuildInlineSettings   func() bool
+	PluginEnabled         func() (enabled bool, canToggle bool)
+	OnTogglePlugin        func(enabled bool) error
+	ServiceConflicts      func() []stateext.PluginServiceConflict
 }
 
 func (cb DetailCallbacks) activeOrigin() coremarket.PluginOrigin {
@@ -127,6 +132,7 @@ func BuildDetailView(
 			}, func() {
 				buildDetailInstalledBar(st, sig, entry, installMemo, cb)
 			})
+			buildDetailServiceConflictsSection(sig, cb)
 			if entry.Kind == coremarket.KindPlugin && detailHasManageSessions(entry, cb.ManageScope) {
 				buildDetailStewardSection(st, sig, entry, func() bool { return installMemo.Get().effectivelyInstalled }, cb)
 			}
@@ -378,6 +384,18 @@ func buildDetailInstalledBar(st *stateext.HubState, sig *HubSignals, entry corem
 		_ = sig.Rev.Get()
 		return cb.HasSettings && cb.BuildInlineSettings != nil && st.InlineSettingsOpen[entry.ID]
 	}
+	type detailToggleSnap struct {
+		enabled   bool
+		canToggle bool
+	}
+	toggleMemo := ui.NewMemo(func() detailToggleSnap {
+		_ = sig.Rev.Get()
+		if cb.PluginEnabled == nil || cb.OnTogglePlugin == nil {
+			return detailToggleSnap{}
+		}
+		on, ok := cb.PluginEnabled()
+		return detailToggleSnap{enabled: on, canToggle: ok}
+	})
 
 	ui.Column().Key("market-detail-manage-bar").Style(
 		style.Width(style.Fill), style.BorderWidth(1),
@@ -404,6 +422,35 @@ func buildDetailInstalledBar(st *stateext.HubState, sig *HubSignals, entry corem
 				style.TextColor(theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.Ink })),
 			)
 			ui.Spacer()
+			ui.Show(func() bool { return toggleMemo.Get().canToggle }, func() {
+				checked := ui.NewSignal(toggleMemo.Peek().enabled)
+				firstSync := true
+				ui.Watch(func() bool { return toggleMemo.Get().enabled }, func(on, _ bool) {
+					if firstSync {
+						firstSync = false
+						return
+					}
+					if checked.Peek() != on {
+						checked.Set(on)
+					}
+				})
+				ui.Row().Key("market-detail-enable-wrap").Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+					ui.Text(locales.ExtMarketDetailToggleLabel).Style(
+						style.FontSize(theme.FontCaption),
+						style.TextColor(theme.ColorOf(r, func(cur theme.Palette) style.Color { return cur.InkMuted })),
+					)
+					form.Switch("market-detail-enable-switch", locales.ExtMarketDetailToggleLabel, checked, func(on bool) {
+						st.ActionError = ""
+						if err := cb.OnTogglePlugin(on); err != nil {
+							checked.Set(!on)
+							st.ActionError = locales.SettingsPluginsToggleFailed(err.Error())
+							sig.SyncFromState()
+							return
+						}
+						sig.SyncFromState()
+					})
+				})
+			})
 			if cb.HasSettings && cb.BuildInlineSettings != nil {
 				action.Button(action.ButtonSpec{
 					Key: "market-detail-inline-settings",
@@ -450,6 +497,70 @@ func buildDetailInstalledBar(st *stateext.HubState, sig *HubSignals, entry corem
 			).Children(func() {
 				cb.BuildInlineSettings()
 			})
+		})
+	})
+}
+
+func serviceConflictsDigest(list []stateext.PluginServiceConflict) string {
+	if len(list) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, c := range list {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(c.Service)
+		b.WriteByte(':')
+		if c.IsWinner {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		b.WriteByte(':')
+		b.WriteString(c.WinnerPluginID)
+		b.WriteByte(':')
+		b.WriteString(strings.Join(c.Others, ","))
+	}
+	return b.String()
+}
+
+func buildDetailServiceConflictsSection(sig *HubSignals, cb DetailCallbacks) {
+	if cb.ServiceConflicts == nil {
+		return
+	}
+	ui.DynamicOn(func() string {
+		_ = sig.Rev.Get()
+		return serviceConflictsDigest(cb.ServiceConflicts())
+	}, func(digest string) {
+		if digest == "" {
+			return
+		}
+		conflicts := cb.ServiceConflicts()
+		if len(conflicts) == 0 {
+			return
+		}
+		ui.Column().Key("market-detail-service-conflicts").Style(style.Width(style.Fill), style.Gap(theme.Space8)).Children(func() {
+			for _, item := range conflicts {
+				svc := item.Service
+				winner := item.WinnerPluginID
+				others := strings.Join(item.Others, ", ")
+				if item.IsWinner {
+					feedback.Banner(feedback.BannerSpec{
+						Key:    "market-detail-conflict-" + svc,
+						Tone:   feedback.BannerInfo,
+						Icon:   icons.Info,
+						Detail: func() string { return locales.ExtMarketConflictWinner(svc, others) },
+					})
+					continue
+				}
+				feedback.Banner(feedback.BannerSpec{
+					Key:    "market-detail-conflict-" + svc,
+					Tone:   feedback.BannerWarning,
+					Icon:   icons.TriangleAlert,
+					Detail: func() string { return locales.ExtMarketConflictShadowed(svc, winner) },
+				})
+			}
 		})
 	})
 }

@@ -5,6 +5,7 @@ package skinstudio
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -21,7 +22,9 @@ import (
 
 type backdropCardSnap struct {
 	hasGlobal   bool
+	fileName    string
 	fileBase    string
+	thumbReady  bool
 	hasSkinBG   bool
 	grain       bool
 	fitIdx      int
@@ -53,7 +56,9 @@ func (a *view) buildSkinStudioBackdropCard() {
 			inChat:    a.Prefs.ChatBackgroundShowInChat(),
 		}
 		if hasGlobal {
+			snap.fileName = bg.File
 			snap.fileBase = filepath.Base(bg.File)
+			snap.thumbReady = a.globalBackdropThumbnail(bg.File) != nil
 			if background.NormalizeFit(background.FitMode(bg.Fit)) == background.FitTile {
 				snap.fitIdx = 1
 			}
@@ -98,13 +103,26 @@ func (a *view) buildSkinStudioBackdropCard() {
 		a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 	}
 	hasGlobalMemo := ui.NewMemo(func() bool { return snapMemo.Get().hasGlobal })
+	dragOverSig := ui.NewSignal(false)
+	type thumbKey struct {
+		file  string
+		ready bool
+	}
 
 	ui.Column().Key("skin-backdrop-card").Style(
 		s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.BorderWidth(1),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+			if dragOverSig.Get() {
+				return s.Of(s.Radius(cur.RCard), s.Background(cur.AccentDim), s.BorderColor(cur.Accent))
+			}
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.Line))
 		}),
-	).Children(func() {
+	).OnFileDragOver(func(over bool) {
+		dragOverSig.Set(over)
+	}).OnFileDrop(func(files []string) {
+		dragOverSig.Set(false)
+		a.applyDroppedGlobalBackgroundImage(files, locales.In(locales.ActiveLocale()))
+	}).Children(func() {
 		ui.Row().Key("skin-backdrop-head").Style(
 			s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8),
 		).Children(func() {
@@ -114,6 +132,30 @@ func (a *view) buildSkinStudioBackdropCard() {
 			)
 			ui.Spacer()
 			ui.Show(hasGlobalMemo, func() {
+				ui.DynamicOn(func() thumbKey {
+					cur := snapMemo.Get()
+					return thumbKey{file: cur.fileName, ready: cur.thumbReady}
+				}, func(k thumbKey) {
+					ui.Box().Key("skin-bg-thumb").Style(
+						s.Width(40), s.Height(26), s.Overflow(s.Clip), s.BorderWidth(1),
+						s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+						theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+							return s.Of(s.Radius(cur.RBtn), s.Background(cur.Elevated), s.BorderColor(cur.LineSoft))
+						}),
+					).Children(func() {
+						if k.ready {
+							if bmp := a.globalBackdropThumbnail(k.file); bmp != nil {
+								ui.Image(bmp).Fit(ui.Cover).
+									Key("skin-bg-thumb-img").
+									Role(ui.RoleImage).
+									Label(locales.BackdropCardTitle).
+									Style(s.Width(s.Fill), s.Height(s.Fill))
+								return
+							}
+						}
+						ui.Icon(icons.FileImage).Style(s.Width(13), s.Height(13), s.TextColor(inkFaint))
+					})
+				})
 				ui.Text(func() string { return snapMemo.Get().fileBase }).Style(
 					s.FontSize(theme.FontCaption), s.TextColor(inkFaint), s.SingleLine(true), s.MaxWidth(110),
 				)
@@ -133,6 +175,21 @@ func (a *view) buildSkinStudioBackdropCard() {
 					).Tooltip(locales.BackdropGrainDetail)
 					kit.SettingsSwitch("skin-bg-grain", locales.BackdropGrainLabel, grainSig, toggleGrain)
 				})
+			})
+		})
+
+		ui.Show(dragOverSig.Get, func() {
+			ui.Row().Key("skin-backdrop-drop-hint").Style(
+				s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center), s.Justify(s.Center),
+				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+					return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card.Alpha(0.75)))
+				}),
+			).Children(func() {
+				ui.Icon(icons.FileImage).Style(s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })), s.NoShrink(true))
+				ui.Text(locales.BackdropDropHint).Style(
+					s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
+					s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Accent })),
+				)
 			})
 		})
 
@@ -341,6 +398,51 @@ func (a *view) pickGlobalBackgroundImage(m locales.Messages) {
 			}
 			a.applyGlobalBackgroundFile(savedName)
 			a.PushToast(ui.Toast{Title: m.BackdropSavedToast(), Type: "success"})
+		})
+	}()
+}
+
+func pickFirstDroppedBackdropImage(paths []string) string {
+	for _, p := range paths {
+		switch strings.ToLower(filepath.Ext(strings.TrimSpace(p))) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			return p
+		}
+	}
+	return ""
+}
+
+func (a *view) applyDroppedGlobalBackgroundImage(paths []string, m locales.Messages) {
+	if len(paths) == 0 {
+		return
+	}
+	imgPath := pickFirstDroppedBackdropImage(paths)
+	if imgPath == "" {
+		a.PushToast(ui.Toast{Title: m.BackdropDropUnsupportedToast(), Type: "error"})
+		return
+	}
+	dataDir := a.DataDir
+	applyResult := func(savedName string, saveErr error) {
+		if saveErr != nil {
+			a.PushToast(ui.Toast{Title: m.BackdropUploadFailed(saveErr.Error()), Type: "error"})
+			return
+		}
+		a.applyGlobalBackgroundFile(savedName)
+		a.PushToast(ui.Toast{Title: m.BackdropSavedToast(), Type: "success"})
+	}
+	var update func(func())
+	if a.RT != nil {
+		update = a.RT.DispatchFn()
+	}
+	if update == nil {
+		savedName, saveErr := background.SaveGlobalImageFromFile(dataDir, imgPath)
+		applyResult(savedName, saveErr)
+		return
+	}
+	go func() {
+		savedName, saveErr := background.SaveGlobalImageFromFile(dataDir, imgPath)
+		update(func() {
+			applyResult(savedName, saveErr)
 		})
 	}()
 }

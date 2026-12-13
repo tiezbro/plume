@@ -146,6 +146,8 @@ type Preferences struct {
 	StartPane *StartPanePrefs `json:"startPane,omitempty"`
 	// Plugins 保存内置插件的启停状态与专属 JSON 设置。
 	Plugins map[string]PluginPref `json:"plugins,omitempty"`
+	// MarketAutoUpdate 控制是否开启插件市场空闲自动更新（缺省 nil 表示开启）。
+	MarketAutoUpdate *bool `json:"marketAutoUpdate,omitempty"`
 	// ChatSplitRatio 记住双会话分屏的左右宽度比例（默认 0.5，合法区间 [0.2, 0.8]）。
 	ChatSplitRatio float32 `json:"chatSplitRatio,omitempty"`
 	// Grain 控制全局微噪点磨砂质感（"" 关闭，"grain" 开启），与首页背景图解耦。
@@ -295,6 +297,11 @@ func (p Preferences) ResolvedProjectSortMode() string {
 	default:
 		return "created"
 	}
+}
+
+// MarketAutoUpdateEnabled 返回是否开启插件市场空闲自动更新（缺省开启）。
+func (p Preferences) MarketAutoUpdateEnabled() bool {
+	return p.MarketAutoUpdate == nil || *p.MarketAutoUpdate
 }
 
 func (p Preferences) ResolvedUpdateCheckHours() int {

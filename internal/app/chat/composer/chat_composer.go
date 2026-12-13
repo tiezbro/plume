@@ -53,7 +53,7 @@ func (pc paneComposer) scoped(name string) string {
 }
 func composerLivePlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane, cardW float32) string {
 	if running && (cp == nil || !cp.Child.SteerMode) && cardW > 0 && cardW < 460 {
-		return "正在生成…（Enter 插话 · Esc 停止）"
+		return m.ChatComposerPlaceholderSteerCompact()
 	}
 	return composerPlaceholderFor(m, running, cp)
 }

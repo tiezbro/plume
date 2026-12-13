@@ -81,6 +81,14 @@ type LocalPluginUploadState struct {
 	Preview    LocalPluginPreview
 }
 
+// PluginServiceConflict 描述已安装插件在跨插件命名服务裁决中的冲突展示信息。
+type PluginServiceConflict struct {
+	Service        string
+	WinnerPluginID string
+	IsWinner       bool
+	Others         []string
+}
+
 // InstalledPluginMeta 汇总已安装插件的运行时轨道、运行状态、会话观察/代管权限与配置能力元数据。
 type InstalledPluginMeta struct {
 	ID                string
@@ -95,6 +103,7 @@ type InstalledPluginMeta struct {
 	HasSettings       bool
 	HasInlineSettings bool
 	LocalTrustPending bool
+	ServiceConflicts  []PluginServiceConflict
 }
 
 // HubState 汇总「扩展 / 插件市场」中心页的全部交互与浮层状态。

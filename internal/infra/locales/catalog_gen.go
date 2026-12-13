@@ -44256,3 +44256,399 @@ func BrowserSettingsDefaultZoomDesc() string {
 func (msgs Messages) BrowserSettingsDefaultZoomDesc() string {
 	return Catalog.Format(msgs.locale, "browserSettingsDefaultZoomDesc", nil)
 }
+
+// SettingsPointerCursorTitle says "使用指针光标"
+// in the language the app shows.
+func SettingsPointerCursorTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPointerCursorTitle() })
+}
+
+// SettingsPointerCursorTitle says "使用指针光标"
+// in the language of msgs.
+func (msgs Messages) SettingsPointerCursorTitle() string {
+	return Catalog.Format(msgs.locale, "settingsPointerCursorTitle", nil)
+}
+
+// SettingsPointerCursorDetail says "悬停按钮与可交互控件时显示手型指针光标。"
+// in the language the app shows.
+func SettingsPointerCursorDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPointerCursorDetail() })
+}
+
+// SettingsPointerCursorDetail says "悬停按钮与可交互控件时显示手型指针光标。"
+// in the language of msgs.
+func (msgs Messages) SettingsPointerCursorDetail() string {
+	return Catalog.Format(msgs.locale, "settingsPointerCursorDetail", nil)
+}
+
+// SettingsInlineCodeBorderTitle says "行内代码描边"
+// in the language the app shows.
+func SettingsInlineCodeBorderTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsInlineCodeBorderTitle() })
+}
+
+// SettingsInlineCodeBorderTitle says "行内代码描边"
+// in the language of msgs.
+func (msgs Messages) SettingsInlineCodeBorderTitle() string {
+	return Catalog.Format(msgs.locale, "settingsInlineCodeBorderTitle", nil)
+}
+
+// SettingsInlineCodeBorderDetail says "为行内代码标签显示细描边，增强与正文的边界区分。"
+// in the language the app shows.
+func SettingsInlineCodeBorderDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsInlineCodeBorderDetail() })
+}
+
+// SettingsInlineCodeBorderDetail says "为行内代码标签显示细描边，增强与正文的边界区分。"
+// in the language of msgs.
+func (msgs Messages) SettingsInlineCodeBorderDetail() string {
+	return Catalog.Format(msgs.locale, "settingsInlineCodeBorderDetail", nil)
+}
+
+// SettingsCodeLetterSpacingTitle says "代码字距"
+// in the language the app shows.
+func SettingsCodeLetterSpacingTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCodeLetterSpacingTitle() })
+}
+
+// SettingsCodeLetterSpacingTitle says "代码字距"
+// in the language of msgs.
+func (msgs Messages) SettingsCodeLetterSpacingTitle() string {
+	return Catalog.Format(msgs.locale, "settingsCodeLetterSpacingTitle", nil)
+}
+
+// SettingsCodeLetterSpacingDetail says "调整代码块与编辑器的字符间距（单位 em，范围 -0.05 至 0.20）。"
+// in the language the app shows.
+func SettingsCodeLetterSpacingDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsCodeLetterSpacingDetail() })
+}
+
+// SettingsCodeLetterSpacingDetail says "调整代码块与编辑器的字符间距（单位 em，范围 -0.05 至 0.20）。"
+// in the language of msgs.
+func (msgs Messages) SettingsCodeLetterSpacingDetail() string {
+	return Catalog.Format(msgs.locale, "settingsCodeLetterSpacingDetail", nil)
+}
+
+// ChatComposerPlaceholderSteerCompact says "正在生成…（Enter 插话 · Esc 停止）"
+// in the language the app shows.
+func ChatComposerPlaceholderSteerCompact() string {
+	return i18n.Say(func(l string) string { return In(l).ChatComposerPlaceholderSteerCompact() })
+}
+
+// ChatComposerPlaceholderSteerCompact says "正在生成…（Enter 插话 · Esc 停止）"
+// in the language of msgs.
+func (msgs Messages) ChatComposerPlaceholderSteerCompact() string {
+	return Catalog.Format(msgs.locale, "chatComposerPlaceholderSteerCompact", nil)
+}
+
+// ChatComposerPlaceholderSteerFull says "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）"
+// in the language the app shows.
+func ChatComposerPlaceholderSteerFull() string {
+	return i18n.Say(func(l string) string { return In(l).ChatComposerPlaceholderSteerFull() })
+}
+
+// ChatComposerPlaceholderSteerFull says "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）"
+// in the language of msgs.
+func (msgs Messages) ChatComposerPlaceholderSteerFull() string {
+	return Catalog.Format(msgs.locale, "chatComposerPlaceholderSteerFull", nil)
+}
+
+// SettingsStoragePurgePreviewLoading says "正在统计待清理会话数量…"
+// in the language the app shows.
+func SettingsStoragePurgePreviewLoading() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStoragePurgePreviewLoading() })
+}
+
+// SettingsStoragePurgePreviewLoading says "正在统计待清理会话数量…"
+// in the language of msgs.
+func (msgs Messages) SettingsStoragePurgePreviewLoading() string {
+	return Catalog.Format(msgs.locale, "settingsStoragePurgePreviewLoading", nil)
+}
+
+// SettingsStoragePurgePreviewEmpty says "当前范围内没有可清理的顶层会话。"
+// in the language the app shows.
+func SettingsStoragePurgePreviewEmpty() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStoragePurgePreviewEmpty() })
+}
+
+// SettingsStoragePurgePreviewEmpty says "当前范围内没有可清理的顶层会话。"
+// in the language of msgs.
+func (msgs Messages) SettingsStoragePurgePreviewEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsStoragePurgePreviewEmpty", nil)
+}
+
+// SettingsStoragePurgePreviewCounts says "预计清理 {roots} 个顶层会话。"
+// in the language the app shows.
+func SettingsStoragePurgePreviewCounts(roots int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStoragePurgePreviewCounts(roots) })
+}
+
+// SettingsStoragePurgePreviewCounts says "预计清理 {roots} 个顶层会话。"
+// in the language of msgs.
+func (msgs Messages) SettingsStoragePurgePreviewCounts(roots int) string {
+	return Catalog.Format(msgs.locale, "settingsStoragePurgePreviewCounts", map[string]any{"roots": roots})
+}
+
+// SettingsStoragePurgePreviewCountsWithChildren says "预计清理 {roots} 个顶层会话（连带 {children} 个子会话）。"
+// in the language the app shows.
+func SettingsStoragePurgePreviewCountsWithChildren(roots int, children int) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStoragePurgePreviewCountsWithChildren(roots, children) })
+}
+
+// SettingsStoragePurgePreviewCountsWithChildren says "预计清理 {roots} 个顶层会话（连带 {children} 个子会话）。"
+// in the language of msgs.
+func (msgs Messages) SettingsStoragePurgePreviewCountsWithChildren(roots int, children int) string {
+	return Catalog.Format(msgs.locale, "settingsStoragePurgePreviewCountsWithChildren", map[string]any{"roots": roots, "children": children})
+}
+
+// SettingsStoragePurgePreviewFailed says "统计待清理数量失败：{reason}"
+// in the language the app shows.
+func SettingsStoragePurgePreviewFailed(reason string) string {
+	return i18n.Say(func(l string) string { return In(l).SettingsStoragePurgePreviewFailed(reason) })
+}
+
+// SettingsStoragePurgePreviewFailed says "统计待清理数量失败：{reason}"
+// in the language of msgs.
+func (msgs Messages) SettingsStoragePurgePreviewFailed(reason string) string {
+	return Catalog.Format(msgs.locale, "settingsStoragePurgePreviewFailed", map[string]any{"reason": reason})
+}
+
+// ProviderChatGPTSwitchWorkspace says "切换工作区"
+// in the language the app shows.
+func ProviderChatGPTSwitchWorkspace() string {
+	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTSwitchWorkspace() })
+}
+
+// ProviderChatGPTSwitchWorkspace says "切换工作区"
+// in the language of msgs.
+func (msgs Messages) ProviderChatGPTSwitchWorkspace() string {
+	return Catalog.Format(msgs.locale, "providerChatGPTSwitchWorkspace", nil)
+}
+
+// ProviderChatGPTSwitchWorkspaceTooltip says "生成全新客户端注册身份重新授权，用于切换到其他 ChatGPT 工作区"
+// in the language the app shows.
+func ProviderChatGPTSwitchWorkspaceTooltip() string {
+	return i18n.Say(func(l string) string { return In(l).ProviderChatGPTSwitchWorkspaceTooltip() })
+}
+
+// ProviderChatGPTSwitchWorkspaceTooltip says "生成全新客户端注册身份重新授权，用于切换到其他 ChatGPT 工作区"
+// in the language of msgs.
+func (msgs Messages) ProviderChatGPTSwitchWorkspaceTooltip() string {
+	return Catalog.Format(msgs.locale, "providerChatGPTSwitchWorkspaceTooltip", nil)
+}
+
+// ResumeIncompleteTodos says "计划还有 {count} 项未完成"
+// in the language the app shows.
+func ResumeIncompleteTodos(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ResumeIncompleteTodos(count) })
+}
+
+// ResumeIncompleteTodos says "计划还有 {count} 项未完成"
+// in the language of msgs.
+func (msgs Messages) ResumeIncompleteTodos(count int) string {
+	return Catalog.Format(msgs.locale, "resumeIncompleteTodos", map[string]any{"count": count})
+}
+
+// TodoPlanDetailButton says "详情"
+// in the language the app shows.
+func TodoPlanDetailButton() string {
+	return i18n.Say(func(l string) string { return In(l).TodoPlanDetailButton() })
+}
+
+// TodoPlanDetailButton says "详情"
+// in the language of msgs.
+func (msgs Messages) TodoPlanDetailButton() string {
+	return Catalog.Format(msgs.locale, "todoPlanDetailButton", nil)
+}
+
+// UsageCacheReadShare says "缓存读取"
+// in the language the app shows.
+func UsageCacheReadShare() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCacheReadShare() })
+}
+
+// UsageCacheReadShare says "缓存读取"
+// in the language of msgs.
+func (msgs Messages) UsageCacheReadShare() string {
+	return Catalog.Format(msgs.locale, "usageCacheReadShare", nil)
+}
+
+// UsageCacheWriteShare says "缓存写入"
+// in the language the app shows.
+func UsageCacheWriteShare() string {
+	return i18n.Say(func(l string) string { return In(l).UsageCacheWriteShare() })
+}
+
+// UsageCacheWriteShare says "缓存写入"
+// in the language of msgs.
+func (msgs Messages) UsageCacheWriteShare() string {
+	return Catalog.Format(msgs.locale, "usageCacheWriteShare", nil)
+}
+
+// UsageUncachedInputShare says "未缓存"
+// in the language the app shows.
+func UsageUncachedInputShare() string {
+	return i18n.Say(func(l string) string { return In(l).UsageUncachedInputShare() })
+}
+
+// UsageUncachedInputShare says "未缓存"
+// in the language of msgs.
+func (msgs Messages) UsageUncachedInputShare() string {
+	return Catalog.Format(msgs.locale, "usageUncachedInputShare", nil)
+}
+
+// DiagOpenInBrowser says "在浏览器中打开"
+// in the language the app shows.
+func DiagOpenInBrowser() string {
+	return i18n.Say(func(l string) string { return In(l).DiagOpenInBrowser() })
+}
+
+// DiagOpenInBrowser says "在浏览器中打开"
+// in the language of msgs.
+func (msgs Messages) DiagOpenInBrowser() string {
+	return Catalog.Format(msgs.locale, "diagOpenInBrowser", nil)
+}
+
+// DiagOpenInEditor says "用编辑器打开"
+// in the language the app shows.
+func DiagOpenInEditor() string {
+	return i18n.Say(func(l string) string { return In(l).DiagOpenInEditor() })
+}
+
+// DiagOpenInEditor says "用编辑器打开"
+// in the language of msgs.
+func (msgs Messages) DiagOpenInEditor() string {
+	return Catalog.Format(msgs.locale, "diagOpenInEditor", nil)
+}
+
+// DiagExportTraceTitle says "导出调用轨迹"
+// in the language the app shows.
+func DiagExportTraceTitle() string {
+	return i18n.Say(func(l string) string { return In(l).DiagExportTraceTitle() })
+}
+
+// DiagExportTraceTitle says "导出调用轨迹"
+// in the language of msgs.
+func (msgs Messages) DiagExportTraceTitle() string {
+	return Catalog.Format(msgs.locale, "diagExportTraceTitle", nil)
+}
+
+// ExtMarketUpdatedToast says "已更新 {count} 项扩展"
+// in the language the app shows.
+func ExtMarketUpdatedToast(count int) string {
+	return i18n.Say(func(l string) string { return In(l).ExtMarketUpdatedToast(count) })
+}
+
+// ExtMarketUpdatedToast says "已更新 {count} 项扩展"
+// in the language of msgs.
+func (msgs Messages) ExtMarketUpdatedToast(count int) string {
+	return Catalog.Format(msgs.locale, "extMarketUpdatedToast", map[string]any{"count": count})
+}
+
+// SettingsPluginsAutoUpdateTitle says "自动更新外部扩展"
+// in the language the app shows.
+func SettingsPluginsAutoUpdateTitle() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsAutoUpdateTitle() })
+}
+
+// SettingsPluginsAutoUpdateTitle says "自动更新外部扩展"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsAutoUpdateTitle() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsAutoUpdateTitle", nil)
+}
+
+// SettingsPluginsAutoUpdateDetail says "应用空闲时每 30 分钟自动检查并更新市场扩展，忙时按分钟等待空闲后补更。"
+// in the language the app shows.
+func SettingsPluginsAutoUpdateDetail() string {
+	return i18n.Say(func(l string) string { return In(l).SettingsPluginsAutoUpdateDetail() })
+}
+
+// SettingsPluginsAutoUpdateDetail says "应用空闲时每 30 分钟自动检查并更新市场扩展，忙时按分钟等待空闲后补更。"
+// in the language of msgs.
+func (msgs Messages) SettingsPluginsAutoUpdateDetail() string {
+	return Catalog.Format(msgs.locale, "settingsPluginsAutoUpdateDetail", nil)
+}
+
+// ExtMarketDetailToggleLabel says "启用插件"
+// in the language the app shows.
+func ExtMarketDetailToggleLabel() string {
+	return i18n.Say(func(l string) string { return In(l).ExtMarketDetailToggleLabel() })
+}
+
+// ExtMarketDetailToggleLabel says "启用插件"
+// in the language of msgs.
+func (msgs Messages) ExtMarketDetailToggleLabel() string {
+	return Catalog.Format(msgs.locale, "extMarketDetailToggleLabel", nil)
+}
+
+// ExtMarketConflictShadowed says "服务「{service}」当前由 {winner} 提供，本插件声明已被覆盖。"
+// in the language the app shows.
+//
+// Plugin detail banner when another plugin wins the same named service.
+func ExtMarketConflictShadowed(service string, winner string) string {
+	return i18n.Say(func(l string) string { return In(l).ExtMarketConflictShadowed(service, winner) })
+}
+
+// ExtMarketConflictShadowed says "服务「{service}」当前由 {winner} 提供，本插件声明已被覆盖。"
+// in the language of msgs.
+//
+// Plugin detail banner when another plugin wins the same named service.
+func (msgs Messages) ExtMarketConflictShadowed(service string, winner string) string {
+	return Catalog.Format(msgs.locale, "extMarketConflictShadowed", map[string]any{"service": service, "winner": winner})
+}
+
+// ExtMarketConflictWinner says "服务「{service}」存在同名冲突，当前由本插件生效（覆盖 {others}）。"
+// in the language the app shows.
+//
+// Plugin detail banner when this plugin wins a named service conflict.
+func ExtMarketConflictWinner(service string, others string) string {
+	return i18n.Say(func(l string) string { return In(l).ExtMarketConflictWinner(service, others) })
+}
+
+// ExtMarketConflictWinner says "服务「{service}」存在同名冲突，当前由本插件生效（覆盖 {others}）。"
+// in the language of msgs.
+//
+// Plugin detail banner when this plugin wins a named service conflict.
+func (msgs Messages) ExtMarketConflictWinner(service string, others string) string {
+	return Catalog.Format(msgs.locale, "extMarketConflictWinner", map[string]any{"service": service, "others": others})
+}
+
+// BuiltinPluginsInitFailedToast says "部分内置插件加载失败，请在「设置 › 插件」查看详情：{reason}"
+// in the language the app shows.
+//
+// Startup error toast when built-in plugins fail to initialize.
+func BuiltinPluginsInitFailedToast(reason string) string {
+	return i18n.Say(func(l string) string { return In(l).BuiltinPluginsInitFailedToast(reason) })
+}
+
+// BuiltinPluginsInitFailedToast says "部分内置插件加载失败，请在「设置 › 插件」查看详情：{reason}"
+// in the language of msgs.
+//
+// Startup error toast when built-in plugins fail to initialize.
+func (msgs Messages) BuiltinPluginsInitFailedToast(reason string) string {
+	return Catalog.Format(msgs.locale, "builtinPluginsInitFailedToast", map[string]any{"reason": reason})
+}
+
+// BackdropDropHint says "松开即可设为首页背景"
+// in the language the app shows.
+func BackdropDropHint() string {
+	return i18n.Say(func(l string) string { return In(l).BackdropDropHint() })
+}
+
+// BackdropDropHint says "松开即可设为首页背景"
+// in the language of msgs.
+func (msgs Messages) BackdropDropHint() string {
+	return Catalog.Format(msgs.locale, "backdropDropHint", nil)
+}
+
+// BackdropDropUnsupportedToast says "仅支持 PNG、JPG、GIF 或 WebP 图片文件"
+// in the language the app shows.
+func BackdropDropUnsupportedToast() string {
+	return i18n.Say(func(l string) string { return In(l).BackdropDropUnsupportedToast() })
+}
+
+// BackdropDropUnsupportedToast says "仅支持 PNG、JPG、GIF 或 WebP 图片文件"
+// in the language of msgs.
+func (msgs Messages) BackdropDropUnsupportedToast() string {
+	return Catalog.Format(msgs.locale, "backdropDropUnsupportedToast", nil)
+}

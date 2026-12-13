@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -12,12 +13,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	stateext "plume/internal/app/state/extensions"
 	coremarket "plume/internal/core/commands/market"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/tokens/theme"
 )
@@ -831,6 +834,117 @@ func TestPluginSourceCardOnOpenDetailAndUninstallCallbacks(t *testing.T) {
 	}
 	if len(uninstalledIDs) != 1 || uninstalledIDs[0] != "vendor.localone" {
 		t.Fatalf("来源卡片卸载回调不符合预期：%v", uninstalledIDs)
+	}
+	assertCleanMarketSignals(t, tester)
+}
+
+func TestDetailViewEnableToggleAndServiceConflicts(t *testing.T) {
+	p := testMarketPalette()
+	var hub stateext.HubState
+	hub.EnsureInit()
+	entry := coremarket.Entry{
+		ID: "vendor.beta", Kind: coremarket.KindPlugin, Name: "Beta Plugin",
+		Description: "验证详情页启停开关与命名服务冲突横幅", Version: "1.0.0",
+		Runtime: coremarket.RuntimeNode, ProtocolVersion: coremarket.ProtocolVersionV2,
+	}
+	hub.Market.Catalog = coremarket.CatalogSnapshot{
+		Entries: []coremarket.Entry{entry},
+		Installed: map[string]coremarket.InstalledItem{
+			"vendor.beta": {ID: "vendor.beta", Kind: coremarket.KindPlugin, Version: "1.0.0", Dir: "/tmp/plugins/vendor.beta"},
+		},
+		Loaded: true,
+	}
+
+	enabled := true
+	var toggleErr error
+	var toggleCalls []bool
+	conflicts := []stateext.PluginServiceConflict{
+		{Service: "svc.shared", WinnerPluginID: "vendor.alpha", IsWinner: false, Others: []string{"vendor.alpha"}},
+		{Service: "svc.owned", WinnerPluginID: "vendor.beta", IsWinner: true, Others: []string{"vendor.gamma"}},
+	}
+
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
+			BuildDetailView(&hub, entry, "", false, "", "", DetailCallbacks{
+				PluginDir: "/tmp/plugins/vendor.beta",
+				ActiveOrigin: func() coremarket.PluginOrigin {
+					return coremarket.OriginMarket
+				},
+				PluginEnabled: func() (bool, bool) {
+					return enabled, true
+				},
+				OnTogglePlugin: func(on bool) error {
+					toggleCalls = append(toggleCalls, on)
+					if toggleErr != nil {
+						return toggleErr
+					}
+					enabled = on
+					if !on {
+						conflicts = nil
+					}
+					return nil
+				},
+				ServiceConflicts: func() []stateext.PluginServiceConflict {
+					return conflicts
+				},
+			})
+		})
+	}, 960, 720)
+	tester.SetLocale("zh-Hans")
+	defer tester.SetLocale("")
+	tester.Frame()
+
+	// 1. 应同时展示被覆盖与胜出两条冲突横幅，并支持 zh-Hans -> en -> zh-Hans 实时切换且英文态无中文残留。
+	if !tester.HasText("svc.shared") || !tester.HasText("vendor.alpha") {
+		t.Fatalf("应展示被覆盖服务冲突横幅，texts=%v", tester.Texts())
+	}
+	if !tester.HasText("svc.owned") || !tester.HasText("vendor.gamma") {
+		t.Fatalf("应展示胜出服务冲突横幅，texts=%v", tester.Texts())
+	}
+	en := locales.In("en")
+	tester.SetLocale("en")
+	tester.Frame()
+	if !tester.HasText(en.ExtMarketDetailToggleLabel()) ||
+		!tester.HasText(en.ExtMarketConflictShadowed("svc.shared", "vendor.alpha")) ||
+		!tester.HasText(en.ExtMarketConflictWinner("svc.owned", "vendor.gamma")) {
+		t.Fatalf("英文态详情页启停开关或冲突横幅文案不符，texts=%v", tester.Texts())
+	}
+	for _, txt := range []string{
+		en.ExtMarketDetailToggleLabel(),
+		en.ExtMarketConflictShadowed("svc.shared", "vendor.alpha"),
+		en.ExtMarketConflictWinner("svc.owned", "vendor.gamma"),
+	} {
+		for _, r := range txt {
+			if unicode.Is(unicode.Han, r) {
+				t.Fatalf("英文态详情页词条残留中文: %q", txt)
+			}
+		}
+	}
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+
+	// 2. 启停回调报错时应自动回滚开关并写入 ActionError。
+	toggleErr = errors.New("sandbox busy")
+	if err := tester.Click("启用插件"); err != nil {
+		t.Fatalf("点击详情页启用开关失败：%v", err)
+	}
+	tester.Frame()
+	if !enabled || hub.ActionError == "" {
+		t.Fatalf("启停失败应回滚状态并记录错误：enabled=%v err=%q", enabled, hub.ActionError)
+	}
+
+	// 3. 正常停用后开关关闭，且关联冲突横幅实时消失。
+	toggleErr = nil
+	if err := tester.Click("启用插件"); err != nil {
+		t.Fatalf("再次点击详情页启用开关失败：%v", err)
+	}
+	tester.Frame()
+	if enabled || hub.ActionError != "" || len(toggleCalls) != 2 {
+		t.Fatalf("停用插件结果异常：enabled=%v err=%q calls=%v", enabled, hub.ActionError, toggleCalls)
+	}
+	if tester.HasText("svc.shared") || tester.HasText("svc.owned") {
+		t.Fatalf("冲突消除后横幅应同步消失，texts=%v", tester.Texts())
 	}
 	assertCleanMarketSignals(t, tester)
 }

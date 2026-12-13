@@ -8959,5 +8959,105 @@
   "browserViewportCustom": "自定义尺寸",
   "browserViewportApply": "应用",
   "browserSettingsDefaultZoom": "默认缩放比例",
-  "browserSettingsDefaultZoomDesc": "新建内置浏览器标签页时采用的初始缩放比例"
+  "browserSettingsDefaultZoomDesc": "新建内置浏览器标签页时采用的初始缩放比例",
+  "settingsPointerCursorTitle": "使用指针光标",
+  "settingsPointerCursorDetail": "悬停按钮与可交互控件时显示手型指针光标。",
+  "settingsInlineCodeBorderTitle": "行内代码描边",
+  "settingsInlineCodeBorderDetail": "为行内代码标签显示细描边，增强与正文的边界区分。",
+  "settingsCodeLetterSpacingTitle": "代码字距",
+  "settingsCodeLetterSpacingDetail": "调整代码块与编辑器的字符间距（单位 em，范围 -0.05 至 0.20）。",
+  "chatComposerPlaceholderSteerCompact": "正在生成…（Enter 插话 · Esc 停止）",
+  "chatComposerPlaceholderSteerFull": "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）",
+  "settingsStoragePurgePreviewLoading": "正在统计待清理会话数量…",
+  "settingsStoragePurgePreviewEmpty": "当前范围内没有可清理的顶层会话。",
+  "settingsStoragePurgePreviewCounts": "预计清理 {roots} 个顶层会话。",
+  "@settingsStoragePurgePreviewCounts": {
+    "placeholders": {
+      "roots": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsStoragePurgePreviewCountsWithChildren": "预计清理 {roots} 个顶层会话（连带 {children} 个子会话）。",
+  "@settingsStoragePurgePreviewCountsWithChildren": {
+    "placeholders": {
+      "roots": {
+        "type": "int"
+      },
+      "children": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsStoragePurgePreviewFailed": "统计待清理数量失败：{reason}",
+  "@settingsStoragePurgePreviewFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "providerChatGPTSwitchWorkspace": "切换工作区",
+  "providerChatGPTSwitchWorkspaceTooltip": "生成全新客户端注册身份重新授权，用于切换到其他 ChatGPT 工作区",
+  "resumeIncompleteTodos": "计划还有 {count} 项未完成",
+  "@resumeIncompleteTodos": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "todoPlanDetailButton": "详情",
+  "usageCacheReadShare": "缓存读取",
+  "usageCacheWriteShare": "缓存写入",
+  "usageUncachedInputShare": "未缓存",
+  "diagOpenInBrowser": "在浏览器中打开",
+  "diagOpenInEditor": "用编辑器打开",
+  "diagExportTraceTitle": "导出调用轨迹",
+  "extMarketUpdatedToast": "已更新 {count} 项扩展",
+  "@extMarketUpdatedToast": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsPluginsAutoUpdateTitle": "自动更新外部扩展",
+  "settingsPluginsAutoUpdateDetail": "应用空闲时每 30 分钟自动检查并更新市场扩展，忙时按分钟等待空闲后补更。",
+  "extMarketDetailToggleLabel": "启用插件",
+  "extMarketConflictShadowed": "服务「{service}」当前由 {winner} 提供，本插件声明已被覆盖。",
+  "@extMarketConflictShadowed": {
+    "description": "Plugin detail banner when another plugin wins the same named service.",
+    "placeholders": {
+      "service": {
+        "type": "String"
+      },
+      "winner": {
+        "type": "String"
+      }
+    }
+  },
+  "extMarketConflictWinner": "服务「{service}」存在同名冲突，当前由本插件生效（覆盖 {others}）。",
+  "@extMarketConflictWinner": {
+    "description": "Plugin detail banner when this plugin wins a named service conflict.",
+    "placeholders": {
+      "service": {
+        "type": "String"
+      },
+      "others": {
+        "type": "String"
+      }
+    }
+  },
+  "builtinPluginsInitFailedToast": "部分内置插件加载失败，请在「设置 › 插件」查看详情：{reason}",
+  "@builtinPluginsInitFailedToast": {
+    "description": "Startup error toast when built-in plugins fail to initialize.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "backdropDropHint": "松开即可设为首页背景",
+  "backdropDropUnsupportedToast": "仅支持 PNG、JPG、GIF 或 WebP 图片文件"
 }

@@ -3,9 +3,11 @@ package usage
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -83,10 +85,14 @@ func TestUsageSettingsPageHeadlessRenderAndInteractions(t *testing.T) {
 		tester.SetLocale("zh-Hans")
 		tester.Frame()
 		tester.Frame()
-		for _, want := range []string{"有效 Token", "≥ $0.25", "用量趋势", "Token 构成", "耗时构成", "缓存未命中分析", "年度活动热力图"} {
+		for _, want := range []string{"有效 Token", "≥ $0.25", "用量趋势", "Token 构成", "缓存读取", "缓存写入", "未缓存", "耗时构成", "缓存未命中分析", "年度活动热力图"} {
 			if !tester.HasText(want) {
 				t.Fatalf("darkMix=%.1f 缺少文案 %q，实际文本=%v", mix, want, tester.Texts())
 			}
+		}
+		// 堆叠柱状图图例在 Tokens 维度下必须携带百分比占比（claude-4: 1900/2900=65.5%，gpt-5: 1000/2900=34.5%）。
+		if !tester.HasText("65.5%") || !tester.HasText("34.5%") {
+			t.Fatalf("darkMix=%.1f 堆叠图例缺少百分比占比，实际文本=%v", mix, tester.Texts())
 		}
 		assertCleanReactive(t, tester)
 	}
@@ -132,7 +138,63 @@ func TestUsageSettingsPageHeadlessRenderAndInteractions(t *testing.T) {
 	}
 	assertCleanReactive(t, tester)
 
-	// 3. 停用后不再渲染页面内容。
+	// 3. 验证英文态全量文案与三路缓存占比徽标，以及切换至 MetricSpeed 时堆叠图例不展示百分比。
+	en := locales.In("en")
+	testerEn := ui.NewTester(func() {
+		pal := theme.Compute(false, theme.AccentBlue, 0.6)
+		pal.Reduced = true
+		plug.BuildSettingsBody(en)
+		plug.BuildSettingsOverlays(en)
+	}, 920, 1400)
+	testerEn.SetLocale("en")
+	defer testerEn.SetLocale("")
+	// 恢复全部区间与供应商（取消上一步 RangeCustom 与 anthropic 过滤），便于验证双模型堆叠占比与 Speed 切换。
+	plug.filter.Range = domain.RangeAll
+	plug.rangeIdx = 3
+	plug.filter.Provider = ""
+	plug.filter.Metric = domain.MetricTokens
+	plug.metricIdx = 0
+	plug.recomputeReport()
+	testerEn.Frame()
+	testerEn.Frame()
+	for _, want := range []string{en.UsageStackedTitle(), en.UsageTokenPartsTitle(), en.UsageCacheReadShare(), en.UsageCacheWriteShare(), en.UsageUncachedInputShare(), "65.5%", "34.5%"} {
+		if !testerEn.HasText(want) {
+			t.Fatalf("英文态缺少预期文案 %q，texts=%v", want, testerEn.Texts())
+		}
+	}
+	for _, txt := range testerEn.Texts() {
+		for _, r := range txt {
+			if unicode.Is(unicode.Han, r) {
+				t.Fatalf("英文态用量页残留中文文本 %q", txt)
+			}
+		}
+	}
+	// 点击切换至速度指标（Speed），堆叠图例必须仅展示 t/s 速率，不得出现百分比后缀。
+	if err := testerEn.Click(en.UsageMetricSpeed()); err != nil {
+		t.Fatalf("点击切换速度指标失败: %v", err)
+	}
+	testerEn.Frame()
+	testerEn.Frame()
+	if plug.filter.Metric != domain.MetricSpeed {
+		t.Fatalf("点击速度分段后 Metric 应切为 MetricSpeed，got=%q", plug.filter.Metric)
+	}
+	foundSpeedLegend := false
+	for _, txt := range testerEn.Texts() {
+		if strings.Contains(txt, "t/s") {
+			if txt != "0 t/s" {
+				foundSpeedLegend = true
+			}
+			if strings.Contains(txt, "%") {
+				t.Fatalf("MetricSpeed 图例不得包含百分比占比: %q", txt)
+			}
+		}
+	}
+	if !foundSpeedLegend {
+		t.Fatalf("切换至 MetricSpeed 后未找到非零 t/s 堆叠图例文本: %v", testerEn.Texts())
+	}
+	assertCleanReactive(t, testerEn)
+
+	// 4. 停用后不再渲染页面内容。
 	if err := plug.Deactivate(context.Background()); err != nil {
 		t.Fatal(err)
 	}

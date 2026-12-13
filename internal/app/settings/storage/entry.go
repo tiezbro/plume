@@ -69,7 +69,7 @@ func DeleteAllArchivedSessions(a *state.App, h *Host) {
 
 // PurgeSessionsInDateRange 按已选日期区间执行会话清理。
 func PurgeSessionsInDateRange(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).purgeSessionsInDateRange()
+	(&view{App: a, host: h.orEmpty()}).purgeSessionsInDateRange(0, 0)
 }
 
 // RefreshStorageInfo 异步刷新本地数据库存储统计信息。

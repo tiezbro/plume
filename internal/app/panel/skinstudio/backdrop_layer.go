@@ -216,6 +216,25 @@ func readSafeGlobalBackdropFile(dataDir, filePath string) ([]byte, error) {
 	return raw, nil
 }
 
+// globalBackdropThumbnail 复用离屏缓存返回全局背景缩略位图，未命中时安全触发解码。
+func (a *view) globalBackdropThumbnail(fileName string) *ui.Bitmap {
+	if a == nil || a.host == nil || !background.IsValidFileName(fileName) {
+		return nil
+	}
+	cacheKey := "global:" + fileName
+	rt := a.host.ensureBackdropRuntime()
+	if _, bmp, _, _, ok := rt.cache.Lookup(cacheKey, backdrop.EffectNone); ok {
+		return bmp
+	}
+	eff := background.EffectiveLayer{
+		CacheKey: cacheKey,
+		FilePath: filepath.Join(background.Dir(a.DataDir), fileName),
+		Effect:   background.EffectNone,
+	}
+	_, bmp := a.loadBackdropResource(rt, eff, backdrop.EffectNone)
+	return bmp
+}
+
 func (a *view) loadBackdropResource(rt *backdropRuntime, eff background.EffectiveLayer, engineEff backdrop.Effect) (ui.ImageSource, *ui.Bitmap) {
 	entryKey := backdrop.EntryKey(eff.CacheKey, engineEff)
 	if rt.failed[entryKey] || rt.loading[entryKey] {
@@ -235,7 +254,10 @@ func (a *view) loadBackdropResource(rt *backdropRuntime, eff background.Effectiv
 	}
 
 	// 无头测试或未接入异步更新器时同步加载，保证单测首帧确定性。
-	update := a.RT.DispatchFn()
+	var update func(func())
+	if a.RT != nil {
+		update = a.RT.DispatchFn()
+	}
 	if update == nil {
 		raw, err := readRaw()
 		var (

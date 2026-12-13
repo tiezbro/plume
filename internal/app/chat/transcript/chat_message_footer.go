@@ -269,7 +269,7 @@ func resumeNoteForStoppedTurn(m locales.Messages, view *state.SessionView, last 
 	}
 	if !hideIncompleteTodo {
 		if n := cards.CountIncompleteTodos(view); n > 0 {
-			return fmt.Sprintf("计划还有 %d 项未完成", n)
+			return m.ResumeIncompleteTodos(n)
 		}
 	}
 	return ""

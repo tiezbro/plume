@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -12,11 +13,61 @@ import (
 	"plume/internal/ui/molecules/form"
 )
 
+func (a *view) loadPurgePreviewAsync(req *state.StoragePurgeConfirmState, cutoffMs, startMs, endMs int64) {
+	if req == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
+	update := a.RT.DispatchFn()
+	if update == nil {
+		return
+	}
+	req.Loading = true
+	store := a.RT.Data.Store
+	useCutoff := req.Days > 0
+	go func() {
+		var (
+			rootCount  int
+			childCount int
+			err        error
+		)
+		if useCutoff {
+			prev, perr := store.PreviewPurgeBefore(context.Background(), cutoffMs)
+			rootCount, childCount, err = len(prev.RootIDs), len(prev.ChildIDs), perr
+		} else {
+			prev, perr := store.PreviewPurgeBetween(context.Background(), startMs, endMs)
+			rootCount, childCount, err = len(prev.RootIDs), len(prev.ChildIDs), perr
+		}
+		update(func() {
+			// 通过指针身份校验忽略已关闭或被新弹窗覆盖的过期预览回调。
+			if a.Overlays.Confirms.StoragePurge != req {
+				return
+			}
+			req.Loading = false
+			if err != nil {
+				req.PreviewReady = false
+				req.PreviewErr = err.Error()
+			} else {
+				req.PreviewReady = true
+				req.PreviewErr = ""
+				req.RootCount = rootCount
+				req.ChildCount = childCount
+			}
+			a.Signals.Notify(kit.DomainOverlays)
+		})
+	}()
+}
+
 func (a *view) requestPurgeSessionsOlderThan(days int) {
 	if !a.canPurgeSessions() || a.Settings.StoragePurgeBusy || days <= 0 {
 		return
 	}
-	a.Overlays.Confirms.StoragePurge = &state.StoragePurgeConfirmState{Days: days}
+	cutoffMs := time.Now().AddDate(0, 0, -days).UnixMilli()
+	req := &state.StoragePurgeConfirmState{
+		Days:     days,
+		CutoffMs: cutoffMs,
+	}
+	a.Overlays.Confirms.StoragePurge = req
+	a.loadPurgePreviewAsync(req, cutoffMs, 0, 0)
 	a.Signals.Notify(kit.DomainOverlays)
 }
 
@@ -24,16 +75,21 @@ func (a *view) requestPurgeSessionsInDateRange() {
 	if !a.canPurgeSessions() || a.Settings.StorageRangeBusy {
 		return
 	}
-	if _, _, ok := form.ParseDateRange(a.Settings.StorageDateStart, a.Settings.StorageDateEnd); !ok {
+	startMs, endMs, ok := form.ParseDateRange(a.Settings.StorageDateStart, a.Settings.StorageDateEnd)
+	if !ok {
 		a.Settings.StorageDateErr = locales.SettingsStorageDateInvalid()
 		a.Signals.Notify(kit.DomainSettings)
 		return
 	}
 	a.Settings.StorageDateErr = ""
-	a.Overlays.Confirms.StoragePurge = &state.StoragePurgeConfirmState{
-		Start: a.Settings.StorageDateStart,
-		End:   a.Settings.StorageDateEnd,
+	req := &state.StoragePurgeConfirmState{
+		Start:   a.Settings.StorageDateStart,
+		End:     a.Settings.StorageDateEnd,
+		StartMs: startMs,
+		EndMs:   endMs,
 	}
+	a.Overlays.Confirms.StoragePurge = req
+	a.loadPurgePreviewAsync(req, 0, startMs, endMs)
 	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 }
 
@@ -84,30 +140,65 @@ func (a *view) confirmBatchDeleteArchivedSessions(ids []string) {
 	}()
 }
 
+func formatPurgeConfirmDetail(m locales.Messages, pc *state.StoragePurgeConfirmState) string {
+	detail := m.SettingsStoragePurgeRangeConfirmDetail(pc.Start, pc.End)
+	if pc.Days > 0 {
+		detail = m.SettingsStoragePurgeDaysConfirmDetail(pc.Days)
+	}
+	switch {
+	case pc.Loading:
+		return detail + "\n" + m.SettingsStoragePurgePreviewLoading()
+	case pc.PreviewErr != "":
+		return detail + "\n" + m.SettingsStoragePurgePreviewFailed(pc.PreviewErr)
+	case !pc.PreviewReady:
+		return detail
+	case pc.RootCount > 0 && pc.ChildCount > 0:
+		return detail + "\n" + m.SettingsStoragePurgePreviewCountsWithChildren(pc.RootCount, pc.ChildCount)
+	case pc.RootCount > 0:
+		return detail + "\n" + m.SettingsStoragePurgePreviewCounts(pc.RootCount)
+	default:
+		return detail + "\n" + m.SettingsStoragePurgePreviewEmpty()
+	}
+}
+
 func (a *view) buildStorageAndArchiveConfirmDialogs() {
 	c := ui.Current()
 	type purgeKey struct {
-		pc  *state.StoragePurgeConfirmState
-		loc string
+		pc           *state.StoragePurgeConfirmState
+		loading      bool
+		previewReady bool
+		rootCount    int
+		childCount   int
+		previewErr   string
+		loc          string
 	}
 	ui.DynamicOn(func() purgeKey {
 		_ = a.Signals.Watch(kit.DomainOverlays)
-		return purgeKey{pc: a.Overlays.Confirms.StoragePurge, loc: c.Locale()}
+		pc := a.Overlays.Confirms.StoragePurge
+		if pc == nil {
+			return purgeKey{loc: c.Locale()}
+		}
+		return purgeKey{
+			pc:           pc,
+			loading:      pc.Loading,
+			previewReady: pc.PreviewReady,
+			rootCount:    pc.RootCount,
+			childCount:   pc.ChildCount,
+			previewErr:   pc.PreviewErr,
+			loc:          c.Locale(),
+		}
 	}, func(k purgeKey) {
 		pc := k.pc
 		if pc == nil {
 			return
 		}
 		m := locales.In(k.loc)
-		detail := m.SettingsStoragePurgeRangeConfirmDetail(pc.Start, pc.End)
-		if pc.Days > 0 {
-			detail = m.SettingsStoragePurgeDaysConfirmDetail(pc.Days)
-		}
+		detail := formatPurgeConfirmDetail(m, pc)
 		kit.ConfirmDialog(kit.ConfirmDialogSpec{
 			BackdropKey:  "storage-purge-backdrop",
 			DialogKey:    "storage-purge-confirm",
-			Width:        400,
-			EstHeight:    176,
+			Width:        420,
+			EstHeight:    196,
 			Title:        m.SettingsStoragePurgeConfirmTitle(),
 			Detail:       detail,
 			CancelKey:    "storage-purge-cancel",
@@ -126,9 +217,9 @@ func (a *view) buildStorageAndArchiveConfirmDialogs() {
 					return
 				}
 				if req.Days > 0 {
-					a.purgeSessionsOlderThan(req.Days)
+					a.purgeSessionsOlderThan(req.Days, req.CutoffMs)
 				} else {
-					a.purgeSessionsInDateRange()
+					a.purgeSessionsInDateRange(req.StartMs, req.EndMs)
 				}
 			},
 		})

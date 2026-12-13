@@ -413,6 +413,22 @@ func TestReconcileServiceConflictDeterministic(t *testing.T) {
 	if diag := winnerPlan.Conflicts["svc.shared"]; !strings.Contains(diag, "com.example.alpha") || !strings.Contains(diag, "com.example.beta") {
 		t.Fatalf("expected conflict diagnostic to persist after winner upgrade, got %q", diag)
 	}
+	gotConflicts := reg2.Conflicts()
+	wantConflicts := []ServiceConflict{{
+		Service:        "svc.shared",
+		WinnerPluginID: "com.example.alpha",
+		Claimants:      []string{"com.example.alpha", "com.example.beta"},
+	}}
+	if !reflect.DeepEqual(gotConflicts, wantConflicts) {
+		t.Fatalf("Registry.Conflicts() = %+v, want %+v", gotConflicts, wantConflicts)
+	}
+	// 停用冲突次选 beta 后，冲突快照应立即清空。
+	betaOff := betaUp
+	betaOff.Enabled = false
+	reg2.Reconcile([]PluginSpec{betaOff, leaf, mid, alphaUp})
+	if cleared := reg2.Conflicts(); len(cleared) != 0 {
+		t.Fatalf("disabling conflicting provider must clear Conflicts(), got %+v", cleared)
+	}
 }
 
 func TestRouterRouteAuthorizationAndErrors(t *testing.T) {

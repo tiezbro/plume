@@ -1219,6 +1219,7 @@ ALLOWED_MATRIX = {
         "plume/internal/core/agent/runtime/mcp/store",
         "plume/internal/core/commands/market",
         "plume/internal/core/commands/skills",
+        "plume/internal/infra/locales",
     },
     "plume/internal/app/shell/turnhost/sessionops": {
         "plume/internal/app/chat/tools",
@@ -1262,6 +1263,7 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/atoms/display",
         "plume/internal/ui/atoms/feedback",
         "plume/internal/ui/engines/markdown",
+        "plume/internal/ui/molecules/form",
         "plume/internal/ui/molecules/overlay",
         "plume/internal/ui/tokens/icons",
         "plume/internal/ui/tokens/motion",

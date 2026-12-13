@@ -34,6 +34,9 @@ type PluginDetailInfo = sidebarext.PluginDetailInfo
 // InstalledPluginMeta 转发 stateext.InstalledPluginMeta，供 shell 装配目录快照元数据而不越界直引 state/extensions。
 type InstalledPluginMeta = stateext.InstalledPluginMeta
 
+// PluginServiceConflict 转发 stateext.PluginServiceConflict，供 shell 透传跨插件命名服务冲突快照。
+type PluginServiceConflict = stateext.PluginServiceConflict
+
 // SessionOps 封装 turnhost 对会话导航、压缩进度与记忆/计划面板入口的回调依赖（7 字段）。
 type SessionOps struct {
 	FileLink                *chatfilelink.Host
@@ -407,6 +410,17 @@ func buildPluginHubOps(s *state.App, th *Host, mktDeps marketops.Deps, notify fu
 	return sidebarext.PluginsOpsHost{
 		OnInspectLocalDir:      func(dir string) { marketops.InspectLocalDirAsync(s, mktDeps, dir) },
 		OnUninstallLocalPlugin: func(id string) error { return marketops.UninstallLocalPluginAsync(s, mktDeps, id) },
+		OnTogglePlugin: func(pluginID string, enabled bool) error {
+			if s.AgentRuntime.PluginToggleFn == nil {
+				return errors.New(locales.ExtStewardErrHostUnavailable())
+			}
+			if err := s.AgentRuntime.PluginToggleFn(pluginID, enabled); err != nil {
+				return err
+			}
+			InvalidateExtensionsHubCache(s)
+			notify()
+			return nil
+		},
 		OnClaimSteward: func(pluginID string) error {
 			if th == nil || th.ClaimSteward == nil {
 				return errors.New(locales.ExtStewardErrHostUnavailable())

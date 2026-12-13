@@ -3,7 +3,6 @@ package marketops
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/core/agent/runtime/mcp/store"
 	coremarket "plume/internal/core/commands/market"
+	"plume/internal/infra/locales"
 )
 
 // Deps 封装市场操作对 turnhost 缓存失效、导航、自动补全失效、MCP 同步与插件宿主刷新/本地授权的反向回调，避免包循环依赖。
@@ -183,7 +183,7 @@ func SyncAutoUpdateResult(s *state.App, deps Deps, sum coremarket.UpdateAllSumma
 		}
 	}
 	if len(sum.Updated) > 0 {
-		refreshAfterMutation(s, deps, fmt.Sprintf("已更新 %d 项扩展", len(sum.Updated)))
+		refreshAfterMutation(s, deps, locales.ExtMarketUpdatedToast(len(sum.Updated)))
 		return
 	}
 	notifyMarketUI(s, deps)

@@ -12,6 +12,7 @@ import (
 
 	statediag "plume/internal/app/state/diagnostics"
 	corediag "plume/internal/core/agent/runtime/diagnostics"
+	"plume/internal/infra/locales"
 )
 
 // 子 Agent 卡片状态与结构别名，供外层 frame 装配 TasksHost 时免越层新增包导入。
@@ -357,7 +358,7 @@ func SaveTraceExport(dialog func(mygo.SaveDialogOptions) (string, error), format
 		ext = "md"
 	}
 	dst, err := dialog(mygo.SaveDialogOptions{
-		Title:       "导出调用轨迹",
+		Title:       locales.DiagExportTraceTitle(),
 		DefaultPath: filename,
 		Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext), Extensions: []string{ext}}},
 	})

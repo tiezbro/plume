@@ -199,7 +199,7 @@ type MCPConnectorsHost struct {
 	OnOAuthLogout           func(serverID string) error
 }
 
-// PluginsOpsHost 描述已安装/本地插件、代管态、内联设置、Magpie 汇总与插件级变量配置操作（11 字段）。
+// PluginsOpsHost 描述已安装/本地插件、代管态、启停、内联设置、Magpie 汇总与插件级变量配置操作（12 字段）。
 type PluginsOpsHost struct {
 	Magpie                    stateext.MagpieSummary
 	Plugins                   []stateext.PluginReserveEntry
@@ -210,6 +210,7 @@ type PluginsOpsHost struct {
 	OnInspectLocalDir         func(dir string)
 	OnOpenPluginSettings      func(pluginID string)
 	OnUninstallLocalPlugin    func(pluginID string) error
+	OnTogglePlugin            func(pluginID string, enabled bool) error
 	BuildPluginInlineSettings func(pluginID string) bool
 	OnSavePluginVars          func(serverID string, vars []mcp.VarDraft) error
 }

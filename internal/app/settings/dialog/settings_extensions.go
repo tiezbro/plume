@@ -337,6 +337,17 @@ func (a *view) pluginsHost() pluginsview.Host {
 			a.Signals.Notify(kit.DomainSettings)
 		},
 		OnCloseDetail: a.closePluginDetail,
+		MarketAutoUpdateEnabled: func() bool {
+			return a.Prefs.MarketAutoUpdateEnabled()
+		},
+		OnToggleMarketAutoUpdate: func(enabled bool) {
+			a.Prefs.MarketAutoUpdate = state.BoolPtr(enabled)
+			a.SavePreferences()
+			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.MarketAutoUpdater != nil {
+				a.RT.Ext.MarketAutoUpdater.SetEnabled(enabled)
+			}
+			a.Signals.Notify(kit.DomainSettings)
+		},
 	}
 }
 

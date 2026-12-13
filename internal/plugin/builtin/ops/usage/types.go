@@ -113,6 +113,7 @@ type StackedChart struct {
 	GroupBy GroupBy
 	Series  []string
 	Totals  map[string]float64
+	Shares  map[string]float64 // 仅可加总指标（Tokens/Cost/Requests）计算各系列占总计比例；Speed 为 nil
 	Buckets []StackedBucket
 }
 
@@ -123,13 +124,17 @@ type PartSlice struct {
 	Share float64
 }
 
-// TokenBreakdown 汇总 10 类 Token 构成与输入缓存占比。
+// TokenBreakdown 汇总 10 类 Token 构成与输入缓存三项占比（缓存读取、缓存写入、未缓存）。
 type TokenBreakdown struct {
-	Slices          []PartSlice
-	TotalParts      float64
-	PromptTotal     int64
-	CacheReadTokens int64
-	CacheInputShare float64 // cacheRead / (input + cacheRead + cacheWrite)
+	Slices             []PartSlice
+	TotalParts         float64
+	PromptTotal        int64
+	CacheReadTokens    int64
+	CacheWriteTokens   int64
+	UncachedTokens     int64
+	CacheInputShare    float64 // cacheRead / (input + cacheRead + cacheWrite)
+	CacheWriteShare    float64 // cacheWrite / (input + cacheRead + cacheWrite)
+	UncachedInputShare float64 // input / (input + cacheRead + cacheWrite)
 }
 
 // TimingBreakdown 汇总 4 段耗时构成以及会话/轮次/工具计数。

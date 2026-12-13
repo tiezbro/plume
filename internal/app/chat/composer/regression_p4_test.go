@@ -4,6 +4,7 @@ package composer
 
 import (
 	"testing"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -182,5 +184,29 @@ func TestAutocompleteMenuArrowKeysZeroRebuild(t *testing.T) {
 			}
 			assertP4ComposerClean(t, tt)
 		})
+	}
+}
+
+func TestComposerSteerPlaceholdersLocaleRoundTrip(t *testing.T) {
+	zh := locales.In("zh-Hans")
+	en := locales.In("en")
+
+	compactZh := composerLivePlaceholderFor(zh, true, nil, 360)
+	fullZh := composerLivePlaceholderFor(zh, true, nil, 640)
+	if compactZh != zh.ChatComposerPlaceholderSteerCompact() || fullZh != zh.ChatComposerPlaceholderSteerFull() {
+		t.Fatalf("中文态运行占位不符：compact=%q full=%q", compactZh, fullZh)
+	}
+
+	compactEn := composerLivePlaceholderFor(en, true, nil, 360)
+	fullEn := composerLivePlaceholderFor(en, true, nil, 640)
+	if compactEn != en.ChatComposerPlaceholderSteerCompact() || fullEn != en.ChatComposerPlaceholderSteerFull() {
+		t.Fatalf("英文态运行占位不符：compact=%q full=%q", compactEn, fullEn)
+	}
+	for _, txt := range []string{compactEn, fullEn} {
+		for _, r := range txt {
+			if unicode.Is(unicode.Han, r) {
+				t.Fatalf("英文态运行占位残留中文字符: %q", txt)
+			}
+		}
 	}
 }

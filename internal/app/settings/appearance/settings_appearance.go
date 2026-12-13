@@ -208,8 +208,8 @@ func (a *view) buildMotionSection(m locales.Messages, runStyleLabels, reduceMoti
 				a.saveAndNotify()
 			})
 		})
-		kit.SettingsRow("使用指针光标", "悬停按钮与可交互控件时显示手型指针光标。", func() {
-			kit.SettingsSwitch("set-pointer-cursor", "使用指针光标", ss.UsePointerCursor, func(on bool) {
+		kit.SettingsRow(m.SettingsPointerCursorTitle(), m.SettingsPointerCursorDetail(), func() {
+			kit.SettingsSwitch("set-pointer-cursor", m.SettingsPointerCursorTitle(), ss.UsePointerCursor, func(on bool) {
 				a.Prefs.UsePointerCursor = state.BoolPtr(on)
 				a.saveAndNotify(kit.DomainSettings)
 			})

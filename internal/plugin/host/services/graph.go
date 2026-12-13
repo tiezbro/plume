@@ -20,6 +20,13 @@ type PluginSpec struct {
 	Inject     []string
 }
 
+// ServiceConflict 描述同名命名服务被多个启用插件声明时的裁决快照。
+type ServiceConflict struct {
+	Service        string   // 发生冲突的命名服务名称
+	WinnerPluginID string   // 按字典序胜出并实际提供服务的插件 ID
+	Claimants      []string // 全部声明该服务的启用插件 ID（升序，首项即 WinnerPluginID）
+}
+
 // TransitionPlan 记录单次 Reconcile 后的服务依赖状态迁移计划与冲突诊断。
 type TransitionPlan struct {
 	WaitingDeps  map[string][]string // 缺失服务或提供方未就绪的插件 -> 缺失服务名列表（对应 StateWaitingDeps）
@@ -49,6 +56,7 @@ type Registry struct {
 	svcConsumers map[string][]string       // serviceName -> 直接注入该服务的就绪插件 ID
 	consumers    map[string][]string       // 就绪提供方 ID -> 直接消费它的就绪插件 ID
 	missingDeps  map[string][]string       // 等待依赖插件 ID -> 缺失或未就绪服务名列表（已排序）
+	conflicts    []ServiceConflict         // 当前生效的同名服务冲突列表（按服务名升序）
 }
 
 // NewRegistry 构造空的跨插件命名服务注册表。
@@ -60,7 +68,7 @@ func (r *Registry) Reconcile(specs []PluginSpec) TransitionPlan {
 		return TransitionPlan{WaitingDeps: map[string][]string{}, CycleErrors: map[string]string{}, Conflicts: map[string]string{}}
 	}
 	enabledIDs, specByID := normalizeSpecs(specs)
-	providers, depEdges, hasMissing, conflicts := resolveProvidersAndEdges(enabledIDs, specByID)
+	providers, depEdges, hasMissing, conflicts, conflictList := resolveProvidersAndEdges(enabledIDs, specByID)
 	cycleErrors := detectCycles(enabledIDs, depEdges)
 	readyOrder, waitingDeps := resolveReadyAndWaiting(enabledIDs, specByID, providers, depEdges, hasMissing, cycleErrors)
 
@@ -96,6 +104,7 @@ func (r *Registry) Reconcile(specs []PluginSpec) TransitionPlan {
 	r.svcConsumers = nextSvcConsumers
 	r.consumers = nextConsumers
 	r.missingDeps = waitingDeps
+	r.conflicts = conflictList
 	r.mu.Unlock()
 
 	planWaiting := make(map[string][]string, len(waitingDeps))
@@ -140,6 +149,27 @@ func (r *Registry) MissingDeps(pluginID string) []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return slices.Clone(r.missingDeps[pluginID])
+}
+
+// Conflicts 返回当前生效的同名命名服务冲突只读快照副本（按服务名升序）。
+func (r *Registry) Conflicts() []ServiceConflict {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.conflicts) == 0 {
+		return nil
+	}
+	out := make([]ServiceConflict, len(r.conflicts))
+	for i, c := range r.conflicts {
+		out[i] = ServiceConflict{
+			Service:        c.Service,
+			WinnerPluginID: c.WinnerPluginID,
+			Claimants:      slices.Clone(c.Claimants),
+		}
+	}
+	return out
 }
 
 // Snapshot 返回当前就绪命名服务到提供方插件 ID 的只读快照副本。
@@ -193,7 +223,16 @@ func normalizeSpecs(specs []PluginSpec) ([]string, map[string]normalizedSpec) {
 	return enabledIDs, specByID
 }
 
-func resolveProvidersAndEdges(enabledIDs []string, specByID map[string]normalizedSpec) (map[string]serviceBinding, map[string][]string, map[string]bool, map[string]string) {
+func resolveProvidersAndEdges(
+	enabledIDs []string,
+	specByID map[string]normalizedSpec,
+) (
+	map[string]serviceBinding,
+	map[string][]string,
+	map[string]bool,
+	map[string]string,
+	[]ServiceConflict,
+) {
 	providers := make(map[string]serviceBinding)
 	claimants := make(map[string][]string)
 	// enabledIDs 已按字典序升序排列，同名服务冲突时保留字典序最小提供方并报冲突诊断。
@@ -207,11 +246,20 @@ func resolveProvidersAndEdges(enabledIDs []string, specByID map[string]normalize
 	}
 
 	conflicts := make(map[string]string)
+	var conflictList []ServiceConflict
 	for svc, list := range claimants {
 		if len(list) > 1 {
 			conflicts[svc] = fmt.Sprintf("service %q claimed by multiple plugins [%s]; keeping provider %q", svc, strings.Join(list, ", "), list[0])
+			conflictList = append(conflictList, ServiceConflict{
+				Service:        svc,
+				WinnerPluginID: list[0],
+				Claimants:      slices.Clone(list),
+			})
 		}
 	}
+	slices.SortFunc(conflictList, func(a, b ServiceConflict) int {
+		return strings.Compare(a.Service, b.Service)
+	})
 
 	edges := make(map[string][]string, len(enabledIDs))
 	hasMissing := make(map[string]bool)
@@ -229,7 +277,7 @@ func resolveProvidersAndEdges(enabledIDs []string, specByID map[string]normalize
 			edges[id] = slices.Compact(targets)
 		}
 	}
-	return providers, edges, hasMissing, conflicts
+	return providers, edges, hasMissing, conflicts, conflictList
 }
 
 // detectCycles 使用 DFS 三态强连通分量检测识别全部成环插件节点，并生成最短环路诊断。

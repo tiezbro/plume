@@ -334,11 +334,113 @@ func (s *Store) deleteSessionsWithChildrenOn(ctx context.Context, rw *sqlitedb.D
 	return ordered, nil
 }
 
-// PurgeBeforeIDs 删除 updated_at 早于 cutoffMs 的会话及其子会话，返回被删会话 ID 列表并触发 OnDeleted。
+// PurgePreview 描述按时间范围清理将命中的顶层会话与连带子会话列表。
+type PurgePreview struct {
+	RootIDs  []string
+	ChildIDs []string
+}
+
+// TotalCount 返回预览命中的总会话数（顶层会话与级联子会话之和）。
+func (p PurgePreview) TotalCount() int {
+	return len(p.RootIDs) + len(p.ChildIDs)
+}
+
+func (s *Store) previewPurgeQuery(ctx context.Context, rootSQL string, args ...any) (PurgePreview, error) {
+	var out PurgePreview
+	err := s.eng.QueryRO(ctx, func(ro *sqlitedb.DB) error {
+		rows, err := ro.Query(ctx, rootSQL, args...)
+		if err != nil {
+			return err
+		}
+		roots := scanSessionIDs(rows.Values)
+		if len(roots) == 0 {
+			return nil
+		}
+		seen := make(map[string]bool, len(roots)*2)
+		for _, id := range roots {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			out.RootIDs = append(out.RootIDs, id)
+		}
+		for _, pid := range out.RootIDs {
+			crows, cerr := ro.Query(ctx, "SELECT id FROM sessions WHERE parent_id = ?", pid)
+			if cerr != nil {
+				return cerr
+			}
+			for _, cid := range scanSessionIDs(crows.Values) {
+				if !seen[cid] {
+					seen[cid] = true
+					out.ChildIDs = append(out.ChildIDs, cid)
+				}
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// PreviewPurgeBefore 以只读快照预览 updated_at 早于 cutoffMs 的顶层会话及连带子会话列表。
+func (s *Store) PreviewPurgeBefore(ctx context.Context, cutoffMs int64) (PurgePreview, error) {
+	p, err := s.previewPurgeQuery(ctx, "SELECT id FROM sessions WHERE parent_id = '' AND updated_at < ?", cutoffMs)
+	if err != nil {
+		return PurgePreview{}, locales.Wrap(locales.SessionErrFilterExpired(err.Error()), err)
+	}
+	return p, nil
+}
+
+// PreviewPurgeBetween 以只读快照预览 updated_at 落在闭区间 [startMs, endMs] 内的顶层会话及连带子会话列表。
+func (s *Store) PreviewPurgeBetween(ctx context.Context, startMs, endMs int64) (PurgePreview, error) {
+	p, err := s.previewPurgeQuery(ctx, "SELECT id FROM sessions WHERE parent_id = '' AND updated_at >= ? AND updated_at <= ?", startMs, endMs)
+	if err != nil {
+		return PurgePreview{}, locales.Wrap(locales.SessionErrPurgeExpired(err.Error()), err)
+	}
+	return p, nil
+}
+
+// DeleteSessionsByIDs 删除指定顶层会话及其全部子会话，返回实际被删 ID 列表并触发 OnDeleted。
+func (s *Store) DeleteSessionsByIDs(ctx context.Context, rootIDs []string) ([]string, error) {
+	if len(rootIDs) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
+		existing := make([]string, 0, len(rootIDs))
+		for _, raw := range rootIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			rows, qerr := rw.Query(ctx, "SELECT id FROM sessions WHERE id = ? AND parent_id = ''", id)
+			if qerr != nil {
+				return locales.Wrap(locales.SessionErrPurgeExpired(qerr.Error()), qerr)
+			}
+			if found := scanSessionIDs(rows.Values); len(found) > 0 {
+				existing = append(existing, found[0])
+			}
+		}
+		deleted, derr := s.deleteSessionsWithChildrenOn(ctx, rw, existing)
+		if derr != nil {
+			return locales.Wrap(locales.SessionErrPurgeExpired(derr.Error()), derr)
+		}
+		ids = deleted
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		s.fireDeleted(id)
+	}
+	return ids, nil
+}
+
+// PurgeBeforeIDs 删除 updated_at 早于 cutoffMs 的顶层会话及其子会话，返回被删会话 ID 列表并触发 OnDeleted。
 func (s *Store) PurgeBeforeIDs(ctx context.Context, cutoffMs int64) ([]string, error) {
 	var ids []string
 	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
-		rows, err := rw.Query(ctx, "SELECT id FROM sessions WHERE updated_at < ?", cutoffMs)
+		rows, err := rw.Query(ctx, "SELECT id FROM sessions WHERE parent_id = '' AND updated_at < ?", cutoffMs)
 		if err != nil {
 			return locales.Wrap(locales.SessionErrFilterExpired(err.Error()), err)
 		}
@@ -368,11 +470,11 @@ func scanSessionIDs(rows [][]any) []string {
 	return ids
 }
 
-// PurgeBetweenIDs 删除 updated_at 落在闭区间 [startMs, endMs] 内的会话及其子会话，返回被删 ID 列表并触发 OnDeleted。
+// PurgeBetweenIDs 删除 updated_at 落在闭区间 [startMs, endMs] 内的顶层会话及其子会话，返回被删 ID 列表并触发 OnDeleted。
 func (s *Store) PurgeBetweenIDs(ctx context.Context, startMs, endMs int64) ([]string, error) {
 	var ids []string
 	err := s.eng.ExecWrite(ctx, func(rw *sqlitedb.DB) error {
-		rows, err := rw.Query(ctx, "SELECT id FROM sessions WHERE updated_at >= ? AND updated_at <= ?", startMs, endMs)
+		rows, err := rw.Query(ctx, "SELECT id FROM sessions WHERE parent_id = '' AND updated_at >= ? AND updated_at <= ?", startMs, endMs)
 		if err != nil {
 			return locales.Wrap(locales.SessionErrPurgeExpired(err.Error()), err)
 		}

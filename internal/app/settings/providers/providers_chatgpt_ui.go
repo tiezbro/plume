@@ -56,6 +56,10 @@ func (a *view) refreshChatGPTAccountLabel() {
 }
 
 func (a *view) startChatGPTOAuth() {
+	a.startChatGPTOAuthWithOptions(providers.ChatGPTAuthorizeOptions{})
+}
+
+func (a *view) startChatGPTOAuthWithOptions(opts providers.ChatGPTAuthorizeOptions) {
 	if a.chatGPTBusy() {
 		return
 	}
@@ -74,7 +78,7 @@ func (a *view) startChatGPTOAuth() {
 	go func() {
 		ctx, cancel := context.WithTimeout(parentCtx, 3*time.Minute)
 		defer cancel()
-		st, err := oauth.Authorize(ctx)
+		st, err := oauth.AuthorizeWithOptions(ctx, opts)
 		update(func() {
 			a.Settings.SettingsModels.ChatgptAuthorizing = false
 			if err != nil {
@@ -132,6 +136,20 @@ func (a *view) buildReadOnlyProviderConnectionCard(
 					Size:     action.SizeLG,
 					Disabled: func() bool { return a.chatGPTBusy() },
 					OnClick:  a.startChatGPTOAuth,
+				})
+				workspaceLabel := m.ProviderChatGPTSwitchWorkspace()
+				workspaceTip := m.ProviderChatGPTSwitchWorkspaceTooltip()
+				action.Button(action.ButtonSpec{
+					Key:      "provider-switch-workspace-" + prov.ID,
+					Label:    func() string { return workspaceLabel },
+					Tooltip:  func() string { return workspaceTip },
+					Icon:     icons.Globe,
+					Tone:     action.ToneOutline,
+					Size:     action.SizeLG,
+					Disabled: func() bool { return a.chatGPTBusy() },
+					OnClick: func() {
+						a.startChatGPTOAuthWithOptions(providers.ChatGPTAuthorizeOptions{RotateHostID: true})
+					},
 				})
 				action.Button(action.ButtonSpec{
 					Key:     "provider-usage-link-" + prov.ID,

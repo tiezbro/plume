@@ -1,5 +1,5 @@
-// market_autoupdate.go 实现 30 分钟空闲自动更新调度器与「全部更新」批量升级逻辑，
-// 严格绑定 context.Context 与 time.Ticker，退出可干净回收无协程泄漏。
+// market_autoupdate.go 实现 30 分钟空闲自动更新调度器（忙时按分钟级回退重试）与「全部更新」批量升级逻辑，
+// 严格绑定 context.Context 与单一 time.Timer，退出可干净回收无协程泄漏。
 package market
 
 import (
@@ -11,7 +11,12 @@ import (
 	"plume/internal/core/agent/runtime/mcp/store"
 )
 
-const DefaultAutoUpdateInterval = 30 * time.Minute
+const (
+	// DefaultAutoUpdateInterval 为正常空闲轮询周期（30 分钟）。
+	DefaultAutoUpdateInterval = 30 * time.Minute
+	// DefaultAutoUpdateRetryInterval 为定时触发时应用繁忙的分钟级重试间隔（1 分钟）。
+	DefaultAutoUpdateRetryInterval = time.Minute
+)
 
 // UpdateAllSummary 汇总一次批量检查/更新的结果（包含连接器更新后的 MCP 服务器定义）。
 type UpdateAllSummary struct {
@@ -20,14 +25,15 @@ type UpdateAllSummary struct {
 	Failed     map[string]error
 }
 
-// AutoUpdaterConfig 配置 30 分钟空闲自动更新调度器。
+// AutoUpdaterConfig 配置空闲自动更新调度器与忙时重试间隔。
 type AutoUpdaterConfig struct {
-	Client    *Client
-	Store     *Store
-	Interval  time.Duration
-	IsIdle    func() bool
-	Enabled   bool
-	OnUpdated func(UpdateAllSummary)
+	Client        *Client
+	Store         *Store
+	Interval      time.Duration
+	RetryInterval time.Duration
+	IsIdle        func() bool
+	Enabled       bool
+	OnUpdated     func(UpdateAllSummary)
 }
 
 // AutoUpdater 管理插件市场条目的后台空闲自动更新。
@@ -43,6 +49,9 @@ type AutoUpdater struct {
 func NewAutoUpdater(cfg AutoUpdaterConfig) *AutoUpdater {
 	if cfg.Interval <= 0 {
 		cfg.Interval = DefaultAutoUpdateInterval
+	}
+	if cfg.RetryInterval <= 0 {
+		cfg.RetryInterval = min(DefaultAutoUpdateRetryInterval, cfg.Interval)
 	}
 	u := &AutoUpdater{cfg: cfg}
 	u.enabled.Store(cfg.Enabled)
@@ -65,7 +74,7 @@ func (u *AutoUpdater) SetEnabled(on bool) {
 	u.enabled.Store(on)
 }
 
-// Start 启动绑定到 ctx 的定时空闲检查协程（单次防重入）；ctx 取消后立刻退出无泄漏。
+// Start 启动绑定到 ctx 的定时空闲检查协程（单次防重入）；忙时按 RetryInterval 回退重查，空闲执行后恢复正常周期。
 func (u *AutoUpdater) Start(ctx context.Context) {
 	if u == nil || u.cfg.Client == nil || u.cfg.Store == nil {
 		return
@@ -78,23 +87,28 @@ func (u *AutoUpdater) Start(ctx context.Context) {
 	}
 	go func() {
 		defer u.started.Store(false)
-		ticker := time.NewTicker(u.cfg.Interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(u.cfg.Interval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				if !u.enabled.Load() {
-					continue
+			case <-timer.C:
+				nextDelay := u.cfg.Interval
+				if u.enabled.Load() {
+					if u.cfg.IsIdle != nil && !u.cfg.IsIdle() {
+						nextDelay = u.cfg.RetryInterval
+					} else {
+						sum := u.RunOnce(ctx, false)
+						if len(sum.Updated) > 0 && u.cfg.OnUpdated != nil {
+							u.cfg.OnUpdated(sum)
+						}
+					}
 				}
-				if u.cfg.IsIdle != nil && !u.cfg.IsIdle() {
-					continue
+				if ctx.Err() != nil {
+					return
 				}
-				sum := u.RunOnce(ctx, false)
-				if len(sum.Updated) > 0 && u.cfg.OnUpdated != nil {
-					u.cfg.OnUpdated(sum)
-				}
+				timer.Reset(nextDelay)
 			}
 		}
 	}()

@@ -94,9 +94,31 @@ func TestUsageAggregateKPIBreakdownTimingAndMiss(t *testing.T) {
 		t.Fatalf("今天应按 24 小时分桶: hourly=%v len=%d", rep.Stacked.Hourly, len(rep.Stacked.Buckets))
 	}
 
-	// 3. 10 类 Token 构成与 4 段耗时构成 + 含归档会话数
+	// 3. 10 类 Token 构成、输入三项缓存占比与 4 段耗时构成 + 含归档会话数
 	if len(rep.TokenParts.Slices) != 10 {
 		t.Fatalf("Token 构成应为 10 类，got=%d", len(rep.TokenParts.Slices))
+	}
+	// 输入总量 = 1000+4000+200 + 300 = 5500：读取 4000，写入 200，未缓存 1300
+	if rep.TokenParts.CacheReadTokens != 4000 || rep.TokenParts.CacheWriteTokens != 200 || rep.TokenParts.UncachedTokens != 1300 {
+		t.Fatalf("输入三项 Token 计数异常: %+v", rep.TokenParts)
+	}
+	if math.Abs(rep.TokenParts.CacheInputShare-4000.0/5500.0) > 1e-6 ||
+		math.Abs(rep.TokenParts.CacheWriteShare-200.0/5500.0) > 1e-6 ||
+		math.Abs(rep.TokenParts.UncachedInputShare-1300.0/5500.0) > 1e-6 {
+		t.Fatalf("输入三项缓存占比异常: read=%.6f write=%.6f uncached=%.6f",
+			rep.TokenParts.CacheInputShare, rep.TokenParts.CacheWriteShare, rep.TokenParts.UncachedInputShare)
+	}
+	// 堆叠柱状图可加总指标（Tokens）应给出各系列百分比占比：claude-4 = 1700/2100，gpt-5 = 400/2100
+	if math.Abs(rep.Stacked.Shares["claude-4"]-1700.0/2100.0) > 1e-6 ||
+		math.Abs(rep.Stacked.Shares["gpt-5"]-400.0/2100.0) > 1e-6 {
+		t.Fatalf("堆叠柱状图 Tokens 占比异常: %+v", rep.Stacked.Shares)
+	}
+	// 速度指标不可加总，Shares 必须为空
+	repSpeed := Aggregate(records, sessions, Filter{
+		Range: RangeToday, Metric: MetricSpeed, GroupBy: GroupModel, Now: now, Location: loc,
+	})
+	if len(repSpeed.Stacked.Shares) != 0 {
+		t.Fatalf("Speed 指标不应计算百分比占比，got=%+v", repSpeed.Stacked.Shares)
 	}
 	if len(rep.Timing.Slices) != 4 || rep.Timing.SessionCount != 2 || rep.Timing.ArchivedSessions != 1 || rep.Timing.TotalTurns != 3 || rep.Timing.TotalTools != 3 {
 		t.Fatalf("耗时与会话统计异常: %+v", rep.Timing)

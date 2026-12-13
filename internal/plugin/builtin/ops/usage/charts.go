@@ -165,6 +165,18 @@ func buildStackedChart(rows []session.SpendRecord, f Filter, fromMs, toMs int64,
 			chart.Totals[sKey] = acc.metricValue(f.Metric)
 		}
 	}
+	if f.Metric != MetricSpeed {
+		var grandTotal float64
+		for _, sKey := range chart.Series {
+			grandTotal += chart.Totals[sKey]
+		}
+		chart.Shares = make(map[string]float64, len(chart.Series))
+		for _, sKey := range chart.Series {
+			if grandTotal > 0 {
+				chart.Shares[sKey] = chart.Totals[sKey] / grandTotal
+			}
+		}
+	}
 	chart.Buckets = buckets
 	return chart
 }

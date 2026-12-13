@@ -3716,5 +3716,67 @@
   "browserViewportCustom": "Custom size",
   "browserViewportApply": "Apply",
   "browserSettingsDefaultZoom": "Default zoom",
-  "browserSettingsDefaultZoomDesc": "Initial zoom level applied to newly opened built-in browser tabs"
+  "browserSettingsDefaultZoomDesc": "Initial zoom level applied to newly opened built-in browser tabs",
+  "settingsPointerCursorTitle": "Use pointer cursor",
+  "settingsPointerCursorDetail": "Show a pointing hand cursor when hovering buttons and interactive controls.",
+  "settingsInlineCodeBorderTitle": "Inline code border",
+  "settingsInlineCodeBorderDetail": "Draw a subtle border around inline code chips to separate them from body text.",
+  "settingsCodeLetterSpacingTitle": "Code letter spacing",
+  "settingsCodeLetterSpacingDetail": "Adjust character spacing in code blocks and editors (in em, range -0.05 to 0.20).",
+  "chatComposerPlaceholderSteerCompact": "Generating… (Enter to steer · Esc to stop)",
+  "chatComposerPlaceholderSteerFull": "Generating… (Enter to steer this turn, ⌘/Ctrl+Enter to queue next, Esc to stop)",
+  "settingsStoragePurgePreviewLoading": "Counting matching sessions…",
+  "settingsStoragePurgePreviewEmpty": "No top-level sessions match this range.",
+  "settingsStoragePurgePreviewCounts": "{roots, plural, one {Will delete # top-level session.} other {Will delete # top-level sessions.}}",
+  "settingsStoragePurgePreviewCountsWithChildren": "{roots, plural, one {Will delete # top-level session} other {Will delete # top-level sessions}} ({children, plural, one {# child session included} other {# child sessions included}}).",
+  "settingsStoragePurgePreviewFailed": "Failed to preview matching sessions: {reason}",
+  "providerChatGPTSwitchWorkspace": "Switch workspace",
+  "providerChatGPTSwitchWorkspaceTooltip": "Re-register a new client identity to sign in to a different ChatGPT workspace",
+  "resumeIncompleteTodos": "{count, plural, one {1 plan item remaining} other {# plan items remaining}}",
+  "todoPlanDetailButton": "Details",
+  "usageCacheReadShare": "Cache read",
+  "usageCacheWriteShare": "Cache write",
+  "usageUncachedInputShare": "Uncached",
+  "diagOpenInBrowser": "Open in browser",
+  "diagOpenInEditor": "Open in editor",
+  "diagExportTraceTitle": "Export call trace",
+  "extMarketUpdatedToast": "{count, plural, one {Updated 1 extension} other {Updated # extensions}}",
+  "settingsPluginsAutoUpdateTitle": "Auto-update external extensions",
+  "settingsPluginsAutoUpdateDetail": "Automatically check and update marketplace extensions every 30 minutes when idle, retrying every minute while busy.",
+  "extMarketDetailToggleLabel": "Enable plugin",
+  "extMarketConflictShadowed": "Service \"{service}\" is currently provided by {winner}; this plugin's declaration is overridden.",
+  "@extMarketConflictShadowed": {
+    "description": "Plugin detail banner when another plugin wins the same named service.",
+    "placeholders": {
+      "service": {
+        "type": "String"
+      },
+      "winner": {
+        "type": "String"
+      }
+    }
+  },
+  "extMarketConflictWinner": "Service \"{service}\" has a naming conflict; this plugin is active (overriding {others}).",
+  "@extMarketConflictWinner": {
+    "description": "Plugin detail banner when this plugin wins a named service conflict.",
+    "placeholders": {
+      "service": {
+        "type": "String"
+      },
+      "others": {
+        "type": "String"
+      }
+    }
+  },
+  "builtinPluginsInitFailedToast": "Some built-in plugins failed to load. Check Settings > Plugins: {reason}",
+  "@builtinPluginsInitFailedToast": {
+    "description": "Startup error toast when built-in plugins fail to initialize.",
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "backdropDropHint": "Drop to set as home background",
+  "backdropDropUnsupportedToast": "Only PNG, JPG, GIF, or WebP images are supported"
 }

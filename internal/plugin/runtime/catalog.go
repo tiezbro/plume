@@ -12,6 +12,14 @@ import (
 
 const hookForwardQueueSize = 64
 
+// PluginServiceConflict 描述单个外部插件在跨插件命名服务裁决中的冲突状态（纯值类型，不暴露内部宿主类型）。
+type PluginServiceConflict struct {
+	Service        string
+	WinnerPluginID string
+	IsWinner       bool
+	Others         []string
+}
+
 // ExternalPluginEntry 是面向应用壳层与设置页暴露的外部插件目录摘要，仅包含基础类型与公开契约类型。
 type ExternalPluginEntry struct {
 	ID                string
@@ -34,6 +42,7 @@ type ExternalPluginEntry struct {
 	Manage            string
 	EnabledOrder      uint64
 	UISlots           []pluginapi.UISlotDecl
+	ServiceConflicts  []PluginServiceConflict
 }
 
 // CatalogVersion 返回外部插件目录与子系统同步完成后的原子单调递增版本号。
@@ -74,6 +83,28 @@ func (rt *Runtime) CatalogSnapshot() []ExternalPluginEntry {
 		return nil
 	}
 	out := make([]ExternalPluginEntry, 0, len(cat.Plugins))
+	var conflictsByPlugin map[string][]PluginServiceConflict
+	if rt.svcReg != nil {
+		if rawConflicts := rt.svcReg.Conflicts(); len(rawConflicts) > 0 {
+			conflictsByPlugin = make(map[string][]PluginServiceConflict)
+			for _, c := range rawConflicts {
+				for _, pid := range c.Claimants {
+					others := make([]string, 0, len(c.Claimants)-1)
+					for _, other := range c.Claimants {
+						if other != pid {
+							others = append(others, other)
+						}
+					}
+					conflictsByPlugin[pid] = append(conflictsByPlugin[pid], PluginServiceConflict{
+						Service:        c.Service,
+						WinnerPluginID: c.WinnerPluginID,
+						IsWinner:       pid == c.WinnerPluginID,
+						Others:         others,
+					})
+				}
+			}
+		}
+	}
 	rt.mu.RLock()
 	enabledOrder := make(map[string]uint64, len(rt.enabledOrder))
 	for k, v := range rt.enabledOrder {
@@ -113,6 +144,7 @@ func (rt *Runtime) CatalogSnapshot() []ExternalPluginEntry {
 			Manage:            string(p.Manage),
 			EnabledOrder:      enabledOrder[p.ID],
 			UISlots:           append([]pluginapi.UISlotDecl(nil), p.UISlots...),
+			ServiceConflicts:  conflictsByPlugin[p.ID],
 		})
 	}
 	if len(out) == 0 {

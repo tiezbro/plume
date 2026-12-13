@@ -116,6 +116,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		if rt != nil {
 			rt.Dispatch(func() {
 				turnhost.SyncMCPServersForApp(&a.App, false)
+				turnhost.InvalidateExtensionsHubCache(&a.App)
 				deskwin.RehydrateDeferredPluginPanels(&a.App, &a.desktop.windows, a.CurrentID)
 				a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings, kit.DomainPanel)
 			})

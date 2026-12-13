@@ -19,6 +19,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/skinstudio"
 	"plume/internal/core/skinstudio/background"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/backdrop"
 	"plume/internal/ui/tokens/theme"
 )
@@ -241,4 +242,106 @@ func TestBackdropGenGuardAndApplyNilClearsCache(t *testing.T) {
 	if finalLen != 0 || finalLoading != 0 {
 		t.Fatalf("ClearBackdropCache 后的过期后台加载绝不可回写旧缓存或残留 loading：len=%d loading=%d", finalLen, finalLoading)
 	}
+}
+
+func TestSkinStudioBackdropDropAndThumbnailPreview(t *testing.T) {
+	dir := t.TempDir()
+	app := &state.App{DataDir: dir}
+	h := &Host{NotifyPopoutWindows: func() {}}
+	InitSkinStudio(app, h)
+	app.SkinStudio.DialogOpen = true
+
+	p := theme.Compute(false, s.RGB(59, 130, 246), 0.6)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.With(p, func() {
+			ui.Column().Key("root").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				BuildSkinStudioOverlay(app, h)
+			})
+		})
+	}, 760, 680)
+	tester.SetLocale("zh-Hans")
+	defer tester.SetLocale("")
+	tester.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tester.Frame()
+
+	zh := locales.In("zh-Hans")
+	cardRect, ok := tester.Find(zh.BackdropCardTitle())
+	if !ok {
+		t.Fatalf("应渲染首页背景卡片标题，texts=%v", tester.Texts())
+	}
+	if _, hasThumb := tester.AccessByRole(ui.RoleImage, zh.BackdropCardTitle()); hasThumb {
+		t.Fatal("未设置全局背景前不应渲染缩略图节点")
+	}
+	dropPt := ui.Point{X: cardRect.X + 20, Y: cardRect.Y + 8}
+
+	// 1. 拖入不支持的 .txt 文件时应提示错误且保持无全局背景。
+	txtPath := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(txtPath, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if taken := tester.DropFiles(dropPt, txtPath); !taken {
+		t.Fatal("换肤工坊首页背景卡片应消费文件拖入事件")
+	}
+	tester.Frame()
+	if app.Prefs.ChatBackground != nil {
+		t.Fatalf("拖入非图片文件不得写入全局背景配置：%+v", app.Prefs.ChatBackground)
+	}
+	if len(app.PendingToasts) == 0 || app.PendingToasts[len(app.PendingToasts)-1].Type != "error" ||
+		app.PendingToasts[len(app.PendingToasts)-1].Title != zh.BackdropDropUnsupportedToast() {
+		t.Fatalf("拖入非图片文件应弹出不支持格式错误提示：%+v", app.PendingToasts)
+	}
+
+	// 2. 拖入合法 PNG 后应保存为全局背景、渲染 40×26 缩略图节点并展示文件名与成功提示。
+	pngPath := filepath.Join(t.TempDir(), "wallpaper.png")
+	if err := os.WriteFile(pngPath, makeBackdropTestPNG(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if taken := tester.DropFiles(dropPt, pngPath); !taken {
+		t.Fatal("拖入合法 PNG 应由首页背景卡片消费")
+	}
+	tester.Frame()
+	if app.Prefs.ChatBackground == nil || !background.IsValidFileName(app.Prefs.ChatBackground.File) {
+		t.Fatalf("拖入合法 PNG 后应保存全局背景文件：%+v", app.Prefs.ChatBackground)
+	}
+	savedFile := app.Prefs.ChatBackground.File
+	if !tester.HasText(filepath.Base(savedFile)) {
+		t.Fatalf("保存全局背景后应展示文件名 %q，texts=%v", filepath.Base(savedFile), tester.Texts())
+	}
+	thumbNode, hasThumb := tester.AccessByRole(ui.RoleImage, zh.BackdropCardTitle())
+	if !hasThumb || thumbNode.Bounds.W < 34 || thumbNode.Bounds.W > 42 || thumbNode.Bounds.H < 20 || thumbNode.Bounds.H > 28 {
+		t.Fatalf("拖入合法 PNG 后应实际渲染 40×26 缩略图节点：hasThumb=%v bounds=%+v", hasThumb, thumbNode.Bounds)
+	}
+	rt := h.ensureBackdropRuntime()
+	if src, bmp, _, _, hit := rt.cache.Lookup("global:"+savedFile, backdrop.EffectNone); !hit || (src == nil && bmp == nil) {
+		t.Fatalf("缩略图原图资源应已缓存：hit=%v src=%v bmp=%v", hit, src != nil, bmp != nil)
+	}
+	if len(app.PendingToasts) == 0 || app.PendingToasts[len(app.PendingToasts)-1].Type != "success" {
+		t.Fatalf("拖入合法 PNG 后应弹出成功提示：%+v", app.PendingToasts)
+	}
+
+	// 3. 已有背景时再拖入非法文件不得覆盖原有背景。
+	if taken := tester.DropFiles(dropPt, txtPath); !taken {
+		t.Fatal("二次拖入非法文件仍应由背景卡片消费")
+	}
+	tester.Frame()
+	if app.Prefs.ChatBackground == nil || app.Prefs.ChatBackground.File != savedFile {
+		t.Fatalf("二次拖入非法文件不得覆盖已有全局背景：got=%+v want=%q", app.Prefs.ChatBackground, savedFile)
+	}
+
+	// 4. 点击「清除」后应移除全局背景配置并同步卸载缩略图节点与文件名。
+	if err := tester.Click(zh.BackdropClear()); err != nil {
+		t.Fatalf("点击清除背景按钮失败：%v", err)
+	}
+	tester.Frame()
+	if app.Prefs.ChatBackground != nil {
+		t.Fatalf("点击清除后全局背景配置应清空：%+v", app.Prefs.ChatBackground)
+	}
+	if tester.HasText(filepath.Base(savedFile)) {
+		t.Fatalf("点击清除后文件名不应继续展示，texts=%v", tester.Texts())
+	}
+	if _, stillHasThumb := tester.AccessByRole(ui.RoleImage, zh.BackdropCardTitle()); stillHasThumb {
+		t.Fatal("点击清除后缩略图节点必须同步消失")
+	}
+	assertCleanSkinSignals(t, tester)
 }

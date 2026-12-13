@@ -17,6 +17,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	toolsext "plume/internal/core/agent/tools/ext"
+	coremarket "plume/internal/core/commands/market"
 	corememory "plume/internal/core/commands/memory"
 	"plume/internal/core/llm"
 	"plume/internal/core/workspace/project"
@@ -39,6 +40,38 @@ func TestMemorySettingsHostPassesProjects(t *testing.T) {
 	host := v.memorySettingsHost()
 	if len(host.Projects) != 1 || host.Projects[0].Name != "Plume" {
 		t.Fatalf("应正确透传项目列表：%+v", host.Projects)
+	}
+}
+
+func TestPluginsHostToggleMarketAutoUpdatePersistsAndSyncsUpdater(t *testing.T) {
+	dir := t.TempDir()
+	upd := coremarket.NewAutoUpdater(coremarket.AutoUpdaterConfig{Enabled: true})
+	app := &state.App{
+		DataDir: dir,
+		Prefs:   state.DefaultPreferences(),
+		RT: &state.Runtime{
+			Ext: &state.ExtensionHub{
+				MarketAutoUpdater: upd,
+			},
+		},
+	}
+	v := &view{App: app, host: &Host{}}
+	host := v.pluginsHost()
+
+	if !host.MarketAutoUpdateEnabled() || !upd.Enabled() {
+		t.Fatalf("默认应开启外部扩展自动更新：host=%v updater=%v", host.MarketAutoUpdateEnabled(), upd.Enabled())
+	}
+
+	host.OnToggleMarketAutoUpdate(false)
+	if app.Prefs.MarketAutoUpdate == nil || *app.Prefs.MarketAutoUpdate || host.MarketAutoUpdateEnabled() || upd.Enabled() {
+		t.Fatalf("关闭开关后应写入 Prefs.MarketAutoUpdate=false 并同步 AutoUpdater：pref=%v host=%v updater=%v",
+			app.Prefs.MarketAutoUpdate, host.MarketAutoUpdateEnabled(), upd.Enabled())
+	}
+
+	host.OnToggleMarketAutoUpdate(true)
+	if app.Prefs.MarketAutoUpdate == nil || !*app.Prefs.MarketAutoUpdate || !host.MarketAutoUpdateEnabled() || !upd.Enabled() {
+		t.Fatalf("重新开启开关后应写入 Prefs.MarketAutoUpdate=true 并同步 AutoUpdater：pref=%v host=%v updater=%v",
+			app.Prefs.MarketAutoUpdate, host.MarketAutoUpdateEnabled(), upd.Enabled())
 	}
 }
 

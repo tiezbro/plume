@@ -512,3 +512,88 @@ func TestDefaultPluginRootsPriorityDirectEnvAndRestore(t *testing.T) {
 		t.Fatalf("New(dataDir) must discover both PLUME_PLUGIN_PATHS and market dirs under fail-closed policy, got %+v", prodRT.CatalogSnapshot())
 	}
 }
+
+func TestCatalogSnapshotExposesServiceConflicts(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	pluginsDir := filepath.Join(dataDir, "plugins")
+	writeWithService := func(id, displayName string) {
+		dir := filepath.Join(pluginsDir, id)
+		writeSignedExternalPluginAt(t, dir, id, "1.0.0", displayName, nil, priv)
+		raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m pluginapi.Manifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m.Provides = []pluginapi.ServiceDecl{{Name: "vendor.shared-svc", Version: "1.0.0"}}
+		updated, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), updated, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sig, err := pluginhost.SignManifest(updated, "k1", priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.sig"), sig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWithService("vendor.alpha", "Alpha")
+	writeWithService("vendor.beta", "Beta")
+
+	rt := NewWithConfig(pluginhost.Config{
+		DataDir:  dataDir,
+		Launcher: noopAvailableLauncher{},
+		TrustPolicy: pluginhost.TrustPolicy{
+			Keys: []pluginhost.TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
+		},
+	}, nil)
+	defer rt.Close(context.Background())
+
+	if err := rt.RefreshAndSync(context.Background()); err != nil {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	findEntry := func(id string) ExternalPluginEntry {
+		t.Helper()
+		for _, e := range rt.CatalogSnapshot() {
+			if e.ID == id {
+				return e
+			}
+		}
+		t.Fatalf("missing entry %q", id)
+		return ExternalPluginEntry{}
+	}
+
+	alpha := findEntry("vendor.alpha")
+	if len(alpha.ServiceConflicts) != 1 || !alpha.ServiceConflicts[0].IsWinner ||
+		alpha.ServiceConflicts[0].Service != "vendor.shared-svc" ||
+		!slices.Equal(alpha.ServiceConflicts[0].Others, []string{"vendor.beta"}) {
+		t.Fatalf("unexpected alpha ServiceConflicts: %+v", alpha.ServiceConflicts)
+	}
+	beta := findEntry("vendor.beta")
+	if len(beta.ServiceConflicts) != 1 || beta.ServiceConflicts[0].IsWinner ||
+		beta.ServiceConflicts[0].WinnerPluginID != "vendor.alpha" ||
+		!slices.Equal(beta.ServiceConflicts[0].Others, []string{"vendor.alpha"}) {
+		t.Fatalf("unexpected beta ServiceConflicts: %+v", beta.ServiceConflicts)
+	}
+
+	// 停用冲突方 beta 后，CatalogSnapshot 中双方冲突均应清空。
+	if err := rt.SetPluginEnabled(context.Background(), "vendor.beta", false); err != nil {
+		t.Fatalf("disable vendor.beta failed: %v", err)
+	}
+	if got := findEntry("vendor.alpha").ServiceConflicts; len(got) != 0 {
+		t.Fatalf("expected alpha conflicts cleared after disabling beta, got %+v", got)
+	}
+	if got := findEntry("vendor.beta").ServiceConflicts; len(got) != 0 {
+		t.Fatalf("expected beta conflicts cleared after disabling beta, got %+v", got)
+	}
+}

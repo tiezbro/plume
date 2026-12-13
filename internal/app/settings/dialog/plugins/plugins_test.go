@@ -684,3 +684,52 @@ func TestPluginsSettingsExternalEngineProbeRowDetailAndErrors(t *testing.T) {
 	tester.Frame()
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestPluginsSettingsMarketAutoUpdateSwitch(t *testing.T) {
+	m := locales.In("zh-Hans")
+	autoUpdate := true
+	var calls []bool
+	st := &State{}
+	host := Host{
+		Reduced: true,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview { return nil },
+		MarketAutoUpdateEnabled: func() bool {
+			return autoUpdate
+		},
+		OnToggleMarketAutoUpdate: func(on bool) {
+			autoUpdate = on
+			calls = append(calls, on)
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16)).Children(func() {
+			BuildPage(m, st, host)
+		})
+	}, 900, 600)
+	tester.Frame()
+
+	if !tester.HasText(m.SettingsPluginsAutoUpdateTitle()) || !tester.HasText(m.SettingsPluginsAutoUpdateDetail()) {
+		t.Fatalf("设置 › 插件页应渲染外部扩展自动更新开关行，texts=%v", tester.Texts())
+	}
+	if err := tester.Click(m.SettingsPluginsAutoUpdateTitle()); err != nil {
+		t.Fatalf("点击自动更新开关失败：%v", err)
+	}
+	tester.Frame()
+	if autoUpdate || len(calls) != 1 || calls[0] {
+		t.Fatalf("点击自动更新开关应置为 false，autoUpdate=%v calls=%v", autoUpdate, calls)
+	}
+
+	// 外部同步回开启态后 Notify 应驱动开关复原且无响应式问题。
+	autoUpdate = true
+	st.Notify()
+	tester.Frame()
+	if err := tester.Click(m.SettingsPluginsAutoUpdateTitle()); err != nil {
+		t.Fatalf("再次点击自动更新开关失败：%v", err)
+	}
+	tester.Frame()
+	if autoUpdate || len(calls) != 2 || calls[1] {
+		t.Fatalf("外部同步后再次点击应再次关闭，autoUpdate=%v calls=%v", autoUpdate, calls)
+	}
+	assertNoReactiveIssues(t, tester)
+}

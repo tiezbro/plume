@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -339,5 +340,145 @@ func TestResolveSafeReadmeImageAndAutoUpdater(t *testing.T) {
 	}
 	if validEntryID(".hidden-evil") {
 		t.Fatal("validEntryID 必须拒绝以 '.' 开头的隐藏目录名")
+	}
+}
+
+func TestAutoUpdaterBusyRetryAndSetEnabled(t *testing.T) {
+	v2Pkg := buildTarGz(t, map[string]string{
+		"skills/retry-skill/SKILL.md": "---\nname: retry-skill\ndescription: Retry skill\n---\n# v2\n",
+	}, nil)
+	var catalogReq atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/registry-v2.json":
+			catalogReq.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"registryVersion": 2,
+				"entries": []map[string]any{{
+					"id":      "retry-skill",
+					"kind":    "skill",
+					"name":    "Retry Skill",
+					"version": "2.0.0",
+					"builds": map[string]any{
+						"any": map[string]any{"path": "pkgs/v2.tgz", "sha256": sha256Of(v2Pkg), "size": len(v2Pkg)},
+					},
+				}},
+			})
+		case "/pkgs/v2.tgz":
+			_, _ = w.Write(v2Pkg)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	st := NewStore(dataDir)
+	if err := st.saveInstalledItem(InstalledItem{ID: "retry-skill", Kind: KindSkill, Name: "Retry Skill", Version: "1.0.0"}); err != nil {
+		t.Fatalf("预装 v1 失败：%v", err)
+	}
+	client := NewClient(ClientOptions{CatalogURL: srv.URL + "/registry-v2.json", Target: "darwin-arm64"})
+
+	var idleFlag atomic.Bool
+	var busyChecked atomic.Int32
+	busyHitCh := make(chan time.Time, 1)
+	idleCheckCh := make(chan time.Time, 8)
+	updatedCh := make(chan UpdateAllSummary, 1)
+
+	const (
+		longInterval  = 220 * time.Millisecond
+		retryInterval = 15 * time.Millisecond
+	)
+	upd := NewAutoUpdater(AutoUpdaterConfig{
+		Client:        client,
+		Store:         st,
+		Interval:      longInterval,
+		RetryInterval: retryInterval,
+		Enabled:       true,
+		IsIdle: func() bool {
+			now := time.Now()
+			if !idleFlag.Load() {
+				if busyChecked.Add(1) == 1 {
+					select {
+					case busyHitCh <- now:
+					default:
+					}
+				}
+				return false
+			}
+			select {
+			case idleCheckCh <- now:
+			default:
+			}
+			return true
+		},
+		OnUpdated: func(sum UpdateAllSummary) {
+			select {
+			case updatedCh <- sum:
+			default:
+			}
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	upd.Start(ctx)
+
+	var firstBusyAt time.Time
+	select {
+	case firstBusyAt = <-busyHitCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待首次忙态检测超时")
+	}
+	if catalogReq.Load() != 0 {
+		t.Fatalf("应用繁忙时不得发起市场目录更新请求，got=%d", catalogReq.Load())
+	}
+
+	// 切回空闲后，应在短重试周期内自动补更，而无需苦等长周期。
+	idleFlag.Store(true)
+	var firstIdleAt time.Time
+	select {
+	case firstIdleAt = <-idleCheckCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("应用转空闲后未在重试周期内触发空闲复查")
+	}
+	if retryElapsed := firstIdleAt.Sub(firstBusyAt); retryElapsed >= longInterval {
+		t.Fatalf("忙态转空闲补查耗时 %v 超过长周期 %v，未按短重试间隔触发", retryElapsed, longInterval)
+	}
+	select {
+	case sum := <-updatedCh:
+		if len(sum.Updated) != 1 || sum.Updated[0].Version != "2.0.0" {
+			t.Fatalf("忙后补更版本不符：%+v", sum)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("应用转空闲后未在重试周期内触发自动补更")
+	}
+
+	// 完成补更后，下一次轮询必须恢复为长周期 Interval（不得卡在短 RetryInterval 持续高频轮询）。
+	var secondIdleAt time.Time
+	select {
+	case secondIdleAt = <-idleCheckCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待补更后的下一次常规周期检查超时")
+	}
+	if restoredDelay := secondIdleAt.Sub(firstIdleAt); restoredDelay < longInterval/2 {
+		t.Fatalf("补更完成后未恢复长周期 Interval：actual=%v longInterval=%v retryInterval=%v", restoredDelay, longInterval, retryInterval)
+	}
+
+	// 关闭开关后不得继续发起轮询，取消 ctx 后后台协程应干净退出。
+	upd.SetEnabled(false)
+	if upd.Enabled() {
+		t.Fatal("SetEnabled(false) 后 Enabled() 必须返回 false")
+	}
+	reqsBefore := catalogReq.Load()
+	cancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for upd.started.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("ctx 取消后 AutoUpdater 后台协程未退出")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if catalogReq.Load() != reqsBefore {
+		t.Fatalf("关闭开关并取消后不应有额外请求：before=%d after=%d", reqsBefore, catalogReq.Load())
 	}
 }

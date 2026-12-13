@@ -355,11 +355,24 @@ func (a *app) installedPluginMetaMap() map[string]turnhost.InstalledPluginMeta {
 	}
 	out := make(map[string]turnhost.InstalledPluginMeta, len(entries))
 	for _, e := range entries {
+		var conflicts []turnhost.PluginServiceConflict
+		if len(e.ServiceConflicts) > 0 {
+			conflicts = make([]turnhost.PluginServiceConflict, len(e.ServiceConflicts))
+			for i, c := range e.ServiceConflicts {
+				conflicts[i] = turnhost.PluginServiceConflict{
+					Service:        c.Service,
+					WinnerPluginID: c.WinnerPluginID,
+					IsWinner:       c.IsWinner,
+					Others:         append([]string(nil), c.Others...),
+				}
+			}
+		}
 		out[e.ID] = turnhost.InstalledPluginMeta{
 			ID: e.ID, Dir: e.Dir, Origin: e.Origin, Runtime: e.Runtime,
 			Status: e.Status, Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
 			Capabilities: append([]string(nil), e.Capabilities...),
 			HasSettings:  e.HasSettings, LocalTrustPending: e.LocalTrustPending,
+			ServiceConflicts: conflicts,
 		}
 	}
 	return out

@@ -6,6 +6,7 @@ import (
 	"image"
 	"math"
 	"testing"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -241,6 +242,84 @@ func TestSystemThemePreviewDiagonalVectorClipExactness(t *testing.T) {
 		t.Fatalf("OwnedWrites: %v", w)
 	}
 	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("StaticEffects: %v", se)
+	}
+}
+
+func TestAppearanceMigratedStringsLocaleRoundTrip(t *testing.T) {
+	darkMode := false
+	a, host, _ := newAppearanceTestApp(&darkMode)
+	a.Prefs.ReduceMotion = "on"
+	zh := locales.In("zh-Hans")
+	en := locales.In("en")
+
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		pal := theme.Compute(false, theme.AccentBlue, 0.5)
+		pal.Reduced = true
+		theme.With(pal, func() {
+			ui.DynamicOn(c.Locale, func(loc string) {
+				ui.ScrollView().Key("app-locale-scroll").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(16)).Children(func() {
+						BuildAppearancePage(a, host, locales.In(loc))
+					})
+				})
+			})
+		})
+	}, 960, 2400)
+	defer tester.SetLocale("")
+
+	zhWanted := []string{
+		zh.SettingsPointerCursorTitle(), zh.SettingsPointerCursorDetail(),
+		zh.SettingsInlineCodeBorderTitle(), zh.SettingsInlineCodeBorderDetail(),
+		zh.SettingsCodeLetterSpacingTitle(), zh.SettingsCodeLetterSpacingDetail(),
+	}
+	enWanted := []string{
+		en.SettingsPointerCursorTitle(), en.SettingsPointerCursorDetail(),
+		en.SettingsInlineCodeBorderTitle(), en.SettingsInlineCodeBorderDetail(),
+		en.SettingsCodeLetterSpacingTitle(), en.SettingsCodeLetterSpacingDetail(),
+	}
+
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	for _, want := range zhWanted {
+		if !tester.HasText(want) {
+			t.Fatalf("中文态外观页缺少词条 %q", want)
+		}
+	}
+
+	tester.SetLocale("en")
+	tester.Frame()
+	for _, want := range enWanted {
+		if !tester.HasText(want) {
+			t.Fatalf("英文态外观页缺少词条 %q，texts=%v", want, tester.Texts())
+		}
+		for _, r := range want {
+			if unicode.Is(unicode.Han, r) {
+				t.Fatalf("英文词条不得包含中文字符: %q", want)
+			}
+		}
+	}
+	for _, stale := range zhWanted {
+		if tester.HasText(stale) {
+			t.Fatalf("英文态外观页残留中文词条 %q", stale)
+		}
+	}
+
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	for _, want := range zhWanted {
+		if !tester.HasText(want) {
+			t.Fatalf("切回中文后外观页未恢复词条 %q", want)
+		}
+	}
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Fatalf("Untracked: %v", u)
+	}
+	if w := tester.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("OwnedWrites: %v", w)
+	}
+	if se := tester.StaticEffects(); len(se) > 0 {
 		t.Fatalf("StaticEffects: %v", se)
 	}
 }

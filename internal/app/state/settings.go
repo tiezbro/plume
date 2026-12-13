@@ -185,10 +185,6 @@ type ModelDeleteConfirmState struct {
 	ProviderID string
 	ModelIDs   []string
 }
-type StoragePurgeConfirmState struct {
-	Days       int
-	Start, End string
-}
 
 // settingsModelsState 保存模型设置页选中供应商、表单草稿、异步测速/拉取态与子弹窗状态。
 type SettingsModelsState struct {

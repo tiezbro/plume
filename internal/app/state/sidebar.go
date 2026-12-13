@@ -428,6 +428,20 @@ const (
 	ProjectKeyPrefix, SidebarDragThreshold                 = "proj:", float32(4)
 )
 
+// StoragePurgeConfirmState 保存存储按时间清理确认弹窗的冻结范围与异步数量预览状态。
+type StoragePurgeConfirmState struct {
+	Days         int
+	Start, End   string
+	CutoffMs     int64
+	StartMs      int64
+	EndMs        int64
+	Loading      bool
+	PreviewReady bool
+	RootCount    int
+	ChildCount   int
+	PreviewErr   string
+}
+
 // MarkPendingDoneNotify 标记指定会话的完成桌面通知正等待活跃后台任务全部结束。
 func (a *App) MarkPendingDoneNotify(sessionID string) {
 	if a == nil || sessionID == "" {

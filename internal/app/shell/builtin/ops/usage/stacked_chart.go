@@ -198,7 +198,13 @@ func (p *Plugin) buildStackedChartCard(m locales.Messages) {
 					}
 					return key
 				}
-				buildLegendToggle(fmt.Sprintf("usage-leg-%d", i), labelFn, formatMetricValue(sc.Metric, sc.Totals[key]), func(cur theme.Palette) s.Color {
+				valStr := formatMetricValue(sc.Metric, sc.Totals[key])
+				if sc.Metric != domain.MetricSpeed {
+					if share, ok := sc.Shares[key]; ok {
+						valStr = fmt.Sprintf("%s (%.1f%%)", valStr, share*100)
+					}
+				}
+				buildLegendToggle(fmt.Sprintf("usage-leg-%d", i), labelFn, valStr, func(cur theme.Palette) s.Color {
 					return seriesColorAt(cur, seriesIdx)
 				}, hidden, func() {
 					p.hiddenStacked[key] = !p.hiddenStacked[key]

@@ -12,6 +12,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -120,7 +121,7 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 				}, func(string) {
 					builtins, _ := splitPluginsBySource(catalogOf(host, m))
 					if len(builtins) == 0 {
-						buildEmptyPluginRow("plugins-empty-builtin", icons.Box, m.SettingsPluginsEmptyBuiltin())
+						buildEmptyPluginRow("plugins-empty-builtin", icons.Box, m.SettingsPluginsEmptyBuiltin(), false)
 						return
 					}
 					for idx, item := range builtins {
@@ -134,6 +135,10 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 				_, ext := splitPluginsBySource(catalogOf(host, m))
 				return len(ext)
 			}, func() {
+				hasAutoUpdate := host.OnToggleMarketAutoUpdate != nil
+				if hasAutoUpdate {
+					buildMarketAutoUpdateRow(m, st, host)
+				}
 				ui.DynamicOn(func() string {
 					_ = st.pageRev.Get()
 					_, ext := splitPluginsBySource(catalogOf(host, m))
@@ -141,11 +146,11 @@ func BuildPage(m locales.Messages, st *State, host Host) {
 				}, func(string) {
 					_, externals := splitPluginsBySource(catalogOf(host, m))
 					if len(externals) == 0 {
-						buildEmptyPluginRow("plugins-empty-external", icons.Shield, m.SettingsPluginsEmptyExternal())
+						buildEmptyPluginRow("plugins-empty-external", icons.Shield, m.SettingsPluginsEmptyExternal(), hasAutoUpdate)
 						return
 					}
 					for idx, item := range externals {
-						buildExternalPluginRow(m, st, host, item, idx > 0)
+						buildExternalPluginRow(m, st, host, item, hasAutoUpdate || idx > 0)
 					}
 				})
 			})
@@ -186,9 +191,53 @@ func buildPluginGroup(key, title string, countFn func() int, body func()) {
 	})
 }
 
-func buildEmptyPluginRow(key string, icon *ui.SVG, text string) {
+func buildMarketAutoUpdateRow(m locales.Messages, st *State, host Host) {
+	readEnabled := func() bool {
+		if host.MarketAutoUpdateEnabled != nil {
+			return host.MarketAutoUpdateEnabled()
+		}
+		return true
+	}
+	checked := ui.NewSignal(readEnabled())
+	firstSync := true
+	ui.Watch(st.pageRev.Get, func(_, _ uint64) {
+		if firstSync {
+			firstSync = false
+			return
+		}
+		on := readEnabled()
+		if checked.Peek() != on {
+			checked.Set(on)
+		}
+	})
 	r := theme.Reader()
-	ui.Row().Key(key).Style(s.Width(s.Fill), s.Padding(theme.Space16, theme.Space16), s.Gap(theme.Space10), s.Align(s.Center)).Children(func() {
+	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
+	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
+	ui.Row().Key("plugins-market-autoupdate-row").Style(pluginRowAttrs()...).Children(func() {
+		ui.Row().Style(s.Grow(1), s.Basis(220), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+			buildPluginLeadingIcon(icons.RefreshCw)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space4)).Children(func() {
+				ui.Text(m.SettingsPluginsAutoUpdateTitle()).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
+				ui.Text(m.SettingsPluginsAutoUpdateDetail()).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
+			})
+		})
+		form.Switch("plugins-market-autoupdate-switch", m.SettingsPluginsAutoUpdateTitle(), checked, func(on bool) {
+			if host.OnToggleMarketAutoUpdate != nil {
+				host.OnToggleMarketAutoUpdate(on)
+			}
+			st.notifyPage()
+		})
+	})
+}
+
+func buildEmptyPluginRow(key string, icon *ui.SVG, text string, topDivider bool) {
+	r := theme.Reader()
+	attrs := []s.Attr{s.Width(s.Fill), s.Padding(theme.Space16, theme.Space16), s.Gap(theme.Space10), s.Align(s.Center)}
+	if topDivider {
+		lineSoft := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineSoft })
+		attrs = append(attrs, s.BorderWidth(1, 0, 0, 0), s.BorderColor(lineSoft))
+	}
+	ui.Row().Key(key).Style(attrs...).Children(func() {
 		ui.Box().Style(
 			s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {

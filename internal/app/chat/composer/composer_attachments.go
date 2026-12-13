@@ -356,7 +356,7 @@ func composerPlaceholderFor(m locales.Messages, running bool, cp *pane.ChatPane)
 		return cp.Composer.PlaceholderOverride
 	}
 	if running {
-		return "正在生成…（Enter 插进这一轮，⌘/Ctrl+Enter 排进下一轮，Esc 停止）"
+		return m.ChatComposerPlaceholderSteerFull()
 	}
 	if cp != nil && cp.Composer.PlaceholderOverride != "" {
 		return cp.Composer.PlaceholderOverride
