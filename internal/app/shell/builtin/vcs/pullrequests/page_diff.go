@@ -32,10 +32,20 @@ func (p *Plugin) buildPRDiffSection(
 	r := theme.Reader()
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
-	ui.Column().Key("pr-diff-sec-"+prKey).Style(
+	sec := ui.Column().Key("pr-diff-sec-"+prKey).Style(
 		s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Width(s.Fill),
 		s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })),
-	).Children(func() {
+	)
+	secSize := sec.Size()
+	canSplitMemo := ui.NewMemo(func() bool {
+		w := secSize.Get().Width
+		if w <= 0 {
+			w = paneWidth
+		}
+		// 因为容器未测宽或宽度不足时不适合左右并排，这里按实际容器宽响应式切换分栏能力。
+		return w >= diffstream.SplitMinWidth
+	})
+	sec.Children(func() {
 		if len(diff.Files) == 0 {
 			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.Padding(theme.Space24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 				ui.Text(prLocFn(locales.Messages.PrNoDiff)).Style(s.FontSize(theme.FontSmall), s.TextColor(inkFaint))
@@ -58,7 +68,6 @@ func (p *Plugin) buildPRDiffSection(
 			return false
 		}
 
-		canSplit := paneWidth == 0 || paneWidth >= diffstream.SplitMinWidth
 		fileCount := diff.TotalFiles
 		if fileCount == 0 {
 			fileCount = len(diff.Files)
@@ -77,7 +86,7 @@ func (p *Plugin) buildPRDiffSection(
 				display.DiffStat(totalAdded, totalRemoved, theme.FontLabel, 5, false, false)
 			}
 			ui.Spacer()
-			if canSplit {
+			ui.Show(canSplitMemo.Get, func() {
 				initSel := 0
 				if p.diffSplit {
 					initSel = 1
@@ -112,7 +121,7 @@ func (p *Plugin) buildPRDiffSection(
 					p.diffSplit = next == 1
 					p.bumpPage()
 				})
-			}
+			})
 			action.IconButton(action.IconSpec{
 				Key:        "pr-diff-wrap-" + prKey,
 				Icon:       icons.WrapText,
@@ -217,7 +226,7 @@ func (p *Plugin) buildPRDiffSection(
 								p.bumpPage()
 							},
 							Body: func() {
-								p.buildPRDiffFileBody(r, fk, f, ds, canSplit)
+								p.buildPRDiffFileBody(r, fk, f, ds, canSplitMemo.Get)
 							},
 						})
 					})
@@ -233,7 +242,7 @@ func (p *Plugin) buildPRDiffFileBody(
 	fk string,
 	f forge.DiffFile,
 	ds *editor.DiffState,
-	canSplit bool,
+	canSplitFn func() bool,
 ) {
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	warn := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning })
@@ -256,7 +265,13 @@ func (p *Plugin) buildPRDiffFileBody(
 				ui.Text(prLocFn(locales.Messages.GitDiffBinary)).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint))
 			})
 		case ds != nil:
-			applyDS := func(curP theme.Palette) {
+			resolveCanSplit := func() bool {
+				if canSplitFn == nil {
+					return false
+				}
+				return canSplitFn()
+			}
+			applyDS := func(curP theme.Palette, canSplit bool) {
 				if canSplit && p.diffSplit && f.Status != 'A' && f.Status != 'D' {
 					ds.Layout = editor.DiffSplit
 				} else {
@@ -275,17 +290,17 @@ func (p *Plugin) buildPRDiffFileBody(
 				ds.Font = editor.Font{Family: codeFont, Size: codeSize}
 				ds.LineHeight = codeLH
 			}
-			applyDS(r.Peek())
+			applyDS(r.Peek(), ui.Untrack(resolveCanSplit))
 			paneKey := fmt.Sprintf("win-%p-pr-diff-%s", ui.Current(), fk)
 			mountedDS := kit.AcquireDiffState(paneKey, ds)
-			kit.SyncDiffClones(ds)
 			firstSync := true
 			type prDiffKey struct {
 				page, settings uint64
 				palette        theme.Palette
+				canSplit       bool
 			}
 			ui.Watch(func() prDiffKey {
-				key := prDiffKey{page: p.pageRev.Get(), palette: r.Get()}
+				key := prDiffKey{page: p.pageRev.Get(), palette: r.Get(), canSplit: resolveCanSplit()}
 				if p.app != nil {
 					key.settings = p.app.Signals.Watch(kit.DomainSettings)
 				}
@@ -295,8 +310,8 @@ func (p *Plugin) buildPRDiffFileBody(
 					firstSync = false
 					return
 				}
-				applyDS(cur.palette)
-				ds.Refresh()
+				applyDS(cur.palette, cur.canSplit)
+				kit.RefreshDiffState(ds)
 				kit.SyncDiffClones(ds)
 			})
 			if mountedDS.FitContent {

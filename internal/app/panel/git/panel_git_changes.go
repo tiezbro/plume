@@ -26,7 +26,6 @@ import (
 )
 
 const (
-	gitSplitMinWidth  float32 = 540
 	gitWideRowMinW    float32 = 380
 	gitTreeIndentBase float32 = 12
 	gitTreeIndentStep float32 = 14
@@ -36,7 +35,8 @@ func (a *view) gitCanSplitWidth(measured float32) bool {
 	if measured <= 0 && a.Panels.PanelHandle.Valid() {
 		measured = a.Panels.PanelHandle.Bounds().W
 	}
-	return measured == 0 || measured >= gitSplitMinWidth
+	// 因为首帧尚未测宽时若默认放行分栏会导致窄面板误按分栏挂载，仅在实测宽度达到阈值后才允许分栏。
+	return measured >= diffstream.SplitMinWidth
 }
 
 type gitChangesToolbarKey struct {

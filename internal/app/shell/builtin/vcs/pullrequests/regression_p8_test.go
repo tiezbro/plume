@@ -26,14 +26,16 @@ func TestPRDiffKeepsBatchedDomainVersions(t *testing.T) {
 	a := &state.App{Prefs: state.DefaultPreferences()}
 	p := New(a, nil)
 	ds := &editor.DiffState{Old: editor.NewBuffer("旧行"), New: editor.NewBuffer("新行"), FitContent: true}
+	canSplit := ui.NewSignal(true)
 	var c *ui.Context
 	tester := ui.NewTester(func() {
 		c = ui.Current()
 		theme.With(theme.Compute(false, theme.AccentBlue, 0.5), func() {
-			p.buildPRDiffFileBody(theme.Reader(), "pr-file", forge.DiffFile{Status: 'M'}, ds, true)
+			p.buildPRDiffFileBody(theme.Reader(), "pr-file", forge.DiffFile{Status: 'M'}, ds, canSplit.Get)
 		})
 	}, 900, 480)
 	t.Cleanup(tester.Close)
+	tester.SetLocale("en")
 	tester.Frame()
 	if !ds.Wrap {
 		t.Fatal("初次挂载应开启换行")
@@ -45,8 +47,19 @@ func TestPRDiffKeepsBatchedDomainVersions(t *testing.T) {
 		a.Signals.Notify(kit.DomainSettings)
 	})
 	tester.Frame()
+	tester.Frame()
 	if ds.Wrap || ds.Layout != editor.DiffSplit {
 		t.Fatal("代码页与设置合批后未同步分栏和换行")
+	}
+	if !tester.HasText("Old text") || !tester.HasText("New text") {
+		t.Fatalf("PR 切分栏后应挂载旧/新双侧编辑器，texts=%q", tester.Texts())
+	}
+	// 容器变窄后应响应式回切统一视图并卸载旧侧编辑器。
+	canSplit.Set(false)
+	tester.Frame()
+	tester.Frame()
+	if ds.Layout != editor.DiffUnified || tester.HasText("Old text") || !tester.HasText("New text") {
+		t.Fatalf("PR 变窄后应回切统一视图并卸载旧侧编辑器，layout=%v texts=%q", ds.Layout, tester.Texts())
 	}
 	assertCleanPRSignals(t, tester)
 }

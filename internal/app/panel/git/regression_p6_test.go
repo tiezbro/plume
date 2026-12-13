@@ -126,3 +126,86 @@ func TestGitP6DiffSelectionCommentTargetsLiveStateAndClearsHighlight(t *testing.
 
 	assertP6ReactiveClean(t, tt)
 }
+
+func TestGitDiffSplitThreshold720AndCleanRemount(t *testing.T) {
+	v := &view{App: &state.App{}}
+	for _, tc := range []struct {
+		width float32
+		want  bool
+	}{
+		{0, false},
+		{540, false},
+		{719, false},
+		{720, true},
+		{860, true},
+	} {
+		if got := v.gitCanSplitWidth(tc.width); got != tc.want {
+			t.Fatalf("gitCanSplitWidth(%v) = %v, want %v", tc.width, got, tc.want)
+		}
+	}
+
+	repoRoot := t.TempDir()
+	diffKey := GitChangeDiffKey("main.go", false)
+	oldText := "package main\n\nfunc a() int {\n\treturn 1\n}\n"
+	newText := "package main\n\nfunc a() int {\n\treturn 2\n}\n"
+	ds, fit := buildGitEditorDiff("main.go", gitutil.FileDiffDetail{OldText: oldText, NewText: newText})
+	if ds == nil {
+		t.Fatal("构造测试 DiffState 失败")
+	}
+
+	st := &state.GitPanelState{
+		Cwd: repoRoot,
+		Status: gitutil.Status{
+			IsRepo: true,
+			Root:   repoRoot,
+			Branch: "main",
+			Changes: []gitutil.FileChange{
+				{Path: "main.go", WorkTree: 'M', Unstaged: true},
+			},
+		},
+	}
+	st.EnsureMaps()
+	st.OpenUnstaged["main.go"] = true
+	st.DiffCache[diffKey] = &state.GitDiffEntry{DiffState: ds, Fit: fit}
+
+	wrap := true
+	a := &state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}}
+	h := &Host{
+		PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
+			return &editor.Theme{Background: bg, Text: s.RGB(212, 212, 212), Deleted: s.RGB(248, 81, 73)}
+		},
+	}
+	tab := &state.PanelTab{Id: 4, Kind: state.PanelGit, Git: st}
+	widthSig := ui.NewSignal(float32(680))
+	palSig := ui.NewSignal(theme.Compute(true, theme.AccentBlue, 0.5))
+
+	tt := ui.NewTesterWith(func() {
+		theme.Bind(palSig)
+		ui.Box().Style(s.Width(widthSig.Get), s.Height(s.Fill)).Children(func() {
+			BuildGitPane(a, h, tab)
+		})
+	}, 900, 560, ui.TesterOptions{ReduceMotion: true})
+	t.Cleanup(tt.Close)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	if ds.Layout != editor.DiffUnified || tt.HasText("旧文本") {
+		t.Fatalf("Git 面板 680px (<720px) 应直接保持统一视图且不挂载旧侧编辑器，layout=%v texts=%q", ds.Layout, tt.Texts())
+	}
+
+	widthSig.Set(800)
+	tt.Frame()
+	tt.Frame()
+	if ds.Layout != editor.DiffSplit || !tt.HasText("旧文本") || !tt.HasText("新文本") {
+		t.Fatalf("Git 面板拉宽至 800px (>=720px) 应重建为分栏视图，layout=%v texts=%q", ds.Layout, tt.Texts())
+	}
+
+	widthSig.Set(680)
+	tt.Frame()
+	tt.Frame()
+	if ds.Layout != editor.DiffUnified || tt.HasText("旧文本") || !tt.HasText("新文本") {
+		t.Fatalf("Git 面板缩回 680px (<720px) 应重建回统一视图并卸载旧侧编辑器，layout=%v texts=%q", ds.Layout, tt.Texts())
+	}
+	assertP6ReactiveClean(t, tt)
+}

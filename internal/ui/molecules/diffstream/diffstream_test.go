@@ -42,7 +42,10 @@ func TestDiffStreamToolbarNarrowHidesSplitAndRendersStickyItem(t *testing.T) {
 	rightClicked := false
 	copiedPath := ""
 	splitMode := false
-	canSplit := false // 模拟 <540px 禁用分栏
+	if SplitMinWidth != 720 {
+		t.Fatalf("SplitMinWidth = %v, want 720", SplitMinWidth)
+	}
+	canSplit := false // 模拟 <720px 禁用分栏
 
 	p := theme.Compute(false, style.Hex("#339cff"), 0.5)
 	tester := ui.NewTester(func() {
@@ -89,9 +92,9 @@ func TestDiffStreamToolbarNarrowHidesSplitAndRendersStickyItem(t *testing.T) {
 	}, 480, 320)
 	tester.Frame()
 
-	// <540px 时分栏切换按钮不应存在。
+	// <720px 时分栏切换按钮不应存在。
 	if err := tester.Click("分栏视图"); err == nil {
-		t.Fatal("窄宽（<540px）下分栏切换按钮必须隐藏禁用")
+		t.Fatal("窄宽（<720px）下分栏切换按钮必须隐藏禁用")
 	}
 	if err := tester.Click("全部折叠"); err != nil || !toggledAll {
 		t.Fatalf("点击全部折叠失败：err=%v toggled=%v", err, toggledAll)

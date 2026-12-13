@@ -3,6 +3,7 @@ package preview
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -134,4 +135,108 @@ func TestReviewPaneFileItemRightClickOpensContextMenu(t *testing.T) {
 		t.Fatal("点击审核右键菜单撤销项应触发 RequestDeliveryUndo")
 	}
 	assertPreviewSignalHygiene(t, tester)
+}
+
+func TestReviewPaneNarrowWidthDefaultsUnifiedAndRemountsOnThresholdCross(t *testing.T) {
+	var oldB, newB strings.Builder
+	for i := 1; i <= 10; i++ {
+		oldB.WriteString("  keep_line: same_value\n")
+		newB.WriteString("  keep_line: same_value\n")
+	}
+	oldB.WriteString("  - name: long-deleted-line-192.0.2.100-overflow-check\n")
+	oldB.WriteString("    uuid: 11111111-2222-3333-4444-555555555555\n")
+	for i := 1; i <= 3; i++ {
+		oldB.WriteString("  - IP-CIDR,198.51.100.10/32,DIRECT,no-resolve\n")
+		newB.WriteString("  - IP-CIDR,198.51.100.10/32,DIRECT,no-resolve\n")
+	}
+	before, after := oldB.String(), newB.String()
+	deletedOnly := "deleted content\n"
+
+	makeTab := func(path, oldStr, newStr string, isDeleted bool) *state.PanelTab {
+		bCopy, aCopy := oldStr, newStr
+		return &state.PanelTab{
+			Id:   2,
+			Kind: state.PanelReview,
+			Review: &statewf.ReviewPanelState{
+				SessionID: "s-narrow",
+				CWD:       "/tmp/demo",
+				Summary: filechanges.Summary{
+					Files: []filechanges.ChangedFile{{
+						Path: path, DisplayPath: filepath.Base(path),
+						Removed: 2, IsDeleted: isDeleted,
+						Before: &bCopy, After: &aCopy,
+					}},
+				},
+				OpenFiles: map[string]bool{path: true},
+			},
+		}
+	}
+
+	// 1. 窄宽（680px < 720px）且 Prefs.DiffSplit=true：首帧即走统一视图，工具栏隐藏分栏按钮且无旧侧残留。
+	wrap := true
+	v := &view{
+		App: &state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}},
+		host: &Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
+			return &editor.Theme{Background: bg, Text: s.RGB(212, 212, 212), Deleted: s.RGB(248, 81, 73)}
+		}},
+	}
+	pal := ui.NewSignal(theme.Compute(true, theme.AccentBlue, 0.5))
+	widthSig := ui.NewSignal(float32(680))
+	tab := makeTab("/tmp/demo/config.yaml", before, after, false)
+
+	tt := ui.NewTester(func() {
+		theme.Bind(pal)
+		ui.Box().Style(s.Width(widthSig.Get), s.Height(s.Fill)).Children(func() {
+			v.buildReviewPane(tab)
+		})
+	}, 900, 640)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	ds := tab.Review.DiffStates["/tmp/demo/config.yaml"]
+	if ds == nil || ds.Layout != editor.DiffUnified {
+		t.Fatalf("680px (<720px) 打开审核面板应保持统一视图，got=%v", ds)
+	}
+	if tt.HasText("分栏视图") {
+		t.Fatalf("680px (<720px) 工具栏不应展示分栏切换按钮，texts=%q", tt.Texts())
+	}
+	if tt.HasText("旧文本") {
+		t.Fatalf("统一视图下不应挂载旧侧编辑器，texts=%q", tt.Texts())
+	}
+
+	// 2. 拉宽至 820px（>=720px）应自动重建为分栏视图，同时挂载旧/新双侧编辑器。
+	widthSig.Set(820)
+	tt.Frame()
+	tt.Frame()
+	if ds.Layout != editor.DiffSplit || !tt.HasText("旧文本") || !tt.HasText("新文本") {
+		t.Fatalf("拉宽至 820px 后应切换并重建为分栏视图，layout=%v texts=%q", ds.Layout, tt.Texts())
+	}
+
+	// 3. 再缩回 680px（<720px）应重建回统一视图并彻底卸载旧侧编辑器。
+	widthSig.Set(680)
+	tt.Frame()
+	tt.Frame()
+	if ds.Layout != editor.DiffUnified || tt.HasText("旧文本") || !tt.HasText("新文本") {
+		t.Fatalf("缩回 680px 后应重建为统一视图并卸载旧侧编辑器，layout=%v texts=%q", ds.Layout, tt.Texts())
+	}
+	assertPreviewSignalHygiene(t, tt)
+
+	// 4. 纯删除文件即使在 820px 宽屏且 DiffSplit=true 下也应保持统一视图。
+	delTab := makeTab("/tmp/demo/removed.yaml", deletedOnly, "", true)
+	ttDel := ui.NewTester(func() {
+		theme.Bind(pal)
+		ui.Box().Style(s.Width(820), s.Height(s.Fill)).Children(func() {
+			v.buildReviewPane(delTab)
+		})
+	}, 820, 480)
+	t.Cleanup(ttDel.Close)
+	ttDel.SetLocale("zh-Hans")
+	ttDel.Frame()
+	ttDel.Frame()
+	if delDS := delTab.Review.DiffStates["/tmp/demo/removed.yaml"]; delDS == nil || delDS.Layout != editor.DiffUnified {
+		t.Fatalf("纯删除文件不应进入左右分栏，got=%v", delDS)
+	}
+	assertPreviewSignalHygiene(t, ttDel)
 }

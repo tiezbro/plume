@@ -105,7 +105,7 @@ func EditorView(st *editor.State) ui.Element {
 
 // EditorViewWithRef 将面板句柄绑定到真正接收键盘输入的元素。
 func EditorViewWithRef(st *editor.State, ref *ui.Element) ui.Element {
-	return localizedEditor(st.FitContent, func() ui.Element {
+	return localizedEditor(st.FitContent, nil, func() ui.Element {
 		focused := st.Focused()
 		ed := editor.View(st)
 		if ref != nil {
@@ -119,41 +119,57 @@ func EditorViewWithRef(st *editor.State, ref *ui.Element) ui.Element {
 }
 
 // DiffView 隔离差异视图在初次挂载及布局期挂载默认部件（分隔条、行号槽按钮、变更块操作）时的语言读取，
-// 避免 MyGo 布局期 EnterBody 内直接调用 Locale() 置位整窗 langInBody 触发重载；语言切换统一由外层 ui.Dynamic 原地刷新。
+// 同时监听布局切换信号以按需原地重建：因为 MyGo 的 DiffView 既会在布局期默认部件与 Children 回调中读取 Locale()，
+// 又仅在挂载期按 Layout 创建或卸载分栏旧侧编辑器与中缝，外层 ui.Dynamic 统一追踪语言与布局信号，
+// 既可防止置位整窗 langInBody 触发重载，又能在切语言或切分栏/统一布局时原地重建（其余变更仍零重建）。
 func DiffView(st *editor.DiffState) ui.Element {
-	if st.RenderSeparator == nil {
-		// 因为 DefaultSeparator 在布局期经 Children(EnterBody) 调用 c.Locale()，所以用 ui.Untrack 隔离，改由外层 ui.Dynamic 统一响应语言变化。
-		st.RenderSeparator = func(el ui.Element, sep *editor.DiffSeparator) {
-			ui.Untrack(func() struct{} {
-				editor.DefaultSeparator(el, sep)
-				return struct{}{}
-			})
+	if st != nil {
+		if st.RenderSeparator == nil {
+			// 因为 DefaultSeparator 在布局期经 Children(EnterBody) 调用 c.Locale()，所以用 ui.Untrack 隔离，改由外层 ui.Dynamic 统一响应语言变化。
+			st.RenderSeparator = func(el ui.Element, sep *editor.DiffSeparator) {
+				ui.Untrack(func() struct{} {
+					editor.DefaultSeparator(el, sep)
+					return struct{}{}
+				})
+			}
+		}
+		if st.RenderGutterButton == nil {
+			// 因为 DefaultGutterButton 在悬停行号槽布局期调用 ui.Current().Locale()，不隔离会置位整窗 langInBody 导致切语言重载。
+			st.RenderGutterButton = func(el ui.Element, r editor.DiffLineRange) {
+				ui.Untrack(func() struct{} {
+					editor.DefaultGutterButton(el, r)
+					return struct{}{}
+				})
+			}
+		}
+		if st.RenderHunkActions == nil {
+			// 因为 DefaultHunkActions 在布局期调用 ui.Current().Locale()，同样需要隔离以免污染整窗语言订阅。
+			st.RenderHunkActions = func(el ui.Element, a *editor.DiffHunkActions) {
+				ui.Untrack(func() struct{} {
+					editor.DefaultHunkActions(el, a)
+					return struct{}{}
+				})
+			}
 		}
 	}
-	if st.RenderGutterButton == nil {
-		// 因为 DefaultGutterButton 在悬停行号槽布局期调用 ui.Current().Locale()，不隔离会置位整窗 langInBody 导致切语言重载。
-		st.RenderGutterButton = func(el ui.Element, r editor.DiffLineRange) {
-			ui.Untrack(func() struct{} {
-				editor.DefaultGutterButton(el, r)
-				return struct{}{}
-			})
+	var slot *diffLayoutSlot
+	return localizedEditor(st != nil && st.FitContent, func() {
+		slot = bindDiffLayoutSlot(st)
+	}, func() ui.Element {
+		if slot != nil {
+			_ = slot.rev.Get()
+			slot.layout = st.Layout
 		}
-	}
-	if st.RenderHunkActions == nil {
-		// 因为 DefaultHunkActions 在布局期调用 ui.Current().Locale()，同样需要隔离以免污染整窗语言订阅。
-		st.RenderHunkActions = func(el ui.Element, a *editor.DiffHunkActions) {
-			ui.Untrack(func() struct{} {
-				editor.DefaultHunkActions(el, a)
-				return struct{}{}
-			})
-		}
-	}
-	return localizedEditor(st.FitContent, func() ui.Element { return editor.DiffView(st) })
+		return editor.DiffView(st)
+	})
 }
 
-func localizedEditor(fitContent bool, mount func() ui.Element) ui.Element {
+func localizedEditor(fitContent bool, init func(), mount func() ui.Element) ui.Element {
 	host := ui.Box()
 	host.Children(func() {
+		if init != nil {
+			init()
+		}
 		ui.Dynamic(func() {
 			attrs := []s.Attr{s.Width(s.Fill)}
 			if !fitContent {

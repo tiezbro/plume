@@ -325,7 +325,7 @@ func (a *view) buildGitDiffFileBody(tabID int, st *state.GitPanelState, item git
 					return
 				}
 				applyDS(cur.pal, cur.canSplit)
-				ds.Refresh()
+				kit.RefreshDiffState(ds)
 				kit.SyncDiffClones(srcDS)
 			})
 			dvKey := fmt.Sprintf("git-dv-%d-%s-%d", tabID, item.Key, entry.Gen)

@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	// SplitMinWidth 容器宽小于 540px 时隐藏并禁用分栏切换，强制统一视图。
-	SplitMinWidth float32 = 540
+	// SplitMinWidth 容器宽小于 720px 时隐藏并禁用分栏切换，强制统一视图。
+	SplitMinWidth float32 = 720
 	// WideRowMinWidth 行宽小于 380px 且悬停展示操作钮时临时隐藏统计，避免挤压文件名。
 	WideRowMinWidth float32 = 380
 )
@@ -113,7 +113,7 @@ func renderDiffStatDelta(label string, col s.Color) {
 	)
 }
 
-// Toolbar 渲染 34px 固定工具栏：文件数、总增删统计、全展/全折、统一/分栏切换（<540px 自动隐藏）、自动换行与尾部扩展槽。
+// Toolbar 渲染 34px 固定工具栏：文件数、总增删统计、全展/全折、统一/分栏切换（<720px 自动隐藏）、自动换行与尾部扩展槽。
 func Toolbar(spec ToolbarSpec) {
 	r := theme.Reader()
 	initP := r.Peek()

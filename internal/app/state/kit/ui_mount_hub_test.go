@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"sync"
@@ -223,6 +224,125 @@ func TestEditorMenuAndCollapsedDiffFollowLocale(t *testing.T) {
 		tt.Frame()
 		if err := tt.RightClick("代码编辑器"); err != nil || !slices.Contains(tt.Menu(), "复制") || builds != 1 {
 			t.Fatalf("中文菜单未恢复或整窗重建：%v %v，根挂载=%d", tt.Menu(), err, builds)
+		}
+	}
+}
+
+func TestDiffViewRemountsCleanlyAcrossLayoutSwitch(t *testing.T) {
+	var oldB, newB strings.Builder
+	for i := 1; i <= 12; i++ {
+		oldB.WriteString("  same_key: same_val\n")
+		newB.WriteString("  same_key: same_val\n")
+	}
+	oldB.WriteString("  - name: long-deleted-entry-192.0.2.100-extra-suffix\n")
+	oldB.WriteString("    uuid: 00000000-1111-2222-3333-444444444444\n")
+	oldB.WriteString("    extra: deleted_line_tail\n")
+	for i := 1; i <= 4; i++ {
+		oldB.WriteString("  - IP-CIDR,198.51.100.10/32,DIRECT,no-resolve\n")
+		newB.WriteString("  - IP-CIDR,198.51.100.10/32,DIRECT,no-resolve\n")
+	}
+	th := &editor.Theme{
+		Background: s.RGB(30, 30, 30),
+		Text:       s.RGB(212, 212, 212),
+		LineNumber: s.RGB(112, 112, 112),
+		Added:      s.RGB(63, 185, 80),
+		Deleted:    s.RGB(248, 81, 73),
+		Modified:   s.RGB(88, 166, 255),
+	}
+	makeDS := func(layout editor.DiffLayout) *editor.DiffState {
+		return &editor.DiffState{
+			Old:          editor.NewBuffer(oldB.String()),
+			New:          editor.NewBuffer(newB.String()),
+			Layout:       layout,
+			Wrap:         true,
+			ContextLines: 3,
+			FitContent:   true,
+			Theme:        th,
+			Font:         editor.Font{Family: "monospace", Size: 12},
+			LineHeight:   1.5,
+		}
+	}
+
+	// 基线：直接以 DiffUnified 挂载在 480px 下的真渲染像素。
+	refDS := makeDS(editor.DiffUnified)
+	refTT := ui.NewTester(func() {
+		DiffView(refDS).Style(s.Width(s.Fill))
+	}, 480, 640)
+	defer refTT.Close()
+	refTT.SetLocale("en")
+	refTT.SetDark(true)
+	refTT.Frame()
+	refTT.Frame()
+	wantUnifiedPix := append([]byte(nil), refTT.Image().Pix...)
+
+	// 待测：先以 DiffSplit 挂载（含主窗格 + 并发副窗格克隆），再经 RefreshDiffState + SyncDiffClones 切 DiffUnified 与切回 DiffSplit。
+	srcDS := makeDS(editor.DiffSplit)
+	var cloneDS *editor.DiffState
+	tt := ui.NewTester(func() {
+		primary := AcquireDiffState("kit-layout-primary", srcDS)
+		DiffView(primary).Key("kit-layout-primary").Style(s.Width(s.Fill))
+	}, 480, 640)
+	defer tt.Close()
+	tt.SetLocale("en")
+	tt.SetDark(true)
+	tt.Frame()
+	tt.Frame()
+
+	ttClone := ui.NewTester(func() {
+		cloneDS = AcquireDiffState("kit-layout-clone", srcDS)
+		DiffView(cloneDS).Key("kit-layout-clone").Style(s.Width(s.Fill))
+	}, 480, 640)
+	defer ttClone.Close()
+	ttClone.SetLocale("en")
+	ttClone.SetDark(true)
+	ttClone.Frame()
+	ttClone.Frame()
+
+	if !tt.HasText("Old text") || !tt.HasText("New text") {
+		t.Fatalf("初始 DiffSplit 应同时挂载旧/新双侧编辑器，texts=%q", tt.Texts())
+	}
+	if cloneDS == nil || cloneDS == srcDS || !ttClone.HasText("Old text") {
+		t.Fatalf("并发副窗格应隔离克隆并以 DiffSplit 挂载，clone=%p src=%p texts=%q", cloneDS, srcDS, ttClone.Texts())
+	}
+
+	// 1. DiffSplit -> DiffUnified：必须卸载旧侧编辑器与中缝，像素与直接挂载 Unified 逐字节一致。
+	srcDS.Layout = editor.DiffUnified
+	RefreshDiffState(srcDS)
+	SyncDiffClones(srcDS)
+	tt.Frame()
+	tt.Frame()
+	ttClone.Frame()
+	ttClone.Frame()
+
+	if tt.HasText("Old text") || !tt.HasText("New text") {
+		t.Fatalf("切回 DiffUnified 后不应残留旧侧编辑器，texts=%q", tt.Texts())
+	}
+	if !bytes.Equal(tt.Image().Pix, wantUnifiedPix) {
+		t.Fatal("DiffSplit 切回 DiffUnified 后像素与直接挂载 DiffUnified 不一致（疑似残留旧侧编辑器或中缝重叠）")
+	}
+	if ttClone.HasText("Old text") || !bytes.Equal(ttClone.Image().Pix, wantUnifiedPix) {
+		t.Fatalf("SyncDiffClones 同步切回 DiffUnified 后副窗格像素/结构异常，texts=%q", ttClone.Texts())
+	}
+
+	// 2. DiffUnified -> DiffSplit：必须重新挂载旧侧编辑器（不得出现左半边空白）。
+	srcDS.Layout = editor.DiffSplit
+	RefreshDiffState(srcDS)
+	SyncDiffClones(srcDS)
+	tt.Frame()
+	tt.Frame()
+	ttClone.Frame()
+	ttClone.Frame()
+
+	if !tt.HasText("Old text") || !tt.HasText("New text") {
+		t.Fatalf("切回 DiffSplit 后应重新挂载旧侧编辑器，texts=%q", tt.Texts())
+	}
+	if !ttClone.HasText("Old text") || !ttClone.HasText("New text") {
+		t.Fatalf("副窗格切回 DiffSplit 后应重新挂载旧侧编辑器，texts=%q", ttClone.Texts())
+	}
+	for name, cur := range map[string]*ui.Tester{"primary": tt, "clone": ttClone} {
+		if len(cur.Untracked()) > 0 || len(cur.OwnedWrites()) > 0 || len(cur.StaticEffects()) > 0 {
+			t.Fatalf("%s 布局切换存在响应式诊断异常：untracked=%v ownedWrites=%v staticEffects=%v",
+				name, cur.Untracked(), cur.OwnedWrites(), cur.StaticEffects())
 		}
 	}
 }

@@ -80,7 +80,11 @@ func (a *view) buildReviewPane(tab *state.PanelTab) {
 	hostSize := host.Size()
 	canSplitMemo := ui.NewMemo(func() bool {
 		w := hostSize.Get().Width
-		return w == 0 || w >= diffstream.SplitMinWidth
+		if w <= 0 && a.Panels.PanelHandle.Valid() {
+			w = a.Panels.PanelHandle.Bounds().W
+		}
+		// 因为首帧尚未测宽时若默认放行分栏，窄面板会先按分栏挂载再立刻回切，未测出有效宽度一律先走统一视图。
+		return w >= diffstream.SplitMinWidth
 	})
 	ctxMenu, panelRev := ui.NewSignal[*reviewCtxMenuState](nil), a.Signals.Signal(kit.DomainPanel)
 
@@ -422,7 +426,7 @@ func (a *view) buildReviewDiffBody(tabID int, st *statewf.ReviewPanelState, f fi
 	}
 	applyDS := func(curP theme.Palette, canSplit bool) {
 		ds.Layout = editor.DiffUnified
-		if canSplit && a.Prefs.DiffSplit {
+		if canSplit && a.Prefs.DiffSplit && !f.IsNew && !f.IsDeleted {
 			ds.Layout = editor.DiffSplit
 		}
 		ds.Wrap, ds.Indicators = a.Prefs.DiffWrapEnabled(), a.Prefs.DiffIndicators()
@@ -448,7 +452,7 @@ func (a *view) buildReviewDiffBody(tabID int, st *statewf.ReviewPanelState, f fi
 			return
 		}
 		applyDS(cur.palette, cur.canSplit)
-		ds.Refresh()
+		kit.RefreshDiffState(ds)
 		kit.SyncDiffClones(ds)
 	})
 	ui.Column().Key(rowKey+"-body").Style(s.Width(s.Fill), s.Background(func() s.Color {

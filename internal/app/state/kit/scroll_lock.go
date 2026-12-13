@@ -265,10 +265,58 @@ type mountRegistry[S comparable] struct {
 	groups sync.Map // S -> *mountGroup[S]（单个 State 归属单一 UI 线程，sync.Map 隔离跨测试并发）
 }
 
+type diffLayoutSlot struct {
+	layout editor.DiffLayout
+	rev    *ui.Signal[uint64]
+	token  uint64
+}
+
 var (
-	editorMounts = &mountRegistry[*editor.State]{}
-	diffMounts   = &mountRegistry[*editor.DiffState]{}
+	editorMounts   = &mountRegistry[*editor.State]{}
+	diffMounts     = &mountRegistry[*editor.DiffState]{}
+	diffLayoutSigs sync.Map // *editor.DiffState -> *diffLayoutSlot（单实例归属单一 UI 线程，sync.Map 隔离跨测试并发）
 )
+
+func bindDiffLayoutSlot(st *editor.DiffState) *diffLayoutSlot {
+	if st == nil {
+		return nil
+	}
+	tok := uint64(1)
+	if prev, ok := diffLayoutSigs.Load(st); ok {
+		tok = prev.(*diffLayoutSlot).token + 1
+	}
+	slot := &diffLayoutSlot{
+		layout: st.Layout,
+		rev:    ui.NewSignal(uint64(0)),
+		token:  tok,
+	}
+	diffLayoutSigs.Store(st, slot)
+	ui.OnCleanup(func() {
+		if cur, ok := diffLayoutSigs.Load(st); ok && cur.(*diffLayoutSlot).token == tok {
+			diffLayoutSigs.Delete(st)
+		}
+	})
+	return slot
+}
+
+// RefreshDiffState 刷新已挂载的 *editor.DiffState：
+// 因为 MyGo 的 editor.DiffView 仅在挂载期按 Layout 创建或卸载旧侧编辑器与中缝，
+// 当 Layout 在 DiffSplit 与 DiffUnified 之间切换时，必须递增布局信号以触发 kit.DiffView 原地重建；
+// 若 Layout 未变化则仅调用 st.Refresh() 保持零重建刷新。
+func RefreshDiffState(st *editor.DiffState) {
+	if st == nil {
+		return
+	}
+	if cur, ok := diffLayoutSigs.Load(st); ok {
+		slot := cur.(*diffLayoutSlot)
+		if slot.layout != st.Layout {
+			slot.layout = st.Layout
+			slot.rev.Set(slot.rev.Peek() + 1)
+			return
+		}
+	}
+	st.Refresh()
+}
 
 func (r *mountRegistry[S]) groupFor(src S, create bool) *mountGroup[S] {
 	if v, ok := r.groups.Load(src); ok {
@@ -390,6 +438,6 @@ func SyncDiffClones(src *editor.DiffState) {
 		dst.Annotations = src.Annotations
 		dst.OnLineSelection = src.OnLineSelection
 		dst.OnGutterButton = src.OnGutterButton
-		dst.Refresh()
+		RefreshDiffState(dst)
 	}
 }
