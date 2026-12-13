@@ -12,6 +12,11 @@
 - **[MUST] 双模块与 Go 参数**：所有 Go 命令显式设置 `GOWORK=off`，严禁提交 `go.work`；所有 `go test` 显式携带 `-trimpath=false`。
 - **[MUST] 密钥与隐私脱敏**：不读取、打印或记录 `.env`、私钥、令牌；严禁将本机路径（`/Users/...`、`C:\Users\...`）、内网地址、真实会话或私有数据写入代码与 `docs/`。
 - **[MUST] 工作区与 Git 安全**：不覆盖或回滚用户已有改动；未经用户明确要求，禁止破坏性 Git 操作（`reset --hard`、`checkout --`、强推）或私自 `commit`/`push`。
+- **[MUST] 架构防腐化与插件优先（CI 盲区硬约束）**：
+  - **新功能默认走纯契约插件**：除非缺少它应用无法启动或无法完成核心对话主链路，否则新功能默认按 `pkg/pluginsdk` 走纯契约插件（内置与市场同构）；严禁绕开旧插件上限把本该独立的新功能塞进 `internal/app/{chat,desktop,panel,settings,sidebar,shell}`，确需进核心须先说明原因并经用户确认。
+  - **门禁、白名单与存量上限只降不升**：未经用户明确批准，严禁上调 `maxLegacyBuiltinPlugins` / `maxLegacyContributorInterfaces` 等冻结上限、向 `scripts/ci/*-baseline.txt` 或 `scripts/ci/lib/check_imports.py` 放宽白名单/回添豁免，或削弱既有门禁与防回归断言。
+  - **克制扩张 `pkg/pluginapi` 与 `pkg/uischema`**：新增公共能力或协议字段前，须确认具备跨 `≥ 2` 个不同插件的通用复用价值；单插件专属状态、交互与定制逻辑留在插件自身 WebView 或私有存储中，不为单一功能污染公共契约。
+  - **严禁绕过提交与日常门禁**：本地 `.githooks/pre-commit` 已前置 9 项轻量静态/AST 规范门禁，严禁擅自使用 `git commit --no-verify` 绕过钩子或跳过日常 `make check-fast` 校验。
 - **[MUST] 零干扰后台 E2E（按需触发，默认不跑）**：日常开发、常规修复与多会话 / Swarm 并行节点**默认不跑后台 E2E**；仅当用户明确要求或改动触及无头单测无法覆盖的原生窗口/渲染交互时才按需执行，且严禁使用 `CGEvent`、`osascript`、`cliclick`、前台置顶或屏幕截屏抢占用户鼠标与焦点，统一使用 `-tags=e2e` 配合 `scripts/e2e/bg_driver.py`。
 
 ## 2) Spec 渐进加载约定（MUST）

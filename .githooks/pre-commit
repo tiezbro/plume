@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# 提交前的超轻检查：暂存区 gofmt、全仓 go vet、暂存改动子包增量单测（统一 -trimpath=false 共享 Go 缓存）与按需冒烟。
+# 提交前的轻门禁检查：暂存区 gofmt、9 项轻量静态/AST 规范门禁（含宿主依赖墙）、
+# 全仓 go vet、暂存改动子包增量单测（统一 -trimpath=false 共享 Go 缓存）与按需冒烟。
 #
 # 启用（每个克隆一次）：git config core.hooksPath .githooks
 # 临时跳过：git commit --no-verify
 # 强制跑全量分片测试：PLUME_PRECOMMIT_FULL=1 git commit ...
 #
 # 说明：
-# - 仅暂存文档/脚本等非 Go 改动时直接秒过，不拖慢 commit；
-# - 暂存 Go/资产/依赖改动时，经本机共享排队槽限流执行 go vet 与暂存子包增量单测（复用 Go 缓存）；
+# - 仅暂存文档等非 Go/资产/依赖/门禁改动时直接秒过，不拖慢 commit；
+# - 暂存 Go/资产/依赖/scripts/ci 改动时，经本机共享排队槽先限流跑 9 项轻量静态/AST 门禁，
+#   任一门禁不通过立刻短路中止，避免浪费时间跑后续测试（注：静态门禁与 go vet 扫描当前工作区）；
+# - 仅暂存 scripts/ci 改动且无 Go 改动时只跑静态门禁，不强跑 Go 单测；
 # - 仅直接暂存 internal/app/shell、main.go、automation_e2e.go 或 go.mod/go.sum 时自动触发 TestRegressionSmoke；
-# - 完整门禁与跨平台校验统一留到推送前执行一次 make check && make merge-parity。
+# - 三端全量依赖墙、门禁自测、全量单测与跨平台交叉编译统一留到推送前执行一次 make check && make merge-parity。
 
 set -euo pipefail
 
@@ -32,6 +35,8 @@ fi
 
 # 2. 在清理 GIT_* 环境变量前，先采集本次暂存涉及的改动范围。
 go_related=0
+gates_related=0
+imports_gate_touched=0
 pkg_touched=0
 need_smoke=0
 shell_staged=0
@@ -43,6 +48,13 @@ while IFS= read -r -d '' f; do
 	case "$f" in
 		*/testdata/*)
 			continue
+			;;
+		scripts/ci/check-imports.sh|scripts/ci/lib/check_imports.py)
+			gates_related=1
+			imports_gate_touched=1
+			;;
+		scripts/ci/*)
+			gates_related=1
 			;;
 		go.mod|go.sum)
 			go_related=1
@@ -91,8 +103,15 @@ while IFS= read -r -d '' f; do
 				pkg_subpkgs+=("$sub")
 			fi
 			;;
+		*.go)
+			go_related=1
+			;;
 	esac
 done < <(git diff --cached --name-only --diff-filter=ACMRD -z)
+
+if [ "$go_related" -eq 1 ]; then
+	gates_related=1
+fi
 
 # 3. 暂存区信息收集完毕后，清理 Git 钩子注入的仓库本地环境变量，
 #    防止 worktree 绝对路径 GIT_DIR / GIT_INDEX_FILE 泄漏进 go test 里的临时仓库并写坏宿主 .git/config。
@@ -101,8 +120,8 @@ while IFS= read -r var; do
 done < <(git rev-parse --local-env-vars)
 unset GIT_QUARANTINE_PATH GIT_SUPER_PREFIX
 
-if [ "${PLUME_PRECOMMIT_FULL:-0}" != "1" ] && [ "$go_related" -eq 0 ]; then
-	echo "pre-commit: 无 Go/资产/依赖暂存改动，跳过 Go 测试。"
+if [ "${PLUME_PRECOMMIT_FULL:-0}" != "1" ] && [ "$go_related" -eq 0 ] && [ "$gates_related" -eq 0 ]; then
+	echo "pre-commit: 无 Go/资产/依赖/门禁暂存改动，跳过静态门禁与 Go 测试。"
 	exit 0
 fi
 
@@ -123,8 +142,10 @@ DEFAULT_P=$(( CPUS / 4 ))
 [ "$DEFAULT_P" -lt 2 ] && DEFAULT_P=2
 [ "$DEFAULT_P" -gt 4 ] && DEFAULT_P=4
 TEST_P="${PLUME_TEST_P:-$DEFAULT_P}"
+GATE_JOBS="${PLUME_PRECOMMIT_GATE_JOBS:-3}"
 if [ -z "${CI:-}" ]; then
 	export GOMAXPROCS="${GOMAXPROCS:-4}"
+	export PLUME_IMPORTS_JOBS="${PLUME_IMPORTS_JOBS:-3}"
 fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/plume-precommit.XXXXXX")"
@@ -134,6 +155,68 @@ cleanup() {
 	return "$rc"
 }
 trap cleanup EXIT
+
+run_static_gates() {
+	echo "pre-commit: 限流执行 9 项轻量静态/AST 规范门禁（jobs=${GATE_JOBS}）"
+
+	local pids=()
+	local names=()
+	local logs=()
+	local failed=0
+
+	flush_gates() {
+		if [ -z "${pids+x}" ] || [ "${#pids[@]}" -eq 0 ]; then
+			return 0
+		fi
+		local i name log
+		for i in "${!pids[@]}"; do
+			name="${names[$i]}"
+			log="${logs[$i]}"
+			if ! wait "${pids[$i]}"; then
+				failed=1
+				echo "pre-commit FAIL [${name}]:" >&2
+				[ -s "$log" ] && cat "$log" >&2
+			fi
+		done
+		pids=()
+		names=()
+		logs=()
+	}
+
+	launch_gate() {
+		local name="$1"
+		shift
+		local log="$TMP_DIR/gate-${name}.log"
+		"$@" >"$log" 2>&1 &
+		pids+=("$!")
+		names+=("$name")
+		logs+=("$log")
+		if [ "${#pids[@]}" -ge "$GATE_JOBS" ]; then
+			flush_gates
+		fi
+	}
+
+	launch_gate "check-theme" bash scripts/ci/check-theme-transitions.sh
+	launch_gate "check-pitfalls" bash scripts/ci/check-mygo-pitfalls.sh
+	launch_gate "check-size" bash scripts/ci/check-file-size.sh
+	launch_gate "check-layout" bash scripts/ci/check-package-layout.sh
+	launch_gate "check-concurrency" bash scripts/ci/check-app-concurrency.sh
+	launch_gate "check-readability" bash scripts/ci/check-code-readability.sh
+	launch_gate "check-ui-composition" bash scripts/ci/check-ui-composition.sh
+	launch_gate "check-backend-contracts" bash scripts/ci/check-backend-contracts.sh
+	if [ "$imports_gate_touched" -eq 1 ]; then
+		launch_gate "check-imports" bash scripts/ci/check-imports.sh
+	else
+		launch_gate "check-imports" bash scripts/ci/check-imports.sh --host-only
+	fi
+	flush_gates
+
+	if [ "$failed" -ne 0 ]; then
+		echo "pre-commit: 静态/AST 规范门禁未通过，已快速中止（跳过后续 Go 测试）。" >&2
+		return 1
+	fi
+	echo "pre-commit: 9 项轻量静态/AST 规范门禁通过。"
+}
 
 run_go_phase() {
 	local pids=()
@@ -211,14 +294,26 @@ run_go_phase() {
 	return "$failed"
 }
 
+run_precommit_phases() {
+	if [ "${PLUME_PRECOMMIT_FULL:-0}" = "1" ] || [ "$gates_related" -eq 1 ]; then
+		run_static_gates
+	fi
+	if [ "${PLUME_PRECOMMIT_FULL:-0}" = "1" ] || [ "$go_related" -eq 1 ]; then
+		run_go_phase
+	fi
+}
+
 if [ -z "${CI:-}" ] && [ "${PLUME_NO_LOCK:-0}" != "1" ] && [ "${PLUME_SLOT_HELD:-0}" != "1" ] && [ -f "$REPO_ROOT/scripts/ci/lib/run_with_slot.py" ]; then
 	# 把阶段参数经临时环境文件传给槽位包装器，确保多会话同时提交时有序排队不互抢。
 	PHASE_SCRIPT="$TMP_DIR/run_phase.sh"
 	{
 		printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$REPO_ROOT"
-		printf 'export GOWORK=off GOMAXPROCS=%q TEST_P=%q\n' "${GOMAXPROCS:-4}" "$TEST_P"
+		printf 'export GOWORK=off GOMAXPROCS=%q TEST_P=%q GATE_JOBS=%q PLUME_IMPORTS_JOBS=%q\n' \
+			"${GOMAXPROCS:-4}" "$TEST_P" "$GATE_JOBS" "${PLUME_IMPORTS_JOBS:-3}"
 		printf 'TMP_DIR=%q\n' "$TMP_DIR"
-		printf 'pkg_touched=%q\nneed_smoke=%q\n' "$pkg_touched" "$need_smoke"
+		printf 'go_related=%q gates_related=%q imports_gate_touched=%q\n' \
+			"$go_related" "$gates_related" "$imports_gate_touched"
+		printf 'pkg_touched=%q need_smoke=%q\n' "$pkg_touched" "$need_smoke"
 		printf 'PLUME_PRECOMMIT_FULL=%q\n' "${PLUME_PRECOMMIT_FULL:-0}"
 		printf 'pkg_subpkgs=('
 		if [ -n "${pkg_subpkgs+x}" ]; then
@@ -229,15 +324,15 @@ if [ -z "${CI:-}" ] && [ "${PLUME_NO_LOCK:-0}" != "1" ] && [ "${PLUME_SLOT_HELD:
 			for x in "${internal_pkgs[@]}"; do printf '%q ' "$x"; done
 		fi
 		printf ')\n'
-		declare -f run_go_phase
-		printf '\nrun_go_phase\n'
+		declare -f run_static_gates run_go_phase run_precommit_phases
+		printf '\nrun_precommit_phases\n'
 	} >"$PHASE_SCRIPT"
 	python3 "$REPO_ROOT/scripts/ci/lib/run_with_slot.py" --mode shared --label pre-commit -- bash "$PHASE_SCRIPT"
 else
-	run_go_phase
+	run_precommit_phases
 fi
 
 if [ "$shell_staged" -eq 1 ] && [ "${PLUME_PRECOMMIT_FULL:-0}" != "1" ]; then
-	echo "pre-commit: 已通过 go vet 与 TestRegressionSmoke（全量壳测试留到推送前 make check 统一执行）。"
+	echo "pre-commit: 已通过 9 项轻量静态门禁、go vet 与 TestRegressionSmoke（全量壳测试留到推送前 make check 统一执行）。"
 fi
 echo "pre-commit: 校验通过。"
