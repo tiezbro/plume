@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
-# Plume 开发期极速并发校验脚本（L1 默认闭环，目标 5-15 秒）：
-# 将格式、全仓 mygo vet + i18n、九项静态红线门禁、真渲染冒烟与本次改动子包单测全并行执行（零串行排队），
-# 且每个调用使用进程隔离临时目录，多代理/多终端可同时并发执行互不阻塞。
+# Plume 开发期超轻规范与增量单测脚本（日常默认闭环，目标 2-8 秒）：
+# 覆盖格式、全仓 mygo vet + i18n、全部九项静态/AST 规范红线与本次改动子包单测；
+# 本机启用跨会话共享排队槽（最多 2 路轻门禁并发，且向全量 make check 让路）与低并发限流，
+# 避免多会话同时触发校验打满 CPU。
 #
 # 常用参数与环境变量：
-#   --race / PLUME_FAST_RACE=1  同步对改动子包并发运行定向 -race
+#   --race / PLUME_FAST_RACE=1  同步对改动子包运行定向 -race
 #   PLUME_NO_CACHE=1            禁用 Go 测试缓存（追加 -count=1）
-#   PLUME_FAST_SMOKE=1          强制运行 TestRegressionSmoke（默认触及 UI/App/Assets/Locales 时自动跑）
+#   --smoke / PLUME_FAST_SMOKE=1 强制运行 TestRegressionSmoke（默认仅改 internal/app/shell 或 main.go 时自动跑）
+#   PLUME_NO_LOCK=1             跳过本机跨会话排队槽
+#   PLUME_FAST_JOBS             静态与测试并发任务上限（默认 3）
 #   PLUME_FAST_BASE             变更比较基线（默认 origin/mygo）
 
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if [ -z "${CI:-}" ] && [ "${PLUME_NO_LOCK:-0}" != "1" ] && [ "${PLUME_SLOT_HELD:-0}" != "1" ]; then
+	exec python3 "$REPO_ROOT/scripts/ci/lib/run_with_slot.py" \
+		--mode shared --label check-fast -- \
+		bash "$REPO_ROOT/scripts/ci/check-fast.sh" ${1+"$@"}
+fi
 
 export GOWORK=off
 BASE_REF="${PLUME_FAST_BASE:-origin/mygo}"
@@ -36,9 +46,15 @@ detect_cpus() {
 }
 
 CPUS="$(detect_cpus)"
-DEFAULT_P=$(( CPUS > 8 ? 8 : CPUS ))
+DEFAULT_P=$(( CPUS / 4 ))
 [ "$DEFAULT_P" -lt 2 ] && DEFAULT_P=2
+[ "$DEFAULT_P" -gt 4 ] && DEFAULT_P=4
 TEST_P="${PLUME_TEST_P:-$DEFAULT_P}"
+MAX_JOBS="${PLUME_FAST_JOBS:-3}"
+if [ -z "${CI:-}" ]; then
+	export GOMAXPROCS="${GOMAXPROCS:-4}"
+	export PLUME_IMPORTS_JOBS="${PLUME_IMPORTS_JOBS:-3}"
+fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/plume-check-fast.XXXXXX")"
 cleanup() {
@@ -92,7 +108,7 @@ while IFS= read -r f; do
 	case "$f" in
 		*/testdata/*)
 			;;
-		internal/app/*|internal/ui/*|internal/infra/assets/*|internal/infra/locales/*|main.go)
+		main.go)
 			need_smoke=1
 			;;
 	esac
@@ -131,9 +147,10 @@ while IFS= read -r f; do
 	esac
 done <<< "$changed_files"
 
-# 无任何改动（干净工作区）时仍跑一次真渲染冒烟，确保基础可用。
+# 干净工作区不再强行编译重型 shell 冒烟（如需强制运行可加 --smoke）。
+clean_tree=0
 if [ -z "$(printf '%s' "$changed_files" | tr -d '[:space:]')" ]; then
-	need_smoke=1
+	clean_tree=1
 fi
 
 test_flags=("-trimpath=false")
@@ -144,6 +161,46 @@ fi
 task_pids=()
 task_names=()
 task_logs=()
+failed=0
+
+flush_tasks() {
+	if [ -z "${task_pids+x}" ]; then
+		return 0
+	fi
+	local i name log
+	for i in "${!task_pids[@]}"; do
+		name="${task_names[$i]}"
+		log="${task_logs[$i]}"
+		if wait "${task_pids[$i]}"; then
+			case "$name" in
+				gofmt|check-imports|check-imports-selftest|check-theme|check-pitfalls|check-size|check-layout|check-concurrency|check-concurrency-selftest|check-readability|check-readability-selftest|check-ui-composition|check-ui-composition-selftest|check-backend-contracts|check-backend-contracts-selftest|pkg-vet|race-changed)
+					[ -s "$log" ] && cat "$log"
+					;;
+				mygo-vet)
+					echo "OK  go tool mygo vet . 通过（含全仓 go vet 与全部 UI 包生命周期校验）"
+					;;
+				mygo-i18n)
+					echo "OK  mygo i18n check 通过"
+					;;
+				smoke)
+					echo "OK  TestRegressionSmoke 真渲染冒烟通过"
+					;;
+				pkg-tests|internal-tests)
+					echo "OK  $name 通过"
+					;;
+			esac
+		else
+			failed=1
+			echo "FAIL: [$name] 失败：" >&2
+			if [ -s "$log" ]; then
+				cat "$log" >&2
+			fi
+		fi
+	done
+	task_pids=()
+	task_names=()
+	task_logs=()
+}
 
 launch_task() {
 	local name="$1"
@@ -153,6 +210,9 @@ launch_task() {
 	task_pids+=("$!")
 	task_names+=("$name")
 	task_logs+=("$log")
+	if [ "${#task_pids[@]}" -ge "$MAX_JOBS" ]; then
+		flush_tasks
+	fi
 }
 
 run_gofmt() {
@@ -189,22 +249,16 @@ run_internal_tests() {
 
 run_smoke() {
 	if [ "${#test_flags[@]}" -gt 0 ]; then
-		CGO_ENABLED=0 go test "${test_flags[@]}" -run '^TestRegressionSmoke' ./internal/app/shell
+		CGO_ENABLED=0 go test "${test_flags[@]}" -p "$TEST_P" -run '^TestRegressionSmoke' ./internal/app/shell
 	else
-		CGO_ENABLED=0 go test -run '^TestRegressionSmoke' ./internal/app/shell
+		CGO_ENABLED=0 go test -p "$TEST_P" -run '^TestRegressionSmoke' ./internal/app/shell
 	fi
 }
 
-echo "==> [check-fast] 并行启动静态门禁、mygo vet、真渲染冒烟与改动子包单测（-p ${TEST_P}）"
+echo "==> [check-fast] 低载限流执行全部规范门禁、全仓 mygo vet 与改动子包单测（jobs=${MAX_JOBS}，-p ${TEST_P}）"
 
-# 1. 全部静态门禁与 vet 并行启动（统一 CGO_ENABLED=0 与无头测试共用编译缓存，单次 mygo vet 覆盖全仓与 UI 生命周期）
+# 1. 先跑极轻静态与 AST 红线（纯文件/缓存二进制扫描，毫秒级），再跑 Go 工具链与增量单测，避免 18 路瞬间打满本机。
 launch_task "gofmt" run_gofmt
-launch_task "mygo-vet" env CGO_ENABLED=0 go tool mygo vet .
-launch_task "mygo-i18n" env CGO_ENABLED=0 go tool mygo i18n check
-launch_task "check-imports" bash scripts/ci/check-imports.sh
-if [ "$imports_gate_touched" -eq 1 ]; then
-	launch_task "check-imports-selftest" python3 scripts/ci/lib/test_imports.py
-fi
 launch_task "check-theme" bash scripts/ci/check-theme-transitions.sh
 launch_task "check-pitfalls" bash scripts/ci/check-mygo-pitfalls.sh
 launch_task "check-size" bash scripts/ci/check-file-size.sh
@@ -225,12 +279,20 @@ launch_task "check-backend-contracts" bash scripts/ci/check-backend-contracts.sh
 if [ "$backend_contracts_gate_touched" -eq 1 ]; then
 	launch_task "check-backend-contracts-selftest" bash scripts/ci/check-backend-contracts.sh --self-test
 fi
+flush_tasks
+
+# 2. Go 编译/依赖/单测限流并行执行（复用 Go 缓存，单次 mygo vet 覆盖全仓与 UI 生命周期）。
+launch_task "mygo-vet" env CGO_ENABLED=0 go tool mygo vet .
+launch_task "mygo-i18n" env CGO_ENABLED=0 go tool mygo i18n check
+launch_task "check-imports" bash scripts/ci/check-imports.sh
+if [ "$imports_gate_touched" -eq 1 ]; then
+	launch_task "check-imports-selftest" python3 scripts/ci/lib/test_imports.py
+fi
 
 if [ "$pkg_touched" -eq 1 ]; then
 	launch_task "pkg-vet" run_pkg_vet
 fi
 
-# 2. 真渲染冒烟与改动子包测试同步并行启动，不排队等待静态门禁
 if [ "$need_smoke" -eq 1 ]; then
 	launch_task "smoke" run_smoke
 fi
@@ -241,7 +303,7 @@ if [ "${#pkg_subpkgs[@]}" -gt 0 ]; then
 fi
 
 if [ "${#internal_pkgs[@]}" -gt 0 ]; then
-	echo "-> 检测到 internal 改动包（${#internal_pkgs[@]} 个，利用 Go 缓存增量并行执行）"
+	echo "-> 检测到 internal 改动包（${#internal_pkgs[@]} 个，利用 Go 缓存增量执行）"
 	launch_task "internal-tests" run_internal_tests
 fi
 
@@ -249,36 +311,7 @@ if [ "$RUN_RACE" = "1" ]; then
 	launch_task "race-changed" bash scripts/ci/race-changed.sh
 fi
 
-failed=0
-for i in "${!task_pids[@]}"; do
-	name="${task_names[$i]}"
-	log="${task_logs[$i]}"
-	if wait "${task_pids[$i]}"; then
-		case "$name" in
-			gofmt|check-imports|check-imports-selftest|check-theme|check-pitfalls|check-size|check-layout|check-concurrency|check-concurrency-selftest|check-readability|check-readability-selftest|check-ui-composition|check-ui-composition-selftest|check-backend-contracts|check-backend-contracts-selftest|pkg-vet|race-changed)
-				[ -s "$log" ] && cat "$log"
-				;;
-			mygo-vet)
-				echo "OK  go tool mygo vet . 通过（含全仓 go vet 与全部 UI 包生命周期校验）"
-				;;
-			mygo-i18n)
-				echo "OK  mygo i18n check 通过"
-				;;
-			smoke)
-				echo "OK  TestRegressionSmoke 真渲染冒烟通过"
-				;;
-			pkg-tests|internal-tests)
-				echo "OK  $name 通过"
-				;;
-		esac
-	else
-		failed=1
-		echo "FAIL: [$name] 失败：" >&2
-		if [ -s "$log" ]; then
-			cat "$log" >&2
-		fi
-	fi
-done
+flush_tasks
 
 # 定时检查并按 LRU 裁剪超限 Go 缓存与过期 TMPDIR/go-build*（30m 节流、非阻塞锁、保留近 2h 热缓存）。
 python3 scripts/ci/lib/trim_go_cache.py --auto || true
@@ -288,10 +321,14 @@ if [ "$failed" -ne 0 ]; then
 fi
 
 if [ "$need_smoke" -eq 0 ]; then
-	echo "SKIP TestRegressionSmoke（本次仅改非 UI 后端包；如需强制运行可设 PLUME_FAST_SMOKE=1）"
+	if [ "$clean_tree" -eq 1 ]; then
+		echo "SKIP TestRegressionSmoke（干净工作区；如需强跑可加 --smoke，全量测试在推送前由 make check 统一执行）"
+	else
+		echo "SKIP TestRegressionSmoke（未直接改动 internal/app/shell 或 main.go；按需可加 --smoke，全量 shell 测试在推送前由 make check 统一执行）"
+	fi
 fi
 if [ "$shell_touched" -eq 1 ]; then
-	echo "NOTE 检测到 internal/app/shell 改动：冒烟已通过；需跑全量 405 壳测试可执行 make test-shell。"
+	echo "NOTE 检测到 internal/app/shell 改动：冒烟已通过；全量壳测试在推送前由 make check 统一执行（按需可单跑 make test-shell）。"
 fi
 
-echo "check-fast: L1 并发极速闭环全部通过（改并发/插件/状态代码可补跑 make race-changed；合并推送前跑 make check）。"
+echo "check-fast: 日常规范与增量单测全部通过（改并发/插件/状态补 make race-changed；推送代码前统一跑一次 make check）。"

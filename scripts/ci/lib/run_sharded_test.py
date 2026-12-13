@@ -25,7 +25,17 @@ def default_shards() -> int:
     cpus = os.cpu_count() or 2
     if os.environ.get("CI"):
         return max(1, min(cpus, 2))
-    return max(2, min(cpus // 2, 6))
+    return max(2, min(cpus // 4, 4))
+
+
+def default_compile_p() -> int:
+    env_val = os.environ.get("PLUME_TEST_P", "").strip()
+    if env_val.isdigit() and int(env_val) > 0:
+        return int(env_val)
+    cpus = os.cpu_count() or 2
+    if os.environ.get("CI"):
+        return max(1, min(cpus, 2))
+    return max(2, min(cpus // 4, 4))
 
 
 def run_shard(
@@ -53,6 +63,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Compile once and run Go package tests in parallel process shards.")
     parser.add_argument("package", help="Go package pattern, e.g. ./internal/app/shell")
     parser.add_argument("--shards", type=int, default=default_shards(), help="Number of parallel OS process shards")
+    parser.add_argument("--compile-p", type=int, default=default_compile_p(), help="Max parallel compile jobs for go test -c")
     parser.add_argument("--timeout", default="5m", help="Per-shard test timeout")
     parser.add_argument("--cgo", default="0", help="CGO_ENABLED value (default: 0)")
     parser.add_argument("--race", action="store_true", help="Enable -race (forces CGO_ENABLED=1)")
@@ -77,7 +88,8 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="plume-shard-test-") as tmp_dir:
         bin_path = os.path.join(tmp_dir, "pkg.test")
-        build_cmd = ["go", "test", "-trimpath=false", "-c", "-o", bin_path]
+        compile_p = max(1, args.compile_p)
+        build_cmd = ["go", "test", "-trimpath=false", f"-p={compile_p}", "-c", "-o", bin_path]
         if args.package == "./internal/app/shell":
             # SQLite 原生库清单在测试运行时读取，依赖副本必须活到最后一个分片退出。
             sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "build"))
@@ -126,10 +138,13 @@ def main() -> int:
         buckets = [b for b in buckets if b]
 
         t_run = time.monotonic()
+        shard_env = dict(env)
+        if not os.environ.get("CI") and not os.environ.get("GOMAXPROCS"):
+            shard_env["GOMAXPROCS"] = "2"
         results = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(buckets)) as pool:
             futs = [
-                pool.submit(run_shard, idx, bin_path, pkg_dir, bucket, args.timeout, env)
+                pool.submit(run_shard, idx, bin_path, pkg_dir, bucket, args.timeout, shard_env)
                 for idx, bucket in enumerate(buckets)
             ]
             for fut in concurrent.futures.as_completed(futs):

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 校验 Plume 双模块（根 module plume + 独立纯标准库契约模块 pkg/）与外部夹具的生产依赖边界。
 # 遵循两级默认拒绝门禁（Tier A 精确白名单 + 双向紧致；Tier B 显式跨域规则 + 同域 DAG），
-# 并对 Darwin/Linux/Windows 三端执行全并发 go list 采集与按平台独立断言。
-# 兼容 macOS 默认 Bash 3.2 与 Linux Bash，显式 GOWORK=off，23 条只读 go list 全并发且绝不吞退出码与空输出。
+# 并对 Darwin/Linux/Windows 三端执行限流并发 go list 采集与按平台独立断言。
+# 兼容 macOS 默认 Bash 3.2 与 Linux Bash，显式 GOWORK=off，23 条只读 go list 按批限流并发（默认 PLUME_IMPORTS_JOBS=4）且绝不吞退出码与空输出。
 
 set -euo pipefail
 
@@ -33,16 +33,59 @@ cleanup() {
 }
 trap cleanup EXIT
 
+detect_import_jobs() {
+	if [ -n "${PLUME_IMPORTS_JOBS:-}" ]; then
+		echo "$PLUME_IMPORTS_JOBS"
+		return
+	fi
+	echo 4
+}
+
+MAX_JOBS="$(detect_import_jobs)"
 pids=()
 err_msgs=()
 out_files=()
 empty_msgs=()
+list_failed=0
+
+wait_checked() {
+	local pid="$1"
+	local err_msg="$2"
+	local out_file="${3:-}"
+	local empty_msg="${4:-}"
+	if ! wait "$pid"; then
+		echo "FAIL: $err_msg" >&2
+		return 1
+	fi
+	if [ -n "$out_file" ] && [ ! -s "$out_file" ]; then
+		echo "FAIL: $empty_msg" >&2
+		return 1
+	fi
+	return 0
+}
+
+flush_jobs() {
+	if [ -z "${pids+x}" ]; then
+		return 0
+	fi
+	local i
+	for i in "${!pids[@]}"; do
+		wait_checked "${pids[$i]}" "${err_msgs[$i]}" "${out_files[$i]}" "${empty_msgs[$i]}" || list_failed=1
+	done
+	pids=()
+	err_msgs=()
+	out_files=()
+	empty_msgs=()
+}
 
 record_job() {
 	pids+=("$1")
 	err_msgs+=("$2")
 	out_files+=("$3")
 	empty_msgs+=("$4")
+	if [ "${#pids[@]}" -ge "$MAX_JOBS" ]; then
+		flush_jobs
+	fi
 }
 
 for target_os in darwin linux windows; do
@@ -110,26 +153,7 @@ record_job "$!" \
 	"$FIXTURE_DEPS_JSON" \
 	"外部夹具 go list -deps -json ./... 输出为空。"
 
-wait_checked() {
-	local pid="$1"
-	local err_msg="$2"
-	local out_file="${3:-}"
-	local empty_msg="${4:-}"
-	if ! wait "$pid"; then
-		echo "FAIL: $err_msg" >&2
-		return 1
-	fi
-	if [ -n "$out_file" ] && [ ! -s "$out_file" ]; then
-		echo "FAIL: $empty_msg" >&2
-		return 1
-	fi
-	return 0
-}
-
-list_failed=0
-for i in "${!pids[@]}"; do
-	wait_checked "${pids[$i]}" "${err_msgs[$i]}" "${out_files[$i]}" "${empty_msgs[$i]}" || list_failed=1
-done
+flush_jobs
 
 if [ "$list_failed" -ne 0 ]; then
 	exit 1

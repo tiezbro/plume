@@ -16,7 +16,7 @@
 - 改动落点与包/文件结构（确认不突破单包 ≤ 12 文件、目录扇出 ≤ 7、单文件 ≤ 650 行）。
 - 依赖与数据流（入口、数据源、跨层契约、受影响调用方与兼容性）。
 - 状态与线程边界（主线程 `state.App`、并发 `state.Runtime`、后台协程取消与 `c.Post` 回主线程）。
-- 验证档位（L1 / L2 / L3，以及是否需要回归测试、`-race`、真渲染快照或后台 E2E）。
+- 验证档位（默认日常轻量闭环；是否需要回归测试与定向 `-race`；默认不跑全量 `make check` 与后台 E2E，留到推送前统一跑一次）。
 
 ## 实现
 
@@ -31,9 +31,9 @@
 1. **变更与规则回读**：
    - 运行 `git diff --stat` 确认改动严格落在本次需求范围内，无未追踪临时产物。
    - 用 `git diff --name-only` 对照 [`index.md`](./index.md) 的 `触发文件` 列，确认所有命中的 rule 已读取并满足检查点（已读且未变动的无需重复读）。
-2. **按改动档位验证**（完整矩阵见 [`tech/verification-e2e.md`](./tech/verification-e2e.md)，严禁小改动越级重复跑全量）：
+2. **按两档验证**（完整细则见 [`tech/verification-e2e.md`](./tech/verification-e2e.md)，严禁日常任务或并行子会话越级跑全量或默认 E2E）：
    - **纯文档 / 规范 / 文案微调**：核对内容、相对链接、敏感词脱敏与 `git diff --check`，不强跑程序测试或构建（改动 `docs/` 时核对只读归档边界与零敏感信息）。
-   - **L1 日常任务默认档（5–15s）**：`make check-fast`；改并发/插件/状态时补 `make race-changed`（或 `bash scripts/ci/check-fast.sh --race`）。
-   - **L2 跨大域 / 共享底座（10–30s）**：`make check-fast` + `make test` + `make race-changed`；触及 `pkg/`、`internal/plugin/` 或 `scripts/ci/` 时补 `make check-sdk`。
-   - **L3 合并分支 / 推送 PR 前（25–40s）**：`make check` + `make merge-parity`。
+   - **日常默认档（2–8s，开发 / 多会话 / Swarm 子任务统一用此档）**：`make check-fast`（全量静态/AST 规范红线 + 全仓 `mygo vet .` & `i18n` + 改动子包增量单测）；改并发/插件/状态时补 `make race-changed`（或 `bash scripts/ci/check-fast.sh --race`）。**禁止**在此阶段各自跑 `make check`、`make check-full`、`make race` 或默认后台 E2E。
+   - **推送 / 合并主干前（集中执行 1 次）**：`make check` + `make merge-parity`；Swarm 多分支并行全部合入主干后也只统一执行这一次。
+   - **后台 E2E（按需）**：仅用户明确要求，或改动触及无头单测无法覆盖的原生窗口/焦点/渲染交互时按需执行 `scripts/e2e/bg_driver.py`。
 3. **如实汇报交付**：写清做了什么、改动文件、实际执行的验证命令与结果、跳过或未验证项及原因；如产生新的长期约束，写入最窄 rule 并同步 [`index.md`](./index.md)。若改动关联云舟任务且用户要求提交，按 `.agents/skills/plume-flows-ship` 同步完成提交登记、验收评论与关单闭环。

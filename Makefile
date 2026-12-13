@@ -1,4 +1,4 @@
-# Plume 统一本地工程入口（与 CI 保持一致，显式 GOWORK=off，默认并发且多终端零排队）
+# Plume 统一本地工程入口（与 CI 保持一致，显式 GOWORK=off，内置多会话并发限流与本机排队保护）
 
 SHELL := /usr/bin/env bash
 export GOWORK := off
@@ -65,13 +65,13 @@ check-gates: ## 并行执行格式、vet、i18n、依赖白名单、主题同步
 	if [ "$$rc" -eq 0 ]; then echo "OK  全部静态门禁并行校验通过"; fi; \
 	exit $$rc
 
-check-fast: ## L1 日常开发极速并发门禁（目标 5-15s：格式 + mygo vet + 9 项静态红线 + 冒烟 + 改动子包增量单测）
+check-fast: ## 日常默认轻量门禁（目标 2-8s：格式 + 全部 9 项静态/AST 红线 + 全仓 mygo vet & i18n + 改动子包增量单测）
 	bash scripts/ci/check-fast.sh
 
-race-changed: ## L1/L2 定向竞态校验（仅对本次改动涉及子包并发跑 -race，2-10s）
+race-changed: ## 日常按需定向竞态校验（仅对本次改动涉及子包限流跑 -race）
 	bash scripts/ci/race-changed.sh
 
-merge-parity: ## 协作合并与推送前体检（检测既有测试删改、默认偏好变更、PR 规模与远端热区重叠）
+merge-parity: ## 推送/合并前体检（检测既有测试删改、默认偏好变更、PR 规模与远端热区重叠）
 	bash scripts/ci/check-merge-parity.sh
 
 snapshots: ## 5 秒无头渲染 8 张核心界面状态并合成 build/visual-snapshots/overview.png 总览拼图
@@ -80,15 +80,16 @@ snapshots: ## 5 秒无头渲染 8 张核心界面状态并合成 build/visual-sn
 install-hooks: ## 安装可选本地轻量 pre-push 钩子（推送前自动跑 check-fast 与 merge-parity）
 	bash scripts/ci/install-hooks.sh
 
-check: ## L3 合并/推送前全量并发门禁与无头测试（含 shell 多进程分片 + Windows 交叉编译）
+check: ## 推送/合入前集中全量门禁与无头测试（含本机独占排队槽、shell 分片与 Windows 交叉编译）
 	bash scripts/ci/check.sh
 
-check-full: ## 强制无缓存 + 必跑离线 SDK 反例的完整 CI 等价校验
+check-full: ## 强制无缓存 + 全部门禁自测 + 离线 SDK 反例的完整 CI 等价校验
 	PLUME_CHECK_FULL=1 PLUME_NO_CACHE=1 bash scripts/ci/check.sh
 
-test: ## L2 双模块无头单元测试（并发且启用 Go 测试缓存，未改包秒过）
-	@(cd pkg && CGO_ENABLED=0 go test -trimpath=false ./...) & p1=$$!; \
-	CGO_ENABLED=0 python3 scripts/build/mygo_locale.py go test -trimpath=false -tags=plume_mygo ./... & p2=$$!; \
+test: ## 按需双模块无头单元测试（启用 Go 缓存与并发上限，未改包秒过）
+	@p="$${PLUME_TEST_P:-3}"; \
+	(cd pkg && CGO_ENABLED=0 go test -trimpath=false -p "$$p" ./...) & p1=$$!; \
+	CGO_ENABLED=0 python3 scripts/build/mygo_locale.py go test -trimpath=false -p "$$p" -tags=plume_mygo ./... & p2=$$!; \
 	rc=0; wait $$p1 || rc=1; wait $$p2 || rc=1; exit $$rc
 
 test-nocache: ## 双模块无缓存全量无头单元测试（shell 多进程分片并发）

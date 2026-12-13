@@ -28,5 +28,5 @@
 | [app-concurrency](./tech/app-concurrency.md) ⚠️ | L3 桌面应用状态、五大业务域跨界联动、`Host` 契约、活跃会话提交、`state.App` 主线程零锁 vs `state.Runtime` 并发隔离、锁/协程/DispatchFn 门禁（8 规则） | `internal/app/**`、`scripts/ci/check-app-concurrency.sh` |
 | [ui-design-system](./tech/ui-design-system.md) ⚠️ | L2 原子 UI 组件、新建交互按钮/表单/浮层/表格/滚动区、Satin 视觉约束、U1–U7 UI 组合门禁与双向棘轮 | `internal/ui/**`、`internal/app/{chat,desktop,panel,settings,sidebar,shell}/**`、`scripts/ci/check-ui-composition.sh` |
 | [mygo-runtime](./tech/mygo-runtime.md) ⚠️ | 主题色板绑定与明暗插值、悬停/出入场动效、零重建 i18n、MyGo v1.0.0-beta.12 信号/`Watch`/`OnFrame`/`List`/减弱动效/Overlay/Tooltip/Modal/快捷键/拖拽/托盘 | `internal/ui/**`、`internal/app/**`、`internal/infra/locales/**`、`scripts/ci/check-theme-transitions.sh`、`scripts/ci/check-mygo-pitfalls.sh` |
-| [verification-e2e](./tech/verification-e2e.md) | 编写或修改测试、修 Bug 补先红后绿回归、并发 `-race`、无头视觉快照、零干扰后台 E2E、L1/L2/L3 验证选档、合并前 Merge Parity 检查 | `**/*_test.go`、`scripts/e2e/**`、`scripts/ci/**`、`Makefile` |
+| [verification-e2e](./tech/verification-e2e.md) | 编写或修改测试、修 Bug 补先红后绿回归、并发 `-race`、无头视觉快照、按需后台 E2E、日常/推送前两档验证、合并前 Merge Parity 检查 | `**/*_test.go`、`scripts/e2e/**`、`scripts/ci/**`、`Makefile` |
 | [docs-governance](./tech/docs-governance.md) | 新建/编辑 `docs/` 文档、ADR 取号与单一事实源边界（任务追踪统一走云舟）、公开提交零敏感信息自检 | `docs/**`、`ARCHITECTURE.md`、`CONTRIBUTING.md`、`README.md` |

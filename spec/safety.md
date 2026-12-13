@@ -7,7 +7,7 @@
 3. **双模块与构建契约**：所有 Go 命令显式设置 `GOWORK=off`，严禁提交 `go.work`；所有 `go test` 显式携带 `-trimpath=false`（保障 MyGo 1.0 调用点身份稳定）。独立契约子模块 `pkg/` 必须保持纯 Go 标准库、零第三方依赖、零 cgo、无 `replace`/`tool`。
 4. **插件生产隔离不可降级**：外部插件必须经 `SandboxLauncher.Launch` 在 OS 硬沙箱内启动；无满足策略的隔离后端时生产装配固定注入拒绝型 `DenySandboxLauncher`（零 PID 返回 `isolation_unavailable`），严禁以裸 `exec.Command` 降级。坏签名在任何模式下绝不当作未签放行。
 5. **错误与并发底线**：文件读写、进程清理、桌面桥接与用户交互不得静默吞错（无故 `_ = fn(...)`）；后台协程必须绑定 `context.Context` 或显式停止通道，轮询使用 `time.Ticker` + `<-ctx.Done()`，避免裸 `time.Sleep`。
-6. **零干扰后台 E2E**：所有端到端交互测试与截图核验严禁使用 `CGEvent`、`osascript`、`cliclick`、前台窗口置顶或屏幕区域截屏抢占用户鼠标与焦点；统一使用独立临时 `-tags=e2e` 二进制配合 `scripts/e2e/bg_driver.py` 与隔离 `PLUME_MYGO_HOME`。
+6. **零干扰后台 E2E（按需触发，默认不跑）**：日常任务与并行子会话默认不跑后台 E2E；仅按需或用户明确要求时执行，且严禁使用 `CGEvent`、`osascript`、`cliclick`、前台窗口置顶或屏幕区域截屏抢占用户鼠标与焦点，统一使用独立临时 `-tags=e2e` 二进制配合 `scripts/e2e/bg_driver.py` 与隔离 `PLUME_MYGO_HOME`。
 7. **公共资产先查引用**：修改 `pkg/`、`internal/infra/`、`internal/ui/`、`internal/app/state/`、公共常量或默认偏好前，先搜索全部调用方并核对受影响边界；扩展时不悄悄破坏既有语义。
 8. **双向棘轮只降不升**：CI 已清零基线（650 行文件规模、AST 反压行、后端单轨契约 B1–B7、U2–U7）严禁新增任何违规或回添豁免；尚存双向棘轮基线（如 `ui-composition-baseline.txt`）只降不升，清零或删文件须同步收紧基线。
 9. **简单优先与零双轨**：不为未出现的需求新增抽象、配置、兜底或双轨兼容字段（如 `Foo/FooFunc`、`*_legacy*.go`）；能通过复用 L2 原语或现有路径解决时，不另造第二套实现。

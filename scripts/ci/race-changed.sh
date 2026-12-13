@@ -5,12 +5,20 @@
 # 环境变量：
 #   PLUME_FAST_BASE          比较基线（默认 origin/mygo）
 #   PLUME_NO_CACHE=1         禁用 Go 测试缓存（追加 -count=1）
+#   PLUME_NO_LOCK=1          跳过本机跨会话排队槽
 #   PLUME_RACE_INCLUDE_SHELL=1  若改动含 internal/app/shell，是否纳入 -race（默认跳过重 UI 壳包）
-#   PLUME_TEST_P             并发包数（默认按 CPU 核数自动计算）
+#   PLUME_TEST_P             并发包数（默认按 CPU 核数保守计算）
 
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if [ -z "${CI:-}" ] && [ "${PLUME_NO_LOCK:-0}" != "1" ] && [ "${PLUME_SLOT_HELD:-0}" != "1" ]; then
+	exec python3 "$REPO_ROOT/scripts/ci/lib/run_with_slot.py" \
+		--mode shared --label race-changed -- \
+		bash "$REPO_ROOT/scripts/ci/race-changed.sh" ${1+"$@"}
+fi
 
 export GOWORK=off
 BASE_REF="${PLUME_FAST_BASE:-origin/mygo}"
@@ -26,9 +34,13 @@ detect_cpus() {
 }
 
 CPUS="$(detect_cpus)"
-DEFAULT_P=$(( CPUS > 8 ? 8 : CPUS ))
+DEFAULT_P=$(( CPUS / 4 ))
 [ "$DEFAULT_P" -lt 2 ] && DEFAULT_P=2
+[ "$DEFAULT_P" -gt 4 ] && DEFAULT_P=4
 TEST_P="${PLUME_TEST_P:-$DEFAULT_P}"
+if [ -z "${CI:-}" ]; then
+	export GOMAXPROCS="${GOMAXPROCS:-4}"
+fi
 
 race_flags=("-trimpath=false" "-race" "-p" "$TEST_P")
 if [ "${PLUME_NO_CACHE:-0}" = "1" ] || [ -n "${CI:-}" ]; then

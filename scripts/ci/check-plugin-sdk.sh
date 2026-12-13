@@ -107,7 +107,7 @@ run_cold_proxy_build() {
 		GOWORK=off GOSUMDB=off GOPROXY="file://$PROXY_ROOT" GOMODCACHE="$EMPTY_MODCACHE" \
 			go get github.com/wJiaaa/plume/pkg/pluginsdk@v1.0.0
 		GOWORK=off GOSUMDB=off GOPROXY="file://$PROXY_ROOT" GOMODCACHE="$EMPTY_MODCACHE" CGO_ENABLED=0 \
-			go build -o "$CONSUMER_DIR/consumer-bin" .
+			go build -p "${PLUME_TEST_P:-2}" -o "$CONSUMER_DIR/consumer-bin" .
 		GOWORK=off GOSUMDB=off GOPROXY="file://$PROXY_ROOT" GOMODCACHE="$EMPTY_MODCACHE" \
 			go list -deps -json . >"$TMP_BASE/consumer-deps.json"
 		GOWORK=off GOSUMDB=off GOPROXY="file://$PROXY_ROOT" GOMODCACHE="$EMPTY_MODCACHE" \
@@ -178,7 +178,7 @@ assert_gate_fails() {
 	local copy_dir="$2"
 	local out_file="$TMP_BASE/neg-${name}.out"
 	set +e
-	PLUME_CHECK_ROOT="$copy_dir" bash "$CHECK_IMPORTS" >"$out_file" 2>&1
+	PLUME_CHECK_ROOT="$copy_dir" PLUME_IMPORTS_JOBS="${PLUME_IMPORTS_JOBS:-2}" bash "$CHECK_IMPORTS" >"$out_file" 2>&1
 	local rc=$?
 	set -e
 	if [ "$rc" -eq 0 ]; then
@@ -198,17 +198,13 @@ assert_gate_fails() {
 run_cold_proxy_build >"$TMP_BASE/proxy.out" 2>&1 &
 PROXY_PID=$!
 
-# 并发槽控制（兼容 macOS Bash 3.2）：本地按 4 路并发，CI 2 核按 2 路并发，避免内存峰值。
+# 并发槽控制（兼容 macOS Bash 3.2）：本地与 CI 默认 2 路并发（配内部 PLUME_IMPORTS_JOBS=2，峰值 <=4 路 go list），避免多会话叠加打满 CPU。
 detect_neg_jobs() {
 	if [ -n "${PLUME_SDK_JOBS:-}" ]; then
 		echo "$PLUME_SDK_JOBS"
 		return
 	fi
-	if [ -n "${CI:-}" ]; then
-		echo 2
-		return
-	fi
-	echo 4
+	echo 2
 }
 
 MAX_JOBS="$(detect_neg_jobs)"

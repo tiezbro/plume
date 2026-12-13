@@ -12,7 +12,7 @@
 - **[MUST] 双模块与 Go 参数**：所有 Go 命令显式设置 `GOWORK=off`，严禁提交 `go.work`；所有 `go test` 显式携带 `-trimpath=false`。
 - **[MUST] 密钥与隐私脱敏**：不读取、打印或记录 `.env`、私钥、令牌；严禁将本机路径（`/Users/...`、`C:\Users\...`）、内网地址、真实会话或私有数据写入代码与 `docs/`。
 - **[MUST] 工作区与 Git 安全**：不覆盖或回滚用户已有改动；未经用户明确要求，禁止破坏性 Git 操作（`reset --hard`、`checkout --`、强推）或私自 `commit`/`push`。
-- **[MUST] 零干扰后台 E2E**：端到端交互验证与截图严禁使用 `CGEvent`、`osascript`、`cliclick`、前台置顶或屏幕截屏抢占用户鼠标与焦点；统一使用 `-tags=e2e` 配合 `scripts/e2e/bg_driver.py`。
+- **[MUST] 零干扰后台 E2E（按需触发，默认不跑）**：日常开发、常规修复与多会话 / Swarm 并行节点**默认不跑后台 E2E**；仅当用户明确要求或改动触及无头单测无法覆盖的原生窗口/渲染交互时才按需执行，且严禁使用 `CGEvent`、`osascript`、`cliclick`、前台置顶或屏幕截屏抢占用户鼠标与焦点，统一使用 `-tags=e2e` 配合 `scripts/e2e/bg_driver.py`。
 
 ## 2) Spec 渐进加载约定（MUST）
 
@@ -35,17 +35,16 @@ Plume 是基于 Go `1.27.4` 与 MyGo `v1.0.0-beta.12` 的单进程原生 GPU 渲
 - `internal/app/`（L3）：共享状态内核 `state/` + 五大零横向互引业务域（`panel`/`settings`/`desktop`/`sidebar`/`chat`）+ 唯一装配主壳 `shell/`。
 - `spec/` 与 `docs/`：`spec/` 存放精炼可执行的长期规范卡片；`docs/` 归档 ADR、长篇架构蓝图与插件协议（日常缺陷、需求与优化统一在云舟建单追踪）；私有草稿放 `/notes/`。
 
-## 4) 分级并发验证策略（禁止小改动越级跑全量）
+## 4) 两档验证与本机多会话降载策略（仅推送前跑全量）
 
-所有校验脚本均并发执行并隔离临时目录、默认复用 Go 缓存，支持多代理/多终端并发运行（禁止强加 `-p 1` 或加锁排队）。完整命令速查、测试纪律、后台 E2E 与 Merge Parity 细则见 [`spec/tech/verification-e2e.md`](spec/tech/verification-e2e.md)。
+所有校验脚本均隔离临时目录、复用 Go 缓存，并在本机内置并发上限与跨会话排队槽（轻门禁最多 2 槽共享、全量 `make check` 独占 1 槽，支持 `PLUME_NO_LOCK=1` 绕过；CI 自动直通）。完整细则、测试纪律、按需后台 E2E 与 Merge Parity 见 [`spec/tech/verification-e2e.md`](spec/tech/verification-e2e.md)。
 
 | 档位 | 适用场景 | 必跑命令 | 目标耗时 |
 | :--- | :--- | :--- | :--- |
-| **L1 日常默认档** | 单模块实现、UI 微调、常规 Bug 修复 | `make check-fast`（改并发/插件/状态补 `make race-changed`） | 5–15s |
-| **L2 跨大域 / 共享底座** | 改动 `pkg/`、`internal/infra/`、`internal/core/`、`internal/app/state/`、`internal/ui/tokens/` | `make check-fast` + `make test` + `make race-changed`（触及 `pkg/`/`internal/plugin/`/`scripts/ci/` 补 `make check-sdk`） | 10–30s |
-| **L3 合并 / 推送 PR 前** | 最终合入、提 PR、发布前收口 | `make check` + `make merge-parity` | 25–40s |
+| **日常默认档** | 所有常规功能、UI 微调、Bug 修复、多会话并行与 Swarm 子任务 | `make check-fast`（改并发/插件/状态补 `make race-changed`） | 2–8s |
+| **推送前全量档** | 最终合入主干、推送代码（`git push`）或提 PR 前，集中跑 **1 次** | `make check` + `make merge-parity` | 25–50s |
 
-- 日常子任务跑完 L1（必要时 L2）即可交付，不要习惯性串联 `check-fast` → `check` → 全仓 `make race`。
+- **禁止越级与重复全量**：日常开发、单任务收尾、以及 Swarm / 多会话并行中的各个子 worker 只跑日常默认档（已覆盖全部 9 项静态/AST 规范红线、全仓 `mygo vet .` & `i18n` 与改动子包单测），**禁止**各自跑 `make check`、`make check-full`、`make race` 或默认后台 E2E；多分支并行等合入主干准备推送前统一跑一次全量即可。
 - 小范围纯文档、规范或文案修改只核对内容、链接、脱敏与 `git diff`，不强跑编译测试。
 
 ## 5) 维护约定

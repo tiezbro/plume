@@ -243,6 +243,49 @@ def _seed_isolated_home(src_home: Path, dst_home: Path) -> None:
     pref_path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _find_prebuilt_dylibs(repo_root: Path) -> list[Path]:
+    """查找已构建的原生动态库；在 git worktree 中自动回退复用主仓库 build/ 目录，避免反复触发全量 mygo build。"""
+    rel_res = Path("build") / "darwin-arm64" / "Plume.app" / "Contents" / "Resources"
+    local_res = repo_root / rel_res
+    if local_res.is_dir():
+        found = sorted(local_res.glob("lib*.dylib"))
+        if found:
+            return found
+
+    proc = subprocess.run(
+        ["git", "rev-parse", "--git-common-dir"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    raw_common = proc.stdout.strip()
+    if not raw_common:
+        return []
+    common_dir = Path(raw_common)
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    else:
+        common_dir = common_dir.resolve()
+    if common_dir.name != ".git":
+        return []
+    main_root = common_dir.parent
+    if main_root == repo_root:
+        return []
+    main_res = main_root / rel_res
+    return sorted(main_res.glob("lib*.dylib")) if main_res.is_dir() else []
+
+
+def _default_build_p() -> int:
+    raw = os.environ.get("PLUME_TEST_P", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    cpus = os.cpu_count() or 4
+    return max(2, min(cpus // 4, 4))
+
+
 class BackgroundPlumeSession:
     """上下文管理器：以隐藏无焦点隔离模式拉起 Plume `-tags=e2e` 实例并在退出时自动清理。"""
 
@@ -275,8 +318,7 @@ class BackgroundPlumeSession:
         self._log_file = None
 
     def _ensure_binary(self, tmp_dir: Path) -> Path:
-        res_dir = self.repo_root / "build" / "darwin-arm64" / "Plume.app" / "Contents" / "Resources"
-        dylibs = sorted(res_dir.glob("lib*.dylib")) if res_dir.is_dir() else []
+        dylibs = _find_prebuilt_dylibs(self.repo_root)
 
         if self.binary and self.binary.is_file():
             exe = tmp_dir / self.binary.name
@@ -289,10 +331,22 @@ class BackgroundPlumeSession:
 
         env = os.environ.copy()
         env["GOWORK"] = "off"
+        env.setdefault("GOMAXPROCS", "4")
+        build_p = _default_build_p()
         if dylibs:
             out_bin = tmp_dir / "plume-e2e"
             subprocess.run(
-                [sys.executable, "scripts/build/mygo_locale.py", "go", "build", "-tags=e2e", "-o", str(out_bin), "."],
+                [
+                    sys.executable,
+                    "scripts/build/mygo_locale.py",
+                    "go",
+                    "build",
+                    f"-p={build_p}",
+                    "-tags=e2e",
+                    "-o",
+                    str(out_bin),
+                    ".",
+                ],
                 cwd=str(self.repo_root),
                 env=env,
                 check=True,
@@ -303,9 +357,9 @@ class BackgroundPlumeSession:
                     os.symlink(lib, dst)
             return out_bin
 
-        # 若尚未存在 build/darwin-arm64/Plume.app 里的原生动态库，直接用 mygo build -debug 打包到隔离临时目录（不污染正式产物）。
+        # 若当前仓库与主仓库均无原生动态库，才退回 mygo build -debug 打包到隔离临时目录（不污染正式产物）。
         dist_dir = tmp_dir / "e2e-dist"
-        env["GOFLAGS"] = "-tags=e2e"
+        env["GOFLAGS"] = f"-tags=e2e -p={build_p}"
         subprocess.run(
             [sys.executable, "scripts/build/mygo_locale.py", "go", "tool", "mygo", "build", "-debug", "-skip-dmg", "-o", str(dist_dir)],
             cwd=str(self.repo_root),
