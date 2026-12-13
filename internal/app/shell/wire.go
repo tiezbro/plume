@@ -441,8 +441,8 @@ func (a *app) buildDesktopOverlaysHost() deskoverlays.Host {
 		SessionMetaHost: deskoverlays.SessionMetaHost{
 			AddProjectFromDialog: func() { sidebarproj.AddProjectFromDialog(s, &a.sidebar.projects) },
 			NewChatInProject:     func(pid string) { sidebarproj.NewChatInProject(s, &a.sidebar.projects, pid) },
-			OpenSideChatSession:  func(pid, sideID string) { shellbuiltin.OpenSideChatSession(s, pid, sideID) },
-			OpenSubagentTask:     func(sid, taskID string) { shellbuiltin.OpenSubagentTask(s, sid, taskID) },
+			OpenSideChatSession:  a.openSideChatSession,
+			OpenSubagentTask:     a.openSubagentTask,
 			SetSessionArchived:   func(id string, archived bool) { sidebarsess.SetSessionArchived(s, &a.sidebar.sessions, id, archived) },
 			SetSessionPinned:     func(id string, pinned bool) { sidebarsess.SetSessionPinned(s, &a.sidebar.sessions, id, pinned) },
 		},

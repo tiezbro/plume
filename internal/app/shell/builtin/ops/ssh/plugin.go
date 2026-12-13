@@ -12,7 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/shell/builtin/childchat"
+	chattranscript "plume/internal/app/chat/transcript"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -25,7 +25,7 @@ import (
 
 // Host 声明 plume.ssh 与桌面壳层的最小显式回调契约。
 type Host struct {
-	ChildChat                     *childchat.Host
+	ChildChat                     *chattranscript.Host
 	HasAnyWindowFocused           func() bool
 	SendMessageToViewWithDelivery func(
 		v *state.SessionView, allowCreate bool, raw string,
@@ -91,7 +91,7 @@ type Plugin struct {
 	hostsScroll     *ui.ScrollState
 	drawerScroll    *ui.ScrollState
 	sftpScroll      *ui.ScrollState
-	childPane       *childchat.ChildPane
+	childPane       *chattranscript.ChildPane
 
 	// MyGo 1.0 细粒度响应式信号（仅主线程读写）
 	ui sshUISignals
@@ -115,7 +115,7 @@ func New(a *state.App, h *Host) *Plugin {
 		app:            a,
 		shellHost:      sh,
 		rightOpen:      true,
-		childPane:      childchat.New(sh.ChildChat),
+		childPane:      chattranscript.NewChildPane(sh.ChildChat),
 		approvalDrafts: map[string]string{},
 	}
 	p.windowFocused.Store(true)

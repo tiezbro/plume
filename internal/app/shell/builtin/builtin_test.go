@@ -633,24 +633,24 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if _, exists := reg.Plugin("plume.native-ui"); exists {
 		t.Fatal("plume.native-ui has been promoted to built-in core/agent and must not register as a plugin")
 	}
-	if _, exists := reg.Plugin("plume.usage"); exists {
-		t.Fatal("plume.usage has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
-	}
-	if _, exists := reg.Plugin("plume.session-status-cards"); exists {
-		t.Fatal("plume.session-status-cards has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
-	}
-	if _, exists := reg.Plugin("plume.review"); exists {
-		t.Fatal("plume.review has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
-	}
-	if _, exists := reg.Plugin("plume.sessions"); exists {
-		t.Fatal("plume.sessions has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
-	}
-
-	// 验证默认注册的全部 10 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions 已迁入纯契约插件运行时）。
-	wantIDs := []string{
+	for _, migratedID := range []string{
+		"plume.usage",
+		"plume.session-status-cards",
+		"plume.review",
+		"plume.sessions",
+		"plume.worktree",
+		"plume.scheduled",
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
+	} {
+		if _, exists := reg.Plugin(migratedID); exists {
+			t.Fatalf("%s has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin", migratedID)
+		}
+	}
+
+	// 验证默认注册的全部 5 个旧式 Go 内置插件均已激活就绪（其余协作/工作树/定时/用量/状态卡均已迁入纯契约插件运行时）。
+	wantIDs := []string{
 		"plume.pull-requests",
 		"plume.ssh",
 		"plume.browser",
@@ -661,10 +661,8 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 		"plume.preview": true,
 		"plume.image":   true,
 	}
-	// 挂载到「设置 › 常规」行为分组而非插件独立设置页的内置插件。
-	generalSettingsIDs := map[string]bool{
-		"plume.spawn-session": true,
-	}
+	// 挂载到「设置 › 常规」行为分组而非插件独立设置页的旧式内置插件（plume.spawn-session 已迁入纯契约运行时）。
+	generalSettingsIDs := map[string]bool{}
 	if got := len(reg.Catalog(locales.In("zh-Hans"))); got != len(wantIDs) {
 		t.Fatalf("expected %d default builtin plugins in catalog, got %d", len(wantIDs), got)
 	}
@@ -1200,6 +1198,9 @@ func TestLegacyBuiltinPluginCountCeiling(t *testing.T) {
 		"plume.sessions":             true,
 		"plume.worktree":             true,
 		"plume.scheduled":            true,
+		"plume.subagents":            true,
+		"plume.side-chat":            true,
+		"plume.spawn-session":        true,
 	}
 	for _, p := range legacy {
 		id := p.Manifest().ID

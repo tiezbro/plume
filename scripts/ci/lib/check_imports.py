@@ -53,6 +53,9 @@ ALLOWED_E2E_DIRECT = frozenset({
 APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
     "plume/internal/plugin/builtin/collab/review",
     "plume/internal/plugin/builtin/collab/sessions",
+    "plume/internal/plugin/builtin/collab/sidechat",
+    "plume/internal/plugin/builtin/collab/spawnsession",
+    "plume/internal/plugin/builtin/collab/subagents",
     "plume/internal/plugin/builtin/ops/sessioncards",
     "plume/internal/plugin/builtin/ops/usage",
     "plume/internal/plugin/builtin/scheduled",
@@ -499,7 +502,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
         }),
     },
     "plugin/builtin": {
-        "collab/subagents/native": frozenset({"collab/subagents"}),
         "vcs/pullrequests": frozenset({"vcs/pullrequests/forge"}),
     },
     "plugin/engine": {},
@@ -572,12 +574,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
         "sessionctl": frozenset({"builtin", "turnhost/sessionops"}),
         "turnhost": frozenset({"turnhost/marketops", "turnhost/sessionops"}),
         "builtin": frozenset({"builtin/*"}),
-        "builtin/collab/sidechat": frozenset({"builtin/childchat"}),
-        "builtin/collab/subagents": frozenset({
-            "builtin/childchat",
-            "builtin/collab/subagents/nativeview",
-        }),
-        "builtin/ops/ssh": frozenset({"builtin/childchat"}),
         "builtin/web/browser": frozenset({"builtin/web/capture"}),
         "builtin/web/preview": frozenset({"builtin/web/capture"}),
     },

@@ -9,7 +9,6 @@ import (
 	"log"
 	"strings"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -94,19 +93,8 @@ func (t *Controller) buildEngineDeps(store *session.Store) turnengine.Deps {
 		deps.ScratchMgr = rt.Data.ScratchMgr
 		deps.DataDir = rt.Data.DataDir
 	}
-	deps.OnSubagentEvent = func(ev turnengine.SubagentEvent) {
-		shellbuiltin.ReportEngineSubagentEvent(rt, shellbuiltin.EngineSubagentEvent{
-			SessionID:  ev.SessionID,
-			TurnID:     ev.TurnID,
-			Kind:       ev.Kind,
-			ToolCallID: ev.ToolCallID,
-			ToolInput:  ev.ToolInput,
-			ToolOutput: ev.ToolOutput,
-			IsError:    ev.IsError,
-		})
-	}
-	deps.OnFinishSubagents = func(sessionID, turnID string, aborted bool) {
-		shellbuiltin.FinishEngineSubagents(rt, sessionID, turnID, aborted)
+	if rt.Collab != nil {
+		deps.TaskSink = rt.Collab.Tasks()
 	}
 	return deps
 }

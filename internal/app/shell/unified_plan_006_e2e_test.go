@@ -19,44 +19,16 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/session"
-	"plume/internal/infra/locales"
-	subagentsdomain "plume/internal/plugin/builtin/collab/subagents"
-	"plume/internal/ui/atoms/display"
-	"plume/internal/ui/atoms/mascot"
-	agentstatus "plume/internal/ui/molecules/agentplan/status"
 )
-
-type spy006AgentStatusPlugin struct {
-	enabled bool
-	snap    *agentstatus.Snapshot
-}
-
-func (p *spy006AgentStatusPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: "plume.test-006-status", Version: "1.0.0", Category: stateplugins.CategoryCollaboration, DefaultEnabled: true}
-}
-func (p *spy006AgentStatusPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *spy006AgentStatusPlugin) Deactivate(context.Context) error        { return nil }
-func (p *spy006AgentStatusPlugin) HasTranscriptStatus(sid string, isChild bool) bool {
-	return p.enabled && !isChild && sid != ""
-}
-func (p *spy006AgentStatusPlugin) BuildTranscriptStatus(_ locales.Messages, req stateplugins.TranscriptStatusReq) {
-	if !p.enabled || p.snap == nil {
-		return
-	}
-	agentstatus.StatusIsland(agentstatus.Options{
-		Key:      "spy-006-status-" + req.SessionID,
-		Snapshot: func() agentstatus.Snapshot { return *p.snap },
-	})
-}
 
 func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testing.T) {
 	h := newHarness(t)
@@ -325,29 +297,27 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 		}
 	}
 
-	// 5. #016 ItemAgentStatus 同屏共存验证：计划完成消失后子智能体状态胶囊仍正常清晰渲染。
-	spyStatus := &spy006AgentStatusPlugin{
-		enabled: true,
-		snap: &agentstatus.Snapshot{
-			State: agentstatus.StateWorking, Headline: "2 个子智能体运行中", Activity: "并行回归测试",
-			HeaderSummary: "2 个子智能体", Elapsed: "12s", Progress: 0.5,
-			Items: []agentstatus.AgentItem{{ID: "sa-1", Title: "核验双栏联动", Role: "verify", Avatar: display.Avatar{Color: "blue"}, MascotState: mascot.StateWriting, State: agentstatus.StateWorking}},
-		},
-	}
-	if h.app.RT.Ext.Plugins == nil {
-		h.app.RT.Ext.Plugins = stateplugins.NewRegistry()
-	}
-	if err := h.app.RT.Ext.Plugins.Register(spyStatus); err != nil {
-		t.Fatalf("注册 spy006AgentStatusPlugin 失败: %v", err)
-	}
-	if err := h.app.RT.Ext.Plugins.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("激活 spy006AgentStatusPlugin 失败: %v", err)
-	}
+	// 5. #016 ItemAgentStatus 同屏共存验证：计划完成消失后经统一 TaskProjection 渲染子智能体状态胶囊。
+	nowMs := time.Now().UnixMilli()
+	_ = h.app.RT.Collab.Tasks().UpsertMemory(delivery.TaskRecord{
+		ID:              "sa-006-1",
+		ParentSessionID: sess.ID,
+		ChildSessionID:  "child-006-1",
+		Agent:           "verify",
+		Description:     "核验双栏联动",
+		State:           delivery.TaskRunning,
+		CurrentActivity: "并行回归测试",
+		CreatedAt:       nowMs - 12000,
+		StartedAt:       nowMs - 12000,
+		UpdatedAt:       nowMs,
+	})
 	h.app.Signals.Notify(kit.DomainPlugins, kit.DomainChat, kit.DomainPanel)
 	h.settle()
 
-	if _, ok := h.tester.AccessByRole(ui.RoleRegion, "Agent status"); !ok {
-		t.Fatalf("计划完成消失后 #016 ItemAgentStatus 应正常渲染，texts=%q", h.tester.Texts())
+	if _, ok := h.tester.AccessByRole(ui.RoleRegion, "子智能体状态"); !ok {
+		if _, okEn := h.tester.AccessByRole(ui.RoleRegion, "Agent status"); !okEn {
+			t.Fatalf("计划完成消失后 #016 ItemAgentStatus 应正常渲染，texts=%q", h.tester.Texts())
+		}
 	}
 }
 
@@ -563,19 +533,21 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 		t.Fatalf("OnOpenFile 应基于会话 CWD 打开预览标签页：tab=%+v", prevTab)
 	}
 
-	// 6. 验证 OnOpenSubagent 支持按 ToolCallID 反查并精准聚焦子 Agent 面板。
-	if rawPlugin, ok := h.app.RT.Ext.Plugins.Plugin(subagentsdomain.PluginID); ok {
-		if saPlugin, ok := rawPlugin.(*collabsubagents.Plugin); ok {
-			_ = saPlugin.Registry().Store().SaveTaskMemory(subagentsdomain.TaskRecord{
-				ID: "task-dual-9", ParentID: sess.ID, SessionID: "child-sess-9",
-				ToolCallID: "tc-sub-9", Agent: "reviewer", Description: "审查双栏接线", State: subagentsdomain.TaskDone,
-			})
-			ph.OnOpenSubagent("tc-sub-9")
-			act := h.app.ActivePanelTab()
-			if !h.app.Panels.PanelOpen || act == nil || act.Kind != state.PanelTabKind("subagents") {
-				t.Fatalf("OnOpenSubagent 应打开并聚焦 subagents 面板：open=%v active=%+v", h.app.Panels.PanelOpen, act)
-			}
-		}
+	// 6. 验证 OnOpenTask / OnOpenSubagent 支持按 ToolCallID 反查并精准聚焦纯契约子 Agent 面板。
+	if ph.OnOpenTask == nil {
+		t.Fatal("panel/plan.Host.OnOpenTask 须非空")
+	}
+	_ = attachContractPluginsForCollabE2E(t, h)
+	if err := h.app.RT.Collab.Tasks().UpsertMemory(delivery.TaskRecord{
+		ID: "task-dual-9", ParentSessionID: sess.ID, ChildSessionID: "child-sess-9",
+		ToolCallID: "tc-sub-9", Agent: "reviewer", Description: "审查双栏接线", State: delivery.TaskDone,
+	}); err != nil {
+		t.Fatalf("写入任务账本失败: %v", err)
+	}
+	ph.OnOpenSubagent("tc-sub-9")
+	act := h.app.ActivePanelTab()
+	if !h.app.Panels.PanelOpen || act == nil || act.Kind != state.PanelTabKind(prefs.CanonicalPanelKindSubagents) {
+		t.Fatalf("OnOpenSubagent 应打开并聚焦纯契约 subagents 面板：open=%v active=%+v", h.app.Panels.PanelOpen, act)
 	}
 }
 

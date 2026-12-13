@@ -105,6 +105,16 @@ func buildPlanProgressBanner(
 	})
 }
 
+func planSubstepTaskTarget(sub statewf.TodoSubstepMeta) string {
+	if sub.Kind != "agent" {
+		return ""
+	}
+	if id := strings.TrimSpace(sub.ID); id != "" && !strings.HasPrefix(id, "lit-") {
+		return id
+	}
+	return strings.TrimSpace(sub.Target)
+}
+
 func buildPlanStepActivitySection(
 	key string,
 	rc planReactiveColors,
@@ -113,6 +123,7 @@ func buildPlanStepActivitySection(
 	msgsFn func() locales.Messages,
 	zhFn func() bool,
 	onOpenFile func(string),
+	onOpenTask func(string),
 ) {
 	showAll := showAllSig.Peek()
 	visible := subs
@@ -131,7 +142,20 @@ func buildPlanStepActivitySection(
 			sub := raw
 			textFn := func() string { return formatPlanSubstepLabel(sub, msgsFn()) }
 			fp := strings.TrimSpace(sub.FilePath)
-			clickable := fp != "" && onOpenFile != nil
+			taskTarget := planSubstepTaskTarget(sub)
+			var onClick func()
+			var tipFn func() string
+			switch {
+			case taskTarget != "" && onOpenTask != nil:
+				target := taskTarget
+				onClick = func() { onOpenTask(target) }
+				tipFn = func() string { return msgsFn().PlanNodeOpenSubagent() }
+			case fp != "" && onOpenFile != nil:
+				target := fp
+				onClick = func() { onOpenFile(target) }
+				tipFn = func() string { return target }
+			}
+			clickable := onClick != nil
 			rowKey := fmt.Sprintf("%s-%d", key, idx)
 
 			rowContent := func() {
@@ -177,16 +201,15 @@ func buildPlanStepActivitySection(
 			}
 
 			if clickable {
-				target := fp
 				action.RowSurface(primitive.ClickableBoxSpec{
 					Key:       rowKey,
 					Label:     textFn,
-					Tooltip:   func() string { return target },
+					Tooltip:   tipFn,
 					Tone:      primitive.ToneGhost,
 					Radius:    primitive.RadiusXS,
 					MinHeight: 26,
 					Padding:   s.Padding(3, 6),
-					OnClick:   func() { onOpenFile(target) },
+					OnClick:   onClick,
 					Children:  func(primitive.InteractiveState) { rowContent() },
 				})
 			} else {

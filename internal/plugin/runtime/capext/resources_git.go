@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/workspace/resources"
@@ -18,8 +20,44 @@ import (
 
 const extMaxSchemeDescRunes = 256
 
+// extRouterSlotBook 仅保存挂在 *resources.Router 上的可复用槽位表（不反向持有 router 强引用），
+// 使二次 BindExtendedCapabilities 重建 capext 处理器时可继承既有协议归属并支持热禁用注销。
+type extRouterSlotBook struct {
+	mu    sync.Mutex
+	slots map[string]*extPluginSchemeSlot
+}
+
+var (
+	extRouterBooksMu sync.Mutex
+	extRouterBooks   = map[weak.Pointer[resources.Router]]*extRouterSlotBook{}
+)
+
+func acquireExtRouterSlotBook(router *resources.Router) *extRouterSlotBook {
+	if router == nil {
+		return &extRouterSlotBook{slots: make(map[string]*extPluginSchemeSlot)}
+	}
+	key := weak.Make(router)
+	extRouterBooksMu.Lock()
+	defer extRouterBooksMu.Unlock()
+	if existing := extRouterBooks[key]; existing != nil {
+		return existing
+	}
+	book := &extRouterSlotBook{slots: make(map[string]*extPluginSchemeSlot)}
+	extRouterBooks[key] = book
+	runtime.AddCleanup(router, func(k weak.Pointer[resources.Router]) {
+		extRouterBooksMu.Lock()
+		delete(extRouterBooks, k)
+		extRouterBooksMu.Unlock()
+	}, key)
+	return book
+}
+
 func (g *extGateway) registerResourceGitHandlers() {
-	reg := &extResourceRegistry{router: g.deps.Resources, bridge: g.deps.ResourceBridge, slots: make(map[string]*extPluginSchemeSlot)}
+	reg := &extResourceRegistry{
+		router: g.deps.Resources,
+		bridge: g.deps.ResourceBridge,
+		book:   acquireExtRouterSlotBook(g.deps.Resources),
+	}
 	registerAudited(g.r, g.deps, pluginapi.CapResourcesRegister, reg.handle)
 	registerAudited(g.r, g.deps, pluginapi.CapWorkspaceGit, g.handleWorkspaceGit)
 	registerAudited(g.r, g.deps, pluginapi.CapChangesInclude, g.handleChanges)
@@ -74,10 +112,9 @@ func (s *extPluginSchemeSlot) asHandler() resources.Handler {
 }
 
 type extResourceRegistry struct {
-	mu     sync.Mutex
 	router *resources.Router
 	bridge ResourceBridge
-	slots  map[string]*extPluginSchemeSlot
+	book   *extRouterSlotBook
 }
 
 func (reg *extResourceRegistry) handle(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
@@ -89,7 +126,7 @@ func (reg *extResourceRegistry) handle(ctx context.Context, req capgate.Request)
 	if pluginID == "" {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "missing caller pluginId")
 	}
-	scheme, err := extValidateCustomScheme(in.Scheme)
+	scheme, err := extValidateCustomScheme(pluginID, in.Scheme)
 	if err != nil {
 		return nil, err
 	}
@@ -115,9 +152,9 @@ func (reg *extResourceRegistry) handle(ctx context.Context, req capgate.Request)
 }
 
 func (reg *extResourceRegistry) register(pluginID, scheme, desc string) error {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if slot := reg.slots[scheme]; slot != nil {
+	reg.book.mu.Lock()
+	defer reg.book.mu.Unlock()
+	if slot := reg.book.slots[scheme]; slot != nil {
 		slot.mu.Lock()
 		defer slot.mu.Unlock()
 		if slot.active && slot.ownerPlugin != pluginID {
@@ -133,14 +170,14 @@ func (reg *extResourceRegistry) register(pluginID, scheme, desc string) error {
 	if err := reg.router.RegisterPlugin(slot.asHandler()); err != nil {
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, err.Error())
 	}
-	reg.slots[scheme] = slot
+	reg.book.slots[scheme] = slot
 	return nil
 }
 
 func (reg *extResourceRegistry) unregister(pluginID, scheme string) error {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	slot := reg.slots[scheme]
+	reg.book.mu.Lock()
+	defer reg.book.mu.Unlock()
+	slot := reg.book.slots[scheme]
 	if slot == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("resource scheme %q is not registered", scheme))
 	}
@@ -156,7 +193,10 @@ func (reg *extResourceRegistry) unregister(pluginID, scheme string) error {
 	return nil
 }
 
-func extValidateCustomScheme(raw string) (string, error) {
+// trustedAgentSchemePluginID 是唯一获准以只读方式注册保留协议 agent:// 的官方内置子智能体插件标识。
+const trustedAgentSchemePluginID = "plume.subagents"
+
+func extValidateCustomScheme(pluginID, raw string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if len(s) < 2 || len(s) > 32 || s[0] < 'a' || s[0] > 'z' {
 		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("invalid resource scheme %q", raw))
@@ -167,8 +207,14 @@ func extValidateCustomScheme(raw string) (string, error) {
 		}
 	}
 	switch s {
+	case "agent":
+		// 仅放行官方内置子智能体插件只读承接 agent://，防止第三方或非官方插件劫持保留协议。
+		if strings.TrimSpace(pluginID) == trustedAgentSchemePluginID {
+			return s, nil
+		}
+		return "", pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("reserved resource scheme %q cannot be claimed", s))
 	case "file", "http", "https", "ws", "wss", "data", "blob", "javascript", "about",
-		"scratch", "artifact", "session", "plugin", "skill", "mcp", "agent", "media", "plume", "plume-plugin-ui":
+		"scratch", "artifact", "session", "plugin", "skill", "mcp", "media", "plume", "plume-plugin-ui":
 		return "", pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("reserved resource scheme %q cannot be claimed", s))
 	}
 	return s, nil

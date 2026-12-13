@@ -10,12 +10,10 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
-	domain "plume/internal/plugin/builtin/collab/subagents"
 )
 
 type stubCollabTool struct{ name string }
@@ -59,16 +57,7 @@ func TestPluginEngineNormalizesMCPToolNamesAndForwardsNativeSubagents(t *testing
 	t.Setenv("HOME", t.TempDir())
 	rt := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
 	defer rt.Close(time.Second, nil, nil)
-	preg := stateplugins.NewRegistry()
-	rt.Ext.Plugins = preg
 	app := &state.App{DataDir: t.TempDir(), RT: rt}
-	subPlugin := collabsubagents.New(app, nil)
-	if err := preg.Register(subPlugin); err != nil {
-		t.Fatal(err)
-	}
-	if err := subPlugin.Activate(nil); err != nil {
-		t.Fatal(err)
-	}
 
 	reg := agent.NewRegistry()
 	reg.RegisterTool(stubCollabTool{name: "task"})
@@ -119,11 +108,11 @@ func TestPluginEngineNormalizesMCPToolNamesAndForwardsNativeSubagents(t *testing
 	if len(seenStarts) != 3 || seenStarts[0] != "task" || seenStarts[1] != "mcp__github__list_issues" || seenStarts[2] != "subagent" {
 		t.Fatalf("unexpected normalized tool names: %v", seenStarts)
 	}
-	tasks := subPlugin.Registry().Store().ListTasks("sess-parent")
+	tasks := rt.Collab.Tasks().ListForParent("sess-parent")
 	if len(tasks) != 1 {
 		t.Fatalf("expected 1 projected native subagent task, got %d (%+v)", len(tasks), tasks)
 	}
-	if !tasks[0].IsProviderNative() || tasks[0].State != domain.TaskDone || tasks[0].Agent != "explorer" ||
+	if !tasks[0].IsProviderNative() || tasks[0].State != delivery.TaskDone || tasks[0].Agent != "explorer" ||
 		tasks[0].ToolCallCount != 2 || len(tasks[0].ActivityLog) != 1 || tasks[0].ResultText != "router.go forwards approvals only." {
 		t.Fatalf("unexpected projected native task: %+v", tasks[0])
 	}
@@ -133,16 +122,7 @@ func TestPluginEngineFinalizeConvergesUnfinishedNativeSubagents(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	rt := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
 	defer rt.Close(time.Second, nil, nil)
-	preg := stateplugins.NewRegistry()
-	rt.Ext.Plugins = preg
 	app := &state.App{DataDir: t.TempDir(), RT: rt}
-	subPlugin := collabsubagents.New(app, nil)
-	if err := preg.Register(subPlugin); err != nil {
-		t.Fatal(err)
-	}
-	if err := subPlugin.Activate(nil); err != nil {
-		t.Fatal(err)
-	}
 
 	runner := &stubSubagentEngineRunner{
 		onStream: func(onEvent func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, error) {
@@ -160,8 +140,8 @@ func TestPluginEngineFinalizeConvergesUnfinishedNativeSubagents(t *testing.T) {
 		Text:      "run task",
 	}, state.ComposerModel{AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4", EngineCaps: pluginapi.EngineCapabilities{MCPBridge: true}}, agent.TurnCallbacks{})
 
-	tasks := subPlugin.Registry().Store().ListTasks("sess-abort")
-	if len(tasks) != 1 || tasks[0].State != domain.TaskStopped || tasks[0].StopReason != domain.StopAborted {
+	tasks := rt.Collab.Tasks().ListForParent("sess-abort")
+	if len(tasks) != 1 || tasks[0].State != delivery.TaskStopped || tasks[0].StopReason != delivery.TaskStopAborted {
 		t.Fatalf("expected unfinished native subagent stopped on aborted turn, got %+v", tasks)
 	}
 }

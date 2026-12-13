@@ -1,393 +1,411 @@
-// tools.go 实现子智能体插件的 3 个原生 agent.Tool（task / stop_subagent / yield）与 agent://<id>[/<field.path>] 只读资源读取器。
+// tools.go 实现 task、stop_subagent 与 yield 三个工具处理器，负责派发、续跑、结构化回报校验与单父并发控制。
 package subagents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
-	"plume/internal/core/agent"
-	"plume/internal/core/agent/delivery"
-	"plume/internal/core/agent/prompt"
-	"plume/internal/core/llm"
-	"plume/internal/core/workspace/resources"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
-
-// ToolKindDelegate 是协作委派类工具的语义类别标识。
-const ToolKindDelegate prompt.ToolKind = "delegate"
-
-// Tools 返回 plume.subagents 贡献的全部 3 个原生工具（task / stop_subagent / yield）。
-func (r *Registry) Tools() []agent.Tool {
-	return []agent.Tool{
-		&taskTool{reg: r},
-		&stopSubagentTool{reg: r},
-		&yieldTool{reg: r},
-	}
-}
-
-// --- 1. task 工具 ---
-
-type taskTool struct {
-	reg *Registry
-}
-
-var (
-	_ agent.Tool                 = (*taskTool)(nil)
-	_ agent.ToolMetadataProvider = (*taskTool)(nil)
-	_ agent.TopLevelOnlyTool     = (*taskTool)(nil)
-)
-
-func (t *taskTool) TopLevelOnly() bool { return true }
-func (t *taskTool) ReadOnly() bool     { return false }
-
-func (t *taskTool) Meta() prompt.ToolMeta {
-	return prompt.ToolMeta{
-		Name:    "task",
-		Plugin:  PluginID,
-		Builtin: true,
-		Kind:    ToolKindDelegate,
-	}
-}
-
-func (t *taskTool) Definition() llm.ToolDefinition {
-	return llm.ToolDefinition{
-		Name:        "task",
-		Description: "Dispatch a background subagent task (returns task ID immediately; results arrive automatically in <subagent_result>). Use resume with a prior task ID to continue an existing subagent session with its original role, tools, and pinned model.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"description", "prompt"},
-			"properties": map[string]any{
-				"description":   map[string]any{"type": "string", "description": "Short 3-8 word task summary shown in the UI."},
-				"prompt":        map[string]any{"type": "string", "description": "Complete self-contained instructions for the subagent."},
-				"subagent_type": map[string]any{"type": "string", "description": "Role name (general, explore, review, verify, plan, plan-review, simple, reason, or custom). Defaults to general."},
-				"resume":        map[string]any{"type": "string", "description": "Optional prior task ID to resume using the same child session, role, tools, and model."},
-			},
-		},
-	}
-}
 
 type taskToolInput struct {
-	Description  string `json:"description"`
-	Prompt       string `json:"prompt"`
-	SubagentType string `json:"subagent_type"`
-	Resume       string `json:"resume"`
-}
-
-type taskToolDetails struct {
-	TaskID      string `json:"taskId"`
-	SessionID   string `json:"sessionId"`
 	Agent       string `json:"agent"`
 	Description string `json:"description"`
-	State       string `json:"state"`
-	Resumed     bool   `json:"resumed,omitempty"`
+	Prompt      string `json:"prompt"`
+	Resume      string `json:"resume"`
+	Model       string `json:"model"`
+	Thinking    string `json:"thinking"`
 }
 
-func (t *taskTool) Execute(ctx context.Context, tc *agent.ToolContext, input json.RawMessage) agent.ToolOutput {
+type stopSubagentInput struct {
+	ID string `json:"id"`
+}
+
+func (s *subagentsService) handleTaskTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
 	var in taskToolInput
-	if err := json.Unmarshal(input, &in); err != nil {
-		return agent.ToolOutput{Content: fmt.Sprintf("invalid task input: %v", err), IsError: true, SkipRepetition: true}
+	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+		return errorToolResult("invalid task input: " + err.Error()), nil
 	}
 	if strings.TrimSpace(in.Prompt) == "" {
-		return agent.ToolOutput{Content: "task requires non-empty prompt", IsError: true, SkipRepetition: true}
+		return errorToolResult("task requires a non-empty prompt"), nil
 	}
-	req := DispatchRequest{
-		ParentID:    tc.SessionID,
-		IsTopLevel:  tc.IsTopLevel,
-		CWD:         tc.Scope.CWD,
-		ToolCallID:  tc.CallID,
-		Agent:       in.SubagentType,
-		Description: in.Description,
-		Prompt:      in.Prompt,
-		ResumeID:    in.Resume,
+	parentID := strings.TrimSpace(run.Call.SessionID)
+	if parentID == "" {
+		return errorToolResult("task requires an active parent session"), nil
 	}
-	rec, err := t.reg.Dispatch(ctx, req)
-	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
+	cwd := strings.TrimSpace(run.Call.CWD)
+	if cwd != "" {
+		s.recordSessionCWD(parentID, cwd)
+	} else {
+		cwd = s.lookupSessionCWD(parentID)
 	}
-	det, _ := json.Marshal(taskToolDetails{
-		TaskID:      rec.ID,
-		SessionID:   rec.SessionID,
-		Agent:       rec.Agent,
-		Description: rec.Description,
-		State:       string(rec.State),
-		Resumed:     strings.TrimSpace(in.Resume) != "",
-	})
-	return agent.ToolOutput{
-		Summary: fmt.Sprintf("@%s · %s", rec.Agent, rec.Description),
-		Details: det,
-		Content: fmt.Sprintf(
-			"Dispatched subagent task %s (@%s, state=%s, resource=agent://%s). Results will be delivered automatically in <subagent_result> when complete — do not sleep or poll waiting for it; either continue independent work or finish your turn to await the automatic delivery.",
-			rec.ID, rec.Agent, rec.State, rec.ID,
-		),
+	host := s.currentHost(run.Host)
+
+	if resumeRef := strings.TrimSpace(in.Resume); resumeRef != "" {
+		return s.handleTaskResume(ctx, host, run, parentID, cwd, resumeRef, in)
 	}
+	return s.handleTaskDispatch(ctx, host, run, parentID, cwd, in)
 }
 
-// --- 2. stop_subagent 工具 ---
-
-type stopSubagentTool struct {
-	reg *Registry
-}
-
-var (
-	_ agent.Tool                 = (*stopSubagentTool)(nil)
-	_ agent.ToolMetadataProvider = (*stopSubagentTool)(nil)
-	_ agent.TopLevelOnlyTool     = (*stopSubagentTool)(nil)
-)
-
-func (t *stopSubagentTool) TopLevelOnly() bool { return true }
-func (t *stopSubagentTool) ReadOnly() bool     { return false }
-
-func (t *stopSubagentTool) Meta() prompt.ToolMeta {
-	return prompt.ToolMeta{
-		Name:    "stop_subagent",
-		Plugin:  PluginID,
-		Builtin: true,
-		Kind:    prompt.ToolKindJob,
+func (s *subagentsService) handleTaskDispatch(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	run pluginsdk.ToolRun,
+	parentID, cwd string,
+	in taskToolInput,
+) (pluginapi.ToolResult, error) {
+	roleName := normalizeRoleName(firstNonEmpty(in.Agent, "general"))
+	if s.isRoleDisabled(roleName) {
+		return errorToolResult(fmt.Sprintf("subagent role @%s is currently disabled", roleName)), nil
 	}
-}
+	role, found := s.resolveRole(ctx, host, run.Call.CallID, parentID, cwd, roleName)
+	if !found {
+		return errorToolResult(fmt.Sprintf("unknown subagent role %q; inspect agent://roles for available roles", in.Agent)), nil
+	}
 
-func (t *stopSubagentTool) Definition() llm.ToolDefinition {
-	return llm.ToolDefinition{
-		Name:        "stop_subagent",
-		Description: "Cancel a queued or running subagent task by its task ID.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"id"},
-			"properties": map[string]any{
-				"id": map[string]any{"type": "string", "description": "Subagent task ID returned by task."},
-			},
-		},
-	}
-}
+	taskID := "task-" + randomHex(6)
+	desc := firstNonEmpty(in.Description, firstSummaryLine(in.Prompt, 72), "@"+role.Name)
+	model, thinking := s.effectiveModelAndThinking(role, in.Model, in.Thinking)
+	nowMs := s.nowMs()
 
-func (t *stopSubagentTool) Execute(_ context.Context, tc *agent.ToolContext, input json.RawMessage) agent.ToolOutput {
-	var in struct {
-		ID string `json:"id"`
+	s.mu.Lock()
+	epoch := s.parentEpoch[parentID]
+	atCapacity := len(s.runningByPar[parentID]) >= defaultMaxRunningSlots
+	item := &queuedTask{
+		TaskID:          taskID,
+		ParentSessionID: parentID,
+		ToolCallID:      strings.TrimSpace(run.Call.CallID),
+		Role:            role.Clone(),
+		Description:     desc,
+		Prompt:          strings.TrimSpace(in.Prompt),
+		CWD:             cwd,
+		Model:           model,
+		Thinking:        thinking,
+		Epoch:           epoch,
+		CreatedAt:       nowMs,
 	}
-	if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.ID) == "" {
-		return agent.ToolOutput{Content: "stop_subagent requires non-empty id", IsError: true, SkipRepetition: true}
-	}
-	if !tc.IsTopLevel {
-		return agent.ToolOutput{Content: "stop_subagent is only available in top-level sessions", IsError: true}
-	}
-	rec, err := t.reg.StopTask(tc.SessionID, in.ID)
-	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
-	}
-	det, _ := json.Marshal(taskToolDetails{
-		TaskID:      rec.ID,
-		SessionID:   rec.SessionID,
-		Agent:       rec.Agent,
-		Description: rec.Description,
-		State:       string(rec.State),
-	})
-	return agent.ToolOutput{
-		Summary: fmt.Sprintf("Stopped %s (@%s)", rec.ID, rec.Agent),
-		Details: det,
-		Content: fmt.Sprintf("Stopped subagent task %s (@%s, state=%s).", rec.ID, rec.Agent, rec.State),
-	}
-}
+	if atCapacity {
+		s.queueByPar[parentID] = append(s.queueByPar[parentID], item)
+		queuePos := len(s.queueByPar[parentID])
+		s.mu.Unlock()
 
-// --- 3. yield 工具 ---
-
-type yieldTool struct {
-	reg *Registry
-}
-
-var (
-	_ agent.Tool                 = (*yieldTool)(nil)
-	_ agent.ToolMetadataProvider = (*yieldTool)(nil)
-)
-
-func (t *yieldTool) ReadOnly() bool { return false }
-
-func (t *yieldTool) Meta() prompt.ToolMeta {
-	return prompt.ToolMeta{
-		Name:    "yield",
-		Plugin:  PluginID,
-		Builtin: true,
-	}
-}
-
-func (t *yieldTool) Definition() llm.ToolDefinition {
-	return llm.ToolDefinition{
-		Name:        "yield",
-		Description: "Submit the structured final output or checkpoint handoff payload for this subagent task.",
-		InputSchema: map[string]any{
-			"type":                 "object",
-			"additionalProperties": true,
-		},
-	}
-}
-
-func (t *yieldTool) Execute(_ context.Context, tc *agent.ToolContext, input json.RawMessage) agent.ToolOutput {
-	res := t.reg.SubmitYield(tc.SessionID, input)
-	out := agent.ToolOutput{
-		Content: res.Message,
-		IsError: res.Retry || res.Rejected,
-	}
-	if res.Terminate {
-		out.Terminate = "done"
-	}
-	if len(res.Warnings) > 0 {
-		out.Details, _ = json.Marshal(map[string]any{"warnings": res.Warnings})
-	}
-	return out
-}
-
-// --- 4. agent://<id>[/<field.path>] 只读资源读取器 ---
-
-// ResourceHandler 返回挂载到 resources.Router 的 agent:// 只读协议处理器。
-func (r *Registry) ResourceHandler() resources.Handler {
-	return resources.ReadOnly(&resources.FuncHandler{
-		SchemeName: resources.SchemeAgent,
-		Desc:       "Subagent task records and structured yield outputs (agent://<id>[/<field.path>])",
-		ListFn: func(_ context.Context, scope resources.Scope) ([]resources.Entry, error) {
-			sid := strings.TrimSpace(scope.SessionID)
-			if sid == "" {
-				return nil, nil
-			}
-			tasks := r.store.ListTasks(sid)
-			entries := make([]resources.Entry, 0, len(tasks))
-			for _, t := range tasks {
-				entries = append(entries, resources.Entry{
-					Value:       "agent://" + t.ID,
-					Description: fmt.Sprintf("@%s [%s] %s", t.Agent, t.State, t.Description),
-				})
-			}
-			return entries, nil
-		},
-		ResolveFn: func(_ context.Context, parsed resources.ParsedURL, scope resources.Scope) (resources.Resource, error) {
-			return r.resolveResource(strings.TrimSpace(scope.SessionID), parsed)
-		},
-	})
-}
-
-// ReadResource 直接按 agent:// 或 agent://<id>[/<field.path>] 读取子任务列表、完整产出或指定点路径字段。
-func (r *Registry) ReadResource(parentSessionID, rawURI string) (resources.Resource, error) {
-	parsed, err := resources.Parse(rawURI)
-	if err != nil {
-		return resources.Resource{}, err
-	}
-	if parsed.Scheme != resources.SchemeAgent {
-		return resources.Resource{}, fmt.Errorf("%w: %s", resources.ErrUnknownScheme, parsed.Scheme)
-	}
-	scope := resources.Scope{SessionID: strings.TrimSpace(parentSessionID)}
-	if scope.SessionID == "" {
-		return resources.Resource{}, fmt.Errorf("%w: %s", resources.ErrNotFound, parsed.Raw)
-	}
-	if len(parsed.Segments) == 0 {
-		tasks := r.store.ListTasks(scope.SessionID)
-		var lines []string
-		for _, t := range tasks {
-			lines = append(lines, fmt.Sprintf("- agent://%s: @%s [%s] %s", t.ID, t.Agent, t.State, t.Description))
+		snap := pluginapi.CollabTaskSnapshot{
+			ID:              taskID,
+			ParentSessionID: parentID,
+			ToolCallID:      item.ToolCallID,
+			Owner:           PluginID,
+			Origin:          pluginapi.CollabTaskOriginLocal,
+			Agent:           role.Name,
+			Description:     desc,
+			Prompt:          item.Prompt,
+			CWD:             cwd,
+			Model:           model,
+			Thinking:        thinking,
+			State:           pluginapi.CollabTaskStateQueued,
+			CreatedAt:       nowMs,
+			UpdatedAt:       nowMs,
 		}
-		content := "No subagent tasks recorded."
-		if len(lines) > 0 {
-			content = strings.Join(lines, "\n")
-		}
-		return resources.Resource{
-			URL:         "agent://",
-			Content:     content,
-			ContentType: "text/plain",
-			Label:       "Subagent tasks",
-		}, nil
-	}
-	return r.resolveResource(scope.SessionID, parsed)
-}
-
-func (r *Registry) resolveResource(parentSessionID string, parsed resources.ParsedURL) (resources.Resource, error) {
-	if len(parsed.Segments) == 0 {
-		return resources.Resource{}, resources.ErrInvalidURL
-	}
-	if strings.TrimSpace(parentSessionID) == "" {
-		return resources.Resource{}, fmt.Errorf("%w: %s", resources.ErrNotFound, parsed.Raw)
-	}
-	taskID := parsed.Segments[0]
-	t, ok := r.store.GetTask(taskID)
-	if !ok || t.ParentID != parentSessionID {
-		return resources.Resource{}, fmt.Errorf("%w: %s", resources.ErrNotFound, parsed.Raw)
-	}
-
-	if len(parsed.Segments) > 1 {
-		fieldPath := strings.Join(parsed.Segments[1:], ".")
-		// 优先从结构化 yield 载荷按点路径查找，未命中时回落至任务元信息 JSON（如 status/agent/resultText）。
-		if len(t.Yielded) > 0 {
-			if val, found, err := LookupDotPath(t.Yielded, fieldPath); err == nil && found {
-				return resources.Resource{
-					URL:         parsed.Raw,
-					Content:     string(val),
-					ContentType: "application/json",
-					Label:       fmt.Sprintf("@%s (%s)", t.Agent, fieldPath),
-				}, nil
+		if host != nil {
+			if regResp, err := host.Subsessions().RegisterTask(ctx, pluginapi.SubsessionRegisterTaskRequest{Task: snap}); err == nil && regResp.Task.ID != "" {
+				snap = regResp.Task
 			}
 		}
-		metaJSON, _ := json.Marshal(t)
-		if val, found, err := LookupDotPath(metaJSON, fieldPath); err == nil && found {
-			return resources.Resource{
-				URL:         parsed.Raw,
-				Content:     string(val),
-				ContentType: "application/json",
-				Label:       fmt.Sprintf("@%s (%s)", t.Agent, fieldPath),
-			}, nil
-		}
-		return resources.Resource{}, fmt.Errorf("%w: field %q in %s", resources.ErrNotFound, fieldPath, t.ID)
+		s.cacheTaskSnapshot(snap)
+		s.selectTaskIfUnset(parentID, snap.ID)
+		s.refreshSessionSurfaces(ctx, host, parentID)
+		msg := fmt.Sprintf("Queued subagent @%s (%s, position #%d behind %d running tasks). Read results later via agent://%s.", role.Name, snap.ID, queuePos, defaultMaxRunningSlots, snap.ID)
+		return s.buildTaskToolResult(host, snap, msg), nil
 	}
 
-	if len(t.Yielded) > 0 {
-		return resources.Resource{
-			URL:         parsed.Raw,
-			Content:     string(t.Yielded),
-			ContentType: "application/json",
-			Label:       fmt.Sprintf("@%s · %s", t.Agent, t.Description),
-		}, nil
+	// 立即占位以防同一父会话并行发起第 5 次 task 调用击穿 MaxRunning 上限。
+	s.runningByPar[parentID] = append(s.runningByPar[parentID], taskID)
+	s.mu.Unlock()
+
+	snap, err := s.executeNewTask(ctx, host, item)
+	if err != nil {
+		s.releaseRunningSlot(parentID, taskID)
+		s.pumpParentQueue(ctx, host, parentID)
+		return errorToolResult("failed to launch subagent: " + err.Error()), nil
 	}
-	return resources.Resource{
-		URL:         parsed.Raw,
-		Content:     FormatSubagentResult(t),
-		ContentType: "text/plain",
-		Label:       fmt.Sprintf("@%s · %s", t.Agent, t.Description),
+	s.refreshSessionSurfaces(ctx, host, parentID)
+	msg := fmt.Sprintf("Dispatched subagent @%s (%s, session %s). Results will arrive automatically in <subagent_result>; inspect structured output via agent://%s.", role.Name, snap.ID, snap.ChildSessionID, snap.ID)
+	return s.buildTaskToolResult(host, snap, msg), nil
+}
+
+func (s *subagentsService) handleTaskResume(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	run pluginsdk.ToolRun,
+	parentID, cwd, resumeRef string,
+	in taskToolInput,
+) (pluginapi.ToolResult, error) {
+	task, found := s.lookupTaskByRef(ctx, host, parentID, resumeRef)
+	if !found {
+		return errorToolResult(fmt.Sprintf("cannot resume subagent task %q: not found", resumeRef)), nil
+	}
+	if task.ParentSessionID != "" && task.ParentSessionID != parentID {
+		return errorToolResult("cannot resume a subagent task belonging to another parent session"), nil
+	}
+	if task.IsProviderNative() || strings.TrimSpace(task.ChildSessionID) == "" {
+		return errorToolResult(fmt.Sprintf("subagent task %q has no resumable local child session", task.ID)), nil
+	}
+	if task.State.IsActive() {
+		return errorToolResult(fmt.Sprintf("subagent task %q is still %s", task.ID, task.State)), nil
+	}
+
+	role, ok := s.resolveRole(ctx, host, run.Call.CallID, parentID, firstNonEmpty(cwd, task.CWD), task.Agent)
+	if !ok {
+		role = fallbackReadOnlyRole(task.Agent)
+	}
+	model, thinking := s.effectiveModelAndThinking(role, firstNonEmpty(in.Model, task.Model), firstNonEmpty(in.Thinking, task.Thinking))
+	nowMs := s.nowMs()
+	desc := firstNonEmpty(in.Description, task.Description, "@"+role.Name)
+
+	s.mu.Lock()
+	epoch := s.parentEpoch[parentID]
+	atCapacity := len(s.runningByPar[parentID]) >= defaultMaxRunningSlots
+	item := &queuedTask{
+		TaskID:          task.ID,
+		ParentSessionID: parentID,
+		ToolCallID:      strings.TrimSpace(run.Call.CallID),
+		ResumeSessionID: task.ChildSessionID,
+		Role:            role.Clone(),
+		Description:     desc,
+		Prompt:          strings.TrimSpace(in.Prompt),
+		CWD:             firstNonEmpty(cwd, task.CWD),
+		Model:           model,
+		Thinking:        thinking,
+		Epoch:           epoch,
+		CreatedAt:       nowMs,
+	}
+	if atCapacity {
+		s.queueByPar[parentID] = append(s.queueByPar[parentID], item)
+		queuePos := len(s.queueByPar[parentID])
+		s.mu.Unlock()
+
+		reported := false
+		if host != nil {
+			if up, err := host.Subsessions().UpdateTask(ctx, pluginapi.SubsessionUpdateTaskRequest{
+				TaskID:          task.ID,
+				ParentSessionID: parentID,
+				State:           pluginapi.CollabTaskStateQueued,
+				Reported:        &reported,
+			}); err == nil && up.Task.ID != "" {
+				task = up.Task
+			}
+		}
+		task.State = pluginapi.CollabTaskStateQueued
+		task.UpdatedAt = nowMs
+		s.cacheTaskSnapshot(task)
+		s.refreshSessionSurfaces(ctx, host, parentID)
+		return s.buildTaskToolResult(host, task, fmt.Sprintf("Queued resume for subagent @%s (%s, position #%d).", role.Name, task.ID, queuePos)), nil
+	}
+
+	s.runningByPar[parentID] = append(s.runningByPar[parentID], task.ID)
+	s.mu.Unlock()
+
+	snap, err := s.executeResumeTask(ctx, host, item, task)
+	if err != nil {
+		s.releaseRunningSlot(parentID, task.ID)
+		s.pumpParentQueue(ctx, host, parentID)
+		return errorToolResult("failed to resume subagent: " + err.Error()), nil
+	}
+	s.refreshSessionSurfaces(ctx, host, parentID)
+	return s.buildTaskToolResult(host, snap, fmt.Sprintf("Resumed subagent @%s (%s, session %s).", role.Name, snap.ID, snap.ChildSessionID)), nil
+}
+
+func (s *subagentsService) handleStopSubagentTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	var in stopSubagentInput
+	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+		return errorToolResult("invalid stop_subagent input: " + err.Error()), nil
+	}
+	ref := strings.TrimSpace(in.ID)
+	if ref == "" {
+		return errorToolResult("stop_subagent requires non-empty id"), nil
+	}
+	parentID := strings.TrimSpace(run.Call.SessionID)
+	host := s.currentHost(run.Host)
+
+	task, found := s.lookupTaskByRef(ctx, host, parentID, ref)
+	if !found {
+		return errorToolResult(fmt.Sprintf("subagent task %q not found", ref)), nil
+	}
+	if parentID != "" && task.ParentSessionID != "" && task.ParentSessionID != parentID {
+		return errorToolResult("cannot stop a subagent task belonging to another parent session"), nil
+	}
+	targetParent := firstNonEmpty(task.ParentSessionID, parentID)
+	stopped, err := s.stopTask(ctx, host, targetParent, task, "stopped_by_parent")
+	if err != nil {
+		return errorToolResult("failed to stop subagent: " + err.Error()), nil
+	}
+	return pluginapi.ToolResult{
+		Content: fmt.Sprintf("Stopped subagent @%s (%s).", firstNonEmpty(stopped.Agent, "agent"), stopped.ID),
+		Summary: fmt.Sprintf("stop_subagent %s", stopped.ID),
 	}, nil
 }
 
-// SubagentDeliveryEntry 描述投递行中单个子智能体回报条目的展示元信息。
-type SubagentDeliveryEntry struct {
-	TaskID      string `json:"taskId"`
-	SessionID   string `json:"sessionId"`
-	Agent       string `json:"agent"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
-	StopReason  string `json:"stopReason"`
+func (s *subagentsService) handleYieldTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	sid := strings.TrimSpace(run.Call.SessionID)
+	host := s.currentHost(run.Host)
+
+	active, snap, found := s.resolveYieldTarget(ctx, host, run.Call.CallID, sid)
+	if !found {
+		return errorToolResult("yield can only be called inside an active subagent session"), nil
+	}
+
+	role := active.Role
+	schema := role.OutputSchema
+	if active.Salvage && !role.HasOutputSchema() {
+		schema = HandoffSchemaJSON
+	}
+
+	s.mu.Lock()
+	retries := active.YieldRetries
+	s.mu.Unlock()
+
+	verdict, nextRetries := EvaluateYield(schema, run.Call.Input, role.EffectiveYieldMode(), retries)
+	if !verdict.Accepted {
+		s.mu.Lock()
+		active.YieldRetries = nextRetries
+		s.mu.Unlock()
+
+		var b strings.Builder
+		if verdict.Exhausted {
+			fmt.Fprintf(&b, "Strict yield schema validation failed after %d/%d attempts. Fix every error below:\n", verdict.RetryNum, YieldMaxRetries)
+		} else {
+			fmt.Fprintf(&b, "Yield payload failed schema validation (attempt %d/%d). Fix the following errors and call `yield` again:\n", verdict.RetryNum, YieldMaxRetries)
+		}
+		for _, msg := range verdict.Errors {
+			b.WriteString("- ")
+			b.WriteString(msg)
+			b.WriteByte('\n')
+		}
+		return errorToolResult(strings.TrimSpace(b.String())), nil
+	}
+
+	var compacted bytes.Buffer
+	payload := append(json.RawMessage(nil), bytes.TrimSpace(run.Call.Input)...)
+	if json.Compact(&compacted, payload) == nil {
+		payload = compacted.Bytes()
+	}
+
+	snap.Yielded = payload
+	snap.YieldWarnings = slices.Clone(verdict.Warnings)
+	summaryText := BuildReportCopyText(snap)
+	if summaryText != "" {
+		snap.ResultText = summaryText
+	}
+
+	s.mu.Lock()
+	active.YieldAccepted = true
+	active.YieldRetries = nextRetries
+	active.Yielded = payload
+	active.YieldWarnings = slices.Clone(verdict.Warnings)
+	s.taskSnapshot[snap.ID] = snap
+	s.mu.Unlock()
+
+	if host != nil {
+		updateReq := pluginapi.SubsessionUpdateTaskRequest{
+			TaskID:          snap.ID,
+			ParentSessionID: snap.ParentSessionID,
+			ChildSessionID:  snap.ChildSessionID,
+			Yielded:         payload,
+			YieldWarnings:   verdict.Warnings,
+		}
+		if summaryText != "" {
+			updateReq.ResultText = &summaryText
+		}
+		if up, err := host.Subsessions().UpdateTask(ctx, updateReq); err == nil && up.Task.ID != "" {
+			s.cacheTaskSnapshot(up.Task)
+		}
+	}
+
+	s.refreshSessionSurfaces(ctx, host, snap.ParentSessionID)
+
+	content := "Structured yield accepted."
+	if len(verdict.Warnings) > 0 {
+		content = fmt.Sprintf("Structured yield accepted in permissive mode after %d retries with warnings: %s", verdict.RetryNum, strings.Join(verdict.Warnings, "; "))
+	}
+	return pluginapi.ToolResult{
+		Content:   content,
+		Output:    payload,
+		Summary:   fmt.Sprintf("yield @%s (%s)", role.Name, snap.ID),
+		Terminate: "done",
+	}, nil
 }
 
-func buildSubagentReportItem(rec TaskRecord) delivery.ReportItem {
-	entryRaw, _ := json.Marshal(SubagentDeliveryEntry{
-		TaskID: rec.ID, SessionID: rec.SessionID, Agent: rec.Agent,
-		Description: rec.Description, Status: string(rec.State), StopReason: string(rec.StopReason),
-	})
-	return delivery.ReportItem{
-		ID: rec.ID, SessionID: rec.ParentID, ChildID: rec.SessionID,
-		Title: fmt.Sprintf("@%s · %s", rec.Agent, rec.Description), Summary: FormatSubagentResult(rec),
-		Kind: PluginID, Agent: rec.Agent, Status: string(rec.State), Details: entryRaw,
+func (s *subagentsService) resolveYieldTarget(ctx context.Context, host *pluginsdk.Host, callID, childSessionID string) (*activeRun, pluginapi.CollabTaskSnapshot, bool) {
+	if childSessionID == "" {
+		return nil, pluginapi.CollabTaskSnapshot{}, false
+	}
+	s.mu.Lock()
+	if run := s.runBySession[childSessionID]; run != nil {
+		snap, ok := s.taskSnapshot[run.TaskID]
+		if !ok {
+			snap = pluginapi.CollabTaskSnapshot{
+				ID:              run.TaskID,
+				ParentSessionID: run.ParentSessionID,
+				ChildSessionID:  run.ChildSessionID,
+				Agent:           run.Role.Name,
+				Description:     run.Description,
+				State:           pluginapi.CollabTaskStateRunning,
+			}
+		}
+		s.mu.Unlock()
+		return run, snap, true
+	}
+	s.mu.Unlock()
+
+	if host != nil {
+		if resp, err := host.Subsessions().GetTask(ctx, pluginapi.SubsessionGetTaskRequest{ChildSessionID: childSessionID}); err == nil && resp.Found && resp.Task != nil {
+			role, found := s.resolveRole(ctx, host, callID, resp.Task.ParentSessionID, resp.Task.CWD, resp.Task.Agent)
+			if !found {
+				role = fallbackReadOnlyRole(resp.Task.Agent)
+			}
+			run := &activeRun{
+				TaskID:          resp.Task.ID,
+				ParentSessionID: resp.Task.ParentSessionID,
+				ChildSessionID:  childSessionID,
+				Role:            role,
+				Description:     resp.Task.Description,
+			}
+			s.mu.Lock()
+			s.runsByTask[run.TaskID] = run
+			s.runBySession[childSessionID] = run
+			s.taskSnapshot[resp.Task.ID] = *resp.Task
+			s.mu.Unlock()
+			return run, *resp.Task, true
+		}
+	}
+	return nil, pluginapi.CollabTaskSnapshot{}, false
+}
+
+func errorToolResult(msg string) pluginapi.ToolResult {
+	return pluginapi.ToolResult{
+		Content: msg,
+		Summary: firstSummaryLine(msg, 80),
+		IsError: true,
 	}
 }
 
-// ParseSubagentDeliveryEntries 兼容解析批量 reports 数组与单条对象格式的子智能体投递详情。
-func ParseSubagentDeliveryEntries(raw json.RawMessage) []SubagentDeliveryEntry {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return nil
+func firstSummaryLine(text string, maxRunes int) string {
+	line := strings.TrimSpace(strings.Split(text, "\n")[0])
+	if runes := []rune(line); len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
 	}
-	var batch struct {
-		Reports []SubagentDeliveryEntry `json:"reports"`
-	}
-	if err := json.Unmarshal(raw, &batch); err == nil && len(batch.Reports) > 0 {
-		return batch.Reports
-	}
-	var single SubagentDeliveryEntry
-	if err := json.Unmarshal(raw, &single); err == nil && (single.TaskID != "" || single.Agent != "" || single.SessionID != "" || single.Description != "") {
-		return []SubagentDeliveryEntry{single}
-	}
-	return nil
+	return line
 }

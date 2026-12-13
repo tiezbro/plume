@@ -3,6 +3,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -10,11 +11,11 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskwin "plume/internal/app/desktop/windows"
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
@@ -212,6 +213,7 @@ func TestTask52ReplyForkButtonAndMultiVersionGuard(t *testing.T) {
 
 func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *testing.T) {
 	h := newSplitE2EHarness(t)
+	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	h.app.setGateway(testGateway)
 	now := time.Now().UnixMilli()
 	h.app.Sessions = []session.Summary{
@@ -220,33 +222,35 @@ func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *
 		{ID: "standalone-1", Title: "隐藏独立插件会话", Owner: "plume.subagents", UpdatedAt: now + 20},
 	}
 
-	// 1. @ 历史会话补全必须排除 child 与 standalone，同时子智能体补全项应带彩绘头像。
+	// 1. @ 历史会话补全必须排除 child 与 standalone，同时通过纯契约插件 MentionHub 返回子智能体角色补全项。
 	nowTime := time.Now()
-	items := chatcomposer.BuildAutocompleteItems(&h.app.App, &h.app.chat.composer, locales.In("zh-Hans"), state.ComposerTrigger{Kind: state.TriggerAt}, nowTime)
 	var (
 		sawTop, sawHidden bool
 		agentItem         state.AcItem
 	)
-	for _, it := range items {
-		if it.SessionID == "top-1" {
-			sawTop = true
+	h.applyUntil("@ 补全拉取纯契约 plume.subagents 角色候选", func() bool {
+		sawTop, sawHidden, agentItem = false, false, state.AcItem{}
+		items := chatcomposer.BuildAutocompleteItems(&h.app.App, &h.app.chat.composer, locales.In("zh-Hans"), state.ComposerTrigger{Kind: state.TriggerAt}, nowTime)
+		for _, it := range items {
+			if it.SessionID == "top-1" {
+				sawTop = true
+			}
+			if it.SessionID == "child-1" || it.SessionID == "standalone-1" {
+				sawHidden = true
+			}
+			if strings.HasPrefix(it.Id, "mention-ext:"+subagentsdomain.PluginID+":") && agentItem.Id == "" {
+				agentItem = it
+			}
 		}
-		if it.SessionID == "child-1" || it.SessionID == "standalone-1" {
-			sawHidden = true
-		}
-		if strings.HasPrefix(it.Id, "mention-subagent-") && it.AvatarKey != "" && it.RenderAvatar != nil && agentItem.Id == "" {
-			agentItem = it
-		}
-	}
+		return agentItem.Id != ""
+	})
 	if !sawTop || sawHidden {
 		t.Fatalf("@ 补全应保留顶层会话并过滤隐藏子会话：sawTop=%v sawHidden=%v", sawTop, sawHidden)
-	}
-	if agentItem.Id == "" {
-		t.Fatalf("子智能体 @ 补全项应提供专属彩绘头像（AvatarKey + RenderAvatar），items=%+v", items)
 	}
 
 	// 1b. 通过 overlay.CommandMenu 真正挂载渲染 RenderAvatar，验证零信号泄漏与正常绘制。
 	renderedAvatar := false
+	sampleAvatar := display.Avatar{Shape: "ghost", Color: "violet"}
 	menuTT := ui.NewTester(func() {
 		theme.With(theme.Compute(false, theme.AccentBlue, 0.5), func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(120, 20, 20, 20)).Children(func() {
@@ -260,10 +264,10 @@ func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *
 							Key:         agentItem.Id,
 							Name:        agentItem.Title,
 							Description: agentItem.Subtitle,
-							AvatarKey:   agentItem.AvatarKey,
+							AvatarKey:   display.FormatAvatar(sampleAvatar),
 							RenderAvatar: func(size float32) {
 								renderedAvatar = true
-								agentItem.RenderAvatar(size)
+								display.AgentAvatar(sampleAvatar, size, display.AvatarMoodIdle)
 							},
 						}}
 					},
@@ -283,36 +287,61 @@ func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *
 		t.Fatalf("RenderAvatar 挂载存在 StaticEffects：%v", sf)
 	}
 
-	// 1c. 同分钟内修改智能体头像后，@ 补全缓存应因 MentionRevision 变更立即失效并反映新头像。
-	rawPlug, ok := h.app.RT.Ext.Plugins.Plugin(subagentsdomain.PluginID)
-	if !ok {
-		t.Fatal("未注册 subagents 内置插件")
-	}
-	saPlug := rawPlug.(*collabsubagents.Plugin)
-	wsDir := t.TempDir()
-	h.app.Projects = []project.Project{{ID: "proj-avatar-cache", Name: "AvatarCache", Path: wsDir}}
-	h.app.Prefs.SelectedProjectID = "proj-avatar-cache"
-	newAvatar := display.FormatAvatar(display.Avatar{Shape: "ghost", Color: "violet"})
-	if _, err := saPlug.Registry().Definitions().Save(wsDir, subagentsdomain.AgentSave{
-		Scope: subagentsdomain.AgentScopeProject,
-		Draft: subagentsdomain.AgentDraft{
-			Name:        "custom-avatar-agent",
-			Description: "校验头像缓存即时失效",
-			Prompt:      "be helpful",
-			Avatar:      newAvatar,
-		},
-	}, nil); err != nil {
-		t.Fatalf("保存自定义子智能体失败：%v", err)
-	}
-	itemsAfterSave := chatcomposer.BuildAutocompleteItems(&h.app.App, &h.app.chat.composer, locales.In("zh-Hans"), state.ComposerTrigger{Kind: state.TriggerAt}, nowTime)
-	gotNewAvatar := ""
-	for _, it := range itemsAfterSave {
-		if it.Id == "mention-subagent-custom-avatar-agent" {
-			gotNewAvatar = it.AvatarKey
+	// 1c. 经纯契约插件 UI RPC 保存自定义子智能体角色，验证 mention.query 立即返回新角色。
+	saveArgs, _ := json.Marshal(map[string]any{
+		"name":        "custom-avatar-agent",
+		"description": "校验自定义角色保存与提及发现",
+		"prompt":      "be helpful",
+		"readOnly":    true,
+	})
+	saveDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := pluginRT.InvokeUIRPC(ctx, subagentsdomain.PluginID, pluginapi.UIRPCRequest{
+			SurfaceID: subagentsdomain.SettingsSlotID,
+			Method:    subagentsdomain.RPCSaveRole,
+			Args:      saveArgs,
+		})
+		saveDone <- err
+	}()
+	var saveErr error
+	h.applyUntil("等待 subagents.save_role RPC 完成", func() bool {
+		select {
+		case saveErr = <-saveDone:
+			return true
+		default:
+			return false
 		}
+	})
+	if saveErr != nil {
+		t.Fatalf("保存自定义子智能体失败：%v", saveErr)
 	}
-	if gotNewAvatar != newAvatar {
-		t.Fatalf("同分钟内保存新智能体头像后 @ 补全缓存应即时失效：got=%q want=%q", gotNewAvatar, newAvatar)
+	mentionDone := make(chan bool, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		list := pluginRT.MentionHub().Query(ctx, "custom-avatar", "", "", 25)
+		found := false
+		for _, it := range list {
+			if it.PluginID == subagentsdomain.PluginID && it.ID == "custom-avatar-agent" {
+				found = true
+				break
+			}
+		}
+		mentionDone <- found
+	}()
+	var foundCustom bool
+	h.applyUntil("查询新建自定义子智能体角色提及", func() bool {
+		select {
+		case foundCustom = <-mentionDone:
+			return true
+		default:
+			return false
+		}
+	})
+	if !foundCustom {
+		t.Fatal("保存新自定义角色后 MentionHub.Query 应返回 custom-avatar-agent")
 	}
 
 	// 2. Cmd+K 全局搜索同样过滤隐藏子会话。

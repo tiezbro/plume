@@ -248,10 +248,19 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 		}
 	}
 	planSig := a.agentRuntime.Workflow.Plans.SessionSignal(planKey)
+	var taskGroupCache *TaskCapsuleGroupCache
+	var taskProjVerSig *ui.Signal[uint64]
+	if !isChild && a.host.TaskProjection != nil {
+		taskGroupCache = &TaskCapsuleGroupCache{}
+		taskProjVerSig = mountTaskProjectionSignal(c, a.host.TaskProjection, sid)
+	}
 	snapMemo := ui.NewMemoFunc(func() transcriptSnap {
 		a.watchDomains(kit.DomainChat, kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
 		_, _ = vpTick.Get(), planSig.Get()
-		return a.computeTranscriptSnap(view, cp, vp, scrollSt, sid, sessionKey, isChild, c.Now(), slackMeasured)
+		if taskProjVerSig != nil {
+			_ = taskProjVerSig.Get()
+		}
+		return a.computeTranscriptSnapWithCache(view, cp, vp, scrollSt, sid, sessionKey, isChild, c.Now(), slackMeasured, taskGroupCache)
 	}, nil)
 	watchStreamBootstrap(a, view, bumpWindow)
 	listW := ui.NewSignal(a.paneInitialWidth(cp, c.Size().Peek().Width))

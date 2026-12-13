@@ -213,13 +213,83 @@ func TestCoordinatorConcurrentAccessAndIdempotentClose(t *testing.T) {
 	var nilCoord *Coordinator
 	nilCoord.Close()
 	nilCoord.RecordHumanTurnStart("x")
+	nilCoord.OnSessionTruncated("x")
 	nilCoord.OnSessionStopped("x")
 	nilCoord.OnSessionArchived("x")
 	nilCoord.OnSessionDeleted("x")
+	if nilCoord.Tasks() != nil {
+		t.Fatal("nil Coordinator Tasks 应返回 nil")
+	}
 	if !nilCoord.IsClosed() {
 		t.Fatal("nil Coordinator 应报告已关闭")
 	}
 	if cnt, summary := nilCoord.PendingSummary("x"); cnt != 0 || summary != "" {
 		t.Fatalf("nil Coordinator PendingSummary 应返回零值，got=(%d,%q)", cnt, summary)
+	}
+}
+
+func TestCoordinatorTasksAndOnSessionTruncated(t *testing.T) {
+	now := time.Date(2026, 12, 13, 16, 0, 0, 0, time.UTC)
+	coord := NewCoordinator(CoordinatorOptions{Clock: func() time.Time { return now }})
+	defer coord.Close()
+
+	if coord.Tasks() == nil {
+		t.Fatal("Coordinator.Tasks() 不应为 nil")
+	}
+	var cancelledIDs []string
+	coord.Tasks().SetOnCancel(func(rec TaskRecord) {
+		cancelledIDs = append(cancelledIDs, rec.ID+":"+rec.StopReason)
+	})
+
+	// 同 ID 同时存在于 ChildTasks 与 Tasks 时按 ID 去重；provider_native 排除于 PendingSummary。
+	coord.ChildTasks().Enqueue(ChildTask{
+		ID: "shared-1", ParentID: "p1", ChildID: "c1", Title: "代码检查", Status: ChildTaskRunning,
+	})
+	_ = coord.Tasks().Upsert(TaskRecord{
+		ID: "shared-1", ParentSessionID: "p1", ChildSessionID: "c1",
+		Origin: TaskOriginLocal, Agent: "review", Description: "代码检查", State: TaskRunning,
+	})
+	_ = coord.Tasks().Upsert(TaskRecord{
+		ID: "ledger-only-1", ParentSessionID: "p1", ChildSessionID: "c2",
+		Origin: TaskOriginLocal, Agent: "explore", Description: "扫描依赖", State: TaskQueued,
+	})
+	_, _ = coord.Tasks().ApplyEngineEvent(EngineTaskEvent{
+		ParentSessionID: "p1", TurnID: "turn-1", Kind: "tool_start",
+		ToolCallID: "native-call-1", ToolInput: []byte(`{"provider":"codex","agent":"researcher"}`),
+	})
+
+	if rec, ok := coord.Tasks().Get("ledger-only-1"); !ok || rec.CreatedAt != now.UnixMilli() {
+		t.Fatalf("Coordinator 时钟应自动共享给 TaskLedger，got=(%+v,%v)", rec, ok)
+	}
+
+	cnt, summary := coord.PendingSummary("p1")
+	if cnt != 2 || summary == "" {
+		t.Fatalf("PendingSummary 应去重且排除 provider_native，期望 2，实际=(%d,%q)", cnt, summary)
+	}
+
+	// OnSessionTruncated 级联取消 TaskLedger（含原生任务）与 ChildTaskTracker。
+	truncated := coord.OnSessionTruncated("p1")
+	if len(truncated) != 3 {
+		t.Fatalf("OnSessionTruncated 应取消全部 3 条活跃任务，got=%d", len(truncated))
+	}
+	if len(cancelledIDs) != 3 {
+		t.Fatalf("OnSessionTruncated 应触发 3 次 onCancel 回调，got=%v", cancelledIDs)
+	}
+	for _, rec := range truncated {
+		if rec.StopReason != "parent_truncated" || rec.State != TaskStopped {
+			t.Fatalf("truncated task 状态异常: %+v", rec)
+		}
+	}
+	if ct, ok := coord.ChildTasks().Get("shared-1"); !ok || ct.Status != ChildTaskCancelled || ct.CancelledBy != "parent_truncated" {
+		t.Fatalf("ChildTaskTracker 应同步级联取消为 parent_truncated，got=(%+v,%v)", ct, ok)
+	}
+	if cntAfter, _ := coord.PendingSummary("p1"); cntAfter != 0 {
+		t.Fatalf("截断后 PendingSummary 应归零，got=%d", cntAfter)
+	}
+
+	// 验证 OnSessionDeleted 同步清除 TaskLedger。
+	coord.OnSessionDeleted("p1")
+	if got := coord.Tasks().ListForParent("p1"); len(got) != 0 {
+		t.Fatalf("OnSessionDeleted 应清除 TaskLedger 中父会话关联记录，got=%d", len(got))
 	}
 }

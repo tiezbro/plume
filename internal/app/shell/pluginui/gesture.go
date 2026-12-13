@@ -218,9 +218,25 @@ func (m *Manager) InvokeStaticSlotSync(
 		m.notifyErrorToast(label, err)
 		return nil, err
 	}
+	gestureTok := ""
+	if rawTok, ok := payload["gestureToken"].(string); ok {
+		gestureTok = strings.TrimSpace(rawTok)
+	}
+	if gestureTok == "" {
+		// 静态槽位由宿主原生交互（划选/排队条/菜单/Cmd+K）触发，缺省时由宿主签发 16 字节随机手势令牌供下游插件放行受控动作。
+		tok, err := generateHostGestureToken()
+		if err != nil {
+			m.notifyErrorToast(label, err)
+			return nil, err
+		}
+		gestureTok = tok
+	}
 	argsBody := map[string]any{
-		"slotId": strings.TrimSpace(slotID), "slotKind": string(slotKind),
-		"actionId": strings.TrimSpace(actionID), "sessionId": strings.TrimSpace(sessionID),
+		"slotId":       strings.TrimSpace(slotID),
+		"slotKind":     string(slotKind),
+		"actionId":     strings.TrimSpace(actionID),
+		"sessionId":    strings.TrimSpace(sessionID),
+		"gestureToken": gestureTok,
 	}
 	if len(payload) > 0 {
 		argsBody["payload"] = payload

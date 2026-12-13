@@ -12,6 +12,7 @@ import (
 	panelpreview "plume/internal/app/panel/preview"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 
@@ -350,6 +351,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 func TestSideChatMaximizeAndRestoreNoLagClipAndCenteredWide(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	h := newSplitE2EHarness(t)
+	_ = attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
 	h.app.Prefs.ReduceMotion = "off"
 	h.app.Prefs.WideChat = false
@@ -364,12 +366,18 @@ func TestSideChatMaximizeAndRestoreNoLagClipAndCenteredWide(t *testing.T) {
 	waitSessionLoaded(t, h, mainSess.ID)
 	h.settle()
 
-	// 打开侧边聊天面板（⌥⌘S）。
+	// 打开侧边聊天面板（⌥⌘S），并激活新建侧聊子会话以验证 ModeChild 子窗格展开/收起逐帧几何不变量。
 	h.tester.Key(ui.Cmd|ui.Alt, ui.KeyS)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind("side-chat") {
-		t.Fatalf("应打开 side-chat 面板，open=%v tab=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
+		t.Fatalf("应打开纯契约 side-chat 面板，open=%v tab=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
 	}
+	h.app.openSideChatSession(mainSess.ID, "")
+	h.applyUntil("等待纯契约 side-chat 子窗格挂载就绪", func() bool {
+		h.tester.Advance(16 * time.Millisecond)
+		h.tester.Frame()
+		return len(h.app.Composer.VisibleChildPanes) == 1
+	})
 	if len(h.app.Composer.VisibleChildPanes) != 1 {
 		t.Fatalf("应登记 1 个可见侧边聊天子窗格，got=%d", len(h.app.Composer.VisibleChildPanes))
 	}

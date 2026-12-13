@@ -14,8 +14,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	deskbridge "plume/internal/app/desktop/bridge"
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/state"
+	"plume/internal/app/state/prefs"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -45,6 +46,7 @@ func findAccessBoundsWithin(t *ui.Tester, label string, container ui.Rect) (ui.R
 func TestSidePanelAttachmentsSideChatDragPasteDialogAndSend(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	h := newSplitE2EHarness(t)
+	_ = attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
 
 	workDir := t.TempDir()
@@ -69,19 +71,19 @@ func TestSidePanelAttachmentsSideChatDragPasteDialogAndSend(t *testing.T) {
 	waitSessionLoaded(t, h, mainSess.ID)
 	h.settle()
 
-	// 打开右侧「侧边聊天」面板（⌥⌘S）。
+	// 打开右侧「侧边聊天」面板（⌥⌘S）并激活新侧聊标签页，验证 ModeChild 可写子窗格挂载。
 	h.tester.Key(ui.Cmd|ui.Alt, ui.KeyS)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind("side-chat") {
-		t.Fatalf("应打开 side-chat 面板，open=%v tab=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
-	}
-	if len(h.app.Composer.VisibleChildPanes) != 1 {
-		t.Fatalf("侧边聊天展开后应登记 1 个可见可写子窗格，got=%d", len(h.app.Composer.VisibleChildPanes))
-	}
+	h.app.openSideChatSession(mainSess.ID, "")
+	h.applyUntil("纯契约 side-chat 面板就绪并挂载可写子窗格", func() bool {
+		h.tester.Advance(16 * time.Millisecond)
+		h.tester.Frame()
+		return h.app.Panels.PanelOpen && h.app.ActivePanelTab() != nil &&
+			h.app.ActivePanelTab().Kind == state.PanelTabKind(prefs.CanonicalPanelKindSideChat) &&
+			len(h.app.Composer.VisibleChildPanes) == 1 &&
+			h.app.Composer.VisibleChildPanes[0].PaneRect.W > 0
+	})
 	sidePane := h.app.Composer.VisibleChildPanes[0]
-	if sidePane.PaneRect.W <= 0 || sidePane.PaneRect.H <= 0 {
-		t.Fatalf("侧边聊天子窗格应有有效 PaneRect，got=%+v", sidePane.PaneRect)
-	}
 
 	// 1. 元素级拖拽文件到侧边聊天区：落入 sidePane，主聊天零污染，焦点落在侧边聊天输入框。
 	dropX := sidePane.PaneRect.X + sidePane.PaneRect.W/2
@@ -173,6 +175,7 @@ func TestSidePanelAttachmentsSideChatDragPasteDialogAndSend(t *testing.T) {
 func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	h := newSplitE2EHarness(t)
+	_ = attachContractPluginsForCollabE2E(t, h)
 	h.tester.SetLocale("zh-Hans")
 
 	workDir := t.TempDir()
@@ -202,27 +205,21 @@ func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 		},
 	}
 
-	rawPlugin, ok := h.app.RT.Ext.Plugins.Plugin(subagentsdomain.PluginID)
-	if !ok {
-		t.Fatalf("未找到内置插件 %q", subagentsdomain.PluginID)
+	task := delivery.TaskRecord{
+		ID:              "sa-attach-1",
+		ParentSessionID: mainSess.ID,
+		ChildSessionID:  childSess.ID,
+		ToolCallID:      "call-attach-1",
+		Owner:           subagentsdomain.PluginID,
+		Origin:          delivery.TaskOriginLocal,
+		Agent:           "explore",
+		Description:     "检查附件路由",
+		Prompt:          "检查附件路由",
+		CWD:             workDir,
+		Model:           "company/b",
+		State:           delivery.TaskRunning,
 	}
-	saPlugin, ok := rawPlugin.(*collabsubagents.Plugin)
-	if !ok {
-		t.Fatalf("插件类型不符: %T", rawPlugin)
-	}
-	task := subagentsdomain.TaskRecord{
-		ID:          "sa-attach-1",
-		ParentID:    mainSess.ID,
-		SessionID:   childSess.ID,
-		ToolCallID:  "call-attach-1",
-		Agent:       "explore",
-		Description: "检查附件路由",
-		Prompt:      "检查附件路由",
-		CWD:         workDir,
-		Model:       "company/b",
-		State:       subagentsdomain.TaskRunning,
-	}
-	if err := saPlugin.Registry().Store().SaveTask(task); err != nil {
+	if err := h.app.RT.Collab.Tasks().Upsert(task); err != nil {
 		t.Fatalf("写入活跃子任务失败: %v", err)
 	}
 
@@ -230,15 +227,21 @@ func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 	waitSessionLoaded(t, h, mainSess.ID)
 	h.settle()
 
-	// 打开右侧「子 Agent」面板（⌥⌘U）。
+	// 活跃子任务 0→1 自动展板后，先收起再验证全局快捷键 ⌥⌘U 打开右侧纯契约「子智能体」面板。
+	if h.app.Panels.PanelOpen {
+		h.app.Panels.PanelOpen = false
+		h.app.Signals.Notify()
+		h.settle()
+	}
 	h.tester.Key(ui.Cmd|ui.Alt, ui.KeyU)
-	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind("subagents") {
-		t.Fatalf("应打开 subagents 面板，open=%v tab=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
-	}
-	if len(h.app.Composer.VisibleChildPanes) != 1 {
-		t.Fatalf("活跃子智能体应登记 1 个可见可写子窗格，got=%d", len(h.app.Composer.VisibleChildPanes))
-	}
+	h.applyUntil("纯契约 subagents 面板就绪并挂载可写子窗格", func() bool {
+		h.tester.Advance(16 * time.Millisecond)
+		h.tester.Frame()
+		return h.app.Panels.PanelOpen && h.app.ActivePanelTab() != nil &&
+			h.app.ActivePanelTab().Kind == state.PanelTabKind(prefs.CanonicalPanelKindSubagents) &&
+			len(h.app.Composer.VisibleChildPanes) == 1 &&
+			h.app.Composer.VisibleChildPanes[0].PaneRect.W > 0
+	})
 	saPane := h.app.Composer.VisibleChildPanes[0]
 
 	// 1. 拖拽文件到活跃子智能体：落入 saPane，主聊天零污染。
@@ -269,14 +272,16 @@ func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 	}
 
 	// 3. 子任务结束后切为完成禁用态：VisibleChildPanes 清空，禁用态输入框附件按钮不可点击，窗口级 dispatchFileDrop 被拦截且不误挂主聊天。
-	task.State = subagentsdomain.TaskDone
-	if err := saPlugin.Registry().Store().SaveTask(task); err != nil {
+	task.State = delivery.TaskDone
+	if err := h.app.RT.Collab.Tasks().Upsert(task); err != nil {
 		t.Fatalf("更新子任务完成态失败: %v", err)
 	}
-	h.settle()
-	if len(h.app.Composer.VisibleChildPanes) != 0 {
-		t.Fatalf("只读子智能体不应登记可写子窗格，got=%d", len(h.app.Composer.VisibleChildPanes))
-	}
+	h.app.openSubagentTask(mainSess.ID, task.ID)
+	h.applyUntil("只读子智能体清空可写子窗格登记", func() bool {
+		h.tester.Advance(16 * time.Millisecond)
+		h.tester.Frame()
+		return len(h.app.Composer.VisibleChildPanes) == 0
+	})
 	m := locales.In("zh-Hans")
 	attInfo, ok := findAccessInfoWithin(h.tester, m.AppAttachDialogTitle(), h.panelRect())
 	if !ok {

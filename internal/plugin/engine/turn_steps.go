@@ -12,6 +12,7 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 )
@@ -363,13 +364,39 @@ func (acc *TurnAcc) AcceptMidTurnDelivery(ctx context.Context, store *session.St
 	return false, delivSeq, nil
 }
 
-func engineSubagentPostFn(onEvent func(SubagentEvent), sessionID, turnID, kind, callID, name string, input json.RawMessage, out string, isErr bool) func() {
-	if onEvent == nil || name != "subagent" || strings.TrimSpace(sessionID) == "" {
+func (acc *TurnAcc) subagentPostFn(kind, callID, name string, input json.RawMessage, out string, isErr bool) func() {
+	sink := acc.deps.TaskSink
+	onEvent := acc.deps.OnSubagentEvent
+	if (sink == nil && onEvent == nil) || name != "subagent" || strings.TrimSpace(acc.sessionID) == "" {
 		return nil
 	}
-	ev := SubagentEvent{
-		SessionID: sessionID, TurnID: turnID, Kind: kind, ToolCallID: callID,
-		ToolInput: append(json.RawMessage(nil), input...), ToolOutput: out, IsError: isErr,
+	sessionID := acc.sessionID
+	turnID := acc.turnID
+	provider := cmp.Or(strings.TrimSpace(acc.agentID), strings.TrimSpace(acc.model.ProviderID))
+	inputCopy := append(json.RawMessage(nil), input...)
+	return func() {
+		if sink != nil {
+			sink.ApplyEngineEvent(delivery.EngineTaskEvent{
+				ParentSessionID: sessionID,
+				TurnID:          turnID,
+				Kind:            kind,
+				ToolCallID:      callID,
+				Provider:        provider,
+				ToolInput:       append(json.RawMessage(nil), inputCopy...),
+				ToolOutput:      out,
+				IsError:         isErr,
+			})
+		}
+		if onEvent != nil {
+			onEvent(SubagentEvent{
+				SessionID:  sessionID,
+				TurnID:     turnID,
+				Kind:       kind,
+				ToolCallID: callID,
+				ToolInput:  append(json.RawMessage(nil), inputCopy...),
+				ToolOutput: out,
+				IsError:    isErr,
+			})
+		}
 	}
-	return func() { onEvent(ev) }
 }

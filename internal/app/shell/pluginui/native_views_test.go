@@ -614,6 +614,135 @@ func TestNativeSummaryCards1000FrameP95Budget(t *testing.T) {
 	}
 }
 
+func TestNativeRequestCardSummaryRendererAndRPCAction(t *testing.T) {
+	rt := newFakeRuntime()
+	rpcCh := make(chan pluginapi.UIRPCRequest, 4)
+	rt.rpcFn = func(_ string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+		rpcCh <- req
+		return pluginapi.UIRPCResponse{Result: json.RawMessage(`{"ok":true}`)}, nil
+	}
+	var webViewCalls atomic.Int64
+	mgr := NewManager(ManagerConfig{
+		Runtime: rt,
+		WebViewFactory: func(_ *mygo.Window, opts mygo.WebViewOptions) (WebViewHandle, error) {
+			webViewCalls.Add(1)
+			return newFakeWebView(opts), nil
+		},
+	})
+	defer mgr.Close()
+
+	if _, ok := mgr.LookupNativeView(NativeViewKey{
+		Slot: pluginapi.UISlotRequestCard,
+		Kind: pluginapi.NativeViewSummaryCard,
+	}); !ok {
+		t.Fatalf("built-in (request_card, summary_card) renderer not registered")
+	}
+
+	entries := []ExternalSlotEntry{
+		{
+			PluginID:    "plume.spawn-session",
+			DisplayName: "派生会话",
+			Generation:  "gen-req-1",
+			Slot: pluginapi.UISlotDecl{
+				ID:           "offer-request",
+				Kind:         pluginapi.UISlotRequestCard,
+				Title:        "另开会话确认",
+				Presentation: pluginapi.PresentationHostNative,
+				NativeView:   pluginapi.NativeViewSummaryCard,
+				Tools:        []string{"spawn_session"},
+			},
+		},
+	}
+	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+		Manager:   mgr,
+		CatalogFn: func() []ExternalSlotEntry { return entries },
+	})
+
+	if !adapter.MatchRequestCard(stateplugins.RequestCardReq{ToolName: "spawn_session"}) {
+		t.Fatal("MatchRequestCard should match bare tool name")
+	}
+	if !adapter.MatchRequestCard(stateplugins.RequestCardReq{ToolName: "plume.spawn-session/spawn_session"}) {
+		t.Fatal("MatchRequestCard should match namespaced pluginID/toolName")
+	}
+	if adapter.MatchRequestCard(stateplugins.RequestCardReq{ToolName: "com.other.plugin/spawn_session"}) {
+		t.Fatal("MatchRequestCard must not match mismatched plugin prefix")
+	}
+
+	var rendered atomic.Bool
+	var fallbackCalled atomic.Int64
+	pal := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
+	pal.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(pal))
+		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			ok := adapter.BuildRequestCard(stateplugins.RequestCardReq{
+				SessionID: "sess-req-1",
+				RequestID: "offer-1",
+				ToolName:  "plume.spawn-session/spawn_session",
+				Title:     "另开会话确认",
+				Payload: json.RawMessage(`{
+					"summaryCard": {
+						"title": "是否在新会话中处理重构任务",
+						"status": "待确认",
+						"statusTone": "info",
+						"preview": "点击确认后创建独立会话",
+						"primaryAction": {
+							"id": "accept-offer",
+							"label": "开启新会话",
+							"icon": "play",
+							"rpcMethod": "offer.accept",
+							"rpcArgs": {"offerId": "offer-1", "sessionId": "sess-req-1"}
+						}
+					}
+				}`),
+				BuildFallback: func() { fallbackCalled.Add(1) },
+			})
+			rendered.Store(ok)
+		})
+	}, 640, 320)
+	tester.Frame()
+	assertNativeNoReactiveIssues(t, tester)
+
+	if !rendered.Load() || fallbackCalled.Load() != 0 {
+		t.Fatalf("BuildRequestCard host_native summary_card failed: rendered=%v fallback=%d", rendered.Load(), fallbackCalled.Load())
+	}
+	if webViewCalls.Load() != 0 {
+		t.Fatalf("host_native request_card must create 0 WebViews, got %d", webViewCalls.Load())
+	}
+	if !tester.HasText("是否在新会话中处理重构任务") || !tester.HasText("开启新会话") {
+		t.Fatalf("request_card summary_card missing expected text, got=%q", tester.Texts())
+	}
+
+	select {
+	case mReq := <-rt.mountCh:
+		if mReq.Kind != pluginapi.UISlotRequestCard || mReq.SlotID != "offer-request" {
+			t.Fatalf("unexpected MountUI for request_card: %+v", mReq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for MountUI on host_native request_card")
+	}
+
+	if err := tester.Click("开启新会话"); err != nil {
+		t.Fatalf("clicking request_card primary action failed: %v", err)
+	}
+	select {
+	case rpcReq := <-rpcCh:
+		if rpcReq.Method != "offer.accept" || rpcReq.SessionID != "sess-req-1" {
+			t.Fatalf("unexpected request_card RPC: %+v", rpcReq)
+		}
+		var args struct {
+			OfferID string `json:"offerId"`
+		}
+		if err := json.Unmarshal(rpcReq.Args, &args); err != nil || args.OfferID != "offer-1" {
+			t.Fatalf("unexpected offer.accept RPC args: %s err=%v", string(rpcReq.Args), err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for offer.accept RPC after request_card button click")
+	}
+	tester.Frame()
+	assertNativeNoReactiveIssues(t, tester)
+}
+
 func BenchmarkNativeSummaryCards1000(b *testing.B) {
 	const cardCount = 1000
 	mgr := NewManager(ManagerConfig{})

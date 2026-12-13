@@ -1,5 +1,5 @@
-// deps.go 定义外部执行引擎在 L1 零 GUI 层所需的纯后端依赖聚合 Deps、模型规格 ModelSpec、
-// 原生子智能体流式载荷 SubagentEvent，以及 MCP 工具名归一化与动态工具路由提示词纯函数。
+// deps.go 定义外部执行引擎在 L1 零 GUI 层所需的纯后端依赖聚合 Deps、任务账本窄接口 TaskEventSink、
+// 模型规格 ModelSpec、原生子智能体流式载荷 SubagentEvent，以及 MCP 工具名归一化与动态工具路由提示词纯函数。
 package engine
 
 import (
@@ -9,10 +9,19 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/core/workspace/scratch"
 )
+
+// TaskEventSink 定义外部执行引擎向宿主统一任务中心直写原生子任务流式事件与回合收敛的窄接口契约。
+type TaskEventSink interface {
+	ApplyEngineEvent(ev delivery.EngineTaskEvent) (delivery.TaskRecord, bool)
+	FinishEngineTurn(parentID, turnID string, aborted bool) int
+}
+
+var _ TaskEventSink = (*delivery.TaskLedger)(nil)
 
 // SubagentEvent 是外部执行引擎发出的原生子智能体流式观测载荷（纯值类型，可跨协程安全传递）。
 type SubagentEvent struct {
@@ -64,6 +73,7 @@ type Deps struct {
 	DataDir     string
 
 	SessionAttachmentMediaNamespace string
+	TaskSink                        TaskEventSink
 	OnSubagentEvent                 func(SubagentEvent)
 	OnFinishSubagents               func(sessionID, turnID string, aborted bool)
 }

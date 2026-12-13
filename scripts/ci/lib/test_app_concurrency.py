@@ -363,11 +363,10 @@ func goodPassAndStoreDispatchFn(a *state.App) (deps, func(func())) {
     )
     write_file(
         root,
-        "internal/app/shell/builtin/collab/spawnsession/plugin.go",
-        """package spawnsession
+        "internal/app/shell/builtin/ops/ssh/plugin.go",
+        """package ssh
 
 import (
-	"sync"
 	"plume/internal/app/state"
 )
 
@@ -382,7 +381,6 @@ type hostCtx interface {
 
 type Plugin struct {
 	app *state.App
-	mu  sync.RWMutex
 }
 
 func (p *Plugin) dispatchUI(fn func()) {
@@ -735,28 +733,28 @@ type P struct {
         ),
         (
             "R2d-forbidden-uiMu-name",
-            "internal/app/shell/builtin/collab/spawnsession/plugin.go",
-            """package spawnsession
+            "internal/app/desktop/bridge/desktop.go",
+            """package bridge
 import "sync"
 type Plugin struct {
 	uiMu sync.Mutex
 }
 """,
             "禁止回添已拆除的纯 UI/偏好互斥锁 uiMu",
-            "internal/app/shell/builtin/collab/spawnsession/plugin.go:4:",
+            "internal/app/desktop/bridge/desktop.go:4:",
             False,
         ),
         (
             "R2e-multi-field-same-decl-overflow",
-            "internal/app/shell/builtin/collab/spawnsession/plugin.go",
-            """package spawnsession
+            "internal/app/desktop/bridge/desktop.go",
+            """package bridge
 import "sync"
 type Plugin struct {
 	a, b sync.Mutex
 }
 """,
             "白名单文件互斥锁数量超过上限（got=2 max=1）",
-            "internal/app/shell/builtin/collab/spawnsession/plugin.go:4:",
+            "internal/app/desktop/bridge/desktop.go:4:",
             False,
         ),
         (
@@ -788,13 +786,13 @@ func f() {
         ),
         (
             "R2h-new-pkg-level-mutex-in-allowlist",
-            "internal/app/shell/builtin/collab/spawnsession/plugin.go",
-            """package spawnsession
+            "internal/app/desktop/bridge/desktop.go",
+            """package bridge
 import "sync"
 var pkgMu sync.Mutex
 """,
             "禁止新增包级互斥锁（got=1 maxPkg=0）",
-            "internal/app/shell/builtin/collab/spawnsession/plugin.go:3:",
+            "internal/app/desktop/bridge/desktop.go:3:",
             False,
         ),
         (
@@ -1159,8 +1157,8 @@ func bad(a *state.App) {
         ),
         (
             "R4j-builtin-goroutine-prefs-save",
-            "internal/app/shell/builtin/collab/spawnsession/bad_prefs.go",
-            """package spawnsession
+            "internal/app/shell/builtin/ops/ssh/bad_prefs.go",
+            """package ssh
 func bad(h hostCtx) {
 	go func() {
 		_ = h.Prefs().Save("x")
@@ -1168,13 +1166,13 @@ func bad(h hostCtx) {
 }
 """,
             "直接调用 .Prefs().Load/Save",
-            "internal/app/shell/builtin/collab/spawnsession/bad_prefs.go:4:",
+            "internal/app/shell/builtin/ops/ssh/bad_prefs.go:4:",
             False,
         ),
         (
             "R4k-builtin-goroutine-prefs-load-via-var",
-            "internal/app/shell/builtin/collab/spawnsession/bad_prefs_var.go",
-            """package spawnsession
+            "internal/app/shell/builtin/ops/ssh/bad_prefs_var.go",
+            """package ssh
 func bad(h hostCtx) {
 	prefs := h.Prefs()
 	go func() {
@@ -1184,7 +1182,7 @@ func bad(h hostCtx) {
 }
 """,
             "直接调用 .Prefs().Load/Save",
-            "internal/app/shell/builtin/collab/spawnsession/bad_prefs_var.go:6:",
+            "internal/app/shell/builtin/ops/ssh/bad_prefs_var.go:6:",
             False,
         ),
         (

@@ -22,12 +22,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/session"
-	subagentsdomain "plume/internal/plugin/builtin/collab/subagents"
 )
 
 func dump008RetinaPNG(t *testing.T, h *harness, dir, name string) {
@@ -51,8 +51,9 @@ func dump008RetinaPNG(t *testing.T, h *harness, dir, name string) {
 	h.tester.Frame()
 }
 
-func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *state.SessionView, *collabsubagents.Plugin) {
+func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *state.SessionView, *delivery.TaskLedger) {
 	t.Helper()
+	_ = attachContractPluginsForCollabE2E(t, h)
 	sess, err := h.app.RT.Data.Store.Create(context.Background())
 	if err != nil {
 		t.Fatalf("create session: %v", err)
@@ -60,13 +61,9 @@ func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *stat
 	sess.Title = "需求 008 与 021 多回合核验"
 	h.app.Sessions = []session.Summary{sess}
 
-	rawPlugin, ok := h.app.RT.Ext.Plugins.Plugin(subagentsdomain.PluginID)
-	if !ok {
-		t.Fatalf("未注册内置插件 %s", subagentsdomain.PluginID)
-	}
-	saPlugin, ok := rawPlugin.(*collabsubagents.Plugin)
-	if !ok {
-		t.Fatalf("插件类型断言失败: %T", rawPlugin)
+	ledger := h.app.RT.Collab.Tasks()
+	if ledger == nil {
+		t.Fatal("未初始化宿主 TaskLedger")
 	}
 
 	now := time.Now()
@@ -89,9 +86,9 @@ func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *stat
 		r1ToolCalls = append(r1ToolCalls, &state.ToolCallEntry{
 			Id: callID, Name: "task", Input: inRaw, Summary: tc.title, Done: true, Status: "done",
 		})
-		_ = saPlugin.Registry().Store().SaveTaskMemory(subagentsdomain.TaskRecord{
-			ID: tc.id, ParentID: sess.ID, SessionID: childSess, ToolCallID: callID,
-			Agent: tc.agent, Description: tc.title, State: subagentsdomain.TaskDone,
+		_ = ledger.UpsertMemory(delivery.TaskRecord{
+			ID: tc.id, ParentSessionID: sess.ID, ChildSessionID: childSess, ToolCallID: callID,
+			Agent: tc.agent, Description: tc.title, State: delivery.TaskDone,
 			CreatedAt: now.Add(-4 * time.Minute).UnixMilli(), StartedAt: now.Add(-4 * time.Minute).UnixMilli(),
 			FinishedAt: now.Add(-3*time.Minute + time.Duration(i)*time.Second).UnixMilli(),
 		})
@@ -102,14 +99,14 @@ func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *stat
 	r2Call1, r2Call2 := "call-r2-sa-1", "call-r2-sa-2"
 	inR2A, _ := json.Marshal(map[string]any{"agent": "review", "description": "复核极简宽屏单栏 760px 布局对齐精度"})
 	inR2B, _ := json.Marshal(map[string]any{"agent": "general", "description": "复核底部停靠计划卡默认收起与零压盖留白"})
-	_ = saPlugin.Registry().Store().SaveTaskMemory(subagentsdomain.TaskRecord{
-		ID: "r2-sa-1", ParentID: sess.ID, SessionID: "child-r2-sa-1", ToolCallID: r2Call1,
-		Agent: "review", Description: "复核极简宽屏单栏 760px 布局对齐精度", State: subagentsdomain.TaskDone,
+	_ = ledger.UpsertMemory(delivery.TaskRecord{
+		ID: "r2-sa-1", ParentSessionID: sess.ID, ChildSessionID: "child-r2-sa-1", ToolCallID: r2Call1,
+		Agent: "review", Description: "复核极简宽屏单栏 760px 布局对齐精度", State: delivery.TaskDone,
 		CreatedAt: now.Add(-30 * time.Second).UnixMilli(), StartedAt: now.Add(-30 * time.Second).UnixMilli(), FinishedAt: now.Add(-12 * time.Second).UnixMilli(),
 	})
-	_ = saPlugin.Registry().Store().SaveTaskMemory(subagentsdomain.TaskRecord{
-		ID: "r2-sa-2", ParentID: sess.ID, SessionID: "child-r2-sa-2", ToolCallID: r2Call2,
-		Agent: "general", Description: "复核底部停靠计划卡默认收起与零压盖留白", State: subagentsdomain.TaskDone,
+	_ = ledger.UpsertMemory(delivery.TaskRecord{
+		ID: "r2-sa-2", ParentSessionID: sess.ID, ChildSessionID: "child-r2-sa-2", ToolCallID: r2Call2,
+		Agent: "general", Description: "复核底部停靠计划卡默认收起与零压盖留白", State: delivery.TaskDone,
 		CreatedAt: now.Add(-28 * time.Second).UnixMilli(), StartedAt: now.Add(-28 * time.Second).UnixMilli(), FinishedAt: now.Add(-10 * time.Second).UnixMilli(),
 	})
 	h.app.Views["child-r2-sa-1"] = &state.SessionView{Id: "child-r2-sa-1"}
@@ -170,7 +167,7 @@ func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *stat
 	h.app.AgentRuntime.Workflow.Plans.SyncFromToolDone(sess.ID, "第二轮：极简排版收紧与性能压测", "todo_write", r2TodoRaw, nil)
 	h.app.Signals.Notify()
 	h.settle()
-	return &sess, view, saPlugin
+	return &sess, view, ledger
 }
 
 func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t *testing.T) {
@@ -180,16 +177,16 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	h.tester.Resize(1440, 1080)
 	h.settle()
 
-	sess, view, saPlugin := seed008MultiRoundSession(t, h)
+	sess, view, ledger := seed008MultiRoundSession(t, h)
 	dumpDir := os.Getenv("PLUME_DUMP_008_PNG")
 
-	// 1. 验证 7 只并发子智能体在正文呈现极简无边框轻量单行（24px 高、标题完整无 V.../Vue...、无已完成/调用数杂音）。
-	r1RowAcc, ok := h.tester.AccessByRole(ui.RoleButton, "explore · Vue 3 组件库路由与状态管理重构方案深度审计")
+	// 1. 验证 7 只并发子智能体通过纯契约 NativeViewSummaryCard 呈现紧凑摘要单行（标题完整无挤压、无历史杂音）。
+	r1RowAcc, ok := h.tester.AccessByRole(ui.RoleButton, "@explore · Vue 3 组件库路由与状态管理重构方案深度审计")
 	if !ok {
-		t.Fatalf("未找到极简无边框子智能体单行，texts=%q", h.tester.Texts())
+		t.Fatalf("未找到纯契约子智能体摘要单行，texts=%q", h.tester.Texts())
 	}
-	if r1RowAcc.Bounds.H > 28 {
-		t.Fatalf("子智能体正文单行应为紧凑 24px 无边框行，不应膨胀为大卡片：bounds=%+v", r1RowAcc.Bounds)
+	if r1RowAcc.Bounds.H > 46 {
+		t.Fatalf("子智能体摘要头行应保持紧凑单行，不应膨胀为大卡片：bounds=%+v", r1RowAcc.Bounds)
 	}
 	if r1RowAcc.Bounds.W < 260 {
 		t.Fatalf("子智能体长标题宽度过窄（疑似被右侧状态杂音挤压截断）：bounds=%+v", r1RowAcc.Bounds)
@@ -284,14 +281,17 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	}
 
 	// 切为运行中态（含 1 只运行中子智能体），验证运行中胶囊底边高于展开态停靠计划卡顶边（0px 压盖）。
-	_ = saPlugin.Registry().Store().SaveTaskMemory(subagentsdomain.TaskRecord{
-		ID: "r2-sa-2", ParentID: sess.ID, SessionID: "child-r2-sa-2", ToolCallID: "call-r2-sa-2",
-		Agent: "general", Description: "复核底部停靠计划卡默认收起与零压盖留白", State: subagentsdomain.TaskRunning,
+	_ = ledger.UpsertMemory(delivery.TaskRecord{
+		ID: "r2-sa-2", ParentSessionID: sess.ID, ChildSessionID: "child-r2-sa-2", ToolCallID: "call-r2-sa-2",
+		Agent: "general", Description: "复核底部停靠计划卡默认收起与零压盖留白", State: delivery.TaskRunning,
 		CreatedAt: time.Now().Add(-20 * time.Second).UnixMilli(), StartedAt: time.Now().Add(-20 * time.Second).UnixMilli(),
 	})
 	view.Cancel = func() {}
 	view.Messages[len(view.Messages)-1].Done = false
 	h.app.Signals.Notify()
+	h.applyUntil("活跃子智能体由 0 → 1 时自动展开右侧子 Agent 面板", func() bool {
+		return h.app.Panels.PanelOpen && h.app.FindPanelTabByKind(state.PanelTabKind(prefs.CanonicalPanelKindSubagents)) != nil
+	})
 	h.tester.Advance(160 * time.Millisecond)
 	h.tester.Frame()
 	expandedPlanHead, ok := h.tester.Find("第二轮：极简排版收紧与性能压测")
@@ -364,13 +364,20 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 		t.Fatalf("WideChat=true 宽屏下输入框宽度应收紧至 ContentWideMaxWidth(%.0f)，实际=%+v", kit.ContentWideMaxWidth, wideCompRect)
 	}
 
-	if err := h.tester.Click("review · 复核极简宽屏单栏 760px 布局对齐精度"); err != nil {
-		t.Fatalf("点击正文无边框子智能体单行直达右侧详情失败: %v", err)
+	var openSubagentRect ui.Rect
+	for _, acc := range h.tester.AccessAll() {
+		if acc.Role == ui.RoleButton && acc.Name == "查看子智能体" && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
+			openSubagentRect = acc.Bounds
+		}
 	}
-	h.tester.Advance(160 * time.Millisecond)
-	h.tester.Frame()
-	if !h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelTabKind(subagentsdomain.PanelKind)) == nil {
-		t.Fatalf("点击正文无边框子智能体单行应打开右侧子智能体详情面板：open=%v", h.app.Panels.PanelOpen)
+	if openSubagentRect.H <= 0 {
+		t.Fatalf("未找到子智能体摘要卡主操作按钮「查看子智能体」，texts=%q", h.tester.Texts())
 	}
+	clickPt := ui.Point{X: openSubagentRect.X + openSubagentRect.W/2, Y: openSubagentRect.Y + openSubagentRect.H/2}
+	h.tester.Press(clickPt, 0)
+	h.tester.Release(clickPt)
+	h.applyUntil("点击摘要卡「查看子智能体」直达纯契约子智能体右侧面板", func() bool {
+		return h.app.Panels.PanelOpen && h.app.FindPanelTabByKind(state.PanelTabKind(prefs.CanonicalPanelKindSubagents)) != nil
+	})
 	_ = fmt.Sprint(sess.ID)
 }

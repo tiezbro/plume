@@ -25,10 +25,8 @@ func AttachExternalRuntime(reg *stateplugins.Registry, rt *pluginruntime.Runtime
 		reg.SetExternalProvider(nil)
 		reg.SetExternalEventHook(nil)
 		reg.SetExternalToggle(nil)
-		BindNativeSubagentMetaResolver(nil)
 		return
 	}
-	BindNativeSubagentMetaResolver(rt.AgentRegistry)
 	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
 		entries := rt.CatalogSnapshot()
 		if len(entries) == 0 {
@@ -77,6 +75,15 @@ func mapExternalOverview(e pluginruntime.ExternalPluginEntry) stateplugins.Plugi
 		case "plume.scheduled":
 			cat = stateplugins.CategoryWorkflow
 			icon = icons.Clock
+		case "plume.spawn-session":
+			cat = stateplugins.CategoryCollaboration
+			icon = icons.GitFork
+		case "plume.side-chat":
+			cat = stateplugins.CategoryCollaboration
+			icon = icons.MessagesSquare
+		case "plume.subagents":
+			cat = stateplugins.CategoryCollaboration
+			icon = icons.Bot
 		}
 	}
 	return stateplugins.PluginOverview{

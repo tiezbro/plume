@@ -346,12 +346,14 @@ func (a *ExternalUIAdapter) RefreshWelcomeLine(_ context.Context, _ string) {
 func (a *ExternalUIAdapter) matchRequestCard(req stateplugins.RequestCardReq) (ExternalSlotEntry, bool) {
 	entries := a.slotsByKind(pluginapi.UISlotRequestCard, "")
 	tool, kind := strings.TrimSpace(req.ToolName), strings.TrimSpace(req.Kind)
+	toolPID, toolLocal, hasSlash := strings.Cut(tool, "/")
 	for _, e := range entries {
 		if len(e.Slot.Tools) == 0 {
 			return e, true
 		}
 		for _, t := range e.Slot.Tools {
-			if (tool != "" && t == tool) || (kind != "" && t == kind) {
+			if (tool != "" && (t == tool || (hasSlash && toolPID == e.PluginID && t == toolLocal))) ||
+				(kind != "" && t == kind) {
 				return e, true
 			}
 		}

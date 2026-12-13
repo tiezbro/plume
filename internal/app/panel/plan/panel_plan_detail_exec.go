@@ -393,9 +393,13 @@ func (a *view) buildExecNodeDetail(tabID int, sid, stepID string, planRev func()
 		ui.Show(func() bool { return len(snapMemo.Get().substeps) > 0 }, func() {
 			planLineDivider()
 			planSectionCard(keyPrefix+"-activity-card", func() {
+				var onOpenTask func(string)
+				if a.hasOpenTaskHandler() {
+					onOpenTask = func(target string) { a.openPlanTask(sid, target) }
+				}
 				ui.DynamicOn(subsKey.Get, func(_ string) {
 					sn := ui.Untrack(snapMemo.Get)
-					buildPlanStepActivitySection(keyPrefix+"-act", rc, sn.substeps, showAllSubs, msgsFn, zhFn, a.host.OnOpenFile)
+					buildPlanStepActivitySection(keyPrefix+"-act", rc, sn.substeps, showAllSubs, msgsFn, zhFn, a.host.OnOpenFile, onOpenTask)
 				})
 			})
 		})

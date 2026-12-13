@@ -132,13 +132,13 @@ func (a *app) wireSettingsHosts() {
 		RefreshPendingHooks:         bind1(s, turnhost.RefreshPendingHooksForWorkspace),
 		RequestPermissionModeChange: func(mode agent.PermissionMode) { chattools.RequestPermissionModeChange(s, &a.chat.tools, mode) },
 		SetSessionArchived:          func(id string, archived bool) { sidebarsess.SetSessionArchived(s, &a.sidebar.sessions, id, archived) },
-		SetSideChatDefaultModel:     func(modelID string) error { return shellbuiltin.SetSideChatDefaultModel(s, modelID) },
+		SetSideChatDefaultModel:     a.setSideChatDefaultModel,
 		SetSplitViewEnabled: func(on bool) {
 			if a.stage != nil {
 				a.stage.SetEnabled(on)
 			}
 		},
-		SideChatDefaultModel:              func() (string, bool) { return shellbuiltin.SideChatDefaultModel(s) },
+		SideChatDefaultModel:              a.sideChatDefaultModel,
 		SyncSessionModelAndEffortOnSwitch: syncModelEffort,
 		ToggleCmdK:                        bind0(s, deskoverlays.ToggleCmdK),
 		ToggleOpenAtLogin:                 bind1(s, deskupdater.ToggleOpenAtLogin),
@@ -242,8 +242,8 @@ func (a *app) wirePanelHosts() {
 		OpenRailPage:            func(pageID string) { shellbuiltin.OpenRailPage(s, pageID) },
 		CollectStartPanePlugins: bind3R(s, shellbuiltin.CollectStartPanePlugins),
 		OpenPullRequest:         func(prKey string) { shellbuiltin.OpenPullRequest(s, prKey) },
-		OpenSubagentTask:        func(sid, taskID string) { shellbuiltin.OpenSubagentTask(s, sid, taskID) },
-		OpenSideChatSession:     func(pid, sideID string) { shellbuiltin.OpenSideChatSession(s, pid, sideID) },
+		OpenSubagentTask:        a.openSubagentTask,
+		OpenSideChatSession:     a.openSideChatSession,
 		OpenPreviewArtifact:     func(sid, snapID string) { shellbuiltin.OpenPreviewArtifact(s, sid, snapID) },
 		OpenSession:             a.sessions.OpenSession,
 		OpenPluginSlot:          a.openPluginSlot,
@@ -477,7 +477,8 @@ func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)
 	h.OnSkipStep = func(id string) { turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s), id, true, carryOn) }
 	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, panelplan.ResolveSessionID(s), false) }
 	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, panelplan.ResolveSessionID(s), true) }
-	h.OnOpenSubagent = func(id string) { shellbuiltin.OpenSubagentTask(s, panelplan.ResolveSessionID(s), id) }
+	h.OnOpenTask = a.openSubagentTask
+	h.OnOpenSubagent = func(id string) { a.openSubagentTask(panelplan.ResolveSessionID(s), id) }
 }
 
 func (a *app) worktreeDeleteWarning(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool) {
@@ -589,6 +590,9 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 			}
 		}
 		return ""
+	}
+	if a.handleCollabSubsessionOpenPanelAction(pluginID, panelTarget, payload, res) {
+		return true, nil
 	}
 	if strings.EqualFold(panelTarget, "settings") {
 		if strings.EqualFold(strField("section"), "worktree") {

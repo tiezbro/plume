@@ -2,9 +2,6 @@
 package builtin
 
 import (
-	"strings"
-
-	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 )
@@ -74,36 +71,4 @@ func BuildComposerChips(a *state.App, sessionID string) {
 		}
 		contrib.BuildComposerChips(sessionID)
 	}
-}
-
-// SideChatDefaultModel 返回侧边聊天插件当前的默认模型 ID（空串表示跟随主会话）及插件启用状态。
-func SideChatDefaultModel(a *state.App) (string, bool) {
-	if a == nil {
-		return "", false
-	}
-	if sp, ok := enabledPlugin[*collabsidechat.Plugin](a, "plume.side-chat"); ok {
-		return sp.DefaultModelID(), true
-	}
-	var cfg collabsidechat.PluginPrefs
-	_ = a.Prefs.LoadPluginSettings("plume.side-chat", &cfg)
-	return strings.TrimSpace(cfg.DefaultModelID), false
-}
-
-// SetSideChatDefaultModel 更新并持久化侧边聊天默认模型；插件已启用时同步刷新其内存偏好。
-func SetSideChatDefaultModel(a *state.App, modelID string) error {
-	if a == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(modelID)
-	if sp, ok := enabledPlugin[*collabsidechat.Plugin](a, "plume.side-chat"); ok {
-		return sp.SetDefaultModelID(trimmed)
-	}
-	var cfg collabsidechat.PluginPrefs
-	_ = a.Prefs.LoadPluginSettings("plume.side-chat", &cfg)
-	cfg.DefaultModelID = trimmed
-	if err := a.Prefs.SavePluginSettings("plume.side-chat", cfg); err != nil {
-		return err
-	}
-	a.SavePreferences()
-	return nil
 }

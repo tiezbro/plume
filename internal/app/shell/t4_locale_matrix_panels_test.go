@@ -19,10 +19,10 @@ import (
 	panelgit "plume/internal/app/panel/git"
 	panelpreview "plume/internal/app/panel/preview"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent/runtime/mcp"
 	"plume/internal/core/agent/runtime/mcp/store"
 	corewf "plume/internal/core/agent/workflow"
@@ -380,9 +380,7 @@ func TestT4Matrix4BuiltinPagesSD1AndPopoutSessionPanelWindows(t *testing.T) {
 
 	t.Run("内置功能页_扩展中心SD1编辑连接器与子智能体", func(t *testing.T) {
 		h := newT4Harness(t)
-		if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
-			t.Fatalf("初始化内置插件失败: %v", err)
-		}
+		pluginRT := attachContractPluginsForCollabE2E(t, h)
 		h.settle()
 		h.app.AgentRuntime.SidebarNav.OpenExtensions(&h.app.AgentRuntime.ExtensionsHub, stateext.TabConnectors)
 		h.app.AgentRuntime.ExtensionsHub.ServerEditor.OpenEdit(mcp.ServerConfig{
@@ -431,17 +429,28 @@ func TestT4Matrix4BuiltinPagesSD1AndPopoutSessionPanelWindows(t *testing.T) {
 		h.app.AgentRuntime.SidebarNav.SwitchTo(stateext.PageChats)
 		h.app.Signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainPanel)
 		h.settle()
-		panelframe.LaunchPanelKind(&h.app.App, &h.app.panels.frame, state.PanelTabKind("subagents"))
-		h.settle()
-		assertT4HasAnyTextOrLabel(t, "子智能体面板-中文", h.tester, "子 Agent")
+		panelframe.LaunchPanelKind(&h.app.App, &h.app.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
+		h.applyUntil("子智能体面板中文文案渲染就绪", func() bool {
+			h.tester.Advance(16 * time.Millisecond)
+			return h.tester.HasText("暂无子智能体任务")
+		})
+		assertT4HasAnyTextOrLabel(t, "子智能体面板-中文", h.tester, "子智能体")
 
 		h.tester.SetLocale("en")
-		h.settle()
-		assertT4HasAnyTextOrLabel(t, "子智能体面板-英文", h.tester, "Sub-agents")
+		pluginRT.SetLocale("en")
+		h.applyUntil("子智能体面板英文文案渲染就绪", func() bool {
+			h.tester.Advance(16 * time.Millisecond)
+			return h.tester.HasText("No subagent tasks yet")
+		})
+		assertT4HasAnyTextOrLabel(t, "子智能体面板-英文", h.tester, "No subagent tasks yet")
 
 		h.tester.SetLocale("zh-Hans")
-		h.settle()
-		assertT4HasAnyTextOrLabel(t, "子智能体面板-回中文", h.tester, "子 Agent")
+		pluginRT.SetLocale("zh-Hans")
+		h.applyUntil("子智能体面板切回中文文案渲染就绪", func() bool {
+			h.tester.Advance(16 * time.Millisecond)
+			return h.tester.HasText("暂无子智能体任务")
+		})
+		assertT4HasAnyTextOrLabel(t, "子智能体面板-回中文", h.tester, "子智能体")
 		if h.viewRuns != rootBefore {
 			t.Fatalf("内置子智能体面板往返切语言发生根重建：%d -> %d", rootBefore, h.viewRuns)
 		}

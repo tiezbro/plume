@@ -133,12 +133,46 @@ func TestStaticManifestSlotsInvokeUIRPCAndErrorToast(t *testing.T) {
 			if req.Method != "slot.invoke" || req.SurfaceID == "" {
 				t.Fatalf("expected ui.rpc slot.invoke, got %+v", req)
 			}
+			var args struct {
+				GestureToken string `json:"gestureToken"`
+			}
+			if err := json.Unmarshal(req.Args, &args); err != nil || !isHostGestureTokenHex(args.GestureToken) {
+				t.Fatalf("static slot.invoke #%d must auto-issue 16-byte hex gestureToken, args=%s err=%v", i, string(req.Args), err)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("timed out waiting for slot.invoke #%d", i)
 		}
 	}
 	if legacyCalled {
 		t.Fatal("static manifest slot click must route via ui.rpc slot.invoke rather than legacy OnSlotAction")
+	}
+
+	// 显式携带非空 payload["gestureToken"] 时应原样透传；空白令牌则自动回退签发 16 字节随机 hex 令牌。
+	if _, err := mgr.InvokeStaticSlotSync(context.Background(), "com.demo.act", "ActPlugin", "ask", pluginapi.UISlotQuoteAction, "quote", "s1", map[string]any{
+		"text":         "quoted",
+		"gestureToken": "explicit-gesture-token-42",
+	}); err != nil {
+		t.Fatalf("InvokeStaticSlotSync with explicit gestureToken failed: %v", err)
+	}
+	explicitReq := <-rpcCh
+	var explicitArgs struct {
+		GestureToken string `json:"gestureToken"`
+	}
+	if err := json.Unmarshal(explicitReq.Args, &explicitArgs); err != nil || explicitArgs.GestureToken != "explicit-gesture-token-42" {
+		t.Fatalf("expected explicit gestureToken forwarded verbatim, args=%s err=%v", string(explicitReq.Args), err)
+	}
+	if _, err := mgr.InvokeStaticSlotSync(context.Background(), "com.demo.act", "ActPlugin", "prio", pluginapi.UISlotQueueAction, "queue", "s1", map[string]any{
+		"itemId":       "q1",
+		"gestureToken": "   ",
+	}); err != nil {
+		t.Fatalf("InvokeStaticSlotSync with blank gestureToken failed: %v", err)
+	}
+	blankReq := <-rpcCh
+	var blankArgs struct {
+		GestureToken string `json:"gestureToken"`
+	}
+	if err := json.Unmarshal(blankReq.Args, &blankArgs); err != nil || !isHostGestureTokenHex(blankArgs.GestureToken) {
+		t.Fatalf("blank gestureToken must fall back to host 16-byte hex token, args=%s err=%v", string(blankReq.Args), err)
 	}
 
 	failNext.Store(true)

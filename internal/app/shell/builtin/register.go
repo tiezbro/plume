@@ -12,10 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"plume/internal/app/shell/builtin/childchat"
-	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
-	collabspawnsession "plume/internal/app/shell/builtin/collab/spawnsession"
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
+	chattranscript "plume/internal/app/chat/transcript"
 	opsimage "plume/internal/app/shell/builtin/ops/image"
 	opsssh "plume/internal/app/shell/builtin/ops/ssh"
 	vcspr "plume/internal/app/shell/builtin/vcs/pullrequests"
@@ -34,7 +31,7 @@ import (
 
 // SessionOps 封装内置插件访问会话导航、子会话窗格与会话元数据的显式回调（10 字段）。
 type SessionOps struct {
-	ChildChat             *childchat.Host
+	ChildChat             *chattranscript.Host
 	ContinueSession       func(sessionID string)
 	NewChatInProject      func(projectID string)
 	OpenSession           func(sessionID string)
@@ -117,7 +114,7 @@ func (h *Host) orEmpty() *Host {
 }
 
 // defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内旧式内置插件清单：
-// 涵盖协作、拉取请求与浏览器/交互网页/SSH/生图画廊分组（usage/session-status-cards/review/sessions/worktree/scheduled 已迁入纯契约运行时）。
+// 涵盖拉取请求、SSH 运维台、浏览器、交互网页与生图画廊分组（协作/定时/工作树/用量/状态卡已全部迁入纯契约运行时）。
 func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 	sh := h.orEmpty()
 	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
@@ -130,42 +127,7 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			}
 		}
 	}
-	var startTurn func(v *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment)
-	if sh.StartTurn != nil {
-		startTurn = func(v *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment) {
-			if sh.StartTurn != nil {
-				sh.StartTurn(v, text, images, isContinue, model, fileRefs...)
-			}
-		}
-	}
 	return []stateplugins.BuiltinPlugin{
-		collabsubagents.New(a, &collabsubagents.Host{
-			ChildChat:                          sh.ChildChat,
-			HasPendingApprovalForSession:       sh.HasPendingApprovalForSession,
-			ModelForSession:                    sh.ModelForSession,
-			StartTurn:                          startTurn,
-			StopSession:                        sh.StopSession,
-			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-			TogglePanelKindShortcut:            sh.TogglePanelKindShortcut,
-		}),
-		collabsidechat.New(a, &collabsidechat.Host{
-			ChildChat:                          sh.ChildChat,
-			ContinueSession:                    sh.ContinueSession,
-			OpenSession:                        sh.OpenSession,
-			PumpIdleQueueHead:                  sh.PumpIdleQueueHead,
-			RemoveQueueItem:                    sh.RemoveQueueItem,
-			SendMessageToViewWithDelivery:      sendWithDelivery,
-			SendQueueItemNow:                   sh.SendQueueItemNow,
-			StopSession:                        sh.StopSession,
-			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-		}),
-		collabspawnsession.New(a, &collabspawnsession.Host{
-			ModelForSession:    sh.ModelForSession,
-			OpenSession:        sh.OpenSession,
-			RunWorktreeInit:    sh.RunWorktreeInit,
-			SetSessionArchived: sh.SetSessionArchived,
-			StartTurn:          startTurn,
-		}),
 		vcspr.New(a, &vcspr.Host{
 			NewChatInProject: sh.NewChatInProject,
 			OpenURL:          sh.OpenURL,
@@ -371,6 +333,5 @@ func Shutdown(ctx context.Context, a *state.App) error {
 	reg := a.RT.Ext.Plugins
 	reg.SetExternalEventHook(nil)
 	reg.SetExternalToggle(nil)
-	BindNativeSubagentMetaResolver(nil)
 	return reg.ShutdownAll(ctx)
 }

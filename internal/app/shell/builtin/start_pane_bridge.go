@@ -8,14 +8,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
-	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	opsimage "plume/internal/app/shell/builtin/ops/image"
 	vcspullrequests "plume/internal/app/shell/builtin/vcs/pullrequests"
 	webbrowser "plume/internal/app/shell/builtin/web/browser"
 	webpreview "plume/internal/app/shell/builtin/web/preview"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
@@ -31,34 +30,34 @@ func CollectStartPanePlugins(a *state.App, sessionID, cwd string, m locales.Mess
 	if prp, ok := enabledPlugin[*vcspullrequests.Plugin](a, "plume.pull-requests"); ok {
 		snap.PullRequests = prp.ListStartPanePRs(cwd)
 	}
-	if sap, ok := enabledPlugin[*collabsubagents.Plugin](a, "plume.subagents"); ok && sid != "" {
-		if reg := sap.Registry(); reg != nil {
-			tasks := reg.Store().ListTasks(sid)
-			for _, t := range tasks {
-				title := strings.TrimSpace(t.Description)
-				if title == "" {
-					title = "@" + strings.TrimSpace(t.Agent)
-				}
-				elapsed := ""
-				if t.StartedAt > 0 {
-					endMs := time.Now().UnixMilli()
-					if t.FinishedAt > 0 {
-						endMs = t.FinishedAt
-					}
-					if diffMs := endMs - t.StartedAt; diffMs >= 1000 {
-						elapsed = (time.Duration(diffMs) * time.Millisecond).Round(time.Second).String()
-					}
-				}
-				snap.Subagents = append(snap.Subagents, state.StartPaneSubagentItem{
-					TaskID:    t.ID,
-					SessionID: t.SessionID,
-					Agent:     strings.TrimSpace(t.Agent),
-					Title:     title,
-					Running:   t.State.IsActive(),
-					Status:    string(t.State),
-					Elapsed:   elapsed,
-				})
+	if a.RT.Ext.Plugins.IsEnabled("plume.subagents") && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil && sid != "" {
+		for _, t := range a.RT.Collab.Tasks().ListForParent(sid) {
+			if t.Origin != "" && t.Origin != delivery.TaskOriginLocal && t.Origin != delivery.TaskOriginProviderNative {
+				continue
 			}
+			title := strings.TrimSpace(t.Description)
+			if title == "" {
+				title = "@" + strings.TrimSpace(t.Agent)
+			}
+			elapsed := ""
+			if t.StartedAt > 0 {
+				endMs := time.Now().UnixMilli()
+				if t.FinishedAt > 0 {
+					endMs = t.FinishedAt
+				}
+				if diffMs := endMs - t.StartedAt; diffMs >= 1000 {
+					elapsed = (time.Duration(diffMs) * time.Millisecond).Round(time.Second).String()
+				}
+			}
+			snap.Subagents = append(snap.Subagents, state.StartPaneSubagentItem{
+				TaskID:    t.ID,
+				SessionID: t.ChildSessionID,
+				Agent:     strings.TrimSpace(t.Agent),
+				Title:     title,
+				Running:   t.State.IsActive(),
+				Status:    string(t.State),
+				Elapsed:   elapsed,
+			})
 		}
 	}
 	if pvp, ok := enabledPlugin[*webpreview.Plugin](a, "plume.preview"); ok && sid != "" {
@@ -128,47 +127,6 @@ func OpenBrowserOmnibox(a *state.App, sessionID, cwd, raw string) {
 func OpenPullRequest(a *state.App, prKey string) {
 	if prp, ok := enabledPlugin[*vcspullrequests.Plugin](a, "plume.pull-requests"); ok {
 		prp.OpenPullRequestsPage(prKey)
-	}
-}
-
-// OpenSubagentTask 从开始页或计划节点执行档案直达子 Agent 面板并定位选中指定子任务；
-// 兼容传入 TaskRecord.ID、子会话 SessionID、工具调用 ToolCallID 或角色名自动反查精确 TaskID。
-func OpenSubagentTask(a *state.App, sessionID, taskID string) {
-	sap, ok := enabledPlugin[*collabsubagents.Plugin](a, "plume.subagents")
-	if !ok {
-		return
-	}
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" && a != nil {
-		sid = strings.TrimSpace(a.ActiveSessionID())
-	}
-	resolved := strings.TrimSpace(taskID)
-	if resolved != "" && sap.Registry() != nil && sap.Registry().Store() != nil {
-		var roleMatch string
-		for _, t := range sap.Registry().Store().ListTasks(sid) {
-			if t.ID == resolved {
-				roleMatch = t.ID
-				break
-			}
-			if t.SessionID == resolved || t.ToolCallID == resolved {
-				roleMatch = t.ID
-				break
-			}
-			if strings.EqualFold(t.Agent, resolved) {
-				roleMatch = t.ID
-			}
-		}
-		if roleMatch != "" {
-			resolved = roleMatch
-		}
-	}
-	sap.OpenPanelForTask(sid, resolved)
-}
-
-// OpenSideChatSession 从开始页激活或恢复打开绑定到指定侧边子会话 ID 的侧边聊天标签。
-func OpenSideChatSession(a *state.App, parentID, sideID string) {
-	if scp, ok := enabledPlugin[*collabsidechat.Plugin](a, "plume.side-chat"); ok {
-		scp.OpenSideSession(parentID, sideID)
 	}
 }
 

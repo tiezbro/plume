@@ -9,7 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/shell/builtin/childchat"
+	chattranscript "plume/internal/app/chat/transcript"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	domain "plume/internal/plugin/builtin/ops/ssh"
@@ -273,7 +273,7 @@ func (p *Plugin) buildRightAssistantColumn(m locales.Messages, width float32) {
 		if p.app == nil || p.childPane == nil {
 			return
 		}
-		p.childPane.Build(p.app, childchat.Options{
+		p.childPane.Build(p.app, chattranscript.ChildPaneOptions{
 			PaneID:      sshChildPaneID,
 			SessionID:   sid,
 			Width:       width,

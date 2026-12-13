@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	stateprefs "plume/internal/app/state/prefs"
 )
 
 func rectContainsPoint(r ui.Rect, x, y float32) bool {
@@ -88,7 +89,8 @@ func (a *view) dispatchFileDrop(paths []string, x, y float32) {
 			if tab.Files != nil && a.handleFilesPanelExternalDrop(tab.Files, paths) {
 				return
 			}
-		case state.PanelTabKind("side-chat"), state.PanelTabKind("subagents"):
+		case state.PanelTabKind("side-chat"), state.PanelTabKind("subagents"),
+			state.PanelTabKind(stateprefs.CanonicalPanelKindSideChat), state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents):
 			// 落点位于子会话面板头部/边沿时路由给该面板内可写子窗格；只读子智能体或空态直接拦截，避免误挂主聊天。
 			if child := a.childPaneWithinRect(panelRect); child != nil {
 				a.dispatchAttachToPane(child, paths)

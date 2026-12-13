@@ -620,3 +620,118 @@ func TestPlanDetailEnrichedOverviewActivitySummaryFilesAndOutlineSwitch(t *testi
 	}
 	assertNoReactiveIssues(t, tt)
 }
+
+func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
+	sid := "plan-task-open-1c"
+	setupApp := func() (*state.App, *state.PanelTab) {
+		a := &state.App{CurrentID: sid}
+		a.AgentRuntime.Workflow.EnsureInit()
+		a.AgentRuntime.Workflow.Plans.SyncExecutionPlan(sid, &corewf.UnifiedPlan{
+			PlanID:    "plan-task-1c",
+			SessionID: sid,
+			Goal:      "验证执行档案子任务活动条目的通用定位回调",
+			Phase:     corewf.PhaseRunning,
+			Steps: []corewf.PlanStep{
+				{ID: "s1", Title: "并行审计与单测校验", State: corewf.TodoInProgress, DurationSec: 12},
+			},
+		})
+		a.AgentRuntime.Workflow.TodoCache[sid] = statewf.TodoCacheEntry{
+			Timeline: statewf.TodoTimelineSnap{
+				StepMeta: map[string]statewf.TodoStepMeta{
+					"s1": {
+						Substeps: []statewf.TodoSubstepMeta{
+							{ID: "tc-sub-42", Kind: "agent", Target: "@audit · 审计锁边界", State: statewf.TodoSubstepRunning, DurationSec: 6},
+							{ID: "", Kind: "agent", Target: "task-target-only", State: statewf.TodoSubstepDone},
+						},
+					},
+				},
+			},
+		}
+		a.AgentRuntime.Workflow.Plans.SelectStep(sid, "s1")
+		tab := &state.PanelTab{Id: 92, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sid}}
+		return a, tab
+	}
+
+	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
+	m := locales.In("")
+
+	// 1. 优先触发 Host.OnOpenTask(sid, target)，不触发旧 OnOpenSubagent。
+	t.Run("prefers_on_open_task", func(t *testing.T) {
+		a, tab := setupApp()
+		var gotSID, gotTask, fallbackID string
+		host := &Host{
+			OnOpenTask: func(sessionID, taskID string) {
+				gotSID, gotTask = sessionID, taskID
+			},
+			OnOpenSubagent: func(id string) {
+				fallbackID = id
+			},
+		}
+		tt := ui.NewTester(func() {
+			ui.Current().Root().Style(s.Background(p.Shell))
+			theme.With(p, func() { BuildPlanPane(a, host, tab) })
+		}, 460, 760)
+		defer tt.Close()
+		tt.Frame()
+		tt.Frame()
+
+		if err := tt.Click(m.TodoSubstepAgent("@audit · 审计锁边界")); err != nil {
+			t.Fatalf("点击子任务活动条目失败: %v, texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+		if gotSID != sid || gotTask != "tc-sub-42" || fallbackID != "" {
+			t.Fatalf("应优先回调 OnOpenTask(%q, %q) 且不走旧回调，got=(%q,%q) fallback=%q", sid, "tc-sub-42", gotSID, gotTask, fallbackID)
+		}
+
+		// ID 为空时回落使用 Target。
+		if err := tt.Click(m.TodoSubstepAgent("task-target-only")); err != nil {
+			t.Fatalf("点击仅带 Target 的子任务条目失败: %v", err)
+		}
+		tt.Frame()
+		if gotSID != sid || gotTask != "task-target-only" {
+			t.Fatalf("ID 为空时应使用 Target 回调 OnOpenTask，got=(%q,%q)", gotSID, gotTask)
+		}
+		assertNoReactiveIssues(t, tt)
+	})
+
+	// 2. OnOpenTask 为空时平滑回落至兼容字段 OnOpenSubagent(target)。
+	t.Run("falls_back_to_on_open_subagent", func(t *testing.T) {
+		a, tab := setupApp()
+		var fallbackID string
+		host := &Host{
+			OnOpenSubagent: func(id string) { fallbackID = id },
+		}
+		tt := ui.NewTester(func() {
+			ui.Current().Root().Style(s.Background(p.Shell))
+			theme.With(p, func() { BuildPlanPane(a, host, tab) })
+		}, 460, 760)
+		defer tt.Close()
+		tt.Frame()
+		tt.Frame()
+
+		if err := tt.Click(m.TodoSubstepAgent("@audit · 审计锁边界")); err != nil {
+			t.Fatalf("回落模式下点击子任务活动条目失败: %v, texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+		if fallbackID != "tc-sub-42" {
+			t.Fatalf("OnOpenTask 为空时应回落调用 OnOpenSubagent(\"tc-sub-42\")，got=%q", fallbackID)
+		}
+		assertNoReactiveIssues(t, tt)
+	})
+
+	// 3. 两个回调均为空时优雅降级为非可点击静态行，零 panic。
+	t.Run("graceful_degrade_when_nil", func(t *testing.T) {
+		a, tab := setupApp()
+		tt := ui.NewTester(func() {
+			ui.Current().Root().Style(s.Background(p.Shell))
+			theme.With(p, func() { BuildPlanPane(a, &Host{}, tab) })
+		}, 460, 760)
+		defer tt.Close()
+		tt.Frame()
+		tt.Frame()
+		if !tt.HasText(m.TodoSubstepAgent("@audit · 审计锁边界")) {
+			t.Fatalf("回调为空时仍应渲染子任务活动文本，texts=%q", tt.Texts())
+		}
+		assertNoReactiveIssues(t, tt)
+	})
+}

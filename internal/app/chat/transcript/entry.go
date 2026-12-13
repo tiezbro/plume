@@ -57,6 +57,10 @@ type Host struct {
 	CancelInlineEdit                                     func(m *state.ChatMessage)
 	MediaThumbBitmapState                                func(path string, maxSide int) (*ui.Bitmap, bool)
 	SyncVisiblePluginCards                               func(paneID, sessionID string, visible VisiblePluginCards)
+	TaskProjection                                       TaskProjectionProvider
+	OnOpenTask                                           func(sessionID, taskID string)
+	OnStopTask                                           func(sessionID, taskID string)
+	SelectedTaskID                                       func(sessionID string) string
 }
 
 func (h *Host) orEmpty() *Host {

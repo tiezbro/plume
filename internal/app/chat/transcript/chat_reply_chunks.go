@@ -380,6 +380,7 @@ type (
 		items, listItems                  []state.TranscriptItem
 		groups                            map[string]liveToolGroup
 		statusGroups                      map[string][]string
+		taskGroups                        map[string][]TaskCapsuleItem
 		tail                              liveTailState
 		startRound, endRound, totalRounds int
 		roundWeights                      []int
@@ -451,21 +452,44 @@ func (a *view) computeTranscriptSnap(
 	now time.Time,
 	slackMeasured float32,
 ) transcriptSnap {
+	return a.computeTranscriptSnapWithCache(view, cp, vp, scrollSt, sid, sessionKey, isChild, now, slackMeasured, nil)
+}
+
+func (a *view) computeTranscriptSnapWithCache(
+	view *state.SessionView,
+	cp *pane.ChatPane,
+	vp *state.TranscriptViewport,
+	scrollSt *ui.ScrollState,
+	sid, sessionKey string,
+	isChild bool,
+	now time.Time,
+	slackMeasured float32,
+	taskGroupCache *TaskCapsuleGroupCache,
+) transcriptSnap {
 	items, startRound, endRound, totalRounds, roundWeights := a.transcriptItemsWindowed(view, vp, view.Cancel != nil, a.prefs.ShowThinking, isChild)
 	if isChild && cp != nil && cp.Child.FilterReplyText != nil {
 		items = filterChildSuppressedTranscriptItems(view, cp, items)
 	}
 	hasLater := endRound < totalRounds
 	var statusGroups map[string][]string
+	var taskGroups map[string][]TaskCapsuleItem
 	hasConvCards := !isChild && a.rt != nil && a.rt.Ext != nil &&
 		a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.HasConversationCards(sid)
 	if !hasLater && (hasConvCards || (isChild && cp.Child.RenderTurnFooter != nil)) {
 		items = spliceTranscriptBeforeTail(items, state.TranscriptItem{Kind: state.ItemConversationCard, Key: "plugin-conv-cards-" + sessionKey, RoundIdx: -1})
 	}
-	if !isChild && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		if grps := a.rt.Ext.Plugins.TranscriptStatusGroups(sid, false, cards.CollectTranscriptRoundRefs(view.Messages)); len(grps) > 0 {
-			items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, grps)
-			items = ensureFooterAfterAgentStatus(items)
+	if !isChild {
+		if a.host.TaskProjection != nil {
+			if roundGrps, spliceGrps := taskGroupCache.Resolve(a.host.TaskProjection, sid, view.Messages); len(spliceGrps) > 0 {
+				items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, spliceGrps)
+				items = ensureFooterAfterAgentStatus(items)
+				taskGroups = mapTaskGroupsByRowKey(sessionKey, roundGrps, statusGroups)
+			}
+		} else if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+			if grps := a.rt.Ext.Plugins.TranscriptStatusGroups(sid, false, cards.CollectTranscriptRoundRefs(view.Messages)); len(grps) > 0 {
+				items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, grps)
+				items = ensureFooterAfterAgentStatus(items)
+			}
 		}
 	}
 	if !hasLater && !isChild && a.shouldEmbedPlanInTranscript(view, sid) {
@@ -510,5 +534,5 @@ func (a *view) computeTranscriptSnap(
 		row.TurnStats = nil
 		listItems[i] = row
 	}
-	return transcriptSnap{items, listItems, groups, statusGroups, tail, startRound, endRound, totalRounds, roundWeights, hasLater, holding, vp.Slack}
+	return transcriptSnap{items, listItems, groups, statusGroups, taskGroups, tail, startRound, endRound, totalRounds, roundWeights, hasLater, holding, vp.Slack}
 }

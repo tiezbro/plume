@@ -8,11 +8,51 @@ import assert from "node:assert/strict";
 
 import {
   CAPABILITIES,
+  CAP_PARENT_ENQUEUE,
+  CAP_SESSIONS_SUBSESSION,
   CAP_WAKEUPS_SCHEDULE,
   CAP_WORKTREE,
+  CHILD_SESSION_MODES,
+  CHILD_SESSION_MODE_READONLY_DETAIL,
+  CHILD_SESSION_MODE_SINGLE,
+  CHILD_SESSION_MODE_TABS,
+  COLLAB_TASK_ORIGINS,
+  COLLAB_TASK_ORIGIN_LOCAL,
+  COLLAB_TASK_ORIGIN_PROVIDER_NATIVE,
+  COLLAB_TASK_ORIGIN_SIDECHAT,
+  COLLAB_TASK_ORIGIN_SPAWN,
+  COLLAB_TASK_STATES,
+  COLLAB_TASK_STATE_DONE,
+  COLLAB_TASK_STATE_FAILED,
+  COLLAB_TASK_STATE_QUEUED,
+  COLLAB_TASK_STATE_RUNNING,
+  COLLAB_TASK_STATE_STOPPED,
+  NATIVE_VIEW_CHILD_SESSION,
+  NATIVE_VIEW_KINDS,
+  PARENT_DELIVER_MODES,
+  PARENT_DELIVER_MODE_ENQUEUE,
+  PARENT_DELIVER_MODE_SEND,
+  PARENT_DELIVER_MODE_STEER,
+  PARENT_ENQUEUE_ACTIONS,
+  PARENT_ENQUEUE_ACTION_CLEAR,
+  PARENT_ENQUEUE_ACTION_ENQUEUE,
+  PARENT_ENQUEUE_ACTION_LIST,
+  PARENT_ENQUEUE_ACTION_SEND,
+  PARENT_ENQUEUE_ACTION_STEER,
   PluginError,
   SCHEDULED_TASK_KINDS,
   SCHEDULED_TASK_STATUSES,
+  SUBSESSION_ACTIONS,
+  SUBSESSION_ACTION_CANCEL_TASK,
+  SUBSESSION_ACTION_GET_TASK,
+  SUBSESSION_ACTION_LAUNCH,
+  SUBSESSION_ACTION_LIST_TASKS,
+  SUBSESSION_ACTION_LIST_TOOLS,
+  SUBSESSION_ACTION_REGISTER_TASK,
+  SUBSESSION_ACTION_REPORT,
+  SUBSESSION_ACTION_START,
+  SUBSESSION_ACTION_UPDATE_TASK,
+  SUBSESSION_ACTION_WAIT,
   WAKEUP_ACTIONS,
   WAKEUP_ACTION_CHECK_DUE,
   WAKEUP_ACTION_LIST,
@@ -30,10 +70,18 @@ import {
   WORKTREE_ACTION_SET_PROJECT_PICK,
   WORKTREE_ACTION_STATUS,
   WORKTREE_ACTION_SYNC,
+  createParentQueueClient,
+  createSubsessionsClient,
   createWakeupsClient,
   createWorktreeClient,
   definePlugin,
+  isCollabTaskStateActive,
+  isCollabTaskStateTerminal,
   isValidCapability,
+  isValidCollabTaskOrigin,
+  isValidCollabTaskState,
+  isValidNativeViewKind,
+  isValidParentDeliverMode,
 } from "../src/index.ts";
 import { createTestHarness } from "../src/testing.ts";
 
@@ -280,6 +328,297 @@ test("WorktreeClient and WakeupsClient end-to-end via createTestHarness and perm
   try {
     await assert.rejects(
       () => deniedHarness.callTool("probe_both", {}),
+      (err) => err instanceof PluginError && err.code === "permission_denied",
+    );
+  } finally {
+    await deniedHarness.close();
+  }
+});
+
+test("child_session, sessions.subsession, and parent.enqueue constants and validators", () => {
+  assert.equal(NATIVE_VIEW_CHILD_SESSION, "child_session");
+  assert.ok(NATIVE_VIEW_KINDS.includes(NATIVE_VIEW_CHILD_SESSION));
+  assert.equal(isValidNativeViewKind(NATIVE_VIEW_CHILD_SESSION), true);
+
+  assert.equal(CAP_SESSIONS_SUBSESSION, "sessions.subsession");
+  assert.equal(CAP_PARENT_ENQUEUE, "parent.enqueue");
+  assert.ok(CAPABILITIES.includes(CAP_SESSIONS_SUBSESSION));
+  assert.ok(CAPABILITIES.includes(CAP_PARENT_ENQUEUE));
+  assert.equal(isValidCapability(CAP_SESSIONS_SUBSESSION), true);
+  assert.equal(isValidCapability(CAP_PARENT_ENQUEUE), true);
+
+  assert.deepEqual([...CHILD_SESSION_MODES], [
+    CHILD_SESSION_MODE_SINGLE,
+    CHILD_SESSION_MODE_TABS,
+    CHILD_SESSION_MODE_READONLY_DETAIL,
+  ]);
+  assert.deepEqual([...SUBSESSION_ACTIONS], [
+    SUBSESSION_ACTION_LAUNCH,
+    SUBSESSION_ACTION_START,
+    SUBSESSION_ACTION_WAIT,
+    SUBSESSION_ACTION_REPORT,
+    SUBSESSION_ACTION_REGISTER_TASK,
+    SUBSESSION_ACTION_UPDATE_TASK,
+    SUBSESSION_ACTION_GET_TASK,
+    SUBSESSION_ACTION_LIST_TASKS,
+    SUBSESSION_ACTION_CANCEL_TASK,
+    SUBSESSION_ACTION_LIST_TOOLS,
+  ]);
+  assert.deepEqual([...SUBSESSION_ACTIONS], [
+    "launch",
+    "start",
+    "wait",
+    "report",
+    "register_task",
+    "update_task",
+    "get_task",
+    "list_tasks",
+    "cancel_task",
+    "list_tools",
+  ]);
+  assert.deepEqual([...COLLAB_TASK_STATES], [
+    COLLAB_TASK_STATE_QUEUED,
+    COLLAB_TASK_STATE_RUNNING,
+    COLLAB_TASK_STATE_DONE,
+    COLLAB_TASK_STATE_FAILED,
+    COLLAB_TASK_STATE_STOPPED,
+  ]);
+  assert.equal(isValidCollabTaskState("running"), true);
+  assert.equal(isValidCollabTaskState("invalid"), false);
+  assert.equal(isCollabTaskStateActive("queued"), true);
+  assert.equal(isCollabTaskStateActive("done"), false);
+  assert.equal(isCollabTaskStateTerminal("stopped"), true);
+  assert.equal(isCollabTaskStateTerminal("running"), false);
+
+  assert.deepEqual([...COLLAB_TASK_ORIGINS], [
+    COLLAB_TASK_ORIGIN_LOCAL,
+    COLLAB_TASK_ORIGIN_PROVIDER_NATIVE,
+    COLLAB_TASK_ORIGIN_SIDECHAT,
+    COLLAB_TASK_ORIGIN_SPAWN,
+  ]);
+  assert.equal(isValidCollabTaskOrigin("provider_native"), true);
+  assert.equal(isValidCollabTaskOrigin("custom"), false);
+
+  assert.deepEqual([...PARENT_ENQUEUE_ACTIONS], [
+    PARENT_ENQUEUE_ACTION_ENQUEUE,
+    PARENT_ENQUEUE_ACTION_SEND,
+    PARENT_ENQUEUE_ACTION_STEER,
+    PARENT_ENQUEUE_ACTION_CLEAR,
+    PARENT_ENQUEUE_ACTION_LIST,
+  ]);
+  assert.deepEqual([...PARENT_ENQUEUE_ACTIONS], ["enqueue", "send", "steer", "clear", "list"]);
+  assert.deepEqual([...PARENT_DELIVER_MODES], [
+    PARENT_DELIVER_MODE_ENQUEUE,
+    PARENT_DELIVER_MODE_SEND,
+    PARENT_DELIVER_MODE_STEER,
+  ]);
+  assert.equal(isValidParentDeliverMode("steer"), true);
+  assert.equal(isValidParentDeliverMode("drop"), false);
+});
+
+test("createSubsessionsClient validates required fields and forwards all 10 actions", async () => {
+  const calls = [];
+  const nativeTask = {
+    id: "ns-a1b2c3",
+    parentSessionId: "p1",
+    origin: "provider_native",
+    state: "running",
+    provider: "codex",
+  };
+  const client = createSubsessionsClient(async (capability, action, payload) => {
+    calls.push({ capability, action, payload });
+    switch (action) {
+      case "launch":
+        return { data: { ok: true, sessionId: "child-1", parentSessionId: "p1", worktreeBranch: "plume/child-1" } };
+      case "start":
+        return { data: { ok: true, sessionId: payload.sessionId, turnId: "t-1" } };
+      case "wait":
+        return { data: { taskId: payload.taskId, state: "done", task: { ...nativeTask, state: "done" } } };
+      case "report":
+        return { data: { sessionId: payload.sessionId, state: "done", summary: "ok" } };
+      case "register_task":
+        return { data: { task: payload.task, version: 1 } };
+      case "update_task":
+        return { data: { task: { ...nativeTask, state: payload.state ?? "done" }, version: 2 } };
+      case "get_task":
+        return { data: { found: true, task: nativeTask } };
+      case "list_tasks":
+        return { data: { parentSessionId: "p1", tasks: [nativeTask], version: 2 } };
+      case "cancel_task":
+        return { data: { ok: true, cancelled: 1, cancelledIds: ["ns-a1b2c3"], version: 3 } };
+      case "list_tools":
+        return { data: { tools: [{ name: "read_file", source: "builtin", readOnly: true }] } };
+      default:
+        throw new PluginError("invalid_argument", `unexpected action ${action}`);
+    }
+  });
+
+  for (const invalidCall of [
+    () => client.launch({ forkUpToSeq: -1 }),
+    () => client.launch({ startTurn: true, prompt: "  " }),
+    () => client.start({ sessionId: "", prompt: "go" }),
+    () => client.start({ sessionId: "child-1", prompt: "  " }),
+    () => client.wait({}),
+    () => client.wait({ taskId: "t1", timeoutMs: -1 }),
+    () => client.wait({ taskId: "t1", timeoutMs: Number.NaN }),
+    () => client.report({}),
+    () => client.registerTask({ task: { id: "", parentSessionId: "p1", state: "queued" } }),
+    () => client.registerTask({ task: { id: "t1", parentSessionId: " ", state: "queued" } }),
+    () => client.registerTask({ task: { id: "t1", parentSessionId: "p1", state: "bad" } }),
+    () => client.registerTask({ task: { id: "t1", parentSessionId: "p1", state: "queued", origin: "bad" } }),
+    () => client.updateTask({ taskId: " " }),
+    () => client.updateTask({ taskId: "t1", state: "bad" }),
+    () => client.getTask({}),
+    () => client.listTasks({ state: "bad" }),
+    () => client.listTasks({ origin: "bad" }),
+    () => client.cancelTask({}),
+  ]) {
+    await assert.rejects(
+      invalidCall,
+      (err) => err instanceof PluginError && err.code === "invalid_argument",
+    );
+  }
+  assert.equal(calls.length, 0);
+
+  const launched = await client.launch({ parentSessionId: "p1", role: "reviewer", readOnly: true, useWorktree: true });
+  const started = await client.start({ sessionId: launched.sessionId, isContinue: true });
+  const waited = await client.wait({ taskId: "ns-a1b2c3", timeoutMs: 1000 });
+  const reported = await client.report({ sessionId: launched.sessionId });
+  const registered = await client.registerTask({ task: nativeTask });
+  const updated = await client.updateTask({ taskId: "ns-a1b2c3", state: "done", memoryOnly: true });
+  const got = await client.getTask({ parentSessionId: "p1", query: "ns-a1b2c3" });
+  const listed = await client.listTasks({ parentSessionId: "p1", origin: "provider_native" });
+  const cancelled = await client.cancelTask({ parentSessionId: "p1", cancelAll: true, reason: "parent_truncated" });
+  const tools = await client.listTools({ sessionId: launched.sessionId, readOnly: true });
+
+  assert.deepEqual(
+    calls.map((c) => [c.capability, c.action]),
+    SUBSESSION_ACTIONS.map((a) => ["sessions.subsession", a]),
+  );
+  assert.equal(launched.sessionId, "child-1");
+  assert.equal(started.turnId, "t-1");
+  assert.equal(waited.state, "done");
+  assert.equal(reported.summary, "ok");
+  assert.equal(registered.task.childSessionId, undefined);
+  assert.equal(updated.version, 2);
+  assert.equal(got.found, true);
+  assert.equal(listed.tasks.length, 1);
+  assert.equal(cancelled.cancelled, 1);
+  assert.equal(tools.tools[0].name, "read_file");
+});
+
+test("createParentQueueClient validates required fields and forwards all 5 actions", async () => {
+  const calls = [];
+  const client = createParentQueueClient(async (capability, action, payload) => {
+    calls.push({ capability, action, payload });
+    switch (action) {
+      case "enqueue":
+        return { data: { ok: true, parentSessionId: "p1", queueItemId: "q-1", queued: true, pumped: true, queueLen: 1 } };
+      case "send":
+        return { data: { ok: true, sessionId: "p1", turnId: "turn-9" } };
+      case "steer":
+        return { data: { ok: true, parentSessionId: "p1" } };
+      case "clear":
+        return { data: { ok: true, parentSessionId: "p1", cleared: 1, removedIds: ["q-1"], queueLen: 0 } };
+      case "list":
+        return { data: { parentSessionId: "p1", items: [{ queueItemId: "q-1", text: "go", origin: "child" }], queueLen: 1 } };
+      default:
+        throw new PluginError("invalid_argument", `unexpected action ${action}`);
+    }
+  });
+
+  for (const invalidCall of [
+    () => client.enqueue({ text: "hello" }),
+    () => client.enqueue({ parentSessionId: "p1", text: "   " }),
+    () => client.enqueue({ parentSessionId: "p1", text: "hello", deliverMode: "bad" }),
+    () => client.send({ sessionId: "p1", text: "" }),
+    () => client.steer({ text: "adjust" }),
+    () => client.clear({}),
+    () => client.list({}),
+  ]) {
+    await assert.rejects(
+      invalidCall,
+      (err) => err instanceof PluginError && err.code === "invalid_argument",
+    );
+  }
+  assert.equal(calls.length, 0);
+
+  const steerInput = { parentSessionId: "p1", text: "优先检查边界" };
+  const enq = await client.enqueue({ parentSessionId: "p1", childId: "c1", taskId: "t1", origin: "child", text: "执行修复", pumpIfIdle: true });
+  const sent = await client.send({ sessionId: "p1", text: "立即执行" });
+  const steered = await client.steer(steerInput);
+  const cleared = await client.clear({ parentSessionId: "p1", childId: "c1" });
+  const listed = await client.list({ parentSessionId: "p1", origin: "child" });
+
+  assert.deepEqual(
+    calls.map((c) => [c.capability, c.action]),
+    PARENT_ENQUEUE_ACTIONS.map((a) => ["parent.enqueue", a]),
+  );
+  assert.equal(calls[2].payload.steer, true);
+  assert.equal(steerInput.steer, undefined);
+  assert.equal(enq.queued, true);
+  assert.equal(enq.pumped, true);
+  assert.equal(sent.turnId, "turn-9");
+  assert.equal(steered.ok, true);
+  assert.equal(cleared.cleared, 1);
+  assert.equal(listed.items.length, 1);
+});
+
+test("SubsessionsClient and ParentQueueClient end-to-end via createTestHarness and permission checks", async () => {
+  const seen = [];
+  const plugin = definePlugin({
+    id: "com.example.collabsub",
+    version: "1.0.0",
+    setup(ctx) {
+      const subsessions = createSubsessionsClient((cap, action, payload) => ctx.capability(cap, action, payload));
+      const parentQueue = createParentQueueClient((cap, action, payload) => ctx.capability(cap, action, payload));
+
+      ctx.tool("probe_sub_and_pq", async () => {
+        const tools = await subsessions.listTools({ readOnly: true });
+        const enq = await parentQueue.enqueue({
+          parentSessionId: "p-e2e",
+          childId: "c-e2e",
+          origin: "child",
+          text: "回报结论",
+          pumpIfIdle: true,
+        });
+        return { output: { tools, enq } };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin, {
+    sessionId: "c-e2e",
+    capabilities: [CAP_SESSIONS_SUBSESSION, CAP_PARENT_ENQUEUE],
+    handlers: {
+      capabilities: {
+        [CAP_SESSIONS_SUBSESSION]: (req) => {
+          seen.push({ cap: req.capability, action: req.action });
+          return { data: { tools: [{ name: "read_file", readOnly: true }] } };
+        },
+        [CAP_PARENT_ENQUEUE]: (req) => {
+          seen.push({ cap: req.capability, action: req.action, parentSessionId: req.payload?.parentSessionId });
+          return { data: { ok: true, parentSessionId: "p-e2e", queueItemId: "q-e2e", queued: true, queueLen: 1 } };
+        },
+      },
+    },
+  });
+  try {
+    const { result } = await harness.callTool("probe_sub_and_pq", {});
+    assert.deepEqual(seen, [
+      { cap: "sessions.subsession", action: "list_tools" },
+      { cap: "parent.enqueue", action: "enqueue", parentSessionId: "p-e2e" },
+    ]);
+    assert.equal(result.output.tools.tools.length, 1);
+    assert.equal(result.output.enq.queueItemId, "q-e2e");
+  } finally {
+    await harness.close();
+  }
+
+  const deniedHarness = await createTestHarness(plugin);
+  try {
+    await assert.rejects(
+      () => deniedHarness.callTool("probe_sub_and_pq", {}),
       (err) => err instanceof PluginError && err.code === "permission_denied",
     );
   } finally {

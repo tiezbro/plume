@@ -263,6 +263,9 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
         expected = frozenset({
             "plume/internal/plugin/builtin/collab/review",
             "plume/internal/plugin/builtin/collab/sessions",
+            "plume/internal/plugin/builtin/collab/sidechat",
+            "plume/internal/plugin/builtin/collab/spawnsession",
+            "plume/internal/plugin/builtin/collab/subagents",
             "plume/internal/plugin/builtin/ops/sessioncards",
             "plume/internal/plugin/builtin/ops/usage",
             "plume/internal/plugin/builtin/scheduled",

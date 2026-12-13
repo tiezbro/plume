@@ -1,4 +1,4 @@
-// preferences_upgrade.go 在 preferences.json 反序列化边界一次性吸收 5 组历史双轨字段并归一化为现行唯一单轨结构。
+// preferences_upgrade.go 在 preferences.json 反序列化边界一次性吸收历史双轨字段、旧插件开关及历史面板标签并归一化为现行单轨结构。
 package prefs
 
 import (
@@ -9,6 +9,54 @@ import (
 	"plume/internal/ui/tokens/codetheme"
 	"plume/internal/ui/tokens/theme"
 )
+
+const (
+	// LegacyPanelKindSideChat 是旧版内建侧边聊天面板在 preferences.json 中落盘的历史标签键。
+	LegacyPanelKindSideChat = "side-chat"
+	// CanonicalPanelKindSideChat 是纯契约插件 plume.side-chat 的右侧面板槽位键。
+	CanonicalPanelKindSideChat = "ext:plume.side-chat:side-chat"
+	// LegacyPanelKindSubagents 是旧版内建子智能体面板在 preferences.json 中落盘的历史标签键。
+	LegacyPanelKindSubagents = "subagents"
+	// CanonicalPanelKindSubagents 是纯契约插件 plume.subagents 的右侧面板槽位键。
+	CanonicalPanelKindSubagents = "ext:plume.subagents:subagents"
+)
+
+// NormalizeLegacyPanelKind 将历史已落盘的协作面板标签（"side-chat"、"subagents"）
+// 归一化为纯契约插件槽位键（"ext:plume.side-chat:side-chat"、"ext:plume.subagents:subagents"）。
+// 非目标标签原样返回且 changed 为 false，确保不误改轨道二或其他插件标签。
+func NormalizeLegacyPanelKind(raw string) (string, bool) {
+	switch strings.TrimSpace(raw) {
+	case LegacyPanelKindSideChat:
+		return CanonicalPanelKindSideChat, true
+	case LegacyPanelKindSubagents:
+		return CanonicalPanelKindSubagents, true
+	default:
+		return raw, false
+	}
+}
+
+// NormalizeLegacyPanelSessions 扫描并就地归一化 PanelSessions 中各会话面板标签的历史协作种类，
+// 命中任一历史标签时返回 true；重复调用严格幂等且不覆盖非目标标签或插件数据。
+func (p *Preferences) NormalizeLegacyPanelSessions() bool {
+	if p == nil || len(p.PanelSessions) == 0 {
+		return false
+	}
+	changed := false
+	for sid, sess := range p.PanelSessions {
+		sessChanged := false
+		for i := range sess.Tabs {
+			if norm, ok := NormalizeLegacyPanelKind(sess.Tabs[i].Kind); ok {
+				sess.Tabs[i].Kind = norm
+				sessChanged = true
+			}
+		}
+		if sessChanged {
+			p.PanelSessions[sid] = sess
+			changed = true
+		}
+	}
+	return changed
+}
 
 // legacyPreferencesOverlay 仅在加载反序列化边界短暂承接历史 preferences.json 中的旧字段，
 // 升级完成后不再驻留于内存 Preferences 结构体中。
@@ -22,9 +70,9 @@ type legacyPreferencesOverlay struct {
 	RetryMaxAttempts *int     `json:"retryMaxAttempts,omitempty"`
 }
 
-// UpgradeRawPreferences 从原始 preferences.json 字节中检测并吸收 5 组旧版双轨字段
-// （accent/accentColor、uiFont、contrast、codeTheme、retryEnabled/retryMaxAttempts）至现行单轨字段。
-// 只要原始 JSON 中存在任一历史字段，upgraded 即返回 true，提示调用方原子回写纯净新格式。
+// UpgradeRawPreferences 从原始 preferences.json 字节中检测并吸收历史双轨字段、旧内置插件开关
+// 以及历史协作面板标签（"side-chat"、"subagents"）至现行单轨结构。
+// 只要命中任一历史字段、旧插件键或历史面板标签，upgraded 即返回 true，提示调用方原子回写纯净新格式。
 func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 	if prefs == nil || len(raw) == 0 {
 		return false, nil
@@ -108,6 +156,11 @@ func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 
 	// 7. plugins["plume.native-ui"].enabled -> nativeUIEnabled（一次性迁移后清理旧键，保留其他插件记录）
 	if prefs.MigrateNativeUIPref() {
+		upgraded = true
+	}
+
+	// 8. panelSessions[*].tabs[*].kind 历史协作面板标签归一化（"side-chat"/"subagents" -> "ext:plume.*:*"）
+	if prefs.NormalizeLegacyPanelSessions() {
 		upgraded = true
 	}
 

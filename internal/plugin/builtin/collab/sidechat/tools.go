@@ -1,390 +1,617 @@
-// tools.go 定义侧边聊天工具依赖契约、按会话放行边界（AllowToolForSession）以及 read_main_chat / control_main 工具实现。
+// tools.go 实现 plume.side-chat 的 4 个仅侧聊子会话放行工具（read_main_chat / control_main / dispatch_task / send_to_session）
+// 及 InterceptModelContext 提示词注入（旁路身份、主会话 12,000 字增量与主会话 <side-chat-changes> 净改动提醒）。
 package sidechat
 
 import (
+	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
-	"time"
 
-	"plume/internal/core/agent"
-	"plume/internal/core/agent/delivery"
-	"plume/internal/core/agent/guard"
-	"plume/internal/core/agent/prompt"
-	"plume/internal/core/llm"
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-const (
-	// ToolReadMainChat 分页或关键词只读检索主会话历史（12000 字/页）。
-	ToolReadMainChat = "read_main_chat"
-	// ToolControlMain 控制主会话暂停、废除子计划队列、继续运行或查询运行状态。
-	ToolControlMain = "control_main"
-	// ToolDispatchTask 将侧边聊天结论直接交办主会话或生成 4 去处交办卡由人拍板。
-	ToolDispatchTask = "dispatch_task"
-	// ToolSendToSession 向同项目/同 Git 仓库/关联谱系的其他未归档顶层会话寄送单向信。
-	ToolSendToSession = "send_to_session"
-)
+const errSideChatOnlyTool = "sidechat: tool is only available inside side-chat child sessions (owner must be plume.side-chat)"
 
-// ParentStatus 描述主会话当前的运行时状态快照。
-type ParentStatus struct {
-	Running          bool   `json:"running"`
-	PlanMode         bool   `json:"planMode"`
-	QueuedCount      int    `json:"queuedCount"`
-	PendingApprovals int    `json:"pendingApprovals"`
-	Title            string `json:"title,omitempty"`
+type promptSection struct {
+	ID       string `json:"id"`
+	Category string `json:"category,omitempty"`
+	Text     string `json:"text"`
 }
 
-// ParentController 定义侧边聊天 L1 工具操控主会话的最小无 GUI 回调接口。
-type ParentController interface {
-	Status(parentID string) ParentStatus
-	Stop(ctx context.Context, parentID string) error
-	Resume(ctx context.Context, parentID string) error
-	EnqueueFromChild(ctx context.Context, parentID, childID, title, instruction string) (session.QueueItem, error)
-	ClearChildQueue(ctx context.Context, parentID string) (int, error)
-	AppendSyntheticNote(ctx context.Context, parentID, text string) error
+type modelContextPatch struct {
+	RemoveSections []string        `json:"removeSections,omitempty"`
+	AddSections    []promptSection `json:"addSections,omitempty"`
 }
 
-// DispatchCardPayload 序列化写入 dispatch_task 的 ToolOutput.Details，驱动 L3 渲染交办交互卡。
-type DispatchCardPayload struct {
-	Mode        string `json:"mode"` // "direct" | "card"
-	CallID      string `json:"callId,omitempty"`
-	TaskID      string `json:"taskId,omitempty"`
-	ParentID    string `json:"parentId"`
-	ChildID     string `json:"childId"`
-	Title       string `json:"title"`
-	Instruction string `json:"instruction"`
-	Status      string `json:"status"` // "queued" | "pending"
-}
-
-// ToolDeps 汇总 4 个侧边聊天工具依赖的纯领域服务句柄。
-type ToolDeps struct {
-	Store         *session.Store
-	SessionLookup func(ctx context.Context, sessionID string) (session.Summary, bool)
-	ListSessions  func(ctx context.Context) ([]session.Summary, error)
-	Parent        ParentController
-	ChildTasks    *delivery.ChildTaskTracker
-	LetterLedger  *delivery.LetterLedger
-	CollabHub     *delivery.CollabHub
-	PeerPacer     *guard.PeerPacer
-	OnDispatch    func(card DispatchCardPayload)
-}
-
-// IsSideChatTool 报告 toolName 是否属于 plume.side-chat 专属的 4 个工具之一。
-func IsSideChatTool(toolName string) bool {
-	switch strings.TrimSpace(toolName) {
-	case ToolReadMainChat, ToolControlMain, ToolDispatchTask, ToolSendToSession:
-		return true
-	default:
-		return false
-	}
-}
-
-// AllowToolForSession 严格将 4 个侧边聊天工具限制在 Owner == "plume.side-chat" 的真子会话内放行。
-// 对其他非侧边聊天工具始终返回 true。
-func AllowToolForSession(store *session.Store, lookup func(sessionID string) (session.Summary, bool), sessionID, toolName string) bool {
-	if !IsSideChatTool(toolName) {
-		return true
-	}
-	sid := strings.TrimSpace(sessionID)
+// resolveSideAndParent 严格校验调用方必须为 Owner 归属侧边聊天的真子会话，拒绝顶层与其他插件子会话。
+func (s *sideChatService) resolveSideAndParent(ctx context.Context, run pluginsdk.ToolRun) (side, parent sessionMeta, errMsg string) {
+	sid := strings.TrimSpace(run.Call.SessionID)
 	if sid == "" {
-		return false
+		return sessionMeta{}, sessionMeta{}, "sidechat: missing session context"
 	}
-	if store != nil {
-		if sum, err := store.Get(context.Background(), sid); err == nil {
-			return sum.IsChild() && sum.Owner == OwnerID
-		}
+	meta, err := fetchSessionMeta(ctx, run.Host, sid)
+	if err != nil {
+		return sessionMeta{}, sessionMeta{}, fmt.Sprintf("sidechat: failed to inspect session %q: %v", sid, err)
 	}
-	if lookup != nil {
-		if sum, ok := lookup(sid); ok {
-			return sum.IsChild() && sum.Owner == OwnerID
-		}
+	if !meta.isSideChatChild(s.ownerID()) {
+		return sessionMeta{}, sessionMeta{}, errSideChatOnlyTool
 	}
-	return false
-}
-
-// NewTools 构造 4 个侧边聊天专属原生工具切片。
-func NewTools(deps ToolDeps) []agent.Tool {
-	return []agent.Tool{
-		&readMainChatTool{deps: deps},
-		&controlMainTool{deps: deps},
-		&dispatchTaskTool{deps: deps},
-		&sendToSessionTool{deps: deps},
+	parentID := meta.resolvedParentID()
+	parentMeta, pErr := fetchSessionMeta(ctx, run.Host, parentID)
+	if pErr != nil {
+		return sessionMeta{}, sessionMeta{}, fmt.Sprintf("sidechat: parent session %q not found: %v", parentID, pErr)
 	}
-}
-
-func (d ToolDeps) resolveSideSession(ctx context.Context, tc *agent.ToolContext) (side session.Summary, parent session.Summary, err error) {
-	if tc == nil || strings.TrimSpace(tc.SessionID) == "" {
-		return session.Summary{}, session.Summary{}, errors.New("sidechat: missing session context")
-	}
-	store := d.effectiveStore(tc)
-	var ok bool
-	side, ok = d.lookupSummary(ctx, store, tc.SessionID)
-	if !ok {
-		return session.Summary{}, session.Summary{}, fmt.Errorf("sidechat: session %q not found", tc.SessionID)
-	}
-	if !side.IsChild() || side.Owner != OwnerID {
-		return session.Summary{}, session.Summary{}, errors.New("sidechat: tool is only available inside side-chat child sessions")
-	}
-	parentID := strings.TrimSpace(side.ParentSessionID)
-	parent, ok = d.lookupSummary(ctx, store, parentID)
-	if !ok {
-		return session.Summary{}, session.Summary{}, fmt.Errorf("sidechat: parent session %q not found", parentID)
-	}
-	return side, parent, nil
-}
-
-func (d ToolDeps) effectiveStore(tc *agent.ToolContext) *session.Store {
-	if d.Store != nil {
-		return d.Store
-	}
-	if tc != nil {
-		return tc.Store
-	}
-	return nil
-}
-
-func (d ToolDeps) lookupSummary(ctx context.Context, store *session.Store, sessionID string) (session.Summary, bool) {
-	if store != nil {
-		if sum, err := store.Get(ctx, sessionID); err == nil {
-			return sum, true
-		}
-	}
-	if d.SessionLookup != nil {
-		return d.SessionLookup(ctx, sessionID)
-	}
-	return session.Summary{}, false
-}
-
-func (d ToolDeps) listAllSessions(ctx context.Context, store *session.Store) ([]session.Summary, error) {
-	if store != nil {
-		return store.List(ctx)
-	}
-	if d.ListSessions != nil {
-		return d.ListSessions(ctx)
-	}
-	return nil, errors.New("sidechat: session store unavailable")
+	return meta, parentMeta, ""
 }
 
 // --- 1. read_main_chat ---
 
-type readMainChatTool struct{ deps ToolDeps }
-
-func (t *readMainChatTool) Definition() llm.ToolDefinition {
-	return llm.ToolDefinition{
-		Name:        ToolReadMainChat,
-		Description: "Read or search the parent main-chat history in read-only pages (up to 12000 chars per page).",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"start":    map[string]any{"type": "string", "enum": []string{"oldest", "latest"}, "description": "Start from oldest or latest entries."},
-				"offset":   map[string]any{"type": "integer", "minimum": 0, "description": "Entry offset from start direction."},
-				"limit":    map[string]any{"type": "integer", "minimum": 1, "description": "Maximum entries to return."},
-				"maxChars": map[string]any{"type": "integer", "minimum": 1, "maximum": DefaultPageChars, "description": "Maximum characters to return (capped at 12000)."},
-				"query":    map[string]any{"type": "string", "description": "Optional case-insensitive substring filter."},
-			},
-		},
+func (s *sideChatService) handleReadMainChat(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
 	}
-}
-
-func (t *readMainChatTool) Meta() prompt.ToolMeta {
-	return prompt.ToolMeta{Name: ToolReadMainChat, Kind: prompt.ToolKindView, Plugin: PluginID, Builtin: true}
-}
-
-func (t *readMainChatTool) ReadOnly() bool { return true }
-
-func (t *readMainChatTool) Execute(ctx context.Context, tc *agent.ToolContext, input json.RawMessage) agent.ToolOutput {
-	_, parent, err := t.deps.resolveSideSession(ctx, tc)
-	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
+	_, parent, errMsg := s.resolveSideAndParent(ctx, run)
+	if errMsg != "" {
+		return pluginapi.ToolResult{Content: errMsg, IsError: true}, nil
 	}
-	store := t.deps.effectiveStore(tc)
-	if store == nil {
-		return agent.ToolOutput{Content: "session store unavailable", IsError: true}
-	}
+
 	var req ScanRequest
-	if len(input) > 0 {
-		if err := json.Unmarshal(input, &req); err != nil {
-			return agent.ToolOutput{Content: "invalid input: " + err.Error(), IsError: true, SkipRepetition: true}
+	if raw := bytes.TrimSpace(run.Call.Input); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return pluginapi.ToolResult{Content: "invalid input: " + err.Error(), IsError: true}, nil
 		}
 	}
-	records, err := store.Records(ctx, parent.ID)
+	msgs, err := fetchSessionMessages(ctx, run.Host, parent.ID)
 	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
+		return pluginapi.ToolResult{Content: "failed to read main-chat messages: " + err.Error(), IsError: true}, nil
 	}
-	page := ScanMainChat(records, req)
+	page := scanMainChat(msgs, req)
 	details, _ := json.Marshal(page)
 	body := page.Content
 	if body == "" {
 		body = "(no matching main-chat entries)"
 	}
-	return agent.ToolOutput{
+	return pluginapi.ToolResult{
 		Content: fmt.Sprintf("Main chat page (returned %d/%d, offset %d, hasMore=%t):\n\n%s",
 			page.Returned, page.TotalMatches, page.Offset, page.HasMore, body),
 		Summary: fmt.Sprintf("read %d/%d main-chat entries", page.Returned, page.TotalMatches),
 		Details: details,
-	}
+	}, nil
 }
 
 // --- 2. control_main ---
 
-type controlMainTool struct{ deps ToolDeps }
-
-func (t *controlMainTool) Definition() llm.ToolDefinition {
-	return llm.ToolDefinition{
-		Name:        ToolControlMain,
-		Description: "Inspect, pause (optionally discarding pending child-dispatched plan/queue), or resume the parent main session.",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"action"},
-			"properties": map[string]any{
-				"action":      map[string]any{"type": "string", "enum": []string{"pause", "resume", "status"}},
-				"discardPlan": map[string]any{"type": "boolean", "description": "When pausing, also clear origin:\"child\" queued tasks, cancel tracked ChildTasks, and append a synthetic cancellation notice."},
-			},
-		},
+func (s *sideChatService) handleControlMain(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
 	}
-}
-
-func (t *controlMainTool) Meta() prompt.ToolMeta {
-	return prompt.ToolMeta{Name: ToolControlMain, Kind: prompt.ToolKindJob, Plugin: PluginID, Builtin: true}
-}
-
-func (t *controlMainTool) ReadOnly() bool { return false }
-
-// ReadOnlyForInput 允许 status 查询在主会话 Plan 只读模式下继续工作。
-func (t *controlMainTool) ReadOnlyForInput(input json.RawMessage) bool {
-	var args struct {
-		Action string `json:"action"`
-	}
-	return json.Unmarshal(input, &args) == nil && strings.EqualFold(strings.TrimSpace(args.Action), "status")
-}
-
-func (t *controlMainTool) Execute(ctx context.Context, tc *agent.ToolContext, input json.RawMessage) agent.ToolOutput {
-	_, parent, err := t.deps.resolveSideSession(ctx, tc)
-	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
+	_, parent, errMsg := s.resolveSideAndParent(ctx, run)
+	if errMsg != "" {
+		return pluginapi.ToolResult{Content: errMsg, IsError: true}, nil
 	}
 	var args struct {
 		Action      string `json:"action"`
 		DiscardPlan bool   `json:"discardPlan"`
 	}
-	if err := json.Unmarshal(input, &args); err != nil {
-		return agent.ToolOutput{Content: "invalid input: " + err.Error(), IsError: true, SkipRepetition: true}
+	if err := json.Unmarshal(run.Call.Input, &args); err != nil {
+		return pluginapi.ToolResult{Content: "invalid input: " + err.Error(), IsError: true}, nil
 	}
+
 	switch strings.ToLower(strings.TrimSpace(args.Action)) {
 	case "status":
-		return t.execStatus(parent)
+		return s.execControlStatus(ctx, run, parent)
 	case "pause":
-		return t.execPause(ctx, tc, parent, args.DiscardPlan)
+		return s.execControlPause(ctx, run, parent, args.DiscardPlan)
 	case "resume":
-		return t.execResume(ctx, parent)
+		return s.execControlResume(ctx, run, parent)
+	case "clear_queue", "clear":
+		return s.execControlClearQueue(ctx, run, parent)
 	default:
-		return agent.ToolOutput{Content: fmt.Sprintf("unsupported action %q: expected pause, resume, or status", args.Action), IsError: true, SkipRepetition: true}
+		return pluginapi.ToolResult{
+			Content: fmt.Sprintf("unsupported action %q: expected status, pause, resume, or clear_queue", args.Action),
+			IsError: true,
+		}, nil
 	}
 }
 
-func (t *controlMainTool) execStatus(parent session.Summary) agent.ToolOutput {
-	st := ParentStatus{Title: parent.Title}
-	if t.deps.Parent != nil {
-		st = t.deps.Parent.Status(parent.ID)
+func (s *sideChatService) execControlStatus(
+	ctx context.Context,
+	run pluginsdk.ToolRun,
+	parent sessionMeta,
+) (pluginapi.ToolResult, error) {
+	queuedCount := 0
+	sideQueuedCount := 0
+	if listResp, err := run.ParentQueue().List(ctx, pluginapi.ParentEnqueueListRequest{
+		ParentSessionID: parent.ID,
+		SessionID:       parent.ID,
+	}); err == nil {
+		queuedCount = max(listResp.QueueLen, len(listResp.Items))
+		for _, it := range listResp.Items {
+			if it.Origin == "child" || it.FromPlugin == s.ownerID() || it.FromPlugin == PluginID {
+				sideQueuedCount++
+			}
+		}
 	}
-	pendingCount, pendingTitles := 0, ""
-	if t.deps.ChildTasks != nil {
-		pendingCount, pendingTitles = t.deps.ChildTasks.PendingSummary(parent.ID)
+	pendingApprovals := fetchPendingApprovalsCount(ctx, run.Host, parent.ID)
+	running := strings.EqualFold(parent.Status, "running") || strings.EqualFold(parent.Status, "working")
+
+	s.mu.Lock()
+	pendingTasks := 0
+	var pendingTitles []string
+	for _, k := range s.dispatchOrder {
+		if rec, ok := s.dispatches[k]; ok && rec.ParentID == parent.ID && !rec.Dismissed && (rec.Status == "queued" || rec.Status == "running") {
+			pendingTasks++
+			if rec.Title != "" {
+				pendingTitles = append(pendingTitles, rec.Title)
+			}
+		}
 	}
+	s.mu.Unlock()
+
 	raw, _ := json.Marshal(map[string]any{
 		"parentId":           parent.ID,
-		"running":            st.Running,
-		"planMode":           st.PlanMode,
-		"queuedCount":        st.QueuedCount,
-		"pendingApprovals":   st.PendingApprovals,
-		"pendingChildTasks":  pendingCount,
-		"pendingChildTitles": pendingTitles,
+		"title":              parent.Title,
+		"status":             firstNonEmpty(parent.Status, "idle"),
+		"running":            running,
+		"queuedCount":        queuedCount,
+		"sideChatQueued":     sideQueuedCount,
+		"pendingApprovals":   pendingApprovals,
+		"pendingChildTasks":  pendingTasks,
+		"pendingChildTitles": strings.Join(pendingTitles, "; "),
 	})
-	return agent.ToolOutput{Content: string(raw), Summary: "inspected main session status", Details: raw}
+	return pluginapi.ToolResult{
+		Content: string(raw),
+		Summary: "inspected main session status",
+		Details: raw,
+	}, nil
 }
 
-func (t *controlMainTool) execPause(ctx context.Context, tc *agent.ToolContext, parent session.Summary, discardPlan bool) agent.ToolOutput {
-	if t.deps.Parent != nil {
-		if err := t.deps.Parent.Stop(ctx, parent.ID); err != nil {
-			return agent.ToolOutput{Content: "failed to pause main session: " + err.Error(), IsError: true}
-		}
+func (s *sideChatService) execControlPause(
+	ctx context.Context,
+	run pluginsdk.ToolRun,
+	parent sessionMeta,
+	discardPlan bool,
+) (pluginapi.ToolResult, error) {
+	if err := stopSession(ctx, run.Host, parent.ID); err != nil {
+		return pluginapi.ToolResult{Content: "failed to pause main session: " + err.Error(), IsError: true}, nil
 	}
-	clearedQueue, cancelledTasks := 0, 0
+	clearedQueue := 0
 	if discardPlan {
-		if t.deps.Parent != nil {
-			n, qErr := t.deps.Parent.ClearChildQueue(ctx, parent.ID)
-			if qErr != nil {
-				return agent.ToolOutput{Content: "paused main session, but failed to clear child queue: " + qErr.Error(), IsError: true}
-			}
-			clearedQueue = n
-		} else if store := t.deps.effectiveStore(tc); store != nil {
-			clearedQueue = clearChildQueueInStore(ctx, store, parent.ID)
+		clearResp, cErr := run.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
+			ParentSessionID: parent.ID,
+			SessionID:       parent.ID,
+			Origin:          "child",
+		})
+		if cErr != nil {
+			return pluginapi.ToolResult{Content: "paused main session, but failed to clear side-chat queue: " + cErr.Error(), IsError: true}, nil
 		}
-		if t.deps.ChildTasks != nil {
-			cancelledTasks = len(t.deps.ChildTasks.CancelByParentStop(parent.ID))
-		}
-		note := "[Side-chat cancelled previous dispatched plan/tasks. Queued child-dispatched instructions were discarded; await fresh instructions before continuing prior tasks.]"
-		if t.deps.Parent != nil {
-			_ = t.deps.Parent.AppendSyntheticNote(ctx, parent.ID, note)
-		} else if store := t.deps.effectiveStore(tc); store != nil {
-			_, _ = store.AppendRecord(ctx, parent.ID, session.Record{
-				Origin:     "child",
-				FromPlugin: PluginID,
-				Message: llm.Message{
-					Role:      llm.RoleUser,
-					Synthetic: true,
-					Timestamp: time.Now().UnixMilli(),
-					Content:   []llm.Content{{Type: "text", Text: note}},
-				},
-			})
-		}
+		clearedQueue = clearResp.Cleared
+		stoppedIDs := s.markParentDispatchesStopped(parent.ID, "queued", "running", "steered")
+		s.cancelOwnedParentTasks(ctx, run.Subsessions(), parent.ID, "", stoppedIDs, "sidechat_pause_discard")
+		_ = s.publishPanelsForParent(ctx, run.Host, parent.ID)
 	}
 	raw, _ := json.Marshal(map[string]any{
-		"action":         "pause",
-		"discardPlan":    discardPlan,
-		"clearedQueue":   clearedQueue,
-		"cancelledTasks": cancelledTasks,
+		"action":       "pause",
+		"parentId":     parent.ID,
+		"discardPlan":  discardPlan,
+		"clearedQueue": clearedQueue,
 	})
-	return agent.ToolOutput{
+	return pluginapi.ToolResult{
 		Content: string(raw),
 		Summary: fmt.Sprintf("paused main session (discardPlan=%t)", discardPlan),
 		Details: raw,
-	}
+	}, nil
 }
 
-func (t *controlMainTool) execResume(ctx context.Context, parent session.Summary) agent.ToolOutput {
-	if t.deps.Parent == nil {
-		return agent.ToolOutput{Content: "parent controller unavailable", IsError: true}
-	}
-	if err := t.deps.Parent.Resume(ctx, parent.ID); err != nil {
-		return agent.ToolOutput{Content: "failed to resume main session: " + err.Error(), IsError: true}
-	}
-	return agent.ToolOutput{Content: `{"action":"resume","status":"resumed"}`, Summary: "resumed main session"}
-}
-
-func clearChildQueueInStore(ctx context.Context, store *session.Store, parentID string) int {
-	items, err := store.ListQueue(ctx, parentID)
+func (s *sideChatService) execControlResume(
+	ctx context.Context,
+	run pluginsdk.ToolRun,
+	parent sessionMeta,
+) (pluginapi.ToolResult, error) {
+	res, err := run.Subsessions().Start(ctx, pluginapi.SubsessionStartRequest{
+		SessionID:  parent.ID,
+		IsContinue: true,
+	})
 	if err != nil {
-		return 0
+		return pluginapi.ToolResult{Content: "failed to resume main session: " + err.Error(), IsError: true}, nil
 	}
-	cleared := 0
-	for _, it := range items {
-		if it.Origin == "child" {
-			if store.RemoveQueueItem(ctx, parentID, it.ID) == nil {
-				cleared++
+	raw, _ := json.Marshal(map[string]any{
+		"action":   "resume",
+		"parentId": parent.ID,
+		"turnId":   res.TurnID,
+		"status":   "resumed",
+	})
+	return pluginapi.ToolResult{
+		Content: string(raw),
+		Summary: "resumed main session",
+		Details: raw,
+	}, nil
+}
+
+func (s *sideChatService) execControlClearQueue(
+	ctx context.Context,
+	run pluginsdk.ToolRun,
+	parent sessionMeta,
+) (pluginapi.ToolResult, error) {
+	clearResp, err := run.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
+		ParentSessionID: parent.ID,
+		SessionID:       parent.ID,
+		Origin:          "child",
+	})
+	if err != nil {
+		return pluginapi.ToolResult{Content: "failed to clear side-chat parent queue: " + err.Error(), IsError: true}, nil
+	}
+	stoppedIDs := s.markParentDispatchesStopped(parent.ID, "queued")
+	s.cancelOwnedParentTasks(ctx, run.Subsessions(), parent.ID, pluginapi.CollabTaskStateQueued, stoppedIDs, "sidechat_clear_queue")
+	_ = s.publishPanelsForParent(ctx, run.Host, parent.ID)
+
+	raw, _ := json.Marshal(map[string]any{
+		"action":     "clear_queue",
+		"parentId":   parent.ID,
+		"cleared":    clearResp.Cleared,
+		"removedIds": clearResp.RemovedIDs,
+		"queueLen":   clearResp.QueueLen,
+	})
+	return pluginapi.ToolResult{
+		Content: string(raw),
+		Summary: fmt.Sprintf("cleared %d side-chat queued items", clearResp.Cleared),
+		Details: raw,
+	}, nil
+}
+
+func (s *sideChatService) markParentDispatchesStopped(parentID string, matchStatuses ...string) []string {
+	match := make(map[string]bool, len(matchStatuses))
+	for _, st := range matchStatuses {
+		match[st] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var stoppedTaskIDs []string
+	for k, rec := range s.dispatches {
+		if rec.ParentID == parentID && match[rec.Status] {
+			rec.Status = "stopped"
+			s.dispatches[k] = rec
+			if (rec.LedgerRegistered || rec.Mode == "direct") && strings.TrimSpace(rec.TaskID) != "" {
+				stoppedTaskIDs = append(stoppedTaskIDs, strings.TrimSpace(rec.TaskID))
 			}
 		}
 	}
-	return cleared
+	return stoppedTaskIDs
 }
 
-func newSideChatID(prefix string) string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return prefix + "-" + hex.EncodeToString(b[:])
+// cancelOwnedParentTasks 仅按显式 TaskID 取消归属本插件（Owner==s.ownerID()）的父会话任务，
+// 严禁下发无范围 CancelAll，防止跨插件误杀 plume.subagents 等其他协作插件的任务或会话。
+func (s *sideChatService) cancelOwnedParentTasks(
+	ctx context.Context,
+	sub *pluginsdk.SubsessionsClient,
+	parentID string,
+	stateFilter pluginapi.CollabTaskState,
+	knownTaskIDs []string,
+	reason string,
+) {
+	if sub == nil || strings.TrimSpace(parentID) == "" {
+		return
+	}
+	owner := s.ownerID()
+	seen := make(map[string]bool, len(knownTaskIDs))
+	targetIDs := make([]string, 0, len(knownTaskIDs))
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		targetIDs = append(targetIDs, id)
+	}
+
+	listReq := pluginapi.SubsessionListTasksRequest{
+		ParentSessionID: parentID,
+		Owner:           owner,
+		Origin:          pluginapi.CollabTaskOriginSideChat,
+		State:           stateFilter,
+		ActiveOnly:      stateFilter == "",
+	}
+	if listResp, err := sub.ListTasks(ctx, listReq); err == nil {
+		for _, task := range listResp.Tasks {
+			// 二次核验 Owner 与 Origin，即使极简/旧版宿主忽略查询过滤也绝不跨插件取消。
+			if strings.TrimSpace(task.Owner) != owner {
+				continue
+			}
+			if task.Origin != "" && task.Origin != pluginapi.CollabTaskOriginSideChat {
+				continue
+			}
+			if stateFilter != "" && task.State != stateFilter {
+				continue
+			}
+			addID(task.ID)
+		}
+	}
+	for _, id := range knownTaskIDs {
+		addID(id)
+	}
+	for _, taskID := range targetIDs {
+		_, _ = sub.CancelTask(ctx, pluginapi.SubsessionCancelTaskRequest{
+			TaskID:          taskID,
+			ParentSessionID: parentID,
+			Reason:          reason,
+			StopSession:     false,
+			CancelAll:       false,
+		})
+	}
+}
+
+// --- 3. dispatch_task ---
+
+func (s *sideChatService) handleDispatchTask(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	side, parent, errMsg := s.resolveSideAndParent(ctx, run)
+	if errMsg != "" {
+		return pluginapi.ToolResult{Content: errMsg, IsError: true}, nil
+	}
+	var args struct {
+		Title       string `json:"title"`
+		Instruction string `json:"instruction"`
+		Direct      bool   `json:"direct"`
+	}
+	if err := json.Unmarshal(run.Call.Input, &args); err != nil {
+		return pluginapi.ToolResult{Content: "invalid input: " + err.Error(), IsError: true}, nil
+	}
+	title := strings.TrimSpace(args.Title)
+	inst := strings.TrimSpace(args.Instruction)
+	if title == "" || inst == "" {
+		return pluginapi.ToolResult{Content: "title and instruction are required", IsError: true}, nil
+	}
+
+	taskID := newRandomID("sctask")
+	rec := dispatchRecord{
+		CallID:          run.Call.CallID,
+		TaskID:          taskID,
+		ParentID:        parent.ID,
+		ChildID:         side.ID,
+		Title:           title,
+		Instruction:     inst,
+		Mode:            "card",
+		Status:          "pending",
+		TargetSessionID: parent.ID,
+		TargetTitle:     parent.Title,
+	}
+
+	if args.Direct {
+		enqResp, err := run.ParentQueue().Enqueue(ctx, pluginapi.ParentEnqueueRequest{
+			ParentSessionID: parent.ID,
+			SessionID:       parent.ID,
+			ChildID:         side.ID,
+			TaskID:          taskID,
+			Origin:          "child",
+			Title:           title,
+			Text:            inst,
+			DisplayText:     inst,
+			DeliverMode:     pluginapi.ParentDeliverModeEnqueue,
+			PumpIfIdle:      true,
+		})
+		if err != nil {
+			return pluginapi.ToolResult{Content: "failed to enqueue task to main session: " + err.Error(), IsError: true}, nil
+		}
+		if qid := strings.TrimSpace(enqResp.QueueItemID); qid != "" {
+			rec.QueueItemID = qid
+			rec.TaskID = qid
+		}
+		rec.Mode = "direct"
+		rec.Destination = "main"
+		rec.Status = "queued"
+		taskState := pluginapi.CollabTaskStateQueued
+		if enqResp.Pumped {
+			rec.Status = "running"
+			taskState = pluginapi.CollabTaskStateRunning
+		}
+		// 将直排任务登记到宿主协作账本，显式绑定 Owner=s.ownerID() 供后续隔离取消与终态同步；
+		// 若最小测试宿主未挂载账本能力则不阻断主链路。
+		if regResp, regErr := run.Subsessions().RegisterTask(ctx, pluginapi.SubsessionRegisterTaskRequest{
+			Task: pluginapi.CollabTaskSnapshot{
+				ID:              rec.TaskID,
+				ParentSessionID: parent.ID,
+				ChildSessionID:  side.ID,
+				ToolCallID:      run.Call.CallID,
+				Owner:           s.ownerID(),
+				Origin:          pluginapi.CollabTaskOriginSideChat,
+				Description:     title,
+				Prompt:          inst,
+				State:           taskState,
+			},
+		}); regErr == nil {
+			rec.LedgerRegistered = true
+			if id := strings.TrimSpace(regResp.Task.ID); id != "" {
+				rec.TaskID = id
+			}
+		}
+	}
+
+	s.recordDispatch(rec)
+	_ = s.publishPanelsForParent(ctx, run.Host, parent.ID)
+
+	det := buildDispatchCardDetails(s.currentLocale(run.Host), rec)
+	rawDetails, _ := json.Marshal(det)
+	content := fmt.Sprintf("Dispatch card prepared for %q (taskId=%s); awaiting user action (enqueue/steer/send/dismiss).", title, rec.TaskID)
+	if args.Direct {
+		content = fmt.Sprintf("Synthetic receipt: queued task %q (taskId=%s, status=%s) into parent session %s.", title, rec.TaskID, rec.Status, parent.ID)
+	}
+	return pluginapi.ToolResult{
+		Content: content,
+		Summary: title,
+		Details: rawDetails,
+	}, nil
+}
+
+// --- 4. send_to_session ---
+
+func (s *sideChatService) handleSendToSession(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := s.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	_, parent, errMsg := s.resolveSideAndParent(ctx, run)
+	if errMsg != "" {
+		return pluginapi.ToolResult{Content: errMsg, IsError: true}, nil
+	}
+	if parent.Archived {
+		return pluginapi.ToolResult{Content: "sidechat: archived parent session cannot send peer messages", IsError: true}, nil
+	}
+
+	var args struct {
+		To      string `json:"to"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(run.Call.Input, &args); err != nil {
+		return pluginapi.ToolResult{Content: "invalid input: " + err.Error(), IsError: true}, nil
+	}
+	to := strings.TrimSpace(args.To)
+	msg := strings.TrimSpace(args.Message)
+	if to == "" || msg == "" {
+		return pluginapi.ToolResult{Content: "to and message are required", IsError: true}, nil
+	}
+
+	resp, err := sendPeerLetterFromParent(ctx, run.Host, run.Call.CallID, parent.ID, to, msg)
+	if err != nil {
+		return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
+	}
+
+	targetID := firstNonEmpty(resp.ToSession, to)
+	targetLabel := firstNonEmpty(resp.ToLabel, resp.ToName, targetID)
+	fate := firstNonEmpty(resp.Fate, "queued")
+	raw, _ := json.Marshal(map[string]any{
+		"letterId":  resp.LetterID,
+		"from":      firstNonEmpty(resp.FromSession, parent.ID),
+		"to":        targetID,
+		"toLabel":   targetLabel,
+		"toAddress": resp.ToAddress,
+		"fate":      fate,
+		"reason":    resp.Reason,
+	})
+	return pluginapi.ToolResult{
+		Content: fmt.Sprintf("Sent one-way letter %s to session %s (%s).", resp.LetterID, targetLabel, fate),
+		Summary: fmt.Sprintf("sent letter to %s", targetLabel),
+		Details: raw,
+	}, nil
+}
+
+// --- InterceptModelContext ---
+
+func (s *sideChatService) handleModelContextIntercept(
+	ctx context.Context,
+	req pluginapi.HookInterceptRequest,
+	host *pluginsdk.Host,
+) (pluginapi.HookInterceptResponse, error) {
+	if host == nil || strings.TrimSpace(req.SessionID) == "" {
+		return pluginapi.HookInterceptResponse{}, nil
+	}
+	meta, err := fetchSessionMeta(ctx, host, req.SessionID)
+	if err != nil {
+		return pluginapi.HookInterceptResponse{}, nil
+	}
+
+	if meta.isSideChatChild(s.ownerID()) {
+		return s.buildSideChildContextPatch(ctx, host, meta)
+	}
+	if meta.isTopLevelSession() {
+		return s.buildParentChangesPatch(ctx, host, meta)
+	}
+	return pluginapi.HookInterceptResponse{}, nil
+}
+
+func (s *sideChatService) buildSideChildContextPatch(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	side sessionMeta,
+) (pluginapi.HookInterceptResponse, error) {
+	parentID := side.resolvedParentID()
+	sections := []promptSection{{
+		ID:       sectionIdentityID,
+		Category: "identity",
+		Text: "Side Chat Role:\n" +
+			"You are a side-chat assistant attached alongside the user's main conversation without polluting the main transcript or interrupting its flow.\n" +
+			"- Main-chat updates since your last turn are automatically supplied in <main-chat-delta>; call `read_main_chat` when you need older main-chat context.\n" +
+			"- Call `control_main` only when the user asks to inspect, pause (optionally discarding side-chat queued tasks), clear the side-chat parent queue, or resume the main session.\n" +
+			"- Call `dispatch_task` to hand off work: pass `direct: true` only when the user explicitly asks to queue straight to the main chat; otherwise omit `direct` so the user can choose enqueue, steer, send now, or dismiss.\n" +
+			"- Call `send_to_session` to send a one-way peer letter to another visible top-level session.",
+	}}
+
+	if msgs, err := fetchSessionMessages(ctx, host, parentID); err == nil {
+		s.mu.Lock()
+		mark, ok := s.marks[side.ID]
+		if !ok {
+			mark = ReadMark{ParentID: parentID, LastSeq: -1}
+		}
+		s.mu.Unlock()
+
+		delta := extractMainDelta(msgs, mark, MaxDeltaChars)
+		s.mu.Lock()
+		s.marks[side.ID] = delta.NextMark
+		s.mu.Unlock()
+		// 水位持久化失败仅导致下轮重注同一段增量，绝不阻断推理。
+		_ = s.persistMarks(ctx, host)
+
+		if delta.HasDelta {
+			sections = append(sections, promptSection{
+				ID:   sectionDeltaID,
+				Text: "<main-chat-delta>\n" + delta.Text + "\n</main-chat-delta>",
+			})
+		}
+	}
+
+	raw, err := json.Marshal(modelContextPatch{
+		RemoveSections: []string{sectionIdentityID, sectionDeltaID},
+		AddSections:    sections,
+	})
+	if err != nil {
+		return pluginapi.HookInterceptResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "marshal sidechat model.context patch failed")
+	}
+	return pluginapi.HookInterceptResponse{Patch: raw}, nil
+}
+
+func (s *sideChatService) buildParentChangesPatch(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	parent sessionMeta,
+) (pluginapi.HookInterceptResponse, error) {
+	s.mu.Lock()
+	tabs := s.bindings.tabsForParent(parent.ID)
+	s.mu.Unlock()
+	if len(tabs) == 0 {
+		return pluginapi.HookInterceptResponse{}, nil
+	}
+
+	current := make(map[string]sideChangeState, len(tabs))
+	for _, tab := range tabs {
+		if tab.SideID == "" {
+			continue
+		}
+		msgs, err := fetchSessionMessages(ctx, host, tab.SideID)
+		if err != nil {
+			continue
+		}
+		current[tab.SideID] = collectSideFileChanges(msgs)
+	}
+
+	s.mu.Lock()
+	notice := s.changes.buildNotice(parent.ID, current)
+	s.mu.Unlock()
+	if notice == "" {
+		return pluginapi.HookInterceptResponse{}, nil
+	}
+
+	raw, err := json.Marshal(modelContextPatch{
+		RemoveSections: []string{sectionChangesID},
+		AddSections: []promptSection{{
+			ID:   sectionChangesID,
+			Text: notice,
+		}},
+	})
+	if err != nil {
+		return pluginapi.HookInterceptResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "marshal sidechat changes patch failed")
+	}
+	return pluginapi.HookInterceptResponse{Patch: raw}, nil
 }

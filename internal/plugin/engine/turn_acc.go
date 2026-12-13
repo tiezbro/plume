@@ -216,7 +216,7 @@ func (acc *TurnAcc) applyToolEventLocked(ctx context.Context, ev pluginapi.Engin
 	switch ev.Kind {
 	case "tool_use_start":
 		name := tc.name
-		subPost := engineSubagentPostFn(acc.deps.OnSubagentEvent, acc.sessionID, acc.turnID, ev.Kind, id, name, tc.input, "", false)
+		subPost := acc.subagentPostFn(ev.Kind, id, name, tc.input, "", false)
 		return combinePostFns(subPost, func() {
 			callIf2(acc.cb.OnToolUseStart, id, name)
 		})
@@ -231,14 +231,14 @@ func (acc *TurnAcc) applyToolEventLocked(ctx context.Context, ev pluginapi.Engin
 		}
 		call := tc.callBlock()
 		acc.fileObs.RecordToolStartIfNeeded(call)
-		subPost := engineSubagentPostFn(acc.deps.OnSubagentEvent, acc.sessionID, acc.turnID, ev.Kind, id, tc.name, tc.input, "", false)
+		subPost := acc.subagentPostFn(ev.Kind, id, tc.name, tc.input, "", false)
 		return combinePostFns(subPost, func() {
 			callIf(acc.cb.OnToolStart, call)
 		})
 	case "tool_output_delta":
 		if chunk := cmp.Or(ev.ToolOutput, ev.Text); chunk != "" {
 			tc.liveOutput.WriteString(chunk)
-			subPost := engineSubagentPostFn(acc.deps.OnSubagentEvent, acc.sessionID, acc.turnID, ev.Kind, id, tc.name, ev.ToolInput, chunk, false)
+			subPost := acc.subagentPostFn(ev.Kind, id, tc.name, ev.ToolInput, chunk, false)
 			return combinePostFns(subPost, func() { callIf2(acc.cb.OnToolOutputDelta, id, chunk) })
 		}
 	default: // "tool_done"
@@ -266,7 +266,7 @@ func (acc *TurnAcc) applyToolEventLocked(ctx context.Context, ev pluginapi.Engin
 			flushPost = acc.flushCompletedPendingStepsLocked(ctx)
 		}
 		call := tc.callBlock()
-		subPost := engineSubagentPostFn(acc.deps.OnSubagentEvent, acc.sessionID, acc.turnID, "tool_done", id, tc.name, tc.input, out, ev.IsError)
+		subPost := acc.subagentPostFn("tool_done", id, tc.name, tc.input, out, ev.IsError)
 		return combinePostFns(subPost, combinePostFns(flushPost, func() { callIf2(acc.cb.OnToolDone, call, tr) }))
 	}
 	return nil
@@ -322,8 +322,12 @@ func (acc *TurnAcc) Finalize(ctx context.Context, result agent.TurnResult, engRe
 	turnStartedAt, turnFirstWordAt := acc.turnStartedAt, acc.turnFirstWordAt
 	<-acc.sem
 
+	aborted := stopReason != session.StopReasonDone
+	if acc.deps.TaskSink != nil && strings.TrimSpace(acc.sessionID) != "" {
+		acc.deps.TaskSink.FinishEngineTurn(acc.sessionID, acc.turnID, aborted)
+	}
 	if acc.deps.OnFinishSubagents != nil {
-		acc.deps.OnFinishSubagents(acc.sessionID, acc.turnID, stopReason != session.StopReasonDone)
+		acc.deps.OnFinishSubagents(acc.sessionID, acc.turnID, aborted)
 	}
 	if fbStepPost != nil {
 		fbStepPost()

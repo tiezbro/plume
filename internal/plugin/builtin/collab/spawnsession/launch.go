@@ -1,362 +1,508 @@
-// launch.go 实现顶层派生会话创建、fork 历史复制、Git worktree 隔离与初始化脚本屏障及建议卡启动入口。
+// launch.go 实现经 host.Subsessions().Launch 原子派生会话（含防重启动与失败无污染回滚）、
+// 源会话元信息拉取以及挂起 offer 审批通道管理。
 package spawnsession
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
+	"time"
 
-	"plume/internal/core/agent/delivery"
-	"plume/internal/core/llm"
-	"plume/internal/core/session"
-	"plume/internal/core/workspace/gitutil"
-	wt "plume/internal/core/workspace/gitutil/worktree"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-// LaunchParams 描述创建并启动一个顶层派生会话的完整参数。
-type LaunchParams struct {
+var (
+	errProposalAlreadyStarted = errors.New("proposal has already started")
+	errProposalStarting       = errors.New("proposal is already starting")
+	errOfferExpired           = errors.New("offer expired")
+	errOfferDismissed         = errors.New("offer dismissed")
+)
+
+type launchRequestSpec struct {
 	OriginSessionID string
-	ToolCallID      string
+	OriginInfo      sessionMeta
 	ProposalID      string
+	ToolCallID      string
+	Initiation      InitiationKind
 	Title           string
 	Prompt          string
+	Background      string
+	Summary         string
 	Context         ContextMode
 	Name            string
 	UseWorktree     bool
 	Model           string
 	ThinkingEffort  string
 	ReportBack      bool
+	AutoArchive     bool
+	CallIn          string
 }
 
-// LaunchResult 返回已创建的顶层派生会话摘要与可选的隔离 worktree 元信息。
-type LaunchResult struct {
-	Session        session.Summary
-	WorktreePath   string
-	WorktreeBranch string
+type sessionMeta struct {
+	ID              string
+	Title           string
+	CWD             string
+	ProjectID       string
+	Status          string
+	Archived        bool
+	ParentSessionID string
+	Owner           string
+	Kind            string
+	IsTopLevel      *bool
+	ForkedFrom      string
+	CreatedAt       int64
+	UpdatedAt       int64
+	CanAutoSpawn    *bool
+	TurnCause       string
+	OriginID        string
+	ReportBack      bool
+	AutoArchive     bool
+	CallIn          string
+	SpawnName       string
 }
 
-// LaunchNewSession 校验来源顶层会话、短名规范与可选 Git worktree 隔离，创建新顶层会话（支持 fresh/fork）并启动首轮。
-func (s *Service) LaunchNewSession(ctx context.Context, params LaunchParams) (LaunchResult, error) {
-	if s == nil || s.host == nil || s.host.Store() == nil {
-		return LaunchResult{}, ErrHostUnavailable
+type spawnedFromWire struct {
+	SessionID   string `json:"sessionId,omitempty"`
+	ToolCallID  string `json:"toolCallId,omitempty"`
+	Name        string `json:"name,omitempty"`
+	ReportBack  bool   `json:"reportBack,omitempty"`
+	AutoArchive bool   `json:"autoArchive,omitempty"`
+	CallIn      string `json:"callIn,omitempty"`
+}
+
+func (m sessionMeta) isTopLevelAllowed() bool {
+	if strings.TrimSpace(m.ParentSessionID) != "" || strings.TrimSpace(m.Owner) != "" {
+		return false
 	}
-	store := s.host.Store()
-	origin, err := store.Get(ctx, strings.TrimSpace(params.OriginSessionID))
+	switch strings.ToLower(strings.TrimSpace(m.Kind)) {
+	case "child", "subsession", "subagent", "sidechat", "standalone":
+		return false
+	}
+	if m.IsTopLevel != nil && !*m.IsTopLevel {
+		return false
+	}
+	return true
+}
+
+func (s *spawnService) fetchSessionMeta(ctx context.Context, host *pluginsdk.Host, sessionID string) (sessionMeta, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return sessionMeta{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "sessionId is required")
+	}
+	if host == nil {
+		return sessionMeta{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+	rawReq, err := json.Marshal(map[string]string{"sessionId": sid})
 	if err != nil {
-		return LaunchResult{}, err
+		return sessionMeta{}, err
 	}
-	if origin.IsChild() || origin.IsSubsession() {
-		return LaunchResult{}, ErrTopLevelOnly
+	res, err := host.Capability(ctx, pluginapi.CapSessionsRead, "get", "", sid, rawReq)
+	if err != nil {
+		return sessionMeta{}, err
 	}
-	if origin.Archived {
-		return LaunchResult{}, session.ErrArchivedSender
+	var env struct {
+		Session struct {
+			ID              string           `json:"id"`
+			Title           string           `json:"title,omitempty"`
+			CWD             string           `json:"cwd,omitempty"`
+			ProjectID       string           `json:"projectId,omitempty"`
+			Status          string           `json:"status,omitempty"`
+			Archived        bool             `json:"archived,omitempty"`
+			ParentID        string           `json:"parentId,omitempty"`
+			ParentSessionID string           `json:"parentSessionId,omitempty"`
+			Owner           string           `json:"owner,omitempty"`
+			Kind            string           `json:"kind,omitempty"`
+			IsTopLevel      *bool            `json:"isTopLevel,omitempty"`
+			ForkedFrom      string           `json:"forkedFrom,omitempty"`
+			CreatedAt       int64            `json:"createdAt,omitempty"`
+			UpdatedAt       int64            `json:"updatedAt,omitempty"`
+			CanAutoSpawn    *bool            `json:"canAutoSpawn,omitempty"`
+			TurnCause       string           `json:"turnCause,omitempty"`
+			SpawnedFromMeta *spawnedFromWire `json:"spawnedFromMeta,omitempty"`
+			SpawnedFrom     *spawnedFromWire `json:"spawnedFrom,omitempty"`
+		} `json:"session"`
 	}
-	name := strings.TrimSpace(params.Name)
-	if name != "" && !session.IsValidSpawnName(name) {
-		return LaunchResult{}, fmt.Errorf("%w: %q", session.ErrBadSpawnName, name)
+	if err := json.Unmarshal(res.Data, &env); err != nil {
+		return sessionMeta{ID: sid}, nil
 	}
-	title := strings.TrimSpace(params.Title)
+	got := env.Session
+	meta := sessionMeta{
+		ID:              firstNonEmpty(got.ID, sid),
+		Title:           strings.TrimSpace(got.Title),
+		CWD:             strings.TrimSpace(got.CWD),
+		ProjectID:       strings.TrimSpace(got.ProjectID),
+		Status:          strings.TrimSpace(got.Status),
+		Archived:        got.Archived,
+		ParentSessionID: firstNonEmpty(got.ParentID, got.ParentSessionID),
+		Owner:           strings.TrimSpace(got.Owner),
+		Kind:            strings.TrimSpace(got.Kind),
+		IsTopLevel:      got.IsTopLevel,
+		ForkedFrom:      strings.TrimSpace(got.ForkedFrom),
+		CreatedAt:       got.CreatedAt,
+		UpdatedAt:       got.UpdatedAt,
+		CanAutoSpawn:    got.CanAutoSpawn,
+		TurnCause:       strings.TrimSpace(got.TurnCause),
+	}
+	sf := got.SpawnedFromMeta
+	if sf == nil {
+		sf = got.SpawnedFrom
+	}
+	if sf != nil {
+		meta.OriginID = strings.TrimSpace(sf.SessionID)
+		meta.SpawnName = strings.TrimSpace(sf.Name)
+		meta.ReportBack = sf.ReportBack
+		meta.AutoArchive = sf.AutoArchive
+		meta.CallIn = strings.TrimSpace(sf.CallIn)
+	}
+	return meta, nil
+}
+
+func (s *spawnService) checkCanAutoSpawn(sessionID string, meta sessionMeta) bool {
+	if meta.CanAutoSpawn != nil {
+		return *meta.CanAutoSpawn
+	}
+	if meta.TurnCause != "" {
+		raw, _ := json.Marshal(map[string]string{"cause": meta.TurnCause})
+		if parsed := parseTurnCauseFromPayload(raw); parsed != turnCauseUnknown {
+			return parsed == turnCauseHuman
+		}
+	}
+	s.mu.Lock()
+	cause := s.turnCauses[strings.TrimSpace(sessionID)]
+	s.mu.Unlock()
+	return cause != turnCauseNonHuman
+}
+
+func (s *spawnService) launchSpawnedSession(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	spec launchRequestSpec,
+) (pluginapi.SubsessionLaunchResponse, error) {
+	targetHost := s.resolveHost(host)
+	if targetHost == nil {
+		return pluginapi.SubsessionLaunchResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+
+	originID := strings.TrimSpace(spec.OriginSessionID)
+	if originID == "" {
+		return pluginapi.SubsessionLaunchResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "origin sessionId is required")
+	}
+	title := strings.TrimSpace(spec.Title)
 	if title == "" {
-		return LaunchResult{}, errors.New("spawnsession: title is required")
+		return pluginapi.SubsessionLaunchResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "title is required")
 	}
-	if name == "" {
-		name = DeriveSpawnName("", title)
+	name := DeriveSpawnName(spec.Name, title)
+	if name != "" && !IsValidSpawnName(name) {
+		return pluginapi.SubsessionLaunchResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("invalid spawn name %q", name))
 	}
 
-	targetCWD := origin.CWD
-	var wtPath, wtBranch string
-	wtHost, hasWTHost := s.host.(WorktreeLifecycleHost)
-	if params.UseWorktree && !hasWTHost {
-		_, subDir, _ := wt.ComputeRepoAndSubDir(ctx, origin.CWD)
-		wtTarget, wErr := s.nextWorktreeDir(origin, name)
-		if wErr != nil {
-			return LaunchResult{}, wErr
+	guardKey := firstNonEmpty(spec.ProposalID, spec.ToolCallID)
+	if guardKey != "" {
+		s.mu.Lock()
+		if existing := firstNonEmpty(s.startedByProposal[spec.ProposalID], s.startedByProposal[spec.ToolCallID]); existing != "" {
+			s.mu.Unlock()
+			return pluginapi.SubsessionLaunchResponse{SessionID: existing}, errProposalAlreadyStarted
 		}
-		wtInfo, wErr := gitutil.AddWorktree(ctx, origin.CWD, "", wtTarget)
-		if wErr != nil {
-			return LaunchResult{}, wErr
+		if s.startingProposals[guardKey] {
+			s.mu.Unlock()
+			return pluginapi.SubsessionLaunchResponse{}, errProposalStarting
 		}
-		wtPath, wtBranch = wtInfo.Path, wtInfo.Branch
-		targetCWD = wt.MapSubDir(wtInfo.Path, subDir)
+		s.startingProposals[guardKey] = true
+		s.mu.Unlock()
+
+		defer func() {
+			s.mu.Lock()
+			delete(s.startingProposals, guardKey)
+			s.mu.Unlock()
+		}()
 	}
-	createdID := ""
-	cleanupWorktree := func() {
-		bg := context.WithoutCancel(ctx)
-		if hasWTHost && createdID != "" && wtPath != "" {
-			_ = wtHost.RemoveSessionWorktree(bg, createdID)
-			return
-		}
-		if wtPath != "" && origin.CWD != "" {
-			_ = gitutil.RemoveWorktree(bg, origin.CWD, wtPath, true)
-			if wtBranch != "" {
-				_ = gitutil.DeleteWorktreeBranch(bg, origin.CWD, wtBranch)
-			}
+
+	originMeta := spec.OriginInfo
+	if originMeta.ID == "" {
+		if fetched, err := s.fetchSessionMeta(ctx, targetHost, originID); err == nil {
+			originMeta = fetched
 		}
 	}
 
-	// 对齐 Electron index.ts:158-159：仅在卡片显式选了模型或思考档位时写入，否则留空走全局/项目默认，不继承父会话覆盖。
-	model := strings.TrimSpace(params.Model)
-	effort := strings.TrimSpace(params.ThinkingEffort)
-	forkedFrom := ""
-	if params.Context == ContextFork {
-		forkedFrom = origin.ID
+	forkFrom := ""
+	if spec.Context == ContextFork {
+		forkFrom = originID
 	}
-	toolCallID := strings.TrimSpace(params.ToolCallID)
-	created, err := store.CreateWithOptions(ctx, session.CreateOptions{
-		ProjectID: origin.ProjectID,
-		CWD:       targetCWD,
-		SpawnedFrom: &session.SpawnedFromInfo{
-			SessionID:  origin.ID,
-			ToolCallID: toolCallID,
-			Name:       name,
-			ReportBack: params.ReportBack,
-		},
-		ForkedFrom:                 forkedFrom,
-		Title:                      title,
-		TitleEdited:                true,
-		Model:                      model,
-		ThinkingEffort:             effort,
-		AllowReportWithoutToolCall: toolCallID == "",
-	})
+	promptText := strings.TrimSpace(spec.Prompt)
+	model := strings.TrimSpace(spec.Model)
+	effort := strings.TrimSpace(spec.ThinkingEffort)
+
+	launchReq := pluginapi.SubsessionLaunchRequest{
+		ParentSessionID:   originID,
+		ProjectID:         originMeta.ProjectID,
+		CWD:               originMeta.CWD,
+		Owner:             s.identity.ID,
+		Kind:              "spawn",
+		Title:             title,
+		Name:              name,
+		Prompt:            promptText,
+		StartTurn:         promptText != "",
+		Model:             model,
+		ThinkingEffort:    effort,
+		PinModel:          model != "",
+		ForkFromSessionID: forkFrom,
+		UseWorktree:       spec.UseWorktree,
+		RunWorktreeInit:   spec.UseWorktree,
+		ReportBack:        spec.ReportBack,
+		AutoArchive:       spec.AutoArchive,
+		OriginLabel:       firstNonEmpty(originMeta.Title, originID),
+		CallIn:            strings.TrimSpace(spec.CallIn),
+		ToolCallID:        firstNonEmpty(spec.ToolCallID, spec.ProposalID),
+		Description:       strings.TrimSpace(spec.Summary),
+	}
+
+	// 因为 Launch 可能执行建会话、Fork 历史与初始化 Git worktree，必须在释放全部内存锁后发起原子调用；
+	// 若宿主返回失败则不修改提案已启动状态、不写入 SpawnLink，仅记录回显错误并保持可重试。
+	resp, err := scopedRun(targetHost, originID).Subsessions().Launch(ctx, launchReq)
 	if err != nil {
-		cleanupWorktree()
-		return LaunchResult{}, err
+		s.recordProposalLaunchFailure(ctx, targetHost, spec.ProposalID, spec.ToolCallID, err.Error())
+		return pluginapi.SubsessionLaunchResponse{}, err
 	}
-	createdID = created.ID
-	if params.UseWorktree && hasWTHost {
-		mappedCWD, rootDir, branchName, wErr := wtHost.CreateSessionWorktree(ctx, created.ID, origin.ProjectID, origin.CWD)
-		if wErr != nil {
-			_ = store.Delete(context.WithoutCancel(ctx), created.ID)
-			return LaunchResult{}, wErr
-		}
-		wtPath, wtBranch = rootDir, branchName
-		if mappedCWD != "" {
-			targetCWD = mappedCWD
-			if origin.ProjectID != "" {
-				if moved, mErr := store.MoveToProject(ctx, created.ID, origin.ProjectID, mappedCWD); mErr == nil {
-					created = moved
-				}
-			}
-			created.CWD = mappedCWD
-		}
+	if strings.TrimSpace(resp.SessionID) == "" {
+		emptyErr := pluginapi.NewError(pluginapi.CodeInvalidResult, "sessions.subsession launch returned empty sessionId")
+		s.recordProposalLaunchFailure(ctx, targetHost, spec.ProposalID, spec.ToolCallID, emptyErr.Error())
+		return pluginapi.SubsessionLaunchResponse{}, emptyErr
 	}
 
-	if params.Context == ContextFork {
-		if err := copyForkRecords(ctx, store, origin.ID, created.ID, toolCallID); err != nil {
-			_ = store.Delete(context.WithoutCancel(ctx), created.ID)
-			cleanupWorktree()
-			return LaunchResult{}, err
-		}
-	}
-	if params.UseWorktree {
-		if err := s.host.RunWorktreeInit(ctx, created.ID, origin.ProjectID, origin.CWD, wtPath); err != nil {
-			_ = store.Delete(context.WithoutCancel(ctx), created.ID)
-			cleanupWorktree()
-			return LaunchResult{}, err
-		}
-	}
+	nowMs := s.now().UnixMilli()
+	childID := strings.TrimSpace(resp.SessionID)
+	finalTitle := firstNonEmpty(resp.Title, title)
+	finalName := firstNonEmpty(resp.Name, name)
 
-	if tc := s.host.TurnCauses(); tc != nil {
-		tc.SetCause(created.ID, delivery.TurnCause{By: delivery.CauseLaunch, SourceID: origin.ID, PluginID: PluginID})
-	}
-	if sr := s.host.SpawnedReports(); sr != nil && params.ReportBack {
-		sr.RegisterSibling(origin.ID, created.ID, spawnedSessionLabel(created))
-	}
-	if promptText := strings.TrimSpace(params.Prompt); promptText != "" {
-		if err := s.host.StartSessionTurn(ctx, created, promptText, model, effort); err != nil {
-			if sr := s.host.SpawnedReports(); sr != nil {
-				sr.ForgetSession(created.ID)
-			}
-			_ = store.Delete(context.WithoutCancel(ctx), created.ID)
-			cleanupWorktree()
-			return LaunchResult{}, err
-		}
-	}
-
-	s.recordStartedProposal(toolCallID, params.ProposalID, created.ID)
-	s.host.OnStateChanged()
-	return LaunchResult{Session: created, WorktreePath: wtPath, WorktreeBranch: wtBranch}, nil
-}
-
-// StartProposal 响应用户点击建议卡「开始」按钮，强校验必须处于 ProposalPending（严禁开启 inherited 等不可启动态）。
-func (s *Service) StartProposal(ctx context.Context, originSessionID string, prop Proposal, model, effort string, useWorktree bool) (LaunchResult, error) {
-	if !prop.CanStart() {
-		return LaunchResult{}, fmt.Errorf("%w: status=%s", ErrProposalNotStartable, prop.Status)
-	}
-	var promptText string
-	if prop.Context == ContextFork {
-		promptText = firstNonEmpty(prop.Prompt, prop.Summary, prop.Title)
-	} else if strings.TrimSpace(prop.Background) != "" && strings.TrimSpace(prop.Prompt) != "" {
-		promptText = FreshMessage(prop.Background, prop.Prompt)
-	} else {
-		promptText = firstNonEmpty(prop.Prompt, prop.Background, prop.Summary, prop.Title)
-	}
-	return s.LaunchNewSession(ctx, LaunchParams{
-		OriginSessionID: originSessionID,
-		ToolCallID:      prop.ToolCallID,
-		ProposalID:      prop.ID,
-		Title:           prop.Title,
-		Prompt:          promptText,
-		Context:         prop.Context,
-		Name:            prop.Name,
-		UseWorktree:     useWorktree,
-		Model:           model,
+	link := SpawnLink{
+		ChildSessionID:  childID,
+		OriginSessionID: originID,
+		CallIn:          strings.TrimSpace(spec.CallIn),
+		ProposalID:      strings.TrimSpace(spec.ProposalID),
+		ToolCallID:      strings.TrimSpace(spec.ToolCallID),
+		Name:            finalName,
+		Title:           finalTitle,
+		ReportBack:      spec.ReportBack,
+		AutoArchive:     spec.AutoArchive,
+		UseWorktree:     spec.UseWorktree || strings.TrimSpace(resp.WorktreePath) != "",
+		WorktreePath:    strings.TrimSpace(resp.WorktreePath),
+		WorktreeBranch:  strings.TrimSpace(resp.WorktreeBranch),
+		Model:           firstNonEmpty(resp.Model, model),
 		ThinkingEffort:  effort,
-		ReportBack:      true,
-	})
+		CreatedAt:       nowMs,
+		Status:          "running",
+	}
+
+	s.mu.Lock()
+	s.links[childID] = link
+	if spec.ProposalID != "" {
+		s.startedByProposal[spec.ProposalID] = childID
+	}
+	if spec.ToolCallID != "" {
+		s.startedByProposal[spec.ToolCallID] = childID
+	}
+	for _, key := range []string{spec.ProposalID, spec.ToolCallID} {
+		k := strings.TrimSpace(key)
+		if k == "" {
+			continue
+		}
+		if prop, exists := s.proposals[k]; exists {
+			prop.Status = ProposalStarted
+			prop.StartedSessionID = childID
+			prop.WorktreePath = link.WorktreePath
+			prop.WorktreeBranch = link.WorktreeBranch
+			prop.Model = link.Model
+			prop.ThinkingEffort = link.ThinkingEffort
+			prop.UseWorktree = link.UseWorktree
+			prop.LastError = ""
+			s.proposals[k] = prop
+			if prop.ID != "" && prop.ID != k {
+				s.proposals[prop.ID] = prop
+			}
+			if prop.ToolCallID != "" && prop.ToolCallID != k {
+				s.proposals[prop.ToolCallID] = prop
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	_ = s.persistState(ctx, targetHost)
+	s.refreshSessionSurfaces(ctx, targetHost, originID)
+	s.refreshSessionSurfaces(ctx, targetHost, childID)
+	s.refreshProposalMountedCards(ctx, targetHost, spec.ProposalID, spec.ToolCallID)
+	_ = s.publishSettings(ctx, targetHost)
+	return resp, nil
 }
 
-// StartedSessionForProposal 返回内存中记录的建议卡已开启新会话 ID。
-func (s *Service) StartedSessionForProposal(idOrCallID string) string {
-	if s == nil || strings.TrimSpace(idOrCallID) == "" {
-		return ""
+func (s *spawnService) recordProposalLaunchFailure(ctx context.Context, host *pluginsdk.Host, proposalID, toolCallID, errMsg string) {
+	msg := strings.TrimSpace(errMsg)
+	if msg == "" {
+		return
+	}
+	changed := false
+	s.mu.Lock()
+	for _, key := range []string{proposalID, toolCallID} {
+		k := strings.TrimSpace(key)
+		if k == "" {
+			continue
+		}
+		if prop, ok := s.proposals[k]; ok && prop.Status == ProposalPending {
+			prop.LastError = msg
+			s.proposals[k] = prop
+			if prop.ID != "" && prop.ID != k {
+				s.proposals[prop.ID] = prop
+			}
+			changed = true
+		}
+	}
+	s.mu.Unlock()
+	if changed {
+		s.refreshProposalMountedCards(ctx, host, proposalID, toolCallID)
+	}
+}
+
+func (s *spawnService) awaitOffer(ctx context.Context, host *pluginsdk.Host, offer PendingOffer) (OfferDecision, error) {
+	if offer.ID == "" {
+		offer.ID = newShortID("offer")
+	}
+	if offer.CreatedAt == 0 {
+		offer.CreatedAt = s.now().UnixMilli()
+	}
+
+	s.mu.Lock()
+	if offer.ExpiresAt == 0 && s.offerTimeout > 0 {
+		offer.ExpiresAt = offer.CreatedAt + s.offerTimeout.Milliseconds()
+	}
+	waiter := &offerWaiter{
+		offer:  offer,
+		respCh: make(chan OfferDecision, 1),
+	}
+	if prevID := s.sessionOfferID[offer.SessionID]; prevID != "" {
+		if prev := s.pendingOffers[prevID]; prev != nil && !prev.done {
+			prev.done = true
+			select {
+			case prev.respCh <- OfferDecision{Action: OfferDecline}:
+			default:
+			}
+		}
+		delete(s.pendingOffers, prevID)
+	}
+	s.pendingOffers[offer.ID] = waiter
+	s.sessionOfferID[offer.SessionID] = offer.ID
+	s.mu.Unlock()
+
+	_ = s.publishComposerAbove(ctx, host, offer.SessionID)
+	s.refreshOfferMountedCards(ctx, host, offer.ID, offer.SessionID)
+	if s.onOfferPending != nil {
+		s.onOfferPending(offer)
+	}
+
+	defer func() {
+		s.mu.Lock()
+		if cur := s.pendingOffers[offer.ID]; cur == waiter {
+			delete(s.pendingOffers, offer.ID)
+		}
+		if s.sessionOfferID[offer.SessionID] == offer.ID {
+			delete(s.sessionOfferID, offer.SessionID)
+		}
+		s.mu.Unlock()
+		_ = s.publishComposerAbove(context.WithoutCancel(ctx), host, offer.SessionID)
+		s.refreshOfferMountedCards(context.WithoutCancel(ctx), host, offer.ID, offer.SessionID)
+	}()
+
+	var timerCh <-chan time.Time
+	if offer.ExpiresAt > 0 {
+		rem := time.Duration(offer.ExpiresAt-s.now().UnixMilli()) * time.Millisecond
+		if rem <= 0 {
+			return OfferDecision{Action: OfferDecline}, errOfferExpired
+		}
+		tm := time.NewTimer(rem)
+		defer tm.Stop()
+		timerCh = tm.C
+	}
+
+	select {
+	case dec := <-waiter.respCh:
+		if dec.Action == OfferDismiss {
+			return OfferDecision{Action: OfferDecline}, errOfferDismissed
+		}
+		return dec, nil
+	case <-timerCh:
+		return OfferDecision{Action: OfferDecline}, errOfferExpired
+	case <-ctx.Done():
+		return OfferDecision{Action: OfferDecline}, ctx.Err()
+	}
+}
+
+func (s *spawnService) resolveOffer(offerID string, dec OfferDecision) (PendingOffer, bool) {
+	id := strings.TrimSpace(offerID)
+	if id == "" {
+		return PendingOffer{}, false
+	}
+	s.mu.Lock()
+	w := s.pendingOffers[id]
+	if w == nil || w.done {
+		s.mu.Unlock()
+		return PendingOffer{}, false
+	}
+	w.done = true
+	offer := w.offer
+	delete(s.pendingOffers, id)
+	if s.sessionOfferID[offer.SessionID] == id {
+		delete(s.sessionOfferID, offer.SessionID)
+	}
+	s.mu.Unlock()
+
+	select {
+	case w.respCh <- dec:
+	default:
+	}
+	return offer, true
+}
+
+func (s *spawnService) pendingOfferForSession(sessionID string) (PendingOffer, bool) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return PendingOffer{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.startedByProposal[strings.TrimSpace(idOrCallID)]
+	oid := s.sessionOfferID[sid]
+	if oid == "" {
+		return PendingOffer{}, false
+	}
+	w := s.pendingOffers[oid]
+	if w == nil || w.done {
+		return PendingOffer{}, false
+	}
+	return w.offer, true
 }
 
-func (s *Service) recordStartedProposal(toolCallID, proposalID, spawnedID string) {
-	s.mu.Lock()
-	if toolCallID != "" {
-		s.startedByProposal[toolCallID] = spawnedID
+func (s *spawnService) cancelOffersForSession(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
 	}
-	if proposalID != "" {
-		s.startedByProposal[proposalID] = spawnedID
+	s.mu.Lock()
+	oid := s.sessionOfferID[sid]
+	var w *offerWaiter
+	if oid != "" {
+		w = s.pendingOffers[oid]
+		delete(s.pendingOffers, oid)
+		delete(s.sessionOfferID, sid)
+		if w != nil {
+			w.done = true
+		}
 	}
 	s.mu.Unlock()
-}
 
-func (s *Service) nextWorktreeDir(origin session.Summary, name string) (string, error) {
-	base := ""
-	if s.host != nil {
-		base = strings.TrimSpace(s.host.WorktreeRootDir(origin))
-	}
-	if base == "" {
-		base = filepath.Join(os.TempDir(), "plume-worktrees")
-	}
-	prefix := "wt"
-	if name != "" {
-		prefix = name
-	}
-	return filepath.Join(base, prefix+"-"+newShortID("")), nil
-}
-
-func copyForkRecords(ctx context.Context, store *session.Store, originID, dstID, excludeToolCallID string) error {
-	recs, err := store.Records(ctx, originID)
-	if err != nil {
-		return err
-	}
-	limit := len(recs)
-	if excludeToolCallID != "" {
-		for i, r := range recs {
-			if messageHasToolUseID(r.Message, excludeToolCallID) {
-				limit = i
-				break
-			}
+	if w != nil {
+		select {
+		case w.respCh <- OfferDecision{Action: OfferDismiss}:
+		default:
 		}
 	}
-	for limit > 0 && hasUnmatchedToolUse(recs[:limit]) {
-		limit--
-	}
-	for _, rec := range recs[:limit] {
-		cp := rec
-		cp.Seq = 0
-		if _, err := store.AppendRecord(ctx, dstID, cp); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func messageHasToolUseID(m llm.Message, callID string) bool {
-	for _, p := range m.Content {
-		if p.Type == "tool_use" && p.ID == callID {
-			return true
-		}
-	}
-	return false
-}
-
-func hasUnmatchedToolUse(recs []session.Record) bool {
-	if len(recs) == 0 {
-		return false
-	}
-	last := recs[len(recs)-1].Message
-	if last.Role != llm.RoleAssistant {
-		return false
-	}
-	for _, p := range last.Content {
-		if p.Type == "tool_use" {
-			return true
-		}
-	}
-	return false
-}
-
-func sessionHasToolCall(ctx context.Context, store *session.Store, sessionID, toolCallID string) bool {
-	recs, err := store.Records(ctx, sessionID)
-	if err != nil {
-		return false
-	}
-	for _, r := range recs {
-		if messageHasToolUseID(r.Message, toolCallID) {
-			return true
-		}
-	}
-	return false
-}
-
-func extractLastAssistantReply(recs []session.Record) string {
-	for i := len(recs) - 1; i >= 0; i-- {
-		if recs[i].Message.Role == llm.RoleAssistant {
-			if text := strings.TrimSpace(recs[i].Message.Text()); text != "" {
-				return text
-			}
-		}
-	}
-	return ""
-}
-
-func countAssistantMessages(recs []session.Record) int {
-	n := 0
-	for _, r := range recs {
-		if r.Message.Role == llm.RoleAssistant && strings.TrimSpace(r.Message.Text()) != "" {
-			n++
-		}
-	}
-	return n
-}
-
-func normalizeStopReason(outcome string) string {
-	switch strings.ToLower(strings.TrimSpace(outcome)) {
-	case "", "completed", "done":
-		return "done"
-	case "cancelled", "canceled", "aborted", "interrupted", "stopped":
-		return "cancelled"
-	default:
-		return strings.ToLower(strings.TrimSpace(outcome))
-	}
-}
-
-func spawnedSessionLabel(sum session.Summary) string {
-	if sum.SpawnedFromMeta != nil && strings.TrimSpace(sum.SpawnedFromMeta.Name) != "" {
-		return strings.TrimSpace(sum.SpawnedFromMeta.Name)
-	}
-	return firstNonEmpty(sum.Title, sum.ID)
-}
-
-func newShortID(prefix string) string {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	hexID := hex.EncodeToString(b[:])
-	if prefix == "" {
-		return hexID
-	}
-	return prefix + "-" + hexID
 }

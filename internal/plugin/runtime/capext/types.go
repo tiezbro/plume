@@ -444,6 +444,10 @@ type Deps struct {
 	DataDir                 string
 	WorktreeOps             WorktreeOps
 	ScheduledOps            ScheduledTaskOps
+	TaskLedger              *delivery.TaskLedger
+	SpawnedReports          *delivery.SpawnedReportTracker
+	CollabSubsessionOps     CollabSubsessionOps
+	ParentQueueOps          ParentQueueOps
 }
 
 // RegisterAll 将 SessionAccess、同伴会话互通、Steward 代管、engine.list 及模型/媒体/资源/Git/变更/回收站全部能力处理器注册到 capimpl.Router。

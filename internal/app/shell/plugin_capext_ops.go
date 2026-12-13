@@ -90,6 +90,8 @@ func (h *capextBackendHost) buildCapextDeps() capext.Deps {
 		deps.LetterLedger = h.rt.Collab.Ledger()
 		deps.CauseTracker = h.rt.Collab.Causes()
 		deps.PeerPacer = h.rt.Collab.PeerPacer
+		deps.TaskLedger = h.rt.Collab.Tasks()
+		deps.SpawnedReports = h.rt.Collab.SpawnedReports()
 	}
 	if h.rt != nil && h.rt.Agent != nil {
 		deps.Resources = h.rt.Agent.ResourceRouter()
@@ -190,6 +192,10 @@ func (h *capextBackendHost) CancelWakeup(_ context.Context, sid, wid string) err
 
 // bindPluginExtendedCapabilities 在纯后端能力宿主之上叠加会话控制、代管、模型补全、桌面抓屏、废纸篓与 AgentRegistry 模型/强刷 UI 桥接。
 func (a *app) bindPluginExtendedCapabilities(pluginRT *pluginruntime.Runtime, store *session.Store) {
+	a.bindPluginExtendedCapabilitiesWithRoleStore(pluginRT, store, nil)
+}
+
+func (a *app) bindPluginExtendedCapabilitiesWithRoleStore(pluginRT *pluginruntime.Runtime, store *session.Store, roleStore *collabRolePolicyStore) {
 	if a == nil || a.RT == nil || pluginRT == nil {
 		return
 	}
@@ -214,7 +220,7 @@ func (a *app) bindPluginExtendedCapabilities(pluginRT *pluginruntime.Runtime, st
 			return out
 		})
 	}
-	pluginRT.BindExtendedCapabilities(a.buildCapextDeps(store))
+	pluginRT.BindExtendedCapabilities(a.buildCapextDepsWithRoleStore(store, roleStore))
 	bh := newCapextBackendHost(a.RT, store, a.DataDir, a.ProviderRegistry)
 	uiHost := &capextHost{app: a, rt: a.RT, store: store, dataDir: a.DataDir}
 	hs := bh.hostServices()
@@ -251,6 +257,10 @@ func (a *app) bindPluginExtendedCapabilities(pluginRT *pluginruntime.Runtime, st
 }
 
 func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
+	return a.buildCapextDepsWithRoleStore(store, nil)
+}
+
+func (a *app) buildCapextDepsWithRoleStore(store *session.Store, roleStore *collabRolePolicyStore) capext.Deps {
 	bh := newCapextBackendHost(a.RT, store, a.DataDir, a.ProviderRegistry)
 	h := &capextHost{app: a, rt: a.RT, store: bh.store, dataDir: bh.dataDir}
 	deps := bh.buildCapextDeps()
@@ -261,6 +271,7 @@ func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
 	deps.ChangesOps = h
 	deps.DesktopOps = a.screenHost
 	a.bindCollabWorktreeCapextDeps(&deps, bh.store)
+	a.bindCollabSubsessionCapextDeps(&deps, bh.store, roleStore)
 	deps.TrashFn = func(_ context.Context, path string) error {
 		return mygo.Shell.TrashItem(path)
 	}
@@ -623,11 +634,14 @@ func (b *externalCommandMentionBridge) executeExternalCommand(sessionID, fullNam
 		rt.Dispatch(func() {
 			if err != nil {
 				b.app.PushToast(ui.Toast{Title: fmt.Sprintf("%s: %v", fullName, err), Type: "error"})
-			} else if p := strings.TrimSpace(resp.Prompt); p != "" {
+				return
+			}
+			if p := strings.TrimSpace(resp.Prompt); p != "" {
 				b.app.sessions.ApplyComposerDraft(sid, p, false, nil)
 			}
-			if err == nil && strings.TrimSpace(resp.Output) != "" {
-				b.app.PushToast(ui.Toast{Title: strings.TrimSpace(resp.Output), Type: "info"})
+			b.app.applyExternalCommandData(b.listCommands(), fullName, resp.Data)
+			if out := strings.TrimSpace(resp.Output); out != "" {
+				b.app.PushToast(ui.Toast{Title: out, Type: "info"})
 			}
 		})
 	})

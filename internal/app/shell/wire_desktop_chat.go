@@ -2,11 +2,17 @@
 package shell
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	chatfilelink "plume/internal/app/chat/filelink"
@@ -31,9 +37,14 @@ import (
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
+	"plume/internal/app/state/prefs"
 	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
+	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
+	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
 	"plume/internal/plugin/runtime/extproviders"
 )
 
@@ -207,16 +218,13 @@ func (a *app) wireChatHosts() {
 			}
 		},
 		SyncVisiblePluginCards: a.syncVisiblePluginCards,
+		TaskProjection:         a.newCollabTaskProjection(),
+		OnOpenTask:             a.openSubagentTask,
+		OnStopTask:             a.stopSubagentTask,
 	}
 	a.sessions.ChatComposer = &a.chat.composer
 	a.turns.ChatComposer = &a.chat.composer
 	a.turns.TurnHost = &a.turnHost
-	shellbuiltin.BindNativeSubagentMetaResolver(func() *extproviders.AgentRegistry {
-		if rt := a.pluginRT.Load(); rt != nil {
-			return rt.AgentRegistry()
-		}
-		return nil
-	})
 }
 
 func (a *app) buildComposerHost(
@@ -411,4 +419,227 @@ func (a *app) syncVisiblePluginCards(paneID, sessionID string, visible chattrans
 			a.pluginUIMgr.MarkCardVisible(oldID, false)
 		}
 	}
+}
+
+func isSubagentCapsuleRecord(rec delivery.TaskRecord) bool {
+	return rec.Origin == "" || rec.Origin == delivery.TaskOriginLocal || rec.Origin == delivery.TaskOriginProviderNative
+}
+
+// ledgerTaskProjectionAdapter 将宿主 TaskLedger 以零写入、窄只读契约投影给对话流 120fps 任务状态胶囊。
+type ledgerTaskProjectionAdapter struct{ rt *state.Runtime }
+
+var _ chattranscript.TaskProjectionProvider = (*ledgerTaskProjectionAdapter)(nil)
+
+func (a *app) newCollabTaskProjection() chattranscript.TaskProjectionProvider {
+	if a == nil {
+		return nil
+	}
+	return &ledgerTaskProjectionAdapter{rt: a.RT}
+}
+
+func (p *ledgerTaskProjectionAdapter) ledger() *delivery.TaskLedger {
+	if p == nil || p.rt == nil || p.rt.Collab == nil {
+		return nil
+	}
+	return p.rt.Collab.Tasks()
+}
+
+func (p *ledgerTaskProjectionAdapter) Version(parentID string) uint64 {
+	return p.ledger().ParentVersion(parentID)
+}
+
+func (p *ledgerTaskProjectionAdapter) ListTasks(parentID string) []chattranscript.TaskCapsuleItem {
+	records := p.ledger().ListForParent(parentID)
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]chattranscript.TaskCapsuleItem, 0, len(records))
+	for _, rec := range records {
+		if !isSubagentCapsuleRecord(rec) {
+			continue
+		}
+		origin := ""
+		if rec.IsProviderNative() {
+			origin = chattranscript.TaskCapsuleOriginProviderNative
+		}
+		out = append(out, chattranscript.TaskCapsuleItem{
+			ID: rec.ID, ParentID: rec.ParentSessionID, ChildSessionID: rec.ChildSessionID,
+			ToolCallID: rec.ToolCallID, Origin: origin, Provider: rec.Provider,
+			Agent: rec.Agent, Description: rec.Description, State: chattranscript.TaskCapsuleState(rec.State),
+			Error: rec.Error, CurrentActivity: rec.CurrentActivity, ToolCallCount: rec.ToolCallCount,
+			CanStop:   !rec.IsProviderNative() && rec.State.IsActive(),
+			CreatedAt: rec.CreatedAt, StartedAt: rec.StartedAt, UpdatedAt: rec.UpdatedAt, FinishedAt: rec.FinishedAt,
+		})
+	}
+	return out
+}
+
+func (p *ledgerTaskProjectionAdapter) Subscribe(fn func(parentID string)) func() {
+	if l := p.ledger(); l != nil {
+		return l.Subscribe(fn)
+	}
+	return func() {}
+}
+
+func (a *app) invokeCollabUIRPCAsync(pluginID, surfaceID, sessionID, method string, args map[string]any) {
+	pluginRT := a.pluginRT.Load()
+	if pluginRT == nil {
+		return
+	}
+	argsRaw, _ := json.Marshal(args)
+	a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, _ *state.Runtime) {
+		_, err := pluginRT.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+			SurfaceID: surfaceID, SessionID: sessionID, Method: method, Args: argsRaw,
+		})
+		logCollabErr(method, sessionID, err)
+	})
+}
+
+// applyExternalCommandData 在外部纯契约斜杠命令返回 panelSlotId 载荷时自动唤起对应右侧插件面板（如 /btw、/side）。
+func (a *app) applyExternalCommandData(entries []extproviders.CommandEntry, fullName string, raw json.RawMessage) {
+	if a == nil || len(raw) == 0 {
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return
+	}
+	slotID, _ := payload["panelSlotId"].(string)
+	if slotID = strings.TrimSpace(slotID); slotID == "" {
+		return
+	}
+	pluginID, clean := "", strings.TrimLeft(strings.TrimSpace(fullName), "/$")
+	for _, e := range entries {
+		if strings.EqualFold(e.FullName(), strings.TrimSpace(fullName)) || strings.EqualFold(e.Name, clean) {
+			pluginID = e.PluginID
+			break
+		}
+	}
+	if pluginID == "" {
+		return
+	}
+	if a.handleCollabSubsessionOpenPanelAction(pluginID, slotID, payload, map[string]any{}) {
+		return
+	}
+	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, a.resolveHostPanelKind(pluginID, slotID))
+}
+
+func (a *app) handleCollabSubsessionOpenPanelAction(pluginID, panelTarget string, payload, res map[string]any) bool {
+	if !strings.EqualFold(strings.TrimSpace(pluginID), collabsubagents.PluginID) ||
+		(panelTarget != collabsubagents.PanelSlotID && panelTarget != prefs.CanonicalPanelKindSubagents) {
+		return false
+	}
+	tid, _ := payload["taskId"].(string)
+	if tid = cmp.Or(strings.TrimSpace(tid), strings.TrimSpace(fmt.Sprint(payload["id"]))); tid == "" || tid == "<nil>" {
+		return false
+	}
+	pid, _ := payload["parentSessionId"].(string)
+	if pid == "" {
+		pid, _ = payload["sessionId"].(string)
+	}
+	a.openSubagentTask(pid, tid)
+	res["panel"], res["taskId"] = prefs.CanonicalPanelKindSubagents, tid
+	return true
+}
+
+// openSubagentTask 打开/聚焦右侧子智能体纯契约面板并异步经 UI RPC 定位选中指定任务（兼容 TaskID/SessionID/ToolCallID/Role）。
+func (a *app) openSubagentTask(sessionID, taskID string) {
+	if a == nil || !a.isCollabPluginEnabled(collabsubagents.PluginID) {
+		return
+	}
+	sid, tid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.ActiveSessionID())), strings.TrimSpace(taskID)
+	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
+	if tid != "" {
+		a.invokeCollabUIRPCAsync(collabsubagents.PluginID, prefs.CanonicalPanelKindSubagents, sid, collabsubagents.RPCSelectTask, map[string]any{
+			"parentSessionId": sid, "taskId": tid, "sessionId": tid, "childSessionId": tid,
+			"toolCallId": tid, "role": tid, "openPanel": false,
+		})
+	}
+}
+
+// stopSubagentTask 经纯契约插件 UI RPC 取消指定子任务；插件运行时不可用时直接收敛宿主任务账本并停跑子会话。
+func (a *app) stopSubagentTask(sessionID, taskID string) {
+	tid := strings.TrimSpace(taskID)
+	if a == nil || tid == "" {
+		return
+	}
+	sid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.ActiveSessionID()))
+	if a.pluginRT.Load() != nil {
+		a.invokeCollabUIRPCAsync(collabsubagents.PluginID, prefs.CanonicalPanelKindSubagents, sid, collabsubagents.RPCStopTask, map[string]any{
+			"parentSessionId": sid, "taskId": tid,
+		})
+		return
+	}
+	if a.RT != nil && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil {
+		if rec, cancelled := a.RT.Collab.Tasks().Cancel(tid, delivery.TaskStopAborted); cancelled && rec.ChildSessionID != "" && a.turns != nil {
+			a.turns.StopSession(rec.ChildSessionID)
+		}
+	}
+}
+
+// openSideChatSession 打开/聚焦侧边聊天纯契约面板并异步经 UI RPC 选中目标侧边子会话标签。
+func (a *app) openSideChatSession(parentID, sideID string) {
+	if a == nil || !a.isCollabPluginEnabled(collabsidechat.PluginID) {
+		return
+	}
+	pid := cmp.Or(strings.TrimSpace(parentID), strings.TrimSpace(a.ActiveSessionID()))
+	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSideChat))
+	a.invokeCollabUIRPCAsync(collabsidechat.PluginID, prefs.CanonicalPanelKindSideChat, pid, "sidechat.open_session", map[string]any{
+		"parentSessionId": pid, "sideSessionId": strings.TrimSpace(sideID),
+	})
+}
+
+// sideChatDefaultModel 返回侧边聊天插件默认模型与启用状态（纯本地偏好读取，零阻塞主线程）。
+func (a *app) sideChatDefaultModel() (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	var cfg collabsidechat.Settings
+	_ = a.Prefs.LoadPluginSettings(collabsidechat.PluginID, &cfg)
+	return strings.TrimSpace(cfg.DefaultModelID), a.isCollabPluginEnabled(collabsidechat.PluginID)
+}
+
+// setSideChatDefaultModel 更新并持久化侧边聊天默认模型，同时异步同步至纯契约插件 KV。
+func (a *app) setSideChatDefaultModel(modelID string) error {
+	if a == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(modelID)
+	var cfg collabsidechat.Settings
+	_ = a.Prefs.LoadPluginSettings(collabsidechat.PluginID, &cfg)
+	cfg.DefaultModelID = trimmed
+	if err := a.Prefs.SavePluginSettings(collabsidechat.PluginID, cfg); err != nil {
+		return err
+	}
+	a.SavePreferences()
+	if a.isCollabPluginEnabled(collabsidechat.PluginID) {
+		a.invokeCollabUIRPCAsync(collabsidechat.PluginID, collabsidechat.SettingsSlotID, "", "sidechat.set_default_model", map[string]any{
+			"defaultModelId": trimmed,
+		})
+	}
+	return nil
+}
+
+// onCollabSubsessionPluginDisabled 在三套轨道一协作插件停用时清理可能残留的宿主原生面板标签。
+func (a *app) onCollabSubsessionPluginDisabled(pluginID string) {
+	if a == nil || a.RT == nil {
+		return
+	}
+	var kind state.PanelTabKind
+	switch strings.TrimSpace(pluginID) {
+	case collabsubagents.PluginID:
+		kind = state.PanelTabKind(prefs.CanonicalPanelKindSubagents)
+	case collabsidechat.PluginID:
+		kind = state.PanelTabKind(prefs.CanonicalPanelKindSideChat)
+	default:
+		return
+	}
+	a.RT.Dispatch(func() {
+		for _, tab := range slices.Clone(a.Panels.PanelTabs) {
+			if tab != nil && tab.Kind == kind {
+				panelframe.ForceClosePanelTab(&a.App, &a.panels.frame, tab.Id)
+			}
+		}
+		a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainPlugins)
+	})
 }

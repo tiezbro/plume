@@ -1,14 +1,20 @@
-// sessions_ops.go 实现后台任务跟踪（bgjobs.track）、唤醒调度（wakeups.schedule 含 schedule/create/cancel）、投递与父队列透传。
+// sessions_ops.go 实现后台任务跟踪（bgjobs.track）、唤醒调度（wakeups.schedule）、父队列透传及协作队列/任务 DTO 辅助转换。
 package capext
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/core/agent/delivery"
+	"plume/internal/core/session"
 	"plume/internal/plugin/host/capgate"
 )
 
@@ -215,9 +221,68 @@ func (h *sessionHandler) handleDeliverySend(ctx context.Context, req capgate.Req
 	}
 }
 
+func (h *sessionHandler) resolveParentQueueOps() ParentQueueOps {
+	if h.deps.ParentQueueOps != nil {
+		return h.deps.ParentQueueOps
+	}
+	if h.deps.Store == nil {
+		return nil
+	}
+	return NewDefaultParentQueueOps(ParentQueueConfig{
+		Store:      h.deps.Store,
+		TaskLedger: h.deps.TaskLedger,
+		SessionOps: h.deps.SessionOps,
+	})
+}
+
 func (h *sessionHandler) handleParentEnqueue(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
 	if err := capgate.ContextError(ctx); err != nil {
 		return nil, err
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if pq := h.resolveParentQueueOps(); pq != nil {
+		switch action {
+		case "", pluginapi.ParentEnqueueActionEnqueue:
+			return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error) {
+				if strings.TrimSpace(in.ParentSessionID) == "" && strings.TrimSpace(in.SessionID) == "" {
+					in.ParentSessionID = strings.TrimSpace(req.SessionID)
+				}
+				return pq.Enqueue(c, req.Caller.PluginID, in)
+			})
+		case pluginapi.ParentEnqueueActionSend:
+			return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error) {
+				if strings.TrimSpace(in.ParentSessionID) == "" && strings.TrimSpace(in.SessionID) == "" {
+					in.ParentSessionID = strings.TrimSpace(req.SessionID)
+				}
+				return pq.Send(c, req.Caller.PluginID, in)
+			})
+		case pluginapi.ParentEnqueueActionSteer:
+			return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error) {
+				if strings.TrimSpace(in.ParentSessionID) == "" && strings.TrimSpace(in.SessionID) == "" {
+					in.ParentSessionID = strings.TrimSpace(req.SessionID)
+				}
+				return pq.Steer(c, req.Caller.PluginID, in)
+			})
+		case pluginapi.ParentEnqueueActionClear:
+			return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ParentEnqueueClearRequest) (pluginapi.ParentEnqueueClearResponse, error) {
+				if strings.TrimSpace(in.ParentSessionID) == "" && strings.TrimSpace(in.SessionID) == "" {
+					in.ParentSessionID = strings.TrimSpace(req.SessionID)
+				}
+				return pq.Clear(c, in)
+			})
+		case pluginapi.ParentEnqueueActionList:
+			return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ParentEnqueueListRequest) (pluginapi.ParentEnqueueListResponse, error) {
+				if strings.TrimSpace(in.ParentSessionID) == "" && strings.TrimSpace(in.SessionID) == "" {
+					in.ParentSessionID = strings.TrimSpace(req.SessionID)
+				}
+				return pq.List(c, in)
+			})
+		default:
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown parent.enqueue action %q", req.Action))
+		}
+	}
+	if action == pluginapi.ParentEnqueueActionClear || action == pluginapi.ParentEnqueueActionList {
+		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "parent queue store is not configured")
 	}
 	ops, err := h.requireOps()
 	if err != nil {
@@ -244,7 +309,7 @@ func (h *sessionHandler) handleParentEnqueue(ctx context.Context, req capgate.Re
 		return nil, err
 	}
 	var turnID string
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	switch action {
 	case "", "enqueue", "steer":
 		err = ops.SteerSession(ctx, sid, text)
 	case "send":
@@ -260,4 +325,177 @@ func (h *sessionHandler) handleParentEnqueue(ctx context.Context, req capgate.Re
 		res["turnId"] = turnID
 	}
 	return MarshalJSON(res)
+}
+
+func validateParentEnqueueRequest(req pluginapi.ParentEnqueueRequest, action string) (string, string, error) {
+	parentID := pickFirst(req.ParentSessionID, req.SessionID)
+	if !IsSafeID(parentID) {
+		return "", "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "parent.enqueue "+action+" requires valid parentSessionId")
+	}
+	text, err := validateText(req.Text, "parent.enqueue")
+	if err != nil {
+		return "", "", err
+	}
+	if req.DeliverMode != "" && !pluginapi.ValidParentDeliverMode(req.DeliverMode) {
+		return "", "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "parent.enqueue "+action+" has invalid deliverMode")
+	}
+	return parentID, text, nil
+}
+
+func buildParentQueueItem(parentID, fromPlugin, text string, req pluginapi.ParentEnqueueRequest, createdAtMs int64) session.QueueItem {
+	item := session.QueueItem{
+		ID: newCollabQueueID(), Text: text, Preview: strings.TrimSpace(req.Title),
+		DisplayText: cmp.Or(strings.TrimSpace(req.DisplayText), text),
+		Origin:      cmp.Or(strings.TrimSpace(req.Origin), "child"),
+		ChildID:     strings.TrimSpace(req.ChildID), FromPlugin: strings.TrimSpace(fromPlugin),
+		Steered: req.Steer, CreatedAt: createdAtMs,
+	}
+	if tid := strings.TrimSpace(req.TaskID); tid != "" || item.ChildID != "" || item.FromPlugin != "" {
+		item.Delivery = &session.RecordDeliveryMeta{
+			FromPlugin: item.FromPlugin, SourceSession: item.ChildID,
+			TargetSession: parentID, ToolCallID: tid,
+		}
+	}
+	return item
+}
+
+func queueItemTaskID(it session.QueueItem) string {
+	if it.Delivery == nil {
+		return ""
+	}
+	return strings.TrimSpace(it.Delivery.ToolCallID)
+}
+
+func queueItemToAPI(it session.QueueItem) pluginapi.ParentEnqueueItem {
+	return pluginapi.ParentEnqueueItem{
+		QueueItemID: it.ID, Text: it.Text, Title: it.Preview, DisplayText: it.DisplayText,
+		Origin: it.Origin, ChildID: it.ChildID, TaskID: queueItemTaskID(it),
+		FromPlugin: it.FromPlugin, Steered: it.Steered, CreatedAt: it.CreatedAt,
+	}
+}
+
+func matchQueueClearFilter(it session.QueueItem, req pluginapi.ParentEnqueueClearRequest) bool {
+	qid, cid := strings.TrimSpace(req.QueueItemID), strings.TrimSpace(req.ChildID)
+	tid, origin := strings.TrimSpace(req.TaskID), strings.TrimSpace(req.Origin)
+	if qid == "" && cid == "" && tid == "" && origin == "" {
+		return true
+	}
+	if qid != "" && it.ID != qid {
+		return false
+	}
+	if cid != "" && it.ChildID != cid {
+		return false
+	}
+	if tid != "" && queueItemTaskID(it) != tid {
+		return false
+	}
+	if origin != "" && it.Origin != origin {
+		return false
+	}
+	return true
+}
+
+func isCollabQueueItem(it session.QueueItem) bool {
+	if strings.TrimSpace(it.ChildID) != "" || strings.TrimSpace(it.FromPlugin) != "" {
+		return true
+	}
+	orig := strings.ToLower(strings.TrimSpace(it.Origin))
+	return orig != "" && orig != "user"
+}
+
+func newCollabQueueID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:]) // crypto/rand 失败仅在 OS 熵源异常时发生，全零回退仍由 Store 保证行唯一
+	return "pq-" + hex.EncodeToString(b[:])
+}
+
+func applyTaskUpdate(rec *delivery.TaskRecord, req pluginapi.SubsessionUpdateTaskRequest, nowMs int64) {
+	if pid := strings.TrimSpace(req.ParentSessionID); pid != "" {
+		rec.ParentSessionID = pid
+	}
+	if cid := strings.TrimSpace(req.ChildSessionID); cid != "" {
+		rec.ChildSessionID = cid
+	}
+	if req.State != "" {
+		rec.State = delivery.TaskState(req.State)
+		if rec.State == delivery.TaskRunning && rec.StartedAt == 0 {
+			rec.StartedAt = nowMs
+		}
+		if rec.State.IsTerminal() && rec.FinishedAt == 0 {
+			rec.FinishedAt = nowMs
+		}
+	}
+	if r := strings.TrimSpace(req.StopReason); r != "" {
+		rec.StopReason = r
+	}
+	if req.Error != nil {
+		rec.Error = *req.Error
+	}
+	if req.ResultText != nil {
+		rec.ResultText = *req.ResultText
+	}
+	if len(req.Yielded) > 0 {
+		rec.Yielded = slices.Clone(req.Yielded)
+	}
+	if req.YieldWarnings != nil {
+		rec.YieldWarnings = slices.Clone(req.YieldWarnings)
+	}
+	if req.Resumable != nil {
+		rec.Resumable = *req.Resumable
+	}
+	if req.Reported != nil {
+		v := *req.Reported
+		rec.Reported = &v
+	}
+	if req.ResumedCount != nil {
+		rec.ResumedCount = *req.ResumedCount
+	}
+	if req.CurrentActivity != nil {
+		rec.CurrentActivity = *req.CurrentActivity
+	}
+	if req.ToolCallCount != nil {
+		rec.ToolCallCount = *req.ToolCallCount
+	}
+	if req.ActivityLog != nil {
+		rec.ActivityLog = slices.Clone(req.ActivityLog)
+	}
+	if len(req.AppendActivity) > 0 {
+		rec.ActivityLog = append(rec.ActivityLog, req.AppendActivity...)
+	}
+}
+
+func taskRecordToSnapshot(r delivery.TaskRecord) pluginapi.CollabTaskSnapshot {
+	cp := r.Clone()
+	return pluginapi.CollabTaskSnapshot{
+		ID: cp.ID, ParentSessionID: cp.ParentSessionID, ChildSessionID: cp.ChildSessionID,
+		ToolCallID: cp.ToolCallID, Owner: cp.Owner, Origin: pluginapi.CollabTaskOrigin(cp.Origin),
+		Agent: cp.Agent, Description: cp.Description, Prompt: cp.Prompt, CWD: cp.CWD,
+		Model: cp.Model, Thinking: cp.Thinking, PinModel: cp.PinModel, State: pluginapi.CollabTaskState(cp.State),
+		StopReason: cp.StopReason, Error: cp.Error, ResultText: cp.ResultText, Yielded: cp.Yielded,
+		YieldWarnings: cp.YieldWarnings, Resumable: cp.Resumable, Reported: cp.Reported,
+		ResumedCount: cp.ResumedCount, Provider: cp.Provider, NativeID: cp.NativeID,
+		NativeTurnID: cp.NativeTurnID, CurrentActivity: cp.CurrentActivity, ToolCallCount: cp.ToolCallCount,
+		ActivityLog: cp.ActivityLog, CreatedAt: cp.CreatedAt, StartedAt: cp.StartedAt,
+		UpdatedAt: cp.UpdatedAt, FinishedAt: cp.FinishedAt,
+	}
+}
+
+func snapshotToTaskRecord(s pluginapi.CollabTaskSnapshot) delivery.TaskRecord {
+	var rep *bool
+	if s.Reported != nil {
+		v := *s.Reported
+		rep = &v
+	}
+	return delivery.TaskRecord{
+		ID: s.ID, ParentSessionID: s.ParentSessionID, ChildSessionID: s.ChildSessionID,
+		ToolCallID: s.ToolCallID, Owner: s.Owner, Origin: delivery.TaskOrigin(s.Origin),
+		Agent: s.Agent, Description: s.Description, Prompt: s.Prompt, CWD: s.CWD,
+		Model: s.Model, Thinking: s.Thinking, PinModel: s.PinModel, State: delivery.TaskState(s.State),
+		StopReason: s.StopReason, Error: s.Error, ResultText: s.ResultText,
+		Yielded: slices.Clone(s.Yielded), YieldWarnings: slices.Clone(s.YieldWarnings),
+		Resumable: s.Resumable, Reported: rep, ResumedCount: s.ResumedCount, Provider: s.Provider,
+		NativeID: s.NativeID, NativeTurnID: s.NativeTurnID, CurrentActivity: s.CurrentActivity,
+		ToolCallCount: s.ToolCallCount, ActivityLog: slices.Clone(s.ActivityLog),
+		CreatedAt: s.CreatedAt, StartedAt: s.StartedAt, UpdatedAt: s.UpdatedAt, FinishedAt: s.FinishedAt,
+	}
 }

@@ -183,19 +183,29 @@ func (t *ChildTaskTracker) transition(taskID string, mutate func(*ChildTask)) (C
 
 // CancelByParentStop 在父会话主动停止时，批量取消该父会话下全部尚未终结的子任务（queued/running）。
 func (t *ChildTaskTracker) CancelByParentStop(parentID string) []ChildTask {
-	if t == nil || parentID == "" {
+	return t.CancelForParent(parentID, "parent_stop")
+}
+
+// CancelForParent 按指定原因批量取消某父会话下全部尚未终结的子任务，并在释放锁后逐条触发 onChange。
+func (t *ChildTaskTracker) CancelForParent(parentID, cancelledBy string) []ChildTask {
+	pid := strings.TrimSpace(parentID)
+	if t == nil || pid == "" {
 		return nil
+	}
+	reason := strings.TrimSpace(cancelledBy)
+	if reason == "" {
+		reason = "parent_stop"
 	}
 	t.mu.Lock()
 	now := t.nowLocked()
 	var cancelled []ChildTask
 	for _, id := range t.order {
 		task, ok := t.byID[id]
-		if !ok || task.ParentID != parentID || task.Status.IsTerminal() {
+		if !ok || task.ParentID != pid || task.Status.IsTerminal() {
 			continue
 		}
 		task.Status = ChildTaskCancelled
-		task.CancelledBy = "parent_stop"
+		task.CancelledBy = reason
 		task.UpdatedAt = now
 		t.byID[id] = task
 		cancelled = append(cancelled, task)

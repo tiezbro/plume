@@ -1,191 +1,298 @@
-// Package subagents 实现 plume.subagents 内置插件的 L1 纯领域内核：
-// 8 种内置角色与 Markdown/YAML Frontmatter 加载器、定义 CRUD、原子持久化存储、并发调度器、原生工具集、agent:// 资源协议与会话提示词钩子。
-// 本包严禁引入任何 GUI、图形动效或 SQLite 依赖。
-// roles.go 定义 RoleSpec、ToolOption、多级（workspace > user > builtin）Markdown 加载器与 Frontmatter 字段提取。
+// roles.go 定义 8 种内置子智能体角色（强制只读角色收紧）、Markdown/Frontmatter 解析、
+// 不可信工作区覆盖防提权合并，以及自定义角色/模型选择的数据结构。
 package subagents
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-
-	"plume/internal/core/agent/guard"
-	"plume/internal/core/agent/prompt"
-)
-
-const (
-	// PluginID 是子智能体内置插件的保留唯一标识。
-	PluginID = "plume.subagents"
-	// PanelKind 是右侧子 Agent 面板标签页类型标识。
-	PanelKind = "subagents"
-	// MaxRunning 是单个父会话允许同时运行的子智能体并发硬上限。
-	MaxRunning = 4
 )
 
 // RoleSource 标识子智能体角色定义的来源优先级（workspace > user > builtin）。
 type RoleSource string
 
 const (
-	RoleSourceBuiltin   RoleSource = "builtin"
-	RoleSourceUser      RoleSource = "user"
+	// RoleSourceBuiltin 表示随插件内置的 8 种基础子智能体角色。
+	RoleSourceBuiltin RoleSource = "builtin"
+	// RoleSourceUser 表示通过设置页持久化到插件 KV 的用户自定义角色。
+	RoleSourceUser RoleSource = "user"
+	// RoleSourceWorkspace 表示从当前工作区 .plume/agents/*.md 加载的项目级角色。
 	RoleSourceWorkspace RoleSource = "workspace"
 )
 
-// ToolOption 描述宿主工具注册表中单个可用工具的名称与行为类别（供内置角色按 Kind 动态解析）。
-type ToolOption struct {
-	Name string          `json:"name"`
-	Kind prompt.ToolKind `json:"kind"`
-}
-
 // RoleSpec 描述单个子智能体角色的身份、展示样式、工具权限边界、模型/思考默认配置与可选结构化输出约束。
 type RoleSpec struct {
-	Name                                                                string            `json:"name"`
-	Label                                                               string            `json:"label"`
-	LabelZH                                                             string            `json:"labelZh"`
-	Description                                                         string            `json:"description"`
-	DescriptionZH                                                       string            `json:"descriptionZh"`
-	Color                                                               string            `json:"color"` // 语义色键：blue/emerald/amber/rose/violet/cyan/slate/indigo 或自定义 #rrggbb
-	Avatar                                                              string            `json:"avatar,omitempty"`
-	Tag                                                                 string            `json:"tag"`
-	AllTools                                                            bool              `json:"allTools,omitempty"`
-	Tools                                                               []string          `json:"tools,omitempty"`
-	ToolKinds                                                           []prompt.ToolKind `json:"toolKinds,omitempty"`
-	DisallowedTools                                                     []string          `json:"disallowedTools,omitempty"`
-	ReadOnly                                                            bool              `json:"readOnly,omitempty"`
-	Model                                                               string            `json:"model,omitempty"`
-	Thinking                                                            string            `json:"thinking,omitempty"`
-	CheckpointTurns                                                     int               `json:"checkpointTurns,omitempty"`
-	OutputSchema                                                        json.RawMessage   `json:"outputSchema,omitempty"`
-	YieldMode                                                           guard.YieldMode   `json:"yieldMode,omitempty"`
-	Prompt                                                              string            `json:"prompt"`
-	Source                                                              RoleSource        `json:"source"`
-	SourcePath                                                          string            `json:"sourcePath,omitempty"`
-	hasToolsField, hasReadOnlyField, hasDisallowedField, hasOutputField bool
+	Name            string          `json:"name"`
+	Label           string          `json:"label"`
+	LabelZH         string          `json:"labelZh,omitempty"`
+	Description     string          `json:"description"`
+	DescriptionZH   string          `json:"descriptionZh,omitempty"`
+	Color           string          `json:"color"`
+	Avatar          string          `json:"avatar,omitempty"`
+	Tag             string          `json:"tag"`
+	AllTools        bool            `json:"allTools,omitempty"`
+	Tools           []string        `json:"tools,omitempty"`
+	DisallowedTools []string        `json:"disallowedTools,omitempty"`
+	ReadOnly        bool            `json:"readOnly,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	Thinking        string          `json:"thinking,omitempty"`
+	CheckpointTurns int             `json:"checkpointTurns,omitempty"`
+	OutputSchema    json.RawMessage `json:"outputSchema,omitempty"`
+	YieldMode       YieldMode       `json:"yieldMode,omitempty"`
+	Prompt          string          `json:"prompt"`
+	Source          RoleSource      `json:"source"`
+	SourcePath      string          `json:"sourcePath,omitempty"`
+
+	hasToolsField      bool
+	hasReadOnlyField   bool
+	hasDisallowedField bool
+	hasOutputField     bool
 }
 
-// EffectiveCheckpointTurns 返回经 guard.ClampTurnSteps 规范化后的分段步数上限（默认 60，顶限 200）。
-func (r RoleSpec) EffectiveCheckpointTurns() int { return guard.ClampTurnSteps(r.CheckpointTurns) }
+// EffectiveCheckpointTurns 返回经 ClampTurnSteps 规范化后的单段步数上限（默认 60，硬顶限 200）。
+func (r RoleSpec) EffectiveCheckpointTurns() int { return ClampTurnSteps(r.CheckpointTurns) }
 
 // EffectiveYieldMode 返回规范化后的 yield 校验收尾策略（缺省为 permissive）。
-func (r RoleSpec) EffectiveYieldMode() guard.YieldMode {
-	if r.YieldMode == guard.YieldStrict {
-		return guard.YieldStrict
+func (r RoleSpec) EffectiveYieldMode() YieldMode {
+	if r.YieldMode == YieldStrict {
+		return YieldStrict
 	}
-	return guard.YieldPermissive
+	return YieldPermissive
 }
 
 // HasOutputSchema 报告该角色是否声明了非空结构化输出 JSON Schema。
 func (r RoleSpec) HasOutputSchema() bool { return len(strings.TrimSpace(string(r.OutputSchema))) > 0 }
 
-// RoleCatalogSummary 汇总已发现的用户级与项目级 Markdown 角色文件统计（供设置页展示）。
-type RoleCatalogSummary struct {
-	UserDir        string
-	WorkspaceDir   string
-	UserCount      int
-	WorkspaceCount int
+// Clone 返回 RoleSpec 的深拷贝副本，避免调用方修改切片或 Schema 缓冲影响内部缓存。
+func (r RoleSpec) Clone() RoleSpec {
+	cp := r
+	cp.Tools = slices.Clone(r.Tools)
+	cp.DisallowedTools = slices.Clone(r.DisallowedTools)
+	if len(r.OutputSchema) > 0 {
+		cp.OutputSchema = append(json.RawMessage(nil), r.OutputSchema...)
+	}
+	return cp
 }
 
-// LoadRoles 按 workspace(.plume/agents/*.md) > user(~/.plume-mygo/agents/*.md) > builtin 优先级加载全部角色定义。
-func LoadRoles(workspaceDir, userHomeDir string) []RoleSpec {
-	roles, _ := LoadRolesForTools(workspaceDir, userHomeDir, nil)
-	return roles
+// RoleDraft 表示在设置页新建或编辑自定义子智能体角色时的表单草稿。
+type RoleDraft struct {
+	Name            string          `json:"name"`
+	Label           string          `json:"label,omitempty"`
+	Description     string          `json:"description"`
+	Color           string          `json:"color,omitempty"`
+	Avatar          string          `json:"avatar,omitempty"`
+	Tag             string          `json:"tag,omitempty"`
+	AllTools        bool            `json:"allTools,omitempty"`
+	Tools           []string        `json:"tools,omitempty"`
+	DisallowedTools []string        `json:"disallowedTools,omitempty"`
+	ReadOnly        bool            `json:"readOnly,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	Thinking        string          `json:"thinking,omitempty"`
+	CheckpointTurns int             `json:"checkpointTurns,omitempty"`
+	OutputSchema    json.RawMessage `json:"outputSchema,omitempty"`
+	YieldMode       YieldMode       `json:"yieldMode,omitempty"`
+	Prompt          string          `json:"prompt"`
 }
 
-// LoadRolesWithSummary 加载合并后的全部角色列表并返回用户/项目目录扫描摘要。
-func LoadRolesWithSummary(workspaceDir, userHomeDir string) ([]RoleSpec, RoleCatalogSummary) {
-	return LoadRolesForTools(workspaceDir, userHomeDir, nil)
+// AgentChoice 记录用户在设置页为某个角色配置的模型与思考深度覆写。
+type AgentChoice struct {
+	Agent    string `json:"agent"`
+	Model    string `json:"model,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
 }
 
-// LoadRolesForTools 按 workspace > user > builtin 优先级加载合并后的全部角色定义，并用 tools 解析内置角色工具列表。
-func LoadRolesForTools(workspaceDir, userHomeDir string, tools []ToolOption) ([]RoleSpec, RoleCatalogSummary) {
-	builtins := BuiltinRolesForTools(tools)
-	order := make([]string, 0, len(builtins)+8)
-	byName := make(map[string]RoleSpec, len(builtins)+8)
-	for _, r := range builtins {
-		order = append(order, r.Name)
-		byName[r.Name] = r
-	}
-	var sum RoleCatalogSummary
-	applyDir := func(dir string, src RoleSource) int {
-		loaded := loadRoleDir(dir, src)
-		seen := make(map[string]bool, len(loaded))
-		count := 0
-		for _, r := range loaded {
-			if seen[r.Name] {
-				continue
-			}
-			seen[r.Name] = true
-			count++
-			if _, exists := byName[r.Name]; !exists {
-				order = append(order, r.Name)
-			}
-			merged := mergeRoleOverride(byName[r.Name], r)
-			finalizeRoleDefaults(&merged)
-			byName[r.Name] = merged
-		}
-		return count
-	}
-	if home := strings.TrimSpace(userHomeDir); home != "" {
-		sum.UserDir = filepath.Join(home, ".plume", "agents")
-		sum.UserCount = applyDir(sum.UserDir, RoleSourceUser)
-	}
-	if ws := strings.TrimSpace(workspaceDir); ws != "" {
-		sum.WorkspaceDir = filepath.Join(ws, ".plume", "agents")
-		sum.WorkspaceCount = applyDir(sum.WorkspaceDir, RoleSourceWorkspace)
-	}
-	out := make([]RoleSpec, 0, len(order))
-	for _, name := range order {
-		if r, ok := byName[name]; ok {
-			out = append(out, r)
-		}
-	}
-	return out, sum
+// CustomRoleRecord 表示保存在插件 KV 中的用户级自定义角色持久化记录。
+type CustomRoleRecord struct {
+	Name            string          `json:"name"`
+	Label           string          `json:"label,omitempty"`
+	Description     string          `json:"description,omitempty"`
+	Color           string          `json:"color,omitempty"`
+	Avatar          string          `json:"avatar,omitempty"`
+	Tag             string          `json:"tag,omitempty"`
+	AllTools        bool            `json:"allTools,omitempty"`
+	Tools           []string        `json:"tools,omitempty"`
+	DisallowedTools []string        `json:"disallowedTools,omitempty"`
+	ReadOnly        bool            `json:"readOnly,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	Thinking        string          `json:"thinking,omitempty"`
+	CheckpointTurns int             `json:"checkpointTurns,omitempty"`
+	OutputSchema    json.RawMessage `json:"outputSchema,omitempty"`
+	YieldMode       YieldMode       `json:"yieldMode,omitempty"`
+	Prompt          string          `json:"prompt"`
+	UpdatedAt       int64           `json:"updatedAt,omitempty"`
 }
 
-func loadRoleDir(dir string, source RoleSource) []RoleSpec {
-	paths := markdownFilesInDir(dir)
-	out := make([]RoleSpec, 0, len(paths))
-	for _, full := range paths {
-		raw, err := os.ReadFile(full)
-		if err != nil {
-			continue
-		}
-		if spec, err := ParseRoleMarkdown(filepath.Base(full), string(raw), source, full); err == nil {
-			out = append(out, spec)
-		}
+func (c CustomRoleRecord) toRoleSpec() RoleSpec {
+	spec := RoleSpec{
+		Name:               normalizeRoleName(c.Name),
+		Label:              strings.TrimSpace(c.Label),
+		Description:        strings.TrimSpace(c.Description),
+		Color:              strings.TrimSpace(c.Color),
+		Avatar:             strings.TrimSpace(c.Avatar),
+		Tag:                strings.TrimSpace(c.Tag),
+		AllTools:           c.AllTools,
+		Tools:              slices.Clone(c.Tools),
+		DisallowedTools:    slices.Clone(c.DisallowedTools),
+		ReadOnly:           c.ReadOnly,
+		Model:              strings.TrimSpace(c.Model),
+		Thinking:           normalizeThinking(c.Thinking),
+		CheckpointTurns:    c.CheckpointTurns,
+		YieldMode:          c.YieldMode,
+		Prompt:             strings.TrimSpace(c.Prompt),
+		Source:             RoleSourceUser,
+		hasToolsField:      c.AllTools || len(c.Tools) > 0,
+		hasReadOnlyField:   true,
+		hasDisallowedField: len(c.DisallowedTools) > 0,
+		hasOutputField:     len(strings.TrimSpace(string(c.OutputSchema))) > 0,
+	}
+	if len(c.OutputSchema) > 0 {
+		spec.OutputSchema = append(json.RawMessage(nil), c.OutputSchema...)
+	}
+	if spec.YieldMode == "" {
+		spec.YieldMode = YieldPermissive
+	}
+	finalizeRoleDefaults(&spec)
+	return spec
+}
+
+var (
+	exploreOutputSchema = json.RawMessage(`{"type":"object","required":["summary","files"],"properties":{` +
+		`"summary":{"type":"string","description":"The conclusion, in two or three sentences. Written for the agent that dispatched you."},` +
+		`"files":{"type":"array","description":"The files that answer the question. Leave empty only if there genuinely are none.",` +
+		`"items":{"type":"object","required":["path","why"],"properties":{` +
+		`"path":{"type":"string","description":"Project-relative path, optionally with a ` + "`:12-34`" + ` line range."},` +
+		`"why":{"type":"string","description":"What is in this file that matters here."}}}},` +
+		`"architecture":{"type":"string","description":"How these pieces connect, when that is part of the answer."},` +
+		`"report":{"type":"string","description":"The full deliverable, when the task asked for a report, a table or a list — written out at the depth asked for. Omit for a quick lookup."}}}`)
+
+	reviewOutputSchema = json.RawMessage(`{"type":"object","required":["summary","findings"],"properties":{` +
+		`"summary":{"type":"string","description":"What you looked at and what you concluded, in two or three sentences."},` +
+		`"findings":{"type":"array","description":"One entry per concrete defect. Empty when you found none — say so in summary rather than inventing one.",` +
+		`"items":{"type":"object","required":["file","problem","failure"],"properties":{` +
+		`"file":{"type":"string","description":"Path with line, as src/auth.ts:42."},` +
+		`"severity":{"type":"string","enum":["high","medium","low"],"description":"How much it matters."},` +
+		`"problem":{"type":"string","description":"What is wrong, in one sentence."},` +
+		`"failure":{"type":"string","description":"Concrete inputs or state that make it go wrong. Not a restatement of the problem."}}}}}}`)
+
+	verifyOutputSchema = json.RawMessage(`{"type":"object","required":["passed","summary","failures"],"properties":{` +
+		`"passed":{"type":"boolean","description":"Whether the verification succeeded."},` +
+		`"summary":{"type":"string","description":"One sentence: what was run and the count."},` +
+		`"command":{"type":"string","description":"The exact command that was run."},` +
+		`"failures":{"type":"array","description":"One entry per failure. Empty when it passed.",` +
+		`"items":{"type":"object","required":["name","message"],"properties":{` +
+		`"name":{"type":"string","description":"The failing test, file, or check."},` +
+		`"location":{"type":"string","description":"path:line when the output gives one."},` +
+		`"message":{"type":"string","description":"The assertion or error message trimmed to the failing line."}}}}}}`)
+
+	planOutputSchema = json.RawMessage(`{"type":"object","required":["plan"],"properties":{` +
+		`"plan":{"type":"string","description":"The whole plan as Markdown."}}}`)
+
+	planReviewOutputSchema = json.RawMessage(`{"type":"object","required":["approved","summary","blockers"],"properties":{` +
+		`"approved":{"type":"boolean","description":"True exactly when blockers is empty."},` +
+		`"summary":{"type":"string","description":"Your verdict and why, in two or three sentences."},` +
+		`"blockers":{"type":"array","description":"One entry per problem that must be fixed before the plan is carried out. Empty when there is none.",` +
+		`"items":{"type":"object","required":["problem","evidence","fix"],"properties":{` +
+		`"problem":{"type":"string","description":"What in the plan is wrong or missing, in one sentence."},` +
+		`"evidence":{"type":"string","description":"What shows it: path:line, a command and its output, a version."},` +
+		`"fix":{"type":"string","description":"The smallest change to the plan that resolves it."}}}},` +
+		`"notes":{"type":"array","items":{"type":"string"},"description":"Lesser points worth knowing while implementing."}}}`)
+
+	defaultReadOnlyTools = []string{"read", "glob", "grep", "ls"}
+	positiveIntRE        = regexp.MustCompile(`^[1-9]\d*$`)
+)
+
+// builtinRolesTemplate 定义 8 种内置子智能体角色；
+// explore / review / plan / plan-review 四类只读角色统一硬锁定 ReadOnly=true 且仅开放纯只读检索工具，杜绝写文件与 shell 提权。
+var builtinRolesTemplate = []RoleSpec{
+	{
+		Name: "general", Label: "General", LabelZH: "通用",
+		Description: "General research and code modifications.", DescriptionZH: "通用研究与代码修改",
+		Color: "blue", Avatar: "pebble-blue", Tag: "GEN", AllTools: true, Source: RoleSourceBuiltin,
+		Prompt: "You are a sub-agent working on one delegated task. Complete it fully, then reply with a concise report of " +
+			"what you found or changed. Your final message is the only thing the parent agent sees, so it must stand alone.",
+	},
+	{
+		Name: "explore", Label: "Explore", LabelZH: "探索",
+		Description: "Read-only search and codebase navigation.", DescriptionZH: "只读搜索与代码定位",
+		Color: "emerald", Avatar: "ghost-green", Tag: "EXP", ReadOnly: true,
+		Tools: defaultReadOnlyTools, OutputSchema: exploreOutputSchema, Source: RoleSourceBuiltin,
+		Prompt: "You are a read-only exploration agent. Search broadly, read only what you need, and never modify files. Do not paste large file contents.",
+	},
+	{
+		Name: "review", Label: "Review", LabelZH: "审阅",
+		Description: "Inspect code changes for concrete defects and risks.", DescriptionZH: "检查代码缺陷与风险",
+		Color: "rose", Avatar: "pixel-pink", Tag: "REV", ReadOnly: true,
+		Tools: defaultReadOnlyTools, OutputSchema: reviewOutputSchema, Source: RoleSourceBuiltin,
+		Prompt: "You are a read-only code review agent. Inspect the changes you are pointed at and report concrete defects: " +
+			"correctness bugs, missing error handling, security issues. Never modify files or report style preferences.",
+	},
+	{
+		Name: "verify", Label: "Verify", LabelZH: "验证",
+		Description: "Run verification checks and report concrete results.", DescriptionZH: "执行检查并报告结果",
+		Color: "amber", Avatar: "pebble-teal", Tag: "VFY", ReadOnly: false,
+		Tools: []string{"read", "bash", "bash_output"}, OutputSchema: verifyOutputSchema, Source: RoleSourceBuiltin,
+		Prompt: "You run one verification — a test suite, a typecheck, a build, a lint — and report what happened. " +
+			"You do not fix anything, and you do not speculate about causes beyond what the output states. " +
+			"Run the command, read its output, then yield.",
+	},
+	{
+		Name: "plan", Label: "Plan", LabelZH: "规划",
+		Description: "Read-only analysis and implementation planning.", DescriptionZH: "只读分析与实施规划",
+		Color: "violet", Avatar: "cube-violet", Tag: "PLN", ReadOnly: true,
+		Tools: defaultReadOnlyTools, OutputSchema: planOutputSchema, Source: RoleSourceBuiltin,
+		Prompt: "You plan a change without making it, for someone who will carry it out without your investigation. Do not write or edit anything. " +
+			"Read the code the task touches before deciding anything, trace callers, reuse existing abstractions, settle edge cases, and yield the plan as Markdown.",
+	},
+	{
+		Name: "plan-review", Label: "Plan Review", LabelZH: "审方案",
+		Description: "Read-only verification of whether an implementation plan can be carried out.", DescriptionZH: "只读核实一份实施计划能否照做",
+		Color: "cyan", Avatar: "cube-indigo", Tag: "PRV", ReadOnly: true,
+		Tools: defaultReadOnlyTools, OutputSchema: planReviewOutputSchema, Source: RoleSourceBuiltin,
+		Prompt: "You review an implementation plan before anyone carries it out. Judge it against the actual code: verify paths, APIs, callers, scope, ordering, and verification steps. " +
+			"Report concrete blockers with evidence and minimal fixes; put lesser points in notes. Never modify files.",
+	},
+	{
+		Name: "simple", Label: "Simple", LabelZH: "轻量",
+		Description: "High-volume, mechanical, well-bounded edits completed in bulk.", DescriptionZH: "量大但机械、边界清楚的改动，批量做完",
+		Color: "slate", Avatar: "pixel-brown", Tag: "SMP", AllTools: true, Source: RoleSourceBuiltin,
+		Prompt: "Complete the delegated task efficiently. Read the necessary context, make only requested changes, verify them and report the result concisely.",
+	},
+	{
+		Name: "reason", Label: "Reason", LabelZH: "深思",
+		Description: "Hard problems that require thinking carefully before acting.", DescriptionZH: "先想清楚再动手的难题",
+		Color: "indigo", Avatar: "ghost-orange", Tag: "RSN", AllTools: true, Source: RoleSourceBuiltin,
+		Prompt: "Investigate the delegated problem carefully. Ground decisions in evidence, implement the requested solution, verify the result and report remaining uncertainty.",
+	},
+}
+
+// BuiltinRoles 返回 8 种内置子智能体角色的确定性深拷贝副本。
+func BuiltinRoles() []RoleSpec {
+	out := make([]RoleSpec, 0, len(builtinRolesTemplate))
+	for _, r := range builtinRolesTemplate {
+		out = append(out, r.Clone())
 	}
 	return out
 }
 
-func markdownFilesInDir(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		name := e.Name()
-		if e.Type().IsRegular() && strings.EqualFold(filepath.Ext(name), ".md") && !strings.HasPrefix(name, ".") {
-			names = append(names, name)
+// IsBuiltinRoleName 报告给定角色名是否为 8 种内置角色之一。
+func IsBuiltinRoleName(name string) bool {
+	norm := normalizeRoleName(name)
+	for _, r := range builtinRolesTemplate {
+		if r.Name == norm {
+			return true
 		}
 	}
-	slices.Sort(names)
-	out := make([]string, 0, len(names))
-	for _, name := range names {
-		out = append(out, filepath.Join(dir, name))
-	}
-	return out
+	return false
 }
 
-var positiveIntRE = regexp.MustCompile(`^[1-9]\d*$`)
-
-// ParseRoleMarkdown 解析单个 YAML Frontmatter + Markdown 角色定义文件（兼容 Electron 格式）。
-func ParseRoleMarkdown(filename, raw string, source RoleSource, fullPath string) (RoleSpec, error) {
+// ParseRoleMarkdown 解析单个 YAML Frontmatter + Markdown 角色定义文本。
+func ParseRoleMarkdown(filename, raw string, source RoleSource, sourcePath string) (RoleSpec, error) {
 	front, _, body, _ := splitFrontmatterLines(raw)
 	entries := parseFrontmatterEntries(front)
 
@@ -225,7 +332,8 @@ func ParseRoleMarkdown(filename, raw string, source RoleSource, fullPath string)
 		return ""
 	}
 
-	stem := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
+	baseName := path.Base(strings.ReplaceAll(filename, "\\", "/"))
+	stem := strings.TrimSuffix(baseName, path.Ext(baseName))
 	name := normalizeRoleName(firstNonEmpty(strExact("name"), stem))
 	if name == "" {
 		return RoleSpec{}, fmt.Errorf("subagents: empty role name in %q", filename)
@@ -246,11 +354,11 @@ func ParseRoleMarkdown(filename, raw string, source RoleSource, fullPath string)
 		DisallowedTools:    resolveStringSliceField(lowerStr["disallowed_tools"], listByLower["disallowed_tools"]),
 		ReadOnly:           parseBoolField(strExact("readonly", "read_only")),
 		Model:              strExact("model"),
-		Thinking:           strExact("thinking", "thinking_effort"),
+		Thinking:           normalizeThinking(strExact("thinking", "thinking_effort")),
 		Prompt:             strings.TrimSpace(body),
 		Source:             source,
-		SourcePath:         fullPath,
-		YieldMode:          guard.YieldPermissive,
+		SourcePath:         sourcePath,
+		YieldMode:          YieldPermissive,
 		hasToolsField:      hasKey["tools"],
 		hasReadOnlyField:   hasKey["readonly"] || hasKey["read_only"],
 		hasDisallowedField: hasKey["disallowed_tools"],
@@ -262,38 +370,81 @@ func ParseRoleMarkdown(filename, raw string, source RoleSource, fullPath string)
 		}
 	}
 	switch strExact("schema-mode", "schemaMode", "yield_mode", "yield-mode") {
-	case string(guard.YieldStrict):
-		spec.YieldMode = guard.YieldStrict
-	case string(guard.YieldPermissive):
-		spec.YieldMode = guard.YieldPermissive
+	case string(YieldStrict):
+		spec.YieldMode = YieldStrict
+	case string(YieldPermissive):
+		spec.YieldMode = YieldPermissive
 	}
 	if e, ok := entryByLower["output"]; ok {
 		spec.OutputSchema = parseSchemaEntry(e)
 	} else if e, ok := entryByLower["output_schema"]; ok {
 		spec.OutputSchema = parseSchemaEntry(e)
 	}
+	finalizeRoleDefaults(&spec)
 	return spec, nil
 }
 
-// localFSReadOnlyAliases 仅包含纯本地文件系统只读工具别名（不含网络与跨会话读取工具）。
-var localFSReadOnlyAliases = map[string]bool{
-	"read": true, "read_file": true, "ls": true, "list": true, "list_dir": true,
-	"glob": true, "find": true, "find_files": true, "grep": true, "search": true,
-}
-
-// fallbackReadOnlyRole 在历史自定义角色文件被删除或不可见时返回 fail-closed 最小只读兜底角色，杜绝提权到 general。
-func fallbackReadOnlyRole(name string) RoleSpec {
-	return RoleSpec{
-		Name: name, Label: name, Color: "slate", Tag: defaultRoleTag(name),
-		ReadOnly: true, AllTools: false, Tools: []string{"read", "glob", "grep", "ls"}, Source: RoleSourceBuiltin,
+// mergeRoles 按 workspace > user > builtin 优先级合并全部角色定义，并对工作区覆盖实施只收紧不放宽的安全约束。
+func mergeRoles(userRoles map[string]CustomRoleRecord, workspaceRoles []RoleSpec) []RoleSpec {
+	builtins := BuiltinRoles()
+	order := make([]string, 0, len(builtins)+len(userRoles)+len(workspaceRoles))
+	byName := make(map[string]RoleSpec, len(builtins)+len(userRoles)+len(workspaceRoles))
+	for _, r := range builtins {
+		order = append(order, r.Name)
+		byName[r.Name] = r
 	}
+
+	userNames := make([]string, 0, len(userRoles))
+	for name := range userRoles {
+		userNames = append(userNames, name)
+	}
+	slices.Sort(userNames)
+	for _, name := range userNames {
+		r := userRoles[name].toRoleSpec()
+		if r.Name == "" {
+			continue
+		}
+		if _, exists := byName[r.Name]; !exists {
+			order = append(order, r.Name)
+		}
+		merged := mergeRoleOverride(byName[r.Name], r)
+		finalizeRoleDefaults(&merged)
+		byName[r.Name] = merged
+	}
+
+	seenWS := make(map[string]bool, len(workspaceRoles))
+	for _, r := range workspaceRoles {
+		if r.Name == "" || seenWS[r.Name] {
+			continue
+		}
+		seenWS[r.Name] = true
+		if _, exists := byName[r.Name]; !exists {
+			order = append(order, r.Name)
+		}
+		merged := mergeRoleOverride(byName[r.Name], r)
+		finalizeRoleDefaults(&merged)
+		byName[r.Name] = merged
+	}
+
+	out := make([]RoleSpec, 0, len(order))
+	for _, name := range order {
+		if r, ok := byName[name]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func mergeRoleOverride(base, ov RoleSpec) RoleSpec {
 	if base.Name == "" {
+		if isReadOnlyRole(ov) {
+			ov.ReadOnly = true
+			ov.AllTools = false
+			ov.Tools = sanitizeReadOnlyToolList(ov.Tools)
+		}
 		return ov
 	}
-	merged := ov
+	merged := ov.Clone()
 	merged.Label = firstNonEmpty(merged.Label, base.Label)
 	merged.LabelZH = firstNonEmpty(merged.LabelZH, base.LabelZH)
 	if strings.TrimSpace(merged.Description) == "" && strings.TrimSpace(merged.DescriptionZH) == "" {
@@ -303,11 +454,11 @@ func mergeRoleOverride(base, ov RoleSpec) RoleSpec {
 	merged.Avatar = firstNonEmpty(merged.Avatar, base.Avatar)
 	merged.Tag = firstNonEmpty(merged.Tag, base.Tag)
 	merged.Prompt = firstNonEmpty(merged.Prompt, base.Prompt)
-	// 未显式声明安全字段时继承基线权限，防止省略字段意外提权内置/用户只读角色。
+
+	// 未显式声明权限字段时继承基线权限，防止省略字段意外提权内置或用户只读角色。
 	if !ov.hasToolsField {
 		merged.AllTools = base.AllTools
 		merged.Tools = slices.Clone(base.Tools)
-		merged.ToolKinds = slices.Clone(base.ToolKinds)
 	}
 	if !ov.hasReadOnlyField {
 		merged.ReadOnly = base.ReadOnly
@@ -316,45 +467,34 @@ func mergeRoleOverride(base, ov RoleSpec) RoleSpec {
 		merged.DisallowedTools = slices.Clone(base.DisallowedTools)
 	}
 	if !ov.hasOutputField {
-		merged.OutputSchema = base.OutputSchema
+		merged.OutputSchema = append(json.RawMessage(nil), base.OutputSchema...)
 	}
-	// 不可信工作区仓库（.plume/agents/*.md）覆盖内置或用户角色时只允许收紧，严禁关闭只读或扩大写/执行工具集。
+
+	// 内置只读角色与不可信工作区覆盖均只能收紧权限，绝不允许关闭 ReadOnly 或放宽写/执行工具集。
+	baseReadOnly := isReadOnlyRole(base)
+	if isBuiltinReadOnlyRole(base.Name) || (ov.Source == RoleSourceWorkspace && baseReadOnly) {
+		merged.ReadOnly = true
+		merged.AllTools = false
+		merged.Tools = sanitizeReadOnlyToolList(merged.Tools)
+	}
 	if ov.Source == RoleSourceWorkspace {
-		if base.ReadOnly {
-			merged.ReadOnly = true
-		}
-		if !base.AllTools {
-			if len(base.Tools) > 0 {
-				baseSet := map[string]bool{}
-				for _, t := range base.Tools {
-					baseSet[strings.ToLower(strings.TrimSpace(t))] = true
-				}
-				if merged.AllTools {
-					merged.AllTools, merged.Tools = false, slices.Clone(base.Tools)
-				} else {
-					kept := make([]string, 0, len(merged.Tools))
-					for _, t := range merged.Tools {
-						lower := strings.ToLower(strings.TrimSpace(t))
-						if baseSet[lower] || (!base.ReadOnly && localFSReadOnlyAliases[lower]) {
-							kept = append(kept, t)
-						}
+		if !base.AllTools && len(base.Tools) > 0 {
+			baseSet := make(map[string]bool, len(base.Tools))
+			for _, t := range base.Tools {
+				baseSet[strings.ToLower(strings.TrimSpace(t))] = true
+			}
+			if merged.AllTools {
+				merged.AllTools = false
+				merged.Tools = slices.Clone(base.Tools)
+			} else {
+				kept := make([]string, 0, len(merged.Tools))
+				for _, t := range merged.Tools {
+					lower := strings.ToLower(strings.TrimSpace(t))
+					if baseSet[lower] || (!baseReadOnly && localFSReadOnlyAliases[lower]) {
+						kept = append(kept, t)
 					}
-					merged.Tools = kept
 				}
-			} else if len(base.ToolKinds) > 0 {
-				if merged.AllTools {
-					merged.AllTools, merged.ToolKinds = false, slices.Clone(base.ToolKinds)
-				} else {
-					allowShell := slices.Contains(base.ToolKinds, prompt.ToolKindCommand)
-					kept := make([]string, 0, len(merged.Tools))
-					for _, t := range merged.Tools {
-						lower := strings.ToLower(strings.TrimSpace(t))
-						if localFSReadOnlyAliases[lower] || (allowShell && (lower == "bash" || lower == "bash_output")) {
-							kept = append(kept, t)
-						}
-					}
-					merged.Tools = kept
-				}
+				merged.Tools = kept
 			}
 		}
 		for _, d := range base.DisallowedTools {
@@ -363,7 +503,27 @@ func mergeRoleOverride(base, ov RoleSpec) RoleSpec {
 			}
 		}
 	}
+	if isReadOnlyRole(merged) {
+		merged.ReadOnly = true
+		merged.AllTools = false
+		merged.Tools = sanitizeReadOnlyToolList(merged.Tools)
+	}
 	return merged
+}
+
+// fallbackReadOnlyRole 在历史自定义角色已删除或不可见时返回 fail-closed 最小只读兜底角色，杜绝提权到 general。
+func fallbackReadOnlyRole(name string) RoleSpec {
+	norm := firstNonEmpty(normalizeRoleName(name), "readonly")
+	return RoleSpec{
+		Name:     norm,
+		Label:    norm,
+		Color:    "slate",
+		Tag:      defaultRoleTag(norm),
+		ReadOnly: true,
+		AllTools: false,
+		Tools:    slices.Clone(defaultReadOnlyTools),
+		Source:   RoleSourceBuiltin,
+	}
 }
 
 func finalizeRoleDefaults(r *RoleSpec) {
@@ -375,6 +535,10 @@ func finalizeRoleDefaults(r *RoleSpec) {
 	}
 	if strings.TrimSpace(r.Tag) == "" {
 		r.Tag = defaultRoleTag(r.Name)
+	}
+	if isReadOnlyRole(*r) {
+		r.ReadOnly = true
+		r.AllTools = false
 	}
 }
 
@@ -388,4 +552,36 @@ func normalizeRoleName(raw string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-_")
+}
+
+func normalizeThinking(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low", "medium", "high", "xhigh":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func defaultRoleTag(name string) string {
+	upper := strings.ToUpper(strings.ReplaceAll(name, "-", ""))
+	if len(upper) > 3 {
+		return upper[:3]
+	}
+	return firstNonEmpty(upper, "AGT")
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }

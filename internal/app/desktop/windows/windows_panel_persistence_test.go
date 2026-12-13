@@ -313,8 +313,8 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 		id: "plume.test-panels",
 		specs: []stateplugins.PluginPanelSpec{
 			{Kind: "browser", Title: "浏览器", Icon: icons.Globe},
-			{Kind: "side-chat", Title: "侧边聊天", Icon: icons.MessageSquare},
-			{Kind: "subagents", Title: "子智能体", Icon: icons.Sparkles},
+			{Kind: "ext:plume.side-chat:side-chat", Title: "侧边聊天", Icon: icons.MessageSquare},
+			{Kind: "ext:plume.subagents:subagents", Title: "子智能体", Icon: icons.Sparkles},
 			{Kind: "web-preview", Title: "交互预览", Icon: icons.Eye},
 		},
 	}
@@ -341,8 +341,8 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 				{Id: 3, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: "s-multi", Title: "发布计划", FilePath: filepath.Join(dir, "plan.md"), ShowSource: true}},
 				{Id: 4, Kind: state.PanelReview, Review: &statewf.ReviewPanelState{SessionID: "s-multi", CWD: dir, Title: "本轮交付", TurnKey: "s-multi:t1", SingleFile: "a.go"}},
 				{Id: 5, Kind: state.PanelTabKind("browser"), Title: "浏览器"},
-				{Id: 6, Kind: state.PanelTabKind("side-chat"), Title: "侧边聊天"},
-				{Id: 7, Kind: state.PanelTabKind("subagents"), Title: "子智能体"},
+				{Id: 6, Kind: state.PanelTabKind("ext:plume.side-chat:side-chat"), Title: "侧边聊天"},
+				{Id: 7, Kind: state.PanelTabKind("ext:plume.subagents:subagents"), Title: "子智能体"},
 				{Id: 8, Kind: state.PanelTabKind("ext:demo:board"), Title: "外部看板"},
 			},
 		},
@@ -387,8 +387,8 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 	if reviewPrepared == nil || reviewPrepared.TurnKey != "s-multi:t1" || reviewPrepared.SingleFile != "a.go" {
 		t.Fatalf("审核面板恢复状态不符合预期：review=%+v", reviewPrepared)
 	}
-	if act := a.ActivePanelTab(); act == nil || act.Kind != state.PanelTabKind("side-chat") {
-		t.Fatalf("激活标签应恢复为 side-chat，实际=%+v", act)
+	if act := a.ActivePanelTab(); act == nil || act.Kind != state.PanelTabKind("ext:plume.side-chat:side-chat") {
+		t.Fatalf("激活标签应恢复为 ext:plume.side-chat:side-chat，实际=%+v", act)
 	}
 
 	// 中间发生一次保存时，不得抹掉尚待外部插件加载的 ext: 持久化项。
@@ -413,7 +413,7 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
 	RestoreSessionPanelState(a, h, "s-multi")
 	for _, tab := range a.Panels.PanelTabs {
-		if tab.Kind == "browser" || tab.Kind == "side-chat" || tab.Kind == "subagents" {
+		if tab.Kind == "browser" || tab.Kind == "ext:plume.side-chat:side-chat" || tab.Kind == "ext:plume.subagents:subagents" {
 			t.Fatalf("已停用插件的面板 %q 不应被恢复", tab.Kind)
 		}
 	}

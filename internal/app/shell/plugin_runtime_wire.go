@@ -108,6 +108,9 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	if err := registerCollabWorktreeContractPlugins(rt); err != nil {
 		errs = append(errs, err)
 	}
+	if err := registerCollabSubsessionContractPlugins(a, rt); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -123,13 +126,22 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnErrorToast:       func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
 	a.initScreenHost(pluginRT, dataDir)
+	a.registerCollabChildSessionViews()
 	a.pluginUIMgr.BindProtocol()
-	pluginRT.SetUIHTMLPublishEventCallback(a.pluginUIMgr.DispatchHTMLEvent)
+	pluginRT.SetUIHTMLPublishEventCallback(func(pluginID, surfaceID, topic string, payload any) {
+		// 因为 capimpl / state.sync 的空 surfaceID KV 广播仅面向 HTML WebView 的 plume.state.on 监听，
+		// 对无 HTML 槽位的纯宿主原生插件透传会覆盖 nativePayloads 中已发布的 child_session / summary_card 状态。
+		if strings.TrimSpace(surfaceID) == "" && isPluginStateSyncTopic(topic) && !pluginHasHTMLSlots(pluginRT, pluginID) {
+			return
+		}
+		a.pluginUIMgr.DispatchHTMLEvent(pluginID, surfaceID, topic, payload)
+	})
 	pluginRT.SetOnPluginDisabledCallback(func(id string) {
 		if a.screenHost != nil {
 			a.screenHost.ClosePlugin(id)
 		}
 		a.onCollabWorktreePluginDisabled(id)
+		a.onCollabSubsessionPluginDisabled(id)
 		a.RT.Dispatch(func() {
 			if a.pluginUIMgr != nil {
 				a.pluginUIMgr.UnmountPlugin(id)
@@ -350,9 +362,12 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		return ev.Verb, cmp.Or(ev.Target, ev.Path), ev.Detail, expand, hit
 	})
 	pluginRT.SetHostActionBridge(a.handlePluginHostAction)
-	a.bindPluginExtendedCapabilities(pluginRT, store)
+	roleStore := &collabRolePolicyStore{}
+	a.bindPluginExtendedCapabilitiesWithRoleStore(pluginRT, store, roleStore)
 	unregCollabWT := a.attachCollabWorktreeRuntime(pluginRT)
+	unregCollabSub := a.attachCollabSubsessionsRuntime(pluginRT, store, roleStore)
 	return func() {
+		unregCollabSub()
 		unregCollabWT()
 		unwatchStatus()
 		if a.PluginSurfaces != nil {

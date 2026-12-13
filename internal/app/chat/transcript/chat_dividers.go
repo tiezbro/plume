@@ -445,16 +445,25 @@ func (a *view) buildConversationCardsFor(view *state.SessionView, cp *pane.ChatP
 	})
 }
 
-// buildTranscriptAgentStatusFor 在对话流归属回合的独立稳定行渲染插件状态胶囊（按回合独立 Key 与响应式任务子集）。
+// buildTranscriptAgentStatusFor 在对话流归属回合的独立稳定行渲染任务状态胶囊（优先消费 TaskProjection，未接入时回落插件状态槽）。
 func (a *view) buildTranscriptAgentStatusFor(view *state.SessionView, cp *pane.ChatPane, it state.TranscriptItem, readSnap func() transcriptSnap) {
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a == nil {
+		return
+	}
+	rowKey := it.Key
+	if a.host.TaskProjection != nil {
+		ui.Column().Key(paneScopedKey(cp, "agent-status-row-"+rowKey)).Style(s.Width(s.Fill), s.Padding(2, 0, 4, 0)).Children(func() {
+			a.buildTaskStatusCapsuleFor(view, cp, it, readSnap)
+		})
+		return
+	}
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return
 	}
 	c := ui.Current()
 	sid := paneSessionID(cp, view)
 	cwd := a.paneCWD(cp, view)
 	isChild := cp != nil && cp.IsChild()
-	rowKey := it.Key
 	readTaskIDs := func() []string { return readSnap().statusGroups[rowKey] }
 	ui.Column().Key(paneScopedKey(cp, "agent-status-row-"+rowKey)).Style(s.Width(s.Fill), s.Padding(2, 0, 4, 0)).Children(func() {
 		ui.DynamicOn(c.Locale, func(loc string) {

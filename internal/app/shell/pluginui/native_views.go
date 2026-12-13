@@ -69,6 +69,11 @@ func registerBuiltinNativeViews(dst map[NativeViewKey]NativeViewRenderer) {
 		Slot: pluginapi.UISlotToolCard,
 		Kind: pluginapi.NativeViewSummaryCard,
 	}] = renderNativeSummaryCard
+	// 复用通用摘要卡片渲染器承接 host_native 审批/确认请求卡，零插件硬编码。
+	dst[NativeViewKey{
+		Slot: pluginapi.UISlotRequestCard,
+		Kind: pluginapi.NativeViewSummaryCard,
+	}] = renderNativeSummaryCard
 }
 
 // RegisterNativeView 在管理器受 Manager.mu 保护的状态表中注册或注销指定 (Slot, Kind) 的通用原生视图渲染器。

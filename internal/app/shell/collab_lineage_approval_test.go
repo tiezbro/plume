@@ -16,10 +16,10 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	chatcomposer "plume/internal/app/chat/composer"
 	chattools "plume/internal/app/chat/tools"
 	chattranscript "plume/internal/app/chat/transcript"
 	shellbuiltin "plume/internal/app/shell/builtin"
-	"plume/internal/app/shell/builtin/childchat"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
@@ -515,9 +515,9 @@ func TestCollabM2ApprovalBubblingClaimAndReleaseHeadless(t *testing.T) {
 		Detail:    "go test ./...",
 	}, respCh, time.Now().Add(5*time.Minute))
 
-	cpChild := childchat.New(&childchat.Host{
+	cpChild := chattranscript.NewChildPane(&chattranscript.Host{
 		Tools:    toolsHost,
-		Composer: &childchat.ComposerHost{Tools: toolsHost},
+		Composer: &chatcomposer.Host{Tools: toolsHost},
 	})
 	t.Cleanup(cpChild.ReleaseAll)
 
@@ -542,7 +542,7 @@ func TestCollabM2ApprovalBubblingClaimAndReleaseHeadless(t *testing.T) {
 						chattools.BuildApprovalBannerFor(a, toolsHost, a.Composer.Panes.Primary)
 					})
 					if showChild {
-						cpChild.Build(a, childchat.Options{
+						cpChild.Build(a, chattranscript.ChildPaneOptions{
 							PaneID:         "subagents-panel",
 							SessionID:      "sess-child",
 							Width:          360,

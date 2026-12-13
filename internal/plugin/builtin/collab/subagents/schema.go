@@ -1,4 +1,4 @@
-// schema.go 提供零外部依赖的 yield JSON Schema 子集校验、HANDOFF_SCHEMA、agent:// 点路径查询与结构化发现提取。
+// schema.go 提供纯标准库检查点步数上限、yield 校验重试守卫、JSON Schema 子集校验与 agent:// 点路径查询。
 package subagents
 
 import (
@@ -6,12 +6,43 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 )
 
-// HandoffSchemaJSON 是检查点进入讨交接（ActionSalvage）阶段时内置的阶段性交接结构化 Schema。
+const (
+	// DefaultCheckpointTurns 是单个子智能体分段的默认步数上限。
+	DefaultCheckpointTurns = 60
+	// HardCheckpointTurnsCap 是角色可配置的单段步数硬顶限。
+	HardCheckpointTurnsCap = 200
+	// SalvageSteps 是检查点进入讨交接阶段时保留的最后步数。
+	SalvageSteps = 2
+	// YieldMaxRetries 是结构化 yield 校验失败时的最大重试次数。
+	YieldMaxRetries = 3
+)
+
+// YieldMode 表示角色声明 output Schema 时 yield 校验耗尽重试后的收尾策略。
+type YieldMode string
+
+const (
+	// YieldPermissive 在重试耗尽后仍接受最后一次载荷并附带告警，避免丢失有效分析成果。
+	YieldPermissive YieldMode = "permissive"
+	// YieldStrict 在重试耗尽后硬拒收不合规载荷，要求严格对齐 Schema。
+	YieldStrict YieldMode = "strict"
+)
+
+// ClampTurnSteps 将角色配置的检查点步数钳制到 [1, HardCheckpointTurnsCap]，未设置时回落到 DefaultCheckpointTurns。
+func ClampTurnSteps(n int) int {
+	if n <= 0 {
+		return DefaultCheckpointTurns
+	}
+	if n > HardCheckpointTurnsCap {
+		return HardCheckpointTurnsCap
+	}
+	return n
+}
+
+// HandoffSchemaJSON 是检查点进入讨交接阶段时内置的阶段性交接结构化 Schema。
 var HandoffSchemaJSON = json.RawMessage(`{
   "type": "object",
   "required": ["summary", "status"],
@@ -37,22 +68,43 @@ var HandoffSchemaJSON = json.RawMessage(`{
   }
 }`)
 
-// StructuredFinding 表示从子智能体结构化回报中提取的单条审阅/验证发现。
-type StructuredFinding struct {
-	Severity string `json:"severity"`
-	Title    string `json:"title"`
-	Detail   string `json:"detail,omitempty"`
-	Location string `json:"location,omitempty"`
+// YieldVerdict 描述单次 yield 校验的裁决结果（接受、附告警接受、重试或硬拒收）。
+type YieldVerdict struct {
+	Accepted  bool
+	Warnings  []string
+	Errors    []string
+	RetryNum  int
+	Exhausted bool
 }
 
-// StructuredSummary 汇总供面板「结论优先 + 发现按严重度排序」展示的结构化视图。
-type StructuredSummary struct {
-	Conclusion string
-	Status     string
-	Completed  []string
-	Remaining  []string
-	Blockers   []string
-	Findings   []StructuredFinding
+// EvaluateYield 按角色 Schema、收尾策略与当前重试次数评判单次 yield 载荷，返回裁决与下一重试计数。
+func EvaluateYield(schemaRaw, payloadRaw json.RawMessage, mode YieldMode, retries int) (YieldVerdict, int) {
+	errs := ValidateJSONSchema(schemaRaw, payloadRaw)
+	if len(errs) == 0 {
+		return YieldVerdict{Accepted: true}, retries
+	}
+	next := retries + 1
+	if next < YieldMaxRetries {
+		return YieldVerdict{
+			Accepted: false,
+			Errors:   errs,
+			RetryNum: next,
+		}, next
+	}
+	if mode == YieldStrict {
+		return YieldVerdict{
+			Accepted:  false,
+			Errors:    errs,
+			RetryNum:  next,
+			Exhausted: true,
+		}, next
+	}
+	return YieldVerdict{
+		Accepted:  true,
+		Warnings:  errs,
+		RetryNum:  next,
+		Exhausted: true,
+	}, next
 }
 
 // ValidateJSONSchema 按常用 JSON Schema 子集校验 payloadRaw，返回可读字段级错误列表（空切片表示通过）。
@@ -73,7 +125,6 @@ func ValidateJSONSchema(schemaRaw, payloadRaw json.RawMessage) []string {
 	if obj, ok := payload.(map[string]any); ok && len(obj) == 0 {
 		return []string{"$: yield payload object cannot be empty"}
 	}
-
 	if len(strings.TrimSpace(string(schemaRaw))) == 0 {
 		return nil
 	}
@@ -82,11 +133,11 @@ func ValidateJSONSchema(schemaRaw, payloadRaw json.RawMessage) []string {
 		return []string{fmt.Sprintf("schema: invalid JSON Schema: %v", err)}
 	}
 	var errs []string
-	validateNode("$", schema, payload, &errs)
+	validateSchemaNode("$", schema, payload, &errs)
 	return errs
 }
 
-func validateNode(path string, schema map[string]any, val any, errs *[]string) {
+func validateSchemaNode(path string, schema map[string]any, val any, errs *[]string) {
 	if schema == nil {
 		return
 	}
@@ -122,7 +173,7 @@ func validateNode(path string, schema map[string]any, val any, errs *[]string) {
 		}
 		if itemSchema, ok := schema["items"].(map[string]any); ok {
 			for i, item := range v {
-				validateNode(fmt.Sprintf("%s[%d]", path, i), itemSchema, item, errs)
+				validateSchemaNode(fmt.Sprintf("%s[%d]", path, i), itemSchema, item, errs)
 			}
 		}
 	case map[string]any:
@@ -141,7 +192,7 @@ func validateNode(path string, schema map[string]any, val any, errs *[]string) {
 		for key, propVal := range v {
 			if props != nil {
 				if sub, ok := props[key].(map[string]any); ok {
-					validateNode(path+"."+key, sub, propVal, errs)
+					validateSchemaNode(path+"."+key, sub, propVal, errs)
 					continue
 				}
 			}
@@ -241,9 +292,8 @@ func LookupDotPath(raw json.RawMessage, dotPath string) (json.RawMessage, bool, 
 	if err := dec.Decode(&root); err != nil {
 		return nil, false, err
 	}
-	tokens := splitDotPath(dotPath)
 	cur := root
-	for _, tok := range tokens {
+	for _, tok := range splitDotPath(dotPath) {
 		switch node := cur.(type) {
 		case map[string]any:
 			next, ok := node[tok]
@@ -280,120 +330,4 @@ func splitDotPath(path string) []string {
 		}
 	}
 	return out
-}
-
-// SeverityRank 返回发现严重度的降序权重（critical 最前，info 最后）。
-func SeverityRank(sev string) int {
-	switch strings.ToLower(strings.TrimSpace(sev)) {
-	case "critical", "blocker", "p0":
-		return 0
-	case "high", "major", "error", "p1":
-		return 1
-	case "medium", "moderate", "warning", "warn", "p2":
-		return 2
-	case "low", "minor", "p3":
-		return 3
-	default:
-		return 4
-	}
-}
-
-// ExtractStructuredSummary 从结构化 JSON 回报中提取结论优先摘要与按严重度排序的发现列表。
-func ExtractStructuredSummary(raw json.RawMessage) (StructuredSummary, bool) {
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return StructuredSummary{}, false
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil || len(obj) == 0 {
-		return StructuredSummary{}, false
-	}
-	var out StructuredSummary
-	for _, key := range []string{"conclusion", "verdict", "summary", "answer", "result"} {
-		if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-			out.Conclusion = strings.TrimSpace(s)
-			break
-		}
-	}
-	if s, ok := obj["status"].(string); ok {
-		out.Status = strings.TrimSpace(s)
-	}
-	out.Completed = extractStringSlice(obj["completed"])
-	out.Remaining = extractStringSlice(obj["remaining"])
-	out.Blockers = extractStringSlice(obj["blockers"])
-
-	for _, key := range []string{"findings", "issues", "risks"} {
-		arr, ok := obj[key].([]any)
-		if !ok {
-			continue
-		}
-		for _, item := range arr {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			f := StructuredFinding{
-				Severity: strings.ToLower(strings.TrimSpace(stringField(m, "severity", "level", "priority"))),
-				Title:    strings.TrimSpace(stringField(m, "title", "summary", "message")),
-				Detail:   strings.TrimSpace(stringField(m, "detail", "description", "reason", "fix")),
-				Location: strings.TrimSpace(stringField(m, "location", "file", "path")),
-			}
-			if f.Severity == "" {
-				f.Severity = "info"
-			}
-			if f.Title != "" || f.Detail != "" {
-				out.Findings = append(out.Findings, f)
-			}
-		}
-	}
-	slices.SortStableFunc(out.Findings, func(a, b StructuredFinding) int {
-		return SeverityRank(a.Severity) - SeverityRank(b.Severity)
-	})
-	hasAny := out.Conclusion != "" || out.Status != "" || len(out.Findings) > 0 ||
-		len(out.Completed) > 0 || len(out.Remaining) > 0 || len(out.Blockers) > 0
-	return out, hasAny
-}
-
-func extractStringSlice(v any) []string {
-	arr, ok := v.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]string, 0, len(arr))
-	for _, item := range arr {
-		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-			out = append(out, strings.TrimSpace(s))
-		}
-	}
-	return out
-}
-
-func stringField(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-// ReportMatchesProse 判断子智能体最后一条助手回复正文是否已被最终回报卡片完整涵盖（对齐 Electron reportProse includes 去重）。
-func ReportMatchesProse(t TaskRecord, replyText string) bool {
-	if t.State.IsActive() {
-		return false
-	}
-	norm := func(s string) string { return strings.Join(strings.Fields(strings.TrimSpace(s)), " ") }
-	rep := norm(replyText)
-	if rep == "" {
-		return false
-	}
-	if res := norm(t.ResultText); res != "" && (rep == res || strings.Contains(res, rep)) {
-		return true
-	}
-	if sr, ok := ParseStructuredReport(t.Yielded); ok && sr.Summary != "" {
-		sum := norm(sr.Summary)
-		if rep == sum || strings.Contains(sum, rep) {
-			return true
-		}
-	}
-	return false
 }

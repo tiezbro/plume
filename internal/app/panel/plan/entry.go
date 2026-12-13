@@ -27,12 +27,13 @@ type Host struct {
 	WindowSyncer                     state.PanelWindowSyncer
 
 	// 统一计划右侧详情联动可选回调（nil 时对应交互优雅降级或隐藏）。
-	OnOpenFile     func(path string)   // 点击目标文件或改动文件时打开/预览该文件
-	OnRetryStep    func(stepID string) // 失败节点内联 Retry 回调
-	OnSkipStep     func(stepID string) // 失败节点内联 Skip 回调
-	OnKeepPlanning func()              // 草案态快捷触发 Keep planning AI Review
-	OnApprovePlan  func()              // 草案态快捷触发 Approve plan 批准执行
-	OnOpenSubagent func(id string)     // 兼容保留字段（计划面板已极简化，不再平铺重复子智能体列表）
+	OnOpenFile     func(path string)              // 点击目标文件或改动文件时打开/预览该文件
+	OnRetryStep    func(stepID string)            // 失败节点内联 Retry 回调
+	OnSkipStep     func(stepID string)            // 失败节点内联 Skip 回调
+	OnKeepPlanning func()                         // 草案态快捷触发 Keep planning AI Review
+	OnApprovePlan  func()                         // 草案态快捷触发 Approve plan 批准执行
+	OnOpenTask     func(sessionID, taskID string) // 点击执行记录子任务条目时直达只读/详情任务定位
+	OnOpenSubagent func(id string)                // 兼容保留字段（OnOpenTask 为空时作为子任务定位回落）
 }
 
 func (h *Host) orEmpty() *Host {
@@ -86,6 +87,24 @@ func newView(a *state.App, h *Host) *view {
 		resolvedCodeFont:   a.ResolvedCodeFont,
 		savePreferences:    a.SavePreferences,
 		openLocalPath:      a.OpenLocalPath,
+	}
+}
+
+func (a *view) hasOpenTaskHandler() bool {
+	return a != nil && a.host != nil && (a.host.OnOpenTask != nil || a.host.OnOpenSubagent != nil)
+}
+
+func (a *view) openPlanTask(sid, target string) {
+	cleanTarget := strings.TrimSpace(target)
+	if a == nil || a.host == nil || cleanTarget == "" {
+		return
+	}
+	if a.host.OnOpenTask != nil {
+		a.host.OnOpenTask(strings.TrimSpace(sid), cleanTarget)
+		return
+	}
+	if a.host.OnOpenSubagent != nil {
+		a.host.OnOpenSubagent(cleanTarget)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"plume/internal/app/state"
+	stateprefs "plume/internal/app/state/prefs"
 	"plume/internal/infra/locales"
 )
 
@@ -67,13 +68,17 @@ func isDeprecatedLegacyPanelKind(kind string) bool {
 	return strings.TrimSpace(kind) == "skin-studio"
 }
 
-func hasRestoredTabKind(tabs []*state.PanelTab, kind state.PanelTabKind) bool {
+func findRestoredTabByKind(tabs []*state.PanelTab, kind state.PanelTabKind) *state.PanelTab {
 	for _, tab := range tabs {
 		if tab != nil && tab.Kind == kind {
-			return true
+			return tab
 		}
 	}
-	return false
+	return nil
+}
+
+func hasRestoredTabKind(tabs []*state.PanelTab, kind state.PanelTabKind) bool {
+	return findRestoredTabByKind(tabs, kind) != nil
 }
 
 func hasSavedTabKind(tabs []state.SavedPanelTab, kind string) bool {
@@ -199,6 +204,9 @@ func (a *view) syncCurrentSessionPanelPersistence() {
 	saved := a.panelStateForSave(a.panels.PanelOpen, st.Width, a.panels.PanelTabs, a.panels.ActivePanelTabID)
 	// 冷启动外部插件尚未注册完成前，保留暂存的 ext: 插件标签，防止中间保存将其从磁盘抹除。
 	for _, deferred := range st.DeferredTabs {
+		if norm, ok := stateprefs.NormalizeLegacyPanelKind(deferred.Kind); ok {
+			deferred.Kind = norm
+		}
 		if !hasSavedTabKind(saved.Tabs, deferred.Kind) {
 			saved.Tabs = append(saved.Tabs, deferred)
 		}
@@ -392,18 +400,29 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if kindStr == "" || isDeprecatedLegacyPanelKind(kindStr) {
 				continue
 			}
+			// 因为历史配置可能直接驻留内存或来自旧版落盘，所以解码边界统一映射协作面板到新契约 ext: 槽位键。
+			if norm, ok := stateprefs.NormalizeLegacyPanelKind(kindStr); ok {
+				kindStr = norm
+			}
 			specTitle, specIcon, specMultiple, ok := a.findActivePluginPanel(kindStr)
 			if !ok {
 				// 外部插件（ext:）在应用启动时异步加载，暂存待目录就绪后补恢复；已停用/废弃面板直接跳过。
 				if strings.HasPrefix(kindStr, externalPluginPanelPrefix) {
-					deferred = append(deferred, st)
+					normalizedSaved := st
+					normalizedSaved.Kind = kindStr
+					if !hasSavedTabKind(deferred, kindStr) {
+						deferred = append(deferred, normalizedSaved)
+					}
 					if idx == saved.ActiveIdx {
 						deferredActive = kindStr
 					}
 				}
 				continue
 			}
-			if !specMultiple && hasRestoredTabKind(restored, state.PanelTabKind(kindStr)) {
+			if existing := findRestoredTabByKind(restored, state.PanelTabKind(kindStr)); !specMultiple && existing != nil {
+				if idx == saved.ActiveIdx {
+					activeID = existing.Id
+				}
 				continue
 			}
 			title := specTitle
@@ -452,16 +471,32 @@ func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
 		if st == nil || len(st.DeferredTabs) == 0 {
 			return false
 		}
+		wasDeferredOpen := st.DeferredOpen
+		deferredActive := strings.TrimSpace(st.DeferredActive)
+		if norm, ok := stateprefs.NormalizeLegacyPanelKind(deferredActive); ok {
+			deferredActive = norm
+			st.DeferredActive = norm
+		}
 		var remaining []state.SavedPanelTab
 		changed := false
 		for _, saved := range st.DeferredTabs {
 			kindStr := strings.TrimSpace(saved.Kind)
+			if norm, ok := stateprefs.NormalizeLegacyPanelKind(kindStr); ok {
+				kindStr = norm
+				saved.Kind = norm
+			}
 			specTitle, specIcon, specMultiple, ok := a.findActivePluginPanel(kindStr)
 			if !ok {
 				remaining = append(remaining, saved)
 				continue
 			}
-			if !specMultiple && hasRestoredTabKind(st.Tabs, state.PanelTabKind(kindStr)) {
+			if existing := findRestoredTabByKind(st.Tabs, state.PanelTabKind(kindStr)); !specMultiple && existing != nil {
+				if deferredActive != "" && deferredActive == kindStr {
+					st.ActiveTabID = existing.Id
+					deferredActive = ""
+					st.DeferredActive = ""
+					changed = true
+				}
 				continue
 			}
 			title := specTitle
@@ -479,9 +514,10 @@ func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
 				Icon:  specIcon,
 			}
 			st.Tabs = append(st.Tabs, tab)
-			if st.ActiveTabID == 0 || (st.DeferredActive != "" && st.DeferredActive == kindStr) {
+			if st.ActiveTabID == 0 || (deferredActive != "" && deferredActive == kindStr) {
 				st.ActiveTabID = tab.Id
-				if st.DeferredActive == kindStr {
+				if deferredActive == kindStr {
+					deferredActive = ""
 					st.DeferredActive = ""
 				}
 			}
@@ -495,8 +531,10 @@ func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
 		if !changed {
 			return false
 		}
-		if st.DeferredOpen || len(st.Tabs) > 0 {
+		if wasDeferredOpen || st.DeferredOpen || len(st.Tabs) > 0 {
 			if saved, ok := a.prefs.PanelSessions[sid]; ok && saved.Open {
+				st.Open = true
+			} else if wasDeferredOpen && len(st.Tabs) > 0 {
 				st.Open = true
 			}
 		}
