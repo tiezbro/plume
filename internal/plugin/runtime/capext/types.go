@@ -442,6 +442,8 @@ type Deps struct {
 	TrashFn                 func(ctx context.Context, path string) error
 	RegisterInstanceCleanup func(pluginID string, instanceGen uint64, key string, cleanup func()) bool
 	DataDir                 string
+	WorktreeOps             WorktreeOps
+	ScheduledOps            ScheduledTaskOps
 }
 
 // RegisterAll 将 SessionAccess、同伴会话互通、Steward 代管、engine.list 及模型/媒体/资源/Git/变更/回收站全部能力处理器注册到 capimpl.Router。
@@ -455,4 +457,5 @@ func RegisterAll(r *capimpl.Router, deps Deps) {
 	registerEngineListHandler(r, deps)
 	registerModelMediaExtHandlers(r, deps)
 	registerDesktopHandlers(r, deps)
+	registerWorktreeCollabHandlers(r, deps)
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
@@ -192,7 +193,7 @@ func (a *app) wirePanelHosts() {
 		RefreshGitStatusFor:         bind2(s, sidebarproj.RefreshGitStatusFor),
 		ResolveComposerModelPricing: a.resolveComposerModelPricing,
 		RunOneshotText:              a.runOneshotText,
-		SendDiffCommentsToAgent:     bind3(s, shellbuiltin.SendDiffCommentsToAgent),
+		SendDiffCommentsToAgent:     a.sendDiffCommentsToSession,
 		SwitchGitBranch: func(cwd, target string) {
 			sidebarproj.SwitchGitBranch(s, &a.sidebar.projects, cwd, target)
 		},
@@ -314,17 +315,19 @@ func (a *app) wireSidebarHosts() {
 		ResetActiveSession:       a.sessions.ResetActiveSession,
 		SetAllProjectsCollapsed:  bind1(s, sidebarproj.SetAllProjectsCollapsed),
 		SetGlobalProjectSortMode: bind1(s, sidebarproj.SetGlobalProjectSortMode),
-		WorktreeDeleteWarning:    func(sid string) ([]string, int, string, bool) { return shellbuiltin.WorktreeDeleteWarning(s, sid) },
+		Worktree:                 a.worktreeCoord,
+		WorktreeDeleteWarning:    a.worktreeDeleteWarning,
 	}
 	a.sidebar.projects = sidebarproj.Host{
 		Sessions: &a.sidebar.sessions,
 		BuildSessionTreeNodes: func(kp, pid string, nodes []state.SessionTreeNode, roots []string, drag bool, now time.Time) {
 			sidebarrail.BuildSessionTreeNodes(s, &a.sidebar.rail, kp, pid, nodes, roots, drag, now)
 		},
-		BuildWorktreeComposerBar:     func(sid string) { shellbuiltin.BuildWorktreeComposerBar(s, sid) },
-		SessionHasWorktree:           func(sid string) bool { return shellbuiltin.SessionHasWorktree(s, sid) },
-		WorktreePickForProject:       func(pid string) bool { return shellbuiltin.WorktreePickForProject(s, pid) },
-		SetWorktreePickForProject:    func(pid string, on bool) { shellbuiltin.SetWorktreePickForProject(s, pid, on) },
+		Worktree: a.worktreeCoord,
+		BuildWorktreeComposerBar: func(sid string) {
+			a.ensureWorktreeComposerChipMounted(sid)
+			shellbuiltin.BuildComposerChips(s, sid)
+		},
 		DisposeSessionView:           a.sessions.DisposeSessionView,
 		InvalidateAutocompleteCaches: bind0(s, chatcomposer.InvalidateAutocompleteCaches),
 		NotifyPopoutWindows:          bind0(s, deskwin.NotifyPopoutWindows),
@@ -353,7 +356,8 @@ func (a *app) wireSidebarHosts() {
 		OpenSession:                   a.sessions.OpenSession,
 		OpenSkinStudio:                func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
 		OpenUpdateDialog:              bind0(s, deskupdater.OpenUpdateDialog),
-		SessionWorktreeMark:           func(sid string) (string, bool, bool, bool) { return shellbuiltin.SessionWorktreeMark(s, sid) },
+		Worktree:                      a.worktreeCoord,
+		SessionWorktreeMark:           a.worktreeCoord.SessionMark,
 		StepHistory:                   a.sessions.StepHistory,
 		ToggleCmdK:                    bind0(s, deskoverlays.ToggleCmdK),
 		ToggleSidebarClean:            bind0(s, deskbridge.ToggleSidebarClean),
@@ -474,4 +478,160 @@ func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)
 	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, panelplan.ResolveSessionID(s), false) }
 	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, panelplan.ResolveSessionID(s), true) }
 	h.OnOpenSubagent = func(id string) { shellbuiltin.OpenSubagentTask(s, panelplan.ResolveSessionID(s), id) }
+}
+
+func (a *app) worktreeDeleteWarning(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool) {
+	if a == nil {
+		return nil, 0, "", false
+	}
+	seen := map[string]bool{}
+	merge := func(files []string, count int, br string) {
+		ok, branch, unmerged = true, cmp.Or(branch, strings.TrimSpace(br)), max(unmerged, count)
+		for _, f := range files {
+			if f != "" && !seen[f] {
+				seen[f] = true
+				uncommitted = append(uncommitted, f)
+			}
+		}
+	}
+	if a.worktreeCoord != nil {
+		// 复用 1 秒内刚探测过的快照避免同一删除对话框打开流程重复触发 git status。
+		if snap, exists := a.worktreeCoord.SnapshotOf(sessionID); exists && !snap.ProbedAt.IsZero() && time.Since(snap.ProbedAt) < time.Second {
+			if snap.HasRisk {
+				merge(snap.Uncommitted, snap.UnmergedCount, snap.Branch)
+			}
+		} else {
+			baseCtx := context.Background()
+			if a.RT != nil && a.RT.LifeCtx != nil {
+				baseCtx = a.RT.LifeCtx
+			}
+			probeCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+			snap, hasRisk := a.worktreeCoord.InspectDeleteRisk(probeCtx, sessionID)
+			cancel()
+			if hasRisk {
+				merge(snap.Uncommitted, snap.UnmergedCount, snap.Branch)
+			}
+		}
+	}
+	for _, note := range shellbuiltin.CollectSessionDeleteNotes(&a.App, sessionID) {
+		if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
+			merge(note.Uncommitted, note.Unmerged, note.Branch)
+			continue
+		}
+		if label, detail := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID)), strings.TrimSpace(note.Detail); label != "" || detail != "" {
+			var items []string
+			if detail != "" {
+				items = []string{detail}
+			}
+			merge(items, 0, label)
+		}
+	}
+	return uncommitted, unmerged, branch, ok
+}
+
+// sendDiffCommentsToSession 将 Git 面板聚合的行内 Diff 评论直连投递至目标会话，不依赖 plume.worktree 启用状态。
+func (a *app) sendDiffCommentsToSession(sessionID, prompt string, fromPopout bool) {
+	if a == nil {
+		return
+	}
+	text := strings.TrimSpace(prompt)
+	if text == "" {
+		return
+	}
+	sid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.CurrentID))
+	if fromPopout && a.Host.FocusMainWindow != nil {
+		a.Host.FocusMainWindow()
+	}
+	count := panelgit.CountDiffCommentsInPrompt(text)
+	hasDraft := func(target string) bool {
+		if target == "" {
+			return strings.TrimSpace(a.Composer.Input) != "" || len(a.Composer.Attachments) > 0 || len(a.Composer.Quotes) > 0
+		}
+		return a.SnapshotSessionDraft(target).HasContent()
+	}
+	appendDraft := func() {
+		a.sessions.ApplyComposerDraft(sid, text, true, nil)
+		a.PushToast(ui.Toast{Title: locales.GitP8CommentsAppendedToast(count), Type: "info"})
+	}
+	if hasDraft(sid) {
+		appendDraft()
+		return
+	}
+	if sid != "" && sid != a.CurrentID {
+		a.sessions.OpenSession(sid)
+	}
+	if hasDraft(sid) {
+		appendDraft()
+		return
+	}
+	submit := a.builtinHost.SubmitComposer
+	if submit == nil && a.turns != nil {
+		submit = a.turns.SubmitComposer
+	}
+	if submit != nil && (sid == "" || sid == a.CurrentID) {
+		submit(text, false, func(next string) {
+			a.Composer.Input, a.Composer.PendingDraft, a.Composer.PendingDraftSet = next, next, true
+		})
+		a.PushToast(ui.Toast{Title: locales.GitP8CommentsSentToast(count), Type: "success"})
+		return
+	}
+	appendDraft()
+}
+
+func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload, res map[string]any) (bool, error) {
+	if a == nil {
+		return false, nil
+	}
+	strField := func(keys ...string) string {
+		for _, k := range keys {
+			if v, _ := payload[k].(string); strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	if strings.EqualFold(panelTarget, "settings") {
+		if strings.EqualFold(strField("section"), "worktree") {
+			a.OpenSettings(state.SecWorktree)
+			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			res["panel"], res["section"] = "settings", string(state.SecWorktree)
+			return true, nil
+		}
+		if pid := strings.TrimSpace(pluginID); pid != "" {
+			setdialog.OpenPluginSettings(&a.App, &a.settings.dialog, pid)
+			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			res["panel"], res["pluginId"] = "settings", pid
+			return true, nil
+		}
+	}
+	pageID := cmp.Or(strings.TrimSpace(panelTarget), strField("pageId"))
+	if pageID == "" {
+		return false, nil
+	}
+	extKey := pageID
+	if pid := strings.TrimSpace(pluginID); pid != "" && !strings.HasPrefix(pageID, "ext:") {
+		extKey = "ext:" + pid + ":" + pageID
+	}
+	var openKey string
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+		if a.RT.Ext.Plugins.RailPageContributorFor(extKey, locales.Messages{}) != nil {
+			openKey = extKey
+		} else if a.RT.Ext.Plugins.RailPageContributorFor(pageID, locales.Messages{}) != nil {
+			openKey = pageID
+		}
+	}
+	if openKey == "" && strings.EqualFold(strField("slotKind"), string(pluginapi.UISlotPage)) {
+		openKey = extKey
+	}
+	if openKey == "" {
+		return false, nil
+	}
+	a.CloseSettings()
+	mainWin := a.MainWindow()
+	mainWin.CmdK.Open, mainWin.NotifyOpen = false, false
+	mainWin.CloseTransientPopovers()
+	shellbuiltin.OpenRailPage(&a.App, openKey)
+	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
+	res["panel"], res["page"] = openKey, openKey
+	return true, nil
 }

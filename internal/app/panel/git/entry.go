@@ -41,6 +41,9 @@ type Host struct {
 		model state.ComposerModel,
 		sessionID, cwd, systemPrompt, userPrompt string,
 	) (string, pluginapi.EngineTurnUsage, error)
+	// SendDiffCommentsToAgent 将 Git 面板聚合的行内 Diff 评论投递给指定目标会话。
+	// 该回调为宿主提供的通用会话投递契约，与 worktree 等内置插件解耦；
+	// fromPopout 指示触发来源是否为独立弹出面板窗，未注入回调时面板回退到 AppendComposerPrompt。
 	SendDiffCommentsToAgent func(sessionID, prompt string, fromPopout bool)
 	SwitchGitBranch         func(cwd, target string)
 	WindowSyncer            state.PanelWindowSyncer
@@ -288,6 +291,46 @@ var gitDiffComments = diffstream.NewCommentStore()
 
 // DiffCommentStore 返回按仓库 root 隔离的内存 Diff 评论仓库（供回归单测与内部联动使用）。
 func DiffCommentStore() *diffstream.CommentStore { return gitDiffComments }
+
+// CountDiffCommentsInPrompt 统计格式化 Diff 评论提示词中形如 (N) `path:line` 的评论条数。
+// 空白提示词返回 0；非空但未包含编号评论行时返回 1，供宿主直投回调展示条数提示复用。
+func CountDiffCommentsInPrompt(prompt string) int {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return 0
+	}
+	count := 0
+	for _, line := range strings.Split(trimmed, "\n") {
+		if isDiffCommentPromptHeader(strings.TrimSuffix(line, "\r")) {
+			count++
+		}
+	}
+	if count == 0 {
+		return 1
+	}
+	return count
+}
+
+func isDiffCommentPromptHeader(line string) bool {
+	if !strings.HasPrefix(line, "(") {
+		return false
+	}
+	i := 1
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if i == 1 || !strings.HasPrefix(line[i:], ") `") {
+		return false
+	}
+	rest := line[i+len(") `"):]
+	end := strings.IndexByte(rest, '`')
+	if end <= 0 {
+		return false
+	}
+	loc := rest[:end]
+	colon := strings.LastIndexByte(loc, ':')
+	return colon > 0 && colon < len(loc)-1
+}
 
 type diffCommentDraft struct {
 	repoRoot   string

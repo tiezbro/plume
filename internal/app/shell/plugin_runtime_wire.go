@@ -105,6 +105,9 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	}); err != nil {
 		errs = append(errs, err)
 	}
+	if err := registerCollabWorktreeContractPlugins(rt); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -126,6 +129,7 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		if a.screenHost != nil {
 			a.screenHost.ClosePlugin(id)
 		}
+		a.onCollabWorktreePluginDisabled(id)
 		a.RT.Dispatch(func() {
 			if a.pluginUIMgr != nil {
 				a.pluginUIMgr.UnmountPlugin(id)
@@ -286,6 +290,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	pluginRT.SetOnCatalogChangedCallback(func() {
 		cmdBridge.invalidate()
 		extUI.InvalidateCatalogCache()
+		a.syncScheduledSchedulerState(pluginRT)
 		if rt != nil {
 			rt.Dispatch(func() {
 				turnhost.SyncMCPServersForApp(&a.App, false)
@@ -346,7 +351,9 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	})
 	pluginRT.SetHostActionBridge(a.handlePluginHostAction)
 	a.bindPluginExtendedCapabilities(pluginRT, store)
+	unregCollabWT := a.attachCollabWorktreeRuntime(pluginRT)
 	return func() {
+		unregCollabWT()
 		unwatchStatus()
 		if a.PluginSurfaces != nil {
 			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
@@ -465,6 +472,10 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 			actErr, res["url"] = a.openURL(rawURL, pstr("sessionId"), true), rawURL
 		case uischema.HostActionOpenPanel:
 			panelTarget := cmp.Or(target, pstr("panel", "kind"))
+			if handled, hErr := a.handleCollabOpenPanelAction(pluginID, panelTarget, act.Payload, res); handled {
+				actErr = hErr
+				break
+			}
 			if strings.EqualFold(panelTarget, "file_preview") {
 				rawPath := pstr("path", "targetPath")
 				if rawPath == "" {

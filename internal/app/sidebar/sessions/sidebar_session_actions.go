@@ -4,6 +4,7 @@ package sessions
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -81,12 +82,7 @@ func (a *view) openSessionDeleteConfirmFor(sum session.Summary, popoutPaneID str
 	}
 	descendants := session.DescendantIDs(*a.sessions, sum.ID)
 	delState := &state.SessionDeleteState{SessionID: sum.ID, WindowID: win.WindowID, Title: title, Messages: count, Descendants: descendants}
-	if a.host.WorktreeDeleteWarning != nil {
-		if files, unmerged, branch, ok := a.host.WorktreeDeleteWarning(sum.ID); ok {
-			delState.HasWorktree, delState.WorktreeBranch = true, branch
-			delState.WorktreeUncommitted, delState.WorktreeUnmerged = append([]string(nil), files...), unmerged
-		}
-	}
+	a.applyWorktreeDeleteWarning(delState, sum.ID)
 	if sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
 		if info := a.inspectChatWorkspace(sum.CWD); info.Exists && info.FileCount > 0 {
 			delState.HasChatWorkspace = true
@@ -96,6 +92,43 @@ func (a *view) openSessionDeleteConfirmFor(sum session.Summary, popoutPaneID str
 	}
 	a.sessionList.ConfirmDelete = delState
 	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+}
+
+func (a *view) applyWorktreeDeleteWarning(delState *state.SessionDeleteState, sessionID string) {
+	seen := map[string]bool{}
+	merge := func(files []string, unmerged int, branch string) {
+		delState.HasWorktree = true
+		if delState.WorktreeBranch == "" && strings.TrimSpace(branch) != "" {
+			delState.WorktreeBranch = strings.TrimSpace(branch)
+		}
+		if unmerged > delState.WorktreeUnmerged {
+			delState.WorktreeUnmerged = unmerged
+		}
+		for _, f := range files {
+			if f != "" && !seen[f] {
+				seen[f] = true
+				delState.WorktreeUncommitted = append(delState.WorktreeUncommitted, f)
+			}
+		}
+	}
+	if a.host.Worktree != nil {
+		baseCtx := context.Background()
+		if a.rt != nil && a.rt.LifeCtx != nil {
+			baseCtx = a.rt.LifeCtx
+		}
+		probeCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		// 即使 plume.worktree 插件已停用，仍经宿主协调器实时探测脏工作树风险，确保删会话警告不漏报。
+		snap, hasRisk := a.host.Worktree.InspectDeleteRisk(probeCtx, sessionID)
+		cancel()
+		if hasRisk {
+			merge(snap.Uncommitted, snap.UnmergedCount, snap.Branch)
+		}
+	}
+	if a.host.WorktreeDeleteWarning != nil {
+		if files, unmerged, branch, ok := a.host.WorktreeDeleteWarning(sessionID); ok {
+			merge(files, unmerged, branch)
+		}
+	}
 }
 
 func (a *view) setSessionPinned(id string, pinned bool) {

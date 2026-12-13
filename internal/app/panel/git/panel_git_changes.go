@@ -202,35 +202,52 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 				return
 			}
 			m, repoRoot := locales.In(ck.loc), ck.root
-			clearComments := func() {
-				gitDiffComments.Clear(repoRoot)
-				a.setDiffDraftFor(repoRoot, nil)
-				a.signals.Notify(kit.DomainPanel)
-			}
 			diffstream.CommentsBar(diffstream.CommentsBarSpec{
-				Key: fmt.Sprintf("git-comments-bar-%d", tab.Id), Count: ck.count,
-				CountLabel: m.GitP8CommentsCount(ck.count), ClearLabel: m.GitP8CommentsClear(), SendLabel: m.GitP8CommentsSend(),
-				OnClear: clearComments,
+				Key:        fmt.Sprintf("git-comments-bar-%d", tab.Id),
+				Count:      ck.count,
+				CountLabel: m.GitP8CommentsCount(ck.count),
+				ClearLabel: m.GitP8CommentsClear(),
+				SendLabel:  m.GitP8CommentsSend(),
+				OnClear: func() {
+					a.clearDiffComments(repoRoot)
+				},
 				OnSend: func() {
-					comments := gitDiffComments.List(repoRoot)
-					cleaned := make([]diffstream.DiffComment, len(comments))
-					for i, cm := range comments {
-						cm.Path = cleanDiffCommentPath(cm.Path)
-						cleaned[i] = cm
-					}
-					if prompt := diffstream.FormatCommentsPrompt(repoRoot, cleaned); prompt != "" {
-						targetSID, popout := a.resolveGitTabOwnerSessionID(tab)
-						if a.host.SendDiffCommentsToAgent != nil {
-							a.host.SendDiffCommentsToAgent(targetSID, prompt, popout)
-						} else {
-							a.draftGitPrompt(prompt)
-						}
-						clearComments()
-					}
+					a.deliverDiffComments(tab, repoRoot)
 				},
 			})
 		})
 	})
+}
+
+func (a *view) clearDiffComments(repoRoot string) {
+	gitDiffComments.Clear(repoRoot)
+	a.setDiffDraftFor(repoRoot, nil)
+	a.signals.Notify(kit.DomainPanel)
+}
+
+// deliverDiffComments 剥离评论路径的内部暂存/未暂存作用域前缀并格式化提示词，
+// 优先经宿主通用会话投递回调发送，回调为空时回退为追加输入框草稿，投递后清空该仓库评论。
+func (a *view) deliverDiffComments(tab *state.PanelTab, repoRoot string) {
+	comments := gitDiffComments.List(repoRoot)
+	if len(comments) == 0 {
+		return
+	}
+	cleaned := make([]diffstream.DiffComment, len(comments))
+	for i, cm := range comments {
+		cm.Path = cleanDiffCommentPath(cm.Path)
+		cleaned[i] = cm
+	}
+	prompt := diffstream.FormatCommentsPrompt(repoRoot, cleaned)
+	if prompt == "" {
+		return
+	}
+	targetSID, popout := a.resolveGitTabOwnerSessionID(tab)
+	if a.host.SendDiffCommentsToAgent != nil {
+		a.host.SendDiffCommentsToAgent(targetSID, prompt, popout)
+	} else {
+		a.draftGitPrompt(prompt)
+	}
+	a.clearDiffComments(repoRoot)
 }
 
 func gitChangeDiffItems(changes []gitutil.FileChange, staged bool) (items []gitutil.DiffItem, added, removed int) {

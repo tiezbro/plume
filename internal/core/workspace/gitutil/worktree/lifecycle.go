@@ -182,9 +182,44 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (SessionRecord,
 		UpdatedAt: now,
 	}
 	if err := e.store.PutSession(sid, rec); err != nil {
-		return rec, err
+		// 因为 worktree 与分支已创建但映射未能落盘，必须先尽力回滚孤儿目录与分支，
+		// 避免磁盘与仓库残留无人管理的半成品，再返回带失败原因的非活跃记录。
+		e.rollbackCreatedWorktree(ctx, repoRoot, wtRoot, mappedCWD, branch)
+		failedRec := SessionRecord{
+			Project:   opts.ProjectID,
+			CWD:       srcCWD,
+			Branch:    branch,
+			Base:      base,
+			Error:     strings.TrimSpace(err.Error()),
+			RepoRoot:  repoRoot,
+			SubDir:    subDir,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		return failedRec, err
 	}
 	return rec, nil
+}
+
+// rollbackCreatedWorktree 在新建工作树后持久化失败时尽力清理刚创建的目录与分支。
+func (e *Engine) rollbackCreatedWorktree(ctx context.Context, repoRoot, wtRoot, mappedCWD, branch string) {
+	// 因为原 ctx 可能已临近超时或被取消，所以回滚清理必须剥离取消信号并施加独立有界超时。
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+
+	if wtRoot != "" && dirExists(repoRoot) && !isProtectedTargetPath(wtRoot, repoRoot, e.effectiveHomeDir()) {
+		if _, rerr := runGit(cleanupCtx, repoRoot, "worktree", "remove", "--force", "--", wtRoot); rerr != nil {
+			// 仅在确认目录严格属于受管 worktree 时才兜底删除，防止误伤受保护路径。
+			if e.isManagedWorktreeDir(wtRoot, repoRoot) {
+				_ = os.RemoveAll(wtRoot) // 失败回滚兜底清理，主错误由外层 PutSession 透传
+			}
+		}
+		_, _ = runGit(cleanupCtx, repoRoot, "worktree", "prune") // 清理已移除工作树的管理元数据
+	}
+	if IsManagedBranch(branch) && dirExists(repoRoot) && branchExists(cleanupCtx, repoRoot, branch) {
+		_, _ = runGit(cleanupCtx, repoRoot, "branch", "-D", "--", branch) // 回收本次新建的孤儿分支
+	}
+	gitutil.InvalidateCommonDirCache(repoRoot, wtRoot, mappedCWD)
 }
 
 // DetachOnArchive 在会话归档时收回干净的工作树目录；脏工作树跳过不收。

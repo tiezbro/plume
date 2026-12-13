@@ -343,7 +343,7 @@
           "enum": [
             "tools.list", "tools.sync",
             "approval.request", "approval.ask_layer", "human.request",
-            "workspace.read", "workspace.write", "workspace.file_read_lock", "workspace.file_commit", "workspace.git",
+            "workspace.read", "workspace.write", "workspace.file_read_lock", "workspace.file_commit", "workspace.git", "workspace.worktree",
             "scratch.write", "artifact.spill", "changes.include", "changes.manage",
             "process.exec", "process.escalate", "process.stdio",
             "bgjobs.track", "wakeups.schedule", "delivery.send", "parent.enqueue",

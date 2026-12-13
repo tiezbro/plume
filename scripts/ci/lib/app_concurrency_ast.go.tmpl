@@ -23,7 +23,7 @@ type mutexQuota struct {
 	maxPkg   int
 }
 
-// 严格收紧的允许出现 sync.Mutex / sync.RWMutex 的生产文件配额白名单（13 个；跨线程宿主服务另走 allowedStructMutexFields 精确字段白名单）。
+// 严格收紧的允许出现 sync.Mutex / sync.RWMutex 的生产文件配额白名单（12 个；跨线程宿主服务另走 allowedStructMutexFields 精确字段白名单）。
 var allowedMutexFiles = map[string]mutexQuota{
 	// 1. OS / PTY / 磁盘只读缓存边界（5 文件）
 	"internal/app/chat/filelink/chat_markdown_apps.go":        {maxTotal: 1, maxPkg: 0},
@@ -36,11 +36,10 @@ var allowedMutexFiles = map[string]mutexQuota{
 	"internal/app/state/extensions/plugins/registry.go": {maxTotal: 2, maxPkg: 0},
 	"internal/app/state/kit/editors.go":                 {maxTotal: 2, maxPkg: 2},
 	"internal/app/state/workflow/approval_claims.go":    {maxTotal: 1, maxPkg: 0},
-	// 3. 内置插件跨线程运行时句柄（4 文件，每文件至多 1 把结构体锁，0 把包级锁，严禁 uiMu/prefsMu/syncersMu）
+	// 3. 内置插件跨线程运行时句柄（3 文件，每文件至多 1 把结构体锁，0 把包级锁，严禁 uiMu/prefsMu/syncersMu）
 	"internal/app/shell/builtin/collab/sidechat/plugin.go":     {maxTotal: 1, maxPkg: 0},
 	"internal/app/shell/builtin/collab/spawnsession/plugin.go": {maxTotal: 1, maxPkg: 0},
 	"internal/app/shell/builtin/collab/subagents/plugin.go":    {maxTotal: 1, maxPkg: 0},
-	"internal/app/shell/builtin/scheduled/plugin.go":           {maxTotal: 1, maxPkg: 0},
 }
 
 // allowedStructMutexFields 定义跨线程宿主服务的精确结构体私有锁字段白名单：

@@ -395,3 +395,246 @@ func TestGitPanelStagedUnstagedCommentIsolationAndPopoutOwnerSession(t *testing.
 	}
 	assertCleanGitSignals(t, tester)
 }
+
+func newDiffCommentDeliveryFixture(t *testing.T, repo string, tabID int) (*state.GitPanelState, *state.PanelTab) {
+	t.Helper()
+	st := &state.GitPanelState{
+		Cwd: repo,
+		Status: gitutil.Status{
+			IsRepo: true,
+			Root:   repo,
+			Branch: "main",
+			Changes: []gitutil.FileChange{
+				{Path: "main.go", Index: 'M', WorkTree: 'M', Staged: true, Unstaged: true, StagedAdded: 1, UnstagedAdded: 1},
+			},
+		},
+	}
+	st.EnsureMaps()
+	st.OpenUnstaged["main.go"] = true
+	oldText := "package main\nfunc run() {}\n"
+	newText := "package main\nfunc run() { println(1) }\n"
+	ds, fit := buildGitEditorDiff("main.go", gitutil.FileDiffDetail{OldText: oldText, NewText: newText})
+	st.DiffCache[GitChangeDiffKey("main.go", false)] = &state.GitDiffEntry{
+		OldText:   oldText,
+		NewText:   newText,
+		DiffState: ds,
+		Fit:       fit,
+	}
+	return st, &state.PanelTab{Id: tabID, Kind: state.PanelGit, Git: st}
+}
+
+func TestCountDiffCommentsInPrompt(t *testing.T) {
+	formatted := diffstream.FormatCommentsPrompt("/repo/demo", []diffstream.DiffComment{
+		{Path: "a.go", Side: diffstream.CommentSideNew, StartLine: 2, EndLine: 2, Body: "单行评论"},
+		{Path: "a.go", Side: diffstream.CommentSideOld, StartLine: 10, EndLine: 14, Excerpt: []string{"-old()"}, Body: "多行范围评论"},
+		{Path: "pkg/b.go", Side: diffstream.CommentSideNew, StartLine: 7, EndLine: 7, Body: "第三个文件评论"},
+	})
+	cases := []struct {
+		name   string
+		prompt string
+		want   int
+	}{
+		{name: "empty", prompt: "", want: 0},
+		{name: "whitespace_only", prompt: "  \n\t\r\n  ", want: 0},
+		{name: "plain_text_no_header", prompt: "请帮我检查这里的错误处理是否遗漏", want: 1},
+		{name: "non_numeric_paren_fallback", prompt: "(note) `main.go:2`\n不是编号评论", want: 1},
+		{name: "single_numbered", prompt: "(1) `main.go:10`\n请补充边界校验", want: 1},
+		{name: "single_inline_text", prompt: "(1) `main.go:10` check nil fallback", want: 1},
+		{name: "multi_formatted", prompt: formatted, want: 3},
+		{
+			name:   "multi_crlf_ignores_distractions",
+			prompt: "(1) `a.go:3`\r\n正文提到 (note) `x.go:1` 与 (3) `no_line`\r\n(2) `b.go:9-12`\r\n第二条正文",
+			want:   2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CountDiffCommentsInPrompt(tc.prompt); got != tc.want {
+				t.Fatalf("CountDiffCommentsInPrompt(%q) = %d, want %d", tc.prompt, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGitPanelDiffCommentsFallbackToAppendComposerPromptWhenCallbackNil(t *testing.T) {
+	repo := t.TempDir()
+	DiffCommentStore().Clear(repo)
+	defer DiffCommentStore().Clear(repo)
+
+	a := &state.App{CurrentID: "sess-fallback"}
+	var appended []string
+	h := &Host{
+		PlumeEditorTheme: func(p theme.Palette, bg s.Color) *editor.Theme { return &editor.Theme{} },
+		AppendComposerPrompt: func(prompt string) {
+			appended = append(appended, prompt)
+		},
+	}
+	_, tab := newDiffCommentDeliveryFixture(t, repo, 21)
+	v := newView(a, h)
+
+	storedPath := scopedDiffCommentPath(GitChangeDiffKey("main.go", false), "main.go")
+	DiffCommentStore().Add(repo, diffstream.DiffComment{
+		Path:       storedPath,
+		Side:       diffstream.CommentSideNew,
+		StartLine:  2,
+		EndLine:    2,
+		AnchorText: "func run() { println(1) }",
+		Excerpt:    []string{"+func run() { println(1) }"},
+		Body:       "请替换为标准日志输出",
+	})
+	v.setDiffDraftFor(repo, &diffCommentDraft{
+		repoRoot:  repo,
+		itemKey:   GitChangeDiffKey("main.go", false),
+		path:      "main.go",
+		side:      diffstream.CommentSideNew,
+		startLine: 2,
+		endLine:   2,
+	})
+
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		v.buildGitPane(tab)
+	}, 640, 620)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+
+	if err := tester.Click("发给 Agent"); err != nil {
+		t.Fatalf("点击发给 Agent 失败：%v", err)
+	}
+	if len(appended) != 1 {
+		t.Fatalf("SendDiffCommentsToAgent 为 nil 时应回退 AppendComposerPrompt 一次，实际=%d", len(appended))
+	}
+	if strings.Contains(appended[0], diffCommentScopeUnstaged) || strings.Contains(appended[0], diffCommentScopeStaged) {
+		t.Fatalf("回退草稿提示词不得包含内部作用域前缀：%q", appended[0])
+	}
+	if !strings.Contains(appended[0], "`main.go:2`") || !strings.Contains(appended[0], "请替换为标准日志输出") {
+		t.Fatalf("回退草稿提示词内容缺失：%q", appended[0])
+	}
+	if CountDiffCommentsInPrompt(appended[0]) != 1 {
+		t.Fatalf("回退提示词评论计数异常：got=%d prompt=%q", CountDiffCommentsInPrompt(appended[0]), appended[0])
+	}
+	if DiffCommentStore().Count(repo) != 0 {
+		t.Fatalf("回退投递后应清空已发评论，剩余=%d", DiffCommentStore().Count(repo))
+	}
+	if v.diffDraftFor(repo) != nil {
+		t.Fatal("回退投递后应同步清空当前仓库草稿状态")
+	}
+
+	tester.Frame()
+	if strings.Contains(strings.Join(tester.Texts(), "\n"), "发给 Agent") {
+		t.Fatal("清空评论后底部聚合评论条应隐藏")
+	}
+
+	// 验证 SendDiffCommentsToAgent 与 AppendComposerPrompt 同时为 nil 时也不会 panic。
+	DiffCommentStore().Add(repo, diffstream.DiffComment{
+		Path:      storedPath,
+		Side:      diffstream.CommentSideNew,
+		StartLine: 2,
+		EndLine:   2,
+		Body:      "空回调安全兜底",
+	})
+	newView(a, &Host{}).deliverDiffComments(tab, repo)
+	if DiffCommentStore().Count(repo) != 0 {
+		t.Fatal("空回调安全兜底路径投递后应清空评论")
+	}
+	assertCleanGitSignals(t, tester)
+}
+
+func TestGitPanelDiffCommentsRouteMainWindowAndPopoutWithoutWorktreeCoupling(t *testing.T) {
+	repo := t.TempDir()
+	DiffCommentStore().Clear(repo)
+	defer DiffCommentStore().Clear(repo)
+
+	type deliveryRecord struct {
+		sessionID  string
+		prompt     string
+		fromPopout bool
+	}
+	var records []deliveryRecord
+	// 故意保持 RT 为 nil（无任何插件注册表或 worktree 插件实例），验证评论投递完全面向通用宿主回调。
+	a := &state.App{CurrentID: "sess-main-active"}
+	h := &Host{
+		PlumeEditorTheme: func(p theme.Palette, bg s.Color) *editor.Theme { return &editor.Theme{} },
+		SendDiffCommentsToAgent: func(sessionID, prompt string, fromPopout bool) {
+			records = append(records, deliveryRecord{
+				sessionID:  sessionID,
+				prompt:     prompt,
+				fromPopout: fromPopout,
+			})
+		},
+	}
+	_, tab := newDiffCommentDeliveryFixture(t, repo, 22)
+	a.Panels.PanelTabs = []*state.PanelTab{tab}
+	v := newView(a, h)
+
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		v.buildGitPane(tab)
+	}, 640, 620)
+	tester.SetLocale("zh-Hans")
+
+	addScopedComment := func(staged bool, body string) {
+		key := GitChangeDiffKey("main.go", staged)
+		DiffCommentStore().Add(repo, diffstream.DiffComment{
+			Path:      scopedDiffCommentPath(key, "main.go"),
+			Side:      diffstream.CommentSideNew,
+			StartLine: 2,
+			EndLine:   2,
+			Body:      body,
+		})
+		a.Signals.Notify(kit.DomainPanel)
+		tester.Frame()
+	}
+
+	// 1. 主窗当前会话路由（fromPopout=false，含暂存与未暂存双作用域）。
+	addScopedComment(true, "暂存区审查意见")
+	addScopedComment(false, "未暂存区审查意见")
+	if err := tester.Click("发给 Agent"); err != nil {
+		t.Fatalf("主窗点击发给 Agent 失败：%v", err)
+	}
+	if len(records) != 1 || records[0].sessionID != "sess-main-active" || records[0].fromPopout {
+		t.Fatalf("主窗当前会话路由异常：%+v", records)
+	}
+	if CountDiffCommentsInPrompt(records[0].prompt) != 2 {
+		t.Fatalf("主窗双条评论计数应为 2，got=%d prompt=%q", CountDiffCommentsInPrompt(records[0].prompt), records[0].prompt)
+	}
+	if strings.Contains(records[0].prompt, diffCommentScopeStaged) || strings.Contains(records[0].prompt, diffCommentScopeUnstaged) {
+		t.Fatalf("主窗投递提示词不得包含内部作用域前缀：%q", records[0].prompt)
+	}
+	if DiffCommentStore().Count(repo) != 0 {
+		t.Fatal("主窗投递后应清空评论")
+	}
+
+	// 2. 主窗多会话标签归属路由（SessionPanels 优先于 CurrentID，fromPopout=false）。
+	a.CurrentID = "sess-other"
+	a.Panels.SessionPanels = map[string]*state.SessionPanelState{
+		"sess-tab-owner": {Tabs: []*state.PanelTab{tab}},
+	}
+	addScopedComment(false, "归属会话主窗意见")
+	if err := tester.Click("发给 Agent"); err != nil {
+		t.Fatalf("主窗归属会话点击发给 Agent 失败：%v", err)
+	}
+	if len(records) != 2 || records[1].sessionID != "sess-tab-owner" || records[1].fromPopout {
+		t.Fatalf("主窗 SessionPanels 归属路由异常：%+v", records)
+	}
+
+	// 3. 弹出窗精确路由（PanelWindows OwnerSessionID 优先，fromPopout=true）。
+	a.Panels.PanelWindows = []*state.PanelPopoutWindow{
+		{Id: 42, OwnerSessionID: "sess-popout-42", Tab: tab},
+	}
+	addScopedComment(false, "弹出窗审查意见")
+	if err := tester.Click("发给 Agent"); err != nil {
+		t.Fatalf("弹出窗点击发给 Agent 失败：%v", err)
+	}
+	if len(records) != 3 || records[2].sessionID != "sess-popout-42" || !records[2].fromPopout {
+		t.Fatalf("弹出窗路由异常：%+v", records)
+	}
+	if DiffCommentStore().Count(repo) != 0 {
+		t.Fatal("弹出窗投递后应清空评论")
+	}
+	assertCleanGitSignals(t, tester)
+}

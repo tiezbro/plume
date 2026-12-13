@@ -265,6 +265,8 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             "plume/internal/plugin/builtin/collab/sessions",
             "plume/internal/plugin/builtin/ops/sessioncards",
             "plume/internal/plugin/builtin/ops/usage",
+            "plume/internal/plugin/builtin/scheduled",
+            "plume/internal/plugin/builtin/vcs/worktree",
         })
         self.assertTrue(expected.issubset(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS))
         for pkg in sorted(expected):

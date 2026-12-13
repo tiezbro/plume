@@ -18,9 +18,7 @@ import (
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	opsimage "plume/internal/app/shell/builtin/ops/image"
 	opsssh "plume/internal/app/shell/builtin/ops/ssh"
-	"plume/internal/app/shell/builtin/scheduled"
 	vcspr "plume/internal/app/shell/builtin/vcs/pullrequests"
-	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
 	webbrowser "plume/internal/app/shell/builtin/web/browser"
 	webpreview "plume/internal/app/shell/builtin/web/preview"
 	"plume/internal/app/state"
@@ -118,8 +116,8 @@ func (h *Host) orEmpty() *Host {
 	return h
 }
 
-// defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内原生内置插件清单：
-// 涵盖协作/定时任务、工作树/拉取请求与浏览器/交互网页/SSH/统计/生图画廊分组。
+// defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内旧式内置插件清单：
+// 涵盖协作、拉取请求与浏览器/交互网页/SSH/生图画廊分组（usage/session-status-cards/review/sessions/worktree/scheduled 已迁入纯契约运行时）。
 func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 	sh := h.orEmpty()
 	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
@@ -167,21 +165,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			RunWorktreeInit:    sh.RunWorktreeInit,
 			SetSessionArchived: sh.SetSessionArchived,
 			StartTurn:          startTurn,
-		}),
-		scheduled.New(a, &scheduled.Host{
-			HasPendingApprovalForSession: sh.HasPendingApprovalForSession,
-			OpenSession:                  sh.OpenSession,
-			StartTurn:                    startTurn,
-		}),
-		vcsworktree.New(a, &vcsworktree.Host{
-			ApplyComposerDraft:    sh.ApplyComposerDraft,
-			OnWorkspaceChanged:    sh.OnWorkspaceChanged,
-			OpenSession:           sh.OpenSession,
-			RefreshGitStatusFor:   sh.RefreshGitStatusFor,
-			ReplaceSessionSummary: sh.ReplaceSessionSummary,
-			RunWorktreeInit:       sh.RunWorktreeInit,
-			SetSessionArchived:    sh.SetSessionArchived,
-			SubmitComposer:        sh.SubmitComposer,
 		}),
 		vcspr.New(a, &vcspr.Host{
 			NewChatInProject: sh.NewChatInProject,

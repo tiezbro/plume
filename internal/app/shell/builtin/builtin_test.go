@@ -651,8 +651,6 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
-		"plume.scheduled",
-		"plume.worktree",
 		"plume.pull-requests",
 		"plume.ssh",
 		"plume.browser",
@@ -718,17 +716,13 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if err := SetPluginEnabled(a, nil, "plume.preview", true); err != nil {
 		t.Fatalf("re-enable plume.preview failed: %v", err)
 	}
-	if _, ok := reg.Plugin("plume.worktree"); !ok || !reg.IsEnabled("plume.worktree") {
-		t.Fatal("expected plume.worktree registered and enabled after Init")
+	for _, migrated := range []string{"plume.worktree", "plume.scheduled"} {
+		if _, ok := reg.Plugin(migrated); ok {
+			t.Fatalf("migrated pure contract plugin %q must not be registered in legacy builtin registry", migrated)
+		}
 	}
-	if _, _, _, ok := SessionWorktreeMark(a, "nonexistent"); ok {
-		t.Fatal("expected SessionWorktreeMark false for nonexistent session")
-	}
-	if cwd, err := PrepareSessionWorktreeBeforeSend(a, t.Context(), "", "", ""); err != nil || cwd != "" {
-		t.Fatalf("expected empty PrepareSessionWorktreeBeforeSend no-op, got cwd=%q err=%v", cwd, err)
-	}
-	if len(reg.RailPageContributors()) != 4 {
-		t.Fatalf("expected 4 RailPageContributors (plume.scheduled + plume.pull-requests + plume.ssh + plume.image), got %d", len(reg.RailPageContributors()))
+	if len(reg.RailPageContributors()) != 3 {
+		t.Fatalf("expected 3 RailPageContributors (plume.pull-requests + plume.ssh + plume.image), got %d", len(reg.RailPageContributors()))
 	}
 	if reg.ActiveWelcomeLineContributor() != nil {
 		t.Fatal("expected nil ActiveWelcomeLineContributor when no external welcome_line plugin is enabled")
@@ -741,22 +735,24 @@ func TestDefaultBuiltinPluginsPreserveNilHostCallbacks(t *testing.T) {
 	a.Sessions = []session.Summary{{ID: "top-1", CWD: a.DataDir}}
 	a.Views = map[string]*state.SessionView{"top-1": {Id: "top-1"}}
 
-	var applied []string
-	bh := &Host{
-		TurnOps: TurnOps{
-			ApplyComposerDraft: func(_ string, text string, _ bool, _ []string) {
-				applied = append(applied, text)
-			},
-		},
-	}
-	if err := Init(a, nil, bh); err != nil {
-		t.Fatalf("Init failed: %v", err)
+	if err := Init(a, nil, &Host{}); err != nil {
+		t.Fatalf("Init with empty Host failed: %v", err)
 	}
 	t.Cleanup(func() { _ = Shutdown(context.Background(), a) })
 
-	SendDiffCommentsToAgent(a, "top-1", "(1) `main.go:10` check nil fallback", false)
-	if len(applied) != 1 || !strings.Contains(applied[0], "check nil fallback") {
-		t.Fatalf("SubmitComposer 为 nil 时，SendDiffCommentsToAgent 应回退调用 ApplyComposerDraft，got=%v", applied)
+	// 停用 plume.browser 后验证 OpenURL 走调用方 fallback（避免无头单测触发 mygo.Shell.OpenExternal）。
+	if err := SetPluginEnabled(a, nil, "plume.browser", false); err != nil {
+		t.Fatalf("disable plume.browser failed: %v", err)
+	}
+	var fallbackURLs []string
+	if err := OpenURL(a, "https://example.test/nil-host", "top-1", true, func(rawURL, _ string, _ bool) error {
+		fallbackURLs = append(fallbackURLs, rawURL)
+		return nil
+	}); err != nil {
+		t.Fatalf("OpenURL failed: %v", err)
+	}
+	if !slices.Equal(fallbackURLs, []string{"https://example.test/nil-host"}) {
+		t.Fatalf("expected fallback URL invocation, got %v", fallbackURLs)
 	}
 }
 
@@ -810,9 +806,6 @@ func TestOpenURLDynamicSlotRoutingAndBrowserFallback(t *testing.T) {
 
 	if len(a.RT.Ext.Plugins.LinkOpeners()) == 0 {
 		t.Fatal("expected plume.browser registered in LinkOpeners slot")
-	}
-	if len(a.RT.Ext.Plugins.DeleteNoteContributors()) == 0 || len(a.RT.Ext.Plugins.ComposerChipContributors()) == 0 {
-		t.Fatal("expected plume.worktree registered in DeleteNoteContributors and ComposerChipContributors slots")
 	}
 
 	var extEnabled atomic.Bool
@@ -1004,32 +997,21 @@ func TestCollectSessionDeleteNotesAggregatesMultipleContributors(t *testing.T) {
 		t.Fatalf("CollectSessionDeleteNotes IDs = %v, want %v", gotIDs, wantIDs)
 	}
 
-	files, unmerged, branch, ok := WorktreeDeleteWarning(a, "sess-del-1")
-	if !ok || branch != "feat/slot" || unmerged != 3 || !slices.Equal(files, []string{"a.go", "b.go"}) {
-		t.Fatalf("WorktreeDeleteWarning compat mismatch: ok=%v branch=%q unmerged=%d files=%v", ok, branch, unmerged, files)
-	}
-
-	// 仅剩非分支型外部提示时，WorktreeDeleteWarning 仍返回兼容告警。
 	if err := SetPluginEnabled(a, nil, "plume.note-wt", false); err != nil {
 		t.Fatal(err)
 	}
-	a.RT.Ext.Plugins.SetExternalContributors(stateplugins.ExternalContributor{
-		ID:       "ext.high",
-		Priority: 10,
-		Contributor: &facadeSlotStub{
-			noteFn: func(string) (stateplugins.SessionDeleteNote, bool) {
-				return stateplugins.SessionDeleteNote{PluginID: "ext.high", Title: "External lock", Detail: "sync pending"}, true
-			},
-		},
-	})
-	files, unmerged, branch, ok = WorktreeDeleteWarning(a, "sess-del-1")
-	if !ok || branch != "External lock" || unmerged != 0 || !slices.Equal(files, []string{"sync pending"}) {
-		t.Fatalf("non-branch external note compat mismatch: ok=%v branch=%q unmerged=%d files=%v", ok, branch, unmerged, files)
+	notesAfterDisable := CollectSessionDeleteNotes(a, "sess-del-1")
+	gotAfterDisable := make([]string, len(notesAfterDisable))
+	for i, n := range notesAfterDisable {
+		gotAfterDisable[i] = n.PluginID
+	}
+	if !slices.Equal(gotAfterDisable, []string{"ext.high", "ext.vcs"}) {
+		t.Fatalf("CollectSessionDeleteNotes after disable = %v, want [ext.high ext.vcs]", gotAfterDisable)
 	}
 
 	a.RT.Ext.Plugins.SetExternalContributors()
-	if _, _, _, ok := WorktreeDeleteWarning(a, "sess-del-1"); ok {
-		t.Fatal("expected WorktreeDeleteWarning false when no contributors remain")
+	if got := CollectSessionDeleteNotes(a, "sess-del-1"); len(got) != 0 {
+		t.Fatalf("expected empty CollectSessionDeleteNotes when no contributors remain, got %+v", got)
 	}
 }
 
@@ -1088,13 +1070,6 @@ func TestBuildComposerChipsRendersAllActiveContributors(t *testing.T) {
 	want := []string{"ext.chip-first:sess-42", "plume.chip-main:sess-42", "ext.chip-last:sess-42"}
 	if !slices.Equal(rendered, want) {
 		t.Fatalf("BuildComposerChips rendered = %v, want %v", rendered, want)
-	}
-
-	rendered = nil
-	BuildWorktreeComposerBar(a, "sess-99")
-	wantCompat := []string{"ext.chip-first:sess-99", "plume.chip-main:sess-99", "ext.chip-last:sess-99"}
-	if !slices.Equal(rendered, wantCompat) {
-		t.Fatalf("BuildWorktreeComposerBar rendered = %v, want %v", rendered, wantCompat)
 	}
 
 	if err := SetPluginEnabled(a, nil, "plume.chip-main", false); err != nil {
@@ -1223,6 +1198,8 @@ func TestLegacyBuiltinPluginCountCeiling(t *testing.T) {
 		"plume.session-status-cards": true,
 		"plume.review":               true,
 		"plume.sessions":             true,
+		"plume.worktree":             true,
+		"plume.scheduled":            true,
 	}
 	for _, p := range legacy {
 		id := p.Manifest().ID

@@ -296,7 +296,9 @@ func (a *view) initGitRepoInPanel(st *state.GitPanelState) {
 }
 
 func (a *view) draftGitPrompt(prompt string) {
-	a.host.AppendComposerPrompt(prompt)
+	if a.host != nil && a.host.AppendComposerPrompt != nil {
+		a.host.AppendComposerPrompt(prompt)
+	}
 }
 
 func (a *view) runEnvGitCommitFlow(win *state.WindowScope, cwd string, pushAfter bool) {

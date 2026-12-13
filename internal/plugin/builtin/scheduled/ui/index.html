@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scheduled Tasks</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main id="scheduled-root" class="page-root" aria-live="polite">
+    <div class="page-shell">
+      <header class="page-header">
+        <div class="page-heading">
+          <h1 id="page-title" class="page-title"></h1>
+          <p id="page-intro" class="page-intro"></p>
+          <div id="stats-row" class="stats-row" aria-label="Task summary"></div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-new" type="button" class="btn btn-primary"></button>
+          <button id="btn-check-due" type="button" class="btn"></button>
+          <button id="btn-mark-all-seen" type="button" class="btn btn-danger-soft is-hidden"></button>
+          <button id="btn-refresh" type="button" class="btn"></button>
+        </div>
+      </header>
+
+      <section class="filter-bar" aria-label="Filter scheduled tasks">
+        <div id="filter-seg" class="segmented" role="group"></div>
+        <div class="search-wrap">
+          <input id="search-input" type="search" class="text-input search-input" autocomplete="off" spellcheck="false">
+          <button id="search-clear" type="button" class="search-clear is-hidden" aria-label="Clear">&times;</button>
+        </div>
+      </section>
+
+      <section id="failure-banner" class="failure-banner is-hidden" role="status">
+        <div id="failure-banner-text" class="failure-banner-text"></div>
+        <div class="failure-banner-actions">
+          <button id="btn-banner-filter" type="button" class="btn btn-sm"></button>
+          <button id="btn-banner-seen" type="button" class="btn btn-sm btn-danger-soft"></button>
+        </div>
+      </section>
+
+      <div id="status-banner" class="status-banner is-hidden" role="alert"></div>
+
+      <section id="empty-state" class="card empty-state is-hidden">
+        <div id="empty-title" class="empty-title"></div>
+        <div id="empty-hint" class="empty-hint"></div>
+        <button id="btn-empty-new" type="button" class="btn btn-primary"></button>
+      </section>
+
+      <section id="task-list" class="task-list" aria-label="Scheduled tasks list"></section>
+
+      <div id="list-footer" class="list-footer is-hidden">
+        <span id="list-progress" class="list-progress"></span>
+        <button id="btn-load-more" type="button" class="btn"></button>
+      </div>
+      <div id="scroll-sentinel" class="scroll-sentinel" aria-hidden="true"></div>
+    </div>
+  </main>
+
+  <div id="editor-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="editor-title" class="modal-title"></h2>
+        <button id="editor-close" type="button" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <form id="editor-form" class="modal-body" novalidate>
+        <div class="field">
+          <label id="label-name" class="field-label" for="input-name"></label>
+          <input id="input-name" type="text" class="text-input" maxlength="120" required>
+        </div>
+
+        <div class="field">
+          <label id="label-prompt" class="field-label" for="input-prompt"></label>
+          <textarea id="input-prompt" class="textarea-input" rows="4" required></textarea>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <span id="label-kind" class="field-label"></span>
+            <div id="kind-seg" class="segmented" role="group"></div>
+          </div>
+
+          <div id="field-daily" class="field">
+            <label id="label-daily-time" class="field-label" for="input-daily-time"></label>
+            <input id="input-daily-time" type="text" class="text-input mono-input time-input" placeholder="09:00" maxlength="5" autocomplete="off" spellcheck="false">
+          </div>
+
+          <div id="field-interval" class="field is-hidden">
+            <label id="label-interval" class="field-label" for="input-interval"></label>
+            <div class="inline-unit">
+              <input id="input-interval" type="number" class="text-input mono-input interval-input" min="1" max="1440" step="1">
+              <span id="unit-minutes" class="unit-label"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label id="label-cwd" class="field-label" for="input-cwd"></label>
+          <div class="cwd-row">
+            <input id="input-cwd" type="text" class="text-input mono-input" autocomplete="off" spellcheck="false">
+            <button id="btn-pick-cwd" type="button" class="btn"></button>
+          </div>
+        </div>
+
+        <label class="switch-row" for="input-enabled">
+          <input id="input-enabled" type="checkbox" class="switch-input">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span id="label-enabled" class="switch-text"></span>
+        </label>
+
+        <div id="editor-error" class="form-error is-hidden" role="alert"></div>
+
+        <div class="modal-footer">
+          <button id="editor-cancel" type="button" class="btn"></button>
+          <button id="editor-submit" type="submit" class="btn btn-primary"></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="delete-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="delete-title" class="modal-title"></h2>
+        <button id="delete-close" type="button" class="icon-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="delete-detail" class="modal-detail"></p>
+        <div class="modal-footer">
+          <button id="delete-cancel" type="button" class="btn"></button>
+          <button id="delete-confirm" type="button" class="btn btn-danger"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

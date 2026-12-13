@@ -1,76 +1,105 @@
-// scheduled_e2e_test.go 在真实桌面壳层（shell + shellbuiltin.Init + ui.NewTester）中端到端验证 M5 总装：
-// 7 大内置插件全量注册与设置页呈现、活动栏「定时任务」入口与未看失败红点徽标、独立页创建与 ▶ 立即运行、
-// Esc 与 openSession 自动返回聊天、失败后主输入框上方 ScheduledAlert 与通知菜单聚合、热停用自动退场并停调度器以及明暗双主题。
+// scheduled_e2e_test.go 在真实桌面壳层（shell + RegisterBuiltinContractPlugins + wirePluginRuntimeV2 + ui.NewTester）中端到端验证：
+// 8 旧式 + 6 纯契约全量目录呈现、活动栏「定时任务」独立页与 Cmd+K 路由、经纯契约 UI RPC 创建与立即运行（CauseRuntime）、
+// Esc 与 OpenSession 自动返回聊天、失败后主输入框上方 SlotComposerAbove 提醒条与宿主通知中心聚合，以及热停用自动退场并停宿主调度器。
 package shell
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskoverlays "plume/internal/app/desktop/overlays"
 	shellbuiltin "plume/internal/app/shell/builtin"
-	scheduledplugin "plume/internal/app/shell/builtin/scheduled"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	scheduleddomain "plume/internal/plugin/builtin/scheduled"
+	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/ui/tokens/icons"
 )
 
-func lookupScheduledPlugin(t *testing.T, a *state.App) *scheduledplugin.Plugin {
+func invokeScheduledRPCWithHarness(t *testing.T, h *harness, pluginRT *pluginruntime.Runtime, method string, args any) pluginapi.UIRPCResponse {
 	t.Helper()
-	raw, ok := a.RT.Ext.Plugins.Plugin(scheduleddomain.PluginID)
-	if !ok {
-		t.Fatalf("注册表缺少 %s", scheduleddomain.PluginID)
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal %s args: %v", method, err)
 	}
-	plg, ok := raw.(*scheduledplugin.Plugin)
-	if !ok {
-		t.Fatalf("%s 实例类型异常: %T", scheduleddomain.PluginID, raw)
+	type rpcOut struct {
+		resp pluginapi.UIRPCResponse
+		err  error
 	}
-	return plg
+	ch := make(chan rpcOut, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, callErr := pluginRT.InvokeUIRPC(ctx, scheduleddomain.PluginID, pluginapi.UIRPCRequest{
+			SurfaceID: scheduleddomain.RailPageID,
+			Method:    method,
+			Args:      rawArgs,
+		})
+		ch <- rpcOut{resp: resp, err: callErr}
+	}()
+	var out rpcOut
+	h.applyUntil("执行纯契约定时任务 RPC "+method, func() bool {
+		select {
+		case out = <-ch:
+			return true
+		default:
+			return false
+		}
+	})
+	if out.err != nil {
+		t.Fatalf("InvokeUIRPC %s 失败: %v", method, out.err)
+	}
+	return out.resp
 }
 
 func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	h := newSplitE2EHarness(t)
+	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	m := locales.In("zh-Hans")
 	reg := h.app.RT.Ext.Plugins
-	plg := lookupScheduledPlugin(t, &h.app.App)
 
-	// 1. 校验全部 10 个旧式默认内置插件注册激活并在「设置 › 插件」页渲染呈现（usage / session-status-cards / review / sessions 由 pluginruntime 承载）。
-	want7 := []string{
-		"plume.subagents",
-		"plume.side-chat",
-		"plume.spawn-session",
-		"plume.scheduled",
-		"plume.worktree",
-		"plume.pull-requests",
-		"plume.ssh",
-		"plume.browser",
-		"plume.preview",
-		"plume.image",
+	// 1. 校验 8 旧式 + 6 纯契约共 14 个内置插件全量呈现，且 plume.scheduled / plume.worktree 不再注册为旧式 BuiltinPlugin。
+	for _, migrated := range []string{"plume.scheduled", "plume.worktree"} {
+		if _, exists := reg.Plugin(migrated); exists {
+			t.Fatalf("已迁移纯契约插件 %q 不应再注册在旧内置注册表", migrated)
+		}
 	}
 	cat := reg.Catalog(m)
-	if len(cat) != len(want7) {
-		t.Fatalf("期望 %d 个内置插件，实际=%d (%+v)", len(want7), len(cat), cat)
+	if len(cat) != 14 {
+		t.Fatalf("期望 14 个内置插件（8 旧式 + 6 纯契约），实际=%d (%+v)", len(cat), cat)
+	}
+	byID := map[string]stateplugins.PluginOverview{}
+	for _, item := range cat {
+		byID[item.ID] = item
+	}
+	if wtMeta := byID["plume.worktree"]; wtMeta.Category != stateplugins.CategoryWorkspace || wtMeta.Icon != icons.GitFork {
+		t.Fatalf("plume.worktree 目录分类与图标应为 CategoryWorkspace/GitFork，got=%+v", wtMeta)
+	}
+	if scMeta := byID["plume.scheduled"]; scMeta.Category != stateplugins.CategoryWorkflow || scMeta.Icon != icons.Clock {
+		t.Fatalf("plume.scheduled 目录分类与图标应为 CategoryWorkflow/Clock，got=%+v", scMeta)
 	}
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecPlugins
 	h.app.Signals.Notify()
 	h.settle()
 	for _, item := range cat {
-		if !reg.IsEnabled(item.ID) {
-			t.Fatalf("内置插件 %s 应处于启用态", item.ID)
-		}
 		if !h.tester.HasText(item.Name) {
 			t.Fatalf("设置 › 插件页未渲染 %q (%s)", item.Name, item.ID)
-		}
-	}
-	for _, id := range want7 {
-		if !reg.IsEnabled(id) {
-			t.Fatalf("缺少内置插件 %s", id)
 		}
 	}
 	h.app.Settings.SettingsOpen = false
@@ -96,51 +125,53 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		turnMu.Unlock()
 	}
 
-	// 2. 通过顶栏「搜索」打开 Cmd+K 过滤并点击「定时任务」进入独立主舞台页面。
+	// 2. 通过顶栏「搜索」打开 Cmd+K 过滤并点击纯契约命令「定时任务」进入独立主舞台页面。
+	if reg.RailPageContributorFor(scheduledRailPageKey, m) == nil {
+		t.Fatalf("注册表缺少纯契约定时任务独立页 %q", scheduledRailPageKey)
+	}
 	if err := h.tester.Click("搜索"); err != nil {
 		t.Fatalf("点击顶栏「搜索」失败: %v", err)
 	}
 	h.settle()
 	h.tester.Type("定时任务")
-	h.settle()
+	h.applyUntil("Cmd+K 展示纯契约「定时任务」入口", func() bool {
+		_, ok := h.tester.Find("定时任务")
+		return ok
+	})
 	if err := h.tester.Click("定时任务"); err != nil {
 		t.Fatalf("点击命令面板「定时任务」失败: %v", err)
 	}
+	h.applyUntil("通过纯契约命令打开定时任务独立页", func() bool {
+		return h.app.MainWindow().ActivePluginRailPage == scheduledRailPageKey
+	})
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID {
-		t.Fatalf("进入定时任务页后 ActivePluginRailPage 应为 %q，实际=%q", scheduleddomain.RailPageID, h.app.MainWindow().ActivePluginRailPage)
-	}
-	if !h.tester.HasText("还没有安排任务。") || h.tester.HasText("主聊天唯一标识文本") {
+	if h.tester.HasText("主聊天唯一标识文本") {
 		t.Fatalf("定时任务独立页应全屏呈现并隐藏主聊天正文，texts=%q", h.tester.Texts())
 	}
 
-	// 3. 在定时任务页点击「+」立即创建任务，编辑名称与提示词并点击 ▶「立即运行一次」。
-	if err := h.tester.Click("新建"); err != nil {
-		t.Fatalf("点击新建失败: %v", err)
+	// 3. 经纯契约 UI RPC 创建任务并立即运行，验证顶层会话与 CauseRuntime。
+	saveResp := invokeScheduledRPCWithHarness(t, h, pluginRT, "scheduled.save", pluginapi.ScheduledTaskSaveRequest{
+		Task: pluginapi.ScheduledTask{
+			Name:      "构建健康巡检",
+			Prompt:    "检查最新构建与失败用例",
+			Enabled:   true,
+			Kind:      pluginapi.ScheduledTaskKindDaily,
+			DailyTime: "09:00",
+		},
+	})
+	var saved struct {
+		Task pluginapi.ScheduledTask `json:"task"`
 	}
-	h.settle()
-	if len(plg.Store().List()) != 1 {
-		t.Fatalf("点击新建后存储应立即有 1 条定时任务，实际=%d", len(plg.Store().List()))
+	if err := json.Unmarshal(saveResp.Result, &saved); err != nil || saved.Task.ID == "" {
+		t.Fatalf("解析 scheduled.save 响应失败：err=%v raw=%s", err, string(saveResp.Result))
 	}
-	if err := h.tester.Click("任务名称"); err != nil {
-		t.Fatalf("聚焦任务名称输入失败: %v", err)
+	if got := len(h.app.scheduledSched.ListTasks()); got != 1 {
+		t.Fatalf("宿主调度器存储应立即有 1 条定时任务，实际=%d", got)
 	}
-	h.settle()
-	h.tester.Key(ui.Cmd, ui.KeyA)
-	h.tester.Type("构建健康巡检")
-	h.tester.Key(0, ui.KeyEnter)
-	h.settle()
-	if err := h.tester.Click("提示"); err != nil {
-		t.Fatalf("聚焦提示词输入失败: %v", err)
-	}
-	h.settle()
-	h.tester.Key(ui.Cmd, ui.KeyA)
-	h.tester.Type("检查最新构建与失败用例")
-	h.settle()
 
-	if err := h.tester.Click("立即运行一次"); err != nil {
-		t.Fatalf("点击立即运行一次失败: %v", err)
-	}
+	_ = invokeScheduledRPCWithHarness(t, h, pluginRT, "scheduled.run_now", map[string]any{
+		"taskId": saved.Task.ID,
+	})
 	h.applyUntil("定时任务启动新顶层会话", func() bool {
 		turnMu.Lock()
 		sid := launchedSID
@@ -148,7 +179,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		if sid == "" {
 			return false
 		}
-		tasks := plg.Store().List()
+		tasks := h.app.scheduledSched.ListTasks()
 		return len(tasks) == 1 && tasks[0].LastSessionID == sid
 	})
 	h.settle()
@@ -169,80 +200,48 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		t.Fatalf("定时任务会话应标记 CauseRuntime：has=%v cause=%+v", hasCause, cause)
 	}
 
-	// 4. 页内浮层（时间下拉弹层、删除确认框）打开时按 Esc 应先关闭浮层而不离页；浮层关闭后再按 Esc 退出定时任务页回到主聊天。
-	if err := h.tester.Click("每天运行时间：小时"); err != nil {
-		t.Fatalf("点击小时下拉失败: %v", err)
-	}
-	h.settle()
-	if !plg.HasRailPageOverlay() {
-		t.Fatal("展开时间下拉弹层应上报 HasRailPageOverlay()=true")
-	}
-	h.tester.Key(0, ui.KeyEscape)
-	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || plg.HasRailPageOverlay() {
-		t.Fatalf("时间下拉打开期间按 Esc 应仅关闭弹层并留在定时任务页：page=%q overlay=%v", h.app.MainWindow().ActivePluginRailPage, plg.HasRailPageOverlay())
-	}
-
-	if err := h.tester.Click("删除定时任务「构建健康巡检」"); err != nil {
-		t.Fatalf("点击删除图标失败: %v", err)
-	}
-	h.settle()
-	if !h.tester.HasText("删除「构建健康巡检」？") || !plg.HasRailPageOverlay() {
-		t.Fatalf("点击删除应弹出确认框并上报 HasRailPageOverlay，texts=%q", h.tester.Texts())
-	}
-	h.tester.Key(0, ui.KeyEscape)
-	// 移开指针避免按钮 Tooltip 接管下一次 Esc。
-	h.tester.MoveTo(ui.Point{X: 8, Y: 8})
-	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || plg.HasRailPageOverlay() {
-		t.Fatalf("确认框打开期间按 Esc 应仅关闭确认框并留在定时任务页：page=%q overlay=%v", h.app.MainWindow().ActivePluginRailPage, plg.HasRailPageOverlay())
-	}
-
+	// 4. 按 Esc 退出定时任务页回到主聊天，OpenPluginRailPage 重开，OpenSession 自动退场。
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
 	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText("主聊天唯一标识文本") {
 		t.Fatalf("按 Esc 应退出定时任务页并回到主聊天：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
-	h.app.OpenPluginRailPage(scheduleddomain.RailPageID)
+	h.app.OpenPluginRailPage(scheduledRailPageKey)
 	h.app.Signals.Notify()
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID {
+	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
 		t.Fatalf("OpenPluginRailPage 应重新打开定时任务页，got=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	h.app.sessions.OpenSession(mainSess.ID)
 	h.settle()
 	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText("主聊天唯一标识文本") {
-		t.Fatalf("openSession 应自动退出定时任务页并回到聊天：page=%q", h.app.MainWindow().ActivePluginRailPage)
+		t.Fatalf("OpenSession 应自动退出定时任务页并回到聊天：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
-	// 5. 模拟该定时任务会话失败：校验活动栏红点徽标、主输入框上方 ScheduledAlert 与通知菜单聚合。
+	// 5. 模拟该定时任务会话失败：校验未看失败计数、主输入框上方 SlotComposerAbove 提醒条与宿主通知中心聚合。
 	if v := h.app.Views[sid]; v != nil {
 		v.Messages = append(v.Messages, &state.ChatMessage{Mine: false, Failed: "upstream gateway timeout"})
 	}
 	shellbuiltin.PublishTurnFinished(&h.app.App, sid, "failed")
 	h.settle()
 
-	if plg.UnseenFailureCount() != 1 {
-		t.Fatalf("失败后未查看失败数应为 1，实际=%d", plg.UnseenFailureCount())
+	if got := len(h.app.scheduledSched.UnseenFailures()); got != 1 {
+		t.Fatalf("失败后未查看失败数应为 1，实际=%d", got)
 	}
-	for _, want := range []string{"定时任务「构建健康巡检」失败：upstream gateway timeout", "查看"} {
-		if !h.tester.HasText(want) {
-			t.Fatalf("主输入框上方 ScheduledAlert 缺少 %q，texts=%q", want, h.tester.Texts())
-		}
-	}
-	if _, found := h.tester.Find("知道了"); !found {
-		t.Fatalf("主输入框上方 ScheduledAlert 缺少「知道了」关闭图标按钮")
-	}
+	h.applyUntil("主输入框上方 SlotComposerAbove 渲染定时任务失败提醒条", func() bool {
+		return h.tester.HasText("定时任务「构建健康巡检」失败：upstream gateway timeout") &&
+			h.tester.HasText("查看") &&
+			h.tester.HasText("知道了")
+	})
 
-	// 打开活动栏通知菜单，确认聚合了该失败条目。
 	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread < 1 {
 		t.Fatalf("UnreadNotificationCount 应计入定时任务未看失败，实际=%d", unread)
 	}
 	h.app.MainWindow().NotifyOpen = true
 	h.app.Signals.Notify()
 	h.settle()
-	if !h.tester.HasText("定时任务失败") || !h.tester.HasText("构建健康巡检") {
+	if !h.tester.HasText(m.NotifyStatusFailed()) || !h.tester.HasText("构建健康巡检") {
 		t.Fatalf("通知菜单应聚合定时任务失败条目，texts=%q", h.tester.Texts())
 	}
 	h.app.MainWindow().NotifyOpen = false
@@ -252,7 +251,8 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 
 func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	h := newSplitE2EHarness(t)
-	plg := lookupScheduledPlugin(t, &h.app.App)
+	_ = attachContractPluginsForCollabE2E(t, h)
+	m := locales.In("zh-Hans")
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "暗色回归会话", []llm.Message{
@@ -262,10 +262,10 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	waitSessionLoaded(t, h, s1.ID)
 
 	// 打开定时任务独立页并验证亮暗双主题渲染零 panic。
-	h.app.OpenPluginRailPage(scheduleddomain.RailPageID)
+	h.app.OpenPluginRailPage(scheduledRailPageKey)
 	h.app.Signals.Notify()
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || !h.tester.HasText("定时自动发起新会话执行提示词。") {
+	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
 		t.Fatalf("前置应打开定时任务独立页：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
@@ -273,51 +273,262 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	h.app.Signals.Notify()
 	h.tester.SetDark(true)
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || !h.tester.HasText("定时自动发起新会话执行提示词。") {
+	if h.app.MainWindow().ActivePluginRailPage != scheduledRailPageKey {
 		t.Fatalf("暗色主题下定时任务独立页应保持稳定渲染：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
-	// 热停用 plume.scheduled：调度器必须停止，主舞台自动退出独立页回退聊天，活动栏入口立即消失。
-	oldSched := plg.Scheduler()
-	if oldSched == nil || !oldSched.IsRunning() {
-		t.Fatal("热停用前定时任务调度器应处于运行中")
+	// 预置一条未看失败的定时任务，用于验证热停用清零与热重启用即时恢复通知角标（DomainOverlays）。
+	savedFail, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		Task: pluginapi.ScheduledTask{
+			Name: "热重启用徽标校验", Prompt: "ping", Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("预置定时任务失败: %v", err)
+	}
+	if _, err := h.app.scheduledSched.RecordRunStarted(savedFail.Task.ID, s1.ID, ""); err != nil {
+		t.Fatalf("记录定时任务启动失败: %v", err)
+	}
+	if _, matched, err := h.app.scheduledSched.OnTurnFinished(s1.ID, true, "hot-toggle failure"); err != nil || !matched {
+		t.Fatalf("记录定时任务失败状态异常: matched=%v err=%v", matched, err)
+	}
+	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 1 {
+		t.Fatalf("热停用前未看失败通知角标应为 1，实际=%d", unread)
+	}
+
+	// 热停用 plume.scheduled：宿主调度器必须停止，主舞台自动退出独立页回退聊天，活动栏入口立即消失。
+	if h.app.scheduledSched == nil || !h.app.scheduledSched.IsRunning() {
+		t.Fatal("热停用前宿主定时任务调度器应处于运行中")
 	}
 	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, scheduleddomain.PluginID, false); err != nil {
 		t.Fatalf("热停用 %s 失败: %v", scheduleddomain.PluginID, err)
 	}
+	h.applyUntil("热停用后退出定时任务页并停止调度器", func() bool {
+		return !h.app.scheduledSched.IsRunning() && h.app.MainWindow().ActivePluginRailPage == ""
+	})
 	h.settle()
-
-	if plg.Scheduler() != nil || oldSched.IsRunning() {
-		t.Fatal("热停用 plume.scheduled 必须停止后台调度器")
+	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 0 {
+		t.Fatalf("热停用后通知角标应归零，实际=%d", unread)
 	}
-	if h.app.MainWindow().ActivePluginRailPage != "" {
-		t.Fatalf("热停用后应自动清零 ActivePluginRailPage，实际=%q", h.app.MainWindow().ActivePluginRailPage)
-	}
-	if _, found := h.tester.Find("定时任务"); found {
+	if h.app.RT.Ext.Plugins.RailPageContributorFor(scheduledRailPageKey, m) != nil {
 		t.Fatal("热停用后活动栏「定时任务」入口应立即消失")
 	}
 	if !h.tester.HasText("回退聊天内容标") {
 		t.Fatalf("热停用自动退场后应恢复原聊天正文，texts=%q", h.tester.Texts())
 	}
 
-	// 重新热启用并在浅色主题验证恢复。
+	// 重新热启用：应立即通知 DomainOverlays 恢复未看失败角标，并在浅色主题验证入口恢复。
+	overlayBefore := h.app.Signals.Signal(kit.DomainOverlays).Peek()
 	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, scheduleddomain.PluginID, true); err != nil {
 		t.Fatalf("重新热启用 %s 失败: %v", scheduleddomain.PluginID, err)
 	}
+	h.applyUntil("重新热启用后调度器、DomainOverlays 通知与独立页入口恢复", func() bool {
+		return h.app.scheduledSched.IsRunning() &&
+			h.app.Signals.Signal(kit.DomainOverlays).Peek() != overlayBefore &&
+			deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays) == 1 &&
+			h.app.RT.Ext.Plugins.RailPageContributorFor(scheduledRailPageKey, m) != nil
+	})
 	h.app.Prefs.Theme = "light"
 	h.app.Signals.Notify()
 	h.tester.SetDark(false)
 	h.settle()
-	if plg.Scheduler() == nil || !plg.Scheduler().IsRunning() {
-		t.Fatal("重新热启用后调度器应重启运行")
-	}
 	if err := h.tester.Click("搜索"); err != nil {
 		t.Fatalf("打开命令面板失败: %v", err)
 	}
 	h.settle()
 	h.tester.Type("定时任务")
-	h.settle()
-	if !h.tester.HasText("定时任务") {
-		t.Fatal("重新热启用后命令面板中的「定时任务」入口应恢复")
+	h.applyUntil("重新热启用后命令面板恢复「定时任务」入口", func() bool {
+		return h.tester.HasText("定时任务")
+	})
+}
+
+func runScheduledNowWithHarness(t *testing.T, h *harness, taskID string) (pluginapi.ScheduledTask, error) {
+	t.Helper()
+	type runRes struct {
+		task pluginapi.ScheduledTask
+		err  error
 	}
+	ch := make(chan runRes, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		task, err := h.app.scheduledSched.RunNow(ctx, taskID)
+		ch <- runRes{task: task, err: err}
+	}()
+	var out runRes
+	h.applyUntil("等待宿主调度器 RunNow 完成", func() bool {
+		select {
+		case out = <-ch:
+			return true
+		default:
+			return false
+		}
+	})
+	return out.task, out.err
+}
+
+// TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved 回归验证外部引擎或模型移除时，
+// 宿主定时任务调度器严格拦截并显式报错，绝不静默偷换收费直连模型（覆盖原 scheduled_missing_engine_test 全部 4 组场景）。
+func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *testing.T) {
+	ctx := context.Background()
+
+	newEngineCaseHarness := func(t *testing.T) (*harness, string, *atomic.Int32) {
+		t.Helper()
+		h := newSplitE2EHarness(t)
+		_ = attachContractPluginsForCollabE2E(t, h)
+		alphaDir := t.TempDir()
+		h.app.Projects = []project.Project{{ID: "proj-alpha", Name: "Alpha", Path: alphaDir}}
+		var started atomic.Int32
+		h.app.builtinHost.StartTurn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+			started.Add(1)
+		}
+		return h, alphaDir, &started
+	}
+
+	t.Run("last_session_external_harness_removed", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		h.app.Models = []state.ComposerModel{
+			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
+			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
+		}
+		h.app.ModelIdx = 0
+		h.app.Prefs.Model = ""
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "Codex Daily Audit", Prompt: "audit repo", ProjectID: "proj-alpha", CWD: alphaDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran1, err := runScheduledNowWithHarness(t, h, saved.Task.ID)
+		if err != nil || ran1.LastSessionID == "" || started.Load() != 1 {
+			t.Fatalf("first codex run should succeed: task=%+v err=%v started=%d", ran1, err, started.Load())
+		}
+		firstSess, err := h.store.Get(ctx, ran1.LastSessionID)
+		if err != nil || firstSess.HarnessID != "codex" {
+			t.Fatalf("expected HarnessID=codex persisted on scheduled session, got %+v err=%v", firstSess, err)
+		}
+		if _, _, err := h.app.scheduledSched.OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		// 卸载 codex 插件，仅剩收费直连模型 openai/gpt-5。
+		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+		h.app.ModelIdx = 0
+
+		ran2, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID)
+		if runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) || !strings.Contains(runErr.Error(), "codex") {
+			t.Fatalf("expected errScheduledBoundEngineMissing mentioning codex, got task=%+v err=%v", ran2, runErr)
+		}
+		if started.Load() != 1 {
+			t.Fatalf("must never invoke StartTurn with fallback paid model, started=%d", started.Load())
+		}
+		after, ok := h.app.scheduledSched.Get(saved.Task.ID)
+		if !ok || after.LastStatus != pluginapi.ScheduledTaskStatusFailed || !after.UnseenFailure || !strings.Contains(after.LastError, "codex") {
+			t.Fatalf("task must be recorded as failed with explicit LastError, got %+v", after)
+		}
+	})
+
+	t.Run("prefs_model_bound_to_removed_external_engine", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		h.app.Prefs.Model = "agy/claude-sonnet"
+		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+		h.app.ModelIdx = 0
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "AGY Nightly Check", Prompt: "check build", ProjectID: "proj-alpha", CWD: alphaDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) {
+			t.Fatalf("expected errScheduledBoundEngineMissing when Prefs.Model engine removed, got %v", runErr)
+		}
+		if started.Load() != 0 {
+			t.Fatalf("must never invoke StartTurn on fallback paid model, started=%d", started.Load())
+		}
+	})
+
+	t.Run("last_session_model_only_binding_missing", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		prev, err := h.store.CreateWithOptions(ctx, session.CreateOptions{
+			ProjectID: "proj-alpha", CWD: alphaDir, Title: "Prev", Model: "codex/gpt-5.4",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.app.Prefs.Model = ""
+		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+		h.app.ModelIdx = 0
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "Model Bound Task", Prompt: "run", ProjectID: "proj-alpha", CWD: alphaDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 60, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.app.scheduledSched.RecordRunStarted(saved.Task.ID, prev.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := h.app.scheduledSched.OnTurnFinished(prev.ID, false, ""); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) || started.Load() != 0 {
+			t.Fatalf("expected missing previous model to fail without fallback: err=%v started=%d", runErr, started.Load())
+		}
+	})
+
+	t.Run("task_agent_id_survives_last_session_cleanup", func(t *testing.T) {
+		h, alphaDir, started := newEngineCaseHarness(t)
+		h.app.Models = []state.ComposerModel{
+			{Id: "codex/gpt-5.4", AgentID: "codex", ProviderID: "codex", ModelID: "gpt-5.4"},
+			{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"},
+		}
+		h.app.ModelIdx = 0
+		h.app.Prefs.Model = ""
+
+		saved, err := h.app.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+			Task: pluginapi.ScheduledTask{
+				Name: "Persist AgentID Task", Prompt: "check", ProjectID: "proj-alpha", CWD: alphaDir,
+				Kind: pluginapi.ScheduledTaskKindInterval, IntervalMinutes: 30, Enabled: true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran1, err := runScheduledNowWithHarness(t, h, saved.Task.ID)
+		if err != nil || ran1.AgentID != "codex" {
+			t.Fatalf("expected AgentID=codex persisted on task struct, got task=%+v err=%v", ran1, err)
+		}
+		if _, _, err := h.app.scheduledSched.OnTurnFinished(ran1.LastSessionID, false, ""); err != nil {
+			t.Fatal(err)
+		}
+		// 删除上次会话并经调度器清理 LastSessionID，确认 task.AgentID 独立保留。
+		if err := h.store.Delete(ctx, ran1.LastSessionID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.app.scheduledSched.OnSessionDeleted(ran1.LastSessionID); err != nil {
+			t.Fatal(err)
+		}
+		cleaned, ok := h.app.scheduledSched.Get(saved.Task.ID)
+		if !ok || cleaned.LastSessionID != "" || cleaned.AgentID != "codex" {
+			t.Fatalf("OnSessionDeleted must clear LastSessionID while preserving task.AgentID, got %+v", cleaned)
+		}
+
+		// 卸载 codex 后即使 LastSessionID 已清空，依然必须拦截静默偷换 openai/gpt-5。
+		h.app.Models = []state.ComposerModel{{Id: "openai/gpt-5", ProviderID: "openai", ModelID: "gpt-5"}}
+		if _, runErr := runScheduledNowWithHarness(t, h, saved.Task.ID); runErr == nil || !errors.Is(runErr, errScheduledBoundEngineMissing) || !strings.Contains(runErr.Error(), "codex") || started.Load() != 1 {
+			t.Fatalf("expected task.AgentID to block silent fallback after LastSessionID cleared, err=%v started=%d", runErr, started.Load())
+		}
+	})
 }

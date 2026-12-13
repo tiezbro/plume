@@ -9,7 +9,7 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "test": "node --test test/sdk.test.mjs"
+    "test": "node --test test/sdk.test.mjs test/collab_worktree.test.mjs"
   },
   "exports": {
     ".": {

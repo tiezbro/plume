@@ -4,6 +4,7 @@ package turnctl
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -19,13 +20,16 @@ import (
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/prompt"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
+	corescripts "plume/internal/core/workspace/project/scripts"
 	turnengine "plume/internal/plugin/engine"
 )
 
@@ -34,17 +38,18 @@ const DefaultApprovalTimeout = 5 * time.Minute
 
 // Controller 封装无窗口依赖的轮次与发送队列核心状态机。
 type Controller struct {
-	App                              *state.App
-	Sessions                         *sessionctl.Controller
-	SidebarSess                      *sidebarsess.Host
-	ChatComposer                     *chatcomposer.Host
-	TurnHost                         *turnhost.Host
-	PrepareSessionWorktreeBeforeSend func(ctx context.Context, sessionID, projectID, fallbackCWD string) (string, error)
-	RestoreSessionWorktreeIfNeeded   func(ctx context.Context, sessionID string) (string, error)
-	WakeCollabSession                func(sessionID string)
-	ApprovalTimeout                  time.Duration
-	EngineRunner                     turnengine.Runner
-	activeEngines                    sync.Map
+	App                  *state.App
+	Sessions             *sessionctl.Controller
+	SidebarSess          *sidebarsess.Host
+	ChatComposer         *chatcomposer.Host
+	TurnHost             *turnhost.Host
+	Worktree             *wt.Coordinator
+	RunWorktreeInit      func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
+	OnWorktreeCWDChanged func(sessionID, projectID, newCWD string)
+	WakeCollabSession    func(sessionID string)
+	ApprovalTimeout      time.Duration
+	EngineRunner         turnengine.Runner
+	activeEngines        sync.Map
 
 	engineOnce      sync.Once
 	sessionSyncOnce sync.Once
@@ -275,4 +280,91 @@ func generateAutoTitle(
 		}
 	}
 	return workflow.GenerateTitleWithMeta(ctx, store, model, sid, firstText, providerID, modelID, pricing, recordSpend)
+}
+
+func (t *Controller) captureWorktreeLaunchOnUI(sessionID, newProjectID, newCWD string) (projID, projRoot string, selected *bool) {
+	a := t.App
+	if sessionID == "" {
+		projID, projRoot = newProjectID, newCWD
+		if t.Worktree != nil && projID != "" {
+			sel := t.Worktree.ConsumePickForProject(projID)
+			selected = &sel
+			if sel {
+				a.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+			}
+		}
+		return projID, projRoot, selected
+	}
+	if s, ok := a.FindSession(sessionID); ok && strings.TrimSpace(s.ProjectID) != "" {
+		projID = strings.TrimSpace(s.ProjectID)
+	} else if t.Worktree != nil {
+		if wsSnap, ok := t.Worktree.SnapshotOf(sessionID); ok {
+			projID = strings.TrimSpace(wsSnap.Record.Project)
+		}
+	}
+	if projID != "" {
+		if proj, _ := a.FindProject(projID); proj != nil {
+			projRoot = proj.Path
+		}
+	}
+	return projID, projRoot, nil
+}
+
+func (t *Controller) prepareTurnWorkspaceForTurn(
+	ctx context.Context,
+	snap *turnLaunchSnapshot,
+	store *session.Store,
+	sessionID string,
+	curReply *state.ChatMessage,
+) bool {
+	wsReq := wt.TurnWorkspaceRequest{
+		SessionID:        sessionID,
+		ProjectID:        snap.worktreeProjectID,
+		ProjectRoot:      snap.worktreeProjectRoot,
+		FallbackCWD:      snap.scopeSnap.CWD,
+		IsNewSession:     snap.sessionID == "",
+		WorktreeSelected: snap.worktreeSelected,
+	}
+	if snap.runWorktreeInit != nil {
+		initFn, projID := snap.runWorktreeInit, snap.worktreeProjectID
+		wsReq.RunInit = func(initCtx context.Context, worktreePath, projectRoot string) error {
+			_, initErr := initFn(initCtx, corescripts.WorktreeInitRequest{
+				SessionID: sessionID, ProjectID: projID, ProjectRoot: projectRoot, WorktreePath: worktreePath,
+			})
+			return initErr
+		}
+	}
+	wsRes, err := sessionops.PrepareTurnWorkspace(ctx, snap.worktreeCoord, wsReq)
+	if (wsRes.Created || wsRes.Restored || wsRes.FellBack) && strings.TrimSpace(wsRes.CWD) != "" {
+		targetProjID := snap.worktreeProjectID
+		if targetProjID == "" {
+			targetProjID = strings.TrimSpace(wsRes.Record.Project)
+		}
+		newCWD := strings.TrimSpace(wsRes.CWD)
+		updated, hasUpdated := sessionops.PersistTurnWorkspaceCWD(context.WithoutCancel(ctx), store, sessionID, targetProjID, newCWD)
+		snap.UpdateAndNotify(func() {
+			if hasUpdated {
+				sidebarsess.ReplaceSessionSummary(t.App, updated)
+			}
+			if snap.onWorktreeCWDChange != nil {
+				snap.onWorktreeCWDChange(sessionID, targetProjID, newCWD)
+			}
+			t.App.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
+		})
+	}
+	if err != nil {
+		snap.UpdateAndNotify(func() {
+			t.App.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
+				return
+			}
+			t.FinishReply(snap.view, curReply, agent.TurnResult{}, err)
+		})
+		return false
+	}
+	if strings.TrimSpace(wsRes.CWD) != "" {
+		snap.scopeSnap.CWD = strings.TrimSpace(wsRes.CWD)
+	}
+	return true
 }

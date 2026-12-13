@@ -282,7 +282,7 @@ const (
 func ValidCapability(c Capability) bool {
 	switch c {
 	case CapToolsList, CapToolsSync, CapApprovalRequest, CapApprovalAskLayer, CapHumanRequest,
-		CapWorkspaceRead, CapWorkspaceWrite, CapWorkspaceFileLock, CapWorkspaceFileWrite, CapWorkspaceGit,
+		CapWorkspaceRead, CapWorkspaceWrite, CapWorkspaceFileLock, CapWorkspaceFileWrite, CapWorkspaceGit, CapWorktree,
 		CapScratchWrite, CapArtifactSpill, CapChangesInclude, CapChangesManage,
 		CapProcessExec, CapProcessEscalate, CapProcessStdio,
 		CapBgJobsTrack, CapWakeupsSchedule, CapDeliverySend, CapParentEnqueue,

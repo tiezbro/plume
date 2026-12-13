@@ -10,11 +10,14 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 )
 
 // Host 定义侧栏会话列表与操作菜单所需的最小跨大域回调契约。
 type Host struct {
+	Worktree *wt.Coordinator
+
 	AllDisplayProviders          func() []llm.ProviderConfig
 	CleanupDeletedSessions       func(ids []string, settled map[string]bool)
 	ExportSessionMarkdown        func(sessionID string)

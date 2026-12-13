@@ -10,8 +10,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
@@ -139,4 +141,74 @@ func TestWorkspaceBarWorktreeToggleAndDelegation(t *testing.T) {
 		t.Fatalf("非焦点分屏应传自身 SessionID，got sid=%q texts=%v", delegatedSID, secTester.Texts())
 	}
 	assertCleanProjectSignals(t, secTester)
+}
+
+func TestWorkspaceBarWorktreeCoordinatorDirectAndDisabledPluginSafeguard(t *testing.T) {
+	gitDir := t.TempDir()
+	coord := wt.NewCoordinator(t.TempDir())
+	coord.SetRecordSnapshot("sess-wt-active", wt.SessionRecord{
+		Project: "p-git", Root: "/tmp/wt-1", CWD: "/tmp/wt-1", Branch: "plume/session-11112222", Base: "main",
+	}, &wt.ProbeStatus{Exists: true})
+
+	reg := stateplugins.NewRegistry()
+	pluginStatus := stateplugins.StatusEnabled
+	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
+		return []stateplugins.PluginOverview{{ID: "plume.worktree", Status: pluginStatus}}
+	})
+	rt := state.NewRuntime(state.RuntimeOptions{Dispatch: func(func()) {}})
+	rt.Ext.Plugins = reg
+
+	a := &state.App{
+		RT:       rt,
+		Projects: []project.Project{{ID: "p-git", Name: "GitProj", Path: gitDir}},
+		Workspace: state.WorkspaceUIState{
+			WorkspaceCache: map[string]*state.WorkspaceCacheEntry{
+				gitDir: {HasGit: true, GitStatus: gitutil.Status{IsRepo: true, Root: gitDir, Branch: "main"}},
+			},
+			GitStatusPath: gitDir,
+			GitStatus:     &gitutil.Status{IsRepo: true, Root: gitDir, Branch: "main"},
+		},
+	}
+	a.Prefs.SelectedProjectID = "p-git"
+
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = true
+	// 仅挂接 Host.Worktree，不设置旧回调与 BuildWorktreeComposerBar。
+	v := newView(a, &Host{Worktree: coord})
+
+	tester := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(p.Shell))
+		v.buildComposerWorkspaceBarFor(nil)
+	}, 640, 100)
+	tester.SetLocale("zh-Hans")
+	t.Cleanup(func() { tester.SetLocale("") })
+	tester.Frame()
+
+	// 1. 仅在 Catalog 中启用的 v2 plume.worktree 插件应使新对话工作树开关可用，并直接读写 Coordinator 勾选态。
+	if err := tester.Click(locales.In("zh-Hans").WtToggleTipOff()); err != nil {
+		t.Fatalf("v2 Catalog 启用 plume.worktree 时应渲染新对话开关: %v", err)
+	}
+	if !coord.PickForProject("p-git") {
+		t.Fatal("点击开关后应直接写入 Coordinator.SetPickForProject")
+	}
+	tester.Frame()
+	if !slices.Contains(tester.Texts(), locales.In("zh-Hans").WtToggleLabel()) {
+		t.Fatalf("开启态应显示工作树标签，实际=%v", tester.Texts())
+	}
+
+	// 2. 停用 plume.worktree 后：新对话开关隐藏，但既有工作树会话仍必须隐藏常规 Git 分支签。
+	pluginStatus = stateplugins.StatusDisabled
+	a.Signals.Notify(kit.DomainPlugins, kit.DomainComposer)
+	tester.Frame()
+	if err := tester.Click(locales.In("zh-Hans").WtToggleTipOn()); err == nil {
+		t.Fatal("停用 plume.worktree 后应隐藏新对话工作树开关")
+	}
+
+	a.CurrentID = "sess-wt-active"
+	a.Signals.Notify(kit.DomainComposer)
+	tester.Frame()
+	if strings.Contains(strings.Join(tester.Texts(), "\n"), "main") {
+		t.Fatalf("即使 plume.worktree 已停用，既有工作树会话也必须继续隐藏常规 Git 分支签，texts=%v", tester.Texts())
+	}
+	assertCleanProjectSignals(t, tester)
 }

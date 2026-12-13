@@ -1,4 +1,4 @@
-// worktree_topbar_visual_test.go 真渲染全链路回归验证输入框顶栏工作树 UI（新对话开关关/开态几何尺寸、首轮消费复位、分支签互斥、工作树签 ↑↓ 与菜单、建树失败单图标与 Popover）。
+// worktree_topbar_visual_test.go 真渲染全链路回归验证输入框顶栏工作树 UI（新对话开关关/开态几何尺寸、首轮消费复位、分支签互斥、纯契约 SlotComposerChip ↑↓ 与建树失败芯片）。
 package shell
 
 import (
@@ -19,7 +19,6 @@ import (
 
 	panelskinstudio "plume/internal/app/panel/skinstudio"
 	shellbuiltin "plume/internal/app/shell/builtin"
-	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
@@ -76,10 +75,8 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	repo := initTopbarTestRepo(t)
 
 	h := newHarness(t)
-	if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init 失败：%v", err)
-	}
 	h.app.setGateway(testGateway)
+	_ = attachContractPluginsForCollabE2E(t, h)
 	h.app.Prefs.Theme = string(mygo.ThemeLight)
 	h.tester.SetDark(false)
 	h.app.SidebarOpen = false
@@ -94,19 +91,20 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	entry.HasGit = true
 	entry.GitStatus = gitutil.Status{IsRepo: true, Root: repo, Branch: "main"}
 	h.app.Signals.Notify()
-
 	h.settle()
 
-	// 极简主窗口输入框不再挂载工作区顶条，因此主窗口不应渲染工作树顶条开关；
-	// 下方用独立画布直接挂载 BuildComposerWorkspaceBarFor，完整保留 worktree 插件顶条 UI 回归验证。
 	if _, ok := h.tester.Find(locales.WtToggleTipOff()); ok {
 		t.Fatal("极简主窗口输入框不应再渲染顶部工作区/工作树顶条")
 	}
 
 	barTester := ui.NewTester(func() {
-		ui.Dynamic(func() {
-			h.app.Signals.Watch(kit.DomainComposer)
-			h.app.Signals.Watch(kit.DomainTheme)
+		ui.DynamicOn(func() [3]uint64 {
+			return [3]uint64{
+				h.app.Signals.Watch(kit.DomainComposer),
+				h.app.Signals.Watch(kit.DomainTheme),
+				h.app.Signals.Watch(kit.DomainPlugins),
+			}
+		}, func([3]uint64) {
 			p := panelskinstudio.ResolvedThemePalette(&h.app.App, &h.app.panels.skinstudio)
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell), s.Padding(16)).Children(func() {
 				ui.Box().Style(s.Grow(1))
@@ -115,10 +113,40 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 		})
 	}, 860, 480)
 	barTester.SetDark(false)
+	drainUpdates := func() {
+		for {
+			select {
+			case fn := <-h.updates:
+				fn()
+			default:
+				return
+			}
+		}
+	}
 	settleBar := func() {
+		drainUpdates()
 		for range 4 {
 			barTester.Advance(16 * time.Millisecond)
 			barTester.Frame()
+		}
+	}
+	waitBar := func(desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		tick := time.NewTicker(15 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			settleBar()
+			if cond() {
+				return
+			}
+			select {
+			case fn := <-h.updates:
+				fn()
+			case <-tick.C:
+			case <-deadline:
+				t.Fatalf("等待 %s 超时，texts=%v", desc, barTester.Texts())
+			}
 		}
 	}
 	settleBar()
@@ -163,19 +191,21 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	}
 	saveTopbarCropPNG(t, outDir, "02_light_toggle_on", barTester.Image())
 
-	// 3. 首轮建树并进入工作树会话：开关自动复位、分支签互斥隐藏、工作树签显示 ↑1 ↓1 并弹出完整菜单。
-	rawPlugin, ok := h.app.RT.Ext.Plugins.Plugin(vcsworktree.PluginID)
-	if !ok {
-		t.Fatal("未找到已注册的 plume.worktree 插件")
-	}
-	wtPlugin := rawPlugin.(*vcsworktree.Plugin)
+	// 3. 首轮建树并进入工作树会话：开关自动复位、分支签互斥隐藏、纯契约 SlotComposerChip 展示 ↑1 ↓1 与动作按钮。
 	wtSID := "wt-sess-12345678"
 	h.app.Sessions = []session.Summary{{ID: wtSID, ProjectID: proj.ID, CWD: repo, Title: "Worktree demo"}}
-	wtCWD, err := wtPlugin.PrepareSessionWorktreeBeforeSend(t.Context(), wtSID, proj.ID, repo)
-	if err != nil || wtCWD == "" || wtCWD == repo {
-		t.Fatalf("首轮建树失败：cwd=%q err=%v", wtCWD, err)
+	wsRes, err := h.app.worktreeCoord.PrepareTurnWorkspace(t.Context(), wt.TurnWorkspaceRequest{
+		SessionID:    wtSID,
+		ProjectID:    proj.ID,
+		ProjectRoot:  repo,
+		FallbackCWD:  repo,
+		IsNewSession: true,
+	})
+	if err != nil || !wsRes.Created || wsRes.CWD == "" || wsRes.CWD == repo {
+		t.Fatalf("首轮建树失败：res=%+v err=%v", wsRes, err)
 	}
-	if wtPlugin.WorktreePickForProject(proj.ID) {
+	wtCWD := wsRes.CWD
+	if h.app.worktreeCoord.PickForProject(proj.ID) {
 		t.Fatal("首轮建树消费后内存开关应复位为关闭")
 	}
 
@@ -206,93 +236,54 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	h.app.Workspace.GitStatusPath = wtCWD
 	h.app.Workspace.GitStatus = &wtEntry.GitStatus
 	h.app.Signals.Notify()
+	shellbuiltin.PublishSessionOpened(&h.app.App, wtSID)
 
-	// 打开工作树签菜单触发异步实探并等待 ↑1 ↓1 就绪。
-	settleBar()
-	if err := barTester.Click(wtBranch); err != nil {
-		t.Fatalf("点击工作树签打开菜单失败：%v (texts=%v)", err, barTester.Texts())
-	}
-	deadline := time.After(4 * time.Second)
-	tick := time.NewTicker(15 * time.Millisecond)
-	defer tick.Stop()
-	drainUpdates := func() {
-		for {
-			select {
-			case fn := <-h.updates:
-				fn()
-			default:
-				return
-			}
-		}
-	}
-	for {
-		drainUpdates()
-		settleBar()
+	waitBar("纯契约工作树芯片展示 ↑1 ↓1 与合并/同步按钮", func() bool {
 		joined := strings.Join(barTester.Texts(), "\n")
-		if strings.Contains(joined, "↑1") && strings.Contains(joined, "↓1") {
-			break
-		}
-		select {
-		case fn := <-h.updates:
-			fn()
-		case <-tick.C:
-		case <-deadline:
-			t.Fatalf("工作树签应展示 ↑1 ↓1 距离标，texts=%v", barTester.Texts())
-		}
-	}
-	menuJoined := strings.Join(barTester.Texts(), "\n")
-	if !strings.Contains(menuJoined, locales.WtStatusCutFrom("main")) || !strings.Contains(menuJoined, locales.WtMenuMergeToBase("main")) {
-		t.Fatalf("工作树菜单应包含状态摘要与合并入口，texts=%v", barTester.Texts())
-	}
+		return strings.Contains(joined, wtBranch) &&
+			strings.Contains(joined, "↑1") &&
+			strings.Contains(joined, "↓1") &&
+			strings.Contains(joined, "合并")
+	})
 	if slices.Contains(barTester.Texts(), "main") {
 		t.Fatalf("工作树会话顶栏不应同时渲染常规 Git 分支签 main，texts=%v", barTester.Texts())
 	}
-	saveTopbarCropPNG(t, outDir, "03_light_wt_menu", barTester.Image())
+	saveTopbarCropPNG(t, outDir, "03_light_wt_chip", barTester.Image())
 
-	// 切换暗黑模式再采一张，确认无硬切/无暗黑破损。
+	// 切换暗黑模式再采一帧，确认无硬切/无暗黑破损。
 	h.app.setThemeSource(mygo.ThemeDark)
 	barTester.SetDark(true)
 	for range 25 {
 		barTester.Advance(16 * time.Millisecond)
 		barTester.Frame()
 	}
-	saveTopbarCropPNG(t, outDir, "04_dark_wt_menu", barTester.Image())
+	saveTopbarCropPNG(t, outDir, "04_dark_wt_chip", barTester.Image())
 
-	// 4. 建树失败态：常规分支签保留 + 右侧 28px 单图标按钮，点开展示轻量 Popover。
+	// 4. 建树失败态：保留常规分支签 main，同时纯契约 SlotComposerChip 展示失败芯片与清除/设置动作。
 	failSID := "wt-fail-12345678"
 	h.app.Sessions = append(h.app.Sessions, session.Summary{ID: failSID, ProjectID: proj.ID, CWD: repo, Title: "Failed WT"})
-	_ = wtPlugin.Engine().Store().PutSession(failSID, wt.SessionRecord{
+	if err := h.app.worktreeCoord.Engine().Store().PutSession(failSID, wt.SessionRecord{
 		Project: proj.ID,
 		CWD:     repo,
 		Error:   "fatal: invalid reference: broken-base-branch",
-	})
-	_ = wtPlugin.Activate(nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.worktreeCoord.ReloadFromStore(); err != nil {
+		t.Fatal(err)
+	}
 	barTester.MoveTo(ui.Point{X: 10, Y: 10})
 	h.app.CurrentID = failSID
 	h.app.setThemeSource(mygo.ThemeLight)
 	h.app.Signals.Notify()
 	barTester.SetDark(false)
-	for range 25 {
-		barTester.Advance(16 * time.Millisecond)
-		barTester.Frame()
-	}
-	failRect, ok := barTester.Find(locales.WtFailedTitle())
-	if !ok {
-		t.Fatalf("建树失败会话应展示单图标提醒按钮，texts=%v", barTester.Texts())
-	}
-	if math.Abs(float64(failRect.H-24)) > 1.5 || failRect.W > 40 {
-		t.Fatalf("建树失败提醒应为 24px 高单图标按钮，实际 rect=%+v", failRect)
-	}
-	if !slices.Contains(barTester.Texts(), "main") {
-		t.Fatalf("建树失败会话应保留常规 Git 分支签 main，texts=%v", barTester.Texts())
-	}
-	if err := barTester.Click(locales.WtFailedTitle()); err != nil {
-		t.Fatalf("点击建树失败图标按钮失败：%v", err)
-	}
-	settleBar()
-	failJoined := strings.Join(barTester.Texts(), "\n")
-	if !strings.Contains(failJoined, locales.WtFailedDetail()) || !strings.Contains(failJoined, "broken-base-branch") {
-		t.Fatalf("建树失败 Popover 应展示说明与 git 原话，texts=%v", barTester.Texts())
-	}
-	saveTopbarCropPNG(t, outDir, "05_light_failed_popover", barTester.Image())
+	shellbuiltin.PublishSessionOpened(&h.app.App, failSID)
+
+	waitBar("建树失败芯片与常规分支签并存", func() bool {
+		joined := strings.Join(barTester.Texts(), "\n")
+		return slices.Contains(barTester.Texts(), "main") &&
+			strings.Contains(joined, "工作树建树失败") &&
+			strings.Contains(joined, "忽略错误")
+	})
+	saveTopbarCropPNG(t, outDir, "05_light_failed_chip", barTester.Image())
 }

@@ -26,7 +26,9 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
+	corescripts "plume/internal/core/workspace/project/scripts"
 	"plume/internal/infra/locales"
 	turnengine "plume/internal/plugin/engine"
 )
@@ -84,8 +86,12 @@ type turnLaunchSnapshot struct {
 	isStewardedSnap     bool
 	planModeSnap        bool
 	timeout             time.Duration
-	prepareWorktree     func(ctx context.Context, sessionID, projectID, fallbackCWD string) (string, error)
-	restoreWorktree     func(ctx context.Context, sessionID string) (string, error)
+	worktreeCoord       *wt.Coordinator
+	runWorktreeInit     func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
+	onWorktreeCWDChange func(sessionID, projectID, newCWD string)
+	worktreeProjectID   string
+	worktreeProjectRoot string
+	worktreeSelected    *bool
 }
 
 func (t *Controller) startTurnCore(
@@ -266,41 +272,46 @@ func (t *Controller) captureTurnLaunchSnapshot(
 			}
 		}
 	}
+	wtProjID, wtProjRoot, wtSelected := t.captureWorktreeLaunchOnUI(sessionID, newProjectID, newCWD)
 	snap := turnLaunchSnapshot{
-		rt:                rt,
-		view:              view,
-		user:              user,
-		reply:             reply,
-		text:              text,
-		displayText:       displayText,
-		images:            images,
-		fileRefs:          fileRefs,
-		deliveryMeta:      deliveryMeta,
-		launchMeta:        launchMeta,
-		isContinue:        isContinue,
-		sessionID:         sessionID,
-		turnModel:         t.createTurnModelIfNeeded(model),
-		modelSnap:         model,
-		modelPricingSnap:  sidebarsess.ResolveComposerModelPricing(a, t.SidebarSess, model),
-		streamOpts:        t.buildTurnStreamOptionsOnUI(model, activeEffort),
-		titleText:         titleText,
-		chosenEffortSnap:  string(activeEffort),
-		newProjectID:      newProjectID,
-		newCWD:            newCWD,
-		scopeSnap:         scopeSnap,
-		chatWSSnap:        chatWSSnap,
-		sessionsSnap:      append([]session.Summary(nil), a.Sessions...),
-		basePermSnap:      basePermSnap,
-		defaultPermSnap:   a.Prefs.ResolvedPermissionMode(),
-		permTightenedSnap: permTightenedSnap,
-		globalProjectSnap: globalProjectSnap,
-		parentIDSnap:      parentIDSnap,
-		isSubsessionSnap:  isSubsessionSnap,
-		isStewardedSnap:   isStewardedSnap,
-		planModeSnap:      turnhost.IsSessionPlanMode(a, sessionID),
-		timeout:           t.approvalTimeout(),
-		prepareWorktree:   t.PrepareSessionWorktreeBeforeSend,
-		restoreWorktree:   t.RestoreSessionWorktreeIfNeeded,
+		rt:                  rt,
+		view:                view,
+		user:                user,
+		reply:               reply,
+		text:                text,
+		displayText:         displayText,
+		images:              images,
+		fileRefs:            fileRefs,
+		deliveryMeta:        deliveryMeta,
+		launchMeta:          launchMeta,
+		isContinue:          isContinue,
+		sessionID:           sessionID,
+		turnModel:           t.createTurnModelIfNeeded(model),
+		modelSnap:           model,
+		modelPricingSnap:    sidebarsess.ResolveComposerModelPricing(a, t.SidebarSess, model),
+		streamOpts:          t.buildTurnStreamOptionsOnUI(model, activeEffort),
+		titleText:           titleText,
+		chosenEffortSnap:    string(activeEffort),
+		newProjectID:        newProjectID,
+		newCWD:              newCWD,
+		scopeSnap:           scopeSnap,
+		chatWSSnap:          chatWSSnap,
+		sessionsSnap:        append([]session.Summary(nil), a.Sessions...),
+		basePermSnap:        basePermSnap,
+		defaultPermSnap:     a.Prefs.ResolvedPermissionMode(),
+		permTightenedSnap:   permTightenedSnap,
+		globalProjectSnap:   globalProjectSnap,
+		parentIDSnap:        parentIDSnap,
+		isSubsessionSnap:    isSubsessionSnap,
+		isStewardedSnap:     isStewardedSnap,
+		planModeSnap:        turnhost.IsSessionPlanMode(a, sessionID),
+		timeout:             t.approvalTimeout(),
+		worktreeCoord:       t.Worktree,
+		runWorktreeInit:     t.RunWorktreeInit,
+		onWorktreeCWDChange: t.OnWorktreeCWDChanged,
+		worktreeProjectID:   wtProjID,
+		worktreeProjectRoot: wtProjRoot,
+		worktreeSelected:    wtSelected,
 	}
 	if wasFirstTurn {
 		snap.titleModel, snap.titleProv, snap.titleModID, snap.titlePricing, snap.wantAutoTitle = t.ResolveAutoTitleTarget(sessionID, titleText, model)
@@ -313,18 +324,10 @@ func (t *Controller) captureNewSessionProjectOnUI(sessionID string) (newProjectI
 	if sessionID != "" {
 		return "", ""
 	}
-	a := t.App
-	if curProj := a.CurrentProject(); curProj != nil {
-		newProjectID, newCWD = curProj.ID, curProj.Path
+	if curProj := t.App.CurrentProject(); curProj != nil {
+		return curProj.ID, curProj.Path
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if plug, ok := a.RT.Ext.Plugins.Plugin("plume.worktree"); ok {
-			if syncer, ok := plug.(interface{ SyncProjectSnapshotsOnUI() }); ok {
-				syncer.SyncProjectSnapshotsOnUI()
-			}
-		}
-	}
-	return newProjectID, newCWD
+	return "", ""
 }
 
 func (t *Controller) ensureTurnSessionAndWorktree(
@@ -365,18 +368,9 @@ func (t *Controller) ensureTurnSessionAndWorktree(
 		})
 	}
 	// 先让草稿绑定新会话，等待条和「查看终端」才能命中正在初始化的会话。
-	cwd, err := sessionops.PrepareTurnWorktree(ctx, snap.prepareWorktree, snap.restoreWorktree, sessionID, snap.newProjectID, snap.scopeSnap.CWD, snap.sessionID == "")
-	if err != nil {
-		snap.UpdateAndNotify(func() {
-			if ctx.Err() != nil {
-				t.FinishReply(snap.view, curReply, agent.TurnResult{Reply: llm.Message{StopReason: llm.StopAborted}}, nil)
-				return
-			}
-			t.FinishReply(snap.view, curReply, agent.TurnResult{}, err)
-		})
+	if !t.prepareTurnWorkspaceForTurn(ctx, snap, store, sessionID, curReply) {
 		return "", false
 	}
-	snap.scopeSnap.CWD = cwd
 	if ctx.Err() == nil && snap.wantAutoTitle && snap.titleModel != nil {
 		t.StartAutoTitleAsync(snap.view, turnAgent, snap.titleModel, sessionID, snap.titleText, snap.titleProv, snap.titleModID, snap.titlePricing, snap.UpdateAndNotify)
 	} else if ctx.Err() == nil && snap.wantEngineAutoTitle {

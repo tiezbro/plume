@@ -321,6 +321,7 @@ export const CAPABILITIES = [
   "workspace.file_read_lock",
   "workspace.file_commit",
   "workspace.git",
+  "workspace.worktree",
   "scratch.write",
   "artifact.spill",
   "changes.include",

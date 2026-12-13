@@ -71,6 +71,12 @@ func mapExternalOverview(e pluginruntime.ExternalPluginEntry) stateplugins.Plugi
 		case "plume.sessions":
 			cat = stateplugins.CategoryCollaboration
 			icon = icons.MessagesSquare
+		case "plume.worktree":
+			cat = stateplugins.CategoryWorkspace
+			icon = icons.GitFork
+		case "plume.scheduled":
+			cat = stateplugins.CategoryWorkflow
+			icon = icons.Clock
 		}
 	}
 	return stateplugins.PluginOverview{

@@ -1,74 +1,42 @@
-// Package scheduled 实现 plume.scheduled 定时任务插件的 L1 纯领域模型、原子持久化存储、调度时间计算与运行时调度器。
-// 本包仅依赖 Go 标准库，零 GUI 与应用壳层依赖。
-//
-// schedule.go 定义定时任务数据模型、参数校验规则与 NextRunAt / WasMissedSince 纯时间计算函数。
+// schedule.go 定义定时任务插件保留常量、校验错误，以及面向 pluginapi.ScheduledTask 的纯标准库时间解析与调度计算函数。
 package scheduled
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 )
 
 const (
-	// PluginID 是定时任务内置插件的保留标识。
+	// PluginID 是定时任务内置插件的默认保留标识。
 	PluginID = "plume.scheduled"
-	// RailPageID 是定时任务在左侧活动栏注册的独立页面标识。
+	// DefaultVersion 是未显式指定发行版本时的默认插件版本号。
+	DefaultVersion = "1.0.0"
+	// RailPageID 是定时任务在左侧活动栏注册的独立页面槽位标识。
 	RailPageID = "scheduled"
+	// PageSlotEntry 是嵌入只读静态资源中的定时任务管理页 HTML 入口路径。
+	PageSlotEntry = "ui/index.html"
+	// SettingsSlotID 是定时任务在「设置 › 插件」声明的原生设置槽位标识。
+	SettingsSlotID = "settings"
+	// AlertSlotID 是定时任务在输入框上方声明的状态提醒原生轻槽位标识。
+	AlertSlotID = "alert"
 
-	// DefaultTickInterval 是生产模式下调度器定期检查到期任务的默认轮询间隔。
-	DefaultTickInterval = 15 * time.Second
-	// DefaultStartupCatchupDelay 是应用启动后首次检查并补跑错过任务的等待时长。
-	DefaultStartupCatchupDelay = 5 * time.Second
-
-	// DefaultDailyTime 是新建每日定时任务时的默认时刻。
+	// DefaultDailyTime 是新建每日定时任务时的默认 24 小时制时刻。
 	DefaultDailyTime = "09:00"
 	// DefaultIntervalMinutes 是新建间隔定时任务时的默认间隔分钟数。
 	DefaultIntervalMinutes = 60
+	// MaxIntervalMinutes 是界面表单允许的最大间隔分钟数（24 小时）。
+	MaxIntervalMinutes = 60 * 24
+
+	// pageOrder 是定时任务在左侧活动栏与原生槽位中的默认排序权重。
+	pageOrder = 30
 )
-
-// ScheduleKind 标识定时任务的周期调度类型。
-type ScheduleKind string
-
-const (
-	// ScheduleDaily 表示每天在固定 HH:MM 时刻触发一次。
-	ScheduleDaily ScheduleKind = "daily"
-	// ScheduleInterval 表示每隔 N（≥ 1）分钟触发一次。
-	ScheduleInterval ScheduleKind = "interval"
-)
-
-// RunStatus 标识定时任务最近一次执行的状态。
-type RunStatus string
-
-const (
-	StatusIdle    RunStatus = "idle"
-	StatusRunning RunStatus = "running"
-	StatusDone    RunStatus = "done"
-	StatusFailed  RunStatus = "failed"
-)
-
-// Task 描述一条持久化保存的定时任务配置与最近运行快照。
-type Task struct {
-	ID              string       `json:"id"`
-	Name            string       `json:"name"`
-	Prompt          string       `json:"prompt"`
-	ProjectID       string       `json:"projectId,omitempty"`
-	CWD             string       `json:"cwd,omitempty"`
-	AgentID         string       `json:"agentId,omitempty"`
-	Enabled         bool         `json:"enabled"`
-	Kind            ScheduleKind `json:"kind"`
-	DailyTime       string       `json:"dailyTime,omitempty"`
-	IntervalMinutes int          `json:"intervalMinutes,omitempty"`
-	LastRunAt       int64        `json:"lastRunAt,omitempty"`
-	LastSessionID   string       `json:"lastSessionId,omitempty"`
-	LastStatus      RunStatus    `json:"lastStatus,omitempty"`
-	LastError       string       `json:"lastError,omitempty"`
-	UnseenFailure   bool         `json:"unseenFailure,omitempty"`
-	CreatedAt       int64        `json:"createdAt"`
-	UpdatedAt       int64        `json:"updatedAt"`
-}
 
 var (
 	// ErrEmptyName 表示任务名称为空。
@@ -81,17 +49,11 @@ var (
 	ErrInvalidDailyTime = errors.New("scheduled: daily time must be HH:MM (00:00..23:59)")
 	// ErrInvalidInterval 表示间隔分钟数小于 1。
 	ErrInvalidInterval = errors.New("scheduled: interval minutes must be >= 1")
-	// ErrTaskNotFound 表示目标任务 ID 不存在。
+	// ErrTaskNotFound 表示目标任务 ID 不存在或为空。
 	ErrTaskNotFound = errors.New("scheduled: task not found")
-	// ErrDuplicateTask 表示任务 ID 已存在。
-	ErrDuplicateTask = errors.New("scheduled: duplicate task id")
-	// ErrTaskAlreadyRunning 表示上次触发的会话仍在运行，本轮禁止叠跑。
-	ErrTaskAlreadyRunning = errors.New("scheduled: previous run is still active")
-	// ErrHostUnavailable 表示宿主执行器未装配。
-	ErrHostUnavailable = errors.New("scheduled: host unavailable")
 )
 
-// ParseDailyTime 严格解析 24 小时制 HH:MM（00:00..23:59），返回时、分与规范化文本。
+// ParseDailyTime 严格解析 24 小时制 HH:MM（00:00..23:59），返回小时、分钟与规范化文本。
 func ParseDailyTime(raw string) (hour, minute int, normalized string, err error) {
 	s := strings.TrimSpace(raw)
 	if len(s) != 5 || s[2] != ':' {
@@ -113,8 +75,8 @@ func ParseDailyTime(raw string) (hour, minute int, normalized string, err error)
 	return h, m, fmt.Sprintf("%02d:%02d", h, m), nil
 }
 
-// ValidateTask 归一化并严格校验定时任务的必填字段与调度参数。
-func ValidateTask(task *Task) error {
+// ValidateScheduledTask 归一化并严格校验定时任务的必填字段与调度周期参数。
+func ValidateScheduledTask(task *pluginapi.ScheduledTask) error {
 	if task == nil {
 		return ErrEmptyName
 	}
@@ -124,8 +86,10 @@ func ValidateTask(task *Task) error {
 	task.ProjectID = strings.TrimSpace(task.ProjectID)
 	task.CWD = strings.TrimSpace(task.CWD)
 	task.AgentID = strings.TrimSpace(task.AgentID)
+	task.Kind = strings.TrimSpace(task.Kind)
 	task.DailyTime = strings.TrimSpace(task.DailyTime)
 	task.LastSessionID = strings.TrimSpace(task.LastSessionID)
+	task.LastStatus = strings.TrimSpace(task.LastStatus)
 	task.LastError = strings.TrimSpace(task.LastError)
 
 	if task.Name == "" {
@@ -135,28 +99,31 @@ func ValidateTask(task *Task) error {
 		return ErrEmptyPrompt
 	}
 	switch task.Kind {
-	case ScheduleDaily:
+	case pluginapi.ScheduledTaskKindDaily:
 		_, _, norm, err := ParseDailyTime(task.DailyTime)
 		if err != nil {
 			return err
 		}
 		task.DailyTime = norm
-	case ScheduleInterval:
+	case pluginapi.ScheduledTaskKindInterval:
 		if task.IntervalMinutes < 1 {
 			return fmt.Errorf("%w: %d", ErrInvalidInterval, task.IntervalMinutes)
 		}
 	default:
 		return fmt.Errorf("%w: %q", ErrInvalidKind, task.Kind)
 	}
-	if !isValidRunStatus(task.LastStatus) {
-		task.LastStatus = StatusIdle
+	if !isValidTaskStatus(task.LastStatus) {
+		task.LastStatus = pluginapi.ScheduledTaskStatusIdle
 	}
 	return nil
 }
 
-func isValidRunStatus(st RunStatus) bool {
+func isValidTaskStatus(st string) bool {
 	switch st {
-	case StatusIdle, StatusRunning, StatusDone, StatusFailed:
+	case pluginapi.ScheduledTaskStatusIdle,
+		pluginapi.ScheduledTaskStatusRunning,
+		pluginapi.ScheduledTaskStatusDone,
+		pluginapi.ScheduledTaskStatusFailed:
 		return true
 	default:
 		return false
@@ -164,13 +131,13 @@ func isValidRunStatus(st RunStatus) bool {
 }
 
 // NextRunAt 计算任务在参考时刻 from 之后严格到来的下一次触发时间（沿用 from 的时区）。
-// 当任务的调度配置非法时返回零值时间与 false。
-func NextRunAt(task Task, from time.Time) (time.Time, bool) {
+// 当参考时刻为零值或任务调度配置非法时返回零值时间与 false。
+func NextRunAt(task pluginapi.ScheduledTask, from time.Time) (time.Time, bool) {
 	if from.IsZero() {
 		return time.Time{}, false
 	}
 	switch task.Kind {
-	case ScheduleDaily:
+	case pluginapi.ScheduledTaskKindDaily:
 		hour, minute, _, err := ParseDailyTime(task.DailyTime)
 		if err != nil {
 			return time.Time{}, false
@@ -181,7 +148,7 @@ func NextRunAt(task Task, from time.Time) (time.Time, bool) {
 			cand = time.Date(from.Year(), from.Month(), from.Day()+1, hour, minute, 0, 0, loc)
 		}
 		return cand, true
-	case ScheduleInterval:
+	case pluginapi.ScheduledTaskKindInterval:
 		if task.IntervalMinutes < 1 {
 			return time.Time{}, false
 		}
@@ -192,8 +159,8 @@ func NextRunAt(task Task, from time.Time) (time.Time, bool) {
 }
 
 // WasMissedSince 判断启用中的任务在当前时刻 now 是否已到达或错过了应触发周期。
-// 基准时刻取 LastRunAt（若从未运行则取 CreatedAt）；停用或缺少基准时刻的任务始终返回 false。
-func WasMissedSince(task Task, now time.Time) bool {
+// 基准时刻优先取 LastRunAt（从未运行时取 CreatedAt）；停用或缺少基准时刻的任务始终返回 false。
+func WasMissedSince(task pluginapi.ScheduledTask, now time.Time) bool {
 	if !task.Enabled || now.IsZero() {
 		return false
 	}
@@ -208,8 +175,8 @@ func WasMissedSince(task Task, now time.Time) bool {
 	return !now.Before(due)
 }
 
-// ScheduledNextRunAt 返回启用任务相对当前时刻 now 的下一次计划运行时间，供界面展示。
-func ScheduledNextRunAt(task Task, now time.Time) (time.Time, bool) {
+// ScheduledNextRunAt 返回启用任务相对当前时刻 now 的下一次计划运行时间，供管理页与提醒条展示。
+func ScheduledNextRunAt(task pluginapi.ScheduledTask, now time.Time) (time.Time, bool) {
 	if !task.Enabled || now.IsZero() {
 		return time.Time{}, false
 	}
@@ -221,7 +188,7 @@ func ScheduledNextRunAt(task Task, now time.Time) (time.Time, bool) {
 	return NextRunAt(task, now)
 }
 
-func taskScheduleAnchor(task Task, loc *time.Location) (time.Time, bool) {
+func taskScheduleAnchor(task pluginapi.ScheduledTask, loc *time.Location) (time.Time, bool) {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -232,4 +199,37 @@ func taskScheduleAnchor(task Task, loc *time.Location) (time.Time, bool) {
 		return time.UnixMilli(task.CreatedAt).In(loc), true
 	}
 	return time.Time{}, false
+}
+
+// sortUnseenFailures 提取全部存在未查看失败的任务，并按最近运行时间倒序、ID 升序稳定排序。
+func sortUnseenFailures(tasks []pluginapi.ScheduledTask) []pluginapi.ScheduledTask {
+	var out []pluginapi.ScheduledTask
+	for _, t := range tasks {
+		if t.UnseenFailure {
+			out = append(out, t)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b pluginapi.ScheduledTask) int {
+		if c := cmp.Compare(b.LastRunAt, a.LastRunAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// enrichTasksNextRun 为列表中缺失 NextRunAt 的启用任务按参考时刻补齐下一次计划运行时间戳（毫秒）。
+func enrichTasksNextRun(tasks []pluginapi.ScheduledTask, now time.Time) []pluginapi.ScheduledTask {
+	out := make([]pluginapi.ScheduledTask, len(tasks))
+	for i, item := range tasks {
+		if item.Enabled && item.NextRunAt <= 0 {
+			if next, ok := ScheduledNextRunAt(item, now); ok {
+				item.NextRunAt = next.UnixMilli()
+			}
+		} else if !item.Enabled {
+			item.NextRunAt = 0
+		}
+		out[i] = item
+	}
+	return out
 }

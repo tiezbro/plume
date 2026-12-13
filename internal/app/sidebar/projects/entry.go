@@ -13,6 +13,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/gitutil"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 	"plume/internal/ui/atoms/display"
 )
@@ -20,6 +21,7 @@ import (
 // Host 定义侧栏项目分组与工作区条所需的最小跨大域回调契约。
 type Host struct {
 	Sessions *sidebarsess.Host
+	Worktree *wt.Coordinator
 
 	BuildSessionTreeNodes             func(keyPrefix, projectID string, nodes []state.SessionTreeNode, rootIDs []string, draggable bool, now time.Time)
 	BuildWorktreeComposerBar          func(sessionID string)

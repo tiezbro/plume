@@ -3,6 +3,7 @@ package sessionops
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/session"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/scratch"
 )
 
@@ -244,26 +246,55 @@ func PrepareSessionSwitch(a *state.App, sessionID string) {
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainChat, kit.DomainPlugins)
 }
 
-// PrepareTurnWorktree 返回本轮可用的工作目录。已建树但初始化失败时必须中止发送；
-// 无可用工作树时沿用建树插件的原目录回落及提示策略。
-func PrepareTurnWorktree(
+// PrepareTurnWorkspace 通过宿主 *wt.Coordinator 协调本轮工作目录（新会话按勾选建树，已有会话缺失原处检出或回落），
+// 严禁吞掉任何错误：上下文取消明确返回 context.Canceled，建树或初始化脚本失败原样返回非 nil 错误阻断发送。
+func PrepareTurnWorkspace(
 	ctx context.Context,
-	prepare func(context.Context, string, string, string) (string, error),
-	restore func(context.Context, string) (string, error),
-	sessionID, projectID, fallbackCWD string,
-	isNew bool,
-) (string, error) {
-	var cwd string
-	var err error
-	if sessionID != "" {
-		if isNew && prepare != nil && projectID != "" && fallbackCWD != "" {
-			cwd, err = prepare(ctx, sessionID, projectID, fallbackCWD)
-		} else if !isNew && restore != nil {
-			cwd, err = restore(ctx, sessionID)
+	coord *wt.Coordinator,
+	req wt.TurnWorkspaceRequest,
+) (wt.TurnWorkspaceResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, context.Canceled
+		}
+		return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, err
+	}
+	if coord == nil {
+		return wt.TurnWorkspaceResult{CWD: req.FallbackCWD}, nil
+	}
+	res, err := coord.PrepareTurnWorkspace(ctx, req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return res, context.Canceled
+		}
+		return res, err
+	}
+	if strings.TrimSpace(res.CWD) == "" {
+		res.CWD = req.FallbackCWD
+	}
+	return res, nil
+}
+
+// PersistTurnWorkspaceCWD 在工作树新建、恢复或回落产生新目录时将最新 CWD 落盘到会话库。
+func PersistTurnWorkspaceCWD(ctx context.Context, store *session.Store, sessionID, projectID, newCWD string) (session.Summary, bool) {
+	sid := strings.TrimSpace(sessionID)
+	cwd := strings.TrimSpace(newCWD)
+	if store == nil || sid == "" || cwd == "" {
+		return session.Summary{}, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		if updated, err := store.MoveToProject(ctx, sid, pid, cwd); err == nil {
+			return updated, true
 		}
 	}
-	if ctx.Err() != nil || strings.TrimSpace(cwd) == "" {
-		return fallbackCWD, ctx.Err()
+	if updated, err := store.SetCWD(ctx, sid, cwd); err == nil {
+		return updated, true
 	}
-	return cwd, err
+	return session.Summary{}, false
 }

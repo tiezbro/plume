@@ -15,6 +15,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -47,6 +48,7 @@ const (
 type Host struct {
 	Projects *sidebarproj.Host
 	Sessions *sidebarsess.Host
+	Worktree *wt.Coordinator
 
 	HasModalBackdropOpen          func() bool
 	HasUpdateIndicator            func() bool

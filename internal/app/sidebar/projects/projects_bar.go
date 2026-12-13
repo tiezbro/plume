@@ -74,8 +74,8 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 		}
 		if curProj != nil {
 			snap.projID, snap.projName = curProj.ID, curProj.Name
-			if sid == "" && a.host.WorktreePickForProject != nil {
-				snap.wtPickOn = a.host.WorktreePickForProject(curProj.ID)
+			if sid == "" {
+				snap.wtPickOn = a.worktreePickForProject(curProj.ID)
 			}
 		}
 		if gitSt != nil {

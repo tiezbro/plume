@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
@@ -18,19 +19,51 @@ import (
 )
 
 func (a *view) isWorktreePluginEnabled() bool {
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		return a.rt.Ext.Plugins.IsEnabled("plume.worktree")
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+		return true
 	}
-	return true
+	if a.rt.Ext.Plugins.IsEnabled("plume.worktree") {
+		return true
+	}
+	for _, item := range a.rt.Ext.Plugins.Catalog(locales.Messages{}) {
+		if item.ID == "plume.worktree" {
+			return item.Status == stateplugins.StatusEnabled
+		}
+	}
+	return false
+}
+
+func (a *view) sessionHasWorktree(sid string) bool {
+	if a.host.Worktree != nil {
+		return a.host.Worktree.HasActiveWorktree(sid)
+	}
+	return a.host.SessionHasWorktree != nil && a.host.SessionHasWorktree(sid)
+}
+
+func (a *view) worktreePickForProject(projectID string) bool {
+	if a.host.Worktree != nil {
+		return a.host.Worktree.PickForProject(projectID)
+	}
+	return a.host.WorktreePickForProject != nil && a.host.WorktreePickForProject(projectID)
+}
+
+func (a *view) setWorktreePickForProject(projectID string, on bool) {
+	if a.host.Worktree != nil {
+		a.host.Worktree.SetPickForProject(projectID, on)
+		return
+	}
+	if a.host.SetWorktreePickForProject != nil {
+		a.host.SetWorktreePickForProject(projectID, on)
+	}
 }
 
 // shouldHideBranchChipForWorktree 对齐 Electron BranchChip：当前对话运行在独立工作树分支上时隐藏常规分支签，
-// 避免在工作树内切分支导致对话产出落到不可见位置；建树失败（无工作树记录且位于普通分支）时保留分支签。
+// 避免在工作树内切分支导致对话产出落到不可见位置；即使 plume.worktree 插件已停用仍对既有工作树会话生效。
 func (a *view) shouldHideBranchChipForWorktree(sid string, gitSt *gitutil.Status) bool {
-	if sid == "" || !a.isWorktreePluginEnabled() {
+	if sid == "" {
 		return false
 	}
-	if a.host.SessionHasWorktree != nil && a.host.SessionHasWorktree(sid) {
+	if a.sessionHasWorktree(sid) {
 		return true
 	}
 	if gitSt != nil && strings.HasPrefix(strings.TrimSpace(gitSt.Branch), gitutil.DefaultWorktreeBranchPrefix) {
@@ -40,20 +73,20 @@ func (a *view) shouldHideBranchChipForWorktree(sid string, gitSt *gitutil.Status
 }
 
 func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, curProj *project.Project, gitSt *gitutil.Status, m locales.Messages) {
-	if a.host.BuildWorktreeComposerBar == nil || !a.isWorktreePluginEnabled() {
+	if !a.isWorktreePluginEnabled() {
 		return
 	}
 
 	// 新对话首条前：仅在 Git 项目下展示无边框 24px 开关（关闭态纯 14px 图标，开启态展开「工作树」与强调色淡底）。
 	if sid == "" {
+		if a.host.Worktree == nil && a.host.BuildWorktreeComposerBar == nil {
+			return
+		}
 		if curProj == nil || gitSt == nil || !gitSt.IsRepo {
 			return
 		}
 		r := theme.Reader()
-		enabled := false
-		if a.host.WorktreePickForProject != nil {
-			enabled = a.host.WorktreePickForProject(curProj.ID)
-		}
+		enabled := a.worktreePickForProject(curProj.ID)
 		tip := m.WtToggleTipOff()
 		if enabled {
 			tip = m.WtToggleTipOn()
@@ -91,9 +124,7 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 				}),
 			},
 			OnClick: func() {
-				if a.host.SetWorktreePickForProject != nil {
-					a.host.SetWorktreePickForProject(projID, !enabled)
-				}
+				a.setWorktreePickForProject(projID, !enabled)
 				a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 			},
 			Children: func(_ primitive.InteractiveState) {
@@ -110,6 +141,8 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 		return
 	}
 
-	// 已有会话：委托内置插件渲染工作树签菜单或建树失败常驻提醒。
-	a.host.BuildWorktreeComposerBar(sid)
+	// 已有会话：委托工作树签渲染回调（纯契约插件化后由 SlotComposerChip 承接）。
+	if a.host.BuildWorktreeComposerBar != nil {
+		a.host.BuildWorktreeComposerBar(sid)
+	}
 }

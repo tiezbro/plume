@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -62,9 +64,11 @@ import (
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
 	"plume/internal/core/skinstudio"
+	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 )
@@ -136,6 +140,11 @@ type app struct {
 	frameVisibleCodeBlocks map[string]map[string]struct{}
 	pluginRT               atomic.Pointer[pluginruntime.Runtime]
 	mainWin                atomic.Pointer[mygo.Window]
+	worktreeCoord          *wt.Coordinator
+	scheduledSched         *capext.ScheduledTaskScheduler
+	scheduledEnabled       atomic.Bool
+	scheduledRunning       sync.Map
+	worktreeChipMounted    sync.Map
 	buildBackdropLayer     func(scope string)
 	claimStewardFn         func(pluginID string) error
 	stopStewardFn          func()
@@ -223,6 +232,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	a.turns = turnctl.New(&a.App, a.sessions)
 	a.claimStewardFn = func(string) error { return errors.New("plugin runtime unavailable") }
 	a.stopStewardFn = func() { a.AgentRuntime.Steward = state.StewardBannerState{} }
+	a.initCollabWorktreeServices()
 	a.wireHosts()
 	panelskinstudio.InitSkinStudio(&a.App, &a.panels.skinstudio)
 	deskupdater.CleanupOldFilesAsync(&a.App)
@@ -305,6 +315,7 @@ func (a *app) close() {
 		if a.screenHost != nil {
 			a.screenHost.CloseAll()
 		}
+		a.closeCollabWorktreeServices()
 		if a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			if err := shellbuiltin.Shutdown(shutCtx, &a.App); err != nil {
@@ -569,4 +580,52 @@ func (b *externalCommandMentionBridge) MentionItems(req stateplugins.MentionQuer
 		return snap.items
 	}
 	return nil
+}
+
+func (a *app) isScheduledSessionBusyOnUI(sid string) bool {
+	if a == nil || sid == "" {
+		return false
+	}
+	hasApproval := func(target string) bool {
+		if chattools.HasPendingApprovalForSession(&a.App, target) {
+			return true
+		}
+		return slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
+			return pa != nil && (pa.Req.SessionID == target || (pa.HumanReq != nil && pa.HumanReq.SessionID == target))
+		})
+	}
+	if a.IsRunning(sid) || hasApproval(sid) {
+		return true
+	}
+	if a.RT != nil && a.RT.Collab != nil {
+		if ct := a.RT.Collab.ChildTasks(); ct != nil {
+			if cnt, _ := ct.PendingSummary(sid); cnt > 0 {
+				return true
+			}
+		}
+		if a.RT.Collab.Waiters != nil {
+			if cnt, _ := a.RT.Collab.Waiters.PendingSummary(sid); cnt > 0 {
+				return true
+			}
+		}
+	}
+	for _, s := range a.Sessions {
+		if s.ParentSessionID == sid && strings.TrimSpace(s.Owner) == "plume.subagents" {
+			_, tracked := a.scheduledRunning.Load(s.ID)
+			if a.IsRunning(s.ID) || tracked || hasApproval(s.ID) {
+				return true
+			}
+		}
+	}
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.BgJobs != nil {
+		for _, job := range a.RT.Ext.BgJobs.List(sid) {
+			st := strings.ToLower(strings.TrimSpace(string(job.Status)))
+			if job.FinishedAt == nil && (st == "running" || st == "stopping") &&
+				!job.Standing && !strings.EqualFold(strings.TrimSpace(string(job.Kind)), "monitor") &&
+				len(job.Advertised) == 0 && !strings.Contains(strings.ToLower(job.Command), "schedule_wakeup") {
+				return true
+			}
+		}
+	}
+	return false
 }

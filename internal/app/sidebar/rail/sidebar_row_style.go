@@ -39,6 +39,17 @@ type statusMarkKey struct {
 	locale    string
 }
 
+func (a *view) sessionWorktreeMark(sessionID string) (branch string, detached, conflict, ok bool) {
+	if a.host.Worktree != nil {
+		// 仅读取协调器原子指针内存快照，零 Git 与磁盘 I/O，严禁阻塞 UI 主线程。
+		return a.host.Worktree.SessionMark(sessionID)
+	}
+	if a.host.SessionWorktreeMark != nil {
+		return a.host.SessionWorktreeMark(sessionID)
+	}
+	return "", false, false, false
+}
+
 func (a *view) computeStatusMarkKey(summary session.Summary, locale string) statusMarkKey {
 	rollup := a.sessionStatusRollup(summary.ID)
 	k := statusMarkKey{
@@ -46,9 +57,7 @@ func (a *view) computeStatusMarkKey(summary session.Summary, locale string) stat
 		visible: a.isSessionHighlighted(summary.ID), unread: summary.Unread,
 		runStyle: a.prefs.RunningIndicatorStyle(), locale: locale,
 	}
-	if a.host.SessionWorktreeMark != nil {
-		k.wtBranch, k.wtDet, k.wtConf, k.wtOK = a.host.SessionWorktreeMark(summary.ID)
-	}
+	k.wtBranch, k.wtDet, k.wtConf, k.wtOK = a.sessionWorktreeMark(summary.ID)
 	return k
 }
 
@@ -412,32 +421,30 @@ func (a *view) sessionStatusMark(summary session.Summary, r ui.Reader[theme.Pale
 			reactiveStatusDot(7, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent }), false)
 		})
 	default:
-		if a.host.SessionWorktreeMark != nil {
-			if branch, detached, conflict, ok := a.host.SessionWorktreeMark(summary.ID); ok {
-				tip := m.WtSidebarTip(branch)
-				if conflict {
-					tip = m.WtSidebarConflictTip(branch)
-				} else if detached {
-					tip = m.WtSidebarDetachedTip(branch)
-				}
-				colFn := theme.ColorOf(r, func(cur theme.Palette) s.Color {
-					if conflict {
-						return cur.Warning
-					}
-					if detached {
-						return cur.InkFaint
-					}
-					return cur.InkMuted
-				})
-				slot.Tooltip(tip).Children(func() {
-					attrs := []s.Attr{s.Width(12), s.Height(12), s.TextColor(colFn)}
-					if detached {
-						attrs = append(attrs, s.Opacity(0.45))
-					}
-					ui.Icon(icons.GitFork).Style(attrs...)
-				})
-				return
+		if branch, detached, conflict, ok := a.sessionWorktreeMark(summary.ID); ok {
+			tip := m.WtSidebarTip(branch)
+			if conflict {
+				tip = m.WtSidebarConflictTip(branch)
+			} else if detached {
+				tip = m.WtSidebarDetachedTip(branch)
 			}
+			colFn := theme.ColorOf(r, func(cur theme.Palette) s.Color {
+				if conflict {
+					return cur.Warning
+				}
+				if detached {
+					return cur.InkFaint
+				}
+				return cur.InkMuted
+			})
+			slot.Tooltip(tip).Children(func() {
+				attrs := []s.Attr{s.Width(12), s.Height(12), s.TextColor(colFn)}
+				if detached {
+					attrs = append(attrs, s.Opacity(0.45))
+				}
+				ui.Icon(icons.GitFork).Style(attrs...)
+			})
+			return
 		}
 		slot.Children(func() {
 			reactiveStatusDot(7, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.LineFloat }), true)

@@ -58,7 +58,7 @@ func TestFirstTurnRespectsWorktreeInitialization(t *testing.T) {
 				requested.Store(true)
 			}}
 			h.app.NewModel = func(magpie.Gateway, string) agent.Model { return model }
-			shellbuiltin.SetWorktreePickForProject(&h.app.App, "project", true)
+			h.app.worktreeCoord.SetPickForProject("project", true)
 			h.app.Signals.Notify(kit.DomainSidebar, kit.DomainComposer)
 			h.settle()
 			h.sendByEnter("检查初始化顺序")

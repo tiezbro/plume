@@ -2,9 +2,13 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -45,6 +49,7 @@ import (
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 )
 
 func bind0(s *state.App, fn func(*state.App)) func()             { return func() { fn(s) } }
@@ -219,10 +224,9 @@ func (a *app) wireRuntimeHosts() {
 	s := &a.App
 	a.turnHost = a.buildTurnHost()
 	a.builtinHost = a.buildBuiltinHost()
-	a.turns.PrepareSessionWorktreeBeforeSend = func(ctx context.Context, sid, pid, cwd string) (string, error) {
-		return shellbuiltin.PrepareSessionWorktreeBeforeSend(s, ctx, sid, pid, cwd)
-	}
-	a.turns.RestoreSessionWorktreeIfNeeded = bind2R2(s, shellbuiltin.RestoreSessionWorktreeIfNeeded)
+	a.turns.Worktree = a.worktreeCoord
+	a.turns.RunWorktreeInit = bind2R2(s, turnhost.RunWorktreeInitForSession)
+	a.turns.OnWorktreeCWDChanged = a.onWorktreeCWDChanged
 }
 
 func (a *app) buildTurnHost() turnhost.Host {
@@ -539,4 +543,89 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			StartTerminal:      func(tab *state.PanelTab) { panelterminal.StartTerminal(s, &a.panels.terminal, tab) },
 		},
 	}
+}
+
+func resolveScheduledTaskWorkspace(a *state.App, projectID, cwd string) (string, string) {
+	pid, dir := strings.TrimSpace(projectID), strings.TrimSpace(cwd)
+	if a == nil {
+		return pid, dir
+	}
+	if pid != "" {
+		if proj, _ := a.FindProject(pid); proj != nil {
+			return proj.ID, cmp.Or(dir, proj.Path)
+		}
+	}
+	if dir != "" {
+		if proj, _ := a.FindProjectByPath(dir); proj != nil {
+			pid = proj.ID
+		}
+	}
+	return pid, dir
+}
+
+func scheduledModelHarnessID(m state.ComposerModel) string {
+	if !m.EngineMeta().IsExternalEngine() {
+		return ""
+	}
+	return cmp.Or(strings.TrimSpace(m.AgentID), strings.TrimSpace(m.PluginID), strings.TrimSpace(m.ProviderID))
+}
+
+func findScheduledBoundModel(a *state.App, wantModel, wantHarness string) (state.ComposerModel, bool) {
+	wantModel, wantHarness = strings.TrimSpace(wantModel), strings.TrimSpace(wantHarness)
+	if a == nil || len(a.Models) == 0 {
+		return state.ComposerModel{}, false
+	}
+	if wantHarness != "" {
+		if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool {
+			return scheduledModelHarnessID(m) == wantHarness && (wantModel == "" || m.Id == wantModel || m.ModelID == wantModel)
+		}); idx >= 0 {
+			return a.Models[idx], true
+		}
+		return state.ComposerModel{}, false
+	}
+	if wantModel == "" {
+		return state.ComposerModel{}, false
+	}
+	if idx := a.ModelIndexByID(wantModel); idx >= 0 {
+		return a.Models[idx], true
+	}
+	if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool { return m.ModelID == wantModel }); idx >= 0 {
+		return a.Models[idx], true
+	}
+	return state.ComposerModel{}, false
+}
+
+func resolveScheduledModelForTask(a *state.App, task pluginapi.ScheduledTask, lastSum session.Summary, hasLastSum bool) (state.ComposerModel, error) {
+	if a == nil {
+		return state.ComposerModel{}, errors.New("no available model configured")
+	}
+	wantHarness, wantModel := strings.TrimSpace(task.AgentID), ""
+	if hasLastSum {
+		wantHarness, wantModel = cmp.Or(wantHarness, strings.TrimSpace(lastSum.HarnessID)), strings.TrimSpace(lastSum.Model)
+	}
+	if wantHarness != "" {
+		if m, ok := findScheduledBoundModel(a, wantModel, wantHarness); ok {
+			return m, nil
+		}
+		if m, ok := findScheduledBoundModel(a, "", wantHarness); wantModel != "" && ok {
+			return m, nil
+		}
+		return state.ComposerModel{}, fmt.Errorf("%w: harness=%q model=%q", errScheduledBoundEngineMissing, wantHarness, wantModel)
+	}
+	for _, want := range []string{strings.TrimSpace(a.Prefs.Model), wantModel} {
+		if want == "" {
+			continue
+		}
+		if m, ok := findScheduledBoundModel(a, want, ""); ok {
+			return m, nil
+		}
+		return state.ComposerModel{}, fmt.Errorf("%w: model=%q", errScheduledBoundEngineMissing, want)
+	}
+	if m, ok := a.ActiveModel(); ok {
+		return m, nil
+	}
+	if len(a.Models) > 0 {
+		return a.Models[0], nil
+	}
+	return state.ComposerModel{}, errors.New("no available model configured")
 }
