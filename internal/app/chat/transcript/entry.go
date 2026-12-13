@@ -44,6 +44,7 @@ type Host struct {
 	Cards    *cards.Host
 
 	AddQuote                                             func(rawText, from string)
+	OpenMemoryPreview                                    func(path, title string)
 	SyncSessionWindowDraft, OpenSession, ContinueSession func(string)
 	RetryLastTurnFor, OpenHookRunsModal                  func(string)
 	HasModalBackdropOpen, HasAnyOverlayOpen              func() bool

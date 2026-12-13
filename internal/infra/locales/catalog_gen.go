@@ -20533,6 +20533,18 @@ func (msgs Messages) CompactBusyError() string {
 	return Catalog.Format(msgs.locale, "compactBusyError", nil)
 }
 
+// CompactInProgressSendError says "正在压缩上下文，请稍候再发送"
+// in the language the app shows.
+func CompactInProgressSendError() string {
+	return i18n.Say(func(l string) string { return In(l).CompactInProgressSendError() })
+}
+
+// CompactInProgressSendError says "正在压缩上下文，请稍候再发送"
+// in the language of msgs.
+func (msgs Messages) CompactInProgressSendError() string {
+	return Catalog.Format(msgs.locale, "compactInProgressSendError", nil)
+}
+
 // CompactHasAttachmentError says "执行 /compact 时不能附带附件或引用"
 // in the language the app shows.
 func CompactHasAttachmentError() string {
@@ -34079,6 +34091,42 @@ func StewardRelaySource(name string) string {
 // in the language of msgs.
 func (msgs Messages) StewardRelaySource(name string) string {
 	return Catalog.Format(msgs.locale, "stewardRelaySource", map[string]any{"name": name})
+}
+
+// ChatFromSideChat says "来自侧边聊天"
+// in the language the app shows.
+func ChatFromSideChat() string {
+	return i18n.Say(func(l string) string { return In(l).ChatFromSideChat() })
+}
+
+// ChatFromSideChat says "来自侧边聊天"
+// in the language of msgs.
+func (msgs Messages) ChatFromSideChat() string {
+	return Catalog.Format(msgs.locale, "chatFromSideChat", nil)
+}
+
+// MemoryUpdatedBanner says "已整理项目记忆 · {name}"
+// in the language the app shows.
+func MemoryUpdatedBanner(name string) string {
+	return i18n.Say(func(l string) string { return In(l).MemoryUpdatedBanner(name) })
+}
+
+// MemoryUpdatedBanner says "已整理项目记忆 · {name}"
+// in the language of msgs.
+func (msgs Messages) MemoryUpdatedBanner(name string) string {
+	return Catalog.Format(msgs.locale, "memoryUpdatedBanner", map[string]any{"name": name})
+}
+
+// MemoryUpdatedViewAction says "查看"
+// in the language the app shows.
+func MemoryUpdatedViewAction() string {
+	return i18n.Say(func(l string) string { return In(l).MemoryUpdatedViewAction() })
+}
+
+// MemoryUpdatedViewAction says "查看"
+// in the language of msgs.
+func (msgs Messages) MemoryUpdatedViewAction() string {
+	return Catalog.Format(msgs.locale, "memoryUpdatedViewAction", nil)
 }
 
 // StewardStopButton says "停止代管"

@@ -207,6 +207,20 @@ func (r *Registry) MentionContributors() []MentionContributor {
 	return collectMergedContributors[MentionContributor](r, false)
 }
 
+// MentionRevision 汇总已启用 MentionContributor 数量及各贡献者动态版本号，供输入框 @ 补全缓存判重。
+func (r *Registry) MentionRevision() uint64 {
+	contribs := r.MentionContributors()
+	var h uint64 = 14695981039346656037
+	const prime uint64 = 1099511628211
+	h = (h ^ uint64(len(contribs))) * prime
+	for _, mc := range contribs {
+		if vp, ok := mc.(MentionVersionProvider); ok {
+			h = (h ^ vp.MentionVersion()) * prime
+		}
+	}
+	return h
+}
+
 // MentionItems 聚合全部 @ 提及候选项并按 (Priority, ID) 稳定排序。
 func (r *Registry) MentionItems(req MentionQuery, m locales.Messages) []MentionItem {
 	var out []MentionItem

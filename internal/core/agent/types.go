@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"plume/internal/core/agent/compaction"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/guard"
 	"plume/internal/core/agent/prompt"
 	"plume/internal/core/agent/runtime/bgjobs"
@@ -49,6 +50,7 @@ type PromptConfig struct {
 	ParentID           string
 	IsSubsession       bool
 	IsSidechat         bool
+	IsStewarded        bool // 插件代管会话时禁止向模型注入 choices 交互选择卡提示词
 }
 
 // TurnRequest 描述一轮对话的输入、工作区边界、权限档、审批与人工交互入口。
@@ -60,6 +62,9 @@ type TurnRequest struct {
 	Attachments         []llm.Content
 	FileRefs            []llm.FileAttachment
 	Delivery            *session.RecordDeliveryMeta
+	Origin              string // 消息来源（如 "child" / "background"），独立于 Delivery 避免误标 Synthetic
+	FromPlugin          string // 来源插件 ID（如 "plume.side-chat"），独立于 Delivery 透传给气泡与落盘
+	InterruptedPrev     bool   // 本轮是否由用户主动打断上一轮（「现在就发」）触发
 	Continue            bool
 	Options             llm.StreamOptions
 	Scope               workspace.Scope
@@ -85,6 +90,15 @@ type TurnRequest struct {
 
 // CompactionProgress 透出压缩阶段进度事件，便于上层直接订阅而无需额外引入 compaction 子包。
 type CompactionProgress = compaction.ProgressEvent
+
+// InterruptedTurnNotice 透出用户主动打断上一轮时的标准上下文说明，供外部执行引擎统一复用。
+const InterruptedTurnNotice = delivery.InterruptedBeforeNoteText
+
+// ShouldScheduleIdleCompaction 按窗口大小与阶梯定价分档判断是否达到空闲热缓存预压水位（≥75% 分档有效输入）。
+func ShouldScheduleIdleCompaction(windowTokens, usedTokens int, pricing *llm.ModelPricing) bool {
+	budget := compaction.ComputeBudgetWithTiers(windowTokens, compaction.PricingTiers(pricing))
+	return compaction.ShouldIdleCompact(usedTokens, budget)
+}
 
 // TurnCallbacks 接收一轮多步对话中的流式增量、工具起止、插话与上下文压缩通知。
 type TurnCallbacks struct {

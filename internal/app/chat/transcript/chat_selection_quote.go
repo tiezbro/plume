@@ -416,7 +416,8 @@ func (a *view) buildArcReplyCoreControlsFor(
 	readMsgs := localeMsgsReader(c)
 	readRed := a.reducedReader(pal)
 	curP := pal.Peek()
-	if active, total := view.TurnVersionInfo(userSeq); total >= 2 {
+	verActive, verTotal := view.TurnVersionInfo(userSeq)
+	if verTotal >= 2 {
 		verBtn := func(key string, icon *ui.SVG, labelFn func() string, disabled bool, delta int) {
 			action.IconButton(action.IconSpec{
 				Key:      key,
@@ -436,10 +437,12 @@ func (a *view) buildArcReplyCoreControlsFor(
 		}
 		ui.Row().Key(paneScopedKey(cp, fmt.Sprintf("versions-%d-%d", userSeq, m.Id))).Style(
 			s.Height(30), s.Gap(2), s.Align(s.Center),
-		).Label(func() string { return readMsgs().ChatVersionStatus(active+1, total) }).Children(func() {
-			verBtn(paneScopedKey(cp, fmt.Sprintf("ver-prev-%d", m.Id)), icons.ChevronLeft, func() string { return readMsgs().ChatVersionPrev() }, sessionRunning || active <= 0, -1)
-			ui.Text(fmt.Sprintf("%d / %d", active+1, total)).Style(s.FontSize(12), s.TextColor(palMuted(pal)), s.FontFeatures("tnum"), s.Padding(0, 4), s.SingleLine(true)).Unselectable()
-			verBtn(paneScopedKey(cp, fmt.Sprintf("ver-next-%d", m.Id)), icons.Chevron, func() string { return readMsgs().ChatVersionNext() }, sessionRunning || active >= total-1, +1)
+		).Label(func() string { return readMsgs().ChatVersionStatus(verActive+1, verTotal) }).Children(func() {
+			verBtn(paneScopedKey(cp, fmt.Sprintf("ver-prev-%d", m.Id)), icons.ChevronLeft, func() string { return readMsgs().ChatVersionPrev() }, sessionRunning || verActive <= 0, -1)
+			ui.Text(fmt.Sprintf("%d / %d", verActive+1, verTotal)).Style(
+				s.FontSize(12), s.TextColor(palMuted(pal)), s.FontFeatures("tnum"), s.Padding(0, 4), s.SingleLine(true),
+			).Unselectable()
+			verBtn(paneScopedKey(cp, fmt.Sprintf("ver-next-%d", m.Id)), icons.Chevron, func() string { return readMsgs().ChatVersionNext() }, sessionRunning || verActive >= verTotal-1, +1)
 		})
 	}
 	a.copyMiniButtonWithTipFor(view, cp, m, metaTipFn, copiedSig)
@@ -455,6 +458,26 @@ func (a *view) buildArcReplyCoreControlsFor(
 			IconSize: 15,
 			Radius:   curP.RBtn,
 			OnClick:  func() { a.host.RetryLastTurnFor(sid) },
+		})
+	}
+	// TurnVersions 为纯内存快照，SQLite 仅保存最新版本；仅在最新已落库版本展示分叉入口，避免切回旧版本时分出不匹配内容。
+	isLatestVersion := verTotal < 2 || verActive == verTotal-1
+	if m.Seq >= 0 && m.Done && !sessionRunning && isLatestVersion && (cp == nil || !cp.IsChild()) && a.host.ForkAtMessage != nil {
+		msgRef := m
+		action.IconButton(action.IconSpec{
+			Key:      paneScopedKey(cp, fmt.Sprintf("reply-fork-%d", m.Id)),
+			Icon:     icons.Split,
+			Rotate90: true,
+			Label:    func() string { return readMsgs().ChatForkHere() },
+			Tooltip:  func() string { return readMsgs().ChatForkHere() },
+			Size:     30,
+			IconSize: 15,
+			Radius:   curP.RBtn,
+			OnClick: func() {
+				if !a.Overlays.Confirms.ForkingSession {
+					a.host.ForkAtMessage(cp, msgRef)
+				}
+			},
 		})
 	}
 	feedbackBtn := func(suffix string, offIcon, onIcon *ui.SVG, labelFn func() string, val int) {

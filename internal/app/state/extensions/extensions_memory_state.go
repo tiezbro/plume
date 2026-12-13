@@ -83,7 +83,15 @@ func ResolveMemorySummarizeCapability(
 	}
 }
 
-// MemoryPreviewState 维护上下文用量弹层中点击单份记忆文件后打开的只读查看抽屉与 MEMORY.md 整理状态。
+// MemoryUpdateHint 描述后台项目记忆总结完成后挂在对应最近会话上的轻量提示信息（主线程零锁状态）。
+type MemoryUpdateHint struct {
+	SummaryPath     string
+	FileName        string
+	SummarizedCount int
+	WrittenAt       int64
+}
+
+// MemoryPreviewState 维护上下文用量弹层中点击单份记忆文件后打开的只读查看抽屉、MEMORY.md 整理状态与最近会话轻提示。
 type MemoryPreviewState struct {
 	Open               bool
 	Kind               string // "user" | "learned" | "summary"
@@ -98,6 +106,35 @@ type MemoryPreviewState struct {
 	Summarizing        bool
 	LastUsage          pluginapi.EngineTurnUsage
 	LastSummarizeError string
+	SessionHints       map[string]MemoryUpdateHint
+}
+
+// SetSessionHint 记录某会话对应的最新项目记忆更新轻提示。
+func (s *MemoryPreviewState) SetSessionHint(sessionID string, hint MemoryUpdateHint) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(hint.SummaryPath) == "" {
+		return
+	}
+	if s.SessionHints == nil {
+		s.SessionHints = map[string]MemoryUpdateHint{}
+	}
+	s.SessionHints[sessionID] = hint
+}
+
+// SessionHint 读取指定会话待展示的项目记忆更新轻提示。
+func (s *MemoryPreviewState) SessionHint(sessionID string) (MemoryUpdateHint, bool) {
+	if s == nil || sessionID == "" || len(s.SessionHints) == 0 {
+		return MemoryUpdateHint{}, false
+	}
+	h, ok := s.SessionHints[sessionID]
+	return h, ok
+}
+
+// DismissSessionHint 关闭并清除指定会话的项目记忆更新轻提示。
+func (s *MemoryPreviewState) DismissSessionHint(sessionID string) {
+	if s == nil || sessionID == "" || len(s.SessionHints) == 0 {
+		return
+	}
+	delete(s.SessionHints, sessionID)
 }
 
 // SyncSummarizeCapability 同步最新的 MEMORY.md 三级整理能力快照到预览状态。

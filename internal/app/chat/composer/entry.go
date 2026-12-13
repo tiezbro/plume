@@ -186,7 +186,11 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 			return
 		}
 	}
-	if targetView == nil || targetView.Loading || targetView.Compacting || targetView.Disposed || targetView.Truncating {
+	if targetView == nil || targetView.Loading || targetView.Disposed || targetView.Truncating {
+		return
+	}
+	if targetView.Compacting {
+		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		return
 	}
 	if (pc.cp.Child.SteerMode && targetView.Cancel == nil) || a.host.SendMessageToViewWithDelivery == nil || !a.CanSubmitToSession(sid) {

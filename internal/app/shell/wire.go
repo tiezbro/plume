@@ -347,6 +347,7 @@ func (a *app) buildDesktopBridgeHost() deskbridge.Host {
 		NotifyPopoutWindows:        bind0(s, deskwin.NotifyPopoutWindows),
 		OnMainWindowFocused:        a.onMainWindowFocused,
 		OpenAboutAndCheckUpdates:   bind0(s, deskupdater.OpenAboutAndCheckUpdates),
+		OpenLooseNewChat:           a.sessions.OpenLooseNewChat,
 		OpenSession:                a.sessions.OpenSession,
 		QuoteTerminalPaths: func(tab *state.PanelTab, paths []string) string {
 			return panelterminal.QuotePathsForShellKind(paths, panelterminal.DetectTabShellKind(tab))

@@ -9,6 +9,7 @@ import (
 
 	chatcomposer "plume/internal/app/chat/composer"
 	deskmedia "plume/internal/app/desktop/media"
+	deskwin "plume/internal/app/desktop/windows"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
@@ -109,6 +110,11 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 	if draft.HasLoadingAttachments() || !a.CanSubmitToSession(a.CurrentID) {
 		return
 	}
+	if curView := a.CurrentView(); curView != nil && curView.Compacting {
+		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		return
+	}
+	initialInput := draft.Input
 	atts := make([]state.PendingAttachment, len(draft.Attachments))
 	copy(atts, draft.Attachments)
 	qs := make([]state.DraftQuote, len(draft.Quotes))
@@ -122,7 +128,6 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 			originAc := ac
 			targetID := a.CurrentID
 			targetView := a.CurrentView()
-			initialInput := draft.Input
 			savedRaw := text
 			rt.Spawn(func() {
 				res := chatcomposer.ExpandComposerTextWithSnapshot(savedRaw, snap)
@@ -141,11 +146,15 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 			return
 		}
 		chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-		t.SendMessageToViewWithDelivery(a.CurrentView(), true, res.Text, atts, qs, res.Deliver, later)
+		if !t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, res.Text, atts, qs, res.Deliver, later, true, nil) {
+			sessionops.RestoreSessionDraftWithQuotes(a, a.CurrentID, initialInput, atts, qs, true)
+		}
 		return
 	}
 	chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-	t.SendMessageToViewWithDelivery(a.CurrentView(), true, "", atts, qs, commands.DeliveryDefault, later)
+	if !t.sendMessageToViewWithDeliveryCore(a.CurrentView(), true, "", atts, qs, commands.DeliveryDefault, later, true, nil) {
+		sessionops.RestoreSessionDraftWithQuotes(a, a.CurrentID, initialInput, atts, qs, true)
+	}
 }
 
 // SendMessageWithQuotes 向当前会话发送带多条引用签与附件的消息。
@@ -299,7 +308,8 @@ func (t *Controller) PumpIdleQueueHead(view *state.SessionView) (string, bool) {
 	} else {
 		sessionops.MarkHumanTurnStart(a.RT, view.Id)
 	}
-	t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, next.FileRefs...)
+	meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
+	t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
 	if view.Cancel == nil {
 		return "", false
 	}
@@ -337,11 +347,11 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 	later bool,
 	isHuman bool,
 	deliveryMeta *session.RecordDeliveryMeta,
-) {
+) bool {
 	a := t.App
 	outText, images := deskmedia.ComposeOutgoingPayloadWithQuotes(rawText, quotes, atts)
 	if outText == "" && len(images) == 0 {
-		return
+		return false
 	}
 	fileRefs := state.ExtractFileAttachmentRefs(atts)
 	targetSessionID := a.CurrentID
@@ -351,14 +361,14 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 	model, err := a.ResolveSessionModel(targetSessionID)
 	if err != nil {
 		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-		return
+		return false
 	}
 	if model.Id == "" || a.RT == nil || a.RT.Agent == nil {
-		return
+		return false
 	}
 	if view == nil {
 		if !allowCreateDraft {
-			return
+			return false
 		}
 		view = &state.SessionView{
 			GroupExpanded: map[string]bool{},
@@ -369,11 +379,14 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 		a.Composer.ComposerFlightPending = true
 	}
 	if view.Loading || view.Truncating {
-		return
+		return false
 	}
 	if view.Compacting {
-		a.PushToast(ui.Toast{Title: locales.CompactBusyError(), Type: "error"})
-		return
+		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		if isHuman {
+			t.restoreRejectedHumanDraftIfEmpty(view.Id, rawText, atts, quotes)
+		}
+		return false
 	}
 
 	if view.Cancel != nil {
@@ -382,10 +395,10 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 				sessionops.MarkHumanSteer(a.RT, targetSessionID)
 			}
 			t.EnqueueSteeredToView(view, outText, images, fileRefs...)
-			return
+			return true
 		}
 		t.enqueueToViewWithDelivery(view, outText, images, isHuman, deliveryMeta, fileRefs...)
-		return
+		return true
 	}
 
 	if isHuman {
@@ -400,9 +413,22 @@ func (t *Controller) sendMessageToViewWithDeliveryCore(
 			a.RT.Agent.DeliveryBus().RemoveSteered(view.Id, next.ID)
 		}
 		t.RemoveQueueItemDB(view.Id, next.ID)
-		t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, next.FileRefs...)
-		return
+		meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin}
+		t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
+		return true
 	}
 
-	t.startTurnCore(view, outText, images, false, model, deliveryMeta, fileRefs...)
+	t.startTurnCore(view, outText, images, false, model, deliveryMeta, turnLaunchMeta{}, fileRefs...)
+	return true
+}
+
+// restoreRejectedHumanDraftIfEmpty 在压缩期拦截发送时兜底把已清空的草稿原样退回目标会话输入框，避免丢稿。
+func (t *Controller) restoreRejectedHumanDraftIfEmpty(sessionID, rawText string, atts []state.PendingAttachment, quotes []state.DraftQuote) {
+	a := t.App
+	cur := a.SnapshotSessionDraft(sessionID)
+	if strings.TrimSpace(cur.Text) != "" || len(cur.Attachments) > 0 || len(cur.Quotes) > 0 {
+		return
+	}
+	sessionops.RestoreSessionDraftWithQuotes(a, sessionID, rawText, atts, quotes, true)
+	deskwin.NotifyPopoutWindows(a)
 }

@@ -235,7 +235,7 @@ func (h *DefaultHarness) prepareStepContext(
 	freshSections = appendHookPromptSections(freshSections, req.Scope.CWD, req.Scope.ExtraRoots, hooks)
 	freshSections = appendSessionPromptSections(freshSections, pctx, hooks, false)
 	isTopLevel := !req.Prompt.IsSubsession && !req.Prompt.IsSidechat
-	if isTopLevel {
+	if isTopLevel && !req.Prompt.IsStewarded {
 		freshSections = append(freshSections, prompt.Section{ID: "choices", Text: workflow.ChoicesPrompt})
 	}
 	if req.Prompt.ReadOnly && isTopLevel {

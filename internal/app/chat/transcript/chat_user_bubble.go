@@ -98,13 +98,14 @@ func (a *view) buildUserBubbleFor(
 	}
 
 	type bubbleKey struct {
-		editing bool
-		locale  string
+		editing    bool
+		locale     string
+		fromPlugin string
 	}
 	row.Children(func() {
 		ui.DynamicOn(func() bubbleKey {
 			a.watchDomains(kit.DomainChat)
-			key := bubbleKey{editing: m.InlineEditing}
+			key := bubbleKey{editing: m.InlineEditing, fromPlugin: m.FromPlugin}
 			if !key.editing && (len(m.Images) > 0 || len(m.FileRefs) > 0) {
 				key.locale = c.Locale()
 			}
@@ -115,7 +116,9 @@ func (a *view) buildUserBubbleFor(
 				return
 			}
 			messages := ui.Untrack(readMsgs)
-			if m.FromPlugin != "" {
+			if m.FromPlugin == "plume.side-chat" {
+				ui.Text(func() string { return readMsgs().ChatFromSideChat() }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
+			} else if m.FromPlugin != "" {
 				ui.Text(func() string { return readMsgs().StewardRelaySource(m.FromPlugin) }).Style(s.FontSize(11), s.TextColor(palFaint(pal)))
 			}
 			bubble := kit.ResolveSentBubble(m.Text, m.DisplayText, m.Images, m.FileRefs, messages)

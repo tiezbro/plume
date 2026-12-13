@@ -63,7 +63,7 @@ func (p *Plugin) buildAgentEditorDialog(r ui.Reader[theme.Palette], readSM func(
 		st.notice = sm.savedForNext
 		st.errText = ""
 		st.editor = nil
-		p.bumpUI(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
+		p.bumpUI(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins, kit.DomainComposer)
 	}
 
 	overlay.ModalDialog(overlay.ModalDialogSpec{

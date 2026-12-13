@@ -19,6 +19,7 @@ func (a *view) executeSessionWindowClear(sw *state.SessionPopoutWindow, rest str
 	}
 	a.clearSessionWindowInput(sw, setText)
 	a.host.ApplySessionProjectForClear(sw.SessionID)
+	a.ResetDraftModelSelection()
 	a.host.DisposeSessionView(a.Draft)
 	a.Draft = nil
 	a.SyncKeepAwake()
@@ -138,6 +139,13 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	if view == nil || view.Disposed || view.Loading || view.Truncating {
 		return
 	}
+	if view.Compacting {
+		a.pushSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		if sw.Win != nil {
+			sw.Win.Update(func() {})
+		}
+		return
+	}
 	if _, ok := a.host.ModelForSession(sw.SessionID); !ok || (a.RT == nil || a.RT.Agent == nil) {
 		return
 	}
@@ -172,6 +180,13 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		}
 		v := a.Views[sw.SessionID]
 		if v != view || v.Disposed || v.Loading || v.Truncating {
+			return
+		}
+		if v.Compacting {
+			a.pushSessionWindowToast(sw, ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+			if sw.Win != nil {
+				sw.Win.Update(func() {})
+			}
 			return
 		}
 		if _, ok := a.host.ModelForSession(sw.SessionID); !ok {

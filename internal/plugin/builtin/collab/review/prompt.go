@@ -160,7 +160,7 @@ func buildMainDelegatedPrompt(opts PromptOptions, delegates []string) string {
 	b.WriteString(buildDelegatedGuidance(eff, primary, intentHint, isPR))
 
 	b.WriteString("\n## Phase 3: Synthesize, Decide & Remediate\n")
-	if eff == EffortHigh {
+	if eff == EffortMedium || eff == EffortHigh {
 		b.WriteString("- Preserve the subagents' original findings verbatim (do not rewrite away their evidence), label every kept finding as `CONFIRMED` or `PLAUSIBLE` based on the rebuttal pass, and state an explicit disposition for each: **fix** (修), **won't fix** (不修), or **ask user** (问人).\n")
 	} else {
 		b.WriteString("- Deduplicate findings, discard unverified claims or style nitpicks, and rank confirmed issues by severity (`Critical` / `High` / `Medium` / `Low`) with exact `file:line` references.\n")
@@ -209,14 +209,14 @@ func buildDelegatedGuidance(eff Effort, delegateTool, intentHint string, isPR bo
 		)
 	case EffortHigh:
 		return fmt.Sprintf(
-			"- Dispatch multiple specialized `review` subagents in parallel using `%s`%s: (1) correctness, edge cases & regressions; (2) concurrency, lifecycle & error handling; (3) security boundaries, path/input validation & contracts.\n"+
-				"- After initial findings return, for **each** candidate finding dispatch a `review` subagent via `%s` to adversarially challenge and attempt to rebut it against actual source code, callers, and targeted checks; classify surviving findings as `CONFIRMED` or `PLAUSIBLE` and keep the subagents' original findings verbatim in the report with a clear disposition (fix / won't fix / ask user).\n",
+			"- Dispatch 4 parallel specialized `review` subagents using `%s`%s: (1) correctness, edge cases & regressions; (2) concurrency, state lifecycle & error handling; (3) security boundaries, path/input validation & contracts; (4) architecture coupling, performance & test coverage.\n"+
+				"- After initial findings return, for **each** candidate finding dispatch an independent `review` subagent via `%s` to adversarially challenge and attempt to rebut it against actual source code, callers, and targeted checks; classify surviving findings as `CONFIRMED` or `PLAUSIBLE` and keep the subagents' original findings verbatim in the report with a clear disposition (fix / won't fix / ask user).\n",
 			delegateTool, briefClause, delegateTool,
 		)
 	default:
 		return fmt.Sprintf(
-			"- Dispatch 2 parallel `review` subagents using `%s`%s: (1) functional correctness, edge cases & regressions; (2) architecture boundaries, error handling & test coverage.\n"+
-				"- Use a `verify` subagent pass via `%s` on the highest-severity findings to confirm reproducibility and filter out false positives.\n",
+			"- Dispatch 3 parallel specialized `review` subagents using `%s`%s: (1) functional correctness, edge cases & regressions; (2) concurrency, lifecycle & error handling; (3) architecture boundaries, contracts & test coverage.\n"+
+				"- After initial findings return, dispatch a consolidated `review` rebuttal subagent via `%s` to challenge candidate findings against source code and callers, filter out false positives, classify surviving findings as `CONFIRMED` or `PLAUSIBLE`, and preserve the subagents' original findings verbatim with a clear disposition (fix / won't fix / ask user).\n",
 			delegateTool, briefClause, delegateTool,
 		)
 	}

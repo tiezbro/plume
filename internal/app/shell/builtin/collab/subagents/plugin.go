@@ -34,6 +34,7 @@ var (
 	_ stateplugins.ChatCardContributor              = (*Plugin)(nil)
 	_ stateplugins.RoundTranscriptStatusContributor = (*Plugin)(nil)
 	_ stateplugins.MentionContributor               = (*Plugin)(nil)
+	_ stateplugins.MentionVersionProvider           = (*Plugin)(nil)
 	_ stateplugins.EnvironmentSectionContributor    = (*Plugin)(nil)
 	_ stateplugins.CommandContributor               = (*Plugin)(nil)
 	_ stateplugins.SettingsContributor              = (*Plugin)(nil)

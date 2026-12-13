@@ -449,13 +449,14 @@ func (draft SessionDraft) clone() SessionDraft {
 	return draft
 }
 
-// SelectDraftProject 切换新对话项目；留在空白页时先按旧项目保存，再按新项目恢复。
+// SelectDraftProject 切换新对话项目；留在空白页时先按旧项目保存，再按新项目恢复并重置临时模型选择。
 func (a *App) SelectDraftProject(projectID string) {
 	if a.Prefs.SelectedProjectID == projectID {
 		return
 	}
 	if a.CurrentID != "" {
 		a.Prefs.SelectedProjectID = projectID
+		a.ResetDraftModelSelection()
 		return
 	}
 	active := a.ActivePane()
@@ -463,6 +464,7 @@ func (a *App) SelectDraftProject(projectID string) {
 	a.Prefs.SelectedProjectID = projectID
 	active.BumpSessionEpoch()
 	a.RestorePaneDraft(active)
+	a.ResetDraftModelSelection()
 	a.Signals.Notify(kit.DomainComposer, kit.DomainSidebar, kit.DomainChat)
 }
 

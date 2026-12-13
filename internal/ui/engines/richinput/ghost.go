@@ -432,6 +432,10 @@ func handleEditorKey(
 	if opts.OnKey != nil && opts.OnKey(k, mods) {
 		return true
 	}
+	// 屏蔽 richtext 默认 Cmd+[/] 段落缩进，同时保留 Tab/Shift+Tab 列表缩进，避免聚焦输入框时误缩进或抢占导航键位。
+	if mods == ui.Cmd && (k == ui.KeyBracketLeft || k == ui.KeyBracketRight) {
+		return true
+	}
 	if k == ui.KeyTab && mods == 0 && !composingSig.Peek() &&
 		ui.Untrack(func() bool { return canShowGhostSuggestion(doc, value, opts, false) }) {
 		return acceptGhostSuggestion(st, value, opts, currentAvailW(), fontSize, lineHeight)

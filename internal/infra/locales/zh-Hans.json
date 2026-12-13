@@ -4823,6 +4823,7 @@
   "compactSlashDesc": "压缩当前会话较早的上下文并保留摘要",
   "compactArgHint": "[保留重点说明]",
   "compactBusyError": "当前会话正在运行，请等待结束后再压缩上下文",
+  "compactInProgressSendError": "正在压缩上下文，请稍候再发送",
   "compactHasAttachmentError": "执行 /compact 时不能附带附件或引用",
   "compactDoneSummary": "上下文已压缩：{before} 条整理为 {after} 条",
   "@compactDoneSummary": {
@@ -7285,6 +7286,9 @@
       }
     }
   },
+  "chatFromSideChat": "来自侧边聊天",
+  "memoryUpdatedBanner": "已整理项目记忆 · {name}",
+  "memoryUpdatedViewAction": "查看",
   "stewardStopButton": "停止代管",
   "sidxWebTitle": "网页搜索",
   "sidxWebSubtitle": "让 Agent 免费联网检索最新资料：默认通过内置浏览器搜必应，也可按需配置高速 API 搜索源。",

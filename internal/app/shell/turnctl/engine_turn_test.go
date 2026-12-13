@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	turnengine "plume/internal/app/shell/turnctl/engine"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -895,4 +896,100 @@ func TestPluginEngineMarkSessionResetConsumedOnceAndPreservedOnImmediateFailure(
 	if len(seenResets) != 3 || !seenResets[0] || !seenResets[1] || seenResets[2] {
 		t.Fatalf("ResetSession 应在零活动失败时保留、成功消费 1 次后归零: got=%v", seenResets)
 	}
+}
+
+func TestPluginEngineInterruptedPrevInjectsNoticeAndScheduleIdleCompactionUsesPricingTier(t *testing.T) {
+	runner := newMockEngineRunner()
+	var gotSysAppend string
+	runner.onRun = func(_ context.Context, _ string, req pluginapi.EngineTurnRequest, _ func(pluginapi.EngineTurnEvent)) (pluginapi.EngineTurnResult, error) {
+		gotSysAppend = req.SystemPromptAppend
+		return pluginapi.EngineTurnResult{StopReason: "done", Text: "ok"}, nil
+	}
+
+	tc, _, a, st, updates, engModel := newEngineTestHarness(t, runner)
+	ctx := context.Background()
+	sum, err := st.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. PluginTurnEngine 收到 InterruptedPrev=true 时向外部引擎追加中断说明。
+	if _, err := tc.runPluginEngineTurn(ctx, st, a.RT.Agent, agent.TurnRequest{
+		SessionID:       sum.ID,
+		Text:            "立刻改做另一件事",
+		InterruptedPrev: true,
+	}, engModel, agent.TurnCallbacks{}); err != nil {
+		t.Fatalf("插件引擎执行失败: %v", err)
+	}
+	if !strings.Contains(gotSysAppend, agent.InterruptedTurnNotice) {
+		t.Fatalf("InterruptedPrev=true 时插件引擎 SystemPromptAppend 应包含中断说明，got=%q", gotSysAppend)
+	}
+
+	// 2. ScheduleIdleCompactionForView 按阶梯定价边界判断是否触发空闲压缩。
+	tierModel := state.ComposerModel{
+		Id:            "p/big-tier",
+		ProviderID:    "p",
+		ModelID:       "big-tier",
+		Name:          "BigTier",
+		ContextTokens: 1_000_000,
+	}
+	a.Models = []state.ComposerModel{tierModel}
+	var displayProviders []llm.ProviderConfig
+	tc.SidebarSess = &sidebarsess.Host{
+		AllDisplayProviders: func() []llm.ProviderConfig { return displayProviders },
+	}
+	var compactCalls atomic.Int32
+	a.NewProviderModel = func(state.ComposerModel) agent.Model {
+		compactCalls.Add(1)
+		return stubTitleModel{}
+	}
+
+	s2, err := st.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := make([]*state.ChatMessage, 8)
+	now := time.Now()
+	for i := range msgs {
+		role := llm.RoleUser
+		if i%2 == 1 {
+			role = llm.RoleAssistant
+		}
+		_ = st.Append(ctx, s2.ID, llm.Message{
+			Role:      role,
+			Content:   []llm.Content{{Type: "text", Text: strings.Repeat("阶梯边界验证 ", 600)}},
+			Timestamp: now.Add(time.Duration(i-15) * time.Second).UnixMilli(),
+		})
+		msgs[i] = &state.ChatMessage{Id: i + 1, Text: "m", Done: true, FinishedAt: now.Add(-15 * time.Second)}
+	}
+	view := &state.SessionView{
+		Id:              s2.ID,
+		Messages:        msgs,
+		ContextEstimate: &session.ContextEstimate{Messages: 140_000},
+	}
+	a.Sessions = []session.Summary{{ID: s2.ID, Model: tierModel.Id}}
+	a.Views[s2.ID] = view
+
+	// 无阶梯定价时 140k < 75% * 1M，不应调度空闲压缩。
+	tc.ScheduleIdleCompactionForView(view)
+	drainUpdates(updates)
+	if view.Compacting || compactCalls.Load() != 0 {
+		t.Fatalf("无阶梯定价的 1M 模型在 140k 不应触发空闲压缩: compacting=%v calls=%d", view.Compacting, compactCalls.Load())
+	}
+
+	// 接入 200k 阶梯定价后，140k 跨过分档阈值，应经 ScheduleIdleCompactionForView 成功调度。
+	displayProviders = []llm.ProviderConfig{{
+		ID: "p",
+		Models: []llm.ProviderModel{{
+			ModelID: "big-tier",
+			Pricing: &llm.ModelPricing{
+				Input: 3, Output: 15,
+				Tiers: []llm.PricingTier{{AboveTokens: 200_000, Input: 6, Output: 22.5}},
+			},
+		}},
+	}}
+	tc.ScheduleIdleCompactionForView(view)
+	waitCond(t, updates, "等待阶梯定价触发的空闲压缩调度", func() bool {
+		return compactCalls.Load() > 0 || len(view.CompactionRuns) > 0
+	})
 }

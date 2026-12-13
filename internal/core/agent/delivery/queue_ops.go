@@ -2,48 +2,157 @@
 package delivery
 
 import (
+	"strings"
+
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 )
 
+// SteeringMode 区分运行中步骤边界插话与用户「现在就发」主动打断两类上下文说明语义。
+type SteeringMode uint8
+
 const (
-	// SteerNoteText 附加在步骤边界刚接入的插话用户消息之前/之后，提醒模型结合新要求调整接下来的步骤。
-	SteerNoteText = "[The user sent a steering message while you were working. Incorporate this new direction into your next step without losing valid work already done.]"
-	// InterruptedSteerNoteText 用于用户主动取消前一步并改发新消息时的请求副本说明。
-	InterruptedSteerNoteText = "[The user interrupted the previous step to redirect you. Address their latest message directly.]"
+	// SteeringNone 表示无需向本步请求副本附加插话或打断说明。
+	SteeringNone SteeringMode = iota
+	// SteeringInline 表示模型运行中在步骤边界无缝插入的普通插话。
+	SteeringInline
+	// SteeringInterrupted 表示用户通过「现在就发」主动打断上一轮并立刻发起的新指令。
+	SteeringInterrupted
 )
 
-// WithSteeringNote 在发往模型的消息切片副本中，为最近一条带 Steered 标记的用户消息附加轻量系统引导说明；
+const (
+	// SteerNoteText 附加在步骤边界刚接入的插话用户消息之前，提醒模型结合新要求调整接下来的步骤。
+	SteerNoteText = "[The user sent a steering message while you were working. Incorporate this new direction into your next step without losing valid work already done.]"
+	// SteerAfterNoteText 附加在步骤边界插话用户消息之后，收束插话范围并提醒模型沿新方向继续当前轮次。
+	SteerAfterNoteText = "[End of steering message. Continue from your current progress while following this updated instruction.]"
+	// InterruptedBeforeNoteText 附加在用户主动打断上一轮并立刻发送新消息之前，告知前文停在半截且未完工具已取消。
+	InterruptedBeforeNoteText = "[The user interrupted your previous turn with 'Send now' to redirect you. Your previous response stopped mid-way, and any unfinished tool calls were canceled and must not be assumed to have succeeded.]"
+	// InterruptedAfterNoteText 附加在用户主动打断后的新消息之后，引导模型直接响应最新指令。
+	InterruptedAfterNoteText = "[End of redirecting message. Address the user's latest request directly without continuing canceled work unless asked.]"
+	// InterruptedPrevReplyNoteText 当被打断的前文停在半截或工具被中止时，附加在前一条助手消息副本末尾标明其中断。
+	InterruptedPrevReplyNoteText = "[Interrupted by the user before completion; any unfinished tool calls from this turn were canceled.]"
+)
+
+// WithSteeringNote 在发往模型的消息切片副本中，按插话或主动打断语义在消息前后附加轻量上下文说明；
 // 原切片与磁盘记录保持完全不变。
-func WithSteeringNote(messages []llm.Message, interrupted bool) []llm.Message {
-	if len(messages) == 0 {
+func WithSteeringNote(messages []llm.Message, mode SteeringMode) []llm.Message {
+	if len(messages) == 0 || mode == SteeringNone {
 		return messages
 	}
-	targetIdx := -1
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == llm.RoleUser && !messages[i].IsToolResultOnly() && !messages[i].Synthetic {
-			if messages[i].Steered {
-				targetIdx = i
-			}
-			break
-		}
-	}
+	targetIdx := findSteeringTargetIndex(messages, mode)
 	if targetIdx < 0 {
 		return messages
 	}
-	note := SteerNoteText
-	if interrupted {
-		note = InterruptedSteerNoteText
+	beforeNote, afterNote := SteerNoteText, SteerAfterNoteText
+	if mode == SteeringInterrupted {
+		beforeNote, afterNote = InterruptedBeforeNoteText, InterruptedAfterNoteText
 	}
 	out := make([]llm.Message, len(messages))
 	copy(out, messages)
+	if mode == SteeringInterrupted {
+		if prevIdx := findInterruptedAssistantIndex(out, targetIdx); prevIdx >= 0 {
+			out[prevIdx] = withInterruptedAssistantMarker(out[prevIdx])
+		}
+	}
 	msg := out[targetIdx]
-	content := make([]llm.Content, 0, len(msg.Content)+1)
-	content = append(content, llm.Content{Type: "text", Text: note})
+	content := make([]llm.Content, 0, len(msg.Content)+2)
+	content = append(content, llm.Content{Type: "text", Text: beforeNote})
 	content = append(content, msg.Content...)
+	content = append(content, llm.Content{Type: "text", Text: afterNote})
 	msg.Content = content
 	out[targetIdx] = msg
 	return out
+}
+
+func findSteeringTargetIndex(messages []llm.Message, mode SteeringMode) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == llm.RoleUser && !messages[i].IsToolResultOnly() && !messages[i].Synthetic {
+			if mode == SteeringInterrupted || messages[i].Steered {
+				return i
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+// findInterruptedAssistantIndex 在 targetIdx 之前的上一轮片段中寻找停在半截、含已取消工具或存在未配对 tool_use 的最近助手消息。
+func findInterruptedAssistantIndex(messages []llm.Message, targetIdx int) int {
+	hasCanceledTool := false
+	var seenToolResults map[string]struct{}
+	for i := targetIdx - 1; i >= 0; i-- {
+		msg := messages[i]
+		if msg.Role == llm.RoleUser {
+			if !msg.IsToolResultOnly() {
+				return -1
+			}
+			for _, blk := range msg.Content {
+				if blk.Type == "tool_result" && blk.ToolUseID != "" {
+					if seenToolResults == nil {
+						seenToolResults = make(map[string]struct{})
+					}
+					seenToolResults[blk.ToolUseID] = struct{}{}
+				}
+			}
+			if hasCanceledToolResult(msg) {
+				hasCanceledTool = true
+			}
+			continue
+		}
+		if msg.Role == llm.RoleAssistant {
+			if msg.StopReason == llm.StopAborted || hasCanceledTool || hasUnpairedToolUse(msg, seenToolResults) {
+				return i
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+func hasUnpairedToolUse(msg llm.Message, seenToolResults map[string]struct{}) bool {
+	for _, tu := range msg.ToolUses() {
+		if _, ok := seenToolResults[tu.ID]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCanceledToolResult(msg llm.Message) bool {
+	for _, blk := range msg.Content {
+		if blk.Type != "tool_result" {
+			continue
+		}
+		if blk.Status == "stopped" {
+			return true
+		}
+		if blk.IsError && (strings.Contains(blk.Result, "已中止") ||
+			strings.Contains(blk.Result, "已停止") ||
+			strings.Contains(blk.Result, "已取消") ||
+			strings.Contains(strings.ToLower(blk.Result), "interrupt") ||
+			strings.Contains(strings.ToLower(blk.Result), "cancel")) {
+			return true
+		}
+	}
+	return false
+}
+
+// withInterruptedAssistantMarker 在不打乱 tool_use 顺序的前提下，为停在半截的助手消息副本追加中断标记。
+func withInterruptedAssistantMarker(msg llm.Message) llm.Message {
+	marker := llm.Content{Type: "text", Text: InterruptedPrevReplyNoteText}
+	insertAt := len(msg.Content)
+	for i, blk := range msg.Content {
+		if blk.Type == "tool_use" {
+			insertAt = i
+			break
+		}
+	}
+	content := make([]llm.Content, 0, len(msg.Content)+1)
+	content = append(content, msg.Content[:insertAt]...)
+	content = append(content, marker)
+	content = append(content, msg.Content[insertAt:]...)
+	msg.Content = content
+	return msg
 }
 
 // InsertSteeredInSlice 将插话项插入切片内所有已有 Steered 项之后、所有普通排队项之前，保持相对顺序稳定。

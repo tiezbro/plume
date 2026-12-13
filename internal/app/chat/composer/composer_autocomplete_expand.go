@@ -74,6 +74,11 @@ func (a *view) finishAsyncComposerSend(
 	if targetView != nil && (targetView.Disposed || targetView.Loading || targetView.Truncating) {
 		return
 	}
+	if targetView != nil && targetView.Compacting {
+		// 压缩期间直接拒绝并保留原始未展开草稿、附件与引文，避免先清稿后失败导致丢稿。
+		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		return
+	}
 	if a.host.SendMessageToViewWithDelivery == nil || !a.CanSubmitToSession(a.CurrentID) {
 		return
 	}
@@ -322,6 +327,7 @@ func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
 		return false
 	}
 	a.applySessionProjectForClear(a.CurrentID)
+	a.ResetDraftModelSelection()
 	a.clearComposerDraft(setText)
 	if a.host.DisposeSessionView != nil {
 		a.host.DisposeSessionView(a.Draft)

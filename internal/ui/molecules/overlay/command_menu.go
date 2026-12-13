@@ -37,17 +37,19 @@ const (
 
 // CommandMenuItem 描述命令菜单中的单条候选项（支持 `/` 命令、`@` 引用与 `$` 技能统一投影）。
 type CommandMenuItem struct {
-	Key         string
-	GroupKey    string
-	Group       string
-	Prefix      string // 例如 "/" 或 "$"；无前缀留空
-	Name        string // 例如 "plan"、"git:commit" 或 "main.go"
-	Title       string // 完整无障碍标签，例如 "/plan"
-	ArgHint     string // 兼容字段；极简样式不再在行内堆叠方括号占位
-	Description string
-	Source      string         // 右对齐淡雅来源标签（内置命令留空）
-	Icon        *ui.SVG        // 16×16 槽位内线性/微色图标
-	IconColor   func() s.Color // 可选图标语义微色读取器（nil 或返回零色时跟随中性图标色，零重建响应主题切换）
+	Key          string
+	GroupKey     string
+	Group        string
+	Prefix       string // 例如 "/" 或 "$"；无前缀留空
+	Name         string // 例如 "plan"、"git:commit" 或 "main.go"
+	Title        string // 完整无障碍标签，例如 "/plan"
+	ArgHint      string // 兼容字段；极简样式不再在行内堆叠方括号占位
+	Description  string
+	Source       string             // 右对齐淡雅来源标签（内置命令留空）
+	Icon         *ui.SVG            // 16×16 槽位内线性/微色图标
+	IconColor    func() s.Color     // 可选图标语义微色读取器（nil 或返回零色时跟随中性图标色，零重建响应主题切换）
+	AvatarKey    string             // 稳定彩绘头像内容键（变更时触发列表重绘）
+	RenderAvatar func(size float32) // 可选 16×16 彩绘头像槽位渲染器（非空时跳过单色 Icon 渲染并保留原彩）
 }
 
 // CommandMenuSpec 描述命令菜单浮层的定位、响应式数据源与交互回调。
@@ -245,6 +247,12 @@ func commandMenuContentHash(items []CommandMenuItem, query, emptyText string) ui
 		writeStr(it.Description)
 		writeStr(it.Source)
 		writeStr(fmt.Sprintf("%p", it.Icon))
+		writeStr(it.AvatarKey)
+		if it.RenderAvatar != nil {
+			_, _ = h.Write([]byte{2})
+		} else {
+			_, _ = h.Write([]byte{3})
+		}
 		if it.IconColor != nil {
 			if col := ui.Untrack(it.IconColor); col.IsSet() {
 				cb := [4]byte{
@@ -368,6 +376,10 @@ func renderCommandMenuRow(
 					s.Width(commandMenuIconSlot), s.Height(commandMenuIconSlot),
 					s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 				).Children(func() {
+					if item.RenderAvatar != nil {
+						item.RenderAvatar(commandMenuIconSlot)
+						return
+					}
 					ui.Icon(ic).Style(s.Width(commandMenuIconSize), s.Height(commandMenuIconSize), iconColorAttr)
 				})
 				renderCommandMenuName(r, item, query)

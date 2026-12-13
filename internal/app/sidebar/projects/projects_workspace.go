@@ -126,6 +126,8 @@ func (a *view) newChatInProject(projectID string) {
 	if changed {
 		a.SelectDraftProject(projectID)
 		a.SavePreferences()
+	} else {
+		a.ResetDraftModelSelection()
 	}
 	if changed && a.CurrentID == "" && a.Draft != nil {
 		a.disposeDraft()
@@ -149,6 +151,8 @@ func (a *view) selectWorkspaceProject(projectID string) {
 	if a.Prefs.SelectedProjectID != projectID {
 		a.SelectDraftProject(projectID)
 		a.SavePreferences()
+	} else {
+		a.ResetDraftModelSelection()
 	}
 	if a.CurrentID != "" {
 		a.disposeDraft()
@@ -335,6 +339,9 @@ func (a *view) refreshProjectConfigFor(cwd string) {
 		a.Workspace.ProjectCfgLoaded = false
 		a.Workspace.ProjectCfg = project.ProjectConfig{}
 		a.Workspace.ProjectCfgGen++
+		if a.host.SyncSessionModelAndEffortOnSwitch != nil {
+			a.host.SyncSessionModelAndEffortOnSwitch()
+		}
 		return
 	}
 	// 入口即标记目标目录并清加载标志，避免后台读盘完成前每帧重复派发刷新。

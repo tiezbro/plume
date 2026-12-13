@@ -154,10 +154,11 @@ func (s *Controller) commitSessionSwitch(prevID, sessionID string, keepFocus boo
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar, kit.DomainLayout, kit.DomainPanel)
 }
 
-// OpenLooseNewChat 清空当前项目选中态并进入无项目新对话，避免顶部「新对话」与 ⌘N 被先前项目粘住。
+// OpenLooseNewChat 清空当前项目选中态并进入无项目新对话，避免顶部「新对话」与 ⌘N 被先前项目或临时模型粘住。
 func (s *Controller) OpenLooseNewChat() {
 	a := s.App
 	if a.Prefs.SelectedProjectID == "" {
+		a.ResetDraftModelSelection()
 		s.OpenSession("")
 		return
 	}

@@ -26,7 +26,7 @@ func NewPluginResourceHandler(dataDir string, envPathsFn func() string) resource
 	}
 	return resources.ReadOnly(&resources.FuncHandler{
 		SchemeName: resources.SchemePlugin,
-		Desc:       "只读访问已安装插件根目录及文档/资源文件（plugin://<name>/<path>）",
+		Desc:       "只读访问已安装插件说明正文（plugin://<name>）、目录列表（plugin://<name>/）与子文件（plugin://<name>/<path>）",
 		ListFn: func(_ context.Context, _ resources.Scope) ([]resources.Entry, error) {
 			sources := ResolvePluginSources(dataDir, getEnv(), nil, DefaultHostSDKVersion)
 			out := make([]resources.Entry, 0, len(sources))
@@ -61,35 +61,98 @@ func NewPluginResourceHandler(dataDir string, envPathsFn func() string) resource
 			if matched == nil || matched.Dir == "" {
 				return resources.Resource{}, resources.ErrNotFound
 			}
+			isDirQuery := strings.HasSuffix(parsed.Path, "/")
 			if len(parsed.Segments) == 1 {
-				return listPluginRootResource(matched.ID, matched.Dir)
+				if isDirQuery {
+					return listPluginDirResource(matched.ID, matched.Dir, "")
+				}
+				return readPluginDefaultReadmeResource(matched.ID, matched.Dir)
 			}
 			relPath := strings.Join(parsed.Segments[1:], "/")
+			if isDirQuery {
+				return listPluginDirResource(matched.ID, matched.Dir, relPath)
+			}
 			return readPluginSubfileResource(matched.ID, matched.Dir, relPath)
 		},
 	})
 }
 
-func listPluginRootResource(pluginID, root string) (resources.Resource, error) {
+func readPluginDefaultReadmeResource(pluginID, root string) (resources.Resource, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return resources.Resource{}, resources.ErrNotFound
 	}
+	readmeName := ""
+	for _, de := range entries {
+		if de.IsDir() || strings.HasPrefix(de.Name(), ".") {
+			continue
+		}
+		if de.Name() == "README.md" {
+			readmeName = de.Name()
+			break
+		}
+		if readmeName == "" && strings.EqualFold(de.Name(), "README.md") {
+			readmeName = de.Name()
+		}
+	}
+	if readmeName == "" {
+		return listPluginDirResource(pluginID, root, "")
+	}
+	res, err := readPluginSubfileResource(pluginID, root, readmeName)
+	if err != nil {
+		return resources.Resource{}, err
+	}
+	res.URL = "plugin://" + pluginID
+	res.ContentType = "text/markdown"
+	res.Label = "插件 " + pluginID + " 说明"
+	return res, nil
+}
+
+func listPluginDirResource(pluginID, root, relDir string) (resources.Resource, error) {
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return resources.Resource{}, resources.ErrNotFound
+	}
+	targetDir := rootReal
+	cleanRel := ""
+	if relDir != "" {
+		if strings.ContainsRune(relDir, '\x00') {
+			return resources.Resource{}, resources.ErrInvalidURL
+		}
+		targetDir = filepath.Clean(filepath.Join(rootReal, filepath.FromSlash(relDir)))
+		rel, rErr := filepath.Rel(rootReal, targetDir)
+		if rErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return resources.Resource{}, resources.ErrInvalidURL
+		}
+		linfo, sErr := os.Lstat(targetDir)
+		if sErr != nil || !linfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0 {
+			return resources.Resource{}, resources.ErrNotFound
+		}
+		cleanRel = filepath.ToSlash(rel)
+	}
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		return resources.Resource{}, resources.ErrNotFound
+	}
+	prefix := "plugin://" + pluginID + "/"
+	if cleanRel != "" && cleanRel != "." {
+		prefix += cleanRel + "/"
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# plugin://%s\n\n", pluginID)
+	fmt.Fprintf(&b, "# %s\n\n", prefix)
 	for _, de := range entries {
 		name := de.Name()
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
 		if de.IsDir() {
-			fmt.Fprintf(&b, "- plugin://%s/%s/\n", pluginID, name)
+			fmt.Fprintf(&b, "- %s%s/\n", prefix, name)
 		} else {
-			fmt.Fprintf(&b, "- plugin://%s/%s\n", pluginID, name)
+			fmt.Fprintf(&b, "- %s%s\n", prefix, name)
 		}
 	}
 	return resources.Resource{
-		URL:         "plugin://" + pluginID,
+		URL:         prefix,
 		Content:     b.String(),
 		ContentType: "text/markdown",
 		Label:       "插件 " + pluginID,

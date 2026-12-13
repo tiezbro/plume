@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
+	deskwin "plume/internal/app/desktop/windows"
 	"plume/internal/app/shell/turnhost/marketops"
 	sidebarext "plume/internal/app/sidebar/extensions"
 	"plume/internal/app/state"
+	stateext "plume/internal/app/state/extensions"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/runtime/hooks"
@@ -26,6 +27,7 @@ import (
 	"plume/internal/core/commands/memory"
 	"plume/internal/core/commands/skills"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/infra/storage/atomicfile"
 )
 
@@ -34,6 +36,27 @@ func postUI(s *state.App, fn func()) {
 		return
 	}
 	s.RT.Dispatch(fn)
+}
+
+func applyMemoryUpdateNotice(s *state.App, n memory.UpdateNotice) {
+	if s == nil || s.RT == nil || !s.RT.HasDispatch() || strings.TrimSpace(n.SummaryPath) == "" {
+		return
+	}
+	sid := strings.TrimSpace(n.LatestSessionID)
+	if sid == "" {
+		return
+	}
+	hint := stateext.MemoryUpdateHint{
+		SummaryPath:     n.SummaryPath,
+		FileName:        filepath.Base(n.SummaryPath),
+		SummarizedCount: n.SummarizedCount,
+		WrittenAt:       n.WrittenAt.UnixMilli(),
+	}
+	s.RT.Dispatch(func() {
+		s.AgentRuntime.MemoryPreview.SetSessionHint(sid, hint)
+		notifyDomains(s, kit.DomainChat, kit.DomainPlugins)
+		deskwin.NotifyPopoutWindows(s)
+	})
 }
 
 // InitExtensionsRuntime 初始化扩展总成 Bundle，注册全部扩展工具、Agent 钩子、动态过滤、skill:// 与 mcp:// 资源及会话生命周期。
@@ -65,12 +88,7 @@ func InitExtensionsRuntime(s *state.App, h *Host, reg *agent.Registry) {
 			return handleMCPDocumentPreview(s, host, ctx, req)
 		}),
 		OnMemoryUpdated: func(n memory.UpdateNotice) {
-			if s.RT.HasDispatch() && strings.TrimSpace(n.SummaryPath) != "" {
-				name := filepath.Base(n.SummaryPath)
-				s.RT.Dispatch(func() {
-					s.PushToast(ui.Toast{Title: "已更新项目记忆：" + name, Type: "info"})
-				})
-			}
+			applyMemoryUpdateNotice(s, n)
 		},
 		MCPOnToolsChanged: func(_ []mcp.ToolEntry) {
 			if reg != nil && s.RT.Ext.ExtBundle != nil {
@@ -355,6 +373,9 @@ func registerSessionResourceProvider(s *state.App) {
 		}
 		out := make([]toolsext.SessionResourceSummary, 0, len(list))
 		for _, item := range list {
+			if item.SessionKind() != session.SessionKindTop {
+				continue
+			}
 			out = append(out, toolsext.SessionResourceSummary{
 				ID: item.ID, Title: item.Title, ParentID: item.ParentID(),
 				Archived: item.Archived, UpdatedAt: item.UpdatedAt,

@@ -312,7 +312,11 @@ func (h *DefaultHarness) consumeSteeredBoundary(ctx context.Context, req agent.T
 		Timestamp:   time.Now().UnixMilli(),
 		Steered:     true,
 	}
-	seq, err := store.AppendReturningSeq(context.WithoutCancel(ctx), req.SessionID, msg)
+	seq, err := store.AppendRecord(context.WithoutCancel(ctx), req.SessionID, session.Record{
+		Origin:     item.Origin,
+		FromPlugin: item.FromPlugin,
+		Message:    msg,
+	})
 	if err != nil {
 		return false
 	}
@@ -344,7 +348,7 @@ func (h *DefaultHarness) consumeStepBoundary(
 	repWatch *guard.RepetitionWatch,
 	recovery *guard.RecoveryTracker,
 	wfTrack *workflow.TurnTracker,
-	steeredInTurn *bool,
+	pendingSteering *delivery.SteeringMode,
 	nextSyntheticNote *string,
 ) bool {
 	if h.consumeSteeredBoundary(ctx, req, cb) {
@@ -357,7 +361,7 @@ func (h *DefaultHarness) consumeStepBoundary(
 		if wfTrack != nil {
 			wfTrack.ResetForSteer()
 		}
-		*steeredInTurn = true
+		*pendingSteering = delivery.SteeringInline
 		*nextSyntheticNote = ""
 		return true
 	}

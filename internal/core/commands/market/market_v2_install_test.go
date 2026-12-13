@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -96,6 +97,14 @@ func TestPluginInstallLocalOverrideRestoreAndSDKCompat(t *testing.T) {
 	gotList, err := router.Resolve(context.Background(), "plugin://", resources.Scope{SessionID: "s1"})
 	if err != nil || !strings.Contains(gotList.Content, "plugin://com.plume.demo") {
 		t.Fatalf("plugin:// 列举失败：err=%v out=%s", err, gotList.Content)
+	}
+	gotDefaultReadme, err := router.Resolve(context.Background(), "plugin://com.plume.demo", resources.Scope{SessionID: "s1"})
+	if err != nil || !strings.Contains(gotDefaultReadme.Content, "Local Override") || gotDefaultReadme.ContentType != "text/markdown" {
+		t.Fatalf("plugin://<id> 默认应返回说明正文：err=%v ct=%q out=%s", err, gotDefaultReadme.ContentType, gotDefaultReadme.Content)
+	}
+	gotDir, err := router.Resolve(context.Background(), "plugin://com.plume.demo/", resources.Scope{SessionID: "s1"})
+	if err != nil || !strings.Contains(gotDir.Content, "plugin://com.plume.demo/README.md") {
+		t.Fatalf("plugin://<id>/ 应返回根目录文件列表：err=%v out=%s", err, gotDir.Content)
 	}
 	gotReadme, err := router.Resolve(context.Background(), "plugin://com.plume.demo/README.md", resources.Scope{SessionID: "s1"})
 	if err != nil || !strings.Contains(gotReadme.Content, "Local Override") {
@@ -480,5 +489,61 @@ func TestAutoUpdaterBusyRetryAndSetEnabled(t *testing.T) {
 	}
 	if catalogReq.Load() != reqsBefore {
 		t.Fatalf("关闭开关并取消后不应有额外请求：before=%d after=%d", reqsBefore, catalogReq.Load())
+	}
+}
+
+func TestPluginResourceDefaultReadmeFallbackSubdirAndSymlinkGuard(t *testing.T) {
+	dataDir := t.TempDir()
+	noReadmeDir := filepath.Join(dataDir, "local-plugins", "com.plume.noreadme")
+	if err := os.MkdirAll(filepath.Join(noReadmeDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noReadmeDir, "manifest.json"), []byte(`{"id":"com.plume.noreadme","manifestVersion":2,"version":"1.0.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noReadmeDir, "docs", "guide.md"), []byte("# Guide\nhello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	router := resources.NewRouter()
+	if err := router.Register(NewPluginResourceHandler(dataDir, func() string { return "" })); err != nil {
+		t.Fatalf("注册 plugin:// 协议失败：%v", err)
+	}
+
+	// 1. 缺 README.md 时，plugin://<id> 回退为根目录列表。
+	gotRoot, err := router.Resolve(context.Background(), "plugin://com.plume.noreadme", resources.Scope{SessionID: "s1"})
+	if err != nil || !strings.Contains(gotRoot.Content, "plugin://com.plume.noreadme/docs/") || !strings.Contains(gotRoot.Content, "plugin://com.plume.noreadme/manifest.json") {
+		t.Fatalf("缺 README 时 plugin://<id> 应回退根目录列表：err=%v out=%s", err, gotRoot.Content)
+	}
+
+	// 2. 子目录列表与子文件读取正常。
+	gotSubdir, err := router.Resolve(context.Background(), "plugin://com.plume.noreadme/docs/", resources.Scope{SessionID: "s1"})
+	if err != nil || !strings.Contains(gotSubdir.Content, "plugin://com.plume.noreadme/docs/guide.md") {
+		t.Fatalf("plugin://<id>/<dir>/ 应返回子目录列表：err=%v out=%s", err, gotSubdir.Content)
+	}
+	gotGuide, err := router.Resolve(context.Background(), "plugin://com.plume.noreadme/docs/guide.md", resources.Scope{SessionID: "s1"})
+	if err != nil || !strings.Contains(gotGuide.Content, "# Guide") {
+		t.Fatalf("plugin://<id>/<dir>/<file> 读取失败：err=%v out=%s", err, gotGuide.Content)
+	}
+
+	// 3. 软链 README.md 逃逸必须被拒绝。
+	if runtime.GOOS != "windows" {
+		outsideSecret := filepath.Join(t.TempDir(), "secret.txt")
+		if err := os.WriteFile(outsideSecret, []byte("TOP-SECRET-DATA"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symPluginDir := filepath.Join(dataDir, "local-plugins", "com.plume.symreadme")
+		if err := os.MkdirAll(symPluginDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(symPluginDir, "manifest.json"), []byte(`{"id":"com.plume.symreadme","manifestVersion":2,"version":"1.0.0"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideSecret, filepath.Join(symPluginDir, "README.md")); err != nil {
+			t.Fatalf("创建测试软链失败：%v", err)
+		}
+		if res, err := router.Resolve(context.Background(), "plugin://com.plume.symreadme", resources.Scope{SessionID: "s1"}); err == nil || strings.Contains(res.Content, "TOP-SECRET-DATA") {
+			t.Fatalf("软链 README.md 必须被拒绝读取：err=%v content=%q", err, res.Content)
+		}
 	}
 }

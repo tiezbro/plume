@@ -230,6 +230,9 @@ func (e *PluginTurnEngine) RunTurn(ctx context.Context, k *agent.Kernel, req age
 	}
 	sysAppend := BuildSystemPromptAppend(k, req, effReadOnly)
 	sysAppend = AppendSystemPromptBlock(sysAppend, promptAppendCtx)
+	if req.InterruptedPrev {
+		sysAppend = AppendSystemPromptBlock(sysAppend, agent.InterruptedTurnNotice)
+	}
 	sysAppend = AppendSystemPromptBlock(sysAppend, BuildWorkspaceRevertedNotice(dirtySnap.Paths))
 	sysAppend = AppendMCPToolsPrompt(sysAppend, k, req, effReadOnly, planMode, len(mcpServers) > 0, e.cfg.NativeTools)
 	briefing := BuildBriefing(TrimContinueDuplicateUserMsg(priorMsgs, req), MaxBriefingBytes)
@@ -349,8 +352,13 @@ func appendEngineUserMessage(ctx context.Context, store *session.Store, req agen
 		Synthetic: req.Delivery != nil, Timestamp: time.Now().UnixMilli(),
 		Attachments: append([]llm.FileAttachment(nil), req.FileRefs...),
 	}
-	record := session.Record{Message: user, Delivery: req.Delivery}
-	if req.Delivery != nil {
+	record := session.Record{
+		Message:    user,
+		Delivery:   req.Delivery,
+		Origin:     req.Origin,
+		FromPlugin: req.FromPlugin,
+	}
+	if record.FromPlugin == "" && req.Delivery != nil {
 		record.FromPlugin = req.Delivery.FromPlugin
 	}
 	return store.AppendRecord(ctx, req.SessionID, record)

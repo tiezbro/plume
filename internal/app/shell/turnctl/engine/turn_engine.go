@@ -192,6 +192,10 @@ func (e *DefaultHarnessEngine) CompactSession(ctx context.Context, req CompactRe
 	if e == nil || e.kernel == nil {
 		return CompactResult{}, errors.New("default harness kernel unavailable")
 	}
+	pricing := req.Pricing
+	if pricing == nil {
+		pricing = e.pricing
+	}
 	res, err := harness.NewDefaultHarness(e.kernel).Compact(ctx, e.model, harness.CompactOptions{
 		SessionID:    req.SessionID,
 		WindowTokens: req.WindowTokens,
@@ -202,7 +206,7 @@ func (e *DefaultHarnessEngine) CompactSession(ctx context.Context, req CompactRe
 		LastReqAt:    req.LastReqAt,
 		ProviderID:   cmp.Or(strings.TrimSpace(req.ProviderID), e.providerID),
 		ModelID:      cmp.Or(strings.TrimSpace(req.ModelID), e.modelID),
-		Pricing:      req.Pricing,
+		Pricing:      pricing,
 		OnCompaction: req.OnCompaction,
 		OnProgress:   req.OnProgress,
 	})

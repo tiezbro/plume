@@ -13,6 +13,7 @@ import (
 	"plume/internal/core/agent/runtime/bgjobs"
 	"plume/internal/core/agent/runtime/wakeups"
 	"plume/internal/core/workspace"
+	"plume/internal/core/workspace/sandbox"
 	"plume/internal/core/workspace/scratch"
 )
 
@@ -301,5 +302,58 @@ func TestWakeupAndCronToolsTopLevelReasonAndDescribeCron(t *testing.T) {
 	}
 	if dupDel := cdTool.Execute(context.Background(), topTC, mustMarshal(t, map[string]any{"id": "wake-1"})); !dupDel.IsError {
 		t.Fatalf("重复删除已取消的 wake-1 应报错：%#v", dupDel)
+	}
+}
+
+type triggerOnceWriter struct {
+	needle  string
+	once    sync.Once
+	onMatch func()
+	mu      sync.Mutex
+	buf     strings.Builder
+}
+
+func (w *triggerOnceWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.buf.Write(p)
+	matched := strings.Contains(w.buf.String(), w.needle)
+	w.mu.Unlock()
+	if matched && w.onMatch != nil {
+		w.once.Do(w.onMatch)
+	}
+	return len(p), nil
+}
+
+func TestRunBashForegroundCanceledReturnsExplicitStoppedMessage(t *testing.T) {
+	const wantCanceled = "命令在完成前已被取消，结果不可视为执行成功。"
+	if got := formatCanceledBashOutput(nil, ""); got != wantCanceled {
+		t.Fatalf("空缓冲取消文案不符：got=%q", got)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell 取消语义验证跳过 Windows")
+	}
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tc := &agent.ToolContext{
+		SessionID:  "sess-bash-cancel",
+		CallID:     "call-bash-cancel",
+		IsTopLevel: true,
+		Scope:      workspace.Scope{CWD: ws, DataDir: dataDir},
+		Permission: agent.PermissionAuto,
+	}
+	lw := &triggerOnceWriter{needle: "partial-before-cancel", onMatch: cancel}
+	out := RunBashForeground(ctx, tc, BashExecSpec{
+		Command:    `echo partial-before-cancel; sleep 30`,
+		Policy:     sandbox.Policy{Mode: sandbox.ModeFullAccess, WorkspaceRoot: ws},
+		LiveWriter: lw,
+	})
+	if !out.IsError || out.Status != "stopped" {
+		t.Fatalf("取消前台命令应返回 IsError=true 且 Status=stopped：%#v", out)
+	}
+	if !strings.Contains(out.Content, "partial-before-cancel") || !strings.Contains(out.Content, wantCanceled) {
+		t.Fatalf("取消输出应保留已有片段并附加明确取消说明：%q", out.Content)
 	}
 }

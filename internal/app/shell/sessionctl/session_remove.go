@@ -35,6 +35,7 @@ func (s *Controller) CleanupDeletedSessions(ids []string, settled map[string]boo
 	}
 	for id := range removed {
 		app.SaveSessionDraft(id, state.SessionDraft{})
+		app.AgentRuntime.MemoryPreview.DismissSessionHint(id)
 	}
 	sidebarsess.RemoveDeletedSessions(app, s.SidebarSess, ids, removed)
 	if removed[app.CurrentID] {

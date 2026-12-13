@@ -152,14 +152,7 @@ func (b *DesktopBridge) BuildTrayMenuFor(m locales.Messages, showMain func()) *m
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				showMain()
 				b.window.Update(func() {
-					if v.hasBlockingNavModal(true, true) {
-						return
-					}
-					b.App.CloseSettings()
-					b.App.Overlays.CmdK.Open = false
-					b.App.CloseTransientPopovers()
-					b.App.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-					host.OpenSession("")
+					v.triggerNewChatAction()
 				})
 			},
 		},

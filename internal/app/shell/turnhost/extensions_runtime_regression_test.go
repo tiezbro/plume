@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -222,7 +225,45 @@ func TestWave4B_WebFetchBlockPrivateAndIdleSummarizerWired(t *testing.T) {
 	if errEmpty != nil || !resEmpty.Incomplete {
 		t.Fatalf("无可用模型时应安全返回 Incomplete 且 err==nil，实际 err=%v res=%+v", errEmpty, resEmpty)
 	}
+
+	// 3. 验证 OnMemoryUpdated 回调写入最近会话轻提示并同步刷新独立会话窗。
+	rt.BindDispatch(func(fn func()) { fn() })
+	popWin := &stubPopoutWin{}
+	s.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{
+		sess.ID: {SessionID: sess.ID, Win: popWin},
+	}
+	applyMemoryUpdateNotice(s, memory.UpdateNotice{
+		LatestSessionID: sess.ID,
+		SummaryPath:     filepath.Join(dataDir, "MEMORY.md"),
+		SummarizedCount: 1,
+		WrittenAt:       time.Now(),
+	})
+	hint, ok := s.AgentRuntime.MemoryPreview.SessionHint(sess.ID)
+	if !ok || hint.FileName != "MEMORY.md" || hint.SummarizedCount != 1 {
+		t.Fatalf("OnMemoryUpdated 应将轻提示挂到最近会话：ok=%v hint=%+v", ok, hint)
+	}
+	if popWin.updates.Load() == 0 {
+		t.Fatal("OnMemoryUpdated 应同步调用 NotifyPopoutWindows 刷新独立会话窗")
+	}
 }
+
+type stubPopoutWin struct {
+	updates atomic.Int32
+}
+
+func (*stubPopoutWin) Focus()              {}
+func (*stubPopoutWin) IsFocused() bool     { return false }
+func (*stubPopoutWin) Close()              {}
+func (*stubPopoutWin) SetAlwaysOnTop(bool) {}
+func (w *stubPopoutWin) Update(fn func()) {
+	w.updates.Add(1)
+	if fn != nil {
+		fn()
+	}
+}
+func (*stubPopoutWin) Bounds() mygo.Rectangle                { return mygo.Rectangle{} }
+func (*stubPopoutWin) OnClose(func(*mygo.CloseEvent)) func() { return func() {} }
+func (*stubPopoutWin) OnClosed(func()) func()                { return func() {} }
 
 // TestWave4B_MCPElicitationFIFOQueueAndCancelByToken 验证 Core P0-11：
 // 并发 Elicitation 请求严格 FIFO 排队绝不覆写，且 ctx.Done 经 CancelByToken 精准取消。

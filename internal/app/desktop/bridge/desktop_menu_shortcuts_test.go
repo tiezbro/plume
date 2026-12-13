@@ -144,3 +144,27 @@ func TestWindowsCaptionButtonsMyGo1InteractionAndReactivity(t *testing.T) {
 		t.Fatalf("检测到 StaticEffects 死监听: %v", sf)
 	}
 }
+
+func TestNewChatBridgeActionUsesOpenLooseNewChatOverOpenSession(t *testing.T) {
+	a := &state.App{Prefs: state.DefaultPreferences()}
+	a.Overlays.CmdK.Open = true
+	a.Settings.SettingsOpen = true
+	looseCalls := 0
+	openSessionCalls := 0
+	v := &view{
+		App: a,
+		host: &Host{
+			OpenLooseNewChat: func() { looseCalls++ },
+			OpenSession:      func(string) { openSessionCalls++ },
+		},
+	}
+	if !v.triggerNewChatAction() {
+		t.Fatal("无阻塞模态时菜单/托盘新对话动作应放行")
+	}
+	if looseCalls != 1 || openSessionCalls != 0 {
+		t.Fatalf("原生菜单/托盘新对话应优先调用 OpenLooseNewChat：loose=%d openSession=%d", looseCalls, openSessionCalls)
+	}
+	if a.Overlays.CmdK.Open || a.Settings.SettingsOpen {
+		t.Fatalf("触发新对话后应关闭设置与 Cmd+K：cmdk=%v settings=%v", a.Overlays.CmdK.Open, a.Settings.SettingsOpen)
+	}
+}

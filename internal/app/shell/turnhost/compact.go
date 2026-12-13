@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
+	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
@@ -70,6 +71,7 @@ type IdleCompactDeps struct {
 	RunCompact   CompactFn
 	WindowTokens int
 	UsedTokens   int
+	Pricing      *llm.ModelPricing
 	Update       func(func())
 }
 
@@ -247,20 +249,12 @@ func finishManualCompaction(d ManualCompactDeps, sid, runID string, compacted bo
 	notifyDomains(d.App, kit.DomainChat, kit.DomainComposer)
 }
 
-// ShouldScheduleIdleCompaction 判断指定窗口与已用 token 是否达到空闲热缓存预压水位（≥75% 有效输入）。
-func ShouldScheduleIdleCompaction(windowTokens, usedTokens int) bool {
-	if windowTokens <= 0 {
-		windowTokens = 128_000
-	}
-	reserve := min(8_192, windowTokens/5)
-	if windowTokens >= 128_000 {
-		reserve = min(16_384, windowTokens/8)
-	}
-	effInput := max(4096, windowTokens-reserve)
-	return usedTokens >= (effInput*3)/4
+// ShouldScheduleIdleCompaction 判断指定窗口、定价分档与已用 token 是否达到空闲热缓存预压水位（≥75% 分档有效输入）。
+func ShouldScheduleIdleCompaction(windowTokens, usedTokens int, pricing *llm.ModelPricing) bool {
+	return agent.ShouldScheduleIdleCompaction(windowTokens, usedTokens, pricing)
 }
 
-// ScheduleIdleCompaction 在会话回归空闲且上下文达到热缓存预压水位（≥75% 有效输入）时，
+// ScheduleIdleCompaction 在会话回归空闲且上下文达到热缓存预压水位（≥75% 分档有效输入）时，
 // 经 DeliveryBus.OnIdleOrDefer + AcquireIdleJob 启动可抢占的 L1 热缓存后台分叉压缩；遇用户开口即让位，失败静默撤回。
 func ScheduleIdleCompaction(d IdleCompactDeps) bool {
 	if d.App == nil || d.View == nil || d.View.Id == "" || d.View.Disposed || d.Agent == nil || d.RunCompact == nil {
@@ -273,7 +267,7 @@ func ScheduleIdleCompaction(d IdleCompactDeps) bool {
 	if windowTokens <= 0 {
 		windowTokens = 128_000
 	}
-	if !ShouldScheduleIdleCompaction(windowTokens, d.UsedTokens) {
+	if !ShouldScheduleIdleCompaction(windowTokens, d.UsedTokens, d.Pricing) {
 		return false
 	}
 	afterSeq, lastReqAt := latestReplySeqAndFinishedAt(d.View.Messages)

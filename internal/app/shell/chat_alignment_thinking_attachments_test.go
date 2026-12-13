@@ -110,9 +110,9 @@ func TestChatThinkingToolGroupAndApprovalInteractions(t *testing.T) {
 	if !h.tester.HasText("思考了一会儿") || h.tester.HasText("现有工具分组实现") {
 		t.Fatalf("调用前的思考行应独立展示且默认收起正文，画面上是 %q", h.tester.Texts())
 	}
-	// 中途交给工具的回复没有页脚，且 AI 底栏已对齐参考图保持极简（仅保留用户气泡分叉入口）。
-	if n := strings.Count(strings.Join(h.tester.Texts(), "\n"), "从这里分叉"); n != 1 {
-		t.Fatalf("应仅在用户气泡保留 1 个分叉按钮，实际 %d 个：%q", n, h.tester.Texts())
+	// 中途交给工具的回复没有页脚，仅在用户气泡与最终助手回复底栏各保留 1 个分叉入口（共 2 个）。
+	if n := strings.Count(strings.Join(h.tester.Texts(), "\n"), "从这里分叉"); n != 2 {
+		t.Fatalf("应仅在用户气泡与最终助手回复底栏保留 2 个分叉按钮，实际 %d 个：%q", n, h.tester.Texts())
 	}
 
 	// 2. 点击思考行独立展开推理正文；点击工具胶囊展开工具列表并展开 bash 行看到 $ 命令框与输出。

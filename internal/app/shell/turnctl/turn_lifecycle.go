@@ -254,7 +254,8 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		view.PendingSendNow = nil
 		t.UnsteerSessionQueue(view, false)
 		if model, ok := a.ModelForSession(view.Id); ok {
-			t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, next.FileRefs...)
+			meta := turnLaunchMeta{origin: next.Origin, fromPlugin: next.FromPlugin, interruptedPrev: true}
+			t.startTurnCore(view, next.Text, next.Attachments, false, model, next.Delivery, meta, next.FileRefs...)
 			if view.Cancel != nil {
 				return
 			}

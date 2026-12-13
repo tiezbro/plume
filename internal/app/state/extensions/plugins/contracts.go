@@ -208,18 +208,25 @@ type MentionQuery struct {
 
 // MentionItem 描述插件向 @ 提及补全浮层贡献的单条候选项（如子智能体角色提及）。
 type MentionItem struct {
-	ID         string
-	InsertText string
-	Title      string
-	Subtitle   string
-	Category   string
-	Icon       *ui.SVG
-	Priority   int
+	ID           string
+	InsertText   string
+	Title        string
+	Subtitle     string
+	Category     string
+	Icon         *ui.SVG
+	AvatarKey    string             // 稳定彩绘头像判重键（空串表示使用单色 Icon）
+	RenderAvatar func(size float32) // 可选彩绘头像渲染槽（非空时替换默认单色图标且保留多色）
+	Priority     int
 }
 
 // 7. MentionContributor 向输入框 @ 提及自动补全贡献自定义候选项。
 type MentionContributor interface {
 	MentionItems(req MentionQuery, m locales.Messages) []MentionItem
+}
+
+// MentionVersionProvider 为可选扩展接口，供动态更新 @ 提及项（如智能体形象或角色定义）的插件提供递增版本号以精确失效补全缓存。
+type MentionVersionProvider interface {
+	MentionVersion() uint64
 }
 
 // SelectionActionReq 描述用户在聊天转录中划选文本时唤起悬浮工具栏的纯值上下文。

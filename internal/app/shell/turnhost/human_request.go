@@ -274,6 +274,11 @@ func SendChoiceCardMessageFor(a *state.App, h *Host, sessionID, cardKey, text st
 	if targetSID == "" {
 		targetSID = view.Id
 	}
+	if a.IsSessionStewardActive(targetSID) {
+		delete(a.AgentRuntime.Workflow.ChoicePicking, cardKey)
+		notifyDomains(a, kit.DomainChat)
+		return
+	}
 	if _, ok := a.ModelForSession(targetSID); !ok {
 		delete(a.AgentRuntime.Workflow.ChoicePicking, cardKey)
 		a.AgentRuntime.Workflow.ChoiceError[cardKey] = locales.ChoiceCardNoModel()

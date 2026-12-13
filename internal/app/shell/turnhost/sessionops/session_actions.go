@@ -74,14 +74,30 @@ func viewContainsMessage(view *state.SessionView, msg *state.ChatMessage) bool {
 	return false
 }
 
-// RestoreSessionDraft 将撤回或编辑排队恢复出的草稿写回目标会话，仅允许当前窗格获得焦点。
+// RestoreSessionDraft 将撤回或编辑排队恢复出的草稿写回目标会话，保留既有引用签并仅允许当前窗格获得焦点。
 func RestoreSessionDraft(a *state.App, sessionID, text string, atts []state.PendingAttachment, focus bool) {
+	if a == nil {
+		return
+	}
+	draft := a.SnapshotSessionDraft(sessionID)
+	RestoreSessionDraftWithQuotes(a, sessionID, text, atts, draft.Quotes, focus)
+}
+
+// RestoreSessionDraftWithQuotes 将发送失败或撤回恢复出的完整草稿（含文本、附件与引用签）写回目标会话。
+func RestoreSessionDraftWithQuotes(
+	a *state.App,
+	sessionID, text string,
+	atts []state.PendingAttachment,
+	quotes []state.DraftQuote,
+	focus bool,
+) {
 	if a == nil {
 		return
 	}
 	draft := a.SnapshotSessionDraft(sessionID)
 	draft.Text = text
 	draft.Attachments = atts
+	draft.Quotes = quotes
 	a.UpdateSessionDraft(sessionID, draft)
 	if target := a.MainDraftPane(sessionID); target != nil {
 		composer := target.EnsureComposer()

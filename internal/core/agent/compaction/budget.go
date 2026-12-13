@@ -6,6 +6,8 @@ import "plume/internal/core/llm"
 const (
 	// LargeWindowBoundary 区分大上下文窗口与小上下文窗口的分档线（128k tokens）。
 	LargeWindowBoundary = 128_000
+	// IdleCompactThresholdRatio 达到有效预算的 75% 时触发空闲热缓存预压。
+	IdleCompactThresholdRatio = 0.75
 	// AutoCompactThresholdRatio 达到有效预算的 90% 时触发自动上下文压缩。
 	AutoCompactThresholdRatio = 0.90
 	// KeepTailRatio 压缩后默认保留尾部最近消息的预算比例（12%）。
@@ -16,13 +18,14 @@ const (
 	MinMessagesToCompact = 6
 )
 
-// Budget 描述指定模型窗口的输入有效预算、自动压缩触发线与尾部保留预算。
+// Budget 描述指定模型窗口的输入有效预算、空闲热压缩水位、自动压缩触发线与尾部保留预算。
 type Budget struct {
-	WindowTokens     int
-	ReserveOutput    int
-	EffectiveInput   int
-	TriggerThreshold int
-	KeepTailBudget   int
+	WindowTokens         int
+	ReserveOutput        int
+	EffectiveInput       int
+	IdleTriggerThreshold int
+	TriggerThreshold     int
+	KeepTailBudget       int
 }
 
 // ComputeBudget 按模型上下文窗口大小（128k 分档）计算安全输入预算与压缩阈值。
@@ -31,8 +34,8 @@ func ComputeBudget(windowTokens int) Budget {
 }
 
 // ComputeBudgetWithTiers 在 ComputeBudget 基础上感知模型阶梯定价分档：
-// 当存在不低于 128_000（LargeWindowBoundary）的定价分档线时，取最低分档线来收敛自动压缩触发线与尾部保留预算，
-// 避免长窗口模型在触发压缩前跨入高价阶梯计费区。
+// 当存在不低于 128_000（LargeWindowBoundary）的定价分档线时，取最低分档线来收敛空闲热压缩水位、
+// 自动压缩触发线与尾部保留预算，避免长窗口模型在触发压缩前跨入高价阶梯计费区。
 func ComputeBudgetWithTiers(windowTokens int, tiers []llm.PricingTier) Budget {
 	if windowTokens <= 0 {
 		windowTokens = LargeWindowBoundary
@@ -44,12 +47,16 @@ func ComputeBudgetWithTiers(windowTokens int, tiers []llm.PricingTier) Budget {
 		reserve = min(8_192, windowTokens/5)
 	}
 	eff := max(4096, windowTokens-reserve)
+	idleTrigger := int(float64(eff) * IdleCompactThresholdRatio)
 	trigger := int(float64(eff) * AutoCompactThresholdRatio)
 	keep := max(4096, int(float64(eff)*KeepTailRatio))
 
 	if tierCeiling := lowestEligiblePricingTier(tiers); tierCeiling > 0 && tierCeiling < windowTokens {
 		tierReserve := min(16_384, tierCeiling/8)
 		tierEff := max(4096, tierCeiling-tierReserve)
+		if tierIdle := int(float64(tierEff) * IdleCompactThresholdRatio); tierIdle < idleTrigger {
+			idleTrigger = tierIdle
+		}
 		if tierTrigger := int(float64(tierEff) * AutoCompactThresholdRatio); tierTrigger < trigger {
 			trigger = tierTrigger
 		}
@@ -58,11 +65,12 @@ func ComputeBudgetWithTiers(windowTokens int, tiers []llm.PricingTier) Budget {
 		}
 	}
 	return Budget{
-		WindowTokens:     windowTokens,
-		ReserveOutput:    reserve,
-		EffectiveInput:   eff,
-		TriggerThreshold: trigger,
-		KeepTailBudget:   keep,
+		WindowTokens:         windowTokens,
+		ReserveOutput:        reserve,
+		EffectiveInput:       eff,
+		IdleTriggerThreshold: idleTrigger,
+		TriggerThreshold:     trigger,
+		KeepTailBudget:       keep,
 	}
 }
 
@@ -86,6 +94,14 @@ func PricingTiers(p *llm.ModelPricing) []llm.PricingTier {
 		return nil
 	}
 	return p.Tiers
+}
+
+// ShouldIdleCompact 判断当前已用 token 是否达到空闲热缓存预压水位（≥75% 有效输入，受阶梯定价分档收敛）。
+func ShouldIdleCompact(usedTokens int, budget Budget) bool {
+	if budget.IdleTriggerThreshold <= 0 {
+		return false
+	}
+	return usedTokens >= budget.IdleTriggerThreshold
 }
 
 // ShouldAutoCompact 判断当前已用 token 与消息条数是否达到自动压缩条件。

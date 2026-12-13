@@ -283,20 +283,22 @@ const (
 
 // AcItem 表示输入框自动补全浮层中的单个可选项。
 type AcItem struct {
-	Id          string
-	GroupKey    string
-	Group       string
-	Kind        AcItemKind
-	Title       string
-	ArgHint     string
-	Subtitle    string
-	Badge       string
-	Insert      string
-	CommandName string
-	SessionID   string
-	CommandPath string
-	SkillPath   string
-	Icon        *ui.SVG
+	Id           string
+	GroupKey     string
+	Group        string
+	Kind         AcItemKind
+	Title        string
+	ArgHint      string
+	Subtitle     string
+	Badge        string
+	Insert       string
+	CommandName  string
+	SessionID    string
+	CommandPath  string
+	SkillPath    string
+	Icon         *ui.SVG
+	AvatarKey    string
+	RenderAvatar func(size float32)
 }
 
 // AcFileEntry 缓存异步扫描得到的工作区文件/目录补全条目。

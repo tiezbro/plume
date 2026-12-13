@@ -4,6 +4,7 @@ package shell
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
@@ -431,4 +433,179 @@ func TestPhase3CIdleCompactionHotCacheForkAndPreemptCancel(t *testing.T) {
 	if rec, cErr := h.store.Context(ctx, s2.ID); cErr != nil || len(rec.Compactions) != 0 {
 		t.Fatalf("被抢占取消的空闲压缩不得写入 SQLite Compactions，got=%+v err=%v", rec.Compactions, cErr)
 	}
+}
+
+type sendNowInterruptCaptureModel struct {
+	step1Started chan struct{}
+	mu           sync.Mutex
+	calls        [][]llm.Message
+}
+
+func (m *sendNowInterruptCaptureModel) Stream(ctx context.Context, history []llm.Message, onText func(string)) (llm.Message, error) {
+	return m.StreamWithOptions(ctx, history, llm.StreamOptions{}, llm.StreamCallbacks{OnText: onText})
+}
+
+func (m *sendNowInterruptCaptureModel) StreamWithOptions(ctx context.Context, history []llm.Message, _ llm.StreamOptions, cb llm.StreamCallbacks) (llm.Message, error) {
+	cp := make([]llm.Message, len(history))
+	for i := range history {
+		cp[i] = history[i]
+		cp[i].Content = append([]llm.Content(nil), history[i].Content...)
+	}
+	m.mu.Lock()
+	m.calls = append(m.calls, cp)
+	callNum := len(m.calls)
+	m.mu.Unlock()
+
+	if callNum == 1 {
+		if cb.OnText != nil {
+			cb.OnText("分析到一半的半截回复")
+		}
+		close(m.step1Started)
+		<-ctx.Done()
+		return llm.Message{
+			Role:    llm.RoleAssistant,
+			Content: []llm.Content{{Type: "text", Text: "分析到一半的半截回复"}},
+		}, nil
+	}
+	if cb.OnText != nil {
+		cb.OnText("已直接按新要求处理")
+	}
+	return llm.Message{
+		Role:       llm.RoleAssistant,
+		Content:    []llm.Content{{Type: "text", Text: "已直接按新要求处理"}},
+		StopReason: llm.StopDone,
+	}, nil
+}
+
+func TestSendNowInterruptInjectsPrevAndRedirectContext(t *testing.T) {
+	h := newHarness(t)
+	h.app.setGateway(testGateway)
+	ctx := context.Background()
+	s1, err := h.store.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.sessions.OpenSession(s1.ID)
+	h.applyUntil("加载会话", func() bool { return h.app.Views[s1.ID] != nil && !h.app.Views[s1.ID].Loading })
+	view := h.app.Views[s1.ID]
+
+	mdl := &sendNowInterruptCaptureModel{step1Started: make(chan struct{})}
+	h.app.NewModel = func(magpie.Gateway, string) agent.Model { return mdl }
+
+	h.app.turns.SendMessageToView(view, false, "先做旧任务", nil, nil)
+	<-mdl.step1Started
+	// 运行中先排队一条「稍后发送」消息，再通过「现在就发」主动打断当前半截轮次。
+	h.app.turns.EnqueueToView(view, "立刻改成新方案", nil)
+	h.applyUntil("排队项就位", func() bool { return len(view.Queue) == 1 })
+	h.app.turns.SendQueueItemNow(view, view.Queue[0].ID)
+	h.applyUntil("等待新轮完成", func() bool {
+		mdl.mu.Lock()
+		n := len(mdl.calls)
+		mdl.mu.Unlock()
+		return n == 2 && view.Cancel == nil && len(view.Queue) == 0
+	})
+
+	mdl.mu.Lock()
+	secondCall := mdl.calls[1]
+	mdl.mu.Unlock()
+
+	var sawPrevMarker, sawBefore, sawAfter bool
+	for _, msg := range secondCall {
+		if msg.Role == llm.RoleAssistant {
+			for _, blk := range msg.Content {
+				if blk.Text == delivery.InterruptedPrevReplyNoteText {
+					sawPrevMarker = true
+				}
+			}
+		}
+		if msg.Role == llm.RoleUser {
+			for _, blk := range msg.Content {
+				if blk.Text == delivery.InterruptedBeforeNoteText {
+					sawBefore = true
+				}
+				if blk.Text == delivery.InterruptedAfterNoteText {
+					sawAfter = true
+				}
+			}
+		}
+	}
+	if !sawPrevMarker || !sawBefore || !sawAfter {
+		t.Fatalf("现在就发打断后的模型请求缺少前后上下文说明：prev=%v before=%v after=%v msgs=%+v",
+			sawPrevMarker, sawBefore, sawAfter, secondCall)
+	}
+
+	stored, err := h.store.Messages(ctx, s1.ID)
+	if err != nil || len(stored) < 3 {
+		t.Fatalf("落库历史异常：len=%d err=%v", len(stored), err)
+	}
+	if stored[1].StopReason != llm.StopAborted {
+		t.Fatalf("被打断的半截助手消息落盘应带 StopAborted，got=%q", stored[1].StopReason)
+	}
+	if strings.Contains(stored[2].Text(), delivery.InterruptedBeforeNoteText) {
+		t.Fatalf("打断说明不得污染 SQLite 原始用户消息，got=%q", stored[2].Text())
+	}
+}
+
+func TestIdleCompactionUsesPricingTierThreshold(t *testing.T) {
+	h := newHarness(t)
+	h.app.setGateway(testGateway)
+	ctx := context.Background()
+	s1, err := h.store.Create(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := 0; i < 10; i++ {
+		role := llm.RoleUser
+		if i%2 == 1 {
+			role = llm.RoleAssistant
+		}
+		_ = h.store.Append(ctx, s1.ID, llm.Message{
+			Role:      role,
+			Content:   []llm.Content{{Type: "text", Text: strings.Repeat("阶梯空闲预压测试上下文 ", 1200)}},
+			Timestamp: now.Add(time.Duration(i-15) * time.Second).UnixMilli(),
+		})
+	}
+	h.app.sessions.OpenSession(s1.ID)
+	h.applyUntil("加载阶梯模型会话", func() bool {
+		v := h.app.Views[s1.ID]
+		return v != nil && !v.Loading && len(v.Messages) == 10
+	})
+	view := h.app.Views[s1.ID]
+	view.Messages[len(view.Messages)-1].FinishedAt = now.Add(-20 * time.Second)
+
+	tierPricing := &llm.ModelPricing{
+		Input: 3, Output: 15,
+		Tiers: []llm.PricingTier{{AboveTokens: 200_000, Input: 6, Output: 22.5}},
+	}
+	// 无阶梯定价的 1M 模型在 140k 不触发空闲压缩；带 200k 分档的 1M 模型跨过 137.7k 分档水位应立即调度。
+	if turnhost.ShouldScheduleIdleCompaction(1_000_000, 140_000, nil) {
+		t.Fatal("无阶梯定价的 1M 窗口在 140k 不应触发空闲压缩")
+	}
+	if !turnhost.ShouldScheduleIdleCompaction(1_000_000, 140_000, tierPricing) {
+		t.Fatal("带 200k 阶梯定价的 1M 窗口在 140k 应达到空闲热压缩水位")
+	}
+	eng := turnengine.NewDefaultHarnessEngine(h.app.RT.Agent, compactStubModel{}, "stub", "stub", tierPricing)
+	scheduled := turnhost.ScheduleIdleCompaction(turnhost.IdleCompactDeps{
+		App:   &h.app.App,
+		View:  view,
+		Agent: h.app.RT.Agent,
+		RunCompact: func(ctx context.Context, req turnhost.CompactExecRequest) (bool, session.CompactionRun, *session.ContextEstimate, error) {
+			res, err := eng.CompactSession(ctx, turnengine.CompactRequest{
+				SessionID: req.SessionID, WindowTokens: req.WindowTokens, Manual: req.Manual, IdleOnly: req.IdleOnly,
+				Note: req.Note, LastReqAt: req.LastReqAt, AfterSeq: req.AfterSeq, RunID: req.RunID,
+			})
+			return res.Compacted, res.Run, res.Estimate, err
+		},
+		WindowTokens: 1_000_000,
+		UsedTokens:   140_000,
+		Pricing:      tierPricing,
+		Update:       h.app.RT.DispatchFn(),
+	})
+	if !scheduled {
+		t.Fatal("1M 窗口 + 200k 分档模型在 140k 时应成功调度空闲热压缩")
+	}
+	h.applyUntil("等待阶梯空闲热缓存压缩落盘", func() bool {
+		return len(view.CompactionRuns) > 0 && view.ContextEstimate != nil && view.ContextEstimate.Compacted
+	})
 }

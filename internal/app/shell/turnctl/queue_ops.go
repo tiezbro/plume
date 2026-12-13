@@ -238,7 +238,8 @@ func (t *Controller) SendQueueItemNow(view *state.SessionView, itemID string) {
 		} else {
 			sessionops.MarkHumanTurnStart(a.RT, view.Id)
 		}
-		t.startTurnCore(view, picked.Text, picked.Attachments, false, model, picked.Delivery, picked.FileRefs...)
+		meta := turnLaunchMeta{origin: picked.Origin, fromPlugin: picked.FromPlugin}
+		t.startTurnCore(view, picked.Text, picked.Attachments, false, model, picked.Delivery, meta, picked.FileRefs...)
 	}
 	t.NotifyQueueChanged()
 }

@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/enginecaps"
 	"plume/internal/core/commands"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/nativeui"
 	"plume/internal/ui/tokens/icons"
@@ -26,7 +27,8 @@ func acItemsContentEqual(a, b []state.AcItem) bool {
 	}
 	for i := range a {
 		if a[i].Id != b[i].Id || a[i].Kind != b[i].Kind || a[i].Title != b[i].Title ||
-			a[i].Subtitle != b[i].Subtitle || a[i].Badge != b[i].Badge || a[i].Icon != b[i].Icon {
+			a[i].Subtitle != b[i].Subtitle || a[i].Badge != b[i].Badge || a[i].Icon != b[i].Icon ||
+			a[i].AvatarKey != b[i].AvatarKey || (a[i].RenderAvatar == nil) != (b[i].RenderAvatar == nil) {
 			return false
 		}
 	}
@@ -283,7 +285,7 @@ func (a *view) buildAutocompleteItemsFor(pc paneComposer, m locales.Messages, tr
 		sessCount := 0
 		sid := pc.sid()
 		for _, s := range a.Sessions {
-			if s.Archived || s.ID == sid {
+			if s.Archived || s.ID == sid || s.SessionKind() != session.SessionKindTop {
 				continue
 			}
 			title := s.Title

@@ -302,7 +302,7 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 func (a *view) appendCmdKRecentSessionEntries(col *cmdKEntryCollector, m locales.Messages) {
 	var recent []session.Summary
 	for _, sess := range a.Sessions {
-		if !sess.Archived {
+		if !sess.Archived && !isHiddenSubsessionSummary(sess) {
 			recent = append(recent, sess)
 		}
 	}

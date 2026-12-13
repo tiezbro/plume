@@ -67,7 +67,7 @@ var (
 )
 
 var (
-	prNumberRe = regexp.MustCompile(`^(?:#\d+|(?:pr|PR)[/#]\d+)$`)
+	prNumberRe = regexp.MustCompile(`^(?:[1-9]\d*|#\d+|(?:pr|PR)[/#]\d+)$`)
 	prURLRe    = regexp.MustCompile(`^https?://[^/\s]+/.+/(?:pull|pulls|merge_requests)/\d+(?:[/?#].*)?$`)
 	shaHexRe   = regexp.MustCompile(`^[0-9a-fA-F]{7,40}$`)
 )

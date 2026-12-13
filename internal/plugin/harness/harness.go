@@ -131,8 +131,13 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 			Timestamp:   time.Now().UnixMilli(),
 			Attachments: append([]llm.FileAttachment(nil), req.FileRefs...),
 		}
-		rec := session.Record{Message: user, Delivery: req.Delivery}
-		if req.Delivery != nil {
+		rec := session.Record{
+			Message:    user,
+			Delivery:   req.Delivery,
+			Origin:     req.Origin,
+			FromPlugin: req.FromPlugin,
+		}
+		if rec.FromPlugin == "" && req.Delivery != nil {
 			rec.FromPlugin = req.Delivery.FromPlugin
 		}
 		seq, err := store.AppendRecord(ctx, req.SessionID, rec)
@@ -159,7 +164,10 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 	awaitWatch := guard.NewAwaitWatch()
 	var nextSyntheticNote string
 	pendingContinue := req.Continue
-	steeredInTurn := false
+	pendingSteering := delivery.SteeringNone
+	if req.InterruptedPrev {
+		pendingSteering = delivery.SteeringInterrupted
+	}
 	retryingStep := false
 	stepEndContinues := 0
 	var overflow compaction.OverflowState
@@ -197,8 +205,8 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		_, isRich := model.(agent.RichModel)
 		prepared := h.prepareStepContext(ctx, req, perm, isRich, history, toolDefs, toolMetas, hooks, promptAppendCtx, now)
 		prepared.Messages = repWatch.ReplaceRepeats(prepared.Messages, repeatExcludedOriginIDs(ctxRec))
-		if steeredInTurn {
-			prepared.Messages = delivery.WithSteeringNote(prepared.Messages, false)
+		if pendingSteering != delivery.SteeringNone {
+			prepared.Messages = delivery.WithSteeringNote(prepared.Messages, pendingSteering)
 		}
 		result.ReplySeq, result.Steps = -1, step+1
 		if step > 0 && !retryingStep && cb.OnStepStart != nil {
@@ -238,7 +246,7 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		}
 		pendingContinue = false
 		nextSyntheticNote = ""
-		steeredInTurn = false
+		pendingSteering = delivery.SteeringNone
 		promptAppendCtx = ""
 		h.coerceReplyToolCalls(&reply)
 		if modelErr == nil && ctx.Err() == nil {
@@ -255,6 +263,11 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		}
 		if reply.Role == "" {
 			reply.Role = llm.RoleAssistant
+		}
+		if ctx.Err() != nil && modelErr == nil {
+			// 因为落盘后下一轮打断说明需要读到前文中断标记，所以先置 StopAborted 再写库。
+			reply.StopReason = llm.StopAborted
+			result.Reply.StopReason = llm.StopAborted
 		}
 		replySeq, err := store.AppendReturningSeq(context.WithoutCancel(ctx), req.SessionID, reply)
 		if err != nil {
@@ -288,7 +301,7 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 			}
 			if cont {
 				if step+1 < maxSteps {
-					h.consumeStepBoundary(ctx, req, cb, false, repWatch, nil, nil, &steeredInTurn, &nextSyntheticNote)
+					h.consumeStepBoundary(ctx, req, cb, false, repWatch, nil, nil, &pendingSteering, &nextSyntheticNote)
 				}
 				continue
 			}
@@ -298,7 +311,7 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 
 		if reply.StopReason != llm.StopToolUse || len(calls) == 0 || k.Registry() == nil {
 			h.recordStepSpend(ctx, req.SessionID, req.ProviderID, req.ModelID, req.Pricing, reply, thinkingMS, 0, 0, 0, stepSpend)
-			if step+1 < maxSteps && h.consumeStepBoundary(ctx, req, cb, true, repWatch, recovery, wfTrack, &steeredInTurn, &nextSyntheticNote) {
+			if step+1 < maxSteps && h.consumeStepBoundary(ctx, req, cb, true, repWatch, recovery, wfTrack, &pendingSteering, &nextSyntheticNote) {
 				continue
 			}
 			if step+1 < maxSteps && k.Registry() != nil && !req.DisableTools {
@@ -374,7 +387,7 @@ func (h *DefaultHarness) RunTurn(ctx context.Context, model agent.Model, req age
 		} else if cont && note != "" {
 			stepNote = joinStepNote(stepNote, note)
 		}
-		if step+1 >= maxSteps || !h.consumeStepBoundary(ctx, req, cb, false, repWatch, nil, wfTrack, &steeredInTurn, &nextSyntheticNote) {
+		if step+1 >= maxSteps || !h.consumeStepBoundary(ctx, req, cb, false, repWatch, nil, wfTrack, &pendingSteering, &nextSyntheticNote) {
 			nextSyntheticNote = stepNote
 		}
 	}

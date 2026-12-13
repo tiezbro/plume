@@ -22,6 +22,7 @@ type Host struct {
 	NotifyPopoutWindows          func()
 	OnMainWindowFocused          func()
 	OpenAboutAndCheckUpdates     func()
+	OpenLooseNewChat             func()
 	OpenSession                  func(sessionID string)
 	QuoteTerminalPaths           func(tab *state.PanelTab, paths []string) string
 	SaveCurrentSessionPanelState func()

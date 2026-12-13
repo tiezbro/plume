@@ -31,9 +31,16 @@ import (
 	"plume/internal/infra/locales"
 )
 
+// turnLaunchMeta 描述出队或打断启动本轮时附加的来源与打断语义，与 Delivery 正交避免误标 Synthetic。
+type turnLaunchMeta struct {
+	origin          string
+	fromPlugin      string
+	interruptedPrev bool
+}
+
 // StartTurn 拍齐主线程不可变快照并在 Runtime.Spawn 中启动单轮 Agent 执行，结果仅经 rt.Dispatch 回流主线程。
 func (t *Controller) StartTurn(view *state.SessionView, text string, images []llm.Content, isContinue bool, model state.ComposerModel, fileRefs ...llm.FileAttachment) {
-	t.startTurnCore(view, text, images, isContinue, model, nil, fileRefs...)
+	t.startTurnCore(view, text, images, isContinue, model, nil, turnLaunchMeta{}, fileRefs...)
 }
 
 // turnLaunchSnapshot 聚合主线程发轮前一次性拍齐的不可变状态快照，供后台协程零竞态执行。
@@ -48,6 +55,7 @@ type turnLaunchSnapshot struct {
 	images              []llm.Content
 	fileRefs            []llm.FileAttachment
 	deliveryMeta        *session.RecordDeliveryMeta
+	launchMeta          turnLaunchMeta
 	isContinue          bool
 	sessionID           string
 	turnModel           agent.Model
@@ -73,6 +81,7 @@ type turnLaunchSnapshot struct {
 	globalProjectSnap   project.GlobalSnapshot
 	parentIDSnap        string
 	isSubsessionSnap    bool
+	isStewardedSnap     bool
 	planModeSnap        bool
 	timeout             time.Duration
 	prepareWorktree     func(ctx context.Context, sessionID, projectID, fallbackCWD string) (string, error)
@@ -86,6 +95,7 @@ func (t *Controller) startTurnCore(
 	isContinue bool,
 	model state.ComposerModel,
 	deliveryMeta *session.RecordDeliveryMeta,
+	launchMeta turnLaunchMeta,
 	fileRefs ...llm.FileAttachment,
 ) {
 	a := t.App
@@ -101,9 +111,9 @@ func (t *Controller) startTurnCore(
 		// 主线程入口即刻抢占取消在途空闲压缩，封死创建后台协程前的竞态窗口。
 		a.RT.Agent.DeliveryBus().CancelIdle(view.Id)
 	}
-	user, reply, displayText, wasFirstTurn := t.appendTurnMessagesOnUI(view, text, images, isContinue, model, deliveryMeta, fileRefs)
+	user, reply, displayText, wasFirstTurn := t.appendTurnMessagesOnUI(view, text, images, isContinue, model, deliveryMeta, launchMeta, fileRefs)
 	ctx := t.armTurnCancelOnUI(view)
-	snap := t.captureTurnLaunchSnapshot(view, user, reply, text, displayText, images, isContinue, wasFirstTurn, model, deliveryMeta, fileRefs)
+	snap := t.captureTurnLaunchSnapshot(view, user, reply, text, displayText, images, isContinue, wasFirstTurn, model, deliveryMeta, launchMeta, fileRefs)
 	snap.UpdateAndNotify = func(fn func()) {
 		snap.rt.Dispatch(func() {
 			fn()
@@ -124,6 +134,7 @@ func (t *Controller) appendTurnMessagesOnUI(
 	isContinue bool,
 	model state.ComposerModel,
 	deliveryMeta *session.RecordDeliveryMeta,
+	launchMeta turnLaunchMeta,
 	fileRefs []llm.FileAttachment,
 ) (user, reply *state.ChatMessage, displayText string, wasFirstTurn bool) {
 	a := t.App
@@ -142,7 +153,9 @@ func (t *Controller) appendTurnMessagesOnUI(
 		user.Images = images
 		user.FileRefs = append([]llm.FileAttachment(nil), fileRefs...)
 		user.Delivery = deliveryMeta
-		if deliveryMeta != nil {
+		user.Origin = launchMeta.origin
+		user.FromPlugin = launchMeta.fromPlugin
+		if user.FromPlugin == "" && deliveryMeta != nil {
 			user.FromPlugin = deliveryMeta.FromPlugin
 		}
 		user.Done = true
@@ -225,6 +238,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 	isContinue, wasFirstTurn bool,
 	model state.ComposerModel,
 	deliveryMeta *session.RecordDeliveryMeta,
+	launchMeta turnLaunchMeta,
 	fileRefs []llm.FileAttachment,
 ) turnLaunchSnapshot {
 	a, rt := t.App, t.App.RT
@@ -243,10 +257,13 @@ func (t *Controller) captureTurnLaunchSnapshot(
 	_, permTightenedSnap, _ := t.EffectivePermissionFor(scopeSnap.CWD)
 	globalProjectSnap := a.GlobalProjectSnapshot()
 	globalProjectSnap.PermissionMode = string(basePermSnap)
-	parentIDSnap, isSubsessionSnap := "", false
+	parentIDSnap, isSubsessionSnap, isStewardedSnap := "", false, a.AgentRuntime.Steward.Active
 	if sessionID != "" {
 		if s, ok := a.FindSession(sessionID); ok {
 			parentIDSnap, isSubsessionSnap = s.ParentID(), s.IsSubsession()
+			if s.Steward != "" {
+				isStewardedSnap = true
+			}
 		}
 	}
 	snap := turnLaunchSnapshot{
@@ -259,6 +276,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 		images:            images,
 		fileRefs:          fileRefs,
 		deliveryMeta:      deliveryMeta,
+		launchMeta:        launchMeta,
 		isContinue:        isContinue,
 		sessionID:         sessionID,
 		turnModel:         t.createTurnModelIfNeeded(model),
@@ -278,6 +296,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 		globalProjectSnap: globalProjectSnap,
 		parentIDSnap:      parentIDSnap,
 		isSubsessionSnap:  isSubsessionSnap,
+		isStewardedSnap:   isStewardedSnap,
 		planModeSnap:      turnhost.IsSessionPlanMode(a, sessionID),
 		timeout:           t.approvalTimeout(),
 		prepareWorktree:   t.PrepareSessionWorktreeBeforeSend,
@@ -394,6 +413,7 @@ func (t *Controller) runTurnInBackground(ctx context.Context, snap turnLaunchSna
 	}
 	promptCfg.ReadOnly = snap.planModeSnap
 	promptCfg.IsSubsession = snap.isSubsessionSnap
+	promptCfg.IsStewarded = snap.isStewardedSnap
 	sessionops.PopulateLineageScratchDirs(snap.rt.Data.ScratchMgr, store, snap.sessionsSnap, &snap.scopeSnap, sessionID, promptCfg.ScratchDir)
 	sessionops.EnsureTurnCauseForStart(snap.rt, sessionID)
 	snap.streamOpts.RetrySource = retrySrc
@@ -470,6 +490,9 @@ func (t *Controller) buildTurnExecutionRequest(
 		Attachments:         snap.images,
 		FileRefs:            snap.fileRefs,
 		Delivery:            snap.deliveryMeta,
+		Origin:              snap.launchMeta.origin,
+		FromPlugin:          snap.launchMeta.fromPlugin,
+		InterruptedPrev:     snap.launchMeta.interruptedPrev,
 		Continue:            snap.isContinue,
 		Options:             snap.streamOpts,
 		Scope:               snap.scopeSnap,
@@ -556,11 +579,12 @@ func (t *Controller) ScheduleIdleCompactionForView(view *state.SessionView) {
 		e := view.ContextEstimate
 		used = e.SystemPrompt + e.Conventions + e.Memory + e.Tools + e.MCPTools + e.Subagents + e.Plugins + e.Skills + e.Messages
 	}
-	if !turnhost.ShouldScheduleIdleCompaction(mdl.ContextTokens, used) {
+	pricing := sidebarsess.ResolveComposerModelPricing(a, t.SidebarSess, mdl)
+	if !turnhost.ShouldScheduleIdleCompaction(mdl.ContextTokens, used, pricing) {
 		return
 	}
 	turnhost.ScheduleIdleCompaction(turnhost.IdleCompactDeps{
 		App: a, View: view, Agent: a.RT.Agent, RunCompact: t.buildCompactFunc(view.Id, mdl),
-		WindowTokens: mdl.ContextTokens, UsedTokens: used, Update: a.RT.DispatchFn(),
+		WindowTokens: mdl.ContextTokens, UsedTokens: used, Pricing: pricing, Update: a.RT.DispatchFn(),
 	})
 }

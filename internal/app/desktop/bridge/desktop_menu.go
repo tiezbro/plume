@@ -11,6 +11,26 @@ import (
 	"plume/internal/infra/locales"
 )
 
+// triggerNewChatAction 统一处理原生菜单与托盘的「新对话」入口，确保清空项目绑定与空白页临时模型。
+func (v *view) triggerNewChatAction() bool {
+	if v.hasBlockingNavModal(true, true) {
+		return false
+	}
+	a, host := v.App, v.host
+	a.CloseSettings()
+	a.Overlays.CmdK.Open = false
+	a.CloseTransientPopovers()
+	a.AgentRuntime.LeaveExtensions()
+	a.LeavePluginRailPage()
+	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainChat, kit.DomainSidebar)
+	if host.OpenLooseNewChat != nil {
+		host.OpenLooseNewChat()
+	} else if host.OpenSession != nil {
+		host.OpenSession("")
+	}
+	return true
+}
+
 func buildApplicationMenu(window *mygo.Window, a *state.App, h *Host, showMain func()) *mygo.Menu {
 	return BuildApplicationMenuFor(locales.In(mygo.App.Locale()), window, a, h, showMain)
 }
@@ -57,19 +77,7 @@ func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.A
 					Accelerator: "CmdOrCtrl+N",
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						window.Update(func() {
-							if v.hasBlockingNavModal(true, true) {
-								showMain()
-								return
-							}
-							a.CloseSettings()
-							a.Overlays.CmdK.Open = false
-							a.CloseTransientPopovers()
-							a.AgentRuntime.LeaveExtensions()
-							a.LeavePluginRailPage()
-							a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainChat, kit.DomainSidebar)
-							if host.OpenSession != nil {
-								host.OpenSession("")
-							}
+							v.triggerNewChatAction()
 							showMain()
 						})
 					},

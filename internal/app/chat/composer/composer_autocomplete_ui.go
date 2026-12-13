@@ -252,16 +252,18 @@ func projectAutocompleteMenuItems(r ui.Reader[theme.Palette], pc paneComposer, a
 			}
 		}
 		out[i] = kit.CommandMenuItem{
-			Key:         pc.scoped("ac-item-" + it.Id),
-			GroupKey:    it.GroupKey,
-			Group:       it.Group,
-			Prefix:      prefix,
-			Name:        name,
-			Title:       it.Title,
-			Description: it.Subtitle,
-			Source:      it.Badge,
-			Icon:        it.Icon,
-			IconColor:   iconColFn,
+			Key:          pc.scoped("ac-item-" + it.Id),
+			GroupKey:     it.GroupKey,
+			Group:        it.Group,
+			Prefix:       prefix,
+			Name:         name,
+			Title:        it.Title,
+			Description:  it.Subtitle,
+			Source:       it.Badge,
+			Icon:         it.Icon,
+			IconColor:    iconColFn,
+			AvatarKey:    it.AvatarKey,
+			RenderAvatar: it.RenderAvatar,
 		}
 	}
 	return out
@@ -274,7 +276,8 @@ func commandMenuItemsEqual(a, b []kit.CommandMenuItem) bool {
 	for i := range a {
 		if a[i].Key != b[i].Key || a[i].Prefix != b[i].Prefix || a[i].Name != b[i].Name ||
 			a[i].Title != b[i].Title || a[i].Description != b[i].Description || a[i].Source != b[i].Source ||
-			a[i].Icon != b[i].Icon {
+			a[i].Icon != b[i].Icon || a[i].AvatarKey != b[i].AvatarKey ||
+			(a[i].RenderAvatar == nil) != (b[i].RenderAvatar == nil) {
 			return false
 		}
 		if (a[i].IconColor == nil) != (b[i].IconColor == nil) {

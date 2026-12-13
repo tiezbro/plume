@@ -193,9 +193,8 @@ func RunBashForeground(ctx context.Context, tc *agent.ToolContext, spec BashExec
 		<-waitCh
 		flushLive()
 		sw.closeLog()
-		text := formatBufferWithHint(outBuf, logPath, "（没有输出）")
 		return agent.ToolOutput{
-			Content: text, IsError: true, Status: "stopped",
+			Content: formatCanceledBashOutput(outBuf, logPath), IsError: true, Status: "stopped",
 			Summary: locales.ToolSummaryStoppedCmd(label), Changes: finishChanges(),
 		}
 
@@ -277,7 +276,10 @@ func FormatBashResult(
 	}
 	if ctxErr != nil {
 		det, _ := json.Marshal(detMap)
-		return agent.ToolOutput{Content: output, IsError: true, Status: "stopped", Summary: locales.ToolSummaryStoppedCmd(label), Details: det, Changes: changeRef}
+		return agent.ToolOutput{
+			Content: formatCanceledBashOutput(outBuf, logPath), IsError: true, Status: "stopped",
+			Summary: locales.ToolSummaryStoppedCmd(label), Details: det, Changes: changeRef,
+		}
 	}
 
 	var exitErr *exec.ExitError
@@ -376,4 +378,17 @@ func (w *bashStreamWriter) closeLog() {
 	if lf != nil {
 		_ = lf.Close()
 	}
+}
+
+// formatCanceledBashOutput 构造命令在完成前被取消的 tool_result 正文，确保模型收到显式取消语义。
+func formatCanceledBashOutput(outBuf *bgjobs.OutputBuffer, logPath string) string {
+	const canceledMsg = "命令在完成前已被取消，结果不可视为执行成功。"
+	if outBuf == nil {
+		return canceledMsg
+	}
+	text := formatBufferWithHint(outBuf, logPath, "")
+	if strings.TrimSpace(text) == "" {
+		return canceledMsg
+	}
+	return strings.TrimRight(text, "\n") + "\n\n[" + canceledMsg + "]"
 }

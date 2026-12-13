@@ -145,3 +145,68 @@ func TestChoiceCardMatchesElectronLayoutAndLifecycle(t *testing.T) {
 	}
 	assertCleanReactive(t, tester)
 }
+
+func TestChoiceCardHiddenUnderStewardAndRestoresOnStop(t *testing.T) {
+	choiceMD := "请选发布方案：\n\n```choices\n" +
+		`{"summary":"已准备好两种发布方案","question":"采用哪种发布方式？","options":[` +
+		`{"label":"蓝绿发布","send":"采用蓝绿发布","recommended":true},` +
+		`{"label":"灰度发布","send":"采用灰度发布"}` +
+		`]}` + "\n```"
+
+	view := &state.SessionView{
+		Id: "sess-steward-choice",
+		Messages: []*state.ChatMessage{
+			{Id: 20, Seq: 1, Mine: false, Text: choiceMD, Done: true},
+		},
+	}
+	app := &state.App{
+		CurrentID: "sess-steward-choice",
+		Sessions:  []session.Summary{{ID: "sess-steward-choice"}},
+		Views:     map[string]*state.SessionView{"sess-steward-choice": view},
+	}
+	host := &Host{
+		SendChoiceCardMessage: func(string, string, string) {},
+		DismissChoiceCard:     func(string, string) {},
+	}
+	pal := kit.PlumePalette(false, s.RGB(51, 156, 255), 0.6)
+
+	tester := ui.NewTester(func() {
+		opts := OptionsForSession(app, host, pal, "", "sess-steward-choice", 20, KindReply)
+		ui.Column().Style(s.Width(760), s.Padding(20)).Children(func() {
+			uimd.View(choiceMD, opts).Key("choice-steward-md")
+		})
+	}, 840, 600)
+	defer tester.Close()
+	tester.Frame()
+	tester.Frame()
+
+	if !tester.HasText("蓝绿发布") || tester.HasText("复制代码") {
+		t.Fatalf("非代管会话应正常渲染交互选择卡，texts=%q", tester.Texts())
+	}
+
+	// 单会话代管开启：隐藏选择卡且不回退暴露 JSON。
+	app.Sessions[0].Steward = "plume.steward-demo"
+	app.Signals.Notify(kit.DomainPlugins)
+	tester.Frame()
+	if tester.HasText("蓝绿发布") || tester.HasText("采用哪种发布方式？") || tester.HasText("复制代码") {
+		t.Fatalf("单会话代管期间应隐藏选择卡，texts=%q", tester.Texts())
+	}
+
+	// 解除单会话代管但开启全局代管：继续保持隐藏。
+	app.Sessions[0].Steward = ""
+	app.AgentRuntime.Steward = state.StewardBannerState{Active: true, PluginID: "plume.steward-demo", DisplayName: "Steward"}
+	app.Signals.Notify(kit.DomainPlugins)
+	tester.Frame()
+	if tester.HasText("蓝绿发布") || tester.HasText("采用哪种发布方式？") {
+		t.Fatalf("全局代管期间应隐藏选择卡，texts=%q", tester.Texts())
+	}
+
+	// 解除全部代管：响应式恢复渲染。
+	app.AgentRuntime.Steward = state.StewardBannerState{}
+	app.Signals.Notify(kit.DomainPlugins)
+	tester.Frame()
+	if !tester.HasText("蓝绿发布") || !tester.HasText("采用哪种发布方式？") {
+		t.Fatalf("解除代管后选择卡应自动恢复渲染，texts=%q", tester.Texts())
+	}
+	assertCleanReactive(t, tester)
+}

@@ -297,6 +297,7 @@ func (a *view) buildChatPaneBanners(cp *pane.ChatPane, readMsgs func() locales.M
 			})
 		})
 	})
+	a.buildMemoryUpdateHintBanner(cp, readMsgs)
 }
 
 type stageSessionKey struct {

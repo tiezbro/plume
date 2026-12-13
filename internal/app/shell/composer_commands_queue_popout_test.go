@@ -234,7 +234,9 @@ func TestComposerQueueOrderStoppedConsecutiveSteerAndResend(t *testing.T) {
 	h.applyUntil("等待全部队列跑完", func() bool { return view.Cancel == nil && len(view.Queue) == 0 && len(om.promptsCopy()) == 5 })
 	gotPrompts := make([]string, 0, len(om.promptsCopy()))
 	for _, p := range om.promptsCopy() {
-		gotPrompts = append(gotPrompts, strings.TrimPrefix(p, delivery.SteerNoteText))
+		trimmed := strings.TrimPrefix(p, delivery.SteerNoteText)
+		trimmed = strings.TrimSuffix(trimmed, delivery.SteerAfterNoteText)
+		gotPrompts = append(gotPrompts, trimmed)
 	}
 	gotJoined := strings.Join(gotPrompts, " -> ")
 	wantPrompts := "停机队列一 -> 插队纠偏一 -> 插队纠偏二 -> 停机队列二 -> 后来普通消息"
@@ -428,8 +430,9 @@ func TestPopoutSessionWindowSlashCommands(t *testing.T) {
 	h.applyUntil("等待独立窗全部轮次收敛", func() bool {
 		return h.app.Views[sB.ID].Cancel == nil && len(h.app.Views[sB.ID].Queue) == 0 && len(om.promptsCopy()) == 3
 	})
-	if got := strings.TrimPrefix(om.promptsCopy()[1], delivery.SteerNoteText); got != "独立窗纠偏：立刻纠偏" {
-		t.Fatalf("步骤边界 steer 应先于普通排队项执行：got=%q", got)
+	gotSteer := strings.TrimSuffix(strings.TrimPrefix(om.promptsCopy()[1], delivery.SteerNoteText), delivery.SteerAfterNoteText)
+	if gotSteer != "独立窗纠偏：立刻纠偏" {
+		t.Fatalf("步骤边界 steer 应先于普通排队项执行：got=%q", gotSteer)
 	}
 	if got := om.promptsCopy()[2]; got != "独立窗纠偏：稍后再说" {
 		t.Fatalf("排队命令应在纠偏后继续执行：got=%q", got)

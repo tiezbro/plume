@@ -100,13 +100,112 @@ func TestWithSteeringNoteDoesNotMutateOriginal(t *testing.T) {
 		{Role: llm.RoleAssistant, Content: []llm.Content{{Type: "text", Text: "working"}}},
 		{Role: llm.RoleUser, Steered: true, Content: []llm.Content{{Type: "text", Text: "pivot now"}}},
 	}
-	next := WithSteeringNote(orig, false)
+	next := WithSteeringNote(orig, SteeringInline)
 	if len(orig[2].Content) != 1 {
 		t.Fatal("WithSteeringNote 不得修改原始消息切片")
 	}
-	if len(next[2].Content) != 2 || !strings.Contains(next[2].Content[0].Text, "steering message") {
-		t.Fatalf("请求副本应带 steering 说明，got=%+v", next[2].Content)
+	if len(next[2].Content) != 3 ||
+		next[2].Content[0].Text != SteerNoteText ||
+		next[2].Content[1].Text != "pivot now" ||
+		next[2].Content[2].Text != SteerAfterNoteText {
+		t.Fatalf("普通插话请求副本应带前后双端 steering 说明，got=%+v", next[2].Content)
 	}
+}
+
+func TestWithSteeringNoteInterruptedContext(t *testing.T) {
+	t.Run("mid-stream aborted reply", func(t *testing.T) {
+		orig := []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "old task"}}},
+			{Role: llm.RoleAssistant, StopReason: llm.StopAborted, Content: []llm.Content{{Type: "text", Text: "half answer"}}},
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "new direction"}}},
+		}
+		next := WithSteeringNote(orig, SteeringInterrupted)
+		if len(orig[1].Content) != 1 || len(orig[2].Content) != 1 {
+			t.Fatal("主动打断说明不得污染原消息切片")
+		}
+		if len(next[1].Content) != 2 || next[1].Content[1].Text != InterruptedPrevReplyNoteText {
+			t.Fatalf("停在半截的前一条助手消息副本应标明中断，got=%+v", next[1].Content)
+		}
+		if len(next[2].Content) != 3 ||
+			next[2].Content[0].Text != InterruptedBeforeNoteText ||
+			next[2].Content[1].Text != "new direction" ||
+			next[2].Content[2].Text != InterruptedAfterNoteText {
+			t.Fatalf("主动打断新消息副本应包含前后说明，got=%+v", next[2].Content)
+		}
+	})
+
+	t.Run("canceled tool batch keeps tool_use order", func(t *testing.T) {
+		orig := []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "run build"}}},
+			{Role: llm.RoleAssistant, StopReason: llm.StopToolUse, Content: []llm.Content{
+				{Type: "text", Text: "running"},
+				{Type: "tool_use", ID: "call_1", Name: "bash"},
+			}},
+			{Role: llm.RoleUser, Content: []llm.Content{
+				{Type: "tool_result", ToolUseID: "call_1", Status: "stopped", IsError: true, Result: "命令在完成前已被取消，结果不可视为执行成功。"},
+			}},
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "stop and answer this"}}},
+		}
+		next := WithSteeringNote(orig, SteeringInterrupted)
+		if len(next[1].Content) != 3 || next[1].Content[1].Text != InterruptedPrevReplyNoteText || next[1].Content[2].Type != "tool_use" {
+			t.Fatalf("含 tool_use 的中断前文应在 tool_use 之前插入中断标记，got=%+v", next[1].Content)
+		}
+		if len(next[3].Content) != 3 || next[3].Content[0].Text != InterruptedBeforeNoteText || next[3].Content[2].Text != InterruptedAfterNoteText {
+			t.Fatalf("工具取消后的主动打断消息应带前后说明，got=%+v", next[3].Content)
+		}
+	})
+
+	t.Run("does not mark earlier completed reply when interrupted before first token", func(t *testing.T) {
+		orig := []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "done turn"}}},
+			{Role: llm.RoleAssistant, StopReason: llm.StopDone, Content: []llm.Content{{Type: "text", Text: "complete"}}},
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "interrupted empty turn"}}},
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "send now"}}},
+		}
+		next := WithSteeringNote(orig, SteeringInterrupted)
+		if len(next[1].Content) != 1 {
+			t.Fatalf("更早已完成的助手消息不应被误加中断标记，got=%+v", next[1].Content)
+		}
+		if len(next[3].Content) != 3 || next[3].Content[0].Text != InterruptedBeforeNoteText {
+			t.Fatalf("最新用户消息仍应带主动打断说明，got=%+v", next[3].Content)
+		}
+	})
+
+	t.Run("does not mark earlier completed tool turn when next step aborted before first token", func(t *testing.T) {
+		orig := []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "check status"}}},
+			{Role: llm.RoleAssistant, StopReason: llm.StopToolUse, Content: []llm.Content{
+				{Type: "text", Text: "checking"},
+				{Type: "tool_use", ID: "call_ok", Name: "bash"},
+			}},
+			{Role: llm.RoleUser, Content: []llm.Content{
+				{Type: "tool_result", ToolUseID: "call_ok", Result: "all clean"},
+			}},
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "switch task"}}},
+		}
+		next := WithSteeringNote(orig, SteeringInterrupted)
+		if len(next[1].Content) != 2 {
+			t.Fatalf("工具已成功完成的上一轮助手消息不应被误标中断，got=%+v", next[1].Content)
+		}
+		if len(next[3].Content) != 3 || next[3].Content[0].Text != InterruptedBeforeNoteText || next[3].Content[2].Text != InterruptedAfterNoteText {
+			t.Fatalf("新用户消息仍应带主动打断前后说明，got=%+v", next[3].Content)
+		}
+	})
+
+	t.Run("marks unpaired tool_use when aborted before tool_result persisted", func(t *testing.T) {
+		orig := []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "run tool"}}},
+			{Role: llm.RoleAssistant, StopReason: llm.StopToolUse, Content: []llm.Content{
+				{Type: "text", Text: "running"},
+				{Type: "tool_use", ID: "call_pending", Name: "bash"},
+			}},
+			{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "cancel and pivot"}}},
+		}
+		next := WithSteeringNote(orig, SteeringInterrupted)
+		if len(next[1].Content) != 3 || next[1].Content[1].Text != InterruptedPrevReplyNoteText || next[1].Content[2].Type != "tool_use" {
+			t.Fatalf("未配对 tool_use 的助手消息应在 tool_use 前插入中断标记，got=%+v", next[1].Content)
+		}
+	})
 }
 
 func TestQueueSliceOpsAndSafeSendNow(t *testing.T) {

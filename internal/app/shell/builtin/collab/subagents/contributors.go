@@ -22,21 +22,38 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+// MentionVersion 返回子智能体定义库版本号，确保形象或角色增删改后 @ 提及补全缓存即时刷新。
+func (p *Plugin) MentionVersion() uint64 {
+	if !p.enabled.Load() {
+		return 0
+	}
+	return p.Registry().Definitions().DefinitionVersion()
+}
+
 // MentionItems 向输入框 @ 提及自动补全贡献所有启用中的子智能体角色（@general / @explore / @review 等）。
 func (p *Plugin) MentionItems(req stateplugins.MentionQuery, m locales.Messages) []stateplugins.MentionItem {
 	if !p.enabled.Load() {
 		return nil
 	}
 	msg, roles, q := bundleFor(m), p.Registry().EnabledRolesFor(req.CWD), strings.ToLower(strings.TrimSpace(req.Query))
+	avatars := p.avatarMapFor(req.CWD)
 	out := make([]stateplugins.MentionItem, 0, len(roles))
 	for i, role := range roles {
 		desc := msg.roleDesc(role)
 		if q != "" && !strings.Contains(strings.ToLower(role.Name), q) && !strings.Contains(strings.ToLower(role.Label), q) && !strings.Contains(strings.ToLower(desc), q) {
 			continue
 		}
+		av := avatarFor(avatars, role.Name)
 		out = append(out, stateplugins.MentionItem{
-			ID: "subagent-" + role.Name, InsertText: "@" + role.Name + " ", Title: "@" + role.Name,
-			Subtitle: desc, Category: msg.MentionCategory, Icon: roleIcon(role.Name), Priority: 10 + i,
+			ID:           "subagent-" + role.Name,
+			InsertText:   "@" + role.Name + " ",
+			Title:        "@" + role.Name,
+			Subtitle:     desc,
+			Category:     msg.MentionCategory,
+			Icon:         roleIcon(role.Name),
+			AvatarKey:    display.FormatAvatar(av),
+			RenderAvatar: func(size float32) { display.AgentAvatar(av, size, display.AvatarMoodIdle) },
+			Priority:     10 + i,
 		})
 	}
 	return out

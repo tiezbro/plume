@@ -42,6 +42,9 @@ func TestParseCommandTargetsFlagsAndErrors(t *testing.T) {
 			target     string
 			wantEffort Effort
 		}{
+			{"123 --comment", "123", EffortHigh},
+			{"1234567 --comment", "1234567", EffortHigh},
+			{"42 --effort=low --comment", "42", EffortLow},
 			{"#128 --comment --effort high", "#128", EffortHigh},
 			{"PR #42 --effort=low --comment", "PR #42", EffortLow},
 			{"https://github.com/org/repo/pull/99 --comment", "https://github.com/org/repo/pull/99", EffortHigh},
@@ -151,16 +154,18 @@ func TestDynamicDelegateDiscoveryAndThreeTierPrompts(t *testing.T) {
 
 	reqMed, _ := ParseCommand("--effort medium", EffortMedium)
 	pMed := BuildReviewPrompt(PromptOptions{Request: reqMed, Tools: metas})
-	if !strings.Contains(pMed, "Dispatch 2 parallel `review` subagents") || !strings.Contains(pMed, "`verify`") {
-		t.Fatalf("medium prompt missing balanced multi-angle + verify guidance:\n%s", pMed)
+	for _, want := range []string{"Dispatch 3 parallel specialized `review` subagents", "consolidated `review` rebuttal", "CONFIRMED", "PLAUSIBLE", "Preserve the subagents' original findings verbatim", "修", "不修", "问人"} {
+		if !strings.Contains(pMed, want) {
+			t.Fatalf("medium prompt missing %q:\n%s", want, pMed)
+		}
 	}
 
-	reqHigh, _ := ParseCommand("#77 --comment", EffortMedium)
-	if reqHigh.Effort != EffortHigh {
-		t.Fatalf("PR review without explicit --effort must default to high, got %q", reqHigh.Effort)
+	reqHigh, _ := ParseCommand("77 --comment", EffortMedium)
+	if reqHigh.TargetKind != TargetPR || reqHigh.Effort != EffortHigh {
+		t.Fatalf("pure numeric PR review without explicit --effort must classify as TargetPR and default to high, got %+v", reqHigh)
 	}
 	pHigh := BuildReviewPrompt(PromptOptions{Request: reqHigh, Tools: metas})
-	for _, want := range []string{"adversarially challenge", "rebut", "CONFIRMED", "PLAUSIBLE", "Comment mode: enabled", "`#77`", "修", "不修", "问人"} {
+	for _, want := range []string{"Dispatch 4 parallel specialized `review` subagents", "independent `review` subagent", "adversarially challenge", "rebut", "CONFIRMED", "PLAUSIBLE", "Preserve the subagents' original findings verbatim", "Comment mode: enabled", "`77`", "修", "不修", "问人"} {
 		if !strings.Contains(pHigh, want) {
 			t.Fatalf("high PR prompt missing %q:\n%s", want, pHigh)
 		}

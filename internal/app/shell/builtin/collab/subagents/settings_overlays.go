@@ -418,7 +418,7 @@ func (p *Plugin) buildRowRemoveButton(readSM func() settingsMsg, snapMemo *ui.Me
 							st.highlightName = ""
 						}
 					}
-					p.bumpUI(kit.DomainSettings, kit.DomainPlugins)
+					p.bumpUI(kit.DomainSettings, kit.DomainPlugins, kit.DomainComposer)
 				}
 			})
 			return
@@ -468,7 +468,7 @@ func (p *Plugin) buildDeleteConfirmDialog(readSM func() settingsMsg, cwd string,
 				st.clearEditorDraft(st.editor.draftKey)
 				st.editor = nil
 			}
-			p.bumpUI(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
+			p.bumpUI(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins, kit.DomainComposer)
 		},
 	})
 }

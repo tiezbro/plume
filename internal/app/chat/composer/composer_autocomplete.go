@@ -18,6 +18,7 @@ import (
 	"plume/internal/core/agent/runtime/mcp"
 	"plume/internal/core/commands"
 	"plume/internal/core/commands/skills"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
@@ -188,12 +189,12 @@ func acSourceLabel(m locales.Messages, sourceKind string) string {
 func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedSig uint64) {
 	sessionsSig, sid := uint64(14695981039346656037), pc.sid()
 	for _, s := range a.Sessions {
-		if !s.Archived && s.ID != sid {
+		if !s.Archived && s.ID != sid && s.SessionKind() == session.SessionKindTop {
 			sessionsSig = kit.FnvMixUint64(kit.FnvMixString(kit.FnvMixString(sessionsSig, s.ID), s.Title), uint64(s.UpdatedAt))
 		}
 	}
 	if reg := a.RT.Ext.Plugins; reg != nil {
-		sessionsSig = kit.FnvMixUint64(sessionsSig, uint64(len(reg.MentionContributors())))
+		sessionsSig = kit.FnvMixUint64(sessionsSig, reg.MentionRevision())
 	}
 	if sv := a.ViewForPane(pc.cp); sv != nil {
 		for p := range sv.TouchedFiles {
@@ -221,14 +222,16 @@ func (a *view) appendPluginMentionItems(pc paneComposer, m locales.Messages, que
 			ic = icons.Sparkles
 		}
 		out = append(out, state.AcItem{
-			Id:       "mention-" + item.ID,
-			GroupKey: "plugin-mention-" + group,
-			Group:    group,
-			Kind:     state.AcKindSkill,
-			Title:    item.Title,
-			Subtitle: item.Subtitle,
-			Insert:   item.InsertText,
-			Icon:     ic,
+			Id:           "mention-" + item.ID,
+			GroupKey:     "plugin-mention-" + group,
+			Group:        group,
+			Kind:         state.AcKindSkill,
+			Title:        item.Title,
+			Subtitle:     item.Subtitle,
+			Insert:       item.InsertText,
+			Icon:         ic,
+			AvatarKey:    item.AvatarKey,
+			RenderAvatar: item.RenderAvatar,
 		})
 	}
 	return out

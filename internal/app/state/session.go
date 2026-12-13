@@ -322,6 +322,18 @@ func (a *App) SyncSessionModelAndEffortOnSwitch() {
 	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
+// ResetDraftModelSelection 清空空白页临时所选模型与思考档位；停留在空白页时立刻按项目/全局默认链重同步。
+func (a *App) ResetDraftModelSelection() {
+	changed := a.Composer.DraftModelID != "" || a.Composer.DraftThinkingEffort != ""
+	a.Composer.DraftModelID = ""
+	a.Composer.DraftThinkingEffort = ""
+	if a.CurrentID == "" {
+		a.SyncSessionModelAndEffortOnSwitch()
+	} else if changed {
+		a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	}
+}
+
 // ResolveSessionModel 解析可执行模型，已绑定的外部引擎不得静默回退到其他供应商。
 func (a *App) ResolveSessionModel(id string) (ComposerModel, error) {
 	idx := a.ModelIndexForSession(id)

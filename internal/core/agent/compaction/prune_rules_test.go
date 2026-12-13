@@ -162,6 +162,35 @@ func TestComputeBudgetWithTiersFloorAt128K(t *testing.T) {
 	}
 }
 
+func TestIdleCompactionBudgetWithPricingTiers(t *testing.T) {
+	base32k := ComputeBudget(32_000)
+	if base32k.IdleTriggerThreshold != 19_200 {
+		t.Fatalf("32k 无分档空闲水位应保持 19200，got=%d", base32k.IdleTriggerThreshold)
+	}
+
+	b200 := ComputeBudgetWithTiers(1_000_000, []llm.PricingTier{
+		{AboveTokens: 200_000, Input: 6, Output: 22.5},
+	})
+	base200k := ComputeBudget(200_000)
+	if b200.IdleTriggerThreshold != base200k.IdleTriggerThreshold || b200.IdleTriggerThreshold >= b200.TriggerThreshold {
+		t.Fatalf("1M+200k 分档空闲水位应按 200k 75%% 收敛且早于自动压缩：idle=%d auto=%d base200kIdle=%d",
+			b200.IdleTriggerThreshold, b200.TriggerThreshold, base200k.IdleTriggerThreshold)
+	}
+	if ShouldIdleCompact(b200.IdleTriggerThreshold-1, b200) {
+		t.Fatal("未达分档空闲水位前不应触发")
+	}
+	if !ShouldIdleCompact(b200.IdleTriggerThreshold, b200) {
+		t.Fatal("跨过分档空闲水位后应触发")
+	}
+
+	b272 := ComputeBudgetWithTiers(1_050_000, []llm.PricingTier{
+		{AboveTokens: 272_000, Input: 5, Output: 20},
+	})
+	if b272.IdleTriggerThreshold != 191_712 || b272.IdleTriggerThreshold >= b272.TriggerThreshold {
+		t.Fatalf("1.05M+272k 分档空闲水位应为 191712 且早于自动压缩：idle=%d auto=%d", b272.IdleTriggerThreshold, b272.TriggerThreshold)
+	}
+}
+
 func TestSummaryPromptSystemSectionsAndL2HeadTail2000Runes(t *testing.T) {
 	// 验证固定 6 节及三条核心规则。
 	for _, want := range []string{

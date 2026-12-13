@@ -194,6 +194,7 @@ func (a *app) wireChatHosts() {
 			sessionops.ForkAtMessageFor(s, paneSID(cp), msg, a.sessions.OpenSession)
 		},
 		OpenHookRunsModal:     bind1(s, turnhost.OpenHookRunsModal),
+		OpenMemoryPreview:     func(path, title string) { turnhost.OpenMemoryFilePreview(s, path, title) },
 		MediaThumbBitmapState: mediaThumb,
 		SubmitInlineEdit: func(cp *state.ChatPane, msg *state.ChatMessage) {
 			sessionops.SubmitInlineEditFor(s, paneSID(cp), msg, reqEditResend, a.turns.TruncateAndRunTurn)
