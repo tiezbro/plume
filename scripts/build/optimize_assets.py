@@ -32,6 +32,11 @@ import sys
 import tempfile
 import zlib
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 ICNS_MAGIC = b"icns"
 
