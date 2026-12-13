@@ -209,8 +209,8 @@ func (p *Plugin) Deactivate(context.Context) error {
 		p.motionLoop = nil
 	}
 
-	if p.app != nil && p.app.Overlays.ActivePluginRailPage == galleryRailPageID {
-		p.app.Overlays.ActivePluginRailPage = ""
+	if p.app != nil && p.app.MainWindow().ActivePluginRailPage == galleryRailPageID {
+		p.app.MainWindow().ActivePluginRailPage = ""
 	}
 	if old != nil && old.host != nil {
 		old.host.RequestRepaint()

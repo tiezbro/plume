@@ -31,8 +31,8 @@ func (a *view) transformReplyText(view *state.SessionView, cp *pane.ChatPane, m 
 			out = nativeui.StripFollowup(out)
 		}
 	}
-	if a.PluginSurfaces != nil {
-		out = a.PluginSurfaces.ApplyReplyTransforms(out)
+	if ps := a.getPluginSurfaces(); ps != nil {
+		out = ps.ApplyReplyTransforms(out)
 	}
 	if !streaming && cp != nil && cp.Child.FilterReplyText != nil {
 		out = cp.Child.FilterReplyText(m.Id, isLastAssistantMsg(view, m.Id), out)
@@ -90,15 +90,15 @@ func (a *view) buildReplySegmentWithHandoffFor(
 			c.Post(func() { onReveal(true) })
 		}
 		if m.Streamed && !m.ReplyRevealedOnce && len(m.Text) >= state.ReplyChunkMinBytes {
-			if vp := a.TranscriptViewportFor(cp, view); vp == nil || transcriptAtEnd(vp) {
+			if vp := a.transcriptViewportFor(cp, view); vp == nil || transcriptAtEnd(vp) {
 				m.ReplyRevealedOnce = true
-				c.Post(func() { a.Signals.Notify(kit.DomainChat) })
+				c.Post(func() { a.signals.Notify(kit.DomainChat) })
 			}
 		}
 		suppressed := cp != nil && cp.Child.FilterReplyText != nil && strings.TrimSpace(cp.Child.FilterReplyText(m.Id, isLastAssistantMsg(view, m.Id), m.Text)) == ""
 		col.Children(func() {
 			if m.Text != "" && !suppressed {
-				msgOpts := chatmd.OptionsForPane(a.App, a.host.Markdown, cp, theme.Peek(), cwd, m.Id, chatmd.KindReply)
+				msgOpts := a.markdownOptionsForPane(cp, theme.Peek(), cwd, m.Id, chatmd.KindReply)
 				markdown.View(a.transformReplyText(view, cp, m, m.Text, false, hideFollowup), msgOpts).Key(paneScopedKey(cp, fmt.Sprintf("md-%d", m.Id)))
 			}
 			ui.DynamicOn(func() replyActionSig { return replyActionSigOf(readMeta()) }, func(ak replyActionSig) {
@@ -113,7 +113,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 	c, pal := ui.Current(), theme.Reader()
 	isReduced := a.reducedReader(pal)
 	m.Streamed = true
-	ss, vp := m.EnsureStream(), a.TranscriptViewportFor(cp, view)
+	ss, vp := m.EnsureStream(), a.transcriptViewportFor(cp, view)
 	var wakeCancel func()
 	var advancePace func(time.Time)
 	needNextFrame := false
@@ -195,7 +195,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 		a.watchDomains(kit.DomainChat)
 		h := kit.FnvMixUint64(kit.FnvMixBool(kit.FnvMixBool(0, m.Done), isReduced()), uint64(len(m.Text)))
 		if cp != nil && cp.Child.FilterReplyText != nil {
-			h = kit.FnvMixUint64(h, a.Signals.Watch(kit.DomainPlugins))
+			h = kit.FnvMixUint64(h, a.signals.Watch(kit.DomainPlugins))
 		}
 		if ss == nil {
 			return h
@@ -203,7 +203,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 		return kit.FnvMixUint64(kit.FnvMixBool(kit.FnvMixString(h, ss.Text.Get()), ss.Done.Get()), ss.Progress.Get())
 	}, func(_, _ uint64) { advancePace(c.Now()) })
 	col.Children(func() {
-		msgOpts := chatmd.OptionsForPane(a.App, a.host.Markdown, cp, pal.Peek(), cwd, m.Id, chatmd.KindReply)
+		msgOpts := a.markdownOptionsForPane(cp, pal.Peek(), cwd, m.Id, chatmd.KindReply)
 		if mdOpts != nil {
 			msgOpts.Reveal = mdOpts.Reveal
 		}
@@ -268,7 +268,7 @@ func (a *view) buildReplySegmentWithHandoffFor(
 					c.Post(func() {
 						if !m.ReplyRevealedOnce && ui.Untrack(readPromote).atEnd && (readFollow == nil || ui.Untrack(readFollow)) {
 							m.ReplyRevealedOnce = true
-							a.Signals.Notify(kit.DomainChat)
+							a.signals.Notify(kit.DomainChat)
 						}
 					})
 				}
@@ -358,7 +358,7 @@ func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatP
 			s.Gap(4),
 			s.Align(s.Center),
 		).OnHover(headHovered.Set).Children(func() {
-			modelID, modelName := a.ResolveMessageModel(cp, view, m)
+			modelID, modelName := a.resolveMessageModel(cp, view, m)
 			kit.DrawModelBrandMark(paneScopedKey(cp, "think-brand-"+stateKey), modelID, modelName, 20, liveMemo, headHovered, ui.Untrack(readRed))
 			hdr := ui.ButtonBase().Key(paneScopedKey(cp, "think-hdr-"+stateKey)).Style(
 				s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(26), s.Padding(0, 8, 0, 2), s.Align(s.Center), s.Cursor(controlCursor), theme.HoverOf(pal),
@@ -379,7 +379,7 @@ func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatP
 						shrinking = max(shrinking, bodyBoxEl.Bounds().H)
 					}
 				}
-				a.HoldTranscriptFor(cp, view, c.Now(), shrinking)
+				a.holdTranscriptFor(cp, view, c.Now(), shrinking)
 				view.SetGroupOpen(stateKey, next)
 				m.ThinkingOpen = next
 				if next && liveMemo.Peek() {
@@ -435,13 +435,13 @@ func (a *view) buildThinkingBlockLiveFor(view *state.SessionView, cp *pane.ChatP
 							ui.Text(func() string { return readMsgs().ChatThinkingOmitted(tailMemo.Get().omitted) }).Style(s.FontSize(12), s.Italic(true), s.TextColor(palFaint(pal)))
 						})
 						ui.Text(func() string { return tailMemo.Get().shown }).Style(
-							s.FontSize(max(float32(12), a.Prefs.FontSizeValue()-1)),
+							s.FontSize(max(float32(12), a.prefs.FontSizeValue()-1)),
 							s.LineHeight(1.5),
 							s.TextColor(palFaint(pal)),
 						).Selectable()
 					})
 				}, func() {
-					markdown.View(m.Thinking, chatmd.OptionsForPane(a.App, a.host.Markdown, cp, pal.Peek(), cwd, m.Id, chatmd.KindThinking)).Key(paneScopedKey(cp, "think-md-"+stateKey))
+					markdown.View(m.Thinking, a.markdownOptionsForPane(cp, pal.Peek(), cwd, m.Id, chatmd.KindThinking)).Key(paneScopedKey(cp, "think-md-"+stateKey))
 				})
 			})
 		})
@@ -479,12 +479,11 @@ func liveThinkingTail(text string, keepRunes, stepRunes int) (tail string, omitt
 	return string(runes[cut:]), cut
 }
 func (a *view) buildRetryRowFor(view *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage) {
-	cards.BuildRetryRowForLive(
-		a.App,
+	a.buildRetryRowForLive(
 		func(k string) string { return paneScopedKey(cp, k) },
 		ui.Untrack(a.reducedReader(theme.Reader())),
 		m,
-		func(now time.Time, shrinking float32) { a.HoldTranscriptFor(cp, view, now, shrinking) },
+		func(now time.Time, shrinking float32) { a.holdTranscriptFor(cp, view, now, shrinking) },
 	)
 }
 
@@ -502,7 +501,7 @@ func (a *view) specialToolGroupSig(cp *pane.ChatPane, sid string, view *state.Se
 		for _, sv := range [5]string{tc.Id, tc.Name, tc.Status, tc.Summary, tc.AnsweredBy} {
 			h = kit.FnvMixString(h, sv)
 		}
-		hasContrib := a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.FindToolCardContributor(a.buildToolCardReqFor(cp, sid, tc, width)) != nil
+		hasContrib := a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.FindToolCardContributor(a.buildToolCardReqFor(cp, sid, tc, width)) != nil
 		h = kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(h, tc.Pending), tc.Done), tc.IsError), hasContrib)
 		h = kit.FnvMixUint64(h, uint64(len(tc.Input))<<32|uint64(len(tc.PartialInput)))
 		h = kit.FnvMixUint64(h, uint64(len(tc.Result))<<32|uint64(len(tc.LiveOutput)))

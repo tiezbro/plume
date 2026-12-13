@@ -282,11 +282,14 @@ fi
 flush_tasks
 
 # 2. Go 编译/依赖/单测限流并行执行（复用 Go 缓存，单次 mygo vet 覆盖全仓与 UI 生命周期）。
+#    日常未改依赖门禁本身时走 --host-only（6 条 go list），三端全量由推送前 make check 与 CI 统一兜底。
 launch_task "mygo-vet" env CGO_ENABLED=0 go tool mygo vet .
 launch_task "mygo-i18n" env CGO_ENABLED=0 go tool mygo i18n check
-launch_task "check-imports" bash scripts/ci/check-imports.sh
 if [ "$imports_gate_touched" -eq 1 ]; then
+	launch_task "check-imports" bash scripts/ci/check-imports.sh
 	launch_task "check-imports-selftest" python3 scripts/ci/lib/test_imports.py
+else
+	launch_task "check-imports" bash scripts/ci/check-imports.sh --host-only
 fi
 
 if [ "$pkg_touched" -eq 1 ]; then

@@ -3,8 +3,13 @@ package providers
 
 import (
 	"context"
+	"net/http"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers"
@@ -32,8 +37,69 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt                  *state.Runtime
+	signals             *kit.UISignals
+	prefs               *state.Preferences
+	settings            *state.SettingsUIState
+	appHost             *state.HostBridgeState
+	magpieFallback      *providers.MagpieFallbackTracker
+	dataDir             *string
+	gateway             *magpie.Gateway
+	gatewayError        *string
+	providers           *[]llm.ProviderConfig
+	chatgptProviders    *[]llm.ProviderConfig
+	pluginProviders     *[]llm.ProviderConfig
+	chatgptAccountLabel *string
+	providerStore       **providers.Store
+	chatgptSource       **providers.ChatGPTSource
+	providerRegistry    func() *providers.Registry
+	providerHTTPClient  func() *http.Client
+	openExternalURL     func() func(string) error
+	models              *[]state.ComposerModel
+	modelIdx            *int
+	modelCatalogGen     *uint64
+	newModel            func() state.ModelFactory
+	newProviderModel    func() func(state.ComposerModel) agent.Model
+	currentSessionCWD   func() string
+	modelIndexByID      func(string) int
+	savePreferences     func()
+	pushToast           func(ui.Toast)
+	drawActionSpinner   func(float32, s.Color)
+	host                *Host
+}
+
+func newView(a *state.App, h *Host) *view {
+	return &view{
+		rt:                  a.RT,
+		signals:             &a.Signals,
+		prefs:               &a.Prefs,
+		settings:            &a.Settings,
+		appHost:             &a.Host,
+		magpieFallback:      &a.MagpieFallback,
+		dataDir:             &a.DataDir,
+		gateway:             &a.Gateway,
+		gatewayError:        &a.GatewayError,
+		providers:           &a.Providers,
+		chatgptProviders:    &a.ChatgptProviders,
+		pluginProviders:     &a.PluginProviders,
+		chatgptAccountLabel: &a.ChatgptAccountLabel,
+		providerStore:       &a.ProviderStore,
+		chatgptSource:       &a.ChatgptSource,
+		providerRegistry:    func() *providers.Registry { return a.ProviderRegistry },
+		providerHTTPClient:  func() *http.Client { return a.ProviderHTTPClient },
+		openExternalURL:     func() func(string) error { return a.OpenExternalURL },
+		models:              &a.Models,
+		modelIdx:            &a.ModelIdx,
+		modelCatalogGen:     &a.ModelCatalogGen,
+		newModel:            func() state.ModelFactory { return a.NewModel },
+		newProviderModel:    func() func(state.ComposerModel) agent.Model { return a.NewProviderModel },
+		currentSessionCWD:   a.CurrentSessionCWD,
+		modelIndexByID:      a.ModelIndexByID,
+		savePreferences:     a.SavePreferences,
+		pushToast:           a.PushToast,
+		drawActionSpinner:   a.DrawActionSpinner,
+		host:                h.orEmpty(),
+	}
 }
 
 func (a *view) notifyPopoutWindows() {
@@ -49,174 +115,174 @@ func (a *view) syncSessionModelAndEffort() {
 }
 
 func AddProvider(a *state.App, h *Host, name, baseURL string, api llm.APIFormat, apiKey string, autoFetch bool) error {
-	return (&view{App: a, host: h.orEmpty()}).addProvider(name, baseURL, api, apiKey, autoFetch)
+	return newView(a, h).addProvider(name, baseURL, api, apiKey, autoFetch)
 }
 
 func AllDisplayProviders(a *state.App) []llm.ProviderConfig {
-	return (&view{App: a}).allDisplayProviders()
+	return newView(a, nil).allDisplayProviders()
 }
 
 func ApplyFetchedModels(a *state.App, h *Host, providerID string, addIDs, removeIDs []string) {
-	(&view{App: a, host: h.orEmpty()}).applyFetchedModels(providerID, addIDs, removeIDs)
+	newView(a, h).applyFetchedModels(providerID, addIDs, removeIDs)
 }
 
 func BootstrapProvidersAndGateway(a *state.App, h *Host) error {
-	return (&view{App: a, host: h.orEmpty()}).bootstrapProvidersAndGateway()
+	return newView(a, h).bootstrapProvidersAndGateway()
 }
 
 // BuildProviderTestButton 渲染供应商连通性测试按钮，并透传 Host 以便 ChatGPT 失效重建后通知独立窗刷新。
 func BuildProviderTestButton(a *state.App, h *Host, providerID string, testing, hasRes bool, res llm.ProviderTestResult, m locales.Messages, beforeTest func()) {
-	(&view{App: a, host: h.orEmpty()}).buildProviderTestButton(providerID, testing, hasRes, res, m, beforeTest)
+	newView(a, h).buildProviderTestButton(providerID, testing, hasRes, res, m, beforeTest)
 }
 
 func BuildProviderTestFeedback(a *state.App, providerID string, testing, hasRes bool, res llm.ProviderTestResult, m locales.Messages) {
-	(&view{App: a}).buildProviderTestFeedback(providerID, testing, hasRes, res, m)
+	newView(a, nil).buildProviderTestFeedback(providerID, testing, hasRes, res, m)
 }
 
 func BuildFetchModelsButton(a *state.App, key string, fetching, disabled bool, m locales.Messages, onClick func()) {
-	(&view{App: a}).buildFetchModelsButton(key, fetching, disabled, m, onClick)
+	newView(a, nil).buildFetchModelsButton(key, fetching, disabled, m, onClick)
 }
 
 // BuildModelTestButton 渲染单模型测速按钮，并透传 Host 以便令牌失效重建模型后通知独立窗刷新。
 func BuildModelTestButton(a *state.App, h *Host, key, providerID, modelID string, isImage, testing bool, m locales.Messages) {
-	(&view{App: a, host: h.orEmpty()}).buildModelTestButton(key, providerID, modelID, isImage, testing, m)
+	newView(a, h).buildModelTestButton(key, providerID, modelID, isImage, testing, m)
 }
 
 func BuildReadOnlyProviderConnectionCard(a *state.App, h *Host, prov llm.ProviderConfig, testing, hasTestRes bool, testRes llm.ProviderTestResult, m locales.Messages) {
-	(&view{App: a, host: h.orEmpty()}).buildReadOnlyProviderConnectionCard(prov, testing, hasTestRes, testRes, m)
+	newView(a, h).buildReadOnlyProviderConnectionCard(prov, testing, hasTestRes, testRes, m)
 }
 
 // CancelProviderTest 在主线程取消指定供应商或单模型的进行中连接探测，并清理测试态标记。
 func CancelProviderTest(a *state.App, h *Host, providerID, targetModelID string) {
-	(&view{App: a, host: h.orEmpty()}).cancelProviderTest(providerID, targetModelID)
+	newView(a, h).cancelProviderTest(providerID, targetModelID)
 }
 
 // ClearProviderTestResult 在连接参数变更、清密钥或删除/断开供应商时取消进行中探测并清理过期结果。
 func ClearProviderTestResult(a *state.App, h *Host, providerID string) {
-	(&view{App: a, host: h.orEmpty()}).clearProviderTestResult(providerID)
+	newView(a, h).clearProviderTestResult(providerID)
 }
 
 func ChatGPTBusy(a *state.App) bool {
-	return (&view{App: a}).chatGPTBusy()
+	return newView(a, nil).chatGPTBusy()
 }
 
 func ChatgptDisplayProviders(a *state.App) []llm.ProviderConfig {
-	return (&view{App: a}).chatgptDisplayProviders()
+	return newView(a, nil).chatgptDisplayProviders()
 }
 
 func ClearProviderAPIKey(a *state.App, h *Host, providerID string) {
-	(&view{App: a, host: h.orEmpty()}).clearProviderAPIKey(providerID)
+	newView(a, h).clearProviderAPIKey(providerID)
 }
 
 func ConfirmProviderImport(a *state.App, h *Host, chosen []llm.ProviderConfig) {
-	(&view{App: a, host: h.orEmpty()}).confirmProviderImport(chosen)
+	newView(a, h).confirmProviderImport(chosen)
 }
 
 func CreateTurnModel(a *state.App, model state.ComposerModel) agent.Model {
-	return (&view{App: a}).createTurnModel(model)
+	return newView(a, nil).createTurnModel(model)
 }
 
 func DeleteProvider(a *state.App, h *Host, id string) {
-	(&view{App: a, host: h.orEmpty()}).deleteProvider(id)
+	newView(a, h).deleteProvider(id)
 }
 
 func DeleteProviderModels(a *state.App, h *Host, providerID string, modelIDs []string) {
-	(&view{App: a, host: h.orEmpty()}).deleteProviderModels(providerID, modelIDs)
+	newView(a, h).deleteProviderModels(providerID, modelIDs)
 }
 
 func DisconnectMagpie(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).disconnectMagpie()
+	newView(a, h).disconnectMagpie()
 }
 
 func EffectiveImageModelID(a *state.App, h *Host) string {
-	return (&view{App: a, host: h.orEmpty()}).effectiveImageModelID()
+	return newView(a, h).effectiveImageModelID()
 }
 
 func EnsureChatGPTSource(a *state.App) *providers.ChatGPTSource {
-	return (&view{App: a}).ensureChatGPTSource()
+	return newView(a, nil).ensureChatGPTSource()
 }
 
 func EnsureProviderStore(a *state.App) *providers.Store {
-	return (&view{App: a}).ensureProviderStore()
+	return newView(a, nil).ensureProviderStore()
 }
 
 func ExportProvidersFile(a *state.App) {
-	(&view{App: a}).exportProvidersFile()
+	newView(a, nil).exportProvidersFile()
 }
 
 func FindDisplayProvider(a *state.App, id string) *llm.ProviderConfig {
-	return (&view{App: a}).findDisplayProvider(id)
+	return newView(a, nil).findDisplayProvider(id)
 }
 
 func HandleTurnProviderFailure(a *state.App, providerID string, err error) {
-	(&view{App: a}).handleTurnProviderFailure(providerID, err)
+	newView(a, nil).handleTurnProviderFailure(providerID, err)
 }
 
 func ImageModels(a *state.App) []state.ComposerModel {
-	return (&view{App: a}).imageModels()
+	return newView(a, nil).imageModels()
 }
 
 func LoadProviders(a *state.App, h *Host) error {
-	return (&view{App: a, host: h.orEmpty()}).loadProviders()
+	return newView(a, h).loadProviders()
 }
 
 func OpenProviderImportPicker(a *state.App) {
-	(&view{App: a}).openProviderImportPicker()
+	newView(a, nil).openProviderImportPicker()
 }
 
 func RebuildModels(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).rebuildModels()
+	newView(a, h).rebuildModels()
 }
 
 func RefreshChatGPTProviders(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).refreshChatGPTProviders()
+	newView(a, h).refreshChatGPTProviders()
 }
 
 func RestorePreMagpieModel(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).restorePreMagpieModel()
+	newView(a, h).restorePreMagpieModel()
 }
 
 func RunProviderFetchModels(a *state.App, providerID string) {
-	(&view{App: a}).runProviderFetchModels(providerID)
+	newView(a, nil).runProviderFetchModels(providerID)
 }
 
 // RunProviderTest 启动指定供应商或单模型的连接探测，并将运行句柄与世代序号登记在共享 Host 中。
 func RunProviderTest(a *state.App, h *Host, providerID, targetModelID string) {
-	(&view{App: a, host: h.orEmpty()}).runProviderTest(providerID, targetModelID)
+	newView(a, h).runProviderTest(providerID, targetModelID)
 }
 
 func SaveProviderModel(a *state.App, h *Host, providerID string, next llm.ProviderModel, origModelID string) string {
-	return (&view{App: a, host: h.orEmpty()}).saveProviderModel(providerID, next, origModelID)
+	return newView(a, h).saveProviderModel(providerID, next, origModelID)
 }
 
 func SelectSettingsProvider(a *state.App, id string) {
-	(&view{App: a}).selectSettingsProvider(id)
+	newView(a, nil).selectSettingsProvider(id)
 }
 
 func SetDefaultModelID(a *state.App, h *Host, fullID string) {
-	(&view{App: a, host: h.orEmpty()}).setDefaultModelID(fullID)
+	newView(a, h).setDefaultModelID(fullID)
 }
 
 func SetImageModelID(a *state.App, id string) {
-	(&view{App: a}).setImageModelID(id)
+	newView(a, nil).setImageModelID(id)
 }
 
 func StartChatGPTOAuth(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).startChatGPTOAuth()
+	newView(a, h).startChatGPTOAuth()
 }
 
 func StartModelCatalogSync(a *state.App, h *Host, ctx context.Context) {
-	(&view{App: a, host: h.orEmpty()}).startModelCatalogSync(ctx)
+	newView(a, h).startModelCatalogSync(ctx)
 }
 
 func ToggleMagpieEnabled(a *state.App, h *Host, enabled bool) {
-	(&view{App: a, host: h.orEmpty()}).toggleMagpieEnabled(enabled)
+	newView(a, h).toggleMagpieEnabled(enabled)
 }
 
 func UpdateModelCatalogNow(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).updateModelCatalogNow()
+	newView(a, h).updateModelCatalogNow()
 }
 
 func UpdateProvider(a *state.App, h *Host, id string, mutate func(*llm.ProviderConfig)) {
-	(&view{App: a, host: h.orEmpty()}).updateProvider(id, mutate)
+	newView(a, h).updateProvider(id, mutate)
 }

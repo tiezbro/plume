@@ -7,8 +7,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	chatmd "plume/internal/app/chat/markdown"
 	"plume/internal/app/state"
@@ -17,8 +19,11 @@ import (
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -52,17 +57,108 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt                       *state.Runtime
+	signals                  *kit.UISignals
+	prefs                    *state.Preferences
+	composer                 *state.ComposerUIState
+	chatSplit                *state.ChatSplitState
+	chatPaneHandle           *ui.Element
+	agentRuntime             *state.AgentRuntimeState
+	hostBridge               *state.HostBridgeState
+	host                     *Host
+	dataDir                  string
+	currentID                func() string
+	models                   func() []state.ComposerModel
+	activeModel              func() (state.ComposerModel, bool)
+	openExternalURLFn        func() func(string) error
+	resolvedCodeFont         func() string
+	reduceMotion             func() bool
+	chatMaxWidth             func() float32
+	savePreferences          func()
+	pushToast                func(ui.Toast)
+	notifyApprovalDesktop    func(sessionID, callID, title, body string)
+	activePane               func() *state.ChatPane
+	isActivePane             func(*state.ChatPane) bool
+	ensurePanes              func()
+	clearCollapsedApprovalID func(string)
+	activeSessionID          func() string
+	sessionCWD               func(string) string
+	findSession              func(string) (session.Summary, bool)
+	projectForSession        func(string) *project.Project
+	isSessionStewardActive   func(string) bool
+	holdTranscript           func(*state.ChatPane, *state.SessionView, time.Time, float32)
+	mainWindow               func() *state.WindowScope
+	currentWindow            func() *state.WindowScope
+	windowForPane            func(*state.ChatPane) *state.WindowScope
+	paneScopeFor             func(*state.ChatPane) *state.PaneScope
+	resolveWebViewTarget     func(*state.ChatPane) (bool, string, func(mygo.WebViewOptions) *mygo.WebView)
+	plumeEditorTheme         func(theme.Palette, s.Color) *editor.Theme
+	replyMarkdownTheme       func(theme.Palette) *markdown.Theme
+	buildDocumentMarkdown    func(key, text, docDir string)
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	if a == nil {
+		return &view{host: host}
+	}
+	return &view{
+		rt:                       a.RT,
+		signals:                  &a.Signals,
+		prefs:                    &a.Prefs,
+		composer:                 &a.Composer,
+		chatSplit:                &a.ChatSplit,
+		chatPaneHandle:           &a.ChatPaneHandle,
+		agentRuntime:             &a.AgentRuntime,
+		hostBridge:               &a.Host,
+		host:                     host,
+		dataDir:                  a.DataDir,
+		currentID:                func() string { return a.CurrentID },
+		models:                   func() []state.ComposerModel { return a.Models },
+		activeModel:              a.ActiveModel,
+		openExternalURLFn:        func() func(string) error { return a.OpenExternalURL },
+		resolvedCodeFont:         a.ResolvedCodeFont,
+		reduceMotion:             a.ReduceMotion,
+		chatMaxWidth:             a.ChatMaxWidth,
+		savePreferences:          a.SavePreferences,
+		pushToast:                a.PushToast,
+		notifyApprovalDesktop:    a.NotifyApprovalDesktop,
+		activePane:               a.ActivePane,
+		isActivePane:             a.IsActivePane,
+		ensurePanes:              func() { _ = a.EnsurePanes() },
+		clearCollapsedApprovalID: a.ClearCollapsedApprovalID,
+		activeSessionID:          a.ActiveSessionID,
+		sessionCWD:               a.SessionCWD,
+		findSession:              a.FindSession,
+		projectForSession:        a.ProjectForSession,
+		isSessionStewardActive:   a.IsSessionStewardActive,
+		holdTranscript:           a.HoldTranscriptFor,
+		mainWindow:               a.MainWindow,
+		currentWindow:            a.CurrentWindow,
+		windowForPane:            a.WindowForPane,
+		paneScopeFor:             a.PaneScopeFor,
+		resolveWebViewTarget: func(cp *state.ChatPane) (bool, string, func(mygo.WebViewOptions) *mygo.WebView) {
+			return state.ResolveSessionWebViewTarget(a, cp)
+		},
+		plumeEditorTheme: func(p theme.Palette, bg s.Color) *editor.Theme {
+			return chatmd.PlumeEditorTheme(a, p, bg)
+		},
+		replyMarkdownTheme: func(p theme.Palette) *markdown.Theme {
+			return chatmd.ReplyMarkdownTheme(a, p)
+		},
+		buildDocumentMarkdown: func(key, text, docDir string) {
+			chatmd.BuildDocumentMarkdown(a, host.Markdown, key, text, docDir)
+		},
+	}
 }
 
 func BuildApprovalBanner(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildApprovalBannerFor(a.ActivePane())
+	newView(a, h).buildApprovalBannerFor(a.ActivePane())
 }
 
 // BuildApprovalBannerFor 为指定 ChatPane 渲染会话隔离的审批/问答横幅与非可见会话提示条。
 func BuildApprovalBannerFor(a *state.App, h *Host, cp *state.ChatPane) {
-	(&view{App: a, host: h.orEmpty()}).buildApprovalBannerFor(cp)
+	newView(a, h).buildApprovalBannerFor(cp)
 }
 func BuildPlanApprovalCard(a *state.App, h *Host, pa *state.PendingApproval, extraCount int) {
 	BuildPlanApprovalCardFor(a, h, a.ActivePane(), pa, extraCount)
@@ -70,28 +166,42 @@ func BuildPlanApprovalCard(a *state.App, h *Host, pa *state.PendingApproval, ext
 
 // BuildPlanApprovalCardFor 在指定 ChatPane 的消息流末尾渲染带焦点门控与分屏宽度自适应的计划审批卡。
 func BuildPlanApprovalCardFor(a *state.App, h *Host, cp *state.ChatPane, pa *state.PendingApproval, extraCount int) {
-	v, readExtra := &view{App: a, host: h.orEmpty()}, func() int { return extraCount }
+	v, readExtra := newView(a, h), func() int { return extraCount }
 	if v.tryBuildPluginRequestCard(cp, pa, "", readExtra, false) {
 		return
 	}
 	v.buildPlanApprovalCardFor(cp, pa, readExtra, true)
 }
 func PendingPlanApprovalForSession(a *state.App, sessionID string) (*state.PendingApproval, int) {
-	return (&view{App: a}).pendingPlanApprovalForSession(sessionID)
+	return newView(a, nil).pendingPlanApprovalForSession(sessionID)
 }
+
+// BuildFullAccessConfirmDialog 在主窗口挂载「开启完全访问」确认弹窗（委托至 BuildFullAccessConfirmDialogFor）。
 func BuildFullAccessConfirmDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildFullAccessConfirmDialog()
+	BuildFullAccessConfirmDialogFor(a, h, a.MainWindow())
 }
+
+// BuildFullAccessConfirmDialogFor 为指定窗口作用域挂载「开启完全访问」确认弹窗。
+func BuildFullAccessConfirmDialogFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildFullAccessConfirmDialogFor(win)
+}
+
+// BuildPermissionMenu 在主窗口当前激活窗格挂载权限模式下拉菜单（委托至 BuildPermissionMenuFor）。
 func BuildPermissionMenu(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildPermissionMenu()
+	BuildPermissionMenuFor(a, h, a.MainWindow(), a.ActivePaneScope())
+}
+
+// BuildPermissionMenuFor 为指定窗口与持久窗格作用域挂载独立权限模式下拉菜单，确保分屏与副窗互不串扰。
+func BuildPermissionMenuFor(a *state.App, h *Host, win *state.WindowScope, ps *state.PaneScope) {
+	newView(a, h).buildPermissionMenuFor(win, ps)
 }
 func BuildPermissionTrigger(a *state.App, h *Host, iconOnly bool) {
-	(&view{App: a, host: h.orEmpty()}).buildPermissionTriggerFor(iconOnly, a.ActivePane())
+	newView(a, h).buildPermissionTriggerFor(iconOnly, a.ActivePane())
 }
 
 // BuildPermissionTriggerFor 为指定 ChatPane 渲染按会话工作区生效的权限模式切换触发器。
 func BuildPermissionTriggerFor(a *state.App, h *Host, iconOnly bool, cp *state.ChatPane) {
-	(&view{App: a, host: h.orEmpty()}).buildPermissionTriggerFor(iconOnly, cp)
+	newView(a, h).buildPermissionTriggerFor(iconOnly, cp)
 }
 func BuildToolGroup(a *state.App, h *Host, sv *state.SessionView, groupKey string, members []state.ToolGroupMember, tailLive bool) {
 	BuildToolGroupFor(a, h, sv, a.ActivePane(), groupKey, members, tailLive)
@@ -100,7 +210,7 @@ func BuildToolGroup(a *state.App, h *Host, sv *state.SessionView, groupKey strin
 // BuildToolGroupFor 为指定 ChatPane 与会话视图渲染工具调用聚合分组。
 func BuildToolGroupFor(a *state.App, h *Host, sv *state.SessionView, cp *state.ChatPane, groupKey string, members []state.ToolGroupMember, tailLive bool) {
 	if len(members) > 0 {
-		(&view{App: a, host: h.orEmpty()}).buildToolGroupReactive(
+		newView(a, h).buildToolGroupReactive(
 			sv, cp, groupKey,
 			func() []state.ToolGroupMember { return members },
 			func() bool { return tailLive },
@@ -110,7 +220,7 @@ func BuildToolGroupFor(a *state.App, h *Host, sv *state.SessionView, cp *state.C
 
 // BuildToolGroupLive 为流式追加成员的工具组挂载 Retained 响应式分组视图，保持入场、换句与行露出动画连续。
 func BuildToolGroupLive(a *state.App, h *Host, sv *state.SessionView, groupKey string, readMembers func() []state.ToolGroupMember, readTailLive func() bool) {
-	(&view{App: a, host: h.orEmpty()}).buildToolGroupReactive(sv, a.ActivePane(), groupKey, readMembers, readTailLive)
+	newView(a, h).buildToolGroupReactive(sv, a.ActivePane(), groupKey, readMembers, readTailLive)
 }
 
 // BuildToolGroupForLive 为指定 ChatPane 挂载 Retained 响应式工具聚合分组视图。
@@ -123,26 +233,26 @@ func BuildToolGroupForLive(
 	readMembers func() []state.ToolGroupMember,
 	readTailLive func() bool,
 ) {
-	(&view{App: a, host: h.orEmpty()}).buildToolGroupReactive(sv, cp, groupKey, readMembers, readTailLive)
+	newView(a, h).buildToolGroupReactive(sv, cp, groupKey, readMembers, readTailLive)
 }
-func CancelApproval(a *state.App, id string) { (&view{App: a}).cancelApproval(id) }
+func CancelApproval(a *state.App, id string) { newView(a, nil).cancelApproval(id) }
 func EnqueueApproval(a *state.App, req agent.ApprovalRequest, respCh chan agent.ApprovalDecision, expiresAt time.Time) {
-	(&view{App: a}).enqueueApproval(req, respCh, expiresAt)
+	newView(a, nil).enqueueApproval(req, respCh, expiresAt)
 }
 func HasPendingApprovalForCall(a *state.App, callID string) bool {
-	return (&view{App: a}).hasPendingApprovalForCall(callID)
+	return newView(a, nil).hasPendingApprovalForCall(callID)
 }
 func HasPendingApprovalForCurrent(a *state.App) bool {
-	return (&view{App: a}).hasPendingApprovalForCurrent()
+	return newView(a, nil).hasPendingApprovalForCurrent()
 }
 func HasPendingApprovalForSession(a *state.App, sessionID string) bool {
-	return (&view{App: a}).hasPendingApprovalForSession(sessionID)
+	return newView(a, nil).hasPendingApprovalForSession(sessionID)
 }
 func RequestPermissionModeChange(a *state.App, h *Host, mode agent.PermissionMode) {
-	(&view{App: a, host: h.orEmpty()}).requestPermissionModeChange(mode)
+	newView(a, h).requestPermissionModeChange(mode)
 }
 func ResolveApproval(a *state.App, id string, dec agent.ApprovalDecision) {
-	(&view{App: a}).resolveApproval(id, dec)
+	newView(a, nil).resolveApproval(id, dec)
 }
 
 // ToolLineExpandField 描述外部插件 ToolLineRule 求值返回的单个展开详情键值字段。
@@ -232,7 +342,7 @@ func (a *view) renderToolMetaKVCard(itemKey string, rows []detailKVRow) {
 				ui.Text(r.label).Style(s.FontSize(12), s.TextColor(faintCol), s.Width(68), s.NoShrink(true))
 				attrs := []s.Attr{s.FontSize(12), s.LineHeight(1.45), s.TextColor(inkCol), s.Grow(1), s.MinWidth(0)}
 				if r.kind == "code" || r.kind == "path" {
-					attrs = append(attrs, s.Font(a.ResolvedCodeFont()))
+					attrs = append(attrs, s.Font(a.resolvedCodeFont()))
 				}
 				ui.Text(r.value).Style(attrs...).Selectable()
 			})
@@ -241,7 +351,7 @@ func (a *view) renderToolMetaKVCard(itemKey string, rows []detailKVRow) {
 }
 
 // isProtectedRequestCard 复用核心权威判定 agent.IsProtectedApproval，拦截提权审批与写入 Plume DataDir 的高敏审批，严禁交由外部 request_card 插件呈现。
-func isProtectedRequestCard(a *state.App, pa *state.PendingApproval) bool {
+func (a *view) isProtectedRequestCard(pa *state.PendingApproval) bool {
 	if pa == nil || pa.Req.IsEscalation {
 		return true
 	}
@@ -249,16 +359,18 @@ func isProtectedRequestCard(a *state.App, pa *state.PendingApproval) bool {
 		return false
 	}
 	var scope workspace.Scope
-	if a != nil {
+	if a != nil && a.sessionCWD != nil {
 		sid := pa.Req.SessionID
-		if sid == "" {
-			sid = a.CurrentID
+		if sid == "" && a.currentID != nil {
+			sid = a.currentID()
 		}
-		scope.CWD = a.SessionCWD(sid)
-		if proj := a.ProjectForSession(sid); proj != nil {
-			scope.ExtraRoots = proj.ExtraFolders()
+		scope.CWD = a.sessionCWD(sid)
+		if a.projectForSession != nil {
+			if proj := a.projectForSession(sid); proj != nil {
+				scope.ExtraRoots = proj.ExtraFolders()
+			}
 		}
-		scope.DataDir = a.DataDir
+		scope.DataDir = a.dataDir
 	}
 	isEsc, isDataDir := agent.IsProtectedApproval(scope, pa.Req)
 	return isEsc || isDataDir
@@ -267,7 +379,7 @@ func isProtectedRequestCard(a *state.App, pa *state.PendingApproval) bool {
 func (a *view) baseRequestCardReq(cp *state.ChatPane, pa *state.PendingApproval) stateplugins.RequestCardReq {
 	sid, paneID, kind := pa.Req.SessionID, "", "approval"
 	if sid == "" {
-		sid = paneSessionID(a.App, cp)
+		sid = a.paneSessionID(cp)
 	}
 	if cp != nil {
 		paneID = cp.ID
@@ -287,16 +399,16 @@ func (a *view) baseRequestCardReq(cp *state.ChatPane, pa *state.PendingApproval)
 }
 
 func (a *view) hasPluginRequestCardMatch(cp *state.ChatPane, pa *state.PendingApproval) bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || isProtectedRequestCard(a.App, pa) {
+	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || a.isProtectedRequestCard(pa) {
 		return false
 	}
-	_ = a.Signals.Watch(kit.DomainPlugins)
-	return a.RT.Ext.Plugins.FindRequestCardContributor(a.baseRequestCardReq(cp, pa)) != nil
+	_ = a.signals.Watch(kit.DomainPlugins)
+	return a.rt.Ext.Plugins.FindRequestCardContributor(a.baseRequestCardReq(cp, pa)) != nil
 }
 
 func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingApproval, srcLabel string, readExtra func() int, hostManagedMotion bool) bool {
 	// 核心审批判定会顺带按应用语言组装风险说明，但结果与语言无关：Untrack 求值，避免构建体内读语言触发整窗重建。
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || ui.Untrack(func() bool { return isProtectedRequestCard(a.App, pa) }) {
+	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || ui.Untrack(func() bool { return a.isProtectedRequestCard(pa) }) {
 		return false
 	}
 	req := a.baseRequestCardReq(cp, pa)
@@ -313,7 +425,7 @@ func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingAp
 			"detail":      pa.Req.Detail,
 			"diffPath":    pa.Req.DiffPath,
 			"subject":     pa.Req.Subject,
-			"allowAlways": pa.Req.AllowAlways && !a.IsSessionStewardActive(pa.Req.SessionID),
+			"allowAlways": pa.Req.AllowAlways && !a.isSessionStewardActive(pa.Req.SessionID),
 		}
 		if len(pa.Req.ToolInput) > 0 && json.Valid(pa.Req.ToolInput) {
 			obj["toolInput"] = pa.Req.ToolInput
@@ -324,8 +436,8 @@ func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingAp
 	req.ExpiresAt = pa.ExpiresAt
 	req.BuildFallback = func() {}
 	req.HostManagedMotion = hostManagedMotion
-	req.Popout, req.WindowID, req.NewWebView = state.ResolveSessionWebViewTarget(a.App, cp)
-	rc := a.RT.Ext.Plugins.FindRequestCardContributor(req)
+	req.Popout, req.WindowID, req.NewWebView = a.resolveWebViewTarget(cp)
+	rc := a.rt.Ext.Plugins.FindRequestCardContributor(req)
 	if rc == nil {
 		return false
 	}
@@ -343,7 +455,7 @@ func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingAp
 	if rendered && !hostManagedMotion {
 		pal := theme.Reader()
 		wrap.Style(theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return theme.MotionAttr(anim.FloatCardTransition(a.ReduceMotion() || cur.Reduced))
+			return theme.MotionAttr(anim.FloatCardTransition(a.reduceMotion() || cur.Reduced))
 		}))
 	} else if !rendered && srcLabel != "" {
 		wrap.Style(s.Height(0), s.Overflow(s.Clip))

@@ -96,8 +96,8 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 	c := ui.Current()
 	pal := theme.Reader()
 	hdrMemo := ui.NewMemo(func() previewHeaderSnap {
-		_ = a.Signals.Watch(kit.DomainPanel)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		_, _, roots := a.workspaceForTab(tab)
 		parentCrumb, baseName := previewHeaderCrumb(st.Path, roots)
 		if baseName == "" {
@@ -146,7 +146,7 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 
 			ui.Show(func() bool { return hdrMemo.Get().canPickTree }, func() {
 				treeOpenReader := func() bool {
-					_ = a.Signals.Watch(kit.DomainOverlays)
+					_ = a.signals.Watch(kit.DomainOverlays)
 					return st.TreePopoverOpen
 				}
 				treeBtn := ui.ButtonBase().Key(fmt.Sprintf("prev-tree-btn-%d", tab.Id)).Style(
@@ -232,7 +232,7 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 				if a.host.WindowSyncer != nil {
 					a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			})
 		})
 
@@ -260,15 +260,15 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 					if a.host.WindowSyncer != nil {
 						a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 					}
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 			})
 		})
 
 		ui.Show(func() bool { return hdrMemo.Get().path != "" }, func() {
 			openTipFn := func() string {
-				_ = a.Signals.Watch(kit.DomainSettings)
-				_ = a.Signals.Watch(kit.DomainEditors)
+				_ = a.signals.Watch(kit.DomainSettings)
+				_ = a.signals.Watch(kit.DomainEditors)
 				return a.previewExternalOpenTooltip(locales.In(c.Locale()), hdrMemo.Get().mode)
 			}
 			action.IconButton(action.IconSpec{
@@ -326,10 +326,10 @@ func (a *view) togglePreviewFileTree(tab *state.PanelTab, st *state.PreviewPanel
 			st.TreeState.TreeGen++
 			st.TreeState.StopSearch()
 		}
-		a.Signals.Notify(kit.DomainOverlays)
+		a.signals.Notify(kit.DomainOverlays)
 		return
 	}
-	a.CloseTransientPopovers()
+	a.currentWindow().CloseTransientPopovers()
 	cwd, extra, roots := a.workspaceForTab(tab)
 	if len(roots) == 0 {
 		return
@@ -341,7 +341,7 @@ func (a *view) togglePreviewFileTree(tab *state.PanelTab, st *state.PreviewPanel
 		a.host.PreparePreviewFileTree(st.TreeState, cwd, extra, st.Path)
 	}
 	st.TreePopoverOpen = true
-	a.Signals.Notify(kit.DomainOverlays)
+	a.signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) buildPreviewFileTreePopover(tab *state.PanelTab, st *state.PreviewPanelState) {
@@ -354,7 +354,7 @@ func (a *view) buildPreviewFileTreePopover(tab *state.PanelTab, st *state.Previe
 		st.TreePopoverOpen = false
 		treeSt.TreeGen++
 		treeSt.StopSearch()
-		a.Signals.Notify(kit.DomainOverlays)
+		a.signals.Notify(kit.DomainOverlays)
 	}
 	overlay.Popover(overlay.PopoverSpec{
 		Key:          fmt.Sprintf("prev-tree-pop-%d", tab.Id),
@@ -375,7 +375,7 @@ func (a *view) buildPreviewFileTreePopover(tab *state.PanelTab, st *state.Previe
 					treeSt.Query = ""
 					querySig.Set("")
 					kit.EnsureScroll(&treeSt.SearchScroll).ScrollTo(0, 0)
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				} else {
 					closeTree()
 				}
@@ -395,12 +395,12 @@ func (a *view) buildPreviewFileTreePopover(tab *state.PanelTab, st *state.Previe
 				OnEscape:    closeTree,
 				OnChange: func(v string) {
 					treeSt.Query = v
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 				OnClear: func() {
 					treeSt.Query = ""
 					kit.EnsureScroll(&treeSt.SearchScroll).ScrollTo(0, 0)
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 			})
 		},
@@ -419,7 +419,7 @@ func (a *view) pickPreviewFileFromTree(tab *state.PanelTab, st *state.PreviewPan
 		return
 	}
 	// 独立弹出窗口内点击下拉树文件时原地切换当前窗口预览，避免把文件切去主窗口。
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.Tab == tab {
 			if filepath.Clean(st.Path) == clean && st.Mode != state.PreviewError {
 				if st.Mode == state.PreviewLoading && !st.Loading {
@@ -427,7 +427,7 @@ func (a *view) pickPreviewFileFromTree(tab *state.PanelTab, st *state.PreviewPan
 				} else if st.Mode != state.PreviewLoading {
 					a.refreshPreviewIfChangedAt(tab.Id, st, 0)
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				return
 			}
 			_, _, roots := a.workspaceForTab(tab)
@@ -441,7 +441,7 @@ func (a *view) pickPreviewFileFromTree(tab *state.PanelTab, st *state.PreviewPan
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			return
 		}
 	}

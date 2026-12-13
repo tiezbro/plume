@@ -39,7 +39,7 @@ func TestAskUserCardActionURLValidRendersAndOpensExternalURL(t *testing.T) {
 			opened = append(opened, raw)
 			return nil
 		},
-		Overlays: state.OverlayUIState{
+		AgentRuntime: state.AgentRuntimeState{
 			Approvals: []*state.PendingApproval{
 				{
 					Kind: statewf.RequestKindQuestion,
@@ -62,7 +62,7 @@ func TestAskUserCardActionURLValidRendersAndOpensExternalURL(t *testing.T) {
 			},
 		},
 	}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 	cp := a.EnsurePanes().Primary
 	cp.SessionID = "s-ask-1"
@@ -116,7 +116,7 @@ func TestAskUserCardActionURLFallbackLabel(t *testing.T) {
 			opened = raw
 			return nil
 		},
-		Overlays: state.OverlayUIState{
+		AgentRuntime: state.AgentRuntimeState{
 			Approvals: []*state.PendingApproval{
 				{
 					Kind: statewf.RequestKindQuestion,
@@ -134,7 +134,7 @@ func TestAskUserCardActionURLFallbackLabel(t *testing.T) {
 			},
 		},
 	}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	p := kit.PlumePalette(true, s.Hex("#3b82f6"), 0)
 	cp := a.EnsurePanes().Primary
 	cp.SessionID = "s-ask-fallback"
@@ -182,7 +182,7 @@ func TestAskUserCardActionURLRejectsUnsafeSchemesAndPayloads(t *testing.T) {
 					called = true
 					return nil
 				},
-				Overlays: state.OverlayUIState{
+				AgentRuntime: state.AgentRuntimeState{
 					Approvals: []*state.PendingApproval{
 						{
 							Kind: statewf.RequestKindQuestion,
@@ -201,7 +201,7 @@ func TestAskUserCardActionURLRejectsUnsafeSchemesAndPayloads(t *testing.T) {
 					},
 				},
 			}
-			v := &view{App: a, host: &Host{}}
+			v := newView(a, &Host{})
 			cp := a.EnsurePanes().Primary
 			cp.SessionID = "s-unsafe"
 
@@ -283,13 +283,14 @@ func TestPlanApprovalCardAndPermissionMenuReactiveLifecycle(t *testing.T) {
 	}
 
 	// 打开权限菜单并尝试切换完全访问，验证弹出确认框。
-	a.Overlays.Popovers.PermOpen = true
-	a.SetAnchorPane(cp)
-	a.Signals.Notify(kit.DomainOverlays)
+	ps := a.PaneScopeFor(cp)
+	ps.PermOpen = true
+	a.MainWindow().SetAnchorPane(cp)
+	ps.SyncPermSignals()
 	tt.Advance(120 * time.Millisecond)
 	RequestPermissionModeChange(a, h, agent.PermissionFull)
 	tt.Advance(120 * time.Millisecond)
-	if !a.Overlays.Confirms.FullAccess {
+	if !a.MainWindow().Confirms.FullAccess {
 		t.Fatal("切换到完全访问模式应打开确认弹窗")
 	}
 	assertCleanReactive(t, tt)

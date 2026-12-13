@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"math"
 	"mime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/plugin/host/capgate"
 	"plume/internal/plugin/runtime/capimpl"
 )
@@ -25,6 +27,10 @@ const (
 	extMaxMediaBytes       = 16 * 1024 * 1024
 	extMaxMediaB64Bytes    = ((extMaxMediaBytes + 2) / 3) * 4
 	extMediaReadChunkBytes = pluginapi.MaxStdioChunkBytes
+	// usageScanPageByteBudget 预留余量给汇总字段、breakdown 与网关归一化包装，确保单页严格低于 MaxPayloadBytes（256 KiB）。
+	usageScanPageByteBudget = 200 * 1024
+	usageScanRecordMaxBytes = pluginapi.MaxPayloadBytes - 4096
+	usageScanHeaderReserve  = 1024
 )
 
 type extGateway struct {
@@ -181,8 +187,20 @@ func (g *extGateway) handleUsageScan(ctx context.Context, req capgate.Request) (
 	in.SessionID = strings.TrimSpace(in.SessionID)
 	in.SinceRFC = strings.TrimSpace(in.SinceRFC)
 	in.UntilRFC = strings.TrimSpace(in.UntilRFC)
+	in.Cursor = strings.TrimSpace(in.Cursor)
 	if in.SessionID != "" && !IsSafeID(in.SessionID) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.scan sessionId")
+	}
+	if in.Limit < 0 {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "usage.scan limit must be non-negative")
+	}
+	if in.Limit == 0 {
+		in.Limit = DefaultUsageScanLimit
+	} else if in.Limit > MaxUsageScanLimit {
+		in.Limit = MaxUsageScanLimit
+	}
+	if in.Cursor != "" && !isSafeUsageCursor(in.Cursor) {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.scan cursor")
 	}
 	if in.SinceUnix < 0 || in.UntilUnix < 0 {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "usage.scan unix timestamp must be non-negative")
@@ -221,8 +239,128 @@ func resolveUsageTimestamp(rfc *string, unixSec *int64) (time.Time, error) {
 	return time.Time{}, nil
 }
 
+// BuildUsageScanResponse 对账本记录按会话过滤并汇总全窗口统计，同时按 (ts ASC, id ASC) 确定性顺序
+// 执行条数上限与 200 KiB 字节预算双重保护的游标分页编码，保证单页响应永不超出 256 KiB 线协议上限。
+func BuildUsageScanResponse(recs []session.SpendRecord, req UsageScanRequest) (json.RawMessage, error) {
+	if req.Limit < 0 {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "usage.scan limit must be non-negative")
+	}
+	limit := req.Limit
+	if limit == 0 {
+		limit = DefaultUsageScanLimit
+	} else if limit > MaxUsageScanLimit {
+		limit = MaxUsageScanLimit
+	}
+
+	var hasCursor bool
+	var cursorTS, cursorID int64
+	if rawCursor := strings.TrimSpace(req.Cursor); rawCursor != "" {
+		var err error
+		cursorTS, cursorID, err = ParseUsageScanCursor(rawCursor)
+		if err != nil {
+			return nil, err
+		}
+		hasCursor = true
+	}
+
+	sessionFilter := strings.TrimSpace(req.SessionID)
+	matched := make([]session.SpendRecord, 0, len(recs))
+	var inTokens, outTokens, cacheRead, cacheWrite int64
+	var totalCost float64
+	for _, r := range recs {
+		if sessionFilter != "" && r.SessionID != sessionFilter {
+			continue
+		}
+		matched = append(matched, r)
+		inTokens += int64(r.Input)
+		outTokens += int64(r.Output)
+		cacheRead += int64(r.CacheRead)
+		cacheWrite += int64(r.CacheWrite)
+		totalCost += finiteFloat64(r.Cost)
+	}
+	if !slices.IsSortedFunc(matched, compareSpendRecordOrder) {
+		slices.SortStableFunc(matched, compareSpendRecordOrder)
+	}
+
+	start := 0
+	if hasCursor {
+		lo, hi := 0, len(matched)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			r := matched[mid]
+			if r.Timestamp > cursorTS || (r.Timestamp == cursorTS && r.ID > cursorID) {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		start = lo
+	}
+
+	var pageRecords []json.RawMessage
+	var lastIncluded session.SpendRecord
+	usedBytes := usageScanHeaderReserve
+	for i := start; i < len(matched) && len(pageRecords) < limit; i++ {
+		recBytes, err := json.Marshal(spendRecordToUsage(matched[i]))
+		if err != nil {
+			return nil, pluginapi.NewError(pluginapi.CodeHandlerError, "failed to encode usage.scan record")
+		}
+		if len(recBytes) > usageScanRecordMaxBytes {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidResult, "usage.scan record exceeds payload limit")
+		}
+		// 因为 capability.request 响应载荷存在 256 KiB 硬上限，超预算时在当前页提前截断并由下一页游标续读。
+		if len(pageRecords) > 0 && usedBytes+len(recBytes)+1 > usageScanPageByteBudget {
+			break
+		}
+		pageRecords = append(pageRecords, json.RawMessage(recBytes))
+		usedBytes += len(recBytes) + 1
+		lastIncluded = matched[i]
+	}
+
+	nextCursor := ""
+	if start+len(pageRecords) < len(matched) {
+		nextCursor = FormatUsageScanCursor(lastIncluded.Timestamp, lastIncluded.ID)
+	}
+
+	totalEntries := int64(len(matched))
+	resp := struct {
+		Entries          int64             `json:"entries"`
+		Requests         int64             `json:"requests"`
+		TotalCost        float64           `json:"totalCost"`
+		InputTokens      int64             `json:"inputTokens"`
+		OutputTokens     int64             `json:"outputTokens"`
+		CacheReadTokens  int64             `json:"cacheReadTokens"`
+		CacheWriteTokens int64             `json:"cacheWriteTokens"`
+		Records          []json.RawMessage `json:"records,omitempty"`
+		NextCursor       string            `json:"nextCursor,omitempty"`
+	}{
+		Entries:          totalEntries,
+		Requests:         totalEntries,
+		TotalCost:        totalCost,
+		InputTokens:      inTokens,
+		OutputTokens:     outTokens,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+		Records:          pageRecords,
+		NextCursor:       nextCursor,
+	}
+	return MarshalJSON(resp)
+}
+
+func isJSONNumber(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
+		return false
+	}
+	var n json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	return dec.Decode(&n) == nil
+}
+
 func normalizeUsageScanResponse(raw json.RawMessage) (json.RawMessage, error) {
-	obj := map[string]any{}
+	// 使用 json.RawMessage 保留原始数值与 records 明细，避免 map[string]any 将大 int64 毫秒时间戳转为科学计数法。
+	obj := map[string]json.RawMessage{}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 {
 		if !json.Valid(trimmed) || trimmed[0] != '{' {
@@ -233,24 +371,38 @@ func normalizeUsageScanResponse(raw json.RawMessage) (json.RawMessage, error) {
 		}
 	}
 	if _, hasReq := obj["requests"]; !hasReq {
-		if ent, hasEnt := obj["entries"]; hasEnt {
+		if ent, hasEnt := obj["entries"]; hasEnt && isJSONNumber(ent) {
 			obj["requests"] = ent
 		}
 	}
 	if _, hasEnt := obj["entries"]; !hasEnt {
-		if reqs, hasReq := obj["requests"]; hasReq {
+		if reqs, hasReq := obj["requests"]; hasReq && isJSONNumber(reqs) {
 			obj["entries"] = reqs
 		}
 	}
+	zero := json.RawMessage("0")
 	for _, k := range []string{"inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "requests", "totalCost", "entries"} {
-		if _, ok := obj[k]; !ok {
-			obj[k] = 0
+		if v, ok := obj[k]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			obj[k] = zero
 		}
 	}
-	if _, ok := obj["breakdown"]; !ok || obj["breakdown"] == nil {
-		obj["breakdown"] = map[string]any{}
+	if v, ok := obj["breakdown"]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		obj["breakdown"] = json.RawMessage("{}")
 	}
-	return MarshalJSON(obj)
+	if v, ok := obj["nextCursor"]; ok {
+		clean := bytes.TrimSpace(v)
+		if bytes.Equal(clean, []byte(`""`)) || bytes.Equal(clean, []byte("null")) {
+			delete(obj, "nextCursor")
+		}
+	}
+	out, err := MarshalJSON(obj)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > pluginapi.MaxPayloadBytes {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidResult, "usage.scan response exceeds 256 KiB payload limit")
+	}
+	return out, nil
 }
 
 func (g *extGateway) handleMediaRW(ctx context.Context, req capgate.Request) (json.RawMessage, error) {

@@ -21,7 +21,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 	if cwd == "" {
 		return nil
 	}
-	entry := a.WorkspaceCacheEntryFor(cwd)
+	entry := a.workspaceCacheEntryFor(cwd)
 	if entry == nil {
 		return nil
 	}
@@ -33,7 +33,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 	}
 	entry.GitFilesLoading = true
 	dir := cwd
-	rt := a.RT
+	rt := a.rt
 	run := func(async bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -42,14 +42,16 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 			files = nil
 		}
 		apply := func() {
-			e := a.WorkspaceCacheEntryFor(dir)
+			e := a.workspaceCacheEntryFor(dir)
 			if e == nil {
 				return
 			}
 			e.GitFiles = files
 			e.GitFilesLoaded = true
 			e.GitFilesLoading = false
-			a.host.NotifyPopoutWindows()
+			if a.host.NotifyPopoutWindows != nil {
+				a.host.NotifyPopoutWindows()
+			}
 		}
 		if async {
 			rt.Dispatch(apply)
@@ -67,7 +69,7 @@ func (a *view) ensureGitFilesIndex(cwd string) []string {
 
 // isMessageQuietForFuzzyFileRef 流式输出期间若距上次新字符到达不足 300ms，则暂缓模糊文件索引查找，停稳 300ms 后自动放行。
 func (a *view) isMessageQuietForFuzzyFileRef(msgID int, now time.Time) bool {
-	return a.isMessageQuietForFuzzyFileRefFor(a.ActiveSessionID(), msgID, now)
+	return a.isMessageQuietForFuzzyFileRefFor(a.activeSessionID(), msgID, now)
 }
 
 func (a *view) isMessageQuietForFuzzyFileRefFor(sessionID string, msgID int, now time.Time) bool {
@@ -77,7 +79,7 @@ func (a *view) isMessageQuietForFuzzyFileRefFor(sessionID string, msgID int, now
 
 // fuzzyFileRefWindow 返回是否允许立即模糊匹配，以及若暂缓还需等待的精确剩余时长。
 func (a *view) fuzzyFileRefWindow(msgID int, now time.Time) (allow bool, wait time.Duration) {
-	return a.fuzzyFileRefWindowFor(a.ActiveSessionID(), msgID, now)
+	return a.fuzzyFileRefWindowFor(a.activeSessionID(), msgID, now)
 }
 
 func (a *view) fuzzyFileRefWindowFor(sessionID string, msgID int, now time.Time) (allow bool, wait time.Duration) {
@@ -130,9 +132,9 @@ func (a *view) resolveAbsoluteLocalFileRef(rawPath string, line, endLine int) st
 	if !ok {
 		return state.WorkspaceFileRef{}
 	}
-	if a.RT != nil && a.RT.HasDispatch() {
+	if a.rt != nil && a.rt.HasDispatch() {
 		var onReady func()
-		if update := a.RT.DispatchFn(); update != nil {
+		if update := a.rt.DispatchFn(); update != nil {
 			var notify func()
 			if a.host != nil {
 				notify = a.host.NotifyPopoutWindows
@@ -145,7 +147,7 @@ func (a *view) resolveAbsoluteLocalFileRef(rawPath string, line, endLine int) st
 				})
 			}
 		}
-		kind, safe, ready := MarkdownWorkspaceIndexes.ProbeExternalLocal(a.DataDir, abs, onReady)
+		kind, safe, ready := MarkdownWorkspaceIndexes.ProbeExternalLocal(a.dataDir, abs, onReady)
 		if !ready || !safe || kind == state.WorkspacePathMissing || (kind == state.WorkspacePathDir && line > 0) {
 			return state.WorkspaceFileRef{}
 		}
@@ -160,7 +162,7 @@ func (a *view) resolveAbsoluteLocalFileRefSync(rawPath string, line, endLine int
 	if !ok {
 		return state.WorkspaceFileRef{}
 	}
-	kind, safe := MarkdownWorkspaceIndexes.ProbeExternalLocalSync(a.DataDir, abs)
+	kind, safe := MarkdownWorkspaceIndexes.ProbeExternalLocalSync(a.dataDir, abs)
 	if !safe || kind == state.WorkspacePathMissing || (kind == state.WorkspacePathDir && line > 0) {
 		return state.WorkspaceFileRef{}
 	}

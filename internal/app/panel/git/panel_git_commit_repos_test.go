@@ -107,7 +107,7 @@ func TestCommitDialogEmptyAutoGenerateWithLanguageChoice(t *testing.T) {
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
-	v := &view{App: a, host: &Host{CreateTurnModel: func(state.ComposerModel) agent.Model { return model }}}
+	v := newView(a, &Host{CreateTurnModel: func(state.ComposerModel) agent.Model { return model }})
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Show(func() bool {
@@ -210,7 +210,7 @@ func TestGitHeaderShowsRepoSwitcherForSiblingSubRepos(t *testing.T) {
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 	tab := &state.PanelTab{Id: 1, Kind: state.PanelGit, Git: st}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))

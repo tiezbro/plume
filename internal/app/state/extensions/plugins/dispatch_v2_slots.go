@@ -278,21 +278,6 @@ func (r *Registry) RailPageSidebarContributorFor(pageID string, m locales.Messag
 	return nil
 }
 
-// SidebarRowStyleContributors 返回全部已启用的侧栏会话行样式贡献者（含内置与外部）。
-func (r *Registry) SidebarRowStyleContributors() []SidebarRowStyleContributor {
-	return collectMergedContributors[SidebarRowStyleContributor](r, false)
-}
-
-// DecorateSidebarRow 按确定性顺序询问已启用的侧栏行样式贡献者，返回首个 Active=true 的装饰方案。
-func (r *Registry) DecorateSidebarRow(req SidebarRowStyleReq, m locales.Messages) SidebarRowDecoration {
-	for _, sc := range r.SidebarRowStyleContributors() {
-		if dec := sc.DecorateSidebarRow(req, m); dec.Active {
-			return dec
-		}
-	}
-	return SidebarRowDecoration{}
-}
-
 // TranscriptStatusContributors 返回全部已启用的对话流上下文尾部状态贡献者（含内置与外部）。
 func (r *Registry) TranscriptStatusContributors() []TranscriptStatusContributor {
 	return collectMergedContributors[TranscriptStatusContributor](r, false)

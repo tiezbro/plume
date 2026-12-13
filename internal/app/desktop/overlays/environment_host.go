@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/desktop/media"
 	envreg "plume/internal/app/desktop/overlays/environment"
 	"plume/internal/app/state"
 	envview "plume/internal/app/state/environment"
@@ -27,11 +26,11 @@ func (a *view) focusMainWindowIf(fromPopout bool) {
 	if !fromPopout {
 		return
 	}
-	if a.RT.HasDispatch() {
-		a.RT.Dispatch(func() {})
+	if a.rt.HasDispatch() {
+		a.rt.Dispatch(func() {})
 	}
-	if a.Host.FocusMainWindow != nil {
-		a.Host.FocusMainWindow()
+	if a.appHost.FocusMainWindow != nil {
+		a.appHost.FocusMainWindow()
 	}
 }
 
@@ -51,7 +50,7 @@ func (a *view) environmentOpenTargets(m locales.Messages) ([]envview.OpenTarget,
 		Label: kit.PreferredEditorRevealLabel(m),
 	})
 
-	if editor, ok := kit.SelectPreferredEditor(eds, a.Prefs.PreferredEditor); ok {
+	if editor, ok := kit.SelectPreferredEditor(eds, a.prefs.PreferredEditor); ok {
 		return targets, editor.ID
 	}
 	return targets, kit.PreferredEditorReveal
@@ -67,7 +66,7 @@ func (a *view) openCWDWithTarget(targetID, cwd string) {
 		return
 	}
 	editors := kit.DetectInstalledEditors()
-	editor, found := kit.SelectPreferredEditor(editors, a.Prefs.PreferredEditor)
+	editor, found := kit.SelectPreferredEditor(editors, a.prefs.PreferredEditor)
 	for _, candidate := range editors {
 		if candidate.ID == targetID {
 			editor, found = candidate, true
@@ -76,19 +75,23 @@ func (a *view) openCWDWithTarget(targetID, cwd string) {
 	}
 	if found {
 		if err := kit.OpenPathInEditor(editor, cwd, 0); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		}
 		return
 	}
-	a.OpenLocalPath(cwd)
+	a.openLocalPath(cwd)
 }
 
 func (a *view) saveEnvironmentCardPrefs(next envview.Prefs) {
 	norm := next.Normalized()
-	a.Prefs.EnvironmentCard = &norm
-	a.SavePreferences()
-	a.NotifyEnvCardChanged()
-	a.Signals.Notify(kit.DomainSettings)
+	a.prefs.EnvironmentCard = &norm
+	a.savePreferences()
+	mainWin := a.mainWindow()
+	mainWin.NotifyEnvCardChanged()
+	if curWin := a.currentWindow(); curWin != nil && curWin != mainWin {
+		curWin.NotifyEnvCardChanged()
+	}
+	a.signals.Notify(kit.DomainSettings)
 }
 
 // populateEnvironmentRefHost 从当前会话消息流按序去重采集文件引用与图片缩略图（零同步磁盘 I/O）并挂接预览/灯箱回调。
@@ -118,7 +121,7 @@ func (a *view) populateEnvironmentRefHost(host *envview.Host, sv *state.SessionV
 		seenImages[key] = struct{}{}
 		var bmp *ui.Bitmap
 		if path != "" {
-			bmp, _ = media.MediaThumbBitmapState(a.App, path, state.MediaThumbSmallMax)
+			bmp, _ = a.mediaThumbBitmapState(path, state.MediaThumbSmallMax)
 		} else {
 			bmp, _ = a.inlineImageBitmapState(data)
 		}
@@ -176,7 +179,7 @@ func (a *view) populateEnvironmentRefHost(host *envview.Host, sv *state.SessionV
 	host.RefFiles = refFiles
 	host.RefImages = refImages
 	host.ApprovedPlans = approvedPlans
-	popoutPaneID := a.WindowPopoutPaneID()
+	popoutPaneID := a.windowPopoutPaneID()
 	fromPopout := popoutPaneID != ""
 	if len(refFiles) > 0 {
 		host.OnOpenFile = func(path string) {
@@ -216,8 +219,8 @@ func (a *view) cachedApprovedPlansForEnv(sv *state.SessionView) []statewf.Approv
 	}
 	sig := sigBuf.String()
 	sid := sv.UiKey()
-	a.AgentRuntime.Workflow.EnsureInit()
-	if cached, ok := a.AgentRuntime.Workflow.ApprovedPlansCache[sid]; ok && cached.Signature == sig {
+	a.agentRuntime.Workflow.EnsureInit()
+	if cached, ok := a.agentRuntime.Workflow.ApprovedPlansCache[sid]; ok && cached.Signature == sig {
 		return cached.Items
 	}
 	var out []statewf.ApprovedPlanEntry
@@ -243,7 +246,7 @@ func (a *view) cachedApprovedPlansForEnv(sv *state.SessionView) []statewf.Approv
 			}
 		}
 	}
-	a.AgentRuntime.Workflow.ApprovedPlansCache[sid] = statewf.ApprovedPlansCacheEntry{
+	a.agentRuntime.Workflow.ApprovedPlansCache[sid] = statewf.ApprovedPlansCacheEntry{
 		Signature: sig,
 		Items:     out,
 	}
@@ -258,25 +261,26 @@ func (a *view) environmentHostFor(
 	envRt *envview.RuntimeState,
 	includeDetails bool,
 ) envview.Host {
+	win := a.currentWindow()
 	if envState == nil {
-		envState = &a.Overlays.EnvCard
+		envState = &win.EnvCard
 	}
 	if envRt == nil {
-		envRt = &a.AgentRuntime.EnvRuntime
+		envRt = &win.EnvRuntime
 	}
-	cwd := a.SessionCWD(sessionID)
-	proj := a.ProjectForSession(sessionID)
+	cwd := a.sessionCWD(sessionID)
+	proj := a.projectForSession(sessionID)
 	host := envview.Host{
 		ContextHost: envview.ContextHost{
 			SessionID:  sessionID,
 			CWD:        cwd,
 			HasProject: proj != nil,
-			Running:    a.IsRunning(sessionID),
-			Reduced:    a.ReduceMotion(),
+			Running:    a.isRunning(sessionID),
+			Reduced:    a.reduceMotion(),
 			Prefs: func() envview.Prefs {
-				_ = a.Signals.Watch(kit.DomainSettings)
-				_ = a.OverlaySignals().EnvCardRev.Get()
-				return a.Prefs.EnvironmentCardPrefs()
+				_ = a.signals.Watch(kit.DomainSettings)
+				_ = win.OverlaySignals().EnvCardRev.Get()
+				return a.prefs.EnvironmentCardPrefs()
 			},
 			OnSavePrefs:     a.saveEnvironmentCardPrefs,
 			Mode:            envview.ResolveCardMode(envState.LastStageWidth),
@@ -290,8 +294,8 @@ func (a *view) environmentHostFor(
 	host.OpenTargets, host.SelectedOpenID = a.environmentOpenTargets(m)
 	host.OnOpenProject = a.openCWDWithTarget
 	host.OnSelectOpenTarget = func(targetID string) {
-		a.Prefs.PreferredEditor = strings.TrimSpace(targetID)
-		a.SavePreferences()
+		a.prefs.PreferredEditor = strings.TrimSpace(targetID)
+		a.savePreferences()
 		if a.host.NotifyPopoutWindows != nil {
 			a.host.NotifyPopoutWindows()
 		}
@@ -312,7 +316,7 @@ func (a *view) loadCachedImportableScripts(projectRoot string, configured []core
 	if root == "" {
 		return nil
 	}
-	cache := &a.AgentRuntime.RepoScriptsCache
+	cache := &a.agentRuntime.RepoScriptsCache
 	fresh := cache.Root == root && !cache.At.IsZero() && time.Since(cache.At) < repoScriptsCacheTTL
 	if !fresh && (!cache.Loading || cache.Root != root) {
 		if cache.Root != root {
@@ -322,24 +326,24 @@ func (a *view) loadCachedImportableScripts(projectRoot string, configured []core
 		}
 		cache.Gen++
 		gen := cache.Gen
-		if !a.RT.HasDispatch() {
+		if !a.rt.HasDispatch() {
 			res := corescripts.LoadRepoScripts(root)
 			cache.Scripts = res.Scripts
 			cache.At = time.Now()
 			cache.Loading = false
 		} else {
 			cache.Loading = true
-			update := a.RT.Dispatch
+			update := a.rt.Dispatch
 			go func() {
 				res := corescripts.LoadRepoScripts(root)
 				update(func() {
-					if a.AgentRuntime.RepoScriptsCache.Gen != gen {
+					if a.agentRuntime.RepoScriptsCache.Gen != gen {
 						return
 					}
-					a.AgentRuntime.RepoScriptsCache.Scripts = res.Scripts
-					a.AgentRuntime.RepoScriptsCache.At = time.Now()
-					a.AgentRuntime.RepoScriptsCache.Loading = false
-					a.NotifyEnvCardChanged()
+					a.agentRuntime.RepoScriptsCache.Scripts = res.Scripts
+					a.agentRuntime.RepoScriptsCache.At = time.Now()
+					a.agentRuntime.RepoScriptsCache.Loading = false
+					a.notifyAllEnvCardsChanged()
 				})
 			}()
 		}

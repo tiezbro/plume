@@ -30,7 +30,7 @@ func TestLightboxKeepsBatchedDomainAndBitmapVersions(t *testing.T) {
 	var c *ui.Context
 	tester := ui.NewTester(func() {
 		c = ui.Current()
-		(&view{App: a, host: &Host{}}).buildImageLightbox()
+		newView(a, nil).buildImageLightbox()
 	}, 1000, 700)
 	t.Cleanup(tester.Close)
 	a.OpenImageLightbox([]state.LightboxImage{{Path: "ready.png", Title: "Loading image"}}, 0)

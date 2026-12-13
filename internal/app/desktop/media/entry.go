@@ -3,56 +3,90 @@ package media
 
 import (
 	"github.com/egoist/mygo/ui"
+
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
+	"plume/internal/core/workspace/project"
 )
 
 type view struct {
-	*state.App
+	rt                   *state.Runtime
+	signals              *kit.UISignals
+	composer             *state.ComposerUIState
+	dataDir              string
+	draft                *state.SessionView
+	views                map[string]*state.SessionView
+	currentSessionCWD    func() string
+	currentProject       func() *project.Project
+	currentView          func() *state.SessionView
+	visitDraftMediaPaths func(func(string))
+	openMarkdownLocal    func(paneID, baseDir, mdText, clickedDest, clickedAlt string)
+}
+
+func newView(a *state.App) *view {
+	if a == nil {
+		return &view{}
+	}
+	return &view{
+		rt:                   a.RT,
+		signals:              &a.Signals,
+		composer:             &a.Composer,
+		dataDir:              a.DataDir,
+		draft:                a.Draft,
+		views:                a.Views,
+		currentSessionCWD:    a.CurrentSessionCWD,
+		currentProject:       func() *project.Project { return a.ProjectForSession(a.CurrentID) },
+		currentView:          a.CurrentView,
+		visitDraftMediaPaths: a.VisitDraftMediaPaths,
+		openMarkdownLocal: func(paneID, baseDir, mdText, clickedDest, clickedAlt string) {
+			OpenMarkdownLocalImageLightbox(a, paneID, baseDir, mdText, clickedDest, clickedAlt)
+		},
+	}
 }
 
 // FinishMediaBitmapLoad 将后台解码完成的媒体位图写回缓存并刷新界面。
 func FinishMediaBitmapLoad(a *state.App, key string, bmp *ui.Bitmap, err error) {
-	(&view{App: a}).finishMediaBitmapLoad(key, bmp, err)
+	newView(a).finishMediaBitmapLoad(key, bmp, err)
 }
 
 func ForgetSessionScratchAsync(a *state.App, ids ...string) {
-	(&view{App: a}).forgetSessionScratchAsync(ids...)
+	newView(a).forgetSessionScratchAsync(ids...)
 }
 
 func GarbageCollectMediaAsync(a *state.App) {
-	(&view{App: a}).garbageCollectMediaAsync()
+	newView(a).garbageCollectMediaAsync()
 }
 
 func LoadFileAttachment(a *state.App, path string) (state.PendingAttachment, error) {
-	return (&view{App: a}).loadFileAttachment(path)
+	return newView(a).loadFileAttachment(path)
 }
 
 func MediaBitmapState(a *state.App, relOrAbs string) (bmp *ui.Bitmap, loading bool) {
-	return (&view{App: a}).mediaBitmapState(relOrAbs)
+	return newView(a).mediaBitmapState(relOrAbs)
 }
 
 func MediaDir(a *state.App) string {
-	return (&view{App: a}).mediaDir()
+	return newView(a).mediaDir()
 }
 
 func MediaThumbBitmapState(a *state.App, relPath string, maxSide int) (bmp *ui.Bitmap, loading bool) {
-	return (&view{App: a}).mediaThumbBitmapState(relPath, maxSide)
+	return newView(a).mediaThumbBitmapState(relPath, maxSide)
 }
 
 // OpenMarkdownImageLightbox 打开目标会话与窗格中点击的回复本地图片灯箱，收集同消息多图支持左右翻阅。
 func OpenMarkdownImageLightbox(a *state.App, sessionID, paneID, cwd string, msgID int, clickedDest, clickedAlt string) {
-	(&view{App: a}).openMarkdownImageLightbox(sessionID, paneID, cwd, msgID, clickedDest, clickedAlt)
+	newView(a).openMarkdownImageLightbox(sessionID, paneID, cwd, msgID, clickedDest, clickedAlt)
 }
 
 func PruneOrphanScratchAsync(a *state.App) {
-	(&view{App: a}).pruneOrphanScratchAsync()
+	newView(a).pruneOrphanScratchAsync()
 }
 
 func SaveImageAttachment(a *state.App, name string, raw []byte, mediaType string) (state.PendingAttachment, error) {
-	return (&view{App: a}).saveImageAttachment(name, raw, mediaType)
+	return newView(a).saveImageAttachment(name, raw, mediaType)
 }
 
 // CopyMediaImageToClipboard 读取 session-media 中的图片并写入系统剪贴板。
 func CopyMediaImageToClipboard(a *state.App, cb ui.Clipboard, relPath string) error {
-	return (&view{App: a}).copyMediaImageToClipboard(cb, relPath)
+	return newView(a).copyMediaImageToClipboard(cb, relPath)
 }

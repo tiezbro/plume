@@ -8,15 +8,12 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/chat/modelmenu"
+	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
-
-	chatrun "plume/internal/app/chat/running"
-	chattools "plume/internal/app/chat/tools"
 )
 
 const (
@@ -118,7 +115,7 @@ func (a *view) measureComposerFitMetricsFor(c *ui.Context, m locales.Messages, p
 		return ComposerFitMetrics{}
 	}
 	measureW := func(str string) float32 { return c.ShapeText(str, s.FontSize(theme.FontControl), 0).Width }
-	permLabel := chattools.PermissionModeLabelFor(m, a.Prefs.ResolvedPermissionMode())
+	permLabel := chattools.PermissionModeLabelFor(m, a.prefs.ResolvedPermissionMode())
 	if a.host.EffectivePermissionLabelFor != nil {
 		permLabel = a.host.EffectivePermissionLabelFor(m, pc.cwd())
 	}
@@ -133,10 +130,10 @@ func (a *view) measureComposerFitMetricsFor(c *ui.Context, m locales.Messages, p
 		ThinkingIconW:       ComposerBarButtonSize,
 	}
 	if hasModel {
-		model, modelLabel := modelmenu.ComposerModelTriggerLabelFor(a.App, a.host.ModelMenu, pc.cp)
+		model, modelLabel := a.composerModelTriggerLabelFor(pc.cp)
 		metrics.ModelNameW = measureW(modelLabel)
 		options := kit.ThinkingOptionsForModel(model.SupportsThinking, model.ThinkingOptions)
-		metrics.ThinkingW = 44 + measureW(options[kit.ThinkingOptionIndex(modelmenu.ThinkingEffortForPane(a.App, a.host.ModelMenu, pc.cp), options)].Label(m))
+		metrics.ThinkingW = 44 + measureW(options[kit.ThinkingOptionIndex(a.thinkingEffortForPane(pc.cp), options)].Label(m))
 	} else {
 		metrics.ConnectMagpieW = 34 + measureW(m.ChatConnectMagpie())
 	}
@@ -240,10 +237,11 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 		mt.InnerW = cardW() - 30 // 内卡片左右各 1px 边框 + 工具栏 Padding(2, 16, 10, 12) 左右共 28px。
 		return ComposerFitSettle(mt)
 	})
+	ps := a.paneScopeFor(pc.cp)
 	ui.Watch(fitMemo.Get, func(level, _ int) {
-		if level >= ComposerFitNoMeter && a.Overlays.Popovers.ContextOpen && (a.Overlays.Popovers.AnchorPaneID == "" || a.Overlays.Popovers.AnchorPaneID == pc.cp.ID) {
-			a.Overlays.Popovers.ContextOpen = false
-			a.Signals.Notify(kit.DomainOverlays)
+		if level >= ComposerFitNoMeter && ps != nil && ps.ContextOpen {
+			ps.ContextOpen = false
+			ps.SyncContextPopoverSignals()
 		}
 	})
 	ui.Row().Key(pc.scoped("composer-bar")).Style(s.Width(s.Fill), s.Padding(2, 16, 10, 12), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(composerBarGap)).Children(func() {
@@ -263,11 +261,11 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 			ui.DynamicOn(modelSlotMemo.Get, func(mk modelSlotKey) {
 				if mk.hasModel && pc.cp.Child.ReadOnlyModelBadge {
 					if pc.sid() != "" {
-						modelmenu.BuildReadOnlyModelBadgeFor(a.App, a.host.ModelMenu, pc.cp, pc.cp.Child.ModelBadgeTip)
+						a.buildReadOnlyModelBadgeFor(pc.cp, pc.cp.Child.ModelBadgeTip)
 					}
 				} else if mk.hasModel && !steer {
-					modelmenu.BuildModelTriggerFor(a.App, a.host.ModelMenu, mk.thinkIconOnly, pc.cp)
-					chatrun.BuildThinkingTriggerFor(a.App, a.host.Running, mk.thinkIconOnly, pc.cp)
+					a.buildModelTriggerFor(mk.thinkIconOnly, pc.cp)
+					a.buildThinkingTriggerFor(mk.thinkIconOnly, pc.cp)
 				} else if !steer {
 					a.buildConnectMagpieButtonFor(pc)
 				}
@@ -277,7 +275,7 @@ func (a *view) buildComposerToolbarFor(pc paneComposer, cardW func() float32, ha
 			if !steer {
 				permMemo := ui.NewMemo(func() bool { return fitMemo.Get() >= ComposerFitNoPermLabel })
 				ui.DynamicOn(permMemo.Get, func(iconOnly bool) {
-					chattools.BuildPermissionTriggerFor(a.App, a.host.Tools, iconOnly, pc.cp)
+					a.buildPermissionTriggerFor(iconOnly, pc.cp)
 				})
 			}
 			ctxRingMemo := ui.NewMemo(func() ctxRingSnap {
@@ -382,7 +380,7 @@ func (a *view) applyComposerDockFlight(outer ui.Element, pc paneComposer, center
 		pc.draft.ComposerFlightActive, pc.draft.ComposerFlightPending = false, false
 		return
 	}
-	c, reduced := ui.Current(), a.ReduceMotion()
+	c, reduced := ui.Current(), a.reduceMotion()
 	if !pc.draft.ComposerFlightActive && pc.compEl != nil && pc.compEl.Valid() {
 		if prev := pc.compEl.Bounds(); prev.H > 0 {
 			pc.draft.ComposerLastCardY, pc.draft.ComposerLastCardH = prev.Y, prev.H

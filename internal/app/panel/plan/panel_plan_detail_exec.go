@@ -59,15 +59,15 @@ func execSnapEqual(a, b execStepSnap) bool {
 }
 
 func (a *view) lookupTodoTimeline(sid string) statewf.TodoTimelineSnap {
-	if a == nil || a.App == nil || sid == "" {
+	if a == nil || a.agentRuntime == nil || sid == "" {
 		return statewf.TodoTimelineSnap{}
 	}
-	if ent, ok := a.AgentRuntime.Workflow.TodoCache[sid]; ok {
+	if ent, ok := a.agentRuntime.Workflow.TodoCache[sid]; ok {
 		return ent.Timeline
 	}
-	if sv := a.Views[sid]; sv != nil {
+	if sv := a.viewFor(sid); sv != nil {
 		if uk := sv.UiKey(); uk != "" && uk != sid {
-			if ent, ok := a.AgentRuntime.Workflow.TodoCache[uk]; ok {
+			if ent, ok := a.agentRuntime.Workflow.TodoCache[uk]; ok {
 				return ent.Timeline
 			}
 		}
@@ -96,8 +96,8 @@ func mergeUniquePlanFiles(groups ...[]string) []string {
 
 func (a *view) readExecStepSnap(sid, stepID string, planRev func() uint64) execStepSnap {
 	_ = planRev()
-	_ = a.Signals.Watch(kit.DomainChat)
-	plans := a.AgentRuntime.Workflow.Plans
+	_ = a.signals.Watch(kit.DomainChat)
+	plans := a.agentRuntime.Workflow.Plans
 	if plans == nil {
 		return execStepSnap{}
 	}
@@ -190,7 +190,7 @@ func (a *view) buildExecStepHeadCard(keyPrefix string, rc planReactiveColors, sn
 				planStatusGlyph(keyPrefix+"-glyph", func() corewf.TodoStatus {
 					sn := snapMemo.Get()
 					return effectiveStepStatus(sn.phase, sn.step.State)
-				}, a.ReduceMotion)
+				}, a.reduceMotion)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(6)).Children(func() {
 				ui.Text(func() string { return snapMemo.Get().step.Title }).Style(
@@ -312,7 +312,7 @@ func (a *view) buildExecNodeDetail(tabID int, sid, stepID string, planRev func()
 		loc := strings.TrimSpace(strings.ToLower(c.Locale()))
 		return loc == "" || strings.HasPrefix(loc, "zh")
 	}
-	plans := a.AgentRuntime.Workflow.Plans
+	plans := a.agentRuntime.Workflow.Plans
 	readSnap := func() execStepSnap { return a.readExecStepSnap(sid, stepID, planRev) }
 
 	initSnap := ui.Untrack(readSnap)
@@ -407,7 +407,7 @@ func (a *view) buildExecNodeDetail(tabID int, sid, stepID string, planRev func()
 					files := ui.Untrack(snapMemo.Get).mergedFiles
 					planSectionHeading(func() string { return msgsFn().PlanNodeFilesHeading() }, fmt.Sprintf("%d", len(files)), nil)
 					ui.Column().Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
-						cwd := a.SessionCWD(sid)
+						cwd := a.sessionCWD(sid)
 						for idx, fp := range files {
 							if idx > 0 {
 								planLineDivider()
@@ -432,7 +432,7 @@ func (a *view) buildExecNodeDetail(tabID int, sid, stepID string, planRev func()
 			planSectionCard(keyPrefix+"-outline-card", func() {
 				ui.DynamicOn(outlineKey.Get, func(_ string) {
 					sn := ui.Untrack(snapMemo.Get)
-					buildPlanAllStepsOutline(keyPrefix+"-outline", rc, sn.outline, sn.step.ID, zhFn, a.ReduceMotion, func(targetID string) {
+					buildPlanAllStepsOutline(keyPrefix+"-outline", rc, sn.outline, sn.step.ID, zhFn, a.reduceMotion, func(targetID string) {
 						if plans != nil && targetID != "" && targetID != sn.step.ID {
 							plans.SelectStep(sid, targetID)
 						}

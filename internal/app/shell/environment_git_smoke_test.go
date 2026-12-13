@@ -124,7 +124,7 @@ func TestEnvironmentGitInitRepoEndToEnd(t *testing.T) {
 		t.Fatalf("点击「初始化 Git」失败: %v", err)
 	}
 	h.applyUntil("等待 git init 与状态刷新完成", func() bool {
-		return !h.app.Overlays.EnvCard.GitWork.Initializing &&
+		return !h.app.MainWindow().EnvCard.GitWork.Initializing &&
 			h.app.Workspace.GitStatusPath == cwd && !h.app.Workspace.GitStatusBusy &&
 			h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.IsRepo
 	})
@@ -180,7 +180,7 @@ func TestEnvironmentGitNoModelFallbackCommitDialog(t *testing.T) {
 	}
 	h.applyUntil("等待回退打开独立提交弹窗", func() bool {
 		return h.app.Workspace.EnvCommitState != nil && h.app.Workspace.EnvCommitState.CommitDialogOpen &&
-			h.app.Overlays.EnvCard.GitWork.ProgressLabel == ""
+			h.app.MainWindow().EnvCard.GitWork.ProgressLabel == ""
 	})
 	h.settle()
 
@@ -251,8 +251,8 @@ func TestEnvironmentGitFakeModelAutoCommit(t *testing.T) {
 		t.Fatalf("点击主按钮「提交」失败: %v", err)
 	}
 	h.applyUntil("等待自动提交完成并展示行内成功反馈", func() bool {
-		return h.app.Overlays.EnvCard.GitWork.ProgressLabel == "" &&
-			h.app.Overlays.EnvCard.GitWork.InlineSuccess == m.EnvGitCommitted() &&
+		return h.app.MainWindow().EnvCard.GitWork.ProgressLabel == "" &&
+			h.app.MainWindow().EnvCard.GitWork.InlineSuccess == m.EnvGitCommitted() &&
 			!h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && len(h.app.Workspace.GitStatus.Changes) == 0
 	})
 	h.settle()
@@ -304,7 +304,7 @@ func TestEnvironmentGitDefaultBranchPushConfirm(t *testing.T) {
 	}
 	h.settle()
 
-	if h.app.Overlays.EnvCard.GitWork.ConfirmDefault == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
+	if h.app.MainWindow().EnvCard.GitWork.ConfirmDefault == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
 		t.Fatalf("默认分支推送应先打开确认弹窗")
 	}
 	if !h.tester.HasText(m.EnvGitDefaultBranchTitle()) || !h.tester.HasText(m.EnvGitDefaultBranchPushBody("main")) {
@@ -316,7 +316,7 @@ func TestEnvironmentGitDefaultBranchPushConfirm(t *testing.T) {
 		t.Fatalf("点击取消失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.EnvCard.GitWork.ConfirmDefault != nil {
+	if h.app.MainWindow().EnvCard.GitWork.ConfirmDefault != nil {
 		t.Fatalf("点击取消后应关闭确认框")
 	}
 	if remoteAfterCancel := runEnvTestGit(t, bareDir, "rev-parse", "refs/heads/main"); remoteAfterCancel != remoteBefore {
@@ -332,8 +332,8 @@ func TestEnvironmentGitDefaultBranchPushConfirm(t *testing.T) {
 		t.Fatalf("点击确认推送失败: %v", err)
 	}
 	h.applyUntil("等待推送完成且领先数归零", func() bool {
-		return h.app.Overlays.EnvCard.GitWork.ProgressLabel == "" &&
-			h.app.Overlays.EnvCard.GitWork.InlineSuccess == m.EnvGitPushed() &&
+		return h.app.MainWindow().EnvCard.GitWork.ProgressLabel == "" &&
+			h.app.MainWindow().EnvCard.GitWork.InlineSuccess == m.EnvGitPushed() &&
 			!h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && h.app.Workspace.GitStatus.Ahead == 0
 	})
 	h.settle()
@@ -368,12 +368,12 @@ func TestEnvironmentGitBranchCreateSyncsComposerChip(t *testing.T) {
 	}
 	h.applyUntil("等待分支列表加载完成", func() bool {
 		_, ok := h.app.Workspace.BranchCache[cwd]
-		return ok && h.app.Overlays.EnvCard.BranchMenu
+		return ok && h.app.MainWindow().EnvCard.BranchMenu
 	})
 	h.settle()
 
 	const newBranch = "feat/env-smoke"
-	h.app.Overlays.EnvCard.SetBranchQuery(newBranch)
+	h.app.MainWindow().EnvCard.SetBranchQuery(newBranch)
 	h.app.Signals.Notify()
 	h.settle()
 

@@ -71,14 +71,15 @@ func TestCmdKMergesPluginEntriesAndExecutesOnClickAndEnter(t *testing.T) {
 
 	tester := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			(&view{App: a, host: h}).buildCmdKOverlay()
+			newView(a, h).buildCmdKOverlay(a.MainWindow())
 		})
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")
 
 	// 1. 打开 Cmd+K 并按插件自定义关键字过滤，点击执行。
-	a.Overlays.CmdK.Open = true
-	a.Overlays.CmdK.Query = "dual-pane"
+	win := a.MainWindow()
+	win.CmdK.Open = true
+	win.CmdK.Query = "dual-pane"
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	tester.Frame()
@@ -92,22 +93,22 @@ func TestCmdKMergesPluginEntriesAndExecutesOnClickAndEnter(t *testing.T) {
 		t.Fatalf("点击插件 Cmd+K 条目失败: %v", err)
 	}
 	tester.Frame()
-	if stub.ran != 1 || a.Overlays.CmdK.Open {
-		t.Fatalf("点击插件 Cmd+K 条目应执行并关闭面板：ran=%d open=%v", stub.ran, a.Overlays.CmdK.Open)
+	if stub.ran != 1 || win.CmdK.Open {
+		t.Fatalf("点击插件 Cmd+K 条目应执行并关闭面板：ran=%d open=%v", stub.ran, win.CmdK.Open)
 	}
 
 	// 2. 再次打开 Cmd+K，通过回车执行聚焦条目。
-	a.Overlays.CmdK.Open = true
-	a.Overlays.CmdK.Query = "splitview"
-	a.Overlays.CmdK.Active = 0
+	win.CmdK.Open = true
+	win.CmdK.Query = "splitview"
+	win.CmdK.Active = 0
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	tester.Frame()
 	tester.Frame()
 	tester.Key(0, ui.KeyEnter)
 	tester.Frame()
-	if stub.ran != 2 || a.Overlays.CmdK.Open {
-		t.Fatalf("回车应执行插件 Cmd+K 条目并关闭面板：ran=%d open=%v", stub.ran, a.Overlays.CmdK.Open)
+	if stub.ran != 2 || win.CmdK.Open {
+		t.Fatalf("回车应执行插件 Cmd+K 条目并关闭面板：ran=%d open=%v", stub.ran, win.CmdK.Open)
 	}
 	assertReactiveClean(t, tester)
 }
@@ -115,7 +116,6 @@ func TestCmdKMergesPluginEntriesAndExecutesOnClickAndEnter(t *testing.T) {
 func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
 	a := &state.App{
 		CurrentID: "s-left",
-		Overlays:  state.OverlayUIState{LastWinW: 1280},
 		Sessions: []session.Summary{
 			{ID: "s-left", Title: "左屏会话", MessageCount: 1},
 			{ID: "s-right", Title: "右屏会话", MessageCount: 1},
@@ -130,6 +130,7 @@ func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
 		},
 	}
 	// 开启内建双屏并将焦点停在左屏 s-left（右屏为非焦点 s-right）。
+	a.MainWindow().LastWinW = 1280
 	ctrl := a.EnsureSplitStage()
 	ctrl.OpenSplit("s-left", "s-right", 1280)
 	ctrl.SelectSession("s-right", "s-left")
@@ -153,7 +154,7 @@ func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
 	}
 
 	// 窄屏退化期间 VisibleStageSessionIDs 自动仅保留当前焦点屏，隐藏的 s-right 恢复显示未读失败提醒。
-	a.Overlays.LastWinW = 700
+	a.MainWindow().LastWinW = 700
 	if got := UnreadNotificationCount(a, h); got != 2 {
 		t.Fatalf("退化隐藏副屏后应恢复提示其未读失败，want=2 got=%d", got)
 	}
@@ -235,7 +236,7 @@ func TestEnvironmentSectionsPluginSlotOrderAndAttention(t *testing.T) {
 			OpenSession: func(string) {},
 		},
 	}
-	a.Overlays.EnvCard.SectionsMenu = false
+	a.MainWindow().EnvCard.SectionsMenu = false
 
 	tester := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -375,11 +376,12 @@ func TestNotificationItemsPluginMergeAndSubsessionRollupToParent(t *testing.T) {
 	}
 
 	// 渲染通知菜单并分别点击插件通知项与归并后的父会话通知项。
-	a.Overlays.Popovers.NotifyOpen = true
+	win := a.MainWindow()
+	win.NotifyOpen = true
 	tester := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			ui.Box().Key("notify-btn").Style(s.Width(28), s.Height(28)).Ref(&a.Overlays.Popovers.NotifyBtnHandle)
-			(&view{App: a, host: h}).buildNotifyMenu()
+			ui.Box().Key("notify-btn").Style(s.Width(28), s.Height(28)).Ref(&win.NotifyBtnHandle)
+			newView(a, h).buildNotifyMenu(win)
 		})
 	}, 640, 480)
 	tester.SetLocale("zh-Hans")
@@ -392,7 +394,7 @@ func TestNotificationItemsPluginMergeAndSubsessionRollupToParent(t *testing.T) {
 		t.Fatalf("带 OnClick 的插件通知项应调用自定义回调：clicked=%d opened=%v", plug.pluginClicked, opened)
 	}
 
-	a.Overlays.Popovers.NotifyOpen = true
+	win.NotifyOpen = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
 	if err := tester.Click("父顶层会话 · " + m.NotifyStatusApproval()); err != nil {

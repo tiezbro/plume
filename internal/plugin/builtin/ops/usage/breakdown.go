@@ -6,22 +6,24 @@ import (
 	"slices"
 	"strings"
 
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
+const unixMillisThreshold int64 = 1_000_000_000_000
+
 // AllMissCauses 按稳定展示顺序枚举全部 8 类缓存未命中原因。
-var AllMissCauses = []session.CacheMissCause{
-	session.MissCauseTools,
-	session.MissCausePrompt,
-	session.MissCauseRewrite,
-	session.MissCauseProvider,
-	session.MissCauseCompaction,
-	session.MissCauseRewind,
-	session.MissCauseModel,
-	session.MissCauseUnknown,
+var AllMissCauses = []CacheMissCause{
+	MissCauseTools,
+	MissCausePrompt,
+	MissCauseRewrite,
+	MissCauseProvider,
+	MissCauseCompaction,
+	MissCauseRewind,
+	MissCauseModel,
+	MissCauseUnknown,
 }
 
-func computeTokenBreakdown(rows []session.SpendRecord) TokenBreakdown {
+func computeTokenBreakdown(rows []pluginsdk.UsageSpendRecord) TokenBreakdown {
 	keys := []string{
 		"system", "instructions", "skills", "tool_defs",
 		"user", "injected", "assistant", "tool_results",
@@ -36,23 +38,25 @@ func computeTokenBreakdown(rows []session.SpendRecord) TokenBreakdown {
 		}
 	}
 	for _, r := range rows {
-		inT := int64(max(0, r.Input))
-		crT := int64(max(0, r.CacheRead))
-		cwT := int64(max(0, r.CacheWrite))
+		inT := int64(max(0, r.InputTokens))
+		crT := int64(max(0, r.CacheReadTokens))
+		cwT := int64(max(0, r.CacheWriteTokens))
 		promptTot += inT + crT + cwT
 		cacheRead += crT
 		cacheWrite += cwT
 		uncachedInput += inT
-		add(0, r.Parts.System)
-		add(1, r.Parts.Instructions)
-		add(2, r.Parts.Skills)
-		add(3, r.Parts.ToolDefs)
-		add(4, r.Parts.User)
-		add(5, r.Parts.Injected)
-		add(6, r.Parts.Assistant)
-		add(7, r.Parts.ToolResults)
-		add(8, r.Parts.OutputThinking)
-		add(9, r.Parts.OutputReply)
+		if r.Parts != nil {
+			add(0, r.Parts.System)
+			add(1, r.Parts.Instructions)
+			add(2, r.Parts.Skills)
+			add(3, r.Parts.ToolDefs)
+			add(4, r.Parts.User)
+			add(5, r.Parts.Injected)
+			add(6, r.Parts.Assistant)
+			add(7, r.Parts.ToolResults)
+			add(8, r.Parts.OutputThinking)
+			add(9, r.Parts.OutputReply)
+		}
 	}
 	var total float64
 	for _, v := range sums {
@@ -86,7 +90,22 @@ func computeTokenBreakdown(rows []session.SpendRecord) TokenBreakdown {
 	}
 }
 
-func computeTimingBreakdown(rows []session.SpendRecord, sessions []session.Summary, fromMs, toMs int64, unfilteredMeta bool) TimingBreakdown {
+func normalizeSessionTimeMS(raw int64) int64 {
+	if raw <= 0 {
+		return 0
+	}
+	// 兼容 pluginsdk.SessionSummary.Updated 既可能传 Unix 秒也可能传宿主毫秒时间戳。
+	if raw < unixMillisThreshold {
+		return raw * 1000
+	}
+	return raw
+}
+
+func isSessionArchived(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "archived")
+}
+
+func computeTimingBreakdown(rows []pluginsdk.UsageSpendRecord, sessions []pluginsdk.SessionSummary, fromMs, toMs int64, unfilteredMeta bool) TimingBreakdown {
 	var tb TimingBreakdown
 	activeSIDs := map[string]bool{}
 	maxTurnsBySID := map[string]int{}
@@ -139,17 +158,14 @@ func computeTimingBreakdown(rows []session.SpendRecord, sessions []session.Summa
 	for _, s := range sessions {
 		matched := activeSIDs[s.ID]
 		if !matched && unfilteredMeta {
-			ts := s.UpdatedAt
-			if ts == 0 {
-				ts = s.CreatedAt
-			}
+			ts := normalizeSessionTimeMS(s.Updated)
 			inRange := (fromMs <= 0 || ts >= fromMs) && (toMs <= 0 || ts <= toMs)
 			matched = inRange && ts > 0
 		}
 		if matched {
 			countedSIDs[s.ID] = true
 			tb.SessionCount++
-			if s.Archived {
+			if isSessionArchived(s.Status) {
 				tb.ArchivedSessions++
 			}
 		}
@@ -181,24 +197,24 @@ func computeTimingBreakdown(rows []session.SpendRecord, sessions []session.Summa
 	return tb
 }
 
-func computeCacheMiss(rows []session.SpendRecord) CacheMissSummary {
+func computeCacheMiss(rows []pluginsdk.UsageSpendRecord) CacheMissSummary {
 	summary := CacheMissSummary{Threshold: CacheMissThreshold}
-	byCause := make(map[session.CacheMissCause]*CacheMissCauseStat, len(AllMissCauses))
+	byCause := make(map[CacheMissCause]*CacheMissCauseStat, len(AllMissCauses))
 	for _, c := range AllMissCauses {
 		byCause[c] = &CacheMissCauseStat{Cause: c}
 	}
 	for _, r := range rows {
-		summary.TotalPrompt += int64(max(0, r.Input) + max(0, r.CacheRead) + max(0, r.CacheWrite))
+		summary.TotalPrompt += int64(max(0, r.InputTokens) + max(0, r.CacheReadTokens) + max(0, r.CacheWriteTokens))
 		if r.MissTokens == nil || *r.MissTokens < CacheMissThreshold {
 			continue
 		}
-		cause := session.MissCauseUnknown
+		cause := MissCauseUnknown
 		if r.MissCause != nil && *r.MissCause != "" {
-			cause = *r.MissCause
+			cause = CacheMissCause(*r.MissCause)
 		}
 		st, ok := byCause[cause]
 		if !ok {
-			st = byCause[session.MissCauseUnknown]
+			st = byCause[MissCauseUnknown]
 		}
 		mt := int64(*r.MissTokens)
 		mc := 0.0

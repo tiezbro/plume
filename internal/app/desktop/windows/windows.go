@@ -26,10 +26,10 @@ func DefaultPopoutWindowFactory(opts mygo.WindowOptions) state.PopoutWindow {
 // hasFocusedPopoutWindow 通过原子态判定当前是否有任一独立会话窗或独立面板窗正处于前台焦点，
 // 跨线程安全，严禁无锁迭代 SessionWindows map 或 PanelWindows slice。
 func (a *view) hasFocusedPopoutWindow() bool {
-	if a == nil || a.App == nil {
+	if a == nil || !a.ready {
 		return false
 	}
-	return a.HasFocusedPopoutAtomic()
+	return a.hasFocusedPopoutAtomic()
 }
 
 // --- 按会话保存与重启恢复面板状态 ---
@@ -39,21 +39,21 @@ const externalPluginPanelPrefix = "ext:"
 // findActivePluginPanel 在已启用的插件面板注册表中按 kind 查找标题、图标与是否允许同种多开。
 func (a *view) findActivePluginPanel(kind string) (title string, icon *ui.SVG, multiple, ok bool) {
 	trimmed := strings.TrimSpace(kind)
-	if a == nil || a.App == nil || trimmed == "" {
+	if a == nil || !a.ready || trimmed == "" {
 		return "", nil, false, false
 	}
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return "", nil, false, false
 	}
 	loc := ""
-	if a.Host.ChosenLocale != nil {
-		loc = strings.TrimSpace(a.Host.ChosenLocale())
+	if a.appHost.ChosenLocale != nil {
+		loc = strings.TrimSpace(a.appHost.ChosenLocale())
 	}
 	if loc == "" {
 		loc = locales.ActiveLocale()
 	}
 	m := locales.In(loc)
-	for _, pc := range a.RT.Ext.Plugins.PanelTabContributors() {
+	for _, pc := range a.rt.Ext.Plugins.PanelTabContributors() {
 		for _, spec := range pc.PanelSpecs(m) {
 			if spec.Kind == trimmed {
 				return strings.TrimSpace(spec.Title), spec.Icon, spec.Multiple, true
@@ -166,7 +166,7 @@ func (a *view) panelStateForSave(open bool, width float32, tabs []*state.PanelTa
 				continue
 			}
 			// 若已挂插件注册表则校验为有效插件面板；未挂注册表（如独立测试夹具）直接放行非废弃动态面板。
-			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+			if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
 				_, _, multiple, ok := a.findActivePluginPanel(kindStr)
 				if !ok {
 					continue
@@ -190,13 +190,13 @@ func (a *view) panelStateForSave(open bool, width float32, tabs []*state.PanelTa
 }
 
 func (a *view) syncCurrentSessionPanelPersistence() {
-	sid := a.CurrentID
-	st := a.EnsureSessionPanel(sid)
-	st.Open = a.Panels.PanelOpen
-	st.Maximized = a.Panels.PanelHeader.Maximized
-	st.Tabs = a.Panels.PanelTabs
-	st.ActiveTabID = a.Panels.ActivePanelTabID
-	saved := a.panelStateForSave(a.Panels.PanelOpen, st.Width, a.Panels.PanelTabs, a.Panels.ActivePanelTabID)
+	sid := a.currentID()
+	st := a.ensureSessionPanel(sid)
+	st.Open = a.panels.PanelOpen
+	st.Maximized = a.panels.PanelHeader.Maximized
+	st.Tabs = a.panels.PanelTabs
+	st.ActiveTabID = a.panels.ActivePanelTabID
+	saved := a.panelStateForSave(a.panels.PanelOpen, st.Width, a.panels.PanelTabs, a.panels.ActivePanelTabID)
 	// 冷启动外部插件尚未注册完成前，保留暂存的 ext: 插件标签，防止中间保存将其从磁盘抹除。
 	for _, deferred := range st.DeferredTabs {
 		if !hasSavedTabKind(saved.Tabs, deferred.Kind) {
@@ -206,15 +206,15 @@ func (a *view) syncCurrentSessionPanelPersistence() {
 	if len(st.DeferredTabs) > 0 && st.DeferredOpen {
 		saved.Open = true
 	}
-	if a.Prefs.PanelSessions == nil {
-		a.Prefs.PanelSessions = map[string]state.SavedPanelState{}
+	if a.prefs.PanelSessions == nil {
+		a.prefs.PanelSessions = map[string]state.SavedPanelState{}
 	}
 	if !saved.Open && len(saved.Tabs) == 0 && saved.Width <= 0 {
-		delete(a.Prefs.PanelSessions, sid)
+		delete(a.prefs.PanelSessions, sid)
 	} else {
-		a.Prefs.PanelSessions[sid] = saved
+		a.prefs.PanelSessions[sid] = saved
 	}
-	a.SavePreferences()
+	a.savePreferences()
 }
 
 func (a *view) saveCurrentSessionPanelState() {
@@ -228,7 +228,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			a.host.SyncStageGeometry()
 		}
 	}()
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if tab != nil && tab.Preview != nil {
 			tab.Preview.ImgView.Dragging = false
 			tab.Preview.ImgView.Gliding = false
@@ -240,26 +240,26 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			}
 		}
 	}
-	a.ClosePanelAddMenu()
+	a.closePanelAddMenu()
 	if a.host.ResetPanelHeaderTransient != nil {
 		a.host.ResetPanelHeaderTransient()
 	}
-	if a.Panels.SessionPanels != nil {
-		if live, ok := a.Panels.SessionPanels[sessionID]; ok && live != nil {
-			a.Panels.PanelOpen = live.Open
-			a.Panels.PanelHeader.Maximized = live.Maximized && live.Open
-			a.Panels.PanelTabs = live.Tabs
-			a.Panels.ActivePanelTabID = live.ActiveTabID
+	if a.panels.SessionPanels != nil {
+		if live, ok := a.panels.SessionPanels[sessionID]; ok && live != nil {
+			a.panels.PanelOpen = live.Open
+			a.panels.PanelHeader.Maximized = live.Maximized && live.Open
+			a.panels.PanelTabs = live.Tabs
+			a.panels.ActivePanelTabID = live.ActiveTabID
 			return
 		}
 	}
 
-	a.Panels.PanelOpen = false
-	a.Panels.PanelHeader.Maximized = false
-	a.Panels.PanelTabs = nil
-	a.Panels.ActivePanelTabID = 0
+	a.panels.PanelOpen = false
+	a.panels.PanelHeader.Maximized = false
+	a.panels.PanelTabs = nil
+	a.panels.ActivePanelTabID = 0
 
-	saved, ok := a.Prefs.PanelSessions[sessionID]
+	saved, ok := a.prefs.PanelSessions[sessionID]
 	if !ok {
 		return
 	}
@@ -268,9 +268,9 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 	var deferred []state.SavedPanelTab
 	var deferredActive string
 	var activeID int
-	cwd := a.CurrentSessionCWD()
+	cwd := a.currentSessionCWD()
 	var extra []string
-	if proj := a.CurrentProject(); proj != nil {
+	if proj := a.currentProject(); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 
@@ -282,9 +282,9 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if dir == "" {
 				dir = cwd
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			fst := &state.FilesPanelState{}
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelFiles, Files: fst}
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelFiles, Files: fst}
 			if dir != "" && a.host.Panels != nil {
 				a.host.Panels.RebindFilesPanel(fst, dir, extra, true)
 			}
@@ -295,7 +295,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if _, err := os.Stat(st.FilePath); err != nil {
 				continue
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			wrapVal := true
 			if st.Wrap != nil {
 				wrapVal = *st.Wrap
@@ -312,7 +312,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 				Wrap:           wrapVal,
 				PendingScrollY: st.ScrollY,
 			}
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: pst}
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelPreview, Preview: pst}
 			if a.host.LoadFilePreview != nil {
 				a.host.LoadFilePreview(pst)
 			}
@@ -321,16 +321,16 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if dir == "" {
 				dir = cwd
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			gst := &state.GitPanelState{Cwd: dir}
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelGit, Git: gst}
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelGit, Git: gst}
 			if dir != "" && a.host.Panels != nil {
 				a.host.Panels.RefreshGitPanel(gst)
 			}
 		case state.PanelTerminal:
-			a.Panels.NextPanelTabID++
-			a.Panels.NextTerminalNum++
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelTerminal, Number: a.Panels.NextTerminalNum, Dir: st.Dir, CustomTitle: st.CustomTitle}
+			a.panels.NextPanelTabID++
+			a.panels.NextTerminalNum++
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelTerminal, Number: a.panels.NextTerminalNum, Dir: st.Dir, CustomTitle: st.CustomTitle}
 			if a.host.StartTerminal != nil {
 				a.host.StartTerminal(tab)
 			}
@@ -338,14 +338,14 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if hasRestoredTabKind(restored, state.PanelTasks) {
 				continue
 			}
-			a.Panels.NextPanelTabID++
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelTasks}
+			a.panels.NextPanelTabID++
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelTasks}
 		case state.PanelTrace:
 			if hasRestoredTabKind(restored, state.PanelTrace) {
 				continue
 			}
-			a.Panels.NextPanelTabID++
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelTrace}
+			a.panels.NextPanelTabID++
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelTrace}
 			if a.host.PrepareTracePanel != nil && sessionID != "" {
 				a.host.PrepareTracePanel(sessionID)
 			}
@@ -353,7 +353,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if hasRestoredTabKind(restored, state.PanelPlan) {
 				continue
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			pst := &state.PlanPanelState{
 				SessionID:  sessionID,
 				RequestID:  st.RequestID,
@@ -364,7 +364,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if a.host.PreparePlanPanel != nil {
 				a.host.PreparePlanPanel(sessionID, pst)
 			}
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPlan, Plan: pst}
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelPlan, Plan: pst}
 		case state.PanelReview:
 			if hasRestoredTabKind(restored, state.PanelReview) {
 				continue
@@ -373,7 +373,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if dir == "" {
 				dir = cwd
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			rst := &state.ReviewPanelState{
 				SessionID:  sessionID,
 				CWD:        dir,
@@ -386,7 +386,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if a.host.PrepareReviewPanel != nil {
 				a.host.PrepareReviewPanel(sessionID, rst)
 			}
-			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelReview, Review: rst}
+			tab = &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelReview, Review: rst}
 		default:
 			kindStr := strings.TrimSpace(st.Kind)
 			if kindStr == "" || isDeprecatedLegacyPanelKind(kindStr) {
@@ -413,9 +413,9 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			if title == "" {
 				title = kindStr
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			tab = &state.PanelTab{
-				Id:    a.Panels.NextPanelTabID,
+				Id:    a.panels.NextPanelTabID,
 				Kind:  state.PanelTabKind(kindStr),
 				Title: title,
 				Icon:  specIcon,
@@ -431,11 +431,11 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 	if len(restored) > 0 && activeID == 0 {
 		activeID = restored[0].Id
 	}
-	a.Panels.PanelTabs = restored
-	a.Panels.ActivePanelTabID = activeID
-	a.Panels.PanelOpen = saved.Open && len(restored) > 0
-	st := a.EnsureSessionPanel(sessionID)
-	st.Open = a.Panels.PanelOpen
+	a.panels.PanelTabs = restored
+	a.panels.ActivePanelTabID = activeID
+	a.panels.PanelOpen = saved.Open && len(restored) > 0
+	st := a.ensureSessionPanel(sessionID)
+	st.Open = a.panels.PanelOpen
 	st.Tabs = restored
 	st.ActiveTabID = activeID
 	st.DeferredTabs = deferred
@@ -444,7 +444,7 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 }
 
 func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
-	if a == nil || a.App == nil || a.Panels.SessionPanels == nil {
+	if a == nil || !a.ready || a.panels.SessionPanels == nil {
 		return false
 	}
 	restoredAny := false
@@ -471,9 +471,9 @@ func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
 			if title == "" {
 				title = kindStr
 			}
-			a.Panels.NextPanelTabID++
+			a.panels.NextPanelTabID++
 			tab := &state.PanelTab{
-				Id:    a.Panels.NextPanelTabID,
+				Id:    a.panels.NextPanelTabID,
 				Kind:  state.PanelTabKind(kindStr),
 				Title: title,
 				Icon:  specIcon,
@@ -496,24 +496,24 @@ func (a *view) rehydrateDeferredPluginPanels(sessionID string) bool {
 			return false
 		}
 		if st.DeferredOpen || len(st.Tabs) > 0 {
-			if saved, ok := a.Prefs.PanelSessions[sid]; ok && saved.Open {
+			if saved, ok := a.prefs.PanelSessions[sid]; ok && saved.Open {
 				st.Open = true
 			}
 		}
-		if a.CurrentID == sid {
-			a.Panels.PanelTabs = st.Tabs
-			a.Panels.ActivePanelTabID = st.ActiveTabID
-			a.Panels.PanelOpen = st.Open
+		if a.currentID() == sid {
+			a.panels.PanelTabs = st.Tabs
+			a.panels.ActivePanelTabID = st.ActiveTabID
+			a.panels.PanelOpen = st.Open
 			if a.host.SyncStageGeometry != nil {
 				a.host.SyncStageGeometry()
 			}
 		}
 		return true
 	}
-	if st := a.Panels.SessionPanels[sessionID]; st != nil && rehydrateOne(sessionID, st) {
+	if st := a.panels.SessionPanels[sessionID]; st != nil && rehydrateOne(sessionID, st) {
 		restoredAny = true
 	}
-	for sid, st := range a.Panels.SessionPanels {
+	for sid, st := range a.panels.SessionPanels {
 		if sid == sessionID {
 			continue
 		}
@@ -528,22 +528,22 @@ func (a *view) migrateDraftPanelState(newSessionID string) {
 	if newSessionID == "" {
 		return
 	}
-	if a.Panels.SessionPanels != nil {
-		if st, ok := a.Panels.SessionPanels[""]; ok {
-			a.Panels.SessionPanels[newSessionID] = st
-			delete(a.Panels.SessionPanels, "")
+	if a.panels.SessionPanels != nil {
+		if st, ok := a.panels.SessionPanels[""]; ok {
+			a.panels.SessionPanels[newSessionID] = st
+			delete(a.panels.SessionPanels, "")
 		}
 	}
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.OwnerSessionID == "" {
 			pw.OwnerSessionID = newSessionID
 		}
 	}
-	if a.Prefs.PanelSessions != nil {
-		if st, ok := a.Prefs.PanelSessions[""]; ok {
-			a.Prefs.PanelSessions[newSessionID] = st
-			delete(a.Prefs.PanelSessions, "")
-			a.SavePreferences()
+	if a.prefs.PanelSessions != nil {
+		if st, ok := a.prefs.PanelSessions[""]; ok {
+			a.prefs.PanelSessions[newSessionID] = st
+			delete(a.prefs.PanelSessions, "")
+			a.savePreferences()
 		}
 	}
 }
@@ -563,29 +563,29 @@ func (a *view) cleanupPanelTabsOnce(cleaned *[]*state.PanelTab, tabs []*state.Pa
 
 func (a *view) cleanupSessionPanels(sessionID string) {
 	var cleaned []*state.PanelTab
-	if a.Panels.SessionPanels != nil {
-		if st, ok := a.Panels.SessionPanels[sessionID]; ok && st != nil {
+	if a.panels.SessionPanels != nil {
+		if st, ok := a.panels.SessionPanels[sessionID]; ok && st != nil {
 			a.cleanupPanelTabsOnce(&cleaned, st.Tabs)
-			delete(a.Panels.SessionPanels, sessionID)
+			delete(a.panels.SessionPanels, sessionID)
 		}
 	}
-	if a.CurrentID == sessionID {
+	if a.currentID() == sessionID {
 		// 因为当前会话可能存在尚未回写进 SessionPanels 的标签，所以丢弃 PanelTabs 前也统一走去重释放。
-		a.cleanupPanelTabsOnce(&cleaned, a.Panels.PanelTabs)
-		a.Panels.PanelTabs = nil
-		a.Panels.ActivePanelTabID = 0
-		a.Panels.PanelOpen = false
-		a.Panels.PanelHeader.Maximized = false
+		a.cleanupPanelTabsOnce(&cleaned, a.panels.PanelTabs)
+		a.panels.PanelTabs = nil
+		a.panels.ActivePanelTabID = 0
+		a.panels.PanelOpen = false
+		a.panels.PanelHeader.Maximized = false
 	}
-	if a.Prefs.PanelSessions != nil {
-		if _, exists := a.Prefs.PanelSessions[sessionID]; exists {
-			delete(a.Prefs.PanelSessions, sessionID)
-			a.SavePreferences()
+	if a.prefs.PanelSessions != nil {
+		if _, exists := a.prefs.PanelSessions[sessionID]; exists {
+			delete(a.prefs.PanelSessions, sessionID)
+			a.savePreferences()
 		}
 	}
 	// 先拍快照再关闭，避免 closePanelWindow 原地删除 a.panelWindows 元素导致跳过相邻窗口。
 	var owned []*state.PanelPopoutWindow
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw.OwnerSessionID == sessionID {
 			owned = append(owned, pw)
 		}
@@ -597,8 +597,8 @@ func (a *view) cleanupSessionPanels(sessionID string) {
 
 func (a *view) closeAllSessionTerminals() {
 	var cleaned []*state.PanelTab
-	a.cleanupPanelTabsOnce(&cleaned, a.Panels.PanelTabs)
-	for _, st := range a.Panels.SessionPanels {
+	a.cleanupPanelTabsOnce(&cleaned, a.panels.PanelTabs)
+	for _, st := range a.panels.SessionPanels {
 		if st == nil {
 			continue
 		}

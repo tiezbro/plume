@@ -7,7 +7,10 @@ import (
 	"plume/internal/app/desktop/bridge"
 	"plume/internal/app/desktop/overlays"
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
+	"plume/internal/core/session"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -27,9 +30,9 @@ type WindowChromeHost struct {
 
 // SessionPopoutHost 封装独立会话弹出窗的视图构建、选区观察与会话生命周期回调（9 字段）。
 type SessionPopoutHost struct {
-	BuildChatPaneFor                 func(cp *state.ChatPane)
-	BuildChatTitleControlFor         func(sessionID string, cp *state.ChatPane)
-	BuildComposerFor                 func(cp *state.ChatPane)
+	BuildChatPaneFor                 func(win *state.WindowScope, ps *state.PaneScope)
+	BuildChatTitleControlFor         func(win *state.WindowScope, sessionID string, ps *state.PaneScope)
+	BuildComposerFor                 func(win *state.WindowScope, ps *state.PaneScope)
 	ObserveSelectionQuotePopoutInput func(sw *state.SessionPopoutWindow, ev ui.InputEvent)
 	OpenCommandsSettings             func()
 	OpenSession                      func(sessionID string)
@@ -61,7 +64,7 @@ type SessionTurnHost struct {
 
 // PanelPopoutMetaHost 封装独立面板弹出窗的标签元信息、关闭确认与通用内容渲染回调（7 字段）。
 type PanelPopoutMetaHost struct {
-	BuildSinglePanelTabContent func(tab *state.PanelTab, frozenTermW float32)
+	BuildSinglePanelTabContent func(win *state.WindowScope, tab *state.PanelTab, frozenTermW float32)
 	CleanupPanelTab            func(tab *state.PanelTab)
 	PanelTabHasGitDialog       func(tab *state.PanelTab) bool
 	PanelTabIcon               func(tab *state.PanelTab) *ui.SVG
@@ -98,98 +101,225 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
+	ready        bool
+	rt           *state.Runtime
+	signals      *kit.UISignals
+	prefs        *state.Preferences
+	appHost      *state.HostBridgeState
+	panels       *state.PanelHostState
+	agentRuntime *state.AgentRuntimeState
+	sessionList  *state.SessionListState
+	draft        **state.SessionView
+
+	currentID                 func() string
+	viewByID                  func(string) *state.SessionView
+	hasFocusedPopoutAtomic    func() bool
+	ensureSessionPanel        func(string) *state.SessionPanelState
+	savePreferences           func()
+	closePanelAddMenu         func()
+	currentSessionCWD         func() string
+	currentProject            func() *project.Project
+	mainWindow                func() *state.WindowScope
+	windowByID                func(string) *state.WindowScope
+	disposeWindow             func(string)
+	disposeWindowIf           func(string, *state.WindowScope)
+	setPopoutWindowFocused    func(any, bool)
+	closeSettings             func()
+	findSession               func(string) (session.Summary, bool)
+	insertPanelTab            func(*state.PanelTab)
+	activeSessionID           func() string
+	mountPendingToastConsumer func(*ui.Context, any, *[]ui.Toast, func() bool)
+	reduceMotion              func() bool
+	watchReduceMotion         func() bool
+	mainDraftPane             func(string) *state.ChatPane
+	savePaneDraft             func(*state.ChatPane)
+	restorePaneDraft          func(*state.ChatPane)
+	bindWindowPopout          func(*state.SessionPopoutWindow)
+	viewForPane               func(*state.ChatPane) *state.SessionView
+	resetDraftModelSelection  func()
+	syncKeepAwake             func()
+	drainPopoutToastsFn       func(any, *[]ui.Toast)
+	savedSessionDraft         func(string) state.SessionDraft
+	saveSessionDraft          func(string, state.SessionDraft)
+	enqueueSessionWindowToast func(*state.SessionPopoutWindow, ui.Toast)
+
+	ensurePanelScope              func(*state.PanelPopoutWindow) *state.WindowScope
+	ensureSessionScope            func(*state.SessionPopoutWindow) *state.WindowScope
+	attachSessionPopoutFocus      func(*state.SessionPopoutWindow, state.PopoutWindow)
+	hasBlockingNavModal           func(allowSettings, allowCmdK bool) bool
+	buildWinCaptionButtonsFor     func(h float32, keyPrefix string, dimmed bool, onMin, onMax, onClose func())
+	buildWinCaptionButtonsForLive func(h float32, keyPrefix string, dimmedFn func() bool, onMin, onMax, onClose func())
+	buildPanelWindowLightbox      func(win *state.WindowScope, paneID string)
+	buildToastViewportAt          func(topPad float32)
+	buildEnvironmentToggleForPane func(cp *state.ChatPane)
+	buildSessionWindowOverlays    func(win *state.WindowScope, ps *state.PaneScope)
+
 	host *Host
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	v := &view{host: host}
+	if a == nil {
+		return v
+	}
+	v.ready = true
+	v.rt = a.RT
+	v.signals = &a.Signals
+	v.prefs = &a.Prefs
+	v.appHost = &a.Host
+	v.panels = &a.Panels
+	v.agentRuntime = &a.AgentRuntime
+	v.sessionList = &a.SessionList
+	v.draft = &a.Draft
+	v.currentID = func() string { return a.CurrentID }
+	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
+	v.hasFocusedPopoutAtomic = a.HasFocusedPopoutAtomic
+	v.ensureSessionPanel = a.EnsureSessionPanel
+	v.savePreferences = a.SavePreferences
+	v.closePanelAddMenu = a.ClosePanelAddMenu
+	v.currentSessionCWD = a.CurrentSessionCWD
+	v.currentProject = a.CurrentProject
+	v.mainWindow = a.MainWindow
+	v.windowByID = a.Window
+	v.disposeWindow = a.DisposeWindow
+	v.disposeWindowIf = a.DisposeWindowIf
+	v.setPopoutWindowFocused = a.SetPopoutWindowFocused
+	v.closeSettings = a.CloseSettings
+	v.findSession = a.FindSession
+	v.insertPanelTab = a.InsertPanelTab
+	v.activeSessionID = a.ActiveSessionID
+	v.mountPendingToastConsumer = a.MountPendingToastConsumer
+	v.reduceMotion = a.ReduceMotion
+	v.watchReduceMotion = a.WatchReduceMotion
+	v.mainDraftPane = a.MainDraftPane
+	v.savePaneDraft = a.SavePaneDraft
+	v.restorePaneDraft = a.RestorePaneDraft
+	v.bindWindowPopout = a.BindWindowPopout
+	v.viewForPane = a.ViewForPane
+	v.resetDraftModelSelection = a.ResetDraftModelSelection
+	v.syncKeepAwake = a.SyncKeepAwake
+	v.drainPopoutToastsFn = a.DrainPopoutToasts
+	v.savedSessionDraft = a.SavedSessionDraft
+	v.saveSessionDraft = a.SaveSessionDraft
+	v.enqueueSessionWindowToast = a.EnqueueSessionWindowToast
+	v.ensurePanelScope = func(pw *state.PanelPopoutWindow) *state.WindowScope { return pw.EnsureScope(a) }
+	v.ensureSessionScope = func(sw *state.SessionPopoutWindow) *state.WindowScope { return sw.EnsureScope(a) }
+	v.attachSessionPopoutFocus = func(sw *state.SessionPopoutWindow, win state.PopoutWindow) {
+		attachPopoutFocusRefresh(a, sw, win)
+	}
+	v.hasBlockingNavModal = func(allowSettings, allowCmdK bool) bool {
+		return bridge.HasBlockingNavModal(a, host.Bridge, allowSettings, allowCmdK)
+	}
+	v.buildWinCaptionButtonsFor = func(hh float32, keyPrefix string, dimmed bool, onMin, onMax, onClose func()) {
+		bridge.BuildWindowsCaptionButtonsFor(a, hh, keyPrefix, dimmed, onMin, onMax, onClose)
+	}
+	v.buildWinCaptionButtonsForLive = func(hh float32, keyPrefix string, dimmedFn func() bool, onMin, onMax, onClose func()) {
+		bridge.BuildWindowsCaptionButtonsForLive(a, hh, keyPrefix, dimmedFn, onMin, onMax, onClose)
+	}
+	v.buildPanelWindowLightbox = func(win *state.WindowScope, paneID string) {
+		overlays.BuildPanelWindowLightbox(a, host.Overlays, win, paneID)
+	}
+	v.buildToastViewportAt = func(topPad float32) {
+		overlays.BuildToastViewportAt(a, topPad)
+	}
+	v.buildEnvironmentToggleForPane = func(cp *state.ChatPane) {
+		overlays.BuildEnvironmentToggleForPane(a, host.Overlays, cp)
+	}
+	v.buildSessionWindowOverlays = func(win *state.WindowScope, ps *state.PaneScope) {
+		overlays.BuildSessionWindowOverlays(a, host.Overlays, win, ps)
+	}
+	return v
 }
 
 // BuildPanelWindowView 在独立工具面板弹出窗的根视图作用域内挂载标题栏、主体、浮层与 Toast 视口。
 func BuildPanelWindowView(a *state.App, h *Host, pw *state.PanelPopoutWindow) {
-	(&view{App: a, host: h.orEmpty()}).buildPanelWindowView(pw)
+	newView(a, h).buildPanelWindowView(pw)
 }
 
 // BuildSessionWindowView 在独立会话弹出窗的根视图作用域内挂载标题栏、聊天窗格、浮层与 Toast 视口。
 func BuildSessionWindowView(a *state.App, h *Host, sw *state.SessionPopoutWindow) {
-	(&view{App: a, host: h.orEmpty()}).buildSessionWindowView(sw)
+	newView(a, h).buildSessionWindowView(sw)
 }
 
 func CleanupSessionPanels(a *state.App, h *Host, sessionID string) {
-	(&view{App: a, host: h.orEmpty()}).cleanupSessionPanels(sessionID)
+	newView(a, h).cleanupSessionPanels(sessionID)
 }
 
 func CloseAllSessionTerminals(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).closeAllSessionTerminals()
+	newView(a, h).closeAllSessionTerminals()
 }
 
 func ClosePanelWindow(a *state.App, h *Host, pw *state.PanelPopoutWindow, cleanup bool) {
-	(&view{App: a, host: h.orEmpty()}).closePanelWindow(pw, cleanup)
+	newView(a, h).closePanelWindow(pw, cleanup)
 }
 
 func CloseSessionWindow(a *state.App, sessionID string) {
-	(&view{App: a}).closeSessionWindow(sessionID)
+	newView(a, nil).closeSessionWindow(sessionID)
 }
 
 func DockPanelWindow(a *state.App, h *Host, pw *state.PanelPopoutWindow) {
-	(&view{App: a, host: h.orEmpty()}).dockPanelWindow(pw)
+	newView(a, h).dockPanelWindow(pw)
 }
 
 func HasFocusedPopoutWindow(a *state.App) bool {
-	return (&view{App: a}).hasFocusedPopoutWindow()
+	return newView(a, nil).hasFocusedPopoutWindow()
 }
 
 func IsSessionHighlightedInSidebar(a *state.App, sessionID string) bool {
-	return (&view{App: a}).isSessionHighlightedInSidebar(sessionID)
+	return newView(a, nil).isSessionHighlightedInSidebar(sessionID)
 }
 
 func IsSessionVisible(a *state.App, sessionID string) bool {
-	return (&view{App: a}).isSessionVisible(sessionID)
+	return newView(a, nil).isSessionVisible(sessionID)
 }
 
 func MigrateDraftPanelState(a *state.App, newSessionID string) {
-	(&view{App: a}).migrateDraftPanelState(newSessionID)
+	newView(a, nil).migrateDraftPanelState(newSessionID)
 }
 
 func NotifyPopoutWindows(a *state.App) {
-	(&view{App: a}).notifyPopoutWindows()
+	newView(a, nil).notifyPopoutWindows()
 }
 
 func OnSessionArchivedOrDeleted(a *state.App, h *Host, sessionID string, deleted bool, wasArchived bool) {
-	(&view{App: a, host: h.orEmpty()}).onSessionArchivedOrDeleted(sessionID, deleted, wasArchived)
+	newView(a, h).onSessionArchivedOrDeleted(sessionID, deleted, wasArchived)
 }
 
 func OpenSessionWindow(a *state.App, h *Host, sessionID string) {
-	(&view{App: a, host: h.orEmpty()}).openSessionWindow(sessionID)
+	newView(a, h).openSessionWindow(sessionID)
 }
 
 func PanelStateForSave(a *state.App, open bool, width float32, tabs []*state.PanelTab, activeID int) state.SavedPanelState {
-	return (&view{App: a}).panelStateForSave(open, width, tabs, activeID)
+	return newView(a, nil).panelStateForSave(open, width, tabs, activeID)
 }
 
 // PopoutPanelTab 将指定主窗面板标签脱离为独立弹出窗口。
 func PopoutPanelTab(a *state.App, h *Host, tabID int) {
-	(&view{App: a, host: h.orEmpty()}).popoutPanelTab(tabID)
+	newView(a, h).popoutPanelTab(tabID)
 }
 
 func PushDraftToSessionWindow(a *state.App, sessionID, text string) {
-	(&view{App: a}).pushDraftToSessionWindow(sessionID, text)
+	newView(a, nil).pushDraftToSessionWindow(sessionID, text)
 }
 
 // SubmitPopoutComposer 按会话 ID 派发独立会话窗口的斜杠命令展开与消息提交。
 func SubmitPopoutComposer(a *state.App, h *Host, sessionID, raw string, later bool, setText func(string)) {
-	(&view{App: a, host: h.orEmpty()}).submitPopoutComposer(sessionID, raw, later, setText)
+	newView(a, h).submitPopoutComposer(sessionID, raw, later, setText)
 }
 
 // SubmitSessionWindowComposer 处理独立会话窗口的斜杠命令展开与消息提交。
 func SubmitSessionWindowComposer(a *state.App, h *Host, sw *state.SessionPopoutWindow, raw string, later bool, setText func(string)) {
-	(&view{App: a, host: h.orEmpty()}).submitSessionWindowComposer(sw, raw, later, setText)
+	newView(a, h).submitSessionWindowComposer(sw, raw, later, setText)
 }
 
 func RestoreSessionPanelState(a *state.App, h *Host, sessionID string) {
-	(&view{App: a, host: h.orEmpty()}).restoreSessionPanelState(sessionID)
+	newView(a, h).restoreSessionPanelState(sessionID)
 }
 
 // RehydrateDeferredPluginPanels 在外部插件异步注册完成后，为指定会话补恢复冷启动阶段暂存的外部插件面板标签。
 func RehydrateDeferredPluginPanels(a *state.App, h *Host, sessionID string) bool {
-	return (&view{App: a, host: h.orEmpty()}).rehydrateDeferredPluginPanels(sessionID)
+	return newView(a, h).rehydrateDeferredPluginPanels(sessionID)
 }
 
 // PreserveSplitPanelOpenState 在双分屏形态下稳定右侧单面板的展开态：
@@ -217,22 +347,22 @@ func PreserveSplitPanelOpenState(a *state.App, prevOpen, enteringSplit bool) {
 }
 
 func SaveCurrentSessionPanelState(a *state.App) {
-	(&view{App: a}).saveCurrentSessionPanelState()
+	newView(a, nil).saveCurrentSessionPanelState()
 }
 
 func SendToSession(a *state.App, h *Host, sessionID, text string) {
-	(&view{App: a, host: h.orEmpty()}).sendToSession(sessionID, text)
+	newView(a, h).sendToSession(sessionID, text)
 }
 
 func SyncCurrentSessionPanelPersistence(a *state.App) {
-	(&view{App: a}).syncCurrentSessionPanelPersistence()
+	newView(a, nil).syncCurrentSessionPanelPersistence()
 }
 
 func SyncSessionWindowDraft(a *state.App, sw *state.SessionPopoutWindow) {
-	(&view{App: a}).syncSessionWindowDraft(sw)
+	newView(a, nil).syncSessionWindowDraft(sw)
 }
 
 // SyncSessionWindowDraftByID 按会话 ID 标记并同步独立会话窗口草稿回写至共享草稿池与主窗口。
 func SyncSessionWindowDraftByID(a *state.App, sessionID string) {
-	(&view{App: a}).syncSessionWindowDraftByID(sessionID)
+	newView(a, nil).syncSessionWindowDraftByID(sessionID)
 }

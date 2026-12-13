@@ -40,7 +40,7 @@ func TestSidebarSessionRowWorktreeMark(t *testing.T) {
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
-	v := &view{App: a, host: host}
+	v := newView(a, host)
 	now := time.Now()
 
 	tester := ui.NewTester(func() {

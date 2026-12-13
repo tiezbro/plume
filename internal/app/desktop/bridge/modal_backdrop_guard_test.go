@@ -25,11 +25,11 @@ func TestClosedSettingsDoesNotLockMainModalBackdrop(t *testing.T) {
 		t.Fatal("设置页打开且有子模态时 hasModalBackdropOpen 应为 true")
 	}
 	a.Settings.SettingsOpen = false
-	a.Overlays.Confirms.TerminalClose = &state.TerminalCloseConfirmState{TabID: 7}
+	a.MainWindow().Confirms.TerminalClose = &state.TerminalCloseConfirmState{TabID: 7}
 	if !deskbridge.HasModalBackdropOpen(a, h) {
 		t.Fatal("运行中终端关闭确认框打开时 hasModalBackdropOpen 应为 true")
 	}
-	a.Overlays.Confirms.TerminalClose = nil
+	a.MainWindow().Confirms.TerminalClose = nil
 	if deskbridge.HasModalBackdropOpen(a, h) {
 		t.Fatal("关闭终端确认框后 hasModalBackdropOpen 应回落为 false")
 	}

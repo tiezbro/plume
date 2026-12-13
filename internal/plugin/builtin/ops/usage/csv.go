@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
 // SanitizeCSVCell 对可能被电子表格当作公式执行的单元格（前导空白/控制符后以 = + - @ 开头，或原始首字符为 \t \r \n）添加前导单引号，防止 CSV 公式注入。
@@ -59,7 +59,7 @@ func isFiniteNegativeDecimal(s string) bool {
 }
 
 // ExportCSV 将当前筛选后的账本明细按 RFC4180 规范（CRLF 换行、双引号转义、UTF-8 BOM、防公式注入）编码为 CSV 字节。
-func ExportCSV(rows []session.SpendRecord, loc *time.Location) ([]byte, error) {
+func ExportCSV(rows []pluginsdk.UsageSpendRecord, loc *time.Location) ([]byte, error) {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -99,15 +99,15 @@ func ExportCSV(rows []session.SpendRecord, loc *time.Location) ([]byte, error) {
 		}
 		return strconv.FormatFloat(safeCost(*p), 'f', 6, 64)
 	}
-	optCauseStr := func(p *session.CacheMissCause) string {
+	optCauseStr := func(p *string) string {
 		if p == nil {
 			return ""
 		}
-		return SanitizeCSVCell(string(*p))
+		return SanitizeCSVCell(*p)
 	}
 
 	for _, r := range rows {
-		ts := time.UnixMilli(r.Timestamp).In(loc).Format(time.RFC3339)
+		ts := time.UnixMilli(r.CreatedAtMS).In(loc).Format(time.RFC3339)
 		priced := "0"
 		if r.Priced {
 			priced = "1"
@@ -119,11 +119,11 @@ func ExportCSV(rows []session.SpendRecord, loc *time.Location) ([]byte, error) {
 			SanitizeCSVCell(r.Provider),
 			SanitizeCSVCell(r.Model),
 			strconv.FormatInt(EffectiveTokens(r), 10),
-			strconv.Itoa(r.Input),
-			strconv.Itoa(r.Output),
-			strconv.Itoa(r.CacheRead),
-			strconv.Itoa(r.CacheWrite),
-			fmt.Sprintf("%.6f", safeCost(r.Cost)),
+			strconv.Itoa(r.InputTokens),
+			strconv.Itoa(r.OutputTokens),
+			strconv.Itoa(r.CacheReadTokens),
+			strconv.Itoa(r.CacheWriteTokens),
+			fmt.Sprintf("%.6f", safeCost(r.CostUSD)),
 			priced,
 			optInt64Str(r.DurationMS),
 			optInt64Str(r.FirstTokenMS),

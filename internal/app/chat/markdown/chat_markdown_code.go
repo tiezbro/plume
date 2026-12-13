@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -23,7 +22,7 @@ import (
 
 // plumeEditorTheme 返回与 Plume 色板和所选浅/深代码主题一致的 MyGo editor.Theme，供文件预览、Git Diff 与审批卡共用。
 func (a *view) plumeEditorTheme(p theme.Palette, bg s.Color) *editor.Theme {
-	ct := codetheme.SyntaxColors(p, bg, a.Prefs.CodeLightThemeID(), a.Prefs.CodeDarkThemeID())
+	ct := codetheme.SyntaxColors(p, bg, a.prefs.CodeLightThemeID(), a.prefs.CodeDarkThemeID())
 	fg := ct.Text
 	ct.LineNumber = fg.Alpha(0.45)
 	ct.ActiveLineNumber = fg
@@ -85,17 +84,17 @@ func (a *view) buildCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, p
 }
 
 func (a *view) mountPluginOrPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID string) bool {
-	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return false
 	}
 	hasContributor := ui.NewMemo(func() bool {
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		if b.Open() {
 			return false
 		}
 		code := strings.TrimSuffix(b.Code(), "\n")
 		req := a.buildPluginCodeBlockReq(b, msgID, sessionID, paneID, code)
-		return a.RT.Ext.Plugins.FindCodeBlockContributor(req) != nil
+		return a.rt.Ext.Plugins.FindCodeBlockContributor(req) != nil
 	})
 	ui.Show(hasContributor, func() {
 		code := ui.Untrack(b.Code)
@@ -126,7 +125,7 @@ func (a *view) renderPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessio
 	}
 	initP := pal.Peek()
 	initTh := a.replyMarkdownTheme(initP)
-	cs := a.Prefs.CodeStyle()
+	cs := a.prefs.CodeStyle()
 	codeSize := cs.FontSize
 	letterSpacing := cs.LetterSpacingEm
 	srcLine := b.SourceLine()
@@ -203,7 +202,7 @@ func (a *view) buildPluginCodeBlockReq(b *markdown.CodeBlockView, msgID int, ses
 	if paneID != "" {
 		blockID = fmt.Sprintf("%s:%d:%d", paneID, msgID, srcLine)
 	}
-	popout, windowID, newWV := state.ResolveSessionWebViewTarget(a.App, nil)
+	popout, windowID, newWV := a.resolveWebViewTarget(nil)
 	return stateplugins.CodeBlockReq{
 		SessionID:     sessionID,
 		BlockID:       blockID,
@@ -217,11 +216,11 @@ func (a *view) buildPluginCodeBlockReq(b *markdown.CodeBlockView, msgID int, ses
 }
 
 func (a *view) renderPluginCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID, code string) bool {
-	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return false
 	}
 	req := a.buildPluginCodeBlockReq(b, msgID, sessionID, paneID, code)
-	cb := a.RT.Ext.Plugins.FindCodeBlockContributor(req)
+	cb := a.rt.Ext.Plugins.FindCodeBlockContributor(req)
 	if cb == nil {
 		return false
 	}

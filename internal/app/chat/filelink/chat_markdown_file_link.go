@@ -13,14 +13,14 @@ import (
 )
 
 func (a *view) sessionViewFor(sessionID string) *state.SessionView {
-	if sessionID == "" {
-		return a.Draft
+	if a == nil || a.sessionView == nil {
+		return nil
 	}
-	return a.Views[sessionID]
+	return a.sessionView(sessionID)
 }
 
 func (a *view) workspaceResolveRevision() uint64 {
-	return a.workspaceResolveRevisionFor(a.ActiveSessionID())
+	return a.workspaceResolveRevisionFor(a.activeSessionID())
 }
 
 func (a *view) workspaceResolveRevisionFor(sessionID string) uint64 {
@@ -41,7 +41,7 @@ func (a *view) combineResolveRevision(rev uint64, sessionID string) uint64 {
 }
 
 func (a *view) resolveWorkspaceFileRef(cwd, raw string, ctx *ui.Context) state.WorkspaceFileRef {
-	return a.resolveWorkspaceFileRefFor(cwd, a.ActiveSessionID(), raw, ctx)
+	return a.resolveWorkspaceFileRefFor(cwd, a.activeSessionID(), raw, ctx)
 }
 
 func (a *view) resolveWorkspaceFileRefFor(cwd, sessionID, raw string, ctx *ui.Context) state.WorkspaceFileRef {
@@ -53,12 +53,12 @@ func (a *view) resolveWorkspaceFileRefFor(cwd, sessionID, raw string, ctx *ui.Co
 	if view := a.sessionViewFor(sessionID); view != nil {
 		touched = len(view.TouchedFiles)
 	}
-	if cached, ok := a.Composer.FileRefCache.Lookup(cwd, rev, sessionID, touched, raw); ok {
+	if cached, ok := a.composer.FileRefCache.Lookup(cwd, rev, sessionID, touched, raw); ok {
 		return cached
 	}
 	ref, ready := a.resolveWorkspaceFileRefUncachedFor(cwd, sessionID, raw, ctx)
 	if ready {
-		a.Composer.FileRefCache.Store(cwd, rev, sessionID, touched, raw, ref)
+		a.composer.FileRefCache.Store(cwd, rev, sessionID, touched, raw, ref)
 	}
 	return ref
 }

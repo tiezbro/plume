@@ -61,23 +61,23 @@ func focusElementDeferred(ref *ui.Element) {
 }
 
 func (a *view) currentPanelSessionID() string {
-	if a == nil || a.App == nil {
+	if a == nil || !a.bound {
 		return ""
 	}
-	if a.Overlays.RenderPane != nil {
-		return strings.TrimSpace(a.Overlays.RenderPane.SessionID)
+	if win := a.currentWindow(); win != nil && win.RenderPane != nil {
+		return strings.TrimSpace(win.RenderPane.SessionID)
 	}
-	if sid := strings.TrimSpace(a.ActiveStageSessionID()); sid != "" {
+	if sid := strings.TrimSpace(a.activeStageSessionID()); sid != "" {
 		return sid
 	}
-	return strings.TrimSpace(a.ActiveSessionID())
+	return strings.TrimSpace(a.activeSessionID())
 }
 
 func (a *view) panelAvailabilityContextFor(sid string) stateplugins.PanelAvailabilityContext {
 	cleanID := strings.TrimSpace(sid)
 	cwd := ""
-	if a != nil && a.App != nil {
-		cwd = strings.TrimSpace(a.SessionCWD(cleanID))
+	if a != nil && a.bound {
+		cwd = strings.TrimSpace(a.sessionCWD(cleanID))
 	}
 	return stateplugins.PanelAvailabilityContext{
 		Session: cleanID != "",
@@ -86,11 +86,11 @@ func (a *view) panelAvailabilityContextFor(sid string) stateplugins.PanelAvailab
 }
 
 func (a *view) isChatWorkspaceWithoutGit(cwd string) bool {
-	if a == nil || a.App == nil || cwd == "" || !a.IsChatWorkspacePath(cwd) {
+	if a == nil || !a.bound || cwd == "" || !a.isChatWorkspacePath(cwd) {
 		return false
 	}
-	if a.Workspace.WorkspaceCache != nil {
-		if entry := a.Workspace.WorkspaceCache[cwd]; entry != nil && entry.GitStatus.IsRepo {
+	if a.workspace.WorkspaceCache != nil {
+		if entry := a.workspace.WorkspaceCache[cwd]; entry != nil && entry.GitStatus.IsRepo {
 			return false
 		}
 	}
@@ -127,17 +127,17 @@ func (a *view) isPanelKindAvailable(sid string, kind state.PanelTabKind, m local
 }
 
 func (a *view) canOpenPanelKind(kind state.PanelTabKind) bool {
-	if a.FindPanelTabByKind(kind) != nil {
+	if a.findPanelTabByKind(kind) != nil {
 		return true
 	}
 	return a.isPanelKindAvailable(a.currentPanelSessionID(), kind, locales.In(currentLocale()))
 }
 
 func (a *view) panelTabMeta(tab *state.PanelTab, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
-	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || a.App == nil || (a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil) {
+	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
 		return stateplugins.PanelTabMeta{}, false
 	}
-	return a.RT.Ext.Plugins.PanelTabMeta(tab.Id, string(tab.Kind), m)
+	return a.rt.Ext.Plugins.PanelTabMeta(tab.Id, string(tab.Kind), m)
 }
 
 func (a *view) panelTabUnread(tab *state.PanelTab, m locales.Messages) bool {
@@ -167,22 +167,22 @@ func (a *view) buildPanelTabIconWithBadge(tab *state.PanelTab, fg s.Color, unrea
 }
 
 func (a *view) interceptPluginPanelClose(tab *state.PanelTab) bool {
-	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || a.App == nil || (a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil) {
+	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
 		return false
 	}
 	tabID := tab.Id
-	intercepted := a.RT.Ext.Plugins.InterceptClosePanelTab(tabID, string(tab.Kind), func() {
+	intercepted := a.rt.Ext.Plugins.InterceptClosePanelTab(tabID, string(tab.Kind), func() {
 		a.forceClosePanelTab(tabID)
-		a.Signals.Notify(kit.DomainPlugins)
+		a.signals.Notify(kit.DomainPlugins)
 	})
 	if intercepted {
-		a.Signals.Notify(kit.DomainPlugins)
+		a.signals.Notify(kit.DomainPlugins)
 	}
 	return intercepted
 }
 
 func (a *view) buildPluginPanelOverlays() {
-	if a == nil || a.App == nil || (a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil) {
+	if a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
 		return
 	}
 	type overlayKey struct {
@@ -191,33 +191,33 @@ func (a *view) buildPluginPanelOverlays() {
 	}
 	ui.DynamicOn(func() overlayKey {
 		return overlayKey{
-			pluginVer: a.Signals.Watch(kit.DomainPlugins),
+			pluginVer: a.signals.Watch(kit.DomainPlugins),
 			locale:    locales.ActiveLocale(),
 		}
 	}, func(k overlayKey) {
-		a.RT.Ext.Plugins.BuildPanelTabOverlays(locales.In(k.locale))
+		a.rt.Ext.Plugins.BuildPanelTabOverlays(locales.In(k.locale))
 	})
 }
 
 // focusActivePaneComposer 将焦点归还当前激活窗格的输入框。
 func (a *view) focusActivePaneComposer() {
-	if cp := a.ActivePane(); cp != nil {
+	if cp := a.activePane(); cp != nil {
 		if h := cp.EnsureComposer().InputHandle; h.Valid() {
 			h.Focus()
 		}
 		return
 	}
-	if a.Composer.InputHandle.Valid() {
-		a.Composer.InputHandle.Focus()
+	if a.composer.InputHandle.Valid() {
+		a.composer.InputHandle.Focus()
 	}
 }
 
 // pruneDisabledSessionPanelTabs 同步清理全部历史会话持久化面板态中已停用插件的残余标签，防止切回会话时幽灵标签复现。
 func (a *view) pruneDisabledSessionPanelTabs() {
-	if a == nil || a.App == nil || len(a.Panels.SessionPanels) == 0 {
+	if a == nil || !a.bound || len(a.panels.SessionPanels) == 0 {
 		return
 	}
-	for _, st := range a.Panels.SessionPanels {
+	for _, st := range a.panels.SessionPanels {
 		if st == nil || len(st.Tabs) == 0 {
 			continue
 		}
@@ -225,7 +225,7 @@ func (a *view) pruneDisabledSessionPanelTabs() {
 		removedActive := false
 		for _, tab := range st.Tabs {
 			if tab == nil || isBuiltinPanelKind(tab.Kind) ||
-				(a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.PanelTabContributorFor(string(tab.Kind), locales.Messages{}) != nil) {
+				(a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.PanelTabContributorFor(string(tab.Kind), locales.Messages{}) != nil) {
 				kept = append(kept, tab)
 				continue
 			}
@@ -280,7 +280,7 @@ func (a *view) resolvePanelSessionContext(tab *state.PanelTab) (
 	newWebView func(mygo.WebViewOptions) *mygo.WebView,
 ) {
 	var matchedPW *state.PanelPopoutWindow
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.Tab == tab {
 			matchedPW = pw
 			break
@@ -303,34 +303,36 @@ func (a *view) resolvePanelSessionContext(tab *state.PanelTab) (
 			windowID = fmt.Sprintf("panel-tab-%d", tabID)
 		}
 	}
-	if sessionID == "" && a.Overlays.RenderPane != nil && a.Overlays.RenderPane.SessionID != "" {
-		sessionID = a.Overlays.RenderPane.SessionID
+	if sessionID == "" {
+		if win := a.currentWindow(); win != nil && win.RenderPane != nil && win.RenderPane.SessionID != "" {
+			sessionID = win.RenderPane.SessionID
+		}
 	}
 	if sessionID == "" {
-		sessionID = a.ActiveStageSessionID()
+		sessionID = a.activeStageSessionID()
 	}
 	if sessionID == "" {
-		sessionID = a.ActiveSessionID()
+		sessionID = a.activeSessionID()
 	}
 	if !popout {
 		ownerSessionID = sessionID
 		windowID = "main"
-		newWebView = wrapWebViewFactory(a.Host.NewWebView)
+		newWebView = wrapWebViewFactory(a.hostBridge.NewWebView)
 	}
 	return sessionID, ownerSessionID, popout, windowID, newWebView
 }
 
 // pruneDisabledPopoutPanelWindows 遍历关闭已停用插件对应的独立弹出面板窗并清理其句柄与标签资源。
 func (a *view) pruneDisabledPopoutPanelWindows() bool {
-	if a == nil || a.App == nil || len(a.Panels.PanelWindows) == 0 {
+	if a == nil || !a.bound || len(a.panels.PanelWindows) == 0 {
 		return false
 	}
 	var stale []*state.PanelPopoutWindow
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw == nil || pw.Closing || pw.Tab == nil || isBuiltinPanelKind(pw.Tab.Kind) {
 			continue
 		}
-		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.PanelTabContributorFor(string(pw.Tab.Kind), locales.Messages{}) != nil {
+		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.PanelTabContributorFor(string(pw.Tab.Kind), locales.Messages{}) != nil {
 			continue
 		}
 		stale = append(stale, pw)
@@ -346,13 +348,13 @@ func (a *view) pruneDisabledPopoutPanelWindows() bool {
 			a.host.ClosePanelWindow(pw, true)
 			continue
 		}
-		next := a.Panels.PanelWindows[:0]
-		for _, cur := range a.Panels.PanelWindows {
+		next := a.panels.PanelWindows[:0]
+		for _, cur := range a.panels.PanelWindows {
 			if cur != pw {
 				next = append(next, cur)
 			}
 		}
-		a.Panels.PanelWindows = next
+		a.panels.PanelWindows = next
 		pw.Closing = true
 		if pw.Win != nil {
 			pw.Win.Close()

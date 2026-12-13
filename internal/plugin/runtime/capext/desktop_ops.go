@@ -3,6 +3,7 @@ package capext
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 
@@ -100,6 +101,7 @@ type DesktopOps interface {
 	WriteClipboardImage(ctx context.Context, mediaRef string) error
 
 	ExportMediaFile(ctx context.Context, pluginID, mediaRef, dir, filename string) (ExportFileResult, error)
+	ExportFileBytes(ctx context.Context, pluginID, dir, filename string, data []byte) (ExportFileResult, error)
 }
 
 func registerDesktopHandlers(r *capimpl.Router, deps Deps) {
@@ -344,17 +346,36 @@ func handleFilesExport(ctx context.Context, ops DesktopOps, req capgate.Request)
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "unsupported files.export action")
 	}
 	var in struct {
-		MediaRef string `json:"mediaRef"`
-		Dir      string `json:"dir"`
-		Filename string `json:"filename"`
+		MediaRef      string `json:"mediaRef"`
+		ContentBase64 string `json:"contentBase64"`
+		Dir           string `json:"dir"`
+		Filename      string `json:"filename"`
 	}
 	if err := DecodePayload(req.Payload, &in); err != nil {
 		return nil, err
 	}
 	ref := strings.TrimSpace(in.MediaRef)
-	if !strings.HasPrefix(ref, "media://") {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "files.export save requires media:// mediaRef")
+	rawB64 := strings.TrimSpace(in.ContentBase64)
+	if (ref == "") == (rawB64 == "") {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "files.export save requires exactly one of mediaRef or contentBase64")
 	}
-	res, err := ops.ExportMediaFile(ctx, strings.TrimSpace(req.Caller.PluginID), ref, strings.TrimSpace(in.Dir), strings.TrimSpace(in.Filename))
+	pid := strings.TrimSpace(req.Caller.PluginID)
+	dir := strings.TrimSpace(in.Dir)
+	filename := strings.TrimSpace(in.Filename)
+	if ref != "" {
+		if !strings.HasPrefix(ref, "media://") {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "files.export save requires media:// mediaRef")
+		}
+		res, err := ops.ExportMediaFile(ctx, pid, ref, dir, filename)
+		return marshalResult(ctx, res, `{}`, err)
+	}
+	if filename == "" {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "files.export save with contentBase64 requires filename")
+	}
+	data, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil || len(data) == 0 {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "files.export save requires valid non-empty contentBase64")
+	}
+	res, err := ops.ExportFileBytes(ctx, pid, dir, filename, data)
 	return marshalResult(ctx, res, `{}`, err)
 }

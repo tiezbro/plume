@@ -18,8 +18,8 @@ func TestToastExplicitIDGroupingAndIndependentToasts(t *testing.T) {
 	if len(a.PendingToasts) != 1 {
 		t.Fatalf("显式同 ID Toast 应合并为 1 条，got=%d", len(a.PendingToasts))
 	}
-	if a.Overlays.ToastCounts["net-timeout"] != 2 {
-		t.Fatalf("合并计数应为 2，got=%d", a.Overlays.ToastCounts["net-timeout"])
+	if a.ToastCounts["net-timeout"] != 2 {
+		t.Fatalf("合并计数应为 2，got=%d", a.ToastCounts["net-timeout"])
 	}
 	if a.PendingToasts[0].Action != "" {
 		t.Fatalf("未带自定义动作的错误 Toast 不应强行注入动作按钮，got=%q", a.PendingToasts[0].Action)

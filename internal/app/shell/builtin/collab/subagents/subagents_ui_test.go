@@ -531,7 +531,7 @@ func TestPanelTabMetaMetricsCopyButtonAndParentTruncationStopsSubagent(t *testin
 	_ = h.plugin.Registry().Store().SaveTask(stoppedTask)
 
 	// 1. PanelTabMeta 等待红点 + PanelSpecs 悬停说明展示具体待审批内容。
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{SessionID: runningTask.SessionID, ToolName: "bash", Title: "运行 go test"},
 	})
 	mZH := locales.In("zh-Hans")

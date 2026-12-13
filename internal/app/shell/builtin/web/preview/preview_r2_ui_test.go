@@ -340,7 +340,7 @@ func TestR2ChatCardCrossWindowRebuildAndSessionPopoutFallback(t *testing.T) {
 	thirdWV := created[2]
 	mu.Unlock()
 
-	// 4. R2-L4-02 兜底路径：req.NewWebView == nil 但 a.Overlays.RenderPane.IsPopout() 且 a.Panels.SessionWindows[sid].Win 非空 -> 兜底使用独立会话窗工厂重建 chatWV #4。
+	// 4. R2-L4-02 兜底路径：req.NewWebView == nil 但当前窗口 RenderPane.IsPopout() 且 a.Panels.SessionWindows[sid].Win 非空 -> 兜底使用独立会话窗工厂重建 chatWV #4。
 	renderPopWin := &stubPreviewPopoutWin{focused: true}
 	popWinRec := &state.SessionPopoutWindow{
 		SessionID: "sess-p1",
@@ -349,7 +349,7 @@ func TestR2ChatCardCrossWindowRebuildAndSessionPopoutFallback(t *testing.T) {
 	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{
 		"sess-p1": popWinRec,
 	}
-	a.Overlays.RenderPane = popWinRec.EnsurePane()
+	a.MainWindow().RenderPane = popWinRec.EnsurePane()
 	tFallback := ui.NewTester(func() {
 		p.BuildToolCard(mZH, stateplugins.ToolCardReq{
 			PaneID: "pop-fb", SessionID: "sess-p1", CallID: "call-xw", ToolName: domain.ToolName,
@@ -374,7 +374,7 @@ func TestR2ChatCardCrossWindowRebuildAndSessionPopoutFallback(t *testing.T) {
 	mu.Unlock()
 
 	// 5. 收回主窗（RenderPane 与 SessionWindows 清空、Popout=false、WindowID="main"）：销毁弹出窗 chatWV 并用主窗工厂重建 chatWV #5。
-	a.Overlays.RenderPane = nil
+	a.MainWindow().RenderPane = nil
 	a.Panels.SessionWindows = nil
 	tBackMain := ui.NewTester(func() {
 		p.BuildToolCard(mZH, stateplugins.ToolCardReq{

@@ -19,7 +19,7 @@ func TestSidebarDeleteAndArchiveKeepOnlyExpectedSplitDrafts(t *testing.T) {
 			for _, action := range []string{"delete", "archive"} {
 				t.Run(mode+"/"+removedSide+"/"+action, func(t *testing.T) {
 					h := newStageTestHarness(t)
-					h.app.Overlays.LastWinW = 1200
+					h.app.MainWindow().LastWinW = 1200
 					if !h.stage.OpenSplit("s2") {
 						t.Fatal("未能打开分屏")
 					}

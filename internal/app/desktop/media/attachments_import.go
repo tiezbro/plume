@@ -24,7 +24,7 @@ const (
 var errImportedFileTooLarge = errors.New("attachment exceeds 10 MiB import limit")
 
 func (a *view) workspaceRootsForAttachments() []string {
-	if a == nil || a.App == nil {
+	if a == nil || a.currentSessionCWD == nil {
 		return nil
 	}
 	seen := map[string]struct{}{}
@@ -41,11 +41,13 @@ func (a *view) workspaceRootsForAttachments() []string {
 		seen[clean] = struct{}{}
 		roots = append(roots, clean)
 	}
-	add(a.CurrentSessionCWD())
-	if proj := a.ProjectForSession(a.CurrentID); proj != nil {
-		add(proj.Path)
-		for _, extra := range proj.ExtraFolders() {
-			add(extra)
+	add(a.currentSessionCWD())
+	if a.currentProject != nil {
+		if proj := a.currentProject(); proj != nil {
+			add(proj.Path)
+			for _, extra := range proj.ExtraFolders() {
+				add(extra)
+			}
 		}
 	}
 	return roots
@@ -93,8 +95,8 @@ func (a *view) checkOutsideWorkspaceAttachmentSafety(cleanPath string, isSymlink
 		return errors.New("symlink attachment outside workspace is not allowed")
 	}
 	dataDir := ""
-	if a != nil && a.App != nil {
-		dataDir = a.DataDir
+	if a != nil {
+		dataDir = a.dataDir
 	}
 	if !isSafeLocalImagePreviewPath(cleanPath, nil, dataDir) {
 		return errors.New("unsafe file path outside workspace is not allowed")
@@ -191,7 +193,7 @@ func (a *view) importFileToSessionMedia(cleanPath, name string) (dstPath, mediaR
 }
 
 func (a *view) maybeImportOutsideWorkspaceFile(att state.PendingAttachment, cleanPath string, info os.FileInfo, outsideWorkspace bool) (state.PendingAttachment, error) {
-	if !outsideWorkspace || att.IsImage || att.IsFolder || a.DataDir == "" {
+	if !outsideWorkspace || att.IsImage || att.IsFolder || a.dataDir == "" {
 		return att, nil
 	}
 	if info == nil || !info.Mode().IsRegular() {

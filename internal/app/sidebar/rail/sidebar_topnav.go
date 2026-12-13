@@ -35,7 +35,7 @@ type topNavSnap struct {
 }
 
 func (a *view) computeTopNavSnap(m locales.Messages, availW float32, font ui.Font) *topNavSnap {
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	items, _ := a.resolveDualNavPinned(a.buildShortcutCatalog(m))
 	displayActiveID := a.activeTopNavID()
 	visible, overflow := partitionTopNavItems(items, availW, state.SidebarTopNavMaxVisible, font)
@@ -69,13 +69,13 @@ func (a *view) buildSidebarTopNavOnly(keyPrefix string, availW func() float32) {
 // buildSidebarTopNavBar 渲染常驻顶部横向 Pill 胶囊导航栏：恒定槽位零挤走、直接按住拖排、右键/长按呼出统一自定义浮层。
 func (a *view) buildSidebarTopNavBar(r ui.Reader[theme.Palette], keyPrefix string, availW func() float32) {
 	c := ui.Current()
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 
 	var prevSnap *topNavSnap
 	snapMemo := ui.NewMemo(func() *topNavSnap {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		w := float32(0)
 		if availW != nil {
 			w = availW()
@@ -111,7 +111,7 @@ func (a *view) buildTopNavCapsuleItem(
 ) {
 	controlCursor := theme.ControlCursor()
 
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	itemID, itemKey, radius := initItem.ID, keyPrefix+"topnav-"+initItem.ID, topNavItemHeight/2
 	liveItem := func() sidebarShortcutItem {
 		sn := snapMemo.Get()
@@ -121,11 +121,11 @@ func (a *view) buildTopNavCapsuleItem(
 		return initItem
 	}
 	labelWrapWidth := ui.NewMemo(func() float32 { return topNavLabelWrapWidth(liveItem().Title, snapMemo.Get().font) })
-	reducedFn := func() bool { return a.ReduceMotion() || r.Get().Reduced }
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 	activeFn := func() bool { return snapMemo.Get().displayActiveID == itemID }
 	canDragFn := func() bool { return snapMemo.Get().canDragAny && !initItem.Locked }
 	isDragging := func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return st.TopNavDrag.Started
 	}
 
@@ -229,8 +229,8 @@ func (a *view) buildTopNavCapsuleItem(
 			OnRightClick: func(_ ui.Point) { a.openTopNavContextMenu(slot, itemID, ui.Untrack(liveItem).Title) },
 			OnLongPress:  func() { a.openUnifiedNavCustomizer(true) },
 			OnReorder: func(ids []string, from, to int) {
-				if a.Prefs.MoveSidebarTopNav(ids, from, to) {
-					a.SavePreferences()
+				if a.prefs.MoveSidebarTopNav(ids, from, to) {
+					a.savePreferences()
 				}
 			},
 		})
@@ -305,11 +305,11 @@ func (a *view) buildTopNavCapsuleItem(
 func (a *view) buildTopNavMoreButton(r ui.Reader[theme.Palette], keyPrefix string, snapMemo *ui.Memo[*topNavSnap]) {
 	controlCursor := theme.ControlCursor()
 
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	btnKey, radius := keyPrefix+"topnav-more", topNavItemHeight/2
 
 	moreState := func() (activeTitle string, badgeSum int, active bool) {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		activeTitle, badgeSum = overflowHasActiveAndBadge(snapMemo.Get().overflow, a.isTopNavItemActive)
 		return activeTitle, badgeSum, activeTitle != "" || st.TopMoreOpen
 	}

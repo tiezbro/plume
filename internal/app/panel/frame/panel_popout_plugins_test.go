@@ -98,7 +98,7 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	a.Panels.PanelTabs = []*state.PanelTab{mainTab}
 	tester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(pal))
-		(&view{App: a}).buildPluginPanelTabContent(mainTab, nil)
+		newView(a, nil).buildPluginPanelTabContent(mainTab, nil)
 	}, 600, 400)
 	tester.Frame()
 	assertNoReactiveIssues(t, tester)
@@ -119,7 +119,7 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 
 	popTester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(pal))
-		(&view{App: a}).buildPluginPanelTabContent(popTab, nil)
+		newView(a, nil).buildPluginPanelTabContent(popTab, nil)
 	}, 600, 400)
 	popTester.Frame()
 	assertNoReactiveIssues(t, popTester)
@@ -139,7 +139,7 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pwNoWin}
 	noWinTester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(pal))
-		(&view{App: a}).buildPluginPanelTabContent(noWinTab, nil)
+		newView(a, nil).buildPluginPanelTabContent(noWinTab, nil)
 	}, 600, 400)
 	noWinTester.Frame()
 	assertNoReactiveIssues(t, noWinTester)
@@ -189,7 +189,7 @@ func TestPruneDisabledPluginTabsClosesPopoutPanelWindows(t *testing.T) {
 	if err := reg.SetEnabled("plume.test-wv-panel", false, func(string) stateplugins.HostContext { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	(&view{App: a, host: h}).pruneDisabledPluginTabs(true)
+	newView(a, h).pruneDisabledPluginTabs(true)
 
 	if closedPW != pw || !cleaned || !popWin.closed || len(a.Panels.PanelWindows) != 0 {
 		t.Fatalf("停用插件后应关闭并清理其独立弹出窗：closedPW=%v cleaned=%v winClosed=%v remaining=%d",

@@ -286,13 +286,48 @@ func (b *fakeBackend) handleModel(ctx context.Context, req pluginapi.CapabilityR
 		if err := json.Unmarshal(req.Payload, &in); err != nil {
 			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.scan payload")
 		}
+		if in.Limit < 0 {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "usage.scan limit must be non-negative")
+		}
+		b.mu.Lock()
+		fn := b.usageScanFn
+		b.mu.Unlock()
+		if fn != nil {
+			res, err := fn(ctx, in)
+			if err != nil {
+				return pluginapi.CapabilityResult{}, err
+			}
+			return marshalCapData(res)
+		}
+		sid := in.SessionID
+		if sid == "" {
+			sid = req.SessionID
+		}
+		var records []pluginsdk.UsageSpendRecord
+		if in.Cursor == "" {
+			records = []pluginsdk.UsageSpendRecord{{
+				ID:               1,
+				SessionID:        sid,
+				CreatedAtMS:      1767225600000,
+				Provider:         "test-provider",
+				Model:            "test-model",
+				InputTokens:      100,
+				OutputTokens:     50,
+				CacheReadTokens:  20,
+				CacheWriteTokens: 10,
+				CostUSD:          0.0025,
+				Priced:           true,
+			}}
+		}
 		return marshalCapData(pluginsdk.UsageScanResult{
 			InputTokens:      100,
 			OutputTokens:     50,
 			CacheReadTokens:  20,
 			CacheWriteTokens: 10,
 			Requests:         1,
+			Entries:          1,
 			TotalCost:        0.0025,
+			Records:          records,
 		})
 	default:
 		return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported model capability")

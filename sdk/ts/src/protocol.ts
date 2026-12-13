@@ -947,11 +947,46 @@ export interface UIRPCResponse {
   result: unknown;
 }
 
+/** 原生轻槽位文档与节点的语义色阶枚举（对齐 pkg/uischema/document.go）。 */
+export type UITone = "neutral" | "info" | "success" | "warning" | "danger";
+
+/** session_mark 原生轻槽位的声明式侧栏行装饰契约（对齐 pkg/uischema/document.go）。 */
+export interface SessionMarkSpec {
+  tone?: UITone;
+  pillText?: string;
+  pillIcon?: string;
+  pillTooltip?: string;
+  pillMono?: boolean;
+  trailingIcon?: string;
+  trailingTooltip?: string;
+  hideLeadingStatus?: boolean;
+  hideUpdatedAt?: boolean;
+  hideDefaultBadges?: boolean;
+  refreshAfterMs?: number;
+}
+
+/** 原生轻槽位声明式文档基础结构（对齐 pkg/uischema/document.go）。 */
+export interface UINativeDocument extends Record<string, unknown> {
+  schemaVersion: 2;
+  slot: UISlotKind;
+  id: string;
+  title?: string;
+  subtitle?: string;
+  priority?: number;
+  position?: string;
+  badge?: string;
+  icon?: string;
+  tooltip?: string;
+  disabled?: boolean;
+  nodes?: Record<string, unknown>[];
+  sessionMark?: SessionMarkSpec;
+}
+
 export interface UIPublishBody {
   surfaceId: string;
   slotId?: string;
   revision?: number;
-  document?: Record<string, unknown>;
+  document?: Record<string, unknown> & { sessionMark?: SessionMarkSpec };
   event?: string;
   payload?: unknown;
 }
@@ -1150,6 +1185,51 @@ export interface UsageScanRequest {
   since?: string;
   until?: string;
   sessionId?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+/** 单条账本记录的分段 token 构成（对齐 pkg/pluginsdk UsageSpendParts）。 */
+export interface UsageSpendParts {
+  system?: number;
+  instructions?: number;
+  skills?: number;
+  toolDefs?: number;
+  user?: number;
+  injected?: number;
+  assistant?: number;
+  toolResults?: number;
+  outputThinking?: number;
+  outputReply?: number;
+}
+
+/** 单条无损用量账本明细记录（对齐 pkg/pluginsdk UsageSpendRecord）。 */
+export interface UsageSpendRecord {
+  id: number;
+  sessionId?: string;
+  createdAtMs: number;
+  provider?: string;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  costUsd?: number;
+  priced: boolean;
+  attemptOutput?: number;
+  streamMs?: number;
+  firstTokenMs?: number;
+  durationMs?: number;
+  thinkingMs?: number;
+  prompt?: number;
+  parts?: UsageSpendParts;
+  turns?: number;
+  tools?: number;
+  toolErrors?: number;
+  toolMs?: number;
+  missTokens?: number;
+  missCost?: number;
+  missCause?: string;
 }
 
 export interface UsageScanResult {
@@ -1159,7 +1239,9 @@ export interface UsageScanResult {
   cacheWriteTokens?: number;
   requests: number;
   totalCost?: number;
-  entries?: unknown[];
+  entries?: number | unknown[];
+  records?: UsageSpendRecord[];
+  nextCursor?: string;
   breakdown?: unknown;
 }
 

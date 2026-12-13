@@ -20,30 +20,30 @@ import (
 )
 
 func (a *view) isParentSessionCollapsed(parentID string) bool {
-	return slices.Contains(a.Prefs.CollapsedThreads, parentID)
+	return slices.Contains(a.prefs.CollapsedThreads, parentID)
 }
 
 func (a *view) toggleParentSessionCollapsed(parentID string) {
 	if parentID == "" {
 		return
 	}
-	idx := slices.Index(a.Prefs.CollapsedThreads, parentID)
+	idx := slices.Index(a.prefs.CollapsedThreads, parentID)
 	if idx >= 0 {
-		a.Prefs.CollapsedThreads = append(a.Prefs.CollapsedThreads[:idx], a.Prefs.CollapsedThreads[idx+1:]...)
+		a.prefs.CollapsedThreads = append(a.prefs.CollapsedThreads[:idx], a.prefs.CollapsedThreads[idx+1:]...)
 	} else {
-		a.Prefs.CollapsedThreads = append(a.Prefs.CollapsedThreads, parentID)
+		a.prefs.CollapsedThreads = append(a.prefs.CollapsedThreads, parentID)
 	}
-	a.SavePreferences()
-	a.Signals.Notify(kit.DomainSidebar)
+	a.savePreferences()
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) removeCollapsedThread(ids ...string) {
-	if len(ids) == 0 || len(a.Prefs.CollapsedThreads) == 0 {
+	if len(ids) == 0 || len(a.prefs.CollapsedThreads) == 0 {
 		return
 	}
 	changed := false
-	kept := a.Prefs.CollapsedThreads[:0]
-	for _, existing := range a.Prefs.CollapsedThreads {
+	kept := a.prefs.CollapsedThreads[:0]
+	for _, existing := range a.prefs.CollapsedThreads {
 		if slices.Contains(ids, existing) {
 			changed = true
 			continue
@@ -53,20 +53,20 @@ func (a *view) removeCollapsedThread(ids ...string) {
 	if !changed {
 		return
 	}
-	a.Prefs.CollapsedThreads = kept
-	a.SavePreferences()
-	a.Signals.Notify(kit.DomainSidebar)
+	a.prefs.CollapsedThreads = kept
+	a.savePreferences()
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) expandParentForSession(sessionID string) {
-	if sessionID == "" || len(a.Prefs.CollapsedThreads) == 0 {
+	if sessionID == "" || len(a.prefs.CollapsedThreads) == 0 {
 		return
 	}
 	cur := sessionID
 	visited := map[string]bool{cur: true}
 	var toExpand []string
 	for {
-		sum, ok := a.FindSession(cur)
+		sum, ok := a.findSession(cur)
 		if !ok {
 			break
 		}
@@ -74,7 +74,7 @@ func (a *view) expandParentForSession(sessionID string) {
 		if pid == "" || visited[pid] {
 			break
 		}
-		if slices.Contains(a.Prefs.CollapsedThreads, pid) {
+		if slices.Contains(a.prefs.CollapsedThreads, pid) {
 			toExpand = append(toExpand, pid)
 		}
 		visited[pid] = true
@@ -200,7 +200,7 @@ func (a *view) collectDirectTreeIDs(rootID string) []string {
 	}
 	ids := []string{rootID}
 	seen := map[string]bool{rootID: true}
-	for _, sum := range a.Sessions {
+	for _, sum := range *a.sessions {
 		if sum.ID == "" || seen[sum.ID] {
 			continue
 		}
@@ -221,23 +221,23 @@ func (a *view) cleanupDeletedSessions(ids []string, settled map[string]bool) {
 	for _, id := range ids {
 		removed[id] = true
 		a.notifySessionArchivedOrDeleted(id, true, false)
-		a.SaveSessionDraft(id, state.SessionDraft{})
+		a.saveSessionDraft(id, state.SessionDraft{})
 	}
 	a.removeDeletedSessions(ids, removed)
 }
 
 func (a *view) removeDeletedSessions(ids []string, removed map[string]bool) {
 	a.host.clearMutationGens(ids)
-	a.DismissSidebarHoverCard()
+	a.dismissSidebarHoverCard()
 	a.removeCollapsedThread(ids...)
 	a.pruneDeletedHistory(removed)
-	filtered := a.Sessions[:0]
-	for _, sum := range a.Sessions {
+	filtered := (*a.sessions)[:0]
+	for _, sum := range *a.sessions {
 		if !removed[sum.ID] {
 			filtered = append(filtered, sum)
 		}
 	}
-	a.Sessions = filtered
+	*a.sessions = filtered
 }
 
 // applyArchivedLocalForIDs 对归档树中的每个会话结清协作投递/未读来信并广播归档事件，绝不取消活跃轮次。
@@ -248,8 +248,8 @@ func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) map[stri
 			continue
 		}
 		notified[cid] = true
-		if !wasArchived && a.RT != nil {
-			a.RT.OnSessionArchived(cid)
+		if !wasArchived && a.rt != nil {
+			a.rt.OnSessionArchived(cid)
 		}
 		a.notifySessionArchivedOrDeleted(cid, false, wasArchived)
 	}
@@ -258,7 +258,7 @@ func (a *view) applyArchivedLocalForIDs(ids []string, wasArchived bool) map[stri
 
 // persistArchiveWithChildrenAsync 异步持久化归档状态，并补齐仅存在于数据库中的直接子会话来信结清与归档事件。
 func (a *view) persistArchiveWithChildrenAsync(id string, archived, wasArchived bool, notified map[string]bool, gen uint64) {
-	rt, store := a.RT, a.RT.Data.Store
+	rt, store := a.rt, a.rt.Data.Store
 	run := func(async bool) {
 		var extraChildren []string
 		if archived && !wasArchived {
@@ -277,7 +277,7 @@ func (a *view) persistArchiveWithChildrenAsync(id string, archived, wasArchived 
 				return
 			}
 			if err != nil {
-				a.ErrorText = err.Error()
+				*a.errorText = err.Error()
 				if a.host.ReloadSessions != nil {
 					a.host.ReloadSessions()
 				}
@@ -303,7 +303,7 @@ func (a *view) persistArchiveWithChildrenAsync(id string, archived, wasArchived 
 
 // deleteSessionTreeAsync 异步查询全部直接子会话、先结清协作运行态再调用 Store.DeleteTree 并清理全部临时目录。
 func (a *view) deleteSessionTreeAsync(id string, initialIDs []string) {
-	rt, store := a.RT, a.RT.Data.Store
+	rt, store := a.rt, a.rt.Data.Store
 	run := func(async bool) {
 		cleaned := make(map[string]bool, len(initialIDs))
 		for _, sessionID := range initialIDs {
@@ -321,7 +321,7 @@ func (a *view) deleteSessionTreeAsync(id string, initialIDs []string) {
 		deletedIDs, err := store.DeleteTree(context.Background(), id)
 		apply := func() {
 			if err != nil {
-				a.ErrorText = err.Error()
+				*a.errorText = err.Error()
 				if a.host.ReloadSessions != nil {
 					a.host.ReloadSessions()
 				}

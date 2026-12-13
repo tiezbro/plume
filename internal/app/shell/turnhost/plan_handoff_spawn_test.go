@@ -302,7 +302,7 @@ func TestPlanHandoffInheritsExternalEngineModelAndApprovalTier(t *testing.T) {
 
 	// 通过 ResolvePlanApproval(Handoff=true, EnableAuto=true) 审批，验证原会话升档后交接给新执行会话。
 	respCh := make(chan workflow.HumanResponse, 1)
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind:        statewf.RequestKindPlan,
 		Req:         agent.ApprovalRequest{ID: "plan-req-1", SessionID: origin.ID},
 		HumanRespCh: respCh,

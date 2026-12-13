@@ -36,29 +36,49 @@ type modelMenuSection struct {
 	foldable bool  // 收藏列表不能折：它已经是短的那版了
 }
 
+// syncAllModelMenuSignals 差量同步主窗口与所有独立会话副窗已注册窗格的模型目录信号，避免广播粗粒度 DomainOverlays。
+func (a *view) syncAllModelMenuSignals() {
+	syncWin := func(w *state.WindowScope) {
+		if w == nil {
+			return
+		}
+		for _, id := range w.ActiveOverlayPaneIDs() {
+			if ps := w.Pane(id); ps != nil {
+				ps.SyncModelMenuSignals()
+			}
+		}
+	}
+	syncWin(a.mainWindow())
+	for _, sw := range a.panels.SessionWindows {
+		if sw != nil && sw.Scope != nil {
+			syncWin(sw.Scope)
+		}
+	}
+}
+
 // toggleModelStar 对齐 Plume toggleFavourite：加在末尾、取消保序，避免重排常用列表。
 func (a *view) toggleModelStar(id string) {
-	for i, st := range a.Prefs.StarredModels {
+	for i, st := range a.prefs.StarredModels {
 		if st == id {
-			a.Prefs.StarredModels = append(a.Prefs.StarredModels[:i], a.Prefs.StarredModels[i+1:]...)
-			a.SavePreferences()
-			a.SyncModelMenuSignals()
+			a.prefs.StarredModels = append(a.prefs.StarredModels[:i], a.prefs.StarredModels[i+1:]...)
+			a.savePreferences()
+			a.syncAllModelMenuSignals()
 			return
 		}
 	}
-	a.Prefs.StarredModels = append(a.Prefs.StarredModels, id)
-	a.SavePreferences()
-	a.SyncModelMenuSignals()
+	a.prefs.StarredModels = append(a.prefs.StarredModels, id)
+	a.savePreferences()
+	a.syncAllModelMenuSignals()
 }
 
-// filterModelGroups 对齐 Plume model-grouping.ts filterGroups：
+// filterModelGroupsFor 对齐 Plume model-grouping.ts filterGroups：
 // 不分大小写、忽略空格/下划线/连字符；供应商名命中保留整组，否则匹配模型显示名或 modelID。
-func (a *view) filterModelGroups(groups []state.ModelGroup, query string) []state.ModelGroup {
+func (a *view) filterModelGroupsFor(ps *state.PaneScope, groups []state.ModelGroup, query string) []state.ModelGroup {
 	needle := kit.NormalizeModelSearch(query)
 	if needle == "" {
 		return groups
 	}
-	search := a.ensureModelMenuCache().Search
+	search := a.ensureModelMenuCacheFor(ps).Search
 	var out []state.ModelGroup
 	for _, g := range groups {
 		normProv := g.NormProvider
@@ -87,10 +107,11 @@ func (a *view) favouriteIndices(groups []state.ModelGroup, starred []string) []i
 	if len(starred) == 0 {
 		return nil
 	}
+	models := a.models()
 	inGroups := map[string]int{}
 	for _, g := range groups {
 		for _, idx := range g.Models {
-			inGroups[a.Models[idx].Id] = idx
+			inGroups[models[idx].Id] = idx
 		}
 	}
 	var rows []int
@@ -103,32 +124,40 @@ func (a *view) favouriteIndices(groups []state.ModelGroup, starred []string) []i
 }
 
 func (a *view) openModelMenuFor(cp *state.ChatPane) {
-	a.CloseTransientPopovers()
-	a.Overlays.ModelMenu.Open = true
-	a.SetAnchorPane(cp)
-	a.Overlays.ModelMenu.Query = ""
-	a.Overlays.ModelMenu.PrevQuery = ""
-	a.Overlays.ModelMenu.Pick = state.RailPickAll
-	a.Overlays.ModelMenu.Active = 0
-	a.Overlays.ModelMenu.Keyed = false
-	kit.EnsureScroll(&a.Overlays.ModelMenu.Scroll).ScrollTo(0, 0)
-	a.Overlays.ModelMenu.PtrInit = false
-	a.Overlays.ModelMenu.LastPtr = ui.Point{X: -1, Y: -1}
-	a.SyncModelMenuSignals()
-}
-
-func (a *view) closeModelMenu() {
-	if !a.Overlays.ModelMenu.Open {
+	win := a.windowForPane(cp)
+	ps := win.EnsurePane(cp)
+	if ps == nil {
 		return
 	}
-	a.Overlays.ModelMenu.Open = false
-	a.ClearAnchorPane()
-	a.SyncModelMenuSignals()
+	// 因为左右分屏与独立副窗模型菜单相互独立，所以这里仅关闭本窗格自身的旧弹层，绝不误关兄弟分屏或他窗。
+	ps.CloseTransientPopovers()
+	ps.ModelMenu.Open = true
+	win.SetAnchorPane(cp)
+	ps.ModelMenu.Query = ""
+	ps.ModelMenu.PrevQuery = ""
+	ps.ModelMenu.Pick = state.RailPickAll
+	ps.ModelMenu.Active = 0
+	ps.ModelMenu.Keyed = false
+	kit.EnsureScroll(&ps.ModelMenu.Scroll).ScrollTo(0, 0)
+	ps.ModelMenu.PtrInit = false
+	ps.ModelMenu.LastPtr = ui.Point{X: -1, Y: -1}
+	ps.SyncModelMenuSignals()
+}
+
+func (a *view) closeModelMenuFor(ps *state.PaneScope) {
+	if ps == nil || !ps.ModelMenu.Open {
+		return
+	}
+	ps.ModelMenu.Open = false
+	if win := ps.Window(); win != nil && win.AnchorPaneID == ps.PaneID {
+		win.ClearAnchorPane()
+	}
+	ps.SyncModelMenuSignals()
 }
 
 // composerModelTriggerLabel 返回当前激活窗格生效模型及其展示名称（重名时带供应商前缀）。
 func (a *view) composerModelTriggerLabel() (state.ComposerModel, string) {
-	return a.composerModelTriggerLabelFor(a.ActivePane())
+	return a.composerModelTriggerLabelFor(a.activePane())
 }
 
 // composerModelTriggerLabelFor 返回目标 ChatPane 生效模型及其展示名称（重名时带供应商前缀）。
@@ -136,7 +165,7 @@ func (a *view) composerModelTriggerLabelFor(cp *state.ChatPane) (state.ComposerM
 	cache := a.ensureModelMenuCache()
 	model, ok := a.modelForPane(cp)
 	if !ok {
-		model = a.CurrentComposerModel(a.ModelIdx)
+		model = a.currentComposerModel()
 	}
 	label := model.Name
 	if cache.Clashes[strings.ToLower(strings.TrimSpace(model.Name))] {
@@ -161,7 +190,7 @@ func (a *view) sessionMotionScopeFor(cp *state.ChatPane) string {
 	if sid := a.paneSessionID(cp); sid != "" {
 		return sid
 	}
-	return "blank:" + a.Prefs.SelectedProjectID
+	return "blank:" + a.prefs.SelectedProjectID
 }
 
 func paneScopedKey(cp *state.ChatPane, name string) string {
@@ -185,37 +214,34 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 
 	scopeMemo := ui.NewMemo(func() string {
-		_ = a.Signals.Watch(kit.DomainComposer)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainChat)
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainComposer)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainChat)
+		_ = a.signals.Watch(kit.DomainSettings)
 		return a.sessionMotionScopeFor(cp)
 	})
 	modelSnapMemo := ui.NewMemo(func() triggerModelSnap {
-		_ = a.Signals.Watch(kit.DomainComposer)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainComposer)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		model, label := a.composerModelTriggerLabelFor(cp)
 		return triggerModelSnap{id: model.Id, label: label, brand: kit.BrandOfModel(model.ModelID, model.Name)}
 	})
 	tipMemo := ui.NewMemo(func() string {
-		_ = a.Signals.Watch(kit.DomainComposer)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainComposer)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		model, _ := a.composerModelTriggerLabelFor(cp)
 		return modelTriggerTooltip(readMsgs(), model)
 	})
-	// 因为 openModelMenuFor/closeModelMenu 仅通过 SyncModelMenuSignals 同步细粒度信号，所以这里必须订阅细粒度信号，避免触发器与再次点击关闭读到陈旧状态。
-	ovSig := a.OverlaySignals()
+	// 因为 openModelMenuFor/closeModelMenuFor 仅差量同步本窗格 PaneSignals，所以直接订阅窗格信号，避免跨分屏争抢全局锚点。
+	ps := a.paneScopeFor(cp)
+	paneSig := ps.PaneSignals()
 	openHereMemo := ui.NewMemo(func() bool {
-		if !ovSig.ModelMenuOpen.Get() {
-			return false
-		}
-		anchorID := ovSig.ModelMenuAnchorPane.Get()
-		return anchorID == "" || cp == nil || anchorID == cp.ID
+		return paneSig != nil && paneSig.ModelMenuOpen.Get()
 	})
 	isReduced := func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainComposer)
-		return a.ReduceMotion() || palRed()
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainComposer)
+		return a.reduceMotion() || palRed()
 	}
 
 	padEdges := s.Edges{Left: 7, Right: 6}
@@ -241,9 +267,6 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 	).Tooltip(tipMemo)
 	if cp != nil {
 		cp.ModelBtnHandle = btn
-	}
-	if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
-		a.Overlays.ModelMenu.BtnHandle = btn
 	}
 
 	// 厂商标和名字按模型换 key：外层宽度以无过冲临界阻尼弹簧平滑伸缩，内部先轻快退旧再接力落新，丝滑且零重影。
@@ -321,7 +344,7 @@ func (a *view) buildModelTriggerFor(compact bool, cp *state.ChatPane) {
 
 	btn.OnClick(func() {
 		if openHereMemo.Peek() {
-			a.closeModelMenu()
+			a.closeModelMenuFor(ps)
 		} else {
 			a.openModelMenuFor(cp)
 		}
@@ -344,8 +367,8 @@ func (a *view) buildReadOnlyModelBadgeFor(cp *state.ChatPane, tip string) {
 	inkMutedCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	badgeMemo := ui.NewMemo(func() readOnlyBadgeSnap {
-		_ = a.Signals.Watch(kit.DomainComposer)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainComposer)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		m := readMsgs()
 		model, label := a.composerModelTriggerLabelFor(cp)
 		if strings.TrimSpace(label) == "" {

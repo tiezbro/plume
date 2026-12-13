@@ -62,9 +62,31 @@ type PanelPopoutWindow struct {
 	OwnerSessionID   string
 	Tab              *PanelTab
 	Win              PopoutWindow
+	Scope            *WindowScope
 	AlwaysOnTop      bool
 	Docking, Closing bool
 	PendingToasts    []ui.Toast
+}
+
+// EnsureScope 惰性关联并返回本独立面板窗口专属的 WindowScope（当 a 非空时登记到 App 窗口表）。
+func (pw *PanelPopoutWindow) EnsureScope(a *App) *WindowScope {
+	if pw == nil {
+		return nil
+	}
+	winID := PanelWindowID(pw.Id)
+	if a != nil {
+		pw.Scope = a.EnsureWindow(winID, true)
+	} else if pw.Scope == nil {
+		pw.Scope = &WindowScope{
+			WindowID: winID,
+			Popout:   true,
+			panes:    map[string]*PaneScope{},
+		}
+	}
+	if pw.Win != nil {
+		pw.Scope.Win = pw.Win
+	}
+	return pw.Scope
 }
 
 // panelHostState 封装右侧多标签面板、内嵌终端与独立多窗口（会话窗/面板窗）状态。
@@ -563,19 +585,12 @@ func (s *SkinStudioState) DismissQuickPopover() {
 	s.QuickPopoverOpen, s.QuickHoverSince, s.QuickLeaveSince = false, time.Time{}, time.Time{}
 }
 
-// OpenImageLightboxFor 在指定窗格所属窗口中打开全屏图片灯箱并关闭所有临时弹层。
+// OpenImageLightboxFor 在指定窗格所属窗口的 WindowScope 中打开全屏图片灯箱并关闭该窗口内的临时弹层。
 func (a *App) OpenImageLightboxFor(paneID string, images []LightboxImage, index int) {
-	if len(images) == 0 {
+	if a == nil {
 		return
 	}
-	if index < 0 || index >= len(images) {
-		index = 0
-	}
-	a.CloseTransientPopovers()
-	cp := make([]LightboxImage, len(images))
-	copy(cp, images)
-	a.Overlays.Lightbox.Active = &ImageLightboxState{PaneID: paneID, Images: cp, Index: index, Scale: 1}
-	a.Signals.Notify(kit.DomainOverlays)
+	a.WindowForPaneID(paneID).OpenImageLightbox(paneID, images, index)
 }
 
 // EnsureSessionPanel 返回会话唯一的运行态面板槽，仅在首次创建时读取偏好宽度。

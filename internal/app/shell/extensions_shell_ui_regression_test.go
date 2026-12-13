@@ -528,11 +528,11 @@ func TestPhase6EndToEndWiring_Wave4BExtensionsNavModalsComposer(t *testing.T) {
 	}
 	h.app.AgentRuntime.PendingHooks.CloseDialog()
 
-	h.app.AgentRuntime.EnvRuntime.ScriptsMenuOpen = true
+	h.app.MainWindow().EnvRuntime.ScriptsMenuOpen = true
 	if !h.app.hasAnyOverlayOpen() {
 		t.Fatalf("EnvRuntime.ScriptsMenuOpen 打开时 hasAnyOverlayOpen 应返回 true")
 	}
-	h.app.AgentRuntime.EnvRuntime.ScriptsMenuOpen = false
+	h.app.MainWindow().EnvRuntime.ScriptsMenuOpen = false
 
 	h.app.AgentRuntime.TracePanel.FilterMenuOpen = true
 	if !h.app.hasAnyOverlayOpen() {

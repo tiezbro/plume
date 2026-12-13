@@ -14,19 +14,18 @@ import (
 )
 
 func (e *Executor) detachClosedTabsLocked(sessionID string, panelIDs map[int]bool) {
-	a := e.app
-	for _, mtTab := range a.Panels.PanelTabs {
+	for _, mtTab := range e.panels.PanelTabs {
 		if mtTab != nil && panelIDs[mtTab.Id] {
 			mtTab.Gen++
 			mtTab.Term = nil
 		}
 	}
-	a.Panels.PanelTabs, a.Panels.ActivePanelTabID = filterPanelTabs(a.Panels.PanelTabs, a.Panels.ActivePanelTabID, panelIDs)
-	if len(a.Panels.PanelTabs) == 0 {
-		a.Panels.PanelOpen = false
-		a.Panels.PanelHeader.Maximized = false
+	e.panels.PanelTabs, e.panels.ActivePanelTabID = filterPanelTabs(e.panels.PanelTabs, e.panels.ActivePanelTabID, panelIDs)
+	if len(e.panels.PanelTabs) == 0 {
+		e.panels.PanelOpen = false
+		e.panels.PanelHeader.Maximized = false
 	}
-	for sid, sp := range a.Panels.SessionPanels {
+	for sid, sp := range e.panels.SessionPanels {
 		if sp == nil || (sessionID != "" && sid != sessionID) {
 			continue
 		}
@@ -41,8 +40,8 @@ func (e *Executor) detachClosedTabsLocked(sessionID string, panelIDs map[int]boo
 			sp.Open = false
 		}
 	}
-	keptWins := a.Panels.PanelWindows[:0]
-	for _, pw := range a.Panels.PanelWindows {
+	keptWins := e.panels.PanelWindows[:0]
+	for _, pw := range e.panels.PanelWindows {
 		if pw != nil && pw.Tab != nil && panelIDs[pw.Tab.Id] {
 			if pw.Win != nil {
 				pw.Win.Close()
@@ -51,12 +50,12 @@ func (e *Executor) detachClosedTabsLocked(sessionID string, panelIDs map[int]boo
 		}
 		keptWins = append(keptWins, pw)
 	}
-	a.Panels.PanelWindows = keptWins
+	e.panels.PanelWindows = keptWins
 	if e.host.WindowSyncer != nil {
 		e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		e.host.WindowSyncer.NotifyPopoutWindows()
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	e.signals.Notify(kit.DomainPanel)
 }
 
 func filterPanelTabs(tabs []*state.PanelTab, activeID int, remove map[int]bool) ([]*state.PanelTab, int) {
@@ -80,13 +79,13 @@ func filterPanelTabs(tabs []*state.PanelTab, activeID int, remove map[int]bool) 
 }
 
 func (e *Executor) findIdleTab(ctx context.Context, sessionID string, onUI bool) (*managedTermTab, error) {
-	if e.app != nil {
+	if e.boundUI {
 		var found *managedTermTab
 		err := e.execUI(ctx, onUI, func() {
 			var candidates []*state.PanelTab
-			if sessionID == "" || sessionID == e.app.CurrentID {
-				candidates = e.app.Panels.PanelTabs
-			} else if sp := e.app.Panels.SessionPanels[sessionID]; sp != nil {
+			if sessionID == "" || sessionID == e.currentID() {
+				candidates = e.panels.PanelTabs
+			} else if sp := e.panels.SessionPanels[sessionID]; sp != nil {
 				candidates = sp.Tabs
 			}
 			e.mu.Lock()
@@ -148,7 +147,7 @@ func (e *Executor) prepareReusedTab(ctx context.Context, mt *managedTermTab, opt
 		mt.cwd = opts.CWD
 	}
 	e.mu.Unlock()
-	if e.app == nil {
+	if !e.boundUI {
 		return nil
 	}
 	return e.execUI(ctx, onUI, func() {
@@ -156,12 +155,11 @@ func (e *Executor) prepareReusedTab(ctx context.Context, mt *managedTermTab, opt
 			mt.panelTab.CustomTitle = opts.Title
 		}
 		if opts.Reveal {
-			a := e.app
-			if opts.SessionID == "" || opts.SessionID == a.CurrentID {
-				a.DropActiveStartTab()
-				a.Panels.PanelOpen = true
-				a.Panels.ActivePanelTabID = mt.panelTabID
-			} else if sp := a.Panels.SessionPanels[opts.SessionID]; sp != nil {
+			if opts.SessionID == "" || opts.SessionID == e.currentID() {
+				e.dropActiveStartTab()
+				e.panels.PanelOpen = true
+				e.panels.ActivePanelTabID = mt.panelTabID
+			} else if sp := e.panels.SessionPanels[opts.SessionID]; sp != nil {
 				sp.Open = true
 				sp.ActiveTabID = mt.panelTabID
 			}
@@ -169,12 +167,12 @@ func (e *Executor) prepareReusedTab(ctx context.Context, mt *managedTermTab, opt
 		if e.host.WindowSyncer != nil {
 			e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
-		e.app.Signals.Notify(kit.DomainPanel)
+		e.signals.Notify(kit.DomainPanel)
 	})
 }
 
 func (e *Executor) openManagedTab(ctx context.Context, opts bgjobs.TerminalRunOptions, dialect bgjobs.TerminalShellDialect, onUI bool) (*managedTermTab, error) {
-	if e.app == nil {
+	if !e.boundUI {
 		if e.createTerm == nil {
 			return nil, fmt.Errorf("terminal factory unavailable")
 		}
@@ -204,13 +202,12 @@ func (e *Executor) openManagedTab(ctx context.Context, opts bgjobs.TerminalRunOp
 		openErr          error
 	)
 	err := e.execUI(ctx, onUI, func() {
-		a := e.app
-		a.Panels.NextPanelTabID++
-		a.Panels.NextTerminalNum++
+		e.panels.NextPanelTabID++
+		e.panels.NextTerminalNum++
 		pt = &state.PanelTab{
-			Id:          a.Panels.NextPanelTabID,
+			Id:          e.panels.NextPanelTabID,
 			Kind:        state.PanelTerminal,
-			Number:      a.Panels.NextTerminalNum,
+			Number:      e.panels.NextTerminalNum,
 			Dir:         opts.CWD,
 			CustomTitle: strings.TrimSpace(opts.Title),
 		}
@@ -224,7 +221,7 @@ func (e *Executor) openManagedTab(ctx context.Context, opts bgjobs.TerminalRunOp
 				return
 			}
 		} else {
-			(&view{App: a, host: e.host.orEmpty()}).startTerminalWithEnvAndExit(pt, opts.Env, func(code int) {
+			e.startTermTab(pt, opts.Env, func(code int) {
 				e.handleNaturalTabExit(tabID, code, true)
 			})
 			if pt.InitErr != "" || pt.Term == nil {
@@ -236,20 +233,20 @@ func (e *Executor) openManagedTab(ctx context.Context, opts bgjobs.TerminalRunOp
 		}
 
 		// Background（Reveal=false）：挂到目标会话标签列但不打开已收起的面板、不切走当前活跃标签。
-		if opts.SessionID == "" || opts.SessionID == a.CurrentID {
+		if opts.SessionID == "" || opts.SessionID == e.currentID() {
 			if opts.Reveal {
-				a.Panels.PanelOpen = true
-				a.InsertPanelTab(pt)
+				e.panels.PanelOpen = true
+				e.insertPanelTab(pt)
 			} else {
-				a.Panels.PanelTabs = append(a.Panels.PanelTabs, pt)
+				e.panels.PanelTabs = append(e.panels.PanelTabs, pt)
 			}
 			if e.host.WindowSyncer != nil {
 				e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			e.signals.Notify(kit.DomainPanel)
 			return
 		}
-		sp := a.EnsureSessionPanel(opts.SessionID)
+		sp := e.ensureSessionPanel(opts.SessionID)
 		sp.Tabs = append(sp.Tabs, pt)
 		if opts.Reveal {
 			sp.Open = true

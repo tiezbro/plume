@@ -51,37 +51,39 @@ func sessionTreeRootIDs(nodes []state.SessionTreeNode) []string {
 
 // sidebarGroups 返回带签名缓存的侧栏分组与父子会话树；会话/项目/排序方式未变化时直接复用。
 func (a *view) sidebarGroups() *state.SidebarGroupsCache {
-	globalSort := a.Prefs.ResolvedProjectSortMode()
-	sig := sidebarGroupsSignature(a.Sessions, a.Projects, globalSort)
-	sig = kit.FnvMixString(sig, a.CurrentID)
-	paneVis := a.Composer.Panes.VisibleSessionIDs()
+	sessions := *a.sessions
+	projs := *a.projects
+	globalSort := a.prefs.ResolvedProjectSortMode()
+	sig := sidebarGroupsSignature(sessions, projs, globalSort)
+	sig = kit.FnvMixString(sig, a.currentID())
+	paneVis := a.composer.Panes.VisibleSessionIDs()
 	sig = kit.FnvMixUint64(sig, uint64(len(paneVis)))
 	for _, id := range paneVis {
 		sig = kit.FnvMixString(sig, "pane:"+id)
 	}
-	stageVis := a.VisibleStageSessionIDs()
+	stageVis := a.visibleStageSessionIDs()
 	sig = kit.FnvMixUint64(sig, uint64(len(stageVis)))
 	for _, id := range stageVis {
 		sig = kit.FnvMixString(sig, "stage:"+id)
 	}
-	sig = kit.FnvMixUint64(sig, uint64(a.SavedDraftCount()))
-	for _, item := range a.Sessions {
+	sig = kit.FnvMixUint64(sig, uint64(a.savedDraftCount()))
+	for _, item := range sessions {
 		if a.sessionIsActivelyRunningOrWaiting(item.ID) {
 			sig = kit.FnvMixString(sig, "run:"+item.ID)
 		}
 	}
-	c := &a.SessionList.GroupsCache
-	if c.Valid && c.Sig == sig && c.SessionCount == len(a.Sessions) && c.ProjectCount == len(a.Projects) {
+	c := &a.sessionList.GroupsCache
+	if c.Valid && c.Sig == sig && c.SessionCount == len(sessions) && c.ProjectCount == len(projs) {
 		return c
 	}
 
-	validProjects := make(map[string]*project.Project, len(a.Projects))
-	for i := range a.Projects {
-		validProjects[a.Projects[i].ID] = &a.Projects[i]
+	validProjects := make(map[string]*project.Project, len(projs))
+	for i := range projs {
+		validProjects[projs[i].ID] = &projs[i]
 	}
-	byProject := make(map[string][]session.Summary, len(a.Projects))
+	byProject := make(map[string][]session.Summary, len(projs))
 	var pinned, loose []session.Summary
-	for _, item := range a.Sessions {
+	for _, item := range sessions {
 		if item.Archived || !a.shouldShowSessionInSidebar(item) {
 			continue
 		}
@@ -115,12 +117,12 @@ func (a *view) sidebarGroups() *state.SidebarGroupsCache {
 	pinnedTree := BuildSessionTree(pinned)
 	looseTree := BuildSessionTree(loose)
 	var allProjectSessions []session.Summary
-	for _, proj := range a.Projects {
+	for _, proj := range projs {
 		allProjectSessions = append(allProjectSessions, byProject[proj.ID]...)
 	}
 
 	*c = state.SidebarGroupsCache{
-		Valid: true, Sig: sig, SessionCount: len(a.Sessions), ProjectCount: len(a.Projects),
+		Valid: true, Sig: sig, SessionCount: len(sessions), ProjectCount: len(projs),
 		Pinned: pinned, PinnedTree: pinnedTree, PinnedRootIDs: sessionTreeRootIDs(pinnedTree),
 		ByProject: byProject, ProjectTrees: projectTrees, ProjectRootIDs: projectRootIDs,
 		AllProjectSessions: allProjectSessions, Loose: loose, LooseTree: looseTree, LooseRootIDs: sessionTreeRootIDs(looseTree),

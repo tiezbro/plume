@@ -48,7 +48,7 @@ func decodeWorkspaceFileQuery(raw string) (string, bool) {
 }
 
 func (a *view) touchedWorkspacePaths(cwd, written string) []state.WorkspacePathMatch {
-	return a.touchedWorkspacePathsFor(cwd, a.ActiveSessionID(), written)
+	return a.touchedWorkspacePathsFor(cwd, a.activeSessionID(), written)
 }
 
 func (a *view) touchedWorkspacePathsFor(cwd, sessionID, written string) []state.WorkspacePathMatch {
@@ -74,12 +74,12 @@ func (a *view) touchedWorkspacePathsFor(cwd, sessionID, written string) []state.
 
 func (a *view) extraFoldersFor(sessionID, cwd string) []string {
 	if sessionID != "" {
-		if _, ok := a.FindSession(sessionID); ok {
-			if p := a.ProjectForSession(sessionID); p != nil {
+		if _, ok := a.findSession(sessionID); ok {
+			if p := a.projectForSession(sessionID); p != nil {
 				return p.ExtraFolders()
 			}
 			if cwd != "" {
-				if p, _ := a.FindProjectByPath(cwd); p != nil {
+				if p, _ := a.findProjectByPath(cwd); p != nil {
 					return p.ExtraFolders()
 				}
 			}
@@ -87,12 +87,12 @@ func (a *view) extraFoldersFor(sessionID, cwd string) []string {
 		}
 	}
 	if cwd != "" {
-		if p, _ := a.FindProjectByPath(cwd); p != nil {
+		if p, _ := a.findProjectByPath(cwd); p != nil {
 			return p.ExtraFolders()
 		}
 	}
 	if sessionID == "" {
-		if p := a.CurrentProject(); p != nil {
+		if p := a.currentProject(); p != nil {
 			return p.ExtraFolders()
 		}
 	}
@@ -101,11 +101,11 @@ func (a *view) extraFoldersFor(sessionID, cwd string) []string {
 
 // parseWorkspaceFileRef 供同步逻辑与单元测试解析可达路径；界面渲染热路径使用后台索引版本 resolveWorkspaceFileRef。
 func (a *view) parseWorkspaceFileRef(cwd, raw string) state.WorkspaceFileRef {
-	return a.parseWorkspaceFileRefForSession(cwd, a.ActiveSessionID(), raw, true)
+	return a.parseWorkspaceFileRefForSession(cwd, a.activeSessionID(), raw, true)
 }
 
 func (a *view) parseWorkspaceFileRefFor(cwd, raw string, allowFuzzy bool) state.WorkspaceFileRef {
-	return a.parseWorkspaceFileRefForSession(cwd, a.ActiveSessionID(), raw, allowFuzzy)
+	return a.parseWorkspaceFileRefForSession(cwd, a.activeSessionID(), raw, allowFuzzy)
 }
 
 func (a *view) parseWorkspaceFileRefForSession(cwd, sessionID, raw string, allowFuzzy bool) state.WorkspaceFileRef {
@@ -117,7 +117,7 @@ func (a *view) parseWorkspaceFileRefForSession(cwd, sessionID, raw string, allow
 			return state.WorkspaceFileRef{}
 		}
 		canonAbs := workspace.Canonical(ref.AbsPath)
-		if workspace.IsSecretPath(canonAbs) || workspace.IsDataDirPath(a.DataDir, canonAbs) {
+		if workspace.IsSecretPath(canonAbs) || workspace.IsDataDirPath(a.dataDir, canonAbs) {
 			return state.WorkspaceFileRef{}
 		}
 		if err := workspace.IsSafeLocalPreviewPath(ref.AbsPath, nil); err != nil {
@@ -181,7 +181,7 @@ func (a *view) parseWorkspaceFileRefForSession(cwd, sessionID, raw string, allow
 		return state.WorkspaceFileRef{}
 	}
 	canonAbs := workspace.Canonical(absPath)
-	if workspace.IsSecretPath(canonAbs) || workspace.IsDataDirPath(a.DataDir, canonAbs) {
+	if workspace.IsSecretPath(canonAbs) || workspace.IsDataDirPath(a.dataDir, canonAbs) {
 		return state.WorkspaceFileRef{}
 	}
 	if info, err := os.Lstat(absPath); err == nil {
@@ -209,7 +209,7 @@ func (a *view) parseWorkspaceFileRefForSession(cwd, sessionID, raw string, allow
 	matches := make([]string, 0, len(rawMatches))
 	for _, mAbs := range rawMatches {
 		canonM := workspace.Canonical(mAbs)
-		if workspace.IsSecretPath(canonM) || workspace.IsDataDirPath(a.DataDir, canonM) {
+		if workspace.IsSecretPath(canonM) || workspace.IsDataDirPath(a.dataDir, canonM) {
 			continue
 		}
 		matches = append(matches, mAbs)
@@ -251,7 +251,7 @@ func (a *view) parseWorkspaceFileRefForSession(cwd, sessionID, raw string, allow
 }
 
 func (a *view) resolveWorkspaceFileRefUncached(cwd, raw string, ctx *ui.Context) (state.WorkspaceFileRef, bool) {
-	return a.resolveWorkspaceFileRefUncachedFor(cwd, a.ActiveSessionID(), raw, ctx)
+	return a.resolveWorkspaceFileRefUncachedFor(cwd, a.activeSessionID(), raw, ctx)
 }
 
 func (a *view) resolveWorkspaceFileRefUncachedFor(cwd, sessionID, raw string, ctx *ui.Context) (state.WorkspaceFileRef, bool) {
@@ -262,7 +262,7 @@ func (a *view) resolveWorkspaceFileRefUncachedFor(cwd, sessionID, raw string, ct
 			return state.WorkspaceFileRef{}, true
 		}
 		// 渲染热路径严禁同步 Canonical/lstat：进程随机 Nonce 令牌仅在探测通过后签发，此处做零 I/O 纯词法复核，点击打开时仍会真盘复验。
-		if isLexicalUnsafeLocalPath(ref.AbsPath) || workspace.IsSecretPath(ref.AbsPath) || isLexicalSubpath(a.DataDir, ref.AbsPath) {
+		if isLexicalUnsafeLocalPath(ref.AbsPath) || workspace.IsSecretPath(ref.AbsPath) || isLexicalSubpath(a.dataDir, ref.AbsPath) {
 			return state.WorkspaceFileRef{}, true
 		}
 		return ref, true
@@ -287,7 +287,7 @@ func (a *view) resolveWorkspaceFileRefUncachedFor(cwd, sessionID, raw string, ct
 	if len(matches) > 0 {
 		filtered := make([]state.WorkspacePathMatch, 0, len(matches))
 		for _, match := range matches {
-			if a.DataDir != "" && isLexicalSubpath(a.DataDir, match.AbsPath) {
+			if a.dataDir != "" && isLexicalSubpath(a.dataDir, match.AbsPath) {
 				continue
 			}
 			if workspace.IsSecretPath(match.AbsPath) {

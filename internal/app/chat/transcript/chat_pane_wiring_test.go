@@ -163,9 +163,9 @@ func TestDualPaneSameFrameIsolationAndShortcutGating(t *testing.T) {
 			Tools: &chattools.Host{
 				ResolveAskUser: func(id string, reply statewf.AskUserReply) {
 					resolved = append(resolved, id+":"+fmt.Sprint(reply.Answer))
-					for i, ap := range a.Overlays.Approvals {
+					for i, ap := range a.AgentRuntime.Approvals {
 						if ap.Req.ID == id {
-							a.Overlays.Approvals = append(a.Overlays.Approvals[:i], a.Overlays.Approvals[i+1:]...)
+							a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
 							break
 						}
 					}
@@ -173,7 +173,7 @@ func TestDualPaneSameFrameIsolationAndShortcutGating(t *testing.T) {
 			},
 		},
 	}
-	a.Overlays.Approvals = []*state.PendingApproval{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{
 		{
 			Kind:        statewf.RequestKindQuestion,
 			Req:         agent.ApprovalRequest{ID: "ask-left", SessionID: "sess-left", Title: "左屏确认方案", ToolName: "ask_user"},

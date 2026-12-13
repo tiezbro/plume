@@ -18,7 +18,9 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/diffstream"
 	"plume/internal/ui/tokens/theme"
@@ -84,8 +86,58 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt                 *state.Runtime
+	signals            *kit.UISignals
+	prefs              *state.Preferences
+	panels             *state.PanelHostState
+	workspace          *state.WorkspaceUIState
+	mainWin            *state.WindowScope
+	host               *Host
+	currentID          func() string
+	currentWindow      func() *state.WindowScope
+	currentProject     func() *project.Project
+	currentSessionCWD  func() string
+	activeModel        func() (state.ComposerModel, bool)
+	models             func() []state.ComposerModel
+	closePanelAddMenu  func()
+	dropActiveStartTab func()
+	findPanelTabByKind func(state.PanelTabKind) *state.PanelTab
+	findSession        func(string) (session.Summary, bool)
+	insertPanelTab     func(*state.PanelTab)
+	pushToast          func(ui.Toast)
+	reduceMotion       func() bool
+	resolvedCodeFont   func() string
+	savePreferences    func()
+}
+
+func newView(a *state.App, h *Host) *view {
+	if a == nil {
+		return &view{host: h.orEmpty()}
+	}
+	return &view{
+		rt:                 a.RT,
+		signals:            &a.Signals,
+		prefs:              &a.Prefs,
+		panels:             &a.Panels,
+		workspace:          &a.Workspace,
+		mainWin:            a.MainWindow(),
+		host:               h.orEmpty(),
+		currentID:          func() string { return a.CurrentID },
+		currentWindow:      a.CurrentWindow,
+		currentProject:     a.CurrentProject,
+		currentSessionCWD:  a.CurrentSessionCWD,
+		activeModel:        a.ActiveModel,
+		models:             func() []state.ComposerModel { return a.Models },
+		closePanelAddMenu:  a.ClosePanelAddMenu,
+		dropActiveStartTab: a.DropActiveStartTab,
+		findPanelTabByKind: a.FindPanelTabByKind,
+		findSession:        a.FindSession,
+		insertPanelTab:     a.InsertPanelTab,
+		pushToast:          a.PushToast,
+		reduceMotion:       a.ReduceMotion,
+		resolvedCodeFont:   a.ResolvedCodeFont,
+		savePreferences:    a.SavePreferences,
+	}
 }
 
 func (a *view) changesCacheFor(tab *state.PanelTab) *gitChangesCache {
@@ -113,14 +165,14 @@ func watchRev[T any](sig ui.Reader[uint64], read func() T) func() T {
 }
 
 func (a *view) gitBusyReader(st *state.GitPanelState) func() bool {
-	return watchRev(a.Signals.Signal(kit.DomainPanel), func() bool {
+	return watchRev(a.signals.Signal(kit.DomainPanel), func() bool {
 		return st.Busy
 	})
 }
 
 func (a *view) watchOverlayBool(read func() bool) func() bool {
 	return func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return read()
 	}
 }
@@ -128,68 +180,68 @@ func (a *view) watchOverlayBool(read func() bool) func() bool {
 func (a *view) onOverlayAction(mutate func()) func() {
 	return func() {
 		mutate()
-		a.Signals.Notify(kit.DomainOverlays)
+		a.signals.Notify(kit.DomainOverlays)
 	}
 }
 
 // BuildEnvCommitDialogOverlay 渲染环境卡片触发的 Git 提交说明弹窗浮层。
 func BuildEnvCommitDialogOverlay(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildEnvCommitDialogOverlay()
+	newView(a, h).buildEnvCommitDialogOverlay()
 }
 
 // BuildGitPane 渲染右侧面板 Git 标签页（含改动/历史/分支三视图与对应弹窗浮层）。
 func BuildGitPane(a *state.App, h *Host, tab *state.PanelTab) {
-	(&view{App: a, host: h.orEmpty()}).buildGitPane(tab)
+	newView(a, h).buildGitPane(tab)
 }
 
 // GitSmallPillButton 保留给审批条等已有调用方复用的紧凑卡片按钮。
 func GitSmallPillButton(a *state.App, key, label string, disabled bool, onClick func()) {
-	(&view{App: a}).gitSmallPillButton(key, label, disabled, onClick)
+	newView(a, nil).gitSmallPillButton(key, label, disabled, onClick)
 }
 
 // HasMainGitDialog 报告主窗口 Git 面板或环境卡片提交弹窗是否存在打开的模态框。
 func HasMainGitDialog(a *state.App) bool {
-	return (&view{App: a}).hasMainGitDialog()
+	return newView(a, nil).hasMainGitDialog()
 }
 
 // OpenGitPanel 打开当前会话工作区的 Git 面板。
 func OpenGitPanel(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).openGitPanel()
+	newView(a, h).openGitPanel()
 }
 
 // OpenGitPanelFor 打开指定工作区目录的 Git 面板。
 func OpenGitPanelFor(a *state.App, h *Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).openGitPanelFor(cwd)
+	newView(a, h).openGitPanelFor(cwd)
 }
 
 // OpenEnvCommitDialog 为指定工作区打开环境卡片的 Git 提交弹窗。
 func OpenEnvCommitDialog(a *state.App, h *Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).openEnvCommitDialog(cwd)
+	newView(a, h).openEnvCommitDialog(cwd)
 }
 
 // PopulateEnvironmentGitHost 填充环境卡片 Git 区域的仓库状态、分支与快捷操作宿主回调。
 func PopulateEnvironmentGitHost(a *state.App, h *Host, host *envview.Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).populateEnvironmentGitHost(host, cwd)
+	newView(a, h).populateEnvironmentGitHost(host, cwd)
 }
 
 // RunEnvGitQuickAction 执行环境卡片中的单步 Git 快捷动作（提交/拉取/推送等）。
 func RunEnvGitQuickAction(a *state.App, h *Host, cwd string, action envview.GitActionKind) {
-	(&view{App: a, host: h.orEmpty()}).runEnvGitQuickAction(cwd, action)
+	newView(a, h).runEnvGitQuickAction(cwd, action)
 }
 
 // SyncAfterEnvOrPanelGitMutation 在环境卡片或 Git 面板完成写操作后同步双端仓库状态。
 func SyncAfterEnvOrPanelGitMutation(a *state.App, h *Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).syncAfterEnvOrPanelGitMutation(cwd)
+	newView(a, h).syncAfterEnvOrPanelGitMutation(cwd)
 }
 
 // RefreshGitPanel 触发 Git 面板状态与子仓/工作树信息的异步刷新。
 func RefreshGitPanel(a *state.App, h *Host, st *state.GitPanelState) {
-	(&view{App: a, host: h.orEmpty()}).refreshGitPanel(st)
+	newView(a, h).refreshGitPanel(st)
 }
 
 // ToggleGitChangeFile 展开或折叠单个改动文件并按需异步加载 Diff。
 func ToggleGitChangeFile(a *state.App, h *Host, st *state.GitPanelState, ch gitutil.FileChange, staged bool) {
-	(&view{App: a, host: h.orEmpty()}).toggleGitChangeFile(st, ch, staged)
+	newView(a, h).toggleGitChangeFile(st, ch, staged)
 }
 
 // --- 行级 Diff 评论状态桥接 ---
@@ -362,7 +414,7 @@ func (a *view) wireGitDiffComments(tabID int, st *state.GitPanelState, item gitu
 			side: toCommentSide(r.Side), startLine: lo + 1, endLine: hi + 1,
 			textSig: ui.NewSignal(""), needsFocus: true,
 		})
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 	}
 	ds.LineSelection, ds.OnLineSelection = true, openDraft
 	ds.OnGutterButton = func(r editor.DiffLineRange) {
@@ -411,7 +463,7 @@ func (a *view) wireGitDiffComments(tabID int, st *state.GitPanelState, item gitu
 				OnCancel: func() {
 					a.setDiffDraftFor(root, nil)
 					clearSel()
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 				OnSave: func() {
 					body := strings.TrimSpace(sig.Peek())
@@ -431,7 +483,7 @@ func (a *view) wireGitDiffComments(tabID int, st *state.GitPanelState, item gitu
 					}
 					a.setDiffDraftFor(root, nil)
 					clearSel()
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 			})
 			if draft.needsFocus {
@@ -459,11 +511,11 @@ func (a *view) wireGitDiffComments(tabID int, st *state.GitPanelState, item gitu
 						side: cm.Side, startLine: cm.StartLine, endLine: cm.EndLine,
 						editingID: cm.ID, textSig: ui.NewSignal(cm.Body), needsFocus: true,
 					})
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 				OnDelete: func() {
 					gitDiffComments.Delete(root, cm.ID)
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 				},
 			})
 		}

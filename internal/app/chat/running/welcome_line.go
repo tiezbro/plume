@@ -24,17 +24,17 @@ type welcomeLineState struct {
 }
 
 func (a *view) resolveWelcomeLine(loc string) welcomeLineState {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return welcomeLineState{}
 	}
-	wc := a.RT.Ext.Plugins.ActiveWelcomeLineContributor()
+	wc := a.rt.Ext.Plugins.ActiveWelcomeLineContributor()
 	if wc == nil {
 		return welcomeLineState{}
 	}
 
 	locale := strings.TrimSpace(loc)
-	if locale == "" && a.Host.ChosenLocale != nil {
-		locale = strings.TrimSpace(a.Host.ChosenLocale())
+	if locale == "" && a.hostBridge != nil && a.hostBridge.ChosenLocale != nil {
+		locale = strings.TrimSpace(a.hostBridge.ChosenLocale())
 	}
 	if locale == "" {
 		locale = strings.TrimSpace(i18n.Locale())
@@ -44,7 +44,7 @@ func (a *view) resolveWelcomeLine(loc string) welcomeLineState {
 	}
 	text, ready := wc.CurrentWelcomeLine(locale)
 	if !ready {
-		lifeCtx := a.RT.LifeCtx
+		lifeCtx := a.rt.LifeCtx
 		if lifeCtx == nil {
 			lifeCtx = context.Background()
 		}
@@ -93,9 +93,9 @@ func (a *view) buildWelcomeLine(
 				)
 				target := cp
 				if target == nil {
-					target = a.ActivePane()
+					target = a.activePane()
 				}
-				draft := &a.Composer.ComposerDraftState
+				draft := &a.composer.ComposerDraftState
 				if target != nil {
 					draft = &target.EnsureComposer().ComposerDraftState
 				}

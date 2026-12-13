@@ -3,7 +3,14 @@ package plugins
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -255,5 +262,56 @@ func TestExternalWelcomeLineContributorMergedAndToggleable(t *testing.T) {
 	unreg()
 	if reg.ActiveWelcomeLineContributor() != nil {
 		t.Fatal("unregistered external WelcomeLineContributor must be excluded")
+	}
+}
+
+// TestLegacyContributorInterfaceCountCeiling 冻结旧式 Go Contributor 接口数量上限（只减不增），并防止已删除的 SidebarRowStyleContributor 回流。
+func TestLegacyContributorInterfaceCountCeiling(t *testing.T) {
+	const maxLegacyContributorInterfaces = 35
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to resolve current test file path")
+	}
+	pkgDir := filepath.Dir(thisFile)
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
+		t.Fatalf("read package dir: %v", err)
+	}
+	fset := token.NewFileSet()
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(pkgDir, name), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, decl := range file.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || !ts.Name.IsExported() {
+					continue
+				}
+				if _, isIface := ts.Type.(*ast.InterfaceType); !isIface {
+					continue
+				}
+				if strings.HasSuffix(ts.Name.Name, "Contributor") {
+					names = append(names, ts.Name.Name)
+				}
+			}
+		}
+	}
+	slices.Sort(names)
+	if slices.Contains(names, "SidebarRowStyleContributor") {
+		t.Fatalf("SidebarRowStyleContributor must stay physically deleted, found in %v", names)
+	}
+	if len(names) > maxLegacyContributorInterfaces {
+		t.Fatalf("legacy Go Contributor interface count regressed: got %d > ceiling %d (%v)", len(names), maxLegacyContributorInterfaces, names)
 	}
 }

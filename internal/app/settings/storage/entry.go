@@ -5,6 +5,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
 
@@ -35,13 +37,45 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt              *state.Runtime
+	signals         *kit.UISignals
+	prefs           *state.Preferences
+	settings        *state.SettingsUIState
+	appHost         *state.HostBridgeState
+	dataDir         string
+	sessions        func() []session.Summary
+	viewByID        func(string) *state.SessionView
+	mainWindow      func() *state.WindowScope
+	savePreferences func()
+	pushToast       func(ui.Toast)
+	host            *Host
+}
+
+func newView(a *state.App, h *Host) *view {
+	return &view{
+		rt:       a.RT,
+		signals:  &a.Signals,
+		prefs:    &a.Prefs,
+		settings: &a.Settings,
+		appHost:  &a.Host,
+		dataDir:  a.DataDir,
+		sessions: func() []session.Summary { return a.Sessions },
+		viewByID: func(id string) *state.SessionView {
+			if a.Views == nil {
+				return nil
+			}
+			return a.Views[id]
+		},
+		mainWindow:      a.MainWindow,
+		savePreferences: a.SavePreferences,
+		pushToast:       a.PushToast,
+		host:            h.orEmpty(),
+	}
 }
 
 // BuildAboutPage 渲染「设置 › 关于」页面。
 func BuildAboutPage(a *state.App, h *Host, m locales.Messages) {
-	v := &view{App: a, host: h.orEmpty()}
+	v := newView(a, h)
 	// 关于页按语言挑选更新日志并刷新全部双语词条；语言仅作为 DynamicOn 键读取，避免构建体读语言触发整窗重建。
 	ui.DynamicOn(ui.Current().Locale, func(locale string) {
 		msg := m
@@ -52,37 +86,42 @@ func BuildAboutPage(a *state.App, h *Host, m locales.Messages) {
 	})
 }
 
-// BuildStorageAndArchiveConfirmDialogs 渲染存储清理与已归档批量删除的二次确认弹窗。
+// BuildStorageAndArchiveConfirmDialogs 在主窗口渲染存储清理与已归档批量删除的二次确认弹窗。
 func BuildStorageAndArchiveConfirmDialogs(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildStorageAndArchiveConfirmDialogs()
+	BuildStorageAndArchiveConfirmDialogsFor(a, h, a.MainWindow())
+}
+
+// BuildStorageAndArchiveConfirmDialogsFor 在指定窗口作用域渲染存储清理与已归档批量删除的二次确认弹窗。
+func BuildStorageAndArchiveConfirmDialogsFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildStorageAndArchiveConfirmDialogs(win)
 }
 
 // BuildStoragePage 渲染「设置 › 存储」页面。
 func BuildStoragePage(a *state.App, h *Host, m locales.Messages) {
-	(&view{App: a, host: h.orEmpty()}).buildStoragePage(m)
+	newView(a, h).buildStoragePage(m)
 }
 
 // DeleteAllArchivedSessions 触发清空全部已归档会话。
 func DeleteAllArchivedSessions(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).deleteAllArchivedSessions()
+	newView(a, h).deleteAllArchivedSessions()
 }
 
 // PurgeSessionsInDateRange 按已选日期区间执行会话清理。
 func PurgeSessionsInDateRange(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).purgeSessionsInDateRange(0, 0)
+	newView(a, h).purgeSessionsInDateRange(0, 0)
 }
 
 // RefreshStorageInfo 异步刷新本地数据库存储统计信息。
 func RefreshStorageInfo(a *state.App) {
-	(&view{App: a}).refreshStorageInfo()
+	newView(a, nil).refreshStorageInfo()
 }
 
 // RequestPurgeSessionsInDateRange 校验日期区间并打开区间清理确认弹窗。
 func RequestPurgeSessionsInDateRange(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).requestPurgeSessionsInDateRange()
+	newView(a, h).requestPurgeSessionsInDateRange()
 }
 
 // RequestPurgeSessionsOlderThan 打开按天数清理旧会话的确认弹窗。
 func RequestPurgeSessionsOlderThan(a *state.App, h *Host, days int) {
-	(&view{App: a, host: h.orEmpty()}).requestPurgeSessionsOlderThan(days)
+	newView(a, h).requestPurgeSessionsOlderThan(days)
 }

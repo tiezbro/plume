@@ -71,9 +71,8 @@ func (w *fakeFocusWin) Update(fn func()) {
 func TestMainWindowFocusBridgeHandlesBlurImmediately(t *testing.T) {
 	popoutNotified := 0
 	focusCallback := 0
-	a := &state.App{
-		Overlays: state.OverlayUIState{ShiftHeld: true},
-	}
+	a := &state.App{}
+	a.MainWindow().ShiftHeld = true
 	h := &Host{
 		OnMainWindowFocused: func() { focusCallback++ },
 		NotifyPopoutWindows: func() { popoutNotified++ },
@@ -92,7 +91,7 @@ func TestMainWindowFocusBridgeHandlesBlurImmediately(t *testing.T) {
 	if a.Host.IsWindowFocused() {
 		t.Fatal("OnBlur 触发后 IsWindowFocused 必须立即返回 false")
 	}
-	if a.Overlays.ShiftHeld {
+	if a.MainWindow().ShiftHeld {
 		t.Fatal("OnBlur 触发后应清零 ShiftHeld")
 	}
 	if win.updates == 0 || popoutNotified == 0 {
@@ -112,7 +111,7 @@ func TestWindowsCaptionButtonsMyGo1InteractionAndReactivity(t *testing.T) {
 	m := locales.In("zh-Hans")
 
 	tester := ui.NewTester(func() {
-		(&view{App: a}).buildWindowsCaptionButtonsContent(
+		newView(a, nil).buildWindowsCaptionButtonsContent(
 			38, "testwin", false,
 			func() { minClicks++ },
 			func() { maxClicks++ },
@@ -147,24 +146,21 @@ func TestWindowsCaptionButtonsMyGo1InteractionAndReactivity(t *testing.T) {
 
 func TestNewChatBridgeActionUsesOpenLooseNewChatOverOpenSession(t *testing.T) {
 	a := &state.App{Prefs: state.DefaultPreferences()}
-	a.Overlays.CmdK.Open = true
+	a.MainWindow().CmdK.Open = true
 	a.Settings.SettingsOpen = true
 	looseCalls := 0
 	openSessionCalls := 0
-	v := &view{
-		App: a,
-		host: &Host{
-			OpenLooseNewChat: func() { looseCalls++ },
-			OpenSession:      func(string) { openSessionCalls++ },
-		},
-	}
+	v := newView(a, &Host{
+		OpenLooseNewChat: func() { looseCalls++ },
+		OpenSession:      func(string) { openSessionCalls++ },
+	})
 	if !v.triggerNewChatAction() {
 		t.Fatal("无阻塞模态时菜单/托盘新对话动作应放行")
 	}
 	if looseCalls != 1 || openSessionCalls != 0 {
 		t.Fatalf("原生菜单/托盘新对话应优先调用 OpenLooseNewChat：loose=%d openSession=%d", looseCalls, openSessionCalls)
 	}
-	if a.Overlays.CmdK.Open || a.Settings.SettingsOpen {
-		t.Fatalf("触发新对话后应关闭设置与 Cmd+K：cmdk=%v settings=%v", a.Overlays.CmdK.Open, a.Settings.SettingsOpen)
+	if a.MainWindow().CmdK.Open || a.Settings.SettingsOpen {
+		t.Fatalf("触发新对话后应关闭设置与 Cmd+K：cmdk=%v settings=%v", a.MainWindow().CmdK.Open, a.Settings.SettingsOpen)
 	}
 }

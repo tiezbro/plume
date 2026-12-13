@@ -353,7 +353,7 @@ func TestExecutorReusePlainIdleTerminalCreateTermNilFiresOnExit(t *testing.T) {
 		Number: 1,
 		Dir:    dir,
 	}
-	(&view{App: app, host: h}).startTerminal(plainTab)
+	newView(app, h).startTerminal(plainTab)
 	if plainTab.Term == nil {
 		t.Fatalf("启动测试普通终端失败: %s", plainTab.InitErr)
 	}

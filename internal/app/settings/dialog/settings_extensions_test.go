@@ -29,13 +29,11 @@ import (
 )
 
 func TestMemorySettingsHostPassesProjects(t *testing.T) {
-	v := &view{
-		App: &state.App{
-			Projects: []project.Project{
-				{ID: "p1", Name: "Plume", Path: "/tmp/plume"},
-			},
+	v := newView(&state.App{
+		Projects: []project.Project{
+			{ID: "p1", Name: "Plume", Path: "/tmp/plume"},
 		},
-	}
+	}, nil)
 
 	host := v.memorySettingsHost()
 	if len(host.Projects) != 1 || host.Projects[0].Name != "Plume" {
@@ -55,7 +53,7 @@ func TestPluginsHostToggleMarketAutoUpdatePersistsAndSyncsUpdater(t *testing.T) 
 			},
 		},
 	}
-	v := &view{App: app, host: &Host{}}
+	v := newView(app, &Host{})
 	host := v.pluginsHost()
 
 	if !host.MarketAutoUpdateEnabled() || !upd.Enabled() {
@@ -81,50 +79,48 @@ func TestDefaultModelsSectionIntegratesAllFiveModelsAndRemovesGeneralDuplicates(
 	var savedSideModel string
 	sideEnabled := true
 
-	v := &view{
-		App: &state.App{
-			RT: &state.Runtime{
-				Ext: &state.ExtensionHub{
-					ExtBundle: &toolsext.Bundle{
-						Memory: memStore,
-					},
+	app := &state.App{
+		RT: &state.Runtime{
+			Ext: &state.ExtensionHub{
+				ExtBundle: &toolsext.Bundle{
+					Memory: memStore,
 				},
-			},
-			Settings: state.SettingsUIState{
-				SettingsOpen:    true,
-				SettingsSection: state.SecDefaultModels,
-			},
-			Providers: []llm.ProviderConfig{
-				{
-					ID: "openai", Name: "OpenAI", Enabled: true,
-					Models: []llm.ProviderModel{
-						{ModelID: "gpt-5-mini", Name: "GPT-5 Mini", ContextWindow: 400000},
-						{ModelID: "gpt-image-1", Name: "GPT Image 1", ImageOutput: &imgTrue},
-					},
-				},
-				{
-					ID: "anthropic", Name: "Anthropic", Enabled: true,
-					Models: []llm.ProviderModel{
-						{ModelID: "claude-haiku-4-5", Name: "Claude Haiku 4.5", ContextWindow: 200000},
-					},
-				},
-			},
-			Models: []state.ComposerModel{
-				{Id: "anthropic/claude-haiku-4-5", ModelID: "claude-haiku-4-5", Name: "Claude Haiku 4.5", Provider: "Anthropic", Window: "200K"},
-				{Id: "openai/gpt-5-mini", ModelID: "gpt-5-mini", Name: "GPT-5 Mini", Provider: "OpenAI", Window: "400K"},
 			},
 		},
-		host: &Host{
-			Providers: &setproviders.Host{
-				SyncSessionModelAndEffortOnSwitch: func() {},
+		Settings: state.SettingsUIState{
+			SettingsOpen:    true,
+			SettingsSection: state.SecDefaultModels,
+		},
+		Providers: []llm.ProviderConfig{
+			{
+				ID: "openai", Name: "OpenAI", Enabled: true,
+				Models: []llm.ProviderModel{
+					{ModelID: "gpt-5-mini", Name: "GPT-5 Mini", ContextWindow: 400000},
+					{ModelID: "gpt-image-1", Name: "GPT Image 1", ImageOutput: &imgTrue},
+				},
 			},
-			SideChatDefaultModel: func() (string, bool) { return savedSideModel, sideEnabled },
-			SetSideChatDefaultModel: func(id string) error {
-				savedSideModel = id
-				return nil
+			{
+				ID: "anthropic", Name: "Anthropic", Enabled: true,
+				Models: []llm.ProviderModel{
+					{ModelID: "claude-haiku-4-5", Name: "Claude Haiku 4.5", ContextWindow: 200000},
+				},
 			},
+		},
+		Models: []state.ComposerModel{
+			{Id: "anthropic/claude-haiku-4-5", ModelID: "claude-haiku-4-5", Name: "Claude Haiku 4.5", Provider: "Anthropic", Window: "200K"},
+			{Id: "openai/gpt-5-mini", ModelID: "gpt-5-mini", Name: "GPT-5 Mini", Provider: "OpenAI", Window: "400K"},
 		},
 	}
+	v := newView(app, &Host{
+		Providers: &setproviders.Host{
+			SyncSessionModelAndEffortOnSwitch: func() {},
+		},
+		SideChatDefaultModel: func() (string, bool) { return savedSideModel, sideEnabled },
+		SetSideChatDefaultModel: func(id string) error {
+			savedSideModel = id
+			return nil
+		},
+	})
 
 	p := theme.Compute(true, theme.AccentBlue, 0.5)
 	p.Reduced = true
@@ -166,8 +162,8 @@ func TestDefaultModelsSectionIntegratesAllFiveModelsAndRemovesGeneralDuplicates(
 		t.Fatalf("选择默认对话模型失败：%v", err)
 	}
 	tester.Frame()
-	if v.Prefs.Model != "openai/gpt-5-mini" {
-		t.Fatalf("选中默认对话模型后应保存 Prefs.Model，got=%q", v.Prefs.Model)
+	if app.Prefs.Model != "openai/gpt-5-mini" {
+		t.Fatalf("选中默认对话模型后应保存 Prefs.Model，got=%q", app.Prefs.Model)
 	}
 
 	// 2. 默认生图模型 -> GPT Image 1
@@ -177,8 +173,8 @@ func TestDefaultModelsSectionIntegratesAllFiveModelsAndRemovesGeneralDuplicates(
 		t.Fatalf("选择默认生图模型失败：%v", err)
 	}
 	tester.Frame()
-	if v.Prefs.ImageModel != "openai/gpt-image-1" {
-		t.Fatalf("选中默认生图模型后应保存 Prefs.ImageModel，got=%q", v.Prefs.ImageModel)
+	if app.Prefs.ImageModel != "openai/gpt-image-1" {
+		t.Fatalf("选中默认生图模型后应保存 Prefs.ImageModel，got=%q", app.Prefs.ImageModel)
 	}
 
 	// 3. 自动标题模型 -> GPT-5 Mini
@@ -188,8 +184,8 @@ func TestDefaultModelsSectionIntegratesAllFiveModelsAndRemovesGeneralDuplicates(
 		t.Fatalf("选择自动标题模型失败：%v", err)
 	}
 	tester.Frame()
-	if v.Prefs.TitleModel != "openai/gpt-5-mini" {
-		t.Fatalf("选中自动标题模型后应保存 Prefs.TitleModel，got=%q", v.Prefs.TitleModel)
+	if app.Prefs.TitleModel != "openai/gpt-5-mini" {
+		t.Fatalf("选中自动标题模型后应保存 Prefs.TitleModel，got=%q", app.Prefs.TitleModel)
 	}
 
 	// 4. 记忆整理模型 -> Claude Haiku 4.5（验证落盘且保留 3 个默认开关）
@@ -217,8 +213,8 @@ func TestDefaultModelsSectionIntegratesAllFiveModelsAndRemovesGeneralDuplicates(
 
 	// 6. 验证原「常规」页不再出现自动标题模型和默认生图模型。
 	genApp := newNarrowSettingsApp(t)
-	genApp.Providers = v.Providers
-	genApp.Models = v.Models
+	genApp.Providers = app.Providers
+	genApp.Models = app.Models
 	genTester, _ := renderSettingsAt(t, genApp, state.SecGeneral, 960, 800)
 	if genTester.HasText(m.SettingsTitleModel()) {
 		t.Fatalf("常规页不应再渲染「%s」", m.SettingsTitleModel())

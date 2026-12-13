@@ -167,13 +167,13 @@ func (a *view) invalidateAutocompleteCaches() {
 		ac.FileCacheGen++
 		ac.ExtCacheGen++
 	}
-	resetAc(&a.Composer.Ac)
-	for _, cp := range a.VisiblePanes() {
+	resetAc(&a.composer.Ac)
+	for _, cp := range a.visiblePanes() {
 		if cp != nil {
 			resetAc(&cp.Composer.Ac)
 		}
 	}
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.panels.SessionWindows {
 		if sw != nil && sw.Pane != nil {
 			resetAc(&sw.Pane.Composer.Ac)
 		}
@@ -187,15 +187,15 @@ func acSourceLabel(m locales.Messages, sourceKind string) string {
 }
 func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedSig uint64) {
 	sessionsSig, sid := uint64(14695981039346656037), pc.sid()
-	for _, s := range a.Sessions {
+	for _, s := range a.sessions() {
 		if !s.Archived && s.ID != sid && s.SessionKind() == session.SessionKindTop {
 			sessionsSig = kit.FnvMixUint64(kit.FnvMixString(kit.FnvMixString(sessionsSig, s.ID), s.Title), uint64(s.UpdatedAt))
 		}
 	}
-	if reg := a.RT.Ext.Plugins; reg != nil {
-		sessionsSig = kit.FnvMixUint64(sessionsSig, reg.MentionRevision())
+	if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+		sessionsSig = kit.FnvMixUint64(sessionsSig, rt.Ext.Plugins.MentionRevision())
 	}
-	if sv := a.ViewForPane(pc.cp); sv != nil {
+	if sv := a.viewForPane(pc.cp); sv != nil {
 		for p := range sv.TouchedFiles {
 			touchedSig ^= kit.FnvMixString(14695981039346656037, p)
 		}
@@ -203,10 +203,11 @@ func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedS
 	return sessionsSig, touchedSig
 }
 func (a *view) appendPluginMentionItems(pc paneComposer, m locales.Messages, query string, out []state.AcItem) []state.AcItem {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	rt := a.runtime()
+	if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
 		return out
 	}
-	mentions := a.RT.Ext.Plugins.MentionItems(stateplugins.MentionQuery{PaneID: pc.cp.ID, SessionID: pc.sid(), CWD: pc.cwd(), Query: query}, m)
+	mentions := rt.Ext.Plugins.MentionItems(stateplugins.MentionQuery{PaneID: pc.cp.ID, SessionID: pc.sid(), CWD: pc.cwd(), Query: query}, m)
 	for _, item := range mentions {
 		if query != "" {
 			_, ok1 := acMatchScore(query, item.Title)
@@ -236,7 +237,7 @@ func (a *view) appendPluginMentionItems(pc paneComposer, m locales.Messages, que
 	return out
 }
 func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk []commands.DiskCommand) []commands.Entry {
-	targetSID := cmp.Or(sessionID, a.CurrentID)
+	targetSID := cmp.Or(sessionID, a.currentID())
 	model, hasModel := a.contextTargetModel(targetSID)
 	all := kit.SlashCommandEntries(m, disk)
 	if hasModel && !model.EngineMeta().SupportsCompact() {
@@ -244,8 +245,8 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 			return e.Action == commands.ActionCompact || strings.EqualFold(strings.TrimSpace(e.Name), "compact")
 		})
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if extra := a.RT.Ext.Plugins.SlashCommands(m); len(extra) > 0 {
+	if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+		if extra := rt.Ext.Plugins.SlashCommands(m); len(extra) > 0 {
 			seen := make(map[string]struct{}, len(all))
 			for _, e := range all {
 				seen[strings.ToLower(strings.TrimSpace(e.Name))] = struct{}{}
@@ -262,7 +263,7 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 	if a.host.EngineSlashCommands != nil && hasModel && model.EngineMeta().IsExternalEngine() {
 		cwd := ""
 		if model.EngineMeta().SupportsCWDCommands() {
-			cwd = a.SessionCWD(targetSID)
+			cwd = a.sessionCWD(targetSID)
 		}
 		raw := a.host.EngineSlashCommands(cmp.Or(strings.TrimSpace(model.AgentID), strings.TrimSpace(model.ProviderID)), cwd)
 		specs := make([]kit.EngineSlashCommandSpec, len(raw))
@@ -274,10 +275,11 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 	return all
 }
 func (a *view) mcpManager() *mcp.Manager {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.ExtBundle == nil {
+	rt := a.runtime()
+	if rt == nil || rt.Ext == nil || rt.Ext.ExtBundle == nil {
 		return nil
 	}
-	return a.RT.Ext.ExtBundle.MCP
+	return rt.Ext.ExtBundle.MCP
 }
 func (a *view) mcpPromptsSignature(kind state.ComposerTriggerKind) uint64 {
 	if kind != state.TriggerSlash {
@@ -299,10 +301,11 @@ func (a *view) mcpPromptsSignature(kind state.ComposerTriggerKind) uint64 {
 }
 
 func (a *view) skillManager() *skills.SkillManager {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.ExtBundle == nil {
+	rt := a.runtime()
+	if rt == nil || rt.Ext == nil || rt.Ext.ExtBundle == nil {
 		return nil
 	}
-	return a.RT.Ext.ExtBundle.Skills
+	return rt.Ext.ExtBundle.Skills
 }
 
 // appendMCPPromptAcItems 将当前已连接 MCP 服务器暴露的 /mcp:<srv>:<prompt> 命令并入 / 补全菜单。

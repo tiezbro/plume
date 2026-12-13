@@ -24,6 +24,27 @@ func isValidID(s string) bool {
 	return true
 }
 
+// isValidDocumentID 校验顶层文档 ID；除常规标识符外，session_mark 槽位额外允许 "row:<sessionID>" 形式的行装饰文档 ID。
+func isValidDocumentID(slot SlotKind, s string) bool {
+	if isValidID(s) {
+		return true
+	}
+	if slot != SlotSessionMark || !strings.HasPrefix(s, "row:") {
+		return false
+	}
+	return isValidSessionMarkRowID(s)
+}
+
+// isValidSessionMarkRowID 校验 session_mark 侧栏行装饰文档 ID（"row:<sessionID>"），
+// 要求后缀非空、总长 <= MaxGestureTokenLen 且仅含安全可见 ASCII 字符 [A-Za-z0-9._:-]。
+func isValidSessionMarkRowID(s string) bool {
+	const prefix = "row:"
+	if !strings.HasPrefix(s, prefix) || len(s) <= len(prefix) || len(s) > MaxGestureTokenLen {
+		return false
+	}
+	return isValidGestureToken(s[len(prefix):])
+}
+
 // isValidLabel 校验单行短标题/标签：有效 UTF-8、无控制字符、1..MaxLabelRunes。
 func isValidLabel(s string) bool {
 	if !utf8.ValidString(s) {

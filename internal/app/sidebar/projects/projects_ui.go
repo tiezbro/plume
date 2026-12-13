@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
@@ -22,26 +21,26 @@ import (
 
 // currentScope 组装当前工作区读写边界（主目录 + 项目额外源目录 + 受保护的 ~/.plume-mygo）。
 func (a *view) currentScope() workspace.Scope {
-	return a.scopeForSession(a.CurrentID)
+	return a.scopeForSession(a.currentID())
 }
 
 // scopeForSession 按指定会话组装工作区读写边界。
 func (a *view) scopeForSession(sessionID string) workspace.Scope {
-	cwd := a.SessionCWD(sessionID)
+	cwd := a.sessionCWD(sessionID)
 	var extra []string
-	p := a.ProjectForSession(sessionID)
+	p := a.projectForSession(sessionID)
 	if p != nil {
 		extra = p.ExtraFolders()
 	}
-	isChatWS := p == nil && cwd != "" && a.IsChatWorkspacePath(cwd)
+	isChatWS := p == nil && cwd != "" && a.isChatWorkspacePath(cwd)
 	chatRoot := ""
 	if isChatWS {
-		chatRoot = a.ChatWorkspaceRoot()
+		chatRoot = a.chatWorkspaceRoot()
 	}
 	return workspace.Scope{
 		CWD:               cwd,
 		ExtraRoots:        extra,
-		DataDir:           a.DataDir,
+		DataDir:           a.dataDir(),
 		ChatWorkspace:     isChatWS,
 		ChatWorkspaceRoot: chatRoot,
 	}
@@ -49,13 +48,13 @@ func (a *view) scopeForSession(sessionID string) workspace.Scope {
 
 // effectivePermission 返回结合当前项目 `.plume/config.json` 收紧规则后的实际权限档位。
 func (a *view) effectivePermission() (mode agent.PermissionMode, tightened bool, warnings []string) {
-	global := a.Prefs.ResolvedPermissionMode()
-	cwd := a.CurrentSessionCWD()
-	if cwd == "" || a.Workspace.ProjectCfgCWD != cwd || !a.Workspace.ProjectCfgLoaded {
+	global := a.prefs.ResolvedPermissionMode()
+	cwd := a.currentSessionCWD()
+	if cwd == "" || a.workspace.ProjectCfgCWD != cwd || !a.workspace.ProjectCfgLoaded {
 		return global, false, nil
 	}
-	eff, tight := project.EffectivePermission(string(global), a.Workspace.ProjectCfg.PermissionMode)
-	return agent.NormalizePermissionMode(agent.PermissionMode(eff)), tight, a.Workspace.ProjectCfg.Warnings
+	eff, tight := project.EffectivePermission(string(global), a.workspace.ProjectCfg.PermissionMode)
+	return agent.NormalizePermissionMode(agent.PermissionMode(eff)), tight, a.workspace.ProjectCfg.Warnings
 }
 
 func cloneProjects(list []project.Project) []project.Project {
@@ -74,24 +73,25 @@ func cloneProjects(list []project.Project) []project.Project {
 }
 
 func (a *view) moveProject(from, to int) {
-	if from < 0 || from >= len(a.Projects) || to < 0 || to >= len(a.Projects) || from == to {
+	projs := *a.projects
+	if from < 0 || from >= len(projs) || to < 0 || to >= len(projs) || from == to {
 		return
 	}
-	item := a.Projects[from]
-	rest := make([]project.Project, 0, len(a.Projects)-1)
-	rest = append(rest, a.Projects[:from]...)
-	rest = append(rest, a.Projects[from+1:]...)
-	next := make([]project.Project, 0, len(a.Projects))
+	item := projs[from]
+	rest := make([]project.Project, 0, len(projs)-1)
+	rest = append(rest, projs[:from]...)
+	rest = append(rest, projs[from+1:]...)
+	next := make([]project.Project, 0, len(projs))
 	next = append(next, rest[:to]...)
 	next = append(next, item)
 	next = append(next, rest[to:]...)
-	a.Projects = next
+	*a.projects = next
 	a.saveProjects()
-	a.Signals.Notify(kit.DomainSidebar)
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) reorderProjectSession(projectID string, currentRootIDs []string, from, to int) {
-	proj, idx := a.FindProject(projectID)
+	proj, idx := a.findProject(projectID)
 	if proj == nil || idx < 0 || from < 0 || from >= len(currentRootIDs) || to < 0 || to >= len(currentRootIDs) || from == to {
 		return
 	}
@@ -103,7 +103,7 @@ func (a *view) reorderProjectSession(projectID string, currentRootIDs []string, 
 	next = append(next, moved)
 	next = append(next, order[to:]...)
 	// 保留分页隐藏在后面的同项目顶层会话，避免拖拽前几条后把隐藏会话挤到手动排序最前面。
-	if fullIDs := sessions.SidebarGroups(a.App, a.host.Sessions).ProjectRootIDs[projectID]; len(fullIDs) > len(next) {
+	if fullIDs := a.sidebarGroups().ProjectRootIDs[projectID]; len(fullIDs) > len(next) {
 		seen := make(map[string]bool, len(next))
 		for _, id := range next {
 			seen[id] = true
@@ -114,10 +114,10 @@ func (a *view) reorderProjectSession(projectID string, currentRootIDs []string, 
 			}
 		}
 	}
-	a.Projects[idx].SessionOrder = next
-	a.Projects[idx].SortMode = "manual"
+	(*a.projects)[idx].SessionOrder = next
+	(*a.projects)[idx].SortMode = "manual"
 	a.saveProjects()
-	a.Signals.Notify(kit.DomainSidebar)
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) setGlobalProjectSortMode(mode string) {
@@ -126,59 +126,59 @@ func (a *view) setGlobalProjectSortMode(mode string) {
 	default:
 		mode = "created"
 	}
-	a.Prefs.ProjectSortMode = mode
-	a.SavePreferences()
+	a.prefs.ProjectSortMode = mode
+	a.savePreferences()
 	changedProj := false
-	for i := range a.Projects {
-		if a.Projects[i].SortMode != "" {
-			a.Projects[i].SortMode = ""
+	for i := range *a.projects {
+		if (*a.projects)[i].SortMode != "" {
+			(*a.projects)[i].SortMode = ""
 			changedProj = true
 		}
 	}
 	if changedProj {
 		a.saveProjects()
 	}
-	a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 }
 
 func (a *view) setAllProjectsCollapsed(collapsed bool) {
 	changed := false
-	for _, proj := range a.Projects {
+	for _, proj := range *a.projects {
 		secKey := state.ProjectKeyPrefix + proj.ID
-		cur := sessions.IsSectionCollapsed(a.App, secKey)
+		cur := a.isSectionCollapsed(secKey)
 		if cur != collapsed {
-			sessions.ToggleSectionCollapsed(a.App, secKey)
+			a.toggleSectionCollapsed(secKey)
 			changed = true
 		}
 	}
 	if !changed {
-		a.SavePreferences()
+		a.savePreferences()
 	}
-	a.Signals.Notify(kit.DomainSidebar)
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 func (a *view) saveProjects() {
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.ProjectWriter == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.ProjectWriter == nil {
 		return
 	}
-	rt := a.RT
-	dataDir := a.DataDir
-	snap := cloneProjects(a.Projects)
+	rt := a.rt
+	dataDir := a.dataDir()
+	snap := cloneProjects(*a.projects)
 	rt.Data.ProjectWriter.Submit(func() {
 		if err := project.Save(dataDir, snap); err != nil {
 			msg := locales.ProjectSaveFailed(err.Error())
-			rt.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) })
+			rt.Dispatch(func() { a.pushToast(ui.Toast{Title: msg, Type: "error"}) })
 		}
 	})
 }
 
 // addProjectFromDialog 调系统目录选择框新增项目。
 func (a *view) addProjectFromDialog() {
-	dlg := a.Host.OpenDirDialog
+	dlg := a.hostBridge.OpenDirDialog
 	if dlg == nil {
 		return
 	}
-	rt := a.RT
+	rt := a.rt
 	go func() {
 		paths, err := dlg(mygo.OpenDialogOptions{
 			Title:     locales.ProjectChooseDirTitle(),
@@ -202,47 +202,47 @@ func (a *view) addProjectPath(dir string) *project.Project {
 func (a *view) createProject(name string, folders []string) *project.Project {
 	created, err := project.New(folders[0], name)
 	if err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+		a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		return nil
 	}
 	for _, dir := range folders[1:] {
 		if err := created.AddFolder(dir); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			return nil
 		}
 	}
-	if existing, _ := a.FindProjectByPath(created.Path); existing != nil {
-		a.SelectDraftProject(existing.ID)
-		a.SavePreferences()
+	if existing, _ := a.findProjectByPath(created.Path); existing != nil {
+		a.selectDraftProject(existing.ID)
+		a.savePreferences()
 		a.onWorkspaceChanged()
-		a.PushToast(ui.Toast{Title: locales.ProjectAlreadyExistsToast(existing.Name)})
+		a.pushToast(ui.Toast{Title: locales.ProjectAlreadyExistsToast(existing.Name)})
 		return existing
 	}
-	a.Projects = append(a.Projects, created)
-	a.SelectDraftProject(created.ID)
+	*a.projects = append(*a.projects, created)
+	a.selectDraftProject(created.ID)
 	a.saveProjects()
-	a.SavePreferences()
+	a.savePreferences()
 	a.onWorkspaceChanged()
-	a.PushToast(ui.Toast{Title: locales.ProjectAddedToast(created.Name), Type: "success"})
-	a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
-	return &a.Projects[len(a.Projects)-1]
+	a.pushToast(ui.Toast{Title: locales.ProjectAddedToast(created.Name), Type: "success"})
+	a.signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays)
+	return &(*a.projects)[len(*a.projects)-1]
 }
 
 // openProjectCreateDialog 打开「创建项目」对话框（对齐旧 Plume ProjectList.tsx 的 setCreating(true)）。
 func (a *view) openProjectCreateDialog() {
-	a.CloseTransientPopovers()
-	a.Workspace.ProjectCreate = &state.ProjectCreateState{}
-	a.Signals.Notify(kit.DomainOverlays)
+	a.mainWin.CloseTransientPopovers()
+	a.workspace.ProjectCreate = &state.ProjectCreateState{}
+	a.signals.Notify(kit.DomainOverlays)
 }
 
 // pickProjectCreateFolder 调系统目录选择框，把选中的目录追加进草稿（已在列表里的不重复加）。
 func (a *view) pickProjectCreateFolder() {
-	dlg := a.Host.OpenDirDialog
-	if dlg == nil || a.RT == nil || !a.RT.HasDispatch() {
+	dlg := a.hostBridge.OpenDirDialog
+	if dlg == nil || a.rt == nil || !a.rt.HasDispatch() {
 		return
 	}
-	st := a.Workspace.ProjectCreate
-	update := a.RT.Dispatch
+	st := a.workspace.ProjectCreate
+	update := a.rt.Dispatch
 	go func() {
 		paths, err := dlg(mygo.OpenDialogOptions{
 			Title:     locales.ProjectCreateAddFolderTitle(),
@@ -253,89 +253,104 @@ func (a *view) pickProjectCreateFolder() {
 		}
 		picked := filepath.Clean(paths[0])
 		update(func() {
-			if a.Workspace.ProjectCreate != st || slices.Contains(st.Folders, picked) {
+			if a.workspace.ProjectCreate != st || slices.Contains(st.Folders, picked) {
 				return
 			}
 			st.Folders = append(st.Folders, picked)
-			a.Signals.Notify(kit.DomainOverlays)
+			a.signals.Notify(kit.DomainOverlays)
 		})
 	}()
 }
 
 func (a *view) submitProjectCreate() {
-	st := a.Workspace.ProjectCreate
+	st := a.workspace.ProjectCreate
 	if st == nil || len(st.Folders) == 0 {
 		return
 	}
 	if a.createProject(st.Name, st.Folders) != nil {
-		a.Workspace.ProjectCreate = nil
-		a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+		a.workspace.ProjectCreate = nil
+		a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 	}
 }
 
-func (a *view) selectWorkspaceProjectFromPicker(projectID string) {
-	fromPopout := state.AnchorPane(a.App).IsPopout()
-	a.closeProjectPicker()
+func (a *view) selectWorkspaceProjectFromPickerFor(win *state.WindowScope, projectID string) {
+	if win == nil {
+		win = a.currentWindow()
+	}
+	fromPopout := win != nil && (win.Popout || win.AnchorPane().IsPopout())
+	a.closeProjectPickerFor(win)
 	a.selectWorkspaceProject(projectID)
 	if fromPopout {
-		if a.RT != nil && a.RT.HasDispatch() {
-			a.RT.Dispatch(func() {})
+		if a.rt != nil && a.rt.HasDispatch() {
+			a.rt.Dispatch(func() {})
 		}
-		if a.Host.FocusMainWindow != nil {
-			a.Host.FocusMainWindow()
+		if a.hostBridge.FocusMainWindow != nil {
+			a.hostBridge.FocusMainWindow()
 		}
 	}
 }
 
 func (a *view) openProjectPickerFor(cp *state.ChatPane) {
-	a.CloseTransientPopovers()
-	a.Workspace.ProjectPickerOpen = true
-	a.Workspace.ProjectPickerQuery = ""
-	kit.EnsureScroll(&a.Workspace.ProjectPickerScroll).ScrollTo(0, 0)
-	a.SetAnchorPane(cp)
-	a.Signals.Notify(kit.DomainOverlays)
+	win := a.windowForPane(cp)
+	win.CloseTransientPopovers()
+	a.workspace.ProjectPickerOpen = true
+	a.workspace.ProjectPickerWindowID = win.WindowID
+	a.workspace.ProjectPickerQuery = ""
+	kit.EnsureScroll(&a.workspace.ProjectPickerScroll).ScrollTo(0, 0)
+	win.SetAnchorPane(cp)
+	a.signals.Notify(kit.DomainOverlays)
 }
 
-func (a *view) closeProjectPicker() {
-	if !a.Workspace.ProjectPickerOpen {
+func (a *view) closeProjectPickerFor(win *state.WindowScope) {
+	if !a.workspace.ProjectPickerOpen {
 		return
 	}
-	a.Workspace.ProjectPickerOpen = false
-	a.Workspace.ProjectPickerQuery = ""
-	a.Workspace.ProjectSearchHandle = ui.Element{}
-	a.ClearAnchorPane()
-	a.Signals.Notify(kit.DomainOverlays)
+	a.workspace.ProjectPickerOpen = false
+	a.workspace.ProjectPickerWindowID = ""
+	a.workspace.ProjectPickerQuery = ""
+	a.workspace.ProjectSearchHandle = ui.Element{}
+	if win == nil {
+		win = a.currentWindow()
+	}
+	win.ClearAnchorPane()
+	a.signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) openBranchMenuFor(cp *state.ChatPane, cwd string) {
-	a.CloseTransientPopovers()
-	a.Workspace.BranchMenuOpen = true
-	a.Workspace.BranchMenuQuery = ""
-	kit.EnsureScroll(&a.Workspace.BranchMenuScroll).ScrollTo(0, 0)
-	a.SetAnchorPane(cp)
+	win := a.windowForPane(cp)
+	win.CloseTransientPopovers()
+	a.workspace.BranchMenuOpen = true
+	a.workspace.BranchMenuWindowID = win.WindowID
+	a.workspace.BranchMenuQuery = ""
+	kit.EnsureScroll(&a.workspace.BranchMenuScroll).ScrollTo(0, 0)
+	win.SetAnchorPane(cp)
 	a.loadBranchesFor(cwd)
-	a.Signals.Notify(kit.DomainOverlays)
+	a.signals.Notify(kit.DomainOverlays)
 }
 
-func (a *view) closeBranchMenu() {
-	if !a.Workspace.BranchMenuOpen {
+func (a *view) closeBranchMenuFor(win *state.WindowScope) {
+	if !a.workspace.BranchMenuOpen {
 		return
 	}
-	a.Workspace.BranchMenuOpen = false
-	a.Workspace.BranchMenuQuery = ""
-	a.Workspace.BranchSearchHandle = ui.Element{}
-	a.ClearAnchorPane()
-	a.Signals.Notify(kit.DomainOverlays)
+	a.workspace.BranchMenuOpen = false
+	a.workspace.BranchMenuWindowID = ""
+	a.workspace.BranchMenuQuery = ""
+	a.workspace.BranchSearchHandle = ui.Element{}
+	if win == nil {
+		win = a.currentWindow()
+	}
+	win.ClearAnchorPane()
+	a.signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) openProjectMenuAtAnchor(projectID string) {
-	a.CloseTransientPopovers()
-	a.Workspace.ProjectMenu = &state.ProjectMenuState{ProjectID: projectID}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.mainWin.CloseTransientPopovers()
+	a.workspace.ProjectMenu = &state.ProjectMenuState{ProjectID: projectID}
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }
 
 func (a *view) openProjectMenuAtPoint(projectID string, pt ui.Point) {
-	a.CloseTransientPopovers()
-	a.Workspace.ProjectMenu = &state.ProjectMenuState{ProjectID: projectID, FromPoint: true, Point: pt}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.mainWin.CloseTransientPopovers()
+	a.workspace.ProjectMenu = &state.ProjectMenuState{ProjectID: projectID, FromPoint: true, Point: pt}
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }

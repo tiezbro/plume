@@ -26,7 +26,7 @@ func (a *view) loadProviders() error {
 	a.refreshChatGPTProviders()
 	loaded, err := store.Load()
 	if loaded != nil || err == nil {
-		a.Providers = loaded
+		*a.providers = loaded
 		a.rebuildModels()
 	}
 	return err
@@ -42,13 +42,13 @@ func (a *view) persistProviders(list []llm.ProviderConfig) error {
 func (a *view) allDisplayProviders() []llm.ProviderConfig {
 	chatgptList := a.chatgptDisplayProviders()
 	pluginList := a.uniquePluginProviders(chatgptList)
-	out := make([]llm.ProviderConfig, 0, len(a.Providers)+len(chatgptList)+len(pluginList)+1)
-	out = append(out, a.Providers...)
+	out := make([]llm.ProviderConfig, 0, len(*a.providers)+len(chatgptList)+len(pluginList)+1)
+	out = append(out, (*a.providers)...)
 	out = append(out, chatgptList...)
 	out = append(out, pluginList...)
-	if a.Gateway.Connected || a.GatewayError != "" {
-		models := make([]llm.ProviderModel, 0, len(a.Gateway.Models))
-		for _, m := range a.Gateway.Models {
+	if a.gateway.Connected || *a.gatewayError != "" {
+		models := make([]llm.ProviderModel, 0, len(a.gateway.Models))
+		for _, m := range a.gateway.Models {
 			ctxWin := m.Context
 			if ctxWin <= 0 {
 				ctxWin = llm.DefaultContextWindow
@@ -63,11 +63,11 @@ func (a *view) allDisplayProviders() []llm.ProviderConfig {
 				SupportsTools:    true,
 			})
 		}
-		name := strings.TrimSpace(a.Gateway.Name)
+		name := strings.TrimSpace(a.gateway.Name)
 		if name == "" {
 			name = "Magpie"
 		}
-		api := llm.APIFormat(strings.TrimSpace(a.Gateway.API))
+		api := llm.APIFormat(strings.TrimSpace(a.gateway.API))
 		if !llm.IsValidAPIFormat(api) {
 			api = llm.APIAnthropicMessages
 		}
@@ -75,9 +75,9 @@ func (a *view) allDisplayProviders() []llm.ProviderConfig {
 			ID:        MagpieVirtualProviderID,
 			Name:      name,
 			API:       api,
-			BaseURL:   a.Gateway.BaseURL,
-			APIKey:    a.Gateway.APIKey,
-			Enabled:   a.Gateway.Connected && a.Gateway.IsEnabled(),
+			BaseURL:   a.gateway.BaseURL,
+			APIKey:    a.gateway.APIKey,
+			Enabled:   a.gateway.Connected && a.gateway.IsEnabled(),
 			Models:    models,
 			ManagedBy: "Magpie",
 		})
@@ -87,7 +87,7 @@ func (a *view) allDisplayProviders() []llm.ProviderConfig {
 
 // rebuildModels 单向合成直连真 API 供应商模型（含 ChatGPT、真 API 插件与 Magpie 网关）及 AgentRegistry 外部引擎模型到全局 a.Models。
 func (a *view) rebuildModels() {
-	a.Models = nil
+	*a.models = nil
 	seen := make(map[string]struct{})
 	hostCaps := pluginapi.DefaultHarnessCapabilities()
 	hostTools := pluginapi.AllNativeToolGroups()
@@ -100,30 +100,30 @@ func (a *view) rebuildModels() {
 				continue
 			}
 			seen[m.Id] = struct{}{}
-			a.Models = append(a.Models, m)
+			*a.models = append(*a.models, m)
 		}
 	}
 	chatgptList := a.chatgptDisplayProviders()
-	appendAll(buildDirectProviderComposerModels(a.Providers, hostCaps, hostTools))
+	appendAll(buildDirectProviderComposerModels(*a.providers, hostCaps, hostTools))
 	appendAll(buildDirectProviderComposerModels(chatgptList, hostCaps, hostTools))
 	appendAll(buildDirectProviderComposerModels(a.uniquePluginProviders(chatgptList), hostCaps, hostTools))
-	appendAll(buildMagpieComposerModels(a.Gateway, hostCaps, hostTools))
+	appendAll(buildMagpieComposerModels(*a.gateway, hostCaps, hostTools))
 	extModels, extPending := a.collectExternalEngineModels()
 	appendAll(extModels)
 
-	a.ModelIdx = a.ModelIndexByID(a.Prefs.Model)
-	if a.ModelIdx < 0 && a.Gateway.DefaultModel != "" && a.Gateway.IsEnabled() {
-		a.ModelIdx = a.ModelIndexByID("magpie/" + a.Gateway.DefaultModel)
+	*a.modelIdx = a.modelIndexByID(a.prefs.Model)
+	if *a.modelIdx < 0 && a.gateway.DefaultModel != "" && a.gateway.IsEnabled() {
+		*a.modelIdx = a.modelIndexByID("magpie/" + a.gateway.DefaultModel)
 	}
-	if a.ModelIdx < 0 {
-		a.ModelIdx = 0
+	if *a.modelIdx < 0 {
+		*a.modelIdx = 0
 	}
-	if !extPending && len(a.Models) > 0 && a.Prefs.Model != "" && a.Prefs.Model != a.Models[a.ModelIdx].Id {
-		a.Prefs.Model = a.Models[a.ModelIdx].Id
+	if !extPending && len(*a.models) > 0 && a.prefs.Model != "" && a.prefs.Model != (*a.models)[*a.modelIdx].Id {
+		a.prefs.Model = (*a.models)[*a.modelIdx].Id
 	}
-	a.Overlays.ModelMenu.Gen++
+	*a.modelCatalogGen++
 	a.notifyPopoutWindows()
-	a.Signals.Notify(kit.DomainSettings, kit.DomainComposer)
+	a.signals.Notify(kit.DomainSettings, kit.DomainComposer)
 }
 
 // createTurnModel 根据当前模型所属供应商与协议构造对应的直连真 API agent.Model 客户端。
@@ -133,13 +133,14 @@ func (a *view) createTurnModel(model state.ComposerModel) agent.Model {
 		return nil
 	}
 	if model.ProviderID == MagpieVirtualProviderID || model.ManagedBy == "Magpie" {
-		if a.NewModel == nil {
+		nm := a.newModel()
+		if nm == nil {
 			return nil
 		}
-		return a.NewModel(a.Gateway, model.ModelID)
+		return nm(*a.gateway, model.ModelID)
 	}
-	if a.NewProviderModel != nil {
-		return a.NewProviderModel(model)
+	if npm := a.newProviderModel(); npm != nil {
+		return npm(model)
 	}
 	cfg := llm.ProviderConfig{
 		ID:      model.ProviderID,
@@ -156,12 +157,12 @@ func (a *view) createTurnModel(model state.ComposerModel) agent.Model {
 			cfg.TokenSource = src.OAuth().EnsureAccessToken
 		}
 	}
-	return ops.NewProviderClient(cfg, model.ModelID, model.MaxOutputTokens, a.ProviderHTTPClient)
+	return ops.NewProviderClient(cfg, model.ModelID, model.MaxOutputTokens, a.providerHTTPClient())
 }
 
 func (a *view) findUserProviderIndex(id string) int {
-	for i := range a.Providers {
-		if a.Providers[i].ID == id {
+	for i := range *a.providers {
+		if (*a.providers)[i].ID == id {
 			return i
 		}
 	}
@@ -180,23 +181,23 @@ func (a *view) findDisplayProvider(id string) *llm.ProviderConfig {
 }
 
 func (a *view) addProvider(name, baseURL string, api llm.APIFormat, apiKey string, autoFetch bool) error {
-	takenNames := make([]string, 0, len(a.Providers))
-	for _, existing := range a.Providers {
+	takenNames := make([]string, 0, len(*a.providers))
+	for _, existing := range *a.providers {
 		takenNames = append(takenNames, existing.Name)
 	}
 	p := llm.ProviderConfig{
-		ID: llm.MakeProviderID(name, a.Providers), Name: llm.UniqueProviderName(takenNames, strings.TrimSpace(name)),
+		ID: llm.MakeProviderID(name, *a.providers), Name: llm.UniqueProviderName(takenNames, strings.TrimSpace(name)),
 		API: api, BaseURL: strings.TrimSpace(baseURL), APIKey: strings.TrimSpace(apiKey), Enabled: true, Models: []llm.ProviderModel{},
 	}
 	clean, err := llm.ValidateProvider(p)
 	if err != nil {
 		return err
 	}
-	providers := append(append([]llm.ProviderConfig(nil), a.Providers...), clean)
+	providers := append(append([]llm.ProviderConfig(nil), (*a.providers)...), clean)
 	if err := a.persistProviders(providers); err != nil {
 		return err
 	}
-	a.Providers = providers
+	*a.providers = providers
 	a.rebuildModels()
 	a.selectSettingsProvider(clean.ID)
 	if autoFetch {
@@ -214,22 +215,22 @@ func (a *view) updateProvider(id string, mutate func(*llm.ProviderConfig)) {
 	if idx < 0 {
 		return
 	}
-	prev := a.Providers[idx]
+	prev := (*a.providers)[idx]
 	cand := prev
 	mutate(&cand)
 	clean, err := llm.ValidateProvider(cand)
 	if err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	providers := append([]llm.ProviderConfig(nil), a.Providers...)
+	providers := append([]llm.ProviderConfig(nil), (*a.providers)...)
 	providers[idx] = clean
 	if err := a.persistProviders(providers); err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	a.Providers = providers
-	a.Settings.SettingsModels.SaveError = ""
+	*a.providers = providers
+	a.settings.SettingsModels.SaveError = ""
 	if clean.BaseURL != prev.BaseURL || clean.API != prev.API || clean.APIKey != prev.APIKey {
 		a.clearProviderTestResult(id)
 	}
@@ -245,13 +246,13 @@ func (a *view) deleteProvider(id string) {
 	if idx < 0 {
 		return
 	}
-	providers := append([]llm.ProviderConfig(nil), a.Providers[:idx]...)
-	providers = append(providers, a.Providers[idx+1:]...)
+	providers := append([]llm.ProviderConfig(nil), (*a.providers)[:idx]...)
+	providers = append(providers, (*a.providers)[idx+1:]...)
 	if err := a.persistProviders(providers); err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	a.Providers = providers
+	*a.providers = providers
 	a.clearProviderTestResult(id)
 	a.rebuildModels()
 	next := ""
@@ -269,7 +270,7 @@ func (a *view) saveProviderModel(providerID string, next llm.ProviderModel, orig
 	if idx < 0 {
 		return locales.ProviderNotFound()
 	}
-	cand := a.Providers[idx]
+	cand := (*a.providers)[idx]
 	models := append([]llm.ProviderModel(nil), cand.Models...)
 	replaced := false
 	if origModelID != "" {
@@ -289,27 +290,27 @@ func (a *view) saveProviderModel(providerID string, next llm.ProviderModel, orig
 	if err != nil {
 		return err.Error()
 	}
-	providers := append([]llm.ProviderConfig(nil), a.Providers...)
+	providers := append([]llm.ProviderConfig(nil), (*a.providers)...)
 	providers[idx] = clean
 	if err := a.persistProviders(providers); err != nil {
 		return err.Error()
 	}
-	a.Providers = providers
+	*a.providers = providers
 	if origModelID != "" && origModelID != next.ModelID {
 		oldFull, newFull := providerID+"/"+origModelID, providerID+"/"+next.ModelID
 		changedPref := false
-		if a.Prefs.Model == oldFull {
-			a.Prefs.Model, changedPref = newFull, true
+		if a.prefs.Model == oldFull {
+			a.prefs.Model, changedPref = newFull, true
 		}
-		if a.Prefs.ImageModel == oldFull {
-			a.Prefs.ImageModel, changedPref = newFull, true
+		if a.prefs.ImageModel == oldFull {
+			a.prefs.ImageModel, changedPref = newFull, true
 		}
 		if changedPref {
-			a.SavePreferences()
+			a.savePreferences()
 		}
 	}
 	a.rebuildModels()
-	if a.Prefs.Model == "" && len(a.Models) > 0 {
+	if a.prefs.Model == "" && len(*a.models) > 0 {
 		a.setDefaultModelID(providerID + "/" + next.ModelID)
 	}
 	return ""
@@ -328,7 +329,7 @@ func (a *view) deleteProviderModels(providerID string, modelIDs []string) {
 	for _, id := range modelIDs {
 		drop[id] = true
 	}
-	cand, kept := a.Providers[idx], make([]llm.ProviderModel, 0, len(a.Providers[idx].Models))
+	cand, kept := (*a.providers)[idx], make([]llm.ProviderModel, 0, len((*a.providers)[idx].Models))
 	for _, m := range cand.Models {
 		if !drop[m.ModelID] {
 			kept = append(kept, m)
@@ -337,13 +338,13 @@ func (a *view) deleteProviderModels(providerID string, modelIDs []string) {
 	cand.Models = kept
 	clean, err := llm.ValidateProvider(cand)
 	if err == nil {
-		nextList := append([]llm.ProviderConfig(nil), a.Providers...)
+		nextList := append([]llm.ProviderConfig(nil), (*a.providers)...)
 		nextList[idx] = clean
 		if err = a.persistProviders(nextList); err == nil {
-			a.Providers = nextList
+			*a.providers = nextList
 			a.rebuildModels()
 			return
 		}
 	}
-	a.Settings.SettingsModels.SaveError = err.Error()
+	a.settings.SettingsModels.SaveError = err.Error()
 }

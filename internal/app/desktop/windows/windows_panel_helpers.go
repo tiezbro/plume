@@ -41,14 +41,14 @@ func resetPreviewPopoutState(st *state.PreviewPanelState) {
 
 // dispatchPanelWindowShortcuts 在独立面板弹出窗内挂载已启用插件的全局快捷键（如弹出浏览器窗 ⌘T 新建标签页）。
 func (a *view) dispatchPanelWindowShortcuts(pw *state.PanelPopoutWindow) {
-	if a == nil || a.App == nil || pw == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a == nil || !a.ready || pw == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return
 	}
 	sid := pw.OwnerSessionID
 	if sid == "" {
-		sid = a.ActiveSessionID()
+		sid = a.activeSessionID()
 	}
-	a.RT.Ext.Plugins.HandleGlobalShortcut(sid)
+	a.rt.Ext.Plugins.HandleGlobalShortcut(sid)
 }
 
 // popoutHeaderButton 渲染独立弹出窗顶栏单态纯图标按钮（文案、Tooltip 与色板全响应式零重建）。
@@ -118,55 +118,61 @@ func (a *view) popoutPinButton(key string, pinnedSig *ui.Signal[bool], palReader
 
 // buildPanelWindowExtras 为独立面板弹出窗挂载插件面板关闭确认浮层。
 func (a *view) buildPanelWindowExtras(pw *state.PanelPopoutWindow, m locales.Messages) {
-	if a == nil || a.App == nil || pw == nil {
+	if a == nil || !a.ready || pw == nil {
 		return
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		a.RT.Ext.Plugins.BuildPanelTabOverlays(m)
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		a.rt.Ext.Plugins.BuildPanelTabOverlays(m)
 	}
 }
 
 // watchPopoutPendingToasts 在独立弹出窗根作用域挂载待展示 Toast 消费者，确认目标窗仍挂载存活后按原路由消费一次。
 func (a *view) watchPopoutPendingToasts(c *ui.Context, ownerKey any, pending *[]ui.Toast, allow func() bool) {
-	a.MountPendingToastConsumer(c, ownerKey, pending, allow)
+	a.mountPendingToastConsumer(c, ownerKey, pending, allow)
 }
 
-// attachPopoutFocusRefresh 监听独立会话弹出窗获焦/失焦事件，同步原子聚焦态并触发主窗重绘。
-func attachPopoutFocusRefresh(a *state.App, key any, win state.PopoutWindow) {
-	if a == nil || win == nil {
+// attachPopoutFocusRefresh 监听独立会话弹出窗获焦/失焦事件，同步原子聚焦态并清理对应窗口 ShiftHeld。
+func attachPopoutFocusRefresh(a *state.App, sw *state.SessionPopoutWindow, win state.PopoutWindow) {
+	if a == nil || sw == nil || win == nil {
 		return
 	}
 	if win.IsFocused() {
-		a.SetPopoutWindowFocused(key, true)
+		a.SetPopoutWindowFocused(sw, true)
 	}
 	rt := a.RT
+	winID := state.SessionWindowID(sw.SessionID)
 	if bw, ok := win.(interface{ OnBlur(func()) func() }); ok {
 		bw.OnBlur(func() {
-			a.SetPopoutWindowFocused(key, false)
-			rt.PostUI(func() { a.Overlays.ShiftHeld = false })
+			a.SetPopoutWindowFocused(sw, false)
+			rt.PostUI(func() {
+				if ws := a.Window(winID); ws != nil {
+					ws.ShiftHeld = false
+				}
+			})
 		})
 	}
 	if fw, ok := win.(interface{ OnFocus(func()) func() }); ok {
 		fw.OnFocus(func() {
-			a.SetPopoutWindowFocused(key, true)
+			a.SetPopoutWindowFocused(sw, true)
 			rt.Dispatch(func() {})
 		})
 	}
 }
 
-// attachPanelPopoutFocus 监听独立面板弹出窗获焦/失焦事件，同步原子聚焦态、触发预览热刷新并清理 ShiftHeld。
+// attachPanelPopoutFocus 监听独立面板弹出窗获焦/失焦事件，同步原子聚焦态、触发预览热刷新并清理对应窗口 ShiftHeld。
 func (a *view) attachPanelPopoutFocus(pw *state.PanelPopoutWindow, win state.PopoutWindow) {
-	if a == nil || a.App == nil || pw == nil || win == nil {
+	if a == nil || !a.ready || pw == nil || win == nil {
 		return
 	}
 	if win.IsFocused() {
-		a.SetPopoutWindowFocused(pw, true)
+		a.setPopoutWindowFocused(pw, true)
 	}
-	rt := a.RT
+	rt := a.rt
 	host := a.host.orEmpty()
+	winID := state.PanelWindowID(pw.Id)
 	if fw, ok := win.(interface{ OnFocus(func()) func() }); ok {
 		fw.OnFocus(func() {
-			a.SetPopoutWindowFocused(pw, true)
+			a.setPopoutWindowFocused(pw, true)
 			rt.PostUI(func() {
 				if !pw.Closing && !pw.Docking && pw.Tab != nil && pw.Tab.Kind == state.PanelPreview && pw.Tab.Preview != nil && host.Panels != nil {
 					host.Panels.RefreshPreviewIfChanged(pw.Tab.Preview)
@@ -176,8 +182,12 @@ func (a *view) attachPanelPopoutFocus(pw *state.PanelPopoutWindow, win state.Pop
 	}
 	if bw, ok := win.(interface{ OnBlur(func()) func() }); ok {
 		bw.OnBlur(func() {
-			a.SetPopoutWindowFocused(pw, false)
-			rt.PostUI(func() { a.Overlays.ShiftHeld = false })
+			a.setPopoutWindowFocused(pw, false)
+			rt.PostUI(func() {
+				if ws := a.windowByID(winID); ws != nil {
+					ws.ShiftHeld = false
+				}
+			})
 		})
 	}
 }
@@ -187,10 +197,10 @@ func (a *view) isSingletonPanelKindFor(kind state.PanelTabKind) bool {
 	if isSingletonPanelKind(kind) {
 		return true
 	}
-	if a == nil || a.App == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || kind == "" {
+	if a == nil || !a.ready || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || kind == "" {
 		return false
 	}
-	for _, spec := range a.RT.Ext.Plugins.PanelSpecs(locales.In("")) {
+	for _, spec := range a.rt.Ext.Plugins.PanelSpecs(locales.In("")) {
 		if state.PanelTabKind(spec.Kind) == kind {
 			return !spec.Multiple
 		}

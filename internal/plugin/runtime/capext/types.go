@@ -4,6 +4,9 @@ package capext
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -171,13 +174,192 @@ type ModelImageResponse struct {
 	MIME     string        `json:"mime,omitempty"`
 }
 
-// UsageScanRequest 描述插件发起的花销/用量统计查询条件，同时兼容 Unix 秒与 RFC3339 时间戳。
+const (
+	// DefaultUsageScanLimit 为 usage.scan 未指定 limit 时的默认单页记录上限。
+	DefaultUsageScanLimit = 500
+	// MaxUsageScanLimit 为 usage.scan 单次请求允许的最大分页记录上限。
+	MaxUsageScanLimit = 1000
+	// UsageScanMaxCursorLen 为 usage.scan 分页游标允许的最大字节长度。
+	UsageScanMaxCursorLen = 128
+)
+
+// UsageScanRequest 描述插件发起的花销/用量统计查询与分页条件，同时兼容 Unix 秒与 RFC3339 时间戳。
 type UsageScanRequest struct {
 	SessionID string `json:"sessionId,omitempty"`
 	SinceRFC  string `json:"since,omitempty"`
 	UntilRFC  string `json:"until,omitempty"`
 	SinceUnix int64  `json:"sinceUnix,omitempty"`
 	UntilUnix int64  `json:"untilUnix,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Cursor    string `json:"cursor,omitempty"`
+}
+
+// UsageSpendParts 保存单次模型请求提示词与输出各来源的 token 分摊估算（10 个可空列）。
+type UsageSpendParts struct {
+	System         *float64 `json:"system,omitempty"`
+	Instructions   *float64 `json:"instructions,omitempty"`
+	Skills         *float64 `json:"skills,omitempty"`
+	ToolDefs       *float64 `json:"toolDefs,omitempty"`
+	User           *float64 `json:"user,omitempty"`
+	Injected       *float64 `json:"injected,omitempty"`
+	Assistant      *float64 `json:"assistant,omitempty"`
+	ToolResults    *float64 `json:"toolResults,omitempty"`
+	OutputThinking *float64 `json:"outputThinking,omitempty"`
+	OutputReply    *float64 `json:"outputReply,omitempty"`
+}
+
+// UsageSpendRecord 无损映射 session.SpendRecord 的全部 34 列账本字段，与 pkg/pluginsdk 线协议保持字节级一致。
+type UsageSpendRecord struct {
+	ID               int64            `json:"id"`
+	SessionID        string           `json:"sessionId,omitempty"`
+	CreatedAtMS      int64            `json:"createdAtMs"`
+	Provider         string           `json:"provider,omitempty"`
+	Model            string           `json:"model,omitempty"`
+	InputTokens      int              `json:"inputTokens"`
+	OutputTokens     int              `json:"outputTokens"`
+	CacheReadTokens  int              `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int              `json:"cacheWriteTokens,omitempty"`
+	CostUSD          float64          `json:"costUsd,omitempty"`
+	Priced           bool             `json:"priced"`
+	AttemptOutput    int              `json:"attemptOutput,omitempty"`
+	StreamMS         *int64           `json:"streamMs,omitempty"`
+	FirstTokenMS     *int64           `json:"firstTokenMs,omitempty"`
+	DurationMS       *int64           `json:"durationMs,omitempty"`
+	ThinkingMS       *int64           `json:"thinkingMs,omitempty"`
+	Prompt           *int             `json:"prompt,omitempty"`
+	Parts            *UsageSpendParts `json:"parts,omitempty"`
+	Turns            *int             `json:"turns,omitempty"`
+	Tools            *int             `json:"tools,omitempty"`
+	ToolErrors       *int             `json:"toolErrors,omitempty"`
+	ToolMS           *int64           `json:"toolMs,omitempty"`
+	MissTokens       *int             `json:"missTokens,omitempty"`
+	MissCost         *float64         `json:"missCost,omitempty"`
+	MissCause        *string          `json:"missCause,omitempty"`
+}
+
+const usageScanCursorPrefix = "v1:"
+
+func isSafeUsageCursor(cursor string) bool {
+	if len(cursor) == 0 || len(cursor) > UsageScanMaxCursorLen {
+		return false
+	}
+	for i := 0; i < len(cursor); i++ {
+		if c := cursor[i]; c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// FormatUsageScanCursor 将账本确定性排序位点 (tsMs, id) 编码为稳定分页游标（v1:<tsMs>:<id>）。
+func FormatUsageScanCursor(tsMs, id int64) string {
+	return usageScanCursorPrefix + strconv.FormatInt(tsMs, 10) + ":" + strconv.FormatInt(id, 10)
+}
+
+// ParseUsageScanCursor 严格校验并解码由 FormatUsageScanCursor 生成的分页游标。
+func ParseUsageScanCursor(raw string) (tsMs, id int64, err error) {
+	cursor := strings.TrimSpace(raw)
+	if !isSafeUsageCursor(cursor) || !strings.HasPrefix(cursor, usageScanCursorPrefix) {
+		return 0, 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.scan cursor")
+	}
+	rest := strings.TrimPrefix(cursor, usageScanCursorPrefix)
+	tsPart, idPart, ok := strings.Cut(rest, ":")
+	if !ok || strings.ContainsRune(idPart, ':') {
+		return 0, 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.scan cursor")
+	}
+	tsMs, err1 := strconv.ParseInt(tsPart, 10, 64)
+	id, err2 := strconv.ParseInt(idPart, 10, 64)
+	if err1 != nil || err2 != nil || id < 0 || FormatUsageScanCursor(tsMs, id) != cursor {
+		return 0, 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.scan cursor")
+	}
+	return tsMs, id, nil
+}
+
+func compareSpendRecordOrder(a, b session.SpendRecord) int {
+	if a.Timestamp < b.Timestamp {
+		return -1
+	}
+	if a.Timestamp > b.Timestamp {
+		return 1
+	}
+	if a.ID < b.ID {
+		return -1
+	}
+	if a.ID > b.ID {
+		return 1
+	}
+	return 0
+}
+
+func finiteFloat64(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func cloneFiniteFloat64Ptr(p *float64) *float64 {
+	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func spendPartsToUsage(p session.SpendParts) *UsageSpendParts {
+	out := &UsageSpendParts{
+		System:         cloneFiniteFloat64Ptr(p.System),
+		Instructions:   cloneFiniteFloat64Ptr(p.Instructions),
+		Skills:         cloneFiniteFloat64Ptr(p.Skills),
+		ToolDefs:       cloneFiniteFloat64Ptr(p.ToolDefs),
+		User:           cloneFiniteFloat64Ptr(p.User),
+		Injected:       cloneFiniteFloat64Ptr(p.Injected),
+		Assistant:      cloneFiniteFloat64Ptr(p.Assistant),
+		ToolResults:    cloneFiniteFloat64Ptr(p.ToolResults),
+		OutputThinking: cloneFiniteFloat64Ptr(p.OutputThinking),
+		OutputReply:    cloneFiniteFloat64Ptr(p.OutputReply),
+	}
+	if out.System == nil && out.Instructions == nil && out.Skills == nil && out.ToolDefs == nil &&
+		out.User == nil && out.Injected == nil && out.Assistant == nil && out.ToolResults == nil &&
+		out.OutputThinking == nil && out.OutputReply == nil {
+		return nil
+	}
+	return out
+}
+
+func spendRecordToUsage(r session.SpendRecord) UsageSpendRecord {
+	var missCause *string
+	if r.MissCause != nil && *r.MissCause != "" {
+		s := string(*r.MissCause)
+		missCause = &s
+	}
+	return UsageSpendRecord{
+		ID:               r.ID,
+		SessionID:        r.SessionID,
+		CreatedAtMS:      r.Timestamp,
+		Provider:         r.Provider,
+		Model:            r.Model,
+		InputTokens:      r.Input,
+		OutputTokens:     r.Output,
+		CacheReadTokens:  r.CacheRead,
+		CacheWriteTokens: r.CacheWrite,
+		CostUSD:          finiteFloat64(r.Cost),
+		Priced:           r.Priced,
+		AttemptOutput:    r.AttemptOutput,
+		StreamMS:         r.StreamMS,
+		FirstTokenMS:     r.FirstTokenMS,
+		DurationMS:       r.DurationMS,
+		ThinkingMS:       r.ThinkingMS,
+		Prompt:           r.Prompt,
+		Parts:            spendPartsToUsage(r.Parts),
+		Turns:            r.Turns,
+		Tools:            r.Tools,
+		ToolErrors:       r.ToolErrors,
+		ToolMS:           r.ToolMS,
+		MissTokens:       r.MissTokens,
+		MissCost:         cloneFiniteFloat64Ptr(r.MissCost),
+		MissCause:        missCause,
+	}
 }
 
 // MediaOps 抽象会话媒体目录的安全读写接口。

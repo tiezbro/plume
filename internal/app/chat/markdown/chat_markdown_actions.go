@@ -27,7 +27,7 @@ func (a *view) openMarkdownFile(ref state.WorkspaceFileRef) {
 
 func (a *view) openMarkdownFileFor(ref state.WorkspaceFileRef, fromPopout bool) {
 	canon := workspace.Canonical(ref.AbsPath)
-	if workspace.IsSecretPath(canon) || workspace.IsDataDirPath(a.DataDir, canon) {
+	if workspace.IsSecretPath(canon) || workspace.IsDataDirPath(a.dataDir, canon) {
 		return
 	}
 	// 应用包/可执行包仅在文件管理器中定位，绝不直接启动执行。
@@ -36,24 +36,24 @@ func (a *view) openMarkdownFileFor(ref state.WorkspaceFileRef, fromPopout bool) 
 		return
 	}
 	if ref.IsDir {
-		a.OpenLocalPath(ref.AbsPath)
+		a.openLocalPath(ref.AbsPath)
 		return
 	}
 	if a.host.OpenFilePreviewAtLine != nil {
 		a.host.OpenFilePreviewAtLine(ref.AbsPath, ref.Line)
 	}
 	if fromPopout {
-		if a.RT != nil && a.RT.HasDispatch() {
-			a.RT.Dispatch(func() {})
+		if a.rt != nil && a.rt.HasDispatch() {
+			a.rt.Dispatch(func() {})
 		}
-		if a.Host.FocusMainWindow != nil {
-			a.Host.FocusMainWindow()
+		if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
+			a.hostBridge.FocusMainWindow()
 		}
 	}
 }
 
 func (a *view) buildMarkdownFileMenu(menu *ui.Menu, ref state.WorkspaceFileRef, msgs locales.Messages, ctx *ui.Context) {
-	fromPopout := a.WindowPopout() != nil
+	fromPopout := a.windowPopout() != nil
 	if len(ref.Choices) > 1 {
 		menu.Submenu(msgs.MdContextOpenInFiles(), func(sub *ui.Menu) {
 			for _, choice := range ref.Choices {
@@ -75,7 +75,7 @@ func (a *view) buildMarkdownFileMenu(menu *ui.Menu, ref state.WorkspaceFileRef, 
 	if ref.IsDir {
 		if !filelink.IsAppBundlePath(ref.AbsPath) {
 			menu.Item(msgs.MdContextOpen()).OnClick(func() {
-				a.OpenLocalPath(ref.AbsPath)
+				a.openLocalPath(ref.AbsPath)
 			})
 		}
 	} else {
@@ -88,9 +88,9 @@ func (a *view) buildMarkdownFileMenu(menu *ui.Menu, ref state.WorkspaceFileRef, 
 				defaultLabel = fmt.Sprintf("%s（%s）", defaultLabel, name)
 			}
 			addDefault := func(parent *ui.Menu) {
-				parent.Item(defaultLabel).OnClick(func() { a.OpenLocalPath(ref.AbsPath) })
+				parent.Item(defaultLabel).OnClick(func() { a.openLocalPath(ref.AbsPath) })
 			}
-			if !filelink.BuildEditorMenu(menu, ref, msgs, a.Prefs.PreferredEditor, a.PushToast, addDefault) {
+			if !filelink.BuildEditorMenu(menu, ref, msgs, a.prefs.PreferredEditor, a.pushToast, addDefault) {
 				addDefault(menu)
 			}
 		}
@@ -122,33 +122,46 @@ func (a *view) copyMarkdownText(ctx *ui.Context, text string, msgs locales.Messa
 	if c := activeUICtx(ctx); c != nil {
 		c.WriteClipboard(text)
 	}
-	a.PushToast(ui.Toast{Title: msgs.SettingsModelsCopiedPathToast(), Type: "success"})
+	a.pushToast(ui.Toast{Title: msgs.SettingsModelsCopiedPathToast(), Type: "success"})
 }
 
 // bindMarkdownLinkHandlers 按值捕获当次绑定的 cwd/sessionID/msgs/ctx 挂接 OnLink 与 LinkMenu，
 // 防止延迟触发的右键菜单或链接点击读到被其他消息/分屏覆写的共享字段。
 func (a *view) bindMarkdownLinkHandlers(opts *markdown.Options, cwd, sessionID, paneID string, msgs locales.Messages, fallbackCtx *ui.Context) {
 	popoutPaneID := ""
-	if a.IsPopoutPaneID(paneID) {
+	if a.isPopoutPaneID(paneID) {
 		popoutPaneID = paneID
 	} else {
-		popoutPaneID = a.WindowPopoutPaneID()
+		popoutPaneID = a.windowPopoutPaneID()
 	}
 	fromPopout := popoutPaneID != ""
+	resolveWin := func() *state.WindowScope {
+		if popoutPaneID != "" {
+			return a.windowForPaneID(popoutPaneID)
+		}
+		return a.currentWindow()
+	}
 	opts.OnLink = func(dest string) {
 		ctx := activeUICtx(fallbackCtx)
 		if _, _, _, ok := filelink.DecodeCandidatesLinkDest(dest); ok {
-			filelink.HandleMarkdownLinkClickFor(a.App, a.host.FileLink, dest, cwd, sessionID)
-			if fromPopout && a.Overlays.Popovers.FileCandidates != nil {
-				a.Overlays.Popovers.FileCandidates.PaneID = popoutPaneID
-				a.Signals.Notify(kit.DomainOverlays)
+			a.handleFileLinkClick(dest, cwd, sessionID)
+			if fromPopout {
+				curWin := a.currentWindow()
+				if curWin.FileCandidates != nil {
+					curWin.FileCandidates.PaneID = popoutPaneID
+					if targetWin := resolveWin(); targetWin != nil && targetWin != curWin {
+						targetWin.FileCandidates = curWin.FileCandidates
+						curWin.FileCandidates = nil
+					}
+					a.signals.Notify(kit.DomainOverlays)
+				}
 			}
 			return
 		}
-		ref := filelink.ResolveWorkspaceFileRefFor(a.App, cwd, sessionID, dest, ctx)
+		ref := a.resolveWorkspaceFileRef(cwd, sessionID, dest, ctx)
 		if !ref.Ok {
 			// 点击为低频交互：若后台工作区索引尚未扫完，回落到同步安全路径校验，避免点击落空。
-			ref = filelink.ParseWorkspaceFileRefForSession(a.App, a.host.FileLink, cwd, sessionID, dest, false)
+			ref = a.parseWorkspaceFileRef(cwd, sessionID, dest, false)
 		}
 		if ref.Ok {
 			if len(ref.Choices) > 1 {
@@ -156,28 +169,30 @@ func (a *view) bindMarkdownLinkHandlers(opts *markdown.Options, cwd, sessionID, 
 				for _, ch := range ref.Choices {
 					cands = append(cands, ch.AbsPath)
 				}
-				if safe := filelink.FilterSafeCandidatePaths(a.App, cands); len(safe) > 0 {
-					a.CloseTransientPopovers()
-					a.Overlays.Popovers.FileCandidates = &state.FileCandidatesMenuState{
+				if safe := a.filterSafeCandidatePaths(cands); len(safe) > 0 {
+					win := resolveWin()
+					win.CloseTransientPopovers()
+					win.FileCandidates = &state.FileCandidatesMenuState{
 						PaneID:     popoutPaneID,
 						Raw:        ref.Written,
 						Line:       ref.Line,
 						Candidates: safe,
 					}
-					a.Signals.Notify(kit.DomainOverlays)
+					a.signals.Notify(kit.DomainOverlays)
 					return
 				}
-				a.PushToast(ui.Toast{Title: fmt.Sprintf("%s（%d）", msgs.MdContextOpenInFiles(), len(ref.Choices)), Type: "warning"})
+				a.pushToast(ui.Toast{Title: fmt.Sprintf("%s（%d）", msgs.MdContextOpenInFiles(), len(ref.Choices)), Type: "warning"})
 				return
 			}
 			a.openMarkdownFileFor(ref, fromPopout)
 			return
 		}
 		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
-			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !a.Overlays.ShiftHeld &&
-				((a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.IsEnabled("plume.browser")) || a.OpenExternalURL != nil) {
-				if err := a.host.OpenURL(dest, sessionID, a.Overlays.ShiftHeld); err != nil {
-					a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			shiftHeld := resolveWin().ShiftHeld
+			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
+				((a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.IsEnabled("plume.browser")) || a.hasOpenExternalURL()) {
+				if err := a.host.OpenURL(dest, sessionID, shiftHeld); err != nil {
+					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}
 			} else if ctx != nil {
 				ctx.OpenURL(dest)
@@ -187,12 +202,12 @@ func (a *view) bindMarkdownLinkHandlers(opts *markdown.Options, cwd, sessionID, 
 	opts.LinkMenu = func(m *ui.Menu, dest string) {
 		ctx := activeUICtx(fallbackCtx)
 		if _, _, _, ok := filelink.DecodeCandidatesLinkDest(dest); ok {
-			filelink.BuildMarkdownLinkContextMenuFor(a.App, a.host.FileLink, m, dest, cwd, sessionID)
+			a.buildFileLinkContextMenu(m, dest, cwd, sessionID)
 			return
 		}
-		ref := filelink.ResolveWorkspaceFileRefFor(a.App, cwd, sessionID, dest, ctx)
+		ref := a.resolveWorkspaceFileRef(cwd, sessionID, dest, ctx)
 		if !ref.Ok {
-			ref = filelink.ParseWorkspaceFileRefForSession(a.App, a.host.FileLink, cwd, sessionID, dest, false)
+			ref = a.parseWorkspaceFileRef(cwd, sessionID, dest, false)
 		}
 		if ref.Ok {
 			a.buildMarkdownFileMenu(m, ref, msgs, ctx)

@@ -206,8 +206,8 @@ func TestPopoutComposerPopoversIsolatedFromMainWindow(t *testing.T) {
 	if h.tester.HasText(m.SettingsPermissionFull()) || h.tester.HasText(m.PermAskDetail()) {
 		t.Fatalf("独立窗展开权限菜单时主窗不得串弹，main texts=%v", h.tester.Texts())
 	}
-	h.app.CloseTransientPopovers()
-	h.app.ClearAnchorPane()
+	sw.EnsureScope(&h.app.App).CloseTransientPopovers()
+	h.app.MainWindow().CloseTransientPopovers()
 
 	// 3. 独立窗通过命令切换 Plan 模式仅作用于 sB，不开启 sA。
 	turnhost.TogglePlanModeFor(&h.app.App, sB.ID)
@@ -273,7 +273,7 @@ func TestPopoutComposerAttachmentsPasteApprovalAndCloseCleanup(t *testing.T) {
 	}
 
 	// 2. 审批横幅：独立窗展示本会话待审批卡，不展示无关会话审批。
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{
 			Req:       agent.ApprovalRequest{ID: "apr-other", SessionID: sA.ID, ToolName: "bash", Title: "主窗命令"},
 			RespCh:    make(chan agent.ApprovalDecision, 1),
@@ -285,7 +285,7 @@ func TestPopoutComposerAttachmentsPasteApprovalAndCloseCleanup(t *testing.T) {
 	if strings.Contains(strings.Join(swTester.Texts(), "\n"), "主窗命令") {
 		t.Fatalf("独立窗不应展示无关会话审批横幅，texts=%v", swTester.Texts())
 	}
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req:       agent.ApprovalRequest{ID: "apr-popout", SessionID: sB.ID, ToolName: "bash", Title: "独立窗执行命令"},
 		RespCh:    make(chan agent.ApprovalDecision, 1),
 		ExpiresAt: time.Now().Add(time.Minute),
@@ -296,11 +296,15 @@ func TestPopoutComposerAttachmentsPasteApprovalAndCloseCleanup(t *testing.T) {
 		t.Fatalf("独立窗应展示归属本会话的审批卡，texts=%v", swTester.Texts())
 	}
 
-	// 3. 展开模型菜单与完全访问确认框期间关闭独立窗，必须清理全局状态避免锁死主窗。
-	h.app.Overlays.ModelMenu.Open = true
-	h.app.SetAnchorPane(sw.Pane)
-	h.app.Overlays.Confirms.FullAccess = true
-	h.app.SetConfirmTarget(sw.Pane.ID, sB.ID)
+	// 3. 展开模型菜单与完全访问确认框期间关闭独立窗，必须清理独立窗作用域避免泄漏与锁死主窗。
+	swWin := sw.EnsureScope(&h.app.App)
+	swPS := swWin.EnsurePane(sw.Pane)
+	swPS.ModelMenu.Open = true
+	swPS.SyncModelMenuSignals()
+	swWin.SetAnchorPane(sw.Pane)
+	swWin.Confirms.FullAccess = true
+	swWin.SetConfirmTarget(sw.Pane.ID, sB.ID)
+	swWin.SyncConfirmDialogSignals()
 	h.notifyAll()
 	swTester.Frame()
 	h.tester.Frame()
@@ -312,8 +316,8 @@ func TestPopoutComposerAttachmentsPasteApprovalAndCloseCleanup(t *testing.T) {
 		t.Fatalf("独立窗触发的完全访问确认框不得同时渲染在主窗，main texts=%v", h.tester.Texts())
 	}
 	deskwin.CloseSessionWindow(&h.app.App, sB.ID)
-	if h.app.Overlays.ModelMenu.Open || h.app.Overlays.Popovers.AnchorPaneID != "" || h.app.Overlays.Confirms.FullAccess || h.app.Overlays.Confirms.TargetPaneID != "" {
-		t.Fatalf("关闭独立窗应清空归属该窗的弹层与确认框态：model=%v anchor=%q full=%v target=%q",
-			h.app.Overlays.ModelMenu.Open, h.app.Overlays.Popovers.AnchorPaneID, h.app.Overlays.Confirms.FullAccess, h.app.Overlays.Confirms.TargetPaneID)
+	if h.app.Window(swWin.WindowID) != nil || swPS.ModelMenu.Open || swWin.AnchorPaneID != "" || swWin.Confirms.FullAccess || swWin.Confirms.TargetPaneID != "" {
+		t.Fatalf("关闭独立窗应清空归属该窗的弹层与确认框态：winAlive=%v model=%v anchor=%q full=%v target=%q",
+			h.app.Window(swWin.WindowID) != nil, swPS.ModelMenu.Open, swWin.AnchorPaneID, swWin.Confirms.FullAccess, swWin.Confirms.TargetPaneID)
 	}
 }

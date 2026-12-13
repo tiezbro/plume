@@ -274,7 +274,7 @@ func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
 		st.ImgView.PixelatedBmp != nil || st.ImgView.PixelatedTried || st.Path == "" {
 		return
 	}
-	if int64(st.ImgW)*int64(st.ImgH) > imagePixelatedMaxPix || !a.RT.HasDispatch() {
+	if int64(st.ImgW)*int64(st.ImgH) > imagePixelatedMaxPix || !a.rt.HasDispatch() {
 		return
 	}
 	st.ImgView.PixelatedTried = true
@@ -286,7 +286,7 @@ func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	update := a.RT.Dispatch
+	update := a.rt.Dispatch
 	go func() {
 		if parentCtx.Err() != nil {
 			return
@@ -316,7 +316,7 @@ func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
 				return
 			}
 			st.ImgView.PixelatedBmp = bmp
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}

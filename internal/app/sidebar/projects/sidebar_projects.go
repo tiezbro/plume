@@ -30,16 +30,16 @@ func (a *view) bindProjectRowDrag(
 ) (consumeSuppressed func() bool) {
 	suppressClick := false
 	clearDrag := func(notify bool) {
-		if a.SessionList.ProjDrag.Active && a.SessionList.ProjDrag.ProjID == proj.ID {
-			dragY := a.SessionList.ProjDrag.DragY
-			a.SessionList.ProjDrag = state.SidebarProjectDragState{DragY: dragY}
+		if a.sessionList.ProjDrag.Active && a.sessionList.ProjDrag.ProjID == proj.ID {
+			dragY := a.sessionList.ProjDrag.DragY
+			a.sessionList.ProjDrag = state.SidebarProjectDragState{DragY: dragY}
 			if notify {
-				a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 			}
 		}
 	}
 	btn.OnPointer(func(ev ui.PointerEvent) {
-		pd := &a.SessionList.ProjDrag
+		pd := &a.sessionList.ProjDrag
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 1 {
@@ -51,7 +51,7 @@ func (a *view) bindProjectRowDrag(
 			if ev.Button != 0 {
 				return
 			}
-			sidebarsess.PressSidebarHoverCard(a.App, a.host.Sessions, state.HoverCardProject, proj.ID, true, ev.Window)
+			a.pressSidebarHoverCard(state.HoverCardProject, proj.ID, true, ev.Window)
 			if !canDrag {
 				return
 			}
@@ -71,18 +71,18 @@ func (a *view) bindProjectRowDrag(
 			if !pd.Started && float32(math.Abs(float64(pd.DeltaY))) >= state.SidebarDragThreshold {
 				pd.Started = true
 				dragY.Set(ev.Window.Y)
-				a.DismissSidebarHoverCard()
-				a.Signals.Notify(kit.DomainOverlays)
+				a.dismissSidebarHoverCard()
+				a.signals.Notify(kit.DomainOverlays)
 			}
 			if pd.Started {
 				dragY.Set(ev.Window.Y)
-				projIDs := make([]string, len(a.Projects))
-				for i, pr := range a.Projects {
+				projIDs := make([]string, len(*a.projects))
+				for i, pr := range *a.projects {
 					projIDs[i] = pr.ID
 				}
-				if nextTo := sidebarsess.ComputeDropTargetFromEls(projIDs, a.SessionList.ProjEls, a.SessionList.ProjRects, "", pd.From, pd.PointerY); nextTo != pd.To {
+				if nextTo := sidebarsess.ComputeDropTargetFromEls(projIDs, a.sessionList.ProjEls, a.sessionList.ProjRects, "", pd.From, pd.PointerY); nextTo != pd.To {
 					pd.To = nextTo
-					a.Signals.Notify(kit.DomainOverlays)
+					a.signals.Notify(kit.DomainOverlays)
 				}
 			}
 		case ui.PointerRelease:
@@ -96,7 +96,7 @@ func (a *view) bindProjectRowDrag(
 				if snap.From != snap.To {
 					a.moveProject(snap.From, snap.To)
 				}
-				a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 			}
 		case ui.PointerCancel:
 			suppressClick = false
@@ -125,17 +125,17 @@ func (a *view) buildSidebarProjectGroup(
 	accent := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })
 	secKey := state.ProjectKeyPrefix + proj.ID
 	open := func() bool {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		return !sidebarsess.IsSectionCollapsed(a.App, secKey)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		return !a.isSectionCollapsed(secKey)
 	}
 	rowKey := keyPrefix + "proj-" + proj.ID
-	canDragProj := len(a.Projects) > 1
-	reduced := a.ReduceMotion() || r.Peek().Reduced
+	canDragProj := len(*a.projects) > 1
+	reduced := a.reduceMotion() || r.Peek().Reduced
 
 	if canDragProj {
 		ui.Show(func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			return a.SessionList.ProjDrag.Started && a.SessionList.ProjDrag.To == projIdx && a.SessionList.ProjDrag.From > projIdx
+			_ = a.signals.Watch(kit.DomainOverlays)
+			return a.sessionList.ProjDrag.Started && a.sessionList.ProjDrag.To == projIdx && a.sessionList.ProjDrag.From > projIdx
 		}, func() {
 			ui.Box().Key(rowKey+"-drop-before").Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(accent))
 		})
@@ -144,8 +144,8 @@ func (a *view) buildSidebarProjectGroup(
 	wrapAttrs := []s.Attr{s.Width(s.Fill), s.Margin(0, 0, 8, 0)}
 	if canDragProj {
 		wrapAttrs = append(wrapAttrs, s.Opacity(func() float32 {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			if a.SessionList.ProjDrag.Started && a.SessionList.ProjDrag.ProjID == proj.ID {
+			_ = a.signals.Watch(kit.DomainOverlays)
+			if a.sessionList.ProjDrag.Started && a.sessionList.ProjDrag.ProjID == proj.ID {
 				return 0.4
 			}
 			return 1
@@ -153,14 +153,14 @@ func (a *view) buildSidebarProjectGroup(
 	}
 	wrap := ui.Column().Key(rowKey + "-wrap").Style(wrapAttrs...)
 	if canDragProj {
-		if a.SessionList.ProjEls == nil {
-			a.SessionList.ProjEls = map[string]ui.Element{}
+		if a.sessionList.ProjEls == nil {
+			a.sessionList.ProjEls = map[string]ui.Element{}
 		}
-		a.SessionList.ProjEls[proj.ID] = wrap
+		a.sessionList.ProjEls[proj.ID] = wrap
 		pid := proj.ID
 		ui.OnCleanup(func() {
-			if a.SessionList.ProjEls != nil && a.SessionList.ProjEls[pid] == wrap {
-				delete(a.SessionList.ProjEls, pid)
+			if a.sessionList.ProjEls != nil && a.sessionList.ProjEls[pid] == wrap {
+				delete(a.sessionList.ProjEls, pid)
 			}
 		})
 	}
@@ -171,8 +171,8 @@ func (a *view) buildSidebarProjectGroup(
 		)
 		if sticky.Register != nil {
 			sticky.Register(proj.ID, headWrap, wrap, 32, func() bool {
-				return !sidebarsess.IsSectionCollapsed(a.App, secKey)
-			}, projIdx < len(a.Projects)-1)
+				return !a.isSectionCollapsed(secKey)
+			}, projIdx < len(*a.projects)-1)
 		}
 		showInline := func() bool {
 			return sticky.IsCaptured == nil || !sticky.IsCaptured(proj.ID)
@@ -204,8 +204,8 @@ func (a *view) buildSidebarProjectGroup(
 
 	if canDragProj {
 		ui.Show(func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			return a.SessionList.ProjDrag.Started && a.SessionList.ProjDrag.To == projIdx && a.SessionList.ProjDrag.From < projIdx
+			_ = a.signals.Watch(kit.DomainOverlays)
+			return a.sessionList.ProjDrag.Started && a.sessionList.ProjDrag.To == projIdx && a.sessionList.ProjDrag.From < projIdx
 		}, func() {
 			ui.Box().Key(rowKey+"-drop-after").Style(s.Width(s.Fill), s.Height(2), s.Radius(1), s.Background(accent))
 		})
@@ -220,18 +220,18 @@ func (a *view) buildProjectHeaderShell(
 
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	reduced := a.ReduceMotion() || r.Peek().Reduced
+	reduced := a.reduceMotion() || r.Peek().Reduced
 	hoveredSig, kbModeSig := ui.NewSignal(false), ui.NewSignal(false)
-	menuOpenRaw := func() bool { return a.Workspace.ProjectMenu != nil && a.Workspace.ProjectMenu.ProjectID == proj.ID }
+	menuOpenRaw := func() bool { return a.workspace.ProjectMenu != nil && a.workspace.ProjectMenu.ProjectID == proj.ID }
 	menuOpen := func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return menuOpenRaw()
 	}
 
 	const controlsReserve float32 = 22*2 + 2 + 6 + 8
 
 	openMenuAtPoint := func(pt ui.Point) {
-		a.DismissSidebarHoverCard()
+		a.dismissSidebarHoverCard()
 		a.openProjectMenuAtPoint(proj.ID, pt)
 	}
 	openMenuFromEl := func(src ui.Element) {
@@ -260,18 +260,18 @@ func (a *view) buildProjectHeaderShell(
 	shell.OnHover(func(in bool) {
 		hoveredSig.Set(in)
 		if in {
-			if !menuOpenRaw() && !sidebarsess.IsSidebarDragging(a.App) {
-				sidebarsess.TrackSidebarHoverCard(a.App, a.host.Sessions, state.HoverCardProject, proj.ID, shell.Bounds())
+			if !menuOpenRaw() && !a.isSidebarDragging() {
+				a.trackSidebarHoverCard(state.HoverCardProject, proj.ID, shell.Bounds())
 			}
 			return
 		}
-		sidebarsess.LeaveSidebarHoverCard(a.App, a.host.Sessions, state.HoverCardProject, proj.ID)
+		a.leaveSidebarHoverCard(state.HoverCardProject, proj.ID)
 	})
 	shell.OnPointerMove(func(x, y float32) {
-		if !menuOpenRaw() && !sidebarsess.IsSidebarDragging(a.App) {
+		if !menuOpenRaw() && !a.isSidebarDragging() {
 			b := shell.Bounds()
-			sidebarsess.MoveSidebarHoverCard(
-				a.App, a.host.Sessions, state.HoverCardProject, proj.ID, b, ui.Point{X: b.X + x, Y: b.Y + y},
+			a.moveSidebarHoverCard(
+				state.HoverCardProject, proj.ID, b, ui.Point{X: b.X + x, Y: b.Y + y},
 			)
 		}
 	})
@@ -285,7 +285,7 @@ func (a *view) buildProjectHeaderShell(
 		btn.OnPress(func(down bool) {
 			if down {
 				kbModeSig.Set(false)
-				sidebarsess.PressSidebarHoverCard(a.App, a.host.Sessions, state.HoverCardProject, proj.ID, false, ui.Point{})
+				a.pressSidebarHoverCard(state.HoverCardProject, proj.ID, false, ui.Point{})
 			}
 		})
 		btn.OnFocus(func(focused bool) {
@@ -310,7 +310,7 @@ func (a *view) buildProjectHeaderShell(
 					revealMemo, controlsReserve-8, reduced,
 				)
 				ui.Show(func() bool { return !open() && !revealMemo.Get() }, func() {
-					sidebarsess.BuildGroupActivity(a.App, a.host.Sessions, sessions, len(sessions), s.Color{})
+					a.buildGroupActivity(sessions, len(sessions), s.Color{})
 				})
 			})
 		})
@@ -319,8 +319,8 @@ func (a *view) buildProjectHeaderShell(
 			if consumeDrag() {
 				return
 			}
-			sidebarsess.PressSidebarHoverCard(a.App, a.host.Sessions, state.HoverCardProject, proj.ID, false, ui.Point{})
-			sidebarsess.ToggleSectionCollapsed(a.App, secKey)
+			a.pressSidebarHoverCard(state.HoverCardProject, proj.ID, false, ui.Point{})
+			a.toggleSectionCollapsed(secKey)
 			if onAfterToggle != nil {
 				onAfterToggle()
 			}
@@ -353,12 +353,12 @@ func (a *view) buildProjectHeaderShell(
 					icons.MoreHorizontal,
 					menuOpenRaw,
 					func() {
-						if a.Workspace.ProjectMenu != nil && a.Workspace.ProjectMenu.ProjectID == pid && !a.Workspace.ProjectMenu.FromPoint {
-							a.Workspace.ProjectMenu = nil
-							a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+						if a.workspace.ProjectMenu != nil && a.workspace.ProjectMenu.ProjectID == pid && !a.workspace.ProjectMenu.FromPoint {
+							a.workspace.ProjectMenu = nil
+							a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 							return
 						}
-						a.Workspace.ProjectMenuAnchorHandle = moreBtn
+						a.workspace.ProjectMenuAnchorHandle = moreBtn
 						a.openProjectMenuAtAnchor(pid)
 					},
 					openMenuFromEl,
@@ -376,8 +376,8 @@ func (a *view) buildProjectHeaderShell(
 						}
 					})
 				}
-				if menuOpenRaw() && !a.Workspace.ProjectMenu.FromPoint {
-					a.Workspace.ProjectMenuAnchorHandle = moreBtn
+				if menuOpenRaw() && !a.workspace.ProjectMenu.FromPoint {
+					a.workspace.ProjectMenuAnchorHandle = moreBtn
 				}
 			})
 		})

@@ -15,7 +15,7 @@ type Host struct {
 
 	session    *Session
 	sessionSig *ui.Signal[*Session]
-	app        *state.App
+	signals    *kit.UISignals
 }
 
 func (h *Host) ensureSignal() *ui.Signal[*Session] {
@@ -30,14 +30,14 @@ func (h *Host) setSession(a *state.App, sess *Session) {
 		return
 	}
 	if a != nil {
-		h.app = a
+		h.signals = &a.Signals
 	}
 	h.session = sess
 	if h.sessionSig != nil {
 		h.sessionSig.Set(sess)
 	}
-	if h.app != nil {
-		h.app.Signals.Notify(kit.DomainOverlays)
+	if h.signals != nil {
+		h.signals.Notify(kit.DomainOverlays)
 	}
 }
 

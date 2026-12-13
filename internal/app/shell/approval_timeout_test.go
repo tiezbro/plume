@@ -109,10 +109,10 @@ func TestApprovalTimeoutAutoDeniesAndPrioritizesNotifications(t *testing.T) {
 	h.app.turns.StartTurn(view, "run", nil, false, h.app.Models[0])
 
 	h.applyUntil("approval timeout", func() bool {
-		return !h.app.IsRunning(s1.ID) && len(h.app.Overlays.Approvals) == 0
+		return !h.app.IsRunning(s1.ID) && len(h.app.AgentRuntime.Approvals) == 0
 	})
-	if len(h.app.Overlays.Approvals) != 0 {
-		t.Fatalf("超时后待审批队列应自动清空，剩余 %d 条", len(h.app.Overlays.Approvals))
+	if len(h.app.AgentRuntime.Approvals) != 0 {
+		t.Fatalf("超时后待审批队列应自动清空，剩余 %d 条", len(h.app.AgentRuntime.Approvals))
 	}
 	if h.app.IsRunning(s1.ID) {
 		t.Fatal("超时自动拒绝后本轮应正常收尾结束")

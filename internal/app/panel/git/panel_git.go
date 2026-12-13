@@ -27,15 +27,15 @@ func GitChangeDiffKey(path string, staged bool) string {
 }
 
 func (a *view) openGitPanel() {
-	a.openGitPanelFor(a.CurrentSessionCWD())
+	a.openGitPanelFor(a.currentSessionCWD())
 }
 
 func (a *view) openGitPanelFor(cwd string) {
-	a.ClosePanelAddMenu()
-	a.Panels.PanelOpen = true
-	if existing := a.FindPanelTabByKind(state.PanelGit); existing != nil {
-		a.DropActiveStartTab()
-		a.Panels.ActivePanelTabID = existing.Id
+	a.closePanelAddMenu()
+	a.panels.PanelOpen = true
+	if existing := a.findPanelTabByKind(state.PanelGit); existing != nil {
+		a.dropActiveStartTab()
+		a.panels.ActivePanelTabID = existing.Id
 		if existing.Git == nil {
 			existing.Git = &state.GitPanelState{}
 		}
@@ -50,18 +50,18 @@ func (a *view) openGitPanelFor(cwd string) {
 		if a.host.WindowSyncer != nil {
 			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
-		a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 		return
 	}
-	a.Panels.NextPanelTabID++
+	a.panels.NextPanelTabID++
 	st := &state.GitPanelState{Cwd: cwd}
-	tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelGit, Git: st}
-	a.InsertPanelTab(tab)
+	tab := &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelGit, Git: st}
+	a.insertPanelTab(tab)
 	a.refreshGitPanel(st)
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
-	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 func (a *view) switchGitPanelCWD(st *state.GitPanelState, cwd string) {
@@ -95,7 +95,7 @@ func (a *view) switchGitPanelCWD(st *state.GitPanelState, cwd string) {
 	st.DiscardConfirm = nil
 	st.DeleteBranchConfirm = ""
 	a.refreshGitPanel(st)
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) refreshGitPanel(st *state.GitPanelState) {
@@ -112,7 +112,7 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 		st.StatusRev++
 		st.Worktrees = nil
 		st.SubRepos = nil
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	st.Loading = true
@@ -121,8 +121,8 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 	st.Gen++
 	gen := st.Gen
 	prevSubRepos := append([]string(nil), st.SubRepos...)
-	baseCWD := strings.TrimSpace(a.CurrentSessionCWD())
-	update := a.RT.Dispatch
+	baseCWD := strings.TrimSpace(a.currentSessionCWD())
+	update := a.rt.Dispatch
 	go func() {
 		res, err := gitutil.Inspect(context.Background(), cwd)
 		var worktrees []gitutil.WorktreeRef
@@ -148,7 +148,7 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 					st.Status = res
 					st.StatusRev++
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				if a.host.WindowSyncer != nil {
 					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
@@ -159,9 +159,9 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 			st.Worktrees = worktrees
 			st.SubRepos = subRepos
 			st.RiskyRepoKind = risky
-			if a.Workspace.GitStatusPath == cwd {
+			if a.workspace.GitStatusPath == cwd {
 				cp := res
-				a.Workspace.GitStatus = &cp
+				a.workspace.GitStatus = &cp
 			}
 			a.reconcileGitOpenDiffs(st)
 			if st.View == state.GitViewHistory {
@@ -172,7 +172,7 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 			if risky == gitutil.RiskyRepoNone && res.IsRepo && res.Root != "" && res.RemoteState != gitutil.RemoteNone && res.RemoteState != "" {
 				a.triggerSilentGitFetch(st, res.Root)
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
@@ -256,10 +256,10 @@ func PanelTabHasGitDialog(tab *state.PanelTab) bool {
 
 // hasMainGitDialog 仅检查主窗口面板及环境卡片独立提交弹窗，避免独立面板窗中的 Git 弹窗误锁主窗口。
 func (a *view) hasMainGitDialog() bool {
-	if a.Workspace.EnvCommitState != nil && a.Workspace.EnvCommitState.CommitDialogOpen {
+	if a.workspace.EnvCommitState != nil && a.workspace.EnvCommitState.CommitDialogOpen {
 		return true
 	}
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if PanelTabHasGitDialog(tab) {
 			return true
 		}
@@ -308,10 +308,10 @@ func (a *view) openEnvCommitDialog(cwd string) {
 		a.openGitCommitDialog(panelSt, len(staged), len(unstaged))
 		return
 	}
-	if a.Workspace.EnvCommitState == nil {
-		a.Workspace.EnvCommitState = &state.GitPanelState{}
+	if a.workspace.EnvCommitState == nil {
+		a.workspace.EnvCommitState = &state.GitPanelState{}
 	}
-	st := a.Workspace.EnvCommitState
+	st := a.workspace.EnvCommitState
 	if st.Cwd != cwd {
 		st.Cwd = cwd
 		st.BranchesLoaded = false
@@ -324,7 +324,7 @@ func (a *view) openEnvCommitDialog(cwd string) {
 		st.Status = *cached
 		st.StatusRev++
 	}
-	if list, ok := a.Workspace.BranchCache[cwd]; ok {
+	if list, ok := a.workspace.BranchCache[cwd]; ok {
 		st.Branches = list
 		st.BranchesLoaded = true
 	}
@@ -335,12 +335,12 @@ func (a *view) openEnvCommitDialog(cwd string) {
 // buildEnvCommitDialogOverlay 在未打开右侧 Git 面板时，经主窗口全局浮层独立挂载提交与推送弹窗。
 func (a *view) buildEnvCommitDialogOverlay() {
 	ui.Show(func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainPanel)
-		st := a.Workspace.EnvCommitState
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainPanel)
+		st := a.workspace.EnvCommitState
 		return st != nil && st.CommitDialogOpen
 	}, func() {
-		st := a.Workspace.EnvCommitState
+		st := a.workspace.EnvCommitState
 		if st == nil {
 			return
 		}
@@ -351,23 +351,28 @@ func (a *view) buildEnvCommitDialogOverlay() {
 	})
 }
 
-func (a *view) setEnvGitInlineSuccess(cwd, label string) {
-	if a.Overlays.EnvCard.ActiveCWD == cwd {
-		a.Overlays.EnvCard.GitWork.InlineSuccess = label
-		a.Overlays.EnvCard.GitWork.SuccessUntil = time.Time{}
-		a.Signals.Notify(kit.DomainOverlays)
+func (a *view) setEnvGitInlineSuccessFor(win *state.WindowScope, cwd, label string) {
+	if win == nil {
+		win = a.mainWin
+	}
+	if win.EnvCard.ActiveCWD == cwd {
+		win.EnvCard.GitWork.InlineSuccess = label
+		win.EnvCard.GitWork.SuccessUntil = time.Time{}
+		win.NotifyEnvCardChanged()
+		a.signals.Notify(kit.DomainOverlays)
 	}
 }
 
 func (a *view) runEnvGitQuickAction(cwd string, action envview.GitActionKind) {
 	cwd = strings.TrimSpace(cwd)
-	if cwd == "" || a.Overlays.EnvCard.GitWork.Busy() {
+	win := a.currentWindow()
+	if cwd == "" || win.EnvCard.GitWork.Busy() {
 		return
 	}
-	a.Overlays.EnvCard.GitWork.InlineSuccess = ""
-	a.Overlays.EnvCard.GitWork.SuccessUntil = time.Time{}
+	win.EnvCard.GitWork.InlineSuccess = ""
+	win.EnvCard.GitWork.SuccessUntil = time.Time{}
 	if action == envview.GitActionCommit || action == envview.GitActionCommitPush {
-		a.runEnvGitCommitFlow(cwd, action == envview.GitActionCommitPush)
+		a.runEnvGitCommitFlow(win, cwd, action == envview.GitActionCommitPush)
 		return
 	}
 	progress, doneLabel, opLabel := locales.EnvGitPushing(), locales.EnvGitPushed(), locales.GitPush()
@@ -381,9 +386,10 @@ func (a *view) runEnvGitQuickAction(cwd string, action envview.GitActionKind) {
 	case envview.GitActionPublish:
 		progress, doneLabel, opLabel = locales.EnvGitPublishing(), locales.EnvGitPublished(), locales.GitPublishBranch()
 	}
-	a.Overlays.EnvCard.GitWork.ProgressLabel = progress
-	a.Signals.Notify(kit.DomainOverlays)
-	update := a.RT.Dispatch
+	win.EnvCard.GitWork.ProgressLabel = progress
+	win.NotifyEnvCardChanged()
+	a.signals.Notify(kit.DomainOverlays)
+	update := a.rt.Dispatch
 	go func() {
 		ctx := context.Background()
 		st, err := gitutil.Inspect(ctx, cwd)
@@ -394,15 +400,16 @@ func (a *view) runEnvGitQuickAction(cwd string, action envview.GitActionKind) {
 			err = op(ctx, st.Root)
 		}
 		update(func() {
-			a.Overlays.EnvCard.GitWork.ProgressLabel = ""
+			win.EnvCard.GitWork.ProgressLabel = ""
 			if err != nil {
-				a.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
+				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
 				a.syncAfterEnvOrPanelGitMutation(cwd)
-				a.Signals.Notify(kit.DomainOverlays)
+				win.NotifyEnvCardChanged()
+				a.signals.Notify(kit.DomainOverlays)
 				return
 			}
 			a.syncAfterEnvOrPanelGitMutation(cwd)
-			a.setEnvGitInlineSuccess(cwd, doneLabel)
+			a.setEnvGitInlineSuccessFor(win, cwd, doneLabel)
 		})
 	}()
 }

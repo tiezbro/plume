@@ -32,13 +32,15 @@ const (
 
 // openSkinStudio 打开「换肤工坊」居中模态弹窗，并收起设置页、命令面板与瞬态弹层。
 func (a *view) openSkinStudio() {
-	a.CloseTransientPopovers()
-	a.ClosePanelAddMenu()
-	a.SkinStudio.DismissQuickPopover()
-	a.Overlays.CmdK.Open = false
-	a.CloseSettings()
-	a.SkinStudio.DialogOpen = true
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+	win := a.mainWin
+	win.CloseTransientPopovers()
+	a.closePanelAddMenu()
+	a.skinStudio.DismissQuickPopover()
+	win.CmdK.Open = false
+	win.SyncCmdKSignals()
+	a.closeSettings()
+	a.skinStudio.DialogOpen = true
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 }
 
 // SkinStudioGridCols 按 Electron CSS `repeat(auto-fill, minmax(min(100%, 120px), 1fr))` 与 12px 间距推导列数。
@@ -89,10 +91,10 @@ func (a *view) buildSkinStudioOverlay() {
 	pal := theme.Reader()
 	reducedOfPal := theme.ReducedOf(pal)
 	winSize := c.Size()
-	reducedFn := func() bool { return a.ReduceMotion() || reducedOfPal() }
+	reducedFn := func() bool { return a.reduceMotion() || reducedOfPal() }
 	openReader := func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.SkinStudio.DialogOpen
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return a.skinStudio.DialogOpen
 	}
 	track := &a.host.dialogTrack
 	dialog := overlay.BindDialogHost(track, openReader, reducedFn)
@@ -107,9 +109,9 @@ func (a *view) buildSkinStudioOverlay() {
 		}
 		if open {
 			sz := winSize.Peek()
-			if sz.Width > 0 && sz.Width < kit.CompactWindowWidth && a.SidebarOpen {
-				a.SidebarOpen = false
-				a.Signals.Notify(kit.DomainLayout)
+			if sz.Width > 0 && sz.Width < kit.CompactWindowWidth && a.sidebarOpen != nil && *a.sidebarOpen {
+				*a.sidebarOpen = false
+				a.signals.Notify(kit.DomainLayout)
 			}
 		}
 	})
@@ -120,7 +122,7 @@ func (a *view) buildSkinStudioOverlay() {
 			return
 		}
 		if !isMounted {
-			a.SkinStudio.SuppressBackdropPress = false
+			a.skinStudio.SuppressBackdropPress = false
 		}
 	})
 
@@ -130,16 +132,16 @@ func (a *view) buildSkinStudioOverlay() {
 			BackdropKey: "skin-studio-backdrop", HostKey: "skin-studio-host",
 			OnBackdropPress: func(down bool) {
 				if !down {
-					a.SkinStudio.SuppressBackdropPress = false
+					a.skinStudio.SuppressBackdropPress = false
 					return
 				}
-				if !a.SkinStudio.DialogOpen || a.hasSkinStudioChildDialog() {
-					a.SkinStudio.SuppressBackdropPress = true
+				if !a.skinStudio.DialogOpen || a.hasSkinStudioChildDialog() {
+					a.skinStudio.SuppressBackdropPress = true
 					return
 				}
-				if !a.SkinStudio.SuppressBackdropPress {
-					a.SkinStudio.DialogOpen = false
-					a.Signals.Notify(kit.DomainOverlays)
+				if !a.skinStudio.SuppressBackdropPress {
+					a.skinStudio.DialogOpen = false
+					a.signals.Notify(kit.DomainOverlays)
 				}
 			},
 		}, func() {
@@ -175,9 +177,9 @@ func (a *view) buildSkinStudioOverlay() {
 			// backdrop 覆盖整屏拦截卡片外点击；不用 card.OnPressOutside，避免点击浮在更上层的 Toast 时误关弹窗。
 			ui.Show(openReader, func() {
 				card.OverlayShortcut(0, ui.KeyEscape, func() {
-					if a.SkinStudio.DialogOpen && !a.hasSkinStudioChildDialog() {
-						a.SkinStudio.DialogOpen = false
-						a.Signals.Notify(kit.DomainOverlays)
+					if a.skinStudio.DialogOpen && !a.hasSkinStudioChildDialog() {
+						a.skinStudio.DialogOpen = false
+						a.signals.Notify(kit.DomainOverlays)
 					}
 				})
 			})
@@ -208,11 +210,11 @@ func (a *view) buildSkinStudioOverlay() {
 						IconSize: 15,
 						Tone:     action.IconToneMuted,
 						OnClick: func() {
-							if !a.SkinStudio.DialogOpen {
+							if !a.skinStudio.DialogOpen {
 								return
 							}
-							a.SkinStudio.DialogOpen = false
-							a.Signals.Notify(kit.DomainOverlays)
+							a.skinStudio.DialogOpen = false
+							a.signals.Notify(kit.DomainOverlays)
 						},
 					})
 				})
@@ -234,7 +236,7 @@ func (a *view) buildSkinStudioBody(winSize ui.Reader[ui.Size]) {
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
 
 	var scrollSize ui.Reader[ui.Size]
-	layout.NativeScroll("skin-studio-scroll", kit.EnsureScroll(&a.SkinStudio.Scroll), layout.NativeScrollOptions{
+	layout.NativeScroll("skin-studio-scroll", kit.EnsureScroll(&a.skinStudio.Scroll), layout.NativeScrollOptions{
 		TopInset: 6, BottomInset: func() float32 { return 6 },
 		OnScrollElement: func(sc ui.Element) { scrollSize = sc.Size() },
 	}, func() {
@@ -251,25 +253,25 @@ func (a *view) buildSkinStudioBody(winSize ui.Reader[ui.Size]) {
 			return SkinStudioGridCols(w)
 		})
 		selMemo := ui.NewMemo(func() quickSelectionSnap {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainTheme)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainTheme)
 			activeSkin, hasActive := a.activeStudioSkin()
 			return quickSelectionSnap{
-				ready: a.SkinStudio.LoadErr == nil, hasActive: hasActive,
-				activeSkinID: activeSkin.ID, prefTheme: a.Prefs.Theme,
+				ready: a.skinStudio.LoadErr == nil, hasActive: hasActive,
+				activeSkinID: activeSkin.ID, prefTheme: a.prefs.Theme,
 			}
 		})
 		gridKeyMemo := ui.NewMemo(func() skinStudioGridKey {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainTheme)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainTheme)
 			var sb strings.Builder
-			for _, sk := range a.SkinStudio.View.Skins {
+			for _, sk := range a.skinStudio.View.Skins {
 				sb.WriteString(sk.ID)
 				sb.WriteByte('|')
 				sb.WriteString(sk.Name)
 				sb.WriteByte('\n')
 			}
-			return skinStudioGridKey{cols: colsMemo.Get(), ready: a.SkinStudio.LoadErr == nil, skinSig: sb.String()}
+			return skinStudioGridKey{cols: colsMemo.Get(), ready: a.skinStudio.LoadErr == nil, skinSig: sb.String()}
 		})
 
 		ui.Column().Key("skin-studio-content").Style(
@@ -280,17 +282,17 @@ func (a *view) buildSkinStudioBody(winSize ui.Reader[ui.Size]) {
 				a.buildSkinStudioHead(msgsFn, selMemo)
 				a.buildSkinStudioSystemThemeRow(msgsFn, selMemo)
 				ui.Show(func() bool {
-					_ = a.Signals.Watch(kit.DomainOverlays)
-					_ = a.Signals.Watch(kit.DomainTheme)
-					return a.SkinStudio.LoadErr != nil
+					_ = a.signals.Watch(kit.DomainOverlays)
+					_ = a.signals.Watch(kit.DomainTheme)
+					return a.skinStudio.LoadErr != nil
 				}, func() { a.buildSkinStudioProblemBanner(msgsFn) })
 				ui.Show(func() bool {
-					_ = a.Signals.Watch(kit.DomainOverlays)
-					return a.SkinStudio.ActionErr != nil && !a.hasSkinStudioChildDialog()
+					_ = a.signals.Watch(kit.DomainOverlays)
+					return a.skinStudio.ActionErr != nil && !a.hasSkinStudioChildDialog()
 				}, func() {
 					ui.Text(func() string {
-						_ = a.Signals.Watch(kit.DomainOverlays)
-						return skinStudioErrorText(msgsFn(), a.SkinStudio.ActionErr)
+						_ = a.signals.Watch(kit.DomainOverlays)
+						return skinStudioErrorText(msgsFn(), a.skinStudio.ActionErr)
 					}).Style(s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Danger })))
 				})
 				ui.DynamicOn(gridKeyMemo.Get, func(gk skinStudioGridKey) {
@@ -335,11 +337,11 @@ func (a *view) buildSkinStudioHead(msgsFn func() locales.Messages, selMemo *ui.M
 				Tone:     action.IconToneAccent,
 				Disabled: func() bool { return !selMemo.Get().ready },
 				OnClick: func() {
-					a.SkinStudio.ActionErr = nil
-					a.SkinStudio.ImportSource = ""
-					a.SkinStudio.ImportDialogOpen = true
-					a.SkinStudio.ImportFocusPend = true
-					a.Signals.Notify(kit.DomainOverlays)
+					a.skinStudio.ActionErr = nil
+					a.skinStudio.ImportSource = ""
+					a.skinStudio.ImportDialogOpen = true
+					a.skinStudio.ImportFocusPend = true
+					a.signals.Notify(kit.DomainOverlays)
 				},
 			}).Style(cardRadius)
 			restTip := func() string { return msgsFn().SkinStudioRestore() }

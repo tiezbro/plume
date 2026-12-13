@@ -159,11 +159,13 @@ func (cp *ChildPane) Release(paneID string) {
 		entry.claimedSID = ""
 	}
 	if appRef != nil {
+		var p *pane.ChatPane
 		if entry != nil {
-			unregisterVisibleChildPane(appRef, entry.pane)
+			p = entry.pane
+			unregisterVisibleChildPane(appRef, p)
 		}
-		if appRef.Overlays.Popovers.AnchorPaneID == id {
-			appRef.ClearAnchorPane()
+		if win := appRef.WindowForPane(p); win != nil {
+			win.DisposePane(id)
 		}
 	}
 	if release != nil {
@@ -176,14 +178,18 @@ func (cp *ChildPane) ReleaseAll() {
 	if cp == nil {
 		return
 	}
+	type paneDisposeTarget struct {
+		win *state.WindowScope
+		id  string
+	}
 	var releases []func()
-	var anchorClears []*state.App
+	var disposeTargets []paneDisposeTarget
 	for id, entry := range cp.panes {
 		if entry != nil {
 			if entry.app != nil {
 				unregisterVisibleChildPane(entry.app, entry.pane)
-				if entry.app.Overlays.Popovers.AnchorPaneID == id {
-					anchorClears = append(anchorClears, entry.app)
+				if win := entry.app.WindowForPane(entry.pane); win != nil {
+					disposeTargets = append(disposeTargets, paneDisposeTarget{win: win, id: id})
 				}
 			}
 			if entry.claimRelease != nil {
@@ -194,8 +200,8 @@ func (cp *ChildPane) ReleaseAll() {
 		}
 		delete(cp.panes, id)
 	}
-	for _, a := range anchorClears {
-		a.ClearAnchorPane()
+	for _, tgt := range disposeTargets {
+		tgt.win.DisposePane(tgt.id)
 	}
 	for _, fn := range releases {
 		fn()

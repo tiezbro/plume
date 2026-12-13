@@ -36,26 +36,29 @@ func cancelTimer(fn *func()) {
 }
 
 func (a *view) buildImageLightbox() {
-	a.buildImageLightboxFor(func(lb *state.ImageLightboxState) bool {
+	a.buildImageLightboxFor(a.mainWindow(), func(lb *state.ImageLightboxState) bool {
 		return lb != nil && len(lb.Images) > 0
 	})
 }
 
-func (a *view) buildImageLightboxFor(match func(*state.ImageLightboxState) bool) {
+func (a *view) buildImageLightboxFor(win *state.WindowScope, match func(*state.ImageLightboxState) bool) {
+	if win == nil {
+		win = a.mainWindow()
+	}
 	c := ui.Current()
 	r := theme.Reader()
 	reducedOf := theme.ReducedOf(r)
 
 	var localMotion lightboxMotionState
 	st := &localMotion
-	if a.host != nil && WindowOverlayPaneID(a.App) == "" {
+	if a.host != nil && !win.Popout {
 		st = &a.host.lightboxMotion
 	}
-	isReduced := func() bool { return ui.Untrack(reducedOf) || a.ReduceMotion() }
-	watchReduced := func() bool { return reducedOf() || a.WatchReduceMotion() }
+	isReduced := func() bool { return ui.Untrack(reducedOf) || a.reduceMotion() }
+	watchReduced := func() bool { return reducedOf() || a.watchReduceMotion() }
 	readLB := func() *state.ImageLightboxState {
-		a.Signals.Watch(kit.DomainOverlays)
-		if lb := a.Overlays.Lightbox.Active; match(lb) {
+		a.signals.Watch(kit.DomainOverlays)
+		if lb := win.Lightbox.Active; match(lb) {
 			return lb
 		}
 		return nil
@@ -139,7 +142,7 @@ func (a *view) buildImageLightboxFor(match func(*state.ImageLightboxState) bool)
 		OffsetX: ctrl.offXSig.Get,
 		OffsetY: ctrl.offYSig.Get,
 		RenderRevision: func() [2]uint64 {
-			return [2]uint64{a.Signals.Watch(kit.DomainOverlays), a.Composer.MediaBitmaps.EnsureVersion().Get()}
+			return [2]uint64{a.signals.Watch(kit.DomainOverlays), a.composer.MediaBitmaps.EnsureVersion().Get()}
 		},
 		ResolveSource: func(idx int) (ui.ImageSource, bool, string) {
 			cur := ctrl.imageAt(idx)
@@ -164,7 +167,7 @@ func (a *view) buildImageLightboxFor(match func(*state.ImageLightboxState) bool)
 				ctrl.fitScaleSig.Set(fit)
 			}
 		},
-		OnRequestClose:   a.CloseImageLightbox,
+		OnRequestClose:   win.CloseImageLightbox,
 		OnSetScale:       ctrl.setScale,
 		OnPanDelta:       ctrl.panBy,
 		OnResetTransform: ctrl.resetTransform,

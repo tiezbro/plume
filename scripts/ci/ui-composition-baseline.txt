@@ -113,9 +113,6 @@ U1 internal/app/shell/builtin/ops/image/gallery_panel.go 1
 U1 internal/app/shell/builtin/ops/ssh/host_form_modal.go 1
 U1 internal/app/shell/builtin/ops/ssh/left_hosts.go 1
 U1 internal/app/shell/builtin/ops/ssh/term_theme.go 2
-U1 internal/app/shell/builtin/ops/usage/heatmap_view.go 1
-U1 internal/app/shell/builtin/ops/usage/stacked_chart.go 1
-U1 internal/app/shell/builtin/ops/usage/toolbar.go 2
 U1 internal/app/shell/builtin/scheduled/card_time.go 1
 U1 internal/app/shell/builtin/scheduled/page.go 1
 U1 internal/app/shell/builtin/vcs/pullrequests/contributors.go 1

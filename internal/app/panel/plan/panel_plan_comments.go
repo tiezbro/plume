@@ -230,11 +230,11 @@ func (a *view) buildPlanReviewCommentBar(
 	})
 }
 
-func pendingPlanForSession(a *state.App, sessionID string) *state.PendingApproval {
-	if a == nil {
+func pendingPlanForSession(ar *state.AgentRuntimeState, sessionID string) *state.PendingApproval {
+	if ar == nil {
 		return nil
 	}
-	for _, pa := range a.Overlays.Approvals {
+	for _, pa := range ar.Approvals {
 		if pa != nil && pa.Kind == statewf.RequestKindPlan && pa.PlanPayload != nil {
 			if sessionID == "" || pa.Req.SessionID == "" || pa.Req.SessionID == sessionID {
 				return pa
@@ -244,7 +244,7 @@ func pendingPlanForSession(a *state.App, sessionID string) *state.PendingApprova
 	return nil
 }
 
-func collectApprovedPlansCached(a *state.App, view *state.SessionView) []statewf.ApprovedPlanEntry {
+func collectApprovedPlansCached(ar *state.AgentRuntimeState, view *state.SessionView) []statewf.ApprovedPlanEntry {
 	if view == nil {
 		return nil
 	}
@@ -262,15 +262,15 @@ func collectApprovedPlansCached(a *state.App, view *state.SessionView) []statewf
 	}
 	sig := sigBuf.String()
 	sid := view.UiKey()
-	if a != nil {
-		a.AgentRuntime.Workflow.EnsureInit()
-		if cached, ok := a.AgentRuntime.Workflow.ApprovedPlansCache[sid]; ok && cached.Signature == sig {
+	if ar != nil {
+		ar.Workflow.EnsureInit()
+		if cached, ok := ar.Workflow.ApprovedPlansCache[sid]; ok && cached.Signature == sig {
 			return cached.Items
 		}
 	}
 	out := collectApprovedPlans(view)
-	if a != nil {
-		a.AgentRuntime.Workflow.ApprovedPlansCache[sid] = statewf.ApprovedPlansCacheEntry{
+	if ar != nil {
+		ar.Workflow.ApprovedPlansCache[sid] = statewf.ApprovedPlansCacheEntry{
 			Signature: sig,
 			Items:     out,
 		}

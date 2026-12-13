@@ -109,8 +109,10 @@ func (p *Plugin) BuildWorktreeComposerBar(sessionID string) {
 }
 
 func (p *Plugin) composerSlotKey(sid string) string {
-	if p.app != nil && p.app.Overlays.RenderPane != nil && strings.TrimSpace(p.app.Overlays.RenderPane.ID) != "" {
-		return p.app.Overlays.RenderPane.ID + ":" + sid
+	if p.app != nil {
+		if rp := p.app.CurrentWindow().RenderPane; rp != nil && strings.TrimSpace(rp.ID) != "" {
+			return rp.ID + ":" + sid
+		}
 	}
 	return sid
 }

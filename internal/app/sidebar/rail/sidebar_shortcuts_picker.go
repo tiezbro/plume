@@ -22,9 +22,9 @@ func (a *view) buildSidebarShortcutsPicker() {
 	a.buildShortcutListMorePopover()
 	a.buildSidebarShortcutContextMenu()
 
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	overlay.PopoverHost(func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return st.TopNavPickerOpen || st.PickerOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		anchor := st.TopAnchorHandle
@@ -66,12 +66,12 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 
 	spec.Body = func(_ ui.Element) {
 		ui.DynamicOn(func() string {
-			_ = a.Signals.Watch(kit.DomainSidebar)
-			_ = a.Signals.Watch(kit.DomainPlugins)
+			_ = a.signals.Watch(kit.DomainSidebar)
+			_ = a.signals.Watch(kit.DomainPlugins)
 			catalog := a.buildShortcutCatalog(locales.In(c.Locale()))
 			topNavPinned, listPinned := a.resolveDualNavPinned(catalog)
 			var b strings.Builder
-			fmt.Fprintf(&b, "%s:%v:%v|", c.Locale(), a.Prefs.HasCustomSidebarTopNav(), a.Prefs.HasCustomSidebarShortcuts())
+			fmt.Fprintf(&b, "%s:%v:%v|", c.Locale(), a.prefs.HasCustomSidebarTopNav(), a.prefs.HasCustomSidebarShortcuts())
 			for _, it := range topNavPinned {
 				b.WriteString(it.ID + ",")
 			}
@@ -114,11 +114,11 @@ func (a *view) buildUnifiedNavCustomizerPopover(anchor ui.Element, fallback ui.P
 				).Children(func() {
 					ui.Text(m.SidebarNavCustomize()).Style(s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightMedium), s.TextColor(inkMuted), s.SingleLine(true))
 					ui.Spacer()
-					if a.Prefs.HasCustomSidebarTopNav() || a.Prefs.HasCustomSidebarShortcuts() {
+					if a.prefs.HasCustomSidebarTopNav() || a.prefs.HasCustomSidebarShortcuts() {
 						a.buildNavPillAction(r, "nav-cust-reset", m.SidebarNavReset(), m.SidebarNavReset(), false, func() {
-							a.Prefs.ResetAllSidebarNav()
-							a.SavePreferences()
-							a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+							a.prefs.ResetAllSidebarNav()
+							a.savePreferences()
+							a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 						})
 					}
 				})
@@ -200,12 +200,12 @@ func (a *view) buildNavPinnedRow(
 		if idx > minIdx {
 			a.buildNavRowMiniIcon(r, rowKey+"-up", icons.ChevronUp, m.SidebarNavMoveUp(it.Title), false, func() {
 				if isTop {
-					a.Prefs.MoveSidebarTopNav(ids, idx, idx-1)
+					a.prefs.MoveSidebarTopNav(ids, idx, idx-1)
 				} else {
-					a.Prefs.MoveSidebarShortcut(ids, idx, idx-1)
+					a.prefs.MoveSidebarShortcut(ids, idx, idx-1)
 				}
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 			})
 		} else {
 			ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true))
@@ -213,12 +213,12 @@ func (a *view) buildNavPinnedRow(
 		if idx < total-1 {
 			a.buildNavRowMiniIcon(r, rowKey+"-down", icons.ChevronDown, m.SidebarNavMoveDown(it.Title), false, func() {
 				if isTop {
-					a.Prefs.MoveSidebarTopNav(ids, idx, idx+1)
+					a.prefs.MoveSidebarTopNav(ids, idx, idx+1)
 				} else {
-					a.Prefs.MoveSidebarShortcut(ids, idx, idx+1)
+					a.prefs.MoveSidebarShortcut(ids, idx, idx+1)
 				}
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 			})
 		} else {
 			ui.Box().Style(s.Width(20), s.Height(20), s.NoShrink(true))
@@ -321,8 +321,8 @@ func (a *view) buildSidebarShortcutContextMenu() {
 	c := ui.Current()
 	var lastMenu *state.SidebarShortcutMenuState
 	overlay.PopoverHostKeyed(func() string {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		menu := a.SessionList.Shortcuts.ContextMenu
+		_ = a.signals.Watch(kit.DomainOverlays)
+		menu := a.sessionList.Shortcuts.ContextMenu
 		if menu == nil {
 			return ""
 		}
@@ -334,8 +334,8 @@ func (a *view) buildSidebarShortcutContextMenu() {
 			return
 		}
 		closeMenu := func() {
-			a.SessionList.Shortcuts.ContextMenu = nil
-			a.Signals.Notify(kit.DomainOverlays)
+			a.sessionList.Shortcuts.ContextMenu = nil
+			a.signals.Notify(kit.DomainOverlays)
 		}
 		isTopSlot := menu.Slot == state.SidebarNavSlotTopBar
 		m := locales.In(activeKey[strings.LastIndex(activeKey, "@")+1:])

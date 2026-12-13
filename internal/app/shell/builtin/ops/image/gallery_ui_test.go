@@ -273,8 +273,8 @@ func TestGalleryDetailOverlayKeyboardNavigationAndSessionDelete(t *testing.T) {
 		t.Fatalf("click stage zoom: %v", err)
 	}
 	tester.Frame()
-	if app.Overlays.Lightbox.Active == nil || len(app.Overlays.Lightbox.Active.Images) != 1 || app.Overlays.Lightbox.Active.Images[0].OnAttach == nil {
-		t.Fatalf("expected lightbox opened with OnAttach callback, got %+v", app.Overlays.Lightbox.Active)
+	if app.MainWindow().Lightbox.Active == nil || len(app.MainWindow().Lightbox.Active.Images) != 1 || app.MainWindow().Lightbox.Active.Images[0].OnAttach == nil {
+		t.Fatalf("expected lightbox opened with OnAttach callback, got %+v", app.MainWindow().Lightbox.Active)
 	}
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
@@ -478,8 +478,8 @@ func TestGalleryEditBarAnnotateSendDraftProtectionAwaitEditAndStop(t *testing.T)
 		DataDir:  dir,
 		Sessions: []session.Summary{{ID: "s1", Title: "海报迭代"}},
 		Views:    map[string]*state.SessionView{"s1": view},
-		Overlays: state.OverlayUIState{ActivePluginRailPage: galleryRailPageID},
 	}
+	app.MainWindow().ActivePluginRailPage = galleryRailPageID
 	plg := newGalleryTestPlugin(t, app, &Host{
 		MediaThumbBitmapState: func(string, int) (*ui.Bitmap, bool) { return origBmp, false },
 		MediaBitmapState:      func(string) (*ui.Bitmap, bool) { return origBmp, false },
@@ -547,9 +547,9 @@ func TestGalleryEditBarAnnotateSendDraftProtectionAwaitEditAndStop(t *testing.T)
 	tester.Key(0, ui.KeyEnter)
 	tester.Frame()
 
-	if sentText != "把标题改亮一点" || len(sentAtts) != 1 || openedSID != "s1" || app.Overlays.ActivePluginRailPage != "" {
+	if sentText != "把标题改亮一点" || len(sentAtts) != 1 || openedSID != "s1" || app.MainWindow().ActivePluginRailPage != "" {
 		t.Fatalf("unexpected direct edit send: text=%q atts=%+v sid=%q page=%q",
-			sentText, sentAtts, openedSID, app.Overlays.ActivePluginRailPage)
+			sentText, sentAtts, openedSID, app.MainWindow().ActivePluginRailPage)
 	}
 	markedMedia := sentAtts[0].MediaPath
 	if markedMedia == "" || markedMedia == "orig.png" {
@@ -560,7 +560,7 @@ func TestGalleryEditBarAnnotateSendDraftProtectionAwaitEditAndStop(t *testing.T)
 	}
 
 	// 新改图产出（引用 marked 副本）落库后，下次渲染画廊自动切到新图。
-	app.Overlays.ActivePluginRailPage = galleryRailPageID
+	app.MainWindow().ActivePluginRailPage = galleryRailPageID
 	if err := plg.Store().Add(domain.Record{
 		ID: "r2", SessionID: "s1", AskText: "把标题改亮一点", Prompt: "brighter title poster",
 		ModelName: "GPT Image 1", SourceMedia: []string{markedMedia}, MediaPath: "edited.png",

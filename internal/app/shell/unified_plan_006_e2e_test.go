@@ -270,7 +270,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 		t.Fatalf("进入 PhaseRunning 后应展示计划卡片，texts=%q", h.tester.Texts())
 	}
 	// 宽屏下（stageW >= 1000）执行态计划卡落位至右上角独立栏，窄屏则留在输入框正上方。
-	if h.app.Overlays.EnvCard.RightPlanDocked {
+	if h.app.MainWindow().EnvCard.RightPlanDocked {
 		if headRunning.X <= headDraft.X+100 {
 			t.Fatalf("宽屏执行态计划卡应停靠在右上角独立栏：draft=%+v running=%+v", headDraft, headRunning)
 		}
@@ -283,7 +283,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 	if h.app.Panels.PanelOpen {
 		t.Fatal("批准进入 PhaseRunning 后绝不应自动弹出右侧计划侧边栏")
 	}
-	wideDockedBeforeDone := h.app.Overlays.EnvCard.RightPlanDocked
+	wideDockedBeforeDone := h.app.MainWindow().EnvCard.RightPlanDocked
 	baseDockHBeforeDone := cp.EnsureComposerDockH().Peek()
 
 	// 4. 推进全部步骤完成进入 PhaseDone：计划卡片平滑退场消失、绝不渲染总报告/验证结论/查看完整报告，dockH 精准归回纯输入框高度！
@@ -316,7 +316,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 	if h.app.Panels.PanelOpen {
 		t.Fatal("PhaseDone 后绝不应自动打开右侧计划面板")
 	}
-	if h.app.Overlays.EnvCard.RightPlanDocked {
+	if h.app.MainWindow().EnvCard.RightPlanDocked {
 		t.Fatal("PhaseDone 退场后右侧独立栏 RightPlanDocked 应归为 false")
 	}
 	if !wideDockedBeforeDone {
@@ -412,7 +412,7 @@ func TestAutoModeTodoWriteSkipsDraftAndDefaultsCollapsed006And018(t *testing.T) 
 	}
 
 	// 普通 bash 审批卡依然可以正常弹出在输入框上方且不破坏对话流计划卡。
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req:       agent.ApprovalRequest{ID: "bash-auto-1", SessionID: sess.ID, ToolName: "bash", Title: "允许执行 go test"},
 		RespCh:    make(chan agent.ApprovalDecision, 1),
 		ExpiresAt: time.Now().Add(5 * time.Minute),
@@ -497,7 +497,7 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 
 	// 3. 验证 OnKeepPlanning 与 OnApprovePlan 完整送达等待中的 submit_plan。
 	keepCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindPlan, PlanPayload: payload,
 		Req:         agent.ApprovalRequest{ID: reqID, SessionID: sess.ID, ToolName: "submit_plan"},
 		HumanRespCh: keepCh,
@@ -521,7 +521,7 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 	reqID2 := "plan-dual-2"
 	h.app.AgentRuntime.Workflow.Plans.LoadDraftFromPayload(sess.ID, reqID2, "Claude", "anthropic", payload)
 	approveCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindPlan, PlanPayload: payload,
 		Req:         agent.ApprovalRequest{ID: reqID2, SessionID: sess.ID, ToolName: "submit_plan"},
 		HumanRespCh: approveCh,

@@ -106,10 +106,10 @@ func TestSkinStudioBackdropCardAndLayerRender(t *testing.T) {
 	if _, err := app.SkinStudio.Store.Save(skin, true); err != nil {
 		t.Fatalf("save skin: %v", err)
 	}
-	(&view{App: app}).syncSkinStudioSnapshot()
+	newView(app, nil).syncSkinStudioSnapshot()
 	app.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
-	skinKey, skinBG := (&view{App: app}).activeSkinBackground()
-	eff, ok := background.ResolveEffective(dir, skinKey, skinBG, (&view{App: app}).resolveGlobalBackgroundConfig(), background.ScopeNewChat)
+	skinKey, skinBG := newView(app, nil).activeSkinBackground()
+	eff, ok := background.ResolveEffective(dir, skinKey, skinBG, newView(app, nil).resolveGlobalBackgroundConfig(), background.ScopeNewChat)
 	if !ok || !eff.FromSkin || eff.Effect != background.EffectScanlines {
 		t.Fatalf("expected skin bg priority, got ok=%v eff=%+v", ok, eff)
 	}
@@ -227,7 +227,7 @@ func TestBackdropGenGuardAndApplyNilClearsCache(t *testing.T) {
 		FilePath: filepath.Join(background.Dir(dir), savedFile),
 		Effect:   background.EffectDither,
 	}
-	v := &view{App: asyncApp, host: asyncHost}
+	v := newView(asyncApp, asyncHost)
 	v.loadBackdropResource(asyncRT, eff, backdrop.Effect(eff.Effect))
 	// 立刻清空缓存，递增世代号
 	ClearBackdropCache(asyncHost)

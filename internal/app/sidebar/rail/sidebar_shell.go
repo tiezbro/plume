@@ -24,7 +24,7 @@ import (
 )
 
 func (a *view) sidebarTreeStructuralSig(groups *state.SidebarGroupsCache, tick uint64) uint64 {
-	return sidebarsess.SidebarTreeStructuralSig(a.App, groups, tick)
+	return a.treeStructuralSig(groups, tick)
 }
 
 func (a *view) buildSidebarFooter(keyPrefix string) {
@@ -55,10 +55,10 @@ func (a *view) buildSidebarInner(keyPrefix string, scroll *ui.ScrollState, stick
 func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string, scroll *ui.ScrollState, _ s.Color, _ ui.Reader[bool]) {
 	c := ui.Current()
 	r := theme.Reader()
-	reducedFn := func() bool { return a.ReduceMotion() || r.Get().Reduced }
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	a.buildSidebarChatTopSubZone(keyPrefix)
-	sticky := anim.NewTwoLevelStickyController(scroll, func() uint64 { return a.Signals.Watch(kit.DomainSidebar) })
+	sticky := anim.NewTwoLevelStickyController(scroll, func() uint64 { return a.signals.Watch(kit.DomainSidebar) })
 	timeTickSig := ui.NewSignal[uint64](0)
 	var cancelTick, armTick func()
 	armTick = func() {
@@ -97,11 +97,11 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 		}, func() {
 			// 用结构签名保活子树：拖拽期间不销毁正在按住的节点，避免指针捕获中断。
 			ui.DynamicOn(func() uint64 {
-				_ = a.Signals.Watch(kit.DomainSidebar)
-				return kit.FnvMixString(a.sidebarTreeStructuralSig(sidebarsess.SidebarGroups(a.App, a.host.Sessions), timeTickSig.Get()), c.Locale())
+				_ = a.signals.Watch(kit.DomainSidebar)
+				return kit.FnvMixString(a.sidebarTreeStructuralSig(a.sidebarGroups(), timeTickSig.Get()), c.Locale())
 			}, func(_ uint64) {
 				sticky.ResetEntries()
-				groups := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
+				groups := a.sidebarGroups()
 				pinned, byProject, loose := groups.Pinned, groups.ByProject, groups.Loose
 				now := kit.WallNow(c)
 				firstSection := true
@@ -113,8 +113,8 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 				}
 				sectionOpen := func(secKey string) func() bool {
 					return func() bool {
-						_ = a.Signals.Watch(kit.DomainSidebar)
-						return !sidebarsess.IsSectionCollapsed(a.App, secKey)
+						_ = a.signals.Watch(kit.DomainSidebar)
+						return !a.isSectionCollapsed(secKey)
 					}
 				}
 				projSticky := projects.ProjectStickyHooks{
@@ -124,7 +124,7 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 					IsCaptured: sticky.IsL2Captured,
 				}
 				sectionOpenUntracked := func(secKey string) func() bool {
-					return func() bool { return !sidebarsess.IsSectionCollapsed(a.App, secKey) }
+					return func() bool { return !a.isSectionCollapsed(secKey) }
 				}
 
 				listCol := ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10))
@@ -141,10 +141,10 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 								func() bool { return sticky.IsL1Captured(state.SectionKeyPinned) },
 								open,
 								func() ([]session.Summary, int) {
-									g := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
+									g := a.sidebarGroups()
 									return g.Pinned, len(g.Pinned)
 								},
-								func() { sidebarsess.ToggleSectionCollapsed(a.App, state.SectionKeyPinned) },
+								func() { a.toggleSectionCollapsed(state.SectionKeyPinned) },
 								nil,
 								nil,
 								nil,
@@ -166,20 +166,20 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 							func() bool { return sticky.IsL1Captured(state.SectionKeyProjects) },
 							open,
 							func() ([]session.Summary, int) {
-								g := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
-								return g.AllProjectSessions, len(a.Projects)
+								g := a.sidebarGroups()
+								return g.AllProjectSessions, len(a.projects())
 							},
-							func() { sidebarsess.ToggleSectionCollapsed(a.App, state.SectionKeyProjects) },
+							func() { a.toggleSectionCollapsed(state.SectionKeyProjects) },
 							locales.SidebarNewProject,
-							func() { projects.OpenProjectCreateDialog(a.App) },
+							func() { a.openProjectCreateDialog() },
 							func() { a.buildProjectSortAction(keyPrefix) },
 						)
 						sticky.RegisterL1(state.SectionKeyProjects, projHead, projWrap, 28, sectionOpenUntracked(state.SectionKeyProjects))
 						anim.PlumeCollapseDynamic(keyPrefix+"col-projects", open, reducedFn, func() {
 							ui.Column().Style(s.Width(s.Fill)).Children(func() {
-								for idx, proj := range a.Projects {
-									projects.BuildSidebarProjectGroup(
-										a.App, a.host.Projects, keyPrefix, idx, proj,
+								for idx, proj := range a.projects() {
+									a.buildSidebarProjectGroup(
+										keyPrefix, idx, proj,
 										byProject[proj.ID], groups.ProjectTrees[proj.ID], groups.ProjectRootIDs[proj.ID],
 										now, projSticky,
 									)
@@ -199,10 +199,10 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 								func() bool { return sticky.IsL1Captured(state.SectionKeyRecent) },
 								open,
 								func() ([]session.Summary, int) {
-									g := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
+									g := a.sidebarGroups()
 									return g.Loose, len(g.Loose)
 								},
-								func() { sidebarsess.ToggleSectionCollapsed(a.App, state.SectionKeyRecent) },
+								func() { a.toggleSectionCollapsed(state.SectionKeyRecent) },
 								locales.SidebarNewLooseChat,
 								a.openLooseNewChat,
 								nil,
@@ -214,7 +214,7 @@ func (a *view) buildSidebarDefaultChatBody(m locales.Messages, keyPrefix string,
 						})
 					}
 
-					if len(pinned) == 0 && len(a.Projects) == 0 && len(loose) == 0 {
+					if len(pinned) == 0 && len(a.projects()) == 0 && len(loose) == 0 {
 						ui.Column().Key(keyPrefix+"sidebar-empty").Style(
 							s.Width(s.Fill), s.Padding(24, 8), s.Align(s.Center), s.Justify(s.Center),
 						).Children(func() {
@@ -237,21 +237,22 @@ func (a *view) buildSidebarDrawer(topInset float32) {
 	r := theme.Reader()
 	winSize := c.Size()
 	ui.Show(func() bool {
-		_ = a.Signals.Watch(kit.DomainLayout)
-		_ = a.Signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainLayout)
+		_ = a.signals.Watch(kit.DomainSidebar)
 		winW := winSize.Get().Width
-		return a.SidebarOpen && winW > 0 && winW < kit.CompactWindowWidth
+		return *a.sidebarOpen && winW > 0 && winW < kit.CompactWindowWidth
 	}, func() {
 		sz := winSize.Peek()
 		drawerW := min(kit.SidebarDefaultWidth, max(float32(220), sz.Width-kit.CardInset*2-36))
 		closeDrawer := func() {
-			if a.HasSessionOverlay() || a.Workspace.ProjectMenu != nil || a.SessionList.ProjectSortMenuOpen ||
-				a.SessionList.Shortcuts.HasOverlay() || a.HasProjectDialog() ||
+			if (a.sessionList.Menu != nil && a.mainWin.OwnsSharedConfirm(a.sessionList.Menu.WindowID)) ||
+				a.mainWin.HasSessionDialog() || a.workspace.ProjectMenu != nil || a.sessionList.ProjectSortMenuOpen ||
+				a.sessionList.Shortcuts.HasOverlay() || a.hasProjectDialog() ||
 				(a.host.HasModalBackdropOpen != nil && a.host.HasModalBackdropOpen()) {
 				return
 			}
-			a.SidebarOpen = false
-			a.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
+			*a.sidebarOpen = false
+			a.signals.Notify(kit.DomainLayout, kit.DomainSidebar)
 		}
 
 		ui.Overlay(func() {
@@ -280,7 +281,7 @@ func (a *view) buildSidebarDrawer(topInset float32) {
 			kit.ApplyDialogShadow(drawer)
 			drawer.OverlayShortcut(0, ui.KeyEscape, closeDrawer)
 			drawer.Children(func() {
-				a.buildSidebarInner("drawer-", kit.EnsureScroll(&a.SidebarDrawerScroll), r.Peek().SidebarSurface, nil, func() float32 { return drawerW })
+				a.buildSidebarInner("drawer-", kit.EnsureScroll(a.sidebarDrawerScroll), r.Peek().SidebarSurface, nil, func() float32 { return drawerW })
 			})
 		})
 	})
@@ -336,10 +337,10 @@ func (a *view) buildSidebarLive(live SidebarLiveLayout) {
 		})
 		body.Children(func() {
 			ui.Column().Key("sidebar-content").Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).IgnoreInput(func() bool {
-				_ = a.Signals.Watch(kit.DomainSidebar)
-				return !a.SidebarOpen
+				_ = a.signals.Watch(kit.DomainSidebar)
+				return !*a.sidebarOpen
 			}).Children(func() {
-				a.buildSidebarInner("", kit.EnsureScroll(&a.SidebarScroll), r.Peek().WindowBg, vibrancy, sidebarWMemo.Get)
+				a.buildSidebarInner("", kit.EnsureScroll(a.sidebarScroll), r.Peek().WindowBg, vibrancy, sidebarWMemo.Get)
 			})
 		})
 	})
@@ -370,7 +371,7 @@ func (a *view) sectionHeader(
 		return cur.InkFaint
 	}
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	reducedFn := func() bool { return a.ReduceMotion() || r.Get().Reduced }
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 	collapsible := onToggle != nil
 	showSelf := func() bool { return captured == nil || !captured() }
 	wrap.Children(func() {
@@ -403,14 +404,14 @@ func (a *view) sectionHeader(
 						}
 						summaryRow.Children(func() {
 							ui.DynamicOn(func() summaryKey {
-								_ = a.Signals.Watch(kit.DomainSidebar)
-								_ = a.Signals.Watch(kit.DomainOverlays)
+								_ = a.signals.Watch(kit.DomainSidebar)
+								_ = a.signals.Watch(kit.DomainOverlays)
 								list, cnt := summaryFn()
-								mark, active := sidebarsess.GroupActivityOf(a.App, a.host.Sessions, list)
+								mark, active := a.groupActivityOf(list)
 								return summaryKey{mark: mark, active: active, count: cnt}
 							}, func(_ summaryKey) {
 								list, cnt := summaryFn()
-								sidebarsess.BuildGroupActivity(a.App, a.host.Sessions, list, cnt, s.Color{})
+								a.buildGroupActivity(list, cnt, s.Color{})
 							})
 						})
 					})
@@ -427,8 +428,8 @@ func (a *view) sectionHeader(
 			}
 			if onAction != nil || extraActions != nil {
 				ui.Show(func() bool {
-					_ = a.Signals.Watch(kit.DomainOverlays)
-					return hoveredSig.Get() || (extraActions != nil && a.SessionList.ProjectSortMenuOpen)
+					_ = a.signals.Watch(kit.DomainOverlays)
+					return hoveredSig.Get() || (extraActions != nil && a.sessionList.ProjectSortMenuOpen)
 				}, func() {
 					theme.ApplyMotion(
 						ui.Row().Key(key+"-actions").Style(

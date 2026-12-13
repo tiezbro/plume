@@ -26,24 +26,24 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 	}
 	permissionLabels := []string{m.SettingsPermissionAsk(), m.SettingsPermissionAuto(), m.SettingsPermissionFull()}
 
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	a.buildProjectLayerCardsSection(m)
 	a.buildLanguageSection(m)
 
 	kit.SettingsSectionBlock(m.SettingsGeneralBehaviorGroup(), func() {
 		a.buildBoolSettingRow("set-autotitle", m.SettingsAutoTitleTitle(), m.SettingsAutoTitleDetail(),
 			ss.AutoTitle, func(on bool) {
-				a.Prefs.AutoTitle = state.BoolPtr(on)
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSettings)
+				a.prefs.AutoTitle = state.BoolPtr(on)
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSettings)
 			},
 		)
 		a.buildThinkingEffortRow(thinkingLabels, m)
 		a.buildBoolSettingRow("set-show-thinking", m.SettingsShowThinkingTitle(), m.SettingsShowThinkingDetail(),
 			ss.ShowThinking, func(on bool) {
-				a.Prefs.ShowThinking = on
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSettings)
+				a.prefs.ShowThinking = on
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSettings)
 			},
 		)
 		kit.SettingsRow(m.SettingsDefaultPermissionTitle(), m.SettingsDefaultPermissionDetail(), func() {
@@ -53,9 +53,9 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 		a.buildAlwaysAllowRow(m)
 		a.buildBoolSettingRow("set-collapse-archive", m.SettingsCollapseArchiveTitle(), m.SettingsCollapseArchiveDetail(),
 			ss.CollapseProjectOnArchive, func(on bool) {
-				a.Prefs.CollapseProjectOnArchive = on
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSettings)
+				a.prefs.CollapseProjectOnArchive = on
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSettings)
 			},
 		)
 		a.buildBoolSettingRow("set-split-view", m.SplitPluginName(), m.SplitPluginDesc(),
@@ -65,26 +65,26 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 					return
 				}
 				if !on {
-					a.CollapseSplitToActiveSinglePane()
+					a.collapseSplitToActiveSinglePane()
 				}
-				a.Prefs.SetSplitViewEnabled(on)
-				a.SavePreferences()
-				a.SyncSettingsSignals()
-				a.Signals.Notify(kit.DomainSettings, kit.DomainLayout, kit.DomainChat, kit.DomainSidebar)
+				a.prefs.SetSplitViewEnabled(on)
+				a.savePreferences()
+				a.syncSettingsSignals()
+				a.signals.Notify(kit.DomainSettings, kit.DomainLayout, kit.DomainChat, kit.DomainSidebar)
 			},
 		)
 		a.buildBoolSettingRow("set-native-ui", m.RichUiPluginName(), m.RichUiPluginDesc(),
 			ss.NativeUIEnabled, func(on bool) {
 				if !on {
-					a.ClearAllNativeUIDiagnostics()
+					a.clearAllNativeUIDiagnostics()
 				}
-				a.Prefs.SetNativeUIEnabled(on)
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSettings, kit.DomainChat)
+				a.prefs.SetNativeUIEnabled(on)
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSettings, kit.DomainChat)
 			},
 		)
-		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-			for _, gc := range a.RT.Ext.Plugins.GeneralSettingsContributors() {
+		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+			for _, gc := range a.rt.Ext.Plugins.GeneralSettingsContributors() {
 				gc.BuildGeneralSettingsRows(m)
 			}
 		}
@@ -97,28 +97,28 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 	kit.SettingsSectionBlock(m.SettingsGeneralDesktopGroup(), func() {
 		a.buildBoolSettingRow("set-notify", m.SettingsNotificationsTitle(), m.SettingsNotificationsDetail(),
 			ss.Notifications, func(on bool) {
-				a.Prefs.SystemNotifications = state.BoolPtr(on)
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainSettings)
+				a.prefs.SystemNotifications = state.BoolPtr(on)
+				a.savePreferences()
+				a.signals.Notify(kit.DomainSettings)
 			},
 		)
 		a.buildBoolSettingRow("set-keepawake", m.SettingsKeepAwakeTitle(), m.SettingsKeepAwakeDetail(),
 			ss.KeepAwake, func(on bool) {
-				a.Prefs.KeepAwake = state.BoolPtr(on)
+				a.prefs.KeepAwake = state.BoolPtr(on)
 				if !on {
-					a.Prefs.KeepAwakePolicy = state.KeepAwakePolicyOff
-				} else if a.Prefs.KeepAwakePolicy == "" || a.Prefs.KeepAwakePolicy == state.KeepAwakePolicyOff {
-					a.Prefs.KeepAwakePolicy = state.KeepAwakePolicySystem
+					a.prefs.KeepAwakePolicy = state.KeepAwakePolicyOff
+				} else if a.prefs.KeepAwakePolicy == "" || a.prefs.KeepAwakePolicy == state.KeepAwakePolicyOff {
+					a.prefs.KeepAwakePolicy = state.KeepAwakePolicySystem
 				}
-				a.SavePreferences()
-				a.SyncKeepAwake()
-				a.Signals.Notify(kit.DomainSettings)
+				a.savePreferences()
+				a.syncKeepAwake()
+				a.signals.Notify(kit.DomainSettings)
 			},
 		)
 		ui.Show(ss.KeepAwake.Get, func() {
 			a.buildKeepAwakePolicyRow(m)
 		})
-		if a.Host.SetOpenAtLogin != nil {
+		if a.appHost.SetOpenAtLogin != nil {
 			a.buildOpenAtLoginRow(m)
 		}
 		if a.host.OpenOnboarding != nil {
@@ -141,13 +141,13 @@ func (a *view) buildBoolSettingRow(key, title, detail string, sig *ui.Signal[boo
 }
 
 func (a *view) buildKeepAwakePolicyRow(m locales.Messages) {
-	settingsRev := a.Signals.Signal(kit.DomainSettings)
+	settingsRev := a.signals.Signal(kit.DomainSettings)
 	applyPolicy := func(policy string) {
-		a.Prefs.KeepAwake = state.BoolPtr(policy != state.KeepAwakePolicyOff)
-		a.Prefs.KeepAwakePolicy = policy
-		a.SavePreferences()
-		a.SyncKeepAwake()
-		a.Signals.Notify(kit.DomainSettings)
+		a.prefs.KeepAwake = state.BoolPtr(policy != state.KeepAwakePolicyOff)
+		a.prefs.KeepAwakePolicy = policy
+		a.savePreferences()
+		a.syncKeepAwake()
+		a.signals.Notify(kit.DomainSettings)
 	}
 	kit.SettingsRow(m.SettingsKeepAwakePolicyTitle(), m.SettingsKeepAwakePolicyDetail(), func() {
 		sel := form.Select(form.SelectSpec{
@@ -155,7 +155,7 @@ func (a *view) buildKeepAwakePolicyRow(m locales.Messages) {
 			Label: m.SettingsKeepAwakePolicyTitle(),
 			Value: func() string {
 				_ = settingsRev.Get()
-				if a.Prefs.KeepAwakeDisplayEnabled() {
+				if a.prefs.KeepAwakeDisplayEnabled() {
 					return m.SettingsKeepAwakeDisplay()
 				}
 				return m.SettingsKeepAwakeSystem()
@@ -163,7 +163,7 @@ func (a *view) buildKeepAwakePolicyRow(m locales.Messages) {
 			Width: 184,
 		})
 		sel.Menu(func(menu *ui.Menu) {
-			displayOn := a.Prefs.KeepAwakeDisplayEnabled()
+			displayOn := a.prefs.KeepAwakeDisplayEnabled()
 			menu.Item(m.SettingsKeepAwakeSystem()).Checked(!displayOn).OnClick(func() {
 				applyPolicy(state.KeepAwakePolicySystem)
 			})
@@ -177,12 +177,12 @@ func (a *view) buildKeepAwakePolicyRow(m locales.Messages) {
 func (a *view) buildOpenAtLoginRow(m locales.Messages) {
 	readOpenAtLogin := func() bool {
 		if a.host.IsOpenAtLogin == nil {
-			return a.Settings.OpenAtLoginState
+			return a.settings.OpenAtLoginState
 		}
 		return a.host.IsOpenAtLogin()
 	}
 	sig := ui.NewSignal(readOpenAtLogin())
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	firstSync := true
 	ui.Watch(ss.OpenAtLogin.Get, func(_, _ bool) {
 		if firstSync {
@@ -198,8 +198,8 @@ func (a *view) buildOpenAtLoginRow(m locales.Messages) {
 			if a.host.ToggleOpenAtLogin != nil {
 				a.host.ToggleOpenAtLogin(on)
 			}
-			a.SyncSettingsSignals()
-			a.Signals.Notify(kit.DomainSettings)
+			a.syncSettingsSignals()
+			a.signals.Notify(kit.DomainSettings)
 		})
 	})
 }
@@ -291,7 +291,7 @@ func (a *view) buildLanguageSection(m locales.Messages) {
 						a.host.ChangeLocale(tags[idx])
 					}
 					chosenSig.Set(chosenLocale())
-					a.Signals.Notify(kit.DomainSettings)
+					a.signals.Notify(kit.DomainSettings)
 				})
 			})
 		})
@@ -300,7 +300,7 @@ func (a *view) buildLanguageSection(m locales.Messages) {
 
 func (a *view) buildThinkingEffortRow(thinkingLabels []string, m locales.Messages) {
 	resolveEffort := func() (curLabel string, matchedStandard bool) {
-		cur := a.Prefs.ResolvedThinkingEffort()
+		cur := a.prefs.ResolvedThinkingEffort()
 		if cur == "" {
 			return "", true
 		}
@@ -312,17 +312,17 @@ func (a *view) buildThinkingEffortRow(thinkingLabels []string, m locales.Message
 		return string(cur), false
 	}
 	applyEffort := func(val string) {
-		a.Prefs.ThinkingEffort = val
-		a.SavePreferences()
+		a.prefs.ThinkingEffort = val
+		a.savePreferences()
 		if a.host.SyncSessionModelAndEffortOnSwitch != nil {
 			a.host.SyncSessionModelAndEffortOnSwitch()
 		}
 		if a.host.NotifyPopoutWindows != nil {
 			a.host.NotifyPopoutWindows()
 		}
-		a.Signals.Notify(kit.DomainSettings)
+		a.signals.Notify(kit.DomainSettings)
 	}
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	kit.SettingsRow(m.SettingsThinkingEffortTitle(), m.SettingsThinkingEffortDetail(), func() {
 		sel := form.Select(form.SelectSpec{
 			Key:   "set-thinking",
@@ -336,7 +336,7 @@ func (a *view) buildThinkingEffortRow(thinkingLabels []string, m locales.Message
 			Width:       156,
 		})
 		sel.Menu(func(menu *ui.Menu) {
-			cur := a.Prefs.ResolvedThinkingEffort()
+			cur := a.prefs.ResolvedThinkingEffort()
 			curLabel, matchedStandard := resolveEffort()
 			menu.Item(m.ProviderModelsDefaultBadge()).Checked(cur == "").OnClick(func() { applyEffort("") })
 			menu.Separator()
@@ -353,7 +353,7 @@ func (a *view) buildThinkingEffortRow(thinkingLabels []string, m locales.Message
 }
 
 func (a *view) buildPermissionModeRow(permissionLabels []string, m locales.Messages) {
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	resolveIdx := func(raw string) int {
 		for i, v := range permissionValues {
 			if string(v) == raw {
@@ -378,21 +378,21 @@ func (a *view) buildPermissionModeRow(permissionLabels []string, m locales.Messa
 			if a.host.RequestPermissionModeChange != nil {
 				a.host.RequestPermissionModeChange(permissionValues[idx])
 			}
-			a.SyncSettingsSignals()
-			a.Signals.Notify(kit.DomainSettings)
+			a.syncSettingsSignals()
+			a.signals.Notify(kit.DomainSettings)
 		})
 	})
 }
 
 func (a *view) buildPreferredEditorRow(m locales.Messages) {
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	type editorKey struct {
 		preference string
 		revision   uint64
 	}
 	kit.SettingsRow(m.SettingsPreferredEditorTitle(), m.SettingsPreferredEditorDetail(), func() {
 		ui.DynamicOn(func() editorKey {
-			return editorKey{ss.PreferredEditor.Get(), a.Signals.Watch(kit.DomainEditors)}
+			return editorKey{ss.PreferredEditor.Get(), a.signals.Watch(kit.DomainEditors)}
 		}, func(key editorKey) {
 			pref := key.preference
 			var curLabel string
@@ -416,12 +416,12 @@ func (a *view) buildPreferredEditorRow(m locales.Messages) {
 				}
 			}
 			applyEditor := func(val string) {
-				a.Prefs.PreferredEditor = val
-				a.SavePreferences()
+				a.prefs.PreferredEditor = val
+				a.savePreferences()
 				if a.host.NotifyPopoutWindows != nil {
 					a.host.NotifyPopoutWindows()
 				}
-				a.Signals.Notify(kit.DomainSettings)
+				a.signals.Notify(kit.DomainSettings)
 			}
 			sel := form.Select(form.SelectSpec{
 				Key:          "set-preferred-editor",

@@ -39,42 +39,42 @@ type quickGridKey struct {
 }
 
 func (a *view) hasQuickPopoverBlocker() bool {
-	if a.SkinStudio.DialogOpen || a.hasSkinStudioChildDialog() {
+	if a.skinStudio.DialogOpen || a.hasSkinStudioChildDialog() {
 		return true
 	}
 	if a.host != nil && a.host.HasModalBackdropOpen != nil && a.host.HasModalBackdropOpen() {
 		return true
 	}
-	if a.Host.IsWindowFocused != nil && !a.Host.IsWindowFocused() {
+	if a.hostBridge.IsWindowFocused != nil && !a.hostBridge.IsWindowFocused() {
 		return true
 	}
-	return a.Settings.SettingsOpen || a.Overlays.CmdK.Open || a.Overlays.Lightbox.Active != nil ||
-		a.Overlays.Popovers.NotifyOpen || a.SessionList.Menu != nil ||
-		a.Workspace.ProjectMenu != nil || a.SessionList.ProjectSortMenuOpen || a.SessionList.Shortcuts.HasOverlay() ||
-		a.Overlays.Popovers.PermOpen || a.Overlays.ModelMenu.Open ||
-		a.Overlays.Popovers.ThinkingOpen || a.Overlays.Popovers.ContextOpen || a.Panels.PanelAddMenuOpen
+	win := a.mainWin
+	return a.settings.SettingsOpen || win.CmdK.Open || win.Lightbox.Active != nil ||
+		win.NotifyOpen || a.sessionList.Menu != nil ||
+		a.workspace.ProjectMenu != nil || a.sessionList.ProjectSortMenuOpen || a.sessionList.Shortcuts.HasOverlay() ||
+		win.HasAnyPanePopoverOpen() || a.panels.PanelAddMenuOpen
 }
 
 func (a *view) ensureRailHoverSig() *ui.Signal[bool] {
-	if a.SkinStudio.RailHoverSig == nil {
-		a.SkinStudio.RailHoverSig = ui.NewSignal(a.SkinStudio.RailHovered)
+	if a.skinStudio.RailHoverSig == nil {
+		a.skinStudio.RailHoverSig = ui.NewSignal(a.skinStudio.RailHovered)
 	}
-	return a.SkinStudio.RailHoverSig
+	return a.skinStudio.RailHoverSig
 }
 
 func (a *view) bindQuickPopoverTrigger(btn ui.Element) {
 	hoverSig := a.ensureRailHoverSig()
-	btn.Ref(&a.SkinStudio.RailBtnHandle)
+	btn.Ref(&a.skinStudio.RailBtnHandle)
 	btn.OnHover(func(in bool) {
-		a.SkinStudio.RailHovered = in
+		a.skinStudio.RailHovered = in
 		if !in {
-			a.SkinStudio.QuickSuppressed = false
+			a.skinStudio.QuickSuppressed = false
 		}
 		hoverSig.Set(in)
 	})
 	btn.OnPress(func(down bool) {
 		if down {
-			a.SkinStudio.RailHovered = false
+			a.skinStudio.RailHovered = false
 			hoverSig.Set(false)
 		}
 	})
@@ -106,7 +106,7 @@ func (ctrl *skinQuickPopoverCtrl) stopClose() {
 }
 
 func (ctrl *skinQuickPopoverCtrl) hasAnchor() bool {
-	st := &ctrl.a.SkinStudio
+	st := ctrl.a.skinStudio
 	if st.RailBtnHandle.Valid() {
 		if b := st.RailBtnHandle.Bounds(); b.W > 0 && b.H > 0 {
 			ctrl.lastAnchorRect = b
@@ -117,7 +117,7 @@ func (ctrl *skinQuickPopoverCtrl) hasAnchor() bool {
 }
 
 func (ctrl *skinQuickPopoverCtrl) dismiss() {
-	st := &ctrl.a.SkinStudio
+	st := ctrl.a.skinStudio
 	ctrl.stopOpen()
 	ctrl.stopClose()
 	ctrl.a.host.quickCardHovered = false
@@ -126,14 +126,14 @@ func (ctrl *skinQuickPopoverCtrl) dismiss() {
 		st.QuickSuppressed = true
 	}
 	ctrl.openSig.Set(false)
-	ctrl.a.Signals.Notify(kit.DomainOverlays)
+	ctrl.a.signals.Notify(kit.DomainOverlays)
 }
 
 func (ctrl *skinQuickPopoverCtrl) reconcile() {
 	if ctrl.disposed {
 		return
 	}
-	st := &ctrl.a.SkinStudio
+	st := ctrl.a.skinStudio
 	if !st.RailHovered {
 		st.QuickSuppressed = false
 	}
@@ -154,7 +154,7 @@ func (ctrl *skinQuickPopoverCtrl) reconcile() {
 }
 
 func (ctrl *skinQuickPopoverCtrl) reconcileOpen(now time.Time) {
-	st := &ctrl.a.SkinStudio
+	st := ctrl.a.skinStudio
 	ctrl.stopOpen()
 	if st.RailHovered || ctrl.a.host.quickCardHovered {
 		ctrl.stopClose()
@@ -185,12 +185,12 @@ func (ctrl *skinQuickPopoverCtrl) reconcileOpen(now time.Time) {
 		ctrl.a.host.quickCardHovered = false
 		st.DismissQuickPopover()
 		ctrl.openSig.Set(false)
-		ctrl.a.Signals.Notify(kit.DomainOverlays)
+		ctrl.a.signals.Notify(kit.DomainOverlays)
 	})
 }
 
 func (ctrl *skinQuickPopoverCtrl) reconcileClosed(now time.Time) {
-	st := &ctrl.a.SkinStudio
+	st := ctrl.a.skinStudio
 	ctrl.stopClose()
 	ctrl.openSig.Set(false)
 	if !st.RailHovered || st.QuickSuppressed {
@@ -221,11 +221,11 @@ func (ctrl *skinQuickPopoverCtrl) reconcileClosed(now time.Time) {
 		if ctrl.disposed || !st.RailHovered || st.QuickSuppressed || !st.QuickHoverSince.Equal(expectedHover) || ctrl.a.hasQuickPopoverBlocker() || !ctrl.hasAnchor() {
 			return
 		}
-		ctrl.a.CloseTransientPopovers()
+		ctrl.a.mainWin.CloseTransientPopovers()
 		st.QuickPopoverOpen = true
 		st.QuickLeaveSince = time.Time{}
 		ctrl.openSig.Set(true)
-		ctrl.a.Signals.Notify(kit.DomainOverlays)
+		ctrl.a.signals.Notify(kit.DomainOverlays)
 	})
 }
 
@@ -269,19 +269,19 @@ func (a *view) buildQuickPopoverHeader(pal ui.Reader[theme.Palette]) {
 
 func (a *view) buildQuickPopoverBody(pal ui.Reader[theme.Palette], scrollMaxH float32) {
 	c := ui.Current()
-	st := &a.SkinStudio
+	st := a.skinStudio
 	selMemo := ui.NewMemo(func() quickSelectionSnap {
-		_ = a.Signals.Watch(kit.DomainTheme)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainTheme)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		activeSkin, hasActive := a.activeStudioSkin()
 		return quickSelectionSnap{
 			ready: st.LoadErr == nil, hasActive: hasActive,
-			activeSkinID: activeSkin.ID, prefTheme: a.Prefs.Theme,
+			activeSkinID: activeSkin.ID, prefTheme: a.prefs.Theme,
 		}
 	})
 	gridKeyMemo := ui.NewMemo(func() quickGridKey {
-		_ = a.Signals.Watch(kit.DomainTheme)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainTheme)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		loc := c.Locale()
 		errText := ""
 		if st.LoadErr != nil {
@@ -333,7 +333,7 @@ func (a *view) buildQuickPopoverBody(pal ui.Reader[theme.Palette], scrollMaxH fl
 func (a *view) buildSkinStudioQuickPopover() {
 	c := ui.Current()
 	pal := theme.Reader()
-	st := &a.SkinStudio
+	st := a.skinStudio
 	ctrl := &skinQuickPopoverCtrl{
 		a:       a,
 		c:       c,
@@ -353,7 +353,7 @@ func (a *view) buildSkinStudioQuickPopover() {
 	}
 	firstWatch := true
 	ui.Watch(func() quickWatchKey {
-		return quickWatchKey{ovRev: a.Signals.Watch(kit.DomainOverlays), hover: hoverSig.Get()}
+		return quickWatchKey{ovRev: a.signals.Watch(kit.DomainOverlays), hover: hoverSig.Get()}
 	}, func(_, _ quickWatchKey) {
 		if firstWatch {
 			firstWatch = false
@@ -368,9 +368,9 @@ func (a *view) buildSkinStudioQuickPopover() {
 	winSize := c.Size()
 	readAnchorRect := func() ui.Rect {
 		_ = winSize.Get()
-		_ = a.Signals.Watch(kit.DomainLayout)
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainLayout)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		_ = pal.Get()
 		if st.RailBtnHandle.Valid() {
 			if b := st.RailBtnHandle.Bounds(); b.W > 0 && b.H > 0 {

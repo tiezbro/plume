@@ -43,7 +43,7 @@ type transcriptRowCtx struct {
 }
 
 func (a *view) buildTranscriptMarkdownOpts(cp *pane.ChatPane, pal ui.Reader[theme.Palette], cwd string, initRed bool) *markdown.Options {
-	mdOpts := chatmd.OptionsForPane(a.App, a.host.Markdown, cp, pal.Peek(), cwd, 0, chatmd.KindReply)
+	mdOpts := a.markdownOptionsForPane(cp, pal.Peek(), cwd, 0, chatmd.KindReply)
 	revealFade := anim.PaceFade
 	if initRed {
 		revealFade = -1
@@ -158,7 +158,7 @@ func (a *view) bindTranscriptScrollAndMenu(
 }
 
 func (a *view) buildTranscriptFloatEnvCard(view *state.SessionView, cp *pane.ChatPane, floatingComposer bool, dockHSig, listW *ui.Signal[float32]) {
-	envState := a.EnvCardStateFor(cp)
+	envState := a.envCardStateFor(cp)
 	ui.Box().Key(paneScopedKey(cp, "transcript-float-cards")).Style(
 		s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 		floatingDockBottom(floatingComposer, dockHSig, 0, 0), s.ZIndex(25),
@@ -168,15 +168,16 @@ func (a *view) buildTranscriptFloatEnvCard(view *state.SessionView, cp *pane.Cha
 			if envState != nil {
 				_ = envState.Version()
 			}
-			ap := a.ActivePane()
-			owns := envState != nil && (cp.IsPopout() || !a.Composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
+			ap := a.activePane()
+			owns := envState != nil && (cp.IsPopout() || !a.composer.Panes.IsSplit() || ap == nil || ap.ID == cp.ID)
 			return [3]bool{owns, owns && envState.DockedActive, owns && envState.OverlayOpen}
 		}, func(st [3]bool) {
 			if st[1] {
 				return
 			}
-			prev := a.Overlays.RenderPane
-			a.Overlays.RenderPane = cp
+			curWin := a.currentWindow()
+			prev := curWin.RenderPane
+			curWin.RenderPane = cp
 			if st[0] && a.host.BuildEnvironmentCard != nil {
 				w := a.paneInitialWidth(cp, 0)
 				if w <= 0 {
@@ -184,14 +185,14 @@ func (a *view) buildTranscriptFloatEnvCard(view *state.SessionView, cp *pane.Cha
 				}
 				a.host.BuildEnvironmentCard(view, w)
 			}
-			a.Overlays.RenderPane = prev
+			curWin.RenderPane = prev
 		})
 	})
 }
 
 func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.ChatPane, readDockW func() float32, floatingComposer bool) {
 	if cp == nil {
-		if cp = a.ActivePane(); cp == nil {
+		if cp = a.activePane(); cp == nil {
 			cp = pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
 		}
 	}
@@ -208,10 +209,10 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 
 	maxWMemo := ui.NewMemo(func() float32 {
 		a.watchDomains(kit.DomainSettings, kit.DomainLayout)
-		return a.ChatMaxWidth()
+		return a.chatMaxWidth()
 	})
 	mdOpts := a.buildTranscriptMarkdownOpts(cp, pal, a.paneCWD(cp, view), initRed)
-	vp := a.TranscriptViewportFor(cp, view)
+	vp := a.transcriptViewportFor(cp, view)
 	scrollSt := kit.EnsureScroll(&vp.ScrollState)
 	vpTick := ui.NewSignal[uint64](0)
 	quoteTick := ui.NewSignal[uint64](0)
@@ -237,7 +238,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 	}
 	ui.OnCleanup(stopHoldTimer)
 
-	a.AgentRuntime.Workflow.EnsureInit()
+	a.agentRuntime.Workflow.EnsureInit()
 	planKey := sid
 	if planKey == "" && view != nil {
 		if view.Id != "" {
@@ -246,7 +247,7 @@ func (a *view) buildTranscriptForWithDock(view *state.SessionView, cp *pane.Chat
 			planKey = view.UiKey()
 		}
 	}
-	planSig := a.AgentRuntime.Workflow.Plans.SessionSignal(planKey)
+	planSig := a.agentRuntime.Workflow.Plans.SessionSignal(planKey)
 	snapMemo := ui.NewMemoFunc(func() transcriptSnap {
 		a.watchDomains(kit.DomainChat, kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
 		_, _ = vpTick.Get(), planSig.Get()
@@ -524,13 +525,13 @@ func (a *view) renderTranscriptRow(rc *transcriptRowCtx, it state.TranscriptItem
 			})
 		}
 	case state.ItemDelivery:
-		cards.BuildDeliveryCard(a.App, a.host.Cards, view, it.Key, it.TurnMessages)
+		a.buildDeliveryCard(view, it.Key, it.TurnMessages)
 	case state.ItemTodoCard:
 		ui.Column().Key(paneScopedKey(cp, "unified-plan-wrap-"+view.UiKey())).Style(
 			s.Width(s.Fill),
 			s.Padding(10, 0, 6, 0),
 		).Children(func() {
-			cards.BuildTranscriptTodoCard(a.App, a.host.Cards, view)
+			a.buildTranscriptTodoCard(view)
 		})
 	case state.ItemConversationCard:
 		a.buildConversationCardsFor(view, cp, ui.Untrack(readBubbleW))

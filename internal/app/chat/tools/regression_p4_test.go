@@ -76,7 +76,7 @@ func TestAskUserShortcutUnmountedWhenTextInputFocused(t *testing.T) {
 					ui.Text("空白区域")
 				})
 				ui.TextInputBase(extVal).Placeholder("主输入框").Ref(&cp.Composer.InputHandle).Style(s.Width(200), s.Height(24))
-				(&view{App: a, host: h}).buildAskUserCardFor(cp, pa, nil)
+				newView(a, h).buildAskUserCardFor(cp, pa, nil)
 			})
 		})
 	}, 640, 480)
@@ -220,7 +220,7 @@ func TestToolCallDetailLiveOutputUpdatesInPlaceWithoutRebuild(t *testing.T) {
 		p := theme.Compute(false, s.Hex("#339cff"), 0.5)
 		theme.With(p, func() {
 			ui.Column().Style(s.Width(s.Fill)).Children(func() {
-				(&view{App: a, host: &Host{}}).buildToolCallDetail("s-live-p4", "item-live-p4", tc, "")
+				newView(a, &Host{}).buildToolCallDetail("s-live-p4", "item-live-p4", tc, "")
 			})
 		})
 	}, 640, 360)

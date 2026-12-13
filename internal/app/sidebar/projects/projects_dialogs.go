@@ -30,23 +30,23 @@ func (a *view) buildProjectFoldersDialog() {
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	ui.DynamicOn(func() string {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.Workspace.ProjectFoldersModal
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return a.workspace.ProjectFoldersModal
 	}, func(modalID string) {
 		if modalID == "" {
 			return
 		}
-		proj, _ := a.FindProject(modalID)
+		proj, _ := a.findProject(modalID)
 		if proj == nil {
-			a.Workspace.ProjectFoldersModal = ""
+			a.workspace.ProjectFoldersModal = ""
 			return
 		}
 		projID := proj.ID
-		nameSig := ui.NewSignal(a.Workspace.ProjectEditName)
+		nameSig := ui.NewSignal(a.workspace.ProjectEditName)
 		closeDialog := func() {
-			a.Workspace.ProjectFoldersModal = ""
-			a.Workspace.ProjectEditName = ""
-			a.Signals.Notify(kit.DomainOverlays)
+			a.workspace.ProjectFoldersModal = ""
+			a.workspace.ProjectEditName = ""
+			a.signals.Notify(kit.DomainOverlays)
 		}
 
 		kit.ModalDialog(kit.ModalDialogSpec{
@@ -60,8 +60,8 @@ func (a *view) buildProjectFoldersDialog() {
 			Body: func() {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(20, 20, 12, 20), s.Gap(8)).Children(func() {
 					ui.Text(func() string {
-						_ = a.Signals.Watch(kit.DomainSidebar)
-						if cur, _ := a.FindProject(projID); cur != nil {
+						_ = a.signals.Watch(kit.DomainSidebar)
+						if cur, _ := a.findProject(projID); cur != nil {
 							return locales.ProjectFoldersModalTitle(cur.Name)
 						}
 						return locales.ProjectFoldersModalTitle(proj.Name)
@@ -74,15 +74,15 @@ func (a *view) buildProjectFoldersDialog() {
 						box, _ := form.TextField(form.TextFieldSpec{
 							InputKey:    "pedit-name-in",
 							Value:       nameSig,
-							Ref:         &a.Workspace.ProjectEditInput,
+							Ref:         &a.workspace.ProjectEditInput,
 							Label:       func() string { return nameLabel },
 							Placeholder: func() string { return nameLabel },
 							Height:      30,
 							FontSize:    13,
-							OnChange:    func(v string) { a.Workspace.ProjectEditName = v },
+							OnChange:    func(v string) { a.workspace.ProjectEditName = v },
 							OnTextKey: func(k ui.TextKey) bool {
 								if k.Mods == 0 && k.Key == ui.KeyEnter {
-									a.renameProject(projID, a.Workspace.ProjectEditName)
+									a.renameProject(projID, a.workspace.ProjectEditName)
 									return true
 								}
 								return false
@@ -90,7 +90,7 @@ func (a *view) buildProjectFoldersDialog() {
 						})
 						box.Style(s.Grow(1), s.MinWidth(0))
 						kit.DialogActionButton("pedit-save-name", locales.ProjectEditSave(), kit.DialogToneSecondary, false, func() {
-							a.renameProject(projID, a.Workspace.ProjectEditName)
+							a.renameProject(projID, a.workspace.ProjectEditName)
 						})
 					})
 				})
@@ -98,8 +98,8 @@ func (a *view) buildProjectFoldersDialog() {
 					MaxHeight: 240, TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.DynamicOn(func() string {
-						_ = a.Signals.Watch(kit.DomainSidebar)
-						cur, _ := a.FindProject(projID)
+						_ = a.signals.Watch(kit.DomainSidebar)
+						cur, _ := a.findProject(projID)
 						if cur == nil {
 							return ""
 						}
@@ -108,7 +108,7 @@ func (a *view) buildProjectFoldersDialog() {
 						if key == "" {
 							return
 						}
-						cur, _ := a.FindProject(projID)
+						cur, _ := a.findProject(projID)
 						if cur == nil {
 							return
 						}
@@ -171,7 +171,7 @@ func (a *view) buildProjectFoldersDialog() {
 					})
 					ui.Spacer()
 					kit.DialogActionButton("pfolders-done", locales.CommonDone(), kit.DialogTonePrimary, false, func() {
-						a.renameProject(projID, a.Workspace.ProjectEditName)
+						a.renameProject(projID, a.workspace.ProjectEditName)
 						closeDialog()
 					})
 				})
@@ -189,11 +189,11 @@ func (a *view) buildProjectRemoveDialog() {
 		locale string
 	}
 	ui.DynamicOn(func() removeDialogKey {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		if a.Workspace.ProjectRemoveConfirm == nil {
+		_ = a.signals.Watch(kit.DomainOverlays)
+		if a.workspace.ProjectRemoveConfirm == nil {
 			return removeDialogKey{}
 		}
-		return removeDialogKey{st: a.Workspace.ProjectRemoveConfirm, locale: c.Locale()}
+		return removeDialogKey{st: a.workspace.ProjectRemoveConfirm, locale: c.Locale()}
 	}, func(k removeDialogKey) {
 		st := k.st
 		if st == nil {
@@ -202,8 +202,8 @@ func (a *view) buildProjectRemoveDialog() {
 		m := locales.In(k.locale)
 		pid := st.ProjectID
 		closeDialog := func() {
-			a.Workspace.ProjectRemoveConfirm = nil
-			a.Signals.Notify(kit.DomainOverlays)
+			a.workspace.ProjectRemoveConfirm = nil
+			a.signals.Notify(kit.DomainOverlays)
 		}
 		kit.ConfirmDialog(kit.ConfirmDialogSpec{
 			BackdropKey: "premove-backdrop", DialogKey: "premove-dialog",
@@ -229,11 +229,11 @@ func (a *view) buildProjectCreateDialog() {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	reducedFn := func() bool { return a.ReduceMotion() || r.Get().Reduced }
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 
 	ui.DynamicOn(func() *state.ProjectCreateState {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.Workspace.ProjectCreate
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return a.workspace.ProjectCreate
 	}, func(st *state.ProjectCreateState) {
 		if st == nil {
 			return
@@ -241,8 +241,8 @@ func (a *view) buildProjectCreateDialog() {
 		winH := c.Size().Peek().Height
 		nameSig := ui.NewSignal(st.Name)
 		closeDialog := func() {
-			a.Workspace.ProjectCreate = nil
-			a.Signals.Notify(kit.DomainOverlays)
+			a.workspace.ProjectCreate = nil
+			a.signals.Notify(kit.DomainOverlays)
 		}
 
 		kit.ModalDialog(kit.ModalDialogSpec{
@@ -291,7 +291,7 @@ func (a *view) buildProjectCreateDialog() {
 						})
 
 						ui.DynamicOn(func() string {
-							_ = a.Signals.Watch(kit.DomainOverlays)
+							_ = a.signals.Watch(kit.DomainOverlays)
 							return strings.Join(st.Folders, "\x00") + "\x00" + c.Locale()
 						}, func(_ string) {
 							ui.Row().Style(s.Width(s.Fill), s.Padding(20, 0, 8, 0), s.Align(s.Center)).Children(func() {
@@ -362,7 +362,7 @@ func (a *view) buildProjectCreateDialog() {
 						Tone:  action.TonePrimary,
 						Size:  action.SizeXL,
 						Disabled: func() bool {
-							_ = a.Signals.Watch(kit.DomainOverlays)
+							_ = a.signals.Watch(kit.DomainOverlays)
 							return len(st.Folders) == 0
 						},
 						OnClick: a.submitProjectCreate,
@@ -410,7 +410,7 @@ func (a *view) buildProjectCreateFolderRow(r ui.Reader[theme.Palette], st *state
 					OnClick: func() {
 						rest := slices.DeleteFunc(slices.Clone(st.Folders), func(entry string) bool { return entry == folder })
 						st.Folders = append([]string{folder}, rest...)
-						a.Signals.Notify(kit.DomainOverlays)
+						a.signals.Notify(kit.DomainOverlays)
 					},
 				})
 			})
@@ -423,7 +423,7 @@ func (a *view) buildProjectCreateFolderRow(r ui.Reader[theme.Palette], st *state
 			false,
 			func() {
 				st.Folders = slices.DeleteFunc(slices.Clone(st.Folders), func(entry string) bool { return entry == folder })
-				a.Signals.Notify(kit.DomainOverlays)
+				a.signals.Notify(kit.DomainOverlays)
 			},
 			nil,
 		)

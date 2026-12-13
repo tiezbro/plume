@@ -71,7 +71,7 @@ func (a *ExternalUIAdapter) EnvironmentSections(_ stateplugins.EnvironmentSectio
 	return out
 }
 
-// SessionBadges 返回外部插件通过 session_mark 轻槽位发布的会话角标（row:<sessionID> 交由 DecorateSidebarRow 渲染）。
+// SessionBadges 返回外部插件通过 session_mark 轻槽位发布的会话角标（row:<sessionID> 交由 sidebar/rail 直读 PluginSurfaceStore 渲染）。
 func (a *ExternalUIAdapter) SessionBadges(_ stateplugins.SidebarSessionReq, _ locales.Messages) (out []stateplugins.SidebarBadge) {
 	for _, surf := range a.nativeSurfacesBySlot(uischema.SlotSessionMark, "") {
 		if strings.HasPrefix(surf.Document.ID, "row:") {

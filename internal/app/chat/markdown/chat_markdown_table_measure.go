@@ -90,7 +90,7 @@ func (a *view) measureMarkdownTable(
 	cwd string,
 	imageRev uint64,
 ) *TableMeasureCache {
-	return a.measureMarkdownTableFor(cache, d, tableIdx, th, padX, minCellW, cwd, a.ActiveSessionID(), imageRev)
+	return a.measureMarkdownTableFor(cache, d, tableIdx, th, padX, minCellW, cwd, a.activeSessionID(), imageRev)
 }
 
 func (a *view) measureMarkdownTableFor(
@@ -108,7 +108,7 @@ func (a *view) measureMarkdownTableFor(
 	b := d.Block(tableIdx)
 	cols := len(b.Align)
 	src := d.Source()[b.Start:b.End]
-	resolveRev := filelink.WorkspaceResolveRevisionFor(a.App, sessionID)
+	resolveRev := a.workspaceResolveRevision(sessionID)
 	linkIconRev := filelink.MarkdownWorkspaceIndexes.Revision.Load()
 	if mc.valid &&
 		mc.tableIdx == tableIdx &&

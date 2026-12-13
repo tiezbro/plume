@@ -186,8 +186,8 @@ func TestSidebarCustomPluginPageSidebarTakeoverAndRestore(t *testing.T) {
 		t.Fatalf("点击顶部导航 SSH 主机失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "ssh" {
-		t.Fatalf("期望切换到 ssh 页，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "ssh" {
+		t.Fatalf("期望切换到 ssh 页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 	if tester.HasText(m.MenuNewChat()) || tester.HasText("普通聊天记录") {
 		t.Fatalf("切入自定义侧栏页后应替换默认新对话与聊天列表，got=%v", tester.Texts())
@@ -236,8 +236,8 @@ func TestSidebarCustomPluginPageSidebarTakeoverAndRestore(t *testing.T) {
 		t.Fatalf("点击主页切回失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "" || !tester.HasText(m.MenuNewChat()) || !tester.HasText("普通聊天记录") {
-		t.Fatalf("点击主页后应完整恢复默认会话侧栏，page=%q texts=%v", a.Overlays.ActivePluginRailPage, tester.Texts())
+	if a.MainWindow().ActivePluginRailPage != "" || !tester.HasText(m.MenuNewChat()) || !tester.HasText("普通聊天记录") {
+		t.Fatalf("点击主页后应完整恢复默认会话侧栏，page=%q texts=%v", a.MainWindow().ActivePluginRailPage, tester.Texts())
 	}
 	assertCleanRailSignals(t, tester)
 }

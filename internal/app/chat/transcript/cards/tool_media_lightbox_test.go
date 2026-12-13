@@ -53,14 +53,18 @@ func TestToolMediaInlineDataOnlyImageOpensLightbox(t *testing.T) {
 	if err := tester.Click("纯内联图"); err != nil {
 		t.Fatalf("点击纯 Data 工具结果图缩略图失败：%v", err)
 	}
-	if a.Overlays.Lightbox.Active == nil {
+	lb := a.WindowForPaneID("popout:s1").Lightbox.Active
+	if lb == nil {
 		t.Fatal("仅有 Data 的工具结果图片点击后必须打开灯箱")
 	}
-	if a.Overlays.Lightbox.Active.PaneID != "popout:s1" {
-		t.Fatalf("灯箱窗格归属错误：got=%q want=%q", a.Overlays.Lightbox.Active.PaneID, "popout:s1")
+	if a.MainWindow().Lightbox.Active != nil {
+		t.Fatal("独立会话窗打开图片灯箱不应污染主窗口灯箱状态")
 	}
-	if len(a.Overlays.Lightbox.Active.Images) != 1 || a.Overlays.Lightbox.Active.Images[0].Path != "" || a.Overlays.Lightbox.Active.Images[0].Data != b64 {
-		t.Fatalf("灯箱项未完整透传内联 Data：got=%+v", a.Overlays.Lightbox.Active.Images)
+	if lb.PaneID != "popout:s1" {
+		t.Fatalf("灯箱窗格归属错误：got=%q want=%q", lb.PaneID, "popout:s1")
+	}
+	if len(lb.Images) != 1 || lb.Images[0].Path != "" || lb.Images[0].Data != b64 {
+		t.Fatalf("灯箱项未完整透传内联 Data：got=%+v", lb.Images)
 	}
 	assertCleanReactive(t, tester)
 }

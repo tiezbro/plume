@@ -7,9 +7,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/settings/appearance"
-	"plume/internal/app/settings/models"
-	"plume/internal/app/settings/storage"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
@@ -34,32 +31,32 @@ var (
 )
 
 func (a *view) buildSettingsOverlay() {
-	a.WatchSettingsDomainBridge()
-	ss := a.SettingsSignals()
+	a.watchSettingsDomainBridge()
+	ss := a.settingsSignals()
 	openReader := ss.Open.Get
 	reducedFn := func() bool {
 		_ = ss.ReduceMotion.Get()
-		return a.WatchReduceMotion()
+		return a.watchReduceMotion()
 	}
 	track := &a.host.overlayTrack
 	dialog := overlay.BindDialogHost(track, openReader, reducedFn)
 	mounted := dialog.Mounted
-	prewarm := useSettingsPrewarm(openReader, func() bool { return a.Settings.SettingsOpen }, &a.host.prewarmDone, func() {
-		a.SyncSettingsSignals()
-		a.Signals.Notify(kit.DomainSettings)
+	prewarm := useSettingsPrewarm(openReader, func() bool { return a.settings.SettingsOpen }, &a.host.prewarmDone, func() {
+		a.syncSettingsSignals()
+		a.signals.Notify(kit.DomainSettings)
 	})
 	winSize := ui.Current().Size()
 
 	ui.Watch(openReader, func(nextOpen, prevOpen bool) {
 		if nextOpen && !prevOpen {
-			if w := winSize.Peek().Width; w > 0 && w < kit.CompactWindowWidth && a.SidebarOpen {
-				a.SidebarOpen = false
-				a.Signals.Notify(kit.DomainSidebar)
+			if w := winSize.Peek().Width; w > 0 && w < kit.CompactWindowWidth && *a.sidebarOpen {
+				*a.sidebarOpen = false
+				a.signals.Notify(kit.DomainSidebar)
 			}
 		}
 	})
 	ui.Watch(mounted.Get, func(isMounted, prevMounted bool) {
-		if prevMounted && !isMounted && !a.Settings.SettingsOpen {
+		if prevMounted && !isMounted && !a.settings.SettingsOpen {
 			a.deactivateAllSettingsSections()
 		}
 	})
@@ -81,7 +78,7 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 	winSize := c.Size()
 	r := theme.Reader()
 
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	type sectionState struct {
 		open bool
 		sec  state.SettingsSectionID
@@ -99,24 +96,24 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 		})
 	}
 
-	closeSettings := a.CloseSettings
+	closeSettings := a.closeSettings
 
 	dialog.Build(overlay.DialogHostSpec{
 		BackdropKey: "settings-backdrop", HostKey: "settings-host", Prewarm: prewarmOnly,
 		// 锁存子弹窗按下，避免同次手势关闭子层后继续关闭设置。
 		OnBackdropPress: func(down bool) {
 			if !down {
-				a.Settings.SettingsOverlay.SuppressBackdropPress = false
+				a.settings.SettingsOverlay.SuppressBackdropPress = false
 				return
 			}
-			if !a.Settings.SettingsOpen {
+			if !a.settings.SettingsOpen {
 				return
 			}
 			if a.hasSettingsChildOverlay() {
-				a.Settings.SettingsOverlay.SuppressBackdropPress = true
+				a.settings.SettingsOverlay.SuppressBackdropPress = true
 				return
 			}
-			if !a.Settings.SettingsOverlay.SuppressBackdropPress {
+			if !a.settings.SettingsOverlay.SuppressBackdropPress {
 				closeSettings()
 			}
 		},
@@ -150,24 +147,24 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 		if !prewarmOnly {
 			ui.Show(openReader, func() {
 				card.OverlayShortcut(0, ui.KeyEscape, func() {
-					if !a.Settings.SettingsOpen || a.hasSettingsChildOverlay() {
+					if !a.settings.SettingsOpen || a.hasSettingsChildOverlay() {
 						return
 					}
-					if a.Settings.SettingsSection == state.SecPlugins && a.pluginsState().InDetail() {
+					if a.settings.SettingsSection == state.SecPlugins && a.pluginsState().InDetail() {
 						a.closePluginDetail()
 						return
 					}
 					closeSettings()
 				})
 				canRunNavShortcut := func() bool {
-					return a.Settings.SettingsOpen && !a.hasSettingsChildOverlay() &&
+					return a.settings.SettingsOpen && !a.hasSettingsChildOverlay() &&
 						(a.host.HasBlockingNavModal == nil || !a.host.HasBlockingNavModal(true, true))
 				}
 				card.OverlayShortcut(ui.Cmd, ui.KeyK, func() {
 					if !canRunNavShortcut() {
 						return
 					}
-					a.CloseSettings()
+					a.closeSettings()
 					if a.host.ToggleCmdK != nil {
 						a.host.ToggleCmdK()
 					}
@@ -176,11 +173,13 @@ func (a *view) buildSettingsOverlayBody(dialog *overlay.DialogHost, prewarmOnly 
 					if !canRunNavShortcut() {
 						return
 					}
-					a.CloseSettings()
-					a.Overlays.CmdK.Open = false
-					a.CloseTransientPopovers()
-					a.SyncSettingsSignals()
-					a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+					a.closeSettings()
+					win := a.mainWindow()
+					win.CmdK.Open = false
+					win.SyncCmdKSignals()
+					win.CloseTransientPopovers()
+					a.syncSettingsSignals()
+					a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					if a.host.OpenSession != nil {
 						a.host.OpenSession("")
 					}
@@ -223,7 +222,7 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 			})
 		})
 
-		ss := a.SettingsSignals()
+		ss := a.settingsSignals()
 		type pageKey struct {
 			sec state.SettingsSectionID
 			loc string
@@ -255,11 +254,11 @@ func (a *view) buildSettingsRightPane(winSize ui.Reader[ui.Size], closeSettings 
 					s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Justify(s.Center), padAttr(24, 20, 32),
 				).Children(func() {
 					ui.Column().Key("settings-page-models").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Gap(24)).Children(func() {
-						models.BuildModelsPage(a.App, a.host.Models, m)
+						a.buildModelsPage(m)
 					})
 				})
 			default:
-				scrollSt := kit.EnsureScroll(&a.Settings.SettingsScroll)
+				scrollSt := kit.EnsureScroll(&a.settings.SettingsScroll)
 				layout.NativeScroll("settings-scroll", scrollSt, layout.NativeScrollOptions{
 					TopInset:    6,
 					BottomInset: func() float32 { return 6 },
@@ -283,7 +282,7 @@ func (a *view) buildSettingsBreadcrumb() {
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	type crumbKey struct {
 		sec             state.SettingsSectionID
 		detailName, loc string
@@ -320,7 +319,7 @@ func (a *view) buildSettingsBreadcrumb() {
 				}))
 			})
 			crumb.OnClick(func() {
-				if a.Settings.SettingsOpen {
+				if a.settings.SettingsOpen {
 					a.closePluginDetail()
 				}
 			})
@@ -333,7 +332,7 @@ func (a *view) buildSettingsBreadcrumb() {
 func (a *view) buildScrollableSettingsSection(sec state.SettingsSectionID, m locales.Messages) {
 	switch sec {
 	case state.SecAppearance:
-		appearance.BuildAppearancePage(a.App, a.host.Appearance, m)
+		a.buildAppearancePage(m)
 	case state.SecGeneral:
 		a.buildGeneralPage(m)
 	case state.SecDefaultModels:
@@ -345,9 +344,9 @@ func (a *view) buildScrollableSettingsSection(sec state.SettingsSectionID, m loc
 	case state.SecScripts:
 		a.buildScriptsSettingsPage()
 	case state.SecStorage:
-		storage.BuildStoragePage(a.App, a.host.Storage, m)
+		a.buildStoragePage(m)
 	case state.SecAbout:
-		storage.BuildAboutPage(a.App, a.host.Storage, m)
+		a.buildAboutPage(m)
 	default:
 		a.buildExtOrPluginSettingsSection(sec, m)
 	}

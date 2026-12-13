@@ -77,7 +77,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 	}()
 	// 1. 浅色模式：运行命令授权弹窗（对照用户截图 2 场景），核验紧凑高度、28px 胶囊按钮、8px 与输入框间距及悬停/折叠/批准交互。
 	apprCh := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{
 			Req: agent.ApprovalRequest{
 				ID:          "ap-compact-1",
@@ -166,7 +166,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 	h.app.Views[sess.ID].Cancel = nil
 
 	askSingleCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{
 			Kind: statewf.RequestKindQuestion,
 			Req: agent.ApprovalRequest{
@@ -243,7 +243,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 		h.tester.Frame()
 	}
 	askMultiCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{
 			Kind: statewf.RequestKindQuestion,
 			Req: agent.ApprovalRequest{
@@ -330,7 +330,7 @@ func TestCompactApprovalAndAskUserCardsInteractiveAndVisualParity(t *testing.T) 
 
 	// 4. 验证右上角关闭按钮「取消」点击可提交 Declined=true。
 	declineCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{
 			Kind:        statewf.RequestKindQuestion,
 			Req:         agent.ApprovalRequest{ID: "ask-close-1", SessionID: sess.ID, Title: "是否继续？", ToolName: "ask_user"},

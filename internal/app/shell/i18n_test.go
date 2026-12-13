@@ -75,7 +75,7 @@ func TestI18nCatalogDefaultChineseAndEnglish(t *testing.T) {
 func TestDesktopMenusLocalized(t *testing.T) {
 	a := newApp(t.TempDir(), nil, state.DefaultPreferences(), nil)
 	t.Cleanup(a.close)
-	b := &deskbridge.DesktopBridge{App: &a.App}
+	b := deskbridge.NewDesktopBridge(nil, &a.App, &a.desktop.bridge)
 	noop := func() {}
 
 	menuLabels := func(menu *mygo.Menu) []string {
@@ -217,7 +217,7 @@ func TestMainUIEnglishRender(t *testing.T) {
 	}
 
 	// 2. 新对话无项目时 Cmd+K 仅列可用面板（终端），不列项目文件/Git；打开项目会话后展示完整英文面板项与分组。
-	h.app.Overlays.CmdK.Open = true
+	h.app.MainWindow().CmdK.Open = true
 	h.app.Signals.Notify()
 	h.settle()
 	for _, want := range []string{"Actions", "Open terminal", "Add project…"} {
@@ -228,7 +228,7 @@ func TestMainUIEnglishRender(t *testing.T) {
 	if h.tester.HasText("Open project files") || h.tester.HasText("Open Git panel") {
 		t.Fatalf("无项目新对话命令面板不应显示项目文件/Git，当前文本：%q", h.tester.Texts())
 	}
-	h.app.Overlays.CmdK.Open = false
+	h.app.MainWindow().CmdK.Open = false
 
 	projDir := t.TempDir()
 	proj := project.Project{ID: "p-en", Name: "Demo", Path: projDir}
@@ -240,7 +240,7 @@ func TestMainUIEnglishRender(t *testing.T) {
 	h.app.Signals.Notify()
 	h.settle()
 
-	h.app.Overlays.CmdK.Open = true
+	h.app.MainWindow().CmdK.Open = true
 	h.app.Signals.Notify()
 	h.settle()
 	for _, want := range []string{"Actions", "Open project files", "Open Git panel", "Add project…"} {
@@ -248,7 +248,7 @@ func TestMainUIEnglishRender(t *testing.T) {
 			t.Fatalf("英文项目会话命令面板缺少 %q，当前文本：%q", want, h.tester.Texts())
 		}
 	}
-	h.app.Overlays.CmdK.Open = false
+	h.app.MainWindow().CmdK.Open = false
 	h.app.Signals.Notify()
 
 	// 3. 右侧面板（项目文件 / Git）在项目会话下应渲染英文界面与非仓库提示。

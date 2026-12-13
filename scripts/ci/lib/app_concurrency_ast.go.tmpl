@@ -122,7 +122,6 @@ var baselineAppMainThreadFields = map[string]bool{
 	"Panels":              true,
 	"Settings":            true,
 	"Composer":            true,
-	"Overlays":            true,
 	"PluginSurfaces":      true,
 	"SkinStudio":          true,
 }
@@ -142,7 +141,6 @@ var baselineAppMainThreadMethods = map[string]bool{
 	"ChatMaxWidth":               true,
 	"AnyRunning":                 true,
 	"SyncKeepAwake":              true,
-	"CloseTransientPopovers":     true,
 	"ResolvedCodeFont":           true,
 	"OpenImageLightbox":          true,
 	"CloseImageLightbox":         true,
@@ -168,6 +166,26 @@ var knownUISubstatePtrTypes = map[string]bool{
 	"SessionPanelState":         true,
 	"ProjectMenuState":          true,
 	"RevertModalState":          true,
+	"WindowScope":               true,
+	"PaneScope":                 true,
+}
+
+// businessDomainRoots 列出五大垂直业务域根目录；其生产结构体严禁以匿名嵌入或具名字段持有 state.App / *state.App。
+var businessDomainRoots = []string{
+	"internal/app/chat",
+	"internal/app/desktop",
+	"internal/app/panel",
+	"internal/app/settings",
+	"internal/app/sidebar",
+}
+
+func isBusinessDomainPkg(pkgDir string) bool {
+	for _, root := range businessDomainRoots {
+		if pkgDir == root || strings.HasPrefix(pkgDir, root+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // valKind 描述变量或表达式在线程所有权与调度分析中的语义类别。
@@ -180,6 +198,7 @@ const (
 	kindUISubstatePtr
 	kindRuntime
 	kindWindow
+	kindUIContext
 	kindPrefStore
 	kindTrustedDispatch
 )
@@ -663,7 +682,11 @@ func (c *checker) resolveTypeAlias(pf *parsedFile, expr ast.Expr, visited map[st
 // isStatePkgExpr 判断选择器或裸标识符是否指向 internal/app/state 中的指定类型名（或任意类型）。
 func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCategory string, typeName string, isPtr bool) {
 	pf, expr = c.resolveTypeAlias(pf, expr, nil)
-	if star, ok := expr.(*ast.StarExpr); ok {
+	for {
+		star, ok := expr.(*ast.StarExpr)
+		if !ok {
+			break
+		}
 		isPtr = true
 		pf, expr = c.resolveTypeAlias(pf, star.X, nil)
 	}
@@ -683,6 +706,8 @@ func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCatego
 			return "pane", x.Sel.Name, isPtr
 		case impPath == "github.com/egoist/mygo":
 			return "mygo", x.Sel.Name, isPtr
+		case impPath == "github.com/egoist/mygo/ui":
+			return "mygoui", x.Sel.Name, isPtr
 		case impPath == "sync":
 			return "sync", x.Sel.Name, isPtr
 		}
@@ -694,6 +719,8 @@ func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCatego
 			return "stateplugins", x.Name, isPtr
 		case pf.pkgDir == "internal/app/state/kit/pane" || pf.hasDotImport("internal/app/state/kit/pane"):
 			return "pane", x.Name, isPtr
+		case pf.hasDotImport("github.com/egoist/mygo/ui"):
+			return "mygoui", x.Name, isPtr
 		case pf.hasDotImport("sync"):
 			return "sync", x.Name, isPtr
 		}
@@ -794,6 +821,8 @@ func (c *checker) classifyTypeExpr(pf *parsedFile, expr ast.Expr) (valKind, stri
 			}
 		case "Runtime":
 			return kindRuntime, ""
+		case "PopoutWindow":
+			return kindWindow, ""
 		default:
 			if isPtr && knownUISubstatePtrTypes[name] {
 				return kindUISubstatePtr, ""
@@ -806,6 +835,10 @@ func (c *checker) classifyTypeExpr(pf *parsedFile, expr ast.Expr) (valKind, stri
 	case "mygo":
 		if isPtr && name == "Window" {
 			return kindWindow, ""
+		}
+	case "mygoui":
+		if isPtr && name == "Context" {
+			return kindUIContext, ""
 		}
 	}
 
@@ -859,8 +892,13 @@ func (c *checker) computeStructClosures() {
 						si.fieldType[fn.Name] = structName
 					}
 				}
-				if len(field.Names) == 0 && structName != "" {
-					si.fieldType[structName] = structName
+				if len(field.Names) == 0 {
+					if structName != "" {
+						si.fieldType[structName] = structName
+					}
+					if kind != kindUnknown && tname != "" {
+						si.fieldKinds[tname] = kind
+					}
 				}
 			}
 		}
@@ -1107,6 +1145,8 @@ func (c *checker) checkProdRules(pf *parsedFile) {
 	if pf.pkgDir == "internal/app/state" {
 		c.checkNoBusType(pf)
 	}
+	// Rule 5c: 五大垂直业务域生产结构体严禁持有 state.App / *state.App（覆盖匿名嵌入、具名字段、内联匿名 struct 与别名）
+	c.checkNoBusinessDomainStateAppStructs(pf)
 	// Rule 1: 包级 UI 指针外挂表（含别名/命名 map/嵌套结构体，放行包级函数值内局部 map）+ 全文件顶层宿主指针键 map
 	c.checkUIPtrMaps(pf)
 	// Rule 2 & 3: 互斥锁白名单/配额/包级锁禁令/禁用名 + 独立拦截 sync.Cond 与 sync.NewCond
@@ -1129,6 +1169,34 @@ func (c *checker) checkNoBusType(pf *parsedFile) {
 			}
 		}
 	}
+}
+
+// checkNoBusinessDomainStateAppStructs 禁止五大业务域生产结构体（具名或函数内联匿名）
+// 通过匿名嵌入或具名字段持有 state.App / *state.App（支持 import 别名与包内类型别名）。
+func (c *checker) checkNoBusinessDomainStateAppStructs(pf *parsedFile) {
+	if pf.isTest || !isBusinessDomainPkg(pf.pkgDir) {
+		return
+	}
+	ast.Inspect(pf.file, func(n ast.Node) bool {
+		st, ok := n.(*ast.StructType)
+		if !ok || st.Fields == nil {
+			return true
+		}
+		for _, field := range st.Fields.List {
+			cat, name, _ := c.resolveStateTypeName(pf, field.Type)
+			if cat != "state" || name != "App" {
+				continue
+			}
+			if len(field.Names) == 0 {
+				c.addErr(field.Pos(), pf.rel, "业务域生产结构体禁止匿名嵌入 state.App / *state.App，请改为显式窄子状态与 *state.WindowScope / *state.PaneScope")
+				continue
+			}
+			for _, id := range field.Names {
+				c.addErr(id.Pos(), pf.rel, fmt.Sprintf("业务域生产结构体禁止通过字段 %s 持有 state.App / *state.App，请改为显式窄子状态与 *state.WindowScope / *state.PaneScope", id.Name))
+			}
+		}
+		return true
+	})
 }
 
 type appImports struct {
@@ -1965,6 +2033,12 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 				return kindTrustedDispatch, ""
 			}
 		}
+		if baseKind == kindWindow && field == "Update" {
+			return kindTrustedDispatch, ""
+		}
+		if baseKind == kindUIContext && field == "Post" {
+			return kindTrustedDispatch, ""
+		}
 		if baseStruct != "" {
 			if si := c.pkgStructs[pf.pkgDir][baseStruct]; si != nil {
 				if fk, ok := si.fieldKinds[field]; ok {
@@ -1983,6 +2057,9 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 		}
 		if field == "Win" {
 			return kindWindow, ""
+		}
+		if field == "UICtx" {
+			return kindUIContext, ""
 		}
 		return kindUnknown, ""
 
@@ -2012,6 +2089,11 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 			return kindTrustedDispatch, ""
 		}
 		if sel, ok := stripParens(x.Fun).(*ast.SelectorExpr); ok {
+			if sel.Sel.Name == "Current" && len(x.Args) == 0 {
+				if pkgIdent, ok := stripParens(sel.X).(*ast.Ident); ok && pf.resolvePkgPath(pkgIdent.Name) == "github.com/egoist/mygo/ui" {
+					return kindUIContext, ""
+				}
+			}
 			if sel.Sel.Name == "Prefs" && len(x.Args) == 0 {
 				return kindPrefStore, ""
 			}
@@ -2020,7 +2102,15 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 				switch sel.Sel.Name {
 				case "CurrentView":
 					return kindSessionView, ""
-				case "WorkspaceCacheEntryFor", "EnsureSessionPanel":
+				case "WorkspaceCacheEntryFor", "EnsureSessionPanel",
+					"MainWindow", "EnsureWindow", "Window", "WindowForContext", "CurrentWindow",
+					"WindowForPaneID", "WindowForPane", "PaneScopeFor", "ActivePaneScope":
+					return kindUISubstatePtr, ""
+				}
+			}
+			if baseKind == kindUISubstatePtr {
+				switch sel.Sel.Name {
+				case "EnsurePane", "Pane", "ActivePaneScope", "Window":
 					return kindUISubstatePtr, ""
 				}
 			}
@@ -2149,7 +2239,7 @@ func (c *checker) isExprTrustedDispatcher(pf *parsedFile, sc *lexScope, expr ast
 func (c *checker) verifyUIDispatchCall(pf *parsedFile, sc *lexScope, call *ast.CallExpr, knownBools map[int]bool) (int, bool) {
 	fun := stripParens(call.Fun)
 
-	// 1. 权威运行时 / 窗口方法：rt.Dispatch(fn)、rt.PostUI(fn)、rt.CallUI(ctx, fn)、win.Update(fn)、deps.Update(fn)
+	// 1. 权威运行时 / 窗口 / UI 上下文方法：rt.Dispatch(fn)、rt.PostUI(fn)、rt.CallUI(ctx, fn)、win.Update(fn)、c.Post(fn)、deps.Update(fn)
 	if sel, ok := fun.(*ast.SelectorExpr); ok {
 		recvKind, _ := c.evalExprKind(pf, sc, sel.X)
 		switch {
@@ -2158,6 +2248,8 @@ func (c *checker) verifyUIDispatchCall(pf *parsedFile, sc *lexScope, call *ast.C
 		case recvKind == kindRuntime && sel.Sel.Name == "CallUI" && len(call.Args) == 2:
 			return 1, true
 		case recvKind == kindWindow && sel.Sel.Name == "Update" && len(call.Args) == 1:
+			return 0, true
+		case recvKind == kindUIContext && sel.Sel.Name == "Post" && len(call.Args) == 1:
 			return 0, true
 		}
 		if k, _ := c.evalExprKind(pf, sc, sel); k == kindTrustedDispatch && len(call.Args) == 1 {
@@ -2505,6 +2597,8 @@ func (c *checker) verifyUnderlyingDispatch(pf *parsedFile, sc *lexScope, call *a
 		case recvKind == kindRuntime && sel.Sel.Name == "CallUI" && len(call.Args) == 2:
 			return 1, true
 		case recvKind == kindWindow && sel.Sel.Name == "Update" && len(call.Args) == 1:
+			return 0, true
+		case recvKind == kindUIContext && sel.Sel.Name == "Post" && len(call.Args) == 1:
 			return 0, true
 		}
 		if k, _ := c.evalExprKind(pf, sc, sel); k == kindTrustedDispatch && len(call.Args) == 1 {

@@ -59,7 +59,7 @@ func ClearBackdropCache(h *Host) {
 }
 
 func (a *view) resolveGlobalBackgroundConfig() *background.GlobalConfig {
-	bg := a.Prefs.ChatBackground
+	bg := a.prefs.ChatBackground
 	if bg == nil || !background.IsValidFileName(bg.File) {
 		return nil
 	}
@@ -68,8 +68,8 @@ func (a *view) resolveGlobalBackgroundConfig() *background.GlobalConfig {
 		Fit:       background.NormalizeFit(background.FitMode(bg.Fit)),
 		Strength:  background.NormalizeStrength(bg.Strength),
 		Effect:    background.NormalizeEffect(background.EffectMode(bg.Effect)),
-		OnNewChat: a.Prefs.ChatBackgroundShowOnNewChat(),
-		InChat:    a.Prefs.ChatBackgroundShowInChat(),
+		OnNewChat: a.prefs.ChatBackgroundShowOnNewChat(),
+		InChat:    a.prefs.ChatBackgroundShowInChat(),
 	}
 }
 
@@ -96,8 +96,8 @@ func (a *view) buildBackdropLayer(scope string) {
 		ready    bool
 	}
 	snapMemo := ui.NewMemo(func() backdropKey {
-		_ = a.Signals.Watch(kit.DomainTheme)
-		grain := a.Prefs.GrainEnabled()
+		_ = a.signals.Watch(kit.DomainTheme)
+		grain := a.prefs.GrainEnabled()
 		if scope == "outer" {
 			return backdropKey{grain: grain}
 		}
@@ -106,7 +106,7 @@ func (a *view) buildBackdropLayer(scope string) {
 			bgScope = background.ScopeNewChat
 		}
 		skinKey, skinBG := a.activeSkinBackground()
-		eff, hasBG := background.ResolveEffective(a.DataDir, skinKey, skinBG, a.resolveGlobalBackgroundConfig(), bgScope)
+		eff, hasBG := background.ResolveEffective(a.dataDir, skinKey, skinBG, a.resolveGlobalBackgroundConfig(), bgScope)
 		if !hasBG {
 			return backdropKey{grain: grain}
 		}
@@ -228,7 +228,7 @@ func (a *view) globalBackdropThumbnail(fileName string) *ui.Bitmap {
 	}
 	eff := background.EffectiveLayer{
 		CacheKey: cacheKey,
-		FilePath: filepath.Join(background.Dir(a.DataDir), fileName),
+		FilePath: filepath.Join(background.Dir(a.dataDir), fileName),
 		Effect:   background.EffectNone,
 	}
 	_, bmp := a.loadBackdropResource(rt, eff, backdrop.EffectNone)
@@ -244,7 +244,7 @@ func (a *view) loadBackdropResource(rt *backdropRuntime, eff background.Effectiv
 	gen := rt.gen.Load()
 	cache := rt.cache
 
-	dataDir := a.DataDir
+	dataDir := a.dataDir
 	readRaw := func() ([]byte, error) {
 		if eff.FromSkin {
 			raw, _, err := background.DecodeSkinDataURL(eff.DataURL)
@@ -255,8 +255,8 @@ func (a *view) loadBackdropResource(rt *backdropRuntime, eff background.Effectiv
 
 	// 无头测试或未接入异步更新器时同步加载，保证单测首帧确定性。
 	var update func(func())
-	if a.RT != nil {
-		update = a.RT.DispatchFn()
+	if a.rt != nil {
+		update = a.rt.DispatchFn()
 	}
 	if update == nil {
 		raw, err := readRaw()
@@ -295,7 +295,7 @@ func (a *view) loadBackdropResource(rt *backdropRuntime, eff background.Effectiv
 			if err != nil {
 				rt.failed[entryKey] = true
 			}
-			a.Signals.Notify(kit.DomainTheme)
+			a.signals.Notify(kit.DomainTheme)
 		})
 	}()
 	return nil, nil
@@ -303,42 +303,42 @@ func (a *view) loadBackdropResource(rt *backdropRuntime, eff background.Effectiv
 
 // applyGlobalBackgroundFile 写入或更新全局背景文件名，保留独立配置并在后台清理孤儿旧图。
 func (a *view) applyGlobalBackgroundFile(fileName string) {
-	if a.Prefs.ChatBackground == nil {
-		a.Prefs.ChatBackground = &state.ChatBackgroundPrefs{
+	if a.prefs.ChatBackground == nil {
+		a.prefs.ChatBackground = &state.ChatBackgroundPrefs{
 			Fit:      string(background.FitCover),
 			Strength: background.DefaultStrength,
 			Effect:   string(background.EffectNone),
 		}
 	}
-	a.Prefs.ChatBackground.File = fileName
+	a.prefs.ChatBackground.File = fileName
 	ClearBackdropCache(a.host)
-	a.SavePreferences()
+	a.savePreferences()
 	a.notifyPopout()
-	a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
-	if dataDir := strings.TrimSpace(a.DataDir); dataDir != "" {
+	a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+	if dataDir := strings.TrimSpace(a.dataDir); dataDir != "" {
 		keep := fileName
 		go func() { _, _ = background.PruneOrphans(dataDir, keep) }()
 	}
 }
 
 func (a *view) clearGlobalBackground() {
-	a.Prefs.ChatBackground = nil
+	a.prefs.ChatBackground = nil
 	ClearBackdropCache(a.host)
-	a.SavePreferences()
+	a.savePreferences()
 	a.notifyPopout()
-	a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
-	if dataDir := strings.TrimSpace(a.DataDir); dataDir != "" {
+	a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+	if dataDir := strings.TrimSpace(a.dataDir); dataDir != "" {
 		go func() { _, _ = background.PruneOrphans(dataDir) }()
 	}
 }
 
 func (a *view) ensureGlobalBackgroundPrefs() *state.ChatBackgroundPrefs {
-	if a.Prefs.ChatBackground == nil {
-		a.Prefs.ChatBackground = &state.ChatBackgroundPrefs{
+	if a.prefs.ChatBackground == nil {
+		a.prefs.ChatBackground = &state.ChatBackgroundPrefs{
 			Fit:      string(background.FitCover),
 			Strength: background.DefaultStrength,
 			Effect:   string(background.EffectNone),
 		}
 	}
-	return a.Prefs.ChatBackground
+	return a.prefs.ChatBackground
 }

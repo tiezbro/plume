@@ -15,7 +15,10 @@
 
 ### 2. 多窗口、双分屏与右侧面板隔离
 
-- 独立会话副窗必须复用主窗 `BuildChatPaneFor` / `BuildComposerFor`，并持有独立的 `TranscriptViewport`、`EnvCard` 与 `theme.Bind(palRes)` 响应式主题绑定；双会话分屏必须隔离焦点与模型/思考档位。
+- **三级非重叠生命周期（`App` → `WindowScope` → 持久 `PaneScope`/`ChatPane`）**：根 `state.App` 仅保留跨窗口进程共享状态（已物理移除旧全局 `Overlays` 单例与无窗口作用域的 `App.CloseTransientPopovers()`）；窗口与窗格瞬态 UI 均落到单一真实所有者：
+  - **窗口级 `state.WindowScope`**：对称覆盖主窗口（`MainWindowID = "main"`，经 `MainWindow()` 获取且与进程同寿）、独立面板副窗（`PanelWindowID`，`windows_panel.go`）与独立会话副窗（`SessionWindowID`，`windows_session.go`），建窗与关窗对称调用 `EnsureWindow` 与 `DisposeWindow` / `DisposeWindowIf` 杜绝残留。独占窗口级 `CmdK`、`Confirms`、`Lightbox`、`EnvCard`/`EnvRuntime`、通知与文件候选浮层、每窗口独立响应式信号（`OverlaySignals` / `BindOverlaysDomainBridge`）及仅限本窗的 `CloseTransientPopovers()`，确保单窗 `Escape` 与浮层开关绝不跨窗误关。
+  - **持久窗格级 `state.PaneScope` / `ChatPane`**：按 `paneID` 持久存活于所属 `WindowScope`（经 `EnsurePane` 复用、收起分屏时 `DisposePane` 回收，绝不在每帧渲染时临时新建），独占 `ModelMenu`、自动补全（`ChatPane.Composer.Ac`）、思考档位（`ThinkingOpen`）、权限菜单（`PermOpen`）、上下文弹层（`ContextOpen`）、输入框焦点态及每窗格独立响应式信号（`PaneSignals`），保障主窗左右双分屏与独立会话副窗的菜单、锚点与焦点完全隔离。
+- 独立会话副窗必须复用主窗 `BuildChatPaneFor` / `BuildComposerFor`，显式传递该副窗的 `*state.WindowScope` 与持久 `*state.PaneScope`，并持有独立的 `TranscriptViewport` 与 `theme.Bind(palRes)` 响应式主题绑定。
 - 右侧面板 `internal/app/panel/{terminal,files,preview,git,plan,skinstudio}` 六个叶子面板包彼此零 `import`，仅由 `internal/app/panel/frame` 单向组合；与外部业务域联动经最小 `Host` 子契约由 `shell/wire*.go` 装配。
 
 ### 3. 在线自动更新与二进制差分增量更新（OTA）
@@ -37,7 +40,7 @@
 
 ## 事实来源
 
-- `internal/app/sidebar/rail/`、`internal/app/panel/`、`internal/app/desktop/{windows,updater,overlays}/`
+- `internal/app/state/scopes.go`、`internal/app/sidebar/rail/`、`internal/app/panel/`、`internal/app/desktop/{windows,updater,overlays}/`
 - `internal/infra/platform/ota/`、`mygo.json`、`.github/workflows/release.yml`
 - `docs/features/removed-left-rail-features.md`、`docs/features/online-incremental-update.md`、`ARCHITECTURE.md`
 - 相关 rule：[`../tech/app-concurrency.md`](../tech/app-concurrency.md)、[`../tech/ui-design-system.md`](../tech/ui-design-system.md)、[`../tech/backend-storage.md`](../tech/backend-storage.md)

@@ -67,7 +67,7 @@ func BuildHumanRequester(a *state.App, h *Host, sessionID string) workflow.Human
 				AskPayload: askPayload, PlanPayload: planPayload, ExpiresAt: expiresAt,
 				Req: agent.ApprovalRequest{ID: reqCopy.ID, CallID: reqCopy.CallID, SessionID: reqCopy.SessionID, Title: reqCopy.Title, ToolName: string(reqCopy.Kind)},
 			}
-			a.Overlays.Approvals = append(a.Overlays.Approvals, pa)
+			a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, pa)
 			if kind == statewf.RequestKindPlan && planPayload != nil {
 				a.AgentRuntime.Workflow.PlanReviews[reqCopy.ID] = &statewf.PlanReviewState{SessionID: reqCopy.SessionID, RequestID: reqCopy.ID}
 				mName, pID := "", ""
@@ -113,13 +113,13 @@ func removePendingHumanRequest(a *state.App, id string) {
 	}
 	a.RT.Dispatch(func() {
 		reqSID := ""
-		for i, pa := range a.Overlays.Approvals {
+		for i, pa := range a.AgentRuntime.Approvals {
 			if pa.Req.ID != id {
 				continue
 			}
 			reqSID = pa.Req.SessionID
 			pa.SettleOnce.Do(func() { pa.Answering = true })
-			a.Overlays.Approvals = append(a.Overlays.Approvals[:i], a.Overlays.Approvals[i+1:]...)
+			a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
 			a.ClearCollapsedApprovalID(id)
 			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 				a.RT.Ext.Plugins.CleanupRequestCard(id)
@@ -145,7 +145,7 @@ func ResolveAskUser(a *state.App, id string, reply statewf.AskUserReply) {
 func ResolvePlanApproval(a *state.App, id string, reply statewf.PlanReply) {
 	stewardActive := false
 	if a != nil {
-		for _, pending := range a.Overlays.Approvals {
+		for _, pending := range a.AgentRuntime.Approvals {
 			if pending != nil && pending.Req.ID == id {
 				stewardActive = a.IsSessionStewardActive(pending.Req.SessionID)
 				break
@@ -164,7 +164,7 @@ func ResolvePlanApproval(a *state.App, id string, reply statewf.PlanReply) {
 	}
 	if a != nil && a.AgentRuntime.Workflow.Plans != nil {
 		var reqSID string
-		for _, pa := range a.Overlays.Approvals {
+		for _, pa := range a.AgentRuntime.Approvals {
 			if pa != nil && pa.Req.ID == id && pa.Req.SessionID != "" {
 				reqSID = pa.Req.SessionID
 				break
@@ -192,7 +192,7 @@ func ResolvePlanApproval(a *state.App, id string, reply statewf.PlanReply) {
 
 func applyHandoffEnableAutoOverride(a *state.App, reqID string) {
 	var sid string
-	for _, pa := range a.Overlays.Approvals {
+	for _, pa := range a.AgentRuntime.Approvals {
 		if pa != nil && pa.Req.ID == reqID {
 			sid = strings.TrimSpace(pa.Req.SessionID)
 			break
@@ -214,7 +214,7 @@ func settleHumanRequest(a *state.App, id string, resp workflow.HumanResponse) {
 	if a == nil {
 		return
 	}
-	for i, pa := range a.Overlays.Approvals {
+	for i, pa := range a.AgentRuntime.Approvals {
 		if pa.Req.ID != id {
 			continue
 		}
@@ -226,7 +226,7 @@ func settleHumanRequest(a *state.App, id string, resp workflow.HumanResponse) {
 		if !settled {
 			return
 		}
-		a.Overlays.Approvals = append(a.Overlays.Approvals[:i], a.Overlays.Approvals[i+1:]...)
+		a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
 		a.ClearCollapsedApprovalID(id)
 		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			a.RT.Ext.Plugins.CleanupRequestCard(id)

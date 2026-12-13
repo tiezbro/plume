@@ -188,6 +188,25 @@ func TestExportAllowlistAndPinIsolation(t *testing.T) {
 		t.Fatalf("persisted export dir should remain authorized: %v", err)
 	}
 
+	// 受控字节导出：未授权目录拒绝、危险扩展名拒绝、已授权目录写入 .csv 并剥离路径穿越。
+	csvBytes := []byte("id,cost\n1,0.42\n")
+	if _, err := svc.ExportFileBytes(ctx, "com.plumeai.screenshot", unauthDir, "usage.csv", csvBytes); err == nil {
+		t.Fatal("expected unauthorized dir csv export to fail")
+	}
+	if _, err := svc.ExportFileBytes(ctx, "com.plumeai.screenshot", allowedDir, "evil.sh", csvBytes); err == nil {
+		t.Fatal("expected disallowed .sh export extension to fail")
+	}
+	csvRes, err := svc.ExportFileBytes(ctx, "com.plumeai.screenshot", allowedDir, "../plume-usage.csv", csvBytes)
+	if err != nil {
+		t.Fatalf("ExportFileBytes authorized csv failed: %v", err)
+	}
+	if filepath.Base(csvRes.Path) != "plume-usage.csv" || csvRes.Size != int64(len(csvBytes)) {
+		t.Fatalf("unexpected csv export result: %+v", csvRes)
+	}
+	if got, rerr := os.ReadFile(csvRes.Path); rerr != nil || string(got) != string(csvBytes) {
+		t.Fatalf("exported csv mismatch: got=%q err=%v", got, rerr)
+	}
+
 	// Pin 归属隔离与 ClosePlugin 自动关闭。
 	pinID, err := svc.OpenPin(ctx, "com.plumeai.screenshot", capext.ScreenPinOpenRequest{
 		MediaRef: "media://s/shot.png", X: 10, Y: 20, Width: 100, Height: 80,

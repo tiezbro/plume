@@ -21,18 +21,18 @@ import (
 )
 
 func (a *view) ensureWorkspaceFilesLoaded() {
-	a.ensureWorkspaceFilesLoadedFor(a.composerBinding(a.ActivePane()))
+	a.ensureWorkspaceFilesLoadedFor(a.composerBinding(a.activePane()))
 }
 func (a *view) ensureWorkspaceFilesLoadedFor(pc paneComposer) {
 	ac := pc.ac
 	var roots []string
-	if pc.cp != nil && pc.cp.IsPrimary() && !a.Composer.Panes.IsSplit() && a.host.CurrentScopeRoots != nil {
+	if pc.cp != nil && pc.cp.IsPrimary() && !a.composer.Panes.IsSplit() && a.host.CurrentScopeRoots != nil {
 		roots = a.host.CurrentScopeRoots()
 	} else {
 		if cwd := pc.cwd(); cwd != "" {
 			roots = append(roots, cwd)
 		}
-		if proj := a.ProjectForSession(pc.sid()); proj != nil {
+		if proj := a.projectForSession(pc.sid()); proj != nil {
 			for _, extra := range proj.ExtraFolders() {
 				if extra != "" && !slices.Contains(roots, extra) {
 					roots = append(roots, extra)
@@ -54,7 +54,11 @@ func (a *view) ensureWorkspaceFilesLoadedFor(pc paneComposer) {
 	if (ac.FileCacheKey == key && time.Since(ac.FileCacheAt) < acCacheTTL) || (ac.FileCacheLoading && ac.FileCacheKey == key) {
 		return
 	}
-	update := a.RT.DispatchFn()
+	rt := a.runtime()
+	if rt == nil {
+		return
+	}
+	update := rt.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -71,8 +75,8 @@ func (a *view) ensureWorkspaceFilesLoadedFor(pc paneComposer) {
 			ac.Files = entries
 			ac.CachedItemsValid = false
 			ac.FileCacheGen++
-			a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-			if len(a.Panels.SessionWindows) > 0 && notify != nil {
+			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+			if len(a.panels.SessionWindows) > 0 && notify != nil {
 				notify()
 			}
 		})
@@ -139,29 +143,32 @@ func (a *view) ensureLocalExtensionsLoadedFor(pc paneComposer) {
 }
 
 func (a *view) refreshLocalExtensions(force bool) {
-	a.refreshLocalExtensionsFor(a.composerBinding(a.ActivePane()), force)
+	a.refreshLocalExtensionsFor(a.composerBinding(a.activePane()), force)
 }
 
 func (a *view) refreshLocalExtensionsFor(pc paneComposer, force bool) {
-	ac, sid, cwd := pc.ac, pc.sid(), pc.cwd()
-	key := cwd + "\x00" + a.DataDir
+	ac, sid, cwd, dataDir := pc.ac, pc.sid(), pc.cwd(), a.dataDir()
+	key := cwd + "\x00" + dataDir
 	if !force && ((ac.ExtCacheKey == key && time.Since(ac.ExtCacheAt) < acCacheTTL) || (ac.ExtCacheLoading && ac.ExtCacheKey == key)) {
 		return
 	}
-	update := a.RT.DispatchFn()
+	rt := a.runtime()
+	if rt == nil {
+		return
+	}
+	update := rt.DispatchFn()
 	if update == nil {
 		return
 	}
 	ac.ExtCacheKey, ac.ExtCacheLoading = key, true
 	ac.ExtCacheGen++
 	gen := ac.ExtCacheGen
-	dataDir := a.DataDir
 	skillMgr := a.skillManager()
 	notify := a.host.NotifyPopoutWindows
 	go func() {
 		cmds, skills := discoverLocalCommands(cwd, dataDir), discoverManagedSkills(skillMgr, cwd, dataDir)
 		update(func() {
-			if ac.ExtCacheGen != gen || a.SessionCWD(sid)+"\x00"+a.DataDir != key {
+			if ac.ExtCacheGen != gen || a.sessionCWD(sid)+"\x00"+a.dataDir() != key {
 				return
 			}
 			ac.ExtCacheLoading = false
@@ -170,8 +177,8 @@ func (a *view) refreshLocalExtensionsFor(pc paneComposer, force bool) {
 			ac.Skills = skills
 			ac.CachedItemsValid = false
 			ac.ExtCacheGen++
-			a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-			if len(a.Panels.SessionWindows) > 0 && notify != nil {
+			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+			if len(a.panels.SessionWindows) > 0 && notify != nil {
 				notify()
 			}
 		})
@@ -379,10 +386,17 @@ func HasPluginDollarCommand(a *state.App, name string) bool {
 
 // ExecutePluginDollarCommand 查找并分发执行由外部插件注册的 `$name` 命令。
 func ExecutePluginDollarCommand(a *state.App, sessionID, name, args string) bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a == nil {
 		return false
 	}
-	for _, cc := range a.RT.Ext.Plugins.CommandContributors() {
+	return executePluginDollarCommand(a.RT, sessionID, name, args)
+}
+
+func executePluginDollarCommand(rt *state.Runtime, sessionID, name, args string) bool {
+	if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
+		return false
+	}
+	for _, cc := range rt.Ext.Plugins.CommandContributors() {
 		if dc, ok := cc.(dollarCommandContributor); ok && dc.ExecuteDollarCommand(sessionID, name, args) {
 			return true
 		}
@@ -396,7 +410,7 @@ func (a *view) guardUnsupportedCompactFor(sessionID, raw string) bool {
 	if !(isSlash && inv.Trigger == '/' && inv.Name == "compact") && !isAt {
 		return false
 	}
-	model, ok := a.contextTargetModel(cmp.Or(sessionID, a.CurrentID))
+	model, ok := a.contextTargetModel(cmp.Or(sessionID, a.currentID()))
 	if !ok || model.EngineMeta().SupportsCompact() {
 		return false
 	}
@@ -405,6 +419,6 @@ func (a *view) guardUnsupportedCompactFor(sessionID, raw string) bool {
 	if loc := strings.ToLower(strings.TrimSpace(i18n.Locale())); loc != "" && !strings.HasPrefix(loc, "zh") {
 		msg = "Current engine " + name + " does not support /compact"
 	}
-	a.PushToast(ui.Toast{Title: msg, Type: "warning"})
+	a.pushToast(ui.Toast{Title: msg, Type: "warning"})
 	return true
 }

@@ -1343,6 +1343,18 @@ func (s *leaseDesktopOpsStub) ExportMediaFile(_ context.Context, pluginID, _, di
 	return capext.ExportFileResult{Path: path, Size: 64}, nil
 }
 
+func (s *leaseDesktopOpsStub) ExportFileBytes(_ context.Context, pluginID, dir, filename string, data []byte) (capext.ExportFileResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cleanDir := filepath.Clean(dir)
+	if !s.exportAllowlist[pluginID][cleanDir] {
+		return capext.ExportFileResult{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "export directory not authorized")
+	}
+	path := filepath.Join(cleanDir, filename)
+	s.exportedDir = append(s.exportedDir, path)
+	return capext.ExportFileResult{Path: path, Size: int64(len(data))}, nil
+}
+
 func TestScreenHostDesktopOpsPluginLeaseHotReloadAndRevokedRejection(t *testing.T) {
 	mainLoop := newLeaseTestMainLoop()
 	defer mainLoop.close()

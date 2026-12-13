@@ -12,34 +12,30 @@ func (a *view) paneSessionID(cp *state.ChatPane) string {
 	if cp != nil {
 		return cp.SessionID
 	}
-	return a.ActiveSessionID()
+	return a.activeSessionID()
 }
 
 // modelIndexForPane 返回指定聊天窗格当前应生效的模型下标。
 func (a *view) modelIndexForPane(cp *state.ChatPane) int {
-	return a.ModelIndexForSession(a.paneSessionID(cp))
+	return a.modelIndexForSession(a.paneSessionID(cp))
 }
 
 // modelForPane 按目标聊天窗格解析应展示与使用的模型。
 func (a *view) modelForPane(cp *state.ChatPane) (state.ComposerModel, bool) {
 	idx := a.modelIndexForPane(cp)
-	if idx < 0 {
+	models := a.models()
+	if idx < 0 || idx >= len(models) {
 		return state.ComposerModel{}, false
 	}
-	return a.Models[idx], true
+	return models[idx], true
 }
 
 func (a *view) thinkingEffortForPane(cp *state.ChatPane) llm.ThinkingEffort {
-	return a.ThinkingEffortForSession(a.paneSessionID(cp))
+	return a.thinkingEffortForSession(a.paneSessionID(cp))
 }
 
 func (a *view) sessionIsConnectingOrRetrying(sessionID string) bool {
-	var view *state.SessionView
-	if sessionID == "" {
-		view = a.Draft
-	} else {
-		view = a.Views[sessionID]
-	}
+	view := a.sessionView(sessionID)
 	if view == nil || view.Cancel == nil || len(view.Messages) == 0 {
 		return false
 	}
@@ -55,72 +51,75 @@ func (a *view) saveSelection(id string, change session.ModelChange) bool {
 	if a.host.SaveSelection != nil {
 		return a.host.SaveSelection(id, change)
 	}
-	for i := range a.Sessions {
-		if a.Sessions[i].ID == id {
-			change.Apply(&a.Sessions[i])
-			break
-		}
-	}
+	a.applySessionModelChange(id, change)
 	return true
 }
 
 func (a *view) selectModel(id string, index int, active bool) bool {
-	chosen := a.Models[index]
+	chosen := a.models()[index]
 	if id == "" {
-		a.Composer.DraftModelID = chosen.Id
+		a.composer.DraftModelID = chosen.Id
 	} else if !a.saveSelection(id, session.ModelChange{Model: chosen.Id, HarnessID: chosen.EngineMeta().HarnessID(), UpdateHarness: true}) {
 		return false
 	}
 	if active {
-		a.ModelIdx = index
+		a.setModelIdx(index)
 	}
 	return true
 }
 
 // chooseModel 为当前激活窗格选择模型。
 func (a *view) chooseModel(index int) {
-	a.chooseModelForPane(a.ActivePane(), index)
+	a.chooseModelForPane(a.activePane(), index)
 }
 
 // chooseModelForPane 为指定窗格所绑定的会话选择模型：
 // - 在空白页选择：若首句正在连接/等重试弹确认重发，否则仅记为草稿临时选择（不改全局默认）；
 // - 在已有会话选择：若正连接/等待重试弹确认重发，否则记入该会话独立模型，且仅在命中激活窗格时同步全局 ModelIdx。
 func (a *view) chooseModelForPane(cp *state.ChatPane, index int) {
-	if index < 0 || index >= len(a.Models) {
+	models := a.models()
+	if index < 0 || index >= len(models) {
 		return
 	}
 	targetSID := a.paneSessionID(cp)
-	curIdx := a.ModelIndexForSession(targetSID)
-	chosen := a.Models[index]
+	curIdx := a.modelIndexForSession(targetSID)
+	chosen := models[index]
 	// 已有消息的会话禁止跨外部执行引擎切换，避免割裂黑盒引擎的原生会话与工具账本。
 	if !a.sessionEngineLockFor(targetSID).Allows(chosen) {
 		return
 	}
 	if curIdx != index && a.sessionIsConnectingOrRetrying(targetSID) {
-		a.Overlays.Confirms.ModelSwitch = &state.ModelSwitchConfirmState{
+		win := a.windowForPane(cp)
+		win.Confirms.ModelSwitch = &state.ModelSwitchConfirmState{
 			SessionID: targetSID,
 			ModelIdx:  index,
 			ModelID:   chosen.Id,
 			ModelName: chosen.Name,
 		}
-		a.Signals.Notify(kit.DomainOverlays)
+		paneID := ""
+		if cp != nil {
+			paneID = cp.ID
+		}
+		win.SetConfirmTarget(paneID, targetSID)
+		win.SyncConfirmDialogSignals()
+		a.signals.Notify(kit.DomainOverlays)
 		return
 	}
-	a.selectModel(targetSID, index, cp == nil || a.IsActivePane(cp))
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.selectModel(targetSID, index, cp == nil || a.isActivePane(cp))
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) chooseThinkingEffortForCurrent(nextEffort llm.ThinkingEffort) {
-	a.chooseThinkingEffortForPane(a.ActivePane(), nextEffort)
+	a.chooseThinkingEffortForPane(a.activePane(), nextEffort)
 }
 
 func (a *view) chooseThinkingEffortForPane(cp *state.ChatPane, nextEffort llm.ThinkingEffort) {
 	targetSID := a.paneSessionID(cp)
 	if targetSID == "" {
-		a.Composer.DraftThinkingEffort = string(nextEffort)
-		a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+		a.composer.DraftThinkingEffort = string(nextEffort)
+		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		return
 	}
 	a.saveSelection(targetSID, session.ModelChange{ThinkingEffort: string(nextEffort)})
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }

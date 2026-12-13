@@ -79,7 +79,7 @@ func TestFrameP6DiagnosticsSessionSwitchAndNoPrefetchWhenClosed(t *testing.T) {
 			return ""
 		},
 	}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)

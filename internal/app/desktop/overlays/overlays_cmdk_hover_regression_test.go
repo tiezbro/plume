@@ -47,20 +47,21 @@ func cmdKColorDiff(a, b color.RGBA) int {
 func TestCmdKHoverFollowAndKeyboardLock(t *testing.T) {
 	a := &state.App{}
 	a.Prefs.ReduceMotion = "on"
-	a.Overlays.CmdK.Open = true
-	a.Overlays.CmdK.Active = 0
+	win := a.MainWindow()
+	win.CmdK.Open = true
+	win.CmdK.Active = 0
 	h := &Host{
 		SessionActionsHost: SessionActionsHost{
 			ProjectNameForSession: func(session.Summary) string { return "" },
 		},
 	}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildCmdKOverlay()
+		v.buildCmdKOverlay(win)
 	}, 760, 620)
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
@@ -104,8 +105,8 @@ func TestCmdKHoverFollowAndKeyboardLock(t *testing.T) {
 		tt.MoveTo(tc.rect.Center())
 		tt.Advance(200 * time.Millisecond)
 		tt.Frame()
-		if a.Overlays.CmdK.Active != tc.wantIdx {
-			t.Fatalf("鼠标移至 Cmd+K 第 %d 行后 CmdKActive 应为 %d，got=%d", tc.wantIdx, tc.wantIdx, a.Overlays.CmdK.Active)
+		if win.CmdK.Active != tc.wantIdx {
+			t.Fatalf("鼠标移至 Cmd+K 第 %d 行后 CmdKActive 应为 %d，got=%d", tc.wantIdx, tc.wantIdx, win.CmdK.Active)
 		}
 		img := tt.Image()
 		if got := sampleCmdKStripe(img, tc.rect); cmdKColorDiff(got, bgActiveRef) > 4 {
@@ -121,26 +122,26 @@ func TestCmdKHoverFollowAndKeyboardLock(t *testing.T) {
 	tt.MoveTo(pt1)
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	if a.Overlays.CmdK.Active != 1 {
-		t.Fatalf("移至第 1 行后 CmdKActive 应为 1，got=%d", a.Overlays.CmdK.Active)
+	if win.CmdK.Active != 1 {
+		t.Fatalf("移至第 1 行后 CmdKActive 应为 1，got=%d", win.CmdK.Active)
 	}
 	tt.Key(0, ui.KeyDown)
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	if a.Overlays.CmdK.Active != 2 {
-		t.Fatalf("按 ↓ 后 CmdKActive 应为 2，got=%d", a.Overlays.CmdK.Active)
+	if win.CmdK.Active != 2 {
+		t.Fatalf("按 ↓ 后 CmdKActive 应为 2，got=%d", win.CmdK.Active)
 	}
-	a.Overlays.CmdK.Scroll.ScrollTo(0, 34)
+	win.CmdK.Scroll.ScrollTo(0, 34)
 	tt.Frame()
-	a.Overlays.CmdK.Scroll.ScrollTo(0, 0)
+	win.CmdK.Scroll.ScrollTo(0, 0)
 	tt.Frame()
 	tt.HoldModifiers(ui.Cmd)
 	tt.HoldModifiers(0)
 	tt.MoveTo(ui.Point{X: pt1.X + 1, Y: pt1.Y})
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	if a.Overlays.CmdK.Active != 2 {
-		t.Fatalf("键盘锁定时静止/微抖鼠标不应抢焦，CmdKActive 应保持 2，got=%d", a.Overlays.CmdK.Active)
+	if win.CmdK.Active != 2 {
+		t.Fatalf("键盘锁定时静止/微抖鼠标不应抢焦，CmdKActive 应保持 2，got=%d", win.CmdK.Active)
 	}
 	imgLocked := tt.Image()
 	if got := sampleCmdKStripe(imgLocked, r2); cmdKColorDiff(got, bgActiveRef) > 4 {
@@ -153,13 +154,13 @@ func TestCmdKHoverFollowAndKeyboardLock(t *testing.T) {
 	// 3. 鼠标真实移动 >= 2px 后立刻解锁切回鼠标跟随（绝不因 NativeScroll 截断而永久死锁）。
 	tt.MoveTo(ui.Point{X: pt1.X + 4, Y: pt1.Y})
 	tt.Frame()
-	if a.Overlays.CmdK.Active != 1 {
-		t.Fatalf("鼠标真实移动 >= 2px 后应立即切回第 1 行，got=%d", a.Overlays.CmdK.Active)
+	if win.CmdK.Active != 1 {
+		t.Fatalf("鼠标真实移动 >= 2px 后应立即切回第 1 行，got=%d", win.CmdK.Active)
 	}
 	tt.MoveTo(r0.Center())
 	tt.Frame()
-	if a.Overlays.CmdK.Active != 0 {
-		t.Fatalf("解锁后移至第 0 行应实时跟随，got=%d", a.Overlays.CmdK.Active)
+	if win.CmdK.Active != 0 {
+		t.Fatalf("解锁后移至第 0 行应实时跟随，got=%d", win.CmdK.Active)
 	}
 
 	assertReactiveClean(t, tt)

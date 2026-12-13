@@ -122,7 +122,7 @@ func computeStackedStageSnap(a *state.App, cfg MainStageLayout) stackedStageSnap
 // BuildMainStageLayout 在主卡片内维护稳定的「对话舞台 + 可选底部堆叠面板」槽位树：
 // 无论横排与上下排切换、面板开合还是窄窗竖向全屏展开/折叠，chatContent 始终留在同一父节点路径下，避免重挂载导致入场动效重播或输入框丢焦。
 func BuildMainStageLayout(a *state.App, h *Host, cfg MainStageLayout, chatContent func()) {
-	v := &view{App: a, host: h.orEmpty()}
+	v := newView(a, h)
 	pal := theme.Reader()
 	snapMemo := ui.NewMemo(func() stackedStageSnap {
 		return computeStackedStageSnap(a, cfg)
@@ -222,7 +222,7 @@ func (a *view) buildStackedBottomPanel(snapMemo *ui.Memo[stackedStageSnap]) {
 	pal := theme.Reader()
 	shellBg := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Shell })
 	lineFloat := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineFloat })
-	shell := ui.Column().Key("panel-shell").Ref(&a.Panels.PanelHandle).Style(
+	shell := ui.Column().Key("panel-shell").Ref(&a.panels.PanelHandle).Style(
 		s.Height(func() s.Length { return s.Px(snapMemo.Get().shownH) }),
 		s.NoShrink(true), s.Width(s.Fill), s.Background(shellBg),
 		s.BorderWidth(1, 0, 0, 0),
@@ -286,12 +286,12 @@ func (a *view) buildStackedVertResizer(snapMemo *ui.Memo[stackedStageSnap]) {
 			if ev.Button != 0 {
 				return
 			}
-			st := a.ensureSessionPanelWidthSlot(a.CurrentID)
+			st := a.ensureSessionPanelWidthSlot(a.currentID())
 			if ev.Clicks == 2 {
 				st.VertDragActive, st.VertDragDeltaY = false, 0
 				st.VerticalShare = paneDefaultShare
 				dragSt = nil
-				a.Signals.Notify(kit.DomainLayout)
+				a.signals.Notify(kit.DomainLayout)
 				return
 			}
 			dragSt = st
@@ -310,7 +310,7 @@ func (a *view) buildStackedVertResizer(snapMemo *ui.Memo[stackedStageSnap]) {
 				maxH := max(paneStackedPanelMin, stageH-paneStackedChatMin-paneStackedGap)
 				nextH := min(maxH, max(paneStackedPanelMin, st.VertDragStartH-st.VertDragDeltaY))
 				st.VerticalShare = min(paneMaxShare, max(paneMinShare, nextH/stageH))
-				a.Signals.Notify(kit.DomainLayout)
+				a.signals.Notify(kit.DomainLayout)
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if dragSt != nil && dragSt.VertDragActive {

@@ -378,7 +378,7 @@ func TestHarnessUnifiedCapabilitiesAndDraftSend(t *testing.T) {
 			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "unexpected model.image result")
 		}
 		usage, err := run.Model().ScanUsage(ctx, pluginsdk.UsageScanRequest{Since: "2026-01-01T00:00:00Z", SessionID: "s9"})
-		if err != nil || usage.InputTokens != 100 || usage.CacheReadTokens != 20 || usage.TotalCost <= 0 {
+		if err != nil || usage.InputTokens != 100 || usage.CacheReadTokens != 20 || usage.TotalCost <= 0 || usage.Entries != 1 || usage.Requests != 1 || len(usage.Records) != 1 {
 			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "unexpected usage.scan result")
 		}
 		gitLog, err := run.Workspace().Git(ctx, pluginsdk.GitRequest{Op: "log", Limit: 5})
@@ -402,5 +402,86 @@ func TestHarnessUnifiedCapabilitiesAndDraftSend(t *testing.T) {
 	out, err := h.CallTool("unified_caps", nil)
 	if err != nil || out.Result.Content != "media://s9/img-1.png" {
 		t.Fatalf("unified_caps failed: out=%+v err=%v", out, err)
+	}
+}
+
+func TestHarnessUsageScanRecordsAndPagination(t *testing.T) {
+	stream1, ttft1 := int64(1200), int64(310)
+	missTokens, missCost, missCause := 2048, 0.012, "tools"
+	sysPart, replyPart := 120.5, 80.25
+
+	all := []pluginsdk.UsageSpendRecord{
+		{
+			ID: 1, SessionID: "s1", CreatedAtMS: 1767225600111, Provider: "openai", Model: "gpt-5",
+			InputTokens: 100, OutputTokens: 40, CostUSD: 0.15, Priced: true,
+			StreamMS: &stream1, FirstTokenMS: &ttft1,
+			Parts:      &pluginsdk.UsageSpendParts{System: &sysPart, OutputReply: &replyPart},
+			MissTokens: &missTokens, MissCost: &missCost, MissCause: &missCause,
+		},
+		{
+			ID: 2, SessionID: "s1", CreatedAtMS: 1767225600222, Provider: "local", Model: "ollama/qwen",
+			InputTokens: 80, OutputTokens: 20, CostUSD: 0, Priced: false,
+		},
+		{
+			ID: 3, SessionID: "s1", CreatedAtMS: 1767225600333, Provider: "openai", Model: "gpt-5",
+			InputTokens: 60, OutputTokens: 10, CostUSD: 0.05, Priced: true,
+		},
+	}
+
+	srv := pluginsdk.NewV2(pluginapi.Identity{ID: "com.example.usage", Version: "2.0.0"})
+	if err := srv.Tool("scan_all", emptyObjSchema, func(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+		if _, err := run.Model().ScanUsage(ctx, pluginsdk.UsageScanRequest{Limit: -1}); err == nil {
+			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "expected error on negative limit")
+		}
+		var collected []pluginsdk.UsageSpendRecord
+		cursor := ""
+		for page := 0; page < 5; page++ {
+			res, err := run.Model().ScanUsage(ctx, pluginsdk.UsageScanRequest{SessionID: "s1", Limit: 2, Cursor: cursor})
+			if err != nil {
+				return pluginapi.ToolResult{}, err
+			}
+			if res.Entries != 3 || res.Requests != 3 {
+				return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "summary counts mismatch")
+			}
+			collected = append(collected, res.Records...)
+			if res.NextCursor == "" {
+				break
+			}
+			cursor = res.NextCursor
+		}
+		if len(collected) != 3 || collected[0].MissCause == nil || *collected[0].MissCause != "tools" ||
+			collected[0].Parts == nil || collected[0].Parts.System == nil || *collected[0].Parts.System != 120.5 ||
+			collected[1].Priced || collected[2].ID != 3 {
+			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "paginated records mismatch")
+		}
+		return pluginapi.ToolResult{Content: "paginated-ok"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(pluginapi.CapUsageScan),
+		plugintest.WithUsageScanHandler(func(_ context.Context, req pluginsdk.UsageScanRequest) (pluginsdk.UsageScanResult, error) {
+			start := 0
+			if req.Cursor == "p2" {
+				start = 2
+			}
+			end := start + req.Limit
+			if end > len(all) {
+				end = len(all)
+			}
+			next := ""
+			if end < len(all) {
+				next = "p2"
+			}
+			return pluginsdk.UsageScanResult{
+				InputTokens: 240, OutputTokens: 70, Requests: 3, Entries: 3, TotalCost: 0.20,
+				Records: all[start:end], NextCursor: next,
+			}, nil
+		}),
+	)
+	out, err := h.CallTool("scan_all", nil)
+	if err != nil || out.Result.Content != "paginated-ok" {
+		t.Fatalf("scan_all failed: out=%+v err=%v", out, err)
 	}
 }

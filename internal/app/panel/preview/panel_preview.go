@@ -36,18 +36,18 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 		return
 	}
 	clean := filepath.Clean(filePath)
-	a.ClosePanelAddMenu()
-	wasOpen := a.Panels.PanelOpen
-	prevActiveID := a.Panels.ActivePanelTabID
-	prevTabCount := len(a.Panels.PanelTabs)
-	a.Panels.PanelOpen = true
-	for _, tab := range a.Panels.PanelTabs {
+	a.closePanelAddMenu()
+	wasOpen := a.panels.PanelOpen
+	prevActiveID := a.panels.ActivePanelTabID
+	prevTabCount := len(a.panels.PanelTabs)
+	a.panels.PanelOpen = true
+	for _, tab := range a.panels.PanelTabs {
 		if tab.Kind == state.PanelPreview && tab.Preview != nil && filepath.Clean(tab.Preview.Path) == clean {
 			st := tab.Preview
 			prevShowSource := st.ShowSource
-			a.DropActiveStartTab()
-			a.Panels.ActivePanelTabID = tab.Id
-			a.Panels.PanelHeader.RevealActiveTab = true
+			a.dropActiveStartTab()
+			a.panels.ActivePanelTabID = tab.Id
+			a.panels.PanelHeader.RevealActiveTab = true
 			if line > 0 {
 				st.TargetLine = line
 				st.RevealLine = line
@@ -84,39 +84,39 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 					a.refreshPreviewIfChangedAt(tab.Id, st, 0)
 				}
 			}
-			if (!wasOpen || prevActiveID != tab.Id || len(a.Panels.PanelTabs) != prevTabCount || st.ShowSource != prevShowSource) &&
+			if (!wasOpen || prevActiveID != tab.Id || len(a.panels.PanelTabs) != prevTabCount || st.ShowSource != prevShowSource) &&
 				a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 			}
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 			return
 		}
 	}
 	rel := a.previewRelPath(clean)
-	a.Panels.NextPanelTabID++
+	a.panels.NextPanelTabID++
 	st := &state.PreviewPanelState{
 		Path: clean, RelPath: rel, Mode: state.PreviewLoading, Wrap: true,
 		TargetLine: line, RevealLine: line, ShowSource: line > 0,
 	}
-	tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
-	a.InsertPanelTab(tab)
+	tab := &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
+	a.insertPanelTab(tab)
 	a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
-	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 // focusPreviewPanel 聚焦最近打开的文件预览标签（⌥⌘P）。
 func (a *view) focusPreviewPanel() {
-	a.ClosePanelAddMenu()
-	for i := len(a.Panels.PanelTabs) - 1; i >= 0; i-- {
-		if a.Panels.PanelTabs[i].Kind == state.PanelPreview {
-			target := a.Panels.PanelTabs[i]
-			a.DropActiveStartTab()
-			a.Panels.PanelOpen = true
-			a.Panels.ActivePanelTabID = target.Id
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.closePanelAddMenu()
+	for i := len(a.panels.PanelTabs) - 1; i >= 0; i-- {
+		if a.panels.PanelTabs[i].Kind == state.PanelPreview {
+			target := a.panels.PanelTabs[i]
+			a.dropActiveStartTab()
+			a.panels.PanelOpen = true
+			a.panels.ActivePanelTabID = target.Id
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 			return
 		}
 	}
@@ -198,17 +198,17 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 		st.Mode = state.PreviewError
 		st.ErrText = err.Error()
 		st.ContentGen++
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 	update := func(fn func()) {
-		if !a.RT.HasDispatch() {
+		if !a.rt.HasDispatch() {
 			return
 		}
-		a.RT.Dispatch(func() {
+		a.rt.Dispatch(func() {
 			fn()
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}

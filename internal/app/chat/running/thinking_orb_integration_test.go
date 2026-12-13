@@ -201,7 +201,7 @@ func TestRunningIndicatorAndEffortMenuReactiveLifecycle(t *testing.T) {
 		}
 	}
 	tt.Advance(160 * time.Millisecond)
-	if !a.Overlays.Popovers.ThinkingOpen {
+	if !a.PaneScopeFor(cp).ThinkingOpen {
 		t.Fatalf("点击推理强度按钮后应打开思考档位菜单")
 	}
 

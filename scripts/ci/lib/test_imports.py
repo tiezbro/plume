@@ -256,6 +256,24 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             self.assertTrue(ci.check_dependency_edge("plume/internal/app/shell", sdk))
             self.assertTrue(ci.check_dependency_edge("plume/internal/ui/atoms/action", sdk))
 
+    def test_registered_builtin_contract_plugins(self):
+        sdk = f"{ci.P}/pluginsdk"
+        api = f"{ci.P}/pluginapi"
+        ui_schema = f"{ci.P}/uischema"
+        expected = frozenset({
+            "plume/internal/plugin/builtin/ops/sessioncards",
+            "plume/internal/plugin/builtin/ops/usage",
+        })
+        self.assertTrue(expected.issubset(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS))
+        for pkg in sorted(expected):
+            for dep in (sdk, api, ui_schema):
+                self.assertEqual(ci.check_dependency_edge(pkg, dep), [])
+            self.assertTrue(ci.check_dependency_edge(pkg, f"{ci.P}/pluginsdk/plugintest"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/plugin/host"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "github.com/egoist/mygo/ui"))
+        # 未登记的内置插件仍严禁直引 pluginsdk。
+        self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/ops/image", sdk))
+
     def test_e2e_deps_require_exact_one_automation(self):
         errs_zero = ci.check_e2e_deps(["fmt", "plume/internal/app/shell"], "linux")
         self.assertTrue(errs_zero)
@@ -421,6 +439,109 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             self.assertEqual(rc_bad_auto, 1)
             self.assertIn("[windows]", buf_err.getvalue())
             self.assertIn("期望计数为 1", buf_err.getvalue())
+
+    def test_derive_from_json_mode_matches_explicit_assertions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def write_json_stream(name: str, objs: list[dict]) -> str:
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    for obj in objs:
+                        f.write(json.dumps(obj) + "\n")
+                return path
+
+            def write_lines(name: str, lines: list[str]) -> str:
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + ("\n" if lines else ""))
+                return path
+
+            root_objs = [
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["a.go"],
+                    "Imports": sorted(deps),
+                    **({"Deps": ["fmt", "plume/internal/app/shell"]} if pkg == "plume" else {}),
+                }
+                for pkg, deps in sorted(ci.ALLOWED_MATRIX.items())
+                if pkg not in ci.SDK_PKGS
+            ]
+            pkg_deps_objs = [
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": ci.P},
+                    "Standard": False,
+                    "GoFiles": ["a.go"],
+                    "Imports": sorted(ci.ALLOWED_MATRIX[pkg]),
+                }
+                for pkg in sorted(ci.SDK_PKGS)
+            ] + [{"ImportPath": "fmt", "Standard": True}]
+            host_deps_objs = [
+                {"ImportPath": "plume/internal/plugin/host", "Standard": False},
+                {"ImportPath": "fmt", "Standard": True},
+            ]
+            fixture_deps_objs = [
+                {"ImportPath": ci.FIXTURE_ROOT, "Standard": False},
+                {"ImportPath": f"{ci.P}/pluginsdk", "Standard": False},
+                {"ImportPath": "fmt", "Standard": True},
+            ]
+            e2e_root_objs = [
+                {
+                    "ImportPath": "plume",
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["main.go", "automation_e2e.go"],
+                    "Imports": ["plume/internal/app/shell", ci.AUTOMATION_PKG],
+                    "Deps": ["fmt", "plume/internal/app/shell", ci.AUTOMATION_PKG],
+                }
+            ]
+
+            for plat in ("darwin", "linux", "windows"):
+                write_json_stream(f"root-pkgs-{plat}.json", root_objs)
+                write_json_stream(f"pkg-deps-{plat}.json", pkg_deps_objs)
+                write_json_stream(f"pluginhost-deps-{plat}.json", host_deps_objs)
+                write_json_stream(f"root-e2e-{plat}.json", e2e_root_objs)
+
+            pkg_mods = write_lines("pkg-mods.txt", [ci.P])
+            fixture_deps = write_json_stream("fixture-deps.json", fixture_deps_objs)
+
+            argv = [
+                os.path.join(tmp, "root-pkgs-darwin.json"),
+                "-",
+                os.path.join(tmp, "pkg-deps-darwin.json"),
+                pkg_mods,
+                os.path.join(tmp, "pluginhost-deps-darwin.json"),
+                fixture_deps,
+                "-",
+                "-",
+                os.path.join(tmp, "root-e2e-darwin.json"),
+                "--derive-from-json",
+                "--extra-root-json", os.path.join(tmp, "root-pkgs-linux.json"),
+                "--extra-root-json", os.path.join(tmp, "root-pkgs-windows.json"),
+                "--extra-pkg-deps", os.path.join(tmp, "pkg-deps-linux.json"),
+                "--extra-pkg-deps", os.path.join(tmp, "pkg-deps-windows.json"),
+                "--extra-host-deps", os.path.join(tmp, "pluginhost-deps-linux.json"),
+                "--extra-host-deps", os.path.join(tmp, "pluginhost-deps-windows.json"),
+                "--extra-e2e-root-json", os.path.join(tmp, "root-e2e-linux.json"),
+                "--extra-e2e-root-json", os.path.join(tmp, "root-e2e-windows.json"),
+            ]
+
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_ok = ci.main(argv)
+            self.assertEqual(rc_ok, 0, f"--derive-from-json 三端合法用例应返回 0，stderr={buf_err.getvalue()}")
+
+            # 验证派生模式下 windows clean_deps 混入 esbuild 同样被拦截。
+            bad_win_root = [
+                ({**o, "Deps": ["fmt", "github.com/evanw/esbuild/pkg/api"]} if o["ImportPath"] == "plume" else o)
+                for o in root_objs
+            ]
+            write_json_stream("root-pkgs-windows.json", bad_win_root)
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_bad = ci.main(argv)
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("[windows]", buf_err.getvalue())
+            self.assertIn("esbuild", buf_err.getvalue())
 
 
 def run_cli() -> int:

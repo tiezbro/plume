@@ -14,15 +14,15 @@ import (
 )
 
 func (a *view) loadPurgePreviewAsync(req *state.StoragePurgeConfirmState, cutoffMs, startMs, endMs int64) {
-	if req == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if req == nil || a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		return
 	}
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		return
 	}
 	req.Loading = true
-	store := a.RT.Data.Store
+	store := a.rt.Data.Store
 	useCutoff := req.Days > 0
 	go func() {
 		var (
@@ -39,7 +39,7 @@ func (a *view) loadPurgePreviewAsync(req *state.StoragePurgeConfirmState, cutoff
 		}
 		update(func() {
 			// 通过指针身份校验忽略已关闭或被新弹窗覆盖的过期预览回调。
-			if a.Overlays.Confirms.StoragePurge != req {
+			if a.mainWindow().Confirms.StoragePurge != req {
 				return
 			}
 			req.Loading = false
@@ -52,13 +52,13 @@ func (a *view) loadPurgePreviewAsync(req *state.StoragePurgeConfirmState, cutoff
 				req.RootCount = rootCount
 				req.ChildCount = childCount
 			}
-			a.Signals.Notify(kit.DomainOverlays)
+			a.signals.Notify(kit.DomainOverlays)
 		})
 	}()
 }
 
 func (a *view) requestPurgeSessionsOlderThan(days int) {
-	if !a.canPurgeSessions() || a.Settings.StoragePurgeBusy || days <= 0 {
+	if !a.canPurgeSessions() || a.settings.StoragePurgeBusy || days <= 0 {
 		return
 	}
 	cutoffMs := time.Now().AddDate(0, 0, -days).UnixMilli()
@@ -66,48 +66,52 @@ func (a *view) requestPurgeSessionsOlderThan(days int) {
 		Days:     days,
 		CutoffMs: cutoffMs,
 	}
-	a.Overlays.Confirms.StoragePurge = req
+	win := a.mainWindow()
+	win.Confirms.StoragePurge = req
+	win.SyncConfirmDialogSignals()
 	a.loadPurgePreviewAsync(req, cutoffMs, 0, 0)
-	a.Signals.Notify(kit.DomainOverlays)
+	a.signals.Notify(kit.DomainOverlays)
 }
 
 func (a *view) requestPurgeSessionsInDateRange() {
-	if !a.canPurgeSessions() || a.Settings.StorageRangeBusy {
+	if !a.canPurgeSessions() || a.settings.StorageRangeBusy {
 		return
 	}
-	startMs, endMs, ok := form.ParseDateRange(a.Settings.StorageDateStart, a.Settings.StorageDateEnd)
+	startMs, endMs, ok := form.ParseDateRange(a.settings.StorageDateStart, a.settings.StorageDateEnd)
 	if !ok {
-		a.Settings.StorageDateErr = locales.SettingsStorageDateInvalid()
-		a.Signals.Notify(kit.DomainSettings)
+		a.settings.StorageDateErr = locales.SettingsStorageDateInvalid()
+		a.signals.Notify(kit.DomainSettings)
 		return
 	}
-	a.Settings.StorageDateErr = ""
+	a.settings.StorageDateErr = ""
 	req := &state.StoragePurgeConfirmState{
-		Start:   a.Settings.StorageDateStart,
-		End:     a.Settings.StorageDateEnd,
+		Start:   a.settings.StorageDateStart,
+		End:     a.settings.StorageDateEnd,
 		StartMs: startMs,
 		EndMs:   endMs,
 	}
-	a.Overlays.Confirms.StoragePurge = req
+	win := a.mainWindow()
+	win.Confirms.StoragePurge = req
+	win.SyncConfirmDialogSignals()
 	a.loadPurgePreviewAsync(req, 0, startMs, endMs)
-	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 }
 
 func (a *view) confirmBatchDeleteArchivedSessions(ids []string) {
 	if len(ids) == 0 || a.host.CleanupDeletedSessions == nil {
 		return
 	}
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		a.host.CleanupDeletedSessions(ids)
-		clear(a.Settings.ArchivedSelected)
-		a.Settings.ArchivedSelectMode = false
+		clear(a.settings.ArchivedSelected)
+		a.settings.ArchivedSelectMode = false
 		return
 	}
-	store, update := a.RT.Data.Store, a.RT.DispatchFn()
+	store, update := a.rt.Data.Store, a.rt.DispatchFn()
 	copied := append([]string(nil), ids...)
 	a.host.CleanupDeletedSessions(copied)
-	clear(a.Settings.ArchivedSelected)
-	a.Settings.ArchivedSelectMode = false
+	clear(a.settings.ArchivedSelected)
+	a.settings.ArchivedSelectMode = false
 	go func() {
 		var firstErr error
 		var deleted []string
@@ -126,7 +130,7 @@ func (a *view) confirmBatchDeleteArchivedSessions(ids []string) {
 					a.host.ForgetSessionScratchAsync(deleted...)
 				}
 				if firstErr != nil {
-					a.PushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(firstErr.Error()), Type: "error"})
+					a.pushToast(ui.Toast{Title: locales.SettingsStoragePurgeFailed(firstErr.Error()), Type: "error"})
 					if a.host.ReloadSessions != nil {
 						a.host.ReloadSessions()
 					}
@@ -161,7 +165,10 @@ func formatPurgeConfirmDetail(m locales.Messages, pc *state.StoragePurgeConfirmS
 	}
 }
 
-func (a *view) buildStorageAndArchiveConfirmDialogs() {
+func (a *view) buildStorageAndArchiveConfirmDialogs(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
 	c := ui.Current()
 	type purgeKey struct {
 		pc           *state.StoragePurgeConfirmState
@@ -173,8 +180,8 @@ func (a *view) buildStorageAndArchiveConfirmDialogs() {
 		loc          string
 	}
 	ui.DynamicOn(func() purgeKey {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		pc := a.Overlays.Confirms.StoragePurge
+		_ = a.signals.Watch(kit.DomainOverlays)
+		pc := win.Confirms.StoragePurge
 		if pc == nil {
 			return purgeKey{loc: c.Locale()}
 		}
@@ -206,13 +213,15 @@ func (a *view) buildStorageAndArchiveConfirmDialogs() {
 			ConfirmLabel: m.SettingsStoragePurgeConfirmAction(),
 			ConfirmTone:  kit.DialogToneDanger,
 			OnCancel: func() {
-				a.Overlays.Confirms.StoragePurge = nil
-				a.Signals.Notify(kit.DomainOverlays)
+				win.Confirms.StoragePurge = nil
+				win.SyncConfirmDialogSignals()
+				a.signals.Notify(kit.DomainOverlays)
 			},
 			OnConfirm: func() {
-				req := a.Overlays.Confirms.StoragePurge
-				a.Overlays.Confirms.StoragePurge = nil
-				a.Signals.Notify(kit.DomainOverlays)
+				req := win.Confirms.StoragePurge
+				win.Confirms.StoragePurge = nil
+				win.SyncConfirmDialogSignals()
+				a.signals.Notify(kit.DomainOverlays)
 				if req == nil {
 					return
 				}
@@ -230,8 +239,8 @@ func (a *view) buildStorageAndArchiveConfirmDialogs() {
 		loc   string
 	}
 	ui.DynamicOn(func() batchKey {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return batchKey{count: len(a.Overlays.Confirms.ArchivedBatchDeleteIDs), loc: c.Locale()}
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return batchKey{count: len(win.Confirms.ArchivedBatchDeleteIDs), loc: c.Locale()}
 	}, func(k batchKey) {
 		count := k.count
 		if count == 0 {
@@ -250,13 +259,15 @@ func (a *view) buildStorageAndArchiveConfirmDialogs() {
 			ConfirmLabel: m.CommonDelete(),
 			ConfirmTone:  kit.DialogToneDanger,
 			OnCancel: func() {
-				a.Overlays.Confirms.ArchivedBatchDeleteIDs = nil
-				a.Signals.Notify(kit.DomainOverlays)
+				win.Confirms.ArchivedBatchDeleteIDs = nil
+				win.SyncConfirmDialogSignals()
+				a.signals.Notify(kit.DomainOverlays)
 			},
 			OnConfirm: func() {
-				pending := a.Overlays.Confirms.ArchivedBatchDeleteIDs
-				a.Overlays.Confirms.ArchivedBatchDeleteIDs = nil
-				a.Signals.Notify(kit.DomainOverlays)
+				pending := win.Confirms.ArchivedBatchDeleteIDs
+				win.Confirms.ArchivedBatchDeleteIDs = nil
+				win.SyncConfirmDialogSignals()
+				a.signals.Notify(kit.DomainOverlays)
 				a.confirmBatchDeleteArchivedSessions(pending)
 			},
 		})

@@ -34,6 +34,8 @@ type App struct {
 	AgentRuntime                                          AgentRuntimeState
 	NewModel                                              ModelFactory
 	PendingToasts                                         []ui.Toast
+	ToastCounts                                           map[string]int
+	ToastCountGen                                         map[string]int
 	Prefs                                                 Preferences
 	Gateway                                               magpie.Gateway
 	MagpieFallback                                        providers.MagpieFallbackTracker
@@ -45,6 +47,7 @@ type App struct {
 	OpenExternalURL                                       func(string) error
 	NewProviderModel                                      func(ComposerModel) agent.Model
 	Models                                                []ComposerModel
+	ModelCatalogGen                                       uint64
 	ProjectModelOverrideFor                               func(cwd string) ProjectModelOverride
 	ModelIdx                                              int
 
@@ -68,13 +71,13 @@ type App struct {
 	ChatSplit                                    ChatSplitState
 	SplitStage                                   *pane.SplitController
 
-	// 命名子域状态（显式命名字段，取消匿名嵌入）
+	// 命名子域状态（显式命名字段，取消匿名嵌入；窗口/窗格级浮层收敛在 windows[*WindowScope]）
 	Host      HostBridgeState
 	Workspace WorkspaceUIState
 	Panels    PanelHostState
 	Settings  SettingsUIState
 	Composer  ComposerUIState
-	Overlays  OverlayUIState
+	windows   map[string]*WindowScope
 
 	// 声明式插件 UI 表面快照（仅消费不可变 uischema 快照与纯值回调）与换肤工坊内置扩展状态
 	PluginSurfaces *pluginsurface.State
@@ -138,6 +141,7 @@ type WorkspaceUIState struct {
 	ProjectMenu                                  *ProjectMenuState
 	ProjectMenuAnchorHandle, ProjectPickerHandle ui.Element
 	ProjectPickerOpen                            bool
+	ProjectPickerWindowID, BranchMenuWindowID    string
 	ProjectPickerQuery, ProjectFoldersModal      string
 	ProjectSearchHandle, ProjectEditInput        ui.Element
 	ProjectPickerScroll, BranchMenuScroll        *ui.ScrollState
@@ -324,8 +328,8 @@ func (a *App) wrapToastOnClose(tk *toastTicket) func() {
 			return
 		}
 		tk.closed = true
-		if tk.id != "" && a.Overlays.ToastCountGen[tk.id] == tk.gen {
-			delete(a.Overlays.ToastCounts, tk.id)
+		if tk.id != "" && a.ToastCountGen[tk.id] == tk.gen {
+			delete(a.ToastCounts, tk.id)
 		}
 		// 过期回调到达时检查归属窗口生命周期：已关闭/卸载的窗口不再执行业务清理回调。
 		if !tk.owner.alive() {
@@ -346,25 +350,25 @@ func (a *App) enqueueToastInto(queue *[]ui.Toast, owner *toastWindowOwner, t ui.
 	if tk == nil {
 		tk = &toastTicket{id: t.ID, origClose: t.OnClose, owner: owner}
 		if t.ID != "" {
-			if a.Overlays.ToastCounts == nil {
-				a.Overlays.ToastCounts = map[string]int{}
+			if a.ToastCounts == nil {
+				a.ToastCounts = map[string]int{}
 			}
-			if a.Overlays.ToastCountGen == nil {
-				a.Overlays.ToastCountGen = map[string]int{}
+			if a.ToastCountGen == nil {
+				a.ToastCountGen = map[string]int{}
 			}
-			a.Overlays.ToastCounts[t.ID]++
-			a.Overlays.ToastCountGen[t.ID]++
-			tk.gen = a.Overlays.ToastCountGen[t.ID]
+			a.ToastCounts[t.ID]++
+			a.ToastCountGen[t.ID]++
+			tk.gen = a.ToastCountGen[t.ID]
 		}
 		t.OnClose = a.wrapToastOnClose(tk)
 	} else {
 		tk.owner = owner
 		if tk.id != "" {
-			if a.Overlays.ToastCountGen == nil {
-				a.Overlays.ToastCountGen = map[string]int{}
+			if a.ToastCountGen == nil {
+				a.ToastCountGen = map[string]int{}
 			}
-			a.Overlays.ToastCountGen[tk.id]++
-			tk.gen = a.Overlays.ToastCountGen[tk.id]
+			a.ToastCountGen[tk.id]++
+			tk.gen = a.ToastCountGen[tk.id]
 		}
 	}
 
@@ -535,42 +539,6 @@ func (a *App) ChatMaxWidth() float32 {
 	return kit.ContentMaxWidth
 }
 
-// CloseTransientPopovers 统一关闭全部临时下拉弹层、右键菜单、悬停预览卡与划词浮条。
-func (a *App) CloseTransientPopovers() {
-	hadOther := a.SessionList.Menu != nil || a.Workspace.ProjectMenu != nil ||
-		a.SessionList.ProjectSortMenuOpen || a.Workspace.ProjectPickerOpen || a.Workspace.BranchMenuOpen ||
-		a.SessionList.Shortcuts.HasOverlay() || a.Overlays.Popovers.PermOpen ||
-		a.Overlays.Popovers.NotifyOpen || a.Overlays.Popovers.ThinkingOpen || a.Overlays.Popovers.ThinkingHelpOpen ||
-		a.SkinStudio.QuickPopoverOpen || a.Panels.PanelAddMenuOpen || a.Composer.QuotePreviewID != "" ||
-		a.Overlays.Popovers.FileCandidates != nil || a.Composer.Ac.Open || len(a.Panels.SessionWindows) > 0
-	a.DismissSidebarHoverCard()
-	if a.SessionList.Menu != nil {
-		a.CloseSessionMenu()
-	}
-	a.Workspace.ProjectMenu = nil
-	a.SessionList.ProjectSortMenuOpen, a.Workspace.ProjectPickerOpen, a.Workspace.BranchMenuOpen = false, false, false
-	a.SessionList.Shortcuts.CloseTransient()
-	a.Overlays.Popovers.PermOpen, a.Overlays.ModelMenu.Open = false, false
-	a.Overlays.Popovers.NotifyOpen, a.Overlays.Popovers.ContextOpen = false, false
-	a.Overlays.Popovers.ThinkingOpen, a.Overlays.Popovers.ThinkingHelpOpen = false, false
-	a.SkinStudio.DismissQuickPopover()
-	a.ClosePanelAddMenu()
-	a.Composer.QuotePreviewID = ""
-	a.Overlays.Popovers.FileCandidates = nil
-	a.Composer.Ac.Open = false
-	a.Overlays.EnvCard.CloseTransient()
-	a.AgentRuntime.Workflow.ClosePopovers()
-	a.ClearAnchorPane()
-	a.closePopoutTransientPopovers()
-	if v := a.CurrentView(); v != nil {
-		v.SelQuote.Dismiss()
-	}
-	a.SyncOverlaySignals()
-	if hadOther || a.Overlays.Reactive == nil {
-		a.Signals.Notify(kit.DomainOverlays)
-	}
-}
-
 // ResolvedCodeFont 返回带中文回退链的最终生效代码字体栈。
 func (a *App) ResolvedCodeFont() string {
 	raw := a.Prefs.CodeFontRaw()
@@ -580,24 +548,27 @@ func (a *App) ResolvedCodeFont() string {
 	return WithHanFallback(raw)
 }
 
-// OpenImageLightbox 在主窗口中打开全屏图片灯箱并关闭所有临时弹层。
+// OpenImageLightbox 在主窗口中打开全屏图片灯箱并关闭主窗口临时弹层。
 func (a *App) OpenImageLightbox(images []LightboxImage, index int) {
 	a.OpenImageLightboxFor("", images, index)
 }
 
-// CloseImageLightbox 关闭当前图片灯箱。
+// CloseImageLightbox 关闭主窗口当前图片灯箱。
 func (a *App) CloseImageLightbox() {
-	a.Overlays.Lightbox.Active = nil
-	a.Signals.Notify(kit.DomainOverlays)
+	if a != nil {
+		a.MainWindow().CloseImageLightbox()
+	}
 }
 
-// BindWindowPopout 将当前渲染窗口的 ui.Context 绑定到独立会话弹出窗口，供帧内跨组件识别所在窗口。
+// BindWindowPopout 将当前渲染窗口的 ui.Context 绑定到独立会话弹出窗口及其 WindowScope，供帧内跨组件识别所在窗口。
 func (a *App) BindWindowPopout(sw *SessionPopoutWindow) {
 	c := ui.Current()
 	if a == nil || sw == nil || c == nil {
 		return
 	}
 	sw.UICtx = c
+	scope := sw.EnsureScope(a)
+	scope.BindContext(c)
 	if a.Panels.SessionWindows == nil {
 		a.Panels.SessionWindows = map[string]*SessionPopoutWindow{}
 	}

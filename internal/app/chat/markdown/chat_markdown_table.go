@@ -298,10 +298,10 @@ func (a *view) buildMarkdownTableWrapOverlay(
 				Active:   func() bool { return wrapped },
 				OnClick: func() {
 					next := !wrappedSig.Peek()
-					if a.Composer.MdTableWrap == nil {
-						a.Composer.MdTableWrap = map[string]bool{}
+					if a.composer.MdTableWrap == nil {
+						a.composer.MdTableWrap = map[string]bool{}
 					}
-					a.Composer.MdTableWrap[tableKey] = next
+					a.composer.MdTableWrap[tableKey] = next
 					hscroll.ScrollTo(0, 0)
 					wrappedSig.Set(next)
 				},
@@ -325,8 +325,8 @@ func (a *view) buildMarkdownTable(d *parser.Document, tableIdx int, opts *markdo
 	pal := theme.Reader()
 	th := a.replyMarkdownTheme(pal.Peek())
 	tableKey := formatTableKey(paneID, sessionID, msgID, b.Start)
-	initWrapped := a.Composer.MdTableWrap[tableKey]
-	readRed := func() bool { return a.ReduceMotion() || theme.ReducedOf(pal)() }
+	initWrapped := a.composer.MdTableWrap[tableKey]
+	readRed := func() bool { return a.reduceMotion() || theme.ReducedOf(pal)() }
 	reduced := ui.Untrack(readRed)
 
 	padX := th.FontSize * th.TableCellPadding[0]

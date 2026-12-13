@@ -19,34 +19,34 @@ func (a *view) personalizationState() *persview.State {
 }
 
 func (a *view) deactivatePersonalizationSettings() {
-	a.Settings.SettingsPersonalizationActive = false
+	a.settings.SettingsPersonalizationActive = false
 	if a.host != nil && a.host.personalization != nil {
 		a.host.personalization.ResetOverlays()
 	}
 }
 
 func (a *view) ensurePromptPresetStore() *prompt.PresetStore {
-	if a.RT != nil && a.RT.Data != nil && a.RT.Data.PromptPresets != nil {
-		return a.RT.Data.PromptPresets
+	if a.rt != nil && a.rt.Data != nil && a.rt.Data.PromptPresets != nil {
+		return a.rt.Data.PromptPresets
 	}
-	trashFn := a.Host.TrashPathFn
+	trashFn := a.appHost.TrashPathFn
 	if trashFn == nil {
 		trashFn = mygo.Shell.TrashItem
 	}
-	if a.RT != nil {
-		a.RT.Data.PromptPresets = prompt.NewPresetStore(a.DataDir, trashFn)
-		return a.RT.Data.PromptPresets
+	if a.rt != nil {
+		a.rt.Data.PromptPresets = prompt.NewPresetStore(*a.dataDir, trashFn)
+		return a.rt.Data.PromptPresets
 	}
-	return prompt.NewPresetStore(a.DataDir, trashFn)
+	return prompt.NewPresetStore(*a.dataDir, trashFn)
 }
 
 func (a *view) personalizationHost(_ locales.Messages) persview.Host {
-	inst, rawTone := a.Prefs.ResolvedPersonalization()
+	inst, rawTone := a.prefs.ResolvedPersonalization()
 	store := a.ensurePromptPresetStore()
 	return persview.Host{
 		GlobalInstructions: inst,
 		Tone:               prompt.NormalizeTone(rawTone),
-		Reduced:            a.ReduceMotion(),
+		Reduced:            a.reduceMotion(),
 		LoadPresets: func() prompt.PresetsView {
 			if store == nil {
 				return prompt.PresetsView{}
@@ -54,21 +54,21 @@ func (a *view) personalizationHost(_ locales.Messages) persview.Host {
 			return store.View()
 		},
 		SaveInstructions: func(text string) error {
-			if a.Prefs.Personalization == nil {
-				a.Prefs.Personalization = &state.PersonalizationPrefs{}
+			if a.prefs.Personalization == nil {
+				a.prefs.Personalization = &state.PersonalizationPrefs{}
 			}
-			a.Prefs.Personalization.CustomInstructions = text
-			a.SavePreferences()
-			a.Settings.ProjectLayers.Loaded = false
+			a.prefs.Personalization.CustomInstructions = text
+			a.savePreferences()
+			a.settings.ProjectLayers.Loaded = false
 			return nil
 		},
 		SelectTone: func(tone prompt.Tone) {
-			if a.Prefs.Personalization == nil {
-				a.Prefs.Personalization = &state.PersonalizationPrefs{}
+			if a.prefs.Personalization == nil {
+				a.prefs.Personalization = &state.PersonalizationPrefs{}
 			}
-			a.Prefs.Personalization.Tone = string(prompt.NormalizeTone(string(tone)))
-			a.SavePreferences()
-			a.Settings.ProjectLayers.Loaded = false
+			a.prefs.Personalization.Tone = string(prompt.NormalizeTone(string(tone)))
+			a.savePreferences()
+			a.settings.ProjectLayers.Loaded = false
 		},
 		SelectPreset: func(id string) error {
 			if store == nil {
@@ -100,13 +100,13 @@ func (a *view) personalizationHost(_ locales.Messages) persview.Host {
 func (a *view) buildPersonalizationSettingsPage(m locales.Messages) {
 	st := a.personalizationState()
 	host := a.personalizationHost(m)
-	if a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecPersonalization && !a.Settings.SettingsPersonalizationActive {
-		a.Settings.SettingsPersonalizationActive = true
+	if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecPersonalization && !a.settings.SettingsPersonalizationActive {
+		a.settings.SettingsPersonalizationActive = true
 		st.InstructionsLoaded = false
 		st.PresetsLoaded = false
 	}
 	first := true
-	ui.Watch(func() uint64 { return a.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if first {
 			first = false
 			return
@@ -123,10 +123,10 @@ func (a *view) buildPersonalizationSettingsOverlays() {
 		loc string
 	}
 	active := ui.NewMemo(func() overlayKey {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return overlayKey{
-			on:  a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecPersonalization,
+			on:  a.settings.SettingsOpen && a.settings.SettingsSection == state.SecPersonalization,
 			loc: c.Locale(),
 		}
 	})

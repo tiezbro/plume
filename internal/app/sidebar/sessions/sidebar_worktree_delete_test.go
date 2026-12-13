@@ -54,7 +54,7 @@ func TestSessionDeleteDialogShowsWorktreeWarningAndUnarchiveBroadcasts(t *testin
 		},
 	}
 
-	v := &view{App: a, host: host}
+	v := newView(a, host)
 	// 1. 删除确认前应拉取并渲染未提交路径与未合并分支警告。
 	v.openSessionDeleteConfirm(a.Sessions[0])
 	if a.SessionList.ConfirmDelete == nil || !a.SessionList.ConfirmDelete.HasWorktree {
@@ -65,7 +65,7 @@ func TestSessionDeleteDialogShowsWorktreeWarningAndUnarchiveBroadcasts(t *testin
 	p.Reduced = true
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildSessionDeleteDialog()
+		v.buildSessionDeleteDialog(a.MainWindow())
 	}, 600, 480)
 	tester.Frame()
 	joined := strings.Join(tester.Texts(), "\n")

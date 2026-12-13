@@ -229,7 +229,7 @@ func (p *Plugin) clearTweakSignalsForSnapshots(ids ...string) {
 }
 
 // resolveChatWebViewTarget 解析对话流交互卡片所属窗口的弹出态、WindowID 与 WebView 工厂；
-// 优先采用 req.NewWebView，缺省时依次检查 a.WindowPopout() 与 a.Overlays.RenderPane + a.Panels.SessionWindows 兜底。
+// 优先采用 req.NewWebView，缺省时依次检查 a.WindowPopout() 与当前 WindowScope.RenderPane + a.Panels.SessionWindows 兜底。
 func resolveChatWebViewTarget(a *state.App, req stateplugins.ToolCardReq) (popout bool, windowID string, factory func(mygo.WebViewOptions) *mygo.WebView) {
 	popout = req.Popout
 	windowID = strings.TrimSpace(req.WindowID)
@@ -237,7 +237,7 @@ func resolveChatWebViewTarget(a *state.App, req stateplugins.ToolCardReq) (popou
 	if factory == nil && a != nil {
 		sw := a.WindowPopout()
 		if sw == nil {
-			if rp := a.Overlays.RenderPane; rp != nil && rp.IsPopout() {
+			if rp := a.CurrentWindow().RenderPane; rp != nil && rp.IsPopout() {
 				sw = a.Panels.SessionWindows[strings.TrimSpace(rp.SessionID)]
 			}
 		}

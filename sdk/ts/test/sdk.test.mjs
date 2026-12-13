@@ -3375,3 +3375,122 @@ test("ui.mount and ui.unmount serialize FIFO per surfaceId without blocking othe
     releaseUnmountC.resolve();
   }
 });
+
+test("session_mark declarative document and paginated usage.scan wire contracts", async () => {
+  const seenUsageReqs = [];
+  const plugin = definePlugin({
+    id: "com.example.p4s1",
+    version: "2.1.0",
+    setup(ctx) {
+      ctx.tool("publish_mark_and_scan", async (_input, run) => {
+        await ctx.publishUI({
+          surfaceId: "session:sess-1:row",
+          slotId: "session_mark",
+          revision: 1,
+          document: {
+            schemaVersion: 2,
+            slot: "session_mark",
+            id: "row:sess-1",
+            sessionMark: {
+              tone: "warning",
+              pillText: "01:43",
+              pillTooltip: "Awaiting approval",
+              pillMono: true,
+              trailingIcon: "circle-help",
+              trailingTooltip: "Approval required",
+              hideLeadingStatus: true,
+              hideUpdatedAt: true,
+              hideDefaultBadges: false,
+              refreshAfterMs: 1000,
+            },
+          },
+        });
+        const page1 = await run.model.scanUsage({
+          sessionId: "sess-1",
+          limit: 1,
+          cursor: "0",
+        });
+        const page2 = await run.model.scanUsage({
+          sessionId: "sess-1",
+          limit: 1,
+          cursor: page1.nextCursor,
+        });
+        return { output: { page1, page2 } };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin, {
+    allowAllCapabilities: true,
+    handlers: {
+      usageScan(req) {
+        seenUsageReqs.push(req);
+        if (req.cursor === "0") {
+          return {
+            inputTokens: 120,
+            outputTokens: 80,
+            requests: 2,
+            totalCost: 0.42,
+            entries: 2,
+            records: [
+              {
+                id: 11,
+                sessionId: "sess-1",
+                createdAtMs: 1700000000123,
+                provider: "openai",
+                model: "gpt-5",
+                inputTokens: 120,
+                outputTokens: 80,
+                costUsd: 0.42,
+                priced: true,
+                parts: { system: 10, user: 30, outputReply: 80 },
+              },
+            ],
+            nextCursor: "11",
+          };
+        }
+        return {
+          inputTokens: 120,
+          outputTokens: 80,
+          requests: 2,
+          totalCost: 0.42,
+          entries: 2,
+          records: [
+            {
+              id: 10,
+              sessionId: "sess-1",
+              createdAtMs: 1699999999000,
+              inputTokens: 10,
+              outputTokens: 5,
+              priced: false,
+              missCause: "prefix_changed",
+            },
+          ],
+        };
+      },
+    },
+  });
+
+  try {
+    const { result } = await harness.callTool("publish_mark_and_scan", {});
+    const published = harness.publishedUIs();
+    assert.equal(published.length, 1);
+    assert.equal(published[0].document?.id, "row:sess-1");
+    assert.equal(published[0].document?.sessionMark?.tone, "warning");
+    assert.equal(published[0].document?.sessionMark?.trailingIcon, "circle-help");
+    assert.equal(published[0].document?.sessionMark?.refreshAfterMs, 1000);
+
+    assert.equal(seenUsageReqs.length, 2);
+    assert.deepEqual(seenUsageReqs[0], { sessionId: "sess-1", limit: 1, cursor: "0" });
+    assert.deepEqual(seenUsageReqs[1], { sessionId: "sess-1", limit: 1, cursor: "11" });
+
+    const out = result.output;
+    assert.equal(out.page1.entries, 2);
+    assert.equal(out.page1.nextCursor, "11");
+    assert.equal(out.page1.records[0].parts.outputReply, 80);
+    assert.equal(out.page2.records[0].priced, false);
+    assert.equal(out.page2.records[0].missCause, "prefix_changed");
+  } finally {
+    await harness.close();
+  }
+});

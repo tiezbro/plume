@@ -43,8 +43,8 @@ func TestDispatchFileDropHitsTargetPaneRect(t *testing.T) {
 
 	// 命中右侧窗格：应切换到右窗格并记录目标窗格/会话后附加文件。
 	DispatchFileDrop(a, h, []string{"/tmp/demo.txt"}, 720, 300)
-	if a.Composer.Panes.ActiveID != right.ID || a.Overlays.Confirms.TargetPaneID != right.ID || a.Overlays.Confirms.TargetSessionID != "sess-right" {
-		t.Fatalf("拖放到右屏应命中并激活右窗格，active=%q targetPane=%q targetSess=%q", a.Composer.Panes.ActiveID, a.Overlays.Confirms.TargetPaneID, a.Overlays.Confirms.TargetSessionID)
+	if a.Composer.Panes.ActiveID != right.ID || a.MainWindow().Confirms.TargetPaneID != right.ID || a.MainWindow().Confirms.TargetSessionID != "sess-right" {
+		t.Fatalf("拖放到右屏应命中并激活右窗格，active=%q targetPane=%q targetSess=%q", a.Composer.Panes.ActiveID, a.MainWindow().Confirms.TargetPaneID, a.MainWindow().Confirms.TargetSessionID)
 	}
 	if len(attached) != 1 || attached[0] != "/tmp/demo.txt" {
 		t.Fatalf("应派发 AttachFilePaths，got=%v", attached)

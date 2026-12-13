@@ -176,10 +176,10 @@ func TestChatUserBubbleLayoutFoldInlineEditRevertAndFork(t *testing.T) {
 		sessionops.RequestRevertMessageSimpleFor(&h.app.App, sid, msg, last, func() { sessionops.ConfirmRevertMessage(&h.app.App) })
 	})
 	h.settle()
-	if h.app.Overlays.Confirms.Revert == nil || !h.tester.HasText("撤销这轮对话？") {
+	if h.app.MainWindow().Confirms.Revert == nil || !h.tester.HasText("撤销这轮对话？") {
 		t.Fatalf("撤回更早一条用户消息应弹出确认框，画面上是 %q", h.tester.Texts())
 	}
-	h.app.Overlays.Confirms.Revert = nil
+	h.app.MainWindow().Confirms.Revert = nil
 	h.notifyAll()
 	h.settle()
 
@@ -192,7 +192,7 @@ func TestChatUserBubbleLayoutFoldInlineEditRevertAndFork(t *testing.T) {
 		return cv != nil && len(cv.Messages) == 2
 	})
 	h.settle()
-	if h.app.Overlays.Confirms.Revert != nil {
+	if h.app.MainWindow().Confirms.Revert != nil {
 		t.Fatal("撤回最后一条用户消息不应弹出确认框")
 	}
 	if h.app.Composer.Input != longText {

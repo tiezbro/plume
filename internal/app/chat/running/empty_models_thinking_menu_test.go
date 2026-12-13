@@ -27,9 +27,9 @@ func assertCleanReactiveExt(t *testing.T, tt *ui.Tester) {
 }
 
 func TestEmptyModelsThinkingMenuNoPanic(t *testing.T) {
-	a := &state.App{
-		Overlays: state.OverlayUIState{Popovers: state.PopoversUIState{ThinkingOpen: true}},
-	}
+	a := &state.App{}
+	ps := a.ActivePaneScope()
+	ps.ThinkingOpen = true
 	if m := a.CurrentComposerModel(0); m.Id != "" {
 		t.Fatalf("空模型列表应返回零值 ComposerModel，实际 %+v", m)
 	}
@@ -42,7 +42,7 @@ func TestEmptyModelsThinkingMenuNoPanic(t *testing.T) {
 		})
 	}, 600, 400)
 	tt.Frame()
-	if a.Overlays.Popovers.ThinkingOpen {
+	if ps.ThinkingOpen {
 		t.Fatal("空模型列表渲染思考菜单时应自动关闭 ThinkingMenuOpen 防止越界")
 	}
 	assertCleanReactiveExt(t, tt)

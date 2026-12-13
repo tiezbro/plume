@@ -1145,6 +1145,7 @@ export class TestHarness {
           requests: 1,
           totalCost: 0.0025,
           entries: [],
+          records: [],
         };
         return { data: out };
       }

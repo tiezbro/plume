@@ -93,6 +93,7 @@ func (a *app) buildMainSessionToolbar(palRes ui.Reader[theme.Palette], stageW fl
 // registerGlobalShortcuts 在主窗口根视图挂载时一次性声明式注册全局快捷键与插件/条件键位仲裁。
 // 与原生菜单栏对齐：仅在设置页开启且无子模态阻塞时，允许 Cmd/Ctrl+K 与 Cmd/Ctrl+N 切出设置页。
 func (a *app) registerGlobalShortcuts() {
+	mainWin := a.MainWindow()
 	leaveStandalonePages := func() {
 		a.AgentRuntime.LeaveExtensions()
 		a.LeavePluginRailPage()
@@ -103,10 +104,10 @@ func (a *app) registerGlobalShortcuts() {
 		return a.Settings.SettingsOpen && !deskbridge.HasBlockingNavModal(&a.App, &a.desktop.bridge, true, true)
 	}
 	runPanelAction := func(fn func()) {
-		if modalOpen() || a.Overlays.CmdK.Open {
+		if modalOpen() || mainWin.CmdK.Open {
 			return
 		}
-		a.CloseTransientPopovers()
+		mainWin.CloseTransientPopovers()
 		leaveStandalonePages()
 		fn()
 	}
@@ -116,8 +117,8 @@ func (a *app) registerGlobalShortcuts() {
 
 	ui.Show(func() bool {
 		a.watchDomains(kit.DomainOverlays, kit.DomainLayout, kit.DomainSettings)
-		a.OverlaySignals().WatchModalSignals()
-		return !modalOpen() && a.Overlays.ActivePluginRailPage == ""
+		mainWin.OverlaySignals().WatchModalSignals()
+		return !modalOpen() && mainWin.ActivePluginRailPage == ""
 	}, func() {
 		ui.DynamicOn(a.Signals.Signal(kit.DomainPlugins).Get, func(uint64) {
 			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
@@ -131,15 +132,15 @@ func (a *app) registerGlobalShortcuts() {
 		if modalOpen() {
 			if canLeaveSettingsModal() {
 				a.CloseSettings()
-				a.Overlays.CmdK.Open = false
-				a.CloseTransientPopovers()
+				mainWin.CmdK.Open = false
+				mainWin.CloseTransientPopovers()
 				leaveStandalonePages()
 				a.sessions.OpenLooseNewChat()
 				a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			}
 			return
 		}
-		if !a.Overlays.CmdK.Open {
+		if !mainWin.CmdK.Open {
 			leaveStandalonePages()
 			a.sessions.OpenLooseNewChat()
 		}
@@ -162,7 +163,7 @@ func (a *app) registerGlobalShortcuts() {
 	// 终端搜索：仅当终端面板打开且当前标签页为终端、无遮罩时挂载，避免抢占编辑器/网页查找。
 	ui.Show(func() bool {
 		a.watchDomains(kit.DomainPanel, kit.DomainOverlays, kit.DomainLayout)
-		if modalOpen() || a.Overlays.CmdK.Open || a.AgentRuntime.SidebarNav.IsExtensions() || a.Overlays.ActivePluginRailPage != "" || !a.Panels.PanelOpen {
+		if modalOpen() || mainWin.CmdK.Open || a.AgentRuntime.SidebarNav.IsExtensions() || mainWin.ActivePluginRailPage != "" || !a.Panels.PanelOpen {
 			return false
 		}
 		tab := a.ActivePanelTab()
@@ -182,10 +183,10 @@ func (a *app) registerGlobalShortcuts() {
 	// 会话前后历史导航：无浮层遮罩且不在插件独立页时挂载。
 	ui.Show(func() bool {
 		a.watchDomains(kit.DomainOverlays, kit.DomainLayout)
-		return !a.hasAnyOverlayOpen() && a.Overlays.ActivePluginRailPage == ""
+		return !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == ""
 	}, func() {
 		step := func(delta int) {
-			if !a.hasAnyOverlayOpen() && a.Overlays.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App) {
+			if !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App) {
 				a.sessions.StepHistory(delta)
 			}
 		}
@@ -203,11 +204,11 @@ func (a *app) registerGlobalShortcuts() {
 	// 全局 Escape 仲裁：按 编辑态退出 → 退出插件独立页 → 取消面板全屏 → 停止当前对话 依次生效；无处理目标时不挂载。
 	ui.Show(func() bool {
 		a.watchDomains(kit.DomainOverlays, kit.DomainLayout, kit.DomainPanel, kit.DomainSidebar, kit.DomainChat)
-		_ = a.Overlays.EnvCard.Version()
+		_ = mainWin.EnvCard.Version()
 		if a.hasAnyOverlayOpen() {
 			return false
 		}
-		inExt, inPlugin := a.AgentRuntime.SidebarNav.IsExtensions(), a.Overlays.ActivePluginRailPage != ""
+		inExt, inPlugin := a.AgentRuntime.SidebarNav.IsExtensions(), mainWin.ActivePluginRailPage != ""
 		return a.SessionList.Shortcuts.HasAnyEditMode() || inPlugin ||
 			(!inExt && a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized) ||
 			(!inExt && a.Composer.InputHistoryCursor < 0 && !chattools.HasActiveHumanCardForCurrent(&a.App))
@@ -216,7 +217,7 @@ func (a *app) registerGlobalShortcuts() {
 			if a.hasAnyOverlayOpen() {
 				return
 			}
-			inExt, inPlugin := a.AgentRuntime.SidebarNav.IsExtensions(), a.Overlays.ActivePluginRailPage != ""
+			inExt, inPlugin := a.AgentRuntime.SidebarNav.IsExtensions(), mainWin.ActivePluginRailPage != ""
 			switch {
 			case a.SessionList.Shortcuts.HasAnyEditMode():
 				a.SessionList.Shortcuts.ExitAllEditModes()
@@ -242,8 +243,9 @@ func registerGitPanelToggleShortcut(goos string, onTrigger func()) {
 }
 
 func (a *app) triggerCmdKShortcut() {
+	mainWin := a.MainWindow()
 	if deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge) {
-		if a.Overlays.CmdK.Open {
+		if mainWin.CmdK.Open {
 			deskoverlays.ToggleCmdK(&a.App)
 		} else if a.Settings.SettingsOpen && !deskbridge.HasBlockingNavModal(&a.App, &a.desktop.bridge, true, true) {
 			a.CloseSettings()
@@ -255,7 +257,7 @@ func (a *app) triggerCmdKShortcut() {
 }
 
 func (a *app) triggerToggleSidebarShortcut() {
-	if !deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge) && !a.Overlays.CmdK.Open && !a.Settings.SettingsOpen {
+	if !deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge) && !a.MainWindow().CmdK.Open && !a.Settings.SettingsOpen {
 		deskbridge.ToggleSidebarClean(&a.App)
 	}
 }
@@ -264,6 +266,7 @@ func (a *app) handleRichInputConflictShortcut(mods ui.Modifiers, key ui.Key) boo
 	if mods != ui.Cmd {
 		return false
 	}
+	mainWin := a.MainWindow()
 	switch key {
 	case ui.KeyB:
 		a.triggerToggleSidebarShortcut()
@@ -272,7 +275,7 @@ func (a *app) handleRichInputConflictShortcut(mods ui.Modifiers, key ui.Key) boo
 		a.triggerCmdKShortcut()
 		return true
 	case ui.KeyBracketLeft, ui.KeyBracketRight:
-		if runtime.GOOS == "darwin" && !a.hasAnyOverlayOpen() && a.Overlays.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App) {
+		if runtime.GOOS == "darwin" && !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App) {
 			delta := 1
 			if key == ui.KeyBracketLeft {
 				delta = -1
@@ -281,8 +284,8 @@ func (a *app) handleRichInputConflictShortcut(mods ui.Modifiers, key ui.Key) boo
 			return true
 		}
 	case ui.KeyL:
-		if runtime.GOOS != "darwin" && !deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge) && !a.Overlays.CmdK.Open {
-			a.CloseTransientPopovers()
+		if runtime.GOOS != "darwin" && !deskbridge.HasModalBackdropOpen(&a.App, &a.desktop.bridge) && !mainWin.CmdK.Open {
+			mainWin.CloseTransientPopovers()
 			a.AgentRuntime.LeaveExtensions()
 			a.LeavePluginRailPage()
 			a.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)

@@ -228,15 +228,17 @@ func PrepareSessionSwitch(a *state.App, sessionID string) {
 	}
 	a.AgentRuntime.LeaveExtensions()
 	a.LeavePluginRailPage()
-	a.CloseTransientPopovers()
+	mainWin := a.MainWindow()
+	mainWin.CloseTransientPopovers()
 	// 切会话时关闭绑定原会话的撤回确认弹窗，避免确认后将旧会话草稿覆写到新会话。
-	if a.Overlays.Confirms.Revert != nil && a.Overlays.Confirms.Revert.SessionID != sessionID {
-		a.Overlays.Confirms.Revert = nil
+	if mainWin.Confirms.Revert != nil && mainWin.Confirms.Revert.SessionID != sessionID {
+		mainWin.Confirms.Revert = nil
+		mainWin.SyncConfirmDialogSignals()
 	}
-	if rm := a.AgentRuntime.Workflow.RevertModal; rm != nil && rm.SessionID != sessionID {
+	if rm := a.AgentRuntime.Workflow.RevertModal; rm != nil && rm.SessionID != sessionID && mainWin.OwnsSharedConfirm(rm.WindowID) {
 		a.AgentRuntime.Workflow.RevertModal = nil
 	}
-	if uc := a.AgentRuntime.Workflow.UndoConfirm; uc != nil && uc.SessionID != sessionID {
+	if uc := a.AgentRuntime.Workflow.UndoConfirm; uc != nil && uc.SessionID != sessionID && mainWin.OwnsSharedConfirm(uc.WindowID) {
 		a.AgentRuntime.Workflow.UndoConfirm = nil
 	}
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainChat, kit.DomainPlugins)

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Usage Analytics</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <main id="usage-root" class="usage-root" aria-live="polite">
+    <section class="toolbar" aria-label="Filters">
+      <div class="toolbar-row">
+        <div id="range-seg" class="segmented" role="group" aria-label="Date range"></div>
+        <div class="spacer"></div>
+        <div id="refresh-seg" class="segmented" role="group" aria-label="Auto refresh"></div>
+        <button id="refresh-btn" type="button" class="btn"></button>
+        <button id="export-btn" type="button" class="btn"></button>
+      </div>
+
+      <div class="toolbar-row">
+        <label class="select-wrap" for="provider-select">
+          <span class="sr-only" id="provider-label"></span>
+          <select id="provider-select" class="select-control"></select>
+        </label>
+        <div class="search-wrap">
+          <input id="search-input" type="search" class="search-input" autocomplete="off" spellcheck="false">
+          <button id="search-clear" type="button" class="search-clear is-hidden" aria-label="Clear">&times;</button>
+        </div>
+      </div>
+
+      <div id="custom-date-row" class="toolbar-row custom-date-row is-hidden">
+        <input id="custom-start" type="date" class="date-input">
+        <span class="date-sep">&ndash;</span>
+        <input id="custom-end" type="date" class="date-input">
+        <span id="custom-date-error" class="date-error is-hidden"></span>
+      </div>
+    </section>
+
+    <div id="status-banner" class="status-banner is-hidden" role="alert"></div>
+
+    <section id="empty-state" class="card empty-state is-hidden">
+      <svg class="empty-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 3v18h18"></path>
+        <path d="M18 17V9"></path>
+        <path d="M13 17V5"></path>
+        <path d="M8 17v-3"></path>
+      </svg>
+      <div id="empty-title" class="empty-title"></div>
+      <div id="empty-sub" class="empty-sub"></div>
+    </section>
+
+    <div id="content-panels" class="panels">
+      <section id="kpi-grid" class="kpi-grid" aria-label="KPI summary"></section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 id="stacked-title" class="card-title"></h2>
+          <div class="card-controls">
+            <div id="metric-seg" class="segmented" role="group"></div>
+            <div id="group-seg" class="segmented" role="group"></div>
+          </div>
+        </div>
+        <div id="stacked-tip" class="chart-tip"></div>
+        <div id="stacked-chart" class="stacked-chart"></div>
+        <div id="stacked-legend" class="legend-row"></div>
+      </section>
+
+      <section class="donuts-row">
+        <article class="card donut-card">
+          <div class="card-header">
+            <h2 id="token-parts-title" class="card-title"></h2>
+            <div id="cache-share-badges" class="badge-row"></div>
+          </div>
+          <div class="donut-body">
+            <div id="token-donut" class="donut-ring"></div>
+            <div id="token-legend" class="legend-col"></div>
+          </div>
+        </article>
+
+        <article class="card donut-card">
+          <div class="card-header">
+            <h2 id="timing-title" class="card-title"></h2>
+          </div>
+          <div class="donut-body">
+            <div id="timing-donut" class="donut-ring"></div>
+            <div id="timing-legend" class="legend-col"></div>
+          </div>
+          <div id="timing-meta" class="timing-meta"></div>
+        </article>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 id="miss-title" class="card-title"></h2>
+          <div id="miss-badges" class="badge-row"></div>
+        </div>
+        <div id="miss-body" class="miss-body"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div class="heatmap-heading">
+            <h2 id="heatmap-title" class="card-title"></h2>
+            <p id="heatmap-note" class="card-note"></p>
+          </div>
+          <div id="heatmap-readout" class="heatmap-readout"></div>
+        </div>
+        <div id="heatmap-chart" class="heatmap-chart"></div>
+        <div id="heatmap-legend" class="heatmap-legend"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

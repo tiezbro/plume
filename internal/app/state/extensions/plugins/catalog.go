@@ -133,7 +133,11 @@ func (r *Registry) Catalog(m locales.Messages) []PluginOverview {
 		if _, dup := seen[item.ID]; dup {
 			continue
 		}
-		item.Source = SourceExternal
+		if item.Origin == "builtin" {
+			item.Source = SourceBuiltin
+		} else {
+			item.Source = SourceExternal
+		}
 		if item.Category == "" {
 			item.Category = CategoryExtension
 		}

@@ -20,8 +20,8 @@ import (
 )
 
 func (a *view) openOAuthBrowserURL(rawURL string) error {
-	if a.OpenExternalURL != nil {
-		return a.OpenExternalURL(rawURL)
+	if fn := a.openExternalURL(); fn != nil {
+		return fn(rawURL)
 	}
 	return mygo.Shell.OpenExternal(rawURL)
 }
@@ -44,15 +44,15 @@ func formatChatGPTAccountLabel(st providers.ChatGPTAuthState) string {
 func (a *view) refreshChatGPTAccountLabel() {
 	src := a.ensureChatGPTSource()
 	if src == nil || src.OAuth() == nil {
-		a.ChatgptAccountLabel = ""
+		*a.chatgptAccountLabel = ""
 		return
 	}
 	st, connected, err := src.OAuth().Load()
 	if err != nil || !connected {
-		a.ChatgptAccountLabel = ""
+		*a.chatgptAccountLabel = ""
 		return
 	}
-	a.ChatgptAccountLabel = formatChatGPTAccountLabel(st)
+	*a.chatgptAccountLabel = formatChatGPTAccountLabel(st)
 }
 
 func (a *view) startChatGPTOAuth() {
@@ -67,34 +67,34 @@ func (a *view) startChatGPTOAuthWithOptions(opts providers.ChatGPTAuthorizeOptio
 	if src == nil || src.OAuth() == nil {
 		return
 	}
-	a.Settings.SettingsModels.ChatgptAuthorizing = true
-	a.Signals.Notify(kit.DomainSettings)
+	a.settings.SettingsModels.ChatgptAuthorizing = true
+	a.signals.Notify(kit.DomainSettings)
 	oauth := src.OAuth()
-	parentCtx := a.RT.LifeCtx
+	parentCtx := a.rt.LifeCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	update := a.RT.Dispatch
+	update := a.rt.Dispatch
 	go func() {
 		ctx, cancel := context.WithTimeout(parentCtx, 3*time.Minute)
 		defer cancel()
 		st, err := oauth.AuthorizeWithOptions(ctx, opts)
 		update(func() {
-			a.Settings.SettingsModels.ChatgptAuthorizing = false
+			a.settings.SettingsModels.ChatgptAuthorizing = false
 			if err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-				a.Signals.Notify(kit.DomainSettings)
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.signals.Notify(kit.DomainSettings)
 				return
 			}
-			a.ChatgptAccountLabel = formatChatGPTAccountLabel(st)
+			*a.chatgptAccountLabel = formatChatGPTAccountLabel(st)
 			a.refreshChatGPTProviders()
 			a.rebuildModels()
 			a.selectSettingsProvider(providers.ChatGPTProviderID)
-			a.PushToast(ui.Toast{
+			a.pushToast(ui.Toast{
 				Title: locales.ProviderChatGPTConnectedToast(),
 				Type:  "success",
 			})
-			a.Signals.Notify(kit.DomainSettings)
+			a.signals.Notify(kit.DomainSettings)
 		})
 	}()
 }
@@ -110,9 +110,9 @@ func (a *view) buildReadOnlyProviderConnectionCard(
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	kit.SettingsSectionBlock(m.ProviderConnectionSection(), func() {
-		if prov.Route == llm.ProviderRouteChatGPTPlan && a.ChatgptAccountLabel != "" {
+		if prov.Route == llm.ProviderRouteChatGPTPlan && *a.chatgptAccountLabel != "" {
 			kit.BuildProviderFieldRow(m.ProviderChatGPTAccountLabel(), "", func() {
-				ui.Text(a.ChatgptAccountLabel).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.SingleLine(true))
+				ui.Text(*a.chatgptAccountLabel).Style(s.FontSize(theme.FontControl), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
 		kit.BuildProviderFieldRow("Base URL", m.ProviderReadOnlyHint(), func() {
@@ -125,7 +125,7 @@ func (a *view) buildReadOnlyProviderConnectionCard(
 			a.buildProviderTestButton(prov.ID, testing, hasTestRes, testRes, m, nil)
 			if prov.Route == llm.ProviderRouteChatGPTPlan {
 				switchLabel := m.ProviderChatGPTSwitchAccount()
-				if a.Settings.SettingsModels.ChatgptAuthorizing {
+				if a.settings.SettingsModels.ChatgptAuthorizing {
 					switchLabel = m.ProviderChatGPTConnecting()
 				}
 				action.Button(action.ButtonSpec{
@@ -166,11 +166,11 @@ func (a *view) buildReadOnlyProviderConnectionCard(
 }
 
 func (a *view) chatGPTBusy() bool {
-	return a.Settings.SettingsModels.ChatgptAuthorizing || a.Settings.SettingsModels.ChatgptDeleting
+	return a.settings.SettingsModels.ChatgptAuthorizing || a.settings.SettingsModels.ChatgptDeleting
 }
 
 func (a *view) updateChatGPTProvider(mutate func(*llm.ProviderConfig)) {
-	if a.Settings.SettingsModels.ChatgptDeleting {
+	if a.settings.SettingsModels.ChatgptDeleting {
 		return
 	}
 	src := a.ensureChatGPTSource()
@@ -184,16 +184,16 @@ func (a *view) updateChatGPTProvider(mutate func(*llm.ProviderConfig)) {
 	cand := list[0]
 	mutate(&cand)
 	if err := src.Save(cand); err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	a.Settings.SettingsModels.SaveError = ""
+	a.settings.SettingsModels.SaveError = ""
 	a.refreshChatGPTProviders()
 	a.rebuildModels()
 }
 
 func (a *view) saveChatGPTModel(next llm.ProviderModel, origModelID string) string {
-	if a.Settings.SettingsModels.ChatgptDeleting {
+	if a.settings.SettingsModels.ChatgptDeleting {
 		return locales.ProviderNotFound()
 	}
 	src := a.ensureChatGPTSource()
@@ -224,9 +224,9 @@ func (a *view) saveChatGPTModel(next llm.ProviderModel, origModelID string) stri
 	if err := src.Save(cand); err != nil {
 		return err.Error()
 	}
-	if origModelID != "" && origModelID != next.ModelID && a.Prefs.Model == providers.ChatGPTProviderID+"/"+origModelID {
-		a.Prefs.Model = providers.ChatGPTProviderID + "/" + next.ModelID
-		a.SavePreferences()
+	if origModelID != "" && origModelID != next.ModelID && a.prefs.Model == providers.ChatGPTProviderID+"/"+origModelID {
+		a.prefs.Model = providers.ChatGPTProviderID + "/" + next.ModelID
+		a.savePreferences()
 	}
 	a.refreshChatGPTProviders()
 	a.rebuildModels()
@@ -234,7 +234,7 @@ func (a *view) saveChatGPTModel(next llm.ProviderModel, origModelID string) stri
 }
 
 func (a *view) deleteChatGPTModels(modelIDs []string) {
-	if a.Settings.SettingsModels.ChatgptDeleting {
+	if a.settings.SettingsModels.ChatgptDeleting {
 		return
 	}
 	src := a.ensureChatGPTSource()
@@ -258,10 +258,10 @@ func (a *view) deleteChatGPTModels(modelIDs []string) {
 	}
 	cand.Models = kept
 	if err := src.Save(cand); err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	a.Settings.SettingsModels.SaveError = ""
+	a.settings.SettingsModels.SaveError = ""
 	a.refreshChatGPTProviders()
 	a.rebuildModels()
 }
@@ -274,26 +274,26 @@ func (a *view) deleteChatGPTProvider() {
 	if src == nil {
 		return
 	}
-	a.Settings.SettingsModels.ChatgptDeleting = true
-	a.Settings.SettingsModels.SaveError = ""
-	a.Signals.Notify(kit.DomainSettings)
-	parentCtx := a.RT.LifeCtx
+	a.settings.SettingsModels.ChatgptDeleting = true
+	a.settings.SettingsModels.SaveError = ""
+	a.signals.Notify(kit.DomainSettings)
+	parentCtx := a.rt.LifeCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
 	applyResult := func(err error) {
-		a.Settings.SettingsModels.ChatgptDeleting = false
+		a.settings.SettingsModels.ChatgptDeleting = false
 		if err != nil {
-			a.Settings.SettingsModels.SaveError = err.Error()
-			a.Signals.Notify(kit.DomainSettings)
+			a.settings.SettingsModels.SaveError = err.Error()
+			a.signals.Notify(kit.DomainSettings)
 			return
 		}
 		a.clearProviderTestResult(providers.ChatGPTProviderID)
-		a.ChatgptAccountLabel = ""
+		*a.chatgptAccountLabel = ""
 		a.refreshChatGPTProviders()
 		a.rebuildModels()
 		// 仅当用户当前仍停留在 ChatGPT 供应商时才切选下一项，绝不强抢已切走编辑的其它供应商草稿。
-		if a.Settings.SettingsModels.SelectedID == providers.ChatGPTProviderID {
+		if a.settings.SettingsModels.SelectedID == providers.ChatGPTProviderID {
 			next := ""
 			if all := a.allDisplayProviders(); len(all) > 0 {
 				next = all[0].ID
@@ -301,9 +301,9 @@ func (a *view) deleteChatGPTProvider() {
 			a.selectSettingsProvider(next)
 		}
 		a.notifyPopoutWindows()
-		a.Signals.Notify(kit.DomainSettings)
+		a.signals.Notify(kit.DomainSettings)
 	}
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		defer cancel()

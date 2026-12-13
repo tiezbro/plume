@@ -43,17 +43,17 @@ func (a *view) buildSkinStudioBackdropCard() {
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	snapMemo := ui.NewMemo(func() backdropCardSnap {
-		_ = a.Signals.Watch(kit.DomainTheme)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		bg := a.Prefs.ChatBackground
+		_ = a.signals.Watch(kit.DomainTheme)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		bg := a.prefs.ChatBackground
 		hasGlobal := bg != nil && background.IsValidFileName(bg.File)
 		_, skinBG := a.activeSkinBackground()
 		snap := backdropCardSnap{
 			hasGlobal: hasGlobal,
 			hasSkinBG: skinBG != nil,
-			grain:     a.Prefs.GrainEnabled(),
-			onNewChat: a.Prefs.ChatBackgroundShowOnNewChat(),
-			inChat:    a.Prefs.ChatBackgroundShowInChat(),
+			grain:     a.prefs.GrainEnabled(),
+			onNewChat: a.prefs.ChatBackgroundShowOnNewChat(),
+			inChat:    a.prefs.ChatBackgroundShowInChat(),
 		}
 		if hasGlobal {
 			snap.fileName = bg.File
@@ -94,13 +94,13 @@ func (a *view) buildSkinStudioBackdropCard() {
 
 	toggleGrain := func(on bool) {
 		if on {
-			a.Prefs.Grain = "grain"
+			a.prefs.Grain = "grain"
 		} else {
-			a.Prefs.Grain = ""
+			a.prefs.Grain = ""
 		}
-		a.SavePreferences()
+		a.savePreferences()
 		a.notifyPopout()
-		a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+		a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 	}
 	hasGlobalMemo := ui.NewMemo(func() bool { return snapMemo.Get().hasGlobal })
 	dragOverSig := ui.NewSignal(false)
@@ -166,7 +166,7 @@ func (a *view) buildSkinStudioBackdropCard() {
 			ui.Show(hasGlobalMemo, func() {
 				kit.PanelActionButton("skin-bg-clear", locales.BackdropClear, func() {
 					a.clearGlobalBackground()
-					a.PushToast(ui.Toast{Title: locales.BackdropClearedToast(), Type: "success"})
+					a.pushToast(ui.Toast{Title: locales.BackdropClearedToast(), Type: "success"})
 				})
 			}, func() {
 				ui.Row().Key("skin-backdrop-grain-inline").Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -240,9 +240,9 @@ func (a *view) buildBackdropFitAndStrength(pal ui.Reader[theme.Palette], msgsFn 
 				} else {
 					cfg.Fit = string(background.FitCover)
 				}
-				a.SavePreferences()
+				a.savePreferences()
 				a.notifyPopout()
-				a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+				a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 			})
 		})
 	})
@@ -262,9 +262,9 @@ func (a *view) buildBackdropFitAndStrength(pal ui.Reader[theme.Palette], msgsFn 
 					func() {
 						cfg := a.ensureGlobalBackgroundPrefs()
 						cfg.Strength = preset
-						a.SavePreferences()
+						a.savePreferences()
 						a.notifyPopout()
-						a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+						a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 					},
 				)
 			}
@@ -288,9 +288,9 @@ func (a *view) buildBackdropEffectChips(pal ui.Reader[theme.Palette], msgsFn fun
 					func() {
 						cfg := a.ensureGlobalBackgroundPrefs()
 						cfg.Effect = string(target)
-						a.SavePreferences()
+						a.savePreferences()
 						a.notifyPopout()
-						a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+						a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 					},
 				)
 			}
@@ -310,9 +310,9 @@ func (a *view) buildBackdropPlacementRow(pal ui.Reader[theme.Palette], msgsFn fu
 			kit.SettingsSwitch("skin-bg-on-new", locales.BackdropShowNewChat, onNewSig, func(on bool) {
 				cfg := a.ensureGlobalBackgroundPrefs()
 				cfg.OnNewChat = state.BoolPtr(on)
-				a.SavePreferences()
+				a.savePreferences()
 				a.notifyPopout()
-				a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+				a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 			})
 		})
 		ui.Row().Key("skin-bg-place-in").Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -320,9 +320,9 @@ func (a *view) buildBackdropPlacementRow(pal ui.Reader[theme.Palette], msgsFn fu
 			kit.SettingsSwitch("skin-bg-in-chat", locales.BackdropShowInChat, inChatSig, func(on bool) {
 				cfg := a.ensureGlobalBackgroundPrefs()
 				cfg.InChat = state.BoolPtr(on)
-				a.SavePreferences()
+				a.savePreferences()
 				a.notifyPopout()
-				a.Signals.Notify(kit.DomainTheme, kit.DomainOverlays)
+				a.signals.Notify(kit.DomainTheme, kit.DomainOverlays)
 			})
 		})
 	})
@@ -370,15 +370,15 @@ func backdropEffectLabel(m locales.Messages, eff background.EffectMode) string {
 }
 
 func (a *view) pickGlobalBackgroundImage(m locales.Messages) {
-	openDlg := a.Host.OpenFileDialog
+	openDlg := a.hostBridge.OpenFileDialog
 	if openDlg == nil {
 		openDlg = mygo.Dialog.Open
 	}
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		return
 	}
-	dataDir := a.DataDir
+	dataDir := a.dataDir
 	go func() {
 		paths, err := openDlg(mygo.OpenDialogOptions{
 			Title: m.BackdropDialogTitle(),
@@ -393,11 +393,11 @@ func (a *view) pickGlobalBackgroundImage(m locales.Messages) {
 		savedName, saveErr := background.SaveGlobalImageFromFile(dataDir, paths[0])
 		update(func() {
 			if saveErr != nil {
-				a.PushToast(ui.Toast{Title: m.BackdropUploadFailed(saveErr.Error()), Type: "error"})
+				a.pushToast(ui.Toast{Title: m.BackdropUploadFailed(saveErr.Error()), Type: "error"})
 				return
 			}
 			a.applyGlobalBackgroundFile(savedName)
-			a.PushToast(ui.Toast{Title: m.BackdropSavedToast(), Type: "success"})
+			a.pushToast(ui.Toast{Title: m.BackdropSavedToast(), Type: "success"})
 		})
 	}()
 }
@@ -418,21 +418,21 @@ func (a *view) applyDroppedGlobalBackgroundImage(paths []string, m locales.Messa
 	}
 	imgPath := pickFirstDroppedBackdropImage(paths)
 	if imgPath == "" {
-		a.PushToast(ui.Toast{Title: m.BackdropDropUnsupportedToast(), Type: "error"})
+		a.pushToast(ui.Toast{Title: m.BackdropDropUnsupportedToast(), Type: "error"})
 		return
 	}
-	dataDir := a.DataDir
+	dataDir := a.dataDir
 	applyResult := func(savedName string, saveErr error) {
 		if saveErr != nil {
-			a.PushToast(ui.Toast{Title: m.BackdropUploadFailed(saveErr.Error()), Type: "error"})
+			a.pushToast(ui.Toast{Title: m.BackdropUploadFailed(saveErr.Error()), Type: "error"})
 			return
 		}
 		a.applyGlobalBackgroundFile(savedName)
-		a.PushToast(ui.Toast{Title: m.BackdropSavedToast(), Type: "success"})
+		a.pushToast(ui.Toast{Title: m.BackdropSavedToast(), Type: "success"})
 	}
 	var update func(func())
-	if a.RT != nil {
-		update = a.RT.DispatchFn()
+	if a.rt != nil {
+		update = a.rt.DispatchFn()
 	}
 	if update == nil {
 		savedName, saveErr := background.SaveGlobalImageFromFile(dataDir, imgPath)

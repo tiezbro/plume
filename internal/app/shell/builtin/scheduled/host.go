@@ -246,7 +246,7 @@ func (p *Plugin) sessionHasPendingApproval(sessionID string) bool {
 		if p.shellHost.HasPendingApprovalForSession != nil && p.shellHost.HasPendingApprovalForSession(target) {
 			return true
 		}
-		for _, pa := range a.Overlays.Approvals {
+		for _, pa := range a.AgentRuntime.Approvals {
 			if pa == nil {
 				continue
 			}

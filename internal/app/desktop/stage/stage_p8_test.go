@@ -13,7 +13,7 @@ import (
 
 func TestSplitStageP8ThemeSwitchZeroRemountAndCleanSignals(t *testing.T) {
 	h := newStageTestHarness(t)
-	h.app.Overlays.LastWinW = 1100
+	h.app.MainWindow().LastWinW = 1100
 	if !h.stage.OpenSplit("s2") {
 		t.Fatal("expected OpenSplit(s2) to activate split mode")
 	}

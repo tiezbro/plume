@@ -112,7 +112,7 @@ func TestSideChatBackgroundControllerAndTruncateRaceFree(t *testing.T) {
 	}
 	a.AgentRuntime.Workflow.EnsureInit()
 	a.AgentRuntime.Workflow.PlanModeBySess[parent.ID] = true
-	a.Overlays.Approvals = []*state.PendingApproval{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{
 		{Req: agent.ApprovalRequest{ID: "a1", SessionID: parent.ID}},
 	}
 

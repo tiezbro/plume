@@ -262,7 +262,7 @@ func (p *Plugin) submitGalleryEdit(m locales.Messages, entry domain.GalleryEntry
 		p.awaitEditSince = time.Now()
 		p.setEditDraft("")
 		p.clearMarkedImage()
-		p.app.Overlays.ActivePluginRailPage = ""
+		p.app.MainWindow().ActivePluginRailPage = ""
 		if p.shellHost.OpenSession != nil {
 			p.shellHost.OpenSession(sid)
 		}
@@ -280,7 +280,7 @@ func (p *Plugin) submitGalleryEdit(m locales.Messages, entry domain.GalleryEntry
 
 	p.setEditDraft("")
 	p.clearMarkedImage()
-	p.app.Overlays.ActivePluginRailPage = ""
+	p.app.MainWindow().ActivePluginRailPage = ""
 	if p.shellHost.OpenSession != nil {
 		p.shellHost.OpenSession(sid)
 	}

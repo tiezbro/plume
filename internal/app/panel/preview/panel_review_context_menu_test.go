@@ -20,10 +20,11 @@ import (
 )
 
 func TestReviewDiffUpdatesForBatchWidthAndTheme(t *testing.T) {
-	v := &view{App: &state.App{}, host: &Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
+	a := &state.App{}
+	a.Prefs.DiffSplit = true
+	v := newView(a, &Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
 		return &editor.Theme{Background: bg}
-	}}}
-	v.Prefs.DiffSplit = true
+	}})
 	st := &statewf.ReviewPanelState{DiffStates: map[string]*editor.DiffState{}}
 	before, after := "旧行", "新行"
 	file := filechanges.ChangedFile{Path: "sample.txt", Before: &before, After: &after}
@@ -43,8 +44,8 @@ func TestReviewDiffUpdatesForBatchWidthAndTheme(t *testing.T) {
 	}
 	c.Post(func() {
 		wrap := true
-		v.Prefs.DiffWrap = &wrap
-		v.Signals.Notify(kit.DomainPanel, kit.DomainPanel, kit.DomainSettings)
+		a.Prefs.DiffWrap = &wrap
+		a.Signals.Notify(kit.DomainPanel, kit.DomainPanel, kit.DomainSettings)
 	})
 	tester.Frame()
 	if !ds.Wrap {
@@ -99,7 +100,7 @@ func TestReviewPaneFileItemRightClickOpensContextMenu(t *testing.T) {
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 	m := locales.In("zh-Hans")
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
@@ -175,12 +176,12 @@ func TestReviewPaneNarrowWidthDefaultsUnifiedAndRemountsOnThresholdCross(t *test
 
 	// 1. 窄宽（680px < 720px）且 Prefs.DiffSplit=true：首帧即走统一视图，工具栏隐藏分栏按钮且无旧侧残留。
 	wrap := true
-	v := &view{
-		App: &state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}},
-		host: &Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
+	v := newView(
+		&state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}},
+		&Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
 			return &editor.Theme{Background: bg, Text: s.RGB(212, 212, 212), Deleted: s.RGB(248, 81, 73)}
 		}},
-	}
+	)
 	pal := ui.NewSignal(theme.Compute(true, theme.AccentBlue, 0.5))
 	widthSig := ui.NewSignal(float32(680))
 	tab := makeTab("/tmp/demo/config.yaml", before, after, false)

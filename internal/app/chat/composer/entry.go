@@ -96,13 +96,6 @@ func (h *Host) orEmpty() *Host {
 	return h
 }
 
-type view struct {
-	*state.App
-	host *Host
-}
-
-func newView(a *state.App, h *Host) *view { return &view{App: a, host: h.orEmpty()} }
-
 // syncDraftCrossWindow 根据窗格归属执行主窗与独立会话窗的双向草稿同步。
 func (a *view) syncDraftCrossWindow(pc paneComposer) {
 	sid := pc.sid()
@@ -112,14 +105,14 @@ func (a *view) syncDraftCrossWindow(pc paneComposer) {
 	if pc.cp.IsPopout() {
 		if a.host.SyncSessionWindowDraft != nil {
 			a.host.SyncSessionWindowDraft(sid)
-			a.Signals.Notify(kit.DomainComposer)
+			a.signals.Notify(kit.DomainComposer)
 		}
 		return
 	}
 	if a.host.PushDraftToSessionWindow != nil {
 		a.host.PushDraftToSessionWindow(sid, pc.draft.Input)
-		if sw := a.Panels.SessionWindows[sid]; sw != nil && !sw.Closing {
-			a.Signals.Notify(kit.DomainComposer)
+		if sw := a.panels.SessionWindows[sid]; sw != nil && !sw.Closing {
+			a.signals.Notify(kit.DomainComposer)
 		}
 	}
 }
@@ -136,11 +129,11 @@ func (a *view) tryPasteClipboardImageFor(pc paneComposer) bool {
 }
 
 func (a *view) hasModelForPane(pc paneComposer) bool {
-	if pc.cp != nil && pc.cp.IsPrimary() && !a.Composer.Panes.IsSplit() {
-		_, ok := a.ActiveModel()
+	if pc.cp != nil && pc.cp.IsPrimary() && !a.composer.Panes.IsSplit() {
+		_, ok := a.activeModel()
 		return ok
 	}
-	_, ok := modelmenu.ModelForPane(a.App, a.host.ModelMenu, pc.cp)
+	_, ok := a.modelForPane(pc.cp)
 	return ok
 }
 
@@ -178,22 +171,24 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 		pc.draft.QuoteChips.Reset()
 		pc.ac.Open, pc.ac.Items, pc.ac.SlashWasActive = false, nil, false
 		*pc.histCursor, pc.draft.InputHistoryBackup = -1, ""
-		a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 	}
-	if inv, ok := commands.ParseInvocation(strings.TrimSpace(raw)); ok && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if (inv.Trigger == '/' && a.RT.Ext.Plugins.ExecuteSlashCommand(sid, inv.Name, inv.Rest)) || (inv.Trigger == '$' && ExecutePluginDollarCommand(a.App, sid, inv.Name, inv.Rest)) {
-			clearDraft()
-			return
+	if inv, ok := commands.ParseInvocation(strings.TrimSpace(raw)); ok {
+		if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+			if (inv.Trigger == '/' && rt.Ext.Plugins.ExecuteSlashCommand(sid, inv.Name, inv.Rest)) || (inv.Trigger == '$' && executePluginDollarCommand(rt, sid, inv.Name, inv.Rest)) {
+				clearDraft()
+				return
+			}
 		}
 	}
 	if targetView == nil || targetView.Loading || targetView.Disposed || targetView.Truncating {
 		return
 	}
 	if targetView.Compacting {
-		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		return
 	}
-	if (pc.cp.Child.SteerMode && targetView.Cancel == nil) || a.host.SendMessageToViewWithDelivery == nil || !a.CanSubmitToSession(sid) {
+	if (pc.cp.Child.SteerMode && targetView.Cancel == nil) || a.host.SendMessageToViewWithDelivery == nil || !a.canSubmitToSession(sid) {
 		return
 	}
 	atts, qs := append([]state.PendingAttachment(nil), pc.draft.Attachments...), append([]state.DraftQuote(nil), pc.draft.Quotes...)
@@ -231,8 +226,15 @@ func BuildComposerFor(a *state.App, h *Host, cp *pane.ChatPane) {
 func BuildComposerCenteredFor(a *state.App, h *Host, centered bool, cp *pane.ChatPane) {
 	newView(a, h).buildComposerFor(centered, cp)
 }
+
+// BuildComposerAutocompletePopover 在主窗口当前激活窗格挂载输入框自动补全浮层（委托至 BuildComposerAutocompletePopoverFor）。
 func BuildComposerAutocompletePopover(a *state.App, h *Host) {
-	newView(a, h).buildComposerAutocompletePopover()
+	BuildComposerAutocompletePopoverFor(a, h, a.MainWindow(), a.ActivePaneScope())
+}
+
+// BuildComposerAutocompletePopoverFor 为指定窗口与持久窗格作用域挂载独立输入框自动补全浮层，确保分屏与副窗互不串扰。
+func BuildComposerAutocompletePopoverFor(a *state.App, h *Host, win *state.WindowScope, ps *state.PaneScope) {
+	newView(a, h).buildComposerAutocompletePopoverFor(win, ps)
 }
 func CaptureComposerExpandSnapshot(a *state.App, raw string) (ComposerExpandSnapshot, bool) {
 	return newView(a, nil).captureComposerExpandSnapshotForSession(a.CurrentID, raw)
@@ -280,7 +282,7 @@ func HandleAutocompleteKey(a *state.App, h *Host, key ui.Key, mods ui.Modifiers)
 // ApplyAutocompleteFromClick 将点击选中的自动补全项应用到输入框或直接执行内置命令。
 func ApplyAutocompleteFromClick(a *state.App, h *Host, item state.AcItem) {
 	v := newView(a, h)
-	v.applyAutocompleteFromClickFor(v.composerBinding(state.AnchorPane(a)), item)
+	v.applyAutocompleteFromClickFor(v.composerBinding(a.CurrentWindow().AnchorPane()), item)
 }
 
 // ActiveCommandArgHint 返回当前输入斜杠命令的参数提示（名称、提示文案与是否命中）。
@@ -344,13 +346,9 @@ func palIconMuted(r ui.Reader[theme.Palette]) func() s.Color {
 func palAccent(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.Accent })
 }
-func (a *view) reducedReader(r ui.Reader[theme.Palette]) func() bool {
-	pr := theme.ReducedOf(r)
-	return func() bool { return a.ReduceMotion() || pr() }
-}
 func (a *view) composerSessionRole(pc paneComposer) (isSubsession, isSidechat bool) {
 	if sid := pc.sid(); sid != "" {
-		if sum, ok := a.FindSession(sid); ok {
+		if sum, ok := a.findSession(sid); ok {
 			return sum.SessionKind() != session.SessionKindTop || (pc.cp != nil && pc.cp.IsChild()), strings.TrimSpace(sum.Owner) == "plume.side-chat"
 		}
 	}
@@ -504,7 +502,7 @@ func (a *view) buildComposerAuxSlot(
 	})
 
 	colWFn := pc.cp.MainColWidthReader(resolveOuterW)
-	suppressTodo := func() bool { return chattools.ApprovalBannerSuppressesInlineCard(a.App, pc.cp) }
+	suppressTodo := func() bool { return a.approvalBannerSuppressesInlineCard(pc.cp) }
 
 	slot := ui.Box().Key(pc.scoped("composer-aux-slot"))
 	slot.Children(func() {
@@ -526,16 +524,16 @@ func (a *view) buildComposerAuxSlot(
 						return
 					}
 					if !isChild {
-						cards.BuildHandedOffStripForSession(a.App, a.host.Cards, locales.In(k.loc), pc.cp.ID, k.sid)
-						cards.BuildDockedComposerPlanLive(a.App, a.host.Cards, k.sv)
+						a.buildHandedOffStripForSession(locales.In(k.loc), pc.cp.ID, k.sid)
+						a.buildDockedComposerPlanLive(k.sv)
 					}
 					anim.InlineRelayFade(
 						pc.scoped("todo-inline-relay"),
 						suppressTodo,
-						func() bool { return cards.HasOpenSessionTodos(a.App, k.sv) },
+						func() bool { return a.hasOpenSessionTodos(k.sv) },
 						readRed,
 						func() {
-							cards.BuildInlineTodoCardLive(a.App, a.host.Cards, k.sv, colWFn, suppressTodo)
+							a.buildInlineTodoCardLive(k.sv, colWFn, suppressTodo)
 						},
 					)
 				})

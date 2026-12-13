@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	sidebarext "plume/internal/app/sidebar/extensions"
-	"plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
@@ -71,27 +70,27 @@ func (a *view) newChatRow() {
 		if consumeGesture() {
 			return
 		}
-		a.SessionList.Shortcuts.ExitAllEditModes()
-		a.LeavePluginRailPage()
-		a.AgentRuntime.LeaveExtensions()
-		sidebarext.SyncRailNavState(&a.AgentRuntime.SidebarNav)
+		a.sessionList.Shortcuts.ExitAllEditModes()
+		a.leavePluginRailPage()
+		a.agentRuntime.LeaveExtensions()
+		sidebarext.SyncRailNavState(&a.agentRuntime.SidebarNav)
 		a.openLooseNewChat()
 		if winW := c.Size().Peek().Width; winW > 0 && winW < kit.CompactWindowWidth {
-			a.SidebarOpen = false
+			*a.sidebarOpen = false
 		}
-		a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
+		a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
 	})
 }
 
 // openLooseNewChat 清空先前选中的项目并打开无项目自由新对话。
 func (a *view) openLooseNewChat() {
-	if a.Prefs.SelectedProjectID != "" && a.host.Projects != nil {
-		projects.SelectWorkspaceProject(a.App, a.host.Projects, "")
+	if a.prefs.SelectedProjectID != "" && a.host.Projects != nil {
+		a.selectWorkspaceProject("")
 		return
 	}
-	if a.Prefs.SelectedProjectID != "" {
-		a.SelectDraftProject("")
-		a.SavePreferences()
+	if a.prefs.SelectedProjectID != "" {
+		a.selectDraftProject("")
+		a.savePreferences()
 	}
 	if a.host.OpenSession != nil {
 		a.host.OpenSession("")
@@ -103,9 +102,9 @@ func (a *view) settingsFooterRow(keyPrefix string) {
 	r := theme.Reader()
 	ui.Row().Key(keyPrefix+"sidebar-footer-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
 		isActive := func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainSettings)
-			return a.Settings.SettingsOpen
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainSettings)
+			return a.settings.SettingsOpen
 		}
 		row := primitive.ClickableBox(primitive.ClickableBoxSpec{
 			Key: keyPrefix + "btn-settings", Label: locales.SettingsTitle,
@@ -141,13 +140,13 @@ func (a *view) settingsFooterRow(keyPrefix string) {
 			})
 		})
 		row.OnClick(func() {
-			a.OpenSettings("")
-			a.Signals.Notify(kit.DomainSidebar)
+			a.openSettings("")
+			a.signals.Notify(kit.DomainSidebar)
 		})
 
 		ui.Show(func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainSidebar)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainSidebar)
 			return a.host.HasUpdateIndicator != nil && a.host.HasUpdateIndicator()
 		}, func() { a.buildFooterUpdateButton(r, keyPrefix) })
 		a.buildFooterNotifyButton(r, keyPrefix)
@@ -171,21 +170,21 @@ func (a *view) buildFooterIconButton(r ui.Reader[theme.Palette], key string, lab
 
 func (a *view) buildFooterSkinButton(r ui.Reader[theme.Palette], keyPrefix string) {
 	skinBtn := a.buildFooterIconButton(r, keyPrefix+"footer-skin-studio", locales.SkinStudioTitle, func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.SkinStudio.DialogOpen || a.SkinStudio.QuickPopoverOpen
-	}, &a.SkinStudio.RailBtnHandle)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return a.skinStudio.DialogOpen || a.skinStudio.QuickPopoverOpen
+	}, &a.skinStudio.RailBtnHandle)
 	theme.ApplyPressMotion(skinBtn)
 	skinBtn.Children(func() {
 		kit.AnimatedIconGroup(keyPrefix+"footer-skin-studio-anim", icons.Palette, 15.5, s.Color{})
 	})
 	skinBtn.OnHover(func(in bool) {
-		a.SkinStudio.RailHovered = in
-		a.Signals.Notify(kit.DomainOverlays)
+		a.skinStudio.RailHovered = in
+		a.signals.Notify(kit.DomainOverlays)
 	})
 	skinBtn.OnPress(func(down bool) {
 		if down {
-			a.SkinStudio.RailHovered = false
-			a.Signals.Notify(kit.DomainOverlays)
+			a.skinStudio.RailHovered = false
+			a.signals.Notify(kit.DomainOverlays)
 		}
 	})
 	skinBtn.OnClick(func() {
@@ -197,7 +196,7 @@ func (a *view) buildFooterSkinButton(r ui.Reader[theme.Palette], keyPrefix strin
 
 func (a *view) buildFooterNotifyButton(r ui.Reader[theme.Palette], keyPrefix string) {
 	unreadFn := func() int {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		if a.host.UnreadNotificationCount != nil {
 			return a.host.UnreadNotificationCount()
 		}
@@ -209,10 +208,11 @@ func (a *view) buildFooterNotifyButton(r ui.Reader[theme.Palette], keyPrefix str
 		}
 		return locales.RailNotifications()
 	}
+	win := a.mainWin
 	button := a.buildFooterIconButton(r, keyPrefix+"footer-notify", locales.RailNotifications, func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.Overlays.Popovers.NotifyOpen
-	}, &a.Overlays.Popovers.NotifyBtnHandle)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return win.NotifyOpen
+	}, &win.NotifyBtnHandle)
 	theme.AttachTooltip(button, tipFn, theme.TooltipTop)
 	// 通知按钮作为弹出浮层锚点禁用按压缩放，避免松手回弹拖抖浮层。
 	button.Children(func() {
@@ -226,7 +226,7 @@ func (a *view) buildFooterNotifyButton(r ui.Reader[theme.Palette], keyPrefix str
 		})
 	})
 	button.OnClick(func() {
-		a.toggleDebouncedOverlay(&a.Overlays.Popovers.NotifyOpen, &a.Overlays.Popovers.NotifyClosedAt, nil)
+		a.toggleDebouncedOverlay(&win.NotifyOpen, &win.NotifyClosedAt, nil)
 	})
 }
 
@@ -286,31 +286,31 @@ func (a *view) buildSidebarStickyOverlay(sticky *anim.TwoLevelStickyController, 
 							}),
 						).Children(func() {
 							ui.DynamicOn(func() l2StickyKey {
-								_ = a.Signals.Watch(kit.DomainSidebar)
-								_ = a.Signals.Watch(kit.DomainOverlays)
+								_ = a.signals.Watch(kit.DomainSidebar)
+								_ = a.signals.Watch(kit.DomainOverlays)
 								pid := sticky.Pair.Get().L2ID
 								if pid == "" {
 									return l2StickyKey{}
 								}
-								proj, _ := a.FindProject(pid)
+								proj, _ := a.findProject(pid)
 								if proj == nil {
 									return l2StickyKey{}
 								}
-								list := sidebarsess.SidebarGroups(a.App, a.host.Sessions).ByProject[pid]
-								mark, active := sidebarsess.GroupActivityOf(a.App, a.host.Sessions, list)
+								list := a.sidebarGroups().ByProject[pid]
+								mark, active := a.groupActivityOf(list)
 								return l2StickyKey{projID: pid, name: proj.Name, count: len(list), mark: mark, active: active, locale: c.Locale()}
 							}, func(k l2StickyKey) {
 								if k.projID == "" {
 									return
 								}
-								proj, _ := a.FindProject(k.projID)
+								proj, _ := a.findProject(k.projID)
 								if proj == nil {
 									return
 								}
-								groups := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
+								groups := a.sidebarGroups()
 								pid := proj.ID
-								projects.BuildSidebarProjectStickyHeader(a.App, a.host.Projects, keyPrefix, *proj, groups.ByProject[pid], func() {
-									if sidebarsess.IsSectionCollapsed(a.App, state.ProjectKeyPrefix+pid) {
+								a.buildSidebarProjectStickyHeader(keyPrefix, *proj, groups.ByProject[pid], func() {
+									if a.isSectionCollapsed(state.ProjectKeyPrefix + pid) {
 										sticky.RevealCollapsed(true, pid)
 									}
 								})
@@ -326,14 +326,14 @@ func (a *view) buildSidebarStickyOverlay(sticky *anim.TwoLevelStickyController, 
 func (a *view) buildStickyL1Header(sticky *anim.TwoLevelStickyController, l1ID string, keyPrefix string) {
 	openFn := func(secKey string) func() bool {
 		return func() bool {
-			_ = a.Signals.Watch(kit.DomainSidebar)
-			return !sidebarsess.IsSectionCollapsed(a.App, secKey)
+			_ = a.signals.Watch(kit.DomainSidebar)
+			return !a.isSectionCollapsed(secKey)
 		}
 	}
 	toggleL1 := func(secKey string) func() {
 		return func() {
-			sidebarsess.ToggleSectionCollapsed(a.App, secKey)
-			if sidebarsess.IsSectionCollapsed(a.App, secKey) {
+			a.toggleSectionCollapsed(secKey)
+			if a.isSectionCollapsed(secKey) {
 				sticky.RevealCollapsed(false, secKey)
 			}
 		}
@@ -341,7 +341,7 @@ func (a *view) buildStickyL1Header(sticky *anim.TwoLevelStickyController, l1ID s
 	switch l1ID {
 	case state.SectionKeyPinned:
 		a.sectionHeader(keyPrefix+"sticky-sec-pinned", locales.SidebarSectionPinned, true, nil, openFn(state.SectionKeyPinned), func() ([]session.Summary, int) {
-			g := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
+			g := a.sidebarGroups()
 			return g.Pinned, len(g.Pinned)
 		}, toggleL1(state.SectionKeyPinned), nil, nil, nil)
 	case state.SectionKeyProjects:
@@ -352,17 +352,17 @@ func (a *view) buildStickyL1Header(sticky *anim.TwoLevelStickyController, l1ID s
 			nil,
 			openFn(state.SectionKeyProjects),
 			func() ([]session.Summary, int) {
-				g := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
-				return g.AllProjectSessions, len(a.Projects)
+				g := a.sidebarGroups()
+				return g.AllProjectSessions, len(a.projects())
 			},
 			toggleL1(state.SectionKeyProjects),
 			locales.SidebarNewProject,
-			func() { projects.OpenProjectCreateDialog(a.App) },
+			func() { a.openProjectCreateDialog() },
 			func() { a.buildProjectSortAction(keyPrefix + "sticky-") },
 		)
 	case state.SectionKeyRecent:
 		a.sectionHeader(keyPrefix+"sticky-sec-recent", locales.SidebarSectionChats, true, nil, openFn(state.SectionKeyRecent), func() ([]session.Summary, int) {
-			g := sidebarsess.SidebarGroups(a.App, a.host.Sessions)
+			g := a.sidebarGroups()
 			return g.Loose, len(g.Loose)
 		}, toggleL1(state.SectionKeyRecent), locales.SidebarNewLooseChat, a.openLooseNewChat, nil)
 	}

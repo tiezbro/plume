@@ -123,8 +123,8 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 		t.Fatalf("长按满 420ms 应直接打开统一自定义浮层且零编辑态：picker=%v edit=%v topEdit=%v",
 			a.SessionList.Shortcuts.PickerOpen, a.SessionList.Shortcuts.EditMode, a.SessionList.Shortcuts.TopNavEditMode)
 	}
-	if a.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("长按松手不应误激活画廊独立页，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("长按松手不应误激活画廊独立页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 
 	// 3. 在统一浮层中增删快捷项与跨区迁移时，浮层 Y 坐标 0px 漂移！
@@ -218,15 +218,15 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 		t.Fatalf("短按「定时任务」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "scheduled" {
-		t.Fatalf("短按应打开 scheduled 页，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "scheduled" {
+		t.Fatalf("短按应打开 scheduled 页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 	if err := tester.Click("定时任务"); err != nil {
 		t.Fatalf("再次短按「定时任务」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("再次短按当前激活项应切回聊天，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("再次短按当前激活项应切回聊天，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 
 	rExt, ok1 := tester.Find("插件市场")
@@ -352,8 +352,8 @@ func TestSidebarShortcutsNarrowWindowAutoClosesDrawer(t *testing.T) {
 		t.Fatalf("窄窗抽屉点击「画廊」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "gallery" || a.SidebarOpen {
-		t.Fatalf("窄窗抽屉点击快捷功能后应打开页面并自动收起抽屉：page=%q open=%v", a.Overlays.ActivePluginRailPage, a.SidebarOpen)
+	if a.MainWindow().ActivePluginRailPage != "gallery" || a.SidebarOpen {
+		t.Fatalf("窄窗抽屉点击快捷功能后应打开页面并自动收起抽屉：page=%q open=%v", a.MainWindow().ActivePluginRailPage, a.SidebarOpen)
 	}
 	assertCleanRailSignals(t, tester)
 }
@@ -405,14 +405,14 @@ func TestSidebarFooterToolsNotifySkinAndUpdate(t *testing.T) {
 		t.Fatalf("点击左下角通知按钮失败: %v", err)
 	}
 	tester.Frame()
-	if !a.Overlays.Popovers.NotifyOpen {
+	if !a.MainWindow().NotifyOpen {
 		t.Fatal("点击左下角通知按钮应打开通知中心浮层")
 	}
 	if err := tester.Click(m.RailNotifications()); err != nil {
 		t.Fatalf("再次点击左下角通知按钮失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.Popovers.NotifyOpen {
+	if a.MainWindow().NotifyOpen {
 		t.Fatal("再次点击通知按钮应关闭通知中心浮层")
 	}
 

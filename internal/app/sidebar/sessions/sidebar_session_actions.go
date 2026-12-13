@@ -14,15 +14,16 @@ import (
 )
 
 func (a *view) openSessionMenuAtAnchor(sessionID, anchorKey string) {
-	a.CloseTransientPopovers()
-	a.SessionList.Menu = &state.SessionMenuState{SessionID: sessionID, AnchorKey: anchorKey}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.mainWin.CloseTransientPopovers()
+	a.sessionList.Menu = &state.SessionMenuState{SessionID: sessionID, AnchorKey: anchorKey, WindowID: state.MainWindowID}
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }
 
 func (a *view) openSessionMenuBelowAnchor(sessionID string) {
-	a.CloseTransientPopovers()
-	a.SessionList.Menu = &state.SessionMenuState{SessionID: sessionID, BelowAnchor: true}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	win := a.currentWindow()
+	win.CloseTransientPopovers()
+	a.sessionList.Menu = &state.SessionMenuState{SessionID: sessionID, BelowAnchor: true, WindowID: win.WindowID}
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }
 
 func (a *view) openSessionMenuAtPoint(sessionID string, pt ui.Point) {
@@ -30,79 +31,92 @@ func (a *view) openSessionMenuAtPoint(sessionID string, pt ui.Point) {
 }
 
 func (a *view) openSessionMenuAtPointForRow(sessionID, anchorKey string, pt ui.Point) {
-	a.CloseTransientPopovers()
-	a.SessionList.Menu = &state.SessionMenuState{
-		SessionID: sessionID, AnchorKey: anchorKey, FromPoint: true, Point: pt,
+	win := a.currentWindow()
+	win.CloseTransientPopovers()
+	a.sessionList.Menu = &state.SessionMenuState{
+		SessionID: sessionID, AnchorKey: anchorKey, FromPoint: true, Point: pt, WindowID: win.WindowID,
 	}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+}
+
+func (a *view) setSessionConfirmTarget(popoutPaneID, sessionID string) *state.WindowScope {
+	if popoutPaneID != "" {
+		popWin := a.windowForPaneID(popoutPaneID)
+		popWin.SetConfirmTarget(popoutPaneID, sessionID)
+		popWin.SyncConfirmDialogSignals()
+		return popWin
+	}
+	mainWin := a.mainWin
+	mainWin.ClearConfirmTarget()
+	mainWin.SyncConfirmDialogSignals()
+	return mainWin
+}
+
+func (a *view) clearSessionConfirmTarget(win *state.WindowScope) {
+	if win != nil {
+		win.ClearConfirmTarget()
+		win.SyncConfirmDialogSignals()
+	}
 }
 
 func (a *view) openSessionRenameFor(sum session.Summary, popoutPaneID string) {
-	a.CloseSessionMenu()
-	if popoutPaneID != "" {
-		a.SetConfirmTarget(popoutPaneID, sum.ID)
-	} else {
-		a.ClearConfirmTarget()
-	}
-	a.SessionList.Rename = &state.SessionRenameState{SessionID: sum.ID, Draft: sum.Title}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.closeSessionMenu()
+	win := a.setSessionConfirmTarget(popoutPaneID, sum.ID)
+	a.sessionList.Rename = &state.SessionRenameState{SessionID: sum.ID, WindowID: win.WindowID, Draft: sum.Title}
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }
 
 func (a *view) openSessionDeleteConfirm(sum session.Summary) { a.openSessionDeleteConfirmFor(sum, "") }
 
 func (a *view) openSessionDeleteConfirmFor(sum session.Summary, popoutPaneID string) {
-	a.CloseSessionMenu()
-	if popoutPaneID != "" {
-		a.SetConfirmTarget(popoutPaneID, sum.ID)
-	} else {
-		a.ClearConfirmTarget()
-	}
+	a.closeSessionMenu()
+	win := a.setSessionConfirmTarget(popoutPaneID, sum.ID)
 	title := sum.Title
 	if title == "" {
 		title = locales.TrayNewSessionFallback()
 	}
 	count := sum.MessageCount
-	if v := a.Views[sum.ID]; v != nil && len(v.Messages) > count {
+	if v := a.views()[sum.ID]; v != nil && len(v.Messages) > count {
 		count = len(v.Messages)
 	}
-	descendants := session.DescendantIDs(a.Sessions, sum.ID)
-	delState := &state.SessionDeleteState{SessionID: sum.ID, Title: title, Messages: count, Descendants: descendants}
+	descendants := session.DescendantIDs(*a.sessions, sum.ID)
+	delState := &state.SessionDeleteState{SessionID: sum.ID, WindowID: win.WindowID, Title: title, Messages: count, Descendants: descendants}
 	if a.host.WorktreeDeleteWarning != nil {
 		if files, unmerged, branch, ok := a.host.WorktreeDeleteWarning(sum.ID); ok {
 			delState.HasWorktree, delState.WorktreeBranch = true, branch
 			delState.WorktreeUncommitted, delState.WorktreeUnmerged = append([]string(nil), files...), unmerged
 		}
 	}
-	if sum.ProjectID == "" && a.IsChatWorkspacePath(sum.CWD) {
-		if info := a.InspectChatWorkspace(sum.CWD); info.Exists && info.FileCount > 0 {
+	if sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) {
+		if info := a.inspectChatWorkspace(sum.CWD); info.Exists && info.FileCount > 0 {
 			delState.HasChatWorkspace = true
 			delState.ChatWorkspacePath = sum.CWD
 			delState.ChatWorkspaceFileCount = info.FileCount
 		}
 	}
-	a.SessionList.ConfirmDelete = delState
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+	a.sessionList.ConfirmDelete = delState
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 }
 
 func (a *view) setSessionPinned(id string, pinned bool) {
-	for i := range a.Sessions {
-		if a.Sessions[i].ID == id {
-			a.Sessions[i].Pinned = pinned
+	for i := range *a.sessions {
+		if (*a.sessions)[i].ID == id {
+			(*a.sessions)[i].Pinned = pinned
 			break
 		}
 	}
-	a.DismissSidebarHoverCard()
-	a.Signals.Notify(kit.DomainSidebar)
+	a.dismissSidebarHoverCard()
+	a.signals.Notify(kit.DomainSidebar)
 	doneMsg := locales.SessionMenuUnpinnedToast()
 	if pinned {
 		doneMsg = locales.SessionMenuPinnedToast()
 	}
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		a.PushToast(ui.Toast{Title: doneMsg, Type: "success"})
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+		a.pushToast(ui.Toast{Title: doneMsg, Type: "success"})
 		return
 	}
 	gen := nextMutationGen(&a.host.pinnedGen, id)
-	store, update := a.RT.Data.Store, a.RT.Dispatch
+	store, update := a.rt.Data.Store, a.rt.Dispatch
 	a.submitSessionDBWrite(func() {
 		updated, err := store.SetPinned(context.Background(), id, pinned)
 		update(func() {
@@ -110,15 +124,15 @@ func (a *view) setSessionPinned(id string, pinned bool) {
 				return
 			}
 			if err != nil {
-				a.ErrorText = err.Error()
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				*a.errorText = err.Error()
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				if a.host.ReloadSessions != nil {
 					a.host.ReloadSessions()
 				}
 				return
 			}
 			a.patchSessionSummary(updated.ID, func(cur *session.Summary) { cur.Pinned = updated.Pinned })
-			a.PushToast(ui.Toast{Title: doneMsg, Type: "success"})
+			a.pushToast(ui.Toast{Title: doneMsg, Type: "success"})
 		})
 	})
 }
@@ -128,25 +142,25 @@ func (a *view) setSessionUnread(id string, unread bool) {
 }
 
 func (a *view) setSessionUnreadWithToast(id string, unread, notifySuccess bool) {
-	for i := range a.Sessions {
-		if a.Sessions[i].ID == id {
-			a.Sessions[i].Unread = unread
+	for i := range *a.sessions {
+		if (*a.sessions)[i].ID == id {
+			(*a.sessions)[i].Unread = unread
 			break
 		}
 	}
-	a.Signals.Notify(kit.DomainSidebar)
+	a.signals.Notify(kit.DomainSidebar)
 	doneMsg := locales.SessionMenuMarkedReadToast()
 	if unread {
 		doneMsg = locales.SessionMenuMarkedUnreadToast()
 	}
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		if notifySuccess {
-			a.PushToast(ui.Toast{Title: doneMsg, Type: "success"})
+			a.pushToast(ui.Toast{Title: doneMsg, Type: "success"})
 		}
 		return
 	}
 	gen := nextMutationGen(&a.host.unreadGen, id)
-	store, update := a.RT.Data.Store, a.RT.Dispatch
+	store, update := a.rt.Data.Store, a.rt.Dispatch
 	a.submitSessionDBWrite(func() {
 		updated, err := store.SetUnread(context.Background(), id, unread)
 		update(func() {
@@ -154,8 +168,8 @@ func (a *view) setSessionUnreadWithToast(id string, unread, notifySuccess bool) 
 				return
 			}
 			if err != nil {
-				a.ErrorText = err.Error()
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				*a.errorText = err.Error()
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				if a.host.ReloadSessions != nil {
 					a.host.ReloadSessions()
 				}
@@ -163,7 +177,7 @@ func (a *view) setSessionUnreadWithToast(id string, unread, notifySuccess bool) 
 			}
 			a.patchSessionSummary(updated.ID, func(cur *session.Summary) { cur.Unread = updated.Unread })
 			if notifySuccess {
-				a.PushToast(ui.Toast{Title: doneMsg, Type: "success"})
+				a.pushToast(ui.Toast{Title: doneMsg, Type: "success"})
 			}
 		})
 	})
@@ -171,25 +185,25 @@ func (a *view) setSessionUnreadWithToast(id string, unread, notifySuccess bool) 
 
 func (a *view) setSessionArchived(id string, archived bool) {
 	wasArchived, projID := false, ""
-	for i := range a.Sessions {
-		if a.Sessions[i].ID == id {
-			wasArchived = a.Sessions[i].Archived
-			projID = a.Sessions[i].ProjectID
-			a.Sessions[i].Archived = archived
+	for i := range *a.sessions {
+		if (*a.sessions)[i].ID == id {
+			wasArchived = (*a.sessions)[i].Archived
+			projID = (*a.sessions)[i].ProjectID
+			(*a.sessions)[i].Archived = archived
 			break
 		}
 	}
 	var archivedNotified map[string]bool
 	if archived {
-		a.DismissSidebarHoverCard()
-		if !wasArchived && a.CurrentID == id {
-			a.SavePaneDraft(a.ActivePane())
+		a.dismissSidebarHoverCard()
+		if !wasArchived && a.currentID() == id {
+			a.savePaneDraft(a.activePane())
 		}
 		// 归档不取消正在运行的当前轮（允许后台轮次自然收尾落库），仅对父会话及直接子会话结清未读来信与广播归档事件。
 		archivedNotified = a.applyArchivedLocalForIDs(a.collectDirectTreeIDs(id), wasArchived)
-		if !wasArchived && projID != "" && a.Prefs.CollapseProjectOnArchive {
+		if !wasArchived && projID != "" && a.prefs.CollapseProjectOnArchive {
 			hasRemaining := false
-			for _, item := range a.Sessions {
+			for _, item := range *a.sessions {
 				if item.ProjectID == projID && !item.Archived {
 					hasRemaining = true
 					break
@@ -203,35 +217,35 @@ func (a *view) setSessionArchived(id string, archived bool) {
 			}
 		}
 		// 刚从未归档变成归档且正停在它上面：切回新对话（对齐旧 Plume sessions.ts）。
-		if !wasArchived && a.CurrentID == id {
-			if a.HistoryIdx >= 0 && a.HistoryIdx < len(a.History) && a.History[a.HistoryIdx] == id {
-				a.History[a.HistoryIdx] = ""
+		if !wasArchived && a.currentID() == id {
+			if *a.historyIdx >= 0 && *a.historyIdx < len(*a.history) && (*a.history)[*a.historyIdx] == id {
+				(*a.history)[*a.historyIdx] = ""
 			}
 			if a.host.ResetActiveSession != nil {
 				a.host.ResetActiveSession()
 			} else {
 				a.clearActivePaneIfMatch(id)
-				a.CommitActiveSession("")
-				a.RestorePaneDraft(a.ActivePane())
-				a.Composer.WelcomeShown++
+				a.commitActiveSession("")
+				a.restorePaneDraft(a.activePane())
+				a.composer.WelcomeShown++
 			}
 		}
 	} else if wasArchived {
 		a.notifySessionUnarchivedIfUnwired(id)
 	}
-	if a.Host.RefreshTray != nil {
-		a.Host.RefreshTray()
+	if a.hostBridge.RefreshTray != nil {
+		a.hostBridge.RefreshTray()
 	}
-	a.Signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainSettings, kit.DomainOverlays)
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	a.signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainSettings, kit.DomainOverlays)
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		return
 	}
 	gen := nextMutationGen(&a.host.archivedGen, id)
 	a.persistArchiveWithChildrenAsync(id, archived, wasArchived, archivedNotified, gen)
 }
 
-func (a *view) submitSessionRename() {
-	st := a.SessionList.Rename
+func (a *view) submitSessionRenameFor(win *state.WindowScope) {
+	st := a.sessionList.Rename
 	if st == nil || st.Saving {
 		return
 	}
@@ -240,41 +254,43 @@ func (a *view) submitSessionRename() {
 		return
 	}
 	id := st.SessionID
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		for i := range a.Sessions {
-			if a.Sessions[i].ID == id {
-				a.Sessions[i].Title = trimmed
-				a.Sessions[i].TitleEdited = true
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
+		for i := range *a.sessions {
+			if (*a.sessions)[i].ID == id {
+				(*a.sessions)[i].Title = trimmed
+				(*a.sessions)[i].TitleEdited = true
 				break
 			}
 		}
-		a.SessionList.Rename = nil
-		a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+		a.sessionList.Rename = nil
+		a.clearSessionConfirmTarget(win)
+		a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 		return
 	}
 	st.Saving = true
 	st.ErrText = ""
-	a.Signals.Notify(kit.DomainOverlays)
-	store, update := a.RT.Data.Store, a.RT.Dispatch
+	a.signals.Notify(kit.DomainOverlays)
+	store, update := a.rt.Data.Store, a.rt.Dispatch
 	a.submitSessionDBWrite(func() {
 		updated, err := store.Rename(context.Background(), id, trimmed)
 		update(func() {
 			if err != nil {
-				if a.SessionList.Rename == st {
+				if a.sessionList.Rename == st {
 					st.Saving = false
 					st.ErrText = err.Error()
-					a.Signals.Notify(kit.DomainOverlays)
+					a.signals.Notify(kit.DomainOverlays)
 				}
 				return
 			}
 			a.patchSessionSummary(updated.ID, func(cur *session.Summary) { cur.Title, cur.TitleEdited = updated.Title, updated.TitleEdited })
-			if a.Host.RefreshTray != nil {
-				a.Host.RefreshTray()
+			if a.hostBridge.RefreshTray != nil {
+				a.hostBridge.RefreshTray()
 			}
-			if a.SessionList.Rename == st {
-				a.SessionList.Rename = nil
+			if a.sessionList.Rename == st {
+				a.sessionList.Rename = nil
+				a.clearSessionConfirmTarget(win)
 			}
-			a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
+			a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 		})
 	})
 }
@@ -291,17 +307,17 @@ func (a *view) deleteSessionWithOptions(id string, removeChatWorkspace bool) {
 	var chatDirs []string
 	seenDirs := map[string]bool{}
 	for _, cid := range ids {
-		if sum, ok := a.FindSession(cid); ok && sum.ProjectID == "" && a.IsChatWorkspacePath(sum.CWD) && !seenDirs[sum.CWD] {
+		if sum, ok := a.findSession(cid); ok && sum.ProjectID == "" && a.isChatWorkspacePath(sum.CWD) && !seenDirs[sum.CWD] {
 			seenDirs[sum.CWD] = true
 			chatDirs = append(chatDirs, sum.CWD)
 		}
 	}
-	chatRootSnap, dataDirSnap := a.Prefs.ChatWorkspaceRoot, a.DataDir
+	chatRootSnap, dataDirSnap := a.prefs.ChatWorkspaceRoot, a.dataDir()
 	a.cleanupDeletedSessions(ids, nil)
 	if len(chatDirs) > 0 {
 		go state.CleanupChatWorkspaces(chatRootSnap, dataDirSnap, chatDirs, removeChatWorkspace)
 	}
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		if a.host.ForgetSessionScratchAsync != nil {
 			a.host.ForgetSessionScratchAsync(ids...)
 		}
@@ -311,20 +327,22 @@ func (a *view) deleteSessionWithOptions(id string, removeChatWorkspace bool) {
 }
 
 func (a *view) pruneDeletedHistory(removed map[string]bool) {
-	cleaned := make([]string, 0, len(a.History))
+	hist := *a.history
+	histIdx := *a.historyIdx
+	cleaned := make([]string, 0, len(hist))
 	newIdx := 0
-	for i, id := range a.History {
+	for i, id := range hist {
 		if removed[id] {
 			continue
 		}
 		if len(cleaned) > 0 && cleaned[len(cleaned)-1] == id {
-			if i <= a.HistoryIdx {
+			if i <= histIdx {
 				newIdx = len(cleaned) - 1
 			}
 			continue
 		}
 		cleaned = append(cleaned, id)
-		if i <= a.HistoryIdx {
+		if i <= histIdx {
 			newIdx = len(cleaned) - 1
 		}
 	}
@@ -332,8 +350,8 @@ func (a *view) pruneDeletedHistory(removed map[string]bool) {
 		cleaned = []string{""}
 		newIdx = 0
 	}
-	a.History = cleaned
-	a.HistoryIdx = min(max(0, newIdx), len(cleaned)-1)
+	*a.history = cleaned
+	*a.historyIdx = min(max(0, newIdx), len(cleaned)-1)
 }
 
 func (a *view) historyStepTarget(delta int) (idx int, ok bool) {
@@ -344,12 +362,13 @@ func (a *view) historyStepTarget(delta int) (idx int, ok bool) {
 	if delta < 0 {
 		step = -1
 	}
-	for i := a.HistoryIdx + step; i >= 0 && i < len(a.History); i += step {
-		id := a.History[i]
+	hist := *a.history
+	for i := *a.historyIdx + step; i >= 0 && i < len(hist); i += step {
+		id := hist[i]
 		if id == "" {
 			return i, true
 		}
-		if _, exists := a.FindSession(id); exists {
+		if _, exists := a.findSession(id); exists {
 			return i, true
 		}
 	}
@@ -363,20 +382,23 @@ func (a *view) canStepHistory(delta int) bool {
 
 // StopSessionSteward 将单个会话退回普通模式，串行落盘并同步所有窗口的会话摘要。
 func StopSessionSteward(a *state.App, h *Host, sid string) {
-	v := &view{App: a, host: h.orEmpty()}
-	if a == nil || a.RT == nil || a.RT.Data.Store == nil {
+	newView(a, h).stopSessionSteward(sid)
+}
+
+func (a *view) stopSessionSteward(sid string) {
+	if a == nil || a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		return
 	}
-	rt, store := a.RT, a.RT.Data.Store
-	v.submitSessionDBWrite(func() {
+	rt, store := a.rt, a.rt.Data.Store
+	a.submitSessionDBWrite(func() {
 		updated, err := store.StopSteward(context.Background(), sid)
 		rt.PostUI(func() {
 			if err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				return
 			}
-			v.replaceSessionSummary(updated)
-			a.Signals.Notify(kit.DomainChat, kit.DomainPlugins, kit.DomainSidebar)
+			a.replaceSessionSummary(updated)
+			a.signals.Notify(kit.DomainChat, kit.DomainPlugins, kit.DomainSidebar)
 		})
 	})
 }

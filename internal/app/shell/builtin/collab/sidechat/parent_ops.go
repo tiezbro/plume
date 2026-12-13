@@ -133,7 +133,7 @@ func (c *appParentController) Status(parentID string) sidechatdomain.ParentStatu
 		if v := a.Views[parentID]; v != nil {
 			st.QueuedCount = len(v.Queue)
 		}
-		for _, pa := range a.Overlays.Approvals {
+		for _, pa := range a.AgentRuntime.Approvals {
 			if pa != nil && pa.Req.SessionID == parentID {
 				st.PendingApprovals++
 			}

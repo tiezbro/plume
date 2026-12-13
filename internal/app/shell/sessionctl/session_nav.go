@@ -100,7 +100,8 @@ func (s *Controller) FocusPane(target *pane.ChatPane) {
 		return
 	}
 	sessionID := target.SessionID
-	keepFocus := a.Overlays.ComposerFocusedLast
+	ps := a.ActivePaneScope()
+	keepFocus := ps != nil && ps.ComposerFocusedLast
 	prevPanelOpen := a.Panels.PanelOpen
 	s.SaveCurrentDraft()
 	deskwin.SaveCurrentSessionPanelState(a)
@@ -214,9 +215,11 @@ func (s *Controller) OpenSession(sessionID string) {
 	if a.Composer.Panes.IsSplit() && a.CurrentID == "" {
 		s.SaveCurrentDraft()
 		a.Composer.Panes.ClosePane(a.Composer.Panes.OtherPaneID(a.Composer.Panes.ActiveID))
+		a.MainWindow().DisposePane(pane.SecondaryID)
 	}
 	prevID := a.CurrentID
-	keepFocus := sessionID == "" || a.Overlays.ComposerFocusedLast
+	ps := a.ActivePaneScope()
+	keepFocus := sessionID == "" || (ps != nil && ps.ComposerFocusedLast)
 	if a.HistoryIdx < len(a.History)-1 {
 		a.History = a.History[:a.HistoryIdx+1]
 	}
@@ -243,7 +246,8 @@ func (s *Controller) StepHistory(delta int) {
 		s.FocusPane(other)
 		return
 	}
-	s.commitSessionSwitch(a.CurrentID, targetID, targetID == "" || a.Overlays.ComposerFocusedLast)
+	ps := a.ActivePaneScope()
+	s.commitSessionSwitch(a.CurrentID, targetID, targetID == "" || (ps != nil && ps.ComposerFocusedLast))
 }
 
 // ShowSession 准备好要显示的会话：新对话重播欢迎页，没打开过的会话去会话库里读记录与排队消息。

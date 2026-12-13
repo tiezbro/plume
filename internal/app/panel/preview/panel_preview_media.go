@@ -63,20 +63,20 @@ func openAudioPreview(path string) (*audio.Player, *os.File, error) {
 }
 
 func (a *view) tabIDForPreviewState(st *state.PreviewPanelState) int {
-	if a == nil || a.App == nil || st == nil {
+	if a == nil || a.panels == nil || st == nil {
 		return 0
 	}
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if tab != nil && tab.Preview == st {
 			return tab.Id
 		}
 	}
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.Tab != nil && pw.Tab.Preview == st {
 			return pw.Tab.Id
 		}
 	}
-	for _, sp := range a.Panels.SessionPanels {
+	for _, sp := range a.panels.SessionPanels {
 		if sp == nil {
 			continue
 		}
@@ -91,12 +91,12 @@ func (a *view) tabIDForPreviewState(st *state.PreviewPanelState) int {
 
 func (a *view) ownerSessionForPreviewState(st *state.PreviewPanelState) string {
 	if st != nil {
-		for _, pw := range a.Panels.PanelWindows {
+		for _, pw := range a.panels.PanelWindows {
 			if pw != nil && pw.Tab != nil && pw.Tab.Preview == st && strings.TrimSpace(pw.OwnerSessionID) != "" {
 				return strings.TrimSpace(pw.OwnerSessionID)
 			}
 		}
-		for sid, sp := range a.Panels.SessionPanels {
+		for sid, sp := range a.panels.SessionPanels {
 			if sp == nil || strings.TrimSpace(sid) == "" {
 				continue
 			}
@@ -107,7 +107,7 @@ func (a *view) ownerSessionForPreviewState(st *state.PreviewPanelState) string {
 			}
 		}
 	}
-	return a.CurrentID
+	return a.currentID()
 }
 
 func (a *view) ensurePDFWebView(st *state.PreviewPanelState) {
@@ -116,7 +116,7 @@ func (a *view) ensurePDFWebView(st *state.PreviewPanelState) {
 	}
 	factory := st.NewWebView
 	if factory == nil {
-		factory = a.Host.NewWebView
+		factory = a.hostBridge.NewWebView
 	}
 	if factory == nil {
 		st.PdfWebViewFailed = true
@@ -146,7 +146,8 @@ func (a *view) ensurePDFWebView(st *state.PreviewPanelState) {
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		handlePDFWebViewNavigate(e, pdfPath, func(rawURL string) error {
 			if a.host != nil && a.host.OpenURL != nil {
-				return a.host.OpenURL(rawURL, sid, a.Overlays.ShiftHeld)
+				win := a.currentWindow()
+				return a.host.OpenURL(rawURL, sid, win != nil && win.ShiftHeld)
 			}
 			return mygo.Shell.OpenExternal(rawURL)
 		})
@@ -226,7 +227,7 @@ func (a *view) ensureDocWebView(st *state.PreviewPanelState, rt *docPreviewRunti
 	}
 	factory := st.NewWebView
 	if factory == nil {
-		factory = a.Host.NewWebView
+		factory = a.hostBridge.NewWebView
 	}
 	if factory == nil {
 		st.DocWebViewFailed = true
@@ -252,7 +253,8 @@ func (a *view) ensureDocWebView(st *state.PreviewPanelState, rt *docPreviewRunti
 	page.OnWillNavigate(func(e *mygo.NavigateEvent) {
 		handleDocWebViewNavigate(e, func(rawURL string) error {
 			if a.host != nil && a.host.OpenURL != nil {
-				return a.host.OpenURL(rawURL, sid, a.Overlays.ShiftHeld)
+				win := a.currentWindow()
+				return a.host.OpenURL(rawURL, sid, win != nil && win.ShiftHeld)
 			}
 			return mygo.Shell.OpenExternal(rawURL)
 		})
@@ -291,7 +293,7 @@ func (a *view) maybeStartPDFFallbackBitmap(st *state.PreviewPanelState) {
 		return
 	}
 	st.PdfFallbackTried = true
-	gen, filePath, update := st.LoadGen, st.Path, a.RT.DispatchFn()
+	gen, filePath, update := st.LoadGen, st.Path, a.rt.DispatchFn()
 	parentCtx := st.LoadCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -307,7 +309,7 @@ func (a *view) maybeStartPDFFallbackBitmap(st *state.PreviewPanelState) {
 			}
 			st.Bitmap = bmp
 			st.ImgW, st.ImgH = bmp.Size()
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host != nil && a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}

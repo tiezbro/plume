@@ -106,7 +106,7 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 			PanelTabIcon:         func(*state.PanelTab) *ui.SVG { return icons.Folder },
 			PanelTabLabel:        func(*state.PanelTab, locales.Messages) string { return "项目文件" },
 			PanelTabHasGitDialog: func(*state.PanelTab) bool { return false },
-			BuildSinglePanelTabContent: func(_ *state.PanelTab, _ float32) {
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ *state.PanelTab, _ float32) {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 			},
 		},
@@ -120,7 +120,7 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 	}
 	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pw}
 
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	tester := ui.NewTester(func() {
 		v.buildPanelWindowView(pw)
 	}, 720, 560)
@@ -159,7 +159,7 @@ func TestSessionPopoutViewBackdropAndShiftHeld(t *testing.T) {
 		},
 		SessionPopoutHost: SessionPopoutHost{
 			SessionTitleByID: func(string) string { return "独立窗会话" },
-			BuildComposerFor: func(_ *state.ChatPane) {
+			BuildComposerFor: func(_ *state.WindowScope, _ *state.PaneScope) {
 				ui.Box().Key("stub-composer").Style(s.Height(40), s.Width(s.Fill))
 			},
 		},
@@ -168,7 +168,7 @@ func TestSessionPopoutViewBackdropAndShiftHeld(t *testing.T) {
 		SessionID: "s-pop",
 		Win:       &stubPanelPopoutWin{focused: true},
 	}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	tester := ui.NewTester(func() {
 		v.buildSessionWindowView(sw)
 	}, 780, 640)
@@ -182,14 +182,14 @@ func TestSessionPopoutViewBackdropAndShiftHeld(t *testing.T) {
 	tester.HoldModifiers(ui.Shift)
 	tester.ClickAt(ui.Point{X: 200, Y: 200})
 	tester.Frame()
-	if !a.Overlays.ShiftHeld {
-		t.Fatal("独立会话窗按住 Shift 点击后应同步更新 a.Overlays.ShiftHeld = true")
+	if !sw.EnsureScope(a).ShiftHeld || a.MainWindow().ShiftHeld {
+		t.Fatalf("独立会话窗按住 Shift 点击后应仅更新所属窗口 ShiftHeld：popout=%v main=%v", sw.EnsureScope(a).ShiftHeld, a.MainWindow().ShiftHeld)
 	}
 	tester.HoldModifiers(0)
 	tester.ClickAt(ui.Point{X: 200, Y: 200})
 	tester.Frame()
-	if a.Overlays.ShiftHeld {
-		t.Fatal("独立会话窗释放 Shift 后应重置 a.Overlays.ShiftHeld = false")
+	if sw.EnsureScope(a).ShiftHeld {
+		t.Fatal("独立会话窗释放 Shift 后应重置所属窗口 ShiftHeld = false")
 	}
 	assertReactiveClean(t, tester)
 }
@@ -476,14 +476,81 @@ func TestPanelPopoutAndRestoreUsePanelRefresher(t *testing.T) {
 		},
 		Win: win,
 	}
-	(&view{App: a, host: &Host{}}).attachPanelPopoutFocus(pw, win)
+	newView(a, &Host{}).attachPanelPopoutFocus(pw, win)
 	win.SetFocused(true)
 
 	win2 := &racePopoutWin{}
 	pw.Win = win2
-	(&view{App: a, host: h}).attachPanelPopoutFocus(pw, win2)
+	newView(a, h).attachPanelPopoutFocus(pw, win2)
 	win2.SetFocused(true)
 	if len(refresher.previewPaths) != 1 || refresher.previewPaths[0] != previewPath {
 		t.Fatalf("预览弹出窗获焦应调用 Panels.RefreshPreviewIfChanged，got=%v", refresher.previewPaths)
+	}
+}
+
+func TestSessionPopoutReopenLateOnClosedDoesNotKillNewWindowScope(t *testing.T) {
+	var queued []func()
+	rt := state.NewRuntime(state.RuntimeOptions{
+		Dispatch: func(fn func()) {
+			if fn != nil {
+				queued = append(queued, fn)
+			}
+		},
+	})
+	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+
+	var wins []*hookablePanelPopoutWin
+	a := &state.App{
+		CurrentID: "s-main",
+		RT:        rt,
+		Panels: state.PanelHostState{
+			SessionWindows: map[string]*state.SessionPopoutWindow{},
+		},
+	}
+	a.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		w := &hookablePanelPopoutWin{}
+		wins = append(wins, w)
+		return w
+	}
+	h := &Host{
+		SessionPopoutHost: SessionPopoutHost{
+			ShowSession:      func(string) {},
+			SessionTitleByID: func(string) string { return "重开会话" },
+		},
+	}
+
+	const sid = "s-reopen"
+	winID := state.SessionWindowID(sid)
+	OpenSessionWindow(a, h, sid)
+	sw1 := a.Panels.SessionWindows[sid]
+	if sw1 == nil || sw1.Scope == nil {
+		t.Fatal("首次打开独立会话窗应创建 WindowScope")
+	}
+
+	// 同步关闭旧窗（其 OnClosed 投递到 queued 尚未执行），立即重开同会话新窗并在新窗打开 Cmd+K 与灯箱。
+	CloseSessionWindow(a, sid)
+	OpenSessionWindow(a, h, sid)
+	sw2 := a.Panels.SessionWindows[sid]
+	if sw2 == nil || sw2 == sw1 || sw2.Scope == nil || sw2.Scope == sw1.Scope {
+		t.Fatal("重开同会话独立窗应分配全新的 SessionPopoutWindow 与 WindowScope")
+	}
+	sw2.Scope.CmdK.Open = true
+	sw2.Scope.OpenImageLightbox(winID, []state.LightboxImage{{Title: "new.png", Path: "new.png"}}, 0)
+
+	// 回放旧窗 sw1 晚到的 OnClosed PostUI 回调：绝不得误杀或清空新窗 sw2 的 WindowScope。
+	if len(queued) == 0 {
+		t.Fatal("关闭旧窗应产生待执行的异步 OnClosed 回调")
+	}
+	for _, fn := range queued {
+		fn()
+	}
+	if got := a.Window(winID); got != sw2.Scope {
+		t.Fatalf("旧窗晚到 OnClosed 不得销毁重开的新 WindowScope：got=%p want=%p", got, sw2.Scope)
+	}
+	if !sw2.Scope.CmdK.Open || sw2.Scope.Lightbox.Active == nil {
+		t.Fatalf("旧窗晚到 OnClosed 不得误关新窗浮层或灯箱：cmdk=%v lb=%v", sw2.Scope.CmdK.Open, sw2.Scope.Lightbox.Active)
+	}
+	if a.Panels.SessionWindows[sid] != sw2 {
+		t.Fatal("旧窗晚到 OnClosed 不得删除新窗表项")
 	}
 }

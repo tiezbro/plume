@@ -38,10 +38,10 @@ func (a *view) repathPreviewTabs(oldPath, newPath string) {
 			tab.Preview.RelPath = relPath(next)
 		}
 	}
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		updateTab(tab)
 	}
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil {
 			updateTab(pw.Tab)
 		}
@@ -66,7 +66,7 @@ func (a *view) closePreviewTabsUnder(removed []string) {
 		return false
 	}
 	var toClose []int
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && isRemoved(tab.Preview.Path) {
 			toClose = append(toClose, tab.Id)
 		}
@@ -76,7 +76,7 @@ func (a *view) closePreviewTabsUnder(removed []string) {
 			a.host.ForceClosePanelTab(id)
 		}
 	}
-	for _, pw := range append([]*state.PanelPopoutWindow(nil), a.Panels.PanelWindows...) {
+	for _, pw := range append([]*state.PanelPopoutWindow(nil), a.panels.PanelWindows...) {
 		if pw != nil && pw.Tab != nil && pw.Tab.Kind == state.PanelPreview && pw.Tab.Preview != nil && isRemoved(pw.Tab.Preview.Path) {
 			if a.host.ClosePanelWindow != nil {
 				a.host.ClosePanelWindow(pw, true)
@@ -97,10 +97,10 @@ func (a *view) findReusableTerminalTab() *state.PanelTab {
 	isLive := func(t *state.PanelTab) bool {
 		return t != nil && t.Kind == state.PanelTerminal && !t.Exited && t.Term != nil
 	}
-	if cur := a.ActivePanelTab(); isLive(cur) {
+	if cur := a.activePanelTab(); isLive(cur) {
 		return cur
 	}
-	for _, t := range a.Panels.PanelTabs {
+	for _, t := range a.panels.PanelTabs {
 		if isLive(t) {
 			return t
 		}
@@ -178,52 +178,55 @@ func (a *view) openDirInTerminalTab(dir string) {
 		return
 	}
 	cleanDir := filepath.Clean(dir)
-	a.ClosePanelAddMenu()
-	a.Panels.PanelOpen = true
+	a.closePanelAddMenu()
+	a.panels.PanelOpen = true
 	if existing := a.findReusableTerminalTab(); existing != nil {
-		a.DropActiveStartTab()
-		a.Panels.ActivePanelTabID = existing.Id
+		a.dropActiveStartTab()
+		a.panels.ActivePanelTabID = existing.Id
 		existing.Dir = cleanDir
 		cdCmd := formatShellCDCommand(cleanDir, detectFilesTerminalShellKind(existing))
 		sendTerminalCD(existing, cdCmd)
 		if a.host.WindowSyncer != nil {
 			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		a.focusElementDeferred(&existing.Handle)
 		return
 	}
-	a.Panels.NextPanelTabID++
-	a.Panels.NextTerminalNum++
+	a.panels.NextPanelTabID++
+	a.panels.NextTerminalNum++
 	tab := &state.PanelTab{
-		Id:     a.Panels.NextPanelTabID,
+		Id:     a.panels.NextPanelTabID,
 		Kind:   state.PanelTerminal,
-		Number: a.Panels.NextTerminalNum,
+		Number: a.panels.NextTerminalNum,
 		Dir:    cleanDir,
 	}
-	a.InsertPanelTab(tab)
+	a.insertPanelTab(tab)
 	if a.host.StartTerminal != nil {
 		a.host.StartTerminal(tab)
 	}
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 	if tab.Term != nil {
 		a.focusElementDeferred(&tab.Handle)
 	}
 }
 
-func (a *view) buildFilesConfirmDialogs() {
+func (a *view) buildFilesConfirmDialogs(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWin
+	}
 	c := ui.Current()
-	overlayRev := a.Signals.Signal(kit.DomainOverlays)
+	overlayRev := a.signals.Signal(kit.DomainOverlays)
 
 	ui.Show(func() bool {
 		_ = overlayRev.Get()
-		dc := a.Overlays.Confirms.FileDelete
+		dc := win.Confirms.FileDelete
 		return dc != nil && len(dc.Paths) > 0
 	}, func() {
-		dc := a.Overlays.Confirms.FileDelete
+		dc := win.Confirms.FileDelete
 		if dc == nil || len(dc.Paths) == 0 {
 			return
 		}
@@ -242,19 +245,20 @@ func (a *view) buildFilesConfirmDialogs() {
 				ConfirmLabel: m.FilesDeletePermanentLabel(),
 				ConfirmTone:  kit.DialogToneDanger,
 				OnCancel: func() {
-					a.Overlays.Confirms.FileDelete = nil
-					a.Signals.Notify(kit.DomainOverlays)
+					win.Confirms.FileDelete = nil
+					win.SyncConfirmDialogSignals()
+					a.signals.Notify(kit.DomainOverlays)
 				},
-				OnConfirm: func() { a.confirmPermanentDeleteFiles() },
+				OnConfirm: func() { a.confirmPermanentDeleteFilesFor(win) },
 			})
 		})
 	})
 
 	ui.Show(func() bool {
 		_ = overlayRev.Get()
-		return a.Overlays.Confirms.FileConflict != nil
+		return win.Confirms.FileConflict != nil
 	}, func() {
-		fc := a.Overlays.Confirms.FileConflict
+		fc := win.Confirms.FileConflict
 		if fc == nil {
 			return
 		}
@@ -272,13 +276,15 @@ func (a *view) buildFilesConfirmDialogs() {
 				ConfirmLabel: m.FilesConflictReplace(),
 				ConfirmTone:  kit.DialogTonePrimary,
 				OnCancel: func() {
-					a.Overlays.Confirms.FileConflict = nil
-					a.Signals.Notify(kit.DomainOverlays)
+					win.Confirms.FileConflict = nil
+					win.SyncConfirmDialogSignals()
+					a.signals.Notify(kit.DomainOverlays)
 				},
 				OnConfirm: func() {
-					cur := a.Overlays.Confirms.FileConflict
-					a.Overlays.Confirms.FileConflict = nil
-					a.Signals.Notify(kit.DomainOverlays)
+					cur := win.Confirms.FileConflict
+					win.Confirms.FileConflict = nil
+					win.SyncConfirmDialogSignals()
+					a.signals.Notify(kit.DomainOverlays)
 					if cur != nil {
 						a.moveOrCopyFilePaths(cur.St, cur.Srcs, cur.DstDir, cur.Cut, true)
 					}

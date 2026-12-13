@@ -50,7 +50,10 @@ ALLOWED_E2E_DIRECT = frozenset({
 
 # 经批准的纯契约内置插件包白名单（仅限 plume/internal/plugin/builtin/**）：
 # 放行其直引 pkg/{pluginsdk,pluginapi,uischema}，并在非空时放行桌面普通/E2E 传递依赖中的 pkg/pluginsdk。
-APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset()
+APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
+    "plume/internal/plugin/builtin/ops/sessioncards",
+    "plume/internal/plugin/builtin/ops/usage",
+})
 
 BIZ_DOMAINS = frozenset({"panel", "settings", "desktop", "sidebar", "chat"})
 UI_TIER_RANKS = {"tokens": 0, "atoms": 1, "molecules": 2, "engines": 3}
@@ -1002,6 +1005,11 @@ def parse_args(argv):
     parser.add_argument("--extra-e2e-deps", action="append", default=[], help="附加平台的根包 -tags=e2e go list -deps . 输出。")
     parser.add_argument("--extra-e2e-root-json", action="append", default=[], help="附加平台的根包 -tags=e2e -json . 输出。")
     parser.add_argument(
+        "--derive-from-json",
+        action="store_true",
+        help="直接从 root_json / pkg_deps / e2e_root_json 派生 pkg_json、clean_deps 与 e2e_deps，免去重复 go list。",
+    )
+    parser.add_argument(
         "--no-strict-matrix",
         action="store_true",
         help="跳过 Tier A ALLOWED_MATRIX 反向过期边与幽灵包校验（仅用于局部诊断，默认强制开启）。",
@@ -1055,21 +1063,37 @@ def main(argv=None) -> int:
             all_lists_nonempty = False
         else:
             process_package_list(pkgs, "plume", plat)
+            if args.derive_from_json:
+                root_obj = next((o for o in pkgs if o.get("ImportPath") == "plume"), None)
+                derived_clean = (list(root_obj.get("Deps") or []) + ["plume"]) if root_obj else []
+                for err in check_clean_deps(derived_clean, plat):
+                    add_error(err)
 
-    for path in pkg_json_paths:
-        plat = infer_platform_label(path)
-        pkg_objs = parse_json_stream(path)
-        if not pkg_objs:
-            add_error(f"[{plat}] pkg/ 模块未返回任何 Go 包: {path}")
-            all_lists_nonempty = False
-        else:
-            seen_sdk = process_package_list(pkg_objs, P, plat)
-            if seen_sdk != SDK_PKGS:
-                add_error(f"[{plat}] pkg/ 公开包集合不匹配: got={sorted(seen_sdk)} want={sorted(SDK_PKGS)}")
+    if not args.derive_from_json:
+        for path in pkg_json_paths:
+            plat = infer_platform_label(path)
+            pkg_objs = parse_json_stream(path)
+            if not pkg_objs:
+                add_error(f"[{plat}] pkg/ 模块未返回任何 Go 包: {path}")
+                all_lists_nonempty = False
+            else:
+                seen_sdk = process_package_list(pkg_objs, P, plat)
+                if seen_sdk != SDK_PKGS:
+                    add_error(f"[{plat}] pkg/ 公开包集合不匹配: got={sorted(seen_sdk)} want={sorted(SDK_PKGS)}")
 
     for path in pkg_deps_paths:
         plat = infer_platform_label(path)
-        for err in check_pkg_deps(parse_json_stream(path), plat):
+        pkg_deps_objs = parse_json_stream(path)
+        if args.derive_from_json:
+            pkg_objs = [o for o in pkg_deps_objs if (o.get("Module") or {}).get("Path") == P]
+            if not pkg_objs:
+                add_error(f"[{plat}] pkg/ 模块未返回任何 Go 包: {path}")
+                all_lists_nonempty = False
+            else:
+                seen_sdk = process_package_list(pkg_objs, P, plat)
+                if seen_sdk != SDK_PKGS:
+                    add_error(f"[{plat}] pkg/ 公开包集合不匹配: got={sorted(seen_sdk)} want={sorted(SDK_PKGS)}")
+        for err in check_pkg_deps(pkg_deps_objs, plat):
             add_error(err)
 
     mods = read_lines(args.pkg_mods)
@@ -1084,23 +1108,32 @@ def main(argv=None) -> int:
     for err in check_fixture_deps(parse_json_stream(args.fixture_deps)):
         add_error(err)
 
-    for path in clean_deps_paths:
-        plat = infer_platform_label(path)
-        for err in check_clean_deps(read_lines(path), plat):
-            add_error(err)
+    if not args.derive_from_json:
+        for path in clean_deps_paths:
+            plat = infer_platform_label(path)
+            for err in check_clean_deps(read_lines(path), plat):
+                add_error(err)
 
-    for path in e2e_deps_paths:
-        plat = infer_platform_label(path)
-        for err in check_e2e_deps(read_lines(path), plat):
-            add_error(err)
+        for path in e2e_deps_paths:
+            plat = infer_platform_label(path)
+            for err in check_e2e_deps(read_lines(path), plat):
+                add_error(err)
 
     for path in e2e_root_paths:
         plat = infer_platform_label(path)
-        e2e_errs, proj_used = check_e2e_root_packages(parse_json_stream(path), plat)
+        e2e_objs = parse_json_stream(path)
+        e2e_errs, proj_used = check_e2e_root_packages(e2e_objs, plat)
         for err in e2e_errs:
             add_error(err)
         if proj_used:
             actual_union.setdefault("plume", set()).update(proj_used)
+        if args.derive_from_json:
+            if len(e2e_objs) == 1 and e2e_objs[0].get("ImportPath") == "plume":
+                derived_e2e = list(e2e_objs[0].get("Deps") or []) + ["plume"]
+            else:
+                derived_e2e = []
+            for err in check_e2e_deps(derived_e2e, plat):
+                add_error(err)
 
     if not args.no_strict_matrix and all_lists_nonempty:
         strict_errs, strict_failed = check_tier_a_strict_matrix(seen_pkgs, actual_union)

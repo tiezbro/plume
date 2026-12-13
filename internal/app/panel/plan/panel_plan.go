@@ -30,8 +30,8 @@ const (
 )
 
 func (a *view) openPlanPanel(sessionID, reqID, title, filePath, md string) {
-	a.ClosePanelAddMenu()
-	plans := collectApprovedPlansCached(a.App, a.Views[sessionID])
+	a.closePanelAddMenu()
+	plans := collectApprovedPlansCached(a.agentRuntime, a.viewFor(sessionID))
 	st := &statewf.PlanPanelState{
 		SessionID: sessionID,
 		RequestID: reqID,
@@ -46,39 +46,39 @@ func (a *view) openPlanPanel(sessionID, reqID, title, filePath, md string) {
 
 func (a *view) attachOrFocusPlanTab(sessionID string, st *statewf.PlanPanelState) {
 	// 仅复用归属同一会话的已弹出独立计划窗，防止跨会话覆写 OwnerSessionID 导致收回错切或误删关窗。
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.Tab != nil && pw.Tab.Kind == state.PanelPlan && pw.OwnerSessionID == sessionID {
 			pw.Tab.Plan = st
 			if pw.Win != nil {
 				pw.Win.Update(func() {})
 				pw.Win.Focus()
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			return
 		}
 	}
-	a.Panels.PanelOpen = true
-	if existing := a.FindPanelTabByKind(state.PanelPlan); existing != nil {
-		a.DropActiveStartTab()
+	a.panels.PanelOpen = true
+	if existing := a.findPanelTabByKind(state.PanelPlan); existing != nil {
+		a.dropActiveStartTab()
 		existing.Plan = st
-		a.Panels.ActivePanelTabID = existing.Id
+		a.panels.ActivePanelTabID = existing.Id
 		if a.host.WindowSyncer != nil {
 			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	a.Panels.NextPanelTabID++
+	a.panels.NextPanelTabID++
 	tab := &state.PanelTab{
-		Id:   a.Panels.NextPanelTabID,
+		Id:   a.panels.NextPanelTabID,
 		Kind: state.PanelPlan,
 		Plan: st,
 	}
-	a.InsertPanelTab(tab)
+	a.insertPanelTab(tab)
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
@@ -86,7 +86,7 @@ func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
 		return
 	}
 	path := st.FilePath
-	if a.RT == nil || !a.RT.HasDispatch() {
+	if a.rt == nil || !a.rt.HasDispatch() {
 		if raw, err := os.ReadFile(path); err == nil {
 			st.Markdown = string(raw)
 		} else {
@@ -95,7 +95,7 @@ func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
 		return
 	}
 	st.Loading = true
-	rt := a.RT
+	rt := a.rt
 	rt.Spawn(func() {
 		raw, err := os.ReadFile(path)
 		rt.Dispatch(func() {
@@ -105,15 +105,15 @@ func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
 			st.Loading = false
 			if err != nil {
 				log.Printf("plume: async read plan file %q failed: %v", path, err)
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
-				a.Signals.Notify(kit.DomainPanel)
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.signals.Notify(kit.DomainPanel)
 				if a.host.WindowSyncer != nil {
 					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 				return
 			}
 			st.Markdown = string(raw)
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
@@ -126,14 +126,14 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 		return
 	}
 	pal := theme.Reader()
-	a.AgentRuntime.Workflow.EnsureInit()
-	plans := a.AgentRuntime.Workflow.Plans
-	panelRev := a.Signals.Signal(kit.DomainPanel)
-	chatRev := a.Signals.Signal(kit.DomainChat)
+	a.agentRuntime.Workflow.EnsureInit()
+	plans := a.agentRuntime.Workflow.Plans
+	panelRev := a.signals.Signal(kit.DomainPanel)
+	chatRev := a.signals.Signal(kit.DomainChat)
 	localRev := ui.NewSignal[uint64](0)
 	bump := func() {
 		localRev.Set(localRev.Peek() + 1)
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 	}
 	msgCountMemo := ui.NewMemo(func() int {
 		_ = chatRev.Get()
@@ -142,9 +142,9 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 			sid = strings.TrimSpace(tab.Plan.SessionID)
 		}
 		if sid == "" {
-			sid = strings.TrimSpace(a.ActiveSessionID())
+			sid = strings.TrimSpace(a.activeSessionID())
 		}
-		if v := a.Views[sid]; v != nil {
+		if v := a.viewFor(sid); v != nil {
 			return len(v.Messages)
 		}
 		return 0
@@ -156,7 +156,7 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 		if tab.Plan != nil && strings.TrimSpace(tab.Plan.SessionID) != "" {
 			return strings.TrimSpace(tab.Plan.SessionID)
 		}
-		return strings.TrimSpace(a.ActiveSessionID())
+		return strings.TrimSpace(a.activeSessionID())
 	})
 	planRev := func() uint64 {
 		sid := sidMemo.Get()

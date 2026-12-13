@@ -28,13 +28,13 @@ type projectLayerTarget struct {
 }
 
 func (a *view) deduplicatedProjectTargets() []projectLayerTarget {
-	if len(a.Projects) == 0 {
+	if len(a.projects()) == 0 {
 		return nil
 	}
-	indexByPath := make(map[string]int, len(a.Projects))
-	namesByIdx := make([][]string, 0, len(a.Projects))
-	paths := make([]string, 0, len(a.Projects))
-	for _, proj := range a.Projects {
+	indexByPath := make(map[string]int, len(a.projects()))
+	namesByIdx := make([][]string, 0, len(a.projects()))
+	paths := make([]string, 0, len(a.projects()))
+	for _, proj := range a.projects() {
 		clean := filepath.Clean(strings.TrimSpace(proj.Path))
 		if clean == "" || clean == "." {
 			continue
@@ -74,9 +74,9 @@ func projectLayersSignature(targets []projectLayerTarget, snap project.GlobalSna
 // ensureProjectLayersLoaded 在常规页打开或项目列表/全局偏好变化时异步扫描项目配置，渲染帧零阻塞 IO。
 func (a *view) ensureProjectLayersLoaded() {
 	targets := a.deduplicatedProjectTargets()
-	snap := a.GlobalProjectSnapshot()
+	snap := a.globalProjectSnapshot()
 	sig := projectLayersSignature(targets, snap)
-	st := &a.Settings.ProjectLayers
+	st := &a.settings.ProjectLayers
 
 	if len(targets) == 0 {
 		st.Loaded = true
@@ -95,7 +95,7 @@ func (a *view) ensureProjectLayersLoaded() {
 	gen := st.Gen
 	st.Sig = sig
 	st.Loading = true
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	loadFound := func() []state.ProjectLayerCard {
 		found := make([]state.ProjectLayerCard, 0, len(targets))
 		for _, target := range targets {
@@ -110,19 +110,19 @@ func (a *view) ensureProjectLayersLoaded() {
 		return found
 	}
 	applyFound := func(found []state.ProjectLayerCard) {
-		if a.Settings.ProjectLayers.Gen != gen {
+		if a.settings.ProjectLayers.Gen != gen {
 			return
 		}
-		a.Settings.ProjectLayers.Items = found
-		a.Settings.ProjectLayers.Loaded = true
-		a.Settings.ProjectLayers.Loading = false
+		a.settings.ProjectLayers.Items = found
+		a.settings.ProjectLayers.Loaded = true
+		a.settings.ProjectLayers.Loading = false
 	}
 	if update == nil {
 		applyFound(loadFound())
 		return
 	}
 
-	rt := a.RT
+	rt := a.rt
 	lifeCtx := rt.LifeCtx
 	rt.Spawn(func() {
 		if lifeCtx != nil && lifeCtx.Err() != nil {
@@ -134,8 +134,8 @@ func (a *view) ensureProjectLayersLoaded() {
 		}
 		update(func() {
 			applyFound(found)
-			a.NotifySettingsProjectLayers()
-			a.Signals.Notify(kit.DomainSettings)
+			a.notifySettingsProjectLayers()
+			a.signals.Notify(kit.DomainSettings)
 		})
 	})
 }
@@ -154,7 +154,7 @@ func (a *view) buildProjectLayerCardsSection(m locales.Messages) {
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 	accent := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	ui.DynamicOn(func() projectLayersKey {
 		_ = ss.ProjectLayersRev.Get()
 		_ = ss.PermissionMode.Get()
@@ -164,14 +164,14 @@ func (a *view) buildProjectLayerCardsSection(m locales.Messages) {
 		_ = ss.RetryRev.Get()
 		_ = ss.Section.Get()
 		a.ensureProjectLayersLoaded()
-		st := &a.Settings.ProjectLayers
+		st := &a.settings.ProjectLayers
 		return projectLayersKey{loaded: st.Loaded, sig: st.Sig, gen: st.Gen, count: len(st.Items)}
 	}, func(k projectLayersKey) {
 		if k.count == 0 {
 			return
 		}
 		ui.Column().Key("set-project-layers").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			for idx, item := range a.Settings.ProjectLayers.Items {
+			for idx, item := range a.settings.ProjectLayers.Items {
 				card := item
 				cfg := card.Cfg
 				ui.Column().Key(fmt.Sprintf("set-proj-layer-%d", idx)).Style(
@@ -229,7 +229,7 @@ func (a *view) buildProjectLayerCardsSection(m locales.Messages) {
 func (a *view) buildChatWorkspaceRootRow(m locales.Messages) {
 	errSig := ui.NewSignal("")
 	r := theme.Reader()
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
@@ -248,29 +248,29 @@ func (a *view) buildChatWorkspaceRootRow(m locales.Messages) {
 			ui.Text(rowTitle).Style(s.FontSize(theme.FontBody), s.FontWeight(theme.WeightMedium), s.TextColor(ink))
 			ui.Text(func() string {
 				_ = ss.ChatWorkspaceRoot.Get()
-				return detailPrefix + a.ChatWorkspaceRoot()
+				return detailPrefix + a.chatWorkspaceRoot()
 			}).Style(s.FontSize(theme.FontCaption), s.TextColor(inkFaint)).Selectable()
 		})
 		ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				kit.MiniActionButton("set-chat-ws-reveal", icons.ExternalLink, func() string { return m.SettingsRevealInFinder() }, func() {
-					mygo.Shell.ShowItemInFolder(a.ChatWorkspaceRoot())
+					mygo.Shell.ShowItemInFolder(a.chatWorkspaceRoot())
 				})
 				ui.Show(func() bool { return ss.ChatWorkspaceRoot.Get() != "" }, func() {
 					kit.SettingsButton("set-chat-ws-reset", resetLbl, func() {
-						a.Prefs.ChatWorkspaceRoot = ""
+						a.prefs.ChatWorkspaceRoot = ""
 						errSig.Set("")
-						a.SavePreferences()
-						a.PushToast(ui.Toast{Title: resetToast, Type: "success"})
-						a.Signals.Notify(kit.DomainSettings)
+						a.savePreferences()
+						a.pushToast(ui.Toast{Title: resetToast, Type: "success"})
+						a.signals.Notify(kit.DomainSettings)
 					})
 				})
 				kit.SettingsButton("set-chat-ws-pick", pickLbl, func() {
-					dlg := a.Host.OpenDirDialog
-					if dlg == nil || a.RT == nil || !a.RT.HasDispatch() {
+					dlg := a.appHost.OpenDirDialog
+					if dlg == nil || a.rt == nil || !a.rt.HasDispatch() {
 						return
 					}
-					update := a.RT.Dispatch
+					update := a.rt.Dispatch
 					go func() {
 						paths, err := dlg(mygo.OpenDialogOptions{
 							Title:     "选择聊天临时工作区根目录",
@@ -281,18 +281,18 @@ func (a *view) buildChatWorkspaceRootRow(m locales.Messages) {
 						}
 						picked := paths[0]
 						update(func() {
-							valid, vErr := a.ValidateChatWorkspaceRoot(picked)
+							valid, vErr := a.validateChatWorkspaceRoot(picked)
 							if vErr != nil {
 								msg := "该目录不可作为聊天临时工作区（请勿选择系统目录、主目录本身或 Plume 数据目录）"
 								errSig.Set(msg)
-								a.PushToast(ui.Toast{Title: msg, Type: "error"})
+								a.pushToast(ui.Toast{Title: msg, Type: "error"})
 								return
 							}
 							errSig.Set("")
-							a.Prefs.ChatWorkspaceRoot = valid
-							a.SavePreferences()
-							a.PushToast(ui.Toast{Title: "已更新聊天临时工作区目录", Type: "success"})
-							a.Signals.Notify(kit.DomainSettings)
+							a.prefs.ChatWorkspaceRoot = valid
+							a.savePreferences()
+							a.pushToast(ui.Toast{Title: "已更新聊天临时工作区目录", Type: "success"})
+							a.signals.Notify(kit.DomainSettings)
 						})
 					}()
 				})
@@ -341,19 +341,19 @@ func alwaysAllowSignature(grants []agent.AlwaysAllowGrant) uint64 {
 
 func (a *view) buildAlwaysAllowRow(m locales.Messages) {
 	r := theme.Reader()
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	ui.DynamicOn(func() uint64 {
 		_ = ss.AlwaysAllowRev.Get()
-		if a.RT != nil && a.RT.Data != nil && a.RT.Data.AlwaysAllow != nil {
-			return alwaysAllowSignature(a.RT.Data.AlwaysAllow.List())
+		if a.rt != nil && a.rt.Data != nil && a.rt.Data.AlwaysAllow != nil {
+			return alwaysAllowSignature(a.rt.Data.AlwaysAllow.List())
 		}
 		return alwaysAllowSignature(nil)
 	}, func(uint64) {
 		var grants []agent.AlwaysAllowGrant
-		if a.RT != nil && a.RT.Data != nil && a.RT.Data.AlwaysAllow != nil {
-			grants = a.RT.Data.AlwaysAllow.List()
+		if a.rt != nil && a.rt.Data != nil && a.rt.Data.AlwaysAllow != nil {
+			grants = a.rt.Data.AlwaysAllow.List()
 		}
 		detail := m.SettingsAlwaysAllowEmpty()
 		if len(grants) > 0 {
@@ -372,11 +372,11 @@ func (a *view) buildAlwaysAllowRow(m locales.Messages) {
 						Tone:  action.ToneGhost,
 						Size:  action.SizeSM,
 						OnClick: func() {
-							if err := a.RT.Data.AlwaysAllow.Clear(); err != nil {
-								a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+							if err := a.rt.Data.AlwaysAllow.Clear(); err != nil {
+								a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 							}
-							a.SyncSettingsSignals()
-							a.Signals.Notify(kit.DomainSettings)
+							a.syncSettingsSignals()
+							a.signals.Notify(kit.DomainSettings)
 						},
 					})
 				}
@@ -398,11 +398,11 @@ func (a *view) buildAlwaysAllowRow(m locales.Messages) {
 								Tone:  action.ToneGhost,
 								Size:  action.SizeSM,
 								OnClick: func() {
-									if err := a.RT.Data.AlwaysAllow.Revoke(grant); err != nil {
-										a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+									if err := a.rt.Data.AlwaysAllow.Revoke(grant); err != nil {
+										a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 									}
-									a.SyncSettingsSignals()
-									a.Signals.Notify(kit.DomainSettings)
+									a.syncSettingsSignals()
+									a.signals.Notify(kit.DomainSettings)
 								},
 							})
 						})

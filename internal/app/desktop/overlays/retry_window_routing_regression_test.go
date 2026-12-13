@@ -19,6 +19,8 @@ func TestRetryConfirmationRoutesAndConsumesEscapeInOwningWindow(t *testing.T) {
 	var retried string
 	h := &Host{SessionActionsHost: SessionActionsHost{RetryLastTurn: func(sid string) { retried = sid }}}
 	cp := state.NewChatPane("popout:session", state.ModeFull)
+	popWin := a.EnsureWindow(cp.ID, true)
+	popScope := popWin.EnsurePane(cp)
 	var mainContext *ui.Context
 	main := ui.NewTesterWith(func() {
 		mainContext = ui.Current()
@@ -26,8 +28,9 @@ func TestRetryConfirmationRoutesAndConsumesEscapeInOwningWindow(t *testing.T) {
 	}, 800, 600, ui.TesterOptions{ReduceMotion: true})
 	t.Cleanup(main.Close)
 	popout := ui.NewTesterWith(func() {
+		popWin.BindContext(ui.Current())
 		theme.With(theme.Compute(false, theme.AccentBlue, 0.5), func() {
-			BuildSessionWindowOverlays(a, h, cp)
+			BuildSessionWindowOverlays(a, h, popWin, popScope)
 		})
 	}, 800, 600, ui.TesterOptions{ReduceMotion: true})
 	t.Cleanup(popout.Close)
@@ -41,13 +44,13 @@ func TestRetryConfirmationRoutesAndConsumesEscapeInOwningWindow(t *testing.T) {
 		t.Fatal("独立窗请求应只在目标独立窗展示")
 	}
 	main.Key(0, ui.KeyEscape)
-	if a.Overlays.Confirms.Retry == nil {
+	if popWin.Confirms.Retry == nil {
 		t.Fatal("主窗 Escape 不应消费独立窗请求")
 	}
 	popout.Key(0, ui.KeyEscape)
 	main.Frame()
 	popout.Advance(time.Second)
-	if a.Overlays.Confirms.Retry != nil || main.HasText(title) || popout.HasText(title) {
+	if popWin.Confirms.Retry != nil || main.HasText(title) || popout.HasText(title) {
 		t.Fatal("目标独立窗 Escape 应关闭请求及其视图")
 	}
 	mainContext.Post(func() { a.RequestRetryConfirmation("primary", "first-main-session") })
@@ -62,8 +65,8 @@ func TestRetryConfirmationRoutesAndConsumesEscapeInOwningWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	main.Frame()
-	if retried != "final-main-session" || a.Overlays.Confirms.Retry != nil {
-		t.Fatalf("同窗更新目标后应确认最新请求并关闭，retried=%q request=%+v", retried, a.Overlays.Confirms.Retry)
+	if retried != "final-main-session" || a.MainWindow().Confirms.Retry != nil {
+		t.Fatalf("同窗更新目标后应确认最新请求并关闭，retried=%q request=%+v", retried, a.MainWindow().Confirms.Retry)
 	}
 	for _, tester := range []*ui.Tester{main, popout} {
 		if got := tester.Untracked(); len(got) != 0 {

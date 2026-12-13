@@ -195,12 +195,6 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 			SettingsSection:  state.SecGeneral,
 			ArchivedSelected: map[string]bool{},
 		},
-		Overlays: state.OverlayUIState{
-			ModelMenu: state.ModelMenuUIState{
-				Pick:    state.RailPickAll,
-				LastPtr: ui.Point{X: -1, Y: -1},
-			},
-		},
 		PluginSurfaces: pluginsurface.NewState(nil),
 	}}
 	if pref.PreMagpieModel != "" {
@@ -211,6 +205,10 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 	})
 	a.Composer.InitDefaults()
 	a.EnsurePanes()
+	if primaryPS := a.MainWindow().EnsurePane(a.PrimaryPane()); primaryPS != nil {
+		primaryPS.ModelMenu.Pick = state.RailPickAll
+		primaryPS.ModelMenu.LastPtr = ui.Point{X: -1, Y: -1}
+	}
 	a.EnsureSplitStage()
 	if migratedSplit || migratedNativeUI {
 		a.SavePreferences()

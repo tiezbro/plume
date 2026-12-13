@@ -261,7 +261,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if len(stub.requestCards) != countBeforeGuard {
 		t.Fatal("security violation: bash command writing DataDir must NEVER be hijacked by external request_card")
 	}
-	pa := findPendingApproval(h.app.Overlays.Approvals, "", "req-datadir-bash")
+	pa := findPendingApproval(h.app.AgentRuntime.Approvals, "", "req-datadir-bash")
 	if _, err := h.app.resolvePluginApprovalDecision(pa, "allow_once", nil); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("security violation: plugin allow_once on protected bash DataDir write must return ErrPermission, got %v", err)
 	}

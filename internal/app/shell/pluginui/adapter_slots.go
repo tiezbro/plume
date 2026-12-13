@@ -329,17 +329,3 @@ func buildDeliveryRowContext(req stateplugins.DeliveryRowReq) json.RawMessage {
 	raw, _ := json.Marshal(obj)
 	return raw
 }
-
-// DecorateSidebarRow 将外部插件按会话 ID 发布的 session_mark 文档（ID 为 "row:<sessionID>" 或 Subtitle 等于 sessionID）映射为侧栏行装饰。
-func (a *ExternalUIAdapter) DecorateSidebarRow(req stateplugins.SidebarRowStyleReq, _ locales.Messages) stateplugins.SidebarRowDecoration {
-	if req.SessionID == "" {
-		return stateplugins.SidebarRowDecoration{}
-	}
-	for _, s := range a.nativeSurfacesBySlot(uischema.SlotSessionMark, "") {
-		if s.Document.ID != "row:"+req.SessionID && strings.TrimSpace(s.Document.Subtitle) != req.SessionID {
-			continue
-		}
-		return buildExternalSidebarRowDecoration(s.Document)
-	}
-	return stateplugins.SidebarRowDecoration{}
-}

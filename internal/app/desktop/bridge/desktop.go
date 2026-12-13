@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/plugin/runtime"
 )
@@ -90,7 +91,13 @@ func (b *DeepLinkBuffer) Close() {
 // DesktopBridge 集中管理主窗口的 MyGo 原生桌面能力：菜单栏、托盘、深链、文件拖放、系统通知、防休眠、多窗口协调与自动更新停止。
 type DesktopBridge struct {
 	window           *mygo.Window
-	App              *state.App
+	appHost          *state.HostBridgeState
+	signals          *kit.UISignals
+	mainWindow       func() *state.WindowScope
+	sessions         func() []session.Summary
+	openSettings     func(state.SettingsSectionID)
+	closeSettings    func()
+	view             *view
 	host             *Host
 	tray             *mygo.Tray
 	quitting         bool
@@ -108,6 +115,26 @@ type DesktopBridge struct {
 	awakeMu      sync.Mutex
 	awakeRelease func()
 	awakeDisplay bool
+}
+
+// NewDesktopBridge 构造绑定指定窗口、窄化状态回调与宿主契约的原生桌面桥接器，不持有 *state.App。
+func NewDesktopBridge(window *mygo.Window, a *state.App, h *Host) *DesktopBridge {
+	host := h.orEmpty()
+	b := &DesktopBridge{
+		window:     window,
+		host:       host,
+		view:       newView(a, host),
+		stopUpdate: make(chan struct{}),
+	}
+	if a != nil {
+		b.appHost = &a.Host
+		b.signals = &a.Signals
+		b.mainWindow = a.MainWindow
+		b.sessions = func() []session.Summary { return a.Sessions }
+		b.openSettings = a.OpenSettings
+		b.closeSettings = a.CloseSettings
+	}
+	return b
 }
 
 // shouldPreventMainWindowClose 判定点击关闭按钮时是否拦截为隐藏到托盘：
@@ -162,7 +189,7 @@ func bindMainWindowFocusBridge(a *state.App, h *Host, win windowFocusTarget) (of
 	offBlur = win.OnBlur(func() {
 		focusState.Store(-1)
 		win.Update(func() {
-			a.Overlays.ShiftHeld = false
+			a.MainWindow().ShiftHeld = false
 			if host.NotifyPopoutWindows != nil {
 				host.NotifyPopoutWindows()
 			}
@@ -177,24 +204,24 @@ func bindMainWindowFocusBridge(a *state.App, h *Host, win windowFocusTarget) (of
 
 // currentChosenLocale 返回用户手动选定的界面语言标签，跟随系统时返回 ""。
 func (a *view) currentChosenLocale() string {
-	if a.Host.ChosenLocale == nil {
+	if a.appHost == nil || a.appHost.ChosenLocale == nil {
 		return ""
 	}
-	return a.Host.ChosenLocale()
+	return a.appHost.ChosenLocale()
 }
 
 // changeLocale 切换界面语言；传 "" 表示跟随系统语言。
 func (a *view) changeLocale(tag string) {
-	if a.Host.SetLocale == nil {
+	if a.appHost == nil || a.appHost.SetLocale == nil {
 		return
 	}
-	a.Host.SetLocale(tag)
+	a.appHost.SetLocale(tag)
 }
 
 func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pluginruntime.Runtime, deepLinks *DeepLinkBuffer) *DesktopBridge {
 	host := h.orEmpty()
-	b := &DesktopBridge{window: window, App: a, host: host, stopUpdate: make(chan struct{})}
-	v := &view{App: a, host: host}
+	b := NewDesktopBridge(window, a, host)
+	v := b.view
 
 	showMain := func() {
 		window.Show()
@@ -251,8 +278,10 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 					return
 				}
 				a.CloseSettings()
-				a.Overlays.CmdK.Open = false
-				a.CloseTransientPopovers()
+				mainWin := a.MainWindow()
+				mainWin.CmdK.Open = false
+				mainWin.SyncCmdKSignals()
+				mainWin.CloseTransientPopovers()
 				a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 				host.OpenSession(sid)
 				showMain()
@@ -290,8 +319,10 @@ func SetupDesktopBridge(window *mygo.Window, a *state.App, h *Host, pluginRT *pl
 					return
 				}
 				a.CloseSettings()
-				a.Overlays.CmdK.Open = false
-				a.CloseTransientPopovers()
+				mainWin := a.MainWindow()
+				mainWin.CmdK.Open = false
+				mainWin.SyncCmdKSignals()
+				mainWin.CloseTransientPopovers()
 				a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 				host.OpenSession(sessionID)
 				showMain()

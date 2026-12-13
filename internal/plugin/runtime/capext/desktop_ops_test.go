@@ -75,6 +75,11 @@ func (f *fakeDesktopOps) ExportMediaFile(_ context.Context, pid, ref, dir, name 
 	f.lastExport = dir + "/" + name
 	return ExportFileResult{Path: f.lastExport, Size: 128}, nil
 }
+func (f *fakeDesktopOps) ExportFileBytes(_ context.Context, pid, dir, name string, data []byte) (ExportFileResult, error) {
+	f.lastPlugin = pid
+	f.lastExport = dir + "/" + name
+	return ExportFileResult{Path: f.lastExport, Size: int64(len(data))}, nil
+}
 
 func TestDesktopCapabilityHandlers(t *testing.T) {
 	r := capimpl.New(capimpl.Config{})
@@ -116,6 +121,29 @@ func TestDesktopCapabilityHandlers(t *testing.T) {
 	}
 	if ops.lastExport != "/tmp/out/a.png" {
 		t.Fatalf("unexpected export target: %q", ops.lastExport)
+	}
+	// contentBase64 CSV 字节导出及互斥校验。
+	if _, err := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapFilesExport, Action: "save",
+		Payload: json.RawMessage(`{"contentBase64":"YSxiCjEsMgo=","dir":"/tmp/out","filename":"report.csv"}`),
+	}); err != nil {
+		t.Fatalf("files.export save contentBase64: %v", err)
+	}
+	if ops.lastExport != "/tmp/out/report.csv" {
+		t.Fatalf("unexpected csv export target: %q", ops.lastExport)
+	}
+	for _, bad := range []string{
+		`{"dir":"/tmp/out","filename":"report.csv"}`,
+		`{"mediaRef":"media://s/1.png","contentBase64":"YSxi","dir":"/tmp/out","filename":"report.csv"}`,
+		`{"contentBase64":"YSxi","dir":"/tmp/out"}`,
+		`{"contentBase64":"!!!bad-b64!!!","dir":"/tmp/out","filename":"report.csv"}`,
+	} {
+		if _, err := r.Invoke(ctx, capgate.Request{
+			Caller: caller, Capability: pluginapi.CapFilesExport, Action: "save",
+			Payload: json.RawMessage(bad),
+		}); err == nil {
+			t.Fatalf("expected invalid files.export payload %s to be rejected", bad)
+		}
 	}
 }
 

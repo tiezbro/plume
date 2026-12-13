@@ -12,30 +12,34 @@ import (
 	"plume/internal/infra/locales"
 )
 
-func (a *view) confirmModelSwitchAndResend() {
-	st := a.Overlays.Confirms.ModelSwitch
+func (a *view) confirmModelSwitchAndResendFor(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if win == nil {
+		return
+	}
+	st := win.Confirms.ModelSwitch
 	if st == nil {
 		return
 	}
-	a.Overlays.Confirms.ModelSwitch = nil
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
-	idx := a.ModelIndexByID(st.ModelID)
+	win.Confirms.ModelSwitch = nil
+	win.ClearConfirmTarget()
+	win.SyncConfirmDialogSignals()
+	a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+	idx := a.modelIndexByID(st.ModelID)
 	if idx < 0 {
 		return
 	}
-	if !a.sessionEngineLockFor(st.SessionID).Allows(a.Models[idx]) {
+	models := a.models()
+	if !a.sessionEngineLockFor(st.SessionID).Allows(models[idx]) {
 		return
 	}
-	var view *state.SessionView
-	if st.SessionID == "" {
-		view = a.Draft
-	} else {
-		view = a.Views[st.SessionID]
-	}
+	view := a.sessionView(st.SessionID)
 	if view != nil && view.Disposed || st.SessionID != "" && view == nil {
 		return
 	}
-	if !a.selectModel(st.SessionID, idx, st.SessionID == a.ActiveSessionID()) || view == nil {
+	if !a.selectModel(st.SessionID, idx, st.SessionID == a.activeSessionID()) || view == nil {
 		return
 	}
 	// 提取当前轮最后一条用户消息（完整保留文字、图片附件与数据库 seq，避免丢附件或产生重复气泡）。
@@ -70,13 +74,15 @@ func (a *view) confirmModelSwitchAndResend() {
 	}
 }
 
-func (a *view) buildModelSwitchConfirmDialog() {
-	confirmMemo := ui.NewMemoFunc(func() *state.ModelSwitchConfirmState {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.Overlays.Confirms.ModelSwitch
-	}, func(x, y *state.ModelSwitchConfirmState) bool {
-		return x == y
-	})
+func (a *view) buildModelSwitchConfirmDialogFor(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if win == nil {
+		return
+	}
+	ovSig := win.OverlaySignals()
+	win.WatchOverlaysDomainBridge()
 
 	c := ui.Current()
 	type confirmKey struct {
@@ -84,7 +90,7 @@ func (a *view) buildModelSwitchConfirmDialog() {
 		loc string
 	}
 	ui.DynamicOn(func() confirmKey {
-		return confirmKey{st: confirmMemo.Get(), loc: c.Locale()}
+		return confirmKey{st: ovSig.ModelSwitchConfirm.Get(), loc: c.Locale()}
 	}, func(k confirmKey) {
 		st := k.st
 		if st == nil {
@@ -103,10 +109,14 @@ func (a *view) buildModelSwitchConfirmDialog() {
 			ConfirmLabel: m.ModelSwitchResendConfirm(),
 			ConfirmTone:  kit.DialogTonePrimary,
 			OnCancel: func() {
-				a.Overlays.Confirms.ModelSwitch = nil
-				a.Signals.Notify(kit.DomainOverlays)
+				win.Confirms.ModelSwitch = nil
+				win.ClearConfirmTarget()
+				win.SyncConfirmDialogSignals()
+				a.signals.Notify(kit.DomainOverlays)
 			},
-			OnConfirm: a.confirmModelSwitchAndResend,
+			OnConfirm: func() {
+				a.confirmModelSwitchAndResendFor(win)
+			},
 		})
 	})
 }

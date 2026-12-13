@@ -116,7 +116,7 @@ func TestDeactivateCleanupOverlayContributorImportGenAndMetricsFocus(t *testing.
 			},
 		}),
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	app.Host.OpenFileDialog = func(_ mygo.OpenDialogOptions) ([]string, error) {
 		close(dialogStarted)
 		<-releaseDialog
@@ -176,7 +176,7 @@ func TestDeactivateCleanupOverlayContributorImportGenAndMetricsFocus(t *testing.
 	if !plug.metricsPoller().IsActive() || !plug.windowFocused.Load() {
 		t.Fatal("窗口恢复聚焦后监控应恢复活跃")
 	}
-	app.Overlays.ActivePluginRailPage = ""
+	app.MainWindow().ActivePluginRailPage = ""
 	_ = plug.RailPages(locales.In("zh-Hans"))
 	if plug.metricsPoller().IsActive() || plug.windowFocused.Load() {
 		t.Fatal("切离 SSH 页后 RailPages 同步必须立即暂停监控并置 windowFocused=false")
@@ -258,7 +258,7 @@ func TestSFTPRenameTraversalGuardCancelChainAndTofuNoOverwrite(t *testing.T) {
 			},
 		}),
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	plug := New(app, nil)
 	if err := plug.Activate(nil); err != nil {
 		t.Fatal(err)
@@ -487,7 +487,7 @@ func TestR2L204_MetricsProbeReadsAtomicFocusWithoutOffUIWindowMapRace(t *testing
 	app := &state.App{
 		DataDir: t.TempDir(),
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	plug := New(app, &Host{
 		HasAnyWindowFocused: func() bool {
 			focusCalls.Add(1)
@@ -562,7 +562,7 @@ func TestR2L204_MetricsProbeReadsAtomicFocusWithoutOffUIWindowMapRace(t *testing
 		t.Fatal("BuildRailPage 同步恢复聚焦后 windowFocused 与 poller.IsActive 应为 true")
 	}
 
-	app.Overlays.ActivePluginRailPage = ""
+	app.MainWindow().ActivePluginRailPage = ""
 	plug.syncMetricsActive()
 	if plug.windowFocused.Load() || plug.metricsPoller().IsActive() {
 		t.Fatal("离开 SSH 页后 windowFocused 与 poller.IsActive 必须为 false")

@@ -66,7 +66,8 @@ func (vs *shellViewState) narrowDrawer() bool  { return vs.layoutMemo.Get().narr
 
 func (a *app) view() {
 	c := ui.Current()
-	a.BindOverlaysDomainBridge()
+	mainWin := a.MainWindow()
+	mainWin.BindOverlaysDomainBridge()
 	anim.BindWindowScrollClaim(c)
 	anim.BindWindowLightboxOwnership(c)
 	palRes := panelskinstudio.NewThemeResolver(&a.App, &a.panels.skinstudio)
@@ -76,7 +77,7 @@ func (a *app) view() {
 		return a.Prefs.UsePointerCursorEnabled()
 	}))
 
-	a.MountPendingToastConsumer(c, nil, &a.PendingToasts, func() bool { return !a.Overlays.OnboardingOpen })
+	a.MountPendingToastConsumer(c, nil, &a.PendingToasts, func() bool { return !mainWin.OnboardingOpen })
 	firstFlushPanel := true
 	ui.Watch(func() [2]uint64 {
 		return [2]uint64{a.Signals.Watch(kit.DomainPanel), a.Signals.Watch(kit.DomainPlugins)}
@@ -89,14 +90,14 @@ func (a *app) view() {
 	})
 	ui.Effect(func() {
 		a.watchDomains(kit.DomainOverlays, kit.DomainSettings, kit.DomainPlugins, kit.DomainLayout)
-		a.OverlaySignals().WatchAllOverlaySignals()
+		mainWin.OverlaySignals().WatchAllOverlaySignals()
 		a.syncPluginUIFrame()
 	})
 	a.registerGlobalShortcuts()
 
 	vibrancy := c.Vibrancy()
 	rootEl := c.Root().Style(s.Background(func() s.Color { return palRes.Get().WindowOuterColor(vibrancy.Get()) })).ObserveInput(func(ev ui.InputEvent) {
-		a.Overlays.ShiftHeld = ev.Mods&ui.Shift != 0
+		mainWin.ShiftHeld = ev.Mods&ui.Shift != 0
 		chattranscript.ObserveSelectionQuoteRootInput(&a.App, ev)
 	})
 	rootEl.Draw(func(painter *ui.Painter, r ui.Rect) {
@@ -114,6 +115,7 @@ func (a *app) view() {
 }
 
 func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy ui.Reader[bool]) *shellViewState {
+	mainWin := a.MainWindow()
 	sidebarDragW := ui.NewSignal(float32(0))
 	sidebarEdge := ui.NewSignal(false)
 	panelDragW := ui.NewSignal(float32(0))
@@ -139,7 +141,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		railPage := a.resolveActiveRailPage(locales.In(c.Locale()))
 		railPageID := ""
 		if railPage != nil {
-			railPageID = a.Overlays.ActivePluginRailPage
+			railPageID = mainWin.ActivePluginRailPage
 		}
 		topBase, navStartX := kit.MainToolbarHeight, float32(86)
 		if hasHeaderBar {
@@ -164,7 +166,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		ls := layoutMemo.Get()
 		return [3]float32{ls.winW, boolToFloat32(ls.inStandalonePage), boolToFloat32(ls.narrowDrawer)}
 	}, func(cur, _ [3]float32) {
-		a.Overlays.LastWinW = cur[0]
+		mainWin.LastWinW = cur[0]
 		inStandalone, narrow := cur[1] > 0.5, cur[2] > 0.5
 		if inStandalone && narrow && (!prevStandalone || !prevNarrow) && a.SidebarOpen {
 			a.SidebarOpen = false
@@ -310,7 +312,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			if cur[7] > 0 {
 				a.ChatSplit.StageH = cur[7]
 			}
-			prevDocked, prevOverlay := a.Overlays.EnvCard.DockedActive, a.Overlays.EnvCard.OverlayOpen
+			prevDocked, prevOverlay := mainWin.EnvCard.DockedActive, mainWin.EnvCard.OverlayOpen
 			if firstGeomSync {
 				if p := a.Composer.Panes.Primary; p != nil {
 					p.StageW = cur[6]
@@ -318,8 +320,8 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 						p.StageH = cur[7]
 					}
 				}
-				if _, changed := a.Overlays.EnvCard.SyncStageWidthQuiet(cur[6]); changed {
-					c.Post(a.Overlays.EnvCard.Touch)
+				if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(cur[6]); changed {
+					c.Post(mainWin.EnvCard.Touch)
 				}
 			} else {
 				if p := a.PrimaryPane(); p != nil {
@@ -328,9 +330,9 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 						p.StageH = cur[7]
 					}
 				}
-				a.Overlays.EnvCard.SyncStageWidth(cur[6])
+				mainWin.EnvCard.SyncStageWidth(cur[6])
 			}
-			if a.Overlays.EnvCard.DockedActive != prevDocked || a.Overlays.EnvCard.OverlayOpen != prevOverlay {
+			if mainWin.EnvCard.DockedActive != prevDocked || mainWin.EnvCard.OverlayOpen != prevOverlay {
 				c.Post(func() { a.Signals.Notify(kit.DomainOverlays) })
 			}
 		}

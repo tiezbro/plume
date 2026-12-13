@@ -271,7 +271,7 @@ func (p *Plugin) pendingApprovalDetail(sessionID string) (bool, string) {
 	if p.app == nil || sid == "" {
 		return false, ""
 	}
-	for _, pa := range p.app.Overlays.Approvals {
+	for _, pa := range p.app.AgentRuntime.Approvals {
 		if pa != nil && pa.Req.SessionID == sid {
 			return true, chooseStr(strings.TrimSpace(pa.Req.Title) != "", strings.TrimSpace(pa.Req.Title), strings.TrimSpace(pa.Req.ToolName))
 		}

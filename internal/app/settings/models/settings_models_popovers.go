@@ -4,7 +4,6 @@ package models
 import (
 	"github.com/egoist/mygo/ui"
 
-	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
@@ -14,16 +13,16 @@ import (
 )
 
 func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 
 	overlay.PopoverHost(func() bool {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return st.TransferMenuOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		closeTransfer := func() {
 			st.TransferMenuOpen = false
-			a.Signals.Notify(kit.DomainOverlays)
+			a.signals.Notify(kit.DomainOverlays)
 		}
 		overlay.Popover(overlay.PopoverSpec{
 			Key:       "models-transfer-menu",
@@ -36,7 +35,7 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 			OnClose:   closeTransfer,
 			Body: func(_ ui.Element) {
 				chatGPTTitle := m.ProviderChatGPTConnect()
-				if len(a.ChatgptProviders) > 0 {
+				if len(a.chatgptProviders()) > 0 {
 					chatGPTTitle = m.ProviderChatGPTSwitchAccount()
 				}
 				if st.ChatgptAuthorizing {
@@ -46,10 +45,10 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 					Key:      "models-connect-chatgpt",
 					Icon:     icons.Sparkles,
 					Title:    chatGPTTitle,
-					Disabled: setproviders.ChatGPTBusy(a.App),
+					Disabled: a.chatGPTBusy(),
 					OnClick: func() {
 						closeTransfer()
-						setproviders.StartChatGPTOAuth(a.App, a.host.Providers)
+						a.startChatGPTOAuth()
 					},
 				})
 				overlay.MenuSeparator()
@@ -59,18 +58,18 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 					Title: m.ProviderTransferImport(),
 					OnClick: func() {
 						closeTransfer()
-						setproviders.OpenProviderImportPicker(a.App)
+						a.openProviderImportPicker()
 					},
 				})
 				overlay.MenuItem(overlay.MenuItemSpec{
 					Key:      "models-export",
 					Icon:     icons.ArrowUpRight,
 					Title:    m.ProviderTransferExport(),
-					Disabled: len(a.Providers) == 0,
+					Disabled: len(a.providersSlice()) == 0,
 					OnClick: func() {
 						st.TransferMenuOpen = false
 						st.ExportConfirm = true
-						a.Signals.Notify(kit.DomainOverlays)
+						a.signals.Notify(kit.DomainOverlays)
 					},
 				})
 			},
@@ -78,8 +77,8 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 	})
 
 	overlay.PopoverHostKeyed(func() string {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		if st.RowMenuModelID == "" || st.RowMenuProviderID == "" {
 			return ""
 		}
@@ -87,7 +86,7 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 	}, overlay.PopoverHostOptions{}, func(string) {
 		providerID := st.RowMenuProviderID
 		modelID := st.RowMenuModelID
-		prov := setproviders.FindDisplayProvider(a.App, providerID)
+		prov := a.findDisplayProvider(providerID)
 		var mod *llm.ProviderModel
 		if prov != nil {
 			for i := range prov.Models {
@@ -102,14 +101,14 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 			return
 		}
 		fullID := prov.ID + "/" + mod.ModelID
-		activeModel, hasActive := a.ActiveModel()
+		activeModel, hasActive := a.activeModel()
 		isImage := llm.IsImageModel(*mod)
-		isDefault := (isImage && setproviders.EffectiveImageModelID(a.App, a.host.Providers) == fullID) || (!isImage && hasActive && activeModel.Id == fullID)
-		isStarred := a.IsModelStarred(fullID)
+		isDefault := (isImage && a.effectiveImageModelID() == fullID) || (!isImage && hasActive && activeModel.Id == fullID)
+		isStarred := a.isModelStarred(fullID)
 		closeMenu := func() {
 			st.RowMenuModelID = ""
 			st.RowMenuProviderID = ""
-			a.Signals.Notify(kit.DomainOverlays)
+			a.signals.Notify(kit.DomainOverlays)
 		}
 
 		overlay.Popover(overlay.PopoverSpec{
@@ -131,9 +130,9 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 					OnClick: func() {
 						closeMenu()
 						if isImage {
-							setproviders.SetImageModelID(a.App, fullID)
+							a.setImageModelID(fullID)
 						} else {
-							setproviders.SetDefaultModelID(a.App, a.host.Providers, fullID)
+							a.setDefaultModelID(fullID)
 						}
 					},
 				})
@@ -152,7 +151,7 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 						if a.host.ToggleModelStar != nil {
 							a.host.ToggleModelStar(fullID)
 						}
-						a.Signals.Notify(kit.DomainSettings)
+						a.signals.Notify(kit.DomainSettings)
 					},
 				})
 				overlay.MenuItem(overlay.MenuItemSpec{
@@ -163,7 +162,7 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 						st.RowMenuModelID = ""
 						st.RowMenuProviderID = ""
 						st.OpenModelModal(*prov, mod)
-						a.Signals.Notify(kit.DomainOverlays)
+						a.signals.Notify(kit.DomainOverlays)
 					},
 				})
 				overlay.MenuSeparator()
@@ -176,7 +175,7 @@ func (a *view) buildSettingsModelsPopovers(m locales.Messages) {
 						st.RowMenuModelID = ""
 						st.RowMenuProviderID = ""
 						st.DeleteModelsConf = &state.ModelDeleteConfirmState{ProviderID: prov.ID, ModelIDs: []string{mod.ModelID}}
-						a.Signals.Notify(kit.DomainOverlays)
+						a.signals.Notify(kit.DomainOverlays)
 					},
 				})
 			},

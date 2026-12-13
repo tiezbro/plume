@@ -153,11 +153,17 @@ func uiLifecycleSurfaceID(op pluginapi.Op, body json.RawMessage) string {
 	switch op {
 	case pluginapi.OpUIMount:
 		if req, err := pluginapi.DecodeUIMountRequest(body); err == nil {
-			return req.SurfaceID
+			return "ui:" + req.SurfaceID
 		}
 	case pluginapi.OpUIUnmount:
 		if u, err := pluginapi.DecodeUIUnmountBody(body); err == nil {
-			return u.SurfaceID
+			return "ui:" + u.SurfaceID
+		}
+	case pluginapi.OpSessionEvent:
+		// 因为同一会话的连续观察事件（如 turn.started -> turn.finished -> session.opened）
+		// 在并发派发下可能乱序覆写状态，所以按 sessionId 复用单键 FIFO 保序通道，同时保持跨会话并行。
+		if ev, err := pluginapi.DecodeSessionEventBody(body); err == nil && ev.SessionID != "" {
+			return "session:" + ev.SessionID
 		}
 	}
 	return ""

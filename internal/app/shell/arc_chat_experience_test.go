@@ -470,7 +470,7 @@ func TestArcPolishModelLogoToolOrderApprovalQueueAndTodo(t *testing.T) {
 
 	// 4. 触发 Arc 风格大圆角浏览器授权弹窗（22px RDialog + 全胶囊按钮），拍浅/深双主题图并点击「允许一次」。
 	respCh := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{
 			ID:          "appr-browser-1",
 			SessionID:   s.ID,

@@ -70,7 +70,7 @@ func TestLightboxClipboardFailureFallsBackToSaveAs(t *testing.T) {
 
 	tester := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			(&view{App: a}).buildImageLightbox()
+			newView(a, nil).buildImageLightbox()
 		})
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")
@@ -119,7 +119,7 @@ func TestLightboxLoadsAndExportsAbsoluteLocalImageAndInlineDataImage(t *testing.
 		t.Fatal(err)
 	}
 
-	v := &view{App: a}
+	v := newView(a, nil)
 	// 1. 文档/正文允许的本机绝对路径图片，在灯箱加载与导出复验中均应成功。
 	if src, loading := v.markdownImageSourceState(workDir, extPath); src == nil || loading {
 		t.Fatalf("工作区外安全本机绝对路径图片应在灯箱成功加载：src=%v loading=%v", src, loading)
@@ -185,7 +185,7 @@ func TestLightboxHidesImageTitleAndKeepsTopRightToolbar(t *testing.T) {
 
 	tester := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.RGB(255, 255, 255))).Children(func() {
-			(&view{App: a}).buildImageLightbox()
+			newView(a, nil).buildImageLightbox()
 		})
 	}, 1000, 700)
 	tester.SetLocale("zh-Hans")
@@ -223,7 +223,7 @@ func TestLightboxHidesImageTitleAndKeepsTopRightToolbar(t *testing.T) {
 		t.Fatalf("点击关闭按钮失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.Lightbox.Active != nil {
+	if a.MainWindow().Lightbox.Active != nil {
 		t.Fatal("点击关闭按钮后应关闭灯箱")
 	}
 }

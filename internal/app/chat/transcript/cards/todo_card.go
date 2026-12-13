@@ -68,7 +68,7 @@ func BuildFloatingTodoCardLive(a *state.App, h *Host, view *state.SessionView, c
 	if a == nil {
 		return
 	}
-	pal, renderPane, mst := theme.Reader(), a.Overlays.RenderPane, &todoCardMotionState{}
+	pal, renderPane, mst := theme.Reader(), a.CurrentWindow().RenderPane, &todoCardMotionState{}
 	readRed := reducedReader(a, pal, false)
 	a.AgentRuntime.Workflow.EnsureInit()
 	planSig := a.AgentRuntime.Workflow.Plans.SessionSignal(planSessionKey(view, ""))
@@ -347,7 +347,7 @@ func BuildInlineTodoCardLive(a *state.App, h *Host, view *state.SessionView, col
 	if a == nil {
 		return
 	}
-	renderPane, winSize := a.Overlays.RenderPane, ui.Current().Size()
+	renderPane, winSize := a.CurrentWindow().RenderPane, ui.Current().Size()
 	buildTodoSlot(a, h, view, &todoCardMotionState{}, "todo-inline-slot", false, false, false, func() bool {
 		_, _ = a.Signals.Watch(kit.DomainLayout), a.Signals.Watch(kit.DomainOverlays)
 		envState := a.EnvCardStateFor(renderPane)
@@ -374,7 +374,7 @@ func BuildDockedComposerPlanLive(a *state.App, h *Host, view *state.SessionView)
 	if a == nil || view == nil {
 		return
 	}
-	renderPane, winSize := a.Overlays.RenderPane, ui.Current().Size()
+	renderPane, winSize := a.CurrentWindow().RenderPane, ui.Current().Size()
 	buildTodoSlot(a, h, view, &todoCardMotionState{}, "todo-composer-dock-slot", false, false, true, func() bool {
 		_ = a.Signals.Watch(kit.DomainLayout)
 		envState := a.EnvCardStateFor(renderPane)
@@ -384,10 +384,11 @@ func BuildDockedComposerPlanLive(a *state.App, h *Host, view *state.SessionView)
 				return false
 			}
 		}
-		prev := a.Overlays.RenderPane
-		a.Overlays.RenderPane = renderPane
+		curWin := a.CurrentWindow()
+		prev := curWin.RenderPane
+		curWin.RenderPane = renderPane
 		ok := HasDockedComposerPlan(a, view, planSessionKey(view, ""))
-		a.Overlays.RenderPane = prev
+		curWin.RenderPane = prev
 		return ok
 	}, func() float32 { return statewf.ClampTodoListMaxH(winSize.Get().Height, statewf.TodoCardListMaxHeight) })
 }
@@ -406,7 +407,7 @@ func buildTodoSlot(
 	a *state.App, h *Host, view *state.SessionView, mst *todoCardMotionState,
 	slotKey string, floating, compactHint, unified bool, allowed func() bool, listMaxH func() float32,
 ) {
-	pal, renderPane := theme.Reader(), a.Overlays.RenderPane
+	pal, renderPane := theme.Reader(), a.CurrentWindow().RenderPane
 	readRed := reducedReader(a, pal, false)
 	readPaneSID := func() string {
 		if renderPane != nil {

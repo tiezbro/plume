@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/app/shell/builtin/childchat"
 	collabreview "plume/internal/app/shell/builtin/collab/review"
@@ -19,9 +20,7 @@ import (
 	collabspawnsession "plume/internal/app/shell/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	opsimage "plume/internal/app/shell/builtin/ops/image"
-	"plume/internal/app/shell/builtin/ops/sessioncards"
 	opsssh "plume/internal/app/shell/builtin/ops/ssh"
-	opsusage "plume/internal/app/shell/builtin/ops/usage"
 	"plume/internal/app/shell/builtin/scheduled"
 	vcspr "plume/internal/app/shell/builtin/vcs/pullrequests"
 	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
@@ -34,6 +33,8 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	corescripts "plume/internal/core/workspace/project/scripts"
+	opsessioncards "plume/internal/plugin/builtin/ops/sessioncards"
+	opsusage "plume/internal/plugin/builtin/ops/usage"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/ui/tokens/theme"
 )
@@ -205,7 +206,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			HasAnyWindowFocused:           sh.HasAnyWindowFocused,
 			SendMessageToViewWithDelivery: sendWithDelivery,
 		}),
-		opsusage.New(a),
 		webbrowser.New(a, &webbrowser.Host{
 			MainWindow:                         sh.MainWindow,
 			OpenExternal:                       sh.OpenExternal,
@@ -217,7 +217,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			SendMessageToViewWithDelivery:      sendWithDelivery,
 			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
 		}),
-		sessioncards.New(a),
 		opsimage.New(a, &opsimage.Host{
 			AllDisplayProviders:           sh.AllDisplayProviders,
 			ApplyComposerDraft:            sh.ApplyComposerDraft,
@@ -242,9 +241,49 @@ func RegisterProtocols() {
 	webpreview.RegisterProtocol()
 }
 
-// Init 初始化应用内置插件注册表、接入外部插件微内核并激活全部已启用的内置插件。
+// RegisterBuiltinContractPlugins 将全部纯契约内置插件经 InMemoryTransport 注册进插件微内核。
+// 首次激活 plume.session-status-cards 时读取旧 Prefs 配置作为一次性种子迁入插件 KV。
+func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
+	if rt == nil {
+		return nil
+	}
+	var errs []error
+	var legacySeed *opsessioncards.Settings
+	if a != nil {
+		var saved opsessioncards.Settings
+		if err := a.Prefs.LoadPluginSettings(opsessioncards.PluginID, &saved); err == nil &&
+			(saved.ShowTimer != nil || saved.ClearDoneOnView != nil) {
+			legacySeed = &saved
+		}
+	}
+	cardsManifest, cardsRun := opsessioncards.ContractSpec(
+		pluginapi.Identity{ID: opsessioncards.PluginID, Version: "1.0.0"},
+		legacySeed,
+	)
+	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest:  cardsManifest,
+		RunStream: cardsRun,
+	}); err != nil {
+		errs = append(errs, err)
+	}
+	usageManifest, usageRun, usageFiles := opsusage.ContractSpec(
+		pluginapi.Identity{ID: opsusage.PluginID, Version: "1.0.0"},
+	)
+	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest:  usageManifest,
+		RunStream: usageRun,
+		UIFiles:   usageFiles,
+	}); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// Init 初始化应用内置插件注册表、注册纯契约内置插件并激活全部已启用的内置插件。
 func Init(a *state.App, rt *pluginruntime.Runtime, h *Host) error {
-	return InitWithPlugins(a, rt, h, defaultBuiltinPlugins(a, h)...)
+	regErr := RegisterBuiltinContractPlugins(a, rt)
+	initErr := InitWithPlugins(a, rt, h, defaultBuiltinPlugins(a, h)...)
+	return errors.Join(regErr, initErr)
 }
 
 // InitWithPlugins 使用显式内置插件列表完成完整装配（供生产启动与自动化测试共用）。

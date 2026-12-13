@@ -27,17 +27,17 @@ func (a *view) gitStatusForCWD(cwd string) *gitutil.Status {
 	if cwd == "" {
 		return nil
 	}
-	if a.Workspace.WorkspaceCache != nil {
-		if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
+	if a.workspace.WorkspaceCache != nil {
+		if e := a.workspace.WorkspaceCache[cwd]; e != nil && e.HasGit {
 			st := e.GitStatus
 			return &st
 		}
 	}
-	if a.Workspace.GitStatusPath == cwd && a.Workspace.GitStatus != nil {
-		return a.Workspace.GitStatus
+	if a.workspace.GitStatusPath == cwd && a.workspace.GitStatus != nil {
+		return a.workspace.GitStatus
 	}
-	if a.Workspace.GitStatusCache != nil {
-		if cached, ok := a.Workspace.GitStatusCache[cwd]; ok {
+	if a.workspace.GitStatusCache != nil {
+		if cached, ok := a.workspace.GitStatusCache[cwd]; ok {
 			st := cached
 			return &st
 		}
@@ -50,13 +50,13 @@ func (a *view) branchesForCWD(cwd string) (gitutil.BranchList, bool) {
 	if cwd == "" {
 		return gitutil.BranchList{}, false
 	}
-	if a.Workspace.WorkspaceCache != nil {
-		if e := a.Workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
+	if a.workspace.WorkspaceCache != nil {
+		if e := a.workspace.WorkspaceCache[cwd]; e != nil && e.HasBranch {
 			return e.Branches, true
 		}
 	}
-	if a.Workspace.BranchCache != nil {
-		if list, ok := a.Workspace.BranchCache[cwd]; ok {
+	if a.workspace.BranchCache != nil {
+		if list, ok := a.workspace.BranchCache[cwd]; ok {
 			return list, true
 		}
 	}
@@ -69,24 +69,24 @@ func (a *view) ensureWorkspaceGitStatusFor(cwd string) {
 	if cwd == "" {
 		return
 	}
-	if cwd == a.CurrentSessionCWD() {
-		if a.Workspace.GitStatusPath != cwd && !a.Workspace.GitStatusBusy {
+	if cwd == a.currentSessionCWD() {
+		if a.workspace.GitStatusPath != cwd && !a.workspace.GitStatusBusy {
 			a.refreshGitStatusFor(cwd, false)
 		}
 		return
 	}
-	e := a.WorkspaceCacheEntryFor(cwd)
+	e := a.workspaceCacheEntryFor(cwd)
 	if e == nil || e.HasGit || e.GitStatusLoading {
 		return
 	}
-	if a.Workspace.GitStatusCache != nil {
-		if cached, ok := a.Workspace.GitStatusCache[cwd]; ok {
+	if a.workspace.GitStatusCache != nil {
+		if cached, ok := a.workspace.GitStatusCache[cwd]; ok {
 			e.GitStatus = cached
 			e.HasGit = true
 			return
 		}
 	}
-	rt := a.RT
+	rt := a.rt
 	if !rt.HasDispatch() {
 		return
 	}
@@ -94,7 +94,7 @@ func (a *view) ensureWorkspaceGitStatusFor(cwd string) {
 	go func() {
 		st, err := gitutil.Inspect(context.Background(), cwd)
 		rt.Dispatch(func() {
-			if entry := a.WorkspaceCacheEntryFor(cwd); entry != nil {
+			if entry := a.workspaceCacheEntryFor(cwd); entry != nil {
 				entry.GitStatusLoading = false
 				if err == nil || st.ErrReason != "" {
 					entry.GitStatus = st
@@ -105,16 +105,16 @@ func (a *view) ensureWorkspaceGitStatusFor(cwd string) {
 				return
 			}
 			if err == nil {
-				if a.Workspace.GitStatusCache == nil {
-					a.Workspace.GitStatusCache = map[string]gitutil.Status{}
+				if a.workspace.GitStatusCache == nil {
+					a.workspace.GitStatusCache = map[string]gitutil.Status{}
 				}
-				a.Workspace.GitStatusCache[cwd] = st
+				a.workspace.GitStatusCache[cwd] = st
 			}
-			if a.Workspace.GitStatusPath == cwd {
+			if a.workspace.GitStatusPath == cwd {
 				cp := st
-				a.Workspace.GitStatus = &cp
+				a.workspace.GitStatus = &cp
 			}
-			a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		})
 	}()
 }
@@ -125,19 +125,19 @@ func (a *view) ensureWorkspaceConfigFor(cwd string) {
 	if cwd == "" {
 		return
 	}
-	if cwd == a.CurrentSessionCWD() {
-		if a.Workspace.ProjectCfgCWD != cwd {
+	if cwd == a.currentSessionCWD() {
+		if a.workspace.ProjectCfgCWD != cwd {
 			a.refreshProjectConfigFor(cwd)
 		}
 		return
 	}
-	snap := a.GlobalProjectSnapshot()
+	snap := a.globalProjectSnapshot()
 	snapSig := snap.Signature()
-	e := a.WorkspaceCacheEntryFor(cwd)
+	e := a.workspaceCacheEntryFor(cwd)
 	if e != nil && ((e.HasCfg && e.CfgSnapSig == snapSig) || e.CfgLoading) {
 		return
 	}
-	rt := a.RT
+	rt := a.rt
 	if !rt.HasDispatch() {
 		cfg := project.LoadProjectConfigWithGlobal(cwd, snap)
 		if e != nil {
@@ -153,48 +153,48 @@ func (a *view) ensureWorkspaceConfigFor(cwd string) {
 	go func() {
 		cfg := project.LoadProjectConfigWithGlobal(cwd, snap)
 		rt.Dispatch(func() {
-			if entry := a.WorkspaceCacheEntryFor(cwd); entry != nil {
+			if entry := a.workspaceCacheEntryFor(cwd); entry != nil {
 				entry.CfgLoading = false
 				entry.ProjectCfg = cfg
 				entry.HasCfg = true
 				entry.CfgSnapSig = snapSig
 			}
-			if a.Workspace.ProjectCfgCWD == cwd {
-				a.Workspace.ProjectCfg = cfg
-				a.Workspace.ProjectCfgLoaded = true
+			if a.workspace.ProjectCfgCWD == cwd {
+				a.workspace.ProjectCfg = cfg
+				a.workspace.ProjectCfgLoaded = true
 			}
-			a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		})
 	}()
 }
 
 func (a *view) loadBranchesFor(cwd string) {
-	if cwd == "" || a.RT == nil || !a.RT.HasDispatch() {
+	if cwd == "" || a.rt == nil || !a.rt.HasDispatch() {
 		return
 	}
-	a.Workspace.BranchLoadingCWD = cwd
-	a.Workspace.BranchLoadGen++
-	gen := a.Workspace.BranchLoadGen
-	update := a.RT.Dispatch
+	a.workspace.BranchLoadingCWD = cwd
+	a.workspace.BranchLoadGen++
+	gen := a.workspace.BranchLoadGen
+	update := a.rt.Dispatch
 	go func() {
 		list, err := gitutil.ListBranches(context.Background(), cwd)
 		update(func() {
-			if a.Workspace.BranchLoadGen != gen {
+			if a.workspace.BranchLoadGen != gen {
 				return
 			}
-			a.Workspace.BranchLoadingCWD = ""
+			a.workspace.BranchLoadingCWD = ""
 			if err != nil {
 				return
 			}
-			if a.Workspace.BranchCache == nil {
-				a.Workspace.BranchCache = map[string]gitutil.BranchList{}
+			if a.workspace.BranchCache == nil {
+				a.workspace.BranchCache = map[string]gitutil.BranchList{}
 			}
-			a.Workspace.BranchCache[cwd] = list
-			if e := a.WorkspaceCacheEntryFor(cwd); e != nil {
+			a.workspace.BranchCache[cwd] = list
+			if e := a.workspaceCacheEntryFor(cwd); e != nil {
 				e.Branches, e.HasBranch = list, true
 			}
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
-			if len(a.Panels.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
+			a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+			if len(a.panels.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		})
@@ -205,12 +205,12 @@ func (a *view) switchGitBranch(cwd, target string)          { a.runBranchSwitch(
 func (a *view) createAndSwitchGitBranch(cwd, target string) { a.runBranchSwitch(cwd, target, true) }
 
 func (a *view) runBranchSwitch(cwd, target string, create bool) {
-	if cwd == "" || target == "" || a.Workspace.BranchSwitching || a.RT == nil || !a.RT.HasDispatch() {
+	if cwd == "" || target == "" || a.workspace.BranchSwitching || a.rt == nil || !a.rt.HasDispatch() {
 		return
 	}
-	a.Workspace.BranchSwitching = true
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-	update := a.RT.Dispatch
+	a.workspace.BranchSwitching = true
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	update := a.rt.Dispatch
 	go func() {
 		var err error
 		if create {
@@ -219,10 +219,10 @@ func (a *view) runBranchSwitch(cwd, target string, create bool) {
 			err = gitutil.SwitchBranch(context.Background(), cwd, target)
 		}
 		update(func() {
-			a.Workspace.BranchSwitching = false
+			a.workspace.BranchSwitching = false
 			if err != nil {
-				a.PushToast(ui.Toast{Title: locales.GitSwitchBranchFailedToast(err.Error()), Type: "error"})
-				a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+				a.pushToast(ui.Toast{Title: locales.GitSwitchBranchFailedToast(err.Error()), Type: "error"})
+				a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 				return
 			}
 			if a.host.OnWorkspaceMutated != nil {
@@ -233,8 +233,8 @@ func (a *view) runBranchSwitch(cwd, target string, create bool) {
 			if a.host.SyncOpenPanelsWorkspace != nil {
 				a.host.SyncOpenPanelsWorkspace(true)
 			}
-			a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-			if len(a.Panels.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
+			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+			if len(a.panels.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		})
@@ -245,26 +245,26 @@ func (a *view) runBranchSwitch(cwd, target string, create bool) {
 func (a *view) emitProjectConfigNoticeIfChanged(cwd string, cfg project.ProjectConfig) {
 	sig := cfg.Error + "\x00" + strings.Join(cfg.Refused, ",") + "\x00" + strings.Join(cfg.Loosened, ",")
 	if sig == "\x00\x00" {
-		if a.AgentRuntime.ProjectNoticeSigs != nil {
-			delete(a.AgentRuntime.ProjectNoticeSigs, cwd)
+		if a.agentRuntime.ProjectNoticeSigs != nil {
+			delete(a.agentRuntime.ProjectNoticeSigs, cwd)
 		}
 		return
 	}
-	if a.AgentRuntime.ProjectNoticeSigs == nil {
-		a.AgentRuntime.ProjectNoticeSigs = map[string]string{}
+	if a.agentRuntime.ProjectNoticeSigs == nil {
+		a.agentRuntime.ProjectNoticeSigs = map[string]string{}
 	}
-	if a.AgentRuntime.ProjectNoticeSigs[cwd] == sig {
+	if a.agentRuntime.ProjectNoticeSigs[cwd] == sig {
 		return
 	}
-	a.AgentRuntime.ProjectNoticeSigs[cwd] = sig
+	a.agentRuntime.ProjectNoticeSigs[cwd] = sig
 	if cfg.Error != "" {
-		a.PushToast(ui.Toast{Title: cfg.Error, Type: "warning"})
+		a.pushToast(ui.Toast{Title: cfg.Error, Type: "warning"})
 	}
 	if len(cfg.Refused) > 0 {
-		a.PushToast(ui.Toast{Title: locales.ProjectCfgRefusedNotice(strings.Join(cfg.Refused, ", ")), Type: "warning"})
+		a.pushToast(ui.Toast{Title: locales.ProjectCfgRefusedNotice(strings.Join(cfg.Refused, ", ")), Type: "warning"})
 	}
 	if len(cfg.Loosened) > 0 {
-		a.PushToast(ui.Toast{Title: locales.ProjectCfgLoosenedNotice(strings.Join(cfg.Loosened, ", ")), Type: "warning"})
+		a.pushToast(ui.Toast{Title: locales.ProjectCfgLoosenedNotice(strings.Join(cfg.Loosened, ", ")), Type: "warning"})
 	}
 }
 
@@ -274,17 +274,17 @@ func (a *view) effectiveProjectConfigFor(cwd string) project.ProjectConfig {
 	if cwd == "" {
 		return project.ProjectConfig{}
 	}
-	snap := a.GlobalProjectSnapshot()
+	snap := a.globalProjectSnapshot()
 	snapSig := snap.Signature()
-	if e := a.WorkspaceCacheEntryFor(cwd); e != nil && e.HasCfg && e.CfgSnapSig == snapSig {
+	if e := a.workspaceCacheEntryFor(cwd); e != nil && e.HasCfg && e.CfgSnapSig == snapSig {
 		return e.ProjectCfg
 	}
 	cfg := project.LoadProjectConfigWithGlobal(cwd, snap)
-	if e := a.WorkspaceCacheEntryFor(cwd); e != nil {
+	if e := a.workspaceCacheEntryFor(cwd); e != nil {
 		e.ProjectCfg, e.HasCfg, e.CfgSnapSig = cfg, true, snapSig
 	}
-	if a.Workspace.ProjectCfgCWD == cwd {
-		a.Workspace.ProjectCfg, a.Workspace.ProjectCfgLoaded = cfg, true
+	if a.workspace.ProjectCfgCWD == cwd {
+		a.workspace.ProjectCfg, a.workspace.ProjectCfgLoaded = cfg, true
 	}
 	return cfg
 }

@@ -511,7 +511,7 @@ def optimize_repo_assets(repo_root: Path, check_only: bool = False) -> int:
         tasks.append((kind, str(path), oxipng_bin))
 
     if tasks:
-        workers = min(len(tasks), max(1, min(8, os.cpu_count() or 4)))
+        workers = min(len(tasks), max(1, min(4, os.cpu_count() or 2)))
         results = _run_parallel_tasks(tasks, workers)
         for path_str, before_sz, after_sz, new_bytes in results:
             p = Path(path_str)

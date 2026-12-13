@@ -2,6 +2,10 @@
 # build_desktop.sh 统一组装本地桌面包的 CLI、rg 与 JS/TS 服务，再执行 macOS 最终瘦身签名。
 set -euo pipefail
 export GOWORK=off
+if [ -z "${CI:-}" ]; then
+  export GOMAXPROCS="${GOMAXPROCS:-4}"
+fi
+BUILD_P="${PLUME_TEST_P:-3}"
 TARGET_OS="$(go env GOOS)"
 TARGET_ARCH="$(go env GOARCH)"
 TARGET="${TARGET_OS}/${TARGET_ARCH}"
@@ -18,7 +22,7 @@ cleanup() { rm -rf "$STAGE" "$RES"; }
 trap cleanup EXIT
 CLI="$STAGE/plume-plugin"
 if [ "$TARGET_OS" = windows ]; then CLI="$CLI.exe"; fi
-CGO_ENABLED=0 go build -ldflags="-s -w" -o "$CLI" ./internal/plugin/cli/plume-plugin
+CGO_ENABLED=0 go build -p "$BUILD_P" -ldflags="-s -w" -o "$CLI" ./internal/plugin/cli/plume-plugin
 python3 scripts/build/bundle_tools.py stage --platform "$TARGET" --out "$STAGE/tools-stage" --cli "$CLI"
 if [ "$TARGET_OS" != darwin ]; then
   mkdir -p "$RES"

@@ -50,7 +50,7 @@ func TestFilesOpsAllowLineageScratchDirsAndBlockUnrelatedScratch(t *testing.T) {
 		},
 	}
 	st := &state.FilesPanelState{RootPath: projDir}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 
 	// 1. 同脉父会话 scratch 目录内允许改名、复制副本，且自身临时目录根受保护不可直接改名。
 	st.RenamingPath = parentFile
@@ -125,7 +125,7 @@ func TestOpenDirInTerminalTabReusesExistingTabAndFormatsCDByShell(t *testing.T) 
 		},
 	}
 	startedNew := false
-	v := &view{App: a, host: &Host{StartTerminal: func(*state.PanelTab) { startedNew = true }}}
+	v := newView(a, &Host{StartTerminal: func(*state.PanelTab) { startedNew = true }})
 	v.openDirInTerminalTab(targetDir)
 
 	if startedNew || len(a.Panels.PanelTabs) != 2 {

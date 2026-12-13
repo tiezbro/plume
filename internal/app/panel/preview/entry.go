@@ -16,8 +16,10 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/filechanges"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/layout"
@@ -78,23 +80,79 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt                   *state.Runtime
+	signals              *kit.UISignals
+	prefs                *state.Preferences
+	panels               *state.PanelHostState
+	agentRuntime         *state.AgentRuntimeState
+	hostBridge           *state.HostBridgeState
+	sidebarResizer       *kit.EdgeResizerState
+	host                 *Host
+	currentID            func() string
+	currentWindow        func() *state.WindowScope
+	closePanelAddMenu    func()
+	dropActiveStartTab   func()
+	ensureSessionPanel   func(string) *state.SessionPanelState
+	findPanelTabByKind   func(state.PanelTabKind) *state.PanelTab
+	findSession          func(string) (session.Summary, bool)
+	insertPanelTab       func(*state.PanelTab)
+	openLocalPath        func(string)
+	projectForSession    func(string) *project.Project
+	pushToast            func(ui.Toast)
+	reduceMotion         func() bool
+	resolvedCodeFont     func() string
+	savePreferences      func()
+	sessionCWD           func(string) string
+	resolveWebViewTarget func(tab *state.PanelTab, fallback func(mygo.WebViewOptions) (*mygo.WebView, error)) (bool, string, string, func(mygo.WebViewOptions) *mygo.WebView)
+}
+
+func newView(a *state.App, h *Host) *view {
+	if a == nil {
+		return &view{host: h.orEmpty()}
+	}
+	return &view{
+		rt:                 a.RT,
+		signals:            &a.Signals,
+		prefs:              &a.Prefs,
+		panels:             &a.Panels,
+		agentRuntime:       &a.AgentRuntime,
+		hostBridge:         &a.Host,
+		sidebarResizer:     &a.SidebarResizer,
+		host:               h.orEmpty(),
+		currentID:          func() string { return a.CurrentID },
+		currentWindow:      a.CurrentWindow,
+		closePanelAddMenu:  a.ClosePanelAddMenu,
+		dropActiveStartTab: a.DropActiveStartTab,
+		ensureSessionPanel: a.EnsureSessionPanel,
+		findPanelTabByKind: a.FindPanelTabByKind,
+		findSession:        a.FindSession,
+		insertPanelTab:     a.InsertPanelTab,
+		openLocalPath:      a.OpenLocalPath,
+		projectForSession:  a.ProjectForSession,
+		pushToast:          a.PushToast,
+		reduceMotion:       a.ReduceMotion,
+		resolvedCodeFont:   a.ResolvedCodeFont,
+		savePreferences:    a.SavePreferences,
+		sessionCWD:         a.SessionCWD,
+		resolveWebViewTarget: func(tab *state.PanelTab, fallback func(mygo.WebViewOptions) (*mygo.WebView, error)) (bool, string, string, func(mygo.WebViewOptions) *mygo.WebView) {
+			return state.ResolvePanelWebViewTarget(a, tab, fallback)
+		},
+	}
 }
 
 // BuildPreviewPane 渲染文件预览标签页。
 func BuildPreviewPane(a *state.App, h *Host, tab *state.PanelTab) {
-	(&view{App: a, host: h.orEmpty()}).buildPreviewPane(tab)
+	newView(a, h).buildPreviewPane(tab)
 }
 
 // BuildReviewPane 渲染隐藏交付审核标签页。
 func BuildReviewPane(a *state.App, h *Host, tab *state.PanelTab) {
-	(&view{App: a, host: h.orEmpty()}).buildReviewPane(tab)
+	newView(a, h).buildReviewPane(tab)
 }
 
 // OpenReviewPanel 打开或复用隐藏的交付审核标签页。
 func OpenReviewPanel(a *state.App, h *Host, sessionID, cwd, turnKey, title, singleFile string, sum filechanges.Summary) {
-	(&view{App: a, host: h.orEmpty()}).openReviewPanel(sessionID, cwd, turnKey, title, singleFile, sum)
+	newView(a, h).openReviewPanel(sessionID, cwd, turnKey, title, singleFile, sum)
 }
 
 // PrepareRestoredReviewPanel 从当前会话交付缓存或持久化消息快照回填重启恢复的审核变更面板摘要与默认展开项。
@@ -157,22 +215,22 @@ func PrepareRestoredReviewPanel(a *state.App, sessionID string, st *statewf.Revi
 
 // FocusPreviewPanel 聚焦最近打开的文件预览标签页（无预览标签时打开文件树面板）。
 func FocusPreviewPanel(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).focusPreviewPanel()
+	newView(a, h).focusPreviewPanel()
 }
 
 // LoadFilePreview 触发指定预览状态的异步文件加载。
 func LoadFilePreview(a *state.App, h *Host, st *state.PreviewPanelState) {
-	(&view{App: a, host: h.orEmpty()}).loadFilePreview(st)
+	newView(a, h).loadFilePreview(st)
 }
 
 // OpenFilePreview 打开或复用指定路径的文件预览标签页。
 func OpenFilePreview(a *state.App, h *Host, filePath string) {
-	(&view{App: a, host: h.orEmpty()}).openFilePreview(filePath)
+	newView(a, h).openFilePreview(filePath)
 }
 
 // OpenFilePreviewAtLine 打开或复用文件预览标签页并定位到指定行号。
 func OpenFilePreviewAtLine(a *state.App, h *Host, filePath string, line int) {
-	(&view{App: a, host: h.orEmpty()}).openFilePreviewAtLine(filePath, line)
+	newView(a, h).openFilePreviewAtLine(filePath, line)
 }
 
 // OpenMemoryDocumentPreview 打开或复用来自 MCP 的内存只读文档预览标签页（严禁落盘原路径或允许写入）。
@@ -180,40 +238,40 @@ func OpenMemoryDocumentPreview(a *state.App, h *Host, sessionID, docID, name str
 	if a == nil {
 		return errors.New("preview: nil app")
 	}
-	return (&view{App: a, host: h.orEmpty()}).openMemoryDocumentPreview(sessionID, docID, name, data)
+	return newView(a, h).openMemoryDocumentPreview(sessionID, docID, name, data)
 }
 
 // PreviewRelPath 计算文件相对于当前工作区的可读相对路径。
 func PreviewRelPath(a *state.App, clean string) string {
-	return (&view{App: a}).previewRelPath(clean)
+	return newView(a, nil).previewRelPath(clean)
 }
 
 // RefreshPreviewIfChanged 检测磁盘改动并在变化时无闪烁热刷新预览内容。
 func RefreshPreviewIfChanged(a *state.App, h *Host, st *state.PreviewPanelState) {
-	(&view{App: a, host: h.orEmpty()}).refreshPreviewIfChanged(st)
+	newView(a, h).refreshPreviewIfChanged(st)
 }
 
 func (a *view) hasPluginDocumentViewer(st *state.PreviewPanelState) bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || st == nil || strings.TrimSpace(st.Path) == "" {
+	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || st == nil || strings.TrimSpace(st.Path) == "" {
 		return false
 	}
-	return a.RT.Ext.Plugins.FindDocumentViewerContributor(stateplugins.DocumentViewerReq{FilePath: st.Path}) != nil
+	return a.rt.Ext.Plugins.FindDocumentViewerContributor(stateplugins.DocumentViewerReq{FilePath: st.Path}) != nil
 }
 
 func (a *view) cleanupPluginDocumentViewer(tab *state.PanelTab, st *state.PreviewPanelState) {
 	if st != nil {
 		st.PluginDocViewerMounted = false
 	}
-	if a != nil && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && tab != nil {
-		a.RT.Ext.Plugins.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
+	if a != nil && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && tab != nil {
+		a.rt.Ext.Plugins.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
 	}
 }
 
 func (a *view) tryBuildPluginDocumentViewer(tab *state.PanelTab, st *state.PreviewPanelState) bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || tab == nil || st == nil || st.ShowSource || strings.TrimSpace(st.Path) == "" {
+	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || tab == nil || st == nil || st.ShowSource || strings.TrimSpace(st.Path) == "" {
 		return false
 	}
-	popout, windowID, sid, newWV := state.ResolvePanelWebViewTarget(a.App, tab, st.NewWebView)
+	popout, windowID, sid, newWV := a.resolveWebViewTarget(tab, st.NewWebView)
 	req := stateplugins.DocumentViewerReq{
 		SessionID:     sid,
 		ViewerID:      fmt.Sprintf("tab-%d", tab.Id),
@@ -223,7 +281,7 @@ func (a *view) tryBuildPluginDocumentViewer(tab *state.PanelTab, st *state.Previ
 		NewWebView:    newWV,
 		BuildFallback: func() {},
 	}
-	dv := a.RT.Ext.Plugins.FindDocumentViewerContributor(req)
+	dv := a.rt.Ext.Plugins.FindDocumentViewerContributor(req)
 	if dv == nil {
 		return false
 	}
@@ -265,17 +323,17 @@ func previewRelToRoot(root, cleanPath, canonPath string) (string, bool) {
 }
 
 func (a *view) workspaceForTab(tab *state.PanelTab) (cwd string, extra []string, roots []string) {
-	sid := a.CurrentID
+	sid := a.currentID()
 	if tab != nil {
-		for _, pw := range a.Panels.PanelWindows {
+		for _, pw := range a.panels.PanelWindows {
 			if pw != nil && pw.Tab == tab {
 				sid = pw.OwnerSessionID
 				break
 			}
 		}
 	}
-	cwd = a.SessionCWD(sid)
-	if proj := a.ProjectForSession(sid); proj != nil {
+	cwd = a.sessionCWD(sid)
+	if proj := a.projectForSession(sid); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 	if cwd != "" {
@@ -292,7 +350,7 @@ func (a *view) currentWorkspaceRoots() []string {
 
 func (a *view) previewExternalOpenTooltip(m locales.Messages, mode state.PreviewMode) string {
 	if previewShouldUseCodeEditor(mode) {
-		if ed, ok := kit.PreferredEditorCachedFor(a.Prefs.PreferredEditor); ok {
+		if ed, ok := kit.PreferredEditorCachedFor(a.prefs.PreferredEditor); ok {
 			return m.MdContextOpenInEditor(ed.Name)
 		}
 	}
@@ -304,14 +362,14 @@ func (a *view) openPreviewExternally(st *state.PreviewPanelState) {
 		return
 	}
 	if previewShouldUseCodeEditor(st.Mode) {
-		if ed, ok := kit.PreferredEditorFor(a.Prefs.PreferredEditor); ok {
+		if ed, ok := kit.PreferredEditorFor(a.prefs.PreferredEditor); ok {
 			if err := kit.OpenPathInEditor(ed, st.Path, 0); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 			return
 		}
 	}
-	a.OpenLocalPath(st.Path)
+	a.openLocalPath(st.Path)
 }
 
 func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, useExternalHelper bool, st *state.PreviewPanelState) {
@@ -326,7 +384,7 @@ func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, 
 					a.openPreviewExternally(st)
 					return
 				}
-				a.OpenLocalPath(filePath)
+				a.openLocalPath(filePath)
 			},
 		})
 		action.Button(action.ButtonSpec{

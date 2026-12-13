@@ -46,7 +46,7 @@ func (a *App) IsSplitVisibleNow() bool {
 	if !a.IsSplitStageActive() {
 		return false
 	}
-	winW := a.Overlays.LastWinW
+	winW := a.MainWindow().LastWinW
 	if winW <= 0 {
 		winW = pane.SplitCompactMaxWidth
 	}
@@ -117,6 +117,7 @@ func (a *App) SyncSplitPanesFromController(focusedID string) {
 			} else {
 				mgr.ClosePane(pane.SecondaryID)
 			}
+			a.MainWindow().DisposePane(pane.SecondaryID)
 		}
 		if mgr.Primary != nil {
 			mgr.Primary.SessionID = focusedID
@@ -200,6 +201,7 @@ func (a *App) CollapseSplitToActiveSinglePane() {
 			} else {
 				mgr.ClosePane(pane.SecondaryID)
 			}
+			a.MainWindow().DisposePane(pane.SecondaryID)
 		}
 		if mgr.Primary != nil {
 			mgr.Primary.SessionID = a.CurrentID

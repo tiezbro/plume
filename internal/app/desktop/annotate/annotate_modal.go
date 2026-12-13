@@ -187,7 +187,7 @@ func buildOverlay(a *state.App, h *Host) {
 		return
 	}
 	if a != nil {
-		h.app = a
+		h.signals = &a.Signals
 	}
 	r := theme.Reader()
 	sig := h.ensureSignal()

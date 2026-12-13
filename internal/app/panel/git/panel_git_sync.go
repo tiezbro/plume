@@ -258,15 +258,15 @@ func (a *view) syncGitPanelAndWorkspace(st *state.GitPanelState) {
 }
 
 func (a *view) isTrackedGitPanelState(target *state.GitPanelState) bool {
-	if target == a.Workspace.EnvCommitState {
+	if target == a.workspace.EnvCommitState {
 		return true
 	}
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if tab != nil && tab.Git == target {
 			return true
 		}
 	}
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.Tab != nil && pw.Tab.Git == target {
 			return true
 		}
@@ -290,22 +290,22 @@ func (a *view) syncAfterEnvOrPanelGitMutation(cwd string) {
 	if a.host.LoadBranchesFor != nil {
 		a.host.LoadBranchesFor(cwd)
 	}
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if tab != nil && tab.Kind == state.PanelGit && tab.Git != nil && sameGitScope(tab.Git.Cwd, tab.Git.Status.Root, cwd, root) {
 			a.refreshGitPanel(tab.Git)
 		}
 	}
-	for _, pw := range a.Panels.PanelWindows {
+	for _, pw := range a.panels.PanelWindows {
 		if pw != nil && pw.Tab != nil && pw.Tab.Kind == state.PanelGit && pw.Tab.Git != nil &&
 			sameGitScope(pw.Tab.Git.Cwd, pw.Tab.Git.Status.Root, cwd, root) {
 			a.refreshGitPanel(pw.Tab.Git)
 		}
 	}
-	if a.Workspace.EnvCommitState != nil && a.Workspace.EnvCommitState.CommitDialogOpen &&
-		sameGitScope(a.Workspace.EnvCommitState.Cwd, a.Workspace.EnvCommitState.Status.Root, cwd, root) {
-		a.refreshGitPanel(a.Workspace.EnvCommitState)
+	if a.workspace.EnvCommitState != nil && a.workspace.EnvCommitState.CommitDialogOpen &&
+		sameGitScope(a.workspace.EnvCommitState.Cwd, a.workspace.EnvCommitState.Status.Root, cwd, root) {
+		a.refreshGitPanel(a.workspace.EnvCommitState)
 	}
-	a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.NotifyPopoutWindows()
 	}
@@ -334,15 +334,15 @@ func commitLangLabel(lang commitLangChoice, m locales.Messages) string {
 // resolveGitTabOwnerSessionID 优先返回独立弹出窗的 OwnerSessionID 或所属会话面板 ID，避免跨会话串发 Diff 评论。
 func (a *view) resolveGitTabOwnerSessionID(tab *state.PanelTab) (sessionID string, popout bool) {
 	if tab != nil {
-		for _, pw := range a.Panels.PanelWindows {
+		for _, pw := range a.panels.PanelWindows {
 			if pw != nil && pw.Tab == tab {
 				if sid := strings.TrimSpace(pw.OwnerSessionID); sid != "" {
 					return sid, true
 				}
-				return a.CurrentID, true
+				return a.currentID(), true
 			}
 		}
-		for sid, sp := range a.Panels.SessionPanels {
+		for sid, sp := range a.panels.SessionPanels {
 			if sp == nil || strings.TrimSpace(sid) == "" {
 				continue
 			}
@@ -353,7 +353,7 @@ func (a *view) resolveGitTabOwnerSessionID(tab *state.PanelTab) (sessionID strin
 			}
 		}
 	}
-	return a.CurrentID, false
+	return a.currentID(), false
 }
 
 func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {
@@ -376,7 +376,7 @@ func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {
 			}
 		}
 	}
-	if active, ok := a.ActiveModel(); ok && active.EngineMeta().IsExternalEngine() {
+	if active, ok := a.activeModel(); ok && active.EngineMeta().IsExternalEngine() {
 		if active.EngineMeta().SupportsOneshotText() && a.host.RunOneshotText != nil {
 			return commitGenPlan{tier: commitGenTierOneshot, modelCfg: active, pricing: pricingOf(active)}
 		}

@@ -21,11 +21,11 @@ import (
 )
 
 func (a *view) buildMagpieConnectionCard(m locales.Messages) {
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	provID := setproviders.MagpieVirtualProviderID
 	r := theme.Reader()
 	initialAPI := llm.APIAnthropicMessages
-	if cur := setproviders.FindDisplayProvider(a.App, provID); cur != nil {
+	if cur := a.findDisplayProvider(provID); cur != nil {
 		initialAPI = cur.API
 	}
 	urlSig := ui.NewSignal(st.DraftBaseURL)
@@ -34,12 +34,12 @@ func (a *view) buildMagpieConnectionCard(m locales.Messages) {
 	showKeySig := ui.NewSignal(st.ShowAPIKey)
 
 	firstSync := true
-	ui.Watch(func() uint64 { return a.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
 		}
-		if cur := setproviders.FindDisplayProvider(a.App, provID); cur != nil {
+		if cur := a.findDisplayProvider(provID); cur != nil {
 			if idx := apiFormatIndex(cur.API, 2); apiSig.Peek() != idx {
 				apiSig.Set(idx)
 			}
@@ -54,7 +54,7 @@ func (a *view) buildMagpieConnectionCard(m locales.Messages) {
 	keyEmpty := ui.NewMemo(func() bool { return keySig.Get() == "" })
 	hasDraftKey := ui.NewMemo(func() bool { return strings.TrimSpace(keySig.Get()) != "" })
 	testSnap := ui.NewMemo(func() providerTestSnap {
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainSettings)
 		return a.readProviderTestSnap(provID)
 	})
 
@@ -73,11 +73,11 @@ func (a *view) buildMagpieConnectionCard(m locales.Messages) {
 					st.DraftBaseURL = v
 					next := strings.TrimSpace(v)
 					if next != "" && llm.IsValidHTTPURL(next) {
-						if next != a.Gateway.BaseURL {
+						if next != a.gateway.BaseURL {
 							a.updateMagpieGateway(func(gw *magpie.Gateway) { gw.BaseURL = next })
 						} else if st.SaveError != "" {
 							st.SaveError = ""
-							a.Signals.Notify(kit.DomainSettings)
+							a.signals.Notify(kit.DomainSettings)
 						}
 					}
 				},
@@ -125,8 +125,8 @@ func (a *view) buildMagpieConnectionCard(m locales.Messages) {
 						buildPasswordTextField(passwordFieldSpec{
 							boxKey: "magpie-key-box", inputKey: "magpie-key-input", label: "API Key",
 							placeholder: func() string {
-								_ = a.Signals.Watch(kit.DomainSettings)
-								if strings.TrimSpace(a.Gateway.APIKey) == "" {
+								_ = a.signals.Watch(kit.DomainSettings)
+								if strings.TrimSpace(a.gateway.APIKey) == "" {
 									return "sk-…"
 								}
 								return m.ProviderKeySavedPlaceholder()
@@ -181,7 +181,7 @@ func (a *view) buildMagpieConnectionCard(m locales.Messages) {
 						})
 					})
 					ui.DynamicOn(testSnap.Get, func(ts providerTestSnap) {
-						setproviders.BuildProviderTestButton(a.App, a.host.Providers, provID, ts.testing, ts.hasRes, ts.result(), m, func() {
+						a.buildProviderTestButton(provID, ts.testing, ts.hasRes, ts.result(), m, func() {
 							if strings.TrimSpace(keySig.Peek()) != "" {
 								commitKey()
 							}
@@ -193,52 +193,52 @@ func (a *view) buildMagpieConnectionCard(m locales.Messages) {
 						Icon:    icons.Trash2,
 						Tone:    action.ToneDangerOutline,
 						Size:    action.SizeLG,
-						OnClick: func() { setproviders.DisconnectMagpie(a.App, a.host.Providers) },
+						OnClick: func() { a.disconnectMagpie() },
 					})
 				})
 			})
 		})
 
 		ui.DynamicOn(testSnap.Get, func(ts providerTestSnap) {
-			setproviders.BuildProviderTestFeedback(a.App, provID, ts.testing, ts.hasRes, ts.result(), m)
+			a.buildProviderTestFeedback(provID, ts.testing, ts.hasRes, ts.result(), m)
 		})
 	})
 }
 
 func (a *view) applyMagpieGatewayUpdate(next magpie.Gateway) {
 	next.Connected = true
-	a.Gateway = next
-	a.GatewayError = ""
-	a.Settings.SettingsModels.SaveError = ""
-	setproviders.RebuildModels(a.App, a.providersHost())
-	a.Signals.Notify(kit.DomainSettings)
+	*a.gateway = next
+	*a.gatewayError = ""
+	a.settings.SettingsModels.SaveError = ""
+	a.rebuildModels()
+	a.signals.Notify(kit.DomainSettings)
 }
 
 func (a *view) updateMagpieGateway(mutate func(*magpie.Gateway)) {
-	if !a.Gateway.Connected {
+	if !a.gateway.Connected {
 		return
 	}
-	prev := a.Gateway
+	prev := *a.gateway
 	next := prev
-	next.Models = append([]magpie.Model(nil), a.Gateway.Models...)
+	next.Models = append([]magpie.Model(nil), a.gateway.Models...)
 	if mutate != nil {
 		mutate(&next)
 	}
-	if a.DataDir != "" {
-		if err := magpie.Write(a.DataDir, next); err != nil {
-			a.Settings.SettingsModels.SaveError = err.Error()
-			a.Signals.Notify(kit.DomainSettings)
+	if a.dataDir != "" {
+		if err := magpie.Write(a.dataDir, next); err != nil {
+			a.settings.SettingsModels.SaveError = err.Error()
+			a.signals.Notify(kit.DomainSettings)
 			return
 		}
 	}
 	if next.BaseURL != prev.BaseURL || next.API != prev.API || next.APIKey != prev.APIKey {
-		setproviders.ClearProviderTestResult(a.App, a.providersHost(), setproviders.MagpieVirtualProviderID)
+		a.clearProviderTestResult(setproviders.MagpieVirtualProviderID)
 	}
 	a.applyMagpieGatewayUpdate(next)
 }
 
 func (a *view) saveMagpieModel(next llm.ProviderModel, origModelID string) string {
-	if !a.Gateway.Connected {
+	if !a.gateway.Connected {
 		return locales.ProviderNotFound()
 	}
 	id := strings.TrimSpace(next.ModelID)
@@ -250,17 +250,17 @@ func (a *view) saveMagpieModel(next llm.ProviderModel, origModelID string) strin
 		name = id
 	}
 	orig := strings.TrimSpace(origModelID)
-	for _, m := range a.Gateway.Models {
+	for _, m := range a.gateway.Models {
 		if m.ID == id && m.ID != orig {
 			return fmt.Sprintf("模型 %q 已存在。", id)
 		}
 	}
 
-	nextGW := a.Gateway
-	models := make([]magpie.Model, 0, len(a.Gateway.Models)+1)
+	nextGW := *a.gateway
+	models := make([]magpie.Model, 0, len(a.gateway.Models)+1)
 	replaced := false
 	entry := magpie.Model{ID: id, Name: name, Context: next.ContextWindow}
-	for _, m := range a.Gateway.Models {
+	for _, m := range a.gateway.Models {
 		if orig != "" && m.ID == orig {
 			models = append(models, entry)
 			replaced = true
@@ -275,8 +275,8 @@ func (a *view) saveMagpieModel(next llm.ProviderModel, origModelID string) strin
 	if orig != "" && orig != id && nextGW.DefaultModel == orig {
 		nextGW.DefaultModel = id
 	}
-	if a.DataDir != "" {
-		if err := magpie.Write(a.DataDir, nextGW); err != nil {
+	if a.dataDir != "" {
+		if err := magpie.Write(a.dataDir, nextGW); err != nil {
 			return err.Error()
 		}
 	}
@@ -284,14 +284,14 @@ func (a *view) saveMagpieModel(next llm.ProviderModel, origModelID string) strin
 		oldFull := setproviders.MagpieVirtualProviderID + "/" + orig
 		newFull := setproviders.MagpieVirtualProviderID + "/" + id
 		changedPref := false
-		if a.Prefs.Model == oldFull {
-			a.Prefs.Model, changedPref = newFull, true
+		if a.prefs.Model == oldFull {
+			a.prefs.Model, changedPref = newFull, true
 		}
-		if a.Prefs.ImageModel == oldFull {
-			a.Prefs.ImageModel, changedPref = newFull, true
+		if a.prefs.ImageModel == oldFull {
+			a.prefs.ImageModel, changedPref = newFull, true
 		}
 		if changedPref {
-			a.SavePreferences()
+			a.savePreferences()
 		}
 	}
 	a.applyMagpieGatewayUpdate(nextGW)
@@ -299,16 +299,16 @@ func (a *view) saveMagpieModel(next llm.ProviderModel, origModelID string) strin
 }
 
 func (a *view) deleteMagpieModels(modelIDs []string) {
-	if !a.Gateway.Connected || len(modelIDs) == 0 {
+	if !a.gateway.Connected || len(modelIDs) == 0 {
 		return
 	}
 	drop := make(map[string]bool, len(modelIDs))
 	for _, id := range modelIDs {
 		drop[id] = true
 	}
-	nextGW := a.Gateway
-	kept := make([]magpie.Model, 0, len(a.Gateway.Models))
-	for _, m := range a.Gateway.Models {
+	nextGW := *a.gateway
+	kept := make([]magpie.Model, 0, len(a.gateway.Models))
+	for _, m := range a.gateway.Models {
 		if !drop[m.ID] {
 			kept = append(kept, m)
 		}
@@ -317,10 +317,10 @@ func (a *view) deleteMagpieModels(modelIDs []string) {
 	if drop[nextGW.DefaultModel] {
 		nextGW.DefaultModel = ""
 	}
-	if a.DataDir != "" {
-		if err := magpie.Write(a.DataDir, nextGW); err != nil {
-			a.Settings.SettingsModels.SaveError = err.Error()
-			a.Signals.Notify(kit.DomainSettings)
+	if a.dataDir != "" {
+		if err := magpie.Write(a.dataDir, nextGW); err != nil {
+			a.settings.SettingsModels.SaveError = err.Error()
+			a.signals.Notify(kit.DomainSettings)
 			return
 		}
 	}

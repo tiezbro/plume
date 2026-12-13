@@ -118,7 +118,7 @@ func TestSessionStewardGateAndTrustedPersistence(t *testing.T) {
 	}
 	decisions := make(chan agent.ApprovalDecision, 1)
 	answerer := ""
-	h.app.Overlays.Approvals = []*state.PendingApproval{{Kind: statewf.RequestKindApproval, Req: agent.ApprovalRequest{ID: "approval-1", SessionID: summary.ID, ToolName: "bash", RecordAnswerer: func(pid string) { answerer = pid }}, RespCh: decisions}}
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{Kind: statewf.RequestKindApproval, Req: agent.ApprovalRequest{ID: "approval-1", SessionID: summary.ID, ToolName: "bash", RecordAnswerer: func(pid string) { answerer = pid }}, RespCh: decisions}}
 	request := capgate.Request{Caller: caller, Capability: pluginapi.CapSessionManage, Action: "respond", SessionID: summary.ID, Payload: json.RawMessage(`{"approvalId":"approval-1","decision":"allow_once"}`)}
 	if _, err := invoke(request); err != nil {
 		t.Fatal(err)

@@ -19,21 +19,21 @@ func (a *view) executeSessionWindowClear(sw *state.SessionPopoutWindow, rest str
 	}
 	a.clearSessionWindowInput(sw, setText)
 	a.host.ApplySessionProjectForClear(sw.SessionID)
-	a.ResetDraftModelSelection()
-	a.host.DisposeSessionView(a.Draft)
-	a.Draft = nil
-	a.SyncKeepAwake()
-	if a.CurrentID == "" {
+	a.resetDraftModelSelection()
+	a.host.DisposeSessionView(*a.draft)
+	*a.draft = nil
+	a.syncKeepAwake()
+	if a.currentID() == "" {
 		a.host.ShowSession("")
 		a.host.OnWorkspaceChanged()
 	} else {
 		a.host.OpenSession("")
 	}
-	if a.RT.HasDispatch() {
-		a.RT.Dispatch(func() {})
+	if a.rt.HasDispatch() {
+		a.rt.Dispatch(func() {})
 	}
-	if a.Host.FocusMainWindow != nil {
-		a.Host.FocusMainWindow()
+	if a.appHost.FocusMainWindow != nil {
+		a.appHost.FocusMainWindow()
 	}
 	return true
 }
@@ -45,11 +45,11 @@ func (a *view) executeSessionWindowManage(sw *state.SessionPopoutWindow, rest st
 	}
 	a.clearSessionWindowInput(sw, setText)
 	a.host.OpenCommandsSettings()
-	if a.RT.HasDispatch() {
-		a.RT.Dispatch(func() {})
+	if a.rt.HasDispatch() {
+		a.rt.Dispatch(func() {})
 	}
-	if a.Host.FocusMainWindow != nil {
-		a.Host.FocusMainWindow()
+	if a.appHost.FocusMainWindow != nil {
+		a.appHost.FocusMainWindow()
 	}
 	return true
 }
@@ -80,18 +80,18 @@ func (a *view) executeSessionWindowPlan(sw *state.SessionPopoutWindow, rest stri
 		a.clearSessionWindowInput(sw, setText)
 		return
 	}
-	a.AgentRuntime.Workflow.EnsureInit()
-	if !a.AgentRuntime.Workflow.PlanModeBySess[sw.SessionID] && a.host.TogglePlanModeFor != nil {
+	a.agentRuntime.Workflow.EnsureInit()
+	if !a.agentRuntime.Workflow.PlanModeBySess[sw.SessionID] && a.host.TogglePlanModeFor != nil {
 		a.host.TogglePlanModeFor(sw.SessionID)
 	}
 	a.submitSessionWindowComposer(sw, task, later, setText)
 }
 
 func (a *view) submitPopoutComposer(sessionID, raw string, later bool, setText func(string)) {
-	if sessionID == "" || a.Panels.SessionWindows == nil {
+	if sessionID == "" || a.panels.SessionWindows == nil {
 		return
 	}
-	if sw := a.Panels.SessionWindows[sessionID]; sw != nil {
+	if sw := a.panels.SessionWindows[sessionID]; sw != nil {
 		a.submitSessionWindowComposer(sw, raw, later, setText)
 	}
 }
@@ -122,7 +122,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 			a.executeSessionWindowPlan(sw, inv.Rest, later, setText)
 			return
 		default:
-			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.ExecuteSlashCommand(sw.SessionID, inv.Name, inv.Rest) {
+			if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.ExecuteSlashCommand(sw.SessionID, inv.Name, inv.Rest) {
 				a.clearSessionWindowInput(sw, setText)
 				return
 			}
@@ -135,7 +135,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 	if sw.Expanding {
 		return
 	}
-	view := a.Views[sw.SessionID]
+	view := a.viewByID(sw.SessionID)
 	if view == nil || view.Disposed || view.Loading || view.Truncating {
 		return
 	}
@@ -146,7 +146,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		}
 		return
 	}
-	if _, ok := a.host.ModelForSession(sw.SessionID); !ok || (a.RT == nil || a.RT.Agent == nil) {
+	if _, ok := a.host.ModelForSession(sw.SessionID); !ok || (a.rt == nil || a.rt.Agent == nil) {
 		return
 	}
 
@@ -178,7 +178,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 		if draft.Input != initialInput || pendingChanged || !slices.Equal(draft.Attachments, atts) || !state.DraftQuotesEqual(draft.Quotes, qs) {
 			return
 		}
-		v := a.Views[sw.SessionID]
+		v := a.viewByID(sw.SessionID)
 		if v != view || v.Disposed || v.Loading || v.Truncating {
 			return
 		}

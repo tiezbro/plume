@@ -176,7 +176,7 @@ func TestUI15ApprovalOverlayFloatsAboveComposerWithoutCompressingTranscript(t *t
 
 	// 弹出命令审批卡「允许运行命令？」。
 	respCh := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID:          "appr-ui15-cmd",
 			SessionID:   sv.Id,
@@ -394,7 +394,7 @@ func TestChatFullCanvasScrollZoneAndPanelAddStartTab(t *testing.T) {
 		t.Fatalf("点击环境开关失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Overlays.EnvCard.DockedActive {
+	if !h.app.MainWindow().EnvCard.DockedActive {
 		t.Fatal("宽屏下环境卡片应进入右侧并排叠层态")
 	}
 

@@ -90,9 +90,9 @@ func (c *Controller) buildDividerHitZone(
 				draggingSig.Set(true)
 			}
 			if c.drag.started {
-				next := c.app.EnsureSplitStage().ApplyDrag(c.drag.startLeftW, c.drag.deltaX, stageW())
+				next := c.ensureSplitStage().ApplyDrag(c.drag.startLeftW, c.drag.deltaX, stageW())
 				c.drag.dirty = true
-				c.app.ChatSplit.Share = next
+				c.chatSplit.Share = next
 				c.bumpUI()
 				hit.Repaint()
 			}
@@ -105,7 +105,7 @@ func (c *Controller) buildDividerHitZone(
 			c.drag.reset()
 			draggingSig.Set(false)
 			if wasDirty {
-				c.setMemoryShare(c.app.EnsureSplitStage().Share())
+				c.setMemoryShare(c.ensureSplitStage().Share())
 			}
 			if !wasStarted {
 				hit.Focus()
@@ -191,9 +191,9 @@ func (c *Controller) buildDividerHitZone(
 }
 
 func (c *Controller) stepMemoryShare(stageW, deltaPx float32) {
-	if c == nil || c.app == nil {
+	if c == nil || !c.ready {
 		return
 	}
-	next := c.app.EnsureSplitStage().StepKeyboard(stageW, deltaPx)
+	next := c.ensureSplitStage().StepKeyboard(stageW, deltaPx)
 	c.setMemoryShare(next)
 }

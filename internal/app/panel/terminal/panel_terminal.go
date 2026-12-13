@@ -39,8 +39,8 @@ func (a *view) focusElementDeferred(ref *ui.Element) {
 		c.Post(focus)
 		return
 	}
-	if a.RT != nil && a.RT.HasDispatch() {
-		a.RT.Dispatch(focus)
+	if a.rt != nil && a.rt.HasDispatch() {
+		a.rt.Dispatch(focus)
 		return
 	}
 	focus()
@@ -49,7 +49,7 @@ func (a *view) focusElementDeferred(ref *ui.Element) {
 func (a *view) restartTerminalTab(tab *state.PanelTab) {
 	a.stopTerminal(tab)
 	a.startTerminal(tab)
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 	if tab.Term != nil {
 		a.focusElementDeferred(&tab.Handle)
 	}
@@ -80,31 +80,31 @@ func (a *view) runCommandInTerminal(raw string) {
 	if cmd == "" {
 		return
 	}
-	a.ClosePanelAddMenu()
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		handled, err := a.RT.Ext.Plugins.RunInTerminal(stateplugins.TerminalRunReq{
-			SessionID: a.CurrentID,
-			CWD:       a.CurrentSessionCWD(),
+	a.closePanelAddMenu()
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		handled, err := a.rt.Ext.Plugins.RunInTerminal(stateplugins.TerminalRunReq{
+			SessionID: a.currentID(),
+			CWD:       a.currentSessionCWD(),
 			Command:   cmd,
 		})
 		if handled {
 			if err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			return
 		}
 	}
-	a.Panels.PanelOpen = true
+	a.panels.PanelOpen = true
 	var tab *state.PanelTab
-	if cur := a.ActivePanelTab(); cur != nil && cur.Kind == state.PanelTerminal && !cur.Exited && cur.Term != nil {
+	if cur := a.activePanelTab(); cur != nil && cur.Kind == state.PanelTerminal && !cur.Exited && cur.Term != nil {
 		tab = cur
 	} else {
-		for _, t := range a.Panels.PanelTabs {
+		for _, t := range a.panels.PanelTabs {
 			if t.Kind == state.PanelTerminal && !t.Exited && t.Term != nil {
 				tab = t
-				a.DropActiveStartTab()
-				a.Panels.ActivePanelTabID = t.Id
+				a.dropActiveStartTab()
+				a.panels.ActivePanelTabID = t.Id
 				break
 			}
 		}
@@ -113,13 +113,13 @@ func (a *view) runCommandInTerminal(raw string) {
 		tab = a.host.NewTerminalTab()
 	}
 	if tab == nil || tab.Term == nil {
-		a.PushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
-		a.Signals.Notify(kit.DomainPanel)
+		a.pushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	tab.Term.Paste(cmd)
 	tab.Term.Send([]byte("\r"))
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 	a.focusElementDeferred(&tab.Handle)
 }
 
@@ -141,10 +141,10 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 	tab.TermDarkMixSet = false
 
 	var update func(func())
-	if a.RT != nil {
-		update = a.RT.DispatchFn()
+	if a.rt != nil {
+		update = a.rt.DispatchFn()
 	}
-	factory := a.Panels.NewTerminal
+	factory := a.panels.NewTerminal
 	if factory == nil {
 		factory = terminal.New
 	}
@@ -152,7 +152,7 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 	ownerSID := a.ownerSessionForTerminalTab(tab)
 	homeDir, _ := os.UserHomeDir()
 	if dir == "" {
-		dir = a.CurrentSessionCWD()
+		dir = a.currentSessionCWD()
 		if dir == "" && homeDir != "" {
 			dir = homeDir
 			tab.DirIsFallbackHome = true
@@ -162,11 +162,11 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 		tab.DirIsFallbackHome = true
 	}
 	initTheme := plumeTerminalLightTheme
-	if a.Prefs.Theme == string(mygo.ThemeDark) {
+	if a.prefs.Theme == string(mygo.ThemeDark) {
 		initTheme = plumeTerminalDarkTheme
 	}
-	initFontFamily := a.ResolvedCodeFont()
-	initFontSize := a.Prefs.CodeFontSizeValue()
+	initFontFamily := a.resolvedCodeFont()
+	initFontSize := a.prefs.CodeFontSizeValue()
 	env := mergeTerminalEnv(platform.FreshTerminalEnv(), extraEnv)
 	// 无活动会话且仅回退到用户默认家目录时，不注册 OpenLink，避免终端把默认家目录路径画成可点击链接；
 	// 此时 MyGo 仍会自动把显式 URL/OSC 8 链接交给系统处理。
@@ -195,7 +195,7 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 					return
 				}
 				tab.Title = title
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				if a.host.WindowSyncer != nil {
 					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
@@ -210,7 +210,7 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 					return
 				}
 				tab.SearchStatus = st
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				if a.host.WindowSyncer != nil {
 					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
@@ -225,7 +225,7 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				if tab.Gen == gen {
 					tab.Exited = true
 					tab.ExitCode = code
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 					if onExit != nil {
 						onExit(code)
 					}
@@ -238,7 +238,7 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				}
 				tab.Exited = true
 				tab.ExitCode = code
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				if a.host.WindowSyncer != nil {
 					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
@@ -284,10 +284,10 @@ func (a *view) buildTerminalPane(tab *state.PanelTab, frozenW func() float32) {
 		return
 	}
 	pal := theme.Reader()
-	panelRev := a.Signals.Signal(kit.DomainPanel)
-	layoutRev := a.Signals.Signal(kit.DomainLayout)
-	settingsRev := a.Signals.Signal(kit.DomainSettings)
-	themeRev := a.Signals.Signal(kit.DomainTheme)
+	panelRev := a.signals.Signal(kit.DomainPanel)
+	layoutRev := a.signals.Signal(kit.DomainLayout)
+	settingsRev := a.signals.Signal(kit.DomainSettings)
+	themeRev := a.signals.Signal(kit.DomainTheme)
 	a.syncTerminalAppearance(tab, pal)
 
 	appearFirst := true
@@ -362,10 +362,10 @@ func (a *view) buildTerminalPane(tab *state.PanelTab, frozenW func() float32) {
 						s.Dynamic(func() s.Attr {
 							_ = layoutRev.Get()
 							_ = panelRev.Get()
-							dragging := a.Panels.PanelResizer.IsDragging() || a.SidebarResizer.IsDragging()
+							dragging := a.panels.PanelResizer.IsDragging() || a.sidebarResizer.IsDragging()
 							w := frozenW()
 							if w <= 0 && dragging {
-								w = a.Panels.PanelLastBodyW
+								w = a.panels.PanelLastBodyW
 							}
 							if w > 0 {
 								return s.Of(s.Width(w), s.NoShrink(true))

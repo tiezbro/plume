@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
 func safeCost(v float64) float64 {
@@ -54,7 +54,7 @@ func ResolveRange(f Filter) (fromMs, toMs int64, hourly bool, ok bool) {
 }
 
 // Aggregate 消费全量 spend 账本与会话摘要，输出受筛选后的全部统计面板与 53 周热力图。
-func Aggregate(records []session.SpendRecord, sessions []session.Summary, f Filter) Report {
+func Aggregate(records []pluginsdk.UsageSpendRecord, sessions []pluginsdk.SessionSummary, f Filter) Report {
 	loc := f.Location
 	if loc == nil {
 		loc = time.Local
@@ -86,8 +86,8 @@ func Aggregate(records []session.SpendRecord, sessions []session.Summary, f Filt
 	}
 
 	// 热力图不受时间区间限制，但受供应商与搜索条件筛选。
-	heatRows := make([]session.SpendRecord, 0, len(records))
-	filtered := make([]session.SpendRecord, 0, len(records))
+	heatRows := make([]pluginsdk.UsageSpendRecord, 0, len(records))
+	filtered := make([]pluginsdk.UsageSpendRecord, 0, len(records))
 	for _, r := range records {
 		if !matchProviderAndQuery(r, f.Provider, f.Query) {
 			continue
@@ -96,16 +96,17 @@ func Aggregate(records []session.SpendRecord, sessions []session.Summary, f Filt
 		if !valid {
 			continue
 		}
-		if fromMs > 0 && r.Timestamp < fromMs {
+		if fromMs > 0 && r.CreatedAtMS < fromMs {
 			continue
 		}
-		if toMs > 0 && r.Timestamp > toMs {
+		if toMs > 0 && r.CreatedAtMS > toMs {
 			continue
 		}
 		filtered = append(filtered, r)
 	}
 
 	rep.FilteredRows = filtered
+	rep.FilteredCount = len(filtered)
 	rep.KPI = computeKPI(filtered)
 	rep.Stacked = buildStackedChart(filtered, f, fromMs, toMs, hourly)
 	rep.TokenParts = computeTokenBreakdown(filtered)
@@ -116,11 +117,11 @@ func Aggregate(records []session.SpendRecord, sessions []session.Summary, f Filt
 }
 
 // EffectiveTokens 返回单条账本记录的有效计费 Token（input + output + cacheWrite，不含 cacheRead）。
-func EffectiveTokens(r session.SpendRecord) int64 {
-	return int64(max(0, r.Input) + max(0, r.Output) + max(0, r.CacheWrite))
+func EffectiveTokens(r pluginsdk.UsageSpendRecord) int64 {
+	return int64(max(0, r.InputTokens) + max(0, r.OutputTokens) + max(0, r.CacheWriteTokens))
 }
 
-func collectProviders(records []session.SpendRecord) []string {
+func collectProviders(records []pluginsdk.UsageSpendRecord) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, r := range records {
@@ -134,7 +135,7 @@ func collectProviders(records []session.SpendRecord) []string {
 	return out
 }
 
-func matchProviderAndQuery(r session.SpendRecord, provider, query string) bool {
+func matchProviderAndQuery(r pluginsdk.UsageSpendRecord, provider, query string) bool {
 	if p := strings.TrimSpace(provider); p != "" && !strings.EqualFold(strings.TrimSpace(r.Provider), p) {
 		return false
 	}
@@ -146,27 +147,27 @@ func matchProviderAndQuery(r session.SpendRecord, provider, query string) bool {
 		strings.Contains(strings.ToLower(r.Provider), q)
 }
 
-func computeKPI(rows []session.SpendRecord) KPIStats {
+func computeKPI(rows []pluginsdk.UsageSpendRecord) KPIStats {
 	var k KPIStats
 	var speedOut, speedMS, ttftSum int64
 
 	for _, r := range rows {
-		inT := int64(max(0, r.Input))
-		outT := int64(max(0, r.Output))
-		cwT := int64(max(0, r.CacheWrite))
-		crT := int64(max(0, r.CacheRead))
+		inT := int64(max(0, r.InputTokens))
+		outT := int64(max(0, r.OutputTokens))
+		cwT := int64(max(0, r.CacheWriteTokens))
+		crT := int64(max(0, r.CacheReadTokens))
 		k.InputTokens += inT
 		k.OutputTokens += outT
 		k.CacheWriteTokens += cwT
 		k.CacheReadTokens += crT
 		k.TotalTokens += inT + outT + cwT
 		k.RequestCount++
-		k.TotalCost += safeCost(r.Cost)
+		k.TotalCost += safeCost(r.CostUSD)
 		if !r.Priced {
 			k.HasUnpriced = true
 			k.UnpricedCount++
 		}
-		if r.StreamMS != nil && *r.StreamMS >= session.MinStreamMS && outT > 0 {
+		if r.StreamMS != nil && *r.StreamMS >= MinStreamMS && outT > 0 {
 			speedOut += outT
 			speedMS += *r.StreamMS
 			k.SpeedSamples++

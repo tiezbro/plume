@@ -65,10 +65,10 @@ func (a *view) openMarkdownImageLightbox(sessionID, paneID, cwd string, msgID in
 	var mdText string
 	var targetView *state.SessionView
 	if sessionID != "" {
-		targetView = a.Views[sessionID]
+		targetView = a.views[sessionID]
 	}
-	if targetView == nil {
-		targetView = a.CurrentView()
+	if targetView == nil && a.currentView != nil {
+		targetView = a.currentView()
 	}
 	if targetView != nil && msgID > 0 {
 		for _, msg := range targetView.Messages {
@@ -78,7 +78,9 @@ func (a *view) openMarkdownImageLightbox(sessionID, paneID, cwd string, msgID in
 			}
 		}
 	}
-	OpenMarkdownLocalImageLightbox(a.App, paneID, cwd, mdText, clickedDest, clickedAlt)
+	if a.openMarkdownLocal != nil {
+		a.openMarkdownLocal(paneID, cwd, mdText, clickedDest, clickedAlt)
+	}
 }
 
 func collectMarkdownImagesInto(a *state.App, baseDir, mdText string, depth int, seen map[string]bool, out *[]state.LightboxImage) {

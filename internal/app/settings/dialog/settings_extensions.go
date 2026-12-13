@@ -56,7 +56,7 @@ func (a *view) deactivateExtSettings() {
 }
 
 func (a *view) hasExtSettingsChildOverlay() bool {
-	switch a.Settings.SettingsSection {
+	switch a.settings.SettingsSection {
 	case state.SecDefaultModels:
 		return a.host != nil && a.host.defaultModels != nil && a.host.defaultModels.HasChildOverlay()
 	case state.SecHooks:
@@ -68,17 +68,17 @@ func (a *view) hasExtSettingsChildOverlay() bool {
 	case state.SecMemory:
 		return a.host != nil && a.host.memory != nil && a.host.memory.HasChildOverlay()
 	default:
-		return isPluginSettingsSection(a.Settings.SettingsSection) && a.hasPluginSettingsChildOverlay()
+		return isPluginSettingsSection(a.settings.SettingsSection) && a.hasPluginSettingsChildOverlay()
 	}
 }
 
 func (a *view) hooksSettingsHost() hooksset.Host {
-	projects := make([]hooksset.ProjectChoice, 0, len(a.Projects))
-	for _, pr := range a.Projects {
+	projects := make([]hooksset.ProjectChoice, 0, len(a.projects()))
+	for _, pr := range a.projects() {
 		projects = append(projects, hooksset.ProjectChoice{ID: pr.ID, Name: pr.Name, RootPath: pr.Path})
 	}
 	h := hooksset.Host{
-		Projects: projects, Reduced: a.ReduceMotion(),
+		Projects: projects, Reduced: a.reduceMotion(),
 		OnViewRecords: func() {
 			if a.host.OpenHookRunsModal != nil {
 				// 设置页为全局运行记录入口，传空 sessionID 展示全部会话记录。
@@ -87,13 +87,13 @@ func (a *view) hooksSettingsHost() hooksset.Host {
 		},
 		OnChanged: func() {
 			if a.host.RefreshPendingHooks != nil {
-				a.host.RefreshPendingHooks(a.CurrentSessionCWD())
+				a.host.RefreshPendingHooks(a.currentSessionCWD())
 			}
-			a.Signals.Notify(kit.DomainSettings)
+			a.signals.Notify(kit.DomainSettings)
 		},
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.ExtBundle != nil {
-		b := a.RT.Ext.ExtBundle
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
+		b := a.rt.Ext.ExtBundle
 		h.Store = b.HooksStore
 		if b.Hooks != nil && b.Hooks.Records() != nil {
 			h.RecentRecordsCount = len(b.Hooks.Records().RecentAll())
@@ -104,46 +104,46 @@ func (a *view) hooksSettingsHost() hooksset.Host {
 
 func (a *view) webSearchSettingsHost() searchset.WebSearchHost {
 	h := searchset.WebSearchHost{
-		Reduced: a.ReduceMotion(),
+		Reduced: a.reduceMotion(),
 		OnOpenURL: func(rawURL string) {
 			if err := mygo.Shell.OpenExternal(rawURL); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 		},
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.ExtBundle != nil {
-		h.Store = a.RT.Ext.ExtBundle.WebSearchStore
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
+		h.Store = a.rt.Ext.ExtBundle.WebSearchStore
 	}
 	return h
 }
 
 func (a *view) indexSettingsHost() searchset.IndexHost {
-	projects := make([]searchset.ProjectChoice, 0, len(a.Projects))
-	for _, pr := range a.Projects {
+	projects := make([]searchset.ProjectChoice, 0, len(a.projects()))
+	for _, pr := range a.projects() {
 		projects = append(projects, searchset.ProjectChoice{ID: pr.ID, Name: pr.Name, RootPath: pr.Path})
 	}
 	h := searchset.IndexHost{
-		WorkspaceRoot: a.CurrentSessionCWD(), Projects: projects, Reduced: a.ReduceMotion(),
+		WorkspaceRoot: a.currentSessionCWD(), Projects: projects, Reduced: a.reduceMotion(),
 		OnOpenFileAtLine: func(filePath string, line int) {
-			a.CloseSettings()
-			a.AgentRuntime.LeaveExtensions()
-			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			a.closeSettings()
+			a.agentRuntime.LeaveExtensions()
+			a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			if a.host.OpenFilePreviewAtLine != nil {
 				a.host.OpenFilePreviewAtLine(filePath, line)
 				return
 			}
-			a.OpenLocalPath(filePath)
+			a.openLocalPath(filePath)
 		},
 		OnCopyText: func(text, toastMsg string) {
 			ui.Current().WriteClipboard(text)
 			if toastMsg != "" {
-				a.PushToast(ui.Toast{Title: toastMsg, Type: "success"})
+				a.pushToast(ui.Toast{Title: toastMsg, Type: "success"})
 			}
 		},
 	}
-	if a.RT != nil {
-		h.LifeCtx, h.Update = a.RT.LifeCtx, a.RT.DispatchFn()
-		if b := a.RT.Ext.ExtBundle; b != nil {
+	if a.rt != nil {
+		h.LifeCtx, h.Update = a.rt.LifeCtx, a.rt.DispatchFn()
+		if b := a.rt.Ext.ExtBundle; b != nil {
 			h.Indexer = b.Symbols
 			if b.LSP != nil {
 				h.ActiveLSPServers = b.LSP.ActiveServers
@@ -154,40 +154,40 @@ func (a *view) indexSettingsHost() searchset.IndexHost {
 }
 
 func (a *view) memorySettingsHost() memset.Host {
-	projects := make([]memset.ProjectChoice, 0, len(a.Projects))
-	for _, pr := range a.Projects {
+	projects := make([]memset.ProjectChoice, 0, len(a.projects()))
+	for _, pr := range a.projects() {
 		projects = append(projects, memset.ProjectChoice{ID: pr.ID, Name: pr.Name, RootPath: pr.Path})
 	}
 	disabledReason := ""
 	if a.host != nil && a.host.MemorySummarizeDisabledReason != nil {
 		disabledReason = a.host.MemorySummarizeDisabledReason()
-	} else if a.AgentRuntime.MemoryPreview.SummarizeCap.Tier != "" {
-		disabledReason = a.AgentRuntime.MemoryPreview.SummarizeDisabledReason()
+	} else if a.agentRuntime.MemoryPreview.SummarizeCap.Tier != "" {
+		disabledReason = a.agentRuntime.MemoryPreview.SummarizeDisabledReason()
 	}
 	h := memset.Host{
-		WorkspaceDir: a.CurrentSessionCWD(), Projects: projects, Reduced: a.ReduceMotion(),
+		WorkspaceDir: a.currentSessionCWD(), Projects: projects, Reduced: a.reduceMotion(),
 		AutoSummarizeDisabledReason: disabledReason,
 		OnOpenPath: func(path string) {
-			a.OpenLocalPath(path)
+			a.openLocalPath(path)
 		},
 		OnChanged: func() {
 			mst := a.memorySettingsState()
-			a.SyncMemorySettingsSignal(mst.Settings.SummarizeModel, mst.Settings.ProjectEnabled && mst.Settings.AutoSummarizeEnabled)
-			a.Signals.Notify(kit.DomainSettings)
+			a.syncMemorySettingsSignal(mst.Settings.SummarizeModel, mst.Settings.ProjectEnabled && mst.Settings.AutoSummarizeEnabled)
+			a.signals.Notify(kit.DomainSettings)
 		},
 		RunAsync: func(work func() error, onDone func(error)) {
 			if work == nil {
 				return
 			}
 			// 无活跃 UI 调度器（如无头测试或 RT 未初始化）时同步内联；生产环境经 RT.Spawn 在后台执行磁盘清空并经 RT.Dispatch 回流主线程。
-			if a.RT == nil || a.RT.DispatchFn() == nil {
+			if a.rt == nil || a.rt.DispatchFn() == nil {
 				err := work()
 				if onDone != nil {
 					onDone(err)
 				}
 				return
 			}
-			rt := a.RT
+			rt := a.rt
 			rt.Spawn(func() {
 				err := work()
 				if onDone != nil {
@@ -196,8 +196,8 @@ func (a *view) memorySettingsHost() memset.Host {
 			})
 		},
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.ExtBundle != nil {
-		h.Store = a.RT.Ext.ExtBundle.Memory
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil {
+		h.Store = a.rt.Ext.ExtBundle.Memory
 	}
 	return h
 }
@@ -223,7 +223,7 @@ func (a *view) buildExtOrPluginSettingsSection(sec state.SettingsSectionID, m lo
 	case state.SecBrowser:
 		a.buildPluginDrivenSettingsPage(m, "plume.browser", m.SettingsNavBrowser(), m.SettingsBrowserIntro(), m.SettingsPluginDisabledGeneric(), icons.Compass, true)
 	case state.SecUsage:
-		a.buildPluginDrivenSettingsPage(m, "plume.usage", m.SettingsNavUsage(), m.SettingsUsageIntro(), m.SettingsPluginDisabledGeneric(), icons.BarChart3, true)
+		a.buildPluginDrivenSettingsPage(m, "plume.usage", m.SettingsNavUsage(), m.SettingsUsageIntro(), m.SettingsPluginDisabledGeneric(), icons.BarChart3, false)
 	default:
 		if pluginID, ok := strings.CutPrefix(string(sec), externalSettingsSectionPrefix); ok && pluginID != "" {
 			title, intro, icon := pluginID, "", icons.Puzzle
@@ -240,7 +240,7 @@ func (a *view) buildExtOrPluginSettingsSection(sec state.SettingsSectionID, m lo
 
 func (a *view) buildExtSettingsOverlays() {
 	c := ui.Current()
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	type overlayKey struct {
 		open bool
 		sec  state.SettingsSectionID
@@ -265,14 +265,14 @@ func (a *view) buildExtSettingsOverlays() {
 		case state.SecMemory:
 			memset.BuildMemoryOverlays(a.memorySettingsState(), a.memorySettingsHost())
 		default:
-			if isPluginSettingsSection(k.sec) && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+			if isPluginSettingsSection(k.sec) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
 				m := locales.In(k.loc)
 				ui.DynamicOn(func() uint64 {
-					_ = a.Signals.Watch(kit.DomainSettings)
-					_ = a.Signals.Watch(kit.DomainOverlays)
-					_ = a.Signals.Watch(kit.DomainPlugins)
+					_ = a.signals.Watch(kit.DomainSettings)
+					_ = a.signals.Watch(kit.DomainOverlays)
+					_ = a.signals.Watch(kit.DomainPlugins)
 					var activeSig uint64
-					for idx, soc := range a.RT.Ext.Plugins.AllSettingsOverlayContributors() {
+					for idx, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
 						if soc.HasSettingsOverlay() {
 							activeSig = kit.FnvMixUint64(activeSig, uint64(idx+1))
 						}
@@ -282,7 +282,7 @@ func (a *view) buildExtSettingsOverlays() {
 					if activeSig == 0 {
 						return
 					}
-					for _, soc := range a.RT.Ext.Plugins.AllSettingsOverlayContributors() {
+					for _, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
 						if soc.HasSettingsOverlay() {
 							soc.BuildSettingsOverlays(m)
 						}
@@ -298,8 +298,8 @@ func (a *view) pluginsState() *pluginsview.State {
 }
 
 func (a *view) openPluginSettings(pluginID string) {
-	kit.EnsureScroll(&a.Settings.SettingsScroll).ScrollTo(0, 0)
-	a.AgentRuntime.SettingsPluginsActive = true
+	kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
+	a.agentRuntime.SettingsPluginsActive = true
 	st := a.pluginsState()
 	st.ResetTransient()
 	a.resetPluginSettingsOverlays()
@@ -307,21 +307,21 @@ func (a *view) openPluginSettings(pluginID string) {
 		st.OpenDetail(id)
 	}
 	st.Notify()
-	a.OpenSettings(state.SecPlugins)
-	a.NotifySettingsPluginDetail()
+	a.openSettings(state.SecPlugins)
+	a.notifySettingsPluginDetail()
 }
 
 func (a *view) closePluginDetail() {
 	a.pluginsState().CloseDetail()
-	kit.EnsureScroll(&a.Settings.SettingsScroll).ScrollTo(0, 0)
+	kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
 	a.resetPluginSettingsOverlays()
-	a.NotifySettingsPluginDetail()
-	a.Signals.Notify(kit.DomainSettings)
+	a.notifySettingsPluginDetail()
+	a.signals.Notify(kit.DomainSettings)
 }
 
 func (a *view) deactivatePluginsSettings() {
-	wasActive := a.AgentRuntime.SettingsPluginsActive
-	a.AgentRuntime.SettingsPluginsActive = false
+	wasActive := a.agentRuntime.SettingsPluginsActive
+	a.agentRuntime.SettingsPluginsActive = false
 	if a.host != nil && a.host.plugins != nil {
 		a.host.plugins.ResetTransient()
 	}
@@ -337,71 +337,71 @@ func (a *view) deactivatePluginsSettings() {
 
 func (a *view) pluginsHost() pluginsview.Host {
 	return pluginsview.Host{
-		Reduced: a.ReduceMotion(),
+		Reduced: a.reduceMotion(),
 		Catalog: func(m locales.Messages) []stateplugins.PluginOverview {
-			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 				return nil
 			}
-			return a.RT.Ext.Plugins.Catalog(m)
+			return a.rt.Ext.Plugins.Catalog(m)
 		},
 		SetEnabled: func(pluginID string, enabled bool) error {
-			if a.AgentRuntime.PluginToggleFn != nil {
-				return a.AgentRuntime.PluginToggleFn(pluginID, enabled)
+			if a.agentRuntime.PluginToggleFn != nil {
+				return a.agentRuntime.PluginToggleFn(pluginID, enabled)
 			}
-			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 				return stateplugins.ErrPluginNotFound
 			}
-			if err := a.RT.Ext.Plugins.SetEnabled(pluginID, enabled, nil); err != nil {
+			if err := a.rt.Ext.Plugins.SetEnabled(pluginID, enabled, nil); err != nil {
 				return err
 			}
-			a.Prefs.SetPluginEnabled(pluginID, enabled)
-			a.SavePreferences()
+			a.prefs.SetPluginEnabled(pluginID, enabled)
+			a.savePreferences()
 			if pluginID == "plume.side-chat" {
 				modelID, _ := a.sideChatDefaultModelValue()
-				a.SyncSideChatSettingsSignal(modelID, enabled)
+				a.syncSideChatSettingsSignal(modelID, enabled)
 			}
-			a.Signals.Notify(kit.DomainSettings)
+			a.signals.Notify(kit.DomainSettings)
 			return nil
 		},
 		BuildSettingsBody: func(pluginID string, m locales.Messages) bool {
-			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 				return false
 			}
-			if sc := a.RT.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
+			if sc := a.rt.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
 				sc.BuildSettingsBody(m)
 				return true
 			}
 			return false
 		},
 		OnOpenDetail: func(string) {
-			kit.EnsureScroll(&a.Settings.SettingsScroll).ScrollTo(0, 0)
+			kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
 			a.resetPluginSettingsOverlays()
-			a.NotifySettingsPluginDetail()
-			a.Signals.Notify(kit.DomainSettings)
+			a.notifySettingsPluginDetail()
+			a.signals.Notify(kit.DomainSettings)
 		},
 		OnCloseDetail: a.closePluginDetail,
 		MarketAutoUpdateEnabled: func() bool {
-			return a.Prefs.MarketAutoUpdateEnabled()
+			return a.prefs.MarketAutoUpdateEnabled()
 		},
 		OnToggleMarketAutoUpdate: func(enabled bool) {
-			a.Prefs.MarketAutoUpdate = state.BoolPtr(enabled)
-			a.SavePreferences()
-			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.MarketAutoUpdater != nil {
-				a.RT.Ext.MarketAutoUpdater.SetEnabled(enabled)
+			a.prefs.MarketAutoUpdate = state.BoolPtr(enabled)
+			a.savePreferences()
+			if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.MarketAutoUpdater != nil {
+				a.rt.Ext.MarketAutoUpdater.SetEnabled(enabled)
 			}
-			a.Signals.Notify(kit.DomainSettings)
+			a.signals.Notify(kit.DomainSettings)
 		},
 	}
 }
 
 func (a *view) buildPluginsSettingsPage(m locales.Messages) {
 	st := a.pluginsState()
-	if a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecPlugins && !a.AgentRuntime.SettingsPluginsActive {
-		a.AgentRuntime.SettingsPluginsActive = true
+	if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecPlugins && !a.agentRuntime.SettingsPluginsActive {
+		a.agentRuntime.SettingsPluginsActive = true
 		st.ResetTransient()
 	}
 	firstSync := true
-	ui.Watch(func() uint64 { return a.Signals.Watch(kit.DomainPlugins) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainPlugins) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
@@ -421,8 +421,8 @@ func (a *view) buildPluginDrivenSettingsPage(m locales.Messages, pluginID, title
 				ui.Text(intro).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
 			}
 		})
-		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && (!requireEnabled || a.RT.Ext.Plugins.IsEnabled(pluginID)) {
-			if sc := a.RT.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
+		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && (!requireEnabled || a.rt.Ext.Plugins.IsEnabled(pluginID)) {
+			if sc := a.rt.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
 				sc.BuildSettingsBody(m)
 				return
 			}

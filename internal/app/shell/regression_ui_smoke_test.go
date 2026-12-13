@@ -245,7 +245,7 @@ func TestRegressionSmokeDefaultsAndModelThinkingPreserved(t *testing.T) {
 
 	// 宽屏对话固定 1120px，深色毛玻璃 WindowTint 保持 0.42 半透明通透度。
 	h.app.Prefs.WideChat = true
-	h.app.Overlays.LastWinW = 1240
+	h.app.MainWindow().LastWinW = 1240
 	if got := h.app.ChatMaxWidth(); math.Abs(float64(got-kit.ContentWideMaxWidth)) > 0.5 {
 		t.Fatalf("宽屏对话最大宽应保持 %v，实际=%v", kit.ContentWideMaxWidth, got)
 	}
@@ -339,7 +339,7 @@ func TestRegressionSmokeModelResendTruncatesAfterSeqBackfill(t *testing.T) {
 	// 模拟连接期间用户确认切模型：此时 user.seq 尚未回填（为 -1），仅挂起 resend。
 	canceled := false
 	view.Cancel = func() { canceled = true }
-	h.app.Overlays.Confirms.ModelSwitch = &state.ModelSwitchConfirmState{SessionID: s.ID, ModelID: targetModelID, ModelIdx: 0}
+	h.app.MainWindow().Confirms.ModelSwitch = &state.ModelSwitchConfirmState{SessionID: s.ID, ModelID: targetModelID, ModelIdx: 0}
 	chatmodelmenu.ConfirmModelSwitchAndResend(&h.app.App, &h.app.chat.modelmenu)
 	if !canceled || view.PendingResend == nil || view.PendingResend.MsgID != 101 {
 		t.Fatalf("确认切模型重发应取消旧轮并记录 msgID=101，got=%+v", view.PendingResend)

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
 type dayAggregate struct {
@@ -14,7 +14,7 @@ type dayAggregate struct {
 	requests int
 }
 
-func buildHeatmap(rows []session.SpendRecord, now time.Time, loc *time.Location) Heatmap {
+func buildHeatmap(rows []pluginsdk.UsageSpendRecord, now time.Time, loc *time.Location) Heatmap {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -27,14 +27,14 @@ func buildHeatmap(rows []session.SpendRecord, now time.Time, loc *time.Location)
 
 	byDay := map[string]*dayAggregate{}
 	for _, r := range rows {
-		d := time.UnixMilli(r.Timestamp).In(loc).Format("2006-01-02")
+		d := time.UnixMilli(r.CreatedAtMS).In(loc).Format("2006-01-02")
 		agg := byDay[d]
 		if agg == nil {
 			agg = &dayAggregate{}
 			byDay[d] = agg
 		}
 		agg.tokens += EffectiveTokens(r)
-		agg.cost += safeCost(r.Cost)
+		agg.cost += safeCost(r.CostUSD)
 		agg.requests++
 	}
 

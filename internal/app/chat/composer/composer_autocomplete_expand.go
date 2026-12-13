@@ -63,12 +63,13 @@ func (a *view) finishAsyncComposerSend(
 		a.applyScannedLocalExtensions(extKey, res.Cmds, res.Skills)
 	}
 	if res.ErrMsg != "" {
-		a.PushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
+		a.pushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
 		return
 	}
-	pc := a.composerBinding(a.ActivePane())
-	sameSession := a.CurrentID == targetID || (targetID == "" && targetView != nil && targetView.Id != "" && a.CurrentID == targetView.Id && a.Views[targetView.Id] == targetView)
-	if !sameSession || a.CurrentView() != targetView || !composerDraftMatches(pc.draft, initialInput, atts, qs) {
+	pc := a.composerBinding(a.activePane())
+	curID := a.currentID()
+	sameSession := curID == targetID || (targetID == "" && targetView != nil && targetView.Id != "" && curID == targetView.Id && a.sessionView(targetView.Id) == targetView)
+	if !sameSession || a.currentView() != targetView || !composerDraftMatches(pc.draft, initialInput, atts, qs) {
 		return
 	}
 	if targetView != nil && (targetView.Disposed || targetView.Loading || targetView.Truncating) {
@@ -76,10 +77,10 @@ func (a *view) finishAsyncComposerSend(
 	}
 	if targetView != nil && targetView.Compacting {
 		// 压缩期间直接拒绝并保留原始未展开草稿、附件与引文，避免先清稿后失败导致丢稿。
-		a.PushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.CompactInProgressSendError(), Type: "error"})
 		return
 	}
-	if a.host.SendMessageToViewWithDelivery == nil || !a.CanSubmitToSession(a.CurrentID) {
+	if a.host.SendMessageToViewWithDelivery == nil || !a.canSubmitToSession(curID) {
 		return
 	}
 	a.clearComposerDraft(nil)
@@ -87,24 +88,28 @@ func (a *view) finishAsyncComposerSend(
 }
 
 func (a *view) captureComposerExpandSnapshotForSession(sessionID, raw string) (ComposerExpandSnapshot, bool) {
-	cwd := a.SessionCWD(sessionID)
-	extKey := cwd + "\x00" + a.DataDir
-	extLoaded := a.Composer.Ac.ExtCacheKey == extKey && !a.Composer.Ac.ExtCacheAt.IsZero()
+	cwd, dataDir := a.sessionCWD(sessionID), a.dataDir()
+	extKey := cwd + "\x00" + dataDir
+	extLoaded := a.composer.Ac.ExtCacheKey == extKey && !a.composer.Ac.ExtCacheAt.IsZero()
 	var cmds []commands.DiskCommand
 	var skills []state.LocalSkill
 	if extLoaded {
-		cmds = slices.Clone(a.Composer.Ac.Commands)
-		skills = slices.Clone(a.Composer.Ac.Skills)
+		cmds = slices.Clone(a.composer.Ac.Commands)
+		skills = slices.Clone(a.composer.Ac.Skills)
+	}
+	var store *session.Store
+	if rt := a.runtime(); rt != nil {
+		store = rt.Data.Store
 	}
 	snap := ComposerExpandSnapshot{
 		cwd:       cwd,
-		dataDir:   a.DataDir,
+		dataDir:   dataDir,
 		ExtKey:    extKey,
 		extLoaded: extLoaded,
 		locale:    i18n.Locale(),
 		commands:  cmds,
 		skills:    skills,
-		store:     a.RT.Data.Store,
+		store:     store,
 		mcpMgr:    a.mcpManager(),
 		skillMgr:  a.skillManager(),
 	}
@@ -130,7 +135,7 @@ func (a *view) captureComposerExpandSnapshotForSession(sessionID, raw string) (C
 			if _, exists := snap.sessionTitles[sid]; exists {
 				continue
 			}
-			if summary, ok := a.FindSession(sid); ok {
+			if summary, ok := a.findSession(sid); ok {
 				if snap.sessionTitles == nil {
 					snap.sessionTitles = map[string]string{}
 				}
@@ -269,8 +274,8 @@ func (a *view) expandComposerForSessionAsync(
 	onDone func(text string, deliver commands.Delivery, errMsg string),
 ) (syncText string, syncDeliver commands.Delivery, syncErr string, async bool) {
 	snap, needsIO := a.captureComposerExpandSnapshotForSession(sessionID, raw)
-	if needsIO && a.RT.HasDispatch() {
-		savedRaw, rt := raw, a.RT
+	if rt := a.runtime(); needsIO && rt != nil && rt.HasDispatch() {
+		savedRaw := raw
 		rt.Spawn(func() {
 			res := ExpandComposerTextWithSnapshot(savedRaw, snap)
 			rt.Dispatch(func() {
@@ -292,14 +297,14 @@ func (a *view) expandComposerForSessionAsync(
 }
 
 func (a *view) applyScannedLocalExtensions(extKey string, cmds []commands.DiskCommand, skills []state.LocalSkill) {
-	wantKey := a.CurrentSessionCWD() + "\x00" + a.DataDir
+	wantKey := a.currentSessionCWD() + "\x00" + a.dataDir()
 	if extKey != wantKey {
 		return
 	}
-	a.Composer.Ac.ExtCacheKey, a.Composer.Ac.ExtCacheAt, a.Composer.Ac.ExtCacheLoading = extKey, time.Now(), false
-	a.Composer.Ac.Commands, a.Composer.Ac.Skills, a.Composer.Ac.CachedItemsValid = cmds, skills, false
-	a.Composer.Ac.ExtCacheGen++
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.composer.Ac.ExtCacheKey, a.composer.Ac.ExtCacheAt, a.composer.Ac.ExtCacheLoading = extKey, time.Now(), false
+	a.composer.Ac.Commands, a.composer.Ac.Skills, a.composer.Ac.CachedItemsValid = cmds, skills, false
+	a.composer.Ac.ExtCacheGen++
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) applySessionProjectForClear(sessionID string) {
@@ -307,34 +312,37 @@ func (a *view) applySessionProjectForClear(sessionID string) {
 		return
 	}
 	targetProjID := ""
-	if proj := a.ProjectForSession(sessionID); proj != nil {
+	if proj := a.projectForSession(sessionID); proj != nil {
 		targetProjID = proj.ID
 	}
-	if a.Prefs.SelectedProjectID != targetProjID {
-		a.SelectDraftProject(targetProjID)
-		a.SavePreferences()
+	if a.prefs.SelectedProjectID != targetProjID {
+		a.selectDraftProject(targetProjID)
+		a.savePreferences()
 	}
 }
 
 func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
-	pc := a.composerBinding(a.ActivePane())
+	pc := a.composerBinding(a.activePane())
 	if len(pc.draft.Attachments) > 0 || len(pc.draft.Quotes) > 0 {
-		a.PushToast(ui.Toast{Title: locales.CmdNoFiles(), Type: "warning"})
+		a.pushToast(ui.Toast{Title: locales.CmdNoFiles(), Type: "warning"})
 		return false
 	}
 	if strings.TrimSpace(rest) != "" {
-		a.PushToast(ui.Toast{Title: locales.CmdNoArgs(), Type: "warning"})
+		a.pushToast(ui.Toast{Title: locales.CmdNoArgs(), Type: "warning"})
 		return false
 	}
-	a.applySessionProjectForClear(a.CurrentID)
-	a.ResetDraftModelSelection()
+	curID := a.currentID()
+	a.applySessionProjectForClear(curID)
+	a.resetDraftModelSelection()
 	a.clearComposerDraft(setText)
-	if a.host.DisposeSessionView != nil {
-		a.host.DisposeSessionView(a.Draft)
+	if a.draftView != nil {
+		if a.host.DisposeSessionView != nil {
+			a.host.DisposeSessionView(*a.draftView)
+		}
+		*a.draftView = nil
 	}
-	a.Draft = nil
-	a.SyncKeepAwake()
-	if a.CurrentID == "" {
+	a.syncKeepAwake()
+	if curID == "" {
 		if a.host.ShowSession != nil {
 			a.host.ShowSession("")
 		}
@@ -346,7 +354,7 @@ func (a *view) executeBuiltinClear(rest string, setText func(string)) bool {
 
 func (a *view) executeBuiltinManage(rest string, setText func(string)) bool {
 	if strings.TrimSpace(rest) != "" {
-		a.PushToast(ui.Toast{Title: locales.CmdNoArgs(), Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.CmdNoArgs(), Type: "error"})
 		return false
 	}
 	a.clearComposerTextOnly(setText)
@@ -363,7 +371,8 @@ func (a *view) expandComposerText(raw string) (expanded string, handled bool) {
 	if trimmed == "" {
 		return "", false
 	}
-	if a.guardUnsupportedCompactFor(a.CurrentID, trimmed) {
+	curID := a.currentID()
+	if a.guardUnsupportedCompactFor(curID, trimmed) {
 		return "", true
 	}
 	if inv, ok := commands.ParseInvocation(trimmed); ok && inv.Trigger == '/' {
@@ -376,13 +385,13 @@ func (a *view) expandComposerText(raw string) (expanded string, handled bool) {
 			return "", true
 		}
 	}
-	snap, _ := a.captureComposerExpandSnapshotForSession(a.CurrentID, raw)
+	snap, _ := a.captureComposerExpandSnapshotForSession(curID, raw)
 	res := ExpandComposerTextWithSnapshot(raw, snap)
 	if res.Scanned {
 		a.applyScannedLocalExtensions(snap.ExtKey, res.Cmds, res.Skills)
 	}
 	if res.ErrMsg != "" {
-		a.PushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
+		a.pushToast(ui.Toast{Title: res.ErrMsg, Type: "error"})
 		return "", true
 	}
 	return res.Text, false

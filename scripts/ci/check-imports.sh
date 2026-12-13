@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
 # 校验 Plume 双模块（根 module plume + 独立纯标准库契约模块 pkg/）与外部夹具的生产依赖边界。
 # 遵循两级默认拒绝门禁（Tier A 精确白名单 + 双向紧致；Tier B 显式跨域规则 + 同域 DAG），
-# 并对 Darwin/Linux/Windows 三端执行限流并发 go list 采集与按平台独立断言。
-# 兼容 macOS 默认 Bash 3.2 与 Linux Bash，显式 GOWORK=off，23 条只读 go list 按批限流并发（默认 PLUME_IMPORTS_JOBS=4）且绝不吞退出码与空输出。
+# 默认对 Darwin/Linux/Windows 三端执行限流并发 go list 采集（去重后仅 14 条 go list）与按平台独立断言；
+# 传 --host-only 时仅检查当前宿主平台（6 条 go list，供日常 check-fast.sh 极速闭环使用，三端全量留到推送前 make check 与 CI）。
+# 兼容 macOS 默认 Bash 3.2 与 Linux Bash，显式 GOWORK=off，绝不吞退出码与空输出。
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+HOST_ONLY=0
+PY_EXTRA_ARGS=()
+for arg in ${1+"$@"}; do
+	case "$arg" in
+		--host-only)
+			HOST_ONLY=1
+			;;
+		*)
+			PY_EXTRA_ARGS+=("$arg")
+			;;
+	esac
+done
 
 if [ -n "${PLUME_CHECK_ROOT:-}" ]; then
 	REPO_ROOT="$PLUME_CHECK_ROOT"
@@ -40,6 +54,30 @@ detect_import_jobs() {
 	fi
 	echo 4
 }
+
+detect_host_os() {
+	local goos=""
+	goos="$(GOWORK=off go env GOOS 2>/dev/null || true)"
+	case "$goos" in
+		darwin|linux|windows)
+			echo "$goos"
+			return
+			;;
+	esac
+	case "$(uname -s 2>/dev/null || echo darwin)" in
+		Darwin) echo darwin ;;
+		Linux) echo linux ;;
+		*) echo darwin ;;
+	esac
+}
+
+if [ "$HOST_ONLY" -eq 1 ]; then
+	HOST_OS="$(detect_host_os)"
+	TARGET_OSES=("$HOST_OS")
+	PY_EXTRA_ARGS+=("--no-strict-matrix")
+else
+	TARGET_OSES=(darwin linux windows)
+fi
 
 MAX_JOBS="$(detect_import_jobs)"
 pids=()
@@ -88,20 +126,14 @@ record_job() {
 	fi
 }
 
-for target_os in darwin linux windows; do
+# 每平台仅采集 4 条无冗余 go list（pkg_pkgs / clean_deps / e2e_deps 均直接由对应 JSON 完整派生）。
+for target_os in "${TARGET_OSES[@]}"; do
 	out="$TMP_DIR/root-pkgs-${target_os}.json"
-	(cd "$REPO_ROOT" && GOOS="$target_os" GOWORK=off go list -json ./... >"$out") &
+	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -json ./... >"$out") &
 	record_job "$!" \
-		"根模块 GOOS=${target_os} go list -json ./... 执行失败，拒绝放行。" \
+		"根模块 GOOS=${target_os} GOFLAGS=\"\" go list -json ./... 执行失败，拒绝放行。" \
 		"$out" \
-		"根模块 GOOS=${target_os} go list -json ./... 输出为空。"
-
-	out="$TMP_DIR/pkg-pkgs-${target_os}.json"
-	(cd "$REPO_ROOT/pkg" && GOOS="$target_os" GOWORK=off go list -json ./... >"$out") &
-	record_job "$!" \
-		"pkg/ 模块 GOOS=${target_os} go list -json ./... 执行失败，拒绝放行。" \
-		"$out" \
-		"pkg/ 模块 GOOS=${target_os} go list -json ./... 输出为空。"
+		"根模块 GOOS=${target_os} GOFLAGS=\"\" go list -json ./... 输出为空。"
 
 	out="$TMP_DIR/pkg-deps-${target_os}.json"
 	(cd "$REPO_ROOT/pkg" && GOOS="$target_os" GOWORK=off go list -deps -json ./... >"$out") &
@@ -116,20 +148,6 @@ for target_os in darwin linux windows; do
 		"internal/plugin/host/... GOOS=${target_os} go list -deps -json 执行失败，拒绝放行。" \
 		"$out" \
 		"internal/plugin/host/... GOOS=${target_os} go list -deps -json 输出为空。"
-
-	out="$TMP_DIR/root-clean-deps-${target_os}.txt"
-	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -deps . >"$out") &
-	record_job "$!" \
-		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -deps . 执行失败，拒绝放行。" \
-		"$out" \
-		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -deps . 输出为空。"
-
-	out="$TMP_DIR/root-e2e-deps-${target_os}.txt"
-	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -tags=e2e -deps . >"$out") &
-	record_job "$!" \
-		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -tags=e2e -deps . 执行失败，拒绝放行。" \
-		"$out" \
-		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -tags=e2e -deps . 输出为空。"
 
 	out="$TMP_DIR/root-e2e-${target_os}.json"
 	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -tags=e2e -json . >"$out") &
@@ -159,28 +177,34 @@ if [ "$list_failed" -ne 0 ]; then
 	exit 1
 fi
 
-python3 "$SCRIPT_DIR/lib/check_imports.py" \
-	"$TMP_DIR/root-pkgs-darwin.json" \
-	"$TMP_DIR/pkg-pkgs-darwin.json" \
-	"$TMP_DIR/pkg-deps-darwin.json" \
-	"$PKG_MODS" \
-	"$TMP_DIR/pluginhost-deps-darwin.json" \
-	"$FIXTURE_DEPS_JSON" \
-	"$TMP_DIR/root-clean-deps-darwin.txt" \
-	"$TMP_DIR/root-e2e-deps-darwin.txt" \
-	"$TMP_DIR/root-e2e-darwin.json" \
-	--extra-root-json "$TMP_DIR/root-pkgs-linux.json" \
-	--extra-root-json "$TMP_DIR/root-pkgs-windows.json" \
-	--extra-pkg-json "$TMP_DIR/pkg-pkgs-linux.json" \
-	--extra-pkg-json "$TMP_DIR/pkg-pkgs-windows.json" \
-	--extra-pkg-deps "$TMP_DIR/pkg-deps-linux.json" \
-	--extra-pkg-deps "$TMP_DIR/pkg-deps-windows.json" \
-	--extra-host-deps "$TMP_DIR/pluginhost-deps-linux.json" \
-	--extra-host-deps "$TMP_DIR/pluginhost-deps-windows.json" \
-	--extra-clean-deps "$TMP_DIR/root-clean-deps-linux.txt" \
-	--extra-clean-deps "$TMP_DIR/root-clean-deps-windows.txt" \
-	--extra-e2e-deps "$TMP_DIR/root-e2e-deps-linux.txt" \
-	--extra-e2e-deps "$TMP_DIR/root-e2e-deps-windows.txt" \
-	--extra-e2e-root-json "$TMP_DIR/root-e2e-linux.json" \
-	--extra-e2e-root-json "$TMP_DIR/root-e2e-windows.json" \
-	${1+"$@"}
+PRIMARY_OS="${TARGET_OSES[0]}"
+PY_CMD=(
+	python3 "$SCRIPT_DIR/lib/check_imports.py"
+	"$TMP_DIR/root-pkgs-${PRIMARY_OS}.json"
+	"-"
+	"$TMP_DIR/pkg-deps-${PRIMARY_OS}.json"
+	"$PKG_MODS"
+	"$TMP_DIR/pluginhost-deps-${PRIMARY_OS}.json"
+	"$FIXTURE_DEPS_JSON"
+	"-"
+	"-"
+	"$TMP_DIR/root-e2e-${PRIMARY_OS}.json"
+	"--derive-from-json"
+)
+
+if [ "${#TARGET_OSES[@]}" -gt 1 ]; then
+	for target_os in "${TARGET_OSES[@]:1}"; do
+		PY_CMD+=(
+			"--extra-root-json" "$TMP_DIR/root-pkgs-${target_os}.json"
+			"--extra-pkg-deps" "$TMP_DIR/pkg-deps-${target_os}.json"
+			"--extra-host-deps" "$TMP_DIR/pluginhost-deps-${target_os}.json"
+			"--extra-e2e-root-json" "$TMP_DIR/root-e2e-${target_os}.json"
+		)
+	done
+fi
+
+if [ -n "${PY_EXTRA_ARGS+x}" ]; then
+	PY_CMD+=("${PY_EXTRA_ARGS[@]}")
+fi
+
+"${PY_CMD[@]}"

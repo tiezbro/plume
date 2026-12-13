@@ -1,11 +1,12 @@
-// sidebar_row_style.go 桥接侧栏会话行与 SidebarRowStyleContributor 装饰插件：
-// 负责汇总会话状态快照、渲染语义计时胶囊、未发送草稿图标与尾部组件，并计算外框底色、描边与悬停反馈属性。
+// sidebar_row_style.go 将 PluginSurfaceStore 中的 session_mark 侧栏行装饰快照按当前主题色板动态映射为行底色、描边、语义计时胶囊与尾部图标，
+// 同时承载会话状态点渲染与未发送草稿标识。
 package rail
 
 import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -14,12 +15,12 @@ import (
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -39,11 +40,11 @@ type statusMarkKey struct {
 }
 
 func (a *view) computeStatusMarkKey(summary session.Summary, locale string) statusMarkKey {
-	rollup := sidebarsess.SessionStatusRollup(a.App, a.host.Sessions, summary.ID)
+	rollup := a.sessionStatusRollup(summary.ID)
 	k := statusMarkKey{
 		mark: rollup.Mark, activeRun: rollup.ActiveRunCount, bgCount: rollup.BackgroundCount,
 		visible: a.isSessionHighlighted(summary.ID), unread: summary.Unread,
-		runStyle: a.Prefs.RunningIndicatorStyle(), locale: locale,
+		runStyle: a.prefs.RunningIndicatorStyle(), locale: locale,
 	}
 	if a.host.SessionWorktreeMark != nil {
 		k.wtBranch, k.wtDet, k.wtConf, k.wtOK = a.host.SessionWorktreeMark(summary.ID)
@@ -51,11 +52,116 @@ func (a *view) computeStatusMarkKey(summary session.Summary, locale string) stat
 	return k
 }
 
-func sidebarRowTitleColor(dec stateplugins.SidebarRowDecoration, p theme.Palette) s.Color {
-	if dec.Active && dec.TitleColor != (s.Color{}) {
-		return dec.TitleColor
-	}
+func sidebarRowTitleColor(_ pluginsurface.SessionRowDecoration, p theme.Palette) s.Color {
 	return p.Ink
+}
+
+type sessionRowToneStyle struct {
+	bg            s.Color
+	border        s.Color
+	pillText      s.Color
+	pillBg        s.Color
+	pillBorder    s.Color
+	trailingColor s.Color
+}
+
+func resolveSessionRowToneStyle(tone pluginsurface.SessionMarkTone, p theme.Palette) sessionRowToneStyle {
+	switch tone {
+	case pluginsurface.ToneWarning:
+		c := p.Warning
+		return sessionRowToneStyle{
+			bg:            c.Alpha(theme.Lerp(0.10, 0.15, p.DarkMix)),
+			border:        c.Alpha(theme.Lerp(0.38, 0.50, p.DarkMix)),
+			pillText:      c.MixOklab(p.Ink, theme.Lerp(0.12, 0, p.DarkMix)),
+			pillBg:        c.Alpha(theme.Lerp(0.12, 0.18, p.DarkMix)),
+			pillBorder:    c.Alpha(theme.Lerp(0.44, 0.56, p.DarkMix)),
+			trailingColor: c.MixOklab(p.Icon, theme.Lerp(0.18, 0.28, p.DarkMix)),
+		}
+	case pluginsurface.ToneSuccess:
+		c := p.Ok
+		return sessionRowToneStyle{
+			bg:            c.Alpha(theme.Lerp(0.09, 0.14, p.DarkMix)),
+			border:        c.Alpha(theme.Lerp(0.34, 0.46, p.DarkMix)),
+			pillText:      c.MixOklab(p.Ink, theme.Lerp(0.28, 0, p.DarkMix)),
+			pillBg:        c.Alpha(theme.Lerp(0.11, 0.17, p.DarkMix)),
+			pillBorder:    c.Alpha(theme.Lerp(0.42, 0.54, p.DarkMix)),
+			trailingColor: c.MixOklab(p.Icon, theme.Lerp(0.18, 0.28, p.DarkMix)),
+		}
+	case pluginsurface.ToneDanger:
+		c := p.Danger
+		return sessionRowToneStyle{
+			bg:            c.Alpha(theme.Lerp(0.08, 0.14, p.DarkMix)),
+			border:        c.Alpha(theme.Lerp(0.30, 0.42, p.DarkMix)),
+			pillText:      c,
+			pillBg:        c.Alpha(theme.Lerp(0.10, 0.16, p.DarkMix)),
+			pillBorder:    c.Alpha(theme.Lerp(0.36, 0.48, p.DarkMix)),
+			trailingColor: c.MixOklab(p.Icon, theme.Lerp(0.18, 0.28, p.DarkMix)),
+		}
+	default:
+		// ToneInfo 与 ToneNeutral 均映射到主题强调色，与既往外部 session_mark 插件表现保持一致。
+		c := p.Accent
+		return sessionRowToneStyle{
+			bg:            c.Alpha(theme.Lerp(0.08, 0.14, p.DarkMix)),
+			border:        c.Alpha(theme.Lerp(0.30, 0.42, p.DarkMix)),
+			pillText:      c,
+			pillBg:        c.Alpha(theme.Lerp(0.10, 0.16, p.DarkMix)),
+			pillBorder:    c.Alpha(theme.Lerp(0.36, 0.48, p.DarkMix)),
+			trailingColor: c.MixOklab(p.Icon, theme.Lerp(0.18, 0.28, p.DarkMix)),
+		}
+	}
+}
+
+func resolveSessionMarkIcon(name string) *ui.SVG {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "":
+		return nil
+	case "check":
+		return icons.Check
+	case "circle-help", "help-circle":
+		return icons.CircleHelp
+	case "clock":
+		return icons.Clock
+	case "sparkles":
+		return icons.Sparkles
+	case "bell":
+		return icons.Bell
+	case "alert-circle", "circle-alert":
+		return icons.CircleAlert
+	case "alert-triangle", "triangle-alert":
+		return icons.TriangleAlert
+	case "info":
+		return icons.Info
+	case "check-circle":
+		return icons.CheckCircle
+	case "x-circle":
+		return icons.XCircle
+	case "git", "git-branch":
+		return icons.GitBranch
+	case "git-fork":
+		return icons.GitFork
+	case "terminal":
+		return icons.Terminal
+	case "code":
+		return icons.Code2
+	case "pin":
+		return icons.Pin
+	case "folder":
+		return icons.FolderOpen
+	case "file":
+		return icons.FileText
+	case "search":
+		return icons.Search
+	case "settings":
+		return icons.Settings
+	case "globe":
+		return icons.Globe
+	case "wrench":
+		return icons.Wrench
+	case "download":
+		return icons.Download
+	default:
+		return icons.Puzzle
+	}
 }
 
 type sidebarTrailKey struct {
@@ -75,7 +181,7 @@ func (a *view) computeSidebarTrailKey(
 	summary session.Summary,
 	opts sessionRowOpts,
 	selected, collapsed bool,
-	dec stateplugins.SidebarRowDecoration,
+	dec pluginsurface.SessionRowDecoration,
 	reduced bool,
 	widgetTick uint64,
 	now time.Time,
@@ -85,7 +191,7 @@ func (a *view) computeSidebarTrailKey(
 	k := sidebarTrailKey{
 		sel:        selected,
 		col:        collapsed,
-		showDraft:  !selected && a.HasSessionDraft(summary.ID),
+		showDraft:  !selected && a.hasSessionDraft(summary.ID),
 		reduced:    reduced,
 		widgetTick: widgetTick,
 		locale:     locale,
@@ -94,27 +200,29 @@ func (a *view) computeSidebarTrailKey(
 		h := uint64(14695981039346656037)
 		h = kit.FnvMixUint64(h, uint64(len(opts.children)))
 		for _, ch := range opts.children {
-			r := sidebarsess.SessionStatusRollup(a.App, a.host.Sessions, ch.ID)
+			r := a.sessionStatusRollup(ch.ID)
 			h = kit.FnvMixString(h, string(r.Mark))
 			h = kit.FnvMixUint64(h, uint64(r.WaitingCount))
 			h = kit.FnvMixUint64(h, uint64(r.RunningCount))
 		}
 		k.foldedSig = h
 	}
-	if dec.Active && dec.Pill != nil {
-		p := *dec.Pill
+	if dec.Active {
 		h := uint64(14695981039346656037)
-		h = kit.FnvMixString(h, p.Text)
-		h = kit.FnvMixString(h, p.Tooltip)
-		h = kit.FnvMixBool(h, p.Mono)
-		h = kit.FnvMixBool(h, p.Icon != nil)
-		h = kit.FnvMixUint64(h, uint64(p.TextColor.R)<<24|uint64(p.TextColor.G)<<16|uint64(p.TextColor.B)<<8|uint64(p.TextColor.A))
-		h = kit.FnvMixUint64(h, uint64(p.BgColor.R)<<24|uint64(p.BgColor.G)<<16|uint64(p.BgColor.B)<<8|uint64(p.BgColor.A))
-		h = kit.FnvMixUint64(h, uint64(p.BorderColor.R)<<24|uint64(p.BorderColor.G)<<16|uint64(p.BorderColor.B)<<8|uint64(p.BorderColor.A))
+		h = kit.FnvMixString(h, string(dec.Tone))
+		h = kit.FnvMixBool(h, dec.HasPill)
+		h = kit.FnvMixString(h, dec.PillText)
+		h = kit.FnvMixString(h, dec.PillIcon)
+		h = kit.FnvMixString(h, dec.PillTooltip)
+		h = kit.FnvMixBool(h, dec.PillMono)
+		h = kit.FnvMixString(h, dec.TrailingIcon)
+		h = kit.FnvMixString(h, dec.TrailingTooltip)
+		h = kit.FnvMixBool(h, dec.HideDefaultBadges)
+		h = kit.FnvMixBool(h, dec.HideUpdatedAt)
 		k.pillSig = h
 	}
-	if (!dec.Active || !dec.HideDefaultBadges) && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if badges := a.RT.Ext.Plugins.SidebarBadges(sidebarsess.SidebarSessionReq(a.App, summary, false), m); len(badges) > 0 {
+	if (!dec.Active || !dec.HideDefaultBadges) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		if badges := a.rt.Ext.Plugins.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
 			h := uint64(14695981039346656037)
 			h = kit.FnvMixUint64(h, uint64(len(badges)))
 			for _, b := range badges {
@@ -136,25 +244,25 @@ func (a *view) computeSidebarTrailKey(
 
 func (a *view) buildSidebarRowTrailing(
 	rowKey string, summary session.Summary, opts sessionRowOpts,
-	selected, collapsed bool, dec stateplugins.SidebarRowDecoration, reduced bool,
+	selected, collapsed bool, dec pluginsurface.SessionRowDecoration, reduced bool,
 	now time.Time, r ui.Reader[theme.Palette], m locales.Messages,
 ) {
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	if len(opts.children) > 0 && collapsed {
-		sidebarsess.BuildThreadFoldedBadge(a.App, a.host.Sessions, opts.children, reduced)
+		a.buildThreadFoldedBadge(opts.children, reduced)
 	}
-	if dec.Active && dec.Pill != nil {
-		buildSidebarRowPill(rowKey, *dec.Pill, r)
+	if dec.Active && dec.HasPill {
+		buildSidebarRowPill(rowKey, dec, r)
 	}
-	if (!dec.Active || !dec.HideDefaultBadges) && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if badges := a.RT.Ext.Plugins.SidebarBadges(sidebarsess.SidebarSessionReq(a.App, summary, false), m); len(badges) > 0 {
+	if (!dec.Active || !dec.HideDefaultBadges) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		if badges := a.rt.Ext.Plugins.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
 			sidebarsess.BuildSidebarBadges(rowKey, badges)
 		}
 	}
-	if dec.Active && dec.TrailingWidget != nil {
-		dec.TrailingWidget(reduced)
+	if dec.Active && dec.TrailingIcon != "" {
+		buildSidebarRowTrailingIcon(rowKey, dec, r)
 	}
-	showDraft := !selected && a.HasSessionDraft(summary.ID)
+	showDraft := !selected && a.hasSessionDraft(summary.ID)
 	if showDraft {
 		tip := m.SidebarStatusDraft()
 		ui.Box().Key(rowKey+"-draft").Style(
@@ -171,89 +279,67 @@ func (a *view) buildSidebarRowTrailing(
 	}
 }
 
-func (a *view) resolveSidebarRowDecoration(
-	summary session.Summary, opts sessionRowOpts,
-	selected, hovered, pressed, reveal, reduced bool,
-	now time.Time, m locales.Messages,
-) stateplugins.SidebarRowDecoration {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
-		return stateplugins.SidebarRowDecoration{}
-	}
-	rollup := sidebarsess.SessionStatusRollup(a.App, a.host.Sessions, summary.ID)
-	status := mapRollupToRowStatus(rollup, selected)
-	return a.RT.Ext.Plugins.DecorateSidebarRow(stateplugins.SidebarRowStyleReq{
-		SessionID: summary.ID, ParentID: summary.ParentID(), ProjectID: summary.ProjectID, Title: summary.Title,
-		Status: status, ActiveRunCount: rollup.ActiveRunCount, BackgroundCount: rollup.BackgroundCount, WaitingCount: rollup.WaitingCount,
-		Selected: selected, Visible: selected, Hovered: hovered, Pressed: pressed, RevealActions: reveal,
-		Nested: opts.nested, Pinned: summary.Pinned, Unread: summary.Unread, HasChildren: len(opts.children) > 0,
-		ReducedMotion: reduced, Now: now,
-	}, m)
-}
-
-func mapRollupToRowStatus(rollup sidebarsess.SessionRollupStatus, visible bool) stateplugins.SidebarRowStatus {
-	switch {
-	case rollup.WaitingCount > 0:
-		return stateplugins.SidebarRowApproval
-	case rollup.ActiveRunCount > 0:
-		return stateplugins.SidebarRowRunning
-	case !visible && rollup.HasFailed:
-		return stateplugins.SidebarRowFailed
-	case !visible && rollup.HasDone:
-		return stateplugins.SidebarRowDone
-	default:
-		return stateplugins.SidebarRowIdle
-	}
-}
-
-func buildSidebarRowPill(rowKey string, pill stateplugins.SidebarRowPill, r ui.Reader[theme.Palette]) {
-	if pill.Text == "" && pill.Icon == nil {
+func buildSidebarRowTrailingIcon(rowKey string, dec pluginsurface.SessionRowDecoration, r ui.Reader[theme.Palette]) {
+	svg := resolveSessionMarkIcon(dec.TrailingIcon)
+	if svg == nil {
 		return
 	}
+	box := ui.Box().Key(rowKey+"-mark-trailing").Style(
+		s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+	)
+	if tip := strings.TrimSpace(dec.TrailingTooltip); tip != "" {
+		box.Label(tip).Tooltip(tip)
+	}
+	tone := dec.Tone
+	box.Children(func() {
+		ui.Icon(svg).Style(
+			s.Width(14), s.Height(14), s.NoShrink(true),
+			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+				return resolveSessionRowToneStyle(tone, cur).trailingColor
+			})),
+		)
+	})
+}
+
+func buildSidebarRowPill(rowKey string, dec pluginsurface.SessionRowDecoration, r ui.Reader[theme.Palette]) {
+	pillIcon := resolveSessionMarkIcon(dec.PillIcon)
+	if dec.PillText == "" && pillIcon == nil {
+		return
+	}
+	tone := dec.Tone
 	fgFn := theme.ColorOf(r, func(cur theme.Palette) s.Color {
-		if pill.TextColor != (s.Color{}) {
-			return pill.TextColor
-		}
-		return cur.InkMuted
+		return resolveSessionRowToneStyle(tone, cur).pillText
 	})
 	attrs := []s.Attr{
 		s.Height(20), s.Padding(0, 7), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Gap(4),
+		s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			fg := pill.TextColor
-			if fg == (s.Color{}) {
-				fg = cur.InkMuted
-			}
-			bg := pill.BgColor
-			if bg == (s.Color{}) {
-				bg = fg.Alpha(theme.Lerp(0.10, 0.16, cur.DarkMix))
-			}
-			return s.Of(s.Radius(cur.RPill), s.Background(bg))
+			ts := resolveSessionRowToneStyle(tone, cur)
+			return s.Of(s.Radius(cur.RPill), s.Background(ts.pillBg), s.BorderColor(ts.pillBorder))
 		}),
 	}
-	if pill.BorderColor.A > 0 {
-		attrs = append(attrs, s.BorderWidth(1), s.BorderColor(pill.BorderColor))
-	}
 	badge := ui.Row().Key(rowKey + "-style-pill").Style(attrs...)
-	if pill.Tooltip != "" {
-		badge.Tooltip(pill.Tooltip)
+	if dec.PillTooltip != "" {
+		badge.Tooltip(dec.PillTooltip)
 	}
 	badge.Children(func() {
-		if pill.Icon != nil {
-			ui.Icon(pill.Icon).Style(s.Width(10), s.Height(10), s.TextColor(fgFn), s.NoShrink(true))
+		if pillIcon != nil {
+			ui.Icon(pillIcon).Style(s.Width(10), s.Height(10), s.TextColor(fgFn), s.NoShrink(true))
 		}
-		if pill.Text != "" {
+		if dec.PillText != "" {
 			txtAttrs := []s.Attr{
 				s.FontSize(11), s.FontWeight(600), s.LineHeight(1), s.FontFeatures("tnum"),
 				s.TextColor(fgFn), s.SingleLine(true),
 			}
-			if pill.Mono {
+			if dec.PillMono {
 				txtAttrs = append(txtAttrs, s.Font("monospace"))
 			}
-			ui.Text(pill.Text).Style(txtAttrs...)
+			ui.Text(dec.PillText).Style(txtAttrs...)
 		}
 	})
 }
 
-func sidebarRowShellAttr(dec stateplugins.SidebarRowDecoration, selected, reveal, pressed bool, p theme.Palette) s.Attr {
+func sidebarRowShellAttr(dec pluginsurface.SessionRowDecoration, selected, reveal, pressed bool, p theme.Palette) s.Attr {
 	if !dec.Active {
 		background := s.Transparent
 		if pressed {
@@ -263,38 +349,19 @@ func sidebarRowShellAttr(dec stateplugins.SidebarRowDecoration, selected, reveal
 		}
 		return s.Of(s.Radius(p.RBtn), s.Background(background), s.BorderWidth(0))
 	}
-	radius := p.RBtn
-	if dec.Radius > 0 {
-		radius = dec.Radius
-	}
-	bg := s.Transparent
-	if dec.HasBackground {
-		bg = dec.Background
-	}
+	ts := resolveSessionRowToneStyle(dec.Tone, p)
+	bg := ts.bg
 	switch {
 	case pressed:
-		if bg.A > 0 {
-			bg = bg.MixOklab(p.Ink, theme.Lerp(0.08, 0.12, p.DarkMix))
-		} else {
-			bg = p.Elevated
-		}
+		bg = bg.MixOklab(p.Ink, theme.Lerp(0.08, 0.12, p.DarkMix))
 	case reveal:
-		if bg.A > 0 {
-			bg = bg.MixOklab(p.Ink, theme.Lerp(0.04, 0.07, p.DarkMix))
-		} else {
-			bg = p.CardHover
-		}
-	case selected && bg.A == 0:
-		bg = p.CardHover
+		bg = bg.MixOklab(p.Ink, theme.Lerp(0.04, 0.07, p.DarkMix))
 	}
-	if dec.BorderWidth > 0 && dec.BorderColor.A > 0 {
-		borderCol := dec.BorderColor
-		if selected || reveal {
-			borderCol = borderCol.MixOklab(p.Ink, theme.Lerp(0.08, 0.10, p.DarkMix))
-		}
-		return s.Of(s.Radius(radius), s.Background(bg), s.BorderWidth(dec.BorderWidth), s.BorderColor(borderCol))
+	borderCol := ts.border
+	if selected || reveal {
+		borderCol = borderCol.MixOklab(p.Ink, theme.Lerp(0.08, 0.10, p.DarkMix))
 	}
-	return s.Of(s.Radius(radius), s.Background(bg), s.BorderWidth(0))
+	return s.Of(s.Radius(p.RBtn), s.Background(bg), s.BorderWidth(1), s.BorderColor(borderCol))
 }
 
 func reactiveStatusDot(size float32, col func() s.Color, hollow bool) ui.Element {
@@ -313,7 +380,7 @@ func reactiveStatusDot(size float32, col func() s.Color, hollow bool) ui.Element
 // sessionStatusMark 画对齐旧 Plume SessionStatus 的 14×14 状态槽，并聚合隐藏子会话树冒泡状态。
 func (a *view) sessionStatusMark(summary session.Summary, r ui.Reader[theme.Palette]) {
 	m := locales.In(ui.Untrack(ui.Current().Locale))
-	rollup := sidebarsess.SessionStatusRollup(a.App, a.host.Sessions, summary.ID)
+	rollup := a.sessionStatusRollup(summary.ID)
 	visible := a.isSessionHighlighted(summary.ID)
 	slot := ui.Box().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center))
 	switch {
@@ -322,11 +389,11 @@ func (a *view) sessionStatusMark(summary session.Summary, r ui.Reader[theme.Pale
 			reactiveStatusDot(7, theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning }), false)
 		})
 	case rollup.ActiveRunCount > 0:
-		reduced, tip := a.ReduceMotion() || r.Peek().Reduced, m.SidebarStatusRunning()
+		reduced, tip := a.reduceMotion() || r.Peek().Reduced, m.SidebarStatusRunning()
 		accent := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })
 		violet := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Violet })
 		slot.Label(tip).Tooltip(tip).Children(func() {
-			if a.Prefs.RunningIndicatorStyle() == "spinner" {
+			if a.prefs.RunningIndicatorStyle() == "spinner" {
 				anim.DrawActionSpinner(12, accent, reduced)
 				return
 			}
@@ -386,22 +453,22 @@ func (a *view) isSessionHighlighted(sid string) bool {
 		if a.host.IsSessionHighlightedInSidebar(sid) {
 			return true
 		}
-	} else if a.CurrentID == sid {
+	} else if a.currentID() == sid {
 		return true
 	}
-	return slices.Contains(a.VisibleStageSessionIDs(), sid)
+	return slices.Contains(a.visibleStageSessionIDs(), sid)
 }
 
 func (a *view) buildFooterUpdateButton(r ui.Reader[theme.Palette], keyPrefix string) {
 	readUpd := func() (state.UpdateStatus, string, int) {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainSettings)
 		pct := 0
 		if a.host.UpdateProgressRatio != nil {
 			pct = int(math.Round(float64(a.host.UpdateProgressRatio() * 100)))
 		}
-		return a.Host.Upd.Status, a.Host.Upd.Version, pct
+		return a.hostBridge.Upd.Status, a.hostBridge.Upd.Version, pct
 	}
 	statusCol := func(cur theme.Palette, st state.UpdateStatus) s.Color {
 		switch st {
@@ -447,19 +514,21 @@ func (a *view) buildFooterUpdateButton(r ui.Reader[theme.Palette], keyPrefix str
 		kit.AnimatedIconGroup(keyPrefix+"footer-update-icon", icons.Download, 13.5, s.Color{})
 	})
 	btn.OnClick(func() {
-		a.CloseTransientPopovers()
-		a.Overlays.CmdK.Open = false
+		win := a.mainWin
+		win.CloseTransientPopovers()
+		win.CmdK.Open = false
+		win.SyncCmdKSignals()
 		if a.host.OpenUpdateDialog != nil {
 			a.host.OpenUpdateDialog()
-			a.Signals.Notify(kit.DomainOverlays)
+			a.signals.Notify(kit.DomainOverlays)
 			return
 		}
-		a.OpenSettings(state.SecAbout)
+		a.openSettings(state.SecAbout)
 	})
 }
 
 func (a *view) buildProjectSortAction(keyPrefix string) {
-	sortOpen := func() bool { return a.SessionList.ProjectSortMenuOpen }
+	sortOpen := func() bool { return a.sessionList.ProjectSortMenuOpen }
 	sortBtn := action.IconButton(action.IconSpec{
 		Key:         keyPrefix + "sec-projects-sort",
 		Icon:        icons.ListFilter,
@@ -472,16 +541,16 @@ func (a *view) buildProjectSortAction(keyPrefix string) {
 		Expanded:    sortOpen,
 		HasExpanded: true,
 		OnClick: func() {
-			next := !a.SessionList.ProjectSortMenuOpen
-			a.CloseTransientPopovers()
-			a.SessionList.ProjectSortMenuOpen = next
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			next := !a.sessionList.ProjectSortMenuOpen
+			a.mainWin.CloseTransientPopovers()
+			a.sessionList.ProjectSortMenuOpen = next
+			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		},
 	})
-	if prev := a.SessionList.ProjectSortBtnHandle; prev != sortBtn {
-		a.SessionList.ProjectSortBtnHandle = sortBtn
-		if a.SessionList.ProjectSortMenuOpen {
-			ui.Current().Post(func() { a.Signals.Notify(kit.DomainOverlays) })
+	if prev := a.sessionList.ProjectSortBtnHandle; prev != sortBtn {
+		a.sessionList.ProjectSortBtnHandle = sortBtn
+		if a.sessionList.ProjectSortMenuOpen {
+			ui.Current().Post(func() { a.signals.Notify(kit.DomainOverlays) })
 		}
 	}
 }

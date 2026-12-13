@@ -86,24 +86,24 @@ func TestPhase1ReviewStorageAndArchivedBatchConfirmDialogs(t *testing.T) {
 
 	// 1. 按天数清理与按日期区间清理必须先弹确认框，不直接删库。
 	setstorage.RequestPurgeSessionsOlderThan(&h.app.App, &h.app.settings.storage, 30)
-	if h.app.Overlays.Confirms.StoragePurge == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
+	if h.app.MainWindow().Confirms.StoragePurge == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
 		t.Fatal("按天数清理必须先弹出确认弹窗并触发模态拦截")
 	}
-	h.app.Overlays.Confirms.StoragePurge = nil
+	h.app.MainWindow().Confirms.StoragePurge = nil
 
 	now := time.Now().In(time.Local)
 	h.app.Settings.StorageDateStart = now.AddDate(0, 0, -6).Format("2006-01-02")
 	h.app.Settings.StorageDateEnd = now.Format("2006-01-02")
 	setstorage.RequestPurgeSessionsInDateRange(&h.app.App, &h.app.settings.storage)
-	if h.app.Overlays.Confirms.StoragePurge == nil || h.app.Overlays.Confirms.StoragePurge.Start != h.app.Settings.StorageDateStart {
-		t.Fatalf("按日期区间清理必须先弹出确认弹窗，got=%+v", h.app.Overlays.Confirms.StoragePurge)
+	if h.app.MainWindow().Confirms.StoragePurge == nil || h.app.MainWindow().Confirms.StoragePurge.Start != h.app.Settings.StorageDateStart {
+		t.Fatalf("按日期区间清理必须先弹出确认弹窗，got=%+v", h.app.MainWindow().Confirms.StoragePurge)
 	}
-	h.app.Overlays.Confirms.StoragePurge = nil
+	h.app.MainWindow().Confirms.StoragePurge = nil
 
 	// 2. 已归档批量删除必须先挂起确认列表，点击确认后才真正删除。
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecArchived
-	h.app.Overlays.Confirms.ArchivedBatchDeleteIDs = []string{s1.ID, s2.ID}
+	h.app.MainWindow().Confirms.ArchivedBatchDeleteIDs = []string{s1.ID, s2.ID}
 	h.app.Signals.Notify()
 	if !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
 		t.Fatal("已归档批量删除确认弹窗应计入 hasModalBackdropOpen")
@@ -142,7 +142,7 @@ func TestPhase1ReviewModelSwitchResendPreservesImageAndNoDuplicate(t *testing.T)
 
 	h.app.ModelIdx = 0
 	chatmodelmenu.ChooseModel(&h.app.App, &h.app.chat.modelmenu, 1)
-	if h.app.Overlays.Confirms.ModelSwitch == nil {
+	if h.app.MainWindow().Confirms.ModelSwitch == nil {
 		t.Fatal("连接中切换模型应弹出确认框")
 	}
 	chatmodelmenu.ConfirmModelSwitchAndResend(&h.app.App, &h.app.chat.modelmenu)
@@ -225,10 +225,10 @@ func TestPhase1ReviewTerminalLinksProcessNameAndRename(t *testing.T) {
 
 	// 3. 终端自定义重命名弹窗与提交生效。
 	panelterminal.OpenTerminalRenameDialog(&h.app.App, &h.app.panels.terminal, tab)
-	if h.app.Overlays.Confirms.TerminalRename == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
+	if h.app.MainWindow().Confirms.TerminalRename == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
 		t.Fatal("打开终端重命名弹窗后应置位 terminalRename 并触发模态拦截")
 	}
-	h.app.Overlays.Confirms.TerminalRename.Draft = "后端服务"
+	h.app.MainWindow().Confirms.TerminalRename.Draft = "后端服务"
 	panelterminal.CommitTerminalRename(&h.app.App, &h.app.panels.terminal)
 	if tab.CustomTitle != "后端服务" {
 		t.Fatalf("提交终端重命名后 customTitle 应更新，got=%q", tab.CustomTitle)
@@ -245,12 +245,12 @@ func TestPhase1ReviewToastGroupingSidebarAnchorsAndStores(t *testing.T) {
 		t.Fatalf("同帧重复同 ID 提示应合并为 1 条，got=%d", len(h.app.PendingToasts))
 	}
 	tok := h.app.PendingToasts[0]
-	if tok.ID != "net-err" || h.app.Overlays.ToastCounts["net-err"] != 2 {
-		t.Fatalf("Toast 应保留显式 ID 且计数为 2：id=%q count=%d", tok.ID, h.app.Overlays.ToastCounts["net-err"])
+	if tok.ID != "net-err" || h.app.ToastCounts["net-err"] != 2 {
+		t.Fatalf("Toast 应保留显式 ID 且计数为 2：id=%q count=%d", tok.ID, h.app.ToastCounts["net-err"])
 	}
 	tok.OnClose()
-	if h.app.Overlays.ToastCounts["net-err"] != 0 {
-		t.Fatalf("关闭 Toast 后分组计数应清零，got=%d", h.app.Overlays.ToastCounts["net-err"])
+	if h.app.ToastCounts["net-err"] != 0 {
+		t.Fatalf("关闭 Toast 后分组计数应清零，got=%d", h.app.ToastCounts["net-err"])
 	}
 
 	// 2. 侧栏单条归档空项目后自动收起该项目分组 + 菜单 anchorKey 隔离。

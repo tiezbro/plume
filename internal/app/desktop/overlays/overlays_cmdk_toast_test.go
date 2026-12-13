@@ -100,8 +100,8 @@ func TestCmdKPlacesGroupAndStudioSkinHidesThemeEntries(t *testing.T) {
 		t.Fatal("执行「扩展」入口应切换到扩展中心页")
 	}
 	railEntry.Run()
-	if a.Overlays.ActivePluginRailPage != "scheduled" || a.AgentRuntime.SidebarNav.IsExtensions() {
-		t.Fatalf("执行插件页入口应打开 scheduled 并离开扩展页：page=%q ext=%v", a.Overlays.ActivePluginRailPage, a.AgentRuntime.SidebarNav.IsExtensions())
+	if a.MainWindow().ActivePluginRailPage != "scheduled" || a.AgentRuntime.SidebarNav.IsExtensions() {
+		t.Fatalf("执行插件页入口应打开 scheduled 并离开扩展页：page=%q ext=%v", a.MainWindow().ActivePluginRailPage, a.AgentRuntime.SidebarNav.IsExtensions())
 	}
 	setEntry.Run()
 	if !a.Settings.SettingsOpen {
@@ -216,7 +216,7 @@ func TestCmdKPanelActionsLeaveStandalonePages(t *testing.T) {
 			OpenGitPanel:            func() { called["git"] = true },
 		},
 	}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	m := locales.In("zh-Hans")
 	entries := v.cmdKEntries(m, "")
 	byID := map[string]CmdKEntry{}
@@ -230,11 +230,11 @@ func TestCmdKPanelActionsLeaveStandalonePages(t *testing.T) {
 			t.Fatalf("Cmd+K 缺少预期动作 %q", id)
 		}
 		a.AgentRuntime.SidebarNav.SwitchTo("extensions")
-		a.Overlays.ActivePluginRailPage = "usage"
+		a.MainWindow().ActivePluginRailPage = "usage"
 		e.Run()
-		if a.AgentRuntime.SidebarNav.IsExtensions() || a.Overlays.ActivePluginRailPage != "" {
+		if a.AgentRuntime.SidebarNav.IsExtensions() || a.MainWindow().ActivePluginRailPage != "" {
 			t.Fatalf("执行 Cmd+K 动作 %q 后必须离开扩展页与插件独立页：ext=%v rail=%q",
-				id, a.AgentRuntime.SidebarNav.IsExtensions(), a.Overlays.ActivePluginRailPage)
+				id, a.AgentRuntime.SidebarNav.IsExtensions(), a.MainWindow().ActivePluginRailPage)
 		}
 	}
 	skinEntry, ok := byID["act-skin-studio"]
@@ -245,11 +245,11 @@ func TestCmdKPanelActionsLeaveStandalonePages(t *testing.T) {
 		t.Fatalf("换肤工坊改为弹窗后应归入去处分组，实际=%q", skinEntry.Group)
 	}
 	a.AgentRuntime.SidebarNav.SwitchTo("extensions")
-	a.Overlays.ActivePluginRailPage = "usage"
+	a.MainWindow().ActivePluginRailPage = "usage"
 	skinEntry.Run()
-	if !a.AgentRuntime.SidebarNav.IsExtensions() || a.Overlays.ActivePluginRailPage != "usage" {
+	if !a.AgentRuntime.SidebarNav.IsExtensions() || a.MainWindow().ActivePluginRailPage != "usage" {
 		t.Fatalf("打开换肤工坊弹窗不应强制离开当前独立页：ext=%v rail=%q",
-			a.AgentRuntime.SidebarNav.IsExtensions(), a.Overlays.ActivePluginRailPage)
+			a.AgentRuntime.SidebarNav.IsExtensions(), a.MainWindow().ActivePluginRailPage)
 	}
 	for _, k := range []string{"term", "files", "git", "skin"} {
 		if !called[k] {
@@ -293,7 +293,7 @@ func TestLightboxAnnotateUsesExplicitFromBubbleAndValidatesRoot(t *testing.T) {
 		},
 	}
 	tester := ui.NewTester(func() {
-		(&view{App: a, host: h}).buildImageLightbox()
+		newView(a, h).buildImageLightbox()
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")
 

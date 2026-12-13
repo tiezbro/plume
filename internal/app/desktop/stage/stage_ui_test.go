@@ -97,7 +97,7 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 
 func TestSplitStageRenderDualTitlesVeilFocusSwitchAndNoRemount(t *testing.T) {
 	h := newStageTestHarness(t)
-	h.app.Overlays.LastWinW = 1200
+	h.app.MainWindow().LastWinW = 1200
 
 	// 为 s1 预先挂一个常驻终端标签，验证切焦保存/恢复面板态且绝不销毁 PTY。
 	termTab := &state.PanelTab{Id: 1, Kind: state.PanelTerminal, Number: 1}
@@ -125,7 +125,7 @@ func TestSplitStageRenderDualTitlesVeilFocusSwitchAndNoRemount(t *testing.T) {
 			p.Reduced = true
 			sz := ui.Untrack(ui.Current().Size().Get)
 			w, hh := sz.Width, sz.Height
-			h.app.Overlays.LastWinW = w
+			h.app.MainWindow().LastWinW = w
 			ui.Column().Key("ui-test-root").Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				ui.Row().Key("ui-test-top").Style(s.Height(kit.MainToolbarHeight), s.NoShrink(true), s.Width(s.Fill)).Children(func() {
 					h.stage.BuildStageTopRow(w, hh-kit.MainToolbarHeight, 10, 10, nil)
@@ -212,7 +212,7 @@ func assertCleanSignals(t *testing.T, tt *ui.Tester) {
 
 func TestDividerDragZeroClickCancelDoubleClickAndKeyboard(t *testing.T) {
 	h := newStageTestHarness(t)
-	h.app.Overlays.LastWinW = 1200
+	h.app.MainWindow().LastWinW = 1200
 	if !h.stage.OpenSplit("s2") {
 		t.Fatal("OpenSplit(s2) failed")
 	}
@@ -223,7 +223,7 @@ func TestDividerDragZeroClickCancelDoubleClickAndKeyboard(t *testing.T) {
 		p.Reduced = true
 		sz := ui.Untrack(ui.Current().Size().Get)
 		w, hh := sz.Width, sz.Height
-		h.app.Overlays.LastWinW = w
+		h.app.MainWindow().LastWinW = w
 		h.stage.BuildStageBody(w, hh, func(req PaneRenderReq) {
 			ui.Box().Key("drag-pane-"+req.PaneID).Style(s.Width(s.Fill), s.Height(s.Fill))
 		})
@@ -318,7 +318,7 @@ func TestNarrowRejectDegradeRestoreAndToggle(t *testing.T) {
 	m := locales.In("zh-Hans")
 
 	// 1. 窄屏 < 760px 拒开并弹警告 Toast。
-	h.app.Overlays.LastWinW = 700
+	h.app.MainWindow().LastWinW = 700
 	if h.stage.OpenSplit("s2") {
 		t.Fatal("OpenSplit must fail on 700px window")
 	}
@@ -327,7 +327,7 @@ func TestNarrowRejectDegradeRestoreAndToggle(t *testing.T) {
 	}
 
 	// 2. 宽屏打开分屏后缩窄工作区到 600px（< 641）：临时退化单屏，拉宽回 1200px 自动恢复且聚焦右屏不重挂。
-	h.app.Overlays.LastWinW = 1200
+	h.app.MainWindow().LastWinW = 1200
 	if !h.stage.OpenSplit("s2") {
 		t.Fatal("OpenSplit should succeed on 1200px")
 	}

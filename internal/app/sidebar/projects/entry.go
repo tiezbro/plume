@@ -4,6 +4,7 @@ package projects
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
@@ -46,87 +47,222 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt           *state.Runtime
+	signals      *kit.UISignals
+	prefs        *state.Preferences
+	panels       *state.PanelHostState
+	workspace    *state.WorkspaceUIState
+	sessionList  *state.SessionListState
+	composer     *state.ComposerUIState
+	agentRuntime *state.AgentRuntimeState
+	hostBridge   *state.HostBridgeState
+	mainWin      *state.WindowScope
+	projects     *[]project.Project
+	sessions     *[]session.Summary
+	draft        **state.SessionView
+	host         *Host
+
+	currentID                func() string
+	dataDir                  func() string
+	activePane               func() *state.ChatPane
+	chatWorkspaceRoot        func() string
+	currentSessionCWD        func() string
+	currentWindow            func() *state.WindowScope
+	dismissSidebarHoverCard  func()
+	findProject              func(string) (*project.Project, int)
+	findProjectByPath        func(string) (*project.Project, int)
+	globalProjectSnapshot    func() project.GlobalSnapshot
+	isChatWorkspacePath      func(string) bool
+	projectForSession        func(string) *project.Project
+	pushToast                func(ui.Toast)
+	reduceMotion             func() bool
+	resetDraftModelSelection func()
+	savePreferences          func()
+	selectDraftProject       func(string)
+	sessionCWD               func(string) string
+	visiblePanes             func() []*state.ChatPane
+	windowForPane            func(*state.ChatPane) *state.WindowScope
+	workspaceCacheEntryFor   func(string) *state.WorkspaceCacheEntry
+
+	sessionMenuItem                func(string, *ui.SVG, string, bool, float32, func())
+	hasRunningSessionOrSubsessions func(string) bool
+	sidebarGroups                  func() *state.SidebarGroupsCache
+	isSectionCollapsed             func(string) bool
+	toggleSectionCollapsed         func(string)
+	replaceSessionSummary          func(session.Summary)
+	setSessionArchived             func(string, bool)
+	pressSidebarHoverCard          func(state.SidebarHoverCardKind, string, bool, ui.Point)
+	isSidebarDragging              func() bool
+	trackSidebarHoverCard          func(state.SidebarHoverCardKind, string, ui.Rect)
+	leaveSidebarHoverCard          func(state.SidebarHoverCardKind, string)
+	moveSidebarHoverCard           func(state.SidebarHoverCardKind, string, ui.Rect, ui.Point)
+	buildGroupActivity             func([]session.Summary, int, s.Color)
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	if a == nil {
+		return &view{host: host}
+	}
+	return &view{
+		rt:                       a.RT,
+		signals:                  &a.Signals,
+		prefs:                    &a.Prefs,
+		panels:                   &a.Panels,
+		workspace:                &a.Workspace,
+		sessionList:              &a.SessionList,
+		composer:                 &a.Composer,
+		agentRuntime:             &a.AgentRuntime,
+		hostBridge:               &a.Host,
+		mainWin:                  a.MainWindow(),
+		projects:                 &a.Projects,
+		sessions:                 &a.Sessions,
+		draft:                    &a.Draft,
+		host:                     host,
+		currentID:                func() string { return a.CurrentID },
+		dataDir:                  func() string { return a.DataDir },
+		activePane:               a.ActivePane,
+		chatWorkspaceRoot:        a.ChatWorkspaceRoot,
+		currentSessionCWD:        a.CurrentSessionCWD,
+		currentWindow:            a.CurrentWindow,
+		dismissSidebarHoverCard:  a.DismissSidebarHoverCard,
+		findProject:              a.FindProject,
+		findProjectByPath:        a.FindProjectByPath,
+		globalProjectSnapshot:    a.GlobalProjectSnapshot,
+		isChatWorkspacePath:      a.IsChatWorkspacePath,
+		projectForSession:        a.ProjectForSession,
+		pushToast:                a.PushToast,
+		reduceMotion:             a.ReduceMotion,
+		resetDraftModelSelection: a.ResetDraftModelSelection,
+		savePreferences:          a.SavePreferences,
+		selectDraftProject:       a.SelectDraftProject,
+		sessionCWD:               a.SessionCWD,
+		visiblePanes:             a.VisiblePanes,
+		windowForPane:            a.WindowForPane,
+		workspaceCacheEntryFor:   a.WorkspaceCacheEntryFor,
+		sessionMenuItem: func(key string, icon *ui.SVG, label string, danger bool, arg0 float32, onClick func()) {
+			sidebarsess.SessionMenuItem(a, key, icon, label, danger, arg0, onClick)
+		},
+		hasRunningSessionOrSubsessions: func(id string) bool { return sidebarsess.HasRunningSessionOrSubsessions(a, id) },
+		sidebarGroups:                  func() *state.SidebarGroupsCache { return sidebarsess.SidebarGroups(a, host.Sessions) },
+		isSectionCollapsed:             func(key string) bool { return sidebarsess.IsSectionCollapsed(a, key) },
+		toggleSectionCollapsed:         func(key string) { sidebarsess.ToggleSectionCollapsed(a, key) },
+		replaceSessionSummary:          func(updated session.Summary) { sidebarsess.ReplaceSessionSummary(a, updated) },
+		setSessionArchived:             func(id string, archived bool) { sidebarsess.SetSessionArchived(a, host.Sessions, id, archived) },
+		pressSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, hasPt bool, pt ui.Point) {
+			sidebarsess.PressSidebarHoverCard(a, host.Sessions, kind, id, hasPt, pt)
+		},
+		isSidebarDragging: func() bool { return sidebarsess.IsSidebarDragging(a) },
+		trackSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, rect ui.Rect) {
+			sidebarsess.TrackSidebarHoverCard(a, host.Sessions, kind, id, rect)
+		},
+		leaveSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string) {
+			sidebarsess.LeaveSidebarHoverCard(a, host.Sessions, kind, id)
+		},
+		moveSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, rect ui.Rect, pt ui.Point) {
+			sidebarsess.MoveSidebarHoverCard(a, host.Sessions, kind, id, rect, pt)
+		},
+		buildGroupActivity: func(list []session.Summary, count int, col s.Color) {
+			sidebarsess.BuildGroupActivity(a, host.Sessions, list, count, col)
+		},
+	}
 }
 
 func AddFolderToProject(a *state.App, h *Host, projectID, dir string) {
-	(&view{App: a, host: h.orEmpty()}).addFolderToProject(projectID, dir)
+	newView(a, h).addFolderToProject(projectID, dir)
 }
 
 func AddProjectFromDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).addProjectFromDialog()
+	newView(a, h).addProjectFromDialog()
 }
 
 func AddProjectPath(a *state.App, h *Host, dir string) *project.Project {
-	return (&view{App: a, host: h.orEmpty()}).addProjectPath(dir)
+	return newView(a, h).addProjectPath(dir)
 }
 
 func ArchiveProjectSessions(a *state.App, h *Host, projectID string) {
-	(&view{App: a, host: h.orEmpty()}).archiveProjectSessions(projectID)
+	newView(a, h).archiveProjectSessions(projectID)
 }
 
+// BuildBranchMenuPopover 在主窗口挂载 Git 分支切换弹出菜单。
 func BuildBranchMenuPopover(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildBranchMenuPopover()
+	BuildBranchMenuPopoverFor(a, h, a.MainWindow())
+}
+
+// BuildBranchMenuPopoverFor 在指定窗口作用域挂载 Git 分支切换弹出菜单。
+func BuildBranchMenuPopoverFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildBranchMenuPopover(win)
 }
 
 func BuildComposerWorkspaceBar(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildComposerWorkspaceBarFor(a.Overlays.RenderPane)
+	var rp *state.ChatPane
+	if win := a.CurrentWindow(); win != nil {
+		rp = win.RenderPane
+	}
+	newView(a, h).buildComposerWorkspaceBarFor(rp)
 }
 
 // BuildComposerWorkspaceBarFor 为指定 ChatPane 渲染会话隔离的工作区项目与 Git 状态条。
 func BuildComposerWorkspaceBarFor(a *state.App, h *Host, cp *state.ChatPane) {
-	(&view{App: a, host: h.orEmpty()}).buildComposerWorkspaceBarFor(cp)
+	newView(a, h).buildComposerWorkspaceBarFor(cp)
 }
 
 // GitStatusForCWD 按目标工作目录读取 WorkspaceCache 隔离的 Git 状态快照（不覆盖激活窗格状态）。
 func GitStatusForCWD(a *state.App, cwd string) *gitutil.Status {
-	return (&view{App: a}).gitStatusForCWD(cwd)
+	return newView(a, nil).gitStatusForCWD(cwd)
 }
 
 // EnsureWorkspaceGitStatusFor 按目标工作目录懒加载 Git 状态到 WorkspaceCache[cwd]，避免双分屏不同项目互相覆写。
 func EnsureWorkspaceGitStatusFor(a *state.App, cwd string) {
-	(&view{App: a}).ensureWorkspaceGitStatusFor(cwd)
+	newView(a, nil).ensureWorkspaceGitStatusFor(cwd)
 }
 
 // EnsureWorkspaceConfigFor 按目标工作目录懒加载项目配置到 WorkspaceCache[cwd]，避免双分屏不同项目互相覆写。
 func EnsureWorkspaceConfigFor(a *state.App, h *Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).ensureWorkspaceConfigFor(cwd)
+	newView(a, h).ensureWorkspaceConfigFor(cwd)
 }
 
 func BuildProjectCreateDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildProjectCreateDialog()
+	newView(a, h).buildProjectCreateDialog()
 }
 
 func BuildProjectFoldersDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildProjectFoldersDialog()
+	newView(a, h).buildProjectFoldersDialog()
 }
 
 func BuildProjectMenu(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildProjectMenu()
+	newView(a, h).buildProjectMenu()
 }
 
+// BuildProjectPickerPopover 在主窗口挂载工作区项目选择弹出菜单。
 func BuildProjectPickerPopover(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildProjectPickerPopover()
+	BuildProjectPickerPopoverFor(a, h, a.MainWindow())
+}
+
+// BuildProjectPickerPopoverFor 在指定窗口作用域挂载工作区项目选择弹出菜单。
+func BuildProjectPickerPopoverFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildProjectPickerPopover(win)
 }
 
 // ToggleProjectPickerFor 切换打开或关闭目标窗格的项目选择器浮层（供顶栏项目面包屑与工作区条共用）。
 func ToggleProjectPickerFor(a *state.App, cp *state.ChatPane) {
-	v := &view{App: a}
-	pickerOpen := a.Workspace.ProjectPickerOpen && (a.Overlays.Popovers.AnchorPaneID == "" || cp == nil || a.Overlays.Popovers.AnchorPaneID == cp.ID)
+	v := newView(a, nil)
+	win := a.WindowForPane(cp)
+	pickerOpen := a.Workspace.ProjectPickerOpen && win != nil &&
+		((win.AnchorPaneID == "" && !win.Popout) || cp == nil || win.AnchorPaneID == cp.ID)
 	if pickerOpen {
-		v.closeProjectPicker()
+		v.closeProjectPickerFor(win)
 		return
 	}
 	v.openProjectPickerFor(cp)
 }
 
 func BuildProjectRemoveDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildProjectRemoveDialog()
+	newView(a, h).buildProjectRemoveDialog()
 }
 
 func BuildSidebarCarriedPill(a *state.App) {
-	(&view{App: a}).buildSidebarCarriedPill()
+	newView(a, nil).buildSidebarCarriedPill()
 }
 
 // ProjectStickyHooks 衔接侧栏两级透明吸顶槽：列表流内登记项目头、容器与展开/后续状态，并在被二级吸顶槽接管时让位隐藏。
@@ -147,122 +283,122 @@ func BuildSidebarProjectGroup(
 	now time.Time,
 	sticky ProjectStickyHooks,
 ) {
-	(&view{App: a, host: h.orEmpty()}).buildSidebarProjectGroup(
+	newView(a, h).buildSidebarProjectGroup(
 		keyPrefix, projIdx, proj, sessions, nodes, rootIDs, now, sticky,
 	)
 }
 
 // BuildSidebarProjectStickyHeader 在侧栏顶层独立透明吸顶槽内渲染当前吸顶项目头，完整复用点击/悬停/新建/菜单交互。
 func BuildSidebarProjectStickyHeader(a *state.App, h *Host, keyPrefix string, proj project.Project, sessions []session.Summary, onToggle func()) {
-	v := &view{App: a, host: h.orEmpty()}
+	v := newView(a, h)
 	secKey := state.ProjectKeyPrefix + proj.ID
 	open := func() bool {
-		_ = v.Signals.Watch(kit.DomainSidebar)
-		return !sidebarsess.IsSectionCollapsed(v.App, secKey)
+		_ = v.signals.Watch(kit.DomainSidebar)
+		return !v.isSectionCollapsed(secKey)
 	}
 	v.buildProjectHeaderShell(keyPrefix+"sticky-proj-"+proj.ID, secKey, -1, proj, sessions, open, false, onToggle)
 }
 
 func CreateProject(a *state.App, h *Host, name string, folders []string) *project.Project {
-	return (&view{App: a, host: h.orEmpty()}).createProject(name, folders)
+	return newView(a, h).createProject(name, folders)
 }
 
 func CurrentScope(a *state.App) workspace.Scope {
-	return (&view{App: a}).currentScope()
+	return newView(a, nil).currentScope()
 }
 
 func EffectivePermission(a *state.App) (mode agent.PermissionMode, tightened bool, warnings []string) {
-	return (&view{App: a}).effectivePermission()
+	return newView(a, nil).effectivePermission()
 }
 
 func MoveProject(a *state.App, from, to int) {
-	(&view{App: a}).moveProject(from, to)
+	newView(a, nil).moveProject(from, to)
 }
 
 func MoveSessionToProject(a *state.App, h *Host, sessionID, projectID string) {
-	(&view{App: a, host: h.orEmpty()}).moveSessionToProject(sessionID, projectID)
+	newView(a, h).moveSessionToProject(sessionID, projectID)
 }
 
 // PromoteChatWorkspace 打开目录选择器将散聊临时工作区一键升级为正式项目。
 func PromoteChatWorkspace(a *state.App, h *Host, sessionID, chatDir string) {
-	(&view{App: a, host: h.orEmpty()}).promoteChatWorkspaceDialog(sessionID, chatDir)
+	newView(a, h).promoteChatWorkspaceDialog(sessionID, chatDir)
 }
 
 // PromoteChatWorkspaceToDir 将散聊临时工作区同步迁移并升级为指定目录的正式项目。
 func PromoteChatWorkspaceToDir(a *state.App, h *Host, sessionID, chatDir, targetDir string) (*project.Project, int, error) {
-	return (&view{App: a, host: h.orEmpty()}).promoteChatWorkspaceToDir(sessionID, chatDir, targetDir)
+	return newView(a, h).promoteChatWorkspaceToDir(sessionID, chatDir, targetDir)
 }
 
 func NewChatInProject(a *state.App, h *Host, projectID string) {
-	(&view{App: a, host: h.orEmpty()}).newChatInProject(projectID)
+	newView(a, h).newChatInProject(projectID)
 }
 
 func OnWorkspaceChanged(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).onWorkspaceChanged()
+	newView(a, h).onWorkspaceChanged()
 }
 
 // LoadBranchesFor 异步加载指定工作区目录的 Git 分支列表并缓存。
 func LoadBranchesFor(a *state.App, h *Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).loadBranchesFor(cwd)
+	newView(a, h).loadBranchesFor(cwd)
 }
 
 // SwitchGitBranch 将指定工作区切换到目标 Git 分支并刷新界面状态。
 func SwitchGitBranch(a *state.App, h *Host, cwd, target string) {
-	(&view{App: a, host: h.orEmpty()}).switchGitBranch(cwd, target)
+	newView(a, h).switchGitBranch(cwd, target)
 }
 
 // CreateAndSwitchGitBranch 在指定工作区新建并切换到目标 Git 分支。
 func CreateAndSwitchGitBranch(a *state.App, h *Host, cwd, target string) {
-	(&view{App: a, host: h.orEmpty()}).createAndSwitchGitBranch(cwd, target)
+	newView(a, h).createAndSwitchGitBranch(cwd, target)
 }
 
 func OpenProjectCreateDialog(a *state.App) {
-	(&view{App: a}).openProjectCreateDialog()
+	newView(a, nil).openProjectCreateDialog()
 }
 
 func RefreshGitStatusFor(a *state.App, cwd string, force bool) {
-	(&view{App: a}).refreshGitStatusFor(cwd, force)
+	newView(a, nil).refreshGitStatusFor(cwd, force)
 }
 
 func RefreshProjectConfigFor(a *state.App, h *Host, cwd string) {
-	(&view{App: a, host: h.orEmpty()}).refreshProjectConfigFor(cwd)
+	newView(a, h).refreshProjectConfigFor(cwd)
 }
 
 // EffectiveProjectConfigFor 返回指定工作区目录的有效项目级配置覆写快照。
 func EffectiveProjectConfigFor(a *state.App, cwd string) project.ProjectConfig {
-	return (&view{App: a}).effectiveProjectConfigFor(cwd)
+	return newView(a, nil).effectiveProjectConfigFor(cwd)
 }
 
 func RemoveProject(a *state.App, h *Host, projectID string) {
-	(&view{App: a, host: h.orEmpty()}).removeProject(projectID)
+	newView(a, h).removeProject(projectID)
 }
 
 func RenameProject(a *state.App, projectID, newName string) {
-	(&view{App: a}).renameProject(projectID, newName)
+	newView(a, nil).renameProject(projectID, newName)
 }
 
 func ReorderProjectSession(a *state.App, h *Host, projectID string, currentRootIDs []string, from, to int) {
-	(&view{App: a, host: h.orEmpty()}).reorderProjectSession(projectID, currentRootIDs, from, to)
+	newView(a, h).reorderProjectSession(projectID, currentRootIDs, from, to)
 }
 
 func SaveProjects(a *state.App) {
-	(&view{App: a}).saveProjects()
+	newView(a, nil).saveProjects()
 }
 
 func ScopeForSession(a *state.App, sessionID string) workspace.Scope {
-	return (&view{App: a}).scopeForSession(sessionID)
+	return newView(a, nil).scopeForSession(sessionID)
 }
 
 func SelectWorkspaceProject(a *state.App, h *Host, projectID string) {
-	(&view{App: a, host: h.orEmpty()}).selectWorkspaceProject(projectID)
+	newView(a, h).selectWorkspaceProject(projectID)
 }
 
 func SetAllProjectsCollapsed(a *state.App, collapsed bool) {
-	(&view{App: a}).setAllProjectsCollapsed(collapsed)
+	newView(a, nil).setAllProjectsCollapsed(collapsed)
 }
 
 func SetGlobalProjectSortMode(a *state.App, mode string) {
-	(&view{App: a}).setGlobalProjectSortMode(mode)
+	newView(a, nil).setGlobalProjectSortMode(mode)
 }
 
 // FormatGroupedInt 将非负整数按千分位格式化（委托给 internal/ui/atoms/display.FormatGroupedInt）。

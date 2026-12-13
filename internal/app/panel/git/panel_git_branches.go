@@ -32,7 +32,7 @@ func (a *view) loadGitBranches(st *state.GitPanelState, force bool) {
 		return
 	}
 	st.BranchesLoading, st.BranchesGen = true, st.BranchesGen+1
-	gen, root, update := st.BranchesGen, st.Status.Root, a.RT.Dispatch
+	gen, root, update := st.BranchesGen, st.Status.Root, a.rt.Dispatch
 	go func() {
 		list, err := gitutil.ListBranches(context.Background(), root)
 		update(func() {
@@ -43,7 +43,7 @@ func (a *view) loadGitBranches(st *state.GitPanelState, force bool) {
 			if err != nil {
 				st.Branches = gitutil.BranchList{}
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if err == nil && a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
@@ -104,8 +104,8 @@ func (a *view) startGitBranchCompare(st *state.GitPanelState, base, head string)
 	st.CompareLoading = true
 	st.CompareFiles = nil
 	st.CompareOpenFiles, st.CompareGen = map[string]bool{}, st.CompareGen+1
-	a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-	gen, root, update := st.CompareGen, st.Status.Root, a.RT.Dispatch
+	a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+	gen, root, update := st.CompareGen, st.Status.Root, a.rt.Dispatch
 	go func() {
 		files, err := gitutil.RefDiffFiles(context.Background(), root, base, head)
 		update(func() {
@@ -116,7 +116,7 @@ func (a *view) startGitBranchCompare(st *state.GitPanelState, base, head string)
 			if err != nil {
 				st.CompareFiles = nil
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if err == nil && a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
@@ -129,7 +129,7 @@ func (a *view) toggleGitCompareFile(st *state.GitPanelState, base, head string, 
 	key := "r:" + base + ".." + head + ":" + ch.Path
 	if st.CompareOpenFiles[ch.Path] {
 		delete(st.CompareOpenFiles, ch.Path)
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	st.CompareOpenFiles[ch.Path] = true
@@ -137,7 +137,7 @@ func (a *view) toggleGitCompareFile(st *state.GitPanelState, base, head string, 
 	a.loadGitDiffCacheEntry(st, key, ch.Path, func(ctx context.Context, root string) (gitutil.FileDiffDetail, error) {
 		return gitutil.RefFileDiffDetail(ctx, root, base, head, fileCopy)
 	})
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) submitGitNewBranch(st *state.GitPanelState) {
@@ -178,7 +178,7 @@ type (
 )
 
 func (a *view) buildGitBranchesView(tab *state.PanelTab, st *state.GitPanelState) {
-	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
+	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	if !st.BranchesLoaded && !st.BranchesLoading {
 		c.Post(func() { a.loadGitBranches(st, false) })
 	}
@@ -218,7 +218,7 @@ func (a *view) buildGitBranchesView(tab *state.PanelTab, st *state.GitPanelState
 }
 
 func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, canSplitFn func() bool) {
-	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
+	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	ui.DynamicOn(func() gitBrCmpKey {
 		_ = panelRev.Get()
 		return gitBrCmpKey{loading: st.CompareLoading, gen: st.CompareGen, count: len(st.CompareFiles), loc: c.Locale()}
@@ -245,7 +245,7 @@ func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, can
 				OnClick: func() {
 					st.CompareBase, st.CompareHead, st.CompareFiles = "", "", nil
 					st.CompareBaseMenuOpen, st.CompareHeadMenuOpen = false, false
-					a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+					a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 				},
 			})
 			a.buildGitCompareBranchPicker(tabID, st, true, st.CompareBase)
@@ -302,7 +302,7 @@ func (a *view) buildGitBranchCompareView(tabID int, st *state.GitPanelState, can
 func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
 	controlCursor := theme.ControlCursor()
 
-	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
+	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	creatingMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.CreatingBranch }))
 	busyFn := a.gitBusyReader(st)
 
@@ -371,7 +371,7 @@ func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
 		})
 		btn.OnClick(func() {
 			st.CreatingBranch, st.NewBranchName = !st.CreatingBranch, ""
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 		})
 	})
 
@@ -393,7 +393,7 @@ func (a *view) buildGitBranchListView(tabID int, st *state.GitPanelState) {
 						}
 						if k.Mods == 0 && k.Key == ui.KeyEscape {
 							st.CreatingBranch, st.NewBranchName = false, ""
-							a.Signals.Notify(kit.DomainPanel)
+							a.signals.Notify(kit.DomainPanel)
 							return true
 						}
 						return false
@@ -478,10 +478,10 @@ func generateCommitMessageThreeTier(
 }
 
 func (a *view) directCommitModelCandidates() []state.ComposerModel {
-	out := make([]state.ComposerModel, 0, len(a.Models)+3)
+	out := make([]state.ComposerModel, 0, len(a.models())+3)
 	addByID := func(want string) {
 		if w := strings.TrimSpace(want); w != "" {
-			for _, m := range a.Models {
+			for _, m := range a.models() {
 				if m.Id == w || m.ModelID == w {
 					out = append(out, m)
 					return
@@ -489,12 +489,12 @@ func (a *view) directCommitModelCandidates() []state.ComposerModel {
 			}
 		}
 	}
-	if active, ok := a.ActiveModel(); ok {
+	if active, ok := a.activeModel(); ok {
 		out = append(out, active)
 	}
-	addByID(a.Prefs.TitleModel)
-	addByID(a.Prefs.Model)
-	return append(out, a.Models...)
+	addByID(a.prefs.TitleModel)
+	addByID(a.prefs.Model)
+	return append(out, a.models()...)
 }
 
 func (a *view) finishCommitGenIntoDialog(st *state.GitPanelState, msg string, err error) {
@@ -504,11 +504,11 @@ func (a *view) finishCommitGenIntoDialog(st *state.GitPanelState, msg string, er
 		if err != nil {
 			desc = err.Error()
 		}
-		a.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
 	} else {
 		st.CommitMsg = strings.TrimSpace(msg)
 	}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+	a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 }
 
 func (a *view) buildGitCompareBranchPicker(tabID int, st *state.GitPanelState, isBase bool, currentBranch string) {
@@ -553,7 +553,7 @@ func (a *view) buildGitCompareBranchPopovers(tabID int, st *state.GitPanelState)
 			side = "base"
 		}
 		overlay.PopoverHost(func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainOverlays)
 			if isBase {
 				return st.CompareBaseMenuOpen
 			}

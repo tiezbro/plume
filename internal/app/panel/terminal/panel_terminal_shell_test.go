@@ -117,15 +117,13 @@ func TestTerminalOpenLinkUsesPopoutOwnerSessionID(t *testing.T) {
 
 	a := &state.App{
 		CurrentID: "sess-main",
-		Overlays: state.OverlayUIState{
-			ShiftHeld: true,
-		},
 		Panels: state.PanelHostState{
 			PanelWindows: []*state.PanelPopoutWindow{
 				{Id: 1, OwnerSessionID: "sess-popout-term", Tab: tab},
 			},
 		},
 	}
+	a.MainWindow().ShiftHeld = true
 	h := &Host{
 		OpenURL: func(rawURL, sessionID string, forceExternal bool) error {
 			gotURL, gotSID, gotForceExt = rawURL, sessionID, forceExternal

@@ -21,7 +21,7 @@ func TestGlobalOverlayBridgeRunsOncePerBatchAndCleansUp(t *testing.T) {
 		theme.With(theme.Compute(false, theme.AccentBlue, 0.5), func() {
 			ui.Show(mounted.Get, func() {
 				BuildGlobalOverlaysLive(a, &Host{}, nil)
-				a.WatchOverlaysDomainBridge()
+				a.MainWindow().WatchOverlaysDomainBridge()
 			})
 		})
 	}, 800, 600)
@@ -71,9 +71,13 @@ func TestOverlayBridgeWindowsKeepIndependentLifetimes(t *testing.T) {
 		})
 	}, 800, 600)
 	t.Cleanup(main.Close)
+	popWin := a.EnsureWindow("popout:session", true)
+	popPane := state.NewChatPane("popout:session", state.ModeFull)
+	popScope := popWin.EnsurePane(popPane)
 	popout := ui.NewTester(func() {
+		popWin.BindContext(ui.Current())
 		theme.With(theme.Compute(false, theme.AccentBlue, 0.5), func() {
-			BuildSessionWindowOverlays(a, &Host{}, state.NewChatPane("popout:session", state.ModeFull))
+			BuildSessionWindowOverlays(a, &Host{}, popWin, popScope)
 		})
 	}, 800, 600)
 	t.Cleanup(popout.Close)
@@ -111,7 +115,7 @@ func TestStandaloneCmdKBridgeReleasesWithComponent(t *testing.T) {
 	tester := ui.NewTester(func() {
 		c = ui.Current()
 		theme.With(theme.Compute(false, theme.AccentBlue, 0.5), func() {
-			ui.Show(mounted.Get, func() { (&view{App: a, host: &Host{}}).buildCmdKOverlay() })
+			ui.Show(mounted.Get, func() { newView(a, nil).buildCmdKOverlay(a.MainWindow()) })
 		})
 	}, 800, 600)
 	t.Cleanup(tester.Close)

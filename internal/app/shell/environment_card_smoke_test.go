@@ -145,7 +145,7 @@ func TestEnvironmentCardRefreshesOpenEditorMenu(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.settle()
-	card := &host.app.Overlays.EnvCard
+	card := &host.app.MainWindow().EnvCard
 	card.OpenInMenu = true
 	card.Touch()
 	host.tester.Frame()
@@ -192,7 +192,7 @@ func TestEnvironmentCardRightClickMenuAndPersistence(t *testing.T) {
 	// 右键卡片打开「显示哪些内容」菜单。
 	h.tester.RightClickAt(ui.Point{X: openInRect.X + openInRect.W/2, Y: openInRect.Y + openInRect.H/2})
 	h.settle()
-	if !h.app.Overlays.EnvCard.SectionsMenu {
+	if !h.app.MainWindow().EnvCard.SectionsMenu {
 		t.Fatalf("右键环境卡片应打开「显示哪些内容」菜单")
 	}
 	if _, ok := h.tester.Find(m.EnvSectionsTitle()); !ok {
@@ -211,7 +211,7 @@ func TestEnvironmentCardRightClickMenuAndPersistence(t *testing.T) {
 	if h.app.Prefs.EnvironmentCard == nil || !h.app.Prefs.EnvironmentCard.IsHidden(envview.SectionOpenIn) {
 		t.Fatalf("取消勾选后 prefs.EnvironmentCard 应隐藏 openIn: %+v", h.app.Prefs.EnvironmentCard)
 	}
-	if !h.app.Overlays.EnvCard.SectionsMenu {
+	if !h.app.MainWindow().EnvCard.SectionsMenu {
 		t.Fatalf("勾选后「显示哪些内容」菜单应保持打开便于连续勾选")
 	}
 	if !h.tester.HasText(m.EnvChooseSections()) {
@@ -422,8 +422,8 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 		t.Fatalf("宽屏点击环境开关失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Prefs.EnvironmentCardPrefs().Open || !h.app.Overlays.EnvCard.DockedActive {
-		t.Fatalf("宽屏打开后应持久化 Prefs.Open 且进入并排态: prefs=%+v docked=%v", h.app.Prefs.EnvironmentCardPrefs(), h.app.Overlays.EnvCard.DockedActive)
+	if !h.app.Prefs.EnvironmentCardPrefs().Open || !h.app.MainWindow().EnvCard.DockedActive {
+		t.Fatalf("宽屏打开后应持久化 Prefs.Open 且进入并排态: prefs=%+v docked=%v", h.app.Prefs.EnvironmentCardPrefs(), h.app.MainWindow().EnvCard.DockedActive)
 	}
 	dockedOpenIn, ok := h.tester.Find(revealLabel)
 	if !ok {
@@ -452,7 +452,7 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 	}
 	h.tester.ClickAt(ui.Point{X: msgRect.X + 10, Y: msgRect.Y + msgRect.H/2})
 	h.settle()
-	if !h.app.Overlays.EnvCard.DockedActive || !h.tester.HasText(revealLabel) {
+	if !h.app.MainWindow().EnvCard.DockedActive || !h.tester.HasText(revealLabel) {
 		t.Fatalf("宽屏并排态点击左栏正文不应关闭环境卡片")
 	}
 
@@ -460,8 +460,8 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 	h.app.SidebarOpen = true
 	h.app.Signals.Notify()
 	h.settle()
-	if h.tester.HasText(revealLabel) || h.app.Overlays.EnvCard.DockedActive || h.app.Overlays.EnvCard.OverlayOpen {
-		t.Fatalf("跌破并排阈值后应自动收起环境卡片: docked=%v overlay=%v", h.app.Overlays.EnvCard.DockedActive, h.app.Overlays.EnvCard.OverlayOpen)
+	if h.tester.HasText(revealLabel) || h.app.MainWindow().EnvCard.DockedActive || h.app.MainWindow().EnvCard.OverlayOpen {
+		t.Fatalf("跌破并排阈值后应自动收起环境卡片: docked=%v overlay=%v", h.app.MainWindow().EnvCard.DockedActive, h.app.MainWindow().EnvCard.OverlayOpen)
 	}
 	if !h.app.Prefs.EnvironmentCardPrefs().Open {
 		t.Fatalf("跌破并排阈值自动收起不得改写宽屏持久化偏好 Prefs.Open")
@@ -473,8 +473,8 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 		t.Fatalf("窄屏点击环境开关失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Overlays.EnvCard.OverlayOpen || h.app.Overlays.EnvCard.DockedActive {
-		t.Fatalf("窄屏点击开关应进入悬浮态: overlay=%v docked=%v", h.app.Overlays.EnvCard.OverlayOpen, h.app.Overlays.EnvCard.DockedActive)
+	if !h.app.MainWindow().EnvCard.OverlayOpen || h.app.MainWindow().EnvCard.DockedActive {
+		t.Fatalf("窄屏点击开关应进入悬浮态: overlay=%v docked=%v", h.app.MainWindow().EnvCard.OverlayOpen, h.app.MainWindow().EnvCard.DockedActive)
 	}
 	overlayOpenIn, ok := h.tester.Find(revealLabel)
 	if !ok {
@@ -492,7 +492,7 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 	}
 	h.tester.ClickAt(ui.Point{X: msgRect.X + 10, Y: msgRect.Y + msgRect.H/2})
 	h.settle()
-	if h.app.Overlays.EnvCard.OverlayOpen || h.tester.HasText(revealLabel) {
+	if h.app.MainWindow().EnvCard.OverlayOpen || h.tester.HasText(revealLabel) {
 		t.Fatalf("窄屏悬浮态点击卡片外部应自动关闭")
 	}
 
@@ -501,14 +501,14 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 		t.Fatalf("窄屏再次打开悬浮卡片失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Overlays.EnvCard.OverlayOpen {
+	if !h.app.MainWindow().EnvCard.OverlayOpen {
 		t.Fatalf("窄屏再次点击开关应打开悬浮卡片")
 	}
 	if err := h.tester.Click(m.EnvToggleLabel()); err != nil {
 		t.Fatalf("窄屏再次点击开关关闭失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.EnvCard.OverlayOpen || h.tester.HasText(revealLabel) {
+	if h.app.MainWindow().EnvCard.OverlayOpen || h.tester.HasText(revealLabel) {
 		t.Fatalf("窄屏再次点击顶栏开关应直接关闭悬浮卡片，不得重开")
 	}
 
@@ -519,7 +519,7 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 	h.settle()
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if h.app.Overlays.EnvCard.OverlayOpen || h.tester.HasText(revealLabel) {
+	if h.app.MainWindow().EnvCard.OverlayOpen || h.tester.HasText(revealLabel) {
 		t.Fatalf("窄屏悬浮态按 Esc 应关闭悬浮卡片")
 	}
 	if !h.app.Prefs.EnvironmentCardPrefs().Open {
@@ -530,8 +530,8 @@ func TestEnvironmentCardResponsiveDockOverlayAndShadow(t *testing.T) {
 	h.app.SidebarOpen = false
 	h.app.Signals.Notify()
 	h.settle()
-	if !h.app.Overlays.EnvCard.DockedActive || !h.tester.HasText(revealLabel) {
-		t.Fatalf("回到宽屏后应依据 Prefs.Open=true 自动恢复并排显示: docked=%v texts=%q", h.app.Overlays.EnvCard.DockedActive, h.tester.Texts())
+	if !h.app.MainWindow().EnvCard.DockedActive || !h.tester.HasText(revealLabel) {
+		t.Fatalf("回到宽屏后应依据 Prefs.Open=true 自动恢复并排显示: docked=%v texts=%q", h.app.MainWindow().EnvCard.DockedActive, h.tester.Texts())
 	}
 
 	// 5. 关闭减弱动效验证宽屏开关时中间正文列的平滑弹簧过渡（非单帧瞬跳），同时滚动容器始终稳居全宽。
@@ -581,7 +581,7 @@ func assertCardBottomHasShadow(t *testing.T, h *harness, openInRect ui.Rect, lab
 	if titleRect, ok := h.tester.Find("概览"); ok {
 		cardTopY = titleRect.Y - 8
 	}
-	cardBottomY := int(math.Round(float64(cardTopY + h.app.Overlays.EnvCard.LastCardHeight)))
+	cardBottomY := int(math.Round(float64(cardTopY + h.app.MainWindow().EnvCard.LastCardHeight)))
 	sampleX0 := int(math.Round(float64(openInRect.X + 16)))
 	sampleX1 := int(math.Round(float64(openInRect.X + openInRect.W - 16)))
 	// 采样卡片底边下方 1..5px 的柔和阴影带，并与更下方 28..34px 的纯背景对比亮度。

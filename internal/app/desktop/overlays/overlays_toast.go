@@ -41,20 +41,20 @@ func (a *view) isSessionVisibleOnScreen(sid string) bool {
 	if a.host.IsSessionVisible != nil && a.host.IsSessionVisible(sid) {
 		return true
 	}
-	if a.CurrentID == sid {
+	if a.currentID() == sid {
 		return true
 	}
-	if a.IsSplitStageActive() {
-		return slices.Contains(a.VisibleStageSessionIDs(), sid)
+	if a.isSplitStageActive() {
+		return slices.Contains(a.visibleStageSessionIDs(), sid)
 	}
-	return !a.IsCompactWindow() && a.Composer.Panes.HasSession(sid)
+	return !a.isCompactWindow() && a.composer.Panes.HasSession(sid)
 }
 
 func (a *view) notificationEntries(m locales.Messages) []NotificationEntry {
 	p := theme.Reader().Get()
 	var out []NotificationEntry
 	bySession := map[string]int{}
-	for _, sess := range a.Sessions {
+	for _, sess := range a.sessions() {
 		if sess.Archived {
 			continue
 		}
@@ -73,13 +73,13 @@ func (a *view) notificationEntries(m locales.Messages) []NotificationEntry {
 		case a.host.HasPendingApprovalForSession != nil && a.host.HasPendingApprovalForSession(sess.ID):
 			cand = NotificationEntry{SessionID: target.ID, Title: title, Status: m.NotifyStatusApproval(), Color: p.Warning, Priority: -1, Unread: true}
 			hasCand = true
-		case !visible && a.SessionActivity(sess.ID) == state.ActivityFailed:
+		case !visible && a.sessionActivity(sess.ID) == state.ActivityFailed:
 			cand = NotificationEntry{SessionID: target.ID, Title: title, Status: m.NotifyStatusFailed(), Color: p.Danger, Priority: 0, Unread: true}
 			hasCand = true
-		case !visible && a.SessionActivity(sess.ID) == state.ActivityDone:
+		case !visible && a.sessionActivity(sess.ID) == state.ActivityDone:
 			cand = NotificationEntry{SessionID: target.ID, Title: title, Status: m.NotifyStatusDone(), Color: p.Ok, Priority: 1, Unread: true}
 			hasCand = true
-		case a.IsRunning(sess.ID):
+		case a.isRunning(sess.ID):
 			cand = NotificationEntry{SessionID: target.ID, Title: title, Status: m.NotifyStatusRunning(), Color: p.Accent, Priority: 2}
 			hasCand = true
 		}
@@ -95,11 +95,11 @@ func (a *view) notificationEntries(m locales.Messages) []NotificationEntry {
 			out = append(out, cand)
 		}
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		for _, item := range a.RT.Ext.Plugins.NotificationItems(m) {
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		for _, item := range a.rt.Ext.Plugins.NotificationItems(m) {
 			targetSID := strings.TrimSpace(item.SessionID)
 			if targetSID != "" {
-				if sum, ok := a.FindSession(targetSID); ok && isHiddenSubsessionSummary(sum) {
+				if sum, ok := a.findSession(targetSID); ok && isHiddenSubsessionSummary(sum) {
 					if parent, ok := a.resolveNotificationTarget(sum); ok {
 						targetSID = parent.ID
 					} else if item.OnClick == nil {
@@ -123,7 +123,7 @@ func (a *view) notificationEntries(m locales.Messages) []NotificationEntry {
 
 func (a *view) unreadNotificationCount() int {
 	seenSessions := map[string]bool{}
-	for _, sess := range a.Sessions {
+	for _, sess := range a.sessions() {
 		if sess.Archived {
 			continue
 		}
@@ -138,18 +138,18 @@ func (a *view) unreadNotificationCount() int {
 		if a.isSessionVisibleOnScreen(target.ID) {
 			continue
 		}
-		if act := a.SessionActivity(sess.ID); act == state.ActivityDone || act == state.ActivityFailed {
+		if act := a.sessionActivity(sess.ID); act == state.ActivityDone || act == state.ActivityFailed {
 			seenSessions[target.ID] = true
 		}
 	}
 	n := len(seenSessions)
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
 		loc := ""
-		if a.Host.ChosenLocale != nil {
-			loc = a.Host.ChosenLocale()
+		if a.appHost.ChosenLocale != nil {
+			loc = a.appHost.ChosenLocale()
 		}
 		seenPlugin := map[string]bool{}
-		for i, item := range a.RT.Ext.Plugins.NotificationItems(locales.In(loc)) {
+		for i, item := range a.rt.Ext.Plugins.NotificationItems(locales.In(loc)) {
 			if !item.Unread {
 				continue
 			}
@@ -189,7 +189,7 @@ func (a *view) buildToastViewportAt(topPad float32) {
 			s.Gap(8),
 		).PassThrough(true)
 	}, func(t ui.ToastParts) {
-		if !ui.Untrack(reducedOf) && (a.App == nil || !a.ReduceMotion()) {
+		if !ui.Untrack(reducedOf) && (!a.ready || !a.reduceMotion()) {
 			theme.ApplyMotion(t.Root, motion.ToastSpec())
 		}
 
@@ -218,8 +218,8 @@ func (a *view) buildToastViewportAt(topPad float32) {
 			})
 		}
 		count := 0
-		if t.ID != "" && a.App != nil {
-			count = a.Overlays.ToastCounts[t.ID]
+		if t.ID != "" && a.ready {
+			count = a.toastCount(t.ID)
 		}
 		feedback.ToastCard(feedback.ToastCardSpec{
 			Key:          "toast-card-" + keyID,
@@ -260,7 +260,7 @@ func PushTroubleshootErrorToast(a *state.App, h *Host, id, title, detail string)
 	}
 	t := ui.Toast{ID: id, Title: title, Description: detail, Type: "error", Action: "排查此错误"}
 	t.OnAction = func() {
-		(&view{App: a, host: h.orEmpty()}).openToastTroubleshootDraft(t)
+		newView(a, h).openToastTroubleshootDraft(t)
 	}
 	a.PushToast(t)
 }
@@ -300,32 +300,34 @@ func (a *view) openToastTroubleshootDraft(t ui.Toast) {
 		return
 	}
 	draft := "请帮我排查以下错误：\n\n" + summary
-	if proj := a.CurrentProject(); proj != nil && proj.ID != "" {
-		if a.Prefs.SelectedProjectID != proj.ID {
-			a.SelectDraftProject(proj.ID)
-			a.SavePreferences()
+	if proj := a.currentProject(); proj != nil && proj.ID != "" {
+		if a.prefs.SelectedProjectID != proj.ID {
+			a.selectDraftProject(proj.ID)
+			a.savePreferences()
 		}
 	}
-	a.CloseSettings()
-	a.Overlays.CmdK.Open = false
-	a.CloseTransientPopovers()
-	a.LeavePluginRailPage()
-	a.AgentRuntime.LeaveExtensions()
+	a.closeSettings()
+	mainWin := a.mainWindow()
+	mainWin.CmdK.Open = false
+	mainWin.SyncCmdKSignals()
+	mainWin.CloseTransientPopovers()
+	a.leavePluginRailPage()
+	a.agentRuntime.LeaveExtensions()
 	if a.host.OpenSession != nil {
 		a.host.OpenSession("")
 	} else {
-		a.ActivePane().SessionID = ""
-		a.CommitActiveSession("")
+		a.activePane().SessionID = ""
+		a.commitActiveSession("")
 	}
-	active := a.ActivePane()
+	active := a.activePane()
 	composer := active.EnsureComposer()
 	composer.Input = draft
-	a.SavePaneDraft(active)
+	a.savePaneDraft(active)
 	if composer.InputHandle.Valid() {
 		composer.InputHandle.Focus()
 	}
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainComposer, kit.DomainLayout)
-	if a.Host.FocusMainWindow != nil {
-		a.Host.FocusMainWindow()
+	a.signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainComposer, kit.DomainLayout)
+	if a.appHost.FocusMainWindow != nil {
+		a.appHost.FocusMainWindow()
 	}
 }

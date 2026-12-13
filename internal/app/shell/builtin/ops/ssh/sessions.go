@@ -316,7 +316,7 @@ func (p *Plugin) isWindowFocusedOnUI() bool {
 }
 
 func (p *Plugin) syncMetricsActive() bool {
-	onPage := p.app == nil || p.app.Overlays.ActivePluginRailPage == domain.RailPageID
+	onPage := p.app == nil || p.app.MainWindow().ActivePluginRailPage == domain.RailPageID
 	focused := onPage && p.isWindowFocusedOnUI()
 	prevOn := p.onSSHPage.Swap(onPage)
 	prevFocus := p.windowFocused.Swap(focused)

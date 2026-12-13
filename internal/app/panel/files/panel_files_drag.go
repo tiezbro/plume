@@ -129,7 +129,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 	}
 	if !sample.ActiveRendered || sample.Canceled {
 		ResetFilesDragState(st)
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	c := currentUIContext()
@@ -161,7 +161,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 				cancelDragHoverTimer(st)
 				st.DragHoverDir = dstDir
 				st.DragHoverSince = now
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				if hitNode.IsDir && !hitNode.Open && c != nil {
 					targetDir := dstDir
 					st.DragHoverCancel = c.After(600*time.Millisecond, func() {
@@ -172,7 +172,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 							if !dirNode.Loaded && !dirNode.Loading {
 								a.loadFileTreeDir(st, dirNode, nil)
 							}
-							a.Signals.Notify(kit.DomainPanel)
+							a.signals.Notify(kit.DomainPanel)
 						}
 					})
 				}
@@ -182,13 +182,13 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 				if !hitNode.Loaded && !hitNode.Loading {
 					a.loadFileTreeDir(st, hitNode, nil)
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			}
 		} else if st.DragHoverDir != "" {
 			cancelDragHoverTimer(st)
 			st.DragHoverDir = ""
 			st.DragHoverSince = time.Time{}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 		}
 		return
 	}
@@ -196,7 +196,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 	dstDir := st.DragHoverDir
 	cut := sample.Mods&ui.Alt == 0
 	ResetFilesDragState(st)
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 	if sample.Ended && len(srcs) > 0 && dstDir != "" {
 		a.moveOrCopyFilePaths(st, srcs, dstDir, cut, false)
 	}

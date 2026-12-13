@@ -158,15 +158,15 @@ func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 	// 3. CmdKEntries 合并、关键字检索与点击执行。
 	h.tester.Key(ui.Cmd, ui.KeyK)
 	h.settle()
-	h.app.Overlays.CmdK.Query = "host-slot-split"
+	h.app.MainWindow().CmdK.Query = "host-slot-split"
 	h.app.Signals.Notify()
 	h.tester.Frame()
 	if err := h.tester.Click("切换双屏布局"); err != nil {
 		t.Fatalf("Cmd+K 未命中插件命令条目：%v", err)
 	}
 	h.settle()
-	if plug.cmdKHits != 1 || h.app.Overlays.CmdK.Open {
-		t.Fatalf("点击插件 Cmd+K 条目应执行并关闭面板：hits=%d open=%v", plug.cmdKHits, h.app.Overlays.CmdK.Open)
+	if plug.cmdKHits != 1 || h.app.MainWindow().CmdK.Open {
+		t.Fatalf("点击插件 Cmd+K 条目应执行并关闭面板：hits=%d open=%v", plug.cmdKHits, h.app.MainWindow().CmdK.Open)
 	}
 
 	// 4. HandleGlobalShortcut 派发及模态弹窗门控。

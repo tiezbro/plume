@@ -310,7 +310,7 @@ func TestResolveAbsoluteLocalFileRefAsyncZeroMainThreadStat(t *testing.T) {
 	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
 	}
-	v := &view{App: app}
+	v := newView(app, nil)
 	got, ready := v.resolveWorkspaceFileRefUncachedFor(dir, "", tok, nil)
 	if !ready || !got.Ok || got.AbsPath != target {
 		t.Fatalf("LocalLinkScheme 渲染热路径应纯内存词法复核零 lstat，got=%+v ready=%v", got, ready)

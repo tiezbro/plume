@@ -8,7 +8,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/chat/modelmenu"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -25,12 +24,12 @@ const (
 )
 
 func (a *view) thinkingModelAndOptions(cp *state.ChatPane) ([]kit.ThinkingOption, int) {
-	model, ok := modelmenu.ModelForPane(a.App, a.host.ModelMenu, cp)
+	model, ok := a.modelForPane(cp)
 	if !ok {
-		model = a.CurrentComposerModel(a.ModelIdx)
+		model = a.currentComposerModel()
 	}
 	options := kit.ThinkingOptionsForModel(model.SupportsThinking, model.ThinkingOptions)
-	idx := kit.ThinkingOptionIndex(modelmenu.ThinkingEffortForPane(a.App, a.host.ModelMenu, cp), options)
+	idx := kit.ThinkingOptionIndex(a.thinkingEffortForPane(cp), options)
 	return options, idx
 }
 
@@ -39,13 +38,13 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 	controlCursor := theme.ControlCursor()
 
 	ui.Show(func() bool {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		return len(a.Models) > 0
+		_ = a.signals.Watch(kit.DomainSettings)
+		return a.hasModels()
 	}, func() {
 		c := ui.Current()
 		pal := theme.Reader()
 		palRed := theme.ReducedOf(pal)
-		readRed := func() bool { return a.ReduceMotion() || palRed() }
+		readRed := func() bool { return a.reduceMotion() || palRed() }
 		readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 		hoveredSig := ui.NewSignal(false)
 		type triggerSnap struct {
@@ -53,22 +52,25 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 			menuOpen              bool
 		}
 		scopeMemo := ui.NewMemo(func() string {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainComposer)
-			_ = a.Signals.Watch(kit.DomainSettings)
-			_ = a.Signals.Watch(kit.DomainChat)
-			return paneSessionMotionScope(a.App, cp)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainComposer)
+			_ = a.signals.Watch(kit.DomainSettings)
+			_ = a.signals.Watch(kit.DomainChat)
+			return a.paneSessionMotionScope(cp)
 		})
+		win := a.windowForPane(cp)
+		ps := win.EnsurePane(cp)
+		paneSig := ps.PaneSignals()
 		snapMemo := ui.NewMemo(func() triggerSnap {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainComposer)
-			_ = a.Signals.Watch(kit.DomainSettings)
-			_ = a.Signals.Watch(kit.DomainChat)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainComposer)
+			_ = a.signals.Watch(kit.DomainSettings)
+			_ = a.signals.Watch(kit.DomainChat)
 			m := readMsgs()
 			options, idx := a.thinkingModelAndOptions(cp)
 			opt := options[idx]
 			lbl := opt.Label(m)
-			menuOpen := a.Overlays.Popovers.ThinkingOpen && (a.Overlays.Popovers.AnchorPaneID == "" || cp == nil || a.Overlays.Popovers.AnchorPaneID == cp.ID)
+			menuOpen := paneSig != nil && paneSig.ThinkingOpen.Get()
 			return triggerSnap{optVal: string(opt.Value), optLabel: lbl, tip: m.EffortTriggerTooltip(lbl), menuOpen: menuOpen}
 		})
 		activeHover := ui.NewMemo(func() bool { return snapMemo.Get().menuOpen || hoveredSig.Get() })
@@ -95,9 +97,6 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 			OnHover(hoveredSig.Set)
 		if cp != nil {
 			cp.ThinkingBtnHandle = btn
-		}
-		if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
-			a.Overlays.Popovers.ThinkingBtnHandle = btn
 		}
 
 		roll := anim.VerticalRollTransition()
@@ -164,42 +163,59 @@ func (a *view) buildThinkingTriggerFor(iconOnly bool, cp *state.ChatPane) {
 			}
 		})
 		btn.OnClick(func() {
-			open := !snapMemo.Peek().menuOpen
-			a.CloseTransientPopovers()
-			if open {
-				options, idx := a.thinkingModelAndOptions(cp)
-				_ = options
-				a.Overlays.Popovers.ThinkingOpen = true
-				a.Overlays.Popovers.ThinkingHelpOpen = false
-				a.SetAnchorPane(cp)
-				a.Overlays.Popovers.ThinkingSliderVal = float64(idx)
-			} else {
-				a.ClearAnchorPane()
+			if ps == nil {
+				return
 			}
-			a.Signals.Notify(kit.DomainOverlays)
+			open := !snapMemo.Peek().menuOpen
+			// 因为左右分屏与独立副窗思考档位弹层互不干扰，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
+			ps.CloseTransientPopovers()
+			if open {
+				_, idx := a.thinkingModelAndOptions(cp)
+				ps.ThinkingOpen = true
+				ps.ThinkingHelpOpen = false
+				win.SetAnchorPane(cp)
+				ps.ThinkingSliderVal = float64(idx)
+			} else if win != nil && win.AnchorPaneID == ps.PaneID {
+				win.ClearAnchorPane()
+			}
+			ps.SyncThinkingSignals()
 		})
 	})
 }
 
-// buildThinkingMenu 画点开推理强度按钮后的点阵滑杆弹层。
-func (a *view) buildThinkingMenu() {
+// buildThinkingMenuFor 为指定窗口与窗格作用域画点开推理强度按钮后的点阵滑杆弹层。
+func (a *view) buildThinkingMenuFor(win *state.WindowScope, ps *state.PaneScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if ps == nil && win != nil {
+		ps = win.ActivePaneScope()
+	}
+	if win == nil || ps == nil {
+		return
+	}
+	paneSig := ps.PaneSignals()
+	win.WatchOverlaysDomainBridge()
 	overlay.PopoverHost(func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSettings)
-		return a.Overlays.Popovers.ThinkingOpen
+		_ = a.signals.Watch(kit.DomainSettings)
+		return paneSig.ThinkingOpen.Get()
 	}, overlay.PopoverHostOptions{}, func() {
-		if len(a.Models) == 0 {
-			a.Overlays.Popovers.ThinkingOpen = false
+		if !a.hasModels() {
+			// 因为此处于构建期，不可写信号触发 OwnedWrites，所以仅归零窗格字段并早退。
+			ps.ThinkingOpen = false
 			return
 		}
 		c := ui.Current()
 		pal := theme.Reader()
 		palRed := theme.ReducedOf(pal)
-		readRed := func() bool { return a.ReduceMotion() || palRed() }
+		readRed := func() bool { return a.reduceMotion() || palRed() }
 		readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
 		inkMutedCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 		inkFaintCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
-		targetPane := state.AnchorPane(a.App)
+		targetPane := ps.Pane
+		if targetPane == nil {
+			targetPane = win.AnchorPane()
+		}
 		options, _ := a.thinkingModelAndOptions(targetPane)
 		maxIdx := len(options) - 1
 
@@ -219,22 +235,24 @@ func (a *view) buildThinkingMenu() {
 		}
 
 		curIdxMemo := ui.NewMemo(func() int {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			_ = a.Signals.Watch(kit.DomainSettings)
-			_ = a.Signals.Watch(kit.DomainChat)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainSettings)
+			_ = a.signals.Watch(kit.DomainChat)
 			_, idx := a.thinkingModelAndOptions(targetPane)
 			return min(max(0, idx), maxIdx)
 		})
+		helpOpenSig := ui.NewSignal(ps.ThinkingHelpOpen)
 		helpOpenMemo := ui.NewMemo(func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			return a.Overlays.Popovers.ThinkingHelpOpen
+			_ = a.signals.Watch(kit.DomainOverlays)
+			_ = helpOpenSig.Get()
+			return ps.ThinkingHelpOpen
 		})
 
-		anchorBtn := state.AnchorButtonHandle(a.App, func(cp *state.ChatPane) ui.Element { return cp.ThinkingBtnHandle }, a.Overlays.Popovers.ThinkingBtnHandle)
+		anchorBtn := ps.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.ThinkingBtnHandle })
 		overlay.Popover(overlay.PopoverSpec{
-			Key:         "thinking-menu",
+			Key:         ps.ScopedOverlayKey("thinking-menu"),
 			Anchor:      anchorBtn,
-			Column:      state.AnchorPaneHandle(a.App),
+			Column:      ps.PaneHandle(),
 			Placement:   overlay.PlacementTop,
 			Align:       overlay.AlignCenter,
 			Width:       overlay.PopoverWidthDefault,
@@ -243,10 +261,13 @@ func (a *view) buildThinkingMenu() {
 			Role:        ui.RoleGroup,
 			Label:       func() string { return initMsgs.EffortTitle() },
 			OnClose: func() {
-				a.Overlays.Popovers.ThinkingOpen = false
-				a.Overlays.Popovers.ThinkingHelpOpen = false
-				a.ClearAnchorPane()
-				a.Signals.Notify(kit.DomainOverlays)
+				ps.ThinkingOpen = false
+				ps.ThinkingHelpOpen = false
+				helpOpenSig.Set(false)
+				if win.AnchorPaneID == ps.PaneID {
+					win.ClearAnchorPane()
+				}
+				ps.SyncThinkingSignals()
 			},
 			Body: func(_ ui.Element) {
 				ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12)).Children(func() {
@@ -279,8 +300,8 @@ func (a *view) buildThinkingMenu() {
 							Radius:   pal.Peek().RBtn,
 							Active:   helpOpenMemo.Get,
 							OnClick: func() {
-								a.Overlays.Popovers.ThinkingHelpOpen = !a.Overlays.Popovers.ThinkingHelpOpen
-								a.Signals.Notify(kit.DomainOverlays)
+								ps.ThinkingHelpOpen = !ps.ThinkingHelpOpen
+								helpOpenSig.Set(ps.ThinkingHelpOpen)
 							},
 						})
 					})
@@ -292,7 +313,7 @@ func (a *view) buildThinkingMenu() {
 					})
 
 					// 点阵分档滑杆（19 列 × 3 行，支持点击、拖拽与方向键切档）。
-					a.buildEffortDotSlider(readMsgs, targetPane, curIdxMemo, maxIdx, options, readRed, pal)
+					a.buildEffortDotSlider(ps, readMsgs, targetPane, curIdxMemo, maxIdx, options, readRed, pal)
 
 					// 当前档位说明，固定为最大说明高度避免换档抖动。
 					ui.Box().Style(s.Width(s.Fill), s.Margin(8, 0, 0, 0), s.MinHeight(detailMinH)).Children(func() {
@@ -340,6 +361,7 @@ func (a *view) buildThinkingMenu() {
 }
 
 func (a *view) buildEffortDotSlider(
+	ps *state.PaneScope,
 	readMsgs func() locales.Messages,
 	targetPane *state.ChatPane,
 	curIdxMemo *ui.Memo[int],
@@ -420,14 +442,14 @@ func (a *view) buildEffortDotSlider(
 
 	slider.OnChange(func() {
 		nextIdx := min(max(0, int(math.Round(sliderSig.Peek()))), maxIdx)
-		a.Overlays.Popovers.ThinkingSliderVal = float64(nextIdx)
+		ps.ThinkingSliderVal = float64(nextIdx)
 		if float64(nextIdx) != sliderSig.Peek() {
 			sliderSig.Set(float64(nextIdx))
 		}
 		nextEffort := options[nextIdx].Value
-		if modelmenu.ThinkingEffortForPane(a.App, a.host.ModelMenu, targetPane) != nextEffort {
-			modelmenu.ChooseThinkingEffortForPane(a.App, a.host.ModelMenu, targetPane, nextEffort)
+		if a.thinkingEffortForPane(targetPane) != nextEffort {
+			a.chooseThinkingEffortForPane(targetPane, nextEffort)
 		}
-		a.Signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainChat)
+		a.signals.Notify(kit.DomainOverlays, kit.DomainSettings, kit.DomainChat)
 	})
 }

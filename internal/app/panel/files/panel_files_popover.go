@@ -65,7 +65,7 @@ func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, ext
 		for _, root := range st.Roots {
 			a.loadFileTreeDir(st, root, openPaths)
 		}
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 
@@ -83,7 +83,7 @@ func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, ext
 		st.Roots = append(st.Roots, node)
 		a.loadFileTreeDir(st, node, openPaths)
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func collectAncestorDirs(cwd string, extra []string, openPath string) map[string]bool {
@@ -139,7 +139,7 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 	}
 	c := ui.Current()
 	pal := theme.Reader()
-	panelRev := a.Signals.Signal(kit.DomainPanel)
+	panelRev := a.signals.Signal(kit.DomainPanel)
 
 	syncSearchQuery := func() {
 		if st.Query != st.PrevQuery {
@@ -299,7 +299,7 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 							if n.Open && !n.Loaded && !n.Loading {
 								a.loadFileTreeDir(st, n, nil)
 							}
-							a.Signals.Notify(kit.DomainPanel)
+							a.signals.Notify(kit.DomainPanel)
 							return
 						}
 						if onPick != nil {

@@ -173,10 +173,10 @@ func TestComposerInlineAttachmentChipsSyncUndoAndStrip(t *testing.T) {
 	}
 	h.tester.ClickAt(ui.Point{X: img1Rect.X + img1Rect.W/2, Y: img1Rect.Y + img1Rect.H/2})
 	h.settle()
-	if h.app.Overlays.Lightbox.Active == nil {
+	if h.app.MainWindow().Lightbox.Active == nil {
 		t.Fatal("左键单击图片芯片应打开全屏看图器")
 	}
-	h.app.Overlays.Lightbox.Active = nil
+	h.app.MainWindow().Lightbox.Active = nil
 	h.notifyAll()
 	h.settle()
 

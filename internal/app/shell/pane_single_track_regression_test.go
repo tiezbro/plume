@@ -233,7 +233,7 @@ func TestThreePaneConcurrentPastePlanApprovalAndRevertIsolation(t *testing.T) {
 	respA := make(chan agent.ApprovalDecision, 1)
 	respB := make(chan agent.ApprovalDecision, 1)
 	respC := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{Req: agent.ApprovalRequest{ID: "appr-A", SessionID: sumA.ID, ToolName: "bash", Title: "主槽命令A"}, RespCh: respA},
 		{Req: agent.ApprovalRequest{ID: "appr-B", SessionID: sumB.ID, ToolName: "bash", Title: "分屏命令B"}, RespCh: respB},
 		{Req: agent.ApprovalRequest{ID: "appr-C", SessionID: sumC.ID, ToolName: "bash", Title: "弹出窗命令C"}, RespCh: respC},
@@ -299,8 +299,8 @@ func TestThreePaneConcurrentPastePlanApprovalAndRevertIsolation(t *testing.T) {
 
 	// 4b. 撤回弹出窗 C 更早的一条用户消息（打开确认框）：TargetSessionID 精准指向 C，确认后仅清空 C。
 	h.app.chat.transcript.RequestRevertMessage(popoutPane, viewC.Messages[0], false)
-	if h.app.Overlays.Confirms.Revert == nil || h.app.Overlays.Confirms.Revert.SessionID != sumC.ID || h.app.Overlays.Confirms.Revert.Seq != 0 {
-		t.Fatalf("弹出窗更早消息撤回确认框目标异常：got=%+v wantSID=%q", h.app.Overlays.Confirms.Revert, sumC.ID)
+	if h.app.MainWindow().Confirms.Revert == nil || h.app.MainWindow().Confirms.Revert.SessionID != sumC.ID || h.app.MainWindow().Confirms.Revert.Seq != 0 {
+		t.Fatalf("弹出窗更早消息撤回确认框目标异常：got=%+v wantSID=%q", h.app.MainWindow().Confirms.Revert, sumC.ID)
 	}
 	h.app.desktop.overlays.ConfirmRevertMessage()
 	h.applyUntil("等待弹出窗会话 C 撤回落盘完成", func() bool { return !viewC.Truncating })

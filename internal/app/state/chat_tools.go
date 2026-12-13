@@ -270,13 +270,13 @@ type ContextUsageInfo struct {
 	MemoryFiles     []session.MemoryFileToken
 }
 
-// DismissApprovalsForSession 同步清除指定会话在主窗队列中的全部待审批/问答/计划请求并唤醒阻塞通道。
+// DismissApprovalsForSession 同步清除指定会话在待审批/问答/计划请求队列中的全部挂起项并唤醒阻塞通道。
 func (a *App) DismissApprovalsForSession(sessionID string) {
-	if a == nil || sessionID == "" || len(a.Overlays.Approvals) == 0 {
+	if a == nil || sessionID == "" || len(a.AgentRuntime.Approvals) == 0 {
 		return
 	}
-	kept := a.Overlays.Approvals[:0]
-	for _, pa := range a.Overlays.Approvals {
+	kept := a.AgentRuntime.Approvals[:0]
+	for _, pa := range a.AgentRuntime.Approvals {
 		if pa == nil || pa.Req.SessionID != sessionID {
 			kept = append(kept, pa)
 			continue
@@ -301,16 +301,13 @@ func (a *App) DismissApprovalsForSession(sessionID string) {
 		}
 		a.ClearCollapsedApprovalID(pa.Req.ID)
 	}
-	a.Overlays.Approvals = kept
+	a.AgentRuntime.Approvals = kept
 }
 
-// ClearCollapsedApprovalID 清除所有主舞台窗格、独立弹出窗与全局兼容槽中匹配指定请求 ID 的折叠审批标记。
+// ClearCollapsedApprovalID 清除所有主舞台窗格与独立弹出窗中匹配指定请求 ID 的折叠审批标记。
 func (a *App) ClearCollapsedApprovalID(id string) {
 	if a == nil || id == "" {
 		return
-	}
-	if a.Overlays.CollapsedApprovalID == id {
-		a.Overlays.CollapsedApprovalID = ""
 	}
 	for _, cp := range a.VisiblePanes() {
 		if cp != nil && cp.CollapsedApprovalID == id {

@@ -34,7 +34,7 @@ func TestReplyAndDocumentLocalImagesWithAbsolutePathAndSymlink(t *testing.T) {
 	}
 
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	loader := v.replyImageLoader(workDir)
 
 	if src, err := loader(extImg); err != nil || src == nil {
@@ -61,7 +61,7 @@ func TestReplyAndDocumentLocalImagesWithAbsolutePathAndSymlink(t *testing.T) {
 
 func TestReplyVsDocumentRemoteImagePolicyAndSafeHTTPSFetch(t *testing.T) {
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 
 	// 1. 对话回复选项禁止远程图自动拉取，文档预览选项开启远程 HTTPS 拉取。
@@ -141,7 +141,7 @@ func TestFetchSafeHTTPSImageBlocksPrivateAndLoopbackSSRF(t *testing.T) {
 
 func TestCodeStylePreferencesConsumedByMarkdownTheme(t *testing.T) {
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 
 	thOff := v.replyMarkdownTheme(p)
@@ -173,18 +173,15 @@ func TestDocumentMarkdownOptionsOpensMultiImageLightboxForLocalImages(t *testing
 
 	var gotRoot, gotText, gotDest, gotAlt string
 	var openedURL string
-	v := &view{
-		App: &state.App{},
-		host: &Host{
-			OpenDocumentMarkdownImageLightbox: func(root, text, dest, alt string) {
-				gotRoot, gotText, gotDest, gotAlt = root, text, dest, alt
-			},
-			OpenURL: func(rawURL, _ string, _ bool) error {
-				openedURL = rawURL
-				return nil
-			},
+	v := newView(&state.App{}, &Host{
+		OpenDocumentMarkdownImageLightbox: func(root, text, dest, alt string) {
+			gotRoot, gotText, gotDest, gotAlt = root, text, dest, alt
 		},
-	}
+		OpenURL: func(rawURL, _ string, _ bool) error {
+			openedURL = rawURL
+			return nil
+		},
+	})
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 	var docOpts uimd.Options
 	tt := ui.NewTester(func() {
@@ -205,7 +202,7 @@ func TestDocumentMarkdownOptionsOpensMultiImageLightboxForLocalImages(t *testing
 
 func TestDocumentMarkdownThemeMatchesElectronDocumentVariant(t *testing.T) {
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
 
 	th := v.documentMarkdownTheme(p)
@@ -225,7 +222,7 @@ func TestDocumentMarkdownThemeMatchesElectronDocumentVariant(t *testing.T) {
 
 func TestDefaultAndCustomCodeThemeSunkBackgroundAndThinkingLineHeight(t *testing.T) {
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 
 	// 1. 默认继承代码主题：p.CodeBg 本身已沉一档（浅 4% / 深 18%），不可二次混黑。
 	lightP := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
@@ -262,7 +259,7 @@ func TestDefaultAndCustomCodeThemeSunkBackgroundAndThinkingLineHeight(t *testing
 
 func TestCodeBlockFitContentLongNoFoldAndOverflowTableLayout(t *testing.T) {
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	pal := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
 
 	var longLines strings.Builder

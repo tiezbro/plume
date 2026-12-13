@@ -91,7 +91,7 @@ func TestToolCardReqForwardsPopoutWindowIDAndNewWebView(t *testing.T) {
 	}}
 
 	// 1. 主窗渲染：Popout=false, WindowID="main", NewWebView 转发主窗工厂。
-	a.Overlays.RenderPane = nil
+	a.MainWindow().RenderPane = nil
 	ttMain := ui.NewTester(func() {
 		theme.With(pal, func() {
 			newView(a, nil).buildToolGroupOrPluginCardsFor(sv, cp, "g1", members, false, 480)
@@ -117,7 +117,7 @@ func TestToolCardReqForwardsPopoutWindowIDAndNewWebView(t *testing.T) {
 	popSW := &state.SessionPopoutWindow{SessionID: "sess-pop-9", Win: popWin}
 	popPane := popSW.EnsurePane()
 	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-pop-9": popSW}
-	a.Overlays.RenderPane = popPane
+	a.MainWindow().RenderPane = popPane
 	plug.reqs = nil
 	ttPop := ui.NewTester(func() {
 		theme.With(pal, func() {

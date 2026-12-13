@@ -45,25 +45,25 @@ func (a *view) effectiveDarkMode() bool {
 }
 
 func (a *view) resetCodeAppearanceDefaults() {
-	a.Prefs.CodeLightTheme = ""
-	a.Prefs.CodeDarkTheme = ""
-	a.Prefs.CodeFont = ""
-	a.Prefs.CodeFontSize = 0
-	a.Prefs.CodeLineHeight = 0
-	a.Prefs.CodeLetterSpacing = 0
-	a.Prefs.InlineCodeBorder = nil
-	a.Prefs.InlineCodeMode = ""
-	a.Prefs.InlineCodeLightBg = ""
-	a.Prefs.InlineCodeLightFg = ""
-	a.Prefs.InlineCodeDarkBg = ""
-	a.Prefs.InlineCodeDarkFg = ""
-	a.Settings.AppearanceFonts.CodeCustomOpen = false
-	a.Settings.AppearanceFonts.CodeFontEditing = false
-	a.Settings.AppearanceFonts.CodeFontDraft = ""
+	a.prefs.CodeLightTheme = ""
+	a.prefs.CodeDarkTheme = ""
+	a.prefs.CodeFont = ""
+	a.prefs.CodeFontSize = 0
+	a.prefs.CodeLineHeight = 0
+	a.prefs.CodeLetterSpacing = 0
+	a.prefs.InlineCodeBorder = nil
+	a.prefs.InlineCodeMode = ""
+	a.prefs.InlineCodeLightBg = ""
+	a.prefs.InlineCodeLightFg = ""
+	a.prefs.InlineCodeDarkBg = ""
+	a.prefs.InlineCodeDarkFg = ""
+	a.settings.AppearanceFonts.CodeCustomOpen = false
+	a.settings.AppearanceFonts.CodeFontEditing = false
+	a.settings.AppearanceFonts.CodeFontDraft = ""
 }
 
 func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[bool]) {
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	table.SectionBlockWithAction(m.SettingsCodeAppearanceGroup(), func() {
 		action.Button(action.ButtonSpec{
 			Key:      "reset-code-appearance",
@@ -75,7 +75,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			OnClick: func() {
 				a.resetCodeAppearanceDefaults()
 				a.saveAndNotify(kit.DomainSettings)
-				a.PushToast(ui.Toast{Title: m.SettingsCodeResetToast(), Type: "success"})
+				a.pushToast(ui.Toast{Title: m.SettingsCodeResetToast(), Type: "success"})
 			},
 		})
 	}, func() {
@@ -89,11 +89,11 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Width: 186,
 			})
 			sel.Menu(func(menu *ui.Menu) {
-				cur := codetheme.FindLight(a.Prefs.CodeLightThemeID())
+				cur := codetheme.FindLight(a.prefs.CodeLightThemeID())
 				for _, spec := range codetheme.LightThemes {
 					item := spec
 					menu.Item(codetheme.Label(m, item)).Checked(item.ID == cur.ID).OnClick(func() {
-						a.Prefs.CodeLightTheme = item.ID
+						a.prefs.CodeLightTheme = item.ID
 						a.saveAndNotify(kit.DomainSettings)
 					})
 				}
@@ -110,11 +110,11 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Width: 186,
 			})
 			sel.Menu(func(menu *ui.Menu) {
-				cur := codetheme.FindDark(a.Prefs.CodeDarkThemeID())
+				cur := codetheme.FindDark(a.prefs.CodeDarkThemeID())
 				for _, spec := range codetheme.DarkThemes {
 					item := spec
 					menu.Item(codetheme.Label(m, item)).Checked(item.ID == cur.ID).OnClick(func() {
-						a.Prefs.CodeDarkTheme = item.ID
+						a.prefs.CodeDarkTheme = item.ID
 						a.saveAndNotify(kit.DomainSettings)
 					})
 				}
@@ -123,7 +123,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 
 		kit.SettingsRow(m.SettingsInlineCodeTitle(), m.SettingsInlineCodeDetail(), func() {
 			modeSig := watchFineSignal(ss.CodeStyle, func() int {
-				cur := a.Prefs.ResolvedInlineCodeMode()
+				cur := a.prefs.ResolvedInlineCodeMode()
 				for i, v := range inlineCodeModeValues {
 					if v == cur {
 						return i
@@ -133,22 +133,22 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			})
 			labels := []string{m.SettingsInlineCodeApp(), m.SettingsInlineCodeSyntax(), m.SettingsInlineCodeCustom()}
 			anim.PlumeSegmented("set-inline-code-mode", modeSig, labels, false, func(idx int) {
-				a.Prefs.InlineCodeMode = inlineCodeModeValues[idx]
+				a.prefs.InlineCodeMode = inlineCodeModeValues[idx]
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
 
 		customInlineSig := watchFineSignal(ss.CodeStyle, func() bool {
-			return a.Prefs.ResolvedInlineCodeMode() == codetheme.InlineModeCustom
+			return a.prefs.ResolvedInlineCodeMode() == codetheme.InlineModeCustom
 		})
 		ui.Show(customInlineSig, func() {
 			a.buildInlineCodeCustomRows(m, darkMemo)
 		})
 
 		kit.SettingsRow(m.SettingsInlineCodeBorderTitle(), m.SettingsInlineCodeBorderDetail(), func() {
-			borderSig := watchFineSignal(ss.CodeStyle, func() bool { return a.Prefs.InlineCodeBorderEnabled() })
+			borderSig := watchFineSignal(ss.CodeStyle, func() bool { return a.prefs.InlineCodeBorderEnabled() })
 			kit.SettingsSwitch("set-inline-code-border", m.SettingsInlineCodeBorderTitle(), borderSig, func(on bool) {
-				a.Prefs.InlineCodeBorder = state.BoolPtr(on)
+				a.prefs.InlineCodeBorder = state.BoolPtr(on)
 				a.saveAndNotify(kit.DomainSettings)
 			})
 		})
@@ -173,7 +173,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 		a.buildCodeFontRows(m)
 
 		kit.SettingsRow(m.SettingsCodeFontSizeTitle(), m.SettingsCodeFontSizeDetail(), func() {
-			codeSizeSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.Prefs.CodeFontSizeValue()) })
+			codeSizeSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.prefs.CodeFontSizeValue()) })
 			form.NumberField(form.NumberFieldSpec{
 				Key:   "set-codefontsize",
 				Label: m.SettingsCodeFontSizeTitle(),
@@ -183,7 +183,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Step:  1,
 				Unit:  "px",
 				OnChange: func(v float64) {
-					a.Prefs.CodeFontSize = int(math.Round(v))
+					a.prefs.CodeFontSize = int(math.Round(v))
 					a.saveAndNotify(kit.DomainSettings)
 				},
 			})
@@ -191,7 +191,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 
 		kit.SettingsRow(m.SettingsCodeLineHeightTitle(), m.SettingsCodeLineHeightDetail(), func() {
 			lhPresetSig := watchFineSignal(ss.CodeStyle, func() int {
-				curLH := a.Prefs.CodeLineHeightValue()
+				curLH := a.prefs.CodeLineHeightValue()
 				for i, v := range codeLineHeightPresetVals {
 					if math.Abs(float64(curLH-v)) < 0.005 {
 						return i
@@ -199,7 +199,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				}
 				return -1
 			})
-			lhNumSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.Prefs.CodeLineHeightValue()) })
+			lhNumSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.prefs.CodeLineHeightValue()) })
 			labels := []string{
 				m.SettingsCodeLineHeightCompact(),
 				m.SettingsCodeLineHeightStandard(),
@@ -209,7 +209,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 			ui.Row().Style(s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
 				anim.PlumeSegmented("set-code-lh-preset", lhPresetSig, labels, false, func(idx int) {
 					if idx >= 0 && idx < len(codeLineHeightPresetVals) {
-						a.Prefs.CodeLineHeight = codeLineHeightPresetVals[idx]
+						a.prefs.CodeLineHeight = codeLineHeightPresetVals[idx]
 						a.saveAndNotify(kit.DomainSettings)
 					}
 				})
@@ -222,7 +222,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 					Step:  0.05,
 					Width: 74,
 					OnChange: func(v float64) {
-						a.Prefs.CodeLineHeight = float32(v)
+						a.prefs.CodeLineHeight = float32(v)
 						a.saveAndNotify(kit.DomainSettings)
 					},
 				})
@@ -230,7 +230,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 		})
 
 		kit.SettingsRow(m.SettingsCodeLetterSpacingTitle(), m.SettingsCodeLetterSpacingDetail(), func() {
-			lsSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.Prefs.CodeLetterSpacingValue()) })
+			lsSig := watchFineSignal(ss.CodeStyle, func() float64 { return float64(a.prefs.CodeLetterSpacingValue()) })
 			form.NumberField(form.NumberFieldSpec{
 				Key:   "set-code-letter-spacing",
 				Label: m.SettingsCodeLetterSpacingTitle(),
@@ -241,7 +241,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 				Unit:  "em",
 				Width: 96,
 				OnChange: func(v float64) {
-					a.Prefs.CodeLetterSpacing = float32(math.Round(v*100) / 100)
+					a.prefs.CodeLetterSpacing = float32(math.Round(v*100) / 100)
 					a.saveAndNotify(kit.DomainSettings)
 				},
 			})
@@ -250,7 +250,7 @@ func (a *view) buildCodeAppearanceSection(m locales.Messages, darkMemo *ui.Memo[
 }
 
 func (a *view) buildInlineCodeCustomRows(m locales.Messages, darkMemo *ui.Memo[bool]) {
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	type inlineSyncKey struct {
 		dark  bool
 		style state.CodeAppearanceSnap
@@ -260,20 +260,20 @@ func (a *view) buildInlineCodeCustomRows(m locales.Messages, darkMemo *ui.Memo[b
 	})
 	readBg := func() string {
 		if darkMemo.Peek() {
-			return a.Prefs.ResolvedInlineCodeDarkBg()
+			return a.prefs.ResolvedInlineCodeDarkBg()
 		}
-		return a.Prefs.ResolvedInlineCodeLightBg()
+		return a.prefs.ResolvedInlineCodeLightBg()
 	}
 	readFg := func() string {
 		if darkMemo.Peek() {
-			return a.Prefs.ResolvedInlineCodeDarkFg()
+			return a.prefs.ResolvedInlineCodeDarkFg()
 		}
-		return a.Prefs.ResolvedInlineCodeLightFg()
+		return a.prefs.ResolvedInlineCodeLightFg()
 	}
 	isAutoFg := func() bool {
-		savedFg := a.Prefs.InlineCodeLightFg
+		savedFg := a.prefs.InlineCodeLightFg
 		if darkMemo.Peek() {
-			savedFg = a.Prefs.InlineCodeDarkFg
+			savedFg = a.prefs.InlineCodeDarkFg
 		}
 		return savedFg == "" || strings.EqualFold(readFg(), codetheme.ReadableInk(readBg()))
 	}
@@ -291,11 +291,11 @@ func (a *view) buildInlineCodeCustomRows(m locales.Messages, darkMemo *ui.Memo[b
 				nextFg = codetheme.ReadableInk(hex)
 			}
 			if darkMemo.Peek() {
-				a.Prefs.InlineCodeDarkBg = hex
-				a.Prefs.InlineCodeDarkFg = nextFg
+				a.prefs.InlineCodeDarkBg = hex
+				a.prefs.InlineCodeDarkFg = nextFg
 			} else {
-				a.Prefs.InlineCodeLightBg = hex
-				a.Prefs.InlineCodeLightFg = nextFg
+				a.prefs.InlineCodeLightBg = hex
+				a.prefs.InlineCodeLightFg = nextFg
 			}
 			a.saveAndNotify(kit.DomainSettings)
 		})
@@ -326,9 +326,9 @@ func (a *view) buildInlineCodeCustomRows(m locales.Messages, darkMemo *ui.Memo[b
 		ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(func() {
 			buildColorFieldWithPicker(a, "set-inline-fg", m.SettingsInlineCodeLightFg(), syncMemo, readFg, false, func(hex string) {
 				if darkMemo.Peek() {
-					a.Prefs.InlineCodeDarkFg = hex
+					a.prefs.InlineCodeDarkFg = hex
 				} else {
-					a.Prefs.InlineCodeLightFg = hex
+					a.prefs.InlineCodeLightFg = hex
 				}
 				a.saveAndNotify(kit.DomainSettings)
 			})

@@ -192,9 +192,11 @@ func (a *view) activeDraftMediaKeepSet() map[string]bool {
 			}
 		}
 	}
-	a.VisitDraftMediaPaths(addPath)
-	addView(a.Draft)
-	for _, v := range a.Views {
+	if a.visitDraftMediaPaths != nil {
+		a.visitDraftMediaPaths(addPath)
+	}
+	addView(a.draft)
+	for _, v := range a.views {
 		addView(v)
 	}
 	return keep
@@ -202,19 +204,19 @@ func (a *view) activeDraftMediaKeepSet() map[string]bool {
 
 // garbageCollectMediaAsync 在后台按 media_refs 经 Runtime.MediaGC 防抖清理孤儿原图与 thumbs/ 缩略图。
 func (a *view) garbageCollectMediaAsync() {
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.MediaGC == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.MediaGC == nil {
 		return
 	}
-	a.RT.TriggerMediaGC(a.activeDraftMediaKeepSet())
+	a.rt.TriggerMediaGC(a.activeDraftMediaKeepSet())
 }
 
 // pruneOrphanScratchAsync 先快照当前磁盘上已有的 scratch 会话目录，再查数据库全量存活会话（含已归档），
 // 仅清理「先于查询就存在且已不在数据库内」的孤儿目录，避免先查后扫的 TOCTOU 误删刚新建的会话目录。
 func (a *view) pruneOrphanScratchAsync() {
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil || a.DataDir == "" {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil || a.dataDir == "" {
 		return
 	}
-	store, dataDir := a.RT.Data.Store, a.DataDir
+	store, dataDir := a.rt.Data.Store, a.dataDir
 	go func() {
 		mgr := scratch.NewManager(dataDir)
 		entries, err := os.ReadDir(mgr.Root())
@@ -250,10 +252,10 @@ func (a *view) pruneOrphanScratchAsync() {
 
 // forgetSessionScratchAsync 在永久删除会话后异步移除其 scratch 目录与大输出 artifacts。
 func (a *view) forgetSessionScratchAsync(ids ...string) {
-	if a.DataDir == "" || len(ids) == 0 {
+	if a.dataDir == "" || len(ids) == 0 {
 		return
 	}
-	dataDir := a.DataDir
+	dataDir := a.dataDir
 	copied := append([]string(nil), ids...)
 	go func() {
 		mgr := scratch.NewManager(dataDir)

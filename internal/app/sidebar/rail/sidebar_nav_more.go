@@ -21,15 +21,15 @@ import (
 func (a *view) buildTopNavMorePopover() {
 	c := ui.Current()
 	overlay.PopoverHost(func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		return a.SessionList.Shortcuts.TopMoreOpen
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		return a.sessionList.Shortcuts.TopMoreOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		// 溢出项标题来自按语言构建的目录，语言作键随切换重建菜单，body 不再直接读语言。
 		ui.DynamicOn(func() ui.Font {
 			return ui.Font{Family: c.Theme().Font, Size: 13, Weight: int(theme.WeightMedium), Lang: c.Locale()}
 		}, func(font ui.Font) {
-			st := &a.SessionList.Shortcuts
+			st := &a.sessionList.Shortcuts
 			m := locales.In(font.Lang)
 			topNav, _ := a.resolveDualNavPinned(a.buildShortcutCatalog(m))
 			availW := max(float32(0), a.resolvedSidebarInnerWidth()-20)
@@ -43,7 +43,7 @@ func (a *view) buildTopNavMorePopover() {
 				Slot: state.SidebarNavSlotTopBar, Anchor: st.TopMoreHandle, Placement: overlay.PlacementBottom, Items: overflow,
 				OnClose: func() {
 					st.TopMoreOpen, st.TopMoreClosedAt = false, ui.Current().Now()
-					a.Signals.Notify(kit.DomainOverlays)
+					a.signals.Notify(kit.DomainOverlays)
 				},
 			})
 		})
@@ -53,12 +53,12 @@ func (a *view) buildTopNavMorePopover() {
 func (a *view) buildShortcutListMorePopover() {
 	c := ui.Current()
 	overlay.PopoverHost(func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		return a.SessionList.Shortcuts.ListMoreOpen
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		return a.sessionList.Shortcuts.ListMoreOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		ui.DynamicOn(c.Locale, func(loc string) {
-			st := &a.SessionList.Shortcuts
+			st := &a.sessionList.Shortcuts
 			m := locales.In(loc)
 			_, shortcuts := a.resolveDualNavPinned(a.buildShortcutCatalog(m))
 			_, overflow := partitionShortcutListItems(shortcuts, state.SidebarShortcutMaxVisible, false)
@@ -71,7 +71,7 @@ func (a *view) buildShortcutListMorePopover() {
 				Slot: state.SidebarNavSlotShortcutList, Anchor: st.ListMoreHandle, Placement: overlay.PlacementRight, Items: overflow,
 				OnClose: func() {
 					st.ListMoreOpen, st.ListMoreClosedAt = false, ui.Current().Now()
-					a.Signals.Notify(kit.DomainOverlays)
+					a.signals.Notify(kit.DomainOverlays)
 				},
 			})
 		})
@@ -239,7 +239,7 @@ func (a *view) buildAnimatedShortcutMoreSlot(keyPrefix string, snapMemo *ui.Memo
 			return 1
 		}
 		return 0
-	}, shortcutRowMotionAnim, func() bool { return a.ReduceMotion() || r.Get().Reduced })
+	}, shortcutRowMotionAnim, func() bool { return a.reduceMotion() || r.Get().Reduced })
 	buildAnimatedShortcutRigidSlot(
 		keyPrefix+"shortcuts-more-slot",
 		moreP, shortcutRowSlotHeight, 30, 16, 0.97, 0.70,
@@ -259,12 +259,12 @@ func (a *view) buildAnimatedShortcutMoreSlot(keyPrefix string, snapMemo *ui.Memo
 func (a *view) buildShortcutListMoreRow(r ui.Reader[theme.Palette], keyPrefix string, overflowFn func() ([]sidebarShortcutItem, int), interactiveFn func() bool) {
 	controlCursor := theme.ControlCursor()
 
-	st, rowKey := &a.SessionList.Shortcuts, keyPrefix+"shortcut-list-more"
+	st, rowKey := &a.sessionList.Shortcuts, keyPrefix+"shortcut-list-more"
 	hoveredSig, pressedSig := ui.NewSignal(false), ui.NewSignal(false)
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	activeState := func() (activeTitle string, badgeSum, overflowCount int, active bool) {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		ov, cnt := overflowFn()
 		activeTitle, badgeSum = overflowHasActiveAndBadge(ov, a.isShortcutActive)
 		return activeTitle, badgeSum, cnt, activeTitle != "" || st.ListMoreOpen
@@ -291,7 +291,7 @@ func (a *view) buildShortcutListMoreRow(r ui.Reader[theme.Palette], keyPrefix st
 			return 1
 		}
 		return 0
-	}, ui.Animation{Duration: anim.PlumeDurationBase, Ease: anim.EasePlumeOut, NonMotion: true}, func() bool { return a.ReduceMotion() || r.Get().Reduced })
+	}, ui.Animation{Duration: anim.PlumeDurationBase, Ease: anim.EasePlumeOut, NonMotion: true}, func() bool { return a.reduceMotion() || r.Get().Reduced })
 
 	shell.Children(func() {
 		btn := primitive.ClickableBox(primitive.ClickableBoxSpec{
@@ -369,21 +369,23 @@ func (a *view) buildShortcutListMoreRow(r ui.Reader[theme.Palette], keyPrefix st
 }
 
 func (a *view) prepareNavActivation() {
-	a.DismissSidebarHoverCard()
-	a.CloseTransientPopovers()
-	a.SessionList.Shortcuts.ExitAllEditModes()
-	a.CloseSettings()
-	a.Overlays.CmdK.Open, a.SkinStudio.DialogOpen = false, false
+	win := a.mainWin
+	a.dismissSidebarHoverCard()
+	win.CloseTransientPopovers()
+	a.sessionList.Shortcuts.ExitAllEditModes()
+	a.closeSettings()
+	win.CmdK.Open, a.skinStudio.DialogOpen = false, false
+	win.SyncCmdKSignals()
 }
 
 func (a *view) finishNavActivation(closeCompactDrawer bool) {
-	sidebarext.SyncRailNavState(&a.AgentRuntime.SidebarNav)
+	sidebarext.SyncRailNavState(&a.agentRuntime.SidebarNav)
 	if closeCompactDrawer {
 		if winW := ui.Current().Size().Peek().Width; winW > 0 && winW < kit.CompactWindowWidth {
-			a.SidebarOpen = false
+			*a.sidebarOpen = false
 		}
 	}
-	a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
+	a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
 }
 
 func (a *view) activateNavItem(id string) {
@@ -396,24 +398,24 @@ func (a *view) activateNavItem(id string) {
 
 func (a *view) activateTopNavHome() {
 	a.prepareNavActivation()
-	a.LeavePluginRailPage()
-	a.AgentRuntime.LeaveExtensions()
+	a.leavePluginRailPage()
+	a.agentRuntime.LeaveExtensions()
 	a.finishNavActivation(true)
 }
 
 func (a *view) activateShortcut(id string) {
 	a.prepareNavActivation()
 	if a.isShortcutActive(id) {
-		a.LeavePluginRailPage()
-		a.AgentRuntime.LeaveExtensions()
+		a.leavePluginRailPage()
+		a.agentRuntime.LeaveExtensions()
 		a.finishNavActivation(false)
 		return
 	}
 	if id == state.SidebarShortcutExtensions {
-		a.LeavePluginRailPage()
-		a.AgentRuntime.SidebarNav.SwitchTo("extensions")
+		a.leavePluginRailPage()
+		a.agentRuntime.SidebarNav.SwitchTo("extensions")
 	} else {
-		a.OpenPluginRailPage(id)
+		a.openPluginRailPage(id)
 	}
 	a.finishNavActivation(true)
 }

@@ -27,7 +27,7 @@ func TestGitChangesCacheReuseInvalidateAndDispose(t *testing.T) {
 		},
 	}
 	h := &Host{}
-	v := &view{App: &state.App{}, host: h}
+	v := newView(&state.App{}, h)
 	tabA := &state.PanelTab{Id: 11, Kind: state.PanelGit, Git: st}
 	tabB := &state.PanelTab{Id: 12, Kind: state.PanelGit, Git: st}
 
@@ -102,7 +102,7 @@ func TestGitChangesCacheSkipsNonPositiveTabIDAndNilHost(t *testing.T) {
 		},
 	}
 	h := &Host{}
-	v := &view{App: &state.App{}, host: h}
+	v := newView(&state.App{}, h)
 
 	for _, tab := range []*state.PanelTab{
 		nil,
@@ -118,7 +118,8 @@ func TestGitChangesCacheSkipsNonPositiveTabIDAndNilHost(t *testing.T) {
 		t.Fatalf("tab.Id <= 0 或 nil tab 不得写入 Host.changesCaches，got=%d", len(h.changesCaches))
 	}
 
-	nilHostView := &view{App: &state.App{}, host: nil}
+	nilHostView := newView(&state.App{}, nil)
+	nilHostView.host = nil
 	cache, _, _ := nilHostView.ensureGitChangesCache(&state.PanelTab{Id: 5, Kind: state.PanelGit, Git: st}, st)
 	if len(cache.unstagedItems) != 1 {
 		t.Fatalf("nil Host 下应安全回退局部缓存，got=%+v", cache)
@@ -178,7 +179,7 @@ func TestGitGraphCachePerTabReuseInvalidateAndDispose(t *testing.T) {
 		},
 	}
 	h := &Host{}
-	v := &view{App: &state.App{}, host: h}
+	v := newView(&state.App{}, h)
 	tabA := &state.PanelTab{Id: 41, Kind: state.PanelGit, Git: st}
 	tabB := &state.PanelTab{Id: 42, Kind: state.PanelGit, Git: st}
 

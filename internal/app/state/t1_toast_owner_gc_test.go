@@ -85,16 +85,16 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 		if swClosedFired != 0 || pwClosedFired != 0 {
 			t.Fatalf("已关闭副窗的过期 OnClose 不得触发业务回调，got sw=%d pw=%d", swClosedFired, pwClosedFired)
 		}
-		if a.Overlays.ToastCounts["sw-delivered"] != 0 || a.Overlays.ToastCounts["pw-delivered"] != 0 {
-			t.Fatalf("过期 OnClose 后对应计数应清理，got=%+v", a.Overlays.ToastCounts)
+		if a.ToastCounts["sw-delivered"] != 0 || a.ToastCounts["pw-delivered"] != 0 {
+			t.Fatalf("过期 OnClose 后对应计数应清理，got=%+v", a.ToastCounts)
 		}
 
 		// 待迁移的 2 条 Toast 应完整回投到主窗且不重复累加计数。
 		if len(a.PendingToasts) != 2 {
 			t.Fatalf("两副窗未消费 Toast 应回投主窗，got=%d", len(a.PendingToasts))
 		}
-		if a.Overlays.ToastCounts["sw-handoff"] != 1 || a.Overlays.ToastCounts["pw-handoff"] != 1 {
-			t.Fatalf("回投主窗不得重复累加计数，got=%+v", a.Overlays.ToastCounts)
+		if a.ToastCounts["sw-handoff"] != 1 || a.ToastCounts["pw-handoff"] != 1 {
+			t.Fatalf("回投主窗不得重复累加计数，got=%+v", a.ToastCounts)
 		}
 	})
 

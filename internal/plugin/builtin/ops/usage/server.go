@@ -1,0 +1,392 @@
+// server.go 实现 plume.usage 纯契约插件的 v2 服务端装配（NewServer / ContractSpec）、
+// 自动分页 CapUsageScan/CapSessionsRead 查询（usage.query）及 CapFilesExport 落盘与 Toast 通知（usage.exportCsv）。
+package usage
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/uischema"
+)
+
+const (
+	rpcMethodQuery     = "usage.query"
+	rpcMethodExportCSV = "usage.exportCsv"
+
+	usageScanPageLimit = 500
+	usageScanMaxPages  = 1000
+	sessionListLimit   = 500
+	sessionMaxPages    = 100
+)
+
+type usageService struct {
+	nowFn func() time.Time
+	loc   *time.Location
+}
+
+// NewServer 构造发行身份参数化的使用统计纯契约服务端、完整 v2 清单与只读嵌入 UI 文件系统。
+func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest, fs.FS) {
+	return newServerWithClock(id, time.Now, time.Local)
+}
+
+// ContractSpec 返回便于应用壳层零 pluginsdk 依赖注册内置契约插件的清单、流入口与只读 UI 文件系统。
+// 每次流启动构造独立 Server，避免极端热重启重叠触发 CodeBusy。
+func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Context, io.Reader, io.Writer) error, fs.FS) {
+	_, manifest, uiFS := NewServer(id)
+	run := func(ctx context.Context, in io.Reader, out io.Writer) error {
+		srv, _, _ := NewServer(id)
+		return srv.RunStream(ctx, in, out)
+	}
+	return manifest, run, uiFS
+}
+
+func newServerWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest, fs.FS) {
+	norm := normalizeIdentity(id)
+	manifest, uiFS, err := BuildManifest(norm)
+	if err != nil {
+		panic("usage: build manifest failed: " + err.Error())
+	}
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+
+	svc := &usageService{nowFn: nowFn, loc: loc}
+	srv := pluginsdk.New(norm)
+	if err := srv.OnUIRPC(svc.handleUIRPC); err != nil {
+		panic("usage: register ui.rpc handler failed: " + err.Error())
+	}
+	return srv, manifest, uiFS
+}
+
+type queryRPCRequest struct {
+	Filter      *Filter     `json:"filter,omitempty"`
+	Range       RangePreset `json:"range,omitempty"`
+	CustomStart string      `json:"customStart,omitempty"`
+	CustomEnd   string      `json:"customEnd,omitempty"`
+	Provider    string      `json:"provider,omitempty"`
+	Query       string      `json:"query,omitempty"`
+	Metric      ChartMetric `json:"metric,omitempty"`
+	GroupBy     GroupBy     `json:"groupBy,omitempty"`
+}
+
+func (r queryRPCRequest) toFilter(now time.Time, loc *time.Location) Filter {
+	var f Filter
+	if r.Filter != nil {
+		f = *r.Filter
+	} else {
+		f = Filter{
+			Range:       r.Range,
+			CustomStart: r.CustomStart,
+			CustomEnd:   r.CustomEnd,
+			Provider:    r.Provider,
+			Query:       r.Query,
+			Metric:      r.Metric,
+			GroupBy:     r.GroupBy,
+		}
+	}
+	f.Now = now
+	f.Location = loc
+	return f
+}
+
+type queryRPCResponse struct {
+	Locale    string   `json:"locale"`
+	Providers []string `json:"providers"`
+	Report    Report   `json:"report"`
+}
+
+type exportCSVRPCRequest struct {
+	Dir       string  `json:"dir"`
+	Filename  string  `json:"filename,omitempty"`
+	Cancelled bool    `json:"cancelled,omitempty"`
+	Filter    *Filter `json:"filter,omitempty"`
+}
+
+type exportCSVRPCResponse struct {
+	Path     string `json:"path"`
+	Filename string `json:"filename"`
+	Rows     int    `json:"rows"`
+	Size     int64  `json:"size"`
+}
+
+func (s *usageService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+	switch strings.TrimSpace(req.Method) {
+	case rpcMethodQuery:
+		return s.handleQuery(ctx, req.Args, host)
+	case rpcMethodExportCSV:
+		return s.handleExportCSV(ctx, req.Args, host)
+	default:
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unknown ui rpc method %q", req.Method))
+	}
+}
+
+func (s *usageService) handleQuery(ctx context.Context, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+	var in queryRPCRequest
+	if trimmed := bytes.TrimSpace(rawArgs); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &in); err != nil {
+			return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.query args")
+		}
+	}
+	records, err := fetchAllUsageRecords(ctx, host)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	sessions, err := fetchAllSessions(ctx, host)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+
+	filter := in.toFilter(s.nowFn(), s.loc)
+	rep := Aggregate(records, sessions, filter)
+	ensureNonNilReportSlices(&rep)
+
+	resp := queryRPCResponse{
+		Locale:    pluginapi.NormalizeLocale(host.Locale()),
+		Providers: rep.Providers,
+		Report:    rep,
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode usage.query response failed")
+	}
+	return pluginapi.UIRPCResponse{Result: encoded}, nil
+}
+
+func (s *usageService) handleExportCSV(ctx context.Context, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+	var in exportCSVRPCRequest
+	if trimmed := bytes.TrimSpace(rawArgs); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &in); err != nil {
+			return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid usage.exportCsv args")
+		}
+	}
+	if in.Cancelled {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeCancelled, "csv export cancelled by user")
+	}
+	dir := strings.TrimSpace(in.Dir)
+	if dir == "" {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "export directory is required")
+	}
+
+	records, err := fetchAllUsageRecords(ctx, host)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	now := s.nowFn()
+	var filter Filter
+	if in.Filter != nil {
+		filter = *in.Filter
+	}
+	filter.Now = now
+	filter.Location = s.loc
+
+	rep := Aggregate(records, nil, filter)
+	if !rep.RangeValid {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid custom date range")
+	}
+	csvBytes, err := ExportCSV(rep.FilteredRows, s.loc)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, fmt.Sprintf("build csv failed: %v", err))
+	}
+
+	filename := resolveExportFilename(in.Filename, now.In(s.loc))
+	exported, err := host.FilesExport().Save(ctx, pluginsdk.FileExportRequest{
+		ContentBase64: base64.StdEncoding.EncodeToString(csvBytes),
+		Dir:           dir,
+		Filename:      filename,
+	})
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+
+	notifyTitle := "使用统计 CSV 已导出。"
+	if pluginapi.NormalizeLocale(host.Locale()) == pluginapi.LocaleEn {
+		notifyTitle = "Usage CSV exported."
+	}
+	notifyErr := host.HostAction(ctx, uischema.HostAction{
+		Kind: uischema.HostActionNotify,
+		Payload: map[string]any{
+			"type":  "success",
+			"title": notifyTitle,
+			"body":  exported.Path,
+		},
+	})
+	if notifyErr != nil {
+		return pluginapi.UIRPCResponse{}, notifyErr
+	}
+
+	out := exportCSVRPCResponse{
+		Path:     exported.Path,
+		Filename: filename,
+		Rows:     len(rep.FilteredRows),
+		Size:     exported.Size,
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode usage.exportCsv response failed")
+	}
+	return pluginapi.UIRPCResponse{Result: encoded}, nil
+}
+
+func resolveExportFilename(raw string, now time.Time) string {
+	clean := strings.TrimSpace(raw)
+	if clean != "" {
+		clean = strings.ReplaceAll(clean, `\`, "/")
+		clean = path.Base(clean)
+	}
+	if clean == "" || clean == "." || clean == ".." || clean == "/" {
+		return fmt.Sprintf("plume-usage-%s.csv", now.Format("20060102-150405"))
+	}
+	if !strings.HasSuffix(strings.ToLower(clean), ".csv") {
+		clean += ".csv"
+	}
+	return clean
+}
+
+// fetchAllUsageRecords 通过 CapUsageScan 游标循环拉取全部账本记录，避免单页 256 KiB 上限截断热力图与报表。
+func fetchAllUsageRecords(ctx context.Context, host *pluginsdk.Host) ([]pluginsdk.UsageSpendRecord, error) {
+	if host == nil {
+		return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "host client unavailable")
+	}
+	var (
+		all         []pluginsdk.UsageSpendRecord
+		cursor      string
+		seenCursors = make(map[string]struct{})
+	)
+	for page := 0; page < usageScanMaxPages; page++ {
+		res, err := host.Model().ScanUsage(ctx, pluginsdk.UsageScanRequest{
+			Limit:  usageScanPageLimit,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, res.Records...)
+		next := strings.TrimSpace(res.NextCursor)
+		if next == "" {
+			return all, nil
+		}
+		if _, dup := seenCursors[next]; dup || next == cursor {
+			return nil, pluginapi.NewError(pluginapi.CodeProtocolError, "usage.scan returned duplicate pagination cursor")
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+	return nil, pluginapi.NewError(pluginapi.CodeQuotaExceeded, "usage.scan pagination exceeded safety limit")
+}
+
+// fetchAllSessions 经 CapSessionsRead 分页拉取包含已归档会话在内的全量摘要，兼容宿主原生与 SDK 两种时间戳/状态字段。
+func fetchAllSessions(ctx context.Context, host *pluginsdk.Host) ([]pluginsdk.SessionSummary, error) {
+	if host == nil {
+		return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "host client unavailable")
+	}
+	var all []pluginsdk.SessionSummary
+	offset := 0
+	for page := 0; page < sessionMaxPages; page++ {
+		payload, err := json.Marshal(struct {
+			Limit           int  `json:"limit"`
+			Offset          int  `json:"offset"`
+			IncludeArchived bool `json:"includeArchived"`
+		}{
+			Limit:           sessionListLimit,
+			Offset:          offset,
+			IncludeArchived: true,
+		})
+		if err != nil {
+			return nil, pluginapi.NewError(pluginapi.CodeHandlerError, "encode sessions.read payload failed")
+		}
+		capRes, err := host.Capability(ctx, pluginapi.CapSessionsRead, "list", "", "", payload)
+		if err != nil {
+			var apiErr *pluginapi.Error
+			// 因为部分轻量无会话测试桩未实现 sessions.read，所以仅对 CodeUnsupported 降级为空会话列表。
+			if errors.As(err, &apiErr) && apiErr != nil && apiErr.Code == pluginapi.CodeUnsupported {
+				return nil, nil
+			}
+			return nil, err
+		}
+		var wire struct {
+			Sessions []struct {
+				ID            string `json:"id"`
+				Title         string `json:"title"`
+				CWD           string `json:"cwd"`
+				Status        string `json:"status"`
+				Archived      bool   `json:"archived"`
+				CreatedAt     int64  `json:"createdAt"`
+				UpdatedAt     int64  `json:"updatedAt"`
+				UpdatedAtUnix int64  `json:"updatedAtUnix"`
+			} `json:"sessions"`
+			HasMore bool `json:"hasMore"`
+		}
+		if err := json.Unmarshal(capRes.Data, &wire); err != nil {
+			return nil, pluginapi.NewError(pluginapi.CodeProtocolError, "decode sessions.read response failed")
+		}
+		for _, item := range wire.Sessions {
+			status := strings.TrimSpace(item.Status)
+			if item.Archived && status == "" {
+				status = "archived"
+			}
+			updated := item.UpdatedAt
+			if updated <= 0 {
+				updated = item.CreatedAt
+			}
+			if updated <= 0 {
+				updated = item.UpdatedAtUnix
+			}
+			all = append(all, pluginsdk.SessionSummary{
+				ID:      item.ID,
+				Title:   item.Title,
+				CWD:     item.CWD,
+				Status:  status,
+				Updated: updated,
+			})
+		}
+		if !wire.HasMore || len(wire.Sessions) == 0 {
+			return all, nil
+		}
+		offset += len(wire.Sessions)
+	}
+	return all, nil
+}
+
+func ensureNonNilReportSlices(rep *Report) {
+	if rep.Providers == nil {
+		rep.Providers = []string{}
+	}
+	if rep.Stacked.Series == nil {
+		rep.Stacked.Series = []string{}
+	}
+	if rep.Stacked.Buckets == nil {
+		rep.Stacked.Buckets = []StackedBucket{}
+	}
+	if rep.Stacked.Totals == nil {
+		rep.Stacked.Totals = map[string]float64{}
+	}
+	if rep.TokenParts.Slices == nil {
+		rep.TokenParts.Slices = []PartSlice{}
+	}
+	if rep.Timing.Slices == nil {
+		rep.Timing.Slices = []PartSlice{}
+	}
+	if rep.CacheMiss.ByCause == nil {
+		rep.CacheMiss.ByCause = []CacheMissCauseStat{}
+	}
+	if rep.Heatmap.Cells == nil {
+		rep.Heatmap.Cells = []HeatmapCell{}
+	}
+	if rep.Heatmap.MonthLabels == nil {
+		rep.Heatmap.MonthLabels = []HeatmapMonthLabel{}
+	}
+}

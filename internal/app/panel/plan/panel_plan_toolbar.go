@@ -142,10 +142,10 @@ func (a *view) buildPlanToolbar(
 
 			ui.Show(hasPath, func() {
 				openTipFn := func() string {
-					_ = a.Signals.Watch(kit.DomainSettings)
-					_ = a.Signals.Watch(kit.DomainEditors)
+					_ = a.signals.Watch(kit.DomainSettings)
+					_ = a.signals.Watch(kit.DomainEditors)
 					m := msgsFn()
-					if ed, ok := kit.PreferredEditorCachedFor(a.Prefs.PreferredEditor); ok {
+					if ed, ok := kit.PreferredEditorCachedFor(a.prefs.PreferredEditor); ok {
 						return m.MdContextOpenInEditor(ed.Name)
 					}
 					return m.PlanOpenExternalTip()
@@ -321,13 +321,13 @@ func (a *view) openPlanFileExternal(path string) {
 	if strings.TrimSpace(path) == "" {
 		return
 	}
-	if ed, ok := kit.PreferredEditorFor(a.Prefs.PreferredEditor); ok {
+	if ed, ok := kit.PreferredEditorFor(a.prefs.PreferredEditor); ok {
 		if err := kit.OpenPathInEditor(ed, path, 0); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		}
 		return
 	}
-	a.OpenLocalPath(path)
+	a.openLocalPath(path)
 }
 
 func (a *view) buildPlanExternalAppMenu(
@@ -356,11 +356,11 @@ func (a *view) buildPlanExternalAppMenu(
 				revision uint64
 			}
 			ui.DynamicOn(func() menuKey {
-				return menuKey{c.Locale(), a.Signals.Watch(kit.DomainEditors)}
+				return menuKey{c.Locale(), a.signals.Watch(kit.DomainEditors)}
 			}, func(key menuKey) {
 				m := locales.In(key.locale)
 				editors, _ := kit.CachedInstalledEditors()
-				pref := strings.TrimSpace(a.Prefs.PreferredEditor)
+				pref := strings.TrimSpace(a.prefs.PreferredEditor)
 				for _, item := range editors {
 					ed := item
 					overlay.MenuItem(overlay.MenuItemSpec{
@@ -370,10 +370,10 @@ func (a *view) buildPlanExternalAppMenu(
 						Selected: func() bool { return pref == ed.ID },
 						OnClick: func() {
 							open.Set(false)
-							a.Prefs.PreferredEditor = ed.ID
-							a.SavePreferences()
+							a.prefs.PreferredEditor = ed.ID
+							a.savePreferences()
 							if err := kit.OpenPathInEditor(ed, filePath, 0); err != nil {
-								a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+								a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 							}
 						},
 					})
@@ -385,7 +385,7 @@ func (a *view) buildPlanExternalAppMenu(
 					Selected: func() bool { return pref == "" },
 					OnClick: func() {
 						open.Set(false)
-						a.OpenLocalPath(filePath)
+						a.openLocalPath(filePath)
 					},
 				})
 				overlay.MenuItem(overlay.MenuItemSpec{

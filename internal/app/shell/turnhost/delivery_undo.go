@@ -36,6 +36,7 @@ func RequestDeliveryUndo(a *state.App, sessionID, cwd, turnKey, singlePath strin
 	}
 	a.AgentRuntime.Workflow.UndoConfirm = &statewf.DeliveryUndoConfirm{
 		SessionID: sessionID,
+		WindowID:  a.ResolveConfirmWindowID(sessionID),
 		CWD:       cwd,
 		TurnKey:   turnKey,
 		Title:     title,

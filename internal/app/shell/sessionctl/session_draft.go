@@ -125,13 +125,15 @@ func (s *Controller) DisposeSessionView(view *state.SessionView) {
 // ClearSessionConfirmModals 清理不属于目标会话的撤回/退回确认弹窗。
 func (s *Controller) ClearSessionConfirmModals(targetID string) {
 	a := s.App
-	if a.Overlays.Confirms.Revert != nil && a.Overlays.Confirms.Revert.SessionID != targetID {
-		a.Overlays.Confirms.Revert = nil
+	mainWin := a.MainWindow()
+	if mainWin.Confirms.Revert != nil && mainWin.Confirms.Revert.SessionID != targetID {
+		mainWin.Confirms.Revert = nil
+		mainWin.SyncConfirmDialogSignals()
 	}
-	if rm := a.AgentRuntime.Workflow.RevertModal; rm != nil && rm.SessionID != targetID {
+	if rm := a.AgentRuntime.Workflow.RevertModal; rm != nil && rm.SessionID != targetID && mainWin.OwnsSharedConfirm(rm.WindowID) {
 		a.AgentRuntime.Workflow.RevertModal = nil
 	}
-	if uc := a.AgentRuntime.Workflow.UndoConfirm; uc != nil && uc.SessionID != targetID {
+	if uc := a.AgentRuntime.Workflow.UndoConfirm; uc != nil && uc.SessionID != targetID && mainWin.OwnsSharedConfirm(uc.WindowID) {
 		a.AgentRuntime.Workflow.UndoConfirm = nil
 	}
 }

@@ -324,7 +324,7 @@ func (p *Plugin) inspectLinkedSession(sum session.Summary, now time.Time) linked
 	if p.app == nil {
 		return st
 	}
-	for _, pa := range p.app.Overlays.Approvals {
+	for _, pa := range p.app.AgentRuntime.Approvals {
 		if pa != nil && pa.Req.SessionID == sum.ID {
 			st.waiting = true
 			st.waitingTitle = strings.TrimSpace(pa.Req.Title)

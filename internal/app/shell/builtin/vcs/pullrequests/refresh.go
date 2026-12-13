@@ -16,7 +16,7 @@ import (
 // syncPageVisibleFromUI 仅在 UI 主线程同步当前拉取请求页可见态至原子位，
 // 供后台 45s 定时刷新协程无竞态读取。
 func (p *Plugin) syncPageVisibleFromUI() {
-	visible := p.app != nil && p.app.Overlays.ActivePluginRailPage == domain.RailPageID && !p.app.Settings.SettingsOpen
+	visible := p.app != nil && p.app.MainWindow().ActivePluginRailPage == domain.RailPageID && !p.app.Settings.SettingsOpen
 	p.pageVisible.Store(visible)
 }
 

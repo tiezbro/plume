@@ -98,12 +98,12 @@ func TestPurgeOlderThanCancelsRunningSessionsBeforeDBDeleteAndPreviewsCounts(t *
 			doneOnce.Do(func() { close(doneCh) })
 		},
 	}
-	v := &view{App: a, host: host.orEmpty()}
+	v := newView(a, host)
 
 	// 1. 先打开清理确认弹窗并等待只读预览回调落地，断言准确算出 1 个顶层会话 + 1 个子会话。
 	futureCutoff := time.Now().Add(time.Hour).UnixMilli()
 	req := &state.StoragePurgeConfirmState{Days: 7, CutoffMs: futureCutoff}
-	a.Overlays.Confirms.StoragePurge = req
+	a.MainWindow().Confirms.StoragePurge = req
 	v.loadPurgePreviewAsync(req, futureCutoff, 0, 0)
 	drainDispatch(func() bool { return !req.Loading })
 
@@ -169,7 +169,7 @@ func TestPurgeOlderThanCancelsRunningSessionsBeforeDBDeleteAndPreviewsCounts(t *
 	}
 	noDispatchRT := state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir(), Store: store})
 	defer noDispatchRT.Close(time.Second, nil, nil)
-	noDispatchView := &view{App: &state.App{RT: noDispatchRT}, host: host.orEmpty()}
+	noDispatchView := newView(&state.App{RT: noDispatchRT}, host)
 	unreadyReq := &state.StoragePurgeConfirmState{Days: 7, CutoffMs: futureCutoff}
 	noDispatchView.loadPurgePreviewAsync(unreadyReq, futureCutoff, 0, 0)
 	if unreadyReq.Loading || unreadyReq.PreviewReady {

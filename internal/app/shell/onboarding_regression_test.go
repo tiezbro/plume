@@ -23,7 +23,7 @@ func TestShellOnboardingReplayAndModalGuard(t *testing.T) {
 	h.app.setGateway(testGateway)
 	h.tester.Frame()
 
-	if h.app.Overlays.OnboardingOpen {
+	if h.app.MainWindow().OnboardingOpen {
 		t.Fatal("测试夹具默认构造不应阻塞主窗口")
 	}
 
@@ -36,8 +36,8 @@ func TestShellOnboardingReplayAndModalGuard(t *testing.T) {
 	h.app.settings.dialog.OpenOnboarding()
 	h.tester.Frame()
 
-	if !h.app.Overlays.OnboardingOpen || h.app.Settings.SettingsOpen {
-		t.Fatalf("重开开始页应关闭设置并激活 Onboarding: onboarding=%v settings=%v", h.app.Overlays.OnboardingOpen, h.app.Settings.SettingsOpen)
+	if !h.app.MainWindow().OnboardingOpen || h.app.Settings.SettingsOpen {
+		t.Fatalf("重开开始页应关闭设置并激活 Onboarding: onboarding=%v settings=%v", h.app.MainWindow().OnboardingOpen, h.app.Settings.SettingsOpen)
 	}
 	if h.app.onboarding.Phase != deskonboarding.PhaseLaunch {
 		t.Fatalf("打开后应直接进入 PhaseLaunch，实际 %v", h.app.onboarding.Phase)

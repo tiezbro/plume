@@ -16,32 +16,32 @@ import (
 )
 
 func (a *view) rememberPluginPanelMeta(spec stateplugins.PluginPanelSpec) {
-	if a == nil || a.App == nil || spec.Kind == "" {
+	if a == nil || !a.bound || spec.Kind == "" {
 		return
 	}
-	if a.Panels.PluginMeta == nil {
-		a.Panels.PluginMeta = map[string]state.PluginPanelMeta{}
+	if a.panels.PluginMeta == nil {
+		a.panels.PluginMeta = map[string]state.PluginPanelMeta{}
 	}
-	cur := a.Panels.PluginMeta[spec.Kind]
+	cur := a.panels.PluginMeta[spec.Kind]
 	if strings.TrimSpace(spec.Title) != "" {
 		cur.Title = strings.TrimSpace(spec.Title)
 	}
 	if spec.Icon != nil {
 		cur.Icon = spec.Icon
 	}
-	a.Panels.PluginMeta[spec.Kind] = cur
+	a.panels.PluginMeta[spec.Kind] = cur
 }
 
 func (a *view) cachedPluginPanelMeta(kind string) (state.PluginPanelMeta, bool) {
-	if a == nil || a.App == nil || a.Panels.PluginMeta == nil {
+	if a == nil || !a.bound || a.panels.PluginMeta == nil {
 		return state.PluginPanelMeta{}, false
 	}
-	meta, ok := a.Panels.PluginMeta[kind]
+	meta, ok := a.panels.PluginMeta[kind]
 	return meta, ok
 }
 
 func (a *view) syncPanelPersistence() {
-	if a != nil && a.App != nil && a.host != nil && a.host.SyncCurrentSessionPanelPersistence != nil {
+	if a != nil && a.bound && a.host != nil && a.host.SyncCurrentSessionPanelPersistence != nil {
 		a.host.SyncCurrentSessionPanelPersistence()
 	}
 }
@@ -94,14 +94,14 @@ func formatPanelShortcutHint(hint string) string {
 // listedPanelCatalog 返回内建面板与已启用插件动态面板合并后的完整面板目录。
 func (a *view) listedPanelCatalog(m locales.Messages) []panelCatalogEntry {
 	entries := listedPanelCatalog(m)
-	if a == nil || a.App == nil || (a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil) {
+	if a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
 		return entries
 	}
 	seen := make(map[state.PanelTabKind]struct{}, len(entries))
 	for _, e := range entries {
 		seen[e.kind] = struct{}{}
 	}
-	for _, spec := range a.RT.Ext.Plugins.PanelSpecs(m) {
+	for _, spec := range a.rt.Ext.Plugins.PanelSpecs(m) {
 		kind := state.PanelTabKind(strings.TrimSpace(spec.Kind))
 		if kind == "" {
 			continue
@@ -134,10 +134,10 @@ func (a *view) listedPanelCatalog(m locales.Messages) []panelCatalogEntry {
 }
 
 func (a *view) findPluginPanel(kind string, m locales.Messages) (stateplugins.PanelTabContributor, stateplugins.PluginPanelSpec, bool) {
-	if a == nil || a.App == nil || (a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil) || strings.TrimSpace(kind) == "" {
+	if a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || strings.TrimSpace(kind) == "" {
 		return nil, stateplugins.PluginPanelSpec{}, false
 	}
-	for _, pc := range a.RT.Ext.Plugins.PanelTabContributors() {
+	for _, pc := range a.rt.Ext.Plugins.PanelTabContributors() {
 		for _, spec := range pc.PanelSpecs(m) {
 			if spec.Kind == kind {
 				a.rememberPluginPanelMeta(spec)
@@ -209,30 +209,30 @@ func (a *view) launchPluginPanelKind(kind state.PanelTabKind) {
 		title = string(kind)
 	}
 	if !spec.Multiple {
-		if existing := a.FindPanelTabByKind(kind); existing != nil {
-			a.DropActiveStartTab()
-			a.Panels.PanelOpen = true
-			a.Panels.ActivePanelTabID = existing.Id
+		if existing := a.findPanelTabByKind(kind); existing != nil {
+			a.dropActiveStartTab()
+			a.panels.PanelOpen = true
+			a.panels.ActivePanelTabID = existing.Id
 			existing.Title = title
 			if spec.Icon != nil {
 				existing.Icon = spec.Icon
 			}
 			a.syncPanelPersistence()
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 			return
 		}
 	}
-	a.Panels.NextPanelTabID++
+	a.panels.NextPanelTabID++
 	tab := &state.PanelTab{
-		Id:    a.Panels.NextPanelTabID,
+		Id:    a.panels.NextPanelTabID,
 		Kind:  kind,
 		Title: title,
 		Icon:  spec.Icon,
 	}
-	a.Panels.PanelOpen = true
-	a.InsertPanelTab(tab)
+	a.panels.PanelOpen = true
+	a.insertPanelTab(tab)
 	a.syncPanelPersistence()
-	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 type liveSizePanelContributor interface {
@@ -241,7 +241,7 @@ type liveSizePanelContributor interface {
 
 func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() float32) {
 	sessionID, ownerSessionID, popout, windowID, newWebView := a.resolvePanelSessionContext(tab)
-	cwd := a.SessionCWD(sessionID)
+	cwd := a.sessionCWD(sessionID)
 
 	host := ui.Column().Key(fmt.Sprintf("panel-plugin-host-%d", tab.Id)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.MinWidth(0),
@@ -261,18 +261,18 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 		if panelW <= 0 {
 			if popout {
 				panelW = winW
-			} else if a.Panels.PanelLastBodyW > 0 {
-				panelW = a.Panels.PanelLastBodyW
-			} else if a.Panels.PanelHandle.Valid() && a.Panels.PanelHandle.Bounds().W > 0 {
-				panelW = max(float32(0), a.Panels.PanelHandle.Bounds().W-1)
+			} else if a.panels.PanelLastBodyW > 0 {
+				panelW = a.panels.PanelLastBodyW
+			} else if a.panels.PanelHandle.Valid() && a.panels.PanelHandle.Bounds().W > 0 {
+				panelW = max(float32(0), a.panels.PanelHandle.Bounds().W-1)
 			} else {
-				panelW = state.NormalizePanelWidth(a.Prefs.PanelWidth)
+				panelW = state.NormalizePanelWidth(a.prefs.PanelWidth)
 			}
 		}
 		if popout {
 			panelH = max(float32(0), winH-40)
-		} else if a.Panels.PanelHandle.Valid() && a.Panels.PanelHandle.Bounds().H > kit.MainToolbarHeight {
-			panelH = a.Panels.PanelHandle.Bounds().H - kit.MainToolbarHeight
+		} else if a.panels.PanelHandle.Valid() && a.panels.PanelHandle.Bounds().H > kit.MainToolbarHeight {
+			panelH = a.panels.PanelHandle.Bounds().H - kit.MainToolbarHeight
 		} else if winH > kit.MainToolbarHeight+kit.CardInset*2 {
 			panelH = winH - kit.MainToolbarHeight - kit.CardInset*2
 		}
@@ -304,6 +304,7 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 			if title := strings.TrimSpace(spec.Title); title != "" {
 				tab.Title = title
 			}
+			curWin := a.currentWindow()
 			req := stateplugins.PanelBodyReq{
 				TabID:          tab.Id,
 				Kind:           string(tab.Kind),
@@ -313,7 +314,7 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 				PanelW:         initSize.Width,
 				PanelH:         initSize.Height,
 				Popout:         popout,
-				Shown:          popout || a.Panels.PanelOpen || a.Overlays.RenderPane != nil,
+				Shown:          popout || a.panels.PanelOpen || (curWin != nil && curWin.RenderPane != nil),
 				WindowID:       windowID,
 				NewWebView:     newWebView,
 			}
@@ -329,62 +330,62 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 // pruneDisabledPluginTabs 在插件热停用后平滑退场对应动态标签页与独立弹出窗，避免残余空标签、孤儿窗口或错误回落终端。
 // notify=false 用于渲染构建路径中防御性清理，避免在 Retained 构建期写信号触发 OwnedWrites。
 func (a *view) pruneDisabledPluginTabs(notify bool) bool {
-	if a == nil || a.App == nil {
+	if a == nil || !a.bound {
 		return false
 	}
 	a.pruneDisabledSessionPanelTabs()
 	closedPopout := a.pruneDisabledPopoutPanelWindows()
-	if len(a.Panels.PanelTabs) == 0 {
+	if len(a.panels.PanelTabs) == 0 {
 		if closedPopout && notify {
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 		}
 		return closedPopout
 	}
 	var kept []*state.PanelTab
 	removedActive := false
 	removedAny := false
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		if tab == nil || isBuiltinPanelKind(tab.Kind) {
 			kept = append(kept, tab)
 			continue
 		}
-		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.PanelTabContributorFor(string(tab.Kind), locales.Messages{}) != nil {
+		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.PanelTabContributorFor(string(tab.Kind), locales.Messages{}) != nil {
 			kept = append(kept, tab)
 			continue
 		}
 		removedAny = true
-		if tab.Id == a.Panels.ActivePanelTabID {
+		if tab.Id == a.panels.ActivePanelTabID {
 			removedActive = true
 		}
 		tab.Handle = ui.Element{}
 	}
 	if !removedAny {
 		if closedPopout && notify {
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 		}
 		return closedPopout
 	}
 	wasFocused := a.panelFocusWithin()
-	a.Panels.PanelTabs = kept
-	if len(a.Panels.PanelTabs) == 0 {
-		a.Panels.ActivePanelTabID = 0
-		a.Panels.PanelOpen = false
-		a.Panels.PanelHeader.Maximized = false
+	a.panels.PanelTabs = kept
+	if len(a.panels.PanelTabs) == 0 {
+		a.panels.ActivePanelTabID = 0
+		a.panels.PanelOpen = false
+		a.panels.PanelHeader.Maximized = false
 		a.syncPanelPersistence()
-		if wasFocused && !a.Settings.SettingsOpen && !a.Overlays.ModelMenu.Open && !a.HasSessionDialog() && !a.HasProjectDialog() {
+		if wasFocused && !a.settings.SettingsOpen && !a.mainWin.HasAnyPaneModelMenuOpen() && !a.mainWin.HasSessionDialog() && !a.hasProjectDialog() {
 			a.focusActivePaneComposer()
 		}
 		if notify {
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
 		}
 		return true
 	}
 	if removedActive {
-		a.Panels.ActivePanelTabID = a.Panels.PanelTabs[0].Id
+		a.panels.ActivePanelTabID = a.panels.PanelTabs[0].Id
 	}
 	a.syncPanelPersistence()
 	if notify {
-		a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
+		a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
 	}
 	return true
 }

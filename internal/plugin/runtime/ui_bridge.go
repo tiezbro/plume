@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -242,6 +243,41 @@ func (rt *Runtime) SetEngineCommandsChangedCallback(fn func(pluginID string)) {
 	rt.mu.Unlock()
 }
 
+// SessionLifecyclePayload 是宿主转发会话与回合生命周期事件给 observe="all" 就绪插件的结构化 JSON 载荷。
+// 保留 Text 字段以兼容既往按 {"text":...} 读取终态文案的观察者插件。
+type SessionLifecyclePayload struct {
+	Outcome     string `json:"outcome,omitempty"`
+	Text        string `json:"text,omitempty"`
+	TurnID      string `json:"turnId,omitempty"`
+	ParentID    string `json:"parentId,omitempty"`
+	TimestampMs int64  `json:"timestampMs"`
+	Deleted     bool   `json:"deleted,omitempty"`
+	Archived    *bool  `json:"archived,omitempty"`
+}
+
+// WithTimestamp 补齐毫秒时间戳（零值回退当前时间）并兼容填充 Text 字段。
+func (p SessionLifecyclePayload) WithTimestamp(ts time.Time) SessionLifecyclePayload {
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	p.TimestampMs = ts.UnixMilli()
+	if p.Text == "" {
+		p.Text = p.Outcome
+	}
+	return p
+}
+
+// SessionStatusSnapshot 是宿主推送 "session.status" 会话状态摘要观察事件的结构化 JSON 载荷。
+type SessionStatusSnapshot struct {
+	Running      bool  `json:"running"`
+	WaitingCount int   `json:"waitingCount"`
+	Done         bool  `json:"done"`
+	Active       bool  `json:"active"`
+	StartedAtMs  int64 `json:"startedAtMs"`
+	FinishedAtMs int64 `json:"finishedAtMs"`
+	ObservedAtMs int64 `json:"observedAtMs"`
+}
+
 // PublishObservationEvent 向跨会话观察中心投递会话事件或草稿流快照；草稿流自动经 50ms 节流合批窗口投递。
 func (rt *Runtime) PublishObservationEvent(kind, sessionID, text string, isDraft bool) {
 	if rt == nil || rt.obsHub == nil {
@@ -271,6 +307,190 @@ func (rt *Runtime) PublishObservationEvent(kind, sessionID, text string, isDraft
 		body.Payload = raw
 	}
 	rt.obsHub.Publish(body)
+}
+
+// PublishObservationPayload 向所有已启用且声明 observe="all" 的就绪插件推送带结构化 JSON 载荷的会话观察事件。
+// 绝不冷启动未运行的插件，也绝不把结构化载荷退化包裹为 {"text":...}。
+func (rt *Runtime) PublishObservationPayload(kind, sessionID string, payload any) {
+	if rt == nil || rt.obsHub == nil {
+		return
+	}
+	body, ok, err := buildObservationPayloadBody(kind, sessionID, payload)
+	if err != nil {
+		rt.reportError("observation encode", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	rt.obsHub.Publish(body)
+}
+
+// EmitObservationPayloadTo 仅向指定已就绪且声明 observe="all" 的单个插件定向补发结构化观察事件（如初始会话状态快照）。
+// 目标未运行或未声明 observe="all" 时直接忽略，绝不冷启未运行插件，也绝不向其他订阅者重复广播。
+func (rt *Runtime) EmitObservationPayloadTo(pluginID, kind, sessionID string, payload any) {
+	if rt == nil || rt.host == nil {
+		return
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return
+	}
+	body, ok, err := buildObservationPayloadBody(kind, sessionID, payload)
+	if err != nil {
+		rt.reportError("observation encode", err)
+		return
+	}
+	if !ok {
+		return
+	}
+	if err := rt.host.EmitSessionEventTo(pid, body); err != nil {
+		var perr *pluginapi.Error
+		if !errors.As(err, &perr) || (perr.Code != pluginapi.CodeNotFound && perr.Code != pluginapi.CodeProcessExited && perr.Code != pluginapi.CodePermissionDenied) {
+			rt.reportError("observation:"+pid, err)
+		}
+	}
+}
+
+// DiffReadyObservers 对比当前目录中声明 observe="all" 且处于 PhaseReady 的插件代际表，
+// 返回最新就绪映射与本次新进入就绪态（含热重启换代）的有序插件 ID 列表，供壳层定向补发初始状态快照。
+func (rt *Runtime) DiffReadyObservers(prev map[string]uint64) (next map[string]uint64, newlyReady []string) {
+	next = map[string]uint64{}
+	if rt == nil || rt.host == nil {
+		return next, nil
+	}
+	for _, e := range rt.CatalogSnapshot() {
+		if e.Status != "enabled" || e.Observe != string(pluginapi.StewardObserveAll) || e.Phase != string(pluginhost.PhaseReady) {
+			continue
+		}
+		gen := max(uint64(1), rt.InstanceGen(e.ID))
+		next[e.ID] = gen
+		if prev[e.ID] != gen {
+			newlyReady = append(newlyReady, e.ID)
+		}
+	}
+	slices.Sort(newlyReady)
+	return next, newlyReady
+}
+
+// SessionStatusEmitter 维护会话状态观察快照的增量比对与就绪 observe="all" 插件的定向初态补发。
+// 本类型零锁，由调用方（桌面壳层 UI 主线程）单线程驱动。
+type SessionStatusEmitter struct {
+	rt       *Runtime
+	prev     map[string]SessionStatusSnapshot
+	readyGen map[string]uint64
+}
+
+// NewSessionStatusEmitter 创建绑定到运行时的会话状态观察发射器，并以 initial 播种初始基线快照。
+func NewSessionStatusEmitter(rt *Runtime, initial map[string]SessionStatusSnapshot) *SessionStatusEmitter {
+	seed := make(map[string]SessionStatusSnapshot, len(initial))
+	for sid, snap := range initial {
+		seed[sid] = snap
+	}
+	return &SessionStatusEmitter{
+		rt:       rt,
+		prev:     seed,
+		readyGen: map[string]uint64{},
+	}
+}
+
+// SyncDiff 将最新会话状态快照与上次基线做精确差量比对，仅对变化会话向就绪 observe="all" 插件广播 "session.status"。
+// 对回落至空闲而离开 cur 的会话，通过 fallbackTimes 补充起止时间戳并推送清零状态。
+func (e *SessionStatusEmitter) SyncDiff(
+	cur map[string]SessionStatusSnapshot,
+	fallbackTimes func(sessionID string) (startedAtMs, finishedAtMs int64),
+) {
+	if e == nil || e.rt == nil {
+		return
+	}
+	var changed []string
+	for sid, st := range cur {
+		if prev, ok := e.prev[sid]; !ok || prev != st {
+			changed = append(changed, sid)
+		}
+	}
+	for sid := range e.prev {
+		if _, ok := cur[sid]; !ok {
+			changed = append(changed, sid)
+		}
+	}
+	e.prev = cur
+	if len(changed) == 0 {
+		return
+	}
+	slices.Sort(changed)
+	nowMs := time.Now().UnixMilli()
+	for _, sid := range changed {
+		st, ok := cur[sid]
+		if !ok && fallbackTimes != nil {
+			st.StartedAtMs, st.FinishedAtMs = fallbackTimes(sid)
+		}
+		st.ObservedAtMs = nowMs
+		e.rt.PublishObservationPayload("session.status", sid, st)
+	}
+}
+
+// SyncReady 检测目录中新进入 PhaseReady（含热启停换代）的 observe="all" 插件，
+// 仅向这些新就绪插件定向补发当前所有活跃/待审批/已完成会话的 "session.status" 初始快照。
+func (e *SessionStatusEmitter) SyncReady(snapshotFn func() map[string]SessionStatusSnapshot) {
+	if e == nil || e.rt == nil || snapshotFn == nil {
+		return
+	}
+	nextReady, newlyReady := e.rt.DiffReadyObservers(e.readyGen)
+	e.readyGen = nextReady
+	if len(newlyReady) == 0 {
+		return
+	}
+	cur := snapshotFn()
+	if len(cur) == 0 {
+		return
+	}
+	sids := make([]string, 0, len(cur))
+	for sid := range cur {
+		sids = append(sids, sid)
+	}
+	slices.Sort(sids)
+	nowMs := time.Now().UnixMilli()
+	for _, pid := range newlyReady {
+		for _, sid := range sids {
+			snap := cur[sid]
+			snap.ObservedAtMs = nowMs
+			e.rt.EmitObservationPayloadTo(pid, "session.status", sid, snap)
+		}
+	}
+}
+
+func buildObservationPayloadBody(kind, sessionID string, payload any) (pluginapi.SessionEventBody, bool, error) {
+	eventKind := strings.TrimSpace(kind)
+	sid := strings.TrimSpace(sessionID)
+	if eventKind == "" || sid == "" {
+		return pluginapi.SessionEventBody{}, false, nil
+	}
+	body := pluginapi.SessionEventBody{
+		Event:     eventKind,
+		SessionID: sid,
+	}
+	if payload != nil {
+		switch v := payload.(type) {
+		case json.RawMessage:
+			trimmed := bytes.TrimSpace(v)
+			if len(trimmed) > 0 {
+				if !json.Valid(trimmed) {
+					return pluginapi.SessionEventBody{}, false, errors.New("invalid observation JSON payload")
+				}
+				cp := make(json.RawMessage, len(trimmed))
+				copy(cp, trimmed)
+				body.Payload = cp
+			}
+		default:
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return pluginapi.SessionEventBody{}, false, err
+			}
+			body.Payload = raw
+		}
+	}
+	return body, true, nil
 }
 
 func (rt *Runtime) notifyProvidersChanged(pluginID string) {

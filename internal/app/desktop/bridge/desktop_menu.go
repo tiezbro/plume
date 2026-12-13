@@ -16,13 +16,15 @@ func (v *view) triggerNewChatAction() bool {
 	if v.hasBlockingNavModal(true, true) {
 		return false
 	}
-	a, host := v.App, v.host
-	a.CloseSettings()
-	a.Overlays.CmdK.Open = false
-	a.CloseTransientPopovers()
-	a.AgentRuntime.LeaveExtensions()
-	a.LeavePluginRailPage()
-	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainChat, kit.DomainSidebar)
+	host := v.host
+	mainWin := v.mainWindow()
+	v.closeSettings()
+	mainWin.CmdK.Open = false
+	mainWin.SyncCmdKSignals()
+	mainWin.CloseTransientPopovers()
+	v.agentRuntime.LeaveExtensions()
+	v.leavePluginRailPage()
+	v.signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainChat, kit.DomainSidebar)
 	if host.OpenLooseNewChat != nil {
 		host.OpenLooseNewChat()
 	} else if host.OpenSession != nil {
@@ -37,7 +39,7 @@ func buildApplicationMenu(window *mygo.Window, a *state.App, h *Host, showMain f
 
 func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.App, h *Host, showMain func()) *mygo.Menu {
 	host := h.orEmpty()
-	v := &view{App: a, host: host}
+	v := newView(a, host)
 	var top []*mygo.MenuItem
 	if runtime.GOOS == "darwin" {
 		top = append(top, &mygo.MenuItem{
@@ -87,8 +89,10 @@ func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.A
 					Accelerator: "CmdOrCtrl+K",
 					Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 						window.Update(func() {
-							if a.Overlays.CmdK.Open {
-								a.Overlays.CmdK.Open = false
+							mainWin := a.MainWindow()
+							if mainWin.CmdK.Open {
+								mainWin.CmdK.Open = false
+								mainWin.SyncCmdKSignals()
 								a.Signals.Notify(kit.DomainOverlays)
 								showMain()
 								return
@@ -98,10 +102,11 @@ func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.A
 								return
 							}
 							a.CloseSettings()
-							a.CloseTransientPopovers()
-							a.Overlays.CmdK.Open = true
-							a.Overlays.CmdK.Query = ""
-							a.Overlays.CmdK.Active = 0
+							mainWin.CloseTransientPopovers()
+							mainWin.CmdK.Open = true
+							mainWin.CmdK.Query = ""
+							mainWin.CmdK.Active = 0
+							mainWin.SyncCmdKSignals()
 							a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 							showMain()
 						})
@@ -150,7 +155,7 @@ func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.A
 								showMain()
 								return
 							}
-							a.CloseTransientPopovers()
+							a.MainWindow().CloseTransientPopovers()
 							a.AgentRuntime.LeaveExtensions()
 							a.LeavePluginRailPage()
 							if host.TogglePanelKindShortcut != nil {
@@ -170,7 +175,7 @@ func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.A
 								showMain()
 								return
 							}
-							a.CloseTransientPopovers()
+							a.MainWindow().CloseTransientPopovers()
 							a.AgentRuntime.LeaveExtensions()
 							a.LeavePluginRailPage()
 							if host.TogglePanelKindShortcut != nil {
@@ -190,7 +195,7 @@ func BuildApplicationMenuFor(m locales.Messages, window *mygo.Window, a *state.A
 								showMain()
 								return
 							}
-							a.CloseTransientPopovers()
+							a.MainWindow().CloseTransientPopovers()
 							a.AgentRuntime.LeaveExtensions()
 							a.LeavePluginRailPage()
 							if host.TogglePanelKindShortcut != nil {

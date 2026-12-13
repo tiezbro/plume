@@ -60,11 +60,12 @@ type view struct {
 
 func newView(a *state.App, host *Host) *view {
 	host = host.orEmpty()
+	win := a.MainWindow()
 	return &view{
 		meter:         &a.SessionList.RailMeter,
 		signals:       &a.Signals,
 		host:          host,
-		closePopovers: a.CloseTransientPopovers,
+		closePopovers: win.CloseTransientPopovers,
 		items: func() []state.RailMeterItem {
 			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
 				return nil
@@ -78,11 +79,10 @@ func newView(a *state.App, host *Host) *view {
 			if a.Host.IsWindowFocused != nil && !a.Host.IsWindowFocused() {
 				return true
 			}
-			return a.Settings.SettingsOpen || a.SkinStudio.DialogOpen || a.Overlays.CmdK.Open ||
-				a.Overlays.Lightbox.Active != nil || a.Overlays.Popovers.NotifyOpen || a.SessionList.Menu != nil ||
+			return a.Settings.SettingsOpen || a.SkinStudio.DialogOpen || win.CmdK.Open ||
+				win.Lightbox.Active != nil || win.NotifyOpen || a.SessionList.Menu != nil ||
 				a.Workspace.ProjectMenu != nil || a.SessionList.ProjectSortMenuOpen ||
-				a.Overlays.Popovers.PermOpen || a.Overlays.ModelMenu.Open ||
-				a.Overlays.Popovers.ThinkingOpen || a.Overlays.Popovers.ContextOpen || a.Panels.PanelAddMenuOpen
+				win.HasAnyPanePopoverOpen() || a.Panels.PanelAddMenuOpen
 		},
 	}
 }

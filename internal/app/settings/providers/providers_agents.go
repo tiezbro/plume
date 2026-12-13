@@ -148,13 +148,11 @@ func (a *view) collectExternalEngineModels() (models []state.ComposerModel, pend
 	pending = hasUnloaded || src.warmupInFlight.Load()
 	if hasUnloaded && src.WarmupAll != nil {
 		ver := src.warmupKey()
-		rt := a.RT
+		rt := a.rt
 		if rt != nil && rt.HasDispatch() {
 			if src.lastWarmedVer.Load() != ver && src.warmupInFlight.CompareAndSwap(false, true) {
 				src.lastWarmedVer.Store(ver)
 				pending = true
-				appPtr := a.App
-				hostPtr := a.host
 				warmupFn := src.WarmupAll
 				inFlight := &src.warmupInFlight
 				rt.Spawn(func() {
@@ -163,8 +161,8 @@ func (a *view) collectExternalEngineModels() (models []state.ComposerModel, pend
 						warmupFn()
 					}()
 					rt.Dispatch(func() {
-						RebuildModels(appPtr, hostPtr)
-						appPtr.Signals.Notify(kit.DomainPlugins)
+						a.rebuildModels()
+						a.signals.Notify(kit.DomainPlugins)
 					})
 				})
 			}

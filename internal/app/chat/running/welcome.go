@@ -155,10 +155,10 @@ func (a *view) buildWelcomeFor(cp *state.ChatPane, buildComposer func()) {
 	c := ui.Current()
 	pal := theme.Reader()
 	palRed := theme.ReducedOf(pal)
-	readRed := func() bool { return a.ReduceMotion() || palRed() }
+	readRed := func() bool { return a.reduceMotion() || palRed() }
 	mountedAt := c.Now()
 	lineMemo := ui.NewMemo(func() welcomeLineState {
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		return a.resolveWelcomeLine(c.Locale())
 	})
 
@@ -172,7 +172,7 @@ func (a *view) buildWelcomeFor(cp *state.ChatPane, buildComposer func()) {
 		hasWelcomeLine := st.loading || st.text != ""
 		winW := winSize.Get().Width
 		compact := winW > 0 && winW < kit.CompactWindowWidth
-		if a.Composer.Panes.IsSplit() && cp != nil {
+		if a.composer.Panes.IsSplit() && cp != nil {
 			paneW := cp.StageW
 			if paneW <= 0 && paneSize != nil {
 				paneW = paneSize.Get().Width
@@ -181,7 +181,7 @@ func (a *view) buildWelcomeFor(cp *state.ChatPane, buildComposer func()) {
 				compact = true
 			}
 		}
-		fs := a.Prefs.FontSizeValue() / 14.0
+		fs := a.prefs.FontSizeValue() / 14.0
 		if compact {
 			cg := float32(20)
 			if hasWelcomeLine {
@@ -198,9 +198,9 @@ func (a *view) buildWelcomeFor(cp *state.ChatPane, buildComposer func()) {
 
 	target := cp
 	if target == nil {
-		target = a.ActivePane()
+		target = a.activePane()
 	}
-	draft := &a.Composer.ComposerDraftState
+	draft := &a.composer.ComposerDraftState
 	if target != nil {
 		draft = &target.EnsureComposer().ComposerDraftState
 	}
@@ -298,8 +298,8 @@ func (a *view) resolveWelcomeViewportHeight(cp *state.ChatPane, winSize ui.Reade
 	if cp != nil && cp.StageH > 0 {
 		return cp.StageH
 	}
-	if (cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit())) && a.ChatSplit.StageH > 0 {
-		return a.ChatSplit.StageH
+	if (cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit())) && a.chatSplit.StageH > 0 {
+		return a.chatSplit.StageH
 	}
 	if cp != nil && cp.PaneRect.H > 0 {
 		return cp.PaneRect.H
@@ -309,8 +309,8 @@ func (a *view) resolveWelcomeViewportHeight(cp *state.ChatPane, winSize ui.Reade
 			return h
 		}
 	}
-	if a.ChatPaneHandle.Valid() {
-		if h := a.ChatPaneHandle.Bounds().H; h > 0 {
+	if a.chatPaneHandle != nil && a.chatPaneHandle.Valid() {
+		if h := a.chatPaneHandle.Bounds().H; h > 0 {
 			return h
 		}
 	}

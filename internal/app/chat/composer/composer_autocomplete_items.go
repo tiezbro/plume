@@ -136,10 +136,11 @@ func (a *view) syncComposerAutocompleteFor(pc paneComposer) bool {
 		SkillsLen:     len(ac.Skills),
 	}
 	var items []state.AcItem
+	rt := a.runtime()
 	hasDynamicPlugins := (trig.Kind == state.TriggerSlash && a.host.EngineSlashCommands != nil) ||
-		(a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil &&
-			((trig.Kind == state.TriggerAt && len(a.RT.Ext.Plugins.MentionContributors()) > 0) ||
-				((trig.Kind == state.TriggerSlash || trig.Kind == state.TriggerDollar) && len(a.RT.Ext.Plugins.CommandContributors()) > 0)))
+		(rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil &&
+			((trig.Kind == state.TriggerAt && len(rt.Ext.Plugins.MentionContributors()) > 0) ||
+				((trig.Kind == state.TriggerSlash || trig.Kind == state.TriggerDollar) && len(rt.Ext.Plugins.CommandContributors()) > 0)))
 	if !hasDynamicPlugins && ac.CachedItemsValid && ac.CachedItemsKey == cacheKey {
 		items = ac.Items
 	} else {
@@ -166,7 +167,9 @@ func (a *view) syncComposerAutocompleteFor(pc paneComposer) bool {
 		ac.Active = min(max(ac.Active, 0), len(items)-1)
 	}
 	ac.Open = true
-	a.SetAnchorPane(pc.cp)
+	win := a.windowForPane(pc.cp)
+	win.SetAnchorPane(pc.cp)
+	win.SyncAnyPanePopoverSignal()
 	return changed()
 }
 
@@ -245,7 +248,7 @@ func (a *view) buildAutocompleteItemsFor(pc paneComposer, m locales.Messages, tr
 	case state.TriggerAt:
 		type scoredFile struct{ idx, score int }
 		fileHits := make([]scoredFile, 0, min(len(ac.Files), 64))
-		view := a.ViewForPane(pc.cp)
+		view := a.viewForPane(pc.cp)
 		for idx, f := range ac.Files {
 			sc, ok := acMatchScore(q, f.Rel)
 			if !ok {
@@ -283,7 +286,7 @@ func (a *view) buildAutocompleteItemsFor(pc paneComposer, m locales.Messages, tr
 		}
 		sessCount := 0
 		sid := pc.sid()
-		for _, s := range a.Sessions {
+		for _, s := range a.sessions() {
 			if s.Archived || s.ID == sid || s.SessionKind() != session.SessionKindTop {
 				continue
 			}
@@ -342,7 +345,7 @@ func clearAutocompleteState(ac *state.ComposerAutocompleteState) {
 
 // clearComposerTextOnly 仅清空当前激活窗格输入文本、历史游标与补全浮层，保留当前已挂接的附件与引文。
 func (a *view) clearComposerTextOnly(setText func(string)) {
-	pc := a.composerBinding(a.ActivePane())
+	pc := a.composerBinding(a.activePane())
 	if setText != nil {
 		setText("")
 	} else {
@@ -350,15 +353,15 @@ func (a *view) clearComposerTextOnly(setText func(string)) {
 	}
 	pc.draft.Input, pc.ac.Open, pc.ac.Items, pc.ac.SlashWasActive = "", false, nil, false
 	*pc.histCursor, pc.draft.InputHistoryBackup = -1, ""
-	a.SavePaneDraft(pc.cp)
-	if a.CurrentID != "" && a.host.PushDraftToSessionWindow != nil {
-		a.host.PushDraftToSessionWindow(a.CurrentID, "")
+	a.savePaneDraft(pc.cp)
+	if curID := a.currentID(); curID != "" && a.host.PushDraftToSessionWindow != nil {
+		a.host.PushDraftToSessionWindow(curID, "")
 	}
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) clearComposerDraft(setText func(string)) {
-	pc := a.composerBinding(a.ActivePane())
+	pc := a.composerBinding(a.activePane())
 	pc.draft.Attachments, pc.draft.Quotes, pc.draft.QuotePreviewID = nil, nil, ""
 	pc.draft.AttachmentChips.Reset()
 	pc.draft.QuoteChips.Reset()
@@ -370,14 +373,14 @@ func (a *view) activeFollowupSuggestionFor(view *state.SessionView, pc *paneComp
 	if pc == nil || view == nil || running || pc.cp == nil || pc.cp.IsChild() {
 		return ""
 	}
-	if !a.NativeUIEnabled() || len(view.Messages) == 0 {
+	if !a.nativeUIEnabled() || len(view.Messages) == 0 {
 		return ""
 	}
 	if pc.draft.Input != "" || len(pc.draft.Attachments) > 0 || len(pc.draft.Quotes) > 0 {
 		return ""
 	}
 	if sid := pc.sid(); sid != "" {
-		if sum, ok := a.FindSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
+		if sum, ok := a.findSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
 			return ""
 		}
 	}

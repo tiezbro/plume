@@ -15,22 +15,27 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-func (a *view) toggleCmdK() {
-	if a.Overlays.CmdK.Open {
-		a.Overlays.CmdK.Open = false
-		a.SyncCmdKSignals()
+func (a *view) toggleCmdK(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if win.CmdK.Open {
+		win.CmdK.Open = false
+		win.SyncCmdKSignals()
 		return
 	}
-	a.CloseTransientPopovers()
-	a.SkinStudio.DialogOpen = false
-	a.Overlays.CmdK.Open = true
-	a.Overlays.CmdK.Query = ""
-	a.Overlays.CmdK.PrevQuery = ""
-	a.Overlays.CmdK.Active = 0
-	kit.EnsureScroll(&a.Overlays.CmdK.Scroll).ScrollTo(0, 0)
-	a.SyncCmdKSignals()
-	if a.Overlays.CmdK.InputHandle.Valid() {
-		a.Overlays.CmdK.InputHandle.Focus()
+	win.CloseTransientPopovers()
+	if !win.Popout {
+		a.skinStudio.DialogOpen = false
+	}
+	win.CmdK.Open = true
+	win.CmdK.Query = ""
+	win.CmdK.PrevQuery = ""
+	win.CmdK.Active = 0
+	kit.EnsureScroll(&win.CmdK.Scroll).ScrollTo(0, 0)
+	win.SyncCmdKSignals()
+	if win.CmdK.InputHandle.Valid() {
+		win.CmdK.InputHandle.Focus()
 	}
 }
 
@@ -58,7 +63,7 @@ func (a *view) resolveNotificationTarget(s session.Summary) (session.Summary, bo
 		return s, true
 	}
 	return s.TopLevelAncestor(func(id string) (session.Summary, bool) {
-		parent, found := a.FindSession(id)
+		parent, found := a.findSession(id)
 		return parent, found && !parent.Archived
 	})
 }
@@ -114,9 +119,9 @@ func (c *cmdKEntryCollector) add(e CmdKEntry, keywords ...string) {
 }
 
 func (a *view) leaveStandalonePagesForCmdK() {
-	a.AgentRuntime.LeaveExtensions()
-	a.LeavePluginRailPage()
-	a.Signals.Notify(kit.DomainLayout, kit.DomainOverlays)
+	a.agentRuntime.LeaveExtensions()
+	a.leavePluginRailPage()
+	a.signals.Notify(kit.DomainLayout, kit.DomainOverlays)
 }
 
 func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messages) {
@@ -129,7 +134,7 @@ func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messag
 			}
 		},
 	}, "new chat")
-	if cur, ok := a.FindSession(a.CurrentID); ok && !cur.Archived {
+	if cur, ok := a.findSession(a.currentID()); ok && !cur.Archived {
 		pinLabel := m.CmdKPinCurrent()
 		if cur.Pinned {
 			pinLabel = m.CmdKUnpinCurrent()
@@ -151,8 +156,8 @@ func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messag
 			},
 		}, "archive")
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		for idx, pe := range a.RT.Ext.Plugins.CmdKEntries(a.ActiveSessionID(), m) {
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		for idx, pe := range a.rt.Ext.Plugins.CmdKEntries(a.activeSessionID(), m) {
 			if pe.Title == "" {
 				continue
 			}
@@ -180,7 +185,7 @@ func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messag
 		}
 	}
 	panelLabel := m.CmdKOpenTerminal()
-	if cur := a.ActivePanelTab(); a.Panels.PanelOpen && cur != nil && cur.Kind == state.PanelTerminal {
+	if cur := a.activePanelTab(); a.panels.PanelOpen && cur != nil && cur.Kind == state.PanelTerminal {
 		panelLabel = m.CmdKCloseTerminal()
 	}
 	col.add(CmdKEntry{
@@ -192,8 +197,8 @@ func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messag
 			}
 		},
 	}, "terminal")
-	hasSession := strings.TrimSpace(a.ActiveSessionID()) != ""
-	hasCWD := strings.TrimSpace(a.CurrentSessionCWD()) != ""
+	hasSession := strings.TrimSpace(a.activeSessionID()) != ""
+	hasCWD := strings.TrimSpace(a.currentSessionCWD()) != ""
 	if hasSession && hasCWD {
 		col.add(CmdKEntry{
 			ID: "act-files-panel", Group: m.CmdKGroupPanel(), Title: m.ProjectMenuOpenFiles(), Subtitle: kit.ShortcutLabel("P"), Icon: icons.FolderOpen,
@@ -223,17 +228,17 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 	col.add(CmdKEntry{
 		ID: "place-extensions", Group: placesGroup, Title: "扩展", Subtitle: "技能、连接器与插件市场", Icon: icons.Puzzle,
 		Run: func() {
-			a.CloseSettings()
-			a.LeavePluginRailPage()
-			a.CloseTransientPopovers()
+			a.closeSettings()
+			a.leavePluginRailPage()
+			a.mainWindow().CloseTransientPopovers()
 			// 使用无类型常量字面量 "extensions"，遵守 overlays 不导入 state/extensions 的分层白名单。
-			a.AgentRuntime.SidebarNav.SwitchTo("extensions")
-			a.Signals.Notify(kit.DomainSettings, kit.DomainLayout, kit.DomainOverlays)
+			a.agentRuntime.SidebarNav.SwitchTo("extensions")
+			a.signals.Notify(kit.DomainSettings, kit.DomainLayout, kit.DomainOverlays)
 		},
 	}, "extensions", "plugins", "skills", "connectors", "mcp", "扩展", "插件市场")
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
 		seenPages := map[string]struct{}{}
-		for _, spec := range a.RT.Ext.Plugins.RailPages(m) {
+		for _, spec := range a.rt.Ext.Plugins.RailPages(m) {
 			pageID := strings.TrimSpace(spec.ID)
 			if pageID == "" {
 				continue
@@ -258,8 +263,8 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 			col.add(CmdKEntry{
 				ID: "place-rail-" + pid, Group: placesGroup, Title: title, Subtitle: sub, Icon: ic,
 				Run: func() {
-					a.OpenPluginRailPage(pid)
-					a.Signals.Notify(kit.DomainLayout, kit.DomainOverlays)
+					a.openPluginRailPage(pid)
+					a.signals.Notify(kit.DomainLayout, kit.DomainOverlays)
 				},
 			}, "page", pid, title, sub)
 		}
@@ -275,7 +280,7 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 	col.add(CmdKEntry{
 		ID: "place-settings", Group: placesGroup, Title: m.SettingsTitle(), Subtitle: kit.ShortcutLabel(","), Icon: icons.Settings,
 		Run: func() {
-			a.OpenSettings("")
+			a.openSettings("")
 		},
 	}, "settings", "preferences", "设置")
 	col.add(CmdKEntry{
@@ -286,7 +291,7 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 			}
 		},
 	}, "project", "folder")
-	for _, proj := range a.Projects {
+	for _, proj := range a.projects() {
 		prj := proj
 		col.add(CmdKEntry{
 			ID: "proj-" + prj.ID, Group: m.CmdKGroupProject(), Title: m.SidebarProjectNewSessionLabel(prj.Name), Subtitle: kit.ShortenHomePath(prj.Path), Icon: icons.FolderOpen,
@@ -301,7 +306,7 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 
 func (a *view) appendCmdKRecentSessionEntries(col *cmdKEntryCollector, m locales.Messages) {
 	var recent []session.Summary
-	for _, sess := range a.Sessions {
+	for _, sess := range a.sessions() {
 		if !sess.Archived && !isHiddenSubsessionSummary(sess) {
 			recent = append(recent, sess)
 		}
@@ -361,18 +366,18 @@ func (a *view) appendCmdKThemeAndSettingsEntries(col *cmdKEntryCollector, m loca
 			col.add(CmdKEntry{
 				ID: "set-" + string(sec.ID), Group: m.CmdKGroupSettings(), Title: m.CmdKSettingsPrefix(sec.Label(m)), Icon: sec.Icon,
 				Run: func() {
-					a.OpenSettings(sec.ID)
+					a.openSettings(sec.ID)
 				},
 			}, "settings")
 		}
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		for _, dyn := range a.RT.Ext.Plugins.SettingsNavEntries(m) {
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		for _, dyn := range a.rt.Ext.Plugins.SettingsNavEntries(m) {
 			entry := dyn
 			col.add(CmdKEntry{
 				ID: "set-" + entry.SectionID, Group: m.CmdKGroupSettings(), Title: m.CmdKSettingsPrefix(entry.Title), Icon: entry.Icon,
 				Run: func() {
-					a.OpenSettings(state.SettingsSectionID(entry.SectionID))
+					a.openSettings(state.SettingsSectionID(entry.SectionID))
 				},
 			}, "settings", entry.PluginID, entry.Title)
 		}

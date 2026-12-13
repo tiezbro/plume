@@ -11,7 +11,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	chatmd "plume/internal/app/chat/markdown"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -65,7 +64,7 @@ type planCardState struct {
 
 func (st *planCardState) notify(a *view) {
 	st.revTick.Set(st.revTick.Peek() + 1)
-	a.Signals.Notify(kit.DomainOverlays)
+	a.signals.Notify(kit.DomainOverlays)
 }
 func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApproval, readExtra func() int, withMotion bool) {
 	if pa.PlanPayload == nil {
@@ -73,15 +72,15 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 	}
 	pp, c, pal, reqID := pa.PlanPayload, ui.Current(), theme.Reader(), pa.Req.ID
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
-	a.AgentRuntime.Workflow.EnsureInit()
-	if a.AgentRuntime.Workflow.PlanReviews[reqID] == nil {
-		a.AgentRuntime.Workflow.PlanReviews[reqID] = &statewf.PlanReviewState{SessionID: pa.Req.SessionID, RequestID: reqID}
+	a.agentRuntime.Workflow.EnsureInit()
+	if a.agentRuntime.Workflow.PlanReviews[reqID] == nil {
+		a.agentRuntime.Workflow.PlanReviews[reqID] = &statewf.PlanReviewState{SessionID: pa.Req.SessionID, RequestID: reqID}
 	}
-	rev := a.AgentRuntime.Workflow.PlanReviews[reqID]
-	effMode, tightened, _ := a.effectivePermissionForCWD(a.SessionCWD(cmp.Or(pa.Req.SessionID, paneSessionID(a.App, cp))))
+	rev := a.agentRuntime.Workflow.PlanReviews[reqID]
+	effMode, tightened, _ := a.effectivePermissionForCWD(a.sessionCWD(cmp.Or(pa.Req.SessionID, a.paneSessionID(cp))))
 	st := &planCardState{
 		cp: cp, pa: pa, rev: rev, reqID: reqID, subject: pp.DisplayTitle(), readExtra: readExtra,
-		reduced: a.ReduceMotion() || ui.Untrack(theme.ReducedOf(pal)), pal: pal, readMsgs: readMsgs,
+		reduced: a.reduceMotion() || ui.Untrack(theme.ReducedOf(pal)), pal: pal, readMsgs: readMsgs,
 		showAutoAccept: !tightened && effMode == agent.PermissionAsk, revTick: ui.NewSignal(uint64(0)),
 		fbSig: ui.NewSignal(rev.Feedback), fbFocusSig: ui.NewSignal(rev.FeedbackFocus), fbFocusedSig: ui.NewSignal(false),
 		mp: &modelpicker.State{}, expiryReader: approvalExpirySignal(pa.ExpiresAt),
@@ -90,7 +89,7 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 		st.mp.Toggle()
 	}
 	watchPlanReview := func() [2]any {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return [2]any{rev.ModelMenuOpen, rev.Feedback}
 	}
 	ui.Watch(watchPlanReview, func(_, _ [2]any) {
@@ -103,12 +102,12 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 	})
 	ui.Watch(st.fbSig.Get, func(next, _ string) { rev.Feedback = next })
 	st.revMemo = ui.NewMemo(func() planRevSnap {
-		_, _ = st.revTick.Get(), a.Signals.Watch(kit.DomainOverlays)
+		_, _ = st.revTick.Get(), a.signals.Watch(kit.DomainOverlays)
 		return planRevSnap{rev.Revising || len(rev.Comments) > 0 || strings.TrimSpace(st.fbSig.Get()) != "" || strings.TrimSpace(rev.Feedback) != "", rev.CombineNotes() != ""}
 	})
 	winSize := c.Size()
 	vpMemo := ui.NewMemo(func() planVP {
-		compact, maxH, stageW := planCardViewportCompactAndHeight(a.App, cp, winSize.Get())
+		compact, maxH, stageW := a.planCardViewportCompactAndHeight(cp, winSize.Get())
 		return planVP{compact, maxH, stageW}
 	})
 	// 对齐 Electron .plume-plan-card：非浮层内联卡（无毛玻璃、无投影），左对齐于消息正文列，最宽 600px。
@@ -128,7 +127,7 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 	}
 	cardSize := card.Size()
 	st.metricsMemo = ui.NewMemo(func() planMetrics {
-		aw, sk := planCardActionMetrics(a.App, winSize.Get().Width, cardSize.Get().Width, vpMemo.Get().stageW)
+		aw, sk := a.planCardActionMetrics(winSize.Get().Width, cardSize.Get().Width, vpMemo.Get().stageW)
 		return planMetrics{aw, sk}
 	})
 	card.Children(func() {
@@ -145,17 +144,17 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 					if pp.File != "" {
 						docDir = filepath.Dir(pp.File)
 					}
-					chatmd.BuildDocumentMarkdown(a.App, a.host.Markdown, paneScopedKey(cp, "plan-md-"+reqID), pp.Plan, docDir)
+					a.buildDocumentMarkdown(paneScopedKey(cp, "plan-md-"+reqID), pp.Plan, docDir)
 				})
 			})
 			ui.Show(func() bool {
-				_, _ = st.revTick.Get(), a.Signals.Watch(kit.DomainOverlays)
+				_, _ = st.revTick.Get(), a.signals.Watch(kit.DomainOverlays)
 				return len(rev.Comments) > 0
 			}, func() { a.buildPlanCommentsList(st) })
 			ui.Show(func() bool { return st.revMemo.Get().editing }, func() { a.buildPlanReviseInput(st) })
 			a.buildPlanActions(st)
 		})
-		if len(a.Models) > 0 {
+		if len(a.models()) > 0 {
 			a.buildPlanHandoffModelMenu(st)
 		}
 		a.registerPlanCardShortcuts(st, card)
@@ -165,7 +164,7 @@ func (a *view) buildPlanApprovalCardFor(cp *state.ChatPane, pa *state.PendingApp
 func (a *view) registerPlanCardShortcuts(st *planCardState, card ui.Element) {
 	c := ui.Current()
 	canConsumeMemo := ui.NewMemo(func() bool {
-		_, _ = a.Signals.Watch(kit.DomainLayout), a.Signals.Watch(kit.DomainOverlays)
+		_, _ = a.signals.Watch(kit.DomainLayout), a.signals.Watch(kit.DomainOverlays)
 		_, _ = card.FocusWithin(), c.Root().FocusWithin()
 		fbFocused := st.fbFocusedSig.Get() || st.fbFocusSig.Get() == "feedback" || (st.rev.FeedbackInputHandle != (ui.Element{}) && st.rev.FeedbackInputHandle.Focused())
 		return !fbFocused && a.canConsumeHumanCardShortcutForPane(st.cp) && !c.FocusTakesText()
@@ -187,8 +186,8 @@ func (a *view) registerPlanCardShortcuts(st *planCardState, card ui.Element) {
 		})
 	})
 	ui.Show(func() bool {
-		_ = a.Signals.Watch(kit.DomainPlugins)
-		return canConsumeMemo.Get() && !st.revMemo.Get().editing && st.showAutoAccept && !a.IsSessionStewardActive(st.pa.Req.SessionID)
+		_ = a.signals.Watch(kit.DomainPlugins)
+		return canConsumeMemo.Get() && !st.revMemo.Get().editing && st.showAutoAccept && !a.isSessionStewardActive(st.pa.Req.SessionID)
 	}, func() { ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter, func() { a.acceptPlanApproval(st, true, false) }) })
 }
 
@@ -260,7 +259,7 @@ func (a *view) buildPlanCommentsList(st *planCardState) {
 	layout.NativeScroll(paneScopedKey(st.cp, "plan-comments-"+st.reqID), nil, scrollOpts, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			idsMemo := ui.NewMemoFunc(func() []string {
-				_, _ = st.revTick.Get(), a.Signals.Watch(kit.DomainOverlays)
+				_, _ = st.revTick.Get(), a.signals.Watch(kit.DomainOverlays)
 				ids := make([]string, len(st.rev.Comments))
 				for i, cm := range st.rev.Comments {
 					ids[i] = planCommentKey(i, cm)
@@ -285,7 +284,7 @@ func (a *view) buildPlanCommentsList(st *planCardState) {
 							})
 						}
 						ui.Text(func() string {
-							_, _ = st.revTick.Get(), a.Signals.Watch(kit.DomainOverlays)
+							_, _ = st.revTick.Get(), a.signals.Watch(kit.DomainOverlays)
 							if _, cm, found := findPlanComment(st.rev.Comments, cmKey); found {
 								return cm.Note
 							}
@@ -316,7 +315,7 @@ func (a *view) buildPlanReviseInput(st *planCardState) {
 	ui.Box().Key(paneScopedKey(st.cp, "plan-fb-wrap-"+st.reqID)).Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 12),
 		theme.StyleOf(st.pal, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RBtn), s.Background(cur.Card)) })).Children(func() {
 		ta := ui.TextAreaBase(st.fbSig).Lines(2, 6).Placeholder(func() string {
-			_, _ = st.revTick.Get(), a.Signals.Watch(kit.DomainOverlays)
+			_, _ = st.revTick.Get(), a.signals.Watch(kit.DomainOverlays)
 			if len(st.rev.Comments) > 0 {
 				return st.readMsgs().PlanAddMorePlaceholder()
 			}
@@ -353,12 +352,12 @@ func (a *view) buildPlanActions(st *planCardState) {
 	c := ui.Current()
 	// 仅订阅离散断点 showKeys，移出连续变化的浮点 actionsW，防止拖窗宽每 1px 重建按钮条与模型菜单锚点。
 	actionsMemo := ui.NewMemo(func() planActionsKey {
-		_, _, _ = st.revTick.Get(), a.Signals.Watch(kit.DomainOverlays), a.Signals.Watch(kit.DomainPlugins)
+		_, _, _ = st.revTick.Get(), a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainPlugins)
 		return planActionsKey{
 			rs:           st.revMemo.Get(),
 			showKeys:     st.metricsMemo.Get().showKeys,
 			answering:    st.pa.Answering,
-			autoAllowed:  st.showAutoAccept && !a.IsSessionStewardActive(st.pa.Req.SessionID),
+			autoAllowed:  st.showAutoAccept && !a.isSessionStewardActive(st.pa.Req.SessionID),
 			handoffModel: st.rev.HandoffModel,
 			locale:       c.Locale(),
 			commentCount: len(st.rev.Comments),
@@ -434,10 +433,11 @@ func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, plan
 	controlCursor := theme.ControlCursor()
 
 	handoffLabel, tip := m.PlanHandoffButton(), m.PlanHandoffModelDetail()
+	models := a.models()
 	var chosen *state.ComposerModel
-	for i := range a.Models {
-		if st.rev.HandoffModel != "" && (a.Models[i].Id == st.rev.HandoffModel || a.Models[i].ModelID == st.rev.HandoffModel) {
-			chosen, handoffLabel = &a.Models[i], m.PlanHandoffWithModel(a.Models[i].Name)
+	for i := range models {
+		if st.rev.HandoffModel != "" && (models[i].Id == st.rev.HandoffModel || models[i].ModelID == st.rev.HandoffModel) {
+			chosen, handoffLabel = &models[i], m.PlanHandoffWithModel(models[i].Name)
 			break
 		}
 	}
@@ -449,12 +449,12 @@ func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, plan
 				}
 				return s.Attr{}
 			}))
-		if len(a.Models) == 0 {
+		if len(models) == 0 {
 			return
 		}
 		if chosen != nil {
 			tip = chosen.Provider + " · " + chosen.Name
-		} else if def, ok := a.ActiveModel(); ok {
+		} else if def, ok := a.activeModel(); ok {
 			tip = def.Provider + " · " + def.Name + " · " + tip
 		}
 		modelBtn := ui.ButtonBase().Key(paneScopedKey(st.cp, "plan-model-btn-"+st.reqID)).Style(
@@ -477,7 +477,7 @@ func (a *view) buildPlanHandoffSplit(st *planCardState, m locales.Messages, plan
 		modelBtn.OnClick(func() {
 			want := !st.rev.ModelMenuOpen
 			if want {
-				a.CloseTransientPopovers()
+				a.paneScopeFor(st.cp).CloseTransientPopovers()
 			}
 			st.rev.ModelMenuOpen = want
 			st.mp.SetOpen(want)

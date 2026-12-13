@@ -15,6 +15,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/resources"
 	"plume/internal/plugin/host/capgate"
@@ -46,6 +47,7 @@ type extFakeModelOps struct {
 	lastImage    ModelImageRequest
 	lastUsage    UsageScanRequest
 	imageResp    *ModelImageResponse
+	usageFn      func(context.Context, UsageScanRequest) (json.RawMessage, error)
 }
 
 func (f *extFakeModelOps) Complete(_ context.Context, req ModelCompleteRequest) (ModelCompleteResponse, error) {
@@ -61,8 +63,11 @@ func (f *extFakeModelOps) GenerateImage(_ context.Context, req ModelImageRequest
 	return ModelImageResponse{MediaRef: "media://gen-1.png", MIME: "image/png"}, nil
 }
 
-func (f *extFakeModelOps) ScanUsage(_ context.Context, req UsageScanRequest) (json.RawMessage, error) {
+func (f *extFakeModelOps) ScanUsage(ctx context.Context, req UsageScanRequest) (json.RawMessage, error) {
 	f.lastUsage = req
+	if f.usageFn != nil {
+		return f.usageFn(ctx, req)
+	}
 	return json.RawMessage(`{"inputTokens":300,"outputTokens":120,"requests":4}`), nil
 }
 
@@ -257,11 +262,12 @@ func TestModelCompleteImageAndUsageScan(t *testing.T) {
 	if usageObj["inputTokens"] != float64(300) || usageObj["requests"] != float64(4) || usageObj["entries"] != float64(4) {
 		t.Fatalf("unexpected usage.scan values: %s", usageRaw)
 	}
-	// 同时兼容 sinceUnix / untilUnix（int64 秒）并自动回填 RFC3339。
+	// 同时兼容 sinceUnix / untilUnix（int64 秒）并自动回填 RFC3339，且校验 limit 默认/上限夹紧与 cursor 空白修剪。
 	if _, err := r.Invoke(ctx, capgate.Request{
 		Caller: caller, Capability: pluginapi.CapUsageScan, Action: "scan",
-		Payload: extMustJSON(t, UsageScanRequest{SinceUnix: 1767225600, UntilUnix: 1767312000}),
-	}); err != nil || modelOps.lastUsage.SinceRFC == "" || modelOps.lastUsage.UntilRFC == "" {
+		Payload: extMustJSON(t, UsageScanRequest{SinceUnix: 1767225600, UntilUnix: 1767312000, Limit: 99999, Cursor: "  v1:1767225600000:1  "}),
+	}); err != nil || modelOps.lastUsage.SinceRFC == "" || modelOps.lastUsage.UntilRFC == "" ||
+		modelOps.lastUsage.Limit != MaxUsageScanLimit || modelOps.lastUsage.Cursor != "v1:1767225600000:1" {
 		t.Fatalf("usage.scan(unix) failed: req=%+v err=%v", modelOps.lastUsage, err)
 	}
 	for _, bad := range []UsageScanRequest{
@@ -269,9 +275,184 @@ func TestModelCompleteImageAndUsageScan(t *testing.T) {
 		{SinceRFC: "2026-02-01T00:00:00Z", UntilRFC: "2026-01-01T00:00:00Z"},
 		{SinceUnix: -1},
 		{SinceUnix: 200, UntilUnix: 100},
+		{Limit: -1},
+		{Cursor: strings.Repeat("a", UsageScanMaxCursorLen+1)},
+		{Cursor: "v1:100:1\nnewline"},
+		{Cursor: "v1:100 1"},
 	} {
 		_, err := r.Invoke(ctx, capgate.Request{Caller: caller, Capability: pluginapi.CapUsageScan, Payload: extMustJSON(t, bad)})
 		extAssertErrCode(t, err, pluginapi.CodeInvalidArgument)
+	}
+}
+
+func TestUsageScanRecordsPaginationAndByteBudget(t *testing.T) {
+	ctx := context.Background()
+	i64 := func(v int64) *int64 { return &v }
+	i32 := func(v int) *int { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	cause := func(c session.CacheMissCause) *session.CacheMissCause { return &c }
+
+	records := []session.SpendRecord{
+		{
+			ID: 11, SessionID: "sess-a", Timestamp: 1767225600123, Provider: "anthropic", Model: "claude-sonnet-4",
+			Input: 1000, Output: 400, CacheRead: 600, CacheWrite: 120, Cost: 0.045, Priced: true, AttemptOutput: 420,
+			StreamMS: i64(1850), FirstTokenMS: i64(0), DurationMS: i64(2600), ThinkingMS: i64(500), Prompt: i32(1720),
+			Parts: session.SpendParts{
+				System: f64(101.5), Instructions: f64(202.25), Skills: f64(33.5), ToolDefs: f64(404.0),
+				User: f64(55.0), Injected: f64(66.5), Assistant: f64(77.0), ToolResults: f64(88.25),
+				OutputThinking: f64(99.5), OutputReply: f64(0.0),
+			},
+			Turns: i32(2), Tools: i32(4), ToolErrors: i32(1), ToolMS: i64(740),
+			MissTokens: i32(2048), MissCost: f64(0.008), MissCause: cause(session.MissCauseCompaction),
+		},
+		{
+			ID: 12, SessionID: "sess-a", Timestamp: 1767225600123, Provider: "local", Model: "qwen-local",
+			Input: 500, Output: 200, Cost: 0, Priced: false,
+		},
+		{
+			ID: 13, SessionID: "sess-b", Timestamp: 1767225600456, Provider: "openai", Model: "gpt-5",
+			Input: 300, Output: 100, Cost: 0.02, Priced: true,
+		},
+		{
+			ID: 14, SessionID: "sess-a", Timestamp: 1767225600999, Provider: "openai", Model: "gpt-5",
+			Input: 250, Output: 150, Cost: 0.015, Priced: true,
+		},
+	}
+
+	modelOps := &extFakeModelOps{
+		usageFn: func(_ context.Context, req UsageScanRequest) (json.RawMessage, error) {
+			return BuildUsageScanResponse(records, req)
+		},
+	}
+	r := capimpl.New(capimpl.Config{})
+	registerModelMediaExtHandlers(r, Deps{ModelOps: modelOps})
+	caller := capgate.CallerIdentity{PluginID: "plume.usage"}
+
+	type scanPage struct {
+		Entries          int64              `json:"entries"`
+		Requests         int64              `json:"requests"`
+		InputTokens      int64              `json:"inputTokens"`
+		OutputTokens     int64              `json:"outputTokens"`
+		CacheReadTokens  int64              `json:"cacheReadTokens"`
+		CacheWriteTokens int64              `json:"cacheWriteTokens"`
+		TotalCost        float64            `json:"totalCost"`
+		Records          []UsageSpendRecord `json:"records"`
+		NextCursor       string             `json:"nextCursor"`
+	}
+
+	// 1. 按 sess-a 过滤并以 limit=2 逐页拉取，核验全部 34 列、毫秒整数精度（不被转成科学计数法）与确定性排序。
+	var got []UsageSpendRecord
+	cursor := ""
+	for pageIdx := 0; pageIdx < 4; pageIdx++ {
+		raw, err := r.Invoke(ctx, capgate.Request{
+			Caller: caller, Capability: pluginapi.CapUsageScan, Action: "scan",
+			Payload: extMustJSON(t, UsageScanRequest{SessionID: "sess-a", Limit: 2, Cursor: cursor}),
+		})
+		if err != nil {
+			t.Fatalf("usage.scan page %d failed: %v", pageIdx, err)
+		}
+		if len(raw) > pluginapi.MaxPayloadBytes {
+			t.Fatalf("page %d exceeded MaxPayloadBytes: %d", pageIdx, len(raw))
+		}
+		var page scanPage
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatalf("unmarshal page %d failed: %v (%s)", pageIdx, err, raw)
+		}
+		if page.Entries != 3 || page.Requests != 3 || page.InputTokens != 1750 || page.OutputTokens != 750 ||
+			page.CacheReadTokens != 600 || page.CacheWriteTokens != 120 {
+			t.Fatalf("unexpected page %d summary: %+v", pageIdx, page)
+		}
+		got = append(got, page.Records...)
+		if pageIdx == 0 && (len(page.Records) != 2 || page.NextCursor == "") {
+			t.Fatalf("expected 2 records and non-empty nextCursor on page 0, got %+v", page)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if len(got) != 3 || got[0].ID != 11 || got[1].ID != 12 || got[2].ID != 14 {
+		t.Fatalf("unexpected paginated order/ids: %+v", got)
+	}
+	first := got[0]
+	if first.CreatedAtMS != 1767225600123 || !first.Priced || first.AttemptOutput != 420 ||
+		first.StreamMS == nil || *first.StreamMS != 1850 || first.FirstTokenMS == nil || *first.FirstTokenMS != 0 ||
+		first.DurationMS == nil || *first.DurationMS != 2600 || first.ThinkingMS == nil || *first.ThinkingMS != 500 ||
+		first.Prompt == nil || *first.Prompt != 1720 || first.Turns == nil || *first.Turns != 2 ||
+		first.Tools == nil || *first.Tools != 4 || first.ToolErrors == nil || *first.ToolErrors != 1 ||
+		first.ToolMS == nil || *first.ToolMS != 740 || first.MissTokens == nil || *first.MissTokens != 2048 ||
+		first.MissCost == nil || *first.MissCost != 0.008 || first.MissCause == nil || *first.MissCause != "compaction" ||
+		first.Parts == nil || first.Parts.System == nil || *first.Parts.System != 101.5 ||
+		first.Parts.OutputReply == nil || *first.Parts.OutputReply != 0.0 {
+		t.Fatalf("full 34-column record mismatch: %+v parts=%+v", first, first.Parts)
+	}
+	if got[1].Priced || got[1].Parts != nil || got[1].MissCause != nil {
+		t.Fatalf("unpriced minimal record mismatch: %+v", got[1])
+	}
+
+	// 2. 非法游标格式在后端解析处应返回 CodeInvalidArgument。
+	for _, badCursor := range []string{"bad-cursor", "v2:100:1", "v1:100", "v1:abc:1", "v1:100:-1", "v1:0100:1"} {
+		_, err := r.Invoke(ctx, capgate.Request{
+			Caller: caller, Capability: pluginapi.CapUsageScan, Action: "scan",
+			Payload: extMustJSON(t, UsageScanRequest{Cursor: badCursor}),
+		})
+		extAssertErrCode(t, err, pluginapi.CodeInvalidArgument)
+	}
+
+	// 3. 大账本字节预算护栏：450 条全满 34 列大记录即使请求 limit=1000，单页也严格低于 256 KiB 且多页合集零丢失。
+	const bigCount = 450
+	bigRecords := make([]session.SpendRecord, 0, bigCount)
+	for i := 0; i < bigCount; i++ {
+		rec := records[0]
+		rec.ID = int64(i + 1)
+		rec.SessionID = fmt.Sprintf("sess-large-%04d-%s", i, strings.Repeat("x", 48))
+		rec.Model = "claude-sonnet-4-20260101-" + strings.Repeat("m", 32)
+		rec.Timestamp = 1767225600000 + int64(i)
+		bigRecords = append(bigRecords, rec)
+	}
+	modelOps.usageFn = func(_ context.Context, req UsageScanRequest) (json.RawMessage, error) {
+		return BuildUsageScanResponse(bigRecords, req)
+	}
+	var allIDs []int64
+	cursor = ""
+	pages := 0
+	for {
+		pages++
+		if pages > 20 {
+			t.Fatalf("too many pages while draining %d records", bigCount)
+		}
+		raw, err := r.Invoke(ctx, capgate.Request{
+			Caller: caller, Capability: pluginapi.CapUsageScan, Action: "scan",
+			Payload: extMustJSON(t, UsageScanRequest{Limit: MaxUsageScanLimit, Cursor: cursor}),
+		})
+		if err != nil {
+			t.Fatalf("large usage.scan page %d failed: %v", pages, err)
+		}
+		if len(raw) > pluginapi.MaxPayloadBytes {
+			t.Fatalf("large usage.scan page %d exceeded MaxPayloadBytes: %d > %d", pages, len(raw), pluginapi.MaxPayloadBytes)
+		}
+		var page scanPage
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatalf("decode large page %d: %v", pages, err)
+		}
+		if page.Entries != bigCount || page.Requests != bigCount {
+			t.Fatalf("large page %d summary mismatch: entries=%d requests=%d", pages, page.Entries, page.Requests)
+		}
+		for _, rec := range page.Records {
+			allIDs = append(allIDs, rec.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if pages < 2 || len(allIDs) != bigCount {
+		t.Fatalf("expected byte-budget multi-page split: pages=%d collected=%d want=%d", pages, len(allIDs), bigCount)
+	}
+	for i, id := range allIDs {
+		if id != int64(i+1) {
+			t.Fatalf("record order broken at %d: got id=%d want=%d", i, id, i+1)
+		}
 	}
 }
 

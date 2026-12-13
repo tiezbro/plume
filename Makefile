@@ -42,27 +42,36 @@ check-backend-contracts: ## 检查后端内核、统一数据层与纯血 MyGo 1
 check-sdk: ## 运行离线 Go module proxy 冷构建与 12 项仓库外依赖反例门禁（并发）
 	bash scripts/ci/check-plugin-sdk.sh
 
-check-gates: ## 并行执行格式、vet、i18n、依赖白名单、主题同步、MyGo 防坑、文件行数、目录布局、并发所有权、可读性、UI 组合与后端单轨门禁
+check-gates: ## 分波限流执行格式、vet、i18n、依赖白名单、主题同步、MyGo 防坑、文件行数、目录布局、并发所有权、可读性、UI 组合与后端单轨门禁
 	@tmpdir="$$(mktemp -d "$${TMPDIR:-/tmp}/plume-gates.XXXXXX")"; trap 'rm -rf "$$tmpdir"' EXIT; \
-	(u="$$(gofmt -l . pkg)"; [ -z "$$u" ] || { echo "$$u" >&2; exit 1; }) >"$$tmpdir/gofmt.log" 2>&1 & p1=$$!; \
-	CGO_ENABLED=0 go tool mygo vet . >"$$tmpdir/mygo-vet.log" 2>&1 & p2=$$!; \
-	CGO_ENABLED=0 go tool mygo i18n check >"$$tmpdir/i18n.log" 2>&1 & p3=$$!; \
-	(cd pkg && CGO_ENABLED=0 go vet ./...) >"$$tmpdir/pkg-vet.log" 2>&1 & p4=$$!; \
-	bash scripts/ci/check-imports.sh >"$$tmpdir/imports.log" 2>&1 & p5=$$!; \
-	bash scripts/ci/check-theme-transitions.sh >"$$tmpdir/theme.log" 2>&1 & p6=$$!; \
-	bash scripts/ci/check-mygo-pitfalls.sh >"$$tmpdir/pitfalls.log" 2>&1 & p7=$$!; \
-	bash scripts/ci/check-file-size.sh >"$$tmpdir/size.log" 2>&1 & p8=$$!; \
-	bash scripts/ci/check-package-layout.sh >"$$tmpdir/layout.log" 2>&1 & p9=$$!; \
-	bash scripts/ci/check-app-concurrency.sh >"$$tmpdir/concurrency.log" 2>&1 & p10=$$!; \
-	bash scripts/ci/check-code-readability.sh >"$$tmpdir/readability.log" 2>&1 & p11=$$!; \
-	bash scripts/ci/check-ui-composition.sh >"$$tmpdir/ui-composition.log" 2>&1 & p12=$$!; \
-	bash scripts/ci/check-backend-contracts.sh >"$$tmpdir/backend-contracts.log" 2>&1 & p13=$$!; \
+	export GOMAXPROCS="$${GOMAXPROCS:-4}" PLUME_IMPORTS_JOBS="$${PLUME_IMPORTS_JOBS:-3}"; \
 	rc=0; \
-	for pair in "$$p1:gofmt" "$$p2:mygo-vet" "$$p3:i18n" "$$p4:pkg-vet" "$$p5:imports" "$$p6:theme" "$$p7:pitfalls" "$$p8:size" "$$p9:layout" "$$p10:concurrency" "$$p11:readability" "$$p12:ui-composition" "$$p13:backend-contracts"; do \
+	(u="$$(gofmt -l . pkg)"; [ -z "$$u" ] || { echo "$$u" >&2; exit 1; }) >"$$tmpdir/gofmt.log" 2>&1 & p1=$$!; \
+	bash scripts/ci/check-theme-transitions.sh >"$$tmpdir/theme.log" 2>&1 & p2=$$!; \
+	bash scripts/ci/check-mygo-pitfalls.sh >"$$tmpdir/pitfalls.log" 2>&1 & p3=$$!; \
+	bash scripts/ci/check-file-size.sh >"$$tmpdir/size.log" 2>&1 & p4=$$!; \
+	bash scripts/ci/check-package-layout.sh >"$$tmpdir/layout.log" 2>&1 & p5=$$!; \
+	for pair in "$$p1:gofmt" "$$p2:theme" "$$p3:pitfalls" "$$p4:size" "$$p5:layout"; do \
 		pid="$${pair%%:*}"; name="$${pair#*:}"; \
 		if ! wait "$$pid"; then rc=1; echo "FAIL [$$name]:" >&2; cat "$$tmpdir/$$name.log" >&2; fi; \
 	done; \
-	if [ "$$rc" -eq 0 ]; then echo "OK  全部静态门禁并行校验通过"; fi; \
+	bash scripts/ci/check-app-concurrency.sh >"$$tmpdir/concurrency.log" 2>&1 & p6=$$!; \
+	bash scripts/ci/check-code-readability.sh >"$$tmpdir/readability.log" 2>&1 & p7=$$!; \
+	bash scripts/ci/check-ui-composition.sh >"$$tmpdir/ui-composition.log" 2>&1 & p8=$$!; \
+	bash scripts/ci/check-backend-contracts.sh >"$$tmpdir/backend-contracts.log" 2>&1 & p9=$$!; \
+	for pair in "$$p6:concurrency" "$$p7:readability" "$$p8:ui-composition" "$$p9:backend-contracts"; do \
+		pid="$${pair%%:*}"; name="$${pair#*:}"; \
+		if ! wait "$$pid"; then rc=1; echo "FAIL [$$name]:" >&2; cat "$$tmpdir/$$name.log" >&2; fi; \
+	done; \
+	CGO_ENABLED=0 go tool mygo vet . >"$$tmpdir/mygo-vet.log" 2>&1 & p10=$$!; \
+	CGO_ENABLED=0 go tool mygo i18n check >"$$tmpdir/i18n.log" 2>&1 & p11=$$!; \
+	(cd pkg && CGO_ENABLED=0 go vet ./...) >"$$tmpdir/pkg-vet.log" 2>&1 & p12=$$!; \
+	bash scripts/ci/check-imports.sh >"$$tmpdir/imports.log" 2>&1 & p13=$$!; \
+	for pair in "$$p10:mygo-vet" "$$p11:i18n" "$$p12:pkg-vet" "$$p13:imports"; do \
+		pid="$${pair%%:*}"; name="$${pair#*:}"; \
+		if ! wait "$$pid"; then rc=1; echo "FAIL [$$name]:" >&2; cat "$$tmpdir/$$name.log" >&2; fi; \
+	done; \
+	if [ "$$rc" -eq 0 ]; then echo "OK  全部静态门禁校验通过"; fi; \
 	exit $$rc
 
 check-fast: ## 日常默认轻量门禁（目标 2-8s：格式 + 全部 9 项静态/AST 红线 + 全仓 mygo vet & i18n + 改动子包增量单测）
@@ -92,20 +101,23 @@ test: ## 按需双模块无头单元测试（启用 Go 缓存与并发上限，�
 	CGO_ENABLED=0 python3 scripts/build/mygo_locale.py go test -trimpath=false -p "$$p" -tags=plume_mygo ./... & p2=$$!; \
 	rc=0; wait $$p1 || rc=1; wait $$p2 || rc=1; exit $$rc
 
-test-nocache: ## 双模块无缓存全量无头单元测试（shell 多进程分片并发）
-	@(cd pkg && CGO_ENABLED=0 go test -count=1 ./...) & p1=$$!; \
-	CGO_ENABLED=0 go test -count=1 $$(go list ./... | grep -v '^plume/internal/app/shell$$') & p2=$$!; \
-	python3 scripts/ci/lib/run_sharded_test.py ./internal/app/shell & p3=$$!; \
+test-nocache: ## 双模块无缓存全量无头单元测试（限流 + shell 多进程分片）
+	@p="$${PLUME_TEST_P:-3}"; export GOMAXPROCS="$${GOMAXPROCS:-4}"; \
+	(cd pkg && CGO_ENABLED=0 go test -trimpath=false -p "$$p" -count=1 ./...) & p1=$$!; \
+	CGO_ENABLED=0 go test -trimpath=false -p "$$p" -count=1 $$(go list ./... | grep -v '^plume/internal/app/shell$$') & p2=$$!; \
+	python3 scripts/ci/lib/run_sharded_test.py ./internal/app/shell --compile-p "$$p" & p3=$$!; \
 	rc=0; wait $$p1 || rc=1; wait $$p2 || rc=1; wait $$p3 || rc=1; exit $$rc
 
-test-shell: ## 多进程分片并发运行 internal/app/shell 全量测试（~20-28s）
+test-shell: ## 多进程分片并发运行 internal/app/shell 全量测试（内置并发上限）
 	python3 scripts/ci/lib/run_sharded_test.py ./internal/app/shell
 
-race: ## L3/CI 全仓竞态校验（含 pkg/ 与 internal/app/shell/** 全部子包，仅排除根包 internal/app/shell；本地默认启用 Go 缓存）
-	@rflags=""; \
+race: ## 全仓竞态校验（含 pkg/ 与 internal/app/shell/** 全部子包，仅排除根包 internal/app/shell；本地默认启用缓存与限流）
+	@p="$${PLUME_TEST_P:-3}"; \
+	if [ -z "$${CI:-}" ]; then export GOMAXPROCS="$${GOMAXPROCS:-4}"; fi; \
+	rflags=""; \
 	if [ "$${PLUME_NO_CACHE:-0}" = "1" ] || [ -n "$${CI:-}" ]; then rflags="-count=1"; fi; \
-	(cd pkg && go test -race $$rflags ./...) & p1=$$!; \
-	go test -race $$rflags $$(GOWORK=off go list ./... | grep -v -E '^plume(/internal/app/shell)?$$') & p2=$$!; \
+	(cd pkg && go test -trimpath=false -race -p "$$p" $$rflags ./...) & p1=$$!; \
+	go test -trimpath=false -race -p "$$p" $$rflags $$(GOWORK=off go list ./... | grep -v -E '^plume(/internal/app/shell)?$$') & p2=$$!; \
 	rc=0; wait $$p1 || rc=1; wait $$p2 || rc=1; exit $$rc
 
 optimize-assets: ## 无损压缩全仓内嵌 PNG/SVG 并同步生成确定性 model-catalog.json.gz

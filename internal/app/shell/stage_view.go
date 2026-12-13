@@ -40,7 +40,8 @@ func (a *app) computeStageWidth(winW, curSidebarW, curPanelW, leftInset float32)
 // syncStageGeometryForCurrentSession 在切会话恢复右侧面板状态后同步算出目标会话终态舞台宽度与主对话列宽，
 // 确保第 1 帧渲染时中栏消息流、悬浮输入框与右侧面板一步到位对齐，无次帧水平跳动。
 func (a *app) syncStageGeometryForCurrentSession() {
-	winW := a.Overlays.LastWinW
+	mainWin := a.MainWindow()
+	winW := mainWin.LastWinW
 	if winW <= 0 || a.Composer.Panes.IsSplit() {
 		return
 	}
@@ -77,13 +78,13 @@ func (a *app) syncStageGeometryForCurrentSession() {
 		return
 	}
 	cp.SetStageW(stageW)
-	a.Overlays.EnvCard.SyncStageWidth(stageW)
+	mainWin.EnvCard.SyncStageWidth(stageW)
 	dockW := float32(0)
-	if a.Overlays.EnvCard.CanDockWidth(stageW) {
+	if mainWin.EnvCard.CanDockWidth(stageW) {
 		sv := a.ViewForPane(cp)
 		hasPlanDock := sv != nil && chattranscript.HasRightDockedPlan(&a.App, sv)
 		if a.Prefs.EnvironmentCardPrefs().Open || hasPlanDock {
-			dockW = kit.SplitShellWidth(a.Overlays.EnvCard.DockLaneWidth(), 1)
+			dockW = kit.SplitShellWidth(mainWin.EnvCard.DockLaneWidth(), 1)
 		}
 	}
 	cp.SetMainColWidth(max(float32(0), stageW-dockW))
@@ -195,8 +196,9 @@ func (a *app) buildChatStageContent(palRes ui.Reader[theme.Palette], inCardChatT
 				ui.DynamicOn(titleMemo.Get, func(tk topTitleKey) {
 					stageW := geomMemo.Peek().stageW
 					if tk.show {
-						if _, changed := a.Overlays.EnvCard.SyncStageWidthQuiet(stageW); changed {
-							ui.Current().Post(a.Overlays.EnvCard.Touch)
+						mainWin := a.MainWindow()
+						if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(stageW); changed {
+							ui.Current().Post(mainWin.EnvCard.Touch)
 						}
 						a.sessions.BuildChatTitleControl()
 						ui.Spacer().Style(s.MinWidth(4))
@@ -308,8 +310,9 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 					ui.DynamicOn(a.topTitleKey, func(tk topTitleKey) {
 						stageW := vs.geomMemo.Peek().stageW
 						if tk.show {
-							if _, changed := a.Overlays.EnvCard.SyncStageWidthQuiet(stageW); changed {
-								ui.Current().Post(a.Overlays.EnvCard.Touch)
+							mainWin := a.MainWindow()
+							if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(stageW); changed {
+								ui.Current().Post(mainWin.EnvCard.Touch)
 							}
 							a.sessions.BuildChatTitleControl()
 							ui.Spacer().Style(s.MinWidth(4))
@@ -370,8 +373,9 @@ func (a *app) buildStagePaneTitleControls(palRes ui.Reader[theme.Palette], req d
 	ui.Spacer().Style(s.MinWidth(4))
 	if req.SessionID != "" {
 		if req.Focused && cp.StageW > 0 {
-			if _, changed := a.Overlays.EnvCard.SyncStageWidthQuiet(cp.StageW); changed {
-				ui.Current().Post(a.Overlays.EnvCard.Touch)
+			mainWin := a.MainWindow()
+			if _, changed := mainWin.EnvCard.SyncStageWidthQuiet(cp.StageW); changed {
+				ui.Current().Post(mainWin.EnvCard.Touch)
 			}
 		}
 		deskoverlays.BuildEnvironmentToggleFor(&a.App, &a.desktop.overlays, req.SessionID, "split-"+keySuffix+"-", req.Focused)
@@ -411,10 +415,11 @@ func (a *app) makeStagePaneRenderer(palRes ui.Reader[theme.Palette], rightPad fl
 		if req.SessionID != "" && a.Views[req.SessionID] == nil && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 			a.sessions.ShowSession(req.SessionID)
 		}
-		prevRender, prevStageW, prevStageH := a.Overlays.RenderPane, a.ChatSplit.StageW, a.ChatSplit.StageH
-		a.Overlays.RenderPane = cp
+		mainWin := a.MainWindow()
+		prevRender, prevStageW, prevStageH := mainWin.RenderPane, a.ChatSplit.StageW, a.ChatSplit.StageH
+		mainWin.RenderPane = cp
 		defer func() {
-			a.Overlays.RenderPane, a.ChatSplit.StageW, a.ChatSplit.StageH = prevRender, prevStageW, prevStageH
+			mainWin.RenderPane, a.ChatSplit.StageW, a.ChatSplit.StageH = prevRender, prevStageW, prevStageH
 		}()
 		if req.Width > 0 {
 			cp.StageW, a.ChatSplit.StageW = req.Width, req.Width

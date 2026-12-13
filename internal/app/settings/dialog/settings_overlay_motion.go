@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/settings/storage"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -86,27 +85,27 @@ func useSettingsPrewarm(openReader, rawOpen func() bool, doneFlag *bool, onLateO
 }
 
 func (a *view) deactivateAllSettingsSections() {
-	a.Settings.SettingsGeneralActive = false
+	a.settings.SettingsGeneralActive = false
 	a.deactivateDefaultModelsSettings()
 	a.deactivateCommandsSettings()
 	a.deactivatePersonalizationSettings()
 	a.deactivateScriptsSettings()
 	a.deactivateExtSettings()
 	a.deactivatePluginsSettings()
-	a.Settings.ColorPickerKey = ""
-	a.Settings.StorageDatePickerOpen = false
+	a.settings.ColorPickerKey = ""
+	a.settings.StorageDatePickerOpen = false
 }
 
 func (a *view) syncSectionLifecycle(open bool, sec state.SettingsSectionID) {
 	if open && sec == state.SecGeneral {
-		if !a.Settings.SettingsGeneralActive {
+		if !a.settings.SettingsGeneralActive {
 			// 仅在刚切入常规页（或重开设置页）时失效缓存，避免滚动/悬停每帧触发系统 XPC 或项目配置盘扫描。
-			a.Settings.SettingsGeneralActive = true
-			a.Settings.OpenAtLoginLoaded = false
-			a.Settings.ProjectLayers.Loaded = false
+			a.settings.SettingsGeneralActive = true
+			a.settings.OpenAtLoginLoaded = false
+			a.settings.ProjectLayers.Loaded = false
 		}
 	} else {
-		a.Settings.SettingsGeneralActive = false
+		a.settings.SettingsGeneralActive = false
 	}
 	if !open || sec != state.SecDefaultModels {
 		a.deactivateDefaultModelsSettings()
@@ -126,16 +125,16 @@ func (a *view) syncSectionLifecycle(open bool, sec state.SettingsSectionID) {
 	if !open || !isPluginSettingsSection(sec) {
 		a.deactivatePluginsSettings()
 	}
-	if open && sec == state.SecStorage && !a.Settings.StorageLoaded && !a.Settings.StorageLoading {
-		storage.RefreshStorageInfo(a.App)
+	if open && sec == state.SecStorage && !a.settings.StorageLoaded && !a.settings.StorageLoading {
+		a.refreshStorageInfo()
 	}
 }
 
 func (a *view) externalSettingsNavEntries(m locales.Messages) []stateplugins.SettingsNavEntry {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return nil
 	}
-	return a.RT.Ext.Plugins.SettingsNavEntries(m)
+	return a.rt.Ext.Plugins.SettingsNavEntries(m)
 }
 
 func (a *view) externalSettingsNavByGroup(m locales.Messages) map[string][]stateplugins.SettingsNavEntry {
@@ -164,7 +163,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 
 	c := ui.Current()
 	r := theme.Reader()
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	type navKey struct {
@@ -173,7 +172,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 		extSig  uint64
 	}
 	ui.DynamicOn(func() navKey {
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		loc := c.Locale()
 		extSig := uint64(0)
 		for _, e := range a.externalSettingsNavEntries(locales.In(loc)) {
@@ -217,7 +216,7 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 			}
 			btn := ui.ButtonBase().Key("snav-" + string(id)).Style(attrs...).Label(label).FocusRing(false).
 				OnHover(func(in bool) { hovered.Set(in) })
-			if ui.Untrack(isSel) && a.Settings.SettingsOpen {
+			if ui.Untrack(isSel) && a.settings.SettingsOpen {
 				btn.AutoFocus()
 			}
 			if nk.metrics.compact || nk.metrics.tight {
@@ -249,10 +248,10 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 				})
 			})
 			btn.OnClick(func() {
-				if !a.Settings.SettingsOpen {
+				if !a.settings.SettingsOpen {
 					return
 				}
-				if a.Settings.SettingsSection != id {
+				if a.settings.SettingsSection != id {
 					a.switchSettingsSection(id)
 				} else if id == state.SecPlugins && a.pluginsState().InDetail() {
 					a.closePluginDetail()
@@ -293,19 +292,19 @@ func (a *view) buildSettingsNav(winSize ui.Reader[ui.Size]) {
 
 // hasSettingsChildOverlay 返回当前是否有叠加在设置弹窗之上的子弹窗或浮层，避免外侧点击/Escape 误关设置。
 func (a *view) hasSettingsChildOverlay() bool {
-	ov := &a.Overlays
-	cf := &ov.Confirms
-	return ov.ModelMenu.Open ||
-		(a.Settings.SettingsSection == state.SecModels && a.HasSettingsModelsOverlay()) ||
-		(a.Settings.SettingsSection == state.SecCommands && a.commandsState().HasChildOverlay()) ||
-		(a.Settings.SettingsSection == state.SecPersonalization && a.personalizationState().HasChildOverlay()) ||
-		(a.Settings.SettingsSection == state.SecScripts && a.AgentRuntime.ScriptsSettings.HasChildOverlay()) ||
-		a.hasExtSettingsChildOverlay() || a.AgentRuntime.HookRunsModal.Open ||
-		a.HasSessionDialog() || a.HasProjectDialog() || (a.host.HasSkinStudioDialog != nil && a.host.HasSkinStudioDialog()) ||
-		a.Settings.ArchivedClearConfirm || cf.StoragePurge != nil || len(cf.ArchivedBatchDeleteIDs) > 0 ||
+	win := a.mainWindow()
+	cf := &win.Confirms
+	return win.HasAnyPaneModelMenuOpen() ||
+		(a.settings.SettingsSection == state.SecModels && a.hasSettingsModelsOverlay()) ||
+		(a.settings.SettingsSection == state.SecCommands && a.commandsState().HasChildOverlay()) ||
+		(a.settings.SettingsSection == state.SecPersonalization && a.personalizationState().HasChildOverlay()) ||
+		(a.settings.SettingsSection == state.SecScripts && a.agentRuntime.ScriptsSettings.HasChildOverlay()) ||
+		a.hasExtSettingsChildOverlay() || a.agentRuntime.HookRunsModal.Open ||
+		win.HasSessionDialog() || a.hasProjectDialog() || (a.host.HasSkinStudioDialog != nil && a.host.HasSkinStudioDialog()) ||
+		a.settings.ArchivedClearConfirm || cf.StoragePurge != nil || len(cf.ArchivedBatchDeleteIDs) > 0 ||
 		cf.TerminalClose != nil || cf.TerminalRename != nil || cf.FileDelete != nil || cf.FileConflict != nil ||
-		cf.ModelSwitch != nil || cf.FullAccess || cf.Revert != nil || a.RetryConfirmationInWindow(cf.Retry, "") || ov.Lightbox.Active != nil ||
-		a.Settings.ColorPickerKey != "" || a.Settings.StorageDatePickerOpen
+		cf.ModelSwitch != nil || cf.FullAccess || cf.Revert != nil || a.retryConfirmationInWindow(cf.Retry, "") || win.Lightbox.Active != nil ||
+		a.settings.ColorPickerKey != "" || a.settings.StorageDatePickerOpen
 }
 
 func archivedSessionsSignature(sessions []session.Summary, projects []project.Project, query, projectFilter string) uint64 {
@@ -331,7 +330,7 @@ func archivedSessionsSignature(sessions []session.Summary, projects []project.Pr
 
 func (a *view) archivedGroupKeyFor(sess session.Summary) string {
 	if sess.ProjectID != "" {
-		if pr, _ := a.FindProject(sess.ProjectID); pr != nil {
+		if pr, _ := a.findProject(sess.ProjectID); pr != nil {
 			return pr.ID
 		}
 	}
@@ -339,12 +338,12 @@ func (a *view) archivedGroupKeyFor(sess session.Summary) string {
 }
 
 func (a *view) archivedSessionsCached(query, projectFilter string) (int, []session.Summary) {
-	sig := archivedSessionsSignature(a.Sessions, a.Projects, query, projectFilter)
-	if a.Settings.ArchivedCacheValid && a.Settings.ArchivedCacheSig == sig && a.Settings.ArchivedCacheCount == len(a.Sessions) {
-		return a.Settings.ArchivedAllCount, a.Settings.ArchivedFiltered
+	sig := archivedSessionsSignature(a.sessions(), a.projects(), query, projectFilter)
+	if a.settings.ArchivedCacheValid && a.settings.ArchivedCacheSig == sig && a.settings.ArchivedCacheCount == len(a.sessions()) {
+		return a.settings.ArchivedAllCount, a.settings.ArchivedFiltered
 	}
 	allArchived := make([]session.Summary, 0)
-	for _, sess := range a.Sessions {
+	for _, sess := range a.sessions() {
 		if sess.Archived {
 			allArchived = append(allArchived, sess)
 		}
@@ -360,9 +359,11 @@ func (a *view) archivedSessionsCached(query, projectFilter string) (int, []sessi
 		}
 		matched = append(matched, sess)
 	}
-	a.Settings.ArchivedCacheValid, a.Settings.ArchivedCacheSig, a.Settings.ArchivedCacheCount = true, sig, len(a.Sessions)
-	a.Settings.ArchivedAllCount, a.Settings.ArchivedFiltered = len(allArchived), matched
-	return a.Settings.ArchivedAllCount, a.Settings.ArchivedFiltered
+	a.settings.ArchivedCacheValid = true
+	a.settings.ArchivedCacheSig = sig
+	a.settings.ArchivedCacheCount = len(a.sessions())
+	a.settings.ArchivedAllCount, a.settings.ArchivedFiltered = len(allArchived), matched
+	return a.settings.ArchivedAllCount, a.settings.ArchivedFiltered
 }
 
 func (a *view) buildArchivedGroups(items []session.Summary, m locales.Messages) []archivedProjectGroup {
@@ -372,7 +373,7 @@ func (a *view) buildArchivedGroups(items []session.Summary, m locales.Messages) 
 		byKey[k] = append(byKey[k], sess)
 	}
 	var groups []archivedProjectGroup
-	for _, pr := range a.Projects {
+	for _, pr := range a.projects() {
 		if list := byKey[pr.ID]; len(list) > 0 {
 			groups = append(groups, archivedProjectGroup{key: pr.ID, label: pr.Name, sessions: list})
 			delete(byKey, pr.ID)

@@ -52,7 +52,7 @@ func (a *view) handleAutocompleteKeyFor(pc paneComposer, key ui.Key, mods ui.Mod
 	}
 	switch key {
 	case ui.KeyEscape:
-		a.dismissAc(ac)
+		a.dismissAcFor(a.windowForPane(pc.cp), a.paneScopeFor(pc.cp), ac)
 		return true
 	case ui.KeyUp, ui.KeyDown:
 		if n := len(ac.Items); n > 0 {
@@ -62,7 +62,7 @@ func (a *view) handleAutocompleteKeyFor(pc paneComposer, key ui.Key, mods ui.Mod
 			}
 			ac.Active = (ac.Active + delta) % n
 			scrollAutocompleteActiveIntoViewFor(ac)
-			a.Signals.Notify(kit.DomainOverlays)
+			a.signals.Notify(kit.DomainOverlays)
 			return true
 		}
 	case ui.KeyTab, ui.KeyEnter:
@@ -92,7 +92,7 @@ func (a *view) applyAutocompleteInsertRichFor(pc paneComposer, trig state.Compos
 	if nextTrig := ParseComposerTrigger(pc.draft.ComposerField.PlainText(), cur); nextTrig.Kind != state.TriggerNone {
 		pc.ac.Dismissed = nextTrig
 	}
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) clearTriggerForPickFileFor(pc paneComposer, trig state.ComposerTrigger) {
@@ -101,14 +101,14 @@ func (a *view) clearTriggerForPickFileFor(pc paneComposer, trig state.ComposerTr
 	start := min(max(trig.StartRune, 0), n)
 	pc.draft.ComposerField.ReplacePlainRange(start, min(max(trig.EndRune, start), n), "", start, &pc.draft.Input)
 	a.syncDraftCrossWindow(pc)
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) applyAutocompleteFromRichKeyFor(pc paneComposer, key ui.Key, item state.AcItem) {
 	ac, trig := pc.ac, pc.ac.Trigger
 	ac.Open, ac.Items, ac.SlashWasActive = false, nil, false
-	a.ClearAnchorPane()
-	a.Signals.Notify(kit.DomainOverlays)
+	a.clearPaneAnchor(pc.cp)
+	a.signals.Notify(kit.DomainOverlays)
 	if item.Kind == state.AcKindPickFile {
 		a.clearTriggerForPickFileFor(pc, trig)
 		a.openAttachmentsDialogFor(pc)
@@ -125,7 +125,7 @@ func (a *view) applyAutocompleteFromRichKeyFor(pc paneComposer, key ui.Key, item
 		if resolved, ok := commands.ResolveEntry(entries, trig.Query); ok && strings.EqualFold(resolved.Name, cmdName) {
 			ac.Dismissed = trig
 			pc.draft.ComposerField.SyncExternal(&pc.draft.Input)
-			a.submitComposerForPane(pc, a.ViewForPane(pc.cp), false)
+			a.submitComposerForPane(pc, a.viewForPane(pc.cp), false)
 			return
 		}
 	}
@@ -135,7 +135,7 @@ func (a *view) applyAutocompleteFromRichKeyFor(pc paneComposer, key ui.Key, item
 func (a *view) applyAutocompleteFromClickFor(pc paneComposer, item state.AcItem) {
 	ac, trig := pc.ac, pc.ac.Trigger
 	ac.Open, ac.Items, ac.SlashWasActive = false, nil, false
-	a.ClearAnchorPane()
+	a.clearPaneAnchor(pc.cp)
 	pc.draft.PendingFocus = true
 	if item.Kind == state.AcKindPickFile {
 		a.clearTriggerForPickFileFor(pc, trig)
@@ -146,46 +146,65 @@ func (a *view) applyAutocompleteFromClickFor(pc paneComposer, item state.AcItem)
 	if pc.inputEl != nil && pc.inputEl.Valid() {
 		pc.inputEl.Focus()
 	}
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
-func (a *view) dismissAc(ac *state.ComposerAutocompleteState) {
+func (a *view) dismissAcFor(win *state.WindowScope, ps *state.PaneScope, ac *state.ComposerAutocompleteState) {
 	ac.Dismissed, ac.Open, ac.SlashWasActive = ac.Trigger, false, false
-	a.ClearAnchorPane()
-	a.Signals.Notify(kit.DomainOverlays)
+	if win != nil && (ps == nil || win.AnchorPaneID == ps.PaneID) {
+		win.ClearAnchorPane()
+	}
+	if win != nil {
+		win.SyncAnyPanePopoverSignal()
+	}
+	a.signals.Notify(kit.DomainOverlays)
 }
 
-func (a *view) resolveAcPopoverPane() paneComposer {
-	if pc := a.composerBinding(state.AnchorPane(a.App)); pc.ac.Open || !a.Composer.Ac.Open {
-		return pc
+func (a *view) resolveAcPopoverPaneFor(win *state.WindowScope, ps *state.PaneScope) paneComposer {
+	if ps != nil && ps.Pane != nil {
+		return a.composerBinding(ps.Pane)
 	}
-	return a.composerBinding(a.ActivePane())
+	if win != nil {
+		if cp := win.AnchorPane(); cp != nil {
+			return a.composerBinding(cp)
+		}
+	}
+	return a.composerBinding(a.activePane())
 }
 
 func (a *view) resolveAcAnchorEl(pc paneComposer) ui.Element {
 	if pc.compEl != nil && pc.compEl.Valid() {
 		return *pc.compEl
 	}
-	return a.Composer.ComposerHandle
+	return a.composer.ComposerHandle
 }
 
-func (a *view) bindAcCardEscape(pc paneComposer, ac *state.ComposerAutocompleteState) func(ui.Element) {
+func (a *view) bindAcCardEscapeFor(win *state.WindowScope, ps *state.PaneScope, pc paneComposer, ac *state.ComposerAutocompleteState) func(ui.Element) {
 	return func(card ui.Element) {
 		ui.Show(func() bool { return !(pc.inputEl != nil && pc.inputEl.Valid() && pc.inputEl.Focused()) }, func() {
-			card.OverlayShortcut(0, ui.KeyEscape, func() { a.dismissAc(ac) })
+			card.OverlayShortcut(0, ui.KeyEscape, func() { a.dismissAcFor(win, ps, ac) })
 		})
 	}
 }
 
-func (a *view) buildComposerAutocompletePopover() {
+func (a *view) buildComposerAutocompletePopoverFor(win *state.WindowScope, ps *state.PaneScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if ps == nil && win != nil {
+		ps = win.ActivePaneScope()
+	}
+	if win == nil || ps == nil {
+		return
+	}
 	overlay.PopoverHostKeyed(func() string {
 		a.watchDomains(kit.DomainOverlays, kit.DomainComposer)
-		pc := a.resolveAcPopoverPane()
+		pc := a.resolveAcPopoverPaneFor(win, ps)
 		if !pc.ac.Open {
 			return ""
 		}
-		paneID := ""
-		if pc.cp != nil {
+		paneID := ps.PaneID
+		if pc.cp != nil && pc.cp.ID != "" {
 			paneID = pc.cp.ID
 		}
 		if pc.ac.Trigger.Kind == state.TriggerSlash {
@@ -202,7 +221,7 @@ func (a *view) buildComposerAutocompletePopover() {
 		} else if strings.HasSuffix(kindKey, ":dollar") {
 			kind = state.TriggerDollar
 		}
-		a.buildAutocompleteMenuPopover(kind)
+		a.buildAutocompleteMenuPopoverFor(win, ps, kind)
 	})
 }
 
@@ -290,10 +309,10 @@ func commandMenuItemsEqual(a, b []kit.CommandMenuItem) bool {
 	return true
 }
 
-// buildAutocompleteMenuPopover 常驻挂载单个极简 CommandMenu（Popover + NativeScroll 零重建），
+// buildAutocompleteMenuPopoverFor 为指定窗口与窗格作用域常驻挂载极简 CommandMenu（Popover + NativeScroll 零重建），
 // 统一服务 `/`、`@`、`$` 三类补全；Hover 与 ↑/↓ 仅原地更新 activeSig，彻底杜绝滚轮弹顶与闪烁。
-func (a *view) buildAutocompleteMenuPopover(kind state.ComposerTriggerKind) {
-	c, r, pc := ui.Current(), theme.Reader(), a.resolveAcPopoverPane()
+func (a *view) buildAutocompleteMenuPopoverFor(win *state.WindowScope, ps *state.PaneScope, kind state.ComposerTriggerKind) {
+	c, r, pc := ui.Current(), theme.Reader(), a.resolveAcPopoverPaneFor(win, ps)
 	ac, pointerGate, trigInit := pc.ac, overlay.NewPointerHoverGate(), false
 	var lastTrig state.ComposerTrigger
 	syncAcPointerGate(pointerGate, ac, &lastTrig, &trigInit)
@@ -305,13 +324,13 @@ func (a *view) buildAutocompleteMenuPopover(kind state.ComposerTriggerKind) {
 
 	firstWatch := true
 	ui.Watch(func() [3]uint64 {
-		return [3]uint64{a.Signals.Watch(kit.DomainOverlays), a.Signals.Watch(kit.DomainComposer), kit.FnvMixString(0, c.Locale())}
+		return [3]uint64{a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainComposer), kit.FnvMixString(0, c.Locale())}
 	}, func(_, _ [3]uint64) {
 		if firstWatch {
 			firstWatch = false
 			return
 		}
-		curPC := a.resolveAcPopoverPane()
+		curPC := a.resolveAcPopoverPaneFor(win, ps)
 		curAC := curPC.ac
 		if !curAC.Open || curAC.Trigger.Kind != kind {
 			return
@@ -325,13 +344,13 @@ func (a *view) buildAutocompleteMenuPopover(kind state.ComposerTriggerKind) {
 	})
 
 	kit.CommandMenu(kit.CommandMenuSpec{
-		Key:       pc.scoped("composer-autocomplete"),
+		Key:       ps.ScopedOverlayKey("composer-ac"),
 		Anchor:    a.resolveAcAnchorEl(pc),
-		Column:    state.AnchorPaneHandle(a.App),
+		Column:    ps.PaneHandle(),
 		WidthMode: overlay.WidthMatchAnchor,
 		MaxHeight: kit.CommandMenuMaxHeight,
 		Label: func() string {
-			lbl, _ := acMenuMeta(locales.In(c.Locale()), a.resolveAcPopoverPane().ac, kind)
+			lbl, _ := acMenuMeta(locales.In(c.Locale()), a.resolveAcPopoverPaneFor(win, ps).ac, kind)
 			return lbl
 		},
 		Items:        itemsSig.Get,
@@ -341,17 +360,17 @@ func (a *view) buildAutocompleteMenuPopover(kind state.ComposerTriggerKind) {
 		ScrollState:  ac.EnsureScroll(),
 		PointerGate:  pointerGate,
 		HandleEscape: true,
-		OnClose:      func() { a.dismissAc(a.resolveAcPopoverPane().ac) },
-		OnCard:       a.bindAcCardEscape(pc, ac),
+		OnClose:      func() { a.dismissAcFor(win, ps, a.resolveAcPopoverPaneFor(win, ps).ac) },
+		OnCard:       a.bindAcCardEscapeFor(win, ps, pc, ac),
 		OnHover: func(idx int) {
-			if curAC := a.resolveAcPopoverPane().ac; idx >= 0 && idx < len(curAC.Items) && curAC.Active != idx {
+			if curAC := a.resolveAcPopoverPaneFor(win, ps).ac; idx >= 0 && idx < len(curAC.Items) && curAC.Active != idx {
 				pointerGate.MarkPointerSelect(idx)
 				curAC.Active = idx
 				activeSig.Set(idx)
 			}
 		},
 		OnSelect: func(idx int) {
-			if curPC := a.resolveAcPopoverPane(); idx >= 0 && idx < len(curPC.ac.Items) {
+			if curPC := a.resolveAcPopoverPaneFor(win, ps); idx >= 0 && idx < len(curPC.ac.Items) {
 				a.applyAutocompleteFromClickFor(curPC, curPC.ac.Items[idx])
 			}
 		},

@@ -128,7 +128,7 @@ func TestGitP6DiffSelectionCommentTargetsLiveStateAndClearsHighlight(t *testing.
 }
 
 func TestGitDiffSplitThreshold720AndCleanRemount(t *testing.T) {
-	v := &view{App: &state.App{}}
+	v := newView(&state.App{}, nil)
 	for _, tc := range []struct {
 		width float32
 		want  bool

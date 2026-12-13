@@ -143,7 +143,7 @@ func TestImagePluginCardsGalleryLineageAndActions(t *testing.T) {
 		t.Fatalf("unexpected edit draft handoff: sess=%q draft=%q att=%v", openedSession, app.Composer.PendingDraft, attached)
 	}
 	plg.locateInTranscript(rec2)
-	if app.Overlays.ActivePluginRailPage != "" {
+	if app.MainWindow().ActivePluginRailPage != "" {
 		t.Fatal("expected gallery page closed after locateInTranscript")
 	}
 	if host.StopSession("sess-main"); stoppedSession != "sess-main" {

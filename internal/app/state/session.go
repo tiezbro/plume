@@ -318,7 +318,9 @@ func (a *App) SyncSessionModelAndEffortOnSwitch() {
 		m := a.CurrentComposerModel(a.ModelIdx)
 		options = kit.ThinkingOptionsForModel(m.SupportsThinking, m.ThinkingOptions)
 	}
-	a.Overlays.Popovers.ThinkingSliderVal = float64(kit.ThinkingOptionIndex(curEffort, options))
+	if ps := a.ActivePaneScope(); ps != nil {
+		ps.ThinkingSliderVal = float64(kit.ThinkingOptionIndex(curEffort, options))
+	}
 	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 

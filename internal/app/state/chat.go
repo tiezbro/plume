@@ -262,27 +262,29 @@ func (a *App) IsModelStarred(id string) bool {
 	return false
 }
 
-// OpenPluginRailPage 打开指定插件活动栏独立页，并同步收起扩展中心页、设置弹窗与临时浮层。
+// OpenPluginRailPage 在主窗口打开指定插件活动栏独立页，并同步收起扩展中心页、设置弹窗与主窗临时浮层。
 func (a *App) OpenPluginRailPage(pageID string) {
 	if a == nil {
 		return
 	}
-	a.Overlays.ActivePluginRailPage = pageID
+	mainWin := a.MainWindow()
+	mainWin.ActivePluginRailPage = pageID
 	if pageID == "" {
 		a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainSidebar)
 		return
 	}
 	a.CloseSettings()
-	a.Overlays.CmdK.Open = false
-	a.CloseTransientPopovers()
+	mainWin.CmdK.Open = false
+	mainWin.SyncCmdKSignals()
+	mainWin.CloseTransientPopovers()
 	a.AgentRuntime.LeaveExtensions()
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainSidebar)
 }
 
-// LeavePluginRailPage 退出当前插件活动栏独立页并回到聊天视图。
+// LeavePluginRailPage 退出主窗口当前插件活动栏独立页并回到聊天视图。
 func (a *App) LeavePluginRailPage() {
 	if a != nil {
-		a.Overlays.ActivePluginRailPage = ""
+		a.MainWindow().ActivePluginRailPage = ""
 		a.Signals.Notify(kit.DomainOverlays, kit.DomainLayout, kit.DomainSidebar)
 	}
 }
@@ -376,50 +378,54 @@ func (a *App) PopoutWindowForPane(paneID string) *SessionPopoutWindow {
 	return nil
 }
 
-// EnvCardStateFor 返回目标窗格对应的环境卡片状态：独立会话窗独占 sw.EnvCard，主窗口共享 a.EnvCard。
+// EnvCardStateFor 返回目标窗格所属窗口的环境卡片状态（主窗与独立会话窗均由各自 WindowScope 独占）。
 func (a *App) EnvCardStateFor(cp *ChatPane) *envview.State {
 	if a == nil {
 		return nil
 	}
-	if cp != nil && cp.IsPopout() {
-		if sw := a.PopoutWindowForPane(cp.ID); sw != nil {
-			return &sw.EnvCard
-		}
-	}
-	return &a.Overlays.EnvCard
+	return &a.WindowForPane(cp).EnvCard
 }
 
-// EnvRuntimeStateFor 返回目标窗格对应的环境卡片分节瞬态（脚本菜单开关与锚点句柄），避免多窗口互串。
+// EnvRuntimeStateFor 返回目标窗格所属窗口的环境卡片分节瞬态（脚本菜单开关与锚点句柄），确保多窗口互不串扰。
 func (a *App) EnvRuntimeStateFor(cp *ChatPane) *envview.RuntimeState {
 	if a == nil {
 		return nil
 	}
-	if cp != nil && cp.IsPopout() {
-		if sw := a.PopoutWindowForPane(cp.ID); sw != nil {
-			return &sw.EnvRuntime
-		}
-	}
-	return &a.AgentRuntime.EnvRuntime
+	return &a.WindowForPane(cp).EnvRuntime
 }
 
-// HasPopoutModalOpen 判断指定独立会话窗格当前是否存在模态确认框或图片灯箱。
+// HasPopoutModalOpen 判断指定独立会话窗格所属窗口当前是否存在模态确认框、Cmd+K 或图片灯箱。
 func (a *App) HasPopoutModalOpen(paneID string) bool {
 	if a == nil || paneID == "" {
 		return false
 	}
-	if a.Overlays.Lightbox.Active != nil && a.Overlays.Lightbox.Active.PaneID == paneID {
+	win := a.Window(paneID)
+	if win == nil {
+		return false
+	}
+	if win.Lightbox.Active != nil || win.CmdK.Open {
 		return true
 	}
-	if a.RetryConfirmationInWindow(a.Overlays.Confirms.Retry, paneID) {
+	if a.RetryConfirmationInWindow(win.Confirms.Retry, paneID) {
 		return true
 	}
-	cf := &a.Overlays.Confirms
-	return cf.TargetPaneID == paneID && (cf.FullAccess || cf.Revert != nil ||
-		a.AgentRuntime.Workflow.RevertModal != nil || a.AgentRuntime.Workflow.UndoConfirm != nil ||
-		a.SessionList.Rename != nil || a.SessionList.ConfirmDelete != nil)
+	cf := &win.Confirms
+	if cf.FullAccess || cf.Revert != nil || cf.ModelSwitch != nil {
+		return true
+	}
+	if win.HasSessionDialog() {
+		return true
+	}
+	if rm := a.AgentRuntime.Workflow.RevertModal; rm != nil && win.OwnsSharedConfirm(rm.WindowID) {
+		return true
+	}
+	if uc := a.AgentRuntime.Workflow.UndoConfirm; uc != nil && win.OwnsSharedConfirm(uc.WindowID) {
+		return true
+	}
+	return false
 }
 
-// RequestRetryConfirmation 一次提交目标窗格与会话，后续导航不改变确认请求的目标。
+// RequestRetryConfirmation 一次提交目标窗格与会话到对应 WindowScope，后续导航不改变确认请求的目标。
 func (a *App) RequestRetryConfirmation(paneID, sessionID string) {
 	if a == nil {
 		return
@@ -427,15 +433,22 @@ func (a *App) RequestRetryConfirmation(paneID, sessionID string) {
 	if sessionID == "" {
 		sessionID = a.ActiveSessionID()
 	}
-	a.Overlays.Confirms.Retry = &RetryConfirmState{PaneID: paneID, SessionID: sessionID}
-	a.SyncConfirmDialogSignals()
+	win := a.WindowForPaneID(paneID)
+	win.Confirms.Retry = &RetryConfirmState{PaneID: paneID, SessionID: sessionID}
+	win.SyncConfirmDialogSignals()
 	a.Signals.Notify(kit.DomainOverlays)
 }
 
-// CloseRetryConfirmation 关闭重试请求并立即同步该请求的细粒度信号。
-func (a *App) CloseRetryConfirmation() {
-	a.Overlays.Confirms.Retry = nil
-	a.SyncConfirmDialogSignals()
+// CloseRetryConfirmation 关闭指定窗口的重试确认请求（win 为 nil 时回退主窗）并同步该窗口细粒度信号。
+func (a *App) CloseRetryConfirmation(win *WindowScope) {
+	if a == nil {
+		return
+	}
+	if win == nil {
+		win = a.MainWindow()
+	}
+	win.Confirms.Retry = nil
+	win.SyncConfirmDialogSignals()
 	a.Signals.Notify(kit.DomainOverlays)
 }
 
@@ -448,22 +461,6 @@ func (a *App) RetryConfirmationInWindow(request *RetryConfirmState, paneID strin
 		return request.PaneID == paneID
 	}
 	return !a.IsPopoutPaneID(request.PaneID)
-}
-func (a *App) closePopoutTransientPopovers() {
-	if a == nil {
-		return
-	}
-	for _, sw := range a.Panels.SessionWindows {
-		if sw == nil {
-			continue
-		}
-		if sw.Pane != nil {
-			sw.Pane.Composer.Ac.Open, sw.Pane.Composer.QuotePreviewID = false, ""
-		}
-		sw.EnvCard.CloseTransient()
-		sw.EnvRuntime.CloseMenus()
-		sw.Viewport.SelQuote.Dismiss()
-	}
 }
 
 // ResolveMessageModel 解析指定消息或当前会话实际使用的模型 ID 与展示名，供思考/运行行动态展示对应厂商微动效图标。
@@ -547,71 +544,49 @@ func (a *App) IsActivePane(cp *ChatPane) bool {
 	return active != nil && (cp == active || cp.ID == active.ID)
 }
 
-// SetAnchorPane 记录打开当前锚定弹层的来源窗格（同时支持主/副分屏与独立子窗格）。
+// SetAnchorPane 记录主窗口打开锚定弹层的来源窗格（独立窗口请直接调用对应 WindowScope.SetAnchorPane）。
 func (a *App) SetAnchorPane(cp *ChatPane) {
 	if a == nil {
 		return
 	}
-	if cp == nil {
-		a.Overlays.Popovers.AnchorPaneID, a.Overlays.Popovers.AnchorPaneRef = "", nil
-		return
-	}
-	a.Overlays.Popovers.AnchorPaneID, a.Overlays.Popovers.AnchorPaneRef = cp.ID, cp
+	a.WindowForPane(cp).SetAnchorPane(cp)
 }
 
-// ClearAnchorPane 清空当前锚定弹层的来源窗格记录。
+// ClearAnchorPane 清空当前渲染窗口（无头时回退主窗口）的锚定弹层来源窗格记录。
 func (a *App) ClearAnchorPane() {
 	if a != nil {
-		a.Overlays.Popovers.AnchorPaneID, a.Overlays.Popovers.AnchorPaneRef = "", nil
+		a.CurrentWindow().ClearAnchorPane()
 	}
 }
 
-// AnchorPane 返回当前锚定弹层对应的来源窗格；未显式记录或已关闭时回落当前激活窗格。
+// AnchorPane 返回当前渲染窗口（无头时回退主窗口）的锚定弹层来源窗格。
 func AnchorPane(a *App) *ChatPane {
 	if a == nil {
 		return nil
 	}
-	if a.Overlays.Popovers.AnchorPaneID != "" {
-		if cp := a.Composer.Panes.PaneByID(a.Overlays.Popovers.AnchorPaneID); cp != nil {
-			return cp
-		}
-		if a.Overlays.Popovers.AnchorPaneRef != nil && a.Overlays.Popovers.AnchorPaneRef.ID == a.Overlays.Popovers.AnchorPaneID {
-			return a.Overlays.Popovers.AnchorPaneRef
-		}
-	}
-	return a.ActivePane()
+	return a.CurrentWindow().AnchorPane()
 }
 
-// AnchorPaneHandle 返回当前锚定弹层所在窗格的列容器元素；尚未绑定时自动回落 a.ChatPaneHandle。
+// AnchorPaneHandle 返回当前渲染窗口锚定弹层所在窗格的列容器元素。
 func AnchorPaneHandle(a *App) ui.Element {
 	if a == nil {
 		return ui.Element{}
 	}
-	if cp := AnchorPane(a); cp != nil && cp.PaneHandle != (ui.Element{}) {
-		return cp.PaneHandle
-	}
-	return a.ChatPaneHandle
+	return a.CurrentWindow().AnchorPaneHandle()
 }
 
-// AnchorButtonHandle 返回当前锚定弹层来源窗格上的触发按钮元素，未绑定时平滑回落全局元素。
+// AnchorButtonHandle 返回当前渲染窗口锚定弹层来源窗格上的触发按钮元素，未绑定时平滑回落备用句柄。
 func AnchorButtonHandle(a *App, pick func(*ChatPane) ui.Element, fallback ui.Element) ui.Element {
-	if a != nil && pick != nil {
-		if cp := AnchorPane(a); cp != nil {
-			if h := pick(cp); h != (ui.Element{}) {
-				return h
-			}
-		}
+	if a == nil {
+		return fallback
 	}
-	return fallback
+	return a.CurrentWindow().AnchorButtonHandle(pick, fallback)
 }
 
-// AnchorSessionID 返回当前锚定弹层所属窗格的会话 ID；无目标窗格时回落 ActiveSessionID。
+// AnchorSessionID 返回当前渲染窗口锚定弹层所属窗格的会话 ID；无目标窗格时回落 ActiveSessionID。
 func AnchorSessionID(a *App) string {
 	if a == nil {
 		return ""
 	}
-	if cp := AnchorPane(a); cp != nil {
-		return cp.SessionID
-	}
-	return a.ActiveSessionID()
+	return a.CurrentWindow().AnchorSessionID()
 }

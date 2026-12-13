@@ -62,7 +62,7 @@ func TestPhase3VisualContextPopoverNoFileExpansion(t *testing.T) {
 	h.app.ModelIdx = 0 // 选中带 ContextTokens=400_000 的模型 A
 	h.notifyAll()
 	h.tester.Frame()
-	h.app.Overlays.Popovers.ContextOpen = true
+	h.app.ActivePaneScope().ContextOpen = true
 	h.notifyAll()
 	h.tester.Frame()
 
@@ -323,8 +323,9 @@ func TestPhase3VisualPopoutWindowPhase3Parity(t *testing.T) {
 	if !swTester.HasText(m.ContextCompactedCount(1)) {
 		t.Fatalf("独立窗上下文详情卡应展示已完成压缩次数徽章，实际文本：%v", swTester.Texts())
 	}
-	h.app.CloseTransientPopovers()
-	h.app.ClearAnchorPane()
+	swWin := sw.EnsureScope(&h.app.App)
+	swWin.CloseTransientPopovers()
+	swWin.ClearAnchorPane()
 
 	// 无可用模型时，独立窗输入 @compact 后发送按钮仍必须可用；对无可压缩短会话点击后，提示 Toast 落在独立窗而非主窗。
 	h.app.Models = nil
@@ -487,7 +488,7 @@ func TestPhase3VisualContextPopoverDetailedMetricsAndCacheReuse(t *testing.T) {
 	h.tester.SetDark(true)
 	h.notifyAll()
 	h.tester.Frame()
-	h.app.Overlays.Popovers.ContextOpen = true
+	h.app.ActivePaneScope().ContextOpen = true
 	h.notifyAll()
 	h.tester.Frame()
 

@@ -284,15 +284,16 @@ func TestCardCompletedCaptionHoverAnnotateMultiLightboxAndErrorFallback(t *testi
 	assertCleanImageSignals(t, multiTester)
 
 	plg.openCardLightbox(m, []domain.Record{rec1, rec2}, 1)
-	if app.Overlays.Lightbox.Active == nil || len(app.Overlays.Lightbox.Active.Images) != 2 || app.Overlays.Lightbox.Active.Index != 1 {
-		t.Fatalf("expected multi-image lightbox at index 1, got %+v", app.Overlays.Lightbox.Active)
+	mainWin := app.MainWindow()
+	if mainWin.Lightbox.Active == nil || len(mainWin.Lightbox.Active.Images) != 2 || mainWin.Lightbox.Active.Index != 1 {
+		t.Fatalf("expected multi-image lightbox at index 1, got %+v", mainWin.Lightbox.Active)
 	}
-	if app.Overlays.Lightbox.Active.Images[1].OnAttach == nil {
+	if mainWin.Lightbox.Active.Images[1].OnAttach == nil {
 		t.Fatal("expected lightbox image to carry OnAttach callback for annotation lineage")
 	}
 
 	// 独立会话窗内点击生图卡片必须把灯箱归属到独立窗格 PaneID，不得串弹到主窗。
-	app.Overlays.Lightbox.Active = nil
+	mainWin.Lightbox.Active = nil
 	popTester := ui.NewTester(func() {
 		ui.Column().Key("proot").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() {
 			plg.BuildToolCard(m, stateplugins.ToolCardReq{
@@ -306,7 +307,11 @@ func TestCardCompletedCaptionHoverAnnotateMultiLightboxAndErrorFallback(t *testi
 		t.Fatalf("click image card in popout failed: %v", err)
 	}
 	popTester.Frame()
-	if app.Overlays.Lightbox.Active == nil || app.Overlays.Lightbox.Active.PaneID != "popout:s1" || len(app.Overlays.Lightbox.Active.Images) != 2 {
-		t.Fatalf("expected popout image card lightbox bound to popout:s1 with 2 images, got %+v", app.Overlays.Lightbox.Active)
+	popWin := app.WindowForPaneID("popout:s1")
+	if popWin.Lightbox.Active == nil || popWin.Lightbox.Active.PaneID != "popout:s1" || len(popWin.Lightbox.Active.Images) != 2 {
+		t.Fatalf("expected popout image card lightbox bound to popout:s1 with 2 images, got %+v", popWin.Lightbox.Active)
+	}
+	if mainWin.Lightbox.Active != nil {
+		t.Fatalf("popout image card lightbox must not leak to main window, got %+v", mainWin.Lightbox.Active)
 	}
 }

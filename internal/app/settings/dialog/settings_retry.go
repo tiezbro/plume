@@ -36,23 +36,23 @@ func formatRetryRuleSummary(m locales.Messages, rule llm.RetryRule) string {
 }
 
 func (a *view) updateRetryRule(kind llm.FailureKind, mutate func(*llm.RetryRule)) {
-	pol := a.Prefs.ResolvedRetryPolicy()
+	pol := a.prefs.ResolvedRetryPolicy()
 	if kind == llm.FailureNetwork {
 		mutate(&pol.Network)
 	} else {
 		mutate(&pol.Upstream)
 	}
 	norm := llm.NormalizeRetryPolicy(pol)
-	a.Prefs.RetryPolicy = &norm
-	a.SavePreferences()
+	a.prefs.RetryPolicy = &norm
+	a.savePreferences()
 	if a.host.NotifyPopoutWindows != nil {
 		a.host.NotifyPopoutWindows()
 	}
-	a.Signals.Notify(kit.DomainSettings)
+	a.signals.Notify(kit.DomainSettings)
 }
 
 func (a *view) retryRuleFor(kind llm.FailureKind) llm.RetryRule {
-	pol := a.Prefs.ResolvedRetryPolicy()
+	pol := a.prefs.ResolvedRetryPolicy()
 	if kind == llm.FailureNetwork {
 		return pol.Network
 	}
@@ -71,10 +71,10 @@ func (a *view) buildRetrySettingsSection(m locales.Messages) {
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	reducedFn := func() bool {
 		_ = ss.ReduceMotion.Get()
-		return a.WatchReduceMotion()
+		return a.watchReduceMotion()
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
@@ -106,7 +106,7 @@ func (a *view) buildRetryFaultRow(
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	openReader := func() bool {
 		return ss.RetryOpenKind.Get() == kind
 	}
@@ -157,13 +157,13 @@ func (a *view) buildRetryFaultRow(
 			})
 		})
 		hdr.OnClick(func() {
-			if a.Settings.RetryOpenKind == kind {
-				a.Settings.RetryOpenKind = ""
+			if a.settings.RetryOpenKind == kind {
+				a.settings.RetryOpenKind = ""
 			} else {
-				a.Settings.RetryOpenKind = kind
+				a.settings.RetryOpenKind = kind
 			}
-			a.SyncSettingsSignals()
-			a.Signals.Notify(kit.DomainSettings)
+			a.syncSettingsSignals()
+			a.signals.Notify(kit.DomainSettings)
 		})
 
 		anim.PlumeCollapseDynamic(keyPrefix+"-body", openReader, reducedFn, func() {
@@ -195,7 +195,7 @@ func (a *view) buildRetryFaultEditor(m locales.Messages, kind llm.FailureKind, k
 	maxWaitSig := ui.NewSignal(float64(initMaxWait))
 	linearSig := ui.NewSignal(initLinear)
 
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	firstSync := true
 	ui.Watch(ss.RetryRev.Get, func(_, _ uint64) {
 		if firstSync {

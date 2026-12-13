@@ -65,7 +65,7 @@ func TestWorkspaceBarWorktreeToggleAndDelegation(t *testing.T) {
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
-	v := &view{App: a, host: host}
+	v := newView(a, host)
 
 	// 1. 新对话关态仅展示纯图标方块（24×24，不渲染「工作树」文字）；点击后开启内存态并展开「工作树」文字，不写持久化 Prefs。
 	tester := ui.NewTester(func() {

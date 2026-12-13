@@ -66,7 +66,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 		m.SettingsAboutUpdateFreqHours(24),
 	}
 	currentFreqIdx := func() int {
-		curHours := a.Prefs.ResolvedUpdateCheckHours()
+		curHours := a.prefs.ResolvedUpdateCheckHours()
 		for i, h := range freqHours {
 			if h == curHours {
 				return i
@@ -78,7 +78,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 	channelValues := []string{state.UpdateChannelStable, state.UpdateChannelBeta}
 	channelLabels := []string{m.UpdaterChannelStable(), m.UpdaterChannelBeta()}
 	currentChannelIdx := func() int {
-		if a.Prefs.ResolvedUpdateChannel() == state.UpdateChannelBeta {
+		if a.prefs.ResolvedUpdateChannel() == state.UpdateChannelBeta {
 			return 1
 		}
 		return 0
@@ -115,7 +115,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 				Key:   "set-update-channel",
 				Label: m.UpdaterChannelTitle(),
 				Value: func() string {
-					_ = a.Signals.Watch(kit.DomainSettings)
+					_ = a.signals.Watch(kit.DomainSettings)
 					return channelLabels[currentChannelIdx()]
 				},
 				Width: 148,
@@ -129,10 +129,10 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 							a.host.SetUpdateChannel(ch)
 							return
 						}
-						a.Prefs.UpdateChannel = ch
-						a.Host.Upd.Channel = ch
-						a.SavePreferences()
-						a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+						a.prefs.UpdateChannel = ch
+						a.appHost.Upd.Channel = ch
+						a.savePreferences()
+						a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					})
 				}
 			})
@@ -143,7 +143,7 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 				Key:   "set-update-freq",
 				Label: m.SettingsAboutUpdateFreqTitle(),
 				Value: func() string {
-					_ = a.Signals.Watch(kit.DomainSettings)
+					_ = a.signals.Watch(kit.DomainSettings)
 					return freqLabels[currentFreqIdx()]
 				},
 				Width: 148,
@@ -153,9 +153,9 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 				for i, lbl := range freqLabels {
 					hours := freqHours[i]
 					menu.Item(lbl).Checked(i == idx).OnClick(func() {
-						a.Prefs.UpdateCheckHours = state.IntPtr(hours)
-						a.SavePreferences()
-						a.Signals.Notify(kit.DomainSettings)
+						a.prefs.UpdateCheckHours = state.IntPtr(hours)
+						a.savePreferences()
+						a.signals.Notify(kit.DomainSettings)
 					})
 				}
 			})
@@ -164,14 +164,14 @@ func (a *view) buildAboutPage(m locales.Messages, locale string) {
 		kit.SettingsRow(m.SettingsAboutReleasesTitle(), m.SettingsAboutReleasesDetail(), func() {
 			kit.SettingsButton("open-releases", m.SettingsAboutReleasesButton(), func() {
 				if err := mygo.Shell.OpenExternal("https://github.com/wJiaaa/plume/releases"); err != nil {
-					a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}
 			})
 		})
 
 		kit.SettingsRow(m.SettingsAboutRuntimeTitle(), fmt.Sprintf("%s · %s/%s · MyGo %s", runtime.Version(), runtime.GOOS, runtime.GOARCH, resolvedMyGoVersion()), nil)
-		kit.SettingsRow(m.SettingsAboutDataDirTitle(), a.DataDir, func() {
-			kit.SettingsButton("show-data-dir", m.SettingsRevealInFinder(), func() { mygo.Shell.ShowItemInFolder(a.DataDir) })
+		kit.SettingsRow(m.SettingsAboutDataDirTitle(), a.dataDir, func() {
+			kit.SettingsButton("show-data-dir", m.SettingsRevealInFinder(), func() { mygo.Shell.ShowItemInFolder(a.dataDir) })
 		})
 	})
 

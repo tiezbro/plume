@@ -6,60 +6,21 @@ import re
 import sys
 
 
+_RE_GO_COMMENT_OR_STRING = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)|`[^`]*(?:`|\Z)|\"(?:\\[\s\S]|[^\"\\])*(?:\"|\Z)|'(?:\\[\s\S]|[^'\\])*(?:'|\Z)"
+)
+
+
+def _blank_preserving_newlines(match: re.Match) -> str:
+    text = match.group(0)
+    if "\n" not in text:
+        return " " * len(text)
+    return "\n".join(" " * len(part) for part in text.split("\n"))
+
+
 def strip_go_comments_and_strings(src: str) -> str:
-    """保留行号，清空 Go 注释与字符串字面量，防止注释或文案引发误报。"""
-    out = []
-    i = 0
-    n = len(src)
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if ch == "/" and nxt == "/":
-            while i < n and src[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            continue
-        if ch == "`":
-            out.append(" ")
-            i += 1
-            while i < n:
-                if src[i] == "`":
-                    out.append(" ")
-                    i += 1
-                    break
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            continue
-        if ch in ('"', "'"):
-            quote = ch
-            out.append(" ")
-            i += 1
-            while i < n:
-                if src[i] == "\\" and i + 1 < n:
-                    out.append("  ")
-                    i += 2
-                    continue
-                if src[i] == quote:
-                    out.append(" ")
-                    i += 1
-                    break
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    """保留行号，清空 Go 注释与字符串字面量，防止注释或文案引发误报（单次 C 正则扫描）。"""
+    return _RE_GO_COMMENT_OR_STRING.sub(_blank_preserving_newlines, src)
 
 
 def collect_prod_go_files(base: str):

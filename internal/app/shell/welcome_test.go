@@ -353,14 +353,14 @@ func TestComposerInteractiveStatesAndPopovers(t *testing.T) {
 		t.Fatalf("点击模型按钮失败：%v", err)
 	}
 	h.settle()
-	if !h.app.Overlays.ModelMenu.Open {
+	if !h.app.ActivePaneScope().ModelMenu.Open {
 		t.Fatal("点击左侧模型按钮应打开模型菜单")
 	}
 	if err := h.tester.Click("模型 A"); err != nil {
 		t.Fatalf("在模型菜单中切换模型 A 失败：%v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ModelMenu.Open {
+	if h.app.ActivePaneScope().ModelMenu.Open {
 		t.Fatal("选中模型后应自动关闭模型菜单")
 	}
 	if !h.tester.HasText("模型 A") {
@@ -378,14 +378,14 @@ func TestComposerInteractiveStatesAndPopovers(t *testing.T) {
 		t.Fatalf("点击权限按钮失败：%v", err)
 	}
 	h.settle()
-	if !h.app.Overlays.Popovers.PermOpen {
+	if !h.app.ActivePaneScope().PermOpen {
 		t.Fatal("点击权限按钮应打开权限菜单")
 	}
 	if err := h.tester.Click("请求批准"); err != nil {
 		t.Fatalf("点击权限菜单「请求批准」项失败：%v", err)
 	}
 	h.settle()
-	if h.app.Overlays.Popovers.PermOpen {
+	if h.app.ActivePaneScope().PermOpen {
 		t.Fatal("切换权限后应关闭权限菜单")
 	}
 	if _, ok := h.tester.Find("权限模式：请求批准"); !ok {
@@ -520,7 +520,7 @@ func TestWelcomeComposerFirstFrameNoVerticalJump(t *testing.T) {
 			)
 			sampleFrame := func() {
 				_ = h.tester.Image()
-				if !recording || h.app.CurrentID != "" || h.app.AgentRuntime.SidebarNav.IsExtensions() || h.app.Overlays.ActivePluginRailPage != "" {
+				if !recording || h.app.CurrentID != "" || h.app.AgentRuntime.SidebarNav.IsExtensions() || h.app.MainWindow().ActivePluginRailPage != "" {
 					return
 				}
 				if card := h.app.Composer.ComposerHandle; card.Valid() && card.Bounds().H > 0 {
@@ -561,7 +561,7 @@ func TestWelcomeComposerFirstFrameNoVerticalJump(t *testing.T) {
 			if len(paintedYs) == 0 {
 				card := h.app.Composer.ComposerHandle
 				t.Fatalf("%s 切回空白欢迎页后未采集到输入框绘制帧 (curID=%q ext=%v rail=%q valid=%v bounds=%+v)",
-					name, h.app.CurrentID, h.app.AgentRuntime.SidebarNav.IsExtensions(), h.app.Overlays.ActivePluginRailPage, card.Valid(), card.Bounds())
+					name, h.app.CurrentID, h.app.AgentRuntime.SidebarNav.IsExtensions(), h.app.MainWindow().ActivePluginRailPage, card.Valid(), card.Bounds())
 			}
 			firstY := paintedYs[0]
 			lastY := paintedYs[len(paintedYs)-1]

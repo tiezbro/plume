@@ -12,8 +12,8 @@ import (
 
 func TestEnvironmentRegistryBelongsToHostWithoutRuntime(t *testing.T) {
 	app := &state.App{CurrentID: "session-target"}
-	main := &view{App: app, host: (&Host{}).orEmpty()}
-	popout := &view{App: app, host: (&Host{}).orEmpty()}
+	main := newView(app, nil)
+	popout := newView(app, nil)
 	mainRegistry := main.ensureEnvRegistry()
 	popoutRegistry := popout.ensureEnvRegistry()
 	if mainRegistry != main.ensureEnvRegistry() || mainRegistry == popoutRegistry {
@@ -29,7 +29,7 @@ func TestEnvironmentRegistryBelongsToHostWithoutRuntime(t *testing.T) {
 	}, 600, 400)
 	defer tt.Close()
 	tt.Frame()
-	if !app.Overlays.EnvCard.ToggleBtn.Valid() {
+	if !app.MainWindow().EnvCard.ToggleBtn.Valid() {
 		t.Fatal("空 Host 与空 Runtime 应仍构建环境卡片开关")
 	}
 	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 || len(tt.OwnedWrites()) != 0 {

@@ -103,7 +103,7 @@ func newGitOneshotHarness(t *testing.T, models []state.ComposerModel, host *Host
 			},
 		},
 	}
-	return &view{App: a, host: host.orEmpty()}, store, sess.ID, st
+	return newView(a, host), store, sess.ID, st
 }
 
 func TestGitCommitMessageThreeTierChainAndSpend(t *testing.T) {

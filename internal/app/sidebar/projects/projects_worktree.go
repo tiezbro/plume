@@ -17,8 +17,8 @@ import (
 )
 
 func (a *view) isWorktreePluginEnabled() bool {
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		return a.RT.Ext.Plugins.IsEnabled("plume.worktree")
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		return a.rt.Ext.Plugins.IsEnabled("plume.worktree")
 	}
 	return true
 }
@@ -57,7 +57,7 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 		if enabled {
 			tip = m.WtToggleTipOn()
 		}
-		uiSize := max(float32(12), a.Prefs.FontSizeValue()-1)
+		uiSize := max(float32(12), a.prefs.FontSizeValue()-1)
 
 		btn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-wt-toggle")).Style(
 			s.Height(24), s.MinWidth(24), s.Padding(0, 5),
@@ -94,7 +94,7 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 			if a.host.SetWorktreePickForProject != nil {
 				a.host.SetWorktreePickForProject(projID, !enabled)
 			}
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+			a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 		})
 		return
 	}

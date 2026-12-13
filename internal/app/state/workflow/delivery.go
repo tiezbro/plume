@@ -89,6 +89,7 @@ func (c *DeliveryCache) Bump() {
 // DeliveryUndoConfirm 描述点击交付卡单文件或整轮「撤销」后的确认弹窗状态。
 type DeliveryUndoConfirm struct {
 	SessionID string
+	WindowID  string // 归属窗口 ID（空串兼容旧夹具按 TargetPaneID 归属）
 	CWD       string
 	TurnKey   string
 	Title     string
@@ -142,6 +143,7 @@ func (s *ReviewPanelState) ResetScroll() {
 // RevertWithFilesState 保存撤回消息或编辑重发时的文件预演结果与双按钮确认弹窗状态。
 type RevertWithFilesState struct {
 	SessionID      string
+	WindowID       string // 归属窗口 ID（空串兼容旧夹具按 TargetPaneID 归属）
 	CWD            string
 	Seq            int
 	Preview        string

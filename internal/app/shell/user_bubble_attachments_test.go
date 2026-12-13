@@ -132,10 +132,10 @@ func TestUserBubbleFolderAndFilesRenderInlineChipsWithoutPromptLeak(t *testing.T
 		t.Fatalf("左键点击气泡内图片芯片失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.Lightbox.Active == nil || h.app.Overlays.Lightbox.Active.Index != 0 {
-		t.Fatalf("左键点击已发气泡内图片芯片应打开灯箱第 0 张，got=%+v", h.app.Overlays.Lightbox.Active)
+	if h.app.MainWindow().Lightbox.Active == nil || h.app.MainWindow().Lightbox.Active.Index != 0 {
+		t.Fatalf("左键点击已发气泡内图片芯片应打开灯箱第 0 张，got=%+v", h.app.MainWindow().Lightbox.Active)
 	}
-	h.app.Overlays.Lightbox.Active = nil
+	h.app.MainWindow().Lightbox.Active = nil
 	h.notifyAll()
 	h.settle()
 
@@ -312,10 +312,10 @@ func TestUserBubbleLargeFileNoFalseFoldLegacyAndPopoutWindow(t *testing.T) {
 	firstUser := h.app.CurrentView().Messages[0]
 	sessionops.OpenRevertConfirmFor(&h.app.App, "", firstUser)
 	h.settle()
-	if h.app.Overlays.Confirms.Revert == nil || strings.Contains(h.app.Overlays.Confirms.Revert.Preview, "// 附件：") || !strings.Contains(h.app.Overlays.Confirms.Revert.Preview, "分析一下错误") {
-		t.Fatalf("撤回确认摘要不应泄露附件围栏，got=%+v", h.app.Overlays.Confirms.Revert)
+	if h.app.MainWindow().Confirms.Revert == nil || strings.Contains(h.app.MainWindow().Confirms.Revert.Preview, "// 附件：") || !strings.Contains(h.app.MainWindow().Confirms.Revert.Preview, "分析一下错误") {
+		t.Fatalf("撤回确认摘要不应泄露附件围栏，got=%+v", h.app.MainWindow().Confirms.Revert)
 	}
-	h.app.Overlays.Confirms.Revert = nil
+	h.app.MainWindow().Confirms.Revert = nil
 
 	// 3. 打开独立弹出会话窗口，验证弹出窗中用户消息同样渲染为芯片、不泄露附件围栏。
 	sid := h.app.CurrentID

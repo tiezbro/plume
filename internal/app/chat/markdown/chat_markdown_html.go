@@ -32,7 +32,7 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 	}
 	c := ui.Current()
 	pal := theme.Reader()
-	readRed := func() bool { return a.ReduceMotion() || theme.ReducedOf(pal)() }
+	readRed := func() bool { return a.reduceMotion() || theme.ReducedOf(pal)() }
 	defaultSummaryFn := func() string {
 		if c != nil {
 			return locales.In(c.Locale()).MarkdownDetailsDefaultSummary()
@@ -68,7 +68,7 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 			s.Width(s.Fill), s.Padding(8, 12), s.Gap(6), s.Align(s.Center), s.Cursor(controlCursor),
 		).Label(headerLabelFn).Expanded(open).OnHover(hovered.Set)
 		hdr.Children(func() {
-			anim.RotatingChevron(open, 13, arrowCol.Get, 0, a.ReduceMotion())
+			anim.RotatingChevron(open, 13, arrowCol.Get, 0, a.reduceMotion())
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				if summary != "" {
 					markdown.View(summary, opts).Key("mddetails-summary-md-" + detailsKey)
@@ -100,7 +100,7 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 					if cur := activeUICtx(c); cur != nil {
 						now = cur.Now()
 					}
-					a.HoldTranscriptFor(a.WindowPopoutPane(), view, now, shrinking)
+					a.holdTranscript(a.windowPopoutPane(), view, now, shrinking)
 				}
 			}
 			open.Set(next)

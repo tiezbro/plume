@@ -26,16 +26,18 @@ func TestTodoCardCapturesRenderPaneSynchronously(t *testing.T) {
 	p := theme.Compute(false, s.Hex("#3b82f6"), 0)
 
 	popoutPane := pane.NewChatPane("popout-target", pane.ModePopout)
-	sw := &state.SessionPopoutWindow{Pane: popoutPane}
-	sw.EnvCard.DockedActive = false // 独立窗未停靠，应展示内联待办卡
+	sw := &state.SessionPopoutWindow{SessionID: "sess-pane-cap", Pane: popoutPane}
 
 	a := &state.App{CurrentID: "sess-pane-cap"}
 	a.AgentRuntime.Workflow.EnsureInit()
 	a.AgentRuntime.Workflow.TodoOpen["sess-pane-cap"] = true
 	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-pane-cap": sw}
+	swScope := sw.EnsureScope(a)
+	swScope.EnvCard.DockedActive = false // 独立窗未停靠，应展示内联待办卡
 	// 主窗口全局 EnvCard 处于停靠态：若异步 Memo 读空 RenderPane 回落到主窗口，卡片会被误隐藏！
-	a.Overlays.EnvCard.DockedActive = true
-	a.Overlays.RenderPane = popoutPane
+	mainWin := a.MainWindow()
+	mainWin.EnvCard.DockedActive = true
+	mainWin.RenderPane = popoutPane
 
 	colWSig := ui.NewSignal(float32(520))
 	tt := ui.NewTester(func() {
@@ -49,14 +51,14 @@ func TestTodoCardCapturesRenderPaneSynchronously(t *testing.T) {
 	}
 
 	// 模拟渲染帧结束后 RenderPane 被清零或切到主窗格，再触发异步 Memo 重算。
-	a.Overlays.RenderPane = nil
+	mainWin.RenderPane = nil
 	a.Signals.Notify(kit.DomainLayout, kit.DomainOverlays)
 	tt.Frame()
 	if !tt.HasText("核对多窗格停靠隔离") {
 		t.Fatalf("RenderPane 置空后异步 Memo 重算不应回落误读主窗口 DockedActive，画面=%q", tt.Texts())
 	}
 
-	a.Overlays.RenderPane = pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
+	mainWin.RenderPane = pane.NewChatPane(pane.PrimaryID, pane.ModeFull)
 	a.Signals.Notify(kit.DomainLayout, kit.DomainOverlays)
 	tt.Frame()
 	if !tt.HasText("核对多窗格停靠隔离") {
@@ -64,7 +66,7 @@ func TestTodoCardCapturesRenderPaneSynchronously(t *testing.T) {
 	}
 
 	// 当独立窗自身切换为停靠态时，内联卡应精确收起。
-	sw.EnvCard.DockedActive = true
+	swScope.EnvCard.DockedActive = true
 	a.Signals.Notify(kit.DomainLayout, kit.DomainOverlays)
 	tt.Frame()
 	if tt.HasText("核对多窗格停靠隔离") {

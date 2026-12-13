@@ -74,15 +74,15 @@ func (a *view) setSessionActivity(id string, mark state.SessionActivity) {
 	if id == "" {
 		return
 	}
-	if a.SessionList.Activity == nil {
-		a.SessionList.Activity = map[string]state.SessionActivity{}
+	if a.sessionList.Activity == nil {
+		a.sessionList.Activity = map[string]state.SessionActivity{}
 	}
 	if mark == state.ActivityNone {
-		delete(a.SessionList.Activity, id)
+		delete(a.sessionList.Activity, id)
 	} else {
-		a.SessionList.Activity[id] = mark
+		a.sessionList.Activity[id] = mark
 	}
-	a.Signals.Notify(kit.DomainSidebar)
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 // markSessionViewed 在用户主动打开某个会话时清除未查看记号与手动未读标记（对齐旧 Plume sessions.ts:select）。
@@ -91,24 +91,24 @@ func (a *view) markSessionViewed(id string) {
 		return
 	}
 	a.setSessionActivity(id, state.ActivityNone)
-	if s, ok := a.FindSession(id); ok && s.Unread {
+	if s, ok := a.findSession(id); ok && s.Unread {
 		a.setSessionUnread(id, false)
 	}
 }
 
 func (a *view) isSectionCollapsed(key string) bool {
-	return slices.Contains(a.Prefs.CollapsedSections, key)
+	return slices.Contains(a.prefs.CollapsedSections, key)
 }
 
 func (a *view) toggleSectionCollapsed(key string) {
-	idx := slices.Index(a.Prefs.CollapsedSections, key)
+	idx := slices.Index(a.prefs.CollapsedSections, key)
 	if idx >= 0 {
-		a.Prefs.CollapsedSections = append(a.Prefs.CollapsedSections[:idx], a.Prefs.CollapsedSections[idx+1:]...)
+		a.prefs.CollapsedSections = append(a.prefs.CollapsedSections[:idx], a.prefs.CollapsedSections[idx+1:]...)
 	} else {
-		a.Prefs.CollapsedSections = append(a.Prefs.CollapsedSections, key)
+		a.prefs.CollapsedSections = append(a.prefs.CollapsedSections, key)
 	}
-	a.SavePreferences()
-	a.Signals.Notify(kit.DomainSidebar)
+	a.savePreferences()
+	a.signals.Notify(kit.DomainSidebar)
 }
 
 // IsHiddenSubsession 判断会话是否为应从主侧栏隐藏的插件归属会话（真子会话或独立插件会话），
@@ -124,7 +124,7 @@ func (a *view) hasPendingApproval(id string) bool {
 	if a.host.HasPendingApprovalForSession != nil {
 		return a.host.HasPendingApprovalForSession(id)
 	}
-	for _, pa := range a.Overlays.Approvals {
+	for _, pa := range a.agentRuntime.Approvals {
 		if pa != nil && pa.Req.SessionID == id {
 			return true
 		}
@@ -133,11 +133,11 @@ func (a *view) hasPendingApproval(id string) bool {
 }
 
 func (a *view) hasRunningBackground(id string) bool {
-	if id == "" || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.BgJobs == nil {
+	if id == "" || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.BgJobs == nil {
 		return false
 	}
 	// 仅计入未结束的一次性后台任务，排除常驻监视器 RunningMonitorsCount，避免常驻监控误亮运行灯。
-	return a.RT.Ext.BgJobs.PendingCount(id) > 0
+	return a.rt.Ext.BgJobs.PendingCount(id) > 0
 }
 
 // hasRunningSessionOrSubsessions 校验目标会话或其名下任意隐藏子会话（含活跃子 Agent / 侧边聊天）是否正在运行。
@@ -145,20 +145,20 @@ func (a *view) hasRunningSessionOrSubsessions(id string) bool {
 	if id == "" {
 		return false
 	}
-	if a.IsRunning(id) {
+	if a.isRunning(id) {
 		return true
 	}
-	if a.RT != nil && a.RT.Collab != nil && a.RT.Collab.ChildTasks() != nil {
-		if pending, _ := a.RT.Collab.ChildTasks().PendingSummary(id); pending > 0 {
+	if a.rt != nil && a.rt.Collab != nil && a.rt.Collab.ChildTasks() != nil {
+		if pending, _ := a.rt.Collab.ChildTasks().PendingSummary(id); pending > 0 {
 			return true
 		}
 	}
-	for _, s := range a.Sessions {
+	for _, s := range *a.sessions {
 		if s.ID == "" || s.ID == id || !IsHiddenSubsession(s) {
 			continue
 		}
 		if s.ParentSessionID == id || a.rootTopLevelParent(s) == id {
-			if a.IsRunning(s.ID) {
+			if a.isRunning(s.ID) {
 				return true
 			}
 		}
@@ -170,7 +170,7 @@ func (a *view) isSessionRunningOrBackground(id string) bool {
 	if id == "" {
 		return false
 	}
-	return a.IsRunning(id) || a.hasRunningBackground(id)
+	return a.isRunning(id) || a.hasRunningBackground(id)
 }
 
 func (a *view) sessionIsActivelyRunningOrWaiting(id string) bool {
@@ -183,7 +183,7 @@ func (a *view) sessionIsActivelyRunningOrWaiting(id string) bool {
 // rootTopLevelParent 沿 ParentID 向上解析隐藏子会话归属的最近顶层祖先会话 ID（带环保护）。
 func (a *view) rootTopLevelParent(s session.Summary) string {
 	ancestor, _ := s.TopLevelAncestor(func(id string) (session.Summary, bool) {
-		parent, found := a.FindSession(id)
+		parent, found := a.findSession(id)
 		if !found {
 			return session.Summary{ID: id}, true
 		}
@@ -203,7 +203,7 @@ func (a *view) sessionStatusRollup(id string) SessionRollupStatus {
 		if a.hasPendingApproval(sid) {
 			st.WaitingCount++
 		}
-		activeRun := a.IsRunning(sid)
+		activeRun := a.isRunning(sid)
 		bgWaiting := a.hasRunningBackground(sid)
 		if activeRun {
 			st.ActiveRunCount++
@@ -212,7 +212,7 @@ func (a *view) sessionStatusRollup(id string) SessionRollupStatus {
 		if bgWaiting {
 			st.BackgroundCount++
 		}
-		switch a.SessionActivity(sid) {
+		switch a.sessionActivity(sid) {
 		case state.ActivityFailed:
 			st.HasFailed = true
 		case state.ActivityDone:
@@ -220,7 +220,7 @@ func (a *view) sessionStatusRollup(id string) SessionRollupStatus {
 		}
 	}
 	accumulate(id)
-	for _, s := range a.Sessions {
+	for _, s := range *a.sessions {
 		if s.Archived || s.ID == id || !IsHiddenSubsession(s) {
 			continue
 		}
@@ -245,12 +245,12 @@ func (a *view) sessionStatusRollup(id string) SessionRollupStatus {
 
 func (a *view) projectNameForSession(s session.Summary) string {
 	if s.ProjectID != "" {
-		if pr, _ := a.FindProject(s.ProjectID); pr != nil && strings.TrimSpace(pr.Name) != "" {
+		if pr, _ := a.findProject(s.ProjectID); pr != nil && strings.TrimSpace(pr.Name) != "" {
 			return pr.Name
 		}
 	}
 	if s.CWD != "" {
-		if pr, _ := a.FindProjectByPath(s.CWD); pr != nil && strings.TrimSpace(pr.Name) != "" {
+		if pr, _ := a.findProjectByPath(s.CWD); pr != nil && strings.TrimSpace(pr.Name) != "" {
 			return pr.Name
 		}
 	}
@@ -259,6 +259,14 @@ func (a *view) projectNameForSession(s session.Summary) string {
 
 // SidebarSessionReq 构造侧栏行角标与上下文菜单共用的插件请求快照。
 func SidebarSessionReq(a *state.App, s session.Summary, inTitleBar bool) stateplugins.SidebarSessionReq {
+	return buildSidebarSessionReq(a != nil && a.IsRunning(s.ID), s, inTitleBar)
+}
+
+func (a *view) sidebarSessionReq(s session.Summary, inTitleBar bool) stateplugins.SidebarSessionReq {
+	return buildSidebarSessionReq(a != nil && a.isRunning != nil && a.isRunning(s.ID), s, inTitleBar)
+}
+
+func buildSidebarSessionReq(running bool, s session.Summary, inTitleBar bool) stateplugins.SidebarSessionReq {
 	parentID := s.ParentID()
 	return stateplugins.SidebarSessionReq{
 		SessionID:  s.ID,
@@ -267,47 +275,52 @@ func SidebarSessionReq(a *state.App, s session.Summary, inTitleBar bool) statepl
 		Title:      s.Title,
 		Archived:   s.Archived,
 		Pinned:     s.Pinned,
-		Running:    a != nil && a.IsRunning(s.ID),
+		Running:    running,
 		IsChild:    parentID != "" || s.SessionKind() != session.SessionKindTop,
 		InTitleBar: inTitleBar,
 	}
 }
 
 func (a *view) publishSessionLifecycleEvent(kind stateplugins.SessionEventKind, id string, deleted, archived bool) {
-	if (a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil) || id == "" {
+	if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || id == "" {
 		return
 	}
 	ev := stateplugins.SessionEvent{
 		Kind:      kind,
 		SessionID: id,
-		CWD:       a.SessionCWD(id),
+		CWD:       a.sessionCWD(id),
 		Deleted:   deleted,
 		Archived:  archived,
 	}
-	if s, ok := a.FindSession(id); ok {
+	if s, ok := a.findSession(id); ok {
 		ev.ParentID = s.ParentID()
 		ev.ProjectID = s.ProjectID
 	}
-	a.RT.Ext.Plugins.PublishEvent(ev)
+	a.rt.Ext.Plugins.PublishEvent(ev)
 }
 
 func (a *view) notifySessionArchivedOrDeleted(id string, deleted, wasArchived bool) {
 	a.setSessionActivity(id, state.ActivityNone)
-	if menu := a.SessionList.Menu; menu != nil && menu.SessionID == id {
-		a.CloseSessionMenu()
+	if menu := a.sessionList.Menu; menu != nil && menu.SessionID == id {
+		a.closeSessionMenu()
 	}
-	if revert := a.Overlays.Confirms.Revert; revert != nil && revert.SessionID == id {
-		a.Overlays.Confirms.Revert = nil
+	clearRevert := func(w *state.WindowScope) {
+		if w != nil && w.Confirms.Revert != nil && w.Confirms.Revert.SessionID == id {
+			w.Confirms.Revert = nil
+			w.SyncConfirmDialogSignals()
+		}
 	}
+	clearRevert(a.mainWin)
+	clearRevert(a.window(state.SessionWindowID(id)))
 	if a.host.OnSessionArchivedOrDeleted != nil {
 		a.host.OnSessionArchivedOrDeleted(id, deleted, wasArchived)
 		return
 	}
 	if deleted {
-		a.HandleSplitSessionRemoval(id, false)
+		a.handleSplitSessionRemoval(id, false)
 		a.publishSessionLifecycleEvent(stateplugins.EventSessionDeleted, id, true, false)
 	} else if !wasArchived {
-		a.HandleSplitSessionRemoval(id, true)
+		a.handleSplitSessionRemoval(id, true)
 		a.publishSessionLifecycleEvent(stateplugins.EventSessionArchived, id, false, true)
 	}
 }
@@ -318,7 +331,7 @@ func (a *view) notifySessionUnarchivedIfUnwired(id string) {
 }
 
 func (a *view) clearActivePaneIfMatch(id string) {
-	if ap := a.Composer.Panes.Active(); ap != nil && ap.SessionID == id {
+	if ap := a.composer.Panes.Active(); ap != nil && ap.SessionID == id {
 		ap.SessionID = ""
 		ap.BumpSessionEpoch()
 	}
@@ -377,10 +390,10 @@ func (a *view) isSessionVisibleInStage(id string) bool {
 	if id == "" {
 		return false
 	}
-	if id == a.CurrentID || slices.Contains(a.Composer.Panes.VisibleSessionIDs(), id) {
+	if id == a.currentID() || slices.Contains(a.composer.Panes.VisibleSessionIDs(), id) {
 		return true
 	}
-	return slices.Contains(a.VisibleStageSessionIDs(), id)
+	return slices.Contains(a.visibleStageSessionIDs(), id)
 }
 
 // shouldShowSessionInSidebar 过滤掉隐藏子会话与 0 消息无标题空壳会话（保留顶层 SpawnedFrom 会话及有事/有草稿会话）。
@@ -394,7 +407,7 @@ func (a *view) shouldShowSessionInSidebar(s session.Summary) bool {
 	if st := a.sessionStatusRollup(s.ID); st.WaitingCount > 0 || st.RunningCount > 0 {
 		return true
 	}
-	if a.HasSessionDraft(s.ID) {
+	if a.hasSessionDraft(s.ID) {
 		return true
 	}
 	return false

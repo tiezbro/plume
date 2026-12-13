@@ -12,9 +12,13 @@ import (
 	railmeters "plume/internal/app/sidebar/rail/meters"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/session"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -75,13 +79,185 @@ func (h *Host) metersHost() *railmeters.Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt                      *state.Runtime
+	signals                 *kit.UISignals
+	prefs                   *state.Preferences
+	sessionList             *state.SessionListState
+	agentRuntime            *state.AgentRuntimeState
+	pluginSurfaces          *pluginsurface.State
+	hostBridge              *state.HostBridgeState
+	settings                *state.SettingsUIState
+	skinStudio              *state.SkinStudioState
+	workspace               *state.WorkspaceUIState
+	sidebarResizer          *kit.EdgeResizerState
+	sidebarOpen             *bool
+	sidebarScroll           **ui.ScrollState
+	sidebarDrawerScroll     **ui.ScrollState
+	sessionMenuAnchorHandle *ui.Element
+	mainWin                 *state.WindowScope
+	host                    *Host
+
+	currentID               func() string
+	projects                func() []project.Project
+	activePaneScope         func() *state.PaneScope
+	closeSessionMenu        func()
+	closeSettings           func()
+	dismissSidebarHoverCard func()
+	findProject             func(string) (*project.Project, int)
+	hasProjectDialog        func() bool
+	hasSessionDraft         func(string) bool
+	leavePluginRailPage     func()
+	openPluginRailPage      func(string)
+	openSettings            func(state.SettingsSectionID)
+	reduceMotion            func() bool
+	savePreferences         func()
+	selectDraftProject      func(string)
+	visibleStageSessionIDs  func() []string
+
+	buildRailMeters                 func()
+	selectWorkspaceProject          func(string)
+	buildSidebarProjectStickyHeader func(string, project.Project, []session.Summary, func())
+	openProjectCreateDialog         func()
+	buildSidebarProjectGroup        func(string, int, project.Project, []session.Summary, []state.SessionTreeNode, []string, time.Time, sidebarproj.ProjectStickyHooks)
+	reorderProjectSession           func(string, []string, int, int)
+	canStepHistory                  func(int) bool
+	sidebarGroups                   func() *state.SidebarGroupsCache
+	groupActivityOf                 func([]session.Summary) (sidebarsess.GroupActivityMark, int)
+	buildGroupActivity              func([]session.Summary, int, s.Color)
+	isSectionCollapsed              func(string) bool
+	toggleSectionCollapsed          func(string)
+	treeStructuralSig               func(*state.SidebarGroupsCache, uint64) uint64
+	sessionStatusRollup             func(string) sidebarsess.SessionRollupStatus
+	sidebarSessionReq               func(session.Summary, bool) stateplugins.SidebarSessionReq
+	buildThreadFoldedBadge          func([]session.Summary, bool)
+	isParentSessionCollapsed        func(string) bool
+	pressSidebarHoverCard           func(state.SidebarHoverCardKind, string, bool, ui.Point)
+	openSessionMenuAtPointForRow    func(string, string, ui.Point)
+	bindSessionRowDrag              func(ui.Element, sidebarsess.SessionRowDragSpec) func() bool
+	setSessionPinned                func(string, bool)
+	setSessionArchived              func(string, bool)
+	openSessionMenuAtAnchor         func(string, string)
+	isSidebarDragging               func() bool
+	trackSidebarHoverCard           func(state.SidebarHoverCardKind, string, ui.Rect)
+	leaveSidebarHoverCard           func(state.SidebarHoverCardKind, string)
+	moveSidebarHoverCard            func(state.SidebarHoverCardKind, string, ui.Rect, ui.Point)
+	buildThreadFoldButton           func(string, string, string, bool, bool, func(ui.Element)) ui.Element
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	if a == nil {
+		return &view{host: host}
+	}
+	return &view{
+		rt:                      a.RT,
+		signals:                 &a.Signals,
+		prefs:                   &a.Prefs,
+		sessionList:             &a.SessionList,
+		agentRuntime:            &a.AgentRuntime,
+		pluginSurfaces:          a.PluginSurfaces,
+		hostBridge:              &a.Host,
+		settings:                &a.Settings,
+		skinStudio:              &a.SkinStudio,
+		workspace:               &a.Workspace,
+		sidebarResizer:          &a.SidebarResizer,
+		sidebarOpen:             &a.SidebarOpen,
+		sidebarScroll:           &a.SidebarScroll,
+		sidebarDrawerScroll:     &a.SidebarDrawerScroll,
+		sessionMenuAnchorHandle: &a.SessionMenuAnchorHandle,
+		mainWin:                 a.MainWindow(),
+		host:                    host,
+		currentID:               func() string { return a.CurrentID },
+		projects:                func() []project.Project { return a.Projects },
+		activePaneScope:         a.ActivePaneScope,
+		closeSessionMenu:        a.CloseSessionMenu,
+		closeSettings:           a.CloseSettings,
+		dismissSidebarHoverCard: a.DismissSidebarHoverCard,
+		findProject:             a.FindProject,
+		hasProjectDialog:        a.HasProjectDialog,
+		hasSessionDraft:         a.HasSessionDraft,
+		leavePluginRailPage:     a.LeavePluginRailPage,
+		openPluginRailPage:      a.OpenPluginRailPage,
+		openSettings:            a.OpenSettings,
+		reduceMotion:            a.ReduceMotion,
+		savePreferences:         a.SavePreferences,
+		selectDraftProject:      a.SelectDraftProject,
+		visibleStageSessionIDs:  a.VisibleStageSessionIDs,
+		buildRailMeters:         func() { railmeters.BuildRailMeters(a, host.metersHost()) },
+		selectWorkspaceProject:  func(id string) { sidebarproj.SelectWorkspaceProject(a, host.Projects, id) },
+		buildSidebarProjectStickyHeader: func(kp string, p project.Project, ss []session.Summary, onToggle func()) {
+			sidebarproj.BuildSidebarProjectStickyHeader(a, host.Projects, kp, p, ss, onToggle)
+		},
+		openProjectCreateDialog: func() { sidebarproj.OpenProjectCreateDialog(a) },
+		buildSidebarProjectGroup: func(
+			kp string,
+			idx int,
+			p project.Project,
+			ss []session.Summary,
+			nodes []state.SessionTreeNode,
+			rootIDs []string,
+			now time.Time,
+			sticky sidebarproj.ProjectStickyHooks,
+		) {
+			sidebarproj.BuildSidebarProjectGroup(a, host.Projects, kp, idx, p, ss, nodes, rootIDs, now, sticky)
+		},
+		reorderProjectSession: func(pid string, rids []string, from, to int) {
+			sidebarproj.ReorderProjectSession(a, host.Projects, pid, rids, from, to)
+		},
+		canStepHistory: func(delta int) bool { return sidebarsess.CanStepHistory(a, delta) },
+		sidebarGroups:  func() *state.SidebarGroupsCache { return sidebarsess.SidebarGroups(a, host.Sessions) },
+		groupActivityOf: func(ss []session.Summary) (sidebarsess.GroupActivityMark, int) {
+			return sidebarsess.GroupActivityOf(a, host.Sessions, ss)
+		},
+		buildGroupActivity: func(ss []session.Summary, cnt int, col s.Color) {
+			sidebarsess.BuildGroupActivity(a, host.Sessions, ss, cnt, col)
+		},
+		isSectionCollapsed:     func(key string) bool { return sidebarsess.IsSectionCollapsed(a, key) },
+		toggleSectionCollapsed: func(key string) { sidebarsess.ToggleSectionCollapsed(a, key) },
+		treeStructuralSig: func(groups *state.SidebarGroupsCache, tick uint64) uint64 {
+			return sidebarsess.SidebarTreeStructuralSig(a, groups, tick)
+		},
+		sessionStatusRollup: func(id string) sidebarsess.SessionRollupStatus {
+			return sidebarsess.SessionStatusRollup(a, host.Sessions, id)
+		},
+		sidebarSessionReq: func(sum session.Summary, inTitle bool) stateplugins.SidebarSessionReq {
+			return sidebarsess.SidebarSessionReq(a, sum, inTitle)
+		},
+		buildThreadFoldedBadge: func(children []session.Summary, reduced bool) {
+			sidebarsess.BuildThreadFoldedBadge(a, host.Sessions, children, reduced)
+		},
+		isParentSessionCollapsed: func(parentID string) bool { return sidebarsess.IsParentSessionCollapsed(a, parentID) },
+		pressSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, hasPt bool, pt ui.Point) {
+			sidebarsess.PressSidebarHoverCard(a, host.Sessions, kind, id, hasPt, pt)
+		},
+		openSessionMenuAtPointForRow: func(sid, anchorKey string, pt ui.Point) {
+			sidebarsess.OpenSessionMenuAtPointForRow(a, sid, anchorKey, pt)
+		},
+		bindSessionRowDrag: func(el ui.Element, spec sidebarsess.SessionRowDragSpec) func() bool {
+			return sidebarsess.BindSessionRowDrag(a, el, spec)
+		},
+		setSessionPinned:        func(id string, pinned bool) { sidebarsess.SetSessionPinned(a, host.Sessions, id, pinned) },
+		setSessionArchived:      func(id string, archived bool) { sidebarsess.SetSessionArchived(a, host.Sessions, id, archived) },
+		openSessionMenuAtAnchor: func(sid, anchorKey string) { sidebarsess.OpenSessionMenuAtAnchor(a, sid, anchorKey) },
+		isSidebarDragging:       func() bool { return sidebarsess.IsSidebarDragging(a) },
+		trackSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, rect ui.Rect) {
+			sidebarsess.TrackSidebarHoverCard(a, host.Sessions, kind, id, rect)
+		},
+		leaveSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string) {
+			sidebarsess.LeaveSidebarHoverCard(a, host.Sessions, kind, id)
+		},
+		moveSidebarHoverCard: func(kind state.SidebarHoverCardKind, id string, rect ui.Rect, pt ui.Point) {
+			sidebarsess.MoveSidebarHoverCard(a, host.Sessions, kind, id, rect, pt)
+		},
+		buildThreadFoldButton: func(key, sid, title string, collapsed, reduced bool, onRC func(ui.Element)) ui.Element {
+			return sidebarsess.BuildThreadFoldButton(a, key, sid, title, collapsed, reduced, onRC)
+		},
+	}
 }
 
 // BuildRail 渲染兼容竖条活动栏配额指示与检索槽位（供独立测试与插件槽位验证使用）。
 func BuildRail(a *state.App, h *Host, topSpacerH float32) {
-	(&view{App: a, host: h.orEmpty()}).buildRail(topSpacerH)
+	newView(a, h).buildRail(topSpacerH)
 }
 
 // buildRail 渲染轻量兼容竖条容器（底部挂接配额环与搜索入口，供独立槽位验证测试使用）。
@@ -98,7 +274,7 @@ func (a *view) buildRail(topSpacerH float32) {
 		ui.Column().Key("rail-bottom").Style(
 			s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(6, 0, 8, 0), s.Gap(6),
 		).Children(func() {
-			railmeters.BuildRailMeters(a.App, a.host.metersHost())
+			a.buildRailMeters()
 			action.IconButton(action.IconSpec{
 				Key:      "rail-search",
 				Icon:     icons.Search,
@@ -140,7 +316,7 @@ func BuildTopRightMetersInline(a *state.App, h *Host, winW float32, withSeparato
 
 // BuildSessionTreeNodes 按已缓存的父子嵌套树渲染一组会话，项目分组内支持顶层会话拖拽排序。
 func BuildSessionTreeNodes(a *state.App, h *Host, keyPrefix string, projectID string, nodes []state.SessionTreeNode, rootIDs []string, draggable bool, now time.Time) {
-	(&view{App: a, host: h.orEmpty()}).buildSessionTreeNodes(keyPrefix, projectID, nodes, rootIDs, draggable, now)
+	newView(a, h).buildSessionTreeNodes(keyPrefix, projectID, nodes, rootIDs, draggable, now)
 }
 
 // SidebarLiveLayout 描述左侧常驻侧栏的响应式几何源，拖拽调宽与开合滑行期间零重建更新样式。
@@ -161,47 +337,47 @@ func BuildSidebar(a *state.App, h *Host, sidebarW, openProgress, topSpacerH floa
 
 // BuildSidebarLive 按响应式几何源渲染左侧常驻侧栏，消除拖拽改宽与开关滑行中的整树重建。
 func BuildSidebarLive(a *state.App, h *Host, live SidebarLiveLayout) {
-	(&view{App: a, host: h.orEmpty()}).buildSidebarLive(live)
+	newView(a, h).buildSidebarLive(live)
 }
 
 // BuildSidebarDrawer 在窄窗口下把侧栏渲染为覆盖正文的浮层抽屉。
 func BuildSidebarDrawer(a *state.App, h *Host, topInset float32) {
-	(&view{App: a, host: h.orEmpty()}).buildSidebarDrawer(topInset)
+	newView(a, h).buildSidebarDrawer(topInset)
 }
 
 // BuildSidebarShortcutsPicker 渲染紧贴侧栏右缘滑出的「自定义侧栏」快捷功能管理浮层与更多菜单。
 func BuildSidebarShortcutsPicker(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildSidebarShortcutsPicker()
+	newView(a, h).buildSidebarShortcutsPicker()
 }
 
 // BuildSidebarResizer 渲染侧栏右缘拖拽调宽热区，通过可选信号回写当前宽度与拖动状态。
 func BuildSidebarResizer(a *state.App, winW, sidebarW, maxSidebarW, openProgress, topInset float32, widthSig *ui.Signal[float32], activeSig *ui.Signal[bool]) ui.Element {
-	return (&view{App: a}).buildSidebarResizer(winW, sidebarW, maxSidebarW, openProgress, topInset, widthSig, activeSig)
+	return newView(a, nil).buildSidebarResizer(winW, sidebarW, maxSidebarW, openProgress, topInset, widthSig, activeSig)
 }
 
 // BuildTopToolbar 渲染 macOS 红绿灯右侧浮动顶栏导航控制区。
 func BuildTopToolbar(a *state.App, h *Host, left, topBarH float32) {
-	(&view{App: a, host: h.orEmpty()}).buildTopToolbar(left, topBarH)
+	newView(a, h).buildTopToolbar(left, topBarH)
 }
 
 // BuildTopToolbarForPage 渲染支持隐藏侧栏开关与挂接 PageToolbar 扩展槽的 macOS 浮动顶栏导航控制区。
 func BuildTopToolbarForPage(a *state.App, h *Host, left, topBarH float32, showSidebarToggle bool, pageToolbar func()) {
-	(&view{App: a, host: h.orEmpty()}).buildTopToolbarForPage(left, topBarH, showSidebarToggle, pageToolbar)
+	newView(a, h).buildTopToolbarForPage(left, topBarH, showSidebarToggle, pageToolbar)
 }
 
 // BuildTopToolbarControls 渲染跨平台顶带左端并排的侧栏/历史/搜索导航控制区。
 func BuildTopToolbarControls(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildTopToolbarControls()
+	newView(a, h).buildTopToolbarControls()
 }
 
 // BuildTopToolbarControlsForPage 渲染支持隐藏侧栏开关与挂接 PageToolbar 扩展槽的顶栏导航控制区。
 func BuildTopToolbarControlsForPage(a *state.App, h *Host, showSidebarToggle bool, pageToolbar func()) {
-	(&view{App: a, host: h.orEmpty()}).buildTopToolbarControlsForPage(showSidebarToggle, pageToolbar)
+	newView(a, h).buildTopToolbarControlsForPage(showSidebarToggle, pageToolbar)
 }
 
 // SidebarWidthFor 给出当前窗口宽度下侧栏实际显示的宽度与拖拽上限。
 func SidebarWidthFor(a *state.App, windowWidth float32) (width, maxWidth float32) {
-	return (&view{App: a}).sidebarWidthFor(windowWidth)
+	return newView(a, nil).sidebarWidthFor(windowWidth)
 }
 
 func (a *view) sidebarWidthFor(windowWidth float32) (width, maxWidth float32) {
@@ -209,7 +385,7 @@ func (a *view) sidebarWidthFor(windowWidth float32) (width, maxWidth float32) {
 	if windowWidth > 0 {
 		maxWidth = max(kit.SidebarMinWidth, min(kit.SidebarMaxWidth, windowWidth-kit.ContentMinWidth-kit.CardInset))
 	}
-	preferred := state.NormalizeSidebarWidth(a.Prefs.SidebarWidth)
+	preferred := state.NormalizeSidebarWidth(a.prefs.SidebarWidth)
 	return min(max(preferred, kit.SidebarMinWidth), maxWidth), maxWidth
 }
 
@@ -222,16 +398,16 @@ func (a *view) buildSidebarResizer(winW, sidebarW, maxSidebarW, openProgress, to
 		return winW
 	}
 	commit := func() {
-		a.SavePreferences()
-		a.Signals.Notify(kit.DomainLayout)
+		a.savePreferences()
+		a.signals.Notify(kit.DomainLayout)
 	}
-	return kit.BuildEdgeResizer(&a.SidebarResizer, kit.EdgeResizerSpec{
+	return kit.BuildEdgeResizer(a.sidebarResizer, kit.EdgeResizerSpec{
 		Key:     "sidebar-resizer",
-		Enabled: a.SidebarOpen && openProgress >= 0.99, TopInset: topInset,
+		Enabled: *a.sidebarOpen && openProgress >= 0.99, TopInset: topInset,
 		CurWidth: sidebarW, MinWidth: kit.SidebarMinWidth, MaxWidth: maxSidebarW, DefaultWidth: kit.SidebarDefaultWidth,
-		Width: widthSig, PrefWidth: &a.Prefs.SidebarWidth, Active: activeSig,
+		Width: widthSig, PrefWidth: &a.prefs.SidebarWidth, Active: activeSig,
 		DynamicBounds: func() (float32, float32, float32, float32) {
-			_ = a.Signals.Watch(kit.DomainLayout)
+			_ = a.signals.Watch(kit.DomainLayout)
 			w, mw := a.sidebarWidthFor(liveWinW())
 			return w, kit.SidebarMinWidth, mw, kit.SidebarDefaultWidth
 		},
@@ -246,11 +422,11 @@ func (a *view) buildSidebarResizer(winW, sidebarW, maxSidebarW, openProgress, to
 
 // activePageSidebar 返回当前激活独立页对应的自定义左侧栏贡献者（扩展中心或默认对话态返回 nil）。
 func (a *view) activePageSidebar(m locales.Messages) (state.RailPageSidebarContributor, string) {
-	if a.AgentRuntime.SidebarNav.IsExtensions() || a.Overlays.ActivePluginRailPage == "" || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	pageID := a.mainWin.ActivePluginRailPage
+	if a.agentRuntime.SidebarNav.IsExtensions() || pageID == "" || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return nil, ""
 	}
-	pageID := a.Overlays.ActivePluginRailPage
-	if sc := a.RT.Ext.Plugins.RailPageSidebarContributorFor(pageID, m); sc != nil {
+	if sc := a.rt.Ext.Plugins.RailPageSidebarContributorFor(pageID, m); sc != nil {
 		return sc, pageID
 	}
 	return nil, ""
@@ -273,22 +449,22 @@ func (a *view) buildTopToolbarControls() {
 func (a *view) buildTopToolbarControlsForPage(showSidebarToggle bool, pageToolbar func()) {
 	r := theme.Reader()
 	stepNav := func(delta int) {
-		a.LeavePluginRailPage()
-		a.AgentRuntime.LeaveExtensions()
-		sidebarext.SyncRailNavState(&a.AgentRuntime.SidebarNav)
+		a.leavePluginRailPage()
+		a.agentRuntime.LeaveExtensions()
+		sidebarext.SyncRailNavState(&a.agentRuntime.SidebarNav)
 		if a.host.StepHistory != nil {
 			a.host.StepHistory(delta)
 		}
-		a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
+		a.signals.Notify(kit.DomainSidebar, kit.DomainOverlays, kit.DomainLayout)
 	}
 	if showSidebarToggle {
 		a.buildSidebarToggleButton()
 	}
 	canStep := func(delta int) func() bool {
 		return func() bool {
-			_ = a.Signals.Watch(kit.DomainSidebar)
-			_ = a.Signals.Watch(kit.DomainLayout)
-			return !sidebarsess.CanStepHistory(a.App, delta)
+			_ = a.signals.Watch(kit.DomainSidebar)
+			_ = a.signals.Watch(kit.DomainLayout)
+			return !a.canStepHistory(delta)
 		}
 	}
 	action.IconButton(action.IconSpec{
@@ -337,15 +513,15 @@ func (a *view) buildTopToolbarControlsForPage(showSidebarToggle bool, pageToolba
 }
 
 func (a *view) isCmdKOpenLive() bool {
-	_ = a.Signals.Watch(kit.DomainOverlays)
-	return a.Overlays.CmdK.Open
+	_ = a.signals.Watch(kit.DomainOverlays)
+	return a.mainWin.CmdK.Open
 }
 
 func (a *view) buildSidebarToggleButton() {
 	openFn := func() bool {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainLayout)
-		return a.SidebarOpen
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainLayout)
+		return *a.sidebarOpen
 	}
 	labelFn := func() string {
 		if openFn() {

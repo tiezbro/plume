@@ -239,7 +239,7 @@ func TestChatVisualSnapshots(t *testing.T) {
 		// 截图 5：清空覆盖层，展示原地编辑 + 全屏看图器（仅亮色跑一次）
 		if themeMode == "light" {
 			h.app.Composer.QuotePreviewID = ""
-			h.app.Overlays.Approvals = nil
+			h.app.AgentRuntime.Approvals = nil
 			v.Queue = nil
 			h.app.Composer.Quotes = nil
 			h.app.Composer.Attachments = nil

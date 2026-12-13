@@ -38,10 +38,11 @@ func (a *view) configureDocumentMarkdownOptions(opts *markdown.Options, p theme.
 	a.bindRichMarkdownOptions(opts, pal, docDir, "", "", false, 0, KindReply, false)
 	opts.OnLink = func(dest string) {
 		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
-			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !a.Overlays.ShiftHeld &&
-				((a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.IsEnabled("plume.browser")) || a.OpenExternalURL != nil) {
-				if err := a.host.OpenURL(dest, a.ActiveSessionID(), a.Overlays.ShiftHeld); err != nil {
-					a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+			shiftHeld := a.currentWindow().ShiftHeld
+			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
+				((a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.IsEnabled("plume.browser")) || a.hasOpenExternalURL()) {
+				if err := a.host.OpenURL(dest, a.activeSessionID(), shiftHeld); err != nil {
+					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}
 			} else if ctx := activeUICtx(c); ctx != nil {
 				ctx.OpenURL(dest)
@@ -80,7 +81,7 @@ func (a *view) configureDocumentMarkdownOptions(opts *markdown.Options, p theme.
 	if docDir != "" {
 		opts.ImageScope = "doc:" + filepath.Clean(docDir)
 	}
-	validate := localImagePathValidator(a.App, docDir)
+	validate := a.localImageValidator(docDir)
 	opts.LoadImage = a.documentImageLoader(docDir)
 	openDocImg := func(rawURL, title string) {
 		if isHTTPSURL(rawURL) {

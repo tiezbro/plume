@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/chat/composer"
 	chatmd "plume/internal/app/chat/markdown"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
@@ -172,7 +171,7 @@ func (a *view) buildUserBubbleImagesFor(
 					copied[imgIdx].OriginRect = tileEl.Bounds()
 					copied[imgIdx].OriginRadius = pal.Peek().RBtn
 				}
-				a.OpenImageLightboxFor(paneID(cp), copied, imgIdx)
+				a.openImageLightboxFor(paneID(cp), copied, imgIdx)
 			}
 			hovered := ui.NewSignal(false)
 			tile := ui.ButtonBase().Key(paneScopedKey(cp, fmt.Sprintf("uimg-%d-%d", m.Id, idx))).Ref(&tileEl).Style(
@@ -196,7 +195,7 @@ func (a *view) buildUserBubbleImagesFor(
 			).Label(func() string { return readMsgs().ChatViewImageLabel(lbImages[imgIdx].Title) }).Tooltip(lbImages[imgIdx].Title).
 				OnHover(hovered.Set).OnClick(previewImg).
 				ContextMenu(func(menu *ui.Menu) {
-					composer.BuildSentAttachmentContextMenu(a.App, a.host.Composer, sentImg, previewImg, menu)
+					a.buildSentAttachmentContextMenu(sentImg, previewImg, menu)
 				})
 			tile.Children(func() {
 				bmpMemo := ui.NewMemo(func() *ui.Bitmap {
@@ -206,7 +205,7 @@ func (a *view) buildUserBubbleImagesFor(
 					if bmp, _ := a.host.MediaThumbBitmapState(img.Path, state.MediaThumbCardMax); bmp != nil {
 						return bmp
 					}
-					_ = a.Composer.MediaBitmaps.EnsureVersion().Get()
+					_ = a.composer.MediaBitmaps.EnsureVersion().Get()
 					bmp, _ := a.host.MediaThumbBitmapState(img.Path, state.MediaThumbCardMax)
 					return bmp
 				})
@@ -242,7 +241,7 @@ func (a *view) buildUserBubbleBodyFor(
 		return
 	}
 	c, curP := ui.Current(), pal.Peek()
-	bodySize := a.Prefs.FontSizeValue()
+	bodySize := a.prefs.FontSizeValue()
 	lineH := bodySize * (24.0 / 14.0)
 	foldH := float32(bubbleFoldTo) * lineH
 	calcMaxW := func() float32 {
@@ -295,15 +294,15 @@ func (a *view) buildUserBubbleBodyFor(
 					var previewFn func()
 					if file.IsImage && file.ImageIndex >= 0 && file.ImageIndex < len(lbImages) {
 						targetIdx := file.ImageIndex
-						previewFn = func() { a.OpenImageLightboxFor(paneID(cp), lbImages, targetIdx) }
+						previewFn = func() { a.openImageLightboxFor(paneID(cp), lbImages, targetIdx) }
 					}
 					chipSegs = append(chipSegs, display.InlineChipSegment{
 						Chip: &display.InlineChipItem{
 							Key: paneScopedKey(cp, fmt.Sprintf("ubchip-%d-%d", m.Id, segIdx)), Label: file.Label,
 							Tooltip: tip, Icon: ic, IconColor: icCol, Muted: file.Bodiless,
-							OnClick: func() { composer.OpenSentAttachmentTargetFor(a.App, a.host.Composer, sid, file, previewFn) },
+							OnClick: func() { a.openSentAttachmentTargetFor(sid, file, previewFn) },
 							ContextMenu: func(menu *ui.Menu) {
-								composer.BuildSentAttachmentContextMenu(a.App, a.host.Composer, file, previewFn, menu)
+								a.buildSentAttachmentContextMenu(file, previewFn, menu)
 							},
 						},
 					})
@@ -317,7 +316,7 @@ func (a *view) buildUserBubbleBodyFor(
 					ui.OnCleanup(func() { delete(chipCopyMap, paraEl) })
 				}
 			} else {
-				bubbleMD := chatmd.OptionsForPane(a.App, a.host.Markdown, cp, curP, cwd, m.Id, chatmd.KindBubble)
+				bubbleMD := a.markdownOptionsForPane(cp, curP, cwd, m.Id, chatmd.KindBubble)
 				markdown.View(spoken, bubbleMD).Key(paneScopedKey(cp, fmt.Sprintf("ubmd-%d", m.Id)))
 			}
 			ui.Show(foldedFn, func() {
@@ -355,7 +354,7 @@ func (a *view) buildUserBubbleBodyFor(
 				if m.BubbleExpanded {
 					shrinking = bodyBox.Bounds().H
 				}
-				a.HoldTranscriptFor(cp, view, c.Now(), shrinking)
+				a.holdTranscriptFor(cp, view, c.Now(), shrinking)
 				m.BubbleExpanded = !m.BubbleExpanded
 				expandedSig.Set(m.BubbleExpanded)
 			})
@@ -380,17 +379,17 @@ func (a *view) buildInlineMessageEditorFor(view *state.SessionView, cp *pane.Cha
 
 	submitEdit := func() {
 		m.InlineEditDraft = draftSig.Peek()
-		a.SetConfirmTarget(paneID(cp), sid)
+		a.windowForPane(cp).SetConfirmTarget(paneID(cp), sid)
 		if a.host.SubmitInlineEdit != nil {
 			a.host.SubmitInlineEdit(cp, m)
 		}
-		a.Signals.Notify(kit.DomainChat)
+		a.signals.Notify(kit.DomainChat)
 	}
 	cancelEdit := func() {
 		if a.host.CancelInlineEdit != nil {
 			a.host.CancelInlineEdit(m)
 		}
-		a.Signals.Notify(kit.DomainChat)
+		a.signals.Notify(kit.DomainChat)
 	}
 
 	box := ui.Column().Key(paneScopedKey(cp, fmt.Sprintf("msgedit-%d", m.Id))).Style(
@@ -408,7 +407,7 @@ func (a *view) buildInlineMessageEditorFor(view *state.SessionView, cp *pane.Cha
 	box.Children(func() {
 		in := ui.TextAreaBase(draftSig).Lines(1, 12)
 		in.Key(paneScopedKey(cp, fmt.Sprintf("msgedit-in-%d", m.Id))).Label(func() string { return readMsgs().ChatEditMessageLabel() }).Style(
-			s.FontSize(a.Prefs.FontSizeValue()), s.LineHeight(1.6), s.TextColor(palInk(pal)), s.CaretColor(palInk(pal)),
+			s.FontSize(a.prefs.FontSizeValue()), s.LineHeight(1.6), s.TextColor(palInk(pal)), s.CaretColor(palInk(pal)),
 		).AutoFocus().ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
 		m.InlineEditHandle = in.Element
 		if m.InlineEditFocus {

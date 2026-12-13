@@ -17,7 +17,7 @@ import (
 )
 
 func (a *view) buildSkinStudioGrid(msgsFn func() locales.Messages, cols int, selMemo *ui.Memo[quickSelectionSnap]) {
-	skins := a.SkinStudio.View.Skins
+	skins := a.skinStudio.View.Skins
 	totalItems := len(skins) + 1 // 最后一项为「保存当前皮肤」虚线卡
 	ui.Column().Key("skin-studio-grid").Style(s.Width(s.Fill), s.Gap(skinStudioGridGap)).Children(func() {
 		for start := 0; start < totalItems; start += cols {
@@ -165,8 +165,8 @@ func (a *view) buildSkinStudioCard(msgsFn func() locales.Messages, skin skinstud
 					Tone:       action.IconToneSubtle,
 					ShrinkZero: true,
 					OnClick: func() {
-						a.SkinStudio.RemoveConfirm = &target
-						a.Signals.Notify(kit.DomainOverlays)
+						a.skinStudio.RemoveConfirm = &target
+						a.signals.Notify(kit.DomainOverlays)
 					},
 				})
 			}
@@ -217,16 +217,16 @@ func (a *view) buildSkinStudioAddCard(msgsFn func() locales.Messages, selMemo *u
 			return
 		}
 		m := msgsFn()
-		a.SkinStudio.ActionErr = nil
+		a.skinStudio.ActionErr = nil
 		baseName := SkinStudioDisplayName(m, active)
 		if strings.TrimSpace(baseName) == "" {
-			a.SkinStudio.SaveName = m.SkinStudioCurrentCopyName()
+			a.skinStudio.SaveName = m.SkinStudioCurrentCopyName()
 		} else {
-			a.SkinStudio.SaveName = m.SkinStudioCopyName(baseName)
+			a.skinStudio.SaveName = m.SkinStudioCopyName(baseName)
 		}
-		a.SkinStudio.SaveDialogOpen = true
-		a.SkinStudio.SaveFocusPending = true
-		a.Signals.Notify(kit.DomainOverlays)
+		a.skinStudio.SaveDialogOpen = true
+		a.skinStudio.SaveFocusPending = true
+		a.signals.Notify(kit.DomainOverlays)
 	})
 }
 

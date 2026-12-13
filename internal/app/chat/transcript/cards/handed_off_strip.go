@@ -265,7 +265,7 @@ func collectHandedOffItems(a *state.App, oid string, paletteReduced bool) []Hand
 	for _, ch := range children {
 		waiting := false
 		waitingTitle := ""
-		for _, pa := range a.Overlays.Approvals {
+		for _, pa := range a.AgentRuntime.Approvals {
 			if pa != nil && pa.Req.SessionID == ch.ID {
 				waiting = true
 				waitingTitle = strings.TrimSpace(pa.Req.Title)

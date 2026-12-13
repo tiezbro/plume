@@ -2,9 +2,7 @@
 package transcript
 
 import (
-	"fmt"
 	"math"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -68,21 +66,6 @@ func (h *Host) orEmpty() *Host {
 	return h
 }
 
-type view struct {
-	*state.App
-	host *Host
-}
-
-func newView(a *state.App, h *Host) *view { return &view{App: a, host: h.orEmpty()} }
-func (a *view) watchDomains(domains ...kit.UIDomain) {
-	if a == nil || a.App == nil {
-		return
-	}
-	for _, d := range domains {
-		_ = a.Signals.Watch(d)
-	}
-}
-
 // BuildChatPane 为当前激活窗格渲染主对话区（等价于 BuildChatPaneFor(a, h, a.ActivePane())）。
 func BuildChatPane(a *state.App, h *Host) {
 	newView(a, h).buildChatPaneFor(a.ActivePane())
@@ -93,9 +76,9 @@ func BuildChatPaneFor(a *state.App, h *Host, cp *pane.ChatPane) {
 	newView(a, h).buildChatPaneFor(cp)
 }
 
-// BuildThinkingBlock 为当前渲染窗格（优先 a.Overlays.RenderPane，回落 ActivePane）绘制思考过程块。
+// BuildThinkingBlock 为当前渲染窗格（优先当前窗口 RenderPane，回落 ActivePane）绘制思考过程块。
 func BuildThinkingBlock(a *state.App, h *Host, sv *state.SessionView, m *state.ChatMessage, live bool) {
-	cp := a.Overlays.RenderPane
+	cp := a.CurrentWindow().RenderPane
 	if cp == nil {
 		cp = a.ActivePane()
 	}
@@ -166,12 +149,6 @@ func paneSessionID(cp *pane.ChatPane, sv *state.SessionView) string {
 	}
 	return ""
 }
-func (a *view) paneCWD(cp *pane.ChatPane, sv *state.SessionView) string {
-	if sid := paneSessionID(cp, sv); sid != "" {
-		return a.SessionCWD(sid)
-	}
-	return a.CurrentSessionCWD()
-}
 func palInk(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(p theme.Palette) s.Color { return p.Ink })
 }
@@ -200,38 +177,6 @@ func absFillStyles(extra ...s.Attr) []s.Attr {
 	attrs := make([]s.Attr, 0, 5+len(extra))
 	attrs = append(attrs, s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0))
 	return append(attrs, extra...)
-}
-func (a *view) reducedReader(r ui.Reader[theme.Palette]) func() bool {
-	pr := theme.ReducedOf(r)
-	return func() bool { return (a != nil && a.App != nil && a.ReduceMotion()) || pr() }
-}
-func (a *view) addQuoteForPane(cp *pane.ChatPane, rawText, from string) {
-	if cp == nil {
-		cp = a.ActivePane()
-	}
-	if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
-		if a.host.AddQuote != nil {
-			a.host.AddQuote(rawText, from)
-			return
-		}
-		if cp == nil {
-			return
-		}
-	}
-	text := strings.TrimSpace(rawText)
-	if text == "" {
-		return
-	}
-	comp := cp.EnsureComposer()
-	comp.NextQuoteID++
-	comp.Quotes = append(comp.Quotes, state.DraftQuote{Id: fmt.Sprintf("%s-q-%d", cp.ID, comp.NextQuoteID), Text: text, From: from, PendingInsert: true})
-	if comp.InputHandle.Valid() {
-		comp.InputHandle.Focus()
-	}
-	a.Signals.Notify(kit.DomainComposer)
-	if cp.IsPopout() && cp.SessionID != "" && a.host.SyncSessionWindowDraft != nil {
-		a.host.SyncSessionWindowDraft(cp.SessionID)
-	}
 }
 
 // syncPaneMarkdownOptions 将新分配的 Markdown 选项公开字段同步到窗格级槽位，

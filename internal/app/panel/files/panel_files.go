@@ -17,20 +17,20 @@ import (
 )
 
 func (a *view) openFilesPanel() {
-	cwd := a.CurrentSessionCWD()
+	cwd := a.currentSessionCWD()
 	var extra []string
-	if proj := a.CurrentProject(); proj != nil {
+	if proj := a.currentProject(); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 	a.openFilesPanelFor(cwd, extra)
 }
 
 func (a *view) openFilesPanelFor(cwd string, extra []string) {
-	a.ClosePanelAddMenu()
-	a.Panels.PanelOpen = true
-	if existing := a.FindPanelTabByKind(state.PanelFiles); existing != nil {
-		a.DropActiveStartTab()
-		a.Panels.ActivePanelTabID = existing.Id
+	a.closePanelAddMenu()
+	a.panels.PanelOpen = true
+	if existing := a.findPanelTabByKind(state.PanelFiles); existing != nil {
+		a.dropActiveStartTab()
+		a.panels.ActivePanelTabID = existing.Id
 		if existing.Files == nil {
 			existing.Files = &state.FilesPanelState{}
 		}
@@ -38,22 +38,22 @@ func (a *view) openFilesPanelFor(cwd string, extra []string) {
 		if a.host.WindowSyncer != nil {
 			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	a.Panels.NextPanelTabID++
+	a.panels.NextPanelTabID++
 	st := &state.FilesPanelState{}
 	tab := &state.PanelTab{
-		Id:    a.Panels.NextPanelTabID,
+		Id:    a.panels.NextPanelTabID,
 		Kind:  state.PanelFiles,
 		Files: st,
 	}
-	a.InsertPanelTab(tab)
+	a.insertPanelTab(tab)
 	a.rebindFilesPanel(st, cwd, extra, true)
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) rebindFilesPanel(st *state.FilesPanelState, cwd string, extra []string, force bool) {
@@ -110,16 +110,16 @@ func (a *view) rebindFilesPanel(st *state.FilesPanelState, cwd string, extra []s
 	if strings.TrimSpace(st.Query) != "" {
 		a.runFilesSearch(st)
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) startFilesWatchers(st *state.FilesPanelState) {
 	st.StopWatchers()
 	roots := st.AllRoots()
-	if len(roots) == 0 || a.RT == nil {
+	if len(roots) == 0 || a.rt == nil {
 		return
 	}
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -147,8 +147,8 @@ func (a *view) startFilesWatchers(st *state.FilesPanelState) {
 							return
 						}
 						a.refreshFilesPanel(st)
-						if a.Workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
-							a.host.RefreshGitStatusFor(a.Workspace.GitStatusPath, true)
+						if a.workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
+							a.host.RefreshGitStatusFor(a.workspace.GitStatusPath, true)
 						}
 					})
 				})
@@ -214,14 +214,14 @@ func (a *view) refreshFilesPanel(st *state.FilesPanelState) {
 	if strings.TrimSpace(st.Query) != "" {
 		a.runFilesSearch(st)
 	}
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 }
 
 func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNode, openPaths map[string]bool) {
-	if st == nil || node == nil || !node.IsDir || a.RT == nil {
+	if st == nil || node == nil || !node.IsDir || a.rt == nil {
 		return
 	}
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		return
 	}
@@ -267,7 +267,7 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 			node.Loaded = true
 			if err != nil {
 				node.LoadErr = err.Error()
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				return
 			}
 			// 按路径复用已有节点指针并保留目录折叠/已加载态，防止后台刷新重建正在重命名或拖拽的列表行。
@@ -293,7 +293,7 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 					}
 				}
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
@@ -335,17 +335,17 @@ func (a *view) allowedFilesRoots(st *state.FilesPanelState) []string {
 
 // lineageScratchDirs 计算当前会话及其同脉会话（父子/分叉/派生连通分量）对应的 scratch 目录列表。
 func (a *view) lineageScratchDirs() []string {
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.ScratchMgr == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.ScratchMgr == nil {
 		return nil
 	}
-	mgr := a.RT.Data.ScratchMgr
-	sid := strings.TrimSpace(a.CurrentID)
+	mgr := a.rt.Data.ScratchMgr
+	sid := strings.TrimSpace(a.currentID())
 	if sid == "" {
 		return nil
 	}
-	live := a.Sessions
-	if a.RT.Data.Store != nil {
-		if listed, err := a.RT.Data.Store.List(context.Background()); err == nil && len(listed) > 0 {
+	live := a.sessions()
+	if a.rt.Data.Store != nil {
+		if listed, err := a.rt.Data.Store.List(context.Background()); err == nil && len(listed) > 0 {
 			live = listed
 		}
 	}

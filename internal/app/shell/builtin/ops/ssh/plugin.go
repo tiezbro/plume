@@ -310,7 +310,7 @@ func (p *Plugin) NotificationItems(m locales.Messages) []stateplugins.Notificati
 	if len(pending) == 0 {
 		return nil
 	}
-	onSSHPage := p.app != nil && p.app.Overlays.ActivePluginRailPage == domain.RailPageID
+	onSSHPage := p.app != nil && p.app.MainWindow().ActivePluginRailPage == domain.RailPageID
 	items := make([]stateplugins.NotificationItem, 0, len(pending))
 	for _, req := range pending {
 		r := req
@@ -325,7 +325,7 @@ func (p *Plugin) NotificationItems(m locales.Messages) []stateplugins.Notificati
 			OnClick: func() {
 				if p.app != nil {
 					p.app.OpenPluginRailPage(domain.RailPageID)
-					p.app.Overlays.Popovers.NotifyOpen = false
+					p.app.MainWindow().NotifyOpen = false
 					p.app.Signals.Notify(kit.DomainOverlays, kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings)
 				}
 				p.setRightOpen(true)

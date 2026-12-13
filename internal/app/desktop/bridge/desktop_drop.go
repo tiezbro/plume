@@ -16,41 +16,40 @@ func rectContainsPoint(r ui.Rect, x, y float32) bool {
 
 // resolveFileDropPane 按拖放落点命中检测可见子窗格与主舞台聊天窗格的 PaneRect，未命中时回落当前激活窗格。
 func (a *view) resolveFileDropPane(x, y float32) *state.ChatPane {
-	if child := a.ChildPaneAtPoint(x, y); child != nil {
+	if child := a.childPaneAtPoint(x, y); child != nil {
 		return child
 	}
-	if target := a.PaneAtPoint(x, y); target != nil {
+	if target := a.paneAtPoint(x, y); target != nil {
 		return target
 	}
-	return a.ActivePane()
+	return a.activePane()
 }
 
 // activePanelAtPoint 返回命中坐标 (x, y) 的右侧面板当前激活标签及其外框矩形。
 // 优先读取 PanelHandle.Bounds() 实时布局矩形，仅在无头单测未挂载 PanelHandle 时回退历史 PanelRect。
 func (a *view) activePanelAtPoint(x, y float32) (*state.PanelTab, ui.Rect) {
-	if !a.Panels.PanelOpen {
+	if !a.panels.PanelOpen {
 		return nil, ui.Rect{}
 	}
 	var rect ui.Rect
-	if a.Panels.PanelHandle.Valid() {
-		rect = a.Panels.PanelHandle.Bounds()
+	if a.panels.PanelHandle.Valid() {
+		rect = a.panels.PanelHandle.Bounds()
 	} else {
-		rect = a.Panels.PanelRect
+		rect = a.panels.PanelRect
 	}
 	if rectContainsPoint(rect, x, y) {
-		return a.ActivePanelTab(), rect
+		return a.activePanelTab(), rect
 	}
 	return nil, ui.Rect{}
 }
 
 func (a *view) dispatchAttachToPane(target *state.ChatPane, paths []string) {
 	if target != nil && !target.IsChild() && !target.IsPopout() {
-		a.Overlays.Confirms.TargetPaneID = target.ID
-		a.Overlays.Confirms.TargetSessionID = target.SessionID
+		a.mainWindow().SetConfirmTarget(target.ID, target.SessionID)
 		if a.host.FocusPane != nil {
 			a.host.FocusPane(target)
 		}
-		a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 	}
 	if a.host.AttachFilePaths != nil {
 		a.host.AttachFilePaths(target, paths)
@@ -66,7 +65,7 @@ func (a *view) dispatchFileDrop(paths []string, x, y float32) {
 	if a.hasModalBackdropOpen() {
 		return
 	}
-	if child := a.ChildPaneAtPoint(x, y); child != nil {
+	if child := a.childPaneAtPoint(x, y); child != nil {
 		a.dispatchAttachToPane(child, paths)
 		return
 	}
@@ -91,7 +90,7 @@ func (a *view) dispatchFileDrop(paths []string, x, y float32) {
 			}
 		case state.PanelTabKind("side-chat"), state.PanelTabKind("subagents"):
 			// 落点位于子会话面板头部/边沿时路由给该面板内可写子窗格；只读子智能体或空态直接拦截，避免误挂主聊天。
-			if child := a.ChildPaneWithinRect(panelRect); child != nil {
+			if child := a.childPaneWithinRect(panelRect); child != nil {
 				a.dispatchAttachToPane(child, paths)
 			}
 			return
@@ -105,8 +104,8 @@ func (a *view) handleFilesPanelExternalDrop(st *state.FilesPanelState, paths []s
 	if st == nil || st.RootPath == "" || len(paths) == 0 {
 		return false
 	}
-	if a.Panels.FilesDropHandler != nil {
-		return a.Panels.FilesDropHandler(st, paths)
+	if a.panels.FilesDropHandler != nil {
+		return a.panels.FilesDropHandler(st, paths)
 	}
 	return a.host.HandleFilesDropCopy != nil && a.host.HandleFilesDropCopy(st, paths)
 }

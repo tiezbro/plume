@@ -75,7 +75,7 @@ func TestStartedPluginEngineSessionLocksToSameEngineOnly(t *testing.T) {
 	}
 
 	// 3. ConfirmModelSwitchAndResend 也必须拦截跨引擎切换。
-	a.Overlays.Confirms.ModelSwitch = &state.ModelSwitchConfirmState{
+	a.MainWindow().Confirms.ModelSwitch = &state.ModelSwitchConfirmState{
 		SessionID: "s-agy",
 		ModelID:   a.Models[4].Id,
 		ModelIdx:  4,
@@ -86,7 +86,7 @@ func TestStartedPluginEngineSessionLocksToSameEngineOnly(t *testing.T) {
 	}
 
 	// 4. 菜单过滤仅保留 Antigravity 模型、收藏和对应提示文案。
-	v := &view{App: a}
+	v := newView(a, nil)
 	cache := v.ensureModelMenuCache()
 	lock := v.sessionEngineLockFor("s-agy")
 	starred := []string{a.Models[0].Id, a.Models[2].Id, a.Models[4].Id}
@@ -139,7 +139,7 @@ func TestStartedNativeSessionAllowsNativeSwitchButBlocksExternalEngines(t *testi
 	}
 
 	// 菜单过滤应仅留 2 个原生模型并隐藏 4 个外部引擎模型，同时生成底部提示文案。
-	v := &view{App: a}
+	v := newView(a, nil)
 	cache := v.ensureModelMenuCache()
 	lock := v.sessionEngineLockFor("s-native")
 	scope := v.scopeModelMenuForLock(cache, lock, nil)
@@ -189,7 +189,7 @@ func TestExternalEngineWithoutSessionLockRemainsUnlocked(t *testing.T) {
 	a.Composer.Panes.Primary.SessionID = "s-free"
 	a.ModelIdx = statelessIdx
 
-	v := &view{App: a}
+	v := newView(a, nil)
 	if lock := v.sessionEngineLockFor("s-free"); lock.Locked {
 		t.Fatalf("未声明 SessionLock 的外部引擎不应锁定会话，got=%+v", lock)
 	}
@@ -242,7 +242,7 @@ func TestStartedSessionAutoUnlocksAfterPluginUninstall(t *testing.T) {
 	a.Composer.Panes.Primary.SessionID = "s-codex-live"
 	a.ModelIdx = 4
 
-	v := &view{App: a}
+	v := newView(a, nil)
 	if lock := v.sessionEngineLockFor("s-codex-live"); !lock.Locked || !lock.IsPlugin || lock.AgentID != "codex" || lock.PluginID != "com.plumeai.codex" {
 		t.Fatalf("卸载前应锁定在 Codex 引擎，got=%+v", lock)
 	}

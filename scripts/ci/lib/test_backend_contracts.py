@@ -149,16 +149,6 @@ func ExportTrace(dst string, data []byte) error { return os.WriteFile(dst, data,
 """,
         ),
         (
-            "internal/app/shell/builtin/ops/usage/plugin.go",
-            """// Package usage 提供 CSV 显式导出能力。
-package usage
-
-import "os"
-
-func ExportCSV(dst string, data []byte) error { return os.WriteFile(dst, data, 0o600) }
-""",
-        ),
-        (
             "internal/app/shell/builtin/ops/image/actions.go",
             """// Package image 提供图片显式另存导出能力。
 package image

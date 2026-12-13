@@ -34,7 +34,7 @@ func (a *view) computeShortcutListSnap(m locales.Messages) *shortcutListSnap {
 		byID[it.ID] = it
 	}
 	_, listPinned := a.resolveDualNavPinned(catalog)
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	visibleList, overflowList := partitionShortcutListItems(listPinned, state.SidebarShortcutMaxVisible, false)
 	pinnedIDs := make([]string, 0, len(visibleList))
 	pinnedIndex := make(map[string]int, len(visibleList))
@@ -62,15 +62,15 @@ func (a *view) computeShortcutListSnap(m locales.Messages) *shortcutListSnap {
 func (a *view) buildSidebarChatTopSubZone(keyPrefix string) {
 	c := ui.Current()
 	r := theme.Reader()
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	if st.LeavingCollapses == nil {
 		st.LeavingCollapses = make(map[string]bool)
 	}
 
 	snapMemo := ui.NewMemo(func() *shortcutListSnap {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		return a.computeShortcutListSnap(locales.In(c.Locale()))
 	})
 
@@ -78,7 +78,7 @@ func (a *view) buildSidebarChatTopSubZone(keyPrefix string) {
 	orderTrackFn := func() []string {
 		sn := snapMemo.Get()
 		if prevPinned != nil {
-			curReduced := a.ReduceMotion() || r.Peek().Reduced
+			curReduced := a.reduceMotion() || r.Peek().Reduced
 			for id := range prevPinned {
 				if _, stillPinned := sn.pinnedIndex[id]; !stillPinned && !curReduced {
 					st.LeavingCollapses[id] = true
@@ -143,9 +143,9 @@ func isShortcutDraggable(sn *shortcutListSnap, id string) bool {
 func (a *view) buildAnimatedShortcutRowSlot(
 	r ui.Reader[theme.Palette], keyPrefix string, item sidebarShortcutItem, snapMemo *ui.Memo[*shortcutListSnap],
 ) {
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	isPinnedFn := func() bool { return isShortcutPinned(snapMemo.Get(), item.ID) }
-	reducedFn := func() bool { return a.ReduceMotion() || r.Get().Reduced }
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 	rowP := anim.AnimateToOrJump(func() float32 {
 		if isPinnedFn() {
 			return 1
@@ -174,7 +174,7 @@ func (a *view) buildSidebarShortcutRow(
 ) {
 	controlCursor := theme.ControlCursor()
 
-	st := &a.SessionList.Shortcuts
+	st := &a.sessionList.Shortcuts
 	itemID, rowKey := initItem.ID, keyPrefix+"shortcut-"+initItem.ID
 	liveItem := func() sidebarShortcutItem {
 		if it, ok := snapMemo.Get().byID[itemID]; ok {
@@ -182,7 +182,7 @@ func (a *view) buildSidebarShortcutRow(
 		}
 		return initItem
 	}
-	reducedFn := func() bool { return a.ReduceMotion() || r.Get().Reduced }
+	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 	itemIndex := func() int {
 		if idx, ok := snapMemo.Get().pinnedIndex[itemID]; ok {
 			return idx
@@ -191,7 +191,7 @@ func (a *view) buildSidebarShortcutRow(
 	}
 	canDrag := func() bool { return isShortcutDraggable(snapMemo.Get(), itemID) }
 	isDragging := func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return st.Drag.Started
 	}
 	showDrop := func(before bool) bool {
@@ -205,9 +205,9 @@ func (a *view) buildSidebarShortcutRow(
 
 	hoveredSig, pressedSig, chargeSig := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal[float32](0)
 	activeFn := func() bool {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSettings)
 		return a.isShortcutActive(itemID)
 	}
 
@@ -273,8 +273,8 @@ func (a *view) buildSidebarShortcutRow(
 			OnRightClick: func(pt ui.Point) { a.openShortcutContextMenuAt(pt, itemID, ui.Untrack(liveItem).Title) },
 			OnLongPress:  func() { a.openUnifiedNavCustomizer(false) },
 			OnReorder: func(ids []string, from, to int) {
-				if a.Prefs.MoveSidebarShortcut(ids, from, to) {
-					a.SavePreferences()
+				if a.prefs.MoveSidebarShortcut(ids, from, to) {
+					a.savePreferences()
 				}
 			},
 		})
@@ -348,20 +348,20 @@ func partitionShortcutListItems(items []sidebarShortcutItem, maxVisible int, edi
 }
 
 func (a *view) closeAnchoredSidebarMenus() {
-	if (a.Workspace.ProjectMenu != nil && !a.Workspace.ProjectMenu.FromPoint) ||
-		(a.SessionList.Menu != nil && !a.SessionList.Menu.FromPoint && !a.SessionList.Menu.BelowAnchor) {
+	if (a.workspace.ProjectMenu != nil && !a.workspace.ProjectMenu.FromPoint) ||
+		(a.sessionList.Menu != nil && !a.sessionList.Menu.FromPoint && !a.sessionList.Menu.BelowAnchor) {
 		ui.Current().Post(func() {
 			changed := false
-			if a.Workspace.ProjectMenu != nil && !a.Workspace.ProjectMenu.FromPoint {
-				a.Workspace.ProjectMenu = nil
+			if a.workspace.ProjectMenu != nil && !a.workspace.ProjectMenu.FromPoint {
+				a.workspace.ProjectMenu = nil
 				changed = true
 			}
-			if a.SessionList.Menu != nil && !a.SessionList.Menu.FromPoint && !a.SessionList.Menu.BelowAnchor {
-				a.CloseSessionMenu()
+			if a.sessionList.Menu != nil && !a.sessionList.Menu.FromPoint && !a.sessionList.Menu.BelowAnchor {
+				a.closeSessionMenu()
 				changed = true
 			}
 			if changed {
-				a.Signals.Notify(kit.DomainOverlays)
+				a.signals.Notify(kit.DomainOverlays)
 			}
 		})
 	}

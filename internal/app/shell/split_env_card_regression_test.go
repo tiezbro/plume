@@ -55,21 +55,22 @@ func TestSplitPaneEnvCardDoesNotFlashCloseOrResetScroll(t *testing.T) {
 	h.tester.Resize(1280, 320)
 
 	// 窄分屏下打开环境卡悬浮态，连续渲染多帧后必须保持展开，不被非焦点分屏同帧 ResetForSession 闪灭。
-	h.app.Overlays.EnvCard.OverlayOpen = true
+	mainWin := h.app.MainWindow()
+	mainWin.EnvCard.OverlayOpen = true
 	h.app.Signals.Notify()
 	h.settle()
-	h.app.Overlays.EnvCard.EnsureBodyScroll().ScrollTo(0, 42)
+	mainWin.EnvCard.EnsureBodyScroll().ScrollTo(0, 42)
 	h.tester.Frame()
 	for range 4 {
 		h.tester.Frame()
 	}
-	if !h.app.Overlays.EnvCard.OverlayOpen {
+	if !mainWin.EnvCard.OverlayOpen {
 		t.Fatalf("split-pane EnvCard OverlayOpen was wiped by sibling pane ResetForSession")
 	}
-	if h.app.Overlays.EnvCard.ActiveSessionID != activeSID {
-		t.Fatalf("expected EnvCard owned by active pane %q, got %q", activeSID, h.app.Overlays.EnvCard.ActiveSessionID)
+	if mainWin.EnvCard.ActiveSessionID != activeSID {
+		t.Fatalf("expected EnvCard owned by active pane %q, got %q", activeSID, mainWin.EnvCard.ActiveSessionID)
 	}
-	if h.app.Overlays.EnvCard.EnsureBodyScroll().Y() != 42 {
-		t.Fatalf("expected EnvCard BodyScroll.Y preserved (42), got %v (maxY=%v)", h.app.Overlays.EnvCard.EnsureBodyScroll().Y(), h.app.Overlays.EnvCard.EnsureBodyScroll().MaxY())
+	if mainWin.EnvCard.EnsureBodyScroll().Y() != 42 {
+		t.Fatalf("expected EnvCard BodyScroll.Y preserved (42), got %v (maxY=%v)", mainWin.EnvCard.EnsureBodyScroll().Y(), mainWin.EnvCard.EnsureBodyScroll().MaxY())
 	}
 }

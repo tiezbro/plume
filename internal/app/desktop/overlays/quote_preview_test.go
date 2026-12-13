@@ -23,10 +23,11 @@ func TestQuotePreviewPopoverAnchorsToInlineChipRectAndRemoves(t *testing.T) {
 	a.Composer.QuoteChips.AnchorRect = anchor
 
 	p := theme.Compute(true, theme.AccentBlue, 0.5)
-	v := &view{App: a}
+	v := newView(a, nil)
+	ps := a.MainWindow().EnsurePane(a.ActivePane())
 	tt := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell)).Children(func() {
-			v.buildQuotePreviewPopover()
+			v.buildQuotePreviewPopoverFor(a.MainWindow(), ps)
 		})
 	}, 640, 360)
 	tt.SetLocale("zh-Hans")
@@ -62,10 +63,11 @@ func TestQuotePreviewPopoverAnchorsToInlineChipRectAndRemoves(t *testing.T) {
 	aSingle.Composer.Quotes = []state.DraftQuote{{Id: "q-s", Text: "工具执行与沙箱隔离、上下文压缩的", From: "assistant"}}
 	aSingle.Composer.QuotePreviewID = "q-s"
 	aSingle.Composer.QuoteChips.AnchorRect = anchor
-	vSingle := &view{App: aSingle}
+	vSingle := newView(aSingle, nil)
+	psSingle := aSingle.MainWindow().EnsurePane(aSingle.ActivePane())
 	ttSingle := ui.NewTester(func() {
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell)).Children(func() {
-			vSingle.buildQuotePreviewPopover()
+			vSingle.buildQuotePreviewPopoverFor(aSingle.MainWindow(), psSingle)
 		})
 	}, 640, 260)
 	ttSingle.SetLocale("zh-Hans")

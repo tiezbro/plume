@@ -89,7 +89,7 @@ func TestPopoverComposerAnchoringAndNoOverlap(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if h.app.Overlays.Popovers.PermOpen {
+	if h.app.ActivePaneScope().PermOpen {
 		t.Fatal("再次点击权限触发按钮应关闭权限菜单")
 	}
 
@@ -577,14 +577,14 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if !h.app.Overlays.Popovers.PermOpen {
+	if !h.app.ActivePaneScope().PermOpen {
 		t.Fatal("点击权限按钮应打开权限菜单")
 	}
 	if err := h.tester.Click("权限模式：帮我批准"); err != nil {
 		t.Fatal(err)
 	}
 	h.settle()
-	if h.app.Overlays.Popovers.PermOpen {
+	if h.app.ActivePaneScope().PermOpen {
 		t.Fatal("再次点击权限按钮应关闭权限菜单")
 	}
 	if h.tester.Focused("消息") {
@@ -598,7 +598,7 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 	h.settle()
 	h.tester.ClickAt(ui.Point{X: 450, Y: 120})
 	h.settle()
-	if h.app.Overlays.Popovers.PermOpen {
+	if h.app.ActivePaneScope().PermOpen {
 		t.Fatal("点击外部空白应关闭权限菜单")
 	}
 	if h.tester.Focused("消息") {
@@ -613,7 +613,7 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 		t.Fatalf("点击权限项「请求批准」失败：%v", err)
 	}
 	h.settle()
-	if h.app.Overlays.Popovers.PermOpen {
+	if h.app.ActivePaneScope().PermOpen {
 		t.Fatal("选中权限项后应关闭权限菜单")
 	}
 	if h.tester.Focused("消息") {
@@ -629,8 +629,8 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if h.app.Overlays.Popovers.PermOpen || !h.app.Overlays.Popovers.ThinkingOpen {
-		t.Fatalf("转点推理强度应关闭权限菜单并打开推理强度菜单：perm=%v think=%v", h.app.Overlays.Popovers.PermOpen, h.app.Overlays.Popovers.ThinkingOpen)
+	if h.app.ActivePaneScope().PermOpen || !h.app.ActivePaneScope().ThinkingOpen {
+		t.Fatalf("转点推理强度应关闭权限菜单并打开推理强度菜单：perm=%v think=%v", h.app.ActivePaneScope().PermOpen, h.app.ActivePaneScope().ThinkingOpen)
 	}
 	if h.tester.Focused("消息") {
 		t.Fatal("从权限菜单转点推理强度按钮后不应聚焦消息输入框")
@@ -639,7 +639,7 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if h.app.Overlays.Popovers.ThinkingOpen {
+	if h.app.ActivePaneScope().ThinkingOpen {
 		t.Fatal("再次点击推理强度按钮应关闭菜单")
 	}
 	if h.tester.Focused("消息") {
@@ -658,11 +658,11 @@ func TestPopoverCloseDoesNotFocusComposer(t *testing.T) {
 		h.settle()
 	}
 	clickModelTrigger()
-	if !h.app.Overlays.ModelMenu.Open {
+	if !h.app.ActivePaneScope().ModelMenu.Open {
 		t.Fatal("点击模型按钮应打开模型菜单")
 	}
 	clickModelTrigger()
-	if h.app.Overlays.ModelMenu.Open {
+	if h.app.ActivePaneScope().ModelMenu.Open {
 		t.Fatal("再次点击模型按钮应关闭模型菜单")
 	}
 	if h.tester.Focused("消息") {

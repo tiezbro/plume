@@ -56,8 +56,8 @@ func (b *DesktopBridge) toggleMainWindow(showMain func()) {
 }
 
 func (b *DesktopBridge) refreshTrayMenu() {
-	if b != nil && b.App != nil && b.App.Host.RefreshTray != nil {
-		b.App.Host.RefreshTray()
+	if b != nil && b.appHost != nil && b.appHost.RefreshTray != nil {
+		b.appHost.RefreshTray()
 	}
 }
 
@@ -88,9 +88,11 @@ func (b *DesktopBridge) setupTray(showMain func()) {
 	}
 	b.tray = tray
 	// 按 MyGo Tray.OnClick 契约，托盘已挂 Menu 时不注册 OnClick（避免 Linux 降级为双击超时或 macOS 无效注册）。
-	b.App.Host.RefreshTray = func() {
-		if b.tray != nil {
-			b.tray.SetMenu(b.buildTrayMenu(showMain))
+	if b.appHost != nil {
+		b.appHost.RefreshTray = func() {
+			if b.tray != nil {
+				b.tray.SetMenu(b.buildTrayMenu(showMain))
+			}
 		}
 	}
 }
@@ -101,8 +103,15 @@ func (b *DesktopBridge) buildTrayMenu(showMain func()) *mygo.Menu {
 
 func (b *DesktopBridge) BuildTrayMenuFor(m locales.Messages, showMain func()) *mygo.Menu {
 	host := b.host.orEmpty()
-	v := &view{App: b.App, host: host}
-	recent := RecentSessionsForTray(b.App.Sessions, 8)
+	v := b.view
+	if v == nil {
+		v = &view{host: host}
+	}
+	var allSessions []session.Summary
+	if b.sessions != nil {
+		allSessions = b.sessions()
+	}
+	recent := RecentSessionsForTray(allSessions, 8)
 	var recentItems []*mygo.MenuItem
 	if len(recent) == 0 {
 		recentItems = []*mygo.MenuItem{{
@@ -127,10 +136,12 @@ func (b *DesktopBridge) BuildTrayMenuFor(m locales.Messages, showMain func()) *m
 						if v.hasBlockingNavModal(true, true) {
 							return
 						}
-						b.App.CloseSettings()
-						b.App.Overlays.CmdK.Open = false
-						b.App.CloseTransientPopovers()
-						b.App.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+						b.closeSettings()
+						mainWin := b.mainWindow()
+						mainWin.CmdK.Open = false
+						mainWin.SyncCmdKSignals()
+						mainWin.CloseTransientPopovers()
+						b.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 						host.OpenSession(sid)
 					})
 				},
@@ -167,20 +178,23 @@ func (b *DesktopBridge) BuildTrayMenuFor(m locales.Messages, showMain func()) *m
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				showMain()
 				b.window.Update(func() {
-					if b.App.Overlays.CmdK.Open {
-						b.App.Overlays.CmdK.Open = false
-						b.App.Signals.Notify(kit.DomainOverlays)
+					mainWin := b.mainWindow()
+					if mainWin.CmdK.Open {
+						mainWin.CmdK.Open = false
+						mainWin.SyncCmdKSignals()
+						b.signals.Notify(kit.DomainOverlays)
 						return
 					}
 					if v.hasBlockingNavModal(true, false) {
 						return
 					}
-					b.App.CloseSettings()
-					b.App.CloseTransientPopovers()
-					b.App.Overlays.CmdK.Open = true
-					b.App.Overlays.CmdK.Query = ""
-					b.App.Overlays.CmdK.Active = 0
-					b.App.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+					b.closeSettings()
+					mainWin.CloseTransientPopovers()
+					mainWin.CmdK.Open = true
+					mainWin.CmdK.Query = ""
+					mainWin.CmdK.Active = 0
+					mainWin.SyncCmdKSignals()
+					b.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 				})
 			},
 		},
@@ -193,7 +207,7 @@ func (b *DesktopBridge) BuildTrayMenuFor(m locales.Messages, showMain func()) *m
 					if v.hasBlockingNavModal(true, true) {
 						return
 					}
-					b.App.OpenSettings("")
+					b.openSettings("")
 				})
 			},
 		},

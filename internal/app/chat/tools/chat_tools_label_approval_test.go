@@ -143,7 +143,7 @@ func TestAskUserSwapAndStoppedStatusAndBgTerminalNotice(t *testing.T) {
 			},
 		},
 	}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	if got := v.effectiveToolCallStatus("s1", &state.ToolCallEntry{Id: "call-w1", Name: "schedule_wakeup", Done: true}); got != "stopped" {
 		t.Fatalf("已取消定时唤醒应返回 stopped，got=%q", got)
 	}
@@ -191,7 +191,7 @@ func TestAskUserSwapAndStoppedStatusAndBgTerminalNotice(t *testing.T) {
 func TestApprovalCardUsesSyntaxHighlightedJSONForNonBashTools(t *testing.T) {
 	a := &state.App{
 		CurrentID: "s1",
-		Overlays: state.OverlayUIState{
+		AgentRuntime: state.AgentRuntimeState{
 			Approvals: []*state.PendingApproval{
 				{
 					Req: agent.ApprovalRequest{
@@ -206,7 +206,7 @@ func TestApprovalCardUsesSyntaxHighlightedJSONForNonBashTools(t *testing.T) {
 			},
 		},
 	}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 	cp := a.EnsurePanes().Primary
 	cp.SessionID = "s1"
@@ -330,7 +330,7 @@ func TestCollabSpawnToolIconsAndLabels(t *testing.T) {
 	// 验证 RequestKindOffer 在审批队列中透传自定义等待文案，供 RunningRow 展示。
 	app := &state.App{
 		CurrentID: "sess-offer",
-		Overlays: state.OverlayUIState{
+		AgentRuntime: state.AgentRuntimeState{
 			Approvals: []*state.PendingApproval{{
 				Kind:        state.RequestKindOffer,
 				Req:         agent.ApprovalRequest{ID: "off-1", SessionID: "sess-offer", Title: "拆分任务"},
@@ -348,13 +348,13 @@ func TestApprovalCardRendersSummaryWhenDistinctFromTitleAndReason(t *testing.T) 
 	render := func(req agent.ApprovalRequest) []string {
 		a := &state.App{
 			CurrentID: "s1",
-			Overlays: state.OverlayUIState{
+			AgentRuntime: state.AgentRuntimeState{
 				Approvals: []*state.PendingApproval{
 					{Req: req, ExpiresAt: time.Now().Add(time.Minute)},
 				},
 			},
 		}
-		v := &view{App: a, host: &Host{}}
+		v := newView(a, &Host{})
 		p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 		cp := a.EnsurePanes().Primary
 		cp.SessionID = "s1"

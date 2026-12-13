@@ -37,16 +37,14 @@ func TestSidebarSubsessionFilterSpawnedNestingAndStatusRollup(t *testing.T) {
 			{ID: "sub-side", Title: "隐藏侧边聊", ParentSessionID: "s-parent", Owner: "plume.side-chat", MessageCount: 2, CreatedAt: now - 11_000, UpdatedAt: now - 2_000},
 		},
 		SessionList: sidebarsess.NewSessionListState(),
-		Overlays: state.OverlayUIState{
-			Approvals: []*state.PendingApproval{
-				{Req: agent.ApprovalRequest{ID: "ap-sub", SessionID: "sub-side", ToolName: "bash"}},
-			},
-		},
+	}
+	a.AgentRuntime.Approvals = []*state.PendingApproval{
+		{Req: agent.ApprovalRequest{ID: "ap-sub", SessionID: "sub-side", ToolName: "bash"}},
 	}
 	sessHost := &sidebarsess.Host{
 		HasAnyOverlayOpen: func() bool { return false },
 		HasPendingApprovalForSession: func(sid string) bool {
-			for _, pa := range a.Overlays.Approvals {
+			for _, pa := range a.AgentRuntime.Approvals {
 				if pa.Req.SessionID == sid {
 					return true
 				}
@@ -96,7 +94,7 @@ func TestSidebarSubsessionFilterSpawnedNestingAndStatusRollup(t *testing.T) {
 	}
 
 	// 清除子会话审批后降级为 GroupMarkRunning（来自隐藏子会话 sub-active）。
-	a.Overlays.Approvals = nil
+	a.AgentRuntime.Approvals = nil
 	rollupRun := sidebarsess.SessionStatusRollup(a, sessHost, "s-parent")
 	if rollupRun.Mark != sidebarsess.GroupMarkRunning || rollupRun.RunningCount != 1 {
 		t.Fatalf("清除子会话审批后应降级为 GroupMarkRunning，got=%+v", rollupRun)
@@ -116,7 +114,7 @@ func TestSidebarSubsessionFilterSpawnedNestingAndStatusRollup(t *testing.T) {
 	}
 
 	// 恢复子会话待审批，验证侧栏真渲染：不恢复「进行中」分区（遵循 4447191e）、隐藏子会话不可见、折叠「聊天」分组展示待审批徽章。
-	a.Overlays.Approvals = []*state.PendingApproval{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{
 		{Req: agent.ApprovalRequest{ID: "ap-sub", SessionID: "sub-side", ToolName: "bash"}},
 	}
 	a.Prefs.CollapsedSections = []string{state.SectionKeyRecent}

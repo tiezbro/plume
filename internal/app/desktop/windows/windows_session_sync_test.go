@@ -305,7 +305,7 @@ func TestSessionWindowDraftSyncAndSubmitQuoteComparisonContracts(t *testing.T) {
 
 	// 4. 反向同步（独立窗 -> 主窗）：仅 Text 变更时必须准确回写主窗。
 	cp.Composer.Quotes = []state.DraftQuote{{Id: q1.Id, Text: "edited in popout", From: q1.From}, cp.Composer.Quotes[1]}
-	v := &view{App: a}
+	v := newView(a, nil)
 	v.syncSessionWindowDraft(sw)
 	if len(a.Composer.Quotes) != 2 || a.Composer.Quotes[0].Text != "edited in popout" {
 		t.Fatalf("独立窗仅修改引用正文后未同步回主窗：got=%+v", a.Composer.Quotes)

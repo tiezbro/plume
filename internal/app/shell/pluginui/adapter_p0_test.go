@@ -412,7 +412,7 @@ func TestNativeSettingsSlotHasSettingsAndDeduplicatedMount(t *testing.T) {
 	}
 }
 
-func TestExternalUIAdapterDecorateSidebarRowBySessionMark(t *testing.T) {
+func TestSessionMarkRowDecorationAndSessionBadgesNoDuplicate(t *testing.T) {
 	mgr, _, _ := newTestHarness(t)
 	surfState := pluginsurface.NewState(nil)
 	surfState.SetSurfaces([]pluginsurface.Surface{
@@ -435,17 +435,17 @@ func TestExternalUIAdapterDecorateSidebarRowBySessionMark(t *testing.T) {
 	})
 	m := locales.Messages{}
 
-	// 1. 匹配目标会话 ID 时返回绿色描边卡片与 02:27 胶囊，且不重复出现在 SessionBadges。
-	dec := adapter.DecorateSidebarRow(stateplugins.SidebarRowStyleReq{SessionID: "sess-done"}, m)
-	if !dec.Active || !dec.HasBackground || dec.BorderWidth != 1 || dec.Pill == nil || dec.Pill.Text != "02:27" {
-		t.Fatalf("expected external row decoration for sess-done, got %+v", dec)
+	// 1. PluginSurfaces.SessionRowDecoration 直接命中绿色 02:27 胶囊，且不重复出现在 SessionBadges。
+	dec, ok := surfState.SessionRowDecoration("sess-done")
+	if !ok || !dec.Active || dec.Tone != pluginsurface.ToneSuccess || !dec.HasPill || dec.PillText != "02:27" || dec.PillIcon != "check" {
+		t.Fatalf("expected SessionRowDecoration for sess-done, ok=%v dec=%+v", ok, dec)
 	}
 	if badges := adapter.SessionBadges(stateplugins.SidebarSessionReq{SessionID: "sess-done"}, m); len(badges) != 0 {
 		t.Fatalf("row:-prefixed session_mark must not duplicate in SessionBadges, got %+v", badges)
 	}
 	// 2. 不匹配其他会话 ID。
-	if other := adapter.DecorateSidebarRow(stateplugins.SidebarRowStyleReq{SessionID: "sess-other"}, m); other.Active {
-		t.Fatalf("unrelated session must not be decorated, got %+v", other)
+	if other, hit := surfState.SessionRowDecoration("sess-other"); hit || other.Active {
+		t.Fatalf("unrelated session must not be decorated, hit=%v dec=%+v", hit, other)
 	}
 }
 

@@ -122,7 +122,7 @@ func TestStewardBannerAndForbidAlwaysAllowInApprovalCard(t *testing.T) {
 		DisplayName: "Steward Probe",
 		RelayNotice: "由「Steward Probe」代管转话（来源未经本机用户核实；已禁止「以后不再问」）",
 	}
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID:          "req-steward-1",
 			SessionID:   h.app.CurrentID,
@@ -163,7 +163,7 @@ func TestStewardBannerAndForbidAlwaysAllowInApprovalCard(t *testing.T) {
 	// 只要宿主处于 Steward 代管态，必须强制降级为 DecisionAllowOnce。
 	respCh := make(chan agent.ApprovalDecision, 1)
 	h.app.RT.Ext.IsStewardActiveFn = func() bool { return true }
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID:          "req-steward-backend",
 			SessionID:   h.app.CurrentID,
@@ -180,14 +180,14 @@ func TestStewardBannerAndForbidAlwaysAllowInApprovalCard(t *testing.T) {
 
 	// Steward 激活期禁止经权限选择器将权限从 ask 提升为 auto/full，仅允许降权。
 	h.app.Prefs.PermissionMode = string(agent.PermissionAsk)
-	h.app.Overlays.Confirms.FullAccess = false
+	h.app.MainWindow().Confirms.FullAccess = false
 	h.app.settings.dialog.RequestPermissionModeChange(agent.PermissionAuto)
 	if got := h.app.Prefs.ResolvedPermissionMode(); got != agent.PermissionAsk {
 		t.Fatalf("Steward 激活期必须阻止提升至 PermissionAuto，got=%v", got)
 	}
 	h.app.settings.dialog.RequestPermissionModeChange(agent.PermissionFull)
-	if h.app.Overlays.Confirms.FullAccess || h.app.Prefs.ResolvedPermissionMode() != agent.PermissionAsk {
-		t.Fatalf("Steward 激活期必须阻止请求 PermissionFull：confirm=%v mode=%v", h.app.Overlays.Confirms.FullAccess, h.app.Prefs.ResolvedPermissionMode())
+	if h.app.MainWindow().Confirms.FullAccess || h.app.Prefs.ResolvedPermissionMode() != agent.PermissionAsk {
+		t.Fatalf("Steward 激活期必须阻止请求 PermissionFull：confirm=%v mode=%v", h.app.MainWindow().Confirms.FullAccess, h.app.Prefs.ResolvedPermissionMode())
 	}
 	// 降权（full -> auto -> ask）仍应允许。
 	h.app.Prefs.PermissionMode = string(agent.PermissionFull)
@@ -440,7 +440,7 @@ func TestLayeredModalOcclusionForPluginUI(t *testing.T) {
 	}
 
 	// 2. 设置弹窗之上再弹出二级确认框时，SlotSettings 与 SlotPanel 均须立即遮挡防穿透。
-	h.app.Overlays.Confirms.FullAccess = true
+	h.app.MainWindow().Confirms.FullAccess = true
 	h.app.Signals.Notify()
 	h.settle()
 	if !h.app.pluginUIMgr.IsOccludedFor(uischema.SlotSettings) {
@@ -451,7 +451,7 @@ func TestLayeredModalOcclusionForPluginUI(t *testing.T) {
 	}
 
 	// 3. 全部关闭后恢复不遮挡。
-	h.app.Overlays.Confirms.FullAccess = false
+	h.app.MainWindow().Confirms.FullAccess = false
 	h.app.Settings.SettingsOpen = false
 	h.app.Signals.Notify()
 	h.settle()
@@ -487,7 +487,7 @@ func TestStewardRespondApprovalBlocksEscalationAndDataDir(t *testing.T) {
 
 	// 1. 提权审批（IsEscalation=true）必须硬拦返回 permission_denied，且不结清审批项。
 	escCh := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindApproval,
 		Req: agent.ApprovalRequest{
 			ID:           "req-esc-1",
@@ -499,13 +499,13 @@ func TestStewardRespondApprovalBlocksEscalationAndDataDir(t *testing.T) {
 		RespCh: escCh,
 	}}
 	assertPermissionDenied("IsEscalation", steward.RespondApproval(ctx, "com.plume.steward", "s1", "req-esc-1", "allow_once"))
-	if len(escCh) != 0 || len(h.app.Overlays.Approvals) != 1 {
-		t.Fatalf("被拦截的提权审批绝不可被结算：respLen=%d pending=%d", len(escCh), len(h.app.Overlays.Approvals))
+	if len(escCh) != 0 || len(h.app.AgentRuntime.Approvals) != 1 {
+		t.Fatalf("被拦截的提权审批绝不可被结算：respLen=%d pending=%d", len(escCh), len(h.app.AgentRuntime.Approvals))
 	}
 
 	// 2. 写入 Plume DataDir 的受保护审批同样必须硬拦返回 permission_denied。
 	dataCh := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindApproval,
 		Req: agent.ApprovalRequest{
 			ID:        "req-datadir-1",
@@ -516,13 +516,13 @@ func TestStewardRespondApprovalBlocksEscalationAndDataDir(t *testing.T) {
 		RespCh: dataCh,
 	}}
 	assertPermissionDenied("DataDirWrite", steward.RespondApproval(ctx, "com.plume.steward", "s1", "req-datadir-1", "allow_once"))
-	if len(dataCh) != 0 || len(h.app.Overlays.Approvals) != 1 {
-		t.Fatalf("被拦截的 DataDir 写审批绝不可被结算：respLen=%d pending=%d", len(dataCh), len(h.app.Overlays.Approvals))
+	if len(dataCh) != 0 || len(h.app.AgentRuntime.Approvals) != 1 {
+		t.Fatalf("被拦截的 DataDir 写审批绝不可被结算：respLen=%d pending=%d", len(dataCh), len(h.app.AgentRuntime.Approvals))
 	}
 
 	// 3. 普通非受保护审批允许 allow_once 正常结算。
 	okCh := make(chan agent.ApprovalDecision, 1)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindApproval,
 		Req: agent.ApprovalRequest{
 			ID:        "req-normal-1",

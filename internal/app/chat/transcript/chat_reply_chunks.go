@@ -228,7 +228,7 @@ func (a *view) buildReplyChunkSegmentFor(
 	col.Children(func() {
 		suppressed := cp != nil && cp.Child.FilterReplyText != nil && strings.TrimSpace(cp.Child.FilterReplyText(m.Id, isLastAssistantMsg(view, m.Id), m.Text)) == ""
 		if !suppressed {
-			msgOpts := chatmd.OptionsForPane(a.App, a.host.Markdown, cp, theme.Peek(), cwd, m.Id, chatmd.KindReply)
+			msgOpts := a.markdownOptionsForPane(cp, theme.Peek(), cwd, m.Id, chatmd.KindReply)
 			markdown.ViewChunk(doc, chunkIdx, msgOpts).Key(paneScopedKey(cp, fmt.Sprintf("md-%d-c%d", m.Id, chunkIdx)))
 			if strings.TrimSpace(m.Text) != "" {
 				ui.DynamicOn(func() replyActionSig { return replyActionSigOf(snapReplyMeta(readSnap(), rowKey)) }, func(sig replyActionSig) {
@@ -300,11 +300,11 @@ func hasTurnFileChanges(turnMsgs []*state.ChatMessage) bool {
 }
 
 func (a *view) canUseNativeUIFor(view *state.SessionView, cp *pane.ChatPane, m *state.ChatMessage) bool {
-	if m == nil || m.Mine || !a.NativeUIEnabled() || (cp != nil && cp.IsChild()) {
+	if m == nil || m.Mine || !a.nativeUIEnabled() || (cp != nil && cp.IsChild()) {
 		return false
 	}
 	if sid := paneSessionID(cp, view); sid != "" {
-		if sum, ok := a.FindSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
+		if sum, ok := a.findSession(sid); ok && (sum.IsSubsession() || sum.IsChild()) {
 			return false
 		}
 	}
@@ -451,24 +451,24 @@ func (a *view) computeTranscriptSnap(
 	now time.Time,
 	slackMeasured float32,
 ) transcriptSnap {
-	items, startRound, endRound, totalRounds, roundWeights := sessionTranscriptItemsWindowedForApp(a.App, view, vp, view.Cancel != nil, a.Prefs.ShowThinking, isChild)
+	items, startRound, endRound, totalRounds, roundWeights := a.transcriptItemsWindowed(view, vp, view.Cancel != nil, a.prefs.ShowThinking, isChild)
 	if isChild && cp != nil && cp.Child.FilterReplyText != nil {
 		items = filterChildSuppressedTranscriptItems(view, cp, items)
 	}
 	hasLater := endRound < totalRounds
 	var statusGroups map[string][]string
-	hasConvCards := !isChild && a.RT != nil && a.RT.Ext != nil &&
-		a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.HasConversationCards(sid)
+	hasConvCards := !isChild && a.rt != nil && a.rt.Ext != nil &&
+		a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.HasConversationCards(sid)
 	if !hasLater && (hasConvCards || (isChild && cp.Child.RenderTurnFooter != nil)) {
 		items = spliceTranscriptBeforeTail(items, state.TranscriptItem{Kind: state.ItemConversationCard, Key: "plugin-conv-cards-" + sessionKey, RoundIdx: -1})
 	}
-	if !isChild && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if grps := a.RT.Ext.Plugins.TranscriptStatusGroups(sid, false, cards.CollectTranscriptRoundRefs(view.Messages)); len(grps) > 0 {
+	if !isChild && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		if grps := a.rt.Ext.Plugins.TranscriptStatusGroups(sid, false, cards.CollectTranscriptRoundRefs(view.Messages)); len(grps) > 0 {
 			items, statusGroups = cards.SpliceAgentStatusGroups(items, sessionKey, startRound, endRound, hasLater, grps)
 			items = ensureFooterAfterAgentStatus(items)
 		}
 	}
-	if !hasLater && !isChild && cards.ShouldEmbedPlanInTranscript(a.App, view, sid) {
+	if !hasLater && !isChild && a.shouldEmbedPlanInTranscript(view, sid) {
 		items = cards.SpliceUnifiedPlanInContext(items, state.TranscriptItem{Kind: state.ItemTodoCard, Key: "unified-plan-" + sessionKey, RoundIdx: -1})
 	}
 	holding := now.Before(vp.HoldUntil)

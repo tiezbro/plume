@@ -153,7 +153,7 @@ func (p *Plugin) attachPathToSessionComposer(m locales.Messages, sessionID, full
 	}
 	sid := strings.TrimSpace(sessionID)
 	if sid != "" {
-		p.app.Overlays.ActivePluginRailPage = ""
+		p.app.MainWindow().ActivePluginRailPage = ""
 		if p.shellHost.OpenSession != nil {
 			p.shellHost.OpenSession(sid)
 		}
@@ -173,7 +173,7 @@ func (p *Plugin) openCardImageInTab(m locales.Messages, rec domain.Record) {
 	}
 	full := p.fullMediaPath(rec.MediaPath)
 	if sid := strings.TrimSpace(rec.SessionID); sid != "" && p.shellHost.OpenSession != nil {
-		p.app.Overlays.ActivePluginRailPage = ""
+		p.app.MainWindow().ActivePluginRailPage = ""
 		p.shellHost.OpenSession(sid)
 	}
 	if p.shellHost.OpenFilePreview != nil {

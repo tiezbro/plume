@@ -102,7 +102,7 @@ func TestTerminalPaneDialogsSearchAndThemeMix(t *testing.T) {
 	}
 
 	// 3. 关闭确认弹窗：点击确认触发 ForceClosePanelTab。
-	a.Overlays.Confirms.TerminalClose = &state.TerminalCloseConfirmState{
+	a.MainWindow().Confirms.TerminalClose = &state.TerminalCloseConfirmState{
 		TabID: tab.Id,
 		Title: "Dev Server",
 	}
@@ -112,8 +112,8 @@ func TestTerminalPaneDialogsSearchAndThemeMix(t *testing.T) {
 		t.Fatalf("点击确认关闭终端失败: %v", err)
 	}
 	tt.Frame()
-	if closedID != tab.Id || a.Overlays.Confirms.TerminalClose != nil {
-		t.Fatalf("确认关闭应回调 ForceClosePanelTab(%d) 并清空确认框：got id=%d state=%v", tab.Id, closedID, a.Overlays.Confirms.TerminalClose)
+	if closedID != tab.Id || a.MainWindow().Confirms.TerminalClose != nil {
+		t.Fatalf("确认关闭应回调 ForceClosePanelTab(%d) 并清空确认框：got id=%d state=%v", tab.Id, closedID, a.MainWindow().Confirms.TerminalClose)
 	}
 
 	assertNoReactiveIssues(t, tt)

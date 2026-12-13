@@ -72,10 +72,10 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 		return
 	}
 	c, pal := ui.Current(), theme.Reader()
-	reduced := a.ReduceMotion() || ui.Untrack(theme.ReducedOf(pal))
+	reduced := a.reduceMotion() || ui.Untrack(theme.ReducedOf(pal))
 	reqID := pa.Req.ID
-	collapsedPtr := paneCollapsedApprovalPtr(a.App, cp)
-	collapsedSig := ui.NewSignal(*collapsedPtr == reqID)
+	collapsedPtr := a.paneCollapsedApprovalPtr(cp)
+	collapsedSig := ui.NewSignal(collapsedPtr != nil && *collapsedPtr == reqID)
 	expiryReader := approvalExpirySignal(pa.ExpiresAt)
 	draft := a.host.askDraft(c, reqID, ap)
 	st := &askCardState{
@@ -103,7 +103,7 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 	openReader := func() bool { return !collapsedSig.Get() }
 	card.Children(func() {
 		a.buildAskHeader(cp, reqID, strings.TrimSpace(ap.Question), isMulti, readExtra, expiryReader, collapsedSig, collapsedPtr, pa.Answering, pal)
-		anim.PlumeCollapsibleBlockOnSurface(paneScopedKey(cp, "ask-collapse-"+reqID), openReader, a.ReduceMotion(), pal.Peek().Float, func() {
+		anim.PlumeCollapsibleBlockOnSurface(paneScopedKey(cp, "ask-collapse-"+reqID), openReader, a.reduceMotion(), pal.Peek().Float, func() {
 			if strings.TrimSpace(ap.ActionURL) != "" {
 				ui.Box().Style(s.Width(s.Fill), s.Padding(2, 16, 4, 16)).Children(func() { buildAskActionURLRow(cp, a, pa) })
 			}
@@ -126,7 +126,7 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 		})
 		// MyGo 1.0 ui.Shortcut 命中即消费按键截断 IME：必须通过响应式门控在任意输入框获焦或弹层开启时整组卸载。
 		canConsumeMemo := ui.NewMemo(func() bool {
-			_, _ = a.Signals.Watch(kit.DomainLayout), a.Signals.Watch(kit.DomainOverlays)
+			_, _ = a.signals.Watch(kit.DomainLayout), a.signals.Watch(kit.DomainOverlays)
 			_, _ = card.FocusWithin(), c.Root().FocusWithin()
 			customFocused := st.customFocused.Get() || st.focusTarget.Get() == "custom" || (st.customInput != (ui.Element{}) && st.customInput.Focused())
 			return !collapsedSig.Get() && !customFocused && a.canConsumeHumanCardShortcutForPane(cp) && !c.FocusTakesText()
@@ -153,11 +153,13 @@ func (a *view) buildAskHeader(
 	openReader := func() bool { return !collapsedSig.Get() }
 	toggleCollapse := func() {
 		next := !collapsedSig.Peek()
-		if *collapsedPtr = ""; next {
-			*collapsedPtr = reqID
+		if collapsedPtr != nil {
+			if *collapsedPtr = ""; next {
+				*collapsedPtr = reqID
+			}
 		}
 		collapsedSig.Set(next)
-		a.Signals.Notify(kit.DomainOverlays)
+		a.signals.Notify(kit.DomainOverlays)
 	}
 	hdrHovered, toggleHovered := ui.NewSignal(false), ui.NewSignal(false)
 	caretCol := cardChevronColor(pal, func() bool { return hdrHovered.Get() || toggleHovered.Get() })
@@ -217,7 +219,7 @@ func (a *view) buildAskHeader(
 				}
 				return readMsgs().ApprovalCollapseCard()
 			}).Expanded(openReader).OnHover(toggleHovered.Set)
-			tBtn.Children(func() { anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.ReduceMotion()) })
+			tBtn.Children(func() { anim.RotatingChevron(openReader, 13, caretCol.Get, 0, a.reduceMotion()) })
 			tBtn.OnClick(toggleCollapse)
 			dismissFn := func() string { return readMsgs().AskUserDismissButton() }
 			action.IconButton(action.IconSpec{

@@ -1,4 +1,4 @@
-// offer_approval.go 将 initiation="offer" 接入宿主统一审批队列（Overlays.Approvals + RequestCardContributor），
+// offer_approval.go 将 initiation="offer" 接入宿主统一审批队列（AgentRuntime.Approvals + RequestCardContributor），
 // 复用侧栏等待黄点、运行行等待文案、桌面通知、+N 排队计数与工具审批互斥防叠层。
 package spawnsession
 
@@ -50,15 +50,15 @@ func (h *hostAdapter) OnOfferPending(offer domain.PendingOffer) {
 			},
 		}
 		replaced := false
-		for i, cur := range a.Overlays.Approvals {
+		for i, cur := range a.AgentRuntime.Approvals {
 			if cur != nil && cur.Req.ID == offerID {
-				a.Overlays.Approvals[i] = pa
+				a.AgentRuntime.Approvals[i] = pa
 				replaced = true
 				break
 			}
 		}
 		if !replaced {
-			a.Overlays.Approvals = append(a.Overlays.Approvals, pa)
+			a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, pa)
 		}
 		body := strings.TrimSpace(offer.Title)
 		if body == "" {
@@ -91,25 +91,25 @@ func (h *hostAdapter) OnOfferSettled(offerID string) {
 }
 
 func (p *Plugin) removeOfferApprovalLocked(a *state.App, offerID string) {
-	if a == nil || offerID == "" || len(a.Overlays.Approvals) == 0 {
+	if a == nil || offerID == "" || len(a.AgentRuntime.Approvals) == 0 {
 		return
 	}
-	kept := a.Overlays.Approvals[:0]
-	for _, pa := range a.Overlays.Approvals {
+	kept := a.AgentRuntime.Approvals[:0]
+	for _, pa := range a.AgentRuntime.Approvals {
 		if pa != nil && pa.Req.ID == offerID {
 			a.ClearCollapsedApprovalID(offerID)
 			continue
 		}
 		kept = append(kept, pa)
 	}
-	a.Overlays.Approvals = kept
+	a.AgentRuntime.Approvals = kept
 }
 
 func (p *Plugin) hasOfferInApprovals(offerID string) bool {
 	if p == nil || p.app == nil || strings.TrimSpace(offerID) == "" {
 		return false
 	}
-	for _, pa := range p.app.Overlays.Approvals {
+	for _, pa := range p.app.AgentRuntime.Approvals {
 		if pa != nil && pa.Req.ID == offerID {
 			return true
 		}

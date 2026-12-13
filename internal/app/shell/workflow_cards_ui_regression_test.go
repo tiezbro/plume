@@ -137,7 +137,7 @@ func TestWave4HumanCardFocusGuardAndCollapsedEscape(t *testing.T) {
 	h.app.CurrentID = s1.ID
 
 	respCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindQuestion,
 		Req: agent.ApprovalRequest{
 			ID:        "ask-focus-1",
@@ -188,7 +188,7 @@ func TestWave4HumanCardFocusGuardAndCollapsedEscape(t *testing.T) {
 	}
 
 	// 折叠问答卡后 HasActiveHumanCardForCurrent 应返回 false，不阻断全局 Esc。
-	h.app.Overlays.CollapsedApprovalID = "ask-focus-1"
+	h.app.ActivePane().CollapsedApprovalID = "ask-focus-1"
 	if chattools.HasActiveHumanCardForCurrent(&h.app.App) {
 		t.Fatalf("折叠后的问答卡不应阻止全局 Esc")
 	}
@@ -239,7 +239,7 @@ func TestWave4PlanAutoOpenHandoffModelAndCleanup(t *testing.T) {
 		t.Fatalf("取消 ctx 后 BuildHumanRequester 应返回 ctx.Err()")
 	}
 	h.applyUntil("取消后清理待批计划", func() bool {
-		return len(h.app.Overlays.Approvals) == 0 && h.app.AgentRuntime.Workflow.PlanReviews["plan-auto-1"] == nil
+		return len(h.app.AgentRuntime.Approvals) == 0 && h.app.AgentRuntime.Workflow.PlanReviews["plan-auto-1"] == nil
 	})
 
 	// 2. 新会话交接应精准命中指定的 HandoffModel（company/a，区别于默认 company/b）。
@@ -387,7 +387,7 @@ func TestWave4Round2AdversarialRegressions(t *testing.T) {
 		Revising:  false,
 		Comments:  []statewf.PlanComment{{ID: "c1", Quote: "步骤一", Note: "补充测试"}},
 	}
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindPlan,
 		Req: agent.ApprovalRequest{
 			ID: reqID, SessionID: sess.ID, Title: "防误批计划", ToolName: "submit_plan",
@@ -415,7 +415,7 @@ func TestWave4Round2AdversarialRegressions(t *testing.T) {
 
 	// 4. 非模态 Popover（如 ModelMenuOpen）打开时 ask_user 卡片不得抢吞 1/Enter。
 	askCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindQuestion,
 		Req: agent.ApprovalRequest{
 			ID: "ask-pop-1", SessionID: sess.ID, Title: "选环境", ToolName: "ask_user",
@@ -427,7 +427,7 @@ func TestWave4Round2AdversarialRegressions(t *testing.T) {
 		},
 		ExpiresAt: time.Now().Add(30 * time.Minute),
 	})
-	h.app.Overlays.ModelMenu.Open = true
+	h.app.ActivePaneScope().ModelMenu.Open = true
 	h.app.Signals.Notify()
 	h.settle()
 	h.tester.Key(0, ui.Key1)
@@ -438,7 +438,7 @@ func TestWave4Round2AdversarialRegressions(t *testing.T) {
 		t.Fatalf("非模态菜单打开时问答卡不得抢吞 1/Enter，实际=%+v", resp)
 	default:
 	}
-	h.app.Overlays.ModelMenu.Open = false
+	h.app.ActivePaneScope().ModelMenu.Open = false
 	h.app.Signals.Notify()
 
 	// 4b. ask_user 自定义输入框聚焦后按第一次 Esc 必须真正失焦退出编辑，第二次 Esc 才跳过问答卡（验证 FocusBind 失焦不死锁）。
@@ -486,12 +486,12 @@ func TestWave4Round2AdversarialRegressions(t *testing.T) {
 
 	// 5. 删除带待审批与 PlanReviews 的会话后同步清理 Approvals 与 PlanReviews，且重置 EnvCard。
 	h.app.AgentRuntime.Workflow.PlanReviews["plan-orphan"] = &statewf.PlanReviewState{SessionID: sess.ID, RequestID: "plan-orphan"}
-	h.app.Overlays.EnvCard.ActiveSessionID = sess.ID
-	h.app.Overlays.EnvCard.LastCardHeight = 260
+	h.app.MainWindow().EnvCard.ActiveSessionID = sess.ID
+	h.app.MainWindow().EnvCard.LastCardHeight = 260
 	h.app.DismissApprovalsForSession(sess.ID)
 	h.app.AgentRuntime.Workflow.CleanupSession(sess.ID, view.UiKey())
-	if len(h.app.Overlays.Approvals) != 0 || h.app.AgentRuntime.Workflow.PlanReviews["plan-orphan"] != nil {
-		t.Fatalf("清理会话后 Approvals 与 PlanReviews 均应归零：approvals=%d reviews=%+v", len(h.app.Overlays.Approvals), h.app.AgentRuntime.Workflow.PlanReviews)
+	if len(h.app.AgentRuntime.Approvals) != 0 || h.app.AgentRuntime.Workflow.PlanReviews["plan-orphan"] != nil {
+		t.Fatalf("清理会话后 Approvals 与 PlanReviews 均应归零：approvals=%d reviews=%+v", len(h.app.AgentRuntime.Approvals), h.app.AgentRuntime.Workflow.PlanReviews)
 	}
 }
 

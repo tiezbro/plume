@@ -67,7 +67,7 @@ func TestMarkdownBlockImageClickUsesOwnMsgID(t *testing.T) {
 	if !waitCondition(3*time.Second, 15*time.Millisecond, func() bool {
 		h.tester.Frame()
 		if _, ok := h.tester.Find("首条图甲"); ok {
-			if err := h.tester.Click("首条图甲"); err == nil && h.app.Overlays.Lightbox.Active != nil {
+			if err := h.tester.Click("首条图甲"); err == nil && h.app.MainWindow().Lightbox.Active != nil {
 				return true
 			}
 		}
@@ -76,11 +76,11 @@ func TestMarkdownBlockImageClickUsesOwnMsgID(t *testing.T) {
 		t.Fatal("点击第一条消息的块级图片后未打开灯箱")
 	}
 	// 第一条消息有 2 张图（m1a.png、m1b.png）；若误串读第二条消息的 msgID，则只会收集 1 张（或 m2.png）。
-	if len(h.app.Overlays.Lightbox.Active.Images) != 2 {
-		t.Fatalf("点击第一条消息块级图片应收集第一条消息的 2 张图，而非串读后续消息：got=%+v", h.app.Overlays.Lightbox.Active.Images)
+	if len(h.app.MainWindow().Lightbox.Active.Images) != 2 {
+		t.Fatalf("点击第一条消息块级图片应收集第一条消息的 2 张图，而非串读后续消息：got=%+v", h.app.MainWindow().Lightbox.Active.Images)
 	}
-	if filepath.Base(h.app.Overlays.Lightbox.Active.Images[0].Path) != "m1a.png" || filepath.Base(h.app.Overlays.Lightbox.Active.Images[1].Path) != "m1b.png" {
-		t.Fatalf("灯箱图片归属错误：got=%+v", h.app.Overlays.Lightbox.Active.Images)
+	if filepath.Base(h.app.MainWindow().Lightbox.Active.Images[0].Path) != "m1a.png" || filepath.Base(h.app.MainWindow().Lightbox.Active.Images[1].Path) != "m1b.png" {
+		t.Fatalf("灯箱图片归属错误：got=%+v", h.app.MainWindow().Lightbox.Active.Images)
 	}
 }
 

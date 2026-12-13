@@ -138,30 +138,30 @@ func plumeMarkdownTheme(
 func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 	if p.Animating && !p.HasSkin {
 		q := kit.QuantizedDarkMix(p.DarkMix)
-		lightC := a.Prefs.ContrastValueFor(false)
-		darkC := a.Prefs.ContrastValueFor(true)
+		lightC := a.prefs.ContrastValueFor(false)
+		darkC := a.prefs.ContrastValueFor(true)
 		contrast := lightC + (darkC-lightC)*float64(q)
-		base := a.Prefs.CustomBaseColors()
+		base := a.prefs.CustomBaseColors()
 		animKey := state.MdAnimPaletteKey{Q: q, Accent: p.Accent, Contrast: contrast, Base: base}
-		if !a.Composer.MdAnimPalValid || a.Composer.MdAnimPalKey != animKey {
-			a.Composer.MdAnimPal = kit.MixPalette(
+		if !a.composer.MdAnimPalValid || a.composer.MdAnimPalKey != animKey {
+			a.composer.MdAnimPal = kit.MixPalette(
 				kit.PlumePaletteWithColors(false, p.Accent, lightC, base),
 				kit.PlumePaletteWithColors(true, p.Accent, darkC, base),
 				q,
 			)
-			a.Composer.MdAnimPalKey = animKey
-			a.Composer.MdAnimPalValid = true
+			a.composer.MdAnimPalKey = animKey
+			a.composer.MdAnimPalValid = true
 		}
-		p = a.Composer.MdAnimPal
+		p = a.composer.MdAnimPal
 	}
 	// 正文阅读字号对齐 Electron theme.css：--text-body 等于界面字号（行高 1.6、字距 0.012em）。
-	cs := a.Prefs.CodeStyle()
-	cs.Font = a.ResolvedCodeFont()
+	cs := a.prefs.CodeStyle()
+	cs.Font = a.resolvedCodeFont()
 	key := state.MdThemeKey{
 		Palette:         p,
-		UiFont:          a.Prefs.UiFontStackFor(p.DarkMix >= 0.5),
+		UiFont:          a.prefs.UiFontStackFor(p.DarkMix >= 0.5),
 		CodeFont:        cs.Font,
-		FontSize:        a.Prefs.FontSizeValue(),
+		FontSize:        a.prefs.FontSizeValue(),
 		CodeFontSize:    cs.FontSize,
 		CodeLineHeight:  cs.LineHeight,
 		CodeLightTheme:  cs.LightThemeID,
@@ -170,46 +170,46 @@ func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 		InlineBorder:    cs.InlineCodeBorder,
 		LetterSpacingEm: cs.LetterSpacingEm,
 	}
-	if a.Composer.MdTheme == nil || a.Composer.MdThemeKey != key {
-		a.Composer.MdTheme = plumeMarkdownTheme(
+	if a.composer.MdTheme == nil || a.composer.MdThemeKey != key {
+		a.composer.MdTheme = plumeMarkdownTheme(
 			p,
 			key.UiFont, key.CodeFont,
 			key.FontSize, key.CodeFontSize, key.CodeLineHeight,
 			key.CodeLightTheme, key.CodeDarkTheme,
 			key.InlineCode, cs.InlineCodeBorder,
 		)
-		a.Composer.MdThemeKey = key
-		a.Composer.BubbleMDTheme = nil
-		a.Composer.ThinkingMDTheme = nil
-		a.Composer.DocumentMDTheme = nil
+		a.composer.MdThemeKey = key
+		a.composer.BubbleMDTheme = nil
+		a.composer.ThinkingMDTheme = nil
+		a.composer.DocumentMDTheme = nil
 	}
-	return a.Composer.MdTheme
+	return a.composer.MdTheme
 }
 
 // bubbleMarkdownTheme 对齐旧 Plume .plume-user-bubble .markdown：继承气泡字号、紧行高（24/14）和满墨色。
 func (a *view) bubbleMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.replyMarkdownTheme(p)
-	if a.Composer.BubbleMDTheme != nil {
-		return a.Composer.BubbleMDTheme
+	if a.composer.BubbleMDTheme != nil {
+		return a.composer.BubbleMDTheme
 	}
 	th := *base
-	th.FontSize = a.Prefs.FontSizeValue()
+	th.FontSize = a.prefs.FontSizeValue()
 	th.LineHeight = 24.0 / 14.0
 	th.LetterSpacing = 0
 	th.Text = p.Ink
 	th.Strong = p.Ink
-	a.Composer.BubbleMDTheme = &th
-	return a.Composer.BubbleMDTheme
+	a.composer.BubbleMDTheme = &th
+	return a.composer.BubbleMDTheme
 }
 
 // thinkingMarkdownTheme 对齐 Electron ThinkingBlock 展开后的 Markdown（text-label 带 1.5 行高 + text-ink-faint）。
 func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.replyMarkdownTheme(p)
-	if a.Composer.ThinkingMDTheme != nil {
-		return a.Composer.ThinkingMDTheme
+	if a.composer.ThinkingMDTheme != nil {
+		return a.composer.ThinkingMDTheme
 	}
 	th := *base
-	th.FontSize = a.Prefs.FontSizeValue()
+	th.FontSize = a.prefs.FontSizeValue()
 	th.LineHeight = 1.5
 	th.Text = p.InkFaint
 	th.Muted = p.InkFaint
@@ -218,15 +218,15 @@ func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	for i := range th.Headings {
 		th.Headings[i].Color = p.InkMuted
 	}
-	a.Composer.ThinkingMDTheme = &th
-	return a.Composer.ThinkingMDTheme
+	a.composer.ThinkingMDTheme = &th
+	return a.composer.ThinkingMDTheme
 }
 
 // documentMarkdownTheme 对齐 Electron .markdown.markdown-document 变体（供计划面板与计划卡正文使用）。
 func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.replyMarkdownTheme(p)
-	if a.Composer.DocumentMDTheme != nil {
-		return a.Composer.DocumentMDTheme
+	if a.composer.DocumentMDTheme != nil {
+		return a.composer.DocumentMDTheme
 	}
 	const gap = 0.65
 	th := *base
@@ -248,8 +248,8 @@ func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
 		th.Headings[i].Top = gap + tops[i]*sizes[i]
 		th.Headings[i].Bottom = gap
 	}
-	a.Composer.DocumentMDTheme = &th
-	return a.Composer.DocumentMDTheme
+	a.composer.DocumentMDTheme = &th
+	return a.composer.DocumentMDTheme
 }
 
 // buildDocumentMarkdown 以静态文档模式（无流式逐字揭示）渲染完整 Markdown 内容，供窄屏计划审批卡正文等处复用。
@@ -265,7 +265,7 @@ func (a *view) buildDocumentMarkdown(key, text, docDir string) {
 	}
 	if theme.IsBound() {
 		opts.Theme = func() *markdown.Theme {
-			_ = a.Signals.Watch(kit.DomainSettings)
+			_ = a.signals.Watch(kit.DomainSettings)
 			return a.documentMarkdownTheme(pal.Get())
 		}
 	}
@@ -401,7 +401,7 @@ func (a *view) buildDisplayMathBlock(tex string, pal ui.Reader[theme.Palette], k
 	if pal == nil {
 		pal = theme.Reader()
 	}
-	fontSize := a.Prefs.FontSizeValue()
+	fontSize := a.prefs.FontSizeValue()
 	if fontSize <= 0 {
 		fontSize = theme.FontTitle
 	}

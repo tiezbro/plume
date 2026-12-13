@@ -364,7 +364,7 @@ func TestOfferBarHandedOffStripEnvSectionSettingsAndDeactivate(t *testing.T) {
 	h.app.Sessions = append(h.app.Sessions, runChild, waitChild, forkChild)
 	h.app.Views[runChild.ID] = &state.SessionView{Id: runChild.ID, Cancel: func() {}, LastToolSummary: "go test"}
 	h.app.Views[waitChild.ID] = &state.SessionView{Id: waitChild.ID}
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{ID: "apr-1", SessionID: waitChild.ID, Title: "允许执行迁移"},
 	})
 	// 另在主会话队列再放一条普通审批，验证 OfferCard 共享审批队列并展示 +1 排队计数。
@@ -395,7 +395,7 @@ func TestOfferBarHandedOffStripEnvSectionSettingsAndDeactivate(t *testing.T) {
 	}
 	// 验证 Offer 已进入 Overlays.Approvals（带 RequestKindOffer、等待文案与桌面通知）。
 	var offerPA *state.PendingApproval
-	for _, pa := range h.app.Overlays.Approvals {
+	for _, pa := range h.app.AgentRuntime.Approvals {
 		if pa != nil && pa.Req.ID == "offer-ui-1" {
 			offerPA = pa
 			break

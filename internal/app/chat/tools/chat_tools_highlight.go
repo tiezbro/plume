@@ -399,7 +399,7 @@ func (a *view) buildTailLiveThought(cp *state.ChatPane, groupKey string, liveThi
 		})
 	}
 	readThinkStart := func() time.Time {
-		_ = a.Signals.Watch(kit.DomainChat)
+		_ = a.signals.Watch(kit.DomainChat)
 		return liveThink.ThinkingStartedAt
 	}
 	ui.Watch(readThinkStart, func(startAt, _ time.Time) { arm(startAt) })
@@ -435,10 +435,11 @@ func (a *view) buildInlineGroupThought(view *state.SessionView, cp *state.ChatPa
 	}
 	ui.Box().Key(paneScopedKey(cp, fmt.Sprintf("tthink-%s-%d-%d", groupKey, idx, m.Id))).Style(attrs...).Children(func() {
 		if a.host.BuildThinkingBlock != nil {
-			prev := a.Overlays.RenderPane
-			a.Overlays.RenderPane = cp
+			win := a.currentWindow()
+			prev := win.RenderPane
+			win.RenderPane = cp
 			a.host.BuildThinkingBlock(view, m, live)
-			a.Overlays.RenderPane = prev
+			win.RenderPane = prev
 		}
 	})
 }

@@ -42,7 +42,7 @@ func TestP8PanelPopoutZeroRebuildOnThemeLocaleAndPinStable(t *testing.T) {
 				}
 				return tabTitleZH
 			},
-			BuildSinglePanelTabContent: func(_ *state.PanelTab, _ float32) {
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ *state.PanelTab, _ float32) {
 				bodyMounts++
 				ui.Box().Key("pw-body-probe").Ref(&bodyEl).Style(s.Width(s.Fill), s.Height(s.Fill))
 			},
@@ -147,7 +147,7 @@ func TestP8SessionPopoutZeroRebuildOnThemeLocaleAndPinStable(t *testing.T) {
 		},
 		SessionPopoutHost: SessionPopoutHost{
 			SessionTitleByID: func(string) string { return sessTitle },
-			BuildChatPaneFor: func(_ *state.ChatPane) {
+			BuildChatPaneFor: func(_ *state.WindowScope, _ *state.PaneScope) {
 				paneMounts++
 				ui.Box().Key("sw-pane-probe").Ref(&paneEl).Style(s.Grow(1), s.Height(s.Fill))
 			},

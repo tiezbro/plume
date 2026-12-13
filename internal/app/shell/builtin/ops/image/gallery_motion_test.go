@@ -179,10 +179,10 @@ func TestGalleryTileClickAnimatesOpenAndCloseFlight(t *testing.T) {
 		t.Fatalf("click stage zoom: %v", err)
 	}
 	tester.Frame()
-	if app.Overlays.Lightbox.Active == nil || len(app.Overlays.Lightbox.Active.Images) != 1 {
-		t.Fatalf("expected lightbox opened from stage, got %+v", app.Overlays.Lightbox.Active)
+	if app.MainWindow().Lightbox.Active == nil || len(app.MainWindow().Lightbox.Active.Images) != 1 {
+		t.Fatalf("expected lightbox opened from stage, got %+v", app.MainWindow().Lightbox.Active)
 	}
-	gotOrigin := app.Overlays.Lightbox.Active.Images[0].OriginRect
+	gotOrigin := app.MainWindow().Lightbox.Active.Images[0].OriginRect
 	if gotOrigin.W <= 0 || gotOrigin.H <= 0 {
 		t.Fatalf("expected non-empty OriginRect passed to lightbox, got %+v", gotOrigin)
 	}

@@ -322,3 +322,106 @@ func TestDecodeAndValidateActionEvent(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionMarkSpecDecodeCloneAndValidation(t *testing.T) {
+	// 1. 仅携带 sessionMark 的 session_mark 文档（含 row:<sessionID> ID 与全字段）应通过严格解码并深拷贝。
+	raw := `{
+		"schemaVersion": 2,
+		"slot": "session_mark",
+		"id": "row:550e8400-e29b-41d4-a716-446655440000",
+		"sessionMark": {
+			"tone": "warning",
+			"pillText": "01:43",
+			"pillIcon": "check",
+			"pillTooltip": "等待审批",
+			"pillMono": true,
+			"trailingIcon": "circle-help",
+			"trailingTooltip": "等待审批确认",
+			"hideLeadingStatus": true,
+			"hideUpdatedAt": true,
+			"hideDefaultBadges": true,
+			"refreshAfterMs": 1000
+		}
+	}`
+	doc, err := DecodeDocument([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeDocument sessionMark valid failed: %v", err)
+	}
+	if doc.SessionMark == nil || doc.SessionMark.Tone != ToneWarning || doc.SessionMark.PillText != "01:43" ||
+		doc.SessionMark.PillIcon != "check" || doc.SessionMark.PillTooltip != "等待审批" || !doc.SessionMark.PillMono ||
+		doc.SessionMark.TrailingIcon != "circle-help" || doc.SessionMark.TrailingTooltip != "等待审批确认" ||
+		!doc.SessionMark.HideLeadingStatus || !doc.SessionMark.HideUpdatedAt || !doc.SessionMark.HideDefaultBadges ||
+		doc.SessionMark.RefreshAfterMs != 1000 {
+		t.Fatalf("unexpected decoded sessionMark: %+v", doc.SessionMark)
+	}
+
+	// Clone 必须深拷贝 SessionMark 指针。
+	cp := doc.Clone()
+	cp.SessionMark.PillText = "mutated"
+	if doc.SessionMark.PillText != "01:43" {
+		t.Fatal("Document.Clone must deep-copy SessionMark pointer")
+	}
+
+	// 边界值 refreshAfterMs = 0 与 MaxSessionMarkRefreshMs 均合法，空 sessionMark 对象也可通过非空校验。
+	for _, bound := range []string{
+		`{"schemaVersion":2,"slot":"session_mark","id":"row:s-min","sessionMark":{"refreshAfterMs":0}}`,
+		`{"schemaVersion":2,"slot":"session_mark","id":"row:s-max","sessionMark":{"tone":"success","refreshAfterMs":86400000}}`,
+		`{"schemaVersion":2,"slot":"session_mark","id":"mark_plain","sessionMark":{}}`,
+	} {
+		if _, err := DecodeDocument([]byte(bound)); err != nil {
+			t.Fatalf("expected valid sessionMark bound %s, got %v", bound, err)
+		}
+	}
+
+	// 2. 拒绝非法槽位、null、未知字段、非法枚举/图标/字符与越界 refreshAfterMs。
+	badCases := []struct {
+		name string
+		raw  string
+	}{
+		{"wrong_slot", `{"schemaVersion":2,"slot":"composer_chip","id":"chip_1","title":"x","sessionMark":{"tone":"info"}}`},
+		{"row_id_on_non_session_mark", `{"schemaVersion":2,"slot":"composer_chip","id":"row:s1","title":"x"}`},
+		{"empty_row_id_suffix", `{"schemaVersion":2,"slot":"session_mark","id":"row:","sessionMark":{"tone":"info"}}`},
+		{"row_id_with_space", `{"schemaVersion":2,"slot":"session_mark","id":"row:s 1","sessionMark":{"tone":"info"}}`},
+		{"null_session_mark", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","title":"x","sessionMark":null}`},
+		{"non_object_session_mark", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":"bad"}`},
+		{"null_inner_field", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"tone":null}}`},
+		{"unknown_inner_field", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"extra":true}}`},
+		{"invalid_tone", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"tone":"amber"}}`},
+		{"invalid_pill_text_ctrl", "{\"schemaVersion\":2,\"slot\":\"session_mark\",\"id\":\"row:s1\",\"sessionMark\":{\"pillText\":\"a\\u0007b\"}}"},
+		{"pill_text_too_long", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"pillText":"` + strings.Repeat("x", MaxLabelRunes+1) + `"}}`},
+		{"invalid_pill_icon", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"pillIcon":"BadIcon"}}`},
+		{"pill_tooltip_too_long", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"pillTooltip":"` + strings.Repeat("x", MaxTooltipRunes+1) + `"}}`},
+		{"invalid_trailing_icon", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"trailingIcon":"../evil"}}`},
+		{"trailing_tooltip_too_long", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"trailingTooltip":"` + strings.Repeat("x", MaxTooltipRunes+1) + `"}}`},
+		{"negative_refresh_ms", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"refreshAfterMs":-1}}`},
+		{"overflow_refresh_ms", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"refreshAfterMs":86400001}}`},
+		{"float_refresh_ms", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"refreshAfterMs":12.5}}`},
+		{"non_bool_pill_mono", `{"schemaVersion":2,"slot":"session_mark","id":"row:s1","sessionMark":{"pillMono":"yes"}}`},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeDocument([]byte(tc.raw)); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// 3. 直接构造 Go 结构体绕过 DecodeDocument 也必须被 Document.Validate() 拦截。
+	if err := (Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          SlotWelcomeLine,
+		ID:            "w1",
+		Title:         "t",
+		SessionMark:   &SessionMarkSpec{Tone: ToneInfo},
+	}).Validate(); err == nil {
+		t.Fatal("expected struct with SessionMark on non-session_mark slot to fail Validate")
+	}
+	if err := (Document{
+		SchemaVersion: SchemaVersion,
+		Slot:          SlotSessionMark,
+		ID:            "row:s1",
+		SessionMark:   &SessionMarkSpec{RefreshAfterMs: MaxSessionMarkRefreshMs + 1},
+	}).Validate(); err == nil {
+		t.Fatal("expected struct with out-of-range RefreshAfterMs to fail Validate")
+	}
+}

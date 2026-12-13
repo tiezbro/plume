@@ -32,8 +32,8 @@ const (
 )
 
 func (a *view) gitCanSplitWidth(measured float32) bool {
-	if measured <= 0 && a.Panels.PanelHandle.Valid() {
-		measured = a.Panels.PanelHandle.Bounds().W
+	if measured <= 0 && a.panels.PanelHandle.Valid() {
+		measured = a.panels.PanelHandle.Bounds().W
 	}
 	// 因为首帧尚未测宽时若默认放行分栏会导致窄面板误按分栏挂载，仅在实测宽度达到阈值后才允许分栏。
 	return measured >= diffstream.SplitMinWidth
@@ -74,7 +74,7 @@ func (a *view) ensureGitChangesCache(tab *state.PanelTab, st *state.GitPanelStat
 }
 
 func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState) {
-	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
+	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	isCleanMemo := ui.NewMemo(func() bool {
 		_ = panelRev.Get()
 		sc, uc := splitGitChanges(st.Status.Changes)
@@ -124,8 +124,8 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 				return gitChangesToolbarKey{
 					files: len(cache.stagedItems) + len(cache.unstagedItems), added: cache.stagedAdded + cache.unstagedAdded,
 					removed: cache.stagedRemoved + cache.unstagedRemoved, anyExpanded: anyExpandedMemo.Get(),
-					canSplit: canSplitMemo.Get(), split: a.Prefs.DiffSplit, wrap: a.Prefs.DiffWrapEnabled(),
-					treeView: a.Prefs.DiffTreeView, reduced: a.ReduceMotion() || pal.Get().Reduced, loc: c.Locale(),
+					canSplit: canSplitMemo.Get(), split: a.prefs.DiffSplit, wrap: a.prefs.DiffWrapEnabled(),
+					treeView: a.prefs.DiffTreeView, reduced: a.reduceMotion() || pal.Get().Reduced, loc: c.Locale(),
 				}
 			})
 			ui.DynamicOn(toolbarKeyMemo.Get, func(tk gitChangesToolbarKey) {
@@ -143,7 +143,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 				}, func() {
 					ui.DynamicOn(func() gitChangesListKey {
 						_ = panelRev.Get()
-						return gitChangesListKey{statusRev: st.StatusRev, treeView: a.Prefs.DiffTreeView, root: st.Status.Root, loc: c.Locale()}
+						return gitChangesListKey{statusRev: st.StatusRev, treeView: a.prefs.DiffTreeView, root: st.Status.Root, loc: c.Locale()}
 					}, func(lk gitChangesListKey) {
 						m := locales.In(lk.loc)
 						cache, staged, unstaged := a.ensureGitChangesCache(tab, st)
@@ -205,7 +205,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 			clearComments := func() {
 				gitDiffComments.Clear(repoRoot)
 				a.setDiffDraftFor(repoRoot, nil)
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			}
 			diffstream.CommentsBar(diffstream.CommentsBarSpec{
 				Key: fmt.Sprintf("git-comments-bar-%d", tab.Id), Count: ck.count,
@@ -263,7 +263,7 @@ func gitChangeDiffItems(changes []gitutil.FileChange, staged bool) (items []gitu
 
 // buildGitDiffToolbar 复用 diffstream.Toolbar 渲染 34px 固定工具栏，并附加树形/平铺切换按钮。
 func (a *view) buildGitDiffToolbar(tabID, files, added, removed int, expanded, canSplit, reduced bool, m locales.Messages, onToggleAll func()) {
-	wrapEnabled := a.Prefs.DiffWrapEnabled()
+	wrapEnabled := a.prefs.DiffWrapEnabled()
 	wrapTip := m.GitDiffWrap()
 	if wrapEnabled {
 		wrapTip = m.GitDiffUnwrap()
@@ -275,7 +275,7 @@ func (a *view) buildGitDiffToolbar(tabID, files, added, removed int, expanded, c
 		TotalRemoved:   removed,
 		AnyExpanded:    expanded,
 		CanSplit:       canSplit,
-		Split:          func() bool { return a.Prefs.DiffSplit },
+		Split:          func() bool { return a.prefs.DiffSplit },
 		Wrap:           wrapEnabled,
 		Reduced:        reduced,
 		ExpandAllTip:   m.GitDiffExpandAll(),
@@ -285,18 +285,18 @@ func (a *view) buildGitDiffToolbar(tabID, files, added, removed int, expanded, c
 		WrapTip:        wrapTip,
 		OnToggleAll:    onToggleAll,
 		OnSplitChange: func(split bool) {
-			a.Prefs.DiffSplit = split
-			a.SavePreferences()
-			a.Signals.Notify(kit.DomainPanel)
+			a.prefs.DiffSplit = split
+			a.savePreferences()
+			a.signals.Notify(kit.DomainPanel)
 		},
 		OnWrapToggle: func() {
-			a.Prefs.DiffWrap = state.BoolPtr(!wrapEnabled)
-			a.SavePreferences()
-			a.Signals.Notify(kit.DomainPanel)
+			a.prefs.DiffWrap = state.BoolPtr(!wrapEnabled)
+			a.savePreferences()
+			a.signals.Notify(kit.DomainPanel)
 		},
 		TailSlot: func() {
 			treeTip, treeIcon := m.GitDiffTreeView(), icons.FolderTree
-			if a.Prefs.DiffTreeView {
+			if a.prefs.DiffTreeView {
 				treeTip, treeIcon = m.GitDiffFlatView(), icons.List
 			}
 			action.IconButton(action.IconSpec{
@@ -307,12 +307,12 @@ func (a *view) buildGitDiffToolbar(tabID, files, added, removed int, expanded, c
 				Size:       22,
 				IconSize:   13,
 				Radius:     theme.Reader().Peek().RBtn,
-				Active:     func() bool { return a.Prefs.DiffTreeView },
+				Active:     func() bool { return a.prefs.DiffTreeView },
 				ShrinkZero: true,
 				OnClick: func() {
-					a.Prefs.DiffTreeView = !a.Prefs.DiffTreeView
-					a.SavePreferences()
-					a.Signals.Notify(kit.DomainPanel)
+					a.prefs.DiffTreeView = !a.prefs.DiffTreeView
+					a.savePreferences()
+					a.signals.Notify(kit.DomainPanel)
 				},
 			})
 		},
@@ -341,7 +341,7 @@ func (a *view) buildGitChangeSection(spec gitChangeSectionSpec) {
 	staged := spec.staged
 	m := spec.m
 
-	pal, panelRev := theme.Reader(), a.Signals.Signal(kit.DomainPanel)
+	pal, panelRev := theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	busyFn := a.gitBusyReader(st)
 	changeByPath := make(map[string]gitutil.FileChange, len(spec.rawChanges))
 	for _, ch := range spec.rawChanges {
@@ -466,7 +466,7 @@ func (a *view) buildGitChangeSection(spec gitChangeSectionSpec) {
 		})
 	}
 
-	if a.Prefs.DiffTreeView {
+	if a.prefs.DiffTreeView {
 		var tree *gitutil.TreeNode
 		if spec.cache != nil {
 			treeSlot := &spec.cache.unstagedTree
@@ -517,16 +517,16 @@ func (a *view) generateCommitMessageIntoDialog(st *state.GitPanelState) {
 	}
 	genPlan := a.resolveCommitGenPlan(true)
 	if !genPlan.canGenerate() {
-		a.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: genPlan.reason, Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: genPlan.reason, Type: "error"})
 		return
 	}
 	st.Busy, st.CommitAction = true, "generating"
-	a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+	a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 	root := st.Status.Root
-	sessionID := a.CurrentID
+	sessionID := a.currentID()
 	locale := cmp.Or(st.CommitLang, i18n.Locale())
 	runOneshot := a.host.RunOneshotText
-	rt := a.RT
+	rt := a.rt
 	var ag *agent.Kernel
 	if rt != nil {
 		ag = rt.Agent

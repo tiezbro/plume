@@ -46,23 +46,27 @@ func (a *app) syncPluginUIFrame() {
 }
 
 func (a *app) hasMainNonSettingsOverlayOpen() bool {
-	if a.Overlays.ActivePluginRailPage != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if rc := a.RT.Ext.Plugins.RailPageContributorFor(a.Overlays.ActivePluginRailPage, locales.Messages{}); rc != nil {
+	mainWin := a.MainWindow()
+	if mainWin.ActivePluginRailPage != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+		if rc := a.RT.Ext.Plugins.RailPageContributorFor(mainWin.ActivePluginRailPage, locales.Messages{}); rc != nil {
 			if oc, ok := rc.(stateplugins.RailPageOverlayContributor); ok && oc.HasRailPageOverlay() {
 				return true
 			}
 		}
 	}
-	return a.HasSessionOverlay() || a.Workspace.ProjectMenu != nil ||
+	menuInMain := a.SessionList.Menu != nil && (a.SessionList.Menu.WindowID == "" || a.SessionList.Menu.WindowID == state.MainWindowID)
+	pickerInMain := a.Workspace.ProjectPickerOpen && (a.Workspace.ProjectPickerWindowID == "" || a.Workspace.ProjectPickerWindowID == state.MainWindowID)
+	branchInMain := a.Workspace.BranchMenuOpen && (a.Workspace.BranchMenuWindowID == "" || a.Workspace.BranchMenuWindowID == state.MainWindowID)
+	return menuInMain || mainWin.HasSessionDialog() || a.Workspace.ProjectMenu != nil ||
 		a.SessionList.ProjectSortMenuOpen || a.SessionList.Shortcuts.HasOverlay() ||
-		a.Workspace.ProjectPickerOpen || a.Workspace.BranchMenuOpen ||
-		a.Overlays.Popovers.PermOpen || a.Overlays.ModelMenu.Open ||
-		a.Overlays.Popovers.NotifyOpen || a.SkinStudio.QuickPopoverOpen ||
-		a.Overlays.Popovers.ContextOpen || a.Overlays.Popovers.ThinkingOpen || a.Panels.PanelAddMenuOpen ||
+		pickerInMain || branchInMain ||
+		mainWin.HasAnyPanePopoverOpen() ||
+		mainWin.NotifyOpen || a.SkinStudio.QuickPopoverOpen ||
+		a.Panels.PanelAddMenuOpen ||
 		a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open ||
-		a.Overlays.EnvCard.HasOpenMenu() || a.Overlays.EnvCard.OverlayOpen ||
+		mainWin.EnvCard.HasOpenMenu() || mainWin.EnvCard.OverlayOpen ||
 		a.AgentRuntime.Workflow.HasOpenPopover() ||
-		a.HasOpenPreviewTreePopover() || a.AgentRuntime.EnvRuntime.HasOpenMenu() ||
+		a.HasOpenPreviewTreePopover() || mainWin.EnvRuntime.HasOpenMenu() ||
 		panelframe.HasDiagnosticsPopoverOpen(&a.App) ||
 		panelframe.HasDiagnosticsModalOpen(&a.App)
 }
@@ -242,16 +246,17 @@ func (a *app) renderBackdropLayer(scope string) {
 	}
 }
 func (a *app) resolveActiveRailPage(m locales.Messages) stateplugins.RailPageContributor {
+	mainWin := a.MainWindow()
 	if a.AgentRuntime.SidebarNav.IsExtensions() {
-		a.Overlays.ActivePluginRailPage = ""
+		mainWin.ActivePluginRailPage = ""
 		return nil
 	}
-	if a.Overlays.ActivePluginRailPage != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if rc := a.RT.Ext.Plugins.RailPageContributorFor(a.Overlays.ActivePluginRailPage, m); rc != nil {
+	if mainWin.ActivePluginRailPage != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+		if rc := a.RT.Ext.Plugins.RailPageContributorFor(mainWin.ActivePluginRailPage, m); rc != nil {
 			return rc
 		}
 	}
-	a.Overlays.ActivePluginRailPage = ""
+	mainWin.ActivePluginRailPage = ""
 	return nil
 }
 func (a *app) watchDomains(domains ...kit.UIDomain) {
@@ -295,7 +300,7 @@ func (a *app) initScreenHost(pluginRT *pluginruntime.Runtime, dataDir string) {
 		},
 		WriteClipboardText: a.Host.WriteClipboardText, WriteClipboardImage: a.Host.WriteClipboardImage, OnShortcutTriggered: pluginRT.SendShortcutTriggered,
 	})
-	if a.Overlays.OnboardingOpen {
+	if a.MainWindow().OnboardingOpen {
 		a.screenHost.SetShortcutsSuspended(true)
 	}
 }

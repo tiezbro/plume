@@ -227,10 +227,11 @@ func SubmitInlineEditFor(
 // ForkAtMessageFor 从指定会话的目标消息分叉出新会话并切换打开，用户消息分叉时将正文与附件放回新会话草稿。
 func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, openSession func(string)) {
 	view := ResolveViewForMessage(a, sessionID, msg)
-	if a == nil || view == nil || view.Disposed || view.Id == "" || msg == nil || msg.Seq < 0 || a.RT.Data.Store == nil || a.Overlays.Confirms.ForkingSession {
+	win := a.CurrentWindow()
+	if a == nil || win == nil || view == nil || view.Disposed || view.Id == "" || msg == nil || msg.Seq < 0 || a.RT.Data.Store == nil || win.Confirms.ForkingSession {
 		return
 	}
-	a.Overlays.Confirms.ForkingSession = true
+	win.Confirms.ForkingSession = true
 	a.Signals.Notify(kit.DomainOverlays)
 	throughSeq := msg.Seq
 	var restoreMsg *state.ChatMessage
@@ -256,7 +257,7 @@ func ForkAtMessageFor(a *state.App, sessionID string, msg *state.ChatMessage, op
 			onForked(sid, forked.ID)
 		}
 		apply := func() {
-			a.Overlays.Confirms.ForkingSession = false
+			win.Confirms.ForkingSession = false
 			if err != nil {
 				a.PushToast(ui.Toast{Title: locales.AppForkFailedToast(err.Error()), Type: "error"})
 				return

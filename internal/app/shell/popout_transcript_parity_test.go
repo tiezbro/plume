@@ -149,7 +149,9 @@ func TestPopoutSameSessionDualWindowViewportAndEnvCardIsolation(t *testing.T) {
 	if h.app.TranscriptViewportFor(sw.Pane, view) != &sw.Viewport {
 		t.Fatal("独立窗应绑定 sw.Viewport")
 	}
-	if h.app.EnvCardStateFor(h.app.ActivePane()) != &h.app.Overlays.EnvCard || h.app.EnvCardStateFor(sw.Pane) != &sw.EnvCard {
+	mainWin := h.app.MainWindow()
+	swWin := sw.EnsureScope(&h.app.App)
+	if h.app.EnvCardStateFor(h.app.ActivePane()) != &mainWin.EnvCard || h.app.EnvCardStateFor(sw.Pane) != &swWin.EnvCard {
 		t.Fatal("主窗口与独立窗必须使用彼此独立的 EnvCard 状态")
 	}
 
@@ -173,8 +175,8 @@ func TestPopoutSameSessionDualWindowViewportAndEnvCardIsolation(t *testing.T) {
 	}
 
 	// 3. 在 780px 窄独立窗中点开悬浮环境卡片，仅独立窗打开，主窗口环境卡状态不受影响。
-	h.app.Overlays.EnvCard.OverlayOpen = false
-	sw.EnvCard.OverlayOpen = false
+	mainWin.EnvCard.OverlayOpen = false
+	swWin.EnvCard.OverlayOpen = false
 	h.notifyAll()
 	m := locales.In("zh-Hans")
 	if err := swTester.Click(m.EnvToggleLabel()); err != nil {
@@ -182,10 +184,10 @@ func TestPopoutSameSessionDualWindowViewportAndEnvCardIsolation(t *testing.T) {
 	}
 	swTester.Frame()
 	h.tester.Frame()
-	if !sw.EnvCard.OverlayOpen {
+	if !swWin.EnvCard.OverlayOpen {
 		t.Fatal("窄独立窗点击环境卡开关后应打开独立窗的悬浮环境卡")
 	}
-	if h.app.Overlays.EnvCard.OverlayOpen {
+	if mainWin.EnvCard.OverlayOpen {
 		t.Fatal("打开独立窗环境卡不应串改主窗口的 EnvCard.OverlayOpen")
 	}
 }
@@ -276,21 +278,25 @@ func TestPopoutHeaderMenuLightboxAndConfirmDialogsIsolatedAndCleaned(t *testing.
 	if h.tester.HasText(m.RetryConfirmTitle()) {
 		t.Fatalf("独立窗重试确认框不得串弹到主窗，main texts=%v", h.tester.Texts())
 	}
-	if h.app.Overlays.Lightbox.Active == nil || h.app.Overlays.Lightbox.Active.PaneID != sw.Pane.ID {
-		t.Fatalf("灯箱应归属独立窗格 %q，got=%+v", sw.Pane.ID, h.app.Overlays.Lightbox.Active)
+	swWin := sw.EnsureScope(&h.app.App)
+	if swWin.Lightbox.Active == nil || swWin.Lightbox.Active.PaneID != sw.Pane.ID {
+		t.Fatalf("灯箱应归属独立窗格 %q，got=%+v", sw.Pane.ID, swWin.Lightbox.Active)
+	}
+	if h.app.MainWindow().Lightbox.Active != nil {
+		t.Fatalf("独立窗灯箱不得串写主窗：got=%+v", h.app.MainWindow().Lightbox.Active)
 	}
 
 	// 3. 挂载文件候选菜单与撤回确认后直接关闭独立窗，全部瞬态必须彻底清零。
-	h.app.SetConfirmTarget(sw.Pane.ID, sB.ID)
-	h.app.Overlays.Confirms.Revert = &state.RevertConfirmState{SessionID: sB.ID}
-	h.app.Overlays.Popovers.FileCandidates = &state.FileCandidatesMenuState{PaneID: sw.Pane.ID, Candidates: []string{"README.md"}}
+	swWin.SetConfirmTarget(sw.Pane.ID, sB.ID)
+	swWin.Confirms.Revert = &state.RevertConfirmState{SessionID: sB.ID}
+	swWin.FileCandidates = &state.FileCandidatesMenuState{PaneID: sw.Pane.ID, Candidates: []string{"README.md"}}
 	deskwin.CloseSessionWindow(&h.app.App, sB.ID)
-	if h.app.Overlays.Confirms.Retry != nil || h.app.Overlays.Confirms.Revert != nil || h.app.Overlays.Lightbox.Active != nil ||
-		h.app.Overlays.Popovers.FileCandidates != nil || h.app.SessionList.Menu != nil ||
-		h.app.Overlays.Popovers.AnchorPaneID != "" || h.app.Overlays.Confirms.TargetPaneID != "" {
-		t.Fatalf("关闭独立窗后必须清空所有归属浮层与确认框态：retry=%v revert=%v lb=%v fc=%v menu=%v anchor=%q target=%q",
-			h.app.Overlays.Confirms.Retry != nil, h.app.Overlays.Confirms.Revert != nil, h.app.Overlays.Lightbox.Active != nil,
-			h.app.Overlays.Popovers.FileCandidates != nil, h.app.SessionList.Menu != nil, h.app.Overlays.Popovers.AnchorPaneID, h.app.Overlays.Confirms.TargetPaneID)
+	if h.app.Window(swWin.WindowID) != nil || swWin.Confirms.Retry != nil || swWin.Confirms.Revert != nil || swWin.Lightbox.Active != nil ||
+		swWin.FileCandidates != nil || h.app.SessionList.Menu != nil ||
+		swWin.AnchorPaneID != "" || swWin.Confirms.TargetPaneID != "" {
+		t.Fatalf("关闭独立窗后必须清空所有归属浮层与确认框态：winAlive=%v retry=%v revert=%v lb=%v fc=%v menu=%v anchor=%q target=%q",
+			h.app.Window(swWin.WindowID) != nil, swWin.Confirms.Retry != nil, swWin.Confirms.Revert != nil, swWin.Lightbox.Active != nil,
+			swWin.FileCandidates != nil, h.app.SessionList.Menu != nil, swWin.AnchorPaneID, swWin.Confirms.TargetPaneID)
 	}
 }
 

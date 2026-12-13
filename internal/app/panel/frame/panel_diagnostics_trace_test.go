@@ -62,7 +62,7 @@ func TestTasksHostInjectsSubagentsAndEndpointDiscoveryExport(t *testing.T) {
 	a.RT.Ext.Plugins = reg
 
 	var stoppedSession string
-	v := &view{App: a, host: &Host{StopSession: func(id string) { stoppedSession = id }}}
+	v := newView(a, &Host{StopSession: func(id string) { stoppedSession = id }})
 	host := v.tasksHost(true)
 	if host.OnOpenURL != nil {
 		t.Fatal("无内置浏览器时 tasksHost 不应同时注入 OnOpenURL 造成双外部打开按钮")
@@ -144,7 +144,7 @@ func TestTraceHostFallsBackToSessionHistoryAndCaches(t *testing.T) {
 		uiQueue <- fn
 	})
 
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	_ = v.traceHost(true, 0)
 	select {
 	case fn := <-uiQueue:

@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
@@ -84,12 +83,12 @@ func isTempChatWorkspaceDirName(name string) bool {
 	return strings.HasPrefix(strings.ToLower(trimmed), tempChatWorkspacePrefix)
 }
 
-func isTempChatWorkspacePath(a *state.App, dir string) bool {
+func (a *view) isTempChatWorkspacePath(dir string) bool {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
 		return false
 	}
-	if a != nil && a.IsChatWorkspacePath(trimmed) {
+	if a != nil && a.isChatWorkspacePath != nil && a.isChatWorkspacePath(trimmed) {
 		return true
 	}
 	return isTempChatWorkspaceDirName(cardFolderName(trimmed))
@@ -99,17 +98,17 @@ func isTempChatWorkspacePath(a *state.App, dir string) bool {
 // 散聊或 chat-* 临时工作区目录一律返回空字符串，整行隐藏且绝不泄露临时目录 UUID。
 func (a *view) resolveSessionCardProjectName(summary session.Summary) string {
 	if summary.ProjectID != "" {
-		if proj, _ := a.FindProject(summary.ProjectID); proj != nil {
+		if proj, _ := a.findProject(summary.ProjectID); proj != nil {
 			name := strings.TrimSpace(proj.Name)
-			if name != "" && !isTempChatWorkspacePath(a.App, proj.Path) && !isTempChatWorkspaceDirName(name) {
+			if name != "" && !a.isTempChatWorkspacePath(proj.Path) && !isTempChatWorkspaceDirName(name) {
 				return name
 			}
 		}
 	}
-	if summary.CWD != "" && !isTempChatWorkspacePath(a.App, summary.CWD) {
-		if proj, _ := a.FindProjectByPath(summary.CWD); proj != nil {
+	if summary.CWD != "" && !a.isTempChatWorkspacePath(summary.CWD) {
+		if proj, _ := a.findProjectByPath(summary.CWD); proj != nil {
 			name := strings.TrimSpace(proj.Name)
-			if name != "" && !isTempChatWorkspacePath(a.App, proj.Path) && !isTempChatWorkspaceDirName(name) {
+			if name != "" && !a.isTempChatWorkspacePath(proj.Path) && !isTempChatWorkspaceDirName(name) {
 				return name
 			}
 		}
@@ -171,22 +170,22 @@ func (a *view) buildProjectHoverCard(
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	reducedFn := func() bool { return a.ReduceMotion() || theme.ReducedOf(r)() }
+	reducedFn := func() bool { return a.reduceMotion() || theme.ReducedOf(r)() }
 
 	localMeasuredH := ui.NewSignal[float32](0)
 	measuredForID := ""
 	effectiveHeight := func() float32 {
-		curID := a.SessionList.HoverCard.ShownID
+		curID := a.sessionList.HoverCard.ShownID
 		if h := localMeasuredH.Get(); h > 0 && measuredForID == curID {
 			return h
 		}
-		if proj, _ := a.FindProject(curID); proj != nil {
+		if proj, _ := a.findProject(curID); proj != nil {
 			return float32(72 + len(uniqueProjectFolders(*proj))*20)
 		}
 		return 92
 	}
 
-	ovSig := a.OverlaySignals()
+	ovSig := a.mainWin.OverlaySignals()
 	ui.Overlay(func() {
 		card := ui.Column().Key("sidebar-project-card").Style(
 			s.Position(s.Absolute),
@@ -243,7 +242,7 @@ func (a *view) buildProjectHoverCard(
 			if sz.Height <= 0 {
 				return
 			}
-			hc := &a.SessionList.HoverCard
+			hc := &a.sessionList.HoverCard
 			measuredForID = hc.ShownID
 			hc.MeasuredH = sz.Height
 			if localMeasuredH.Peek() != sz.Height {
@@ -264,8 +263,8 @@ func (a *view) buildProjectHoverCard(
 			}
 			ui.DynamicOn(func() projectCardKey {
 				pid := ovSig.HoverCardID.Get()
-				_ = a.Signals.Watch(kit.DomainSidebar)
-				pr, _ := a.FindProject(pid)
+				_ = a.signals.Watch(kit.DomainSidebar)
+				pr, _ := a.findProject(pid)
 				if pr == nil {
 					return projectCardKey{}
 				}
@@ -281,7 +280,7 @@ func (a *view) buildProjectHoverCard(
 				if k.projectID == "" {
 					return
 				}
-				pr, _ := a.FindProject(k.projectID)
+				pr, _ := a.findProject(k.projectID)
 				if pr == nil {
 					return
 				}
@@ -397,7 +396,7 @@ func (a *view) buildGroupActivityMark(
 func (a *view) buildGroupActivity(sessions []session.Summary, count int, countColor s.Color) {
 	r := theme.Reader()
 	mark, activeCount := a.groupActivityOf(sessions)
-	if a.buildGroupActivityMark(r, mark, activeCount, 14, false, a.ReduceMotion()) {
+	if a.buildGroupActivityMark(r, mark, activeCount, 14, false, a.reduceMotion()) {
 		return
 	}
 	if count > 0 {

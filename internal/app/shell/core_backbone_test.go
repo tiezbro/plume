@@ -210,8 +210,8 @@ func TestProjectConfigTighteningAndPermissionModes(t *testing.T) {
 	// 尝试切到「完全访问」必须弹确认对话框。
 	chattools.RequestPermissionModeChange(&h.app.App, &h.app.chat.tools, agent.PermissionFull)
 	h.settle()
-	if !h.app.Overlays.Confirms.FullAccess || !h.tester.HasText("开启完全访问？") {
-		t.Fatalf("切到完全访问前应弹确认框，fullAccessConfirm=%v texts=%q", h.app.Overlays.Confirms.FullAccess, h.tester.Texts())
+	if !h.app.MainWindow().Confirms.FullAccess || !h.tester.HasText("开启完全访问？") {
+		t.Fatalf("切到完全访问前应弹确认框，fullAccessConfirm=%v texts=%q", h.app.MainWindow().Confirms.FullAccess, h.tester.Texts())
 	}
 	if err := h.tester.Click("确认开启"); err != nil {
 		t.Fatal(err)
@@ -479,10 +479,10 @@ func TestMultiStepToolGroupCardsApprovalAndPersistence(t *testing.T) {
 
 	h.sendByEnter("把 app.txt 第二行改成大写")
 	// 等待 edit 触发审批卡。
-	h.applyUntil("审批卡出现", func() bool { return len(h.app.Overlays.Approvals) == 1 })
+	h.applyUntil("审批卡出现", func() bool { return len(h.app.AgentRuntime.Approvals) == 1 })
 	h.settle()
 
-	if h.app.Overlays.Approvals[0].DiffState == nil {
+	if h.app.AgentRuntime.Approvals[0].DiffState == nil {
 		t.Fatal("edit 审批卡应内嵌 editor.DiffState 预览")
 	}
 	if !h.tester.HasText("允许一次") || !h.tester.HasText("拒绝") {
@@ -609,7 +609,7 @@ func TestApprovalDenyAndCancelCleanup(t *testing.T) {
 	h.app.NewModel = func(_ magpie.Gateway, _ string) agent.Model { return rm }
 
 	h.sendByEnter("覆盖 keep.txt")
-	h.applyUntil("等待写入审批", func() bool { return len(h.app.Overlays.Approvals) == 1 })
+	h.applyUntil("等待写入审批", func() bool { return len(h.app.AgentRuntime.Approvals) == 1 })
 	h.settle()
 
 	if err := h.tester.Click("拒绝"); err != nil {
@@ -624,8 +624,8 @@ func TestApprovalDenyAndCancelCleanup(t *testing.T) {
 	if string(raw) != "original\n" {
 		t.Fatalf("拒绝审批后文件不应被修改，实际 %q", string(raw))
 	}
-	if len(h.app.Overlays.Approvals) != 0 {
-		t.Fatalf("拒绝后审批队列应清空，实际 %d", len(h.app.Overlays.Approvals))
+	if len(h.app.AgentRuntime.Approvals) != 0 {
+		t.Fatalf("拒绝后审批队列应清空，实际 %d", len(h.app.AgentRuntime.Approvals))
 	}
 
 	// 验证在等待审批时直接停止回合（stopCurrent）不会卡死且清理审批卡。
@@ -633,10 +633,10 @@ func TestApprovalDenyAndCancelCleanup(t *testing.T) {
 	rm.idx = 0
 	rm.mu.Unlock()
 	h.sendByEnter("再试一次覆盖")
-	h.applyUntil("第二次等待审批", func() bool { return len(h.app.Overlays.Approvals) == 1 })
+	h.applyUntil("第二次等待审批", func() bool { return len(h.app.AgentRuntime.Approvals) == 1 })
 	h.app.turns.StopCurrent()
 	h.applyUntil("停止后清理审批并结束回合", func() bool {
-		return len(h.app.Overlays.Approvals) == 0 && h.app.CurrentView().Cancel == nil
+		return len(h.app.AgentRuntime.Approvals) == 0 && h.app.CurrentView().Cancel == nil
 	})
 }
 

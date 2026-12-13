@@ -40,7 +40,7 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	a := &state.App{
 		Models: makeLargeModelMenuCatalog(30),
 	}
-	v := &view{App: a}
+	v := newView(a, nil)
 
 	sections := []modelMenuSection{
 		{key: "__favourites__", title: "收藏", models: []int{0}, foldable: false},
@@ -70,12 +70,13 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	}
 
 	// 空布局返回空窗口。
-	if emptyWin := buildVisibleMenuWindow(v, menuSnapshot{}, true, 0, 120); len(emptyWin.refs) != 0 || emptyWin.topSpacer != 0 {
+	ps := a.ActivePaneScope()
+	if emptyWin := buildVisibleMenuWindow(v, ps, menuSnapshot{}, true, 0, 120); len(emptyWin.refs) != 0 || emptyWin.topSpacer != 0 {
 		t.Fatalf("空布局应返回零窗口，got=%+v", emptyWin)
 	}
 
 	// 中部视口只渲染局部可见窗口（远小于全量条目数），且首尾占位高度与 totalH 闭合。
-	winMid := buildVisibleMenuWindow(v, snap, true, 160, 100)
+	winMid := buildVisibleMenuWindow(v, ps, snap, true, 160, 100)
 	if len(winMid.refs) == 0 || len(winMid.refs) >= len(layout.items) {
 		t.Fatalf("中部虚拟窗口应仅渲染局部可见行，got=%d total=%d", len(winMid.refs), len(layout.items))
 	}
@@ -84,7 +85,7 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	}
 
 	// 越界超大滚动偏移钳制至底部，末行可见且 bottomSpacer 为 0。
-	winEnd := buildVisibleMenuWindow(v, snap, true, 99999, 100)
+	winEnd := buildVisibleMenuWindow(v, ps, snap, true, 99999, 100)
 	if len(winEnd.refs) == 0 || winEnd.bottomSpacer != 0 {
 		t.Fatalf("越界偏移应钳制至底部且 bottomSpacer=0，got len=%d bot=%.1f", len(winEnd.refs), winEnd.bottomSpacer)
 	}
@@ -98,7 +99,7 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	}
 
 	// 通过挂载真实 ScrollView 验证 scrollModelMenuActiveIntoView 驱动 ScrollTo 的全链路行为。
-	scroll := kit.EnsureScroll(&a.Overlays.ModelMenu.Scroll)
+	scroll := kit.EnsureScroll(&ps.ModelMenu.Scroll)
 	viewH := ui.NewSignal(float32(100))
 	tt := ui.NewTester(func() {
 		ui.ScrollView().TrackScroll(scroll).Style(
@@ -110,9 +111,9 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	}, 320, 200)
 	tt.Frame()
 
-	a.Overlays.ModelMenu.Keyed = true
-	a.Overlays.ModelMenu.Active = len(layout.reachable) - 1
-	v.scrollModelMenuActiveIntoView(layout, viewH.Peek())
+	ps.ModelMenu.Keyed = true
+	ps.ModelMenu.Active = len(layout.reachable) - 1
+	v.scrollModelMenuActiveIntoView(ps, layout, viewH.Peek())
 	tt.Frame()
 	wantBottom := layout.totalH - 100
 	if got := scroll.Y(); got != wantBottom {
@@ -120,7 +121,7 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	}
 
 	// 可见行再次触发滚动定位保持当前偏移不变。
-	v.scrollModelMenuActiveIntoView(layout, viewH.Peek())
+	v.scrollModelMenuActiveIntoView(ps, layout, viewH.Peek())
 	tt.Frame()
 	if got := scroll.Y(); got != wantBottom {
 		t.Fatalf("目标行已在视口内时偏移应保持 %.1f，got=%.1f", wantBottom, got)
@@ -129,16 +130,16 @@ func TestModelMenuViewportGeometryAndFoldedScrollContract(t *testing.T) {
 	// 测试高于视口的行（viewH=16 < rowHeight=28）：行跨越上下沿时上沿优先。
 	viewH.Set(16)
 	targetItem := layout.items[layout.activeToItem[5]]
-	a.Overlays.ModelMenu.Active = 5
+	ps.ModelMenu.Active = 5
 	scroll.ScrollTo(0, targetItem.top+6)
 	tt.Frame()
-	v.scrollModelMenuActiveIntoView(layout, 16)
+	v.scrollModelMenuActiveIntoView(ps, layout, 16)
 	tt.Frame()
 	if got := scroll.Y(); got != targetItem.top {
 		t.Fatalf("高于视口且跨越上下沿时应优先对齐上沿 %.1f，got=%.1f", targetItem.top, got)
 	}
 	// 当上沿已对齐但下沿超出短视口时，滚至下沿对齐。
-	v.scrollModelMenuActiveIntoView(layout, 16)
+	v.scrollModelMenuActiveIntoView(ps, layout, 16)
 	tt.Frame()
 	wantTallBottom := targetItem.top + targetItem.height - 16
 	if got := scroll.Y(); got != wantTallBottom {
@@ -157,6 +158,7 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 	a.Prefs.StarredModels = []string{"openai/model-00"}
 	a.EnsurePanes()
 	a.Composer.Panes.Primary.SessionID = "s-menu-e3"
+	ps := a.PaneScopeFor(a.Composer.Panes.Primary)
 
 	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
 	p.Reduced = true
@@ -175,7 +177,7 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 	}
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
-	if !a.Overlays.ModelMenu.Open {
+	if !ps.ModelMenu.Open {
 		t.Fatal("点击触发器后模型菜单应已打开")
 	}
 
@@ -190,10 +192,10 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 		tt.Key(0, ui.KeyDown)
 		tt.Frame()
 	}
-	if a.Overlays.ModelMenu.Active != 21 {
-		t.Fatalf("连续下移 21 次后 Active 应为 21，got=%d", a.Overlays.ModelMenu.Active)
+	if ps.ModelMenu.Active != 21 {
+		t.Fatalf("连续下移 21 次后 Active 应为 21，got=%d", ps.ModelMenu.Active)
 	}
-	if y := a.Overlays.ModelMenu.Scroll.Y(); y <= 0 {
+	if y := ps.ModelMenu.Scroll.Y(); y <= 0 {
 		t.Fatalf("下移至离屏行后滚动偏移应 > 0，got=%.1f", y)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleMenuItem, "model-20"); !ok {
@@ -201,8 +203,8 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if a.Overlays.ModelMenu.Open || a.ModelIdx != 20 {
-		t.Fatalf("按 Enter 后应关闭菜单并切换至 model-20 (idx=20)，got open=%v idx=%d", a.Overlays.ModelMenu.Open, a.ModelIdx)
+	if ps.ModelMenu.Open || a.ModelIdx != 20 {
+		t.Fatalf("按 Enter 后应关闭菜单并切换至 model-20 (idx=20)，got open=%v idx=%d", ps.ModelMenu.Open, a.ModelIdx)
 	}
 
 	// 重开后测试搜索收缩与高亮重置 + 收藏保留。
@@ -217,7 +219,7 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 		t.Fatalf("点击 OpenAI 分组头折叠失败：%v", err)
 	}
 	tt.Frame()
-	if !a.Overlays.ModelMenu.Collapsed["OpenAI"] {
+	if !ps.ModelMenu.Collapsed["OpenAI"] {
 		t.Fatal("点击后 OpenAI 应处于折叠状态")
 	}
 	if _, ok := tt.AccessByRole(ui.RoleMenuItem, "model-05"); ok {
@@ -225,8 +227,8 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 	}
 
 	// 搜索具体模型：即便组处于折叠态，搜索期间也应展开命中项，且 Enter 选中正确模型。
-	a.Overlays.ModelMenu.Query = "model-05"
-	a.Overlays.ModelMenu.Active = 99
+	ps.ModelMenu.Query = "model-05"
+	ps.ModelMenu.Active = 99
 	a.Signals.Notify(kit.DomainOverlays)
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleMenuItem, "model-05"); !ok {
@@ -234,15 +236,15 @@ func TestModelMenuEntryKeyboardScrollSearchCollapseAndFavorites(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if a.Overlays.ModelMenu.Open || a.ModelIdx != 5 {
-		t.Fatalf("搜索收缩后按 Enter 应选中唯一命中 model-05 (idx=5)，got open=%v idx=%d", a.Overlays.ModelMenu.Open, a.ModelIdx)
+	if ps.ModelMenu.Open || a.ModelIdx != 5 {
+		t.Fatalf("搜索收缩后按 Enter 应选中唯一命中 model-05 (idx=5)，got open=%v idx=%d", ps.ModelMenu.Open, a.ModelIdx)
 	}
 
 	// 验证收藏列表保持不变且仍可切换收藏。
 	if !a.IsModelStarred("openai/model-00") {
 		t.Fatal("收藏模型 openai/model-00 应保持收藏状态")
 	}
-	(&view{App: a}).toggleModelStar("anthropic/model-20")
+	newView(a, nil).toggleModelStar("anthropic/model-20")
 	if !a.IsModelStarred("anthropic/model-20") {
 		t.Fatal("toggleModelStar 应添加新收藏模型")
 	}

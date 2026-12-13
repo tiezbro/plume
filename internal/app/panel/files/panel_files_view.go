@@ -80,7 +80,7 @@ func (a *view) buildFilesPane(tab *state.PanelTab) {
 	}
 	c := ui.Current()
 	st := tab.Files
-	panelRev := a.Signals.Signal(kit.DomainPanel)
+	panelRev := a.signals.Signal(kit.DomainPanel)
 	querySig := ui.NewSignal(st.Query)
 
 	if st.Query != st.PrevQuery {
@@ -151,13 +151,13 @@ func (a *view) buildFilesToolbar(tab *state.PanelTab, st *state.FilesPanelState,
 				st.Query = v
 				st.PrevQuery = v
 				a.runFilesSearch(st)
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			},
 		})
 		kit.PanelHeaderIconButton(fmt.Sprintf("files-new-%d", tab.Id), locales.FilesNewFileLabel, locales.FilesNewFileTooltip, icons.FilePlus, func() {
 			if st.CreatingFile && !st.CreatingDir {
 				st.CreatingFile = false
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				return
 			}
 			a.startFilesCreate(st, a.selectedFilesBaseDir(st), false)
@@ -166,7 +166,7 @@ func (a *view) buildFilesToolbar(tab *state.PanelTab, st *state.FilesPanelState,
 			if st.CreatingFile && st.CreatingDir {
 				st.CreatingFile = false
 				st.CreatingDir = false
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				return
 			}
 			a.startFilesCreate(st, a.selectedFilesBaseDir(st), true)
@@ -182,10 +182,10 @@ func (a *view) buildFilesSubBars(tab *state.PanelTab, st *state.FilesPanelState,
 	// 无项目散聊的临时工作区操作条：提供访达直达与一键转为正式项目入口。
 	ui.Show(func() bool {
 		_ = panelRev.Get()
-		return a.CurrentProject() == nil && a.IsChatWorkspacePath(st.RootPath)
+		return a.currentProject() == nil && a.isChatWorkspacePath(st.RootPath)
 	}, func() {
 		rootDir := st.RootPath
-		sid := a.CurrentID
+		sid := a.currentID()
 		ui.Row().Key(fmt.Sprintf("files-chat-ws-bar-%d", tab.Id)).Style(
 			s.NoShrink(true), s.Width(s.Fill), s.Padding(6, 10), s.Gap(6),
 			s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
@@ -253,7 +253,7 @@ func (a *view) buildFilesSubBars(tab *state.PanelTab, st *state.FilesPanelState,
 				if st.Query != "" {
 					a.runFilesSearch(st)
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			})
 		})
 	})
@@ -305,7 +305,7 @@ func (a *view) buildFilesSubBars(tab *state.PanelTab, st *state.FilesPanelState,
 					if k.Mods == 0 && k.Key == ui.KeyEscape {
 						st.CreatingFile = false
 						st.CreatingDir = false
-						a.Signals.Notify(kit.DomainPanel)
+						a.signals.Notify(kit.DomainPanel)
 						return true
 					}
 					return false

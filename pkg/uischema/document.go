@@ -47,6 +47,8 @@ const (
 	// MinPriority 与 MaxPriority 限定轻槽位排序优先级的合法区间。
 	MinPriority = -10000
 	MaxPriority = 10000
+	// MaxSessionMarkRefreshMs 限定 session_mark 声明式行装饰自动刷新间隔上限（24 小时）。
+	MaxSessionMarkRefreshMs = 86400000
 )
 
 // Tone 表示文本、徽章、提示块、键值对与进度条的语义色等级。
@@ -133,20 +135,46 @@ func (k NodeKind) IsControl() bool {
 	}
 }
 
+// SessionMarkSpec 描述 session_mark 原生轻槽位的声明式侧栏行装饰契约。
+// 仅允许在 Slot == SlotSessionMark 的文档上出现，经标准 ui.publish 校验与 uibatch 节流合批投递。
+type SessionMarkSpec struct {
+	Tone              Tone   `json:"tone,omitempty"`
+	PillText          string `json:"pillText,omitempty"`
+	PillIcon          string `json:"pillIcon,omitempty"`
+	PillTooltip       string `json:"pillTooltip,omitempty"`
+	PillMono          bool   `json:"pillMono,omitempty"`
+	TrailingIcon      string `json:"trailingIcon,omitempty"`
+	TrailingTooltip   string `json:"trailingTooltip,omitempty"`
+	HideLeadingStatus bool   `json:"hideLeadingStatus,omitempty"`
+	HideUpdatedAt     bool   `json:"hideUpdatedAt,omitempty"`
+	HideDefaultBadges bool   `json:"hideDefaultBadges,omitempty"`
+	RefreshAfterMs    int    `json:"refreshAfterMs,omitempty"`
+}
+
+// Clone 返回 SessionMarkSpec 的值拷贝副本。
+func (m *SessionMarkSpec) Clone() *SessionMarkSpec {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	return &cp
+}
+
 // Document 是 Plume UI Schema v2 原生轻槽位声明式文档的强类型 Go 镜像，不含任何 UI 句柄或回调。
 type Document struct {
-	SchemaVersion int         `json:"schemaVersion"`
-	Slot          SlotKind    `json:"slot"`
-	ID            string      `json:"id"`
-	Title         string      `json:"title,omitempty"`
-	Subtitle      string      `json:"subtitle,omitempty"`
-	Priority      int         `json:"priority,omitempty"`
-	Position      EnvPosition `json:"position,omitempty"`
-	Badge         string      `json:"badge,omitempty"`
-	Icon          string      `json:"icon,omitempty"`
-	Tooltip       string      `json:"tooltip,omitempty"`
-	Disabled      bool        `json:"disabled,omitempty"`
-	Nodes         []Node      `json:"nodes,omitempty"`
+	SchemaVersion int              `json:"schemaVersion"`
+	Slot          SlotKind         `json:"slot"`
+	ID            string           `json:"id"`
+	Title         string           `json:"title,omitempty"`
+	Subtitle      string           `json:"subtitle,omitempty"`
+	Priority      int              `json:"priority,omitempty"`
+	Position      EnvPosition      `json:"position,omitempty"`
+	Badge         string           `json:"badge,omitempty"`
+	Icon          string           `json:"icon,omitempty"`
+	Tooltip       string           `json:"tooltip,omitempty"`
+	Disabled      bool             `json:"disabled,omitempty"`
+	Nodes         []Node           `json:"nodes,omitempty"`
+	SessionMark   *SessionMarkSpec `json:"sessionMark,omitempty"`
 }
 
 // EffectivePosition 返回 env_section 文档的生效位置（缺省为 after_tools）。
@@ -287,6 +315,9 @@ func (d Document) Clone() Document {
 		for i := range d.Nodes {
 			out.Nodes[i] = d.Nodes[i].Clone()
 		}
+	}
+	if d.SessionMark != nil {
+		out.SessionMark = d.SessionMark.Clone()
 	}
 	return out
 }

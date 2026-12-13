@@ -247,7 +247,7 @@ func TestSettingsOverlayInteractionsParity(t *testing.T) {
 	}
 	h.tester.Release(ui.Point{X: clickX, Y: clickY})
 	h.tester.Frame()
-	if h.app.Overlays.CmdK.Open {
+	if h.app.MainWindow().CmdK.Open {
 		t.Fatal("点击设置磨砂遮罩关闭时不得穿透触发底层搜索按钮")
 	}
 
@@ -257,10 +257,10 @@ func TestSettingsOverlayInteractionsParity(t *testing.T) {
 	if err := h.tester.Click("搜索"); err != nil {
 		t.Fatalf("退场动画期间应能立即点击底层顶栏按钮：%v", err)
 	}
-	if !h.app.Overlays.CmdK.Open {
+	if !h.app.MainWindow().CmdK.Open {
 		t.Fatal("退场动画期间点击底层搜索按钮应立即打开命令面板")
 	}
-	h.app.Overlays.CmdK.Open = false
+	h.app.MainWindow().CmdK.Open = false
 	h.notifyAll()
 	h.settle()
 
@@ -340,7 +340,7 @@ func TestCmdKOverlayMatchesLegacyPlumeMotionAndFocusReturn(t *testing.T) {
 
 	// 1. 按 Cmd+K 打开：首帧轻柔起步，40ms 处于 200ms 入场中段，240ms 落定并聚焦搜索框。
 	h.tester.Key(ui.Cmd, ui.KeyK)
-	if !h.app.Overlays.CmdK.Open {
+	if !h.app.MainWindow().CmdK.Open {
 		t.Fatal("按 Cmd+K 应打开命令面板")
 	}
 	firstCmdK := regionPix(h.tester.Image(), cmdKTopRect)
@@ -365,7 +365,7 @@ func TestCmdKOverlayMatchesLegacyPlumeMotionAndFocusReturn(t *testing.T) {
 
 	// 2. 按 Esc 关闭：按 120ms 退场，完成后彻底卸载且焦点自动归还消息输入框。
 	h.tester.Key(0, ui.KeyEscape)
-	if h.app.Overlays.CmdK.Open {
+	if h.app.MainWindow().CmdK.Open {
 		t.Fatal("按 Esc 应立即关闭 Cmd+K")
 	}
 	h.tester.Advance(50 * time.Millisecond)
@@ -388,7 +388,7 @@ func TestCmdKOverlayMatchesLegacyPlumeMotionAndFocusReturn(t *testing.T) {
 	cx, cy := settingsBtnRect.X+settingsBtnRect.W/2, settingsBtnRect.Y+settingsBtnRect.H/2
 	h.tester.Press(ui.Point{X: cx, Y: cy}, 0)
 	h.tester.Frame()
-	if h.app.Overlays.CmdK.Open {
+	if h.app.MainWindow().CmdK.Open {
 		t.Fatal("按下 Cmd+K 暗幕（mousedown）应立即关闭命令面板")
 	}
 	h.tester.Release(ui.Point{X: cx, Y: cy})
@@ -565,11 +565,12 @@ func TestModelMenuProviderEntryClearsPreviousSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
+	ps := h.app.ActivePaneScope()
 	h.app.Models = nil
-	h.app.Overlays.ModelMenu.Gen++
+	ps.ModelMenu.Gen++
 	h.app.Settings.ColorPickerKey = "accent"
 	h.app.Settings.StorageDatePickerOpen = true
-	h.app.SyncModelMenuSignals()
+	ps.SyncModelMenuSignals()
 	h.notifyAll()
 	h.settle()
 	if err := h.tester.Click("添加供应商"); err != nil {
@@ -577,7 +578,7 @@ func TestModelMenuProviderEntryClearsPreviousSettings(t *testing.T) {
 	}
 	h.settle()
 	st := &h.app.Settings
-	if h.app.Overlays.ModelMenu.Open || !st.SettingsOpen || st.SettingsSection != state.SecModels || st.SettingsModels.AddModal == nil {
+	if ps.ModelMenu.Open || !st.SettingsOpen || st.SettingsSection != state.SecModels || st.SettingsModels.AddModal == nil {
 		t.Fatal("菜单未打开模型设置和添加弹窗")
 	}
 	if st.ColorPickerKey != "" || st.StorageDatePickerOpen {

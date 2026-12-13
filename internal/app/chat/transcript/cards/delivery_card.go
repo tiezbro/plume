@@ -4,6 +4,7 @@ package cards
 import (
 	"fmt"
 	"path/filepath"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -120,17 +121,23 @@ func BuildDeliveryCard(a *state.App, h *Host, view *state.SessionView, turnKey s
 }
 
 type deliveryCardCtx struct {
-	app         *state.App
-	host        *Host
-	view        *state.SessionView
-	ctrl        *deliveryHoverCtrl
-	entry       *statewf.DeliveryEntry
-	cacheKey    string
-	detailSize  float32
-	captionSize float32
-	pal         ui.Reader[theme.Palette]
-	readRed     func() bool
-	readMsgs    func() locales.Messages
+	host              *Host
+	view              *state.SessionView
+	ctrl              *deliveryHoverCtrl
+	entry             *statewf.DeliveryEntry
+	prefs             *state.Preferences
+	cacheKey          string
+	detailSize        float32
+	captionSize       float32
+	pal               ui.Reader[theme.Palette]
+	readRed           func() bool
+	readMsgs          func() locales.Messages
+	resolvedCodeFont  func() string
+	windowPopoutPane  func() *state.ChatPane
+	currentWindow     func() *state.WindowScope
+	markConfirmTarget func(popoutPane *state.ChatPane, sessionID string)
+	focusMain         func(popoutPane *state.ChatPane)
+	holdTranscript    func(popoutPane *state.ChatPane, v *state.SessionView, now time.Time, shrinking float32)
 }
 
 func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView, entry *statewf.DeliveryEntry, cacheKey string, sum filechanges.Summary, allCanUndo bool) {
@@ -140,17 +147,27 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 	ui.OnCleanup(ctrl.dispose)
 
 	ctx := &deliveryCardCtx{
-		app:         a,
-		host:        host,
-		view:        view,
-		ctrl:        ctrl,
-		entry:       entry,
-		cacheKey:    cacheKey,
-		detailSize:  max(float32(11.5), uiSize-1),
-		captionSize: max(float32(10.5), uiSize-2),
-		pal:         pal,
-		readRed:     reducedReader(a, pal, false),
-		readMsgs:    localeMsgsReader(c, locales.Messages{}),
+		host:             host,
+		view:             view,
+		ctrl:             ctrl,
+		entry:            entry,
+		prefs:            &a.Prefs,
+		cacheKey:         cacheKey,
+		detailSize:       max(float32(11.5), uiSize-1),
+		captionSize:      max(float32(10.5), uiSize-2),
+		pal:              pal,
+		readRed:          reducedReader(a, pal, false),
+		readMsgs:         localeMsgsReader(c, locales.Messages{}),
+		resolvedCodeFont: a.ResolvedCodeFont,
+		windowPopoutPane: a.WindowPopoutPane,
+		currentWindow:    a.CurrentWindow,
+		markConfirmTarget: func(popoutPane *state.ChatPane, sessionID string) {
+			markConfirmTargetForPane(a, popoutPane, sessionID)
+		},
+		focusMain: func(popoutPane *state.ChatPane) {
+			focusMainFromPopoutPane(a, popoutPane)
+		},
+		holdTranscript: a.HoldTranscriptFor,
 	}
 
 	var undoableIDs []string
@@ -213,7 +230,6 @@ func buildDeliveryCardContent(a *state.App, host *Host, view *state.SessionView,
 }
 
 func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUndo bool, undoableIDs []string) {
-	a := ctx.app
 	h := ctx.host
 	ctrl := ctx.ctrl
 	entry := ctx.entry
@@ -221,7 +237,7 @@ func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUn
 	readMsgs := ctx.readMsgs
 	detailSize := ctx.detailSize
 	captionSize := ctx.captionSize
-	popoutPane := a.WindowPopoutPane()
+	popoutPane := ctx.windowPopoutPane()
 	// 左内边距 9px 配合 15px FileDiff SVG 内缩 ~1.9px，与下方文件行 3+8=11px 文字左缘严格光学齐平。
 	ui.Row().Key("delivery-hd-"+entry.TurnKey).Style(
 		s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 6, 4, 9),
@@ -249,7 +265,7 @@ func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUn
 					Loading:  entry.Undoing,
 					OnClick: func() {
 						ctrl.clear()
-						markConfirmTargetForPane(a, popoutPane, entry.SessionID)
+						ctx.markConfirmTarget(popoutPane, entry.SessionID)
 						h.RequestDeliveryUndo(entry.SessionID, entry.CWD, entry.TurnKey, "", undoableIDs)
 					},
 				})
@@ -265,7 +281,7 @@ func buildDeliveryHeader(ctx *deliveryCardCtx, sum filechanges.Summary, allCanUn
 					OnClick: func() {
 						ctrl.clear()
 						h.OpenReviewPanel(entry.SessionID, entry.CWD, entry.TurnKey, ui.Untrack(readMsgs).DeliveryReviewTab(), "", sum)
-						focusMainFromPopoutPane(a, popoutPane)
+						ctx.focusMain(popoutPane)
 					},
 				})
 			}
@@ -325,7 +341,6 @@ func buildDeliveryHeadButton(pal ui.Reader[theme.Palette], spec deliveryHeadBtnS
 }
 
 func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFile) {
-	a := ctx.app
 	h := ctx.host
 	ctrl := ctx.ctrl
 	entry := ctx.entry
@@ -333,7 +348,7 @@ func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFi
 	detailSize := ctx.detailSize
 	captionSize := ctx.captionSize
 	pal := ctx.pal
-	popoutPane := a.WindowPopoutPane()
+	popoutPane := ctx.windowPopoutPane()
 	if entry.RowHandles == nil {
 		entry.RowHandles = map[string]*ui.Element{}
 	}
@@ -375,7 +390,7 @@ func buildDeliveryFileRow(ctx *deliveryCardCtx, idx int, f filechanges.ChangedFi
 		row.OnClick(func() {
 			ctrl.clear()
 			h.OpenReviewPanel(entry.SessionID, entry.CWD, entry.TurnKey, filepath.Base(f.DisplayPath), f.Path, entry.Summary)
-			focusMainFromPopoutPane(a, popoutPane)
+			ctx.focusMain(popoutPane)
 		})
 	}
 
@@ -391,7 +406,6 @@ func buildDeliveryExpandFooter(
 	hiddenCount int,
 	extraShown ui.Reader[float32],
 ) {
-	a := ctx.app
 	view := ctx.view
 	ctrl := ctx.ctrl
 	entry := ctx.entry
@@ -400,7 +414,7 @@ func buildDeliveryExpandFooter(
 	readRed := ctx.readRed
 	pal := ctx.pal
 	readMsgs := ctx.readMsgs
-	popoutPane := a.WindowPopoutPane()
+	popoutPane := ctx.windowPopoutPane()
 	labelFn := func() string {
 		if expandedSig.Get() {
 			return readMsgs().DeliveryCollapseFiles()
@@ -430,7 +444,7 @@ func buildDeliveryExpandFooter(
 			shrinking = extraShown.Peek()
 		}
 		if view != nil {
-			a.HoldTranscriptFor(popoutPane, view, ui.Current().Now(), shrinking)
+			ctx.holdTranscript(popoutPane, view, ui.Current().Now(), shrinking)
 		}
 		entry.Expanded = next
 		expandedSig.Set(next)

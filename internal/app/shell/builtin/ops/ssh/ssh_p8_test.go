@@ -44,7 +44,7 @@ func TestSSHLeftHostsFilterKeepsSearchFocusAndZeroRebuildOnThemeSwitch(t *testin
 		DataDir: t.TempDir(),
 		Views:   map[string]*state.SessionView{},
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	plug := New(app, nil)
 	if err := plug.Activate(nil); err != nil {
 		t.Fatalf("Activate failed: %v", err)
@@ -158,7 +158,7 @@ func TestSSHTerminalPaneHotThemeAndFontUpdate(t *testing.T) {
 		DataDir: t.TempDir(),
 		Views:   map[string]*state.SessionView{},
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	app.Prefs.CodeFont = "Menlo"
 	app.Prefs.CodeFontSize = 13
 

@@ -195,7 +195,6 @@ func buildDeliveryDiffPopover(
 	diffCacheKey *string,
 	m locales.Messages,
 ) {
-	a := ctx.app
 	h := ctx.host
 	ctrl := ctx.ctrl
 	entry := ctx.entry
@@ -242,16 +241,16 @@ func buildDeliveryDiffPopover(
 		if h.PlumeEditorTheme != nil {
 			ds.Theme = h.PlumeEditorTheme(curP, curP.Float)
 		}
-		ds.Font = editor.Font{Family: a.ResolvedCodeFont(), Size: max(float32(11), a.Prefs.CodeFontSizeValue()-1.5)}
-		ds.LineHeight = a.Prefs.CodeLineHeightValue()
-		ds.Indicators = a.Prefs.DiffIndicators()
-		ds.Wrap = a.Prefs.DiffWrapEnabled()
+		ds.Font = editor.Font{Family: ctx.resolvedCodeFont(), Size: max(float32(11), ctx.prefs.CodeFontSizeValue()-1.5)}
+		ds.LineHeight = ctx.prefs.CodeLineHeightValue()
+		ds.Indicators = ctx.prefs.DiffIndicators()
+		ds.Wrap = ctx.prefs.DiffWrapEnabled()
 
 		paneID := ""
-		if pp := a.WindowPopoutPane(); pp != nil {
+		if pp := ctx.windowPopoutPane(); pp != nil {
 			paneID = pp.ID
-		} else if a.Overlays.RenderPane != nil {
-			paneID = a.Overlays.RenderPane.ID
+		} else if curWin := ctx.currentWindow(); curWin != nil && curWin.RenderPane != nil {
+			paneID = curWin.RenderPane.ID
 		}
 		mountedDS = kit.AcquireDiffState(fmt.Sprintf("delivery-pop-%s-%s", paneID, entry.TurnKey), ds)
 	}
@@ -510,10 +509,10 @@ func markConfirmTargetForPane(a *state.App, popoutPane *state.ChatPane, sessionI
 		return
 	}
 	if popoutPane != nil {
-		a.SetConfirmTarget(popoutPane.ID, sessionID)
+		a.WindowForPane(popoutPane).SetConfirmTarget(popoutPane.ID, sessionID)
 		return
 	}
-	a.SetConfirmTarget("", sessionID)
+	a.CurrentWindow().SetConfirmTarget("", sessionID)
 }
 
 func BuildFloatingTodoCard(a *state.App, h *Host, view *state.SessionView, colWidth, colHeight float32) {

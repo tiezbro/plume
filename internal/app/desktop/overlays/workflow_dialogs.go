@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
@@ -19,20 +20,24 @@ import (
 )
 
 // buildRevertWithFilesDialog 渲染「撤回消息 / 编辑重发」时的文件变更预演与双按钮确认弹窗。
-func (a *view) buildRevertWithFilesDialog() {
+func (a *view) buildRevertWithFilesDialog(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
 	r := theme.Reader()
-	ovSig := a.OverlaySignals()
+	ovSig := win.OverlaySignals()
 	ui.DynamicOn(ovSig.WorkflowRevertKey.Get, func(key uint64) {
-		if key == 0 || a.AgentRuntime.Workflow.RevertModal == nil {
+		rm := a.agentRuntime.Workflow.RevertModal
+		if key == 0 || rm == nil || !win.OwnsSharedConfirm(rm.WindowID) {
 			return
 		}
-		a.renderRevertWithFilesDialog(r)
+		a.renderRevertWithFilesDialog(win, r)
 	})
 }
 
-func (a *view) renderRevertWithFilesDialog(r ui.Reader[theme.Palette]) {
-	st := a.AgentRuntime.Workflow.RevertModal
-	if st == nil {
+func (a *view) renderRevertWithFilesDialog(win *state.WindowScope, r ui.Reader[theme.Palette]) {
+	st := a.agentRuntime.Workflow.RevertModal
+	if st == nil || !win.OwnsSharedConfirm(st.WindowID) {
 		return
 	}
 	initP := r.Peek()
@@ -69,9 +74,9 @@ func (a *view) renderRevertWithFilesDialog(r ui.Reader[theme.Palette]) {
 		CancelDisabled: st.Submitting,
 		OnCancel: func() {
 			if !st.Submitting {
-				a.AgentRuntime.Workflow.RevertModal = nil
-				a.ClearConfirmTarget()
-				a.SyncConfirmDialogSignals()
+				a.agentRuntime.Workflow.RevertModal = nil
+				win.ClearConfirmTarget()
+				win.SyncConfirmDialogSignals()
 			}
 		},
 		Body: func() {
@@ -86,8 +91,8 @@ func (a *view) renderRevertWithFilesDialog(r ui.Reader[theme.Palette]) {
 		spec.AlternateDisabled = st.Checking || st.Submitting
 		spec.OnAlternate = func() {
 			if !st.Submitting && a.host.ExecuteRevertWithFiles != nil {
-				a.ClearConfirmTarget()
-				a.SyncConfirmDialogSignals()
+				win.ClearConfirmTarget()
+				win.SyncConfirmDialogSignals()
 				a.host.ExecuteRevertWithFiles(false)
 			}
 		}
@@ -97,8 +102,8 @@ func (a *view) renderRevertWithFilesDialog(r ui.Reader[theme.Palette]) {
 		spec.ConfirmDisabled = st.Checking || st.Submitting
 		spec.OnConfirm = func() {
 			if !st.Submitting && a.host.ExecuteRevertWithFiles != nil {
-				a.ClearConfirmTarget()
-				a.SyncConfirmDialogSignals()
+				win.ClearConfirmTarget()
+				win.SyncConfirmDialogSignals()
 				a.host.ExecuteRevertWithFiles(true)
 			}
 		}
@@ -109,8 +114,8 @@ func (a *view) renderRevertWithFilesDialog(r ui.Reader[theme.Palette]) {
 		spec.ConfirmDisabled = st.Checking || st.Submitting
 		spec.OnConfirm = func() {
 			if !st.Checking && !st.Submitting && a.host.ExecuteRevertWithFiles != nil {
-				a.ClearConfirmTarget()
-				a.SyncConfirmDialogSignals()
+				win.ClearConfirmTarget()
+				win.SyncConfirmDialogSignals()
 				a.host.ExecuteRevertWithFiles(false)
 			}
 		}
@@ -204,9 +209,12 @@ func buildRevertPlanFileRow(idx int, f filechanges.RevertFile, r ui.Reader[theme
 }
 
 // buildDeliveryUndoConfirmDialog 渲染交付卡单文件或整轮原子撤销的二次确认弹窗。
-func (a *view) buildDeliveryUndoConfirmDialog() {
-	req := a.AgentRuntime.Workflow.UndoConfirm
-	if req == nil {
+func (a *view) buildDeliveryUndoConfirmDialog(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	req := a.agentRuntime.Workflow.UndoConfirm
+	if req == nil || !win.OwnsSharedConfirm(req.WindowID) {
 		return
 	}
 	initP := theme.Reader().Peek()
@@ -226,13 +234,13 @@ func (a *view) buildDeliveryUndoConfirmDialog() {
 		ConfirmLabel: ui.Untrack(locales.DeliveryUndoConfirmButton),
 		ConfirmTone:  kit.DialogToneDanger,
 		OnCancel: func() {
-			a.AgentRuntime.Workflow.UndoConfirm = nil
-			a.ClearConfirmTarget()
-			a.SyncConfirmDialogSignals()
+			a.agentRuntime.Workflow.UndoConfirm = nil
+			win.ClearConfirmTarget()
+			win.SyncConfirmDialogSignals()
 		},
 		OnConfirm: func() {
-			a.ClearConfirmTarget()
-			a.SyncConfirmDialogSignals()
+			win.ClearConfirmTarget()
+			win.SyncConfirmDialogSignals()
 			if a.host.ExecuteDeliveryUndo != nil {
 				a.host.ExecuteDeliveryUndo()
 			}
@@ -240,8 +248,11 @@ func (a *view) buildDeliveryUndoConfirmDialog() {
 	})
 }
 
-func (a *view) buildRevertConfirmDialog() {
-	if a.Overlays.Confirms.Revert == nil {
+func (a *view) buildRevertConfirmDialog(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if win.Confirms.Revert == nil {
 		return
 	}
 	kit.ConfirmDialog(kit.ConfirmDialogSpec{
@@ -249,13 +260,13 @@ func (a *view) buildRevertConfirmDialog() {
 		Title: ui.Untrack(locales.RevertConfirmTitle), Detail: ui.Untrack(locales.RevertConfirmDetail),
 		CancelKey: "revert-cancel", ConfirmKey: "revert-ok", ConfirmLabel: ui.Untrack(locales.RevertConfirmButton), ConfirmTone: kit.DialogToneDanger,
 		OnCancel: func() {
-			a.Overlays.Confirms.Revert = nil
-			a.ClearConfirmTarget()
-			a.SyncConfirmDialogSignals()
+			win.Confirms.Revert = nil
+			win.ClearConfirmTarget()
+			win.SyncConfirmDialogSignals()
 		},
 		OnConfirm: func() {
-			a.ClearConfirmTarget()
-			a.SyncConfirmDialogSignals()
+			win.ClearConfirmTarget()
+			win.SyncConfirmDialogSignals()
 			if a.host.ConfirmRevertMessage != nil {
 				a.host.ConfirmRevertMessage()
 			}
@@ -264,22 +275,25 @@ func (a *view) buildRevertConfirmDialog() {
 }
 
 // buildRetryConfirmDialog 对齐旧 Plume ResumeRow.tsx 的「重新生成这次回答？」确认框，避免误丢长回合工作。
-func (a *view) buildRetryConfirmDialog() {
-	if a.Overlays.Confirms.Retry == nil {
+func (a *view) buildRetryConfirmDialog(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if win.Confirms.Retry == nil {
 		return
 	}
 	kit.ConfirmDialog(kit.ConfirmDialogSpec{
 		BackdropKey: "retry-backdrop", DialogKey: "retry-dialog", Width: 420, EstHeight: 190,
 		Title: ui.Untrack(locales.RetryConfirmTitle), Detail: ui.Untrack(locales.RetryConfirmDetail),
 		CancelKey: "retry-cancel", ConfirmKey: "retry-ok", ConfirmLabel: ui.Untrack(locales.RetryConfirmButton), ConfirmTone: kit.DialogToneDanger,
-		OnCancel: a.CloseRetryConfirmation,
+		OnCancel: func() { a.closeRetryConfirmation(win) },
 		OnConfirm: func() {
-			request := a.Overlays.Confirms.Retry
+			request := win.Confirms.Retry
 			if request == nil {
 				return
 			}
 			targetSID := request.SessionID
-			a.CloseRetryConfirmation()
+			a.closeRetryConfirmation(win)
 			if a.host.RetryLastTurn != nil {
 				a.host.RetryLastTurn(targetSID)
 			}
@@ -288,7 +302,7 @@ func (a *view) buildRetryConfirmDialog() {
 }
 
 func (a *view) buildArchivedClearDialog() {
-	if !a.Settings.ArchivedClearConfirm {
+	if !a.settings.ArchivedClearConfirm {
 		return
 	}
 	kit.ConfirmDialog(kit.ConfirmDialogSpec{
@@ -296,12 +310,12 @@ func (a *view) buildArchivedClearDialog() {
 		Title: ui.Untrack(locales.ArchivedClearConfirmTitle), Detail: ui.Untrack(locales.ArchivedClearConfirmDetail),
 		CancelKey: "arch-clear-cancel", ConfirmKey: "arch-clear-ok", ConfirmLabel: ui.Untrack(locales.ArchivedClearConfirmButton), ConfirmTone: kit.DialogToneDanger,
 		OnCancel: func() {
-			a.Settings.ArchivedClearConfirm = false
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+			a.settings.ArchivedClearConfirm = false
+			a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 		},
 		OnConfirm: func() {
-			a.Settings.ArchivedClearConfirm = false
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+			a.settings.ArchivedClearConfirm = false
+			a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
 			if a.host.DeleteAllArchivedSessions != nil {
 				a.host.DeleteAllArchivedSessions()
 			}

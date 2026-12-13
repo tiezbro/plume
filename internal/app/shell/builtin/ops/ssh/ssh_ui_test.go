@@ -48,7 +48,7 @@ func TestSSHRailPageApprovalNotificationIsolationAndRedaction(t *testing.T) {
 		DataDir: t.TempDir(),
 		Views:   map[string]*state.SessionView{},
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	plug := New(app, nil)
 	if err := plug.Activate(nil); err != nil {
 		t.Fatalf("Activate 失败: %v", err)
@@ -122,7 +122,7 @@ func TestSSHRailPageApprovalNotificationIsolationAndRedaction(t *testing.T) {
 		}
 	}
 
-	app.Overlays.ActivePluginRailPage = "" // 模拟离开 SSH 页
+	app.MainWindow().ActivePluginRailPage = "" // 模拟离开 SSH 页
 	pages := plug.RailPages(locales.In("zh-Hans"))
 	if len(pages) != 1 || pages[0].BadgeCount != 1 {
 		t.Fatalf("待批 ssh_run 应显示活动栏红点角标 1，got=%+v", pages)
@@ -133,7 +133,7 @@ func TestSSHRailPageApprovalNotificationIsolationAndRedaction(t *testing.T) {
 	}
 
 	// 回到 SSH 页进行联合无头渲染（左侧自定义主侧栏 + 右侧主舞台；浅色 + 深色过渡）。
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	for _, mix := range []float32{0, 1} {
 		pal := theme.Compute(mix > 0.5, theme.AccentBlue, 0.6)
 		pal.DarkMix = mix
@@ -196,12 +196,12 @@ func TestSSHRailPageApprovalNotificationIsolationAndRedaction(t *testing.T) {
 	// 5. 验证导入预览弹窗（含公式行禁用勾选）与批量命令二次核验弹窗渲染，以及离页保活连接不断线。
 	plug.tabs = append(plug.tabs, &sshTab{SessionID: "ssh-keep-1", HostID: host.ID, Name: host.Name, User: host.User, Addr: "10.20.0.5:22"})
 	plug.activeTabID = "ssh-keep-1"
-	app.Overlays.ActivePluginRailPage = "" // 离开 SSH 页
+	app.MainWindow().ActivePluginRailPage = "" // 离开 SSH 页
 	plug.syncMetricsActive()
 	if plug.ActiveTabCount() != 1 {
 		t.Fatalf("离开 SSH 页后必须保持底层会话不断线，got=%d", plug.ActiveTabCount())
 	}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 
 	plug.SetTestImportPreview(domain.ImportPreview{
 		FormulaCount: 1,
@@ -256,7 +256,7 @@ func TestSSHRailPageApprovalNotificationIsolationAndRedaction(t *testing.T) {
 
 func TestSSHSidebarInteractionsAndNoDuplicateColumn(t *testing.T) {
 	app := &state.App{DataDir: t.TempDir(), Views: map[string]*state.SessionView{}}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	plug := New(app, nil)
 	if err := plug.Activate(nil); err != nil {
 		t.Fatalf("Activate 失败: %v", err)
@@ -403,7 +403,7 @@ func TestSSHSidebarInteractionsAndNoDuplicateColumn(t *testing.T) {
 
 func TestSSHInteractiveFormsSearchMetricsAndSFTPRetainedMode(t *testing.T) {
 	app := &state.App{DataDir: t.TempDir(), Views: map[string]*state.SessionView{}}
-	app.Overlays.ActivePluginRailPage = domain.RailPageID
+	app.MainWindow().ActivePluginRailPage = domain.RailPageID
 	plug := New(app, nil)
 	if err := plug.Activate(nil); err != nil {
 		t.Fatalf("Activate 失败: %v", err)

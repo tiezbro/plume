@@ -36,6 +36,7 @@ import (
 	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 )
 
@@ -136,7 +137,7 @@ func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
 			switch ev.Kind {
 			case stateplugins.EventSessionOpened, stateplugins.EventSessionClosed, stateplugins.EventSessionDeleted,
 				stateplugins.EventSessionArchived, stateplugins.EventTurnStarted, stateplugins.EventTurnFinished:
-				pluginRT.PublishObservationEvent(string(ev.Kind), ev.SessionID, ev.Outcome, false)
+				pluginRT.PublishObservationPayload(string(ev.Kind), ev.SessionID, buildSessionObsPayload(ev))
 			}
 		})
 	}
@@ -197,6 +198,14 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		},
 	})
 	a.extUI = extUI
+	if a.PluginSurfaces != nil {
+		pluginRT.Attach(func(surfaces []pluginsurface.Surface) {
+			if a.PluginSurfaces.SetSurfacesDetectSessionMarkChange(surfaces) {
+				a.Signals.Notify(kit.DomainSidebar, kit.DomainPlugins)
+			}
+		})
+	}
+	statusEmitter, unwatchStatus := a.startPluginSessionStatusObserver(pluginRT)
 	cmdBridge := &externalCommandMentionBridge{app: a, rt: rt, pluginRT: pluginRT}
 	pluginRT.SetOnCatalogChangedCallback(func() {
 		cmdBridge.invalidate()
@@ -206,10 +215,12 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 				turnhost.SyncMCPServersForApp(&a.App, false)
 				turnhost.InvalidateExtensionsHubCache(&a.App)
 				deskwin.RehydrateDeferredPluginPanels(&a.App, &a.desktop.windows, a.CurrentID)
+				statusEmitter()
 				a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings, kit.DomainPanel)
 			})
 		}
 	})
+	statusEmitter()
 	unregUI := func() {}
 	unregCmd := func() {}
 	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
@@ -260,11 +271,115 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	pluginRT.SetHostActionBridge(a.handlePluginHostAction)
 	a.bindPluginExtendedCapabilities(pluginRT, store)
 	return func() {
+		unwatchStatus()
+		if a.PluginSurfaces != nil {
+			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
+		}
 		unregUI()
 		unregCmd()
 		unregBackend()
 		chattools.SetToolLineEvaluator(nil)
 	}
+}
+
+func buildSessionObsPayload(ev stateplugins.SessionEvent) pluginruntime.SessionLifecyclePayload {
+	p := pluginruntime.SessionLifecyclePayload{
+		Outcome: ev.Outcome, TurnID: ev.TurnID, ParentID: ev.ParentID, Deleted: ev.Deleted,
+	}.WithTimestamp(ev.Timestamp)
+	if ev.Kind == stateplugins.EventSessionArchived || ev.Archived {
+		archived := ev.Archived
+		p.Archived = &archived
+	}
+	return p
+}
+
+// startPluginSessionStatusObserver 在 UI 主线程基于 a.Signals 变化（零轮询、零锁）追踪各会话状态摘要并推送 "session.status"。
+func (a *app) startPluginSessionStatusObserver(pluginRT *pluginruntime.Runtime) (syncReady func(), stop func()) {
+	emitter := pluginruntime.NewSessionStatusEmitter(pluginRT, a.collectSessionStatusSnaps())
+	var disposed atomic.Bool
+	firstSync := true
+	ui.Watch(func() [4]uint64 {
+		if disposed.Load() {
+			return [4]uint64{}
+		}
+		return [4]uint64{a.Signals.Watch(kit.DomainSidebar), a.Signals.Watch(kit.DomainOverlays), a.Signals.Watch(kit.DomainChat), a.Signals.Watch(kit.DomainLayout)}
+	}, func(_, _ [4]uint64) {
+		// 因为 ui.Watch 挂载时会同步跑一次 apply，初态已播种给 emitter，所以跳过首帧避免重复广播。
+		if disposed.Load() || firstSync {
+			firstSync = false
+			return
+		}
+		emitter.SyncDiff(a.collectSessionStatusSnaps(), func(sid string) (int64, int64) { return sessionViewTimestamps(a.Views[sid], false) })
+	})
+	syncReady = func() {
+		if !disposed.Load() {
+			emitter.SyncReady(a.collectSessionStatusSnaps)
+		}
+	}
+	return syncReady, func() { disposed.Store(true) }
+}
+
+func (a *app) collectSessionStatusSnaps() map[string]pluginruntime.SessionStatusSnapshot {
+	out := map[string]pluginruntime.SessionStatusSnapshot{}
+	for _, sid := range slices.Concat([]string{a.CurrentID}, a.Composer.Panes.VisibleSessionIDs(), a.VisibleStageSessionIDs()) {
+		if sid != "" {
+			st := out[sid]
+			st.Active = true
+			out[sid] = st
+		}
+	}
+	for _, pa := range a.AgentRuntime.Approvals {
+		if pa != nil && pa.Req.SessionID != "" {
+			st := out[pa.Req.SessionID]
+			st.WaitingCount++
+			out[pa.Req.SessionID] = st
+		}
+	}
+	for sid, act := range a.SessionList.Activity {
+		if sid != "" && act == state.ActivityDone {
+			st := out[sid]
+			st.Done = true
+			out[sid] = st
+		}
+	}
+	for sid, v := range a.Views {
+		if sid != "" && v != nil {
+			st, exists := out[sid]
+			if v.Cancel != nil || exists {
+				st.Running = v.Cancel != nil
+				st.StartedAtMs, st.FinishedAtMs = sessionViewTimestamps(v, st.Running)
+				out[sid] = st
+			}
+		}
+	}
+	return out
+}
+
+func sessionViewTimestamps(v *state.SessionView, running bool) (startedAtMs, finishedAtMs int64) {
+	if v == nil {
+		return 0, 0
+	}
+	if !v.TurnRun.StartedAt.IsZero() {
+		startedAtMs = v.TurnRun.StartedAt.UnixMilli()
+	}
+	for i := len(v.Messages) - 1; i >= 0; i-- {
+		msg := v.Messages[i]
+		if msg == nil || (msg.Done && running) {
+			continue
+		}
+		if startedAtMs == 0 {
+			if !msg.RunStartedAt.IsZero() {
+				startedAtMs = msg.RunStartedAt.UnixMilli()
+			} else if !msg.StartedAt.IsZero() {
+				startedAtMs = msg.StartedAt.UnixMilli()
+			}
+		}
+		if msg.Done && !msg.FinishedAt.IsZero() {
+			finishedAtMs = msg.FinishedAt.UnixMilli()
+			break
+		}
+	}
+	return startedAtMs, finishedAtMs
 }
 
 func (a *app) wirePluginProviders(pluginRT *pluginruntime.Runtime) {

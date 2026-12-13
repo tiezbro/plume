@@ -31,7 +31,7 @@ func (a *view) runFilesSearch(st *state.FilesPanelState) {
 	if q == "" {
 		st.Searching = false
 		st.SearchHits = nil
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	roots := a.allowedFilesRoots(st)
@@ -41,22 +41,22 @@ func (a *view) runFilesSearch(st *state.FilesPanelState) {
 	if len(roots) == 0 {
 		st.Searching = false
 		st.SearchHits = nil
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	if a.RT == nil {
+	if a.rt == nil {
 		st.Searching = false
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		st.Searching = false
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	st.Searching = true
-	a.Signals.Notify(kit.DomainPanel)
+	a.signals.Notify(kit.DomainPanel)
 	ctx, cancel := context.WithCancel(context.Background())
 	st.SearchCancel = cancel
 	// 80ms 防抖 + context 取消旧搜索，大仓库快速打字不堆积并发全量 WalkDir。
@@ -118,7 +118,7 @@ func (a *view) runFilesSearch(st *state.FilesPanelState) {
 			}
 			st.Searching = false
 			st.SearchHits = hits
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			if a.host.WindowSyncer != nil {
 				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
@@ -134,7 +134,7 @@ func (a *view) createNewFileInFilesPanel(st *state.FilesPanelState) {
 	if rel == "" {
 		st.CreatingFile = false
 		st.CreatingDir = false
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	baseDir := st.CreateBaseDir
@@ -149,12 +149,12 @@ func (a *view) createNewFileInFilesPanel(st *state.FilesPanelState) {
 	roots := a.allowedFilesRoots(st)
 	cleanTarget := workspace.Canonical(target)
 	if !workspace.IsWithinRoots(roots, cleanTarget) || workspace.IsProtectedRoot(roots, cleanTarget) {
-		a.PushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.FilesOutsideProjectToast(), Type: "error"})
 		return
 	}
 	if st.CreatingDir {
 		if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
-			a.PushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
+			a.pushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
 			return
 		}
 		st.CreatingFile = false
@@ -166,27 +166,27 @@ func (a *view) createNewFileInFilesPanel(st *state.FilesPanelState) {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
-		a.PushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.FilesCreateDirFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	if info, err := os.Stat(cleanTarget); err == nil {
 		if info.IsDir() {
-			a.PushToast(ui.Toast{Title: locales.FilesIsDirectoryError(), Type: "error"})
+			a.pushToast(ui.Toast{Title: locales.FilesIsDirectoryError(), Type: "error"})
 			return
 		}
-		a.PushToast(ui.Toast{Title: locales.FilesAlreadyExistsToast()})
+		a.pushToast(ui.Toast{Title: locales.FilesAlreadyExistsToast()})
 		st.CreatingFile = false
 		st.CreatingDir = false
 		st.CreateBaseDir = ""
 		st.NewFileDraft = ""
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		if a.host.OpenFilePreview != nil {
 			a.host.OpenFilePreview(cleanTarget)
 		}
 		return
 	}
 	if err := os.WriteFile(cleanTarget, nil, 0o644); err != nil {
-		a.PushToast(ui.Toast{Title: locales.FilesCreateFailedToast(err.Error()), Type: "error"})
+		a.pushToast(ui.Toast{Title: locales.FilesCreateFailedToast(err.Error()), Type: "error"})
 		return
 	}
 	st.CreatingFile = false
@@ -316,7 +316,7 @@ func (a *view) buildFilesSearchResults(tab *state.PanelTab, st *state.FilesPanel
 					})
 					row.OnClick(func() {
 						st.SelectedPath = hit.Path
-						a.Signals.Notify(kit.DomainPanel)
+						a.signals.Notify(kit.DomainPanel)
 						if a.host.OpenFilePreview != nil {
 							a.host.OpenFilePreview(hit.Path)
 						}

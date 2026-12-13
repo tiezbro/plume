@@ -170,8 +170,8 @@ func TestPerSessionModelAndEffortMemoryRetrySwitchConfirmAndCmdKProject(t *testi
 		Messages: []*state.ChatMessage{{Id: 1, Mine: true, Text: "问"}, {Id: 2, Mine: false, Done: false, Retry: &llm.RetryNotice{Attempt: 1}}},
 	}
 	chatmodelmenu.ChooseModel(&h.app.App, &h.app.chat.modelmenu, 0)
-	if h.app.Overlays.Confirms.ModelSwitch == nil || h.app.Overlays.Confirms.ModelSwitch.SessionID != s2.ID {
-		t.Fatalf("等待重试时切模型应弹出确认框，got=%+v", h.app.Overlays.Confirms.ModelSwitch)
+	if h.app.MainWindow().Confirms.ModelSwitch == nil || h.app.MainWindow().Confirms.ModelSwitch.SessionID != s2.ID {
+		t.Fatalf("等待重试时切模型应弹出确认框，got=%+v", h.app.MainWindow().Confirms.ModelSwitch)
 	}
 
 	// Cmd+K 副标题显示所属项目名。

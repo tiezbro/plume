@@ -107,8 +107,8 @@ func TestTranscriptInlineVideoFrameClickOpensLightboxAndBubbleThumbRefreshes(t *
 	h.tester.Advance(220 * time.Millisecond)
 	h.tester.Frame()
 
-	if h.app.Overlays.Lightbox.Active == nil || len(h.app.Overlays.Lightbox.Active.Images) != 4 {
-		t.Fatalf("真实点击纯内联视频抽帧必须打开 4 图灯箱，got=%+v", h.app.Overlays.Lightbox.Active)
+	if h.app.MainWindow().Lightbox.Active == nil || len(h.app.MainWindow().Lightbox.Active.Images) != 4 {
+		t.Fatalf("真实点击纯内联视频抽帧必须打开 4 图灯箱，got=%+v", h.app.MainWindow().Lightbox.Active)
 	}
 	if !h.tester.HasText("1 / 4") {
 		t.Fatalf("打开视频抽帧灯箱后应显示多图页码 1 / 4，texts=%q", h.tester.Texts())
@@ -117,14 +117,14 @@ func TestTranscriptInlineVideoFrameClickOpensLightboxAndBubbleThumbRefreshes(t *
 	// 4. 按右箭头切到第 2 帧，再按 Esc 平滑关闭灯箱。
 	h.tester.Key(0, ui.KeyRight)
 	h.tester.Frame()
-	if h.app.Overlays.Lightbox.Active == nil || h.app.Overlays.Lightbox.Active.Index != 1 {
-		t.Fatalf("按右箭头应切换到第 2 帧，got=%+v", h.app.Overlays.Lightbox.Active)
+	if h.app.MainWindow().Lightbox.Active == nil || h.app.MainWindow().Lightbox.Active.Index != 1 {
+		t.Fatalf("按右箭头应切换到第 2 帧，got=%+v", h.app.MainWindow().Lightbox.Active)
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.tester.Frame()
 	h.tester.Advance(300 * time.Millisecond)
 	h.tester.Frame()
-	if h.app.Overlays.Lightbox.Active != nil {
+	if h.app.MainWindow().Lightbox.Active != nil {
 		t.Fatal("按 Esc 后灯箱状态应关闭")
 	}
 

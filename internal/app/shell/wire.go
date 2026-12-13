@@ -146,17 +146,17 @@ func (a *app) wireHosts() {
 	a.overlayBuilders = deskoverlays.OverlayBuilders{
 		BuildSidebarDrawer:                   bind1H(s, &a.sidebar.rail, sidebarrail.BuildSidebarDrawer),
 		BuildSidebarShortcutsPicker:          bind0H(s, &a.sidebar.rail, sidebarrail.BuildSidebarShortcutsPicker),
-		BuildSessionMenu:                     bind0H(s, &a.sidebar.sessions, sidebarsess.BuildSessionMenu),
+		BuildSessionMenu:                     bind1H(s, &a.sidebar.sessions, sidebarsess.BuildSessionMenuFor),
 		BuildProjectMenu:                     bind0H(s, &a.sidebar.projects, sidebarproj.BuildProjectMenu),
 		BuildProjectSortMenu:                 bind0H(s, &a.sidebar.sessions, sidebarsess.BuildProjectSortMenu),
-		BuildProjectPickerPopover:            bind0H(s, &a.sidebar.projects, sidebarproj.BuildProjectPickerPopover),
-		BuildBranchMenuPopover:               bind0H(s, &a.sidebar.projects, sidebarproj.BuildBranchMenuPopover),
-		BuildPermissionMenu:                  bind0H(s, &a.chat.tools, chattools.BuildPermissionMenu),
-		BuildComposerAutocompletePopover:     bind0H(s, &a.chat.composer, chatcomposer.BuildComposerAutocompletePopover),
-		BuildThinkingMenu:                    bind0H(s, &a.chat.running, chatrun.BuildThinkingMenu),
+		BuildProjectPickerPopover:            bind1H(s, &a.sidebar.projects, sidebarproj.BuildProjectPickerPopoverFor),
+		BuildBranchMenuPopover:               bind1H(s, &a.sidebar.projects, sidebarproj.BuildBranchMenuPopoverFor),
+		BuildPermissionMenu:                  bind2H(s, &a.chat.tools, chattools.BuildPermissionMenuFor),
+		BuildComposerAutocompletePopover:     bind2H(s, &a.chat.composer, chatcomposer.BuildComposerAutocompletePopoverFor),
+		BuildThinkingMenu:                    bind2H(s, &a.chat.running, chatrun.BuildThinkingMenuFor),
 		BuildPanelAddMenu:                    bind0H(s, &a.panels.frame, panelframe.BuildPanelAddMenu),
 		BuildStartPaneOverlays:               bind0H(s, &a.panels.frame, panelframe.BuildStartPaneOverlays),
-		BuildModelMenu:                       bind0H(s, &a.chat.modelmenu, chatmodelmenu.BuildModelMenu),
+		BuildModelMenu:                       bind2H(s, &a.chat.modelmenu, chatmodelmenu.BuildModelMenuFor),
 		BuildDiagnosticsOverlays:             bind0H(s, &a.panels.frame, panelframe.BuildDiagnosticsOverlays),
 		BuildEnvCommitDialogOverlay:          bind0H(s, &a.panels.git, panelgit.BuildEnvCommitDialogOverlay),
 		BuildSettingsOverlay:                 bind0H(s, &a.settings.dialog, setdialog.BuildSettingsOverlay),
@@ -168,18 +168,18 @@ func (a *app) wireHosts() {
 		BuildExtensionsOverlays:              bind0H(s, &a.turnHost, turnhost.BuildExtensionsOverlays),
 		IsUpdateDialogOpen:                   bind0R(s, deskupdater.IsUpdateDialogOpen),
 		BuildUpdateDialog:                    bind0H(s, &a.desktop.updater, deskupdater.BuildUpdateDialog),
-		BuildSessionRenameDialog:             bind0(s, sidebarsess.BuildSessionRenameDialog),
-		BuildSessionDeleteDialog:             bind0H(s, &a.sidebar.sessions, sidebarsess.BuildSessionDeleteDialog),
+		BuildSessionRenameDialog:             bind1H(s, &a.sidebar.sessions, sidebarsess.BuildSessionRenameDialogFor),
+		BuildSessionDeleteDialog:             bind1H(s, &a.sidebar.sessions, sidebarsess.BuildSessionDeleteDialogFor),
 		BuildProjectFoldersDialog:            bind0H(s, &a.sidebar.projects, sidebarproj.BuildProjectFoldersDialog),
 		BuildProjectRemoveDialog:             bind0H(s, &a.sidebar.projects, sidebarproj.BuildProjectRemoveDialog),
 		BuildProjectCreateDialog:             bind0H(s, &a.sidebar.projects, sidebarproj.BuildProjectCreateDialog),
-		BuildFullAccessConfirmDialog:         bind0H(s, &a.chat.tools, chattools.BuildFullAccessConfirmDialog),
-		BuildStorageAndArchiveConfirmDialogs: bind0H(s, &a.settings.storage, setstorage.BuildStorageAndArchiveConfirmDialogs),
-		BuildTerminalCloseConfirmDialog:      bind0H(s, &a.panels.terminal, panelterminal.BuildTerminalCloseConfirmDialog),
-		BuildTerminalRenameDialog:            bind0H(s, &a.panels.terminal, panelterminal.BuildTerminalRenameDialog),
-		BuildFilesConfirmDialogs:             bind0H(s, &a.panels.files, panelfiles.BuildFilesConfirmDialogs),
-		BuildFileCandidatesPopover:           bind0H(s, &a.chat.filelink, chatfilelink.BuildFileCandidatesPopover),
-		BuildModelSwitchConfirmDialog:        bind0H(s, &a.chat.modelmenu, chatmodelmenu.BuildModelSwitchConfirmDialog),
+		BuildFullAccessConfirmDialog:         bind1H(s, &a.chat.tools, chattools.BuildFullAccessConfirmDialogFor),
+		BuildStorageAndArchiveConfirmDialogs: bind1H(s, &a.settings.storage, setstorage.BuildStorageAndArchiveConfirmDialogsFor),
+		BuildTerminalCloseConfirmDialog:      bind1H(s, &a.panels.terminal, panelterminal.BuildTerminalCloseConfirmDialogFor),
+		BuildTerminalRenameDialog:            bind1H(s, &a.panels.terminal, panelterminal.BuildTerminalRenameDialogFor),
+		BuildFilesConfirmDialogs:             bind1H(s, &a.panels.files, panelfiles.BuildFilesConfirmDialogsFor),
+		BuildFileCandidatesPopover:           bind1H(s, &a.chat.filelink, chatfilelink.BuildFileCandidatesPopoverFor),
+		BuildModelSwitchConfirmDialog:        bind1H(s, &a.chat.modelmenu, chatmodelmenu.BuildModelSwitchConfirmDialogFor),
 		BuildRailMeterPopover:                bind0H(s, &a.sidebar.rail, sidebarrail.BuildRailMeterPopover),
 		BuildSkinStudioOverlay:               bind0H(s, &a.panels.skinstudio, panelskinstudio.BuildSkinStudioOverlay),
 		BuildSkinStudioDialogs:               bind0H(s, &a.panels.skinstudio, panelskinstudio.BuildSkinStudioDialogs),
@@ -482,9 +482,23 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			SyncStageGeometry:    a.syncStageGeometryForCurrentSession,
 		},
 		SessionPopoutHost: deskwin.SessionPopoutHost{
-			BuildChatPaneFor:                 bind1H(s, &a.chat.transcript, chattranscript.BuildChatPaneFor),
-			BuildChatTitleControlFor:         a.sessions.BuildChatTitleControlForPane,
-			BuildComposerFor:                 bind1H(s, &a.chat.composer, chatcomposer.BuildComposerFor),
+			BuildChatPaneFor: func(_ *state.WindowScope, ps *state.PaneScope) {
+				if ps != nil {
+					chattranscript.BuildChatPaneFor(s, &a.chat.transcript, ps.Pane)
+				}
+			},
+			BuildChatTitleControlFor: func(_ *state.WindowScope, sessionID string, ps *state.PaneScope) {
+				var cp *state.ChatPane
+				if ps != nil {
+					cp = ps.Pane
+				}
+				a.sessions.BuildChatTitleControlForPane(sessionID, cp)
+			},
+			BuildComposerFor: func(_ *state.WindowScope, ps *state.PaneScope) {
+				if ps != nil {
+					chatcomposer.BuildComposerFor(s, &a.chat.composer, ps.Pane)
+				}
+			},
 			ObserveSelectionQuotePopoutInput: bind2(s, chattranscript.ObserveSelectionQuotePopoutInput),
 			OpenCommandsSettings:             bind0H(s, &a.settings.dialog, setdialog.OpenCommandsSettings),
 			OpenSession:                      a.sessions.OpenSession,
@@ -503,13 +517,15 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			TogglePlanModeFor:             bind1(s, turnhost.TogglePlanModeFor),
 		},
 		PanelPopoutMetaHost: deskwin.PanelPopoutMetaHost{
-			BuildSinglePanelTabContent: bind2H(s, &a.panels.frame, panelframe.BuildSinglePanelTabContent),
-			CleanupPanelTab:            bind1H(s, &a.panels.frame, panelframe.CleanupPanelTab),
-			PanelTabHasGitDialog:       panelgit.PanelTabHasGitDialog,
-			PanelTabIcon:               panelframe.PanelTabIcon,
-			PanelTabLabel:              panelframe.PanelTabLabelFor,
-			PanelTabNeedsCloseConfirm:  bind1R(s, panelterminal.PanelTabNeedsCloseConfirm),
-			ResetPanelHeaderTransient:  bind0(s, panelframe.ResetPanelHeaderTransient),
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, tab *state.PanelTab, frozenTermW float32) {
+				panelframe.BuildSinglePanelTabContent(s, &a.panels.frame, tab, frozenTermW)
+			},
+			CleanupPanelTab:           bind1H(s, &a.panels.frame, panelframe.CleanupPanelTab),
+			PanelTabHasGitDialog:      panelgit.PanelTabHasGitDialog,
+			PanelTabIcon:              panelframe.PanelTabIcon,
+			PanelTabLabel:             panelframe.PanelTabLabelFor,
+			PanelTabNeedsCloseConfirm: bind1R(s, panelterminal.PanelTabNeedsCloseConfirm),
+			ResetPanelHeaderTransient: bind0(s, panelframe.ResetPanelHeaderTransient),
 		},
 		PanelPopoutContentHost: deskwin.PanelPopoutContentHost{
 			LoadFilePreview: func(st *state.PreviewPanelState) { panelpreview.LoadFilePreview(s, &a.panels.preview, st) },

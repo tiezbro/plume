@@ -55,25 +55,26 @@ func TestPluginRailPageStateTransitions(t *testing.T) {
 	nilApp.LeavePluginRailPage()
 
 	var a App
+	mainWin := a.MainWindow()
 	a.Settings.SettingsOpen = true
-	a.Overlays.CmdK.Open = true
-	a.Overlays.Popovers.NotifyOpen = true
+	mainWin.CmdK.Open = true
+	mainWin.NotifyOpen = true
 	a.AgentRuntime.SidebarNav.SwitchTo(stateext.PageExtensions)
 
 	a.OpenPluginRailPage("scheduled")
-	if a.Overlays.ActivePluginRailPage != "scheduled" {
-		t.Fatalf("OpenPluginRailPage 应设置 ActivePluginRailPage，实际=%q", a.Overlays.ActivePluginRailPage)
+	if mainWin.ActivePluginRailPage != "scheduled" {
+		t.Fatalf("OpenPluginRailPage 应设置 ActivePluginRailPage，实际=%q", mainWin.ActivePluginRailPage)
 	}
 	if a.AgentRuntime.SidebarNav.IsExtensions() {
 		t.Fatal("OpenPluginRailPage 应同步离开扩展中心页")
 	}
-	if a.Settings.SettingsOpen || a.Overlays.CmdK.Open || a.Overlays.Popovers.NotifyOpen {
-		t.Fatalf("OpenPluginRailPage 应同步收起设置、Cmd+K 与临时浮层：settings=%v cmdk=%v notify=%v", a.Settings.SettingsOpen, a.Overlays.CmdK.Open, a.Overlays.Popovers.NotifyOpen)
+	if a.Settings.SettingsOpen || mainWin.CmdK.Open || mainWin.NotifyOpen {
+		t.Fatalf("OpenPluginRailPage 应同步收起设置、Cmd+K 与临时浮层：settings=%v cmdk=%v notify=%v", a.Settings.SettingsOpen, mainWin.CmdK.Open, mainWin.NotifyOpen)
 	}
 
 	a.LeavePluginRailPage()
-	if a.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("LeavePluginRailPage 应清空 ActivePluginRailPage，实际=%q", a.Overlays.ActivePluginRailPage)
+	if mainWin.ActivePluginRailPage != "" {
+		t.Fatalf("LeavePluginRailPage 应清空 ActivePluginRailPage，实际=%q", mainWin.ActivePluginRailPage)
 	}
 }
 

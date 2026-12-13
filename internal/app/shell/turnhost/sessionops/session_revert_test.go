@@ -88,7 +88,7 @@ func TestRollbackRevertedDraftProtectsModifiedAttachmentsAndQuotes(t *testing.T)
 	chatSig := a4.Signals.Signal(kit.DomainChat)
 	overlaySig := a4.Signals.Signal(kit.DomainOverlays)
 	beforeChat, beforeOverlay := chatSig.Peek(), overlaySig.Peek()
-	a4.Overlays.Confirms.Revert = &state.RevertConfirmState{SessionID: s2.ID, Seq: 0, Restore: "msg-to-revert"}
+	a4.MainWindow().Confirms.Revert = &state.RevertConfirmState{SessionID: s2.ID, Seq: 0, Restore: "msg-to-revert"}
 	ConfirmRevertMessage(a4)
 	if chatSig.Peek() <= beforeChat || overlaySig.Peek() <= beforeOverlay {
 		t.Fatalf("ConfirmRevertMessage 应触发 Chat/Overlays 信号更新: chat=%d->%d overlay=%d->%d", beforeChat, chatSig.Peek(), beforeOverlay, overlaySig.Peek())

@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/molecules/overlay/lightbox"
 	"plume/internal/ui/tokens/theme"
@@ -27,17 +28,17 @@ var panelPopoutByCtx sync.Map
 type OverlayBuilders struct {
 	BuildSidebarDrawer                   func(topInset float32)
 	BuildSidebarShortcutsPicker          func()
-	BuildSessionMenu                     func()
+	BuildSessionMenu                     func(win *state.WindowScope)
 	BuildProjectMenu                     func()
 	BuildProjectSortMenu                 func()
-	BuildProjectPickerPopover            func()
-	BuildBranchMenuPopover               func()
-	BuildPermissionMenu                  func()
-	BuildComposerAutocompletePopover     func()
-	BuildThinkingMenu                    func()
+	BuildProjectPickerPopover            func(win *state.WindowScope)
+	BuildBranchMenuPopover               func(win *state.WindowScope)
+	BuildPermissionMenu                  func(win *state.WindowScope, ps *state.PaneScope)
+	BuildComposerAutocompletePopover     func(win *state.WindowScope, ps *state.PaneScope)
+	BuildThinkingMenu                    func(win *state.WindowScope, ps *state.PaneScope)
 	BuildPanelAddMenu                    func()
 	BuildStartPaneOverlays               func()
-	BuildModelMenu                       func()
+	BuildModelMenu                       func(win *state.WindowScope, ps *state.PaneScope)
 	BuildDiagnosticsOverlays             func()
 	BuildEnvCommitDialogOverlay          func()
 	BuildSettingsOverlay                 func()
@@ -49,18 +50,18 @@ type OverlayBuilders struct {
 	BuildExtensionsOverlays              func()
 	IsUpdateDialogOpen                   func() bool
 	BuildUpdateDialog                    func()
-	BuildSessionRenameDialog             func()
-	BuildSessionDeleteDialog             func()
+	BuildSessionRenameDialog             func(win *state.WindowScope)
+	BuildSessionDeleteDialog             func(win *state.WindowScope)
 	BuildProjectFoldersDialog            func()
 	BuildProjectRemoveDialog             func()
 	BuildProjectCreateDialog             func()
-	BuildFullAccessConfirmDialog         func()
-	BuildStorageAndArchiveConfirmDialogs func()
-	BuildTerminalCloseConfirmDialog      func()
-	BuildTerminalRenameDialog            func()
-	BuildFilesConfirmDialogs             func()
-	BuildFileCandidatesPopover           func()
-	BuildModelSwitchConfirmDialog        func()
+	BuildFullAccessConfirmDialog         func(win *state.WindowScope)
+	BuildStorageAndArchiveConfirmDialogs func(win *state.WindowScope)
+	BuildTerminalCloseConfirmDialog      func(win *state.WindowScope)
+	BuildTerminalRenameDialog            func(win *state.WindowScope)
+	BuildFilesConfirmDialogs             func(win *state.WindowScope)
+	BuildFileCandidatesPopover           func(win *state.WindowScope)
+	BuildModelSwitchConfirmDialog        func(win *state.WindowScope)
 	BuildRailMeterPopover                func()
 	BuildSkinStudioOverlay               func()
 	BuildSkinStudioDialogs               func()
@@ -153,63 +154,225 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
+	ready        bool
+	rt           *state.Runtime
+	signals      *kit.UISignals
+	prefs        *state.Preferences
+	appHost      *state.HostBridgeState
+	workspace    *state.WorkspaceUIState
+	panels       *state.PanelHostState
+	settings     *state.SettingsUIState
+	composer     *state.ComposerUIState
+	chatSplit    *state.ChatSplitState
+	agentRuntime *state.AgentRuntimeState
+	sessionList  *state.SessionListState
+	skinStudio   *state.SkinStudioState
+
+	currentID                 func() string
+	sessions                  func() []session.Summary
+	projects                  func() []project.Project
+	viewByID                  func(string) *state.SessionView
+	toastCount                func(string) int
+	mainWindow                func() *state.WindowScope
+	currentWindow             func() *state.WindowScope
+	windowForPane             func(*state.ChatPane) *state.WindowScope
+	windowPopout              func() *state.SessionPopoutWindow
+	windowPopoutPaneID        func() string
+	windowOverlayPaneID       func() string
+	isPopoutPaneID            func(string) bool
+	viewForPane               func(*state.ChatPane) *state.SessionView
+	currentView               func() *state.SessionView
+	sessionCWD                func(string) string
+	currentSessionCWD         func() string
+	activeSessionID           func() string
+	activePane                func() *state.ChatPane
+	activePanelTab            func() *state.PanelTab
+	findSession               func(string) (session.Summary, bool)
+	projectForSession         func(string) *project.Project
+	currentProject            func() *project.Project
+	selectDraftProject        func(string)
+	isRunning                 func(string) bool
+	sessionActivity           func(string) state.SessionActivity
+	reduceMotion              func() bool
+	watchReduceMotion         func() bool
+	pushToast                 func(ui.Toast)
+	savePreferences           func()
+	openLocalPath             func(string)
+	notifyAllEnvCardsChanged  func()
+	envCardStateFor           func(*state.ChatPane) *envview.State
+	envRuntimeStateFor        func(*state.ChatPane) *envview.RuntimeState
+	openSettings              func(state.SettingsSectionID)
+	closeSettings             func()
+	openPluginRailPage        func(string)
+	leavePluginRailPage       func()
+	retryConfirmationInWindow func(*state.RetryConfirmState, string) bool
+	closeRetryConfirmation    func(*state.WindowScope)
+	openImageLightboxFor      func(string, []state.LightboxImage, int)
+	closeImageLightbox        func()
+	isSplitStageActive        func() bool
+	visibleStageSessionIDs    func() []string
+	isCompactWindow           func() bool
+	commitActiveSession       func(string)
+	savePaneDraft             func(*state.ChatPane)
+
+	buildAnnotateOverlay       func(*deskannotate.Host)
+	openAnnotate               func(*deskannotate.Host, string, bool, string)
+	openAnnotateWithCallback   func(*deskannotate.Host, string, string, func([]byte))
+	mediaThumbBitmapState      func(string, int) (*ui.Bitmap, bool)
+	readLightboxImageBytesFn   func(state.LightboxImage) ([]byte, error)
+	resolveLightboxSourceFn    func(state.LightboxImage) (ui.ImageSource, bool)
+	markdownImageSourceStateFn func(string, string) (ui.ImageSource, bool)
+	inlineImageSourceStateFn   func(string) (ui.ImageSource, bool)
+	inlineImageBitmapStateFn   func(string) (*ui.Bitmap, bool)
+
 	host *Host
+}
+
+func newView(a *state.App, h *Host) *view {
+	v := &view{host: h.orEmpty()}
+	if a == nil {
+		return v
+	}
+	v.ready = true
+	v.rt = a.RT
+	v.signals = &a.Signals
+	v.prefs = &a.Prefs
+	v.appHost = &a.Host
+	v.workspace = &a.Workspace
+	v.panels = &a.Panels
+	v.settings = &a.Settings
+	v.composer = &a.Composer
+	v.chatSplit = &a.ChatSplit
+	v.agentRuntime = &a.AgentRuntime
+	v.sessionList = &a.SessionList
+	v.skinStudio = &a.SkinStudio
+	v.currentID = func() string { return a.CurrentID }
+	v.sessions = func() []session.Summary { return a.Sessions }
+	v.projects = func() []project.Project { return a.Projects }
+	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
+	v.toastCount = func(id string) int { return a.ToastCounts[id] }
+	v.mainWindow = a.MainWindow
+	v.currentWindow = a.CurrentWindow
+	v.windowForPane = a.WindowForPane
+	v.windowPopout = a.WindowPopout
+	v.windowPopoutPaneID = a.WindowPopoutPaneID
+	v.windowOverlayPaneID = func() string { return WindowOverlayPaneID(a) }
+	v.isPopoutPaneID = a.IsPopoutPaneID
+	v.viewForPane = a.ViewForPane
+	v.currentView = a.CurrentView
+	v.sessionCWD = a.SessionCWD
+	v.currentSessionCWD = a.CurrentSessionCWD
+	v.activeSessionID = a.ActiveSessionID
+	v.activePane = a.ActivePane
+	v.activePanelTab = a.ActivePanelTab
+	v.findSession = a.FindSession
+	v.projectForSession = a.ProjectForSession
+	v.currentProject = a.CurrentProject
+	v.selectDraftProject = a.SelectDraftProject
+	v.isRunning = a.IsRunning
+	v.sessionActivity = a.SessionActivity
+	v.reduceMotion = a.ReduceMotion
+	v.watchReduceMotion = a.WatchReduceMotion
+	v.pushToast = a.PushToast
+	v.savePreferences = a.SavePreferences
+	v.openLocalPath = a.OpenLocalPath
+	v.notifyAllEnvCardsChanged = a.NotifyAllEnvCardsChanged
+	v.envCardStateFor = a.EnvCardStateFor
+	v.envRuntimeStateFor = a.EnvRuntimeStateFor
+	v.openSettings = a.OpenSettings
+	v.closeSettings = a.CloseSettings
+	v.openPluginRailPage = a.OpenPluginRailPage
+	v.leavePluginRailPage = a.LeavePluginRailPage
+	v.retryConfirmationInWindow = a.RetryConfirmationInWindow
+	v.closeRetryConfirmation = a.CloseRetryConfirmation
+	v.openImageLightboxFor = a.OpenImageLightboxFor
+	v.closeImageLightbox = a.CloseImageLightbox
+	v.isSplitStageActive = a.IsSplitStageActive
+	v.visibleStageSessionIDs = a.VisibleStageSessionIDs
+	v.isCompactWindow = a.IsCompactWindow
+	v.commitActiveSession = a.CommitActiveSession
+	v.savePaneDraft = a.SavePaneDraft
+	v.buildAnnotateOverlay = func(ah *deskannotate.Host) { deskannotate.BuildOverlay(a, ah) }
+	v.openAnnotate = func(ah *deskannotate.Host, src string, fromBubble bool, sid string) {
+		deskannotate.Open(a, ah, src, fromBubble, sid)
+	}
+	v.openAnnotateWithCallback = func(ah *deskannotate.Host, src, sid string, onAttach func([]byte)) {
+		deskannotate.OpenWithCallback(a, ah, src, sid, onAttach)
+	}
+	v.mediaThumbBitmapState = func(p string, maxSide int) (*ui.Bitmap, bool) {
+		return media.MediaThumbBitmapState(a, p, maxSide)
+	}
+	v.readLightboxImageBytesFn = func(img state.LightboxImage) ([]byte, error) {
+		return media.ReadLightboxImageBytes(a, img)
+	}
+	v.resolveLightboxSourceFn = func(cur state.LightboxImage) (ui.ImageSource, bool) {
+		return media.ResolveLightboxSource(a, cur)
+	}
+	v.markdownImageSourceStateFn = func(root, path string) (ui.ImageSource, bool) {
+		return media.MarkdownImageSourceState(a, root, path)
+	}
+	v.inlineImageSourceStateFn = func(data string) (ui.ImageSource, bool) {
+		return media.InlineImageSourceState(a, data)
+	}
+	v.inlineImageBitmapStateFn = func(data string) (*ui.Bitmap, bool) {
+		return media.InlineImageBitmapState(a, data)
+	}
+	return v
 }
 
 // BuildEnvironmentCard 渲染当前会话右上角的环境卡片浮层。
 func BuildEnvironmentCard(a *state.App, h *Host, sv *state.SessionView, width float32) {
-	(&view{App: a, host: h.orEmpty()}).buildEnvironmentCard(sv, width)
+	newView(a, h).buildEnvironmentCard(sv, width)
 }
 
-// BuildEnvironmentOverlays 渲染环境卡片关联的确认框与弹出浮层。
+// BuildEnvironmentOverlays 渲染主窗口环境卡片关联的确认框与弹出浮层。
 func BuildEnvironmentOverlays(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildEnvironmentOverlays()
+	newView(a, h).buildEnvironmentOverlays(a.MainWindow())
 }
 
 // BuildEnvironmentToggle 渲染会话顶栏右侧的环境卡片开关按钮。
 func BuildEnvironmentToggle(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildEnvironmentToggle()
+	newView(a, h).buildEnvironmentToggle()
 }
 
 // BuildEnvironmentToggleFor 为指定分屏会话渲染带窗格键隔离的环境卡片开关按钮。
 func BuildEnvironmentToggleFor(a *state.App, h *Host, sessionID, keyPrefix string, focused bool) {
-	(&view{App: a, host: h.orEmpty()}).buildEnvironmentToggleFor(sessionID, keyPrefix, focused)
+	newView(a, h).buildEnvironmentToggleFor(sessionID, keyPrefix, focused)
 }
 
 // BuildEnvironmentToggleForPane 为独立会话窗或指定窗格渲染使用独立 EnvCard 状态的环境卡片开关按钮。
 func BuildEnvironmentToggleForPane(a *state.App, h *Host, cp *state.ChatPane) {
-	(&view{App: a, host: h.orEmpty()}).buildEnvironmentToggleForPane(cp)
+	newView(a, h).buildEnvironmentToggleForPane(cp)
 }
 
 // BuildGlobalOverlays 统一挂载主窗口常驻浮层、菜单、弹窗与灯箱。
 func BuildGlobalOverlays(a *state.App, h *Host, drawerTop float32) {
-	(&view{App: a, host: h.orEmpty()}).buildGlobalOverlays(drawerTop)
+	newView(a, h).buildGlobalOverlays(drawerTop)
 }
 
-// BuildSessionWindowOverlays 为独立会话弹出窗口挂载归属该窗格的输入弹层、确认框与看图灯箱。
-func BuildSessionWindowOverlays(a *state.App, h *Host, cp *state.ChatPane) {
-	(&view{App: a, host: h.orEmpty()}).buildSessionWindowOverlays(cp)
+// BuildSessionWindowOverlays 为独立会话弹出窗口挂载归属该窗口作用域与持久窗格作用域的输入弹层、确认框与看图灯箱。
+func BuildSessionWindowOverlays(a *state.App, h *Host, win *state.WindowScope, ps *state.PaneScope) {
+	newView(a, h).buildSessionWindowOverlays(win, ps)
 }
 
 // BuildToastViewportAt 在指定顶部内边距处挂载顶部居中 Toast 通知视口。
 func BuildToastViewportAt(a *state.App, topPad float32) {
-	(&view{App: a}).buildToastViewportAt(topPad)
+	newView(a, nil).buildToastViewportAt(topPad)
 }
 
 // CmdKEntries 按查询词过滤并生成当前 Cmd+K 命令面板的动作条目列表。
 func CmdKEntries(a *state.App, h *Host, m locales.Messages, query string) []CmdKEntry {
-	return (&view{App: a, host: h.orEmpty()}).cmdKEntries(m, query)
+	return newView(a, h).cmdKEntries(m, query)
 }
 
 // NotificationEntries 汇总当前会话、子会话归并与插件贡献的活动栏通知条目。
 func NotificationEntries(a *state.App, h *Host, m locales.Messages) []NotificationEntry {
-	return (&view{App: a, host: h.orEmpty()}).notificationEntries(m)
+	return newView(a, h).notificationEntries(m)
 }
 
 // OpenSingleMarkdownImageLightbox 打开单张工作区/文档图片灯箱，自动识别当前窗口的独立窗格归属。
 func OpenSingleMarkdownImageLightbox(a *state.App, root, path, title string) {
-	(&view{App: a}).openSingleMarkdownImageLightbox(root, path, title)
+	newView(a, nil).openSingleMarkdownImageLightbox(root, path, title)
 }
 
 // OpenDocumentMarkdownImageLightbox 打开文档预览 Markdown 内点击的本地图片灯箱，收集整篇文档的全部本地图片以支持左右切换。
@@ -219,22 +382,29 @@ func OpenDocumentMarkdownImageLightbox(a *state.App, root, docText, clickedDest,
 
 // OpenContentImagesLightbox 以灯箱预览消息内容块中的图片集合。
 func OpenContentImagesLightbox(a *state.App, imgs []llm.Content, index int) {
-	(&view{App: a}).openContentImagesLightbox(imgs, index)
+	newView(a, nil).openContentImagesLightbox(imgs, index)
 }
 
 // InlineImageBitmapState 查询或异步解码内联 Base64 图片位图状态。
 func InlineImageBitmapState(a *state.App, data string) (*ui.Bitmap, bool) {
-	return (&view{App: a}).inlineImageBitmapState(data)
+	return newView(a, nil).inlineImageBitmapState(data)
 }
 
-// ToggleCmdK 开关 Cmd+K 快速命令面板并通知浮层域更新。
+// ToggleCmdK 开关主窗口 Cmd+K 快速命令面板并通知浮层域更新。
 func ToggleCmdK(a *state.App) {
-	(&view{App: a}).toggleCmdK()
+	if a != nil {
+		ToggleCmdKFor(a, a.MainWindow())
+	}
+}
+
+// ToggleCmdKFor 开关指定窗口作用域的 Cmd+K 快速命令面板，不影响其他窗口。
+func ToggleCmdKFor(a *state.App, win *state.WindowScope) {
+	newView(a, nil).toggleCmdK(win)
 }
 
 // UnreadNotificationCount 计算当前未读通知总数（含隐藏子会话归并与插件未读通知）。
 func UnreadNotificationCount(a *state.App, h *Host) int {
-	return (&view{App: a, host: h.orEmpty()}).unreadNotificationCount()
+	return newView(a, h).unreadNotificationCount()
 }
 
 // BindPanelPopoutPaneID 将独立面板窗的归属窗格 ID 绑定到当前渲染窗口上下文，供弹出预览面板内的图片灯箱识别所属独立窗。
@@ -262,13 +432,16 @@ func WindowOverlayPaneID(a *state.App) string {
 	return ""
 }
 
-// BuildPanelWindowLightbox 在独立面板窗内渲染归属该窗口的全屏图片灯箱，并保留常驻 Overlay 节点以确保退场动画完整。
-func BuildPanelWindowLightbox(a *state.App, h *Host, paneID string) {
+// BuildPanelWindowLightbox 在独立面板窗内渲染归属该窗口作用域的全屏图片灯箱，并保留常驻 Overlay 节点以确保退场动画完整。
+func BuildPanelWindowLightbox(a *state.App, h *Host, win *state.WindowScope, paneID string) {
 	ui.Overlay(func() {})
 	if a == nil || paneID == "" {
 		return
 	}
-	(&view{App: a, host: h.orEmpty()}).buildImageLightboxFor(func(lb *state.ImageLightboxState) bool {
+	if win == nil {
+		win = a.WindowForPaneID(paneID)
+	}
+	newView(a, h).buildImageLightboxFor(win, func(lb *state.ImageLightboxState) bool {
 		return lb != nil && len(lb.Images) > 0 && lb.PaneID == paneID
 	})
 }
@@ -387,147 +560,4 @@ func (st *lightboxMotionState) setOrigin(idx int, cur state.LightboxImage) {
 	st.originIdx = idx
 	st.origin = lightbox.OriginFromRect(cur.OriginRect, ui.Rect{}, cur.OriginRadius)
 	st.sourcePath = cur.Path
-}
-
-func (a *view) buildDockedEnvironmentCardLive(c *ui.Context, cp *state.ChatPane, envState *envview.State, envRt *envview.RuntimeState) {
-	readSess := func() (string, *state.SessionView) {
-		if cp != nil {
-			if cp.SessionID != "" {
-				return cp.SessionID, a.ViewForPane(cp)
-			}
-			if !cp.IsPrimary() || a.Composer.Panes.IsSplit() {
-				return "", nil
-			}
-		}
-		return a.CurrentID, a.CurrentView()
-	}
-	buildAllSections := func(sid string, sv *state.SessionView) (envview.Prefs, []envview.SectionSnapshot) {
-		loc := ui.Untrack(c.Locale)
-		m := locales.In(loc)
-		host := a.environmentHostFor(m, sid, sv, envState, envRt, true)
-		host.Mode = envview.ModeDocked
-		ctx := a.environmentProviderCtx(loc, m, host, envState, envRt, true)
-		reg := a.ensureEnvRegistry()
-		secs := mergeEnvironmentSections(reg.BuildSections(ctx), a.pluginEnvironmentSections(m, host, ctx.ProjectID))
-		return a.Prefs.EnvironmentCardPrefs(), secs
-	}
-	makeBand := func(
-		sigFn func(sid, cwd string, sv *state.SessionView) uint64,
-		filterFn func(prefs envview.Prefs, secs []envview.SectionSnapshot) []envview.SectionSnapshot,
-		trackSession bool,
-	) envview.CardBandSource {
-		var lastSig uint64
-		var lastSID string
-		var lastVis bool
-		var hasInit bool
-		var cached []envview.SectionSnapshot
-		return envview.CardBandSource{
-			Key: func() envview.CardBandKey {
-				sid, sv := readSess()
-				cwd := a.SessionCWD(sid)
-				sig := sigFn(sid, cwd, sv)
-				bandSID := ""
-				if trackSession {
-					bandSID = sid
-				}
-				if !hasInit || sig != lastSig || bandSID != lastSID {
-					hasInit, lastSig, lastSID = true, sig, bandSID
-					cached = ui.Untrack(func() []envview.SectionSnapshot {
-						if sid == "" || sv == nil {
-							return nil
-						}
-						prefs, secs := buildAllSections(sid, sv)
-						return filterFn(prefs, secs)
-					})
-					lastVis = len(cached) > 0
-				}
-				if !lastVis {
-					return envview.CardBandKey{Sig: 0, HasVisible: false, SessionID: bandSID}
-				}
-				return envview.CardBandKey{Sig: sig, HasVisible: true, SessionID: bandSID}
-			},
-			Build: func() []envview.SectionSnapshot {
-				return cached
-			},
-		}
-	}
-	envview.BuildCardLive(envState, envview.CardLiveSpec{
-		Context: func() envview.ContextHost {
-			_ = a.Signals.Watch(kit.DomainSettings)
-			_ = a.OverlaySignals().EnvCardRev.Get()
-			sid, _ := readSess()
-			return envview.ContextHost{
-				SessionID: sid,
-				CWD:       a.SessionCWD(sid),
-				Reduced:   a.ReduceMotion(),
-				Prefs: func() envview.Prefs {
-					_ = a.Signals.Watch(kit.DomainSettings)
-					_ = a.OverlaySignals().EnvCardRev.Get()
-					return a.Prefs.EnvironmentCardPrefs()
-				},
-				OnSavePrefs:     a.saveEnvironmentCardPrefs,
-				Mode:            envview.ModeDocked,
-				HasOpenSubMenu:  func() bool { return envRt.ScriptsMenuOpen || envRt.PluginsMenuOpen },
-				OnCloseSubMenus: func() { envRt.CloseMenus() },
-			}
-		},
-		MaxAvailHeight: func() float32 {
-			_ = a.Signals.Watch(kit.DomainLayout)
-			_ = envState.Version()
-			sh := float32(0)
-			if cp != nil {
-				sh = max(cp.StageH, cp.PaneRect.H)
-			}
-			if sh <= 0 {
-				sh = a.ChatSplit.StageH
-			}
-			if sh <= 0 {
-				return 0
-			}
-			avail := sh - 24
-			if envState.RightPlanDocked && envState.RightPlanHeight > 0 {
-				avail = max(float32(180), avail-envState.RightPlanHeight-12)
-			}
-			return max(float32(140), avail)
-		},
-		Quick: makeBand(func(_, cwd string, _ *state.SessionView) uint64 {
-			return a.watchEnvBandQuickSig(c, cwd, envRt)
-		}, func(prefs envview.Prefs, secs []envview.SectionSnapshot) []envview.SectionSnapshot {
-			var out []envview.SectionSnapshot
-			for _, sec := range envview.VisibleSectionsByPlace(prefs, secs, envview.PlaceHead) {
-				if sec.Order < 0 {
-					out = append(out, sec)
-				}
-			}
-			return out
-		}, false),
-		Head: makeBand(func(sid, cwd string, _ *state.SessionView) uint64 {
-			return a.watchEnvBandHeadSig(c, sid, cwd, envState, envRt)
-		}, func(prefs envview.Prefs, secs []envview.SectionSnapshot) []envview.SectionSnapshot {
-			var out []envview.SectionSnapshot
-			for _, sec := range envview.VisibleSectionsByPlace(prefs, secs, envview.PlaceHead) {
-				if sec.Order >= 0 {
-					out = append(out, sec)
-				}
-			}
-			return out
-		}, false),
-		VCS: makeBand(func(_, cwd string, _ *state.SessionView) uint64 {
-			return a.watchEnvBandVCSSig(c, cwd, envState)
-		}, func(prefs envview.Prefs, secs []envview.SectionSnapshot) []envview.SectionSnapshot {
-			return envview.VisibleSectionsByPlace(prefs, secs, envview.PlaceVCS)
-		}, false),
-		Body: makeBand(func(sid, _ string, sv *state.SessionView) uint64 {
-			return a.watchEnvBandBodySig(c, sid, sv, envState, envRt)
-		}, func(prefs envview.Prefs, secs []envview.SectionSnapshot) []envview.SectionSnapshot {
-			bg := envview.VisibleSectionsByPlace(prefs, secs, envview.PlaceBackground)
-			out := envview.VisibleSectionsByPlace(prefs, secs, envview.PlaceOutput)
-			return append(bg, out...)
-		}, true),
-		Foot: makeBand(func(_, _ string, sv *state.SessionView) uint64 {
-			return a.watchEnvBandFootSig(c, sv)
-		}, func(prefs envview.Prefs, secs []envview.SectionSnapshot) []envview.SectionSnapshot {
-			return envview.VisibleSectionsByPlace(prefs, secs, envview.PlaceFoot)
-		}, true),
-	})
 }

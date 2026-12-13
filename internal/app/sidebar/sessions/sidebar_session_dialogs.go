@@ -22,35 +22,38 @@ import (
 )
 
 // buildSessionRenameDialog 画对齐旧 Plume SessionMenu.tsx + Dialog.tsx 的 420px 重命名弹窗。
-func (a *view) buildSessionRenameDialog() {
+func (a *view) buildSessionRenameDialog(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWin
+	}
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	ui.DynamicOn(func() *state.SessionRenameState {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		return a.SessionList.Rename
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		return a.sessionList.Rename
 	}, func(st *state.SessionRenameState) {
 		if st == nil {
 			return
 		}
 		draftSig := ui.NewSignal(st.Draft)
 		savingFn := func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainOverlays)
 			return st.Saving
 		}
 		errFn := func() string {
-			_ = a.Signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainOverlays)
 			return st.ErrText
 		}
 		closeDialog := func() {
 			if st.Saving {
 				return
 			}
-			a.SessionList.Rename = nil
-			a.ClearConfirmTarget()
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.sessionList.Rename = nil
+			a.clearSessionConfirmTarget(win)
+			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
 
 		kit.ModalDialog(kit.ModalDialogSpec{
@@ -103,13 +106,13 @@ func (a *view) buildSessionRenameDialog() {
 									st.Draft = draftSig.Peek()
 									if st.ErrText != "" {
 										st.ErrText = ""
-										a.Signals.Notify(kit.DomainOverlays)
+										a.signals.Notify(kit.DomainOverlays)
 									}
 								}).
-								OnSubmit(func() { a.submitSessionRename() }).
+								OnSubmit(func() { a.submitSessionRenameFor(win) }).
 								OnTextKey(func(k ui.TextKey) bool {
 									if k.Mods == 0 && k.Key == ui.KeyEnter {
-										a.submitSessionRename()
+										a.submitSessionRenameFor(win)
 										return true
 									}
 									if k.Mods == 0 && k.Key == ui.KeyEscape && !st.Saving {
@@ -144,7 +147,7 @@ func (a *view) buildSessionRenameDialog() {
 						Disabled: func() bool {
 							return savingFn() || strings.TrimSpace(draftSig.Get()) == ""
 						},
-						OnClick: func() { a.submitSessionRename() },
+						OnClick: func() { a.submitSessionRenameFor(win) },
 					})
 				})
 			},
@@ -154,7 +157,10 @@ func (a *view) buildSessionRenameDialog() {
 
 // buildSessionDeleteDialog 画对齐旧 Plume Confirm.tsx + delete-session.tsx 的删除确认框；
 // 全量文案采用响应式读取器原位订阅语言切换，避免重建 ModalDialog 破坏开关状态与 Escape 监听。
-func (a *view) buildSessionDeleteDialog() {
+func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWin
+	}
 	c := ui.Current()
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
@@ -162,9 +168,9 @@ func (a *view) buildSessionDeleteDialog() {
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 
 	ui.DynamicOn(func() *state.SessionDeleteState {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		return a.SessionList.ConfirmDelete
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		return a.sessionList.ConfirmDelete
 	}, func(st *state.SessionDeleteState) {
 		if st == nil {
 			return
@@ -172,9 +178,9 @@ func (a *view) buildSessionDeleteDialog() {
 		sessionID := st.SessionID
 		descendants := append([]string(nil), st.Descendants...)
 		closeDialog := func() {
-			a.SessionList.ConfirmDelete = nil
-			a.ClearConfirmTarget()
-			a.Signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
+			a.sessionList.ConfirmDelete = nil
+			a.clearSessionConfirmTarget(win)
+			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)
 		}
 		width := SessionDeleteDialogW
 		estH := float32(168)

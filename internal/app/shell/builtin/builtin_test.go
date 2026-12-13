@@ -633,8 +633,14 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if _, exists := reg.Plugin("plume.native-ui"); exists {
 		t.Fatal("plume.native-ui has been promoted to built-in core/agent and must not register as a plugin")
 	}
+	if _, exists := reg.Plugin("plume.usage"); exists {
+		t.Fatal("plume.usage has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
+	if _, exists := reg.Plugin("plume.session-status-cards"); exists {
+		t.Fatal("plume.session-status-cards has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
 
-	// 验证默认注册的全部 14 个进程内原生内置插件均已激活就绪。
+	// 验证默认注册的全部 12 个旧式 Go 内置插件均已激活就绪（plume.usage 与 plume.session-status-cards 已迁入纯契约插件运行时）。
 	wantIDs := []string{
 		"plume.subagents",
 		"plume.side-chat",
@@ -645,10 +651,8 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 		"plume.worktree",
 		"plume.pull-requests",
 		"plume.ssh",
-		"plume.usage",
 		"plume.browser",
 		"plume.preview",
-		"plume.session-status-cards",
 		"plume.image",
 	}
 	noSettingsIDs := map[string]bool{
@@ -1201,5 +1205,66 @@ func TestExternalPluginToggleSkipsResourceClearAndPreservesAgentRegistry(t *test
 	}
 	if agentReg.IsPluginEnabled("plume.side-toggle") {
 		t.Fatal("disabling builtin plugin must sync agent.Registry")
+	}
+}
+
+// TestLegacyBuiltinPluginCountCeiling 冻结旧式 Go BuiltinPlugin 数量上限（只减不增），并验证纯契约内置插件经 pluginruntime 统一注册与热启停。
+func TestLegacyBuiltinPluginCountCeiling(t *testing.T) {
+	const maxLegacyBuiltinPlugins = 12
+	a, _ := newTestApp(t)
+	legacy := defaultBuiltinPlugins(a, nil)
+	if len(legacy) > maxLegacyBuiltinPlugins {
+		t.Fatalf("legacy BuiltinPlugin count regressed: got %d > ceiling %d", len(legacy), maxLegacyBuiltinPlugins)
+	}
+	for _, p := range legacy {
+		id := p.Manifest().ID
+		if id == "plume.usage" || id == "plume.session-status-cards" {
+			t.Fatalf("migrated pure contract plugin %q must not reappear in defaultBuiltinPlugins", id)
+		}
+	}
+
+	rt := pluginruntime.NewWithOptions(t.TempDir(), func(fn func()) {
+		if fn != nil {
+			fn()
+		}
+	}, func(id string) bool {
+		return a.Prefs.PluginEnabled(id, true)
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = rt.Close(ctx)
+	})
+
+	if err := Init(a, rt, nil); err != nil {
+		t.Fatalf("Init with pluginruntime failed: %v", err)
+	}
+	defer Shutdown(context.Background(), a)
+
+	cat := a.RT.Ext.Plugins.Catalog(locales.In("zh-Hans"))
+	byID := make(map[string]stateplugins.PluginOverview, len(cat))
+	for _, item := range cat {
+		byID[item.ID] = item
+	}
+	for _, id := range []string{"plume.session-status-cards", "plume.usage"} {
+		item, ok := byID[id]
+		if !ok {
+			t.Fatalf("pure contract builtin plugin %q missing from Catalog", id)
+		}
+		if item.Source != stateplugins.SourceBuiltin || item.Origin != "builtin" || item.Status != stateplugins.StatusEnabled {
+			t.Fatalf("unexpected pure contract builtin catalog entry for %s: %+v", id, item)
+		}
+		if err := SetPluginEnabled(a, nil, id, false); err != nil {
+			t.Fatalf("disable pure contract plugin %s failed: %v", id, err)
+		}
+		if a.Prefs.PluginEnabled(id, true) {
+			t.Fatalf("disabling %s should persist false to prefs", id)
+		}
+		if err := SetPluginEnabled(a, nil, id, true); err != nil {
+			t.Fatalf("re-enable pure contract plugin %s failed: %v", id, err)
+		}
+		if !a.Prefs.PluginEnabled(id, false) {
+			t.Fatalf("re-enabling %s should persist true to prefs", id)
+		}
 	}
 }

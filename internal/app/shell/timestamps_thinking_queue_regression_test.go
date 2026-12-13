@@ -85,7 +85,7 @@ func TestConfirmModelSwitchReResolvesByModelID(t *testing.T) {
 	}
 	h.app.ModelIdx = 0
 	// 弹窗开启时旧下标为 0，随后列表变化使 p/m-target 移动到下标 1。
-	h.app.Overlays.Confirms.ModelSwitch = &state.ModelSwitchConfirmState{
+	h.app.MainWindow().Confirms.ModelSwitch = &state.ModelSwitchConfirmState{
 		SessionID: "",
 		ModelIdx:  0,
 		ModelID:   "p/m-target",

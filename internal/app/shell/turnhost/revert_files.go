@@ -162,6 +162,7 @@ func RequestRevertWithFilesFor(
 	cwd := a.SessionCWD(view.Id)
 	st := &statewf.RevertWithFilesState{
 		SessionID:   view.Id,
+		WindowID:    a.ResolveConfirmWindowID(view.Id),
 		CWD:         cwd,
 		Seq:         msg.Seq,
 		Preview:     preview,
@@ -205,6 +206,7 @@ func RequestEditResendWithFilesFor(
 	cwd := a.SessionCWD(view.Id)
 	st := &statewf.RevertWithFilesState{
 		SessionID:      view.Id,
+		WindowID:       a.ResolveConfirmWindowID(view.Id),
 		CWD:            cwd,
 		Seq:            msg.Seq,
 		IsEditResend:   true,

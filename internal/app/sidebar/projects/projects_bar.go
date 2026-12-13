@@ -46,29 +46,29 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 	c := ui.Current()
 	r := theme.Reader()
 	snapMemo := ui.NewMemo(func() workspaceBarSnap {
-		_ = a.Signals.Watch(kit.DomainSidebar)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainComposer)
-		_ = a.Signals.Watch(kit.DomainSettings)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainSidebar)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainComposer)
+		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		pane := cp
 		if pane == nil {
-			pane = a.ActivePane()
+			pane = a.activePane()
 		}
-		sid, paneID := a.CurrentID, ""
+		sid, paneID := a.currentID(), ""
 		if pane != nil {
 			sid, paneID = pane.SessionID, pane.ID
 		}
-		curProj := a.ProjectForSession(sid)
-		cwd := a.SessionCWD(sid)
+		curProj := a.projectForSession(sid)
+		cwd := a.sessionCWD(sid)
 		gitSt := a.gitStatusForCWD(cwd)
 		snap := workspaceBarSnap{
 			paneID:          paneID,
 			sid:             sid,
 			cwd:             cwd,
-			branchSwitching: a.Workspace.BranchSwitching,
+			branchSwitching: a.workspace.BranchSwitching,
 			wtPluginOn:      a.isWorktreePluginEnabled(),
-			fontSize:        a.Prefs.FontSizeValue(),
+			fontSize:        a.prefs.FontSizeValue(),
 			locale:          c.Locale(),
 		}
 		if curProj != nil {
@@ -90,21 +90,24 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 	ui.DynamicOn(snapMemo.Get, func(snap workspaceBarSnap) {
 		pane := cp
 		if pane == nil {
-			pane = a.ActivePane()
+			pane = a.activePane()
 		}
 		m := locales.In(snap.locale)
-		curProj := a.ProjectForSession(snap.sid)
+		curProj := a.projectForSession(snap.sid)
 		a.ensureWorkspaceGitStatusFor(snap.cwd)
 		a.ensureWorkspaceConfigFor(snap.cwd)
 		gitSt := a.gitStatusForCWD(snap.cwd)
 		uiSize := max(float32(12), snap.fontSize-1)
+		win := a.windowForPane(pane)
 		pickerOpenHere := func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			return a.Workspace.ProjectPickerOpen && (a.Overlays.Popovers.AnchorPaneID == "" || pane == nil || a.Overlays.Popovers.AnchorPaneID == pane.ID)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			return a.workspace.ProjectPickerOpen && win != nil &&
+				((win.AnchorPaneID == "" && !win.Popout) || pane == nil || win.AnchorPaneID == pane.ID)
 		}
 		branchOpenHere := func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
-			return a.Workspace.BranchMenuOpen && (a.Overlays.Popovers.AnchorPaneID == "" || pane == nil || a.Overlays.Popovers.AnchorPaneID == pane.ID)
+			_ = a.signals.Watch(kit.DomainOverlays)
+			return a.workspace.BranchMenuOpen && win != nil &&
+				((win.AnchorPaneID == "" && !win.Popout) || pane == nil || win.AnchorPaneID == pane.ID)
 		}
 
 		ui.Row().Key(paneScopedKey(pane, "composer-workspace-bar")).Style(
@@ -149,8 +152,8 @@ func (a *view) buildWorkspaceProjectChip(
 		if cp != nil {
 			cp.ProjectPickerHandle = pBtn
 		}
-		if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
-			a.Workspace.ProjectPickerHandle = pBtn
+		if cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
+			a.workspace.ProjectPickerHandle = pBtn
 		}
 		pBtn.Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
@@ -176,7 +179,7 @@ func (a *view) buildWorkspaceProjectChip(
 		})
 		pBtn.OnClick(func() {
 			if pickerOpenHere() {
-				a.closeProjectPicker()
+				a.closeProjectPickerFor(a.windowForPane(cp))
 			} else {
 				a.openProjectPickerFor(cp)
 			}
@@ -191,14 +194,14 @@ func (a *view) buildWorkspaceProjectChip(
 				IconSize: 12,
 				Radius:   r.Peek().RBtn,
 				OnClick: func() {
-					a.closeProjectPicker()
+					a.closeProjectPickerFor(a.windowForPane(cp))
 					a.selectWorkspaceProject("")
 					if cp != nil && cp.IsPopout() {
-						if a.RT != nil && a.RT.HasDispatch() {
-							a.RT.Dispatch(func() {})
+						if a.rt != nil && a.rt.HasDispatch() {
+							a.rt.Dispatch(func() {})
 						}
-						if a.Host.FocusMainWindow != nil {
-							a.Host.FocusMainWindow()
+						if a.hostBridge.FocusMainWindow != nil {
+							a.hostBridge.FocusMainWindow()
 						}
 					}
 				},
@@ -220,7 +223,7 @@ func (a *view) buildWorkspaceGitChip(
 			branch = "HEAD"
 		}
 		gitTip := branch
-		if a.Workspace.BranchSwitching {
+		if a.workspace.BranchSwitching {
 			gitTip = m.WorkspaceSwitchingBranch()
 		} else if gitSt.Upstream != "" {
 			if gitSt.Ahead > 0 || gitSt.Behind > 0 {
@@ -242,7 +245,7 @@ func (a *view) buildWorkspaceGitChip(
 				return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.TextColor(fg), theme.HoverAttr(cur.Animating))
 			}),
 		}
-		if a.Workspace.BranchSwitching {
+		if a.workspace.BranchSwitching {
 			attrs = append(attrs, s.Opacity(0.6))
 		}
 		gBtn := ui.ButtonBase().Key(paneScopedKey(cp, "workspace-git-chip")).Style(attrs...).
@@ -251,8 +254,8 @@ func (a *view) buildWorkspaceGitChip(
 		if cp != nil {
 			cp.BranchChipHandle = gBtn
 		}
-		if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
-			a.Workspace.BranchChipHandle = gBtn
+		if cp == nil || (cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
+			a.workspace.BranchChipHandle = gBtn
 		}
 		gBtn.Children(func() {
 			inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
@@ -286,7 +289,7 @@ func (a *view) buildWorkspaceGitChip(
 		targetCWD := cwd
 		gBtn.OnClick(func() {
 			if branchOpenHere() {
-				a.closeBranchMenu()
+				a.closeBranchMenuFor(a.windowForPane(cp))
 			} else {
 				a.openBranchMenuFor(cp, targetCWD)
 			}
@@ -319,11 +322,11 @@ func (a *view) buildWorkspaceChangesControls(cp *state.ChatPane, cwd string, git
 			a.host.OpenGitPanel(targetCWD)
 		}
 		if cp != nil && cp.IsPopout() {
-			if a.RT != nil && a.RT.HasDispatch() {
-				a.RT.Dispatch(func() {})
+			if a.rt != nil && a.rt.HasDispatch() {
+				a.rt.Dispatch(func() {})
 			}
-			if a.Host.FocusMainWindow != nil {
-				a.Host.FocusMainWindow()
+			if a.hostBridge.FocusMainWindow != nil {
+				a.hostBridge.FocusMainWindow()
 			}
 		}
 	}

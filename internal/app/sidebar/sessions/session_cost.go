@@ -217,16 +217,16 @@ func resolveSessionCardPositiveCost(
 }
 
 func (a *view) ensureSessionCardStats(summary session.Summary) (session.Stats, session.SpendSummary, bool, bool) {
-	hc := &a.SessionList.HoverCard
+	hc := &a.sessionList.HoverCard
 	if hc.StatsCache == nil {
 		hc.StatsCache = map[string]state.CachedSessionStats{}
 	}
 	if cached, ok := hc.StatsCache[summary.ID]; ok && cached.Loaded && cached.UpdatedAt == summary.UpdatedAt {
 		return cached.Stats, cached.Spend, cached.HasSpend, true
 	}
-	if a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		var st session.Stats
-		if v := a.Views[summary.ID]; v != nil {
+		if v := a.views()[summary.ID]; v != nil {
 			for _, msg := range v.Messages {
 				st.MessageCount++
 				if msg.Mine {
@@ -260,7 +260,7 @@ func (a *view) ensureSessionCardStats(summary session.Summary) (session.Stats, s
 
 	sid := summary.ID
 	updatedAt := summary.UpdatedAt
-	store, update := a.RT.Data.Store, a.RT.Dispatch
+	store, update := a.rt.Data.Store, a.rt.Dispatch
 	go func() {
 		st, err := store.Stats(ctx, sid)
 		var spend session.SpendSummary
@@ -273,24 +273,24 @@ func (a *view) ensureSessionCardStats(summary session.Summary) (session.Stats, s
 		}
 		canceled := ctx.Err() != nil
 		update(func() {
-			if a.SessionList.HoverCard.StatsLoading[sid] == loadStamp {
-				delete(a.SessionList.HoverCard.StatsLoading, sid)
+			if a.sessionList.HoverCard.StatsLoading[sid] == loadStamp {
+				delete(a.sessionList.HoverCard.StatsLoading, sid)
 			}
 			if canceled || err != nil {
 				return
 			}
-			if a.SessionList.HoverCard.StatsCache == nil {
-				a.SessionList.HoverCard.StatsCache = map[string]state.CachedSessionStats{}
+			if a.sessionList.HoverCard.StatsCache == nil {
+				a.sessionList.HoverCard.StatsCache = map[string]state.CachedSessionStats{}
 			}
-			a.SessionList.HoverCard.StatsCache[sid] = state.CachedSessionStats{
+			a.sessionList.HoverCard.StatsCache[sid] = state.CachedSessionStats{
 				UpdatedAt: updatedAt,
 				Stats:     st,
 				Spend:     spend,
 				HasSpend:  hasSpend,
 				Loaded:    true,
 			}
-			a.NotifyHoverCardStats()
-			a.Signals.Notify(kit.DomainSidebar)
+			a.mainWin.NotifyHoverCardStats()
+			a.signals.Notify(kit.DomainSidebar)
 		})
 	}()
 	if cached, ok := hc.StatsCache[summary.ID]; ok && cached.Loaded {

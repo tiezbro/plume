@@ -78,8 +78,8 @@ func TestSidebarTopNavCapsuleExpandAnimationAndSwitch(t *testing.T) {
 		t.Fatalf("点击顶部导航「定时任务」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "scheduled" {
-		t.Fatalf("点击顶部导航应切换至 scheduled 页，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "scheduled" {
+		t.Fatalf("点击顶部导航应切换至 scheduled 页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 	tester.Advance(60 * time.Millisecond)
 	tester.Frame()
@@ -103,8 +103,8 @@ func TestSidebarTopNavCapsuleExpandAnimationAndSwitch(t *testing.T) {
 	}
 	tester.Advance(420 * time.Millisecond)
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("点击「主页」应离开插件独立页，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("点击「主页」应离开插件独立页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 	homeBack, _ := tester.Find("主页")
 	if homeBack.W < 60 {
@@ -147,8 +147,8 @@ func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
 		t.Fatalf("长按顶部导航项应直接打开统一自定义浮层且零编辑态残余：topPicker=%v topEdit=%v listEdit=%v",
 			a.SessionList.Shortcuts.TopNavPickerOpen, a.SessionList.Shortcuts.TopNavEditMode, a.SessionList.Shortcuts.EditMode)
 	}
-	if a.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("长按松手不应误切页，实际=%q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("长按松手不应误切页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 
 	// 2. 在统一浮层内移出「SSH 主机」、再点击「恢复默认」、再测试浮层内「上移 SSH 主机」调序，按 Esc 一步关闭零残余编辑态且零 × 闪现。
@@ -275,8 +275,8 @@ func TestSidebarDualNavOverflowMoreMenus(t *testing.T) {
 		t.Fatalf("点击入口一更多菜单中的「部署」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "deploy" || a.SessionList.Shortcuts.TopMoreOpen {
-		t.Fatalf("点击溢出项应切页并关闭更多菜单：page=%q open=%v", a.Overlays.ActivePluginRailPage, a.SessionList.Shortcuts.TopMoreOpen)
+	if a.MainWindow().ActivePluginRailPage != "deploy" || a.SessionList.Shortcuts.TopMoreOpen {
+		t.Fatalf("点击溢出项应切页并关闭更多菜单：page=%q open=%v", a.MainWindow().ActivePluginRailPage, a.SessionList.Shortcuts.TopMoreOpen)
 	}
 
 	// 2. 入口二溢出（5 项 > 上限 4 项）：第 5 项「知识库」收进「更多快捷功能」行，点击展开菜单并切页。
@@ -297,8 +297,8 @@ func TestSidebarDualNavOverflowMoreMenus(t *testing.T) {
 		t.Fatalf("点击入口二更多菜单中的「知识库」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Overlays.ActivePluginRailPage != "docs" || a.SessionList.Shortcuts.ListMoreOpen {
-		t.Fatalf("点击入口二溢出项应打开 docs 页并关闭菜单：page=%q open=%v", a.Overlays.ActivePluginRailPage, a.SessionList.Shortcuts.ListMoreOpen)
+	if a.MainWindow().ActivePluginRailPage != "docs" || a.SessionList.Shortcuts.ListMoreOpen {
+		t.Fatalf("点击入口二溢出项应打开 docs 页并关闭菜单：page=%q open=%v", a.MainWindow().ActivePluginRailPage, a.SessionList.Shortcuts.ListMoreOpen)
 	}
 
 	// 3. 溢出菜单底部点击「自定义侧栏导航」直接打开统一浮层，可在浮层内直接管理第 5 项「知识库」（上移或移除），关闭即生效。
@@ -351,7 +351,7 @@ func TestSidebarDualNavPluginPlacementEnforcement(t *testing.T) {
 	tester.Frame()
 
 	// 1. 默认态下，锁定唯一入口的插件自动归属对应入口，不串位。
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	cat := v.buildShortcutCatalog(locales.In("zh-Hans"))
 	topNav, listNav := v.resolveDualNavPinned(cat)
 	hasID := func(items []sidebarShortcutItem, id string) bool {

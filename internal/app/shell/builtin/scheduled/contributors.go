@@ -47,9 +47,10 @@ func (p *Plugin) OpenScheduledPage() {
 	}
 	if p.app != nil {
 		p.app.CloseSettings()
-		p.app.Overlays.CmdK.Open = false
-		p.app.Overlays.Popovers.NotifyOpen = false
-		p.app.CloseTransientPopovers()
+		mainWin := p.app.MainWindow()
+		mainWin.CmdK.Open = false
+		mainWin.NotifyOpen = false
+		mainWin.CloseTransientPopovers()
 		if opener, ok := any(p.app).(pluginRailPageOpener); ok {
 			opener.OpenPluginRailPage(domain.RailPageID)
 		}
@@ -212,7 +213,7 @@ func (p *Plugin) NotificationItems(m locales.Messages) []stateplugins.Notificati
 			OnClick: func() {
 				_, _ = st.MarkSeen(task.ID)
 				if p.app != nil {
-					p.app.Overlays.Popovers.NotifyOpen = false
+					p.app.MainWindow().NotifyOpen = false
 					p.app.Signals.Notify(kit.DomainOverlays)
 				}
 				if strings.TrimSpace(task.LastSessionID) != "" {

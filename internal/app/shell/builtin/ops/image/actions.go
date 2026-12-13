@@ -183,7 +183,7 @@ func (p *Plugin) sendEditDraftToSession(m locales.Messages, rec domain.Record, i
 	}
 	sid := strings.TrimSpace(rec.SessionID)
 	if sid != "" {
-		p.app.Overlays.ActivePluginRailPage = ""
+		p.app.MainWindow().ActivePluginRailPage = ""
 		if p.shellHost.OpenSession != nil {
 			p.shellHost.OpenSession(sid)
 		}
@@ -258,7 +258,7 @@ func (p *Plugin) locateInTranscript(rec domain.Record) {
 	p.flashUntil = time.Now().Add(2200 * time.Millisecond)
 	p.scrolledCall = ""
 
-	p.app.Overlays.ActivePluginRailPage = ""
+	p.app.MainWindow().ActivePluginRailPage = ""
 	if strings.TrimSpace(rec.SessionID) != "" && p.shellHost.OpenSession != nil {
 		p.shellHost.OpenSession(rec.SessionID)
 	}
@@ -275,7 +275,7 @@ func (p *Plugin) openInGallery(rec domain.Record) {
 	p.setEditDraft("")
 	p.clearDetailTransient()
 	p.app.AgentRuntime.LeaveExtensions()
-	p.app.Overlays.ActivePluginRailPage = galleryRailPageID
+	p.app.MainWindow().ActivePluginRailPage = galleryRailPageID
 	p.requestRepaint()
 }
 

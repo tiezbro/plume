@@ -103,7 +103,7 @@ func TestToolGroupRowHotzoneUnifiedExecCardAndCollapse(t *testing.T) {
 	tcBash.Expanded = true
 	darkSig := ui.NewSignal(false)
 
-	v := &view{App: a}
+	v := newView(a, nil)
 	tester := ui.NewTester(func() {
 		ui.DynamicOn(darkSig.Get, func(isDark bool) {
 			p := theme.Compute(isDark, s.Hex("#339cff"), 0.5)
@@ -235,7 +235,7 @@ func TestLongToolGroupMaxHeightEdgeFadeScrollAndNoBlankReopen(t *testing.T) {
 	sv := &state.SessionView{Id: "s-long-grp"}
 	sv.SetGroupOpen("grp-long", true)
 	darkSig := ui.NewSignal(false)
-	v := &view{App: a}
+	v := newView(a, nil)
 
 	tester := ui.NewTester(func() {
 		ui.DynamicOn(darkSig.Get, func(isDark bool) {

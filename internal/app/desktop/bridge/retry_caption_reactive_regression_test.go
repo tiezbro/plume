@@ -13,7 +13,7 @@ import (
 
 func TestRetryCaptionRecoversAfterConfirmationCloses(t *testing.T) {
 	a := &state.App{Prefs: state.DefaultPreferences()}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	var c *ui.Context
 	dimmed := false
 	tester := ui.NewTester(func() {
@@ -32,7 +32,7 @@ func TestRetryCaptionRecoversAfterConfirmationCloses(t *testing.T) {
 	if !dimmed {
 		t.Fatal("重试确认打开时标题按钮应压暗")
 	}
-	c.Post(a.CloseRetryConfirmation)
+	c.Post(func() { a.CloseRetryConfirmation(a.MainWindow()) })
 	tester.Frame()
 	if dimmed {
 		t.Fatal("重试关闭后标题按钮的生产响应式绑定应恢复正常亮度")

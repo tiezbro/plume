@@ -80,8 +80,8 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 		t.Fatalf("点击顶部导航「定时任务」失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "scheduled" {
-		t.Fatalf("点击顶部导航「定时任务」应进入定时任务页，实际=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != "scheduled" {
+		t.Fatalf("点击顶部导航「定时任务」应进入定时任务页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	dumpShortcutShot(t, h, "01b_light_topnav_capsule_scheduled")
 	if err := h.tester.Click("主页"); err != nil {
@@ -198,12 +198,12 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 		t.Fatalf("点击左下角通知按钮失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Overlays.Popovers.NotifyOpen {
+	if !h.app.MainWindow().NotifyOpen {
 		t.Fatal("点击左下角通知按钮应打开通知中心")
 	}
 
 	// 态 8：深色模式顶部胶囊导航 + 右键呼出统一「自定义侧栏导航」浮层（顶栏不被挤走图标、零编辑态残余）。
-	h.app.CloseTransientPopovers()
+	h.app.MainWindow().CloseTransientPopovers()
 	h.app.Host.Upd.Status = state.UpdateReady
 	h.app.Host.Upd.Version = "1.9.0"
 	h.app.Signals.Notify()

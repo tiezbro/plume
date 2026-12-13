@@ -57,10 +57,13 @@ func (a *view) buildPermissionTriggerFor(iconOnly bool, cp *state.ChatPane) {
 		eff                 agent.PermissionMode
 		tightened, menuOpen bool
 	}
+	win := a.windowForPane(cp)
+	ps := win.EnsurePane(cp)
+	paneSig := ps.PaneSignals()
 	snapMemo := ui.NewMemo(func() permSnap {
-		_, _, _ = a.Signals.Watch(kit.DomainOverlays), a.Signals.Watch(kit.DomainSettings), a.Signals.Watch(kit.DomainChat)
-		eff, tightened, _ := a.effectivePermissionForCWD(a.SessionCWD(paneSessionID(a.App, cp)))
-		menuOpen := a.Overlays.Popovers.PermOpen && (a.Overlays.Popovers.AnchorPaneID == "" || cp == nil || a.Overlays.Popovers.AnchorPaneID == cp.ID)
+		_, _, _ = a.signals.Watch(kit.DomainOverlays), a.signals.Watch(kit.DomainSettings), a.signals.Watch(kit.DomainChat)
+		eff, tightened, _ := a.effectivePermissionForCWD(a.sessionCWD(a.paneSessionID(cp)))
+		menuOpen := paneSig != nil && paneSig.PermOpen.Get()
 		return permSnap{eff, tightened, menuOpen}
 	})
 	activeHover := ui.NewMemo(func() bool { return snapMemo.Get().menuOpen || hoveredSig.Get() })
@@ -105,9 +108,6 @@ func (a *view) buildPermissionTriggerFor(iconOnly bool, cp *state.ChatPane) {
 	if cp != nil {
 		cp.PermBtnHandle = btn
 	}
-	if cp == nil || (cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
-		a.Overlays.Popovers.PermBtnHandle = btn
-	}
 	permFg := func(useHover bool, normal func(theme.Palette) s.Color) func() s.Color {
 		return func() s.Color {
 			cur := pal.Get()
@@ -143,59 +143,62 @@ func (a *view) buildPermissionTriggerFor(iconOnly bool, cp *state.ChatPane) {
 		}
 	})
 	btn.OnClick(func() {
+		if ps == nil {
+			return
+		}
 		open := !snapMemo.Peek().menuOpen
-		a.CloseTransientPopovers()
-		a.Overlays.Popovers.PermOpen = open
+		// 因为左右分屏与独立副窗权限菜单按窗格隔离，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
+		ps.CloseTransientPopovers()
+		ps.PermOpen = open
 		if open {
-			a.SetAnchorPane(cp)
-		} else {
-			a.ClearAnchorPane()
+			win.SetAnchorPane(cp)
+		} else if win != nil && win.AnchorPaneID == ps.PaneID {
+			win.ClearAnchorPane()
 		}
-		a.Signals.Notify(kit.DomainOverlays)
+		ps.SyncPermSignals()
 	})
 }
 
-func (a *view) watchPermOverlayLocale(isOpen func() bool, body func(locales.Messages)) {
-	c := ui.Current()
-	ui.DynamicOn(func() [2]string {
-		if _ = a.Signals.Watch(kit.DomainOverlays); !isOpen() {
-			return [2]string{}
-		}
-		return [2]string{"1", c.Locale()}
-	}, func(k [2]string) {
-		if k[0] != "" {
-			body(locales.In(k[1]))
-		}
-	})
-}
-
-// buildPermissionMenu 对齐旧 Plume PermissionPicker 弹出菜单，按来源窗格锚定列宽与按钮句柄。
-func (a *view) buildPermissionMenu() {
-	pal := theme.Reader()
-	permMenuOpen := func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.Overlays.Popovers.PermOpen
+// buildPermissionMenuFor 为指定窗口与持久窗格作用域渲染权限模式弹出菜单，按窗格锚定列宽与按钮句柄。
+func (a *view) buildPermissionMenuFor(win *state.WindowScope, ps *state.PaneScope) {
+	if win == nil {
+		win = a.mainWindow()
 	}
-	overlay.PopoverHost(permMenuOpen, overlay.PopoverHostOptions{}, func() {
+	if ps == nil && win != nil {
+		ps = win.ActivePaneScope()
+	}
+	if win == nil || ps == nil {
+		return
+	}
+	pal := theme.Reader()
+	paneSig := ps.PaneSignals()
+	win.WatchOverlaysDomainBridge()
+	overlay.PopoverHost(paneSig.PermOpen.Get, overlay.PopoverHostOptions{}, func() {
 		c := ui.Current()
-		sid := state.AnchorSessionID(a.App)
-		eff, tightened, warnings := a.effectivePermissionForCWD(a.SessionCWD(sid))
-		globalMode, anchorPaneID := a.Prefs.ResolvedPermissionMode(), a.Overlays.Popovers.AnchorPaneID
+		targetPane := ps.Pane
+		if targetPane == nil {
+			targetPane = win.AnchorPane()
+		}
+		sid := a.paneSessionID(targetPane)
+		eff, tightened, warnings := a.effectivePermissionForCWD(a.sessionCWD(sid))
+		globalMode := a.prefs.ResolvedPermissionMode()
 		opts := []agent.PermissionMode{agent.PermissionAsk, agent.PermissionAuto, agent.PermissionFull}
-		anchorBtn := state.AnchorButtonHandle(a.App, func(cp *state.ChatPane) ui.Element { return cp.PermBtnHandle }, a.Overlays.Popovers.PermBtnHandle)
+		anchorBtn := ps.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.PermBtnHandle })
 		overlay.Popover(overlay.PopoverSpec{
-			Key:       "permission-menu",
+			Key:       ps.ScopedOverlayKey("permission-menu"),
 			Anchor:    anchorBtn,
-			Column:    state.AnchorPaneHandle(a.App),
+			Column:    ps.PaneHandle(),
 			Placement: overlay.PlacementTop,
 			Align:     overlay.AlignEnd,
 			Width:     overlay.PopoverWidthWide,
 			Role:      ui.RoleMenu,
 			Label:     locales.PermMenuLabel,
 			OnClose: func() {
-				a.Overlays.Popovers.PermOpen = false
-				a.ClearAnchorPane()
-				a.Signals.Notify(kit.DomainOverlays)
+				ps.PermOpen = false
+				if win.AnchorPaneID == ps.PaneID {
+					win.ClearAnchorPane()
+				}
+				ps.SyncPermSignals()
 			},
 			Body: func(_ ui.Element) {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
@@ -231,13 +234,12 @@ func (a *view) buildPermissionMenu() {
 								ReserveCheckSlot:  true,
 								Danger:            mode == agent.PermissionFull,
 								OnClick: func() {
-									a.Overlays.Popovers.PermOpen = false
-									a.ClearAnchorPane()
-									if mode == agent.PermissionFull {
-										a.SetConfirmTarget(anchorPaneID, sid)
+									ps.PermOpen = false
+									if win.AnchorPaneID == ps.PaneID {
+										win.ClearAnchorPane()
 									}
-									a.requestPermissionModeChange(mode)
-									a.Signals.Notify(kit.DomainOverlays)
+									ps.SyncPermSignals()
+									a.requestPermissionModeChangeFor(win, ps.PaneID, sid, mode)
 								},
 							})
 						}
@@ -253,10 +255,27 @@ func (a *view) buildPermissionMenu() {
 	})
 }
 
-// buildFullAccessConfirmDialog 对齐旧 Plume PermissionPicker.tsx 的「开启完全访问？」确认框（480px、bg-card 三项说明）。
-func (a *view) buildFullAccessConfirmDialog() {
-	pal := theme.Reader()
-	a.watchPermOverlayLocale(func() bool { return a.Overlays.Confirms.FullAccess }, func(m locales.Messages) {
+// buildFullAccessConfirmDialogFor 为指定窗口作用域渲染「开启完全访问？」确认框（480px、bg-card 三项说明）。
+func (a *view) buildFullAccessConfirmDialogFor(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if win == nil {
+		return
+	}
+	c, pal := ui.Current(), theme.Reader()
+	ovSig := win.OverlaySignals()
+	win.WatchOverlaysDomainBridge()
+	ui.DynamicOn(func() [2]string {
+		if !ovSig.FullAccessConfirm.Get() {
+			return [2]string{}
+		}
+		return [2]string{"1", c.Locale()}
+	}, func(k [2]string) {
+		if k[0] == "" {
+			return
+		}
+		m := locales.In(k[1])
 		curP := pal.Peek()
 		inkCol := palInk(pal)
 		faintCol := palFaint(pal)
@@ -289,11 +308,12 @@ func (a *view) buildFullAccessConfirmDialog() {
 			CancelKey: "fullaccess-cancel", ConfirmKey: "fullaccess-ok",
 			ConfirmLabel: m.PermFullConfirmButton(), ConfirmTone: kit.DialogToneDanger,
 			OnCancel: func() {
-				a.Overlays.Confirms.FullAccess = false
-				a.ClearConfirmTarget()
-				a.Signals.Notify(kit.DomainOverlays)
+				win.Confirms.FullAccess = false
+				win.ClearConfirmTarget()
+				win.SyncConfirmDialogSignals()
+				a.signals.Notify(kit.DomainOverlays)
 			},
-			OnConfirm: a.confirmEnableFullAccess,
+			OnConfirm: func() { a.confirmEnableFullAccessFor(win) },
 		})
 	})
 }
@@ -309,47 +329,68 @@ func permModeRank(m agent.PermissionMode) int {
 }
 
 func (a *view) requestPermissionModeChange(mode agent.PermissionMode) {
+	win := a.currentWindow()
+	paneID := ""
+	if cp := win.AnchorPane(); cp != nil {
+		paneID = cp.ID
+	}
+	a.requestPermissionModeChangeFor(win, paneID, win.AnchorSessionID(), mode)
+}
+
+func (a *view) requestPermissionModeChangeFor(win *state.WindowScope, paneID, sid string, mode agent.PermissionMode) {
 	mode = agent.NormalizePermissionMode(mode)
-	cur := a.Prefs.ResolvedPermissionMode()
+	cur := a.prefs.ResolvedPermissionMode()
 	if mode == cur {
 		return
 	}
-	if a.IsSessionStewardActive(a.ActiveSessionID()) && permModeRank(mode) > permModeRank(cur) {
-		a.PushToast(ui.Toast{Title: "远程代管期间仅允许收紧权限，禁止提升为自动或完全访问", Type: "warning"})
+	if sid == "" {
+		sid = a.activeSessionID()
+	}
+	if a.isSessionStewardActive(sid) && permModeRank(mode) > permModeRank(cur) {
+		a.pushToast(ui.Toast{Title: "远程代管期间仅允许收紧权限，禁止提升为自动或完全访问", Type: "warning"})
 		return
 	}
 	if mode == agent.PermissionFull {
-		a.Overlays.Confirms.FullAccess = true
-		a.Signals.Notify(kit.DomainOverlays)
+		if win == nil {
+			win = a.mainWindow()
+		}
+		win.Confirms.FullAccess = true
+		win.SetConfirmTarget(paneID, sid)
+		win.SyncConfirmDialogSignals()
+		a.signals.Notify(kit.DomainOverlays)
 		return
 	}
-	a.Prefs.PermissionMode = string(mode)
-	a.SavePreferences()
-	if cwd := a.CurrentSessionCWD(); cwd != "" && a.host.RefreshProjectConfigFor != nil {
+	a.prefs.PermissionMode = string(mode)
+	a.savePreferences()
+	if cwd := a.sessionCWD(sid); cwd != "" && a.host.RefreshProjectConfigFor != nil {
 		a.host.RefreshProjectConfigFor(cwd)
 	}
-	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 }
 
-func (a *view) confirmEnableFullAccess() {
-	sid := a.Overlays.Confirms.TargetSessionID
-	if sid == "" {
-		sid = a.ActiveSessionID()
+func (a *view) confirmEnableFullAccessFor(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
 	}
-	a.Overlays.Confirms.FullAccess = false
-	a.ClearConfirmTarget()
-	if a.IsSessionStewardActive(sid) {
-		a.Signals.Notify(kit.DomainOverlays)
-		a.PushToast(ui.Toast{Title: "远程代管期间禁止启用完全访问权限", Type: "warning"})
+	sid := win.Confirms.TargetSessionID
+	if sid == "" {
+		sid = a.activeSessionID()
+	}
+	win.Confirms.FullAccess = false
+	win.ClearConfirmTarget()
+	win.SyncConfirmDialogSignals()
+	if a.isSessionStewardActive(sid) {
+		a.signals.Notify(kit.DomainOverlays)
+		a.pushToast(ui.Toast{Title: "远程代管期间禁止启用完全访问权限", Type: "warning"})
 		return
 	}
-	a.Prefs.PermissionMode = string(agent.PermissionFull)
-	a.SavePreferences()
-	if cwd := a.SessionCWD(sid); cwd != "" && a.host.RefreshProjectConfigFor != nil {
+	a.prefs.PermissionMode = string(agent.PermissionFull)
+	a.savePreferences()
+	if cwd := a.sessionCWD(sid); cwd != "" && a.host.RefreshProjectConfigFor != nil {
 		a.host.RefreshProjectConfigFor(cwd)
 	}
-	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
-	a.PushToast(ui.Toast{Title: locales.PermFullEnabledToast()})
+	a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+	a.pushToast(ui.Toast{Title: locales.PermFullEnabledToast()})
 }
 
 func parseSafeAskActionHost(rawURL string) (string, bool) {
@@ -419,13 +460,14 @@ func buildAskActionURLRow(cp *state.ChatPane, a *view, pa *state.PendingApproval
 			FontWeight: 500,
 			Disabled:   func() bool { return pa.Answering },
 			OnClick: func() {
-				if a == nil || a.App == nil {
+				if a == nil || a.openExternalURLFn == nil {
 					return
 				}
-				if a.OpenExternalURL == nil {
-					a.PushToast(ui.Toast{Title: "无法打开外部链接", Type: "warning"})
-				} else if err := a.OpenExternalURL(rawURL); err != nil {
-					a.PushToast(ui.Toast{Title: "打开外部链接失败：" + err.Error(), Type: "warning"})
+				openURL := a.openExternalURLFn()
+				if openURL == nil {
+					a.pushToast(ui.Toast{Title: "无法打开外部链接", Type: "warning"})
+				} else if err := openURL(rawURL); err != nil {
+					a.pushToast(ui.Toast{Title: "打开外部链接失败：" + err.Error(), Type: "warning"})
 				}
 			},
 		})
@@ -433,11 +475,11 @@ func buildAskActionURLRow(cp *state.ChatPane, a *view, pa *state.PendingApproval
 }
 
 func (a *view) effectivePermissionForCWD(cwd string) (agent.PermissionMode, bool, []string) {
-	if a == nil || a.App == nil {
+	if a == nil || a.prefs == nil {
 		return agent.PermissionAuto, false, nil
 	}
 	if a.host.EffectivePermission != nil {
 		return a.host.EffectivePermission(cwd)
 	}
-	return a.Prefs.ResolvedPermissionMode(), false, nil
+	return a.prefs.ResolvedPermissionMode(), false, nil
 }

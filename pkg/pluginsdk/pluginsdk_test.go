@@ -461,9 +461,13 @@ func TestAskHuman30mTimeoutAndUnifiedCapabilityContracts(t *testing.T) {
 			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "model.image mismatch")
 		}
 		usageRes, err := run.Model().ScanUsage(ctx, UsageScanRequest{
-			SinceUnix: 100, UntilUnix: 200, Since: "2026-01-01T00:00:00Z", Until: "2026-01-02T00:00:00Z", SessionID: "s1",
+			SinceUnix: 100, UntilUnix: 200, Since: "2026-01-01T00:00:00Z", Until: "2026-01-02T00:00:00Z",
+			SessionID: "s1", Limit: 50, Cursor: "v1:1767225600000:1",
 		})
-		if err != nil || usageRes.InputTokens != 120 || usageRes.CacheReadTokens != 30 || usageRes.CacheWriteTokens != 10 || usageRes.TotalCost != 0.42 || len(usageRes.Entries) != 1 {
+		if err != nil || usageRes.InputTokens != 120 || usageRes.CacheReadTokens != 30 || usageRes.CacheWriteTokens != 10 ||
+			usageRes.TotalCost != 0.42 || usageRes.Requests != 2 || usageRes.Entries != 2 ||
+			len(usageRes.Records) != 1 || usageRes.Records[0].ID != 2 || usageRes.Records[0].Priced ||
+			usageRes.Records[0].CreatedAtMS != 1767225600456 || usageRes.NextCursor != "v1:1767225600456:2" {
 			return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "usage.scan mismatch")
 		}
 		gitRes, err := run.Workspace().Git(ctx, GitRequest{
@@ -508,13 +512,20 @@ func TestAskHuman30mTimeoutAndUnifiedCapabilityContracts(t *testing.T) {
 	}
 	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: imgEnv.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"images":[{"ref":"media://s1/out.png","mime":"image/png","width":1024,"height":1024,"caption":"a cat"}]}}`)})
 
-	// 4. usage.scan 线协议核对。
+	// 4. usage.scan 线协议核对（保留数字 entries/requests 兼容并核验 limit/cursor/records/nextCursor）。
 	usageEnv := h.read()
 	usageCap, err := pluginapi.DecodeCapabilityRequest(usageEnv.Body)
-	if err != nil || usageCap.Capability != pluginapi.CapUsageScan || !strings.Contains(string(usageCap.Payload), `"since":"2026-01-01T00:00:00Z"`) || !strings.Contains(string(usageCap.Payload), `"sinceUnix":100`) {
+	if err != nil || usageCap.Capability != pluginapi.CapUsageScan ||
+		!strings.Contains(string(usageCap.Payload), `"since":"2026-01-01T00:00:00Z"`) ||
+		!strings.Contains(string(usageCap.Payload), `"sinceUnix":100`) ||
+		!strings.Contains(string(usageCap.Payload), `"limit":50`) ||
+		!strings.Contains(string(usageCap.Payload), `"cursor":"v1:1767225600000:1"`) {
 		t.Fatalf("unexpected usage.scan request: %+v err=%v", usageCap, err)
 	}
-	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindResponse, ID: usageEnv.ID, OK: pluginapi.BoolPtr(true), Body: json.RawMessage(`{"data":{"inputTokens":120,"outputTokens":40,"cacheReadTokens":30,"cacheWriteTokens":10,"requests":2,"totalCost":0.42,"entries":[{"id":"e1"}],"breakdown":{"byModel":{"m":1}}}}`)})
+	h.send(pluginapi.Envelope{
+		V: 2, Kind: pluginapi.KindResponse, ID: usageEnv.ID, OK: pluginapi.BoolPtr(true),
+		Body: json.RawMessage(`{"data":{"inputTokens":120,"outputTokens":40,"cacheReadTokens":30,"cacheWriteTokens":10,"requests":2,"entries":2,"totalCost":0.42,"records":[{"id":2,"sessionId":"s1","createdAtMs":1767225600456,"provider":"openai","model":"gpt-5","inputTokens":120,"outputTokens":40,"cacheReadTokens":30,"cacheWriteTokens":10,"costUsd":0.42,"priced":false}],"nextCursor":"v1:1767225600456:2","breakdown":{"byModel":{"m":1}}}}`),
+	})
 
 	// 5. workspace.git 线协议核对。
 	gitEnv := h.read()
@@ -568,6 +579,92 @@ func TestLocaleInitialAndDynamicSync(t *testing.T) {
 	h.send(pluginapi.Envelope{V: 2, Kind: pluginapi.KindNotify, Op: pluginapi.OpStateSync, Body: json.RawMessage(`{"scope":"locale","data":{"locale":"en"}}`)})
 	if got := waitChan(t, changedCh, "locale change to en"); got != pluginapi.LocaleEn {
 		t.Fatalf("expected %q, got %q", pluginapi.LocaleEn, got)
+	}
+}
+
+func TestUsageSpendRecordJSONRoundTripAll34Columns(t *testing.T) {
+	i64 := func(v int64) *int64 { return &v }
+	i32 := func(v int) *int { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	str := func(v string) *string { return &v }
+
+	want := UsageSpendRecord{
+		ID:               42,
+		SessionID:        "sess-full",
+		CreatedAtMS:      1767225600789,
+		Provider:         "anthropic",
+		Model:            "claude-sonnet-4",
+		InputTokens:      1200,
+		OutputTokens:     450,
+		CacheReadTokens:  800,
+		CacheWriteTokens: 150,
+		CostUSD:          0.0321,
+		Priced:           false,
+		AttemptOutput:    480,
+		StreamMS:         i64(2350),
+		FirstTokenMS:     i64(0),
+		DurationMS:       i64(3400),
+		ThinkingMS:       i64(900),
+		Prompt:           i32(2150),
+		Parts: &UsageSpendParts{
+			System:         f64(110.5),
+			Instructions:   f64(220.25),
+			Skills:         f64(33.0),
+			ToolDefs:       f64(440.5),
+			User:           f64(55.0),
+			Injected:       f64(66.5),
+			Assistant:      f64(77.25),
+			ToolResults:    f64(88.5),
+			OutputThinking: f64(99.0),
+			OutputReply:    f64(0.0),
+		},
+		Turns:      i32(3),
+		Tools:      i32(5),
+		ToolErrors: i32(1),
+		ToolMS:     i64(620),
+		MissTokens: i32(2048),
+		MissCost:   f64(0.0045),
+		MissCause:  str("compaction"),
+	}
+
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal UsageSpendRecord: %v", err)
+	}
+	if !strings.Contains(string(raw), `"priced":false`) || !strings.Contains(string(raw), `"firstTokenMs":0`) || !strings.Contains(string(raw), `"outputReply":0`) {
+		t.Fatalf("expected explicit false/zero pointer fields in JSON: %s", raw)
+	}
+	var got UsageSpendRecord
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal UsageSpendRecord: %v", err)
+	}
+	if got.ID != want.ID || got.SessionID != want.SessionID || got.CreatedAtMS != want.CreatedAtMS ||
+		got.Provider != want.Provider || got.Model != want.Model ||
+		got.InputTokens != want.InputTokens || got.OutputTokens != want.OutputTokens ||
+		got.CacheReadTokens != want.CacheReadTokens || got.CacheWriteTokens != want.CacheWriteTokens ||
+		got.CostUSD != want.CostUSD || got.Priced != want.Priced || got.AttemptOutput != want.AttemptOutput {
+		t.Fatalf("scalar fields mismatch: got=%+v want=%+v", got, want)
+	}
+	if got.StreamMS == nil || *got.StreamMS != 2350 || got.FirstTokenMS == nil || *got.FirstTokenMS != 0 ||
+		got.DurationMS == nil || *got.DurationMS != 3400 || got.ThinkingMS == nil || *got.ThinkingMS != 900 ||
+		got.Prompt == nil || *got.Prompt != 2150 || got.Turns == nil || *got.Turns != 3 ||
+		got.Tools == nil || *got.Tools != 5 || got.ToolErrors == nil || *got.ToolErrors != 1 ||
+		got.ToolMS == nil || *got.ToolMS != 620 || got.MissTokens == nil || *got.MissTokens != 2048 ||
+		got.MissCost == nil || *got.MissCost != 0.0045 || got.MissCause == nil || *got.MissCause != "compaction" {
+		t.Fatalf("nullable metrics mismatch: got=%+v", got)
+	}
+	if got.Parts == nil ||
+		got.Parts.System == nil || *got.Parts.System != 110.5 ||
+		got.Parts.Instructions == nil || *got.Parts.Instructions != 220.25 ||
+		got.Parts.Skills == nil || *got.Parts.Skills != 33.0 ||
+		got.Parts.ToolDefs == nil || *got.Parts.ToolDefs != 440.5 ||
+		got.Parts.User == nil || *got.Parts.User != 55.0 ||
+		got.Parts.Injected == nil || *got.Parts.Injected != 66.5 ||
+		got.Parts.Assistant == nil || *got.Parts.Assistant != 77.25 ||
+		got.Parts.ToolResults == nil || *got.Parts.ToolResults != 88.5 ||
+		got.Parts.OutputThinking == nil || *got.Parts.OutputThinking != 99.0 ||
+		got.Parts.OutputReply == nil || *got.Parts.OutputReply != 0.0 {
+		t.Fatalf("parts mismatch: got=%+v", got.Parts)
 	}
 }
 

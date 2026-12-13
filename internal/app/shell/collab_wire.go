@@ -343,26 +343,7 @@ func (h *capextBackendHost) ScanUsage(ctx context.Context, req capext.UsageScanR
 	if err != nil {
 		return nil, err
 	}
-	var n, in, out, cr, cw int
-	var cost float64
-	for _, r := range recs {
-		if req.SessionID == "" || r.SessionID == req.SessionID {
-			n++
-			in += r.Input
-			out += r.Output
-			cr += r.CacheRead
-			cw += r.CacheWrite
-			cost += r.Cost
-		}
-	}
-	return marshalHostActionJSON(map[string]any{
-		"entries":          n,
-		"totalCost":        cost,
-		"inputTokens":      in,
-		"outputTokens":     out,
-		"cacheReadTokens":  cr,
-		"cacheWriteTokens": cw,
-	})
+	return capext.BuildUsageScanResponse(recs, req)
 }
 
 func (h *capextBackendHost) collectChanges(ctx context.Context, sid string) (session.Summary, filechanges.Summary, error) {
@@ -445,7 +426,7 @@ func (a *app) resolvePluginUIRequest(ctx context.Context, _, _, requestID, decis
 	}
 	var opErr error
 	if !a.RT.CallUI(ctx, func() {
-		pa := findPendingApproval(a.Overlays.Approvals, "", reqID)
+		pa := findPendingApproval(a.AgentRuntime.Approvals, "", reqID)
 		if pa == nil {
 			opErr = fmt.Errorf("request %q not found: %w", reqID, os.ErrNotExist)
 			return

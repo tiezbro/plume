@@ -46,7 +46,7 @@ func TestRetryConfirmationPluginOcclusionFollowsMainWindow(t *testing.T) {
 	if !h.app.pluginUIMgr.IsOccludedFor(uischema.SlotPanel) || !h.app.pluginUIMgr.IsOccludedFor(uischema.SlotSettings) {
 		t.Fatal("主窗重试应遮挡主窗插件面板与设置槽位")
 	}
-	h.app.CloseRetryConfirmation()
+	h.app.CloseRetryConfirmation(h.app.MainWindow())
 	h.settle()
 	if h.app.pluginUIMgr.IsOccludedFor(uischema.SlotPanel) || h.app.pluginUIMgr.IsOccludedFor(uischema.SlotSettings) {
 		t.Fatal("主窗重试关闭后应恢复插件 WebView 可见")

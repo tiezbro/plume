@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/layout"
@@ -15,59 +16,66 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) buildCmdKOverlay() {
+func (a *view) buildCmdKOverlay(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
 	r := theme.Reader()
-	ovSig := a.OverlaySignals()
-	a.WatchOverlaysDomainBridge()
+	ovSig := win.OverlaySignals()
+	win.WatchOverlaysDomainBridge()
 	reducedOf := theme.ReducedOf(r)
-	reducedFn := func() bool { return a.WatchReduceMotion() || reducedOf() }
+	reducedFn := func() bool { return a.watchReduceMotion() || reducedOf() }
 	openReader := ovSig.CmdKOpen.Get
-	track := &a.host.cmdKTrack
+	var localTrack theme.DialogMotionTrack
+	track := &localTrack
+	if !win.Popout {
+		track = &a.host.cmdKTrack
+	}
 	dialog := overlay.BindDialogHost(track, openReader, reducedFn)
 	ui.Show(dialog.Mounted.Get, func() {
-		a.buildCmdKOverlayBody(r, dialog)
+		a.buildCmdKOverlayBody(win, r, dialog)
 	})
 }
 
 func (a *view) buildCmdKOverlayBody(
-	r ui.Reader[theme.Palette], dialog *overlay.DialogHost,
+	win *state.WindowScope, r ui.Reader[theme.Palette], dialog *overlay.DialogHost,
 ) {
 	c := ui.Current()
 	openReader := dialog.Open
 	animating := dialog.Animating
 	winSize := c.Size()
-	ovSig := a.OverlaySignals()
+	ovSig := win.OverlaySignals()
 	leavingReader := func() bool { return !openReader() }
 	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaintCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
 	querySig := ovSig.CmdKQuery
 	activeSig := ovSig.CmdKActive
-	scrollSt := kit.EnsureScroll(&a.Overlays.CmdK.Scroll)
+	scrollSt := kit.EnsureScroll(&win.CmdK.Scroll)
 
 	closeCmdK := func() {
-		if !a.Overlays.CmdK.Open {
+		if !win.CmdK.Open {
 			return
 		}
-		a.Overlays.CmdK.Open = false
-		a.SyncCmdKSignals()
+		win.CmdK.Open = false
+		win.SyncCmdKSignals()
 	}
 
 	snapMemo := ui.NewMemoFunc(func() cmdKViewSnap {
-		a.Signals.Watch(kit.DomainSidebar)
-		a.Signals.Watch(kit.DomainPanel)
-		a.Signals.Watch(kit.DomainSettings)
-		a.Signals.Watch(kit.DomainPlugins)
+		a.signals.Watch(kit.DomainSidebar)
+		a.signals.Watch(kit.DomainPanel)
+		a.signals.Watch(kit.DomainSettings)
+		a.signals.Watch(kit.DomainPlugins)
 		return a.buildCmdKSnap(locales.In(c.Locale()), querySig.Get())
 	}, nil)
 	keysMemo := ui.NewMemoFunc(func() []string { return snapMemo.Get().keys }, slices.Equal)
 
 	execEntry := func(e CmdKEntry) {
-		if !a.Overlays.CmdK.Open {
+		if !win.CmdK.Open {
 			return
 		}
-		a.Overlays.CmdK.Open = false
-		a.SyncCmdKSignals()
+		win.CmdK.Open = false
+		win.SyncCmdKSignals()
 		if e.Run != nil {
 			e.Run()
 		}
@@ -99,7 +107,7 @@ func (a *view) buildCmdKOverlayBody(
 			firstOpenWatch = false
 			if nextOpen {
 				c.Post(func() {
-					if a.Overlays.CmdK.Open && searchInput != nil && searchInput.Valid() {
+					if win.CmdK.Open && searchInput != nil && searchInput.Valid() {
 						searchInput.Focus()
 					}
 				})
@@ -111,7 +119,7 @@ func (a *view) buildCmdKOverlayBody(
 		}
 		pointerGate.Reset()
 		c.Post(func() {
-			if a.Overlays.CmdK.Open && searchInput != nil && searchInput.Valid() {
+			if win.CmdK.Open && searchInput != nil && searchInput.Valid() {
 				searchInput.Focus()
 			}
 		})
@@ -120,7 +128,7 @@ func (a *view) buildCmdKOverlayBody(
 	dialog.Build(overlay.DialogHostSpec{
 		BackdropKey: "cmdk-backdrop", HostKey: "cmdk-host",
 		OnBackdropPress: func(down bool) {
-			if down && a.Overlays.CmdK.Open {
+			if down && win.CmdK.Open {
 				closeCmdK()
 			}
 		},
@@ -141,7 +149,7 @@ func (a *view) buildCmdKOverlayBody(
 			card.OverlayShortcut(ui.Cmd, ui.KeyK, closeCmdK)
 		})
 		card.OnPointerMove(func(px, py float32) {
-			if !a.Overlays.CmdK.Open || animating.Peek() {
+			if !win.CmdK.Open || animating.Peek() {
 				return
 			}
 			pointerGate.ObserveMove(card, px, py)
@@ -158,15 +166,15 @@ func (a *view) buildCmdKOverlayBody(
 				searchInput.Placeholder(locales.CmdKSearchPlaceholder)
 				searchInput.Key("cmdk-input").
 					Label(locales.CmdKSearchLabel).
-					Ref(&a.Overlays.CmdK.InputHandle).
+					Ref(&win.CmdK.InputHandle).
 					AutoFocus().
 					Style(s.FontSize(14), s.TextColor(inkCol), s.PlaceholderColor(inkFaintCol), s.Grow(1), s.MinWidth(0))
 				searchInput.OnChange(func() {
 					q := querySig.Peek()
-					a.Overlays.CmdK.Query = q
-					if q != a.Overlays.CmdK.PrevQuery {
-						a.Overlays.CmdK.PrevQuery = q
-						a.Overlays.CmdK.Active = 0
+					win.CmdK.Query = q
+					if q != win.CmdK.PrevQuery {
+						win.CmdK.PrevQuery = q
+						win.CmdK.Active = 0
 						activeSig.Set(0)
 						pointerGate.LockKeyboard()
 						scrollSt.ScrollTo(0, 0)
@@ -177,13 +185,13 @@ func (a *view) buildCmdKOverlayBody(
 						return
 					}
 					next := (activeSig.Peek() + delta + len(entries)) % len(entries)
-					a.Overlays.CmdK.Active = next
+					win.CmdK.Active = next
 					activeSig.Set(next)
 					pointerGate.LockKeyboard()
 					scrollActiveIntoView(next)
 				}
 				searchInput.OnTextKey(func(k ui.TextKey) bool {
-					if !a.Overlays.CmdK.Open {
+					if !win.CmdK.Open {
 						return false
 					}
 					entries := snapMemo.Peek().entries
@@ -224,7 +232,7 @@ func (a *view) buildCmdKOverlayBody(
 							})
 						})
 						ui.For(keysMemo, func(k string) string { return k }, func(rowKey string) {
-							a.buildCmdKRow(rowKey, snapMemo, activeSig, r, inkCol, inkFaintCol, leavingReader, animating, pointerGate, execEntry)
+							a.buildCmdKRow(win, rowKey, snapMemo, activeSig, r, inkCol, inkFaintCol, leavingReader, animating, pointerGate, execEntry)
 						})
 					})
 				})
@@ -243,6 +251,7 @@ func (a *view) buildCmdKOverlayBody(
 }
 
 func (a *view) buildCmdKRow(
+	win *state.WindowScope,
 	rowKey string, snapMemo ui.Reader[cmdKViewSnap], activeSig *ui.Signal[int],
 	r ui.Reader[theme.Palette], inkCol, inkFaintCol func() s.Color,
 	leavingReader func() bool, animating ui.Reader[bool], pointerGate *overlay.PointerHoverGate,
@@ -298,21 +307,21 @@ func (a *view) buildCmdKRow(
 
 		row.OnHover(func(in bool) {
 			hoveredSig.Set(in)
-			if !in || !a.Overlays.CmdK.Open || animating.Peek() || !pointerGate.CanHoverSelect() {
+			if !in || !win.CmdK.Open || animating.Peek() || !pointerGate.CanHoverSelect() {
 				return
 			}
 			if _, idx, ok := snapMemo.Peek().lookup(rowKey); ok && activeSig.Peek() != idx {
-				a.Overlays.CmdK.Active = idx
+				win.CmdK.Active = idx
 				activeSig.Set(idx)
 			}
 		})
 		row.OnPointerMove(func(lx, ly float32) {
-			if !a.Overlays.CmdK.Open || animating.Peek() {
+			if !win.CmdK.Open || animating.Peek() {
 				return
 			}
 			if pointerGate.OnPointerMove(row, lx, ly) {
 				if _, idx, ok := snapMemo.Peek().lookup(rowKey); ok && activeSig.Peek() != idx {
-					a.Overlays.CmdK.Active = idx
+					win.CmdK.Active = idx
 					activeSig.Set(idx)
 				}
 			}

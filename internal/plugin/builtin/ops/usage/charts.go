@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
 type seriesAcc struct {
@@ -34,7 +34,7 @@ func (a seriesAcc) metricValue(m ChartMetric) float64 {
 	}
 }
 
-func buildStackedChart(rows []session.SpendRecord, f Filter, fromMs, toMs int64, hourly bool) StackedChart {
+func buildStackedChart(rows []pluginsdk.UsageSpendRecord, f Filter, fromMs, toMs int64, hourly bool) StackedChart {
 	loc := f.Location
 	if loc == nil {
 		loc = time.Local
@@ -104,7 +104,7 @@ func buildStackedChart(rows []session.SpendRecord, f Filter, fromMs, toMs int64,
 
 	// 3. 将过滤后的每条账本装入对应时间桶和系列（超过 Top 8 折叠入 OtherSeriesKey）。
 	for _, r := range rows {
-		ts := time.UnixMilli(r.Timestamp).In(loc)
+		ts := time.UnixMilli(r.CreatedAtMS).In(loc)
 		bKey := bucketKeyForTime(ts, hourly)
 		bi, ok := idxByKey[bKey]
 		if !ok {
@@ -124,12 +124,12 @@ func buildStackedChart(rows []session.SpendRecord, f Filter, fromMs, toMs int64,
 		b := &buckets[bi]
 		b.Requests++
 		b.Tokens += EffectiveTokens(r)
-		b.Cost += safeCost(r.Cost)
+		b.Cost += safeCost(r.CostUSD)
 		if !r.Priced {
 			b.HasUnprice = true
 		}
-		if r.StreamMS != nil && *r.StreamMS >= session.MinStreamMS && r.Output > 0 {
-			bucketSpeedOut[bi] += int64(r.Output)
+		if r.StreamMS != nil && *r.StreamMS >= MinStreamMS && r.OutputTokens > 0 {
+			bucketSpeedOut[bi] += int64(r.OutputTokens)
 			bucketSpeedMS[bi] += *r.StreamMS
 		}
 	}
@@ -181,17 +181,17 @@ func buildStackedChart(rows []session.SpendRecord, f Filter, fromMs, toMs int64,
 	return chart
 }
 
-func addRecordToAcc(acc *seriesAcc, r session.SpendRecord) {
+func addRecordToAcc(acc *seriesAcc, r pluginsdk.UsageSpendRecord) {
 	acc.tokens += EffectiveTokens(r)
-	acc.cost += safeCost(r.Cost)
+	acc.cost += safeCost(r.CostUSD)
 	acc.requests++
-	if r.StreamMS != nil && *r.StreamMS >= session.MinStreamMS && r.Output > 0 {
-		acc.speedOut += int64(r.Output)
+	if r.StreamMS != nil && *r.StreamMS >= MinStreamMS && r.OutputTokens > 0 {
+		acc.speedOut += int64(r.OutputTokens)
 		acc.speedMS += *r.StreamMS
 	}
 }
 
-func seriesKey(r session.SpendRecord, g GroupBy) string {
+func seriesKey(r pluginsdk.UsageSpendRecord, g GroupBy) string {
 	prov := strings.TrimSpace(r.Provider)
 	model := strings.TrimSpace(r.Model)
 	if prov == "" {
@@ -217,20 +217,20 @@ func bucketKeyForTime(t time.Time, hourly bool) string {
 	return t.Format("2006-01-02")
 }
 
-func initTimeBuckets(rows []session.SpendRecord, f Filter, fromMs, toMs int64, hourly bool, loc *time.Location) []StackedBucket {
+func initTimeBuckets(rows []pluginsdk.UsageSpendRecord, f Filter, fromMs, toMs int64, hourly bool, loc *time.Location) []StackedBucket {
 	now := f.Now.In(loc)
 	var startT, endT time.Time
 	if fromMs > 0 && toMs > 0 {
 		startT = time.UnixMilli(fromMs).In(loc)
 		endT = time.UnixMilli(toMs).In(loc)
 	} else if len(rows) > 0 {
-		minTs, maxTs := rows[0].Timestamp, rows[0].Timestamp
+		minTs, maxTs := rows[0].CreatedAtMS, rows[0].CreatedAtMS
 		for _, r := range rows[1:] {
-			if r.Timestamp < minTs {
-				minTs = r.Timestamp
+			if r.CreatedAtMS < minTs {
+				minTs = r.CreatedAtMS
 			}
-			if r.Timestamp > maxTs {
-				maxTs = r.Timestamp
+			if r.CreatedAtMS > maxTs {
+				maxTs = r.CreatedAtMS
 			}
 		}
 		startT = time.UnixMilli(minTs).In(loc)
@@ -258,7 +258,7 @@ func initTimeBuckets(rows []session.SpendRecord, f Filter, fromMs, toMs int64, h
 
 	cur := time.Date(startT.Year(), startT.Month(), startT.Day(), 0, 0, 0, 0, loc)
 	last := time.Date(endT.Year(), endT.Month(), endT.Day(), 0, 0, 0, 0, loc)
-	// 防止极端历史数据跨度数十年产生过多空桶，上限截断至最近 366 天或保留实际范围。
+	// 防止极端历史数据跨度数十年产生过多空桶，上限截断至最近 366 天。
 	if last.Sub(cur) > 366*24*time.Hour {
 		cur = last.AddDate(0, 0, -365)
 	}

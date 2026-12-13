@@ -20,39 +20,39 @@ type addMenuOverlayKey struct {
 
 // openNewStartTab 响应右侧面板顶栏「+」按钮：像浏览器新标签页一样打开/切入居中「开始」新标签页并自动聚焦搜索框。
 func (a *view) openNewStartTab() {
-	a.CloseTransientPopovers()
-	a.Panels.PanelOpen = true
-	a.Panels.StartPane.Query = ""
-	a.Panels.StartPane.CloseMenus()
-	if cur := a.ActivePanelTab(); cur == nil || cur.Kind != state.PanelStart {
+	a.mainWin.CloseTransientPopovers()
+	a.panels.PanelOpen = true
+	a.panels.StartPane.Query = ""
+	a.panels.StartPane.CloseMenus()
+	if cur := a.activePanelTab(); cur == nil || cur.Kind != state.PanelStart {
 		// 清理既有非激活空开始页并在最右侧新建激活一个全新的开始新标签页，避免堆积重复「开始」页。
-		kept := a.Panels.PanelTabs[:0]
-		for _, tab := range a.Panels.PanelTabs {
+		kept := a.panels.PanelTabs[:0]
+		for _, tab := range a.panels.PanelTabs {
 			if tab.Kind == state.PanelStart {
 				continue
 			}
 			kept = append(kept, tab)
 		}
-		a.Panels.PanelTabs = kept
+		a.panels.PanelTabs = kept
 		a.newStartTab()
 	}
-	a.Panels.PanelHeader.RevealActiveTab = true
+	a.panels.PanelHeader.RevealActiveTab = true
 	a.syncPanelPersistence()
-	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
-	focusElementDeferred(&a.Panels.StartPane.QueryHandle)
+	a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
+	focusElementDeferred(&a.panels.StartPane.QueryHandle)
 }
 
 // buildPanelAddMenu 画添加面板弹出菜单（保留兼容入口供快捷键/显式打开场景使用）。
 // 展示图标、名称与右侧快捷键，已打开的单实例面板置灰不可重复添加；支持方向键/Home/End/Enter/Esc 与快捷键尾键直达。
 func (a *view) buildPanelAddMenu() {
 	ui.DynamicOn(func() addMenuOverlayKey {
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		if !a.Panels.PanelAddMenuOpen || !a.Panels.PanelOpen {
+		_ = a.signals.Watch(kit.DomainOverlays)
+		if !a.panels.PanelAddMenuOpen || !a.panels.PanelOpen {
 			return addMenuOverlayKey{}
 		}
 		var anchorID uint64
-		if a.Panels.PanelAddBtnHandle.Valid() {
-			anchorID = a.Panels.PanelAddBtnHandle.ID()
+		if a.panels.PanelAddBtnHandle.Valid() {
+			anchorID = a.panels.PanelAddBtnHandle.ID()
 		}
 		return addMenuOverlayKey{open: true, anchorID: anchorID, locale: locales.ActiveLocale()}
 	}, func(k addMenuOverlayKey) {
@@ -69,7 +69,7 @@ func (a *view) buildPanelAddMenuPopover(m locales.Messages) {
 	enabled := make([]bool, len(entries))
 	enabledIdx := make([]int, 0, len(entries))
 	for i, entry := range entries {
-		ok := entry.multiple || a.FindPanelTabByKind(entry.kind) == nil
+		ok := entry.multiple || a.findPanelTabByKind(entry.kind) == nil
 		enabled[i] = ok
 		if ok {
 			enabledIdx = append(enabledIdx, i)
@@ -78,10 +78,10 @@ func (a *view) buildPanelAddMenuPopover(m locales.Messages) {
 	if len(enabledIdx) == 0 {
 		return
 	}
-	if a.Panels.PanelAddMenuIdx >= len(entries) || (a.Panels.PanelAddMenuIdx >= 0 && !enabled[a.Panels.PanelAddMenuIdx]) {
-		a.Panels.PanelAddMenuIdx = -1
+	if a.panels.PanelAddMenuIdx >= len(entries) || (a.panels.PanelAddMenuIdx >= 0 && !enabled[a.panels.PanelAddMenuIdx]) {
+		a.panels.PanelAddMenuIdx = -1
 	}
-	idxSig := ui.NewSignal(a.Panels.PanelAddMenuIdx)
+	idxSig := ui.NewSignal(a.panels.PanelAddMenuIdx)
 
 	posInEnabled := func(idx int) int {
 		for pos, entryIdx := range enabledIdx {
@@ -92,21 +92,21 @@ func (a *view) buildPanelAddMenuPopover(m locales.Messages) {
 		return -1
 	}
 	setIdx := func(next int) {
-		a.Panels.PanelAddMenuIdx = next
+		a.panels.PanelAddMenuIdx = next
 		idxSig.Set(next)
 	}
 	closeMenu := func(restoreFocus bool) {
-		a.ClosePanelAddMenu()
-		a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-		if restoreFocus && a.Panels.PanelAddBtnHandle.Valid() {
-			a.Panels.PanelAddBtnHandle.Focus()
+		a.closePanelAddMenu()
+		a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+		if restoreFocus && a.panels.PanelAddBtnHandle.Valid() {
+			a.panels.PanelAddBtnHandle.Focus()
 		}
 	}
 
 	pal := theme.Reader()
 	overlay.Popover(overlay.PopoverSpec{
 		Key:          "panel-add-menu",
-		Anchor:       a.Panels.PanelAddBtnHandle,
+		Anchor:       a.panels.PanelAddBtnHandle,
 		Placement:    overlay.PlacementBottom,
 		Align:        overlay.AlignStart,
 		Width:        overlay.PopoverWidthDefault,
@@ -117,7 +117,7 @@ func (a *view) buildPanelAddMenuPopover(m locales.Messages) {
 		HandleEscape: true,
 		OnClose:      func() { closeMenu(false) },
 		OnCard: func(card ui.Element) {
-			card.Focusable().FocusRing(false).Ref(&a.Panels.PanelAddMenuHandle)
+			card.Focusable().FocusRing(false).Ref(&a.panels.PanelAddMenuHandle)
 			card.OverlayShortcut(0, ui.KeyEscape, func() { closeMenu(true) })
 			card.OverlayShortcut(0, ui.KeyHome, func() { setIdx(enabledIdx[0]) })
 			card.OverlayShortcut(0, ui.KeyEnd, func() { setIdx(enabledIdx[len(enabledIdx)-1]) })

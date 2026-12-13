@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	chatmd "plume/internal/app/chat/markdown"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/modelpicker"
@@ -32,7 +31,7 @@ type toolDetailSnap struct {
 func (a *view) buildLiveOutputBox(key string, tc *state.ToolCallEntry, codeFont string, codeSize float32, maxRunes int, pal ui.Reader[theme.Palette]) {
 	c := ui.Current()
 	liveMemo := ui.NewMemo(func() string {
-		_ = a.Signals.Watch(kit.DomainChat)
+		_ = a.signals.Watch(kit.DomainChat)
 		raw := tc.LiveOutput
 		if maxRunes > 0 && len(raw) > maxRunes {
 			if rs := []rune(raw); len(rs) > maxRunes {
@@ -70,14 +69,14 @@ func (a *view) buildLiveOutputBox(key string, tc *state.ToolCallEntry, codeFont 
 
 func (a *view) buildToolCallDetail(sessionID, itemKey string, tc *state.ToolCallEntry, cwd string) {
 	c, pal := ui.Current(), theme.Reader()
-	codeFont, codeSize := a.ResolvedCodeFont(), max(float32(11.5), a.Prefs.CodeFontSizeValue()-1)
-	reduced := a.ReduceMotion() || ui.Untrack(theme.ReducedOf(pal))
+	codeFont, codeSize := a.resolvedCodeFont(), max(float32(11.5), a.prefs.CodeFontSizeValue()-1)
+	reduced := a.reduceMotion() || ui.Untrack(theme.ReducedOf(pal))
 	const maxOutputRunes = 20000
 
 	// 移出 liveLen 避免流式每块实时输出销毁重建整个卡片；正文通过 ui.Text(func() string) 原地更新。
 	// 将 c.Locale() 纳入 snapMemo，确保展开态详情与标签随语言往返原位刷新且不在挂载体读语言。
 	snapMemo := ui.NewMemo(func() toolDetailSnap {
-		_, bgSt := a.Signals.Watch(kit.DomainChat), ""
+		_, bgSt := a.signals.Watch(kit.DomainChat), ""
 		if bg, ok := a.bgJobSnapshotForCall(sessionID, tc); ok {
 			bgSt = string(bg.Status)
 		}
@@ -95,7 +94,7 @@ func (a *view) buildToolCallDetail(sessionID, itemKey string, tc *state.ToolCall
 		ui.DynamicOn(snapMemo.Get, func(sn toolDetailSnap) {
 			m, lb := locales.In(sn.locale), codeviewLabelsForLocale(sn.locale)
 			curP, rawInput := pal.Peek(), tc.EffectiveInput()
-			codeTheme := chatmd.ReplyMarkdownTheme(a.App, curP).CodeColors
+			codeTheme := a.replyMarkdownTheme(curP).CodeColors
 			if sn.hasDiff {
 				a.buildToolDiffCard(itemKey, tc, cwd, codeFont, codeSize, m, pal)
 				return
@@ -153,7 +152,7 @@ func (a *view) buildToolCallDetail(sessionID, itemKey string, tc *state.ToolCall
 
 func (a *view) editorCardStyle(pal ui.Reader[theme.Palette]) s.Attr {
 	return theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-		bg := chatmd.PlumeEditorTheme(a.App, cur, codeview.CardSurface(cur, nil)).Background
+		bg := a.plumeEditorTheme(cur, codeview.CardSurface(cur, nil)).Background
 		return s.Of(s.Radius(cur.RBtn), s.BorderColor(codeview.CardBorder(cur)), s.Background(bg))
 	})
 }
@@ -163,10 +162,10 @@ func (a *view) buildToolDiffCard(itemKey string, tc *state.ToolCallEntry, cwd, c
 		tc.DiffState, tc.DiffFits, tc.DiffTruncated = buildInlineDiffStateWithClamp(tc.DiffPath, tc.DiffOld, tc.DiffNew)
 	}
 	applyDiffTheme := func(cur theme.Palette) {
-		tc.DiffState.Indicators = a.Prefs.DiffIndicators()
-		tc.DiffState.Theme = chatmd.PlumeEditorTheme(a.App, cur, codeview.CardSurface(cur, nil))
+		tc.DiffState.Indicators = a.prefs.DiffIndicators()
+		tc.DiffState.Theme = a.plumeEditorTheme(cur, codeview.CardSurface(cur, nil))
 		tc.DiffState.Font = editor.Font{Family: codeFont, Size: codeSize}
-		tc.DiffState.LineHeight = a.Prefs.CodeLineHeightValue()
+		tc.DiffState.LineHeight = a.prefs.CodeLineHeightValue()
 	}
 	applyDiffTheme(pal.Peek())
 	ds := kit.AcquireDiffState(itemKey, tc.DiffState)
@@ -232,9 +231,9 @@ func (a *view) tryBuildToolReadCard(
 		return false
 	}
 	curPal := pal.Peek()
-	tc.ReadEdState.Theme = chatmd.PlumeEditorTheme(a.App, curPal, codeview.CardSurface(curPal, nil))
+	tc.ReadEdState.Theme = a.plumeEditorTheme(curPal, codeview.CardSurface(curPal, nil))
 	tc.ReadEdState.Font = editor.Font{Family: codeFont, Size: codeSize}
-	tc.ReadEdState.LineHeight = a.Prefs.CodeLineHeightValue()
+	tc.ReadEdState.LineHeight = a.prefs.CodeLineHeightValue()
 
 	const readPreviewLines = 16
 	totalLines := tc.ReadEdState.Buffer.LineCount()
@@ -255,7 +254,7 @@ func (a *view) tryBuildToolReadCard(
 	}
 	if theme.IsBound() {
 		ui.Watch(pal.Get, func(cur, _ theme.Palette) {
-			th := chatmd.PlumeEditorTheme(a.App, cur, codeview.CardSurface(cur, nil))
+			th := a.plumeEditorTheme(cur, codeview.CardSurface(cur, nil))
 			tc.ReadEdState.Theme = th
 			tc.ReadEdState.Refresh()
 			kit.SyncEditorClones(tc.ReadEdState)
@@ -347,8 +346,8 @@ func (a *view) buildSnippetCodeBox(key, raw string, isShell, softFill bool, maxH
 	curP := theme.Reader().Peek()
 	codeview.CodeBox(codeview.CodeBoxSpec{
 		Key: key, Raw: raw, IsShell: isShell, IsJSON: !isShell, SoftFill: softFill, MaxHeight: maxH,
-		FontFamily: a.ResolvedCodeFont(), FontSize: max(float32(11.5), a.Prefs.CodeFontSizeValue()-1),
-		CodeTheme: chatmd.ReplyMarkdownTheme(a.App, curP).CodeColors, Reduced: a.ReduceMotion() || curP.Reduced,
+		FontFamily: a.resolvedCodeFont(), FontSize: max(float32(11.5), a.prefs.CodeFontSizeValue()-1),
+		CodeTheme: a.replyMarkdownTheme(curP).CodeColors, Reduced: a.reduceMotion() || curP.Reduced,
 		Labels: codeviewLabelsForLocale(ui.Untrack(ui.Current().Locale)),
 	})
 }
@@ -421,8 +420,9 @@ func (a *view) buildSpecializedToolMetaRows(sessionID, itemKey string, tc *state
 }
 
 func (a *view) buildPlanHandoffModelMenu(st *planCardState) {
-	opts := make([]modelpicker.Option, 0, len(a.Models))
-	for _, mdl := range a.Models {
+	models := a.models()
+	opts := make([]modelpicker.Option, 0, len(models))
+	for _, mdl := range models {
 		if id := strings.TrimSpace(mdl.Id); id != "" {
 			opts = append(opts, modelpicker.Option{
 				ID:       id,
@@ -443,7 +443,7 @@ func (a *view) buildPlanHandoffModelMenu(st *planCardState) {
 		Label:          func() string { return st.readMsgs().PlanHandoffModelAria() },
 		PlainRowLabel:  true,
 		AnchorOverride: &st.rev.ModelBtnHandle,
-		ColumnHandle:   paneColumnHandle(a.App, st.cp),
+		ColumnHandle:   a.paneColumnHandle(st.cp),
 		SelectedID: func() string {
 			_ = st.revTick.Get()
 			return st.rev.HandoffModel

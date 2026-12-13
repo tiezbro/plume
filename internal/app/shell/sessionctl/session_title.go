@@ -154,9 +154,16 @@ func (c *Controller) BuildChatTitleControlForPane(sessionID string, cp *state.Ch
 			btnKey = "chat-title-menu-" + cp.ID
 		}
 	}
+	win := a.WindowForPane(cp)
 	isMenuOpen := func() bool {
-		return a.SessionList.Menu != nil && a.SessionList.Menu.SessionID == sessionID && a.SessionList.Menu.BelowAnchor &&
-			(!isPopout || a.Overlays.Popovers.AnchorPaneID == cp.ID) && (isPopout || !a.IsPopoutPaneID(a.Overlays.Popovers.AnchorPaneID))
+		m := a.SessionList.Menu
+		if m == nil || m.SessionID != sessionID || !m.BelowAnchor {
+			return false
+		}
+		if m.WindowID != "" {
+			return m.WindowID == win.WindowID
+		}
+		return (!isPopout || win.AnchorPaneID == cp.ID) && (isPopout || !a.IsPopoutPaneID(win.AnchorPaneID))
 	}
 	menuOpenFn := func() bool {
 		_ = a.Signals.Watch(kit.DomainOverlays)
@@ -182,15 +189,15 @@ func (c *Controller) BuildChatTitleControlForPane(sessionID string, cp *state.Ch
 		OnClick: func() {
 			if isMenuOpen() {
 				a.CloseSessionMenu()
-				a.ClearAnchorPane()
+				win.ClearAnchorPane()
 				a.Signals.Notify(kit.DomainOverlays)
 				return
 			}
 			sidebarsess.OpenSessionMenuBelowAnchor(a, sessionID)
 			if isPopout {
-				a.SetAnchorPane(cp)
+				win.SetAnchorPane(cp)
 			} else {
-				a.ClearAnchorPane()
+				win.ClearAnchorPane()
 			}
 			a.Signals.Notify(kit.DomainOverlays)
 		},
@@ -216,10 +223,17 @@ func (c *Controller) buildChatProjectBreadcrumb(
 	// 外层紧贴包裹「项目名」与「/」，统一左右视觉留白，并在新建项目对话时支持点击切换/退出项目。
 	ui.Row().Key(keyPrefix+"-project-crumb").Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1)).Children(func() {
 		if canPickProj {
+			win := a.WindowForPane(cp)
 			pickerOpenFn := func() bool {
 				_ = a.Signals.Watch(kit.DomainOverlays)
 				_ = a.Signals.Watch(kit.DomainSidebar)
-				return a.Workspace.ProjectPickerOpen && (a.Overlays.Popovers.AnchorPaneID == "" || cp == nil || a.Overlays.Popovers.AnchorPaneID == cp.ID)
+				if !a.Workspace.ProjectPickerOpen {
+					return false
+				}
+				if wID := a.Workspace.ProjectPickerWindowID; wID != "" {
+					return wID == win.WindowID && (win.AnchorPaneID == "" || cp == nil || win.AnchorPaneID == cp.ID)
+				}
+				return win.AnchorPaneID == "" || cp == nil || win.AnchorPaneID == cp.ID
 			}
 			hovered := ui.NewSignal(false)
 			btn := ui.ButtonBase().Key(keyPrefix+"-project-btn").Style(

@@ -124,8 +124,8 @@ func TestConcurrentBackgroundTurnUsesTargetWorkspacePermission(t *testing.T) {
 	h.applyUntil("后台会话 B 免审批完成写入", func() bool {
 		return h.app.Views[sB.ID].Cancel == nil && len(h.app.Views[sB.ID].Messages) >= 2 && h.app.Views[sB.ID].Messages[len(h.app.Views[sB.ID].Messages)-1].Done
 	})
-	if len(h.app.Overlays.Approvals) != 0 {
-		t.Fatalf("项目 B 为 auto 权限时不应触发审批卡（疑似误读了激活会话 A 的 ask 收紧）：approvals=%+v", h.app.Overlays.Approvals)
+	if len(h.app.AgentRuntime.Approvals) != 0 {
+		t.Fatalf("项目 B 为 auto 权限时不应触发审批卡（疑似误读了激活会话 A 的 ask 收紧）：approvals=%+v", h.app.AgentRuntime.Approvals)
 	}
 	got, err := os.ReadFile(filepath.Join(projB, "b_out.txt"))
 	if err != nil || string(got) != "written-by-b" {
@@ -178,7 +178,7 @@ func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testin
 	h.app.turns.StartTurn(h.app.Views[sB.ID], "先出计划", nil, false, mdl)
 	var planReqID string
 	h.applyUntil("等待会话 B 计划审批卡入队", func() bool {
-		for _, pa := range h.app.Overlays.Approvals {
+		for _, pa := range h.app.AgentRuntime.Approvals {
 			if pa.Req.SessionID == sB.ID && pa.Kind == statewf.RequestKindPlan {
 				planReqID = pa.Req.ID
 				return true
@@ -220,7 +220,7 @@ func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testin
 	h.app.turns.StartTurn(h.app.Views[sA.ID], "会话 A 尝试写入", nil, false, mdl)
 	var approvalA string
 	h.applyUntil("激活会话 A 仍应保持 ask 并弹出审批卡", func() bool {
-		for _, pa := range h.app.Overlays.Approvals {
+		for _, pa := range h.app.AgentRuntime.Approvals {
 			if pa.Req.SessionID == sA.ID {
 				approvalA = pa.Req.ID
 				return true
@@ -238,7 +238,7 @@ func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testin
 	h.app.turns.StartTurn(h.app.Views[sLocked.ID], "锁定项目计划", nil, false, mdl)
 	var lockedReqID string
 	h.applyUntil("等待锁定项目计划审批卡", func() bool {
-		for _, pa := range h.app.Overlays.Approvals {
+		for _, pa := range h.app.AgentRuntime.Approvals {
 			if pa.Req.SessionID == sLocked.ID && pa.Kind == statewf.RequestKindPlan {
 				lockedReqID = pa.Req.ID
 				return true
@@ -374,7 +374,7 @@ func TestSessionScopedActionsAndQueueEditIsolateActiveSession(t *testing.T) {
 	}
 	h.app.chat.transcript.ForkAtMessage(paneB, forkReplyB)
 	h.applyUntil("等待 sB 分叉完成", func() bool {
-		return !h.app.Overlays.Confirms.ForkingSession && h.app.CurrentID != sA.ID
+		return !h.app.MainWindow().Confirms.ForkingSession && h.app.CurrentID != sA.ID
 	})
 	forkedID := h.app.CurrentID
 	forkedMsgs, err := h.store.Messages(ctx, forkedID)

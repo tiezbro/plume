@@ -38,8 +38,8 @@ func TestPureLiquidGlassLaunchFlowAndShortcutsRestore(t *testing.T) {
 	app := &state.App{Prefs: state.DefaultPreferences()}
 	var st State
 	Open(app, &st, now)
-	if !app.Overlays.OnboardingOpen || st.Phase != PhaseLaunch {
-		t.Fatalf("Open 应直接进入 PhaseLaunch: open=%v phase=%v", app.Overlays.OnboardingOpen, st.Phase)
+	if !app.MainWindow().OnboardingOpen || st.Phase != PhaseLaunch {
+		t.Fatalf("Open 应直接进入 PhaseLaunch: open=%v phase=%v", app.MainWindow().OnboardingOpen, st.Phase)
 	}
 
 	shortcutsSuspended := true
@@ -78,7 +78,7 @@ func TestPureLiquidGlassLaunchFlowAndShortcutsRestore(t *testing.T) {
 		}
 	}
 	if IsActive(app, &st) {
-		t.Fatalf("滑块确认与波面转场完成后开始页应退出: open=%v wave=%v slide=%v", app.Overlays.OnboardingOpen, st.Wave.Active, st.Slide.Phase)
+		t.Fatalf("滑块确认与波面转场完成后开始页应退出: open=%v wave=%v slide=%v", app.MainWindow().OnboardingOpen, st.Wave.Active, st.Slide.Phase)
 	}
 	if !app.Prefs.OnboardingCompleted {
 		t.Fatal("完成开始页后应持久化 Prefs.OnboardingCompleted=true")

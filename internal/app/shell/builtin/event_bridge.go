@@ -6,10 +6,13 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/egoist/mygo/ui"
+
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/ui/tokens/icons"
 )
 
 // AttachExternalRuntime 将外部插件运行时的只读目录快照与有界异步 Hook 转发通道接入内置插件注册表。
@@ -50,6 +53,20 @@ func mapExternalOverview(e pluginruntime.ExternalPluginEntry) stateplugins.Plugi
 	if name == "" {
 		name = e.ID
 	}
+	src := stateplugins.SourceExternal
+	cat := stateplugins.CategoryExtension
+	var icon *ui.SVG
+	if e.Origin == "builtin" {
+		src = stateplugins.SourceBuiltin
+		switch e.ID {
+		case "plume.session-status-cards":
+			cat = stateplugins.CategoryAppearance
+			icon = icons.Sparkles
+		case "plume.usage":
+			cat = stateplugins.CategoryWorkspace
+			icon = icons.BarChart3
+		}
+	}
 	return stateplugins.PluginOverview{
 		ID:                e.ID,
 		Name:              name,
@@ -57,8 +74,9 @@ func mapExternalOverview(e pluginruntime.ExternalPluginEntry) stateplugins.Plugi
 		Version:           e.Version,
 		Origin:            e.Origin,
 		Runtime:           e.Runtime,
-		Source:            stateplugins.SourceExternal,
-		Category:          stateplugins.CategoryExtension,
+		Source:            src,
+		Category:          cat,
+		Icon:              icon,
 		Status:            mapExternalStatus(e.Status),
 		DesiredEnabled:    e.DesiredEnabled,
 		Phase:             e.Phase,

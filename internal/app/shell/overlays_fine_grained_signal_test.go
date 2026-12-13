@@ -77,7 +77,8 @@ func newFineGrainedOverlayProbeTester(t *testing.T) (*app, *ui.Tester, *overlayR
 
 	a.Models = seedFineGrainedOverlayModels()
 	a.ModelIdx = 0
-	a.Overlays.LastWinW = 1280
+	mainWin := a.MainWindow()
+	mainWin.LastWinW = 1280
 	a.Sessions = []session.Summary{
 		{ID: "s-1", Title: "重构架构设计", MessageCount: 6, UpdatedAt: time.Now().UnixMilli()},
 		{ID: "s-2", Title: "性能火焰图排查", MessageCount: 4, UpdatedAt: time.Now().UnixMilli()},
@@ -90,21 +91,21 @@ func newFineGrainedOverlayProbeTester(t *testing.T) (*app, *ui.Tester, *overlayR
 	// 覆写全局 overlayBuilders：保留真实构建行为并挂入独立外壳探针计数。
 	origBuilders := a.overlayBuilders
 	probedBuilders := origBuilders
-	probedBuilders.BuildModelMenu = func() {
+	probedBuilders.BuildModelMenu = func(win *state.WindowScope, ps *state.PaneScope) {
 		probes.modelMenuBuilds++
-		chatmodelmenu.BuildModelMenu(&a.App, &a.chat.modelmenu)
+		chatmodelmenu.BuildModelMenuFor(&a.App, &a.chat.modelmenu, win, ps)
 	}
-	probedBuilders.BuildFullAccessConfirmDialog = func() {
+	probedBuilders.BuildFullAccessConfirmDialog = func(win *state.WindowScope) {
 		probes.confirmFullAccess++
-		chattools.BuildFullAccessConfirmDialog(&a.App, &a.chat.tools)
+		chattools.BuildFullAccessConfirmDialogFor(&a.App, &a.chat.tools, win)
 	}
-	probedBuilders.BuildStorageAndArchiveConfirmDialogs = func() {
+	probedBuilders.BuildStorageAndArchiveConfirmDialogs = func(win *state.WindowScope) {
 		probes.confirmStorage++
-		setstorage.BuildStorageAndArchiveConfirmDialogs(&a.App, &a.settings.storage)
+		setstorage.BuildStorageAndArchiveConfirmDialogsFor(&a.App, &a.settings.storage, win)
 	}
-	probedBuilders.BuildModelSwitchConfirmDialog = func() {
+	probedBuilders.BuildModelSwitchConfirmDialog = func(win *state.WindowScope) {
 		probes.confirmModelSwitch++
-		chatmodelmenu.BuildModelSwitchConfirmDialog(&a.App, &a.chat.modelmenu)
+		chatmodelmenu.BuildModelSwitchConfirmDialogFor(&a.App, &a.chat.modelmenu, win)
 	}
 	probedBuilders.BuildSidebarHoverCard = func(top float32) {
 		probes.sidebarHoverBuilds++
@@ -131,20 +132,23 @@ func newFineGrainedOverlayProbeTester(t *testing.T) (*app, *ui.Tester, *overlayR
 	tt := ui.NewTester(func() {
 		probes.ctx = ui.Current()
 		theme.With(pal, func() {
-			ovSig := a.OverlaySignals()
+			mainWin := a.MainWindow()
+			primaryPS := mainWin.EnsurePane(a.PrimaryPane())
+			ovSig := mainWin.OverlaySignals()
+			paneSig := primaryPS.PaneSignals()
 			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				// 锚点占位盒，供模型菜单与上下文弹层就地定位。
-				ui.Box().Key("anchor-model-btn").Ref(&a.Overlays.ModelMenu.BtnHandle).Style(s.Position(s.Absolute), s.Left(240), s.Top(620), s.Width(120), s.Height(28))
-				ui.Box().Key("anchor-ctx-btn").Ref(&a.Overlays.Popovers.ContextBtnHandle).Style(s.Position(s.Absolute), s.Left(420), s.Top(620), s.Width(28), s.Height(28))
+				ui.Box().Key("anchor-model-btn").Ref(&primaryPS.Pane.ModelBtnHandle).Style(s.Position(s.Absolute), s.Left(240), s.Top(620), s.Width(120), s.Height(28))
+				ui.Box().Key("anchor-ctx-btn").Ref(&primaryPS.Pane.ContextBtnHandle).Style(s.Position(s.Absolute), s.Left(420), s.Top(620), s.Width(28), s.Height(28))
 
 				// 真实全局浮层树（含细粒度信号桥接、ModelMenu、CmdK、ConfirmDialogs、ContextPopover、EnvCard、SidebarHoverCard）。
 				deskoverlays.BuildGlobalOverlaysLive(&a.App, &a.desktop.overlays, nil)
 
-				// 独立细粒度槽位探针：验证各浮层细粒度信号互不串扰唤醒。
+				// 独立细粒度槽位探针：验证各窗口级与窗格级细粒度信号互不串扰唤醒。
 				ui.Show(ovSig.CmdKOpen.Get, func() {
 					probes.cmdKOuterRebuilds++
 				})
-				ui.Show(ovSig.ContextMenuOpen.Get, func() {
+				ui.Show(paneSig.ContextMenuOpen.Get, func() {
 					probes.contextShellBuilds++
 				})
 				ui.Show(func() bool { return ovSig.RevertConfirm.Get() != nil }, func() {
@@ -154,13 +158,13 @@ func newFineGrainedOverlayProbeTester(t *testing.T) (*app, *ui.Tester, *overlayR
 					probes.confirmRetry++
 				})
 				ui.Show(func() bool {
-					_ = a.Overlays.EnvCard.Version()
+					_ = mainWin.EnvCard.Version()
 					_ = ovSig.EnvCardOverlayOpen.Get()
-					return a.Overlays.EnvCard.HasOpenOverlay()
+					return mainWin.EnvCard.HasOpenOverlay()
 				}, func() {
 					probes.envCardShellBuilds++
 				})
-				ui.Show(ovSig.ModelMenuOpen.Get, func() {
+				ui.Show(paneSig.ModelMenuOpen.Get, func() {
 					probes.modelMenuCardMounts++
 				})
 			})
@@ -197,8 +201,9 @@ func TestBatchedDomainNotificationsShowRetryDialog(t *testing.T) {
 				}
 			})
 			tester.Frame()
+			mainWin := app.MainWindow()
 			if probes.confirmRetry != 1 || !tester.HasText(title) {
-				t.Fatalf("重试确认框应显示一次，实际挂载 %d 次，信号为 %v", probes.confirmRetry, app.OverlaySignals().RetryConfirm.Peek())
+				t.Fatalf("重试确认框应显示一次，实际挂载 %d 次，信号为 %v", probes.confirmRetry, mainWin.OverlaySignals().RetryConfirm.Peek())
 			}
 			app.Signals.Notify(kit.DomainSidebar)
 			tester.Frame()
@@ -207,7 +212,7 @@ func TestBatchedDomainNotificationsShowRetryDialog(t *testing.T) {
 			}
 			tester.Key(0, ui.KeyEscape)
 			tester.Advance(time.Second)
-			if app.Overlays.Confirms.Retry != nil || app.OverlaySignals().RetryConfirm.Peek() != nil || tester.HasText(title) {
+			if mainWin.Confirms.Retry != nil || mainWin.OverlaySignals().RetryConfirm.Peek() != nil || tester.HasText(title) {
 				t.Fatal("Escape 后重试确认框应关闭")
 			}
 			assertReactiveCleanForOverlays(t, tester, "重试确认框关闭")
@@ -244,14 +249,17 @@ func TestBatchedDomainNotificationsOpenModelSettings(t *testing.T) {
 
 func TestOverlaysFineGrainedModelMenuAndCmdKZeroCrossRebuild(t *testing.T) {
 	a, tt, probes := newFineGrainedOverlayProbeTester(t)
-	ovSig := a.OverlaySignals()
+	mainWin := a.MainWindow()
+	primaryPS := mainWin.EnsurePane(a.PrimaryPane())
+	ovSig := mainWin.OverlaySignals()
+	paneSig := primaryPS.PaneSignals()
 
 	// === 场景 1：ModelMenu 移动高亮、输入过滤与切换厂商轨 ===
-	a.Overlays.ModelMenu.Open = true
-	a.Overlays.ModelMenu.Pick = state.RailPickAll
-	a.Overlays.ModelMenu.Query = ""
-	a.Overlays.ModelMenu.Active = 0
-	a.SyncModelMenuSignals()
+	primaryPS.ModelMenu.Open = true
+	primaryPS.ModelMenu.Pick = state.RailPickAll
+	primaryPS.ModelMenu.Query = ""
+	primaryPS.ModelMenu.Active = 0
+	primaryPS.SyncModelMenuSignals()
 	tt.Frame()
 	assertReactiveCleanForOverlays(t, tt, "打开 ModelMenu")
 
@@ -266,17 +274,17 @@ func TestOverlaysFineGrainedModelMenuAndCmdKZeroCrossRebuild(t *testing.T) {
 
 	// 连续键盘移动高亮（0 -> 1 -> 2 -> 3 -> 1），同时输入过滤词再清空。
 	for _, idx := range []int{1, 2, 3, 1} {
-		a.Overlays.ModelMenu.Active = idx
-		a.Overlays.ModelMenu.Keyed = true
-		ovSig.ModelMenuActive.Set(idx)
-		ovSig.ModelMenuKeyed.Set(true)
+		primaryPS.ModelMenu.Active = idx
+		primaryPS.ModelMenu.Keyed = true
+		paneSig.ModelMenuActive.Set(idx)
+		paneSig.ModelMenuKeyed.Set(true)
 		tt.Frame()
 	}
 	for _, q := range []string{"claude", "gpt", "deepseek", ""} {
-		a.Overlays.ModelMenu.Query = q
-		a.Overlays.ModelMenu.Active = 0
-		ovSig.ModelMenuQuery.Set(q)
-		ovSig.ModelMenuActive.Set(0)
+		primaryPS.ModelMenu.Query = q
+		primaryPS.ModelMenu.Active = 0
+		paneSig.ModelMenuQuery.Set(q)
+		paneSig.ModelMenuActive.Set(0)
 		tt.Frame()
 	}
 	assertReactiveCleanForOverlays(t, tt, "ModelMenu 移动高亮与输入过滤")
@@ -293,8 +301,8 @@ func TestOverlaysFineGrainedModelMenuAndCmdKZeroCrossRebuild(t *testing.T) {
 	}
 
 	// 关闭 ModelMenu，进入场景 2：CmdK 移动高亮与输入过滤。
-	a.Overlays.ModelMenu.Open = false
-	a.SyncModelMenuSignals()
+	primaryPS.ModelMenu.Open = false
+	primaryPS.SyncModelMenuSignals()
 	tt.Frame()
 
 	modelBuildsBeforeCmdK := probes.modelMenuBuilds
@@ -310,13 +318,13 @@ func TestOverlaysFineGrainedModelMenuAndCmdKZeroCrossRebuild(t *testing.T) {
 	}
 
 	for _, idx := range []int{1, 2, 3, 0} {
-		a.Overlays.CmdK.Active = idx
+		mainWin.CmdK.Active = idx
 		ovSig.CmdKActive.Set(idx)
 		tt.Frame()
 	}
 	for _, q := range []string{"终端", "设置", ""} {
-		a.Overlays.CmdK.Query = q
-		a.Overlays.CmdK.Active = 0
+		mainWin.CmdK.Query = q
+		mainWin.CmdK.Active = 0
 		ovSig.CmdKQuery.Set(q)
 		ovSig.CmdKActive.Set(0)
 		tt.Frame()
@@ -340,6 +348,8 @@ func TestOverlaysFineGrainedModelMenuAndCmdKZeroCrossRebuild(t *testing.T) {
 
 func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testing.T) {
 	a, tt, probes := newFineGrainedOverlayProbeTester(t)
+	mainWin := a.MainWindow()
+	primaryPS := mainWin.EnsurePane(a.PrimaryPane())
 
 	// === 场景 1：SidebarHoverCard 悬停在会话 s-1 与 s-2 之间切换 + 异步统计刷新 ===
 	baseModel := probes.modelMenuBuilds
@@ -353,7 +363,7 @@ func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testin
 	hc.ShownKind = state.HoverCardSession
 	hc.ShownID = "s-1"
 	hc.ShownRect = ui.Rect{X: 16, Y: 120, W: 210, H: 30}
-	a.SyncHoverCardSignals()
+	mainWin.SyncHoverCardSignals()
 	tt.Frame()
 	if !tt.HasText("重构架构设计") {
 		t.Fatalf("悬停 s-1 后应展示其标题，texts=%q", tt.Texts())
@@ -362,7 +372,7 @@ func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testin
 	// 同类型切换会话 s-1 -> s-2 -> s-1 并刷新统计缓存。
 	hc.ShownID = "s-2"
 	hc.ShownRect = ui.Rect{X: 16, Y: 160, W: 210, H: 30}
-	a.SyncHoverCardSignals()
+	mainWin.SyncHoverCardSignals()
 	tt.Frame()
 	if !tt.HasText("性能火焰图排查") {
 		t.Fatalf("悬停切换至 s-2 后应原地更新标题，texts=%q", tt.Texts())
@@ -370,7 +380,7 @@ func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testin
 	hc.StatsCache = map[string]state.CachedSessionStats{
 		"s-2": {Loaded: true, Stats: session.Stats{Turns: 3, Steps: 7}},
 	}
-	a.NotifyHoverCardStats()
+	mainWin.NotifyHoverCardStats()
 	tt.Frame()
 	assertReactiveCleanForOverlays(t, tt, "SidebarHoverCard 悬停切换与统计刷新")
 
@@ -388,14 +398,14 @@ func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testin
 	tt.Frame()
 
 	// === 场景 2：开关 ContextPopover ===
-	a.Overlays.Popovers.ContextOpen = true
-	a.SyncContextPopoverSignals()
+	primaryPS.ContextOpen = true
+	primaryPS.SyncContextPopoverSignals()
 	tt.Frame()
 	if probes.contextShellBuilds != baseCtx+1 {
 		t.Fatalf("打开 ContextPopover 应仅挂载自身 1 次：got=%d want=%d", probes.contextShellBuilds, baseCtx+1)
 	}
-	a.Overlays.Popovers.ContextOpen = false
-	a.SyncContextPopoverSignals()
+	primaryPS.ContextOpen = false
+	primaryPS.SyncContextPopoverSignals()
 	tt.Frame()
 	assertReactiveCleanForOverlays(t, tt, "开关 ContextPopover")
 
@@ -412,16 +422,16 @@ func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testin
 	p := a.Prefs.EnvironmentCardPrefs()
 	p.Open = !p.Open
 	a.Prefs.EnvironmentCard = &p
-	a.Overlays.EnvCard.SectionsMenu = true
-	a.Overlays.EnvCard.Touch()
-	a.NotifyEnvCardChanged()
+	mainWin.EnvCard.SectionsMenu = true
+	mainWin.EnvCard.Touch()
+	mainWin.NotifyEnvCardChanged()
 	tt.Frame()
 	if probes.envCardShellBuilds != baseEnv+1 {
 		t.Fatalf("打开 EnvCard 浮层应仅挂载自身 1 次：got=%d want=%d", probes.envCardShellBuilds, baseEnv+1)
 	}
-	a.Overlays.EnvCard.SectionsMenu = false
-	a.Overlays.EnvCard.Touch()
-	a.NotifyEnvCardChanged()
+	mainWin.EnvCard.SectionsMenu = false
+	mainWin.EnvCard.Touch()
+	mainWin.NotifyEnvCardChanged()
 	tt.Frame()
 	assertReactiveCleanForOverlays(t, tt, "开关 EnvCard")
 
@@ -435,7 +445,7 @@ func TestOverlaysFineGrainedHoverCardContextAndEnvCardZeroCrossRebuild(t *testin
 
 	// === 场景 4：旧式直接写字段 + Notify(DomainOverlays) 桥接差量同步零串扰 ===
 	envAfter := probes.envCardShellBuilds
-	a.Overlays.Confirms.FullAccess = true
+	mainWin.Confirms.FullAccess = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tt.Frame()
 	assertReactiveCleanForOverlays(t, tt, "DomainOverlays 桥接差量打开 FullAccessConfirm")

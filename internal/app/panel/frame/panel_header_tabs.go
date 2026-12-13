@@ -8,7 +8,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -33,39 +32,39 @@ func (a *view) handlePanelTabScrollInput(ev ui.ScrollEvent, reduced bool) bool {
 	if c := currentUIContext(); c != nil {
 		now = c.Now()
 	}
-	if !a.Panels.PanelHeader.LastWheelAt.IsZero() && now.Sub(a.Panels.PanelHeader.LastWheelAt) > panelTabNativeWheelSpan {
-		a.Panels.PanelHeader.NativeSideways = false
+	if !a.panels.PanelHeader.LastWheelAt.IsZero() && now.Sub(a.panels.PanelHeader.LastWheelAt) > panelTabNativeWheelSpan {
+		a.panels.PanelHeader.NativeSideways = false
 	}
-	a.Panels.PanelHeader.LastWheelAt = now
+	a.panels.PanelHeader.LastWheelAt = now
 	if ev.DX != 0 {
-		a.Panels.PanelHeader.NativeSideways = true
-		a.Panels.PanelHeader.WheelActive = false
+		a.panels.PanelHeader.NativeSideways = true
+		a.panels.PanelHeader.WheelActive = false
 		return false
 	}
-	scrollSt := kit.EnsureScroll(&a.Panels.PanelTabScroll)
+	scrollSt := kit.EnsureScroll(&a.panels.PanelTabScroll)
 	curX, maxX, scrolling := ui.Untrack(scrollSt.X), ui.Untrack(scrollSt.MaxX), ui.Untrack(scrollSt.Scrolling)
-	if a.Panels.PanelHeader.NativeSideways || ev.DY == 0 || maxX <= 0.5 {
+	if a.panels.PanelHeader.NativeSideways || ev.DY == 0 || maxX <= 0.5 {
 		return false
 	}
 	if ev.Mods&ui.Shift != 0 {
-		a.Panels.PanelHeader.WheelActive = false
+		a.panels.PanelHeader.WheelActive = false
 		return false
 	}
 	if ev.Precise || reduced {
-		a.Panels.PanelHeader.WheelActive = false
+		a.panels.PanelHeader.WheelActive = false
 		scrollSt.ScrollTo(min(maxX, max(0, curX+ev.DY)), 0)
 		return true
 	}
 	base := curX
-	if a.Panels.PanelHeader.WheelActive && scrolling {
-		curDir := a.Panels.PanelHeader.WheelTargetX - curX
+	if a.panels.PanelHeader.WheelActive && scrolling {
+		curDir := a.panels.PanelHeader.WheelTargetX - curX
 		if (ev.DY > 0 && curDir >= 0) || (ev.DY < 0 && curDir <= 0) {
-			base = a.Panels.PanelHeader.WheelTargetX
+			base = a.panels.PanelHeader.WheelTargetX
 		}
 	}
 	targetX := min(maxX, max(0, base+ev.DY))
-	a.Panels.PanelHeader.WheelTargetX = targetX
-	a.Panels.PanelHeader.WheelActive = true
+	a.panels.PanelHeader.WheelTargetX = targetX
+	a.panels.PanelHeader.WheelActive = true
 	scrollSt.ScrollTo(targetX, 0, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 	return true
 }
@@ -153,18 +152,18 @@ func (a *view) buildPanelTabChip(
 		return locales.In("")
 	}
 	labelFn := func() string {
-		_ = a.Signals.Watch(kit.DomainPanel)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		return a.panelTabLabelFor(tab, msgsFn())
 	}
 	tooltipFn := func() string {
-		_ = a.Signals.Watch(kit.DomainPanel)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		return a.panelTabTooltipFor(tab, msgsFn())
 	}
 	unreadFn := func() bool {
-		_ = a.Signals.Watch(kit.DomainPanel)
-		_ = a.Signals.Watch(kit.DomainPlugins)
+		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.signals.Watch(kit.DomainPlugins)
 		return a.panelTabUnread(tab, msgsFn())
 	}
 	tabID := tab.Id
@@ -236,18 +235,18 @@ func (a *view) buildPanelTabChip(
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button == 2 {
-					a.Panels.PanelHeader.MiddleDownTabID = tabID
+					a.panels.PanelHeader.MiddleDownTabID = tabID
 				}
 			case ui.PointerCancel:
-				if a.Panels.PanelHeader.MiddleDownTabID == tabID {
-					a.Panels.PanelHeader.MiddleDownTabID = 0
+				if a.panels.PanelHeader.MiddleDownTabID == tabID {
+					a.panels.PanelHeader.MiddleDownTabID = 0
 				}
 			case ui.PointerRelease:
 				if ev.Button != 2 {
 					return
 				}
-				matched := a.Panels.PanelHeader.MiddleDownTabID == tabID
-				a.Panels.PanelHeader.MiddleDownTabID = 0
+				matched := a.panels.PanelHeader.MiddleDownTabID == tabID
+				a.panels.PanelHeader.MiddleDownTabID = 0
 				r := chip.Bounds()
 				if matched && r.W > 0 && r.H > 0 &&
 					ev.Window.X >= r.X && ev.Window.Y >= r.Y &&
@@ -294,7 +293,7 @@ func (a *view) buildPanelTabChip(
 			termTab := tab
 			sel.ContextMenu(func(menu *ui.Menu) {
 				menu.Item(locales.TerminalRenameAction()).OnClick(func() {
-					terminal.OpenTerminalRenameDialog(a.App, a.host.Terminal, termTab)
+					a.openTerminalRenameDialog(termTab)
 				})
 			})
 		}

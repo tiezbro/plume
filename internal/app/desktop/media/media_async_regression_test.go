@@ -19,17 +19,17 @@ import (
 )
 
 func TestActiveDraftMediaKeepsUnsavedWindowUntilClosed(t *testing.T) {
-	a := &view{App: &state.App{CurrentID: "main"}}
+	a := &state.App{CurrentID: "main"}
 	sw := &state.SessionPopoutWindow{SessionID: "popout"}
 	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{sw.SessionID: sw}
 	sw.EnsurePane().Composer.Attachments = []state.PendingAttachment{{MediaPath: "window.png"}}
 	a.Composer.Attachments = []state.PendingAttachment{{MediaPath: "main.png"}}
 	a.SaveSessionDraft("saved", state.SessionDraft{Attachments: []state.PendingAttachment{{MediaPath: "saved.png"}}})
-	if keep := a.activeDraftMediaKeepSet(); !keep["window.png"] || !keep["saved.png"] || !keep["main.png"] {
+	if keep := newView(a).activeDraftMediaKeepSet(); !keep["window.png"] || !keep["saved.png"] || !keep["main.png"] {
 		t.Errorf("未覆盖当前全部草稿 %v", keep)
 	}
 	delete(a.Panels.SessionWindows, sw.SessionID)
-	if keep := a.activeDraftMediaKeepSet(); keep["window.png"] || !keep["saved.png"] || !keep["main.png"] {
+	if keep := newView(a).activeDraftMediaKeepSet(); keep["window.png"] || !keep["saved.png"] || !keep["main.png"] {
 		t.Fatalf("关闭独立窗后应只释放该窗独占的媒体 %v", keep)
 	}
 }

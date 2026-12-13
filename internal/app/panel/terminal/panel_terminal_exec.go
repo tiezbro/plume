@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/runtime/bgjobs"
 )
 
@@ -44,11 +45,19 @@ type ExecutorOptions struct {
 
 // Executor 维护托管终端标签元数据并实现 bgjobs.TerminalExecutor（全方法并发安全，零 cgo）。
 type Executor struct {
-	app           *state.App
-	host          *Host
-	pollInterval  time.Duration
-	detectDialect func() bgjobs.TerminalShellDialect
-	createTerm    func(dir string, extraEnv map[string]string) (ptyTerm, error)
+	boundUI            bool
+	rt                 *state.Runtime
+	panels             *state.PanelHostState
+	signals            *kit.UISignals
+	currentID          func() string
+	dropActiveStartTab func()
+	insertPanelTab     func(*state.PanelTab)
+	ensureSessionPanel func(string) *state.SessionPanelState
+	startTermTab       func(tab *state.PanelTab, extraEnv map[string]string, onExit func(code int))
+	host               *Host
+	pollInterval       time.Duration
+	detectDialect      func() bgjobs.TerminalShellDialect
+	createTerm         func(dir string, extraEnv map[string]string) (ptyTerm, error)
 
 	mu        sync.Mutex
 	seq       atomic.Uint64
@@ -92,15 +101,29 @@ func NewExecutorWithOptions(a *state.App, opts ExecutorOptions) *Executor {
 	if detect == nil {
 		detect = DetectTerminalDialect
 	}
-	return &Executor{
-		app:           a,
-		host:          opts.Host.orEmpty(),
+	host := opts.Host.orEmpty()
+	ex := &Executor{
+		host:          host,
 		pollInterval:  poll,
 		detectDialect: detect,
 		createTerm:    opts.CreateTerm,
 		tabs:          map[string]*managedTermTab{},
 		byPanelID:     map[int]*managedTermTab{},
 	}
+	if a != nil {
+		ex.boundUI = true
+		ex.rt = a.RT
+		ex.panels = &a.Panels
+		ex.signals = &a.Signals
+		ex.currentID = func() string { return a.CurrentID }
+		ex.dropActiveStartTab = a.DropActiveStartTab
+		ex.insertPanelTab = a.InsertPanelTab
+		ex.ensureSessionPanel = a.EnsureSessionPanel
+		ex.startTermTab = func(tab *state.PanelTab, extraEnv map[string]string, onExit func(code int)) {
+			newView(a, host).startTerminalWithEnvAndExit(tab, extraEnv, onExit)
+		}
+	}
+	return ex
 }
 
 // SetOnTabExit 注册托管终端退出或被停止时的全局回调（始终经安全路径回到 UI 线程，用于自动清理 RunningScripts）。
@@ -331,11 +354,7 @@ func (e *Executor) runOnUI(ctx context.Context, fn func()) error {
 	if err := e.lifeErr(); err != nil {
 		return err
 	}
-	if e.app == nil {
-		fn()
-		return nil
-	}
-	if !e.app.RT.CallUI(ctx, fn) {
+	if !e.rt.CallUI(ctx, fn) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -351,23 +370,19 @@ func (e *Executor) postOnUI(fn func()) {
 	if fn == nil || e.lifeErr() != nil {
 		return
 	}
-	if e.app != nil {
-		e.app.RT.PostUI(fn)
-		return
-	}
-	fn()
+	e.rt.PostUI(fn)
 }
 
 func (e *Executor) lifeDone() <-chan struct{} {
-	if e.app != nil && e.app.RT != nil && e.app.RT.LifeCtx != nil {
-		return e.app.RT.LifeCtx.Done()
+	if e.rt != nil && e.rt.LifeCtx != nil {
+		return e.rt.LifeCtx.Done()
 	}
 	return nil
 }
 
 func (e *Executor) lifeErr() error {
-	if e.app != nil && e.app.RT != nil && e.app.RT.LifeCtx != nil {
-		return e.app.RT.LifeCtx.Err()
+	if e.rt != nil && e.rt.LifeCtx != nil {
+		return e.rt.LifeCtx.Err()
 	}
 	return nil
 }

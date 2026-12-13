@@ -18,7 +18,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 	controlCursor := theme.ControlCursor()
 
 	r := theme.Reader()
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 
@@ -33,7 +33,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 			}
 			return mygo.ThemeLight, true
 		}
-		sel := mygo.ThemeSource(a.Prefs.Theme)
+		sel := mygo.ThemeSource(a.prefs.Theme)
 		if sel != mygo.ThemeLight && sel != mygo.ThemeDark {
 			sel = mygo.ThemeSystem
 		}
@@ -44,7 +44,7 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 		if _, _, ok := a.activeStudioSkinInfo(m); ok {
 			return r.Peek().Accent
 		}
-		return a.Prefs.ResolvedAccentColorFor(a.effectiveDarkMode())
+		return a.prefs.ResolvedAccentColorFor(a.effectiveDarkMode())
 	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -126,8 +126,8 @@ func (a *view) buildThemeSourceCards(m locales.Messages, darkMemo *ui.Memo[bool]
 						return
 					}
 					a.setThemeSource(source)
-					a.SyncSettingsSignals()
-					a.Signals.Notify(kit.DomainSettings, kit.DomainTheme)
+					a.syncSettingsSignals()
+					a.signals.Notify(kit.DomainSettings, kit.DomainTheme)
 				})
 			}
 		})

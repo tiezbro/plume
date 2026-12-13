@@ -88,7 +88,7 @@ func TestGitPanelImageDiffAndRenameSubtitle(t *testing.T) {
 		Status: status,
 	}
 	st.EnsureMaps()
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	tab := &state.PanelTab{Id: 7, Kind: state.PanelGit, Git: st}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
@@ -185,7 +185,7 @@ func TestGitPanelDiffCommentsSendAndReadOnlyViewsDisabled(t *testing.T) {
 		Body:       "请改用结构化日志",
 	})
 
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	tab := &state.PanelTab{Id: 9, Kind: state.PanelGit, Git: st}
 	a.Panels.PanelWindows = []*state.PanelPopoutWindow{{Tab: tab}} // 模拟弹出窗场景
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
@@ -257,7 +257,7 @@ func TestGitPanelRiskyRepoBannerAndSilentFetchCancel(t *testing.T) {
 	st.SilentFetchCancel = func() { canceled = true }
 
 	a := &state.App{}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	tab := &state.PanelTab{Id: 11, Kind: state.PanelGit, Git: st}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
@@ -363,7 +363,7 @@ func TestGitPanelStagedUnstagedCommentIsolationAndPopoutOwnerSession(t *testing.
 	}
 
 	// 2. 渲染验证 staged / unstaged 各自仅显示本作用域的 1 条 Annotation（绝不串行）
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	tab := &state.PanelTab{Id: 19, Kind: state.PanelGit, Git: st}
 	a.Panels.PanelWindows = []*state.PanelPopoutWindow{{Id: 1, OwnerSessionID: "sess-popout-owner", Tab: tab}}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)

@@ -159,15 +159,15 @@ func (a *view) activeBgJobForCall(sessionID string, tc *state.ToolCallEntry) (bg
 	return bgjobs.JobSnapshot{}, false
 }
 func (a *view) bgJobSnapshotForCall(sessionID string, tc *state.ToolCallEntry) (bgjobs.JobSnapshot, bool) {
-	if tc == nil || !tc.Done || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.BgJobs == nil {
+	if tc == nil || !tc.Done || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.BgJobs == nil {
 		return bgjobs.JobSnapshot{}, false
 	}
 	if tc.Name == "bash" || tc.Name == "monitor" {
-		return a.RT.Ext.BgJobs.JobByToolCall(sessionID, tc.Id)
+		return a.rt.Ext.BgJobs.JobByToolCall(sessionID, tc.Id)
 	}
 	if tc.Name == "bash_output" {
 		jobID := cmp.Or(strings.TrimSpace(ExtractToolJSONString(tc.Details, "jobId")), strings.TrimSpace(ExtractToolJSONString(tc.EffectiveInput(), "job_id")))
-		for _, snap := range a.RT.Ext.BgJobs.List(sessionID) {
+		for _, snap := range a.rt.Ext.BgJobs.List(sessionID) {
 			if jobID != "" && snap.ID == jobID {
 				return snap, true
 			}
@@ -190,7 +190,7 @@ func (a *view) effectiveToolCallStatus(sessionID string, tc *state.ToolCallEntry
 	if snap, ok := a.bgJobSnapshotForCall(sessionID, tc); ok && snap.Status == bgjobs.StatusStopped {
 		return "stopped"
 	}
-	if (tc.Name == "cron_create" || tc.Name == "schedule_wakeup") && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Wakeups != nil && a.RT.Ext.Wakeups.IsCallDropped(sessionID, tc.Id) {
+	if (tc.Name == "cron_create" || tc.Name == "schedule_wakeup") && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Wakeups != nil && a.rt.Ext.Wakeups.IsCallDropped(sessionID, tc.Id) {
 		return "stopped"
 	}
 	return ""
@@ -246,30 +246,30 @@ func (a *view) buildSingleBgJobBadge(cp *state.ChatPane, groupKey string, snap b
 	})
 }
 
-func approvalClaimed(a *state.App, sessionID string) bool {
-	return a != nil && sessionID != "" && a.RT != nil && a.RT.Collab != nil && a.RT.Collab.ApprovalClaims != nil && a.RT.Collab.ApprovalClaims.IsClaimed(sessionID)
+func (a *view) approvalClaimed(sessionID string) bool {
+	return a != nil && sessionID != "" && a.rt != nil && a.rt.Collab != nil && a.rt.Collab.ApprovalClaims != nil && a.rt.Collab.ApprovalClaims.IsClaimed(sessionID)
 }
-func isUnclaimedDirectChildApproval(a *state.App, parentSID, reqSID string) bool {
-	if a == nil || parentSID == "" || reqSID == "" || parentSID == reqSID || approvalClaimed(a, reqSID) {
+func (a *view) isUnclaimedDirectChildApproval(parentSID, reqSID string) bool {
+	if a == nil || a.findSession == nil || parentSID == "" || reqSID == "" || parentSID == reqSID || a.approvalClaimed(reqSID) {
 		return false
 	}
-	child, ok := a.FindSession(reqSID)
+	child, ok := a.findSession(reqSID)
 	return ok && child.IsSubsession() && child.ParentID() == parentSID
 }
-func approvalJumpTarget(a *state.App, reqSID string) string {
-	if a != nil && reqSID != "" {
-		if sum, ok := a.FindSession(reqSID); ok && sum.IsSubsession() && sum.ParentID() != "" {
+func (a *view) approvalJumpTarget(reqSID string) string {
+	if a != nil && a.findSession != nil && reqSID != "" {
+		if sum, ok := a.findSession(reqSID); ok && sum.IsSubsession() && sum.ParentID() != "" {
 			return sum.ParentID()
 		}
 	}
 	return reqSID
 }
-func approvalSourceLabel(a *state.App, paneSID, reqSID string) string {
+func (a *view) approvalSourceLabel(paneSID, reqSID string) string {
 	if reqSID == "" || reqSID == paneSID {
 		return ""
 	}
-	if a != nil {
-		if sum, ok := a.FindSession(reqSID); ok {
+	if a != nil && a.findSession != nil {
+		if sum, ok := a.findSession(reqSID); ok {
 			return cmp.Or(strings.TrimSpace(sum.Title), reqSID)
 		}
 	}
@@ -293,14 +293,14 @@ func buildApprovalSourceBadge(key, label string) {
 
 // collectPaneApprovals 按窗格归属收集当前应展示的审批请求（父窗格自动冒泡未被认领的直接子会话审批），
 // 并过滤已被 ChildPane 认领或已在其他可见分屏中展示的审批以避免误报「其他会话待审批」。
-func collectPaneApprovals(a *state.App, cp *state.ChatPane, sid string, isActive bool) (current []*state.PendingApproval, other *state.PendingApproval) {
+func (a *view) collectPaneApprovals(cp *state.ChatPane, sid string, isActive bool) (current []*state.PendingApproval, other *state.PendingApproval) {
 	isChild, isPopout := cp != nil && cp.IsChild(), cp != nil && cp.IsPopout()
-	visibleIDs := a.Composer.Panes.VisibleSessionIDs()
-	for _, pa := range a.Overlays.Approvals {
+	visibleIDs := a.composer.Panes.VisibleSessionIDs()
+	for _, pa := range a.agentRuntime.Approvals {
 		reqSID := pa.Req.SessionID
-		belongsHere := (reqSID == "" && !isPopout && (!a.Composer.Panes.IsSplit() || isActive)) ||
+		belongsHere := (reqSID == "" && !isPopout && (!a.composer.Panes.IsSplit() || isActive)) ||
 			(reqSID != "" && reqSID == sid) ||
-			(!isChild && isUnclaimedDirectChildApproval(a, sid, reqSID))
+			(!isChild && a.isUnclaimedDirectChildApproval(sid, reqSID))
 		if belongsHere {
 			if pa.Kind == statewf.RequestKindPlan && pa.PlanPayload != nil {
 				// 主窗格本会话计划由对话流 ItemTodoCard 承接（严禁浮于输入框上方）；
@@ -312,7 +312,7 @@ func collectPaneApprovals(a *state.App, cp *state.ChatPane, sid string, isActive
 				current = append(current, pa)
 			}
 		} else if !isChild && !isPopout && other == nil && reqSID != "" && reqSID != sid &&
-			!approvalClaimed(a, reqSID) && !slices.Contains(visibleIDs, reqSID) && !slices.Contains(visibleIDs, approvalJumpTarget(a, reqSID)) {
+			!a.approvalClaimed(reqSID) && !slices.Contains(visibleIDs, reqSID) && !slices.Contains(visibleIDs, a.approvalJumpTarget(reqSID)) {
 			other = pa
 		}
 	}
@@ -320,11 +320,11 @@ func collectPaneApprovals(a *state.App, cp *state.ChatPane, sid string, isActive
 }
 
 func (a *view) paneApprovalExtraCount(cp *state.ChatPane) int {
-	if a == nil || len(a.Overlays.Approvals) <= 1 {
+	if a == nil || a.agentRuntime == nil || len(a.agentRuntime.Approvals) <= 1 {
 		return 0
 	}
-	sid, isActive := paneSessionID(a.App, cp), a.IsActivePane(cp)
-	current, _ := collectPaneApprovals(a.App, cp, sid, isActive)
+	sid, isActive := a.paneSessionID(cp), a.isActivePane(cp)
+	current, _ := a.collectPaneApprovals(cp, sid, isActive)
 	return max(0, len(current)-1)
 }
 
@@ -362,12 +362,12 @@ func (a *view) isHumanCardPaneActive(cp *state.ChatPane) bool {
 	if cp.IsChild() {
 		return cp.PaneHandle != (ui.Element{}) && cp.PaneHandle.FocusWithin()
 	}
-	return a.IsActivePane(cp)
+	return a.isActivePane(cp)
 }
 func (a *view) canConsumeHumanCardShortcutForPane(cp *state.ChatPane) bool {
 	return a.isHumanCardPaneActive(cp) && (cp == nil || !cp.EnsureApprovalExiting().Peek()) && (a.host.HasModalBackdropOpen == nil || !a.host.HasModalBackdropOpen()) &&
 		(a.host.HasAnyOverlayOpen == nil || !a.host.HasAnyOverlayOpen()) &&
-		(a.Composer.InputHandle == (ui.Element{}) || !a.Composer.InputHandle.Focused()) &&
+		(a.composer.InputHandle == (ui.Element{}) || !a.composer.InputHandle.Focused()) &&
 		(cp == nil || cp.Composer.InputHandle == (ui.Element{}) || !cp.Composer.InputHandle.Focused()) &&
 		(a.host.PanelFocusWithin == nil || !a.host.PanelFocusWithin())
 }
@@ -377,7 +377,7 @@ func ActiveHumanRequestWaitingForSession(a *state.App, sessionID string) (statew
 	if a == nil {
 		return "", ""
 	}
-	for _, pa := range a.Overlays.Approvals {
+	for _, pa := range a.AgentRuntime.Approvals {
 		if pa.Req.SessionID == "" || pa.Req.SessionID == sessionID {
 			return cmp.Or(pa.Kind, statewf.RequestKindApproval), strings.TrimSpace(pa.WaitingText)
 		}
@@ -408,9 +408,9 @@ func HasActiveHumanCardForCurrent(a *state.App) bool {
 		return true
 	}
 	activePane := a.ActivePane()
-	for _, pa := range a.Overlays.Approvals {
+	for _, pa := range a.AgentRuntime.Approvals {
 		if pa.Req.SessionID == "" || pa.Req.SessionID == a.CurrentID {
-			collapsed := pa.Req.ID != "" && (pa.Req.ID == a.Overlays.CollapsedApprovalID || (activePane != nil && pa.Req.ID == activePane.CollapsedApprovalID))
+			collapsed := pa.Req.ID != "" && activePane != nil && pa.Req.ID == activePane.CollapsedApprovalID
 			return pa.Kind == statewf.RequestKindPlan || (pa.Kind == statewf.RequestKindQuestion && !collapsed)
 		}
 	}

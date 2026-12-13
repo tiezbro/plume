@@ -17,6 +17,8 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
+	"plume/internal/core/session"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
 
@@ -60,13 +62,146 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	bound          bool
+	rt             *state.Runtime
+	signals        *kit.UISignals
+	prefs          *state.Preferences
+	panels         *state.PanelHostState
+	agentRuntime   *state.AgentRuntimeState
+	hostBridge     *state.HostBridgeState
+	settings       *state.SettingsUIState
+	composer       *state.ComposerUIState
+	workspace      *state.WorkspaceUIState
+	sidebarResizer *kit.EdgeResizerState
+	mainWin        *state.WindowScope
+	host           *Host
+
+	currentID            func() string
+	sidebarOpen          func() bool
+	sessions             func() []session.Summary
+	views                func() map[string]*state.SessionView
+	currentWindow        func() *state.WindowScope
+	activePane           func() *state.ChatPane
+	activePanelTab       func() *state.PanelTab
+	activeSessionID      func() string
+	activeStageSessionID func() string
+	closePanelAddMenu    func()
+	currentProject       func() *project.Project
+	currentSessionCWD    func() string
+	dropActiveStartTab   func()
+	ensureSessionPanel   func(string) *state.SessionPanelState
+	findPanelTabByKind   func(state.PanelTabKind) *state.PanelTab
+	findSession          func(string) (session.Summary, bool)
+	hasProjectDialog     func() bool
+	insertPanelTab       func(*state.PanelTab)
+	isChatWorkspacePath  func(string) bool
+	isSplitStageActive   func() bool
+	pushToast            func(ui.Toast)
+	reduceMotion         func() bool
+	savePreferences      func()
+	sessionCWD           func(string) string
+
+	openFilesPanel            func()
+	buildFilesPane            func(*state.PanelTab)
+	rebindFilesPanel          func(*state.FilesPanelState, string, []string, bool)
+	openGitPanel              func()
+	buildGitPane              func(*state.PanelTab)
+	refreshGitPanel           func(*state.GitPanelState)
+	openFilePreview           func(string)
+	buildPreviewPane          func(*state.PanelTab)
+	buildReviewPane           func(*state.PanelTab)
+	refreshPreviewIfChanged   func(*state.PreviewPanelState)
+	openPlanPanel             func(string, string, string, string, string)
+	buildPlanPane             func(*state.PanelTab)
+	startTerminal             func(*state.PanelTab)
+	stopTerminal              func(*state.PanelTab)
+	panelTabNeedsCloseConfirm func(*state.PanelTab) bool
+	openTerminalRenameDialog  func(*state.PanelTab)
+	buildTerminalPaneLive     func(*state.PanelTab, func() float32)
+	collectStartSections      func(*startpane.HarvestCache, string, string, state.StartPanePluginSnapshot, startpane.CollectCallbacks) []startpane.SectionSnapshot
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	if a == nil {
+		return &view{host: host}
+	}
+	return &view{
+		bound:                true,
+		rt:                   a.RT,
+		signals:              &a.Signals,
+		prefs:                &a.Prefs,
+		panels:               &a.Panels,
+		agentRuntime:         &a.AgentRuntime,
+		hostBridge:           &a.Host,
+		settings:             &a.Settings,
+		composer:             &a.Composer,
+		workspace:            &a.Workspace,
+		sidebarResizer:       &a.SidebarResizer,
+		mainWin:              a.MainWindow(),
+		host:                 host,
+		currentID:            func() string { return a.CurrentID },
+		sidebarOpen:          func() bool { return a.SidebarOpen },
+		sessions:             func() []session.Summary { return a.Sessions },
+		views:                func() map[string]*state.SessionView { return a.Views },
+		currentWindow:        a.CurrentWindow,
+		activePane:           a.ActivePane,
+		activePanelTab:       a.ActivePanelTab,
+		activeSessionID:      a.ActiveSessionID,
+		activeStageSessionID: a.ActiveStageSessionID,
+		closePanelAddMenu:    a.ClosePanelAddMenu,
+		currentProject:       a.CurrentProject,
+		currentSessionCWD:    a.CurrentSessionCWD,
+		dropActiveStartTab:   a.DropActiveStartTab,
+		ensureSessionPanel:   a.EnsureSessionPanel,
+		findPanelTabByKind:   a.FindPanelTabByKind,
+		findSession:          a.FindSession,
+		hasProjectDialog:     a.HasProjectDialog,
+		insertPanelTab:       a.InsertPanelTab,
+		isChatWorkspacePath:  a.IsChatWorkspacePath,
+		isSplitStageActive:   a.IsSplitStageActive,
+		pushToast:            a.PushToast,
+		reduceMotion:         a.ReduceMotion,
+		savePreferences:      a.SavePreferences,
+		sessionCWD:           a.SessionCWD,
+		openFilesPanel:       func() { files.OpenFilesPanel(a, host.Files) },
+		buildFilesPane:       func(tab *state.PanelTab) { files.BuildFilesPane(a, host.Files, tab) },
+		rebindFilesPanel: func(st *state.FilesPanelState, cwd string, extra []string, force bool) {
+			files.RebindFilesPanel(a, host.Files, st, cwd, extra, force)
+		},
+		openGitPanel:              func() { git.OpenGitPanel(a, host.Git) },
+		buildGitPane:              func(tab *state.PanelTab) { git.BuildGitPane(a, host.Git, tab) },
+		refreshGitPanel:           func(st *state.GitPanelState) { git.RefreshGitPanel(a, host.Git, st) },
+		openFilePreview:           func(path string) { preview.OpenFilePreview(a, host.Preview, path) },
+		buildPreviewPane:          func(tab *state.PanelTab) { preview.BuildPreviewPane(a, host.Preview, tab) },
+		buildReviewPane:           func(tab *state.PanelTab) { preview.BuildReviewPane(a, host.Preview, tab) },
+		refreshPreviewIfChanged:   func(st *state.PreviewPanelState) { preview.RefreshPreviewIfChanged(a, host.Preview, st) },
+		openPlanPanel:             func(sid, reqID, title, fp, md string) { plan.OpenPlanPanel(a, host.Plan, sid, reqID, title, fp, md) },
+		buildPlanPane:             func(tab *state.PanelTab) { plan.BuildPlanPane(a, host.Plan, tab) },
+		startTerminal:             func(tab *state.PanelTab) { terminal.StartTerminal(a, host.Terminal, tab) },
+		stopTerminal:              func(tab *state.PanelTab) { terminal.StopTerminal(a, tab) },
+		panelTabNeedsCloseConfirm: func(tab *state.PanelTab) bool { return terminal.PanelTabNeedsCloseConfirm(a, tab) },
+		openTerminalRenameDialog:  func(tab *state.PanelTab) { terminal.OpenTerminalRenameDialog(a, host.Terminal, tab) },
+		buildTerminalPaneLive: func(tab *state.PanelTab, frozenW func() float32) {
+			terminal.BuildTerminalPaneLive(a, host.Terminal, tab, frozenW)
+		},
+		collectStartSections: func(cache *startpane.HarvestCache, sid, cwd string, snap state.StartPanePluginSnapshot, cb startpane.CollectCallbacks) []startpane.SectionSnapshot {
+			return startpane.CollectAllSections(a, cache, sid, cwd, snap, cb)
+		},
+	}
+}
+
+func (a *view) hasDiagnosticsModalOpen() bool {
+	return a != nil && a.agentRuntime != nil && (a.agentRuntime.JobsPanel.ConfirmForceKill != nil || a.agentRuntime.JobsPanel.FullLogDrawerOpen)
+}
+
+func (a *view) hasDiagnosticsPopoverOpen() bool {
+	return a != nil && a.agentRuntime != nil && (a.agentRuntime.TracePanel.FilterMenuOpen || a.agentRuntime.TracePanel.Export.MenuOpen)
 }
 
 // AddTerminalTab 打开面板并新建一个终端标签页（或委托给已启用终端插件）。
 func AddTerminalTab(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).addTerminalTab()
+	newView(a, h).addTerminalTab()
 }
 
 // PrepareRestoredTracePanel 为重启恢复的调用轨迹面板绑定会话并触发异步轨迹刷新。
@@ -81,8 +216,8 @@ func PrepareRestoredTracePanel(a *state.App, h *Host, sessionID string) {
 	if sid == "" {
 		return
 	}
-	v := &view{App: a, host: h.orEmpty()}
-	v.AgentRuntime.TracePanel.SwitchSession(sid)
+	v := newView(a, h)
+	v.agentRuntime.TracePanel.SwitchSession(sid)
 	v.refreshTraceEntriesAsync(sid)
 }
 
@@ -120,12 +255,12 @@ func BuildPanel(a *state.App, h *Host, innerPanelW, panelProgress, maxProgress f
 
 // BuildPanelLive 按响应式几何源渲染右侧并排面板外壳与正文，消除拖拽改宽与开合过渡中的整树重建。
 func BuildPanelLive(a *state.App, h *Host, live PanelLiveLayout) {
-	(&view{App: a, host: h.orEmpty()}).buildPanelLive(live)
+	newView(a, h).buildPanelLive(live)
 }
 
 // BuildPanelAddMenu 渲染右侧面板顶栏“+”号新建面板弹出菜单浮层。
 func BuildPanelAddMenu(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildPanelAddMenu()
+	newView(a, h).buildPanelAddMenu()
 }
 
 // BuildPanelResizer 渲染对话区与右侧面板交界处的无外观拖拽调宽热区。
@@ -136,12 +271,12 @@ func BuildPanelResizer(
 	widthSig *ui.Signal[float32],
 	activeSig *ui.Signal[bool],
 ) ui.Element {
-	return (&view{App: a, host: h.orEmpty()}).buildPanelResizer(winW, sidebarW, panelW, minPanelW, maxPanelW, panelProgress, maxProgress, topInset, widthSig, activeSig)
+	return newView(a, h).buildPanelResizer(winW, sidebarW, panelW, minPanelW, maxPanelW, panelProgress, maxProgress, topInset, widthSig, activeSig)
 }
 
 // BuildPanelToggle 渲染钉在工作区右上角的右侧面板折叠切换按钮。
 func BuildPanelToggle(a *state.App, h *Host, top, right float32) {
-	(&view{App: a, host: h.orEmpty()}).buildPanelToggle(top, right)
+	newView(a, h).buildPanelToggle(top, right)
 }
 
 // BuildPanelTopRow 渲染 macOS 顶行里右侧面板上方的标签条与右端操作区。
@@ -158,127 +293,127 @@ func BuildPanelTopRow(a *state.App, h *Host, panelW, panelProgress, maxProgress,
 
 // BuildPanelTopRowLive 按响应式几何源渲染 macOS 顶行面板标签条与右端操作区，避免拖拽改宽期间重建标签滚动条。
 func BuildPanelTopRowLive(a *state.App, h *Host, live PanelTopRowLiveLayout) {
-	(&view{App: a, host: h.orEmpty()}).buildPanelTopRowLive(live)
+	newView(a, h).buildPanelTopRowLive(live)
 }
 
 // BuildSinglePanelTabContent 渲染单个独立面板标签页正文（用于主面板或独立弹出窗口）。
 func BuildSinglePanelTabContent(a *state.App, h *Host, tab *state.PanelTab, frozenTermW float32) {
-	(&view{App: a, host: h.orEmpty()}).buildSinglePanelTabContent(tab, nil, func() float32 { return frozenTermW })
+	newView(a, h).buildSinglePanelTabContent(tab, nil, func() float32 { return frozenTermW })
 }
 
 // CleanupPanelTab 回收单个面板标签页占用的终端进程、监听、预览/Git 派生缓存或插件资源。
 func CleanupPanelTab(a *state.App, h *Host, tab *state.PanelTab) {
-	(&view{App: a, host: h.orEmpty()}).cleanupPanelTab(tab)
+	newView(a, h).cleanupPanelTab(tab)
 }
 
 // CloseAllTerminals 关闭当前全部面板标签关联的终端、监听与派生缓存资源。
 func CloseAllTerminals(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).closeAllTerminals()
+	newView(a, h).closeAllTerminals()
 }
 
 // ClosePanelTab 请求关闭指定标签页（按需弹出终端/插件关闭确认框）。
 func ClosePanelTab(a *state.App, h *Host, id int) {
-	(&view{App: a, host: h.orEmpty()}).closePanelTab(id)
+	newView(a, h).closePanelTab(id)
 }
 
 // FinishPanelDrag 结束右侧面板宽度拖拽并在有改动时持久化。
 func FinishPanelDrag(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).finishPanelDrag()
+	newView(a, h).finishPanelDrag()
 }
 
 // FlushPendingPanelHeaderActions 清理热停用插件标签并执行延迟挂起的顶栏关闭动作。
 func FlushPendingPanelHeaderActions(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).flushPendingPanelHeaderActions()
+	newView(a, h).flushPendingPanelHeaderActions()
 }
 
 // ForceClosePanelTab 跳过关闭确认直接移除并清理指定面板标签页。
 func ForceClosePanelTab(a *state.App, h *Host, id int) {
-	(&view{App: a, host: h.orEmpty()}).forceClosePanelTab(id)
+	newView(a, h).forceClosePanelTab(id)
 }
 
 // HandlePanelTabScrollInput 处理面板标签条的横向滚轮映射逻辑（供滚轮事件与单测共用）。
 func HandlePanelTabScrollInput(a *state.App, ev ui.ScrollEvent, reduced bool) bool {
-	return (&view{App: a}).handlePanelTabScrollInput(ev, reduced)
+	return newView(a, nil).handlePanelTabScrollInput(ev, reduced)
 }
 
 // LaunchPanelKind 启动内建或已启用插件声明的右侧面板类型。
 func LaunchPanelKind(a *state.App, h *Host, kind state.PanelTabKind) {
-	(&view{App: a, host: h.orEmpty()}).launchPanelKind(kind)
+	newView(a, h).launchPanelKind(kind)
 }
 
 // NewTerminalTab 创建并启动一个新的内嵌终端标签页。
 func NewTerminalTab(a *state.App, h *Host) *state.PanelTab {
-	return (&view{App: a, host: h.orEmpty()}).newTerminalTab()
+	return newView(a, h).newTerminalTab()
 }
 
 // OpenPanel 展开右侧面板（无标签时自动创建开始页）。
 func OpenPanel(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).openPanel()
+	newView(a, h).openPanel()
 }
 
 // PanelConsumesEscape 报告当前右侧面板内是否有优先消费 Escape 的聚焦控件或浮层。
 func PanelConsumesEscape(a *state.App) bool {
-	return (&view{App: a}).panelConsumesEscape()
+	return newView(a, nil).panelConsumesEscape()
 }
 
 // PanelFocusWithin 报告当前键盘焦点是否位于右侧面板容器或其激活标签内。
 func PanelFocusWithin(a *state.App) bool {
-	return (&view{App: a}).panelFocusWithin()
+	return newView(a, nil).panelFocusWithin()
 }
 
 // PanelWidthFor 计算当前窗口与侧栏宽度下右侧面板的显示宽度与拖拽上下限。
 func PanelWidthFor(a *state.App, windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
-	return (&view{App: a}).panelWidthFor(windowWidth, sidebarWidth)
+	return newView(a, nil).panelWidthFor(windowWidth, sidebarWidth)
 }
 
 // ResetPanelHeaderTransient 重置顶栏滚轮、中键按压等瞬态交互状态。
 func ResetPanelHeaderTransient(a *state.App) {
-	(&view{App: a}).resetPanelHeaderTransient()
+	newView(a, nil).resetPanelHeaderTransient()
 }
 
 // SelectPanelTab 激活指定 ID 的面板标签页并按需聚焦终端。
 func SelectPanelTab(a *state.App, h *Host, id int) {
-	(&view{App: a, host: h.orEmpty()}).selectPanelTab(id)
+	newView(a, h).selectPanelTab(id)
 }
 
 // SetPanelMaximized 切换当前会话右侧面板的全屏最大化状态。
 func SetPanelMaximized(a *state.App, maximized bool) {
-	(&view{App: a}).setPanelMaximized(maximized)
+	newView(a, nil).setPanelMaximized(maximized)
 }
 
 // SyncOpenPanelsWorkspace 在工作目录变化后同步已打开的文件树、Git 与预览标签页。
 func SyncOpenPanelsWorkspace(a *state.App, h *Host, force bool) {
-	(&view{App: a, host: h.orEmpty()}).syncOpenPanelsWorkspace(force)
+	newView(a, h).syncOpenPanelsWorkspace(force)
 }
 
 // TogglePanel 切换右侧面板的展开与收起状态。
 func TogglePanel(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).togglePanel()
+	newView(a, h).togglePanel()
 }
 
 // TogglePanelKindShortcut 响应面板专属快捷键：已在目标面板则收起，否则打开或切过去。
 func TogglePanelKindShortcut(a *state.App, h *Host, kind state.PanelTabKind) {
-	(&view{App: a, host: h.orEmpty()}).togglePanelKindShortcut(kind)
+	newView(a, h).togglePanelKindShortcut(kind)
 }
 
 // OpenTasksPanel 打开或定位到右侧「后台任务」单实例面板。
 func OpenTasksPanel(a *state.App, h *Host, locateJobID string) {
-	(&view{App: a, host: h.orEmpty()}).openTasksPanel(locateJobID)
+	newView(a, h).openTasksPanel(locateJobID)
 }
 
 // OpenTracePanel 打开或切换到指定会话的右侧「调用轨迹」单实例面板。
 func OpenTracePanel(a *state.App, h *Host, sessionID string) {
-	(&view{App: a, host: h.orEmpty()}).openTracePanel(sessionID)
+	newView(a, h).openTracePanel(sessionID)
 }
 
 // BuildDiagnosticsOverlays 挂载诊断面板（后台任务/调用轨迹）与插件标签关闭确认浮层。
 func BuildDiagnosticsOverlays(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildDiagnosticsOverlays()
+	newView(a, h).buildDiagnosticsOverlays()
 }
 
 // BuildStartPaneOverlays 挂载右侧面板「开始」页的自定义分区勾选菜单与插件扩展子菜单浮层。
 func BuildStartPaneOverlays(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildStartPaneOverlays()
+	newView(a, h).buildStartPaneOverlays()
 }
 
 const (
@@ -362,7 +497,7 @@ func TriggerEndpointDiscoveryForSession(a *state.App, sessionID string) {
 		sid = a.CurrentID
 	}
 	if sid != "" {
-		(&view{App: a}).discoverJobEndpointsAsync(sid, a.RT.Ext.BgJobs.List(sid))
+		newView(a, nil).discoverJobEndpointsAsync(sid, a.RT.Ext.BgJobs.List(sid))
 	}
 }
 
@@ -373,29 +508,29 @@ type diagOverlayKey struct {
 
 func (a *view) buildDiagnosticsOverlays() {
 	ui.DynamicOn(func() diagOverlayKey {
-		_ = a.Signals.Watch(kit.DomainPanel)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainChat)
-		if !HasDiagnosticsModalOpen(a.App) {
+		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainChat)
+		if !a.hasDiagnosticsModalOpen() {
 			return diagOverlayKey{}
 		}
-		return diagOverlayKey{open: true, sid: a.CurrentID}
+		return diagOverlayKey{open: true, sid: a.currentID()}
 	}, func(k diagOverlayKey) {
 		if k.open {
-			diagpanel.BuildTasksOverlays(&a.AgentRuntime.JobsPanel, a.tasksHost(false))
+			diagpanel.BuildTasksOverlays(&a.agentRuntime.JobsPanel, a.tasksHost(false))
 		}
 	})
 	ui.DynamicOn(func() diagOverlayKey {
-		_ = a.Signals.Watch(kit.DomainPanel)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		_ = a.Signals.Watch(kit.DomainChat)
-		if !HasDiagnosticsPopoverOpen(a.App) {
+		_ = a.signals.Watch(kit.DomainPanel)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainChat)
+		if !a.hasDiagnosticsPopoverOpen() {
 			return diagOverlayKey{}
 		}
 		return diagOverlayKey{open: true, sid: a.traceSessionID()}
 	}, func(k diagOverlayKey) {
 		if k.open {
-			diagpanel.BuildTraceOverlays(&a.AgentRuntime.TracePanel, a.traceHost(false, 0))
+			diagpanel.BuildTraceOverlays(&a.agentRuntime.TracePanel, a.traceHost(false, 0))
 		}
 	})
 	a.buildPluginPanelOverlays()

@@ -67,7 +67,10 @@ func CollectAllSections(
 		collectGoalsSection(scheduled, sid, h.plans, cb),
 		collectDocumentsSection(h.docPaths, cwd, scratchRoot, cb),
 		collectArtifactsSection(cwd, scratchRoot, plug, h.artifactPaths, cb),
-		collectLinksSection(func() bool { return a.Overlays.ShiftHeld }, sid, cwd, plug.BrowserLinks, h.links, cb),
+		collectLinksSection(func() bool {
+			win := a.CurrentWindow()
+			return win != nil && win.ShiftHeld
+		}, sid, cwd, plug.BrowserLinks, h.links, cb),
 		collectModifiedFilesSection(a.AgentRuntime.Workflow.Delivery, &a.Workspace, sid, cwd, scratchRoot, h.modifiedPaths, cb),
 		collectUploadsSection(cwd, scratchRoot, h.uploadImages, h.uploadFiles, cb),
 		collectSkillsUsedSection(a.Composer.Ac.Skills, h.skillNames, cb),

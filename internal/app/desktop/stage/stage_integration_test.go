@@ -15,7 +15,7 @@ import (
 
 func TestCloseLeftRightDeleteArchiveAndDisable(t *testing.T) {
 	h := newStageTestHarness(t)
-	h.app.Overlays.LastWinW = 1200
+	h.app.MainWindow().LastWinW = 1200
 
 	// 1. 打开分屏（s1 左非焦点、s2 右焦点），确认双屏侧栏高亮，再通过窗口顶行关闭按钮关闭左屏，保留右屏 s2 且光标回到输入框。
 	if !h.stage.OpenSplit("s2") {

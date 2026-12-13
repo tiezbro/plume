@@ -70,13 +70,13 @@ func TestResumeNotice013Q4NoticeBarActionsAndBgWorkSuppression(t *testing.T) {
 		if err := tt.Click(m.RetryConfirmButton()); err != nil {
 			t.Fatalf("[dark=%v] 点击「重试」文字按钮失败: %v", dark, err)
 		}
-		if a.Overlays.Confirms.Retry == nil {
+		if a.MainWindow().Confirms.Retry == nil {
 			t.Fatalf("[dark=%v] 点击「重试」应打开 RetryConfirm", dark)
 		}
 		assertCleanReactive(t, tt)
 
 		// 2. 存在活跃运行中的子智能体（hasBgWork=true）时：抑制误报 StopReasonStalled，零残留文本。
-		a.CloseRetryConfirmation()
+		a.CloseRetryConfirmation(a.MainWindow())
 		a.Sessions = []session.Summary{{ID: "child-run", ParentSessionID: "s-q4", Owner: "plume.subagents"}}
 		a.Views["child-run"] = &state.SessionView{Id: "child-run", Cancel: func() {}}
 		ttBg := ui.NewTester(func() {

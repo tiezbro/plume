@@ -21,21 +21,28 @@ type modelMenuOpenMode struct {
 	notice     string
 }
 
-func (a *view) buildModelMenu() {
-	ovSig := a.OverlaySignals()
-	a.WatchOverlaysDomainBridge()
-	overlay.PopoverHost(ovSig.ModelMenuOpen.Get, overlay.PopoverHostOptions{}, func() {
-		a.buildModelMenuOpen()
+func (a *view) buildModelMenuFor(win *state.WindowScope, ps *state.PaneScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if ps == nil && win != nil {
+		ps = win.ActivePaneScope()
+	}
+	if win == nil || ps == nil {
+		return
+	}
+	paneSig := ps.PaneSignals()
+	win.WatchOverlaysDomainBridge()
+	overlay.PopoverHost(paneSig.ModelMenuOpen.Get, overlay.PopoverHostOptions{}, func() {
+		a.buildModelMenuOpenFor(win, ps)
 	})
 }
 
 func (a *view) effectiveStarredFor(targetSID string) []string {
-	starred := a.Prefs.StarredModels
-	if a.ProjectModelOverrideFor != nil {
-		if cwd := a.SessionCWD(targetSID); cwd != "" {
-			if eff := a.ProjectModelOverrideFor(cwd); eff.HasFavoriteModels {
-				return eff.FavoriteModels
-			}
+	starred := a.prefs.StarredModels
+	if cwd := a.sessionCWD(targetSID); cwd != "" {
+		if eff, ok := a.projectModelOverrideFor(cwd); ok && eff.HasFavoriteModels {
+			return eff.FavoriteModels
 		}
 	}
 	return starred
@@ -63,21 +70,24 @@ func resolveEffectiveRailPick(cur state.ModelRailPick, railed, hasStarred bool, 
 	return state.RailPickAll
 }
 
-func (a *view) buildModelMenuOpen() {
+func (a *view) buildModelMenuOpenFor(win *state.WindowScope, ps *state.PaneScope) {
 	c := ui.Current()
 	pal := theme.Reader()
 	palRed := theme.ReducedOf(pal)
-	readRed := func() bool { return a.ReduceMotion() || palRed() }
+	readRed := func() bool { return a.reduceMotion() || palRed() }
 	readMsgs := func() locales.Messages { return locales.In(c.Locale()) }
-	targetPane := state.AnchorPane(a.App)
+	targetPane := ps.Pane
+	if targetPane == nil {
+		targetPane = win.AnchorPane()
+	}
 	targetSID := a.paneSessionID(targetPane)
-	scroll := kit.EnsureScroll(&a.Overlays.ModelMenu.Scroll)
+	scroll := kit.EnsureScroll(&ps.ModelMenu.Scroll)
 
-	ovSig := a.OverlaySignals()
-	querySig := ovSig.ModelMenuQuery
-	pickSig := ovSig.ModelMenuPick
-	activeSig := ovSig.ModelMenuActive
-	keyedSig := ovSig.ModelMenuKeyed
+	paneSig := ps.PaneSignals()
+	querySig := paneSig.ModelMenuQuery
+	pickSig := paneSig.ModelMenuPick
+	activeSig := paneSig.ModelMenuActive
+	keyedSig := paneSig.ModelMenuKeyed
 	collapseRev := ui.NewSignal(0)
 	pointerGate := overlay.NewPointerHoverGate()
 
@@ -88,9 +98,9 @@ func (a *view) buildModelMenuOpen() {
 		starred []string
 	}
 	bundleMemo := ui.NewMemoFunc(func() scopeBundle {
-		_ = ovSig.ModelMenuCatalogRev.Get()
-		_ = a.Signals.Watch(kit.DomainComposer)
-		cache := a.ensureModelMenuCache()
+		_ = paneSig.ModelMenuCatalogRev.Get()
+		_ = a.signals.Watch(kit.DomainComposer)
+		cache := a.ensureModelMenuCacheFor(ps)
 		starred := a.effectiveStarredFor(targetSID)
 		lock := a.sessionEngineLockFor(targetSID)
 		return scopeBundle{
@@ -114,7 +124,7 @@ func (a *view) buildModelMenuOpen() {
 
 	ui.DynamicOn(modeMemo.Get, func(mode modelMenuOpenMode) {
 		a.buildModelMenuCard(
-			pal, readRed, readMsgs, mode, targetPane, scroll,
+			ps, paneSig, pal, readRed, readMsgs, mode, targetPane, scroll,
 			querySig, pickSig, activeSig, keyedSig, collapseRev, pointerGate,
 			func() (modelMenuScope, *state.ModelMenuCache, []string) {
 				b := bundleMemo.Get()
@@ -125,6 +135,8 @@ func (a *view) buildModelMenuOpen() {
 }
 
 func (a *view) buildModelMenuCard(
+	ps *state.PaneScope,
+	paneSig *state.PaneReactiveSignals,
 	pal ui.Reader[theme.Palette],
 	readRed func() bool,
 	readMsgs func() locales.Messages,
@@ -165,7 +177,7 @@ func (a *view) buildModelMenuCard(
 		if pick != state.RailPickAll && pick != state.RailPickFavourites {
 			baseGroups = scope.byHouse[kit.ModelBrand(pick)]
 		}
-		shown := a.filterModelGroups(baseGroups, query)
+		shown := a.filterModelGroupsFor(ps, baseGroups, query)
 		var sections []modelMenuSection
 		if pick == state.RailPickFavourites {
 			favs := scope.allFavs
@@ -184,7 +196,7 @@ func (a *view) buildModelMenuCard(
 			}
 		}
 		opened := func(sec modelMenuSection) bool {
-			return !sec.foldable || query != "" || !a.Overlays.ModelMenu.Collapsed[sec.key]
+			return !sec.foldable || query != "" || !ps.ModelMenu.Collapsed[sec.key]
 		}
 		return menuSnapshot{
 			sections:    sections,
@@ -209,13 +221,13 @@ func (a *view) buildModelMenuCard(
 	}
 
 	setActive := func(next int, keyed bool) {
-		a.Overlays.ModelMenu.Active = next
-		a.Overlays.ModelMenu.Keyed = keyed
+		ps.ModelMenu.Active = next
+		ps.ModelMenu.Keyed = keyed
 		activeSig.Set(next)
 		keyedSig.Set(keyed)
 	}
 	resetList := func() {
-		a.Overlays.ModelMenu.PrevQuery = a.Overlays.ModelMenu.Query
+		ps.ModelMenu.PrevQuery = ps.ModelMenu.Query
 		pointerGate.LockKeyboard()
 		setActive(0, false)
 		scroll.ScrollTo(0, 0)
@@ -230,11 +242,11 @@ func (a *view) buildModelMenuCard(
 		next := (cur + delta + n) % n
 		pointerGate.LockKeyboard()
 		setActive(next, true)
-		a.scrollModelMenuActiveIntoView(snap.layout, currentViewH())
+		a.scrollModelMenuActiveIntoView(ps, snap.layout, currentViewH())
 	}
 	chooseModel := func(modelIndex int) {
 		a.chooseModelForPane(targetPane, modelIndex)
-		a.closeModelMenu()
+		a.closeModelMenuFor(ps)
 	}
 	commitActive := func() {
 		snap := snapMemo.Peek()
@@ -249,7 +261,7 @@ func (a *view) buildModelMenuCard(
 		menuW = modelMenuRailWidth
 	}
 	rc := &menuRenderCtx{
-		a: a, pal: pal, readRed: readRed, readMsgs: readMsgs, targetPane: targetPane,
+		a: a, ps: ps, paneSig: paneSig, pal: pal, readRed: readRed, readMsgs: readMsgs, targetPane: targetPane,
 		searchable: mode.searchable,
 		querySig:   querySig, keyedSig: keyedSig, collapseRev: collapseRev,
 		snapMemo: snapMemo, activeSel: activeSel,
@@ -263,11 +275,11 @@ func (a *view) buildModelMenuCard(
 	}
 
 	initMsgs := ui.Untrack(readMsgs)
-	anchorBtn := state.AnchorButtonHandle(a.App, func(cp *state.ChatPane) ui.Element { return cp.ModelBtnHandle }, a.Overlays.ModelMenu.BtnHandle)
+	anchorBtn := ps.AnchorButtonHandle(func(cp *state.ChatPane) ui.Element { return cp.ModelBtnHandle })
 	spec := overlay.PopoverSpec{
-		Key:          "model-pop-card",
+		Key:          ps.ScopedOverlayKey("model-menu"),
 		Anchor:       anchorBtn,
-		Column:       state.AnchorPaneHandle(a.App),
+		Column:       ps.PaneHandle(),
 		Placement:    overlay.PlacementTop,
 		Align:        overlay.AlignStart,
 		Width:        menuW,
@@ -275,7 +287,7 @@ func (a *view) buildModelMenuCard(
 		Label:        func() string { return initMsgs.ModelMenuTitle() },
 		ScrollState:  scroll,
 		HandleEscape: true,
-		OnClose:      a.closeModelMenu,
+		OnClose:      func() { a.closeModelMenuFor(ps) },
 	}
 	if ui.Untrack(readRed) {
 		spec.MotionPreset = overlay.MotionInstant
@@ -283,14 +295,14 @@ func (a *view) buildModelMenuCard(
 	if mode.searchable {
 		spec.Height = modelMenuMaxHeight
 		spec.Header = func() {
-			a.buildModelMenuSearch(pal, readMsgs, querySig, resetList, moveActive, commitActive)
+			a.buildModelMenuSearch(ps, pal, readMsgs, querySig, resetList, moveActive, commitActive)
 		}
 	} else {
 		spec.MaxHeight = modelMenuMaxHeight
 	}
 	if mode.railed {
 		spec.Aside = func() {
-			a.buildModelRail(pal, readMsgs, housesMemo, hasStarredMemo, pickSel, pickSig, resetList)
+			a.buildModelRail(ps, pal, readMsgs, housesMemo, hasStarredMemo, pickSel, pickSig, resetList)
 		}
 	}
 	if mode.notice != "" {
@@ -304,12 +316,12 @@ func (a *view) buildModelMenuCard(
 		})
 		card.OverlayShortcut(0, ui.KeyEscape, func() {
 			if querySig.Peek() != "" {
-				a.Overlays.ModelMenu.Query = ""
+				ps.ModelMenu.Query = ""
 				querySig.Set("")
 				resetList()
 				return
 			}
-			a.closeModelMenu()
+			a.closeModelMenuFor(ps)
 		})
 		card.OverlayShortcut(0, ui.KeyDown, func() { moveActive(1) })
 		card.OverlayShortcut(0, ui.KeyUp, func() { moveActive(-1) })
@@ -336,7 +348,7 @@ func (a *view) buildModelMenuCard(
 		windowMemo := ui.NewMemoFunc(func() visibleMenuWindow {
 			snap := snapMemo.Get()
 			viewH := modelMenuViewportHeight(cardSize.Get().Height, mode.searchable)
-			return buildVisibleMenuWindow(a, snap, mode.searchable, scroll.Y(), viewH)
+			return buildVisibleMenuWindow(a, ps, snap, mode.searchable, scroll.Y(), viewH)
 		}, sameVisibleMenuWindow)
 		rc.windowMemo = windowMemo
 		rowRefsMemo := ui.NewMemoFunc(func() []visibleRowRef {
@@ -344,13 +356,13 @@ func (a *view) buildModelMenuCard(
 		}, slices.Equal)
 
 		ui.Show(func() bool {
-			_ = a.OverlaySignals().ModelMenuCatalogRev.Get()
-			return len(a.Models) == 0
+			_ = paneSig.ModelMenuCatalogRev.Get()
+			return len(a.models()) == 0
 		}, func() {
 			overlay.MenuItem(overlay.MenuItemSpec{
 				Key: "model-menu-add-provider", Icon: icons.Plus, Title: ui.Untrack(readMsgs).ModelSettingsAddProvider(),
 				OnClick: func() {
-					a.closeModelMenu()
+					a.closeModelMenuFor(ps)
 					a.host.OpenProviderSettings()
 				},
 			})

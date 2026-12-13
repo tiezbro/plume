@@ -39,7 +39,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	reg := h.app.RT.Ext.Plugins
 	plg := lookupScheduledPlugin(t, &h.app.App)
 
-	// 1. 校验全部默认内置插件注册激活并在「设置 › 插件」页渲染呈现。
+	// 1. 校验全部旧式默认内置插件注册激活并在「设置 › 插件」页渲染呈现（纯契约插件由 pluginruntime 承载）。
 	want7 := []string{
 		"plume.subagents",
 		"plume.side-chat",
@@ -50,10 +50,8 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		"plume.worktree",
 		"plume.pull-requests",
 		"plume.ssh",
-		"plume.usage",
 		"plume.browser",
 		"plume.preview",
-		"plume.session-status-cards",
 		"plume.image",
 	}
 	cat := reg.Catalog(m)
@@ -111,8 +109,8 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 		t.Fatalf("点击命令面板「定时任务」失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != scheduleddomain.RailPageID {
-		t.Fatalf("进入定时任务页后 ActivePluginRailPage 应为 %q，实际=%q", scheduleddomain.RailPageID, h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID {
+		t.Fatalf("进入定时任务页后 ActivePluginRailPage 应为 %q，实际=%q", scheduleddomain.RailPageID, h.app.MainWindow().ActivePluginRailPage)
 	}
 	if !h.tester.HasText("还没有安排任务。") || h.tester.HasText("主聊天唯一标识文本") {
 		t.Fatalf("定时任务独立页应全屏呈现并隐藏主聊天正文，texts=%q", h.tester.Texts())
@@ -183,8 +181,8 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != scheduleddomain.RailPageID || plg.HasRailPageOverlay() {
-		t.Fatalf("时间下拉打开期间按 Esc 应仅关闭弹层并留在定时任务页：page=%q overlay=%v", h.app.Overlays.ActivePluginRailPage, plg.HasRailPageOverlay())
+	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || plg.HasRailPageOverlay() {
+		t.Fatalf("时间下拉打开期间按 Esc 应仅关闭弹层并留在定时任务页：page=%q overlay=%v", h.app.MainWindow().ActivePluginRailPage, plg.HasRailPageOverlay())
 	}
 
 	if err := h.tester.Click("删除定时任务「构建健康巡检」"); err != nil {
@@ -198,26 +196,26 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	// 移开指针避免按钮 Tooltip 接管下一次 Esc。
 	h.tester.MoveTo(ui.Point{X: 8, Y: 8})
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != scheduleddomain.RailPageID || plg.HasRailPageOverlay() {
-		t.Fatalf("确认框打开期间按 Esc 应仅关闭确认框并留在定时任务页：page=%q overlay=%v", h.app.Overlays.ActivePluginRailPage, plg.HasRailPageOverlay())
+	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || plg.HasRailPageOverlay() {
+		t.Fatalf("确认框打开期间按 Esc 应仅关闭确认框并留在定时任务页：page=%q overlay=%v", h.app.MainWindow().ActivePluginRailPage, plg.HasRailPageOverlay())
 	}
 
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "" || !h.tester.HasText("主聊天唯一标识文本") {
-		t.Fatalf("按 Esc 应退出定时任务页并回到主聊天：page=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText("主聊天唯一标识文本") {
+		t.Fatalf("按 Esc 应退出定时任务页并回到主聊天：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	h.app.OpenPluginRailPage(scheduleddomain.RailPageID)
 	h.app.Signals.Notify()
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != scheduleddomain.RailPageID {
-		t.Fatalf("OpenPluginRailPage 应重新打开定时任务页，got=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID {
+		t.Fatalf("OpenPluginRailPage 应重新打开定时任务页，got=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	h.app.sessions.OpenSession(mainSess.ID)
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "" || !h.tester.HasText("主聊天唯一标识文本") {
-		t.Fatalf("openSession 应自动退出定时任务页并回到聊天：page=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText("主聊天唯一标识文本") {
+		t.Fatalf("openSession 应自动退出定时任务页并回到聊天：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	// 5. 模拟该定时任务会话失败：校验活动栏红点徽标、主输入框上方 ScheduledAlert 与通知菜单聚合。
@@ -243,13 +241,13 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread < 1 {
 		t.Fatalf("UnreadNotificationCount 应计入定时任务未看失败，实际=%d", unread)
 	}
-	h.app.Overlays.Popovers.NotifyOpen = true
+	h.app.MainWindow().NotifyOpen = true
 	h.app.Signals.Notify()
 	h.settle()
 	if !h.tester.HasText("定时任务失败") || !h.tester.HasText("构建健康巡检") {
 		t.Fatalf("通知菜单应聚合定时任务失败条目，texts=%q", h.tester.Texts())
 	}
-	h.app.Overlays.Popovers.NotifyOpen = false
+	h.app.MainWindow().NotifyOpen = false
 	h.app.Signals.Notify()
 	h.settle()
 }
@@ -269,16 +267,16 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	h.app.OpenPluginRailPage(scheduleddomain.RailPageID)
 	h.app.Signals.Notify()
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != scheduleddomain.RailPageID || !h.tester.HasText("定时自动发起新会话执行提示词。") {
-		t.Fatalf("前置应打开定时任务独立页：page=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || !h.tester.HasText("定时自动发起新会话执行提示词。") {
+		t.Fatalf("前置应打开定时任务独立页：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	h.app.Prefs.Theme = "dark"
 	h.app.Signals.Notify()
 	h.tester.SetDark(true)
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != scheduleddomain.RailPageID || !h.tester.HasText("定时自动发起新会话执行提示词。") {
-		t.Fatalf("暗色主题下定时任务独立页应保持稳定渲染：page=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != scheduleddomain.RailPageID || !h.tester.HasText("定时自动发起新会话执行提示词。") {
+		t.Fatalf("暗色主题下定时任务独立页应保持稳定渲染：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	// 热停用 plume.scheduled：调度器必须停止，主舞台自动退出独立页回退聊天，活动栏入口立即消失。
@@ -294,8 +292,8 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	if plg.Scheduler() != nil || oldSched.IsRunning() {
 		t.Fatal("热停用 plume.scheduled 必须停止后台调度器")
 	}
-	if h.app.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("热停用后应自动清零 ActivePluginRailPage，实际=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("热停用后应自动清零 ActivePluginRailPage，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	if _, found := h.tester.Find("定时任务"); found {
 		t.Fatal("热停用后活动栏「定时任务」入口应立即消失")

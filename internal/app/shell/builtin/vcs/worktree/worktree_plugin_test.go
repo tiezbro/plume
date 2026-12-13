@@ -496,11 +496,11 @@ func TestPlugin_ComposerBarPerSessionMenuHandleIsolation(t *testing.T) {
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Row().Style(s.Width(s.Fill), s.Gap(20)).Children(func() {
-			a.Overlays.RenderPane = leftPane
+			a.MainWindow().RenderPane = leftPane
 			pl.BuildWorktreeComposerBar("s-left")
-			a.Overlays.RenderPane = rightPane
+			a.MainWindow().RenderPane = rightPane
 			pl.BuildWorktreeComposerBar("s-right")
-			a.Overlays.RenderPane = nil
+			a.MainWindow().RenderPane = nil
 		})
 	}, 800, 320)
 	drainUI()

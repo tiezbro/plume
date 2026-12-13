@@ -143,7 +143,7 @@ func TestFilesP6DragHoverCancelPreventsStaleExpand(t *testing.T) {
 	tab := &state.PanelTab{Id: 2, Kind: state.PanelFiles, Files: st}
 	a := &state.App{}
 	h := &Host{}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 
 	rows := []FlatFileRow{
 		{Key: "node:" + root, Kind: FlatFileNode, Depth: 0, IsRoot: true, Node: rootNode},

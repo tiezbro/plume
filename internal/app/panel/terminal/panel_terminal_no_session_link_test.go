@@ -33,7 +33,7 @@ func TestNoSessionTerminalFallbackHomeDisablesFileLinkHighlightAndOpen(t *testin
 	if gotOpts.OpenLink != nil {
 		t.Fatal("无活动会话回退默认家目录时不应设置 terminal.Options.OpenLink，避免把家目录路径画成可点击链接")
 	}
-	v := &view{App: a, host: &Host{}}
+	v := newView(a, &Host{})
 	if v.handleTerminalOpenLink(tab, filepath.Join(homeDir, ".zshrc")) {
 		t.Fatal("无活动会话回退默认家目录时 handleTerminalOpenLink 不应打开家目录路径")
 	}

@@ -17,13 +17,16 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) buildNotifyMenu() {
+func (a *view) buildNotifyMenu(win *state.WindowScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
 	controlCursor := theme.ControlCursor()
 
 	r := theme.Reader()
 	overlay.PopoverHost(func() bool {
-		a.Signals.Watch(kit.DomainOverlays)
-		return a.Overlays.Popovers.NotifyOpen
+		a.signals.Watch(kit.DomainOverlays)
+		return win.NotifyOpen
 	}, overlay.PopoverHostOptions{}, func() {
 		c := ui.Current()
 		type notifySnap struct {
@@ -32,9 +35,9 @@ func (a *view) buildNotifyMenu() {
 			byKey   map[string]int
 		}
 		snapMemo := ui.NewMemoFunc(func() notifySnap {
-			a.Signals.Watch(kit.DomainOverlays)
-			a.Signals.Watch(kit.DomainSidebar)
-			a.Signals.Watch(kit.DomainChat)
+			a.signals.Watch(kit.DomainOverlays)
+			a.signals.Watch(kit.DomainSidebar)
+			a.signals.Watch(kit.DomainChat)
 			entries := a.notificationEntries(locales.In(c.Locale()))
 			keys := make([]string, len(entries))
 			byKey := make(map[string]int, len(entries))
@@ -52,7 +55,7 @@ func (a *view) buildNotifyMenu() {
 
 		spec := overlay.PopoverSpec{
 			Key:       "notify-menu",
-			Anchor:    a.Overlays.Popovers.NotifyBtnHandle,
+			Anchor:    win.NotifyBtnHandle,
 			Placement: overlay.PlacementTop,
 			Align:     overlay.AlignStart,
 			Width:     overlay.PopoverWidthPanel,
@@ -60,12 +63,12 @@ func (a *view) buildNotifyMenu() {
 			Role:      ui.RoleMenu,
 			Label:     func() string { return ui.Untrack(locales.RailNotifications) },
 			OnClose: func() {
-				a.Overlays.Popovers.NotifyOpen = false
-				a.Overlays.Popovers.NotifyClosedAt = c.Now()
-				a.Signals.Notify(kit.DomainOverlays)
+				win.NotifyOpen = false
+				win.NotifyClosedAt = c.Now()
+				a.signals.Notify(kit.DomainOverlays)
 			},
 		}
-		if !a.Overlays.Popovers.NotifyBtnHandle.Valid() {
+		if !win.NotifyBtnHandle.Valid() {
 			spec.Anchor = ui.Element{}
 			spec.FromPoint = true
 			spec.Point = ui.Point{X: 16, Y: kit.MainToolbarHeight + 8}
@@ -122,8 +125,8 @@ func (a *view) buildNotifyMenu() {
 					row.OnClick(func() {
 						snap := snapMemo.Peek()
 						idx, ok := snap.byKey[rowKey]
-						a.Overlays.Popovers.NotifyOpen = false
-						a.Signals.Notify(kit.DomainOverlays)
+						win.NotifyOpen = false
+						a.signals.Notify(kit.DomainOverlays)
 						if !ok || idx >= len(snap.entries) {
 							return
 						}
@@ -143,36 +146,44 @@ func (a *view) buildNotifyMenu() {
 	})
 }
 
-// buildQuotePreviewPopover 点开行内引文芯片后在其正上方弹出 6 行完整引文及右上角移除图标按钮。
-func (a *view) buildQuotePreviewPopover() {
+// buildQuotePreviewPopoverFor 点开指定窗格的行内引文芯片后在其正上方弹出 6 行完整引文及右上角移除图标按钮。
+func (a *view) buildQuotePreviewPopoverFor(win *state.WindowScope, ps *state.PaneScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if ps == nil {
+		ps = win.ActivePaneScope()
+	}
 	controlCursor := theme.ControlCursor()
 
 	r := theme.Reader()
 	overlay.PopoverHostKeyed(func() string {
-		a.Signals.Watch(kit.DomainOverlays)
-		a.Signals.Watch(kit.DomainComposer)
-		if cp := state.AnchorPane(a.App); cp != nil {
-			return cp.EnsureComposer().QuotePreviewID
+		a.signals.Watch(kit.DomainOverlays)
+		a.signals.Watch(kit.DomainComposer)
+		if ps != nil && ps.Pane != nil {
+			return ps.Pane.EnsureComposer().QuotePreviewID
 		}
-		return a.Composer.QuotePreviewID
+		return a.composer.QuotePreviewID
 	}, overlay.PopoverHostOptions{}, func(quoteID string) {
-		draft := &a.Composer.ComposerDraftState
-		if cp := state.AnchorPane(a.App); cp != nil {
-			draft = &cp.EnsureComposer().ComposerDraftState
+		draft := &a.composer.ComposerDraftState
+		if ps != nil && ps.Pane != nil {
+			draft = &ps.Pane.EnsureComposer().ComposerDraftState
 		}
 		current, ok := draft.FindQuoteByID(quoteID)
 		if !ok {
 			draft.QuotePreviewID = ""
 			draft.QuoteChips.AnchorRect = ui.Rect{}
-			a.ClearAnchorPane()
+			if ps != nil && win.AnchorPaneID == ps.PaneID {
+				win.ClearAnchorPane()
+			}
 			return
 		}
 		anchorRect := draft.QuoteChipRect(current.Id)
 		overlay.Popover(overlay.PopoverSpec{
-			Key:        "quote-preview-popover",
+			Key:        ps.ScopedOverlayKey("quote-preview-popover"),
 			Anchor:     current.Handle,
 			AnchorRect: func() ui.Rect { return anchorRect },
-			Column:     state.AnchorPaneHandle(a.App),
+			Column:     ps.PaneHandle(),
 			Placement:  overlay.PlacementTop,
 			Align:      overlay.AlignStart,
 			Width:      overlay.PopoverWidthPanel,
@@ -184,8 +195,10 @@ func (a *view) buildQuotePreviewPopover() {
 				draft.QuotePreviewID = ""
 				draft.QuoteChips.AnchorRect = ui.Rect{}
 				draft.QuoteChips.Version++
-				a.ClearAnchorPane()
-				a.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+				if ps != nil && win.AnchorPaneID == ps.PaneID {
+					win.ClearAnchorPane()
+				}
+				a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 			},
 			Body: func(_ ui.Element) {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(8, 8, 8, 12), s.Gap(8), s.Align(s.Start)).Children(func() {
@@ -214,8 +227,10 @@ func (a *view) buildQuotePreviewPopover() {
 					})
 					rm.OnClick(func() {
 						draft.RemoveQuoteByID(current.Id)
-						a.ClearAnchorPane()
-						a.Signals.Notify(kit.DomainOverlays, kit.DomainComposer)
+						if ps != nil && win.AnchorPaneID == ps.PaneID {
+							win.ClearAnchorPane()
+						}
+						a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
 					})
 				})
 			},

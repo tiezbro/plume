@@ -400,7 +400,7 @@ func (h *capextHost) ListModels(ctx context.Context) (out any, err error) {
 func (h *capextHost) PendingApproval(ctx context.Context, sid string) (any, error) {
 	out := make([]map[string]any, 0)
 	return out, h.runUI(ctx, func() {
-		for _, pa := range h.app.Overlays.Approvals {
+		for _, pa := range h.app.AgentRuntime.Approvals {
 			if pa != nil && (sid == "" || pa.Req.SessionID == sid) {
 				out = append(out, map[string]any{
 					"id":        pa.Req.ID,
@@ -489,7 +489,7 @@ func (s capextStewardOps) RespondApproval(ctx context.Context, pid, sid, approva
 		return fmt.Errorf("steward approval only allows allow_once/deny, got %q: %w", decision, os.ErrPermission)
 	}
 	return s.ui(ctx, func() error {
-		pa := findPendingApproval(s.app.Overlays.Approvals, sid, approvalID)
+		pa := findPendingApproval(s.app.AgentRuntime.Approvals, sid, approvalID)
 		if pa == nil {
 			return fmt.Errorf("approval %q not found: %w", approvalID, os.ErrNotExist)
 		}
@@ -510,7 +510,7 @@ func (s capextStewardOps) RespondApproval(ctx context.Context, pid, sid, approva
 }
 func (s capextStewardOps) AnswerHuman(ctx context.Context, pid, sid, reqID string, answer json.RawMessage) error {
 	return s.ui(ctx, func() error {
-		target := findPendingApproval(s.app.Overlays.Approvals, sid, reqID)
+		target := findPendingApproval(s.app.AgentRuntime.Approvals, sid, reqID)
 		if target == nil {
 			return fmt.Errorf("human request %q not found", reqID)
 		}

@@ -7,7 +7,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
@@ -31,7 +30,7 @@ func (s providerTestSnap) result() llm.ProviderTestResult {
 }
 
 func (a *view) readProviderTestSnap(providerID string) providerTestSnap {
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	res, hasRes := st.ProviderTestResults[providerID]
 	return providerTestSnap{
 		testing:   st.TestingProviders[providerID],
@@ -52,21 +51,21 @@ type readOnlyConnSnap struct {
 }
 
 func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages) {
-	prov := setproviders.FindDisplayProvider(a.App, providerID)
+	prov := a.findDisplayProvider(providerID)
 	if prov == nil {
 		return
 	}
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	r := theme.Reader()
 	if prov.ReadOnlyConnection {
 		ui.DynamicOn(func() readOnlyConnSnap {
-			_ = a.Signals.Watch(kit.DomainSettings)
-			cur := setproviders.FindDisplayProvider(a.App, providerID)
+			_ = a.signals.Watch(kit.DomainSettings)
+			cur := a.findDisplayProvider(providerID)
 			if cur == nil {
 				return readOnlyConnSnap{}
 			}
 			return readOnlyConnSnap{
-				account:     a.ChatgptAccountLabel,
+				account:     a.chatgptAccountLabel(),
 				baseURL:     cur.BaseURL,
 				api:         cur.API,
 				authorizing: st.ChatgptAuthorizing,
@@ -74,11 +73,11 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 				test:        a.readProviderTestSnap(cur.ID),
 			}
 		}, func(snap readOnlyConnSnap) {
-			cur := setproviders.FindDisplayProvider(a.App, providerID)
+			cur := a.findDisplayProvider(providerID)
 			if cur == nil {
 				return
 			}
-			setproviders.BuildReadOnlyProviderConnectionCard(a.App, a.host.Providers, *cur, snap.test.testing, snap.test.hasRes, snap.test.result(), m)
+			a.buildReadOnlyProviderConnectionCard(*cur, snap.test.testing, snap.test.hasRes, snap.test.result(), m)
 		})
 		return
 	}
@@ -88,12 +87,12 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 	keySig := ui.NewSignal(st.DraftAPIKey)
 	showKeySig := ui.NewSignal(st.ShowAPIKey)
 	firstSync := true
-	ui.Watch(func() uint64 { return a.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+	ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 		if firstSync {
 			firstSync = false
 			return
 		}
-		if cur := setproviders.FindDisplayProvider(a.App, providerID); cur != nil {
+		if cur := a.findDisplayProvider(providerID); cur != nil {
 			if idx := apiFormatIndex(cur.API, 1); apiSig.Peek() != idx {
 				apiSig.Set(idx)
 			}
@@ -116,12 +115,12 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 	keyEmpty := ui.NewMemo(func() bool { return keySig.Get() == "" })
 	hasDraftKey := ui.NewMemo(func() bool { return strings.TrimSpace(keySig.Get()) != "" })
 	hasSavedKey := ui.NewMemo(func() bool {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		cur := setproviders.FindDisplayProvider(a.App, providerID)
+		_ = a.signals.Watch(kit.DomainSettings)
+		cur := a.findDisplayProvider(providerID)
 		return cur != nil && (cur.HasKey || cur.APIKey != "")
 	})
 	testSnap := ui.NewMemo(func() providerTestSnap {
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainSettings)
 		return a.readProviderTestSnap(providerID)
 	})
 
@@ -140,12 +139,12 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 					st.DraftBaseURL = v
 					next := strings.TrimSpace(v)
 					if next != "" && llm.IsValidHTTPURL(next) {
-						cur := setproviders.FindDisplayProvider(a.App, providerID)
+						cur := a.findDisplayProvider(providerID)
 						if cur != nil && next != cur.BaseURL {
-							setproviders.UpdateProvider(a.App, a.host.Providers, providerID, func(cfg *llm.ProviderConfig) { cfg.BaseURL = next })
+							a.updateProvider(providerID, func(cfg *llm.ProviderConfig) { cfg.BaseURL = next })
 						} else if st.SaveError != "" {
 							st.SaveError = ""
-							a.Signals.Notify(kit.DomainSettings)
+							a.signals.Notify(kit.DomainSettings)
 						}
 					}
 				},
@@ -169,7 +168,7 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 				ui.Row().Style(s.Align(s.Center)).Children(func() {
 					anim.PlumeSegmented("provider-api-"+providerID, apiSig, providerAPIFormatLabels, compactSeg, func(idx int) {
 						nextAPI := providerAPIFormats[idx]
-						setproviders.UpdateProvider(a.App, a.host.Providers, providerID, func(cfg *llm.ProviderConfig) { cfg.API = nextAPI })
+						a.updateProvider(providerID, func(cfg *llm.ProviderConfig) { cfg.API = nextAPI })
 					})
 				})
 			})
@@ -179,7 +178,7 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 			commitKey := func() {
 				nextKey := strings.TrimSpace(keySig.Peek())
 				if nextKey != "" {
-					setproviders.UpdateProvider(a.App, a.host.Providers, providerID, func(cfg *llm.ProviderConfig) { cfg.APIKey = nextKey })
+					a.updateProvider(providerID, func(cfg *llm.ProviderConfig) { cfg.APIKey = nextKey })
 					st.DraftAPIKey = ""
 					st.ShowAPIKey = false
 					keySig.Set("")
@@ -272,12 +271,12 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 								Size:     theme.HeightForm,
 								IconSize: 14,
 								Tone:     action.IconToneDangerHover,
-								OnClick:  func() { setproviders.ClearProviderAPIKey(a.App, a.host.Providers, providerID) },
+								OnClick:  func() { a.clearProviderAPIKey(providerID) },
 							})
 						}
 					})
 					ui.DynamicOn(testSnap.Get, func(ts providerTestSnap) {
-						setproviders.BuildProviderTestButton(a.App, a.host.Providers, providerID, ts.testing, ts.hasRes, ts.result(), m, func() {
+						a.buildProviderTestButton(providerID, ts.testing, ts.hasRes, ts.result(), m, func() {
 							if strings.TrimSpace(keySig.Peek()) != "" {
 								commitKey()
 							}
@@ -288,7 +287,7 @@ func (a *view) buildProviderConnectionCard(providerID string, m locales.Messages
 		})
 
 		ui.DynamicOn(testSnap.Get, func(ts providerTestSnap) {
-			setproviders.BuildProviderTestFeedback(a.App, providerID, ts.testing, ts.hasRes, ts.result(), m)
+			a.buildProviderTestFeedback(providerID, ts.testing, ts.hasRes, ts.result(), m)
 		})
 	})
 }

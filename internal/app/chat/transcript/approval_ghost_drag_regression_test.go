@@ -137,7 +137,7 @@ func TestApprovalExitZeroGhostDropDragAndScrollJumpWithInlineTodos(t *testing.T)
 
 	// 弹出展开态审批卡（此时内联待办卡片被抑制隐藏）。
 	pa := makeBashApprovalFor009(sv.Id, "apr-009-main", title)
-	a.Overlays.Approvals = []*state.PendingApproval{pa}
+	a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	advanceFrames(tt, 16, 16*time.Millisecond)
 
@@ -303,7 +303,7 @@ func TestApprovalExpandFirstFramesNoTranscriptOverlap(t *testing.T) {
 	a, sv, _, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
 
 	pa := makeBashApprovalFor009(sv.Id, "apr-009-expand", title)
-	a.Overlays.Approvals = []*state.PendingApproval{pa}
+	a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	advanceFrames(tt, 16, 16*time.Millisecond)
 
@@ -389,7 +389,7 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 		}
 
 		for _, tc := range cases {
-			a.Overlays.Approvals = []*state.PendingApproval{tc.pa}
+			a.AgentRuntime.Approvals = []*state.PendingApproval{tc.pa}
 			a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 			advanceFrames(tt, 16, 16*time.Millisecond)
 
@@ -397,7 +397,7 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 			steadyPix := cloneRGBA(steadyImg)
 
 			// 模拟点击关闭/解决，逐帧核验输入框核心区域绝不被退场卡片砸中覆盖。
-			a.Overlays.Approvals = nil
+			a.AgentRuntime.Approvals = nil
 			a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 			for frame := 0; frame < 16; frame++ {
 				tt.Frame()
@@ -451,7 +451,7 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 		// 2. 端到端验证：退场第 1 帧即可点击底部输入框立即聚焦且键入文字（IgnoreInput 生效），且退场期强拉 dockH+300 零双重计费上跳。
 		a, sv, cp, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
 		pa := makeBashApprovalFor009(sv.Id, "apr-009-freeze", "冻结锚点防反拉校验")
-		a.Overlays.Approvals = []*state.PendingApproval{pa}
+		a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
 		a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 		advanceFrames(tt, 16, 16*time.Millisecond)
 
@@ -479,7 +479,7 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 	t.Run("reduced_motion_instant_handoff_no_jump", func(t *testing.T) {
 		a, sv, cp, tt, _ := setupApproval009Harness(t, false, "on", 680, 820, true)
 		pa := makeBashApprovalFor009(sv.Id, "apr-009-red", "减弱动效审批卡")
-		a.Overlays.Approvals = []*state.PendingApproval{pa}
+		a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
 		a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 		advanceFrames(tt, 4, 16*time.Millisecond)
 

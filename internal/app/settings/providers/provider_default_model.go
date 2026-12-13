@@ -19,27 +19,27 @@ import (
 )
 
 func (a *view) setDefaultModelID(fullID string) {
-	idx := a.ModelIndexByID(fullID)
+	idx := a.modelIndexByID(fullID)
 	if idx < 0 {
 		return
 	}
-	prevModel := a.Prefs.Model
-	nextModel := a.Models[idx].Id
+	prevModel := a.prefs.Model
+	nextModel := (*a.models)[idx].Id
 	if strings.HasPrefix(nextModel, "magpie/") {
 		if !strings.HasPrefix(prevModel, "magpie/") {
 			if ref := ParseModelRefString(prevModel); ref.ProviderID != "" {
-				a.MagpieFallback.RememberBeforeMagpie(ref)
-				a.Prefs.PreMagpieModel = ref.ProviderID + "/" + ref.ModelID
+				a.magpieFallback.RememberBeforeMagpie(ref)
+				a.prefs.PreMagpieModel = ref.ProviderID + "/" + ref.ModelID
 			}
 		}
-	} else if strings.HasPrefix(prevModel, "magpie/") || a.Prefs.PreMagpieModel != "" {
-		a.MagpieFallback.Clear()
-		a.Prefs.PreMagpieModel = ""
+	} else if strings.HasPrefix(prevModel, "magpie/") || a.prefs.PreMagpieModel != "" {
+		a.magpieFallback.Clear()
+		a.prefs.PreMagpieModel = ""
 	}
-	a.Prefs.Model = nextModel
-	a.SavePreferences()
+	a.prefs.Model = nextModel
+	a.savePreferences()
 	a.syncSessionModelAndEffort()
-	a.Signals.Notify(kit.DomainSettings, kit.DomainComposer)
+	a.signals.Notify(kit.DomainSettings, kit.DomainComposer)
 }
 
 func (a *view) providerTestElapsedSeconds(run *providerTestRun) int {
@@ -77,7 +77,7 @@ func (a *view) buildProviderTestButton(
 		if run != nil && run.target != "" {
 			tip = fmt.Sprintf("%s · %s", m.CommonCancel(), run.target)
 		}
-		tickSig := a.Settings.SettingsModels.EnsureTestElapsedTick()
+		tickSig := a.settings.SettingsModels.EnsureTestElapsedTick()
 		btn := ui.ButtonBase().Key(key).Style(
 			s.Height(theme.HeightForm), s.Padding(0, theme.Space12),
 			s.Gap(theme.Space6), s.Justify(s.Center), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.BorderWidth(1),
@@ -91,7 +91,7 @@ func (a *view) buildProviderTestButton(
 			}),
 		).Label(m.ProviderTesting()).Tooltip(tip)
 		btn.Children(func() {
-			a.DrawActionSpinner(13, r.Peek().Accent)
+			a.drawActionSpinner(13, r.Peek().Accent)
 			ui.Text(func() string {
 				_ = tickSig.Get()
 				if elapsed := a.providerTestElapsedSeconds(a.activeTestRun(providerID, "")); elapsed > 0 {
@@ -199,7 +199,7 @@ func (a *view) buildFetchModelsButton(
 			return s.Of(s.Radius(cur.RSM), s.Background(cur.Accent.Alpha(0.08)))
 		}),
 	).Children(func() {
-		a.DrawActionSpinner(12, r.Peek().Accent)
+		a.drawActionSpinner(12, r.Peek().Accent)
 		ui.Text(m.ProviderModelsFetching()).Style(
 			s.FontSize(theme.FontLabel),
 			s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
@@ -245,7 +245,7 @@ func (a *view) buildModelTestButton(
 		}),
 	).Label(m.CommonCancel() + " " + modelID).Tooltip(m.CommonCancel())
 	btn.Children(func() {
-		a.DrawActionSpinner(12, r.Peek().Accent)
+		a.drawActionSpinner(12, r.Peek().Accent)
 	})
 	btn.OnClick(func() { a.cancelProviderTest(providerID, modelID) })
 }

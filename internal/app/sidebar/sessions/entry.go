@@ -9,6 +9,8 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace"
+	"plume/internal/core/workspace/project"
 )
 
 // Host 定义侧栏会话列表与操作菜单所需的最小跨大域回调契约。
@@ -79,12 +81,12 @@ func (h *Host) clearMutationGens(ids []string) {
 
 // submitSessionDBWrite 将侧栏会话摘要写库提交至 Runtime.DBWriter 串行队列（FIFO 保序），避免并发写库乱序。
 func (a *view) submitSessionDBWrite(fn func()) {
-	if a.RT != nil && a.RT.Data != nil && a.RT.Data.DBWriter != nil {
-		a.RT.Data.DBWriter.Submit(fn)
+	if a.rt != nil && a.rt.Data != nil && a.rt.Data.DBWriter != nil {
+		a.rt.Data.DBWriter.Submit(fn)
 		return
 	}
-	if a.RT != nil {
-		a.RT.Spawn(fn)
+	if a.rt != nil {
+		a.rt.Spawn(fn)
 		return
 	}
 	go fn()
@@ -97,10 +99,10 @@ func (a *view) replaceSessionSummary(updated session.Summary) {
 
 // patchSessionSummary 仅按回调局部更新目标会话摘要字段，避免滞后的异步回包覆盖其他字段的较新乐观态。
 func (a *view) patchSessionSummary(id string, patch func(*session.Summary)) {
-	for i := range a.Sessions {
-		if a.Sessions[i].ID == id {
-			patch(&a.Sessions[i])
-			a.Signals.Notify(kit.DomainSidebar)
+	for i := range *a.sessions {
+		if (*a.sessions)[i].ID == id {
+			patch(&(*a.sessions)[i])
+			a.signals.Notify(kit.DomainSidebar)
 			return
 		}
 	}
@@ -114,141 +116,265 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt                  *state.Runtime
+	signals             *kit.UISignals
+	prefs               *state.Preferences
+	sessionList         *state.SessionListState
+	composer            *state.ComposerUIState
+	agentRuntime        *state.AgentRuntimeState
+	hostBridge          *state.HostBridgeState
+	mainWin             *state.WindowScope
+	sessions            *[]session.Summary
+	projects            *[]project.Project
+	history             *[]string
+	historyIdx          *int
+	errorText           *string
+	sidebarScroll       **ui.ScrollState
+	sidebarDrawerScroll **ui.ScrollState
+	host                *Host
+
+	currentID                 func() string
+	dataDir                   func() string
+	views                     func() map[string]*state.SessionView
+	chatTitleMenuHandle       func() ui.Element
+	chatPaneHandle            func() ui.Element
+	sessionMenuAnchorHandle   func() ui.Element
+	activePane                func() *state.ChatPane
+	closeSessionMenu          func()
+	commitActiveSession       func(string)
+	currentWindow             func() *state.WindowScope
+	dismissSidebarHoverCard   func()
+	findProject               func(string) (*project.Project, int)
+	findProjectByPath         func(string) (*project.Project, int)
+	findSession               func(string) (session.Summary, bool)
+	handleSplitSessionRemoval func(string, bool) (bool, bool)
+	hasProjectDialog          func() bool
+	hasSessionDraft           func(string) bool
+	inspectChatWorkspace      func(string) workspace.ChatWorkspaceInfo
+	isChatWorkspacePath       func(string) bool
+	isRunning                 func(string) bool
+	pushToast                 func(ui.Toast)
+	reduceMotion              func() bool
+	restorePaneDraft          func(*state.ChatPane)
+	savePaneDraft             func(*state.ChatPane)
+	savePreferences           func()
+	saveSessionDraft          func(string, state.SessionDraft)
+	savedDraftCount           func() int
+	sessionActivity           func(string) state.SessionActivity
+	sessionCWD                func(string) string
+	visibleStageSessionIDs    func() []string
+	window                    func(string) *state.WindowScope
+	windowForPaneID           func(string) *state.WindowScope
+	windowPopoutPaneID        func() string
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	if a == nil {
+		return &view{host: host}
+	}
+	return &view{
+		rt:                        a.RT,
+		signals:                   &a.Signals,
+		prefs:                     &a.Prefs,
+		sessionList:               &a.SessionList,
+		composer:                  &a.Composer,
+		agentRuntime:              &a.AgentRuntime,
+		hostBridge:                &a.Host,
+		mainWin:                   a.MainWindow(),
+		sessions:                  &a.Sessions,
+		projects:                  &a.Projects,
+		history:                   &a.History,
+		historyIdx:                &a.HistoryIdx,
+		errorText:                 &a.ErrorText,
+		sidebarScroll:             &a.SidebarScroll,
+		sidebarDrawerScroll:       &a.SidebarDrawerScroll,
+		host:                      host,
+		currentID:                 func() string { return a.CurrentID },
+		dataDir:                   func() string { return a.DataDir },
+		views:                     func() map[string]*state.SessionView { return a.Views },
+		chatTitleMenuHandle:       func() ui.Element { return a.ChatTitleMenuHandle },
+		chatPaneHandle:            func() ui.Element { return a.ChatPaneHandle },
+		sessionMenuAnchorHandle:   func() ui.Element { return a.SessionMenuAnchorHandle },
+		activePane:                a.ActivePane,
+		closeSessionMenu:          a.CloseSessionMenu,
+		commitActiveSession:       a.CommitActiveSession,
+		currentWindow:             a.CurrentWindow,
+		dismissSidebarHoverCard:   a.DismissSidebarHoverCard,
+		findProject:               a.FindProject,
+		findProjectByPath:         a.FindProjectByPath,
+		findSession:               a.FindSession,
+		handleSplitSessionRemoval: a.HandleSplitSessionRemoval,
+		hasProjectDialog:          a.HasProjectDialog,
+		hasSessionDraft:           a.HasSessionDraft,
+		inspectChatWorkspace:      a.InspectChatWorkspace,
+		isChatWorkspacePath:       a.IsChatWorkspacePath,
+		isRunning:                 a.IsRunning,
+		pushToast:                 a.PushToast,
+		reduceMotion:              a.ReduceMotion,
+		restorePaneDraft:          a.RestorePaneDraft,
+		savePaneDraft:             a.SavePaneDraft,
+		savePreferences:           a.SavePreferences,
+		saveSessionDraft:          a.SaveSessionDraft,
+		savedDraftCount:           a.SavedDraftCount,
+		sessionActivity:           a.SessionActivity,
+		sessionCWD:                a.SessionCWD,
+		visibleStageSessionIDs:    a.VisibleStageSessionIDs,
+		window:                    a.Window,
+		windowForPaneID:           a.WindowForPaneID,
+		windowPopoutPaneID:        a.WindowPopoutPaneID,
+	}
 }
 
 func BuildGroupActivity(a *state.App, h *Host, sessions []session.Summary, count int, countColor s.Color) {
-	(&view{App: a, host: h.orEmpty()}).buildGroupActivity(sessions, count, countColor)
+	newView(a, h).buildGroupActivity(sessions, count, countColor)
 }
 
 func BuildProjectSortMenu(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildProjectSortMenu()
+	newView(a, h).buildProjectSortMenu()
 }
 
+// BuildSessionDeleteDialog 在主窗口挂载会话删除二次确认弹窗。
 func BuildSessionDeleteDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildSessionDeleteDialog()
+	BuildSessionDeleteDialogFor(a, h, a.MainWindow())
 }
 
+// BuildSessionDeleteDialogFor 在指定窗口作用域挂载会话删除二次确认弹窗。
+func BuildSessionDeleteDialogFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildSessionDeleteDialog(win)
+}
+
+// BuildSessionMenu 在主窗口挂载会话右键与标题栏操作菜单。
 func BuildSessionMenu(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildSessionMenu()
+	BuildSessionMenuFor(a, h, a.MainWindow())
 }
 
+// BuildSessionMenuFor 在指定窗口作用域挂载会话右键与标题栏操作菜单。
+func BuildSessionMenuFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildSessionMenu(win)
+}
+
+// BuildSessionRenameDialog 在主窗口挂载会话重命名弹窗。
 func BuildSessionRenameDialog(a *state.App) {
-	(&view{App: a}).buildSessionRenameDialog()
+	BuildSessionRenameDialogFor(a, nil, a.MainWindow())
+}
+
+// BuildSessionRenameDialogFor 在指定窗口作用域挂载会话重命名弹窗。
+func BuildSessionRenameDialogFor(a *state.App, h *Host, win *state.WindowScope) {
+	newView(a, h).buildSessionRenameDialog(win)
 }
 
 func BuildSidebarHoverCard(a *state.App, h *Host, topInset float32) {
-	(&view{App: a, host: h.orEmpty()}).buildSidebarHoverCard(topInset)
+	newView(a, h).buildSidebarHoverCard(topInset)
 }
 
 func BuildThreadFoldButton(a *state.App, key, sessionID, title string, collapsed, reduced bool, onRightClick func(ui.Element)) ui.Element {
-	return (&view{App: a}).buildThreadFoldButton(key, sessionID, title, collapsed, reduced, onRightClick)
+	return newView(a, nil).buildThreadFoldButton(key, sessionID, title, collapsed, reduced, onRightClick)
 }
 
 func BuildThreadFoldedBadge(a *state.App, h *Host, children []session.Summary, reduced bool) {
-	(&view{App: a, host: h.orEmpty()}).buildThreadFoldedBadge(children, reduced)
+	newView(a, h).buildThreadFoldedBadge(children, reduced)
 }
 
 func CanStepHistory(a *state.App, delta int) bool {
-	return (&view{App: a}).canStepHistory(delta)
+	return newView(a, nil).canStepHistory(delta)
 }
 
 func DeleteSession(a *state.App, h *Host, id string) {
-	(&view{App: a, host: h.orEmpty()}).deleteSession(id)
+	newView(a, h).deleteSession(id)
 }
 
 func EnsureSessionCardStats(a *state.App, summary session.Summary) (session.Stats, session.SpendSummary, bool, bool) {
-	return (&view{App: a}).ensureSessionCardStats(summary)
+	return newView(a, nil).ensureSessionCardStats(summary)
 }
 
 func ExpandParentForSession(a *state.App, sessionID string) {
-	(&view{App: a}).expandParentForSession(sessionID)
+	newView(a, nil).expandParentForSession(sessionID)
 }
 
 func GroupActivityOf(a *state.App, h *Host, sessions []session.Summary) (mark GroupActivityMark, activeCount int) {
-	return (&view{App: a, host: h.orEmpty()}).groupActivityOf(sessions)
+	return newView(a, h).groupActivityOf(sessions)
 }
 
 func GroupedSidebarSessions(a *state.App, h *Host) (pinned []session.Summary, byProject map[string][]session.Summary, loose []session.Summary) {
-	return (&view{App: a, host: h.orEmpty()}).groupedSidebarSessions()
+	return newView(a, h).groupedSidebarSessions()
 }
 
 func HistoryStepTarget(a *state.App, delta int) (idx int, ok bool) {
-	return (&view{App: a}).historyStepTarget(delta)
+	return newView(a, nil).historyStepTarget(delta)
 }
 
 func IsParentSessionCollapsed(a *state.App, parentID string) bool {
-	return (&view{App: a}).isParentSessionCollapsed(parentID)
+	return newView(a, nil).isParentSessionCollapsed(parentID)
 }
 
 func IsSectionCollapsed(a *state.App, key string) bool {
-	return (&view{App: a}).isSectionCollapsed(key)
+	return newView(a, nil).isSectionCollapsed(key)
 }
 
 func IsSidebarDragging(a *state.App) bool {
-	return (&view{App: a}).isSidebarDragging()
+	return newView(a, nil).isSidebarDragging()
 }
 
 func LeaveSidebarHoverCard(a *state.App, h *Host, kind state.SidebarHoverCardKind, id string) {
-	(&view{App: a, host: h.orEmpty()}).leaveSidebarHoverCard(kind, id)
+	newView(a, h).leaveSidebarHoverCard(kind, id)
 }
 
 // PressSidebarHoverCard 在按下或点击侧栏会话/项目行时平滑收起悬停卡并登记短冷却点击抑制，
 // 杜绝 MouseDown 瞬移左上角、已淡出旧卡幽灵复活与点击瞬间卡片回弹遮挡点击反馈。
 func PressSidebarHoverCard(a *state.App, h *Host, kind state.SidebarHoverCardKind, id string, hasPt bool, pt ui.Point) {
-	(&view{App: a, host: h.orEmpty()}).pressSidebarHoverCard(kind, id, hasPt, pt)
+	newView(a, h).pressSidebarHoverCard(kind, id, hasPt, pt)
 }
 
 // MoveSidebarHoverCard 在侧栏行内未按压移动光标时做极轻量 O(1) 检查，
 // 让点击收起或滚动/弹窗关闭后仍停留在行内的光标经轻微移动即可重新唤醒悬停卡。
 func MoveSidebarHoverCard(a *state.App, h *Host, kind state.SidebarHoverCardKind, id string, rect ui.Rect, pt ui.Point) {
-	(&view{App: a, host: h.orEmpty()}).moveSidebarHoverCard(kind, id, rect, pt)
+	newView(a, h).moveSidebarHoverCard(kind, id, rect, pt)
 }
 
 func MarkSessionViewed(a *state.App, h *Host, id string) {
-	(&view{App: a, host: h.orEmpty()}).markSessionViewed(id)
+	newView(a, h).markSessionViewed(id)
 }
 
 func OpenSessionDeleteConfirm(a *state.App, h *Host, sum session.Summary) {
-	(&view{App: a, host: h.orEmpty()}).openSessionDeleteConfirm(sum)
+	newView(a, h).openSessionDeleteConfirm(sum)
 }
 
 func OpenSessionMenuAtAnchor(a *state.App, sessionID, anchorKey string) {
-	(&view{App: a}).openSessionMenuAtAnchor(sessionID, anchorKey)
+	newView(a, nil).openSessionMenuAtAnchor(sessionID, anchorKey)
 }
 
 func OpenSessionMenuAtPoint(a *state.App, sessionID string, pt ui.Point) {
-	(&view{App: a}).openSessionMenuAtPoint(sessionID, pt)
+	newView(a, nil).openSessionMenuAtPoint(sessionID, pt)
 }
 
 func OpenSessionMenuAtPointForRow(a *state.App, sessionID, anchorKey string, pt ui.Point) {
-	(&view{App: a}).openSessionMenuAtPointForRow(sessionID, anchorKey, pt)
+	newView(a, nil).openSessionMenuAtPointForRow(sessionID, anchorKey, pt)
 }
 
 func OpenSessionMenuBelowAnchor(a *state.App, sessionID string) {
-	(&view{App: a}).openSessionMenuBelowAnchor(sessionID)
+	newView(a, nil).openSessionMenuBelowAnchor(sessionID)
 }
 
 func ProjectNameForSession(a *state.App, sum session.Summary) string {
-	return (&view{App: a}).projectNameForSession(sum)
+	return newView(a, nil).projectNameForSession(sum)
 }
 
 func RemoveDeletedSessions(a *state.App, h *Host, ids []string, removed map[string]bool) {
-	(&view{App: a, host: h.orEmpty()}).removeDeletedSessions(ids, removed)
+	newView(a, h).removeDeletedSessions(ids, removed)
 }
 
 func NotifySessionDeleted(a *state.App, h *Host, id string) {
-	(&view{App: a, host: h.orEmpty()}).notifySessionArchivedOrDeleted(id, true, false)
+	newView(a, h).notifySessionArchivedOrDeleted(id, true, false)
 }
 
 func ReplaceSessionSummary(a *state.App, updated session.Summary) {
-	(&view{App: a}).replaceSessionSummary(updated)
+	newView(a, nil).replaceSessionSummary(updated)
 }
 
 // ApplyAutoTitle 仅应用自动标题字段，保留异步回包之后的模型选择和手动命名。
 func ApplyAutoTitle(a *state.App, updated session.Summary) {
-	(&view{App: a}).patchSessionSummary(updated.ID, func(cur *session.Summary) {
+	newView(a, nil).patchSessionSummary(updated.ID, func(cur *session.Summary) {
 		// 自动标题写库后，用户仍可能在主线程完成改名，晚到的回包须尊重当前手动标记。
 		if !cur.TitleEdited {
 			cur.Title = updated.Title
@@ -257,49 +383,49 @@ func ApplyAutoTitle(a *state.App, updated session.Summary) {
 }
 
 func ResolveComposerModelPricing(a *state.App, h *Host, model state.ComposerModel) *llm.ModelPricing {
-	return (&view{App: a, host: h.orEmpty()}).resolveComposerModelPricing(model)
+	return newView(a, h).resolveComposerModelPricing(model)
 }
 
 func SessionIsActivelyRunningOrWaiting(a *state.App, h *Host, id string) bool {
-	return (&view{App: a, host: h.orEmpty()}).sessionIsActivelyRunningOrWaiting(id)
+	return newView(a, h).sessionIsActivelyRunningOrWaiting(id)
 }
 
 // HasRunningSessionOrSubsessions 校验目标会话或其名下全部隐藏子会话（含子 Agent / 侧边聊天）是否有任意活跃轮次。
 func HasRunningSessionOrSubsessions(a *state.App, id string) bool {
-	return (&view{App: a}).hasRunningSessionOrSubsessions(id)
+	return newView(a, nil).hasRunningSessionOrSubsessions(id)
 }
 
 // SessionStatusRollup 返回指定会话及其隐藏子会话树的聚合状态（waiting > running > failed > done）。
 func SessionStatusRollup(a *state.App, h *Host, id string) SessionRollupStatus {
-	return (&view{App: a, host: h.orEmpty()}).sessionStatusRollup(id)
+	return newView(a, h).sessionStatusRollup(id)
 }
 
 func SessionMenuItem(a *state.App, key string, icon *ui.SVG, label string, danger bool, arg0 float32, onClick func()) {
-	(&view{App: a}).sessionMenuItem(key, icon, label, danger, arg0, onClick)
+	newView(a, nil).sessionMenuItem(key, icon, label, danger, arg0, onClick)
 }
 
 func SetSessionActivity(a *state.App, id string, mark state.SessionActivity) {
-	(&view{App: a}).setSessionActivity(id, mark)
+	newView(a, nil).setSessionActivity(id, mark)
 }
 
 func SetSessionArchived(a *state.App, h *Host, id string, archived bool) {
-	(&view{App: a, host: h.orEmpty()}).setSessionArchived(id, archived)
+	newView(a, h).setSessionArchived(id, archived)
 }
 
 func SetSessionPinned(a *state.App, h *Host, id string, pinned bool) {
-	(&view{App: a, host: h.orEmpty()}).setSessionPinned(id, pinned)
+	newView(a, h).setSessionPinned(id, pinned)
 }
 
 func SetSessionUnreadWithToast(a *state.App, h *Host, id string, unread, notifySuccess bool) {
-	(&view{App: a, host: h.orEmpty()}).setSessionUnreadWithToast(id, unread, notifySuccess)
+	newView(a, h).setSessionUnreadWithToast(id, unread, notifySuccess)
 }
 
 func ShouldShowSessionInSidebar(a *state.App, h *Host, sum session.Summary) bool {
-	return (&view{App: a, host: h.orEmpty()}).shouldShowSessionInSidebar(sum)
+	return newView(a, h).shouldShowSessionInSidebar(sum)
 }
 
 func SidebarGroups(a *state.App, h *Host) *state.SidebarGroupsCache {
-	return (&view{App: a, host: h.orEmpty()}).sidebarGroups()
+	return newView(a, h).sidebarGroups()
 }
 
 // SidebarTreeStructuralSig 对实际进入侧栏展示的分组树计算结构签名（不混入 CurrentID 或运行态），
@@ -337,15 +463,15 @@ func SidebarTreeStructuralSig(a *state.App, groups *state.SidebarGroupsCache, ti
 }
 
 func ToggleParentSessionCollapsed(a *state.App, parentID string) {
-	(&view{App: a}).toggleParentSessionCollapsed(parentID)
+	newView(a, nil).toggleParentSessionCollapsed(parentID)
 }
 
 func ToggleSectionCollapsed(a *state.App, key string) {
-	(&view{App: a}).toggleSectionCollapsed(key)
+	newView(a, nil).toggleSectionCollapsed(key)
 }
 
 func TrackSidebarHoverCard(a *state.App, h *Host, kind state.SidebarHoverCardKind, id string, rect ui.Rect) {
-	(&view{App: a, host: h.orEmpty()}).trackSidebarHoverCard(kind, id, rect)
+	newView(a, h).trackSidebarHoverCard(kind, id, rect)
 }
 
 // EnsureDragY 懒初始化并返回拖拽垂直坐标信号，避免重置拖拽状态结构体时清空既有信号引用。

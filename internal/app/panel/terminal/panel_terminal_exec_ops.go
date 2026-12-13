@@ -33,8 +33,8 @@ func (e *Executor) RunAsyncWithExit(
 ) {
 	runCtx := ctx
 	if runCtx == nil {
-		if e.app != nil && e.app.RT.LifeCtx != nil {
-			runCtx = e.app.RT.LifeCtx
+		if e.rt != nil && e.rt.LifeCtx != nil {
+			runCtx = e.rt.LifeCtx
 		} else {
 			runCtx = context.Background()
 		}
@@ -88,25 +88,24 @@ func (e *Executor) revealInternal(sessionID, tabID string, onUI bool) {
 		sid = mt.sessionID
 	}
 	e.mu.Unlock()
-	if e.app == nil {
+	if !e.boundUI {
 		return
 	}
 	apply := func() {
-		a := e.app
-		if sid == "" || sid == a.CurrentID {
-			a.DropActiveStartTab()
-			a.Panels.PanelOpen = true
-			a.Panels.ActivePanelTabID = panelTabID
+		if sid == "" || sid == e.currentID() {
+			e.dropActiveStartTab()
+			e.panels.PanelOpen = true
+			e.panels.ActivePanelTabID = panelTabID
 			if e.host.WindowSyncer != nil {
 				e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			e.signals.Notify(kit.DomainPanel)
 			return
 		}
-		if a.Panels.SessionPanels == nil {
+		if e.panels.SessionPanels == nil {
 			return
 		}
-		if sp := a.Panels.SessionPanels[sid]; sp != nil {
+		if sp := e.panels.SessionPanels[sid]; sp != nil {
 			sp.Open = true
 			sp.ActiveTabID = panelTabID
 		}
@@ -162,7 +161,7 @@ func (e *Executor) closeByTagInternal(sessionID, tag string, onUI bool) {
 	for _, ex := range exits {
 		e.dispatchExitCallback(ex.sessionID, ex.tabID, ex.exitCode, ex.onExit, onUI)
 	}
-	if e.app == nil {
+	if !e.boundUI {
 		return
 	}
 	apply := func() {
@@ -205,7 +204,7 @@ func (e *Executor) stopTabInternal(sessionID, tabID string, onUI bool) error {
 	if hasExit {
 		e.dispatchExitCallback(exitItem.sessionID, exitItem.tabID, exitItem.exitCode, exitItem.onExit, onUI)
 	}
-	if e.app != nil && panelID != 0 {
+	if e.boundUI && panelID != 0 {
 		panelIDs := map[int]bool{panelID: true}
 		apply := func() {
 			e.detachClosedTabsLocked(targetSession, panelIDs)

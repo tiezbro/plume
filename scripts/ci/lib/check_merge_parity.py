@@ -133,13 +133,26 @@ def collect_recent_remote_hotfiles(repo: str, base_ref: str, limit: int = 8) -> 
     return hot
 
 
+def resolve_default_base(repo: str) -> str:
+    env_base = os.environ.get("PLUME_PARITY_BASE", "").strip()
+    if env_base:
+        return env_base
+    for candidate in ("origin/main", "origin/mygo", "origin/HEAD"):
+        code, _ = run_git(repo, "rev-parse", "--verify", "--quiet", candidate)
+        if code == 0:
+            return candidate
+    return "origin/main"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Plume 协作合并对齐体检护栏")
     parser.add_argument("repo", help="仓库根目录")
-    parser.add_argument("--base", default=os.environ.get("PLUME_PARITY_BASE", "origin/mygo"))
+    parser.add_argument("--base", default=None)
     parser.add_argument("--strict", action="store_true", help="对既有测试删改直接返回非零阻断")
     parser.add_argument("--max-files", type=int, default=int(os.environ.get("PLUME_MAX_PR_FILES", "20")))
     args = parser.parse_args()
+    if not args.base:
+        args.base = resolve_default_base(args.repo)
 
     label, files, diff_text = collect_diff(args.repo, args.base)
     if not files:

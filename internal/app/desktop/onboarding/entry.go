@@ -60,17 +60,19 @@ func Open(a *state.App, st *State, now time.Time) {
 	if a == nil || st == nil {
 		return
 	}
-	a.CloseTransientPopovers()
+	mainWin := a.MainWindow()
+	mainWin.CloseTransientPopovers()
 	a.CloseSettings()
-	a.Overlays.CmdK.Open = false
-	a.Overlays.OnboardingOpen = true
+	mainWin.CmdK.Open = false
+	mainWin.SyncCmdKSignals()
+	mainWin.OnboardingOpen = true
 	st.Reset(now)
 	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 }
 
 // IsActive 报告开始页或全屏液态玻璃波面转场是否正在显示。
 func IsActive(a *state.App, st *State) bool {
-	if a != nil && a.Overlays.OnboardingOpen {
+	if a != nil && a.MainWindow().OnboardingOpen {
 		return true
 	}
 	return st != nil && st.Wave.Active
@@ -94,7 +96,7 @@ func BuildOnboardingLayer(a *state.App, h *Host, st *State) {
 				}
 			},
 			close: func() {
-				a.Overlays.OnboardingOpen = false
+				a.MainWindow().OnboardingOpen = false
 				a.Signals.Notify(kit.DomainOverlays)
 			},
 		}).buildRoot()

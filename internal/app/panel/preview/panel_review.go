@@ -26,18 +26,18 @@ import (
 
 // openReviewPanel 打开或复用隐藏的「审核变更」面板标签；不加入开始页或「+」菜单。
 func (a *view) openReviewPanel(sessionID, cwd, turnKey, title, singleFile string, sum filechanges.Summary) {
-	a.ClosePanelAddMenu()
-	a.Panels.PanelOpen = true
+	a.closePanelAddMenu()
+	a.panels.PanelOpen = true
 	openFiles := map[string]bool{}
 	for _, f := range sum.Files {
 		if singleFile == "" || f.Path == singleFile || f.DisplayPath == singleFile {
 			openFiles[f.Path] = true
 		}
 	}
-	a.AgentRuntime.Workflow.EnsureInit()
+	a.agentRuntime.Workflow.EnsureInit()
 	undoing := false
-	if turnKey != "" && a.AgentRuntime.Workflow.Delivery != nil {
-		if de, ok := a.AgentRuntime.Workflow.Delivery.Entries[turnKey]; ok && de != nil {
+	if turnKey != "" && a.agentRuntime.Workflow.Delivery != nil {
+		if de, ok := a.agentRuntime.Workflow.Delivery.Entries[turnKey]; ok && de != nil {
 			undoing = de.Undoing
 		}
 	}
@@ -45,18 +45,18 @@ func (a *view) openReviewPanel(sessionID, cwd, turnKey, title, singleFile string
 		SessionID: sessionID, CWD: cwd, Title: title, SingleFile: singleFile, TurnKey: turnKey,
 		Summary: sum, OpenFiles: openFiles, DiffStates: map[string]*editor.DiffState{}, Undoing: undoing,
 	}
-	if existing := a.FindPanelTabByKind(state.PanelReview); existing != nil {
-		a.DropActiveStartTab()
+	if existing := a.findPanelTabByKind(state.PanelReview); existing != nil {
+		a.dropActiveStartTab()
 		existing.Review = st
-		a.Panels.ActivePanelTabID = existing.Id
+		a.panels.ActivePanelTabID = existing.Id
 	} else {
-		a.Panels.NextPanelTabID++
-		a.InsertPanelTab(&state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelReview, Review: st})
+		a.panels.NextPanelTabID++
+		a.insertPanelTab(&state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelReview, Review: st})
 	}
 	if a.host.WindowSyncer != nil {
 		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
-	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 type reviewStructKey struct {
@@ -80,13 +80,13 @@ func (a *view) buildReviewPane(tab *state.PanelTab) {
 	hostSize := host.Size()
 	canSplitMemo := ui.NewMemo(func() bool {
 		w := hostSize.Get().Width
-		if w <= 0 && a.Panels.PanelHandle.Valid() {
-			w = a.Panels.PanelHandle.Bounds().W
+		if w <= 0 && a.panels.PanelHandle.Valid() {
+			w = a.panels.PanelHandle.Bounds().W
 		}
 		// 因为首帧尚未测宽时若默认放行分栏，窄面板会先按分栏挂载再立刻回切，未测出有效宽度一律先走统一视图。
 		return w >= diffstream.SplitMinWidth
 	})
-	ctxMenu, panelRev := ui.NewSignal[*reviewCtxMenuState](nil), a.Signals.Signal(kit.DomainPanel)
+	ctxMenu, panelRev := ui.NewSignal[*reviewCtxMenuState](nil), a.signals.Signal(kit.DomainPanel)
 
 	structKeyMemo := ui.NewMemo(func() reviewStructKey {
 		_ = panelRev.Get()
@@ -131,7 +131,7 @@ func (a *view) buildReviewPane(tab *state.PanelTab) {
 }
 
 func (a *view) renderReviewContent(tabID int, st *statewf.ReviewPanelState, canSplitMemo *ui.Memo[bool], ctxMenu *ui.Signal[*reviewCtxMenuState]) {
-	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
+	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	files := filterReviewFiles(st)
 	totalAdded, totalRemoved := 0, 0
 	var undoableIDs []string
@@ -153,8 +153,8 @@ func (a *view) renderReviewContent(tabID int, st *statewf.ReviewPanelState, canS
 			}
 		}
 		return reviewToolbarKey{
-			anyExpanded: anyExpanded, canSplit: canSplitMemo.Get(), split: a.Prefs.DiffSplit,
-			wrap: a.Prefs.DiffWrapEnabled(), undoing: st.Undoing, reduced: a.ReduceMotion() || pal.Get().Reduced, loc: c.Locale(),
+			anyExpanded: anyExpanded, canSplit: canSplitMemo.Get(), split: a.prefs.DiffSplit,
+			wrap: a.prefs.DiffWrapEnabled(), undoing: st.Undoing, reduced: a.reduceMotion() || pal.Get().Reduced, loc: c.Locale(),
 		}
 	})
 
@@ -184,17 +184,17 @@ func (a *view) renderReviewContent(tabID int, st *statewf.ReviewPanelState, canS
 				for _, f := range files {
 					st.OpenFiles[f.Path] = next
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			},
 			OnSplitChange: func(split bool) {
-				a.Prefs.DiffSplit = split
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainPanel)
+				a.prefs.DiffSplit = split
+				a.savePreferences()
+				a.signals.Notify(kit.DomainPanel)
 			},
 			OnWrapToggle: func() {
-				a.Prefs.DiffWrap = state.BoolPtr(!a.Prefs.DiffWrapEnabled())
-				a.SavePreferences()
-				a.Signals.Notify(kit.DomainPanel)
+				a.prefs.DiffWrap = state.BoolPtr(!a.prefs.DiffWrapEnabled())
+				a.savePreferences()
+				a.signals.Notify(kit.DomainPanel)
 			},
 			TailSlot: func() {
 				if len(undoableIDs) == 0 || a.host.RequestDeliveryUndo == nil {
@@ -257,7 +257,7 @@ func (a *view) renderReviewContent(tabID int, st *statewf.ReviewPanelState, canS
 								Deleted: f.IsDeleted, Open: hk.open, ShowDir: true, CopyTip: m.GitDiffCopyPath(), CopiedTip: m.GitDiffCopiedPath(),
 								OnToggle: func() {
 									st.OpenFiles[f.Path] = !st.OpenFiles[f.Path]
-									a.Signals.Notify(kit.DomainPanel)
+									a.signals.Notify(kit.DomainPanel)
 								},
 								OnCopy: func(rel string) { ui.Current().WriteClipboard(rel) },
 								OnRightClick: func(x, y float32) {
@@ -349,7 +349,7 @@ func (a *view) buildReviewContextMenu(tabID int, st *statewf.ReviewPanelState, c
 							a.openFilePreview(menu.Path)
 						})
 						addItem("rctx-default", icons.FileCode, m.PreviewOpenDefault(), func() {
-							a.OpenLocalPath(menu.Path)
+							a.openLocalPath(menu.Path)
 						})
 						addItem("rctx-reveal", icons.FolderOpen, m.SettingsRevealInFinder(), func() {
 							mygo.Shell.ShowItemInFolder(menu.Path)
@@ -426,19 +426,19 @@ func (a *view) buildReviewDiffBody(tabID int, st *statewf.ReviewPanelState, f fi
 	}
 	applyDS := func(curP theme.Palette, canSplit bool) {
 		ds.Layout = editor.DiffUnified
-		if canSplit && a.Prefs.DiffSplit && !f.IsNew && !f.IsDeleted {
+		if canSplit && a.prefs.DiffSplit && !f.IsNew && !f.IsDeleted {
 			ds.Layout = editor.DiffSplit
 		}
-		ds.Wrap, ds.Indicators = a.Prefs.DiffWrapEnabled(), a.Prefs.DiffIndicators()
+		ds.Wrap, ds.Indicators = a.prefs.DiffWrapEnabled(), a.prefs.DiffIndicators()
 		if a.host.PlumeEditorTheme != nil {
 			ds.Theme = a.host.PlumeEditorTheme(curP, curP.Shell)
 		}
-		ds.Font = editor.Font{Family: a.ResolvedCodeFont(), Size: max(float32(11.5), a.Prefs.CodeFontSizeValue()-1)}
-		ds.LineHeight = a.Prefs.CodeLineHeightValue()
+		ds.Font = editor.Font{Family: a.resolvedCodeFont(), Size: max(float32(11.5), a.prefs.CodeFontSizeValue()-1)}
+		ds.LineHeight = a.prefs.CodeLineHeightValue()
 	}
 	applyDS(pal.Peek(), canSplitMemo.Peek())
 	mountedDS := kit.AcquireDiffState(fmt.Sprintf("win-%p-review-%d-%s", c, tabID, f.Path), ds)
-	panelRev, settingsRev, firstSync := a.Signals.Signal(kit.DomainPanel), a.Signals.Signal(kit.DomainSettings), true
+	panelRev, settingsRev, firstSync := a.signals.Signal(kit.DomainPanel), a.signals.Signal(kit.DomainSettings), true
 	type reviewDiffKey struct {
 		panel, settings uint64
 		palette         theme.Palette

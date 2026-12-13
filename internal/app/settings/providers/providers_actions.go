@@ -86,17 +86,17 @@ func (a *view) cancelProviderTest(providerID, targetModelID string) {
 		}
 	}
 	if targetModelID == "" {
-		delete(a.Settings.SettingsModels.TestingProviders, providerID)
+		delete(a.settings.SettingsModels.TestingProviders, providerID)
 	} else {
-		delete(a.Settings.SettingsModels.TestingModels, key)
+		delete(a.settings.SettingsModels.TestingModels, key)
 	}
-	a.Signals.Notify(kit.DomainSettings)
+	a.signals.Notify(kit.DomainSettings)
 }
 
 // clearProviderTestResult 在连接参数变更、清密钥或删除/断开供应商时清理过时的测试状态，并取消进行中的旧探测。
 func (a *view) clearProviderTestResult(providerID string) {
 	a.cancelProviderTest(providerID, "")
-	delete(a.Settings.SettingsModels.ProviderTestResults, providerID)
+	delete(a.settings.SettingsModels.ProviderTestResults, providerID)
 	prefix := providerID + "/"
 	if s := providerTestStoreRead(a.host); s != nil {
 		for key, run := range s.runs {
@@ -108,17 +108,17 @@ func (a *view) clearProviderTestResult(providerID string) {
 			}
 		}
 	}
-	for key := range a.Settings.SettingsModels.TestingModels {
+	for key := range a.settings.SettingsModels.TestingModels {
 		if strings.HasPrefix(key, prefix) {
-			delete(a.Settings.SettingsModels.TestingModels, key)
+			delete(a.settings.SettingsModels.TestingModels, key)
 		}
 	}
-	for key := range a.Settings.SettingsModels.ModelTestResults {
+	for key := range a.settings.SettingsModels.ModelTestResults {
 		if strings.HasPrefix(key, prefix) {
-			delete(a.Settings.SettingsModels.ModelTestResults, key)
+			delete(a.settings.SettingsModels.ModelTestResults, key)
 		}
 	}
-	a.Signals.Notify(kit.DomainSettings)
+	a.signals.Notify(kit.DomainSettings)
 }
 
 func probeTargetDisplayName(p llm.ProviderConfig, targetModelID string) string {
@@ -157,14 +157,14 @@ func formatProviderTestToast(m locales.Messages, providerName, target string, re
 }
 
 func (a *view) runProviderTest(providerID, targetModelID string) {
-	if providerID == providers.ChatGPTProviderID && a.Settings.SettingsModels.ChatgptDeleting {
+	if providerID == providers.ChatGPTProviderID && a.settings.SettingsModels.ChatgptDeleting {
 		return
 	}
 	p := a.findDisplayProvider(providerID)
 	if p == nil {
 		return
 	}
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	key := providerTestKey(providerID, targetModelID)
 	if targetModelID == "" {
 		if st.TestingProviders == nil {
@@ -191,14 +191,14 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 			snap.TokenSource = src.OAuth().EnsureAccessToken
 		}
 	}
-	client := a.ProviderHTTPClient
+	client := a.providerHTTPClient()
 	if client == nil {
 		client = llm.DefaultStreamHTTPClient
 	}
 	// 因为应用退出时会取消 LifeCtx，所以探测上下文优先派生自 LifeCtx 以自动中止未完成请求与计时协程。
 	parentCtx := context.Background()
-	if a.RT != nil && a.RT.LifeCtx != nil {
-		parentCtx = a.RT.LifeCtx
+	if a.rt != nil && a.rt.LifeCtx != nil {
+		parentCtx = a.rt.LifeCtx
 	}
 	probeCtx, cancel := context.WithCancel(parentCtx)
 	target := probeTargetDisplayName(snap, targetModelID)
@@ -206,9 +206,9 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 	store.nextSeq++
 	seq := store.nextSeq
 	store.runs[key] = &providerTestRun{seq: seq, cancel: cancel, startedAt: time.Now(), target: target}
-	a.Signals.Notify(kit.DomainSettings)
+	a.signals.Notify(kit.DomainSettings)
 
-	rt := a.RT
+	rt := a.rt
 	run := func(async bool) {
 		defer cancel()
 		res := ops.TestProviderConnection(probeCtx, snap, targetModelID, client)
@@ -224,21 +224,21 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 				a.rebuildModels()
 			}
 			if targetModelID == "" {
-				delete(a.Settings.SettingsModels.TestingProviders, providerID)
-				if a.Settings.SettingsModels.ProviderTestResults == nil {
-					a.Settings.SettingsModels.ProviderTestResults = map[string]llm.ProviderTestResult{}
+				delete(a.settings.SettingsModels.TestingProviders, providerID)
+				if a.settings.SettingsModels.ProviderTestResults == nil {
+					a.settings.SettingsModels.ProviderTestResults = map[string]llm.ProviderTestResult{}
 				}
-				a.Settings.SettingsModels.ProviderTestResults[providerID] = res
+				a.settings.SettingsModels.ProviderTestResults[providerID] = res
 			} else {
-				delete(a.Settings.SettingsModels.TestingModels, key)
-				if a.Settings.SettingsModels.ModelTestResults == nil {
-					a.Settings.SettingsModels.ModelTestResults = map[string]llm.ProviderTestResult{}
+				delete(a.settings.SettingsModels.TestingModels, key)
+				if a.settings.SettingsModels.ModelTestResults == nil {
+					a.settings.SettingsModels.ModelTestResults = map[string]llm.ProviderTestResult{}
 				}
-				a.Settings.SettingsModels.ModelTestResults[key] = res
+				a.settings.SettingsModels.ModelTestResults[key] = res
 			}
 			m := locales.In(i18n.Locale())
-			a.PushToast(formatProviderTestToast(m, snap.Name, target, res))
-			a.Signals.Notify(kit.DomainSettings)
+			a.pushToast(formatProviderTestToast(m, snap.Name, target, res))
+			a.signals.Notify(kit.DomainSettings)
 		}
 		if async {
 			// 应用生命周期已取消时不再向 UI 派发退出态取消结果。
@@ -254,7 +254,7 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 		run(false)
 		return
 	}
-	tickSig := a.Settings.SettingsModels.EnsureTestElapsedTick()
+	tickSig := a.settings.SettingsModels.EnsureTestElapsedTick()
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -275,7 +275,7 @@ func (a *view) runProviderFetchModels(providerID string) {
 	if p == nil || p.ManagedBy != "" {
 		return
 	}
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	if st.FetchingProviders == nil {
 		st.FetchingProviders = map[string]bool{}
 	}
@@ -284,42 +284,42 @@ func (a *view) runProviderFetchModels(providerID string) {
 	}
 	st.FetchingProviders[providerID] = true
 	st.FetchError = ""
-	a.Signals.Notify(kit.DomainSettings)
-	snap, client := *p, a.ProviderHTTPClient
+	a.signals.Notify(kit.DomainSettings)
+	snap, client := *p, a.providerHTTPClient()
 	if client == nil {
 		client = http.DefaultClient
 	}
-	update := a.RT.Dispatch
+	update := a.rt.Dispatch
 	go func() {
 		res := ops.FetchProviderModels(context.Background(), snap, client)
 		update(func() {
-			delete(a.Settings.SettingsModels.FetchingProviders, providerID)
+			delete(a.settings.SettingsModels.FetchingProviders, providerID)
 			if !res.OK {
-				if a.Settings.SettingsModels.SelectedID == providerID {
-					a.Settings.SettingsModels.FetchError = res.Error
+				if a.settings.SettingsModels.SelectedID == providerID {
+					a.settings.SettingsModels.FetchError = res.Error
 				}
-				a.Signals.Notify(kit.DomainSettings)
+				a.signals.Notify(kit.DomainSettings)
 				return
 			}
-			if a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecModels && a.Settings.SettingsModels.SelectedID == providerID {
-				a.Settings.SettingsModels.OpenFetchModal(providerID, res.Models)
+			if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecModels && a.settings.SettingsModels.SelectedID == providerID {
+				a.settings.SettingsModels.OpenFetchModal(providerID, res.Models)
 			}
-			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 		})
 	}()
 }
 
 func (a *view) exportProvidersFile() {
-	if a.Host.SaveFileDialog == nil || len(a.Providers) == 0 {
+	if a.appHost.SaveFileDialog == nil || len(*a.providers) == 0 {
 		return
 	}
-	body, containsSecrets, err := transfer.SerializeProviderBundle(a.Providers)
+	body, containsSecrets, err := transfer.SerializeProviderBundle(*a.providers)
 	if err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+		a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		return
 	}
-	saveFn, update := a.Host.SaveFileDialog, a.RT.Dispatch
-	count := len(a.Providers)
+	saveFn, update := a.appHost.SaveFileDialog, a.rt.Dispatch
+	count := len(*a.providers)
 	go func() {
 		path, err := saveFn(mygo.SaveDialogOptions{
 			Title: locales.ProviderTransferExportTitle(),
@@ -333,24 +333,24 @@ func (a *view) exportProvidersFile() {
 		writeErr := transfer.WriteProviderBundle(path, body)
 		update(func() {
 			if writeErr != nil {
-				a.PushToast(ui.Toast{Title: writeErr.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: writeErr.Error(), Type: "error"})
 				return
 			}
 			if containsSecrets {
-				a.PushToast(ui.Toast{Title: locales.ProviderTransferExportedWithKeys(count), Type: "warning"})
+				a.pushToast(ui.Toast{Title: locales.ProviderTransferExportedWithKeys(count), Type: "warning"})
 				return
 			}
-			a.PushToast(ui.Toast{Title: locales.ProviderTransferExported(count), Type: "success"})
+			a.pushToast(ui.Toast{Title: locales.ProviderTransferExported(count), Type: "success"})
 		})
 	}()
 }
 
 func (a *view) openProviderImportPicker() {
-	if a.Host.OpenFileDialog == nil {
+	if a.appHost.OpenFileDialog == nil {
 		return
 	}
-	openFn, update := a.Host.OpenFileDialog, a.RT.Dispatch
-	existing := append([]llm.ProviderConfig(nil), a.Providers...)
+	openFn, update := a.appHost.OpenFileDialog, a.rt.Dispatch
+	existing := append([]llm.ProviderConfig(nil), (*a.providers)...)
 	go func() {
 		paths, err := openFn(mygo.OpenDialogOptions{
 			Title:   locales.ProviderTransferImportTitle(),
@@ -362,17 +362,17 @@ func (a *view) openProviderImportPicker() {
 		raw, readErr := os.ReadFile(paths[0])
 		update(func() {
 			if readErr != nil {
-				a.PushToast(ui.Toast{Title: readErr.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: readErr.Error(), Type: "error"})
 				return
 			}
 			preview := transfer.PreviewProviderImport(string(raw), existing)
 			if !preview.OK {
-				a.PushToast(ui.Toast{Title: ProviderImportProblemText(preview.Problem), Type: "error"})
+				a.pushToast(ui.Toast{Title: ProviderImportProblemText(preview.Problem), Type: "error"})
 				return
 			}
-			if a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecModels {
-				a.Settings.SettingsModels.OpenImportModal(preview)
-				a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			if a.settings.SettingsOpen && a.settings.SettingsSection == state.SecModels {
+				a.settings.SettingsModels.OpenImportModal(preview)
+				a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			}
 		})
 	}()
@@ -382,20 +382,20 @@ func (a *view) confirmProviderImport(chosen []llm.ProviderConfig) {
 	if len(chosen) == 0 {
 		return
 	}
-	providers := transfer.ApplyProviderImport(a.Providers, chosen)
+	providers := transfer.ApplyProviderImport(*a.providers, chosen)
 	if err := a.persistProviders(providers); err != nil {
-		a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+		a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 		return
 	}
-	a.Providers = providers
+	*a.providers = providers
 	a.rebuildModels()
-	a.Settings.SettingsModels.ImportModal = nil
-	if cur := a.findDisplayProvider(a.Settings.SettingsModels.SelectedID); cur != nil {
-		a.Settings.SettingsModels.SyncEditorDraft(cur)
-	} else if len(a.Providers) > 0 {
-		a.selectSettingsProvider(a.Providers[0].ID)
+	a.settings.SettingsModels.ImportModal = nil
+	if cur := a.findDisplayProvider(a.settings.SettingsModels.SelectedID); cur != nil {
+		a.settings.SettingsModels.SyncEditorDraft(cur)
+	} else if len(*a.providers) > 0 {
+		a.selectSettingsProvider((*a.providers)[0].ID)
 	}
-	a.PushToast(ui.Toast{Title: locales.ProviderTransferImported(len(chosen)), Type: "success"})
+	a.pushToast(ui.Toast{Title: locales.ProviderTransferImported(len(chosen)), Type: "success"})
 }
 
 // providerImportProblemText 把导入预览的问题类别翻成给人看的话（对齐 Electron PROBLEM_MESSAGE）。

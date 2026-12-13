@@ -549,11 +549,11 @@ func TestScheduledAlertNotificationsCmdKAndSettings(t *testing.T) {
 	alertTester.Frame()
 
 	// 点击通知条目：有会话 ID 跳失败会话，无会话 ID 跳定时任务页。
-	h.app.Overlays.Popovers.NotifyOpen = true
+	h.app.MainWindow().NotifyOpen = true
 	for _, n := range notifs {
 		n.OnClick()
 	}
-	if h.app.Overlays.Popovers.NotifyOpen {
+	if h.app.MainWindow().NotifyOpen {
 		t.Fatal("clicking notification item should close NotifyMenuOpen")
 	}
 	if h.plugin.UnseenFailureCount() != 0 {
@@ -878,7 +878,7 @@ func TestOverlapGuardSubagentsBgJobsAndWaitingApprovalBadge(t *testing.T) {
 	}
 
 	// 3. 卡片「等待你处理」状态识别与琥珀点展示（覆盖审批请求与 ask_user 问答请求）。
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req:      agent.ApprovalRequest{SessionID: sid, ToolName: "ask_user", Title: "请确认发布环境"},
 		HumanReq: &workflow.HumanRequest{SessionID: sid},
 	})
@@ -1017,7 +1017,7 @@ func TestScheduledVisualParitySnapshotsAndStates(t *testing.T) {
 		CreatedAt: h.clock.Now().Add(-time.Hour).UnixMilli(),
 	})
 	ranWait, _ := h.plugin.RunNow(context.Background(), tWait.ID)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{SessionID: ranWait.LastSessionID, ToolName: "bash", Title: "允许运行 npm audit"},
 	})
 	tFail, _ := st.Create(domain.Task{

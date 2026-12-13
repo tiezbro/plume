@@ -49,7 +49,7 @@ func TestRevertPreservesNewerSessionFields(t *testing.T) {
 			s.MessageCount = 1
 			a.Sessions, a.Views[s.ID] = []session.Summary{s}, view
 			if entry == "普通撤回" {
-				a.Overlays.Confirms.Revert = &state.RevertConfirmState{SessionID: s.ID, Seq: seq}
+				a.MainWindow().Confirms.Revert = &state.RevertConfirmState{SessionID: s.ID, Seq: seq}
 				sessionops.ConfirmRevertMessage(a)
 			} else {
 				a.AgentRuntime.Workflow.RevertModal = &statewf.RevertWithFilesState{SessionID: s.ID, Seq: seq}

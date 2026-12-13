@@ -250,7 +250,7 @@ func buildGitDiffBodyKey(e *state.GitDiffEntry) gitDiffBodyKey {
 
 func (a *view) buildGitDiffFileBody(tabID int, st *state.GitPanelState, item gitutil.DiffItem, canSplitFn func() bool, commentable bool) {
 	c, pal := ui.Current(), theme.Reader()
-	panelRev, settingsRev := a.Signals.Signal(kit.DomainPanel), a.Signals.Signal(kit.DomainSettings)
+	panelRev, settingsRev := a.signals.Signal(kit.DomainPanel), a.signals.Signal(kit.DomainSettings)
 	bodyKeyMemo := ui.NewMemo(watchRev(panelRev, func() gitDiffBodyKey {
 		return buildGitDiffBodyKey(st.DiffCache[item.Key])
 	}))
@@ -288,15 +288,15 @@ func (a *view) buildGitDiffFileBody(tabID int, st *state.GitPanelState, item git
 			srcDS := entry.DiffState
 			ds := kit.AcquireDiffState(fmt.Sprintf("win-%p-git-tab-%d-%s", c, tabID, item.Key), srcDS)
 			applyDS := func(curP theme.Palette, canSplit bool) {
-				mode, wrap, ind := editor.DiffUnified, a.Prefs.DiffWrapEnabled(), a.Prefs.DiffIndicators()
-				if canSplit && a.Prefs.DiffSplit && !entry.OldEmpty && !entry.NewEmpty {
+				mode, wrap, ind := editor.DiffUnified, a.prefs.DiffWrapEnabled(), a.prefs.DiffIndicators()
+				if canSplit && a.prefs.DiffSplit && !entry.OldEmpty && !entry.NewEmpty {
 					mode = editor.DiffSplit
 				}
 				var th *editor.Theme
 				if a.host.PlumeEditorTheme != nil {
 					th = a.host.PlumeEditorTheme(curP, curP.CodeBg)
 				}
-				font, lh := editor.Font{Family: a.ResolvedCodeFont(), Size: a.Prefs.CodeFontSizeValue()}, a.Prefs.CodeLineHeightValue()
+				font, lh := editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()}, a.prefs.CodeLineHeightValue()
 				for _, t := range []*editor.DiffState{srcDS, ds} {
 					t.Layout = mode
 					t.Wrap = wrap
@@ -318,7 +318,7 @@ func (a *view) buildGitDiffFileBody(tabID int, st *state.GitPanelState, item git
 			applyDS(pal.Peek(), ui.Untrack(canSplitFn))
 			firstSync := true
 			ui.Watch(func() gitDiffSyncKey {
-				return gitDiffSyncKey{pal: pal.Get(), canSplit: canSplitFn(), s: a.Prefs.DiffSplit, w: a.Prefs.DiffWrapEnabled(), settingsRev: settingsRev.Get(), pRev: panelRev.Get()}
+				return gitDiffSyncKey{pal: pal.Get(), canSplit: canSplitFn(), s: a.prefs.DiffSplit, w: a.prefs.DiffWrapEnabled(), settingsRev: settingsRev.Get(), pRev: panelRev.Get()}
 			}, func(cur, _ gitDiffSyncKey) {
 				if firstSync {
 					firstSync = false
@@ -421,7 +421,7 @@ func buildGitStatusBadge(code byte) {
 
 func (a *view) buildGitDiffTreeNodes(spec gitDiffTreeSpec) {
 	pal := theme.Reader()
-	panelRev := a.Signals.Signal(kit.DomainPanel)
+	panelRev := a.signals.Signal(kit.DomainPanel)
 	indent := gitTreeIndentBase + float32(spec.depth)*gitTreeIndentStep
 	for _, node := range spec.nodes {
 		if node.IsFile && node.File != nil {
@@ -487,7 +487,7 @@ func (a *view) buildGitDiffTreeNodes(spec gitDiffTreeSpec) {
 			} else {
 				spec.st.CollapsedDirs[dirKey] = true
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 		})
 		ui.Show(expMemo.Get, func() {
 			childSpec := spec

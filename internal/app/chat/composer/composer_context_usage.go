@@ -20,19 +20,19 @@ import (
 )
 
 func (a *view) currentContextUsage() (state.ContextUsageInfo, bool) {
-	return a.contextUsageForSession(a.CurrentID)
+	return a.contextUsageForSession(a.currentID())
 }
 func (a *view) contextUsageForPane(pc paneComposer) (state.ContextUsageInfo, bool) {
-	if sid := pc.sid(); sid != "" || (pc.cp != nil && pc.cp.IsPrimary() && !a.Composer.Panes.IsSplit()) {
+	if sid := pc.sid(); sid != "" || (pc.cp != nil && pc.cp.IsPrimary() && !a.composer.Panes.IsSplit()) {
 		return a.contextUsageForSession(sid)
 	}
 	return state.ContextUsageInfo{}, false
 }
 func (a *view) contextUsageForSession(sessionID string) (state.ContextUsageInfo, bool) {
 	if sessionID == "" {
-		sessionID = a.CurrentID
+		sessionID = a.currentID()
 	}
-	view := a.Views[sessionID]
+	view := a.sessionView(sessionID)
 	if view == nil || len(view.Messages) == 0 {
 		return state.ContextUsageInfo{}, false
 	}
@@ -93,11 +93,11 @@ func (a *view) contextUsageForSession(sessionID string) (state.ContextUsageInfo,
 // contextTargetModel 始终以「下一轮将发送的目标模型」窗口作分母，换小窗口模型时立刻反映真实压力。
 func (a *view) contextTargetModel(sessionID string) (state.ComposerModel, bool) {
 	if sessionID != "" {
-		if m, ok := a.ModelForSession(sessionID); ok {
+		if m, ok := a.modelForSession(sessionID); ok {
 			return m, true
 		}
 	}
-	return a.ActiveModel()
+	return a.activeModel()
 }
 
 func latestMeasuredUsage(messages []*state.ChatMessage) (int, *llm.Usage) {
@@ -170,13 +170,11 @@ type ctxRingSnap struct {
 // buildContextRingTriggerFor 对齐旧 Plume ContextMeter.tsx：14px 圆环，hover 不铺灰底，>=80% 切红；弧度与文案全响应式绑定 + Repaint。
 func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctxRingSnap], pal ui.Reader[theme.Palette], readMsgs func() locales.Messages) {
 	disabled, hovered := pc.cp.Child.ComposerDisabled, ui.NewSignal(false)
-	ovSig := a.OverlaySignals()
+	win := a.windowForPane(pc.cp)
+	ps := win.EnsurePane(pc.cp)
+	paneSig := ps.PaneSignals()
 	menuOpenHere := func() bool {
-		if !ovSig.ContextMenuOpen.Get() {
-			return false
-		}
-		anchorID := ovSig.ContextAnchorPane.Get()
-		return anchorID == "" || anchorID == pc.cp.ID
+		return paneSig != nil && paneSig.ContextMenuOpen.Get()
 	}
 	attrs := []s.Attr{s.Width(28), s.Height(28), s.Align(s.Center), s.Justify(s.Center), theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Radius(cur.RBtn) })}
 	if disabled {
@@ -195,9 +193,6 @@ func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctx
 			sn := snapMemo.Get()
 			return readMsgs().ChatContextUsageTooltip(sn.pct, kit.FormatTokens(sn.usedTok), kit.FormatTokens(sn.winTok))
 		}).Disabled(disabled).Ref(&pc.cp.ContextBtnHandle)
-	if pc.cp.IsPrimary() && !a.Composer.Panes.IsSplit() {
-		btn.Ref(&a.Overlays.Popovers.ContextBtnHandle)
-	}
 	ui.Watch(snapMemo.Get, func(_, _ ctxRingSnap) { btn.Repaint() })
 	theme.RepaintOn(btn, pal)
 	btn.Draw(func(painter *ui.Painter, r ui.Rect) {
@@ -215,15 +210,19 @@ func (a *view) buildContextRingTriggerFor(pc paneComposer, snapMemo *ui.Memo[ctx
 	})
 	if !disabled {
 		btn.OnHover(hovered.Set).OnClick(func() {
-			open := !ui.Untrack(menuOpenHere)
-			a.CloseTransientPopovers()
-			a.Overlays.Popovers.ContextOpen = open
-			if open {
-				a.SetAnchorPane(pc.cp)
-			} else {
-				a.ClearAnchorPane()
+			if ps == nil {
+				return
 			}
-			a.SyncContextPopoverSignals()
+			open := !ui.Untrack(menuOpenHere)
+			// 因为左右分屏与独立副窗上下文用量弹层互不干扰，所以仅关闭本窗格旧弹层，绝不误关兄弟窗格或他窗。
+			ps.CloseTransientPopovers()
+			ps.ContextOpen = open
+			if open {
+				win.SetAnchorPane(pc.cp)
+			} else if win != nil && win.AnchorPaneID == ps.PaneID {
+				win.ClearAnchorPane()
+			}
+			ps.SyncContextPopoverSignals()
 		})
 	}
 }
@@ -297,7 +296,7 @@ func (a *view) activeCommandArgHintFor(m locales.Messages, pc paneComposer) (str
 	if invName == "" {
 		return "", "", false
 	}
-	wantKey := pc.cwd() + "\x00" + a.DataDir
+	wantKey := pc.cwd() + "\x00" + a.dataDir()
 	if invName != "clear" && invName != "commands" && invName != "compact" && invName != "plan" && (pc.ac.ExtCacheKey != wantKey || pc.ac.ExtCacheAt.IsZero()) {
 		a.ensureLocalExtensionsLoadedFor(pc)
 	}
@@ -323,15 +322,15 @@ func (a *view) handleComposerHistoryKeyFor(pc paneComposer, targetView *state.Se
 		if len(entry.Attachments) > 0 {
 			restored := make([]state.PendingAttachment, len(entry.Attachments))
 			for i, att := range entry.Attachments {
-				a.Composer.NextAttachmentID++
-				att.Id = fmt.Sprintf("att-%d", a.Composer.NextAttachmentID)
+				a.composer.NextAttachmentID++
+				att.Id = fmt.Sprintf("att-%d", a.composer.NextAttachmentID)
 				restored[i] = att
 			}
 			pc.draft.Attachments = restored
 		}
 		pc.draft.ComposerField.SetMarkdown(entry.Text, &pc.draft.Input)
 		a.syncDraftCrossWindow(pc)
-		a.Signals.Notify(kit.DomainComposer)
+		a.signals.Notify(kit.DomainComposer)
 	}
 	if key == ui.KeyUp && mods == 0 && (*pc.histCursor >= 0 || (len(pc.draft.Attachments) == 0 && len(pc.draft.Quotes) == 0 && strings.TrimSpace(curText) == "")) {
 		if hist := a.userInputHistoryFor(targetView); len(hist) > 0 {
@@ -376,11 +375,12 @@ func (a *view) mountExternalComposerSlot(pc paneComposer, render func(string)) {
 		hasPlugins bool
 	}
 	ui.DynamicOn(func() extComposerSlotKey {
-		_ = a.Signals.Watch(kit.DomainChat)
+		_ = a.signals.Watch(kit.DomainChat)
+		rt := a.runtime()
 		return extComposerSlotKey{
-			pluginVer:  a.Signals.Watch(kit.DomainPlugins),
+			pluginVer:  a.signals.Watch(kit.DomainPlugins),
 			sid:        pc.sid(),
-			hasPlugins: a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil,
+			hasPlugins: rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil,
 		}
 	}, func(k extComposerSlotKey) {
 		if k.hasPlugins {
@@ -396,7 +396,13 @@ func (a *view) buildExternalComposerItemsFor(pc paneComposer, onWidth func(float
 		return
 	}
 	row := ui.Row().Key(pc.scoped("composer-ext-items")).Style(s.NoShrink(true), s.Align(s.Center), s.Gap(composerBarGap))
-	row.Children(func() { a.mountExternalComposerSlot(pc, func(sid string) { a.RT.Ext.Plugins.BuildComposerItems(sid) }) })
+	row.Children(func() {
+		a.mountExternalComposerSlot(pc, func(sid string) {
+			if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+				rt.Ext.Plugins.BuildComposerItems(sid)
+			}
+		})
+	})
 	if onWidth != nil {
 		rowSize := row.Size()
 		ui.Watch(func() float32 { return rowSize.Get().Width }, func(w, _ float32) { onWidth(w) })
@@ -408,10 +414,15 @@ func (a *view) buildExternalComposerHintFor(pc paneComposer) {
 	}
 	ui.Show(ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainPlugins, kit.DomainChat)
-		return a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.HasComposerHint(pc.sid())
+		rt := a.runtime()
+		return rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil && rt.Ext.Plugins.HasComposerHint(pc.sid())
 	}), func() {
 		ui.Column().Key(pc.scoped("composer-ext-hint")).Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16)).Children(func() {
-			a.mountExternalComposerSlot(pc, func(sid string) { a.RT.Ext.Plugins.BuildComposerHint(sid) })
+			a.mountExternalComposerSlot(pc, func(sid string) {
+				if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+					rt.Ext.Plugins.BuildComposerHint(sid)
+				}
+			})
 		})
 	})
 }

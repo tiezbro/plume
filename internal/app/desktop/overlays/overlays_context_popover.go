@@ -3,6 +3,7 @@ package overlays
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	s "github.com/egoist/mygo/style"
@@ -56,12 +57,24 @@ type ctxPopoverView struct {
 	memoryFilesOpen *ui.Signal[bool]
 }
 
-func (a *view) buildContextPopover() {
-	if !a.Overlays.Popovers.ContextOpen {
+func (a *view) buildContextPopoverFor(win *state.WindowScope, ps *state.PaneScope) {
+	if win == nil {
+		win = a.mainWindow()
+	}
+	if ps == nil {
+		ps = win.ActivePaneScope()
+	}
+	if ps == nil || !ps.ContextOpen {
 		return
 	}
 	resolveUsage := func() (state.ContextUsageInfo, bool) {
-		sid := state.AnchorSessionID(a.App)
+		sid := ""
+		if ps.Pane != nil {
+			sid = ps.Pane.SessionID
+		}
+		if sid == "" && !win.Popout {
+			sid = a.activeSessionID()
+		}
 		if sid != "" && a.host.ContextUsageForSession != nil {
 			return a.host.ContextUsageForSession(sid)
 		}
@@ -71,22 +84,25 @@ func (a *view) buildContextPopover() {
 		return state.ContextUsageInfo{}, false
 	}
 	if _, ok := resolveUsage(); !ok {
-		a.Overlays.Popovers.ContextOpen = false
-		a.ClearAnchorPane()
+		ps.ContextOpen = false
+		ps.SyncContextPopoverSignals()
+		if win.AnchorPaneID == ps.PaneID {
+			win.ClearAnchorPane()
+		}
 		return
 	}
 	c := ui.Current()
 	r := theme.Reader()
 	reducedOf := theme.ReducedOf(r)
-	reducedFn := func() bool { return a.WatchReduceMotion() || reducedOf() }
+	reducedFn := func() bool { return a.watchReduceMotion() || reducedOf() }
 	activeMain := ui.NewSignal("")
 	activeCache := ui.NewSignal("")
 	memoryFilesOpen := ui.NewSignal(false)
 
 	overlay.Popover(overlay.PopoverSpec{
-		Key:       "context-popover",
-		Column:    state.AnchorPaneHandle(a.App),
-		Anchor:    state.AnchorButtonHandle(a.App, func(pane *state.ChatPane) ui.Element { return pane.ContextBtnHandle }, a.Overlays.Popovers.ContextBtnHandle),
+		Key:       ps.ScopedOverlayKey("context-popover"),
+		Column:    ps.PaneHandle(),
+		Anchor:    ps.AnchorButtonHandle(func(pane *state.ChatPane) ui.Element { return pane.ContextBtnHandle }),
 		Placement: overlay.PlacementTop,
 		Align:     overlay.AlignCenter,
 		Width:     overlay.PopoverWidthPanel,
@@ -95,22 +111,23 @@ func (a *view) buildContextPopover() {
 		Role:      ui.RoleDialog,
 		Label:     func() string { return ui.Untrack(locales.ContextMenuLabel) },
 		OnClose: func() {
-			a.Overlays.Popovers.ContextOpen = false
-			a.ClearAnchorPane()
-			a.SyncContextPopoverSignals()
+			ps.ContextOpen = false
+			if win.AnchorPaneID == ps.PaneID {
+				win.ClearAnchorPane()
+			}
+			ps.SyncContextPopoverSignals()
 		},
 		Body: func(_ ui.Element) {
-			ovSig := a.OverlaySignals()
+			paneSig := ps.PaneSignals()
 			var lastSnap ctxUsageSnap
 			usageMemo := ui.NewMemoFunc(func() ctxUsageSnap {
-				_ = a.Signals.Watch(kit.DomainChat)
-				_ = a.Signals.Watch(kit.DomainComposer)
-				_ = a.Signals.Watch(kit.DomainSettings)
-				_ = ovSig.ContextMenuOpen.Get()
-				_ = ovSig.ContextAnchorPane.Get()
+				_ = a.signals.Watch(kit.DomainChat)
+				_ = a.signals.Watch(kit.DomainComposer)
+				_ = a.signals.Watch(kit.DomainSettings)
+				_ = paneSig.ContextMenuOpen.Get()
 				info, ok := resolveUsage()
 				if !ok {
-					if lastSnap.ok && !a.Overlays.Popovers.ContextOpen {
+					if lastSnap.ok && !ps.ContextOpen {
 						return lastSnap
 					}
 					return ctxUsageSnap{}
@@ -129,9 +146,11 @@ func (a *view) buildContextPopover() {
 				activeMain: activeMain, activeCache: activeCache, memoryFilesOpen: memoryFilesOpen,
 				onOpenFile: func(path, title string) {
 					if a.host.OpenMemoryFilePreview != nil {
-						a.Overlays.Popovers.ContextOpen = false
-						a.ClearAnchorPane()
-						a.SyncContextPopoverSignals()
+						ps.ContextOpen = false
+						if win.AnchorPaneID == ps.PaneID {
+							win.ClearAnchorPane()
+						}
+						ps.SyncContextPopoverSignals()
 						a.host.OpenMemoryFilePreview(path, title)
 					}
 				},
@@ -407,4 +426,89 @@ func (v *ctxPopoverView) renderMetricRowEl(
 		})
 	})
 	return row
+}
+
+func (v *ctxPopoverView) renderMemoryFilesSegment(tokensFn, totalFn func() int) {
+	controlCursor := theme.ControlCursor()
+
+	hasFiles := func() bool { return len(v.usage.Get().info.MemoryFiles) > 0 }
+	row := v.renderMetricRowEl("ctx-seg-memoryFiles", ctxSwatchSquare,
+		func(cur theme.Palette) s.Color { return kit.ContextSegmentColor("memoryFiles", cur) },
+		func(m locales.Messages) string { return popoverSegmentLabel(m, "memoryFiles") },
+		tokensFn, totalFn, v.activeMain, "memoryFiles", hasFiles)
+	row.OnClick(func() {
+		if len(v.usage.Peek().info.MemoryFiles) > 0 {
+			v.memoryFilesOpen.Set(!v.memoryFilesOpen.Peek())
+		}
+	})
+	pathsMemo := ui.NewMemoFunc(func() []string {
+		files := v.usage.Get().info.MemoryFiles
+		out := make([]string, len(files))
+		for i, f := range files {
+			out[i] = f.Path
+		}
+		return out
+	}, slices.Equal)
+	inkMutedCol := theme.ColorOf(v.r, func(cur theme.Palette) s.Color { return cur.InkMuted })
+	inkFaintCol := theme.ColorOf(v.r, func(cur theme.Palette) s.Color { return cur.InkFaint })
+	ui.Show(func() bool { return v.memoryFilesOpen.Get() && hasFiles() }, func() {
+		ui.Column().Key("ctx-mem-files").Style(s.Width(s.Fill), s.Padding(2, 2, 4, 22), s.Gap(2)).Children(func() {
+			ui.For(pathsMemo, func(p string) string { return p }, func(filePath string) {
+				fRow := ui.Row().Key("ctx-mf-"+filePath).Style(
+					s.Width(s.Fill), s.Padding(3, 6), s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(controlCursor),
+					theme.StyleOf(v.r, func(cur theme.Palette) s.Attr {
+						return s.Of(s.Radius(cur.RSM), s.Hover(s.Background(cur.CardHover)), theme.HoverAttr(cur.Animating))
+					}),
+				)
+				theme.AttachTooltip(fRow, filePath, theme.TooltipTop)
+				fRow.OnClick(func() {
+					if v.onOpenFile != nil {
+						v.onOpenFile(filePath, filepath.Base(filePath))
+					}
+				})
+				fRow.Children(func() {
+					ui.Text(kit.ShortenHomePath(filePath)).Style(
+						s.FontSize(theme.FontMicro), s.TextColor(inkMutedCol),
+						s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+					).TruncateStart()
+					ui.Text(func() string {
+						for _, f := range v.usage.Get().info.MemoryFiles {
+							if f.Path == filePath {
+								return kit.FormatTokens(f.Tokens)
+							}
+						}
+						return "0"
+					}).Style(s.FontSize(theme.FontMicro), s.TextColor(inkFaintCol), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+				})
+			})
+		})
+	})
+}
+
+func (v *ctxPopoverView) buildReactiveSegmentedBar(
+	key string, h, gap float32, totalFn func() float32,
+	segsFn func(theme.Palette) []display.BarSegment,
+	trackColorFn func(theme.Palette, string) s.Color, activeSig *ui.Signal[string],
+) {
+	bar := ui.Box().Key(key).Style(
+		s.Width(s.Fill), s.Height(h), s.Radius(h/2), s.Overflow(s.Clip),
+		s.Background(func() s.Color { return trackColorFn(v.r.Get(), activeSig.Get()) }),
+	)
+	bar.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		cur := v.r.Peek()
+		segs := dimBarSegments(segsFn(cur), activeSig.Peek())
+		paintSegmentedBarRects(painter, rect, gap, totalFn(), segs, cur.Accent)
+	})
+	theme.RepaintOn(bar, v.r)
+	ui.Watch(activeSig.Get, func(_, _ string) {
+		if bar.Valid() {
+			bar.Repaint()
+		}
+	})
+	ui.Effect(func() {
+		_ = v.usage.Get()
+		if bar.Valid() {
+			bar.Repaint()
+		}
+	})
 }

@@ -60,8 +60,8 @@ func (a *view) buildRunningIndicatorReactive(
 	c := ui.Current()
 	pal := theme.Reader()
 	palRed := theme.ReducedOf(pal)
-	readRed := func() bool { return a.ReduceMotion() || palRed() }
-	sid := a.CurrentID
+	readRed := func() bool { return a.reduceMotion() || palRed() }
+	sid := a.currentID()
 	if cp != nil {
 		sid = cp.SessionID
 	}
@@ -86,7 +86,7 @@ func (a *view) buildRunningIndicatorReactive(
 		if len(turnMsgs) > 0 && turnMsgs[0] != nil {
 			turnKey = turnMsgs[0].Id
 		}
-		if reqKind, customWait := chattools.ActiveHumanRequestWaitingForSession(a.App, sid); reqKind != "" {
+		if reqKind, customWait := a.activeHumanRequestWaiting(sid); reqKind != "" {
 			waitText := customWait
 			if waitText == "" {
 				waitText = locales.ChatWaitingApproval()
@@ -154,7 +154,7 @@ func (a *view) buildRunningIndicatorReactive(
 		mood := RunningMood(toolHintName, toolHintSummary, retrying, writing)
 		factKey, factText := "idle", ""
 		if !retrying && toolsBusy {
-			factText = chattools.DescribeRunningCallsFor(msgs, activeCalls, a.SessionCWD(sid))
+			factText = chattools.DescribeRunningCallsFor(msgs, activeCalls, a.sessionCWD(sid))
 			if len(activeCalls) == 1 && activeCalls[0].Id != "" {
 				factKey = activeCalls[0].Id
 			} else if len(activeCalls) > 1 {
@@ -172,7 +172,7 @@ func (a *view) buildRunningIndicatorReactive(
 		if awaiting {
 			statusKey = "silent"
 		}
-		modelID, modelName := a.ResolveMessageModel(cp, sv, append(append([]*state.ChatMessage(nil), turnMsgs...), m)...)
+		modelID, modelName := a.resolveMessageModel(cp, sv, append(append([]*state.ChatMessage(nil), turnMsgs...), m)...)
 		return runningViewSnap{
 			mode: 2, turnKey: turnKey, factKey: factKey, factText: factText,
 			idleText: runningPhraseForMood(mood, elapsed), retrying: retrying,
@@ -186,8 +186,8 @@ func (a *view) buildRunningIndicatorReactive(
 	}
 
 	snapMemo := ui.NewMemoFunc(func() runningViewSnap {
-		_ = a.Signals.Watch(kit.DomainChat)
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainChat)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		_ = clockTick.Get()
 		if m := readMsg(); m != nil {
 			_ = m.EnsureStream().Progress.Get()

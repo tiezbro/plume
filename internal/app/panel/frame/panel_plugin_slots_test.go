@@ -80,7 +80,7 @@ func TestClosePanelReturnsFocusToActiveSplitPaneOrLegacyInput(t *testing.T) {
 	tester.Frame()
 	panelInputHandle.Focus()
 	tester.Frame()
-	(&view{App: a, host: h}).closePanel()
+	newView(a, h).closePanel()
 	tester.Frame()
 	if !isElementFocused(sec.Composer.InputHandle) || isElementFocused(a.Composer.InputHandle) {
 		t.Fatalf("双分屏关闭面板应回焦当前激活窗格输入框：secFocused=%v legacyFocused=%v",

@@ -83,7 +83,7 @@ func TestP8RootZeroRebuildPreservesFocusMenuAndScrollAcrossThemeAndLocale(t *tes
 	if !h.app.Composer.InputHandle.Focused() {
 		t.Fatal("前置条件失败：主输入框未能获得焦点")
 	}
-	h.app.Overlays.Popovers.PermOpen = true
+	h.app.ActivePaneScope().PermOpen = true
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
 
@@ -104,7 +104,7 @@ func TestP8RootZeroRebuildPreservesFocusMenuAndScrollAcrossThemeAndLocale(t *tes
 		if !h.app.Composer.InputHandle.Focused() {
 			t.Fatalf("浅→深过渡第 %d 帧主输入框丢失焦点", step)
 		}
-		if !h.app.Overlays.Popovers.PermOpen {
+		if !h.app.ActivePaneScope().PermOpen {
 			t.Fatalf("浅→深过渡第 %d 帧权限菜单被误关闭", step)
 		}
 		if drift := math.Abs(float64(vp.ScrollState.Y() - initScrollY)); drift > 2 {

@@ -124,7 +124,7 @@ func TestMagpieBidirectionalEditingWritesCredentialsOnly(t *testing.T) {
 	}
 
 	// 4. 删除模型 org/m1 并验证写回与刷新。
-	(&view{App: a}).deleteMagpieModels([]string{"org/m1"})
+	newView(a, nil).deleteMagpieModels([]string{"org/m1"})
 	afterDel, err := magpie.Read(dataDir)
 	if err != nil || len(afterDel.Models) != 1 || afterDel.Models[0].ID != "org/m2" {
 		t.Fatalf("删除模型未写回 credentials.json：err=%v models=%+v", err, afterDel.Models)
@@ -148,11 +148,11 @@ func TestMagpieBidirectionalEditingWritesCredentialsOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 	a.ProviderHTTPClient = srv.Client()
-	(&view{App: a}).updateMagpieGateway(func(g *magpie.Gateway) {
+	newView(a, nil).updateMagpieGateway(func(g *magpie.Gateway) {
 		g.BaseURL = srv.URL
 		g.Name = "Renamed Magpie"
 	})
-	(&view{App: a}).fetchMagpieModels()
+	newView(a, nil).fetchMagpieModels()
 	select {
 	case <-doneCh:
 	case <-time.After(3 * time.Second):

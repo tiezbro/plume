@@ -56,8 +56,8 @@ func TestEscapeProtectedByRailPageOverlayContributor(t *testing.T) {
 	// 页内弹窗打开期间按 Escape，必须保留在独立页中。
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "test-rail-page" {
-		t.Fatalf("页内弹窗打开期间按 Escape 不得退出独立页，got=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != "test-rail-page" {
+		t.Fatalf("页内弹窗打开期间按 Escape 不得退出独立页，got=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	// 页内弹窗关闭后再按 Escape，应正常退出独立页。
@@ -69,7 +69,7 @@ func TestEscapeProtectedByRailPageOverlayContributor(t *testing.T) {
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("页内弹窗关闭后按 Escape 应退出独立页，got=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("页内弹窗关闭后按 Escape 应退出独立页，got=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 }

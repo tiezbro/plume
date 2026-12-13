@@ -26,7 +26,7 @@ Plume 现已全面切换为基于 Go 与 [MyGo](https://github.com/egoist/mygo) 
 | `internal/core/` | L1 领域 | 48 | 零 GUI 核心业务领域层：`llm/{.,catalog,transfer,anthropic,openai,ops,images}`（7）、`providers/{.,magpie}`（2）、`workspace/{.,approval,filechanges,gitutil/{.,worktree},project/{.,scripts},resources,sandbox,scratch}`（10，含工作区脏路径追踪器 `WorkspaceDirtyTracker`）、`session/`（1，Schema v6 关系投影 + RO 无锁并发读）、`agent/{.,compaction,delivery,guard,prompt,workflow,tools/{.,ext,runtime},runtime/{bgjobs,diagnostics,hooks,lsp/{.,transport},mcp/{.,content,oauth,store,transport},wakeups,websearch}}`（21，根包内聚原生界面 `ui_help` 工具与 `NativeUIDiagnostics` 诊断钩子）、`commands/{.,market,memory,skills,symbols}`（5）、`skinstudio/{.,background}`（2） |
 | `internal/plugin/` | L1/L3 插件 | 36 | 内置与外部原生插件微内核：`builtin/*`（16，零 GUI）、`engine/`（1，零 GUI 无头外部执行引擎编排与 4 动作同步屏障）、`host/*`（7，纯标准库 + 契约包）、`sandbox/`（1）、`runtime/*`（8，含热重载与生产拒绝型沙箱注入）、`harness/`（1）、`cli/{.,plume-plugin}`（2） |
 | `internal/ui/` | L2 UI | 33 | 四级原子设计原生 UI 体系（零 `*app`、零业务依赖）：`tokens/{theme,motion,icons,codetheme}`（4）→ `atoms/{action,display,edgefade,feedback,layout/{.,viewport},mascot,primitive}`（8）→ `molecules/{agentplan/{.,status},codeview,diffstream,docgrid,form,overlay/{.,lightbox},table}`（9）→ `engines/{annotate,backdrop/{.,liquidglass},thinking,pluginsurface,richinput,nativeui,markdown/{.,diagram,tail,syntax,spans}}`（12） |
-| `internal/app/state/` | L3 状态内核 | 11 | 共享状态内核与动作契约：`state`（主线程 `App` 零锁 + `Runtime` 并发隔离，持有强类型 `SplitStage` 与 `NativeUIDiags`）、`anim`、`diagnostics`、`environment`、`extensions/{.,plugins}`、`kit/{.,modelpicker,pane}`、`prefs`、`workflow` |
+| `internal/app/state/` | L3 状态内核 | 11 | 共享状态内核与动作契约：`state`（主线程 `App` 零锁 + `Runtime` 并发隔离，建立 `App` → `WindowScope` → 持久 `PaneScope`/`ChatPane` 三级非重叠生命周期与每窗口/每窗格独立细粒度信号，持有强类型 `SplitStage` 与 `NativeUIDiags`）、`anim`、`diagnostics`、`environment`、`extensions/{.,plugins}`、`kit/{.,modelpicker,pane}`、`prefs`、`workflow` |
 | `internal/app/panel/` | L3 右侧面板 | 9 | 6 个零互引叶子面板包（`terminal`、`files`、`preview`、`git`、`plan`、`skinstudio`）+ 单向组合外壳 `frame/{.,diagnostics,startpane}` |
 | `internal/app/settings/` | L3 设置中心 | 14 | `providers`、`appearance`、`storage`、`commands` → `catalog` → `models` → `dialog/{.,defaultmodels,hooks,memory,personalization,plugins,scripts,searchindex}` |
 | `internal/app/desktop/` | L3 桌面宿主 | 9 | `annotate`、`bridge`、`media`、`onboarding`、`overlays/{.,environment}`、`stage`（内建双会话分屏舞台与顶行渲染）、`updater`、`windows` |
@@ -43,7 +43,7 @@ plume (main.go + automation_e2e.go)
   └──→ internal/app/shell (唯一全仓装配点，严禁直引 plugin/host 或 pkg/pluginsdk)
         ├──→ internal/app/shell/{turnhost/{.,marketops,sessionops}, builtin/{.,childchat,collab/*,ops/*,scheduled,vcs/*,web/*}}
         ├──→ internal/app/{panel,settings,desktop,sidebar,chat}/*
-        │         (五大垂直业务域彼此零横向 import，跨域回调由 shell/wire*.go 装配到各域 Host)
+        │         (五大垂直业务域彼此零横向 import，生产结构体零 state.App 持有，仅消费窄子状态与 *WindowScope/*PaneScope；跨域回调由 shell/wire*.go 装配到各域 Host)
         ├──→ internal/app/state/{.,anim,diagnostics,environment,extensions/*,kit/*,prefs,workflow}
         ├──→ internal/plugin/{engine,runtime} ──→ internal/plugin/{host/*,sandbox} ──→ P/{pluginapi,uischema}
         │         └──→ internal/ui/engines/pluginsurface ──→ L2 atoms/molecules/tokens, P/uischema
@@ -77,10 +77,11 @@ plume (main.go + automation_e2e.go)
 | 面板 | `App.EnsureSessionPanel` 按会话取得运行态，`desktop/windows` 负责投影、迁移和资源释放 | 偏好只保存可恢复的值，切换会话不销毁后台终端。 |
 | 删除 | 侧栏和设置页保留各自的写库时序，经 `shell/sessionctl` 统一清理 | 关闭独立窗和处理分屏事件后再释放草稿，归档不取消运行中的轮次。 |
 | 设置 | `App.OpenSettings` / `CloseSettings` 管理浮层互斥和信号，`settings/dialog` 管理分组生命周期 | 命令、插件详情和项目脚本入口仍由对应分组初始化。 |
+| 窗口与窗格浮层 | `App` 经 `MainWindow` / `EnsureWindow` / `DisposeWindow` 对称管理三类窗口（主窗 `main`、独立面板副窗、独立会话副窗）的 `WindowScope`，窗格经 `EnsurePane` / `DisposePane` 绑定持久 `PaneScope`/`ChatPane` | 窗口级 `CmdK`/`Confirms`/`Lightbox`/`EnvCard` 与窗格级 `ModelMenu`/补全/思考/权限/上下文弹层零重叠、各持独立细粒度信号；五大业务域生产结构体禁持具名/匿名 `state.App`，`*WindowScope`/`*PaneScope` 纳入 AST 并发所有权守护。 |
 
 ## 核心能力全景
 
-- **多窗格与多窗口工作台**：侧栏导航与合体圆角卡片（侧栏、对话主区、双会话分屏、右侧多标签面板、双层插件 UI 槽位），窄窗口自动切换侧栏抽屉与上下堆叠面板；独立会话窗完整复用主窗 `BuildChatPaneFor` / `BuildComposerFor` 与独立 `TranscriptViewport` / `EnvCard`，双分屏隔离焦点与模型/思考档位。
+- **多窗格与多窗口工作台**：侧栏导航与合体圆角卡片（侧栏、对话主区、双会话分屏、右侧多标签面板、双层插件 UI 槽位），窄窗口自动切换侧栏抽屉与上下堆叠面板；按 `App` → `WindowScope` → 持久 `PaneScope`/`ChatPane` 三级非重叠生命周期隔离主窗、独立会话副窗与独立面板副窗的浮层与响应式信号，独立会话窗复用主窗 `BuildChatPaneFor` / `BuildComposerFor` 与独立 `TranscriptViewport`，双分屏隔离焦点、模型菜单、补全与思考/权限/上下文弹层。
 - **Agent 主循环与内置插件生态**：支持 200 步自愈、首轮 Prompt 冻结、步骤边界 Steer 插话、分档 90% 自动/手动上下文压缩、轨迹与请求体去重落库、7 类 `scheme://` 统一只读资源路由、Git/Worktree 全套防 RCE 隔离、文档预览远程图抗 SSRF、内建双会话分屏舞台与原生界面指令底座（`desktop/stage` + `core/agent`），以及 14 个可热启停内置插件（协作 `subagents`/`side-chat`/`spawn-session`/`sessions`/`review`/`scheduled` + 工程运维与体验 `worktree`/`pull-requests`/`browser`/`preview`/`ssh`/`usage`/`session-status-cards`/`image`；全局截屏等扩展已迁出至独立插件市场 `plume-plugins`）。
 - **扩展生态与发布更新**：插件市场、Skills、MCP（含 OAuth 取消与世代防竞态、`.mcp.json` 变量槽）、Hooks 审批、长期记忆自动整理、LSP 与符号索引；目录热重载、v2 协议、Node/Go 双轨、跨平台硬沙箱与 Steward 代管及 `plume-plugin` CLI；独立更新弹窗支持断点暂停/继续、多语更新日志与签名发布。
 - **数据目录**：`~/.plume-mygo`（可用 `PLUME_MYGO_HOME` 覆盖），不读写旧 Electron 版的 `~/.plume`。

@@ -11,9 +11,6 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/panel/files"
-	"plume/internal/app/panel/git"
-	"plume/internal/app/panel/preview"
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
@@ -223,9 +220,9 @@ func panelTabTooltip(tab *state.PanelTab, m locales.Messages) string {
 // panelWidthFor 给出当前窗口和侧栏宽度下面板实际显示的宽度与拖拽上下限；严格按会话独立记忆，
 // 未拖过宽度时按不随侧栏开合变化的窗口基准宽取单屏 40% / 双分屏 30%（上限 420px），仅在触碰当前可用空间上限时钳制。
 func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
-	splitActive := a.IsSplitStageActive()
+	splitActive := a.isSplitStageActive()
 	if windowWidth <= 0 {
-		preferred := a.sessionPanelPreferredWidth(a.CurrentID, 0, splitActive)
+		preferred := a.sessionPanelPreferredWidth(a.currentID(), 0, splitActive)
 		return preferred, kit.PanelMinWidth, preferred
 	}
 	leftInset := float32(0)
@@ -236,7 +233,7 @@ func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth
 	if available <= 0 {
 		return 0, 0, 0
 	}
-	preferred := a.sessionPanelPreferredWidth(a.CurrentID, windowWidth, splitActive)
+	preferred := a.sessionPanelPreferredWidth(a.currentID(), windowWidth, splitActive)
 	contentMin, panelMin := kit.ContentMinWidth, kit.PanelMinWidth
 	if splitActive {
 		splitMin := splitPaneMinWidth*2 + 2
@@ -255,7 +252,7 @@ func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth
 }
 
 func (a *view) finishPanelDrag() {
-	a.Panels.PanelResizer.Finish(a.host.SyncCurrentSessionPanelPersistence)
+	a.panels.PanelResizer.Finish(a.host.SyncCurrentSessionPanelPersistence)
 }
 
 // buildPanelResizer 在对话区与右侧面板交界处放一条无可见外观的拖拽热区：悬停切左右调宽光标，
@@ -275,55 +272,55 @@ func (a *view) buildPanelResizer(
 		return winW
 	}
 	liveSideW := func(ww float32) float32 {
-		if !a.SidebarOpen || (ww > 0 && ww < kit.CompactWindowWidth) {
+		if !a.sidebarOpen() || (ww > 0 && ww < kit.CompactWindowWidth) {
 			return 0
 		}
 		mw := kit.SidebarMaxWidth
 		if ww > 0 {
 			mw = max(kit.SidebarMinWidth, min(kit.SidebarMaxWidth, ww-kit.ContentMinWidth-kit.CardInset))
 		}
-		return min(max(state.NormalizeSidebarWidth(a.Prefs.SidebarWidth), kit.SidebarMinWidth), mw)
+		return min(max(state.NormalizeSidebarWidth(a.prefs.SidebarWidth), kit.SidebarMinWidth), mw)
 	}
 	if widthSig == nil {
 		widthSig = ui.NewSignal(panelW)
 	}
 	resetting := false
 	defW := kit.PanelDefaultWidth
-	if a.CurrentID != "" {
-		splitActive := a.IsSplitStageActive()
+	if a.currentID() != "" {
+		splitActive := a.isSplitStageActive()
 		defW = min(maxPanelW, max(minPanelW, defaultSessionPanelWidth(winW, splitActive)))
 	}
 	onCommit := func() {
-		if a.CurrentID != "" {
+		if a.currentID() != "" {
 			a.syncPanelPersistence()
 		} else {
-			a.SavePreferences()
+			a.savePreferences()
 		}
-		a.Signals.Notify(kit.DomainLayout, kit.DomainPanel)
+		a.signals.Notify(kit.DomainLayout, kit.DomainPanel)
 	}
 	onReset := func() {
 		resetting = true
-		if a.CurrentID != "" {
-			a.ensureSessionPanelWidthSlot(a.CurrentID).Width = 0
+		if a.currentID() != "" {
+			a.ensureSessionPanelWidthSlot(a.currentID()).Width = 0
 			a.syncPanelPersistence()
 		} else {
-			a.Prefs.PanelWidth = kit.PanelDefaultWidth
-			a.SavePreferences()
+			a.prefs.PanelWidth = kit.PanelDefaultWidth
+			a.savePreferences()
 		}
-		a.Signals.Notify(kit.DomainLayout)
+		a.signals.Notify(kit.DomainLayout)
 	}
-	return kit.BuildEdgeResizer(&a.Panels.PanelResizer, kit.EdgeResizerSpec{
+	return kit.BuildEdgeResizer(&a.panels.PanelResizer, kit.EdgeResizerSpec{
 		Key: "panel-resizer", Label: locales.PanelResizeLabel(),
-		Enabled:  a.Panels.PanelOpen && !a.Panels.PanelHeader.Maximized && panelProgress >= 0.99 && maxProgress <= 0.01 && panelW >= 1 && maxPanelW > minPanelW,
+		Enabled:  a.panels.PanelOpen && !a.panels.PanelHeader.Maximized && panelProgress >= 0.99 && maxProgress <= 0.01 && panelW >= 1 && maxPanelW > minPanelW,
 		TopInset: topInset, CurWidth: panelW, MinWidth: minPanelW, MaxWidth: maxPanelW, DefaultWidth: defW,
 		Width: widthSig, Active: activeSig, InvertDelta: true,
 		DynamicBounds: func() (float32, float32, float32, float32) {
-			_ = a.Signals.Watch(kit.DomainLayout)
+			_ = a.signals.Watch(kit.DomainLayout)
 			ww := liveWinW()
 			pw, minW, maxW := a.panelWidthFor(ww, liveSideW(ww))
 			dw := kit.PanelDefaultWidth
-			if a.CurrentID != "" {
-				splitActive := a.IsSplitStageActive()
+			if a.currentID() != "" {
+				splitActive := a.isSplitStageActive()
 				dw = min(maxW, max(minW, defaultSessionPanelWidth(ww, splitActive)))
 			}
 			return pw, minW, maxW, dw
@@ -334,10 +331,10 @@ func (a *view) buildPanelResizer(
 				resetting = false
 				return
 			}
-			if a.CurrentID != "" {
-				a.ensureSessionPanelWidthSlot(a.CurrentID).Width = next
+			if a.currentID() != "" {
+				a.ensureSessionPanelWidthSlot(a.currentID()).Width = next
 			} else {
-				a.Prefs.PanelWidth = next
+				a.prefs.PanelWidth = next
 			}
 		},
 		OnReset: onReset, OnCommit: onCommit,
@@ -345,26 +342,26 @@ func (a *view) buildPanelResizer(
 }
 
 func (a *view) panelFocusWithin() bool {
-	if isElementFocusWithin(a.Panels.PanelHandle) {
+	if isElementFocusWithin(a.panels.PanelHandle) {
 		return true
 	}
-	if tab := a.ActivePanelTab(); tab != nil && isElementFocused(tab.Handle) {
+	if tab := a.activePanelTab(); tab != nil && isElementFocused(tab.Handle) {
 		return true
 	}
 	return false
 }
 
 func (a *view) closeAllTerminals() {
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		a.cleanupPanelTab(tab)
 	}
 }
 
 // syncOpenPanelsWorkspace 在项目或工作目录变化、或工具修改工作区后刷新已打开的文件树与 Git 标签。
 func (a *view) syncOpenPanelsWorkspace(force bool) {
-	cwd := a.CurrentSessionCWD()
+	cwd := a.currentSessionCWD()
 	var extra []string
-	if proj := a.CurrentProject(); proj != nil {
+	if proj := a.currentProject(); proj != nil {
 		extra = proj.ExtraFolders()
 	}
 	syncTab := func(tab *state.PanelTab) {
@@ -374,26 +371,26 @@ func (a *view) syncOpenPanelsWorkspace(force bool) {
 		switch tab.Kind {
 		case state.PanelFiles:
 			if tab.Files != nil && cwd != "" {
-				files.RebindFilesPanel(a.App, a.host.Files, tab.Files, cwd, extra, force)
+				a.rebindFilesPanel(tab.Files, cwd, extra, force)
 			}
 		case state.PanelGit:
 			if tab.Git != nil && cwd != "" {
 				if force || tab.Git.Cwd != cwd {
 					tab.Git.Cwd = cwd
-					git.RefreshGitPanel(a.App, a.host.Git, tab.Git)
+					a.refreshGitPanel(tab.Git)
 				}
 			}
 		case state.PanelPreview:
 			if tab.Preview != nil {
-				preview.RefreshPreviewIfChanged(a.App, a.host.Preview, tab.Preview)
+				a.refreshPreviewIfChanged(tab.Preview)
 			}
 		}
 	}
-	for _, tab := range a.Panels.PanelTabs {
+	for _, tab := range a.panels.PanelTabs {
 		syncTab(tab)
 	}
-	for _, pw := range a.Panels.PanelWindows {
-		if pw != nil && pw.OwnerSessionID == a.CurrentID {
+	for _, pw := range a.panels.PanelWindows {
+		if pw != nil && pw.OwnerSessionID == a.currentID() {
 			syncTab(pw.Tab)
 		}
 	}

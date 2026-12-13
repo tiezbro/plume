@@ -88,7 +88,7 @@ func TestPhase4TodoCardChoicesAndAskUserRender(t *testing.T) {
 
 	// 随后推入一条 30 分钟 ask_user 问答卡片：问答卡与决策选择卡清晰呈现，且底部停靠待办卡自动避让不与问答卡叠罗汉。
 	respCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindQuestion,
 		Req: agent.ApprovalRequest{
 			ID:        "ask-1",
@@ -191,7 +191,7 @@ func TestPhase4PlanChipApprovalCardAndPanelCommentSync(t *testing.T) {
 			{ID: "c1", Quote: "阶段二", Note: "请补充回滚方案"},
 		},
 	}
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindPlan,
 		Req: agent.ApprovalRequest{
 			ID:        reqID,
@@ -256,7 +256,7 @@ func TestPlanApprovalCardElectronAlignment(t *testing.T) {
 
 	reqID := "plan-align-1"
 	respCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindPlan,
 		Req: agent.ApprovalRequest{
 			ID:        reqID,
@@ -316,7 +316,7 @@ func TestPlanApprovalCardElectronAlignment(t *testing.T) {
 		return h.app.AgentRuntime.Workflow.PlanReviews["plan-compact-guard"] != nil
 	})
 	if h.app.Panels.PanelOpen {
-		t.Fatalf("窄窗口（LastWinW=%.0f < 760）收到 submit_plan 时不应自动展开右侧计划面板", h.app.Overlays.LastWinW)
+		t.Fatalf("窄窗口（LastWinW=%.0f < 760）收到 submit_plan 时不应自动展开右侧计划面板", h.app.MainWindow().LastWinW)
 	}
 	cancelReq()
 	<-reqErrCh
@@ -352,7 +352,7 @@ func TestPlanApprovalCardElectronAlignment(t *testing.T) {
 	respCh2 := make(chan workflow.HumanResponse, 1)
 	p2 := &statewf.PlanPayload{Title: "二次规划校验", Plan: "## 目标\n测试继续规划\n## 步骤\n1. 首步"}
 	h.app.AgentRuntime.Workflow.Plans.LoadDraftFromPayload(sess.ID, reqID2, "模型 B", "", p2)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind:        statewf.RequestKindPlan,
 		Req:         agent.ApprovalRequest{ID: reqID2, SessionID: sess.ID, Title: "二次规划校验", ToolName: "submit_plan"},
 		HumanRespCh: respCh2,
@@ -396,7 +396,7 @@ func TestAskUserCardElectronParity(t *testing.T) {
 	defIdx := 0
 	longQ := "这张截图是我上一条架构梳理回复的末尾片段（左右都被裁切，只剩每行中段）。可见部分的加粗、行内代码、分段都正常，你想让我基于这张图做什么？"
 	respCh := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind: statewf.RequestKindQuestion,
 		Req: agent.ApprovalRequest{
 			ID:        "ask-parity-1",
@@ -489,7 +489,7 @@ func TestAskUserCardElectronParity(t *testing.T) {
 	// 4. DefaultOptionIndex 预选：新挂一张卡不点任何选项，直接按 Enter 接受默认项（兼测深色模式渲染）。
 	h.app.Prefs.Theme = "dark"
 	respCh2 := make(chan workflow.HumanResponse, 1)
-	h.app.Overlays.Approvals = append(h.app.Overlays.Approvals, &state.PendingApproval{
+	h.app.AgentRuntime.Approvals = append(h.app.AgentRuntime.Approvals, &state.PendingApproval{
 		Kind:        statewf.RequestKindQuestion,
 		Req:         agent.ApprovalRequest{ID: "ask-parity-2", SessionID: sess.ID, Title: "默认预选测试", ToolName: "ask_user"},
 		HumanRespCh: respCh2,

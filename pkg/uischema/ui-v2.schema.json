@@ -8,7 +8,7 @@
   "properties": {
     "schemaVersion": {"const": 2},
     "slot": {"$ref": "#/$defs/nativeSlot"},
-    "id": {"$ref": "#/$defs/id"},
+    "id": {"oneOf": [{"$ref": "#/$defs/id"}, {"$ref": "#/$defs/sessionMarkRowId"}]},
     "title": {"$ref": "#/$defs/label"},
     "subtitle": {"$ref": "#/$defs/tooltip"},
     "priority": {"type": "integer", "minimum": -10000, "maximum": 10000},
@@ -17,7 +17,8 @@
     "icon": {"$ref": "#/$defs/icon"},
     "tooltip": {"$ref": "#/$defs/tooltip"},
     "disabled": {"type": "boolean"},
-    "nodes": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/node"}}
+    "nodes": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/node"}},
+    "sessionMark": {"$ref": "#/$defs/sessionMarkSpec"}
   },
   "allOf": [
     {
@@ -25,7 +26,8 @@
         {"required": ["title"]},
         {"required": ["badge"]},
         {"required": ["icon"]},
-        {"required": ["nodes"]}
+        {"required": ["nodes"]},
+        {"required": ["sessionMark"]}
       ]
     },
     {
@@ -35,10 +37,18 @@
     {
       "if": {"properties": {"slot": {"not": {"const": "env_section"}}}},
       "then": {"not": {"required": ["position"]}}
+    },
+    {
+      "if": {"properties": {"slot": {"not": {"const": "session_mark"}}}},
+      "then": {
+        "not": {"required": ["sessionMark"]},
+        "properties": {"id": {"$ref": "#/$defs/id"}}
+      }
     }
   ],
   "$defs": {
     "id": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+    "sessionMarkRowId": {"type": "string", "minLength": 5, "maxLength": 128, "pattern": "^row:[A-Za-z0-9._:-]{1,124}$"},
     "icon": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
     "label": {"type": "string", "minLength": 1, "maxLength": 128},
     "tooltip": {"type": "string", "minLength": 1, "maxLength": 256},
@@ -65,6 +75,23 @@
     },
     "envPosition": {"enum": ["top", "before_tools", "after_tools", "footer", "inline"]},
     "tone": {"enum": ["neutral", "info", "success", "warning", "danger"]},
+    "sessionMarkSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tone": {"$ref": "#/$defs/tone"},
+        "pillText": {"$ref": "#/$defs/label"},
+        "pillIcon": {"$ref": "#/$defs/icon"},
+        "pillTooltip": {"$ref": "#/$defs/tooltip"},
+        "pillMono": {"type": "boolean"},
+        "trailingIcon": {"$ref": "#/$defs/icon"},
+        "trailingTooltip": {"$ref": "#/$defs/tooltip"},
+        "hideLeadingStatus": {"type": "boolean"},
+        "hideUpdatedAt": {"type": "boolean"},
+        "hideDefaultBadges": {"type": "boolean"},
+        "refreshAfterMs": {"type": "integer", "minimum": 0, "maximum": 86400000}
+      }
+    },
     "actionStyle": {"enum": ["primary", "secondary", "ghost", "danger"]},
     "align": {"enum": ["start", "center", "end", "stretch", "between"]},
     "option": {

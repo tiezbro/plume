@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -12,14 +13,43 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	"plume/internal/core/session"
+	pluginruntime "plume/internal/plugin/runtime"
 )
 
 func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	h.app.Prefs.Theme = "dark"
 	h.app.SidebarOpen = true
-	now := time.Now()
 
+	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
+		return h.app.RT.Config().IsPluginEnabled(id, true)
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
+	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
+	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := shellbuiltin.RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
+	}
+	shellbuiltin.AttachExternalRuntime(h.app.RT.Ext.Plugins, pluginRT)
+	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
+	t.Cleanup(unregV2)
+
+	h.applyUntil("plume.session-status-cards 预激活就绪", func() bool {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == "plume.session-status-cards" && e.Phase == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+
+	now := time.Now()
 	h.app.Sessions = []session.Summary{
 		{ID: "sc-wait-1", Title: "审批等待卡片示例任务", MessageCount: 4, UpdatedAt: now.UnixMilli()},
 		{ID: "sc-run-1", Title: "Codex 插件上下文限制问题", MessageCount: 2, UpdatedAt: now.UnixMilli()},
@@ -29,7 +59,7 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	h.app.CurrentID = "sc-idle-1"
 	h.app.Views["sc-wait-1"] = &state.SessionView{Id: "sc-wait-1", Cancel: func() {}}
 	h.app.Views["sc-run-1"] = &state.SessionView{Id: "sc-run-1", Cancel: func() {}}
-	h.app.Overlays.Approvals = []*state.PendingApproval{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{
 		{Req: agent.ApprovalRequest{ID: "ap-1", SessionID: "sc-wait-1", ToolName: "bash"}},
 	}
 	h.app.SessionList.Activity["sc-done-1"] = state.ActivityDone
@@ -57,6 +87,10 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	})
 
 	h.notifyAll()
+	// 等待纯契约插件经 InMemoryTransport + uibatch 投递两张卡片快照并完成渲染。
+	h.applyUntil("待审批 01:43 与已完成 02:27 胶囊渲染就绪", func() bool {
+		return h.tester.HasText("01:43") && h.tester.HasText("02:27")
+	})
 	h.settle()
 	h.tester.Frame()
 
@@ -124,6 +158,9 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.session-status-cards", false); err != nil {
 		t.Fatalf("热停用 plume.session-status-cards 失败: %v", err)
 	}
+	h.applyUntil("热停用后清除所有会话状态卡片胶囊", func() bool {
+		return !h.tester.HasText("01:43") && !h.tester.HasText("02:27")
+	})
 	h.settle()
 	if h.tester.HasText("01:43") || h.tester.HasText("02:27") {
 		t.Fatalf("热停用后不应残留待审批或完成胶囊，实际文本=%q", h.tester.Texts())

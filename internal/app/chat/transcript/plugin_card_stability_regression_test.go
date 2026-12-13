@@ -63,7 +63,7 @@ func TestPluginToolCardsSurviveUnrelatedDomainChatBroadcasts(t *testing.T) {
 	}
 
 	pal := theme.Compute(false, style.Color{}, 0)
-	v := &view{App: a}
+	v := newView(a, nil)
 	tt := ui.NewTester(func() {
 		theme.With(pal, func() {
 			v.buildToolGroupOrPluginCardsLiveFor(

@@ -31,26 +31,26 @@ func (a *view) updateProgressRatio() float32 {
 	if a.host.UpdateProgressRatio != nil {
 		return a.host.UpdateProgressRatio()
 	}
-	total := a.Host.Upd.EffectiveTotalBytes()
+	total := a.appHost.Upd.EffectiveTotalBytes()
 	if total <= 0 {
 		return 0
 	}
-	r := float32(a.Host.Upd.Downloaded) / float32(total)
+	r := float32(a.appHost.Upd.Downloaded) / float32(total)
 	return min(max(r, 0), 1)
 }
 
 func (a *view) buildAboutUpdateRows(m locales.Messages, curVersion, locale string) {
 	r := theme.Reader()
 	statusDescFn := func() string {
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainSettings)
 		return a.aboutUpdateStatusText(m, curVersion)
 	}
 
 	cancelUpdate := func() {
 		if a.host.CancelPendingUpdate != nil {
 			a.host.CancelPendingUpdate()
-		} else if a.Host.Upd.Cancel != nil {
-			a.Host.Upd.Cancel()
+		} else if a.appHost.Upd.Cancel != nil {
+			a.appHost.Upd.Cancel()
 		}
 	}
 
@@ -75,10 +75,10 @@ func (a *view) buildAboutUpdateRows(m locales.Messages, curVersion, locale strin
 		})
 		ui.Box().Style(s.NoShrink(true), s.MaxWidth(s.Percent(100))).Children(func() {
 			ui.DynamicOn(func() aboutUpdateActionKey {
-				_ = a.Signals.Watch(kit.DomainSettings)
+				_ = a.signals.Watch(kit.DomainSettings)
 				return aboutUpdateActionKey{
-					status:        a.Host.Upd.Status,
-					preDownloaded: a.Host.Upd.PreDownloaded,
+					status:        a.appHost.Upd.Status,
+					preDownloaded: a.appHost.Upd.PreDownloaded,
 				}
 			}, func(ak aboutUpdateActionKey) {
 				a.buildAboutUpdateActionButtons(m, ak, cancelUpdate)
@@ -145,8 +145,8 @@ func (a *view) buildAboutUpdateActionButtons(m locales.Messages, ak aboutUpdateA
 			Tone:  action.ToneAccent,
 			Size:  action.SizeMD,
 			Disabled: func() bool {
-				_ = a.Signals.Watch(kit.DomainSettings)
-				return a.Host.Upd.Phase == state.UpdatePhaseInstalling
+				_ = a.signals.Watch(kit.DomainSettings)
+				return a.appHost.Upd.Phase == state.UpdatePhaseInstalling
 			},
 			OnClick: func() {
 				if a.host.RelaunchForUpdate != nil {
@@ -165,8 +165,8 @@ func (a *view) buildAboutUpdateActionButtons(m locales.Messages, ak aboutUpdateA
 
 func (a *view) buildAboutDeltaBadgeBlock(m locales.Messages) {
 	modeMemo := ui.NewMemo(func() string {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		u := a.Host.Upd
+		_ = a.signals.Watch(kit.DomainSettings)
+		u := a.appHost.Upd
 		active := u.Status == state.UpdateAvailable ||
 			u.Status == state.UpdateDownloading ||
 			u.Status == state.UpdatePaused ||
@@ -225,8 +225,8 @@ func (a *view) buildAboutDeltaBadgeBlock(m locales.Messages) {
 							TabularNums: true,
 							Grow:        true,
 							Value: func() string {
-								_ = a.Signals.Watch(kit.DomainSettings)
-								u := a.Host.Upd
+								_ = a.signals.Watch(kit.DomainSettings)
+								u := a.appHost.Upd
 								return m.UpdaterDeltaSavings(
 									state.FormatByteSize(u.DeltaSize),
 									state.FormatByteSize(u.FullSize),
@@ -267,8 +267,8 @@ func (a *view) buildAboutDeltaBadgeBlock(m locales.Messages) {
 							Tone:        primitive.TextMuted,
 							TabularNums: true,
 							Value: func() string {
-								_ = a.Signals.Watch(kit.DomainSettings)
-								return m.UpdaterFullSizeLabel(state.FormatByteSize(a.Host.Upd.FullSize))
+								_ = a.signals.Watch(kit.DomainSettings)
+								return m.UpdaterFullSizeLabel(state.FormatByteSize(a.appHost.Upd.FullSize))
 							},
 						})
 					},
@@ -280,8 +280,8 @@ func (a *view) buildAboutDeltaBadgeBlock(m locales.Messages) {
 
 func (a *view) buildAboutProgressBlock(r ui.Reader[theme.Palette], m locales.Messages) {
 	ui.Show(func() bool {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		return a.Host.Upd.Status == state.UpdateDownloading || a.Host.Upd.Status == state.UpdatePaused
+		_ = a.signals.Watch(kit.DomainSettings)
+		return a.appHost.Upd.Status == state.UpdateDownloading || a.appHost.Upd.Status == state.UpdatePaused
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(0, theme.Space16, 12, theme.Space16), s.Gap(6)).Children(func() {
 			track := ui.Box().Key("update-progress-track").Style(s.Width(s.Fill), s.Height(4))
@@ -289,7 +289,7 @@ func (a *view) buildAboutProgressBlock(r ui.Reader[theme.Palette], m locales.Mes
 				cur := r.Peek()
 				ratio := a.updateProgressRatio()
 				barCol := cur.Accent
-				if a.Host.Upd.Status == state.UpdatePaused {
+				if a.appHost.Upd.Status == state.UpdatePaused {
 					barCol = cur.Warning
 				}
 				painter.Fill(rect, cur.LineSoft, 2)
@@ -299,7 +299,7 @@ func (a *view) buildAboutProgressBlock(r ui.Reader[theme.Palette], m locales.Mes
 			})
 			theme.RepaintOn(track, r)
 			firstSync := true
-			ui.Watch(func() uint64 { return a.Signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
+			ui.Watch(func() uint64 { return a.signals.Watch(kit.DomainSettings) }, func(_, _ uint64) {
 				if firstSync {
 					firstSync = false
 					return
@@ -312,7 +312,7 @@ func (a *view) buildAboutProgressBlock(r ui.Reader[theme.Palette], m locales.Mes
 				Tone:        primitive.TextFaint,
 				TabularNums: true,
 				Value: func() string {
-					_ = a.Signals.Watch(kit.DomainSettings)
+					_ = a.signals.Watch(kit.DomainSettings)
 					pct := int(math.Round(float64(a.updateProgressRatio() * 100)))
 					return a.aboutProgressMetaText(m, pct)
 				},
@@ -323,9 +323,9 @@ func (a *view) buildAboutProgressBlock(r ui.Reader[theme.Palette], m locales.Mes
 
 func (a *view) buildAboutErrorBlock() {
 	ui.DynamicOn(func() string {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		if a.Host.Upd.Status == state.UpdateError {
-			return a.Host.Upd.ErrText
+		_ = a.signals.Watch(kit.DomainSettings)
+		if a.appHost.Upd.Status == state.UpdateError {
+			return a.appHost.Upd.ErrText
 		}
 		return ""
 	}, func(errText string) {
@@ -355,13 +355,13 @@ func (a *view) buildAboutErrorBlock() {
 
 func (a *view) buildAboutPendingNotesBlock(m locales.Messages, locale string) {
 	ui.DynamicOn(func() aboutUpdateNotesKey {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		st := a.Host.Upd.Status
-		show := a.Host.Upd.Notes != "" && (st == state.UpdateAvailable || st == state.UpdateDownloading || st == state.UpdatePaused || st == state.UpdateReady)
+		_ = a.signals.Watch(kit.DomainSettings)
+		st := a.appHost.Upd.Status
+		show := a.appHost.Upd.Notes != "" && (st == state.UpdateAvailable || st == state.UpdateDownloading || st == state.UpdatePaused || st == state.UpdateReady)
 		if !show {
 			return aboutUpdateNotesKey{}
 		}
-		return aboutUpdateNotesKey{show: true, version: a.Host.Upd.Version, notes: a.Host.Upd.Notes}
+		return aboutUpdateNotesKey{show: true, version: a.appHost.Upd.Version, notes: a.appHost.Upd.Notes}
 	}, func(nk aboutUpdateNotesKey) {
 		if !nk.show {
 			return
@@ -401,7 +401,7 @@ func (a *view) buildAboutPendingNotesBlock(m locales.Messages, locale string) {
 }
 
 func (a *view) aboutUpdateStatusText(m locales.Messages, curVersion string) string {
-	u := a.Host.Upd
+	u := a.appHost.Upd
 	statusDesc := m.SettingsAboutVersionBase(curVersion)
 	switch u.Status {
 	case state.UpdateChecking:
@@ -437,7 +437,7 @@ func (a *view) aboutUpdateStatusText(m locales.Messages, curVersion string) stri
 }
 
 func (a *view) aboutProgressMetaText(m locales.Messages, pct int) string {
-	u := a.Host.Upd
+	u := a.appHost.Upd
 	total := u.EffectiveTotalBytes()
 	if u.Status == state.UpdatePaused {
 		if total > 0 {

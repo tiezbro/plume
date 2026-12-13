@@ -37,6 +37,7 @@ func DecodeDocument(raw []byte) (Document, error) {
 		"tooltip":       false,
 		"disabled":      false,
 		"nodes":         false,
+		"sessionMark":   false,
 	}
 	for _, f := range root.Fields {
 		if _, ok := allowed[f.Key]; !ok {
@@ -81,6 +82,13 @@ func DecodeDocument(raw []byte) (Document, error) {
 			return Document{}, fmt.Errorf("nodes: %w", err)
 		}
 		doc.Nodes = nodes
+	}
+	if smn := root.Get("sessionMark"); smn != nil {
+		sm, err := decodeSessionMark(smn)
+		if err != nil {
+			return Document{}, fmt.Errorf("sessionMark: %w", err)
+		}
+		doc.SessionMark = sm
 	}
 	if err := doc.Validate(); err != nil {
 		return Document{}, err
@@ -132,6 +140,112 @@ func decodeDocumentMeta(root *strictjson.Node, doc *Document) error {
 	return nil
 }
 
+func decodeSessionMark(node *strictjson.Node) (*SessionMarkSpec, error) {
+	if node.Kind != strictjson.KindObject {
+		return nil, fmt.Errorf("must be a JSON object")
+	}
+	allowed := map[string]struct{}{
+		"tone":              {},
+		"pillText":          {},
+		"pillIcon":          {},
+		"pillTooltip":       {},
+		"pillMono":          {},
+		"trailingIcon":      {},
+		"trailingTooltip":   {},
+		"hideLeadingStatus": {},
+		"hideUpdatedAt":     {},
+		"hideDefaultBadges": {},
+		"refreshAfterMs":    {},
+	}
+	for _, f := range node.Fields {
+		if _, ok := allowed[f.Key]; !ok {
+			return nil, fmt.Errorf("unknown field %q", f.Key)
+		}
+		if f.Value.Kind == strictjson.KindNull {
+			return nil, fmt.Errorf("field %q must not be null", f.Key)
+		}
+	}
+	sm := &SessionMarkSpec{}
+	if tn := node.Get("tone"); tn != nil {
+		s, err := tn.AsString()
+		if err != nil {
+			return nil, fmt.Errorf("tone must be a string")
+		}
+		sm.Tone = Tone(s)
+	}
+	strFields := []struct {
+		key string
+		dst *string
+	}{
+		{"pillText", &sm.PillText},
+		{"pillIcon", &sm.PillIcon},
+		{"pillTooltip", &sm.PillTooltip},
+		{"trailingIcon", &sm.TrailingIcon},
+		{"trailingTooltip", &sm.TrailingTooltip},
+	}
+	for _, sf := range strFields {
+		if f := node.Get(sf.key); f != nil {
+			s, err := f.AsString()
+			if err != nil {
+				return nil, fmt.Errorf("%s must be a string", sf.key)
+			}
+			*sf.dst = s
+		}
+	}
+	boolFields := []struct {
+		key string
+		dst *bool
+	}{
+		{"pillMono", &sm.PillMono},
+		{"hideLeadingStatus", &sm.HideLeadingStatus},
+		{"hideUpdatedAt", &sm.HideUpdatedAt},
+		{"hideDefaultBadges", &sm.HideDefaultBadges},
+	}
+	for _, bf := range boolFields {
+		if f := node.Get(bf.key); f != nil {
+			b, err := f.AsBool()
+			if err != nil {
+				return nil, fmt.Errorf("%s must be a boolean", bf.key)
+			}
+			*bf.dst = b
+		}
+	}
+	if rn := node.Get("refreshAfterMs"); rn != nil {
+		rv, err := rn.AsInt64()
+		if err != nil || rv < 0 || rv > MaxSessionMarkRefreshMs {
+			return nil, fmt.Errorf("refreshAfterMs must be integer in [0..%d]", MaxSessionMarkRefreshMs)
+		}
+		sm.RefreshAfterMs = int(rv)
+	}
+	return sm, nil
+}
+
+// Validate 校验 SessionMarkSpec 的语义色枚举、标签/图标/提示长度边界与自动刷新间隔区间。
+func (m SessionMarkSpec) Validate() error {
+	if m.Tone != "" && !m.Tone.Valid() {
+		return fmt.Errorf("unsupported sessionMark tone %q", m.Tone)
+	}
+	if m.PillText != "" && !isValidLabel(m.PillText) {
+		return fmt.Errorf("invalid sessionMark pillText")
+	}
+	if m.PillIcon != "" && !isValidIcon(m.PillIcon) {
+		return fmt.Errorf("invalid sessionMark pillIcon %q", m.PillIcon)
+	}
+	if m.PillTooltip != "" && !isValidTooltip(m.PillTooltip) {
+		return fmt.Errorf("invalid sessionMark pillTooltip")
+	}
+	if m.TrailingIcon != "" && !isValidIcon(m.TrailingIcon) {
+		return fmt.Errorf("invalid sessionMark trailingIcon %q", m.TrailingIcon)
+	}
+	if m.TrailingTooltip != "" && !isValidTooltip(m.TrailingTooltip) {
+		return fmt.Errorf("invalid sessionMark trailingTooltip")
+	}
+	if m.RefreshAfterMs < 0 || m.RefreshAfterMs > MaxSessionMarkRefreshMs {
+		return fmt.Errorf("sessionMark refreshAfterMs %d out of range [0..%d]", m.RefreshAfterMs, MaxSessionMarkRefreshMs)
+	}
+	return nil
+}
+
 // Validate 校验 Document 的版本号、原生轻槽位约束、元信息、递归节点树与全局控件 ID 唯一性。
 func (d Document) Validate() error {
 	if d.SchemaVersion != SchemaVersion {
@@ -140,7 +254,7 @@ func (d Document) Validate() error {
 	if !d.Slot.IsNativeSlot() {
 		return fmt.Errorf("document slot %q must be a native light slot", d.Slot)
 	}
-	if !isValidID(d.ID) {
+	if !isValidDocumentID(d.Slot, d.ID) {
 		return fmt.Errorf("invalid document id %q", d.ID)
 	}
 	if d.Title != "" && !isValidLabel(d.Title) {
@@ -169,6 +283,14 @@ func (d Document) Validate() error {
 	if d.Tooltip != "" && !isValidTooltip(d.Tooltip) {
 		return fmt.Errorf("invalid document tooltip")
 	}
+	if d.SessionMark != nil {
+		if d.Slot != SlotSessionMark {
+			return fmt.Errorf("sessionMark is only valid for session_mark slot, got %q", d.Slot)
+		}
+		if err := d.SessionMark.Validate(); err != nil {
+			return err
+		}
+	}
 	if d.Slot == SlotNativeSettings {
 		if d.Title == "" {
 			return fmt.Errorf("native_settings document requires title")
@@ -177,8 +299,8 @@ func (d Document) Validate() error {
 			return fmt.Errorf("native_settings document requires at least one node")
 		}
 	}
-	if d.Title == "" && d.Badge == "" && d.Icon == "" && len(d.Nodes) == 0 {
-		return fmt.Errorf("document must provide at least title, badge, icon, or nodes")
+	if d.Title == "" && d.Badge == "" && d.Icon == "" && len(d.Nodes) == 0 && d.SessionMark == nil {
+		return fmt.Errorf("document must provide at least title, badge, icon, nodes, or sessionMark")
 	}
 
 	st := &docValidateState{controlIDs: make(map[string]struct{})}

@@ -366,7 +366,7 @@ func (a *view) bindQueueRowDrag(
 				bumpDrag()
 				if from != to && from >= sn.steeredCount && from < sn.totalCount && a.host.MoveQueueItem != nil {
 					a.host.MoveQueueItem(view, itemID, resolveHumanMoveDelta(view.Queue, from, to))
-					a.Signals.Notify(kit.DomainChat, kit.DomainComposer)
+					a.signals.Notify(kit.DomainChat, kit.DomainComposer)
 				}
 			}
 		case ui.PointerCancel:
@@ -376,7 +376,7 @@ func (a *view) bindQueueRowDrag(
 	moveBy := func(delta int) {
 		if a.host.MoveQueueItem != nil {
 			a.host.MoveQueueItem(view, itemID, delta)
-			a.Signals.Notify(kit.DomainChat, kit.DomainComposer)
+			a.signals.Notify(kit.DomainChat, kit.DomainComposer)
 		}
 	}
 	el.OnShortcut(0, ui.KeyUp, func() {
@@ -403,13 +403,14 @@ func (a *view) buildQueueRowActions(
 		return func() {
 			if fn != nil {
 				fn(view, itemID)
-				a.Signals.Notify(kit.DomainChat, kit.DomainComposer)
+				a.signals.Notify(kit.DomainChat, kit.DomainComposer)
 			}
 		}
 	}
 	pluginActsMemo := ui.NewMemoFunc(func() []stateplugins.QueueActionItem {
 		a.watchDomains(kit.DomainPlugins)
-		if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+		rt := a.runtime()
+		if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
 			return nil
 		}
 		req := stateplugins.QueueActionReq{
@@ -419,7 +420,7 @@ func (a *view) buildQueueRowActions(
 			ItemText:  snapMemo.Get().text,
 			IsChild:   pc.cp.IsChild(),
 		}
-		return a.RT.Ext.Plugins.QueueActions(req, readMsgs())
+		return rt.Ext.Plugins.QueueActions(req, readMsgs())
 	}, nil)
 
 	c := ui.Current()

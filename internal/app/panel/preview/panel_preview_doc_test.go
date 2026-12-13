@@ -209,7 +209,7 @@ func TestLoadDiskDocumentPreviewZeroRaceWithCurrentID(t *testing.T) {
 	st := &state.PreviewPanelState{Path: xlsxPath}
 	tab := &state.PanelTab{Id: 7, Kind: state.PanelPreview, Preview: st}
 	a.Panels.PanelTabs = []*state.PanelTab{tab}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	v.loadFilePreview(st)
 
 	// 加载飞行期间主线程切换 CurrentID，验证后台 loadDiskDocumentPreview 零 Data Race 且保留原所属会话。
@@ -261,8 +261,10 @@ func TestSameMemoryDocIDAcrossSessionsAndDisposeTabDocState(t *testing.T) {
 	orphan := &state.PreviewPanelState{
 		RelPath: "orphan.xlsx", DocMemoryID: "doc-orphan", DocMemoryName: "orphan.xlsx", DocMemoryBytes: rawA,
 	}
-	(&view{App: a, host: h}).loadMemoryDocumentPreview(0, orphan, "sess-b")
-	(&view{App: a, host: nil}).loadMemoryDocumentPreview(99, orphan, "sess-b")
+	newView(a, h).loadMemoryDocumentPreview(0, orphan, "sess-b")
+	nilHostView := newView(a, nil)
+	nilHostView.host = nil
+	nilHostView.loadMemoryDocumentPreview(99, orphan, "sess-b")
 	if len(h.docStates) != 2 {
 		t.Fatalf("tabID <= 0 或 nil Host 不得写入 Host.docStates，len=%d", len(h.docStates))
 	}
@@ -314,7 +316,7 @@ func TestPDFWebViewUntrustedOptionsAndNavigatePolicy(t *testing.T) {
 			return nil, errors.New("headless stub")
 		},
 	}
-	(&view{App: a}).ensurePDFWebView(st)
+	newView(a, nil).ensurePDFWebView(st)
 	if !factoryCalled || !gotOpts.Page.Untrusted {
 		t.Fatalf("ensurePDFWebView 必须传入 PageOptions{Untrusted: true}，called=%v opts=%+v", factoryCalled, gotOpts)
 	}

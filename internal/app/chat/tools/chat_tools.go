@@ -290,59 +290,56 @@ func paneScopedKey(cp *state.ChatPane, name string) string {
 	}
 	return name
 }
-func paneSessionID(a *state.App, cp *state.ChatPane) string {
+func (a *view) paneSessionID(cp *state.ChatPane) string {
 	if cp != nil {
-		if a != nil && cp.IsPrimary() && !a.Composer.Panes.IsSplit() {
-			a.EnsurePanes()
+		if a != nil && cp.IsPrimary() && a.composer != nil && !a.composer.Panes.IsSplit() && a.ensurePanes != nil {
+			a.ensurePanes()
 		}
 		return cp.SessionID
 	}
-	if a != nil {
-		return a.CurrentID
+	if a != nil && a.currentID != nil {
+		return a.currentID()
 	}
 	return ""
 }
-func paneCollapsedApprovalPtr(a *state.App, cp *state.ChatPane) *string {
-	if cp == nil && a != nil {
-		cp = a.ActivePane()
+func (a *view) paneCollapsedApprovalPtr(cp *state.ChatPane) *string {
+	if cp == nil && a != nil && a.activePane != nil {
+		cp = a.activePane()
 	}
 	if cp != nil {
 		return &cp.CollapsedApprovalID
 	}
-	if a != nil {
-		return &a.Overlays.CollapsedApprovalID
-	}
 	return nil
 }
-func clearPaneCollapsedApproval(a *state.App, id string) {
-	if a != nil {
-		a.ClearCollapsedApprovalID(id)
+func (a *view) clearPaneCollapsedApproval(id string) {
+	if a != nil && a.clearCollapsedApprovalID != nil {
+		a.clearCollapsedApprovalID(id)
 	}
 }
-func focusPaneComposerInput(a *state.App, cp *state.ChatPane) {
+func (a *view) focusPaneComposerInput(cp *state.ChatPane) {
 	if cp != nil && cp.EnsureComposer().InputHandle != (ui.Element{}) {
 		cp.EnsureComposer().InputHandle.Focus()
-	} else if a != nil && a.Composer.InputHandle != (ui.Element{}) {
-		a.Composer.InputHandle.Focus()
+	} else if a != nil && a.composer != nil && a.composer.InputHandle != (ui.Element{}) {
+		a.composer.InputHandle.Focus()
 	}
 }
-func paneColumnHandle(a *state.App, cp *state.ChatPane) ui.Element {
+func (a *view) paneColumnHandle(cp *state.ChatPane) ui.Element {
 	if cp != nil && cp.PaneHandle != (ui.Element{}) {
 		return cp.PaneHandle
 	}
-	if a != nil {
-		return a.ChatPaneHandle
+	if a != nil && a.chatPaneHandle != nil {
+		return *a.chatPaneHandle
 	}
 	return ui.Element{}
 }
 
-func planCardViewportCompactAndHeight(a *state.App, cp *state.ChatPane, winSize ui.Size) (compact bool, maxCardH, stageW float32) {
+func (a *view) planCardViewportCompactAndHeight(cp *state.ChatPane, winSize ui.Size) (compact bool, maxCardH, stageW float32) {
 	winW, winH := winSize.Width, winSize.Height
-	stageW = a.ChatSplit.StageW
+	stageW = a.chatSplit.StageW
 	if cp != nil && cp.StageW > 0 {
 		stageW = cp.StageW
 	}
-	compact = (winW > 0 && winW < kit.CompactWindowWidth) || (a.Composer.Panes.IsSplit() && stageW > 0 && stageW < kit.CompactWindowWidth)
+	compact = (winW > 0 && winW < kit.CompactWindowWidth) || (a.composer.Panes.IsSplit() && stageW > 0 && stageW < kit.CompactWindowWidth)
 	maxCardH = planCardMaxHeight
 	if winH > 0 {
 		maxCardH = min(planCardMaxHeight, max(float32(240), winH-planCardViewportMargin))
@@ -350,9 +347,9 @@ func planCardViewportCompactAndHeight(a *state.App, cp *state.ChatPane, winSize 
 	return compact, maxCardH, stageW
 }
 
-func planCardActionMetrics(a *state.App, winW, cardW, stageW float32) (actionsW float32, showKeys bool) {
+func (a *view) planCardActionMetrics(winW, cardW, stageW float32) (actionsW float32, showKeys bool) {
 	if cardW <= 0 && stageW > 0 {
-		pl, pr := kit.ChatColumnInsets(stageW, a.ChatMaxWidth())
+		pl, pr := kit.ChatColumnInsets(stageW, a.chatMaxWidth())
 		cardW = min(planCardMaxWidth, max(0, stageW-pl-pr))
 	} else if cardW <= 0 && winW > 0 {
 		cardW = min(planCardMaxWidth, max(0, winW-96))

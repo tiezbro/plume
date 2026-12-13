@@ -42,7 +42,7 @@ func TestFloatingApprovalCardMatchesComposerOnWideChatToggleAndZoom(t *testing.T
 	cp.SessionID = sv.Id
 
 	const approvalTitle = "宽屏切换对齐校验命令"
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID: "apr-wide-1", SessionID: sv.Id, ToolName: "bash",
 			Title: approvalTitle, Detail: "echo wide-align",
@@ -130,11 +130,11 @@ func TestComposerMatchesTranscriptWithRightDockAndStaleStageW(t *testing.T) {
 	tt.SetLocale("zh-Hans")
 	advanceFrames(tt, 6, 16*time.Millisecond)
 
-	if !a.Overlays.EnvCard.DockedActive {
+	if !a.MainWindow().EnvCard.DockedActive {
 		t.Fatalf("1120px 下打开环境卡应进入右侧并排停靠态")
 	}
 	compRect := cp.EnsureComposer().ComposerHandle.Bounds()
-	availW := stageW - a.Overlays.EnvCard.DockLaneWidth()
+	availW := stageW - a.MainWindow().EnvCard.DockLaneWidth()
 	wantPL, wantPR := kit.ChatColumnInsets(availW, a.ChatMaxWidth())
 	wantW := min(a.ChatMaxWidth(), availW-wantPL-wantPR)
 	wantRect := ui.Rect{X: wantPL, W: wantW}

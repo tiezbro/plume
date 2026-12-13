@@ -164,6 +164,11 @@ func WithModelCompleteHandler(fn func(context.Context, pluginsdk.ModelCompleteRe
 	return func(c *harnessConfig) { c.backend.modelCompleteFn = fn }
 }
 
+// WithUsageScanHandler 注册自定义用量账本扫描 stub（usage.scan），便于单测覆盖完整明细与游标分页。
+func WithUsageScanHandler(fn func(context.Context, pluginsdk.UsageScanRequest) (pluginsdk.UsageScanResult, error)) Option {
+	return func(c *harnessConfig) { c.backend.usageScanFn = fn }
+}
+
 // WithServiceHandler 注册假宿主中可被插件经 service.call 调用的命名服务 stub。
 func WithServiceHandler(service string, fn func(context.Context, pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)) Option {
 	return func(c *harnessConfig) { c.backend.serviceFns[service] = fn }

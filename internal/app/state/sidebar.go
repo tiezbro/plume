@@ -53,6 +53,7 @@ type SessionMenuState struct {
 	FromPoint           bool
 	BelowAnchor         bool
 	Point               ui.Point
+	WindowID            string // 归属窗口 ID（空串默认主窗口），用于隔离主窗与独立副窗会话菜单
 	Mode                string // "" 主菜单 | "projects" 原地切换的项目页
 	OpenInSubmenu       bool
 	OpenInAnchorHandle  ui.Element
@@ -63,6 +64,7 @@ type SessionMenuState struct {
 
 type SessionRenameState struct {
 	SessionID string
+	WindowID  string // 归属窗口 ID（空串兼容旧夹具按 TargetPaneID 归属）
 	Draft     string
 	Saving    bool
 	ErrText   string
@@ -71,6 +73,7 @@ type SessionRenameState struct {
 
 type SessionDeleteState struct {
 	SessionID              string
+	WindowID               string // 归属窗口 ID（空串兼容旧夹具按 TargetPaneID 归属）
 	Title                  string
 	Messages               int
 	Descendants            []string
@@ -296,8 +299,8 @@ func (a *App) DismissSidebarHoverCard() {
 	rm.LeaveSince = time.Time{}
 
 	if hadHover {
-		if a.Overlays.Reactive != nil {
-			a.SyncHoverCardSignals()
+		if mainWin := a.MainWindow(); mainWin != nil && mainWin.Reactive != nil {
+			mainWin.SyncHoverCardSignals()
 		} else {
 			a.Signals.Notify(kit.DomainOverlays)
 		}

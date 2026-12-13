@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
@@ -41,10 +40,21 @@ func (a *view) materializePendingQuotesFor(pc paneComposer, cardW float32) bool 
 	a.syncDraftCrossWindow(pc)
 	return true
 }
+func (a *view) clearPaneAnchor(cp *pane.ChatPane) {
+	win := a.windowForPane(cp)
+	if win == nil {
+		return
+	}
+	if cp == nil || win.AnchorPaneID == cp.ID {
+		win.ClearAnchorPane()
+	}
+	win.SyncAnyPanePopoverSignal()
+}
+
 func (a *view) reconcileQuotesFromEditorFor(pc paneComposer) {
 	changed, closedPreview := pc.draft.ReconcileQuotesFromEditor()
 	if closedPreview {
-		a.ClearAnchorPane()
+		a.clearPaneAnchor(pc.cp)
 	}
 	if changed {
 		a.syncDraftCrossWindow(pc)
@@ -63,18 +73,21 @@ func (a *view) toggleQuotePreviewFor(pc paneComposer, quoteID string, rect ui.Re
 	if quoteID == "" {
 		return
 	}
+	win := a.windowForPane(pc.cp)
+	ps := win.EnsurePane(pc.cp)
 	if pc.draft.QuotePreviewID == quoteID {
 		pc.draft.QuotePreviewID, pc.draft.QuoteChips.AnchorRect = "", ui.Rect{}
 		pc.draft.QuoteChips.Version++
-		a.ClearAnchorPane()
-		a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+		a.clearPaneAnchor(pc.cp)
+		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 		return
 	}
-	a.CloseTransientPopovers()
+	ps.CloseTransientPopovers()
 	pc.draft.QuotePreviewID, pc.draft.QuoteChips.AnchorRect = quoteID, rect
 	pc.draft.QuoteChips.Version++
-	a.SetAnchorPane(pc.cp)
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	win.SetAnchorPane(pc.cp)
+	win.SyncAnyPanePopoverSignal()
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) removeQuoteChipFor(locale string, pc paneComposer, cardW float32, quoteID string) {
@@ -85,20 +98,20 @@ func (a *view) removeQuoteChipFor(locale string, pc paneComposer, cardW float32,
 	if q, ok := draft.FindQuoteByID(quoteID); ok {
 		draft.StashDetachedQuote(q)
 	}
-	if pc.cp != nil && pc.cp.IsPrimary() && !a.Composer.Panes.IsSplit() && a.host.RemoveQuote != nil {
+	if pc.cp != nil && pc.cp.IsPrimary() && !a.composer.Panes.IsSplit() && a.host.RemoveQuote != nil {
 		if draft.QuotePreviewID == quoteID {
-			a.ClearAnchorPane()
+			a.clearPaneAnchor(pc.cp)
 		}
 		a.host.RemoveQuote(quoteID)
 	} else if _, closedPreview := draft.RemoveQuoteByID(quoteID); closedPreview {
-		a.ClearAnchorPane()
+		a.clearPaneAnchor(pc.cp)
 	}
 	availW, fontSize, lineH := a.composerChipMetrics(cardW)
 	draft.ComposerField.SyncChipsInDoc(a.buildComposerInlineChipsFor(draft, locales.In(locale)), true, availW, fontSize, lineH, &draft.Input)
 	draft.SyncInsertedChips()
 	draft.QuoteChips.Version++
 	a.syncDraftCrossWindow(pc)
-	a.Signals.Notify(kit.DomainComposer, kit.DomainOverlays)
+	a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 }
 
 func (a *view) buildQuoteChipContextMenuFor(pc paneComposer, cardW float32, q state.DraftQuote, menu *ui.Menu) {
@@ -108,7 +121,7 @@ func (a *view) buildQuoteChipContextMenuFor(pc paneComposer, cardW float32, q st
 	menu.Item(m.QuotePopoverLabel()).OnClick(func() { a.toggleQuotePreviewFor(pc, q.Id, pc.draft.ComposerField.ChipRect(pane.QuoteChipID(q.Id))) })
 	menu.Item(m.CommonCopy()).OnClick(func() {
 		c.WriteClipboard(q.Text)
-		a.PushToast(ui.Toast{Title: m.GalleryCopied(), Type: "success"})
+		a.pushToast(ui.Toast{Title: m.GalleryCopied(), Type: "success"})
 	})
 	menu.Separator()
 	menu.Item(m.ChatRemoveQuote()).Danger().OnClick(func() { a.removeQuoteChipFor(loc, pc, cardW, q.Id) })
@@ -176,7 +189,7 @@ func (a *view) buildAttachmentStripFor(pc paneComposer, cardW func() float32) {
 							}
 						}).Children(func() {
 							thumbMemo := ui.NewMemo(func() thumbKey {
-								_ = a.Composer.MediaBitmaps.EnsureVersion().Get()
+								_ = a.composer.MediaBitmaps.EnsureVersion().Get()
 								sn := attMemo.Get()
 								if sn.loading {
 									return thumbKey{loading: true}
@@ -243,7 +256,7 @@ func (a *view) openSentAttachmentTargetFor(sid string, target kit.SentAttachment
 		if !a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
 			return
 		}
-		a.OpenLocalPath(target.Path)
+		a.openLocalPath(target.Path)
 		return
 	}
 	if target.IsImage {
@@ -277,16 +290,16 @@ func (a *view) buildSentAttachmentContextMenu(target kit.SentAttachment, onPrevi
 	canPreview, canCopy := target.IsImage && onPreviewImage != nil, canCopyImg || onDisk
 	copyPath := func() {
 		c.WriteClipboard(target.Path)
-		a.PushToast(ui.Toast{Title: ui.Untrack(locales.MdContextCopiedPathToast), Type: "success"})
+		a.pushToast(ui.Toast{Title: ui.Untrack(locales.MdContextCopiedPathToast), Type: "success"})
 	}
 	copyPrimary := func() {
 		if canCopyImg {
 			if a.host.CopyImageToClipboard != nil {
 				if err := a.host.CopyImageToClipboard(target.MediaPath); err != nil {
-					a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 					return
 				}
-				a.PushToast(ui.Toast{Title: ui.Untrack(locales.ChatAttachmentImageCopiedToast), Type: "success"})
+				a.pushToast(ui.Toast{Title: ui.Untrack(locales.ChatAttachmentImageCopiedToast), Type: "success"})
 			}
 			return
 		}
@@ -348,16 +361,16 @@ func (a *view) buildConnectMagpieButtonFor(pc paneComposer) {
 		s.Height(28), s.Shrink(1), s.MinWidth(0), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(theme.ControlCursor()), s.Background(s.Transparent), theme.HoverOf(pal),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr { return s.Of(s.Radius(cur.RBtn), s.Hover(s.Background(cur.CardHover))) }),
 	).Label(readLabel).OnHover(hovered.Set).OnClick(func() {
-		if a.Gateway.Connected && a.host.SelectSettingsProvider != nil {
+		if a.gateway != nil && a.gateway.Connected && a.host.SelectSettingsProvider != nil {
 			a.host.SelectSettingsProvider(state.MagpieVirtualProviderID)
 		}
-		a.OpenSettings(state.SecModels)
+		a.openSettings(state.SecModels)
 		if pc.cp.IsPopout() {
-			if a.RT.HasDispatch() {
-				a.RT.Dispatch(func() {})
+			if rt := a.runtime(); rt != nil && rt.HasDispatch() {
+				rt.Dispatch(func() {})
 			}
-			if a.Host.FocusMainWindow != nil {
-				a.Host.FocusMainWindow()
+			if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
+				a.hostBridge.FocusMainWindow()
 			}
 		}
 	}).Children(func() {
@@ -408,15 +421,15 @@ func (a *view) openSentAttachmentExternal(m locales.Messages, target kit.SentAtt
 	if !a.checkSentPathExists(m, target.Label, target.Name, target.Path) {
 		return
 	}
-	if pref := strings.TrimSpace(a.Prefs.PreferredEditor); !target.IsFolder && pref != "" && pref != kit.PreferredEditorReveal {
+	if pref := strings.TrimSpace(a.prefs.PreferredEditor); !target.IsFolder && pref != "" && pref != kit.PreferredEditorReveal {
 		if ed, ok := kit.PreferredEditorFor(pref); ok {
 			if err := kit.OpenPathInEditor(ed, target.Path, 0); err != nil {
-				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
 			return
 		}
 	}
-	a.OpenLocalPath(target.Path)
+	a.openLocalPath(target.Path)
 }
 
 const bgQueueDeliveredHeader = "[Background delivery — automated notification from a finished background task or subagent, not a direct user message.]"
@@ -502,7 +515,7 @@ func (a *view) buildSessionQueueSlotFor(sv *state.SessionView, pc paneComposer) 
 	pal := theme.Reader()
 	readRed := a.reducedReader(pal)
 	// 按 *state.SessionView 指针判定是否仍在同一会话，兼容空白草稿首条消息发送后 Draft→Views[newID] 原地晋升。
-	sessionSwitched := func() bool { return a.ViewForPane(pc.cp) != sv }
+	sessionSwitched := func() bool { return a.viewForPane(pc.cp) != sv }
 	hasQueueMemo := ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainChat, kit.DomainComposer)
 		return !sessionSwitched() && hasHumanQueueItems(sv.Queue)
@@ -582,26 +595,27 @@ func (a *view) hasComposerAuxContent(
 		return false
 	}
 	if !isChild {
-		if cards.HasHandedOffStripForSession(a.App, pc.sid()) {
+		if a.hasHandedOffStripForSession(pc.sid()) {
 			return true
 		}
-		envSt := a.EnvCardStateFor(pc.cp)
+		envSt := a.envCardStateFor(pc.cp)
 		rightDocked := false
 		if envSt != nil {
 			_ = envSt.Version()
 			rightDocked = envSt.RightPlanDocked
 		}
-		a.AgentRuntime.Workflow.EnsureInit()
-		_ = a.AgentRuntime.Workflow.Plans.SessionSignal(sv.UiKey()).Get()
+		a.agentRuntime.Workflow.EnsureInit()
+		_ = a.agentRuntime.Workflow.Plans.SessionSignal(sv.UiKey()).Get()
 		if !rightDocked {
-			prev := a.Overlays.RenderPane
-			a.Overlays.RenderPane = pc.cp
-			ok := cards.HasDockedComposerPlan(a.App, sv, sv.UiKey())
-			a.Overlays.RenderPane = prev
+			win := a.currentWindow()
+			prev := win.RenderPane
+			win.RenderPane = pc.cp
+			ok := a.hasDockedComposerPlan(sv, sv.UiKey())
+			win.RenderPane = prev
 			if ok {
 				return true
 			}
 		}
 	}
-	return !suppressTodo() && cards.HasOpenSessionTodos(a.App, sv)
+	return !suppressTodo() && a.hasOpenSessionTodos(sv)
 }

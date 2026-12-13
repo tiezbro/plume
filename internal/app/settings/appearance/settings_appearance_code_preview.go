@@ -17,11 +17,11 @@ import (
 func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, darkSpec codetheme.Spec) {
 	r := theme.Reader()
 	ink := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
-	cs := a.Prefs.CodeStyle()
+	cs := a.prefs.CodeStyle()
 	codeSize := cs.FontSize
 	lineHeight := cs.LineHeight
 	letterSpacingPx := codeSize * cs.LetterSpacingEm
-	codeFont := a.ResolvedCodeFont()
+	codeFont := a.resolvedCodeFont()
 	resolveInline := func(cur theme.Palette) (inlineBg, inlineFg, borderCol s.Color) {
 		fallbackCodeBg := cur.CodeBg
 		if fallbackCodeBg.A == 0 {
@@ -44,7 +44,7 @@ func (a *view) buildCodeAppearancePreviewRow(m locales.Messages, lightSpec, dark
 		)
 		previewBox.Children(func() {
 			parts := strings.Split(m.SettingsCodePreviewInline(), "`")
-			bodySize := a.Prefs.FontSizeValue()
+			bodySize := a.prefs.FontSizeValue()
 			inlineSize := max(float32(10), codeSize*0.92)
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(4)).Children(func() {
 				for i, part := range parts {

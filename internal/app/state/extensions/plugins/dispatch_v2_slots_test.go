@@ -4,8 +4,6 @@ package plugins
 import (
 	"errors"
 	"testing"
-
-	"plume/internal/infra/locales"
 )
 
 type stubV2SlotsContributor struct {
@@ -143,39 +141,5 @@ func TestV2SlotContributorsDispatchAndTerminalPrecedence(t *testing.T) {
 	unregSecond()
 	if handled, err := reg.RunInTerminal(TerminalRunReq{SessionID: "s1", Command: "echo hi"}); !handled || err == nil || err.Error() != "boom" {
 		t.Fatalf("expected first error propagated after disabling second: handled=%v err=%v", handled, err)
-	}
-}
-
-type stubSidebarRowStyleExt struct {
-	text   string
-	active bool
-}
-
-func (s *stubSidebarRowStyleExt) DecorateSidebarRow(SidebarRowStyleReq, locales.Messages) SidebarRowDecoration {
-	if !s.active {
-		return SidebarRowDecoration{}
-	}
-	return SidebarRowDecoration{
-		Active: true,
-		Pill:   &SidebarRowPill{Text: s.text},
-	}
-}
-
-func TestRegistryDecorateSidebarRowPriorityAndUnregister(t *testing.T) {
-	reg := NewRegistry()
-	low := &stubSidebarRowStyleExt{text: "01:00", active: true}
-	high := &stubSidebarRowStyleExt{text: "00:45", active: true}
-	unregLow := reg.RegisterExternalContributor(ExternalContributor{ID: "ext.low", Priority: 20, Contributor: low})
-	defer unregLow()
-	unregHigh := reg.RegisterExternalContributor(ExternalContributor{ID: "ext.high", Priority: 10, Contributor: high})
-
-	dec := reg.DecorateSidebarRow(SidebarRowStyleReq{SessionID: "s1", Status: SidebarRowRunning}, locales.Messages{})
-	if !dec.Active || dec.Pill == nil || dec.Pill.Text != "00:45" {
-		t.Fatalf("expected higher priority decorator 00:45, got %+v", dec)
-	}
-	unregHigh()
-	dec = reg.DecorateSidebarRow(SidebarRowStyleReq{SessionID: "s1", Status: SidebarRowRunning}, locales.Messages{})
-	if !dec.Active || dec.Pill == nil || dec.Pill.Text != "01:00" {
-		t.Fatalf("expected fallback decorator 01:00 after unregister, got %+v", dec)
 	}
 }

@@ -30,7 +30,8 @@ func RequestRevertMessageSimpleFor(
 		return
 	}
 	if isLastUser {
-		a.Overlays.Confirms.Revert = &state.RevertConfirmState{
+		win := a.CurrentWindow()
+		win.Confirms.Revert = &state.RevertConfirmState{
 			SessionID: view.Id,
 			Seq:       msg.Seq,
 			Restore:   msg.Text,
@@ -53,22 +54,30 @@ func OpenRevertConfirmFor(a *state.App, sessionID string, msg *state.ChatMessage
 	if r := []rune(preview); len(r) > 60 {
 		preview = string(r[:60]) + "…"
 	}
-	a.Overlays.Confirms.Revert = &state.RevertConfirmState{
+	win := a.CurrentWindow()
+	win.Confirms.Revert = &state.RevertConfirmState{
 		SessionID: view.Id,
 		Seq:       msg.Seq,
 		Preview:   preview,
 		Restore:   msg.Text,
 	}
+	win.SyncConfirmDialogSignals()
 	a.Signals.Notify(kit.DomainOverlays)
 }
 
 // ConfirmRevertMessage 执行撤回确认：仅向目标会话恢复草稿，截断写库失败时按会话精确回滚内存与草稿。
 func ConfirmRevertMessage(a *state.App) {
-	if a == nil || a.Overlays.Confirms.Revert == nil {
+	if a == nil {
 		return
 	}
-	st := a.Overlays.Confirms.Revert
-	a.Overlays.Confirms.Revert = nil
+	win := a.CurrentWindow()
+	if win == nil || win.Confirms.Revert == nil {
+		return
+	}
+	st := win.Confirms.Revert
+	win.Confirms.Revert = nil
+	win.ClearConfirmTarget()
+	win.SyncConfirmDialogSignals()
 	a.Signals.Notify(kit.DomainOverlays)
 	view := a.Views[st.SessionID]
 	if view == nil || view.Disposed || view.Cancel != nil || view.Truncating || view.Compacting || a.RT.Data.Store == nil {

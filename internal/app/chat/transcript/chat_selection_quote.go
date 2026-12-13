@@ -47,10 +47,10 @@ func observeSelQuote(q *state.SelectionQuoteState, ev ui.InputEvent, now time.Ti
 }
 
 func (a *view) observeSelectionQuoteRootInput(ev ui.InputEvent) {
-	now, lineH := ui.Current().Now(), a.Prefs.FontSizeValue()*1.6
-	seen, hitPane := map[*state.SessionView]bool{}, a.PaneAtPoint(ev.X, ev.Y)
-	for _, cp := range a.VisiblePanes() {
-		sv := a.ViewForPane(cp)
+	now, lineH := ui.Current().Now(), a.prefs.FontSizeValue()*1.6
+	seen, hitPane := map[*state.SessionView]bool{}, a.paneAtPoint(ev.X, ev.Y)
+	for _, cp := range a.visiblePanes() {
+		sv := a.viewForPane(cp)
 		if sv == nil || seen[sv] || (ev.Kind == ui.InputPointerUp && !sv.SelQuote.Pressing && hitPane != nil && hitPane != cp) {
 			continue
 		}
@@ -59,7 +59,7 @@ func (a *view) observeSelectionQuoteRootInput(ev ui.InputEvent) {
 			sv.SelQuote.Bump()
 		}
 	}
-	if sv := a.CurrentView(); sv != nil && !seen[sv] {
+	if sv := a.currentView(); sv != nil && !seen[sv] {
 		if observeSelQuote(&sv.SelQuote, ev, now, kit.ScrollY(sv.ScrollState), lineH) {
 			sv.SelQuote.Bump()
 		}
@@ -67,7 +67,7 @@ func (a *view) observeSelectionQuoteRootInput(ev ui.InputEvent) {
 }
 
 func (a *view) observeSelectionQuotePopoutInput(sw *state.SessionPopoutWindow, ev ui.InputEvent) {
-	if sw != nil && observeSelQuote(&sw.Viewport.SelQuote, ev, ui.Current().Now(), kit.ScrollY(sw.Viewport.ScrollState), a.Prefs.FontSizeValue()*1.6) {
+	if sw != nil && observeSelQuote(&sw.Viewport.SelQuote, ev, ui.Current().Now(), kit.ScrollY(sw.Viewport.ScrollState), a.prefs.FontSizeValue()*1.6) {
 		sw.Viewport.SelQuote.Bump()
 	}
 }
@@ -87,10 +87,10 @@ func (a *view) pluginSelectionActions(
 	quote, from string,
 	msgs locales.Messages,
 ) []stateplugins.SelectionActionItem {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return nil
 	}
-	return a.RT.Ext.Plugins.SelectionActions(stateplugins.SelectionActionReq{
+	return a.rt.Ext.Plugins.SelectionActions(stateplugins.SelectionActionReq{
 		PaneID:       paneID(cp),
 		SessionID:    paneSessionID(cp, view),
 		SelectedText: quote,
@@ -116,7 +116,7 @@ func (a *view) buildSelectionQuotePopoverFor(
 		func() ui.Rect { return focusedRowRect },
 		func() string { return selectedQuote },
 		func() string { return selectedFrom },
-		func() float32 { return kit.ScrollY(a.TranscriptViewportFor(cp, view).ScrollState) },
+		func() float32 { return kit.ScrollY(a.transcriptViewportFor(cp, view).ScrollState) },
 		nil,
 		theme.Reader(),
 	)
@@ -159,7 +159,7 @@ func (a *view) buildSelectionQuoteHostCore(
 	quoteTick *ui.Signal[uint64],
 	pal ui.Reader[theme.Palette],
 ) {
-	vp := a.TranscriptViewportFor(cp, view)
+	vp := a.transcriptViewportFor(cp, view)
 	if vp == nil {
 		return
 	}
@@ -181,7 +181,11 @@ func (a *view) buildSelectionQuoteHostCore(
 			q.Reset()
 			return selQuoteGeom{}
 		}
-		popoutBlocked := cp != nil && cp.IsPopout() && (a.HasPopoutModalOpen(cp.ID) || a.Overlays.Popovers.AnchorPaneID == cp.ID)
+		popoutBlocked := false
+		if cp != nil && cp.IsPopout() {
+			popWin := a.windowForPane(cp)
+			popoutBlocked = a.hasPopoutModalOpen(cp.ID) || (popWin != nil && (popWin.AnchorPaneID == cp.ID || popWin.HasAnyPanePopoverOpen()))
+		}
 		mainBlocked := (cp == nil || !cp.IsPopout()) && a.host.HasAnyOverlayOpen != nil && a.host.HasAnyOverlayOpen()
 		if popoutBlocked || mainBlocked {
 			return selQuoteGeom{}
@@ -196,7 +200,7 @@ func (a *view) buildSelectionQuoteHostCore(
 		if !q.HasAnchor && q.KeyboardPending {
 			q.KeyboardPending = false
 			if rowRect.W > 0 && rowRect.H > 0 && listRect.W > 0 && (!q.Dismissed || selQuote != q.LastQuote) {
-				lineH := a.Prefs.FontSizeValue() * 1.6
+				lineH := a.prefs.FontSizeValue() * 1.6
 				q.AnchorLocalX = min(max(rowRect.X+rowRect.W/2-listRect.X, 0), listRect.W)
 				q.AnchorTopDocY, q.AnchorSpanH = max(float32(0), rowRect.Y-listRect.Y+scrollY), min(rowRect.H, lineH*1.1)
 				q.HasAnchor, q.Dismissed, q.ReadyAt = true, false, time.Time{}
@@ -228,8 +232,8 @@ func (a *view) buildSelectionQuoteHostCore(
 				col = cp.PaneHandle.Bounds()
 			}
 		}
-		if col.W <= 0 && (cp == nil || cp.IsPrimary()) && a.ChatPaneHandle.Valid() {
-			col = a.ChatPaneHandle.Bounds()
+		if col.W <= 0 && (cp == nil || cp.IsPrimary()) && a.chatPaneHandle != nil && a.chatPaneHandle.Valid() {
+			col = a.chatPaneHandle.Bounds()
 		}
 		minX, maxX := overlay.PopoverEdgeMargin+halfW, winSize.Get().Width-overlay.PopoverEdgeMargin-halfW
 		if col.W > 0 {
@@ -428,7 +432,7 @@ func (a *view) buildArcReplyCoreControlsFor(
 				Disabled: func() bool { return disabled },
 				OnClick: func() {
 					if view.SwitchTurnVersion(userSeq, delta) {
-						a.Signals.Notify(kit.DomainChat)
+						a.signals.Notify(kit.DomainChat)
 					}
 				},
 			})
@@ -472,7 +476,7 @@ func (a *view) buildArcReplyCoreControlsFor(
 			IconSize: 15,
 			Radius:   curP.RBtn,
 			OnClick: func() {
-				if !a.Overlays.Confirms.ForkingSession {
+				if !a.windowForPane(cp).Confirms.ForkingSession {
 					a.host.ForkAtMessage(cp, msgRef)
 				}
 			},

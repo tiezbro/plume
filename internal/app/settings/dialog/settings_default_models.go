@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/settings/dialog/defaultmodels"
-	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/modelpicker"
@@ -47,11 +46,11 @@ func (a *view) sideChatDefaultModelValue() (string, bool) {
 		return a.host.SideChatDefaultModel()
 	}
 	var raw map[string]any
-	_ = a.Prefs.LoadPluginSettings("plume.side-chat", &raw)
+	_ = a.prefs.LoadPluginSettings("plume.side-chat", &raw)
 	id, _ := raw["defaultModelId"].(string)
-	enabled := a.Prefs.PluginEnabled("plume.side-chat", true)
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		enabled = a.RT.Ext.Plugins.IsEnabled("plume.side-chat")
+	enabled := a.prefs.PluginEnabled("plume.side-chat", true)
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+		enabled = a.rt.Ext.Plugins.IsEnabled("plume.side-chat")
 	}
 	return strings.TrimSpace(id), enabled
 }
@@ -62,32 +61,32 @@ func (a *view) saveSideChatDefaultModel(modelID string) error {
 		return a.host.SetSideChatDefaultModel(trimmed)
 	}
 	raw := map[string]any{}
-	_ = a.Prefs.LoadPluginSettings("plume.side-chat", &raw)
+	_ = a.prefs.LoadPluginSettings("plume.side-chat", &raw)
 	if trimmed == "" {
 		delete(raw, "defaultModelId")
 	} else {
 		raw["defaultModelId"] = trimmed
 	}
-	if err := a.Prefs.SavePluginSettings("plume.side-chat", raw); err != nil {
+	if err := a.prefs.SavePluginSettings("plume.side-chat", raw); err != nil {
 		return err
 	}
-	a.SavePreferences()
+	a.savePreferences()
 	_, enabled := a.sideChatDefaultModelValue()
-	a.SyncSideChatSettingsSignal(trimmed, enabled)
-	a.Signals.Notify(kit.DomainSettings)
+	a.syncSideChatSettingsSignal(trimmed, enabled)
+	a.signals.Notify(kit.DomainSettings)
 	return nil
 }
 
 func (a *view) defaultModelsHost(st *defaultmodels.State) defaultmodels.Host {
-	ss := a.SettingsSignals()
-	chatID := strings.TrimSpace(a.Prefs.Model)
-	if chatID == "" || a.ModelIndexByID(chatID) < 0 {
-		if active, ok := a.ActiveModel(); ok {
+	ss := a.settingsSignals()
+	chatID := strings.TrimSpace(a.prefs.Model)
+	if chatID == "" || a.modelIndexByID(chatID) < 0 {
+		if active, ok := a.activeModel(); ok {
 			chatID = strings.TrimSpace(active.Id)
 		}
 	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.ExtBundle != nil && a.RT.Ext.ExtBundle.Memory != nil && !st.MemoryLoaded {
-		if cfg, err := a.RT.Ext.ExtBundle.Memory.Settings(); err == nil {
+	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil && a.rt.Ext.ExtBundle.Memory != nil && !st.MemoryLoaded {
+		if cfg, err := a.rt.Ext.ExtBundle.Memory.Settings(); err == nil {
 			st.MemoryModel = strings.TrimSpace(cfg.SummarizeModel)
 			st.MemoryAutoEnabled = cfg.ProjectEnabled && cfg.AutoSummarizeEnabled
 			st.MemoryLoaded = true
@@ -98,24 +97,24 @@ func (a *view) defaultModelsHost(st *defaultmodels.State) defaultmodels.Host {
 	sideModel, _ := a.sideChatDefaultModelValue()
 	return defaultmodels.Host{
 		DefaultChatModel:  chatID,
-		DefaultImageModel: strings.TrimSpace(a.Prefs.ImageModel),
-		TitleModel:        strings.TrimSpace(a.Prefs.TitleModel),
+		DefaultImageModel: strings.TrimSpace(a.prefs.ImageModel),
+		TitleModel:        strings.TrimSpace(a.prefs.TitleModel),
 		MemoryModel:       st.MemoryModel,
 		SideChatModel:     sideModel,
 		ChatModels: func() []modelpicker.Option {
 			_ = ss.DefaultModelsRev.Get()
-			_ = a.Signals.Watch(kit.DomainComposer)
-			return composerModelPickerOptions(a.Models)
+			_ = a.signals.Watch(kit.DomainComposer)
+			return composerModelPickerOptions(a.models())
 		},
 		ImageModels: func() []modelpicker.Option {
 			_ = ss.DefaultModelsRev.Get()
-			_ = a.Signals.Watch(kit.DomainComposer)
-			return composerModelPickerOptions(setproviders.ImageModels(a.App))
+			_ = a.signals.Watch(kit.DomainComposer)
+			return composerModelPickerOptions(a.imageModels())
 		},
 		EffectiveImageHint: func() string {
 			_ = ss.DefaultModelsRev.Get()
-			_ = a.Signals.Watch(kit.DomainComposer)
-			imgs := setproviders.ImageModels(a.App)
+			_ = a.signals.Watch(kit.DomainComposer)
+			imgs := a.imageModels()
 			if len(imgs) > 0 {
 				return strings.TrimSpace(imgs[0].Name)
 			}
@@ -124,7 +123,7 @@ func (a *view) defaultModelsHost(st *defaultmodels.State) defaultmodels.Host {
 		AutoTitleEnabled: ss.AutoTitle.Get,
 		MemoryAvailable: func() bool {
 			_ = ss.DefaultModelsRev.Get()
-			return a.RT != nil && a.RT.Ext != nil && a.RT.Ext.ExtBundle != nil && a.RT.Ext.ExtBundle.Memory != nil
+			return a.rt != nil && a.rt.Ext != nil && a.rt.Ext.ExtBundle != nil && a.rt.Ext.ExtBundle.Memory != nil
 		},
 		MemoryAutoEnabled: func() bool {
 			_ = ss.MemoryAutoEnabled.Get()
@@ -133,30 +132,30 @@ func (a *view) defaultModelsHost(st *defaultmodels.State) defaultmodels.Host {
 		},
 		SideChatEnabled: func() bool {
 			_ = ss.SideChatEnabled.Get()
-			_ = a.Signals.Watch(kit.DomainPlugins)
+			_ = a.signals.Watch(kit.DomainPlugins)
 			_, enabled := a.sideChatDefaultModelValue()
 			return enabled
 		},
 		Reduced: func() bool {
 			_ = ss.ReduceMotion.Get()
-			return a.WatchReduceMotion()
+			return a.watchReduceMotion()
 		},
 		OnSelectChatModel: func(modelID string) {
-			setproviders.SetDefaultModelID(a.App, a.host.Providers, modelID)
+			a.setDefaultModelID(modelID)
 		},
 		OnSelectImageModel: func(modelID string) {
-			setproviders.SetImageModelID(a.App, modelID)
+			a.setImageModelID(modelID)
 		},
 		OnSelectTitleModel: func(modelID string) {
-			a.Prefs.TitleModel = strings.TrimSpace(modelID)
-			a.SavePreferences()
-			a.Signals.Notify(kit.DomainSettings)
+			a.prefs.TitleModel = strings.TrimSpace(modelID)
+			a.savePreferences()
+			a.signals.Notify(kit.DomainSettings)
 		},
 		OnSelectMemoryModel: func(modelID string) error {
-			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.ExtBundle == nil || a.RT.Ext.ExtBundle.Memory == nil {
+			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.ExtBundle == nil || a.rt.Ext.ExtBundle.Memory == nil {
 				return nil
 			}
-			store := a.RT.Ext.ExtBundle.Memory
+			store := a.rt.Ext.ExtBundle.Memory
 			cfg, err := store.Settings()
 			if err != nil {
 				return err
@@ -169,8 +168,8 @@ func (a *view) defaultModelsHost(st *defaultmodels.State) defaultmodels.Host {
 			st.MemoryAutoEnabled = cfg.ProjectEnabled && cfg.AutoSummarizeEnabled
 			st.MemoryLoaded = true
 			a.memorySettingsState().Invalidate()
-			a.SyncMemorySettingsSignal(st.MemoryModel, st.MemoryAutoEnabled)
-			a.Signals.Notify(kit.DomainSettings)
+			a.syncMemorySettingsSignal(st.MemoryModel, st.MemoryAutoEnabled)
+			a.signals.Notify(kit.DomainSettings)
 			return nil
 		},
 		OnSelectSideChatModel: a.saveSideChatDefaultModel,
@@ -179,13 +178,13 @@ func (a *view) defaultModelsHost(st *defaultmodels.State) defaultmodels.Host {
 }
 
 func (a *view) watchDefaultModelsHostSync(st *defaultmodels.State) {
-	ss := a.SettingsSignals()
+	ss := a.settingsSignals()
 	first := true
 	ui.Watch(func() [3]uint64 {
 		return [3]uint64{
 			ss.DefaultModelsRev.Get(),
-			a.Signals.Watch(kit.DomainComposer),
-			a.Signals.Watch(kit.DomainPlugins),
+			a.signals.Watch(kit.DomainComposer),
+			a.signals.Watch(kit.DomainPlugins),
 		}
 	}, func(_, _ [3]uint64) {
 		if first {
@@ -204,9 +203,9 @@ func (a *view) buildDefaultModelsSettingsPage(m locales.Messages) {
 
 func (a *view) buildDefaultModelsSettingsOverlays() {
 	ui.DynamicOn(func() bool {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		_ = a.Signals.Watch(kit.DomainOverlays)
-		return a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecDefaultModels
+		_ = a.signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainOverlays)
+		return a.settings.SettingsOpen && a.settings.SettingsSection == state.SecDefaultModels
 	}, func(active bool) {
 		if !active {
 			return

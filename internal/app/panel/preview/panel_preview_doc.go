@@ -76,16 +76,16 @@ func docMemorySessionID(h *Host, tabID int) string {
 }
 
 func (a *view) shouldRouteMemoryDocToSessionPanel(targetSID string) bool {
-	if targetSID == "" || targetSID == a.CurrentID {
+	if targetSID == "" || targetSID == a.currentID() {
 		return false
 	}
-	if a.CurrentID != "" {
+	if a.currentID() != "" {
 		return true
 	}
-	if a.Panels.SessionPanels != nil && a.Panels.SessionPanels[targetSID] != nil {
+	if a.panels.SessionPanels != nil && a.panels.SessionPanels[targetSID] != nil {
 		return true
 	}
-	_, exists := a.FindSession(targetSID)
+	_, exists := a.findSession(targetSID)
 	return exists
 }
 
@@ -105,13 +105,13 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 	targetSID := strings.TrimSpace(sessionID)
 	effectiveSID := targetSID
 	if effectiveSID == "" {
-		effectiveSID = a.CurrentID
+		effectiveSID = a.currentID()
 	}
 	cloned := bytes.Clone(data)
 
 	// 后台非当前激活会话：写入 SessionPanels[targetSID]，绝不弹出覆盖当前激活会话面板。
 	if a.shouldRouteMemoryDocToSessionPanel(targetSID) {
-		sp := a.EnsureSessionPanel(targetSID)
+		sp := a.ensureSessionPanel(targetSID)
 		sp.Open = true
 		for _, tab := range sp.Tabs {
 			if tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil &&
@@ -124,21 +124,21 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 				return nil
 			}
 		}
-		a.Panels.NextPanelTabID++
+		a.panels.NextPanelTabID++
 		st := &state.PreviewPanelState{
 			RelPath: cleanName, Mode: state.PreviewLoading, SizeBytes: int64(len(cloned)),
 			DocMemoryID: cleanID, DocMemoryName: cleanName, DocMemoryBytes: cloned,
 		}
-		tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
+		tab := &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
 		sp.Tabs = append(sp.Tabs, tab)
 		sp.ActiveTabID = tab.Id
 		a.loadMemoryDocumentPreview(tab.Id, st, targetSID)
 		return nil
 	}
 
-	a.ClosePanelAddMenu()
-	a.Panels.PanelOpen = true
-	for _, tab := range a.Panels.PanelTabs {
+	a.closePanelAddMenu()
+	a.panels.PanelOpen = true
+	for _, tab := range a.panels.PanelTabs {
 		if tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.DocMemoryID == cleanID {
 			owner := docMemorySessionID(a.host, tab.Id)
 			if owner != "" && effectiveSID != "" && owner != effectiveSID {
@@ -147,24 +147,24 @@ func (a *view) openMemoryDocumentPreview(sessionID, docID, name string, data []b
 			st := tab.Preview
 			st.DocMemoryName, st.DocMemoryBytes = cleanName, cloned
 			st.RelPath, st.SizeBytes = cleanName, int64(len(cloned))
-			a.DropActiveStartTab()
-			a.Panels.ActivePanelTabID = tab.Id
-			a.Panels.PanelHeader.RevealActiveTab = true
+			a.dropActiveStartTab()
+			a.panels.ActivePanelTabID = tab.Id
+			a.panels.PanelHeader.RevealActiveTab = true
 			a.loadMemoryDocumentPreview(tab.Id, st, effectiveSID)
-			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 			return nil
 		}
 	}
 
-	a.Panels.NextPanelTabID++
+	a.panels.NextPanelTabID++
 	st := &state.PreviewPanelState{
 		RelPath: cleanName, Mode: state.PreviewLoading, SizeBytes: int64(len(cloned)),
 		DocMemoryID: cleanID, DocMemoryName: cleanName, DocMemoryBytes: cloned,
 	}
-	tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
-	a.InsertPanelTab(tab)
+	tab := &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
+	a.insertPanelTab(tab)
 	a.loadMemoryDocumentPreview(tab.Id, st, effectiveSID)
-	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	return nil
 }
 
@@ -219,7 +219,7 @@ func (a *view) loadMemoryDocumentPreview(tabID int, st *state.PreviewPanelState,
 		sid = docMemorySessionID(a.host, tabID)
 	}
 	if sid == "" {
-		sid = a.CurrentID
+		sid = a.currentID()
 	}
 	// 当 tabID <= 0（或 host == nil）时仅在局部栈上持有临时态，不写入 Host.docStates。
 	localRT := &docPreviewRuntimeState{SessionID: sid}
@@ -258,14 +258,14 @@ func (a *view) loadMemoryDocumentPreview(tabID int, st *state.PreviewPanelState,
 			st.Mode = state.PreviewDocument
 		}
 		st.ContentGen++
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 		if a.host != nil && a.host.WindowSyncer != nil {
 			a.host.WindowSyncer.NotifyPopoutWindows()
 		}
 	}
 
 	// 无头测试未注入 Dispatch 队列时同步解析，避免异步回调落空。
-	update := a.RT.DispatchFn()
+	update := a.rt.DispatchFn()
 	if update == nil {
 		prev, err := documents.ParseBytes(ctx, name, raw)
 		applyResult(tabID, prev, err)
@@ -315,7 +315,7 @@ func (a *view) buildDocumentPreviewPane(tab *state.PanelTab, st *state.PreviewPa
 				Tables:          rt.GridData,
 				TotalTables:     rt.Preview.TotalTables,
 				TruncatedTables: rt.Preview.TruncatedTables,
-				Reduced:         a.ReduceMotion(),
+				Reduced:         a.reduceMotion(),
 				Labels: docgrid.Labels{
 					EmptyNoTables:  m.DocPrevNoTables(),
 					EmptyTable:     m.DocPrevEmptyTable(),

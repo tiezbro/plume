@@ -1,5 +1,4 @@
-// Package sessioncards 提供 plume.session-status-cards 内置插件的纯 Go 领域层：
-// 包含插件标识、偏好设置模型、协程安全的会话回合计时跟踪器与耗时格式化纯函数（零 GUI 依赖）。
+// tracker.go 实现会话状态卡片的偏好模型、协程安全的回合计时追踪器（Tracker）与耗时格式化纯函数（零 GUI 依赖）。
 package sessioncards
 
 import (
@@ -228,6 +227,56 @@ func (t *Tracker) ClearPaused(sessionID string) {
 	if entry := t.entries[sessionID]; entry != nil && entry.Paused {
 		entry.Paused = false
 		entry.PausedElapsed = 0
+	}
+}
+
+// recordCompletedFallback 在中途热启用或收到带完成态的 session.status 快照时，
+// 回填已完成结果与起止耗时（已有更新鲜的完成记录时不覆写）。
+func (t *Tracker) recordCompletedFallback(sessionID string, startedAt, finishedAt time.Time) {
+	if t == nil || sessionID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.entries == nil {
+		t.entries = map[string]*TimingSnapshot{}
+	}
+	entry := t.entries[sessionID]
+	if entry != nil && !entry.Running && entry.Outcome == "completed" {
+		if !entry.HasDuration && !startedAt.IsZero() && !finishedAt.IsZero() {
+			d := finishedAt.Sub(startedAt)
+			if d < 0 {
+				d = 0
+			}
+			entry.StartedAt = startedAt
+			entry.FinishedAt = finishedAt
+			entry.LastDuration = d
+			entry.HasDuration = true
+		}
+		return
+	}
+	if entry == nil {
+		entry = &TimingSnapshot{}
+		t.entries[sessionID] = entry
+	}
+	entry.Running = false
+	entry.Paused = false
+	entry.PausedElapsed = 0
+	entry.Outcome = "completed"
+	entry.Acknowledged = false
+	if !startedAt.IsZero() {
+		entry.StartedAt = startedAt
+	}
+	if !finishedAt.IsZero() {
+		entry.FinishedAt = finishedAt
+	}
+	if !entry.StartedAt.IsZero() && !entry.FinishedAt.IsZero() {
+		d := entry.FinishedAt.Sub(entry.StartedAt)
+		if d < 0 {
+			d = 0
+		}
+		entry.LastDuration = d
+		entry.HasDuration = true
 	}
 }
 

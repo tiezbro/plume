@@ -145,7 +145,7 @@ func (a *view) buildFileTreeInlineRenameRow(st *state.FilesPanelState, r fileLis
 				if k.Mods == 0 && k.Key == ui.KeyEscape {
 					st.RenamingPath = ""
 					st.RenameDraft = ""
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 					return true
 				}
 				return false
@@ -297,7 +297,7 @@ func (a *view) buildFileTreeNodeRow(
 			ui.Show(hoveredSig, func() {
 				kit.MiniActionButton("ft-cp-"+nodePath, icons.Copy, locales.SettingsModelsCopyPath, func() {
 					c.WriteClipboard(nodePath)
-					a.PushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
+					a.pushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
 				})
 				kit.MiniActionButton("ft-rev-"+nodePath, icons.ExternalLink, locales.SettingsRevealInFinder, func() {
 					mygo.Shell.ShowItemInFolder(nodePath)
@@ -329,6 +329,6 @@ func (a *view) buildFileTreeNodeRow(
 				a.host.OpenFilePreview(nodePath)
 			}
 		}
-		a.Signals.Notify(kit.DomainPanel)
+		a.signals.Notify(kit.DomainPanel)
 	})
 }

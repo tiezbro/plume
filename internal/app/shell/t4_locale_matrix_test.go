@@ -86,7 +86,7 @@ func TestT4Matrix1MainChatDraftTranscriptApprovalAndMarkdownHooks(t *testing.T) 
 		}},
 	}
 	v.Messages = append(v.Messages, htmlMathMsg)
-	h.app.Overlays.Approvals = []*state.PendingApproval{{
+	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID: "ap-t4-1", SessionID: sid, ToolName: "bash",
 			Title: "Run build check?", AllowAlways: true,

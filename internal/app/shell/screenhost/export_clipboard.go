@@ -132,6 +132,32 @@ func (s *Service) ExportMediaFile(ctx context.Context, pluginID, mediaRef, rawDi
 	return capext.ExportFileResult{Path: dst, Size: int64(len(raw))}, nil
 }
 
+// ExportFileBytes 将受控报表或文本数据字节（白名单安全扩展名）原子写入桌面或该插件已授权导出目录，严防目录穿越与符号链接覆盖。
+func (s *Service) ExportFileBytes(_ context.Context, pluginID, rawDir, filename string, data []byte) (capext.ExportFileResult, error) {
+	if s == nil {
+		return capext.ExportFileResult{}, pluginapi.NewError(pluginapi.CodeProcessExited, "screenhost unavailable")
+	}
+	if len(data) == 0 {
+		return capext.ExportFileResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "export file content is empty")
+	}
+	safeName, err := sanitizeExportBytesFilename(filename)
+	if err != nil {
+		return capext.ExportFileResult{}, err
+	}
+	targetDir, err := s.resolveAuthorizedExportDir(strings.TrimSpace(pluginID), rawDir)
+	if err != nil {
+		return capext.ExportFileResult{}, err
+	}
+	dst := filepath.Join(targetDir, safeName)
+	if info, lerr := os.Lstat(dst); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return capext.ExportFileResult{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "refusing to overwrite symlink export target")
+	}
+	if err := atomicfile.WritePrivate(dst, data); err != nil {
+		return capext.ExportFileResult{}, err
+	}
+	return capext.ExportFileResult{Path: dst, Size: int64(len(data))}, nil
+}
+
 func (s *Service) resolveAuthorizedExportDir(pluginID, rawDir string) (string, error) {
 	desktop := DefaultDesktopDir()
 	expanded := expandHomeDir(rawDir)
@@ -330,5 +356,30 @@ func sanitizeExportFilename(raw string) string {
 		return clean
 	default:
 		return clean + ".png"
+	}
+}
+
+func sanitizeExportBytesFilename(raw string) (string, error) {
+	base := strings.TrimSpace(filepath.Base(strings.TrimSpace(raw)))
+	if base == "" || base == "." || base == ".." {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "export filename is required")
+	}
+	var b strings.Builder
+	for _, r := range base {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:<>|?*"`, r) {
+			b.WriteByte('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	clean := strings.Trim(b.String(), ". ")
+	if clean == "" {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid export filename")
+	}
+	switch strings.ToLower(filepath.Ext(clean)) {
+	case ".csv", ".tsv", ".json", ".txt", ".md":
+		return clean, nil
+	default:
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "unsupported export file extension")
 	}
 }

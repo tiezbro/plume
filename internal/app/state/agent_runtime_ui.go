@@ -60,7 +60,7 @@ type AgentRuntimeState struct {
 	TracePanel            statediag.TracePanelState
 	ScriptsSettings       statediag.ScriptsSettingsState
 	SetupBar              statediag.SetupStatusBar
-	EnvRuntime            envview.RuntimeState
+	Approvals             []*PendingApproval
 	RunningScripts        map[string]*envview.RunningScriptInfo
 	RepoScriptsCache      RepoScriptsCacheState
 	Steward               StewardBannerState
@@ -394,7 +394,11 @@ func ResolveSessionWebViewTarget(a *App, cp *ChatPane) (popout bool, windowID st
 		return true, "session-" + sw.SessionID, ExtractPopoutWebViewFactory(sw.Win)
 	}
 	if a != nil {
-		for _, cand := range []*ChatPane{a.Overlays.RenderPane, cp} {
+		var renderPane *ChatPane
+		if curWin := a.CurrentWindow(); curWin != nil {
+			renderPane = curWin.RenderPane
+		}
+		for _, cand := range []*ChatPane{renderPane, cp} {
 			if cand == nil || !cand.IsPopout() {
 				continue
 			}

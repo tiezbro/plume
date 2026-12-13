@@ -99,7 +99,7 @@ func (a *view) buildMermaidBlock(cb *markdown.CodeBlockView, pal ui.Reader[theme
 			cur := pal.Get()
 			return mermaidBlockKey{
 				code:      cb.Code(),
-				pluginRev: a.Signals.Watch(kit.DomainPlugins),
+				pluginRev: a.signals.Watch(kit.DomainPlugins),
 				darkMixQ:  uint8(cur.DarkMix*4 + 0.5),
 				card:      cur.Card,
 				ink:       cur.Ink,
@@ -156,7 +156,7 @@ func (a *view) buildNativeUIBlock(
 			return true
 		}
 		if resolvedSID != "" {
-			if sum, ok := a.FindSession(resolvedSID); ok && (sum.IsSubsession() || sum.IsChild()) {
+			if sum, ok := a.findSession(resolvedSID); ok && (sum.IsSubsession() || sum.IsChild()) {
 				return true
 			}
 		}
@@ -169,11 +169,11 @@ func (a *view) buildNativeUIBlock(
 				enabled bool
 				locale  string
 			} {
-				_ = a.Signals.Watch(kit.DomainSettings)
+				_ = a.signals.Watch(kit.DomainSettings)
 				return struct {
 					enabled bool
 					locale  string
-				}{enabled: a.NativeUIEnabled() && kind != KindThinking, locale: readLocale()}
+				}{enabled: a.nativeUIEnabled() && kind != KindThinking, locale: readLocale()}
 			})
 			ui.DynamicOn(openMemo.Get, func(okState struct {
 				enabled bool
@@ -189,7 +189,7 @@ func (a *view) buildNativeUIBlock(
 					if sv != nil {
 						renderKey = fmt.Sprintf("nui-%s-%s-%d-%d", paneID, sv.UiKey(), msgID, srcLine)
 					}
-					nativeui.RenderStreamingPlaceholder(renderKey, nativeUILabelsFor(locales.In(okState.locale)), a.ReduceMotion())
+					nativeui.RenderStreamingPlaceholder(renderKey, nativeUILabelsFor(locales.In(okState.locale)), a.reduceMotion())
 					return
 				}
 				a.renderPlainCodeBlock(cb, msgID, sessionID, paneID)
@@ -200,16 +200,16 @@ func (a *view) buildNativeUIBlock(
 		// 已闭合块：一旦消息完成、落库序号就绪且会话持久化状态已加载，即停止订阅全局 DomainChat，
 		// 彻底杜绝后续新消息流式输出销毁重建旧消息的交互表单与下拉框。
 		keyMemo := ui.NewMemo(func() nativeUIBlockKey {
-			_ = a.Signals.Watch(kit.DomainSettings)
-			enabled := a.NativeUIEnabled() && kind != KindThinking
+			_ = a.signals.Watch(kit.DomainSettings)
+			enabled := a.nativeUIEnabled() && kind != KindThinking
 			if !enabled {
 				return nativeUIBlockKey{enabled: false}
 			}
 			sv := a.resolveSessionView(sessionID)
 			ownerMsg := findOwnerMessage(sv, msgID)
-			needStoreLoad := sv != nil && !sv.NativeUI.Loaded && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil
+			needStoreLoad := sv != nil && !sv.NativeUI.Loaded && a.rt != nil && a.rt.Data != nil && a.rt.Data.Store != nil
 			if ownerMsg == nil || !ownerMsg.Done || (ownerMsg.Seq < 0 && msgID > 0) || needStoreLoad {
-				_ = a.Signals.Watch(kit.DomainChat)
+				_ = a.signals.Watch(kit.DomainChat)
 				sv = a.resolveSessionView(sessionID)
 				ownerMsg = findOwnerMessage(sv, msgID)
 			}
@@ -270,7 +270,7 @@ func (a *view) buildNativeUIBlock(
 				Key:           renderKey,
 				PaneKey:       a.resolveNativeUIPaneKey(paneID),
 				Interactive:   func() bool { return nk.interactive },
-				ReducedMotion: a.ReduceMotion(),
+				ReducedMotion: a.reduceMotion(),
 				Labels:        nativeUILabelsFor(locales.In(nk.locale)),
 				OnStateChange: func(raw json.RawMessage) {
 					if sv != nil {
@@ -304,10 +304,10 @@ func (a *view) resolveNativeUIPaneKey(paneID string) string {
 	if k := strings.TrimSpace(paneID); k != "" {
 		return k
 	}
-	if rp := a.Overlays.RenderPane; rp != nil && rp.IsPopout() {
+	if rp := a.currentWindow().RenderPane; rp != nil && rp.IsPopout() {
 		return "popout:" + rp.SessionID
 	}
-	if wp := a.WindowPopoutPane(); wp != nil {
+	if wp := a.windowPopoutPane(); wp != nil {
 		return wp.ID
 	}
 	return "primary"
@@ -346,11 +346,11 @@ func resolveBlockState(view *state.SessionView, persistKey string) *nativeui.Blo
 }
 
 func (a *view) ensureSessionNativeUIStatesLoaded(view *state.SessionView, sessionID string) {
-	if view == nil || sessionID == "" || view.NativeUI.Loaded || view.NativeUI.Loading || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+	if view == nil || sessionID == "" || view.NativeUI.Loaded || view.NativeUI.Loading || a.rt == nil || a.rt.Data == nil || a.rt.Data.Store == nil {
 		return
 	}
 	view.NativeUI.Loading = true
-	rt, store, lifeCtx := a.RT, a.RT.Data.Store, a.RT.LifeCtx
+	rt, store, lifeCtx := a.rt, a.rt.Data.Store, a.rt.LifeCtx
 	if lifeCtx == nil {
 		lifeCtx = context.Background()
 	}
@@ -372,7 +372,7 @@ func (a *view) ensureSessionNativeUIStatesLoaded(view *state.SessionView, sessio
 			}
 		}
 		if notify {
-			a.Signals.Notify(kit.DomainChat)
+			a.signals.Notify(kit.DomainChat)
 		}
 	}
 	if update == nil {

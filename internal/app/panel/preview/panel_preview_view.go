@@ -52,7 +52,7 @@ func (a *view) applyPreviewRevealHighlight(st *state.PreviewPanelState, pal ui.R
 		st.RevealAt = now
 	}
 	computeAlpha := func(t time.Time) (alpha float32, wait time.Duration, done bool) {
-		reduced := a.ReduceMotion() || pal.Peek().Reduced
+		reduced := a.reduceMotion() || pal.Peek().Reduced
 		elapsed := max(time.Duration(0), t.Sub(st.RevealAt))
 		if (reduced && elapsed >= previewRevealHold) || (!reduced && elapsed >= previewRevealHold+previewRevealFade) {
 			return 0, 0, true
@@ -112,7 +112,7 @@ func (a *view) refreshPreviewIfChanged(st *state.PreviewPanelState) {
 }
 
 func (a *view) refreshPreviewIfChangedAt(tabID int, st *state.PreviewPanelState, targetLine int) {
-	if st == nil || st.Path == "" || !a.RT.HasDispatch() || st.Loading {
+	if st == nil || st.Path == "" || !a.rt.HasDispatch() || st.Loading {
 		return
 	}
 	prevMode := st.Mode
@@ -126,7 +126,7 @@ func (a *view) refreshPreviewIfChangedAt(tabID int, st *state.PreviewPanelState,
 	filePath := st.Path
 	prevMod := st.ModTime
 	prevSize := st.SizeBytes
-	update := a.RT.Dispatch
+	update := a.rt.Dispatch
 	go func() {
 		info, err := os.Stat(filePath)
 		if err != nil || !info.Mode().IsRegular() {
@@ -199,8 +199,8 @@ func (a *view) buildPreviewPane(tab *state.PanelTab) {
 	).Children(func() {
 		a.buildPreviewHeader(tab, st)
 		ui.DynamicOn(func() previewBodyKey {
-			_ = a.Signals.Watch(kit.DomainPanel)
-			_ = a.Signals.Watch(kit.DomainPlugins)
+			_ = a.signals.Watch(kit.DomainPanel)
+			_ = a.signals.Watch(kit.DomainPlugins)
 			return previewBodyKey{
 				mode: st.Mode, contentGen: st.ContentGen, showSource: st.ShowSource, wrap: st.Wrap,
 				textTruncated: st.TextTruncated, textSlice: st.TextSlice, hasEd: st.Ed != nil, hasBitmap: st.Bitmap != nil,
@@ -276,7 +276,7 @@ func (a *view) buildPreviewPane(tab *state.PanelTab) {
 		})
 	})
 	overlay.PopoverHost(func() bool {
-		_ = a.Signals.Watch(kit.DomainOverlays)
+		_ = a.signals.Watch(kit.DomainOverlays)
 		return st.TreePopoverOpen && st.TreeState != nil && a.host.BuildPreviewFileTree != nil && a.host.PreparePreviewFileTree != nil
 	}, overlay.PopoverHostOptions{}, func() {
 		a.buildPreviewFileTreePopover(tab, st)
@@ -289,8 +289,8 @@ func (a *view) renderPreviewEditor(tab *state.PanelTab, st *state.PreviewPanelSt
 		if a.host.PlumeEditorTheme != nil {
 			srcEd.Theme = a.host.PlumeEditorTheme(cur, cur.Shell)
 		}
-		srcEd.Font = editor.Font{Family: a.ResolvedCodeFont(), Size: a.Prefs.CodeFontSizeValue()}
-		srcEd.LineHeight, srcEd.SoftWrap = a.Prefs.CodeLineHeightValue(), st.Wrap
+		srcEd.Font = editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()}
+		srcEd.LineHeight, srcEd.SoftWrap = a.prefs.CodeLineHeightValue(), st.Wrap
 	}
 	applyEdProps(pal.Peek())
 	a.applyPreviewRevealHighlight(st, pal)
@@ -303,7 +303,7 @@ func (a *view) renderPreviewEditor(tab *state.PanelTab, st *state.PreviewPanelSt
 			}
 		})
 	}
-	settingsRev := a.Signals.Signal(kit.DomainSettings)
+	settingsRev := a.signals.Signal(kit.DomainSettings)
 	type edStyleKey struct {
 		pal         theme.Palette
 		settingsRev uint64
@@ -331,16 +331,16 @@ func (a *view) renderPreviewEditor(tab *state.PanelTab, st *state.PreviewPanelSt
 	clipSize := clip.Size()
 	var lastStableW float32
 	ui.Effect(func() {
-		if w := clipSize.Get().Width; w > 0 && !a.Panels.PanelResizer.IsDragging() && !a.SidebarResizer.IsDragging() {
+		if w := clipSize.Get().Width; w > 0 && !a.panels.PanelResizer.IsDragging() && !a.sidebarResizer.IsDragging() {
 			lastStableW = w
 		}
 	})
 	clip.Children(func() {
 		kit.EditorViewWithRef(mountedEd, &tab.Handle).Key(key).Style(s.Height(s.Fill), s.Dynamic(func() s.Attr {
-			if a.Panels.PanelResizer.IsDragging() || a.SidebarResizer.IsDragging() {
+			if a.panels.PanelResizer.IsDragging() || a.sidebarResizer.IsDragging() {
 				w := lastStableW
 				if w <= 0 {
-					w = a.Panels.PanelLastBodyW
+					w = a.panels.PanelLastBodyW
 				}
 				if w > 0 {
 					return s.Of(s.Width(w), s.NoShrink(true))

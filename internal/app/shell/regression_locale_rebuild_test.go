@@ -61,7 +61,7 @@ func TestRegressionLocaleSwitchKeepsWindowView(t *testing.T) {
 			name: "当前会话审批卡",
 			open: func(t *testing.T, h *harness, sessionID string) {
 				h.app.CurrentID = sessionID
-				h.app.Overlays.Approvals = []*state.PendingApproval{{
+				h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 					Req: agent.ApprovalRequest{
 						ID: "ap-locale-1", SessionID: sessionID, ToolName: "bash",
 						Title: "Run command?", AllowAlways: true,
@@ -78,7 +78,7 @@ func TestRegressionLocaleSwitchKeepsWindowView(t *testing.T) {
 			name: "他话待审横幅",
 			open: func(t *testing.T, h *harness, sessionID string) {
 				h.app.CurrentID = sessionID
-				h.app.Overlays.Approvals = []*state.PendingApproval{{
+				h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
 					Req: agent.ApprovalRequest{
 						ID: "ap-locale-other", SessionID: "s-other", ToolName: "bash",
 						Title: "Run other command?",

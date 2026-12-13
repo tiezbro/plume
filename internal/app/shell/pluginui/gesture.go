@@ -12,12 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
-
-	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/ui/tokens/theme"
 )
 
 const (
@@ -350,26 +346,4 @@ func firstNodeSummaryText(nodes []uischema.Node) string {
 		}
 	}
 	return ""
-}
-
-func buildExternalSidebarRowDecoration(doc uischema.Document) stateplugins.SidebarRowDecoration {
-	p := theme.Reader().Peek()
-	col := p.Accent
-	if len(doc.Nodes) > 0 {
-		col = map[uischema.Tone]s.Color{uischema.ToneSuccess: p.Ok, uischema.ToneWarning: p.Warning, uischema.ToneDanger: p.Danger}[doc.Nodes[0].EffectiveTone()]
-		if col == (s.Color{}) {
-			col = p.Accent
-		}
-	}
-	var pill *stateplugins.SidebarRowPill
-	if lbl := firstNonEmptyStr(doc.Badge, doc.Title); lbl != "" {
-		pill = &stateplugins.SidebarRowPill{
-			Text: lbl, Tooltip: doc.Tooltip, Icon: resolveSlotIcon(doc.Icon), TextColor: col,
-			BgColor: col.Alpha(theme.Lerp(0.10, 0.16, p.DarkMix)), BorderColor: col.Alpha(theme.Lerp(0.36, 0.48, p.DarkMix)), Mono: true,
-		}
-	}
-	return stateplugins.SidebarRowDecoration{
-		Active: true, HasBackground: true, Background: col.Alpha(theme.Lerp(0.08, 0.14, p.DarkMix)),
-		BorderColor: col.Alpha(theme.Lerp(0.30, 0.42, p.DarkMix)), BorderWidth: 1, Radius: p.RBtn, HideLeadingStatus: true, HideUpdatedAt: true, Pill: pill,
-	}
 }

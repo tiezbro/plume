@@ -48,8 +48,8 @@ func (a *view) focusElementDeferred(ref *ui.Element) {
 		c.Post(focus)
 		return
 	}
-	if a.RT != nil && a.RT.HasDispatch() {
-		a.RT.Dispatch(focus)
+	if a.rt != nil && a.rt.HasDispatch() {
+		a.rt.Dispatch(focus)
 		return
 	}
 	focus()
@@ -132,7 +132,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 				if st.TreeScrollTo != nil {
 					st.TreeScrollTo(next)
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				return
 			}
 		}
@@ -153,7 +153,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 			if !n.Loaded && !n.Loading {
 				a.loadFileTreeDir(st, n, nil)
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 			return
 		}
 		rows := rowsFn()
@@ -161,7 +161,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 		if idx >= 0 && idx+1 < len(rows) && rows[idx+1].Node != nil && rows[idx+1].Depth == rows[idx].Depth+1 {
 			a.selectFileTreeNode(st, rows, idx+1, 0)
 			st.PendingFocusPath = rows[idx+1].Node.Path
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 		}
 	})
 	row.OnShortcut(0, ui.KeyLeft, func() {
@@ -171,7 +171,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 		if nodeIsDir {
 			if n := findFileTreeNode(st.Roots, nodePath); n != nil && n.Open {
 				n.Open = false
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 				return
 			}
 		}
@@ -182,7 +182,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 				if rows[prev].Node != nil && rows[prev].Depth < rows[idx].Depth {
 					a.selectFileTreeNode(st, rows, prev, 0)
 					st.PendingFocusPath = rows[prev].Node.Path
-					a.Signals.Notify(kit.DomainPanel)
+					a.signals.Notify(kit.DomainPanel)
 					break
 				}
 			}
@@ -201,7 +201,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 			if n.Open && !n.Loaded && !n.Loading {
 				a.loadFileTreeDir(st, n, nil)
 			}
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 		} else if a.host.OpenFilePreview != nil {
 			a.host.OpenFilePreview(nodePath)
 		}
@@ -259,7 +259,7 @@ func (a *view) attachFileTreeContextMenu(st *state.FilesPanelState, nodePath str
 				if st.Query != "" {
 					a.runFilesSearch(st)
 				}
-				a.Signals.Notify(kit.DomainPanel)
+				a.signals.Notify(kit.DomainPanel)
 			})
 		}
 		menu.Separator()
@@ -293,13 +293,13 @@ func (a *view) attachFileTreeContextMenu(st *state.FilesPanelState, nodePath str
 			menu.Separator()
 		}
 		menu.Item(locales.PreviewOpenDefault()).OnClick(func() {
-			a.OpenLocalPath(nodePath)
+			a.openLocalPath(nodePath)
 		})
 		menu.Item(locales.SettingsRevealInFinder()).OnClick(func() { mygo.Shell.ShowItemInFolder(nodePath) })
 		menu.Item(locales.FilesOpenInTerminal()).OnClick(func() { a.openDirInTerminalTab(targetDir) })
 		menu.Item(locales.SettingsModelsCopyPath()).OnClick(func() {
 			c.WriteClipboard(nodePath)
-			a.PushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
+			a.pushToast(ui.Toast{Title: locales.SettingsModelsCopiedPathToast(), Type: "success"})
 		})
 	})
 }

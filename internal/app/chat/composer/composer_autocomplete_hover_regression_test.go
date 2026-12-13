@@ -80,7 +80,7 @@ func runAutocompleteHoverScenario(t *testing.T, kind state.ComposerTriggerKind, 
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Justify(s.End)).Children(func() {
 			ui.Box().Key("mock-composer").Style(s.Width(s.Fill), s.Height(48), s.Background(p.Float)).Ref(&a.Composer.ComposerHandle)
 		})
-		v.buildComposerAutocompletePopover()
+		v.buildComposerAutocompletePopoverFor(a.MainWindow(), a.ActivePaneScope())
 	}, 720, 520)
 
 	tt.Frame()
@@ -264,7 +264,7 @@ func TestComposerAutocompleteScrollStableAndMatchWidth(t *testing.T) {
 					ui.Box().Key("mock-composer").Style(s.Width(s.Fill), s.Height(48), s.Background(p.Float)).Ref(&a.Composer.ComposerHandle)
 				})
 				theme.With(p, func() {
-					v.buildComposerAutocompletePopover()
+					v.buildComposerAutocompletePopoverFor(a.MainWindow(), a.ActivePaneScope())
 				})
 			}, 720, 520)
 
@@ -359,7 +359,7 @@ func TestComposerIMECompositionSlashFilterKeyYieldAndCleanInput(t *testing.T) {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End)).Children(func() {
 				v.buildComposerFor(false, cp)
 			})
-			v.buildComposerAutocompletePopover()
+			v.buildComposerAutocompletePopoverFor(a.MainWindow(), a.ActivePaneScope())
 		})
 	}, 760, 540)
 

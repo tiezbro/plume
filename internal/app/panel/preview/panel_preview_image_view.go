@@ -135,7 +135,7 @@ func (a *view) buildImagePreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 		glideAnim := ui.Animation{Duration: imageGlideDuration, Ease: ui.Linear}
 		shouldJump := func() bool {
 			snap := viewSnap.Get()
-			return !snap.gliding || snap.dragging || a.ReduceMotion() || pal.Get().Reduced
+			return !snap.gliding || snap.dragging || a.reduceMotion() || pal.Get().Reduced
 		}
 		scaleAnim := theme.AnimateToOrJump(func() float32 { return viewSnap.Get().scale }, glideAnim, shouldJump)
 		offXAnim := theme.AnimateToOrJump(func() float32 { return viewSnap.Get().offX }, glideAnim, shouldJump)
@@ -154,7 +154,7 @@ func (a *view) buildImagePreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 			_ = viewSnap.Get()
 			viewport.Repaint()
 		})
-		panelRev := a.Signals.Signal(kit.DomainPanel)
+		panelRev := a.signals.Signal(kit.DomainPanel)
 		firstPanelWatch := true
 		ui.Watch(panelRev.Get, func(_, _ uint64) {
 			if firstPanelWatch {

@@ -154,11 +154,11 @@ func TestStandaloneTopToolbarKeepsNavAndPageToolbarSlot(t *testing.T) {
 	var stepped []int
 	a := &state.App{
 		SidebarOpen: true,
-		Overlays:    state.OverlayUIState{ActivePluginRailPage: "scheduled"},
 		History:     []string{"", "s1"},
 		HistoryIdx:  1,
 		Sessions:    []session.Summary{{ID: "s1", Title: "会话一", MessageCount: 1}},
 	}
+	a.MainWindow().ActivePluginRailPage = "scheduled"
 	h := &Host{
 		StepHistory:        func(delta int) { stepped = append(stepped, delta) },
 		ToggleSidebarClean: func() {},
@@ -196,8 +196,8 @@ func TestStandaloneTopToolbarKeepsNavAndPageToolbarSlot(t *testing.T) {
 	if err := tester.Click(m.ToolbarBack()); err != nil {
 		t.Fatalf("点击后退按钮失败: %v", err)
 	}
-	if a.Overlays.ActivePluginRailPage != "" || len(stepped) != 1 || stepped[0] != -1 {
-		t.Fatalf("在独立页点击后退应退出独立页并步进历史：page=%q stepped=%v", a.Overlays.ActivePluginRailPage, stepped)
+	if a.MainWindow().ActivePluginRailPage != "" || len(stepped) != 1 || stepped[0] != -1 {
+		t.Fatalf("在独立页点击后退应退出独立页并步进历史：page=%q stepped=%v", a.MainWindow().ActivePluginRailPage, stepped)
 	}
 	assertCleanRailSignals(t, tester)
 }

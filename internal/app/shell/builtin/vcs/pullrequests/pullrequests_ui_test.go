@@ -219,8 +219,8 @@ func TestPRPageReviewIsolationConfirmFailurePreservesDraftAndAgentHandoff(t *tes
 	a.OpenPluginRailPage(domain.RailPageID)
 	det10 := mc.details[10]
 	p.handoffPRToAgent(msg, pr10, &det10, true)
-	if a.Overlays.ActivePluginRailPage != "" {
-		t.Fatalf("expected leaving PR rail page, got %q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != "" {
+		t.Fatalf("expected leaving PR rail page, got %q", a.MainWindow().ActivePluginRailPage)
 	}
 	if !strings.Contains(a.Composer.Input, "原有用户草稿") || !strings.Contains(a.Composer.Input, "read_pull_request") || !a.Composer.PendingDraftSet {
 		t.Fatalf("expected preserved draft + tool args, got input=%q set=%v", a.Composer.Input, a.Composer.PendingDraftSet)
@@ -333,8 +333,8 @@ func TestSettingsVerifyBeforeSaveZeroEchoAndEnvironmentSection(t *testing.T) {
 	if err := envTester.Click("#77 Env match PR"); err != nil {
 		t.Fatalf("click env PR row failed: %v", err)
 	}
-	if a.Overlays.ActivePluginRailPage != domain.RailPageID {
-		t.Fatalf("clicking env PR row must jump to PR rail page, got %q", a.Overlays.ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != domain.RailPageID {
+		t.Fatalf("clicking env PR row must jump to PR rail page, got %q", a.MainWindow().ActivePluginRailPage)
 	}
 	selKey := p.selectedKey
 	if selKey != mc.prs[0].Key() {
@@ -417,7 +417,7 @@ func TestPRRefreshVisibilityAtomicZeroRaceAndOverlayContributor(t *testing.T) {
 	}()
 	for i := range 200 {
 		if i%2 == 0 {
-			a.Overlays.ActivePluginRailPage = domain.RailPageID
+			a.MainWindow().ActivePluginRailPage = domain.RailPageID
 			a.Settings.SettingsOpen = false
 		} else {
 			a.Settings.SettingsOpen = true
@@ -426,7 +426,7 @@ func TestPRRefreshVisibilityAtomicZeroRaceAndOverlayContributor(t *testing.T) {
 	}
 	<-done
 
-	a.Overlays.ActivePluginRailPage = domain.RailPageID
+	a.MainWindow().ActivePluginRailPage = domain.RailPageID
 	a.Settings.SettingsOpen = false
 	_ = p.RailPages(msg)
 	if !p.isPRPageVisible() {

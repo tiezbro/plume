@@ -165,7 +165,7 @@ func TestSessionWindowHeaderRendersPluginToolbarSlotAndModeAppearance(t *testing
 
 	sw := &state.SessionPopoutWindow{SessionID: "s-pop"}
 	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"s-pop": sw}
-	v := &view{App: a, host: h}
+	v := newView(a, h)
 	lightPal, lightFont := v.resolvedWindowPaletteAndFont()
 
 	tester := ui.NewTester(func() {
@@ -240,7 +240,7 @@ func TestPanelPopoutWindowOwnsMarkdownImageLightboxAndCleansUpOnClose(t *testing
 			PanelTabLabel:        func(*state.PanelTab, locales.Messages) string { return "README.md" },
 			PanelTabHasGitDialog: func(*state.PanelTab) bool { return false },
 			CleanupPanelTab:      func(*state.PanelTab) {},
-			BuildSinglePanelTabContent: func(_ *state.PanelTab, _ float32) {
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ *state.PanelTab, _ float32) {
 				btn := ui.ButtonBase().Key("preview-md-img").Style(s.Width(80), s.Height(40)).Label("预览图")
 				btn.OnClick(func() {
 					overlays.OpenSingleMarkdownImageLightbox(a, docDir, imgPath, "预览图")
@@ -262,14 +262,15 @@ func TestPanelPopoutWindowOwnsMarkdownImageLightboxAndCleansUpOnClose(t *testing
 	}
 	tester.Frame()
 	assertReactiveClean(t, tester)
-	if a.Overlays.Lightbox.Active == nil {
+	pwWin := pw.EnsureScope(a)
+	if pwWin.Lightbox.Active == nil {
 		t.Fatal("独立面板窗点击图片应打开灯箱")
 	}
-	if a.Overlays.Lightbox.Active.PaneID != "popout:panel:7" {
-		t.Fatalf("独立面板窗灯箱 PaneID 归属错误：got=%q want=%q", a.Overlays.Lightbox.Active.PaneID, "popout:panel:7")
+	if pwWin.Lightbox.Active.PaneID != "popout:panel:7" {
+		t.Fatalf("独立面板窗灯箱 PaneID 归属错误：got=%q want=%q", pwWin.Lightbox.Active.PaneID, "popout:panel:7")
 	}
-	if !a.IsPopoutPaneID(a.Overlays.Lightbox.Active.PaneID) {
-		t.Fatalf("面板独立窗灯箱 PaneID 应被主窗识别为独立窗以防错渲染到主窗：%q", a.Overlays.Lightbox.Active.PaneID)
+	if !a.IsPopoutPaneID(pwWin.Lightbox.Active.PaneID) {
+		t.Fatalf("面板独立窗灯箱 PaneID 应被主窗识别为独立窗以防错渲染到主窗：%q", pwWin.Lightbox.Active.PaneID)
 	}
 	if _, ok := tester.Find(locales.In("zh-Hans").LightboxCloseLabel()); !ok {
 		t.Fatalf("独立面板窗内应实际挂载灯箱关闭按钮，all=%+v", tester.AccessAll())
@@ -277,8 +278,8 @@ func TestPanelPopoutWindowOwnsMarkdownImageLightboxAndCleansUpOnClose(t *testing
 
 	// 2. 关闭独立面板窗时应顺带清理归属该窗的灯箱。
 	ClosePanelWindow(a, h, pw, true)
-	if a.Overlays.Lightbox.Active != nil {
-		t.Fatalf("关闭独立面板窗后不应残留归属该窗的灯箱：got=%+v", a.Overlays.Lightbox.Active)
+	if pwWin.Lightbox.Active != nil || a.Window(state.PanelWindowID(pw.Id)) != nil {
+		t.Fatalf("关闭独立面板窗后不应残留归属该窗的灯箱或作用域：got=%+v win=%v", pwWin.Lightbox.Active, a.Window(state.PanelWindowID(pw.Id)))
 	}
 }
 

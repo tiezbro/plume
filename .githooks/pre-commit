@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 提交前的轻量并发检查：暂存区 gofmt、全仓 go vet、暂存改动子包增量单测与按需真渲染冒烟。
+# 提交前的超轻检查：暂存区 gofmt、全仓 go vet、暂存改动子包增量单测（统一 -trimpath=false 共享 Go 缓存）与按需冒烟。
 #
 # 启用（每个克隆一次）：git config core.hooksPath .githooks
 # 临时跳过：git commit --no-verify
@@ -7,13 +7,14 @@
 #
 # 说明：
 # - 仅暂存文档/脚本等非 Go 改动时直接秒过，不拖慢 commit；
-# - 暂存 Go/资产/依赖改动时，并行执行全仓 go vet（覆盖全部 145 包编译与类型检查）、
-#   暂存子包增量单测（复用 Go 缓存）与按需 TestRegressionSmoke；
-# - 完整门禁与跨平台校验由 make check（L3）和 CI 兜底。
+# - 暂存 Go/资产/依赖改动时，经本机共享排队槽限流执行 go vet 与暂存子包增量单测（复用 Go 缓存）；
+# - 仅直接暂存 internal/app/shell、main.go、automation_e2e.go 或 go.mod/go.sum 时自动触发 TestRegressionSmoke；
+# - 完整门禁与跨平台校验统一留到推送前执行一次 make check && make merge-parity。
 
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
 
 # 1. 暂存区 gofmt 检查（部分暂存的文件按暂存快照校验）。
 unformatted=()
@@ -23,7 +24,7 @@ while IFS= read -r -d '' file; do
 	fi
 done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.go')
 
-if [ ${#unformatted[@]} -gt 0 ]; then
+if [ -n "${unformatted+x}" ] && [ "${#unformatted[@]}" -gt 0 ]; then
 	echo "pre-commit: 这些文件没有 gofmt，先 gofmt -w 再重新暂存：" >&2
 	printf '  %s\n' "${unformatted[@]}" >&2
 	exit 1
@@ -57,7 +58,6 @@ while IFS= read -r -d '' f; do
 			;;
 		internal/infra/assets/*)
 			go_related=1
-			need_smoke=1
 			dir="./internal/infra/assets"
 			if [[ ! " ${internal_pkgs[*]-} " == *" $dir "* ]]; then
 				internal_pkgs+=("$dir")
@@ -65,7 +65,6 @@ while IFS= read -r -d '' f; do
 			;;
 		internal/infra/locales/*)
 			go_related=1
-			need_smoke=1
 			dir="./internal/infra/locales"
 			if compgen -G "internal/infra/locales/*.go" >/dev/null && [[ ! " ${internal_pkgs[*]-} " == *" $dir "* ]]; then
 				internal_pkgs+=("$dir")
@@ -73,11 +72,6 @@ while IFS= read -r -d '' f; do
 			;;
 		internal/*.go)
 			go_related=1
-			case "$f" in
-				internal/app/*|internal/ui/*)
-					need_smoke=1
-					;;
-			esac
 			dir_rel="$(dirname "$f")"
 			if [ "$dir_rel" = "internal/app/shell" ]; then
 				shell_staged=1
@@ -125,9 +119,13 @@ detect_cpus() {
 }
 
 CPUS="$(detect_cpus)"
-DEFAULT_P=$(( CPUS > 8 ? 8 : CPUS ))
+DEFAULT_P=$(( CPUS / 4 ))
 [ "$DEFAULT_P" -lt 2 ] && DEFAULT_P=2
+[ "$DEFAULT_P" -gt 4 ] && DEFAULT_P=4
 TEST_P="${PLUME_TEST_P:-$DEFAULT_P}"
+if [ -z "${CI:-}" ]; then
+	export GOMAXPROCS="${GOMAXPROCS:-4}"
+fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/plume-precommit.XXXXXX")"
 cleanup() {
@@ -137,83 +135,109 @@ cleanup() {
 }
 trap cleanup EXIT
 
-pids=()
-names=()
-logs=()
+run_go_phase() {
+	local pids=()
+	local names=()
+	local logs=()
 
-launch() {
-	local name="$1"
-	shift
-	local log="$TMP_DIR/${name}.log"
-	"$@" >"$log" 2>&1 &
-	pids+=("$!")
-	names+=("$name")
-	logs+=("$log")
-}
+	launch() {
+		local name="$1"
+		shift
+		local log="$TMP_DIR/${name}.log"
+		"$@" >"$log" 2>&1 &
+		pids+=("$!")
+		names+=("$name")
+		logs+=("$log")
+	}
 
-run_pkg_vet() {
-	(cd pkg && CGO_ENABLED=0 go vet ./...)
-}
+	run_pkg_vet() {
+		(cd pkg && CGO_ENABLED=0 go vet ./...)
+	}
 
-run_pkg_tests() {
-	if [ "$#" -gt 0 ]; then
-		(cd pkg && CGO_ENABLED=0 go test -p "$TEST_P" "$@")
-	else
-		(cd pkg && CGO_ENABLED=0 go test -p "$TEST_P" ./...)
-	fi
-}
-
-run_non_shell_full() {
-	local pkgs=()
-	while IFS= read -r p; do
-		[ -z "$p" ] && continue
-		if [ "$p" != "plume/internal/app/shell" ]; then
-			pkgs+=("$p")
+	run_pkg_tests() {
+		if [ "$#" -gt 0 ]; then
+			(cd pkg && CGO_ENABLED=0 go test -trimpath=false -p "$TEST_P" "$@")
+		else
+			(cd pkg && CGO_ENABLED=0 go test -trimpath=false -p "$TEST_P" ./...)
 		fi
-	done < <(go list ./...)
-	CGO_ENABLED=0 go test -p "$TEST_P" "${pkgs[@]}"
+	}
+
+	run_non_shell_full() {
+		local pkgs=()
+		while IFS= read -r p; do
+			[ -z "$p" ] && continue
+			if [ "$p" != "plume/internal/app/shell" ]; then
+				pkgs+=("$p")
+			fi
+		done < <(go list ./...)
+		CGO_ENABLED=0 go test -trimpath=false -p "$TEST_P" "${pkgs[@]}"
+	}
+
+	if [ "${PLUME_PRECOMMIT_FULL:-0}" = "1" ]; then
+		echo "pre-commit: [FULL] 限流执行双模块 vet + 全量单测（shell 分片，-p ${TEST_P}）"
+		launch "root-vet" env CGO_ENABLED=0 go vet ./...
+		launch "pkg-vet" run_pkg_vet
+		launch "pkg-tests" run_pkg_tests
+		launch "root-tests" run_non_shell_full
+		launch "shell-sharded" python3 scripts/ci/lib/run_sharded_test.py ./internal/app/shell --compile-p "$TEST_P"
+	else
+		echo "pre-commit: 限流执行 go vet + 暂存子包增量单测（-p ${TEST_P}，共享缓存）"
+		launch "root-vet" env CGO_ENABLED=0 go vet ./...
+		if [ "$pkg_touched" -eq 1 ]; then
+			launch "pkg-vet" run_pkg_vet
+		fi
+		if [ -n "${pkg_subpkgs+x}" ] && [ "${#pkg_subpkgs[@]}" -gt 0 ]; then
+			launch "pkg-tests" run_pkg_tests "${pkg_subpkgs[@]}"
+		fi
+		if [ -n "${internal_pkgs+x}" ] && [ "${#internal_pkgs[@]}" -gt 0 ]; then
+			launch "internal-tests" env CGO_ENABLED=0 go test -trimpath=false -p "$TEST_P" "${internal_pkgs[@]}"
+		fi
+		if [ "$need_smoke" -eq 1 ]; then
+			launch "smoke" env CGO_ENABLED=0 go test -trimpath=false -p "$TEST_P" -run '^TestRegressionSmoke' ./internal/app/shell
+		fi
+	fi
+
+	local failed=0
+	local i name log
+	for i in "${!pids[@]}"; do
+		name="${names[$i]}"
+		log="${logs[$i]}"
+		if ! wait "${pids[$i]}"; then
+			failed=1
+			echo "pre-commit FAIL [${name}]:" >&2
+			[ -s "$log" ] && cat "$log" >&2
+		fi
+	done
+	return "$failed"
 }
 
-if [ "${PLUME_PRECOMMIT_FULL:-0}" = "1" ]; then
-	echo "pre-commit: [FULL] 并行执行双模块 vet + 全量单测（shell 分片并发，-p ${TEST_P}）"
-	launch "root-vet" env CGO_ENABLED=0 go vet ./...
-	launch "pkg-vet" run_pkg_vet
-	launch "pkg-tests" run_pkg_tests
-	launch "root-tests" run_non_shell_full
-	launch "shell-sharded" python3 scripts/ci/lib/run_sharded_test.py ./internal/app/shell
+if [ -z "${CI:-}" ] && [ "${PLUME_NO_LOCK:-0}" != "1" ] && [ "${PLUME_SLOT_HELD:-0}" != "1" ] && [ -f "$REPO_ROOT/scripts/ci/lib/run_with_slot.py" ]; then
+	# 把阶段参数经临时环境文件传给槽位包装器，确保多会话同时提交时有序排队不互抢。
+	PHASE_SCRIPT="$TMP_DIR/run_phase.sh"
+	{
+		printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$REPO_ROOT"
+		printf 'export GOWORK=off GOMAXPROCS=%q TEST_P=%q\n' "${GOMAXPROCS:-4}" "$TEST_P"
+		printf 'TMP_DIR=%q\n' "$TMP_DIR"
+		printf 'pkg_touched=%q\nneed_smoke=%q\n' "$pkg_touched" "$need_smoke"
+		printf 'PLUME_PRECOMMIT_FULL=%q\n' "${PLUME_PRECOMMIT_FULL:-0}"
+		printf 'pkg_subpkgs=('
+		if [ -n "${pkg_subpkgs+x}" ]; then
+			for x in "${pkg_subpkgs[@]}"; do printf '%q ' "$x"; done
+		fi
+		printf ')\ninternal_pkgs=('
+		if [ -n "${internal_pkgs+x}" ]; then
+			for x in "${internal_pkgs[@]}"; do printf '%q ' "$x"; done
+		fi
+		printf ')\n'
+		declare -f run_go_phase
+		printf '\nrun_go_phase\n'
+	} >"$PHASE_SCRIPT"
+	python3 "$REPO_ROOT/scripts/ci/lib/run_with_slot.py" --mode shared --label pre-commit -- bash "$PHASE_SCRIPT"
 else
-	echo "pre-commit: 并行执行 go vet + 暂存子包增量单测（-p ${TEST_P}，缓存复用）"
-	launch "root-vet" env CGO_ENABLED=0 go vet ./...
-	if [ "$pkg_touched" -eq 1 ]; then
-		launch "pkg-vet" run_pkg_vet
-	fi
-	if [ "${#pkg_subpkgs[@]}" -gt 0 ]; then
-		launch "pkg-tests" run_pkg_tests "${pkg_subpkgs[@]}"
-	fi
-	if [ "${#internal_pkgs[@]}" -gt 0 ]; then
-		launch "internal-tests" env CGO_ENABLED=0 go test -p "$TEST_P" "${internal_pkgs[@]}"
-	fi
-	if [ "$need_smoke" -eq 1 ]; then
-		launch "smoke" env CGO_ENABLED=0 go test -run '^TestRegressionSmoke' ./internal/app/shell
-	fi
-fi
-
-failed=0
-for i in "${!pids[@]}"; do
-	name="${names[$i]}"
-	log="${logs[$i]}"
-	if ! wait "${pids[$i]}"; then
-		failed=1
-		echo "pre-commit FAIL [${name}]:" >&2
-		[ -s "$log" ] && cat "$log" >&2
-	fi
-done
-
-if [ "$failed" -ne 0 ]; then
-	exit 1
+	run_go_phase
 fi
 
 if [ "$shell_staged" -eq 1 ] && [ "${PLUME_PRECOMMIT_FULL:-0}" != "1" ]; then
-	echo "pre-commit: 已通过 go vet 与 TestRegressionSmoke（需跑全量 405 壳测试可执行 make test-shell 或设 PLUME_PRECOMMIT_FULL=1）。"
+	echo "pre-commit: 已通过 go vet 与 TestRegressionSmoke（全量壳测试留到推送前 make check 统一执行）。"
 fi
 echo "pre-commit: 校验通过。"

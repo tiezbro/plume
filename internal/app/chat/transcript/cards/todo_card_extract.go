@@ -456,7 +456,7 @@ func FindPendingPlanForSession(a *state.App, sid string) *state.PendingApproval 
 	if a == nil {
 		return nil
 	}
-	for _, pa := range a.Overlays.Approvals {
+	for _, pa := range a.AgentRuntime.Approvals {
 		if pa != nil && pa.Kind == statewf.RequestKindPlan && pa.PlanPayload != nil && (pa.Req.SessionID == "" || pa.Req.SessionID == sid) {
 			return pa
 		}
@@ -528,7 +528,7 @@ func HasVisiblePlanCard(a *state.App, view *state.SessionView, sid string) bool 
 		return true
 	}
 	if a != nil {
-		if envState := a.EnvCardStateFor(a.Overlays.RenderPane); envState != nil && envState.RightPlanDocked && HasRightDockedPlan(a, view, sid) {
+		if envState := a.EnvCardStateFor(a.CurrentWindow().RenderPane); envState != nil && envState.RightPlanDocked && HasRightDockedPlan(a, view, sid) {
 			return true
 		}
 	}

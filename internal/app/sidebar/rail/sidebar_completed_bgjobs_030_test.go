@@ -9,7 +9,6 @@ import (
 
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/runtime/bgjobs"
@@ -60,7 +59,7 @@ func TestSidebarExitsBreathingAndShowsDoneWhenTurnFinishesWithLingeringBgJob(t *
 	sessHost := &sidebarsess.Host{
 		HasAnyOverlayOpen: func() bool { return false },
 		HasPendingApprovalForSession: func(sid string) bool {
-			for _, pa := range a.Overlays.Approvals {
+			for _, pa := range a.AgentRuntime.Approvals {
 				if pa != nil && pa.Req.SessionID == sid {
 					return true
 				}
@@ -87,7 +86,7 @@ func TestSidebarExitsBreathingAndShowsDoneWhenTurnFinishesWithLingeringBgJob(t *
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
 
-	// 1. 主回合运行中：两行均处于 SidebarRowRunning，呼吸动画激活。
+	// 1. 主回合运行中：两行均处于运行态，呼吸动画激活。
 	wantRunning := locales.In("zh-Hans").SidebarStatusRunning()
 	if _, ok := tester.Find(wantRunning); !ok {
 		t.Fatalf("主回合运行中侧栏应呈现运行指示器 %q，AccessAll=%+v", wantRunning, tester.AccessAll())
@@ -101,31 +100,25 @@ func TestSidebarExitsBreathingAndShowsDoneWhenTurnFinishesWithLingeringBgJob(t *
 	tester.Frame()
 	tester.Frame()
 
-	if st := sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"); st.RunningCount != 0 || st.ActiveRunCount != 0 || st.BackgroundCount != 1 || st.Mark != sidebarsess.GroupMarkDone {
+	if st := sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"); st.RunningCount != 0 || st.ActiveRunCount != 0 || st.BackgroundCount != 1 || !st.HasDone || st.Mark != sidebarsess.GroupMarkDone {
 		t.Fatalf("后台完成会话在遗留后台进程时必须退出 Running 并显示 GroupMarkDone，got=%+v", st)
 	}
-	if st := sidebarsess.SessionStatusRollup(a, sessHost, "s-visible-done"); st.RunningCount != 0 || st.ActiveRunCount != 0 || st.BackgroundCount != 1 || st.Mark != sidebarsess.GroupMarkNone {
+	if st := sidebarsess.SessionStatusRollup(a, sessHost, "s-visible-done"); st.RunningCount != 0 || st.ActiveRunCount != 0 || st.BackgroundCount != 1 || st.HasDone || st.Mark != sidebarsess.GroupMarkNone {
 		t.Fatalf("当前可见会话完成后必须退出 Running 并回到干净就绪态，got=%+v", st)
-	}
-	if got := mapRollupToRowStatus(sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"), false); got != stateplugins.SidebarRowDone {
-		t.Fatalf("后台完成会话行状态应为 SidebarRowDone，got=%q", got)
-	}
-	if got := mapRollupToRowStatus(sidebarsess.SessionStatusRollup(a, sessHost, "s-visible-done"), true); got != stateplugins.SidebarRowIdle {
-		t.Fatalf("当前可见会话行状态应为 SidebarRowIdle，got=%q", got)
 	}
 	if _, stillRunning := tester.Find(wantRunning); stillRunning {
 		t.Fatalf("主回合全部结束后侧栏严禁残留任何运行中呼吸指示器")
 	}
 
 	// 验证状态优先级：PendingApproval > Running > Failed > Done > Idle。
-	a.Overlays.Approvals = []*state.PendingApproval{{Req: agent.ApprovalRequest{ID: "ap-1", SessionID: "s-bg-done"}}}
-	if got := mapRollupToRowStatus(sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"), false); got != stateplugins.SidebarRowApproval {
-		t.Fatalf("待审批优先级应高于 Done，got=%q", got)
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{Req: agent.ApprovalRequest{ID: "ap-1", SessionID: "s-bg-done"}}}
+	if st := sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"); st.WaitingCount != 1 || st.Mark != sidebarsess.GroupMarkApproval {
+		t.Fatalf("待审批优先级应高于 Done，got=%+v", st)
 	}
-	a.Overlays.Approvals = nil
+	a.AgentRuntime.Approvals = nil
 	sidebarsess.SetSessionActivity(a, "s-bg-done", state.ActivityFailed)
-	if got := mapRollupToRowStatus(sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"), false); got != stateplugins.SidebarRowFailed {
-		t.Fatalf("失败态优先级应高于 Done 且不被后台进程遮蔽，got=%q", got)
+	if st := sidebarsess.SessionStatusRollup(a, sessHost, "s-bg-done"); !st.HasFailed || st.Mark != sidebarsess.GroupMarkFailed {
+		t.Fatalf("失败态优先级应高于 Done 且不被后台进程遮蔽，got=%+v", st)
 	}
 	assertCleanRailSignals(t, tester)
 }

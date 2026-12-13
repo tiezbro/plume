@@ -607,7 +607,7 @@ func TestAllTruncateFromPathsResetExternalEngineSession(t *testing.T) {
 		}
 		a.Sessions = []session.Summary{sum}
 		a.Views[sum.ID] = view
-		a.Overlays.Confirms.Revert = &state.RevertConfirmState{SessionID: sum.ID, Seq: seq0, Restore: "旧消息"}
+		a.MainWindow().Confirms.Revert = &state.RevertConfirmState{SessionID: sum.ID, Seq: seq0, Restore: "旧消息"}
 
 		sessionops.ConfirmRevertMessage(a)
 		waitCond(t, updates, "普通撤回截断完成", func() bool {

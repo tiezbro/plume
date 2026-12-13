@@ -20,15 +20,16 @@ import (
 )
 
 func (a *view) ensureProviderStore() *providers.Store {
-	if a.DataDir == "" {
+	dataDir := *a.dataDir
+	if dataDir == "" {
 		return nil
 	}
-	if a.ProviderStore == nil || a.ProviderStore.DataDir() != a.DataDir {
-		a.ProviderStore = providers.NewStore(a.DataDir)
-		a.ChatgptSource = nil
-		a.ChatgptProviders = nil
+	if *a.providerStore == nil || (*a.providerStore).DataDir() != dataDir {
+		*a.providerStore = providers.NewStore(dataDir)
+		*a.chatgptSource = nil
+		*a.chatgptProviders = nil
 	}
-	return a.ProviderStore
+	return *a.providerStore
 }
 
 func (a *view) ensureChatGPTSource() *providers.ChatGPTSource {
@@ -36,42 +37,42 @@ func (a *view) ensureChatGPTSource() *providers.ChatGPTSource {
 	if st == nil {
 		return nil
 	}
-	if a.ChatgptSource == nil {
+	if *a.chatgptSource == nil {
 		mgr := providers.NewChatGPTOAuthManager(providers.ChatGPTOAuthConfig{
-			DataDir:     a.DataDir,
+			DataDir:     *a.dataDir,
 			Vault:       st.Vault(),
-			HTTPClient:  a.ProviderHTTPClient,
+			HTTPClient:  a.providerHTTPClient(),
 			OpenBrowser: a.openOAuthBrowserURL,
 		})
-		a.ChatgptSource = providers.NewChatGPTSource(mgr)
+		*a.chatgptSource = providers.NewChatGPTSource(mgr)
 	}
-	return a.ChatgptSource
+	return *a.chatgptSource
 }
 
 // refreshChatGPTProviders 从加密盘面刷新内存态 ChatGPT 订阅供应商快照，避免 UI 每帧同步读盘解密。
 func (a *view) refreshChatGPTProviders() {
 	src := a.ensureChatGPTSource()
 	if src == nil {
-		a.ChatgptProviders = nil
-		a.ChatgptAccountLabel = ""
+		*a.chatgptProviders = nil
+		*a.chatgptAccountLabel = ""
 		return
 	}
 	list, err := src.List()
 	if err != nil || len(list) == 0 {
-		a.ChatgptProviders = nil
-		a.ChatgptAccountLabel = ""
+		*a.chatgptProviders = nil
+		*a.chatgptAccountLabel = ""
 		return
 	}
-	a.ChatgptProviders = list
+	*a.chatgptProviders = list
 	a.refreshChatGPTAccountLabel()
 }
 
 func (a *view) chatgptDisplayProviders() []llm.ProviderConfig {
-	return a.ChatgptProviders
+	return *a.chatgptProviders
 }
 
 func (a *view) pluginDisplayProviders() []llm.ProviderConfig {
-	return a.PluginProviders
+	return *a.pluginProviders
 }
 
 func (a *view) uniquePluginProviders(chatgptList []llm.ProviderConfig) []llm.ProviderConfig {
@@ -79,9 +80,9 @@ func (a *view) uniquePluginProviders(chatgptList []llm.ProviderConfig) []llm.Pro
 	if len(plugs) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(a.Providers)+len(chatgptList)+1)
+	seen := make(map[string]bool, len(*a.providers)+len(chatgptList)+1)
 	seen[MagpieVirtualProviderID] = true
-	for _, p := range a.Providers {
+	for _, p := range *a.providers {
 		seen[p.ID] = true
 	}
 	for _, p := range chatgptList {
@@ -98,13 +99,14 @@ func (a *view) uniquePluginProviders(chatgptList []llm.ProviderConfig) []llm.Pro
 }
 
 func (a *view) syncPluginProvidersFromRegistry() {
-	if a.ProviderRegistry == nil {
-		a.PluginProviders = nil
+	reg := a.providerRegistry()
+	if reg == nil {
+		*a.pluginProviders = nil
 		a.rebuildModels()
 		return
 	}
 	var out []llm.ProviderConfig
-	for _, p := range a.ProviderRegistry.Providers() {
+	for _, p := range reg.Providers() {
 		if strings.TrimSpace(p.ManagedBy) == "" {
 			continue
 		}
@@ -113,13 +115,13 @@ func (a *view) syncPluginProvidersFromRegistry() {
 		}
 		out = append(out, p)
 	}
-	a.PluginProviders = out
+	*a.pluginProviders = out
 	a.rebuildModels()
 }
 
 // SyncPluginProviders 将 providers.Registry 中已注册的外部插件托管供应商同步至主线程状态并重建模型目录。
 func SyncPluginProviders(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).syncPluginProvidersFromRegistry()
+	newView(a, h).syncPluginProvidersFromRegistry()
 }
 
 func (a *view) clearProviderAPIKey(providerID string) {
@@ -129,17 +131,17 @@ func (a *view) clearProviderAPIKey(providerID string) {
 	}
 	if store := a.ensureProviderStore(); store != nil {
 		if err := store.ClearProviderKey(providerID); err != nil {
-			a.Settings.SettingsModels.SaveError = err.Error()
+			a.settings.SettingsModels.SaveError = err.Error()
 			return
 		}
 	}
-	a.Providers[idx].APIKey = ""
-	a.Providers[idx].HasKey = false
-	if a.Settings.SettingsModels.SelectedID == providerID {
-		a.Settings.SettingsModels.DraftAPIKey = ""
-		a.Settings.SettingsModels.ShowAPIKey = false
+	(*a.providers)[idx].APIKey = ""
+	(*a.providers)[idx].HasKey = false
+	if a.settings.SettingsModels.SelectedID == providerID {
+		a.settings.SettingsModels.DraftAPIKey = ""
+		a.settings.SettingsModels.ShowAPIKey = false
 	}
-	a.Settings.SettingsModels.SaveError = ""
+	a.settings.SettingsModels.SaveError = ""
 	a.clearProviderTestResult(providerID)
 	a.rebuildModels()
 }
@@ -155,13 +157,13 @@ func (a *view) applyFetchedModels(providerID string, addIDs, removeIDs []string)
 	for _, id := range removeIDs {
 		removeSet[id] = true
 	}
-	lostDefault := a.Prefs.Model == ""
-	cand := a.Providers[idx]
+	lostDefault := a.prefs.Model == ""
+	cand := (*a.providers)[idx]
 	kept := make([]llm.ProviderModel, 0, len(cand.Models)+len(addIDs))
 	seen := map[string]bool{}
 	for _, m := range cand.Models {
 		if removeSet[m.ModelID] {
-			if a.Prefs.Model == providerID+"/"+m.ModelID {
+			if a.prefs.Model == providerID+"/"+m.ModelID {
 				lostDefault = true
 			}
 			continue
@@ -182,16 +184,16 @@ func (a *view) applyFetchedModels(providerID string, addIDs, removeIDs []string)
 	cand.Models = kept
 	clean, err := llm.ValidateProvider(cand)
 	if err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	list := append([]llm.ProviderConfig(nil), a.Providers...)
+	list := append([]llm.ProviderConfig(nil), (*a.providers)...)
 	list[idx] = clean
 	if err := a.persistProviders(list); err != nil {
-		a.Settings.SettingsModels.SaveError = err.Error()
+		a.settings.SettingsModels.SaveError = err.Error()
 		return
 	}
-	a.Providers = list
+	*a.providers = list
 	a.rebuildModels()
 	if lostDefault && len(added) > 0 {
 		a.setDefaultModelID(providerID + "/" + added[0])
@@ -203,14 +205,15 @@ func (a *view) handleTurnProviderFailure(providerID string, err error) {
 		return
 	}
 	if providerID != providers.ChatGPTProviderID {
-		if a.ProviderRegistry == nil || providerID == "" || providerID == MagpieVirtualProviderID {
+		reg := a.providerRegistry()
+		if reg == nil || providerID == "" || providerID == MagpieVirtualProviderID {
 			return
 		}
 		var fail llm.Failure
 		if !errors.As(err, &fail) {
 			return
 		}
-		if handled, nErr := a.ProviderRegistry.NotifyFailure(providerID, fail); nErr == nil && handled {
+		if handled, nErr := reg.NotifyFailure(providerID, fail); nErr == nil && handled {
 			a.syncPluginProvidersFromRegistry()
 		}
 		return
@@ -229,14 +232,14 @@ func (a *view) handleTurnProviderFailure(providerID string, err error) {
 		}
 	}
 	// 无论是否由 OnFailure 暂停，还是由 EnsureAccessToken 遇到 invalid_grant/401 在盘面自动停用，均同步刷新内存快照与可用模型。
-	prevEnabled := len(a.ChatgptProviders) > 0 && a.ChatgptProviders[0].Enabled
-	prevLen := len(a.ChatgptProviders)
+	prevEnabled := len(*a.chatgptProviders) > 0 && (*a.chatgptProviders)[0].Enabled
+	prevLen := len(*a.chatgptProviders)
 	a.refreshChatGPTProviders()
-	nowEnabled := len(a.ChatgptProviders) > 0 && a.ChatgptProviders[0].Enabled
-	if handled || prevLen != len(a.ChatgptProviders) || prevEnabled != nowEnabled {
+	nowEnabled := len(*a.chatgptProviders) > 0 && (*a.chatgptProviders)[0].Enabled
+	if handled || prevLen != len(*a.chatgptProviders) || prevEnabled != nowEnabled {
 		a.rebuildModels()
 		if (prevEnabled && !nowEnabled) || handled {
-			a.PushToast(ui.Toast{Title: locales.ProviderChatGPTPausedToast(), Type: "warning"})
+			a.pushToast(ui.Toast{Title: locales.ProviderChatGPTPausedToast(), Type: "warning"})
 		}
 	}
 }
@@ -244,58 +247,58 @@ func (a *view) handleTurnProviderFailure(providerID string, err error) {
 // bootstrapProvidersAndGateway 按安全启动顺序先同步预读本地 Magpie 网关，再加载供应商并重建模型列表。
 // 这样重启期间若 Magpie 仍连接则保留原选中模型不被覆写；若重启期间 Magpie 已断开则精确恢复 PreMagpieModel。
 func (a *view) bootstrapProvidersAndGateway() error {
-	wasMagpie := strings.HasPrefix(a.Prefs.Model, "magpie/")
-	if a.DataDir != "" {
-		gw, err := magpie.Read(a.DataDir)
+	wasMagpie := strings.HasPrefix(a.prefs.Model, "magpie/")
+	if *a.dataDir != "" {
+		gw, err := magpie.Read(*a.dataDir)
 		if err != nil {
-			a.GatewayError = err.Error()
+			*a.gatewayError = err.Error()
 		} else {
-			a.GatewayError = ""
-			a.Gateway = gw
+			*a.gatewayError = ""
+			*a.gateway = gw
 		}
 	}
 	loadErr := a.loadProviders()
-	if !a.Gateway.Connected && wasMagpie {
+	if !a.gateway.Connected && wasMagpie {
 		a.restorePreMagpieModel()
 	}
 	return loadErr
 }
 
 func (a *view) restorePreMagpieModel() {
-	avail := make([]providers.ModelRef, 0, len(a.Models))
-	for _, m := range a.Models {
+	avail := make([]providers.ModelRef, 0, len(*a.models))
+	for _, m := range *a.models {
 		avail = append(avail, providers.ModelRef{ProviderID: m.ProviderID, ModelID: m.ModelID})
 	}
 	restored := false
-	if prev, ok := a.MagpieFallback.ResolveAfterDisconnect(avail); ok {
+	if prev, ok := a.magpieFallback.ResolveAfterDisconnect(avail); ok {
 		prevID := prev.ProviderID + "/" + prev.ModelID
-		if idx := a.ModelIndexByID(prevID); idx >= 0 {
-			a.ModelIdx = idx
-			a.Prefs.Model = prevID
+		if idx := a.modelIndexByID(prevID); idx >= 0 {
+			*a.modelIdx = idx
+			a.prefs.Model = prevID
 			restored = true
 		}
 	}
-	if restored || a.Prefs.PreMagpieModel != "" {
-		a.Prefs.PreMagpieModel = ""
-		a.SavePreferences()
+	if restored || a.prefs.PreMagpieModel != "" {
+		a.prefs.PreMagpieModel = ""
+		a.savePreferences()
 	}
 }
 
 func (a *view) toggleMagpieEnabled(enabled bool) {
-	if !a.Gateway.Connected {
+	if !a.gateway.Connected {
 		return
 	}
-	wasMagpieModel := strings.HasPrefix(a.Prefs.Model, "magpie/")
+	wasMagpieModel := strings.HasPrefix(a.prefs.Model, "magpie/")
 	v := enabled
-	next := a.Gateway
+	next := *a.gateway
 	next.Enabled = &v
-	if a.DataDir != "" {
-		if err := magpie.Write(a.DataDir, next); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+	if *a.dataDir != "" {
+		if err := magpie.Write(*a.dataDir, next); err != nil {
+			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			return
 		}
 	}
-	a.Gateway = next
+	*a.gateway = next
 	a.rebuildModels()
 	if !enabled && wasMagpieModel {
 		a.restorePreMagpieModel()
@@ -304,14 +307,14 @@ func (a *view) toggleMagpieEnabled(enabled bool) {
 }
 
 func (a *view) disconnectMagpie() {
-	if a.DataDir != "" {
-		if err := magpie.Disconnect(a.DataDir); err != nil {
-			a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
+	if *a.dataDir != "" {
+		if err := magpie.Disconnect(*a.dataDir); err != nil {
+			a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			return
 		}
 	}
 	a.clearProviderTestResult(MagpieVirtualProviderID)
-	a.GatewayError = ""
+	*a.gatewayError = ""
 	if a.host != nil && a.host.SetGateway != nil {
 		a.host.SetGateway(magpie.Gateway{})
 	}
@@ -319,14 +322,14 @@ func (a *view) disconnectMagpie() {
 }
 
 func (a *view) selectSettingsProvider(id string) {
-	if a.Settings.SettingsModels.SelectedID == id {
+	if a.settings.SettingsModels.SelectedID == id {
 		return
 	}
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	st.SelectedID, st.Renaming, st.SaveError, st.FetchError = id, false, "", ""
 	st.SelectingModels, st.SelectedModels, st.RowMenuModelID = false, nil, ""
 	st.SyncEditorDraft(a.findDisplayProvider(id))
-	a.Signals.Notify(kit.DomainSettings)
+	a.signals.Notify(kit.DomainSettings)
 }
 
 func ParseModelRefString(fullID string) providers.ModelRef {
@@ -347,7 +350,7 @@ func ResolveTurnModel(a *state.App, want string) (agent.Model, string) {
 	if !ok {
 		return nil, ""
 	}
-	model := (&view{App: a}).createTurnModel(picked)
+	model := newView(a, nil).createTurnModel(picked)
 	if model == nil {
 		return nil, ""
 	}
@@ -374,7 +377,7 @@ func ResolveImageModelEndpoint(a *state.App, h *Host, want string) (baseURL, api
 	if a == nil {
 		return "", "", ""
 	}
-	v := &view{App: a, host: h.orEmpty()}
+	v := newView(a, h)
 	w := strings.TrimSpace(want)
 	if w == "" {
 		w = v.effectiveImageModelID()

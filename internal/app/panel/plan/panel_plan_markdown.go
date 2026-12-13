@@ -31,18 +31,18 @@ func (a *view) syncPlanMetadata(st *statewf.PlanPanelState) (*state.PendingAppro
 	if st == nil {
 		return nil, nil, 0
 	}
-	if v := a.Views[st.SessionID]; v != nil {
-		st.Plans = collectApprovedPlansCached(a.App, v)
+	if v := a.viewFor(st.SessionID); v != nil {
+		st.Plans = collectApprovedPlansCached(a.agentRuntime, v)
 	}
-	pending := pendingPlanForSession(a.App, st.SessionID)
+	pending := pendingPlanForSession(a.agentRuntime, st.SessionID)
 	totalChoices := len(st.Plans)
 	if pending != nil {
 		totalChoices++
 	}
-	a.AgentRuntime.Workflow.EnsureInit()
+	a.agentRuntime.Workflow.EnsureInit()
 	var rev *statewf.PlanReviewState
 	if st.RequestID != "" {
-		rev = a.AgentRuntime.Workflow.PlanReviews[st.RequestID]
+		rev = a.agentRuntime.Workflow.PlanReviews[st.RequestID]
 		// 审批已结束或取消时清零陈旧 RequestID，让多计划下拉准确高亮当前已批计划。
 		if rev == nil && (pending == nil || pending.Req.ID != st.RequestID) {
 			st.RequestID = ""
@@ -109,8 +109,8 @@ func (a *view) buildMarkdownPlanPane(
 					ReadOnly:        true,
 					SoftWrap:        true,
 					NoScrollPastEnd: true,
-					Font:            editor.Font{Family: a.ResolvedCodeFont(), Size: a.Prefs.CodeFontSizeValue()},
-					LineHeight:      a.Prefs.CodeLineHeightValue(),
+					Font:            editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()},
+					LineHeight:      a.prefs.CodeLineHeightValue(),
 				}
 				if a.host.PlumeEditorTheme != nil {
 					ed.Theme = a.host.PlumeEditorTheme(curP, curP.Shell)
@@ -121,14 +121,14 @@ func (a *view) buildMarkdownPlanPane(
 					settings uint64
 				}
 				ui.Watch(func() srcStyleKey {
-					return srcStyleKey{p: pal.Get(), settings: a.Signals.Watch(kit.DomainSettings)}
+					return srcStyleKey{p: pal.Get(), settings: a.signals.Watch(kit.DomainSettings)}
 				}, func(cur, _ srcStyleKey) {
 					if firstSrcSync {
 						firstSrcSync = false
 						return
 					}
-					ed.Font = editor.Font{Family: a.ResolvedCodeFont(), Size: a.Prefs.CodeFontSizeValue()}
-					ed.LineHeight = a.Prefs.CodeLineHeightValue()
+					ed.Font = editor.Font{Family: a.resolvedCodeFont(), Size: a.prefs.CodeFontSizeValue()}
+					ed.LineHeight = a.prefs.CodeLineHeightValue()
 					if a.host.PlumeEditorTheme != nil {
 						ed.Theme = a.host.PlumeEditorTheme(cur.p, cur.p.Shell)
 					}

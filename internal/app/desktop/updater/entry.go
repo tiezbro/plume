@@ -4,7 +4,10 @@ package updater
 import (
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -21,106 +24,130 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt              *state.Runtime
+	signals         *kit.UISignals
+	prefs           *state.Preferences
+	appHost         *state.HostBridgeState
+	settings        *state.SettingsUIState
+	host            *Host
+	openSettings    func(state.SettingsSectionID)
+	savePreferences func()
+	pushToast       func(ui.Toast)
+}
+
+func newView(a *state.App, h *Host) *view {
+	if a == nil {
+		return &view{host: h.orEmpty()}
+	}
+	return &view{
+		rt:              a.RT,
+		signals:         &a.Signals,
+		prefs:           &a.Prefs,
+		appHost:         &a.Host,
+		settings:        &a.Settings,
+		host:            h.orEmpty(),
+		openSettings:    a.OpenSettings,
+		savePreferences: a.SavePreferences,
+		pushToast:       a.PushToast,
+	}
 }
 
 // AppVersionString 返回当前应用语义化版本号字符串。
 func AppVersionString(a *state.App) string {
-	return (&view{App: a}).appVersionString()
+	return newView(a, nil).appVersionString()
 }
 
 // CheckForUpdates 发起一次手动或后台静默更新检查。
 func CheckForUpdates(a *state.App, manual bool) {
-	(&view{App: a}).checkForUpdates(manual)
+	newView(a, nil).checkForUpdates(manual)
 }
 
 // SetUpdateChannel 切换更新订阅渠道（stable / beta）、持久化偏好并在空闲时自动刷新检查。
 func SetUpdateChannel(a *state.App, channel string) {
-	(&view{App: a}).setUpdateChannel(channel)
+	newView(a, nil).setUpdateChannel(channel)
 }
 
 // HasUpdateIndicator 报告侧栏底部是否应展示更新提醒角标。
 func HasUpdateIndicator(a *state.App) bool {
-	return (&view{App: a}).hasUpdateIndicator()
+	return newView(a, nil).hasUpdateIndicator()
 }
 
 // InstallPendingUpdate 开始或继续下载当前已发现的待安装更新包。
 func InstallPendingUpdate(a *state.App) {
-	(&view{App: a}).installPendingUpdate()
+	newView(a, nil).installPendingUpdate()
 }
 
 // PausePendingUpdate 暂停当前下载并保留已下载字节偏移与 .part/.meta 断点文件。
 func PausePendingUpdate(a *state.App) {
-	(&view{App: a}).pausePendingUpdate()
+	newView(a, nil).pausePendingUpdate()
 }
 
 // ResumePendingUpdate 从暂停断点无缝继续下载更新包（绝不清零已有进度）。
 func ResumePendingUpdate(a *state.App) {
-	(&view{App: a}).resumePendingUpdate()
+	newView(a, nil).resumePendingUpdate()
 }
 
 // CancelPendingUpdate 取消当前下载并清理暂存分片回到待下载状态。
 func CancelPendingUpdate(a *state.App) {
-	(&view{App: a}).cancelPendingUpdate()
+	newView(a, nil).cancelPendingUpdate()
 }
 
 // ShutdownAndFlush 在应用退出时安全取消正在进行的下载协程并限时等待 .part/.meta 刷盘落位。
 func ShutdownAndFlush(a *state.App, timeout time.Duration) {
-	(&view{App: a}).shutdownAndFlush(timeout)
+	newView(a, nil).shutdownAndFlush(timeout)
 }
 
 // CleanupOldFilesAsync 在应用启动期非阻塞静默清理上次更新替换残留的 .old / .prev 备份文件。
 func CleanupOldFilesAsync(a *state.App) {
-	(&view{App: a}).cleanupOldFilesAsync()
+	newView(a, nil).cleanupOldFilesAsync()
 }
 
 // IsOpenAtLogin 返回当前缓存的系统开机自启开关状态。
 func IsOpenAtLogin(a *state.App) bool {
-	return (&view{App: a}).isOpenAtLogin()
+	return newView(a, nil).isOpenAtLogin()
 }
 
 // OpenAboutAndCheckUpdates 打开设置页「关于」分区并触发手动检查更新。
 func OpenAboutAndCheckUpdates(a *state.App) {
-	(&view{App: a}).openAboutAndCheckUpdates()
+	newView(a, nil).openAboutAndCheckUpdates()
 }
 
 // RelaunchForUpdate 对已就绪的更新包执行复验安装并热重启应用。
 func RelaunchForUpdate(a *state.App) {
-	(&view{App: a}).relaunchForUpdate()
+	newView(a, nil).relaunchForUpdate()
 }
 
 // ToggleOpenAtLogin 切换系统开机自启设置并同步托盘菜单。
 func ToggleOpenAtLogin(a *state.App, enabled bool) {
-	(&view{App: a}).toggleOpenAtLogin(enabled)
+	newView(a, nil).toggleOpenAtLogin(enabled)
 }
 
 // UpdateProgressRatio 返回当前更新下载的归一化进度比例（[0, 1]）。
 func UpdateProgressRatio(a *state.App) float32 {
-	return (&view{App: a}).updateProgressRatio()
+	return newView(a, nil).updateProgressRatio()
 }
 
 // StartAutoUpdateLoop 启动按偏好周期执行的后台静默巡检协程。
 func StartAutoUpdateLoop(a *state.App, stopCh <-chan struct{}) {
-	(&view{App: a}).startAutoUpdateLoop(stopCh)
+	newView(a, nil).startAutoUpdateLoop(stopCh)
 }
 
 // OpenUpdateDialog 打开独立的软件更新模态对话框（供活动栏更新圆钮或菜单调用）。
 func OpenUpdateDialog(a *state.App) {
-	(&view{App: a}).openUpdateDialog()
+	newView(a, nil).openUpdateDialog()
 }
 
 // CloseUpdateDialog 关闭并清理独立更新对话框状态。
 func CloseUpdateDialog(a *state.App) {
-	(&view{App: a}).closeUpdateDialog()
+	newView(a, nil).closeUpdateDialog()
 }
 
 // IsUpdateDialogOpen 报告独立更新对话框当前是否处于打开状态。
 func IsUpdateDialogOpen(a *state.App) bool {
-	return (&view{App: a}).isUpdateDialogOpen()
+	return newView(a, nil).isUpdateDialogOpen()
 }
 
 // BuildUpdateDialog 渲染独立更新对话框，允许注入主题解析回退宿主。
 func BuildUpdateDialog(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildUpdateDialog()
+	newView(a, h).buildUpdateDialog()
 }

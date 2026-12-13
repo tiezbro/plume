@@ -147,7 +147,7 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 
 	// 1. 推入工具审批卡，验证首次弹出触发多帧入场微动效（非 1 帧硬切）。
 	const approvalTitle = "允许执行浮动动效校验命令"
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID: "apr-motion-1", SessionID: sv.Id, ToolName: "bash",
 			Title: approvalTitle, Detail: "echo verify-float-card",
@@ -240,7 +240,7 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	}
 
 	// 5. 移除审批卡，验证播放多帧退场过渡（非 1 帧蒸发），结束后彻底清理且高度信号归零。
-	a.Overlays.Approvals = nil
+	a.AgentRuntime.Approvals = nil
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	tt.Frame()
 	tt.Advance(45 * time.Millisecond)
@@ -271,7 +271,7 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	a.Prefs.ReduceMotion = "on"
 	pReduced := p
 	pReduced.Reduced = true
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req:       agent.ApprovalRequest{ID: "apr-reduced-1", SessionID: sv.Id, ToolName: "bash", Title: "减弱动效瞬切校验"},
 		RespCh:    make(chan agent.ApprovalDecision, 1),
 		ExpiresAt: time.Now().Add(5 * time.Minute),
@@ -282,7 +282,7 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	if !tt.HasText("减弱动效瞬切校验") {
 		t.Fatalf("ReduceMotion 下审批卡应立即可见")
 	}
-	a.Overlays.Approvals = nil
+	a.AgentRuntime.Approvals = nil
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	tt.Frame()
 	tt.Frame()
@@ -317,7 +317,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 	a.Composer.Panes.Primary = cp
 	a.Composer.Panes.ActiveID = cp.ID
 
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindQuestion,
 		Req:  agent.ApprovalRequest{ID: "ask-stable-1", SessionID: sv.Id, ToolName: "ask_user", Title: "确认执行方案"},
 		AskPayload: &statewf.AskUserPayload{
@@ -369,7 +369,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 	}
 
 	// 排队数 0 -> 1 -> 2 -> 1，验证角标响应式更新且不重建、不失焦。
-	a.Overlays.Approvals = append(a.Overlays.Approvals, &state.PendingApproval{
+	a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{ID: "apr-q-2", SessionID: sv.Id, ToolName: "bash", Title: "排队项2"},
 	})
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
@@ -384,7 +384,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 		t.Fatalf("extraCount 变更不得引发提问卡主体重建白闪：optRect diff=%d", d)
 	}
 
-	a.Overlays.Approvals = append(a.Overlays.Approvals, &state.PendingApproval{
+	a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{ID: "apr-q-3", SessionID: sv.Id, ToolName: "bash", Title: "排队项3"},
 	})
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
@@ -411,7 +411,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 		DiffPath: "demo.go", DiffOld: oldLines.String(), DiffNew: newLines.String(),
 	}, make(chan agent.ApprovalDecision, 1), time.Now().Add(5*time.Minute))
 	// 将 Diff 审批卡置为队首。
-	a.Overlays.Approvals = []*state.PendingApproval{a.Overlays.Approvals[len(a.Overlays.Approvals)-1]}
+	a.AgentRuntime.Approvals = []*state.PendingApproval{a.AgentRuntime.Approvals[len(a.AgentRuntime.Approvals)-1]}
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	advanceFrames(tt, 14, 24*time.Millisecond)
 	diffCardInfo, ok := tt.AccessByRole(ui.RoleDialog, "操作审批：编辑多行文件 Diff 稳定性")
@@ -430,7 +430,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 		a.Signals.Notify(kit.DomainPlugins)
 		tt.Frame()
 	}
-	a.Overlays.Approvals = append(a.Overlays.Approvals, &state.PendingApproval{
+	a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{ID: "apr-diff-q2", SessionID: sv.Id, ToolName: "bash", Title: "后续审批"},
 	})
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
@@ -443,7 +443,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 	}
 
 	// 3. 切换为插件询问卡，验证 DomainPlugins 与 extraCount 变更期间插件卡 BuildRequestCard 仅被调用 1 次（0 重建）。
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindOffer,
 		Req:  agent.ApprovalRequest{ID: "offer-stable-1", SessionID: sv.Id, Title: "独立新会话"},
 	}}
@@ -456,7 +456,7 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 		a.Signals.Notify(kit.DomainPlugins)
 		tt.Frame()
 	}
-	a.Overlays.Approvals = append(a.Overlays.Approvals, &state.PendingApproval{
+	a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{ID: "apr-after-offer", SessionID: sv.Id, ToolName: "bash", Title: "后续审批"},
 	})
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
@@ -500,7 +500,7 @@ func TestFallbackComposerStackPlanCardMotionAndDarkCollapseFade(t *testing.T) {
 	advanceFrames(tt, 4, 16*time.Millisecond)
 
 	// 1. 按 #006 规范：计划模式草案（RequestKindPlan）绝不得作为浮动卡片压盖在输入框上方！
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindPlan,
 		Req:  agent.ApprovalRequest{ID: "plan-float-1", SessionID: sv.Id, Title: "重构方案计划"},
 		PlanPayload: &statewf.PlanPayload{
@@ -516,7 +516,7 @@ func TestFallbackComposerStackPlanCardMotionAndDarkCollapseFade(t *testing.T) {
 	}
 
 	// 2. 回退挂载点弹出 ask_user 提问卡，验证多帧入场 + 稳态排队角标更新 + 多帧退场。
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Kind: statewf.RequestKindQuestion,
 		Req:  agent.ApprovalRequest{ID: "ask-float-1", SessionID: sv.Id, Title: "重构方案选型"},
 		AskPayload: &statewf.AskUserPayload{
@@ -536,7 +536,7 @@ func TestFallbackComposerStackPlanCardMotionAndDarkCollapseFade(t *testing.T) {
 	}
 
 	// 追加排队项：角标响应显示 1/2，且不触发重建动画。
-	a.Overlays.Approvals = append(a.Overlays.Approvals, &state.PendingApproval{
+	a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, &state.PendingApproval{
 		Req: agent.ApprovalRequest{ID: "apr-plan-q2", SessionID: sv.Id, ToolName: "bash", Title: "计划后审批"},
 	})
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat, kit.DomainPlugins)
@@ -546,7 +546,7 @@ func TestFallbackComposerStackPlanCardMotionAndDarkCollapseFade(t *testing.T) {
 	}
 
 	// 清空审批：验证问答卡播放多帧退场动画。
-	a.Overlays.Approvals = nil
+	a.AgentRuntime.Approvals = nil
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	tt.Frame()
 	tt.Advance(45 * time.Millisecond)
@@ -560,7 +560,7 @@ func TestFallbackComposerStackPlanCardMotionAndDarkCollapseFade(t *testing.T) {
 	}
 
 	// 2. 深色模式下弹出审批卡并折叠，核验折叠途中底边像素贴近 p.Float 而非掉暗到 p.Shell。
-	a.Overlays.Approvals = []*state.PendingApproval{{
+	a.AgentRuntime.Approvals = []*state.PendingApproval{{
 		Req: agent.ApprovalRequest{
 			ID: "apr-dark-collapse", SessionID: sv.Id, ToolName: "bash",
 			Title: "深色毛玻璃折叠校验", Detail: strings.Repeat("line output sample\n", 8),

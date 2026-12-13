@@ -71,8 +71,8 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 		t.Fatalf("点击顶部导航「SSH 主机」失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != domainssh.RailPageID {
-		t.Fatalf("期望激活 SSH 主机独立页，实际=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != domainssh.RailPageID {
+		t.Fatalf("期望激活 SSH 主机独立页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	if h.tester.HasText(m.MenuNewChat()) || h.tester.HasText("运维巡检记录") {
 		t.Fatalf("切入 SSH 主机页后默认会话侧栏内容应已被替换，texts=%v", h.tester.Texts())
@@ -175,8 +175,8 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 		t.Fatalf("点击「主页」返回默认侧栏失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "" || !h.tester.HasText(m.MenuNewChat()) || !h.tester.HasText("运维巡检记录") {
-		t.Fatalf("切回主页后应完整恢复默认会话侧栏，page=%q texts=%v", h.app.Overlays.ActivePluginRailPage, h.tester.Texts())
+	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText(m.MenuNewChat()) || !h.tester.HasText("运维巡检记录") {
+		t.Fatalf("切回主页后应完整恢复默认会话侧栏，page=%q texts=%v", h.app.MainWindow().ActivePluginRailPage, h.tester.Texts())
 	}
 }
 
@@ -229,8 +229,8 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 		t.Fatalf("点击顶部导航「拉取请求」失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != domainpr.RailPageID {
-		t.Fatalf("期望激活拉取请求独立页，实际=%q", h.app.Overlays.ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != domainpr.RailPageID {
+		t.Fatalf("期望激活拉取请求独立页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	if h.tester.HasText(m.MenuNewChat()) || h.tester.HasText("日常聊天记录") {
 		t.Fatalf("切入拉取请求页后默认会话侧栏内容应已被替换，texts=%v", h.tester.Texts())
@@ -329,7 +329,7 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 		t.Fatalf("点击「主页」返回失败: %v", err)
 	}
 	h.settle()
-	if h.app.Overlays.ActivePluginRailPage != "" || !h.tester.HasText(m.MenuNewChat()) || !h.tester.HasText("日常聊天记录") {
-		t.Fatalf("切回主页后应完整恢复默认会话侧栏，page=%q texts=%v", h.app.Overlays.ActivePluginRailPage, h.tester.Texts())
+	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText(m.MenuNewChat()) || !h.tester.HasText("日常聊天记录") {
+		t.Fatalf("切回主页后应完整恢复默认会话侧栏，page=%q texts=%v", h.app.MainWindow().ActivePluginRailPage, h.tester.Texts())
 	}
 }

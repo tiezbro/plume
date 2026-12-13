@@ -122,14 +122,15 @@ func TestMarkdownStandaloneImagesOpenLightboxAndExcludeLinkedAndRemote(t *testin
 	a.CurrentID = ""
 
 	deskmedia.OpenMarkdownImageLightbox(a, a.CurrentID, "", cwd, 42, "two.png", "图二")
-	if a.Overlays.Lightbox.Active == nil {
+	mainLB := a.MainWindow().Lightbox.Active
+	if mainLB == nil {
 		t.Fatal("点击正文独立图片应打开灯箱")
 	}
-	if len(a.Overlays.Lightbox.Active.Images) != 2 {
-		t.Fatalf("灯箱应只收集同回复的 2 张独立本地图（排除链接图与远程图），got=%+v", a.Overlays.Lightbox.Active.Images)
+	if len(mainLB.Images) != 2 {
+		t.Fatalf("灯箱应只收集同回复的 2 张独立本地图（排除链接图与远程图），got=%+v", mainLB.Images)
 	}
-	if a.Overlays.Lightbox.Active.Index != 1 || filepath.Base(a.Overlays.Lightbox.Active.Images[1].Path) != "two.png" {
-		t.Fatalf("应定位到被点击的第二张图，got idx=%d imgs=%+v", a.Overlays.Lightbox.Active.Index, a.Overlays.Lightbox.Active.Images)
+	if mainLB.Index != 1 || filepath.Base(mainLB.Images[1].Path) != "two.png" {
+		t.Fatalf("应定位到被点击的第二张图，got idx=%d imgs=%+v", mainLB.Index, mainLB.Images)
 	}
 
 	// 独立会话窗查看与主窗不同的会话时，多图收集与灯箱 PaneID 必须归属独立窗。
@@ -139,14 +140,15 @@ func TestMarkdownStandaloneImagesOpenLightboxAndExcludeLinkedAndRemote(t *testin
 		"sess-popout": {Id: "sess-popout", Messages: []*state.ChatMessage{{Id: 99, Mine: false, Text: md, Done: true}}},
 	}
 	deskmedia.OpenMarkdownImageLightbox(a, "sess-popout", "popout:sess-popout", cwd, 99, "one.png", "图一")
-	if a.Overlays.Lightbox.Active == nil {
+	popLB := a.WindowForPaneID("popout:sess-popout").Lightbox.Active
+	if popLB == nil {
 		t.Fatal("独立会话窗点击图片应打开灯箱")
 	}
-	if a.Overlays.Lightbox.Active.PaneID != "popout:sess-popout" {
-		t.Fatalf("独立会话窗灯箱 PaneID 归属错误，got=%q want=%q", a.Overlays.Lightbox.Active.PaneID, "popout:sess-popout")
+	if popLB.PaneID != "popout:sess-popout" {
+		t.Fatalf("独立会话窗灯箱 PaneID 归属错误，got=%q want=%q", popLB.PaneID, "popout:sess-popout")
 	}
-	if len(a.Overlays.Lightbox.Active.Images) != 2 || a.Overlays.Lightbox.Active.Index != 0 {
-		t.Fatalf("独立会话窗应从 sess-popout 收集全部 2 张本地图并定位第 0 张，got len=%d idx=%d", len(a.Overlays.Lightbox.Active.Images), a.Overlays.Lightbox.Active.Index)
+	if len(popLB.Images) != 2 || popLB.Index != 0 {
+		t.Fatalf("独立会话窗应从 sess-popout 收集全部 2 张本地图并定位第 0 张，got len=%d idx=%d", len(popLB.Images), popLB.Index)
 	}
 }
 
@@ -200,20 +202,22 @@ func TestMarkdownMixedParagraphInlineImageOpensClickedNotFirst(t *testing.T) {
 
 	// 主窗 A 点击混排行内图 b.png，必须收集同消息的全部两张图 [a.png, b.png] 并精准定位到被点的 b.png（Index=1）。
 	deskmedia.OpenMarkdownImageLightbox(a, "sess-a", "primary", cwd, 10, "b.png", "行内图B")
-	if a.Overlays.Lightbox.Active == nil || len(a.Overlays.Lightbox.Active.Images) != 2 || a.Overlays.Lightbox.Active.Index != 1 {
-		t.Fatalf("主窗混排点击应收集同消息全部两张图并定位 b.png，got=%+v", a.Overlays.Lightbox.Active)
+	lbA := a.MainWindow().Lightbox.Active
+	if lbA == nil || len(lbA.Images) != 2 || lbA.Index != 1 {
+		t.Fatalf("主窗混排点击应收集同消息全部两张图并定位 b.png，got=%+v", lbA)
 	}
-	if filepath.Base(a.Overlays.Lightbox.Active.Images[0].Path) != "a.png" || filepath.Base(a.Overlays.Lightbox.Active.Images[1].Path) != "b.png" || a.Overlays.Lightbox.Active.PaneID != "primary" {
-		t.Fatalf("主窗混排点击图片顺序或窗格归属异常：got=%+v", a.Overlays.Lightbox.Active)
+	if filepath.Base(lbA.Images[0].Path) != "a.png" || filepath.Base(lbA.Images[1].Path) != "b.png" || lbA.PaneID != "primary" {
+		t.Fatalf("主窗混排点击图片顺序或窗格归属异常：got=%+v", lbA)
 	}
 
 	// 独立窗/分屏 B 点击同消息混排行内图 b.png，同样必须收集两张图并定位 b.png、归属 popout:sess-b。
 	deskmedia.OpenMarkdownImageLightbox(a, "sess-b", "popout:sess-b", cwd, 20, "b.png", "行内图B")
-	if a.Overlays.Lightbox.Active == nil || len(a.Overlays.Lightbox.Active.Images) != 2 || a.Overlays.Lightbox.Active.Index != 1 {
-		t.Fatalf("独立窗混排点击应收集同消息全部两张图并定位 b.png，got=%+v", a.Overlays.Lightbox.Active)
+	lbB := a.WindowForPaneID("popout:sess-b").Lightbox.Active
+	if lbB == nil || len(lbB.Images) != 2 || lbB.Index != 1 {
+		t.Fatalf("独立窗混排点击应收集同消息全部两张图并定位 b.png，got=%+v", lbB)
 	}
-	if filepath.Base(a.Overlays.Lightbox.Active.Images[0].Path) != "a.png" || filepath.Base(a.Overlays.Lightbox.Active.Images[1].Path) != "b.png" || a.Overlays.Lightbox.Active.PaneID != "popout:sess-b" {
-		t.Fatalf("独立窗混排点击图片顺序或窗格归属异常：got=%+v", a.Overlays.Lightbox.Active)
+	if filepath.Base(lbB.Images[0].Path) != "a.png" || filepath.Base(lbB.Images[1].Path) != "b.png" || lbB.PaneID != "popout:sess-b" {
+		t.Fatalf("独立窗混排点击图片顺序或窗格归属异常：got=%+v", lbB)
 	}
 }
 
@@ -243,7 +247,7 @@ func TestMarkdownCollectsInlineHeadingTableAndDetailsImages(t *testing.T) {
 
 	a := &state.App{}
 	deskmedia.OpenMarkdownLocalImageLightbox(a, "popout:panel:3", cwd, md, "cell2.png", "表二")
-	lb := a.Overlays.Lightbox.Active
+	lb := a.WindowForPaneID("popout:panel:3").Lightbox.Active
 	if lb == nil {
 		t.Fatal("文档/正文多图灯箱应成功打开")
 	}
@@ -300,20 +304,20 @@ func TestMarkdownLightboxAbsolutePathAndSymlinkSecurityParity(t *testing.T) {
 
 	// 安全本机绝对路径与工作区软链图片均应与正文加载器一致地放行并打开灯箱。
 	deskmedia.OpenMarkdownImageLightbox(a, "sess-abs", "", cwd, 7, extImg, "绝对图")
-	if a.Overlays.Lightbox.Active == nil || len(a.Overlays.Lightbox.Active.Images) != 1 {
-		t.Fatalf("安全绝对路径图片应打开灯箱并去重，got=%+v", a.Overlays.Lightbox.Active)
+	if a.MainWindow().Lightbox.Active == nil || len(a.MainWindow().Lightbox.Active.Images) != 1 {
+		t.Fatalf("安全绝对路径图片应打开灯箱并去重，got=%+v", a.MainWindow().Lightbox.Active)
 	}
 	realExt, _ := filepath.EvalSymlinks(extImg)
-	if filepath.Clean(a.Overlays.Lightbox.Active.Images[0].Path) != filepath.Clean(realExt) {
-		t.Fatalf("灯箱路径未解析到目标图片：got=%q want=%q", a.Overlays.Lightbox.Active.Images[0].Path, realExt)
+	if filepath.Clean(a.MainWindow().Lightbox.Active.Images[0].Path) != filepath.Clean(realExt) {
+		t.Fatalf("灯箱路径未解析到目标图片：got=%q want=%q", a.MainWindow().Lightbox.Active.Images[0].Path, realExt)
 	}
 
 	// 系统设备路径、跨共享 UNC、保留设备名与敏感凭据路径必须被拒绝。
 	for _, blocked := range []string{"/dev/null", `\\evil\share\pic.png`, filepath.Join(cwd, "CON.png"), secretFile, credFile} {
-		a.Overlays.Lightbox.Active = nil
+		a.MainWindow().Lightbox.Active = nil
 		deskmedia.OpenMarkdownImageLightbox(a, "sess-abs", "", cwd, 7, blocked, "bad")
-		if a.Overlays.Lightbox.Active != nil {
-			t.Fatalf("危险或敏感路径 %q 不得打开灯箱，got=%+v", blocked, a.Overlays.Lightbox.Active)
+		if a.MainWindow().Lightbox.Active != nil {
+			t.Fatalf("危险或敏感路径 %q 不得打开灯箱，got=%+v", blocked, a.MainWindow().Lightbox.Active)
 		}
 	}
 }

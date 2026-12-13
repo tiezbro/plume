@@ -350,11 +350,13 @@ func (c *ClipboardClient) WriteImage(ctx context.Context, mediaRef string) error
 	return c.host.callCapabilityJSON(ctx, pluginapi.CapClipboardWrite, "image", "", "", map[string]string{"mediaRef": mediaRef}, nil)
 }
 
-// FileExportRequest 描述将 media:// 资产写入用户已授权导出目录的请求（files.export/save）。
+// FileExportRequest 描述将 media:// 资产或受控数据字节写入用户已授权导出目录的请求（files.export/save）。
+// MediaRef 与 ContentBase64 互斥二选一：导出图片媒体传 MediaRef，导出 CSV/JSON/文本报表传 ContentBase64 与安全文件名。
 type FileExportRequest struct {
-	MediaRef string `json:"mediaRef"`
-	Dir      string `json:"dir,omitempty"`
-	Filename string `json:"filename,omitempty"`
+	MediaRef      string `json:"mediaRef,omitempty"`
+	ContentBase64 string `json:"contentBase64,omitempty"`
+	Dir           string `json:"dir,omitempty"`
+	Filename      string `json:"filename,omitempty"`
 }
 
 // FileExportResult 描述导出落盘后的目标路径与字节数。
@@ -368,7 +370,7 @@ type FilesExportClient struct {
 	host *Host
 }
 
-// Save 将 media:// 图像写入指定授权目录（Dir 为空时默认写入桌面目录）。
+// Save 将 media:// 图像或 ContentBase64 原始文件字节写入指定授权目录（Dir 为空时默认写入桌面目录）。
 func (c *FilesExportClient) Save(ctx context.Context, req FileExportRequest) (FileExportResult, error) {
 	var out FileExportResult
 	return out, c.host.callCapabilityJSON(ctx, pluginapi.CapFilesExport, "save", "", "", req, &out)

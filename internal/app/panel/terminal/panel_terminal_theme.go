@@ -92,8 +92,8 @@ func (a *view) syncTerminalAppearance(tab *state.PanelTab, pal ui.Reader[theme.P
 		th := mixTerminalThemeFor(cur.Shell, cur.Ink, targetMix)
 		tab.Term.SetTheme(th, th)
 	}
-	wantFontFamily := a.ResolvedCodeFont()
-	wantFontSize := a.Prefs.CodeFontSizeValue()
+	wantFontFamily := a.resolvedCodeFont()
+	wantFontSize := a.prefs.CodeFontSizeValue()
 	if tab.TermFontFamily != wantFontFamily || tab.TermFontSize != wantFontSize {
 		tab.TermFontFamily = wantFontFamily
 		tab.TermFontSize = wantFontSize

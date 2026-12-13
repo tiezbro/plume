@@ -45,7 +45,7 @@ func TestBodyMarkdownFontSizeIsInterfacePlusOneAndWideChatScalesWithWindow(t *te
 
 	// 宽档固定为 1120px（与 95f1c993 基线一致），且侧栏开合不改目标列宽。
 	h.app.Prefs.WideChat = false
-	h.app.Overlays.LastWinW = 1600
+	h.app.MainWindow().LastWinW = 1600
 	if got := h.app.ChatMaxWidth(); got != kit.ContentMaxWidth {
 		t.Fatalf("标准档应固定 864，got=%v", got)
 	}
@@ -53,7 +53,7 @@ func TestBodyMarkdownFontSizeIsInterfacePlusOneAndWideChatScalesWithWindow(t *te
 	if got := h.app.ChatMaxWidth(); got != kit.ContentWideMaxWidth {
 		t.Fatalf("宽档应固定 1120，got=%v", got)
 	}
-	h.app.Overlays.LastWinW = 1320
+	h.app.MainWindow().LastWinW = 1320
 	wOpen := h.app.ChatMaxWidth()
 	h.app.SidebarOpen = !h.app.SidebarOpen
 	wToggled := h.app.ChatMaxWidth()
@@ -135,8 +135,8 @@ func TestFileChipAbsolutePathGitFuzzyCandidatesAndStreamingQuietWindow(t *testin
 		t.Fatalf("候选链接编解码不符：ok=%v raw=%q line=%d cands=%v", ok, raw, line, cands)
 	}
 	chatfilelink.HandleMarkdownLinkClick(&h.app.App, &h.app.chat.filelink, dest, repo)
-	if h.app.Overlays.Popovers.FileCandidates == nil || len(h.app.Overlays.Popovers.FileCandidates.Candidates) != 2 {
-		t.Fatalf("点击同名候选签应打开候选选单，got=%+v", h.app.Overlays.Popovers.FileCandidates)
+	if h.app.MainWindow().FileCandidates == nil || len(h.app.MainWindow().FileCandidates.Candidates) != 2 {
+		t.Fatalf("点击同名候选签应打开候选选单，got=%+v", h.app.MainWindow().FileCandidates)
 	}
 
 	// 3. 流式 300ms 停等判断
@@ -182,7 +182,7 @@ func TestSwitchToExistingSessionDoesNotStealFocusAndAttachmentOpensPreview(t *te
 	h.app.Sessions = []session.Summary{s1, s2}
 
 	// 焦点不在输入框时切到已有会话，不应设置 pendingFocus（不抢焦点）。
-	h.app.Overlays.ComposerFocusedLast = false
+	h.app.ActivePaneScope().ComposerFocusedLast = false
 	h.app.Composer.PendingFocus = false
 	h.app.sessions.OpenSession(s1.ID)
 	if h.app.Composer.PendingFocus {
@@ -190,7 +190,7 @@ func TestSwitchToExistingSessionDoesNotStealFocusAndAttachmentOpensPreview(t *te
 	}
 
 	// 焦点本来在输入框内时切会话，保留焦点在输入框（MyGo 1.0 Retained Mode 下 Notify 可能同步消费 PendingFocus 并通过 AutoFocus/Focus 在下一帧落焦）。
-	h.app.Overlays.ComposerFocusedLast = true
+	h.app.ActivePaneScope().ComposerFocusedLast = true
 	h.app.sessions.OpenSession(s2.ID)
 	h.tester.Frame()
 	if !h.app.Composer.PendingFocus && !(h.app.Composer.InputHandle.Valid() && h.app.Composer.InputHandle.Focused()) {
@@ -198,7 +198,7 @@ func TestSwitchToExistingSessionDoesNotStealFocusAndAttachmentOpensPreview(t *te
 	}
 
 	// 切回空白新对话总是聚焦输入框。
-	h.app.Overlays.ComposerFocusedLast = false
+	h.app.ActivePaneScope().ComposerFocusedLast = false
 	h.app.Composer.PendingFocus = false
 	h.app.sessions.OpenSession("")
 	if !h.app.Composer.PendingFocus {

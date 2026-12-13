@@ -18,8 +18,9 @@ import (
 func TestP8CmdKLeavingUnblocksUnderlyingAndAutoFocus(t *testing.T) {
 	a := &state.App{Prefs: state.DefaultPreferences()}
 	a.Prefs.ReduceMotion = "off"
-	a.Overlays.CmdK.Open = true
-	a.Overlays.CmdK.Active = 0
+	win := a.MainWindow()
+	win.CmdK.Open = true
+	win.CmdK.Active = 0
 
 	h := &Host{
 		SessionActionsHost: SessionActionsHost{
@@ -36,7 +37,7 @@ func TestP8CmdKLeavingUnblocksUnderlyingAndAutoFocus(t *testing.T) {
 				s.Position(s.Absolute), s.Left(8), s.Top(8), s.Width(100), s.Height(32),
 			).Label("底层测试钮")
 			bgBtn.OnClick(func() { bgClicks++ })
-			(&view{App: a, host: h}).buildCmdKOverlay()
+			newView(a, h).buildCmdKOverlay(win)
 		})
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")
@@ -50,19 +51,19 @@ func TestP8CmdKLeavingUnblocksUnderlyingAndAutoFocus(t *testing.T) {
 			t.Fatalf("Cmd+K 开启期间 .Modal() 应屏蔽底层按钮无障碍节点：%#v", info)
 		}
 	}
-	if !a.Overlays.CmdK.InputHandle.Valid() || !ui.Untrack(a.Overlays.CmdK.InputHandle.Focused) {
-		t.Fatalf("Cmd+K 打开后搜索框应自动获焦：valid=%v", a.Overlays.CmdK.InputHandle.Valid())
+	if !win.CmdK.InputHandle.Valid() || !ui.Untrack(win.CmdK.InputHandle.Focused) {
+		t.Fatalf("Cmd+K 打开后搜索框应自动获焦：valid=%v", win.CmdK.InputHandle.Valid())
 	}
 	tester.Key(0, ui.KeyDown)
 	tester.Frame()
-	if a.Overlays.CmdK.Active != 1 {
-		t.Fatalf("Cmd+K 按 ↓ 应移动选中项至 1，got=%d", a.Overlays.CmdK.Active)
+	if win.CmdK.Active != 1 {
+		t.Fatalf("Cmd+K 按 ↓ 应移动选中项至 1，got=%d", win.CmdK.Active)
 	}
 
 	// 2. 按 Esc 触发关闭进入 120ms 退场淡出期：仅推进 32ms，.Modal() 须已立即卸除，底层按钮立刻可点。
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
-	if a.Overlays.CmdK.Open {
+	if win.CmdK.Open {
 		t.Fatal("按 Esc 应立即关闭 CmdKOpen")
 	}
 	tester.Advance(32 * time.Millisecond)
@@ -81,7 +82,9 @@ func TestP8CmdKLeavingUnblocksUnderlyingAndAutoFocus(t *testing.T) {
 func TestP8ContextPopoverHoverDoesNotRebuildBarsOrChevron(t *testing.T) {
 	a := &state.App{Prefs: state.DefaultPreferences()}
 	a.Prefs.ReduceMotion = "on"
-	a.Overlays.Popovers.ContextOpen = true
+	win := a.MainWindow()
+	ps := win.EnsurePane(a.ActivePane())
+	ps.ContextOpen = true
 
 	usage := state.ContextUsageInfo{
 		UsedTokens:  42000,
@@ -109,10 +112,10 @@ func TestP8ContextPopoverHoverDoesNotRebuildBarsOrChevron(t *testing.T) {
 	tester := ui.NewTester(func() {
 		theme.Bind(palSig)
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			ui.ButtonBase().Key("ctx-anchor").Ref(&a.Overlays.Popovers.ContextBtnHandle).Style(
+			ui.ButtonBase().Key("ctx-anchor").Ref(&ps.Pane.ContextBtnHandle).Style(
 				s.Position(s.Absolute), s.Left(300), s.Top(520), s.Width(80), s.Height(28),
 			).Label("ctx")
-			(&view{App: a, host: h}).buildContextPopover()
+			newView(a, h).buildContextPopoverFor(win, ps)
 		})
 	}, 900, 640)
 	tester.SetLocale("zh-Hans")

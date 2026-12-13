@@ -25,8 +25,8 @@ type detailPaneKey struct {
 }
 
 func (a *view) resolveSelectedProvider() ([]llm.ProviderConfig, *llm.ProviderConfig) {
-	providers := setproviders.AllDisplayProviders(a.App)
-	st := &a.Settings.SettingsModels
+	providers := a.allDisplayProviders()
+	st := &a.settings.SettingsModels
 	var selected *llm.ProviderConfig
 	for i := range providers {
 		if providers[i].ID == st.SelectedID {
@@ -67,14 +67,14 @@ func providerListSignature(providers []llm.ProviderConfig) uint64 {
 }
 
 func (a *view) buildModelsPage(m locales.Messages) {
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	r := theme.Reader()
 	a.resolveSelectedProvider()
 
 	ui.Row().Key("models-page-header").Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(theme.Space10)).Children(func() {
 		a.buildModelCatalogStatus(m)
 		transferOpenFn := func() bool {
-			_ = a.Signals.Watch(kit.DomainOverlays)
+			_ = a.signals.Watch(kit.DomainOverlays)
 			return st.TransferMenuOpen
 		}
 		action.IconButton(action.IconSpec{
@@ -90,7 +90,7 @@ func (a *view) buildModelsPage(m locales.Messages) {
 			Ref:         &st.TransferBtnH,
 			OnClick: func() {
 				st.TransferMenuOpen = !st.TransferMenuOpen
-				a.Signals.Notify(kit.DomainOverlays)
+				a.signals.Notify(kit.DomainOverlays)
 			},
 		})
 		action.Button(action.ButtonSpec{
@@ -101,14 +101,14 @@ func (a *view) buildModelsPage(m locales.Messages) {
 			Size:  action.SizeLG,
 			OnClick: func() {
 				st.OpenAddModal()
-				a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+				a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			},
 		})
 	})
 
 	ui.DynamicOn(func() string {
-		_ = a.Signals.Watch(kit.DomainSettings)
-		if store := setproviders.EnsureProviderStore(a.App); store != nil {
+		_ = a.signals.Watch(kit.DomainSettings)
+		if store := a.ensureProviderStore(); store != nil {
 			if uerr := store.UnreadableError(); uerr != nil {
 				return uerr.Error()
 			}
@@ -147,8 +147,8 @@ func (a *view) buildModelsPage(m locales.Messages) {
 		)
 		shell.Children(func() {
 			ui.DynamicOn(func() bool {
-				_ = a.Signals.Watch(kit.DomainSettings)
-				return len(setproviders.AllDisplayProviders(a.App)) > 0
+				_ = a.signals.Watch(kit.DomainSettings)
+				return len(a.allDisplayProviders()) > 0
 			}, func(hasProviders bool) {
 				if hasProviders {
 					a.buildProviderListPane(narrow, m)
@@ -179,14 +179,14 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 	} else {
 		paneAttrs = append(paneAttrs, s.Width(220), s.Height(s.Fill), s.BorderWidth(0, 1, 0, 0))
 	}
-	scrollSt := kit.EnsureScroll(&a.Settings.SettingsModels.ProviderListScroll)
+	scrollSt := kit.EnsureScroll(&a.settings.SettingsModels.ProviderListScroll)
 	ui.Column().Key("models-provider-pane").Style(paneAttrs...).Children(func() {
 		layout.NativeScroll("models-provider-scroll", scrollSt, layout.NativeScrollOptions{
 			TopInset:    4,
 			BottomInset: func() float32 { return 4 },
 		}, func() {
 			ui.DynamicOn(func() uint64 {
-				_ = a.Signals.Watch(kit.DomainSettings)
+				_ = a.signals.Watch(kit.DomainSettings)
 				providers, _ := a.resolveSelectedProvider()
 				return providerListSignature(providers)
 			}, func(uint64) {
@@ -196,8 +196,8 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 						item := prov
 						id := item.ID
 						isSelected := func() bool {
-							_ = a.Signals.Watch(kit.DomainSettings)
-							return a.Settings.SettingsModels.SelectedID == id
+							_ = a.signals.Watch(kit.DomainSettings)
+							return a.settings.SettingsModels.SelectedID == id
 						}
 						btn := ui.ButtonBase().Key("provider-item-"+id).Style(
 							s.Width(s.Fill), s.Height(36), s.Padding(0, theme.Space8),
@@ -238,7 +238,7 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 								ui.Text(m.ModelSettingsDisabled()).Style(s.FontSize(theme.FontMicro), s.TextColor(inkFaint), s.NoShrink(true))
 							}
 						})
-						btn.OnClick(func() { setproviders.SelectSettingsProvider(a.App, id) })
+						btn.OnClick(func() { a.selectSettingsProvider(id) })
 					}
 				})
 			})
@@ -249,14 +249,14 @@ func (a *view) buildProviderListPane(narrow bool, m locales.Messages) {
 func (a *view) buildProviderDetailPane(m locales.Messages) {
 	ui.Column().Key("models-detail-pane").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 		ui.DynamicOn(func() detailPaneKey {
-			_ = a.Signals.Watch(kit.DomainSettings)
+			_ = a.signals.Watch(kit.DomainSettings)
 			_, selected := a.resolveSelectedProvider()
 			if selected == nil {
 				return detailPaneKey{}
 			}
 			return detailPaneKey{
 				id:        selected.ID,
-				connected: selected.ID == setproviders.MagpieVirtualProviderID && a.Gateway.Connected,
+				connected: selected.ID == setproviders.MagpieVirtualProviderID && a.gateway.Connected,
 				hasAny:    true,
 			}
 		}, func(k detailPaneKey) {
@@ -289,15 +289,15 @@ func (a *view) buildEmptyProvidersPane(m locales.Messages) {
 					Tone:  action.TonePrimary,
 					Size:  action.SizeLG,
 					OnClick: func() {
-						a.Settings.SettingsModels.OpenAddModal()
-						a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+						a.settings.SettingsModels.OpenAddModal()
+						a.signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 					},
 				})
 				action.Button(action.ButtonSpec{
 					Key: "models-connect-chatgpt-empty",
 					Label: func() string {
-						_ = a.Signals.Watch(kit.DomainSettings)
-						if a.Settings.SettingsModels.ChatgptAuthorizing {
+						_ = a.signals.Watch(kit.DomainSettings)
+						if a.settings.SettingsModels.ChatgptAuthorizing {
 							return m.ProviderChatGPTConnecting()
 						}
 						return m.ProviderChatGPTConnect()
@@ -306,10 +306,10 @@ func (a *view) buildEmptyProvidersPane(m locales.Messages) {
 					Tone: action.ToneOutline,
 					Size: action.SizeLG,
 					Disabled: func() bool {
-						_ = a.Signals.Watch(kit.DomainSettings)
-						return setproviders.ChatGPTBusy(a.App)
+						_ = a.signals.Watch(kit.DomainSettings)
+						return a.chatGPTBusy()
 					},
-					OnClick: func() { setproviders.StartChatGPTOAuth(a.App, a.host.Providers) },
+					OnClick: func() { a.startChatGPTOAuth() },
 				})
 			})
 		},
@@ -318,13 +318,13 @@ func (a *view) buildEmptyProvidersPane(m locales.Messages) {
 
 // buildModelCatalogStatus 显示模型目录的来源、版本日期与条目数，并给出手动更新入口：上限、能力和价格都从这份目录来。
 func (a *view) buildModelCatalogStatus(m locales.Messages) {
-	st := &a.Settings.SettingsModels
+	st := &a.settings.SettingsModels
 	r := theme.Reader()
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	danger := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Danger })
 
 	ui.DynamicOn(func() catalogStatusKey {
-		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.signals.Watch(kit.DomainSettings)
 		doc := catalog.ActiveCatalog()
 		k := catalogStatusKey{
 			source:   doc.Source.Name,
@@ -354,7 +354,7 @@ func (a *view) buildModelCatalogStatus(m locales.Messages) {
 				Tone:     action.ToneGhost,
 				Size:     action.SizeXS,
 				Disabled: func() bool { return k.updating },
-				OnClick:  func() { setproviders.UpdateModelCatalogNow(a.App, a.host.Providers) },
+				OnClick:  func() { a.updateModelCatalogNow() },
 			})
 			if k.hasRes {
 				text, col := m.ModelSettingsCatalogUnchanged(), inkFaint

@@ -418,7 +418,7 @@ func TestSidebarTwoLevelStickyActionsAnchorsAndViewportModes(t *testing.T) {
 	if anchorB.H <= 0 || anchorB.Y < secProj.Y-4 || anchorB.Y > secProj.Y+secProj.H {
 		t.Fatalf("排序菜单锚点偏移出吸顶行：anchor=%+v secProj=%+v", anchorB, secProj)
 	}
-	h.app.CloseTransientPopovers()
+	h.app.MainWindow().CloseTransientPopovers()
 	h.settle()
 
 	// 2. 右键点击 L2 吸顶项目头：验证精准打开项目菜单且不穿透误选底层会话。
@@ -436,7 +436,7 @@ func TestSidebarTwoLevelStickyActionsAnchorsAndViewportModes(t *testing.T) {
 	if h.app.CurrentID != beforeID {
 		t.Fatalf("右键吸顶项目头不得穿透切换底层会话：before=%q after=%q", beforeID, h.app.CurrentID)
 	}
-	h.app.CloseTransientPopovers()
+	h.app.MainWindow().CloseTransientPopovers()
 	h.tester.MoveTo(ui.Point{X: 600, Y: 300})
 	h.settle()
 

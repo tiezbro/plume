@@ -23,6 +23,7 @@ import (
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/tokens/theme"
@@ -158,81 +159,191 @@ func (h *Host) pluginsState() *pluginsview.State {
 }
 
 type view struct {
-	*state.App
-	host *Host
+	rt           *state.Runtime
+	signals      *kit.UISignals
+	prefs        *state.Preferences
+	settings     *state.SettingsUIState
+	appHost      *state.HostBridgeState
+	agentRuntime *state.AgentRuntimeState
+	dataDir      *string
+	sidebarOpen  *bool
+
+	currentID         func() string
+	sessions          func() []session.Summary
+	projects          func() []project.Project
+	models            func() []state.ComposerModel
+	mainWindow        func() *state.WindowScope
+	findProject       func(string) (*project.Project, int)
+	projectForSession func(string) *project.Project
+	currentSessionCWD func() string
+	activeModel       func() (state.ComposerModel, bool)
+	modelIndexByID    func(string) int
+
+	settingsSignals                 func() *state.SettingsReactiveSignals
+	syncSettingsSignals             func()
+	watchSettingsDomainBridge       func()
+	reduceMotion                    func() bool
+	watchReduceMotion               func() bool
+	openSettings                    func(state.SettingsSectionID)
+	closeSettings                   func()
+	hasSettingsModelsOverlay        func() bool
+	hasProjectDialog                func() bool
+	retryConfirmationInWindow       func(*state.RetryConfirmState, string) bool
+	savePreferences                 func()
+	pushToast                       func(ui.Toast)
+	openLocalPath                   func(string)
+	syncMemorySettingsSignal        func(string, bool)
+	syncSideChatSettingsSignal      func(string, bool)
+	notifySettingsPluginDetail      func()
+	notifySettingsProjectLayers     func()
+	collapseSplitToActiveSinglePane func()
+	clearAllNativeUIDiagnostics     func()
+	syncKeepAwake                   func()
+	globalProjectSnapshot           func() project.GlobalSnapshot
+	chatWorkspaceRoot               func() string
+	validateChatWorkspaceRoot       func(string) (string, error)
+
+	buildAppearancePage func(locales.Messages)
+	buildModelsPage     func(locales.Messages)
+	buildStoragePage    func(locales.Messages)
+	buildAboutPage      func(locales.Messages)
+	refreshStorageInfo  func()
+	imageModels         func() []state.ComposerModel
+	setDefaultModelID   func(string)
+	setImageModelID     func(string)
+	host                *Host
+}
+
+func newView(a *state.App, h *Host) *view {
+	host := h.orEmpty()
+	return &view{
+		rt:           a.RT,
+		signals:      &a.Signals,
+		prefs:        &a.Prefs,
+		settings:     &a.Settings,
+		appHost:      &a.Host,
+		agentRuntime: &a.AgentRuntime,
+		dataDir:      &a.DataDir,
+		sidebarOpen:  &a.SidebarOpen,
+
+		currentID:         func() string { return a.CurrentID },
+		sessions:          func() []session.Summary { return a.Sessions },
+		projects:          func() []project.Project { return a.Projects },
+		models:            func() []state.ComposerModel { return a.Models },
+		mainWindow:        a.MainWindow,
+		findProject:       a.FindProject,
+		projectForSession: a.ProjectForSession,
+		currentSessionCWD: a.CurrentSessionCWD,
+		activeModel:       a.ActiveModel,
+		modelIndexByID:    a.ModelIndexByID,
+
+		settingsSignals:                 a.SettingsSignals,
+		syncSettingsSignals:             a.SyncSettingsSignals,
+		watchSettingsDomainBridge:       a.WatchSettingsDomainBridge,
+		reduceMotion:                    a.ReduceMotion,
+		watchReduceMotion:               a.WatchReduceMotion,
+		openSettings:                    a.OpenSettings,
+		closeSettings:                   a.CloseSettings,
+		hasSettingsModelsOverlay:        a.HasSettingsModelsOverlay,
+		hasProjectDialog:                a.HasProjectDialog,
+		retryConfirmationInWindow:       a.RetryConfirmationInWindow,
+		savePreferences:                 a.SavePreferences,
+		pushToast:                       a.PushToast,
+		openLocalPath:                   a.OpenLocalPath,
+		syncMemorySettingsSignal:        a.SyncMemorySettingsSignal,
+		syncSideChatSettingsSignal:      a.SyncSideChatSettingsSignal,
+		notifySettingsPluginDetail:      a.NotifySettingsPluginDetail,
+		notifySettingsProjectLayers:     a.NotifySettingsProjectLayers,
+		collapseSplitToActiveSinglePane: a.CollapseSplitToActiveSinglePane,
+		clearAllNativeUIDiagnostics:     a.ClearAllNativeUIDiagnostics,
+		syncKeepAwake:                   a.SyncKeepAwake,
+		globalProjectSnapshot:           a.GlobalProjectSnapshot,
+		chatWorkspaceRoot:               a.ChatWorkspaceRoot,
+		validateChatWorkspaceRoot:       a.ValidateChatWorkspaceRoot,
+
+		buildAppearancePage: func(m locales.Messages) { appearance.BuildAppearancePage(a, host.Appearance, m) },
+		buildModelsPage:     func(m locales.Messages) { models.BuildModelsPage(a, host.Models, m) },
+		buildStoragePage:    func(m locales.Messages) { storage.BuildStoragePage(a, host.Storage, m) },
+		buildAboutPage:      func(m locales.Messages) { storage.BuildAboutPage(a, host.Storage, m) },
+		refreshStorageInfo:  func() { storage.RefreshStorageInfo(a) },
+		imageModels:         func() []state.ComposerModel { return setproviders.ImageModels(a) },
+		setDefaultModelID:   func(id string) { setproviders.SetDefaultModelID(a, host.Providers, id) },
+		setImageModelID:     func(id string) { setproviders.SetImageModelID(a, id) },
+		host:                host,
+	}
 }
 
 // BuildSettingsOverlay 渲染主设置模态浮层壳与当前分组页。
 func BuildSettingsOverlay(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildSettingsOverlay()
+	newView(a, h).buildSettingsOverlay()
 }
 
 // HasSettingsChildOverlay 报告设置弹窗上方是否存在未关闭的子浮层或弹窗。
 func HasSettingsChildOverlay(a *state.App, h *Host) bool {
-	return (&view{App: a, host: h.orEmpty()}).hasSettingsChildOverlay()
+	return newView(a, h).hasSettingsChildOverlay()
 }
 
 // OpenCommandsSettings 打开设置弹窗并定位到自定义斜杠命令管理页。
 func OpenCommandsSettings(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).openCommandsSettings()
+	newView(a, h).openCommandsSettings()
 }
 
 // OpenPluginSettings 打开设置弹窗定位到「插件」页，并直接进入指定插件的二级配置详情页。
 func OpenPluginSettings(a *state.App, h *Host, pluginID string) {
-	(&view{App: a, host: h.orEmpty()}).openPluginSettings(pluginID)
+	newView(a, h).openPluginSettings(pluginID)
 }
 
 // BuildCommandsSettingsOverlays 渲染设置命令页的表单与删除确认子浮层。
 func BuildCommandsSettingsOverlays(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildCommandsSettingsOverlays()
+	newView(a, h).buildCommandsSettingsOverlays()
 }
 
 // HasSettingsCommandsOverlay 报告设置命令页当前是否打开了子浮层。
 func HasSettingsCommandsOverlay(a *state.App, h *Host) bool {
-	v := &view{App: a, host: h.orEmpty()}
+	v := newView(a, h)
 	return a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecCommands && v.commandsState().HasChildOverlay()
 }
 
 // BuildPersonalizationSettingsOverlays 渲染设置个性化页的语气下拉、预设编辑与确认子浮层。
 func BuildPersonalizationSettingsOverlays(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildPersonalizationSettingsOverlays()
+	newView(a, h).buildPersonalizationSettingsOverlays()
 }
 
 // OpenScriptsSettings 打开设置弹窗并定位到「项目脚本」页（可选指定初始项目作用域）。
 func OpenScriptsSettings(a *state.App, projectID string) {
-	(&view{App: a}).openScriptsSettings(projectID)
+	newView(a, nil).openScriptsSettings(projectID)
 }
 
 // OpenScriptEditor 打开设置弹窗定位到「项目脚本」页，并直接唤起目标脚本编辑弹窗。
 func OpenScriptEditor(a *state.App, projectID, scriptID string) {
-	(&view{App: a}).openScriptEditor(projectID, scriptID)
+	newView(a, nil).openScriptEditor(projectID, scriptID)
 }
 
 // BuildScriptsSettingsOverlays 渲染项目脚本设置页的作用域菜单、480px 编辑弹窗与确认弹窗。
 func BuildScriptsSettingsOverlays(a *state.App) {
-	(&view{App: a}).buildScriptsSettingsOverlays()
+	newView(a, nil).buildScriptsSettingsOverlays()
 }
 
 // BuildSetupStatusBar 渲染工作树初始化同步屏障期间位于输入框上方的等待状态条。
 func BuildSetupStatusBar(a *state.App) {
-	(&view{App: a}).buildSetupStatusBar()
+	newView(a, nil).buildSetupStatusBar()
 }
 
 // BuildSettingsExtOverlays 渲染 Phase 6 钩子、网页搜索、索引库、默认模型、记忆与插件设置页的子浮层。
 func BuildSettingsExtOverlays(a *state.App, h *Host) {
-	(&view{App: a, host: h.orEmpty()}).buildExtSettingsOverlays()
+	newView(a, h).buildExtSettingsOverlays()
 }
 
 // RefreshSettingsPersonalization 失效个性化设置页的预设与指令缓存，以便主窗回前台时重读磁盘。
 func RefreshSettingsPersonalization(a *state.App, h *Host) {
-	st := (&view{App: a, host: h.orEmpty()}).personalizationState()
+	st := newView(a, h).personalizationState()
 	st.PresetsLoaded = false
 	a.Signals.Notify(kit.DomainSettings)
 }
 
 // RefreshSettingsCommands 刷新设置命令页当前选定项目与全局目录的命令列表。
 func RefreshSettingsCommands(a *state.App, h *Host, force bool) {
-	(&view{App: a, host: h.orEmpty()}).refreshSettingsCommands(force)
+	newView(a, h).refreshSettingsCommands(force)
 }
 
 // OpenProviderSettings 从空模型目录进入供应商编辑，复用设置页的离页清理和滚动复位。
@@ -244,32 +355,32 @@ func OpenProviderSettings(a *state.App, h *Host) {
 
 // SwitchSettingsSection 切换设置弹窗的当前分组并清理上一分组的临时子浮层。
 func SwitchSettingsSection(a *state.App, h *Host, id state.SettingsSectionID) {
-	(&view{App: a, host: h.orEmpty()}).switchSettingsSection(id)
+	newView(a, h).switchSettingsSection(id)
 }
 
 // CommandsState 返回绑定在 Host 上的设置命令页状态实例。
 func CommandsState(a *state.App, h *Host) *commandsview.State {
-	return (&view{App: a, host: h.orEmpty()}).commandsState()
+	return newView(a, h).commandsState()
 }
 
 // PersonalizationState 返回绑定在 Host 上的设置个性化页状态实例。
 func PersonalizationState(a *state.App, h *Host) *persview.State {
-	return (&view{App: a, host: h.orEmpty()}).personalizationState()
+	return newView(a, h).personalizationState()
 }
 
 // CommandsSettingsProjects 返回设置命令页可用的项目目录选项。
 func CommandsSettingsProjects(a *state.App) []commandsview.ProjectChoice {
-	return (&view{App: a}).commandsSettingsProjects()
+	return newView(a, nil).commandsSettingsProjects()
 }
 
 // CommandsSettingsActiveCWD 返回设置命令页当前选中的有效项目绝对路径。
 func CommandsSettingsActiveCWD(a *state.App, h *Host) string {
-	return (&view{App: a, host: h.orEmpty()}).commandsSettingsActiveCWD()
+	return newView(a, h).commandsSettingsActiveCWD()
 }
 
 // RemoveCommandFromSettings 从设置命令页移出并删除指定磁盘命令。
 func RemoveCommandFromSettings(a *state.App, h *Host, cmd commands.DiskCommand, cwd string, m locales.Messages) {
-	(&view{App: a, host: h.orEmpty()}).removeCommandFromSettings(cmd, cwd, m)
+	newView(a, h).removeCommandFromSettings(cmd, cwd, m)
 }
 
 func settingsSectionName(m locales.Messages, id state.SettingsSectionID) string {
@@ -348,24 +459,24 @@ type archivedViewData struct {
 }
 
 func (a *view) resolveArchivedData(rawQuery string, m locales.Messages) archivedViewData {
-	if a.Settings.ArchivedProjectFilter != "" && a.Settings.ArchivedProjectFilter != archivedLooseGroupKey {
-		if pr, _ := a.FindProject(a.Settings.ArchivedProjectFilter); pr == nil {
-			a.Settings.ArchivedProjectFilter = ""
+	if a.settings.ArchivedProjectFilter != "" && a.settings.ArchivedProjectFilter != archivedLooseGroupKey {
+		if pr, _ := a.findProject(a.settings.ArchivedProjectFilter); pr == nil {
+			a.settings.ArchivedProjectFilter = ""
 		}
 	}
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
-	allCount, archived := a.archivedSessionsCached(q, a.Settings.ArchivedProjectFilter)
+	allCount, archived := a.archivedSessionsCached(q, a.settings.ArchivedProjectFilter)
 	return archivedViewData{
 		query: q, allCount: allCount, archived: archived,
 		groups:        a.buildArchivedGroups(archived, m),
-		forceExpanded: q != "" || a.Settings.ArchivedProjectFilter != "" || a.Settings.ArchivedSelectMode,
+		forceExpanded: q != "" || a.settings.ArchivedProjectFilter != "" || a.settings.ArchivedSelectMode,
 	}
 }
 
 func (a *view) archivedSelectedIDs(archived []session.Summary) []string {
 	selectedIDs := make([]string, 0)
 	for _, sess := range archived {
-		if a.Settings.ArchivedSelected[sess.ID] {
+		if a.settings.ArchivedSelected[sess.ID] {
 			selectedIDs = append(selectedIDs, sess.ID)
 		}
 	}
@@ -374,7 +485,7 @@ func (a *view) archivedSelectedIDs(archived []session.Summary) []string {
 
 func (a *view) anyArchivedGroupCollapsed(groups []archivedProjectGroup) bool {
 	for _, g := range groups {
-		if !a.Settings.ArchivedExpandedGroups[g.key] {
+		if !a.settings.ArchivedExpandedGroups[g.key] {
 			return true
 		}
 	}
@@ -382,12 +493,12 @@ func (a *view) anyArchivedGroupCollapsed(groups []archivedProjectGroup) bool {
 }
 
 func (a *view) toggleArchivedSelected(sessionID string) {
-	if a.Settings.ArchivedSelected[sessionID] {
-		delete(a.Settings.ArchivedSelected, sessionID)
+	if a.settings.ArchivedSelected[sessionID] {
+		delete(a.settings.ArchivedSelected, sessionID)
 	} else {
-		a.Settings.ArchivedSelected[sessionID] = true
+		a.settings.ArchivedSelected[sessionID] = true
 	}
-	a.Signals.Notify(kit.DomainSettings)
+	a.signals.Notify(kit.DomainSettings)
 }
 
 type archivedPalette struct {
@@ -437,10 +548,10 @@ func isPluginSettingsSection(sec state.SettingsSectionID) bool {
 }
 
 func (a *view) hasPluginSettingsChildOverlay() bool {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return false
 	}
-	for _, soc := range a.RT.Ext.Plugins.AllSettingsOverlayContributors() {
+	for _, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
 		if soc.HasSettingsOverlay() {
 			return true
 		}
@@ -449,20 +560,20 @@ func (a *view) hasPluginSettingsChildOverlay() bool {
 }
 
 func (a *view) resetPluginSettingsOverlays() {
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return
 	}
-	for _, soc := range a.RT.Ext.Plugins.AllSettingsOverlayContributors() {
+	for _, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
 		soc.ResetSettingsOverlays()
 	}
 }
 
 func (a *view) activePluginDetailName(m locales.Messages) string {
-	if a.Settings.SettingsSection != state.SecPlugins || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a.settings.SettingsSection != state.SecPlugins || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
 		return ""
 	}
 	if selectedID := a.pluginsState().SelectedID(); selectedID != "" {
-		for _, item := range a.RT.Ext.Plugins.Catalog(m) {
+		for _, item := range a.rt.Ext.Plugins.Catalog(m) {
 			if item.ID == selectedID && item.HasSettings {
 				return item.Name
 			}

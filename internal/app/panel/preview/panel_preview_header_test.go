@@ -139,7 +139,7 @@ func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
 			},
 		},
 	}
-	v := &view{App: app, host: &Host{}}
+	v := newView(app, &Host{})
 	m := locales.In("zh-Hans")
 
 	// reveal 偏好或图片模式一律回落默认应用，避免把壁纸丢给代码编辑器。
@@ -197,7 +197,7 @@ func TestPickPreviewFileFromTreeInPopoutSameFileDoesNotResetOrReload(t *testing.
 	tab := &state.PanelTab{Id: 1, Kind: state.PanelPreview, Preview: st}
 	app := &state.App{}
 	app.Panels.PanelWindows = []*state.PanelPopoutWindow{{Id: 1, Tab: tab}}
-	v := &view{App: app, host: &Host{}}
+	v := newView(app, &Host{})
 
 	v.pickPreviewFileFromTree(tab, st, filePath)
 	if st.Mode != state.PreviewCode {

@@ -6,17 +6,18 @@ import (
 	"encoding/csv"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"plume/internal/core/session"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-func iPtr(v int) *int                                       { return &v }
-func i64Ptr(v int64) *int64                                 { return &v }
-func f64Ptr(v float64) *float64                             { return &v }
-func cPtr(v session.CacheMissCause) *session.CacheMissCause { return &v }
+func iPtr(v int) *int           { return &v }
+func i64Ptr(v int64) *int64     { return &v }
+func f64Ptr(v float64) *float64 { return &v }
+func sPtr(v string) *string     { return &v }
 
 func TestUsageAggregateKPIBreakdownTimingAndMiss(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
@@ -24,40 +25,40 @@ func TestUsageAggregateKPIBreakdownTimingAndMiss(t *testing.T) {
 	todayTs := time.Date(2026, 12, 5, 10, 0, 0, 0, loc).UnixMilli()
 	oldTs := time.Date(2026, 10, 1, 9, 0, 0, 0, loc).UnixMilli()
 
-	records := []session.SpendRecord{
+	records := []pluginsdk.UsageSpendRecord{
 		{
-			ID: 1, SessionID: "s1", Timestamp: todayTs, Provider: "anthropic", Model: "claude-4",
-			Input: 1000, Output: 500, CacheRead: 4000, CacheWrite: 200,
-			Cost: 0.12, Priced: true,
+			ID: 1, SessionID: "s1", CreatedAtMS: todayTs, Provider: "anthropic", Model: "claude-4",
+			InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 4000, CacheWriteTokens: 200,
+			CostUSD: 0.12, Priced: true,
 			DurationMS: i64Ptr(3000), FirstTokenMS: i64Ptr(400), StreamMS: i64Ptr(2000), ThinkingMS: i64Ptr(600),
 			Turns: iPtr(2), Tools: iPtr(3), ToolErrors: iPtr(1), ToolMS: i64Ptr(800),
-			Parts: session.SpendParts{
+			Parts: &pluginsdk.UsageSpendParts{
 				System: f64Ptr(500), Instructions: f64Ptr(300), Skills: f64Ptr(200), ToolDefs: f64Ptr(400),
 				User: f64Ptr(1000), Injected: f64Ptr(200), Assistant: f64Ptr(1200), ToolResults: f64Ptr(1400),
 				OutputThinking: f64Ptr(150), OutputReply: f64Ptr(350),
 			},
-			MissTokens: iPtr(2000), MissCost: f64Ptr(0.05), MissCause: cPtr(session.MissCauseTools),
+			MissTokens: iPtr(2000), MissCost: f64Ptr(0.05), MissCause: sPtr(string(MissCauseTools)),
 		},
 		{
 			// priced=false 应触发 HasUnpriced=true；stream_ms=50 < 100 不计入速度；miss=800 < 1024 忽略。
-			ID: 2, SessionID: "s2", Timestamp: todayTs + 3600*1000, Provider: "openai", Model: "gpt-5",
-			Input: 300, Output: 100, CacheRead: 0, CacheWrite: 0,
-			Cost: 0, Priced: false,
+			ID: 2, SessionID: "s2", CreatedAtMS: todayTs + 3600*1000, Provider: "openai", Model: "gpt-5",
+			InputTokens: 300, OutputTokens: 100, CacheReadTokens: 0, CacheWriteTokens: 0,
+			CostUSD: 0, Priced: false,
 			DurationMS: i64Ptr(500), FirstTokenMS: i64Ptr(200), StreamMS: i64Ptr(50),
 			Turns:      iPtr(1),
-			MissTokens: iPtr(800), MissCost: f64Ptr(0.01), MissCause: cPtr(session.MissCausePrompt),
+			MissTokens: iPtr(800), MissCost: f64Ptr(0.01), MissCause: sPtr(string(MissCausePrompt)),
 		},
 		{
 			// 历史记录：不在 Today 区间内，但应出现在 53 周热力图里。
-			ID: 3, SessionID: "s3", Timestamp: oldTs, Provider: "anthropic", Model: "claude-4",
-			Input: 5000, Output: 1000, CacheRead: 0, CacheWrite: 0,
-			Cost: 0.5, Priced: true,
+			ID: 3, SessionID: "s3", CreatedAtMS: oldTs, Provider: "anthropic", Model: "claude-4",
+			InputTokens: 5000, OutputTokens: 1000, CacheReadTokens: 0, CacheWriteTokens: 0,
+			CostUSD: 0.5, Priced: true,
 		},
 	}
-	sessions := []session.Summary{
-		{ID: "s1", UpdatedAt: todayTs, Archived: false},
-		{ID: "s2", UpdatedAt: todayTs, Archived: true},
-		{ID: "s3", UpdatedAt: oldTs, Archived: true},
+	sessions := []pluginsdk.SessionSummary{
+		{ID: "s1", Updated: todayTs, Status: "active"},
+		{ID: "s2", Updated: todayTs, Status: "archived"},
+		{ID: "s3", Updated: oldTs, Status: "archived"},
 	}
 
 	rep := Aggregate(records, sessions, Filter{
@@ -153,12 +154,12 @@ func TestUsageAggregateKPIBreakdownTimingAndMiss(t *testing.T) {
 func TestUsageStackedTop8AndOther(t *testing.T) {
 	loc := time.UTC
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, loc)
-	var rows []session.SpendRecord
+	var rows []pluginsdk.UsageSpendRecord
 	for i := 1; i <= 11; i++ {
-		rows = append(rows, session.SpendRecord{
-			ID: int64(i), Timestamp: now.UnixMilli(),
+		rows = append(rows, pluginsdk.UsageSpendRecord{
+			ID: int64(i), CreatedAtMS: now.UnixMilli(),
 			Provider: "p", Model: fmt.Sprintf("model-%02d", i),
-			Input: i * 100, Output: 10, Priced: true,
+			InputTokens: i * 100, OutputTokens: 10, Priced: true,
 		})
 	}
 	rep := Aggregate(rows, nil, Filter{
@@ -177,10 +178,12 @@ func TestUsageStackedTop8AndOther(t *testing.T) {
 }
 
 func TestUsageExportCSVFormulaProtectionAndRFC4180(t *testing.T) {
-	rows := []session.SpendRecord{
+	rows := []pluginsdk.UsageSpendRecord{
 		{
 			ID: 1, SessionID: "=CMD|' /C calc'!A0", Provider: "+evil", Model: "@model,\"quoted\"\nline",
-			Input: 100, Output: 20, Cost: 0.01, Priced: true, Timestamp: time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC).UnixMilli(),
+			InputTokens: 100, OutputTokens: 20, CostUSD: 0.01, Priced: true,
+			CreatedAtMS: time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC).UnixMilli(),
+			MissCause:   sPtr("=SUM(A1:A2)"),
 		},
 	}
 	raw, err := ExportCSV(rows, time.UTC)
@@ -198,7 +201,20 @@ func TestUsageExportCSVFormulaProtectionAndRFC4180(t *testing.T) {
 	if err != nil || len(parsed) != 2 {
 		t.Fatalf("RFC4180 解析失败: len=%d err=%v", len(parsed), err)
 	}
+	wantHeader := []string{
+		"id", "timestamp", "session_id", "provider", "model",
+		"tokens_effective", "input", "output", "cache_read", "cache_write",
+		"cost_usd", "priced", "duration_ms", "first_token_ms", "stream_ms",
+		"thinking_ms", "turns", "tools", "tool_errors", "tool_ms",
+		"miss_tokens", "miss_cost_usd", "miss_cause",
+	}
+	if !slices.Equal(parsed[0], wantHeader) {
+		t.Fatalf("CSV 表头顺序与原契约不一致:\ngot =%v\nwant=%v", parsed[0], wantHeader)
+	}
 	row := parsed[1]
+	if row[1] != "2026-12-05T08:00:00Z" || row[5] != "120" || row[10] != "0.010000" || row[11] != "1" {
+		t.Fatalf("CSV 数值或时间列格式异常: %v", row)
+	}
 	if !strings.HasPrefix(row[2], "'=") {
 		t.Fatalf("session_id 公式前缀未被防护: %q", row[2])
 	}
@@ -207,6 +223,9 @@ func TestUsageExportCSVFormulaProtectionAndRFC4180(t *testing.T) {
 	}
 	if !strings.HasPrefix(row[4], "'@") {
 		t.Fatalf("model 公式前缀未被防护: %q", row[4])
+	}
+	if !strings.HasPrefix(row[22], "'=") {
+		t.Fatalf("miss_cause 公式前缀未被防护: %q", row[22])
 	}
 	if SanitizeCSVCell("-12.5") != "-12.5" {
 		t.Fatalf("合法负数不应误加单引号: %q", SanitizeCSVCell("-12.5"))
@@ -232,12 +251,12 @@ func TestUsageAggregateFiltersNaNInfAndNegativeCosts(t *testing.T) {
 	nanV := math.NaN()
 	infV := math.Inf(1)
 	negV := -5.0
-	rows := []session.SpendRecord{
-		{ID: 1, Timestamp: now.UnixMilli(), Provider: "p1", Model: "m1", Input: 100, Output: 50, Cost: 1.25, Priced: true, MissTokens: iPtr(2000), MissCost: &nanV},
-		{ID: 2, Timestamp: now.UnixMilli(), Provider: "p1", Model: "m1", Input: 100, Output: 50, Cost: math.NaN(), Priced: true, MissTokens: iPtr(2000), MissCost: &infV},
-		{ID: 3, Timestamp: now.UnixMilli(), Provider: "p1", Model: "m1", Input: 100, Output: 50, Cost: math.Inf(1), Priced: true, MissTokens: iPtr(2000), MissCost: &negV},
-		{ID: 4, Timestamp: now.UnixMilli(), Provider: "p1", Model: "m1", Input: 100, Output: 50, Cost: math.Inf(-1), Priced: true},
-		{ID: 5, Timestamp: now.UnixMilli(), Provider: "p1", Model: "m1", Input: 100, Output: 50, Cost: -10.0, Priced: true},
+	rows := []pluginsdk.UsageSpendRecord{
+		{ID: 1, CreatedAtMS: now.UnixMilli(), Provider: "p1", Model: "m1", InputTokens: 100, OutputTokens: 50, CostUSD: 1.25, Priced: true, MissTokens: iPtr(2000), MissCost: &nanV},
+		{ID: 2, CreatedAtMS: now.UnixMilli(), Provider: "p1", Model: "m1", InputTokens: 100, OutputTokens: 50, CostUSD: math.NaN(), Priced: true, MissTokens: iPtr(2000), MissCost: &infV},
+		{ID: 3, CreatedAtMS: now.UnixMilli(), Provider: "p1", Model: "m1", InputTokens: 100, OutputTokens: 50, CostUSD: math.Inf(1), Priced: true, MissTokens: iPtr(2000), MissCost: &negV},
+		{ID: 4, CreatedAtMS: now.UnixMilli(), Provider: "p1", Model: "m1", InputTokens: 100, OutputTokens: 50, CostUSD: math.Inf(-1), Priced: true},
+		{ID: 5, CreatedAtMS: now.UnixMilli(), Provider: "p1", Model: "m1", InputTokens: 100, OutputTokens: 50, CostUSD: -10.0, Priced: true},
 	}
 	rep := Aggregate(rows, nil, Filter{Range: Range7D, Metric: MetricCost, GroupBy: GroupModel, Now: now, Location: loc})
 	if math.IsNaN(rep.KPI.TotalCost) || math.IsInf(rep.KPI.TotalCost, 0) || math.Abs(rep.KPI.TotalCost-1.25) > 1e-9 {

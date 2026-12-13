@@ -291,7 +291,7 @@ func TestContextPopoverHoverSpotlightCrossHighlight(t *testing.T) {
 	h.app.ModelIdx = 0
 	h.notifyAll()
 	h.settle()
-	h.app.Overlays.Popovers.ContextOpen = true
+	h.app.ActivePaneScope().ContextOpen = true
 	h.notifyAll()
 	for range 25 {
 		h.tester.Advance(20 * time.Millisecond)
@@ -404,7 +404,7 @@ func TestContextPopoverMemoryFilesLongPathNoOverlap(t *testing.T) {
 	h.notifyAll()
 	h.settle()
 
-	h.app.Overlays.Popovers.ContextOpen = true
+	h.app.ActivePaneScope().ContextOpen = true
 	h.notifyAll()
 	for range 25 {
 		h.tester.Advance(20 * time.Millisecond)

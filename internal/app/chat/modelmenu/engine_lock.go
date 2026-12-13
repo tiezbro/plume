@@ -66,12 +66,13 @@ func (l sessionEngineLock) Allows(m state.ComposerModel) bool {
 // sessionHasStarted 判断目标会话（或空白页草稿）是否已产生消息，未发过消息的新会话不施加引擎锁定。
 func (a *view) sessionHasStarted(sessionID string) bool {
 	if sessionID == "" {
-		return a.Draft != nil && len(a.Draft.Messages) > 0
+		v := a.sessionView("")
+		return v != nil && len(v.Messages) > 0
 	}
-	if s, ok := a.FindSession(sessionID); ok && s.MessageCount > 0 {
+	if s, ok := a.findSession(sessionID); ok && s.MessageCount > 0 {
 		return true
 	}
-	if v := a.Views[sessionID]; v != nil && len(v.Messages) > 0 {
+	if v := a.sessionView(sessionID); v != nil && len(v.Messages) > 0 {
 		return true
 	}
 	return false
@@ -87,15 +88,16 @@ func (a *view) sessionEngineLockFor(sessionID string) sessionEngineLock {
 	if !a.sessionHasStarted(sessionID) {
 		return sessionEngineLock{}
 	}
-	if explicitID := a.ExplicitSessionModelIDFor(sessionID); explicitID != "" && a.ModelIndexByID(explicitID) < 0 {
+	if explicitID := a.explicitSessionModelID(sessionID); explicitID != "" && a.modelIndexByID(explicitID) < 0 {
 		// 原绑定模型已下线或对应插件已卸载，不按回退默认模型施加锁定，允许用户显式改选。
 		return sessionEngineLock{}
 	}
-	curIdx := a.ModelIndexForSession(sessionID)
-	if curIdx < 0 || curIdx >= len(a.Models) {
+	models := a.models()
+	curIdx := a.modelIndexForSession(sessionID)
+	if curIdx < 0 || curIdx >= len(models) {
 		return sessionEngineLock{}
 	}
-	cur := a.Models[curIdx]
+	cur := models[curIdx]
 	if cur.EngineMeta().IsExternalEngine() {
 		if !cur.EngineMeta().SupportsSessionLock() {
 			return sessionEngineLock{}
@@ -124,13 +126,14 @@ type modelMenuScope struct {
 }
 
 func (a *view) scopeModelMenuForLock(cache *state.ModelMenuCache, lock sessionEngineLock, starred []string) modelMenuScope {
+	models := a.models()
 	if !lock.Locked {
 		return modelMenuScope{
 			groups:       cache.Groups,
 			houses:       cache.Houses,
 			byHouse:      cache.ByHouse,
 			allFavs:      favouriteIndicesFromMap(cache.IndexMap, starred),
-			allowedCount: len(a.Models),
+			allowedCount: len(models),
 		}
 	}
 
@@ -145,7 +148,7 @@ func (a *view) scopeModelMenuForLock(cache *state.ModelMenuCache, lock sessionEn
 	for _, g := range cache.Groups {
 		var matched []int
 		for _, idx := range g.Models {
-			m := a.Models[idx]
+			m := models[idx]
 			if !lock.Allows(m) {
 				hiddenCount++
 				continue
@@ -198,7 +201,7 @@ func (a *view) scopeModelMenuForLock(cache *state.ModelMenuCache, lock sessionEn
 	rawFavs := favouriteIndicesFromMap(cache.IndexMap, starred)
 	var allFavs []int
 	for _, idx := range rawFavs {
-		if lock.Allows(a.Models[idx]) {
+		if lock.Allows(models[idx]) {
 			allFavs = append(allFavs, idx)
 		}
 	}

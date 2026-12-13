@@ -33,7 +33,19 @@ type WorkspaceUIState struct{}
 type PanelHostState struct{}
 type SettingsUIState struct{}
 type ComposerUIState struct{}
-type OverlayUIState struct{}
+type CmdKUIState struct{ Open bool }
+type ModelMenuUIState struct{ Open bool }
+type PopoutWindow interface{ Update(func()) }
+type WindowScope struct {
+	CmdK CmdKUIState
+	Win  PopoutWindow
+}
+func (w *WindowScope) CloseTransientPopovers()          {}
+func (w *WindowScope) EnsurePane(id string) *PaneScope { return nil }
+type PaneScope struct {
+	ModelMenu ModelMenuUIState
+}
+func (p *PaneScope) SyncModelMenuSignals() {}
 type GitPanelState struct{ Busy bool }
 type PanelTab struct{ Id int; Dir string }
 type SessionPanelState struct{ Open bool }
@@ -55,7 +67,6 @@ type App struct {
 	Panels        PanelHostState
 	Settings      SettingsUIState
 	Composer      ComposerUIState
-	Overlays      OverlayUIState
 	Draft         *SessionView
 	Views         map[string]*SessionView
 	CurrentID     string
@@ -69,6 +80,8 @@ func (a *App) CurrentView() *SessionView            { return a.Draft }
 func (a *App) SavePreferences()                     {}
 func (a *App) CommitActiveSession(id string)        { a.CurrentID = id }
 func (a *App) EnsureSessionPanel(id string) *SessionPanelState { return nil }
+func (a *App) MainWindow() *WindowScope             { return nil }
+func (a *App) PaneScopeFor(id string) *PaneScope    { return nil }
 """,
     )
     write_file(
@@ -121,15 +134,79 @@ func TestGood(t *testing.T) {
     )
     write_file(
         root,
+        "internal/app/shell/viewhost/valid.go",
+        """package viewhost
+
+import "plume/internal/app/state"
+
+// 正例：internal/app/shell/** 允许嵌入 *state.App，且嵌入所有权传播继续生效
+type View struct{ *state.App }
+
+func goodShellShadowedCurrentID(host *state.App) {
+	key := state.AcItemsCacheKey{CurrentID: host.CurrentID}
+	view := struct { *state.App; CurrentID string }{App: host}
+	view.CurrentID = key.CurrentID
+	host.CommitActiveSession(key.CurrentID)
+}
+""",
+    )
+    write_file(
+        root,
         "internal/app/sidebar/projects/valid.go",
         """package projects
 
 import (
 	"log"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"plume/internal/app/state"
 )
 
-type View struct{ *state.App }
+// 正例：五大业务域使用显式窄子状态与 *state.WindowScope / *state.PaneScope，零 state.App 结构体持有
+type View struct {
+	rt  *state.Runtime
+	win *state.WindowScope
+	ps  *state.PaneScope
+}
+
+func (v *View) goodScopeDispatch() {
+	v.rt.Spawn(func() {
+		v.rt.Dispatch(func() {
+			v.win.CmdK.Open = true
+			v.win.CloseTransientPopovers()
+			v.ps.ModelMenu.Open = true
+			v.ps.SyncModelMenuSignals()
+		})
+	})
+}
+
+func (v *View) goodScopeContextPost(c *ui.Context) {
+	cur := ui.Current()
+	v.rt.Spawn(func() {
+		c.Post(func() {
+			v.win.CmdK.Open = true
+		})
+		cur.Post(func() {
+			v.ps.ModelMenu.Open = true
+		})
+	})
+}
+
+func (v *View) goodScopeWindowUpdate(nativeWin *mygo.Window, popWin state.PopoutWindow) {
+	capturedWin := v.win.Win
+	v.rt.Spawn(func() {
+		nativeWin.Update(func() {
+			v.win.CmdK.Open = true
+		})
+		popWin.Update(func() {
+			v.ps.ModelMenu.Open = true
+		})
+		capturedWin.Update(func() {
+			v.win.CloseTransientPopovers()
+		})
+	})
+}
 
 // 正例：包级函数值内的局部 map 不是包级外挂状态，不得误报
 var helperFn = func() {
@@ -145,8 +222,6 @@ func goodCurrentID(host *state.App) {
 	key := state.AcItemsCacheKey{CurrentID: host.CurrentID}
 	key.CurrentID = host.CurrentID
 	_ = &key.CurrentID
-	view := struct { *state.App; CurrentID string }{App: host}
-	view.CurrentID = key.CurrentID
 	host.CommitActiveSession(key.CurrentID)
 }
 
@@ -399,6 +474,41 @@ func (s *Service) Export() {
 """,
             },
         ),
+        (
+            "POS-shell-and-domain-test-state-app-allowed",
+            "internal/app/state/app.go",
+            {
+                "internal/app/shell/extra_host.go": """package shell
+import "plume/internal/app/state"
+type hostHolder struct {
+	*state.App
+	raw state.App
+}
+""",
+                "internal/app/chat/composer/fixture_test.go": """package composer
+import (
+	"testing"
+	"plume/internal/app/state"
+)
+type testHarness struct {
+	*state.App
+	host *state.App
+}
+func TestHarness(t *testing.T) {
+	_ = testHarness{}
+}
+""",
+                "internal/app/panel/files/good_param.go": """package files
+import "plume/internal/app/state"
+type callbacks struct {
+	OnApp func(*state.App)
+}
+func wire(a *state.App) callbacks {
+	return callbacks{OnApp: func(*state.App) {}}
+}
+""",
+            },
+        ),
     ]
     for name, app_file, extra_files in pos_cases:
         tmp = tempfile.mkdtemp(prefix=f"plume-ast-{name}-")
@@ -536,7 +646,7 @@ var globalIndex viewIndex
             """package git
 import st "plume/internal/app/state"
 type inner struct {
-	app *st.App
+	view *st.SessionView
 }
 type outer struct {
 	in inner
@@ -559,6 +669,28 @@ func f() {
 """,
             "禁止以顶层 UI 宿主指针为键",
             "internal/app/panel/git/bad_local_map.go:4:",
+            False,
+        ),
+        (
+            "R1f-pkg-map-windowscope",
+            "internal/app/desktop/overlays/bad_win_map.go",
+            """package overlays
+import "plume/internal/app/state"
+var leak = map[*state.WindowScope]int{}
+""",
+            "禁止声明包级 UI 指针外挂表 map[*state.WindowScope]...",
+            "internal/app/desktop/overlays/bad_win_map.go:3:",
+            False,
+        ),
+        (
+            "R1g-pkg-map-panescope",
+            "internal/app/chat/composer/bad_pane_map.go",
+            """package composer
+import st "plume/internal/app/state"
+var leak = map[*st.PaneScope]int{}
+""",
+            "禁止声明包级 UI 指针外挂表 map[*state.PaneScope]...",
+            "internal/app/chat/composer/bad_pane_map.go:3:",
             False,
         ),
         # Rule 2: 互斥锁白名单、多字段配额、类型别名、new 分配与包级锁禁令
@@ -1082,6 +1214,138 @@ func bad(panel *state.SessionPanelState) {
             "internal/app/panel/frame/bad_panel.go:4:",
             False,
         ),
+        (
+            "R4n-goroutine-windowscope-param-write",
+            "internal/app/desktop/overlays/bad_win_param_write.go",
+            """package overlays
+import "plume/internal/app/state"
+func bad(win *state.WindowScope) {
+	go func() {
+		win.CmdK.Open = true
+	}()
+}
+""",
+            "直接读写主线程 UI 状态字段 .CmdK",
+            "internal/app/desktop/overlays/bad_win_param_write.go:5:",
+            False,
+        ),
+        (
+            "R4o-goroutine-windowscope-param-method",
+            "internal/app/desktop/overlays/bad_win_param_method.go",
+            """package overlays
+import "plume/internal/app/state"
+func bad(win *state.WindowScope) {
+	go func() {
+		win.CloseTransientPopovers()
+	}()
+}
+""",
+            "调用主线程 UI 状态方法 .CloseTransientPopovers()",
+            "internal/app/desktop/overlays/bad_win_param_method.go:5:",
+            False,
+        ),
+        (
+            "R4p-goroutine-panescope-param-write",
+            "internal/app/chat/composer/bad_pane_param_write.go",
+            """package composer
+import "plume/internal/app/state"
+func bad(ps *state.PaneScope) {
+	go func() {
+		ps.ModelMenu.Open = true
+	}()
+}
+""",
+            "直接读写主线程 UI 状态字段 .ModelMenu",
+            "internal/app/chat/composer/bad_pane_param_write.go:5:",
+            False,
+        ),
+        (
+            "R4q-goroutine-panescope-param-method",
+            "internal/app/chat/composer/bad_pane_param_method.go",
+            """package composer
+import "plume/internal/app/state"
+func bad(ps *state.PaneScope) {
+	go func() {
+		ps.SyncModelMenuSignals()
+	}()
+}
+""",
+            "调用主线程 UI 状态方法 .SyncModelMenuSignals()",
+            "internal/app/chat/composer/bad_pane_param_method.go:5:",
+            False,
+        ),
+        (
+            "R4r-goroutine-narrow-view-win-field",
+            "internal/app/sidebar/projects/bad_narrow_win_write.go",
+            """package projects
+func (v *View) badWinWrite() {
+	v.rt.Spawn(func() {
+		v.win.CmdK.Open = true
+	})
+}
+""",
+            "直接读写主线程 UI 状态字段 .CmdK",
+            "internal/app/sidebar/projects/bad_narrow_win_write.go:4:",
+            False,
+        ),
+        (
+            "R4s-goroutine-narrow-view-ps-field",
+            "internal/app/sidebar/projects/bad_narrow_ps_write.go",
+            """package projects
+func (v *View) badPaneWrite() {
+	v.rt.Spawn(func() {
+		v.ps.ModelMenu.Open = true
+	})
+}
+""",
+            "直接读写主线程 UI 状态字段 .ModelMenu",
+            "internal/app/sidebar/projects/bad_narrow_ps_write.go:4:",
+            False,
+        ),
+        (
+            "R4t-goroutine-narrow-view-win-method",
+            "internal/app/sidebar/projects/bad_narrow_win_method.go",
+            """package projects
+func (v *View) badWinMethod() {
+	v.rt.Spawn(func() {
+		v.win.CloseTransientPopovers()
+	})
+}
+""",
+            "调用主线程 UI 状态方法 .CloseTransientPopovers()",
+            "internal/app/sidebar/projects/bad_narrow_win_method.go:4:",
+            False,
+        ),
+        (
+            "R4u-goroutine-narrow-view-ps-method",
+            "internal/app/sidebar/projects/bad_narrow_ps_method.go",
+            """package projects
+func (v *View) badPaneMethod() {
+	v.rt.Spawn(func() {
+		v.ps.SyncModelMenuSignals()
+	})
+}
+""",
+            "调用主线程 UI 状态方法 .SyncModelMenuSignals()",
+            "internal/app/sidebar/projects/bad_narrow_ps_method.go:4:",
+            False,
+        ),
+        (
+            "R4v-goroutine-mainwindow-var-write",
+            "internal/app/desktop/overlays/bad_mainwin_var.go",
+            """package overlays
+import "plume/internal/app/state"
+func bad(a *state.App) {
+	win := a.MainWindow()
+	go func() {
+		win.CmdK.Open = true
+	}()
+}
+""",
+            "直接读写主线程 UI 状态字段 .CmdK",
+            "internal/app/desktop/overlays/bad_mainwin_var.go:6:",
+            False,
+        ),
         # Rule 5: state.App 非 app.go 匿名嵌入、总线回流与 CurrentID 单写入口
         (
             "R5a-state-app-anonymous-embed-any-file",
@@ -1130,8 +1394,8 @@ func (host *App) bad() { host.CurrentID = "id" }
             "R5e-current-id-imported-view",
             "internal/app/shell/bad_view.go",
             """package shell
-import "plume/internal/app/sidebar/projects"
-func bad(view *projects.View) { view.CurrentID = "id" }
+import "plume/internal/app/shell/viewhost"
+func bad(view *viewhost.View) { view.CurrentID = "id" }
 """,
             "state.App.CurrentID 只能在 (*App).CommitActiveSession 中写入",
             "internal/app/shell/bad_view.go:3:",
@@ -1172,6 +1436,113 @@ func bad() { unknownHost().CurrentID = "id" }
 """,
             "无法确认 CurrentID 写入目标",
             "internal/app/shell/bad_target.go:2:",
+            False,
+        ),
+        (
+            "R5h-domain-embed-ptr-state-app",
+            "internal/app/chat/composer/bad_embed_ptr.go",
+            """package composer
+import "plume/internal/app/state"
+type badView struct {
+	*state.App
+}
+""",
+            "业务域生产结构体禁止匿名嵌入 state.App / *state.App",
+            "internal/app/chat/composer/bad_embed_ptr.go:4:",
+            False,
+        ),
+        (
+            "R5i-domain-embed-val-state-app",
+            "internal/app/panel/terminal/bad_embed_val.go",
+            """package terminal
+import "plume/internal/app/state"
+type badView struct {
+	state.App
+}
+""",
+            "业务域生产结构体禁止匿名嵌入 state.App / *state.App",
+            "internal/app/panel/terminal/bad_embed_val.go:4:",
+            False,
+        ),
+        (
+            "R5j-domain-named-ptr-state-app",
+            "internal/app/desktop/bridge/bad_named_ptr.go",
+            """package bridge
+import "plume/internal/app/state"
+type badBridge struct {
+	app *state.App
+}
+""",
+            "业务域生产结构体禁止通过字段 app 持有 state.App / *state.App",
+            "internal/app/desktop/bridge/bad_named_ptr.go:4:",
+            False,
+        ),
+        (
+            "R5k-domain-named-val-state-app",
+            "internal/app/settings/dialog/bad_named_val.go",
+            """package dialog
+import "plume/internal/app/state"
+type badDialog struct {
+	App state.App
+}
+""",
+            "业务域生产结构体禁止通过字段 App 持有 state.App / *state.App",
+            "internal/app/settings/dialog/bad_named_val.go:4:",
+            False,
+        ),
+        (
+            "R5l-domain-import-alias-embed",
+            "internal/app/sidebar/rail/bad_alias_embed.go",
+            """package rail
+import st "plume/internal/app/state"
+type badRail struct {
+	*st.App
+}
+""",
+            "业务域生产结构体禁止匿名嵌入 state.App / *state.App",
+            "internal/app/sidebar/rail/bad_alias_embed.go:4:",
+            False,
+        ),
+        (
+            "R5m-domain-import-alias-named",
+            "internal/app/chat/transcript/cards/bad_alias_named.go",
+            """package cards
+import st "plume/internal/app/state"
+type badCard struct {
+	host st.App
+}
+""",
+            "业务域生产结构体禁止通过字段 host 持有 state.App / *state.App",
+            "internal/app/chat/transcript/cards/bad_alias_named.go:4:",
+            False,
+        ),
+        (
+            "R5n-domain-local-type-alias",
+            "internal/app/panel/files/bad_type_alias.go",
+            """package files
+import "plume/internal/app/state"
+type aliasApp = state.App
+type badFiles struct {
+	a *aliasApp
+}
+""",
+            "业务域生产结构体禁止通过字段 a 持有 state.App / *state.App",
+            "internal/app/panel/files/bad_type_alias.go:5:",
+            False,
+        ),
+        (
+            "R5o-domain-inline-anon-struct",
+            "internal/app/desktop/overlays/bad_inline_struct.go",
+            """package overlays
+import "plume/internal/app/state"
+func bad(a *state.App) {
+	_ = struct {
+		app *state.App
+	}{app: a}
+}
+""",
+            "业务域生产结构体禁止通过字段 app 持有 state.App / *state.App",
+            "internal/app/desktop/overlays/bad_inline_struct.go:5:",
             False,
         ),
         # Rule 6: 旧符号拆分单责
