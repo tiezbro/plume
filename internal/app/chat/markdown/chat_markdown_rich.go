@@ -37,12 +37,14 @@ func (a *view) bindRichMarkdownOptions(
 	}
 	opts.Extensions = parser.Default | parser.ExtDollarMath
 	opts.InlineMath = func(tex string, size float32) (markdown.InlineObject, bool) {
-		res, err := diagram.RenderMath(tex, false, size)
+		// 对齐 Electron markdown.css .markdown .katex { font-size: 1.06em }，行内与块级公式统一 1.06 倍。
+		scaled := size * 1.06
+		res, err := diagram.RenderMath(tex, false, scaled)
 		if err != nil || res.SVG == nil {
 			return markdown.InlineObject{}, false
 		}
 		rawSVG, fallbackSVG := res.RawSVG, res.SVG
-		_ = coloredInlineMathSVG(tex, rawSVG, fallbackSVG, size, inlineMathTargetColor(pal.Peek(), kind))
+		_ = coloredInlineMathSVG(tex, rawSVG, fallbackSVG, scaled, inlineMathTargetColor(pal.Peek(), kind))
 		return markdown.InlineObject{
 			Width:  res.Width,
 			Height: res.Ascent,
@@ -51,7 +53,7 @@ func (a *view) bindRichMarkdownOptions(
 				// 必须走 Painter.Image（drawSVG 管线）而非 Painter.Icon：
 				// MyGo 的 drawIcon 经 text.System.Mask 持锁后再调 svgFonts.Shape 会死锁含 <text> 的 SVG；
 				// 绘制前按当前 Palette（含 DarkMix 插值）替换 currentColor 并走量化 LRU 缓存，确保深色与过渡态可读。
-				svg := coloredInlineMathSVG(tex, rawSVG, fallbackSVG, size, inlineMathTargetColor(pal.Peek(), kind))
+				svg := coloredInlineMathSVG(tex, rawSVG, fallbackSVG, scaled, inlineMathTargetColor(pal.Peek(), kind))
 				painter.Image(svg, r, ui.Contain)
 			},
 		}, true
@@ -116,17 +118,8 @@ func (a *view) buildMermaidBlock(cb *markdown.CodeBlockView, pal ui.Reader[theme
 				return
 			}
 			boxKey := fmt.Sprintf("mermaid-%s-%d-%d", paneID, msgID, srcLine)
-			ui.Column().Key(boxKey).Style(
-				s.Width(s.Fill), s.Margin(theme.Space6, 0), s.BorderWidth(1), s.Overflow(s.Clip),
-				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-					return s.Of(
-						s.Radius(cur.RCard),
-						s.Background(cur.Card.Alpha(theme.Lerp(0.35, 0.28, cur.DarkMix))),
-						s.BorderColor(cur.LineSoft),
-					)
-				}),
-			).Children(func() {
-				buildCenteredHScroll(boxKey+"-sc", 0, theme.Space12, theme.Space12, func() {
+			ui.Column().Key(boxKey).Style(s.Width(s.Fill), s.Margin(theme.Space12, 0)).Children(func() {
+				buildCenteredHScroll(boxKey+"-sc", 0, 0, 0, func() {
 					ui.Image(res.SVG).Fit(ui.Contain).Style(s.Width(res.Width), s.Height(res.Height), s.NoShrink(true))
 				})
 			})

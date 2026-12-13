@@ -342,9 +342,9 @@ func (a *view) buildMarkdownTable(d *parser.Document, tableIdx int, opts *markdo
 	actionsHoveredSig := ui.NewSignal(false)
 
 	wrapBox := ui.Box().Key("mdtbl-wrap-"+tableKey).Style(
-		s.Width(s.Fill), s.Margin(2, 0), s.BorderWidth(1), s.Overflow(s.Clip),
+		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RSM), s.BorderColor(cur.Line))
+			return s.Of(s.Radius(cur.RXS), s.BorderColor(cur.Line))
 		}),
 	).OnHover(hoveredSig.Set)
 
@@ -392,18 +392,6 @@ func (a *view) buildMarkdownTable(d *parser.Document, tableIdx int, opts *markdo
 
 	wrapBox.Children(func() {
 		buildMarkdownTableGrid(gridCtx, hscroll, &headRowSize)
-		ui.Show(func() bool {
-			return overflowMemo.Get() && hscroll.X() < naturalWMemo.Get()-availWMemo.Get()-2
-		}, func() {
-			rfade := ui.Box().Key("mdtbl-rfade-"+tableKey).Style(
-				s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Width(20),
-			).IgnoreInput(true)
-			theme.RepaintOn(rfade, pal)
-			rfade.Draw(func(painter *ui.Painter, r ui.Rect) {
-				sh := pal.Peek().Shell
-				painter.FillGradient(r, ui.LinearGradient{From: sh.Alpha(0), To: sh.Alpha(0.92), Angle: 90}, 0)
-			})
-		})
 		thumbContentW := func() float32 {
 			if wrappedSig.Get() {
 				return 0

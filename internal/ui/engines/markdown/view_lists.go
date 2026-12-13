@@ -141,10 +141,14 @@ func (st *viewState) checkBox(item *blockRow) {
 	}
 	lineH := th.FontSize * th.LineHeight
 	checked := func() bool { return item.task.Get() == parser.Checked }
-	ui.Column().Style(style.Padding(max(0, (lineH-size)/2-1), 0, 0, 0), style.NoShrink(true)).Children(func() {
+	ui.Column().Style(style.Padding(max(0, (lineH-size)/2), 0, 0, 0), style.NoShrink(true)).Children(func() {
 		cb := ui.Box().Style(style.Dynamic(func() style.Attr {
 			st.watchTheme()
-			s := style.Of(style.Width(size), style.Height(size), style.Radius(max(3, size/5)), style.NoShrink(true))
+			rad := st.th.CheckboxRadius
+			if rad <= 0 {
+				rad = max(3, size/5)
+			}
+			s := style.Of(style.Width(size), style.Height(size), style.Radius(rad), style.NoShrink(true))
 			if checked() {
 				return style.Of(s, style.Background(st.th.Checkbox))
 			}

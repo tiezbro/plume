@@ -47,7 +47,10 @@ func (sb *Builder) addSpan(text string, src, end int, exact bool, s Style, link 
 			weight = 400
 		}
 		bg = th.CodeBackground
-		radius = max(3, size/4)
+		radius = th.CodeRadius
+		if radius <= 0 {
+			radius = max(3, size/4)
+		}
 		padX = th.CodePaddingX
 		letterSpacing = 0
 		hasLetterSpacing = true

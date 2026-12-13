@@ -51,10 +51,15 @@ type Theme struct {
 	CodeSize             float32
 	// CodePaddingX pads inline code backgrounds in DIPs. 默认 0：MyGo 绘制带 Radius 的 Span 背景已自带约 3px 胶囊留白，非零值会触发 O(lines^2) 逐行重排。
 	CodePaddingX float32
+	// CodeRadius sets inline code corner radius in DIPs; zero falls back to max(3, size/4).
+	CodeRadius float32
 	// Kbd colors the background of <kbd> keys in the prose font. Its
 	// padding is in DIPs, and its radius follows the window theme.
-	Kbd                    Color
+	// KbdBorder draws a 1px keycap outline with a 2px bottom edge when set.
+	Kbd, KbdBorder         Color
 	KbdRadius, KbdPaddingX float32
+	// FileLinkMaxWidth caps visible file chip width in ems before ellipsizing the filename while preserving line suffix.
+	FileLinkMaxWidth float32
 
 	// BlockSpacing is the space between blocks, in ems: 0.75. ItemSpacing
 	// is that between the items of a tight list: 0.25.
@@ -101,6 +106,9 @@ type Theme struct {
 	// task text.
 	Checkbox, CheckboxBorder, TaskDone Color
 	CheckboxSize, CheckboxBorderWidth  float32
+	CheckboxRadius                     float32
+	// ImageRadius sets the corner radius of block images in DIPs (default 8).
+	ImageRadius float32
 }
 
 // Color is a color of ui.
@@ -175,6 +183,7 @@ func DefaultTheme(t *ui.Theme) *Theme {
 		CheckboxSize:        13,
 		CheckboxBorderWidth: 1,
 		TaskDone:            sp.TextMuted,
+		ImageRadius:         8,
 	}
 	if t.FontSize == 0 {
 		th.FontSize = 14
@@ -228,9 +237,12 @@ func Resolve(th *Theme, def *Theme) Theme {
 	c(&out.CodeBackground, def.CodeBackground)
 	f(&out.CodeSize, def.CodeSize)
 	f(&out.CodePaddingX, def.CodePaddingX)
+	f(&out.CodeRadius, def.CodeRadius)
 	c(&out.Kbd, out.CodeBackground)
+	c(&out.KbdBorder, def.KbdBorder)
 	f(&out.KbdRadius, def.KbdRadius)
 	f(&out.KbdPaddingX, def.KbdPaddingX)
+	f(&out.FileLinkMaxWidth, def.FileLinkMaxWidth)
 	c(&out.Deleted, out.Muted)
 	f(&out.LinkUnderline, def.LinkUnderline)
 	f(&out.BlockSpacing, def.BlockSpacing)
@@ -276,7 +288,9 @@ func Resolve(th *Theme, def *Theme) Theme {
 	c(&out.CheckboxBorder, def.CheckboxBorder)
 	f(&out.CheckboxSize, def.CheckboxSize)
 	f(&out.CheckboxBorderWidth, def.CheckboxBorderWidth)
+	f(&out.CheckboxRadius, def.CheckboxRadius)
 	c(&out.TaskDone, def.TaskDone)
+	f(&out.ImageRadius, def.ImageRadius)
 	return out
 }
 

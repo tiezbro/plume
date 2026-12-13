@@ -26,6 +26,7 @@ type Options struct {
 	LinkColor        func(dest string) (Color, bool)
 	LinkTransition   *ui.Transition
 	StripEmoji       bool
+	HardBreaks       bool // 开启时将段落内单个软换行直接渲染为硬换行，对齐 Electron 排版语义
 
 	// 锚点滚动、任务清单、引用/代码链接解析与 O(1) 修订号门控。
 	Anchor          func() string

@@ -528,10 +528,10 @@ func TestExpandedMarkdownPreviewCentersAtReadingWidth(t *testing.T) {
 	if !ok {
 		t.Fatalf("全屏展开后找不到 Markdown 标题，texts=%q", h.tester.Texts())
 	}
-	// 1139px 宽面板中按 MaxWidth(896) 居中 + 左内边距 20px，标题起点应在 panelX + (panelW-896)/2 + 20 附近（约 +141px）。
-	wantHeadingX := fullPR.X + (fullPR.W-896)/2 + 20
+	// 1139px 宽面板中对齐 Electron FileViewer（px-3 py-3 全宽铺满），标题起点应在 panelX + 12 附近。
+	wantHeadingX := fullPR.X + 12
 	if diff := math.Abs(float64(headingR.X - wantHeadingX)); diff > 8 {
-		t.Fatalf("全屏 Markdown 预览标题应按 896px 居中，gotX=%.1f wantX≈%.1f panel=%+v", headingR.X, wantHeadingX, fullPR)
+		t.Fatalf("全屏 Markdown 预览标题应按全宽 12px 内边距左对齐，gotX=%.1f wantX≈%.1f panel=%+v", headingR.X, wantHeadingX, fullPR)
 	}
 }
 

@@ -99,6 +99,11 @@ func PlumeEditorTheme(a *state.App, p theme.Palette, bg s.Color) *editor.Theme {
 	return (&view{App: a}).plumeEditorTheme(p, bg)
 }
 
+// DocumentMarkdownTheme 返回计划面板与文档卡片使用的文档模式 Markdown 主题（对齐 .markdown-document）。
+func DocumentMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
+	return (&view{App: a}).documentMarkdownTheme(p)
+}
+
 func ReplyMarkdownTheme(a *state.App, p theme.Palette) *markdown.Theme {
 	return (&view{App: a}).replyMarkdownTheme(p)
 }

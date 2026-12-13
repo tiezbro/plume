@@ -310,7 +310,7 @@ func (a *view) renderPreviewMarkdown(tab *state.PanelTab, st *state.PreviewPanel
 			var listEl *ui.ListElement[int, int]
 			listEl = ui.List(indices, func(i int) int { return i }, func(i int, row ui.ListRow) {
 				anchor.TrackRow(row.Index, row.Element())
-				topPad, botPad := float32(16), float32(0)
+				topPad, botPad := float32(12), float32(0)
 				if i > 0 {
 					var mdTheme *markdown.Theme
 					if st.Md.Theme != nil {
@@ -319,14 +319,12 @@ func (a *view) renderPreviewMarkdown(tab *state.PanelTab, st *state.PreviewPanel
 					topPad = prep.ChunkTopGap(i, mdTheme)
 				}
 				if i == prep.ChunkCount()-1 {
-					botPad = 32
+					botPad = 12
 				}
-				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-					ui.Box().Key(fmt.Sprintf("prev-md-chunk-wrap-%d-%d", tab.Id, i)).Style(
-						s.Width(s.Fill), s.MinWidth(0), s.MaxWidth(896), s.Padding(topPad, 20, botPad, 20),
-					).Children(func() {
-						markdown.ViewChunk(prep, i, &st.Md).Key(fmt.Sprintf("prev-md-chunk-%d-%d-%d", tab.Id, st.ContentGen, i))
-					})
+				ui.Box().Key(fmt.Sprintf("prev-md-chunk-wrap-%d-%d", tab.Id, i)).Style(
+					s.Width(s.Fill), s.MinWidth(0), s.Padding(topPad, 12, botPad, 12),
+				).Children(func() {
+					markdown.ViewChunk(prep, i, &st.Md).Key(fmt.Sprintf("prev-md-chunk-%d-%d-%d", tab.Id, st.ContentGen, i))
 				})
 			}).RowStyle(s.Of(s.Radius(0), s.Padding(0), s.Width(s.Fill))).Overscan(previewMarkdownOverscan(len(st.Text))).OnWidth(anchor.OnWidth)
 			listEl.HoldRow(func() (int, float32, bool) {
@@ -350,12 +348,10 @@ func (a *view) renderPreviewMarkdown(tab *state.PanelTab, st *state.PreviewPanel
 	layout.NativeScroll(fmt.Sprintf("prev-md-scroll-%d", tab.Id), scrollSt, layout.NativeScrollOptions{
 		TopInset: 6, BottomInset: func() float32 { return 6 },
 	}, func() {
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-			ui.Box().Key(fmt.Sprintf("prev-md-wrap-%d", tab.Id)).Style(
-				s.Width(s.Fill), s.MinWidth(0), s.MaxWidth(896), s.Padding(16, 20, 32, 20),
-			).Children(func() {
-				markdown.View(st.Text, &st.Md).Key(fmt.Sprintf("prev-md-view-%d-%d", tab.Id, st.ContentGen))
-			})
+		ui.Box().Key(fmt.Sprintf("prev-md-wrap-%d", tab.Id)).Style(
+			s.Width(s.Fill), s.MinWidth(0), s.Padding(12, 12),
+		).Children(func() {
+			markdown.View(st.Text, &st.Md).Key(fmt.Sprintf("prev-md-view-%d-%d", tab.Id, st.ContentGen))
 		})
 	})
 }

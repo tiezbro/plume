@@ -144,6 +144,7 @@ func (a *app) wirePanelHosts() {
 	s := &a.App
 	syncPanelPersist, notifyPopout := bind0(s, deskwin.SyncCurrentSessionPanelPersistence), bind0(s, deskwin.NotifyPopoutWindows)
 	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.ReplyMarkdownTheme)
+	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)
 	closePanelWin := bind2H(s, &a.desktop.windows, deskwin.ClosePanelWindow)
 	forceCloseTab := func(id int) { panelframe.ForceClosePanelTab(s, &a.panels.frame, id) }
 	openPreview := func(path string) { panelpreview.OpenFilePreview(s, &a.panels.preview, path) }
@@ -197,6 +198,7 @@ func (a *app) wirePanelHosts() {
 	}
 	a.panels.plan = panelplan.Host{
 		ConfigureDocumentMarkdownOptions:   docMdOpts,
+		DocumentMarkdownTheme:              docMdTheme,
 		NotifyPopoutWindows:                notifyPopout,
 		PlumeEditorTheme:                   editorTheme,
 		ReplyMarkdownTheme:                 replyMdTheme,

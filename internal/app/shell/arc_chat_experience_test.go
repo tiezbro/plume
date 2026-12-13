@@ -158,15 +158,15 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 		t.Fatalf("展开聚合工具胶囊后应显示组内各条工具调用行，texts=%q", h.tester.Texts())
 	}
 
-	// 1c. 验证代码块语言顶栏 sql 与 Copy -> Copied -> Copy 零抖动、零白色遮罩补丁微动效反馈。
-	if !h.tester.HasText("sql") || !h.tester.HasText(m.CommonCopy()) {
-		t.Fatalf("代码块顶栏应展示语言名 sql 与复制文案，texts=%q", h.tester.Texts())
+	// 1c. 验证对齐 Electron 的无顶栏两列代码块：无语言顶栏、右上角纯图标复制按钮点击零抖动、零白色遮罩补丁。
+	if h.tester.HasExactText("sql") {
+		t.Fatalf("无顶栏代码块不应渲染独立语言顶栏 sql，texts=%q", h.tester.Texts())
 	}
 	copyBeforeRect, ok := h.tester.Find(m.MdCopyCode())
 	if !ok {
 		t.Fatalf("找不到代码块复制按钮")
 	}
-	// 模拟真实鼠标悬停在复制按钮上再点击，确保灰胶囊底色下无任何纯白渐隐遮罩矩形。
+	// 模拟真实鼠标悬停在复制按钮上再点击，确保按钮位置稳定且无纯白渐隐遮罩矩形。
 	h.tester.MoveTo(ui.Point{X: copyBeforeRect.X + copyBeforeRect.W/2, Y: copyBeforeRect.Y + copyBeforeRect.H/2})
 	h.tester.Frame()
 	if err := h.tester.Click(m.MdCopyCode()); err != nil {
@@ -178,15 +178,12 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 	if !strings.Contains(h.tester.Clipboard(), "UPDATE orders") {
 		t.Fatalf("复制代码后剪贴板应包含 SQL 代码，实际 %q", h.tester.Clipboard())
 	}
-	if !h.tester.HasText(m.CommonCopied()) {
-		t.Fatalf("复制后按钮文案应切为 %q，texts=%q", m.CommonCopied(), h.tester.Texts())
-	}
 	copyAfterRect, ok := h.tester.Find(m.MdCopyCode())
 	if !ok {
 		t.Fatalf("复制后找不到代码块复制按钮")
 	}
 	if math.Abs(float64(copyAfterRect.X-copyBeforeRect.X)) > 0.5 || math.Abs(float64(copyAfterRect.W-copyBeforeRect.W)) > 0.5 {
-		t.Fatalf("点击复制切换文案时按钮位置与宽度应保持稳定零跳动：before=%+v after=%+v", copyBeforeRect, copyAfterRect)
+		t.Fatalf("点击复制切换图标时按钮位置与宽度应保持稳定零跳动：before=%+v after=%+v", copyBeforeRect, copyAfterRect)
 	}
 	// 检查复制按钮右半区域内不存在纯白 rgb(250..255) 刀切遮罩补丁。
 	copyImg := h.tester.Image()
@@ -206,9 +203,6 @@ func TestArcChatBrandThinkingToolPillCodeBlockAndVersions(t *testing.T) {
 
 	h.tester.Advance(1900 * time.Millisecond)
 	h.tester.Frame()
-	if h.tester.HasText(m.CommonCopied()) {
-		t.Fatalf("超过 1800ms 后复制按钮应自动恢复原状，texts=%q", h.tester.Texts())
-	}
 	saveArcCheckPNG(t, outDir, "10_light_copy_restored_clean", h.tester)
 
 	// 1d. 移开指针避免停在复制按钮上，暗黑与浅色双主题保存完整交互展开态截图（含思考展开 + 工具展开 + 全宽代码块 + 底部操作栏）。

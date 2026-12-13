@@ -245,6 +245,7 @@ func syncPaneMarkdownOptions(dst, src *markdown.Options) {
 	dst.WrapCode = src.WrapCode
 	dst.ShareSelection = src.ShareSelection
 	dst.StripEmoji = src.StripEmoji
+	dst.HardBreaks = src.HardBreaks
 
 	dst.OnLink = src.OnLink
 	dst.LinkMenu = src.LinkMenu

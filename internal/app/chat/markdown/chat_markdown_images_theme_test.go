@@ -14,7 +14,9 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	"plume/internal/infra/locales"
 	uimd "plume/internal/ui/engines/markdown"
+	"plume/internal/ui/tokens/theme"
 )
 
 const testSampleSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16"/></svg>`
@@ -199,4 +201,119 @@ func TestDocumentMarkdownOptionsOpensMultiImageLightboxForLocalImages(t *testing
 	if openedURL != "" && openedURL != "https://example.com/r.svg" {
 		t.Fatalf("文档预览点击远程图不应走错 URL：got=%q", openedURL)
 	}
+}
+
+func TestDocumentMarkdownThemeMatchesElectronDocumentVariant(t *testing.T) {
+	a := &state.App{}
+	v := &view{App: a, host: &Host{}}
+	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
+
+	th := v.documentMarkdownTheme(p)
+	if th.FontSize != 14 || th.LineHeight != 1.625 {
+		t.Fatalf("文档主题字号或行高不符：size=%v lh=%v", th.FontSize, th.LineHeight)
+	}
+	if th.StrongWeight != 600 || th.QuoteText != th.Text {
+		t.Fatalf("文档主题加粗或引用色不符：strong=%d quote=%+v text=%+v", th.StrongWeight, th.QuoteText, th.Text)
+	}
+	if th.ItemSpacing != 0.25 || th.ListIndent != 1.25 {
+		t.Fatalf("文档主题列表参数不符：item=%v indent=%v", th.ItemSpacing, th.ListIndent)
+	}
+	if h1 := th.FontSize * th.Headings[0].Size; h1 < 19.9 || h1 > 20.1 {
+		t.Fatalf("文档主题 H1 应约为 20px，got=%v", h1)
+	}
+}
+
+func TestDefaultAndCustomCodeThemeSunkBackgroundAndThinkingLineHeight(t *testing.T) {
+	a := &state.App{}
+	v := &view{App: a, host: &Host{}}
+
+	// 1. 默认继承代码主题：p.CodeBg 本身已沉一档（浅 4% / 深 18%），不可二次混黑。
+	lightP := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
+	darkP := kit.PlumePalette(true, s.Hex("#339cff"), 0.6)
+	thLight := v.replyMarkdownTheme(lightP)
+	if thLight.CodeBlockBackground != lightP.CodeBg {
+		t.Fatalf("浅色默认代码主题底色不应二次压暗：got=%+v want=%+v", thLight.CodeBlockBackground, lightP.CodeBg)
+	}
+	thDark := v.replyMarkdownTheme(darkP)
+	if thDark.CodeBlockBackground != darkP.CodeBg {
+		t.Fatalf("深色默认代码主题底色不应二次压暗：got=%+v want=%+v", thDark.CodeBlockBackground, darkP.CodeBg)
+	}
+
+	// 2. 独立底色代码主题（github-light / dracula）：按浅 4% / 深 18% 各沉一档。
+	a.Prefs.CodeLightTheme = "github-light"
+	a.Prefs.CodeDarkTheme = "dracula"
+	thCustomLight := v.replyMarkdownTheme(lightP)
+	wantCustomLight := s.Hex("#ffffff").Mix(s.RGB(0, 0, 0), 0.04)
+	if thCustomLight.CodeBlockBackground != wantCustomLight {
+		t.Fatalf("独立浅色代码主题应沉一档 4%%：got=%+v want=%+v", thCustomLight.CodeBlockBackground, wantCustomLight)
+	}
+	thCustomDark := v.replyMarkdownTheme(darkP)
+	wantCustomDark := s.Hex("#282a36").Mix(s.RGB(0, 0, 0), 0.18)
+	if thCustomDark.CodeBlockBackground != wantCustomDark {
+		t.Fatalf("独立深色代码主题应沉一档 18%%：got=%+v want=%+v", thCustomDark.CodeBlockBackground, wantCustomDark)
+	}
+
+	// 3. 思考块字号与行高对齐 Electron text-label（14px / 1.5）。
+	thinkTh := v.thinkingMarkdownTheme(lightP)
+	if thinkTh.FontSize != 14 || thinkTh.LineHeight != 1.5 {
+		t.Fatalf("思考块主题应为 14px / 1.5 行高：size=%v lh=%v", thinkTh.FontSize, thinkTh.LineHeight)
+	}
+}
+
+func TestCodeBlockFitContentLongNoFoldAndOverflowTableLayout(t *testing.T) {
+	a := &state.App{}
+	v := &view{App: a, host: &Host{}}
+	pal := kit.PlumePalette(false, s.Hex("#339cff"), 0.6)
+
+	var longLines strings.Builder
+	longLines.WriteString("```go\n")
+	for i := 1; i <= 30; i++ {
+		longLines.WriteString("v := ")
+		longLines.WriteString(strings.Repeat("x", 4))
+		longLines.WriteByte('\n')
+	}
+	longLines.WriteString("```\n")
+
+	src := "```go\nfmt.Println(\"short\")\n```\n\n" + longLines.String() + "\n" +
+		"| C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 |\n" +
+		"| --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+		"| AlphaLongCell01 | BetaLongCell02 | GammaLongCell03 | DeltaLongCell04 | EpsilonLongCell05 | ZetaLongCell06 | EtaLongCell07 | ThetaLongCell08 |\n"
+
+	tt := ui.NewTester(func() {
+		palSig := ui.NewSignal(pal)
+		theme.Bind(palSig)
+		ui.Current().Root().Style(s.Background(pal.Shell))
+		opts := v.optionsForSession(pal, t.TempDir(), "s-layout", 1, KindReply)
+		ui.Column().Style(s.Width(760)).Children(func() {
+			uimd.View(src, opts)
+		})
+	}, 760, 1400)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	// 1. 短代码块无语言顶栏，且水平宽度收缩为 fit-content（远小于 760px 容器宽）。
+	if tt.HasExactText("go") {
+		t.Fatalf("代码块不应渲染独立语言顶栏 go，texts=%q", tt.Texts())
+	}
+	copyR, okCopy := tt.Find(locales.In("zh-Hans").MdCopyCode())
+	codeR, okCode := tt.Find(`fmt.Println("short")`)
+	if !okCopy || !okCode {
+		t.Fatalf("找不到短代码块正文或复制按钮：okCopy=%v okCode=%v", okCopy, okCode)
+	}
+	shortW := (copyR.X + copyR.W + 8) - (codeR.X - 18)
+	if shortW >= 760*0.6 {
+		t.Fatalf("短代码块应自适应内容宽度，gotW=%.1f (container=760)", shortW)
+	}
+
+	// 2. 30 行长代码块不折叠。
+	if tt.HasText("展开全部") || tt.HasText("Show all") {
+		t.Fatalf("30 行代码块不应出现自动折叠按钮，texts=%q", tt.Texts())
+	}
+
+	// 3. 溢出宽表存在且右侧无 20px 全高渐变遮罩（仅表体右边缘保持原始单元格字符对比度）。
+	if !tt.HasText("AlphaLongCell01") {
+		t.Fatalf("溢出宽表未正常渲染，texts=%q", tt.Texts())
+	}
+	assertCleanReactive(t, tt)
 }

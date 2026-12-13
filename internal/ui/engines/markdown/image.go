@@ -267,7 +267,7 @@ func (ic *imageCache) evictOldestImages(count int) {
 	}
 }
 
-func (st *viewState) inlineImage(n *parser.Inline, size float32) (InlineObject, bool) {
+func (st *viewState) inlineImage(n *parser.Inline, _ float32) (InlineObject, bool) {
 	info := st.imageInfo(n.Dest, "", n.Title, n.Pending)
 	if info.State != ImageReady {
 		return InlineObject{}, false
@@ -276,29 +276,58 @@ func (st *viewState) inlineImage(n *parser.Inline, size float32) (InlineObject, 
 	if width <= 0 || height <= 0 {
 		return InlineObject{}, false
 	}
-	if maxH := max(size*4, 1); height > maxH {
-		width *= maxH / height
-		height = maxH
-	}
 	src := info.Source
 	return InlineObject{Width: width, Height: height, Draw: func(p *ui.Painter, r ui.Rect) { p.Image(src, r, ui.Contain) }}, true
 }
 
-func (st *viewState) imagePlaceholder(alt string) ui.Element {
+func (st *viewState) imagePendingSkeleton(alt string) ui.Element {
 	th := &st.th
-	// 无替代文本时的占位文案在绑定里按当前语言取，避免构建体读语言触发整窗视图重建。
 	label := func() string {
 		if alt != "" {
 			return alt
 		}
 		return stringsForLocale(st.c.Locale()).Image()
 	}
-	return ui.Row().Style(
-		style.Padding(th.Em(0.5), th.Em(0.75)),
-		style.Radius(th.Em(0.3)),
-		style.Background(st.themeColor(func(t *Theme) style.Color { return t.CodeBackground })),
-	).Role(ui.RoleImage).Label(alt).Children(func() {
-		ui.Text(label).Style(style.TextColor(st.mutedColor()), style.FontSize(th.Em(0.875)))
+	return ui.Box().Style(
+		style.Width(240),
+		style.MaxWidth(style.Percent(100)),
+		style.AspectRatio(4.0/3.0),
+		style.Radius(th.ImageRadius),
+		style.Overflow(style.Clip),
+		style.Background(st.themeColor(func(t *Theme) style.Color { return t.Text.Alpha(0.05) })),
+	).Role(ui.RoleImage).Label(label)
+}
+
+func (st *viewState) imageFallbackLink(dest, alt string) ui.Element {
+	label := func() string {
+		if alt != "" {
+			return alt
+		}
+		if dest != "" {
+			return dest
+		}
+		return stringsForLocale(st.c.Locale()).Image()
+	}
+	var onLink func()
+	if st.o.OnLink != nil && dest != "" {
+		target := dest
+		onLink = func() { st.o.OnLink(target) }
+	}
+	btn := ui.ButtonBase().Style(style.Cursor(style.CursorPointer), style.Padding(0)).Label(label)
+	if dest != "" {
+		btn.Tooltip(dest)
+	}
+	if onLink != nil {
+		btn.OnClick(onLink)
+	}
+	return btn.Children(func() {
+		ui.Text(label).Style(
+			style.TextColor(st.themeColor(func(t *Theme) style.Color { return t.Link })),
+			style.Underline(true),
+			style.DecorationThickness(1),
+			style.UnderlineOffset(3),
+			style.DecorationColor(st.themeColor(func(t *Theme) style.Color { return t.Link.Alpha(0.4) })),
+		)
 	})
 }
 
@@ -335,32 +364,14 @@ func newMarkdownImageActionButton(role ui.AccessRole, label, tip string, cursorA
 
 func (st *viewState) images(r *blockRow) {
 	th := &st.th
-	ui.Row().Style(style.Wrap(true), style.Gap(th.Em(0.5)), style.AlignSelf(style.Stretch)).Children(func() {
+	ui.Row().Style(style.Wrap(true), style.Gap(th.Em(0.5)), style.Margin(6, 0), style.AlignSelf(style.Stretch)).Children(func() {
 		ui.For(r.imgs, func(ref imageRef) imageRef { return ref }, func(ref imageRef) {
 			isBlockedRemote := func() bool {
 				_ = st.imgTick.Get()
 				return !ref.pending && isRemoteImageURL(ref.dest) && !(st.o.AllowsRemoteImages() && isHTTPSImageURL(ref.dest))
 			}
 			ui.Show(isBlockedRemote, func() {
-				label := ref.alt
-				if label == "" {
-					label = ref.dest
-				}
-				var onLink func()
-				if st.o.OnLink != nil {
-					dest := ref.dest
-					onLink = func() { st.o.OnLink(dest) }
-				}
-				newMarkdownImageActionButton(0, label, ref.dest, style.Cursor(style.CursorPointer), onLink, func() {
-					ui.Text(label).Style(
-						style.TextColor(st.themeColor(func(t *Theme) style.Color { return t.Link })),
-						style.FontSize(th.Em(0.875)),
-					)
-				},
-					style.Padding(th.Em(0.35), th.Em(0.65)),
-					style.Radius(th.Em(0.3)),
-					style.Background(st.themeColor(func(t *Theme) style.Color { return t.CodeBackground })),
-				)
+				st.imageFallbackLink(ref.dest, ref.alt)
 			}, func() {
 				ui.DynamicOn(func() ImageState {
 					if state := st.imageInfo(ref.dest, ref.alt, ref.title, ref.pending).State; state == ImageReady {
@@ -371,12 +382,16 @@ func (st *viewState) images(r *blockRow) {
 				}, func(state ImageState) {
 					info := st.imageInfo(ref.dest, ref.alt, ref.title, ref.pending)
 					if state != ImageReady || info.Source == nil {
-						st.imagePlaceholder(ref.alt)
+						if ref.pending || state == ImageLoading || state == ImageUnavailable {
+							st.imagePendingSkeleton(ref.alt)
+						} else {
+							st.imageFallbackLink(ref.dest, ref.alt)
+						}
 						return
 					}
 					w, h := ui.ImageSize(info.Source)
 					renderImg := func() ui.Element {
-						is := style.Of(style.MaxWidth(style.Percent(100)), style.Radius(th.Em(0.3)))
+						is := style.Of(style.MaxWidth(style.Percent(100)), style.Radius(th.ImageRadius))
 						if w > 0 && h > 0 {
 							is = style.Of(is, style.Height(style.Auto), style.AspectRatio(w/h))
 						}

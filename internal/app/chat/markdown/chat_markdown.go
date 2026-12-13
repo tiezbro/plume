@@ -54,11 +54,21 @@ func plumeMarkdownTheme(
 	darkSpec := codetheme.FindDark(darkThemeID)
 	codeColors := codetheme.SyntaxColors(p, fallbackCodeBg, lightThemeID, darkThemeID)
 	inlineCodeBg, inlineCodeFg := codetheme.ResolveInlineColors(p, fallbackCodeBg, lightSpec, darkSpec, inline)
-	codeBlockBorder := p.LineSoft
+	// 默认继承主题的 fallbackCodeBg 已取自下沉过的 p.CodeBg（浅 4% / 深 18%），不可二次混黑；
+	// 独立底色代码主题按 Electron markdown.css 同比例往黑色沉一档。
+	sunkLightBg, sunkDarkBg := fallbackCodeBg, fallbackCodeBg
+	if !lightSpec.Inherit {
+		sunkLightBg = theme.ParseHexOr(lightSpec.Background, fallbackCodeBg).Mix(s.RGB(0, 0, 0), 0.04)
+	}
+	if !darkSpec.Inherit {
+		sunkDarkBg = theme.ParseHexOr(darkSpec.Background, fallbackCodeBg).Mix(s.RGB(0, 0, 0), 0.18)
+	}
+	sunkCodeBg := codetheme.MixColor(sunkLightBg, sunkDarkBg, d)
+	codeBlockBorder := codeColors.Text.Alpha(0.10)
 	if inlineCodeBorder {
 		// 行内代码描边开启时，同步提升行内代码底色对比与代码框边界清晰度。
 		inlineCodeBg = inlineCodeBg.Mix(p.Ink, kit.LerpFloat32(0.06, 0.10, d))
-		codeBlockBorder = p.Line
+		codeBlockBorder = codeColors.Text.Alpha(0.16)
 	}
 	markBg := p.Warning.Alpha(kit.LerpFloat32(0.26, 0.32, d))
 
@@ -78,6 +88,7 @@ func plumeMarkdownTheme(
 		Code:                inlineCodeFg,
 		CodeBackground:      inlineCodeBg,
 		CodeSize:            (codeFontSize * 0.92) / bodyFontSize,
+		CodeRadius:          p.RXS,
 		BlockSpacing:        gap,
 		ItemSpacing:         0.3333,
 		ListIndent:          1.3333,
@@ -85,9 +96,9 @@ func plumeMarkdownTheme(
 		QuoteText:           p.InkMuted,
 		QuoteBarWidth:       2,
 		Rule:                p.Ink.Alpha(0.20),
-		CodeBlockBackground: codeColors.Background,
+		CodeBlockBackground: sunkCodeBg,
 		CodeBlockBorder:     codeBlockBorder,
-		CodeBlockRadius:     p.RCard,
+		CodeBlockRadius:     p.RSM,
 		CodeBlockPadding:    14 / bodyFontSize,
 		CodeColors:          codeColors,
 		TableBorder:         p.Line,
@@ -96,9 +107,13 @@ func plumeMarkdownTheme(
 		Mark:                markBg,
 		Checkbox:            p.Ok,
 		CheckboxBorder:      p.Line,
+		CheckboxRadius:      p.RXS,
 		TaskDone:            p.InkMuted,
 		Kbd:                 p.Card,
-		KbdRadius:           p.RSM,
+		KbdBorder:           p.Line,
+		KbdRadius:           p.RXS,
+		FileLinkMaxWidth:    20,
+		ImageRadius:         p.RSM,
 	}
 
 	sizes := [6]float32{1.33333, 1.2, 1.06667, 1, 1, 1}
@@ -139,14 +154,14 @@ func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 		}
 		p = a.Composer.MdAnimPal
 	}
-	// 正文阅读字号对齐旧 Plume 规范：界面字号 + 1（行高 1.6、字距 0.012em）。
+	// 正文阅读字号对齐 Electron theme.css：--text-body 等于界面字号（行高 1.6、字距 0.012em）。
 	cs := a.Prefs.CodeStyle()
 	cs.Font = a.ResolvedCodeFont()
 	key := state.MdThemeKey{
 		Palette:         p,
 		UiFont:          a.Prefs.UiFontStackFor(p.DarkMix >= 0.5),
 		CodeFont:        cs.Font,
-		FontSize:        a.Prefs.FontSizeValue() + 1,
+		FontSize:        a.Prefs.FontSizeValue(),
 		CodeFontSize:    cs.FontSize,
 		CodeLineHeight:  cs.LineHeight,
 		CodeLightTheme:  cs.LightThemeID,
@@ -166,6 +181,7 @@ func (a *view) replyMarkdownTheme(p theme.Palette) *markdown.Theme {
 		a.Composer.MdThemeKey = key
 		a.Composer.BubbleMDTheme = nil
 		a.Composer.ThinkingMDTheme = nil
+		a.Composer.DocumentMDTheme = nil
 	}
 	return a.Composer.MdTheme
 }
@@ -186,14 +202,14 @@ func (a *view) bubbleMarkdownTheme(p theme.Palette) *markdown.Theme {
 	return a.Composer.BubbleMDTheme
 }
 
-// thinkingMarkdownTheme 对齐旧 Plume ThinkingBlock 展开后的 Markdown（text-label + text-ink-faint）。
+// thinkingMarkdownTheme 对齐 Electron ThinkingBlock 展开后的 Markdown（text-label 带 1.5 行高 + text-ink-faint）。
 func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	base := a.replyMarkdownTheme(p)
 	if a.Composer.ThinkingMDTheme != nil {
 		return a.Composer.ThinkingMDTheme
 	}
 	th := *base
-	th.FontSize = max(float32(12), a.Prefs.FontSizeValue()-1)
+	th.FontSize = a.Prefs.FontSizeValue()
 	th.LineHeight = 1.5
 	th.Text = p.InkFaint
 	th.Muted = p.InkFaint
@@ -206,12 +222,42 @@ func (a *view) thinkingMarkdownTheme(p theme.Palette) *markdown.Theme {
 	return a.Composer.ThinkingMDTheme
 }
 
+// documentMarkdownTheme 对齐 Electron .markdown.markdown-document 变体（供计划面板与计划卡正文使用）。
+func (a *view) documentMarkdownTheme(p theme.Palette) *markdown.Theme {
+	base := a.replyMarkdownTheme(p)
+	if a.Composer.DocumentMDTheme != nil {
+		return a.Composer.DocumentMDTheme
+	}
+	const gap = 0.65
+	th := *base
+	th.LineHeight = 1.625
+	th.Text = p.Shell.Mix(p.Ink, 0.90)
+	th.StrongWeight = 600
+	th.Strong = p.Ink
+	th.ItemSpacing = 0.25
+	th.ListIndent = 1.25
+	th.QuoteBar = th.Text.Alpha(0.35)
+	th.QuoteText = th.Text
+	th.CodeBackground = p.Ink.Alpha(0.10)
+
+	sizes := [6]float32{1.42857, 1.28571, 1.14286, 1, 1, 1}
+	tops := [6]float32{0.55, 0.6, 0.68, 0.78, 0.78, 0.78}
+	for i := range th.Headings {
+		th.Headings[i].Size = sizes[i]
+		th.Headings[i].LineHeight = 1.3
+		th.Headings[i].Top = gap + tops[i]*sizes[i]
+		th.Headings[i].Bottom = gap
+	}
+	a.Composer.DocumentMDTheme = &th
+	return a.Composer.DocumentMDTheme
+}
+
 // buildDocumentMarkdown 以静态文档模式（无流式逐字揭示）渲染完整 Markdown 内容，供窄屏计划审批卡正文等处复用。
 func (a *view) buildDocumentMarkdown(key, text, docDir string) {
 	pal := theme.Reader()
 	curP := pal.Peek()
 	wrap := ui.Box().Key(key).Style(s.Width(s.Fill)).Selectable()
-	initTheme := a.replyMarkdownTheme(curP)
+	initTheme := a.documentMarkdownTheme(curP)
 	opts := &markdown.Options{
 		Theme:          func() *markdown.Theme { return initTheme },
 		WrapCode:       true,
@@ -220,7 +266,7 @@ func (a *view) buildDocumentMarkdown(key, text, docDir string) {
 	if theme.IsBound() {
 		opts.Theme = func() *markdown.Theme {
 			_ = a.Signals.Watch(kit.DomainSettings)
-			return a.replyMarkdownTheme(pal.Get())
+			return a.documentMarkdownTheme(pal.Get())
 		}
 	}
 	a.configureDocumentMarkdownOptions(opts, curP, docDir, text)
@@ -359,9 +405,9 @@ func (a *view) buildDisplayMathBlock(tex string, pal ui.Reader[theme.Palette], k
 	if fontSize <= 0 {
 		fontSize = theme.FontTitle
 	}
-	res, err := diagram.RenderMath(tex, true, fontSize*1.08)
+	res, err := diagram.RenderMath(tex, true, fontSize*1.06)
 	if err != nil || res.SVG == nil {
-		buildCenteredHScroll("", 0, theme.Space6, theme.Space8, func() {
+		buildCenteredHScroll("", 0, 2, 0, func() {
 			ui.Text(tex).Style(
 				s.Font("monospace"), s.FontSize(theme.FontSmall),
 				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })),
@@ -370,7 +416,7 @@ func (a *view) buildDisplayMathBlock(tex string, pal ui.Reader[theme.Palette], k
 		})
 		return
 	}
-	buildCenteredHScroll("", theme.Space6, theme.Space6, theme.Space4, func() {
+	buildCenteredHScroll("", 0, 2, 0, func() {
 		ui.Image(res.SVG).Fit(ui.Contain).Style(
 			s.Width(res.Width), s.Height(res.Height), s.NoShrink(true),
 			s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color {

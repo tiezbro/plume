@@ -106,6 +106,7 @@ type SharedComposerCaches struct {
 	MdTheme           *markdown.Theme
 	BubbleMDTheme     *markdown.Theme
 	ThinkingMDTheme   *markdown.Theme
+	DocumentMDTheme   *markdown.Theme
 	MdThemeKey        MdThemeKey
 	MdAnimPalKey      MdAnimPaletteKey
 	MdAnimPal         theme.Palette

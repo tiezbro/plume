@@ -76,6 +76,7 @@ var (
 	FormatPathWithLine   = syntax.FormatPathWithLine
 
 	resolve            = syntax.Resolve
+	detailsOpenDelta   = syntax.DetailsOpenDelta
 	stringsForLocale   = syntax.StringsForLocale
 	alertIcon          = syntax.AlertIcon
 	codeLanguage       = syntax.CodeLanguage

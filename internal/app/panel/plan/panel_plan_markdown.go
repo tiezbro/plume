@@ -139,8 +139,12 @@ func (a *view) buildMarkdownPlanPane(
 			return
 		}
 
-		if a.host.ReplyMarkdownTheme != nil {
-			mdOpts.Theme = func() *markdown.Theme { return a.host.ReplyMarkdownTheme(pal.Get()) }
+		themeFn := a.host.DocumentMarkdownTheme
+		if themeFn == nil {
+			themeFn = a.host.ReplyMarkdownTheme
+		}
+		if themeFn != nil {
+			mdOpts.Theme = func() *markdown.Theme { return themeFn(pal.Get()) }
 		}
 		mdOpts.WrapCode = true
 		mdOpts.ShareSelection = true
@@ -202,7 +206,7 @@ func (a *view) buildMarkdownPlanPane(
 						indices[i] = i
 					}
 					listEl := ui.List(indices, func(i int) int { return i }, func(i int, _ ui.ListRow) {
-						topPad, botPad := float32(16), float32(0)
+						topPad, botPad := float32(20), float32(0)
 						if i > 0 {
 							var mdTheme *markdown.Theme
 							if mdOpts.Theme != nil {
@@ -211,11 +215,11 @@ func (a *view) buildMarkdownPlanPane(
 							topPad = prep.ChunkTopGap(i, mdTheme)
 						}
 						if i == prep.ChunkCount()-1 {
-							botPad = 28
+							botPad = 24
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 							ui.Box().Key(fmt.Sprintf("plan-chunk-wrap-%d-%d", tab.Id, i)).Style(
-								s.Grow(1), s.MinWidth(0), s.MaxWidth(896), s.Padding(topPad, 20, botPad, 20),
+								s.Grow(1), s.MinWidth(0), s.MaxWidth(896), s.Padding(topPad, 24, botPad, 24),
 							).Children(func() {
 								markdown.ViewChunk(prep, i, mdOpts).Key(fmt.Sprintf("plan-md-%d-c%d", tab.Id, i))
 							})
@@ -235,7 +239,7 @@ func (a *view) buildMarkdownPlanPane(
 			}, func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 					docEl = ui.Box().Key(fmt.Sprintf("plan-doc-wrap-%d", tab.Id)).
-						Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(896), s.Padding(16, 20, 28, 20)).
+						Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(896), s.Padding(20, 24)).
 						Selectable()
 					docEl.OnPointer(func(ev ui.PointerEvent) {
 						if ev.Kind == ui.PointerRelease {
@@ -270,6 +274,9 @@ func (a *view) buildMarkdownPlanPane(
 func (a *view) buildPlanMarkdownBlock(key string, mdSig *ui.Signal[string], docDir string) {
 	pal := theme.Reader()
 	resolveMDTheme := func(cur theme.Palette) *markdown.Theme {
+		if a.host.DocumentMarkdownTheme != nil {
+			return a.host.DocumentMarkdownTheme(cur)
+		}
 		if a.host.ReplyMarkdownTheme != nil {
 			return a.host.ReplyMarkdownTheme(cur)
 		}

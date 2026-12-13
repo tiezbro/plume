@@ -18,6 +18,7 @@ const (
 	pieceFileBar
 	piecePending
 	pieceImage
+	pieceFileLink
 )
 
 // paraLink 描述一个行内链接/脚注/文件签/行内图片槽位的交互元数据。
@@ -67,7 +68,7 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	if r.built && r.rev == b.Revision() && r.end == b.End && r.base == base && r.themeRev == st.themeRev &&
 		(!r.para.QueriedImage || r.imageRev == imgRev) &&
 		(!r.para.QueriedLinkIcon || r.linkIconRev == iconRev) &&
-		r.para.Strip == st.o.StripEmoji && !r.para.Fading && !fading && !b.Healed() &&
+		r.para.Strip == st.o.StripEmoji && r.para.HardBreaks == st.o.HardBreaks && !r.para.Fading && !fading && !b.Healed() &&
 		(resolveFresh && st.o.LinkColor == nil || st.sameResolved(j, r)) {
 		return false
 	}
@@ -81,7 +82,13 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	sb.Doc, sb.Theme, sb.Block = d, &st.th, j
 	sb.Fade, sb.Notes = st.fade, st.noteNumber
 	sb.Math, sb.LinkIcon, sb.Image = st.o.InlineMath, st.o.LinkIcon, st.inlineImage
+	if st.th.KbdBorder.IsSet() {
+		sb.Kbd = st.kbdObject
+	} else {
+		sb.Kbd = nil
+	}
 	sb.StripEmoji = st.o.StripEmoji
+	sb.HardBreaks = st.o.HardBreaks
 	sb.Resolve, sb.Resolvers = nil, st.o.resolvers()
 	if sb.Resolvers != 0 {
 		sb.Resolve = st.o.resolveInline
@@ -190,7 +197,7 @@ func (st *viewState) pieceLinkMeta(inlines []parser.Inline, pc *piece) (uint8, p
 	if file != nil && file.Label != "" {
 		if pc.FileSpans == nil || pc.FileLabel != file.Label || pc.FileLine != file.Line {
 			pc.FileLabel, pc.FileLine = file.Label, file.Line
-			pc.FileSpans = fileLinkSpans(pc.Spans, file.Label, file.Line)
+			pc.FileSpans = st.formatFileLinkSpans(pc.Spans, file.Label, file.Line)
 		}
 		spanList = pc.FileSpans
 	}
@@ -215,6 +222,9 @@ func (st *viewState) pieceLinkMeta(inlines []parser.Inline, pc *piece) (uint8, p
 		return piecePending, link, spanList
 	}
 	kind := pieceLink
+	if file != nil {
+		kind |= pieceFileLink
+	}
 	if file != nil && len(file.Choices) > 1 {
 		kind |= pieceFileChoice
 	}
@@ -320,14 +330,20 @@ func (st *viewState) linkOf(el ui.Element, r *blockRow, row *pieceRow, isObject 
 		})
 		attrs := []style.Attr{style.TextColor(colFn)}
 		if st.th.LinkUnderline > 0 {
+			isFileChip := row.kind&pieceFileLink != 0
 			attrs = append(attrs,
 				style.Underline(true),
 				style.DecorationThickness(1), style.UnderlineOffset(3),
 				style.Dynamic(func() style.Attr {
 					linkCol := colFn()
+					restCol := linkCol.Alpha(st.th.LinkUnderline)
+					if isFileChip {
+						restCol = style.Transparent
+					}
 					return style.Of(
-						style.DecorationColor(linkCol.Alpha(st.th.LinkUnderline)),
+						style.DecorationColor(restCol),
 						style.Hover(style.DecorationColor(linkCol)),
+						style.Focused(style.DecorationColor(linkCol)),
 					)
 				}),
 			)
@@ -399,4 +415,49 @@ func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
 	st.ensureWrappedLinkPointerTrack(r)
 	st.note(el, r, nil, -1)
 	return el
+}
+
+func (st *viewState) kbdObject(text string, size float32) (InlineObject, bool) {
+	th := &st.th
+	kbdSize := size * 0.86
+	padX := th.KbdPaddingX
+	if padX <= 0 {
+		padX = 5
+	}
+	rad := th.KbdRadius
+	if rad <= 0 {
+		rad = 6
+	}
+	textStyle := style.Of(
+		optAttr(th.Font != "", style.Font(th.Font)),
+		style.FontSize(kbdSize),
+		style.LineHeight(1.5),
+		style.LetterSpacing(0),
+	)
+	layout := st.c.ShapeText(text, textStyle, 0)
+	if layout == nil {
+		return InlineObject{}, false
+	}
+	w := max(kbdSize*1.5, layout.Width+padX*2+2)
+	h := max(kbdSize*1.45, layout.Height+3)
+	descent := max(float32(0), (h-size)/2-1)
+	return InlineObject{
+		Width:  w,
+		Height: h - descent,
+		Depth:  descent,
+		Draw: func(p *ui.Painter, r ui.Rect) {
+			borderCol := st.th.KbdBorder
+			bgCol := st.th.Kbd
+			fgCol := st.th.Text
+			// 外框填充 + 内部上左右缩 1px、底部缩 2px，精准形成实体键帽 1px 描边与 2px 厚底边。
+			p.Fill(r, borderCol, rad)
+			if r.W > 2 && r.H > 3 {
+				inner := ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 3}
+				p.Fill(inner, bgCol, max(0, rad-1))
+			}
+			tx := r.X + (r.W-layout.Width)/2
+			ty := r.Y + (r.H-1-layout.Height)/2
+			p.Text(layout, tx, ty, fgCol)
+		},
+	}, true
 }

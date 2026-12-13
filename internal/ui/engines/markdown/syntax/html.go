@@ -57,6 +57,35 @@ func ParseHTMLContainer(source string) (HTMLContainer, bool) {
 	return HTMLContainer{Tag: open.Name, Align: htmlAlign(open.Attrs), Body: body}, true
 }
 
+// DetailsOpenDelta 扫描源码片段中的 <details> 开闭标签，返回是否以未闭合的 <details> 开头及净开合深度差。
+func DetailsOpenDelta(source string) (startsOpen bool, delta int) {
+	trimmed := strings.TrimSpace(source)
+	if first, ok := htmlTagAt(trimmed, 0); ok && first.Name == "details" && !first.Closing && !first.SelfClosing {
+		startsOpen = true
+	}
+	for at := 0; at < len(source); {
+		rel := strings.IndexByte(source[at:], '<')
+		if rel < 0 {
+			break
+		}
+		at += rel
+		tag, ok := htmlTagAt(source, at)
+		if !ok {
+			at++
+			continue
+		}
+		if tag.Name == "details" && !tag.SelfClosing {
+			if tag.Closing {
+				delta--
+			} else {
+				delta++
+			}
+		}
+		at = tag.End
+	}
+	return startsOpen, delta
+}
+
 // ParseHTMLDetails 解析一个完整的、单一的 <details> 容器。
 //
 // summary 的实体会先还原为文字，再由调用方用 Markdown.View 渲染，因此不会产生可执行 HTML。
@@ -129,32 +158,92 @@ func htmlTagAt(source string, start int) (htmlTag, bool) {
 	return htmlTag{}, false
 }
 
+func advanceCodeFence(line string, fenceChar byte, fenceLen int) (byte, int, bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) {
+		return fenceChar, fenceLen, fenceLen > 0
+	}
+	if fenceLen == 0 {
+		ch := line[i]
+		if ch != '`' && ch != '~' {
+			return 0, 0, false
+		}
+		n := 0
+		for i+n < len(line) && line[i+n] == ch {
+			n++
+		}
+		if n < 3 {
+			return 0, 0, false
+		}
+		if ch == '`' && strings.ContainsRune(line[i+n:], '`') {
+			return 0, 0, false
+		}
+		return ch, n, true
+	}
+	if line[i] == fenceChar {
+		n := 0
+		for i+n < len(line) && line[i+n] == fenceChar {
+			n++
+		}
+		if n >= fenceLen && strings.TrimSpace(line[i+n:]) == "" {
+			return 0, 0, true
+		}
+	}
+	return fenceChar, fenceLen, true
+}
+
 func matchingHTMLClose(source string, opening htmlTag) (start, end int, ok bool) {
 	depth := 1
-	for at := opening.End; at < len(source); {
-		rel := strings.IndexByte(source[at:], '<')
-		if rel < 0 {
-			break
+	var fenceChar byte
+	fenceLen := 0
+	at := opening.End
+	for at < len(source) {
+		lineEnd := strings.IndexByte(source[at:], '\n')
+		nextLine := len(source)
+		if lineEnd >= 0 {
+			lineEnd += at
+			nextLine = lineEnd + 1
+		} else {
+			lineEnd = len(source)
 		}
-		at += rel
-		tag, found := htmlTagAt(source, at)
-		if !found {
-			at++
-			continue
-		}
-		if tag.Name != opening.Name {
-			at = tag.End
-			continue
-		}
-		if tag.Closing {
-			depth--
-			if depth == 0 {
-				return at, tag.End, true
+		line := strings.TrimSuffix(source[at:lineEnd], "\r")
+		if at == opening.End || source[at-1] == '\n' {
+			var skip bool
+			fenceChar, fenceLen, skip = advanceCodeFence(line, fenceChar, fenceLen)
+			if skip {
+				at = nextLine
+				continue
 			}
-		} else if !tag.SelfClosing {
-			depth++
 		}
-		at = tag.End
+		for pos := at; pos < lineEnd; {
+			rel := strings.IndexByte(source[pos:lineEnd], '<')
+			if rel < 0 {
+				break
+			}
+			pos += rel
+			tag, found := htmlTagAt(source, pos)
+			if !found {
+				pos++
+				continue
+			}
+			if tag.Name != opening.Name {
+				pos = tag.End
+				continue
+			}
+			if tag.Closing {
+				depth--
+				if depth == 0 {
+					return pos, tag.End, true
+				}
+			} else if !tag.SelfClosing {
+				depth++
+			}
+			pos = tag.End
+		}
+		at = nextLine
 	}
 	return 0, 0, false
 }

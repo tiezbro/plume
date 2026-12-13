@@ -36,12 +36,13 @@ type IconSpec struct {
 	IconSize         float32
 	Radius           float32
 	Tone             IconTone
-	Active           func() bool // 可选激活态读取器（nil 表示非激活）
-	StaticIcon       bool        // 仅当显式为真时退回单层静态绘制（例如不适合悬停位移的装饰型图标）
-	Emphasis         bool        // 满色前景（工具条中当前值得优先按下的动作，对齐 Electron IconButton emphasis）
-	Badge            func() int  // 可选右上角等宽计数角标读取器（nil 或 <=0 时不渲染）
-	Disabled         func() bool // 可选禁用态读取器（nil 表示始终可用）
-	Expanded         func() bool // 可选展开态读取器（nil 时仅在 HasExpanded 为真下设为 false）
+	Ink              func(theme.Palette) s.Color // 可选动态前景色解析器（如独立配色的代码块表面）；非 nil 时派生常态/悬停/按压态配色
+	Active           func() bool                 // 可选激活态读取器（nil 表示非激活）
+	StaticIcon       bool                        // 仅当显式为真时退回单层静态绘制（例如不适合悬停位移的装饰型图标）
+	Emphasis         bool                        // 满色前景（工具条中当前值得优先按下的动作，对齐 Electron IconButton emphasis）
+	Badge            func() int                  // 可选右上角等宽计数角标读取器（nil 或 <=0 时不渲染）
+	Disabled         func() bool                 // 可选禁用态读取器（nil 表示始终可用）
+	Expanded         func() bool                 // 可选展开态读取器（nil 时仅在 HasExpanded 为真下设为 false）
 	HasExpanded      bool
 	Rotate90         bool
 	ShrinkZero       bool
@@ -123,7 +124,23 @@ func IconButton(spec IconSpec) ui.Element {
 	}
 
 	var extra []s.Attr
-	if spec.Tone == IconToneAccent {
+	if spec.Ink != nil {
+		extra = append(extra, s.Dynamic(func() s.Attr {
+			cur := r.Get()
+			ink := spec.Ink(cur)
+			if !ink.IsSet() || ink.A == 0 {
+				ink = cur.Ink
+			}
+			if readDisabled() {
+				return s.TextColor(ink.Alpha(theme.IconDisabledAlpha))
+			}
+			return s.Of(
+				s.TextColor(ink.Alpha(0.65)),
+				s.Hover(s.Background(ink.Alpha(0.08)), s.TextColor(ink)),
+				s.Pressed(s.Background(ink.Alpha(0.14)), s.TextColor(ink)),
+			)
+		}))
+	} else if spec.Tone == IconToneAccent {
 		extra = append(extra, s.Dynamic(func() s.Attr {
 			cur := r.Get()
 			if readDisabled() {

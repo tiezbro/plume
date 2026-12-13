@@ -193,6 +193,7 @@ func (a *view) bindMarkdownOptions(opts *markdown.Options, cwd, sessionID, paneI
 	msgs := ui.Untrack(readMsgs)
 
 	opts.StripEmoji = kind == KindReply || kind == KindThinking
+	opts.HardBreaks = true
 	if theme.IsBound() {
 		opts.Theme = func() *markdown.Theme {
 			_ = a.Signals.Watch(kit.DomainSettings)

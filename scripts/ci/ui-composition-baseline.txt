@@ -7,7 +7,6 @@ U1 internal/app/chat/composer/chat_composer_strips.go 3
 U1 internal/app/chat/composer/composer_context_usage.go 1
 U1 internal/app/chat/composer/composer_queue_strip.go 2
 U1 internal/app/chat/markdown/chat_markdown_choices.go 2
-U1 internal/app/chat/markdown/chat_markdown_code.go 2
 U1 internal/app/chat/markdown/chat_markdown_html.go 1
 U1 internal/app/chat/modelmenu/model_menu.go 1
 U1 internal/app/chat/modelmenu/model_menu_chrome.go 1

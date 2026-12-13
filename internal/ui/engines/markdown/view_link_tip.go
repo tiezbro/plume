@@ -3,7 +3,6 @@ package markdown
 
 import (
 	"math"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -364,24 +363,60 @@ func inlineContainsImage(inlines []parser.Inline, start, end int) bool {
 	return false
 }
 
-func fileLinkSpans(list []ui.Span, label, line string) []ui.Span {
+func (st *viewState) formatFileLinkSpans(list []ui.Span, label, line string) []ui.Span {
 	if label == "" {
 		return list
 	}
-	out := slices.Clone(list)
-	for i := range out {
-		if out[i].ObjectWidth > 0 || strings.Trim(out[i].Text, string(linkIconJoiner)) == "" {
+	th := &st.th
+	shownLabel := label
+	if th.FileLinkMaxWidth > 0 && st.c != nil {
+		spanStyle := style.Of(optAttr(th.Font != "", style.Font(th.Font)), style.FontSize(th.FontSize))
+		maxW := th.Em(th.FileLinkMaxWidth)
+		lineW := float32(0)
+		if line != "" {
+			lineW = st.c.ShapeText(line, style.Of(spanStyle, style.FontFeatures("tnum")), 0).Width
+		}
+		availW := max(th.Em(4), maxW-lineW)
+		if st.c.ShapeText(shownLabel, spanStyle, 0).Width > availW {
+			runes := []rune(shownLabel)
+			lo, hi := 1, len(runes)
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				cand := string(runes[:mid]) + "…"
+				if st.c.ShapeText(cand, spanStyle, 0).Width <= availW {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			shownLabel = string(runes[:lo]) + "…"
+		}
+	}
+	out := make([]ui.Span, 0, len(list)+1)
+	replaced := false
+	for _, sp := range list {
+		if sp.ObjectWidth > 0 || strings.Trim(sp.Text, string(linkIconJoiner)) == "" {
+			out = append(out, sp)
 			continue
 		}
-		out[i].Text = label + line
-		for j := i + 1; j < len(out); j++ {
-			if out[j].ObjectWidth == 0 && !strings.Contains(out[j].Text, string(linkIconJoiner)) {
-				out[j].Text = ""
-			}
+		if replaced {
+			continue
 		}
-		return out
+		replaced = true
+		labelSp := sp
+		labelSp.Text = shownLabel
+		out = append(out, labelSp)
+		if line != "" {
+			lineSp := sp
+			lineSp.Text = line
+			lineSp.Style = style.Of(sp.Style, style.FontFeatures("tnum"), style.TextColor(th.Link.Alpha(0.7)))
+			out = append(out, lineSp)
+		}
 	}
-	return list
+	if !replaced {
+		return list
+	}
+	return out
 }
 
 func paraPlainText(p *para) string {

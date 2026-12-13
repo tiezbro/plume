@@ -38,7 +38,8 @@ type CopySpec struct {
 	HoverBg  s.Color
 	IdleFg   s.Color
 	HoverFg  s.Color
-	OnWrite  func(text string) // 可选自定义写入钩子（测试注入用，默认写系统剪贴板）
+	Ink      func(theme.Palette) s.Color // 可选动态前景色解析器；非 nil 时按该前景色派生常态/悬停/按压态配色
+	OnWrite  func(text string)           // 可选自定义写入钩子（测试注入用，默认写系统剪贴板）
 }
 
 func bindCopyFeedback(external *ui.Signal[bool], textFn func() string, onWrite func(string)) (*ui.Signal[bool], func()) {
@@ -110,10 +111,28 @@ func CopyButton(spec CopySpec) (ui.Element, *ui.Signal[bool]) {
 	extra := []s.Attr{
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			fg := spec.IdleFg
+			hoverFg := spec.HoverFg
+			hoverBg := spec.HoverBg
+			var pressBg s.Color
+			if spec.Ink != nil {
+				ink := spec.Ink(cur)
+				if !ink.IsSet() || ink.A == 0 {
+					ink = cur.Ink
+				}
+				if !fg.IsSet() {
+					fg = ink.Alpha(0.65)
+				}
+				if !hoverFg.IsSet() {
+					hoverFg = ink
+				}
+				if !hoverBg.IsSet() {
+					hoverBg = ink.Alpha(0.08)
+				}
+				pressBg = ink.Alpha(0.14)
+			}
 			if !fg.IsSet() {
 				fg = cur.Icon
 			}
-			hoverFg := spec.HoverFg
 			if !hoverFg.IsSet() {
 				hoverFg = cur.Ink
 			}
@@ -122,13 +141,17 @@ func CopyButton(spec CopySpec) (ui.Element, *ui.Signal[bool]) {
 				parts = append(parts, s.Background(spec.IdleBg))
 			}
 			hoverParts := []s.Attr{s.TextColor(hoverFg)}
-			if spec.HoverBg.IsSet() {
-				hoverParts = append(hoverParts, s.Background(spec.HoverBg))
+			if hoverBg.IsSet() {
+				hoverParts = append(hoverParts, s.Background(hoverBg))
+			}
+			pressParts := []s.Attr{s.TextColor(hoverFg)}
+			if pressBg.IsSet() {
+				pressParts = append(pressParts, s.Background(pressBg))
 			}
 			parts = append(parts,
 				s.TextColor(fg),
 				s.Hover(hoverParts...),
-				s.Pressed(s.TextColor(hoverFg)),
+				s.Pressed(pressParts...),
 				s.When(copied,
 					s.TextColor(cur.Ok),
 					s.Hover(s.TextColor(cur.Ok)),
@@ -147,6 +170,7 @@ func CopyButton(spec CopySpec) (ui.Element, *ui.Signal[bool]) {
 		Width:        size,
 		Height:       size,
 		Justify:      s.Center,
+		ShrinkZero:   true,
 		PressScale:   theme.PressScaleDown,
 		ExtraStyle:   extra,
 		OnClick:      onCopy,

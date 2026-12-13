@@ -66,6 +66,7 @@ type Para struct {
 	Resolvers uint8
 	// Strip tells it was built with Options.StripEmoji on.
 	Strip           bool
+	HardBreaks      bool
 	QueriedLinkIcon bool
 	QueriedImage    bool
 	// Width is the width of its text on one line, once measured.
@@ -117,24 +118,29 @@ type Builder struct {
 	// Image makes inline Markdown images. It is installed by viewState so
 	// loading can share the view's asynchronous image cache.
 	Image func(n *parser.Inline, size float32) (syntax.InlineObject, bool)
+	// Kbd makes bordered keycap inline objects for <kbd> runs when Theme.KbdBorder is set.
+	Kbd func(text string, size float32) (syntax.InlineObject, bool)
 	// Resolve makes mentions, references and code links (Options.Resolve
 	// and CodeLink), and Resolvers says which of those are set.
 	Resolve   func(in parser.Inline) (string, bool)
 	Resolvers uint8
 	// StripEmoji leaves emoji pictographs out of ordinary text.
 	StripEmoji bool
+	// HardBreaks renders single soft line breaks inside paragraphs as line breaks.
+	HardBreaks bool
 }
 
 // Build makes the paragraph of block i, of base style base.
 func (sb *Builder) Build(p *Para, base Style) {
 	*p = Para{
-		Pieces:    p.Pieces[:0],
-		SpanPool:  p.SpanPool[:0],
-		Marks:     p.Marks[:0],
-		Refs:      p.Refs[:0],
-		Resolved:  p.Resolved[:0],
-		Resolvers: sb.Resolvers,
-		Strip:     sb.StripEmoji,
+		Pieces:     p.Pieces[:0],
+		SpanPool:   p.SpanPool[:0],
+		Marks:      p.Marks[:0],
+		Refs:       p.Refs[:0],
+		Resolved:   p.Resolved[:0],
+		Resolvers:  sb.Resolvers,
+		Strip:      sb.StripEmoji,
+		HardBreaks: sb.HardBreaks,
 	}
 	sb.p = p
 	sb.in = sb.Doc.Inlines(sb.Block)

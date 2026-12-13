@@ -27,9 +27,9 @@ func TestBodyMarkdownFontSizeIsInterfacePlusOneAndWideChatScalesWithWindow(t *te
 	h := newHarness(t)
 	p := kit.PlumePalette(false, setdialog.AccentPresets[0].Color, 0.6)
 
-	// 默认界面字号 14 -> 正文阅读字号 15（界面字号 + 1），气泡字号仍为 14。
+	// 默认界面字号 14 -> 正文阅读字号对齐 Electron (--text-body = --plume-ui-size = 14)，气泡字号同样为 14。
 	th := chatmd.ReplyMarkdownTheme(&h.app.App, p)
-	if th.FontSize != 15 || th.LineHeight != 1.6 || th.LetterSpacing != 0.012 {
+	if th.FontSize != 14 || th.LineHeight != 1.6 || th.LetterSpacing != 0.012 {
 		t.Fatalf("默认正文主题参数不符：size=%v lh=%v ls=%v", th.FontSize, th.LineHeight, th.LetterSpacing)
 	}
 	bth := chatmd.BubbleMarkdownTheme(&h.app.App, p)
@@ -39,8 +39,8 @@ func TestBodyMarkdownFontSizeIsInterfacePlusOneAndWideChatScalesWithWindow(t *te
 
 	h.app.Prefs.FontSize = 16
 	th16 := chatmd.ReplyMarkdownTheme(&h.app.App, p)
-	if th16.FontSize != 17 {
-		t.Fatalf("界面字号 16 时正文应为 17，got=%v", th16.FontSize)
+	if th16.FontSize != 16 {
+		t.Fatalf("界面字号 16 时正文应为 16，got=%v", th16.FontSize)
 	}
 
 	// 宽档固定为 1120px（与 95f1c993 基线一致），且侧栏开合不改目标列宽。

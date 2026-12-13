@@ -22,10 +22,20 @@ func (sb *Builder) inlines(from, to int, s Style) {
 		n := &in[k]
 		switch n.Kind {
 		case parser.Text:
+			hs := sb.htmlStyle(s)
+			if hs.Kbd && sb.Kbd != nil && !hs.InLink && strings.TrimSpace(n.Text) != "" {
+				if sb.kbdObject(n, hs, link) {
+					continue
+				}
+			}
 			exact := n.End-n.Start == len(n.Text) && sb.Doc.Source()[n.Start:n.End] == n.Text
-			sb.addPlainText(n, exact, sb.htmlStyle(s), link)
+			sb.addPlainText(n, exact, hs, link)
 		case parser.SoftBreak:
-			sb.add(" ", n.Start, n.End, false, s, link)
+			if sb.HardBreaks {
+				sb.add("\n", n.Start, n.End, false, s, link)
+			} else {
+				sb.add(" ", n.Start, n.End, false, s, link)
+			}
 		case parser.LineBreak:
 			sb.add("\n", n.Start, n.End, false, s, link)
 		case parser.Mention, parser.Reference:
@@ -231,6 +241,33 @@ func (sb *Builder) mathObject(n *parser.Inline, s Style, link int) bool {
 		size *= 0.75
 	}
 	o, ok := sb.Math(n.Text, size)
+	if !ok || !(o.Width > 0) {
+		return false
+	}
+	p := sb.p
+	p.Objects = append(p.Objects, MathObject{Rune: p.Runes, Src: n.Start, End: n.End, Draw: o.Draw})
+	sp := ui.Span{Text: "\uFFFC", ObjectWidth: o.Width, ObjectHeight: max(o.Height, 0), ObjectDescent: max(o.Depth, 0), Style: style.FontSize(size)}
+	if sb.Fade != nil {
+		sb.p.Fading = sb.p.Fading || sb.Fade(n.Start) < 1
+	}
+	sb.pushSpan(link, sp)
+	p.Marks = append(p.Marks, RunMark{Rune: p.Runes, Src: n.Start, End: n.End})
+	p.Runes++
+	return true
+}
+
+func (sb *Builder) kbdObject(n *parser.Inline, s Style, link int) bool {
+	if sb.Kbd == nil {
+		return false
+	}
+	size := sb.Theme.FontSize
+	if s.Size != 0 {
+		size = s.Size
+	}
+	if s.Sub {
+		size *= 0.75
+	}
+	o, ok := sb.Kbd(n.Text, size)
 	if !ok || !(o.Width > 0) {
 		return false
 	}

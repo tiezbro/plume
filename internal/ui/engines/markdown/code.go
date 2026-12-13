@@ -347,23 +347,36 @@ func (b *CodeBlockView) CopyButton() ui.Element {
 
 // Body 构建高亮可选中的代码块正文；未启用 Options.WrapCode 时支持原生横向滚动物理。
 func (b *CodeBlockView) Body() ui.Element {
-	return b.body(b.st.th.Em(b.st.th.CodeSize), b.st.th.Em(b.st.th.CodeBlockPadding))
+	pad := b.st.th.Em(b.st.th.CodeBlockPadding)
+	size := b.st.th.Em(b.st.th.CodeSize)
+	return b.bodyEdges(size, size*0.25, pad, pad, pad, true)
 }
 
 // BodyWithFontSize 使用独立绝对字号构建代码块正文，不改变行内代码使用的 Theme.CodeSize。
 func (b *CodeBlockView) BodyWithFontSize(fontSize float32) ui.Element {
-	return b.body(fontSize, fontSize*b.st.th.CodeBlockPadding)
+	pad := fontSize * b.st.th.CodeBlockPadding
+	return b.bodyEdges(fontSize, fontSize*0.25, pad, pad, pad, true)
 }
 
-func (b *CodeBlockView) body(fontSize, padding float32) ui.Element {
+// BodyWithPadding 使用独立字号与四边内边距构建自适应宽度的代码块正文，供无顶栏两列代码块布局使用。
+func (b *CodeBlockView) BodyWithPadding(fontSize, padTop, padRight, padBottom, padLeft float32) ui.Element {
+	return b.bodyEdges(fontSize, padTop, padRight, padBottom, padLeft, false)
+}
+
+func (b *CodeBlockView) bodyEdges(fontSize, padTop, padRight, padBottom, padLeft float32, stretch bool) ui.Element {
 	st, th := b.st, &b.st.th
 	base := style.Of(
-		style.AlignSelf(style.Stretch), style.Font(th.CodeFont), style.FontSize(fontSize),
+		style.Font(th.CodeFont), style.FontSize(fontSize),
 		style.LineHeight(th.CodeLineHeight), style.LetterSpacing(0), style.TabSize(4),
 	)
+	if stretch {
+		base = style.Of(base, style.AlignSelf(style.Stretch))
+	} else {
+		base = style.Of(base, style.MinWidth(0), style.Shrink(1))
+	}
 	if st.o.WrapCode {
 		return ui.Column().Direction(ui.LeftToRight).Style(base).Children(func() {
-			ui.Column().Style(style.Padding(fontSize*0.25, padding, padding, padding)).Children(func() {
+			ui.Column().Style(style.Padding(padTop, padRight, padBottom, padLeft), style.MinWidth(0)).Children(func() {
 				ui.For(b.cs.list, func(ch *codeChunk) *codeChunk { return ch }, func(ch *codeChunk) { st.note(ui.Spans(ch.spans), b.r, ch, 0) })
 			})
 		})
@@ -383,9 +396,9 @@ func (b *CodeBlockView) body(fontSize, padding float32) ui.Element {
 		)
 		overX := layout.AttachNativeHorizontalPhysics(sc, scrollSt, layout.NativeScrollHorizontalOptions{})
 		sc.Children(func() {
-			// 右侧预留舒适缓冲（padding+10），避免滚动到行末或横向溢出时字符紧贴外边框被半截切断。
+			// 右侧预留舒适缓冲（padRight+10），避免滚动到行末或横向溢出时字符紧贴外边框被半截切断。
 			ui.Column().Style(
-				style.Padding(fontSize*0.25, padding+10, padding, padding), style.NoShrink(true), style.Align(style.Start),
+				style.Padding(padTop, padRight+10, padBottom, padLeft), style.NoShrink(true), style.Align(style.Start),
 				ui.LivePose(func() style.Transform {
 					if ox := overX.Get(); ox != 0 {
 						return style.Transform{X: -ox}

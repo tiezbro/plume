@@ -16,13 +16,16 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// buildMarkdownDetails 对单块完整闭合的 <details>...</details> HTMLBlock 渲染轻量折叠卡片
-// （对齐旧 Plume Disclosure variant="framed"）。被空行拆分成多块的片段返回 false 交由默认渲染。
+// buildMarkdownDetails 对单个或跨空行合并闭合的 <details>...</details> HTMLBlock 渲染轻量折叠卡片
+// （对齐 Electron Disclosure variant="framed"）。未闭合片段返回 false 交由默认渲染。
 func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *markdown.Options, msgID int, sessionID, paneID string) bool {
 	controlCursor := theme.ControlCursor()
 
 	b := d.Block(blockIdx)
-	raw := strings.TrimRight(d.Lines(blockIdx), "\n")
+	raw := markdown.CurrentHTMLBlockSource()
+	if raw == "" {
+		raw = strings.TrimRight(d.Lines(blockIdx), "\n")
+	}
 	summary, body, defaultOpen, ok := ParseDetailsHTML(raw)
 	if !ok {
 		return false
@@ -55,9 +58,9 @@ func (a *view) buildMarkdownDetails(d *parser.Document, blockIdx int, opts *mark
 	)
 
 	card := ui.Column().Key("mddetails-"+detailsKey).Style(
-		s.Width(s.Fill), s.Margin(2, 0), s.BorderWidth(1), s.Overflow(s.Clip),
+		s.Width(s.Fill), s.BorderWidth(1), s.Overflow(s.Clip),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			return s.Of(s.Radius(cur.RBtn), s.BorderColor(cur.LineSoft))
+			return s.Of(s.Radius(cur.RSM), s.BorderColor(cur.LineSoft))
 		}),
 	)
 	card.Children(func() {
@@ -130,8 +133,7 @@ func (a *view) buildMarkdownHTMLContainer(d *parser.Document, blockIdx int, opts
 	return true
 }
 
-// ParseDetailsHTML 仅解析完整闭合在同一 HTMLBlock 内的单个 <details>...</details> 块。
-// 按 CommonMark Type 6 规则，中间含空行的 <details> 会被解析器拆成多个块，此类片段返回 ok=false。
+// ParseDetailsHTML 解析完整闭合的单个 <details>...</details> 源码块（含已合并的跨空行区间）。
 func ParseDetailsHTML(raw string) (summary, body string, defaultOpen, ok bool) {
 	parsed, ok := markdown.ParseHTMLDetails(raw)
 	if !ok {

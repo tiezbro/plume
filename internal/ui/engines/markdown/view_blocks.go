@@ -23,7 +23,7 @@ type blockKey struct {
 
 type blockRow struct {
 	key                                         blockKey
-	i, pass, end, line                          int
+	i, pass, end, line, mergedEnd               int
 	top, alpha, width                           *ui.Signal[float32]
 	rev                                         uint32
 	imageRev, linkIconRev, resolveRev, themeRev uint64
@@ -168,6 +168,27 @@ func (st *viewState) syncKids(r *blockRow, parent int, tight bool, listDepth int
 			}
 		}
 		row := st.rowOf(r, j, listDepth)
+		row.mergedEnd = 0
+		advanceTo := j
+		if b.Kind == parser.HTMLBlock && d.Block(parent).Kind != parser.Quote {
+			if starts, delta := detailsOpenDelta(d.Lines(j)); starts && delta > 0 {
+				depth := delta
+				for k := b.Next; k < d.Block(parent).Next; k = d.Block(k).Next {
+					kb := d.Block(k)
+					// 跳过围栏代码块，避免示例代码中字面出现的 </details> 提前截断外层折叠块。
+					if kb.Kind == parser.CodeBlock {
+						continue
+					}
+					_, dDelta := detailsOpenDelta(d.Source()[kb.Start:kb.End])
+					depth += dDelta
+					if depth <= 0 {
+						row.mergedEnd = kb.End
+						advanceTo = k
+						break
+					}
+				}
+			}
+		}
 		row.top.Set(top)
 		st.syncRow(row, j, listDepth, base)
 		kids.add(row)
@@ -176,6 +197,7 @@ func (st *viewState) syncKids(r *blockRow, parent int, tight bool, listDepth int
 			prevHeading = b.Level
 		}
 		first = false
+		j = advanceTo
 	}
 	st.setKids(r, &kids)
 }
@@ -222,7 +244,7 @@ func (st *viewState) hookSignature(r *blockRow, j int, b *parser.Block) [5]uint6
 		if strings.Contains(raw, "<img") || strings.Contains(raw, "![") {
 			imgRev = st.imgTick.Peek()
 		}
-		return [5]uint64{head, nextSlot, fnv64aString(raw), imgRev, 0}
+		return [5]uint64{head, nextSlot, fnv64aString(raw), imgRev, uint64(r.mergedEnd)}
 	default:
 		var imgRev uint64
 		if r.para.QueriedImage || r.key.images {
@@ -269,7 +291,11 @@ func (st *viewState) syncRow(r *blockRow, j, listDepth int, base spanStyle) {
 		if r.text == nil {
 			r.text = ui.NewSignal("")
 		}
-		r.text.Set(strings.TrimRight(d.Lines(j), "\n"))
+		raw := d.Lines(j)
+		if b.Kind == parser.HTMLBlock && r.mergedEnd > b.End && r.mergedEnd <= len(d.Source()) {
+			raw = d.Source()[b.Start:r.mergedEnd]
+		}
+		r.text.Set(strings.TrimRight(raw, "\n"))
 	case parser.Quote:
 		s := base
 		if b.Alert == parser.NoAlert {
@@ -312,6 +338,15 @@ func (st *viewState) block(r *blockRow) {
 		return
 	}
 	box.Children(func() { st.blockHook(r) })
+}
+
+// CurrentHTMLBlockSource 返回当前正在构建的 HTMLBlock 的完整源码（含跨空行合并后的 <details> 区间）；
+// 仅限 Options.Block 钩子同步调用，非 HTMLBlock 或无构建上下文时返回空串。
+func CurrentHTMLBlockSource() string {
+	if building == nil || building.cur == nil || building.cur.text == nil {
+		return ""
+	}
+	return building.cur.text.Peek()
 }
 
 func (st *viewState) blockHook(r *blockRow) {
