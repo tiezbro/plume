@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/filechanges"
@@ -257,4 +258,24 @@ func TestSpliceAgentStatusGroupsPlacesCapsuleBeforeItemTailAndFooter(t *testing.
 			t.Fatalf("非 busy 态状态胶囊必须位于 ItemFooter 与 ItemDelivery 之前，got=%+v", got)
 		}
 	})
+}
+
+func TestHydrateRestoredReviewPanelsMatchesStableTurnPrefixAcrossRestart(t *testing.T) {
+	rst := &statewf.ReviewPanelState{
+		SessionID: "sess-r",
+		TurnKey:   "sess-r:delivery-t1-999",
+		OpenFiles: map[string]bool{},
+	}
+	a := &state.App{
+		Panels: state.PanelHostState{
+			PanelTabs: []*state.PanelTab{{Id: 1, Kind: state.PanelReview, Review: rst}},
+		},
+	}
+	sum := filechanges.Summary{
+		Files: []filechanges.ChangedFile{{Path: "/repo/a.go", DisplayPath: "a.go", Added: 2}},
+	}
+	hydrateRestoredReviewPanels(a, "sess-r:delivery-t1-3", &statewf.DeliveryEntry{SessionID: "sess-r", Summary: sum})
+	if len(rst.Summary.Files) != 1 || rst.TurnKey != "sess-r:delivery-t1-3" {
+		t.Fatalf("重启后应按稳定轮次前缀 delivery-t1- 匹配并刷新审核面板 TurnKey，实际=%+v", rst)
+	}
 }

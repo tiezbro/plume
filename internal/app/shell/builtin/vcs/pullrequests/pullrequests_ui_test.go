@@ -568,3 +568,42 @@ func TestPRReviewSubmittingDisablesInputAndPreservesConcurrentEdit(t *testing.T)
 		t.Fatalf("未改写草稿时提交成功应清空，实际=%q", got)
 	}
 }
+
+func TestPRAutoSelectDoesNotClearUnreadUntilUserClicks(t *testing.T) {
+	dir := t.TempDir()
+	a := &state.App{DataDir: dir}
+	now := time.Now().UTC()
+	pr := forge.PRSummary{
+		AccountID: "acct-u", Platform: forge.PlatformGitHub, BaseURL: "https://github.com",
+		RepoFullName: "acme/core", Number: 77, Title: "Unread PR",
+		UpdatedAt: now, HeadSHA: "sha-77",
+	}
+	mc := &mockClient{
+		identity: forge.Identity{Username: "me"},
+		prs:      []forge.PRSummary{pr},
+		details:  map[int]forge.PRDetail{77: {Summary: pr, Body: "hello"}},
+	}
+	p := New(a, nil)
+	p.SetTestOverrides(func(forge.ClientOptions) (forge.Client, error) { return mc, nil }, nil, time.Now)
+	if err := p.Activate(nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Deactivate(context.Background()) }()
+
+	svc := p.Service()
+	if !svc.IsUnread(pr) {
+		t.Fatal("未点击前 PR 应处于未读态")
+	}
+
+	// 首屏自动选中（markRead=false）不应静默消掉未读状态。
+	p.selectPR(pr, false)
+	if !svc.IsUnread(pr) {
+		t.Fatal("首屏自动选中（markRead=false）不应清除 PR 未读状态")
+	}
+
+	// 用户显式点击（markRead=true）后标记已读。
+	p.selectPR(pr, true)
+	if svc.IsUnread(pr) {
+		t.Fatal("用户显式点开 PR（markRead=true）后应清除未读状态")
+	}
+}

@@ -2,6 +2,7 @@
 package preview
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -239,4 +240,57 @@ func TestReviewPaneNarrowWidthDefaultsUnifiedAndRemountsOnThresholdCross(t *test
 		t.Fatalf("纯删除文件不应进入左右分栏，got=%v", delDS)
 	}
 	assertPreviewSignalHygiene(t, ttDel)
+}
+
+func TestPrepareRestoredReviewPanelHydratesFromSessionMessagesWhenOffscreen(t *testing.T) {
+	dataDir := t.TempDir()
+	ws := t.TempDir()
+	mgr := filechanges.NewManager(dataDir)
+
+	targetPath := filepath.Join(ws, "pkg", "hello.go")
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetPath, []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, bPtr, bStat, warn, err := mgr.CaptureBeforeToolWrite(targetPath, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := "package pkg\nfunc Hello() {}\n"
+	if err := os.WriteFile(targetPath, []byte(after), 0o644); err != nil {
+		rel()
+		t.Fatal(err)
+	}
+	ref := mgr.RecordAfterToolWrite("s-off", ws, targetPath, bPtr, bStat, after, warn)
+	rel()
+
+	a := &state.App{
+		DataDir: dataDir,
+		Views: map[string]*state.SessionView{
+			"s-off": {
+				Id: "s-off",
+				Messages: []*state.ChatMessage{
+					{Id: 1, Seq: 0, Mine: true, Text: "改下 hello.go", Done: true},
+					{Id: 2, Seq: 1, Done: true, ToolCalls: []*state.ToolCallEntry{{Id: "tc-1", Name: "write", Done: true, Changes: ref}}},
+				},
+			},
+		},
+		RT: &state.Runtime{},
+	}
+	a.AgentRuntime.Workflow.FileChanges = mgr
+	a.AgentRuntime.Workflow.EnsureInit()
+
+	// 模拟重启冷恢复：Delivery.Entries 缓存为空（对应交付卡尚未滚动进视口），且保存的 TurnKey 带旧进程 msgID。
+	st := &statewf.ReviewPanelState{
+		SessionID: "s-off",
+		CWD:       ws,
+		TurnKey:   "s-off:delivery-t1-999",
+		OpenFiles: map[string]bool{},
+	}
+	PrepareRestoredReviewPanel(a, "s-off", st)
+	if len(st.Summary.Files) != 1 || st.Summary.Files[0].DisplayPath != "pkg/hello.go" {
+		t.Fatalf("离屏冷恢复审核面板应直接从会话消息回填变更摘要，实际=%+v", st.Summary.Files)
+	}
 }
