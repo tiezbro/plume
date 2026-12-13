@@ -267,17 +267,9 @@ func (s *State) notifyPresets() {
 	}
 }
 
-// StateFor 惰性初始化并从 *any 槽位取回强类型 *State，避免 state 包反向依赖本包。
-func StateFor(slot *any) *State {
-	if slot == nil {
-		return &State{}
-	}
-	if existing, ok := (*slot).(*State); ok && existing != nil {
-		return existing
-	}
-	st := &State{Drafts: map[string]PresetDraft{}}
-	*slot = st
-	return st
+// NewState 创建个性化设置页的强类型状态实例并初始化草稿字典。
+func NewState() *State {
+	return &State{Drafts: map[string]PresetDraft{}}
 }
 
 // HasChildOverlay 报告当前是否打开了语气菜单、预设编辑弹窗或删除/恢复默认确认框。

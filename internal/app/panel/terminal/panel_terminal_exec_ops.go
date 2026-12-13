@@ -97,8 +97,8 @@ func (e *Executor) revealInternal(sessionID, tabID string, onUI bool) {
 			a.DropActiveStartTab()
 			a.Panels.PanelOpen = true
 			a.Panels.ActivePanelTabID = panelTabID
-			if e.host.SyncCurrentSessionPanelPersistence != nil {
-				e.host.SyncCurrentSessionPanelPersistence()
+			if e.host.WindowSyncer != nil {
+				e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 			}
 			a.Signals.Notify(kit.DomainPanel)
 			return

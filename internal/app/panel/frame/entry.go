@@ -164,14 +164,14 @@ func BuildSinglePanelTabContent(a *state.App, h *Host, tab *state.PanelTab, froz
 	(&view{App: a, host: h.orEmpty()}).buildSinglePanelTabContent(tab, nil, func() float32 { return frozenTermW })
 }
 
-// CleanupPanelTab 回收单个面板标签页占用的终端进程、监听或插件资源。
-func CleanupPanelTab(a *state.App, tab *state.PanelTab) {
-	(&view{App: a}).cleanupPanelTab(tab)
+// CleanupPanelTab 回收单个面板标签页占用的终端进程、监听、Git 派生缓存或插件资源。
+func CleanupPanelTab(a *state.App, h *Host, tab *state.PanelTab) {
+	(&view{App: a, host: h.orEmpty()}).cleanupPanelTab(tab)
 }
 
-// CloseAllTerminals 关闭当前全部面板标签关联的终端与监听资源。
-func CloseAllTerminals(a *state.App) {
-	(&view{App: a}).closeAllTerminals()
+// CloseAllTerminals 关闭当前全部面板标签关联的终端、监听与派生缓存资源。
+func CloseAllTerminals(a *state.App, h *Host) {
+	(&view{App: a, host: h.orEmpty()}).closeAllTerminals()
 }
 
 // ClosePanelTab 请求关闭指定标签页（按需弹出终端/插件关闭确认框）。

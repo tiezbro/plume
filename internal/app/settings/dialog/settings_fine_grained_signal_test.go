@@ -316,7 +316,7 @@ func TestSettingsFineGrainedDefaultModelsZeroPageRebuild(t *testing.T) {
 	imgOpts := []modelpicker.Option{
 		{ID: "openai/gpt-image-1", ModelID: "gpt-image-1", Name: "GPT Image 1", Provider: "OpenAI"},
 	}
-	st := defaultmodels.StateFor(&app.Settings.SettingsDefaultModels)
+	st := defaultmodels.NewState()
 	st.MemoryLoaded = true
 	st.MemoryAutoEnabled = true
 	app.SyncMemorySettingsSignal("", true)

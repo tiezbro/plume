@@ -250,8 +250,8 @@ func (a *view) loadMemoryDocumentPreview(st *state.PreviewPanelState, sessionID 
 		}
 		st.ContentGen++
 		a.Signals.Notify(kit.DomainPanel)
-		if a.host != nil && a.host.NotifyPopoutWindows != nil {
-			a.host.NotifyPopoutWindows()
+		if a.host != nil && a.host.WindowSyncer != nil {
+			a.host.WindowSyncer.NotifyPopoutWindows()
 		}
 	}
 

@@ -28,7 +28,7 @@ func assertNoReactiveIssues(t *testing.T, tt *ui.Tester) {
 
 func TestPersonalizationPageAndEditorDraftLifecycle(t *testing.T) {
 	store := prompt.NewPresetStore(t.TempDir(), nil)
-	st := StateFor(new(any))
+	st := NewState()
 	savedInst := ""
 	selectedTone := prompt.ToneFriendly
 
@@ -140,7 +140,7 @@ func TestPersonalizationPageAndEditorDraftLifecycle(t *testing.T) {
 
 func TestPersonalizationEditorScrollsAndKeepsFooterVisibleInShortViewport(t *testing.T) {
 	store := prompt.NewPresetStore(t.TempDir(), nil)
-	st := StateFor(new(any))
+	st := NewState()
 	host := Host{
 		Tone:         prompt.ToneFriendly,
 		Reduced:      true,

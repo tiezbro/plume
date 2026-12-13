@@ -71,17 +71,9 @@ type State struct {
 	hostRev          *ui.Signal[uint64]
 }
 
-// StateFor 惰性初始化并从 *any 槽位取回强类型 *State。
-func StateFor(slot *any) *State {
-	if slot == nil {
-		return &State{}
-	}
-	if existing, ok := (*slot).(*State); ok && existing != nil {
-		return existing
-	}
-	st := &State{}
-	*slot = st
-	return st
+// NewState 创建「设置 › 默认模型」页的强类型状态实例。
+func NewState() *State {
+	return &State{}
 }
 
 func setSignalIfChanged(sig *ui.Signal[string], value string) {

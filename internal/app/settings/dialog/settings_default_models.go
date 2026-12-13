@@ -15,12 +15,12 @@ import (
 )
 
 func (a *view) defaultModelsState() *defaultmodels.State {
-	return defaultmodels.StateFor(&a.Settings.SettingsDefaultModels)
+	return a.host.defaultModelsState()
 }
 
 func (a *view) deactivateDefaultModelsSettings() {
-	if a.Settings.SettingsDefaultModels != nil {
-		a.defaultModelsState().ResetOverlays()
+	if a.host != nil && a.host.defaultModels != nil {
+		a.host.defaultModels.ResetOverlays()
 	}
 }
 

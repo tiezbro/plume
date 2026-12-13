@@ -64,18 +64,13 @@ type AgentRuntimeState struct {
 	RunningScripts        map[string]*envview.RunningScriptInfo
 	RepoScriptsCache      RepoScriptsCacheState
 	Steward               StewardBannerState
-	ExtHubCache           any
+	ExtHubCacheGen        uint64
 	SidebarNav            stateext.SidebarNavState
 	ExtensionsHub         stateext.HubState
 	Elicitation           stateext.ElicitationState
 	PendingHooks          stateext.PendingHooksState
 	HookRunsModal         stateext.HookRunsModalState
 	MemoryPreview         stateext.MemoryPreviewState
-	SettingsHooks         any
-	SettingsWebSearch     any
-	SettingsIndex         any
-	SettingsMemory        any
-	SettingsPlugins       any
 	SettingsPluginsActive bool
 	PluginToggleFn        func(id string, enabled bool) error
 }

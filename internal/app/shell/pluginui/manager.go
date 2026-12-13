@@ -8,10 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -57,35 +56,28 @@ func newManagerState() *managerState {
 	}
 }
 
-func (s *managerState) clone() *managerState {
-	out := *s
-	out.instances = maps.Clone(s.instances)
-	out.boundPages = maps.Clone(s.boundPages)
-	out.heights = maps.Clone(s.heights)
-	out.gestures = maps.Clone(s.gestures)
-	out.gestureRates = maps.Clone(s.gestureRates)
-	out.slotMeta = maps.Clone(s.slotMeta)
-	out.nativeMounts = maps.Clone(s.nativeMounts)
-	return &out
-}
-
 // Manager 统一管理隔离 HTML 插件 WebView 生命周期、双向页面鉴权、手势令牌、动态槽位元数据、LRU 回收与 Bridge 路由。
-// 内部全部并发状态经 atomic.Pointer 不可变快照 CAS 维护，遵守应用层零互斥锁并发红线。
+// 内部状态表 st 仅在构造期单次初始化，由非导出 mu sync.RWMutex 保护；严禁持锁调用 WebView 方法、RPC、外部回调或 uiNotif.Notify。
 type Manager struct {
 	cfg        ManagerConfig
 	lifeCtx    context.Context
 	lifeCancel context.CancelFunc
 	nowFn      func() time.Time
-	st         atomic.Pointer[managerState]
+	mu         sync.RWMutex
+	st         *managerState
 	uiNotif    uiNotifier
 }
 
 // NewManager 构造隔离 HTML 插件 WebView 宿主管理器。
 func NewManager(cfg ManagerConfig) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{cfg: cfg, lifeCtx: ctx, lifeCancel: cancel, nowFn: time.Now}
-	m.st.Store(newManagerState())
-	return m
+	return &Manager{
+		cfg:        cfg,
+		lifeCtx:    ctx,
+		lifeCancel: cancel,
+		nowFn:      time.Now,
+		st:         newManagerState(),
+	}
 }
 
 // BindProtocol 注册 plume-plugin-ui 自定义协议并将当前管理器绑定为活跃桥接接收者。
@@ -99,16 +91,14 @@ func (m *Manager) HasRuntime() bool { return m != nil && m.cfg.Runtime != nil }
 
 // ClearNativeMounts 在插件实例意外退出或空闲回收后清理其原生槽位挂载去重标记，使可见槽位自动重新触发 MountUI。
 func (m *Manager) ClearNativeMounts(pluginID string) {
-	if m == nil || pluginID == "" {
+	if m == nil || m.st == nil || pluginID == "" {
 		return
 	}
-	changed := false
-	m.mutate(func(next *managerState) bool {
-		before := len(next.nativeMounts)
-		clearPluginNativeMountsLocked(next, pluginID)
-		changed = len(next.nativeMounts) != before
-		return changed
-	})
+	m.mu.Lock()
+	before := len(m.st.nativeMounts)
+	clearPluginNativeMountsLocked(m.st, pluginID)
+	changed := len(m.st.nativeMounts) != before
+	m.mu.Unlock()
 	if changed {
 		m.invalidate()
 	}
@@ -119,31 +109,6 @@ func (m *Manager) now() time.Time {
 		return m.nowFn()
 	}
 	return time.Now()
-}
-
-func (m *Manager) loadState() *managerState {
-	if m != nil {
-		if s := m.st.Load(); s != nil {
-			return s
-		}
-	}
-	return newManagerState()
-}
-
-func (m *Manager) mutate(fn func(next *managerState) bool) {
-	if m == nil {
-		return
-	}
-	for {
-		cur := m.st.Load()
-		base := newManagerState()
-		if cur != nil {
-			base = cur.clone()
-		}
-		if !fn(base) || m.st.CompareAndSwap(cur, base) {
-			return
-		}
-	}
 }
 
 func (m *Manager) reportError(pluginID string, err error) {
@@ -191,16 +156,28 @@ func (m *Manager) invalidate() {
 // AuthorizeCallerPage 严格双向核验请求来源 *mygo.Page 是否归属指定 (pluginID, surfaceID) 的活跃隔离实例。
 func (m *Manager) AuthorizeCallerPage(pluginID, surfaceID string, caller *mygo.Page) bool {
 	pluginID, surfaceID = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
-	if m == nil || caller == nil || pluginID == "" || surfaceID == "" {
+	if m == nil || m.st == nil || caller == nil || pluginID == "" || surfaceID == "" {
 		return false
 	}
-	st := m.loadState()
-	bind, ok := st.boundPages[caller]
-	if st.closed || !ok || bind.pluginID != pluginID || bind.surfaceID != surfaceID {
+	m.mu.RLock()
+	if m.st.closed {
+		m.mu.RUnlock()
 		return false
 	}
-	inst := st.instances[surfaceID]
-	return inst != nil && inst.desc.PluginID == pluginID && inst.page == caller && inst.handle != nil && !inst.handle.IsDestroyed()
+	bind, ok := m.st.boundPages[caller]
+	if !ok || bind.pluginID != pluginID || bind.surfaceID != surfaceID {
+		m.mu.RUnlock()
+		return false
+	}
+	inst := m.st.instances[surfaceID]
+	if inst == nil || inst.desc.PluginID != pluginID || inst.page != caller || inst.handle == nil {
+		m.mu.RUnlock()
+		return false
+	}
+	handle := inst.handle
+	m.mu.RUnlock()
+	// 因为严禁持锁调用 WebView 句柄方法，所以在解锁后再核验 IsDestroyed。
+	return !handle.IsDestroyed()
 }
 
 // HandleBridgeCall 处理隔离页面发往 /__plume_bridge 的结构化桥接请求，先强校验页面归属再按动作路由。
@@ -264,8 +241,16 @@ func (m *Manager) resolveSessionID(surfaceID, reqSessionID string) string {
 	if s := strings.TrimSpace(reqSessionID); s != "" {
 		return s
 	}
-	if inst := m.loadState().instances[surfaceID]; inst != nil && strings.TrimSpace(inst.desc.SessionID) != "" {
-		return strings.TrimSpace(inst.desc.SessionID)
+	if m != nil && m.st != nil {
+		m.mu.RLock()
+		var descSessionID string
+		if inst := m.st.instances[surfaceID]; inst != nil {
+			descSessionID = inst.desc.SessionID
+		}
+		m.mu.RUnlock()
+		if s := strings.TrimSpace(descSessionID); s != "" {
+			return s
+		}
 	}
 	if m != nil && m.cfg.SessionIDFn != nil {
 		return strings.TrimSpace(m.cfg.SessionIDFn())
@@ -326,18 +311,16 @@ func (m *Manager) handleResize(surfaceID string, rawHeight float64) (json.RawMes
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "resize requires positive finite height")
 	}
 	clamped := clampSurfaceHeight(float32(rawHeight))
-	m.mutate(func(next *managerState) bool {
-		if next.closed {
-			return false
+	if m != nil && m.st != nil {
+		m.mu.Lock()
+		if !m.st.closed {
+			m.st.heights[surfaceID] = clamped
+			if inst := m.st.instances[surfaceID]; inst != nil {
+				inst.height = clamped
+			}
 		}
-		next.heights[surfaceID] = clamped
-		if inst := next.instances[surfaceID]; inst != nil {
-			cp := *inst
-			cp.height = clamped
-			next.instances[surfaceID] = &cp
-		}
-		return true
-	})
+		m.mu.Unlock()
+	}
 	if m.cfg.OnResize != nil {
 		m.cfg.OnResize(surfaceID, clamped)
 	}
@@ -354,8 +337,11 @@ func (m *Manager) handleHostAction(ctx context.Context, pluginID, surfaceID stri
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unsupported host action %q", act.Kind))
 	}
 	if act.Kind == uischema.HostActionSend {
-		inst := m.loadState().instances[surfaceID]
-		if inst == nil || inst.desc.PluginID != pluginID || !isSendAllowedSlot(inst.desc.Slot) {
+		m.mu.RLock()
+		inst := m.st.instances[surfaceID]
+		allowed := inst != nil && inst.desc.PluginID == pluginID && isSendAllowedSlot(inst.desc.Slot)
+		m.mu.RUnlock()
+		if !allowed {
 			return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "send action is only allowed from top-level conversation or request cards")
 		}
 	}

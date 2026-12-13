@@ -314,6 +314,11 @@ gotNatural:
 	_ = tab2ID
 }
 
+type nopWindowSyncer struct{}
+
+func (nopWindowSyncer) NotifyPopoutWindows()                {}
+func (nopWindowSyncer) SyncCurrentSessionPanelPersistence() {}
+
 // TestExecutorReusePlainIdleTerminalCreateTermNilFiresOnExit 验证 UI P1-2（先红后绿）：
 // 真机路径（createTerm == nil）下复用用户手动打开、未挂原生 Executor OnExit 的普通空闲终端运行项目脚本时，
 // 必须仍经 watchTabDone 监听 PTY 退出并触发 onExit / SetOnTabExit 清理 RunningScripts[sid]；
@@ -339,7 +344,7 @@ func TestExecutorReusePlainIdleTerminalCreateTermNilFiresOnExit(t *testing.T) {
 	}
 	app.RT.LifeCtx = lifeCtx
 	t.Cleanup(func() { app.RT.Close(time.Second, nil, nil) })
-	h := &Host{NotifyPopoutWindows: func() {}}
+	h := &Host{WindowSyncer: nopWindowSyncer{}}
 
 	// 1. 模拟用户手动打开一个普通空闲终端（走 startTerminal，没有挂 Executor 的原生 OnExit 钩子）。
 	plainTab := &state.PanelTab{

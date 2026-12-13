@@ -99,6 +99,34 @@ func bindVar1[A any](s *state.App, fn func(*state.App, ...A)) func(...A) {
 	return func(xs ...A) { fn(s, xs...) }
 }
 
+type shellPanelWindowSyncer struct {
+	app *state.App
+}
+
+func (w *shellPanelWindowSyncer) NotifyPopoutWindows() {
+	deskwin.NotifyPopoutWindows(w.app)
+}
+
+func (w *shellPanelWindowSyncer) SyncCurrentSessionPanelPersistence() {
+	deskwin.SyncCurrentSessionPanelPersistence(w.app)
+}
+
+type shellPanelRefresher struct {
+	a *app
+}
+
+func (r *shellPanelRefresher) RebindFilesPanel(st *state.FilesPanelState, cwd string, extra []string, force bool) {
+	panelfiles.RebindFilesPanel(&r.a.App, &r.a.panels.files, st, cwd, extra, force)
+}
+
+func (r *shellPanelRefresher) RefreshGitPanel(st *state.GitPanelState) {
+	panelgit.RefreshGitPanel(&r.a.App, &r.a.panels.git, st)
+}
+
+func (r *shellPanelRefresher) RefreshPreviewIfChanged(st *state.PreviewPanelState) {
+	panelpreview.RefreshPreviewIfChanged(&r.a.App, &r.a.panels.preview, st)
+}
+
 // wireHosts 按固定顺序一次性装配全部垂直域 Host、浮层构建器与运行时宿主回调。
 func (a *app) wireHosts() {
 	s := &a.App
@@ -133,7 +161,7 @@ func (a *app) wireHosts() {
 		BuildSettingsOverlay:                 bind0H(s, &a.settings.dialog, setdialog.BuildSettingsOverlay),
 		BuildSettingsModelsOverlays:          bind0H(s, &a.settings.models, setmodels.BuildSettingsModelsOverlays),
 		BuildCommandsSettingsOverlays:        bind0H(s, &a.settings.dialog, setdialog.BuildCommandsSettingsOverlays),
-		BuildPersonalizationSettingsOverlays: bind0(s, setdialog.BuildPersonalizationSettingsOverlays),
+		BuildPersonalizationSettingsOverlays: bind0H(s, &a.settings.dialog, setdialog.BuildPersonalizationSettingsOverlays),
 		BuildScriptsSettingsOverlays:         bind0(s, setdialog.BuildScriptsSettingsOverlays),
 		BuildSettingsExtOverlays:             bind0H(s, &a.settings.dialog, setdialog.BuildSettingsExtOverlays),
 		BuildExtensionsOverlays:              bind0H(s, &a.turnHost, turnhost.BuildExtensionsOverlays),
@@ -219,9 +247,7 @@ func (a *app) buildTurnHost() turnhost.Host {
 			StopSteward:                   func() { a.stopStewardFn() },
 		},
 		WorkspaceOps: turnhost.WorkspaceOps{
-			RebindFilesPanel:        bind4H(s, &a.panels.files, panelfiles.RebindFilesPanel),
-			RefreshGitPanel:         func(st *state.GitPanelState) { panelgit.RefreshGitPanel(s, &a.panels.git, st) },
-			RefreshPreviewIfChanged: func(st *state.PreviewPanelState) { panelpreview.RefreshPreviewIfChanged(s, &a.panels.preview, st) },
+			Panels:                  &shellPanelRefresher{a: a},
 			SyncOpenPanelsWorkspace: a.sidebar.projects.SyncOpenPanelsWorkspace,
 			OnWorkspaceMutated:      func(cwd string, paths ...string) { a.notifyWorkspaceMutated(cwd, paths...) },
 		},
@@ -233,7 +259,7 @@ func (a *app) buildTurnHost() turnhost.Host {
 			PluginDetailMeta:    a.pluginDetailMeta,
 			InstalledPluginMeta: a.installedPluginMetaMap,
 			OnPluginUninstalled: a.onPluginUninstalled,
-			OpenPluginSettings:  bind1(s, setdialog.OpenPluginSettings),
+			OpenPluginSettings:  bind1H(s, &a.settings.dialog, setdialog.OpenPluginSettings),
 		},
 	}
 }
@@ -341,7 +367,7 @@ func (a *app) buildDesktopBridgeHost() deskbridge.Host {
 		HasFocusedPopoutWindow:     bind0R(s, deskwin.HasFocusedPopoutWindow),
 		HasMainGitDialog:           bind0R(s, panelgit.HasMainGitDialog),
 		HasSettingsChildOverlay:    func() bool { return setdialog.HasSettingsChildOverlay(s, &a.settings.dialog) },
-		HasSettingsCommandsOverlay: bind0R(s, setdialog.HasSettingsCommandsOverlay),
+		HasSettingsCommandsOverlay: bind0HR(s, &a.settings.dialog, setdialog.HasSettingsCommandsOverlay),
 		HasSkinStudioDialog:        bind0R(s, panelskinstudio.HasSkinStudioDialog),
 		IsOpenAtLogin:              bind0R(s, deskupdater.IsOpenAtLogin),
 		NotifyPopoutWindows:        bind0(s, deskwin.NotifyPopoutWindows),
@@ -446,7 +472,7 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			BuildChatTitleControlFor:         a.sessions.BuildChatTitleControlForPane,
 			BuildComposerFor:                 bind1H(s, &a.chat.composer, chatcomposer.BuildComposerFor),
 			ObserveSelectionQuotePopoutInput: bind2(s, chattranscript.ObserveSelectionQuotePopoutInput),
-			OpenCommandsSettings:             bind0(s, setdialog.OpenCommandsSettings),
+			OpenCommandsSettings:             bind0H(s, &a.settings.dialog, setdialog.OpenCommandsSettings),
 			OpenSession:                      a.sessions.OpenSession,
 			ShowSession:                      a.sessions.ShowSession,
 			SessionTitleByID:                 a.sessions.SessionTitleByID,
@@ -464,7 +490,7 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 		},
 		PanelPopoutMetaHost: deskwin.PanelPopoutMetaHost{
 			BuildSinglePanelTabContent: bind2H(s, &a.panels.frame, panelframe.BuildSinglePanelTabContent),
-			CleanupPanelTab:            bind1(s, panelframe.CleanupPanelTab),
+			CleanupPanelTab:            bind1H(s, &a.panels.frame, panelframe.CleanupPanelTab),
 			PanelTabHasGitDialog:       panelgit.PanelTabHasGitDialog,
 			PanelTabIcon:               panelframe.PanelTabIcon,
 			PanelTabLabel:              panelframe.PanelTabLabelFor,
@@ -476,13 +502,11 @@ func (a *app) buildDesktopWindowsHost() deskwin.Host {
 			PreparePlanPanel: func(sid string, st *statewf.PlanPanelState) {
 				panelplan.PrepareRestoredPlanPanel(s, &a.panels.plan, sid, st)
 			},
-			PrepareReviewPanel:      func(sid string, st *statewf.ReviewPanelState) { panelpreview.PrepareRestoredReviewPanel(s, sid, st) },
-			PrepareTracePanel:       func(sid string) { panelframe.PrepareRestoredTracePanel(s, &a.panels.frame, sid) },
-			PreviewRelPath:          bind1R(s, panelpreview.PreviewRelPath),
-			RebindFilesPanel:        bind4H(s, &a.panels.files, panelfiles.RebindFilesPanel),
-			RefreshGitPanel:         func(st *state.GitPanelState) { panelgit.RefreshGitPanel(s, &a.panels.git, st) },
-			RefreshPreviewIfChanged: func(st *state.PreviewPanelState) { panelpreview.RefreshPreviewIfChanged(s, &a.panels.preview, st) },
-			StartTerminal:           func(tab *state.PanelTab) { panelterminal.StartTerminal(s, &a.panels.terminal, tab) },
+			PrepareReviewPanel: func(sid string, st *statewf.ReviewPanelState) { panelpreview.PrepareRestoredReviewPanel(s, sid, st) },
+			PrepareTracePanel:  func(sid string) { panelframe.PrepareRestoredTracePanel(s, &a.panels.frame, sid) },
+			PreviewRelPath:     bind1R(s, panelpreview.PreviewRelPath),
+			Panels:             &shellPanelRefresher{a: a},
+			StartTerminal:      func(tab *state.PanelTab) { panelterminal.StartTerminal(s, &a.panels.terminal, tab) },
 		},
 	}
 }

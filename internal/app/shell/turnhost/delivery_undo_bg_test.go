@@ -2,6 +2,8 @@ package turnhost
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"plume/internal/app/state"
@@ -98,5 +100,90 @@ func TestRunProjectScriptStopsPreviousRunningScriptBeforeLaunchingNext(t *testin
 	cur := a.AgentRuntime.RunningScripts["s-1"]
 	if cur == nil || cur.ScriptID != "test" || cur.JobID != "tab-test" {
 		t.Fatalf("RunningScripts 应更新为新脚本信息，actual=%+v", cur)
+	}
+}
+
+type stubPanelRefresher struct {
+	rebindDirs   []string
+	rebindForces []bool
+	gitCwds      []string
+	previewPaths []string
+}
+
+func (s *stubPanelRefresher) RebindFilesPanel(_ *state.FilesPanelState, cwd string, _ []string, force bool) {
+	s.rebindDirs = append(s.rebindDirs, cwd)
+	s.rebindForces = append(s.rebindForces, force)
+}
+
+func (s *stubPanelRefresher) RefreshGitPanel(st *state.GitPanelState) {
+	if st != nil {
+		s.gitCwds = append(s.gitCwds, st.Cwd)
+	}
+}
+
+func (s *stubPanelRefresher) RefreshPreviewIfChanged(st *state.PreviewPanelState) {
+	if st != nil {
+		s.previewPaths = append(s.previewPaths, st.Path)
+	}
+}
+
+var _ state.PanelRefresher = (*stubPanelRefresher)(nil)
+
+func TestRefreshWorkspaceAfterDiskChangeUsesPanelRefresher(t *testing.T) {
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	previewFile := filepath.Join(repoA, "README.md")
+	if err := os.WriteFile(previewFile, []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &state.App{
+		CurrentID: "s-cur",
+		Panels: state.PanelHostState{
+			PanelWindows: []*state.PanelPopoutWindow{
+				{
+					Id:             1,
+					OwnerSessionID: "s-other",
+					Tab:            &state.PanelTab{Kind: state.PanelFiles, Files: &state.FilesPanelState{RootPath: repoA}},
+				},
+				{
+					Id:             2,
+					OwnerSessionID: "s-other",
+					Tab:            &state.PanelTab{Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: repoA}},
+				},
+				{
+					Id:             3,
+					OwnerSessionID: "s-other",
+					Tab:            &state.PanelTab{Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: previewFile}},
+				},
+				{
+					Id:             4,
+					OwnerSessionID: "s-other",
+					Tab:            &state.PanelTab{Kind: state.PanelFiles, Files: &state.FilesPanelState{RootPath: repoB}},
+				},
+				{
+					Id:             5,
+					OwnerSessionID: "s-cur",
+					Tab:            &state.PanelTab{Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: repoA}},
+				},
+			},
+		},
+	}
+
+	// Panels 为 nil 时必须安全返回、不 panic。
+	RefreshWorkspaceAfterDiskChange(a, &Host{}, repoA, "")
+
+	refresher := &stubPanelRefresher{}
+	h := &Host{WorkspaceOps: WorkspaceOps{Panels: refresher}}
+	RefreshWorkspaceAfterDiskChange(a, h, repoA, "")
+
+	if len(refresher.rebindDirs) != 1 || refresher.rebindDirs[0] != repoA || !refresher.rebindForces[0] {
+		t.Fatalf("匹配工作区的其他会话文件弹出窗应触发强制重绑定，got dirs=%v forces=%v", refresher.rebindDirs, refresher.rebindForces)
+	}
+	if len(refresher.gitCwds) != 1 || refresher.gitCwds[0] != repoA {
+		t.Fatalf("匹配工作区的其他会话 Git 弹出窗应触发刷新，got=%v", refresher.gitCwds)
+	}
+	if len(refresher.previewPaths) != 1 || refresher.previewPaths[0] != previewFile {
+		t.Fatalf("匹配工作区的其他会话预览弹出窗应触发刷新，got=%v", refresher.previewPaths)
 	}
 }

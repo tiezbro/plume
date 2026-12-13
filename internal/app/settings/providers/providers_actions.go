@@ -41,18 +41,35 @@ func providerTestKey(providerID, targetModelID string) string {
 	return providerID + "/" + targetModelID
 }
 
-func (a *view) testStore() *providerTestStore {
-	if s, ok := a.Settings.SettingsModels.ActiveTests.(*providerTestStore); ok && s != nil {
-		return s
+// providerTestStoreFor 返回宿主共享的探测状态表，首次写入时在主线程惰性初始化。
+func providerTestStoreFor(h *Host) *providerTestStore {
+	if h == nil {
+		return &providerTestStore{runs: map[string]*providerTestRun{}}
 	}
-	s := &providerTestStore{runs: map[string]*providerTestRun{}}
-	a.Settings.SettingsModels.ActiveTests = s
-	return s
+	if h.activeTests == nil {
+		h.activeTests = &providerTestStore{runs: map[string]*providerTestRun{}}
+	}
+	return h.activeTests
+}
+
+// providerTestStoreRead 只读返回宿主当前探测状态表，避免查询或取消路径产生额外分配。
+func providerTestStoreRead(h *Host) *providerTestStore {
+	if h == nil {
+		return nil
+	}
+	return h.activeTests
+}
+
+func (a *view) testStore() *providerTestStore {
+	if a.host == nil {
+		a.host = &Host{}
+	}
+	return providerTestStoreFor(a.host)
 }
 
 func (a *view) activeTestRun(providerID, targetModelID string) *providerTestRun {
-	s, ok := a.Settings.SettingsModels.ActiveTests.(*providerTestStore)
-	if !ok || s == nil {
+	s := providerTestStoreRead(a.host)
+	if s == nil {
 		return nil
 	}
 	return s.runs[providerTestKey(providerID, targetModelID)]
@@ -60,7 +77,7 @@ func (a *view) activeTestRun(providerID, targetModelID string) *providerTestRun 
 
 func (a *view) cancelProviderTest(providerID, targetModelID string) {
 	key := providerTestKey(providerID, targetModelID)
-	if s, ok := a.Settings.SettingsModels.ActiveTests.(*providerTestStore); ok && s != nil {
+	if s := providerTestStoreRead(a.host); s != nil {
 		if run, exists := s.runs[key]; exists {
 			delete(s.runs, key)
 			if run.cancel != nil {
@@ -81,7 +98,7 @@ func (a *view) clearProviderTestResult(providerID string) {
 	a.cancelProviderTest(providerID, "")
 	delete(a.Settings.SettingsModels.ProviderTestResults, providerID)
 	prefix := providerID + "/"
-	if s, ok := a.Settings.SettingsModels.ActiveTests.(*providerTestStore); ok && s != nil {
+	if s := providerTestStoreRead(a.host); s != nil {
 		for key, run := range s.runs {
 			if strings.HasPrefix(key, prefix) {
 				delete(s.runs, key)
@@ -178,7 +195,12 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 	if client == nil {
 		client = llm.DefaultStreamHTTPClient
 	}
-	probeCtx, cancel := context.WithCancel(context.Background())
+	// 因为应用退出时会取消 LifeCtx，所以探测上下文优先派生自 LifeCtx 以自动中止未完成请求与计时协程。
+	parentCtx := context.Background()
+	if a.RT != nil && a.RT.LifeCtx != nil {
+		parentCtx = a.RT.LifeCtx
+	}
+	probeCtx, cancel := context.WithCancel(parentCtx)
 	target := probeTargetDisplayName(snap, targetModelID)
 	store := a.testStore()
 	store.nextSeq++
@@ -196,7 +218,7 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 				// 已被用户取消或已被新一轮探测替换，直接丢弃旧回调。
 				return
 			}
-			delete(a.testStore().runs, key)
+			delete(store.runs, key)
 			if providerID == providers.ChatGPTProviderID {
 				a.refreshChatGPTProviders()
 				a.rebuildModels()
@@ -219,12 +241,16 @@ func (a *view) runProviderTest(providerID, targetModelID string) {
 			a.Signals.Notify(kit.DomainSettings)
 		}
 		if async {
+			// 应用生命周期已取消时不再向 UI 派发退出态取消结果。
+			if parentCtx.Err() != nil {
+				return
+			}
 			rt.Dispatch(finish)
 			return
 		}
 		finish()
 	}
-	if !rt.HasDispatch() {
+	if rt == nil || !rt.HasDispatch() {
 		run(false)
 		return
 	}

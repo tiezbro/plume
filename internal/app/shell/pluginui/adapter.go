@@ -352,7 +352,7 @@ func (a *ExternalUIAdapter) slotsByKind(kind pluginapi.UISlotKind, pluginID stri
 }
 
 func (a *ExternalUIAdapter) withLiveBadges(items []ExternalSlotEntry) []ExternalSlotEntry {
-	if a == nil || a.cfg.Manager == nil || len(a.cfg.Manager.loadState().slotMeta) == 0 {
+	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.hasSlotMeta() {
 		return items
 	}
 	out := make([]ExternalSlotEntry, len(items))

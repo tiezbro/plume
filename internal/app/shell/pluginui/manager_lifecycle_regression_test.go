@@ -1,0 +1,209 @@
+// manager_lifecycle_regression_test.go 补充 Manager.Close 按身份解绑 BridgeReceiver、
+// teardownInstance 取消在途 MountUI、UnmountMatching 锁外执行回调的回归测试及高度更新性能基准。
+package pluginui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/uischema"
+)
+
+type blockingMountRuntime struct {
+	mountStarted  chan pluginapi.UIMountRequest
+	mountReturned chan error
+	unmountCh     chan pluginapi.UIUnmountBody
+}
+
+func newBlockingMountRuntime() *blockingMountRuntime {
+	return &blockingMountRuntime{
+		mountStarted:  make(chan pluginapi.UIMountRequest, 4),
+		mountReturned: make(chan error, 4),
+		unmountCh:     make(chan pluginapi.UIUnmountBody, 4),
+	}
+}
+
+func (r *blockingMountRuntime) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
+	return "", "", nil, false
+}
+
+func (r *blockingMountRuntime) MountUI(ctx context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+	r.mountStarted <- req
+	<-ctx.Done()
+	r.mountReturned <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+func (r *blockingMountRuntime) UnmountUI(_ context.Context, _ string, body pluginapi.UIUnmountBody) error {
+	r.unmountCh <- body
+	return nil
+}
+
+func (r *blockingMountRuntime) InvokeUIRPC(context.Context, string, pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+	return pluginapi.UIRPCResponse{}, nil
+}
+
+func (r *blockingMountRuntime) InvokeCapability(context.Context, string, pluginapi.Capability, string, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, nil
+}
+
+func TestManagerCloseClearsOnlyOwnBridgeReceiver(t *testing.T) {
+	orig := currentBridgeReceiver()
+	t.Cleanup(func() { SetBridgeReceiver(orig) })
+
+	m1 := NewManager(ManagerConfig{})
+	SetBridgeReceiver(m1)
+	if currentBridgeReceiver() != m1 {
+		t.Fatal("expected m1 bound as active BridgeReceiver")
+	}
+	m1.Close()
+	if currentBridgeReceiver() != nil {
+		t.Fatal("m1.Close() must clear global BridgeReceiver when m1 is active")
+	}
+
+	mOld := NewManager(ManagerConfig{})
+	mNew := NewManager(ManagerConfig{})
+	t.Cleanup(mNew.Close)
+	SetBridgeReceiver(mOld)
+	SetBridgeReceiver(mNew)
+	mOld.Close()
+	if currentBridgeReceiver() != mNew {
+		t.Fatal("stale mOld.Close() must not clear newer active BridgeReceiver mNew")
+	}
+	mNew.Close()
+	if currentBridgeReceiver() != nil {
+		t.Fatal("mNew.Close() must clear global BridgeReceiver when mNew is active")
+	}
+}
+
+func TestTeardownCancelsInFlightMountUI(t *testing.T) {
+	rt := newBlockingMountRuntime()
+	var errCount atomic.Int32
+	mgr := NewManager(ManagerConfig{
+		Runtime: rt,
+		OnError: func(string, error) { errCount.Add(1) },
+		WebViewFactory: func(_ *mygo.Window, opts mygo.WebViewOptions) (WebViewHandle, error) {
+			return newFakeWebView(opts), nil
+		},
+	})
+	t.Cleanup(mgr.Close)
+
+	if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.demo.cancel", SurfaceID: "surf-inflight", Slot: uischema.SlotPanel, Entry: "ui/index.html",
+	}); err != nil {
+		t.Fatalf("EnsureMounted failed: %v", err)
+	}
+
+	select {
+	case req := <-rt.mountStarted:
+		if req.SurfaceID != "surf-inflight" {
+			t.Fatalf("unexpected MountUI surfaceID: %q", req.SurfaceID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async MountUI to start")
+	}
+
+	mgr.UnmountSurface("surf-inflight", "user_closed")
+
+	select {
+	case mountErr := <-rt.mountReturned:
+		if !errors.Is(mountErr, context.Canceled) {
+			t.Fatalf("expected in-flight MountUI canceled by teardownInstance, got %v", mountErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for in-flight MountUI cancellation")
+	}
+
+	select {
+	case body := <-rt.unmountCh:
+		if body.SurfaceID != "surf-inflight" || body.Reason != "user_closed" {
+			t.Fatalf("unexpected UnmountUI payload: %+v", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for UnmountUI notification")
+	}
+
+	if errCount.Load() != 0 {
+		t.Fatalf("expected context.Canceled not to trigger OnError, got %d", errCount.Load())
+	}
+}
+
+func TestUnmountMatchingRunsPredicateOutsideLock(t *testing.T) {
+	mgr, _, _ := newTestHarness(t)
+	for _, id := range []string{"match-1", "keep-1"} {
+		if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+			PluginID: "com.demo.pred", SurfaceID: id, Slot: uischema.SlotPanel,
+		}); err != nil {
+			t.Fatalf("mount %s: %v", id, err)
+		}
+	}
+
+	removed := mgr.UnmountMatching(func(desc SurfaceDescriptor) bool {
+		// 若持锁调用 pred，这里获取写锁会立即死锁。
+		mgr.SetSlotBadge("com.demo.pred", "badge-reentry", 3)
+		return desc.SurfaceID == "match-1"
+	}, "filtered")
+	if removed != 1 {
+		t.Fatalf("expected 1 surface unmounted, got %d", removed)
+	}
+	if _, ok := mgr.Instance("match-1"); ok {
+		t.Fatal("match-1 should be unmounted")
+	}
+	if _, ok := mgr.Instance("keep-1"); !ok {
+		t.Fatal("keep-1 should remain mounted")
+	}
+	if got := mgr.SlotBadgeCount("com.demo.pred", "badge-reentry", 0); got != 3 {
+		t.Fatalf("expected re-entrant badge update=3, got %d", got)
+	}
+}
+
+func BenchmarkPluginUIManagerUpdateHeight(b *testing.B) {
+	var factoryMu sync.Mutex
+	mgr := NewManager(ManagerConfig{
+		WebViewFactory: func(_ *mygo.Window, opts mygo.WebViewOptions) (WebViewHandle, error) {
+			factoryMu.Lock()
+			defer factoryMu.Unlock()
+			return newFakeWebView(opts), nil
+		},
+	})
+	defer mgr.Close()
+
+	// 预置多张活跃卡片、面板、槽位元数据与手势记录，模拟真实运行期多表负载。
+	for i := 1; i <= MaxActiveCardWebViews; i++ {
+		inst, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+			PluginID: "com.bench.ui", SurfaceID: fmt.Sprintf("card-%d", i), Slot: uischema.SlotToolCard,
+		})
+		if err != nil {
+			b.Fatalf("mount card-%d: %v", i, err)
+		}
+		if _, err := mgr.IssueGestureToken("com.bench.ui", fmt.Sprintf("card-%d", i), inst.Page(), "click"); err != nil {
+			b.Fatalf("issue gesture: %v", err)
+		}
+	}
+	for i := 1; i <= MaxActivePanelWebViews; i++ {
+		sid := fmt.Sprintf("panel-%d", i)
+		if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+			PluginID: "com.bench.ui", SurfaceID: sid, Slot: uischema.SlotPanel,
+		}); err != nil {
+			b.Fatalf("mount %s: %v", sid, err)
+		}
+		mgr.SetSlotBadge("com.bench.ui", sid, i)
+		mgr.SetSlotTitle("com.bench.ui", sid, "Panel "+sid)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := mgr.handleResize("card-1", float64(120+(i%400))); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

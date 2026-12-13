@@ -53,7 +53,10 @@ var (
 )
 
 // RuntimeConfig 是主线程单向发布给后台协程的只读配置快照，作为两域之间唯一的运行期热读配置通道。
-type RuntimeConfig struct{ RetryPolicy llm.RetryPolicy }
+type RuntimeConfig struct {
+	RetryPolicy   llm.RetryPolicy
+	pluginEnabled map[string]bool
+}
 
 // RuntimeOptions 描述 NewRuntime 构造期所需的持久化存储与回调配置。
 type RuntimeOptions struct {
@@ -92,6 +95,10 @@ func (t *PopoutFocusTracker) HasFocused() bool {
 	return t != nil && t.count.Load() > 0
 }
 
+type pendingDispatch struct {
+	fn, onDrop func()
+}
+
 // UIDispatcher 独占管理后台协程向 UI 主线程的安全派发、启动 FIFO 缓冲、停机唤醒与独立窗聚焦追踪。
 // 内部仅持有一把短临界区互斥锁 dispatchMu，严禁在持锁状态下调用外部回调函数。
 type UIDispatcher struct {
@@ -100,7 +107,7 @@ type UIDispatcher struct {
 	lifeCtx    context.Context
 	dispatchMu sync.Mutex
 	dispatch   func(fn func())
-	pending    []func()
+	pending    []pendingDispatch
 	asyncUI    bool
 	closed     bool
 	closedCh   chan struct{}
@@ -146,14 +153,14 @@ func (u *UIDispatcher) BindDispatch(fn func(fn func())) {
 	if fn != nil {
 		u.asyncUI = true
 	}
-	var queued []func()
+	var queued []pendingDispatch
 	if fn != nil && len(u.pending) > 0 {
 		queued = u.pending
 		u.pending = nil
 	}
 	u.dispatchMu.Unlock()
-	for _, cb := range queued {
-		fn(cb)
+	for _, item := range queued {
+		fn(item.fn)
 	}
 }
 
@@ -184,20 +191,18 @@ func (u *UIDispatcher) Closed() <-chan struct{} {
 	return u.closedCh
 }
 
-func (u *UIDispatcher) enqueuePendingLocked(fn func()) {
+func (u *UIDispatcher) enqueuePendingLocked(item pendingDispatch) func() {
 	if len(u.pending) >= maxPendingStartupDispatches {
+		evicted := u.pending[0]
 		copy(u.pending, u.pending[1:])
-		u.pending[len(u.pending)-1] = fn
-		return
+		u.pending[len(u.pending)-1] = item
+		return evicted.onDrop
 	}
-	u.pending = append(u.pending, fn)
+	u.pending = append(u.pending, item)
+	return nil
 }
 
-// Dispatch 将回调安全投递至 UI 主线程执行：启动未绑定时入 FIFO 缓冲，关停后安全忽略。
-func (u *UIDispatcher) Dispatch(fn func()) {
-	if u == nil || fn == nil {
-		return
-	}
+func (u *UIDispatcher) dispatchOrBuffer(fn func(), allowInline bool) {
 	u.dispatchMu.Lock()
 	if u.closed {
 		u.dispatchMu.Unlock()
@@ -205,12 +210,28 @@ func (u *UIDispatcher) Dispatch(fn func()) {
 	}
 	d := u.dispatch
 	if d == nil {
-		u.enqueuePendingLocked(fn)
+		if !allowInline || u.asyncUI {
+			onDrop := u.enqueuePendingLocked(pendingDispatch{fn: fn})
+			u.dispatchMu.Unlock()
+			if onDrop != nil {
+				onDrop()
+			}
+			return
+		}
 		u.dispatchMu.Unlock()
+		fn()
 		return
 	}
 	u.dispatchMu.Unlock()
 	d(fn)
+}
+
+// Dispatch 将回调安全投递至 UI 主线程执行：启动未绑定时入 FIFO 缓冲，关停后安全忽略。
+func (u *UIDispatcher) Dispatch(fn func()) {
+	if u == nil || fn == nil {
+		return
+	}
+	u.dispatchOrBuffer(fn, false)
 }
 
 // PostUI 将回调投递至 UI 主线程执行：异步模式下绝不在后台线程内联执行；未启用异步调度的无头单测可同步内联。
@@ -222,24 +243,7 @@ func (u *UIDispatcher) PostUI(fn func()) {
 		fn()
 		return
 	}
-	u.dispatchMu.Lock()
-	if u.closed {
-		u.dispatchMu.Unlock()
-		return
-	}
-	d := u.dispatch
-	if d == nil {
-		if u.asyncUI {
-			u.enqueuePendingLocked(fn)
-			u.dispatchMu.Unlock()
-			return
-		}
-		u.dispatchMu.Unlock()
-		fn()
-		return
-	}
-	u.dispatchMu.Unlock()
-	d(fn)
+	u.dispatchOrBuffer(fn, true)
 }
 
 // CallUI 供后台协程在 UI 主线程同步执行 fn 并等待完成；若 ctx、lifeCtx 取消或派发器关闭则立即返回 false 且保证 fn 永不迟发执行。
@@ -251,13 +255,7 @@ func (u *UIDispatcher) CallUI(ctx context.Context, fn func()) bool {
 }
 
 func callUIInline(ctx, lifeCtx context.Context, fn func()) bool {
-	if fn == nil {
-		return false
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return false
-	}
-	if lifeCtx != nil && lifeCtx.Err() != nil {
+	if fn == nil || (ctx != nil && ctx.Err() != nil) || (lifeCtx != nil && lifeCtx.Err() != nil) {
 		return false
 	}
 	fn()
@@ -265,21 +263,14 @@ func callUIInline(ctx, lifeCtx context.Context, fn func()) bool {
 }
 
 func (u *UIDispatcher) callUIWithLife(ctx, lifeCtx context.Context, fn func()) bool {
-	if fn == nil {
-		return false
+	if u == nil {
+		return callUIInline(ctx, lifeCtx, fn)
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return false
-	}
-	if lifeCtx == nil && u != nil {
+	if lifeCtx == nil {
 		lifeCtx = u.lifeCtx
 	}
-	if lifeCtx != nil && lifeCtx.Err() != nil {
+	if fn == nil || (ctx != nil && ctx.Err() != nil) || (lifeCtx != nil && lifeCtx.Err() != nil) {
 		return false
-	}
-	if u == nil {
-		fn()
-		return true
 	}
 	u.dispatchMu.Lock()
 	if u.closed {
@@ -293,7 +284,7 @@ func (u *UIDispatcher) callUIWithLife(ctx, lifeCtx context.Context, fn func()) b
 		return true
 	}
 	done := make(chan struct{})
-	var execState atomic.Int32 // 0=pending, 1=running, 2=canceled
+	var execState atomic.Int32 // 0=pending, 1=running, 2=canceled/dropped
 	wrapped := func() {
 		if !execState.CompareAndSwap(0, 1) {
 			return
@@ -301,9 +292,18 @@ func (u *UIDispatcher) callUIWithLife(ctx, lifeCtx context.Context, fn func()) b
 		defer close(done)
 		fn()
 	}
+	// 因为启动队列满额淘汰时 wrapped 永不执行，所以 onDrop 与 wrapped 共享唯一一次 close(done) 权。
+	onDrop := func() {
+		if execState.CompareAndSwap(0, 2) {
+			close(done)
+		}
+	}
 	if d == nil {
-		u.enqueuePendingLocked(wrapped)
+		evictedDrop := u.enqueuePendingLocked(pendingDispatch{fn: wrapped, onDrop: onDrop})
 		u.dispatchMu.Unlock()
+		if evictedDrop != nil {
+			evictedDrop()
+		}
 	} else {
 		u.dispatchMu.Unlock()
 		d(wrapped)
@@ -317,7 +317,7 @@ func (u *UIDispatcher) callUIWithLife(ctx, lifeCtx context.Context, fn func()) b
 	}
 	select {
 	case <-done:
-		return true
+		return execState.Load() == 1
 	case <-ctxDone:
 	case <-lifeDone:
 	case <-u.closedCh:
@@ -326,7 +326,7 @@ func (u *UIDispatcher) callUIWithLife(ctx, lifeCtx context.Context, fn func()) b
 		return false
 	}
 	<-done
-	return true
+	return execState.Load() == 1
 }
 
 // Close 幂等封闭派发器并立即关闭 closedCh 唤醒全部阻塞中的 CallUI 返回 false。

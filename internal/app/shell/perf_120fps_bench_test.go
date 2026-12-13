@@ -80,7 +80,7 @@ func newPerfHarness(tb testing.TB, winW, winH int) *perfHarness {
 		return terminal.New(opts)
 	}
 	h.app.setGateway(testGateway)
-	tb.Cleanup(func() { panelframe.CloseAllTerminals(&h.app.App) })
+	tb.Cleanup(func() { panelframe.CloseAllTerminals(&h.app.App, &h.app.panels.frame) })
 	tb.Cleanup(h.app.close)
 	h.tester = ui.NewTester(func() {
 		h.ctx = ui.Current()

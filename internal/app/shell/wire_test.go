@@ -3,7 +3,9 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -15,10 +17,10 @@ import (
 	"plume/internal/plugin/runtime/extproviders"
 )
 
-func assertAllHostFieldsWired(t *testing.T, label string, v reflect.Value, seen map[uintptr]bool) {
-	t.Helper()
+func collectUnwiredHostFields(label string, v reflect.Value, seen map[uintptr]bool) (int, []string) {
 	typ := v.Type()
 	checked := 0
+	var errs []string
 	for i := 0; i < v.NumField(); i++ {
 		sf := typ.Field(i)
 		if !sf.IsExported() {
@@ -30,32 +32,62 @@ func assertAllHostFieldsWired(t *testing.T, label string, v reflect.Value, seen 
 		case reflect.Func:
 			checked++
 			if f.IsNil() {
-				t.Errorf("%s.%s 未在 wireHosts() 中绑定", label, fieldName)
+				errs = append(errs, fmt.Sprintf("%s.%s 未在 wireHosts() 中绑定", label, fieldName))
+			}
+		case reflect.Interface:
+			checked++
+			if f.IsNil() {
+				errs = append(errs, fmt.Sprintf("%s.%s 接口为 nil（未在 wireHosts() 中装配）", label, fieldName))
+				continue
+			}
+			elem := f.Elem()
+			switch elem.Kind() {
+			case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+				if elem.IsNil() {
+					errs = append(errs, fmt.Sprintf("%s.%s 接口持有 typed nil (%s)", label, fieldName, elem.Type()))
+				}
 			}
 		case reflect.Struct:
 			if !sf.Anonymous {
 				continue
 			}
 			checked++
-			assertAllHostFieldsWired(t, label+"."+fieldName, f, seen)
+			subChecked, subErrs := collectUnwiredHostFields(label+"."+fieldName, f, seen)
+			if subChecked == 0 {
+				errs = append(errs, fmt.Sprintf("未检测到任何 %s.%s 函数、接口或嵌套 Host 字段", label, fieldName))
+			}
+			errs = append(errs, subErrs...)
 		case reflect.Ptr:
 			if f.Type().Elem().Kind() != reflect.Struct {
 				continue
 			}
 			checked++
 			if f.IsNil() {
-				t.Errorf("%s.%s 嵌套 Host 指针为 nil（未在 wireHosts() 中装配）", label, fieldName)
+				errs = append(errs, fmt.Sprintf("%s.%s 嵌套 Host 指针为 nil（未在 wireHosts() 中装配）", label, fieldName))
 				continue
 			}
 			ptr := f.Pointer()
 			if !seen[ptr] {
 				seen[ptr] = true
-				assertAllHostFieldsWired(t, label+"."+fieldName, f.Elem(), seen)
+				subChecked, subErrs := collectUnwiredHostFields(label+"."+fieldName, f.Elem(), seen)
+				if subChecked == 0 {
+					errs = append(errs, fmt.Sprintf("未检测到任何 %s.%s 函数、接口或嵌套 Host 字段", label, fieldName))
+				}
+				errs = append(errs, subErrs...)
 			}
 		}
 	}
+	return checked, errs
+}
+
+func assertAllHostFieldsWired(t *testing.T, label string, v reflect.Value, seen map[uintptr]bool) {
+	t.Helper()
+	checked, errs := collectUnwiredHostFields(label, v, seen)
 	if checked == 0 {
-		t.Fatalf("未检测到任何 %s 函数或嵌套 Host 字段", label)
+		t.Fatalf("未检测到任何 %s 函数、接口或嵌套 Host 字段", label)
+	}
+	for _, msg := range errs {
+		t.Error(msg)
 	}
 }
 
@@ -300,5 +332,43 @@ func TestRunOneshotTextAndPricingHostWiring(t *testing.T) {
 	gotGitPricing := a.panels.git.ResolveComposerModelPricing(directModel)
 	if gotTurnPricing == nil || gotGitPricing == nil || gotTurnPricing.Input != 3 || gotTurnPricing.Output != 15 || gotGitPricing.Output != 15 {
 		t.Fatalf("ResolveComposerModelPricing 接线异常: turn=%+v git=%+v", gotTurnPricing, gotGitPricing)
+	}
+}
+
+// TestAssertAllHostFieldsWiredRejectsNilAndTypedNilInterface 断言反射装配校验拦截 nil 与 typed nil 接口字段。
+func TestAssertAllHostFieldsWiredRejectsNilAndTypedNilInterface(t *testing.T) {
+	type sampleHost struct {
+		Syncer   state.PanelWindowSyncer
+		Panels   state.PanelRefresher
+		Callback func()
+	}
+
+	var nilSyncer *shellPanelWindowSyncer
+	var nilRefresher *shellPanelRefresher
+	checked, errs := collectUnwiredHostFields("sampleHost", reflect.ValueOf(sampleHost{
+		Syncer:   nil,
+		Panels:   nilRefresher,
+		Callback: func() {},
+	}), map[uintptr]bool{})
+	if checked != 3 {
+		t.Fatalf("期望检测 3 个字段，实际 %d", checked)
+	}
+	if len(errs) != 2 {
+		t.Fatalf("期望拦截 nil 与 typed nil 2 处错误，实际 %d: %v", len(errs), errs)
+	}
+	if !strings.Contains(errs[0], "sampleHost.Syncer") || !strings.Contains(errs[0], "nil") {
+		t.Fatalf("期望首条错误指向 Syncer nil，实际: %s", errs[0])
+	}
+	if !strings.Contains(errs[1], "sampleHost.Panels") || !strings.Contains(errs[1], "typed nil") {
+		t.Fatalf("期望次条错误指向 Panels typed nil，实际: %s", errs[1])
+	}
+
+	checked, errs = collectUnwiredHostFields("sampleHost", reflect.ValueOf(sampleHost{
+		Syncer:   nilSyncer,
+		Panels:   &shellPanelRefresher{},
+		Callback: func() {},
+	}), map[uintptr]bool{})
+	if checked != 3 || len(errs) != 1 || !strings.Contains(errs[0], "typed nil") {
+		t.Fatalf("期望拦截 Syncer typed nil 且放行有效 Refresher，实际 checked=%d errs=%v", checked, errs)
 	}
 }

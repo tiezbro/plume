@@ -30,7 +30,7 @@ func TestWebSearchSixProvidersToggleAutoAmbiguousBannerVaultKeyAndFocusBind(t *t
 		t.Fatalf("创建 websearch.SettingsStore 失败：%v", err)
 	}
 
-	st := WebSearchStateFor(nil)
+	st := NewWebSearchState()
 	host := WebSearchHost{
 		Store:   store,
 		Reduced: true,
@@ -227,7 +227,7 @@ func TestIndexPageStatsTruncatedTrySearchMinTwoCharsOpenLineAndLSPProbe(t *testi
 	var copiedText string
 	var copiedToast string
 
-	st := IndexStateFor(nil)
+	st := NewIndexState()
 	host := IndexHost{
 		Indexer:       indexer,
 		WorkspaceRoot: ws,
@@ -407,7 +407,7 @@ func TestIndexPageAsyncRebuildSearchGenerationCancelAndLSPProbe(t *testing.T) {
 	firstQueryCanceled := make(chan struct{}, 1)
 	secondQueryDone := make(chan struct{}, 1)
 
-	st := IndexStateFor(nil)
+	st := NewIndexState()
 	host := IndexHost{
 		WorkspaceRoot: ws,
 		Reduced:       true,

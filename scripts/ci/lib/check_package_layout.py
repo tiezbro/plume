@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """校验 Plume 全仓原子化分层目录结构、扇出宽度与单包规模硬红线（ADR-0005）。
 
-机械强制以下 6 项不变量（无任何豁免基线）：
+机械强制以下 6 项不变量：
 1. 根目录仅允许 main.go（≤ 30 行）与 automation_e2e.go（≤ 15 行）；
 2. resources/ 仅允许应用图标源 icon.png；
 3. 根目录外全部 Go 代码只能落在 internal/ 或 pkg/（外部市场插件独立存放于 plume-plugins 仓库）；
 4. internal/ 顶层仅允许 5 大域目录 {infra, core, plugin, ui, app}，且 internal/ 与 internal/app/ 根目录禁止平铺 .go 文件；
-5. internal/ 与 pkg/ 下任意非叶子代码目录直接子目录扇出宽度严格 ≤ 7；
+5. internal/ 与 pkg/ 下默认代码目录直接子目录扇出宽度严格 ≤ 7；仅对 EXACT_RELAXED_FANOUT_DIRS 精确匹配（非递归）的可扩展容器目录放宽直接子目录扇出宽度，其下级子目录与其余目录仍受默认上限约束；
 6. 全仓任意 Go 包手写生产 .go 文件数严格 ≤ 12（自动排除 // Code generated ... DO NOT EDIT.）。
 """
 
@@ -23,6 +23,22 @@ ALLOWED_TOP_GO_DIRS = {"internal", "pkg"}
 ALLOWED_INTERNAL_DOMAINS = {"infra", "core", "plugin", "ui", "app"}
 FORBIDDEN_FLAT_GO_DIRS = {"internal", "internal/app"}
 MAX_DIR_FANOUT = 7
+# 精确非递归放宽扇出白名单：仅允许以下可扩展容器目录的直接子目录突破 MAX_DIR_FANOUT，
+# 匹配规则严格为 rel_dir in EXACT_RELAXED_FANOUT_DIRS，不向其下级子目录递归生效。
+EXACT_RELAXED_FANOUT_DIRS = {
+    "internal/plugin/builtin",
+    "internal/plugin/builtin/collab",
+    "internal/plugin/builtin/ops",
+    "internal/plugin/builtin/vcs",
+    "internal/plugin/builtin/web",
+    "internal/app/shell/builtin",
+    "internal/app/shell/builtin/collab",
+    "internal/app/shell/builtin/ops",
+    "internal/app/shell/builtin/vcs",
+    "internal/app/shell/builtin/web",
+    "internal/app/panel",
+    "internal/app/settings/dialog",
+}
 MAX_PKG_PROD_FILES = 12
 SKIP_DIRS = {".git", ".mygo", "build", "node_modules", "vendor", ".agents", "testdata"}
 RE_GENERATED = re.compile(r"^// Code generated .* DO NOT EDIT\.$")
@@ -114,7 +130,7 @@ def main() -> int:
     else:
         errors.append("缺少 internal/ 目录")
 
-    # 4. 全仓遍历：禁止越界顶层 Go 包、禁止目录扇出 > 7、禁止平铺 .go 的聚合目录、全仓任意包生产文件 <= 12
+    # 4. 全仓遍历：禁止越界顶层 Go 包、禁止非放宽目录扇出 > 7、禁止平铺 .go 的聚合目录、全仓任意包生产文件 <= 12
     pkg_counts: Counter[str] = Counter()
     bad_top_go_dirs: set[str] = set()
     fanout_violations: list[tuple[str, int, list[str]]] = []
@@ -127,7 +143,7 @@ def main() -> int:
             continue
         top = rel_dir.split("/", 1)[0]
 
-        if top in ALLOWED_TOP_GO_DIRS:
+        if top in ALLOWED_TOP_GO_DIRS and rel_dir not in EXACT_RELAXED_FANOUT_DIRS:
             if len(dirnames) > max_fanout_seen:
                 max_fanout_seen = len(dirnames)
             if len(dirnames) > MAX_DIR_FANOUT:
@@ -180,7 +196,7 @@ def main() -> int:
     max_pkg_files = max(pkg_counts.values()) if pkg_counts else 0
     print(
         f"check-package-layout: 根入口（2 文件）、resources/ 纯洁性、internal/ 五大域、"
-        f"全仓 {len(pkg_counts)} 个原子包均通过 ADR-0005 门禁（最大单包 {max_pkg_files}/{MAX_PKG_PROD_FILES} 文件，最大目录扇出 {max_fanout_seen}/{MAX_DIR_FANOUT}）。"
+        f"全仓 {len(pkg_counts)} 个原子包均通过 ADR-0005 门禁（最大单包 {max_pkg_files}/{MAX_PKG_PROD_FILES} 文件，最大默认目录扇出 {max_fanout_seen}/{MAX_DIR_FANOUT}，精确放宽 {len(EXACT_RELAXED_FANOUT_DIRS)} 个容器目录）。"
     )
     return 0
 

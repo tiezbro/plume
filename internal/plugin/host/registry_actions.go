@@ -17,11 +17,14 @@ import (
 // MountUI 在界面与事件通道通知插件挂载 HTML 视图或原生轻槽位（按需冷启动）。
 func (h *Host) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
 	return dispatchChannelRPC(h, ctx, pluginID, slotUIEvent, defaultUIMountTimeoutMs, "uim", func(c context.Context, inst *runningInstance) (json.RawMessage, error) {
+		// 因为 UnmountUI 可能在 MountUI RPC 往返期间并发到达，所以先分配单调序号再发 RPC；
+		// 若响应迟到且序号已推进，commitSurfaceMount 返回 false 仅跳过登记，绝不补发补偿 UnmountUI。
+		seq := inst.beginSurfaceMount(req.SurfaceID)
 		resp, err := inst.transport.MountUI(c, req)
 		if err != nil {
 			return nil, err
 		}
-		inst.markSurfaceMounted(req.SurfaceID, true)
+		inst.commitSurfaceMount(req.SurfaceID, seq)
 		return resp, nil
 	})
 }
@@ -45,7 +48,7 @@ func (h *Host) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UI
 	if inst == nil || !ready {
 		return nil
 	}
-	inst.markSurfaceMounted(body.SurfaceID, false)
+	inst.markSurfaceUnmounted(body.SurfaceID)
 	return inst.transport.UnmountUI(ctx, body)
 }
 

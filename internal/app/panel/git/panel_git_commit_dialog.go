@@ -111,8 +111,8 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 						a.PushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
 						a.refreshGitPanel(st)
 						a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-						if a.host.NotifyPopoutWindows != nil {
-							a.host.NotifyPopoutWindows()
+						if a.host.WindowSyncer != nil {
+							a.host.WindowSyncer.NotifyPopoutWindows()
 						}
 					})
 					return
@@ -133,8 +133,8 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 				a.PushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
 				a.refreshGitPanel(st)
 				a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 				return
 			}
@@ -148,8 +148,8 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 				a.runGitRemoteSync(st, "push", locales.GitPush(), gitutil.Push)
 			}
 			a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}

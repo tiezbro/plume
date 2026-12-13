@@ -317,8 +317,8 @@ func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
 			}
 			st.ImgView.PixelatedBmp = bmp
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

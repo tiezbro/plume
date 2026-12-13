@@ -232,7 +232,7 @@ func (a *view) updateMagpieGateway(mutate func(*magpie.Gateway)) {
 		}
 	}
 	if next.BaseURL != prev.BaseURL || next.API != prev.API || next.APIKey != prev.APIKey {
-		setproviders.ClearProviderTestResult(a.App, setproviders.MagpieVirtualProviderID)
+		setproviders.ClearProviderTestResult(a.App, a.providersHost(), setproviders.MagpieVirtualProviderID)
 	}
 	a.applyMagpieGatewayUpdate(next)
 }

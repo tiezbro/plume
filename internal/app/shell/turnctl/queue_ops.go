@@ -4,6 +4,7 @@ package turnctl
 import (
 	"cmp"
 	"context"
+	"log"
 	"strings"
 	"time"
 
@@ -150,11 +151,13 @@ func (t *Controller) MoveQueueItem(view *state.SessionView, itemID string, delta
 	view.Queue = append(append(append([]session.QueueItem(nil), rest[:target]...), moved), rest[target:]...)
 	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 		store, update, sid := a.RT.Data.Store, a.RT.DispatchFn(), view.Id
-		t.SubmitQueueDB(func() {
+		if !t.SubmitQueueDB(func() {
 			if err := store.MoveQueueItem(context.Background(), sid, itemID, delta); err != nil && update != nil {
 				update(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
 			}
-		})
+		}) {
+			log.Printf("turnctl: drop MoveQueueItem session=%s item=%s delta=%d: queue db writer closed", sid, itemID, delta)
+		}
 	}
 	t.NotifyQueueChanged()
 }
@@ -189,11 +192,13 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 	}
 	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 		store, update, sid, steer := a.RT.Data.Store, a.RT.DispatchFn(), view.Id, allowSteer
-		t.SubmitQueueDB(func() {
+		if !t.SubmitQueueDB(func() {
 			if err := store.PromoteQueueItem(context.Background(), sid, itemID, steer); err != nil && update != nil {
 				update(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
 			}
-		})
+		}) {
+			log.Printf("turnctl: drop PromoteQueueItem session=%s item=%s: queue db writer closed", sid, itemID)
+		}
 	}
 	t.NotifyQueueChanged()
 	if allowSteer {

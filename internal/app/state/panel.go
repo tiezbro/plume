@@ -590,3 +590,16 @@ func (a *App) EnsureSessionPanel(sessionID string) *SessionPanelState {
 	a.Panels.SessionPanels[sessionID] = panel
 	return panel
 }
+
+// PanelWindowSyncer 封装同时需要通知弹出窗口重绘与同步当前会话面板持久化的跨大域能力。
+type PanelWindowSyncer interface {
+	NotifyPopoutWindows()
+	SyncCurrentSessionPanelPersistence()
+}
+
+// PanelRefresher 封装文件面板重绑定、Git 面板刷新与预览面板变更刷新的跨大域工作区面板刷新能力。
+type PanelRefresher interface {
+	RebindFilesPanel(st *FilesPanelState, cwd string, extra []string, force bool)
+	RefreshGitPanel(st *GitPanelState)
+	RefreshPreviewIfChanged(st *PreviewPanelState)
+}

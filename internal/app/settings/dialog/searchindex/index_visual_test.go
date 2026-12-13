@@ -18,7 +18,7 @@ import (
 )
 
 func sampleIndexVisualState() (*IndexState, IndexHost) {
-	st := IndexStateFor(nil)
+	st := NewIndexState()
 	st.LoadedWorkspace = "/Users/mochida/Documents/plume-project/plume"
 	st.HasStats = true
 	st.Stats = symbols.IndexStats{

@@ -149,6 +149,7 @@ type surfaceInstance struct {
 	win         *mygo.Window
 	handle      WebViewHandle
 	page        *mygo.Page
+	mountCancel context.CancelFunc
 	visible     bool
 	height      float32
 	lastUsedSeq uint64

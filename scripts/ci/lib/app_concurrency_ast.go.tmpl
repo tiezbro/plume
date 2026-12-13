@@ -23,7 +23,7 @@ type mutexQuota struct {
 	maxPkg   int
 }
 
-// 严格收紧的允许出现 sync.Mutex / sync.RWMutex 的生产文件白名单（全仓仅此 15 个，零盲区）。
+// 严格收紧的允许出现 sync.Mutex / sync.RWMutex 的生产文件配额白名单（15 个；跨线程宿主服务另走 allowedStructMutexFields 精确字段白名单）。
 var allowedMutexFiles = map[string]mutexQuota{
 	// 1. OS / PTY / 磁盘只读缓存边界（5 文件）
 	"internal/app/chat/filelink/chat_markdown_apps.go":        {maxTotal: 1, maxPkg: 0},
@@ -43,6 +43,23 @@ var allowedMutexFiles = map[string]mutexQuota{
 	"internal/app/shell/builtin/collab/spawnsession/plugin.go": {maxTotal: 1, maxPkg: 0},
 	"internal/app/shell/builtin/collab/subagents/plugin.go":    {maxTotal: 1, maxPkg: 0},
 	"internal/app/shell/builtin/scheduled/plugin.go":           {maxTotal: 1, maxPkg: 0},
+}
+
+// allowedStructMutexFields 定义跨线程宿主服务的精确结构体私有锁字段白名单：
+// 相对路径 -> 顶层命名结构体名 -> 非导出字段名 -> 精确锁类型（"sync.Mutex" 或 "sync.RWMutex"）。
+// 因为跨线程宿主服务需保护后台共享状态而不放开目录或整文件配额，所以逐字段精确约束，严禁目录通配、导出字段、匿名嵌入或包级/局部锁。
+var allowedStructMutexFields = map[string]map[string]map[string]string{
+	"internal/app/shell/pluginui/manager.go": {
+		"Manager": {
+			"mu": "sync.RWMutex",
+		},
+	},
+	"internal/app/shell/screenhost/service.go": {
+		"Service": {
+			"shortcutMu": "sync.RWMutex",
+			"exportMu":   "sync.Mutex",
+		},
+	},
 }
 
 var forbiddenMutexNames = map[string]bool{
@@ -1416,7 +1433,97 @@ func (c *checker) isSyncAllocExpr(pf *parsedFile, expr ast.Expr) (syncTypeKind, 
 	return syncNone, token.NoPos
 }
 
+// exactSyncMutexType 仅在 expr 直接声明非指针、非容器、非别名的 sync.Mutex / sync.RWMutex 时返回规范类型名。
+func (c *checker) exactSyncMutexType(pf *parsedFile, expr ast.Expr) string {
+	expr = stripParens(expr)
+	switch x := expr.(type) {
+	case *ast.SelectorExpr:
+		pkgIdent, ok := x.X.(*ast.Ident)
+		if !ok || pf.resolvePkgPath(pkgIdent.Name) != "sync" {
+			return ""
+		}
+		if x.Sel.Name == "Mutex" || x.Sel.Name == "RWMutex" {
+			return "sync." + x.Sel.Name
+		}
+	case *ast.Ident:
+		if pf.hasDotImport("sync") && (x.Name == "Mutex" || x.Name == "RWMutex") {
+			return "sync." + x.Name
+		}
+	}
+	return ""
+}
+
+// checkAllowedStructMutexField 校验 allowedStructMutexFields 命中文件中的结构体互斥锁字段，
+// 要求位于顶层命名结构体、字段非导出且在白名单内、锁类型严格匹配且每字段不超 1 把配额。
+func (c *checker) checkAllowedStructMutexField(
+	pf *parsedFile,
+	st *ast.StructType,
+	f *ast.Field,
+	topLevelStructNames map[*ast.StructType]string,
+	structRules map[string]map[string]string,
+	matchedFieldCount map[string]int,
+) {
+	forbiddenHit := map[*ast.Ident]bool{}
+	for _, id := range f.Names {
+		if id != nil && forbiddenMutexNames[id.Name] {
+			forbiddenHit[id] = true
+			c.addErr(id.Pos(), pf.rel, fmt.Sprintf("禁止回添已拆除的纯 UI/偏好互斥锁 %s", id.Name))
+		}
+	}
+	if len(f.Names) > 0 && len(forbiddenHit) == len(f.Names) {
+		return
+	}
+
+	structName, isTopLevel := topLevelStructNames[st]
+	if !isTopLevel {
+		c.addErr(f.Type.Pos(), pf.rel, "仅允许在指定顶层命名结构体中声明白名单私有锁字段，禁止匿名或局部结构体持锁")
+		return
+	}
+	allowedFields := structRules[structName]
+	if allowedFields == nil {
+		c.addErr(f.Type.Pos(), pf.rel, fmt.Sprintf("结构体 %s 不在精确锁字段白名单内，禁止引入 sync.Mutex/RWMutex", structName))
+		return
+	}
+	if len(f.Names) == 0 {
+		c.addErr(f.Type.Pos(), pf.rel, fmt.Sprintf("结构体 %s 禁止匿名嵌入互斥锁，仅允许显式声明白名单私有字段", structName))
+		return
+	}
+
+	actualType := c.exactSyncMutexType(pf, f.Type)
+	for _, id := range f.Names {
+		if id == nil || forbiddenHit[id] {
+			continue
+		}
+		if ast.IsExported(id.Name) {
+			c.addErr(id.Pos(), pf.rel, fmt.Sprintf("结构体 %s.%s 为导出字段，精确锁白名单仅允许非导出私有字段", structName, id.Name))
+			continue
+		}
+		expectedType, ok := allowedFields[id.Name]
+		if !ok {
+			c.addErr(id.Pos(), pf.rel, fmt.Sprintf("结构体 %s.%s 不在精确锁字段白名单内，禁止新增未登记互斥锁", structName, id.Name))
+			continue
+		}
+		if actualType != expectedType {
+			if actualType != "" {
+				c.addErr(f.Type.Pos(), pf.rel, fmt.Sprintf("结构体 %s.%s 锁类型不匹配（got=%s want=%s）", structName, id.Name, actualType, expectedType))
+			} else {
+				c.addErr(f.Type.Pos(), pf.rel, fmt.Sprintf("结构体 %s.%s 锁类型不匹配（仅允许直接声明 %s）", structName, id.Name, expectedType))
+			}
+			continue
+		}
+		fieldKey := structName + "." + id.Name
+		matchedFieldCount[fieldKey]++
+		if matchedFieldCount[fieldKey] > 1 {
+			c.addErr(id.Pos(), pf.rel, fmt.Sprintf("结构体 %s 超过精确锁字段配额（got=%d max=1）", fieldKey, matchedFieldCount[fieldKey]))
+		}
+	}
+}
+
 func (c *checker) checkMutexAndCond(pf *parsedFile) {
+	structRules, hasStructRules := allowedStructMutexFields[pf.rel]
+	topLevelStructNames := map[*ast.StructType]string{}
+	matchedFieldCount := map[string]int{}
+
 	mutexCount := 0
 	pkgMutexCount := 0
 	var firstMutexPos token.Pos
@@ -1425,6 +1532,19 @@ func (c *checker) checkMutexAndCond(pf *parsedFile) {
 	countedNodes := map[ast.Node]bool{}
 
 	recordMutex := func(pos token.Pos, count int, isPkgVar bool, names []*ast.Ident) {
+		for _, id := range names {
+			if id != nil && forbiddenMutexNames[id.Name] {
+				c.addErr(id.Pos(), pf.rel, fmt.Sprintf("禁止回添已拆除的纯 UI/偏好互斥锁 %s", id.Name))
+			}
+		}
+		if hasStructRules {
+			if isPkgVar {
+				c.addErr(pos, pf.rel, "精确结构体字段白名单文件禁止声明包级互斥锁（maxPkg=0），仅允许白名单内指定结构体私有字段")
+			} else {
+				c.addErr(pos, pf.rel, "精确结构体字段白名单文件禁止声明局部互斥锁，仅允许白名单内指定结构体私有字段")
+			}
+			return
+		}
 		if count <= 0 {
 			count = 1
 		}
@@ -1436,11 +1556,6 @@ func (c *checker) checkMutexAndCond(pf *parsedFile) {
 			pkgMutexCount += count
 			if !firstPkgMutexPos.IsValid() {
 				firstPkgMutexPos = pos
-			}
-		}
-		for _, id := range names {
-			if id != nil && forbiddenMutexNames[id.Name] {
-				c.addErr(id.Pos(), pf.rel, fmt.Sprintf("禁止回添已拆除的纯 UI/偏好互斥锁 %s", id.Name))
 			}
 		}
 	}
@@ -1462,11 +1577,16 @@ func (c *checker) checkMutexAndCond(pf *parsedFile) {
 				if !ok {
 					continue
 				}
+				if st, isStruct := ts.Type.(*ast.StructType); isStruct && !ts.Assign.IsValid() {
+					topLevelStructNames[st] = ts.Name.Name
+				}
 				switch c.classifySyncTypeExpr(pf, ts.Type, nil) {
 				case syncCond:
 					recordCond(ts.Pos())
 				case syncMutex:
-					if !unusedMutexTypePos.IsValid() {
+					if hasStructRules {
+						c.addErr(ts.Pos(), pf.rel, "精确结构体字段白名单文件禁止声明互斥锁类型别名，仅允许在白名单结构体中直接声明指定锁类型")
+					} else if !unusedMutexTypePos.IsValid() {
 						unusedMutexTypePos = ts.Pos()
 					}
 				}
@@ -1532,6 +1652,10 @@ func (c *checker) checkMutexAndCond(pf *parsedFile) {
 				case syncCond:
 					recordCond(f.Type.Pos())
 				case syncMutex:
+					if hasStructRules {
+						c.checkAllowedStructMutexField(pf, x, f, topLevelStructNames, structRules, matchedFieldCount)
+						continue
+					}
 					cnt := len(f.Names)
 					if cnt == 0 {
 						cnt = 1 // 匿名嵌入 sync.Mutex / 别名
@@ -1632,6 +1756,10 @@ func (c *checker) checkMutexAndCond(pf *parsedFile) {
 		}
 		return true
 	})
+
+	if hasStructRules {
+		return
+	}
 
 	// 即使只定义了 type myLock = sync.Mutex 而尚未实例化，非白名单文件仍须拦截
 	if mutexCount == 0 && unusedMutexTypePos.IsValid() {

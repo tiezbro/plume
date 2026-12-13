@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/infra/platform"
 	"plume/internal/infra/storage/atomicfile"
 )
 
@@ -88,7 +89,7 @@ func cmdPack(args []string, stdout, stderr io.Writer) error {
 func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dataDir := fs.String("data-dir", defaultPlumeDataDir(), "Plume data directory")
+	dataDir := fs.String("data-dir", platform.DefaultDataDir(), "Plume data directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -115,7 +116,7 @@ func installPluginDir(absDir, dataDir string) (string, pluginapi.Manifest, error
 	}
 	cleanDataDir := strings.TrimSpace(dataDir)
 	if cleanDataDir == "" {
-		cleanDataDir = defaultPlumeDataDir()
+		cleanDataDir = platform.DefaultDataDir()
 	}
 	localRoot := filepath.Join(filepath.Clean(cleanDataDir), "local-plugins")
 	if err := os.MkdirAll(localRoot, 0o700); err != nil {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 校验 Plume 双模块（根 module plume + 独立纯标准库契约模块 pkg/）与外部夹具的生产依赖边界。
-# 严格遵循 ADR-0002 与 ADR-0005（全仓原子化分层生产包直接导入白名单矩阵，含跨平台三端并集双向紧致校验）。
-# 兼容 macOS 默认 Bash 3.2 与 Linux Bash，显式 GOWORK=off，13 条只读 go list 全并发执行且绝不吞退出码。
+# 遵循两级默认拒绝门禁（Tier A 精确白名单 + 双向紧致；Tier B 显式跨域规则 + 同域 DAG），
+# 并对 Darwin/Linux/Windows 三端执行全并发 go list 采集与按平台独立断言。
+# 兼容 macOS 默认 Bash 3.2 与 Linux Bash，显式 GOWORK=off，23 条只读 go list 全并发且绝不吞退出码与空输出。
 
 set -euo pipefail
 
@@ -32,58 +33,82 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ROOT_DARWIN_JSON="$TMP_DIR/root-pkgs-darwin.json"
-ROOT_LINUX_JSON="$TMP_DIR/root-pkgs-linux.json"
-ROOT_WINDOWS_JSON="$TMP_DIR/root-pkgs-windows.json"
-PKG_JSON="$TMP_DIR/pkg-pkgs.json"
-PKG_DEPS_JSON="$TMP_DIR/pkg-deps.json"
+pids=()
+err_msgs=()
+out_files=()
+empty_msgs=()
+
+record_job() {
+	pids+=("$1")
+	err_msgs+=("$2")
+	out_files+=("$3")
+	empty_msgs+=("$4")
+}
+
+for target_os in darwin linux windows; do
+	out="$TMP_DIR/root-pkgs-${target_os}.json"
+	(cd "$REPO_ROOT" && GOOS="$target_os" GOWORK=off go list -json ./... >"$out") &
+	record_job "$!" \
+		"根模块 GOOS=${target_os} go list -json ./... 执行失败，拒绝放行。" \
+		"$out" \
+		"根模块 GOOS=${target_os} go list -json ./... 输出为空。"
+
+	out="$TMP_DIR/pkg-pkgs-${target_os}.json"
+	(cd "$REPO_ROOT/pkg" && GOOS="$target_os" GOWORK=off go list -json ./... >"$out") &
+	record_job "$!" \
+		"pkg/ 模块 GOOS=${target_os} go list -json ./... 执行失败，拒绝放行。" \
+		"$out" \
+		"pkg/ 模块 GOOS=${target_os} go list -json ./... 输出为空。"
+
+	out="$TMP_DIR/pkg-deps-${target_os}.json"
+	(cd "$REPO_ROOT/pkg" && GOOS="$target_os" GOWORK=off go list -deps -json ./... >"$out") &
+	record_job "$!" \
+		"pkg/ 模块 GOOS=${target_os} go list -deps -json ./... 执行失败，拒绝放行。" \
+		"$out" \
+		"pkg/ 模块 GOOS=${target_os} go list -deps -json ./... 输出为空。"
+
+	out="$TMP_DIR/pluginhost-deps-${target_os}.json"
+	(cd "$REPO_ROOT" && GOOS="$target_os" GOWORK=off go list -deps -json ./internal/plugin/host/... >"$out") &
+	record_job "$!" \
+		"internal/plugin/host/... GOOS=${target_os} go list -deps -json 执行失败，拒绝放行。" \
+		"$out" \
+		"internal/plugin/host/... GOOS=${target_os} go list -deps -json 输出为空。"
+
+	out="$TMP_DIR/root-clean-deps-${target_os}.txt"
+	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -deps . >"$out") &
+	record_job "$!" \
+		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -deps . 执行失败，拒绝放行。" \
+		"$out" \
+		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -deps . 输出为空。"
+
+	out="$TMP_DIR/root-e2e-deps-${target_os}.txt"
+	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -tags=e2e -deps . >"$out") &
+	record_job "$!" \
+		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -tags=e2e -deps . 执行失败，拒绝放行。" \
+		"$out" \
+		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -tags=e2e -deps . 输出为空。"
+
+	out="$TMP_DIR/root-e2e-${target_os}.json"
+	(cd "$REPO_ROOT" && GOFLAGS="" GOOS="$target_os" GOWORK=off go list -tags=e2e -json . >"$out") &
+	record_job "$!" \
+		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -tags=e2e -json . 执行失败，拒绝放行。" \
+		"$out" \
+		"根包 GOOS=${target_os} GOFLAGS=\"\" go list -tags=e2e -json . 输出为空。"
+done
+
 PKG_MODS="$TMP_DIR/pkg-mods.txt"
-HOST_DEPS_JSON="$TMP_DIR/pluginhost-deps.json"
-FIXTURE_DEPS_JSON="$TMP_DIR/fixture-deps.json"
-CLEAN_DEPS="$TMP_DIR/root-clean-deps.txt"
-E2E_DEPS="$TMP_DIR/root-e2e-deps.txt"
-E2E_DARWIN_JSON="$TMP_DIR/root-e2e-darwin.json"
-E2E_LINUX_JSON="$TMP_DIR/root-e2e-linux.json"
-E2E_WINDOWS_JSON="$TMP_DIR/root-e2e-windows.json"
-
-(cd "$REPO_ROOT" && GOOS=darwin GOWORK=off go list -json ./... >"$ROOT_DARWIN_JSON") &
-PID_ROOT_DARWIN=$!
-
-(cd "$REPO_ROOT" && GOOS=linux GOWORK=off go list -json ./... >"$ROOT_LINUX_JSON") &
-PID_ROOT_LINUX=$!
-
-(cd "$REPO_ROOT" && GOOS=windows GOWORK=off go list -json ./... >"$ROOT_WINDOWS_JSON") &
-PID_ROOT_WINDOWS=$!
-
-(cd "$REPO_ROOT/pkg" && GOWORK=off go list -json ./... >"$PKG_JSON") &
-PID_PKG_JSON=$!
-
-(cd "$REPO_ROOT/pkg" && GOWORK=off go list -deps -json ./... >"$PKG_DEPS_JSON") &
-PID_PKG_DEPS=$!
-
 (cd "$REPO_ROOT/pkg" && GOWORK=off go list -m all >"$PKG_MODS") &
-PID_PKG_MODS=$!
+record_job "$!" \
+	"pkg/ 模块 go list -m all 执行失败，拒绝放行。" \
+	"$PKG_MODS" \
+	"pkg/ 模块 go list -m all 输出为空。"
 
-(cd "$REPO_ROOT" && GOWORK=off go list -deps -json ./internal/plugin/host/... >"$HOST_DEPS_JSON") &
-PID_HOST_DEPS=$!
-
+FIXTURE_DEPS_JSON="$TMP_DIR/fixture-deps.json"
 (cd "$FIXTURE_DIR" && GOWORK=off go list -deps -json ./... >"$FIXTURE_DEPS_JSON") &
-PID_FIXTURE_DEPS=$!
-
-(cd "$REPO_ROOT" && GOFLAGS="" GOWORK=off go list -deps . >"$CLEAN_DEPS") &
-PID_CLEAN_DEPS=$!
-
-(cd "$REPO_ROOT" && GOFLAGS="" GOWORK=off go list -tags=e2e -deps . >"$E2E_DEPS") &
-PID_E2E_DEPS=$!
-
-(cd "$REPO_ROOT" && GOFLAGS="" GOOS=darwin GOWORK=off go list -tags=e2e -json . >"$E2E_DARWIN_JSON") &
-PID_E2E_DARWIN=$!
-
-(cd "$REPO_ROOT" && GOFLAGS="" GOOS=linux GOWORK=off go list -tags=e2e -json . >"$E2E_LINUX_JSON") &
-PID_E2E_LINUX=$!
-
-(cd "$REPO_ROOT" && GOFLAGS="" GOOS=windows GOWORK=off go list -tags=e2e -json . >"$E2E_WINDOWS_JSON") &
-PID_E2E_WINDOWS=$!
+record_job "$!" \
+	"外部夹具 go list -deps -json ./... 执行失败，拒绝放行。" \
+	"$FIXTURE_DEPS_JSON" \
+	"外部夹具 go list -deps -json ./... 输出为空。"
 
 wait_checked() {
 	local pid="$1"
@@ -102,29 +127,36 @@ wait_checked() {
 }
 
 list_failed=0
-wait_checked "$PID_ROOT_DARWIN" "根模块 GOOS=darwin go list -json ./... 执行失败，拒绝放行。" "$ROOT_DARWIN_JSON" "根模块 GOOS=darwin go list -json ./... 输出为空。" || list_failed=1
-wait_checked "$PID_ROOT_LINUX" "根模块 GOOS=linux go list -json ./... 执行失败，拒绝放行。" "$ROOT_LINUX_JSON" "根模块 GOOS=linux go list -json ./... 输出为空。" || list_failed=1
-wait_checked "$PID_ROOT_WINDOWS" "根模块 GOOS=windows go list -json ./... 执行失败，拒绝放行。" "$ROOT_WINDOWS_JSON" "根模块 GOOS=windows go list -json ./... 输出为空。" || list_failed=1
-wait_checked "$PID_PKG_JSON" "pkg/ 模块 go list -json ./... 执行失败，拒绝放行。" "$PKG_JSON" "pkg/ 模块 go list -json ./... 输出为空。" || list_failed=1
-wait_checked "$PID_PKG_DEPS" "pkg/ 模块 go list -deps -json ./... 执行失败，拒绝放行。" "$PKG_DEPS_JSON" "pkg/ 模块 go list -deps -json ./... 输出为空。" || list_failed=1
-wait_checked "$PID_PKG_MODS" "pkg/ 模块 go list -m all 执行失败。" || list_failed=1
-wait_checked "$PID_HOST_DEPS" "internal/plugin/host/... go list -deps -json 执行失败。" || list_failed=1
-wait_checked "$PID_FIXTURE_DEPS" "外部夹具 go list -deps -json ./... 执行失败。" || list_failed=1
-wait_checked "$PID_CLEAN_DEPS" '根包 GOFLAGS="" go list -deps . 执行失败。' || list_failed=1
-wait_checked "$PID_E2E_DEPS" '根包 GOFLAGS="" go list -tags=e2e -deps . 执行失败。' || list_failed=1
-wait_checked "$PID_E2E_DARWIN" '根包 GOOS=darwin GOFLAGS="" go list -tags=e2e -json . 执行失败。' "$E2E_DARWIN_JSON" '根包 GOOS=darwin GOFLAGS="" go list -tags=e2e -json . 输出为空。' || list_failed=1
-wait_checked "$PID_E2E_LINUX" '根包 GOOS=linux GOFLAGS="" go list -tags=e2e -json . 执行失败。' "$E2E_LINUX_JSON" '根包 GOOS=linux GOFLAGS="" go list -tags=e2e -json . 输出为空。' || list_failed=1
-wait_checked "$PID_E2E_WINDOWS" '根包 GOOS=windows GOFLAGS="" go list -tags=e2e -json . 执行失败。' "$E2E_WINDOWS_JSON" '根包 GOOS=windows GOFLAGS="" go list -tags=e2e -json . 输出为空。' || list_failed=1
+for i in "${!pids[@]}"; do
+	wait_checked "${pids[$i]}" "${err_msgs[$i]}" "${out_files[$i]}" "${empty_msgs[$i]}" || list_failed=1
+done
 
 if [ "$list_failed" -ne 0 ]; then
 	exit 1
 fi
 
 python3 "$SCRIPT_DIR/lib/check_imports.py" \
-	"$ROOT_DARWIN_JSON" "$PKG_JSON" "$PKG_DEPS_JSON" "$PKG_MODS" \
-	"$HOST_DEPS_JSON" "$FIXTURE_DEPS_JSON" "$CLEAN_DEPS" "$E2E_DEPS" "$E2E_DARWIN_JSON" \
-	--extra-root-json "$ROOT_LINUX_JSON" \
-	--extra-root-json "$ROOT_WINDOWS_JSON" \
-	--extra-e2e-root-json "$E2E_LINUX_JSON" \
-	--extra-e2e-root-json "$E2E_WINDOWS_JSON" \
+	"$TMP_DIR/root-pkgs-darwin.json" \
+	"$TMP_DIR/pkg-pkgs-darwin.json" \
+	"$TMP_DIR/pkg-deps-darwin.json" \
+	"$PKG_MODS" \
+	"$TMP_DIR/pluginhost-deps-darwin.json" \
+	"$FIXTURE_DEPS_JSON" \
+	"$TMP_DIR/root-clean-deps-darwin.txt" \
+	"$TMP_DIR/root-e2e-deps-darwin.txt" \
+	"$TMP_DIR/root-e2e-darwin.json" \
+	--extra-root-json "$TMP_DIR/root-pkgs-linux.json" \
+	--extra-root-json "$TMP_DIR/root-pkgs-windows.json" \
+	--extra-pkg-json "$TMP_DIR/pkg-pkgs-linux.json" \
+	--extra-pkg-json "$TMP_DIR/pkg-pkgs-windows.json" \
+	--extra-pkg-deps "$TMP_DIR/pkg-deps-linux.json" \
+	--extra-pkg-deps "$TMP_DIR/pkg-deps-windows.json" \
+	--extra-host-deps "$TMP_DIR/pluginhost-deps-linux.json" \
+	--extra-host-deps "$TMP_DIR/pluginhost-deps-windows.json" \
+	--extra-clean-deps "$TMP_DIR/root-clean-deps-linux.txt" \
+	--extra-clean-deps "$TMP_DIR/root-clean-deps-windows.txt" \
+	--extra-e2e-deps "$TMP_DIR/root-e2e-deps-linux.txt" \
+	--extra-e2e-deps "$TMP_DIR/root-e2e-deps-windows.txt" \
+	--extra-e2e-root-json "$TMP_DIR/root-e2e-linux.json" \
+	--extra-e2e-root-json "$TMP_DIR/root-e2e-windows.json" \
 	${1+"$@"}

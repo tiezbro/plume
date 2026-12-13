@@ -15,12 +15,14 @@ import (
 )
 
 func (a *view) personalizationState() *persview.State {
-	return persview.StateFor(&a.Settings.SettingsPersonalization)
+	return a.host.personalizationState()
 }
 
 func (a *view) deactivatePersonalizationSettings() {
 	a.Settings.SettingsPersonalizationActive = false
-	a.personalizationState().ResetOverlays()
+	if a.host != nil && a.host.personalization != nil {
+		a.host.personalization.ResetOverlays()
+	}
 }
 
 func (a *view) ensurePromptPresetStore() *prompt.PresetStore {

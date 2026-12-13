@@ -106,7 +106,7 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 			}
 		}
 		store, update, sid := a.RT.Data.Store, a.RT.DispatchFn(), summary.ID
-		t.SubmitQueueDB(func() {
+		if !t.SubmitQueueDB(func() {
 			for _, item := range pending {
 				var qErr error
 				if item.Steered {
@@ -122,7 +122,9 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 					}
 				}
 			}
-		})
+		}) {
+			log.Printf("plume: adoptDraft drop %d pending queue items for session %q: queue db writer closed", len(pending), sid)
+		}
 	}
 	if a.Draft != view {
 		return true

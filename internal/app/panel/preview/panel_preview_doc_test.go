@@ -19,6 +19,11 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+type nopWindowSyncer struct{}
+
+func (nopWindowSyncer) NotifyPopoutWindows()                {}
+func (nopWindowSyncer) SyncCurrentSessionPanelPersistence() {}
+
 func buildMinimalXLSXForPreview(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -194,7 +199,7 @@ func TestLoadDiskDocumentPreviewZeroRaceWithCurrentID(t *testing.T) {
 		Sessions:  []session.Summary{{ID: "sess-doc-owner", CWD: dir}},
 	}
 	a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
-	h := &Host{NotifyPopoutWindows: func() {}}
+	h := &Host{WindowSyncer: nopWindowSyncer{}}
 
 	st := &state.PreviewPanelState{Path: xlsxPath}
 	v := &view{App: a, host: h}

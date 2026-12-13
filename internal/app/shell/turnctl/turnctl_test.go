@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/project"
+	"plume/internal/infra/locales"
 )
 
 func newTestTurnController(t *testing.T) (*Controller, *state.App, *session.Store) {
@@ -170,5 +172,58 @@ func TestAdoptDraftPlanModeNotClearedByDisposedOrReplacedDraft(t *testing.T) {
 	if !a.AgentRuntime.Workflow.PlanModeBySess[sum3.ID] || a.AgentRuntime.Workflow.PlanDraftMode {
 		t.Fatalf("活跃草稿成功接纳后应迁移计划模式到正式会话并清零草稿标记：bySess=%v draftMode=%v",
 			a.AgentRuntime.Workflow.PlanModeBySess[sum3.ID], a.AgentRuntime.Workflow.PlanDraftMode)
+	}
+}
+
+func TestSubmitQueueDBClosedWriterFeedbackAndNoPanic(t *testing.T) {
+	// 1. UI 调度器存活且 DBWriter 已关闭：返回 false，经调度器投递错误 Toast，不直接跨线程写 PendingToasts 且不 panic。
+	tc, a, _ := newTestTurnController(t)
+	var dispatched []func()
+	a.RT.BindDispatch(func(fn func()) {
+		dispatched = append(dispatched, fn)
+	})
+	a.RT.Data.DBWriter.Close()
+
+	ran := false
+	if ok := tc.SubmitQueueDB(func() { ran = true }); ok {
+		t.Fatal("DBWriter 已关闭时 SubmitQueueDB 必须返回 false")
+	}
+	if ran {
+		t.Fatal("DBWriter 已关闭时不得执行被拒任务")
+	}
+	if len(a.PendingToasts) != 0 {
+		t.Fatalf("SubmitQueueDB 必须经 UI 调度器投递错误 Toast，而非直接写入 PendingToasts，got=%+v", a.PendingToasts)
+	}
+	if len(dispatched) != 1 {
+		t.Fatalf("应向 UI 调度器投递 1 次错误 Toast 回调，got=%d", len(dispatched))
+	}
+	dispatched[0]()
+	wantTitle := locales.AppQueueWriteFailedToast("queue writer closed")
+	if len(a.PendingToasts) != 1 || a.PendingToasts[0].Type != "error" || a.PendingToasts[0].Title != wantTitle || !strings.Contains(a.PendingToasts[0].Title, "queue writer closed") {
+		t.Fatalf("错误 Toast 异常：got=%+v wantTitle=%q", a.PendingToasts, wantTitle)
+	}
+
+	// 经具体队列写库入口调用在 DBWriter 已关闭时也不应 panic，并再次通过调度器投递反馈。
+	tc.RemoveQueueItemDB("s-closed", "q-1")
+	if len(dispatched) != 2 {
+		t.Fatalf("RemoveQueueItemDB 拒写时应投递错误反馈，got=%d", len(dispatched))
+	}
+
+	// 2. UI 调度器未绑定且 DBWriter 已关闭：降级写日志、不 panic、不触碰 PendingToasts。
+	tc2, a2, _ := newTestTurnController(t)
+	a2.RT.Data.DBWriter.Close()
+	ran2 := false
+	if ok := tc2.SubmitQueueDB(func() { ran2 = true }); ok || ran2 {
+		t.Fatalf("无调度器且 DBWriter 已关闭时应返回 false 且不执行任务：ok=%v ran=%v", ok, ran2)
+	}
+	if len(a2.PendingToasts) != 0 {
+		t.Fatalf("无调度器时不得直接写 PendingToasts，got=%+v", a2.PendingToasts)
+	}
+
+	// 3. DBWriter 为 nil（极简无头单测）时保持同步内联执行并返回 true。
+	a2.RT.Data.DBWriter = nil
+	ran3 := false
+	if ok := tc2.SubmitQueueDB(func() { ran3 = true }); !ok || !ran3 {
+		t.Fatalf("DBWriter 为 nil 时应同步内联执行并返回 true：ok=%v ran=%v", ok, ran3)
 	}
 }

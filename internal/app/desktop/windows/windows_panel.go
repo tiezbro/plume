@@ -129,11 +129,13 @@ func (a *view) popoutPanelTab(tabID int) {
 	win.OnClosed(func() {
 		a.SetPopoutWindowFocused(pw, false)
 		rt.PostUI(func() {
+			alreadyClosing := pw.Closing
 			pw.Closing = true
 			a.cleanupPanelWindowOverlays(pw)
 			a.drainPopoutToasts(pw, &pw.PendingToasts)
 			a.removePanelWindow(pw)
-			if !pw.Docking && a.host.CleanupPanelTab != nil {
+			// 因为 closePanelWindow(pw, true) 会先设 Closing=true 并已执行清理，此处仅在原生关闭路径补调一次。
+			if !alreadyClosing && !pw.Docking && a.host.CleanupPanelTab != nil {
 				a.host.CleanupPanelTab(pw.Tab)
 			}
 			a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)

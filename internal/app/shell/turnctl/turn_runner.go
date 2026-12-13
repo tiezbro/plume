@@ -3,6 +3,7 @@ package turnctl
 
 import (
 	"context"
+	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -243,7 +244,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 ) turnLaunchSnapshot {
 	a, rt := t.App, t.App.RT
 	sessionID := view.Id
-	rt.PublishConfig(state.RuntimeConfig{RetryPolicy: a.Prefs.ResolvedRetryPolicy()})
+	a.SyncRuntimeConfig()
 	activeEffort := a.ThinkingEffortForSession(sessionID)
 	titleText := text
 	if displayText != "" {
@@ -545,11 +546,13 @@ func (t *Controller) UnsteerSessionQueue(view *state.SessionView, moveToTail boo
 		return
 	}
 	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
-	t.SubmitQueueDB(func() {
+	if !t.SubmitQueueDB(func() {
 		if err := store.DemoteSteered(context.Background(), sid, moveToTail); err != nil {
 			rt.Dispatch(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
 		}
-	})
+	}) {
+		log.Printf("turnctl: drop DemoteSteered session=%s: queue db writer closed", sid)
+	}
 	t.NotifyQueueChanged()
 }
 

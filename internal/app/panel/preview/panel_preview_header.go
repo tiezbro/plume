@@ -229,8 +229,8 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 				if st.ShowSource {
 					a.cleanupPluginDocumentViewer(tab, st)
 				}
-				if a.host.SyncCurrentSessionPanelPersistence != nil {
-					a.host.SyncCurrentSessionPanelPersistence()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 				}
 				a.Signals.Notify(kit.DomainPanel)
 			})
@@ -257,8 +257,8 @@ func (a *view) buildPreviewHeader(tab *state.PanelTab, st *state.PreviewPanelSta
 						st.Ed.Refresh()
 						kit.SyncEditorClones(st.Ed)
 					}
-					if a.host.SyncCurrentSessionPanelPersistence != nil {
-						a.host.SyncCurrentSessionPanelPersistence()
+					if a.host.WindowSyncer != nil {
+						a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 					}
 					a.Signals.Notify(kit.DomainPanel)
 				},
@@ -438,8 +438,8 @@ func (a *view) pickPreviewFileFromTree(tab *state.PanelTab, st *state.PreviewPan
 			if setter, ok := pw.Win.(interface{ SetTitle(string) }); ok {
 				setter.SetTitle(filepath.Base(clean) + " — Plume")
 			}
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 			a.Signals.Notify(kit.DomainPanel)
 			return

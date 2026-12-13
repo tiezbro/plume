@@ -9,6 +9,12 @@ import (
 
 	"plume/internal/app/settings/appearance"
 	commandsview "plume/internal/app/settings/commands"
+	"plume/internal/app/settings/dialog/defaultmodels"
+	hooksset "plume/internal/app/settings/dialog/hooks"
+	memset "plume/internal/app/settings/dialog/memory"
+	persview "plume/internal/app/settings/dialog/personalization"
+	pluginsview "plume/internal/app/settings/dialog/plugins"
+	searchset "plume/internal/app/settings/dialog/searchindex"
 	"plume/internal/app/settings/models"
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/settings/storage"
@@ -51,8 +57,16 @@ type Host struct {
 	ToggleCmdK                        func()
 	ToggleOpenAtLogin                 func(enabled bool)
 
-	overlayTrack theme.DialogMotionTrack
-	prewarmDone  bool
+	overlayTrack    theme.DialogMotionTrack
+	prewarmDone     bool
+	defaultModels   *defaultmodels.State
+	personalization *persview.State
+	commands        *commandsview.State
+	hooks           *hooksset.State
+	webSearch       *searchset.WebSearchState
+	index           *searchset.IndexState
+	memory          *memset.State
+	plugins         *pluginsview.State
 }
 
 func (h *Host) orEmpty() *Host {
@@ -60,6 +74,86 @@ func (h *Host) orEmpty() *Host {
 		return &Host{}
 	}
 	return h
+}
+
+func (h *Host) defaultModelsState() *defaultmodels.State {
+	if h == nil {
+		return defaultmodels.NewState()
+	}
+	if h.defaultModels == nil {
+		h.defaultModels = defaultmodels.NewState()
+	}
+	return h.defaultModels
+}
+
+func (h *Host) personalizationState() *persview.State {
+	if h == nil {
+		return persview.NewState()
+	}
+	if h.personalization == nil {
+		h.personalization = persview.NewState()
+	}
+	return h.personalization
+}
+
+func (h *Host) commandsState() *commandsview.State {
+	if h == nil {
+		return commandsview.NewState()
+	}
+	if h.commands == nil {
+		h.commands = commandsview.NewState()
+	}
+	return h.commands
+}
+
+func (h *Host) hooksState() *hooksset.State {
+	if h == nil {
+		return hooksset.NewState()
+	}
+	if h.hooks == nil {
+		h.hooks = hooksset.NewState()
+	}
+	return h.hooks
+}
+
+func (h *Host) webSearchState() *searchset.WebSearchState {
+	if h == nil {
+		return searchset.NewWebSearchState()
+	}
+	if h.webSearch == nil {
+		h.webSearch = searchset.NewWebSearchState()
+	}
+	return h.webSearch
+}
+
+func (h *Host) indexState() *searchset.IndexState {
+	if h == nil {
+		return searchset.NewIndexState()
+	}
+	if h.index == nil {
+		h.index = searchset.NewIndexState()
+	}
+	return h.index
+}
+
+func (h *Host) memoryState() *memset.State {
+	if h == nil {
+		return memset.NewState()
+	}
+	if h.memory == nil {
+		h.memory = memset.NewState()
+	}
+	return h.memory
+}
+
+func (h *Host) pluginsState() *pluginsview.State {
+	if h == nil {
+		return pluginsview.NewState()
+	}
+	if h.plugins == nil {
+		h.plugins = pluginsview.NewState()
+	}
+	return h.plugins
 }
 
 type view struct {
@@ -78,13 +172,13 @@ func HasSettingsChildOverlay(a *state.App, h *Host) bool {
 }
 
 // OpenCommandsSettings 打开设置弹窗并定位到自定义斜杠命令管理页。
-func OpenCommandsSettings(a *state.App) {
-	(&view{App: a}).openCommandsSettings()
+func OpenCommandsSettings(a *state.App, h *Host) {
+	(&view{App: a, host: h.orEmpty()}).openCommandsSettings()
 }
 
 // OpenPluginSettings 打开设置弹窗定位到「插件」页，并直接进入指定插件的二级配置详情页。
-func OpenPluginSettings(a *state.App, pluginID string) {
-	(&view{App: a}).openPluginSettings(pluginID)
+func OpenPluginSettings(a *state.App, h *Host, pluginID string) {
+	(&view{App: a, host: h.orEmpty()}).openPluginSettings(pluginID)
 }
 
 // BuildCommandsSettingsOverlays 渲染设置命令页的表单与删除确认子浮层。
@@ -93,14 +187,14 @@ func BuildCommandsSettingsOverlays(a *state.App, h *Host) {
 }
 
 // HasSettingsCommandsOverlay 报告设置命令页当前是否打开了子浮层。
-func HasSettingsCommandsOverlay(a *state.App) bool {
-	v := &view{App: a}
+func HasSettingsCommandsOverlay(a *state.App, h *Host) bool {
+	v := &view{App: a, host: h.orEmpty()}
 	return a.Settings.SettingsOpen && a.Settings.SettingsSection == state.SecCommands && v.commandsState().HasChildOverlay()
 }
 
 // BuildPersonalizationSettingsOverlays 渲染设置个性化页的语气下拉、预设编辑与确认子浮层。
-func BuildPersonalizationSettingsOverlays(a *state.App) {
-	(&view{App: a}).buildPersonalizationSettingsOverlays()
+func BuildPersonalizationSettingsOverlays(a *state.App, h *Host) {
+	(&view{App: a, host: h.orEmpty()}).buildPersonalizationSettingsOverlays()
 }
 
 // OpenScriptsSettings 打开设置弹窗并定位到「项目脚本」页（可选指定初始项目作用域）。
@@ -129,32 +223,37 @@ func BuildSettingsExtOverlays(a *state.App, h *Host) {
 }
 
 // RefreshSettingsPersonalization 失效个性化设置页的预设与指令缓存，以便主窗回前台时重读磁盘。
-func RefreshSettingsPersonalization(a *state.App) {
-	st := (&view{App: a}).personalizationState()
+func RefreshSettingsPersonalization(a *state.App, h *Host) {
+	st := (&view{App: a, host: h.orEmpty()}).personalizationState()
 	st.PresetsLoaded = false
 	a.Signals.Notify(kit.DomainSettings)
 }
 
 // RefreshSettingsCommands 刷新设置命令页当前选定项目与全局目录的命令列表。
-func RefreshSettingsCommands(a *state.App, force bool) {
-	(&view{App: a}).refreshSettingsCommands(force)
+func RefreshSettingsCommands(a *state.App, h *Host, force bool) {
+	(&view{App: a, host: h.orEmpty()}).refreshSettingsCommands(force)
 }
 
 // OpenProviderSettings 从空模型目录进入供应商编辑，复用设置页的离页清理和滚动复位。
-func OpenProviderSettings(a *state.App) {
+func OpenProviderSettings(a *state.App, h *Host) {
 	a.Settings.SettingsOpen = true
 	a.Settings.SettingsModels.OpenAddModal()
-	SwitchSettingsSection(a, state.SecModels)
+	SwitchSettingsSection(a, h, state.SecModels)
 }
 
 // SwitchSettingsSection 切换设置弹窗的当前分组并清理上一分组的临时子浮层。
-func SwitchSettingsSection(a *state.App, id state.SettingsSectionID) {
-	(&view{App: a}).switchSettingsSection(id)
+func SwitchSettingsSection(a *state.App, h *Host, id state.SettingsSectionID) {
+	(&view{App: a, host: h.orEmpty()}).switchSettingsSection(id)
 }
 
-// CommandsState 返回挂接在 state.App 上的设置命令页状态实例。
-func CommandsState(a *state.App) *commandsview.State {
-	return (&view{App: a}).commandsState()
+// CommandsState 返回绑定在 Host 上的设置命令页状态实例。
+func CommandsState(a *state.App, h *Host) *commandsview.State {
+	return (&view{App: a, host: h.orEmpty()}).commandsState()
+}
+
+// PersonalizationState 返回绑定在 Host 上的设置个性化页状态实例。
+func PersonalizationState(a *state.App, h *Host) *persview.State {
+	return (&view{App: a, host: h.orEmpty()}).personalizationState()
 }
 
 // CommandsSettingsProjects 返回设置命令页可用的项目目录选项。
@@ -163,8 +262,8 @@ func CommandsSettingsProjects(a *state.App) []commandsview.ProjectChoice {
 }
 
 // CommandsSettingsActiveCWD 返回设置命令页当前选中的有效项目绝对路径。
-func CommandsSettingsActiveCWD(a *state.App) string {
-	return (&view{App: a}).commandsSettingsActiveCWD()
+func CommandsSettingsActiveCWD(a *state.App, h *Host) string {
+	return (&view{App: a, host: h.orEmpty()}).commandsSettingsActiveCWD()
 }
 
 // RemoveCommandFromSettings 从设置命令页移出并删除指定磁盘命令。

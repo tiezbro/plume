@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 )
@@ -268,5 +269,115 @@ func TestRuntimeExpectAsyncDispatchBuffersStartupAndDropsAfterClose(t *testing.T
 	}
 	if afterCloseRan {
 		t.Fatal("Runtime.Close 后 PostUI/CallUI 不得内联执行")
+	}
+}
+
+func TestBuildRuntimeConfigPluginEnabledSnapshot(t *testing.T) {
+	alphaEnabled := true
+	p := Preferences{
+		Plugins: map[string]prefs.PluginPref{
+			" plume.alpha ": {Enabled: &alphaEnabled},
+			"plume.beta":    {Enabled: BoolPtr(false)},
+			"plume.nil":     {Enabled: nil},
+			"   ":           {Enabled: BoolPtr(true)},
+		},
+	}
+	rt := NewRuntime(RuntimeOptions{
+		DataDir:       t.TempDir(),
+		InitialConfig: BuildRuntimeConfig(p),
+	})
+	defer rt.Close(time.Second, nil, nil)
+
+	snap := rt.Config()
+	if !snap.IsPluginEnabled("plume.alpha", false) || !snap.IsPluginEnabled("  plume.alpha  ", false) {
+		t.Fatal("BuildRuntimeConfig 应对键修剪空格并保留显式 true")
+	}
+	if snap.IsPluginEnabled("plume.beta", true) {
+		t.Fatal("BuildRuntimeConfig 应保留显式 false")
+	}
+	if !snap.IsPluginEnabled("plume.nil", true) || snap.IsPluginEnabled("plume.nil", false) {
+		t.Fatal("Enabled 为 nil 时应回退 defaultEnabled")
+	}
+	if !snap.IsPluginEnabled("plume.missing", true) || snap.IsPluginEnabled("plume.missing", false) {
+		t.Fatal("未记录插件时应回退 defaultEnabled")
+	}
+	if snap.IsPluginEnabled("   ", false) {
+		t.Fatal("空键条目不应写入只读快照")
+	}
+
+	// 主线程后续修改原 Preferences.Plugins 与指针值不得影响已发布快照。
+	alphaEnabled = false
+	p.SetPluginEnabled("plume.beta", true)
+	p.SetPluginEnabled("plume.added", true)
+	delete(p.Plugins, " plume.alpha ")
+
+	afterMutate := rt.Config()
+	if !afterMutate.IsPluginEnabled("plume.alpha", false) {
+		t.Fatal("修改原指针与 map 不得影响已发布快照中的 alpha 状态")
+	}
+	if afterMutate.IsPluginEnabled("plume.beta", true) {
+		t.Fatal("修改原 Preferences.Plugins 不得影响已发布快照中的 beta 状态")
+	}
+	if afterMutate.IsPluginEnabled("plume.added", false) {
+		t.Fatal("新增到原 Preferences.Plugins 的条目不得泄露到旧快照")
+	}
+
+	// SyncRuntimeConfig 发布新快照后，后台可读到最新偏好。
+	a := &App{RT: rt, Prefs: p}
+	a.SyncRuntimeConfig()
+	synced := rt.Config()
+	if !synced.IsPluginEnabled("plume.beta", false) || !synced.IsPluginEnabled("plume.added", false) {
+		t.Fatal("SyncRuntimeConfig 应发布主线程最新插件启停状态")
+	}
+}
+
+func TestUIDispatcherEvictsPendingCallUIWakesAndReturnsFalse(t *testing.T) {
+	rt := NewRuntime(RuntimeOptions{DataDir: t.TempDir()})
+	defer rt.Close(time.Second, nil, nil)
+	rt.ExpectAsyncDispatch()
+
+	var evictedRan atomic.Bool
+	resCh := make(chan bool, 1)
+	go func() {
+		resCh <- rt.CallUI(context.Background(), func() { evictedRan.Store(true) })
+	}()
+
+	deadline := time.After(2 * time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		rt.UI.dispatchMu.Lock()
+		n := len(rt.UI.pending)
+		rt.UI.dispatchMu.Unlock()
+		if n == 1 {
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("等待 CallUI 入启动缓冲超时，got=%d", n)
+		}
+	}
+
+	var postCount atomic.Int32
+	for range maxPendingStartupDispatches {
+		rt.PostUI(func() { postCount.Add(1) })
+	}
+
+	select {
+	case ok := <-resCh:
+		if ok {
+			t.Fatal("启动队列满额淘汰 CallUI 时必须返回 false，不得误报 true")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("启动队列满额淘汰 CallUI 时未立即唤醒等待方")
+	}
+
+	rt.BindDispatch(func(fn func()) { fn() })
+	if evictedRan.Load() {
+		t.Fatal("被淘汰的 CallUI 回调在 BindDispatch 后不得执行")
+	}
+	if got := postCount.Load(); got != maxPendingStartupDispatches {
+		t.Fatalf("剩余启动队列回调应全部回放，got=%d want=%d", got, maxPendingStartupDispatches)
 	}
 }

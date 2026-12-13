@@ -295,7 +295,7 @@ func invalidateExternalAndIndexForCWD(a *state.App, cleanScope, absTouched strin
 }
 
 func syncMatchingPopoutPanelsForCWD(a *state.App, host *Host, cleanScope string) {
-	if cleanScope == "" {
+	if cleanScope == "" || host == nil || host.Panels == nil {
 		return
 	}
 	for _, pw := range a.Panels.PanelWindows {
@@ -304,16 +304,16 @@ func syncMatchingPopoutPanelsForCWD(a *state.App, host *Host, cleanScope string)
 		}
 		switch pw.Tab.Kind {
 		case state.PanelFiles:
-			if pw.Tab.Files != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Files.RootPath)) && host.RebindFilesPanel != nil {
-				host.RebindFilesPanel(pw.Tab.Files, pw.Tab.Files.RootPath, pw.Tab.Files.ExtraRoots, true)
+			if pw.Tab.Files != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Files.RootPath)) {
+				host.Panels.RebindFilesPanel(pw.Tab.Files, pw.Tab.Files.RootPath, pw.Tab.Files.ExtraRoots, true)
 			}
 		case state.PanelGit:
-			if pw.Tab.Git != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Git.Cwd)) && host.RefreshGitPanel != nil {
-				host.RefreshGitPanel(pw.Tab.Git)
+			if pw.Tab.Git != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Git.Cwd)) {
+				host.Panels.RefreshGitPanel(pw.Tab.Git)
 			}
 		case state.PanelPreview:
-			if pw.Tab.Preview != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Preview.Path)) && host.RefreshPreviewIfChanged != nil {
-				host.RefreshPreviewIfChanged(pw.Tab.Preview)
+			if pw.Tab.Preview != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Preview.Path)) {
+				host.Panels.RefreshPreviewIfChanged(pw.Tab.Preview)
 			}
 		}
 	}

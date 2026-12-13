@@ -34,7 +34,7 @@ import (
 
 func (a *app) resolvePageToolbarFn(_ ui.Reader[theme.Palette], _ stateplugins.RailPageContributor) func() {
 	if a.AgentRuntime.SidebarNav.IsExtensions() {
-		return func() { turnhost.BuildExtensionsTopBar(&a.App) }
+		return func() { turnhost.BuildExtensionsTopBar(&a.App, &a.turnHost) }
 	}
 	return nil
 }

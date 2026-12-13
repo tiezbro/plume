@@ -30,7 +30,6 @@ type Host struct {
 	CreateAndSwitchGitBranch    func(cwd, target string)
 	CreateTurnModel             func(model state.ComposerModel) agent.Model
 	LoadBranchesFor             func(cwd string)
-	NotifyPopoutWindows         func()
 	OpenFilePreview             func(filePath string)
 	PlumeEditorTheme            func(p theme.Palette, bg s.Color) *editor.Theme
 	RefreshGitStatusFor         func(cwd string, force bool)
@@ -40,11 +39,35 @@ type Host struct {
 		model state.ComposerModel,
 		sessionID, cwd, systemPrompt, userPrompt string,
 	) (string, pluginapi.EngineTurnUsage, error)
-	SendDiffCommentsToAgent            func(sessionID, prompt string, fromPopout bool)
-	SwitchGitBranch                    func(cwd, target string)
-	SyncCurrentSessionPanelPersistence func()
+	SendDiffCommentsToAgent func(sessionID, prompt string, fromPopout bool)
+	SwitchGitBranch         func(cwd, target string)
+	WindowSyncer            state.PanelWindowSyncer
 
-	diffDrafts map[string]*diffCommentDraft
+	diffDrafts    map[string]*diffCommentDraft
+	changesCaches map[int]*gitChangesCache
+}
+
+// gitChangesCache 缓存单个 Git 标签页改动视图的派生列表与紧凑目录树，按 tab.Id 归属 Host 生命周期。
+type gitChangesCache struct {
+	rev             int
+	count           int
+	cwd             string
+	stagedItems     []gitutil.DiffItem
+	stagedAdded     int
+	stagedRemoved   int
+	unstagedItems   []gitutil.DiffItem
+	unstagedAdded   int
+	unstagedRemoved int
+	stagedTree      *gitutil.TreeNode
+	unstagedTree    *gitutil.TreeNode
+}
+
+// DisposeTabCache 释放指定 Git 标签页在 Host 中缓存的改动列表与目录树派生数据。
+func DisposeTabCache(h *Host, tabID int) {
+	if h == nil || h.changesCaches == nil {
+		return
+	}
+	delete(h.changesCaches, tabID)
 }
 
 func (h *Host) orEmpty() *Host {
@@ -57,6 +80,22 @@ func (h *Host) orEmpty() *Host {
 type view struct {
 	*state.App
 	host *Host
+}
+
+func (a *view) changesCacheFor(tab *state.PanelTab) *gitChangesCache {
+	// 因为 tab.Id <= 0（如未分配 ID 的临时渲染）共用键 0 会互相覆盖并造成残留，所以改用局部临时缓存不写入 map。
+	if a.host == nil || tab == nil || tab.Id <= 0 {
+		return &gitChangesCache{}
+	}
+	if a.host.changesCaches == nil {
+		a.host.changesCaches = map[int]*gitChangesCache{}
+	}
+	if cache, ok := a.host.changesCaches[tab.Id]; ok && cache != nil {
+		return cache
+	}
+	cache := &gitChangesCache{}
+	a.host.changesCaches[tab.Id] = cache
+	return cache
 }
 
 // watchRev 构造先订阅修订信号再读取派生值的响应式闭包，消除面板各视图重复的修订订阅样板。

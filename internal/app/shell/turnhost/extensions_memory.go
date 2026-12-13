@@ -75,11 +75,9 @@ type TurnOps struct {
 	StopSteward      func()
 }
 
-// WorkspaceOps 封装 turnhost 刷新工作区文件/Git/预览面板与广播文件变更回调（5 字段）。
+// WorkspaceOps 封装 turnhost 刷新工作区文件/Git/预览面板与广播文件变更回调（3 字段）。
 type WorkspaceOps struct {
-	RebindFilesPanel        func(st *state.FilesPanelState, cwd string, extra []string, force bool)
-	RefreshGitPanel         func(st *state.GitPanelState)
-	RefreshPreviewIfChanged func(st *state.PreviewPanelState)
+	Panels                  state.PanelRefresher
 	SyncOpenPanelsWorkspace func(force bool)
 	OnWorkspaceMutated      func(cwd string, paths ...string)
 }
@@ -96,12 +94,15 @@ type ExtensionOps struct {
 	OpenPluginSettings  func(pluginID string)
 }
 
-// Host 组合 turnhost 包所需的四个正交跨业务域子契约，取代隐式 state.Bus 访问。
+// Host 组合 turnhost 包所需的四个正交跨业务域子契约及主线程扩展中心快照缓存，取代隐式 state.Bus 与 any 缓存访问。
 type Host struct {
 	SessionOps
 	TurnOps
 	WorkspaceOps
 	ExtensionOps
+
+	// extHubCache 归属 UI 主线程独占的扩展中心 2s TTL 快照缓存，通过 state.App.AgentRuntime.ExtHubCacheGen 世代号响应失效。
+	extHubCache *extensionsHubSnapshot
 }
 
 func (h *Host) orEmpty() *Host {

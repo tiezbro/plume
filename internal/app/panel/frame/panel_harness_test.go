@@ -51,6 +51,11 @@ var testGateway = magpie.Gateway{
 	},
 }
 
+type nopWindowSyncer struct{}
+
+func (nopWindowSyncer) NotifyPopoutWindows()                {}
+func (nopWindowSyncer) SyncCurrentSessionPanelPersistence() {}
+
 type panelTestApp struct {
 	state.App
 	filesHost   panelfiles.Host
@@ -115,28 +120,25 @@ func newPanelHarness(t *testing.T) *panelHarness {
 		return et
 	}
 	a.filesHost = panelfiles.Host{
-		NotifyPopoutWindows: func() {},
 		OpenFilePreview: func(filePath string) {
 			panelpreview.OpenFilePreview(&a.App, &a.previewHost, filePath)
 		},
-		SyncCurrentSessionPanelPersistence: func() {},
+		WindowSyncer: nopWindowSyncer{},
 	}
 	a.gitHost = panelgit.Host{
-		NotifyPopoutWindows: func() {},
 		OpenFilePreview: func(filePath string) {
 			panelpreview.OpenFilePreview(&a.App, &a.previewHost, filePath)
 		},
-		PlumeEditorTheme:                   plumeEditorTheme,
-		RefreshGitStatusFor:                func(string, bool) {},
-		LoadBranchesFor:                    func(string) {},
-		SyncCurrentSessionPanelPersistence: func() {},
+		PlumeEditorTheme:    plumeEditorTheme,
+		RefreshGitStatusFor: func(string, bool) {},
+		LoadBranchesFor:     func(string) {},
+		WindowSyncer:        nopWindowSyncer{},
 	}
 	a.previewHost = panelpreview.Host{
 		BuildPreviewFileTree: func(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string)) {
 			panelfiles.BuildPreviewFileTree(&a.App, &a.filesHost, keyPrefix, st, openPath, onPick)
 		},
 		ConfigureDocumentMarkdownOptions: func(_ *markdown.Options, _ theme.Palette, _, _ string) {},
-		NotifyPopoutWindows:              func() {},
 		OpenFilesPanel:                   func() { panelfiles.OpenFilesPanel(&a.App, &a.filesHost) },
 		PlumeEditorTheme:                 plumeEditorTheme,
 		PreparePreviewFileTree: func(st *state.FilesPanelState, cwd string, extra []string, openPath string) {
@@ -145,7 +147,7 @@ func newPanelHarness(t *testing.T) *panelHarness {
 		ReplyMarkdownTheme: func(p theme.Palette) *markdown.Theme {
 			return markdown.DefaultTheme(&ui.Theme{Dark: p.Dark})
 		},
-		SyncCurrentSessionPanelPersistence: func() {},
+		WindowSyncer: nopWindowSyncer{},
 	}
 	a.frameHost = panelframe.Host{
 		Files:                              &a.filesHost,

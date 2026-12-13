@@ -31,7 +31,6 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
 	"plume/internal/infra/storage/applog"
-	plugincli "plume/internal/plugin/cli"
 	"plume/internal/plugin/runtime"
 
 	deskmedia "plume/internal/app/desktop/media"
@@ -90,7 +89,7 @@ func Run() {
 	}
 	appCtx, cancelApp := context.WithCancel(context.Background())
 	pluginRT := pluginruntime.NewWithOptions(dataDir, a.RT.Dispatch, func(id string) bool {
-		return a.Prefs.PluginEnabled(id, true)
+		return a.RT.Config().IsPluginEnabled(id, true)
 	})
 	a.pluginRT.Store(pluginRT)
 	a.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
@@ -326,7 +325,7 @@ func linkBundledPluginCLI(dataDir string) {
 	if info, statErr := os.Stat(candidate); statErr != nil || info.IsDir() {
 		return
 	}
-	if _, linkErr := plugincli.EnsureCLILink(dataDir, candidate); linkErr != nil {
+	if _, linkErr := platform.EnsureCLILink(dataDir, candidate); linkErr != nil {
 		log.Printf("plume-plugin cli link warning: %v", linkErr)
 	}
 }

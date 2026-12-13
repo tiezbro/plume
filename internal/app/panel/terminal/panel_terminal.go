@@ -196,8 +196,8 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				}
 				tab.Title = title
 				a.Signals.Notify(kit.DomainPanel)
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 			})
 		},
@@ -211,8 +211,8 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				}
 				tab.SearchStatus = st
 				a.Signals.Notify(kit.DomainPanel)
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 			})
 		},
@@ -239,8 +239,8 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				tab.Exited = true
 				tab.ExitCode = code
 				a.Signals.Notify(kit.DomainPanel)
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 				if onExit != nil {
 					onExit(code)

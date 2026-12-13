@@ -4,6 +4,7 @@ package turnctl
 import (
 	"cmp"
 	"context"
+	"log"
 	"strings"
 	"time"
 
@@ -18,16 +19,29 @@ import (
 )
 
 // SubmitQueueDB 按 FIFO 顺序串行执行队列写库任务，统一经 Runtime.DBWriter 杜绝乱序复活；
-// 极简无头测试未初始化 DBWriter 时同步内联执行以保持严格顺序。
-func (t *Controller) SubmitQueueDB(fn func()) {
+// DBWriter 已关闭拒写时，优先经 UI 调度器弹错提示，无调度器时写日志并返回 false；
+// 极简无头测试未初始化 DBWriter 时同步内联执行以保持严格顺序并返回 true。
+func (t *Controller) SubmitQueueDB(fn func()) bool {
 	if fn == nil {
-		return
+		return false
 	}
-	if t.App.RT != nil && t.App.RT.Data != nil && t.App.RT.Data.DBWriter != nil {
-		t.App.RT.Data.DBWriter.Submit(fn)
-		return
+	if t != nil && t.App != nil && t.App.RT != nil && t.App.RT.Data != nil && t.App.RT.Data.DBWriter != nil {
+		if ok := t.App.RT.Data.DBWriter.Submit(fn); !ok {
+			// 调用方可能运行在后台协程（如外部引擎插话回执），严禁直接调用 PushToast，须先经 DispatchFn 回流主线程。
+			if dispatch := t.App.RT.DispatchFn(); dispatch != nil {
+				a := t.App
+				dispatch(func() {
+					a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast("queue writer closed"), Type: "error"})
+				})
+			} else {
+				log.Printf("turnctl: queue db writer closed, drop write task")
+			}
+			return false
+		}
+		return true
 	}
 	fn()
+	return true
 }
 
 // RemoveQueueItemDB 从 SQLite 队列表中异步移除指定项。
@@ -37,11 +51,13 @@ func (t *Controller) RemoveQueueItemDB(sid, itemID string) {
 		return
 	}
 	rt, store := a.RT, a.RT.Data.Store
-	t.SubmitQueueDB(func() {
+	if !t.SubmitQueueDB(func() {
 		if err := store.RemoveQueueItem(context.Background(), sid, itemID); err != nil {
 			rt.Dispatch(func() { a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(err.Error()), Type: "error"}) })
 		}
-	})
+	}) {
+		log.Printf("turnctl: drop RemoveQueueItemDB session=%s item=%s: queue db writer closed", sid, itemID)
+	}
 }
 
 // PersistQueueItem 将队列项写入 SQLite 并在回流主线程时仅回填元数据，不整结构体覆盖。
@@ -51,7 +67,7 @@ func (t *Controller) PersistQueueItem(view *state.SessionView, item session.Queu
 		return
 	}
 	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
-	t.SubmitQueueDB(func() {
+	if !t.SubmitQueueDB(func() {
 		var (
 			saved session.QueueItem
 			err   error
@@ -81,7 +97,9 @@ func (t *Controller) PersistQueueItem(view *state.SessionView, item session.Queu
 				}
 			}
 		})
-	})
+	}) {
+		log.Printf("turnctl: drop PersistQueueItem session=%s item=%s: queue db writer closed", sid, item.ID)
+	}
 }
 
 // TrySteerActiveEngineCollab 尝试将 CollabHub 就绪的协作回报实时注入正在运行的外部执行引擎回合；

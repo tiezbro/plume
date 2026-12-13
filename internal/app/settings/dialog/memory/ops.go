@@ -164,8 +164,10 @@ func AddUserMemory(st *State, host Host) error {
 }
 
 // ExecuteClear 执行用户已在二次确认弹窗中确认的清空/删除记忆文件操作（显式 confirmed=true）。
+// 当宿主注入 RunAsync 时在后台协程执行磁盘写盘并通过 clearOpGen 世代守卫回流主线程，避免卡顿与重入；
+// 未注入 RunAsync 时同步内联执行以兼容无头单测。
 func ExecuteClear(st *State, host Host) error {
-	if st == nil || st.ClearTarget == nil {
+	if st == nil || st.ClearTarget == nil || st.ClearBusy {
 		return nil
 	}
 	target := *st.ClearTarget
@@ -177,47 +179,51 @@ func ExecuteClear(st *State, host Host) error {
 		return errors.New(st.ActionError)
 	}
 
-	var err error
-	switch target.Kind {
-	case ClearKindUserAll:
-		entries, lErr := host.Store.ListUserEntries()
-		if lErr != nil {
-			err = lErr
-			break
+	st.ClearBusy = true
+	gen := st.clearOpGen + 1
+	st.clearOpGen = gen
+	st.notifyPage()
+
+	// 闭包仅捕获线程安全的 Store 与值拷贝后的 target，严禁在后台协程访问可变 UI 状态 st。
+	store := host.Store
+	work := func() error {
+		switch target.Kind {
+		case ClearKindUserAll:
+			return store.ClearUserEntries(true)
+		case ClearKindLearned:
+			return store.ClearLearnedEntries(target.Workspace, true)
+		case ClearKindSummary:
+			return store.DiscardProjectSummary(target.Workspace, true)
+		case ClearKindProjectAll:
+			return store.ClearProjectMemory(target.Workspace, true)
+		default:
+			return nil
 		}
-		for _, e := range entries {
-			if dErr := host.Store.DeleteUserEntry(e.ID, true); dErr != nil {
-				err = dErr
-				break
-			}
-		}
-	case ClearKindLearned:
-		pm, lErr := host.Store.LoadProjectMemory(target.Workspace)
-		if lErr != nil {
-			err = lErr
-			break
-		}
-		for i := len(pm.LearnedEntries) - 1; i >= 0; i-- {
-			if dErr := host.Store.DeleteLearnedEntry(target.Workspace, i, true); dErr != nil {
-				err = dErr
-				break
-			}
-		}
-	case ClearKindSummary:
-		err = host.Store.DiscardProjectSummary(target.Workspace, true)
-	case ClearKindProjectAll:
-		err = host.Store.ClearProjectMemory(target.Workspace, true)
 	}
-	if err != nil {
-		st.ActionError = err.Error()
-		st.notifyPage()
-		return err
+	onDone := func(err error) {
+		// 仅接受与当前世代号匹配的回流结果，丢弃页面重置前已过期的后台清空回调。
+		if st.clearOpGen != gen {
+			return
+		}
+		st.ClearBusy = false
+		if err != nil {
+			st.ActionError = err.Error()
+			st.notifyPage()
+			return
+		}
+		Reload(st, host)
+		if host.OnChanged != nil {
+			host.OnChanged()
+		}
 	}
-	Reload(st, host)
-	if host.OnChanged != nil {
-		host.OnChanged()
+
+	if host.RunAsync != nil {
+		host.RunAsync(work, onDone)
+		return nil
 	}
-	return nil
+	err := work()
+	onDone(err)
+	return err
 }
 
 func formatUserMemoryContent(entries []corememory.UserEntry) string {

@@ -53,8 +53,8 @@ func (a *view) openReviewPanel(sessionID, cwd, turnKey, title, singleFile string
 		a.Panels.NextPanelTabID++
 		a.InsertPanelTab(&state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelReview, Review: st})
 	}
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }

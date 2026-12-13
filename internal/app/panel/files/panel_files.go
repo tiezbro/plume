@@ -35,8 +35,8 @@ func (a *view) openFilesPanelFor(cwd string, extra []string) {
 			existing.Files = &state.FilesPanelState{}
 		}
 		a.rebindFilesPanel(existing.Files, cwd, extra, false)
-		if a.host.SyncCurrentSessionPanelPersistence != nil {
-			a.host.SyncCurrentSessionPanelPersistence()
+		if a.host.WindowSyncer != nil {
+			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
 		a.Signals.Notify(kit.DomainPanel)
 		return
@@ -50,8 +50,8 @@ func (a *view) openFilesPanelFor(cwd string, extra []string) {
 	}
 	a.InsertPanelTab(tab)
 	a.rebindFilesPanel(st, cwd, extra, true)
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 	a.Signals.Notify(kit.DomainPanel)
 }
@@ -294,8 +294,8 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 				}
 			}
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

@@ -33,6 +33,8 @@ type State struct {
 
 	Preview     *PreviewFile
 	ClearTarget *ClearTarget
+	ClearBusy   bool
+	clearOpGen  uint64
 
 	// 内部 MyGo 1.0 细粒度响应式信号（随视图挂载惰性初始化，全部卸载后回收）。
 	activeViews       int
@@ -49,17 +51,9 @@ type State struct {
 	clearRev          *ui.Signal[uint64]
 }
 
-// StateFor 惰性初始化并从 *any 槽位取回强类型 *State。
-func StateFor(slot *any) *State {
-	if slot == nil {
-		return &State{Settings: corememory.DefaultSettings()}
-	}
-	if existing, ok := (*slot).(*State); ok && existing != nil {
-		return existing
-	}
-	st := &State{Settings: corememory.DefaultSettings()}
-	*slot = st
-	return st
+// NewState 创建「设置 › 个性化 › 记忆」页的强类型状态实例并载入默认记忆设置。
+func NewState() *State {
+	return &State{Settings: corememory.DefaultSettings()}
 }
 
 func (s *State) mount(host Host) {
@@ -179,6 +173,10 @@ func (s *State) setClearTarget(target *ClearTarget) {
 	if s == nil {
 		return
 	}
+	// 清空任务在途期间拒绝再打开新的二次确认弹窗，避免并发清空交错。
+	if target != nil && s.ClearBusy {
+		return
+	}
 	s.ClearTarget = target
 	if s.clearOpenSig != nil {
 		if target != nil {
@@ -227,6 +225,9 @@ func (s *State) ResetOverlays() {
 	s.ProjectMenuOpen = false
 	s.Preview = nil
 	s.ClearTarget = nil
+	s.ClearBusy = false
+	// 递增清空操作世代号，使关闭设置页前尚未回流的后台清空回调在主线程自动失效。
+	s.clearOpGen++
 	s.FocusField = ""
 	s.NewUserDraft = ""
 	s.ActionError = ""

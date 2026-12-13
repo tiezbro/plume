@@ -380,6 +380,10 @@ func (a *view) cleanupPanelTab(tab *state.PanelTab) {
 		if tab.Files != nil {
 			tab.Files.StopWatchers()
 		}
+	case state.PanelGit:
+		if a.host != nil {
+			git.DisposeTabCache(a.host.Git, tab.Id)
+		}
 	case state.PanelPreview:
 		if tab.Preview != nil {
 			tab.Preview.StopLoad()

@@ -52,8 +52,8 @@ func (a *view) loadGitHistory(st *state.GitPanelState, force bool) {
 			}
 			st.CommitsRev++
 			a.Signals.Notify(kit.DomainPanel)
-			if err == nil && a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if err == nil && a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()
@@ -86,8 +86,8 @@ func (a *view) toggleGitHistoryCommit(st *state.GitPanelState, sha string) {
 				st.CommitFiles = files
 			}
 			a.Signals.Notify(kit.DomainPanel)
-			if err == nil && a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if err == nil && a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

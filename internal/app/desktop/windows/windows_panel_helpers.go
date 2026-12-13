@@ -168,8 +168,8 @@ func (a *view) attachPanelPopoutFocus(pw *state.PanelPopoutWindow, win state.Pop
 		fw.OnFocus(func() {
 			a.SetPopoutWindowFocused(pw, true)
 			rt.PostUI(func() {
-				if !pw.Closing && !pw.Docking && pw.Tab != nil && pw.Tab.Kind == state.PanelPreview && pw.Tab.Preview != nil && host.RefreshPreviewIfChanged != nil {
-					host.RefreshPreviewIfChanged(pw.Tab.Preview)
+				if !pw.Closing && !pw.Docking && pw.Tab != nil && pw.Tab.Kind == state.PanelPreview && pw.Tab.Preview != nil && host.Panels != nil {
+					host.Panels.RefreshPreviewIfChanged(pw.Tab.Preview)
 				}
 			})
 		})

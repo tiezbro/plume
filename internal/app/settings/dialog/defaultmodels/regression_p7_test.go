@@ -13,7 +13,7 @@ import (
 )
 
 func TestP7DefaultModelsDynamicOptionsAndLocaleRefresh(t *testing.T) {
-	st := StateFor(nil)
+	st := NewState()
 	rev := ui.NewSignal(uint64(0))
 	chatOpts := sampleChatOptions()
 	imgOpts := sampleImageOptions()

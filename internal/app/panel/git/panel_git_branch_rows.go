@@ -392,8 +392,8 @@ func (a *view) triggerSilentGitFetch(st *state.GitPanelState, root string) {
 					cp := st.Status
 					a.Workspace.GitStatus = &cp
 				}
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 			}
 			a.Signals.Notify(kit.DomainPanel)

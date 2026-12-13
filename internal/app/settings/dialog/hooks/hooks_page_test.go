@@ -45,7 +45,7 @@ func TestHooksPageProjectPendingTrustApproveRejectAndRecords(t *testing.T) {
 	fp := corehooks.Fingerprint(corehooks.EventPreToolUse, "bash", seed.Events[corehooks.EventPreToolUse][0].Hooks[0])
 
 	recordsClicked := false
-	st := StateFor(nil)
+	st := NewState()
 	st.SelectProject("p1")
 	host := Host{
 		Store:              store,
@@ -128,7 +128,7 @@ func TestHooksEditorProjectAutoTrustFocusBindAndDeleteConfirm(t *testing.T) {
 	store := corehooks.NewStore(dataDir)
 
 	changedCalls := 0
-	st := StateFor(nil)
+	st := NewState()
 	st.SelectProject("p1")
 	host := Host{
 		Store:   store,
@@ -273,7 +273,7 @@ func TestHooksGlobalScopeCreateEditAndProjectDropdownSwitch(t *testing.T) {
 	projB := t.TempDir()
 	store := corehooks.NewStore(dataDir)
 
-	st := StateFor(nil)
+	st := NewState()
 	host := Host{
 		Store:   store,
 		Reduced: true,
@@ -365,7 +365,7 @@ func assertNoReactiveIssues(t *testing.T, tester *ui.Tester) {
 
 func TestHooksPageDisplaysEnginePhysicalBoundaryBanner(t *testing.T) {
 	store := corehooks.NewStore(t.TempDir())
-	st := StateFor(nil)
+	st := NewState()
 	host := Host{Store: store, Reduced: true}
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)

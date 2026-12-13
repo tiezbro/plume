@@ -111,18 +111,63 @@ func (inst *runningInstance) isBusyLocked() bool {
 	return inst.inflightBusiness > 0
 }
 
-func (inst *runningInstance) markSurfaceMounted(surfaceID string, mounted bool) {
+// beginSurfaceMount 为即将发起的 ui.mount 分配该 surfaceID 的单调递增序号，用于拦截迟到响应覆写卸载态。
+func (inst *runningInstance) beginSurfaceMount(surfaceID string) uint64 {
+	if surfaceID == "" {
+		return 0
+	}
+	inst.mu.Lock()
+	if inst.surfaceSeq == nil {
+		inst.surfaceSeq = make(map[string]uint64)
+	}
+	inst.surfaceSeq[surfaceID]++
+	seq := inst.surfaceSeq[surfaceID]
+	inst.mu.Unlock()
+	return seq
+}
+
+// commitSurfaceMount 仅当 surfaceID 仍停留在本次挂载序号 seq 时写入活跃挂载态；若期间已被卸载或新挂载覆盖则跳过并返回 false。
+func (inst *runningInstance) commitSurfaceMount(surfaceID string, seq uint64) bool {
+	if surfaceID == "" || seq == 0 {
+		return false
+	}
+	var now time.Time
+	if inst.host != nil && inst.host.clock != nil {
+		now = inst.host.clock.Now()
+	}
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	if inst.surfaceSeq[surfaceID] != seq {
+		return false
+	}
+	if inst.mountedSurfaces == nil {
+		inst.mountedSurfaces = make(map[string]uint64)
+	}
+	inst.mountedSurfaces[surfaceID] = seq
+	if !now.IsZero() {
+		inst.lastBusinessAt = now
+	}
+	return true
+}
+
+// markSurfaceUnmounted 推进 surfaceID 的单调序号并清除活跃挂载记录，使更早发出的在途 MountUI 迟到后无法回写。
+func (inst *runningInstance) markSurfaceUnmounted(surfaceID string) {
 	if surfaceID == "" {
 		return
 	}
-	now := inst.host.clock.Now()
-	inst.mu.Lock()
-	if mounted {
-		inst.mountedSurfaces[surfaceID] = struct{}{}
-	} else {
-		delete(inst.mountedSurfaces, surfaceID)
+	var now time.Time
+	if inst.host != nil && inst.host.clock != nil {
+		now = inst.host.clock.Now()
 	}
-	inst.lastBusinessAt = now
+	inst.mu.Lock()
+	if inst.surfaceSeq == nil {
+		inst.surfaceSeq = make(map[string]uint64)
+	}
+	inst.surfaceSeq[surfaceID]++
+	delete(inst.mountedSurfaces, surfaceID)
+	if !now.IsZero() {
+		inst.lastBusinessAt = now
+	}
 	inst.mu.Unlock()
 }
 

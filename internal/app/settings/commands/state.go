@@ -315,15 +315,7 @@ func (s *State) SetPending(path string, pending bool) {
 	}
 }
 
-// StateFor 在调用方持有的不透明槽位中懒初始化并返回强类型 *State，避免 state 内核反向依赖本包。
-func StateFor(slot *any) *State {
-	if slot == nil {
-		return &State{}
-	}
-	if existing, ok := (*slot).(*State); ok && existing != nil {
-		return existing
-	}
-	st := &State{}
-	*slot = st
-	return st
+// NewState 创建命令设置页的强类型状态实例。
+func NewState() *State {
+	return &State{}
 }

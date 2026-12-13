@@ -18,12 +18,14 @@ import (
 )
 
 func (a *view) commandsState() *commandsview.State {
-	return commandsview.StateFor(&a.Settings.SettingsCommands)
+	return a.host.commandsState()
 }
 
 func (a *view) deactivateCommandsSettings() {
 	a.Settings.SettingsCommandsActive = false
-	a.commandsState().ResetOverlays()
+	if a.host != nil && a.host.commands != nil {
+		a.host.commands.ResetOverlays()
+	}
 }
 
 func (a *view) switchSettingsSection(id state.SettingsSectionID) {

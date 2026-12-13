@@ -2,6 +2,7 @@ package memory
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -231,5 +232,140 @@ func TestLearnToolDedupUpdateRedactionAndBudget(t *testing.T) {
 	}
 	if err := store.DeleteLearnedEntry(mainRepo, 0, true); err != nil {
 		t.Fatalf("DeleteLearnedEntry confirmed failed: %v", err)
+	}
+}
+
+func TestClearUserEntriesBatchAtomicAndCorruptionGuard(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC))
+	store := NewStore(t.TempDir(), clk.Now)
+
+	// 1. 未确认拒绝清空；原本为空时直接返回且不落盘新建 user.json。
+	if err := store.ClearUserEntries(false); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("expected ErrConfirmationRequired, got %v", err)
+	}
+	if err := store.ClearUserEntries(true); err != nil {
+		t.Fatalf("ClearUserEntries on empty store failed: %v", err)
+	}
+	userJSONPath := filepath.Join(store.RootDir(), userJSONName)
+	if _, err := os.Stat(userJSONPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty ClearUserEntries should not create user.json, stat err=%v", err)
+	}
+
+	// 2. 准备 100 条用户记忆并冻结会话快照，验证单次原子清空。
+	now := clk.Now().UnixMilli()
+	seed := make([]UserEntry, 100)
+	for i := range seed {
+		seed[i] = UserEntry{
+			ID:        fmt.Sprintf("mem-%03d", i),
+			Content:   fmt.Sprintf("用户偏好条目 #%d", i),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+	}
+	store.mu.Lock()
+	if err := store.writeUserEntriesLocked(seed); err != nil {
+		store.mu.Unlock()
+		t.Fatalf("seed 100 user entries failed: %v", err)
+	}
+	store.mu.Unlock()
+
+	snapBefore, err := store.SnapshotForSession("sess-user-clear", "")
+	if err != nil || len(snapBefore.UserEntries) != 100 {
+		t.Fatalf("expected 100 frozen user entries, got len=%d err=%v", len(snapBefore.UserEntries), err)
+	}
+
+	var writeCount int
+	store.writeFile = func(path string, data []byte, perm os.FileMode) error {
+		writeCount++
+		return atomicWriteFile(path, data, perm)
+	}
+	if err := store.ClearUserEntries(true); err != nil {
+		t.Fatalf("ClearUserEntries(true) failed: %v", err)
+	}
+	if writeCount != 2 {
+		t.Fatalf("expected O(1) atomic writes (user.json + USER_MEMORY.md = 2) for 100 entries, got %d", writeCount)
+	}
+	store.writeFile = nil
+	entriesAfter, err := store.ListUserEntries()
+	if err != nil || len(entriesAfter) != 0 {
+		t.Fatalf("expected 0 user entries after clear, got len=%d err=%v", len(entriesAfter), err)
+	}
+	mdRaw, err := os.ReadFile(store.UserMemoryFilePath())
+	if err != nil || len(mdRaw) != 0 {
+		t.Fatalf("expected empty USER_MEMORY.md after clear, got %q err=%v", string(mdRaw), err)
+	}
+	snapAfter, err := store.SnapshotForSession("sess-user-clear", "")
+	if err != nil || len(snapAfter.UserEntries) != 0 {
+		t.Fatalf("expected cleared frozen snapshot, got len=%d err=%v", len(snapAfter.UserEntries), err)
+	}
+
+	// 3. user.json 损坏时必须报错且保留原文件不被覆盖。
+	const corrupt = "{corrupt json"
+	if err := os.WriteFile(userJSONPath, []byte(corrupt), 0o600); err != nil {
+		t.Fatalf("write corrupt user.json: %v", err)
+	}
+	if err := store.ClearUserEntries(true); err == nil {
+		t.Fatal("expected error when clearing corrupted user.json")
+	}
+	gotCorrupt, err := os.ReadFile(userJSONPath)
+	if err != nil || string(gotCorrupt) != corrupt {
+		t.Fatalf("corrupted user.json must not be overwritten: got=%q err=%v", string(gotCorrupt), err)
+	}
+}
+
+func TestClearLearnedEntriesBatchAtomicAndEpochBump(t *testing.T) {
+	mainRepo, worktreeDir, _ := makeFakeRepoWithWorktree(t)
+	clk := newFakeClock(time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC))
+	store := NewStore(t.TempDir(), clk.Now)
+
+	canonical, projDir, err := store.ProjectDir(worktreeDir)
+	if err != nil {
+		t.Fatalf("ProjectDir failed: %v", err)
+	}
+	learnedSeed := make([]string, 50)
+	for i := range learnedSeed {
+		learnedSeed[i] = fmt.Sprintf("项目教训条目 #%d：遵循统一规范", i)
+	}
+	if err := writeLearnedEntriesFile(filepath.Join(projDir, learnedFileName), learnedSeed); err != nil {
+		t.Fatalf("seed learned entries failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, summaryFileName), []byte("## Summary\n\n- keep me\n"), 0o600); err != nil {
+		t.Fatalf("seed MEMORY.md failed: %v", err)
+	}
+
+	snapBefore, err := store.SnapshotForSession("sess-learned-clear", worktreeDir)
+	if err != nil || snapBefore.LearnedRaw == "" {
+		t.Fatalf("expected non-empty frozen learned snapshot, got %+v err=%v", snapBefore, err)
+	}
+
+	if err := store.ClearLearnedEntries(worktreeDir, false); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("expected ErrConfirmationRequired, got %v", err)
+	}
+
+	store.mu.Lock()
+	epochBefore := store.projectEpochLocked(canonical)
+	store.mu.Unlock()
+
+	if err := store.ClearLearnedEntries(worktreeDir, true); err != nil {
+		t.Fatalf("ClearLearnedEntries(true) failed: %v", err)
+	}
+
+	store.mu.Lock()
+	epochAfter := store.projectEpochLocked(canonical)
+	store.mu.Unlock()
+	if epochAfter != epochBefore+1 {
+		t.Fatalf("expected projectEpoch bumped once (%d -> %d), got %d", epochBefore, epochBefore+1, epochAfter)
+	}
+
+	pmAfter, err := store.LoadProjectMemory(mainRepo)
+	if err != nil || len(pmAfter.LearnedEntries) != 0 || pmAfter.LearnedRaw != "" {
+		t.Fatalf("expected empty learned.md after clear, got entries=%d raw=%q err=%v", len(pmAfter.LearnedEntries), pmAfter.LearnedRaw, err)
+	}
+	if !strings.Contains(pmAfter.SummaryRaw, "keep me") {
+		t.Fatalf("ClearLearnedEntries must preserve MEMORY.md, got %q", pmAfter.SummaryRaw)
+	}
+	snapAfter, err := store.SnapshotForSession("sess-learned-clear", mainRepo)
+	if err != nil || snapAfter.LearnedRaw != "" {
+		t.Fatalf("expected project frozen snapshot invalidated, got %+v err=%v", snapAfter, err)
 	}
 }

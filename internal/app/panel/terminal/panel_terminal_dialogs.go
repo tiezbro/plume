@@ -223,11 +223,9 @@ func (a *view) commitTerminalRename() {
 	a.Overlays.Confirms.TerminalRename = nil
 	if tab := a.findTerminalPanelTab(st.TabID); tab != nil && tab.Kind == state.PanelTerminal {
 		tab.CustomTitle = strings.TrimSpace(st.Draft)
-		if a.host.SyncCurrentSessionPanelPersistence != nil {
-			a.host.SyncCurrentSessionPanelPersistence()
-		}
-		if a.host.NotifyPopoutWindows != nil {
-			a.host.NotifyPopoutWindows()
+		if a.host.WindowSyncer != nil {
+			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
+			a.host.WindowSyncer.NotifyPopoutWindows()
 		}
 	}
 	a.Signals.Notify(kit.DomainOverlays, kit.DomainPanel)

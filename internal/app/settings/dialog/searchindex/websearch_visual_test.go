@@ -39,7 +39,7 @@ func TestWebSearchLayoutNoOverflowAcrossWidthsAndLocales(t *testing.T) {
 			_, _ = store.SetKey(websearch.KeyTavily, "tvly-demo-123456")
 			_, _ = store.SetProvider(websearch.ProviderTavily)
 
-			st := WebSearchStateFor(nil)
+			st := NewWebSearchState()
 			st.ExpandedKey = websearch.KeyTavily
 			host := WebSearchHost{
 				Store:     store,
@@ -102,7 +102,7 @@ func TestWebSearchVisualSnapshots(t *testing.T) {
 		if err != nil {
 			t.Fatalf("初始化 store 失败：%v", err)
 		}
-		st := WebSearchStateFor(nil)
+		st := NewWebSearchState()
 		if setup != nil {
 			setup(store, st)
 		}

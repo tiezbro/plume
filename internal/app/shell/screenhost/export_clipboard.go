@@ -4,6 +4,7 @@ package screenhost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,9 +23,6 @@ const (
 	exportDirsFileName     = "plugin-export-dirs.json"
 	maxExportDirsPerPlugin = 32
 )
-
-func (s *Service) lockExport()   { s.exportSem <- struct{}{} }
-func (s *Service) unlockExport() { <-s.exportSem }
 
 // WriteClipboardText 将纯文本写入系统剪贴板。
 func (s *Service) WriteClipboardText(_ context.Context, text string) error {
@@ -74,20 +72,32 @@ func (s *Service) AllowExportDir(pluginID, rawDir string) error {
 	if err != nil {
 		return err
 	}
-	s.lockExport()
-	defer s.unlockExport()
-	s.loadExportDirsLocked()
+	s.exportMu.Lock()
+	defer s.exportMu.Unlock()
+	if err := s.loadExportDirsLocked(); err != nil {
+		return err
+	}
 	cur := s.exportDirs[pid]
 	if slices.Contains(cur, resolved) {
 		return nil
 	}
+	nextSlice := make([]string, 0, min(len(cur)+1, maxExportDirsPerPlugin))
 	if len(cur) >= maxExportDirsPerPlugin {
-		cur = append(cur[1:], resolved)
+		nextSlice = append(nextSlice, cur[len(cur)-maxExportDirsPerPlugin+1:]...)
 	} else {
-		cur = append(cur, resolved)
+		nextSlice = append(nextSlice, cur...)
 	}
-	s.exportDirs[pid] = cur
-	return s.saveExportDirsLocked()
+	nextSlice = append(nextSlice, resolved)
+
+	nextMap := cloneExportDirsMap(s.exportDirs)
+	nextMap[pid] = nextSlice
+
+	// 因为写盘可能因权限或磁盘异常失败，所以先对候选快照原子落盘，成功后再提交内存表。
+	if err := s.saveExportDirsMap(nextMap); err != nil {
+		return err
+	}
+	s.exportDirs = nextMap
+	return nil
 }
 
 // ExportMediaFile 将 media:// 资产写入桌面目录或该插件已获用户授权的导出目录，严防目录穿越与符号链接越界。
@@ -148,10 +158,10 @@ func (s *Service) resolveAuthorizedExportDir(pluginID, rawDir string) (string, e
 		return resolveSafeDir(abs)
 	}
 
-	s.lockExport()
-	s.loadExportDirsLocked()
-	allowed := slices.Clone(s.exportDirs[pluginID])
-	s.unlockExport()
+	allowed, err := s.allowedExportDirs(pluginID)
+	if err != nil {
+		return "", err
+	}
 
 	for _, root := range allowed {
 		if isWithinDir(cand, root) {
@@ -164,36 +174,64 @@ func (s *Service) resolveAuthorizedExportDir(pluginID, rawDir string) (string, e
 	return "", pluginapi.NewError(pluginapi.CodePermissionDenied, "export directory is not authorized; pick directory via host dialog first")
 }
 
-func (s *Service) loadExportDirsLocked() {
-	if s.exportLoaded {
-		return
+func (s *Service) allowedExportDirs(pluginID string) ([]string, error) {
+	s.exportMu.Lock()
+	defer s.exportMu.Unlock()
+	if err := s.loadExportDirsLocked(); err != nil {
+		return nil, err
 	}
-	s.exportLoaded = true
-	if strings.TrimSpace(s.cfg.DataDir) == "" {
-		return
-	}
-	raw, err := os.ReadFile(filepath.Join(s.cfg.DataDir, exportDirsFileName))
-	if err != nil || len(raw) == 0 {
-		return
-	}
-	var loaded map[string][]string
-	if json.Unmarshal(raw, &loaded) == nil && loaded != nil {
-		s.exportDirs = loaded
-	}
+	return slices.Clone(s.exportDirs[pluginID]), nil
 }
 
-func (s *Service) saveExportDirsLocked() error {
+func (s *Service) loadExportDirsLocked() error {
+	if s.exportLoaded {
+		return nil
+	}
+	if strings.TrimSpace(s.cfg.DataDir) == "" {
+		s.exportLoaded = true
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(s.cfg.DataDir, exportDirsFileName))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.exportLoaded = true
+			return nil
+		}
+		// 因为真实读盘错误不能当作空表处理，所以不置 exportLoaded 且不覆盖已有授权。
+		return err
+	}
+	var loaded map[string][]string
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return err
+	}
+	if loaded == nil {
+		loaded = make(map[string][]string)
+	}
+	s.exportDirs = loaded
+	s.exportLoaded = true
+	return nil
+}
+
+func (s *Service) saveExportDirsMap(dirs map[string][]string) error {
 	if strings.TrimSpace(s.cfg.DataDir) == "" {
 		return nil
 	}
 	if err := os.MkdirAll(s.cfg.DataDir, 0o700); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(s.exportDirs, "", "  ")
+	raw, err := json.MarshalIndent(dirs, "", "  ")
 	if err != nil {
 		return err
 	}
 	return atomicfile.WritePrivate(filepath.Join(s.cfg.DataDir, exportDirsFileName), raw)
+}
+
+func cloneExportDirsMap(src map[string][]string) map[string][]string {
+	dst := make(map[string][]string, len(src)+1)
+	for k, v := range src {
+		dst[k] = slices.Clone(v)
+	}
+	return dst
 }
 
 // DefaultDesktopDir 返回系统桌面路径（不存在时回退用户主目录或临时目录）。

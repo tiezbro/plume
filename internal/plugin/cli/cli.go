@@ -85,17 +85,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  link [dir]     在 <DataDir>/bin 生成 plume-plugin 可执行入口（Windows 为 .cmd）")
 }
 
-func defaultPlumeDataDir() string {
-	if env := strings.TrimSpace(os.Getenv("PLUME_MYGO_HOME")); env != "" {
-		return filepath.Clean(env)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ".plume-mygo"
-	}
-	return filepath.Join(home, ".plume-mygo")
-}
-
 func readManifestFromDir(absDir string) (pluginapi.Manifest, []byte, error) {
 	manifestPath := filepath.Join(absDir, "manifest.json")
 	info, err := os.Lstat(manifestPath)

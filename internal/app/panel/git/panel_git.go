@@ -47,8 +47,8 @@ func (a *view) openGitPanelFor(cwd string) {
 			}
 			a.refreshGitPanel(existing.Git)
 		}
-		if a.host.SyncCurrentSessionPanelPersistence != nil {
-			a.host.SyncCurrentSessionPanelPersistence()
+		if a.host.WindowSyncer != nil {
+			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
 		a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 		return
@@ -58,8 +58,8 @@ func (a *view) openGitPanelFor(cwd string) {
 	tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelGit, Git: st}
 	a.InsertPanelTab(tab)
 	a.refreshGitPanel(st)
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
@@ -148,8 +148,8 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 					st.StatusRev++
 				}
 				a.Signals.Notify(kit.DomainPanel)
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 				return
 			}
@@ -172,8 +172,8 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 				a.triggerSilentGitFetch(st, res.Root)
 			}
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

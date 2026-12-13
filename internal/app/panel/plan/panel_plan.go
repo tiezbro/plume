@@ -62,8 +62,8 @@ func (a *view) attachOrFocusPlanTab(sessionID string, st *statewf.PlanPanelState
 		a.DropActiveStartTab()
 		existing.Plan = st
 		a.Panels.ActivePanelTabID = existing.Id
-		if a.host.SyncCurrentSessionPanelPersistence != nil {
-			a.host.SyncCurrentSessionPanelPersistence()
+		if a.host.WindowSyncer != nil {
+			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
 		a.Signals.Notify(kit.DomainPanel)
 		return
@@ -75,8 +75,8 @@ func (a *view) attachOrFocusPlanTab(sessionID string, st *statewf.PlanPanelState
 		Plan: st,
 	}
 	a.InsertPanelTab(tab)
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 	a.Signals.Notify(kit.DomainPanel)
 }
@@ -107,15 +107,15 @@ func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
 				log.Printf("plume: async read plan file %q failed: %v", path, err)
 				a.PushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				a.Signals.Notify(kit.DomainPanel)
-				if a.host.NotifyPopoutWindows != nil {
-					a.host.NotifyPopoutWindows()
+				if a.host.WindowSyncer != nil {
+					a.host.WindowSyncer.NotifyPopoutWindows()
 				}
 				return
 			}
 			st.Markdown = string(raw)
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	})

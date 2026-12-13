@@ -1,4 +1,4 @@
-// extensions_hub_cache.go 提供扩展中心 2s TTL/脏标记快照缓存、MCP 用户级 Vault 加密读写与项目级明文机密拦截。
+// extensions_hub_cache.go 提供扩展中心 2s TTL/世代号快照缓存、MCP 用户级 Vault 加密读写与项目级明文机密拦截。
 package turnhost
 
 import (
@@ -26,7 +26,7 @@ const extensionsHubCacheTTL = 2 * time.Second
 
 type extensionsHubSnapshot struct {
 	cwd           string
-	gen           uint64
+	cacheGen      uint64
 	fetchedAt     time.Time
 	valid         bool
 	skillRes      skills.SkillLoadResult
@@ -40,39 +40,42 @@ type extensionsHubSnapshot struct {
 	magpieSum     stateext.MagpieSummary
 }
 
-func hubCacheFor(s *state.App) *extensionsHubSnapshot {
-	if s == nil {
-		return &extensionsHubSnapshot{}
+func cachedHubSnapshot(th *Host) *extensionsHubSnapshot {
+	if th != nil && th.extHubCache != nil {
+		return th.extHubCache
 	}
-	if cur, ok := s.AgentRuntime.ExtHubCache.(*extensionsHubSnapshot); ok && cur != nil {
-		return cur
-	}
-	snap := &extensionsHubSnapshot{}
-	s.AgentRuntime.ExtHubCache = snap
-	return snap
+	return &extensionsHubSnapshot{}
 }
 
-// InvalidateExtensionsHubCache 标脏并失效扩展中心快照缓存，下次渲染立即重新加载技能与 MCP 状态。
+// InvalidateExtensionsHubCache 递增扩展中心快照缓存世代号以立即失效缓存，下次渲染重新加载技能与 MCP 状态。
 func InvalidateExtensionsHubCache(s *state.App) {
 	if s == nil {
 		return
 	}
-	c := hubCacheFor(s)
-	c.gen++
-	c.valid = false
+	// 因为全仓各处失效调用方仅持有 *state.App，所以通过递增 ExtHubCacheGen 驱动 turnhost.Host.extHubCache 失效。
+	s.AgentRuntime.ExtHubCacheGen++
 	marketops.ClearIconNegativeCache(s, true)
 	syncExtensionsHub(s)
 }
 
 func loadExtensionsHubSnapshot(s *state.App, th *Host, cwd string) *extensionsHubSnapshot {
-	cache := hubCacheFor(s)
+	if s == nil {
+		return &extensionsHubSnapshot{}
+	}
 	cleanCWD := strings.TrimSpace(cwd)
 	now := time.Now()
-	if cache.valid && cache.cwd == cleanCWD && now.Sub(cache.fetchedAt) < extensionsHubCacheTTL {
-		return cache
+	wantGen := s.AgentRuntime.ExtHubCacheGen
+	if th != nil && th.extHubCache != nil {
+		cache := th.extHubCache
+		if cache.valid && cache.cacheGen == wantGen && cache.cwd == cleanCWD && now.Sub(cache.fetchedAt) < extensionsHubCacheTTL {
+			return cache
+		}
 	}
 
-	b := s.RT.Ext.ExtBundle
+	var b *toolsext.Bundle
+	if s.RT != nil && s.RT.Ext != nil {
+		b = s.RT.Ext.ExtBundle
+	}
 	skillRes := loadSkillsForWorkspace(b, cleanCWD)
 	userCfg, projSrvs, extSrvs := loadMCPConfigs(s)
 	plugins := stateext.PluginEntriesFromConfig(userCfg)
@@ -108,20 +111,27 @@ func loadExtensionsHubSnapshot(s *state.App, th *Host, cwd string) *extensionsHu
 		}
 	}
 
-	cache.cwd = cleanCWD
-	cache.fetchedAt = now
-	cache.valid = true
-	cache.skillRes = skillRes
-	cache.userCfg = userCfg
-	cache.projSrvs = projSrvs
-	cache.extSrvs = extSrvs
-	cache.plugins = plugins
-	cache.pluginSources = coremarket.ResolvePluginSources(s.DataDir, os.Getenv("PLUME_PLUGIN_PATHS"), nil, coremarket.DefaultHostSDKVersion)
-	cache.pluginMeta = collectInstalledPluginMeta(s, th, cache.pluginSources)
-	cache.connectors = connectors
-	cache.magpieSum = magpieSum
-	marketops.LoadLocalBundleIconsAsync(s, skillRes, cache.pluginSources)
-	return cache
+	pluginSources := coremarket.ResolvePluginSources(s.DataDir, os.Getenv("PLUME_PLUGIN_PATHS"), nil, coremarket.DefaultHostSDKVersion)
+	snap := &extensionsHubSnapshot{
+		cwd:           cleanCWD,
+		cacheGen:      wantGen,
+		fetchedAt:     now,
+		valid:         true,
+		skillRes:      skillRes,
+		userCfg:       userCfg,
+		projSrvs:      projSrvs,
+		extSrvs:       extSrvs,
+		plugins:       plugins,
+		pluginSources: pluginSources,
+		pluginMeta:    collectInstalledPluginMeta(s, th, pluginSources),
+		connectors:    connectors,
+		magpieSum:     magpieSum,
+	}
+	if th != nil {
+		th.extHubCache = snap
+	}
+	marketops.LoadLocalBundleIconsAsync(s, skillRes, snap.pluginSources)
+	return snap
 }
 
 func readUserMCPConfig(s *state.App, path string) (store.ConfigFile, error) {

@@ -58,14 +58,14 @@ func TestP7TestElapsedTickNoDomainSettingsBroadcastAndRenameKeepsFocus(t *testin
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
+	host := &Host{Providers: &setproviders.Host{NotifyPopoutWindows: func() {}}}
 	t.Cleanup(func() {
-		setproviders.CancelProviderTest(a, "prov-1", "")
+		setproviders.CancelProviderTest(a, host.Providers, "prov-1", "")
 		drain()
 	})
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	m := locales.In("zh-Hans")
-	host := &Host{Providers: &setproviders.Host{NotifyPopoutWindows: func() {}}}
 
 	domainSettingsBumps := 0
 	tester := ui.NewTester(func() {
@@ -95,7 +95,7 @@ func TestP7TestElapsedTickNoDomainSettingsBroadcastAndRenameKeepsFocus(t *testin
 	}
 
 	// 2. 启动真实测速并推进独立 elapsed tick 信号，验证不广播 DomainSettings 且重命名框全程不失焦。
-	setproviders.RunProviderTest(a, "prov-1", "")
+	setproviders.RunProviderTest(a, host.Providers, "prov-1", "")
 	tester.Frame()
 
 	domainSettingsBumps = 0
@@ -122,7 +122,7 @@ func TestP7TestElapsedTickNoDomainSettingsBroadcastAndRenameKeepsFocus(t *testin
 	// 退出重命名并取消测速，测试 API Key 输入与行更多菜单锚点零 DomainSettings 广播。
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
-	setproviders.CancelProviderTest(a, "prov-1", "")
+	setproviders.CancelProviderTest(a, host.Providers, "prov-1", "")
 	drain()
 	tester.Frame()
 

@@ -35,6 +35,14 @@ type Store struct {
 	frozen       map[string]SessionSnapshot
 	projectEpoch map[string]uint64
 	homeDir      string
+	writeFile    func(path string, data []byte, perm os.FileMode) error
+}
+
+func (s *Store) writeAtomic(path string, data []byte, perm os.FileMode) error {
+	if s.writeFile != nil {
+		return s.writeFile(path, data, perm)
+	}
+	return atomicWriteFile(path, data, perm)
 }
 
 // NewStore 在 dataDir/memory 下创建记忆存储实例；clock 为空时默认使用 time.Now。
@@ -180,6 +188,31 @@ func (s *Store) DeleteUserEntry(id string, confirmed bool) error {
 	return nil
 }
 
+// ClearUserEntries 单次加锁原子清空全部用户全局记忆（需显式 confirmed=true），
+// 先校验现存 user.json（损坏时报错不覆盖），写盘次数与条目数无关，清后下一次请求生效。
+func (s *Store) ClearUserEntries(confirmed bool) error {
+	if !confirmed {
+		return ErrConfirmationRequired
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := s.readUserEntriesLocked()
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		clear(s.frozen)
+		return nil
+	}
+	// 先原子写空 user.json（权威事实源）并在成功后立即清冻结快照，
+	// 避免后续 USER_MEMORY.md 写入失败时内存会话快照仍残留旧用户记忆。
+	if err := s.writeAtomic(filepath.Join(s.rootDir, userJSONName), []byte("[]\n"), 0o600); err != nil {
+		return err
+	}
+	clear(s.frozen)
+	return s.writeAtomic(s.UserMemoryFilePath(), []byte{}, 0o600)
+}
+
 // LoadProjectMemory 加载指定工作区（自动归属主仓）下的双源项目记忆与元数据。
 func (s *Store) LoadProjectMemory(projectCWD string) (ProjectMemory, error) {
 	s.mu.Lock()
@@ -230,6 +263,26 @@ func (s *Store) DeleteLearnedEntry(projectCWD string, index int, confirmed bool)
 	if err := writeLearnedEntriesFile(pm.LearnedPath, next); err != nil {
 		return err
 	}
+	s.invalidateProjectFrozenLocked(pm.CanonicalPath)
+	return nil
+}
+
+// ClearLearnedEntries 单次加锁原子清空指定项目的全部 `learned.md` 教训（保留 `MEMORY.md`，需 confirmed=true），
+// 成功后推进项目记忆世代号并失效该项目冻结快照，避免在途自动总结写回陈旧状态。
+func (s *Store) ClearLearnedEntries(projectCWD string, confirmed bool) error {
+	if !confirmed {
+		return ErrConfirmationRequired
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pm, err := s.loadProjectMemoryLocked(projectCWD)
+	if err != nil {
+		return err
+	}
+	if err := writeLearnedEntriesFile(pm.LearnedPath, nil); err != nil {
+		return err
+	}
+	s.bumpProjectEpochLocked(pm.CanonicalPath)
 	s.invalidateProjectFrozenLocked(pm.CanonicalPath)
 	return nil
 }

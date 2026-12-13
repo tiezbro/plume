@@ -46,8 +46,8 @@ func (a *view) repathPreviewTabs(oldPath, newPath string) {
 			updateTab(pw.Tab)
 		}
 	}
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 }
 
@@ -186,8 +186,8 @@ func (a *view) openDirInTerminalTab(dir string) {
 		existing.Dir = cleanDir
 		cdCmd := formatShellCDCommand(cleanDir, detectFilesTerminalShellKind(existing))
 		sendTerminalCD(existing, cdCmd)
-		if a.host.SyncCurrentSessionPanelPersistence != nil {
-			a.host.SyncCurrentSessionPanelPersistence()
+		if a.host.WindowSyncer != nil {
+			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
 		a.Signals.Notify(kit.DomainPanel)
 		a.focusElementDeferred(&existing.Handle)
@@ -205,8 +205,8 @@ func (a *view) openDirInTerminalTab(dir string) {
 	if a.host.StartTerminal != nil {
 		a.host.StartTerminal(tab)
 	}
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 	a.Signals.Notify(kit.DomainPanel)
 	if tab.Term != nil {

@@ -26,7 +26,7 @@ func assertCleanHooksSignals(t *testing.T, tester *ui.Tester) {
 
 func TestP7HooksEditorModeShellEscapeAndTwoStepEscape(t *testing.T) {
 	store := corehooks.NewStore(t.TempDir())
-	st := StateFor(nil)
+	st := NewState()
 	host := Host{Store: store, Reduced: true}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 

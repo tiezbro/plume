@@ -114,7 +114,8 @@ func forwardEventToExternalRuntime(rt *pluginruntime.Runtime, ev stateplugins.Se
 	rt.EmitHook(context.Background(), string(ev.Kind), payload)
 }
 
-// attachStateSync 监听内置插件热启停状态变更：实时同步 agent.Registry，并在启动完成后于 UI 主线程同步持久化至 a.Prefs。
+// attachStateSync 监听插件热启停状态变更：仅内置插件实时同步 agent.Registry（外部插件工具可用性由 pluginruntime 按真实就绪态同步），
+// 信号刷新与启动完成后的偏好持久化（a.Prefs）对内置与外部插件统一生效。
 // 契约：Registry.SetEnabled / SetPluginEnabled 会同步触发插件 Activate/Deactivate 改写 UI 状态，故仅限 UI 主线程调用。
 func attachStateSync(a *state.App, reg *stateplugins.Registry, persistReady *atomic.Bool) {
 	if reg == nil {
@@ -124,7 +125,8 @@ func attachStateSync(a *state.App, reg *stateplugins.Registry, persistReady *ato
 		if a == nil {
 			return
 		}
-		if a.RT != nil && a.RT.Agent != nil && a.RT.Agent.Registry() != nil {
+		// 因为外部插件工具可用性唯一由 pluginruntime 按真实就绪态同步，这里仅同步内置插件启用态。
+		if _, isBuiltin := reg.Plugin(pluginID); isBuiltin && a.RT != nil && a.RT.Agent != nil && a.RT.Agent.Registry() != nil {
 			a.RT.Agent.Registry().SetPluginEnabled(pluginID, enabled)
 		}
 		a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar)

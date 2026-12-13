@@ -281,8 +281,8 @@ func (a *view) maybeStartPDFFallbackBitmap(st *state.PreviewPanelState) {
 			st.Bitmap = bmp
 			st.ImgW, st.ImgH = bmp.Size()
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host != nil && a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host != nil && a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

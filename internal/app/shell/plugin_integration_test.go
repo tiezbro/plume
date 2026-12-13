@@ -276,7 +276,7 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	h.app.Settings.SettingsOpen = false
 	h.app.Signals.Notify()
 	h.settle()
-	setdialog.OpenPluginSettings(&h.app.App, "plume.shell-demo")
+	setdialog.OpenPluginSettings(&h.app.App, &h.app.settings.dialog, "plume.shell-demo")
 	h.settle()
 	if !h.app.Settings.SettingsOpen || !h.tester.HasText("壳层插件专属配置内容") {
 		t.Fatalf("OpenPluginSettings 深链应直达插件二级详情页: open=%v texts=%q", h.app.Settings.SettingsOpen, h.tester.Texts())

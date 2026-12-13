@@ -12,13 +12,16 @@ import (
 	"plume/internal/infra/locales"
 )
 
-// Host 定义供应商管理包所需的最小跨大域回调契约。
+// Host 定义供应商管理包所需的最小跨大域回调契约，并持有本域运行态连接探测句柄。
 type Host struct {
 	EffectiveProjectImageModel        func(cwd string) string
 	NotifyPopoutWindows               func()
 	SetGateway                        func(gateway magpie.Gateway)
 	SyncSessionModelAndEffortOnSwitch func()
 	ExternalEngines                   *ExternalEngineSource
+
+	// activeTests 仅在主线程读写，持有运行态连接探测的取消句柄与防竞态世代序号。
+	activeTests *providerTestStore
 }
 
 func (h *Host) orEmpty() *Host {
@@ -83,12 +86,14 @@ func BuildReadOnlyProviderConnectionCard(a *state.App, h *Host, prov llm.Provide
 	(&view{App: a, host: h.orEmpty()}).buildReadOnlyProviderConnectionCard(prov, testing, hasTestRes, testRes, m)
 }
 
-func CancelProviderTest(a *state.App, providerID, targetModelID string) {
-	(&view{App: a}).cancelProviderTest(providerID, targetModelID)
+// CancelProviderTest 在主线程取消指定供应商或单模型的进行中连接探测，并清理测试态标记。
+func CancelProviderTest(a *state.App, h *Host, providerID, targetModelID string) {
+	(&view{App: a, host: h.orEmpty()}).cancelProviderTest(providerID, targetModelID)
 }
 
-func ClearProviderTestResult(a *state.App, providerID string) {
-	(&view{App: a}).clearProviderTestResult(providerID)
+// ClearProviderTestResult 在连接参数变更、清密钥或删除/断开供应商时取消进行中探测并清理过期结果。
+func ClearProviderTestResult(a *state.App, h *Host, providerID string) {
+	(&view{App: a, host: h.orEmpty()}).clearProviderTestResult(providerID)
 }
 
 func ChatGPTBusy(a *state.App) bool {
@@ -175,8 +180,9 @@ func RunProviderFetchModels(a *state.App, providerID string) {
 	(&view{App: a}).runProviderFetchModels(providerID)
 }
 
-func RunProviderTest(a *state.App, providerID, targetModelID string) {
-	(&view{App: a}).runProviderTest(providerID, targetModelID)
+// RunProviderTest 启动指定供应商或单模型的连接探测，并将运行句柄与世代序号登记在共享 Host 中。
+func RunProviderTest(a *state.App, h *Host, providerID, targetModelID string) {
+	(&view{App: a, host: h.orEmpty()}).runProviderTest(providerID, targetModelID)
 }
 
 func SaveProviderModel(a *state.App, h *Host, providerID string, next llm.ProviderModel, origModelID string) string {

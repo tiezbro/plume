@@ -1,4 +1,4 @@
-// index_state.go 定义「设置 › 索引库与语言服务」页面的状态树、槽位取回、信号桥接与异步取消控制。
+// index_state.go 定义「设置 › 索引库与语言服务」页面的状态树、强类型构造、信号桥接与异步取消控制。
 package searchindex
 
 import (
@@ -59,17 +59,9 @@ type IndexState struct {
 	copiedCancel    func()
 }
 
-// IndexStateFor 从 *any 槽位惰性初始化并取回 *IndexState。
-func IndexStateFor(slot *any) *IndexState {
-	if slot == nil {
-		return &IndexState{}
-	}
-	if existing, ok := (*slot).(*IndexState); ok && existing != nil {
-		return existing
-	}
-	st := &IndexState{}
-	*slot = st
-	return st
+// NewIndexState 创建「设置 › 索引库与语言服务」页的强类型状态实例。
+func NewIndexState() *IndexState {
+	return &IndexState{}
 }
 
 func (s *IndexState) ensureSignals() {

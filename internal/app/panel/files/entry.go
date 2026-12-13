@@ -10,16 +10,15 @@ import (
 
 // Host 定义文件树面板所需的最小跨大域回调契约。
 type Host struct {
-	ClosePanelWindow                   func(pw *state.PanelPopoutWindow, cleanup bool)
-	CurrentScope                       func() workspace.Scope
-	ForceClosePanelTab                 func(id int)
-	NotifyPopoutWindows                func()
-	OpenFilePreview                    func(filePath string)
-	PreviewRelPath                     func(clean string) string
-	PromoteChatWorkspace               func(sessionID, chatDir string)
-	RefreshGitStatusFor                func(cwd string, force bool)
-	StartTerminal                      func(tab *state.PanelTab)
-	SyncCurrentSessionPanelPersistence func()
+	ClosePanelWindow     func(pw *state.PanelPopoutWindow, cleanup bool)
+	CurrentScope         func() workspace.Scope
+	ForceClosePanelTab   func(id int)
+	OpenFilePreview      func(filePath string)
+	PreviewRelPath       func(clean string) string
+	PromoteChatWorkspace func(sessionID, chatDir string)
+	RefreshGitStatusFor  func(cwd string, force bool)
+	StartTerminal        func(tab *state.PanelTab)
+	WindowSyncer         state.PanelWindowSyncer
 }
 
 func (h *Host) orEmpty() *Host {

@@ -372,27 +372,28 @@ func syncPluginAgentContribution(a *state.App, reg *stateplugins.Registry, p sta
 	agentReg.SetPluginEnabled(id, reg.IsEnabled(id))
 }
 
-// SetPluginEnabled 在运行期带完整宿主上下文热启用或热停用指定内置插件（主线程调用）。
+// SetPluginEnabled 在运行期热启用或热停用指定内置或外部插件（主线程调用）。
+// 仅内置插件由本入口补齐宿主服务资源回收与 Agent 贡献同步；外部插件的动态 MCP 与运行资源清理唯一归口 pluginruntime.Runtime。
 func SetPluginEnabled(a *state.App, h *Host, pluginID string, enabled bool) error {
 	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
 		return stateplugins.ErrPluginNotFound
 	}
 	sh := h.orEmpty()
 	reg := a.RT.Ext.Plugins
+	p, isBuiltin := reg.Plugin(pluginID)
 	err := reg.SetEnabled(pluginID, enabled, func(id string) stateplugins.HostContext {
 		return NewHostContext(a, sh, reg, id)
 	})
-	// Deactivate 报错时注册表也已撤销启用态，仍须回收此前登记的宿主资源。
-	if !reg.IsEnabled(pluginID) && sh.ClearPluginServiceResources != nil {
+	// 因为 reg.IsEnabled 仅查询内置插件表，外部插件必须由 pluginruntime.Runtime 独占清理责任；
+	// 此处仅对内置插件回收宿主服务资源（含 Deactivate 报错后注册表已撤销启用态的场景）。
+	if isBuiltin && !reg.IsEnabled(pluginID) && sh.ClearPluginServiceResources != nil {
 		sh.ClearPluginServiceResources(pluginID)
 	}
 	if err != nil {
 		return err
 	}
-	if enabled {
-		if p, ok := reg.Plugin(pluginID); ok {
-			syncPluginAgentContribution(a, reg, p)
-		}
+	if enabled && isBuiltin {
+		syncPluginAgentContribution(a, reg, p)
 	}
 	return nil
 }

@@ -153,7 +153,7 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 	})
 
 	pref := prefs.Preferences{}
-	st := StateFor(new(any))
+	st := NewState()
 	m := locales.In("zh-Hans")
 	dark := ui.NewSignal(false)
 	toggleCalls := 0
@@ -354,7 +354,7 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 }
 
 func TestPluginsSettingsExternalDiagnosticsAndInlineSettings(t *testing.T) {
-	st := StateFor(new(any))
+	st := NewState()
 	m := locales.In("zh-Hans")
 	var toggledID string
 	var toggledVal bool
@@ -489,7 +489,7 @@ func TestPluginsSettingsExternalDiagnosticsAndInlineSettings(t *testing.T) {
 }
 
 func TestPluginsSettingsPageEmptyExternalAndEnglish(t *testing.T) {
-	st := StateFor(new(any))
+	st := NewState()
 	m := locales.In("en")
 	host := Host{
 		Reduced: true,
@@ -517,7 +517,7 @@ func TestPluginsSettingsPageEmptyExternalAndEnglish(t *testing.T) {
 }
 
 func TestPluginsSettingsExternalEngineProbeRowDetailAndErrors(t *testing.T) {
-	st := StateFor(new(any))
+	st := NewState()
 	m := locales.In("zh-Hans")
 	dark := ui.NewSignal(false)
 

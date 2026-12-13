@@ -175,21 +175,25 @@ func buildClearConfirmDialog(st *State, host Host, ic Icons) {
 	}
 	r := theme.Reader()
 	overlay.ConfirmDialog(overlay.ConfirmDialogSpec{
-		BackdropKey:  "memory-clear-backdrop",
-		DialogKey:    "memory-clear-confirm",
-		Icon:         ic.Trash,
-		IconColor:    r.Peek().Danger,
-		Title:        target.Title,
-		Detail:       target.Detail,
-		CancelKey:    "memory-clear-cancel",
-		CancelLabel:  locales.MemCancel,
-		ConfirmKey:   "memory-clear-ok",
-		ConfirmLabel: confirmLabel,
-		ConfirmTone:  overlay.DialogToneDanger,
+		BackdropKey:     "memory-clear-backdrop",
+		DialogKey:       "memory-clear-confirm",
+		Icon:            ic.Trash,
+		IconColor:       r.Peek().Danger,
+		Title:           target.Title,
+		Detail:          target.Detail,
+		CancelKey:       "memory-clear-cancel",
+		CancelLabel:     locales.MemCancel,
+		ConfirmKey:      "memory-clear-ok",
+		ConfirmLabel:    confirmLabel,
+		ConfirmTone:     overlay.DialogToneDanger,
+		ConfirmDisabled: st.ClearBusy,
 		OnCancel: func() {
 			st.setClearTarget(nil)
 		},
 		OnConfirm: func() {
+			if st.ClearBusy {
+				return
+			}
 			_ = ExecuteClear(st, host) // 错误写入 st.ActionError 横幅。
 		},
 	})

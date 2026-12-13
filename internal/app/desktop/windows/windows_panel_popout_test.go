@@ -3,8 +3,10 @@ package windows
 
 import (
 	"context"
+	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -293,5 +295,195 @@ func TestDockPanelWindowDedupesSingletonPluginPanels(t *testing.T) {
 	DockPanelWindow(a, h, pwMulti)
 	if len(a.Panels.PanelTabs) != 2 || len(cleaned) != 0 {
 		t.Fatalf("多实例插件面板停靠不应去重或清理已有标签：tabs=%d cleaned=%v", len(a.Panels.PanelTabs), cleaned)
+	}
+}
+
+type hookablePanelPopoutWin struct {
+	stubPanelPopoutWin
+	onClosed []func()
+}
+
+func (w *hookablePanelPopoutWin) OnClosed(fn func()) func() {
+	w.onClosed = append(w.onClosed, fn)
+	return func() {}
+}
+
+func (w *hookablePanelPopoutWin) Close() {
+	if w.closed {
+		return
+	}
+	w.closed = true
+	for _, fn := range w.onClosed {
+		fn()
+	}
+}
+
+func TestPanelCleanupLifecycleAcrossPopoutDockCloseAndDelete(t *testing.T) {
+	var cleaned []int
+	a := &state.App{
+		CurrentID: "s1",
+		RT:        &state.Runtime{},
+		Panels: state.PanelHostState{
+			PanelOpen:     true,
+			SessionPanels: map[string]*state.SessionPanelState{},
+		},
+	}
+	var wins []*hookablePanelPopoutWin
+	a.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		w := &hookablePanelPopoutWin{}
+		wins = append(wins, w)
+		return w
+	}
+	h := &Host{
+		WindowChromeHost: WindowChromeHost{
+			Bridge: &bridge.Host{
+				HasSkinStudioDialog:     func() bool { return false },
+				HasMainGitDialog:        func() bool { return false },
+				HasSettingsChildOverlay: func() bool { return false },
+			},
+		},
+		SessionPopoutHost: SessionPopoutHost{
+			OpenSession: func(string) {},
+		},
+		PanelPopoutMetaHost: PanelPopoutMetaHost{
+			CleanupPanelTab: func(tab *state.PanelTab) {
+				if tab != nil {
+					cleaned = append(cleaned, tab.Id)
+				}
+			},
+			PanelTabNeedsCloseConfirm: func(*state.PanelTab) bool { return false },
+		},
+	}
+
+	// 1. 弹出与停靠 Git 标签页保留原 tab.Id，不触发 CleanupPanelTab。
+	gitTab := &state.PanelTab{Id: 31, Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: "/repo"}}
+	a.Panels.PanelTabs = []*state.PanelTab{gitTab}
+	a.Panels.ActivePanelTabID = gitTab.Id
+	PopoutPanelTab(a, h, gitTab.Id)
+	if len(cleaned) != 0 || len(a.Panels.PanelWindows) != 1 {
+		t.Fatalf("弹出标签页不应触发 CleanupPanelTab：cleaned=%v windows=%d", cleaned, len(a.Panels.PanelWindows))
+	}
+	DockPanelWindow(a, h, a.Panels.PanelWindows[0])
+	if len(cleaned) != 0 || len(a.Panels.PanelTabs) != 1 || a.Panels.PanelTabs[0].Id != 31 {
+		t.Fatalf("停靠收回标签页不应触发 CleanupPanelTab：cleaned=%v tabs=%+v", cleaned, a.Panels.PanelTabs)
+	}
+
+	// 2. 再次弹出后由系统原生关闭窗口触发一次 CleanupPanelTab。
+	PopoutPanelTab(a, h, gitTab.Id)
+	wins[len(wins)-1].Close()
+	if len(cleaned) != 1 || cleaned[0] != 31 {
+		t.Fatalf("弹出窗原生关闭应触发一次 CleanupPanelTab(31)，got=%v", cleaned)
+	}
+
+	// 3. 程序主动 ClosePanelWindow(cleanup=true) 即便连带触发 OnClosed 也只清理一次。
+	cleaned = nil
+	gitTab2 := &state.PanelTab{Id: 32, Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: "/repo"}}
+	a.Panels.PanelTabs = []*state.PanelTab{gitTab2}
+	PopoutPanelTab(a, h, gitTab2.Id)
+	ClosePanelWindow(a, h, a.Panels.PanelWindows[0], true)
+	if len(cleaned) != 1 || cleaned[0] != 32 {
+		t.Fatalf("ClosePanelWindow(cleanup=true) 应只触发一次 CleanupPanelTab(32)，got=%v", cleaned)
+	}
+
+	// 4. 删除当前会话时，即便 PanelTabs 尚未同步进 SessionPanels，也能清理全部标签且不重复。
+	cleaned = nil
+	liveTab := &state.PanelTab{Id: 33, Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: "/repo"}}
+	a.Panels.PanelTabs = []*state.PanelTab{liveTab}
+	CleanupSessionPanels(a, h, "s1")
+	if len(cleaned) != 1 || cleaned[0] != 33 {
+		t.Fatalf("CleanupSessionPanels 应清理当前会话未回写标签 33，got=%v", cleaned)
+	}
+}
+
+type stubWindowPanelRefresher struct {
+	rebindDirs   []string
+	gitCwds      []string
+	previewPaths []string
+}
+
+func (s *stubWindowPanelRefresher) RebindFilesPanel(_ *state.FilesPanelState, cwd string, _ []string, _ bool) {
+	s.rebindDirs = append(s.rebindDirs, cwd)
+}
+
+func (s *stubWindowPanelRefresher) RefreshGitPanel(st *state.GitPanelState) {
+	if st != nil {
+		s.gitCwds = append(s.gitCwds, st.Cwd)
+	}
+}
+
+func (s *stubWindowPanelRefresher) RefreshPreviewIfChanged(st *state.PreviewPanelState) {
+	if st != nil {
+		s.previewPaths = append(s.previewPaths, st.Path)
+	}
+}
+
+var _ state.PanelRefresher = (*stubWindowPanelRefresher)(nil)
+
+func TestPanelPopoutAndRestoreUsePanelRefresher(t *testing.T) {
+	repoDir := t.TempDir()
+	previewPath := filepath.Join(repoDir, "doc.md")
+	rt := state.NewRuntime(state.RuntimeOptions{
+		Dispatch: func(fn func()) {
+			if fn != nil {
+				fn()
+			}
+		},
+	})
+	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+
+	a := &state.App{
+		CurrentID: "s-ref",
+		RT:        rt,
+		Prefs: state.Preferences{
+			PanelSessions: map[string]state.SavedPanelState{
+				"s-ref": {
+					Open: true,
+					Tabs: []state.SavedPanelTab{
+						{Kind: string(state.PanelFiles), Dir: repoDir},
+						{Kind: string(state.PanelGit), Dir: repoDir},
+					},
+				},
+			},
+		},
+	}
+
+	// Panels 为 nil 时恢复面板与弹出窗获焦均不得 panic。
+	RestoreSessionPanelState(a, &Host{}, "s-ref")
+	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
+
+	refresher := &stubWindowPanelRefresher{}
+	h := &Host{
+		PanelPopoutContentHost: PanelPopoutContentHost{
+			Panels: refresher,
+		},
+	}
+	RestoreSessionPanelState(a, h, "s-ref")
+	if len(refresher.rebindDirs) != 1 || refresher.rebindDirs[0] != repoDir {
+		t.Fatalf("恢复文件面板应调用 Panels.RebindFilesPanel，got=%v", refresher.rebindDirs)
+	}
+	if len(refresher.gitCwds) != 1 || refresher.gitCwds[0] != repoDir {
+		t.Fatalf("恢复 Git 面板应调用 Panels.RefreshGitPanel，got=%v", refresher.gitCwds)
+	}
+
+	win := &racePopoutWin{}
+	pw := &state.PanelPopoutWindow{
+		Id:             9,
+		OwnerSessionID: "s-ref",
+		Tab: &state.PanelTab{
+			Id:      99,
+			Kind:    state.PanelPreview,
+			Preview: &state.PreviewPanelState{Path: previewPath},
+		},
+		Win: win,
+	}
+	(&view{App: a, host: &Host{}}).attachPanelPopoutFocus(pw, win)
+	win.SetFocused(true)
+
+	win2 := &racePopoutWin{}
+	pw.Win = win2
+	(&view{App: a, host: h}).attachPanelPopoutFocus(pw, win2)
+	win2.SetFocused(true)
+	if len(refresher.previewPaths) != 1 || refresher.previewPaths[0] != previewPath {
+		t.Fatalf("预览弹出窗获焦应调用 Panels.RefreshPreviewIfChanged，got=%v", refresher.previewPaths)
 	}
 }

@@ -361,14 +361,51 @@ def main() -> int:
         print(f"PASS [{label}]: {detail}")
 
     # --- A. 正例夹具 ---
-    pos_cases: list[tuple[str, str]] = [
-        ("POS-baseline", "internal/app/state/app.go"),
-        ("POS-state-app-nonstandard-filename", "internal/app/state/app_types.go"),
+    pos_cases: list[tuple[str, str, dict[str, str]]] = [
+        ("POS-baseline", "internal/app/state/app.go", {}),
+        ("POS-state-app-nonstandard-filename", "internal/app/state/app_types.go", {}),
+        (
+            "POS-struct-mutex-pluginui-manager",
+            "internal/app/state/app.go",
+            {
+                "internal/app/shell/pluginui/manager.go": """package pluginui
+import "sync"
+type Manager struct {
+	mu sync.RWMutex
+}
+func New() *Manager { return &Manager{} }
+func (m *Manager) Snapshot() {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+}
+""",
+            },
+        ),
+        (
+            "POS-struct-mutex-screenhost-service",
+            "internal/app/state/app.go",
+            {
+                "internal/app/shell/screenhost/service.go": """package screenhost
+import "sync"
+type Service struct {
+	shortcutMu sync.RWMutex
+	exportMu   sync.Mutex
+}
+func New() *Service { return &Service{} }
+func (s *Service) Export() {
+	s.exportMu.Lock()
+	defer s.exportMu.Unlock()
+}
+""",
+            },
+        ),
     ]
-    for name, app_file in pos_cases:
+    for name, app_file, extra_files in pos_cases:
         tmp = tempfile.mkdtemp(prefix=f"plume-ast-{name}-")
         try:
             make_clean_fixture(tmp, app_file=app_file)
+            for rel, content in extra_files.items():
+                write_file(tmp, rel, content)
             rc, out, err = run_gate(repo_root, tmp)
             if rc != 0:
                 failures.append(f"[{name}] 期望通过却失败: rc={rc}\nstdout={out}\nstderr={err}")
@@ -626,6 +663,128 @@ var pkgMu sync.Mutex
 """,
             "禁止新增包级互斥锁（got=1 maxPkg=0）",
             "internal/app/shell/builtin/collab/spawnsession/plugin.go:3:",
+            False,
+        ),
+        (
+            "R2i-struct-allowlist-sibling-file",
+            "internal/app/shell/pluginui/lifecycle.go",
+            """package pluginui
+import "sync"
+type Manager struct {
+	mu sync.RWMutex
+}
+""",
+            "禁止引入 sync.Mutex/RWMutex",
+            "internal/app/shell/pluginui/lifecycle.go:4:",
+            False,
+        ),
+        (
+            "R2j-struct-allowlist-other-struct",
+            "internal/app/shell/pluginui/manager.go",
+            """package pluginui
+import "sync"
+type Manager struct {
+	mu sync.RWMutex
+}
+type Helper struct {
+	mu sync.RWMutex
+}
+""",
+            "结构体 Helper 不在精确锁字段白名单内",
+            "internal/app/shell/pluginui/manager.go:7:",
+            False,
+        ),
+        (
+            "R2k-struct-allowlist-exported-field",
+            "internal/app/shell/pluginui/manager.go",
+            """package pluginui
+import "sync"
+type Manager struct {
+	Mu sync.RWMutex
+}
+""",
+            "结构体 Manager.Mu 为导出字段",
+            "internal/app/shell/pluginui/manager.go:4:",
+            False,
+        ),
+        (
+            "R2l-struct-allowlist-wrong-type-rwmutex",
+            "internal/app/shell/pluginui/manager.go",
+            """package pluginui
+import "sync"
+type Manager struct {
+	mu sync.Mutex
+}
+""",
+            "结构体 Manager.mu 锁类型不匹配（got=sync.Mutex want=sync.RWMutex）",
+            "internal/app/shell/pluginui/manager.go:4:",
+            False,
+        ),
+        (
+            "R2m-struct-allowlist-wrong-type-mutex",
+            "internal/app/shell/screenhost/service.go",
+            """package screenhost
+import "sync"
+type Service struct {
+	shortcutMu sync.RWMutex
+	exportMu   sync.RWMutex
+}
+""",
+            "结构体 Service.exportMu 锁类型不匹配（got=sync.RWMutex want=sync.Mutex）",
+            "internal/app/shell/screenhost/service.go:5:",
+            False,
+        ),
+        (
+            "R2n-struct-allowlist-pkg-level-mutex",
+            "internal/app/shell/pluginui/manager.go",
+            """package pluginui
+import "sync"
+var pkgMu sync.RWMutex
+""",
+            "禁止声明包级互斥锁",
+            "internal/app/shell/pluginui/manager.go:3:",
+            False,
+        ),
+        (
+            "R2o-struct-allowlist-embedded-mutex",
+            "internal/app/shell/pluginui/manager.go",
+            """package pluginui
+import "sync"
+type Manager struct {
+	sync.RWMutex
+}
+""",
+            "结构体 Manager 禁止匿名嵌入互斥锁",
+            "internal/app/shell/pluginui/manager.go:4:",
+            False,
+        ),
+        (
+            "R2p-struct-allowlist-local-mutex",
+            "internal/app/shell/screenhost/service.go",
+            """package screenhost
+import "sync"
+func bad() {
+	var localMu sync.Mutex
+	_ = localMu
+}
+""",
+            "禁止声明局部互斥锁",
+            "internal/app/shell/screenhost/service.go:4:",
+            False,
+        ),
+        (
+            "R2q-struct-allowlist-unlisted-field",
+            "internal/app/shell/screenhost/service.go",
+            """package screenhost
+import "sync"
+type Service struct {
+	shortcutMu sync.RWMutex
+	exportMu   sync.Mutex
+	extraMu    sync.Mutex
+}
+""",
+            "结构体 Service.extraMu 不在精确锁字段白名单内",
+            "internal/app/shell/screenhost/service.go:6:",
             False,
         ),
         # Rule 3: 独立拆分 sync.Cond 声明与 sync.NewCond 调用

@@ -373,7 +373,7 @@ func TestPluginsDetailDrillDownBreadcrumbAndVisualSnapshots(t *testing.T) {
 	}
 
 	// 3. 深链进入外部插件详情页，验证展示全量权限签（含第 5/6 项），并支持暗/浅色渲染与 Esc 退回列表。
-	OpenPluginSettings(app, "com.plumeai.codex")
+	OpenPluginSettings(app, host, "com.plumeai.codex")
 	tester.Frame()
 	tester.Frame()
 	if !tester.HasText("Codex 引擎独立配置面板") || !tester.HasText("settings.write") {

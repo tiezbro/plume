@@ -58,12 +58,12 @@ func TestComposerClearInheritsProjectManagePreservesAttachmentsAndAsyncAbort(t *
 	h.app.Composer.Input = "/commands"
 	h.app.Composer.Attachments = []state.PendingAttachment{{Id: "att-1", Name: "note.txt", TextBody: "hello"}}
 	h.app.Composer.Quotes = []state.DraftQuote{{Id: "q-1", Text: "引文片段"}}
-	setdialog.CommandsState(&h.app.App).Creating = true
-	setdialog.CommandsState(&h.app.App).CreateBusy = true
-	setdialog.CommandsState(&h.app.App).CreateName = "dirty"
-	setdialog.CommandsState(&h.app.App).CreateError = "dirty err"
-	setdialog.CommandsState(&h.app.App).ScopeMenuOpen = true
-	setdialog.CommandsState(&h.app.App).DeleteTarget = &commands.DiskCommand{Name: "x"}
+	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).Creating = true
+	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).CreateBusy = true
+	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).CreateName = "dirty"
+	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).CreateError = "dirty err"
+	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).ScopeMenuOpen = true
+	setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).DeleteTarget = &commands.DiskCommand{Name: "x"}
 
 	h.app.turns.SubmitComposer("/commands", false, nil)
 	if !h.app.Settings.SettingsOpen || h.app.Settings.SettingsSection != state.SecCommands || h.app.Composer.Input != "" {
@@ -75,8 +75,8 @@ func TestComposerClearInheritsProjectManagePreservesAttachmentsAndAsyncAbort(t *
 	if d := h.app.SavedSessionDraft(sB.ID); d.Text != "" || len(d.Attachments) != 1 || len(d.Quotes) != 1 {
 		t.Fatalf("/commands 后草稿应置空文本并保留附件引文：draft=%+v", d)
 	}
-	if setdialog.CommandsState(&h.app.App).HasChildOverlay() || setdialog.CommandsState(&h.app.App).CreateBusy || setdialog.CommandsState(&h.app.App).CreateName != "" || setdialog.CommandsState(&h.app.App).CreateError != "" {
-		t.Fatalf("openCommandsSettings 应清零命令设置页子弹窗状态：%+v", setdialog.CommandsState(&h.app.App))
+	if setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).HasChildOverlay() || setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).CreateBusy || setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).CreateName != "" || setdialog.CommandsState(&h.app.App, &h.app.settings.dialog).CreateError != "" {
+		t.Fatalf("openCommandsSettings 应清零命令设置页子弹窗状态：%+v", setdialog.CommandsState(&h.app.App, &h.app.settings.dialog))
 	}
 	h.app.Settings.SettingsOpen = false
 	h.app.Composer.Attachments = nil

@@ -21,29 +21,52 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+func (a *view) hooksState() *hooksset.State {
+	return a.host.hooksState()
+}
+
+func (a *view) webSearchState() *searchset.WebSearchState {
+	return a.host.webSearchState()
+}
+
+func (a *view) indexState() *searchset.IndexState {
+	return a.host.indexState()
+}
+
 func (a *view) memorySettingsState() *memset.State {
-	return memset.StateFor(&a.AgentRuntime.SettingsMemory)
+	return a.host.memoryState()
 }
 
 func (a *view) deactivateExtSettings() {
-	hooksset.StateFor(&a.AgentRuntime.SettingsHooks).ResetOverlays()
-	searchset.WebSearchStateFor(&a.AgentRuntime.SettingsWebSearch).ResetOverlays()
-	searchset.IndexStateFor(&a.AgentRuntime.SettingsIndex).ResetOverlays()
-	a.memorySettingsState().ResetOverlays()
+	if a.host == nil {
+		return
+	}
+	if a.host.hooks != nil {
+		a.host.hooks.ResetOverlays()
+	}
+	if a.host.webSearch != nil {
+		a.host.webSearch.ResetOverlays()
+	}
+	if a.host.index != nil {
+		a.host.index.ResetOverlays()
+	}
+	if a.host.memory != nil {
+		a.host.memory.ResetOverlays()
+	}
 }
 
 func (a *view) hasExtSettingsChildOverlay() bool {
 	switch a.Settings.SettingsSection {
 	case state.SecDefaultModels:
-		return a.defaultModelsState().HasChildOverlay()
+		return a.host != nil && a.host.defaultModels != nil && a.host.defaultModels.HasChildOverlay()
 	case state.SecHooks:
-		return hooksset.StateFor(&a.AgentRuntime.SettingsHooks).HasChildOverlay()
+		return a.host != nil && a.host.hooks != nil && a.host.hooks.HasChildOverlay()
 	case state.SecWebSearch:
-		return searchset.WebSearchStateFor(&a.AgentRuntime.SettingsWebSearch).HasChildOverlay()
+		return a.host != nil && a.host.webSearch != nil && a.host.webSearch.HasChildOverlay()
 	case state.SecIndex:
-		return searchset.IndexStateFor(&a.AgentRuntime.SettingsIndex).HasChildOverlay()
+		return a.host != nil && a.host.index != nil && a.host.index.HasChildOverlay()
 	case state.SecMemory:
-		return a.memorySettingsState().HasChildOverlay()
+		return a.host != nil && a.host.memory != nil && a.host.memory.HasChildOverlay()
 	default:
 		return isPluginSettingsSection(a.Settings.SettingsSection) && a.hasPluginSettingsChildOverlay()
 	}
@@ -152,6 +175,26 @@ func (a *view) memorySettingsHost() memset.Host {
 			a.SyncMemorySettingsSignal(mst.Settings.SummarizeModel, mst.Settings.ProjectEnabled && mst.Settings.AutoSummarizeEnabled)
 			a.Signals.Notify(kit.DomainSettings)
 		},
+		RunAsync: func(work func() error, onDone func(error)) {
+			if work == nil {
+				return
+			}
+			// 无活跃 UI 调度器（如无头测试或 RT 未初始化）时同步内联；生产环境经 RT.Spawn 在后台执行磁盘清空并经 RT.Dispatch 回流主线程。
+			if a.RT == nil || a.RT.DispatchFn() == nil {
+				err := work()
+				if onDone != nil {
+					onDone(err)
+				}
+				return
+			}
+			rt := a.RT
+			rt.Spawn(func() {
+				err := work()
+				if onDone != nil {
+					rt.Dispatch(func() { onDone(err) })
+				}
+			})
+		},
 	}
 	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.ExtBundle != nil {
 		h.Store = a.RT.Ext.ExtBundle.Memory
@@ -162,11 +205,11 @@ func (a *view) memorySettingsHost() memset.Host {
 func (a *view) buildExtOrPluginSettingsSection(sec state.SettingsSectionID, m locales.Messages) {
 	switch sec {
 	case state.SecHooks:
-		hooksset.BuildPage(hooksset.StateFor(&a.AgentRuntime.SettingsHooks), a.hooksSettingsHost())
+		hooksset.BuildPage(a.hooksState(), a.hooksSettingsHost())
 	case state.SecWebSearch:
-		searchset.BuildWebSearchPage(searchset.WebSearchStateFor(&a.AgentRuntime.SettingsWebSearch), a.webSearchSettingsHost())
+		searchset.BuildWebSearchPage(a.webSearchState(), a.webSearchSettingsHost())
 	case state.SecIndex:
-		searchset.BuildIndexPage(searchset.IndexStateFor(&a.AgentRuntime.SettingsIndex), a.indexSettingsHost())
+		searchset.BuildIndexPage(a.indexState(), a.indexSettingsHost())
 	case state.SecMemory:
 		memset.BuildMemoryPage(a.memorySettingsState(), a.memorySettingsHost())
 	case state.SecPlugins:
@@ -214,11 +257,11 @@ func (a *view) buildExtSettingsOverlays() {
 		case state.SecDefaultModels:
 			a.buildDefaultModelsSettingsOverlays()
 		case state.SecHooks:
-			hooksset.BuildOverlays(hooksset.StateFor(&a.AgentRuntime.SettingsHooks), a.hooksSettingsHost())
+			hooksset.BuildOverlays(a.hooksState(), a.hooksSettingsHost())
 		case state.SecWebSearch:
-			searchset.BuildWebSearchOverlays(searchset.WebSearchStateFor(&a.AgentRuntime.SettingsWebSearch), a.webSearchSettingsHost())
+			searchset.BuildWebSearchOverlays(a.webSearchState(), a.webSearchSettingsHost())
 		case state.SecIndex:
-			searchset.BuildIndexOverlays(searchset.IndexStateFor(&a.AgentRuntime.SettingsIndex), a.indexSettingsHost())
+			searchset.BuildIndexOverlays(a.indexState(), a.indexSettingsHost())
 		case state.SecMemory:
 			memset.BuildMemoryOverlays(a.memorySettingsState(), a.memorySettingsHost())
 		default:
@@ -251,7 +294,7 @@ func (a *view) buildExtSettingsOverlays() {
 }
 
 func (a *view) pluginsState() *pluginsview.State {
-	return pluginsview.StateFor(&a.AgentRuntime.SettingsPlugins)
+	return a.host.pluginsState()
 }
 
 func (a *view) openPluginSettings(pluginID string) {
@@ -279,8 +322,8 @@ func (a *view) closePluginDetail() {
 func (a *view) deactivatePluginsSettings() {
 	wasActive := a.AgentRuntime.SettingsPluginsActive
 	a.AgentRuntime.SettingsPluginsActive = false
-	if a.AgentRuntime.SettingsPlugins != nil {
-		a.pluginsState().ResetTransient()
+	if a.host != nil && a.host.plugins != nil {
+		a.host.plugins.ResetTransient()
 	}
 	if !wasActive && !a.hasPluginSettingsChildOverlay() {
 		return

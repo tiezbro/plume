@@ -116,7 +116,7 @@ func newHarness(t *testing.T) *harness {
 		opts.ShellIntegration = false
 		return terminal.New(opts)
 	}
-	t.Cleanup(func() { panelframe.CloseAllTerminals(&h.app.App) })
+	t.Cleanup(func() { panelframe.CloseAllTerminals(&h.app.App, &h.app.panels.frame) })
 	t.Cleanup(h.app.close)
 	h.tester = ui.NewTester(func() {
 		h.viewRuns++

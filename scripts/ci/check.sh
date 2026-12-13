@@ -122,6 +122,7 @@ launch_p1 "mygo-vet" env CGO_ENABLED=0 go tool mygo vet .
 launch_p1 "mygo-i18n" env CGO_ENABLED=0 go tool mygo i18n check
 launch_p1 "pkg-vet" run_pkg_vet
 launch_p1 "check-imports" bash scripts/ci/check-imports.sh
+launch_p1 "check-imports-selftest" python3 scripts/ci/lib/test_imports.py
 launch_p1 "check-theme" bash scripts/ci/check-theme-transitions.sh
 launch_p1 "check-pitfalls" bash scripts/ci/check-mygo-pitfalls.sh
 launch_p1 "check-size" bash scripts/ci/check-file-size.sh

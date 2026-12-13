@@ -61,14 +61,28 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 			}
 		})
 	})
-	pluginRT.SetOnInstanceClosedCallback(func(id, _ string) {
-		if a.screenHost != nil {
+	pluginRT.SetOnInstanceClosedCallback(func(id, instanceGen string) {
+		if a.screenHost != nil && shouldCloseScreenHostOnInstanceClosed(id, instanceGen, pluginRT.InstanceGen(id)) {
 			a.screenHost.ClosePlugin(id)
 		}
 		if a.pluginUIMgr != nil {
 			a.pluginUIMgr.ClearNativeMounts(id)
 		}
 	})
+}
+
+// shouldCloseScreenHostOnInstanceClosed 判定退出回调的实例代际是否仍需触发 screenHost.ClosePlugin。
+// 因为 host 传入的 instanceGen 固定为 "inst:<pluginID>:<uint64>"，当插件已切换至更新的活跃代际
+// （curGen > 0 且退出实例代际不匹配）时跳过关闭，避免旧代际异步退出误清当前活跃实例的热键、贴图或采集覆盖窗。
+func shouldCloseScreenHostOnInstanceClosed(pluginID, instanceGen string, curGen uint64) bool {
+	if curGen == 0 {
+		return true
+	}
+	closed := strings.TrimSpace(instanceGen)
+	if closed == "" {
+		return false
+	}
+	return closed == fmt.Sprintf("inst:%s:%d", strings.TrimSpace(pluginID), curGen)
 }
 
 // wirePluginRuntimeV2 完成外部插件双层 UI、工具行求值、命令/提及、观察流、HostAction、会话清理及高阶能力网关接线，返回幂等反注册闭包。
@@ -285,7 +299,9 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 		if len(paths) > 0 && paths[0] != "" {
 			picked = paths[0]
 			if a.screenHost != nil {
-				_ = a.screenHost.AllowExportDir(pluginID, picked)
+				if err := a.screenHost.AllowExportDir(pluginID, picked); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return marshalHostActionJSON(map[string]any{"path": picked, "paths": paths, "cancelled": picked == ""})

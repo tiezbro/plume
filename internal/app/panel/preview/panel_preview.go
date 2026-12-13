@@ -85,8 +85,8 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 				}
 			}
 			if (!wasOpen || prevActiveID != tab.Id || len(a.Panels.PanelTabs) != prevTabCount || st.ShowSource != prevShowSource) &&
-				a.host.SyncCurrentSessionPanelPersistence != nil {
-				a.host.SyncCurrentSessionPanelPersistence()
+				a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 			}
 			a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 			return
@@ -100,8 +100,8 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 	}
 	a.InsertPanelTab(&state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st})
 	a.loadFilePreview(st)
-	if a.host.SyncCurrentSessionPanelPersistence != nil {
-		a.host.SyncCurrentSessionPanelPersistence()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 	}
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
@@ -204,8 +204,8 @@ func (a *view) loadFilePreviewWithOptions(st *state.PreviewPanelState, opts prev
 		a.RT.Dispatch(func() {
 			fn()
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}

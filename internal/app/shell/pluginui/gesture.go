@@ -88,35 +88,29 @@ func (m *Manager) IssueGestureToken(pluginID, surfaceID string, caller *mygo.Pag
 		return "", err
 	}
 	now := m.now()
-	var issueErr error
-	m.mutate(func(next *managerState) bool {
-		issueErr = nil
-		if next.closed {
-			issueErr = pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
-			return false
-		}
-		inst := next.instances[surfaceID]
-		if inst == nil || inst.desc.PluginID != pluginID || inst.page != caller || inst.handle == nil || inst.handle.IsDestroyed() {
-			issueErr = pluginapi.NewError(pluginapi.CodePermissionDenied, "unauthorized caller page")
-			return false
-		}
-		pruneExpiredGesturesLocked(next, now)
-		recent := filterRecentTimes(next.gestureRates[surfaceID], now.Add(-gestureRateWindow))
-		if len(recent) >= maxGesturesPerWindow {
-			issueErr = pluginapi.NewRetryableError(pluginapi.CodeQuotaExceeded, "gesture token rate limit exceeded", int(gestureRateWindow/time.Millisecond))
-			return false
-		}
-		next.gestureRates[surfaceID] = append(recent, now)
-		evictExcessSurfaceGesturesLocked(next, surfaceID, maxLiveGesturesPerSurface-1)
-		next.gestures[token] = gestureRecord{
-			pluginID: pluginID, surfaceID: surfaceID, eventType: ev,
-			issuedAt: now, expiresAt: now.Add(gestureTokenTTL),
-		}
-		return true
-	})
-	if issueErr != nil {
-		return "", issueErr
+	m.mu.Lock()
+	if m.st.closed {
+		m.mu.Unlock()
+		return "", pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
 	}
+	inst := m.st.instances[surfaceID]
+	if inst == nil || inst.desc.PluginID != pluginID || inst.page != caller || inst.handle == nil {
+		m.mu.Unlock()
+		return "", pluginapi.NewError(pluginapi.CodePermissionDenied, "unauthorized caller page")
+	}
+	pruneExpiredGesturesLocked(m.st, now)
+	recent := filterRecentTimes(m.st.gestureRates[surfaceID], now.Add(-gestureRateWindow))
+	if len(recent) >= maxGesturesPerWindow {
+		m.mu.Unlock()
+		return "", pluginapi.NewRetryableError(pluginapi.CodeQuotaExceeded, "gesture token rate limit exceeded", int(gestureRateWindow/time.Millisecond))
+	}
+	m.st.gestureRates[surfaceID] = append(recent, now)
+	evictExcessSurfaceGesturesLocked(m.st, surfaceID, maxLiveGesturesPerSurface-1)
+	m.st.gestures[token] = gestureRecord{
+		pluginID: pluginID, surfaceID: surfaceID, eventType: ev,
+		issuedAt: now, expiresAt: now.Add(gestureTokenTTL),
+	}
+	m.mu.Unlock()
 	return token, nil
 }
 
@@ -130,37 +124,41 @@ func (m *Manager) consumeGestureToken(pluginID, surfaceID, token string) error {
 	if !isHostGestureTokenHex(token) {
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, "invalid or forged gestureToken")
 	}
+	if m == nil || m.st == nil {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
+	}
 	now := m.now()
-	var consumeErr error
-	m.mutate(func(next *managerState) bool {
-		consumeErr = nil
-		if next.closed {
-			consumeErr = pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
-			return false
-		}
-		changed := pruneExpiredGesturesLocked(next, now)
-		rec, ok := next.gestures[token]
-		if !ok {
-			consumeErr = pluginapi.NewError(pluginapi.CodePermissionDenied, "unrecognized, expired, or already used gestureToken")
-			return changed
-		}
-		if rec.pluginID != pluginID || rec.surfaceID != surfaceID {
-			consumeErr = pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken does not belong to caller surface")
-			return changed
-		}
-		delete(next.gestures, token)
-		if !now.Before(rec.expiresAt) {
-			consumeErr = pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken expired")
-		}
-		return true
-	})
-	return consumeErr
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.st.closed {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
+	}
+	pruneExpiredGesturesLocked(m.st, now)
+	rec, ok := m.st.gestures[token]
+	if !ok {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "unrecognized, expired, or already used gestureToken")
+	}
+	if rec.pluginID != pluginID || rec.surfaceID != surfaceID {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken does not belong to caller surface")
+	}
+	delete(m.st.gestures, token)
+	if !now.Before(rec.expiresAt) {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, "gestureToken expired")
+	}
+	return nil
 }
 
 // handleRequestDecision 强校验表面归属与一次性宿主手势令牌后，将 request.{answer,decline,allowAuto} 路由至 ResolveRequestFn。
 func (m *Manager) handleRequestDecision(ctx context.Context, pluginID, surfaceID string, req BridgeRequest) (json.RawMessage, error) {
-	inst := m.loadState().instances[surfaceID]
-	if inst == nil || inst.desc.PluginID != pluginID || inst.handle == nil || inst.handle.IsDestroyed() {
+	var handle WebViewHandle
+	if m != nil && m.st != nil {
+		m.mu.RLock()
+		if inst := m.st.instances[surfaceID]; inst != nil && inst.desc.PluginID == pluginID {
+			handle = inst.handle
+		}
+		m.mu.RUnlock()
+	}
+	if handle == nil || handle.IsDestroyed() {
 		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "unauthorized request decision surface")
 	}
 	reqID := strings.TrimSpace(req.RequestID)

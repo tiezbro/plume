@@ -59,7 +59,8 @@ type runningInstance struct {
 	killErr           error
 	lastBusinessAt    time.Time
 	inflightBusiness  int
-	mountedSurfaces   map[string]struct{}
+	mountedSurfaces   map[string]uint64
+	surfaceSeq        map[string]uint64
 	stopOnce          sync.Once
 	forceKillOnce     sync.Once
 	forceKillCh       chan struct{}
@@ -116,7 +117,8 @@ func newRunningInstance(
 		releaseGlobal:     releaseGlobal,
 		waitDone:          make(chan struct{}),
 		lastBusinessAt:    now,
-		mountedSurfaces:   make(map[string]struct{}),
+		mountedSurfaces:   make(map[string]uint64),
+		surfaceSeq:        make(map[string]uint64),
 		forceKillCh:       make(chan struct{}),
 		stopSupervisor:    make(chan struct{}),
 		supervisorDone:    make(chan struct{}),

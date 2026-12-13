@@ -58,6 +58,22 @@ func SetBridgeReceiver(r BridgeReceiver) {
 	activeBridge.Store(&bridgeReceiverBox{r: r})
 }
 
+// ClearBridgeReceiver 仅在当前全局桥接接收者就是 target 时原子清空绑定，防止旧实例 Close 误清已接管的新实例。
+func ClearBridgeReceiver(target BridgeReceiver) bool {
+	if target == nil {
+		return false
+	}
+	for {
+		cur := activeBridge.Load()
+		if cur == nil || cur.r != target {
+			return false
+		}
+		if activeBridge.CompareAndSwap(cur, nil) {
+			return true
+		}
+	}
+}
+
 func currentBridgeReceiver() BridgeReceiver {
 	if box := activeBridge.Load(); box != nil {
 		return box.r

@@ -4,6 +4,7 @@ package state
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -180,13 +181,47 @@ func (a *App) CommitActiveSession(sessionID string) {
 	}
 }
 
+// BuildRuntimeConfig 从主线程偏好构造只读运行时配置快照，深拷贝插件显式启停状态供后台无锁并发读取。
+func BuildRuntimeConfig(p Preferences) RuntimeConfig {
+	cfg := RuntimeConfig{RetryPolicy: p.ResolvedRetryPolicy()}
+	if len(p.Plugins) == 0 {
+		return cfg
+	}
+	enabled := make(map[string]bool, len(p.Plugins))
+	for id, pref := range p.Plugins {
+		if pref.Enabled == nil {
+			continue
+		}
+		if key := strings.TrimSpace(id); key != "" {
+			enabled[key] = *pref.Enabled
+		}
+	}
+	if len(enabled) > 0 {
+		cfg.pluginEnabled = enabled
+	}
+	return cfg
+}
+
+// IsPluginEnabled 查询配置快照中指定插件的显式启停状态；未显式记录时回退到 defaultEnabled。
+func (c RuntimeConfig) IsPluginEnabled(id string, defaultEnabled bool) bool {
+	if enabled, ok := c.pluginEnabled[strings.TrimSpace(id)]; ok {
+		return enabled
+	}
+	return defaultEnabled
+}
+
+// SyncRuntimeConfig 将主线程当前偏好单向同步发布为后台协程可读的只读运行时配置快照。
+func (a *App) SyncRuntimeConfig() {
+	if a != nil && a.RT != nil {
+		a.RT.PublishConfig(BuildRuntimeConfig(a.Prefs))
+	}
+}
+
 // SavePreferences 在主线程上同步只读配置快照并拍下当前偏好 JSON，交由后台顺序写入器落盘。
 func (a *App) SavePreferences() {
-	if a.RT != nil {
-		a.RT.PublishConfig(RuntimeConfig{RetryPolicy: a.Prefs.ResolvedRetryPolicy()})
-		if a.RT.Data != nil && a.RT.Data.AlwaysAllow != nil {
-			a.Prefs.AlwaysAllow = a.RT.Data.AlwaysAllow.List()
-		}
+	a.SyncRuntimeConfig()
+	if a.RT != nil && a.RT.Data != nil && a.RT.Data.AlwaysAllow != nil {
+		a.Prefs.AlwaysAllow = a.RT.Data.AlwaysAllow.List()
 	}
 	a.SyncSettingsSignals()
 	body, err := json.MarshalIndent(a.Prefs, "", "  ")

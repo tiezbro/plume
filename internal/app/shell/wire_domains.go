@@ -143,6 +143,7 @@ func (a *app) wireSettingsHosts() {
 func (a *app) wirePanelHosts() {
 	s := &a.App
 	syncPanelPersist, notifyPopout := bind0(s, deskwin.SyncCurrentSessionPanelPersistence), bind0(s, deskwin.NotifyPopoutWindows)
+	windowSyncer := &shellPanelWindowSyncer{app: s}
 	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.ReplyMarkdownTheme)
 	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)
 	closePanelWin := bind2H(s, &a.desktop.windows, deskwin.ClosePanelWindow)
@@ -152,30 +153,28 @@ func (a *app) wirePanelHosts() {
 	docMdOpts := bind4H(s, &a.chat.markdown, chatmd.ConfigureDocumentMarkdownOptions)
 
 	a.panels.files = panelfiles.Host{
-		ClosePanelWindow:                   closePanelWin,
-		CurrentScope:                       bind0R(s, sidebarproj.CurrentScope),
-		ForceClosePanelTab:                 forceCloseTab,
-		NotifyPopoutWindows:                notifyPopout,
-		OpenFilePreview:                    openPreview,
-		PreviewRelPath:                     bind1R(s, panelpreview.PreviewRelPath),
-		PromoteChatWorkspace:               func(sid, dir string) { sidebarproj.PromoteChatWorkspace(s, &a.sidebar.projects, sid, dir) },
-		RefreshGitStatusFor:                bind2(s, sidebarproj.RefreshGitStatusFor),
-		StartTerminal:                      func(tab *state.PanelTab) { panelterminal.StartTerminal(s, &a.panels.terminal, tab) },
-		SyncCurrentSessionPanelPersistence: syncPanelPersist,
+		ClosePanelWindow:     closePanelWin,
+		CurrentScope:         bind0R(s, sidebarproj.CurrentScope),
+		ForceClosePanelTab:   forceCloseTab,
+		OpenFilePreview:      openPreview,
+		PreviewRelPath:       bind1R(s, panelpreview.PreviewRelPath),
+		PromoteChatWorkspace: func(sid, dir string) { sidebarproj.PromoteChatWorkspace(s, &a.sidebar.projects, sid, dir) },
+		RefreshGitStatusFor:  bind2(s, sidebarproj.RefreshGitStatusFor),
+		StartTerminal:        func(tab *state.PanelTab) { panelterminal.StartTerminal(s, &a.panels.terminal, tab) },
+		WindowSyncer:         windowSyncer,
 	}
 	a.panels.preview = panelpreview.Host{
 		BuildPreviewFileTree: func(kp string, st *state.FilesPanelState, openPath string, onPick func(string)) {
 			panelfiles.BuildPreviewFileTree(s, &a.panels.files, kp, st, openPath, onPick)
 		},
-		ConfigureDocumentMarkdownOptions:   docMdOpts,
-		NotifyPopoutWindows:                notifyPopout,
-		OpenFilesPanel:                     func() { panelfiles.OpenFilesPanel(s, &a.panels.files) },
-		OpenURL:                            a.openURL,
-		PlumeEditorTheme:                   editorTheme,
-		PreparePreviewFileTree:             bind4H(s, &a.panels.files, panelfiles.PreparePreviewFileTree),
-		ReplyMarkdownTheme:                 replyMdTheme,
-		RequestDeliveryUndo:                func(sid, cwd, tk, sp string, ids []string) { turnhost.RequestDeliveryUndo(s, sid, cwd, tk, sp, ids) },
-		SyncCurrentSessionPanelPersistence: syncPanelPersist,
+		ConfigureDocumentMarkdownOptions: docMdOpts,
+		OpenFilesPanel:                   func() { panelfiles.OpenFilesPanel(s, &a.panels.files) },
+		OpenURL:                          a.openURL,
+		PlumeEditorTheme:                 editorTheme,
+		PreparePreviewFileTree:           bind4H(s, &a.panels.files, panelfiles.PreparePreviewFileTree),
+		ReplyMarkdownTheme:               replyMdTheme,
+		RequestDeliveryUndo:              func(sid, cwd, tk, sp string, ids []string) { turnhost.RequestDeliveryUndo(s, sid, cwd, tk, sp, ids) },
+		WindowSyncer:                     windowSyncer,
 	}
 	a.panels.git = panelgit.Host{
 		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
@@ -184,7 +183,6 @@ func (a *app) wirePanelHosts() {
 		},
 		CreateTurnModel:             bind1R(s, setproviders.CreateTurnModel),
 		LoadBranchesFor:             func(cwd string) { sidebarproj.LoadBranchesFor(s, &a.sidebar.projects, cwd) },
-		NotifyPopoutWindows:         notifyPopout,
 		OpenFilePreview:             openPreview,
 		PlumeEditorTheme:            editorTheme,
 		RefreshGitStatusFor:         bind2(s, sidebarproj.RefreshGitStatusFor),
@@ -194,29 +192,27 @@ func (a *app) wirePanelHosts() {
 		SwitchGitBranch: func(cwd, target string) {
 			sidebarproj.SwitchGitBranch(s, &a.sidebar.projects, cwd, target)
 		},
-		SyncCurrentSessionPanelPersistence: syncPanelPersist,
+		WindowSyncer: windowSyncer,
 	}
 	a.panels.plan = panelplan.Host{
-		ConfigureDocumentMarkdownOptions:   docMdOpts,
-		DocumentMarkdownTheme:              docMdTheme,
-		NotifyPopoutWindows:                notifyPopout,
-		PlumeEditorTheme:                   editorTheme,
-		ReplyMarkdownTheme:                 replyMdTheme,
-		SyncCurrentSessionPanelPersistence: syncPanelPersist,
+		ConfigureDocumentMarkdownOptions: docMdOpts,
+		DocumentMarkdownTheme:            docMdTheme,
+		PlumeEditorTheme:                 editorTheme,
+		ReplyMarkdownTheme:               replyMdTheme,
+		WindowSyncer:                     windowSyncer,
 	}
 	a.wirePlanPanelCallbacks(&a.panels.plan, openPreview)
 	a.panels.terminal = panelterminal.Host{
-		ClosePanelWindow:                   closePanelWin,
-		FocusPreviewPanel:                  func() { panelpreview.FocusPreviewPanel(s, &a.panels.preview) },
-		ForceClosePanelTab:                 forceCloseTab,
-		HasBlockingNavModal:                bind2HR(s, &a.desktop.bridge, deskbridge.HasBlockingNavModal),
-		NewTerminalTab:                     func() *state.PanelTab { return panelframe.NewTerminalTab(s, &a.panels.frame) },
-		NotifyPopoutWindows:                notifyPopout,
-		OpenFilePreviewAtLine:              openPreviewLine,
-		OpenURL:                            a.openURL,
-		SyncCurrentSessionPanelPersistence: syncPanelPersist,
-		ToggleSidebarClean:                 bind0(s, deskbridge.ToggleSidebarClean),
-		ToggleTerminalPanel:                func() { panelframe.TogglePanelKindShortcut(s, &a.panels.frame, state.PanelTerminal) },
+		ClosePanelWindow:      closePanelWin,
+		FocusPreviewPanel:     func() { panelpreview.FocusPreviewPanel(s, &a.panels.preview) },
+		ForceClosePanelTab:    forceCloseTab,
+		HasBlockingNavModal:   bind2HR(s, &a.desktop.bridge, deskbridge.HasBlockingNavModal),
+		NewTerminalTab:        func() *state.PanelTab { return panelframe.NewTerminalTab(s, &a.panels.frame) },
+		OpenFilePreviewAtLine: openPreviewLine,
+		OpenURL:               a.openURL,
+		ToggleSidebarClean:    bind0(s, deskbridge.ToggleSidebarClean),
+		ToggleTerminalPanel:   func() { panelframe.TogglePanelKindShortcut(s, &a.panels.frame, state.PanelTerminal) },
+		WindowSyncer:          windowSyncer,
 	}
 	a.panels.skinstudio = panelskinstudio.Host{
 		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
@@ -312,7 +308,7 @@ func (a *app) wireSidebarHosts() {
 		HasModalBackdropOpen:          func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) },
 		HasUpdateIndicator:            bind0R(s, deskupdater.HasUpdateIndicator),
 		IsSessionHighlightedInSidebar: bind1R(s, deskwin.IsSessionHighlightedInSidebar),
-		OpenPluginSettings:            bind1(s, setdialog.OpenPluginSettings),
+		OpenPluginSettings:            bind1H(s, &a.settings.dialog, setdialog.OpenPluginSettings),
 		OpenSession:                   a.sessions.OpenSession,
 		OpenSkinStudio:                func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
 		OpenUpdateDialog:              bind0(s, deskupdater.OpenUpdateDialog),

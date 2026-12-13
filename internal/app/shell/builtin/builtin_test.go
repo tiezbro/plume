@@ -1121,3 +1121,105 @@ func TestBuildComposerChipsRendersAllActiveContributors(t *testing.T) {
 		t.Fatalf("BuildComposerChips after disable = %v, want %v", rendered, wantAfterDisable)
 	}
 }
+
+func TestExternalPluginToggleSkipsResourceClearAndPreservesAgentRegistry(t *testing.T) {
+	a, _ := newTestApp(t)
+	var cleared []string
+	h := &Host{
+		ExtensionOps: ExtensionOps{
+			ClearPluginServiceResources: func(pluginID string) {
+				cleared = append(cleared, pluginID)
+			},
+		},
+	}
+	pSide := &testBuiltinPlugin{
+		manifest: stateplugins.BuiltinManifest{
+			ID:             "plume.side-toggle",
+			Version:        "1.0.0",
+			Name:           func(locales.Messages) string { return "Side Toggle" },
+			Category:       stateplugins.CategoryWorkspace,
+			DefaultEnabled: true,
+			CanDisable:     true,
+		},
+		tools: []agent.Tool{stubTool{name: "side_toggle_tool"}},
+	}
+	if err := InitWithPlugins(a, nil, h, pSide); err != nil {
+		t.Fatalf("InitWithPlugins failed: %v", err)
+	}
+	t.Cleanup(func() { _ = Shutdown(context.Background(), a) })
+
+	reg := a.RT.Ext.Plugins
+	agentReg := a.RT.Agent.Registry()
+
+	// 外部插件启用前，模拟 pluginruntime 在 agent.Registry 维护的真实就绪态为 false。
+	agentReg.SetPluginEnabled("ext.demo", false)
+
+	var toggled []string
+	reentered := false
+	reg.SetExternalToggle(func(id string, enabled bool) error {
+		// externalToggle 执行期间不得持有 opMu：可安全重入只读查询与同表其他操作。
+		_ = reg.IsEnabled(id)
+		_ = reg.Catalog(locales.Messages{})
+		if !reentered {
+			reentered = true
+			if err := reg.SetEnabled("plume.side-toggle", false, nil); err != nil {
+				return err
+			}
+		}
+		state := "off"
+		if enabled {
+			state = "on"
+		}
+		toggled = append(toggled, id+":"+state)
+		return nil
+	})
+
+	if err := SetPluginEnabled(a, h, "ext.demo", true); err != nil {
+		t.Fatalf("enable external plugin failed: %v", err)
+	}
+	if slices.Contains(cleared, "ext.demo") {
+		t.Fatalf("enabling external plugin must not call ClearPluginServiceResources, got %v", cleared)
+	}
+	if !reentered || reg.IsEnabled("plume.side-toggle") {
+		t.Fatal("expected reentrant toggle inside externalToggle to succeed without deadlock")
+	}
+	if agentReg.IsPluginEnabled("ext.demo") {
+		t.Fatal("attachStateSync must not overwrite external plugin enabled state in agent.Registry")
+	}
+	if !a.Prefs.PluginEnabled("ext.demo", false) {
+		t.Fatal("attachStateSync must persist external plugin enabled state to a.Prefs")
+	}
+
+	// 模拟 pluginruntime 确认外部插件就绪后置为 true，随后经 SetPluginEnabled 停用外部插件：
+	// attachStateSync 同样不得覆写 agent.Registry，也不得代清外部资源，但需更新 a.Prefs。
+	agentReg.SetPluginEnabled("ext.demo", true)
+	if err := SetPluginEnabled(a, h, "ext.demo", false); err != nil {
+		t.Fatalf("disable external plugin failed: %v", err)
+	}
+	if slices.Contains(cleared, "ext.demo") {
+		t.Fatalf("disabling external plugin must not call ClearPluginServiceResources, got %v", cleared)
+	}
+	if !agentReg.IsPluginEnabled("ext.demo") {
+		t.Fatal("attachStateSync must not overwrite external plugin disabled state in agent.Registry")
+	}
+	if a.Prefs.PluginEnabled("ext.demo", true) {
+		t.Fatal("attachStateSync must persist external plugin disabled state to a.Prefs")
+	}
+	if !slices.Equal(toggled, []string{"ext.demo:on", "ext.demo:off"}) {
+		t.Fatalf("externalToggle trace = %v, want [ext.demo:on ext.demo:off]", toggled)
+	}
+
+	// 确认内置插件停用仍走宿主服务资源回收与 agent.Registry 同步。
+	if err := SetPluginEnabled(a, h, "plume.side-toggle", true); err != nil {
+		t.Fatalf("re-enable builtin plugin failed: %v", err)
+	}
+	if err := SetPluginEnabled(a, h, "plume.side-toggle", false); err != nil {
+		t.Fatalf("disable builtin plugin failed: %v", err)
+	}
+	if !slices.Contains(cleared, "plume.side-toggle") {
+		t.Fatalf("disabling builtin plugin must still call ClearPluginServiceResources, got %v", cleared)
+	}
+	if agentReg.IsPluginEnabled("plume.side-toggle") {
+		t.Fatal("disabling builtin plugin must sync agent.Registry")
+	}
+}

@@ -2,7 +2,9 @@
 package screenhost
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -80,11 +82,8 @@ func NormalizeAccelerator(raw string) string {
 	return strings.Join(out, "+")
 }
 
-func (s *Service) lockShortcuts()   { s.shortcutSem <- struct{}{} }
-func (s *Service) unlockShortcuts() { <-s.shortcutSem }
-
 // RegisterShortcut 为指定插件注册或替换全局快捷键；accelerator 为空等价于注销。
-func (s *Service) RegisterShortcut(_ context.Context, pluginID, id, accelerator string) (capext.ShortcutStatus, error) {
+func (s *Service) RegisterShortcut(ctx context.Context, pluginID, id, accelerator string) (capext.ShortcutStatus, error) {
 	if s == nil {
 		return capext.ShortcutStatus{}, pluginapi.NewError(pluginapi.CodeProcessExited, "screenhost unavailable")
 	}
@@ -95,38 +94,30 @@ func (s *Service) RegisterShortcut(_ context.Context, pluginID, id, accelerator 
 	}
 	acc := NormalizeAccelerator(accelerator)
 	if acc == "" {
-		_ = s.UnregisterShortcut(context.Background(), pid, sid)
+		if err := s.UnregisterShortcut(ctx, pid, sid); err != nil {
+			return capext.ShortcutStatus{}, err
+		}
 		return capext.ShortcutStatus{Suspended: s.suspended.Load()}, nil
 	}
 
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
-
-	key := shortcutKey{pluginID: pid, id: sid}
-	s.unbindEntryLocked(key)
-
-	entry := &shortcutEntry{
-		pluginID:    pid,
-		id:          sid,
-		accelerator: acc,
-		seq:         s.gestureSeq.Add(1),
+	var status capext.ShortcutStatus
+	if err := s.runOnMain(ctx, func() {
+		status = s.registerShortcutOnMain(pid, sid, acc)
+	}); err != nil {
+		return capext.ShortcutStatus{}, err
 	}
-	s.shortcuts[key] = entry
-	s.bindEntryLocked(key, entry)
-	return s.entryStatusLocked(entry), nil
+	return status, nil
 }
 
 // UnregisterShortcut 注销指定插件的某条全局快捷键。
-func (s *Service) UnregisterShortcut(_ context.Context, pluginID, id string) error {
+func (s *Service) UnregisterShortcut(ctx context.Context, pluginID, id string) error {
 	if s == nil {
 		return nil
 	}
 	key := shortcutKey{pluginID: strings.TrimSpace(pluginID), id: strings.TrimSpace(id)}
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
-	s.unbindEntryLocked(key)
-	delete(s.shortcuts, key)
-	return nil
+	return s.runOnMain(ctx, func() {
+		s.unregisterKeyOnMain(key)
+	})
 }
 
 // ShortcutStatus 查询指定插件某条全局快捷键的当前注册与冲突状态。
@@ -135,8 +126,8 @@ func (s *Service) ShortcutStatus(_ context.Context, pluginID, id string) (capext
 		return capext.ShortcutStatus{}, nil
 	}
 	key := shortcutKey{pluginID: strings.TrimSpace(pluginID), id: strings.TrimSpace(id)}
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
+	s.shortcutMu.RLock()
+	defer s.shortcutMu.RUnlock()
 	entry, ok := s.shortcuts[key]
 	if !ok {
 		return capext.ShortcutStatus{Suspended: s.suspended.Load()}, nil
@@ -153,83 +144,158 @@ func (s *Service) SetShortcutsSuspended(suspended bool) {
 	if prev == suspended {
 		return
 	}
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
+	// 因为本方法会在 UI 主线程（引导页开关）及启动未绑窗前（ExpectAsyncDispatch）调用，
+	// 同步等待 PostUI 会导致主线程自锁或启动挂起，所以仅经 postUI 异步投递至主线程串行同步。
+	s.postUI(func() {
+		s.syncShortcutsSuspendedOnMain()
+	})
+}
 
-	if suspended {
-		for key, entry := range s.shortcuts {
-			if entry.bound {
-				s.cfg.HotkeyBinder.Unregister(entry.accelerator)
-				delete(s.boundByAcc, entry.accelerator)
-				entry.bound = false
+func (s *Service) registerShortcutOnMain(pid, sid, acc string) capext.ShortcutStatus {
+	key := shortcutKey{pluginID: pid, id: sid}
+	entry := &shortcutEntry{
+		pluginID:    pid,
+		id:          sid,
+		accelerator: acc,
+		seq:         s.gestureSeq.Add(1),
+	}
+
+	s.shortcutMu.Lock()
+	accToUnreg := s.detachBoundLocked(key)
+	s.shortcuts[key] = entry
+	s.shortcutMu.Unlock()
+
+	if accToUnreg != "" {
+		s.cfg.HotkeyBinder.Unregister(accToUnreg)
+	}
+	s.bindEntryOnMain(key, entry)
+
+	s.shortcutMu.RLock()
+	status := s.entryStatusLocked(entry)
+	s.shortcutMu.RUnlock()
+	return status
+}
+
+func (s *Service) unregisterKeyOnMain(key shortcutKey) {
+	s.shortcutMu.Lock()
+	accToUnreg := s.detachBoundLocked(key)
+	delete(s.shortcuts, key)
+	s.shortcutMu.Unlock()
+	if accToUnreg != "" {
+		s.cfg.HotkeyBinder.Unregister(accToUnreg)
+	}
+}
+
+func (s *Service) syncShortcutsSuspendedOnMain() {
+	if s.suspended.Load() {
+		s.shortcutMu.Lock()
+		var toUnreg []string
+		for key := range s.shortcuts {
+			if acc := s.detachBoundLocked(key); acc != "" {
+				toUnreg = append(toUnreg, acc)
 			}
-			_ = key
+		}
+		s.shortcutMu.Unlock()
+		for _, acc := range toUnreg {
+			s.cfg.HotkeyBinder.Unregister(acc)
 		}
 		return
 	}
+
 	type pendingItem struct {
 		key   shortcutKey
 		entry *shortcutEntry
 	}
+	s.shortcutMu.Lock()
 	items := make([]pendingItem, 0, len(s.shortcuts))
 	for key, entry := range s.shortcuts {
-		if entry != nil && !entry.conflict && !entry.invalid {
+		if entry != nil && !entry.bound && !entry.conflict && !entry.invalid {
 			items = append(items, pendingItem{key: key, entry: entry})
 		}
 	}
-	for i := 0; i < len(items); i++ {
-		for j := i + 1; j < len(items); j++ {
-			if items[j].entry.seq < items[i].entry.seq {
-				items[i], items[j] = items[j], items[i]
-			}
-		}
-	}
+	s.shortcutMu.Unlock()
+
+	slices.SortFunc(items, func(a, b pendingItem) int {
+		return cmp.Compare(a.entry.seq, b.entry.seq)
+	})
 	for _, it := range items {
-		s.bindEntryLocked(it.key, it.entry)
+		if s.suspended.Load() {
+			return
+		}
+		s.bindEntryOnMain(it.key, it.entry)
 	}
 }
 
 func (s *Service) unregisterPluginShortcuts(pluginID string) {
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
-	for key := range s.shortcuts {
-		if key.pluginID == pluginID {
-			s.unbindEntryLocked(key)
-			delete(s.shortcuts, key)
+	// 因为 ClosePlugin 可能在 UI 主线程（停用插件）或后台实例退出回调中触发，
+	// 所以统一经 postUI 异步投递至主线程无锁注销，避免主线程自锁与 AB-BA 死锁。
+	s.postUI(func() {
+		s.shortcutMu.Lock()
+		var toUnreg []string
+		for key := range s.shortcuts {
+			if key.pluginID == pluginID {
+				if acc := s.detachBoundLocked(key); acc != "" {
+					toUnreg = append(toUnreg, acc)
+				}
+				delete(s.shortcuts, key)
+			}
 		}
-	}
+		s.shortcutMu.Unlock()
+		for _, acc := range toUnreg {
+			s.cfg.HotkeyBinder.Unregister(acc)
+		}
+	})
 }
 
 func (s *Service) unregisterAllShortcuts() {
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
+	// 因为 CloseAll 在宿主退出期主线程调用（此时 Runtime.UI 已封闭、PostUI 会丢弃回调），
+	// 所以直接短持锁摘除映射后在锁外逐一注销。
+	s.shortcutMu.Lock()
+	var toUnreg []string
 	for key := range s.shortcuts {
-		s.unbindEntryLocked(key)
+		if acc := s.detachBoundLocked(key); acc != "" {
+			toUnreg = append(toUnreg, acc)
+		}
 		delete(s.shortcuts, key)
 	}
+	s.shortcutMu.Unlock()
+	for _, acc := range toUnreg {
+		s.cfg.HotkeyBinder.Unregister(acc)
+	}
 }
 
-func (s *Service) unbindEntryLocked(key shortcutKey) {
+// detachBoundLocked 在持有 shortcutMu 写锁期间清理 key 的绑定状态，返回需在锁外注销的快捷键串。
+func (s *Service) detachBoundLocked(key shortcutKey) string {
 	prev, ok := s.shortcuts[key]
-	if !ok || !prev.bound {
-		return
+	if !ok || prev == nil || !prev.bound {
+		return ""
 	}
+	var accToUnreg string
 	if owner, owned := s.boundByAcc[prev.accelerator]; owned && owner == key {
-		s.cfg.HotkeyBinder.Unregister(prev.accelerator)
 		delete(s.boundByAcc, prev.accelerator)
+		accToUnreg = prev.accelerator
 	}
 	prev.bound = false
+	return accToUnreg
 }
 
-func (s *Service) bindEntryLocked(key shortcutKey, entry *shortcutEntry) {
+func (s *Service) bindEntryOnMain(key shortcutKey, entry *shortcutEntry) {
 	if entry == nil || entry.accelerator == "" {
 		return
 	}
 	if s.suspended.Load() {
+		s.shortcutMu.Lock()
 		entry.bound = false
 		entry.conflict = false
 		entry.invalid = false
 		entry.message = ""
+		s.shortcutMu.Unlock()
+		return
+	}
+
+	s.shortcutMu.Lock()
+	if s.shortcuts[key] != entry {
+		s.shortcutMu.Unlock()
 		return
 	}
 	if owner, exists := s.boundByAcc[entry.accelerator]; exists && owner != key {
@@ -237,6 +303,7 @@ func (s *Service) bindEntryLocked(key shortcutKey, entry *shortcutEntry) {
 		entry.conflict = true
 		entry.invalid = false
 		entry.message = "shortcut already registered by " + owner.pluginID
+		s.shortcutMu.Unlock()
 		return
 	}
 	_, isProd := s.cfg.HotkeyBinder.(mygoHotkeyBinder)
@@ -245,6 +312,7 @@ func (s *Service) bindEntryLocked(key shortcutKey, entry *shortcutEntry) {
 		entry.conflict = false
 		entry.invalid = false
 		entry.message = ""
+		s.shortcutMu.Unlock()
 		s.whenReadyOnce.Do(func() {
 			mygo.App.WhenReady(func() {
 				s.rebindPendingAfterReady()
@@ -252,8 +320,11 @@ func (s *Service) bindEntryLocked(key shortcutKey, entry *shortcutEntry) {
 		})
 		return
 	}
+	s.shortcutMu.Unlock()
+
 	pid, sid, acc := entry.pluginID, entry.id, entry.accelerator
-	if err := s.cfg.HotkeyBinder.Register(acc, func() {
+	// 因为 mygo.GlobalShortcut.Register 内部会同步切主线程，所以严禁持有 shortcutMu 调用 HotkeyBinder。
+	err := s.cfg.HotkeyBinder.Register(acc, func() {
 		if s.suspended.Load() {
 			return
 		}
@@ -264,31 +335,65 @@ func (s *Service) bindEntryLocked(key shortcutKey, entry *shortcutEntry) {
 				GestureToken: s.mintGestureToken("hk"),
 			})
 		}
-	}); err != nil {
+	})
+
+	var needUnreg bool
+	s.shortcutMu.Lock()
+	if err != nil {
 		msg := err.Error()
 		entry.bound = false
 		entry.conflict = true
 		entry.invalid = isInvalidShortcutErr(msg)
 		entry.message = msg
-		return
+	} else if s.shortcuts[key] != entry || s.suspended.Load() {
+		entry.bound = false
+		if _, owned := s.boundByAcc[acc]; !owned {
+			needUnreg = true
+		}
+	} else if owner, exists := s.boundByAcc[acc]; exists && owner != key {
+		entry.bound = false
+		entry.conflict = true
+		entry.invalid = false
+		entry.message = "shortcut already registered by " + owner.pluginID
+	} else {
+		entry.bound = true
+		entry.conflict = false
+		entry.invalid = false
+		entry.message = ""
+		s.boundByAcc[acc] = key
 	}
-	entry.bound = true
-	entry.conflict = false
-	entry.invalid = false
-	entry.message = ""
-	s.boundByAcc[acc] = key
+	s.shortcutMu.Unlock()
+
+	if needUnreg {
+		s.cfg.HotkeyBinder.Unregister(acc)
+	}
 }
 
 func (s *Service) rebindPendingAfterReady() {
 	if s.suspended.Load() {
 		return
 	}
-	s.lockShortcuts()
-	defer s.unlockShortcuts()
+	type pendingItem struct {
+		key   shortcutKey
+		entry *shortcutEntry
+	}
+	s.shortcutMu.Lock()
+	items := make([]pendingItem, 0, len(s.shortcuts))
 	for key, entry := range s.shortcuts {
-		if !entry.bound && entry.accelerator != "" {
-			s.bindEntryLocked(key, entry)
+		if entry != nil && !entry.bound && entry.accelerator != "" {
+			items = append(items, pendingItem{key: key, entry: entry})
 		}
+	}
+	s.shortcutMu.Unlock()
+
+	slices.SortFunc(items, func(a, b pendingItem) int {
+		return cmp.Compare(a.entry.seq, b.entry.seq)
+	})
+	for _, it := range items {
+		if s.suspended.Load() {
+			return
+		}
+		s.bindEntryOnMain(it.key, it.entry)
 	}
 }
 

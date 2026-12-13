@@ -13,10 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	commandsview "plume/internal/app/settings/commands"
 	setdialog "plume/internal/app/settings/dialog"
-	memset "plume/internal/app/settings/dialog/memory"
-	perset "plume/internal/app/settings/dialog/personalization"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	toolsext "plume/internal/core/agent/tools/ext"
@@ -106,7 +103,7 @@ func TestP7PersonalizationAndMemoryReopenDiscardsDirtyDraft(t *testing.T) {
 	h.app.Settings.SettingsSection = state.SecPersonalization
 	h.settle()
 
-	pst := perset.StateFor(&h.app.Settings.SettingsPersonalization)
+	pst := setdialog.PersonalizationStateForTest(&h.app.dialogHost)
 	if pst.InstructionsDraft != "persisted-instruction" || !hasTextFieldValue(h.tester, "persisted-instruction") {
 		t.Fatalf("首次打开个性化页应载入持久化指令，draft=%q access=%+v", pst.InstructionsDraft, h.tester.AccessAll())
 	}
@@ -141,7 +138,7 @@ func TestP7PersonalizationAndMemoryReopenDiscardsDirtyDraft(t *testing.T) {
 	h.app.Signals.Notify(kit.DomainSettings)
 	h.settle()
 
-	mst := memset.StateFor(&h.app.AgentRuntime.SettingsMemory)
+	mst := setdialog.MemoryStateForTest(&h.app.dialogHost)
 	mst.NewUserDraft = "unsaved-dirty-memory"
 	mst.Notify()
 	h.settle()
@@ -320,7 +317,7 @@ func TestP7CommandsDiagnosticsReactsToWorkspaceSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.app.Projects = []project.Project{projA, projB}
-	cmdSt := commandsview.StateFor(&h.app.Settings.SettingsCommands)
+	cmdSt := setdialog.CommandsState(&h.app.App, &h.app.dialogHost)
 	cmdSt.ShownProject = projA.Path
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecCommands

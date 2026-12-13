@@ -16,7 +16,7 @@ import (
 // EnsureMounted 按隔离沙箱配置（Untrusted + EphemeralSession + DevToolsDisabled）挂载或复用插件 HTML 视图；
 // 严格执行「先绑定 CallerPage → 执行硬上限 LRU 回收 → 加载 SurfaceURL → 异步通知 Runtime.MountUI」顺序。
 func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surfaceInstance, error) {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return nil, ErrManagerClosed
 	}
 	norm, err := normalizeDescriptor(desc)
@@ -27,17 +27,37 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 		win = nil // 副窗视图绝不误用主窗句柄创建。
 	}
 	var reused, staleOld *surfaceInstance
-	var closed, contextUpdated bool
-	m.mutate(func(next *managerState) bool {
-		reused, staleOld, closed, contextUpdated = nil, nil, next.closed, false
-		if closed {
-			return false
+	var contextUpdated bool
+	for {
+		m.mu.RLock()
+		if m.st.closed {
+			m.mu.RUnlock()
+			return nil, ErrManagerClosed
 		}
-		reused, staleOld, contextUpdated = tryReuseMountedLocked(next, win, norm)
-		return reused != nil || staleOld != nil
-	})
-	if closed {
-		return nil, ErrManagerClosed
+		existing := m.st.instances[norm.SurfaceID]
+		var existingHandle WebViewHandle
+		if existing != nil {
+			existingHandle = existing.handle
+		}
+		m.mu.RUnlock()
+		if existing == nil {
+			break
+		}
+		// 因为严禁持锁调用 WebView 句柄方法，所以在锁外探测 IsDestroyed，再拿写锁按对象指针校验复用或摘除。
+		destroyed := existingHandle == nil || existingHandle.IsDestroyed()
+		m.mu.Lock()
+		if m.st.closed {
+			m.mu.Unlock()
+			return nil, ErrManagerClosed
+		}
+		cur := m.st.instances[norm.SurfaceID]
+		if cur != existing {
+			m.mu.Unlock()
+			continue
+		}
+		reused, staleOld, contextUpdated = tryReuseMountedLocked(m.st, cur, destroyed, win, norm)
+		m.mu.Unlock()
+		break
 	}
 	if staleOld != nil {
 		m.teardownInstance(staleOld, "replaced")
@@ -59,73 +79,72 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	if handle == nil {
 		return nil, ErrWebViewUnavailable
 	}
+	// 因为严禁持锁调用 handle.Page()，所以先在锁外提取页面句柄并派生实例级挂载上下文。
+	pg := handle.Page()
+	baseCtx := m.lifeCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	mountCtx, mountCancel := context.WithCancel(baseCtx)
 
 	var mounted *surfaceInstance
 	var evicted []*surfaceInstance
-	var aborted bool
-	m.mutate(func(next *managerState) bool {
-		mounted, aborted, evicted = nil, next.closed, evicted[:0]
-		if aborted {
-			return false
-		}
-		if prev := detachSurfaceLocked(next, norm.SurfaceID); prev != nil {
-			evicted = append(evicted, prev)
-		}
-		next.seq++
-		height := next.heights[norm.SurfaceID]
-		if height <= 0 && norm.PreferredHeight > 0 {
-			height = clampSurfaceHeight(norm.PreferredHeight)
-		}
-		pg := handle.Page()
-		inst := &surfaceInstance{
-			desc: norm, win: win, handle: handle, page: pg,
-			visible: true, height: height, lastUsedSeq: next.seq,
-		}
-		next.instances[norm.SurfaceID] = inst
-		if pg != nil {
-			next.boundPages[pg] = pageBinding{pluginID: norm.PluginID, surfaceID: norm.SurfaceID}
-		}
-		evicted = append(evicted, collectLRUEvictions(next, norm.SurfaceID, norm.Slot, win, norm.WindowID)...)
-		mounted = inst
-		return true
-	})
-	if aborted {
+	m.mu.Lock()
+	if m.st.closed {
+		m.mu.Unlock()
+		mountCancel()
 		handle.Destroy()
 		return nil, ErrManagerClosed
 	}
+	if prev := detachSurfaceLocked(m.st, norm.SurfaceID); prev != nil {
+		evicted = append(evicted, prev)
+	}
+	m.st.seq++
+	height := m.st.heights[norm.SurfaceID]
+	if height <= 0 && norm.PreferredHeight > 0 {
+		height = clampSurfaceHeight(norm.PreferredHeight)
+	}
+	inst := &surfaceInstance{
+		desc: norm, win: win, handle: handle, page: pg, mountCancel: mountCancel,
+		visible: true, height: height, lastUsedSeq: m.st.seq,
+	}
+	m.st.instances[norm.SurfaceID] = inst
+	if pg != nil {
+		m.st.boundPages[pg] = pageBinding{pluginID: norm.PluginID, surfaceID: norm.SurfaceID}
+	}
+	evicted = append(evicted, collectLRUEvictions(m.st, norm.SurfaceID, norm.Slot, win, norm.WindowID)...)
+	snap := *inst
+	mounted = &snap
+	m.mu.Unlock()
+
 	m.teardownAll(evicted, "lru_evicted")
 	if lErr := handle.LoadURL(SurfaceURL(norm.PluginID, norm.SurfaceID, norm.Entry)); lErr != nil {
+		mountCancel()
 		m.rollbackMounted(norm.SurfaceID, handle)
 		m.reportError(norm.PluginID, lErr)
 		return nil, lErr
 	}
-	m.notifyMountAsync(norm)
+	m.notifyMountAsync(mountCtx, norm)
 	return mounted, nil
 }
 
 // MarkCardVisible 更新对话流卡片的视口可见性；可见时刷新 LRU 序号，滚出视口时立即卸载释放 WebView。
 func (m *Manager) MarkCardVisible(surfaceID string, visible bool) {
-	if surfaceID = strings.TrimSpace(surfaceID); m == nil || surfaceID == "" {
+	if surfaceID = strings.TrimSpace(surfaceID); m == nil || m.st == nil || surfaceID == "" {
 		return
 	}
 	var removed *surfaceInstance
-	m.mutate(func(next *managerState) bool {
-		removed = nil
-		inst := next.instances[surfaceID]
-		if inst == nil || !isCardSlot(inst.desc.Slot) {
-			return false
-		}
+	m.mu.Lock()
+	if inst := m.st.instances[surfaceID]; inst != nil && isCardSlot(inst.desc.Slot) {
 		if visible {
-			next.seq++
-			cp := *inst
-			cp.visible, cp.lastUsedSeq = true, next.seq
-			next.instances[surfaceID] = &cp
-			return true
+			m.st.seq++
+			inst.visible, inst.lastUsedSeq = true, m.st.seq
+		} else {
+			removed = detachSurfaceLocked(m.st, surfaceID)
+			clearSurfaceGesturesLocked(m.st, surfaceID)
 		}
-		removed = detachSurfaceLocked(next, surfaceID)
-		clearSurfaceGesturesLocked(next, surfaceID)
-		return true
-	})
+	}
+	m.mu.Unlock()
 	if removed != nil {
 		m.teardownInstance(removed, "out_of_viewport")
 		m.invalidate()
@@ -134,16 +153,16 @@ func (m *Manager) MarkCardVisible(surfaceID string, visible bool) {
 
 // UnmountSurface 主动卸载单个已挂载视图并清理页面绑定、一次性手势令牌、动态元数据与后端挂载态。
 func (m *Manager) UnmountSurface(surfaceID, reason string) {
-	if surfaceID = strings.TrimSpace(surfaceID); m == nil || surfaceID == "" {
+	if surfaceID = strings.TrimSpace(surfaceID); m == nil || m.st == nil || surfaceID == "" {
 		return
 	}
-	var removed *surfaceInstance
-	m.mutate(func(next *managerState) bool {
-		removed = detachSurfaceLocked(next, surfaceID)
-		clearSurfaceGesturesLocked(next, surfaceID)
-		clearSurfaceSlotMetaLocked(next, surfaceID)
-		return removed != nil
-	})
+	m.mu.Lock()
+	removed := detachSurfaceLocked(m.st, surfaceID)
+	if removed != nil {
+		clearSurfaceGesturesLocked(m.st, surfaceID)
+		clearSurfaceSlotMetaLocked(m.st, surfaceID)
+	}
+	m.mu.Unlock()
 	if removed != nil {
 		m.teardownInstance(removed, firstNonEmptyStr(reason, "unmounted"))
 		m.invalidate()
@@ -152,21 +171,44 @@ func (m *Manager) UnmountSurface(surfaceID, reason string) {
 
 // UnmountMatching 按断言批量主动卸载匹配的已挂载视图，用于审批结算或预览切页时立即回收 WebView 配额。
 func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason string) int {
-	if m == nil || pred == nil {
+	if m == nil || m.st == nil || pred == nil {
 		return 0
 	}
-	var removed []*surfaceInstance
-	m.mutate(func(next *managerState) bool {
-		removed = removed[:0]
-		for id, inst := range next.instances {
-			if inst != nil && pred(inst.desc) {
-				removed = append(removed, detachSurfaceLocked(next, id))
-				clearSurfaceGesturesLocked(next, id)
-				clearSurfaceSlotMetaLocked(next, id)
-			}
+	type candidate struct {
+		id   string
+		inst *surfaceInstance
+		desc SurfaceDescriptor
+	}
+	// 因为 pred 是外部回调，所以先在读锁内采集描述快照，锁外执行 pred，再拿写锁按对象指针校验摘除。
+	m.mu.RLock()
+	candidates := make([]candidate, 0, len(m.st.instances))
+	for id, inst := range m.st.instances {
+		if inst != nil {
+			candidates = append(candidates, candidate{id: id, inst: inst, desc: inst.desc})
 		}
-		return len(removed) > 0
-	})
+	}
+	m.mu.RUnlock()
+
+	var matched []candidate
+	for _, c := range candidates {
+		if pred(c.desc) {
+			matched = append(matched, c)
+		}
+	}
+	if len(matched) == 0 {
+		return 0
+	}
+
+	var removed []*surfaceInstance
+	m.mu.Lock()
+	for _, c := range matched {
+		if cur := m.st.instances[c.id]; cur == c.inst {
+			removed = append(removed, detachSurfaceLocked(m.st, c.id))
+			clearSurfaceGesturesLocked(m.st, c.id)
+			clearSurfaceSlotMetaLocked(m.st, c.id)
+		}
+	}
+	m.mu.Unlock()
 	if len(removed) > 0 {
 		m.teardownAll(removed, firstNonEmptyStr(reason, "unmounted"))
 		m.invalidate()
@@ -176,90 +218,95 @@ func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason stri
 
 // UnmountPlugin 在插件停用或卸载时立即销毁其全部关联 WebView、解绑页面、清零手势与元数据并通知后端 UnmountUI。
 func (m *Manager) UnmountPlugin(pluginID string) {
-	if pluginID = strings.TrimSpace(pluginID); m == nil || pluginID == "" {
+	if pluginID = strings.TrimSpace(pluginID); m == nil || m.st == nil || pluginID == "" {
 		return
 	}
 	var removed []*surfaceInstance
-	m.mutate(func(next *managerState) bool {
-		removed = removed[:0]
-		changed := false
-		for id, inst := range next.instances {
-			if inst != nil && inst.desc.PluginID == pluginID {
-				removed = append(removed, detachSurfaceLocked(next, id))
-				delete(next.heights, id)
-				clearSurfaceGesturesLocked(next, id)
-				changed = true
-			}
+	m.mu.Lock()
+	for id, inst := range m.st.instances {
+		if inst != nil && inst.desc.PluginID == pluginID {
+			removed = append(removed, detachSurfaceLocked(m.st, id))
+			delete(m.st.heights, id)
+			clearSurfaceGesturesLocked(m.st, id)
 		}
-		for pg, bind := range next.boundPages {
-			if bind.pluginID == pluginID {
-				delete(next.boundPages, pg)
-				changed = true
-			}
+	}
+	for pg, bind := range m.st.boundPages {
+		if bind.pluginID == pluginID {
+			delete(m.st.boundPages, pg)
 		}
-		beforeG, beforeM, beforeN := len(next.gestures), len(next.slotMeta), len(next.nativeMounts)
-		clearPluginGesturesLocked(next, pluginID)
-		clearPluginSlotMetaLocked(next, pluginID)
-		clearPluginNativeMountsLocked(next, pluginID)
-		return changed || len(next.gestures) != beforeG || len(next.slotMeta) != beforeM || len(next.nativeMounts) != beforeN
-	})
+	}
+	clearPluginGesturesLocked(m.st, pluginID)
+	clearPluginSlotMetaLocked(m.st, pluginID)
+	clearPluginNativeMountsLocked(m.st, pluginID)
+	m.mu.Unlock()
 	if len(removed) > 0 {
 		m.teardownAll(removed, "plugin_disabled")
 		m.invalidate()
 	}
 }
 
-// Close 在应用退出时停止后台挂载通知并立即销毁全部活跃插件 WebView、页面绑定、手势令牌与元数据。
+// Close 在应用退出时停止后台挂载通知、按身份解绑全局协议接收者，并立即销毁全部活跃插件 WebView、页面绑定、手势令牌与元数据。
 func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
+	// 仅当全局 BridgeReceiver 仍指向当前管理器时才清空，避免旧实例 Close 误清已接管的新实例。
+	ClearBridgeReceiver(m)
 	if m.lifeCancel != nil {
 		m.lifeCancel()
 	}
 	m.uiNotif.Clear()
 	var removed []*surfaceInstance
-	m.mutate(func(next *managerState) bool {
-		removed = removed[:0]
-		if next.closed && len(next.instances) == 0 && len(next.boundPages) == 0 {
-			return false
-		}
-		next.closed = true
-		for _, inst := range next.instances {
-			if inst != nil {
-				removed = append(removed, inst)
+	if m.st != nil {
+		m.mu.Lock()
+		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 {
+			m.st.closed = true
+			for _, inst := range m.st.instances {
+				if inst != nil {
+					removed = append(removed, inst)
+				}
 			}
+			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
+			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
+			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
 		}
-		next.instances, next.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
-		next.heights, next.slotMeta, next.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
-		next.gestures, next.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
-		return true
-	})
+		m.mu.Unlock()
+	}
 	m.teardownAll(removed, "host_closed")
 }
 
 // Instance 查询指定 surfaceID 当前活跃的实例快照。
 func (m *Manager) Instance(surfaceID string) (*surfaceInstance, bool) {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return nil, false
 	}
-	inst := m.loadState().instances[strings.TrimSpace(surfaceID)]
-	if inst == nil || inst.handle == nil || inst.handle.IsDestroyed() {
+	id := strings.TrimSpace(surfaceID)
+	m.mu.RLock()
+	inst := m.st.instances[id]
+	if inst == nil || inst.handle == nil {
+		m.mu.RUnlock()
 		return nil, false
 	}
-	return inst, true
+	snap := *inst
+	m.mu.RUnlock()
+	if snap.handle.IsDestroyed() {
+		return nil, false
+	}
+	return &snap, true
 }
 
 // SurfaceHeight 返回视图经 resize 记录的高度，未设置时返回 fallback。
 func (m *Manager) SurfaceHeight(surfaceID string, fallback float32) float32 {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return fallback
 	}
-	st, id := m.loadState(), strings.TrimSpace(surfaceID)
-	if h := st.heights[id]; h > 0 {
+	id := strings.TrimSpace(surfaceID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if h := m.st.heights[id]; h > 0 {
 		return h
 	}
-	if inst := st.instances[id]; inst != nil && inst.height > 0 {
+	if inst := m.st.instances[id]; inst != nil && inst.height > 0 {
 		return inst.height
 	}
 	return fallback
@@ -267,15 +314,27 @@ func (m *Manager) SurfaceHeight(surfaceID string, fallback float32) float32 {
 
 // ActiveCounts 返回当前总活跃数、卡片池活跃数与面板池活跃数。
 func (m *Manager) ActiveCounts() (total, cards, panels int) {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return 0, 0, 0
 	}
-	for _, inst := range m.loadState().instances {
-		if inst == nil || inst.handle == nil || inst.handle.IsDestroyed() {
+	type activeEntry struct {
+		handle WebViewHandle
+		isCard bool
+	}
+	m.mu.RLock()
+	entries := make([]activeEntry, 0, len(m.st.instances))
+	for _, inst := range m.st.instances {
+		if inst != nil && inst.handle != nil {
+			entries = append(entries, activeEntry{handle: inst.handle, isCard: isCardSlot(inst.desc.Slot)})
+		}
+	}
+	m.mu.RUnlock()
+	for _, e := range entries {
+		if e.handle.IsDestroyed() {
 			continue
 		}
 		total++
-		if isCardSlot(inst.desc.Slot) {
+		if e.isCard {
 			cards++
 		} else {
 			panels++
@@ -286,27 +345,27 @@ func (m *Manager) ActiveCounts() (total, cards, panels int) {
 
 // UnbindPage 显式解除指定 *mygo.Page 的身份绑定，防止已销毁页面残留映射。
 func (m *Manager) UnbindPage(pg *mygo.Page) {
-	if m == nil || pg == nil {
+	if m == nil || m.st == nil || pg == nil {
 		return
 	}
-	m.mutate(func(next *managerState) bool {
-		if _, ok := next.boundPages[pg]; !ok {
-			return false
-		}
-		delete(next.boundPages, pg)
-		return true
-	})
+	m.mu.Lock()
+	delete(m.st.boundPages, pg)
+	m.mu.Unlock()
 }
 
 func (m *Manager) rollbackMounted(surfaceID string, handle WebViewHandle) {
-	m.mutate(func(next *managerState) bool {
-		if inst := next.instances[surfaceID]; inst == nil || inst.handle != handle {
-			return false
+	var removed *surfaceInstance
+	if m != nil && m.st != nil {
+		m.mu.Lock()
+		if inst := m.st.instances[surfaceID]; inst != nil && inst.handle == handle {
+			removed = detachSurfaceLocked(m.st, surfaceID)
+			clearSurfaceGesturesLocked(m.st, surfaceID)
 		}
-		detachSurfaceLocked(next, surfaceID)
-		clearSurfaceGesturesLocked(next, surfaceID)
-		return true
-	})
+		m.mu.Unlock()
+	}
+	if removed != nil && removed.mountCancel != nil {
+		removed.mountCancel()
+	}
 	if handle != nil && !handle.IsDestroyed() {
 		handle.Destroy()
 	}
@@ -321,6 +380,10 @@ func (m *Manager) teardownAll(list []*surfaceInstance, reason string) {
 func (m *Manager) teardownInstance(inst *surfaceInstance, reason string) {
 	if inst == nil {
 		return
+	}
+	// 先取消该实例在途的异步 MountUI，避免卸载后旧挂载请求继续占用通道或晚到生效。
+	if inst.mountCancel != nil {
+		inst.mountCancel()
 	}
 	if inst.page != nil {
 		m.UnbindPage(inst.page)
@@ -339,23 +402,26 @@ func (m *Manager) teardownInstance(inst *surfaceInstance, reason string) {
 	}
 }
 
-func (m *Manager) notifyMountAsync(desc SurfaceDescriptor) {
+func (m *Manager) notifyMountAsync(mountCtx context.Context, desc SurfaceDescriptor) {
 	if m.cfg.Runtime == nil {
 		return
 	}
-	base, sid := m.lifeCtx, desc.SessionID
-	if base == nil {
-		base = context.Background()
+	if mountCtx == nil {
+		mountCtx = m.lifeCtx
 	}
+	if mountCtx == nil {
+		mountCtx = context.Background()
+	}
+	sid := desc.SessionID
 	if sid == "" && m.cfg.SessionIDFn != nil {
 		sid = strings.TrimSpace(m.cfg.SessionIDFn())
 	}
 	slotID, initCtx := firstNonEmptyStr(desc.SlotID, string(desc.Slot)), bytes.Clone(bytes.TrimSpace(desc.InitialContext))
 	go func() {
-		if base.Err() != nil {
+		if mountCtx.Err() != nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(base, mountRPCTimeout)
+		ctx, cancel := context.WithTimeout(mountCtx, mountRPCTimeout)
 		defer cancel()
 		if _, err := m.cfg.Runtime.MountUI(ctx, desc.PluginID, pluginapi.UIMountRequest{
 			SurfaceID: desc.SurfaceID, SlotID: slotID, Kind: pluginapi.UISlotKind(desc.Slot),
@@ -366,24 +432,28 @@ func (m *Manager) notifyMountAsync(desc SurfaceDescriptor) {
 	}()
 }
 
-func tryReuseMountedLocked(next *managerState, win *mygo.Window, norm SurfaceDescriptor) (reused, stale *surfaceInstance, ctxChanged bool) {
-	existing := next.instances[norm.SurfaceID]
+func tryReuseMountedLocked(
+	st *managerState,
+	existing *surfaceInstance,
+	destroyed bool,
+	win *mygo.Window,
+	norm SurfaceDescriptor,
+) (reused, stale *surfaceInstance, ctxChanged bool) {
 	if existing == nil {
 		return nil, nil, false
 	}
-	if existing.handle != nil && !existing.handle.IsDestroyed() &&
+	if !destroyed &&
 		existing.desc.PluginID == norm.PluginID && existing.desc.Generation == norm.Generation &&
 		existing.desc.Entry == norm.Entry && existing.desc.Slot == norm.Slot &&
 		existing.desc.Popout == norm.Popout && existing.desc.WindowID == norm.WindowID && existing.win == win {
-		next.seq++
-		cp := *existing
+		st.seq++
 		ctxChanged = len(norm.InitialContext) > 0 && !bytes.Equal(existing.desc.InitialContext, norm.InitialContext)
-		cp.desc, cp.visible, cp.lastUsedSeq = norm, true, next.seq
-		if h := next.heights[norm.SurfaceID]; h > 0 {
-			cp.height = h
+		existing.desc, existing.visible, existing.lastUsedSeq = norm, true, st.seq
+		if h := st.heights[norm.SurfaceID]; h > 0 {
+			existing.height = h
 		}
-		next.instances[norm.SurfaceID] = &cp
-		return &cp, nil, ctxChanged
+		snap := *existing
+		return &snap, nil, ctxChanged
 	}
-	return nil, detachSurfaceLocked(next, norm.SurfaceID), false
+	return nil, detachSurfaceLocked(st, norm.SurfaceID), false
 }

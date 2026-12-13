@@ -842,3 +842,73 @@ func TestRegistryExternalEngineEnricherInCatalog(t *testing.T) {
 		t.Fatal("expected Refresh callback to execute")
 	}
 }
+
+func TestRegistrySetEnabledReleasesOpMuBeforeCallbacks(t *testing.T) {
+	reg := NewRegistry()
+	pMain := &fullStubPlugin{
+		manifest: BuiltinManifest{ID: "plume.main", DefaultEnabled: true, CanDisable: true},
+	}
+	pHelper := &fullStubPlugin{
+		manifest: BuiltinManifest{ID: "plume.helper", DefaultEnabled: true, CanDisable: true},
+	}
+	for _, p := range []*fullStubPlugin{pMain, pHelper} {
+		if err := reg.Register(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.ActivateAll(nil); err != nil {
+		t.Fatalf("ActivateAll failed: %v", err)
+	}
+
+	var hookChecks []string
+	reg.SetStateChangeHook(func(id string, enabled bool) {
+		// 回调执行时不得持有 opMu 或 mu。
+		if !reg.opMu.TryLock() {
+			t.Errorf("onStateChange(%s, %v) must not hold opMu", id, enabled)
+		} else {
+			reg.opMu.Unlock()
+		}
+		_ = reg.IsEnabled(id)
+		state := "off"
+		if enabled {
+			state = "on"
+		}
+		hookChecks = append(hookChecks, id+":"+state)
+	})
+
+	extReentered := false
+	reg.SetExternalToggle(func(id string, enabled bool) error {
+		// 外部委托执行期间不得持有 opMu，且允许安全重入只读与其他切换操作。
+		if !reg.opMu.TryLock() {
+			t.Fatalf("externalToggle(%s, %v) must not hold opMu", id, enabled)
+		}
+		reg.opMu.Unlock()
+		_ = reg.IsEnabled(id)
+		_ = reg.Catalog(locales.Messages{})
+		if !extReentered {
+			extReentered = true
+			if err := reg.SetEnabled("plume.helper", false, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	if err := reg.SetEnabled("ext.demo", true, nil); err != nil {
+		t.Fatalf("external SetEnabled failed: %v", err)
+	}
+	if reg.IsEnabled("plume.helper") {
+		t.Fatal("expected reentrant builtin disable inside externalToggle to take effect")
+	}
+	if err := reg.SetEnabled("plume.main", false, nil); err != nil {
+		t.Fatalf("builtin disable failed: %v", err)
+	}
+	if err := reg.SetEnabled("plume.main", true, nil); err != nil {
+		t.Fatalf("builtin enable failed: %v", err)
+	}
+
+	want := []string{"plume.helper:off", "ext.demo:on", "plume.main:off", "plume.main:on"}
+	if !slices.Equal(hookChecks, want) {
+		t.Fatalf("onStateChange trace = %v, want %v", hookChecks, want)
+	}
+}

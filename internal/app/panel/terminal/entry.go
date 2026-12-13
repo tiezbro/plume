@@ -7,17 +7,16 @@ import (
 
 // Host 定义终端面板所需的最小跨大域回调契约。
 type Host struct {
-	ClosePanelWindow                   func(pw *state.PanelPopoutWindow, cleanup bool)
-	FocusPreviewPanel                  func()
-	ForceClosePanelTab                 func(id int)
-	HasBlockingNavModal                func(allowSettings, allowCmdK bool) bool
-	NewTerminalTab                     func() *state.PanelTab
-	NotifyPopoutWindows                func()
-	OpenFilePreviewAtLine              func(filePath string, line int)
-	OpenURL                            func(rawURL, sessionID string, forceExternal bool) error
-	SyncCurrentSessionPanelPersistence func()
-	ToggleSidebarClean                 func()
-	ToggleTerminalPanel                func()
+	ClosePanelWindow      func(pw *state.PanelPopoutWindow, cleanup bool)
+	FocusPreviewPanel     func()
+	ForceClosePanelTab    func(id int)
+	HasBlockingNavModal   func(allowSettings, allowCmdK bool) bool
+	NewTerminalTab        func() *state.PanelTab
+	OpenFilePreviewAtLine func(filePath string, line int)
+	OpenURL               func(rawURL, sessionID string, forceExternal bool) error
+	ToggleSidebarClean    func()
+	ToggleTerminalPanel   func()
+	WindowSyncer          state.PanelWindowSyncer
 }
 
 func (h *Host) orEmpty() *Host {

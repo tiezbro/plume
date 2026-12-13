@@ -52,11 +52,9 @@ func (e *Executor) detachClosedTabsLocked(sessionID string, panelIDs map[int]boo
 		keptWins = append(keptWins, pw)
 	}
 	a.Panels.PanelWindows = keptWins
-	if e.host.SyncCurrentSessionPanelPersistence != nil {
-		e.host.SyncCurrentSessionPanelPersistence()
-	}
-	if e.host.NotifyPopoutWindows != nil {
-		e.host.NotifyPopoutWindows()
+	if e.host.WindowSyncer != nil {
+		e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
+		e.host.WindowSyncer.NotifyPopoutWindows()
 	}
 	a.Signals.Notify(kit.DomainPanel)
 }
@@ -168,8 +166,8 @@ func (e *Executor) prepareReusedTab(ctx context.Context, mt *managedTermTab, opt
 				sp.ActiveTabID = mt.panelTabID
 			}
 		}
-		if e.host.SyncCurrentSessionPanelPersistence != nil {
-			e.host.SyncCurrentSessionPanelPersistence()
+		if e.host.WindowSyncer != nil {
+			e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 		}
 		e.app.Signals.Notify(kit.DomainPanel)
 	})
@@ -245,8 +243,8 @@ func (e *Executor) openManagedTab(ctx context.Context, opts bgjobs.TerminalRunOp
 			} else {
 				a.Panels.PanelTabs = append(a.Panels.PanelTabs, pt)
 			}
-			if e.host.SyncCurrentSessionPanelPersistence != nil {
-				e.host.SyncCurrentSessionPanelPersistence()
+			if e.host.WindowSyncer != nil {
+				e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
 			}
 			a.Signals.Notify(kit.DomainPanel)
 			return

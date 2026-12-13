@@ -1,20 +1,57 @@
 #!/usr/bin/env python3
-"""校验 Plume 双模块生产包直接导入白名单（含跨平台三端并集双向紧致校验）、纯标准库传递依赖、外部夹具与 e2e 标签隔离。"""
+"""校验 Plume 双模块两级默认拒绝依赖门禁（Tier A 精确白名单 + 双向紧致；Tier B 显式跨域规则 + 同域 DAG）及三端传递依赖与 e2e 隔离。"""
+
+from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 P = "github.com/wJiaaa/plume/pkg"
-SDK_PKGS = {
+ESBUILD_PREFIX = "github.com/evanw/esbuild"
+AUTOMATION_PKG = "github.com/egoist/mygo/plugins/automation"
+FIXTURE_ROOT = "example.invalid/plume-fixture"
+
+SDK_PKGS = frozenset({
     f"{P}/internal/manifestcheck",
     f"{P}/internal/strictjson",
     f"{P}/pluginapi",
     f"{P}/uischema",
     f"{P}/pluginsdk",
     f"{P}/pluginsdk/plugintest",
-}
+})
 
+ALLOWED_HOST_NONSTD = frozenset({
+    "plume/internal/infra/storage/atomicfile",
+    "plume/internal/plugin/host",
+    "plume/internal/plugin/host/capgate",
+    "plume/internal/plugin/host/services",
+    "plume/internal/plugin/host/steward",
+    "plume/internal/plugin/host/transport",
+    "plume/internal/plugin/host/trust",
+    "plume/internal/plugin/host/uibatch",
+    f"{P}/internal/manifestcheck",
+    f"{P}/internal/strictjson",
+    f"{P}/pluginapi",
+    f"{P}/uischema",
+})
+
+ALLOWED_SQLITE_PKGS = frozenset({
+    "plume/internal/infra/storage/sqlitedb",
+    "plume/internal/plugin/builtin/documents",
+    "plume/internal/plugin/builtin/web/browser",
+})
+
+ALLOWED_E2E_DIRECT = frozenset({
+    "plume/internal/app/shell",
+    AUTOMATION_PKG,
+})
+
+BIZ_DOMAINS = frozenset({"panel", "settings", "desktop", "sidebar", "chat"})
+UI_TIER_RANKS = {"tokens": 0, "atoms": 1, "molecules": 2, "engines": 3}
+
+# Tier A 精确白名单（反向紧致校验范围）：仅覆盖共享底座、公开契约、根入口、插件宿主/沙箱、L2 UI 与 state 根包。
 ALLOWED_MATRIX = {
     f"{P}/internal/manifestcheck": {
         f"{P}/internal/strictjson",
@@ -40,1302 +77,7 @@ ALLOWED_MATRIX = {
     "plume": {
         "plume/internal/app/shell",
     },
-    "plume/internal/app/chat/composer": {
-        "plume/internal/app/chat/modelmenu",
-        "plume/internal/app/chat/running",
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/chat/transcript/cards",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/core/agent/runtime/mcp",
-        "plume/internal/core/commands",
-        "plume/internal/core/commands/skills",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/nativeui",
-        "plume/internal/ui/engines/richinput",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/filelink": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/markdown": {
-        "plume/internal/app/chat/filelink",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/workspace",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/engines/markdown/diagram",
-        "plume/internal/ui/engines/nativeui",
-        "plume/internal/ui/molecules/table",
-        "plume/internal/ui/tokens/codetheme",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/modelmenu": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/layout/viewport",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/running": {
-        "plume/internal/app/chat/modelmenu",
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/workflow",
-        "plume/internal/infra/assets",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/tools": {
-        "plume/internal/app/chat/markdown",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/modelpicker",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/workspace",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/codeview",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/transcript": {
-        "plume/internal/app/chat/composer",
-        "plume/internal/app/chat/markdown",
-        "plume/internal/app/chat/running",
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/chat/transcript/cards",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/engines/nativeui",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/chat/transcript/cards": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/agentplan",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/annotate": {
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/engines/annotate",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/bridge": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/session",
-        "plume/internal/infra/assets",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/runtime",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/media": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/doctext",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/ui/engines/richinput",
-    },
-    "plume/internal/app/desktop/onboarding": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/assets",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/engines/backdrop/liquidglass",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/overlays": {
-        "plume/internal/app/desktop/annotate",
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/desktop/overlays/environment",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/molecules/diffstream",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/molecules/overlay/lightbox",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/overlays/environment": {
-        "plume/internal/app/state/environment",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/molecules/table",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/updater": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/platform/ota",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/desktop/windows": {
-        "plume/internal/app/desktop/bridge",
-        "plume/internal/app/desktop/overlays",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/commands",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/files": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/workspace",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/frame": {
-        "plume/internal/app/panel/files",
-        "plume/internal/app/panel/frame/diagnostics",
-        "plume/internal/app/panel/frame/startpane",
-        "plume/internal/app/panel/git",
-        "plume/internal/app/panel/plan",
-        "plume/internal/app/panel/preview",
-        "plume/internal/app/panel/terminal",
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/edgefade",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/frame/startpane": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/frame/diagnostics": {
-        "plume/internal/app/state/diagnostics",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/git": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/core/agent",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/ops",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/diffstream",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-        f"{P}/pluginapi",
-    },
-    "plume/internal/app/panel/plan": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/preview": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/documents",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/molecules/diffstream",
-        "plume/internal/ui/molecules/docgrid",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/skinstudio": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/skinstudio",
-        "plume/internal/core/skinstudio/background",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/backdrop",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/panel/terminal": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/workspace",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/platform",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/appearance": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/skinstudio/background",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/molecules/table",
-        "plume/internal/ui/tokens/codetheme",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/catalog": {
-        "plume/internal/app/settings/providers",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/catalog",
-        "plume/internal/core/llm/transfer",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/commands": {
-        "plume/internal/core/commands",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog": {
-        "plume/internal/app/settings/appearance",
-        "plume/internal/app/settings/commands",
-        "plume/internal/app/settings/dialog/defaultmodels",
-        "plume/internal/app/settings/dialog/hooks",
-        "plume/internal/app/settings/dialog/memory",
-        "plume/internal/app/settings/dialog/personalization",
-        "plume/internal/app/settings/dialog/plugins",
-        "plume/internal/app/settings/dialog/scripts",
-        "plume/internal/app/settings/dialog/searchindex",
-        "plume/internal/app/settings/models",
-        "plume/internal/app/settings/providers",
-        "plume/internal/app/settings/storage",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/diagnostics",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/modelpicker",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/project",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/defaultmodels": {
-        "plume/internal/app/state/kit/modelpicker",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/hooks": {
-        "plume/internal/core/agent/runtime/hooks",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/memory": {
-        "plume/internal/core/commands",
-        "plume/internal/core/commands/memory",
-        "plume/internal/core/commands/skills",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/personalization": {
-        "plume/internal/core/agent/prompt",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/plugins": {
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/scripts": {
-        "plume/internal/app/state/diagnostics",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/dialog/searchindex": {
-        "plume/internal/core/agent/runtime/lsp",
-        "plume/internal/core/agent/runtime/websearch",
-        "plume/internal/core/commands/symbols",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/models": {
-        "plume/internal/app/settings/catalog",
-        "plume/internal/app/settings/providers",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/catalog",
-        "plume/internal/core/providers",
-        "plume/internal/core/providers/magpie",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/providers": {
-        f"{P}/pluginapi",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/core/agent",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/catalog",
-        "plume/internal/core/llm/ops",
-        "plume/internal/core/llm/transfer",
-        "plume/internal/core/providers",
-        "plume/internal/core/providers/magpie",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/settings/storage": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/assets",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell": {
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/app/chat/composer",
-        "plume/internal/app/chat/filelink",
-        "plume/internal/app/chat/markdown",
-        "plume/internal/app/chat/modelmenu",
-        "plume/internal/app/chat/running",
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/chat/transcript",
-        "plume/internal/app/desktop/annotate",
-        "plume/internal/app/desktop/bridge",
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/desktop/onboarding",
-        "plume/internal/app/desktop/overlays",
-        "plume/internal/app/desktop/updater",
-        "plume/internal/app/desktop/windows",
-        "plume/internal/app/panel/files",
-        "plume/internal/app/panel/frame",
-        "plume/internal/app/panel/git",
-        "plume/internal/app/panel/plan",
-        "plume/internal/app/panel/preview",
-        "plume/internal/app/panel/skinstudio",
-        "plume/internal/app/panel/terminal",
-        "plume/internal/app/settings/appearance",
-        "plume/internal/app/settings/dialog",
-        "plume/internal/app/settings/models",
-        "plume/internal/app/settings/providers",
-        "plume/internal/app/settings/storage",
-        "plume/internal/app/shell/builtin",
-        "plume/internal/app/shell/pluginui",
-        "plume/internal/app/shell/screenhost",
-        "plume/internal/app/shell/sessionctl",
-        "plume/internal/app/shell/turnctl",
-        "plume/internal/app/shell/turnctl/engine",
-        "plume/internal/app/shell/turnhost",
-        "plume/internal/app/shell/turnhost/sessionops",
-        "plume/internal/app/sidebar/projects",
-        "plume/internal/app/sidebar/rail",
-        "plume/internal/app/sidebar/sessions",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/tools",
-        "plume/internal/core/commands",
-        "plume/internal/core/commands/market",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/anthropic",
-        "plume/internal/core/llm/images",
-        "plume/internal/core/llm/ops",
-        "plume/internal/core/providers",
-        "plume/internal/core/providers/magpie",
-        "plume/internal/core/session",
-        "plume/internal/core/skinstudio",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/core/workspace/project",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/platform",
-        "plume/internal/infra/storage/applog",
-        "plume/internal/plugin/cli",
-        "plume/internal/plugin/runtime",
-        "plume/internal/plugin/runtime/capext",
-        "plume/internal/plugin/runtime/extproviders",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/engines/pluginsurface",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-        f"{P}/pluginapi",
-        f"{P}/uischema",
-    },
-    "plume/internal/app/shell/builtin": {
-        "plume/internal/app/shell/builtin/childchat",
-        "plume/internal/app/shell/builtin/collab/review",
-        "plume/internal/app/shell/builtin/collab/sessions",
-        "plume/internal/app/shell/builtin/collab/sidechat",
-        "plume/internal/app/shell/builtin/collab/spawnsession",
-        "plume/internal/app/shell/builtin/collab/subagents",
-        "plume/internal/app/shell/builtin/ops/image",
-        "plume/internal/app/shell/builtin/ops/nativeui",
-        "plume/internal/app/shell/builtin/ops/sessioncards",
-        "plume/internal/app/shell/builtin/ops/ssh",
-        "plume/internal/app/shell/builtin/ops/usage",
-        "plume/internal/app/shell/builtin/scheduled",
-        "plume/internal/app/shell/builtin/splitview",
-        "plume/internal/app/shell/builtin/vcs/pullrequests",
-        "plume/internal/app/shell/builtin/vcs/worktree",
-        "plume/internal/app/shell/builtin/web/browser",
-        "plume/internal/app/shell/builtin/web/preview",
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/collab/subagents/native",
-        "plume/internal/plugin/runtime",
-        "plume/internal/plugin/runtime/extproviders",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/childchat": {
-        "plume/internal/app/chat/composer",
-        "plume/internal/app/chat/transcript",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/collab/review": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/commands",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/collab/review",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/collab/sessions": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/commands",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/collab/sessions",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/collab/sidechat": {
-        "plume/internal/app/shell/builtin/childchat",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/app/state/kit/modelpicker",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/collab/sidechat",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/collab/spawnsession": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/modelpicker",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil/worktree",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/collab/spawnsession",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/molecules/table",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/collab/subagents": {
-        "plume/internal/app/shell/builtin/childchat",
-        "plume/internal/app/shell/builtin/collab/subagents/nativeview",
-        "plume/internal/app/state",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/app/state/kit/modelpicker",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/collab/subagents",
-        "plume/internal/plugin/builtin/collab/subagents/native",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/mascot",
-        "plume/internal/ui/molecules/agentplan/status",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/collab/subagents/nativeview": {
-        f"{P}/pluginapi",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/plugin/builtin/collab/subagents",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/ops/sessioncards": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/ops/sessioncards",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/ops/image": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/images",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/ops/image",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/ops/nativeui": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/core/agent",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/ops/nativeui",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/ops/ssh": {
-        "plume/internal/app/shell/builtin/childchat",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/commands",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/redact",
-        "plume/internal/plugin/builtin/ops/ssh",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/edgefade",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/ops/usage": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/ops/usage",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/scheduled": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/scheduled",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/splitview": {
-        "plume/internal/app/desktop/windows",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/splitview",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/vcs/pullrequests": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/commands",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/vault",
-        "plume/internal/plugin/builtin/vcs/pullrequests",
-        "plume/internal/plugin/builtin/vcs/pullrequests/forge",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/edgefade",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/molecules/diffstream",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/vcs/worktree": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/core/workspace/gitutil/worktree",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/web/browser": {
-        "plume/internal/app/shell/builtin/web/capture",
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/runtime/websearch",
-        "plume/internal/core/commands",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/plugin/builtin/web/browser",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/builtin/web/capture": set(),
-    "plume/internal/app/shell/builtin/web/preview": {
-        "plume/internal/app/shell/builtin/web/capture",
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/tools/ext",
-        "plume/internal/core/commands",
-        "plume/internal/infra/locales",
-        "plume/internal/plugin/builtin/web/preview",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/pluginui": {
-        f"{P}/pluginapi",
-        f"{P}/uischema",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/engines/pluginsurface",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/screenhost": {
-        f"{P}/pluginapi",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/platform/screencap",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/plugin/runtime/capext",
-        "plume/internal/ui/engines/annotate",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/sessionctl": {
-        "plume/internal/app/chat/composer",
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/desktop/windows",
-        "plume/internal/app/shell/builtin",
-        "plume/internal/app/shell/turnhost/sessionops",
-        "plume/internal/app/sidebar/projects",
-        "plume/internal/app/sidebar/sessions",
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/pane",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/project",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/shell/turnctl": {
-        f"{P}/pluginapi",
-        "plume/internal/app/chat/composer",
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/desktop/windows",
-        "plume/internal/app/settings/providers",
-        "plume/internal/app/shell/builtin",
-        "plume/internal/app/shell/sessionctl",
-        "plume/internal/app/shell/turnctl/engine",
-        "plume/internal/app/shell/turnhost",
-        "plume/internal/app/shell/turnhost/sessionops",
-        "plume/internal/app/sidebar/projects",
-        "plume/internal/app/sidebar/sessions",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/project",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/app/shell/turnctl/engine": {
-        f"{P}/pluginapi",
-        "plume/internal/app/shell/builtin",
-        "plume/internal/app/shell/turnhost/sessionops",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/plugin/harness",
-        "plume/internal/plugin/runtime",
-        "plume/internal/plugin/runtime/extproviders",
-        "plume/internal/plugin/runtime/mcpbridge",
-    },
-    "plume/internal/app/shell/turnhost": {
-        "plume/internal/app/chat/filelink",
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/desktop/windows",
-        "plume/internal/app/panel/terminal",
-        "plume/internal/app/shell/turnhost/marketops",
-        "plume/internal/app/shell/turnhost/sessionops",
-        "plume/internal/app/sidebar/extensions",
-        "plume/internal/app/sidebar/projects",
-        "plume/internal/app/state",
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/extensions",
-        "plume/internal/app/state/kit",
-        "plume/internal/app/state/kit/enginecaps",
-        "plume/internal/app/state/workflow",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/agent/runtime/hooks",
-        "plume/internal/core/agent/runtime/mcp",
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/agent/tools/ext",
-        "plume/internal/core/agent/tools/runtime",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/commands",
-        "plume/internal/core/commands/market",
-        "plume/internal/core/commands/memory",
-        "plume/internal/core/commands/skills",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/project/scripts",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/ui/tokens/theme",
-        f"{P}/pluginapi",
-    },
-    "plume/internal/app/shell/turnhost/marketops": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/extensions",
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/commands/market",
-        "plume/internal/core/commands/skills",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/app/shell/turnhost/sessionops": {
-        "plume/internal/app/chat/tools",
-        "plume/internal/app/desktop/media",
-        "plume/internal/app/desktop/windows",
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/app/sidebar/extensions": {
-        "plume/internal/app/sidebar/extensions/market",
-        "plume/internal/app/state/extensions",
-        "plume/internal/core/agent/runtime/hooks",
-        "plume/internal/core/agent/runtime/mcp",
-        "plume/internal/core/agent/runtime/mcp/content",
-        "plume/internal/core/agent/runtime/mcp/oauth",
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/commands/market",
-        "plume/internal/core/commands/skills",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/sidebar/extensions/market": {
-        "plume/internal/app/state/extensions",
-        "plume/internal/core/commands/market",
-        "plume/internal/infra/assets",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/sidebar/projects": {
-        "plume/internal/app/sidebar/sessions",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/core/workspace/project",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/sidebar/rail": {
-        "plume/internal/app/sidebar/extensions",
-        "plume/internal/app/sidebar/projects",
-        "plume/internal/app/sidebar/rail/meters",
-        "plume/internal/app/sidebar/sessions",
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/edgefade",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/sidebar/rail/meters": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/sidebar/sessions": {
-        "plume/internal/app/state",
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/extensions/plugins",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/catalog",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/project",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
     "plume/internal/app/state": {
-        "plume/internal/core/agent/runtime/mcp/store",
         "plume/internal/app/state/anim",
         "plume/internal/app/state/diagnostics",
         "plume/internal/app/state/environment",
@@ -1352,6 +94,7 @@ ALLOWED_MATRIX = {
         "plume/internal/core/agent/prompt",
         "plume/internal/core/agent/runtime/bgjobs",
         "plume/internal/core/agent/runtime/diagnostics",
+        "plume/internal/core/agent/runtime/mcp/store",
         "plume/internal/core/agent/runtime/wakeups",
         "plume/internal/core/agent/tools/ext",
         "plume/internal/core/agent/workflow",
@@ -1377,381 +120,13 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/icons",
         "plume/internal/ui/tokens/theme",
     },
-    "plume/internal/app/state/anim": {
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/primitive",
-        "plume/internal/ui/engines/thinking",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/motion",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/state/diagnostics": {
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/workspace/project/scripts",
-    },
-    "plume/internal/app/state/environment": {
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/molecules/table",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/state/extensions": {
-        f"{P}/pluginapi",
-        "plume/internal/core/agent/runtime/hooks",
-        "plume/internal/core/agent/runtime/mcp",
-        "plume/internal/core/agent/runtime/mcp/content",
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/commands/market",
-        "plume/internal/core/commands/memory",
-        "plume/internal/core/commands/skills",
-    },
-    "plume/internal/app/state/extensions/plugins": {
-        "plume/internal/app/state/environment",
-        "plume/internal/core/agent",
-        "plume/internal/core/commands",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/app/state/kit": {
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/infra/assets",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/action",
-        "plume/internal/ui/atoms/display",
-        "plume/internal/ui/atoms/feedback",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/engines/richinput",
-        "plume/internal/ui/molecules/form",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/molecules/table",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/state/kit/enginecaps": {
-        f"{P}/pluginapi",
-        "plume/internal/app/state/kit/pane",
-    },
-    "plume/internal/app/state/kit/modelpicker": {
-        "plume/internal/app/state/anim",
-        "plume/internal/app/state/kit",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/atoms/layout",
-        "plume/internal/ui/atoms/layout/viewport",
-        "plume/internal/ui/molecules/overlay",
-        "plume/internal/ui/tokens/icons",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/state/kit/pane": {
-        f"{P}/pluginapi",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/commands",
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-        "plume/internal/ui/engines/markdown",
-        "plume/internal/ui/engines/richinput",
-        "plume/internal/ui/tokens/codetheme",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/state/prefs": {
-        "plume/internal/app/state/environment",
-        "plume/internal/app/state/kit",
-        "plume/internal/core/agent",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace/project",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/prefs",
-        "plume/internal/ui/tokens/codetheme",
-        "plume/internal/ui/tokens/theme",
-    },
-    "plume/internal/app/state/workflow": {
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/filechanges",
-    },
-    "plume/internal/core/agent": {
-        "plume/internal/core/agent/compaction",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/catalog",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/jsonstore",
-    },
-    "plume/internal/core/agent/compaction": {
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/scratch",
-    },
-    "plume/internal/core/agent/delivery": {
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-    },
-    "plume/internal/core/agent/guard": {
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/agent/prompt": {
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/agent/runtime/bgjobs": {
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/redact",
-    },
-    "plume/internal/core/agent/runtime/diagnostics": {
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/sqlitedb",
-    },
-    "plume/internal/core/agent/runtime/hooks": {
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/agent/runtime/lsp": {
-        "plume/internal/core/agent/runtime/lsp/transport",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/infra/redact",
-    },
-    "plume/internal/core/agent/runtime/lsp/transport": set(),
-    "plume/internal/core/agent/runtime/mcp": {
-        "plume/internal/core/agent/runtime/mcp/content",
-        "plume/internal/core/agent/runtime/mcp/oauth",
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/agent/runtime/mcp/transport",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/core/agent/runtime/mcp/content": {
-        "plume/internal/core/commands",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/agent/runtime/mcp/oauth": {
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/core/agent/runtime/mcp/store": {
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/core/agent/runtime/mcp/transport": {
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/redact",
-    },
-    "plume/internal/core/agent/runtime/wakeups": set(),
-    "plume/internal/core/agent/runtime/websearch": {
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/core/agent/tools": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/tools/runtime",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/infra/doctext",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/agent/tools/ext": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/agent/runtime/hooks",
-        "plume/internal/core/agent/runtime/lsp",
-        "plume/internal/core/agent/runtime/mcp",
-        "plume/internal/core/agent/runtime/websearch",
-        "plume/internal/core/commands/market",
-        "plume/internal/core/commands/memory",
-        "plume/internal/core/commands/skills",
-        "plume/internal/core/commands/symbols",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/core/agent/tools/runtime": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/core/agent/runtime/wakeups",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/agent/workflow": {
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/commands": set(),
-    "plume/internal/core/commands/market": {
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/commands/skills",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/commands/memory": {
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/commands/skills": {
-        "plume/internal/core/commands",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/commands/symbols": set(),
-    "plume/internal/core/llm": {
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/llm/anthropic": {
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/llm/catalog": {
-        "plume/internal/core/llm",
-    },
-    "plume/internal/core/llm/images": {
-        "plume/internal/infra/netguard",
-    },
-    "plume/internal/core/llm/openai": {
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/llm/ops": {
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/anthropic",
-        "plume/internal/core/llm/openai",
-    },
-    "plume/internal/core/llm/transfer": {
-        "plume/internal/core/llm",
-    },
-    "plume/internal/core/providers": {
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/catalog",
-        "plume/internal/core/providers/magpie",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/core/providers/magpie": {
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/session": {
-        "plume/internal/core/llm",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/sqlitedb",
-    },
-    "plume/internal/core/skinstudio": {
-        f"{P}/uischema",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-        "plume/internal/core/skinstudio/background",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/skinstudio/background": {
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/workspace": {
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/workspace/approval": {
-        "plume/internal/core/workspace",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/workspace/filechanges": {
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/workspace/gitutil": {
-        "plume/internal/infra/locales",
-        "plume/internal/infra/platform",
-    },
-    "plume/internal/core/workspace/gitutil/worktree": {
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/workspace/project": {
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/jsonstore",
-    },
-    "plume/internal/core/workspace/project/scripts": {
-        "plume/internal/core/agent/runtime/bgjobs",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/workspace/resources": {
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/core/workspace/sandbox": {
-        "plume/internal/core/workspace",
-        "plume/internal/infra/locales",
-    },
-    "plume/internal/core/workspace/scratch": {
-        "plume/internal/core/workspace",
-        "plume/internal/infra/storage/atomicfile",
-    },
     "plume/internal/infra/assets": set(),
     "plume/internal/infra/doctext": set(),
     "plume/internal/infra/locales": set(),
     "plume/internal/infra/netguard": set(),
-    "plume/internal/infra/platform": set(),
+    "plume/internal/infra/platform": {
+        "plume/internal/infra/storage/atomicfile",
+    },
     "plume/internal/infra/platform/ota": {
         "plume/internal/infra/storage/atomicfile",
         "plume/internal/infra/storage/jsonstore",
@@ -1779,138 +154,6 @@ ALLOWED_MATRIX = {
     },
     "plume/internal/infra/storage/vault": {
         "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/plugin/builtin/collab/review": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/plugin/builtin/collab/sessions": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil",
-    },
-    "plume/internal/plugin/builtin/collab/sidechat": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/storage/jsonstore",
-    },
-    "plume/internal/plugin/builtin/collab/spawnsession": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/core/workspace/gitutil/worktree",
-    },
-    "plume/internal/plugin/builtin/collab/subagents": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/plugin/builtin/collab/subagents/native": {
-        "plume/internal/plugin/builtin/collab/subagents",
-    },
-    "plume/internal/plugin/builtin/documents": {
-        "plume/internal/infra/doctext",
-    },
-    "plume/internal/plugin/builtin/ops/image": {
-        "plume/internal/core/agent",
-        "plume/internal/core/llm",
-        "plume/internal/core/llm/images",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/plugin/builtin/ops/nativeui": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/tools/ext",
-        "plume/internal/core/llm",
-    },
-    "plume/internal/plugin/builtin/ops/sessioncards": set(),
-    "plume/internal/plugin/builtin/ops/ssh": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-    },
-    "plume/internal/plugin/builtin/ops/usage": {
-        "plume/internal/core/session",
-    },
-    "plume/internal/plugin/builtin/scheduled": {
-        "plume/internal/infra/storage/jsonstore",
-    },
-    "plume/internal/plugin/builtin/splitview": set(),
-    "plume/internal/plugin/builtin/vcs/pullrequests": {
-        "plume/internal/core/agent",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace/gitutil",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-        "plume/internal/plugin/builtin/vcs/pullrequests/forge",
-    },
-    "plume/internal/plugin/builtin/vcs/pullrequests/forge": {
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/redact",
-    },
-    "plume/internal/plugin/builtin/web/browser": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/infra/storage/jsonstore",
-    },
-    "plume/internal/plugin/builtin/web/preview": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace",
-        "plume/internal/infra/storage/jsonstore",
-    },
-    "plume/internal/plugin/cli": {
-        f"{P}/pluginapi",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/plugin/host/trust",
-    },
-    "plume/internal/plugin/cli/plume-plugin": {
-        "plume/internal/plugin/cli",
-    },
-    "plume/internal/plugin/harness": {
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/compaction",
-        "plume/internal/core/agent/delivery",
-        "plume/internal/core/agent/guard",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/agent/runtime/diagnostics",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/infra/locales",
-        "plume/internal/infra/redact",
     },
     "plume/internal/plugin/host": {
         f"{P}/pluginapi",
@@ -1944,89 +187,6 @@ ALLOWED_MATRIX = {
     },
     "plume/internal/plugin/host/uibatch": {
         f"{P}/uischema",
-    },
-    "plume/internal/plugin/runtime": {
-        "plume/internal/core/agent/runtime/mcp",
-        "plume/internal/core/agent/runtime/mcp/oauth",
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/agent/runtime/mcp/transport",
-        "plume/internal/infra/netguard",
-        f"{P}/pluginapi",
-        f"{P}/uischema",
-        "plume/internal/core/agent",
-        "plume/internal/core/providers",
-        "plume/internal/infra/storage/vault",
-        "plume/internal/plugin/host",
-        "plume/internal/plugin/host/capgate",
-        "plume/internal/plugin/host/services",
-        "plume/internal/plugin/runtime/agentbridge",
-        "plume/internal/plugin/runtime/capext",
-        "plume/internal/plugin/runtime/capimpl",
-        "plume/internal/plugin/runtime/extproviders",
-        "plume/internal/plugin/runtime/mcpbridge",
-        "plume/internal/plugin/runtime/noderuntime",
-        "plume/internal/plugin/runtime/procstdio",
-        "plume/internal/plugin/sandbox",
-        "plume/internal/ui/engines/pluginsurface",
-    },
-    "plume/internal/plugin/runtime/agentbridge": {
-        f"{P}/pluginapi",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/prompt",
-        "plume/internal/core/llm",
-    },
-    "plume/internal/plugin/runtime/capext": {
-        f"{P}/pluginapi",
-        "plume/internal/core/llm",
-        "plume/internal/core/session",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/resources",
-        "plume/internal/infra/redact",
-        "plume/internal/plugin/host/capgate",
-        "plume/internal/plugin/runtime/capimpl",
-        "plume/internal/plugin/runtime/extproviders",
-    },
-    "plume/internal/plugin/runtime/capimpl": {
-        f"{P}/pluginapi",
-        "plume/internal/core/agent",
-        "plume/internal/core/agent/workflow",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/approval",
-        "plume/internal/core/workspace/filechanges",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/core/workspace/scratch",
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/infra/storage/vault",
-        "plume/internal/plugin/host/capgate",
-    },
-    "plume/internal/plugin/runtime/extproviders": {
-        f"{P}/pluginapi",
-        "plume/internal/core/llm",
-        "plume/internal/core/providers",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/plugin/runtime/procstdio",
-    },
-    "plume/internal/plugin/runtime/mcpbridge": {
-        "plume/internal/core/agent/runtime/mcp/store",
-        "plume/internal/core/agent/runtime/mcp/transport",
-        "plume/internal/plugin/runtime/procstdio",
-        f"{P}/pluginapi",
-        "plume/internal/core/agent",
-        "plume/internal/core/llm",
-        "plume/internal/core/workspace/resources",
-    },
-    "plume/internal/plugin/runtime/noderuntime": {
-        "plume/internal/infra/netguard",
-        "plume/internal/infra/storage/atomicfile",
-    },
-    "plume/internal/plugin/runtime/procstdio": {
-        f"{P}/pluginapi",
-        "plume/internal/core/workspace",
-        "plume/internal/core/workspace/sandbox",
-        "plume/internal/infra/redact",
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/plugin/host/capgate",
     },
     "plume/internal/plugin/sandbox": {
         f"{P}/pluginapi",
@@ -2096,6 +256,7 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/theme",
     },
     "plume/internal/ui/engines/pluginsurface": {
+        f"{P}/uischema",
         "plume/internal/ui/atoms/action",
         "plume/internal/ui/atoms/display",
         "plume/internal/ui/atoms/edgefade",
@@ -2105,7 +266,6 @@ ALLOWED_MATRIX = {
         "plume/internal/ui/tokens/icons",
         "plume/internal/ui/tokens/motion",
         "plume/internal/ui/tokens/theme",
-        f"{P}/uischema",
     },
     "plume/internal/ui/engines/richinput": {
         "plume/internal/ui/tokens/theme",
@@ -2190,113 +350,574 @@ ALLOWED_MATRIX = {
     },
 }
 
-DOMAIN_OR_BASE = {
-    "plume/internal/core/agent",
-    "plume/internal/core/agent/compaction",
-    "plume/internal/core/agent/delivery",
-    "plume/internal/core/agent/guard",
-    "plume/internal/core/agent/prompt",
-    "plume/internal/core/agent/runtime/bgjobs",
-    "plume/internal/core/agent/runtime/diagnostics",
-    "plume/internal/core/agent/runtime/hooks",
-    "plume/internal/core/agent/runtime/lsp",
-    "plume/internal/core/agent/runtime/lsp/transport",
-    "plume/internal/core/agent/runtime/mcp",
-    "plume/internal/core/agent/runtime/mcp/content",
-    "plume/internal/core/agent/runtime/mcp/oauth",
-    "plume/internal/core/agent/runtime/mcp/store",
-    "plume/internal/core/agent/runtime/mcp/transport",
-    "plume/internal/core/agent/runtime/wakeups",
-    "plume/internal/core/agent/runtime/websearch",
-    "plume/internal/core/agent/tools",
-    "plume/internal/core/agent/tools/ext",
-    "plume/internal/core/agent/tools/runtime",
-    "plume/internal/core/agent/workflow",
-    "plume/internal/core/commands",
-    "plume/internal/core/commands/market",
-    "plume/internal/core/commands/memory",
-    "plume/internal/core/commands/skills",
-    "plume/internal/core/commands/symbols",
-    "plume/internal/core/llm",
-    "plume/internal/core/llm/anthropic",
-    "plume/internal/core/llm/catalog",
-    "plume/internal/core/llm/images",
-    "plume/internal/core/llm/openai",
-    "plume/internal/core/llm/ops",
-    "plume/internal/core/llm/transfer",
-    "plume/internal/core/providers",
-    "plume/internal/core/providers/magpie",
-    "plume/internal/core/session",
-    "plume/internal/core/skinstudio",
-    "plume/internal/core/skinstudio/background",
-    "plume/internal/core/workspace",
-    "plume/internal/core/workspace/approval",
-    "plume/internal/core/workspace/filechanges",
-    "plume/internal/core/workspace/gitutil",
-    "plume/internal/core/workspace/gitutil/worktree",
-    "plume/internal/core/workspace/project",
-    "plume/internal/core/workspace/project/scripts",
-    "plume/internal/infra/storage/actor",
-    "plume/internal/infra/storage/prefs",
-    "plume/internal/infra/storage/vault",
-    "plume/internal/core/workspace/resources",
-    "plume/internal/core/workspace/sandbox",
-    "plume/internal/core/workspace/scratch",
-    "plume/internal/infra/assets",
-    "plume/internal/infra/doctext",
-    "plume/internal/infra/locales",
-    "plume/internal/infra/netguard",
-    "plume/internal/infra/platform",
-    "plume/internal/infra/platform/ota",
-    "plume/internal/infra/platform/ota/otagen",
-    "plume/internal/infra/platform/screencap",
-    "plume/internal/infra/redact",
-    "plume/internal/infra/storage/applog",
-    "plume/internal/infra/storage/atomicfile",
-    "plume/internal/infra/storage/jsonstore",
-    "plume/internal/infra/storage/prefs",
-    "plume/internal/infra/storage/sqlitedb",
-    "plume/internal/infra/storage/vault",
-    "plume/internal/plugin/builtin/collab/review",
-    "plume/internal/plugin/builtin/collab/sessions",
-    "plume/internal/plugin/builtin/collab/sidechat",
-    "plume/internal/plugin/builtin/collab/spawnsession",
-    "plume/internal/plugin/builtin/collab/subagents",
-    "plume/internal/plugin/builtin/collab/subagents/native",
-    "plume/internal/plugin/builtin/documents",
-    "plume/internal/plugin/builtin/ops/image",
-    "plume/internal/plugin/builtin/ops/nativeui",
-    "plume/internal/plugin/builtin/ops/sessioncards",
-    "plume/internal/plugin/builtin/ops/ssh",
-    "plume/internal/plugin/builtin/ops/usage",
-    "plume/internal/plugin/builtin/scheduled",
-    "plume/internal/plugin/builtin/splitview",
-    "plume/internal/plugin/builtin/vcs/pullrequests",
-    "plume/internal/plugin/builtin/vcs/pullrequests/forge",
-    "plume/internal/plugin/builtin/web/browser",
-    "plume/internal/plugin/builtin/web/preview",
-    "plume/internal/plugin/cli",
-    "plume/internal/plugin/cli/plume-plugin",
-    "plume/internal/plugin/harness",
-    "plume/internal/plugin/host",
-    "plume/internal/plugin/host/capgate",
-    "plume/internal/plugin/host/services",
-    "plume/internal/plugin/host/steward",
-    "plume/internal/plugin/host/transport",
-    "plume/internal/plugin/host/trust",
-    "plume/internal/plugin/host/uibatch",
-    "plume/internal/plugin/runtime/agentbridge",
-    "plume/internal/plugin/runtime/capext",
-    "plume/internal/plugin/runtime/capimpl",
-    "plume/internal/plugin/runtime/extproviders",
-    "plume/internal/plugin/runtime/mcpbridge",
-    "plume/internal/plugin/runtime/noderuntime",
-    "plume/internal/plugin/runtime/procstdio",
-    "plume/internal/plugin/sandbox",
+CORE_DOMAINS = frozenset({
+    "core/agent",
+    "core/commands",
+    "core/llm",
+    "core/providers",
+    "core/session",
+    "core/skinstudio",
+    "core/workspace",
+})
+
+# Tier B 默认拒绝显式跨域允许目标域集合（未列入的目标域一律拒绝）。
+TIER_B_ALLOWED_TARGET_DOMAINS: dict[str, frozenset[str]] = {
+    "core/llm": frozenset({"infra"}),
+    "core/session": frozenset({"infra", "core/llm"}),
+    "core/providers": frozenset({"infra", "core/llm"}),
+    "core/workspace": frozenset({"infra"}),
+    "core/commands": frozenset({"infra", "core/workspace"}),
+    "core/agent": frozenset({"infra", "core/llm", "core/session", "core/workspace", "core/commands"}),
+    "core/skinstudio": frozenset({"infra", "core/llm", "core/agent"}),
+    "plugin/builtin": frozenset({"infra"}) | CORE_DOMAINS,
+    "plugin/harness": frozenset({"infra"}) | CORE_DOMAINS,
+    "plugin/cli": frozenset({"infra", "pkg:pluginapi"}),
+    "plugin/runtime": frozenset({
+        "infra",
+        "pkg:pluginapi",
+        "pkg:uischema",
+        "plugin/host",
+        "plugin/sandbox",
+    }) | CORE_DOMAINS,
+    "app/state/*": frozenset({"infra", "ui", "pkg:pluginapi"}) | CORE_DOMAINS,
+    "app/chat": frozenset({"infra", "ui", "app/state", "app/state/*"}) | CORE_DOMAINS,
+    "app/desktop": frozenset({"infra", "ui", "app/state", "app/state/*"}) | CORE_DOMAINS,
+    "app/panel": frozenset({"infra", "ui", "app/state", "app/state/*", "pkg:pluginapi"}) | CORE_DOMAINS,
+    "app/settings": frozenset({"infra", "ui", "app/state", "app/state/*", "pkg:pluginapi"}) | CORE_DOMAINS,
+    "app/sidebar": frozenset({"infra", "ui", "app/state", "app/state/*"}) | CORE_DOMAINS,
+    "app/shell": frozenset({
+        "infra",
+        "ui",
+        "app/state",
+        "app/state/*",
+        "app/chat",
+        "app/desktop",
+        "app/panel",
+        "app/settings",
+        "app/sidebar",
+        "pkg:pluginapi",
+        "pkg:uischema",
+        "plugin/builtin",
+        "plugin/harness",
+        "plugin/runtime",
+    }) | CORE_DOMAINS,
+}
+
+# Tier B 最小精确跨界例外（避免为单点真实依赖放开整个目标域，例如禁止放开 plugin/runtime -> ui/**）。
+TIER_B_EXACT_CROSS_DOMAIN_ALLOW: frozenset[tuple[str, str]] = frozenset({
+    ("plume/internal/core/workspace/filechanges", "plume/internal/core/llm"),
+    ("plume/internal/core/workspace/project/scripts", "plume/internal/core/agent/runtime/bgjobs"),
+    ("plume/internal/core/commands/market", "plume/internal/core/agent/runtime/mcp/store"),
+    ("plume/internal/core/skinstudio", f"{P}/uischema"),
+    ("plume/internal/plugin/cli", "plume/internal/plugin/host/trust"),
+    ("plume/internal/plugin/runtime", "plume/internal/ui/engines/pluginsurface"),
+    ("plume/internal/app/desktop/bridge", "plume/internal/plugin/runtime"),
+    ("plume/internal/app/panel/preview", "plume/internal/plugin/builtin/documents"),
+})
+
+# Tier B 同域 DAG 显式规则（默认拒绝未声明的同域边，严禁同域全联通或反向/叶子横引）。
+# 键为域内相对路径（域根包用 ""），值为允许依赖的同域目标相对路径（"foo/*" 仅允许单向下探 foo/ 子目录）。
+TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
+    "core/llm": {
+        "ops": frozenset({"", "anthropic", "openai"}),
+        "anthropic": frozenset({""}),
+        "catalog": frozenset({""}),
+        "openai": frozenset({""}),
+        "transfer": frozenset({""}),
+    },
+    "core/session": {},
+    "core/providers": {
+        "": frozenset({"magpie"}),
+    },
+    "core/skinstudio": {
+        "": frozenset({"background"}),
+    },
+    "core/commands": {
+        "market": frozenset({"skills"}),
+        "skills": frozenset({""}),
+    },
+    "core/workspace": {
+        "approval": frozenset({""}),
+        "filechanges": frozenset({"", "gitutil"}),
+        "gitutil/worktree": frozenset({"gitutil"}),
+        "resources": frozenset({"", "scratch"}),
+        "sandbox": frozenset({""}),
+        "scratch": frozenset({""}),
+    },
+    "core/agent": {
+        "tools": frozenset({"", "prompt", "workflow", "runtime/bgjobs", "tools/runtime"}),
+        "tools/ext": frozenset({
+            "",
+            "prompt",
+            "runtime/diagnostics",
+            "runtime/hooks",
+            "runtime/lsp",
+            "runtime/mcp",
+            "runtime/websearch",
+        }),
+        "tools/runtime": frozenset({"", "prompt", "runtime/bgjobs", "runtime/wakeups"}),
+        "": frozenset({
+            "compaction",
+            "delivery",
+            "guard",
+            "prompt",
+            "workflow",
+            "runtime/bgjobs",
+            "runtime/diagnostics",
+            "runtime/wakeups",
+        }),
+        "compaction": frozenset({"workflow"}),
+        "runtime/hooks": frozenset({"runtime/diagnostics"}),
+        "runtime/lsp": frozenset({"runtime/lsp/transport"}),
+        "runtime/mcp": frozenset({
+            "runtime/mcp/content",
+            "runtime/mcp/oauth",
+            "runtime/mcp/store",
+            "runtime/mcp/transport",
+        }),
+    },
+    "plugin/builtin": {
+        "collab/subagents/native": frozenset({"collab/subagents"}),
+        "vcs/pullrequests": frozenset({"vcs/pullrequests/forge"}),
+    },
+    "plugin/harness": {},
+    "plugin/cli": {
+        "plume-plugin": frozenset({""}),
+    },
+    "plugin/runtime": {
+        "": frozenset({
+            "agentbridge",
+            "capext",
+            "capimpl",
+            "extproviders",
+            "mcpbridge",
+            "noderuntime",
+            "procstdio",
+        }),
+        "capext": frozenset({"capimpl", "extproviders"}),
+        "extproviders": frozenset({"procstdio"}),
+        "mcpbridge": frozenset({"procstdio"}),
+    },
+    "app/state/*": {
+        "extensions/plugins": frozenset({"environment"}),
+        "kit/enginecaps": frozenset({"kit/pane"}),
+        "kit/modelpicker": frozenset({"anim", "kit"}),
+        "kit/pane": frozenset({"kit"}),
+        "prefs": frozenset({"environment", "kit"}),
+    },
+    "app/chat": {
+        "transcript": frozenset({"composer", "running", "tools", "markdown", "transcript/cards"}),
+        "composer": frozenset({"running", "tools", "modelmenu", "transcript/cards"}),
+        "running": frozenset({"tools", "modelmenu"}),
+        "tools": frozenset({"markdown"}),
+        "markdown": frozenset({"filelink"}),
+    },
+    "app/desktop": {
+        "windows": frozenset({"bridge", "overlays"}),
+        "overlays": frozenset({"annotate", "media", "overlays/*"}),
+        "annotate": frozenset({"media"}),
+    },
+    "app/panel": {
+        "frame": frozenset({"files", "git", "plan", "preview", "terminal", "frame/*"}),
+    },
+    "app/settings": {
+        "dialog": frozenset({"dialog/*", "models", "providers", "appearance", "storage", "commands"}),
+        "models": frozenset({"catalog", "providers"}),
+        "catalog": frozenset({"providers"}),
+    },
+    "app/sidebar": {
+        "rail": frozenset({"rail/*", "extensions", "projects", "sessions"}),
+        "projects": frozenset({"sessions"}),
+        "extensions": frozenset({"extensions/*"}),
+    },
+    "app/shell": {
+        "": frozenset({
+            "builtin",
+            "pluginui",
+            "screenhost",
+            "sessionctl",
+            "turnctl",
+            "turnctl/engine",
+            "turnhost",
+            "turnhost/sessionops",
+        }),
+        "turnctl": frozenset({
+            "turnctl/engine",
+            "sessionctl",
+            "turnhost",
+            "turnhost/sessionops",
+            "builtin",
+        }),
+        "turnctl/engine": frozenset({"builtin", "turnhost/sessionops"}),
+        "sessionctl": frozenset({"builtin", "turnhost/sessionops"}),
+        "turnhost": frozenset({"turnhost/marketops", "turnhost/sessionops"}),
+        "builtin": frozenset({"builtin/*"}),
+        "builtin/collab/sidechat": frozenset({"builtin/childchat"}),
+        "builtin/collab/subagents": frozenset({
+            "builtin/childchat",
+            "builtin/collab/subagents/nativeview",
+        }),
+        "builtin/ops/ssh": frozenset({"builtin/childchat"}),
+        "builtin/web/browser": frozenset({"builtin/web/capture"}),
+        "builtin/web/preview": frozenset({"builtin/web/capture"}),
+    },
 }
 
 
-def parse_json_stream(path: str):
+def classify_package(pkg: str) -> tuple[str, str, str] | None:
+    """将项目包路径归类为 (tier, domain, rel_path)；未匹配任何已知域则返回 None（默认拒绝）。"""
+    if pkg == "plume":
+        return ("A", "root", "")
+    if pkg == f"{P}/pluginapi":
+        return ("A", "pkg:pluginapi", "")
+    if pkg == f"{P}/uischema":
+        return ("A", "pkg:uischema", "")
+    if pkg == f"{P}/pluginsdk" or pkg.startswith(f"{P}/pluginsdk/"):
+        return ("A", "pkg:pluginsdk", pkg[len(P) + 1:])
+    if pkg.startswith(f"{P}/internal/"):
+        return ("A", "pkg:internal", pkg[len(P) + 1:])
+    if pkg == "plume/internal/app/state":
+        return ("A", "app/state", "")
+    if pkg.startswith("plume/internal/infra/"):
+        return ("A", "infra", pkg[len("plume/internal/infra/"):])
+    if pkg.startswith("plume/internal/ui/"):
+        return ("A", "ui", pkg[len("plume/internal/ui/"):])
+    if pkg == "plume/internal/plugin/host" or pkg.startswith("plume/internal/plugin/host/"):
+        return ("A", "plugin/host", pkg[len("plume/internal/plugin/host"):].lstrip("/"))
+    if pkg == "plume/internal/plugin/sandbox" or pkg.startswith("plume/internal/plugin/sandbox/"):
+        return ("A", "plugin/sandbox", pkg[len("plume/internal/plugin/sandbox"):].lstrip("/"))
+
+    for sub in ("agent", "commands", "llm", "providers", "session", "skinstudio", "workspace"):
+        base = f"plume/internal/core/{sub}"
+        if pkg == base or pkg.startswith(base + "/"):
+            return ("B", f"core/{sub}", pkg[len(base):].lstrip("/"))
+    if pkg.startswith("plume/internal/plugin/builtin/"):
+        return ("B", "plugin/builtin", pkg[len("plume/internal/plugin/builtin/"):])
+    for sub in ("harness", "cli", "runtime"):
+        base = f"plume/internal/plugin/{sub}"
+        if pkg == base or pkg.startswith(base + "/"):
+            return ("B", f"plugin/{sub}", pkg[len(base):].lstrip("/"))
+    if pkg.startswith("plume/internal/app/state/"):
+        return ("B", "app/state/*", pkg[len("plume/internal/app/state/"):])
+    for dom in ("chat", "desktop", "panel", "settings", "sidebar"):
+        base = f"plume/internal/app/{dom}/"
+        if pkg.startswith(base):
+            return ("B", f"app/{dom}", pkg[len(base):])
+    if pkg == "plume/internal/app/shell" or pkg.startswith("plume/internal/app/shell/"):
+        return ("B", "app/shell", pkg[len("plume/internal/app/shell"):].lstrip("/"))
+    return None
+
+
+def is_project_import(imp: str) -> bool:
+    return imp == "plume" or imp.startswith("plume/") or imp == P or imp.startswith(P + "/")
+
+
+def is_esbuild_import(imp: str) -> bool:
+    return imp == ESBUILD_PREFIX or imp.startswith(ESBUILD_PREFIX + "/")
+
+
+def is_forbidden_ui_import(imp: str) -> bool:
+    if imp == "github.com/egoist/mygo":
+        return True
+    for pref in (
+        "github.com/egoist/mygo/ui",
+        "github.com/egoist/mygo/markdown",
+        "github.com/egoist/mygo/shader",
+    ):
+        if imp == pref or imp.startswith(pref + "/"):
+            return True
+    return False
+
+
+def is_zero_gui_package(imp_path: str) -> bool:
+    """判定该包是否属于零 GUI 领域/基础设施层（plugin/runtime 根包因承载表面宿主适配器除外，其子包全覆盖）。"""
+    return (
+        imp_path.startswith("plume/internal/infra/")
+        or imp_path.startswith("plume/internal/core/")
+        or imp_path.startswith("plume/internal/plugin/builtin/")
+        or imp_path == "plume/internal/plugin/cli"
+        or imp_path.startswith("plume/internal/plugin/cli/")
+        or imp_path == "plume/internal/plugin/harness"
+        or imp_path.startswith("plume/internal/plugin/harness/")
+        or imp_path == "plume/internal/plugin/host"
+        or imp_path.startswith("plume/internal/plugin/host/")
+        or imp_path == "plume/internal/plugin/sandbox"
+        or imp_path.startswith("plume/internal/plugin/sandbox/")
+        or imp_path.startswith("plume/internal/plugin/runtime/")
+    )
+
+
+def is_same_domain_allowed(domain: str, src_rel: str, dst_rel: str) -> bool:
+    """检查同域 DAG 是否允许 src_rel -> dst_rel（默认拒绝）。"""
+    if src_rel == dst_rel:
+        return False
+    allowed = TIER_B_SAME_DOMAIN_DAG.get(domain, {}).get(src_rel, frozenset())
+    if dst_rel in allowed:
+        return True
+    for pat in allowed:
+        if pat.endswith("/*") and dst_rel.startswith(pat[:-1]):
+            return True
+    return False
+
+
+def check_dependency_edge(imp_path: str, dep: str) -> list[str]:
+    """校验单条直接导入边（覆盖全局红线、Tier A 精确白名单、Tier B 默认拒绝与同域 DAG、第三方库红线）。"""
+    errs: list[str] = []
+    src_cls = classify_package(imp_path)
+    if src_cls is None:
+        return [f"未知或未分类生产包（默认拒绝）: {imp_path}"]
+    src_tier, src_domain, src_rel = src_cls
+    if src_tier == "A" and imp_path not in ALLOWED_MATRIX:
+        return [f"未列入 Tier A 精确生产依赖白名单的包: {imp_path}"]
+
+    if dep == "plume":
+        errs.append(f"{imp_path} 禁止反向依赖根包 plume")
+        return errs
+    if dep == "plume/internal/app/shell" and imp_path != "plume":
+        errs.append(f"{imp_path} 禁止反向依赖桌面主壳包 plume/internal/app/shell")
+        return errs
+    if dep.startswith("plume/internal/app/shell/") and not (
+        imp_path == "plume/internal/app/shell" or imp_path.startswith("plume/internal/app/shell/")
+    ):
+        errs.append(f"{imp_path} 禁止反向依赖桌面壳子包: {dep}")
+        return errs
+    if imp_path.startswith("plume/internal/app/") and (
+        dep == "plume/internal/plugin/host"
+        or dep.startswith("plume/internal/plugin/host/")
+        or dep == f"{P}/pluginsdk"
+        or dep.startswith(f"{P}/pluginsdk/")
+    ):
+        errs.append(f"应用层包 {imp_path} 禁止直引 plugin/host 或 pluginsdk（须经 plugin/runtime）: {dep}")
+        return errs
+    if imp_path.startswith("plume/internal/app/") and dep.startswith("plume/internal/app/"):
+        src_dom = imp_path.split("/")[3] if len(imp_path.split("/")) > 3 else ""
+        dst_dom = dep.split("/")[3] if len(dep.split("/")) > 3 else ""
+        if src_dom == "state" and dst_dom in (BIZ_DOMAINS | {"shell"}):
+            errs.append(f"状态底座包 {imp_path} 禁止反向依赖业务域或壳层: {dep}")
+            return errs
+        if src_dom in BIZ_DOMAINS and dst_dom in BIZ_DOMAINS and src_dom != dst_dom:
+            errs.append(f"垂直业务域横向越界互引（ADR-0005 须经显式 Host 结构体由 shell 装配）: {imp_path} -> {dep}")
+            return errs
+        if src_dom == "panel" and dst_dom == "panel" and imp_path != "plume/internal/app/panel/frame":
+            errs.append(f"面板叶子原子包禁止横向互引或反引框架（仅 panel/frame 可组合子面板）: {imp_path} -> {dep}")
+            return errs
+    if dep == P:
+        errs.append(f"{imp_path} 禁止直接引用无子包根路径 {P}")
+        return errs
+    if imp_path.startswith("plume/internal/ui/"):
+        if dep.startswith("plume/internal/app/") or dep.startswith("plume/internal/core/"):
+            errs.append(f"UI 包 {imp_path} 严禁依赖应用层或业务领域包: {dep}")
+            return errs
+        if (
+            dep == "plume/internal/plugin/host"
+            or dep.startswith("plume/internal/plugin/host/")
+            or dep == f"{P}/pluginsdk"
+            or dep.startswith(f"{P}/pluginsdk/")
+        ):
+            errs.append(f"UI 包 {imp_path} 严禁引用 pluginhost 或 pluginsdk: {dep}")
+            return errs
+        if dep.startswith("plume/internal/ui/"):
+            src_ui_tier = imp_path.split("/")[3] if len(imp_path.split("/")) > 3 else ""
+            dst_ui_tier = dep.split("/")[3] if len(dep.split("/")) > 3 else ""
+            if (
+                src_ui_tier in UI_TIER_RANKS
+                and dst_ui_tier in UI_TIER_RANKS
+                and UI_TIER_RANKS[src_ui_tier] < UI_TIER_RANKS[dst_ui_tier]
+            ):
+                errs.append(
+                    f"UI 四级原子单向约束违例（{src_ui_tier} 禁止反向依赖 {dst_ui_tier}）: {imp_path} -> {dep}"
+                )
+                return errs
+
+    if is_project_import(dep):
+        if src_tier == "A":
+            if dep not in ALLOWED_MATRIX[imp_path]:
+                errs.append(f"Tier A 精确白名单禁止的依赖: {imp_path} -> {dep}")
+        else:
+            dst_cls = classify_package(dep)
+            if dst_cls is None:
+                errs.append(f"Tier B 目标包未知或未分类（默认拒绝）: {imp_path} -> {dep}")
+            else:
+                _, dst_domain, dst_rel = dst_cls
+                if src_domain == dst_domain:
+                    if not is_same_domain_allowed(src_domain, src_rel, dst_rel):
+                        errs.append(f"Tier B 同域 DAG 禁止的依赖（{src_domain}）: {imp_path} -> {dep}")
+                elif (imp_path, dep) not in TIER_B_EXACT_CROSS_DOMAIN_ALLOW:
+                    allowed_domains = TIER_B_ALLOWED_TARGET_DOMAINS.get(src_domain, frozenset())
+                    if dst_domain not in allowed_domains:
+                        errs.append(
+                            f"Tier B 跨层/跨域默认拒绝（{src_domain} -> {dst_domain}）: {imp_path} -> {dep}"
+                        )
+
+    if is_zero_gui_package(imp_path) and is_forbidden_ui_import(dep):
+        errs.append(f"领域/基础包 {imp_path} 禁止依赖 UI/动效库: {dep}")
+    if dep == "github.com/egoist/mygo/plugins/sqlite" or dep.startswith("github.com/egoist/mygo/plugins/sqlite/"):
+        if imp_path not in ALLOWED_SQLITE_PKGS:
+            errs.append(f"包 {imp_path} 禁止直引 SQLite（须经 plume/internal/infra/storage/sqlitedb）: {dep}")
+    if (imp_path == "plume/internal/plugin/host" or imp_path.startswith("plume/internal/plugin/host/")) and dep.startswith(
+        "github.com/egoist/mygo"
+    ):
+        errs.append(f"{imp_path} 禁止依赖桌面/图形库: {dep}")
+
+    return errs
+
+
+def check_package_object(obj: dict, expected_mod: str) -> tuple[list[str], set[str]]:
+    """校验单个 go list -json 包对象，返回 (错误列表, 本包引用的项目内依赖集合)。"""
+    imp_path = obj.get("ImportPath", "")
+    mod = (obj.get("Module") or {}).get("Path", "")
+    go_files = obj.get("GoFiles") or []
+    imports = obj.get("Imports") or []
+
+    errs: list[str] = []
+    proj_used: set[str] = set()
+
+    if mod != expected_mod:
+        errs.append(f"包 {imp_path} 所属 module={mod!r} 与预期 {expected_mod!r} 不符")
+    if not go_files:
+        errs.append(f"包 {imp_path} 不含任何生产 GoFiles")
+
+    src_cls = classify_package(imp_path)
+    if src_cls is None:
+        errs.append(f"未知或未分类生产包（默认拒绝）: {imp_path}")
+        return errs, proj_used
+    if src_cls[0] == "A" and imp_path not in ALLOWED_MATRIX:
+        errs.append(f"未列入 Tier A 精确生产依赖白名单的包: {imp_path}")
+        return errs, proj_used
+
+    for dep in imports:
+        if is_project_import(dep):
+            proj_used.add(dep)
+        errs.extend(check_dependency_edge(imp_path, dep))
+
+    return errs, proj_used
+
+
+def check_pkg_deps(dep_objs: list[dict], platform: str) -> list[str]:
+    """按平台校验 pkg/ 传递依赖全为标准库（除 SDK_PKGS），且公共契约包无 CgoFiles。"""
+    errs: list[str] = []
+    if not dep_objs:
+        return [f"[{platform}] pkg/ 传递依赖列表为空"]
+    for obj in dep_objs:
+        ip = obj.get("ImportPath", "")
+        is_std = bool(obj.get("Standard", False))
+        cgo_files = obj.get("CgoFiles") or []
+        if ip in SDK_PKGS:
+            if cgo_files:
+                errs.append(f"[{platform}] 公共契约包 {ip} 禁止包含 CgoFiles: {cgo_files}")
+        elif not is_std:
+            errs.append(f"[{platform}] pkg/ 模块引入了非标准库依赖: {ip}")
+    return errs
+
+
+def check_host_deps(dep_objs: list[dict], platform: str) -> list[str]:
+    """按平台校验 internal/plugin/host/... 传递依赖非空、无 cgo 且仅含允许的非标准库集合与标准库。"""
+    errs: list[str] = []
+    if not dep_objs:
+        return [f"[{platform}] internal/plugin/host 传递依赖列表为空"]
+    for obj in dep_objs:
+        ip = obj.get("ImportPath", "")
+        is_std = bool(obj.get("Standard", False))
+        cgo_files = obj.get("CgoFiles") or []
+        if ip in ALLOWED_HOST_NONSTD:
+            if cgo_files:
+                errs.append(f"[{platform}] {ip} 禁止包含 CgoFiles: {cgo_files}")
+        elif not is_std:
+            errs.append(f"[{platform}] plume/internal/plugin/host 引入了未允许的非标准库传递依赖: {ip}")
+    return errs
+
+
+def check_fixture_deps(dep_objs: list[dict]) -> list[str]:
+    """校验外部夹具模块依赖仅含自身、P/* 与标准库，无应用/UI/cgo。"""
+    errs: list[str] = []
+    if not dep_objs:
+        return ["外部夹具依赖列表为空"]
+    allowed_fixture_nonstd = {FIXTURE_ROOT} | SDK_PKGS
+    found_fixture_root = False
+    for obj in dep_objs:
+        ip = obj.get("ImportPath", "")
+        is_std = bool(obj.get("Standard", False))
+        cgo_files = obj.get("CgoFiles") or []
+        if ip == FIXTURE_ROOT:
+            found_fixture_root = True
+        if ip in allowed_fixture_nonstd:
+            if cgo_files:
+                errs.append(f"外部夹具相关包 {ip} 禁止包含 CgoFiles: {cgo_files}")
+        elif not is_std:
+            errs.append(f"外部夹具引入了未允许的非标准库依赖: {ip}")
+    if not found_fixture_root:
+        errs.append(f"外部夹具模块名必须为 {FIXTURE_ROOT}")
+    return errs
+
+
+def check_clean_deps(deps: list[str], platform: str) -> list[str]:
+    """按平台校验桌面普通构建（GOFLAGS=\"\"）传递依赖非空且不含夹具、pluginsdk、automation 或 esbuild。"""
+    errs: list[str] = []
+    if not deps:
+        return [f'[{platform}] 干净 GOFLAGS="" 构建的根包传递依赖列表为空']
+    for forbidden in (FIXTURE_ROOT, f"{P}/pluginsdk", AUTOMATION_PKG):
+        if forbidden in deps:
+            errs.append(f'[{platform}] 干净 GOFLAGS="" 构建的根包依赖中禁止包含 {forbidden}')
+    for dep in deps:
+        if is_esbuild_import(dep):
+            errs.append(f'[{platform}] 干净 GOFLAGS="" 构建的根包依赖中禁止包含 esbuild: {dep}')
+    return errs
+
+
+def check_e2e_deps(deps: list[str], platform: str) -> list[str]:
+    """按平台校验桌面 E2E 构建（-tags=e2e）传递依赖恰含 1 份 automation，且不含夹具、pluginsdk 或 esbuild。"""
+    errs: list[str] = []
+    if not deps:
+        return [f"[{platform}] -tags=e2e 构建的根包传递依赖列表为空"]
+    auto_count = sum(1 for d in deps if d == AUTOMATION_PKG)
+    if auto_count != 1:
+        errs.append(f"[{platform}] -tags=e2e 下 {AUTOMATION_PKG} 期望计数为 1，实际为 {auto_count}")
+    for forbidden in (FIXTURE_ROOT, f"{P}/pluginsdk"):
+        if forbidden in deps:
+            errs.append(f"[{platform}] -tags=e2e 构建的根包传递依赖中同样禁止包含 {forbidden}")
+    for dep in deps:
+        if is_esbuild_import(dep):
+            errs.append(f"[{platform}] -tags=e2e 构建的根包传递依赖中同样禁止包含 esbuild: {dep}")
+    return errs
+
+
+def check_e2e_root_packages(objs: list[dict], platform: str) -> tuple[list[str], set[str]]:
+    """按平台校验 -tags=e2e 下根包 plume 的直接导入边界，返回 (错误列表, 项目内直接导入集合)。"""
+    errs: list[str] = []
+    proj_used: set[str] = set()
+    if len(objs) != 1 or objs[0].get("ImportPath") != "plume":
+        errs.append(f"[{platform}] -tags=e2e 下根包元信息异常: {objs!r}")
+        return errs, proj_used
+    for dep in objs[0].get("Imports") or []:
+        if dep not in ALLOWED_E2E_DIRECT:
+            errs.append(
+                f"[{platform}] -tags=e2e 下根包 plume 禁止新增直接依赖 {dep}（仅允许 {sorted(ALLOWED_E2E_DIRECT)}）"
+            )
+        if is_project_import(dep):
+            proj_used.add(dep)
+    return errs, proj_used
+
+
+def check_tier_a_strict_matrix(
+    seen_pkgs: set[str],
+    actual_union: dict[str, set[str]],
+) -> tuple[list[str], set[str]]:
+    """对 Tier A 精确白名单执行反向紧致校验，拦截已不存在的幽灵包与三端+e2e 均未使用的过期允许边。"""
+    errs: list[str] = []
+    failed_pkgs: set[str] = set()
+    for ghost in sorted(set(ALLOWED_MATRIX) - seen_pkgs):
+        errs.append(f"ALLOWED_MATRIX 存在已删除/不存在的幽灵包（请移除）: {ghost}")
+    for pkg in sorted(ALLOWED_MATRIX):
+        if pkg not in seen_pkgs:
+            continue
+        stale = sorted(ALLOWED_MATRIX[pkg] - actual_union.get(pkg, set()))
+        for dep in stale:
+            failed_pkgs.add(pkg)
+            errs.append(f"ALLOWED_MATRIX 存在过期未用允许边（三端并集+e2e 均未使用，请移除）: {pkg} -> {dep}")
+    return errs, failed_pkgs
+
+
+def parse_json_stream(path: str) -> list[dict]:
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     dec = json.JSONDecoder()
@@ -2314,26 +935,22 @@ def parse_json_stream(path: str):
     return objs
 
 
-def is_project_import(imp: str) -> bool:
-    return imp == "plume" or imp.startswith("plume/") or imp == P or imp.startswith(P + "/")
+def read_lines(path: str) -> list[str]:
+    with open(path, "r", encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
 
 
-def is_forbidden_ui_import(imp: str) -> bool:
-    if imp == "github.com/egoist/mygo":
-        return True
-    for pref in (
-        "github.com/egoist/mygo/ui",
-        "github.com/egoist/mygo/markdown",
-        "github.com/egoist/mygo/shader",
-    ):
-        if imp == pref or imp.startswith(pref + "/"):
-            return True
-    return False
+def infer_platform_label(path: str) -> str:
+    base = os.path.basename(path).lower()
+    for plat in ("darwin", "linux", "windows"):
+        if plat in base:
+            return plat
+    return os.path.basename(path)
 
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="校验 Plume 双模块生产包直接导入白名单（含跨平台三端并集双向紧致校验）、纯标准库传递依赖、外部夹具与 e2e 标签隔离。"
+        description="校验 Plume 双模块两级默认拒绝依赖门禁、三端纯标准库与桌面构建传递依赖、外部夹具及 e2e 标签隔离。"
     )
     parser.add_argument("root_json")
     parser.add_argument("pkg_json")
@@ -2344,22 +961,17 @@ def parse_args(argv):
     parser.add_argument("clean_deps")
     parser.add_argument("e2e_deps")
     parser.add_argument("e2e_root_json")
-    parser.add_argument(
-        "--extra-root-json",
-        action="append",
-        default=[],
-        help="附加平台（如 linux / windows）的根模块 go list -json ./... 输出文件，可重复指定。",
-    )
-    parser.add_argument(
-        "--extra-e2e-root-json",
-        action="append",
-        default=[],
-        help="附加平台（如 linux / windows）的根包 -tags=e2e -json . 输出文件，可重复指定。",
-    )
+    parser.add_argument("--extra-root-json", action="append", default=[], help="附加平台的根模块 go list -json ./... 输出。")
+    parser.add_argument("--extra-pkg-json", action="append", default=[], help="附加平台的 pkg/ go list -json ./... 输出。")
+    parser.add_argument("--extra-pkg-deps", action="append", default=[], help="附加平台的 pkg/ go list -deps -json ./... 输出。")
+    parser.add_argument("--extra-host-deps", action="append", default=[], help="附加平台的 internal/plugin/host/... 传递依赖输出。")
+    parser.add_argument("--extra-clean-deps", action="append", default=[], help="附加平台的根包普通构建 go list -deps . 输出。")
+    parser.add_argument("--extra-e2e-deps", action="append", default=[], help="附加平台的根包 -tags=e2e go list -deps . 输出。")
+    parser.add_argument("--extra-e2e-root-json", action="append", default=[], help="附加平台的根包 -tags=e2e -json . 输出。")
     parser.add_argument(
         "--no-strict-matrix",
         action="store_true",
-        help="跳过 ALLOWED_MATRIX 反向过期边与幽灵包校验（仅用于局部诊断，默认强制开启）。",
+        help="跳过 Tier A ALLOWED_MATRIX 反向过期边与幽灵包校验（仅用于局部诊断，默认强制开启）。",
     )
     return parser.parse_args(argv)
 
@@ -2367,8 +979,8 @@ def parse_args(argv):
 def main(argv=None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
 
-    errors = []
-    seen_errors = set()
+    errors: list[str] = []
+    seen_errors: set[str] = set()
 
     def add_error(msg: str) -> None:
         if msg not in seen_errors:
@@ -2376,264 +988,102 @@ def main(argv=None) -> int:
             errors.append(msg)
 
     root_json_paths = [args.root_json, *args.extra_root_json]
-    root_pkg_sets = []
+    pkg_json_paths = [args.pkg_json, *args.extra_pkg_json]
+    pkg_deps_paths = [args.pkg_deps, *args.extra_pkg_deps]
+    host_deps_paths = [args.host_deps, *args.extra_host_deps]
+    clean_deps_paths = [args.clean_deps, *args.extra_clean_deps]
+    e2e_deps_paths = [args.e2e_deps, *args.extra_e2e_deps]
+    e2e_root_paths = [args.e2e_root_json, *args.extra_e2e_root_json]
+
+    seen_pkgs: set[str] = set()
+    actual_union: dict[str, set[str]] = {}
+    pkg_failed: set[str] = set()
     all_lists_nonempty = True
+
+    def process_package_list(objs: list[dict], expected_mod: str, platform: str) -> set[str]:
+        found: set[str] = set()
+        for obj in objs:
+            imp_path = obj.get("ImportPath", "")
+            found.add(imp_path)
+            seen_pkgs.add(imp_path)
+            pkg_errs, proj_used = check_package_object(obj, expected_mod)
+            actual_union.setdefault(imp_path, set()).update(proj_used)
+            if pkg_errs:
+                pkg_failed.add(imp_path)
+                for err in pkg_errs:
+                    add_error(f"[{platform}] {err}")
+        return found
+
     for path in root_json_paths:
+        plat = infer_platform_label(path)
         pkgs = parse_json_stream(path)
         if not pkgs:
-            add_error(f"根模块列表未返回任何 Go 包: {path}")
+            add_error(f"[{plat}] 根模块列表未返回任何 Go 包: {path}")
             all_lists_nonempty = False
-        root_pkg_sets.append(pkgs)
+        else:
+            process_package_list(pkgs, "plume", plat)
 
-    pkg_pkgs = parse_json_stream(args.pkg_json)
-    if not pkg_pkgs:
-        add_error("pkg/ 模块未返回任何 Go 包")
-        all_lists_nonempty = False
+    for path in pkg_json_paths:
+        plat = infer_platform_label(path)
+        pkg_objs = parse_json_stream(path)
+        if not pkg_objs:
+            add_error(f"[{plat}] pkg/ 模块未返回任何 Go 包: {path}")
+            all_lists_nonempty = False
+        else:
+            seen_sdk = process_package_list(pkg_objs, P, plat)
+            if seen_sdk != SDK_PKGS:
+                add_error(f"[{plat}] pkg/ 公开包集合不匹配: got={sorted(seen_sdk)} want={sorted(SDK_PKGS)}")
 
-    seen_sdk = set()
-    seen_pkgs = set()
-    actual_union = {}
-    pkg_failed = set()
+    for path in pkg_deps_paths:
+        plat = infer_platform_label(path)
+        for err in check_pkg_deps(parse_json_stream(path), plat):
+            add_error(err)
 
-    def check_package_list(pkgs, expected_mod):
-        for obj in pkgs:
-            imp_path = obj.get("ImportPath", "")
-            mod = (obj.get("Module") or {}).get("Path", "")
-            go_files = obj.get("GoFiles") or []
-            imports = obj.get("Imports") or []
-            seen_pkgs.add(imp_path)
-
-            pkg_err = False
-
-            def pkg_error(msg: str) -> None:
-                nonlocal pkg_err
-                pkg_err = True
-                add_error(msg)
-
-            if mod != expected_mod:
-                pkg_error(f"包 {imp_path} 所属 module={mod!r} 与预期 {expected_mod!r} 不符")
-            if not go_files:
-                pkg_error(f"包 {imp_path} 不含任何生产 GoFiles")
-            if imp_path not in ALLOWED_MATRIX:
-                pkg_error(f"未列入生产依赖白名单的包: {imp_path}")
-                pkg_failed.add(imp_path)
-                continue
-            if expected_mod == P:
-                seen_sdk.add(imp_path)
-
-            allow = ALLOWED_MATRIX[imp_path]
-            proj_used = actual_union.setdefault(imp_path, set())
-
-            for dep in imports:
-                if dep == "plume":
-                    pkg_error(f"{imp_path} 禁止反向依赖根包 plume")
-                    continue
-                if dep == "plume/internal/app/shell" and imp_path != "plume":
-                    pkg_error(f"{imp_path} 禁止反向依赖桌面主壳包 plume/internal/app/shell")
-                    continue
-                if dep.startswith("plume/internal/app/shell/") and not (
-                    imp_path == "plume/internal/app/shell" or imp_path.startswith("plume/internal/app/shell/")
-                ):
-                    pkg_error(f"{imp_path} 禁止反向依赖桌面壳子包: {dep}")
-                    continue
-                if imp_path.startswith("plume/internal/app/") and (
-                    dep == "plume/internal/plugin/host"
-                    or dep.startswith("plume/internal/plugin/host/")
-                    or dep == f"{P}/pluginsdk"
-                    or dep.startswith(f"{P}/pluginsdk/")
-                ):
-                    pkg_error(f"应用层包 {imp_path} 禁止直引 plugin/host 或 pluginsdk（须经 plugin/runtime）: {dep}")
-                    continue
-                biz_domains = {"panel", "settings", "desktop", "sidebar", "chat"}
-                if imp_path.startswith("plume/internal/app/") and dep.startswith("plume/internal/app/"):
-                    src_dom = imp_path.split("/")[3] if len(imp_path.split("/")) > 3 else ""
-                    dst_dom = dep.split("/")[3] if len(dep.split("/")) > 3 else ""
-                    if src_dom == "state" and dst_dom in (biz_domains | {"shell"}):
-                        pkg_error(f"状态底座包 {imp_path} 禁止反向依赖业务域或壳层: {dep}")
-                        continue
-                    if src_dom in biz_domains and dst_dom in biz_domains and src_dom != dst_dom:
-                        pkg_error(f"垂直业务域横向越界互引（ADR-0005 须经显式 Host 结构体由 shell 装配）: {imp_path} -> {dep}")
-                        continue
-                    if src_dom == "panel" and dst_dom == "panel" and imp_path != "plume/internal/app/panel/frame":
-                        pkg_error(f"面板叶子原子包禁止横向互引（仅 panel/frame 可组合子面板）: {imp_path} -> {dep}")
-                        continue
-                if dep == P:
-                    pkg_error(f"{imp_path} 禁止直接引用无子包根路径 {P}")
-                    continue
-                if imp_path.startswith("plume/internal/ui/"):
-                    if dep.startswith("plume/internal/app/") or dep.startswith("plume/internal/core/"):
-                        pkg_error(f"UI 包 {imp_path} 严禁依赖应用层或业务领域包: {dep}")
-                        continue
-                    if (
-                        dep == "plume/internal/plugin/host"
-                        or dep.startswith("plume/internal/plugin/host/")
-                        or dep == f"{P}/pluginsdk"
-                        or dep.startswith(f"{P}/pluginsdk/")
-                    ):
-                        pkg_error(f"UI 包 {imp_path} 严禁引用 pluginhost 或 pluginsdk: {dep}")
-                        continue
-                    ui_ranks = {"tokens": 0, "atoms": 1, "molecules": 2, "engines": 3}
-                    src_tier = imp_path.split("/")[3] if len(imp_path.split("/")) > 3 else ""
-                    if dep.startswith("plume/internal/ui/"):
-                        dst_tier = dep.split("/")[3] if len(dep.split("/")) > 3 else ""
-                        if src_tier in ui_ranks and dst_tier in ui_ranks and ui_ranks[src_tier] < ui_ranks[dst_tier]:
-                            pkg_error(f"UI 四级原子单向约束违例（{src_tier} 禁止反向依赖 {dst_tier}）: {imp_path} -> {dep}")
-                            continue
-                if is_project_import(dep):
-                    proj_used.add(dep)
-                    if dep not in allow:
-                        pkg_error(f"越层或未允许的本地/契约依赖: {imp_path} -> {dep}")
-                is_zero_gui_pkg = imp_path in DOMAIN_OR_BASE or imp_path.startswith(
-                    (
-                        "plume/internal/infra/",
-                        "plume/internal/core/",
-                        "plume/internal/plugin/harness",
-                        "plume/internal/plugin/host",
-                        "plume/internal/plugin/builtin/",
-                    )
-                )
-                if is_zero_gui_pkg and is_forbidden_ui_import(dep):
-                    pkg_error(f"领域/基础包 {imp_path} 禁止依赖 UI/动效库: {dep}")
-                if dep == "github.com/egoist/mygo/plugins/sqlite" or dep.startswith("github.com/egoist/mygo/plugins/sqlite/"):
-                    allowed_sqlite_pkgs = {
-                        "plume/internal/infra/storage/sqlitedb",
-                        "plume/internal/plugin/builtin/documents",
-                        "plume/internal/plugin/builtin/web/browser",
-                    }
-                    if imp_path not in allowed_sqlite_pkgs:
-                        pkg_error(f"包 {imp_path} 禁止直引 SQLite（须经 plume/internal/infra/storage/sqlitedb）: {dep}")
-                if (imp_path == "plume/internal/plugin/host" or imp_path.startswith("plume/internal/plugin/host/")) and dep.startswith(
-                    "github.com/egoist/mygo"
-                ):
-                    pkg_error(f"{imp_path} 禁止依赖桌面/图形库: {dep}")
-
-            if pkg_err:
-                pkg_failed.add(imp_path)
-
-    for root_pkgs in root_pkg_sets:
-        check_package_list(root_pkgs, "plume")
-    check_package_list(pkg_pkgs, P)
-
-    if seen_sdk != SDK_PKGS:
-        add_error(f"pkg/ 公开包集合不匹配: got={sorted(seen_sdk)} want={sorted(SDK_PKGS)}")
-
-    # 校验 pkg/ 传递依赖全为标准库（除三个 P/*），且公共包本身无 CgoFiles。
-    pkg_deps = parse_json_stream(args.pkg_deps)
-    if not pkg_deps:
-        add_error("pkg/ 传递依赖列表为空")
-    for obj in pkg_deps:
-        ip = obj.get("ImportPath", "")
-        is_std = bool(obj.get("Standard", False))
-        cgo_files = obj.get("CgoFiles") or []
-        if ip in SDK_PKGS:
-            if cgo_files:
-                add_error(f"公共契约包 {ip} 禁止包含 CgoFiles: {cgo_files}")
-        elif not is_std:
-            add_error(f"pkg/ 模块引入了非标准库依赖: {ip}")
-
-    # 校验 pkg/ 的 go list -m all 仅有自身。
-    with open(args.pkg_mods, "r", encoding="utf-8") as f:
-        mods = [line.strip() for line in f if line.strip()]
+    mods = read_lines(args.pkg_mods)
     if mods != [P]:
         add_error(f"pkg/ 的 go list -m all 只能包含 [{P}]，实际为: {mods}")
 
-    # 校验 internal/plugin/host 传递依赖只含自身子包、纯标准库原语 atomicfile、P/pluginapi、P/uischema 与标准库、无 cgo。
-    host_deps = parse_json_stream(args.host_deps)
-    allowed_host_nonstd = {
-        "plume/internal/infra/storage/atomicfile",
-        "plume/internal/plugin/host",
-        "plume/internal/plugin/host/capgate",
-        "plume/internal/plugin/host/services",
-        "plume/internal/plugin/host/steward",
-        "plume/internal/plugin/host/transport",
-        "plume/internal/plugin/host/trust",
-        "plume/internal/plugin/host/uibatch",
-        f"{P}/internal/manifestcheck",
-        f"{P}/internal/strictjson",
-        f"{P}/pluginapi",
-        f"{P}/uischema",
-    }
-    for obj in host_deps:
-        ip = obj.get("ImportPath", "")
-        is_std = bool(obj.get("Standard", False))
-        cgo_files = obj.get("CgoFiles") or []
-        if ip in allowed_host_nonstd:
-            if cgo_files:
-                add_error(f"{ip} 禁止包含 CgoFiles: {cgo_files}")
-        elif not is_std:
-            add_error(f"plume/internal/plugin/host 引入了未允许的非标准库传递依赖: {ip}")
+    for path in host_deps_paths:
+        plat = infer_platform_label(path)
+        for err in check_host_deps(parse_json_stream(path), plat):
+            add_error(err)
 
-    # 校验外部夹具模块依赖仅含自身、P/* 与标准库，无应用/UI/cgo。
-    fixture_deps = parse_json_stream(args.fixture_deps)
-    if not fixture_deps:
-        add_error("外部夹具依赖列表为空")
-    allowed_fixture_nonstd = {"example.invalid/plume-fixture"} | SDK_PKGS
-    found_fixture_root = False
-    for obj in fixture_deps:
-        ip = obj.get("ImportPath", "")
-        is_std = bool(obj.get("Standard", False))
-        cgo_files = obj.get("CgoFiles") or []
-        if ip == "example.invalid/plume-fixture":
-            found_fixture_root = True
-        if ip in allowed_fixture_nonstd:
-            if cgo_files:
-                add_error(f"外部夹具相关包 {ip} 禁止包含 CgoFiles: {cgo_files}")
-        elif not is_std:
-            add_error(f"外部夹具引入了未允许的非标准库依赖: {ip}")
-    if not found_fixture_root:
-        add_error("外部夹具模块名必须为 example.invalid/plume-fixture")
+    for err in check_fixture_deps(parse_json_stream(args.fixture_deps)):
+        add_error(err)
 
-    # 校验干净 GOFLAGS 下根包依赖：无夹具、无 pluginsdk、无 automation；-tags=e2e 恰有 1 份 automation。
-    with open(args.clean_deps, "r", encoding="utf-8") as f:
-        clean_deps = [line.strip() for line in f if line.strip()]
-    with open(args.e2e_deps, "r", encoding="utf-8") as f:
-        e2e_deps = [line.strip() for line in f if line.strip()]
+    for path in clean_deps_paths:
+        plat = infer_platform_label(path)
+        for err in check_clean_deps(read_lines(path), plat):
+            add_error(err)
 
-    for forbidden in (
-        "example.invalid/plume-fixture",
-        f"{P}/pluginsdk",
-        "github.com/egoist/mygo/plugins/automation",
-    ):
-        if forbidden in clean_deps:
-            add_error(f'干净 GOFLAGS="" 构建的根包依赖中禁止包含 {forbidden}')
+    for path in e2e_deps_paths:
+        plat = infer_platform_label(path)
+        for err in check_e2e_deps(read_lines(path), plat):
+            add_error(err)
 
-    auto_count = sum(1 for d in e2e_deps if d == "github.com/egoist/mygo/plugins/automation")
-    if auto_count != 1:
-        add_error(f"-tags=e2e 下 github.com/egoist/mygo/plugins/automation 期望计数为 1，实际为 {auto_count}")
+    for path in e2e_root_paths:
+        plat = infer_platform_label(path)
+        e2e_errs, proj_used = check_e2e_root_packages(parse_json_stream(path), plat)
+        for err in e2e_errs:
+            add_error(err)
+        if proj_used:
+            actual_union.setdefault("plume", set()).update(proj_used)
 
-    for forbidden in ("example.invalid/plume-fixture", f"{P}/pluginsdk"):
-        if forbidden in e2e_deps:
-            add_error(f"-tags=e2e 构建的根包传递依赖中同样禁止包含 {forbidden}")
-
-    e2e_root_paths = [args.e2e_root_json, *args.extra_e2e_root_json]
-    allowed_e2e_direct = {
-        "plume/internal/app/shell",
-        "github.com/egoist/mygo/plugins/automation",
-    }
-    for e2e_path in e2e_root_paths:
-        e2e_root_pkgs = parse_json_stream(e2e_path)
-        if len(e2e_root_pkgs) != 1 or e2e_root_pkgs[0].get("ImportPath") != "plume":
-            add_error(f"-tags=e2e 下根包元信息异常 ({e2e_path}): {e2e_root_pkgs!r}")
-        else:
-            for dep in e2e_root_pkgs[0].get("Imports") or []:
-                if dep not in allowed_e2e_direct:
-                    add_error(f"-tags=e2e 下根包 plume 禁止新增直接依赖 {dep}（仅允许 {sorted(allowed_e2e_direct)}）")
-                if is_project_import(dep):
-                    actual_union.setdefault("plume", set()).add(dep)
-
-    # 反向紧致校验（默认强制）：拦截已不存在的幽灵包与三端并集+e2e 均未使用的过期允许边。
     if not args.no_strict_matrix and all_lists_nonempty:
-        for ghost in sorted(set(ALLOWED_MATRIX) - seen_pkgs):
-            add_error(f"ALLOWED_MATRIX 存在已删除/不存在的幽灵包（请移除）: {ghost}")
-        for pkg in sorted(ALLOWED_MATRIX):
-            if pkg not in seen_pkgs:
-                continue
-            stale = sorted(ALLOWED_MATRIX[pkg] - actual_union.get(pkg, set()))
-            for dep in stale:
-                pkg_failed.add(pkg)
-                add_error(f"ALLOWED_MATRIX 存在过期未用允许边（三端并集+e2e 均未使用，请移除）: {pkg} -> {dep}")
+        strict_errs, strict_failed = check_tier_a_strict_matrix(seen_pkgs, actual_union)
+        pkg_failed.update(strict_failed)
+        for err in strict_errs:
+            add_error(err)
 
+    tier_a_count = 0
+    tier_b_count = 0
     for imp_path in sorted(seen_pkgs):
+        cls = classify_package(imp_path)
+        if cls is not None:
+            if cls[0] == "A":
+                tier_a_count += 1
+            else:
+                tier_b_count += 1
         if imp_path in pkg_failed:
             continue
         proj_used = sorted(actual_union.get(imp_path, set()))
@@ -2648,9 +1098,11 @@ def main(argv=None) -> int:
         print(f"check-imports: 共发现 {len(errors)} 处依赖违规。", file=sys.stderr)
         return 1
 
-    strict_note = "且 0 过期边" if not args.no_strict_matrix else "（已跳过反向紧致校验）"
+    strict_note = "且 Tier A 0 过期边" if not args.no_strict_matrix else "（已跳过 Tier A 反向紧致校验）"
     print(
-        f"check-imports: 已核对 {len(seen_pkgs)} 个双模块生产包（{len(root_json_paths)} 平台并集）、外部夹具及 e2e 标签隔离，全部符合依赖白名单{strict_note}。"
+        f"check-imports: 已核对 {len(seen_pkgs)} 个双模块生产包"
+        f"（Tier A 精确白名单 {tier_a_count} 个 + Tier B 默认拒绝规则 {tier_b_count} 个，{len(root_json_paths)} 平台并集）、"
+        f"外部夹具及 e2e 标签隔离，全部符合依赖白名单{strict_note}。"
     )
     return 0
 

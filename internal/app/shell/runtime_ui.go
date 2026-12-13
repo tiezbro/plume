@@ -85,11 +85,11 @@ func (a *app) onMainWindowFocused() {
 	if a.Settings.SettingsOpen {
 		switch a.Settings.SettingsSection {
 		case state.SecCommands:
-			setdialog.RefreshSettingsCommands(&a.App, true)
+			setdialog.RefreshSettingsCommands(&a.App, &a.settings.dialog, true)
 		case state.SecGeneral:
 			a.Settings.ProjectLayers.Loaded = false
 		case state.SecPersonalization:
-			setdialog.RefreshSettingsPersonalization(&a.App)
+			setdialog.RefreshSettingsPersonalization(&a.App, &a.settings.dialog)
 		}
 	}
 	for _, tab := range a.Panels.PanelTabs {

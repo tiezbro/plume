@@ -64,6 +64,7 @@ pkg_subpkgs=()
 need_smoke="${PLUME_FAST_SMOKE:-0}"
 pkg_touched=0
 shell_touched=0
+imports_gate_touched=0
 concurrency_gate_touched=0
 readability_gate_touched=0
 ui_comp_gate_touched=0
@@ -72,6 +73,9 @@ backend_contracts_gate_touched=0
 while IFS= read -r f; do
 	[ -z "$f" ] && continue
 	case "$f" in
+		scripts/ci/check-imports.sh|scripts/ci/lib/check_imports.py|scripts/ci/lib/test_imports.py)
+			imports_gate_touched=1
+			;;
 		scripts/ci/check-app-concurrency.sh|scripts/ci/lib/app_concurrency_ast.go.tmpl|scripts/ci/lib/test_app_concurrency.py)
 			concurrency_gate_touched=1
 			;;
@@ -198,6 +202,9 @@ launch_task "gofmt" run_gofmt
 launch_task "mygo-vet" env CGO_ENABLED=0 go tool mygo vet .
 launch_task "mygo-i18n" env CGO_ENABLED=0 go tool mygo i18n check
 launch_task "check-imports" bash scripts/ci/check-imports.sh
+if [ "$imports_gate_touched" -eq 1 ]; then
+	launch_task "check-imports-selftest" python3 scripts/ci/lib/test_imports.py
+fi
 launch_task "check-theme" bash scripts/ci/check-theme-transitions.sh
 launch_task "check-pitfalls" bash scripts/ci/check-mygo-pitfalls.sh
 launch_task "check-size" bash scripts/ci/check-file-size.sh
@@ -248,7 +255,7 @@ for i in "${!task_pids[@]}"; do
 	log="${task_logs[$i]}"
 	if wait "${task_pids[$i]}"; then
 		case "$name" in
-			gofmt|check-imports|check-theme|check-pitfalls|check-size|check-layout|check-concurrency|check-concurrency-selftest|check-readability|check-readability-selftest|check-ui-composition|check-ui-composition-selftest|check-backend-contracts|check-backend-contracts-selftest|pkg-vet|race-changed)
+			gofmt|check-imports|check-imports-selftest|check-theme|check-pitfalls|check-size|check-layout|check-concurrency|check-concurrency-selftest|check-readability|check-readability-selftest|check-ui-composition|check-ui-composition-selftest|check-backend-contracts|check-backend-contracts-selftest|pkg-vet|race-changed)
 				[ -s "$log" ] && cat "$log"
 				;;
 			mygo-vet)

@@ -70,17 +70,15 @@ type PanelPopoutMetaHost struct {
 	ResetPanelHeaderTransient  func()
 }
 
-// PanelPopoutContentHost 封装独立面板弹出窗与会话面板恢复所需的生命周期回调（9 字段）。
+// PanelPopoutContentHost 封装独立面板弹出窗与会话面板恢复所需的生命周期回调（7 字段）。
 type PanelPopoutContentHost struct {
-	LoadFilePreview         func(st *state.PreviewPanelState)
-	PreparePlanPanel        func(sessionID string, st *state.PlanPanelState)
-	PrepareReviewPanel      func(sessionID string, st *state.ReviewPanelState)
-	PrepareTracePanel       func(sessionID string)
-	PreviewRelPath          func(clean string) string
-	RebindFilesPanel        func(st *state.FilesPanelState, cwd string, extra []string, force bool)
-	RefreshGitPanel         func(st *state.GitPanelState)
-	RefreshPreviewIfChanged func(st *state.PreviewPanelState)
-	StartTerminal           func(tab *state.PanelTab)
+	Panels             state.PanelRefresher
+	LoadFilePreview    func(st *state.PreviewPanelState)
+	PreparePlanPanel   func(sessionID string, st *state.PlanPanelState)
+	PrepareReviewPanel func(sessionID string, st *state.ReviewPanelState)
+	PrepareTracePanel  func(sessionID string)
+	PreviewRelPath     func(clean string) string
+	StartTerminal      func(tab *state.PanelTab)
 }
 
 // Host 组合多窗口（独立会话窗、独立面板窗）与会话面板持久化所需的五个正交子契约。

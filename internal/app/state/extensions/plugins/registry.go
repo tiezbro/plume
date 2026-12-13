@@ -23,7 +23,8 @@ type pluginEntry struct {
 }
 
 // Registry 管理所有进程内原生内置插件的注册、生命周期热启停、外部目录合并与按优先级派发。
-// 锁顺序约定：opMu（串行化 Activate/Deactivate 生命周期变更）→ mu（短持保护内存表，调用插件回调前必释放 mu）。
+// 锁顺序约定：opMu（仅串行化内置插件 Activate/Deactivate 生命周期变更）→ mu（短持保护内存表）；
+// 外部插件 externalToggle 及所有 onStateChange 回调均在释放 opMu 与 mu 后执行。
 type Registry struct {
 	opMu                   sync.Mutex
 	mu                     sync.RWMutex
@@ -181,20 +182,24 @@ func (r *Registry) ActivateAll(ctxFactory func(pluginID string) HostContext) err
 }
 
 // SetEnabled 在运行期热启用或热停用指定内置或外部插件。
-// 内置插件严格遵守 CanDisable 约束并在锁外调用 Activate/Deactivate；
-// 非内置插件在释放内部锁后委托 externalToggle 执行，成功时触发 onStateChange 同步下游状态。
+// 非内置插件仅短持 mu 判归属后即释放全部锁再委托 externalToggle，成功时在锁外触发 onStateChange；
+// 内置插件持 opMu 串行化 Activate/Deactivate 生命周期，并在释放 opMu 与 mu 后再触发 onStateChange。
 func (r *Registry) SetEnabled(id string, enabled bool, ctxFactory func(pluginID string) HostContext) error {
 	if r == nil || id == "" {
 		return ErrPluginNotFound
 	}
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
 
+	// 因为外部插件启停可能触发进程/IO 回调或重入注册表，先短持 mu 判定归属，
+	// 非内置条目不获取 opMu 直接在锁外委托 externalToggle。
 	r.mu.RLock()
-	entry, ok := r.entries[id]
-	if !ok {
-		extToggle := r.externalToggle
-		r.mu.RUnlock()
+	_, isBuiltin := r.entries[id]
+	var extToggle func(string, bool) error
+	if !isBuiltin {
+		extToggle = r.externalToggle
+	}
+	r.mu.RUnlock()
+
+	if !isBuiltin {
 		if extToggle == nil {
 			return ErrPluginNotFound
 		}
@@ -209,19 +214,37 @@ func (r *Registry) SetEnabled(id string, enabled bool, ctxFactory func(pluginID 
 		}
 		return nil
 	}
+
+	cb, cbEnabled, err := r.setBuiltinEnabled(id, enabled, ctxFactory)
+	if cb != nil {
+		cb(id, cbEnabled)
+	}
+	return err
+}
+
+func (r *Registry) setBuiltinEnabled(id string, enabled bool, ctxFactory func(pluginID string) HostContext) (func(string, bool), bool, error) {
+	r.opMu.Lock()
+	defer r.opMu.Unlock()
+
+	r.mu.RLock()
+	entry, ok := r.entries[id]
+	if !ok {
+		r.mu.RUnlock()
+		return nil, false, ErrPluginNotFound
+	}
 	canDisable := entry.manifest.CanDisable
 	curEnabled := entry.enabled
 	curActive := entry.active
 	r.mu.RUnlock()
 
 	if !enabled && !canDisable {
-		return ErrCannotDisable
+		return nil, false, ErrCannotDisable
 	}
 	if enabled && curEnabled && curActive {
-		return nil
+		return nil, false, nil
 	}
 	if !enabled && !curEnabled && !curActive {
-		return nil
+		return nil, false, nil
 	}
 
 	if enabled {
@@ -236,10 +259,7 @@ func (r *Registry) SetEnabled(id string, enabled bool, ctxFactory func(pluginID 
 			entry.lastErr = err.Error()
 			cb := r.onStateChange
 			r.mu.Unlock()
-			if cb != nil {
-				cb(id, false)
-			}
-			return err
+			return cb, false, err
 		}
 		toolCount := -1
 		if ac, ok := entry.plugin.(AgentContributor); ok {
@@ -254,37 +274,33 @@ func (r *Registry) SetEnabled(id string, enabled bool, ctxFactory func(pluginID 
 		}
 		cb := r.onStateChange
 		r.mu.Unlock()
-		if cb != nil {
-			cb(id, true)
-		}
-		return nil
+		return cb, true, nil
 	}
 
-	// 停用前先置 enabled=false，避免停用期间仍有新派发进入；若曾激活则在锁外有界调用 Deactivate。
+	// 停用前先置 enabled=false，避免停用期间仍有新派发进入；若曾激活则在持 opMu 释放 mu 状态下有界调用 Deactivate。
 	r.mu.Lock()
 	entry.enabled = false
 	wasActive := entry.active
 	entry.active = false
 	cb := r.onStateChange
 	r.mu.Unlock()
-	if cb != nil {
-		cb(id, false)
-	}
 	if !wasActive {
-		return nil
+		return cb, false, nil
 	}
 	dctx, cancel := context.WithTimeout(context.Background(), defaultDeactivateTimeout)
 	defer cancel()
 	if err := entry.plugin.Deactivate(dctx); err != nil {
 		r.mu.Lock()
 		entry.lastErr = err.Error()
+		cb = r.onStateChange
 		r.mu.Unlock()
-		return err
+		return cb, false, err
 	}
 	r.mu.Lock()
 	entry.lastErr = ""
+	cb = r.onStateChange
 	r.mu.Unlock()
-	return nil
+	return cb, false, nil
 }
 
 // ShutdownAll 在应用退出时按注册逆序停用全部已激活的内置插件。

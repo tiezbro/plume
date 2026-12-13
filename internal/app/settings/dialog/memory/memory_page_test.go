@@ -77,7 +77,7 @@ func TestMemoryPageThreeSwitchesWorktreeReadOnlyPreviewAndClearConfirm(t *testin
 		t.Fatalf("冻结会话记忆失败：%v", err)
 	}
 
-	st := StateFor(nil)
+	st := NewState()
 	host := Host{
 		Store:        store,
 		WorkspaceDir: wtDir,
@@ -370,7 +370,7 @@ func TestMemoryPageOmitsSummarizeModelSelectorAndPreservesSavedModel(t *testing.
 		t.Fatalf("预置记忆配置失败：%v", err)
 	}
 
-	st := StateFor(nil)
+	st := NewState()
 	host := Host{
 		Store:   store,
 		Reduced: true,
@@ -423,7 +423,7 @@ func TestMemoryPageProjectSelectorContextBarAndSwitch(t *testing.T) {
 		t.Fatalf("写入 Plume learned.md 失败：%v", err)
 	}
 
-	st := StateFor(nil)
+	st := NewState()
 	host := Host{
 		Store:        store,
 		WorkspaceDir: projA,
@@ -561,4 +561,96 @@ func TestBuildMemoryPageDisablesAutoSummarizeWhenUnavailable(t *testing.T) {
 		t.Fatalf("置灰态点击自动总结开关不得改写 AutoSummarizeEnabled: before=%v after=%v", before, st.Settings.AutoSummarizeEnabled)
 	}
 	assertNoReactiveIssues(t, tester)
+}
+
+func TestExecuteClearRunsAsyncWithBusyGuardAndOnChanged(t *testing.T) {
+	store := corememory.NewStore(t.TempDir(), nil)
+	ws := t.TempDir()
+	if _, err := store.AddUserEntry("全局偏好：优先使用简体中文"); err != nil {
+		t.Fatalf("写入用户记忆失败：%v", err)
+	}
+	if _, err := store.Learn(corememory.LearnInput{ProjectCWD: ws, Entry: "测试项目教训 A"}); err != nil {
+		t.Fatalf("写入项目教训失败：%v", err)
+	}
+
+	var (
+		pendingWork   func() error
+		pendingOnDone func(error)
+		runAsyncCalls int
+		changedCalls  int
+	)
+	host := Host{
+		Store:        store,
+		WorkspaceDir: ws,
+		OnChanged: func() {
+			changedCalls++
+		},
+		RunAsync: func(work func() error, onDone func(error)) {
+			runAsyncCalls++
+			pendingWork = work
+			pendingOnDone = onDone
+		},
+	}
+
+	st := NewState()
+	Reload(st, host)
+	if len(st.UserEntries) != 1 || len(st.Project.LearnedEntries) != 1 {
+		t.Fatalf("预置记忆状态异常：users=%d learned=%d", len(st.UserEntries), len(st.Project.LearnedEntries))
+	}
+
+	// 1. 触发清空用户记忆：主线程应立刻置 ClearBusy=true 且把实际磁盘清空交给 RunAsync。
+	st.setClearTarget(&ClearTarget{Kind: ClearKindUserAll, Title: "clear user"})
+	if err := ExecuteClear(st, host); err != nil {
+		t.Fatalf("ExecuteClear 异步派发不应报错：%v", err)
+	}
+	if !st.ClearBusy || st.ClearTarget != nil {
+		t.Fatalf("异步清空期间应保持 ClearBusy=true 且关闭确认弹窗：busy=%v target=%v", st.ClearBusy, st.ClearTarget)
+	}
+	if runAsyncCalls != 1 || changedCalls != 0 || pendingWork == nil || pendingOnDone == nil {
+		t.Fatalf("RunAsync 调用计数异常：runAsync=%d changed=%d", runAsyncCalls, changedCalls)
+	}
+
+	// 2. ClearBusy 期间拒绝再打开确认弹窗或重入 ExecuteClear。
+	st.setClearTarget(&ClearTarget{Kind: ClearKindLearned, Workspace: ws})
+	if st.ClearTarget != nil {
+		t.Fatal("ClearBusy=true 期间 setClearTarget 不应打开新的确认弹窗")
+	}
+	st.ClearTarget = &ClearTarget{Kind: ClearKindLearned, Workspace: ws}
+	if err := ExecuteClear(st, host); err != nil {
+		t.Fatalf("重入 ExecuteClear 应直接短路返回 nil，got=%v", err)
+	}
+	if runAsyncCalls != 1 {
+		t.Fatalf("ClearBusy=true 期间不得重复触发 RunAsync，got=%d", runAsyncCalls)
+	}
+	st.ClearTarget = nil
+
+	// 3. 模拟后台清空完成并回流主线程：重置 ClearBusy、重载状态并触发 OnChanged。
+	workErr := pendingWork()
+	if workErr != nil {
+		t.Fatalf("后台清空用户记忆失败：%v", workErr)
+	}
+	pendingOnDone(workErr)
+	if st.ClearBusy || st.ActionError != "" || len(st.UserEntries) != 0 || changedCalls != 1 {
+		t.Fatalf("异步清空回流后状态异常：busy=%v err=%q users=%d changed=%d",
+			st.ClearBusy, st.ActionError, len(st.UserEntries), changedCalls)
+	}
+	if usersAfter, err := store.ListUserEntries(); err != nil || len(usersAfter) != 0 {
+		t.Fatalf("磁盘用户记忆应已清空：len=%d err=%v", len(usersAfter), err)
+	}
+
+	// 4. 验证清空项目教训在页面重置（ResetOverlays）后过期回调不会覆盖新状态或误调 OnChanged。
+	st.setClearTarget(&ClearTarget{Kind: ClearKindLearned, Workspace: ws})
+	if err := ExecuteClear(st, host); err != nil {
+		t.Fatalf("ExecuteClear(learned) 派发失败：%v", err)
+	}
+	staleWork, staleDone := pendingWork, pendingOnDone
+	st.ResetOverlays()
+	if st.ClearBusy {
+		t.Fatal("ResetOverlays 后应复位 ClearBusy")
+	}
+	_ = staleWork()
+	staleDone(nil)
+	if changedCalls != 1 {
+		t.Fatalf("ResetOverlays 后的陈旧 onDone 回调必须被 clearOpGen 忽略，changedCalls=%d", changedCalls)
+	}
 }

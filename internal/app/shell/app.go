@@ -154,9 +154,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 				})
 			}
 		},
-		InitialConfig: state.RuntimeConfig{
-			RetryPolicy: pref.ResolvedRetryPolicy(),
-		},
+		InitialConfig: state.BuildRuntimeConfig(pref),
 	})
 
 	a = &app{App: state.App{

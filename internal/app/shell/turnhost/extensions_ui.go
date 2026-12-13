@@ -291,7 +291,7 @@ func hubHasModalOpen(st *stateext.HubState) bool {
 }
 
 // BuildExtensionsTopBar 在窗口顶行渲染 Electron 风格「插件市场」面包屑（轻量构建，不重复扫盘）。
-func BuildExtensionsTopBar(s *state.App) {
+func BuildExtensionsTopBar(s *state.App, h *Host) {
 	if s == nil {
 		return
 	}
@@ -300,7 +300,7 @@ func BuildExtensionsTopBar(s *state.App) {
 			Revision: s.Signals.Signal(kit.DomainPlugins),
 		},
 		SkillsOpsHost: sidebarext.SkillsOpsHost{
-			SkillResult: func() skills.SkillLoadResult { return hubCacheFor(s).skillRes },
+			SkillResult: func() skills.SkillLoadResult { return cachedHubSnapshot(h).skillRes },
 		},
 	})
 }

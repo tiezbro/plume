@@ -45,8 +45,8 @@ func (a *view) loadGitBranches(st *state.GitPanelState, force bool) {
 				st.Branches = gitutil.BranchList{}
 			}
 			a.Signals.Notify(kit.DomainPanel)
-			if err == nil && a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if err == nil && a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()
@@ -118,8 +118,8 @@ func (a *view) startGitBranchCompare(st *state.GitPanelState, base, head string)
 				st.CompareFiles = nil
 			}
 			a.Signals.Notify(kit.DomainPanel)
-			if err == nil && a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if err == nil && a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

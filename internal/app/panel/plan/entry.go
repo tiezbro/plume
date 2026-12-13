@@ -18,12 +18,11 @@ import (
 // Host 定义计划面板所需的最小跨大域回调契约。
 // 所有统一计划右侧详情联动回调均为可选字段（nil 安全），确保调用方无需同步改造即可平滑接入。
 type Host struct {
-	ConfigureDocumentMarkdownOptions   func(opts *markdown.Options, p theme.Palette, docDir, docText string)
-	DocumentMarkdownTheme              func(p theme.Palette) *markdown.Theme
-	NotifyPopoutWindows                func()
-	PlumeEditorTheme                   func(p theme.Palette, bg s.Color) *editor.Theme
-	ReplyMarkdownTheme                 func(p theme.Palette) *markdown.Theme
-	SyncCurrentSessionPanelPersistence func()
+	ConfigureDocumentMarkdownOptions func(opts *markdown.Options, p theme.Palette, docDir, docText string)
+	DocumentMarkdownTheme            func(p theme.Palette) *markdown.Theme
+	PlumeEditorTheme                 func(p theme.Palette, bg s.Color) *editor.Theme
+	ReplyMarkdownTheme               func(p theme.Palette) *markdown.Theme
+	WindowSyncer                     state.PanelWindowSyncer
 
 	// 统一计划右侧详情联动可选回调（nil 时对应交互优雅降级或隐藏）。
 	OnOpenFile     func(path string)   // 点击目标文件或改动文件时打开/预览该文件

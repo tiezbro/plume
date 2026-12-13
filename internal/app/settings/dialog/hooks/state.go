@@ -175,17 +175,9 @@ type State struct {
 	deleteRev      *ui.Signal[uint64]
 }
 
-// StateFor 惰性初始化并从 *any 槽位取回强类型 *State，避免上层 state 包反向依赖本包。
-func StateFor(slot *any) *State {
-	if slot == nil {
-		return &State{ShowAllEvents: true}
-	}
-	if existing, ok := (*slot).(*State); ok && existing != nil {
-		return existing
-	}
-	st := &State{ShowAllEvents: true}
-	*slot = st
-	return st
+// NewState 创建「设置 › 钩子」页的强类型状态实例，默认展示全部事件分组。
+func NewState() *State {
+	return &State{ShowAllEvents: true}
 }
 
 func scopeSegValue(sc Scope) int {

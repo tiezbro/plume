@@ -198,8 +198,8 @@ func (a *view) loadGitDiffCacheEntry(st *state.GitPanelState, key, displayPath s
 				}
 			}
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()
@@ -288,8 +288,8 @@ func (a *view) initGitRepoInPanel(st *state.GitPanelState) {
 			if a.host.RefreshGitStatusFor != nil {
 				a.host.RefreshGitStatusFor(dir, true)
 			}
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	}()

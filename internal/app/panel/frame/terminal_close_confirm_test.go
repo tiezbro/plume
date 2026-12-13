@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 
 	panelframe "plume/internal/app/panel/frame"
+	panelgit "plume/internal/app/panel/git"
 	panelterminal "plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	"plume/internal/core/workspace/project"
@@ -69,12 +70,12 @@ func TestTerminalProcessTitleLinksAndCloseConfirm(t *testing.T) {
 			},
 		},
 	}
-	t.Cleanup(func() { panelframe.CloseAllTerminals(a) })
-	termHost := &panelterminal.Host{NotifyPopoutWindows: func() {}}
+	termHost := &panelterminal.Host{WindowSyncer: nopWindowSyncer{}}
 	frameHost := &panelframe.Host{
 		Terminal:                           termHost,
 		SyncCurrentSessionPanelPersistence: func() {},
 	}
+	t.Cleanup(func() { panelframe.CloseAllTerminals(a, frameHost) })
 
 	mainFile := filepath.Join(mainDir, "hello.go")
 	extraFile := filepath.Join(extraDir, "sub", "extra.go")
@@ -130,4 +131,10 @@ func TestTerminalProcessTitleLinksAndCloseConfirm(t *testing.T) {
 	if len(a.Panels.PanelTabs) != 0 {
 		t.Fatalf("forceClosePanelTab 应直接移除标签，got=%d", len(a.Panels.PanelTabs))
 	}
+
+	// 验证 CleanupPanelTab 新签名在传入 Git Host 与 nil Host 时均安全执行。
+	gitTab := &state.PanelTab{Id: 9, Kind: state.PanelGit, Git: &state.GitPanelState{}}
+	frameHost.Git = &panelgit.Host{}
+	panelframe.CleanupPanelTab(a, frameHost, gitTab)
+	panelframe.CleanupPanelTab(a, nil, gitTab)
 }

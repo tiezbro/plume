@@ -395,32 +395,37 @@ func TestWave4B_ExtensionsHubCacheMagpieCountAndMemoryLimit(t *testing.T) {
 	rt := state.NewRuntime(state.RuntimeOptions{DataDir: dataDir})
 	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
 	s := &state.App{RT: rt, DataDir: dataDir}
-	InitExtensionsRuntime(s, nil, nil)
+	th := &Host{}
+	InitExtensionsRuntime(s, th, nil)
 	defer CloseExtensionsRuntime(s)
 
-	// 1. 首次加载：应准确统计 SkillScopeMagpie 数量并取 b.MagpieRoot。
-	snap1 := loadExtensionsHubSnapshot(s, nil, projDir)
+	// 1. 首次加载：应准确统计 SkillScopeMagpie 数量并取 b.MagpieRoot，并回写强类型 th.extHubCache。
+	snap1 := loadExtensionsHubSnapshot(s, th, projDir)
 	if snap1.magpieSum.SkillCount != 1 {
 		t.Fatalf("期望 Magpie SkillCount=1，实际=%d", snap1.magpieSum.SkillCount)
 	}
 	if snap1.magpieSum.RootDir != s.RT.Ext.ExtBundle.MagpieRoot {
 		t.Fatalf("期望 Magpie RootDir=%q，实际=%q", s.RT.Ext.ExtBundle.MagpieRoot, snap1.magpieSum.RootDir)
 	}
+	if th.extHubCache != snap1 || snap1.cacheGen != s.AgentRuntime.ExtHubCacheGen {
+		t.Fatalf("首次加载应写入 th.extHubCache 并对齐 ExtHubCacheGen=%d，实际 gen=%d", s.AgentRuntime.ExtHubCacheGen, snap1.cacheGen)
+	}
 
 	// 2. 在 2s TTL 内往磁盘新增第二个 Magpie 技能：未标脏前必须命中缓存不重扫磁盘。
 	magpieSkill2 := filepath.Join(dataDir, "magpie", "skills", "magpie-demo-2")
 	_ = os.MkdirAll(magpieSkill2, 0o755)
 	_ = os.WriteFile(filepath.Join(magpieSkill2, "SKILL.md"), []byte("---\nname: magpie-demo-2\ndescription: 第二个\n---\nbody\n"), 0o600)
-	snapCached := loadExtensionsHubSnapshot(s, nil, projDir)
-	if snapCached.magpieSum.SkillCount != 1 {
+	snapCached := loadExtensionsHubSnapshot(s, th, projDir)
+	if snapCached != snap1 || snapCached.magpieSum.SkillCount != 1 {
 		t.Fatalf("2s TTL 内应命中缓存避免每帧扫盘，实际 SkillCount=%d", snapCached.magpieSum.SkillCount)
 	}
 
-	// 标脏后立刻重新扫盘得到 2 个 Magpie 技能。
+	// 标脏递增 ExtHubCacheGen 后立刻重新扫盘得到 2 个 Magpie 技能。
 	InvalidateExtensionsHubCache(s)
-	snapFresh := loadExtensionsHubSnapshot(s, nil, projDir)
-	if snapFresh.magpieSum.SkillCount != 2 {
-		t.Fatalf("InvalidateExtensionsHubCache 后应刷新为 2，实际=%d", snapFresh.magpieSum.SkillCount)
+	snapFresh := loadExtensionsHubSnapshot(s, th, projDir)
+	if snapFresh == snap1 || snapFresh.magpieSum.SkillCount != 2 || snapFresh.cacheGen != s.AgentRuntime.ExtHubCacheGen {
+		t.Fatalf("InvalidateExtensionsHubCache 后应刷新为 2 且对齐 ExtHubCacheGen=%d，实际 count=%d gen=%d",
+			s.AgentRuntime.ExtHubCacheGen, snapFresh.magpieSum.SkillCount, snapFresh.cacheGen)
 	}
 
 	// 3. 验证 OpenMemoryFilePreview 对超过 512KiB 的大文件进行有界截断并标明截断。

@@ -42,7 +42,7 @@ func assertCleanReactive(t *testing.T, tt *ui.Tester) {
 }
 
 func TestDefaultModelsPageMutuallyExclusivePickersAndErrorBanner(t *testing.T) {
-	st := StateFor(nil)
+	st := NewState()
 	var pickedChat, pickedTitle, pickedImage, pickedSide string
 	host := Host{
 		ChatModels:         sampleChatOptions,
@@ -196,7 +196,7 @@ func TestDefaultModelsPageMutuallyExclusivePickersAndErrorBanner(t *testing.T) {
 }
 
 func TestDefaultModelsEmptyStatesAndEnglishLocale(t *testing.T) {
-	st := StateFor(nil)
+	st := NewState()
 	openedModels := 0
 	host := Host{
 		Reduced:              func() bool { return true },
@@ -241,7 +241,7 @@ func TestDefaultModelsEmptyStatesAndEnglishLocale(t *testing.T) {
 }
 
 func TestDefaultModelsUnmountRemountAndSyncHost(t *testing.T) {
-	st := StateFor(new(any))
+	st := NewState()
 	mounted := ui.NewSignal(true)
 	curHost := Host{
 		ChatModels:       sampleChatOptions,

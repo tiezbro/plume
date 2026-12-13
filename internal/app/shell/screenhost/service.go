@@ -77,13 +77,15 @@ type pinEntry struct {
 type Service struct {
 	cfg Config
 
-	shortcutSem   chan struct{}
+	// shortcutMu 仅短持保护内存快捷键映射表，绝不跨 HotkeyBinder 或 PostUI 调用持有。
+	shortcutMu    sync.RWMutex
 	shortcuts     map[shortcutKey]*shortcutEntry
 	boundByAcc    map[string]shortcutKey
 	suspended     atomic.Bool
 	whenReadyOnce sync.Once
 
-	exportSem    chan struct{}
+	// exportMu 串行化授权导出目录的懒加载、候选深拷贝、原子写盘与内存提交。
+	exportMu     sync.Mutex
 	exportDirs   map[string][]string
 	exportLoaded bool
 
@@ -107,12 +109,10 @@ func New(cfg Config) *Service {
 		cfg.WindowFactory = defaultWindowFactory
 	}
 	return &Service{
-		cfg:         cfg,
-		shortcutSem: make(chan struct{}, 1),
-		shortcuts:   make(map[shortcutKey]*shortcutEntry),
-		boundByAcc:  make(map[string]shortcutKey),
-		exportSem:   make(chan struct{}, 1),
-		exportDirs:  make(map[string][]string),
+		cfg:        cfg,
+		shortcuts:  make(map[shortcutKey]*shortcutEntry),
+		boundByAcc: make(map[string]shortcutKey),
+		exportDirs: make(map[string][]string),
 	}
 }
 
@@ -248,6 +248,54 @@ func (s *Service) postUI(fn func()) {
 		return
 	}
 	fn()
+}
+
+// runOnMain 供后台协程经 PostUI 在 UI 主线程同步执行 fn 并等待完成；无头单测（PostUI == nil）时同步内联执行。
+// 因为插件 RPC 后台协程触发的快捷键注册/注销会调用 mygo.GlobalShortcut（内部同步切主线程），
+// 经此入口把热键操作统一序列化到主线程并遵循 ctx/lifeCtx 取消，避免取消后迟发执行或数据竞态。
+func (s *Service) runOnMain(ctx context.Context, fn func()) error {
+	if fn == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	lifeCtx := s.lifeContext()
+	if err := lifeCtx.Err(); err != nil {
+		return err
+	}
+	if s == nil || s.cfg.PostUI == nil {
+		fn()
+		return nil
+	}
+	done := make(chan struct{}, 1)
+	var execState atomic.Int32 // 0=pending, 1=running, 2=canceled
+	s.cfg.PostUI(func() {
+		if !execState.CompareAndSwap(0, 1) {
+			return
+		}
+		defer func() { done <- struct{}{} }()
+		fn()
+	})
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		if execState.CompareAndSwap(0, 2) {
+			return ctx.Err()
+		}
+		<-done
+		return nil
+	case <-lifeCtx.Done():
+		if execState.CompareAndSwap(0, 2) {
+			return lifeCtx.Err()
+		}
+		<-done
+		return nil
+	}
 }
 
 func (s *Service) reduceMotion() bool {

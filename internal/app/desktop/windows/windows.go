@@ -3,6 +3,7 @@ package windows
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -284,8 +285,8 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			a.Panels.NextPanelTabID++
 			fst := &state.FilesPanelState{}
 			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelFiles, Files: fst}
-			if dir != "" && a.host.RebindFilesPanel != nil {
-				a.host.RebindFilesPanel(fst, dir, extra, true)
+			if dir != "" && a.host.Panels != nil {
+				a.host.Panels.RebindFilesPanel(fst, dir, extra, true)
 			}
 		case state.PanelPreview:
 			if st.FilePath == "" {
@@ -323,8 +324,8 @@ func (a *view) restoreSessionPanelState(sessionID string) {
 			a.Panels.NextPanelTabID++
 			gst := &state.GitPanelState{Cwd: dir}
 			tab = &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelGit, Git: gst}
-			if dir != "" && a.host.RefreshGitPanel != nil {
-				a.host.RefreshGitPanel(gst)
+			if dir != "" && a.host.Panels != nil {
+				a.host.Panels.RefreshGitPanel(gst)
 			}
 		case state.PanelTerminal:
 			a.Panels.NextPanelTabID++
@@ -547,16 +548,30 @@ func (a *view) migrateDraftPanelState(newSessionID string) {
 	}
 }
 
+func (a *view) cleanupPanelTabsOnce(cleaned *[]*state.PanelTab, tabs []*state.PanelTab) {
+	if a.host.CleanupPanelTab == nil {
+		return
+	}
+	for _, tab := range tabs {
+		if tab == nil || slices.Contains(*cleaned, tab) {
+			continue
+		}
+		*cleaned = append(*cleaned, tab)
+		a.host.CleanupPanelTab(tab)
+	}
+}
+
 func (a *view) cleanupSessionPanels(sessionID string) {
+	var cleaned []*state.PanelTab
 	if a.Panels.SessionPanels != nil {
 		if st, ok := a.Panels.SessionPanels[sessionID]; ok && st != nil {
-			for _, tab := range st.Tabs {
-				a.host.CleanupPanelTab(tab)
-			}
+			a.cleanupPanelTabsOnce(&cleaned, st.Tabs)
 			delete(a.Panels.SessionPanels, sessionID)
 		}
 	}
 	if a.CurrentID == sessionID {
+		// 因为当前会话可能存在尚未回写进 SessionPanels 的标签，所以丢弃 PanelTabs 前也统一走去重释放。
+		a.cleanupPanelTabsOnce(&cleaned, a.Panels.PanelTabs)
 		a.Panels.PanelTabs = nil
 		a.Panels.ActivePanelTabID = 0
 		a.Panels.PanelOpen = false
@@ -581,23 +596,13 @@ func (a *view) cleanupSessionPanels(sessionID string) {
 }
 
 func (a *view) closeAllSessionTerminals() {
-	seen := map[*state.PanelTab]bool{}
-	for _, tab := range a.Panels.PanelTabs {
-		if tab != nil && !seen[tab] {
-			seen[tab] = true
-			a.host.CleanupPanelTab(tab)
-		}
-	}
+	var cleaned []*state.PanelTab
+	a.cleanupPanelTabsOnce(&cleaned, a.Panels.PanelTabs)
 	for _, st := range a.Panels.SessionPanels {
 		if st == nil {
 			continue
 		}
-		for _, tab := range st.Tabs {
-			if tab != nil && !seen[tab] {
-				seen[tab] = true
-				a.host.CleanupPanelTab(tab)
-			}
-		}
+		a.cleanupPanelTabsOnce(&cleaned, st.Tabs)
 	}
 	a.closeAllPopoutWindows()
 }

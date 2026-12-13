@@ -119,8 +119,8 @@ func (a *view) runFilesSearch(st *state.FilesPanelState) {
 			st.Searching = false
 			st.SearchHits = hits
 			a.Signals.Notify(kit.DomainPanel)
-			if a.host.NotifyPopoutWindows != nil {
-				a.host.NotifyPopoutWindows()
+			if a.host.WindowSyncer != nil {
+				a.host.WindowSyncer.NotifyPopoutWindows()
 			}
 		})
 	})

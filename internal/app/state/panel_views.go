@@ -124,18 +124,8 @@ type GitPanelState struct {
 	DiffCache     map[string]*GitDiffEntry
 	ChangesScroll *ui.ScrollState
 
-	// 改动视图派生缓存（仅在 status 实际写入时递增 statusRev，避免异步刷新期间用新 gen 锁死旧缓存）。
-	StatusRev             int
-	CachedChangesRev      int
-	CachedChangesCount    int
-	CachedStagedItems     []gitutil.DiffItem
-	CachedStagedAdded     int
-	CachedStagedRemoved   int
-	CachedUnstagedItems   []gitutil.DiffItem
-	CachedUnstagedAdded   int
-	CachedUnstagedRemoved int
-	CachedStagedTree      *gitutil.TreeNode
-	CachedUnstagedTree    *gitutil.TreeNode
+	// 改动视图修订号（仅在 status 实际写入时递增，供 panel/git 按 tab.Id 驱动派生缓存重建）。
+	StatusRev int
 
 	// 提交与推送弹窗状态（对齐 Electron CommitPushDialog）。
 	CommitDialogOpen      bool

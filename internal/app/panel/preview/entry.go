@@ -28,16 +28,15 @@ import (
 
 // Host 定义文件预览与交付审核面板所需的最小跨大域回调契约。
 type Host struct {
-	BuildPreviewFileTree               func(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string))
-	ConfigureDocumentMarkdownOptions   func(opts *markdown.Options, p theme.Palette, docDir, docText string)
-	NotifyPopoutWindows                func()
-	OpenFilesPanel                     func()
-	OpenURL                            func(rawURL, sessionID string, forceExternal bool) error
-	PlumeEditorTheme                   func(p theme.Palette, bg s.Color) *editor.Theme
-	PreparePreviewFileTree             func(st *state.FilesPanelState, cwd string, extra []string, openPath string)
-	ReplyMarkdownTheme                 func(p theme.Palette) *markdown.Theme
-	RequestDeliveryUndo                func(sessionID, cwd, turnKey, singlePath string, changeIDs []string)
-	SyncCurrentSessionPanelPersistence func()
+	BuildPreviewFileTree             func(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string))
+	ConfigureDocumentMarkdownOptions func(opts *markdown.Options, p theme.Palette, docDir, docText string)
+	OpenFilesPanel                   func()
+	OpenURL                          func(rawURL, sessionID string, forceExternal bool) error
+	PlumeEditorTheme                 func(p theme.Palette, bg s.Color) *editor.Theme
+	PreparePreviewFileTree           func(st *state.FilesPanelState, cwd string, extra []string, openPath string)
+	ReplyMarkdownTheme               func(p theme.Palette) *markdown.Theme
+	RequestDeliveryUndo              func(sessionID, cwd, turnKey, singlePath string, changeIDs []string)
+	WindowSyncer                     state.PanelWindowSyncer
 }
 
 func (h *Host) orEmpty() *Host {

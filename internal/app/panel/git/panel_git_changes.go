@@ -59,20 +59,22 @@ type gitChangesListKey struct {
 	loc       string
 }
 
+func (a *view) ensureGitChangesCache(tab *state.PanelTab, st *state.GitPanelState) (*gitChangesCache, []gitutil.FileChange, []gitutil.FileChange) {
+	cache := a.changesCacheFor(tab)
+	staged, unstaged := splitGitChanges(st.Status.Changes)
+	totalRaw := len(staged) + len(unstaged)
+	if cache.rev != st.StatusRev || cache.count != totalRaw || cache.cwd != st.Cwd ||
+		len(cache.stagedItems) != len(staged) || len(cache.unstagedItems) != len(unstaged) {
+		cache.stagedItems, cache.stagedAdded, cache.stagedRemoved = gitChangeDiffItems(staged, true)
+		cache.unstagedItems, cache.unstagedAdded, cache.unstagedRemoved = gitChangeDiffItems(unstaged, false)
+		cache.stagedTree, cache.unstagedTree = nil, nil
+		cache.rev, cache.count, cache.cwd = st.StatusRev, totalRaw, st.Cwd
+	}
+	return cache, staged, unstaged
+}
+
 func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.Signals.Signal(kit.DomainPanel)
-	ensureCache := func() ([]gitutil.FileChange, []gitutil.FileChange) {
-		staged, unstaged := splitGitChanges(st.Status.Changes)
-		totalRaw := len(staged) + len(unstaged)
-		if st.CachedChangesRev != st.StatusRev || st.CachedChangesCount != totalRaw ||
-			len(st.CachedStagedItems) != len(staged) || len(st.CachedUnstagedItems) != len(unstaged) {
-			st.CachedStagedItems, st.CachedStagedAdded, st.CachedStagedRemoved = gitChangeDiffItems(staged, true)
-			st.CachedUnstagedItems, st.CachedUnstagedAdded, st.CachedUnstagedRemoved = gitChangeDiffItems(unstaged, false)
-			st.CachedStagedTree, st.CachedUnstagedTree = nil, nil
-			st.CachedChangesRev, st.CachedChangesCount = st.StatusRev, totalRaw
-		}
-		return staged, unstaged
-	}
 	isCleanMemo := ui.NewMemo(func() bool {
 		_ = panelRev.Get()
 		sc, uc := splitGitChanges(st.Status.Changes)
@@ -118,10 +120,10 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 			})
 			toolbarKeyMemo := ui.NewMemo(func() gitChangesToolbarKey {
 				_ = panelRev.Get()
-				ensureCache()
+				cache, _, _ := a.ensureGitChangesCache(tab, st)
 				return gitChangesToolbarKey{
-					files: len(st.CachedStagedItems) + len(st.CachedUnstagedItems), added: st.CachedStagedAdded + st.CachedUnstagedAdded,
-					removed: st.CachedStagedRemoved + st.CachedUnstagedRemoved, anyExpanded: anyExpandedMemo.Get(),
+					files: len(cache.stagedItems) + len(cache.unstagedItems), added: cache.stagedAdded + cache.unstagedAdded,
+					removed: cache.stagedRemoved + cache.unstagedRemoved, anyExpanded: anyExpandedMemo.Get(),
 					canSplit: canSplitMemo.Get(), split: a.Prefs.DiffSplit, wrap: a.Prefs.DiffWrapEnabled(),
 					treeView: a.Prefs.DiffTreeView, reduced: a.ReduceMotion() || pal.Get().Reduced, loc: c.Locale(),
 				}
@@ -144,37 +146,39 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 						return gitChangesListKey{statusRev: st.StatusRev, treeView: a.Prefs.DiffTreeView, root: st.Status.Root, loc: c.Locale()}
 					}, func(lk gitChangesListKey) {
 						m := locales.In(lk.loc)
-						staged, unstaged := ensureCache()
+						cache, staged, unstaged := a.ensureGitChangesCache(tab, st)
 						ui.Column().Key(fmt.Sprintf("git-changes-list-%d", tab.Id)).Style(s.Width(s.Fill), s.Padding(0, 0, 12, 0)).Children(func() {
-							if len(st.CachedStagedItems) > 0 {
+							if len(cache.stagedItems) > 0 {
 								a.buildGitChangeSection(gitChangeSectionSpec{
 									tabID:      tab.Id,
 									st:         st,
+									cache:      cache,
 									scopeKey:   "staged",
 									title:      m.GitScopeStaged(),
 									rawChanges: staged,
-									items:      st.CachedStagedItems,
-									added:      st.CachedStagedAdded,
-									removed:    st.CachedStagedRemoved,
+									items:      cache.stagedItems,
+									added:      cache.stagedAdded,
+									removed:    cache.stagedRemoved,
 									staged:     true,
 									canSplitFn: canSplitMemo.Get,
 									m:          m,
 								})
 							}
-							if len(st.CachedUnstagedItems) > 0 {
-								if len(st.CachedStagedItems) > 0 {
+							if len(cache.unstagedItems) > 0 {
+								if len(cache.stagedItems) > 0 {
 									ui.Box().Style(s.Width(s.Fill), s.Height(8), s.NoShrink(true))
 									ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineSoft })))
 								}
 								a.buildGitChangeSection(gitChangeSectionSpec{
 									tabID:      tab.Id,
 									st:         st,
+									cache:      cache,
 									scopeKey:   "unstaged",
 									title:      m.GitScopeUnstaged(),
 									rawChanges: unstaged,
-									items:      st.CachedUnstagedItems,
-									added:      st.CachedUnstagedAdded,
-									removed:    st.CachedUnstagedRemoved,
+									items:      cache.unstagedItems,
+									added:      cache.unstagedAdded,
+									removed:    cache.unstagedRemoved,
 									staged:     false,
 									canSplitFn: canSplitMemo.Get,
 									m:          m,
@@ -318,6 +322,7 @@ func (a *view) buildGitDiffToolbar(tabID, files, added, removed int, expanded, c
 type gitChangeSectionSpec struct {
 	tabID      int
 	st         *state.GitPanelState
+	cache      *gitChangesCache
 	scopeKey   string
 	title      string
 	rawChanges []gitutil.FileChange
@@ -462,18 +467,24 @@ func (a *view) buildGitChangeSection(spec gitChangeSectionSpec) {
 	}
 
 	if a.Prefs.DiffTreeView {
-		treeSlot := &st.CachedUnstagedTree
-		if staged {
-			treeSlot = &st.CachedStagedTree
-		}
-		if *treeSlot == nil {
-			*treeSlot = gitutil.BuildCompactTree(spec.items)
+		var tree *gitutil.TreeNode
+		if spec.cache != nil {
+			treeSlot := &spec.cache.unstagedTree
+			if staged {
+				treeSlot = &spec.cache.stagedTree
+			}
+			if *treeSlot == nil {
+				*treeSlot = gitutil.BuildCompactTree(spec.items)
+			}
+			tree = *treeSlot
+		} else {
+			tree = gitutil.BuildCompactTree(spec.items)
 		}
 		a.buildGitDiffTreeNodes(gitDiffTreeSpec{
 			tabID:       tabID,
 			st:          st,
 			scopeKey:    scopeKey,
-			nodes:       (*treeSlot).Children,
+			nodes:       tree.Children,
 			depth:       0,
 			isOpen:      isOpen,
 			onToggle:    onToggle,

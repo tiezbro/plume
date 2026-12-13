@@ -253,8 +253,8 @@ func (a *view) syncGitPanelAndWorkspace(st *state.GitPanelState) {
 		return
 	}
 	a.refreshGitPanel(st)
-	if a.host.NotifyPopoutWindows != nil {
-		a.host.NotifyPopoutWindows()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.NotifyPopoutWindows()
 	}
 }
 
@@ -307,8 +307,8 @@ func (a *view) syncAfterEnvOrPanelGitMutation(cwd string) {
 		a.refreshGitPanel(a.Workspace.EnvCommitState)
 	}
 	a.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-	if a.host.NotifyPopoutWindows != nil {
-		a.host.NotifyPopoutWindows()
+	if a.host.WindowSyncer != nil {
+		a.host.WindowSyncer.NotifyPopoutWindows()
 	}
 }
 

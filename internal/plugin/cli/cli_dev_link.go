@@ -1,9 +1,7 @@
-// cli_dev_link.go 实现 plume-plugin 的 dev（构建+校验+原子安装+DevMode 信任登记+可选监听热重载）、
-// link 子命令以及供主应用启动自建 CLI 入口的导出函数 EnsureCLILink。
+// cli_dev_link.go 实现 plume-plugin 的 dev（构建+校验+原子安装+DevMode 信任登记+可选监听热重载）与 link 子命令。
 package plugincli
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,151 +12,25 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"plume/internal/infra/storage/atomicfile"
+	"plume/internal/infra/platform"
 	"plume/internal/plugin/host/trust"
 )
-
-// EnsureCLILink 在 <dataDir>/bin 下幂等创建或更新 plume-plugin 可执行入口
-// （POSIX 为安全单引号封装脚本 0755，Windows 为 plume-plugin.cmd 批处理包装脚本）。
-// 当 dataDir 为空时默认使用 defaultPlumeDataDir()，当 targetBinary 为空时默认使用 os.Executable()。
-// 若目标入口已指向同一可执行文件则幂等返回路径，绝不静默吞错。
-func EnsureCLILink(dataDir, targetBinary string) (string, error) {
-	cleanDataDir := strings.TrimSpace(dataDir)
-	if cleanDataDir == "" {
-		cleanDataDir = defaultPlumeDataDir()
-	}
-	exe := strings.TrimSpace(targetBinary)
-	if exe == "" {
-		self, err := os.Executable()
-		if err != nil {
-			return "", fmt.Errorf("获取当前可执行文件路径失败：%w", err)
-		}
-		exe = self
-	}
-	absExe, err := filepath.Abs(exe)
-	if err != nil {
-		return "", fmt.Errorf("解析可执行文件路径失败：%w", err)
-	}
-	if strings.ContainsAny(absExe, "\r\n\x00") {
-		return "", errors.New("可执行文件路径包含非法控制字符")
-	}
-	exeInfo, err := os.Stat(absExe)
-	if err != nil {
-		return "", fmt.Errorf("可执行文件不可访问 %q：%w", absExe, err)
-	}
-	if !exeInfo.Mode().IsRegular() {
-		return "", fmt.Errorf("可执行文件路径不是普通文件：%q", absExe)
-	}
-
-	binDir := filepath.Join(filepath.Clean(cleanDataDir), "bin")
-	if err := os.MkdirAll(binDir, 0o700); err != nil {
-		return "", fmt.Errorf("创建 CLI 入口目录失败：%w", err)
-	}
-
-	var shimPath, shimContent string
-	var perm os.FileMode
-	if runtime.GOOS == "windows" {
-		if strings.ContainsAny(absExe, "\"&|<>%!^") {
-			return "", errors.New("Windows 可执行文件路径包含不安全的批处理元字符")
-		}
-		shimPath = filepath.Join(binDir, "plume-plugin.cmd")
-		shimContent = fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", absExe)
-		perm = 0o755
-	} else {
-		shimPath = filepath.Join(binDir, "plume-plugin")
-		shimContent = fmt.Sprintf("#!/usr/bin/env sh\nexec %s \"$@\"\n", posixShellSingleQuote(absExe))
-		perm = 0o755
-	}
-
-	if info, err := os.Lstat(shimPath); err == nil {
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			linkTarget, rerr := os.Readlink(shimPath)
-			if rerr != nil {
-				return "", fmt.Errorf("读取已有符号链接失败：%w", rerr)
-			}
-			if !filepath.IsAbs(linkTarget) {
-				linkTarget = filepath.Join(binDir, linkTarget)
-			}
-			if filepath.Clean(linkTarget) == filepath.Clean(absExe) {
-				return shimPath, nil
-			}
-		case info.Mode().IsRegular():
-			existing, rerr := os.ReadFile(shimPath)
-			if rerr != nil {
-				return "", fmt.Errorf("读取已有 CLI 入口失败：%w", rerr)
-			}
-			if bytes.Equal(existing, []byte(shimContent)) {
-				if runtime.GOOS != "windows" && info.Mode().Perm() != perm {
-					if cerr := os.Chmod(shimPath, perm); cerr != nil {
-						return "", fmt.Errorf("修复 CLI 入口权限失败：%w", cerr)
-					}
-				}
-				return shimPath, nil
-			}
-		default:
-			return "", fmt.Errorf("目标 CLI 入口路径已被非普通文件占用：%q", shimPath)
-		}
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("检查 CLI 入口路径失败：%w", err)
-	}
-
-	if err := writeShimAtomic(shimPath, []byte(shimContent), perm); err != nil {
-		return "", fmt.Errorf("写入 CLI 入口失败：%w", err)
-	}
-	return shimPath, nil
-}
-
-func writeShimAtomic(shimPath string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(shimPath)
-	tmp, err := os.CreateTemp(dir, ".plume-plugin-link-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName) // 失败路径清理临时包装脚本
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, perm); err != nil {
-		return err
-	}
-	if err := atomicfile.RenameWithRetry(tmpName, shimPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
 
 func cmdLink(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("link", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dataDir := fs.String("data-dir", defaultPlumeDataDir(), "Plume data directory")
+	dataDir := fs.String("data-dir", platform.DefaultDataDir(), "Plume data directory")
 	binPath := fs.String("bin", "", "explicit path to plume-plugin executable")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	shimPath, err := EnsureCLILink(*dataDir, *binPath)
+	shimPath, err := platform.EnsureCLILink(*dataDir, *binPath)
 	if err != nil {
 		return err
 	}
@@ -174,7 +46,7 @@ func cmdLink(args []string, stdout io.Writer) error {
 func cmdDev(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dataDir := fs.String("data-dir", defaultPlumeDataDir(), "Plume data directory")
+	dataDir := fs.String("data-dir", platform.DefaultDataDir(), "Plume data directory")
 	once := fs.Bool("once", false, "build, check, install and register DevMode trust once then exit")
 	interval := fs.Duration("interval", time.Second, "polling interval for file changes when watching")
 	if err := fs.Parse(args); err != nil {
@@ -252,7 +124,7 @@ func devSyncOnce(absDir, dataDir string, stdout, stderr io.Writer) (string, erro
 
 	cleanDataDir := strings.TrimSpace(dataDir)
 	if cleanDataDir == "" {
-		cleanDataDir = defaultPlumeDataDir()
+		cleanDataDir = platform.DefaultDataDir()
 	}
 	trustPath := filepath.Join(filepath.Clean(cleanDataDir), "trusted-local.json")
 	store, err := trust.OpenLocalTrustStore(trustPath)
@@ -323,8 +195,4 @@ func computeDevWatchFingerprint(rootDir string) (string, error) {
 		_, _ = h.Write([]byte{'\n'})
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func posixShellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

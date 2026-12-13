@@ -21,9 +21,15 @@ import (
 )
 
 func (m *Manager) createIsolatedWebView(win *mygo.Window, desc SurfaceDescriptor) (WebViewHandle, error) {
+	var bgColor string
+	if m != nil && m.st != nil {
+		m.mu.RLock()
+		bgColor = m.st.bgColor
+		m.mu.RUnlock()
+	}
 	// 初始 URL 留空，避免先加载 about:blank 再立刻 LoadURL 消耗 MyGo 单布尔 programmatic 标志导致 Untrusted 导航被取消。
 	opts := mygo.WebViewOptions{
-		BackgroundColor: m.loadState().bgColor,
+		BackgroundColor: bgColor,
 		Page:            mygo.PageOptions{Session: mygo.NewEphemeralSession(), Untrusted: true, DevTools: mygo.DevToolsDisabled},
 	}
 	if desc.NewWebView != nil {
@@ -85,15 +91,18 @@ func BuildPaletteCSS(p theme.Palette) string {
 
 // ResolveThemeCSS 返回宿主当前最新缓存的主题 CSS 变量表，供协议层在首帧注入隔离 HTML 页面。
 func (m *Manager) ResolveThemeCSS(_, _ string) string {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return ""
 	}
-	return m.loadState().themeCSS
+	m.mu.RLock()
+	css := m.st.themeCSS
+	m.mu.RUnlock()
+	return css
 }
 
 // SyncTheme 计算最新色板 CSS 指纹；仅当指纹实际变化时向全部活跃插件 WebView 推送主题刷新脚本，零无谓重刷。
 func (m *Manager) SyncTheme() {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return
 	}
 	p := theme.Peek()
@@ -106,25 +115,26 @@ func (m *Manager) SyncTheme() {
 	}
 	var changed, bgChanged bool
 	var targets []evalTarget
-	m.mutate(func(next *managerState) bool {
-		changed, bgChanged, targets = false, false, targets[:0]
-		if next.closed || (next.themeHash == hash && next.bgColor == bgColor) {
-			return false
-		}
-		bgChanged = next.bgColor != bgColor
-		next.themeCSS, next.themeHash, next.bgColor, changed = css, hash, bgColor, true
-		for _, inst := range next.instances {
-			if inst != nil && inst.handle != nil && !inst.handle.IsDestroyed() {
+	m.mu.Lock()
+	if !m.st.closed && (m.st.themeHash != hash || m.st.bgColor != bgColor) {
+		bgChanged = m.st.bgColor != bgColor
+		m.st.themeCSS, m.st.themeHash, m.st.bgColor, changed = css, hash, bgColor, true
+		targets = make([]evalTarget, 0, len(m.st.instances))
+		for _, inst := range m.st.instances {
+			if inst != nil && inst.handle != nil {
 				targets = append(targets, evalTarget{pluginID: inst.desc.PluginID, handle: inst.handle})
 			}
 		}
-		return true
-	})
+	}
+	m.mu.Unlock()
 	if !changed || len(targets) == 0 {
 		return
 	}
 	js := BuildThemeUpdateJS(css)
 	for _, t := range targets {
+		if t.handle.IsDestroyed() {
+			continue
+		}
 		if bgChanged {
 			if wv := t.handle.WebView(); wv != nil {
 				_ = wv.SetBackgroundColor(bgColor) // 同步 WebView 底色防深浅切换闪白，失败不阻断脚本刷新
@@ -138,22 +148,38 @@ func (m *Manager) SyncTheme() {
 
 // NotifySessionChanged 在宿主切换活跃会话时向全部活跃外部插件 WebView 广播 "session" 订阅事件。
 func (m *Manager) NotifySessionChanged(sessionID string) {
-	if m == nil {
+	if m == nil || m.st == nil {
 		return
 	}
-	st := m.loadState()
-	if st.closed {
+	type evalTarget struct {
+		pluginID string
+		handle   WebViewHandle
+	}
+	m.mu.RLock()
+	if m.st.closed || len(m.st.instances) == 0 {
+		m.mu.RUnlock()
+		return
+	}
+	targets := make([]evalTarget, 0, len(m.st.instances))
+	for _, inst := range m.st.instances {
+		if inst != nil && inst.handle != nil {
+			targets = append(targets, evalTarget{pluginID: inst.desc.PluginID, handle: inst.handle})
+		}
+	}
+	m.mu.RUnlock()
+	if len(targets) == 0 {
 		return
 	}
 	js, err := BuildEventDispatchJS("session", map[string]any{"sessionId": strings.TrimSpace(sessionID)})
 	if err != nil {
 		return
 	}
-	for _, inst := range st.instances {
-		if inst != nil && inst.handle != nil && !inst.handle.IsDestroyed() {
-			if evalErr := inst.handle.Eval(js); evalErr != nil {
-				m.reportError(inst.desc.PluginID, evalErr)
-			}
+	for _, t := range targets {
+		if t.handle.IsDestroyed() {
+			continue
+		}
+		if evalErr := t.handle.Eval(js); evalErr != nil {
+			m.reportError(t.pluginID, evalErr)
 		}
 	}
 }
@@ -161,23 +187,35 @@ func (m *Manager) NotifySessionChanged(sessionID string) {
 // DispatchHTMLEvent 将宿主收到的 ui.publish HTML 增量事件推送到目标活跃 WebView（surfaceID 为空则广播至该插件全部活跃页）。
 func (m *Manager) DispatchHTMLEvent(pluginID, surfaceID, topic string, payload any) {
 	pluginID, surfaceID, topic = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID), strings.TrimSpace(topic)
-	if m == nil || pluginID == "" || topic == "" || m.loadState().closed {
+	if m == nil || m.st == nil || pluginID == "" || topic == "" {
 		return
 	}
-	st := m.loadState()
 	var targets []WebViewHandle
-	if surfaceID != "" {
-		if inst := st.instances[surfaceID]; inst != nil && inst.desc.PluginID == pluginID && inst.handle != nil && !inst.handle.IsDestroyed() {
-			targets = append(targets, inst.handle)
-		}
-	} else {
-		for _, inst := range st.instances {
-			if inst != nil && inst.desc.PluginID == pluginID && inst.handle != nil && !inst.handle.IsDestroyed() {
+	m.mu.RLock()
+	if !m.st.closed {
+		if surfaceID != "" {
+			if inst := m.st.instances[surfaceID]; inst != nil && inst.desc.PluginID == pluginID && inst.handle != nil {
 				targets = append(targets, inst.handle)
+			}
+		} else {
+			for _, inst := range m.st.instances {
+				if inst != nil && inst.desc.PluginID == pluginID && inst.handle != nil {
+					targets = append(targets, inst.handle)
+				}
 			}
 		}
 	}
+	m.mu.RUnlock()
 	if len(targets) == 0 {
+		return
+	}
+	var alive []WebViewHandle
+	for _, h := range targets {
+		if !h.IsDestroyed() {
+			alive = append(alive, h)
+		}
+	}
+	if len(alive) == 0 {
 		return
 	}
 	js, err := BuildEventDispatchJS(topic, payload)
@@ -185,17 +223,27 @@ func (m *Manager) DispatchHTMLEvent(pluginID, surfaceID, topic string, payload a
 		m.reportError(pluginID, err)
 		return
 	}
-	for _, h := range targets {
+	for _, h := range alive {
 		if evalErr := h.Eval(js); evalErr != nil {
 			m.reportError(pluginID, evalErr)
 		}
 	}
 }
 
+func (m *Manager) isClosed() bool {
+	if m == nil || m.st == nil {
+		return true
+	}
+	m.mu.RLock()
+	closed := m.st.closed
+	m.mu.RUnlock()
+	return closed
+}
+
 // ResolveStagedFile 仅放行位于 Runtime.StagedUIAssets 哈希白名单内、无符号链接且不越出 staging 根的静态资源。
 func (m *Manager) ResolveStagedFile(pluginID, surfaceID, relPath string) (string, bool) {
 	pluginID = strings.TrimSpace(pluginID)
-	if m == nil || m.cfg.Runtime == nil || pluginID == "" || strings.TrimSpace(surfaceID) == "" || m.loadState().closed {
+	if m == nil || m.cfg.Runtime == nil || pluginID == "" || strings.TrimSpace(surfaceID) == "" || m.isClosed() {
 		return "", false
 	}
 	cleanRel := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
@@ -222,27 +270,45 @@ func (m *Manager) ResolveStagedFile(pluginID, surfaceID, relPath string) (string
 // ResolveDocumentFile 仅允许 SlotDocumentViewer 实例读取其显式绑定的单个常规只读文档（≤ MaxFileStreamBytes）。
 func (m *Manager) ResolveDocumentFile(pluginID, surfaceID, requestedPath string) (string, bool) {
 	pluginID, surfaceID = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
-	if m == nil || pluginID == "" || surfaceID == "" {
+	if m == nil || m.st == nil || pluginID == "" || surfaceID == "" {
 		return "", false
 	}
-	st := m.loadState()
-	inst := st.instances[surfaceID]
-	if st.closed || inst == nil || inst.desc.PluginID != pluginID ||
-		inst.desc.Slot != uischema.SlotDocumentViewer || inst.handle == nil || inst.handle.IsDestroyed() {
+	m.mu.RLock()
+	if m.st.closed {
+		m.mu.RUnlock()
 		return "", false
 	}
-	return resolveRegularBoundFile(inst.desc.DocumentPath, requestedPath)
+	inst := m.st.instances[surfaceID]
+	if inst == nil || inst.desc.PluginID != pluginID || inst.desc.Slot != uischema.SlotDocumentViewer || inst.handle == nil {
+		m.mu.RUnlock()
+		return "", false
+	}
+	handle, docPath := inst.handle, inst.desc.DocumentPath
+	m.mu.RUnlock()
+	if handle.IsDestroyed() {
+		return "", false
+	}
+	return resolveRegularBoundFile(docPath, requestedPath)
 }
 
 // ResolveMediaFile 校验并解析 media://<sid>/<file> 受控只读媒体路径（经 ResolveMediaFileFn 授权，严禁穿越与软链）。
 func (m *Manager) ResolveMediaFile(pluginID, surfaceID, mediaRef string) (string, string, error) {
 	pluginID, surfaceID, mediaRef = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID), strings.TrimSpace(mediaRef)
-	if m == nil || pluginID == "" || surfaceID == "" || !isSafeMediaRef(mediaRef) {
+	if m == nil || m.st == nil || pluginID == "" || surfaceID == "" || !isSafeMediaRef(mediaRef) {
 		return "", "", os.ErrPermission
 	}
-	st := m.loadState()
-	inst := st.instances[surfaceID]
-	if st.closed || inst == nil || inst.desc.PluginID != pluginID || inst.handle == nil || inst.handle.IsDestroyed() || m.cfg.ResolveMediaFileFn == nil {
+	m.mu.RLock()
+	if m.st.closed {
+		m.mu.RUnlock()
+		return "", "", os.ErrPermission
+	}
+	inst := m.st.instances[surfaceID]
+	var handle WebViewHandle
+	if inst != nil && inst.desc.PluginID == pluginID {
+		handle = inst.handle
+	}
+	m.mu.RUnlock()
+	if handle == nil || handle.IsDestroyed() || m.cfg.ResolveMediaFileFn == nil {
 		return "", "", os.ErrPermission
 	}
 	absPath, mimeType, err := m.cfg.ResolveMediaFileFn(pluginID, surfaceID, mediaRef)

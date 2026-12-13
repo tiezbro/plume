@@ -80,7 +80,7 @@ func (a *app) wireChatHosts() {
 	a.chat.modelmenu = chatmodelmenu.Host{
 		SaveSelection:        a.sessions.SaveSelection,
 		Resend:               a.turns.ExecuteModelResend,
-		OpenProviderSettings: func() { setdialog.OpenProviderSettings(s) },
+		OpenProviderSettings: func() { setdialog.OpenProviderSettings(s, &a.settings.dialog) },
 	}
 	a.chat.markdown = chatmd.Host{
 		FileLink:                  &a.chat.filelink,
@@ -239,7 +239,7 @@ func (a *app) buildComposerHost(
 				eff, _, _ := a.turns.EffectivePermissionFor(cwd)
 				return chattools.PermissionModeLabelFor(m, eff)
 			},
-			OpenCommandsSettings:   bind0(s, setdialog.OpenCommandsSettings),
+			OpenCommandsSettings:   bind0H(s, &a.settings.dialog, setdialog.OpenCommandsSettings),
 			SelectSettingsProvider: bind1(s, setproviders.SelectSettingsProvider),
 		},
 		MediaHost: chatcomposer.MediaHost{

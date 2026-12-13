@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""scripts/ci/lib/check_imports.py 两级默认拒绝依赖门禁与三端独立断言单元测试。"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_imports as ci
+
+
+class TestTwoTierImportRules(unittest.TestCase):
+    def test_cross_layer_negative_cases(self):
+        cases = [
+            ("plume/internal/core/workspace", "plume/internal/ui/tokens/theme"),
+            ("plume/internal/core/workspace", "plume/internal/plugin/host"),
+            ("plume/internal/app/panel/git", "plume/internal/app/chat/composer"),
+            ("plume/internal/plugin/runtime", "plume/internal/ui/tokens/theme"),
+            ("plume/internal/plugin/runtime/capext", "plume/internal/ui/engines/pluginsurface"),
+            ("plume/internal/app/shell", "plume/internal/plugin/host"),
+            ("plume/internal/app/shell", "plume/internal/plugin/cli"),
+            ("plume/internal/app/state/kit", "plume/internal/app/panel/git"),
+        ]
+        for src, dst in cases:
+            with self.subTest(edge=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝跨层/越界边 {src} -> {dst}，但被放行")
+
+    def test_non_cyclic_same_domain_negative_cases(self):
+        cases = [
+            ("plume/internal/app/settings/providers", "plume/internal/app/settings/storage"),
+            ("plume/internal/app/settings/providers", "plume/internal/app/settings/catalog"),
+            ("plume/internal/app/settings/providers", "plume/internal/app/settings/dialog"),
+            ("plume/internal/app/settings/dialog/memory", "plume/internal/app/settings/dialog/hooks"),
+            ("plume/internal/app/panel/git", "plume/internal/app/panel/frame/startpane"),
+            ("plume/internal/app/panel/git", "plume/internal/app/panel/terminal"),
+            ("plume/internal/app/chat/filelink", "plume/internal/app/chat/markdown"),
+            ("plume/internal/app/shell/builtin/ops/image", "plume/internal/app/shell/builtin/ops/ssh"),
+            ("plume/internal/plugin/builtin/ops/image", "plume/internal/plugin/builtin/ops/ssh"),
+        ]
+        for src, dst in cases:
+            with self.subTest(edge=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝同域越界/非循环同域边 {src} -> {dst}，但被放行")
+
+    def test_unknown_and_unlisted_packages_fail_by_default(self):
+        errs = ci.check_dependency_edge("plume/internal/unknown/foo", "plume/internal/infra/locales")
+        self.assertTrue(errs)
+        self.assertIn("未知或未分类", errs[0])
+
+        errs_dst = ci.check_dependency_edge("plume/internal/core/workspace", "plume/internal/unknown/bar")
+        self.assertTrue(errs_dst)
+
+        errs_tier_a = ci.check_dependency_edge("plume/internal/infra/unlisted", "plume/internal/infra/locales")
+        self.assertTrue(errs_tier_a)
+        self.assertIn("Tier A", errs_tier_a[0])
+
+        pkg_errs, _ = ci.check_package_object(
+            {
+                "ImportPath": "plume/internal/unknown/foo",
+                "Module": {"Path": "plume"},
+                "GoFiles": ["foo.go"],
+                "Imports": ["plume/internal/infra/locales"],
+            },
+            "plume",
+        )
+        self.assertTrue(pkg_errs)
+
+    def test_tier_a_and_tier_b_positive_cases(self):
+        cases = [
+            # Tier A 精确白名单边
+            ("plume", "plume/internal/app/shell"),
+            ("plume/internal/infra/platform", "plume/internal/infra/storage/atomicfile"),
+            ("plume/internal/ui/engines/pluginsurface", f"{ci.P}/uischema"),
+            ("plume/internal/app/state", "plume/internal/app/state/kit"),
+            ("plume/internal/plugin/host", "plume/internal/plugin/host/capgate"),
+            # Tier B 合法跨层边与最小精确例外
+            ("plume/internal/core/workspace", "plume/internal/infra/locales"),
+            ("plume/internal/app/panel/git", "plume/internal/app/state"),
+            ("plume/internal/app/panel/git", "plume/internal/ui/tokens/theme"),
+            ("plume/internal/plugin/runtime", "plume/internal/ui/engines/pluginsurface"),
+            ("plume/internal/app/shell", "plume/internal/app/panel/git"),
+            # Tier B 合法同域 DAG 边
+            ("plume/internal/app/settings/dialog", "plume/internal/app/settings/dialog/memory"),
+            ("plume/internal/app/settings/models", "plume/internal/app/settings/catalog"),
+            ("plume/internal/app/settings/catalog", "plume/internal/app/settings/providers"),
+            ("plume/internal/app/panel/frame", "plume/internal/app/panel/git"),
+            ("plume/internal/app/panel/frame", "plume/internal/app/panel/frame/startpane"),
+            ("plume/internal/app/chat/transcript", "plume/internal/app/chat/composer"),
+            ("plume/internal/app/desktop/windows", "plume/internal/app/desktop/overlays"),
+            ("plume/internal/app/sidebar/rail", "plume/internal/app/sidebar/projects"),
+        ]
+        for src, dst in cases:
+            with self.subTest(edge=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertEqual(errs, [], f"期望放行合法边 {src} -> {dst}，却报错: {errs}")
+
+    def test_matrix_and_same_domain_dag_invariants(self):
+        # Tier A 精确白名单严禁残留任何 Tier B 包。
+        for pkg in ci.ALLOWED_MATRIX:
+            cls = ci.classify_package(pkg)
+            self.assertIsNotNone(cls, f"ALLOWED_MATRIX 中存在未分类包: {pkg}")
+            self.assertEqual(cls[0], "A", f"ALLOWED_MATRIX 中不应保留 Tier B 包: {pkg}")
+
+        # 所有同域 DAG 规则严格无环。
+        for domain, dag in ci.TIER_B_SAME_DOMAIN_DAG.items():
+            nodes = set(dag.keys())
+            for targets in dag.values():
+                nodes.update(t for t in targets if not t.endswith("/*"))
+            color: dict[str, int] = {}
+
+            def dfs(node: str) -> None:
+                color[node] = 1
+                for nxt in sorted(nodes):
+                    if ci.is_same_domain_allowed(domain, node, nxt):
+                        state = color.get(nxt, 0)
+                        self.assertNotEqual(state, 1, f"同域 DAG {domain} 出现环路: {node} -> {nxt}")
+                        if state == 0:
+                            dfs(nxt)
+                color[node] = 2
+
+            for node in sorted(nodes):
+                if color.get(node, 0) == 0:
+                    dfs(node)
+
+
+class TestPerPlatformTransitiveChecks(unittest.TestCase):
+    def test_clean_and_e2e_deps_reject_esbuild_on_any_platform(self):
+        for plat in ("darwin", "linux", "windows"):
+            clean_errs = ci.check_clean_deps(
+                ["fmt", "plume/internal/app/shell", "github.com/evanw/esbuild/pkg/api"],
+                plat,
+            )
+            self.assertTrue(clean_errs)
+            self.assertIn("esbuild", clean_errs[0])
+            self.assertIn(plat, clean_errs[0])
+
+            e2e_errs = ci.check_e2e_deps(
+                ["fmt", ci.AUTOMATION_PKG, "github.com/evanw/esbuild/pkg/api"],
+                plat,
+            )
+            self.assertTrue(e2e_errs)
+            self.assertIn("esbuild", e2e_errs[0])
+            self.assertIn(plat, e2e_errs[0])
+
+        self.assertEqual(ci.check_clean_deps(["fmt", "plume/internal/app/shell"], "windows"), [])
+        self.assertEqual(ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG], "linux"), [])
+
+    def test_e2e_deps_require_exact_one_automation(self):
+        errs_zero = ci.check_e2e_deps(["fmt", "plume/internal/app/shell"], "linux")
+        self.assertTrue(errs_zero)
+        self.assertIn("期望计数为 1", errs_zero[0])
+
+        errs_two = ci.check_e2e_deps(["fmt", ci.AUTOMATION_PKG, ci.AUTOMATION_PKG], "windows")
+        self.assertTrue(errs_two)
+        self.assertIn("期望计数为 1", errs_two[0])
+
+    def test_host_deps_nonempty_per_platform(self):
+        errs_empty = ci.check_host_deps([], "windows")
+        self.assertTrue(errs_empty)
+        self.assertIn("为空", errs_empty[0])
+        self.assertIn("windows", errs_empty[0])
+
+        errs_ok = ci.check_host_deps(
+            [
+                {"ImportPath": "plume/internal/plugin/host", "Standard": False},
+                {"ImportPath": "fmt", "Standard": True},
+            ],
+            "windows",
+        )
+        self.assertEqual(errs_ok, [])
+
+    def test_pkg_deps_pure_stdlib_per_platform(self):
+        errs_empty = ci.check_pkg_deps([], "linux")
+        self.assertTrue(errs_empty)
+
+        errs_nonstd = ci.check_pkg_deps(
+            [
+                {"ImportPath": f"{ci.P}/pluginapi", "Standard": False},
+                {"ImportPath": "golang.org/x/sys/windows", "Standard": False},
+            ],
+            "windows",
+        )
+        self.assertTrue(errs_nonstd)
+        self.assertIn("windows", errs_nonstd[0])
+
+    def test_main_enforces_single_platform_failure_in_three_os_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def write_json_stream(name: str, objs: list[dict]) -> str:
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    for obj in objs:
+                        f.write(json.dumps(obj) + "\n")
+                return path
+
+            def write_lines(name: str, lines: list[str]) -> str:
+                path = os.path.join(tmp, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(lines) + ("\n" if lines else ""))
+                return path
+
+            root_objs = [
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["a.go"],
+                    "Imports": sorted(deps),
+                }
+                for pkg, deps in sorted(ci.ALLOWED_MATRIX.items())
+                if pkg not in ci.SDK_PKGS
+            ]
+            pkg_objs = [
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": ci.P},
+                    "GoFiles": ["a.go"],
+                    "Imports": sorted(deps),
+                }
+                for pkg, deps in sorted(ci.ALLOWED_MATRIX.items())
+                if pkg in ci.SDK_PKGS
+            ]
+            pkg_deps_objs = [{"ImportPath": p, "Standard": False} for p in sorted(ci.SDK_PKGS)] + [
+                {"ImportPath": "fmt", "Standard": True}
+            ]
+            host_deps_objs = [
+                {"ImportPath": "plume/internal/plugin/host", "Standard": False},
+                {"ImportPath": "fmt", "Standard": True},
+            ]
+            fixture_deps_objs = [
+                {"ImportPath": ci.FIXTURE_ROOT, "Standard": False},
+                {"ImportPath": f"{ci.P}/pluginsdk", "Standard": False},
+                {"ImportPath": "fmt", "Standard": True},
+            ]
+            e2e_root_objs = [
+                {
+                    "ImportPath": "plume",
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["main.go", "automation_e2e.go"],
+                    "Imports": ["plume/internal/app/shell", ci.AUTOMATION_PKG],
+                }
+            ]
+
+            for plat in ("darwin", "linux", "windows"):
+                write_json_stream(f"root-pkgs-{plat}.json", root_objs)
+                write_json_stream(f"pkg-pkgs-{plat}.json", pkg_objs)
+                write_json_stream(f"pkg-deps-{plat}.json", pkg_deps_objs)
+                write_json_stream(f"pluginhost-deps-{plat}.json", host_deps_objs)
+                write_lines(f"root-clean-deps-{plat}.txt", ["fmt", "plume/internal/app/shell"])
+                write_lines(f"root-e2e-deps-{plat}.txt", ["fmt", ci.AUTOMATION_PKG])
+                write_json_stream(f"root-e2e-{plat}.json", e2e_root_objs)
+
+            pkg_mods = write_lines("pkg-mods.txt", [ci.P])
+            fixture_deps = write_json_stream("fixture-deps.json", fixture_deps_objs)
+
+            argv = [
+                os.path.join(tmp, "root-pkgs-darwin.json"),
+                os.path.join(tmp, "pkg-pkgs-darwin.json"),
+                os.path.join(tmp, "pkg-deps-darwin.json"),
+                pkg_mods,
+                os.path.join(tmp, "pluginhost-deps-darwin.json"),
+                fixture_deps,
+                os.path.join(tmp, "root-clean-deps-darwin.txt"),
+                os.path.join(tmp, "root-e2e-deps-darwin.txt"),
+                os.path.join(tmp, "root-e2e-darwin.json"),
+                "--extra-root-json", os.path.join(tmp, "root-pkgs-linux.json"),
+                "--extra-root-json", os.path.join(tmp, "root-pkgs-windows.json"),
+                "--extra-pkg-json", os.path.join(tmp, "pkg-pkgs-linux.json"),
+                "--extra-pkg-json", os.path.join(tmp, "pkg-pkgs-windows.json"),
+                "--extra-pkg-deps", os.path.join(tmp, "pkg-deps-linux.json"),
+                "--extra-pkg-deps", os.path.join(tmp, "pkg-deps-windows.json"),
+                "--extra-host-deps", os.path.join(tmp, "pluginhost-deps-linux.json"),
+                "--extra-host-deps", os.path.join(tmp, "pluginhost-deps-windows.json"),
+                "--extra-clean-deps", os.path.join(tmp, "root-clean-deps-linux.txt"),
+                "--extra-clean-deps", os.path.join(tmp, "root-clean-deps-windows.txt"),
+                "--extra-e2e-deps", os.path.join(tmp, "root-e2e-deps-linux.txt"),
+                "--extra-e2e-deps", os.path.join(tmp, "root-e2e-deps-windows.txt"),
+                "--extra-e2e-root-json", os.path.join(tmp, "root-e2e-linux.json"),
+                "--extra-e2e-root-json", os.path.join(tmp, "root-e2e-windows.json"),
+            ]
+
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_ok = ci.main(argv)
+            self.assertEqual(rc_ok, 0, f"三端全合法用例应返回 0，stderr={buf_err.getvalue()}")
+
+            # 仅让 windows 端 clean_deps 混入 esbuild，确认按平台独立拦截。
+            write_lines("root-clean-deps-windows.txt", ["fmt", "github.com/evanw/esbuild/pkg/api"])
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_bad = ci.main(argv)
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("[windows]", buf_err.getvalue())
+            self.assertIn("esbuild", buf_err.getvalue())
+
+            # 恢复 clean_deps，仅让 linux 端 host_deps 为空，确认单平台空输出拦截。
+            write_lines("root-clean-deps-windows.txt", ["fmt", "plume/internal/app/shell"])
+            write_json_stream("pluginhost-deps-linux.json", [])
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_empty_host = ci.main(argv)
+            self.assertEqual(rc_empty_host, 1)
+            self.assertIn("[linux]", buf_err.getvalue())
+            self.assertIn("为空", buf_err.getvalue())
+
+            # 恢复 host_deps，仅让 windows 端 e2e_deps 缺少 automation，确认单平台计数断言拦截。
+            write_json_stream("pluginhost-deps-linux.json", host_deps_objs)
+            write_lines("root-e2e-deps-windows.txt", ["fmt", "plume/internal/app/shell"])
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_bad_auto = ci.main(argv)
+            self.assertEqual(rc_bad_auto, 1)
+            self.assertIn("[windows]", buf_err.getvalue())
+            self.assertIn("期望计数为 1", buf_err.getvalue())
+
+
+def run_cli() -> int:
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=0, stream=io.StringIO()).run(suite)
+    if not result.wasSuccessful():
+        for test, tb in result.failures + result.errors:
+            print(f"FAIL: {test}\n{tb}", file=sys.stderr)
+        return 1
+    print(f"OK  check-imports 单元测试通过（{result.testsRun} 个测试项）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())

@@ -15,7 +15,7 @@ import (
 	chattools "plume/internal/app/chat/tools"
 	chattranscript "plume/internal/app/chat/transcript"
 	deskwin "plume/internal/app/desktop/windows"
-	persview "plume/internal/app/settings/dialog/personalization"
+	setdialog "plume/internal/app/settings/dialog"
 	"plume/internal/app/state"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -93,7 +93,7 @@ func TestPhase3VisualPersonalizationPageAndNestedOverlayEsc(t *testing.T) {
 		t.Fatalf("点击切换编程预设失败: %v", err)
 	}
 	h.tester.Frame()
-	st := persview.StateFor(&h.app.Settings.SettingsPersonalization)
+	st := setdialog.PersonalizationState(&h.app.App, &h.app.settings.dialog)
 	if st.PresetsView.Selected != "coding" {
 		t.Fatalf("点击后应选中 coding 预设，got=%q", st.PresetsView.Selected)
 	}

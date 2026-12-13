@@ -1,4 +1,4 @@
-// state.go 定义「设置 › 网页搜索」页面的状态树、槽位取回、信号桥接与焦点管理。
+// state.go 定义「设置 › 网页搜索」页面的状态树、强类型构造、信号桥接与焦点管理。
 package searchindex
 
 import (
@@ -37,20 +37,10 @@ type WebSearchState struct {
 	savedCancel   func()
 }
 
-// WebSearchStateFor 从 *any 槽位惰性初始化并取回 *WebSearchState。
-func WebSearchStateFor(slot *any) *WebSearchState {
-	if slot == nil {
-		st := &WebSearchState{}
-		st.EnsureInit()
-		return st
-	}
-	if existing, ok := (*slot).(*WebSearchState); ok && existing != nil {
-		existing.EnsureInit()
-		return existing
-	}
+// NewWebSearchState 创建并初始化「设置 › 网页搜索」页的强类型状态实例。
+func NewWebSearchState() *WebSearchState {
 	st := &WebSearchState{}
 	st.EnsureInit()
-	*slot = st
 	return st
 }
 
