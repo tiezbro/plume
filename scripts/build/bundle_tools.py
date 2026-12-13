@@ -124,14 +124,18 @@ def verify_arch(path, platform):
 
 
 def tree_digest(root):
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
+    # 按逐段 POSIX 字节序排序，与 Go filepath.WalkDir 在三端的遍历顺序严格一致，
+    # 避免 WindowsPath 大小写不敏感排序把 LICENSE 与 lib/ 顺序颠倒。
+    entries = []
+    for path in root.rglob("*"):
         if path.is_symlink():
             raise ValueError(f"bundled tool symlink {path}")
         if path.is_file():
-            relative = path.relative_to(root).as_posix()
-            sha = hashlib.sha256(path.read_bytes()).hexdigest()
-            digest.update(f"{relative}\0{sha}\n".encode())
+            entries.append((path.relative_to(root).as_posix(), path))
+    digest = hashlib.sha256()
+    for relative, path in sorted(entries, key=lambda item: item[0].split("/")):
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest.update(f"{relative}\0{sha}\n".encode())
     return digest.hexdigest()
 
 
