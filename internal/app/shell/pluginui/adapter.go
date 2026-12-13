@@ -59,8 +59,11 @@ var (
 	slotIconMap = map[string]*ui.SVG{
 		"grid": icons.LayoutGrid, "code": icons.Code2, "terminal": icons.Terminal, "git": icons.GitBranch, "camera": icons.Camera, "scissors": icons.Scissors,
 		"settings": icons.Settings, "search": icons.Search, "bell": icons.Bell, "clock": icons.Clock, "folder": icons.FolderOpen, "pin": icons.Pin,
-		"file": icons.FileText, "globe": icons.Globe, "sparkles": icons.Sparkles, "wrench": icons.Wrench, "download": icons.Download, "eraser": icons.Eraser,
-		"house": icons.House, "home": icons.House, "server": icons.Server, "images": icons.Images, "rotate-ccw": icons.RotateCcw,
+		"file": icons.FileText, "file-text": icons.FileText, "file-search": icons.FileSearch, "globe": icons.Globe, "sparkles": icons.Sparkles,
+		"wrench": icons.Wrench, "download": icons.Download, "eraser": icons.Eraser, "house": icons.House, "home": icons.House,
+		"server": icons.Server, "images": icons.Images, "rotate-ccw": icons.RotateCcw, "send": icons.Send, "arrow-up-right": icons.ArrowUpRight,
+		"eye": icons.Eye, "circle-alert": icons.CircleAlert, "check": icons.Check, "check-circle": icons.CheckCircle, "link": icons.Link2,
+		"bot": icons.Bot, "messages-square": icons.MessagesSquare, "git-pull-request": icons.GitPullRequest, "list-checks": icons.ListChecks,
 	}
 	envPositionMap = map[uischema.EnvPosition]environment.Place{
 		uischema.EnvPositionTop: environment.PlaceHead, uischema.EnvPositionBeforeTools: environment.PlaceVCS,
@@ -223,9 +226,13 @@ func (a *ExternalUIAdapter) RailPages(_ locales.Messages) (out []stateplugins.Ra
 	return out
 }
 
-// BuildRailPage 渲染目标外部插件独立主舞台 HTML 页面。
+// BuildRailPage 渲染目标外部插件独立主舞台页面（支持隔离 HTML 或 host_native 原生视图）。
 func (a *ExternalUIAdapter) BuildRailPage(_ locales.Messages, pageID string, width, height float32) {
 	if e, ok := a.findSlot(pluginapi.UISlotPage, pageID); ok {
+		if e.Slot.Presentation == pluginapi.PresentationHostNative {
+			a.renderHostNativeView(a.nativeViewCtxFromEntry(e, pageID, "", "", nil, width, height, nil))
+			return
+		}
 		a.mountPane("ext-rail-page-"+pageID, descriptorFromEntry(e, pageID, uischema.SlotPage, ""), width, height)
 	}
 }
@@ -246,11 +253,16 @@ func (a *ExternalUIAdapter) PanelSpecs(_ locales.Messages) (out []stateplugins.P
 	return out
 }
 
-// BuildPanelBody 渲染右侧面板或独立副窗中的外部插件 HTML 标签页内容，尊重 req.Popout 与 req.NewWebView 工厂。
+// BuildPanelBody 渲染右侧面板或独立副窗中的外部插件标签页内容（支持隔离 HTML 或 host_native 原生视图）。
 func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.PanelBodyReq) {
 	if e, ok := a.findSlot(pluginapi.UISlotPanel, req.Kind); ok && req.Shown {
 		sid := panelSurfaceID(req.Kind, req.TabID, e.Slot.MultiInstance)
-		desc := descriptorFromEntry(e, sid, uischema.SlotPanel, firstNonEmptyStr(req.SessionID, req.OwnerSessionID))
+		sessID := firstNonEmptyStr(req.SessionID, req.OwnerSessionID)
+		if e.Slot.Presentation == pluginapi.PresentationHostNative {
+			a.renderHostNativeView(a.nativeViewCtxFromEntry(e, sid, sessID, "", nil, 0, req.PanelH, nil))
+			return
+		}
+		desc := descriptorFromEntry(e, sid, uischema.SlotPanel, sessID)
 		desc.Popout, desc.WindowID, desc.NewWebView = req.Popout, strings.TrimSpace(req.WindowID), req.NewWebView
 		a.mountPane("ext-panel-body-"+sid, desc, 0, req.PanelH)
 	}
@@ -381,11 +393,60 @@ func (a *ExternalUIAdapter) findSlot(kind pluginapi.UISlotKind, key string) (Ext
 func (a *ExternalUIAdapter) matchToolCard(toolName string) (ExternalSlotEntry, bool) {
 	if toolName = strings.TrimSpace(toolName); toolName != "" {
 		if snap := a.catalogSnapshot(); snap != nil {
-			e, ok := snap.toolIndex[toolName]
-			return e, ok
+			if e, ok := snap.toolIndex[toolName]; ok {
+				return e, true
+			}
+			if pid, local, hasSlash := strings.Cut(toolName, "/"); hasSlash && pid != "" && local != "" {
+				if e, ok := snap.toolIndex[local]; ok && e.PluginID == pid {
+					return e, true
+				}
+			}
 		}
 	}
 	return ExternalSlotEntry{}, false
+}
+
+func (a *ExternalUIAdapter) nativeViewCtxFromEntry(
+	e ExternalSlotEntry, surfaceID, sessionID, paneID string, initCtx json.RawMessage,
+	width, height float32, fallback func(),
+) NativeViewContext {
+	return NativeViewContext{
+		Manager:        a.cfg.Manager,
+		PluginID:       e.PluginID,
+		DisplayName:    e.DisplayName,
+		Generation:     e.Generation,
+		SlotID:         e.Slot.ID,
+		SurfaceID:      surfaceID,
+		Slot:           e.Slot.Kind,
+		Kind:           e.Slot.NativeView,
+		SessionID:      sessionID,
+		PaneID:         paneID,
+		Title:          firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
+		Icon:           e.Slot.Icon,
+		InitialContext: initCtx,
+		Width:          width,
+		Height:         height,
+		BuildFallback:  fallback,
+	}
+}
+
+func (a *ExternalUIAdapter) renderHostNativeView(nvCtx NativeViewContext) bool {
+	if a == nil || a.cfg.Manager == nil {
+		if nvCtx.BuildFallback != nil {
+			nvCtx.BuildFallback()
+		}
+		return false
+	}
+	renderer, ok := a.cfg.Manager.LookupNativeView(NativeViewKey{Slot: nvCtx.Slot, Kind: nvCtx.Kind})
+	if !ok {
+		if nvCtx.BuildFallback != nil {
+			nvCtx.BuildFallback()
+		}
+		return false
+	}
+	a.cfg.Manager.EnsureNativeViewMounted(nvCtx)
+	renderer(nvCtx)
+	return true
 }
 
 func (a *ExternalUIAdapter) nativeSurfacesBySlot(slot uischema.SlotKind, pluginID string) (out []pluginsurface.Surface) {

@@ -5,21 +5,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/core/agent/workflow"
+	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/plugin/host/capgate"
 	"plume/internal/plugin/runtime/capimpl"
 )
 
 const (
-	sessDefaultListLimit = 200
-	sessMaxListLimit     = 500
-	sessDefaultMsgLimit  = 200
-	sessMaxMsgLimit      = 500
-	sessMaxTitleRunes    = 256
-	sessMaxCompactBytes  = 64 * 1024
+	sessDefaultListLimit  = 200
+	sessMaxListLimit      = 500
+	sessDefaultMsgLimit   = 200
+	sessMaxMsgLimit       = 500
+	sessMaxTitleRunes     = 256
+	sessMaxCompactBytes   = 64 * 1024
+	sessMaxUtterancesKept = 12
+	sessMaxUtteranceRunes = 800
+	sessMaxTotalUttRunes  = 6000
 )
 
 type sessionHandler struct {
@@ -38,6 +44,7 @@ func registerSessionHandlers(r *capimpl.Router, deps Deps) {
 	registerAudited(r, deps, pluginapi.CapWakeupsSchedule, h.handleWakeupsSchedule)
 	registerAudited(r, deps, pluginapi.CapDeliverySend, h.handleDeliverySend)
 	registerAudited(r, deps, pluginapi.CapParentEnqueue, h.handleParentEnqueue)
+	registerAudited(r, deps, pluginapi.CapToolsList, h.handleToolsList)
 }
 
 func (h *sessionHandler) requireStore() (*session.Store, error) {
@@ -137,6 +144,15 @@ func (h *sessionHandler) readList(ctx context.Context, req capgate.Request) (jso
 	})
 }
 
+type sessionGetDetail struct {
+	session.Summary
+	UpdatedAtUnix     int64    `json:"updatedAtUnix,omitempty"`
+	UserUtterances    []string `json:"userUtterances,omitempty"`
+	ApprovedPlanTitle string   `json:"approvedPlanTitle,omitempty"`
+	ApprovedPlanFile  string   `json:"approvedPlanFile,omitempty"`
+	IsTopLevel        bool     `json:"isTopLevel"`
+}
+
 func (h *sessionHandler) readGet(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
 	store, err := h.requireStore()
 	if err != nil {
@@ -150,7 +166,98 @@ func (h *sessionHandler) readGet(ctx context.Context, req capgate.Request) (json
 	if err != nil {
 		return nil, MapErr(ctx, err)
 	}
-	return MarshalJSON(map[string]any{"session": sum})
+	detail := sessionGetDetail{
+		Summary:    sum,
+		IsTopLevel: !sum.IsChild() && !sum.IsSubsession() && sum.SessionKind() == session.SessionKindTop,
+	}
+	if sum.UpdatedAt > 0 {
+		detail.UpdatedAtUnix = sum.UpdatedAt / 1000
+	}
+	if msgs, mErr := store.Messages(ctx, sid); mErr == nil && len(msgs) > 0 {
+		detail.UserUtterances = extractSessionUserUtterances(msgs)
+		if plan, ok := workflow.ExtractLastApprovedPlan(msgs); ok {
+			detail.ApprovedPlanTitle = strings.TrimSpace(plan.Title)
+			detail.ApprovedPlanFile = filepath.ToSlash(strings.TrimSpace(plan.File))
+		}
+	}
+	return MarshalJSON(map[string]any{"session": detail})
+}
+
+func (h *sessionHandler) handleToolsList(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
+	if err := capgate.ContextError(ctx); err != nil {
+		return nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "", "list":
+	default:
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown tools.list action %q", req.Action))
+	}
+	var in struct {
+		SessionID *string `json:"sessionId,omitempty"`
+	}
+	if err := DecodePayload(req.Payload, &in); err != nil {
+		return nil, err
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if in.SessionID != nil {
+		sid = strings.TrimSpace(*in.SessionID)
+		if sid != "" && !IsSafeID(sid) {
+			return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid sessionId")
+		}
+	}
+	if h.deps.ListTools == nil {
+		return MarshalJSON(map[string]any{"tools": []ToolMetaSummary{}})
+	}
+	tools, err := h.deps.ListTools(ctx, sid)
+	if err != nil {
+		return nil, MapErr(ctx, err)
+	}
+	if tools == nil {
+		tools = []ToolMetaSummary{}
+	}
+	return MarshalJSON(map[string]any{"tools": tools})
+}
+
+func extractSessionUserUtterances(msgs []llm.Message) []string {
+	var all []string
+	for _, m := range msgs {
+		if m.Role != llm.RoleUser || m.Synthetic || m.IsToolResultOnly() {
+			continue
+		}
+		text := strings.TrimSpace(m.SpokenText())
+		if text == "" {
+			continue
+		}
+		all = append(all, clipUtteranceRunes(text, sessMaxUtteranceRunes))
+	}
+	if len(all) > sessMaxUtterancesKept {
+		all = all[len(all)-sessMaxUtterancesKept:]
+	}
+	total := 0
+	bounded := make([]string, 0, len(all))
+	for i := len(all) - 1; i >= 0; i-- {
+		rLen := len([]rune(all[i]))
+		if total+rLen > sessMaxTotalUttRunes && len(bounded) > 0 {
+			break
+		}
+		total += rLen
+		bounded = append(bounded, all[i])
+	}
+	for i, j := 0, len(bounded)-1; i < j; i, j = i+1, j-1 {
+		bounded[i], bounded[j] = bounded[j], bounded[i]
+	}
+	return bounded
+}
+
+func clipUtteranceRunes(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 1 {
+		return "…"
+	}
+	return strings.TrimSpace(string(r[:maxRunes-1])) + "…"
 }
 
 func (h *sessionHandler) readMessages(ctx context.Context, req capgate.Request) (json.RawMessage, error) {

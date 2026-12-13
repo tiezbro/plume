@@ -168,7 +168,9 @@ func (m *Manager) UnmountSurface(surfaceID, reason string) {
 	if removed != nil {
 		m.teardownInstance(removed, firstNonEmptyStr(reason, "unmounted"))
 		m.invalidate()
+		return
 	}
+	m.UnmountNativeView(surfaceID, reason)
 }
 
 // UnmountMatching 按断言批量主动卸载匹配的已挂载视图，用于审批结算或预览切页时立即回收 WebView 配额。
@@ -218,18 +220,33 @@ func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason stri
 	return len(removed)
 }
 
-// UnmountPlugin 在插件停用或卸载时立即销毁其全部关联 WebView、解绑页面、清零手势与元数据并通知后端 UnmountUI。
+// UnmountPlugin 在插件停用或卸载时立即销毁其全部关联 WebView 与宿主原生视图、解绑页面、清零手势与元数据并通知后端 UnmountUI。
 func (m *Manager) UnmountPlugin(pluginID string) {
 	if pluginID = strings.TrimSpace(pluginID); m == nil || m.st == nil || pluginID == "" {
 		return
 	}
 	var removed []*surfaceInstance
+	var removedNative []*nativeViewInstance
+	var hadNativePayload bool
 	m.mu.Lock()
 	for id, inst := range m.st.instances {
 		if inst != nil && inst.desc.PluginID == pluginID {
 			removed = append(removed, detachSurfaceLocked(m.st, id))
 			delete(m.st.heights, id)
 			clearSurfaceGesturesLocked(m.st, id)
+		}
+	}
+	for id, inst := range m.st.nativeInstances {
+		if inst != nil && inst.pluginID == pluginID {
+			removedNative = append(removedNative, inst)
+			delete(m.st.nativeInstances, id)
+			clearSurfaceGesturesLocked(m.st, id)
+		}
+	}
+	for id, pay := range m.st.nativePayloads {
+		if pay.pluginID == pluginID || strings.HasPrefix(id, externalSlotPrefix+pluginID+":") {
+			delete(m.st.nativePayloads, id)
+			hadNativePayload = true
 		}
 	}
 	for pg, bind := range m.st.boundPages {
@@ -243,11 +260,16 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 	m.mu.Unlock()
 	if len(removed) > 0 {
 		m.teardownAll(removed, "plugin_disabled")
+	}
+	if len(removedNative) > 0 {
+		m.teardownNativeViewAll(removedNative, "plugin_disabled")
+	}
+	if len(removed) > 0 || len(removedNative) > 0 || hadNativePayload {
 		m.invalidate()
 	}
 }
 
-// Close 在应用退出时停止后台挂载通知、按身份解绑全局协议接收者，并立即销毁全部活跃插件 WebView、页面绑定、手势令牌与元数据。
+// Close 在应用退出时停止后台挂载通知、按身份解绑全局协议接收者，并立即销毁全部活跃插件 WebView、宿主原生视图、页面绑定、手势令牌与元数据。
 func (m *Manager) Close() {
 	if m == nil {
 		return
@@ -259,22 +281,30 @@ func (m *Manager) Close() {
 	}
 	m.uiNotif.Clear()
 	var removed []*surfaceInstance
+	var removedNative []*nativeViewInstance
 	if m.st != nil {
 		m.mu.Lock()
-		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 {
+		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 || len(m.st.nativeInstances) > 0 {
 			m.st.closed = true
 			for _, inst := range m.st.instances {
 				if inst != nil {
 					removed = append(removed, inst)
 				}
 			}
+			for _, inst := range m.st.nativeInstances {
+				if inst != nil {
+					removedNative = append(removedNative, inst)
+				}
+			}
 			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
 			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
+			m.st.nativeInstances, m.st.nativePayloads = map[string]*nativeViewInstance{}, map[string]nativeViewPayload{}
 		}
 		m.mu.Unlock()
 	}
 	m.teardownAll(removed, "host_closed")
+	m.teardownNativeViewAll(removedNative, "host_closed")
 }
 
 // Instance 查询指定 surfaceID 当前活跃的实例快照。

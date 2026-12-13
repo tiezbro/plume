@@ -1,12 +1,10 @@
-// prompt.go 负责按 ToolMeta.Kind=="delegate" 动态发现派发工具、区分会话类型（主会话/侧边聊天/子智能体）并生成审阅编排提示词。
+// prompt.go 负责按 ToolMetaLite.Kind=="delegate" 动态发现派发工具、区分会话类型（主会话/侧边聊天/子智能体）并生成审阅编排提示词。
 package review
 
 import (
 	"fmt"
 	"path/filepath"
 	"strings"
-
-	"plume/internal/core/agent/prompt"
 )
 
 const (
@@ -19,7 +17,7 @@ const (
 // PromptOptions 是生成审阅编排提示词的输入参数。
 type PromptOptions struct {
 	Request     ReviewRequest
-	Tools       []prompt.ToolMeta
+	Tools       []ToolMetaLite
 	ScratchDir  string
 	SessionRole SessionRole
 }
@@ -34,14 +32,14 @@ type ReviewPlan struct {
 
 // FindDelegateTools 从当前会话可用的工具元数据中动态发现全部 Kind=="delegate" 的子智能体派发工具名称。
 // 按输入顺序去重返回，严禁硬编码具体工具名或插件名。
-func FindDelegateTools(metas []prompt.ToolMeta) []string {
+func FindDelegateTools(metas []ToolMetaLite) []string {
 	if len(metas) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, 2)
 	var out []string
 	for _, m := range metas {
-		if !strings.EqualFold(strings.TrimSpace(string(m.Kind)), string(DelegateToolKind)) {
+		if !strings.EqualFold(strings.TrimSpace(m.Kind), DelegateToolKind) {
 			continue
 		}
 		name := strings.TrimSpace(m.Name)
@@ -58,7 +56,7 @@ func FindDelegateTools(metas []prompt.ToolMeta) []string {
 }
 
 // PrimaryDelegateTool 返回当前会话可用的首个 delegate 工具名；若未启用子智能体派发则返回 false。
-func PrimaryDelegateTool(metas []prompt.ToolMeta) (string, bool) {
+func PrimaryDelegateTool(metas []ToolMetaLite) (string, bool) {
 	names := FindDelegateTools(metas)
 	if len(names) == 0 {
 		return "", false

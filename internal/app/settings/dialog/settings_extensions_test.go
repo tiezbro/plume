@@ -405,3 +405,234 @@ func (dialogExtSettingsProvider) BuildPluginSettingsBody(_ string) {
 		})
 	})
 }
+
+type fixedLegacySettingsStub struct {
+	manifest stateplugins.BuiltinManifest
+}
+
+func (p *fixedLegacySettingsStub) Manifest() stateplugins.BuiltinManifest  { return p.manifest }
+func (p *fixedLegacySettingsStub) Activate(stateplugins.HostContext) error { return nil }
+func (p *fixedLegacySettingsStub) Deactivate(context.Context) error        { return nil }
+func (p *fixedLegacySettingsStub) BuildSettingsBody(_ locales.Messages) {
+	r := theme.Reader()
+	ui.Text("legacy-settings-body:"+p.manifest.ID).Style(
+		s.FontSize(theme.FontControl),
+		s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+	)
+}
+
+type fixedContractSettingsProvider struct {
+	pluginID string
+}
+
+func (p fixedContractSettingsProvider) HasPluginSettings(pluginID string) bool {
+	return pluginID == p.pluginID
+}
+
+func (p fixedContractSettingsProvider) BuildPluginSettingsBody(pluginID string) {
+	r := theme.Reader()
+	ui.Text("contract-settings-body:"+pluginID).Style(
+		s.FontSize(theme.FontControl),
+		s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+	)
+}
+
+func TestFixedPluginSettingsPagesContractAndLegacyEnablement(t *testing.T) {
+	cases := []struct {
+		name     string
+		sec      state.SettingsSectionID
+		pluginID string
+	}{
+		{name: "usage", sec: state.SecUsage, pluginID: "plume.usage"},
+		{name: "worktree", sec: state.SecWorktree, pluginID: "plume.worktree"},
+		{name: "hosting", sec: state.SecHosting, pluginID: "plume.pull-requests"},
+		{name: "browser", sec: state.SecBrowser, pluginID: "plume.browser"},
+	}
+
+	m := locales.In("zh-Hans")
+	p := theme.Compute(true, theme.AccentBlue, 0.5)
+	p.Reduced = true
+
+	renderSection := func(t *testing.T, reg *stateplugins.Registry, sec state.SettingsSectionID) (*view, *ui.Tester) {
+		t.Helper()
+		app := newNarrowSettingsApp(t)
+		app.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
+		app.Settings.SettingsOpen = true
+		app.Settings.SettingsSection = sec
+		v := newView(app, newNarrowSettingsHost())
+		tt := ui.NewTester(func() {
+			ui.Current().Root().Style(s.Background(p.Shell))
+			theme.With(p, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space16)).Children(func() {
+					v.buildExtOrPluginSettingsSection(sec, m)
+				})
+			})
+		}, 760, 480)
+		tt.SetDark(true)
+		tt.SetLocale("zh-Hans")
+		tt.Frame()
+		assertCleanDialogInternalSignals(t, tt)
+		return v, tt
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/contract_enabled", func(t *testing.T) {
+			reg := stateplugins.NewRegistry()
+			reg.SetExternalProvider(func() []stateplugins.PluginOverview {
+				return []stateplugins.PluginOverview{{
+					ID:             tc.pluginID,
+					Name:           tc.name,
+					Source:         stateplugins.SourceBuiltin,
+					Origin:         "builtin",
+					Status:         stateplugins.StatusEnabled,
+					DesiredEnabled: true,
+					Phase:          "ready",
+					CanDisable:     true,
+					HasSettings:    true,
+				}}
+			})
+			_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
+				ID:          tc.pluginID,
+				Contributor: fixedContractSettingsProvider{pluginID: tc.pluginID},
+				Enabled:     func() bool { return true },
+			})
+
+			v, tt := renderSection(t, reg, tc.sec)
+			if reg.IsEnabled(tc.pluginID) {
+				t.Fatalf("契约目录插件 %q 不应存在于旧内置注册表", tc.pluginID)
+			}
+			if !v.isPluginEnabledForSettings(m, tc.pluginID) {
+				t.Fatalf("契约目录已启用插件 %q 应识别为启用态", tc.pluginID)
+			}
+			if !tt.HasText("contract-settings-body:" + tc.pluginID) {
+				t.Fatalf("契约目录启用态应渲染设置主体，实际 texts=%q", tt.Texts())
+			}
+			if tt.HasText(m.SettingsPluginDisabledGeneric()) {
+				t.Fatalf("契约目录启用态不应渲染停用提示，实际 texts=%q", tt.Texts())
+			}
+		})
+
+		t.Run(tc.name+"/contract_disabled", func(t *testing.T) {
+			reg := stateplugins.NewRegistry()
+			reg.SetExternalProvider(func() []stateplugins.PluginOverview {
+				return []stateplugins.PluginOverview{{
+					ID:             tc.pluginID,
+					Name:           tc.name,
+					Source:         stateplugins.SourceBuiltin,
+					Origin:         "builtin",
+					Status:         stateplugins.StatusDisabled,
+					DesiredEnabled: false,
+					Phase:          "stopped",
+					CanDisable:     true,
+					HasSettings:    true,
+				}}
+			})
+			// 刻意保留外部设置提供者返回 HasPluginSettings=true，确保由 requireEnabled + isPluginEnabledForSettings 门控拦截。
+			_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
+				ID:          tc.pluginID,
+				Contributor: fixedContractSettingsProvider{pluginID: tc.pluginID},
+				Enabled:     func() bool { return true },
+			})
+
+			v, tt := renderSection(t, reg, tc.sec)
+			if v.isPluginEnabledForSettings(m, tc.pluginID) {
+				t.Fatalf("契约目录停用插件 %q 不应识别为启用态", tc.pluginID)
+			}
+			if tt.HasText("contract-settings-body:" + tc.pluginID) {
+				t.Fatalf("契约目录停用态不得渲染设置主体，实际 texts=%q", tt.Texts())
+			}
+			if !tt.HasText(m.SettingsPluginDisabledGeneric()) || !tt.HasText(m.SettingsAgentsOpenPlugins()) {
+				t.Fatalf("契约目录停用态应渲染停用引导卡片与跳转按钮，实际 texts=%q", tt.Texts())
+			}
+		})
+
+		t.Run(tc.name+"/contract_unavailable", func(t *testing.T) {
+			reg := stateplugins.NewRegistry()
+			reg.SetExternalProvider(func() []stateplugins.PluginOverview {
+				return []stateplugins.PluginOverview{{
+					ID:             tc.pluginID,
+					Name:           tc.name,
+					Source:         stateplugins.SourceBuiltin,
+					Origin:         "builtin",
+					Status:         stateplugins.StatusUnavailable,
+					DesiredEnabled: true,
+					Phase:          "degraded",
+					CanDisable:     true,
+					HasSettings:    true,
+				}}
+			})
+			_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
+				ID:          tc.pluginID,
+				Contributor: fixedContractSettingsProvider{pluginID: tc.pluginID},
+				Enabled:     func() bool { return true },
+			})
+
+			v, tt := renderSection(t, reg, tc.sec)
+			if v.isPluginEnabledForSettings(m, tc.pluginID) {
+				t.Fatalf("契约目录不可用插件 %q（StatusUnavailable 且 DesiredEnabled=true）不应识别为启用态", tc.pluginID)
+			}
+			if tt.HasText("contract-settings-body:"+tc.pluginID) || !tt.HasText(m.SettingsPluginDisabledGeneric()) {
+				t.Fatalf("契约目录不可用态应回落停用引导而非渲染主体，实际 texts=%q", tt.Texts())
+			}
+		})
+
+		t.Run(tc.name+"/legacy_enabled", func(t *testing.T) {
+			reg := stateplugins.NewRegistry()
+			if err := reg.Register(&fixedLegacySettingsStub{
+				manifest: stateplugins.BuiltinManifest{
+					ID:             tc.pluginID,
+					Version:        "1.0.0",
+					DefaultEnabled: true,
+					CanDisable:     true,
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.ActivateAll(nil); err != nil {
+				t.Fatal(err)
+			}
+
+			v, tt := renderSection(t, reg, tc.sec)
+			if !v.isPluginEnabledForSettings(m, tc.pluginID) {
+				t.Fatalf("旧注册表启用插件 %q 应识别为启用态", tc.pluginID)
+			}
+			if !tt.HasText("legacy-settings-body:" + tc.pluginID) {
+				t.Fatalf("旧注册表启用态应渲染设置主体，实际 texts=%q", tt.Texts())
+			}
+			if tt.HasText(m.SettingsPluginDisabledGeneric()) {
+				t.Fatalf("旧注册表启用态不应渲染停用提示，实际 texts=%q", tt.Texts())
+			}
+		})
+
+		t.Run(tc.name+"/legacy_disabled", func(t *testing.T) {
+			reg := stateplugins.NewRegistry()
+			if err := reg.Register(&fixedLegacySettingsStub{
+				manifest: stateplugins.BuiltinManifest{
+					ID:             tc.pluginID,
+					Version:        "1.0.0",
+					DefaultEnabled: true,
+					CanDisable:     true,
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.ActivateAll(nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.SetEnabled(tc.pluginID, false, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			v, tt := renderSection(t, reg, tc.sec)
+			if v.isPluginEnabledForSettings(m, tc.pluginID) {
+				t.Fatalf("旧注册表停用插件 %q 不应识别为启用态", tc.pluginID)
+			}
+			if tt.HasText("legacy-settings-body:" + tc.pluginID) {
+				t.Fatalf("旧注册表停用态不得渲染设置主体，实际 texts=%q", tt.Texts())
+			}
+			if !tt.HasText(m.SettingsPluginDisabledGeneric()) || !tt.HasText(m.SettingsAgentsOpenPlugins()) {
+				t.Fatalf("旧注册表停用态应渲染停用引导卡片与跳转按钮，实际 texts=%q", tt.Texts())
+			}
+		})
+	}
+}

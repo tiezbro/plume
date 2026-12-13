@@ -20,10 +20,17 @@ import (
 
 const serviceRestartTimeout = 15 * time.Second
 
-// isUntrustedBuiltinNamespaceSpoof 拦截非 OriginBuiltin 来源（如磁盘目录）伪造的 plume.* 命名空间，
-// 同时放行经 RegisterBuiltinContractPlugin 注册的 OriginBuiltin v2 契约插件进入完整运行时协调。
+// isUntrustedBuiltinNamespaceSpoof 拦截未经官方保留域授权的外部来源伪造的 plume.* 命名空间，
+// 同时放行经 RegisterBuiltinContractPlugin 注册的 OriginBuiltin 契约插件，
+// 以及经官方 Ed25519 签名授权（ReservedPlumeAuthorized）接替内置的 OriginMarket plume.* 市场包进入完整运行时协调。
 func isUntrustedBuiltinNamespaceSpoof(p pluginhost.PluginEntry) bool {
-	return p.Origin != pluginhost.OriginBuiltin && pluginapi.IsBuiltinNamespace(p.ID)
+	if !pluginapi.IsBuiltinNamespace(p.ID) {
+		return false
+	}
+	if p.Origin == pluginhost.OriginBuiltin {
+		return false
+	}
+	return !(p.Origin == pluginhost.OriginMarket && p.ReservedPlumeAuthorized)
 }
 
 func (rt *Runtime) syncSubsystems() {

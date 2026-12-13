@@ -66,38 +66,39 @@ type QualifiedTool struct {
 
 // PluginEntry 是 Catalog 中暴露给上层的不可变 v2 插件条目快照。
 type PluginEntry struct {
-	ID                string
-	Version           string
-	DisplayName       string
-	Description       string
-	Origin            PluginOrigin
-	Dir               string
-	Shadows           []string
-	Status            PluginStatus
-	DisabledCode      pluginapi.Code
-	DisabledReason    string
-	Generation        string
-	Runtime           pluginapi.RuntimeKind
-	Tools             []QualifiedTool
-	ToolDefs          []pluginapi.ToolDef
-	Hooks             []pluginapi.EventHook
-	Capabilities      []pluginapi.CapabilityGrant
-	UISlots           []pluginapi.UISlotDecl
-	Observe           pluginapi.StewardObserveScope
-	Manage            pluginapi.StewardManageScope
-	Interceptors      []pluginapi.InterceptorDecl
-	Commands          []pluginapi.CommandDecl
-	Resources         []pluginapi.ResourceSchemeDecl
-	Provides          []pluginapi.ServiceDecl
-	Inject            []string
-	Engines           []pluginapi.EngineDecl
-	Providers         bool
-	HasSettings       bool
-	UserDisabled      bool
-	DesiredEnabled    bool
-	Phase             RuntimePhase
-	LocalTrustPending bool
-	StagedUIDir       string
+	ID                      string
+	Version                 string
+	DisplayName             string
+	Description             string
+	Origin                  PluginOrigin
+	Dir                     string
+	Shadows                 []string
+	Status                  PluginStatus
+	DisabledCode            pluginapi.Code
+	DisabledReason          string
+	Generation              string
+	Runtime                 pluginapi.RuntimeKind
+	Tools                   []QualifiedTool
+	ToolDefs                []pluginapi.ToolDef
+	Hooks                   []pluginapi.EventHook
+	Capabilities            []pluginapi.CapabilityGrant
+	UISlots                 []pluginapi.UISlotDecl
+	Observe                 pluginapi.StewardObserveScope
+	Manage                  pluginapi.StewardManageScope
+	Interceptors            []pluginapi.InterceptorDecl
+	Commands                []pluginapi.CommandDecl
+	Resources               []pluginapi.ResourceSchemeDecl
+	Provides                []pluginapi.ServiceDecl
+	Inject                  []string
+	Engines                 []pluginapi.EngineDecl
+	Providers               bool
+	HasSettings             bool
+	UserDisabled            bool
+	DesiredEnabled          bool
+	Phase                   RuntimePhase
+	LocalTrustPending       bool
+	ReservedPlumeAuthorized bool
+	StagedUIDir             string
 }
 
 // Catalog 是 Host.List / Host.Refresh 返回的不可变只读索引快照。
@@ -109,24 +110,25 @@ type Catalog struct {
 
 // DiscoveredPlugin 描述扫描并完成信任/资产初检后的单个外部插件候选记录。
 type DiscoveredPlugin struct {
-	DirName           string
-	DirPath           string
-	Origin            PluginOrigin
-	Shadows           []string
-	ID                string
-	Manifest          pluginapi.Manifest
-	ManifestSHA256    string
-	Artifact          pluginapi.Artifact
-	ArtifactSHA256    string
-	UIAssetsDigest    string
-	Generation        string
-	KeyID             string
-	Unsigned          bool
-	LocalTrusted      bool
-	LocalDevMode      bool
-	LocalTrustPending bool
-	DisabledCode      pluginapi.Code
-	DisabledReason    string
+	DirName                 string
+	DirPath                 string
+	Origin                  PluginOrigin
+	Shadows                 []string
+	ID                      string
+	Manifest                pluginapi.Manifest
+	ManifestSHA256          string
+	Artifact                pluginapi.Artifact
+	ArtifactSHA256          string
+	UIAssetsDigest          string
+	Generation              string
+	KeyID                   string
+	Unsigned                bool
+	LocalTrusted            bool
+	LocalDevMode            bool
+	LocalTrustPending       bool
+	ReservedPlumeAuthorized bool
+	DisabledCode            pluginapi.Code
+	DisabledReason          string
 }
 
 // Disabled 报告该候选插件是否因校验、兼容或信任问题被禁用。

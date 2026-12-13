@@ -25,8 +25,10 @@ import (
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
+	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm/images"
@@ -46,8 +48,10 @@ type capextBackendHost struct {
 
 var (
 	_ capext.SessionOps = (*capextBackendHost)(nil)
+	_ capext.PeerOps    = (*capextBackendHost)(nil)
 	_ capext.ModelOps   = (*capextBackendHost)(nil)
 	_ capext.ChangesOps = (*capextBackendHost)(nil)
+	_ capext.PeerOps    = (*capextHost)(nil)
 )
 
 func newCapextBackendHost(rt *state.Runtime, store *session.Store, dataDir string, provReg *providers.Registry) *capextBackendHost {
@@ -71,6 +75,8 @@ func (h *capextBackendHost) buildCapextDeps() capext.Deps {
 		Store:      h.store,
 		DataDir:    h.dataDir,
 		SessionOps: h,
+		PeerOps:    h,
+		ListTools:  h.listTools,
 		ModelOps:   h,
 		MediaOps:   sessionops.PluginMediaStore{DataDir: h.dataDir},
 		GitOps:     capextGitOps{},
@@ -78,6 +84,12 @@ func (h *capextBackendHost) buildCapextDeps() capext.Deps {
 		AuditLog: func(entry capext.AuditEntry) {
 			log.Printf("plume: capext %s", capext.FormatAuditEntry(entry))
 		},
+	}
+	if h.rt != nil && h.rt.Collab != nil {
+		deps.CollabHub = h.rt.Collab.Hub()
+		deps.LetterLedger = h.rt.Collab.Ledger()
+		deps.CauseTracker = h.rt.Collab.Causes()
+		deps.PeerPacer = h.rt.Collab.PeerPacer
 	}
 	if h.rt != nil && h.rt.Agent != nil {
 		deps.Resources = h.rt.Agent.ResourceRouter()
@@ -243,6 +255,7 @@ func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
 	h := &capextHost{app: a, rt: a.RT, store: bh.store, dataDir: bh.dataDir}
 	deps := bh.buildCapextDeps()
 	deps.SessionOps = h
+	deps.PeerOps = h
 	deps.StewardOps = capextStewardOps{h}
 	deps.ModelOps = h
 	deps.ChangesOps = h
@@ -328,6 +341,44 @@ func (h *capextHost) Revert(ctx context.Context, sid, path string) error {
 		return err
 	}
 	return h.backend().revertWithRunningCWDs(ctx, sid, path, running)
+}
+
+func (h *capextHost) DeliverLetter(ctx context.Context, letter delivery.PeerLetter) (bool, error) {
+	return h.backend().DeliverLetter(ctx, letter)
+}
+
+func (h *capextHost) OnLetterSent(_ delivery.PeerLetter, _ delivery.LetterReceipt) {
+	if h.rt != nil && h.app != nil {
+		h.rt.Dispatch(func() { h.app.Signals.Notify(kit.DomainChat) })
+	}
+}
+
+func (h *capextBackendHost) listTools(ctx context.Context, sid string) ([]capext.ToolMetaSummary, error) {
+	if h.rt == nil || h.rt.Agent == nil || h.rt.Agent.Registry() == nil {
+		return []capext.ToolMetaSummary{}, nil
+	}
+	isTopLevel := true
+	if sid != "" && h.store != nil {
+		if sum, err := h.store.Get(ctx, sid); err == nil {
+			isTopLevel = !sum.IsChild() && !sum.IsSubsession() && sum.SessionKind() == session.SessionKindTop
+		}
+	}
+	var filter agent.SessionToolFilter
+	if h.rt.Ext != nil && h.rt.Ext.Plugins != nil {
+		filter = h.rt.Ext.Plugins.SessionToolFilter()
+	}
+	metas := h.rt.Agent.Registry().ToolMetasForSession(sid, isTopLevel, filter)
+	out := make([]capext.ToolMetaSummary, 0, len(metas))
+	for _, m := range metas {
+		out = append(out, capext.ToolMetaSummary{
+			Name:     m.Name,
+			Kind:     string(m.Kind),
+			Plugin:   m.Plugin,
+			Category: m.Category,
+			Builtin:  m.Builtin,
+		})
+	}
+	return out, nil
 }
 
 func (h *capextHost) SteerSession(ctx context.Context, sid, text string) error {

@@ -211,7 +211,7 @@ func (a *ExternalUIAdapter) MatchToolCard(req stateplugins.ToolCardReq) bool {
 	return ok
 }
 
-// BuildToolCard 渲染外部插件自定义工具调用 HTML 卡片，将 Input/Result/Details/Status 透传给 MountUI，挂载失败回退 BuildFallback。
+// BuildToolCard 渲染外部插件自定义工具调用卡片；当槽位声明 host_native 时零 WebView 路由至注册的宿主原生视图，否则挂载隔离 HTML。
 func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
 	e, ok := a.matchToolCard(req.ToolName)
 	if !ok {
@@ -220,9 +220,22 @@ func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.T
 		}
 		return
 	}
-	sid := fmt.Sprintf("%s:%s", externalSlotKey(e.PluginID, e.Slot.ID), req.CallID)
+	sid := fmt.Sprintf("%s:%s", externalSlotKey(e.PluginID, e.Slot.ID), firstNonEmptyStr(req.CallID, req.SessionID, "card"))
+	initCtx := buildToolCardContext(req)
+	if e.Slot.Presentation == pluginapi.PresentationHostNative {
+		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0, req.BuildFallback)
+		nvCtx.Details = req.Details
+		nvCtx.Input = req.Input
+		nvCtx.Summary = req.Summary
+		nvCtx.Result = req.Result
+		nvCtx.Pending = req.Pending
+		nvCtx.Done = req.Done
+		nvCtx.IsError = req.IsError
+		a.renderHostNativeView(nvCtx)
+		return
+	}
 	a.mountExtraHTML(e, sid, uischema.SlotToolCard, req.SessionID, "", req.Popout, req.WindowID, req.NewWebView,
-		buildToolCardContext(req), req.Width, 0, defaultCardHeight, req.BuildFallback)
+		initCtx, req.Width, 0, defaultCardHeight, req.BuildFallback)
 }
 
 // MatchDeliveryRow 报告是否有外部插件声明接管后台投递行。
@@ -230,13 +243,22 @@ func (a *ExternalUIAdapter) MatchDeliveryRow(_ stateplugins.DeliveryRowReq) bool
 	return len(a.slotsByKind(pluginapi.UISlotAgentDelivery, "")) > 0
 }
 
-// BuildDeliveryRow 渲染外部插件自定义后台投递 HTML 卡片并透传初始上下文载荷。
+// BuildDeliveryRow 渲染外部插件自定义后台投递卡片（支持 host_native 零 WebView 或隔离 HTML）。
 func (a *ExternalUIAdapter) BuildDeliveryRow(_ locales.Messages, req stateplugins.DeliveryRowReq) {
 	if entries := a.slotsByKind(pluginapi.UISlotAgentDelivery, ""); len(entries) > 0 {
 		e := entries[0]
 		sid := fmt.Sprintf("%s:%s:%d", externalSlotKey(e.PluginID, e.Slot.ID), req.SessionID, req.MessageSeq)
+		initCtx := buildDeliveryRowContext(req)
+		if e.Slot.Presentation == pluginapi.PresentationHostNative {
+			nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0, nil)
+			nvCtx.Details = req.Details
+			nvCtx.Summary = req.Summary
+			nvCtx.Result = req.Body
+			a.renderHostNativeView(nvCtx)
+			return
+		}
 		a.mountExtraHTML(e, sid, uischema.SlotAgentDelivery, req.SessionID, "", false, "", nil,
-			buildDeliveryRowContext(req), req.Width, 0, defaultCardHeight, nil)
+			initCtx, req.Width, 0, defaultCardHeight, nil)
 	}
 }
 

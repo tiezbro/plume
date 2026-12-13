@@ -3,6 +3,8 @@
  * 与 Go 契约子模块 `pkg/pluginapi` 和 `pkg/uischema` 严格 1:1 对齐，零第三方运行时依赖。
  */
 
+import type { NativeViewKind, StartPaneItem, UISlotPresentation } from "./peer.ts";
+
 export const PROTOCOL_VERSION = 2 as const;
 export const MANIFEST_VERSION = 2 as const;
 export const MANIFEST_SIGNATURE_DOMAIN_V2 = "plume.plugin.manifest.v2\0" as const;
@@ -307,7 +309,7 @@ export function isValidInterceptorHook(h: string): h is InterceptorHook {
 
 export type InterceptorPhase = "before" | "after" | "both";
 
-/** 全部 43 个受控宿主能力声明枚举（覆盖 12 类能力域）。 */
+/** 全部 44 个受控宿主能力声明枚举（覆盖 12 类能力域）。 */
 export const CAPABILITIES = [
   "tools.list",
   "tools.sync",
@@ -341,6 +343,7 @@ export const CAPABILITIES = [
   "sessions.read",
   "sessions.write",
   "sessions.subsession",
+  "sessions.peer",
   "session.observe.all",
   "session.manage",
   "model.complete",
@@ -361,7 +364,7 @@ export function isValidCapability(cap: string): cap is Capability {
   return CAPABILITY_SET.has(cap);
 }
 
-/** 隔离 HTML 视图槽位（9 类）与原生轻槽位/菜单/接管者（23 类）完整枚举。 */
+/** 隔离 HTML 视图槽位（9 类）与原生轻槽位/菜单/接管者（24 类）完整枚举。 */
 export const UI_SLOT_KINDS = [
   "page",
   "panel",
@@ -395,6 +398,7 @@ export const UI_SLOT_KINDS = [
   "terminal_runner",
   "rail_meter",
   "page_sidebar",
+  "start_pane_item",
 ] as const;
 
 export type UISlotKind = (typeof UI_SLOT_KINDS)[number];
@@ -517,6 +521,8 @@ export interface UISlotDecl {
   id: string;
   title?: string;
   entry?: string;
+  presentation?: UISlotPresentation;
+  nativeView?: NativeViewKind;
   icon?: string;
   pageId?: string;
   extensions?: string[];
@@ -980,13 +986,17 @@ export interface UINativeDocument extends Record<string, unknown> {
   disabled?: boolean;
   nodes?: Record<string, unknown>[];
   sessionMark?: SessionMarkSpec;
+  startPaneItem?: StartPaneItem;
 }
 
 export interface UIPublishBody {
   surfaceId: string;
   slotId?: string;
   revision?: number;
-  document?: Record<string, unknown> & { sessionMark?: SessionMarkSpec };
+  document?: Record<string, unknown> & {
+    sessionMark?: SessionMarkSpec;
+    startPaneItem?: StartPaneItem;
+  };
   event?: string;
   payload?: unknown;
 }
@@ -1119,6 +1129,11 @@ export interface SessionSummary {
   cwd?: string;
   status?: string;
   updatedAtUnix?: number;
+  userUtterances?: string[];
+  approvedPlanTitle?: string;
+  approvedPlanFile?: string;
+  isTopLevel?: boolean;
+  projectId?: string;
 }
 
 export interface SessionSendRequest {

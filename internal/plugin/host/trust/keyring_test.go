@@ -179,13 +179,17 @@ func TestReleasePolicyIncludesBuiltinOfficialMarketKey(t *testing.T) {
 		t.Fatalf("期望内置 1 枚官方市场公钥，got=%+v", pol.Keys)
 	}
 	got := pol.Keys[0]
-	if got.KeyID != "plume-official-v2" || got.Revoked {
+	if got.KeyID != "plume-official-v2" || got.Revoked || !got.AllowReservedPlume {
 		t.Fatalf("内置官方市场公钥元数据不符：%+v", got)
 	}
 	if base64.StdEncoding.EncodeToString(got.PublicKey) != "vfH9uw2as+YQH7GmZJGXyV7x8k3/iFO+0sJBfsdJS1w=" {
 		t.Fatalf("内置官方市场公钥内容不符")
 	}
-	if !got.allowsPluginID("com.plumeai.acp") || !got.allowsPluginID("com.plumeai.codex") || got.allowsPluginID("com.evil.plugin") {
+	if !got.allowsPluginID("com.plumeai.acp") ||
+		!got.allowsPluginID("com.plumeai.codex") ||
+		!got.allowsPluginID("plume.usage") ||
+		got.allowsPluginID("plumeevil.plugin") ||
+		got.allowsPluginID("com.evil.plugin") {
 		t.Fatalf("内置官方市场公钥授权前缀边界异常：%+v", got.AllowedPrefixes)
 	}
 
@@ -463,5 +467,112 @@ func TestBuiltinRevokedKeysCannotBeResurrectedByInjectionOrMerge(t *testing.T) {
 	})
 	if len(merged) != 1 || merged[0].KeyID != "clean-key" {
 		t.Fatalf("内置吊销 KeyID/公钥不可通过 MergeKeyring 复活：%+v", merged)
+	}
+}
+
+func TestAllowReservedPlumeKeyringIsolation(t *testing.T) {
+	pubInjected, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubExternal, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubBaseNormal, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 编译期注入的官方密钥保留 AllowReservedPlume=true。
+	injectedRaw, err := json.Marshal([]KeyringEntry{{
+		KeyID:              "plume-official-v3",
+		PublicKeyHex:       hex.EncodeToString(pubInjected),
+		AllowedPrefixes:    []string{"com.plumeai", "plume"},
+		AllowReservedPlume: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withInjectedReleaseKeys(t, string(injectedRaw))
+	pol := ReleasePolicy()
+	var gotV2, gotV3 *TrustedKey
+	for i := range pol.Keys {
+		switch pol.Keys[i].KeyID {
+		case "plume-official-v2":
+			gotV2 = &pol.Keys[i]
+		case "plume-official-v3":
+			gotV3 = &pol.Keys[i]
+		}
+	}
+	if gotV2 == nil || !gotV2.AllowReservedPlume || gotV3 == nil || !gotV3.AllowReservedPlume {
+		t.Fatalf("内置与构建期注入官方密钥均须保留 AllowReservedPlume=true，got=%+v", pol.Keys)
+	}
+
+	// 2. 外部 ParseKeyringJSON 即使声明 allowReservedPlume=true 也恒强制清除为 false。
+	extJSON, err := json.Marshal(KeyringFile{
+		Version: 1,
+		Keys: []KeyringEntry{{
+			KeyID:              "ext-partner",
+			PublicKeyHex:       hex.EncodeToString(pubExternal),
+			AllowedPrefixes:    []string{"plume", "com.partner"},
+			AllowReservedPlume: true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extKeys, err := ParseKeyringJSON(extJSON)
+	if err != nil || len(extKeys) != 1 {
+		t.Fatalf("ParseKeyringJSON failed: keys=%+v err=%v", extKeys, err)
+	}
+	if extKeys[0].AllowReservedPlume {
+		t.Fatalf("安全违规：外部 ParseKeyringJSON 绝不可保留 AllowReservedPlume=true：%+v", extKeys[0])
+	}
+
+	// 3. MergeKeyring 保留 base 的 AllowReservedPlume，同时强制剥离 extra 的 AllowReservedPlume，且禁止通过 extra 提权已有 base 密钥。
+	base := append(pol.Keys, TrustedKey{
+		KeyID:              "base-normal",
+		PublicKey:          pubBaseNormal,
+		AllowedPrefixes:    []string{"plume"},
+		AllowReservedPlume: false,
+	})
+	extra := []TrustedKey{
+		{
+			KeyID:              "base-normal",
+			PublicKey:          pubBaseNormal,
+			AllowedPrefixes:    []string{"plume"},
+			AllowReservedPlume: true,
+		},
+		{
+			KeyID:              "extra-direct-struct",
+			PublicKey:          pubExternal,
+			AllowedPrefixes:    []string{"plume"},
+			AllowReservedPlume: true,
+		},
+		{
+			KeyID:              "plume-official-v3",
+			PublicKey:          pubInjected,
+			AllowedPrefixes:    []string{"plume"},
+			Revoked:            true,
+			AllowReservedPlume: false,
+		},
+	}
+	merged := MergeKeyring(base, extra)
+	byID := make(map[string]TrustedKey, len(merged))
+	for _, k := range merged {
+		byID[k.KeyID] = k
+	}
+	if !byID["plume-official-v2"].AllowReservedPlume || byID["plume-official-v2"].Revoked {
+		t.Fatalf("MergeKeyring 应保留 base 官方密钥的 AllowReservedPlume=true：%+v", byID["plume-official-v2"])
+	}
+	if !byID["plume-official-v3"].Revoked {
+		t.Fatalf("MergeKeyring 应允许单向吊销 base 官方密钥：%+v", byID["plume-official-v3"])
+	}
+	if byID["base-normal"].AllowReservedPlume {
+		t.Fatalf("安全违规：extra 绝不可为已有 base 密钥提权 AllowReservedPlume：%+v", byID["base-normal"])
+	}
+	if extMerged, ok := byID["extra-direct-struct"]; !ok || extMerged.AllowReservedPlume {
+		t.Fatalf("安全违规：MergeKeyring 必须强制清除 extra 的 AllowReservedPlume=false：%+v", extMerged)
 	}
 }

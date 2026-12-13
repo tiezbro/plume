@@ -12,6 +12,11 @@ import process from "node:process";
 import type { Readable, Writable } from "node:stream";
 
 import {
+  createPeerSessionsClient,
+  publishStartPaneItem as publishStartPaneItemHelper,
+} from "./peer.ts";
+import type { PeerSessionsClient, StartPaneItem } from "./peer.ts";
+import {
   DEFAULT_HUMAN_REQUEST_TIMEOUT_MS,
   DEFAULT_SYNC_HOOK_CONCURRENCY,
   DEFAULT_TOOL_CONCURRENCY,
@@ -344,6 +349,7 @@ export interface ToolRunContext {
   ): Promise<AskHumanResult>;
   fetch(req: FetchRequest): Promise<FetchResponse>;
   readonly sessions: SessionsClient;
+  readonly peerSessions: PeerSessionsClient;
   readonly model: ModelClient;
   readonly media: MediaClient;
   service(service: string, method: string, payload?: unknown): Promise<ServiceCallResponse>;
@@ -440,6 +446,7 @@ export interface PluginContext {
   readonly secrets: SecretsClient;
   readonly workspace: WorkspaceClient;
   readonly sessions: SessionsClient;
+  readonly peerSessions: PeerSessionsClient;
   readonly model: ModelClient;
   readonly media: MediaClient;
   readonly processStdio: ProcessStdioClient;
@@ -449,6 +456,7 @@ export interface PluginContext {
     opts?: { callId?: string; sessionId?: string; timeoutMs?: number; signal?: AbortSignal },
   ): Promise<AskHumanResult>;
   publishUI(body: UIPublishBody): Promise<void>;
+  publishStartPaneItem(revision: number, item: StartPaneItem): Promise<void>;
   hostAction(action: HostAction): Promise<void>;
   syncTools(tools: ToolDefV2[]): Promise<void>;
   notifyProviderChanged(reason?: string): Promise<void>;
@@ -3053,6 +3061,9 @@ export class PluginServer {
         return wrapFetchResponse(res.data as FetchResult);
       },
       sessions: this.createSessionsClient(fixed),
+      peerSessions: createPeerSessionsClient((cap, action, payload) =>
+        this.callCapability(cap, action, payload, fixed),
+      ),
       model: this.createModelClient(fixed),
       media: this.createMediaClient(fixed),
       service: async (service: string, method: string, payload: unknown = {}): Promise<ServiceCallResponse> => {
@@ -3193,6 +3204,9 @@ export class PluginServer {
       secrets: this.createSecretsClient(),
       workspace: this.createWorkspaceClient(),
       sessions: this.createSessionsClient(),
+      peerSessions: createPeerSessionsClient((cap, action, payload) =>
+        this.callCapability(cap, action, payload),
+      ),
       model: this.createModelClient(),
       media: this.createMediaClient(),
       processStdio: this.createProcessStdioClient(),
@@ -3226,6 +3240,17 @@ export class PluginServer {
         }
         const merged: UIPublishBody = { ...body, surfaceId, slotId };
         await this.requirePeer().sendNotify("ui.publish", merged as unknown as Record<string, unknown>, false);
+      },
+      publishStartPaneItem: async (revision: number, item: StartPaneItem): Promise<void> => {
+        await publishStartPaneItemHelper(
+          {
+            publishUI: async (body: UIPublishBody): Promise<void> => {
+              await this.requirePeer().sendNotify("ui.publish", body as unknown as Record<string, unknown>, false);
+            },
+          },
+          revision,
+          item,
+        );
       },
       hostAction: async (action: HostAction): Promise<void> => {
         validateHostAction(action);

@@ -188,12 +188,13 @@ func (m *Manager) NotifySessionChanged(sessionID string) {
 	}
 }
 
-// DispatchHTMLEvent 将宿主收到的 ui.publish HTML 增量事件推送到目标活跃 WebView（surfaceID 为空则广播至该插件全部活跃页）。
+// DispatchHTMLEvent 将宿主收到的 ui.publish 视图增量事件推送到目标活跃 WebView，并同步刷新匹配的宿主原生视图实例。
 func (m *Manager) DispatchHTMLEvent(pluginID, surfaceID, topic string, payload any) {
 	pluginID, surfaceID, topic = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID), strings.TrimSpace(topic)
 	if m == nil || m.st == nil || pluginID == "" || topic == "" {
 		return
 	}
+	m.DispatchNativeViewEvent(pluginID, surfaceID, topic, payload)
 	var targets []WebViewHandle
 	m.mu.RLock()
 	if !m.st.closed {

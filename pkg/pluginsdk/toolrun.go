@@ -109,6 +109,11 @@ func (r ToolRun) Sessions() *SessionsClient {
 	return &SessionsClient{host: r.Host, callID: r.Call.CallID, sessionID: r.Call.SessionID}
 }
 
+// PeerSessions 返回绑定当次调用上下文的同伴会话互通客户端（sessions.peer）。
+func (r ToolRun) PeerSessions() *PeerSessionsClient {
+	return &PeerSessionsClient{host: r.Host, callID: r.Call.CallID, sessionID: r.Call.SessionID}
+}
+
 // Model 返回绑定当次调用上下文的宿主模型推理、生图与花销统计客户端。
 func (r ToolRun) Model() *ModelClient {
 	return &ModelClient{host: r.Host, callID: r.Call.CallID, sessionID: r.Call.SessionID}

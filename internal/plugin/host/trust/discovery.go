@@ -203,7 +203,7 @@ func inspectPluginDir(
 		return cand
 	}
 	cand.ID = verified.Manifest.ID
-	if pluginapi.IsBuiltinNamespace(verified.Manifest.ID) {
+	if pluginapi.IsBuiltinNamespace(verified.Manifest.ID) && !(origin == OriginMarket && verified.ReservedPlumeAuthorized) {
 		cand.DisabledCode = pluginapi.CodeInvalidManifest
 		cand.DisabledReason = "external plugin cannot occupy reserved plume.* namespace"
 		return cand
@@ -230,6 +230,7 @@ func inspectPluginDir(
 	cand.Unsigned = verified.Unsigned
 	cand.LocalTrusted = verified.LocalTrusted
 	cand.LocalDevMode = verified.LocalDevMode
+	cand.ReservedPlumeAuthorized = verified.ReservedPlumeAuthorized
 	cand.Generation = buildGeneration(verified.ManifestSHA256, verified.ArtifactSHA256, verified.UIAssetsDigest)
 
 	if pendingTrust {

@@ -288,7 +288,7 @@ func ValidCapability(c Capability) bool {
 		CapBgJobsTrack, CapWakeupsSchedule, CapDeliverySend, CapParentEnqueue,
 		CapSettingsRead, CapSettingsWrite, CapStoreRead, CapStoreWrite, CapSessionStoreRead, CapSessionStoreWrite,
 		CapSecretsSeal, CapSecretsUnseal,
-		CapSessionsRead, CapSessionsWrite, CapSessionsSubsession, CapSessionObserveAll, CapSessionManage,
+		CapSessionsRead, CapSessionsWrite, CapSessionsSubsession, CapSessionPeer, CapSessionObserveAll, CapSessionManage,
 		CapModelComplete, CapModelImage, CapUsageScan,
 		CapMediaRW, CapResourcesRegister, CapNetFetch, CapSystemTrash,
 		CapUIPublish, CapUIHostAction, CapEngineList,

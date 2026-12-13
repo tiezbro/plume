@@ -302,6 +302,12 @@ func buildSlotCatalogCache(raw []ExternalSlotEntry, hasVer bool, ver, fp uint64)
 					if _, exists := cache.toolIndex[tn]; !exists {
 						cache.toolIndex[tn] = e
 					}
+					if !strings.Contains(tn, "/") {
+						qualified := e.PluginID + "/" + tn
+						if _, exists := cache.toolIndex[qualified]; !exists {
+							cache.toolIndex[qualified] = e
+						}
+					}
 				}
 			}
 		}
@@ -337,6 +343,8 @@ func catalogFingerprint(raw []ExternalSlotEntry) uint64 {
 		putStr(e.Slot.ID)
 		putStr(e.Slot.Title)
 		putStr(e.Slot.Entry)
+		putStr(string(e.Slot.Presentation))
+		putStr(string(e.Slot.NativeView))
 		putStr(e.Slot.Icon)
 		putStr(string(e.Slot.SettingsNavGroup))
 		putU64(uint64(e.Slot.Order))

@@ -65,6 +65,12 @@ func mapExternalOverview(e pluginruntime.ExternalPluginEntry) stateplugins.Plugi
 		case "plume.usage":
 			cat = stateplugins.CategoryWorkspace
 			icon = icons.BarChart3
+		case "plume.review":
+			cat = stateplugins.CategoryWorkflow
+			icon = icons.FileSearch
+		case "plume.sessions":
+			cat = stateplugins.CategoryCollaboration
+			icon = icons.MessagesSquare
 		}
 	}
 	return stateplugins.PluginOverview{

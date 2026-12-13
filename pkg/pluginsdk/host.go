@@ -172,6 +172,52 @@ func (h *Host) PublishDocument(ctx context.Context, revision uint64, doc uischem
 	})
 }
 
+// PublishStartPaneItem 校验并将单条 StartPaneItem 封装为 start_pane_item 原生轻槽位文档经 ui.publish 推送给宿主。
+// 当 item.SessionID 非空时自动采用 session:<sessionId>:<itemId> 作用域标识，确保按会话隔离合批。
+func (h *Host) PublishStartPaneItem(ctx context.Context, revision uint64, item uischema.StartPaneItem) error {
+	if h == nil || h.peer == nil {
+		return pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+	if revision < 1 || revision > uischema.MaxRevision {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "revision must be in 1..2^53-1")
+	}
+	if err := item.Validate(); err != nil {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
+	}
+	cp := item.Clone()
+	doc := uischema.Document{
+		SchemaVersion: uischema.SchemaVersion,
+		Slot:          uischema.SlotStartPaneItem,
+		ID:            cp.ID,
+		Title:         cp.Title,
+		Subtitle:      cp.Subtitle,
+		Priority:      cp.Order,
+		Badge:         cp.Badge,
+		Icon:          cp.Icon,
+		StartPaneItem: cp,
+	}
+	if err := doc.Validate(); err != nil {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
+	}
+	rawDoc, err := json.Marshal(doc)
+	if err != nil {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "failed to marshal start_pane_item document")
+	}
+	if len(rawDoc) > uischema.MaxDocumentBytes {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui document exceeds 64 KiB limit")
+	}
+	surfaceID := cp.ID
+	if cp.SessionID != "" {
+		surfaceID = "session:" + cp.SessionID + ":" + cp.ID
+	}
+	return h.PublishUI(ctx, pluginapi.UIPublishBody{
+		SurfaceID: surfaceID,
+		SlotID:    string(uischema.SlotStartPaneItem),
+		Revision:  revision,
+		Document:  rawDoc,
+	})
+}
+
 // HostAction 校验并经 ui.host_action 请求宿主执行通知、导航或尺寸调整动作。
 func (h *Host) HostAction(ctx context.Context, action uischema.HostAction) error {
 	_, err := h.HostActionWithResult(ctx, action)
@@ -308,6 +354,9 @@ func (h *Host) Workspace() *WorkspaceClient { return &WorkspaceClient{host: h} }
 
 // Sessions 返回绑定到当前 Host 的会话查询与子会话客户端。
 func (h *Host) Sessions() *SessionsClient { return &SessionsClient{host: h} }
+
+// PeerSessions 返回绑定到当前 Host 的同伴会话互通客户端（sessions.peer）。
+func (h *Host) PeerSessions() *PeerSessionsClient { return &PeerSessionsClient{host: h} }
 
 // Model 返回绑定到当前 Host 的宿主模型与花销管线客户端。
 func (h *Host) Model() *ModelClient { return &ModelClient{host: h} }

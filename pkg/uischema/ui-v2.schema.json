@@ -18,7 +18,8 @@
     "tooltip": {"$ref": "#/$defs/tooltip"},
     "disabled": {"type": "boolean"},
     "nodes": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/node"}},
-    "sessionMark": {"$ref": "#/$defs/sessionMarkSpec"}
+    "sessionMark": {"$ref": "#/$defs/sessionMarkSpec"},
+    "startPaneItem": {"$ref": "#/$defs/startPaneItem"}
   },
   "allOf": [
     {
@@ -27,7 +28,8 @@
         {"required": ["badge"]},
         {"required": ["icon"]},
         {"required": ["nodes"]},
-        {"required": ["sessionMark"]}
+        {"required": ["sessionMark"]},
+        {"required": ["startPaneItem"]}
       ]
     },
     {
@@ -44,6 +46,14 @@
         "not": {"required": ["sessionMark"]},
         "properties": {"id": {"$ref": "#/$defs/id"}}
       }
+    },
+    {
+      "if": {"properties": {"slot": {"const": "start_pane_item"}}},
+      "then": {"required": ["startPaneItem"]}
+    },
+    {
+      "if": {"properties": {"slot": {"not": {"const": "start_pane_item"}}}},
+      "then": {"not": {"required": ["startPaneItem"]}}
     }
   ],
   "$defs": {
@@ -70,7 +80,7 @@
         "composer_item", "composer_chip", "composer_above", "session_toolbar",
         "turn_footer", "reply_action", "env_section", "session_mark",
         "welcome_line", "composer_hint", "delete_note", "native_settings",
-        "rail_meter", "page_sidebar"
+        "rail_meter", "page_sidebar", "start_pane_item"
       ]
     },
     "envPosition": {"enum": ["top", "before_tools", "after_tools", "footer", "inline"]},
@@ -90,6 +100,26 @@
         "hideUpdatedAt": {"type": "boolean"},
         "hideDefaultBadges": {"type": "boolean"},
         "refreshAfterMs": {"type": "integer", "minimum": 0, "maximum": 86400000}
+      }
+    },
+    "startPaneItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "title"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/label"},
+        "subtitle": {"$ref": "#/$defs/tooltip"},
+        "badge": {"$ref": "#/$defs/label"},
+        "icon": {"$ref": "#/$defs/icon"},
+        "tone": {"$ref": "#/$defs/tone"},
+        "targetSlotId": {"$ref": "#/$defs/id"},
+        "targetPath": {"type": "string", "minLength": 1, "maxLength": 256},
+        "sessionId": {"$ref": "#/$defs/gestureToken"},
+        "actionId": {"$ref": "#/$defs/id"},
+        "order": {"type": "integer", "minimum": -10000, "maximum": 10000},
+        "updatedAt": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       }
     },
     "actionStyle": {"enum": ["primary", "secondary", "ghost", "danger"]},

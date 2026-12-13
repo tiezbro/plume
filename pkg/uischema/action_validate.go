@@ -83,6 +83,10 @@ func validateActionTarget(doc Document, event ActionEvent, buttons, autoSub map[
 		return nil
 	}
 	if len(buttons) == 0 && len(autoSub) == 0 {
+		// start_pane_item 允许声明独立于文档 ID 的点击动作标识 actionId。
+		if doc.StartPaneItem != nil && doc.StartPaneItem.ActionID != "" && event.ActionID == doc.StartPaneItem.ActionID {
+			return nil
+		}
 		// 无按钮与即时提交子节点的极简轻槽位（如 composer_item / composer_chip / reply_action）允许直接触发文档自身 ID。
 		if event.ActionID != doc.ID {
 			return fmt.Errorf("unknown actionId %q", event.ActionID)

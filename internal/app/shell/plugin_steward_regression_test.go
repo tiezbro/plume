@@ -169,7 +169,7 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 	}
 	result := make(chan outcome, 1)
 	go func() {
-		raw, err := rt.CallBuiltinService(ctx, "plume.sessions", "plume.plan", "open", summary.ID, json.RawMessage(`{}`))
+		raw, err := rt.CallBuiltinService(ctx, "plume.subagents", "plume.plan", "open", summary.ID, json.RawMessage(`{}`))
 		result <- outcome{raw: raw, err: err}
 	}()
 	var out outcome

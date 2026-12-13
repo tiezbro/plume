@@ -38,6 +38,7 @@ func DecodeDocument(raw []byte) (Document, error) {
 		"disabled":      false,
 		"nodes":         false,
 		"sessionMark":   false,
+		"startPaneItem": false,
 	}
 	for _, f := range root.Fields {
 		if _, ok := allowed[f.Key]; !ok {
@@ -89,6 +90,13 @@ func DecodeDocument(raw []byte) (Document, error) {
 			return Document{}, fmt.Errorf("sessionMark: %w", err)
 		}
 		doc.SessionMark = sm
+	}
+	if spn := root.Get("startPaneItem"); spn != nil {
+		sp, err := decodeStartPaneItem(spn)
+		if err != nil {
+			return Document{}, fmt.Errorf("startPaneItem: %w", err)
+		}
+		doc.StartPaneItem = sp
 	}
 	if err := doc.Validate(); err != nil {
 		return Document{}, err
@@ -291,6 +299,16 @@ func (d Document) Validate() error {
 			return err
 		}
 	}
+	if d.StartPaneItem != nil {
+		if d.Slot != SlotStartPaneItem {
+			return fmt.Errorf("startPaneItem is only valid for start_pane_item slot, got %q", d.Slot)
+		}
+		if err := d.StartPaneItem.Validate(); err != nil {
+			return err
+		}
+	} else if d.Slot == SlotStartPaneItem {
+		return fmt.Errorf("start_pane_item document requires startPaneItem")
+	}
 	if d.Slot == SlotNativeSettings {
 		if d.Title == "" {
 			return fmt.Errorf("native_settings document requires title")
@@ -299,8 +317,8 @@ func (d Document) Validate() error {
 			return fmt.Errorf("native_settings document requires at least one node")
 		}
 	}
-	if d.Title == "" && d.Badge == "" && d.Icon == "" && len(d.Nodes) == 0 && d.SessionMark == nil {
-		return fmt.Errorf("document must provide at least title, badge, icon, nodes, or sessionMark")
+	if d.Title == "" && d.Badge == "" && d.Icon == "" && len(d.Nodes) == 0 && d.SessionMark == nil && d.StartPaneItem == nil {
+		return fmt.Errorf("document must provide at least title, badge, icon, nodes, sessionMark, or startPaneItem")
 	}
 
 	st := &docValidateState{controlIDs: make(map[string]struct{})}

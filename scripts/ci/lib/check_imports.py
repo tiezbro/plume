@@ -51,6 +51,8 @@ ALLOWED_E2E_DIRECT = frozenset({
 # 经批准的纯契约内置插件包白名单（仅限 plume/internal/plugin/builtin/**）：
 # 放行其直引 pkg/{pluginsdk,pluginapi,uischema}，并在非空时放行桌面普通/E2E 传递依赖中的 pkg/pluginsdk。
 APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
+    "plume/internal/plugin/builtin/collab/review",
+    "plume/internal/plugin/builtin/collab/sessions",
     "plume/internal/plugin/builtin/ops/sessioncards",
     "plume/internal/plugin/builtin/ops/usage",
 })

@@ -46,18 +46,8 @@ func (t *Controller) SubmitQueueDB(fn func()) bool {
 
 // RemoveQueueItemDB 从 SQLite 队列表中异步移除已出队或已消费项；写库报错时记日志并在主线程弹错提示，
 // 故意不回写权威快照（hasOpGen=false），避免删库失败把已启动或已消费的队列项复活回内存队列。
+// 本入口可由后台协程调用，因此严禁接收或读取 *state.SessionView。
 func (t *Controller) RemoveQueueItemDB(sid, itemID string) {
-	t.submitRemoveQueueItemDB(nil, sid, itemID, 0, false)
-}
-
-func (t *Controller) removeQueueItemForViewDB(view *state.SessionView, itemID string, opGen uint64) {
-	if view == nil || view.Id == "" {
-		return
-	}
-	t.submitRemoveQueueItemDB(view, view.Id, itemID, opGen, true)
-}
-
-func (t *Controller) submitRemoveQueueItemDB(view *state.SessionView, sid, itemID string, opGen uint64, hasOpGen bool) {
 	a := t.App
 	if sid == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
 		return
@@ -65,10 +55,29 @@ func (t *Controller) submitRemoveQueueItemDB(view *state.SessionView, sid, itemI
 	rt, store := a.RT, a.RT.Data.Store
 	if !t.SubmitQueueDB(func() {
 		if err := store.RemoveQueueItem(context.Background(), sid, itemID); err != nil {
-			t.recoverQueueWriteFailure(rt, store, view, sid, "RemoveQueueItem", opGen, hasOpGen, err)
+			t.recoverQueueWriteFailure(rt, store, nil, sid, "RemoveQueueItem", 0, false, err)
 		}
 	}) {
 		log.Printf("turnctl: drop RemoveQueueItemDB session=%s item=%s: queue db writer closed", sid, itemID)
+	}
+}
+
+func (t *Controller) removeQueueItemForViewDB(view *state.SessionView, itemID string, opGen uint64) {
+	a := t.App
+	if view == nil || view.Id == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
+	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
+	// 仅在主线程入口采样待对账标记，避免后台可达链路与 DBWriter 协程触碰 *state.SessionView。
+	resyncHint := view.QueueNeedsResync
+	if !t.SubmitQueueDB(func() {
+		if err := store.RemoveQueueItem(context.Background(), sid, itemID); err != nil {
+			t.recoverQueueWriteFailure(rt, store, view, sid, "RemoveQueueItem", opGen, true, err)
+			return
+		}
+		t.finishQueueWriteSuccess(rt, store, view, sid, "RemoveQueueItem", opGen, resyncHint)
+	}) {
+		log.Printf("turnctl: drop removeQueueItemForViewDB session=%s item=%s: queue db writer closed", sid, itemID)
 	}
 }
 
@@ -86,6 +95,8 @@ func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item sessi
 		return
 	}
 	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
+	// 主线程提交前采样待对账标记，避免后台 DBWriter 协程越界读取 *state.SessionView。
+	resyncHint := view.QueueNeedsResync
 	if !t.SubmitQueueDB(func() {
 		var (
 			saved  session.QueueItem
@@ -106,11 +117,18 @@ func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item sessi
 			t.recoverQueueWriteFailure(rt, store, view, sid, opName, opGen, true, err)
 			return
 		}
-		rt.Dispatch(func() {
-			if view == nil || view.Disposed {
-				return
+		var (
+			resyncSnap []session.QueueItem
+			resyncErr  error
+		)
+		if resyncHint {
+			resyncSnap, resyncErr = store.ListQueue(context.Background(), sid)
+			if resyncErr != nil {
+				log.Printf("turnctl: reload authoritative queue failed session=%s after %s success: %v", sid, opName, resyncErr)
 			}
-			if sid != "" && a.Views[sid] != nil && a.Views[sid] != view {
+		}
+		rt.Dispatch(func() {
+			if !t.isActiveQueueView(view, sid) {
 				return
 			}
 			for i := range view.Queue {
@@ -124,14 +142,121 @@ func (t *Controller) persistQueueItemWithGen(view *state.SessionView, item sessi
 					break
 				}
 			}
+			t.reconcileQueueAfterWriteSuccess(view, sid, opGen, resyncHint, resyncSnap, resyncErr)
 		})
 	}) {
 		log.Printf("turnctl: drop PersistQueueItem session=%s item=%s: queue db writer closed", sid, item.ID)
 	}
 }
 
+func (t *Controller) isActiveQueueView(view *state.SessionView, sid string) bool {
+	if view == nil || view.Disposed {
+		return false
+	}
+	// 因为旧视图被替换成孤儿后可能尚未标记 Disposed，所以必须核对 a.Views[sid]，
+	// 禁止旧回调回写或调用 DeliveryBus.ClearSteered/PushSteered 污染新活跃视图。
+	if sid != "" && t != nil && t.App != nil && t.App.Views[sid] != nil && t.App.Views[sid] != view {
+		return false
+	}
+	return true
+}
+
+func (t *Controller) applyAuthoritativeQueueSnapshot(view *state.SessionView, sid string, authoritative []session.QueueItem) {
+	view.Queue = authoritative
+	view.QueueOpGen++
+	view.QueueNeedsResync = false
+	a := t.App
+	if a != nil && a.RT != nil && a.RT.Agent != nil && sid != "" {
+		bus := a.RT.Agent.DeliveryBus()
+		bus.ClearSteered(sid)
+		for _, it := range authoritative {
+			if it.Steered {
+				bus.PushSteered(sid, it)
+			}
+		}
+	}
+	t.NotifyQueueChanged()
+}
+
+// finishQueueWriteSuccess 在 DBWriter 写胜后按 resyncHint 顺带回读 SQLite 权威快照，
+// 再回到主线程结合最新 QueueNeedsResync 与 QueueOpGen 完成对账收敛。
+func (t *Controller) finishQueueWriteSuccess(
+	rt *state.Runtime,
+	store *session.Store,
+	view *state.SessionView,
+	sid, opName string,
+	opGen uint64,
+	resyncHint bool,
+) {
+	if rt == nil || store == nil || view == nil {
+		return
+	}
+	var (
+		resyncSnap []session.QueueItem
+		resyncErr  error
+	)
+	if resyncHint {
+		resyncSnap, resyncErr = store.ListQueue(context.Background(), sid)
+		if resyncErr != nil {
+			log.Printf("turnctl: reload authoritative queue failed session=%s after %s success: %v", sid, opName, resyncErr)
+		}
+	}
+	rt.Dispatch(func() {
+		if !t.isActiveQueueView(view, sid) {
+			return
+		}
+		t.reconcileQueueAfterWriteSuccess(view, sid, opGen, resyncHint, resyncSnap, resyncErr)
+	})
+}
+
+func (t *Controller) reconcileQueueAfterWriteSuccess(
+	view *state.SessionView,
+	sid string,
+	opGen uint64,
+	resyncHint bool,
+	resyncSnap []session.QueueItem,
+	resyncErr error,
+) {
+	if !view.QueueNeedsResync || view.QueueOpGen != opGen {
+		return
+	}
+	if resyncHint {
+		if resyncErr == nil {
+			t.applyAuthoritativeQueueSnapshot(view, sid, resyncSnap)
+		}
+		return
+	}
+	// 因为提交本次写库时 QueueNeedsResync 尚未置位（如 A、B 连续入队且 DBWriter 先 A 败后 B 胜），
+	// 所以立即补发一次只读 ListQueue 对账任务，回流主线程核对 QueueOpGen 一致后精准对齐。
+	t.submitQueueResync(view, opGen)
+}
+
+func (t *Controller) submitQueueResync(view *state.SessionView, opGen uint64) {
+	a := t.App
+	if view == nil || view.Id == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return
+	}
+	rt, store, sid := a.RT, a.RT.Data.Store, view.Id
+	if !t.SubmitQueueDB(func() {
+		authoritative, loadErr := store.ListQueue(context.Background(), sid)
+		if loadErr != nil {
+			log.Printf("turnctl: resync authoritative queue failed session=%s: %v", sid, loadErr)
+			return
+		}
+		rt.Dispatch(func() {
+			if !t.isActiveQueueView(view, sid) || !view.QueueNeedsResync || view.QueueOpGen != opGen {
+				return
+			}
+			t.applyAuthoritativeQueueSnapshot(view, sid, authoritative)
+		})
+	}) {
+		log.Printf("turnctl: drop submitQueueResync session=%s: queue db writer closed", sid)
+	}
+}
+
 // recoverQueueWriteFailure 在同一 SubmitQueueDB 串行写任务内按需回读 SQLite 权威队列快照，
-// 随后经 rt.Dispatch 回到主线程弹错并记录日志；仅当视图存活、仍为当前活跃视图且 QueueOpGen 未推进时回写权威快照。
+// 随后经 rt.Dispatch 回到主线程弹错并记录日志；有效活跃视图若世代匹配且回读成功则即时覆写并清零 QueueNeedsResync，
+// 若因世代已推进或回读失败未能即时覆写，则置 QueueNeedsResync=true 待后续最新写胜收敛。
 func (t *Controller) recoverQueueWriteFailure(
 	rt *state.Runtime,
 	store *session.Store,
@@ -164,26 +289,16 @@ func (t *Controller) recoverQueueWriteFailure(
 	// 所以必须在主线程回调内判空并核对 QueueOpGen == opGen 后才回写权威快照，避免旧回读覆盖新乐观状态。
 	rt.Dispatch(func() {
 		a.PushToast(ui.Toast{Title: locales.AppQueueWriteFailedToast(errMsg), Type: "error"})
-		if !hasOpGen || loadErr != nil || view == nil || view.Disposed || view.QueueOpGen != opGen {
+		if !hasOpGen || !t.isActiveQueueView(view, sid) {
 			return
 		}
-		// 因为旧视图被替换成孤儿后可能尚未标记 Disposed，所以必须核对 a.Views[sid]，
-		// 禁止旧回调回写或调用 DeliveryBus.ClearSteered/PushSteered 污染新活跃视图。
-		if sid != "" && a.Views[sid] != nil && a.Views[sid] != view {
+		if loadErr != nil || view.QueueOpGen != opGen {
+			// 因为主线程已推进 QueueOpGen 或权威回读失败导致未能即时覆写，
+			// 所以标记 QueueNeedsResync，交由后续最新写胜操作按 SQLite 权威快照对账收敛。
+			view.QueueNeedsResync = true
 			return
 		}
-		view.Queue = authoritative
-		view.QueueOpGen++
-		if a.RT != nil && a.RT.Agent != nil && sid != "" {
-			bus := a.RT.Agent.DeliveryBus()
-			bus.ClearSteered(sid)
-			for _, it := range authoritative {
-				if it.Steered {
-					bus.PushSteered(sid, it)
-				}
-			}
-		}
-		t.NotifyQueueChanged()
+		t.applyAuthoritativeQueueSnapshot(view, sid, authoritative)
 	})
 }
 

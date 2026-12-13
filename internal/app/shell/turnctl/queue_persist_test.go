@@ -595,3 +595,182 @@ func TestQueueWriteFailureOrphanViewDoesNotPolluteActiveDeliveryBus(t *testing.T
 		t.Fatalf("孤儿视图被守卫拦截后不应回写覆盖其旧队列切片，实际=%+v", oldView.Queue)
 	}
 }
+
+func TestQueueWriteFailureResyncConvergence(t *testing.T) {
+	t.Run("consecutive_A_fail_then_B_win_resyncs_to_B_only", func(t *testing.T) {
+		ctx := context.Background()
+		tc, a, st := newTestTurnController(t)
+		a.RT.Agent = agent.NewKernel(st, agent.NewRegistry())
+		bus := a.RT.Agent.DeliveryBus()
+		drainUI := bindManualUIDispatch(a)
+
+		sum, err := st.Create(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execQueueTriggerSQL(t, st.Path(), fmt.Sprintf(`
+			CREATE TRIGGER fail_only_a_insert
+			BEFORE INSERT ON queue
+			WHEN NEW.session_id = '%s' AND NEW.body LIKE '%%poison-a%%'
+			BEGIN
+				SELECT RAISE(ABORT, 'poison_a_io_err');
+			END;
+		`, sum.ID))
+
+		view := &state.SessionView{Id: sum.ID}
+		a.Views[sum.ID] = view
+
+		// A（插话）与 B（普通）连续入队时 QueueNeedsResync 均为 false（!resyncHint），
+		// DBWriter 按 FIFO 先 A 败后 B 胜。
+		tc.EnqueueSteeredToView(view, "poison-a", nil)
+		tc.EnqueueToView(view, "keep-b", nil)
+		if len(view.Queue) != 2 || view.QueueOpGen != 2 || view.QueueNeedsResync {
+			t.Fatalf("连续入队乐观阶段异常：len=%d opGen=%d needsResync=%v", len(view.Queue), view.QueueOpGen, view.QueueNeedsResync)
+		}
+
+		// 第一轮冲刷：A 写败因 opGen=1!=2 置 QueueNeedsResync=true；
+		// B 写胜（!resyncHint）看到 QueueNeedsResync==true && QueueOpGen==2 立即触发 submitQueueResync。
+		a.RT.FlushDB()
+		drainUI()
+		if len(a.PendingToasts) != 1 || !strings.Contains(a.PendingToasts[0].Title, "poison_a_io_err") {
+			t.Fatalf("A 写败应弹出错误 Toast，实际=%+v", a.PendingToasts)
+		}
+
+		// 第二轮冲刷：只读 ListQueue 对账任务回流主线程，精确剔除幽灵 A 并同步清理 DeliveryBus 与 QueueNeedsResync。
+		a.RT.FlushDB()
+		drainUI()
+
+		if len(view.Queue) != 1 || view.Queue[0].Text != "keep-b" || view.Queue[0].Steered {
+			t.Fatalf("A 写败 B 写胜收敛后 view.Queue 必须仅含 B，实际=%+v", view.Queue)
+		}
+		if view.QueueNeedsResync {
+			t.Fatal("收敛完成后 view.QueueNeedsResync 必须清零为 false")
+		}
+		if got, _, ok := bus.PeekSteered(sum.ID); ok {
+			t.Fatalf("写败幽灵插话 A 经对账收敛后不得残留于 DeliveryBus，实际=%+v", got)
+		}
+		persisted, err := st.ListQueue(ctx, sum.ID)
+		if err != nil || len(persisted) != 1 || persisted[0].ID != view.Queue[0].ID || persisted[0].Text != "keep-b" {
+			t.Fatalf("内存 view.Queue 与 SQLite 权威快照不一致：mem=%+v db=%+v err=%v", view.Queue, persisted, err)
+		}
+	})
+
+	t.Run("prior_needs_resync_piggybacks_on_next_write_single_roundtrip", func(t *testing.T) {
+		ctx := context.Background()
+		tc, a, st := newTestTurnController(t)
+		a.RT.Agent = agent.NewKernel(st, agent.NewRegistry())
+		bus := a.RT.Agent.DeliveryBus()
+		drainUI := bindManualUIDispatch(a)
+
+		sum, err := st.Create(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execQueueTriggerSQL(t, st.Path(), fmt.Sprintf(`
+			CREATE TRIGGER fail_prior_a_insert
+			BEFORE INSERT ON queue
+			WHEN NEW.session_id = '%s' AND NEW.body LIKE '%%poison-prior-a%%'
+			BEGIN
+				SELECT RAISE(ABORT, 'prior_a_io_err');
+			END;
+		`, sum.ID))
+
+		view := &state.SessionView{Id: sum.ID}
+		a.Views[sum.ID] = view
+
+		// 先制造一笔因 QueueOpGen 推进未能即时覆写的写败，使主线程明确进入 QueueNeedsResync=true 状态，
+		// 同时内存队列与 DeliveryBus 均残留未落盘的幽灵 A。
+		tc.EnqueueSteeredToView(view, "poison-prior-a", nil)
+		view.QueueOpGen++
+		a.RT.FlushDB()
+		drainUI()
+		if !view.QueueNeedsResync {
+			t.Fatal("前序写败因 QueueOpGen 不匹配未能即时回滚时，必须置 view.QueueNeedsResync=true")
+		}
+		if len(view.Queue) != 1 || view.Queue[0].Text != "poison-prior-a" {
+			t.Fatalf("前序写败未能回滚时应暂保留现状等待后续写入收敛，实际=%+v", view.Queue)
+		}
+
+		// 在 QueueNeedsResync==true 时再写入 B：主线程采样 resyncHint=true，DBWriter 同任务顺带回读 ListQueue，
+		// 单次 FlushDB + drainUI 即可直接收敛（无需二次只读往返）。
+		tc.EnqueueToView(view, "keep-b", nil)
+		a.RT.FlushDB()
+		drainUI()
+
+		if len(view.Queue) != 1 || view.Queue[0].Text != "keep-b" || view.Queue[0].Steered {
+			t.Fatalf("前序已置 QueueNeedsResync 后再写入 B，单轮收敛后 view.Queue 必须仅含 B，实际=%+v", view.Queue)
+		}
+		if view.QueueNeedsResync {
+			t.Fatal("顺带回读应用权威快照后 view.QueueNeedsResync 必须清零为 false")
+		}
+		if got, _, ok := bus.PeekSteered(sum.ID); ok {
+			t.Fatalf("顺带回读应用权威快照后 DeliveryBus 不得残留幽灵插话 A，实际=%+v", got)
+		}
+		persisted, err := st.ListQueue(ctx, sum.ID)
+		if err != nil || len(persisted) != 1 || persisted[0].ID != view.Queue[0].ID || persisted[0].Text != "keep-b" {
+			t.Fatalf("内存 view.Queue 与 SQLite 权威快照不一致：mem=%+v db=%+v err=%v", view.Queue, persisted, err)
+		}
+	})
+
+	t.Run("remove_move_promote_and_newer_opgen_convergence", func(t *testing.T) {
+		ctx := context.Background()
+		tc, a, st := newTestTurnController(t)
+		a.RT.Agent = agent.NewKernel(st, agent.NewRegistry())
+		bus := a.RT.Agent.DeliveryBus()
+		drainUI := bindManualUIDispatch(a)
+
+		sum, err := st.Create(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q1, err := st.Enqueue(ctx, sum.ID, session.QueueItem{ID: "q-1", Text: "item-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q2, err := st.Enqueue(ctx, sum.ID, session.QueueItem{ID: "q-2", Text: "item-2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q3, err := st.Enqueue(ctx, sum.ID, session.QueueItem{ID: "q-3", Text: "item-3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. MoveQueueItem 在 QueueNeedsResync=true 时顺带回读并剔除内存幽灵项。
+		ghost := session.QueueItem{ID: "q-ghost", Text: "ghost-never-persisted"}
+		view := &state.SessionView{
+			Id:               sum.ID,
+			Queue:            []session.QueueItem{q1, q2, q3, ghost},
+			QueueNeedsResync: true,
+			Cancel:           func() {},
+		}
+		a.Views[sum.ID] = view
+
+		tc.MoveQueueItem(view, q2.ID, -1)
+		a.RT.FlushDB()
+		drainUI()
+		if view.QueueNeedsResync || len(view.Queue) != 3 || view.Queue[0].ID != q2.ID || view.Queue[1].ID != q1.ID || view.Queue[2].ID != q3.ID {
+			t.Fatalf("MoveQueueItem 写胜后应对账收敛并剔除幽灵项，needsResync=%v queue=%+v", view.QueueNeedsResync, view.Queue)
+		}
+
+		// 2. PromoteQueueItemToSteer 在 QueueNeedsResync=true 且后续又有新操作（opGen 推进）时，
+		// 旧 opGen 回调不得提前清零 QueueNeedsResync，须待最新操作 RemoveQueueItem 收敛。
+		view.Queue = append(view.Queue, ghost)
+		view.QueueNeedsResync = true
+		tc.PromoteQueueItemToSteer(view, q3.ID)
+		tc.RemoveQueueItem(view, q1.ID)
+		a.RT.FlushDB()
+		drainUI()
+
+		if view.QueueNeedsResync {
+			t.Fatal("最新操作 RemoveQueueItem 写胜收敛后 QueueNeedsResync 应清零为 false")
+		}
+		if len(view.Queue) != 2 || view.Queue[0].ID != q3.ID || !view.Queue[0].Steered || view.Queue[1].ID != q2.ID {
+			t.Fatalf("Promote + Remove 连续写胜收敛后队列顺序或状态异常，实际=%+v", view.Queue)
+		}
+		gotSteer, _, ok := bus.PeekSteered(sum.ID)
+		if !ok || gotSteer.ID != q3.ID {
+			t.Fatalf("收敛后 DeliveryBus 应保留已提升的 q3 插话，实际 ok=%v item=%+v", ok, gotSteer)
+		}
+	})
+}

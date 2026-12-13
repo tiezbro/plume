@@ -8,16 +8,22 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/uischema"
 
+	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
+	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	"plume/internal/plugin/host/capgate"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
@@ -435,5 +441,338 @@ func TestWirePluginBackendRuntimeUsageScanFullFieldsAndPagination(t *testing.T) 
 		if !errors.As(err, &pe) || pe.Code != pluginapi.CodeInvalidArgument {
 			t.Fatalf("expected CodeInvalidArgument for %+v, got %v", bad, err)
 		}
+	}
+}
+
+func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T) {
+	h := newHarness(t)
+	h.app.setGateway(testGateway)
+	h.app.Prefs.ReduceMotion = "on"
+
+	// 预先写入旧偏好，验证 plume.review 一次性 DefaultEffort 种子迁移生效。
+	if err := h.app.Prefs.SavePluginSettings("plume.review", map[string]string{"defaultEffort": "high"}); err != nil {
+		t.Fatalf("seed legacy plume.review settings: %v", err)
+	}
+
+	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
+		return h.app.Prefs.PluginEnabled(id, true)
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
+	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
+	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
+	}
+	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
+		t.Fatalf("shellbuiltin.Init failed: %v", err)
+	}
+	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	t.Cleanup(unregV2)
+
+	h.applyUntil("3 个 onStartup 纯契约内置插件就绪且 plume.usage 已登记启用", func() bool {
+		ready := map[string]bool{}
+		usageEnabled := false
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.Phase == "ready" {
+				ready[e.ID] = true
+			}
+			if e.ID == "plume.usage" && e.Status == "enabled" {
+				usageEnabled = true
+			}
+		}
+		return ready["plume.session-status-cards"] && usageEnabled && ready["plume.review"] && ready["plume.sessions"]
+	})
+
+	cat := h.app.RT.Ext.Plugins.Catalog(locales.In("zh-Hans"))
+	byID := make(map[string]stateplugins.PluginOverview, len(cat))
+	for _, item := range cat {
+		byID[item.ID] = item
+	}
+	wantMeta := map[string]stateplugins.PluginCategory{
+		"plume.session-status-cards": stateplugins.CategoryAppearance,
+		"plume.usage":                stateplugins.CategoryWorkspace,
+		"plume.review":               stateplugins.CategoryWorkflow,
+		"plume.sessions":             stateplugins.CategoryCollaboration,
+	}
+	for id, wantCat := range wantMeta {
+		item, ok := byID[id]
+		if !ok {
+			t.Fatalf("pure contract builtin plugin %q missing from Catalog", id)
+		}
+		if item.Source != stateplugins.SourceBuiltin || item.Origin != "builtin" || item.Status != stateplugins.StatusEnabled || item.Category != wantCat {
+			t.Fatalf("unexpected catalog overview for %s: %+v (want cat=%v)", id, item, wantCat)
+		}
+		if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, id, false); err != nil {
+			t.Fatalf("disable pure contract plugin %s failed: %v", id, err)
+		}
+		if h.app.Prefs.PluginEnabled(id, true) {
+			t.Fatalf("disabling %s should persist false to prefs", id)
+		}
+		if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, id, true); err != nil {
+			t.Fatalf("re-enable pure contract plugin %s failed: %v", id, err)
+		}
+		if !h.app.Prefs.PluginEnabled(id, false) {
+			t.Fatalf("re-enabling %s should persist true to prefs", id)
+		}
+	}
+
+	// 验证 plume.review 的旧 DefaultEffort="high" 种子生效（不传 --effort 时生成 4 路深度审阅提示词）。
+	s1 := seedTestSession(t, h, "种子迁移校验", nil)
+	type cmdOut struct {
+		resp pluginapi.CommandExecResponse
+		err  error
+	}
+	ch := make(chan cmdOut, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, _, err := pluginRT.CommandHub().Execute(ctx, "/review", "", s1.ID, h.app.SessionCWD(s1.ID))
+		ch <- cmdOut{resp: resp, err: err}
+	}()
+	var got cmdOut
+	h.applyUntil("执行 /review 验证 DefaultEffort 种子迁移", func() bool {
+		select {
+		case got = <-ch:
+			return true
+		default:
+			return false
+		}
+	})
+	if got.err != nil || !got.resp.Handled || !strings.Contains(got.resp.Prompt, "`high`") {
+		t.Fatalf("legacy DefaultEffort=high seed did not take effect: err=%v resp=%+v", got.err, got.resp)
+	}
+}
+
+func TestHostActionOpenPanelFilePreviewAndPathGuard(t *testing.T) {
+	h := newHarness(t)
+	h.app.Prefs.ReduceMotion = "on"
+	wsDir := t.TempDir()
+	s1, err := h.store.CreateWithOptions(context.Background(), session.CreateOptions{Title: "预览校验", CWD: wsDir})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	h.app.Sessions = append(h.app.Sessions, s1)
+	h.app.CurrentID = s1.ID
+
+	scratchDir, err := h.app.RT.Data.ScratchMgr.EnsureSessionDir(s1.ID)
+	if err != nil {
+		t.Fatalf("ensure scratch dir: %v", err)
+	}
+	intentFile := filepath.Join(scratchDir, "review", "intent.md")
+	if err := os.MkdirAll(filepath.Dir(intentFile), 0o700); err != nil {
+		t.Fatalf("mkdir review dir: %v", err)
+	}
+	if err := os.WriteFile(intentFile, []byte("# Review Brief\n\nIntent body"), 0o600); err != nil {
+		t.Fatalf("write intent.md: %v", err)
+	}
+
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("write secret file: %v", err)
+	}
+	escapeLink := filepath.Join(scratchDir, "escape.md")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Fatalf("create file escape symlink: %v", err)
+	}
+	danglingScratchLink := filepath.Join(scratchDir, "dangling.md")
+	if err := os.Symlink(filepath.Join(outsideDir, "nonexistent.txt"), danglingScratchLink); err != nil {
+		t.Fatalf("create dangling scratch symlink: %v", err)
+	}
+	danglingCwdLink := filepath.Join(wsDir, "dangling_cwd.md")
+	if err := os.Symlink(filepath.Join(outsideDir, "nonexistent_cwd.txt"), danglingCwdLink); err != nil {
+		t.Fatalf("create dangling cwd symlink: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(scratchDir, "review", "escape_dir")); err != nil {
+		t.Fatalf("create ancestor escape symlink in scratch: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(wsDir, "escape_ws_dir")); err != nil {
+		t.Fatalf("create ancestor escape symlink in cwd: %v", err)
+	}
+	if err := os.Symlink("loop_b", filepath.Join(scratchDir, "loop_a")); err != nil {
+		t.Fatalf("create symlink loop_a: %v", err)
+	}
+	if err := os.Symlink("loop_a", filepath.Join(scratchDir, "loop_b")); err != nil {
+		t.Fatalf("create symlink loop_b: %v", err)
+	}
+
+	// 建立另一个独立会话的 scratch 文件，验证跨会话 scratch 越权路径绝不放行。
+	s2, err := h.store.CreateWithOptions(context.Background(), session.CreateOptions{Title: "其他会话", CWD: t.TempDir()})
+	if err != nil {
+		t.Fatalf("create other session: %v", err)
+	}
+	h.app.Sessions = append(h.app.Sessions, s2)
+	otherScratchDir, err := h.app.RT.Data.ScratchMgr.EnsureSessionDir(s2.ID)
+	if err != nil {
+		t.Fatalf("ensure other scratch dir: %v", err)
+	}
+	otherIntentFile := filepath.Join(otherScratchDir, "review", "intent.md")
+	if err := os.MkdirAll(filepath.Dir(otherIntentFile), 0o700); err != nil {
+		t.Fatalf("mkdir other review dir: %v", err)
+	}
+	if err := os.WriteFile(otherIntentFile, []byte("# Other Secret Brief"), 0o600); err != nil {
+		t.Fatalf("write other intent.md: %v", err)
+	}
+
+	runHostAction := func(act uischema.HostAction) (json.RawMessage, error) {
+		type res struct {
+			raw json.RawMessage
+			err error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			raw, err := h.app.handlePluginHostAction(ctx, "plume.review", act)
+			ch <- res{raw: raw, err: err}
+		}()
+		var got res
+		h.applyUntil("执行 HostAction file_preview", func() bool {
+			select {
+			case got = <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+		return got.raw, got.err
+	}
+
+	// 1. 相对路径 review/intent.md 安全解析到当前会话 scratch 并打开预览标签。
+	if _, err := runHostAction(uischema.HostAction{
+		Kind:         uischema.HostActionOpenPanel,
+		Target:       "file_preview",
+		Payload:      map[string]any{"path": "review/intent.md"},
+		GestureToken: "g-1",
+	}); err != nil {
+		t.Fatalf("relative file_preview failed: %v", err)
+	}
+	tab := h.app.ActivePanelTab()
+	if !h.app.Panels.PanelOpen || tab == nil || tab.Kind != state.PanelPreview || tab.Preview == nil || filepath.Clean(tab.Preview.Path) != filepath.Clean(intentFile) {
+		t.Fatalf("expected preview tab for %q, got open=%v tab=%+v", intentFile, h.app.Panels.PanelOpen, tab)
+	}
+
+	// 2. 分屏场景：当前激活会话切至 s2 后，携带 payload.sessionId=s1 仍可合法打开 s1 自身 scratch 绝对路径。
+	h.app.CurrentID = s2.ID
+	if _, err := runHostAction(uischema.HostAction{
+		Kind:         uischema.HostActionOpenPanel,
+		Target:       "file_preview",
+		Payload:      map[string]any{"path": intentFile, "sessionId": s1.ID},
+		GestureToken: "g-split",
+	}); err != nil {
+		t.Fatalf("explicit sessionId split-pane file_preview failed: %v", err)
+	}
+	h.app.CurrentID = s1.ID
+
+	// 3. 越权路径（.. 穿越、工作区外绝对路径、跨会话 scratch 绝对路径、文件软链、祖先软链+不存在文件、悬空软链、软链环、空路径）一律拒绝。
+	badPaths := []string{
+		"../secret.txt",
+		"../../etc/passwd",
+		outsideFile,
+		otherIntentFile,
+		escapeLink,
+		"escape.md",
+		danglingScratchLink,
+		"dangling.md",
+		"dangling_cwd.md",
+		"review/escape_dir/future.md",
+		"escape_ws_dir/missing.md",
+		"loop_a",
+		"   ",
+	}
+	for _, badPath := range badPaths {
+		if _, err := runHostAction(uischema.HostAction{
+			Kind:         uischema.HostActionOpenPanel,
+			Target:       "file_preview",
+			Payload:      map[string]any{"path": badPath},
+			GestureToken: "g-bad",
+		}); err == nil {
+			t.Fatalf("expected unsafe preview path %q to be rejected", badPath)
+		}
+	}
+
+	// 4. 即使当前无活跃会话（scratchDir == ""），任何 scratch 绝对路径也必须被拒绝，不得回退放行 scratchBase。
+	h.app.CurrentID = ""
+	if _, err := runHostAction(uischema.HostAction{
+		Kind:         uischema.HostActionOpenPanel,
+		Target:       "file_preview",
+		Payload:      map[string]any{"path": otherIntentFile},
+		GestureToken: "g-empty-sid",
+	}); err == nil {
+		t.Fatalf("expected cross-session scratch path %q to be rejected when sessionId is empty", otherIntentFile)
+	}
+}
+
+func TestStartPaneFingerprintChangeNotifiesPanelDomain(t *testing.T) {
+	h := newHarness(t)
+	h.app.Prefs.ReduceMotion = "on"
+	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(string) bool { return true })
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
+	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
+	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
+	}
+	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
+		t.Fatalf("shellbuiltin.Init failed: %v", err)
+	}
+	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	t.Cleanup(unreg)
+
+	h.applyUntil("plume.review 就绪", func() bool {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == "plume.review" && e.Phase == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+
+	s1, err := h.store.CreateWithOptions(context.Background(), session.CreateOptions{Title: "指纹测试会话", CWD: t.TempDir()})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	h.app.Sessions = append(h.app.Sessions, s1)
+	h.app.CurrentID = s1.ID
+	h.settle()
+
+	panelBefore := h.app.Signals.Signal(kit.DomainPanel).Peek()
+	pluginsBefore := h.app.Signals.Signal(kit.DomainPlugins).Peek()
+	sidebarBefore := h.app.Signals.Signal(kit.DomainSidebar).Peek()
+	fpBefore := h.app.PluginSurfaces.StartPaneFingerprint()
+
+	args, _ := json.Marshal(map[string]any{
+		"background":     "校验 StartPaneFingerprint 增量通知",
+		"implementation": "写入审阅简报以触发 StartPaneItem 发布",
+	})
+	out := runAgentToolWithHarness(t, h, pluginRT, "plume.review/review_brief", &agent.ToolContext{
+		SessionID:  s1.ID,
+		CallID:     "call-fp-1",
+		IsTopLevel: true,
+		Scratch:    h.app.RT.Data.ScratchMgr,
+	}, args)
+	if out.IsError {
+		t.Fatalf("review_brief failed: %s", out.Content)
+	}
+
+	h.applyUntil("StartPaneFingerprint 变化通知 DomainPanel 与 DomainPlugins", func() bool {
+		return h.app.PluginSurfaces.StartPaneFingerprint() != fpBefore &&
+			h.app.Signals.Signal(kit.DomainPanel).Peek() > panelBefore &&
+			h.app.Signals.Signal(kit.DomainPlugins).Peek() > pluginsBefore
+	})
+	if h.app.Signals.Signal(kit.DomainSidebar).Peek() != sidebarBefore {
+		t.Fatal("仅 StartPaneItem 变化不应误触发 DomainSidebar 刷新")
 	}
 }

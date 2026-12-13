@@ -12,11 +12,16 @@ import (
 
 // SessionSummary 描述宿主返回的会话元信息摘要。
 type SessionSummary struct {
-	ID      string `json:"id"`
-	Title   string `json:"title,omitempty"`
-	CWD     string `json:"cwd,omitempty"`
-	Status  string `json:"status,omitempty"`
-	Updated int64  `json:"updatedAtUnix,omitempty"`
+	ID                string   `json:"id"`
+	Title             string   `json:"title,omitempty"`
+	CWD               string   `json:"cwd,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	Updated           int64    `json:"updatedAtUnix,omitempty"`
+	UserUtterances    []string `json:"userUtterances,omitempty"`
+	ApprovedPlanTitle string   `json:"approvedPlanTitle,omitempty"`
+	ApprovedPlanFile  string   `json:"approvedPlanFile,omitempty"`
+	IsTopLevel        bool     `json:"isTopLevel,omitempty"`
+	ProjectID         string   `json:"projectId,omitempty"`
 }
 
 // SessionSendRequest 描述向目标会话写入消息或草稿的请求（sessions.write）。

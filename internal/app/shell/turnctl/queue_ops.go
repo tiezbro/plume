@@ -161,10 +161,14 @@ func (t *Controller) MoveQueueItem(view *state.SessionView, itemID string, delta
 	opGen := view.QueueOpGen
 	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 		rt, store, sid := a.RT, a.RT.Data.Store, view.Id
+		// 主线程提交前采样待对账标记，避免后台 DBWriter 协程越界读取 *state.SessionView。
+		resyncHint := view.QueueNeedsResync
 		if !t.SubmitQueueDB(func() {
 			if err := store.MoveQueueItem(context.Background(), sid, itemID, delta); err != nil {
 				t.recoverQueueWriteFailure(rt, store, view, sid, "MoveQueueItem", opGen, true, err)
+				return
 			}
+			t.finishQueueWriteSuccess(rt, store, view, sid, "MoveQueueItem", opGen, resyncHint)
 		}) {
 			log.Printf("turnctl: drop MoveQueueItem session=%s item=%s delta=%d: queue db writer closed", sid, itemID, delta)
 		}
@@ -204,10 +208,14 @@ func (t *Controller) PromoteQueueItemToSteer(view *state.SessionView, itemID str
 	}
 	if view.Id != "" && a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 		rt, store, sid, steer := a.RT, a.RT.Data.Store, view.Id, allowSteer
+		// 主线程提交前采样待对账标记，避免后台 DBWriter 协程越界读取 *state.SessionView。
+		resyncHint := view.QueueNeedsResync
 		if !t.SubmitQueueDB(func() {
 			if err := store.PromoteQueueItem(context.Background(), sid, itemID, steer); err != nil {
 				t.recoverQueueWriteFailure(rt, store, view, sid, "PromoteQueueItem", opGen, true, err)
+				return
 			}
+			t.finishQueueWriteSuccess(rt, store, view, sid, "PromoteQueueItem", opGen, resyncHint)
 		}) {
 			log.Printf("turnctl: drop PromoteQueueItem session=%s item=%s: queue db writer closed", sid, itemID)
 		}

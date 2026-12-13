@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import {
+  CAPABILITIES,
   DEFAULT_BUSY_RETRY_AFTER_MS,
   DEFAULT_HUMAN_REQUEST_TIMEOUT_MS,
   ENGINE_TURN_ACTIONS,
@@ -22,27 +23,37 @@ import {
   MAX_ENGINE_DIFF_BYTES,
   MAX_ENGINE_DIFF_PATH_BYTES,
   MAX_ENGINE_SLASH_COMMANDS,
+  MAX_START_PANE_PATH_LEN,
   MAX_STDIO_CHUNK_BYTES,
   MAX_TIMEOUT_MS,
+  NATIVE_VIEW_KINDS,
   NOTIFY_OPS,
   OPS,
   PROTOCOL_VERSION,
   PluginError,
+  UI_SLOT_KINDS,
+  UI_SLOT_PRESENTATIONS,
   V2_0_RANGE,
   V2_1_RANGE,
   decodeFrame,
   definePlugin,
   encodeFrame,
+  isMountableViewSlot,
   isNotifyOp,
+  isSafeRelativePath,
   isValidAllowedBinaryName,
   isValidCapability,
   isValidEngineTurnAction,
   isValidEngineTurnEventKind,
   isValidMountSeq,
+  isValidNativeViewKind,
   isValidOp,
   isValidUISlotKind,
-  UI_SLOT_KINDS,
+  isValidUISlotPresentation,
+  publishStartPaneItem,
   validateAskHumanAction,
+  validateStartPaneItem,
+  validateUISlotPresentation,
 } from "../src/index.ts";
 import { createTestHarness } from "../src/testing.ts";
 
@@ -3492,5 +3503,306 @@ test("session_mark declarative document and paginated usage.scan wire contracts"
     assert.equal(out.page2.records[0].missCause, "prefix_changed");
   } finally {
     await harness.close();
+  }
+});
+
+test("host_native presentation, NativeViewKind, StartPaneItem validation and enums", () => {
+  assert.deepEqual([...UI_SLOT_PRESENTATIONS], ["html", "host_native"]);
+  assert.equal(isValidUISlotPresentation("html"), true);
+  assert.equal(isValidUISlotPresentation("host_native"), true);
+  assert.equal(isValidUISlotPresentation("webview"), false);
+
+  assert.deepEqual([...NATIVE_VIEW_KINDS], [
+    "summary_card",
+    "diff",
+    "gallery",
+    "child_session",
+    "terminal",
+    "web_surface",
+  ]);
+  for (const kind of NATIVE_VIEW_KINDS) {
+    assert.equal(isValidNativeViewKind(kind), true);
+  }
+  assert.equal(isValidNativeViewKind("custom"), false);
+
+  assert.ok(UI_SLOT_KINDS.includes("start_pane_item"));
+  assert.equal(isValidUISlotKind("start_pane_item"), true);
+  assert.ok(CAPABILITIES.includes("sessions.peer"));
+  assert.equal(isValidCapability("sessions.peer"), true);
+
+  assert.equal(isMountableViewSlot("tool_card"), true);
+  assert.equal(isMountableViewSlot("page"), true);
+  assert.equal(isMountableViewSlot("start_pane_item"), false);
+  assert.equal(isMountableViewSlot("composer_item"), false);
+
+  // 合法 slot presentation 组合。
+  validateUISlotPresentation({
+    kind: "tool_card",
+    id: "review-card",
+    presentation: "host_native",
+    nativeView: "summary_card",
+  });
+  validateUISlotPresentation({
+    kind: "panel",
+    id: "html-panel",
+    presentation: "html",
+    entry: "ui/panel.html",
+  });
+  validateUISlotPresentation({
+    kind: "start_pane_item",
+    id: "start-item",
+  });
+
+  // 非法 slot presentation 组合全部抛 invalid_manifest。
+  for (const badSlot of [
+    { kind: "tool_card", id: "s1", presentation: "host_native" },
+    { kind: "tool_card", id: "s1", presentation: "host_native", nativeView: "unknown" },
+    { kind: "panel", id: "s1", presentation: "host_native", nativeView: "diff", entry: "ui/p.html" },
+    { kind: "start_pane_item", id: "s1", presentation: "host_native", nativeView: "summary_card" },
+    { kind: "panel", id: "s1", nativeView: "diff" },
+    { kind: "panel", id: "s1", presentation: "html", nativeView: "diff", entry: "ui/p.html" },
+    { kind: "start_pane_item", id: "s1", entry: "ui/p.html" },
+  ]) {
+    assert.throws(
+      () => validateUISlotPresentation(badSlot),
+      (err) => err instanceof PluginError && err.code === "invalid_manifest",
+    );
+  }
+
+  // StartPaneItem 与安全相对路径正反例。
+  assert.equal(isSafeRelativePath("review/intent.md"), true);
+  for (const badPath of [
+    "",
+    "../secret.md",
+    "a/../b.md",
+    "./a.md",
+    "/etc/passwd",
+    "a/",
+    "a//b",
+    "a\\b.md",
+    "file://a.md",
+    "a".repeat(MAX_START_PANE_PATH_LEN + 1),
+  ]) {
+    assert.equal(isSafeRelativePath(badPath), false, `expected unsafe path rejected: ${badPath}`);
+  }
+
+  validateStartPaneItem({
+    id: "review-intent",
+    kind: "review",
+    title: "审阅简报",
+    subtitle: "review/intent.md",
+    badge: "待审阅",
+    icon: "file-text",
+    tone: "info",
+    targetSlotId: "review-card",
+    targetPath: "review/intent.md",
+    sessionId: "sess-1",
+    actionId: "open-intent",
+    order: 10,
+    updatedAt: 1700000100,
+  });
+
+  for (const badItem of [
+    { id: "BadID", kind: "review", title: "x" },
+    { id: "ok", kind: "bad kind", title: "x" },
+    { id: "ok", kind: "review", title: "" },
+    { id: "ok", kind: "review", title: "x", tone: "amber" },
+    { id: "ok", kind: "review", title: "x", targetPath: "../escape.md" },
+    { id: "ok", kind: "review", title: "x", sessionId: "bad session" },
+    { id: "ok", kind: "review", title: "x", order: 10001 },
+    { id: "ok", kind: "review", title: "x", updatedAt: -1 },
+  ]) {
+    assert.throws(
+      () => validateStartPaneItem(badItem),
+      (err) => err instanceof PluginError && err.code === "invalid_argument",
+    );
+  }
+});
+
+test("PeerSessionsClient, extended SessionSummary and publishStartPaneItem end-to-end", async () => {
+  const seenActions = [];
+  const plugin = definePlugin({
+    id: "com.example.p7s1",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.tool("peer_and_start_pane", async (_input, run) => {
+        const sum = await run.sessions.get("sess-1");
+        assert.deepEqual(sum.userUtterances, ["first prompt", "second prompt"]);
+        assert.equal(sum.approvedPlanTitle, "Plan 07");
+        assert.equal(sum.approvedPlanFile, "plans/plan07.md");
+        assert.equal(sum.isTopLevel, true);
+        assert.equal(sum.projectId, "proj-1");
+
+        await assert.rejects(
+          () => run.peerSessions.read({ to: "  " }),
+          (err) => err instanceof PluginError && err.code === "invalid_argument",
+        );
+        await assert.rejects(
+          () => run.peerSessions.send({ to: "rev", message: "  " }),
+          (err) => err instanceof PluginError && err.code === "invalid_argument",
+        );
+
+        const listed = await run.peerSessions.list({ linked: true, limit: 20, query: "rev" });
+        const readRes = await run.peerSessions.read({ to: "reviewer", start: "tail", maxChars: 4000 });
+        const sent = await ctx.peerSessions.send({ to: "reviewer", message: "please check" });
+        const recs = await ctx.peerSessions.receipts({ letterIds: [sent.letterId] });
+
+        await assert.rejects(
+          () => ctx.publishStartPaneItem(0, { id: "bad", kind: "plan", title: "Bad" }),
+          (err) => err instanceof PluginError && err.code === "invalid_argument",
+        );
+        await assert.rejects(
+          () =>
+            publishStartPaneItem(ctx, 1, {
+              id: "bad-path",
+              kind: "review",
+              title: "Bad",
+              targetPath: "../escape.md",
+            }),
+          (err) => err instanceof PluginError && err.code === "invalid_argument",
+        );
+
+        await ctx.publishStartPaneItem(1, {
+          id: "review-intent",
+          kind: "review",
+          title: "Review Intent",
+          targetPath: "review/intent.md",
+          sessionId: "sess-1",
+          tone: "info",
+          order: 5,
+        });
+        await publishStartPaneItem(ctx, 2, {
+          id: "global-summary",
+          kind: "summary",
+          title: "Global Summary",
+        });
+
+        return { output: { listed, readRes, sent, recs } };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin, {
+    sessionId: "sess-1",
+    capabilities: ["sessions.read", "sessions.peer", "ui.publish"],
+    sessions: [
+      {
+        id: "sess-1",
+        title: "Main",
+        cwd: "/workspace",
+        status: "active",
+        updatedAtUnix: 1700000000,
+        userUtterances: ["first prompt", "second prompt"],
+        approvedPlanTitle: "Plan 07",
+        approvedPlanFile: "plans/plan07.md",
+        isTopLevel: true,
+        projectId: "proj-1",
+      },
+    ],
+    handlers: {
+      capabilities: {
+        "sessions.peer": (req) => {
+          seenActions.push({ action: req.action, sessionId: req.sessionId });
+          switch (req.action) {
+            case "list":
+              return {
+                data: {
+                  self: { sessionId: req.sessionId, name: "main" },
+                  items: [{ id: "sess-rev", address: "reviewer [sess-rev]", status: "idle", linked: true }],
+                  total: 1,
+                  offset: 0,
+                  limit: 20,
+                  hasMore: false,
+                },
+              };
+            case "read":
+              return {
+                data: {
+                  sessionId: "sess-rev",
+                  start: "tail",
+                  offset: 0,
+                  returned: 1,
+                  totalMatched: 1,
+                  totalMessages: 1,
+                  hasMore: false,
+                  messages: [{ seq: 1, role: "assistant", text: "looks good" }],
+                },
+              };
+            case "send":
+              return {
+                data: {
+                  letterId: "let-99",
+                  fromSession: req.sessionId,
+                  toSession: "sess-rev",
+                  fate: "queued",
+                },
+              };
+            case "receipts":
+              return {
+                data: {
+                  receipts: [
+                    {
+                      letterId: "let-99",
+                      fromSession: req.sessionId,
+                      toSession: "sess-rev",
+                      fate: "delivered",
+                    },
+                  ],
+                },
+              };
+            default:
+              throw new PluginError("invalid_argument", "unexpected action");
+          }
+        },
+      },
+    },
+  });
+
+  try {
+    const { result } = await harness.callTool("peer_and_start_pane", {});
+    assert.deepEqual(seenActions, [
+      { action: "list", sessionId: "sess-1" },
+      { action: "read", sessionId: "sess-1" },
+      { action: "send", sessionId: "sess-1" },
+      { action: "receipts", sessionId: "sess-1" },
+    ]);
+    assert.equal(result.output.listed.items[0].id, "sess-rev");
+    assert.equal(result.output.readRes.messages[0].text, "looks good");
+    assert.equal(result.output.sent.letterId, "let-99");
+    assert.equal(result.output.recs.receipts[0].fate, "delivered");
+
+    const published = harness.publishedUIs();
+    assert.equal(published.length, 2);
+    assert.equal(published[0].surfaceId, "session:sess-1:review-intent");
+    assert.equal(published[0].slotId, "start_pane_item");
+    assert.equal(published[0].revision, 1);
+    assert.equal(published[0].document?.slot, "start_pane_item");
+    assert.equal(published[0].document?.startPaneItem?.targetPath, "review/intent.md");
+    assert.equal(published[1].surfaceId, "global-summary");
+    assert.equal(published[1].slotId, "start_pane_item");
+    assert.equal(published[1].document?.startPaneItem?.id, "global-summary");
+  } finally {
+    await harness.close();
+  }
+
+  // 未授权 sessions.peer 必须被拒绝。
+  const deniedPlugin = definePlugin({
+    id: "com.example.p7deny",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.tool("try_peer", async (_input, run) => {
+        await run.peerSessions.list();
+        return { content: "ok" };
+      });
+    },
+  });
+  const deniedHarness = await createTestHarness(deniedPlugin);
+  try {
+    await assert.rejects(
+      () => deniedHarness.callTool("try_peer", {}),
+      (err) => err instanceof PluginError && err.code === "permission_denied",
+    );
+  } finally {
+    await deniedHarness.close();
   }
 });

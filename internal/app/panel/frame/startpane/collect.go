@@ -11,24 +11,29 @@ import (
 	"plume/internal/core/agent/runtime/wakeups"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 )
 
 // CollectCallbacks 定义由 panel/frame 注入的全部只读定位与打开回调（零跨垂直域反向依赖）。
 type CollectCallbacks struct {
-	LaunchKind          func(kind state.PanelTabKind)
-	OpenTasksPanel      func(locateJobID string)
-	OpenGitPanel        func()
-	OpenFilePreview     func(path string)
-	OpenPlanPanel       func(sid, reqID, title, filePath, md string)
-	OpenImagesLightbox  func(imgs []llm.Content, index int)
-	OpenURL             func(rawURL, sid string, forceExternal bool) error
-	OpenBrowserOmnibox  func(sid, cwd, raw string)
-	OpenPullRequest     func(prKey string)
-	OpenSubagentTask    func(sid, taskID string)
-	OpenSideChatSession func(parentID, sideID string)
-	OpenPreviewArtifact func(sid, snapID string)
-	CanOpenGitPanel     bool
+	LaunchKind           func(kind state.PanelTabKind)
+	OpenTasksPanel       func(locateJobID string)
+	OpenGitPanel         func()
+	OpenFilePreview      func(path string)
+	OpenPlanPanel        func(sid, reqID, title, filePath, md string)
+	OpenImagesLightbox   func(imgs []llm.Content, index int)
+	OpenURL              func(rawURL, sid string, forceExternal bool) error
+	OpenBrowserOmnibox   func(sid, cwd, raw string)
+	OpenPullRequest      func(prKey string)
+	OpenSubagentTask     func(sid, taskID string)
+	OpenSideChatSession  func(parentID, sideID string)
+	OpenPreviewArtifact  func(sid, snapID string)
+	OpenPluginSlot       func(pluginID, slotID string)
+	OpenSession          func(sessionID string)
+	TriggerStartPaneItem func(entry pluginsurface.StartPaneEntry) error
+	PluginStartItems     []pluginsurface.StartPaneEntry
+	CanOpenGitPanel      bool
 }
 
 // CollectAllSections 汇总当前会话全部 11 类动态分区快照，严格按 SectionCatalog 确定性顺序产出。
@@ -55,7 +60,7 @@ func CollectAllSections(
 		}
 	}
 	loading := func(id string) bool { return a.Views[id] != nil && a.Views[id].Loading }
-	return []SectionSnapshot{
+	sections := []SectionSnapshot{
 		BuildPRSection(plug.PullRequests, cb.OpenPullRequest, func() {
 			if cb.OpenPullRequest != nil {
 				cb.OpenPullRequest("")
@@ -75,6 +80,7 @@ func CollectAllSections(
 		collectUploadsSection(cwd, scratchRoot, h.uploadImages, h.uploadFiles, cb),
 		collectSkillsUsedSection(a.Composer.Ac.Skills, h.skillNames, cb),
 	}
+	return mergePluginStartPaneItems(a, sections, sid, cwd, scratchRoot, cb)
 }
 
 func collectSubagentsSection(sessions []session.Summary, loading func(string) bool, sid string, tasks []state.StartPaneSubagentItem, cb CollectCallbacks) SectionSnapshot {

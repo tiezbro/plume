@@ -284,7 +284,7 @@ func decodeCapabilityGrantNode(n *strictjson.Node) (CapabilityGrant, error) {
 func decodeUISlotNode(n *strictjson.Node) (UISlotDecl, error) {
 	req := []string{"kind", "id"}
 	opt := []string{
-		"title", "entry", "icon", "pageId",
+		"title", "entry", "presentation", "nativeView", "icon", "pageId",
 		"extensions", "languages", "tools",
 		"order", "multiInstance", "toolbar",
 		"navPlacement", "defaultNavSlot", "settingsNavGroup",
@@ -299,6 +299,8 @@ func decodeUISlotNode(n *strictjson.Node) (UISlotDecl, error) {
 		ID:               r.ReqStr("id"),
 		Title:            r.OptStr("title"),
 		Entry:            r.OptStr("entry"),
+		Presentation:     UISlotPresentation(r.OptStr("presentation")),
+		NativeView:       NativeViewKind(r.OptStr("nativeView")),
 		Icon:             r.OptStr("icon"),
 		PageID:           r.OptStr("pageId"),
 		Extensions:       r.OptStrs("extensions"),
@@ -315,6 +317,9 @@ func decodeUISlotNode(n *strictjson.Node) (UISlotDecl, error) {
 	}
 	if r.Err != nil {
 		return UISlotDecl{}, r.Err
+	}
+	if (n.Get("presentation") != nil && s.Presentation == "") || (n.Get("nativeView") != nil && s.NativeView == "") {
+		return UISlotDecl{}, fmt.Errorf("uiSlot %q presentation or nativeView must not be empty when present", s.ID)
 	}
 	if ord, _, err := n.OptInt64("order"); err != nil || ord < -10000 || ord > 10000 {
 		return UISlotDecl{}, fmt.Errorf("order must be integer in -10000..10000")

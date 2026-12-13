@@ -33,7 +33,7 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
 	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
-	if err := shellbuiltin.RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
+	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
 	shellbuiltin.AttachExternalRuntime(h.app.RT.Ext.Plugins, pluginRT)

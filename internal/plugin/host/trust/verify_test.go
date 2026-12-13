@@ -419,3 +419,252 @@ func writeNodePluginDir(t *testing.T, pluginDir, id, version string, bundle []by
 	}
 	return rawManifest, artSHA, uiDigest
 }
+
+func TestVerifyReservedPlumeNamespaceDecisionMatrix(t *testing.T) {
+	officialPub, officialPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdPub, thirdPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedPub, revokedPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unknownPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPrefixPub, noPrefixPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := t.TempDir()
+	pluginDir := filepath.Join(base, "plume.usage")
+	bundleBytes := []byte("export default { ok: true };\n")
+	uiFiles := map[string][]byte{"ui/index.html": []byte("<h1>usage</h1>")}
+	_, artSHA, uiDigest := writeNodePluginDir(t, pluginDir, "plume.usage", "2.0.0", bundleBytes, uiFiles)
+
+	// 刻意使用非紧凑缩进格式清单并写盘，验证 Ed25519 验签始终严格基于原始未改字节而非改写后 JSON。
+	prettyManifest := []byte("{\n" +
+		"  \"manifestVersion\": 2,\n" +
+		"  \"id\": \"plume.usage\",\n" +
+		"  \"version\": \"2.0.0\",\n" +
+		"  \"displayName\": \"Plume Usage <v2>\",\n" +
+		"  \"api\": { \"major\": 2, \"minMinor\": 0, \"maxMinor\": 0 },\n" +
+		"  \"runtime\": \"node\",\n" +
+		"  \"artifacts\": {\n" +
+		"    \"any\": {\n" +
+		"      \"path\": \"dist/index.mjs\",\n" +
+		"      \"sha256\": \"" + artSHA + "\",\n" +
+		"      \"size\": " + jsonNumber(len(bundleBytes)) + "\n" +
+		"    }\n" +
+		"  },\n" +
+		"  \"uiAssets\": [\n" +
+		"    { \"path\": \"ui/index.html\", \"sha256\": \"" + sha256HexBytes(uiFiles["ui/index.html"]) + "\", \"size\": " + jsonNumber(len(uiFiles["ui/index.html"])) + " }\n" +
+		"  ]\n" +
+		"}\n")
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), prettyManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	officialSig, err := SignManifest(prettyManifest, "k-official", officialPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdSig, err := SignManifest(prettyManifest, "k-third", thirdPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedSig, err := SignManifest(prettyManifest, "k-revoked", revokedPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownSig, err := SignManifest(prettyManifest, "k-unknown", unknownPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPrefixSig, err := SignManifest(prettyManifest, "k-no-prefix", noPrefixPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenLocalTrustStore(filepath.Join(base, "trusted-local.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Approve(LocalTrustRecord{
+		PluginID:       "plume.usage",
+		OriginDir:      pluginDir,
+		ManifestSHA256: sha256HexBytes(prettyManifest),
+		ArtifactSHA256: artSHA,
+		UIAssetsDigest: uiDigest,
+		DevMode:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(DevAllowUnsignedEnv, "1")
+	policy := TrustPolicy{
+		AllowUnsignedDev: true,
+		LocalTrust:       store,
+		Keys: []TrustedKey{
+			{
+				KeyID:              "k-official",
+				PublicKey:          officialPub,
+				AllowedPrefixes:    []string{"com.plumeai", "plume"},
+				AllowReservedPlume: true,
+			},
+			{
+				KeyID:              "k-third",
+				PublicKey:          thirdPub,
+				AllowedPrefixes:    []string{"plume"},
+				AllowReservedPlume: false,
+			},
+			{
+				KeyID:              "k-revoked",
+				PublicKey:          revokedPub,
+				AllowedPrefixes:    []string{"plume"},
+				Revoked:            true,
+				AllowReservedPlume: true,
+			},
+			{
+				KeyID:              "k-no-prefix",
+				PublicKey:          noPrefixPub,
+				AllowedPrefixes:    []string{"com.plumeai"},
+				AllowReservedPlume: true,
+			},
+		},
+	}
+
+	// 1. OriginMarket + 官方活跃键有效签名 + AllowReservedPlume + 匹配前缀 → 放行并置 ReservedPlumeAuthorized=true。
+	gotMarket, err := VerifyForOrigin(OriginMarket, pluginDir, prettyManifest, officialSig, policy)
+	if err != nil {
+		t.Fatalf("official signed market plume.* should pass, got err=%v", err)
+	}
+	if !gotMarket.ReservedPlumeAuthorized || gotMarket.Manifest.ID != "plume.usage" ||
+		gotMarket.KeyID != "k-official" || gotMarket.Unsigned ||
+		gotMarket.ManifestSHA256 != sha256HexBytes(prettyManifest) ||
+		gotMarket.ArtifactSHA256 != artSHA || gotMarket.UIAssetsDigest != uiDigest {
+		t.Fatalf("unexpected verified official plume.* manifest: %+v", gotMarket)
+	}
+
+	// 2. 改动原清单任意一字节空白（不重签）或用改写后的 b.usage 签名 → 必须返 CodeUntrusted。
+	mutatedWhitespace := append(append([]byte(nil), prettyManifest...), ' ')
+	_, err = NewVerifier().Verify(mutatedWhitespace, officialSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+	rewritten, _, err := rewriteReservedPlumeManifestID(prettyManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrittenSig, err := SignManifest(rewritten, "k-official", officialPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewVerifier().Verify(prettyManifest, rewrittenSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+
+	// 3. 官方键签发非保留域 com.plumeai.acp → 放行但 ReservedPlumeAuthorized=false。
+	rawNormal := mustMarshalNodeManifest(t, "com.plumeai.acp", "1.0.0", bundleBytes, nil)
+	normalSig, err := SignManifest(rawNormal, "k-official", officialPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNormal, err := NewVerifier().Verify(rawNormal, normalSig, policy)
+	if err != nil || gotNormal.ReservedPlumeAuthorized {
+		t.Fatalf("non-plume official manifest must have ReservedPlumeAuthorized=false, got=%+v err=%v", gotNormal, err)
+	}
+
+	// 4. 未签（含 dev 未签开关开启）/ OriginLocal / OriginEnvPath 占 plume.* → 一律 CodeInvalidManifest。
+	const wantReservedMsg = "external plugin must not claim reserved plume.* namespace"
+	_, err = NewVerifier().Verify(prettyManifest, nil, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+	_, err = VerifyForOrigin(OriginMarket, pluginDir, prettyManifest, nil, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+	_, err = VerifyForOrigin(OriginLocal, pluginDir, prettyManifest, nil, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+	_, err = VerifyForOrigin(OriginLocal, pluginDir, prettyManifest, officialSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+	_, err = VerifyForOrigin(OriginEnvPath, pluginDir, prettyManifest, nil, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+	_, err = VerifyForOrigin(OriginEnvPath, pluginDir, prettyManifest, officialSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+
+	// 5. 坏签 / 空签 / 未知键 / 吊销键 / 授权前缀不匹配 → 一律 CodeUntrusted。
+	_, err = NewVerifier().Verify(prettyManifest, []byte{}, policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+	_, err = NewVerifier().Verify(prettyManifest, flipSigByte(t, officialSig), policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+	_, err = NewVerifier().Verify(prettyManifest, unknownSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+	_, err = NewVerifier().Verify(prettyManifest, revokedSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+	_, err = NewVerifier().Verify(prettyManifest, noPrefixSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+
+	// 6. 第三方密钥（AllowReservedPlume==false）：坏签先验 Ed25519 返 CodeUntrusted；验签通过后因无 AllowReservedPlume 返 CodeInvalidManifest。
+	_, err = NewVerifier().Verify(prettyManifest, flipSigByte(t, thirdSig), policy)
+	assertPluginErr(t, err, pluginapi.CodeUntrusted, "")
+	_, err = NewVerifier().Verify(prettyManifest, thirdSig, policy)
+	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
+
+	// 7. 官方密钥签发的非法 v2.2 清单（非法 SemVer / 未知字段 / 重复键）仍必须被 ParseManifest 拦截返 CodeInvalidManifest。
+	badManifests := [][]byte{
+		mustMarshalNodeManifest(t, "plume.badver", "1.0", bundleBytes, nil),
+		[]byte(`{"manifestVersion":2,"id":"plume.dup","id":"plume.dup","version":"1.0.0","displayName":"Dup","api":{"major":2,"minMinor":0,"maxMinor":0},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}}}`),
+		[]byte(`{"manifestVersion":2,"id":"plume.unk","version":"1.0.0","displayName":"Unk","extraField":1,"api":{"major":2,"minMinor":0,"maxMinor":0},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}}}`),
+	}
+	for i, badRaw := range badManifests {
+		sig, serr := SignManifest(badRaw, "k-official", officialPriv)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		_, verr := NewVerifier().Verify(badRaw, sig, policy)
+		assertPluginErr(t, verr, pluginapi.CodeInvalidManifest, "")
+		_ = i
+	}
+
+	// 8. IsPolicyTrustingManifest：对 plume.* 要求 !unsigned 且匹配键 AllowReservedPlume==true。
+	if IsPolicyTrustingManifest(policy, "", "plume.usage", true) {
+		t.Fatal("IsPolicyTrustingManifest must reject unsigned plume.*")
+	}
+	if IsPolicyTrustingManifest(policy, "k-third", "plume.usage", false) {
+		t.Fatal("IsPolicyTrustingManifest must reject third-party key without AllowReservedPlume for plume.*")
+	}
+	if IsPolicyTrustingManifest(policy, "k-revoked", "plume.usage", false) {
+		t.Fatal("IsPolicyTrustingManifest must reject revoked official key for plume.*")
+	}
+	if IsPolicyTrustingManifest(policy, "k-no-prefix", "plume.usage", false) {
+		t.Fatal("IsPolicyTrustingManifest must reject official key lacking plume prefix")
+	}
+	if !IsPolicyTrustingManifest(policy, "k-official", "plume.usage", false) {
+		t.Fatal("IsPolicyTrustingManifest must accept active official key with AllowReservedPlume for plume.*")
+	}
+}
+
+func jsonNumber(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+func flipSigByte(t *testing.T, rawSig []byte) []byte {
+	t.Helper()
+	var sf SignatureFile
+	if err := json.Unmarshal(rawSig, &sf); err != nil {
+		t.Fatal(err)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(sf.Sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigBytes[0] ^= 0xff
+	sf.Sig = base64.StdEncoding.EncodeToString(sigBytes)
+	out, err := json.Marshal(sf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}

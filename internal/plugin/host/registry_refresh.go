@@ -4,7 +4,10 @@ package pluginhost
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -31,8 +34,8 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		return h.List(), err
 	}
 
-	// 第一阶段（L1 -> L2 只读采集）：找出已激活或已暂存旧映像的外部插件及首次发现的插件 ID，便于在锁外完成 staging 与冷启禁用态判定。
-	// 同 ID 的内置契约插件在第二阶段恒优先并跳过磁盘 staging。
+	// 第一阶段（L1 -> L2 只读采集）：找出已激活或已暂存旧映像的外部插件、可接替内置的官方市场候选及首次发现的插件 ID，
+	// 便于在锁外完成 staging 完整性校验与冷启禁用态判定。
 	type preCheckItem struct {
 		cand *trust.DiscoveredPlugin
 	}
@@ -49,7 +52,25 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		return cloneCatalog(cat), pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
 	for _, cand := range discoveredDisk {
-		if _, isBuiltin := h.builtinSpecs[cand.ID]; isBuiltin {
+		if builtinRec, isBuiltin := h.builtinSpecs[cand.ID]; isBuiltin {
+			if !canMarketSupersedeBuiltin(cand, builtinRec) {
+				continue
+			}
+			// 因为官方市场高版本候选必须通过锁外 staging 完整性核验后才允许接替内置，
+			// 所以此处无条件纳入 toPreStage；若校验失败，第二阶段将保持或回落至 OriginBuiltin 而绝不隔离内置。
+			toPreStage = append(toPreStage, preCheckItem{cand: cand})
+			ep, ok := h.externals[cand.ID]
+			if !ok {
+				newCandIDs = append(newCandIDs, cand.ID)
+				continue
+			}
+			ep.mu.Lock()
+			if ep.stagedImage != nil {
+				oldStagedToVerify[cand.ID] = *ep.stagedImage
+			} else if ep.startingImage != nil {
+				oldStagedToVerify[cand.ID] = *ep.startingImage
+			}
+			ep.mu.Unlock()
 			continue
 		}
 		ep, ok := h.externals[cand.ID]
@@ -106,8 +127,9 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		return cloneCatalog(cat), pluginapi.NewError(pluginapi.CodeProcessExited, "host is closed")
 	}
 
-	// 在持 L1 锁的原子交接阶段实时合并不可变 builtinSpecs，确保并发 RegisterInProcessPlugin 或连续 Refresh 绝不丢失内置契约插件。
-	discovered := mergeDiscoveredWithBuiltins(discoveredDisk, h.builtinSpecs)
+	// 在持 L1 锁的原子交接阶段实时合并不可变 builtinSpecs 与已通过锁外 staging 校验的官方市场高版本候选，
+	// 确保并发 RegisterInProcessPlugin 或连续 Refresh 绝不丢失或隔离内置契约插件。
+	discovered := mergeDiscoveredForRefresh(discoveredDisk, h.builtinSpecs, preStaged)
 
 	seen := make(map[string]struct{}, len(discovered))
 	for _, cand := range discovered {
@@ -116,11 +138,19 @@ func (h *Host) Refresh(_ context.Context) (Catalog, error) {
 		existing, ok := h.externals[cand.ID]
 		if !ok {
 			tools, aliases := toolMapsFromCand(cand)
+			var stagedImg *VerifiedImage
+			if cand.Origin != OriginBuiltin {
+				if ps, checked := preStaged[cand.ID]; checked && ps.gen == cand.Generation && ps.err == nil {
+					imgCopy := ps.img
+					stagedImg = &imgCopy
+				}
+			}
 			ep := &externalPlugin{
 				id:           cand.ID,
 				host:         h,
 				userDisabled: initialDisabled[cand.ID],
 				current:      cand,
+				stagedImage:  stagedImg,
 				tools:        tools,
 				toolAliases:  aliases,
 				events:       eventMap(cand),
@@ -183,11 +213,131 @@ func (h *Host) hasAutoStartCandidatesLocked() bool {
 }
 
 func candidateChanged(oldCand, cand *trust.DiscoveredPlugin) bool {
-	return oldCand.Generation != cand.Generation ||
+	return oldCand.Origin != cand.Origin ||
+		oldCand.Generation != cand.Generation ||
 		oldCand.KeyID != cand.KeyID ||
 		oldCand.Unsigned != cand.Unsigned ||
 		oldCand.LocalTrusted != cand.LocalTrusted ||
-		oldCand.LocalDevMode != cand.LocalDevMode
+		oldCand.LocalDevMode != cand.LocalDevMode ||
+		oldCand.ReservedPlumeAuthorized != cand.ReservedPlumeAuthorized
+}
+
+// compareSemverRelease 严格比较两个三段正式 SemVer 版本号（a < b 返 -1，a == b 返 0，a > b 返 1）。
+// 任一版本不符合三段无前导零且每段 <= 2^31-1 的正式 SemVer 规范时返回 ok=false。
+func compareSemverRelease(a, b string) (int, bool) {
+	aMaj, aMin, aPat, aOK := parseSemverRelease(a)
+	bMaj, bMin, bPat, bOK := parseSemverRelease(b)
+	if !aOK || !bOK {
+		return 0, false
+	}
+	switch {
+	case aMaj != bMaj:
+		if aMaj < bMaj {
+			return -1, true
+		}
+		return 1, true
+	case aMin != bMin:
+		if aMin < bMin {
+			return -1, true
+		}
+		return 1, true
+	case aPat != bPat:
+		if aPat < bPat {
+			return -1, true
+		}
+		return 1, true
+	default:
+		return 0, true
+	}
+}
+
+func parseSemverRelease(s string) (major, minor, patch uint64, ok bool) {
+	if len(s) == 0 || len(s) > 35 {
+		return 0, 0, 0, false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return 0, 0, 0, false
+	}
+	var nums [3]uint64
+	for i, p := range parts {
+		if len(p) == 0 || (len(p) > 1 && p[0] == '0') {
+			return 0, 0, 0, false
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] < '0' || p[j] > '9' {
+				return 0, 0, 0, false
+			}
+		}
+		v, err := strconv.ParseUint(p, 10, 64)
+		if err != nil || v > math.MaxInt32 {
+			return 0, 0, 0, false
+		}
+		nums[i] = v
+	}
+	return nums[0], nums[1], nums[2], true
+}
+
+func canMarketSupersedeBuiltin(cand *trust.DiscoveredPlugin, builtin *builtinSpecRecord) bool {
+	if cand == nil || builtin == nil {
+		return false
+	}
+	if cand.Disabled() || cand.Origin != OriginMarket || !cand.ReservedPlumeAuthorized {
+		return false
+	}
+	cmp, ok := compareSemverRelease(cand.Manifest.Version, builtin.template.Manifest.Version)
+	return ok && cmp > 0
+}
+
+func isPreStagedValid(preStaged map[string]preStageResult, cand *trust.DiscoveredPlugin) bool {
+	if cand == nil {
+		return false
+	}
+	ps, ok := preStaged[cand.ID]
+	return ok && ps.gen == cand.Generation && ps.err == nil
+}
+
+// mergeDiscoveredForRefresh 合并磁盘候选与不可变 builtinSpecs：
+// 仅当磁盘候选为未禁用、官方授权的 OriginMarket plume.*、正式 SemVer 严格高于内置且已通过锁外 staging 校验时，
+// 由市场包接替内置并将 builtin 记入 Shadows；其余任意情况均保持 OriginBuiltin 绝不隔离内置。
+func mergeDiscoveredForRefresh(
+	disk []*trust.DiscoveredPlugin,
+	builtins map[string]*builtinSpecRecord,
+	preStaged map[string]preStageResult,
+) []*trust.DiscoveredPlugin {
+	if len(builtins) == 0 {
+		return disk
+	}
+	byID := make(map[string]*trust.DiscoveredPlugin, len(disk)+len(builtins))
+	for id, rec := range builtins {
+		if rec == nil {
+			continue
+		}
+		byID[id] = cloneDiscoveredPlugin(rec.template)
+	}
+	for _, cand := range disk {
+		if cand == nil {
+			continue
+		}
+		if existing, hasBuiltin := byID[cand.ID]; hasBuiltin {
+			builtinRec := builtins[cand.ID]
+			if canMarketSupersedeBuiltin(cand, builtinRec) && isPreStagedValid(preStaged, cand) {
+				winner := cloneDiscoveredPlugin(*cand)
+				winner.Shadows = append(winner.Shadows, string(OriginBuiltin)+":"+builtinRec.template.ID)
+				byID[cand.ID] = winner
+				continue
+			}
+			existing.Shadows = appendShadow(existing.Shadows, cand)
+			continue
+		}
+		byID[cand.ID] = cand
+	}
+	out := make([]*trust.DiscoveredPlugin, 0, len(byID))
+	for _, cand := range byID {
+		out = append(out, cand)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (h *Host) reconcileExistingPluginLocked(
@@ -303,9 +453,22 @@ func (h *Host) reconcileExistingPluginLocked(
 		if existing.state == StateQuarantined || existing.state == StateReady {
 			existing.state = existing.idleFallbackStateLocked()
 		}
+		if cand.Origin == OriginBuiltin && oldCand != nil && oldCand.Origin != OriginBuiltin {
+			// 因为外部市场包已卸载、损坏或吊销并回落至内置契约插件，所以重置熔断状态避免外部故障残留阻塞内置运行。
+			existing.breaker = newCircuitBreaker(h.cfg.CircuitWindow, h.cfg.CircuitOpenDuration, h.cfg.CircuitThreshold)
+			if existing.state == StateOpenCircuit {
+				existing.state = existing.idleFallbackStateLocked()
+			}
+		}
 		return
 	}
 
+	if cand.Origin != OriginBuiltin && existing.stagedImage == nil {
+		if ps, checked := preStaged[cand.ID]; checked && ps.gen == cand.Generation && ps.err == nil {
+			imgCopy := ps.img
+			existing.stagedImage = &imgCopy
+		}
+	}
 	if oldCand.Origin != cand.Origin || oldCand.DirPath != cand.DirPath || !slices.Equal(oldCand.Shadows, cand.Shadows) {
 		existing.current = cand
 	}

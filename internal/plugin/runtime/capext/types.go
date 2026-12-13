@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/core/agent/delivery"
+	"plume/internal/core/agent/guard"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/resources"
@@ -389,10 +391,44 @@ type ChangesOps interface {
 	Revert(ctx context.Context, sessionID, path string) error
 }
 
+// ToolMetaSummary 描述 tools.list 能力返回的单条会话可用工具只读元数据。
+type ToolMetaSummary struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind,omitempty"`
+	Plugin   string `json:"plugin,omitempty"`
+	Category string `json:"category,omitempty"`
+	Builtin  bool   `json:"builtin,omitempty"`
+}
+
+// PeerLiveInfo 描述同伴会话在宿主侧的实时运行态、待审批摘要、当前任务步与工作树分支。
+type PeerLiveInfo struct {
+	Running         bool
+	WaitingApproval bool
+	WaitingReason   string
+	CurrentTodo     string
+	WorktreeBranch  string
+}
+
+// PeerOps 抽象宿主侧为 sessions.peer 提供的批量实时状态查询与可选自定义来信投递回调。
+// 当 DeliverLetter 返回 handled=false 且 err==nil 时，网关自动回落经 Deps.CollabHub 与 Deps.LetterLedger 投递。
+type PeerOps interface {
+	LiveStatuses(ctx context.Context, sessionIDs []string) map[string]PeerLiveInfo
+	DeliverLetter(ctx context.Context, letter delivery.PeerLetter) (handled bool, err error)
+	OnLetterSent(letter delivery.PeerLetter, receipt delivery.LetterReceipt)
+}
+
 // Deps 汇集 Phase 4 高阶能力网关依赖，允许按需局部注入并在单测中精准替身。
 type Deps struct {
 	Store                   *session.Store
 	SessionOps              SessionOps
+	PeerOps                 PeerOps
+	CollabHub               *delivery.CollabHub
+	LetterLedger            *delivery.LetterLedger
+	CauseTracker            *delivery.CauseTracker
+	PeerPacer               *guard.PeerPacer
+	CommonDirFn             func(ctx context.Context, cwd string) (string, error)
+	PeerClock               func() time.Time
+	ListTools               func(ctx context.Context, sessionID string) ([]ToolMetaSummary, error)
 	StewardOps              StewardOps
 	ModelOps                ModelOps
 	MediaOps                MediaOps
@@ -408,12 +444,13 @@ type Deps struct {
 	DataDir                 string
 }
 
-// RegisterAll 将 SessionAccess、Steward 代管、engine.list 及模型/媒体/资源/Git/变更/回收站全部能力处理器注册到 capimpl.Router。
+// RegisterAll 将 SessionAccess、同伴会话互通、Steward 代管、engine.list 及模型/媒体/资源/Git/变更/回收站全部能力处理器注册到 capimpl.Router。
 func RegisterAll(r *capimpl.Router, deps Deps) {
 	if r == nil {
 		return
 	}
 	registerSessionHandlers(r, deps)
+	registerPeerSessionHandlers(r, deps)
 	registerStewardHandlers(r, deps)
 	registerEngineListHandler(r, deps)
 	registerModelMediaExtHandlers(r, deps)

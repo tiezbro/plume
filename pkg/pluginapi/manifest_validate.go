@@ -59,6 +59,7 @@ func (m Manifest) validateInner() error {
 			string(s.NavPlacement), string(s.DefaultNavSlot), string(s.SettingsNavGroup),
 			s.ToolLine, s.Skin, s.ReplyTransform,
 		)
+		v.Check(validateUISlotPresentation(s))
 	}
 	for _, s := range m.UISlots {
 		v.UISlotPageSidebar(string(s.Kind), s.ID, s.PageID, s.Entry)

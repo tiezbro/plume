@@ -129,13 +129,11 @@ type ChatMessage struct {
 	Steered bool
 	// ModelID 记录产生该助手回复的模型标识，供跨模型切换分隔线展示。
 	ModelID string
-
 	// retry 在请求重试等待期间非空，retries 保留本步完整重试留痕（对齐旧 Plume HiccupRow）。
 	Retry         *llm.RetryNotice
 	RetryExpanded bool
 	Retries       []*RetryEntry
-
-	CreatedAt time.Time
+	CreatedAt     time.Time
 	// sentAt 非零时是刚发出的气泡，播一次入场动效；从会话库读出来的没有。
 	SentAt time.Time
 	// 这一轮的计时，驱动运行行和回复下面的耗时；写入会话库后重启依然保留。
@@ -385,8 +383,10 @@ type SessionView struct {
 	Queue    []session.QueueItem
 	// QueueOpGen 在主线程每次乐观修改 Queue 时单调递增，防止后台写败回读快照覆盖后续新状态。
 	QueueOpGen uint64
-	Loading    bool
-	Truncating bool
+	// QueueNeedsResync 标记曾有旧世代写败或回读失败未能即时回滚，需在最新写胜收敛时按 SQLite 权威快照对账清零。
+	QueueNeedsResync bool
+	Loading          bool
+	Truncating       bool
 	// disposed 为真表示该会话视图已被删除或被切项目弃置，禁止在途回调再次重启新轮或复活会话。
 	Disposed bool
 	// cancel 不为 nil 时有一轮在跑，调用它停下这一轮。

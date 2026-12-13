@@ -44,15 +44,21 @@ type managerState struct {
 	gestureRates                                                                    map[string][]time.Time
 	slotMeta                                                                        map[string]SlotMeta
 	nativeMounts                                                                    map[string]string
+	nativeViews                                                                     map[NativeViewKey]NativeViewRenderer
+	nativeInstances                                                                 map[string]*nativeViewInstance
+	nativePayloads                                                                  map[string]nativeViewPayload
 }
 
 func newManagerState() *managerState {
 	initialPal := theme.Compute(false, s.Color{}, 0.5)
 	initialCSS := BuildPaletteCSS(initialPal)
+	nativeViews := map[NativeViewKey]NativeViewRenderer{}
+	registerBuiltinNativeViews(nativeViews)
 	return &managerState{
 		themeCSS: initialCSS, themeHash: hashThemeCSS(initialCSS), bgColor: strings.ToLower(theme.ColorToHex(initialPal.Shell)),
 		instances: map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
 		gestures: map[string]gestureRecord{}, gestureRates: map[string][]time.Time{}, slotMeta: map[string]SlotMeta{}, nativeMounts: map[string]string{},
+		nativeViews: nativeViews, nativeInstances: map[string]*nativeViewInstance{}, nativePayloads: map[string]nativeViewPayload{},
 	}
 }
 
@@ -89,16 +95,29 @@ func (m *Manager) BindProtocol() {
 // HasRuntime 报告管理器是否已注入外部插件运行时门面。
 func (m *Manager) HasRuntime() bool { return m != nil && m.cfg.Runtime != nil }
 
-// ClearNativeMounts 在插件实例意外退出或空闲回收后清理其原生槽位挂载去重标记，使可见槽位自动重新触发 MountUI。
+// ClearNativeMounts 在插件实例意外退出或空闲回收后清理其原生槽位与宿主原生视图挂载去重标记，使可见槽位自动重新触发 MountUI。
 func (m *Manager) ClearNativeMounts(pluginID string) {
 	if m == nil || m.st == nil || pluginID == "" {
 		return
 	}
+	var cancelled []context.CancelFunc
 	m.mu.Lock()
 	before := len(m.st.nativeMounts)
 	clearPluginNativeMountsLocked(m.st, pluginID)
 	changed := len(m.st.nativeMounts) != before
+	for id, inst := range m.st.nativeInstances {
+		if inst != nil && inst.pluginID == pluginID {
+			if inst.mountCancel != nil {
+				cancelled = append(cancelled, inst.mountCancel)
+			}
+			delete(m.st.nativeInstances, id)
+			changed = true
+		}
+	}
 	m.mu.Unlock()
+	for _, cancel := range cancelled {
+		cancel()
+	}
 	if changed {
 		m.invalidate()
 	}

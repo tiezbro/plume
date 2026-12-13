@@ -169,14 +169,52 @@ func (a *view) prepareStartPaneView(
 	if a.host != nil {
 		harvestCache = &a.host.startHarvest
 	}
-	sections := a.collectStartSections(harvestCache, sid, cwd, pluginSnap, startpane.CollectCallbacks{
-		LaunchKind: func(kind state.PanelTabKind) {
-			if onLaunch != nil {
-				onLaunch(kind)
+	launchKind := func(kind state.PanelTabKind) {
+		if onLaunch != nil {
+			onLaunch(kind)
+			return
+		}
+		a.launchPanelKind(kind)
+	}
+	openPluginSlot := func(pluginID, slotID string) {
+		pid := strings.TrimSpace(pluginID)
+		slot := strings.TrimSpace(slotID)
+		if slot == "" {
+			return
+		}
+		if a.host.OpenPluginSlot != nil {
+			a.host.OpenPluginSlot(pid, slot)
+			return
+		}
+		extKey := slot
+		if pid != "" && !strings.HasPrefix(slot, "ext:") {
+			extKey = "ext:" + pid + ":" + slot
+		}
+		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+			reg := a.rt.Ext.Plugins
+			if reg.PanelTabContributorFor(extKey, m) != nil {
+				launchKind(state.PanelTabKind(extKey))
 				return
 			}
-			a.launchPanelKind(kind)
-		},
+			if reg.PanelTabContributorFor(slot, m) != nil {
+				launchKind(state.PanelTabKind(slot))
+				return
+			}
+			if a.host.OpenRailPage != nil {
+				if reg.RailPageContributorFor(extKey, m) != nil {
+					a.host.OpenRailPage(extKey)
+					return
+				}
+				if reg.RailPageContributorFor(slot, m) != nil {
+					a.host.OpenRailPage(slot)
+					return
+				}
+			}
+		}
+		launchKind(state.PanelTabKind(extKey))
+	}
+	sections := a.collectStartSections(harvestCache, sid, cwd, pluginSnap, startpane.CollectCallbacks{
+		LaunchKind:          launchKind,
 		OpenTasksPanel:      a.openTasksPanel,
 		OpenGitPanel:        func() { a.openGitPanel() },
 		OpenFilePreview:     openFile,
@@ -188,6 +226,8 @@ func (a *view) prepareStartPaneView(
 		OpenSubagentTask:    a.host.OpenSubagentTask,
 		OpenSideChatSession: a.host.OpenSideChatSession,
 		OpenPreviewArtifact: a.host.OpenPreviewArtifact,
+		OpenSession:         a.host.OpenSession,
+		OpenPluginSlot:      openPluginSlot,
 		CanOpenGitPanel:     cwd != "" && !a.isChatWorkspaceWithoutGit(cwd),
 	})
 

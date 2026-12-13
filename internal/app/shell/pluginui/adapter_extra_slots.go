@@ -129,6 +129,13 @@ func (a *ExternalUIAdapter) BuildRequestCard(req stateplugins.RequestCardReq) bo
 		obj["payload"] = json.RawMessage(raw)
 	}
 	ctxRaw, _ := json.Marshal(obj)
+	if e.Slot.Presentation == pluginapi.PresentationHostNative {
+		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, "", ctxRaw, req.Width, req.Height, req.BuildFallback)
+		nvCtx.Details = req.Payload
+		nvCtx.Title = firstNonEmptyStr(req.Title, nvCtx.Title)
+		nvCtx.Summary = req.Summary
+		return a.renderHostNativeView(nvCtx)
+	}
 	return a.mountExtraHTML(e, sid, uischema.SlotRequestCard, req.SessionID, "", req.Popout, req.WindowID, req.NewWebView,
 		ctxRaw, req.Width, req.Height, defaultCardHeight, req.BuildFallback)
 }
@@ -244,6 +251,11 @@ func (a *ExternalUIAdapter) BuildConversationCard(req stateplugins.ConversationC
 		obj["payload"] = json.RawMessage(raw)
 	}
 	ctxRaw, _ := json.Marshal(obj)
+	if e.Slot.Presentation == pluginapi.PresentationHostNative {
+		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, "", ctxRaw, req.Width, req.Height, req.BuildFallback)
+		nvCtx.Details = req.Payload
+		return a.renderHostNativeView(nvCtx)
+	}
 	return a.mountExtraHTML(e, sid, uischema.SlotConversationCard, req.SessionID, "", req.Popout, req.WindowID, req.NewWebView,
 		ctxRaw, req.Width, req.Height, defaultCardHeight, req.BuildFallback)
 }

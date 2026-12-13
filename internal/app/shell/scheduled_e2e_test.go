@@ -39,13 +39,11 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	reg := h.app.RT.Ext.Plugins
 	plg := lookupScheduledPlugin(t, &h.app.App)
 
-	// 1. 校验全部旧式默认内置插件注册激活并在「设置 › 插件」页渲染呈现（纯契约插件由 pluginruntime 承载）。
+	// 1. 校验全部 10 个旧式默认内置插件注册激活并在「设置 › 插件」页渲染呈现（usage / session-status-cards / review / sessions 由 pluginruntime 承载）。
 	want7 := []string{
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
-		"plume.sessions",
-		"plume.review",
 		"plume.scheduled",
 		"plume.worktree",
 		"plume.pull-requests",

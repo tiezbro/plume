@@ -4,6 +4,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -95,7 +97,8 @@ func Run() {
 	a.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 	a.initPluginUIManager(pluginRT, dataDir)
-	builtinInitErr := shellbuiltin.Init(&a.App, pluginRT, &a.builtinHost)
+	contractRegErr := RegisterBuiltinContractPlugins(&a.App, pluginRT)
+	builtinInitErr := errors.Join(contractRegErr, shellbuiltin.Init(&a.App, pluginRT, &a.builtinHost))
 	if builtinInitErr != nil {
 		log.Printf("builtin plugins init warning: %v", builtinInitErr)
 	}
@@ -406,4 +409,221 @@ func (capextGitOps) Diff(ctx context.Context, cwd string, staged bool, path stri
 		args = append(args, "--", path)
 	}
 	return gitutil.RunSafeReadLimited(ctx, cwd, 1<<20, args...)
+}
+
+func (a *app) resolveHostFilePreviewPath(sessionID, rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || !utf8.ValidString(trimmed) {
+		return "", errors.New("file_preview requires a valid path")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("file_preview path contains control characters")
+		}
+	}
+	if hasParentDirSegment(trimmed) {
+		return "", errors.New("file_preview path must not traverse parent directories")
+	}
+	sid := cmp.Or(strings.TrimSpace(sessionID), a.ActiveSessionID(), a.CurrentID)
+	scratchBase := a.hostScratchBaseDir()
+	scratchDir := ""
+	if scratchBase != "" && sid != "" && !strings.ContainsAny(sid, `/\`) && sid != "." && sid != ".." {
+		scratchDir = filepath.Clean(filepath.Join(scratchBase, sid))
+	}
+	cwd := strings.TrimSpace(a.SessionCWD(sid))
+	if cwd == "" {
+		cwd = strings.TrimSpace(a.CurrentSessionCWD())
+	}
+	native := filepath.FromSlash(trimmed)
+	if filepath.IsAbs(native) {
+		cleanAbs := filepath.Clean(native)
+		// 因为 file_preview 可由任意具备 ui.host_action 的插件触发，绝对路径仅放行当前会话 scratchDir 或工作区 cwd，严禁放行跨会话 scratchBase。
+		if isSafePathWithinAny(cleanAbs, scratchDir, cwd) {
+			return cleanAbs, nil
+		}
+		return "", errors.New("file_preview absolute path is outside allowed session roots")
+	}
+	slashRel := strings.ReplaceAll(trimmed, `\`, "/")
+	if strings.HasPrefix(slashRel, "/") || strings.Contains(slashRel, ":") {
+		return "", errors.New("file_preview relative path is invalid")
+	}
+	scratchCand := joinSafeRelativePreviewPath(scratchDir, slashRel)
+	cwdCand := joinSafeRelativePreviewPath(cwd, slashRel)
+	// 先对所有候选强制做软链/祖先软链/悬空软链逃逸检查，任一候选逃逸直接拒绝，防止不存在文件或悬空软链经兜底分支绕过。
+	if scratchCand != "" && !isSafePathWithinAny(scratchCand, scratchDir) {
+		return "", errors.New("file_preview target escapes scratch root")
+	}
+	if cwdCand != "" && !isSafePathWithinAny(cwdCand, cwd) {
+		return "", errors.New("file_preview target escapes workspace root")
+	}
+	if scratchCand != "" {
+		if _, err := os.Stat(scratchCand); err == nil {
+			return scratchCand, nil
+		}
+	}
+	if cwdCand != "" {
+		if _, err := os.Stat(cwdCand); err == nil {
+			return cwdCand, nil
+		}
+	}
+	if strings.HasPrefix(slashRel, "review/") && scratchCand != "" {
+		return scratchCand, nil
+	}
+	if cwdCand != "" {
+		return cwdCand, nil
+	}
+	if scratchCand != "" {
+		return scratchCand, nil
+	}
+	return "", errors.New("file_preview cannot resolve relative path without session workspace")
+}
+
+func (a *app) hostScratchBaseDir() string {
+	if a != nil && a.RT != nil && a.RT.Data != nil && a.RT.Data.ScratchMgr != nil {
+		if root := strings.TrimSpace(a.RT.Data.ScratchMgr.Root()); root != "" {
+			return filepath.Clean(root)
+		}
+	}
+	if a == nil {
+		return ""
+	}
+	dataDir := strings.TrimSpace(a.DataDir)
+	if dataDir == "" && a.RT != nil && a.RT.Data != nil {
+		dataDir = strings.TrimSpace(a.RT.Data.DataDir)
+	}
+	if dataDir == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(dataDir, "scratch"))
+}
+
+func hasParentDirSegment(raw string) bool {
+	for _, seg := range strings.Split(strings.ReplaceAll(raw, `\`, "/"), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func joinSafeRelativePreviewPath(base, slashRel string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		return ""
+	}
+	for _, seg := range strings.Split(slashRel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return ""
+		}
+	}
+	cleanBase := filepath.Clean(base)
+	joined := filepath.Clean(filepath.Join(cleanBase, filepath.FromSlash(slashRel)))
+	if !relPathWithin(cleanBase, joined) {
+		return ""
+	}
+	return joined
+}
+
+func isSafePathWithinAny(target string, bases ...string) bool {
+	realTarget, err := resolveSymlinkTargetStrict(target)
+	if err != nil {
+		return false
+	}
+	for _, base := range bases {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			continue
+		}
+		realBase, err := resolveSymlinkTargetStrict(base)
+		if err != nil {
+			continue
+		}
+		if relPathWithin(realBase, realTarget) {
+			return true
+		}
+	}
+	return false
+}
+
+func relPathWithin(base, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func resolveExistingSymlinkPath(p string) string {
+	if resolved, err := resolveSymlinkTargetStrict(p); err == nil {
+		return resolved
+	}
+	return filepath.Clean(p)
+}
+
+// resolveSymlinkTargetStrict 沿路径逐段展开已存在的软链（含祖先软链与悬空软链）以暴露真实落点；
+// 遇软链循环或 Lstat 失败返回错误以便调用方默认拒绝。
+func resolveSymlinkTargetStrict(p string) (string, error) {
+	cur := filepath.Clean(p)
+	if !filepath.IsAbs(cur) {
+		abs, err := filepath.Abs(cur)
+		if err != nil {
+			return "", err
+		}
+		cur = filepath.Clean(abs)
+	}
+	const maxSymlinkHops = 40
+	for hops := 0; hops <= maxSymlinkHops; hops++ {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Clean(resolved), nil
+		}
+		expanded, didExpand, err := expandFirstExistingSymlink(cur)
+		if err != nil {
+			return "", err
+		}
+		if !didExpand {
+			return cur, nil
+		}
+		cur = expanded
+	}
+	return "", errors.New("symlink loop detected")
+}
+
+func expandFirstExistingSymlink(absClean string) (string, bool, error) {
+	vol := filepath.VolumeName(absClean)
+	sep := string(filepath.Separator)
+	trimmed := strings.TrimPrefix(strings.TrimPrefix(absClean, vol), sep)
+	if trimmed == "" {
+		return absClean, false, nil
+	}
+	parts := strings.Split(trimmed, sep)
+	cur := vol + sep
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return absClean, false, nil
+			}
+			return "", false, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		linkTarget, err := os.Readlink(cur)
+		if err != nil {
+			return "", false, err
+		}
+		resolved := filepath.Clean(linkTarget)
+		if !filepath.IsAbs(linkTarget) {
+			resolved = filepath.Clean(filepath.Join(filepath.Dir(cur), linkTarget))
+		}
+		if i+1 < len(parts) {
+			resolved = filepath.Clean(filepath.Join(append([]string{resolved}, parts[i+1:]...)...))
+		}
+		return resolved, true, nil
+	}
+	return absClean, false, nil
 }

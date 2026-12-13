@@ -244,7 +244,32 @@ func (a *app) wirePanelHosts() {
 		OpenSubagentTask:        func(sid, taskID string) { shellbuiltin.OpenSubagentTask(s, sid, taskID) },
 		OpenSideChatSession:     func(pid, sideID string) { shellbuiltin.OpenSideChatSession(s, pid, sideID) },
 		OpenPreviewArtifact:     func(sid, snapID string) { shellbuiltin.OpenPreviewArtifact(s, sid, snapID) },
+		OpenSession:             a.sessions.OpenSession,
+		OpenPluginSlot:          a.openPluginSlot,
 	}
+}
+
+func (a *app) openPluginSlot(pluginID, slotID string) {
+	slot := strings.TrimSpace(slotID)
+	if slot == "" {
+		return
+	}
+	extKey := slot
+	if pid := strings.TrimSpace(pluginID); pid != "" && !strings.HasPrefix(slot, "ext:") {
+		extKey = "ext:" + pid + ":" + slot
+	}
+	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+		reg := a.RT.Ext.Plugins
+		if reg.RailPageContributorFor(extKey, locales.Messages{}) != nil {
+			shellbuiltin.OpenRailPage(&a.App, extKey)
+			return
+		}
+		if reg.RailPageContributorFor(slot, locales.Messages{}) != nil {
+			shellbuiltin.OpenRailPage(&a.App, slot)
+			return
+		}
+	}
+	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, a.resolveHostPanelKind(pluginID, slot))
 }
 
 func (a *app) wireSidebarHosts() {

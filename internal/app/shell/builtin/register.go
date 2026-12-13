@@ -11,11 +11,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	"plume/internal/app/shell/builtin/childchat"
-	collabreview "plume/internal/app/shell/builtin/collab/review"
-	collabsessions "plume/internal/app/shell/builtin/collab/sessions"
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
 	collabspawnsession "plume/internal/app/shell/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
@@ -33,8 +30,6 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	corescripts "plume/internal/core/workspace/project/scripts"
-	opsessioncards "plume/internal/plugin/builtin/ops/sessioncards"
-	opsusage "plume/internal/plugin/builtin/ops/usage"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/ui/tokens/theme"
 )
@@ -173,14 +168,6 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			SetSessionArchived: sh.SetSessionArchived,
 			StartTurn:          startTurn,
 		}),
-		collabsessions.New(a, &collabsessions.Host{
-			OpenSession: sh.OpenSession,
-		}),
-		collabreview.New(a, &collabreview.Host{
-			OpenFilePreview:               sh.OpenFilePreview,
-			SendMessageToViewWithDelivery: sendWithDelivery,
-			SubmitComposer:                sh.SubmitComposer,
-		}),
 		scheduled.New(a, &scheduled.Host{
 			HasPendingApprovalForSession: sh.HasPendingApprovalForSession,
 			OpenSession:                  sh.OpenSession,
@@ -241,49 +228,10 @@ func RegisterProtocols() {
 	webpreview.RegisterProtocol()
 }
 
-// RegisterBuiltinContractPlugins 将全部纯契约内置插件经 InMemoryTransport 注册进插件微内核。
-// 首次激活 plume.session-status-cards 时读取旧 Prefs 配置作为一次性种子迁入插件 KV。
-func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
-	if rt == nil {
-		return nil
-	}
-	var errs []error
-	var legacySeed *opsessioncards.Settings
-	if a != nil {
-		var saved opsessioncards.Settings
-		if err := a.Prefs.LoadPluginSettings(opsessioncards.PluginID, &saved); err == nil &&
-			(saved.ShowTimer != nil || saved.ClearDoneOnView != nil) {
-			legacySeed = &saved
-		}
-	}
-	cardsManifest, cardsRun := opsessioncards.ContractSpec(
-		pluginapi.Identity{ID: opsessioncards.PluginID, Version: "1.0.0"},
-		legacySeed,
-	)
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
-		Manifest:  cardsManifest,
-		RunStream: cardsRun,
-	}); err != nil {
-		errs = append(errs, err)
-	}
-	usageManifest, usageRun, usageFiles := opsusage.ContractSpec(
-		pluginapi.Identity{ID: opsusage.PluginID, Version: "1.0.0"},
-	)
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
-		Manifest:  usageManifest,
-		RunStream: usageRun,
-		UIFiles:   usageFiles,
-	}); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
-}
-
-// Init 初始化应用内置插件注册表、注册纯契约内置插件并激活全部已启用的内置插件。
+// Init 初始化应用旧式内置插件注册表并激活全部已启用的旧式内置插件。
+// 纯契约内置插件由 shell 层的 RegisterBuiltinContractPlugins 经 pluginruntime 统一注册。
 func Init(a *state.App, rt *pluginruntime.Runtime, h *Host) error {
-	regErr := RegisterBuiltinContractPlugins(a, rt)
-	initErr := InitWithPlugins(a, rt, h, defaultBuiltinPlugins(a, h)...)
-	return errors.Join(regErr, initErr)
+	return InitWithPlugins(a, rt, h, defaultBuiltinPlugins(a, h)...)
 }
 
 // InitWithPlugins 使用显式内置插件列表完成完整装配（供生产启动与自动化测试共用）。

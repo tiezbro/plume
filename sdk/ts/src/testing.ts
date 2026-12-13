@@ -365,7 +365,7 @@ export class TestHarness {
     }
     if (opts.sessions) {
       for (const s of opts.sessions) {
-        if (s.id) this.sessions.set(s.id, { ...s });
+        if (s.id) this.sessions.set(s.id, cloneValue(s));
       }
     }
     if (opts.media) {
@@ -1080,9 +1080,9 @@ export class TestHarness {
           if (!sid) throw new PluginError("invalid_argument", "sessions.get requires sessionId");
           const found = this.sessions.get(sid);
           if (!found) throw new PluginError("not_found", "session not found");
-          return { data: { session: { ...found } } };
+          return { data: { session: cloneValue(found) } };
         }
-        return { data: { sessions: [...this.sessions.values()].map((s) => ({ ...s })) } };
+        return { data: { sessions: [...this.sessions.values()].map((s) => cloneValue(s)) } };
       }
       case "sessions.write": {
         const inReq = req.payload as unknown as SessionSendRequest;

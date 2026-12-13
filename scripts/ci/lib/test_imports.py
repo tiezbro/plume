@@ -261,6 +261,8 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
         api = f"{ci.P}/pluginapi"
         ui_schema = f"{ci.P}/uischema"
         expected = frozenset({
+            "plume/internal/plugin/builtin/collab/review",
+            "plume/internal/plugin/builtin/collab/sessions",
             "plume/internal/plugin/builtin/ops/sessioncards",
             "plume/internal/plugin/builtin/ops/usage",
         })

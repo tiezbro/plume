@@ -223,7 +223,7 @@ func (a *view) buildExtOrPluginSettingsSection(sec state.SettingsSectionID, m lo
 	case state.SecBrowser:
 		a.buildPluginDrivenSettingsPage(m, "plume.browser", m.SettingsNavBrowser(), m.SettingsBrowserIntro(), m.SettingsPluginDisabledGeneric(), icons.Compass, true)
 	case state.SecUsage:
-		a.buildPluginDrivenSettingsPage(m, "plume.usage", m.SettingsNavUsage(), m.SettingsUsageIntro(), m.SettingsPluginDisabledGeneric(), icons.BarChart3, false)
+		a.buildPluginDrivenSettingsPage(m, "plume.usage", m.SettingsNavUsage(), m.SettingsUsageIntro(), m.SettingsPluginDisabledGeneric(), icons.BarChart3, true)
 	default:
 		if pluginID, ok := strings.CutPrefix(string(sec), externalSettingsSectionPrefix); ok && pluginID != "" {
 			title, intro, icon := pluginID, "", icons.Puzzle
@@ -411,6 +411,25 @@ func (a *view) buildPluginsSettingsPage(m locales.Messages) {
 	pluginsview.BuildPage(m, st, a.pluginsHost())
 }
 
+// isPluginEnabledForSettings 统一判定固定插件设置页的启用态：
+// 先查旧内置注册表 IsEnabled，未命中时再查合并目录 Catalog(m)，以兼容已迁入契约运行时的内置与外部插件。
+func (a *view) isPluginEnabledForSettings(m locales.Messages, pluginID string) bool {
+	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || pluginID == "" {
+		return false
+	}
+	if a.rt.Ext.Plugins.IsEnabled(pluginID) {
+		return true
+	}
+	for _, item := range a.rt.Ext.Plugins.Catalog(m) {
+		if item.ID == pluginID {
+			// 因为契约目录仅在未停用且无缺失依赖/待授信等阻塞时将 Status 标为 StatusEnabled
+			// （不可用状态下 DesiredEnabled 仍可能为 true），所以这里以 StatusEnabled 作为真实可渲染启用态。
+			return item.Status == stateplugins.StatusEnabled
+		}
+	}
+	return false
+}
+
 func (a *view) buildPluginDrivenSettingsPage(m locales.Messages, pluginID, title, intro, disabledMsg string, icon *ui.SVG, requireEnabled bool) {
 	r := theme.Reader()
 	inkMuted := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
@@ -421,7 +440,7 @@ func (a *view) buildPluginDrivenSettingsPage(m locales.Messages, pluginID, title
 				ui.Text(intro).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
 			}
 		})
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && (!requireEnabled || a.rt.Ext.Plugins.IsEnabled(pluginID)) {
+		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && (!requireEnabled || a.isPluginEnabledForSettings(m, pluginID)) {
 			if sc := a.rt.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
 				sc.BuildSettingsBody(m)
 				return

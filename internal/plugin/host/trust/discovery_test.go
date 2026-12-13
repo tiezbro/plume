@@ -338,3 +338,92 @@ func TestDiscoverPluginRootsSkipsBuiltinDataDirsInMarketRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverPluginRootsReservedPlumeNamespace(t *testing.T) {
+	officialPub, officialPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thirdPub, thirdPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := t.TempDir()
+	envRoot := filepath.Join(base, "env")
+	localRoot := filepath.Join(base, "local")
+	marketRoot := filepath.Join(base, "market")
+
+	writeSignedWithKey := func(dir, id, version, keyID string, priv ed25519.PrivateKey) {
+		t.Helper()
+		writeSignedPluginFixture(t, dir, id, version, "Fixture "+id, nil)
+		raw, rerr := os.ReadFile(filepath.Join(dir, "manifest.json"))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		sig, serr := SignManifest(raw, keyID, priv)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		if werr := os.WriteFile(filepath.Join(dir, "manifest.sig"), sig, 0o600); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+
+	// 1. OriginMarket + 官方授权签名 → 放行并透传 ReservedPlumeAuthorized=true。
+	writeSignedWithKey(filepath.Join(marketRoot, "plume.official"), "plume.official", "2.0.0", "k-official", officialPriv)
+	// 2. OriginMarket + 第三方有效签名（无 AllowReservedPlume）→ CodeInvalidManifest。
+	writeSignedWithKey(filepath.Join(marketRoot, "plume.third"), "plume.third", "2.0.0", "k-third", thirdPriv)
+	// 3. OriginMarket + 官方签名但目录名不匹配 → CodeInvalidManifest 且保持目录名。
+	writeSignedWithKey(filepath.Join(marketRoot, "plume.wrongdir"), "plume.official", "2.0.0", "k-official", officialPriv)
+	// 4. OriginLocal / OriginEnvPath 即便带官方有效签名 → 一律 CodeInvalidManifest。
+	writeSignedWithKey(filepath.Join(localRoot, "plume.local-official"), "plume.local-official", "2.0.0", "k-official", officialPriv)
+	writeSignedWithKey(filepath.Join(envRoot, "plume.env-official"), "plume.env-official", "2.0.0", "k-official", officialPriv)
+
+	policy := TrustPolicy{
+		Keys: []TrustedKey{
+			{
+				KeyID:              "k-official",
+				PublicKey:          officialPub,
+				AllowedPrefixes:    []string{"plume"},
+				AllowReservedPlume: true,
+			},
+			{
+				KeyID:              "k-third",
+				PublicKey:          thirdPub,
+				AllowedPrefixes:    []string{"plume"},
+				AllowReservedPlume: false,
+			},
+		},
+	}
+
+	got, err := DiscoverPluginRoots(
+		[]PluginRoot{
+			{Origin: OriginEnvPath, Dir: envRoot},
+			{Origin: OriginLocal, Dir: localRoot},
+			{Origin: OriginMarket, Dir: marketRoot},
+		},
+		NewVerifier(),
+		policy,
+		pluginapi.V2_0Range,
+		CurrentPlatform(),
+	)
+	if err != nil {
+		t.Fatalf("DiscoverPluginRoots failed: %v", err)
+	}
+	byID := make(map[string]*DiscoveredPlugin, len(got))
+	for _, p := range got {
+		byID[p.ID] = p
+	}
+
+	okCand := byID["plume.official"]
+	if okCand == nil || okCand.Disabled() || okCand.Origin != OriginMarket || !okCand.ReservedPlumeAuthorized {
+		t.Fatalf("expected official market plume.official enabled with ReservedPlumeAuthorized=true, got %+v", okCand)
+	}
+	for _, rejected := range []string{"plume.third", "plume.wrongdir", "plume.local-official", "plume.env-official"} {
+		cand := byID[rejected]
+		if cand == nil || !cand.Disabled() || cand.DisabledCode != pluginapi.CodeInvalidManifest || cand.ReservedPlumeAuthorized {
+			t.Fatalf("expected %q disabled with CodeInvalidManifest and ReservedPlumeAuthorized=false, got %+v", rejected, cand)
+		}
+	}
+}

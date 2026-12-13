@@ -2,6 +2,7 @@
 package trust
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -34,12 +35,14 @@ type SignatureFile struct {
 }
 
 // TrustedKey 描述宿主独立受信公钥表中的单条发布方密钥与授权边界。
+// AllowReservedPlume 仅由编译期内置或构建期注入的官方密钥持有，用于授权市场包合法占用保留命名空间 plume.*。
 type TrustedKey struct {
-	KeyID           string
-	PublicKey       ed25519.PublicKey
-	AllowedIDs      []string
-	AllowedPrefixes []string
-	Revoked         bool
+	KeyID              string
+	PublicKey          ed25519.PublicKey
+	AllowedIDs         []string
+	AllowedPrefixes    []string
+	Revoked            bool
+	AllowReservedPlume bool
 }
 
 func (k TrustedKey) allowsPluginID(id string) bool {
@@ -75,14 +78,15 @@ type TrustPolicy struct {
 
 // VerifiedManifest 是通过 v2 清单解析、签名或本地指纹信任校验及资产完整性核验的结果。
 type VerifiedManifest struct {
-	Manifest       pluginapi.Manifest
-	ManifestSHA256 string
-	KeyID          string
-	Unsigned       bool
-	LocalTrusted   bool
-	LocalDevMode   bool
-	UIAssetsDigest string
-	ArtifactSHA256 string
+	Manifest                pluginapi.Manifest
+	ManifestSHA256          string
+	KeyID                   string
+	Unsigned                bool
+	LocalTrusted            bool
+	LocalDevMode            bool
+	ReservedPlumeAuthorized bool
+	UIAssetsDigest          string
+	ArtifactSHA256          string
 }
 
 // Verifier 使用标准库 Ed25519、SHA-256 与本地指纹表校验 v2 插件来源与完整性。
@@ -94,14 +98,32 @@ func NewVerifier() Verifier { return Verifier{} }
 // Verify 按 v2 冻结规格校验 rawManifest 与 signature。
 // 仅接受 manifestVersion == 2 与 v2 签名域；signature 为 nil 表示签名文件缺失，
 // 非 nil（含空字节切片）按存在签名处理，坏签在任何模式下均绝不放行。
-func (Verifier) Verify(rawManifest []byte, signature []byte, policy TrustPolicy) (VerifiedManifest, error) {
-	manifest, err := parseV2Manifest(rawManifest)
+// 保留命名空间 plume.* 仅在存在有效 Ed25519 签名且签名密钥持有 AllowReservedPlume 与匹配前缀时放行并置 ReservedPlumeAuthorized=true。
+func (v Verifier) Verify(rawManifest []byte, signature []byte, policy TrustPolicy) (VerifiedManifest, error) {
+	return v.verifySignedWithReservedPolicy(rawManifest, signature, policy, true)
+}
+
+func (Verifier) verifySignedWithReservedPolicy(rawManifest []byte, signature []byte, policy TrustPolicy, allowReservedPlume bool) (VerifiedManifest, error) {
+	var (
+		manifest        pluginapi.Manifest
+		isReservedPlume bool
+		err             error
+	)
+	if allowReservedPlume {
+		manifest, isReservedPlume, err = parseV2ManifestAllowReservedPlume(rawManifest)
+	} else {
+		manifest, err = parseV2Manifest(rawManifest)
+	}
 	if err != nil {
 		return VerifiedManifest{}, err
 	}
 	manifestSHA := sha256HexBytes(rawManifest)
 
 	if signature == nil {
+		if isReservedPlume {
+			// 因为保留命名空间 plume.* 绝不允许未签名（含 plumeplugindev 开发未签）放行，所以直接返回 CodeInvalidManifest。
+			return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeInvalidManifest, "external plugin must not claim reserved plume.* namespace")
+		}
 		if isDevUnsignedAllowed(policy) {
 			return VerifiedManifest{
 				Manifest:       manifest,
@@ -112,15 +134,24 @@ func (Verifier) Verify(rawManifest []byte, signature []byte, policy TrustPolicy)
 		return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeUntrusted, "missing manifest.sig")
 	}
 
-	keyID, err := verifyManifestSignature(rawManifest, signature, manifest.ID, policy)
+	matched, err := verifyManifestSignature(rawManifest, signature, manifest.ID, policy)
 	if err != nil {
 		return VerifiedManifest{}, err
 	}
+	reservedAuthorized := false
+	if isReservedPlume {
+		// 因为必须先经 Ed25519 验签确保第三方密钥的坏签仍返 CodeUntrusted，所以仅在验签通过后再核验 AllowReservedPlume。
+		if !matched.AllowReservedPlume {
+			return VerifiedManifest{}, pluginapi.NewError(pluginapi.CodeInvalidManifest, "external plugin must not claim reserved plume.* namespace")
+		}
+		reservedAuthorized = true
+	}
 	return VerifiedManifest{
-		Manifest:       manifest,
-		ManifestSHA256: manifestSHA,
-		KeyID:          keyID,
-		Unsigned:       false,
+		Manifest:                manifest,
+		ManifestSHA256:          manifestSHA,
+		KeyID:                   matched.KeyID,
+		Unsigned:                false,
+		ReservedPlumeAuthorized: reservedAuthorized,
 	}, nil
 }
 
@@ -148,8 +179,9 @@ func (v Verifier) verifyForOriginWithTarget(origin PluginOrigin, dirPath string,
 
 	case OriginLocal, OriginEnvPath:
 		if signature != nil {
-			// 本地/开发插件一旦提供 manifest.sig，必须通过严格 Ed25519 验签，绝不因坏签回退至免签放行。
-			verified, err := v.Verify(rawManifest, signature, policy)
+			// 本地/开发插件一旦提供 manifest.sig，必须通过严格 Ed25519 验签，绝不因坏签回退至免签放行；
+			// 同时 OriginLocal/OriginEnvPath 严禁占用保留命名空间 plume.*（不启用市场保留域解析回退）。
+			verified, err := v.verifySignedWithReservedPolicy(rawManifest, signature, policy, false)
 			if err != nil {
 				return VerifiedManifest{}, err
 			}
@@ -216,13 +248,79 @@ func parseV2Manifest(rawManifest []byte) (pluginapi.Manifest, error) {
 	return manifest, nil
 }
 
-func verifyManifestSignature(rawManifest, signature []byte, pluginID string, policy TrustPolicy) (string, error) {
+func parseV2ManifestAllowReservedPlume(rawManifest []byte) (pluginapi.Manifest, bool, error) {
+	manifest, err := pluginapi.ParseManifest(rawManifest)
+	if err == nil {
+		if manifest.ManifestVersion != pluginapi.ManifestVersion {
+			return pluginapi.Manifest{}, false, pluginapi.NewError(pluginapi.CodeInvalidManifest, "manifestVersion must be 2")
+		}
+		return manifest, false, nil
+	}
+	if !isReservedPlumeNamespaceErr(err) {
+		return pluginapi.Manifest{}, false, err
+	}
+	// 因为 pluginapi.ParseManifest 在进入 Header 保留命名空间拦截前已完成 strictjson 解析与全部结构解码，
+	// 所以仅在保留命名空间拒绝分支下提取顶层 JSON、临时改写 id 为非保留占位域复用全部 v2.2 校验，再恢复原 ID。
+	rewritten, origID, rerr := rewriteReservedPlumeManifestID(rawManifest)
+	if rerr != nil {
+		return pluginapi.Manifest{}, false, err
+	}
+	manifest, verr := pluginapi.ParseManifest(rewritten)
+	if verr != nil {
+		return pluginapi.Manifest{}, false, verr
+	}
+	if manifest.ManifestVersion != pluginapi.ManifestVersion {
+		return pluginapi.Manifest{}, false, pluginapi.NewError(pluginapi.CodeInvalidManifest, "manifestVersion must be 2")
+	}
+	manifest.ID = origID
+	return manifest, true, nil
+}
+
+func isReservedPlumeNamespaceErr(err error) bool {
+	var perr *pluginapi.Error
+	return errors.As(err, &perr) &&
+		perr.Code == pluginapi.CodeInvalidManifest &&
+		strings.Contains(perr.Message, "reserved plume.* namespace")
+}
+
+func rewriteReservedPlumeManifestID(rawManifest []byte) ([]byte, string, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(rawManifest, &top); err != nil {
+		return nil, "", err
+	}
+	rawID, ok := top["id"]
+	if !ok {
+		return nil, "", errors.New("manifest missing id")
+	}
+	var origID string
+	if err := json.Unmarshal(rawID, &origID); err != nil {
+		return nil, "", err
+	}
+	if !pluginapi.IsBuiltinNamespace(origID) || !strings.HasPrefix(origID, "plume.") {
+		return nil, "", errors.New("manifest id is not in reserved plume.* namespace")
+	}
+	aliasID := "b." + strings.TrimPrefix(origID, "plume.")
+	encodedAlias, err := json.Marshal(aliasID)
+	if err != nil {
+		return nil, "", err
+	}
+	top["id"] = encodedAlias
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(top); err != nil {
+		return nil, "", err
+	}
+	return bytes.TrimSpace(buf.Bytes()), origID, nil
+}
+
+func verifyManifestSignature(rawManifest, signature []byte, pluginID string, policy TrustPolicy) (TrustedKey, error) {
 	sigFile, sigBytes, err := decodeAndCheckSignature(signature)
 	if err != nil {
-		return "", err
+		return TrustedKey{}, err
 	}
 	if len(policy.Keys) == 0 {
-		return "", pluginapi.NewError(pluginapi.CodeUntrusted, "trusted keyring is empty")
+		return TrustedKey{}, pluginapi.NewError(pluginapi.CodeUntrusted, "trusted keyring is empty")
 	}
 	var matched *TrustedKey
 	for i := range policy.Keys {
@@ -232,25 +330,25 @@ func verifyManifestSignature(rawManifest, signature []byte, pluginID string, pol
 		}
 	}
 	if matched == nil {
-		return "", pluginapi.NewError(pluginapi.CodeUntrusted, "unknown signing keyId")
+		return TrustedKey{}, pluginapi.NewError(pluginapi.CodeUntrusted, "unknown signing keyId")
 	}
 	if matched.Revoked {
-		return "", pluginapi.NewError(pluginapi.CodeUntrusted, "signing key is revoked")
+		return TrustedKey{}, pluginapi.NewError(pluginapi.CodeUntrusted, "signing key is revoked")
 	}
 	if len(matched.PublicKey) != ed25519.PublicKeySize || IsKnownInsecureTestKey(matched.PublicKey) {
-		return "", pluginapi.NewError(pluginapi.CodeUntrusted, "invalid trusted public key")
+		return TrustedKey{}, pluginapi.NewError(pluginapi.CodeUntrusted, "invalid trusted public key")
 	}
 	if !matched.allowsPluginID(pluginID) {
-		return "", pluginapi.NewError(pluginapi.CodeUntrusted, "signing key is not authorized for plugin id")
+		return TrustedKey{}, pluginapi.NewError(pluginapi.CodeUntrusted, "signing key is not authorized for plugin id")
 	}
 
 	msg := make([]byte, len(SignatureDomainPrefix)+len(rawManifest))
 	copy(msg, SignatureDomainPrefix)
 	copy(msg[len(SignatureDomainPrefix):], rawManifest)
 	if !ed25519.Verify(matched.PublicKey, msg, sigBytes) {
-		return "", pluginapi.NewError(pluginapi.CodeUntrusted, "Ed25519 signature verification failed")
+		return TrustedKey{}, pluginapi.NewError(pluginapi.CodeUntrusted, "Ed25519 signature verification failed")
 	}
-	return matched.KeyID, nil
+	return *matched, nil
 }
 
 func decodeAndCheckSignature(raw []byte) (SignatureFile, []byte, error) {
@@ -292,8 +390,13 @@ func isDevUnsignedAllowed(policy TrustPolicy) bool {
 }
 
 // IsPolicyTrustingManifest 检查已暂存的旧映像签名身份在当前策略下是否仍然受信且未被撤销。
+// 对保留命名空间 plume.* 强制要求非未签且匹配密钥仍持有 AllowReservedPlume。
 func IsPolicyTrustingManifest(policy TrustPolicy, keyID, pluginID string, unsigned bool) bool {
+	isReserved := pluginapi.IsBuiltinNamespace(pluginID)
 	if unsigned {
+		if isReserved {
+			return false
+		}
 		return isDevUnsignedAllowed(policy)
 	}
 	if keyID == "" {
@@ -302,6 +405,9 @@ func IsPolicyTrustingManifest(policy TrustPolicy, keyID, pluginID string, unsign
 	for i := range policy.Keys {
 		k := &policy.Keys[i]
 		if k.KeyID == keyID {
+			if isReserved && !k.AllowReservedPlume {
+				return false
+			}
 			return !k.Revoked && len(k.PublicKey) == ed25519.PublicKeySize &&
 				!IsKnownInsecureTestKey(k.PublicKey) && k.allowsPluginID(pluginID)
 		}

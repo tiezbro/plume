@@ -2,9 +2,11 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +51,7 @@ import (
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
@@ -63,6 +66,7 @@ import (
 	"plume/internal/infra/platform"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/ui/engines/pluginsurface"
+	"plume/internal/ui/tokens/icons"
 )
 
 type panelHosts struct {
@@ -410,4 +414,159 @@ func installScrollGestureBridge() func() {
 		restore()
 		stopMon()
 	}
+}
+
+func buildSessionObsPayload(ev stateplugins.SessionEvent) pluginruntime.SessionLifecyclePayload {
+	p := pluginruntime.SessionLifecyclePayload{
+		Outcome: ev.Outcome, TurnID: ev.TurnID, ParentID: ev.ParentID, Deleted: ev.Deleted,
+	}.WithTimestamp(ev.Timestamp)
+	if ev.Kind == stateplugins.EventSessionArchived || ev.Archived {
+		archived := ev.Archived
+		p.Archived = &archived
+	}
+	return p
+}
+
+// startPluginSessionStatusObserver 在 UI 主线程基于 a.Signals 变化（零轮询、零锁）追踪各会话状态摘要并推送 "session.status"。
+func (a *app) startPluginSessionStatusObserver(pluginRT *pluginruntime.Runtime) (syncReady func(), stop func()) {
+	emitter := pluginruntime.NewSessionStatusEmitter(pluginRT, a.collectSessionStatusSnaps())
+	var disposed atomic.Bool
+	firstSync := true
+	ui.Watch(func() [4]uint64 {
+		if disposed.Load() {
+			return [4]uint64{}
+		}
+		return [4]uint64{a.Signals.Watch(kit.DomainSidebar), a.Signals.Watch(kit.DomainOverlays), a.Signals.Watch(kit.DomainChat), a.Signals.Watch(kit.DomainLayout)}
+	}, func(_, _ [4]uint64) {
+		// 因为 ui.Watch 挂载时会同步跑一次 apply，初态已播种给 emitter，所以跳过首帧避免重复广播。
+		if disposed.Load() || firstSync {
+			firstSync = false
+			return
+		}
+		emitter.SyncDiff(a.collectSessionStatusSnaps(), func(sid string) (int64, int64) { return sessionViewTimestamps(a.Views[sid], false) })
+	})
+	syncReady = func() {
+		if !disposed.Load() {
+			emitter.SyncReady(a.collectSessionStatusSnaps)
+		}
+	}
+	return syncReady, func() { disposed.Store(true) }
+}
+
+func (a *app) collectSessionStatusSnaps() map[string]pluginruntime.SessionStatusSnapshot {
+	out := map[string]pluginruntime.SessionStatusSnapshot{}
+	for _, sid := range slices.Concat([]string{a.CurrentID}, a.Composer.Panes.VisibleSessionIDs(), a.VisibleStageSessionIDs()) {
+		if sid != "" {
+			st := out[sid]
+			st.Active = true
+			out[sid] = st
+		}
+	}
+	for _, pa := range a.AgentRuntime.Approvals {
+		if pa != nil && pa.Req.SessionID != "" {
+			st := out[pa.Req.SessionID]
+			st.WaitingCount++
+			out[pa.Req.SessionID] = st
+		}
+	}
+	for sid, act := range a.SessionList.Activity {
+		if sid != "" && act == state.ActivityDone {
+			st := out[sid]
+			st.Done = true
+			out[sid] = st
+		}
+	}
+	for sid, v := range a.Views {
+		if sid != "" && v != nil {
+			st, exists := out[sid]
+			if v.Cancel != nil || exists {
+				st.Running = v.Cancel != nil
+				st.StartedAtMs, st.FinishedAtMs = sessionViewTimestamps(v, st.Running)
+				out[sid] = st
+			}
+		}
+	}
+	return out
+}
+
+func sessionViewTimestamps(v *state.SessionView, running bool) (startedAtMs, finishedAtMs int64) {
+	if v == nil {
+		return 0, 0
+	}
+	if !v.TurnRun.StartedAt.IsZero() {
+		startedAtMs = v.TurnRun.StartedAt.UnixMilli()
+	}
+	for i := len(v.Messages) - 1; i >= 0; i-- {
+		msg := v.Messages[i]
+		if msg == nil || (msg.Done && running) {
+			continue
+		}
+		if startedAtMs == 0 {
+			if !msg.RunStartedAt.IsZero() {
+				startedAtMs = msg.RunStartedAt.UnixMilli()
+			} else if !msg.StartedAt.IsZero() {
+				startedAtMs = msg.StartedAt.UnixMilli()
+			}
+		}
+		if msg.Done && !msg.FinishedAt.IsZero() {
+			finishedAtMs = msg.FinishedAt.UnixMilli()
+			break
+		}
+	}
+	return startedAtMs, finishedAtMs
+}
+
+func (b *externalCommandMentionBridge) MentionItems(req stateplugins.MentionQuery, _ locales.Messages) []stateplugins.MentionItem {
+	if b == nil || b.pluginRT == nil || b.pluginRT.MentionHub() == nil {
+		return nil
+	}
+	key, snap := req.Query+"\x00"+req.SessionID+"\x00"+req.CWD, b.mentionCache.Load()
+	if snap != nil && snap.key == key && time.Since(snap.at) < 2*time.Second {
+		return snap.items
+	}
+	if issued := b.mentionIssued.Load(); b.rt != nil && (issued == nil || issued.key != key || time.Since(issued.at) >= 2*time.Second) {
+		b.mentionIssued.Store(&extMentionReq{key: key, at: time.Now()})
+		seq := b.mentionSeq.Add(1)
+		hub := b.pluginRT.MentionHub()
+		rt := b.rt
+		q := req.Query
+		sid := req.SessionID
+		cwd := req.CWD
+		rt.Spawn(func() {
+			timer, parent := time.NewTimer(60*time.Millisecond), cmp.Or(rt.LifeCtx, context.Background())
+			defer timer.Stop()
+			select {
+			case <-parent.Done():
+				return
+			case <-timer.C:
+			}
+			if b.mentionSeq.Load() != seq {
+				return
+			}
+			ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+			raw := hub.Query(ctx, q, sid, cwd, 25)
+			cancel()
+			if b.mentionSeq.Load() != seq {
+				return
+			}
+			items := make([]stateplugins.MentionItem, 0, len(raw))
+			for _, r := range raw {
+				items = append(items, stateplugins.MentionItem{
+					ID:         "ext:" + r.PluginID + ":" + cmp.Or(r.ID, r.Label),
+					InsertText: cmp.Or(r.InsertText, "@"+r.Label),
+					Title:      r.Label,
+					Subtitle:   cmp.Or(r.Description, r.PluginID),
+					Category:   cmp.Or(r.Kind, r.PluginID),
+					Icon:       icons.Puzzle,
+					Priority:   100,
+				})
+			}
+			b.mentionCache.Store(&extMentionSnapshot{key: key, at: time.Now(), items: items})
+			rt.Dispatch(func() { b.app.Signals.Notify(kit.DomainComposer) })
+		})
+	}
+	if snap != nil && snap.key == key {
+		return snap.items
+	}
+	return nil
 }

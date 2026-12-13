@@ -349,7 +349,7 @@
             "bgjobs.track", "wakeups.schedule", "delivery.send", "parent.enqueue",
             "settings.read", "settings.write", "store.read", "store.write", "session_store.read", "session_store.write",
             "secrets.seal", "secrets.unseal",
-            "sessions.read", "sessions.write", "sessions.subsession", "session.observe.all", "session.manage",
+            "sessions.read", "sessions.write", "sessions.subsession", "sessions.peer", "session.observe.all", "session.manage",
             "model.complete", "model.image", "usage.scan",
             "media.rw", "resources.register", "net.fetch", "system.trash",
             "ui.publish", "ui.host_action", "engine.list",
@@ -392,12 +392,14 @@
             "welcome_line", "composer_hint", "delete_note", "session_menu_item",
             "queue_action", "quote_action", "mentions", "tool_line", "skin",
             "reply_transform", "link_opener", "terminal_opener", "terminal_runner",
-            "native_settings", "rail_meter", "page_sidebar"
+            "native_settings", "rail_meter", "page_sidebar", "start_pane_item"
           ]
         },
         "id": { "$ref": "#/$defs/tagName" },
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "entry": { "type": "string", "pattern": "^ui/.+\\.html$" },
+        "presentation": { "enum": ["html", "host_native"] },
+        "nativeView": { "enum": ["summary_card", "diff", "gallery", "child_session", "terminal", "web_surface"] },
         "icon": { "type": "string", "minLength": 1, "maxLength": 64 },
         "pageId": { "$ref": "#/$defs/tagName" },
         "extensions": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 16 } },

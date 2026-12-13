@@ -1,19 +1,13 @@
-// brief_store.go 负责审阅简报的路径安全校验（防遍历与符号链接逃逸）、会话上下文提取、Markdown 渲染与原子落盘。
+// brief_store.go 负责审阅简报的结构化入参解析（柔性字符串/数组兼容）、用户原话裁剪、
+// 通用 summaryCard 摘要结构定义以及 review/intent.md Markdown 渲染（纯标准库，零内部包与磁盘 I/O 依赖）。
 package review
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-
-	"plume/internal/core/agent/workflow"
-	"plume/internal/core/llm"
-	"plume/internal/core/workspace"
-	"plume/internal/core/workspace/scratch"
-	"plume/internal/infra/storage/atomicfile"
 )
 
 const (
@@ -26,138 +20,118 @@ const (
 	maxPlanBodyRunes  = 4000
 )
 
-// ResolveSafeBriefPath 解析并双重校验审阅简报在会话临时区内的落盘路径，防止相对穿越、绝对路径或符号链接逃逸。
-func ResolveSafeBriefPath(mgr *scratch.Manager, sessionID, fallbackScratchDir, relPath string) (string, error) {
-	cleanRel, err := validateRelativeBriefPath(relPath)
-	if err != nil {
-		return "", err
-	}
-
-	if mgr != nil && strings.TrimSpace(sessionID) != "" {
-		sDir, err := mgr.SessionDir(sessionID)
-		if err != nil {
-			return "", err
-		}
-		resolved, err := mgr.ResolveSafePath(sessionID, cleanRel)
-		if err != nil {
-			return "", err
-		}
-		// 追加本会话级严格边界：即使软链指向同一 scratch 根目录下的其他会话也必须拦截。
-		canonSession := workspace.Canonical(sDir)
-		if !workspace.WithinOrIs(canonSession, resolved) || samePathFold(canonSession, resolved) {
-			return "", scratch.ErrPathEscape
-		}
-		if err := ensureNoSymlinkSegments(sDir, cleanRel); err != nil {
-			return "", err
-		}
-		return resolved, nil
-	}
-
-	baseDir := strings.TrimSpace(fallbackScratchDir)
-	if baseDir == "" {
-		return "", scratch.ErrInvalidPath
-	}
-	if err := ensureNotSymlinkPath(baseDir); err != nil {
-		return "", err
-	}
-	literal := filepath.Join(baseDir, filepath.FromSlash(cleanRel))
-	relBack, err := filepath.Rel(baseDir, literal)
-	if err != nil || relBack == "." || relBack == ".." ||
-		strings.HasPrefix(relBack, ".."+string(filepath.Separator)) || filepath.IsAbs(relBack) {
-		return "", scratch.ErrPathEscape
-	}
-	if err := ensureNoSymlinkSegments(baseDir, cleanRel); err != nil {
-		return "", err
-	}
-	canonBase := workspace.Canonical(baseDir)
-	canonTarget := workspace.Canonical(literal)
-	if !workspace.WithinOrIs(canonBase, canonTarget) || samePathFold(canonBase, canonTarget) {
-		return "", scratch.ErrPathEscape
-	}
-	return canonTarget, nil
+// BriefInput 描述 review_brief 工具的结构化入参。
+type BriefInput struct {
+	Background     string   `json:"background"`
+	Decisions      string   `json:"decisions,omitempty"`
+	Implementation string   `json:"implementation"`
+	Files          []string `json:"files,omitempty"`
+	OutOfScope     string   `json:"out_of_scope,omitempty"`
+	Unverified     string   `json:"unverified,omitempty"`
+	Focus          string   `json:"focus,omitempty"`
 }
 
-func validateRelativeBriefPath(rel string) (string, error) {
-	if strings.TrimSpace(rel) == "" || strings.ContainsRune(rel, '\x00') {
-		return "", scratch.ErrInvalidPath
-	}
-	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
-		return "", scratch.ErrPathEscape
-	}
-	if len(rel) >= 2 && ((rel[0] >= 'a' && rel[0] <= 'z') || (rel[0] >= 'A' && rel[0] <= 'Z')) && rel[1] == ':' {
-		return "", scratch.ErrPathEscape
-	}
-	if strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
-		return "", scratch.ErrPathEscape
-	}
-	slashed := strings.ReplaceAll(rel, `\`, "/")
-	for _, seg := range strings.Split(slashed, "/") {
-		if seg == ".." {
-			return "", scratch.ErrPathEscape
-		}
-	}
-	return slashed, nil
+// ApprovedPlanSummary 描述当前会话最近一次已批准计划的轻量只读摘要，供写入审阅简报 intent.md。
+type ApprovedPlanSummary struct {
+	Title string `json:"title,omitempty"`
+	File  string `json:"file,omitempty"`
+	Plan  string `json:"plan,omitempty"`
+	Notes string `json:"notes,omitempty"`
 }
 
-func ensureNotSymlinkPath(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return scratch.ErrPathEscape
-	}
-	return nil
+// SummaryCardBadge 描述宿主通用 NativeViewSummaryCard 头部展示的单条语义标签。
+type SummaryCardBadge struct {
+	Label string `json:"label"`
+	Tone  string `json:"tone,omitempty"`
 }
 
-func ensureNoSymlinkSegments(baseDir, slashRel string) error {
-	if err := ensureNotSymlinkPath(baseDir); err != nil {
-		return err
-	}
-	cur := baseDir
-	for _, seg := range strings.Split(slashRel, "/") {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur = filepath.Join(cur, seg)
-		if err := ensureNotSymlinkPath(cur); err != nil {
-			return err
-		}
-	}
-	return nil
+// SummaryCardField 描述宿主通用 NativeViewSummaryCard 正文区的单条键值字段。
+type SummaryCardField struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
-func samePathFold(a, b string) bool {
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
+// SummaryCardAction 描述宿主通用 NativeViewSummaryCard 的主操作按钮或路径链接动作。
+type SummaryCardAction struct {
+	ID         string         `json:"id"`
+	Label      string         `json:"label"`
+	Icon       string         `json:"icon,omitempty"`
+	Tooltip    string         `json:"tooltip,omitempty"`
+	HostAction string         `json:"hostAction,omitempty"`
+	Target     string         `json:"target,omitempty"`
+	TargetKind string         `json:"targetKind,omitempty"`
+	TargetPath string         `json:"targetPath,omitempty"`
+	Payload    map[string]any `json:"payload,omitempty"`
 }
 
-func writeIntentFileAtomic(targetPath string, data []byte) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := ensureNotSymlinkPath(dir); err != nil {
-		return err
-	}
-	if err := ensureNotSymlinkPath(targetPath); err != nil {
-		return err
-	}
-	return atomicfile.WritePrivate(targetPath, data)
+// SummaryCard 是面向宿主通用 NativeViewSummaryCard 渲染器的声明式摘要卡片载荷。
+type SummaryCard struct {
+	Title         string             `json:"title"`
+	Icon          string             `json:"icon,omitempty"`
+	Status        string             `json:"status,omitempty"`
+	StatusTone    string             `json:"statusTone,omitempty"`
+	Badges        []SummaryCardBadge `json:"badges,omitempty"`
+	Fields        []SummaryCardField `json:"fields,omitempty"`
+	Items         []string           `json:"items,omitempty"`
+	Preview       string             `json:"preview,omitempty"`
+	PrimaryAction *SummaryCardAction `json:"primaryAction,omitempty"`
+	LinkAction    *SummaryCardAction `json:"linkAction,omitempty"`
 }
 
-func extractUserUtterances(msgs []llm.Message) []string {
+// BriefDetails 是 review_brief 序列化到 ToolResult.Details 的结构化摘要，
+// 同时携带通用 summaryCard 供宿主 NativeViewSummaryCard 原生渲染。
+type BriefDetails struct {
+	Path              string       `json:"path"`
+	RelPath           string       `json:"relPath"`
+	SessionID         string       `json:"sessionId,omitempty"`
+	Background        string       `json:"background,omitempty"`
+	Decisions         string       `json:"decisions,omitempty"`
+	Implementation    string       `json:"implementation,omitempty"`
+	Files             []string     `json:"files,omitempty"`
+	FileCount         int          `json:"fileCount"`
+	OutOfScope        string       `json:"outOfScope,omitempty"`
+	Unverified        string       `json:"unverified,omitempty"`
+	Focus             string       `json:"focus,omitempty"`
+	UserUtterances    int          `json:"userUtterances"`
+	HasApprovedPlan   bool         `json:"hasApprovedPlan"`
+	ApprovedPlanTitle string       `json:"approvedPlanTitle,omitempty"`
+	ApprovedPlanFile  string       `json:"approvedPlanFile,omitempty"`
+	BytesWritten      int          `json:"bytesWritten"`
+	SummaryCard       *SummaryCard `json:"summaryCard,omitempty"`
+}
+
+// ParseBriefInput 解析并规范化 review_brief 的 JSON 入参（兼容字符串或字符串数组形式的文本字段）。
+func ParseBriefInput(raw json.RawMessage) (BriefInput, error) {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return BriefInput{}, errors.New("empty arguments")
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return BriefInput{}, err
+	}
+	in := BriefInput{
+		Background:     decodeFlexText(wire["background"]),
+		Decisions:      decodeFlexText(wire["decisions"]),
+		Implementation: decodeFlexText(wire["implementation"]),
+		Files:          decodeFlexList(wire["files"]),
+		OutOfScope:     decodeFlexText(wire["out_of_scope"]),
+		Unverified:     decodeFlexText(wire["unverified"]),
+		Focus:          decodeFlexText(wire["focus"]),
+	}
+	if in.OutOfScope == "" {
+		in.OutOfScope = decodeFlexText(wire["outOfScope"])
+	}
+	if in.Background == "" && in.Implementation == "" {
+		return BriefInput{}, errors.New("background or implementation is required")
+	}
+	return in, nil
+}
+
+// NormalizeUtterances 过滤空白并按最近条数与总字符预算裁剪会话用户原话，保证 intent.md 体积有界。
+func NormalizeUtterances(raw []string) []string {
 	var all []string
-	for _, m := range msgs {
-		if m.Role != llm.RoleUser || m.Synthetic || m.IsToolResultOnly() {
-			continue
-		}
-		text := strings.TrimSpace(m.SpokenText())
+	for _, item := range raw {
+		text := strings.TrimSpace(item)
 		if text == "" {
 			continue
 		}
@@ -182,8 +156,8 @@ func extractUserUtterances(msgs []llm.Message) []string {
 	return bounded
 }
 
-// RenderIntentMarkdown 生成写入 <scratchDir>/review/intent.md 的结构化审阅意图文档。
-func RenderIntentMarkdown(in BriefInput, utterances []string, plan *workflow.PlanDetails) string {
+// RenderIntentMarkdown 生成写入会话临时区 review/intent.md 的结构化审阅意图文档。
+func RenderIntentMarkdown(in BriefInput, utterances []string, plan *ApprovedPlanSummary) string {
 	var b strings.Builder
 	b.WriteString("# Review Brief\n")
 
@@ -223,7 +197,7 @@ func RenderIntentMarkdown(in BriefInput, utterances []string, plan *workflow.Pla
 		}
 	}
 
-	if plan != nil && strings.TrimSpace(plan.Plan) != "" {
+	if plan != nil && (strings.TrimSpace(plan.Title) != "" || strings.TrimSpace(plan.File) != "" || strings.TrimSpace(plan.Plan) != "") {
 		b.WriteString("\n## Approved Plan Summary\n\n")
 		if title := strings.TrimSpace(plan.Title); title != "" {
 			b.WriteString("- Title: " + title + "\n")
@@ -231,9 +205,11 @@ func RenderIntentMarkdown(in BriefInput, utterances []string, plan *workflow.Pla
 		if file := strings.TrimSpace(plan.File); file != "" {
 			b.WriteString("- File: `" + filepath.ToSlash(file) + "`\n")
 		}
-		b.WriteString("\n")
-		b.WriteString(truncateRunes(strings.TrimSpace(plan.Plan), maxPlanBodyRunes))
-		b.WriteString("\n")
+		if body := strings.TrimSpace(plan.Plan); body != "" {
+			b.WriteString("\n")
+			b.WriteString(truncateRunes(body, maxPlanBodyRunes))
+			b.WriteString("\n")
+		}
 		if notes := strings.TrimSpace(plan.Notes); notes != "" {
 			b.WriteString("\n### Approval Notes\n\n")
 			b.WriteString(notes)
@@ -241,6 +217,65 @@ func RenderIntentMarkdown(in BriefInput, utterances []string, plan *workflow.Pla
 		}
 	}
 	return b.String()
+}
+
+func decodeFlexText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) == nil {
+		var lines []string
+		for _, item := range list {
+			if t := strings.TrimSpace(item); t != "" {
+				lines = append(lines, "- "+t)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	return ""
+}
+
+func decodeFlexList(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) == nil {
+		return normalizeFileList(list)
+	}
+	var single string
+	if json.Unmarshal(raw, &single) == nil {
+		parts := strings.FieldsFunc(single, func(r rune) bool {
+			return r == '\n' || r == ','
+		})
+		return normalizeFileList(parts)
+	}
+	return nil
+}
+
+func normalizeFileList(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
 }
 
 func truncateRunes(s string, maxRunes int) string {

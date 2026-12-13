@@ -49,6 +49,8 @@ type Host struct {
 	OpenSubagentTask        func(sessionID, taskID string)
 	OpenSideChatSession     func(parentID, sideID string)
 	OpenPreviewArtifact     func(sessionID, snapID string)
+	OpenSession             func(sessionID string)
+	OpenPluginSlot          func(pluginID, slotID string)
 
 	pendingTermFocusID int
 	startHarvest       startpane.HarvestCache

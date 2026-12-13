@@ -1,9 +1,4 @@
-// Package review 提供 plume.review 代码审阅内置插件的 L1 纯领域逻辑：
-// 解析 /review 命令参数、动态按 ToolMeta.Kind=="delegate" 发现派发工具、生成三档审阅编排提示词，
-// 以及实现仅限顶层会话的 review_brief 原生工具将审阅简报落盘至 <scratchDir>/review/intent.md。
-// 本包严禁依赖任何 GUI、动效或应用层包。
-//
-// parse.go 负责 /review 斜杠命令词法与参数解析、审阅力度规范化以及目标类型识别。
+// parse.go 负责 /review 斜杠命令词法与参数解析、审阅力度规范化、偏好模型与目标类型识别。
 package review
 
 import (
@@ -12,8 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"plume/internal/core/agent/prompt"
 )
 
 const (
@@ -22,7 +15,7 @@ const (
 	// BriefToolName 是沉淀审阅意图简报的原生工具名。
 	BriefToolName = "review_brief"
 	// DelegateToolKind 是用于动态发现子智能体派发工具的语义类别，禁止硬编码具体工具名。
-	DelegateToolKind prompt.ToolKind = "delegate"
+	DelegateToolKind = "delegate"
 )
 
 // Effort 表示代码审阅的投入力度档位。
@@ -36,6 +29,25 @@ const (
 	// DefaultEffort 是未配置或未显式指定时的默认审阅力度。
 	DefaultEffort Effort = EffortMedium
 )
+
+// Settings 存储 plume.review 代码审阅插件的可持久化偏好配置。
+type Settings struct {
+	DefaultEffort Effort `json:"defaultEffort,omitempty"`
+}
+
+// EffectiveDefaultEffort 返回经规范化后的生效默认审阅力度（缺省为 medium）。
+func (s Settings) EffectiveDefaultEffort() Effort {
+	return NormalizeEffort(string(s.DefaultEffort))
+}
+
+// ToolMetaLite 描述会话可用工具的轻量只读元数据（零内部包依赖，供动态发现 delegate 工具使用）。
+type ToolMetaLite struct {
+	Name     string `json:"name"`
+	Kind     string `json:"kind,omitempty"`
+	Plugin   string `json:"plugin,omitempty"`
+	Category string `json:"category,omitempty"`
+	Builtin  bool   `json:"builtin,omitempty"`
+}
 
 // SessionRole 标识发起 /review 的会话角色类型（主会话、侧边聊天、子智能体）。
 type SessionRole string

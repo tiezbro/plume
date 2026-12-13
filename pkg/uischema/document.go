@@ -175,6 +175,7 @@ type Document struct {
 	Disabled      bool             `json:"disabled,omitempty"`
 	Nodes         []Node           `json:"nodes,omitempty"`
 	SessionMark   *SessionMarkSpec `json:"sessionMark,omitempty"`
+	StartPaneItem *StartPaneItem   `json:"startPaneItem,omitempty"`
 }
 
 // EffectivePosition 返回 env_section 文档的生效位置（缺省为 after_tools）。
@@ -318,6 +319,9 @@ func (d Document) Clone() Document {
 	}
 	if d.SessionMark != nil {
 		out.SessionMark = d.SessionMark.Clone()
+	}
+	if d.StartPaneItem != nil {
+		out.StartPaneItem = d.StartPaneItem.Clone()
 	}
 	return out
 }

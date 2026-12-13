@@ -415,6 +415,72 @@ func (h *capextBackendHost) revertWithRunningCWDs(ctx context.Context, sid, path
 	return err
 }
 
+func (h *capextBackendHost) LiveStatuses(_ context.Context, sessionIDs []string) map[string]capext.PeerLiveInfo {
+	out := make(map[string]capext.PeerLiveInfo, len(sessionIDs))
+	if h.rt == nil || h.rt.Agent == nil {
+		return out
+	}
+	bus := h.rt.Agent.DeliveryBus()
+	for _, sid := range sessionIDs {
+		if st := bus.State(sid); st == delivery.StateRunning || st == delivery.StateBackground {
+			out[sid] = capext.PeerLiveInfo{Running: true}
+		}
+	}
+	return out
+}
+
+func (*capextBackendHost) DeliverLetter(_ context.Context, _ delivery.PeerLetter) (bool, error) {
+	return false, nil
+}
+
+func (*capextBackendHost) OnLetterSent(_ delivery.PeerLetter, _ delivery.LetterReceipt) {}
+
+func (h *capextHost) LiveStatuses(ctx context.Context, sessionIDs []string) map[string]capext.PeerLiveInfo {
+	if len(sessionIDs) == 0 {
+		return map[string]capext.PeerLiveInfo{}
+	}
+	if h.rt == nil || h.app == nil {
+		return h.backend().LiveStatuses(ctx, sessionIDs)
+	}
+	out := make(map[string]capext.PeerLiveInfo, len(sessionIDs))
+	wanted := make(map[string]struct{}, len(sessionIDs))
+	for _, sid := range sessionIDs {
+		wanted[sid] = struct{}{}
+	}
+	if err := h.runUI(ctx, func() {
+		for _, sid := range sessionIDs {
+			var info capext.PeerLiveInfo
+			if v := h.app.Views[sid]; v != nil && (v.Cancel != nil || v.Loading) {
+				info.Running = true
+			}
+			if cwd := strings.TrimSpace(h.app.SessionCWD(sid)); cwd != "" {
+				if ent := h.app.Workspace.WorkspaceCache[cwd]; ent != nil && ent.GitStatus.IsRepo {
+					info.WorktreeBranch = strings.TrimSpace(ent.GitStatus.Branch)
+				}
+			}
+			if info.Running || info.WorktreeBranch != "" {
+				out[sid] = info
+			}
+		}
+		for _, pa := range h.app.AgentRuntime.Approvals {
+			if pa == nil {
+				continue
+			}
+			sid := strings.TrimSpace(pa.Req.SessionID)
+			if _, ok := wanted[sid]; !ok {
+				continue
+			}
+			info := out[sid]
+			info.WaitingApproval = true
+			info.WaitingReason = cmp.Or(info.WaitingReason, strings.TrimSpace(pa.Req.Title), strings.TrimSpace(pa.Req.Summary), strings.TrimSpace(pa.Req.ToolName))
+			out[sid] = info
+		}
+	}); err != nil {
+		return h.backend().LiveStatuses(ctx, sessionIDs)
+	}
+	return out
+}
+
 // resolvePluginUIRequest 统一处理隔离 HTML 视图经 window.plume.resolveRequest 提交的人工审批、问答与计划决议。
 func (a *app) resolvePluginUIRequest(ctx context.Context, _, _, requestID, decision string, payload json.RawMessage) (json.RawMessage, error) {
 	if a == nil || a.RT == nil {
