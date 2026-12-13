@@ -150,7 +150,12 @@ func TestMarkdownStreamAlignTableLinksFileChipsAndClick(t *testing.T) {
 			t.Fatalf("索引发布后表格文件芯片仍无图标：%q", h.tester.Texts())
 		}
 	}
-	codeFileLink := findLink("demo.go:3")
+	if !h.tester.HasText("demo.go:3") {
+		t.Fatalf("表格内应完整渲染反引号文件签文本 demo.go:3，当前文本 %q", h.tester.Texts())
+	}
+	// 文件签按 Electron 样式拆分为文件名与淡化 tnum 行号两个相邻 RoleLink span，两者均须存在且可点击。
+	codeFileLink := findLink("demo.go")
+	_ = findLink(":3")
 	mdFileLink := findLink("源码文件")
 	extLink := findLink("官方文档")
 
@@ -524,7 +529,7 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 		t.Fatal("打开终端面板后找不到复制代码按钮")
 	}
 
-	// 继续流式写入更长的一行，验证全宽代码块从流式阶段到围栏闭合全程保持稳定全宽，复制按钮右缘无横向跳动。
+	// 继续流式写入更长的一行，验证自适应宽代码块随内容平滑展开且不越过对话栏右界。
 	reply.Text += "echo 'streaming-code-block-width-growth-check-1234567890'"
 	reply.EnsureStream().Sync(reply.Text, reply.Thinking, reply.Done, true)
 	for range 12 {
@@ -534,11 +539,14 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 	if !ok {
 		t.Fatal("流式追加长行后找不到复制代码按钮")
 	}
-	if math.Abs(float64(copyRectLong.X-copyRectAfterPanel.X)) > 1.0 {
-		t.Fatalf("流式追加长行时全宽代码块右缘应保持稳定零跳动：baseX=%.1f longX=%.1f", copyRectAfterPanel.X, copyRectLong.X)
+	if copyRectLong.X <= copyRectAfterPanel.X+40 {
+		t.Fatalf("自适应宽代码块在追加长行后应随内容展开：baseX=%.1f longX=%.1f", copyRectAfterPanel.X, copyRectLong.X)
+	}
+	if panelRect := h.panelRect(); panelRect.W > 0 && copyRectLong.X+copyRectLong.W > panelRect.X+1 {
+		t.Fatalf("自适应宽代码块复制按钮不应越过右侧面板左边界：btnRight=%.1f panelLeft=%.1f", copyRectLong.X+copyRectLong.W, panelRect.X)
 	}
 
-	// 收口围栏并结束流式，等待淡入落定。
+	// 收口围栏并结束流式，等待淡入落定，校验围栏闭合前后代码块右缘零跳动。
 	reply.Text += "\n```\n"
 	reply.Done = true
 	reply.FinishedAt = h.now()
@@ -553,8 +561,8 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 	if !ok {
 		t.Fatal("流式结束后找不到复制代码按钮")
 	}
-	if math.Abs(float64(copyRectFinal.X-copyRectAfterPanel.X)) > 1.0 {
-		t.Fatalf("全宽代码块在流式写入与收口全程右缘应保持稳定零跳动：baseX=%.1f finalX=%.1f (unpaneledStartX=%.1f)", copyRectAfterPanel.X, copyRectFinal.X, copyRect1.X)
+	if math.Abs(float64(copyRectFinal.X-copyRectLong.X)) > 1.0 {
+		t.Fatalf("围栏闭合收口前后代码块右缘应保持稳定零跳动：longX=%.1f finalX=%.1f (shortX=%.1f unpaneledStartX=%.1f)", copyRectLong.X, copyRectFinal.X, copyRectAfterPanel.X, copyRect1.X)
 	}
 
 	// 流式结束后「在终端运行」恢复可用，点击应打开终端面板并发送命令。

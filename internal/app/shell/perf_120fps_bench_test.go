@@ -514,7 +514,7 @@ func runHeavyDragResize120(tb testing.TB) (frameLatencyStats, float32, float32) 
 	}
 	h.settle()
 
-	// 查找右侧当前视口内最靠上的章节标题作为阅读锚点追踪目标。
+	// 查找右侧当前视口内最靠上的章节标题并将其滚至视口顶部，使其成为 ResizeScrollAnchor 锁定的真实顶部阅读锚点。
 	anchorHeading := ""
 	var anchorInitY float32
 	bestTop := float32(1e9)
@@ -524,6 +524,15 @@ func runHeavyDragResize120(tb testing.TB) (frameLatencyStats, float32, float32) 
 			bestTop = r.Y
 			anchorHeading = title
 			anchorInitY = r.Y
+		}
+	}
+	if anchorHeading != "" {
+		if extra := anchorInitY - (previewRect.Y + 60); extra > 20 {
+			h.tester.Scroll(previewPt, 0, extra)
+			h.settle()
+			if r, ok := h.tester.Find(anchorHeading); ok {
+				anchorInitY = r.Y
+			}
 		}
 	}
 	// 中栏历史阅读锚点

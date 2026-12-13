@@ -184,6 +184,16 @@ func TestPerfDragResizePreservesReadingAnchorAndSmoothWrap(t *testing.T) {
 	if anchorHeading == "" {
 		t.Fatalf("中段未定位到可视章节标题")
 	}
+	// 将选中的章节标题滚至视口顶部，使其成为 ResizeScrollAnchor 实际锁定的首块，避免上方未锁定列表折行干扰测量。
+	if extra := initY - (panelRect.Y + 60); extra > 20 {
+		h.tester.Scroll(previewPt, 0, extra)
+		h.settle()
+		r, ok := h.tester.Find(anchorHeading)
+		if !ok {
+			t.Fatalf("微调至视口顶部后未找到章节标题 %q", anchorHeading)
+		}
+		initY = r.Y
+	}
 
 	// 1. 大幅缩窄与拉宽右侧面板，验证阅读锚点漂移 < 1 行（28px）且标题绝不超出面板右边界裁切。
 	startX := panelRect.X
