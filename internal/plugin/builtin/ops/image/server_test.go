@@ -26,6 +26,7 @@ func allImageCapabilities() []pluginapi.Capability {
 		pluginapi.CapWorkspaceRead,
 		pluginapi.CapApprovalRequest,
 		pluginapi.CapSessionsRead,
+		pluginapi.CapSessionsWrite,
 		pluginapi.CapUIPublish,
 		pluginapi.CapUIHostAction,
 	}

@@ -246,6 +246,14 @@ func (s *Store) Upsert(ctx context.Context, host *pluginsdk.Host, acct Account, 
 
 	if host != nil {
 		if err := host.Store().Set(ctx, accountsKVKey, accountsKVDoc{Version: 1, Accounts: next}); err != nil {
+			// 因为账号清单落盘失败时不能遗留孤立或被覆盖的新密文键，所以此处做最佳努力回滚以保持 KV 与内存一致。
+			if tok != "" {
+				if existingSealed != "" {
+					_ = host.Store().Set(ctx, SealedTokenKey(acct.ID), existingSealed)
+				} else {
+					_ = host.Store().Delete(ctx, SealedTokenKey(acct.ID))
+				}
+			}
 			return Account{}, fmt.Errorf("保存账号清单失败：%s", RedactText(err.Error(), tok))
 		}
 	}
@@ -310,10 +318,12 @@ func (s *Store) Delete(ctx context.Context, host *pluginsdk.Host, accountID stri
 		}
 	}
 	var next []Account
+	var existingSealed string
 	if idx >= 0 {
 		next = make([]Account, 0, len(s.accounts)-1)
 		next = append(next, s.accounts[:idx]...)
 		next = append(next, s.accounts[idx+1:]...)
+		existingSealed = s.sealedTokens[id]
 	}
 	s.mu.RUnlock()
 
@@ -326,6 +336,10 @@ func (s *Store) Delete(ctx context.Context, host *pluginsdk.Host, accountID stri
 			return err
 		}
 		if err := host.Store().Set(ctx, accountsKVKey, accountsKVDoc{Version: 1, Accounts: next}); err != nil {
+			// 因为清单删除失败时账号仍在内存与 KV 中保留，所以恢复原密文键避免出现无令牌坏态。
+			if existingSealed != "" {
+				_ = host.Store().Set(ctx, SealedTokenKey(id), existingSealed)
+			}
 			return err
 		}
 	}

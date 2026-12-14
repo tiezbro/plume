@@ -97,6 +97,7 @@ func (c *githubClient) ListPRs(ctx context.Context, _ string) ([]PRSummary, erro
 				Draft         bool   `json:"draft"`
 				HTMLURL       string `json:"html_url"`
 				RepositoryURL string `json:"repository_url"`
+				CreatedAt     string `json:"created_at"`
 				UpdatedAt     string `json:"updated_at"`
 				Comments      int    `json:"comments"`
 				User          struct {
@@ -127,6 +128,7 @@ func (c *githubClient) ListPRs(ctx context.Context, _ string) ([]PRSummary, erro
 				Author:       item.User.Login,
 				AuthorAvatar: item.User.AvatarURL,
 				WebURL:       item.HTMLURL,
+				CreatedAt:    parseTimeFlexible(item.CreatedAt),
 				UpdatedAt:    parseTimeFlexible(item.UpdatedAt),
 				Checks:       CheckNone,
 				CommentCount: item.Comments,
@@ -292,6 +294,7 @@ func (c *githubClient) GetPRDetail(
 	}
 	if opts.IncludeComments {
 		det.Comments = c.fetchComments(ctx, baseRepoURL, number)
+		c.fetchReviewsAndCommits(ctx, baseRepoURL, number, &det)
 	}
 	if opts.IncludeDiff {
 		diff, err := c.fetchDiff(ctx, baseRepoURL, number, raw.ChangedFiles)
@@ -419,6 +422,82 @@ func (c *githubClient) fetchComments(ctx context.Context, baseRepoURL string, nu
 		})
 	}
 	return out
+}
+
+func (c *githubClient) fetchReviewsAndCommits(ctx context.Context, baseRepoURL string, number int, det *PRDetail) {
+	var revs []struct {
+		ID          int64  `json:"id"`
+		State       string `json:"state"`
+		Body        string `json:"body"`
+		SubmittedAt string `json:"submitted_at"`
+		User        struct {
+			Login     string `json:"login"`
+			AvatarURL string `json:"avatar_url"`
+		} `json:"user"`
+	}
+	revEP := fmt.Sprintf("%s/pulls/%d/reviews?per_page=100", baseRepoURL, number)
+	if _, err := c.http.doJSON(ctx, "GET", revEP, c.headers(""), nil, &revs); err == nil {
+		byLogin := make(map[string]int, len(det.Reviewers))
+		for i, rv := range det.Reviewers {
+			byLogin[strings.ToLower(rv.Login)] = i
+		}
+		for _, rv := range revs {
+			state := strings.ToUpper(strings.TrimSpace(rv.State))
+			if login := strings.TrimSpace(rv.User.Login); login != "" && state != "" {
+				key := strings.ToLower(login)
+				if idx, ok := byLogin[key]; ok {
+					det.Reviewers[idx].State = state
+				} else {
+					byLogin[key] = len(det.Reviewers)
+					det.Reviewers = append(det.Reviewers, PRReviewer{Login: login, State: state})
+				}
+			}
+			if state == "CHANGES_REQUESTED" || (state == "APPROVED" && det.Summary.ReviewState != "CHANGES_REQUESTED") {
+				det.Summary.ReviewState = state
+			}
+			if body := strings.TrimSpace(rv.Body); body != "" {
+				det.Comments = append(det.Comments, PRComment{
+					ID:           fmt.Sprintf("review-%d", rv.ID),
+					Author:       rv.User.Login,
+					AuthorAvatar: rv.User.AvatarURL,
+					Body:         c.http.sanitizeString(body),
+					CreatedAt:    parseTimeFlexible(rv.SubmittedAt),
+					Kind:         "review",
+					ReviewState:  state,
+				})
+			}
+		}
+	}
+
+	var commits []struct {
+		SHA    string `json:"sha"`
+		Commit struct {
+			Message string `json:"message"`
+			Author  struct {
+				Name string `json:"name"`
+				Date string `json:"date"`
+			} `json:"author"`
+		} `json:"commit"`
+		Author struct {
+			Login string `json:"login"`
+		} `json:"author"`
+	}
+	cmtEP := fmt.Sprintf("%s/pulls/%d/commits?per_page=50", baseRepoURL, number)
+	if _, err := c.http.doJSON(ctx, "GET", cmtEP, c.headers(""), nil, &commits); err == nil {
+		for _, cm := range commits {
+			headline, _, _ := strings.Cut(strings.TrimSpace(cm.Commit.Message), "\n")
+			author := strings.TrimSpace(cm.Author.Login)
+			if author == "" {
+				author = strings.TrimSpace(cm.Commit.Author.Name)
+			}
+			det.Commits = append(det.Commits, PRCommit{
+				SHA:       cm.SHA,
+				Headline:  c.http.sanitizeString(headline),
+				Author:    c.http.sanitizeString(author),
+				CreatedAt: parseTimeFlexible(cm.Commit.Author.Date),
+			})
+		}
+	}
 }
 
 func (c *githubClient) fetchDiff(ctx context.Context, baseRepoURL string, number, changedFilesHint int) (PRDiff, error) {

@@ -254,6 +254,12 @@ func (p *browserPlugin) publishDocument(
 	})
 }
 
+type uiEventTarget struct {
+	surfaceID string
+	slotID    string
+	mountSeq  uint64
+}
+
 func (p *browserPlugin) publishPanelEvent(
 	ctx context.Context,
 	host *pluginsdk.Host,
@@ -264,17 +270,38 @@ func (p *browserPlugin) publishPanelEvent(
 		return nil
 	}
 	p.mu.Lock()
-	targets := make([]string, 0, len(p.mountedPanels)+1)
-	for sid := range p.mountedPanels {
-		targets = append(targets, sid)
+	targets := make([]uiEventTarget, 0, len(p.mountedPanels)+len(p.mountedSettings)+1)
+	for sid, st := range p.mountedPanels {
+		targets = append(targets, uiEventTarget{
+			surfaceID: sid,
+			slotID:    PanelSlotID,
+			mountSeq:  st.mountSeq,
+		})
+	}
+	hasPanelTarget := len(targets) > 0
+	if topic == eventSurfaceSettingsUpdated {
+		for sid, st := range p.mountedSettings {
+			targets = append(targets, uiEventTarget{
+				surfaceID: sid,
+				slotID:    SettingsSlotID,
+				mountSeq:  st.mountSeq,
+			})
+		}
 	}
 	p.mu.Unlock()
-	if len(targets) == 0 {
+	if !hasPanelTarget {
 		// 即使面板尚未挂载，也向默认 PanelSlotID 发送事件，确保宿主能响应自动展开或状态通知。
-		targets = []string{PanelSlotID}
-	} else {
-		sort.Strings(targets)
+		targets = append(targets, uiEventTarget{
+			surfaceID: PanelSlotID,
+			slotID:    PanelSlotID,
+		})
 	}
+	sort.Slice(targets, func(i, j int) bool {
+		if targets[i].slotID != targets[j].slotID {
+			return targets[i].slotID < targets[j].slotID
+		}
+		return targets[i].surfaceID < targets[j].surfaceID
+	})
 
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
@@ -284,10 +311,14 @@ func (p *browserPlugin) publishPanelEvent(
 	p.pubMu.Lock()
 	defer p.pubMu.Unlock()
 	var firstErr error
-	for _, surfaceID := range targets {
+	for _, target := range targets {
+		revKey := "ev:" + target.slotID + ":" + target.surfaceID + ":" + topic
+		p.revs[revKey]++
 		if pubErr := host.PublishUI(ctx, pluginapi.UIPublishBody{
-			SurfaceID: surfaceID,
-			SlotID:    PanelSlotID,
+			SurfaceID: target.surfaceID,
+			SlotID:    target.slotID,
+			MountSeq:  target.mountSeq,
+			Revision:  p.revs[revKey],
 			Event:     topic,
 			Payload:   rawPayload,
 		}); pubErr != nil && firstErr == nil {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +18,12 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-const maxOpaqueSurfaceLen = 128
+const (
+	maxOpaqueSurfaceLen    = 128
+	rpcMethodGetPanelWidth = "image.get_panel_width"
+	rpcMethodSetPanelWidth = "image.set_panel_width"
+	rpcMethodDetailMeta    = "image.detail_meta"
+)
 
 type imageService struct {
 	store *Store
@@ -31,11 +37,23 @@ type imageService struct {
 	locale         string
 	publishedItems map[string]string // sessionID -> StartPaneItem ID
 	revs           map[string]uint64
+
+	// lifecycleMu 保护已挂载 UI 表面追踪表、单调卸载水位与生命周期计数，绝不跨 IO 或 cancel 回调持有。
+	lifecycleMu  sync.Mutex
+	surfaces     map[string]*mountedImageSurface
+	unmountedSeq map[string]uint64
+	mountCount   int
+	unmountCount int
 }
 
 // NewServer 构造发行身份参数化的 AI 生图与画廊纯契约插件服务端与对应 v2 清单。
 // 首次激活时若插件 KV 无历史记录且 legacySeed 非空，将一次性迁移 legacySeed 写入 KV 并生效。
 func NewServer(id pluginapi.Identity, legacySeed ...Record) (*pluginsdk.Server, pluginapi.Manifest) {
+	srv, manifest, _ := newServerAndService(id, legacySeed...)
+	return srv, manifest
+}
+
+func newServerAndService(id pluginapi.Identity, legacySeed ...Record) (*pluginsdk.Server, pluginapi.Manifest, *imageService) {
 	normID := normalizeIdentity(id)
 	manifest := buildManifest(normID)
 	srv := pluginsdk.New(normID)
@@ -46,6 +64,8 @@ func NewServer(id pluginapi.Identity, legacySeed ...Record) (*pluginsdk.Server, 
 		locale:         srv.Locale(),
 		publishedItems: make(map[string]string),
 		revs:           make(map[string]uint64),
+		surfaces:       make(map[string]*mountedImageSurface),
+		unmountedSeq:   make(map[string]uint64),
 	}
 
 	// 以下注册在未启动的新 Server 上仅校验静态非空回调与预校验 Schema，恒定成功。
@@ -54,11 +74,13 @@ func NewServer(id pluginapi.Identity, legacySeed ...Record) (*pluginsdk.Server, 
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleHookEvent)
 	_ = srv.OnSessionEvent(svc.handleSessionEvent)
+	_ = srv.OnUIMount(svc.handleUIMount)
+	_ = srv.OnUIUnmount(svc.handleUIUnmount)
 	_ = srv.OnUIRPC(svc.handleUIRPC)
 	_ = srv.OnUIAction(svc.handleUIAction)
 	_ = srv.OnLocaleChanged(svc.handleLocaleChanged)
 
-	return srv, manifest
+	return srv, manifest, svc
 }
 
 // ContractSpec 返回便于应用壳层零 pluginsdk 导入装配的内置契约插件清单与双向流运行器。
@@ -121,14 +143,118 @@ func (s *imageService) resolveHost(host *pluginsdk.Host) *pluginsdk.Host {
 	return h
 }
 
+type panelWidthResponse struct {
+	Width float64 `json:"width"`
+}
+
 func (s *imageService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
 	if err := s.waitReady(ctx); err != nil {
 		return pluginapi.UIRPCResponse{}, err
+	}
+	method := strings.TrimSpace(req.Method)
+	switch method {
+	case rpcMethodGetPanelWidth:
+		qCtx, release := s.bindSurfaceContext(ctx, req.SurfaceID)
+		defer release()
+		return s.handleGetPanelWidth(qCtx, req.Args)
+	case rpcMethodSetPanelWidth:
+		// 写盘型 RPC 沿用调用方 ctx，避免瞬时卸载截断已提交的 KV 持久化。
+		return s.handleSetPanelWidth(ctx, req.Args, host)
+	case rpcMethodDetailMeta:
+		qCtx, release := s.bindSurfaceContext(ctx, req.SurfaceID)
+		defer release()
+		return s.handleDetailMeta(qCtx, req.Args)
+	case pluginapi.MediaGalleryRPCList, pluginapi.MediaGalleryRPCDetail:
+		qCtx, release := s.bindSurfaceContext(ctx, req.SurfaceID)
+		defer release()
+		if resp, handled, err := pluginsdk.DispatchMediaGalleryRPC(qCtx, req, host, s.mediaGalleryHandlers()); handled {
+			return resp, err
+		}
 	}
 	if resp, handled, err := pluginsdk.DispatchMediaGalleryRPC(ctx, req, host, s.mediaGalleryHandlers()); handled {
 		return resp, err
 	}
 	return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "unknown ui rpc method")
+}
+
+func (s *imageService) handleGetPanelWidth(ctx context.Context, rawArgs json.RawMessage) (pluginapi.UIRPCResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	if err := decodeStrictEmptyObject(rawArgs); err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	encoded, err := json.Marshal(panelWidthResponse{Width: float64(s.store.PanelWidth())})
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode panel width failed")
+	}
+	return pluginapi.UIRPCResponse{Result: encoded}, nil
+}
+
+func (s *imageService) handleSetPanelWidth(ctx context.Context, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+	width, err := decodePanelWidthArg(rawArgs)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	targetHost := s.resolveHost(host)
+	if err := s.store.SetPanelWidth(ctx, targetHost, width); err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	encoded, err := json.Marshal(panelWidthResponse{Width: float64(s.store.PanelWidth())})
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode panel width failed")
+	}
+	return pluginapi.UIRPCResponse{Result: encoded}, nil
+}
+
+func decodeStrictEmptyObject(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "image.get_panel_width expects empty JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	var empty struct{}
+	if err := dec.Decode(&empty); err != nil {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid image.get_panel_width args")
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid trailing data in image.get_panel_width args")
+	}
+	return nil
+}
+
+func decodePanelWidthArg(raw json.RawMessage) (float32, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "image.set_panel_width requires JSON object with positive width")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	var in struct {
+		Width *float64 `json:"width"`
+	}
+	if err := dec.Decode(&in); err != nil {
+		return 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid image.set_panel_width args")
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid trailing data in image.set_panel_width args")
+	}
+	if in.Width == nil {
+		return 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "panel width is required")
+	}
+	w := *in.Width
+	if math.IsNaN(w) || math.IsInf(w, 0) || w <= 0 || w > math.MaxFloat32 {
+		return 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "panel width must be a finite positive number")
+	}
+	f32 := float32(w)
+	if f32 <= 0 || math.IsInf(float64(f32), 0) || math.IsNaN(float64(f32)) {
+		return 0, pluginapi.NewError(pluginapi.CodeInvalidArgument, "panel width must be a finite positive number")
+	}
+	return f32, nil
 }
 
 func (s *imageService) handleUIAction(ctx context.Context, req pluginapi.UIActionRequest, host *pluginsdk.Host) error {

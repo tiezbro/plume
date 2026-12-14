@@ -9063,5 +9063,11 @@
     }
   },
   "backdropDropHint": "松开即可设为首页背景",
-  "backdropDropUnsupportedToast": "仅支持 PNG、JPG、GIF 或 WebP 图片文件"
+  "backdropDropUnsupportedToast": "仅支持 PNG、JPG、GIF 或 WebP 图片文件",
+  "browserSettingsChromeProfileTitle": "Chrome 配置目录",
+  "browserSettingsChromeProfileAuto": "自动识别活跃配置",
+  "browserSettingsChromeProfilesRefresh": "刷新配置",
+  "browserSettingsInvalidCustomSearchUrl": "自定义搜索模板必须为合法的 http:// 或 https:// 网址。",
+  "browserSettingsInvalidBookmarkUrl": "请输入合法的 http:// 或 https:// 网址。",
+  "browserSettingsGestureRequired": "该操作需要用户确认手势授权，请重试。"
 }

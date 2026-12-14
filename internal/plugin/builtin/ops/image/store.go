@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -151,23 +153,33 @@ func (s *Store) PanelWidth() float32 {
 }
 
 // SetPanelWidth 更新画廊详情抽屉宽度并可选同步至插件 KV（host 为 nil 时仅更新内存）。
+// 因为必须保证内存与持久化一致，所以仅在 KV 写盘成功后才提交内存 panelWidth；写盘失败时返回错误并保持原值不变。
 func (s *Store) SetPanelWidth(ctx context.Context, host *pluginsdk.Host, w float32) error {
 	if s == nil {
 		return nil
 	}
+	if math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) {
+		return errors.New("invalid panel width")
+	}
+	nextW := max(float32(0), w)
+
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
-	s.mu.Lock()
-	s.panelWidth = max(float32(0), w)
-	panelW := s.panelWidth
-	snap := cloneRecords(s.records)
-	s.mu.Unlock()
+	if host != nil {
+		s.mu.RLock()
+		snap := cloneRecords(s.records)
+		s.mu.RUnlock()
 
-	if host == nil {
-		return nil
+		if err := s.saveSnapshotLocked(ctx, host, nextW, snap); err != nil {
+			return err
+		}
 	}
-	return s.saveSnapshotLocked(ctx, host, panelW, snap)
+
+	s.mu.Lock()
+	s.panelWidth = nextW
+	s.mu.Unlock()
+	return nil
 }
 
 // EnsureGiven 按 MediaPath 幂等写入参考输入图记录到内存并返回最终记录与是否发生变更：

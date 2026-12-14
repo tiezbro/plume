@@ -1,0 +1,358 @@
+// deps.go 冻结 ops/ssh 原生视图包与宿主装配层的受控回调契约 Deps、协议事件/动作常量及通用编解码辅助。
+package ssh
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+
+	"plume/internal/ui/engines/pluginsurface"
+)
+
+// Deps 封装宿主向 SSH 主页（BuildPage）注入的受控终端绘制、本地路径拾取与剪贴板回调。
+// 所有回调均绑定当前挂载视图与已验证连接租约，视图包不直接持有底层 PTY 或文件系统句柄。
+type Deps struct {
+	// BuildTerminal 按已验证的 connectionID 在当前容器内渲染受管原生终端视图。
+	BuildTerminal func(connectionID string)
+	// PickLocalPath 唤起宿主受控文件或目录选择器并在用户确认后异步回调已授权路径（取消时返回空串与 nil）。
+	PickLocalPath func(directory bool, done func(string, error))
+	// CopyText 将文本写入系统剪贴板。
+	CopyText func(string) error
+}
+
+const (
+	maxStatePages = 10
+
+	topicConnected        = "terminal_session.connected"
+	topicDisconnected     = "terminal_session.disconnected"
+	topicHostSaved        = "terminal_session.host_saved"
+	topicHostRemoved      = "terminal_session.host_removed"
+	topicHostUpdated      = "terminal_session.host_updated"
+	topicHostKeyUnknown   = "terminal_session.host_key_unknown"
+	topicHostKeyTrusted   = "terminal_session.host_key_trusted"
+	topicHostsImported    = "terminal_session.hosts_imported"
+	topicApprovalResolved = "terminal_session.approval_resolved"
+	topicTransferUpdated  = "terminal_session.transfer_updated"
+	topicTransferCanceled = "terminal_session.transfer_cancelled"
+	topicSFTPChanged      = "terminal_session.sftp_changed"
+	topicVisibility       = "terminal_session.visibility"
+	topicFocusSession     = "terminal_session.focus_session"
+	topicRefresh          = "terminal_session.refresh"
+	topicHostApprovals    = "approvals"
+	topicHostMetrics      = "metrics"
+	topicHostTransfer     = "transfer"
+
+	actionSelectSession = "select_session"
+	actionFocusSession  = "focus_session"
+	actionAskAI         = "ask_ai"
+	actionRefresh       = "refresh"
+	actionSetSearch     = "set_search"
+	actionFilterGroup   = "filter_group"
+
+	transferStatePending   = "pending"
+	transferStateRunning   = "running"
+	transferStateCompleted = "completed"
+	transferStateCancelled = "cancelled"
+	transferStateFailed    = "failed"
+)
+
+// sshPublishEvent 解码 terminal_session.* 与宿主推送事件载荷。
+type sshPublishEvent struct {
+	HostKeyUnknown           *pluginapi.SSHTrustHostKeyRequest `json:"hostKeyUnknown,omitempty"`
+	ClearTofu                bool                              `json:"clearTofu,omitempty"`
+	Host                     *pluginapi.SSHHostView            `json:"host,omitempty"`
+	RemovedHostID            string                            `json:"removedHostId,omitempty"`
+	Session                  *pluginapi.SSHConnectionRef       `json:"session,omitempty"`
+	ActiveConnectionID       string                            `json:"activeConnectionId,omitempty"`
+	DisconnectedConnectionID string                            `json:"disconnectedConnectionId,omitempty"`
+	ConnectionID             string                            `json:"connectionId,omitempty"`
+	ApprovalID               string                            `json:"approvalId,omitempty"`
+	TransferID               string                            `json:"transferId,omitempty"`
+	Transfer                 *pluginapi.SSHTransferView        `json:"transfer,omitempty"`
+	Hosts                    *[]pluginapi.SSHHostView          `json:"hosts,omitempty"`
+	Sessions                 *[]pluginapi.SSHConnectionRef     `json:"sessions,omitempty"`
+	Approvals                *[]pluginapi.SSHApprovalView      `json:"approvals,omitempty"`
+	Transfers                *[]pluginapi.SSHTransferView      `json:"transfers,omitempty"`
+	Metrics                  *pluginapi.SSHMetricsSnapshot     `json:"metrics,omitempty"`
+	MetricsPaused            *bool                             `json:"metricsPaused,omitempty"`
+	SFTPRefresh              bool                              `json:"sftpRefresh,omitempty"`
+	Refresh                  bool                              `json:"refresh,omitempty"`
+}
+
+func decodeJSON(raw json.RawMessage, out any) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || out == nil {
+		return false
+	}
+	return json.Unmarshal(trimmed, out) == nil
+}
+
+func marshalJSON(v any) json.RawMessage {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func callRPC(v pluginsurface.View, method string, req any, done func(json.RawMessage, error)) {
+	if v.Call == nil {
+		if done != nil {
+			done(nil, nil)
+		}
+		return
+	}
+	v.Call(method, marshalJSON(req), done)
+}
+
+func bumpRev(sig *ui.Signal[uint64]) {
+	if sig != nil {
+		sig.Set(sig.Peek() + 1)
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func formatEndpoint(addr string, port int) string {
+	a := strings.TrimSpace(addr)
+	if a == "" {
+		return ""
+	}
+	if port <= 0 {
+		port = 22
+	}
+	if strings.Contains(a, ":") && !strings.HasPrefix(a, "[") {
+		return fmt.Sprintf("[%s]:%d", a, port)
+	}
+	return fmt.Sprintf("%s:%d", a, port)
+}
+
+func clipRunes(str string, maxLen int) string {
+	r := []rune(strings.TrimSpace(str))
+	if maxLen <= 0 || len(r) <= maxLen {
+		return string(r)
+	}
+	return string(r[:maxLen]) + "…"
+}
+
+func isTerminalTransferState(st string) bool {
+	s := strings.TrimSpace(st)
+	return s == transferStateCompleted || s == transferStateCancelled || s == transferStateFailed
+}
+
+func mergeTransferList(
+	existing []pluginapi.SSHTransferView,
+	incoming []pluginapi.SSHTransferView,
+	terminalSt map[string]string,
+) []pluginapi.SSHTransferView {
+	existingByID := make(map[string]pluginapi.SSHTransferView, len(existing))
+	for _, x := range existing {
+		existingByID[x.TransferID] = x
+	}
+	out := make([]pluginapi.SSHTransferView, 0, len(incoming))
+	seen := make(map[string]bool, len(incoming))
+	for _, x := range incoming {
+		if strings.TrimSpace(x.TransferID) == "" {
+			continue
+		}
+		seen[x.TransferID] = true
+		// 终态不可回退：已取消/完成/失败的任务绝不被迟到或旧快照中的 pending/running 进度覆写。
+		if termSt, locked := terminalSt[x.TransferID]; locked && !isTerminalTransferState(x.State) {
+			if prev, ok := existingByID[x.TransferID]; ok {
+				prev.State = termSt
+				out = append(out, prev)
+				continue
+			}
+			x.State = termSt
+		}
+		if isTerminalTransferState(x.State) {
+			terminalSt[x.TransferID] = x.State
+		}
+		out = append(out, x)
+	}
+	for id, prev := range existingByID {
+		if !seen[id] && terminalSt[id] == transferStateCancelled {
+			out = append(out, prev)
+		}
+	}
+	return out
+}
+
+func upsertTransferList(
+	list []pluginapi.SSHTransferView,
+	item pluginapi.SSHTransferView,
+	terminalSt map[string]string,
+) ([]pluginapi.SSHTransferView, bool) {
+	id := strings.TrimSpace(item.TransferID)
+	if id == "" {
+		return list, false
+	}
+	if _, locked := terminalSt[id]; locked && !isTerminalTransferState(item.State) {
+		return list, false
+	}
+	if isTerminalTransferState(item.State) {
+		terminalSt[id] = item.State
+	}
+	if i := slices.IndexFunc(list, func(cur pluginapi.SSHTransferView) bool { return cur.TransferID == id }); i >= 0 {
+		list[i] = item
+	} else {
+		list = append(list, item)
+	}
+	return list, true
+}
+
+func mergeSessionsWithDisconnected(
+	prev []pluginapi.SSHConnectionRef,
+	incoming []pluginapi.SSHConnectionRef,
+	disconnected map[string]pluginapi.SSHConnectionRef,
+) []pluginapi.SSHConnectionRef {
+	cachedMetrics := make(map[string]*pluginapi.SSHMetricsSnapshot, len(prev))
+	for _, item := range prev {
+		if item.Metrics != nil {
+			cp := *item.Metrics
+			cachedMetrics[item.ConnectionID] = &cp
+		}
+	}
+	out := make([]pluginapi.SSHConnectionRef, 0, len(incoming)+len(disconnected))
+	seen := make(map[string]bool, len(incoming))
+	for _, ss := range incoming {
+		if ss.Metrics == nil {
+			ss.Metrics = cachedMetrics[ss.ConnectionID]
+		}
+		if ss.Connected {
+			delete(disconnected, ss.ConnectionID)
+		} else {
+			disconnected[ss.ConnectionID] = ss
+		}
+		seen[ss.ConnectionID] = true
+		out = append(out, ss)
+	}
+	for _, prevItem := range prev {
+		if !seen[prevItem.ConnectionID] {
+			if disc, ok := disconnected[prevItem.ConnectionID]; ok {
+				disc.Connected = false
+				if disc.Metrics == nil {
+					disc.Metrics = cachedMetrics[prevItem.ConnectionID]
+				}
+				seen[prevItem.ConnectionID] = true
+				out = append(out, disc)
+			}
+		}
+	}
+	for cid, disc := range disconnected {
+		if !seen[cid] {
+			disc.Connected = false
+			if disc.Metrics == nil {
+				disc.Metrics = cachedMetrics[cid]
+			}
+			out = append(out, disc)
+		}
+	}
+	return out
+}
+
+// hostFormRequest 描述工作区内打开新建或编辑主机模态表单的请求状态（绝不携带历史密码或私钥）。
+type hostFormRequest struct {
+	Open      bool
+	EditingID string
+	Initial   pluginapi.SSHHostView
+	GroupHint string
+}
+
+// connectHostRequest 描述侧栏向主舞台发起的连接或聚焦请求。
+type connectHostRequest struct {
+	HostID   string
+	ForceNew bool
+}
+
+func workspaceKey(v pluginsurface.View) string {
+	if wid := strings.TrimSpace(v.WindowID); wid != "" {
+		return "win:" + wid
+	}
+	if pid := strings.TrimSpace(v.PaneID); pid != "" {
+		return "pane:" + pid
+	}
+	return "default"
+}
+
+func collectDoneCbs(cbs []func(error)) []func(error) {
+	var out []func(error)
+	for _, fn := range cbs {
+		if fn != nil {
+			out = append(out, fn)
+		}
+	}
+	return out
+}
+
+// fetchAllTerminalStatePages 自动翻页拉取全部保存主机及最新会话/审批/传输快照，避免单页 200 条截断。
+func fetchAllTerminalStatePages(
+	v pluginsurface.View,
+	connID string,
+	isStale func() bool,
+	done func(acc pluginapi.TerminalSessionStateResponse, ok bool, err error),
+) {
+	if v.Call == nil {
+		done(pluginapi.TerminalSessionStateResponse{}, false, nil)
+		return
+	}
+	var acc pluginapi.TerminalSessionStateResponse
+	seenHostIDs := map[string]bool{}
+	var fetchPage func(offset, pageIdx int)
+	fetchPage = func(offset, pageIdx int) {
+		req := pluginapi.TerminalSessionStateRequest{
+			ConnectionID: connID,
+			Offset:       offset,
+			Limit:        pluginapi.MaxViewListLimit,
+		}
+		callRPC(v, pluginapi.TerminalSessionRPCState, req, func(raw json.RawMessage, err error) {
+			if isStale != nil && isStale() {
+				return
+			}
+			if err != nil {
+				done(pluginapi.TerminalSessionStateResponse{}, false, err)
+				return
+			}
+			var page pluginapi.TerminalSessionStateResponse
+			if !decodeJSON(raw, &page) {
+				done(pluginapi.TerminalSessionStateResponse{}, false, nil)
+				return
+			}
+			if offset == 0 {
+				acc = page
+				acc.Hosts = make([]pluginapi.SSHHostView, 0, len(page.Hosts))
+			}
+			for _, h := range page.Hosts {
+				if h.ID != "" && seenHostIDs[h.ID] {
+					continue
+				}
+				if h.ID != "" {
+					seenHostIDs[h.ID] = true
+				}
+				acc.Hosts = append(acc.Hosts, h)
+			}
+			nextOffset := offset + len(page.Hosts)
+			if len(page.Hosts) > 0 && nextOffset < acc.TotalHosts && pageIdx+1 < maxStatePages {
+				fetchPage(nextOffset, pageIdx+1)
+				return
+			}
+			done(acc, true, nil)
+		})
+	}
+	fetchPage(0, 0)
+}

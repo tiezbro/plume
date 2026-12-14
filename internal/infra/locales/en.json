@@ -3782,5 +3782,11 @@
     }
   },
   "backdropDropHint": "Drop to set as home background",
-  "backdropDropUnsupportedToast": "Only PNG, JPG, GIF, or WebP images are supported"
+  "backdropDropUnsupportedToast": "Only PNG, JPG, GIF, or WebP images are supported",
+  "browserSettingsChromeProfileTitle": "Chrome profile",
+  "browserSettingsChromeProfileAuto": "Auto-detect active",
+  "browserSettingsChromeProfilesRefresh": "Refresh profiles",
+  "browserSettingsInvalidCustomSearchUrl": "Custom search URL must be a valid http:// or https:// template.",
+  "browserSettingsInvalidBookmarkUrl": "Please enter a valid http:// or https:// URL.",
+  "browserSettingsGestureRequired": "This action requires user gesture confirmation. Please try again."
 }

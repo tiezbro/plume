@@ -3,11 +3,13 @@
 package image
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -168,6 +170,126 @@ func (s *imageService) handleGalleryDetail(
 		Edges:   edges,
 		Actions: actions,
 	}, nil
+}
+
+type imageDetailMetaResponse struct {
+	ProjectName   string `json:"projectName"`
+	RevisedPrompt string `json:"revisedPrompt"`
+	Quality       string `json:"quality"`
+	DurationMs    int64  `json:"durationMs"`
+	BatchIndex    int    `json:"batchIndex"`
+	BatchCount    int    `json:"batchCount"`
+}
+
+// handleDetailMeta 处理私有只读 RPC image.detail_meta，回传公共 MediaGalleryItem 未承载的
+// 项目名、润色提示词、质量、耗时与同批序号元数据，不污染公共契约字段。
+func (s *imageService) handleDetailMeta(ctx context.Context, rawArgs json.RawMessage) (pluginapi.UIRPCResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	id, err := decodeDetailMetaIDArg(rawArgs)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+
+	records := s.store.ListTopLevelRecords()
+	idx := IndexRecords(records)
+	_, entry, ok := findGalleryEntry(idx, id)
+	if !ok {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "gallery item not found")
+	}
+
+	meta := buildDetailMetaResponse(entry, records)
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode detail meta failed")
+	}
+	return pluginapi.UIRPCResponse{Result: encoded}, nil
+}
+
+func decodeDetailMetaIDArg(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "image.detail_meta requires JSON object with id")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := dec.Decode(&in); err != nil {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid image.detail_meta args")
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid trailing data in image.detail_meta args")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "image.detail_meta requires non-empty id")
+	}
+	return id, nil
+}
+
+func buildDetailMetaResponse(entry GalleryEntry, allRecords []Record) imageDetailMetaResponse {
+	rec := entry.Record
+	batchIndex, batchCount := resolveRecordBatchPosition(entry, allRecords)
+	return imageDetailMetaResponse{
+		ProjectName:   sanitizeSingleLine(rec.ProjectName, pluginapi.MaxViewShortTextRunes),
+		RevisedPrompt: sanitizeMultiLine(rec.RevisedPrompt, pluginapi.MaxViewTextBytes),
+		Quality:       sanitizeSingleLine(rec.Quality, pluginapi.MaxViewShortTextRunes),
+		DurationMs:    max(int64(0), rec.DurationMs),
+		BatchIndex:    batchIndex,
+		BatchCount:    batchCount,
+	}
+}
+
+func resolveRecordBatchPosition(entry GalleryEntry, allRecords []Record) (int, int) {
+	if !entry.IsDrawn() {
+		return 0, 0
+	}
+	rec := entry.Record
+	batchIndex := max(0, rec.BatchIndex)
+	batchCount := max(0, rec.BatchCount)
+
+	// 兼容旧索引未持久化 batchCount 的多图记录：按同会话 + 同 toolCallId 推导同批数量与序号。
+	callID := strings.TrimSpace(rec.ToolCallID)
+	if batchCount <= 1 && callID != "" {
+		var siblings []Record
+		for _, cand := range allRecords {
+			if cand.IsDrawn() && strings.TrimSpace(cand.ToolCallID) == callID && strings.TrimSpace(cand.SessionID) == strings.TrimSpace(rec.SessionID) {
+				siblings = append(siblings, cand)
+			}
+		}
+		if len(siblings) > 1 {
+			batchCount = len(siblings)
+			allZeroIndex := true
+			for _, sib := range siblings {
+				if sib.BatchIndex > 0 {
+					allZeroIndex = false
+					break
+				}
+			}
+			if allZeroIndex {
+				sort.SliceStable(siblings, func(i, j int) bool {
+					if !siblings[i].CreatedAt.Equal(siblings[j].CreatedAt) {
+						return siblings[i].CreatedAt.Before(siblings[j].CreatedAt)
+					}
+					return siblings[i].MediaPath < siblings[j].MediaPath
+				})
+				targetKey := normalizeMediaName(rec.MediaPath)
+				for i, sib := range siblings {
+					if sib.ID == rec.ID || (targetKey != "" && normalizeMediaName(sib.MediaPath) == targetKey) {
+						batchIndex = i
+						break
+					}
+				}
+			}
+		}
+	}
+	if batchCount > 0 && batchIndex >= batchCount {
+		batchCount = batchIndex + 1
+	}
+	return batchIndex, batchCount
 }
 
 func selectEntriesByKind(idx GalleryIndex, rawKind string) ([]GalleryEntry, error) {

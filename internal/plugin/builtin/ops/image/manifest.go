@@ -28,6 +28,9 @@ const (
 	galleryActionAnnotate         = "annotate"
 	galleryActionRecordAnnotation = "record_annotation"
 	galleryActionOpenSession      = "open_session"
+	galleryActionDownload         = "download"
+	galleryActionStopSession      = "stop_session"
+	galleryActionOpenInTab        = "open_in_tab"
 
 	startPaneSubMaxRunes = 120
 )
@@ -93,6 +96,8 @@ type imageTexts struct {
 	msgCopied          string
 	msgAnnotateReady   string
 	msgAnnotationSaved string
+	msgDownloadReady   string
+	msgSessionStopped  string
 	draftEditPrefix    string
 	draftEditFallback  string
 	english            bool
@@ -118,6 +123,8 @@ func textsForLocale(locale string) imageTexts {
 			msgCopied:          "Image copied",
 			msgAnnotateReady:   "Opening image annotation",
 			msgAnnotationSaved: "Annotated image added to lineage",
+			msgDownloadReady:   "Ready to download image",
+			msgSessionStopped:  "Session stopped",
 			draftEditPrefix:    "Continue editing based on this image: ",
 			draftEditFallback:  "Continue editing this image",
 			english:            true,
@@ -141,6 +148,8 @@ func textsForLocale(locale string) imageTexts {
 		msgCopied:          "已复制图片",
 		msgAnnotateReady:   "正在打开图片批注",
 		msgAnnotationSaved: "已将批注图登记到谱系",
+		msgDownloadReady:   "准备下载图片",
+		msgSessionStopped:  "已停止当前会话生成",
 		draftEditPrefix:    "基于这张图继续修改：",
 		draftEditFallback:  "基于这张图继续修改",
 		english:            false,
@@ -232,6 +241,10 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			{
 				Name:   pluginapi.CapSessionsRead,
 				Reason: "Read session title, role, and user utterances for gallery search and top-level filtering",
+			},
+			{
+				Name:   pluginapi.CapSessionsWrite,
+				Reason: "Stop an active image-editing session turn from the gallery edit bar",
 			},
 			{
 				Name:   pluginapi.CapUIPublish,

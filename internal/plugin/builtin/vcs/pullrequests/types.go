@@ -91,6 +91,8 @@ var (
 	ErrAccountDisabled = errors.New("pullrequests: account disabled")
 	// ErrTokenUnavailable 表示未找到可用个人访问令牌或凭据解密失败。
 	ErrTokenUnavailable = errors.New("pullrequests: token unavailable")
+	// ErrTokenOriginMismatch 表示编辑账号省略令牌时平台或规范化来源不一致，严禁跨源复用旧令牌。
+	ErrTokenOriginMismatch = errors.New("pullrequests: token reuse requires matching platform and origin")
 	// ErrReasonRequired 表示请求修改操作缺少必填理由。
 	ErrReasonRequired = errors.New("pullrequests: review reason required")
 	// ErrCommentRequired 表示评论操作缺少必填正文。
@@ -142,7 +144,7 @@ func (a Account) DisplayTitle() string {
 // AccountView 是面向界面与日志的安全只读账号视图，严禁包含任何明文或密文 PAT。
 type AccountView struct {
 	Account
-	HasToken bool
+	HasToken bool `json:"hasToken"`
 }
 
 // AccountDraft 描述添加或编辑代码托管账号时待验证保存的表单输入。

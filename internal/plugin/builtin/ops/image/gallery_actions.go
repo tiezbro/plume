@@ -1,11 +1,13 @@
 // gallery_actions.go 实现 media_gallery.action 动作处理逻辑：
 // 支持 select（谱系跳转）、attach（附加输入框）、copy（复制图片）、annotate（标注与批注回调登记）、
-// record_annotation（批注衍生节点与 FromMedia 边持久化）与 open_session（跳转来源会话）。
+// record_annotation（批注衍生节点与 FromMedia 边持久化）、open_session（跳转来源会话）、
+// download（下载合法性校验）、stop_session（经 sessions.write/stop 停止会话生成）与 open_in_tab（新标签预览）。
 package image
 
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
 func (s *imageService) handleGalleryAction(
@@ -106,12 +109,100 @@ func (s *imageService) handleGalleryAction(
 			OpenSessionID: sid,
 		}, nil
 
+	case galleryActionDownload:
+		entry, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
+		if err != nil {
+			return pluginapi.MediaGalleryActionResponse{}, err
+		}
+		if !pluginapi.IsSafeMediaRef(mediaRef) {
+			return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "gallery item has unsafe media reference")
+		}
+		return pluginapi.MediaGalleryActionResponse{
+			OK:           true,
+			Message:      txt.msgDownloadReady,
+			SelectItemID: galleryItemID(entry.Record, normalizeMediaName(entry.Record.MediaPath)),
+		}, nil
+
+	case galleryActionStopSession:
+		return s.handleStopSessionAction(ctx, targetHost, idx, req, txt)
+
+	case galleryActionOpenInTab:
+		return s.handleOpenInTabAction(ctx, targetHost, idx, req)
+
 	default:
 		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(
 			pluginapi.CodeInvalidArgument,
 			fmt.Sprintf("unsupported media_gallery action %q", req.ActionID),
 		)
 	}
+}
+
+func (s *imageService) handleStopSessionAction(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	idx GalleryIndex,
+	req pluginapi.MediaGalleryActionRequest,
+	txt imageTexts,
+) (pluginapi.MediaGalleryActionResponse, error) {
+	sid := sanitizeOpaqueRef(req.Params["sessionId"])
+	if sid == "" && strings.TrimSpace(req.ItemID) != "" {
+		if _, entry, ok := findGalleryEntry(idx, req.ItemID); ok {
+			sid = resolveOpenSessionID(entry, idx)
+		}
+	}
+	if sid == "" {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "stop_session requires non-empty sessionId")
+	}
+	if host == nil {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+	payload, err := json.Marshal(map[string]string{"sessionId": sid})
+	if err != nil {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode stop_session payload failed")
+	}
+	if _, err := host.Capability(ctx, pluginapi.CapSessionsWrite, "stop", "", sid, payload); err != nil {
+		return pluginapi.MediaGalleryActionResponse{}, err
+	}
+	return pluginapi.MediaGalleryActionResponse{
+		OK:      true,
+		Message: txt.msgSessionStopped,
+	}, nil
+}
+
+func (s *imageService) handleOpenInTabAction(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	idx GalleryIndex,
+	req pluginapi.MediaGalleryActionRequest,
+) (pluginapi.MediaGalleryActionResponse, error) {
+	entry, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
+	if err != nil {
+		return pluginapi.MediaGalleryActionResponse{}, err
+	}
+	tok := strings.TrimSpace(req.Params["gestureToken"])
+	// HostActionOpenPanel 属于敏感导航动作，缺失真实手势令牌时必须拒绝，绝不伪造令牌。
+	if tok == "" {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "open_in_tab requires non-empty gestureToken")
+	}
+	if host == nil {
+		return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+	payload := map[string]any{"path": mediaRef}
+	if sid := firstNonEmpty(sanitizeOpaqueRef(req.Params["sessionId"]), resolveOpenSessionID(entry, idx)); sid != "" {
+		payload["sessionId"] = sid
+	}
+	if err := host.HostAction(ctx, uischema.HostAction{
+		Kind:         uischema.HostActionOpenPanel,
+		Target:       "file_preview",
+		Payload:      payload,
+		GestureToken: tok,
+	}); err != nil {
+		return pluginapi.MediaGalleryActionResponse{}, err
+	}
+	return pluginapi.MediaGalleryActionResponse{
+		OK:           true,
+		SelectItemID: galleryItemID(entry.Record, normalizeMediaName(entry.Record.MediaPath)),
+	}, nil
 }
 
 func (s *imageService) handleRecordAnnotationAction(
@@ -186,12 +277,17 @@ func (s *imageService) handleRecordAnnotationAction(
 		return pluginapi.MediaGalleryActionResponse{}, err
 	}
 	selectID := galleryItemID(saved, normalizeMediaName(saved.MediaPath))
-	return pluginapi.MediaGalleryActionResponse{
+	resp := pluginapi.MediaGalleryActionResponse{
 		OK:           true,
 		Message:      txt.msgAnnotationSaved,
 		Refresh:      true,
 		SelectItemID: selectID,
-	}, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Params["attachToSession"]), "true") {
+		resp.AttachMediaRefs = []string{annotatedRef}
+		resp.OpenSessionID = sanitizeOpaqueRef(sid)
+	}
+	return resp, nil
 }
 
 func requireGalleryMediaRef(idx GalleryIndex, itemID string) (GalleryEntry, string, error) {

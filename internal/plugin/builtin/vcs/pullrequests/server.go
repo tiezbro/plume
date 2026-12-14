@@ -22,9 +22,11 @@ type pluginServer struct {
 	readyCh   chan struct{}
 
 	// 锁序：actionMu（串行化设置页表单变更）-> opMu（保护 locale/formState/revs 与递增 ui.publish）。
+	// mountMu 为叶子锁（仅保护 mountedSurfaces/unmountCount），绝不在持 mountMu 时获取 opMu/actionMu 或调用 cancel。
 	// 严禁在持有 opMu 期间调用远程网络请求（Verify / RefreshAll）。
 	actionMu sync.Mutex
 	opMu     sync.Mutex
+	mountMu  sync.Mutex
 
 	host               *pluginsdk.Host
 	locale             string
@@ -33,6 +35,8 @@ type pluginServer struct {
 	envMounted         bool
 	startPanePublished bool
 	revs               map[string]uint64
+	mountedSurfaces    map[string]mountedSurface
+	unmountCount       uint64
 }
 
 // NewServer 构造发行身份参数化的多平台拉取请求纯契约插件服务端与对应 v2 清单。
@@ -42,17 +46,19 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	srv := pluginsdk.New(normID)
 
 	ps := &pluginServer{
-		service: NewService(time.Now),
-		readyCh: make(chan struct{}),
-		locale:  srv.Locale(),
-		form:    settingsFormState{Platform: PlatformGitHub},
-		revs:    make(map[string]uint64),
+		service:         NewService(time.Now),
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		form:            settingsFormState{Platform: PlatformGitHub},
+		revs:            make(map[string]uint64),
+		mountedSurfaces: make(map[string]mountedSurface),
 	}
 
 	// 以下注册在未启动的新 Server 上仅校验静态非空回调与预校验 Schema，恒定成功。
 	_ = srv.OnStarted(ps.handleStarted)
 	_ = srv.Tool(ToolReadPullRequest, readPRInputSchema, ps.handleReadPRTool)
 	_ = srv.OnUIMount(ps.handleUIMount)
+	_ = srv.OnUIUnmount(ps.handleUIUnmount)
 	_ = srv.OnUIAction(ps.handleUIAction)
 	_ = srv.OnUIRPC(ps.handleUIRPC)
 	_ = srv.OnLocaleChanged(ps.handleLocaleChanged)
@@ -118,57 +124,7 @@ func (s *pluginServer) currentLocale(host *pluginsdk.Host) string {
 	return loc
 }
 
-func (s *pluginServer) handleUIMount(ctx context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
-	if err := s.waitReady(ctx); err != nil {
-		return err
-	}
-	targetHost := s.effectiveHost(host)
-	cwd := extractCWDFromContext(req.Context)
-	if cwd != "" {
-		s.opMu.Lock()
-		s.lastCWD = cwd
-		s.opMu.Unlock()
-	}
-
-	switch req.Kind {
-	case pluginapi.UISlotNativeSettings:
-		s.opMu.Lock()
-		defer s.opMu.Unlock()
-		if s.host == nil && targetHost != nil {
-			s.host = targetHost
-		}
-		return s.publishSettingsLocked(ctx, targetHost)
-
-	case pluginapi.UISlotEnvironmentSection:
-		s.service.QueryRepoHead(ctx, targetHost, cwd)
-		s.opMu.Lock()
-		defer s.opMu.Unlock()
-		if s.host == nil && targetHost != nil {
-			s.host = targetHost
-		}
-		s.envMounted = true
-		return s.publishEnvSectionLocked(ctx, targetHost)
-
-	case pluginapi.UISlotStartPaneItem:
-		if cwd != "" {
-			s.service.QueryRepoHead(ctx, targetHost, cwd)
-		}
-		s.opMu.Lock()
-		defer s.opMu.Unlock()
-		if s.host == nil && targetHost != nil {
-			s.host = targetHost
-		}
-		return s.publishStartPaneLocked(ctx, targetHost)
-
-	case pluginapi.UISlotPage:
-		if cwd != "" {
-			s.service.QueryRepoHead(ctx, targetHost, cwd)
-		}
-		return nil
-	default:
-		return nil
-	}
-}
+// handleUIMount 与 handleUIUnmount 实现见 ui_lifecycle.go。
 
 func (s *pluginServer) handleLocaleChanged(ctx context.Context, locale string, host *pluginsdk.Host) error {
 	if err := s.waitReady(ctx); err != nil {
@@ -301,9 +257,11 @@ func (s *pluginServer) handleSettingsUIAction(ctx context.Context, ev uischema.A
 		if !nextEnabled {
 			s.service.InvalidateAccountCache(acct.ID)
 		}
+		nativeTargets := s.mountedNativeSurfacesSnapshot()
 		s.opMu.Lock()
 		s.form.StatusMsg = ""
 		err := s.publishAllSurfacesLocked(ctx, host)
+		s.publishAccountsChangedLocked(ctx, host, nativeTargets)
 		s.opMu.Unlock()
 		return err
 
@@ -335,6 +293,7 @@ func (s *pluginServer) handleSettingsUIAction(ctx context.Context, ev uischema.A
 			return s.publishSettingsError(ctx, host, err.Error())
 		}
 		s.service.InvalidateAccountCache(acct.ID)
+		nativeTargets := s.mountedNativeSurfacesSnapshot()
 		s.opMu.Lock()
 		if s.form.EditingID == acct.ID {
 			s.form = settingsFormState{Platform: PlatformGitHub}
@@ -342,6 +301,7 @@ func (s *pluginServer) handleSettingsUIAction(ctx context.Context, ev uischema.A
 		s.form.StatusMsg = txt.deletedNotice
 		s.form.StatusTone = uischema.ToneSuccess
 		err := s.publishAllSurfacesLocked(ctx, host)
+		s.publishAccountsChangedLocked(ctx, host, nativeTargets)
 		s.opMu.Unlock()
 		return err
 	}
@@ -403,6 +363,7 @@ func (s *pluginServer) handleSaveAccountAction(
 		return pubErr
 	}
 
+	nativeTargets := s.mountedNativeSurfacesSnapshot()
 	s.opMu.Lock()
 	s.form = settingsFormState{
 		Platform:   PlatformGitHub,
@@ -410,6 +371,7 @@ func (s *pluginServer) handleSaveAccountAction(
 		StatusTone: uischema.ToneSuccess,
 	}
 	err := s.publishAllSurfacesLocked(ctx, host)
+	s.publishAccountsChangedLocked(ctx, host, nativeTargets)
 	s.opMu.Unlock()
 	return err
 }

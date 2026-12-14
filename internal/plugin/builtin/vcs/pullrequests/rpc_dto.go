@@ -201,9 +201,25 @@ func (s *pluginServer) toDiffWorkspaceItem(txt prTexts, pr PRSummary, sameRepo b
 		groupStrs = append(groupStrs, string(g))
 	}
 	meta := map[string]string{
-		"platform":  string(pr.Platform),
-		"accountId": sanitizeUILine(pr.AccountID, 64),
-		"checks":    string(pr.Checks),
+		"platform":     string(pr.Platform),
+		"accountId":    sanitizeUILine(pr.AccountID, 64),
+		"checks":       string(pr.Checks),
+		"commentCount": strconv.Itoa(max(0, pr.CommentCount)),
+	}
+	if acctLabel := s.resolveAccountLabel(pr.AccountID, pr.AccountLabel); acctLabel != "" {
+		meta["accountLabel"] = sanitizeUILine(RedactText(acctLabel), 128)
+	}
+	if rs := sanitizeUILine(pr.ReviewState, 64); rs != "" {
+		meta["reviewState"] = rs
+	}
+	if mg := sanitizeUILine(pr.Mergeable, 64); mg != "" {
+		meta["mergeable"] = mg
+	}
+	if !pr.CreatedAt.IsZero() && pr.CreatedAt.UTC().Unix() > 0 {
+		meta["createdAtUnix"] = strconv.FormatInt(pr.CreatedAt.UTC().Unix(), 10)
+	}
+	if sha := sanitizeUILine(pr.HeadSHA, 64); sha != "" {
+		meta["headSha"] = sha
 	}
 	if len(groupStrs) > 0 {
 		meta["groups"] = strings.Join(groupStrs, ",")
@@ -282,20 +298,41 @@ func buildDiffWorkspaceFiles(files []DiffFile, version string) []pluginapi.DiffW
 	return out
 }
 
+func (s *pluginServer) resolveAccountLabel(accountID, explicit string) string {
+	if lbl := strings.TrimSpace(explicit); lbl != "" {
+		return lbl
+	}
+	if s != nil && s.service != nil && s.service.Store() != nil {
+		if acct, ok := s.service.Store().Get(accountID); ok {
+			return strings.TrimSpace(acct.DisplayTitle())
+		}
+	}
+	return ""
+}
+
+func canonicalCommentID(c PRComment, idx int) string {
+	cid := sanitizeUILine(c.ID, 128)
+	if cid == "" {
+		return fmt.Sprintf("cmt-%d", idx+1)
+	}
+	return cid
+}
+
 func buildDiffWorkspaceComments(comments []PRComment) []pluginapi.DiffWorkspaceComment {
 	out := make([]pluginapi.DiffWorkspaceComment, 0, min(len(comments), pluginapi.MaxDiffWorkspaceFiles))
 	for i, c := range comments {
 		if len(out) >= pluginapi.MaxDiffWorkspaceFiles {
 			break
 		}
+		// 对齐 c9e681b7：过滤平台自动生成的 system 活动记录，仅保留真实评论与审查意见。
+		if strings.EqualFold(strings.TrimSpace(c.Kind), "system") {
+			continue
+		}
 		body := sanitizeViewMultiline(RedactText(c.Body), pluginapi.MaxViewTextBytes)
 		if body == "" {
 			continue
 		}
-		cid := sanitizeUILine(c.ID, 128)
-		if cid == "" {
-			cid = fmt.Sprintf("cmt-%d", i+1)
-		}
+		cid := canonicalCommentID(c, i)
 		var createdUnix int64
 		if !c.CreatedAt.IsZero() && c.CreatedAt.UTC().Unix() > 0 {
 			createdUnix = c.CreatedAt.UTC().Unix()
@@ -440,7 +477,7 @@ func mapDomainErrToPluginErr(err error) error {
 		return pluginapi.NewError(pluginapi.CodeNotFound, err.Error())
 	case errors.Is(err, ErrAccountDisabled):
 		return pluginapi.NewError(pluginapi.CodePermissionDenied, err.Error())
-	case errors.Is(err, ErrReasonRequired), errors.Is(err, ErrCommentRequired):
+	case errors.Is(err, ErrReasonRequired), errors.Is(err, ErrCommentRequired), errors.Is(err, ErrTokenOriginMismatch):
 		return pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
 	default:
 		return pluginapi.NewError(pluginapi.CodeHandlerError, RedactText(err.Error()))

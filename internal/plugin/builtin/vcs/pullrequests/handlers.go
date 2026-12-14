@@ -106,8 +106,14 @@ func (s *pluginServer) handleUIRPC(ctx context.Context, req pluginapi.UIRPCReque
 	if err := s.waitReady(ctx); err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
+	rpcCtx, stop := mergeCancelContext(ctx, s.mountedSurfaceCtx(req.SurfaceID))
+	defer stop()
+
 	targetHost := s.effectiveHost(host)
-	if resp, handled, err := pluginsdk.DispatchDiffWorkspaceRPC(ctx, req, targetHost, pluginsdk.DiffWorkspaceRPCHandlers{
+	if resp, handled, err := s.dispatchAccountsRPC(rpcCtx, req, targetHost); handled {
+		return resp, err
+	}
+	if resp, handled, err := pluginsdk.DispatchDiffWorkspaceRPC(rpcCtx, req, targetHost, pluginsdk.DiffWorkspaceRPCHandlers{
 		List:   s.handleDiffList,
 		Detail: s.handleDiffDetail,
 		Patch:  s.handleDiffPatch,

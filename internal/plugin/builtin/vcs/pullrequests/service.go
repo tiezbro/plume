@@ -94,6 +94,15 @@ func (s *Service) LastRepoHead() RepoHeadInfo {
 
 // VerifyAndSaveAccount 强制先调用平台 API 验证凭据有效后再经 secrets.seal 封存落盘。
 func (s *Service) VerifyAndSaveAccount(ctx context.Context, host *pluginsdk.Host, draft AccountDraft) (Account, error) {
+	return s.verifyAndSaveAccount(ctx, host, draft, false)
+}
+
+func (s *Service) verifyAndSaveAccount(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	draft AccountDraft,
+	respectExplicitEnabled bool,
+) (Account, error) {
 	if !ValidPlatform(draft.Platform) {
 		return Account{}, fmt.Errorf("不支持的代码托管平台：%q", draft.Platform)
 	}
@@ -103,9 +112,26 @@ func (s *Service) VerifyAndSaveAccount(ctx context.Context, host *pluginsdk.Host
 	}
 	tok := strings.TrimSpace(draft.Token)
 	existingID := strings.TrimSpace(draft.ID)
+	var existing AccountView
+	if existingID != "" {
+		var ok bool
+		existing, ok = s.store.Get(existingID)
+		if !ok {
+			return Account{}, ErrAccountNotFound
+		}
+	}
 	if tok == "" {
 		if existingID == "" {
 			return Account{}, errors.New("请填写个人访问令牌（PAT）")
+		}
+		// 因为跨平台或跨来源复用旧密封令牌会导致凭据泄露到第三方实例，所以必须在 secrets.unseal 之前完成同平台与规范化来源核对。
+		if existing.Platform != draft.Platform {
+			return Account{}, fmt.Errorf("%w：更换托管平台时必须重新填写个人访问令牌（PAT）", ErrTokenOriginMismatch)
+		}
+		oldOrigin, oldErr := canonicalAccountOrigin(existing.Platform, existing.BaseURL)
+		newOrigin, newErr := canonicalAccountOrigin(draft.Platform, base)
+		if oldErr != nil || newErr != nil || oldOrigin != newOrigin {
+			return Account{}, fmt.Errorf("%w：变更实例来源地址时必须重新填写个人访问令牌（PAT）", ErrTokenOriginMismatch)
 		}
 		_, oldTok, terr := s.store.TokenForEnabled(ctx, host, existingID)
 		if terr != nil || oldTok == "" {
@@ -121,7 +147,7 @@ func (s *Service) VerifyAndSaveAccount(ctx context.Context, host *pluginsdk.Host
 		Label:    strings.TrimSpace(draft.Label),
 		Enabled:  draft.Enabled,
 	}
-	if existingID == "" {
+	if existingID == "" && !respectExplicitEnabled {
 		acct.Enabled = true
 	}
 

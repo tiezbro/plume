@@ -45,6 +45,8 @@ func (p *browserPlugin) handleUIRPC(
 		return p.handleLinkOpenRPC(ctx, req, targetHost)
 	case rpcMethodSlotInvoke:
 		return p.handleSlotInvokeRPC(ctx, req, targetHost)
+	case rpcMethodBrowserSettings:
+		return p.handleBrowserSettingsRPC(ctx, req, targetHost)
 	}
 
 	surfaceID := firstNonEmpty(req.SurfaceID, PanelSlotID)

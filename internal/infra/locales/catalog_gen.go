@@ -44700,3 +44700,75 @@ func BackdropDropUnsupportedToast() string {
 func (msgs Messages) BackdropDropUnsupportedToast() string {
 	return Catalog.Format(msgs.locale, "backdropDropUnsupportedToast", nil)
 }
+
+// BrowserSettingsChromeProfileTitle says "Chrome 配置目录"
+// in the language the app shows.
+func BrowserSettingsChromeProfileTitle() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeProfileTitle() })
+}
+
+// BrowserSettingsChromeProfileTitle says "Chrome 配置目录"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeProfileTitle() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeProfileTitle", nil)
+}
+
+// BrowserSettingsChromeProfileAuto says "自动识别活跃配置"
+// in the language the app shows.
+func BrowserSettingsChromeProfileAuto() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeProfileAuto() })
+}
+
+// BrowserSettingsChromeProfileAuto says "自动识别活跃配置"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeProfileAuto() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeProfileAuto", nil)
+}
+
+// BrowserSettingsChromeProfilesRefresh says "刷新配置"
+// in the language the app shows.
+func BrowserSettingsChromeProfilesRefresh() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsChromeProfilesRefresh() })
+}
+
+// BrowserSettingsChromeProfilesRefresh says "刷新配置"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsChromeProfilesRefresh() string {
+	return Catalog.Format(msgs.locale, "browserSettingsChromeProfilesRefresh", nil)
+}
+
+// BrowserSettingsInvalidCustomSearchUrl says "自定义搜索模板必须为合法的 http:// 或 https:// 网址。"
+// in the language the app shows.
+func BrowserSettingsInvalidCustomSearchUrl() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsInvalidCustomSearchUrl() })
+}
+
+// BrowserSettingsInvalidCustomSearchUrl says "自定义搜索模板必须为合法的 http:// 或 https:// 网址。"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsInvalidCustomSearchUrl() string {
+	return Catalog.Format(msgs.locale, "browserSettingsInvalidCustomSearchUrl", nil)
+}
+
+// BrowserSettingsInvalidBookmarkUrl says "请输入合法的 http:// 或 https:// 网址。"
+// in the language the app shows.
+func BrowserSettingsInvalidBookmarkUrl() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsInvalidBookmarkUrl() })
+}
+
+// BrowserSettingsInvalidBookmarkUrl says "请输入合法的 http:// 或 https:// 网址。"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsInvalidBookmarkUrl() string {
+	return Catalog.Format(msgs.locale, "browserSettingsInvalidBookmarkUrl", nil)
+}
+
+// BrowserSettingsGestureRequired says "该操作需要用户确认手势授权，请重试。"
+// in the language the app shows.
+func BrowserSettingsGestureRequired() string {
+	return i18n.Say(func(l string) string { return In(l).BrowserSettingsGestureRequired() })
+}
+
+// BrowserSettingsGestureRequired says "该操作需要用户确认手势授权，请重试。"
+// in the language of msgs.
+func (msgs Messages) BrowserSettingsGestureRequired() string {
+	return Catalog.Format(msgs.locale, "browserSettingsGestureRequired", nil)
+}

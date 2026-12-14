@@ -75,6 +75,7 @@ type browserPlugin struct {
 	locale              string
 	sessions            map[string]*sessionState
 	mountedPanels       map[string]surfaceMountState
+	mountedSettings     map[string]surfaceMountState
 	settings            pluginapi.BrowserSettingsView
 	settingsLoaded      bool
 	settingsStatus      string
@@ -101,6 +102,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 		locale:            srv.Locale(),
 		sessions:          make(map[string]*sessionState),
 		mountedPanels:     make(map[string]surfaceMountState),
+		mountedSettings:   make(map[string]surfaceMountState),
 		settings:          defaultSettingsView(),
 		profileOptToDir:   make(map[string]string),
 		bookmarkCtrlToKey: make(map[string]string),
@@ -218,6 +220,16 @@ func (p *browserPlugin) handleUIMount(ctx context.Context, req pluginapi.UIMount
 
 	switch {
 	case req.Kind == pluginapi.UISlotNativeSettings || req.SlotID == SettingsSlotID:
+		surfaceID := firstNonEmpty(req.SurfaceID, SettingsSlotID)
+		p.mu.Lock()
+		cur := p.mountedSettings[surfaceID]
+		// 仅接受不低于当前序号的挂载，防止乱序到达的旧挂载覆写新序号。
+		if req.MountSeq >= cur.mountSeq {
+			cur.mountSeq = req.MountSeq
+			cur.visible = true
+			p.mountedSettings[surfaceID] = cur
+		}
+		p.mu.Unlock()
 		return p.refreshAndPublishSettings(ctx, targetHost, true)
 
 	case req.Kind == pluginapi.UISlotPanel || req.SlotID == PanelSlotID:
@@ -247,9 +259,12 @@ func (p *browserPlugin) handleUIUnmount(ctx context.Context, body pluginapi.UIUn
 		return nil
 	}
 	p.mu.Lock()
-	cur, exists := p.mountedPanels[surfaceID]
-	if exists && (body.MountSeq == 0 || body.MountSeq >= cur.mountSeq) {
+	if cur, exists := p.mountedPanels[surfaceID]; exists && (body.MountSeq == 0 || body.MountSeq >= cur.mountSeq) {
 		delete(p.mountedPanels, surfaceID)
+	}
+	// 设置视图按精确 (surfaceID, mountSeq) 注销（mountSeq==0 兼容无序号调用），防迟到旧卸载误删新挂载。
+	if cur, exists := p.mountedSettings[surfaceID]; exists && (body.MountSeq == 0 || body.MountSeq == cur.mountSeq) {
+		delete(p.mountedSettings, surfaceID)
 	}
 	p.mu.Unlock()
 	return nil
