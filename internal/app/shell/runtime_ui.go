@@ -20,7 +20,6 @@ import (
 	panelpreview "plume/internal/app/panel/preview"
 	setdialog "plume/internal/app/settings/dialog"
 	setproviders "plume/internal/app/settings/providers"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/screenhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
@@ -271,7 +270,7 @@ func boolToFloat32(b bool) float32 {
 	return 0
 }
 func (a *app) openURL(rawURL, sessionID string, forceExternal bool) error {
-	return shellbuiltin.OpenURL(&a.App, rawURL, sessionID, forceExternal, a.defaultOpenExternalURL)
+	return a.routeOpenURL(rawURL, sessionID, forceExternal)
 }
 
 func (a *app) initScreenHost(pluginRT *pluginruntime.Runtime, dataDir string) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	chattranscript "plume/internal/app/chat/transcript"
 	deskannotate "plume/internal/app/desktop/annotate"
 	deskbridge "plume/internal/app/desktop/bridge"
+	deskweb "plume/internal/app/desktop/bridge/web"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskstage "plume/internal/app/desktop/stage"
@@ -134,6 +136,8 @@ type app struct {
 	extUI                  *pluginui.ExternalUIAdapter
 	screenHost             *screenhost.Service
 	sshHost                atomic.Pointer[sshhost.Service]
+	webHost                atomic.Pointer[deskweb.Service]
+	webInspectCancels      sync.Map
 	visiblePluginCards     map[string]map[string]struct{}
 	frameVisibleCodeBlocks map[string]map[string]struct{}
 	pluginRT               atomic.Pointer[pluginruntime.Runtime]
@@ -310,6 +314,7 @@ func (a *app) close() {
 		if svc := a.sshHost.Load(); svc != nil {
 			svc.Close()
 		}
+		a.closeWebHost()
 		if a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
 			shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			if err := shellbuiltin.Shutdown(shutCtx, &a.App); err != nil {

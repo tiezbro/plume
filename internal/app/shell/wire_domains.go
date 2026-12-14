@@ -229,7 +229,7 @@ func (a *app) wirePanelHosts() {
 		Files: &a.panels.files, Git: &a.panels.git, Plan: &a.panels.plan, Preview: &a.panels.preview, Terminal: &a.panels.terminal,
 		ClosePanelWindow: closePanelWin, PopoutPanelTab: func(id int) { deskwin.PopoutPanelTab(s, &a.desktop.windows, id) },
 		SessionTitleByID: a.sessions.SessionTitleByID, StopSession: a.turns.StopSession, SyncCurrentSessionPanelPersistence: syncPanelPersist,
-		OpenBrowserOmnibox: func(sid, cwd, raw string) { shellbuiltin.OpenBrowserOmnibox(s, sid, cwd, raw) },
+		OpenBrowserOmnibox: a.openBrowserOmnibox,
 		OpenURL:            a.openURL,
 		OpenFilePreview:    openPreview,
 		OpenPlanPanel:      a.openPlanPanel,
@@ -243,7 +243,7 @@ func (a *app) wirePanelHosts() {
 		OpenPullRequest:         func(prKey string) { a.openDevicePullRequestSlot(prKey) },
 		OpenSubagentTask:        func(sid, taskID string) { shellbuiltin.OpenSubagentTask(s, sid, taskID) },
 		OpenSideChatSession:     func(pid, sideID string) { shellbuiltin.OpenSideChatSession(s, pid, sideID) },
-		OpenPreviewArtifact:     func(sid, snapID string) { shellbuiltin.OpenPreviewArtifact(s, sid, snapID) },
+		OpenPreviewArtifact:     a.openPreviewArtifact,
 		OpenSession:             a.sessions.OpenSession,
 		OpenPluginSlot:          a.openPluginSlot,
 	}

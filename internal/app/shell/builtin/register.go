@@ -18,8 +18,6 @@ import (
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
 	"plume/internal/app/shell/builtin/scheduled"
 	vcsworktree "plume/internal/app/shell/builtin/vcs/worktree"
-	webbrowser "plume/internal/app/shell/builtin/web/browser"
-	webpreview "plume/internal/app/shell/builtin/web/preview"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
@@ -116,7 +114,7 @@ func (h *Host) orEmpty() *Host {
 }
 
 // defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内原生内置插件清单：
-// 涵盖协作/定时任务、工作树与浏览器/交互网页分组（拉取请求、生图画廊与 SSH 已迁入纯契约插件运行时）。
+// 涵盖协作/定时任务与工作树分组（拉取请求、生图画廊、SSH、内置浏览器与交互网页均已迁入纯契约插件运行时）。
 func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 	sh := h.orEmpty()
 	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
@@ -180,24 +178,7 @@ func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
 			SetSessionArchived:    sh.SetSessionArchived,
 			SubmitComposer:        sh.SubmitComposer,
 		}),
-		webbrowser.New(a, &webbrowser.Host{
-			MainWindow:                         sh.MainWindow,
-			OpenExternal:                       sh.OpenExternal,
-			StopSession:                        sh.StopSession,
-			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-		}),
-		webpreview.New(a, &webpreview.Host{
-			HasAnyWindowFocused:                sh.HasAnyWindowFocused,
-			SendMessageToViewWithDelivery:      sendWithDelivery,
-			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-		}),
 	}
-}
-
-// RegisterProtocols 在主窗口创建前注册所有内置插件所需的自定义 WebView 协议（如 plume-local / plume-preview）。
-func RegisterProtocols() {
-	webbrowser.RegisterProtocol()
-	webpreview.RegisterProtocol()
 }
 
 // Init 初始化应用旧式内置插件注册表并激活全部已启用的旧式内置插件。

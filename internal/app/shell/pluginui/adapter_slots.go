@@ -231,6 +231,9 @@ func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.T
 		nvCtx.Pending = req.Pending
 		nvCtx.Done = req.Done
 		nvCtx.IsError = req.IsError
+		nvCtx.Popout = req.Popout
+		nvCtx.WindowID = strings.TrimSpace(req.WindowID)
+		nvCtx.NewWebView = req.NewWebView
 		a.renderHostNativeView(nvCtx)
 		return
 	}

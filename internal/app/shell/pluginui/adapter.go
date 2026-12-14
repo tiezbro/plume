@@ -259,7 +259,15 @@ func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.
 		sid := panelSurfaceID(req.Kind, req.TabID, e.Slot.MultiInstance)
 		sessID := firstNonEmptyStr(req.SessionID, req.OwnerSessionID)
 		if e.Slot.Presentation == pluginapi.PresentationHostNative {
-			a.renderHostNativeView(a.nativeViewCtxFromEntry(e, sid, sessID, "", nil, 0, req.PanelH, nil))
+			nvCtx := a.nativeViewCtxFromEntry(e, sid, sessID, "", nil, req.PanelW, req.PanelH, nil)
+			nvCtx.TabID = req.TabID
+			nvCtx.Shown = req.Shown
+			nvCtx.Popout = req.Popout
+			nvCtx.WindowID = strings.TrimSpace(req.WindowID)
+			nvCtx.CWD = strings.TrimSpace(req.CWD)
+			nvCtx.PanelW = req.PanelW
+			nvCtx.NewWebView = req.NewWebView
+			a.renderHostNativeView(nvCtx)
 			return
 		}
 		desc := descriptorFromEntry(e, sid, uischema.SlotPanel, sessID)
@@ -277,8 +285,12 @@ func (a *ExternalUIAdapter) CleanupPanelTab(tabID int, kind string) {
 		a.promptNotif.Notify()
 	}
 	if a.cfg.Manager != nil {
-		a.cfg.Manager.UnmountSurface(fmt.Sprintf("%s:%d", kind, tabID), "panel_closed")
+		tabSID := fmt.Sprintf("%s:%d", kind, tabID)
+		a.cfg.Manager.UnmountSurface(tabSID, "panel_closed")
 		a.cfg.Manager.UnmountSurface(kind, "panel_closed")
+		// 同步清理 host_native 面板实例与实时载荷，防止关闭标签后残留挂载状态。
+		a.cfg.Manager.UnmountNativeView(tabSID, "panel_closed")
+		a.cfg.Manager.UnmountNativeView(kind, "panel_closed")
 	}
 }
 

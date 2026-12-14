@@ -654,19 +654,20 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 	if _, exists := reg.Plugin("plume.ssh"); exists {
 		t.Fatal("plume.ssh has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
 	}
+	if _, exists := reg.Plugin("plume.browser"); exists {
+		t.Fatal("plume.browser has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
+	if _, exists := reg.Plugin("plume.preview"); exists {
+		t.Fatal("plume.preview has been migrated to a pure contract plugin and must not register as a legacy BuiltinPlugin")
+	}
 
-	// 验证默认注册的全部 7 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions / pull-requests / image / ssh 已迁入纯契约插件运行时）。
+	// 验证默认注册的全部 5 个旧式 Go 内置插件均已激活就绪（usage / session-status-cards / review / sessions / pull-requests / image / ssh / browser / preview 已迁入纯契约插件运行时）。
 	wantIDs := []string{
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
 		"plume.scheduled",
 		"plume.worktree",
-		"plume.browser",
-		"plume.preview",
-	}
-	noSettingsIDs := map[string]bool{
-		"plume.preview": true,
 	}
 	// 挂载到「设置 › 常规」行为分组而非插件独立设置页的内置插件。
 	generalSettingsIDs := map[string]bool{
@@ -679,8 +680,7 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 		if !reg.IsEnabled(id) {
 			t.Fatalf("expected default builtin plugin %q enabled after Init", id)
 		}
-		switch {
-		case generalSettingsIDs[id]:
+		if generalSettingsIDs[id] {
 			if reg.SettingsContributorFor(id) != nil {
 				t.Fatalf("expected general-settings builtin plugin %q not to implement SettingsContributor", id)
 			}
@@ -691,37 +691,12 @@ func TestInitRegistersDefaultBuiltinPluginsWithoutSplitView(t *testing.T) {
 			if _, ok := p.(stateplugins.GeneralSettingsContributor); !ok {
 				t.Fatalf("expected default builtin plugin %q to implement GeneralSettingsContributor", id)
 			}
-		case !noSettingsIDs[id]:
-			if reg.SettingsContributorFor(id) == nil {
-				t.Fatalf("expected default builtin plugin %q to implement SettingsContributor", id)
-			}
+		} else if reg.SettingsContributorFor(id) == nil {
+			t.Fatalf("expected default builtin plugin %q to implement SettingsContributor", id)
 		}
 	}
 	if got := len(reg.GeneralSettingsContributors()); got < len(generalSettingsIDs) {
 		t.Fatalf("expected at least %d GeneralSettingsContributors, got %d", len(generalSettingsIDs), got)
-	}
-	// plume.browser 不可卸载，但支持用户热停用并热恢复（CanDisable: true）。
-	if err := SetPluginEnabled(a, nil, "plume.browser", false); err != nil {
-		t.Fatalf("disable plume.browser failed: %v", err)
-	}
-	if reg.IsEnabled("plume.browser") {
-		t.Fatal("expected plume.browser disabled")
-	}
-	if err := SetPluginEnabled(a, nil, "plume.browser", true); err != nil {
-		t.Fatalf("re-enable plume.browser failed: %v", err)
-	}
-	if !reg.IsEnabled("plume.browser") {
-		t.Fatal("expected plume.browser re-enabled")
-	}
-	// plume.preview 可热停用并重新启用。
-	if err := SetPluginEnabled(a, nil, "plume.preview", false); err != nil {
-		t.Fatalf("disable plume.preview failed: %v", err)
-	}
-	if reg.IsEnabled("plume.preview") {
-		t.Fatal("expected plume.preview disabled")
-	}
-	if err := SetPluginEnabled(a, nil, "plume.preview", true); err != nil {
-		t.Fatalf("re-enable plume.preview failed: %v", err)
 	}
 	if _, ok := reg.Plugin("plume.worktree"); !ok || !reg.IsEnabled("plume.worktree") {
 		t.Fatal("expected plume.worktree registered and enabled after Init")
@@ -796,33 +771,35 @@ type facadeSlotBuiltinPlugin struct {
 	facadeSlotStub
 }
 
-func TestOpenURLDynamicSlotRoutingAndBrowserFallback(t *testing.T) {
+func TestLinkOpenersDynamicSlotPriorityAndHotToggle(t *testing.T) {
 	a, _ := newTestApp(t)
-	var browserExternal []string
-	var fallbackCalls []string
-	bh := &Host{
-		ExtensionOps: ExtensionOps{
-			OpenExternal: func(rawURL, _ string, _ bool) error {
-				browserExternal = append(browserExternal, rawURL)
-				return nil
-			},
-		},
-	}
-	if err := Init(a, nil, bh); err != nil {
+	if err := Init(a, nil, nil); err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
 	t.Cleanup(func() { _ = Shutdown(context.Background(), a) })
 
-	if len(a.RT.Ext.Plugins.LinkOpeners()) == 0 {
-		t.Fatal("expected plume.browser registered in LinkOpeners slot")
+	if len(a.RT.Ext.Plugins.LinkOpeners()) != 0 {
+		t.Fatalf("expected zero legacy LinkOpeners after plume.browser migrated to pure contract plugin, got %d", len(a.RT.Ext.Plugins.LinkOpeners()))
 	}
 	if len(a.RT.Ext.Plugins.DeleteNoteContributors()) == 0 || len(a.RT.Ext.Plugins.ComposerChipContributors()) == 0 {
 		t.Fatal("expected plume.worktree registered in DeleteNoteContributors and ComposerChipContributors slots")
 	}
 
+	dispatch := func(app *state.App, rawURL string, fallback func(string)) {
+		for _, opener := range app.RT.Ext.Plugins.LinkOpeners() {
+			if opener == nil {
+				continue
+			}
+			if handled, _ := opener.OpenLink(rawURL, "s1", false); handled {
+				return
+			}
+		}
+		fallback(rawURL)
+	}
+
 	var extEnabled atomic.Bool
 	extEnabled.Store(true)
-	var extOpened []string
+	var trace []string
 	unreg := a.RT.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{
 		ID:       "vendor.custom-opener",
 		Priority: 10,
@@ -830,7 +807,7 @@ func TestOpenURLDynamicSlotRoutingAndBrowserFallback(t *testing.T) {
 		Contributor: &facadeSlotStub{
 			openFn: func(rawURL, _ string, _ bool) (bool, error) {
 				if strings.Contains(rawURL, "custom.local") {
-					extOpened = append(extOpened, rawURL)
+					trace = append(trace, "ext:"+rawURL)
 					return true, nil
 				}
 				return false, nil
@@ -839,39 +816,19 @@ func TestOpenURLDynamicSlotRoutingAndBrowserFallback(t *testing.T) {
 	})
 	defer unreg()
 
-	fallback := func(rawURL, _ string, _ bool) error {
-		fallbackCalls = append(fallbackCalls, rawURL)
-		return nil
-	}
-
-	// 1. 高优先级外部 LinkOpenerContributor 抢先接管匹配链接，不触发 plume.browser 或 fallback。
-	if err := OpenURL(a, "https://custom.local/a", "s1", true, fallback); err != nil {
-		t.Fatalf("OpenURL intercepted failed: %v", err)
-	}
-	if !slices.Equal(extOpened, []string{"https://custom.local/a"}) || len(browserExternal) != 0 || len(fallbackCalls) != 0 {
-		t.Fatalf("unexpected routing on intercepted url: ext=%v browser=%v fallback=%v", extOpened, browserExternal, fallbackCalls)
-	}
-
-	// 2. 高优先级外部贡献者返回 handled=false 时，回落至内置 plume.browser。
-	if err := OpenURL(a, "https://example.com/pass", "s1", true, fallback); err != nil {
-		t.Fatalf("OpenURL pass-through failed: %v", err)
-	}
-	if !slices.Equal(browserExternal, []string{"https://example.com/pass"}) || len(fallbackCalls) != 0 {
-		t.Fatalf("expected fallback to plume.browser, got browser=%v fallback=%v", browserExternal, fallbackCalls)
-	}
-
-	// 3. 高优先级外部贡献者停用后，同类链接自动回落至 plume.browser。
+	fb := func(rawURL string) { trace = append(trace, "fallback:"+rawURL) }
+	dispatch(a, "https://custom.local/a", fb)
+	dispatch(a, "https://example.com/pass", fb)
 	extEnabled.Store(false)
-	if err := OpenURL(a, "https://custom.local/b", "s1", true, fallback); err != nil {
-		t.Fatalf("OpenURL after external disable failed: %v", err)
-	}
-	if !slices.Equal(browserExternal, []string{"https://example.com/pass", "https://custom.local/b"}) || len(extOpened) != 1 {
-		t.Fatalf("expected disabled external opener to fall back to plume.browser: ext=%v browser=%v", extOpened, browserExternal)
+	dispatch(a, "https://custom.local/b", fb)
+	wantExt := []string{"ext:https://custom.local/a", "fallback:https://example.com/pass", "fallback:https://custom.local/b"}
+	if !slices.Equal(trace, wantExt) {
+		t.Fatalf("external LinkOpeners trace = %v, want %v", trace, wantExt)
 	}
 
-	// 4. 验证自定义内置 LinkOpenerContributor 热停用与无活跃贡献者时回落至宿主 fallback。
+	// 验证自定义内置 LinkOpenerContributor 优先级排序与热停用回落。
 	a2, _ := newTestApp(t)
-	var trace []string
+	trace = nil
 	pHigh := &facadeSlotBuiltinPlugin{
 		testBuiltinPlugin: testBuiltinPlugin{
 			manifest: stateplugins.BuiltinManifest{ID: "plume.opener-high", DefaultEnabled: true, CanDisable: true},
@@ -901,23 +858,19 @@ func TestOpenURLDynamicSlotRoutingAndBrowserFallback(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = Shutdown(context.Background(), a2) })
 
-	hostFallback := func(rawURL, _ string, _ bool) error {
-		trace = append(trace, "fallback:"+rawURL)
-		return nil
-	}
-	_ = OpenURL(a2, "https://a.test", "s1", false, hostFallback)
+	dispatch(a2, "https://a.test", fb)
 	if err := SetPluginEnabled(a2, nil, "plume.opener-high", false); err != nil {
 		t.Fatal(err)
 	}
-	_ = OpenURL(a2, "https://b.test", "s1", false, hostFallback)
+	dispatch(a2, "https://b.test", fb)
 	if err := SetPluginEnabled(a2, nil, "plume.opener-low", false); err != nil {
 		t.Fatal(err)
 	}
-	_ = OpenURL(a2, "https://c.test", "s1", false, hostFallback)
+	dispatch(a2, "https://c.test", fb)
 
 	wantTrace := []string{"high:https://a.test", "low:https://b.test", "fallback:https://c.test"}
 	if !slices.Equal(trace, wantTrace) {
-		t.Fatalf("hot-disable OpenURL trace = %v, want %v", trace, wantTrace)
+		t.Fatalf("hot-disable LinkOpeners trace = %v, want %v", trace, wantTrace)
 	}
 }
 
@@ -1231,6 +1184,8 @@ func TestLegacyBuiltinPluginCountCeiling(t *testing.T) {
 		"plume.pull-requests":        true,
 		"plume.image":                true,
 		"plume.ssh":                  true,
+		"plume.browser":              true,
+		"plume.preview":              true,
 	}
 	for _, p := range legacy {
 		id := p.Manifest().ID

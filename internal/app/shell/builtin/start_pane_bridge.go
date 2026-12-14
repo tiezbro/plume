@@ -2,16 +2,11 @@
 package builtin
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	collabsidechat "plume/internal/app/shell/builtin/collab/sidechat"
 	collabsubagents "plume/internal/app/shell/builtin/collab/subagents"
-	webbrowser "plume/internal/app/shell/builtin/web/browser"
-	webpreview "plume/internal/app/shell/builtin/web/preview"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -56,13 +51,6 @@ func CollectStartPanePlugins(a *state.App, sessionID, cwd string, m locales.Mess
 			}
 		}
 	}
-	if pvp, ok := enabledPlugin[*webpreview.Plugin](a, "plume.preview"); ok && sid != "" {
-		snap.PreviewArtifacts = pvp.ListStartPaneArtifacts(sid)
-	}
-	if bp, ok := enabledPlugin[*webbrowser.Plugin](a, "plume.browser"); ok && sid != "" {
-		snap.BrowserLinks = bp.SessionTabLinks(sid)
-	}
-
 	// 聚合全部已启用插件声明的独立工作区页（如画廊、拉取请求、定时任务、SSH 连接及第三方扩展页），供「插件 >」菜单展示。
 	seenPage := map[string]struct{}{}
 	for _, rc := range a.RT.Ext.Plugins.RailPageContributors() {
@@ -95,25 +83,6 @@ func CollectStartPanePlugins(a *state.App, sessionID, cwd string, m locales.Mess
 	}
 	// CollectStartPanePlugins 汇总当前会话的内置与外部插件起始页信息。
 	return snap
-}
-
-// OpenBrowserPanel 在内置浏览器插件启用时展开或聚焦指定会话的右侧内置浏览器面板（须在 UI 主线程调用）。
-func OpenBrowserPanel(a *state.App, sessionID string) {
-	if bp, ok := enabledPlugin[*webbrowser.Plugin](a, "plume.browser"); ok {
-		bp.OpenPanelForSession(sessionID)
-	}
-}
-
-// OpenBrowserOmnibox 将开始页搜索/网址输入交给内置浏览器打开或搜索，失败时通过 Toast 反馈。
-func OpenBrowserOmnibox(a *state.App, sessionID, cwd, raw string) {
-	if bp, ok := enabledPlugin[*webbrowser.Plugin](a, "plume.browser"); ok {
-		if err := bp.OpenOmniboxInPanel(sessionID, cwd, raw); err != nil && a != nil {
-			a.PushToast(ui.Toast{Title: fmt.Sprintf("%v", err), Type: "error"})
-		}
-		if a != nil {
-			a.Signals.Notify(kit.DomainPanel)
-		}
-	}
 }
 
 // OpenSubagentTask 从开始页或计划节点执行档案直达子 Agent 面板并定位选中指定子任务；
@@ -154,13 +123,6 @@ func OpenSubagentTask(a *state.App, sessionID, taskID string) {
 func OpenSideChatSession(a *state.App, parentID, sideID string) {
 	if scp, ok := enabledPlugin[*collabsidechat.Plugin](a, "plume.side-chat"); ok {
 		scp.OpenSideSession(parentID, sideID)
-	}
-}
-
-// OpenPreviewArtifact 从开始页在右侧交互预览面板中激活指定快照产物。
-func OpenPreviewArtifact(a *state.App, sessionID, snapID string) {
-	if pvp, ok := enabledPlugin[*webpreview.Plugin](a, "plume.preview"); ok {
-		pvp.OpenSnapshotInPanel(sessionID, snapID)
 	}
 }
 

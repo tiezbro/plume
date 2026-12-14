@@ -356,6 +356,8 @@ export const CAPABILITIES = [
   "ui.publish",
   "ui.host_action",
   "ops.ssh",
+  "web.preview",
+  "web.browser",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

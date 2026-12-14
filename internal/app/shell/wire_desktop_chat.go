@@ -144,7 +144,7 @@ func (a *app) wireChatHosts() {
 		EffectivePermission:     a.turns.EffectivePermissionFor,
 		HasAnyOverlayOpen:       a.hasAnyOverlayOpen,
 		HasModalBackdropOpen:    hasModalBackdrop,
-		OpenBrowserPanel:        func(sid string) { shellbuiltin.OpenBrowserPanel(s, sid) },
+		OpenBrowserPanel:        a.openBrowserPanel,
 		OpenFilePreview:         openFilePreview,
 		OpenPlanPanel:           a.openPlanPanel,
 		OpenSession:             a.sessions.OpenSession,

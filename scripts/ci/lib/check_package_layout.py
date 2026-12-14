@@ -35,7 +35,6 @@ EXACT_RELAXED_FANOUT_DIRS = {
     "internal/app/shell/builtin/collab",
     "internal/app/shell/builtin/ops",
     "internal/app/shell/builtin/vcs",
-    "internal/app/shell/builtin/web",
     "internal/app/desktop",
     "internal/app/panel",
     "internal/app/settings/dialog",

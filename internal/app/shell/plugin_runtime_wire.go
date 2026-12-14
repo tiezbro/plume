@@ -20,6 +20,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
+	deskweb "plume/internal/app/desktop/bridge/web"
 	deskwin "plume/internal/app/desktop/windows"
 	panelframe "plume/internal/app/panel/frame"
 	panelpreview "plume/internal/app/panel/preview"
@@ -126,9 +127,11 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 	a.wireDeviceRichNativeViews()
 	a.ensureSSHHost(dataDir)
 	a.wireDeviceTerminalNativeView()
+	a.ensureWebHost(dataDir)
+	a.wireDeviceWebNativeView()
 	a.initScreenHost(pluginRT, dataDir)
 	a.pluginUIMgr.BindProtocol()
-	pluginRT.SetUIHTMLPublishEventCallback(a.pluginUIMgr.DispatchHTMLEvent)
+	pluginRT.SetUIHTMLPublishEventCallback(a.handlePluginHTMLPublishEvent)
 	pluginRT.SetOnPluginDisabledCallback(func(id string) {
 		if a.screenHost != nil {
 			a.screenHost.ClosePlugin(id)
@@ -136,6 +139,8 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		if svc := a.sshHost.Load(); svc != nil {
 			svc.RevokePlugin(id)
 		}
+		a.revokeWebPlugin(id)
+		a.syncBrowserSearchRunner()
 		a.RT.Dispatch(func() {
 			if a.pluginUIMgr != nil {
 				a.pluginUIMgr.UnmountPlugin(id)
@@ -146,6 +151,10 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		if svc := a.sshHost.Load(); svc != nil && instanceGen > 0 {
 			svc.RevokeLease(sshhost.Lease{PluginID: id, InstanceGen: instanceGen})
 		}
+		if svc := a.webHost.Load(); svc != nil && instanceGen > 0 {
+			svc.RevokeLease(deskweb.Lease{PluginID: id, InstanceGen: instanceGen})
+		}
+		a.cancelWebInspectPollersByPlugin(id)
 		// 因为 screenhost 实例级全局快捷键与运行中贴图已由 PluginLease 按精确 instanceGen 撤销，
 		// 所以实例停止回调不再调用整插件异步清场的 screenHost.ClosePlugin，仅按代际回收原生槽位挂载状态。
 		if !shouldClearPluginNativeMountsOnInstanceStopped(instanceGen, pluginRT.InstanceGen(id)) {
@@ -299,6 +308,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	pluginRT.SetOnCatalogChangedCallback(func() {
 		cmdBridge.invalidate()
 		extUI.InvalidateCatalogCache()
+		a.syncBrowserSearchRunner()
 		if rt != nil {
 			rt.Dispatch(func() {
 				turnhost.SyncMCPServersForApp(&a.App, false)
@@ -359,8 +369,35 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	})
 	pluginRT.SetHostActionBridge(a.handlePluginHostAction)
 	a.bindPluginExtendedCapabilities(pluginRT, store)
+	unsubWebStore := func() {}
+	unregWebClose := func() {}
+	if store != nil {
+		unsubWebStore = store.OnDeleted(func(sessionID string) {
+			a.cancelWebInspectPoller(sessionID)
+			if svc := a.webHost.Load(); svc != nil {
+				svc.OnSessionDeleted(sessionID)
+			}
+		})
+		if rt != nil {
+			unregWebClose = rt.OnClose(unsubWebStore)
+		}
+	}
+	unsubWebTurn := func() {}
+	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+		unsubWebTurn = rt.Ext.Plugins.Subscribe(func(ev stateplugins.SessionEvent) {
+			if ev.Kind == stateplugins.EventTurnFinished {
+				if svc := a.webHost.Load(); svc != nil {
+					svc.BrowserManager().OnTurnFinished(ev.SessionID)
+				}
+			}
+		})
+	}
+	a.syncBrowserSearchRunner()
 	return func() {
 		unwatchStatus()
+		unsubWebTurn()
+		unregWebClose()
+		unsubWebStore()
 		if a.PluginSurfaces != nil {
 			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 		}

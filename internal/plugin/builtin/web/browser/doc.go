@@ -1,4 +1,5 @@
-// Package browser 实现 Plume 内置浏览器（plume.browser）的纯领域核心：配置存储、URL 与本地 HTML 安全策略、
-// 每会话 20 页与 3 会话 LRU 保活驱动管理、登录/验证墙检测、5 个 browser_* 原生工具以及 macOS Chrome Cookie 单向同步。
-// 本包零 GUI 依赖，隶属 DOMAIN_OR_BASE。
+// Package browser 实现 plume.browser 内置浏览器纯契约插件。
+// 本包严格兼容 Go 1.22，零内部包与零第三方依赖，仅使用 Go 标准库与
+// github.com/wJiaaa/plume/pkg/{pluginapi,pluginsdk,uischema}；全部 WebView 标签页管理、
+// 自动化交互、截屏、外链路由与脱敏配置持久化均经 CapBrowser（web.browser）受控能力委托宿主执行。
 package browser

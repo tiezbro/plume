@@ -4162,3 +4162,4 @@ test("dispatchDiffWorkspaceRPC, dispatchMediaGalleryRPC and createMediaMetaClien
 });
 
 await import("./views_device_ssh.test.mjs");
+await import("./views_device_web.test.mjs");

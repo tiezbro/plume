@@ -39,19 +39,17 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	reg := h.app.RT.Ext.Plugins
 	plg := lookupScheduledPlugin(t, &h.app.App)
 
-	// 1. 校验全部 7 个旧式默认内置插件注册激活并在「设置 › 插件」页渲染呈现（usage / session-status-cards / review / sessions / pull-requests / image / ssh 由 pluginruntime 承载）。
-	want7 := []string{
+	// 1. 校验全部 5 个旧式默认内置插件注册激活并在「设置 › 插件」页渲染呈现（usage / session-status-cards / review / sessions / pull-requests / image / ssh / browser / preview 由 pluginruntime 承载）。
+	want5 := []string{
 		"plume.subagents",
 		"plume.side-chat",
 		"plume.spawn-session",
 		"plume.scheduled",
 		"plume.worktree",
-		"plume.browser",
-		"plume.preview",
 	}
 	cat := reg.Catalog(m)
-	if len(cat) != len(want7) {
-		t.Fatalf("期望 %d 个内置插件，实际=%d (%+v)", len(want7), len(cat), cat)
+	if len(cat) != len(want5) {
+		t.Fatalf("期望 %d 个内置插件，实际=%d (%+v)", len(want5), len(cat), cat)
 	}
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecPlugins
@@ -65,7 +63,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 			t.Fatalf("设置 › 插件页未渲染 %q (%s)", item.Name, item.ID)
 		}
 	}
-	for _, id := range want7 {
+	for _, id := range want5 {
 		if !reg.IsEnabled(id) {
 			t.Fatalf("缺少内置插件 %s", id)
 		}

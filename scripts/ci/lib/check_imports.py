@@ -40,7 +40,6 @@ ALLOWED_HOST_NONSTD = frozenset({
 ALLOWED_SQLITE_PKGS = frozenset({
     "plume/internal/infra/storage/sqlitedb",
     "plume/internal/plugin/builtin/documents",
-    "plume/internal/plugin/builtin/web/browser",
 })
 
 ALLOWED_E2E_DIRECT = frozenset({
@@ -58,6 +57,8 @@ APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
     "plume/internal/plugin/builtin/ops/ssh",
     "plume/internal/plugin/builtin/ops/usage",
     "plume/internal/plugin/builtin/vcs/pullrequests",
+    "plume/internal/plugin/builtin/web/browser",
+    "plume/internal/plugin/builtin/web/preview",
 })
 
 BIZ_DOMAINS = frozenset({"panel", "settings", "desktop", "sidebar", "chat"})
@@ -578,8 +579,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "builtin/childchat",
             "builtin/collab/subagents/nativeview",
         }),
-        "builtin/web/browser": frozenset({"builtin/web/capture"}),
-        "builtin/web/preview": frozenset({"builtin/web/capture"}),
     },
 }
 

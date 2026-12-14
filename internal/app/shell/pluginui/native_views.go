@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
@@ -42,6 +43,13 @@ type NativeViewContext struct {
 	IsError        bool
 	Width          float32
 	Height         float32
+	TabID          int
+	Shown          bool
+	Popout         bool
+	WindowID       string
+	CWD            string
+	PanelW         float32
+	NewWebView     func(mygo.WebViewOptions) *mygo.WebView
 	BuildFallback  func()
 }
 
@@ -272,6 +280,42 @@ func (m *Manager) NativeViewPayloadSeq(surfaceID string) uint64 {
 	m.mu.RLock()
 	seq := m.st.nativePayloads[surfaceID].seq
 	m.mu.RUnlock()
+	return seq
+}
+
+// NativeViewMountSeq 返回指定宿主原生视图当前登记的单调 MountSeq，供宿主桥接与同步挂载对齐下界。
+func (m *Manager) NativeViewMountSeq(surfaceID string) uint64 {
+	surfaceID = strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || surfaceID == "" {
+		return 0
+	}
+	m.mu.RLock()
+	var seq uint64
+	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
+		seq = inst.mountSeq
+	}
+	m.mu.RUnlock()
+	return seq
+}
+
+// SyncNativeViewMountSeq 将目标宿主原生视图与 Manager 的单调 MountSeq 推进至 max(cur, seq)，
+// 确保移窗/弹出递增后 CleanupPanelTab -> UnmountNativeView -> UnmountUI 携带最新 MountSeq 不被插件侧旧围栏拒收。
+func (m *Manager) SyncNativeViewMountSeq(surfaceID string, seq uint64) uint64 {
+	surfaceID = strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || surfaceID == "" {
+		return seq
+	}
+	m.mu.Lock()
+	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
+		if seq > inst.mountSeq {
+			inst.mountSeq = seq
+		}
+		seq = inst.mountSeq
+	}
+	if seq > m.st.mountSeq {
+		m.st.mountSeq = seq
+	}
+	m.mu.Unlock()
 	return seq
 }
 

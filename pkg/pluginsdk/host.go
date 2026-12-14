@@ -71,6 +71,20 @@ func (h *Host) Capability(ctx context.Context, capability pluginapi.Capability, 
 		case pluginapi.SSHActionRun, pluginapi.SSHActionUpload, pluginapi.SSHActionDownload:
 			budgetMs = defaultApprovalRequestBudget
 		}
+	case pluginapi.CapWebPreview:
+		// 因为 create 离屏预检与 capture 整页拼接截图需等待真实 WebView 渲染与闸门，所以分配 60 秒请求超时预算。
+		switch action {
+		case pluginapi.WebPreviewActionCreate, pluginapi.WebPreviewActionCapture:
+			budgetMs = 60000
+		}
+	case pluginapi.CapBrowser:
+		// 因为 open 与 act(eval) 需等待人工审批或长步骤导航，screenshot/settings 需等待截图或 Chrome 同步，所以分配长超时预算。
+		switch action {
+		case pluginapi.WebBrowserActionOpen, pluginapi.WebBrowserActionAct:
+			budgetMs = defaultApprovalRequestBudget
+		case pluginapi.WebBrowserActionScreenshot, pluginapi.WebBrowserActionSettings:
+			budgetMs = 60000
+		}
 	}
 	respBody, err := h.peer.sendRequest(ctx, pluginapi.OpCapabilityRequest, reqBody, budgetMs)
 	if err != nil {

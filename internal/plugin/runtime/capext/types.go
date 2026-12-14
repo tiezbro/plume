@@ -439,6 +439,7 @@ type Deps struct {
 	ChangesOps              ChangesOps
 	DesktopOps              DesktopOps
 	SSHHost                 *sshhost.Service
+	WebHost                 WebHost
 	Agents                  EngineLister
 	AuditLog                func(AuditEntry)
 	TrashFn                 func(ctx context.Context, path string) error
@@ -458,4 +459,5 @@ func RegisterAll(r *capimpl.Router, deps Deps) {
 	registerModelMediaExtHandlers(r, deps)
 	registerDesktopHandlers(r, deps)
 	registerSSHHandlers(r, deps)
+	registerWebHandlers(r, deps)
 }

@@ -261,6 +261,7 @@ func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
 	deps.ChangesOps = h
 	deps.DesktopOps = a.screenHost
 	deps.SSHHost = a.ensureSSHHost(bh.dataDir)
+	deps.WebHost = a.capextWebHost(bh.dataDir)
 	deps.TrashFn = func(_ context.Context, path string) error {
 		return mygo.Shell.TrashItem(path)
 	}
