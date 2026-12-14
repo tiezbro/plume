@@ -1,4 +1,4 @@
-// native_and_peer_test.go 验证 host_native 原生视图原型、start_pane_item 槽位与 sessions.peer 能力契约的正反例及编解码往返。
+// native_and_peer_test.go 验证视图槽位呈现形态校验、I21 外置空入口拒载、start_pane_item 槽位与 sessions.peer 能力契约的正反例及编解码往返。
 package pluginapi
 
 import (
@@ -11,32 +11,13 @@ import (
 	"github.com/wJiaaa/plume/pkg/internal/strictjson"
 )
 
-func TestUISlotPresentationAndNativeViewValidation(t *testing.T) {
-	if !ValidUISlotPresentation(PresentationHTML) || !ValidUISlotPresentation(PresentationHostNative) {
-		t.Fatal("expected html and host_native presentations valid")
+func TestUISlotPresentationAndExternalEntryValidation(t *testing.T) {
+	if !ValidUISlotPresentation(PresentationHTML) {
+		t.Fatal("expected html presentation valid")
 	}
-	for _, bad := range []UISlotPresentation{"", "native", "webview"} {
+	for _, bad := range []UISlotPresentation{"", "host_native", "native", "webview"} {
 		if ValidUISlotPresentation(bad) {
 			t.Fatalf("expected presentation %q invalid", bad)
-		}
-	}
-
-	allViews := []NativeViewKind{
-		NativeViewSummaryCard,
-		NativeViewDiff,
-		NativeViewGallery,
-		NativeViewChildSession,
-		NativeViewTerminal,
-		NativeViewWebSurface,
-	}
-	for _, v := range allViews {
-		if !ValidNativeViewKind(v) {
-			t.Fatalf("expected native view %q valid", v)
-		}
-	}
-	for _, bad := range []NativeViewKind{"", "custom", "plume.review"} {
-		if ValidNativeViewKind(bad) {
-			t.Fatalf("expected native view %q invalid", bad)
 		}
 	}
 
@@ -47,49 +28,8 @@ func TestUISlotPresentationAndNativeViewValidation(t *testing.T) {
 		t.Fatal("light slots must not be treated as mountable view slots")
 	}
 
-	// 1. 合法 host_native（全部 6 类原型）+ 合法 html + 合法 start_pane_item + CapSessionPeer 往返解析。
+	// 1. 合法隔离 HTML 槽位 + 合法轻槽位（start_pane_item / native_settings）+ CapSessionPeer 往返解析。
 	m := baseManifestForSlotTest([]UISlotDecl{
-		{
-			Kind:         UISlotToolCard,
-			ID:           "review-card",
-			Title:        "Review Brief",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewSummaryCard,
-			Tools:        []string{"review_brief"},
-		},
-		{
-			Kind:         UISlotPanel,
-			ID:           "diff-panel",
-			Title:        "Diff",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewDiff,
-		},
-		{
-			Kind:         UISlotConversationCard,
-			ID:           "gallery-card",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewGallery,
-		},
-		{
-			Kind:         UISlotAgentDelivery,
-			ID:           "child-card",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewChildSession,
-		},
-		{
-			Kind:         UISlotCodeBlock,
-			ID:           "term-view",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewTerminal,
-			Languages:    []string{"shell"},
-		},
-		{
-			Kind:         UISlotPage,
-			ID:           "web-page",
-			Title:        "Browser",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewWebSurface,
-		},
 		{
 			Kind:         UISlotPanel,
 			ID:           "html-panel",
@@ -98,10 +38,21 @@ func TestUISlotPresentationAndNativeViewValidation(t *testing.T) {
 			Entry:        "ui/panel.html",
 		},
 		{
+			Kind:  UISlotPage,
+			ID:    "html-page",
+			Title: "Page",
+			Entry: "ui/panel.html",
+		},
+		{
 			Kind:  UISlotStartPaneItem,
 			ID:    "start-summary",
 			Title: "Summary",
 			Icon:  "file-text",
+		},
+		{
+			Kind:  UISlotNativeSettings,
+			ID:    "prefs",
+			Title: "Preferences",
 		},
 	})
 	m.UIAssets = []AssetDigest{{Path: "ui/panel.html", SHA256: strings.Repeat("b", 64)}}
@@ -113,61 +64,34 @@ func TestUISlotPresentationAndNativeViewValidation(t *testing.T) {
 	}
 	parsed, err := ParseManifest(raw)
 	if err != nil {
-		t.Fatalf("ParseManifest valid host_native + start_pane_item failed: %v", err)
+		t.Fatalf("ParseManifest valid html + start_pane_item failed: %v", err)
 	}
-	if len(parsed.UISlots) != 8 {
-		t.Fatalf("expected 8 slots, got %d", len(parsed.UISlots))
+	if len(parsed.UISlots) != 4 {
+		t.Fatalf("expected 4 slots, got %d", len(parsed.UISlots))
 	}
-	if parsed.UISlots[0].Presentation != PresentationHostNative || parsed.UISlots[0].NativeView != NativeViewSummaryCard {
-		t.Fatalf("unexpected parsed host_native slot: %+v", parsed.UISlots[0])
+	if parsed.UISlots[0].Presentation != PresentationHTML || parsed.UISlots[0].Entry != "ui/panel.html" {
+		t.Fatalf("unexpected parsed html slot: %+v", parsed.UISlots[0])
 	}
-	if parsed.UISlots[6].Presentation != PresentationHTML || parsed.UISlots[6].Entry != "ui/panel.html" {
-		t.Fatalf("unexpected parsed html slot: %+v", parsed.UISlots[6])
-	}
-	if parsed.UISlots[7].Kind != UISlotStartPaneItem {
-		t.Fatalf("unexpected start_pane_item slot: %+v", parsed.UISlots[7])
+	if parsed.UISlots[2].Kind != UISlotStartPaneItem {
+		t.Fatalf("unexpected start_pane_item slot: %+v", parsed.UISlots[2])
 	}
 
-	// 2. 反例矩阵：覆盖 host_native 缺 nativeView、带 entry、非可挂载槽位、非 host_native 写 nativeView 等全部非法组合。
+	// 2. 外置反例矩阵：拒绝废弃 presentation、无 Entry 的第一层可挂载槽位及轻槽位非法组合。
 	badSlotCases := []struct {
 		name string
 		slot UISlotDecl
 	}{
 		{
-			name: "host_native missing nativeView",
-			slot: UISlotDecl{Kind: UISlotToolCard, ID: "s1", Presentation: PresentationHostNative},
-		},
-		{
-			name: "host_native invalid nativeView",
-			slot: UISlotDecl{Kind: UISlotToolCard, ID: "s1", Presentation: PresentationHostNative, NativeView: "custom_view"},
-		},
-		{
-			name: "host_native with html entry",
-			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Presentation: PresentationHostNative, NativeView: NativeViewDiff, Entry: "ui/panel.html"},
-		},
-		{
-			name: "host_native on composer_item light slot",
-			slot: UISlotDecl{Kind: UISlotComposerItem, ID: "s1", Presentation: PresentationHostNative, NativeView: NativeViewSummaryCard},
-		},
-		{
-			name: "host_native on start_pane_item light slot",
-			slot: UISlotDecl{Kind: UISlotStartPaneItem, ID: "s1", Presentation: PresentationHostNative, NativeView: NativeViewSummaryCard},
-		},
-		{
-			name: "host_native on page_sidebar light slot",
-			slot: UISlotDecl{Kind: UISlotPageSidebar, ID: "s1", Presentation: PresentationHostNative, NativeView: NativeViewSummaryCard},
-		},
-		{
-			name: "default presentation with nativeView",
-			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Entry: "ui/panel.html", NativeView: NativeViewDiff},
-		},
-		{
-			name: "html presentation with nativeView",
-			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Presentation: PresentationHTML, Entry: "ui/panel.html", NativeView: NativeViewDiff},
+			name: "retired host_native presentation",
+			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Presentation: UISlotPresentation("host_native")},
 		},
 		{
 			name: "invalid presentation value",
-			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Presentation: "canvas"},
+			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Presentation: "canvas", Entry: "ui/panel.html"},
+		},
+		{
+			name: "html presentation without entry",
+			slot: UISlotDecl{Kind: UISlotPanel, ID: "s1", Presentation: PresentationHTML},
 		},
 		{
 			name: "html presentation on non-mountable slot",
@@ -176,6 +100,42 @@ func TestUISlotPresentationAndNativeViewValidation(t *testing.T) {
 		{
 			name: "start_pane_item with html entry",
 			slot: UISlotDecl{Kind: UISlotStartPaneItem, ID: "s1", Entry: "ui/panel.html"},
+		},
+		{
+			name: "external page without entry",
+			slot: UISlotDecl{Kind: UISlotPage, ID: "p1", Title: "Page"},
+		},
+		{
+			name: "external panel without entry",
+			slot: UISlotDecl{Kind: UISlotPanel, ID: "p1", Title: "Panel"},
+		},
+		{
+			name: "external settings without entry",
+			slot: UISlotDecl{Kind: UISlotSettings, ID: "s1", Title: "Settings"},
+		},
+		{
+			name: "external tool_card without entry",
+			slot: UISlotDecl{Kind: UISlotToolCard, ID: "t1", Tools: []string{"my_tool"}},
+		},
+		{
+			name: "external request_card without entry",
+			slot: UISlotDecl{Kind: UISlotRequestCard, ID: "r1"},
+		},
+		{
+			name: "external code_block without entry",
+			slot: UISlotDecl{Kind: UISlotCodeBlock, ID: "cb1", Languages: []string{"go"}},
+		},
+		{
+			name: "external document_viewer without entry",
+			slot: UISlotDecl{Kind: UISlotDocumentViewer, ID: "dv1", Extensions: []string{".md"}},
+		},
+		{
+			name: "external agent_delivery without entry",
+			slot: UISlotDecl{Kind: UISlotAgentDelivery, ID: "ad1"},
+		},
+		{
+			name: "external conversation_card without entry",
+			slot: UISlotDecl{Kind: UISlotConversationCard, ID: "cc1"},
 		},
 	}
 	for _, tc := range badSlotCases {
@@ -197,19 +157,46 @@ func TestUISlotPresentationAndNativeViewValidation(t *testing.T) {
 		})
 	}
 
-	// 3. 显式空串 presentation / nativeView 在 JSON 解码期即被拒绝。
+	// 3. 显式空串 presentation 与废弃字段 nativeView / host_native 在严格解码与校验期一律拒绝。
 	for _, badRaw := range []string{
 		`{"manifestVersion":2,"id":"com.acme.empty","version":"1.0.0","displayName":"Empty","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"panel","id":"p1","presentation":""}]}`,
 		`{"manifestVersion":2,"id":"com.acme.empty","version":"1.0.0","displayName":"Empty","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"panel","id":"p1","nativeView":""}]}`,
+		`{"manifestVersion":2,"id":"com.acme.legacy","version":"1.0.0","displayName":"Legacy","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"panel","id":"p1","presentation":"host_native","nativeView":"diff"}]}`,
+		`{"manifestVersion":2,"id":"com.acme.legacy2","version":"1.0.0","displayName":"Legacy2","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"tool_card","id":"c1","nativeView":"summary_card"}]}`,
 	} {
-		if _, err := ParseManifest([]byte(badRaw)); err == nil {
-			t.Fatalf("expected empty presentation/nativeView rejected: %s", badRaw)
+		_, err := ParseManifest([]byte(badRaw))
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Code != CodeInvalidManifest {
+			t.Fatalf("expected CodeInvalidManifest for %s, got %v", badRaw, err)
 		}
 	}
 
-	// 4. Manifest.Validate 仍严格拒绝外部声明 plume.* 保留命名空间。
+	// 4. I21 兼容：Manifest.Validate() 保持兼容 host/inproc.go 复用路径（内置清单省略 presentation/entry 合法）。
+	inprocCompat := baseManifestForSlotTest([]UISlotDecl{
+		{Kind: UISlotPage, ID: "builtin-page", Title: "Page"},
+		{Kind: UISlotPanel, ID: "builtin-panel", Title: "Panel"},
+		{Kind: UISlotSettings, ID: "builtin-settings", Title: "Settings"},
+		{Kind: UISlotToolCard, ID: "builtin-card", Tools: []string{"tool_a"}},
+		{Kind: UISlotRequestCard, ID: "builtin-req"},
+	})
+	if err := inprocCompat.Validate(); err != nil {
+		t.Fatalf("Manifest.Validate must remain compatible with builtin empty-entry slots: %v", err)
+	}
+	// 但 Manifest.Validate() 仍拒绝废弃 presentation、无 entry 的显式 html 与 plume.* 保留命名空间。
+	badBuiltinPres := baseManifestForSlotTest([]UISlotDecl{
+		{Kind: UISlotPanel, ID: "p1", Presentation: UISlotPresentation("host_native")},
+	})
+	if err := badBuiltinPres.Validate(); err == nil {
+		t.Fatal("Manifest.Validate must reject host_native presentation")
+	}
+	badHTMLNoEntry := baseManifestForSlotTest([]UISlotDecl{
+		{Kind: UISlotPanel, ID: "p1", Presentation: PresentationHTML},
+	})
+	if err := badHTMLNoEntry.Validate(); err == nil {
+		t.Fatal("Manifest.Validate must reject explicit html presentation without entry")
+	}
 	reserved := baseManifestForSlotTest([]UISlotDecl{
-		{Kind: UISlotToolCard, ID: "c1", Presentation: PresentationHostNative, NativeView: NativeViewSummaryCard},
+		{Kind: UISlotToolCard, ID: "c1"},
 	})
 	reserved.ID = "plume.review"
 	if err := reserved.Validate(); err == nil || !strings.Contains(err.Error(), "reserved plume.* namespace") {
@@ -350,7 +337,7 @@ func TestCapSessionPeerTypesAndManifestSchema(t *testing.T) {
 		t.Fatalf("PeerReceiptsResponse roundtrip mismatch: got=%+v", gotRecResp)
 	}
 
-	// 验证 manifest-v2.schema.json 同步了全部新增枚举与字段且为合法严格 JSON。
+	// 验证 manifest-v2.schema.json 同步清除了 host_native 与 nativeView，保留 sessions.peer 与 presentation=html。
 	schemaBytes, err := os.ReadFile("manifest-v2.schema.json")
 	if err != nil {
 		t.Fatalf("read manifest-v2.schema.json: %v", err)
@@ -359,12 +346,14 @@ func TestCapSessionPeerTypesAndManifestSchema(t *testing.T) {
 		t.Fatalf("manifest-v2.schema.json invalid strict JSON: %v", err)
 	}
 	schemaText := string(schemaBytes)
-	for _, token := range []string{
-		`"sessions.peer"`, `"start_pane_item"`, `"presentation"`, `"host_native"`,
-		`"nativeView"`, `"summary_card"`, `"diff"`, `"gallery"`, `"child_session"`, `"terminal"`, `"web_surface"`,
-	} {
+	for _, token := range []string{`"sessions.peer"`, `"start_pane_item"`, `"presentation"`, `"html"`} {
 		if !strings.Contains(schemaText, token) {
 			t.Fatalf("manifest-v2.schema.json missing %s", token)
+		}
+	}
+	for _, retired := range []string{`"host_native"`, `"nativeView"`, `"summary_card"`, `"diff_workspace"`, `"media_gallery"`, `"terminal_session"`, `"web_surface"`} {
+		if strings.Contains(schemaText, retired) {
+			t.Fatalf("manifest-v2.schema.json must not contain retired token %s", retired)
 		}
 	}
 }

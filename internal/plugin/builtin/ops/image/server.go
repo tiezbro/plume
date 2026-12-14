@@ -73,6 +73,7 @@ func newServerAndService(id pluginapi.Identity, legacySeed ...Record) (*pluginsd
 	_ = srv.Tool(ToolName, imageGenerateInputSchema, svc.handleGenerateTool)
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleHookEvent)
+	_ = srv.OnHook(string(pluginapi.EventTurnFinished), svc.handleHookEvent)
 	_ = srv.OnSessionEvent(svc.handleSessionEvent)
 	_ = srv.OnUIMount(svc.handleUIMount)
 	_ = srv.OnUIUnmount(svc.handleUIUnmount)
@@ -345,16 +346,29 @@ func (s *imageService) handleSessionEvent(ctx context.Context, ev pluginapi.Sess
 }
 
 func (s *imageService) handleLifecycleCleanup(ctx context.Context, eventName, sessionID string, payload json.RawMessage) error {
+	evName := strings.TrimSpace(eventName)
 	sid := strings.TrimSpace(sessionID)
+	targetHost := s.resolveHost(nil)
+
+	if evName == eventSessionState {
+		if len(bytes.TrimSpace(payload)) > 0 {
+			s.publishSurfaceEvent(ctx, targetHost, eventSessionState, payload, pluginapi.UISlotPage)
+		} else if sid != "" {
+			s.publishSurfaceEvent(ctx, targetHost, eventSessionState, map[string]any{"sessionId": sid}, pluginapi.UISlotPage)
+		}
+		return nil
+	}
 	if sid == "" {
 		return nil
 	}
-	switch eventName {
+	switch evName {
 	case string(pluginapi.EventSessionDeleted):
-		targetHost := s.resolveHost(nil)
-		// 会话删除时同时清理画廊索引中该会话的记录与开始页条目。
+		// 会话删除时同时清理画廊索引中该会话的记录、开始页条目，并通知已挂载画廊页与生图卡片同步失效。
 		_, _ = s.store.DeleteBySessionAndSave(ctx, targetHost, sid)
 		s.clearSessionStartPane(ctx, sid)
+		evPayload := map[string]any{"sessionId": sid}
+		s.publishSurfaceEvent(ctx, targetHost, eventSessionDeleted, evPayload, pluginapi.UISlotPage, pluginapi.UISlotToolCard)
+		s.publishSurfaceEvent(ctx, targetHost, eventMediaGalleryUpdated, evPayload, pluginapi.UISlotPage)
 	case string(pluginapi.EventSessionArchived):
 		var p struct {
 			Archived *bool `json:"archived,omitempty"`
@@ -365,7 +379,12 @@ func (s *imageService) handleLifecycleCleanup(ctx context.Context, eventName, se
 		}
 		if p.Archived == nil || *p.Archived {
 			s.clearSessionStartPane(ctx, sid)
+			s.publishSurfaceEvent(ctx, targetHost, eventMediaGalleryUpdated, map[string]any{"sessionId": sid}, pluginapi.UISlotPage)
 		}
+	case eventTurnStarted:
+		s.publishSurfaceEvent(ctx, targetHost, eventTurnStarted, map[string]any{"sessionId": sid}, pluginapi.UISlotPage)
+	case string(pluginapi.EventTurnFinished):
+		s.publishSurfaceEvent(ctx, targetHost, eventTurnFinished, map[string]any{"sessionId": sid}, pluginapi.UISlotPage)
 	}
 	return nil
 }

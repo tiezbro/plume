@@ -36,9 +36,6 @@ import {
   MEDIA_GALLERY_RPC_ACTION,
   MEDIA_GALLERY_RPC_DETAIL,
   MEDIA_GALLERY_RPC_LIST,
-  NATIVE_VIEW_DIFF_WORKSPACE,
-  NATIVE_VIEW_KINDS,
-  NATIVE_VIEW_MEDIA_GALLERY,
   NOTIFY_OPS,
   OPS,
   PROTOCOL_VERSION,
@@ -65,7 +62,6 @@ import {
   isValidEngineTurnAction,
   isValidEngineTurnEventKind,
   isValidMountSeq,
-  isValidNativeViewKind,
   isValidOp,
   isValidUISlotKind,
   isValidUISlotPresentation,
@@ -3536,27 +3532,11 @@ test("session_mark declarative document and paginated usage.scan wire contracts"
   }
 });
 
-test("host_native presentation, NativeViewKind, StartPaneItem validation and enums", () => {
-  assert.deepEqual([...UI_SLOT_PRESENTATIONS], ["html", "host_native"]);
+test("UI slot presentation, I21 external entry rejection, StartPaneItem validation and enums", () => {
+  assert.deepEqual([...UI_SLOT_PRESENTATIONS], ["html"]);
   assert.equal(isValidUISlotPresentation("html"), true);
-  assert.equal(isValidUISlotPresentation("host_native"), true);
+  assert.equal(isValidUISlotPresentation("host_native"), false);
   assert.equal(isValidUISlotPresentation("webview"), false);
-
-  assert.deepEqual([...NATIVE_VIEW_KINDS], [
-    "summary_card",
-    "diff",
-    "gallery",
-    "child_session",
-    "terminal",
-    "web_surface",
-    "diff_workspace",
-    "media_gallery",
-    "terminal_session",
-  ]);
-  for (const kind of NATIVE_VIEW_KINDS) {
-    assert.equal(isValidNativeViewKind(kind), true);
-  }
-  assert.equal(isValidNativeViewKind("custom"), false);
 
   assert.ok(UI_SLOT_KINDS.includes("start_pane_item"));
   assert.equal(isValidUISlotKind("start_pane_item"), true);
@@ -3570,30 +3550,39 @@ test("host_native presentation, NativeViewKind, StartPaneItem validation and enu
 
   // 合法 slot presentation 组合。
   validateUISlotPresentation({
-    kind: "tool_card",
-    id: "review-card",
-    presentation: "host_native",
-    nativeView: "summary_card",
-  });
-  validateUISlotPresentation({
     kind: "panel",
     id: "html-panel",
     presentation: "html",
     entry: "ui/panel.html",
   });
   validateUISlotPresentation({
+    kind: "page",
+    id: "html-page",
+    entry: "ui/page.html",
+  });
+  validateUISlotPresentation({
     kind: "start_pane_item",
     id: "start-item",
   });
+  validateUISlotPresentation({
+    kind: "native_settings",
+    id: "prefs",
+  });
 
-  // 非法 slot presentation 组合全部抛 invalid_manifest。
+  // 非法 slot presentation、废弃 host_native/nativeView 与外置空入口第一层槽位全部抛 invalid_manifest。
   for (const badSlot of [
     { kind: "tool_card", id: "s1", presentation: "host_native" },
-    { kind: "tool_card", id: "s1", presentation: "host_native", nativeView: "unknown" },
+    { kind: "tool_card", id: "s1", presentation: "host_native", nativeView: "summary_card" },
     { kind: "panel", id: "s1", presentation: "host_native", nativeView: "diff", entry: "ui/p.html" },
-    { kind: "start_pane_item", id: "s1", presentation: "host_native", nativeView: "summary_card" },
-    { kind: "panel", id: "s1", nativeView: "diff" },
+    { kind: "panel", id: "s1", nativeView: "diff", entry: "ui/p.html" },
     { kind: "panel", id: "s1", presentation: "html", nativeView: "diff", entry: "ui/p.html" },
+    { kind: "panel", id: "s1", presentation: "html" },
+    { kind: "page", id: "s1" },
+    { kind: "panel", id: "s1" },
+    { kind: "settings", id: "s1" },
+    { kind: "tool_card", id: "s1" },
+    { kind: "request_card", id: "s1" },
+    { kind: "start_pane_item", id: "s1", presentation: "html" },
     { kind: "start_pane_item", id: "s1", entry: "ui/p.html" },
   ]) {
     assert.throws(
@@ -3840,11 +3829,7 @@ test("PeerSessionsClient, extended SessionSummary and publishStartPaneItem end-t
   }
 });
 
-test("diff_workspace and media_gallery native views, validators, and safety bounds", () => {
-  assert.equal(NATIVE_VIEW_DIFF_WORKSPACE, "diff_workspace");
-  assert.equal(NATIVE_VIEW_MEDIA_GALLERY, "media_gallery");
-  assert.equal(isValidNativeViewKind("diff_workspace"), true);
-  assert.equal(isValidNativeViewKind("media_gallery"), true);
+test("diff_workspace and media_gallery RPC constants, validators, and safety bounds", () => {
   assert.equal(DIFF_WORKSPACE_RPC_LIST, "diff_workspace.list");
   assert.equal(DIFF_WORKSPACE_RPC_DETAIL, "diff_workspace.detail");
   assert.equal(DIFF_WORKSPACE_RPC_PATCH, "diff_workspace.patch");
@@ -3856,15 +3841,23 @@ test("diff_workspace and media_gallery native views, validators, and safety boun
   validateUISlotPresentation({
     kind: "page",
     id: "diff-bench",
-    presentation: "host_native",
-    nativeView: "diff_workspace",
+    presentation: "html",
+    entry: "ui/diff.html",
   });
   validateUISlotPresentation({
     kind: "panel",
     id: "media-lib",
-    presentation: "host_native",
-    nativeView: "media_gallery",
+    presentation: "html",
+    entry: "ui/gallery.html",
   });
+  assert.throws(
+    () => validateUISlotPresentation({ kind: "page", id: "diff-bench", presentation: "host_native", nativeView: "diff_workspace" }),
+    (err) => err instanceof PluginError && err.code === "invalid_manifest",
+  );
+  assert.throws(
+    () => validateUISlotPresentation({ kind: "panel", id: "media-lib", presentation: "host_native", nativeView: "media_gallery" }),
+    (err) => err instanceof PluginError && err.code === "invalid_manifest",
+  );
 
   // 安全路径、媒体引用与 URL 校验正反例。
   assert.equal(isSafeMediaRef("media://sess-1/img.png"), true);

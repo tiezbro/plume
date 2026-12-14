@@ -90,7 +90,7 @@ func BuildReceipt(v pluginsurface.View, deps Deps) {
 			actionErrSig.Set(openErrState{unavailable: true})
 			return
 		}
-		tok, err := v.Gesture(rpcMethodOpenSession, targetID)
+		tok, err := v.Gesture("openSession", targetID)
 		if err != nil {
 			setOpenErr(actionErrSig, err)
 			return

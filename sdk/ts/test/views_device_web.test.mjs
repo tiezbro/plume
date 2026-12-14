@@ -8,8 +8,6 @@ import {
   MAX_VIEW_LIST_LIMIT,
   MAX_WEB_PREVIEW_HTML_BYTES,
   MAX_WEB_PREVIEW_STATE_BYTES,
-  NATIVE_VIEW_KINDS,
-  NATIVE_VIEW_WEB_SURFACE,
   PluginError,
   WEB_BROWSER_ACTION_ACT,
   WEB_BROWSER_ACTION_LINK_ROUTE,
@@ -36,7 +34,6 @@ import {
   definePlugin,
   dispatchWebSurfaceRPC,
   isValidCapability,
-  isValidNativeViewKind,
   isValidWebPreviewSnapshotId,
   validateBrowserAgentLockView,
   validateBrowserBookmarkView,
@@ -163,15 +160,16 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   assert.equal(isValidCapability("web.preview"), true);
   assert.equal(isValidCapability("web.browser"), true);
 
-  assert.equal(NATIVE_VIEW_WEB_SURFACE, "web_surface");
-  assert.ok(NATIVE_VIEW_KINDS.includes("web_surface"));
-  assert.equal(isValidNativeViewKind("web_surface"), true);
   validateUISlotPresentation({
     kind: "panel",
     id: "web-surface",
-    presentation: "host_native",
-    nativeView: "web_surface",
+    presentation: "html",
+    entry: "ui/web.html",
   });
+  assert.throws(
+    () => validateUISlotPresentation({ kind: "panel", id: "web-surface", presentation: "host_native", nativeView: "web_surface" }),
+    (err) => err instanceof PluginError && err.code === "invalid_manifest",
+  );
 
   assert.deepEqual(
     [

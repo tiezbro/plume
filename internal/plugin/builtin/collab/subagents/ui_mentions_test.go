@@ -1,6 +1,6 @@
-// ui_mentions_test.go 验证 @角色提及、model.context 动态注入、NativeViewChildSession 面板投影
-// （覆盖本地子会话与无 ChildSessionID 的 provider_native 只读详情）、subagents.select_task RPC、
-// 开始页摘要项与 native_settings 自定义角色 CRUD / 模型覆写持久化。
+// ui_mentions_test.go 验证 @角色提及、model.context 动态注入、右侧面板状态投影
+// （覆盖本地子会话与无 ChildSessionID 的 provider_native 只读详情）、child_session.state / subagents.select_task RPC、
+// card.updated 完整业务详情推送、开始页摘要项与用户级角色 CRUD / 模型覆写持久化。
 package subagents
 
 import (
@@ -140,23 +140,20 @@ func TestPanelProjectionLocalAndProviderNativeAndSelectRPC(t *testing.T) {
 	}
 	var localDet TaskToolDetails
 	_ = json.Unmarshal(out.Result.Details, &localDet)
-	if localDet.SummaryCard == nil || localDet.SummaryCard.PrimaryAction == nil {
-		t.Fatalf("expected summaryCard primaryAction in task details: %s", string(out.Result.Details))
+	if strings.Contains(string(out.Result.Details), `"summaryCard"`) {
+		t.Fatalf("task tool details must not contain legacy summaryCard: %s", string(out.Result.Details))
 	}
-	if strings.Contains(string(out.Result.Details), `"rpcMethod"`) {
-		t.Fatalf("summaryCard primaryAction must not set rpcMethod: %s", string(out.Result.Details))
-	}
-	act := localDet.SummaryCard.PrimaryAction
-	if act.HostAction != "open_panel" || act.Target != PanelSlotID || act.Payload["taskId"] != localDet.TaskID || act.Payload["parentSessionId"] != "parent-1" {
-		t.Fatalf("unexpected summaryCard primaryAction: %+v", act)
+	if localDet.TaskID == "" || localDet.ParentSessionID != "parent-1" || localDet.ChildSessionID == "" || localDet.Agent != "plan" || localDet.Description != "Local plan task" {
+		t.Fatalf("unexpected task business details: %+v", localDet)
 	}
 
-	// 挂载右侧面板时携带 mount context(taskId/parentSessionId)，验证立即定位到指定任务。
+	// 挂载右侧面板时携带 mount context(taskId/parentSessionId)，验证立即定位到指定任务并携带 MountSeq。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: "panel-ctx",
 		SlotID:    PanelSlotID,
 		Kind:      pluginapi.UISlotPanel,
 		SessionID: "parent-1",
+		MountSeq:  3,
 		Context:   json.RawMessage(`{"taskId":"native-task-1","parentSessionId":"parent-1"}`),
 	}); err != nil {
 		t.Fatalf("mount panel with context failed: %v", err)
@@ -164,6 +161,33 @@ func TestPanelProjectionLocalAndProviderNativeAndSelectRPC(t *testing.T) {
 	ctxView := latestChildSessionView(t, h.PublishedUIs(), "panel-ctx")
 	if ctxView.TaskID != "native-task-1" || ctxView.Mode != pluginapi.ChildSessionModeReadOnlyDetail {
 		t.Fatalf("panel mount context did not focus requested task: %+v", ctxView)
+	}
+	var sawPanelMountSeq bool
+	for _, pub := range h.PublishedUIs() {
+		if pub.SurfaceID == "panel-ctx" && pub.Event == childSessionEvt && pub.MountSeq == 3 {
+			sawPanelMountSeq = true
+		}
+	}
+	if !sawPanelMountSeq {
+		t.Fatalf("expected child_session.updated to preserve MountSeq=3")
+	}
+
+	// 验证 child_session.state RPC 返回包含 tasks 与当前选中任务的面板快照。
+	stateResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "panel-ctx",
+		SessionID: "parent-1",
+		Method:    rpcChildSessionState,
+		Args:      json.RawMessage(`{"surfaceId":"panel-ctx","sessionId":"parent-1"}`),
+	})
+	if err != nil {
+		t.Fatalf("child_session.state RPC failed: %v", err)
+	}
+	var rpcPanel panelPayload
+	if err := json.Unmarshal(stateResp.Result, &rpcPanel); err != nil {
+		t.Fatalf("decode child_session.state RPC result: %v", err)
+	}
+	if rpcPanel.TaskID != "native-task-1" || len(rpcPanel.Tasks) != 2 {
+		t.Fatalf("unexpected child_session.state payload: task=%q tasks=%d", rpcPanel.TaskID, len(rpcPanel.Tasks))
 	}
 
 	// 通过 ui.rpc "slot.invoke" 切换标签回本地任务并验证面板视图更新。
@@ -197,8 +221,8 @@ func TestPanelProjectionLocalAndProviderNativeAndSelectRPC(t *testing.T) {
 	}
 
 	localView := latestChildSessionView(t, h.PublishedUIs(), "panel-1")
-	if localView.ViewKind != pluginapi.NativeViewChildSession || localView.Mode != pluginapi.ChildSessionModeSingle {
-		t.Fatalf("expected local single view, got viewKind=%q mode=%q", localView.ViewKind, localView.Mode)
+	if localView.Mode != pluginapi.ChildSessionModeSingle {
+		t.Fatalf("expected local single view, got mode=%q", localView.Mode)
 	}
 	if localView.SessionID != localDet.SessionID || !localView.SteerMode || localView.ReadOnly || len(localView.Tabs) != 2 {
 		t.Fatalf("unexpected local panel view: %+v", localView)
@@ -253,27 +277,31 @@ func TestPanelProjectionLocalAndProviderNativeAndSelectRPC(t *testing.T) {
 		t.Fatalf("expected valid start_pane_item document published for subagent tasks")
 	}
 
-	// 挂载工具卡片，验证 summary_card.updated 事件与载荷结构。
+	// 挂载工具卡片，验证 card.updated 事件、MountSeq 与完整业务详情载荷（无 summaryCard）。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: "card-1",
 		SlotID:    ToolCardSlotID,
 		Kind:      pluginapi.UISlotToolCard,
 		SessionID: "parent-1",
+		MountSeq:  7,
 		Context:   json.RawMessage(`{"taskId":"` + localDet.TaskID + `"}`),
 	}); err != nil {
 		t.Fatalf("mount tool card failed: %v", err)
 	}
 	var sawCard bool
 	for _, pub := range h.PublishedUIs() {
-		if pub.SurfaceID == "card-1" && pub.Event == summaryCardUpdateEvt {
+		if pub.SurfaceID == "card-1" && pub.Event == cardUpdatedEvt && pub.MountSeq == 7 {
+			if strings.Contains(string(pub.Payload), `"summaryCard"`) {
+				t.Fatalf("card.updated payload must not contain legacy summaryCard: %s", string(pub.Payload))
+			}
 			var det TaskToolDetails
-			if err := json.Unmarshal(pub.Payload, &det); err == nil && det.SummaryCard != nil && det.SummaryCard.PrimaryAction != nil {
+			if err := json.Unmarshal(pub.Payload, &det); err == nil && det.TaskID == localDet.TaskID && det.Agent == "plan" && det.ChildSessionID == localDet.ChildSessionID {
 				sawCard = true
 			}
 		}
 	}
 	if !sawCard {
-		t.Fatalf("expected valid summary_card.updated publish for mounted tool card")
+		t.Fatalf("expected valid card.updated publish with MountSeq=7 for mounted tool card")
 	}
 
 	// 通过 ui.rpc "slot.invoke" 触发 stop_task:<id> 按钮，验证取消任务并落盘为 stopped。
@@ -305,31 +333,36 @@ func TestNativeSettingsCRUDAndModelOverrides(t *testing.T) {
 		SurfaceID: SettingsSlotID,
 		SlotID:    SettingsSlotID,
 		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  2,
 	}); err != nil {
 		t.Fatalf("mount settings failed: %v", err)
 	}
 
-	// 1. 校验初始设置文档严格通过 uischema.DecodeDocument。
-	initialDoc := latestSettingsDoc(t, h.PublishedUIs())
-	if initialDoc.Slot != uischema.SlotNativeSettings || initialDoc.ID != SettingsSlotID {
-		t.Fatalf("unexpected initial settings document: slot=%q id=%q", initialDoc.Slot, initialDoc.ID)
+	// 1. 原生设置页不再发布旧版 uischema.Document。
+	for _, pub := range h.PublishedUIs() {
+		if pub.SlotID == SettingsSlotID && len(pub.Document) > 0 {
+			t.Fatalf("native settings must not publish legacy uischema.Document: %s", string(pub.Document))
+		}
 	}
 
-	// 2. 通过 ui.action 为 explore 保存模型与思考深度覆写，并验证后续 task 自动继承该覆写。
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 2. 通过 subagents.set_choice 为 explore 保存模型与思考深度覆写，并验证后续 task 自动继承该覆写。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  ctrlSaveChoice,
-		Payload: json.RawMessage(`{"values":{` +
-			`"role_select":"role_explore",` +
-			`"role_enabled":true,` +
-			`"role_model":"claude-sonnet-4-5",` +
-			`"role_thinking":"high"` +
-			`}}`),
+		Method:    RPCSetChoice,
+		Args:      json.RawMessage(`{"agent":"explore","model":"claude-sonnet-4-5","thinking":"high"}`),
 	}); err != nil {
-		t.Fatalf("save choice action failed: %v", err)
+		t.Fatalf("set_choice RPC failed: %v", err)
 	}
-	_ = latestSettingsDoc(t, h.PublishedUIs())
+
+	var sawSettingsEvt bool
+	for _, pub := range h.PublishedUIs() {
+		if pub.SurfaceID == SettingsSlotID && pub.Event == settingsUpdatedEvt && pub.MountSeq == 2 {
+			sawSettingsEvt = true
+		}
+	}
+	if !sawSettingsEvt {
+		t.Fatalf("expected settings.updated event with MountSeq=2 after set_choice")
+	}
 
 	out, err := h.CallTool(ToolTask, map[string]any{
 		"agent":  "explore",
@@ -345,22 +378,21 @@ func TestNativeSettingsCRUDAndModelOverrides(t *testing.T) {
 		t.Fatalf("task did not inherit persisted role choice: model=%q thinking=%q", lastLaunch.Model, lastLaunch.ThinkingEffort)
 	}
 
-	// 3. 通过 ui.action 新建自定义只读角色（故意混入 bash 验证自动收紧），再通过 ui.rpc 列举与删除。
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 3. 通过 subagents.save_role 新建用户级自定义只读角色（故意混入 bash 验证自动收紧），再通过 ui.rpc 列举与删除。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  ctrlSaveCustomRole,
-		Payload: json.RawMessage(`{"values":{` +
-			`"editor_name":"sql-reviewer",` +
-			`"editor_desc":"Inspect SQL queries",` +
-			`"editor_readonly":true,` +
-			`"editor_tools":"read, grep, bash",` +
-			`"editor_prompt":"Audit SQL queries for injection risks."` +
-			`}}`),
+		Method:    RPCSaveRole,
+		Args: json.RawMessage(`{` +
+			`"name":"sql-reviewer",` +
+			`"description":"Inspect SQL queries",` +
+			`"readOnly":true,` +
+			`"tools":["read","grep","bash"],` +
+			`"prompt":"Audit SQL queries for injection risks.",` +
+			`"scope":"user"` +
+			`}`),
 	}); err != nil {
-		t.Fatalf("save custom role action failed: %v", err)
+		t.Fatalf("save_role RPC failed: %v", err)
 	}
-	_ = latestSettingsDoc(t, h.PublishedUIs())
 
 	if _, ok := h.StoreValue(kvKeyCustomRoles); !ok {
 		t.Fatalf("expected custom_roles persisted in plugin KV store")
@@ -392,11 +424,10 @@ func TestNativeSettingsCRUDAndModelOverrides(t *testing.T) {
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
 		Method:    RPCDeleteRole,
-		Args:      json.RawMessage(`{"name":"sql-reviewer"}`),
+		Args:      json.RawMessage(`{"name":"sql-reviewer","scope":"user"}`),
 	}); err != nil {
 		t.Fatalf("delete_role RPC failed: %v", err)
 	}
-	_ = latestSettingsDoc(t, h.PublishedUIs())
 }
 
 func TestSingleInstancePanelRebindsOnSessionSwitchAndSelectTask(t *testing.T) {
@@ -636,19 +667,4 @@ func latestChildSessionView(t *testing.T, pubs []pluginapi.UIPublishBody, surfac
 	}
 	t.Fatalf("no %q publish found for surface %q", childSessionEvt, surfaceID)
 	return pluginapi.ChildSessionViewState{}
-}
-
-func latestSettingsDoc(t *testing.T, pubs []pluginapi.UIPublishBody) uischema.Document {
-	t.Helper()
-	for i := len(pubs) - 1; i >= 0; i-- {
-		if pubs[i].SurfaceID == SettingsSlotID && len(pubs[i].Document) > 0 {
-			doc, err := uischema.DecodeDocument(pubs[i].Document)
-			if err != nil {
-				t.Fatalf("settings document failed strict DecodeDocument: %v", err)
-			}
-			return doc
-		}
-	}
-	t.Fatalf("no native_settings document published")
-	return uischema.Document{}
 }

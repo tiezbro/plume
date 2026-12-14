@@ -1,4 +1,4 @@
-// ui_slots_test.go 验证清单校验、SecHosting native_settings 编辑流、environment_section、StartPaneItem 与双语刷新。
+// ui_slots_test.go 验证清单校验（含 page_sidebar）、native_settings 原生挂载、environment_section、StartPaneItem 与双语刷新。
 package pullrequests
 
 import (
@@ -77,13 +77,16 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 		t.Fatalf("external manifest validation failed: %v", err)
 	}
 
-	// 核对 4 个关键 UI 槽位与关键能力声明。
+	// 核对 5 个关键 UI 槽位与关键能力声明，且不再残留旧 Presentation/NativeView 字段。
 	slotByID := make(map[string]pluginapi.UISlotDecl, len(extManifest.UISlots))
 	for _, sl := range extManifest.UISlots {
 		slotByID[sl.ID] = sl
 	}
-	if pg, ok := slotByID[RailPageID]; !ok || pg.Presentation != pluginapi.PresentationHostNative || pg.NativeView != pluginapi.NativeViewDiffWorkspace {
+	if pg, ok := slotByID[RailPageID]; !ok || pg.Kind != pluginapi.UISlotPage || pg.Entry != "" {
 		t.Fatalf("page slot mismatch: %+v", pg)
+	}
+	if sb, ok := slotByID[PageSidebarSlotID]; !ok || sb.Kind != pluginapi.UISlotPageSidebar || sb.PageID != RailPageID || sb.Entry != "" {
+		t.Fatalf("page_sidebar slot mismatch: %+v", sb)
 	}
 	if st, ok := slotByID[settingsSlotID]; !ok || st.Kind != pluginapi.UISlotNativeSettings || st.SettingsNavGroup != pluginapi.SettingsNavVCS {
 		t.Fatalf("native_settings slot mismatch: %+v", st)
@@ -158,51 +161,60 @@ func TestSettingsEditEnvironmentSectionStartPaneAndLocaleSwitch(t *testing.T) {
 		}),
 	)
 
-	// 1. 挂载设置页，点击编辑账号：验证编辑态回填非敏感信息且 form_token 保持 Secret=true、Value=""（零明文回显）。
+	// 1. 挂载 native_settings 与 page_sidebar：确认零旧声明式设置文档发布，并经 pr.accounts.save 编辑留空令牌更新备注名且零明文回显。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: settingsSlotID,
 		SlotID:    settingsSlotID,
 		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI settings failed: %v", err)
 	}
-	doc1, _ := latestDocForSlot(t, h, uischema.SlotNativeSettings)
-	editID := prefixEditAcct + accountControlSuffix(acctID)
-	if err := h.TriggerUIAction(makeSettingsActionReq(t, doc1, editID, nil)); err != nil {
-		t.Fatalf("enter edit mode failed: %v", err)
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: PageSidebarSlotID,
+		SlotID:    PageSidebarSlotID,
+		Kind:      pluginapi.UISlotPageSidebar,
+		MountSeq:  1,
+	}); err != nil {
+		t.Fatalf("MountUI page_sidebar failed: %v", err)
 	}
-	docEdit, rawEdit := latestDocForSlot(t, h, uischema.SlotNativeSettings)
-	if strings.Contains(string(rawEdit), pat) {
-		t.Fatal("编辑态设置文档严禁回显明文 PAT")
-	}
-	var foundTokenInput bool
-	for _, nd := range docEdit.Nodes {
-		if nd.ID == ctrlFormToken {
-			foundTokenInput = true
-			if !nd.Secret || nd.Value != "" {
-				t.Fatalf("form_token 必须 Secret=true 且 Value 为空，got secret=%v val=%v", nd.Secret, nd.Value)
-			}
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) == 0 {
+			continue
+		}
+		doc, err := uischema.DecodeDocument(pub.Document)
+		if err != nil {
+			t.Fatalf("DecodeDocument failed: %v", err)
+		}
+		if doc.Slot == uischema.SlotNativeSettings {
+			t.Fatalf("native_settings 已切为宿主原生账号页，不得再发布旧声明式文档: %s", string(pub.Document))
 		}
 	}
-	if !foundTokenInput {
-		t.Fatal("missing form_token node in settings doc")
-	}
 
-	// 编辑留空令牌保存（沿用旧密文验真更新备注名）。
-	if err := h.TriggerUIAction(makeSettingsActionReq(t, docEdit, actionSaveAcct, map[string]any{
-		ctrlFormLabel: "Dev Renamed",
-		ctrlFormToken: "",
-	})); err != nil {
+	saveResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsSave,
+		Args: mustMarshalJSON(t, map[string]any{
+			"id":       acctID,
+			"platform": string(PlatformGitHub),
+			"baseUrl":  "https://github.com",
+			"label":    "Dev Renamed",
+		}),
+	})
+	if err != nil {
 		t.Fatalf("save edited account failed: %v", err)
 	}
-	docSaved, rawSaved := latestDocForSlot(t, h, uischema.SlotNativeSettings)
-	if !strings.Contains(string(rawSaved), "Dev Renamed") || strings.Contains(string(rawSaved), pat) {
-		t.Fatalf("编辑更新未生效或泄露明文：%s", string(rawSaved))
+	if !strings.Contains(string(saveResp.Result), "Dev Renamed") || strings.Contains(string(saveResp.Result), pat) {
+		t.Fatalf("编辑更新未生效或泄露明文：%s", string(saveResp.Result))
 	}
 
-	// 2. 触发刷新并挂载 environment_section 与 start_pane_item。
-	if err := h.TriggerUIAction(makeSettingsActionReq(t, docSaved, actionRefreshPRs, nil)); err != nil {
-		t.Fatalf("refresh_prs failed: %v", err)
+	// 2. 通过 diff_workspace.list 触发刷新，再挂载 environment_section 与 start_pane_item。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: RailPageID,
+		Method:    pluginapi.DiffWorkspaceRPCList,
+		Args:      json.RawMessage(`{"refresh":true}`),
+	}); err != nil {
+		t.Fatalf("diff_workspace.list refresh failed: %v", err)
 	}
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: envSlotID,
@@ -254,20 +266,29 @@ func TestSettingsEditEnvironmentSectionStartPaneAndLocaleSwitch(t *testing.T) {
 		t.Fatalf("expected HostActionOpenPanel(%q), got %+v", RailPageID, acts)
 	}
 
-	// 4. 切换语言至英文，等待异步 state.sync(locale) 回调把 settings / env-pr / start-pr 全部刷新为英文。
+	// 4. 切换语言至英文，等待异步 state.sync(locale) 回调把 env-pr / start-pr 刷新为英文，且不发布旧 native_settings 文档。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
 	}); err != nil {
 		t.Fatalf("EmitStateSync locale failed: %v", err)
 	}
-	waitForPublishedUI(t, h, "english native_settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && doc.Title == "Code Hosting"
-	})
 	waitForPublishedUI(t, h, "english environment_section", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
 		return doc.Slot == uischema.SlotEnvSection && doc.Title == "Pull Requests"
 	})
 	waitForPublishedUI(t, h, "english start_pane_item", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
 		return doc.Slot == uischema.SlotStartPaneItem && doc.StartPaneItem != nil && doc.StartPaneItem.Title == "Pull Requests"
 	})
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) == 0 {
+			continue
+		}
+		doc, err := uischema.DecodeDocument(pub.Document)
+		if err != nil {
+			t.Fatalf("DecodeDocument failed: %v", err)
+		}
+		if doc.Slot == uischema.SlotNativeSettings {
+			t.Fatalf("locale switch must not publish legacy native_settings document: %s", string(pub.Document))
+		}
+	}
 }

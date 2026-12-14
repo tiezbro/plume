@@ -268,12 +268,13 @@ func (ws *prWorkspaceState) openHostingSettings(v pluginsurface.View, disposed f
 	if disposed != nil && disposed() {
 		return
 	}
+	m := prWSLocNow()
 	if v.Call == nil || v.Gesture == nil {
-		ws.settingsErr = "无法打开设置：宿主未提供手势授权通道"
+		ws.settingsErr = m.GitMutationFailedToast(m.PrOpenHostingSettings(), m.NotifyStatusFailed())
 		ws.bump()
 		return
 	}
-	tok, err := v.Gesture(prGestureOpenSettings, "")
+	tok, err := v.Gesture("openPanel", "settings")
 	if err != nil {
 		ws.settingsErr = prWSFormatRPCErr(err)
 		ws.bump()
@@ -281,7 +282,7 @@ func (ws *prWorkspaceState) openHostingSettings(v pluginsurface.View, disposed f
 	}
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
-		ws.settingsErr = "无法打开设置：手势授权令牌为空"
+		ws.settingsErr = m.GitMutationFailedToast(m.PrOpenHostingSettings(), m.NotifyStatusFailed())
 		ws.bump()
 		return
 	}

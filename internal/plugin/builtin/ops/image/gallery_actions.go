@@ -277,6 +277,10 @@ func (s *imageService) handleRecordAnnotationAction(
 		return pluginapi.MediaGalleryActionResponse{}, err
 	}
 	selectID := galleryItemID(saved, normalizeMediaName(saved.MediaPath))
+	s.publishSurfaceEvent(ctx, host, eventMediaGalleryUpdated, map[string]any{
+		"sessionId": sid,
+		"itemId":    selectID,
+	}, pluginapi.UISlotPage)
 	resp := pluginapi.MediaGalleryActionResponse{
 		OK:           true,
 		Message:      txt.msgAnnotationSaved,

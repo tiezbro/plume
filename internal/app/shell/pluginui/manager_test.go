@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,9 +92,10 @@ type stagedFixture struct {
 type fakeRuntime struct {
 	mu          sync.Mutex
 	staged      map[string]stagedFixture
-	openAssetFn func(pluginID, relPath string) (io.ReadCloser, int64, bool, error)
 	mountCh     chan pluginapi.UIMountRequest
 	mountFn     func(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error)
+	unmountFn   func(pluginID, instanceGeneration string, body pluginapi.UIUnmountBody) error
+	activeGenFn func(pluginID string) (string, bool)
 	instanceGen string
 	unmounts    []pluginapi.UIUnmountBody
 	unmountGens []string
@@ -121,16 +121,6 @@ func (r *fakeRuntime) StagedUIAssets(pluginID string) (string, string, []plugina
 	return f.dir, f.gen, append([]pluginapi.AssetDigest(nil), f.assets...), ok
 }
 
-func (r *fakeRuntime) OpenUIAsset(pluginID, relPath string) (io.ReadCloser, int64, bool, error) {
-	r.mu.Lock()
-	fn := r.openAssetFn
-	r.mu.Unlock()
-	if fn != nil {
-		return fn(pluginID, relPath)
-	}
-	return nil, 0, false, nil
-}
-
 func (r *fakeRuntime) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
 	select {
 	case r.mountCh <- req:
@@ -149,12 +139,26 @@ func (r *fakeRuntime) MountUI(ctx context.Context, pluginID string, req pluginap
 	return json.RawMessage(`{"mounted":true}`), gen, nil
 }
 
-func (r *fakeRuntime) UnmountUI(_ context.Context, _ string, instanceGeneration string, body pluginapi.UIUnmountBody) error {
+func (r *fakeRuntime) UnmountUI(_ context.Context, pluginID, instanceGeneration string, body pluginapi.UIUnmountBody) error {
 	r.mu.Lock()
 	r.unmounts = append(r.unmounts, body)
 	r.unmountGens = append(r.unmountGens, instanceGeneration)
+	fn := r.unmountFn
 	r.mu.Unlock()
+	if fn != nil {
+		return fn(pluginID, instanceGeneration, body)
+	}
 	return nil
+}
+
+func (r *fakeRuntime) InstanceGeneration(pluginID string) (string, bool) {
+	r.mu.Lock()
+	fn := r.activeGenFn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(pluginID)
+	}
+	return "", false
 }
 
 func (r *fakeRuntime) InvokeUIRPC(_ context.Context, pluginID, instanceGeneration string, mountSeq uint64, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
@@ -740,5 +744,79 @@ func TestCreateIsolatedWebViewOmitsAboutBlankAndLocksNavigation(t *testing.T) {
 	}
 	if isAllowedSurfaceNavigation("", wantURL) {
 		t.Fatal("empty pluginID must reject all navigations")
+	}
+}
+
+func TestSlotMetaCrossPluginIsolation(t *testing.T) {
+	var hostActionCalls int
+	mgr, _, _ := newTestHarness(t, func(cfg *ManagerConfig) {
+		cfg.HostActionFn = func(_ context.Context, _ string, _ uischema.HostAction) (json.RawMessage, error) {
+			hostActionCalls++
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	})
+
+	// 1. normalizeMetaKey 对 "ext:" 前缀强制校验归属调用插件，拒绝跨插件与前缀碰撞键。
+	if got := normalizeMetaKey("com.demo.a", "panel"); got != "ext:com.demo.a:panel" {
+		t.Fatalf("short key normalize failed: got=%q", got)
+	}
+	if got := normalizeMetaKey("com.demo.a", "ext:com.demo.a:panel:1"); got != "ext:com.demo.a:panel:1" {
+		t.Fatalf("own ext key should pass: got=%q", got)
+	}
+	for _, tc := range []struct{ pid, target string }{
+		{"com.evil", "ext:com.victim:panel:1"},
+		{"com.evil", "ext:com.evil2:panel:1"},
+		{"com.evil", "ext:com.evil:"},
+		{"", "ext:com.victim:panel:1"},
+	} {
+		if got := normalizeMetaKey(tc.pid, tc.target); got != "" {
+			t.Fatalf("normalizeMetaKey(%q, %q) = %q, want empty", tc.pid, tc.target, got)
+		}
+	}
+
+	// 2. 直接调用 SetSlotTitle/SetSlotUnread/SetSlotBadge 不得跨插件覆写受害插件元信息，也不得递增版本号。
+	victimKind := externalSlotKey("com.victim", "panel")
+	victimTabKey := panelSurfaceID(victimKind, 1, true)
+	mgr.SetSlotTitle("com.victim", victimTabKey, "Victim Tab")
+	mgr.SetSlotUnread("com.victim", victimTabKey, false)
+	mgr.SetSlotBadge("com.victim", "home", 3)
+	verBefore := mgr.SlotMetaVersion()
+
+	mgr.SetSlotTitle("com.evil", victimTabKey, "Hacked Title")
+	mgr.SetSlotUnread("com.evil", victimTabKey, true)
+	mgr.SetSlotBadge("com.evil", externalSlotKey("com.victim", "home"), 999)
+	if mgr.SlotMetaVersion() != verBefore {
+		t.Fatalf("cross-plugin SetSlot* must not bump SlotMetaVersion: before=%d after=%d", verBefore, mgr.SlotMetaVersion())
+	}
+	if meta, ok := mgr.PanelMeta(1, victimKind); !ok || meta.Title != "Victim Tab" || meta.Unread {
+		t.Fatalf("victim PanelMeta was mutated by another plugin: ok=%v meta=%+v", ok, meta)
+	}
+	if badge := mgr.SlotBadgeCount("com.victim", "home", 0); badge != 3 {
+		t.Fatalf("victim badge was mutated by another plugin: got=%d", badge)
+	}
+
+	// 3. Bridge host_action 跨插件覆写返回 CodePermissionDenied 且绝不转发 HostActionFn。
+	evilInst, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
+		PluginID: "com.evil", SurfaceID: externalSlotKey("com.evil", "panel"), Slot: uischema.SlotPanel, Entry: "ui/index.html",
+	})
+	if err != nil {
+		t.Fatalf("mount evil panel: %v", err)
+	}
+	for _, req := range []BridgeRequest{
+		{Kind: "host_action", Action: string(uischema.HostActionSetTitle), Target: victimTabKey, Payload: map[string]any{"title": "Pwned"}},
+		{Kind: "host_action", Action: string(uischema.HostActionSetUnread), Target: victimTabKey, Payload: map[string]any{"unread": true}},
+		{Kind: "host_action", Action: string(uischema.HostActionSetBadge), Target: externalSlotKey("com.victim", "home"), Payload: map[string]any{"count": 77}},
+	} {
+		_, callErr := mgr.HandleBridgeCall(context.Background(), "com.evil", externalSlotKey("com.evil", "panel"), evilInst.Page(), req)
+		var perr *pluginapi.Error
+		if !errors.As(callErr, &perr) || perr.Code != pluginapi.CodePermissionDenied {
+			t.Fatalf("cross-plugin bridge %s must return CodePermissionDenied, got %v", req.Action, callErr)
+		}
+	}
+	if hostActionCalls != 0 {
+		t.Fatalf("rejected cross-plugin meta action must not invoke HostActionFn, calls=%d", hostActionCalls)
+	}
+	if meta, ok := mgr.PanelMeta(1, victimKind); !ok || meta.Title != "Victim Tab" || meta.Unread {
+		t.Fatalf("victim PanelMeta mutated via bridge: ok=%v meta=%+v", ok, meta)
 	}
 }

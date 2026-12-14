@@ -11,8 +11,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-const pageSidebarSlotID = "pull-requests-sidebar"
-
 type mountedSurface struct {
 	SurfaceID string
 	SlotID    string
@@ -29,7 +27,7 @@ func isValidPRSlot(kind pluginapi.UISlotKind, slotID string) bool {
 	case pluginapi.UISlotPage:
 		return sid == "" || sid == RailPageID
 	case pluginapi.UISlotPageSidebar:
-		return sid == "" || sid == pageSidebarSlotID
+		return sid == "" || sid == PageSidebarSlotID
 	case pluginapi.UISlotNativeSettings:
 		return sid == "" || sid == settingsSlotID
 	case pluginapi.UISlotEnvironmentSection:
@@ -144,7 +142,7 @@ func (s *pluginServer) mountedNativeSurfacesSnapshot() []mountedNativeSurfaceTar
 			}
 		case pluginapi.UISlotPageSidebar:
 			if slotID == "" {
-				slotID = pageSidebarSlotID
+				slotID = PageSidebarSlotID
 			}
 		case pluginapi.UISlotNativeSettings:
 			if slotID == "" {
@@ -202,12 +200,8 @@ func (s *pluginServer) handleUIMount(ctx context.Context, req pluginapi.UIMountR
 		if s.host == nil && targetHost != nil {
 			s.host = targetHost
 		}
-		err := s.publishSettingsLocked(mountCtx, targetHost)
 		s.opMu.Unlock()
-		if err != nil {
-			s.rollbackSurfaceMount(req.SurfaceID, req.MountSeq)
-		}
-		return err
+		return nil
 
 	case pluginapi.UISlotEnvironmentSection:
 		s.service.QueryRepoHead(mountCtx, targetHost, cwd)

@@ -24,16 +24,7 @@ const (
 	gestureRateWindow         = 10 * time.Second
 	maxGesturesPerWindow      = 20
 	maxLiveGesturesPerSurface = 16
-	scheduledCmdPluginID      = "plume.scheduled"
-	scheduledCmdName          = "scheduled"
-	scheduledCmdToken         = "cmd:scheduled"
 )
-
-type cmdGestureGrant struct {
-	pluginID string
-	cmdName  string
-	actionID string
-}
 
 type gestureRecord struct {
 	pluginID, instanceGeneration, surfaceID string
@@ -69,6 +60,16 @@ func isHostGestureTokenHex(tok string) bool {
 func isSendAllowedSlot(slot uischema.SlotKind) bool {
 	switch slot {
 	case uischema.SlotToolCard, uischema.SlotRequestCard, uischema.SlotConversationCard, uischema.SlotAgentDelivery:
+		return true
+	default:
+		return false
+	}
+}
+
+// isHighRiskStaticSlotAction 判定外置静态槽位（菜单/划选/队列）不得跳过精确动作与目标绑定的高危宿主动作。
+func isHighRiskStaticSlotAction(kind uischema.HostActionKind) bool {
+	switch kind {
+	case uischema.HostActionSend, uischema.HostActionOpenExternal, uischema.HostActionPickDirectory:
 		return true
 	default:
 		return false
@@ -168,27 +169,6 @@ func (m *Manager) consumeGestureInternal(
 	if m == nil || m.st == nil || pluginID == "" {
 		return false
 	}
-	if forHostAction && token == scheduledCmdToken {
-		// TODO(I20): Stage 2 定时任务迁移为原生命令响应后移除此命令执行期单次作用域放行。
-		if pluginID != scheduledCmdPluginID || actionID != string(uischema.HostActionOpenPanel) {
-			return false
-		}
-		m.mu.Lock()
-		matchedID := uint64(0)
-		if !m.st.closed {
-			for id, grant := range m.st.cmdGestures {
-				if grant.pluginID == pluginID && grant.cmdName == scheduledCmdName && grant.actionID == actionID {
-					matchedID = id
-					break
-				}
-			}
-			if matchedID != 0 {
-				delete(m.st.cmdGestures, matchedID)
-			}
-		}
-		m.mu.Unlock()
-		return matchedID != 0
-	}
 	if !isHostGestureTokenHex(token) {
 		return false
 	}
@@ -230,10 +210,19 @@ func (m *Manager) consumeGestureInternal(
 		delete(m.st.gestures, token)
 		return true
 	}
-	// ui.host_action 校验路径：必须核验代际（静态槽位冷启动无代际签发除外）、表面与活跃挂载序号。
+	// ui.host_action 校验路径：必须核验代际、表面、活跃挂载序号与动作/目标绑定。
 	if rec.staticSlot {
+		// 静态槽位令牌签发时若已捕获运行代际则必须严格匹配，且调用方运行代际不得为空。
+		if instanceGeneration == "" || (rec.instanceGeneration != "" && rec.instanceGeneration != instanceGeneration) {
+			return false
+		}
 		if rec.surfaceID != "" && surfaceID != "" && rec.surfaceID != surfaceID {
 			return false
+		}
+		if isHighRiskStaticSlotAction(uischema.HostActionKind(actionID)) {
+			if rec.actionID != actionID || rec.targetID == "" || rec.targetID != targetID {
+				return false
+			}
 		}
 	} else {
 		if rec.instanceGeneration == "" || rec.instanceGeneration != instanceGeneration {
@@ -247,70 +236,18 @@ func (m *Manager) consumeGestureInternal(
 			if inst == nil || inst.pluginID != pluginID || inst.mountSeq != rec.mountSeq {
 				return false
 			}
+			if uischema.HostActionKind(actionID) == uischema.HostActionSend && !isSendAllowedSlot(uischema.SlotKind(inst.slot)) {
+				return false
+			}
 		}
-	}
-	if !rec.declarative && !rec.staticSlot && uischema.HostActionKind(rec.actionID).Valid() {
-		if rec.actionID != actionID || (rec.targetID != "" && rec.targetID != targetID) {
-			return false
+		if !rec.declarative {
+			if rec.actionID != actionID || (rec.targetID != "" && rec.targetID != targetID) {
+				return false
+			}
 		}
 	}
 	delete(m.st.gestures, token)
 	return true
-}
-
-// BeginCommandGesture 仅在用户主动触发 plume.scheduled 的 scheduled 命令期间登记一次唯一 ID 作用域手势放行（仅限 openPanel），
-// 消费或撤销均按本条唯一 ID 精确删除，杜绝并发双减与其他插件/高危动作绕过。
-func (m *Manager) BeginCommandGesture(pluginID, commandName string) func() {
-	pid := strings.TrimSpace(pluginID)
-	cmd := strings.TrimSpace(commandName)
-	if m == nil || m.st == nil || pid != scheduledCmdPluginID || cmd != scheduledCmdName {
-		return func() {}
-	}
-	m.mu.Lock()
-	if m.st.closed {
-		m.mu.Unlock()
-		return func() {}
-	}
-	if m.st.cmdGestures == nil {
-		m.st.cmdGestures = map[uint64]cmdGestureGrant{}
-	}
-	m.st.seq++
-	id := m.st.seq
-	m.st.cmdGestures[id] = cmdGestureGrant{
-		pluginID: pid,
-		cmdName:  cmd,
-		actionID: string(uischema.HostActionOpenPanel),
-	}
-	m.mu.Unlock()
-	return func() {
-		m.mu.Lock()
-		delete(m.st.cmdGestures, id)
-		m.mu.Unlock()
-	}
-}
-
-func (m *Manager) issueNativeGesture(pluginID, surfaceID string, mountSeq uint64, actionID, targetID string) (string, error) {
-	if m == nil {
-		return "", pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
-	}
-	instGen, curSeq := m.nativeViewIdentitySnapshot(pluginID, surfaceID)
-	if mountSeq == 0 {
-		mountSeq = curSeq
-	}
-	return m.IssueGesture(pluginID, instGen, surfaceID, mountSeq, actionID, targetID)
-}
-
-func (m *Manager) nativeViewIdentitySnapshot(pluginID, surfaceID string) (instanceGeneration string, mountSeq uint64) {
-	if m == nil || m.st == nil {
-		return "", 0
-	}
-	pid, sid := strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
-	m.mu.RLock()
-	if inst := m.st.nativeInstances[sid]; inst != nil && (pid == "" || inst.pluginID == pid) {
-		instanceGeneration, mountSeq = inst.instanceGeneration, inst.mountSeq
-	}
-	m.mu.RUnlock()
-	return instanceGeneration, mountSeq
 }
 
 // IssueGestureToken 为经过 CallerPage 归属校验的真实用户交互签发加密随机一次性手势令牌（30s TTL，单表面限频）。
@@ -493,28 +430,6 @@ func (m *Manager) WaitSurfaceMounted(ctx context.Context, pluginID, surfaceID st
 	}
 }
 
-func isTodoI30MediaGalleryCompat(err error, method string) bool {
-	switch strings.TrimSpace(method) {
-	case pluginapi.MediaGalleryRPCList, pluginapi.MediaGalleryRPCDetail, pluginapi.MediaGalleryRPCAction:
-	default:
-		return false
-	}
-	var pe *pluginapi.Error
-	return errors.As(err, &pe) && (pe.Code == pluginapi.CodeNotFound || pe.Code == pluginapi.CodeUnsupported)
-}
-
-func (m *Manager) invokeMountedUIRPC(ctx context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
-	instGen, mountSeq, _, err := m.WaitSurfaceIdentity(ctx, pluginID, req.SurfaceID)
-	if err != nil {
-		// TODO(I30): Stage 2 补齐 ops/image OnUIMount 后于 Stage 3.1 移除临时兼容分支。
-		if isTodoI30MediaGalleryCompat(err, req.Method) {
-			return m.InvokeUIRPCSync(ctx, pluginID, "", 0, req)
-		}
-		return pluginapi.UIRPCResponse{}, err
-	}
-	return m.InvokeUIRPCSync(ctx, pluginID, instGen, mountSeq, req)
-}
-
 func stripPayloadGestureToken(payload map[string]any) map[string]any {
 	if len(payload) == 0 {
 		return nil
@@ -549,7 +464,8 @@ func (m *Manager) InvokeStaticSlotSync(
 	cleanSlotID := strings.TrimSpace(slotID)
 	cleanActionID := strings.TrimSpace(actionID)
 	cleanSID := strings.TrimSpace(sessionID)
-	gestureTok, err := m.issueGestureInternal(pluginID, "", cleanSlotID, 0, cleanActionID, cleanSID, true, false)
+	instGen := m.activePluginGeneration(pluginID)
+	gestureTok, err := m.issueGestureInternal(pluginID, instGen, cleanSlotID, 0, cleanActionID, cleanSID, true, false)
 	if err != nil {
 		m.notifyErrorToast(label, err)
 		return nil, err

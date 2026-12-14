@@ -26,10 +26,6 @@ func isAllowedStaticUnmountedUIRPC(method string) bool {
 		"sidechat.set_default_model", "sidechat.open_session",
 		"subagents.select_task", "subagents.stop_task":
 		return true
-	// TODO(I30): Stage 2 补齐 ops/usage 与 ops/image 的 OnUIMount 后于 Stage 3.1 移除临时放行。
-	case "usage.query", "usage.exportCsv",
-		pluginapi.MediaGalleryRPCList, pluginapi.MediaGalleryRPCDetail, pluginapi.MediaGalleryRPCAction:
-		return true
 	default:
 		return false
 	}

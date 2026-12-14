@@ -1,8 +1,9 @@
-// ui_prompt_test.go 验证 composer_above 顶部联动条（来源/关联跳转与工作树状态）、environment_section 环境区、
-// native_settings 常规设置项持久化、locale.changed 双语同步及 InterceptModelContext 提示词注入。
+// ui_prompt_test.go 验证 composer_above 的 composer.updated 事件流（来源/关联会话与工作树状态、空态 {}）、
+// environment_section 环境区、native_settings 常规设置项持久化、locale.changed 双语同步及 InterceptModelContext 提示词注入。
 package spawnsession
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -13,6 +14,40 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
+
+func waitForComposerEvent(
+	t *testing.T,
+	h *plugintest.Harness,
+	surfaceID, desc string,
+	match func(pub pluginapi.UIPublishBody, payload composerStatePayload) bool,
+) (pluginapi.UIPublishBody, composerStatePayload) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+
+	for {
+		pubs := h.PublishedUIs()
+		for i := len(pubs) - 1; i >= 0; i-- {
+			if pubs[i].SurfaceID != surfaceID || pubs[i].Event != composerEventUpdated {
+				continue
+			}
+			var payload composerStatePayload
+			if err := json.Unmarshal(pubs[i].Payload, &payload); err != nil {
+				t.Fatalf("invalid composer.updated payload (%s): %v raw=%s", desc, err, string(pubs[i].Payload))
+			}
+			if match(pubs[i], payload) {
+				return pubs[i], payload
+			}
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for composer.updated %q (%s), total=%d", surfaceID, desc, len(h.PublishedUIs()))
+		case <-ticker.C:
+		}
+	}
+}
 
 func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 	srv, _ := NewServer(pluginapi.Identity{ID: PluginID})
@@ -81,47 +116,45 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 		t.Fatalf("spawn failed: res=%+v err=%v", out.Result, err)
 	}
 
-	// 2. 在派生会话挂载 composer_above：展示来源会话跳转按钮 + 工作树分支脏状态，点击触发 openSession。
-	childCompSurf := sessionScopedSurfaceID("sess-wt-child", ComposerAboveSlotID)
+	// 2. 在派生会话挂载 composer_above：发出 composer.updated 携带 link + worktree 与匹配 MountSeq，不再发旧文档。
+	childCompSurf := "ext:plume.spawn-session:spawn-composer-above:pane-1:sess-wt-child"
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: childCompSurf,
 		SlotID:    ComposerAboveSlotID,
 		Kind:      pluginapi.UISlotComposerAbove,
 		SessionID: "sess-wt-child",
+		MountSeq:  3,
 	}); err != nil {
 		t.Fatalf("MountUI child composer_above failed: %v", err)
 	}
-	childDoc, ok := decodeLatestDocument(t, h.PublishedUIs(), childCompSurf)
-	if !ok || childDoc.Disabled {
-		t.Fatalf("expected active child composer_above document, got ok=%v doc=%+v", ok, childDoc)
+	pub, payload := waitForComposerEvent(t, h, childCompSurf, "child link+worktree state", func(_ pluginapi.UIPublishBody, p composerStatePayload) bool {
+		return p.Link != nil && p.Worktree != nil
+	})
+	if pub.MountSeq != 3 || len(pub.Document) != 0 {
+		t.Fatalf("composer_above must emit event with MountSeq=3 and no Document, got %+v", pub)
 	}
-	if !strings.Contains(childDoc.Badge, "plume/ui-polish") || !strings.Contains(childDoc.Badge, zhTexts.wtDirty) {
-		t.Fatalf("expected worktree branch and dirty status in badge, got %q", childDoc.Badge)
+	if payload.Link.OriginSessionID != "sess-src" || payload.Worktree.Branch != "plume/ui-polish" || !payload.Worktree.Dirty {
+		t.Fatalf("unexpected child composer.updated payload: %+v", payload)
 	}
 
-	evRaw, _ := json.Marshal(uischema.ActionEvent{
-		DocumentID:   ComposerAboveSlotID,
-		Slot:         uischema.SlotComposerAbove,
-		Revision:     1,
-		ActionID:     actionOpenOrigin,
-		GestureToken: "gt:back-origin",
-		Values:       map[string]json.RawMessage{},
+	openOriginArgs, _ := json.Marshal(map[string]any{
+		"sessionId":    "sess-src",
+		"gestureToken": "gt:back-origin",
 	})
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: childCompSurf,
-		SlotID:    ComposerAboveSlotID,
+		Method:    rpcOpenSession,
 		SessionID: "sess-wt-child",
-		ActionID:  actionOpenOrigin,
-		Payload:   evRaw,
+		Args:      openOriginArgs,
 	}); err != nil {
-		t.Fatalf("TriggerUIAction open_origin failed: %v", err)
+		t.Fatalf("CallUIRPC open_session failed: %v", err)
 	}
 	actions := h.HostActions()
 	if len(actions) == 0 || actions[len(actions)-1].Kind != uischema.HostActionOpenSession || actions[len(actions)-1].Target != "sess-src" {
 		t.Fatalf("expected HostActionOpenSession to sess-src, got %+v", actions)
 	}
 
-	// 3. 在源会话挂载 environment_section 与 composer_above：展示关联会话列表，点击跳转派生会话。
+	// 3. 在源会话挂载 environment_section：展示关联会话列表，点击跳转派生会话。
 	srcEnvSurf := sessionScopedSurfaceID("sess-src", EnvSectionSlotID)
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: srcEnvSurf,
@@ -193,7 +226,7 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 		t.Fatalf("expected offers=false persisted in KV, got %s err=%v", string(rawSet), err)
 	}
 
-	// 5. 切换界面语言至 en（locale.changed）：设置页、环境区与顶部联动条同步切换为英文文案。
+	// 5. 切换界面语言至 en（locale.changed）：设置页与环境区同步切换为英文文案。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
@@ -206,9 +239,6 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 	})
 	waitForPublishedDoc(t, h, srcEnvSurf, "English env_section title after locale.changed", func(doc uischema.Document) bool {
 		return doc.Title == enTexts.envSectionTitle
-	})
-	waitForPublishedDoc(t, h, childCompSurf, "English composer_above title and worktree dirty label", func(doc uischema.Document) bool {
-		return doc.Title == enTexts.composerAboveTitle && strings.Contains(doc.Badge, enTexts.wtDirty)
 	})
 
 	// 6. InterceptModelContext：派生会话与源会话分别注入精简协作引导，且先删旧段保证跨轮幂等。
@@ -251,9 +281,21 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 	if !strings.Contains(srcPatch.AddSections[0].Text, "sess-wt-child") || !strings.Contains(srcPatch.AddSections[0].Text, "do not poll") {
 		t.Fatalf("origin prompt section missing spawned child or no-poll guidance: %q", srcPatch.AddSections[0].Text)
 	}
+
+	// 7. 删除派生会话后，已挂载的 composer_above 立即收到空对象 {} 清空状态。
+	if err := h.EmitHook(pluginapi.HookEvent{
+		Name:      pluginapi.EventSessionDeleted,
+		EventID:   "ev-del-child",
+		SessionID: "sess-wt-child",
+	}); err != nil {
+		t.Fatalf("EmitHook session.deleted failed: %v", err)
+	}
+	waitForComposerEvent(t, h, childCompSurf, "empty composer.updated on session delete", func(p pluginapi.UIPublishBody, st composerStatePayload) bool {
+		return bytes.Equal(bytes.TrimSpace(p.Payload), []byte("{}")) && st.Offer == nil && st.Link == nil && st.Worktree == nil
+	})
 }
 
-func TestComposerOfferUIActionAndProposalDismissClear(t *testing.T) {
+func TestComposerOfferEventRPCAndProposalDismissClear(t *testing.T) {
 	offerReady := make(chan PendingOffer, 2)
 	srv, _ := newServerWithOptions(
 		pluginapi.Identity{ID: PluginID},
@@ -274,7 +316,22 @@ func TestComposerOfferUIActionAndProposalDismissClear(t *testing.T) {
 		}),
 	)
 
-	// 1. 发起 initiation="offer"，在 composer_above 原生槽位触发 offer_never_ask，验证关闭开关并持久化 KV。
+	// 先挂载 composer_above 槽位，确认空状态推送 {}。
+	compSurf := "ext:plume.spawn-session:spawn-composer-above:pane-1:sess-a"
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: compSurf,
+		SlotID:    ComposerAboveSlotID,
+		Kind:      pluginapi.UISlotComposerAbove,
+		SessionID: "sess-a",
+		MountSeq:  5,
+	}); err != nil {
+		t.Fatalf("MountUI composer_above failed: %v", err)
+	}
+	waitForComposerEvent(t, h, compSurf, "initial empty composer state", func(pub pluginapi.UIPublishBody, _ composerStatePayload) bool {
+		return pub.MountSeq == 5 && bytes.Equal(bytes.TrimSpace(pub.Payload), []byte("{}"))
+	})
+
+	// 1. 发起 initiation="offer"，composer_above 收到带 pending offer 的 composer.updated；经 offer.never_ask RPC 关闭开关并清空。
 	offerDone := make(chan plugintest.ToolCallOutcome, 1)
 	go func() {
 		out, _ := h.CallTool(ToolSpawnSession, map[string]any{
@@ -284,32 +341,31 @@ func TestComposerOfferUIActionAndProposalDismissClear(t *testing.T) {
 		offerDone <- out
 	}()
 
+	var pendingOffer PendingOffer
 	select {
-	case <-offerReady:
+	case pendingOffer = <-offerReady:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for offer in composer_above")
 	}
 
-	compSurf := sessionScopedSurfaceID("sess-a", ComposerAboveSlotID)
-	waitForPublishedDoc(t, h, compSurf, "offer form in composer_above", func(doc uischema.Document) bool {
-		return !doc.Disabled && doc.Title == zhTexts.offerHeadline
+	offerPub, offerState := waitForComposerEvent(t, h, compSurf, "offer in composer.updated", func(_ pluginapi.UIPublishBody, st composerStatePayload) bool {
+		return st.Offer != nil && st.Offer.Pending && st.Offer.Title == "Check Docs Drift"
 	})
+	if offerPub.MountSeq != 5 || offerState.Offer.OfferID != pendingOffer.ID {
+		t.Fatalf("unexpected composer offer event: pub=%+v state=%+v", offerPub, offerState)
+	}
 
-	neverEv, _ := json.Marshal(uischema.ActionEvent{
-		DocumentID: ComposerAboveSlotID,
-		Slot:       uischema.SlotComposerAbove,
-		Revision:   1,
-		ActionID:   actionOfferNeverAsk,
-		Values:     map[string]json.RawMessage{},
+	neverArgs, _ := json.Marshal(map[string]any{
+		"offerId":   pendingOffer.ID,
+		"sessionId": "sess-a",
 	})
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: compSurf,
-		SlotID:    ComposerAboveSlotID,
+		Method:    rpcOfferNeverAsk,
 		SessionID: "sess-a",
-		ActionID:  actionOfferNeverAsk,
-		Payload:   neverEv,
+		Args:      neverArgs,
 	}); err != nil {
-		t.Fatalf("TriggerUIAction offer_never_ask failed: %v", err)
+		t.Fatalf("CallUIRPC offer.never_ask failed: %v", err)
 	}
 
 	select {
@@ -320,10 +376,13 @@ func TestComposerOfferUIActionAndProposalDismissClear(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for offer tool completion")
 	}
+	waitForComposerEvent(t, h, compSurf, "cleared composer state after offer resolved", func(pub pluginapi.UIPublishBody, _ composerStatePayload) bool {
+		return pub.Revision > offerPub.Revision && bytes.Equal(bytes.TrimSpace(pub.Payload), []byte("{}"))
+	})
 	rawSet, ok := h.StoreValue(kvKeySettings)
 	var saved Settings
 	if !ok || json.Unmarshal(rawSet, &saved) != nil || saved.OffersEnabled() {
-		t.Fatalf("offer_never_ask must persist offers=false to KV, got %s", string(rawSet))
+		t.Fatalf("offer.never_ask must persist offers=false to KV, got %s", string(rawSet))
 	}
 
 	// 2. 生成 own_initiative 提案并通过 proposal.dismiss RPC 忽略，再在 native_settings 点击清空已忽略记录。
@@ -342,7 +401,7 @@ func TestComposerOfferUIActionAndProposalDismissClear(t *testing.T) {
 
 	dismissArgs, _ := json.Marshal(map[string]any{"proposalId": propDet.ProposalID})
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
-		SurfaceID: "conv:" + propDet.ProposalID,
+		SurfaceID: "tool:" + propDet.ProposalID,
 		Method:    rpcProposalDismiss,
 		SessionID: "sess-a",
 		Args:      dismissArgs,

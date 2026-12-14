@@ -12,6 +12,7 @@ import (
 	"fmt"
 	stdimage "image"
 	"image/color"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -2193,36 +2195,28 @@ func invokeBrowserLinkOpen(
 	return out
 }
 
-func collectWebDocFormValues(t *testing.T, doc uischema.Document, overrides map[string]any) map[string]json.RawMessage {
-	t.Helper()
-	out := make(map[string]json.RawMessage)
-	var walk func(nodes []uischema.Node)
-	walk = func(nodes []uischema.Node) {
-		for _, nd := range nodes {
-			switch nd.Kind {
-			case uischema.NodeInput, uischema.NodeToggle, uischema.NodeSelect, uischema.NodeShortcut:
-				val := nd.Value
-				if ov, ok := overrides[nd.ID]; ok {
-					val = ov
-				}
-				if val == nil {
-					if nd.Kind == uischema.NodeToggle {
-						val = false
-					} else {
-						val = ""
-					}
-				}
-				raw, err := json.Marshal(val)
-				e2eMust(t, err, "marshal form control "+nd.ID)
-				out[nd.ID] = raw
-			}
-			if len(nd.Children) > 0 {
-				walk(nd.Children)
-			}
+// withExternalWebHTMLSlotEntries 为外置市场/本地包的可挂载视图槽位补齐隔离 HTML 入口与对应最小资产（符合 I21 契约）。
+func withExternalWebHTMLSlotEntries(m pluginapi.Manifest) (pluginapi.Manifest, fs.FS) {
+	htmlBytes := []byte("<!doctype html><html><body>external web view</body></html>")
+	cp := m
+	cp.UISlots = slices.Clone(m.UISlots)
+	needAsset := false
+	for i := range cp.UISlots {
+		if pluginapi.IsMountableViewSlot(cp.UISlots[i].Kind) && cp.UISlots[i].Entry == "" {
+			cp.UISlots[i].Entry = "ui/index.html"
+			needAsset = true
 		}
 	}
-	walk(doc.Nodes)
-	return out
+	if needAsset {
+		cp.UIAssets = append(slices.Clone(m.UIAssets), pluginapi.AssetDigest{
+			Path:   "ui/index.html",
+			SHA256: e2eSHA256Hex(htmlBytes),
+			Size:   int64(len(htmlBytes)),
+		})
+	}
+	return cp, fstest.MapFS{
+		"ui/index.html": {Data: htmlBytes},
+	}
 }
 
 func assertBrowserWorkflowEndToEnd(
@@ -2656,124 +2650,106 @@ func assertBrowserWorkflowEndToEnd(
 		t.Fatalf("%s expected approved origin URL %s in browser tabs state", p.stage, webGatedURL)
 	}
 
-	// 7. SecBrowser SlotNativeSettings 发布、设置更新、书签增补与 Chrome 同步（零明文 Cookie 泄漏）。
-	waitBrowserSettings := func(desc string, minRev uint64, pred func(pluginsurface.Surface) bool) pluginsurface.Surface {
-		var matched pluginsurface.Surface
-		e2eWaitUntil(t, 5*time.Second, p.stage+" "+desc, func() bool {
-			surfMu.Lock()
-			defer surfMu.Unlock()
-			for _, doc := range surfState.NativeSettingsFor(webbrowser.PluginID) {
-				if doc.Document.ID != webbrowser.SettingsSlotID {
-					continue
-				}
-				if p.wantGenNot != "" && doc.Generation == p.wantGenNot {
-					continue
-				}
-				if doc.Revision <= minRev {
-					continue
-				}
-				if pred == nil || pred(doc) {
-					matched = doc
-					return true
-				}
-			}
-			return false
-		})
-		rawDoc, mErr := json.Marshal(matched.Document)
-		e2eMust(t, mErr, p.stage+" marshal browser native_settings "+desc)
-		assertNoSecretLeak(t, p.stage+" SecBrowser native_settings "+desc, string(rawDoc), portabilityDummyChromeCookie)
-		return matched
+	// 7. SecBrowser 原生设置页（V24）：确认不再发布旧 SlotNativeSettings 表单文档（D26），
+	// 并通过 browser.settings RPC 完成读取、Profile 列表、搜索引擎更新、书签增补、Chrome 同步确认/手势门禁与立即同步（零明文 Cookie 泄漏）。
+	surfMu.Lock()
+	legacyDocs := surfState.NativeSettingsFor(webbrowser.PluginID)
+	surfMu.Unlock()
+	if len(legacyDocs) != 0 {
+		t.Fatalf("%s expected 0 legacy SlotNativeSettings docs after D26, got %d", p.stage, len(legacyDocs))
 	}
 
-	// 先等待 OnStarted 发布的初始设置修订落入 UI 状态，再挂载 SettingsSlotID 等待 list_profiles 刷新后的新修订，
-	// 避免 MountUI 异步推送的修订与动作派发交错触发 stale ui document revision。
-	preMountSurf := waitBrowserSettings("startup SecBrowser settings", 0, func(s pluginsurface.Surface) bool {
-		if p.wantSearchEngine == "" {
-			return true
-		}
-		raw, _ := json.Marshal(s.Document)
-		return strings.Contains(string(raw), `"value":"`+p.wantSearchEngine+`"`)
-	})
-
-	_, _, err = rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
+	_, setGen, err := rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
 		Kind:      pluginapi.UISlotNativeSettings,
 		SurfaceID: webbrowser.SettingsSlotID,
 		SlotID:    webbrowser.SettingsSlotID,
+		MountSeq:  p.baseMountSeq,
 	})
 	e2eMust(t, err, p.stage+" MountUI browser native_settings")
+	recordTestSurfaceMount(rt, webbrowser.PluginID, webbrowser.SettingsSlotID, setGen, p.baseMountSeq)
+	settingsGen = setGen
 
-	initSurf := waitBrowserSettings("mounted SecBrowser settings with profiles", preMountSurf.Revision, func(s pluginsurface.Surface) bool {
-		raw, _ := json.Marshal(s.Document)
-		return strings.Contains(string(raw), "Work Profile")
-	})
-	settingsGen = initSurf.Generation
+	callBrowserSettings := func(req pluginapi.WebBrowserSettingsRequest, label string) pluginapi.WebBrowserSettingsResponse {
+		resp := invokeUIRPCJSON[pluginapi.WebBrowserSettingsRequest, pluginapi.WebBrowserSettingsResponse](
+			t, ctx, rt, webbrowser.PluginID, webbrowser.SettingsSlotID, p.sessID, "browser.settings", req,
+		)
+		rawResp, mErr := json.Marshal(resp)
+		e2eMust(t, mErr, p.stage+" marshal browser.settings "+label)
+		assertNoSecretLeak(t, p.stage+" browser.settings "+label, string(rawResp), portabilityDummyChromeCookie)
+		return resp
+	}
+
+	gotInit := callBrowserSettings(pluginapi.WebBrowserSettingsRequest{Op: "get"}, "get initial")
+	if p.wantSearchEngine != "" && gotInit.Settings.SearchEngine != p.wantSearchEngine {
+		t.Fatalf("%s expected initial searchEngine=%q, got %+v", p.stage, p.wantSearchEngine, gotInit.Settings)
+	}
+	gotProfiles := callBrowserSettings(pluginapi.WebBrowserSettingsRequest{Op: "list_profiles"}, "list_profiles")
+	rawProfiles, _ := json.Marshal(gotProfiles.Settings.ChromeProfiles)
+	if !strings.Contains(string(rawProfiles), "Work Profile") {
+		t.Fatalf("%s expected Work Profile in list_profiles, got %s", p.stage, string(rawProfiles))
+	}
 
 	// 更新搜索引擎。
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, initSurf.Generation, initSurf.SurfaceID, initSurf.SessionID, uischema.ActionEvent{
-		DocumentID: initSurf.Document.ID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   initSurf.Revision,
-		ActionID:   "search_engine",
-		Values:     collectWebDocFormValues(t, initSurf.Document, map[string]any{"search_engine": p.nextSearchEngine}),
-	}), p.stage+" update search_engine")
-	afterEngine := waitBrowserSettings("updated search_engine", initSurf.Revision, func(s pluginsurface.Surface) bool {
-		raw, _ := json.Marshal(s.Document)
-		return strings.Contains(string(raw), `"value":"`+p.nextSearchEngine+`"`)
-	})
+	nextSt := gotProfiles.Settings
+	nextSt.SearchEngine = p.nextSearchEngine
+	afterEngine := callBrowserSettings(pluginapi.WebBrowserSettingsRequest{
+		Op:       "update",
+		Settings: &nextSt,
+	}, "update search_engine")
+	if afterEngine.Settings.SearchEngine != p.nextSearchEngine {
+		t.Fatalf("%s expected updated searchEngine=%q, got %+v", p.stage, p.nextSearchEngine, afterEngine.Settings)
+	}
 
 	// 添加书签。
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, afterEngine.Generation, afterEngine.SurfaceID, afterEngine.SessionID, uischema.ActionEvent{
-		DocumentID: afterEngine.Document.ID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   afterEngine.Revision,
-		ActionID:   "add_bookmark",
-		Values: collectWebDocFormValues(t, afterEngine.Document, map[string]any{
-			"bookmark_title": p.nextBookmarkTitle,
-			"bookmark_url":   p.nextBookmarkURL,
-		}),
-	}), p.stage+" add_bookmark via native_settings")
-	afterBM := waitBrowserSettings("added bookmark", afterEngine.Revision, func(s pluginsurface.Surface) bool {
-		raw, _ := json.Marshal(s.Document)
-		return strings.Contains(string(raw), p.nextBookmarkURL)
-	})
+	afterBM := callBrowserSettings(pluginapi.WebBrowserSettingsRequest{
+		Op: "add_bookmark",
+		Bookmark: &pluginapi.BrowserBookmarkView{
+			Title: p.nextBookmarkTitle,
+			URL:   p.nextBookmarkURL,
+		},
+	}, "add_bookmark")
+	rawBM, _ := json.Marshal(afterBM.Settings.Bookmarks)
+	if !strings.Contains(string(rawBM), p.nextBookmarkURL) {
+		t.Fatalf("%s expected bookmark %s in response, got %s", p.stage, p.nextBookmarkURL, string(rawBM))
+	}
 
-	// 首次启用 Chrome Cookie 同步需经二次确认并携带 GestureToken，随后触发立即同步并核验零明文 Cookie 泄漏。
-	curSurf := afterBM
+	// 首次启用 Chrome Cookie 同步必须经二次确认并携带 GestureToken，随后触发立即同步并核验零明文 Cookie 泄漏。
 	if !p.expectSettingsSync {
-		e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, curSurf.Generation, curSurf.SurfaceID, curSurf.SessionID, uischema.ActionEvent{
-			DocumentID: curSurf.Document.ID,
-			Slot:       uischema.SlotNativeSettings,
-			Revision:   curSurf.Revision,
-			ActionID:   "chrome_cookie_sync",
-			Values:     collectWebDocFormValues(t, curSurf.Document, map[string]any{"chrome_cookie_sync": true}),
-		}), p.stage+" toggle chrome_cookie_sync (confirm prompt)")
-		confirmSurf := waitBrowserSettings("chrome sync confirm callout", curSurf.Revision, func(s pluginsurface.Surface) bool {
-			raw, _ := json.Marshal(s.Document)
-			return strings.Contains(string(raw), "confirm_chrome_sync")
-		})
-		e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, confirmSurf.Generation, confirmSurf.SurfaceID, confirmSurf.SessionID, uischema.ActionEvent{
-			DocumentID:   confirmSurf.Document.ID,
-			Slot:         uischema.SlotNativeSettings,
-			Revision:     confirmSurf.Revision,
-			ActionID:     "confirm_chrome_sync",
+		unconfirmed := afterBM.Settings
+		unconfirmed.ChromeCookieSync = true
+		unconfirmed.ChromeSyncConfirmed = false
+		rawUnconf, _ := json.Marshal(pluginapi.WebBrowserSettingsRequest{Op: "update", Settings: &unconfirmed})
+		if _, denyErr := rt.InvokeUIRPC(ctx, webbrowser.PluginID, setGen, p.baseMountSeq, pluginapi.UIRPCRequest{
+			SurfaceID: webbrowser.SettingsSlotID, SessionID: p.sessID, Method: "browser.settings", Args: rawUnconf,
+		}); denyErr == nil {
+			t.Fatalf("%s expected unconfirmed chrome_cookie_sync rejected", p.stage)
+		}
+
+		noGesture := afterBM.Settings
+		noGesture.ChromeCookieSync = true
+		noGesture.ChromeSyncConfirmed = true
+		rawNoGest, _ := json.Marshal(pluginapi.WebBrowserSettingsRequest{Op: "update", Settings: &noGesture})
+		if _, denyErr := rt.InvokeUIRPC(ctx, webbrowser.PluginID, setGen, p.baseMountSeq, pluginapi.UIRPCRequest{
+			SurfaceID: webbrowser.SettingsSlotID, SessionID: p.sessID, Method: "browser.settings", Args: rawNoGest,
+		}); denyErr == nil {
+			t.Fatalf("%s expected chrome_cookie_sync without gestureToken rejected", p.stage)
+		}
+
+		confirmed := callBrowserSettings(pluginapi.WebBrowserSettingsRequest{
+			Op:           "update",
+			Settings:     &noGesture,
 			GestureToken: "gt-confirm-chrome-sync",
-			Values:       collectWebDocFormValues(t, confirmSurf.Document, nil),
-		}), p.stage+" confirm_chrome_sync")
-		curSurf = waitBrowserSettings("chrome sync confirmed", confirmSurf.Revision, nil)
+		}, "confirm chrome_cookie_sync")
+		if !confirmed.Settings.ChromeCookieSync {
+			t.Fatalf("%s expected ChromeCookieSync=true after confirmed update, got %+v", p.stage, confirmed.Settings)
+		}
 	}
 
 	beforeSynced := webHost.settingsSnapshot().ChromeSyncStatus.SyncedCount
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, curSurf.Generation, curSurf.SurfaceID, curSurf.SessionID, uischema.ActionEvent{
-		DocumentID:   curSurf.Document.ID,
-		Slot:         uischema.SlotNativeSettings,
-		Revision:     curSurf.Revision,
-		ActionID:     "sync_chrome_now",
+	_ = callBrowserSettings(pluginapi.WebBrowserSettingsRequest{
+		Op:           "sync_chrome",
 		GestureToken: "gt-sync-chrome-now",
-		Values:       collectWebDocFormValues(t, curSurf.Document, nil),
-	}), p.stage+" sync_chrome_now")
-	_ = waitBrowserSettings("chrome synced status", curSurf.Revision, func(_ pluginsurface.Surface) bool {
-		return webHost.settingsSnapshot().ChromeSyncStatus.SyncedCount > beforeSynced
-	})
+	}, "sync_chrome")
 	if got := webHost.settingsSnapshot(); got.SearchEngine != p.nextSearchEngine || got.ChromeSyncStatus.SyncedCount <= beforeSynced {
 		t.Fatalf("%s unexpected persisted BrowserSettingsView: %+v", p.stage, got)
 	}
@@ -2902,12 +2878,12 @@ func main() {
 	policy, officialPriv := newOfficialPlumeTrustPolicy(t, portableWebOfficialKeyID, []string{"plume.", "com.plumeai."})
 	thirdPartyPriv := addThirdPartyTrustKey(t, &policy, portableWebThirdPartyKeyID, []string{"plume.", "thirdparty."})
 
-	spoofStandaloneManifest := webpreview.Manifest(pluginapi.Identity{
+	spoofStandaloneManifest, spoofStandaloneUI := withExternalWebHTMLSlotEntries(webpreview.Manifest(pluginapi.Identity{
 		ID:      portableSpoofWebID,
 		Version: "2.0.0",
 		API:     pluginapi.V2_2Range,
-	})
-	installOfficialSignedPlumePlugin(t, pluginsDir, spoofStandaloneManifest, previewBin, previewSHA, nil, portableWebThirdPartyKeyID, thirdPartyPriv)
+	}))
+	installOfficialSignedPlumePlugin(t, pluginsDir, spoofStandaloneManifest, previewBin, previewSHA, spoofStandaloneUI, portableWebThirdPartyKeyID, thirdPartyPriv)
 
 	observingLauncher := newWebObservingSandboxLauncher(t)
 	var surfMu sync.Mutex
@@ -3049,24 +3025,24 @@ func main() {
 		return
 	}
 
-	officialPreviewV11 := webpreview.Manifest(pluginapi.Identity{
+	officialPreviewV11, officialPreviewUI := withExternalWebHTMLSlotEntries(webpreview.Manifest(pluginapi.Identity{
 		ID:      webpreview.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
-	})
+	}))
 	assertWebManifestZeroNetZeroSubproc(t, "official preview v1.1.0", officialPreviewV11, pluginapi.CapWebPreview)
 
-	officialBrowserV11 := webbrowser.Manifest(pluginapi.Identity{
+	officialBrowserV11, officialBrowserUI := withExternalWebHTMLSlotEntries(webbrowser.Manifest(pluginapi.Identity{
 		ID:      webbrowser.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
-	})
+	}))
 	assertWebManifestZeroNetZeroSubproc(t, "official browser v1.1.0", officialBrowserV11, pluginapi.CapBrowser)
 
 	// 路径二：官方 Ed25519 签名市场包 v1.1.0 真实禁网禁派生 OS SandboxLauncher 接替 + 精确租约回收与互不误伤验证。
 	if !t.Run("Path2_OfficialSignedSandbox_v1_1_0", func(t *testing.T) {
-		installOfficialSignedPlumePlugin(t, pluginsDir, officialPreviewV11, previewBin, previewSHA, nil, portableWebOfficialKeyID, officialPriv)
-		installOfficialSignedPlumePlugin(t, pluginsDir, officialBrowserV11, browserBin, browserSHA, nil, portableWebOfficialKeyID, officialPriv)
+		installOfficialSignedPlumePlugin(t, pluginsDir, officialPreviewV11, previewBin, previewSHA, officialPreviewUI, portableWebOfficialKeyID, officialPriv)
+		installOfficialSignedPlumePlugin(t, pluginsDir, officialBrowserV11, browserBin, browserSHA, officialBrowserUI, portableWebOfficialKeyID, officialPriv)
 		e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync for official v1.1.0 supersede")
 
 		previewPID := assertOfficialMarketSupersedesBuiltin(t, rt, webpreview.PluginID, "1.1.0")
@@ -3238,20 +3214,20 @@ func main() {
 
 	// 路径三：安全对抗 — 第三方未授权密钥 v2.0.0 与篡改坏签 v2.0.0 绝不放行，均回落内置 v1.0.0。
 	if !t.Run("Security_BadAndUnauthorizedSignatures_v2_0_0_Rejected", func(t *testing.T) {
-		spoofPreviewV2 := webpreview.Manifest(pluginapi.Identity{
+		spoofPreviewV2, spoofPreviewUI := withExternalWebHTMLSlotEntries(webpreview.Manifest(pluginapi.Identity{
 			ID:      webpreview.PluginID,
 			Version: "2.0.0",
 			API:     pluginapi.V2_2Range,
-		})
-		spoofBrowserV2 := webbrowser.Manifest(pluginapi.Identity{
+		}))
+		spoofBrowserV2, spoofBrowserUI := withExternalWebHTMLSlotEntries(webbrowser.Manifest(pluginapi.Identity{
 			ID:      webbrowser.PluginID,
 			Version: "2.0.0",
 			API:     pluginapi.V2_2Range,
-		})
+		}))
 
 		// 3A. 第三方未授权密钥（AllowReservedPlume=false）签名 v2.0.0 必须拒载并回落内置 v1.0.0。
-		installOfficialSignedPlumePlugin(t, pluginsDir, spoofPreviewV2, previewBin, previewSHA, nil, portableWebThirdPartyKeyID, thirdPartyPriv)
-		installOfficialSignedPlumePlugin(t, pluginsDir, spoofBrowserV2, browserBin, browserSHA, nil, portableWebThirdPartyKeyID, thirdPartyPriv)
+		installOfficialSignedPlumePlugin(t, pluginsDir, spoofPreviewV2, previewBin, previewSHA, spoofPreviewUI, portableWebThirdPartyKeyID, thirdPartyPriv)
+		installOfficialSignedPlumePlugin(t, pluginsDir, spoofBrowserV2, browserBin, browserSHA, spoofBrowserUI, portableWebThirdPartyKeyID, thirdPartyPriv)
 		e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync after third-party v2.0.0 spoof")
 
 		assertFallbackToBuiltinInProcess(t, rt, webpreview.PluginID, "1.0.0")
@@ -3275,8 +3251,8 @@ func main() {
 		}
 
 		// 3B. 官方密钥签发 v2.0.0 后篡改 manifest.sig 字节（真实 Ed25519 坏签）绝不放行。
-		badPreviewDir := installOfficialSignedPlumePlugin(t, pluginsDir, spoofPreviewV2, previewBin, previewSHA, nil, portableWebOfficialKeyID, officialPriv)
-		badBrowserDir := installOfficialSignedPlumePlugin(t, pluginsDir, spoofBrowserV2, browserBin, browserSHA, nil, portableWebOfficialKeyID, officialPriv)
+		badPreviewDir := installOfficialSignedPlumePlugin(t, pluginsDir, spoofPreviewV2, previewBin, previewSHA, spoofPreviewUI, portableWebOfficialKeyID, officialPriv)
+		badBrowserDir := installOfficialSignedPlumePlugin(t, pluginsDir, spoofBrowserV2, browserBin, browserSHA, spoofBrowserUI, portableWebOfficialKeyID, officialPriv)
 		tamperManifestSignature(t, badPreviewDir)
 		tamperManifestSignature(t, badBrowserDir)
 
@@ -3292,8 +3268,8 @@ func main() {
 
 	// 路径四：重装官方签名 v1.1.0 -> 卸载市场包 -> 验证外部 PID 归零、租约精准回收与无损回落内置 v1.0.0 持续可用。
 	t.Run("LosslessFallback_UninstallOfficialMarket", func(t *testing.T) {
-		installOfficialSignedPlumePlugin(t, pluginsDir, officialPreviewV11, previewBin, previewSHA, nil, portableWebOfficialKeyID, officialPriv)
-		installOfficialSignedPlumePlugin(t, pluginsDir, officialBrowserV11, browserBin, browserSHA, nil, portableWebOfficialKeyID, officialPriv)
+		installOfficialSignedPlumePlugin(t, pluginsDir, officialPreviewV11, previewBin, previewSHA, officialPreviewUI, portableWebOfficialKeyID, officialPriv)
+		installOfficialSignedPlumePlugin(t, pluginsDir, officialBrowserV11, browserBin, browserSHA, officialBrowserUI, portableWebOfficialKeyID, officialPriv)
 		e2eMust(t, rt.RefreshAndSync(ctx), "re-install official v1.1.0 before uninstall fallback")
 
 		prvPID := assertOfficialMarketSupersedesBuiltin(t, rt, webpreview.PluginID, "1.1.0")
@@ -3417,4 +3393,48 @@ func main() {
 			webHost.IsLeaseRevoked(capext.WebLease{PluginID: webbrowser.PluginID, InstanceGen: builtinBrowserGen}),
 		)
 	})
+}
+
+// TestPortabilityWebRejectsEmptyEntryAndRetiredHostNative 验证 I21 边界：
+// 外置包声明无 Entry 的大页/面板/工具卡，或携带已退役 host_native / nativeView 字段，均被显式拒载。
+func TestPortabilityWebRejectsEmptyEntryAndRetiredHostNative(t *testing.T) {
+	jsBytes := []byte("export default {};\n")
+	jsSHA := e2eSHA256Hex(jsBytes)
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "external_empty_entry_page",
+			raw:  `{"manifestVersion":2,"id":"vendor.web.noentry.page","version":"1.0.0","displayName":"NoEntryPage","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"page","id":"web-page","title":"Web Page"}]}`,
+		},
+		{
+			name: "external_empty_entry_panel",
+			raw:  `{"manifestVersion":2,"id":"vendor.web.noentry.panel","version":"1.0.0","displayName":"NoEntryPanel","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"panel","id":"browser-panel","title":"Browser"}]}`,
+		},
+		{
+			name: "external_empty_entry_tool_card",
+			raw:  `{"manifestVersion":2,"id":"vendor.web.noentry.card","version":"1.0.0","displayName":"NoEntryCard","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"tool_card","id":"preview-card","tools":["preview"]}]}`,
+		},
+		{
+			name: "external_retired_host_native",
+			raw:  `{"manifestVersion":2,"id":"vendor.web.hostnative","version":"1.0.0","displayName":"HostNative","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"panel","id":"browser-panel","presentation":"host_native"}]}`,
+		},
+		{
+			name: "external_retired_native_view",
+			raw:  `{"manifestVersion":2,"id":"vendor.web.nativeview","version":"1.0.0","displayName":"NativeView","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"panel","id":"preview-panel","presentation":"host_native","nativeView":"web_surface"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), tc.name)
+			e2eWriteFile(t, filepath.Join(dir, "dist", "index.mjs"), jsBytes, 0o600)
+			e2eWriteFile(t, filepath.Join(dir, "manifest.json"), []byte(tc.raw), 0o600)
+			_, err := InspectLocalDir(dir)
+			var perr *pluginapi.Error
+			if !errors.As(err, &perr) || perr.Code != pluginapi.CodeInvalidManifest {
+				t.Fatalf("%s expected CodeInvalidManifest, got %v", tc.name, err)
+			}
+		})
+	}
 }

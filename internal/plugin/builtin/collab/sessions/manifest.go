@@ -41,13 +41,11 @@ const (
 	// PeerPairLRULimit 是宿主令牌桶限流器维护的定向会话对上限。
 	PeerPairLRULimit = 256
 
-	defaultPluginVersion  = "1.0.0"
-	pluginPriority        = 30
-	modelContextOrder     = 30
-	summaryCardUpdateEvt  = "summary_card.updated"
-	rpcMethodOpenSession  = "open_session"
-	primaryActionJumpID   = "jump-session"
-	primaryActionJumpIcon = "arrow-up-right"
+	defaultPluginVersion = "1.0.0"
+	pluginPriority       = 30
+	modelContextOrder    = 30
+	cardUpdateEvt        = "card.updated"
+	rpcMethodOpenSession = "open_session"
 )
 
 // SessionStatus 标识目标会话对外呈现的精简运行状态（干活 / 等人 / 闲着）。
@@ -231,21 +229,11 @@ type uiTexts struct {
 	pluginName string
 	pluginDesc string
 
-	sentToPrefix   string
-	targetFallback string
-	jumpToSession  string
-
 	stateQueued      string
 	stateHeld        string
 	stateDelivered   string
 	stateReplied     string
 	stateUndelivered string
-
-	reasonStopped       string
-	reasonAutoWakeLimit string
-	reasonArchived      string
-	reasonDeleted       string
-	reasonClosed        string
 
 	settingsStatsTitle      string
 	settingsTotalFmt        string
@@ -259,21 +247,11 @@ var zhTexts = uiTexts{
 	pluginName: "会话互通",
 	pluginDesc: "允许同项目、同 Git 仓库或同源派生链的未归档顶层会话互相查阅、无打扰只读与单向发信。",
 
-	sentToPrefix:   "发送至 ",
-	targetFallback: "目标会话",
-	jumpToSession:  "跳转会话",
-
 	stateQueued:      "排队中",
 	stateHeld:        "等对方开口",
 	stateDelivered:   "已送达",
 	stateReplied:     "已回复",
 	stateUndelivered: "未送达",
-
-	reasonStopped:       "对方会话已停止，消息已暂存待对方下次开口时读取。",
-	reasonAutoWakeLimit: "对方已达连续自动唤醒上限（10 轮），消息已暂存待人工介入。",
-	reasonArchived:      "目标会话已归档，未读来信已结清关闭。",
-	reasonDeleted:       "目标会话已删除，未读来信已结清关闭。",
-	reasonClosed:        "目标会话已关闭，未读来信已结清。",
 
 	settingsStatsTitle:      "活跃回执统计",
 	settingsTotalFmt:        "回执 %d / %d",
@@ -297,21 +275,11 @@ var enTexts = uiTexts{
 	pluginName: "Session Messaging",
 	pluginDesc: "Allow unarchived top-level sessions in the same project, Git repository, or linked spawn group to list, read, and message each other.",
 
-	sentToPrefix:   "Sent to ",
-	targetFallback: "target session",
-	jumpToSession:  "Jump to session",
-
 	stateQueued:      "Queued",
 	stateHeld:        "Waiting for user",
 	stateDelivered:   "Delivered",
 	stateReplied:     "Replied",
 	stateUndelivered: "Undelivered",
-
-	reasonStopped:       "Target session is stopped; letter is held until the user speaks next.",
-	reasonAutoWakeLimit: "Target reached the 10-turn auto-wake limit; letter is held for human input.",
-	reasonArchived:      "Target session was archived; unread letter closed.",
-	reasonDeleted:       "Target session was deleted; unread letter closed.",
-	reasonClosed:        "Target session closed; unread letter could not be delivered.",
 
 	settingsStatsTitle:      "Active Receipt Statistics",
 	settingsTotalFmt:        "Receipts %d / %d",
@@ -336,38 +304,6 @@ func textsForLocale(locale string) uiTexts {
 		return enTexts
 	}
 	return zhTexts
-}
-
-func (t uiTexts) reasonLabel(code string) string {
-	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "session_stopped":
-		return t.reasonStopped
-	case "auto_wake_limit":
-		return t.reasonAutoWakeLimit
-	case "session_archived":
-		return t.reasonArchived
-	case "session_deleted":
-		return t.reasonDeleted
-	case "session_closed":
-		return t.reasonClosed
-	default:
-		return strings.TrimSpace(code)
-	}
-}
-
-func (t uiTexts) statusAppearance(status SentStatus) (label string, tone uischema.Tone) {
-	switch status {
-	case SentQueued:
-		return t.stateQueued, uischema.ToneInfo
-	case SentHeld:
-		return t.stateHeld, uischema.ToneWarning
-	case SentDelivered:
-		return t.stateDelivered, uischema.ToneSuccess
-	case SentReplied:
-		return t.stateReplied, uischema.ToneSuccess
-	default:
-		return t.stateUndelivered, uischema.ToneDanger
-	}
 }
 
 func normalizeIdentity(id pluginapi.Identity) pluginapi.Identity {
@@ -459,14 +395,12 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotToolCard,
-				ID:           SendMessageCardSlotID,
-				Title:        "发信回执",
-				Icon:         "send",
-				Tools:        []string{ToolSendMessage},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewSummaryCard,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotToolCard,
+				ID:    SendMessageCardSlotID,
+				Title: "发信回执",
+				Icon:  "send",
+				Tools: []string{ToolSendMessage},
+				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotNativeSettings,

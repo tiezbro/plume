@@ -246,20 +246,20 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 		t.Fatalf("unexpected interceptors: %+v", m.Interceptors)
 	}
 
-	// 核验 3 个 UI 槽位声明。
+	// 核验 3 个 UI 槽位声明且无废弃 Presentation/NativeView 字段。
 	slotByID := make(map[string]pluginapi.UISlotDecl, len(m.UISlots))
 	for _, sl := range m.UISlots {
 		slotByID[sl.ID] = sl
 	}
 	pageSlot, ok := slotByID[RailPageID]
 	if !ok || pageSlot.Kind != pluginapi.UISlotPage ||
-		pageSlot.Presentation != pluginapi.PresentationHostNative ||
-		pageSlot.NativeView != pluginapi.NativeViewTerminalSession ||
+		pageSlot.Entry != "" ||
 		pageSlot.Icon != "server" || pageSlot.Order != 40 {
 		t.Fatalf("unexpected page slot: %+v", pageSlot)
 	}
-	sidebarSlot, ok := slotByID[sidebarSlotID]
-	if !ok || sidebarSlot.Kind != pluginapi.UISlotPageSidebar || sidebarSlot.PageID != RailPageID || sidebarSlot.Entry != "" {
+	sidebarSlot, ok := slotByID[SidebarSlotID]
+	if !ok || sidebarSlot.Kind != pluginapi.UISlotPageSidebar || sidebarSlot.PageID != RailPageID ||
+		sidebarSlot.Entry != "" {
 		t.Fatalf("unexpected page_sidebar slot: %+v", sidebarSlot)
 	}
 	settingsSlot, ok := slotByID[settingsSlotID]
@@ -587,7 +587,7 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 					},
 					Groups: []string{"ops"},
 					Total:  1,
-					Limit:  sidebarPageSize,
+					Limit:  50,
 				}), nil
 			case pluginapi.SSHActionListSessions:
 				return marshalCapData(t, pluginapi.SSHSessionListResponse{Sessions: []pluginapi.SSHConnectionRef{}}), nil
@@ -597,30 +597,26 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 		}),
 	)
 
-	// 1. 挂载设置页与侧栏页，默认语言为 zh-Hans。
+	// 1. 挂载设置页与原生侧栏槽位，默认语言为 zh-Hans；侧栏不再发布旧声明式文档。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: settingsSlotID,
 		SlotID:    settingsSlotID,
 		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI settings: %v", err)
 	}
 	if err := h.MountUI(pluginapi.UIMountRequest{
-		SurfaceID: sidebarSlotID,
-		SlotID:    sidebarSlotID,
+		SurfaceID: SidebarSlotID,
+		SlotID:    SidebarSlotID,
 		Kind:      pluginapi.UISlotPageSidebar,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI sidebar: %v", err)
 	}
 	pubSettings, docSettings := waitForPublishedDoc(t, h, "zh settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
 		return doc.Slot == uischema.SlotNativeSettings && strings.Contains(doc.Title, "SSH")
 	})
-	_, docSidebarZH := waitForPublishedDoc(t, h, "zh sidebar", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && doc.Title == "SSH 主机"
-	})
-	if docSidebarZH.ID != sidebarSlotID {
-		t.Fatalf("unexpected sidebar doc ID: %q", docSidebarZH.ID)
-	}
 
 	// 2. 提交非法超时输入，应展示告警且不污染存储。
 	if err := h.TriggerUIAction(makeUIActionReq(t, docSettings, pubSettings.Revision, actionSaveSettings, map[string]any{
@@ -655,7 +651,7 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 		t.Fatalf("unexpected persisted settings: %+v", savedCfg)
 	}
 
-	// 4. 切换语言至 en，验证 native_settings 与 page_sidebar 同步重推英文文档。
+	// 4. 切换语言至 en，验证 native_settings 同步重推英文文档且绝不发布旧 page_sidebar 文档。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
@@ -664,9 +660,6 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 	}
 	waitForPublishedDoc(t, h, "en settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
 		return doc.Slot == uischema.SlotNativeSettings && doc.Title == "SSH" && strings.Contains(doc.Subtitle, "Configure")
-	})
-	waitForPublishedDoc(t, h, "en sidebar", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && doc.Title == "SSH Hosts"
 	})
 
 	// 5. 切回 zh-Hans，验证中文文档恢复。
@@ -679,9 +672,18 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 	waitForPublishedDoc(t, h, "zh settings restored", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
 		return doc.Slot == uischema.SlotNativeSettings && doc.Title == "SSH 运维台"
 	})
-	waitForPublishedDoc(t, h, "zh sidebar restored", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && doc.Title == "SSH 主机"
-	})
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) == 0 {
+			continue
+		}
+		doc, err := uischema.DecodeDocument(pub.Document)
+		if err != nil {
+			t.Fatalf("DecodeDocument failed: %v", err)
+		}
+		if doc.Slot == uischema.SlotPageSidebar {
+			t.Fatalf("page_sidebar 已切为原生视图，不得再发布声明式文档: %s", string(pub.Document))
+		}
+	}
 
 	// 6. 重置默认设置并校验 KV 同步更新。
 	pubCur, docCur := waitForPublishedDoc(t, h, "latest zh settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {

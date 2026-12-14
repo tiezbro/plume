@@ -1,47 +1,22 @@
-// native_and_peer.go 定义宿主原生视图原型（host_native / NativeViewKind）校验与同伴会话互通能力（sessions.peer）强类型契约。
+// native_and_peer.go 定义可挂载视图槽位呈现形态校验与同伴会话互通能力（sessions.peer）强类型契约。
 package pluginapi
 
 import "fmt"
 
-// UISlotPresentation 表示可挂载视图槽位的宿主呈现形态（隔离 HTML WebView 或宿主原生视图原型）。
+// UISlotPresentation 表示可挂载视图槽位显式声明的宿主呈现形态（当前仅允许隔离 HTML）。
 type UISlotPresentation string
 
-// PresentationHTML 与 PresentationHostNative 定义视图槽位允许声明的呈现方式枚举。
+// PresentationHTML 定义视图槽位允许显式声明的隔离 HTML 呈现方式。
 const (
-	PresentationHTML       UISlotPresentation = "html"
-	PresentationHostNative UISlotPresentation = "host_native"
+	PresentationHTML UISlotPresentation = "html"
 )
 
-// ValidUISlotPresentation 报告 p 是否为合法的视图槽位呈现形态枚举值。
+// ValidUISlotPresentation 报告 p 是否为合法的视图槽位显式呈现形态枚举值。
 func ValidUISlotPresentation(p UISlotPresentation) bool {
-	return p == PresentationHTML || p == PresentationHostNative
+	return p == PresentationHTML
 }
 
-// NativeViewKind 表示宿主原生视图渲染器支持的通用视图原型枚举（零 PluginID 硬编码）。
-type NativeViewKind string
-
-// NativeViewSummaryCard 等常量定义宿主原生挂载表支持的基础通用视图原型（其余扩展原型见 views_device.go）。
-const (
-	NativeViewSummaryCard  NativeViewKind = "summary_card"
-	NativeViewDiff         NativeViewKind = "diff"
-	NativeViewGallery      NativeViewKind = "gallery"
-	NativeViewChildSession NativeViewKind = "child_session"
-	NativeViewTerminal     NativeViewKind = "terminal"
-	NativeViewWebSurface   NativeViewKind = "web_surface"
-)
-
-// ValidNativeViewKind 报告 k 是否为合法的通用宿主原生视图原型枚举值。
-func ValidNativeViewKind(k NativeViewKind) bool {
-	switch k {
-	case NativeViewSummaryCard, NativeViewDiff, NativeViewGallery,
-		NativeViewChildSession, NativeViewTerminal, NativeViewWebSurface:
-		return true
-	default:
-		return isDeviceNativeViewKind(k)
-	}
-}
-
-// IsMountableViewSlot 报告 k 是否属于第一层可挂载视图槽位（支持隔离 HTML 或 host_native 呈现）。
+// IsMountableViewSlot 报告 k 是否属于第一层可挂载视图槽位（外置插件须提供隔离 HTML 入口，内置可信插件由宿主静态绑定承载）。
 func IsMountableViewSlot(k UISlotKind) bool {
 	switch k {
 	case UISlotPage, UISlotPanel, UISlotSettings, UISlotToolCard, UISlotRequestCard,
@@ -52,31 +27,31 @@ func IsMountableViewSlot(k UISlotKind) bool {
 	}
 }
 
-// validateUISlotPresentation 校验单个 UISlotDecl 的 presentation、nativeView 与 entry/kind 组合约束。
+// validateUISlotPresentation 校验单个 UISlotDecl 的 presentation 与 entry/kind 组合约束。
 func validateUISlotPresentation(s UISlotDecl) error {
 	if s.Presentation != "" && !ValidUISlotPresentation(s.Presentation) {
 		return fmt.Errorf("uiSlot %q has invalid presentation %q", s.ID, s.Presentation)
 	}
-	if s.Presentation == PresentationHostNative {
+	if s.Presentation == PresentationHTML {
 		if !IsMountableViewSlot(s.Kind) {
-			return fmt.Errorf("uiSlot %q (%s) does not support host_native presentation", s.ID, s.Kind)
+			return fmt.Errorf("uiSlot %q (%s) does not support html presentation", s.ID, s.Kind)
 		}
-		if !ValidNativeViewKind(s.NativeView) {
-			return fmt.Errorf("uiSlot %q (host_native) requires valid nativeView", s.ID)
+		if s.Entry == "" {
+			return fmt.Errorf("uiSlot %q (html) requires html entry", s.ID)
 		}
-		if s.Entry != "" {
-			return fmt.Errorf("uiSlot %q (host_native) must not declare html entry", s.ID)
-		}
-		return nil
-	}
-	if s.NativeView != "" {
-		return fmt.Errorf("uiSlot %q must not declare nativeView without host_native presentation", s.ID)
-	}
-	if s.Presentation == PresentationHTML && !IsMountableViewSlot(s.Kind) {
-		return fmt.Errorf("uiSlot %q (%s) does not support html presentation", s.ID, s.Kind)
 	}
 	if s.Kind == UISlotStartPaneItem && s.Entry != "" {
 		return fmt.Errorf("uiSlot %q (start_pane_item) must not declare html entry", s.ID)
+	}
+	return nil
+}
+
+// validateExternalUISlots 拒绝外置插件声明无 HTML 入口的第一层可挂载视图槽位。
+func validateExternalUISlots(slots []UISlotDecl) error {
+	for _, s := range slots {
+		if IsMountableViewSlot(s.Kind) && s.Entry == "" {
+			return fmt.Errorf("external uiSlot %q (%s) requires html entry", s.ID, s.Kind)
+		}
 	}
 	return nil
 }

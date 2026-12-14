@@ -76,22 +76,15 @@ type mountedToolCard struct {
 	MountSeq   uint64
 }
 
+type mountedSettingsSurface struct {
+	SurfaceID string
+	SlotID    string
+	MountSeq  uint64
+}
+
 type workspaceRoleCache struct {
 	loadedAt time.Time
 	roles    []RoleSpec
-}
-
-type settingsViewState struct {
-	selectedRole  string
-	editorName    string
-	editorDesc    string
-	editorPrompt  string
-	editorTools   string
-	editorModel   string
-	editorThink   string
-	editorRO      bool
-	editorMessage string
-	editorErr     string
 }
 
 type subagentsService struct {
@@ -121,12 +114,11 @@ type subagentsService struct {
 	sessionCWD    map[string]string
 	selectedTasks map[string]string
 
-	mountedPanels map[string]mountedPanel
-	mountedCards  map[string]mountedToolCard
-	settingsMount bool
-	settingsState settingsViewState
-	startItems    map[string]map[string]string // sessionID -> itemID -> title
-	revs          map[string]uint64
+	mountedPanels   map[string]mountedPanel
+	mountedCards    map[string]mountedToolCard
+	mountedSettings map[string]mountedSettingsSurface
+	startItems      map[string]map[string]string // sessionID -> itemID -> title
+	revs            map[string]uint64
 }
 
 // NewServer 构造发行身份参数化的 plume.subagents 纯契约插件服务端与对应 v2 清单。
@@ -136,28 +128,26 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	srv := pluginsdk.New(normID)
 
 	svc := &subagentsService{
-		readyCh:       make(chan struct{}),
-		locale:        srv.Locale(),
-		nowFn:         time.Now,
-		choices:       make(map[string]AgentChoice),
-		disabled:      make(map[string]bool),
-		customRoles:   make(map[string]CustomRoleRecord),
-		wsCache:       make(map[string]workspaceRoleCache),
-		parentEpoch:   make(map[string]uint64),
-		runningByPar:  make(map[string][]string),
-		queueByPar:    make(map[string][]*queuedTask),
-		runsByTask:    make(map[string]*activeRun),
-		runBySession:  make(map[string]*activeRun),
-		taskSnapshot:  make(map[string]pluginapi.CollabTaskSnapshot),
-		sessionCWD:    make(map[string]string),
-		selectedTasks: make(map[string]string),
-		mountedPanels: make(map[string]mountedPanel),
-		mountedCards:  make(map[string]mountedToolCard),
-		startItems:    make(map[string]map[string]string),
-		revs:          make(map[string]uint64),
-		settingsState: settingsViewState{
-			selectedRole: "explore",
-		},
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		nowFn:           time.Now,
+		choices:         make(map[string]AgentChoice),
+		disabled:        make(map[string]bool),
+		customRoles:     make(map[string]CustomRoleRecord),
+		wsCache:         make(map[string]workspaceRoleCache),
+		parentEpoch:     make(map[string]uint64),
+		runningByPar:    make(map[string][]string),
+		queueByPar:      make(map[string][]*queuedTask),
+		runsByTask:      make(map[string]*activeRun),
+		runBySession:    make(map[string]*activeRun),
+		taskSnapshot:    make(map[string]pluginapi.CollabTaskSnapshot),
+		sessionCWD:      make(map[string]string),
+		selectedTasks:   make(map[string]string),
+		mountedPanels:   make(map[string]mountedPanel),
+		mountedCards:    make(map[string]mountedToolCard),
+		mountedSettings: make(map[string]mountedSettingsSurface),
+		startItems:      make(map[string]map[string]string),
+		revs:            make(map[string]uint64),
 	}
 
 	// 以下全部使用静态合法标识与非空处理器，在未启动的新 Server 上恒定成功。
@@ -212,11 +202,6 @@ func (s *subagentsService) handleStarted(ctx context.Context, host *pluginsdk.Ho
 		qCtx, cancel := detachedContext(ctx, kvLoadTimeout)
 		defer cancel()
 		s.loadPersistedState(qCtx, host)
-
-		s.mu.Lock()
-		s.settingsMount = true
-		s.mu.Unlock()
-		_ = s.publishSettings(qCtx, host)
 	})
 }
 
@@ -375,6 +360,12 @@ type workspaceListEntry struct {
 	IsDir bool   `json:"isDir"`
 }
 
+func (s *subagentsService) invalidateWorkspaceCache() {
+	s.mu.Lock()
+	clear(s.wsCache)
+	s.mu.Unlock()
+}
+
 func (s *subagentsService) loadWorkspaceRoles(ctx context.Context, host *pluginsdk.Host, callID, sessionID, cwd string) []RoleSpec {
 	cacheKey := firstNonEmpty(cwd, sessionID)
 	now := time.Now()
@@ -393,6 +384,14 @@ func (s *subagentsService) loadWorkspaceRoles(ctx context.Context, host *plugins
 	}
 
 	if host == nil {
+		if diskRoles, derr := s.loadAuthorizedWorkspaceRoles(ctx, nil, sessionID, cwd); derr == nil {
+			if cacheKey != "" {
+				s.mu.Lock()
+				s.wsCache[cacheKey] = workspaceRoleCache{loadedAt: now, roles: cloneRoleSlice(diskRoles)}
+				s.mu.Unlock()
+			}
+			return diskRoles
+		}
 		return nil
 	}
 
@@ -401,7 +400,17 @@ func (s *subagentsService) loadWorkspaceRoles(ctx context.Context, host *plugins
 	listPayload, _ := json.Marshal(map[string]string{"path": workspaceAgentsDir})
 	res, err := host.Capability(ctx, pluginapi.CapWorkspaceRead, "list", cid, sid, listPayload)
 	if err != nil {
-		// 工作区不存在 .plume/agents 或非工具路径无活跃 callID 时优雅回退到缓存或内置/KV 角色。
+		// 非工具上下文或宿主无该目录会话映射时，若 cwd 是受控本地真实目录则降级读盘，否则回退缓存或内置/KV 角色。
+		if cid == "" {
+			if diskRoles, derr := s.loadAuthorizedWorkspaceRoles(ctx, host, sid, cwd); derr == nil {
+				if cacheKey != "" {
+					s.mu.Lock()
+					s.wsCache[cacheKey] = workspaceRoleCache{loadedAt: now, roles: cloneRoleSlice(diskRoles)}
+					s.mu.Unlock()
+				}
+				return diskRoles
+			}
+		}
 		if cacheKey != "" {
 			s.mu.Lock()
 			if entry, ok := s.wsCache[cacheKey]; ok {
@@ -601,12 +610,9 @@ func (s *subagentsService) handleLocaleChanged(ctx context.Context, locale strin
 	targetHost := s.currentHost(host)
 	s.mu.Lock()
 	s.locale = pluginapi.NormalizeLocale(locale)
-	mountedSettings := s.settingsMount
 	s.mu.Unlock()
 
-	if mountedSettings {
-		_ = s.publishSettings(ctx, targetHost)
-	}
+	s.notifySettingsUpdated(ctx, targetHost)
 	s.refreshAllPanels(ctx, targetHost)
 	s.refreshAllToolCards(ctx, targetHost)
 	return nil

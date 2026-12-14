@@ -51,8 +51,9 @@ func clearedEntryBytes(k docKey, rawBytes int) int {
 }
 
 // PublishForSession 按精确五元键合并或插入经验证 UI 文档，保留原始 surfaceID 与 slotID。
-// 当 sessionID 非空且文档标记为 Disabled 且无节点时，视作清空该会话槽位：删除活跃文档并在同代际内记住清空 revision，
-// 防止旧版本复活；保留的清空水位记录计入每插件配额与总字节预算，在 InvalidatePlugin 或 Close 时一并回收。
+// 当会话私有文档（sessionID 非空）或全局 SlotComposerAbove 文档标记为 Disabled 且无节点时，
+// 视作清空该槽位：删除活跃文档并在同代际内记住清空 revision，防止旧版本复活；
+// 保留的清空水位记录计入每插件配额与总字节预算，在 InvalidatePlugin 或 Close 时一并回收。
 func (b *UIBatch) PublishForSession(
 	pluginID, displayName, generation, surfaceID, sessionID, slotID string,
 	revision uint64,
@@ -97,7 +98,9 @@ func (b *UIBatch) PublishForSession(
 		sessionID:  sid,
 		docID:      doc.ID,
 	}
-	clearSessionDoc := sid != "" && doc.Disabled && len(doc.Nodes) == 0
+	// 因为全局 composer_above（如定时任务失败提醒）与会话私有槽位均以 Disabled=true 且空 Nodes 表达清空，
+	// 而 welcome_line/行内芯片仍依赖保留 Disabled 文档区分就绪或灰态，所以仅对会话级文档与 composer_above 记为清空墓碑。
+	clearDoc := (sid != "" || doc.Slot == uischema.SlotComposerAbove) && doc.Disabled && len(doc.Nodes) == 0
 
 	if prev, exists := b.docs[k]; exists {
 		if revision <= prev.pub.Revision {
@@ -105,7 +108,7 @@ func (b *UIBatch) PublishForSession(
 			b.mu.Unlock()
 			return false
 		}
-		if clearSessionDoc {
+		if clearDoc {
 			tombSize := clearedEntryBytes(k, rawBytes)
 			nextTotal := b.totalBytes - prev.size + tombSize
 			if nextTotal > MaxTotalPendingUIBytes {
@@ -150,7 +153,7 @@ func (b *UIBatch) PublishForSession(
 			b.mu.Unlock()
 			return false
 		}
-		if clearSessionDoc {
+		if clearDoc {
 			b.clearedDocs[k] = clearedDoc{revision: revision, size: prevCleared.size}
 			b.mu.Unlock()
 			return true
@@ -177,7 +180,7 @@ func (b *UIBatch) PublishForSession(
 		}
 		b.totalBytes = nextTotal
 	} else {
-		if clearSessionDoc {
+		if clearDoc {
 			tombSize := clearedEntryBytes(k, rawBytes)
 			if b.perPluginCount[pluginID] >= MaxDocsPerPlugin || b.totalBytes+tombSize > MaxTotalPendingUIBytes {
 				b.dropped++

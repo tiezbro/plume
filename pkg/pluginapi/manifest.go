@@ -242,7 +242,6 @@ type UISlotDecl struct {
 	Title            string             `json:"title,omitempty"`
 	Entry            string             `json:"entry,omitempty"`
 	Presentation     UISlotPresentation `json:"presentation,omitempty"`
-	NativeView       NativeViewKind     `json:"nativeView,omitempty"`
 	Icon             string             `json:"icon,omitempty"`
 	PageID           string             `json:"pageId,omitempty"`
 	Extensions       []string           `json:"extensions,omitempty"`
@@ -360,6 +359,10 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	}
 	if err := m.Validate(); err != nil {
 		return Manifest{}, err
+	}
+	// 外置清单的第一层可挂载视图槽位必须声明隔离 HTML Entry（内置可信清单复用 Manifest.Validate 可省略 Entry）。
+	if err := validateExternalUISlots(m.UISlots); err != nil {
+		return Manifest{}, NewError(CodeInvalidManifest, err.Error())
 	}
 	return m, nil
 }

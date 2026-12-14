@@ -143,15 +143,15 @@ func TestManifestDefaultsCapabilitiesSlotsAndExternalPortability(t *testing.T) {
 		}
 	}
 
-	// 核验 2 个 UI 槽位：host_native summary_card 的 send-message-card 与 native_settings。
+	// 核验 2 个 UI 槽位：内置纯声明的 send-message-card（无旧 Presentation/NativeView）与 native_settings。
 	var gotCard, gotSettings bool
 	for _, sl := range m.UISlots {
 		switch sl.Kind {
 		case pluginapi.UISlotToolCard:
 			if sl.ID == SendMessageCardSlotID &&
 				slices.Equal(sl.Tools, []string{ToolSendMessage}) &&
-				sl.Presentation == pluginapi.PresentationHostNative &&
-				sl.NativeView == pluginapi.NativeViewSummaryCard {
+				sl.Presentation == "" &&
+				sl.Entry == "" {
 				gotCard = true
 			}
 		case pluginapi.UISlotNativeSettings:
@@ -164,7 +164,7 @@ func TestManifestDefaultsCapabilitiesSlotsAndExternalPortability(t *testing.T) {
 		t.Fatalf("manifest uiSlots mismatch: gotCard=%v gotSettings=%v slots=%+v", gotCard, gotSettings, m.UISlots)
 	}
 
-	// 使用外部非保留发行 ID + 占位产物必须完整通过 pluginapi.Manifest.Validate。
+	// 外置市场清单若携带无入口的 tool_card 必须被 ParseManifest 拒绝，补齐隔离 HTML 入口与 uiAssets 后通过校验。
 	_, extM := NewServer(pluginapi.Identity{ID: "market.sessions", Version: "1.2.3"})
 	extM.Artifacts = map[string]pluginapi.Artifact{
 		"linux-amd64": {
@@ -173,8 +173,29 @@ func TestManifestDefaultsCapabilitiesSlotsAndExternalPortability(t *testing.T) {
 			Size:   1024,
 		},
 	}
-	if err := extM.Validate(); err != nil {
-		t.Fatalf("external manifest validation failed: %v", err)
+	rawRejected, err := json.Marshal(extM)
+	if err != nil {
+		t.Fatalf("marshal rejected external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawRejected); err == nil {
+		t.Fatal("external manifest with empty-entry tool_card must be rejected by ParseManifest")
+	}
+	for i := range extM.UISlots {
+		if extM.UISlots[i].Kind == pluginapi.UISlotToolCard {
+			extM.UISlots[i].Entry = "ui/send-message-card.html"
+			extM.UIAssets = append(extM.UIAssets, pluginapi.AssetDigest{
+				Path:   "ui/send-message-card.html",
+				SHA256: strings.Repeat("b", 64),
+				Size:   128,
+			})
+		}
+	}
+	rawExt, err := json.Marshal(extM)
+	if err != nil {
+		t.Fatalf("marshal external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawExt); err != nil {
+		t.Fatalf("external manifest with html entry validation failed: %v", err)
 	}
 }
 
@@ -381,7 +402,7 @@ func TestToolsListReadAndSendMessageWithSummaryCard(t *testing.T) {
 		t.Fatalf("expected IsError tool result on denied read, got out=%+v err=%v", readDenied, err)
 	}
 
-	// 3. send_message 返回兼容 SendMessageDetails 与通用 summaryCard（含 openSession 动作契约）。
+	// 3. send_message 返回完整结构化业务 SendMessageDetails（不再内嵌通用 summaryCard）。
 	fullBody := "请核对接口字段\n第二行详细上下文"
 	sendOut, err := h.CallTool(ToolSendMessage, map[string]any{
 		"to":      "worker-1",
@@ -402,29 +423,19 @@ func TestToolsListReadAndSendMessageWithSummaryCard(t *testing.T) {
 		t.Fatalf("unmarshal send_message details failed: %v", err)
 	}
 	if sendDet.LetterID != "let-100" || sendDet.FromSession != "s-origin" || sendDet.ToSession != "s-worker-1" ||
-		sendDet.ToLabel != "worker-1" || sendDet.ToName != "worker-1" || sendDet.Preview != "请核对接口字段" || sendDet.Fate != "queued" {
+		sendDet.ToLabel != "worker-1" || sendDet.ToName != "worker-1" || sendDet.Preview != "请核对接口字段" ||
+		sendDet.Body != fullBody || sendDet.Fate != "queued" || sendDet.IsError {
 		t.Fatalf("unexpected SendMessageDetails fields: %+v", sendDet)
 	}
-	if sendDet.SummaryCard == nil {
-		t.Fatal("send_message Details missing summaryCard")
+	var rawSendMap map[string]any
+	if err := json.Unmarshal(sendOut.Result.Details, &rawSendMap); err != nil {
+		t.Fatalf("unmarshal raw send details failed: %v", err)
 	}
-	card := sendDet.SummaryCard
-	if card.Title != "发送至 worker-1" || card.Icon != "send" || card.Status != "排队中" || card.StatusTone != "info" ||
-		card.Preview != "请核对接口字段" || card.Body != fullBody {
-		t.Fatalf("unexpected summaryCard: %+v", card)
-	}
-	if card.PrimaryAction == nil ||
-		card.PrimaryAction.ID != "jump-session" ||
-		card.PrimaryAction.Label != "跳转会话" ||
-		card.PrimaryAction.Icon != "arrow-up-right" ||
-		card.PrimaryAction.HostAction != string(uischema.HostActionOpenSession) ||
-		card.PrimaryAction.Target != "s-worker-1" ||
-		card.PrimaryAction.TargetKind != "session" ||
-		card.PrimaryAction.TargetSessionID != "s-worker-1" {
-		t.Fatalf("unexpected summaryCard.primaryAction: %+v", card.PrimaryAction)
+	if _, hasLegacy := rawSendMap["summaryCard"]; hasLegacy {
+		t.Fatalf("send_message Details must not include legacy summaryCard: %s", string(sendOut.Result.Details))
 	}
 
-	// 4. send_message 失败时返回 IsError 且附带未送达 summaryCard（无跳转按钮）。
+	// 4. send_message 失败时返回 IsError 且附带未送达业务错误详情。
 	mu.Lock()
 	sendFailErr = pluginapi.NewError(pluginapi.CodeInvalidArgument, "duplicate message within 30s")
 	mu.Unlock()
@@ -433,11 +444,11 @@ func TestToolsListReadAndSendMessageWithSummaryCard(t *testing.T) {
 		t.Fatalf("expected failed send_message IsError=true, got out=%+v err=%v", failOut, err)
 	}
 	var failDet SendMessageDetails
-	if err := json.Unmarshal(failOut.Result.Details, &failDet); err != nil || failDet.SummaryCard == nil {
-		t.Fatalf("expected summaryCard on failed send_message, got det=%+v err=%v", failDet, err)
+	if err := json.Unmarshal(failOut.Result.Details, &failDet); err != nil {
+		t.Fatalf("expected SendMessageDetails on failed send_message, got det=%+v err=%v", failDet, err)
 	}
-	if failDet.SummaryCard.Status != "未送达" || failDet.SummaryCard.StatusTone != "danger" || !strings.Contains(failDet.SummaryCard.ErrorText, "duplicate") {
-		t.Fatalf("unexpected failed summaryCard: %+v", failDet.SummaryCard)
+	if failDet.Fate != string(SentUndelivered) || !failDet.IsError || !strings.Contains(failDet.ErrorText, "duplicate") {
+		t.Fatalf("unexpected failed SendMessageDetails: %+v", failDet)
 	}
 }
 
@@ -791,17 +802,17 @@ func TestUIMountReceiptRefreshOpenSessionRPCAndNativeSettings(t *testing.T) {
 		t.Fatalf("MountUI(send-message-card) failed: %v", err)
 	}
 	cardPub := waitForPublishedUI(t, h, "send-message-card replied refresh", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == cardSurfaceID && pub.Event == summaryCardUpdateEvt
+		return pub.SurfaceID == cardSurfaceID && pub.Event == cardUpdateEvt
 	})
 	var cardDet SendMessageDetails
-	if err := json.Unmarshal(cardPub.Payload, &cardDet); err != nil || cardDet.SummaryCard == nil {
+	if err := json.Unmarshal(cardPub.Payload, &cardDet); err != nil {
 		t.Fatalf("unmarshal card ui.publish payload failed: %v raw=%s", err, string(cardPub.Payload))
 	}
-	if cardDet.Fate != "replied" || cardDet.SummaryCard.Status != "已回复" || cardDet.SummaryCard.StatusTone != "success" {
+	if cardDet.Fate != "replied" || cardDet.ToLabel != "worker-1" || cardDet.ToSession != "s-worker" {
 		t.Fatalf("expected live replied status after ui.mount, got %+v", cardDet)
 	}
-	if cardDet.SummaryCard.Body != fullMsg {
-		t.Fatalf("expected full body preserved from cache, got %q want %q", cardDet.SummaryCard.Body, fullMsg)
+	if cardDet.Body != fullMsg {
+		t.Fatalf("expected full body preserved from cache, got %q want %q", cardDet.Body, fullMsg)
 	}
 
 	// 3. 收到 turn.finished 生命周期事件后，已挂载卡片与设置页自动同步最新回执态（含 held 原因），
@@ -857,15 +868,14 @@ func TestUIMountReceiptRefreshOpenSessionRPCAndNativeSettings(t *testing.T) {
 		t.Fatalf("expected global settings receipts query on turn.finished, got calls=%+v", hookReceiptCalls)
 	}
 	var heldDet SendMessageDetails
-	if err := json.Unmarshal(heldPub.Payload, &heldDet); err != nil || heldDet.SummaryCard == nil {
+	if err := json.Unmarshal(heldPub.Payload, &heldDet); err != nil {
 		t.Fatalf("unmarshal held card payload failed: %v", err)
 	}
-	if heldDet.SummaryCard.Status != "等对方开口" || heldDet.SummaryCard.StatusTone != "warning" ||
-		!strings.Contains(heldDet.SummaryCard.ErrorText, "10 轮") {
-		t.Fatalf("unexpected held summaryCard: %+v", heldDet.SummaryCard)
+	if heldPub.Event != cardUpdateEvt || heldDet.Fate != "held" || heldDet.Reason != "auto_wake_limit" {
+		t.Fatalf("unexpected held SendMessageDetails: event=%q det=%+v", heldPub.Event, heldDet)
 	}
 
-	// 4. 切换语言为 en：native_settings 与已挂载 send-message-card 同步切换为英文文案。
+	// 4. 切换语言为 en：native_settings 同步切换为英文文案，已挂载卡片重发 card.updated 保持结构化业务载荷。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
@@ -886,20 +896,17 @@ func TestUIMountReceiptRefreshOpenSessionRPCAndNativeSettings(t *testing.T) {
 			t.Fatalf("english settings doc missing %q:\n%s", want, enTextsJoined)
 		}
 	}
-	enCardPub := waitForPublishedUI(t, h, "english send-message-card", func(pub pluginapi.UIPublishBody) bool {
-		if pub.SurfaceID != cardSurfaceID || pub.Revision <= heldPub.Revision {
+	enCardPub := waitForPublishedUI(t, h, "republished send-message-card", func(pub pluginapi.UIPublishBody) bool {
+		if pub.SurfaceID != cardSurfaceID || pub.Event != cardUpdateEvt || pub.Revision <= heldPub.Revision {
 			return false
 		}
 		var d SendMessageDetails
-		return json.Unmarshal(pub.Payload, &d) == nil && d.SummaryCard != nil && d.SummaryCard.Title == "Sent to worker-1"
+		return json.Unmarshal(pub.Payload, &d) == nil && d.Fate == "held" && d.Reason == "auto_wake_limit"
 	})
 	var enCardDet SendMessageDetails
 	_ = json.Unmarshal(enCardPub.Payload, &enCardDet)
-	if enCardDet.SummaryCard.Status != "Waiting for user" ||
-		enCardDet.SummaryCard.PrimaryAction == nil ||
-		enCardDet.SummaryCard.PrimaryAction.Label != "Jump to session" ||
-		!strings.Contains(enCardDet.SummaryCard.ErrorText, "10-turn auto-wake limit") {
-		t.Fatalf("unexpected english summaryCard: %+v", enCardDet.SummaryCard)
+	if enCardDet.ToSession != "s-worker" || enCardDet.ToLabel != "worker-1" {
+		t.Fatalf("unexpected republished SendMessageDetails: %+v", enCardDet)
 	}
 
 	// 5. open_session RPC 经 HostAction(HostActionOpenSession) 导航至目标会话，并校验手势令牌与未知方法拒绝。

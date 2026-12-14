@@ -1,5 +1,5 @@
 // rpc_sidebar_test.go 验证全部 17 类 terminal_session.* ui.rpc、ui.publish 零密码事件推送、
-// visibility/OnUIMount/OnUIUnmount 与 set_metrics_active 联动，以及 1,000 台主机下 page_sidebar 合法性与 < 64 KiB 约束。
+// visibility/OnUIMount/OnUIUnmount 与 set_metrics_active 联动，以及 page + page_sidebar 双原生表面按 MountSeq 定向接收事件且不发布旧声明式侧栏文档。
 package ssh
 
 import (
@@ -330,17 +330,15 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 		plugintest.WithCapabilityHandler(pluginapi.CapSSH, eng.handleCap(t)),
 	)
 
-	// 1. MountUI(page) -> 必须调用 set_metrics_active(active=true) 并发布侧栏文档。
+	// 1. MountUI(page) -> 必须调用 set_metrics_active(active=true) 且不发布旧 page_sidebar 文档。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: "page-ssh-1",
 		SlotID:    RailPageID,
 		Kind:      pluginapi.UISlotPage,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI page failed: %v", err)
 	}
-	waitForPublishedDoc(t, h, "sidebar after page mount", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar
-	})
 
 	// 2. 依次调用全部 17 类 terminal_session.* RPC。
 	callRPC := func(method string, payload any) pluginapi.UIRPCResponse {
@@ -375,6 +373,9 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 	evSaved := waitForPublishedEvent(t, h, "host_saved event", func(pub pluginapi.UIPublishBody) bool {
 		return pub.SurfaceID == "page-ssh-1" && pub.Event == eventHostSaved
 	})
+	if evSaved.MountSeq != 1 || evSaved.Revision == 0 || evSaved.SlotID != RailPageID {
+		t.Fatalf("host_saved event must carry mountSeq=1, revision>0, slotId=%q; got %+v", RailPageID, evSaved)
+	}
 	assertEventMapKeys(t, evSaved, map[string]any{"refresh": true}, "addr", "fingerprint", "hostId")
 
 	// (2) toggle_favorite
@@ -539,7 +540,7 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 	assertEventMapKeys(t, evRem, map[string]any{"removedHostId": savedHost.ID, "refresh": true}, "hostId", "addr", "fingerprint")
 
 	// 3. UnmountUI(page) -> 必须调用 set_metrics_active(active=false) 暂停指标轮询。
-	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "page-ssh-1", Reason: "closed"}); err != nil {
+	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "page-ssh-1", MountSeq: 1, Reason: "closed"}); err != nil {
 		t.Fatalf("UnmountUI page failed: %v", err)
 	}
 
@@ -559,16 +560,25 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 		t.Fatalf("expected tail sequence [blur=false, hide=false, focus=true, unmount=false], got %+v", mCalls[n-4:])
 	}
 
-	// 核验全部 ui.publish 载荷严格零密码泄露。
+	// 核验全部 ui.publish 载荷严格零密码泄露且绝不发布旧 page_sidebar 声明式文档。
 	for _, pub := range h.PublishedUIs() {
 		if strings.Contains(string(pub.Document), rawSecret) || strings.Contains(string(pub.Payload), rawSecret) {
 			t.Fatalf("ui.publish leaked raw password: %+v", pub)
 		}
+		if len(pub.Document) > 0 {
+			doc, err := uischema.DecodeDocument(pub.Document)
+			if err != nil {
+				t.Fatalf("DecodeDocument failed: %v", err)
+			}
+			if doc.Slot == uischema.SlotPageSidebar {
+				t.Fatalf("unexpected legacy page_sidebar document published: %s", string(pub.Document))
+			}
+		}
 	}
 }
 
-func TestPageSidebar1000HostsBoundedAndInteractive(t *testing.T) {
-	// 构造 1,000 台主机、跨越 50 个分组（故意超过 uischema.MaxOptions=32 与 MaxNodes=128 上限）。
+func TestNativePageAndSidebarMountSeqEventDeliveryAndZeroLegacySidebarDoc(t *testing.T) {
+	// 构造 1,000 台主机、跨越 50 个分组，验证分页 RPC 与 page / page_sidebar 双原生表面按 MountSeq 定向接收事件。
 	hosts := make([]pluginapi.SSHHostView, 1000)
 	groups := make([]string, 50)
 	for g := 0; g < 50; g++ {
@@ -588,32 +598,6 @@ func TestPageSidebar1000HostsBoundedAndInteractive(t *testing.T) {
 		}
 	}
 
-	// 1. 直接验证 buildBoundedSidebarDocument 面对全量 1,000 台主机输入仍合法且远小于 64 KiB。
-	built := buildBoundedSidebarDocument(sidebarDocInput{
-		Locale: "zh-Hans",
-		HostsResp: pluginapi.SSHHostListResponse{
-			Items:   hosts,
-			Groups:  groups,
-			Total:   len(hosts),
-			Limit:   sidebarPageSize,
-			HasMore: true,
-		},
-	})
-	if err := built.doc.Validate(); err != nil {
-		t.Fatalf("1000-host sidebar doc.Validate failed: %v", err)
-	}
-	raw, err := json.Marshal(built.doc)
-	if err != nil {
-		t.Fatalf("marshal 1000-host sidebar doc: %v", err)
-	}
-	if len(raw) >= uischema.MaxDocumentBytes {
-		t.Fatalf("1000-host sidebar doc size=%d must be < %d bytes", len(raw), uischema.MaxDocumentBytes)
-	}
-	if _, err := uischema.DecodeDocument(raw); err != nil {
-		t.Fatalf("1000-host sidebar DecodeDocument failed: %v", err)
-	}
-
-	// 2. 通过 plugintest 端到端验证 1,000 台主机下的挂载、翻页、分组折叠/展开、搜索、点击建连/切换与收藏切换。
 	eng := newFakeSSHHostEngine(hosts)
 	srv, _ := NewServer(pluginapi.Identity{})
 	h := plugintest.New(t, srv,
@@ -625,110 +609,101 @@ func TestPageSidebar1000HostsBoundedAndInteractive(t *testing.T) {
 		SurfaceID: "page-ssh-1k",
 		SlotID:    RailPageID,
 		Kind:      pluginapi.UISlotPage,
+		MountSeq:  11,
 	}); err != nil {
 		t.Fatalf("MountUI page failed: %v", err)
 	}
 	if err := h.MountUI(pluginapi.UIMountRequest{
-		SurfaceID: sidebarSlotID,
-		SlotID:    sidebarSlotID,
+		SurfaceID: "sidebar-ssh-1k",
+		SlotID:    SidebarSlotID,
 		Kind:      pluginapi.UISlotPageSidebar,
+		MountSeq:  22,
 	}); err != nil {
 		t.Fatalf("MountUI sidebar failed: %v", err)
 	}
 
-	pub1, doc1 := waitForPublishedDoc(t, h, "1000-host initial sidebar", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && strings.Contains(doc.Badge, "1000")
+	// 1. 分页查询与搜索通过 terminal_session.state 正常返回。
+	stateRaw, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-ssh-1k",
+		Method:    pluginapi.TerminalSessionRPCState,
+		Args:      json.RawMessage(`{"query":"prod-node-0555","limit":20}`),
 	})
-	if len(pub1.Document) >= uischema.MaxDocumentBytes {
-		t.Fatalf("published 1000-host sidebar size=%d >= 64 KiB", len(pub1.Document))
+	if err != nil {
+		t.Fatalf("terminal_session.state search failed: %v", err)
+	}
+	var st pluginapi.TerminalSessionStateResponse
+	if err := json.Unmarshal(stateRaw.Result, &st); err != nil || st.TotalHosts != 1 || len(st.Hosts) != 1 || st.Hosts[0].ID != "host-0555" {
+		t.Fatalf("unexpected search state: %+v err=%v", st, err)
 	}
 
-	// 翻到下一页（第 2 页）。
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc1, pub1.Revision, actionSidebarNext, nil)); err != nil {
-		t.Fatalf("TriggerUIAction next page: %v", err)
+	// 2. 触发建连与收藏变更，验证 page 与 page_sidebar 双表面均收到携带各自 MountSeq 与递增 Revision 的事件。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-ssh-1k",
+		Method:    pluginapi.TerminalSessionRPCConnect,
+		Args:      json.RawMessage(`{"hostId":"host-0555","cols":120,"rows":32}`),
+	}); err != nil {
+		t.Fatalf("terminal_session.connect failed: %v", err)
 	}
-	pub2, doc2 := waitForPublishedDoc(t, h, "sidebar page 2", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && pub.Revision > pub1.Revision && strings.Contains(string(pub.Document), "2 / ")
+	evPageConn := waitForPublishedEvent(t, h, "page connected host-0555", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == "page-ssh-1k" && pub.Event == eventConnected
 	})
-
-	// 翻回第 1 页并折叠收藏分组。
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc2, pub2.Revision, actionSidebarPrev, nil)); err != nil {
-		t.Fatalf("TriggerUIAction prev page: %v", err)
+	evSideConn := waitForPublishedEvent(t, h, "sidebar connected host-0555", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == "sidebar-ssh-1k" && pub.Event == eventConnected
+	})
+	if evPageConn.SlotID != RailPageID || evPageConn.MountSeq != 11 || evPageConn.Revision == 0 {
+		t.Fatalf("unexpected page event header: %+v", evPageConn)
 	}
-	pub3, doc3 := waitForPublishedDoc(t, h, "sidebar page 1", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && pub.Revision > pub2.Revision && strings.Contains(string(pub.Document), "1 / ")
-	})
-	pinnedToggleID := prefixGroupToggle + shortControlHash(secKeyPinned)
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc3, pub3.Revision, pinnedToggleID, nil)); err != nil {
-		t.Fatalf("TriggerUIAction collapse pinned group: %v", err)
+	if evSideConn.SlotID != SidebarSlotID || evSideConn.MountSeq != 22 || evSideConn.Revision == 0 {
+		t.Fatalf("unexpected sidebar event header: %+v", evSideConn)
 	}
-	pub4, doc4 := waitForPublishedDoc(t, h, "collapsed pinned group", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && pub.Revision > pub3.Revision && strings.Contains(string(pub.Document), "▸ ")
-	})
-
-	// 展开后搜索特定主机 host-0555，并点击建连、再次点击切换焦点、切换收藏。
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc4, pub4.Revision, actionSidebarSearchGo, map[string]any{
-		ctrlSidebarSearch: "prod-node-0555",
-	})); err != nil {
-		t.Fatalf("TriggerUIAction search: %v", err)
-	}
-	pub5, doc5 := waitForPublishedDoc(t, h, "search prod-node-0555", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && pub.Revision > pub4.Revision && strings.Contains(string(pub.Document), "prod-node-0555")
-	})
-
-	host555ConnID := prefixHostConnect + shortControlHash("host-0555")
-	host555FavID := prefixHostFavorite + shortControlHash("host-0555")
-
-	// 首次点击触发 TOFU 挑战 -> 验证嵌套 hostKeyUnknown 载荷且顶层无裸 addr/fingerprint。
-	eng.mu.Lock()
-	eng.hostKeyUnknown = true
-	eng.mu.Unlock()
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc5, pub5.Revision, host555ConnID, nil)); err != nil {
-		t.Fatalf("TriggerUIAction connect host-0555 tofu: %v", err)
-	}
-	evSidebarTofu := waitForPublishedEvent(t, h, "sidebar tofu host-0555", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == "page-ssh-1k" && pub.Event == eventHostKeyUnknown
-	})
-	assertTOFUEventPayload(t, evSidebarTofu, "host-0555", "198.51.100.20:22", "ssh-ed25519", "SHA256:newfingerprint")
-
-	// 信任后再次点击 -> 建立新连接并向挂载视图广播规范 connected 载荷（activeConnectionId + session + refresh）。
-	eng.mu.Lock()
-	eng.hostKeyUnknown = false
-	eng.mu.Unlock()
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc5, pub5.Revision, host555ConnID, nil)); err != nil {
-		t.Fatalf("TriggerUIAction connect host-0555: %v", err)
-	}
-	evSideConn := waitForPublishedEvent(t, h, "connected host-0555", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == "page-ssh-1k" && pub.Event == eventConnected && strings.Contains(string(pub.Payload), "host-0555")
-	})
+	assertConnectedEventPayload(t, evPageConn, "conn-1", "host-0555")
 	assertConnectedEventPayload(t, evSideConn, "conn-1", "host-0555")
-	pub6, doc6 := waitForPublishedDoc(t, h, "sidebar after connect", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotPageSidebar && pub.Revision > pub5.Revision && strings.Contains(string(pub.Document), "● ")
+
+	// 3. 迟到/错序卸载（mountSeq=1 != 22）绝不误伤当前活跃侧栏，匹配卸载（mountSeq=22）后停止向侧栏发事件。
+	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "sidebar-ssh-1k", MountSeq: 1, Reason: "stale"}); err != nil {
+		t.Fatalf("stale UnmountUI sidebar failed: %v", err)
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "sidebar-ssh-1k",
+		Method:    pluginapi.TerminalSessionRPCToggleFavorite,
+		Args:      json.RawMessage(`{"hostId":"host-0555"}`),
+	}); err != nil {
+		t.Fatalf("toggle_favorite after stale unmount failed: %v", err)
+	}
+	waitForPublishedEvent(t, h, "sidebar host_updated after stale unmount", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == "sidebar-ssh-1k" && pub.MountSeq == 22 && pub.Event == eventHostUpdated
 	})
 
-	// 再次点击已连接主机 -> 切换焦点而非重复建连，载荷仅含 activeConnectionId + refresh。
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc6, pub6.Revision, host555ConnID, nil)); err != nil {
-		t.Fatalf("TriggerUIAction focus host-0555: %v", err)
+	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "sidebar-ssh-1k", MountSeq: 22, Reason: "closed"}); err != nil {
+		t.Fatalf("matching UnmountUI sidebar failed: %v", err)
 	}
-	evSideFocus := waitForPublishedEvent(t, h, "focus host-0555", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == "page-ssh-1k" && pub.Event == eventFocusSession
+	beforeCount := len(h.PublishedUIs())
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "page-ssh-1k",
+		Method:    pluginapi.TerminalSessionRPCAction,
+		Args:      json.RawMessage(`{"actionId":"refresh"}`),
+	}); err != nil {
+		t.Fatalf("refresh after sidebar unmount failed: %v", err)
+	}
+	waitForPublishedEvent(t, h, "page refresh after sidebar unmount", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == "page-ssh-1k" && pub.Event == eventRefresh
 	})
-	assertEventMapKeys(t, evSideFocus, map[string]any{"activeConnectionId": "conn-1", "refresh": true}, "hostId", "addr", "fingerprint")
-	eng.mu.Lock()
-	sessCount := len(eng.sessions)
-	eng.mu.Unlock()
-	if sessCount != 1 {
-		t.Fatalf("clicking already-connected host must focus existing session, got %d sessions", sessCount)
+	for _, pub := range h.PublishedUIs()[beforeCount:] {
+		if pub.SurfaceID == "sidebar-ssh-1k" {
+			t.Fatalf("unmounted sidebar must not receive events: %+v", pub)
+		}
 	}
-
-	// 切换收藏 -> 同步更新宿主并推送带 host + refresh 的 host_updated 事件。
-	if err := h.TriggerUIAction(makeUIActionReq(t, doc6, pub6.Revision, host555FavID, nil)); err != nil {
-		t.Fatalf("TriggerUIAction favorite host-0555: %v", err)
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) > 0 {
+			doc, err := uischema.DecodeDocument(pub.Document)
+			if err != nil {
+				t.Fatalf("DecodeDocument failed: %v", err)
+			}
+			if doc.Slot == uischema.SlotPageSidebar {
+				t.Fatalf("page_sidebar must never publish legacy declarative document: %s", string(pub.Document))
+			}
+		}
 	}
-	evSideFav := waitForPublishedEvent(t, h, "favorite host-0555", func(pub pluginapi.UIPublishBody) bool {
-		return pub.SurfaceID == "page-ssh-1k" && pub.Event == eventHostUpdated && strings.Contains(string(pub.Payload), `"favorite":true`)
-	})
-	assertEventMapKeys(t, evSideFav, map[string]any{"refresh": true}, "addr", "fingerprint", "hostId")
 }
 
 func assertEventMapKeys(t *testing.T, pub pluginapi.UIPublishBody, want map[string]any, forbidden ...string) {

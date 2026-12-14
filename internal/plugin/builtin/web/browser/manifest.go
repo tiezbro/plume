@@ -340,13 +340,11 @@ func Manifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotPanel,
-				ID:           PanelSlotID,
-				Title:        "浏览器",
-				Icon:         browserIconName,
-				Order:        browserSlotOrder,
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewWebSurface,
+				Kind:  pluginapi.UISlotPanel,
+				ID:    PanelSlotID,
+				Title: "浏览器",
+				Icon:  browserIconName,
+				Order: browserSlotOrder,
 			},
 			{
 				Kind:  pluginapi.UISlotLinkOpener,

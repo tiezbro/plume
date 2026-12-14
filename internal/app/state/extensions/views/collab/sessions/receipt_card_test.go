@@ -271,7 +271,7 @@ func TestBuildReceiptMultiCardLetterIsolationErrorCardAndRPCFallback(t *testing.
 		}),
 		Subscribe: bus.subscribe,
 		Gesture: func(actionID, targetID string) (string, error) {
-			if actionID != rpcMethodOpenSession || targetID != "s-alpha" {
+			if actionID != "openSession" || targetID != "s-alpha" {
 				return "", errors.New("unexpected gesture args")
 			}
 			return "gt-rpc-1", nil

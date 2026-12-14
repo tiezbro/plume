@@ -129,10 +129,10 @@ func TestPanelTaskStripActionsQuoteInjectionAndQueueHandoff(t *testing.T) {
 		case "dispatch_withdraw:tk-q":
 			sawWithdraw = true
 		case rpcSlotInvoke:
-			if call.Args["actionId"] == defaultActionQuote && call.Args["gestureToken"] == "gtok-quote" {
+			if call.Args["actionId"] == defaultActionQuote && call.Args["gestureToken"] == "gtok-openPanel" {
 				sawQuoteInvoke = true
 			}
-			if call.Args["actionId"] == defaultActionQueue && call.Args["gestureToken"] == "gtok-queue" {
+			if call.Args["actionId"] == defaultActionQueue && call.Args["gestureToken"] == "gtok-openPanel" {
 				sawQueueInvoke = true
 			}
 		}

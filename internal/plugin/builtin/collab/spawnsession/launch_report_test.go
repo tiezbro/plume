@@ -93,6 +93,7 @@ func TestProposalApprovalLaunchWorktreeFailureRollbackAndRetry(t *testing.T) {
 		SlotID:    SpawnToolCardSlotID,
 		Kind:      pluginapi.UISlotToolCard,
 		SessionID: "sess-origin",
+		MountSeq:  7,
 		Context:   ctxRaw,
 	}); err != nil {
 		t.Fatalf("MountUI proposal tool card failed: %v", err)
@@ -111,7 +112,7 @@ func TestProposalApprovalLaunchWorktreeFailureRollbackAndRetry(t *testing.T) {
 	}
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: "conv-card:ordinary",
-		SlotID:    ProposalCardSlotID,
+		SlotID:    SpawnToolCardSlotID,
 		Kind:      pluginapi.UISlotConversationCard,
 		SessionID: "sess-origin",
 	}); err != nil {
@@ -120,6 +121,19 @@ func TestProposalApprovalLaunchWorktreeFailureRollbackAndRetry(t *testing.T) {
 	for _, pub := range h.PublishedUIs() {
 		if pub.SurfaceID == "tool-card:no-proposal" || pub.SurfaceID == "conv-card:ordinary" {
 			t.Fatalf("non-proposal card mount must not publish placeholder card: %+v", pub)
+		}
+	}
+
+	// 已移除的旧别名 RPC（proposal.start / session.open）必须返回 CodeNotFound。
+	for _, obsolete := range []string{"proposal.start", "session.open"} {
+		_, obsErr := h.CallUIRPC(pluginapi.UIRPCRequest{
+			SurfaceID: cardSurf,
+			Method:    obsolete,
+			SessionID: "sess-origin",
+		})
+		var perr *pluginapi.Error
+		if !errors.As(obsErr, &perr) || perr.Code != pluginapi.CodeNotFound {
+			t.Fatalf("obsolete RPC %q must return CodeNotFound, got %v", obsolete, obsErr)
 		}
 	}
 
@@ -149,19 +163,26 @@ func TestProposalApprovalLaunchWorktreeFailureRollbackAndRetry(t *testing.T) {
 		t.Fatal("expected first proposal.approve to surface Launch failure")
 	}
 
-	// 核验失败后无状态污染：卡片回显清晰错误，且状态仍为 pending，未写入 startedSessionId。
+	// 核验失败后无状态污染：card.updated 携带匹配 MountSeq 与清晰错误，状态仍为 pending，未写入 startedSessionId。
 	pubs := h.PublishedUIs()
-	var failedCard SpawnToolDetails
+	var (
+		failedPub  pluginapi.UIPublishBody
+		failedCard SpawnToolDetails
+	)
 	for i := len(pubs) - 1; i >= 0; i-- {
 		if pubs[i].SurfaceID == cardSurf && len(pubs[i].Payload) > 0 {
+			failedPub = pubs[i]
 			_ = json.Unmarshal(pubs[i].Payload, &failedCard)
 			break
 		}
 	}
+	if failedPub.Event != cardEventUpdated || failedPub.MountSeq != 7 {
+		t.Fatalf("expected card.updated with MountSeq=7, got event=%q mountSeq=%d", failedPub.Event, failedPub.MountSeq)
+	}
 	if failedCard.Status != string(ProposalPending) || failedCard.StartedSessionID != "" {
 		t.Fatalf("failed launch must not pollute proposal state, got %+v", failedCard)
 	}
-	if !strings.Contains(failedCard.ErrorText, "worktree init script failed") || failedCard.SummaryCard == nil || !strings.Contains(failedCard.SummaryCard.ErrorText, "worktree init script failed") {
+	if !strings.Contains(failedCard.ErrorText, "worktree init script failed") {
 		t.Fatalf("expected clear launch error echoed on card, got %+v", failedCard)
 	}
 

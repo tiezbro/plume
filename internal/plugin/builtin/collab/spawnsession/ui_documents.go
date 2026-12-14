@@ -1,5 +1,5 @@
-// ui_documents.go 纯函数构建 native_settings、composer_above 与 environment_section 的 uischema.Document，
-// 并提供 SurfaceID 编解码与 ui.action 字段读取辅助函数。
+// ui_documents.go 纯函数构建 native_settings 与 environment_section 的 uischema.Document、
+// composer.updated 业务事件载荷，并提供 SurfaceID 编解码与 ui.action 字段读取辅助函数。
 package spawnsession
 
 import (
@@ -12,13 +12,12 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-type linkedComposerView struct {
-	Locale            string
-	SelfLink          SpawnLink
-	IsSpawned         bool
-	Children          []SpawnLink
-	WorktreeStatus    pluginapi.WorktreeStatusResponse
-	HasWorktreeStatus bool
+type composerStatePayload struct {
+	SessionID string                            `json:"sessionId,omitempty"`
+	Offer     *offerCardPayload                 `json:"offer,omitempty"`
+	Link      *SpawnLink                        `json:"link,omitempty"`
+	Children  []SpawnLink                       `json:"children,omitempty"`
+	Worktree  *pluginapi.WorktreeStatusResponse `json:"worktree,omitempty"`
 }
 
 func buildSettingsDocument(locale string, offersEnabled bool, dismissedCount, activeLinks int) uischema.Document {
@@ -73,218 +72,6 @@ func buildSettingsDocument(locale string, offersEnabled bool, dismissedCount, ac
 			},
 		},
 	}
-}
-
-func buildOfferComposerDocument(locale string, offer PendingOffer) uischema.Document {
-	txt := textsForLocale(locale)
-	effortVal := strings.ToLower(strings.TrimSpace(offer.ThinkingEffort))
-	switch effortVal {
-	case "off", "low", "medium", "high":
-	default:
-		effortVal = "default"
-	}
-
-	return uischema.Document{
-		SchemaVersion: uischema.SchemaVersion,
-		Slot:          uischema.SlotComposerAbove,
-		ID:            ComposerAboveSlotID,
-		Title:         txt.offerHeadline,
-		Subtitle:      sanitizeSingleLine(offer.Title, uischema.MaxTooltipRunes),
-		Badge:         txt.offerPendingBadge,
-		Icon:          "git-fork",
-		Priority:      pluginPriority,
-		Nodes: []uischema.Node{
-			{
-				Kind: uischema.NodeStack,
-				Gap:  8,
-				Children: []uischema.Node{
-					{
-						Kind: uischema.NodeText,
-						Text: sanitizeSingleLine(firstNonEmpty(offer.Title, txt.offerHeadline), uischema.MaxTextRunes),
-					},
-					{
-						Kind:  uischema.NodeRow,
-						Gap:   8,
-						Align: "center",
-						Wrap:  true,
-						Children: []uischema.Node{
-							{
-								Kind:    uischema.NodeToggle,
-								ID:      ctrlOfferWorktree,
-								Label:   txt.labelWorktree,
-								Value:   offer.UseWorktree,
-								Tooltip: txt.labelWorktreeTip,
-							},
-							{
-								Kind:        uischema.NodeInput,
-								ID:          ctrlOfferModel,
-								Label:       txt.labelModel,
-								Value:       strings.TrimSpace(offer.Model),
-								Placeholder: txt.labelModelHint,
-							},
-							{
-								Kind:  uischema.NodeSelect,
-								ID:    ctrlOfferEffort,
-								Label: txt.labelThinking,
-								Value: effortVal,
-								Options: []uischema.Option{
-									{ID: "default", Label: txt.effortDefault},
-									{ID: "off", Label: txt.effortOff},
-									{ID: "low", Label: txt.effortLow},
-									{ID: "medium", Label: txt.effortMedium},
-									{ID: "high", Label: txt.effortHigh},
-								},
-							},
-						},
-					},
-					{
-						Kind:  uischema.NodeRow,
-						Gap:   8,
-						Align: "center",
-						Wrap:  true,
-						Children: []uischema.Node{
-							{
-								Kind:  uischema.NodeButton,
-								ID:    actionOfferAccept,
-								Label: txt.btnOfferOpenNew,
-								Icon:  "square-pen",
-								Style: uischema.StylePrimary,
-							},
-							{
-								Kind:  uischema.NodeButton,
-								ID:    actionOfferDecline,
-								Label: txt.btnOfferStayHere,
-								Style: uischema.StyleSecondary,
-							},
-							{
-								Kind:  uischema.NodeButton,
-								ID:    actionOfferNeverAsk,
-								Label: txt.btnOfferNeverAsk,
-								Style: uischema.StyleGhost,
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-}
-
-func buildLinkedComposerDocument(view linkedComposerView) (uischema.Document, map[string]string) {
-	txt := textsForLocale(view.Locale)
-	if !view.IsSpawned && len(view.Children) == 0 {
-		return uischema.Document{
-			SchemaVersion: uischema.SchemaVersion,
-			Slot:          uischema.SlotComposerAbove,
-			ID:            ComposerAboveSlotID,
-			Title:         txt.composerAboveTitle,
-			Icon:          "git-fork",
-			Priority:      pluginPriority,
-			Disabled:      true,
-		}, nil
-	}
-
-	bindings := make(map[string]string)
-	rowNodes := make([]uischema.Node, 0, 8)
-	badgeText := ""
-
-	if view.IsSpawned && strings.TrimSpace(view.SelfLink.OriginSessionID) != "" {
-		originTarget := firstNonEmpty(view.SelfLink.CallIn, view.SelfLink.OriginSessionID)
-		bindings[actionOpenOrigin] = originTarget
-		rowNodes = append(rowNodes,
-			uischema.Node{
-				Kind: uischema.NodeBadge,
-				Text: txt.labelOrigin,
-				Tone: uischema.ToneInfo,
-			},
-			uischema.Node{
-				Kind:            uischema.NodeButton,
-				ID:              actionOpenOrigin,
-				Label:           txt.btnBackOrigin,
-				Icon:            "arrow-up-left",
-				Style:           uischema.StyleGhost,
-				RequiresGesture: true,
-			},
-		)
-	}
-
-	if wtBadge, wtTone := formatWorktreeBadge(txt, view); wtBadge != "" {
-		badgeText = wtBadge
-		rowNodes = append(rowNodes, uischema.Node{
-			Kind: uischema.NodeBadge,
-			Text: sanitizeSingleLine(wtBadge, uischema.MaxLabelRunes),
-			Tone: wtTone,
-			Icon: "git",
-		})
-	}
-
-	if len(view.Children) > 0 {
-		summary := txt.formatLinkedSummary(len(view.Children))
-		if badgeText == "" {
-			badgeText = summary
-		}
-		rowNodes = append(rowNodes, uischema.Node{
-			Kind: uischema.NodeBadge,
-			Text: summary,
-			Tone: uischema.ToneNeutral,
-		})
-		limit := min(len(view.Children), 4)
-		for i := 0; i < limit; i++ {
-			ch := view.Children[i]
-			actID := fmt.Sprintf("%s%d", actionOpenPrefix, i)
-			bindings[actID] = ch.ChildSessionID
-			btnLabel := sanitizeSingleLine(fmt.Sprintf("%s · %s", firstNonEmpty(ch.Title, ch.Name, ch.ChildSessionID), txt.linkStatusLabel(ch.Status)), 48)
-			rowNodes = append(rowNodes, uischema.Node{
-				Kind:            uischema.NodeButton,
-				ID:              actID,
-				Label:           btnLabel,
-				Icon:            "arrow-up-right",
-				Style:           uischema.StyleSecondary,
-				RequiresGesture: true,
-			})
-		}
-	}
-
-	return uischema.Document{
-		SchemaVersion: uischema.SchemaVersion,
-		Slot:          uischema.SlotComposerAbove,
-		ID:            ComposerAboveSlotID,
-		Title:         txt.composerAboveTitle,
-		Badge:         sanitizeSingleLine(badgeText, uischema.MaxLabelRunes),
-		Icon:          "git-fork",
-		Priority:      pluginPriority,
-		Nodes: []uischema.Node{
-			{
-				Kind:     uischema.NodeRow,
-				Gap:      6,
-				Align:    "center",
-				Wrap:     true,
-				Children: rowNodes,
-			},
-		},
-	}, bindings
-}
-
-func formatWorktreeBadge(txt spawnTexts, view linkedComposerView) (string, uischema.Tone) {
-	branch := strings.TrimSpace(view.SelfLink.WorktreeBranch)
-	st := view.WorktreeStatus
-	if view.HasWorktreeStatus && st.HasActiveWorktree {
-		branch = firstNonEmpty(st.Branch, st.CurrentBranch, branch)
-		switch {
-		case st.Detached || !st.Exists:
-			return firstNonEmpty(branch, txt.wtDetached) + " · " + txt.wtDetached, uischema.ToneWarning
-		case st.Conflicted:
-			return firstNonEmpty(branch, txt.labelWorktreeBr) + " · " + txt.wtConflicted, uischema.ToneDanger
-		case st.Dirty || len(st.Uncommitted) > 0:
-			return firstNonEmpty(branch, txt.labelWorktreeBr) + " · " + txt.wtDirty, uischema.ToneWarning
-		default:
-			return firstNonEmpty(branch, txt.wtClean), uischema.ToneSuccess
-		}
-	}
-	if branch != "" {
-		return branch, uischema.ToneInfo
-	}
-	return "", uischema.ToneNeutral
 }
 
 func buildEnvironmentSectionDocument(locale string, children []SpawnLink) (uischema.Document, map[string]string) {

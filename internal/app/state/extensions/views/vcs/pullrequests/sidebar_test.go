@@ -637,13 +637,16 @@ func TestSidebarInitQueryAndOpenSettingsGestureError(t *testing.T) {
 		t.Fatalf("InitialContext.query=deadlock 应立即过滤列表，texts=%q", tt.Texts())
 	}
 
-	// MF-03：仅挂 BuildSidebar（无 ws.applyResult）点击设置按钮应经 v.Gesture("openSettings","") 调 pr.open_settings。
+	// MF-03：仅挂 BuildSidebar（无 ws.applyResult）点击设置按钮应经 v.Gesture("openPanel","settings") 调 pr.open_settings。
 	if err := tt.Click(msg.SettingsNavHosting()); err != nil {
 		t.Fatalf("点击侧栏设置按钮失败: %v", err)
 	}
 	prPageTestStepFrames(tt, 2)
-	if rpc.openSettingsCt != 1 || len(rpc.openSettingsToks) != 1 || rpc.openSettingsToks[0] != "tok-openSettings" {
+	if rpc.openSettingsCt != 1 || len(rpc.openSettingsToks) != 1 || rpc.openSettingsToks[0] != "tok-openPanel" {
 		t.Fatalf("侧栏设置按钮应携带手势令牌调用 pr.open_settings，ct=%d toks=%v", rpc.openSettingsCt, rpc.openSettingsToks)
+	}
+	if len(rpc.gestureCalls) != 1 || rpc.gestureCalls[0] != "openPanel:settings" {
+		t.Fatalf("侧栏设置按钮手势必须精确绑定 openPanel:settings，got=%v", rpc.gestureCalls)
 	}
 
 	// 后端或手势报错必须显式反馈在侧栏，不得静默吞错。

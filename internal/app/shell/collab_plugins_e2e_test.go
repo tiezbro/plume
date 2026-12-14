@@ -35,7 +35,9 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager 失败: %v", err)
+	}
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
@@ -114,7 +116,8 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 	h.app.Settings.SettingsSection = state.SecAgents
 	h.app.Signals.Notify()
 	h.applyUntil("plume.subagents 原生设置页渲染就绪", func() bool {
-		return h.tester.HasText("角色列表与模型配置") && h.tester.HasText("自定义角色编辑器")
+		h.tester.Frame()
+		return h.tester.HasText("内置智能体") && h.tester.HasText("新建")
 	})
 	h.app.Settings.SettingsOpen = false
 	h.app.Signals.Notify()

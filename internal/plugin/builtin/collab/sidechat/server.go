@@ -1,5 +1,5 @@
 // server.go 实现 plume.side-chat 纯 v2 契约插件服务端装配（NewServer / ContractSpec）、
-// 启动期旧设置一次性迁入 KV、状态恢复、UI 挂载/卸载、语言切换与 /side 斜杠命令入口。
+// 启动期旧设置一次性迁入 KV、状态恢复、MultiInstance 单标签面板挂载/卸载与 /side 斜杠命令入口。
 package sidechat
 
 import (
@@ -20,6 +20,14 @@ type mountedPanelState struct {
 	SurfaceID       string
 	SlotID          string
 	ParentSessionID string
+	PanelTabID      int
+	BindingTabID    string
+	SideSessionID   string
+	MountSeq        uint64
+	LastTitle       string
+	HasSyncedTitle  bool
+	LastUnread      bool
+	HasSyncedUnread bool
 }
 
 type mountedCardState struct {
@@ -28,6 +36,13 @@ type mountedCardState struct {
 	SessionID string
 	CallID    string
 	TaskID    string
+	MountSeq  uint64
+}
+
+type mountedSettingsSurface struct {
+	SurfaceID string
+	SlotID    string
+	MountSeq  uint64
 }
 
 type sideChatService struct {
@@ -42,23 +57,21 @@ type sideChatService struct {
 	publishMu sync.Mutex
 	mu        sync.Mutex
 
-	host           *pluginsdk.Host
-	locale         string
-	settings       Settings
-	settingsActive bool
-	activeParentID string
-	bindings       *bindingStore
-	marks          map[string]ReadMark
-	changes        *changeTracker
-	dispatches     map[string]dispatchRecord
-	dispatchOrder  []string
-	pendingClose   map[string]*pendingClosePrompt
-	mountedPanels  map[string]mountedPanelState
-	mountedCards   map[string]mountedCardState
-	publishedStart map[string]bool
-	modelOptions   []modelOption
-	modelOptionMap map[string]string
-	revs           map[string]uint64
+	host            *pluginsdk.Host
+	locale          string
+	settings        Settings
+	activeParentID  string
+	bindings        *bindingStore
+	marks           map[string]ReadMark
+	changes         *changeTracker
+	dispatches      map[string]dispatchRecord
+	dispatchOrder   []string
+	pendingClose    map[string]*pendingClosePrompt
+	mountedPanels   map[string]mountedPanelState
+	mountedCards    map[string]mountedCardState
+	mountedSettings map[string]mountedSettingsSurface
+	publishedStart  map[string]bool
+	revs            map[string]uint64
 }
 
 // NewServer 构造发行身份参数化的 plume.side-chat 纯契约插件服务端与对应 v2 清单。
@@ -77,20 +90,20 @@ func NewServer(id pluginapi.Identity, seed ...*Settings) (*pluginsdk.Server, plu
 	}
 
 	svc := &sideChatService{
-		identity:       normID,
-		seed:           clonedSeed,
-		readyCh:        make(chan struct{}),
-		locale:         srv.Locale(),
-		bindings:       newBindingStore(),
-		marks:          make(map[string]ReadMark),
-		changes:        newChangeTracker(),
-		dispatches:     make(map[string]dispatchRecord),
-		pendingClose:   make(map[string]*pendingClosePrompt),
-		mountedPanels:  make(map[string]mountedPanelState),
-		mountedCards:   make(map[string]mountedCardState),
-		publishedStart: make(map[string]bool),
-		modelOptionMap: make(map[string]string),
-		revs:           make(map[string]uint64),
+		identity:        normID,
+		seed:            clonedSeed,
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		bindings:        newBindingStore(),
+		marks:           make(map[string]ReadMark),
+		changes:         newChangeTracker(),
+		dispatches:      make(map[string]dispatchRecord),
+		pendingClose:    make(map[string]*pendingClosePrompt),
+		mountedPanels:   make(map[string]mountedPanelState),
+		mountedCards:    make(map[string]mountedCardState),
+		mountedSettings: make(map[string]mountedSettingsSurface),
+		publishedStart:  make(map[string]bool),
+		revs:            make(map[string]uint64),
 	}
 
 	// 以下注册均采用静态合法标识与非空处理器，在未启动的新 Server 上恒定成功。
@@ -153,7 +166,6 @@ func (s *sideChatService) handleStarted(ctx context.Context, host *pluginsdk.Hos
 		if host != nil {
 			s.locale = host.Locale()
 		}
-		s.settingsActive = true
 		s.mu.Unlock()
 
 		qCtx, cancel := detachedGlobalContext(ctx, hostQueryTimeout)
@@ -161,15 +173,6 @@ func (s *sideChatService) handleStarted(ctx context.Context, host *pluginsdk.Hos
 
 		s.loadOrMigrateSettings(qCtx, host)
 		s.restorePersistedState(qCtx, host)
-
-		if models := fetchAvailableModels(qCtx, host); len(models) > 0 {
-			s.mu.Lock()
-			s.modelOptions = models
-			s.mu.Unlock()
-		}
-
-		// 启动期设置文档发布失败将在后续 ui.mount 自动补发，不阻断握手就绪。
-		_ = s.publishSettings(qCtx, host)
 	})
 }
 
@@ -310,44 +313,74 @@ func (s *sideChatService) handleUIMount(ctx context.Context, req pluginapi.UIMou
 
 	switch {
 	case req.Kind == pluginapi.UISlotNativeSettings || req.SlotID == SettingsSlotID:
-		if models := fetchAvailableModels(ctx, h); len(models) > 0 {
-			s.mu.Lock()
-			s.modelOptions = models
-			s.mu.Unlock()
-		}
+		surfID := firstNonEmpty(req.SurfaceID, SettingsSlotID)
+		slotID := firstNonEmpty(req.SlotID, SettingsSlotID)
 		s.mu.Lock()
-		s.settingsActive = true
+		if prev, exists := s.mountedSettings[surfID]; exists && req.MountSeq > 0 && prev.MountSeq > 0 && req.MountSeq < prev.MountSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		ms := mountedSettingsSurface{
+			SurfaceID: surfID,
+			SlotID:    slotID,
+			MountSeq:  req.MountSeq,
+		}
+		s.mountedSettings[surfID] = ms
 		s.mu.Unlock()
-		return s.publishSettings(ctx, h)
+		return s.publishSettingsSurface(ctx, h, ms)
 
 	case req.Kind == pluginapi.UISlotPanel || req.SlotID == PanelSlotID:
-		parentID := s.resolveTopParentID(ctx, h, req.SessionID)
+		surfID := firstNonEmpty(req.SurfaceID, PanelSlotID)
 		slotID := firstNonEmpty(req.SlotID, PanelSlotID)
-		s.mu.Lock()
-		s.mountedPanels[req.SurfaceID] = mountedPanelState{
-			SurfaceID:       req.SurfaceID,
-			SlotID:          slotID,
-			ParentSessionID: parentID,
-		}
-		if parentID != "" {
-			s.activeParentID = parentID
-			if active, ok := s.bindings.activeTab(parentID); ok && active.SideID != "" {
-				delete(s.bindings.unreadBySide, active.SideID)
+		args := parsePanelMountArgs(surfID, req.Context)
+
+		reqSideID := args.SideSessionID
+		parentID := args.ParentSessionID
+		if rawSID := strings.TrimSpace(req.SessionID); rawSID != "" {
+			s.mu.Lock()
+			bound, isBoundSide := s.bindings.tabForSide(rawSID)
+			s.mu.Unlock()
+			if isBoundSide {
+				if reqSideID == "" {
+					reqSideID = rawSID
+				}
+				if parentID == "" {
+					parentID = bound.ParentID
+				}
+			} else if parentID == "" {
+				parentID = s.resolveTopParentID(ctx, h, rawSID)
 			}
 		}
+		if parentID == "" && reqSideID != "" {
+			parentID = s.resolveTopParentID(ctx, h, reqSideID)
+		}
+		if parentID == "" {
+			parentID = s.resolveTopParentID(ctx, h, "")
+		}
+
+		s.mu.Lock()
+		panel, accepted := s.bindMountedPanelLocked(surfID, slotID, parentID, reqSideID, args.BindingTabID, args.TabKeyToken, args.PanelTabID, req.MountSeq)
 		s.mu.Unlock()
-		if err := s.publishPanelSurface(ctx, h, req.SurfaceID, slotID, parentID); err != nil {
+		if !accepted {
+			return nil
+		}
+		panel = s.ensureMountedPanelBinding(ctx, h, panel, reqSideID, args.BindingTabID, args.TabKeyToken, req.SessionID)
+		if err := s.publishPanelSurface(ctx, h, panel); err != nil {
 			return err
 		}
-		if parentID != "" {
-			_ = s.publishStartPaneForParent(ctx, h, parentID)
+		if panel.ParentSessionID != "" {
+			_ = s.publishStartPaneForParent(ctx, h, panel.ParentSessionID)
 		}
 		return nil
 
 	case req.Kind == pluginapi.UISlotToolCard || req.SlotID == DispatchCardSlotID:
 		st := s.parseMountedDispatchCard(req)
 		s.mu.Lock()
-		s.mountedCards[req.SurfaceID] = st
+		if prev, exists := s.mountedCards[st.SurfaceID]; exists && st.MountSeq > 0 && prev.MountSeq > 0 && st.MountSeq < prev.MountSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		s.mountedCards[st.SurfaceID] = st
 		s.mu.Unlock()
 		return s.publishDispatchCardSurface(ctx, h, st)
 
@@ -362,8 +395,21 @@ func (s *sideChatService) handleUIUnmount(_ context.Context, body pluginapi.UIUn
 		return nil
 	}
 	s.mu.Lock()
-	delete(s.mountedPanels, sid)
-	delete(s.mountedCards, sid)
+	if cur, ok := s.mountedPanels[sid]; ok {
+		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
+			delete(s.mountedPanels, sid)
+		}
+	}
+	if cur, ok := s.mountedCards[sid]; ok {
+		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
+			delete(s.mountedCards, sid)
+		}
+	}
+	if cur, ok := s.mountedSettings[sid]; ok {
+		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
+			delete(s.mountedSettings, sid)
+		}
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -376,7 +422,6 @@ func (s *sideChatService) handleLocaleChanged(ctx context.Context, locale string
 
 	s.mu.Lock()
 	s.locale = pluginapi.NormalizeLocale(locale)
-	settingsActive := s.settingsActive
 	panels := make([]mountedPanelState, 0, len(s.mountedPanels))
 	for _, p := range s.mountedPanels {
 		panels = append(panels, p)
@@ -392,13 +437,8 @@ func (s *sideChatService) handleLocaleChanged(ctx context.Context, locale string
 	s.mu.Unlock()
 
 	slices.Sort(startParents)
-	if settingsActive {
-		if err := s.publishSettings(ctx, h); err != nil {
-			return err
-		}
-	}
 	for _, p := range panels {
-		_ = s.publishPanelSurface(ctx, h, p.SurfaceID, p.SlotID, p.ParentSessionID)
+		_ = s.publishPanelSurface(ctx, h, p)
 	}
 	for _, c := range cards {
 		_ = s.publishDispatchCardSurface(ctx, h, c)
@@ -455,16 +495,34 @@ func (s *sideChatService) handleSlashCommand(
 			preferActive: true,
 		})
 	} else {
-		tab, err = s.activateOrCreateTab(ctx, h, activateTabOpts{
-			parentID:      parentID,
-			allowReuse:    false,
-			initialPrompt: question,
-		})
+		// 若当前父会话已有尚无消息的空白侧聊标签（如刚展开侧聊面板自动建好的空会话），直接复用并发送问题，避免遗留孤立空标签。
+		var reusedEmpty tabBinding
+		s.mu.Lock()
+		if cand, ok := s.bindings.activeTab(parentID); ok && cand.SideID != "" {
+			reusedEmpty = cand
+		}
+		s.mu.Unlock()
+		if reusedEmpty.SideID != "" && !s.sideSessionHasMessages(ctx, h, reusedEmpty.SideID) {
+			if _, startErr := h.Subsessions().Start(ctx, pluginapi.SubsessionStartRequest{
+				SessionID: reusedEmpty.SideID,
+				Prompt:    question,
+			}); startErr != nil {
+				return pluginapi.CommandExecResponse{}, startErr
+			}
+			tab = reusedEmpty
+		} else {
+			tab, err = s.activateOrCreateTab(ctx, h, activateTabOpts{
+				parentID:      parentID,
+				allowReuse:    false,
+				initialPrompt: question,
+			})
+		}
 	}
 	if err != nil {
 		return pluginapi.CommandExecResponse{}, err
 	}
 
+	s.bindTabToMountedPanel("", tab, false)
 	_ = s.publishPanelsForParent(ctx, h, parentID)
 	_ = s.publishStartPaneForParent(ctx, h, parentID)
 

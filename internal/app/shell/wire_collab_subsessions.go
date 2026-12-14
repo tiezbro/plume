@@ -1,5 +1,5 @@
 // wire_collab_subsessions.go 集中装配轨道一三套纯契约协作插件（plume.spawn-session / plume.side-chat /
-// plume.subagents）的种子迁移、child_session 原生视图、无锁角色策略、capext 网关与面板门面（零互斥锁）。
+// plume.subagents）的种子迁移、11 个协作原生视图静态注册（V04–V14）、无锁角色策略、capext 网关与面板门面（零互斥锁）。
 package shell
 
 import (
@@ -20,23 +20,31 @@ import (
 	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
+	viewsreview "plume/internal/app/state/extensions/views/collab/review"
+	viewssessions "plume/internal/app/state/extensions/views/collab/sessions"
+	viewssidechat "plume/internal/app/state/extensions/views/collab/sidechat"
+	viewsspawn "plume/internal/app/state/extensions/views/collab/spawnsession"
+	viewssubagents "plume/internal/app/state/extensions/views/collab/subagents"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/kit/modelpicker"
 	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
-	"plume/internal/core/agent/prompt"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	corescripts "plume/internal/core/workspace/project/scripts"
+	"plume/internal/infra/locales"
+	collabreview "plume/internal/plugin/builtin/collab/review"
+	collabsessions "plume/internal/plugin/builtin/collab/sessions"
 	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
 	collabspawnsession "plume/internal/plugin/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
-	turnengine "plume/internal/plugin/engine"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
+	"plume/internal/ui/engines/pluginsurface"
 )
 
-const collabRolePolicyHookName = "plume.collab.role-policy"
+const reviewBriefCardSlotID = "review-brief-card"
 
 // registerCollabSubsessionContractPlugins 将三套轨道一纯契约协作插件注册入微内核，并迁移旧版 Prefs 种子。
 func registerCollabSubsessionContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
@@ -67,107 +75,100 @@ func registerCollabSubsessionContractPlugins(a *state.App, rt *pluginruntime.Run
 	)
 }
 
-// registerCollabChildSessionViews 向 pluginui.Manager 注册通用 child_session 宿主原生视图渲染器。
-func (a *app) registerCollabChildSessionViews() {
-	if a == nil || a.pluginUIMgr == nil {
-		return
+// registerCollabNativeViews 在 pluginui.Manager 上静态注册全部 11 个协作插件原生视图入口（V04–V14）。
+func (a *app) registerCollabNativeViews(mgr *pluginui.Manager) error {
+	if a == nil || mgr == nil {
+		return pluginui.ErrManagerClosed
 	}
-	pluginui.RegisterChildSessionNativeViews(a.pluginUIMgr, pluginui.ChildSessionNativeDeps{
-		App: &a.App, TranscriptHost: &a.chat.transcript,
-		ResolveEngineMeta: func(provider string) (pluginui.ChildSessionEngineMeta, bool) {
-			rt := a.pluginRT.Load()
-			if rt == nil {
-				return pluginui.ChildSessionEngineMeta{}, false
-			}
-			meta, ok := turnengine.LookupEngineDisplayMeta(rt.AgentRegistry(), provider)
-			return pluginui.ChildSessionEngineMeta{DisplayName: meta.DisplayName, Icon: meta.Icon}, ok
-		},
+	reg := func(pid string, slot pluginapi.UISlotKind, slotID string, fn pluginui.NativeViewRenderer) error {
+		return mgr.RegisterNativeView(pluginui.NativeViewKey{PluginID: pid, Slot: slot, SlotID: slotID}, fn)
+	}
+	spawnView := func(build func(pluginsurface.View, viewsspawn.Deps)) pluginui.NativeViewRenderer {
+		return func(v pluginsurface.View) {
+			build(v, viewsspawn.Deps{ModelPicker: a.collabModelPicker(v)})
+		}
+	}
+	sideView := func(build func(pluginsurface.View, viewssidechat.Deps)) pluginui.NativeViewRenderer {
+		return func(v pluginsurface.View) {
+			build(v, viewssidechat.Deps{
+				ModelPicker: a.collabModelPicker(v),
+				BuildChild:  a.collabSideChatChildBuilder(v),
+			})
+		}
+	}
+	subView := func(build func(pluginsurface.View, viewssubagents.Deps)) pluginui.NativeViewRenderer {
+		return func(v pluginsurface.View) {
+			build(v, viewssubagents.Deps{
+				ModelPicker:   a.collabModelPicker(v),
+				BuildChild:    a.collabSubagentChildBuilder(v),
+				EngineMeta:    a.collabEngineMeta,
+				DraftInParent: a.collabDraftInParent(v),
+			})
+		}
+	}
+	return errors.Join(
+		// V04 / V05: review & sessions
+		reg(collabreview.PluginID, pluginapi.UISlotToolCard, reviewBriefCardSlotID, func(v pluginsurface.View) {
+			viewsreview.BuildBrief(v, viewsreview.Deps{Preview: a.collabPreviewFile(v)})
+		}),
+		reg(collabsessions.PluginID, pluginapi.UISlotToolCard, collabsessions.SendMessageCardSlotID, func(v pluginsurface.View) {
+			viewssessions.BuildReceipt(v, viewssessions.Deps{OpenSession: a.collabOpenSession})
+		}),
+		// V06–V08: spawn-session
+		reg(collabspawnsession.PluginID, pluginapi.UISlotRequestCard, collabspawnsession.OfferRequestSlotID, spawnView(viewsspawn.BuildOffer)),
+		reg(collabspawnsession.PluginID, pluginapi.UISlotToolCard, collabspawnsession.SpawnToolCardSlotID, spawnView(viewsspawn.BuildToolCard)),
+		reg(collabspawnsession.PluginID, pluginapi.UISlotComposerAbove, collabspawnsession.ComposerAboveSlotID, spawnView(viewsspawn.BuildComposer)),
+		// V09–V11: side-chat
+		reg(collabsidechat.PluginID, pluginapi.UISlotPanel, collabsidechat.PanelSlotID, sideView(viewssidechat.BuildPanel)),
+		reg(collabsidechat.PluginID, pluginapi.UISlotToolCard, collabsidechat.DispatchCardSlotID, sideView(viewssidechat.BuildDispatch)),
+		reg(collabsidechat.PluginID, pluginapi.UISlotNativeSettings, collabsidechat.SettingsSlotID, sideView(viewssidechat.BuildSettings)),
+		// V12–V14: subagents
+		reg(collabsubagents.PluginID, pluginapi.UISlotPanel, collabsubagents.PanelSlotID, subView(viewssubagents.BuildPanel)),
+		reg(collabsubagents.PluginID, pluginapi.UISlotToolCard, collabsubagents.ToolCardSlotID, subView(viewssubagents.BuildTask)),
+		reg(collabsubagents.PluginID, pluginapi.UISlotNativeSettings, collabsubagents.SettingsSlotID, subView(viewssubagents.BuildSettings)),
+	)
+}
+
+// collabModelPicker 按 (windowID, paneID, surfaceID, key) 严格隔离 modelpicker.State（纯 string 键、零锁、卸载即清）。
+func (a *app) collabModelPicker(v pluginsurface.View) func(key, selected string, choose func(string)) {
+	states := map[string]*modelpicker.State{}
+	ui.OnCleanup(func() {
+		for k, st := range states {
+			st.Close()
+			delete(states, k)
+		}
 	})
-}
-
-// collabRolePolicyStore 以纯 string 键 sync.Map 维护子会话角色工具边界与附加系统提示词（零互斥锁、无 UI 指针键）。
-type collabRolePolicyStore struct {
-	policies sync.Map // sessionID(string) -> capext.RoleToolPolicy
-}
-
-func (s *collabRolePolicyStore) Apply(policy capext.RoleToolPolicy) {
-	if sid := strings.TrimSpace(policy.SessionID); s != nil && sid != "" {
-		policy.SessionID = sid
-		s.policies.Store(sid, policy)
-	}
-}
-
-func (s *collabRolePolicyStore) Clear(sessionID string) {
-	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
-		s.policies.Delete(sid)
-	}
-}
-
-func (s *collabRolePolicyStore) Lookup(sessionID string) (capext.RoleToolPolicy, bool) {
-	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
-		if raw, ok := s.policies.Load(sid); ok {
-			pol, valid := raw.(capext.RoleToolPolicy)
-			return pol, valid
+	return func(key, selected string, choose func(string)) {
+		scopeKey := fmt.Sprintf("%s|%s|%s|%s", v.WindowID, v.PaneID, v.SurfaceID, key)
+		st := states[scopeKey]
+		if st == nil {
+			st = &modelpicker.State{}
+			states[scopeKey] = st
 		}
-	}
-	return capext.RoleToolPolicy{}, false
-}
-
-func (s *collabRolePolicyStore) WrapToolFilter(base agent.SessionToolFilter) agent.SessionToolFilter {
-	return func(sessionID string, t agent.Tool) bool {
-		if base != nil && !base(sessionID, t) {
-			return false
+		sel := strings.TrimSpace(selected)
+		readSel := func() string { return sel }
+		readOpts := func() []modelpicker.Option {
+			_ = a.Signals.Signal(kit.DomainSettings).Get()
+			return collabModelPickerOptions(a.Models)
 		}
-		pol, ok := s.Lookup(sessionID)
-		if t == nil || !ok {
-			return true
-		}
-		name := strings.ToLower(strings.TrimSpace(t.Definition().Name))
-		shortName := name[strings.LastIndex(name, "/")+1:]
-		if matchesPolicyToolList(pol.ToolDenylist, name, shortName) {
-			return false
-		}
-		if len(pol.ToolAllowlist) > 0 && !matchesPolicyToolList(pol.ToolAllowlist, name, shortName) {
-			return false
-		}
-		return !pol.ReadOnly || t.ReadOnly() || shortName == collabsubagents.ToolYield || shortName == "todo_write"
-	}
-}
-
-func matchesPolicyToolList(list []string, fullName, shortName string) bool {
-	for _, item := range list {
-		if n := strings.ToLower(strings.TrimSpace(item)); n != "" && (n == fullName || n == shortName) {
-			return true
-		}
-	}
-	return false
-}
-
-type rolePolicyPromptHook struct{ store *collabRolePolicyStore }
-
-func (h rolePolicyPromptHook) StaticPromptSections(ctx agent.PromptHookContext) []prompt.Section {
-	pol, ok := h.store.Lookup(ctx.SessionID)
-	if !ok || strings.TrimSpace(pol.SystemPromptAppend) == "" {
-		return nil
-	}
-	return []prompt.Section{{
-		ID: "collab:role-policy:" + cmp.Or(strings.TrimSpace(pol.Role), "subagent"), Category: "role", Text: strings.TrimSpace(pol.SystemPromptAppend),
-	}}
-}
-
-func (rolePolicyPromptHook) DynamicPromptSections(agent.PromptHookContext) []prompt.Section {
-	return nil
-}
-
-func (s *collabRolePolicyStore) AgentHook() agent.Hook {
-	return agent.Hook{
-		Name:       collabRolePolicyHookName,
-		Order:      15,
-		PromptHook: rolePolicyPromptHook{store: s},
-		SessionReadOnly: func(sessionID string) bool {
-			pol, ok := s.Lookup(sessionID)
-			return ok && pol.ReadOnly
-		},
+		modelpicker.BuildTrigger(st, modelpicker.TriggerSpec{
+			Key:                scopeKey + "-trigger",
+			SelectedID:         readSel,
+			Options:            readOpts,
+			FollowDefaultLabel: locales.SettingsSideChatModelFollow,
+			Width:              168,
+		})
+		modelpicker.BuildPopover(st, modelpicker.Spec{
+			Key:                scopeKey + "-popover",
+			SelectedID:         readSel,
+			Options:            readOpts,
+			FollowDefaultLabel: locales.SettingsSideChatModelFollow,
+			OnSelect: func(modelID string) {
+				if choose != nil {
+					choose(strings.TrimSpace(modelID))
+				}
+			},
+		})
 	}
 }
 
@@ -208,6 +209,15 @@ func (a *app) bindCollabSubsessionCapextDeps(deps *capext.Deps, store *session.S
 		ledger, reports = a.RT.Collab.Tasks(), a.RT.Collab.SpawnedReports()
 		deps.TaskLedger, deps.SpawnedReports = ledger, reports
 	}
+	dispatchSessions := func(fn func()) {
+		if a.RT == nil {
+			return
+		}
+		a.RT.Dispatch(func() {
+			fn()
+			a.Signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainPanel, kit.DomainOverlays)
+		})
+	}
 	listToolsFn := deps.ListTools
 	deps.CollabSubsessionOps = capext.NewDefaultCollabSubsessionCoordinator(capext.CollabSubsessionConfig{
 		Store: store, TaskLedger: ledger, SpawnedReports: reports, WorktreeCoord: a.worktreeCoord, SessionOps: deps.SessionOps,
@@ -241,24 +251,20 @@ func (a *app) bindCollabSubsessionCapextDeps(deps *capext.Deps, store *session.S
 		StartTurn:   a.startCollabSubsessionTurn,
 		StopSession: a.stopCollabSessionSync,
 		OnSessionCreated: func(_ context.Context, sum session.Summary) {
-			if a.RT != nil {
-				a.RT.Dispatch(func() {
-					if idx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); idx >= 0 {
-						a.Sessions[idx] = sum
-					} else {
-						a.Sessions = append([]session.Summary{sum}, a.Sessions...)
-					}
-					a.ensureCollabSessionViewOnUI(sum.ID)
-					a.Signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainPanel, kit.DomainOverlays)
-				})
-			}
+			dispatchSessions(func() {
+				if idx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); idx >= 0 {
+					a.Sessions[idx] = sum
+				} else {
+					a.Sessions = append([]session.Summary{sum}, a.Sessions...)
+				}
+				a.ensureCollabSessionViewOnUI(sum.ID)
+			})
 		},
 		OnSessionDeleted: func(_ context.Context, sessionID string) {
-			if sid := strings.TrimSpace(sessionID); a.RT != nil && sid != "" {
-				a.RT.Dispatch(func() {
+			if sid := strings.TrimSpace(sessionID); sid != "" {
+				dispatchSessions(func() {
 					a.Sessions = slices.DeleteFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sid })
 					delete(a.Views, sid)
-					a.Signals.Notify(kit.DomainSidebar, kit.DomainChat, kit.DomainPanel, kit.DomainOverlays)
 				})
 			}
 		},
@@ -297,17 +303,13 @@ func (a *app) newCollabParentQueueOps(store *session.Store, sessOps capext.Sessi
 			if len(removedIDs) == 0 {
 				return nil
 			}
-			rmSet := make(map[string]bool, len(removedIDs))
-			for _, id := range removedIDs {
-				rmSet[id] = true
-			}
 			return a.callUISync(ctx, func() {
 				v := a.Views[parentID]
 				if v == nil {
 					return
 				}
 				before := len(v.Queue)
-				v.Queue = slices.DeleteFunc(v.Queue, func(cur session.QueueItem) bool { return rmSet[cur.ID] })
+				v.Queue = slices.DeleteFunc(v.Queue, func(cur session.QueueItem) bool { return slices.Contains(removedIDs, cur.ID) })
 				if len(v.Queue) != before {
 					v.QueueOpGen++
 					notifyQueue()
@@ -322,16 +324,17 @@ func (a *app) newCollabParentQueueOps(store *session.Store, sessOps capext.Sessi
 			}) == nil && idle
 		},
 		PumpIdleQueueHead: func(ctx context.Context, parentID string) (string, bool) {
+			if a == nil || a.turns == nil {
+				return "", false
+			}
 			var itemID string
 			var pumped bool
-			if a != nil && a.turns != nil && a.callUISync(ctx, func() {
+			_ = a.callUISync(ctx, func() {
 				if v := a.Views[parentID]; v != nil {
 					itemID, pumped = a.turns.PumpIdleQueueHead(v)
 				}
-			}) == nil {
-				return itemID, pumped
-			}
-			return "", false
+			})
+			return itemID, pumped
 		},
 		SendSession: func(ctx context.Context, parentID, text string) (string, error) {
 			return a.sendCollabParentSync(ctx, parentID, text, commands.DeliveryFollowUp)
@@ -360,7 +363,8 @@ func (a *app) startCollabSubsessionTurn(ctx context.Context, req capext.Subsessi
 	if a == nil || a.RT == nil || sid == "" {
 		return "", errors.New("collab subsession start requires active host and sessionId")
 	}
-	parentID, parentHarness := strings.TrimSpace(req.ParentSessionID), ""
+	parentID := strings.TrimSpace(req.ParentSessionID)
+	parentHarness := ""
 	if store := a.RT.Data.Store; store != nil {
 		if parentID == "" {
 			if childSum, err := store.Get(ctx, sid); err == nil {
@@ -381,8 +385,7 @@ func (a *app) startCollabSubsessionTurn(ctx context.Context, req capext.Subsessi
 			runErr = err
 			return
 		}
-		view := a.ensureCollabSessionViewOnUI(sid)
-		a.startTurn(view, req.Prompt, nil, req.IsContinue && strings.TrimSpace(req.Prompt) == "", mdl)
+		a.startTurn(a.ensureCollabSessionViewOnUI(sid), req.Prompt, nil, req.IsContinue && strings.TrimSpace(req.Prompt) == "", mdl)
 		turnID = fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano())
 	}); err != nil {
 		return "", err
@@ -403,27 +406,25 @@ func (a *app) resolveCollabTurnModelOnUI(pinnedID, sessionID, parentID, parentHa
 		if idx := a.ModelIndexByID(id); idx >= 0 {
 			return a.Models[idx], nil
 		}
-		for _, m := range a.Models {
-			if m.ModelID == id {
-				return m, nil
-			}
+		if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool { return m.ModelID == id }); idx >= 0 {
+			return a.Models[idx], nil
 		}
 		return state.ComposerModel{}, fmt.Errorf("collab: bound model/engine %q is unavailable; refusing silent fallback", id)
 	}
-	wantHarness, parentModel := strings.TrimSpace(parentHarness), ""
+	wantHarness := strings.TrimSpace(parentHarness)
+	parentModel := ""
 	if parent, ok := a.FindSession(parentID); parentID != "" && ok {
-		wantHarness, parentModel = cmp.Or(wantHarness, strings.TrimSpace(parent.HarnessID)), strings.TrimSpace(parent.Model)
+		wantHarness = cmp.Or(wantHarness, strings.TrimSpace(parent.HarnessID))
+		parentModel = strings.TrimSpace(parent.Model)
 	}
 	if wantHarness != "" {
-		for _, m := range a.Models {
-			if parentModel != "" && collabModelHarnessID(m) == wantHarness && (m.Id == parentModel || m.ModelID == parentModel) {
-				return m, nil
-			}
+		if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool {
+			return parentModel != "" && collabModelHarnessID(m) == wantHarness && (m.Id == parentModel || m.ModelID == parentModel)
+		}); idx >= 0 {
+			return a.Models[idx], nil
 		}
-		for _, m := range a.Models {
-			if collabModelHarnessID(m) == wantHarness {
-				return m, nil
-			}
+		if idx := slices.IndexFunc(a.Models, func(m state.ComposerModel) bool { return collabModelHarnessID(m) == wantHarness }); idx >= 0 {
+			return a.Models[idx], nil
 		}
 		return state.ComposerModel{}, fmt.Errorf("collab: parent external engine %q is unavailable; refusing silent fallback", wantHarness)
 	}
@@ -438,8 +439,7 @@ func (a *app) resolveCollabTurnModelOnUI(pinnedID, sessionID, parentID, parentHa
 	return state.ComposerModel{}, errors.New("collab: no model configured to run subsession")
 }
 
-// attachCollabSubsessionsRuntime 在 wirePluginRuntimeV2 中挂载角色策略过滤、父截断/删除级联清理、
-// 活跃子智能体 0→1 自动展板监听以及 ⌥⌘U / ⌥⌘S 全局快捷键贡献者，返回幂等反注册闭包。
+// attachCollabSubsessionsRuntime 挂载角色策略过滤、父截断/删除级联清理与活跃子智能体 0→1 自动展板监听，返回幂等反注册闭包。
 func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *session.Store, roleStore *collabRolePolicyStore) func() {
 	if a == nil || a.RT == nil {
 		return func() {}
@@ -457,16 +457,21 @@ func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *se
 		}
 	}
 	parentQ := a.newCollabParentQueueOps(store, &capextHost{app: a, rt: rt, store: store, dataDir: a.DataDir})
+	runCascade := func(op, sid string, fn func(context.Context) error, domains ...kit.UIDomain) {
+		// 因为 store 回调可能在主线程或后台触发，所以将含 CallUI 的级联停跑与清队交由受管后台任务执行，避免主线程自锁。
+		a.spawnWorktreeOp(10*time.Second, func(ctx context.Context, r *state.Runtime) {
+			logCollabErr(op, sid, fn(ctx))
+			r.Dispatch(func() { a.Signals.Notify(domains...) })
+		})
+	}
 	unsubTrunc, unsubDel := func() {}, func() {}
 	if store != nil {
 		unsubTrunc = store.OnTruncated(func(sessionID string, _ []string) {
 			if sid := strings.TrimSpace(sessionID); sid != "" {
-				// 因为 store.OnTruncated 可能在主线程或后台触发，所以将含 CallUI 的级联停跑与清队交由受管后台任务执行，避免主线程自锁。
-				a.spawnWorktreeOp(10*time.Second, func(ctx context.Context, r *state.Runtime) {
+				runCascade("collab truncate cascade", sid, func(ctx context.Context) error {
 					_, err := parentQ.CascadeParentTruncated(ctx, sid)
-					logCollabErr("collab truncate cascade", sid, err)
-					r.Dispatch(func() { a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainPanel) })
-				})
+					return err
+				}, kit.DomainChat, kit.DomainComposer, kit.DomainPanel)
 			}
 		})
 		unsubDel = store.OnDeleted(func(sessionID string) {
@@ -475,11 +480,10 @@ func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *se
 				if rt.Collab != nil && rt.Collab.SpawnedReports() != nil {
 					rt.Collab.SpawnedReports().ForgetSession(sid)
 				}
-				a.spawnWorktreeOp(10*time.Second, func(ctx context.Context, r *state.Runtime) {
+				runCascade("collab delete cascade", sid, func(ctx context.Context) error {
 					_, err := parentQ.CascadeParentDeleted(ctx, sid)
-					logCollabErr("collab delete cascade", sid, err)
-					r.Dispatch(func() { a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainPanel, kit.DomainSidebar) })
-				})
+					return err
+				}, kit.DomainChat, kit.DomainComposer, kit.DomainPanel, kit.DomainSidebar)
 			}
 		})
 	}
@@ -522,7 +526,7 @@ func (a *app) attachSubagentAutoRevealListener(rt *state.Runtime) func() {
 		}
 		rt.Dispatch(func() {
 			kind := state.PanelTabKind(prefs.CanonicalPanelKindSubagents)
-			if a.ActiveSessionID() == pid && a.isCollabPluginEnabled(collabsubagents.PluginID) && !(a.panelCtrl.IsPanelOpen() && len(a.panelCtrl.MainTabIDsByKind(kind)) > 0) {
+			if a.ActiveSessionID() == pid && a.isPluginEnabled(collabsubagents.PluginID) && !(a.panelCtrl.IsPanelOpen() && len(a.panelCtrl.MainTabIDsByKind(kind)) > 0) {
 				panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
 			}
 		})
@@ -533,12 +537,12 @@ func (a *app) handleCollabPanelShortcuts(_ string) bool {
 	if a == nil {
 		return false
 	}
-	if a.isCollabPluginEnabled(collabsubagents.PluginID) {
+	if a.isPluginEnabled(collabsubagents.PluginID) {
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyU, func() {
 			panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
 		})
 	}
-	if a.isCollabPluginEnabled(collabsidechat.PluginID) {
+	if a.isPluginEnabled(collabsidechat.PluginID) {
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyS, func() {
 			kind := state.PanelTabKind(prefs.CanonicalPanelKindSideChat)
 			if strings.TrimSpace(a.ActiveSessionID()) != "" || len(a.panelCtrl.MainTabIDsByKind(kind)) > 0 {
@@ -549,8 +553,14 @@ func (a *app) handleCollabPanelShortcuts(_ string) bool {
 	return false
 }
 
-func (a *app) isCollabPluginEnabled(pluginID string) bool {
-	return a.isPluginEnabled(pluginID)
+func readSideChatSettingsFromStore(rt *pluginruntime.Runtime) collabsidechat.Settings {
+	var cfg collabsidechat.Settings
+	if rt != nil {
+		if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &cfg)
+		}
+	}
+	return cfg
 }
 
 // sideChatDefaultModel 返回侧边聊天插件默认模型与启用状态（直读插件 KV，零阻塞主线程）。
@@ -558,16 +568,11 @@ func (a *app) sideChatDefaultModel() (string, bool) {
 	if a == nil {
 		return "", false
 	}
-	var cfg collabsidechat.Settings
-	if rt := a.pluginRT.Load(); rt != nil {
-		if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok && len(raw) > 0 {
-			_ = json.Unmarshal(raw, &cfg)
-		}
-	}
+	cfg := readSideChatSettingsFromStore(a.pluginRT.Load())
 	if strings.TrimSpace(cfg.DefaultModelID) == "" {
 		_, _ = a.Prefs.DecodeLegacyPluginSetting(collabsidechat.PluginID, &cfg)
 	}
-	return strings.TrimSpace(cfg.DefaultModelID), a.isCollabPluginEnabled(collabsidechat.PluginID)
+	return strings.TrimSpace(cfg.DefaultModelID), a.isPluginEnabled(collabsidechat.PluginID)
 }
 
 // setSideChatDefaultModel 更新并持久化侧边聊天默认模型至插件 KV，同时异步通知活跃插件实例刷新。
@@ -580,10 +585,7 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 		return errors.New("plugin runtime unavailable")
 	}
 	trimmed := strings.TrimSpace(modelID)
-	var cfg collabsidechat.Settings
-	if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok && len(raw) > 0 {
-		_ = json.Unmarshal(raw, &cfg)
-	}
+	cfg := readSideChatSettingsFromStore(rt)
 	cfg.DefaultModelID = trimmed
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -592,10 +594,8 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 	if err := rt.WritePluginStoreKey(collabsidechat.PluginID, "settings", raw); err != nil {
 		return err
 	}
-	if a.isCollabPluginEnabled(collabsidechat.PluginID) {
-		a.invokeCollabUIRPCAsync(collabsidechat.PluginID, collabsidechat.SettingsSlotID, "", "sidechat.set_default_model", map[string]any{
-			"defaultModelId": trimmed,
-		})
+	if a.isPluginEnabled(collabsidechat.PluginID) {
+		a.invokeCollabUIRPCAsync(collabsidechat.PluginID, collabsidechat.SettingsSlotID, "", "sidechat.set_default_model", map[string]any{"defaultModelId": trimmed})
 	}
 	return nil
 }

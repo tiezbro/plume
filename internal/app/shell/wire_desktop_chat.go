@@ -1,4 +1,4 @@
-// wire_desktop_chat.go 在壳层装配 chat 垂直业务域的局部 Host 结构体，分担主装配文件规模。
+// wire_desktop_chat.go 在壳层装配 chat 垂直业务域的局部 Host 结构体与协作视图受控回调，分担主装配文件规模。
 package shell
 
 import (
@@ -30,7 +30,6 @@ import (
 	panelterminal "plume/internal/app/panel/terminal"
 	setdialog "plume/internal/app/settings/dialog"
 	setproviders "plume/internal/app/settings/providers"
-	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
@@ -38,41 +37,30 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	"plume/internal/app/state/kit/modelpicker"
 	"plume/internal/app/state/prefs"
-	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
 	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
 	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
-	"plume/internal/plugin/runtime/extproviders"
+	turnengine "plume/internal/plugin/engine"
+	"plume/internal/ui/engines/pluginsurface"
 )
 
 func (a *app) wireChatHosts() {
 	s := &a.App
-	notifyPopout := func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
-	openFilePreview := func(path string) { panelpreview.OpenFilePreview(s, &a.panels.preview, path) }
-	openFilePreviewAtLine := func(filePath string, line int) {
-		panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, filePath, line)
-	}
+	notifyPopout := bind0H(s, &a.desktop.windows, deskwin.NotifyPopoutWindowsWithHost)
+	openFilePreview := bind1H(s, &a.panels.preview, panelpreview.OpenFilePreview)
+	openFilePreviewAtLine := bind2H(s, &a.panels.preview, panelpreview.OpenFilePreviewAtLine)
 	mediaThumb := bind2R2(s, deskmedia.MediaThumbBitmapState)
-	hasModalBackdrop := func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) }
-	continueCurrent := a.turns.ContinueCurrent
-	continueSession := a.turns.ContinueSession
-	reqEditResend := func(app *state.App, sid string, msg *state.ChatMessage, edited string, fb sessionops.TruncateAndRunFn) {
-		turnhost.RequestEditResendWithFilesFor(app, &a.turnHost, sid, msg, edited, fb)
-	}
-	simpleRevertFor := func(sid string, msg *state.ChatMessage, isLastUser bool) {
-		sessionops.RequestRevertMessageSimpleFor(s, sid, msg, isLastUser, func() { sessionops.ConfirmRevertMessage(s) })
-	}
+	hasModalBackdrop := bind0HR(s, &a.desktop.bridge, deskbridge.HasModalBackdropOpen)
+	resolvePlanApproval := bind2H(s, &a.turnHost, turnhost.ResolvePlanApproval)
 	paneSID := func(cp *state.ChatPane) string {
 		if cp != nil && cp.SessionID != "" {
 			return cp.SessionID
 		}
 		return s.ActiveSessionID()
-	}
-	reqRevertFor := func(sid string, msg *state.ChatMessage, isLastUser bool) {
-		turnhost.RequestRevertWithFilesFor(s, sid, msg, isLastUser, simpleRevertFor)
 	}
 
 	a.chat.filelink = chatfilelink.Host{
@@ -92,46 +80,37 @@ func (a *app) wireChatHosts() {
 	a.chat.modelmenu = chatmodelmenu.Host{
 		SaveSelection:        a.sessions.SaveSelection,
 		Resend:               a.turns.ExecuteModelResend,
-		OpenProviderSettings: func() { setdialog.OpenProviderSettings(s, &a.settings.dialog) },
+		OpenProviderSettings: bind0H(s, &a.settings.dialog, setdialog.OpenProviderSettings),
 	}
 	a.chat.markdown = chatmd.Host{
 		FileLink:                  &a.chat.filelink,
 		IsPluginEnabled:           a.isPluginEnabled,
 		MatchCodeBlock:            func(req stateplugins.CodeBlockReq) bool { return a.extUI != nil && a.extUI.MatchCodeBlock(req) },
 		BuildCodeBlock:            func(req stateplugins.CodeBlockReq) bool { return a.extUI != nil && a.extUI.BuildCodeBlock(req) },
-		DismissChoiceCard:         func(sid, cardKey string) { turnhost.DismissChoiceCard(s, sid, cardKey) },
+		DismissChoiceCard:         bind2(s, turnhost.DismissChoiceCard),
 		OpenFilePreviewAtLine:     openFilePreviewAtLine,
 		OnPluginCodeBlockRendered: a.recordVisiblePluginCodeBlock,
 		OpenMarkdownImageLightbox: func(sid, paneID, cwd string, msgID int, clickedDest, clickedAlt string) {
 			deskmedia.OpenMarkdownImageLightbox(s, sid, paneID, cwd, msgID, clickedDest, clickedAlt)
 		},
-		OpenDocumentMarkdownImageLightbox: func(root, docText, clickedDest, clickedAlt string) {
-			deskoverlays.OpenDocumentMarkdownImageLightbox(s, root, docText, clickedDest, clickedAlt)
-		},
-		OpenSingleMarkdownImageLightbox: bind3(s, deskoverlays.OpenSingleMarkdownImageLightbox),
-		OpenURL:                         a.openURL,
-		RecordNativeUIDiagnostic: func(sid, blockKey, message string) {
-			s.RecordNativeUIDiagnostic(sid, blockKey, message)
-		},
-		RunCommandInTerminal: func(raw string) { panelterminal.RunCommandInTerminal(s, &a.panels.terminal, raw) },
-		SaveNativeUIState:    bind3(s, turnhost.SaveNativeUIState),
+		OpenDocumentMarkdownImageLightbox: bind4(s, deskoverlays.OpenDocumentMarkdownImageLightbox),
+		OpenSingleMarkdownImageLightbox:   bind3(s, deskoverlays.OpenSingleMarkdownImageLightbox),
+		OpenURL:                           a.openURL,
+		RecordNativeUIDiagnostic:          s.RecordNativeUIDiagnostic,
+		RunCommandInTerminal:              bind1H(s, &a.panels.terminal, panelterminal.RunCommandInTerminal),
+		SaveNativeUIState:                 bind3(s, turnhost.SaveNativeUIState),
 		SendChoiceCardMessage: func(sid, cardKey, text string) {
-			if sid == "" {
-				sid = s.ActiveSessionID()
-			}
-			turnhost.SendChoiceCardMessageFor(s, &a.turnHost, sid, cardKey, text)
+			turnhost.SendChoiceCardMessageFor(s, &a.turnHost, cmp.Or(sid, s.ActiveSessionID()), cardKey, text)
 		},
 		SendNativeUIMessage: func(sid, key, disp, model string) bool {
 			return turnhost.SendNativeUIMessage(s, &a.turnHost, sid, key, disp, model)
 		},
 	}
 	a.chat.cards = chattranscript.CardsHost{
-		BuildMarkdown: func(key, text, docDir string) {
-			chatmd.BuildDocumentMarkdown(s, &a.chat.markdown, key, text, docDir)
-		},
+		BuildMarkdown:         bind3H(s, &a.chat.markdown, chatmd.BuildDocumentMarkdown),
 		CarryOnSession:        a.turns.CarryOnSession,
-		ContinueCurrent:       continueCurrent,
-		ContinueSession:       continueSession,
+		ContinueCurrent:       a.turns.ContinueCurrent,
+		ContinueSession:       a.turns.ContinueSession,
 		MediaThumbBitmapState: mediaThumb,
 		MediaInlineThumbBitmapState: func(p, d, mt string, maxSide int) (ui.ImageSource, bool) {
 			return deskmedia.MediaInlineThumbBitmapState(s, p, d, mt, maxSide)
@@ -147,22 +126,18 @@ func (a *app) wireChatHosts() {
 		RequestDeliveryUndo: func(sid, cwd, turnKey, singlePath string, changeIDs []string) {
 			turnhost.RequestDeliveryUndo(s, sid, cwd, turnKey, singlePath, changeIDs)
 		},
-		ResolvePlanApproval: func(id string, reply statewf.PlanReply) {
-			turnhost.ResolvePlanApproval(s, &a.turnHost, id, reply)
-		},
-		RetryTurnFromTodo: s.RequestRetryConfirmation,
-		StopCurrent:       a.turns.StopCurrent,
-		StopSession:       a.turns.StopSession,
-		MatchToolCard:     a.matchToolCard,
-		BuildToolCard:     a.buildToolCard,
-		MatchDeliveryRow:  a.matchDeliveryRow,
-		BuildDeliveryRow:  a.buildDeliveryRow,
+		ResolvePlanApproval: resolvePlanApproval,
+		RetryTurnFromTodo:   s.RequestRetryConfirmation,
+		StopCurrent:         a.turns.StopCurrent,
+		StopSession:         a.turns.StopSession,
+		MatchToolCard:       a.matchToolCard,
+		BuildToolCard:       a.buildToolCard,
+		MatchDeliveryRow:    a.matchDeliveryRow,
+		BuildDeliveryRow:    a.buildDeliveryRow,
 	}
 	a.chat.tools = chattools.Host{
-		Markdown: &a.chat.markdown,
-		BuildThinkingBlock: func(sv *state.SessionView, m *state.ChatMessage, live bool) {
-			chattranscript.BuildThinkingBlock(s, &a.chat.transcript, sv, m, live)
-		},
+		Markdown:                &a.chat.markdown,
+		BuildThinkingBlock:      bind3H(s, &a.chat.transcript, chattranscript.BuildThinkingBlock),
 		EffectivePermission:     a.turns.EffectivePermissionFor,
 		HasAnyOverlayOpen:       a.hasAnyOverlayOpen,
 		HasModalBackdropOpen:    hasModalBackdrop,
@@ -170,21 +145,19 @@ func (a *app) wireChatHosts() {
 		OpenFilePreview:         openFilePreview,
 		OpenPlanPanel:           a.openPlanPanel,
 		OpenSession:             a.sessions.OpenSession,
-		OpenTasksPanel:          func(id string) { panelframe.OpenTasksPanel(s, &a.panels.frame, id) },
-		PanelFocusWithin:        func() bool { return panelframe.PanelFocusWithin(s, &a.panels.frame) },
-		RefreshProjectConfigFor: func(cwd string) { sidebarproj.RefreshProjectConfigFor(s, &a.sidebar.projects, cwd) },
-		ResolveAskUser:          func(id string, reply statewf.AskUserReply) { turnhost.ResolveAskUser(s, &a.turnHost, id, reply) },
-		ResolvePlanApproval:     func(id string, reply statewf.PlanReply) { turnhost.ResolvePlanApproval(s, &a.turnHost, id, reply) },
+		OpenTasksPanel:          bind1H(s, &a.panels.frame, panelframe.OpenTasksPanel),
+		PanelFocusWithin:        bind0HR(s, &a.panels.frame, panelframe.PanelFocusWithin),
+		RefreshProjectConfigFor: bind1H(s, &a.sidebar.projects, sidebarproj.RefreshProjectConfigFor),
+		ResolveAskUser:          bind2H(s, &a.turnHost, turnhost.ResolveAskUser),
+		ResolvePlanApproval:     resolvePlanApproval,
 		SessionTitleByID:        a.sessions.SessionTitleByID,
 		MatchRequestCard:        a.matchRequestCard,
 		BuildRequestCard:        a.buildRequestCard,
 		CleanupRequestCard:      a.cleanupRequestCard,
 	}
 	a.chat.running = chatrun.Host{
-		ModelMenu: &a.chat.modelmenu,
-		BuildComposer: func(centered bool) {
-			chatcomposer.BuildComposer(s, &a.chat.composer, centered)
-		},
+		ModelMenu:          &a.chat.modelmenu,
+		BuildComposer:      bind1H(s, &a.chat.composer, chatcomposer.BuildComposer),
 		HasWelcomeLine:     a.hasWelcomeLine,
 		CurrentWelcomeLine: a.currentWelcomeLine,
 		RefreshWelcomeLine: a.refreshWelcomeLine,
@@ -203,17 +176,17 @@ func (a *app) wireChatHosts() {
 		HasModalBackdropOpen:   hasModalBackdrop,
 		HasAnyOverlayOpen:      a.hasAnyOverlayOpen,
 		AttachFilePaths:        a.sessions.AttachFilePathsFor,
-		BuildEnvironmentCard: func(sv *state.SessionView, width float32) {
-			deskoverlays.BuildEnvironmentCard(s, &a.desktop.overlays, sv, width)
-		},
-		OpenSession:     a.sessions.OpenSession,
-		ContinueSession: continueSession,
-		ContinueCurrent: continueCurrent,
+		BuildEnvironmentCard:   bind2H(s, &a.desktop.overlays, deskoverlays.BuildEnvironmentCard),
+		OpenSession:            a.sessions.OpenSession,
+		ContinueSession:        a.turns.ContinueSession,
+		ContinueCurrent:        a.turns.ContinueCurrent,
 		RetryLastTurnFor: func(sid string) {
 			sessionops.RetryLastTurnFor(s, sid, a.turns.TruncateAndRunTurn)
 		},
 		RequestRevertMessage: func(cp *state.ChatPane, msg *state.ChatMessage, isLastUser bool) {
-			reqRevertFor(paneSID(cp), msg, isLastUser)
+			turnhost.RequestRevertWithFilesFor(s, paneSID(cp), msg, isLastUser, func(sid string, m *state.ChatMessage, last bool) {
+				sessionops.RequestRevertMessageSimpleFor(s, sid, m, last, func() { sessionops.ConfirmRevertMessage(s) })
+			})
 		},
 		BeginInlineEdit: func(cp *state.ChatPane, msg *state.ChatMessage) {
 			sessionops.BeginInlineEditFor(s, paneSID(cp), msg)
@@ -222,13 +195,15 @@ func (a *app) wireChatHosts() {
 			sessionops.ForkAtMessageFor(s, paneSID(cp), msg, a.sessions.OpenSession)
 		},
 		OpenHookRunsModal:     bind1(s, turnhost.OpenHookRunsModal),
-		OpenMemoryPreview:     func(path, title string) { turnhost.OpenMemoryFilePreview(s, path, title) },
+		OpenMemoryPreview:     bind2(s, turnhost.OpenMemoryFilePreview),
 		MediaThumbBitmapState: mediaThumb,
 		SubmitInlineEdit: func(cp *state.ChatPane, msg *state.ChatMessage) {
-			sessionops.SubmitInlineEditFor(s, paneSID(cp), msg, reqEditResend, a.turns.TruncateAndRunTurn)
+			sessionops.SubmitInlineEditFor(s, paneSID(cp), msg, func(app *state.App, sid string, m *state.ChatMessage, edited string, fb sessionops.TruncateAndRunFn) {
+				turnhost.RequestEditResendWithFilesFor(app, &a.turnHost, sid, m, edited, fb)
+			}, a.turns.TruncateAndRunTurn)
 		},
 		CancelInlineEdit:   sessionops.CancelInlineEdit,
-		StopSessionSteward: func(sid string) { sidebarsess.StopSessionSteward(s, &a.sidebar.sessions, sid) },
+		StopSessionSteward: bind1H(s, &a.sidebar.sessions, sidebarsess.StopSessionSteward),
 		StopSteward: func() {
 			if a.stopStewardFn != nil {
 				a.stopStewardFn()
@@ -260,7 +235,7 @@ func (a *app) buildComposerHost(
 			Tools:                     &a.chat.tools,
 			Cards:                     &a.chat.cards,
 			BuildSetupStatusBar:       bind0(s, setdialog.BuildSetupStatusBar),
-			BuildComposerExtWidgets:   func() { turnhost.BuildComposerExtWidgets(s, &a.turnHost) },
+			BuildComposerExtWidgets:   bind0H(s, &a.turnHost, turnhost.BuildComposerExtWidgets),
 			BuildComposerWorkspaceBar: bind0H(s, &a.sidebar.projects, sidebarproj.BuildComposerWorkspaceBar),
 			EffectivePermissionLabelFor: func(m locales.Messages, cwd string) string {
 				eff, _, _ := a.turns.EffectivePermissionFor(cwd)
@@ -278,13 +253,10 @@ func (a *app) buildComposerHost(
 			CopyImageToClipboard:     a.copyMediaImageToClipboard,
 			CurrentScopeRoots: func() []string {
 				scope := sidebarproj.CurrentScope(s)
-				var roots []string
-				if scope.CWD != "" {
-					roots = append(roots, scope.CWD)
-				}
-				for _, extra := range scope.ExtraRoots {
-					if extra != "" && !slices.Contains(roots, extra) {
-						roots = append(roots, extra)
+				roots := make([]string, 0, 1+len(scope.ExtraRoots))
+				for _, p := range append([]string{scope.CWD}, scope.ExtraRoots...) {
+					if p != "" && !slices.Contains(roots, p) {
+						roots = append(roots, p)
 					}
 				}
 				return roots
@@ -303,10 +275,8 @@ func (a *app) buildComposerHost(
 			HandleGlobalKey:          a.handleRichInputConflictShortcut,
 		},
 		TurnQueueHost: chatcomposer.TurnQueueHost{
-			SubmitComposer: a.turns.SubmitComposer,
-			SubmitPopoutComposer: func(sid, raw string, later bool, setText func(string)) {
-				deskwin.SubmitPopoutComposer(s, &a.desktop.windows, sid, raw, later, setText)
-			},
+			SubmitComposer:                a.turns.SubmitComposer,
+			SubmitPopoutComposer:          bind4H(s, &a.desktop.windows, deskwin.SubmitPopoutComposer),
 			SendMessageToViewWithDelivery: a.turns.SendMessageToViewWithDelivery,
 			StopCurrent:                   a.turns.StopCurrent,
 			StopSession:                   a.turns.StopSession,
@@ -364,79 +334,65 @@ func (a *app) onActiveSessionChanged(sessionID string) {
 	}
 }
 
-func (a *app) recordVisiblePluginCodeBlock(paneID, blockID string) {
-	if a == nil || blockID == "" {
-		return
+func collabModelPickerOptions(models []state.ComposerModel) []modelpicker.Option {
+	opts := make([]modelpicker.Option, 0, len(models))
+	for _, m := range models {
+		if id := strings.TrimSpace(m.Id); id != "" {
+			opts = append(opts, modelpicker.Option{
+				ID: id, ModelID: strings.TrimSpace(m.ModelID), Name: strings.TrimSpace(m.Name),
+				Provider: strings.TrimSpace(m.Provider), Window: strings.TrimSpace(m.Window),
+			})
+		}
 	}
-	paneKey := paneID
-	if paneKey == "" {
-		paneKey = "primary"
-	}
-	if a.frameVisibleCodeBlocks == nil {
-		a.frameVisibleCodeBlocks = map[string]map[string]struct{}{}
-	}
-	set := a.frameVisibleCodeBlocks[paneKey]
-	if set == nil {
-		set = map[string]struct{}{}
-		a.frameVisibleCodeBlocks[paneKey] = set
-	}
-	set[blockID] = struct{}{}
+	return opts
 }
 
-// syncVisiblePluginCards 根据本帧对话流虚拟列表实际渲染的调用、投递、对话富卡与代码块集合同步卡片 WebView 视口可见态，驱动离屏回收。
-func (a *app) syncVisiblePluginCards(paneID, sessionID string, visible chattranscript.VisiblePluginCards) {
-	if a.pluginUIMgr == nil {
-		return
-	}
-	paneKey := paneID
-	if paneKey == "" {
-		paneKey = "primary"
-	}
-	var codeBlocks map[string]struct{}
-	if a.frameVisibleCodeBlocks != nil {
-		codeBlocks = a.frameVisibleCodeBlocks[paneKey]
-		delete(a.frameVisibleCodeBlocks, paneKey)
-	}
-	hasAny := len(visible.CallIDs) > 0 || len(visible.DeliverySeqs) > 0 || len(visible.ConversationCardIDs) > 0 || len(codeBlocks) > 0
-	cur := map[string]struct{}{}
-	if rt := a.pluginRT.Load(); rt != nil && hasAny {
-		for _, e := range rt.CatalogSnapshot() {
-			if e.Status != "enabled" {
-				continue
-			}
-			pluginui.CollectVisibleCardSurfaceIDs(e.ID, e.UISlots, sessionID, visible.CallIDs, visible.DeliverySeqs, visible.ConversationCardIDs, codeBlocks, cur)
+func (a *app) collabPreviewFile(v pluginsurface.View) func(sessionID, relPath string) error {
+	return func(sessionID, relPath string) error {
+		resolved, err := a.resolveHostFilePreviewPath(cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(v.SessionID)), relPath)
+		if err != nil {
+			return err
 		}
+		panelpreview.OpenFilePreview(&a.App, &a.panels.preview, resolved)
+		return nil
 	}
-	for sid := range cur {
-		a.pluginUIMgr.MarkCardVisible(sid, true)
+}
+
+func (a *app) collabOpenSession(targetSessionID string, split bool) error {
+	sid := strings.TrimSpace(targetSessionID)
+	if sid == "" {
+		return errors.New("target sessionId is required")
 	}
-	if a.visiblePluginCards == nil {
-		if len(cur) == 0 {
+	if _, ok := a.FindSession(sid); !ok {
+		return fmt.Errorf("session %q not found", sid)
+	}
+	if split {
+		if !a.stage.OpenSplit(sid) {
+			return errors.New("failed to open split session")
+		}
+		return nil
+	}
+	a.sessions.OpenSession(sid)
+	return nil
+}
+
+func (a *app) collabEngineMeta(provider string) (string, string, bool) {
+	if rt := a.pluginRT.Load(); rt != nil {
+		meta, ok := turnengine.LookupEngineDisplayMeta(rt.AgentRegistry(), provider)
+		return meta.DisplayName, meta.Icon, ok
+	}
+	return "", "", false
+}
+
+func (a *app) collabDraftInParent(v pluginsurface.View) func(parentSessionID, text, toast string) {
+	return func(parentSessionID, text, toast string) {
+		pid := cmp.Or(strings.TrimSpace(parentSessionID), strings.TrimSpace(v.OwnerSessionID), strings.TrimSpace(v.SessionID), strings.TrimSpace(a.ActiveSessionID()))
+		if pid == "" || strings.TrimSpace(text) == "" {
 			return
 		}
-		a.visiblePluginCards = map[string]map[string]struct{}{}
-	}
-	prev := a.visiblePluginCards[paneKey]
-	if len(cur) == 0 {
-		delete(a.visiblePluginCards, paneKey)
-	} else {
-		a.visiblePluginCards[paneKey] = cur
-	}
-	for oldID := range prev {
-		if _, still := cur[oldID]; still {
-			continue
-		}
-		visibleElsewhere := false
-		for otherPane, set := range a.visiblePluginCards {
-			if otherPane != paneKey {
-				if _, ok := set[oldID]; ok {
-					visibleElsewhere = true
-					break
-				}
-			}
-		}
-		if !visibleElsewhere {
-			a.pluginUIMgr.MarkCardVisible(oldID, false)
+		a.sessions.ApplyComposerDraft(pid, text, false, nil)
+		if msg := strings.TrimSpace(toast); msg != "" {
+			a.PushToast(ui.Toast{Title: msg, Type: "info"})
 		}
 	}
 }
@@ -516,8 +472,10 @@ func (a *app) invokeCollabUIRPCAsync(pluginID, surfaceID, sessionID, method stri
 }
 
 // applyExternalCommandData 在外部纯契约斜杠命令返回 panelSlotId 载荷时自动唤起对应右侧插件面板（如 /btw、/side）。
-func (a *app) applyExternalCommandData(entries []extproviders.CommandEntry, fullName string, raw json.RawMessage) {
-	if a == nil || len(raw) == 0 {
+// 仅允许唤起当前执行插件自身归属的面板，禁止借由外部命令越权打开核心面板或其他插件面板。
+func (a *app) applyExternalCommandData(pluginID string, raw json.RawMessage) {
+	pid := strings.TrimSpace(pluginID)
+	if a == nil || pid == "" || len(raw) == 0 {
 		return
 	}
 	var payload map[string]any
@@ -528,20 +486,20 @@ func (a *app) applyExternalCommandData(entries []extproviders.CommandEntry, full
 	if slotID = strings.TrimSpace(slotID); slotID == "" {
 		return
 	}
-	pluginID, clean := "", strings.TrimLeft(strings.TrimSpace(fullName), "/$")
-	for _, e := range entries {
-		if strings.EqualFold(e.FullName(), strings.TrimSpace(fullName)) || strings.EqualFold(e.Name, clean) {
-			pluginID = e.PluginID
-			break
-		}
-	}
-	if pluginID == "" {
+	if a.handleSideChatOpenPanelAction(pid, slotID, payload, map[string]any{}) {
 		return
 	}
-	if a.handleCollabSubsessionOpenPanelAction(pluginID, slotID, payload, map[string]any{}) {
+	if a.handleCollabSubsessionOpenPanelAction(pid, slotID, payload, map[string]any{}) {
 		return
 	}
-	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, a.resolveHostPanelKind(pluginID, slotID))
+	// 严格限定仅可打开归属当前插件的 ext:<pluginID>:<slotID> 面板，拒绝冒充核心面板或跨插件路径。
+	if strings.ContainsAny(slotID, ": \t\r\n") {
+		return
+	}
+	extKind := "ext:" + pid + ":" + slotID
+	if a.extUI != nil && a.extUI.HasPanelKind(extKind) {
+		panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(extKind))
+	}
 }
 
 func (a *app) handleCollabSubsessionOpenPanelAction(pluginID, panelTarget string, payload, res map[string]any) bool {
@@ -564,10 +522,11 @@ func (a *app) handleCollabSubsessionOpenPanelAction(pluginID, panelTarget string
 
 // openSubagentTask 打开/聚焦右侧子智能体纯契约面板并异步经 UI RPC 定位选中指定任务（兼容 TaskID/SessionID/ToolCallID/Role）。
 func (a *app) openSubagentTask(sessionID, taskID string) {
-	if a == nil || !a.isCollabPluginEnabled(collabsubagents.PluginID) {
+	if a == nil || !a.isPluginEnabled(collabsubagents.PluginID) {
 		return
 	}
-	sid, tid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.ActiveSessionID())), strings.TrimSpace(taskID)
+	sid := cmp.Or(strings.TrimSpace(sessionID), strings.TrimSpace(a.ActiveSessionID()))
+	tid := strings.TrimSpace(taskID)
 	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
 	if tid != "" {
 		a.invokeCollabUIRPCAsync(collabsubagents.PluginID, prefs.CanonicalPanelKindSubagents, sid, collabsubagents.RPCSelectTask, map[string]any{
@@ -597,16 +556,16 @@ func (a *app) stopSubagentTask(sessionID, taskID string) {
 	}
 }
 
-// openSideChatSession 打开/聚焦侧边聊天纯契约面板并异步经 UI RPC 选中目标侧边子会话标签。
+// openSideChatSession 经多实例顶层面板键打开或聚焦目标侧边聊天标签。
 func (a *app) openSideChatSession(parentID, sideID string) {
-	if a == nil || !a.isCollabPluginEnabled(collabsidechat.PluginID) {
+	if a == nil || !a.isPluginEnabled(collabsidechat.PluginID) {
 		return
 	}
 	pid := cmp.Or(strings.TrimSpace(parentID), strings.TrimSpace(a.ActiveSessionID()))
-	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSideChat))
-	a.invokeCollabUIRPCAsync(collabsidechat.PluginID, prefs.CanonicalPanelKindSideChat, pid, "sidechat.open_session", map[string]any{
-		"parentSessionId": pid, "sideSessionId": strings.TrimSpace(sideID),
-	})
+	a.handleSideChatOpenPanelAction(collabsidechat.PluginID, collabsidechat.PanelSlotID, map[string]any{
+		"parentSessionId": pid,
+		"sideSessionId":   strings.TrimSpace(sideID),
+	}, map[string]any{})
 }
 
 // onCollabSubsessionPluginDisabled 在三套轨道一协作插件停用时清理可能残留的宿主原生面板标签。
@@ -614,13 +573,11 @@ func (a *app) onCollabSubsessionPluginDisabled(pluginID string) {
 	if a == nil || a.RT == nil {
 		return
 	}
-	var kind state.PanelTabKind
-	switch strings.TrimSpace(pluginID) {
-	case collabsubagents.PluginID:
-		kind = state.PanelTabKind(prefs.CanonicalPanelKindSubagents)
-	case collabsidechat.PluginID:
-		kind = state.PanelTabKind(prefs.CanonicalPanelKindSideChat)
-	default:
+	kind := state.PanelTabKind(map[string]string{
+		collabsubagents.PluginID: prefs.CanonicalPanelKindSubagents,
+		collabsidechat.PluginID:  prefs.CanonicalPanelKindSideChat,
+	}[strings.TrimSpace(pluginID)])
+	if kind == "" {
 		return
 	}
 	a.RT.Dispatch(func() {

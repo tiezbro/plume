@@ -1,4 +1,4 @@
-// collab_subsessions.go 定义 NativeViewChildSession（"child_session"）通用原生视图载荷、
+// collab_subsessions.go 定义 child_session 通用子会话视图状态载荷、
 // CapSessionsSubsession（"sessions.subsession"）父子任务调度动作与强类型 DTO、
 // 以及 CapParentEnqueue（"parent.enqueue"）父会话排队投递动作与强类型 DTO。
 package pluginapi
@@ -155,10 +155,9 @@ type ChildSessionTabItem struct {
 	Badges          []ChildSessionBadge `json:"badges,omitempty"`
 }
 
-// ChildSessionViewState 描述面向 NativeViewChildSession（"child_session"）宿主原生视图的通用渲染状态。
+// ChildSessionViewState 描述 child_session 子会话视图的通用渲染状态。
 // 同时覆盖单子会话视图、多标签侧聊视图以及无真实子会话（provider_native）的子智能体只读详情，零 PluginID 硬编码。
 type ChildSessionViewState struct {
-	ViewKind             NativeViewKind        `json:"viewKind,omitempty"`
 	Mode                 string                `json:"mode,omitempty"`
 	PaneID               string                `json:"paneId,omitempty"`
 	ParentSessionID      string                `json:"parentSessionId,omitempty"`

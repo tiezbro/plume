@@ -407,32 +407,10 @@ func (p *panelController) buildBodyRegion() {
 		}
 		wrap.Children(func() {
 			if !bk.ReadOnly && bk.ChildID != "" && p.deps.BuildChild != nil {
-				p.deps.BuildChild(bk.ChildID)
-				p.buildChildFooterWayBack(bk.TaskID)
+				p.deps.BuildChild(bk.ChildID, p.buildChildPaneConfig(bk.TaskID))
 				return
 			}
 			p.buildScrollableDetail(bk.TaskID)
-		})
-	})
-}
-
-func (p *panelController) buildChildFooterWayBack(taskID string) {
-	wbKey := fmt.Sprintf("%s-child-wb-%s", p.viewKey, sanitizeKeySeg(taskID))
-	ui.DynamicOn(func() string {
-		det := selectedTaskDetail(*p.stateMemo.Get())
-		if !det.showWayBack() {
-			return ""
-		}
-		return fmt.Sprintf("%s|%s|%t|%d|%d", det.ID, det.State, det.Resumable, det.ResumedCount, det.FinishedAt)
-	}, func(sig string) {
-		if sig == "" {
-			return
-		}
-		m := *p.stateMemo.Peek()
-		det := selectedTaskDetail(m)
-		parentID := firstNonEmpty(det.ParentSessionID, m.View.ParentSessionID, p.v.SessionID)
-		ui.Box().Key(wbKey+"-wrap").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(theme.Space6, theme.Space16, theme.Space10, theme.Space16)).Children(func() {
-			buildWayBackRow(p.r, p.deps, wbKey, parentID, det, p.wayBackDrafted)
 		})
 	})
 }

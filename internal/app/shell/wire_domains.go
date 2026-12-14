@@ -313,7 +313,6 @@ func (a *app) wireSidebarHosts() {
 		},
 		Worktree: a.worktreeCoord,
 		BuildWorktreeComposerBar: func(sid, paneID, windowID string) {
-			a.ensureWorktreeComposerChipMounted(sid)
 			if a.extUI != nil {
 				a.extUI.BuildComposerChips(sid, paneID, windowID)
 			}
@@ -593,6 +592,9 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 	if a.handleCollabSubsessionOpenPanelAction(pluginID, panelTarget, payload, res) {
 		return true, nil
 	}
+	if a.handleSideChatOpenPanelAction(pluginID, panelTarget, payload, res) {
+		return true, nil
+	}
 	if strings.EqualFold(panelTarget, "settings") {
 		if strings.EqualFold(strField("section"), "worktree") {
 			a.OpenSettings(state.SecWorktree)
@@ -607,28 +609,22 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 			return true, nil
 		}
 	}
-	pageID := cmp.Or(strings.TrimSpace(panelTarget), strField("pageId"))
-	if pageID == "" {
+	pid, pageID := strings.TrimSpace(pluginID), cmp.Or(strings.TrimSpace(panelTarget), strField("pageId"))
+	if pid == "" || pageID == "" {
 		return false, nil
 	}
 	extKey := pageID
-	if pid := strings.TrimSpace(pluginID); pid != "" && !strings.HasPrefix(pageID, "ext:") {
+	if strings.HasPrefix(pageID, "ext:") {
+		if !strings.HasPrefix(pageID, "ext:"+pid+":") {
+			return false, nil
+		}
+	} else {
 		extKey = "ext:" + pid + ":" + pageID
 	}
-	var openKey string
-	if a.extUI != nil {
-		if a.extUI.HasRailPage(extKey) {
-			openKey = extKey
-		} else if a.extUI.HasRailPage(pageID) {
-			openKey = pageID
-		}
-	}
-	if openKey == "" && strings.EqualFold(strField("slotKind"), string(pluginapi.UISlotPage)) {
-		openKey = extKey
-	}
-	if openKey == "" {
+	if a.extUI == nil || !a.extUI.HasRailPage(extKey) {
 		return false, nil
 	}
+	openKey := extKey
 	a.CloseSettings()
 	mainWin := a.MainWindow()
 	mainWin.CmdK.Open, mainWin.NotifyOpen = false, false

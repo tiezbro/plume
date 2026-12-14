@@ -106,6 +106,67 @@ func (p *browserPlugin) cachedSettingsSnapshot() pluginapi.BrowserSettingsView {
 	return normalizeSettingsView(cur)
 }
 
+func (p *browserPlugin) loadCachedSettings(ctx context.Context, host *pluginsdk.Host) pluginapi.BrowserSettingsView {
+	p.mu.Lock()
+	loaded := p.settingsLoaded
+	cur := p.settings
+	p.mu.Unlock()
+	if loaded || host == nil {
+		return normalizeSettingsView(cur)
+	}
+	if resp, err := host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{Op: "get"}); err == nil {
+		p.cacheSettings(resp.Settings)
+		return normalizeSettingsView(resp.Settings)
+	}
+	return normalizeSettingsView(cur)
+}
+
+func (p *browserPlugin) cacheSettings(st pluginapi.BrowserSettingsView) {
+	norm := normalizeSettingsView(st)
+	p.mu.Lock()
+	p.settings = norm
+	p.settingsLoaded = true
+	p.mu.Unlock()
+}
+
+func (p *browserPlugin) refreshSettingsCache(ctx context.Context, host *pluginsdk.Host, fetchProfiles bool) {
+	if host == nil {
+		return
+	}
+	resp, err := host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{Op: "get"})
+	if err != nil {
+		return
+	}
+	merged := mergeSettingsResponse(p.cachedSettingsSnapshot(), resp.Settings)
+	if fetchProfiles {
+		if profResp, pErr := host.WebBrowser().Settings(ctx, pluginapi.WebBrowserSettingsRequest{Op: "list_profiles"}); pErr == nil {
+			merged = mergeSettingsResponse(merged, profResp.Settings)
+		}
+	}
+	p.cacheSettings(merged)
+}
+
+func mergeSettingsResponse(base, resp pluginapi.BrowserSettingsView) pluginapi.BrowserSettingsView {
+	if strings.TrimSpace(resp.SearchEngine) != "" || resp.DefaultZoom > 0 || len(resp.Bookmarks) > 0 {
+		merged := normalizeSettingsView(resp)
+		if len(merged.ChromeProfiles) == 0 && len(base.ChromeProfiles) > 0 {
+			merged.ChromeProfiles = base.ChromeProfiles
+		}
+		if merged.ChromeSyncStatus == nil && base.ChromeSyncStatus != nil {
+			merged.ChromeSyncStatus = base.ChromeSyncStatus
+		}
+		return merged
+	}
+	merged := normalizeSettingsView(base)
+	if len(resp.ChromeProfiles) > 0 {
+		merged.ChromeProfiles = resp.ChromeProfiles
+	}
+	if resp.ChromeSyncStatus != nil {
+		merged.ChromeSyncStatus = resp.ChromeSyncStatus
+	}
+	return merged
+}
+
 func (p *browserPlugin) rpcSettingsGet(
 	ctx context.Context,
 	host *pluginsdk.Host,
@@ -274,8 +335,6 @@ func (p *browserPlugin) rpcSettingsClearSiteData(
 }
 
 func (p *browserPlugin) broadcastSettingsMutation(ctx context.Context, host *pluginsdk.Host) {
-	// Stage 2 保留旧版 native_settings 声明式文档同步，同时向所有活跃浏览器面板与设置视图定向广播刷新信号。
-	_ = p.publishCachedSettings(ctx, host)
 	_ = p.publishPanelEvent(ctx, host, eventSurfaceSettingsUpdated, map[string]any{"refresh": true})
 }
 

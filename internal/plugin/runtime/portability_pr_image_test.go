@@ -6,6 +6,7 @@ package pluginruntime
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,6 @@ import (
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"github.com/wJiaaa/plume/pkg/uischema"
 
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
@@ -588,6 +588,32 @@ func encodeSolidPNG(w, h int, c color.NRGBA) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func invokeMountedUIRPCJSON[Req any, Resp interface{ Validate() error }](
+	t *testing.T,
+	ctx context.Context,
+	rt *Runtime,
+	pluginID, gen string,
+	seq uint64,
+	surfaceID, sessionID, method string,
+	req Req,
+) Resp {
+	t.Helper()
+	rawArgs, err := json.Marshal(req)
+	e2eMust(t, err, "marshal ui.rpc args "+method)
+	rpcResp, err := rt.InvokeUIRPC(ctx, pluginID, gen, seq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
+		SessionID: sessionID,
+		Method:    method,
+		Args:      rawArgs,
+	})
+	e2eMust(t, err, "InvokeUIRPC "+pluginID+" "+method)
+
+	var out Resp
+	e2eMust(t, json.Unmarshal(rpcResp.Result, &out), "unmarshal ui.rpc response "+method)
+	e2eMust(t, out.Validate(), "validate ui.rpc response "+method)
+	return out
+}
+
 func invokeUIRPCJSON[Req any, Resp interface{ Validate() error }](
 	t *testing.T,
 	ctx context.Context,
@@ -641,7 +667,94 @@ func assertUntrustedPRFence(t *testing.T, label, content, secret string, require
 	}
 }
 
-func configureMockGitHubAccountViaSettings(
+// stripExternalEmptyMountableSlots 按依赖成对剔除尚未提供隔离 HTML 入口的第一层可挂载槽位及绑定其 pageId 的专属 page_sidebar，
+// 满足外置清单 ParseManifest 的无入口拒载门禁并避免残留孤立 page_sidebar 触发 unknown pageId。
+func stripExternalEmptyMountableSlots(m pluginapi.Manifest) pluginapi.Manifest {
+	removedPages := make(map[string]bool)
+	for _, sl := range m.UISlots {
+		if sl.Kind == pluginapi.UISlotPage && pluginapi.IsMountableViewSlot(sl.Kind) && strings.TrimSpace(sl.Entry) == "" {
+			removedPages[sl.ID] = true
+		}
+	}
+	kept := make([]pluginapi.UISlotDecl, 0, len(m.UISlots))
+	for _, sl := range m.UISlots {
+		if pluginapi.IsMountableViewSlot(sl.Kind) && strings.TrimSpace(sl.Entry) == "" {
+			continue
+		}
+		if sl.Kind == pluginapi.UISlotPageSidebar && removedPages[sl.PageID] {
+			continue
+		}
+		kept = append(kept, sl)
+	}
+	m.UISlots = kept
+	return m
+}
+
+// assertExternalEmptyEntryPageRejected 验证外置包保留空入口第一层大页槽位会被 ParseManifest 与 RefreshAndSync 严格拒载，
+// 且若只删 page 不成对删 page_sidebar 会触发 unknown pageId 校验失败。
+func assertExternalEmptyEntryPageRejected(
+	t *testing.T,
+	ctx context.Context,
+	rt *Runtime,
+	pluginsDir string,
+	rawManifest pluginapi.Manifest,
+	binBytes []byte,
+	binSHA string,
+	keyID string,
+	priv ed25519.PrivateKey,
+) {
+	t.Helper()
+	// 若清单同时声明空入口 page 与绑定其 pageId 的 page_sidebar，仅删 page 不删 page_sidebar 必须触发 unknown pageId。
+	hasPairedSidebar := false
+	onlyPageStripped := rawManifest
+	onlyPageStripped.UISlots = nil
+	for _, sl := range rawManifest.UISlots {
+		if sl.Kind == pluginapi.UISlotPage && strings.TrimSpace(sl.Entry) == "" {
+			continue
+		}
+		if sl.Kind == pluginapi.UISlotPageSidebar {
+			hasPairedSidebar = true
+		}
+		onlyPageStripped.UISlots = append(onlyPageStripped.UISlots, sl)
+	}
+	if hasPairedSidebar {
+		onlyPageStripped.Artifacts = map[string]pluginapi.Artifact{
+			pluginhost.CurrentPlatform(): {
+				Path:   "bin/" + pluginhost.CurrentPlatform() + "/plugin" + e2eExeExt(),
+				SHA256: binSHA,
+				Size:   int64(len(binBytes)),
+			},
+		}
+		if err := onlyPageStripped.Validate(); err == nil || !strings.Contains(err.Error(), "unknown pageId") {
+			t.Fatalf("expected unknown pageId when stripping page without paired page_sidebar for %s, got err=%v", rawManifest.ID, err)
+		}
+	}
+
+	// 外置清单直接保留空入口 UISlotPage 时，ParseManifest 必须拒绝（requires html entry），
+	// 且落盘签名后经 RefreshAndSync 严禁以启用/就绪态加载或拉起任何外部子进程。
+	pluginDir := installOfficialSignedPlumePlugin(t, pluginsDir, rawManifest, binBytes, binSHA, nil, keyID, priv)
+	t.Cleanup(func() { _ = os.RemoveAll(pluginDir) })
+
+	rawBytes, err := os.ReadFile(filepath.Join(pluginDir, "manifest.json"))
+	e2eMust(t, err, "read rejected manifest.json "+rawManifest.ID)
+	if _, parseErr := pluginapi.ParseManifest(rawBytes); parseErr == nil || !strings.Contains(parseErr.Error(), "requires html entry") {
+		t.Fatalf("ParseManifest must reject external empty-entry mountable slot for %s, got err=%v", rawManifest.ID, parseErr)
+	}
+
+	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync with external empty-entry page "+rawManifest.ID)
+	if entry, found := e2eFindEntry(rt, rawManifest.ID); found {
+		if entry.Status == pluginhost.StatusEnabled && entry.Phase == pluginhost.PhaseReady {
+			t.Fatalf("external empty-entry page plugin %s must never become enabled+ready: %+v", rawManifest.ID, entry)
+		}
+	}
+	if pid, running := rt.Host().RunningPID(rawManifest.ID); running || pid != 0 {
+		t.Fatalf("external empty-entry page plugin %s must never launch subprocess, got running=%v pid=%d", rawManifest.ID, running, pid)
+	}
+	e2eMust(t, os.RemoveAll(pluginDir), "cleanup rejected empty-entry plugin "+rawManifest.ID)
+	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync after cleaning rejected plugin "+rawManifest.ID)
+}
+
+func configureMockGitHubAccountViaRPC(
 	t *testing.T,
 	ctx context.Context,
 	rt *Runtime,
@@ -650,88 +763,58 @@ func configureMockGitHubAccountViaSettings(
 	surfState *pluginsurface.State,
 ) (accountID string, savedGen string) {
 	t.Helper()
-	var initSurf pluginsurface.Surface
-	e2eWaitUntil(t, 5*time.Second, "plume.pull-requests initial native_settings published", func() bool {
-		surfMu.Lock()
-		defer surfMu.Unlock()
-		docs := surfState.NativeSettingsFor(pullrequests.PluginID)
-		if len(docs) == 0 {
-			return false
-		}
-		initSurf = docs[0]
-		return true
+	_, genTag, err := rt.MountUI(ctx, pullrequests.PluginID, pluginapi.UIMountRequest{
+		Kind:      pluginapi.UISlotNativeSettings,
+		SurfaceID: "settings",
+		SlotID:    "settings",
+		MountSeq:  1,
 	})
+	e2eMust(t, err, "mount builtin pullrequests native_settings")
+	recordTestSurfaceMount(rt, pullrequests.PluginID, "settings", genTag, 1)
 
-	// 先用无效令牌触发一次 Verify 失败，确认 Mock Forge 校验请求头且错误提示零明文令牌泄露。
-	badTokJSON, err := json.Marshal(portabilityBadForgeToken)
-	e2eMust(t, err, "marshal bad forge token")
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, pullrequests.PluginID, initSurf.Generation, initSurf.SurfaceID, initSurf.SessionID, uischema.ActionEvent{
-		DocumentID: initSurf.Document.ID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   initSurf.Revision,
-		ActionID:   "save_account",
-		Values: map[string]json.RawMessage{
-			"form_platform": json.RawMessage(`"github"`),
-			"form_base_url": json.RawMessage(`"https://github.com"`),
-			"form_label":    json.RawMessage(`"Invalid Attempt"`),
-			"form_token":    badTokJSON,
-		},
-	}), "dispatch invalid save_account native_settings action")
+	// 原生账号页已接管 native_settings，后端绝不再发布旧声明式设置文档。
+	surfMu.Lock()
+	legacyDocs := surfState.NativeSettingsFor(pullrequests.PluginID)
+	surfMu.Unlock()
+	if len(legacyDocs) != 0 {
+		t.Fatalf("plume.pull-requests must not publish legacy declarative native_settings doc, got %d", len(legacyDocs))
+	}
 
-	var errSurf pluginsurface.Surface
-	e2eWaitUntil(t, 5*time.Second, "plume.pull-requests native_settings shows redacted verify error", func() bool {
-		surfMu.Lock()
-		defer surfMu.Unlock()
-		docs := surfState.NativeSettingsFor(pullrequests.PluginID)
-		if len(docs) == 0 || docs[0].Revision <= initSurf.Revision {
-			return false
-		}
-		for _, n := range docs[0].Document.Nodes {
-			if n.Kind == uischema.NodeCallout && n.Tone == uischema.ToneDanger {
-				errSurf = docs[0]
-				return true
-			}
-		}
-		return false
+	// 先用无效令牌触发一次 pr.accounts.save 验真失败，确认错误提示零明文令牌泄露。
+	badArgs, err := json.Marshal(map[string]any{
+		"platform": "github",
+		"baseUrl":  "https://github.com",
+		"label":    "Invalid Attempt",
+		"token":    portabilityBadForgeToken,
+		"enabled":  true,
 	})
-	rawErrDoc, err := json.Marshal(errSurf.Document)
-	e2eMust(t, err, "marshal error settings doc")
-	assertNoSecretLeak(t, "failed verify settings doc (bad token)", string(rawErrDoc), portabilityBadForgeToken)
-	assertNoSecretLeak(t, "failed verify settings doc (good token)", string(rawErrDoc), portabilityTestForgeToken)
+	e2eMust(t, err, "marshal invalid pr.accounts.save args")
+	if _, saveErr := rt.InvokeUIRPC(ctx, pullrequests.PluginID, genTag, 1, pluginapi.UIRPCRequest{
+		SurfaceID: "settings",
+		Method:    "pr.accounts.save",
+		Args:      badArgs,
+	}); saveErr == nil {
+		t.Fatal("expected pr.accounts.save with invalid token to fail verification")
+	} else {
+		assertNoSecretLeak(t, "failed verify pr.accounts.save error (bad token)", saveErr.Error(), portabilityBadForgeToken)
+		assertNoSecretLeak(t, "failed verify pr.accounts.save error (good token)", saveErr.Error(), portabilityTestForgeToken)
+	}
 
-	tokJSON, err := json.Marshal(portabilityTestForgeToken)
-	e2eMust(t, err, "marshal forge token")
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, pullrequests.PluginID, errSurf.Generation, errSurf.SurfaceID, errSurf.SessionID, uischema.ActionEvent{
-		DocumentID: errSurf.Document.ID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   errSurf.Revision,
-		ActionID:   "save_account",
-		Values: map[string]json.RawMessage{
-			"form_platform": json.RawMessage(`"github"`),
-			"form_base_url": json.RawMessage(`"https://github.com"`),
-			"form_label":    json.RawMessage(`"Portability Mock GitHub"`),
-			"form_token":    tokJSON,
-		},
-	}), "dispatch save_account native_settings action")
-
-	// 等待保存后的设置文档刷新，验证账号已展示且零明文令牌回显。
-	var updatedSurf pluginsurface.Surface
-	e2eWaitUntil(t, 5*time.Second, "plume.pull-requests native_settings reflects saved account", func() bool {
-		surfMu.Lock()
-		defer surfMu.Unlock()
-		docs := surfState.NativeSettingsFor(pullrequests.PluginID)
-		if len(docs) == 0 || docs[0].Revision <= errSurf.Revision {
-			return false
-		}
-		raw, mErr := json.Marshal(docs[0].Document)
-		if mErr != nil || !strings.Contains(string(raw), "Portability Mock GitHub") {
-			return false
-		}
-		updatedSurf = docs[0]
-		return true
+	okArgs, err := json.Marshal(map[string]any{
+		"platform": "github",
+		"baseUrl":  "https://github.com",
+		"label":    "Portability Mock GitHub",
+		"token":    portabilityTestForgeToken,
+		"enabled":  true,
 	})
-
-	assertPRSettingsDocNoTokenLeak(t, updatedSurf.Document, "Portability Mock GitHub", "@octo-reviewer")
+	e2eMust(t, err, "marshal valid pr.accounts.save args")
+	saveResp, err := rt.InvokeUIRPC(ctx, pullrequests.PluginID, genTag, 1, pluginapi.UIRPCRequest{
+		SurfaceID: "settings",
+		Method:    "pr.accounts.save",
+		Args:      okArgs,
+	})
+	e2eMust(t, err, "InvokeUIRPC pr.accounts.save")
+	assertPRAccountsPayloadNoTokenLeak(t, "builtin pr.accounts.save", saveResp.Result, "Portability Mock GitHub", "octo-reviewer")
 
 	// 校验 Vault 主密钥文件与 KV 中的密文句柄已真实落盘，且磁盘 KV 文件绝不含明文令牌。
 	if _, err := os.Stat(filepath.Join(dataDir, "vault.key")); err != nil {
@@ -772,36 +855,29 @@ func configureMockGitHubAccountViaSettings(
 	e2eMust(t, err, "read pullrequests store.json from disk")
 	assertNoSecretLeak(t, "pullrequests store.json", string(rawStoreFile), portabilityTestForgeToken)
 
-	return accountID, updatedSurf.Generation
+	return accountID, genTag
 }
 
-func assertPRSettingsDocNoTokenLeak(t *testing.T, doc uischema.Document, wantNeedles ...string) {
+func assertPRAccountsPayloadNoTokenLeak(t *testing.T, label string, raw json.RawMessage, wantLabel, wantUsername string) {
 	t.Helper()
-	rawDoc, err := json.Marshal(doc)
-	e2eMust(t, err, "marshal native_settings document")
-	docJSON := string(rawDoc)
-	assertNoSecretLeak(t, "native_settings document", docJSON, portabilityTestForgeToken)
-	for _, needle := range wantNeedles {
-		if !strings.Contains(docJSON, needle) {
-			t.Fatalf("native_settings document missing %q", needle)
-		}
+	assertNoSecretLeak(t, label, string(raw), portabilityTestForgeToken)
+	assertNoSecretLeak(t, label+" (vault prefix)", string(raw), vault.PluginPrefix)
+	var decoded struct {
+		Accounts []pullrequests.AccountView `json:"accounts"`
 	}
-	foundTokenInput := false
-	for _, n := range doc.Nodes {
-		if n.ID == "form_token" {
-			foundTokenInput = true
-			if !n.Secret || n.Value != "" {
-				t.Fatalf("form_token must be Secret=true with empty Value, got secret=%v val=%#v", n.Secret, n.Value)
-			}
-		}
+	e2eMust(t, json.Unmarshal(raw, &decoded), "decode "+label)
+	if len(decoded.Accounts) != 1 {
+		t.Fatalf("%s expected 1 account, got %+v", label, decoded.Accounts)
 	}
-	if !foundTokenInput {
-		t.Fatal("native_settings document missing form_token control")
+	acct := decoded.Accounts[0]
+	if acct.Label != wantLabel || acct.Username != wantUsername || !acct.HasToken {
+		t.Fatalf("%s unexpected account metadata: %+v", label, acct)
 	}
 }
 
 type prFlowOptions struct {
 	stageLabel        string
+	surfaceID         string
 	expectAlreadyRead bool
 	commentBody       string
 	submitApprove     bool
@@ -822,18 +898,22 @@ func assertPRWorkflowEndToEnd(
 	opts prFlowOptions,
 ) (largePRItemID string) {
 	t.Helper()
+	surfaceID := strings.TrimSpace(opts.surfaceID)
+	if surfaceID == "" {
+		surfaceID = pullrequests.RailPageID
+	}
 	_, _, _, beforeAuthChecked, beforeAuthFailed, _, _ := forge.snapshotCounts()
 
 	// 1. 分页拉取 PR 列表：第 1 页返回 2/3 并带 NextCursor="2"，第 2 页返回剩余 1 条。
 	page1 := invokeUIRPCJSON[pluginapi.DiffWorkspaceListRequest, pluginapi.DiffWorkspaceListResponse](
-		t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCList,
+		t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCList,
 		pluginapi.DiffWorkspaceListRequest{Limit: 2, Offset: 0, Refresh: true},
 	)
 	if page1.Total != 3 || len(page1.Items) != 2 || !page1.HasMore || page1.NextCursor != "2" {
 		t.Fatalf("%s unexpected diff_workspace.list page1: %+v", opts.stageLabel, page1)
 	}
 	page2 := invokeUIRPCJSON[pluginapi.DiffWorkspaceListRequest, pluginapi.DiffWorkspaceListResponse](
-		t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCList,
+		t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCList,
 		pluginapi.DiffWorkspaceListRequest{Limit: 2, Offset: 2},
 	)
 	if page2.Total != 3 || len(page2.Items) != 1 || page2.HasMore {
@@ -874,7 +954,7 @@ func assertPRWorkflowEndToEnd(
 
 	// 3. 200 文件大 PR 详情：返回完整 200 文件清单但严禁内联任何补丁，且零凭据泄露。
 	detail := invokeUIRPCJSON[pluginapi.DiffWorkspaceDetailRequest, pluginapi.DiffWorkspaceDetailResponse](
-		t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCDetail,
+		t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCDetail,
 		pluginapi.DiffWorkspaceDetailRequest{ItemID: largeItem.ID, Refresh: true},
 	)
 	if detail.TotalFiles != portabilityLargePRFileCount || len(detail.Files) != portabilityLargePRFileCount || !detail.Untrusted {
@@ -907,7 +987,7 @@ func assertPRWorkflowEndToEnd(
 
 	// 4. 按需单文件补丁：同时覆盖分片缓存命中（#42）与远端 unified diff 按需回落（#180），并验证凭据脱敏。
 	shardPatch := invokeUIRPCJSON[pluginapi.DiffWorkspacePatchRequest, pluginapi.DiffWorkspacePatchResponse](
-		t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCPatch,
+		t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCPatch,
 		pluginapi.DiffWorkspacePatchRequest{
 			ItemID:   largeItem.ID,
 			FilePath: shardFile.Path,
@@ -922,7 +1002,7 @@ func assertPRWorkflowEndToEnd(
 
 	_, _, beforeFallbackCalls, _, _, _, _ := forge.snapshotCounts()
 	fallbackPatch := invokeUIRPCJSON[pluginapi.DiffWorkspacePatchRequest, pluginapi.DiffWorkspacePatchResponse](
-		t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCPatch,
+		t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCPatch,
 		pluginapi.DiffWorkspacePatchRequest{
 			ItemID:   largeItem.ID,
 			FilePath: fallbackFile.Path,
@@ -942,7 +1022,7 @@ func assertPRWorkflowEndToEnd(
 	// 5. diff_workspace.action：标为已读 + 生成带不可信围栏的 Agent 审查提示词 + 可选提交评论/批准。
 	for _, targetID := range []string{largeItem.ID, smallItem.ID} {
 		markRes := invokeUIRPCJSON[pluginapi.DiffWorkspaceActionRequest, pluginapi.DiffWorkspaceActionResponse](
-			t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCAction,
+			t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCAction,
 			pluginapi.DiffWorkspaceActionRequest{ItemID: targetID, ActionID: "mark_read"},
 		)
 		if !markRes.OK || markRes.Unread == nil || *markRes.Unread {
@@ -951,7 +1031,7 @@ func assertPRWorkflowEndToEnd(
 	}
 
 	agentRes := invokeUIRPCJSON[pluginapi.DiffWorkspaceActionRequest, pluginapi.DiffWorkspaceActionResponse](
-		t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCAction,
+		t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCAction,
 		pluginapi.DiffWorkspaceActionRequest{ItemID: largeItem.ID, ActionID: "review_with_agent"},
 	)
 	if !agentRes.OK {
@@ -962,7 +1042,7 @@ func assertPRWorkflowEndToEnd(
 
 	if opts.commentBody != "" {
 		cmtRes := invokeUIRPCJSON[pluginapi.DiffWorkspaceActionRequest, pluginapi.DiffWorkspaceActionResponse](
-			t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCAction,
+			t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCAction,
 			pluginapi.DiffWorkspaceActionRequest{ItemID: largeItem.ID, ActionID: "comment", Body: opts.commentBody},
 		)
 		if !cmtRes.OK || !cmtRes.RefreshDetail {
@@ -975,7 +1055,7 @@ func assertPRWorkflowEndToEnd(
 	}
 	if opts.submitApprove {
 		appRes := invokeUIRPCJSON[pluginapi.DiffWorkspaceActionRequest, pluginapi.DiffWorkspaceActionResponse](
-			t, ctx, rt, pullrequests.PluginID, pullrequests.RailPageID, sessID, pluginapi.DiffWorkspaceRPCAction,
+			t, ctx, rt, pullrequests.PluginID, surfaceID, sessID, pluginapi.DiffWorkspaceRPCAction,
 			pluginapi.DiffWorkspaceActionRequest{ItemID: smallItem.ID, ActionID: "approve", Body: "LGTM from portability test"},
 		)
 		if !appRes.OK {
@@ -1293,12 +1373,13 @@ func main() {
 	policy, officialPriv := newOfficialPlumeTrustPolicy(t, portablePRImageOfficialKeyID, []string{"plume.", "com.plumeai."})
 	thirdPartyPriv := addThirdPartyTrustKey(t, &policy, portablePRImageThirdPartyKeyID, []string{"plume.", "thirdparty."})
 
-	// 预装未授权第三方密钥签名的独立伪造包 plume.spoof-pr-image@2.0.0，验证零越权加载。
+	// 预装未授权第三方密钥签名的独立伪造包 plume.spoof-pr-image@2.0.0（成对剔除空入口大页与 page_sidebar），验证零越权加载。
 	_, spoofManifest := pullrequests.NewServer(pluginapi.Identity{
 		ID:      portableSpoofPRImageID,
 		Version: "2.0.0",
 		API:     pluginapi.V2_2Range,
 	})
+	spoofManifest = stripExternalEmptyMountableSlots(spoofManifest)
 	installOfficialSignedPlumePlugin(t, pluginsDir, spoofManifest, prBin, prSHA, nil, portablePRImageThirdPartyKeyID, thirdPartyPriv)
 
 	sandboxLauncher := newRealSandboxLauncher(t)
@@ -1388,9 +1469,20 @@ func main() {
 			}
 		}
 
-		_, builtinPRGen = configureMockGitHubAccountViaSettings(t, ctx, rt, dataDir, &surfMu, surfState)
+		_, builtinPRGen = configureMockGitHubAccountViaRPC(t, ctx, rt, dataDir, &surfMu, surfState)
+		// 验证内置 PR 专属 page_sidebar 槽位可正常挂载。
+		_, prSideGen, err := rt.MountUI(ctx, pullrequests.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotPageSidebar,
+			SurfaceID: pullrequests.PageSidebarSlotID,
+			SlotID:    pullrequests.PageSidebarSlotID,
+			MountSeq:  1,
+		})
+		e2eMust(t, err, "mount builtin pull-requests page_sidebar slot")
+		recordTestSurfaceMount(rt, pullrequests.PluginID, pullrequests.PageSidebarSlotID, prSideGen, 1)
+
 		assertPRWorkflowEndToEnd(t, ctx, rt, agentReg, forge, &surfMu, surfState, mainSess.ID, workDir, prFlowOptions{
 			stageLabel:    "PathA_Builtin",
+			surfaceID:     pullrequests.RailPageID,
 			commentBody:   "Builtin v1.0.0 review comment",
 			submitApprove: true,
 			callID:        "call-pr-read-builtin",
@@ -1422,8 +1514,17 @@ func main() {
 		builtinImgGen = assertImageStartPanePublished(t, &surfMu, surfState, mainSess.ID, "", "PathA_Builtin")
 		assertMediaOpsCrossSessionIsolation(t, ctx, rt, mainSess.ID, otherSess.ID, parentRef)
 
-		galList := invokeUIRPCJSON[pluginapi.MediaGalleryListRequest, pluginapi.MediaGalleryListResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCList,
+		_, imgMountGen, err := rt.MountUI(ctx, opsimage.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotPage,
+			SurfaceID: "gallery",
+			SlotID:    "gallery",
+			SessionID: mainSess.ID,
+			MountSeq:  1,
+		})
+		e2eMust(t, err, "mount builtin image gallery page")
+
+		galList := invokeMountedUIRPCJSON[pluginapi.MediaGalleryListRequest, pluginapi.MediaGalleryListResponse](
+			t, ctx, rt, opsimage.PluginID, imgMountGen, 1, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCList,
 			pluginapi.MediaGalleryListRequest{SessionID: mainSess.ID, Limit: 10},
 		)
 		if galList.Total != 2 || len(galList.Items) != 2 || galList.EmptyLibrary {
@@ -1433,8 +1534,8 @@ func main() {
 			t.Fatalf("expected newest-first [child, parent], got [%s, %s]", galList.Items[0].ID, galList.Items[1].ID)
 		}
 
-		galDet := invokeUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
+		galDet := invokeMountedUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
+			t, ctx, rt, opsimage.PluginID, imgMountGen, 1, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
 			pluginapi.MediaGalleryDetailRequest{ItemID: childID},
 		)
 		if len(galDet.Family) != 2 {
@@ -1442,8 +1543,8 @@ func main() {
 		}
 		assertLineageEdgePresent(t, galDet.Edges, parentID, childID, "edit")
 
-		attachRes := invokeUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCAction,
+		attachRes := invokeMountedUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
+			t, ctx, rt, opsimage.PluginID, imgMountGen, 1, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCAction,
 			pluginapi.MediaGalleryActionRequest{ItemID: childID, ActionID: "attach"},
 		)
 		if !attachRes.OK || len(attachRes.AttachMediaRefs) != 1 || attachRes.AttachMediaRefs[0] != childRef {
@@ -1460,8 +1561,8 @@ func main() {
 		annotRef, err := mediaOps.Save(ctx, capext.MediaNamespaceImageGen, "image/png", annotPNG)
 		e2eMust(t, err, "save annotation 1 png")
 
-		annotRes := invokeUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCAction,
+		annotRes := invokeMountedUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
+			t, ctx, rt, opsimage.PluginID, imgMountGen, 1, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCAction,
 			pluginapi.MediaGalleryActionRequest{
 				ItemID:   childID,
 				ActionID: "record_annotation",
@@ -1477,8 +1578,8 @@ func main() {
 		}
 		annot1ID = annotRes.SelectItemID
 
-		galDetAfterAnnot := invokeUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
+		galDetAfterAnnot := invokeMountedUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
+			t, ctx, rt, opsimage.PluginID, imgMountGen, 1, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
 			pluginapi.MediaGalleryDetailRequest{ItemID: childID},
 		)
 		if len(galDetAfterAnnot.Family) != 3 {
@@ -1490,17 +1591,38 @@ func main() {
 		return
 	}
 
-	// 构造官方签名 v1.1.0 清单，并在路径 B 与回落测试中复用。
-	_, officialPRV11 := pullrequests.NewServer(pluginapi.Identity{
+	// 构造官方签名 v1.1.0 清单：仓外打包夹具按依赖成对剔除空入口大页与对应 page_sidebar，同时在下方反例验证未剔除时必拒载。
+	_, rawOfficialPRV11 := pullrequests.NewServer(pluginapi.Identity{
 		ID:      pullrequests.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
 	})
-	_, officialImgV11 := opsimage.NewServer(pluginapi.Identity{
+	_, rawOfficialImgV11 := opsimage.NewServer(pluginapi.Identity{
 		ID:      opsimage.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
 	})
+	officialPRV11 := stripExternalEmptyMountableSlots(rawOfficialPRV11)
+	officialImgV11 := stripExternalEmptyMountableSlots(rawOfficialImgV11)
+
+	// 外置无入口大页拒载反例：保留空入口 page（以及单独删 page 残留 page_sidebar）均必须被严格拦截。
+	if !t.Run("Security_ExternalEmptyEntryPageRejected", func(t *testing.T) {
+		_, rejectPR := pullrequests.NewServer(pluginapi.Identity{
+			ID:      "com.plumeai.reject-empty-pr",
+			Version: "1.1.0",
+			API:     pluginapi.V2_2Range,
+		})
+		assertExternalEmptyEntryPageRejected(t, ctx, rt, pluginsDir, rejectPR, prBin, prSHA, portablePRImageOfficialKeyID, officialPriv)
+
+		_, rejectImg := opsimage.NewServer(pluginapi.Identity{
+			ID:      "com.plumeai.reject-empty-image",
+			Version: "1.1.0",
+			API:     pluginapi.V2_2Range,
+		})
+		assertExternalEmptyEntryPageRejected(t, ctx, rt, pluginsDir, rejectImg, imageBin, imageSHA, portablePRImageOfficialKeyID, officialPriv)
+	}) {
+		return
+	}
 
 	// 路径 B：官方 Ed25519 签名 v1.1.0 真实 OS SandboxLauncher 子进程接替，验证 KV / Vault / MediaOps 无损衔接。
 	if !t.Run("PathB_OfficialSignedSandbox_v1_1_0", func(t *testing.T) {
@@ -1514,37 +1636,72 @@ func main() {
 			t.Fatalf("expected distinct OS sandbox subprocess PIDs for pull-requests and image, both=%d", prPID)
 		}
 
-		// 核验沙箱 v1.1.0 新实例无需重配账号即可无损承接 Vault 密文与设置文档，且零明文令牌泄露。
-		var marketSettingsSurf pluginsurface.Surface
-		e2eWaitUntil(t, 5*time.Second, "market plume.pull-requests@1.1.0 native_settings reflects persisted account", func() bool {
-			surfMu.Lock()
-			defer surfMu.Unlock()
-			for _, doc := range surfState.NativeSettingsFor(pullrequests.PluginID) {
-				if doc.Generation == builtinPRGen {
-					continue
-				}
-				raw, mErr := json.Marshal(doc.Document)
-				if mErr == nil && strings.Contains(string(raw), "Portability Mock GitHub") {
-					marketSettingsSurf = doc
-					return true
+		// 核验外置市场包目录已成对剔除无入口大页与 page_sidebar，仅保留轻槽位声明。
+		if prSnap, ok := findCatalogSnapshotEntry(rt, pullrequests.PluginID); ok {
+			for _, sl := range prSnap.UISlots {
+				if sl.ID == pullrequests.RailPageID || sl.ID == pullrequests.PageSidebarSlotID {
+					t.Fatalf("external market pull-requests must strip empty-entry page & paired page_sidebar, got %+v", prSnap.UISlots)
 				}
 			}
-			return false
+		}
+		if imgSnap, ok := findCatalogSnapshotEntry(rt, opsimage.PluginID); ok {
+			for _, sl := range imgSnap.UISlots {
+				if sl.ID == "gallery" || sl.ID == "image-card" {
+					t.Fatalf("external market image must strip empty-entry page & tool_card, got %+v", imgSnap.UISlots)
+				}
+			}
+		}
+
+		// 核验沙箱 v1.1.0 新实例挂载 native_settings 后经 pr.accounts.list 无损承接 Vault 密文账号，且绝不发布旧声明式设置文档。
+		_, marketSettingsGen, err := rt.MountUI(ctx, pullrequests.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotNativeSettings,
+			SurfaceID: "settings",
+			SlotID:    "settings",
+			MountSeq:  1,
 		})
-		assertPRSettingsDocNoTokenLeak(t, marketSettingsSurf.Document, "Portability Mock GitHub", "@octo-reviewer")
+		e2eMust(t, err, "mount market v1.1.0 pullrequests native_settings")
+		if marketSettingsGen == builtinPRGen {
+			t.Fatalf("expected new sandbox generation != builtin %q", builtinPRGen)
+		}
+		recordTestSurfaceMount(rt, pullrequests.PluginID, "settings", marketSettingsGen, 1)
+
+		listResp, err := rt.InvokeUIRPC(ctx, pullrequests.PluginID, marketSettingsGen, 1, pluginapi.UIRPCRequest{
+			SurfaceID: "settings",
+			Method:    "pr.accounts.list",
+			Args:      json.RawMessage(`{}`),
+		})
+		e2eMust(t, err, "market v1.1.0 pr.accounts.list")
+		assertPRAccountsPayloadNoTokenLeak(t, "market v1.1.0 pr.accounts.list", listResp.Result, "Portability Mock GitHub", "octo-reviewer")
+
+		surfMu.Lock()
+		marketLegacyDocs := surfState.NativeSettingsFor(pullrequests.PluginID)
+		surfMu.Unlock()
+		if len(marketLegacyDocs) != 0 {
+			t.Fatalf("market v1.1.0 pull-requests must not publish legacy declarative native_settings doc, got %d", len(marketLegacyDocs))
+		}
 
 		// 在真实 OS 沙箱进程下完整重跑 PR 列表（验证已读状态承接）/ 200 文件详情 / 按需单文件补丁 / 不可信 read_pull_request。
 		assertPRWorkflowEndToEnd(t, ctx, rt, agentReg, forge, &surfMu, surfState, mainSess.ID, workDir, prFlowOptions{
 			stageLabel:        "PathB_Sandbox_v1_1_0",
+			surfaceID:         "settings",
 			expectAlreadyRead: true,
 			commentBody:       "Sandbox v1.1.0 review comment",
 			callID:            "call-pr-read-sandbox",
 			wantGenerationNot: builtinPRGen,
 		})
 
-		// 核验沙箱 v1.1.0 plume.image 无损承接既有 3 节点谱系，并继续引用 #1 生成孙图与第二条标注。
-		preDetail := invokeUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
+		// 核验沙箱 v1.1.0 plume.image 挂载保留的 start-image 轻槽位后无损承接既有 3 节点谱系，并继续引用 #1 生成孙图与第二条标注。
+		_, marketImgGen, err := rt.MountUI(ctx, opsimage.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotStartPaneItem,
+			SurfaceID: "start-image",
+			SlotID:    "start-image",
+			SessionID: mainSess.ID,
+			MountSeq:  1,
+		})
+		e2eMust(t, err, "mount market v1.1.0 image start-image slot")
+
+		preDetail := invokeMountedUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
+			t, ctx, rt, opsimage.PluginID, marketImgGen, 1, "start-image", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
 			pluginapi.MediaGalleryDetailRequest{ItemID: childID},
 		)
 		if len(preDetail.Family) != 3 {
@@ -1569,16 +1726,16 @@ func main() {
 
 		assertImageStartPanePublished(t, &surfMu, surfState, mainSess.ID, builtinImgGen, "PathB_Sandbox_v1_1_0")
 
-		sandboxGalList := invokeUIRPCJSON[pluginapi.MediaGalleryListRequest, pluginapi.MediaGalleryListResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCList,
+		sandboxGalList := invokeMountedUIRPCJSON[pluginapi.MediaGalleryListRequest, pluginapi.MediaGalleryListResponse](
+			t, ctx, rt, opsimage.PluginID, marketImgGen, 1, "start-image", mainSess.ID, pluginapi.MediaGalleryRPCList,
 			pluginapi.MediaGalleryListRequest{SessionID: mainSess.ID, Limit: 10},
 		)
 		if sandboxGalList.Total != 3 || len(sandboxGalList.Items) != 3 || sandboxGalList.Items[0].ID != grandchildID {
 			t.Fatalf("unexpected sandbox media_gallery.list after grandchild gen: %+v", sandboxGalList)
 		}
 
-		attachRes := invokeUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCAction,
+		attachRes := invokeMountedUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
+			t, ctx, rt, opsimage.PluginID, marketImgGen, 1, "start-image", mainSess.ID, pluginapi.MediaGalleryRPCAction,
 			pluginapi.MediaGalleryActionRequest{ItemID: grandchildID, ActionID: "attach"},
 		)
 		if !attachRes.OK || len(attachRes.AttachMediaRefs) != 1 || attachRes.AttachMediaRefs[0] != grandRef {
@@ -1593,8 +1750,8 @@ func main() {
 		annot2Ref, err := mediaOps.Save(ctx, capext.MediaNamespaceImageGen, "image/png", annot2PNG)
 		e2eMust(t, err, "save annotation 2 png")
 
-		annot2Res := invokeUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCAction,
+		annot2Res := invokeMountedUIRPCJSON[pluginapi.MediaGalleryActionRequest, pluginapi.MediaGalleryActionResponse](
+			t, ctx, rt, opsimage.PluginID, marketImgGen, 1, "start-image", mainSess.ID, pluginapi.MediaGalleryRPCAction,
 			pluginapi.MediaGalleryActionRequest{
 				ItemID:   grandchildID,
 				ActionID: "record_annotation",
@@ -1610,8 +1767,8 @@ func main() {
 		}
 		annot2ID = annot2Res.SelectItemID
 
-		finalDet := invokeUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
+		finalDet := invokeMountedUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
+			t, ctx, rt, opsimage.PluginID, marketImgGen, 1, "start-image", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
 			pluginapi.MediaGalleryDetailRequest{ItemID: grandchildID},
 		)
 		if len(finalDet.Family) != 5 {
@@ -1637,6 +1794,8 @@ func main() {
 			Version: "2.0.0",
 			API:     pluginapi.V2_2Range,
 		})
+		spoofPRV2 = stripExternalEmptyMountableSlots(spoofPRV2)
+		spoofImgV2 = stripExternalEmptyMountableSlots(spoofImgV2)
 		installOfficialSignedPlumePlugin(t, pluginsDir, spoofPRV2, prBin, prSHA, nil, portablePRImageThirdPartyKeyID, thirdPartyPriv)
 		installOfficialSignedPlumePlugin(t, pluginsDir, spoofImgV2, imageBin, imageSHA, nil, portablePRImageThirdPartyKeyID, thirdPartyPriv)
 
@@ -1684,8 +1843,17 @@ func main() {
 			expectAlreadyRead: true,
 			callID:            "call-pr-read-fallback",
 		})
-		fallbackGalDet := invokeUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
-			t, ctx, rt, opsimage.PluginID, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
+		_, fallbackImgGen, err := rt.MountUI(ctx, opsimage.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotPage,
+			SurfaceID: "gallery",
+			SlotID:    "gallery",
+			SessionID: mainSess.ID,
+			MountSeq:  1,
+		})
+		e2eMust(t, err, "mount fallback builtin image gallery page")
+
+		fallbackGalDet := invokeMountedUIRPCJSON[pluginapi.MediaGalleryDetailRequest, pluginapi.MediaGalleryDetailResponse](
+			t, ctx, rt, opsimage.PluginID, fallbackImgGen, 1, "gallery", mainSess.ID, pluginapi.MediaGalleryRPCDetail,
 			pluginapi.MediaGalleryDetailRequest{ItemID: grandchildID},
 		)
 		if len(fallbackGalDet.Family) != 5 {

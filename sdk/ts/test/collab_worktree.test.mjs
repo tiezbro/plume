@@ -27,8 +27,6 @@ import {
   COLLAB_TASK_STATE_QUEUED,
   COLLAB_TASK_STATE_RUNNING,
   COLLAB_TASK_STATE_STOPPED,
-  NATIVE_VIEW_CHILD_SESSION,
-  NATIVE_VIEW_KINDS,
   PARENT_DELIVER_MODES,
   PARENT_DELIVER_MODE_ENQUEUE,
   PARENT_DELIVER_MODE_SEND,
@@ -80,7 +78,6 @@ import {
   isValidCapability,
   isValidCollabTaskOrigin,
   isValidCollabTaskState,
-  isValidNativeViewKind,
   isValidParentDeliverMode,
 } from "../src/index.ts";
 import { createTestHarness } from "../src/testing.ts";
@@ -336,10 +333,6 @@ test("WorktreeClient and WakeupsClient end-to-end via createTestHarness and perm
 });
 
 test("child_session, sessions.subsession, and parent.enqueue constants and validators", () => {
-  assert.equal(NATIVE_VIEW_CHILD_SESSION, "child_session");
-  assert.ok(NATIVE_VIEW_KINDS.includes(NATIVE_VIEW_CHILD_SESSION));
-  assert.equal(isValidNativeViewKind(NATIVE_VIEW_CHILD_SESSION), true);
-
   assert.equal(CAP_SESSIONS_SUBSESSION, "sessions.subsession");
   assert.equal(CAP_PARENT_ENQUEUE, "parent.enqueue");
   assert.ok(CAPABILITIES.includes(CAP_SESSIONS_SUBSESSION));

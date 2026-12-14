@@ -62,7 +62,6 @@ func invokeWebSurfaceTestRPC(
 			SurfaceID: surfaceID,
 			SessionID: sessionID,
 			Slot:      slot,
-			Kind:      pluginapi.NativeViewWebSurface,
 		})
 		instGen, mountSeq, _, err = h.app.pluginUIMgr.WaitSurfaceIdentity(ctx, pluginID, surfaceID)
 		if err != nil {
@@ -453,7 +452,9 @@ func attachWebSurfacesRuntime(t *testing.T, h *harness, drv *e2eFakeWebDriver) (
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager 失败: %v", err)
+	}
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
@@ -842,8 +843,8 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 		browserPopoutFactoryHits.Add(1)
 		return nil
 	}
-	nextBrowserSeq, browserChanged := h.app.deviceWebSurfaceDeps().SyncMount(
-		webbrowser.PluginID, browserPanelSurfID, true, browserSeq, "popout-browser-win", true, browserPopoutWV,
+	nextBrowserSeq, browserChanged := svc.SyncSurfaceMountSeq(
+		browserLease, browserPanelSurfID, true, browserSeq, "popout-browser-win", true, browserPopoutWV,
 	)
 	if !browserChanged || nextBrowserSeq <= browserSeq {
 		t.Fatalf("浏览器面板弹出 SyncMount 应递增 MountSeq: old=%d new=%d changed=%v", browserSeq, nextBrowserSeq, browserChanged)
@@ -883,7 +884,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	cardSurfID := "ext:" + webpreview.PluginID + ":" + webpreview.CardSlotID + ":call-1"
 	cardSeq, _ := h.app.pluginUIMgr.EnsureNativeViewMounted(pluginui.NativeViewContext{
 		PluginID: webpreview.PluginID, SlotID: webpreview.CardSlotID, SurfaceID: cardSurfID,
-		SessionID: sid, Slot: pluginapi.UISlotToolCard, Kind: pluginapi.NativeViewWebSurface,
+		SessionID: sid, Slot: pluginapi.UISlotToolCard,
 	})
 	moveArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "move_to_panel", ResourceID: "demo-widget", MountSeq: cardSeq,
@@ -947,7 +948,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 		previewPopoutFactoryHits.Add(1)
 		return nil
 	}
-	newSeq, changed := h.app.deviceWebSurfaceDeps().SyncMount(webpreview.PluginID, previewPanelSurfID, true, oldSeq, "popout-win-1", true, previewPopoutWV)
+	newSeq, changed := svc.SyncSurfaceMountSeq(previewLease, previewPanelSurfID, true, oldSeq, "popout-win-1", true, previewPopoutWV)
 	if !changed || newSeq <= oldSeq {
 		t.Fatalf("移窗 SyncSurfaceMountSeq 应递增 MountSeq: old=%d new=%d changed=%v", oldSeq, newSeq, changed)
 	}
@@ -1339,4 +1340,100 @@ func TestWebSurfacesPoolCapsAnd120fpsChatScrollBudget(t *testing.T) {
 		t.Fatalf("120fps 对话流高频滚动 P95=%v 超出 8.33ms 硬预算 (P50=%v P99=%v Max=%v)", p95, p50, p99, maxDur)
 	}
 	assertReactiveClean(t, h.tester, "TestWebSurfacesPoolCapsAnd120fpsChatScrollBudget 终态")
+}
+
+func TestWebPublishStaleGenerationAndMountSeqRejected(t *testing.T) {
+	h := newSplitE2EHarness(t)
+	drv := newE2EFakeWebDriver(t)
+	drv.setPage("https://origin-a.test/home", "Origin A Home", "HOME")
+	_, svc := attachWebSurfacesRuntime(t, h, drv)
+
+	sess := seedTestSession(t, h, "Web 越权回写代际校验", nil)
+	h.app.sessions.OpenSession(sess.ID)
+	waitSessionLoaded(t, h, sess.ID)
+	sid := sess.ID
+
+	browserPanelSurfID := "ext:" + webbrowser.PluginID + ":" + webbrowser.PanelSlotID
+	if err := h.app.routeOpenURL("https://origin-a.test/home", sid, false); err != nil {
+		t.Fatalf("打开受控浏览器页失败: %v", err)
+	}
+	var activeGen string
+	var activeSeq uint64
+	h.applyUntil("等待浏览器面板提交挂载并取得活跃代际与序号", func() bool {
+		pid, gen, seq, isNative, ok := h.app.pluginUIMgr.ActiveSurfaceIdentity(browserPanelSurfID)
+		if !ok || !isNative || pid != webbrowser.PluginID || gen == "" || seq == 0 {
+			return false
+		}
+		if len(svc.BrowserManager().ListTabs(sid)) == 0 {
+			return false
+		}
+		activeGen, activeSeq = gen, seq
+		return true
+	})
+	tabs := svc.BrowserManager().ListTabs(sid)
+	_, rawHandle, err := svc.BrowserManager().ResolveHandle(context.Background(), sid, tabs[0].ID, false)
+	if err != nil || rawHandle == nil {
+		t.Fatalf("获取浏览器句柄失败: err=%v", err)
+	}
+	activeFake := rawHandle.(*e2eFakeBrowserPage)
+	svc.BrowserManager().SetAgentLock(sid, tabs[0].ID, "点击操作", 1, 1)
+	dtBefore, _, _, _ := activeFake.ControlCounts()
+
+	// 即使以已启用且具备 CapBrowser 的真实 plume.browser 身份发事件，
+	// 只要实例代际过期、代际为空、MountSeq 错配或表面未挂载，都必须被拒写。
+	invalidCases := []struct {
+		name   string
+		gen    string
+		surfID string
+		seq    uint64
+		origin string
+	}{
+		{name: "stale-gen", gen: "inst:plume.browser:9999", surfID: browserPanelSurfID, seq: activeSeq, origin: "https://stale-gen.test"},
+		{name: "empty-gen", gen: "", surfID: browserPanelSurfID, seq: activeSeq, origin: "https://empty-gen.test"},
+		{name: "wrong-seq", gen: activeGen, surfID: browserPanelSurfID, seq: activeSeq + 1, origin: "https://wrong-seq.test"},
+		{name: "zero-seq", gen: activeGen, surfID: browserPanelSurfID, seq: 0, origin: "https://zero-seq.test"},
+		{name: "unmounted-surface", gen: activeGen, surfID: "ext:plume.browser:unmounted", seq: activeSeq, origin: "https://unmounted.test"},
+	}
+	for _, tc := range invalidCases {
+		h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
+			SurfaceID: tc.surfID, MountSeq: tc.seq, Event: "web_surface.approval_resolved",
+			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": tc.origin, "kind": "navigation", "approved": true}),
+		})
+		h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
+			SurfaceID: tc.surfID, MountSeq: tc.seq, Event: "web_surface.stop_takeover",
+			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "reason": tc.name}),
+		})
+		h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, tc.gen, pluginapi.UIPublishBody{
+			SurfaceID: tc.surfID, MountSeq: tc.seq, Event: "web_surface.open_devtools",
+			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "tabId": tabs[0].ID}),
+		})
+	}
+	h.settle()
+	for _, tc := range invalidCases {
+		if svc.BrowserManager().IsOriginApproved(sid, tc.origin) {
+			t.Fatalf("非法用例 %s 不得写入 BrowserManager 审批表", tc.name)
+		}
+	}
+	if !svc.BrowserManager().AgentLock(sid).Locked {
+		t.Fatal("旧代际/错序号/未挂载表面的 stop_takeover 不得释放 Agent 锁")
+	}
+	if dtAfter, _, _, _ := activeFake.ControlCounts(); dtAfter != dtBefore {
+		t.Fatalf("旧代际/错序号/未挂载表面的 open_devtools 不得触发 ToggleDevTools: before=%d after=%d", dtBefore, dtAfter)
+	}
+
+	// 合法活跃代际与精确 MountSeq 的事件应正常生效。
+	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
+		SurfaceID: browserPanelSurfID, MountSeq: activeSeq, Event: "web_surface.approval_resolved",
+		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://valid-live.test", "kind": "navigation", "approved": true}),
+	})
+	h.app.handlePluginHTMLPublishEvent(webbrowser.PluginID, activeGen, pluginapi.UIPublishBody{
+		SurfaceID: browserPanelSurfID, MountSeq: activeSeq, Event: "web_surface.stop_takeover",
+		Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "reason": "valid_live"}),
+	})
+	if !svc.BrowserManager().IsOriginApproved(sid, "https://valid-live.test") {
+		t.Fatal("合法活跃代际与精确 MountSeq 的 approval_resolved 应正常写入 BrowserManager")
+	}
+	if svc.BrowserManager().AgentLock(sid).Locked {
+		t.Fatal("合法活跃代际与精确 MountSeq 的 stop_takeover 应正常释放 Agent 锁")
+	}
 }

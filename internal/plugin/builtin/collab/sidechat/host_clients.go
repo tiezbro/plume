@@ -17,12 +17,6 @@ const (
 	maxMessagesPerReq = 500
 )
 
-type modelOption struct {
-	ID       string
-	Label    string
-	Provider string
-}
-
 func detachedGlobalContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	qCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	if parent == nil {
@@ -163,65 +157,6 @@ func fetchPendingApprovalsCount(ctx context.Context, host *pluginsdk.Host, sessi
 		return 1
 	}
 	return 0
-}
-
-func fetchAvailableModels(ctx context.Context, host *pluginsdk.Host) []modelOption {
-	if host == nil {
-		return nil
-	}
-	qCtx, cancel := detachedGlobalContext(ctx, hostQueryTimeout)
-	defer cancel()
-
-	var resp struct {
-		Models json.RawMessage `json:"models"`
-	}
-	if err := callHostJSON(qCtx, host, pluginapi.CapSessionsRead, "models", "", "", nil, &resp); err != nil {
-		return nil
-	}
-	raw := bytes.TrimSpace(resp.Models)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil
-	}
-
-	var objList []struct {
-		ID       string `json:"id"`
-		ModelID  string `json:"modelId"`
-		Name     string `json:"name"`
-		Provider string `json:"provider"`
-	}
-	if json.Unmarshal(raw, &objList) == nil && len(objList) > 0 {
-		out := make([]modelOption, 0, len(objList))
-		seen := make(map[string]bool, len(objList))
-		for _, item := range objList {
-			id := firstNonEmpty(item.ID, item.ModelID)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			label := firstNonEmpty(item.Name, id)
-			if p := strings.TrimSpace(item.Provider); p != "" && !strings.Contains(label, p) {
-				label = label + " (" + p + ")"
-			}
-			out = append(out, modelOption{ID: id, Label: label, Provider: strings.TrimSpace(item.Provider)})
-		}
-		return out
-	}
-
-	var strList []string
-	if json.Unmarshal(raw, &strList) == nil && len(strList) > 0 {
-		out := make([]modelOption, 0, len(strList))
-		seen := make(map[string]bool, len(strList))
-		for _, id := range strList {
-			id = strings.TrimSpace(id)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, modelOption{ID: id, Label: id})
-		}
-		return out
-	}
-	return nil
 }
 
 func sendToSession(ctx context.Context, host *pluginsdk.Host, sessionID, text string) (pluginsdk.SessionSendResult, error) {

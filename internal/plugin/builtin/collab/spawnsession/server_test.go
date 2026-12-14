@@ -33,13 +33,41 @@ func TestManifestValidationAndExternalIdentityPortability(t *testing.T) {
 		t.Fatalf("unexpected manifest identity: %+v", manifest)
 	}
 
-	// 补齐外部原生二进制产物后必须完整通过 ParseManifest 与 Validate，证明零源码改动可脱离 plume.* 独立发行。
+	// 验证默认常量与零参数身份归一化，以及内置可挂载槽位不带旧 Presentation 声明。
+	_, defManifest := NewServer(pluginapi.Identity{})
+	if defManifest.ID != PluginID || defManifest.Version != DefaultVersion {
+		t.Fatalf("default identity mismatch: id=%q ver=%q", defManifest.ID, defManifest.Version)
+	}
+	for _, sl := range defManifest.UISlots {
+		if sl.Presentation != "" {
+			t.Fatalf("builtin slot %q must not declare legacy presentation %q", sl.ID, sl.Presentation)
+		}
+	}
+
 	manifest.Artifacts = map[string]pluginapi.Artifact{
 		"darwin-arm64": {
 			Path:   "bin/darwin-arm64/plugin",
 			SHA256: strings.Repeat("a", 64),
 			Size:   1024,
 		},
+	}
+	rawRejected, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal rejected external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawRejected); err == nil {
+		t.Fatal("external manifest with empty-entry request_card/tool_card must be rejected")
+	}
+	for i := range manifest.UISlots {
+		if pluginapi.IsMountableViewSlot(manifest.UISlots[i].Kind) {
+			entry := "ui/" + manifest.UISlots[i].ID + ".html"
+			manifest.UISlots[i].Entry = entry
+			manifest.UIAssets = append(manifest.UIAssets, pluginapi.AssetDigest{
+				Path:   entry,
+				SHA256: strings.Repeat("b", 64),
+				Size:   128,
+			})
+		}
 	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {
@@ -73,12 +101,6 @@ func TestManifestValidationAndExternalIdentityPortability(t *testing.T) {
 		if _, ok := slotKinds[want]; !ok {
 			t.Fatalf("missing required UISlot %q in manifest", want)
 		}
-	}
-
-	// 验证默认常量与零参数身份归一化。
-	_, defManifest := NewServer(pluginapi.Identity{})
-	if defManifest.ID != PluginID || defManifest.Version != DefaultVersion {
-		t.Fatalf("default identity mismatch: id=%q ver=%q", defManifest.ID, defManifest.Version)
 	}
 }
 

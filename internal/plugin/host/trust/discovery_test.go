@@ -427,3 +427,86 @@ func TestDiscoverPluginRootsReservedPlumeNamespace(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverPluginRootsRejectsExternalEmptyEntryAndRetiredFields(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	localRoot := filepath.Join(base, "local")
+	marketRoot := filepath.Join(base, "market")
+	jsBytes := []byte("export default {};\n")
+	jsSum := sha256.Sum256(jsBytes)
+	jsSHA := hex.EncodeToString(jsSum[:])
+
+	writeNodePkg := func(dir string, rawManifest string, sign bool) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "dist"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "dist", "index.mjs"), jsBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(rawManifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if sign {
+			sig, serr := SignManifest([]byte(rawManifest), "k-official", priv)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			if werr := os.WriteFile(filepath.Join(dir, "manifest.sig"), sig, 0o600); werr != nil {
+				t.Fatal(werr)
+			}
+		}
+	}
+
+	writeNodePkg(
+		filepath.Join(localRoot, "com.acme.noentry"),
+		`{"manifestVersion":2,"id":"com.acme.noentry","version":"1.0.0","displayName":"NoEntry","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"`+jsSHA+`"}},"uiSlots":[{"kind":"page","id":"ops","title":"Ops"}]}`,
+		false,
+	)
+	writeNodePkg(
+		filepath.Join(localRoot, "com.acme.legacy"),
+		`{"manifestVersion":2,"id":"com.acme.legacy","version":"1.0.0","displayName":"Legacy","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"`+jsSHA+`"}},"uiSlots":[{"kind":"panel","id":"p1","presentation":"host_native","nativeView":"diff_workspace"}]}`,
+		false,
+	)
+	writeNodePkg(
+		filepath.Join(marketRoot, "plume.noentry"),
+		`{"manifestVersion":2,"id":"plume.noentry","version":"2.0.0","displayName":"Plume NoEntry","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"`+jsSHA+`"}},"uiSlots":[{"kind":"settings","id":"prefs","title":"Prefs"}]}`,
+		true,
+	)
+
+	policy := TrustPolicy{
+		Keys: []TrustedKey{{
+			KeyID:              "k-official",
+			PublicKey:          pub,
+			AllowedPrefixes:    []string{"plume"},
+			AllowReservedPlume: true,
+		}},
+	}
+	got, err := DiscoverPluginRoots(
+		[]PluginRoot{
+			{Origin: OriginLocal, Dir: localRoot},
+			{Origin: OriginMarket, Dir: marketRoot},
+		},
+		NewVerifier(),
+		policy,
+		pluginapi.V2_2Range,
+		CurrentPlatform(),
+	)
+	if err != nil {
+		t.Fatalf("DiscoverPluginRoots failed: %v", err)
+	}
+	byID := make(map[string]*DiscoveredPlugin, len(got))
+	for _, p := range got {
+		byID[p.ID] = p
+	}
+	for _, id := range []string{"com.acme.noentry", "com.acme.legacy", "plume.noentry"} {
+		cand := byID[id]
+		if cand == nil || !cand.Disabled() || cand.DisabledCode != pluginapi.CodeInvalidManifest {
+			t.Fatalf("expected %q disabled with CodeInvalidManifest, got %+v", id, cand)
+		}
+	}
+}

@@ -1,4 +1,4 @@
-// views_device_ssh_test.go 验证 ops.ssh 能力、terminal_session 视图枚举、零凭据出线结构守卫、
+// views_device_ssh_test.go 验证 ops.ssh 能力、terminal_session RPC 常量、零凭据出线结构守卫、
 // IsSafeSSHRemotePath 以及全部 39 个 SSH/terminal_session DTO 的往返序列化与边界反例。
 package pluginapi
 
@@ -11,15 +11,9 @@ import (
 	"testing"
 )
 
-func TestSSHCapabilityNativeViewAndConstants(t *testing.T) {
+func TestSSHCapabilityAndConstants(t *testing.T) {
 	if CapSSH != "ops.ssh" || !ValidCapability(CapSSH) {
 		t.Fatalf("expected CapSSH=%q valid", CapSSH)
-	}
-	if NativeViewTerminalSession != "terminal_session" || !ValidNativeViewKind(NativeViewTerminalSession) {
-		t.Fatalf("expected NativeViewTerminalSession=%q valid", NativeViewTerminalSession)
-	}
-	if NativeViewTerminalSession == NativeViewTerminal {
-		t.Fatal("terminal_session must stay distinct from legacy terminal")
 	}
 
 	actions := map[string]string{
@@ -69,9 +63,10 @@ func TestSSHCapabilityNativeViewAndConstants(t *testing.T) {
 		Kind:         UISlotPage,
 		ID:           "ssh-console",
 		Title:        "SSH Console",
-		Presentation: PresentationHostNative,
-		NativeView:   NativeViewTerminalSession,
+		Presentation: PresentationHTML,
+		Entry:        "ui/ssh.html",
 	}})
+	m.UIAssets = []AssetDigest{{Path: "ui/ssh.html", SHA256: strings.Repeat("b", 64)}}
 	m.Capabilities = []CapabilityGrant{{Name: CapSSH, Reason: "manage ssh sessions"}}
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -79,13 +74,18 @@ func TestSSHCapabilityNativeViewAndConstants(t *testing.T) {
 	}
 	parsed, err := ParseManifest(raw)
 	if err != nil {
-		t.Fatalf("ParseManifest with CapSSH + terminal_session failed: %v", err)
+		t.Fatalf("ParseManifest with CapSSH failed: %v", err)
 	}
-	if len(parsed.UISlots) != 1 || parsed.UISlots[0].NativeView != NativeViewTerminalSession {
+	if len(parsed.UISlots) != 1 || parsed.UISlots[0].Entry != "ui/ssh.html" {
 		t.Fatalf("unexpected parsed slots: %+v", parsed.UISlots)
 	}
 	if len(parsed.Capabilities) != 1 || parsed.Capabilities[0].Name != CapSSH {
 		t.Fatalf("unexpected parsed capabilities: %+v", parsed.Capabilities)
+	}
+
+	badRaw := `{"manifestVersion":2,"id":"com.acme.ssh","version":"1.0.0","displayName":"SSH","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"page","id":"ssh-console","presentation":"host_native","nativeView":"terminal_session"}]}`
+	if _, err := ParseManifest([]byte(badRaw)); err == nil {
+		t.Fatal("expected retired host_native/terminal_session rejected")
 	}
 }
 

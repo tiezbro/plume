@@ -1,4 +1,4 @@
-// views_device_test.go 验证 diff_workspace / media_gallery 枚举、manifest-v2.schema.json 同步、
+// views_device_test.go 验证 diff_workspace / media_gallery 标准 RPC 常量、manifest-v2.schema.json 清旧同步、
 // 全部强类型 DTO JSON 往返以及分页、路径穿越、危险链接与体积上限等安全边界反例。
 package pluginapi
 
@@ -13,19 +13,20 @@ import (
 	"github.com/wJiaaa/plume/pkg/internal/strictjson"
 )
 
-func TestDeviceNativeViewKindsAndManifestSchema(t *testing.T) {
-	for _, k := range []NativeViewKind{
-		NativeViewDiff,
-		NativeViewGallery,
-		NativeViewDiffWorkspace,
-		NativeViewMediaGallery,
-	} {
-		if !ValidNativeViewKind(k) {
-			t.Fatalf("expected NativeViewKind %q valid", k)
-		}
+func TestDeviceViewRPCConstantsAndManifestSchema(t *testing.T) {
+	rpcs := map[string]string{
+		"diff_workspace.list":   DiffWorkspaceRPCList,
+		"diff_workspace.detail": DiffWorkspaceRPCDetail,
+		"diff_workspace.patch":  DiffWorkspaceRPCPatch,
+		"diff_workspace.action": DiffWorkspaceRPCAction,
+		"media_gallery.list":    MediaGalleryRPCList,
+		"media_gallery.detail":  MediaGalleryRPCDetail,
+		"media_gallery.action":  MediaGalleryRPCAction,
 	}
-	if NativeViewDiffWorkspace == NativeViewDiff || NativeViewMediaGallery == NativeViewGallery {
-		t.Fatal("new device native view kinds must not collide with legacy diff/gallery")
+	for want, got := range rpcs {
+		if got != want {
+			t.Fatalf("rpc constant mismatch: want %q, got %q", want, got)
+		}
 	}
 
 	m := baseManifestForSlotTest([]UISlotDecl{
@@ -33,32 +34,46 @@ func TestDeviceNativeViewKindsAndManifestSchema(t *testing.T) {
 			Kind:         UISlotPage,
 			ID:           "diff-bench",
 			Title:        "Diff Workspace",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewDiffWorkspace,
+			Presentation: PresentationHTML,
+			Entry:        "ui/diff.html",
 		},
 		{
 			Kind:         UISlotPanel,
 			ID:           "media-lib",
 			Title:        "Media Gallery",
-			Presentation: PresentationHostNative,
-			NativeView:   NativeViewMediaGallery,
+			Presentation: PresentationHTML,
+			Entry:        "ui/gallery.html",
 		},
 	})
+	m.UIAssets = []AssetDigest{
+		{Path: "ui/diff.html", SHA256: strings.Repeat("b", 64)},
+		{Path: "ui/gallery.html", SHA256: strings.Repeat("c", 64)},
+	}
 	raw, err := json.Marshal(m)
 	if err != nil {
 		t.Fatalf("marshal manifest: %v", err)
 	}
 	parsed, err := ParseManifest(raw)
 	if err != nil {
-		t.Fatalf("ParseManifest with diff_workspace/media_gallery failed: %v", err)
+		t.Fatalf("ParseManifest with html diff/gallery slots failed: %v", err)
 	}
 	if len(parsed.UISlots) != 2 ||
-		parsed.UISlots[0].NativeView != NativeViewDiffWorkspace ||
-		parsed.UISlots[1].NativeView != NativeViewMediaGallery {
+		parsed.UISlots[0].Entry != "ui/diff.html" ||
+		parsed.UISlots[1].Entry != "ui/gallery.html" {
 		t.Fatalf("unexpected parsed slots: %+v", parsed.UISlots)
 	}
 
-	// 验证 manifest-v2.schema.json 为严格 JSON 且同步追加了 diff_workspace 与 media_gallery。
+	// 反例：外置包声明废弃 host_native / nativeView 或空入口大页/面板必须被 ParseManifest 拒载。
+	for _, bad := range []string{
+		`{"manifestVersion":2,"id":"com.acme.diff","version":"1.0.0","displayName":"Diff","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"page","id":"diff-bench","presentation":"host_native","nativeView":"diff_workspace"}]}`,
+		`{"manifestVersion":2,"id":"com.acme.gallery","version":"1.0.0","displayName":"Gallery","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"panel","id":"media-lib","presentation":"host_native","nativeView":"media_gallery"}]}`,
+	} {
+		if _, err := ParseManifest([]byte(bad)); err == nil {
+			t.Fatalf("expected retired nativeView manifest rejected: %s", bad)
+		}
+	}
+
+	// 验证 manifest-v2.schema.json 为严格 JSON 且已彻底移除废弃 nativeView 枚举值。
 	schemaBytes, err := os.ReadFile("manifest-v2.schema.json")
 	if err != nil {
 		t.Fatalf("read manifest-v2.schema.json: %v", err)
@@ -67,9 +82,9 @@ func TestDeviceNativeViewKindsAndManifestSchema(t *testing.T) {
 		t.Fatalf("manifest-v2.schema.json invalid strict JSON: %v", err)
 	}
 	schemaText := string(schemaBytes)
-	for _, tok := range []string{`"diff_workspace"`, `"media_gallery"`, `"diff"`, `"gallery"`} {
-		if !strings.Contains(schemaText, tok) {
-			t.Fatalf("manifest-v2.schema.json missing %s", tok)
+	for _, tok := range []string{`"host_native"`, `"nativeView"`, `"diff_workspace"`, `"media_gallery"`} {
+		if strings.Contains(schemaText, tok) {
+			t.Fatalf("manifest-v2.schema.json must not contain retired %s", tok)
 		}
 	}
 }

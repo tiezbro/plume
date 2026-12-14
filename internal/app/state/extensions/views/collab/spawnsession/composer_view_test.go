@@ -101,8 +101,8 @@ func TestComposerEmptyHidesSessionIsolationLinksAndWorktree(t *testing.T) {
 		t.Fatalf("点击回到来源会话失败: %v", err)
 	}
 	tt.Frame()
-	if len(gestures) != 1 || gestures[0] != "open_session:sess-origin" {
-		t.Fatalf("期望签发 open_session:sess-origin 手势，got=%v", gestures)
+	if len(gestures) != 1 || gestures[0] != "openSession:sess-origin" {
+		t.Fatalf("期望签发 openSession:sess-origin 手势，got=%v", gestures)
 	}
 	if len(calls) != 1 || calls[0].method != rpcOpenSession {
 		t.Fatalf("期望调用 %s，got=%+v", rpcOpenSession, calls)

@@ -560,15 +560,15 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 	}
 	cardSlot, ok := slotByID[CardSlotID]
 	if !ok || cardSlot.Kind != pluginapi.UISlotToolCard ||
-		cardSlot.Presentation != pluginapi.PresentationHostNative ||
-		cardSlot.NativeView != pluginapi.NativeViewWebSurface ||
+		cardSlot.Presentation != "" ||
+		cardSlot.Entry != "" ||
 		len(cardSlot.Tools) != 1 || cardSlot.Tools[0] != ToolName || cardSlot.Icon != "grid" {
 		t.Fatalf("unexpected tool card slot: %+v", cardSlot)
 	}
 	panelSlot, ok := slotByID[PanelSlotID]
 	if !ok || panelSlot.Kind != pluginapi.UISlotPanel ||
-		panelSlot.Presentation != pluginapi.PresentationHostNative ||
-		panelSlot.NativeView != pluginapi.NativeViewWebSurface ||
+		panelSlot.Presentation != "" ||
+		panelSlot.Entry != "" ||
 		panelSlot.Icon != "grid" || panelSlot.Order != 35 {
 		t.Fatalf("unexpected panel slot: %+v", panelSlot)
 	}

@@ -1,648 +1,623 @@
-// native_views.go 实现按 (UISlotKind, NativeViewKind) 匹配的通用宿主原生视图渲染器注册表、
-// 复用 Manager.mu 与 MountSeq 的零 WebView 挂载/事件推送/卸载生命周期，以及自动签发手势令牌的宿主动作执行入口。
+// native_views.go 实现内置可信插件原生视图的静态注册表（PluginID + Slot + SlotID）、
+// 目录双向一致性核验 ValidateBuiltinViewBindings、来源强隔离查找 LookupNativeView，
+// 以及面向内置原生视图的 pluginsurface.View 装配（绑定挂载生命周期的 Call/Subscribe/Gesture）。
 package pluginui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"time"
 
-	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"github.com/wJiaaa/plume/pkg/uischema"
+
+	"plume/internal/ui/engines/pluginsurface"
 )
 
-// NativeViewKey 以 (Slot, Kind) 唯一标识一类通用宿主原生视图原型（严禁按 PluginID 硬编码分支）。
+const nativeViewRPCTimeout = 30 * time.Second
+
+// NativeViewKey 以 (PluginID, Slot, SlotID) 唯一标识内置可信插件的原生 Go 视图渲染入口。
 type NativeViewKey struct {
-	Slot pluginapi.UISlotKind
-	Kind pluginapi.NativeViewKind
+	PluginID string
+	Slot     pluginapi.UISlotKind
+	SlotID   string
 }
 
-// NativeViewContext 传递通用宿主原生视图渲染器所需的表面元信息、工具/卡片上下文与宿主交互句柄。
+// NativeViewRenderer 是绑定至单个内置槽位的原生 MyGo 视图构造函数。
+type NativeViewRenderer func(pluginsurface.View)
+
+// NativeViewContext 承载宿主挂载内置原生视图时的输入身份、展示尺寸与请求卡参数（仅用于 pluginui 挂载边界）。
 type NativeViewContext struct {
-	Manager        *Manager
-	PluginID       string
-	DisplayName    string
-	Generation     string
-	SlotID         string
-	SurfaceID      string
-	Slot           pluginapi.UISlotKind
-	Kind           pluginapi.NativeViewKind
-	SessionID      string
-	PaneID         string
-	Title          string
-	Icon           string
-	InitialContext json.RawMessage
-	Details        json.RawMessage
-	Input          json.RawMessage
-	Summary        string
-	Result         string
-	Pending        bool
-	Done           bool
-	IsError        bool
-	Width          float32
-	Height         float32
-	TabID          int
-	Shown          bool
-	Popout         bool
-	WindowID       string
-	CWD            string
-	PanelW         float32
-	NewWebView     func(mygo.WebViewOptions) *mygo.WebView
-	BuildFallback  func()
+	PluginID          string
+	DisplayName       string
+	Generation        string
+	SlotID            string
+	SurfaceID         string
+	Slot              pluginapi.UISlotKind
+	SessionID         string
+	OwnerSessionID    string
+	PaneID            string
+	WindowID          string
+	TabID             int
+	InitialContext    json.RawMessage
+	Width             float32
+	Height            float32
+	Shown             bool
+	Popout            bool
+	ExtraCount        func() int
+	ExpiresAt         time.Time
+	HostManagedMotion bool
 }
 
-// NativeViewRenderer 是按 (Slot, Kind) 注册的通用宿主原生 MyGo 视图渲染函数。
-type NativeViewRenderer func(ctx NativeViewContext)
-
-const maxPendingNativeEvents = 64
-
-type pendingNativeEvent struct {
-	instanceGeneration string
-	mountSeq           uint64
-	topic              string
-	raw                json.RawMessage
-	trustedHost        bool
+func normalizeNativeViewKey(key NativeViewKey) NativeViewKey {
+	return NativeViewKey{
+		PluginID: strings.TrimSpace(key.PluginID),
+		Slot:     pluginapi.UISlotKind(strings.TrimSpace(string(key.Slot))),
+		SlotID:   strings.TrimSpace(key.SlotID),
+	}
 }
 
-type nativeViewInstance struct {
-	pluginID, generation, instanceGeneration, slotID, surfaceID, sessionID, windowID, paneID string
-	slot                                                                                     pluginapi.UISlotKind
-	kind                                                                                     pluginapi.NativeViewKind
-	initialContext                                                                           json.RawMessage
-	mountCancel                                                                              context.CancelFunc
-	mountDone                                                                                chan struct{}
-	mountErr                                                                                 error
-	mountCommitted                                                                           bool
-	mountSeq                                                                                 uint64
-	pendingEvents                                                                            []pendingNativeEvent
+func isNativeViewMountableSlot(kind pluginapi.UISlotKind) bool {
+	switch kind {
+	case pluginapi.UISlotPage,
+		pluginapi.UISlotPageSidebar,
+		pluginapi.UISlotPanel,
+		pluginapi.UISlotSettings,
+		pluginapi.UISlotNativeSettings,
+		pluginapi.UISlotToolCard,
+		pluginapi.UISlotRequestCard,
+		pluginapi.UISlotComposerChip,
+		pluginapi.UISlotComposerAbove,
+		pluginapi.UISlotCodeBlock,
+		pluginapi.UISlotDocumentViewer,
+		pluginapi.UISlotConversationCard,
+		pluginapi.UISlotAgentDelivery:
+		return true
+	default:
+		return false
+	}
 }
 
-type nativeViewPayload struct {
-	pluginID string
-	topic    string
-	raw      json.RawMessage
-	seq      uint64
+// isMandatoryBuiltinNativeSlot 报告内置插件声明该槽位时是否必须绑定 Go 原生视图渲染函数。
+// 保留声明式轻槽位（native_settings、composer_chip、composer_above、environment_section、session_mark 等）
+// 允许在未登记原生键时继续由 pluginsurface 声明式文档渲染，不误报缺绑定。
+func isMandatoryBuiltinNativeSlot(kind pluginapi.UISlotKind) bool {
+	switch kind {
+	case pluginapi.UISlotPage,
+		pluginapi.UISlotPageSidebar,
+		pluginapi.UISlotPanel,
+		pluginapi.UISlotSettings,
+		pluginapi.UISlotToolCard,
+		pluginapi.UISlotRequestCard,
+		pluginapi.UISlotCodeBlock,
+		pluginapi.UISlotDocumentViewer,
+		pluginapi.UISlotConversationCard,
+		pluginapi.UISlotAgentDelivery:
+		return true
+	default:
+		return false
+	}
 }
 
-func registerBuiltinNativeViews(dst map[NativeViewKey]NativeViewRenderer) {
-	dst[NativeViewKey{
-		Slot: pluginapi.UISlotToolCard,
-		Kind: pluginapi.NativeViewSummaryCard,
-	}] = renderNativeSummaryCard
-	// 复用通用摘要卡片渲染器承接 host_native 审批/确认请求卡，零插件硬编码。
-	dst[NativeViewKey{
-		Slot: pluginapi.UISlotRequestCard,
-		Kind: pluginapi.NativeViewSummaryCard,
-	}] = renderNativeSummaryCard
-}
-
-// RegisterNativeView 在管理器受 Manager.mu 保护的状态表中注册或注销指定 (Slot, Kind) 的通用原生视图渲染器。
-func (m *Manager) RegisterNativeView(key NativeViewKey, renderer NativeViewRenderer) {
-	if m == nil || m.st == nil || key.Slot == "" || !pluginapi.ValidNativeViewKind(key.Kind) {
-		return
+// RegisterNativeView 在管理器中一次性登记指定内置槽位的原生视图渲染函数。
+// 空 PluginID/空 Slot/空 SlotID/非可挂载槽位/空 render/重复键或管理器已关闭时均返回明确错误，禁止覆盖已有键。
+func (m *Manager) RegisterNativeView(key NativeViewKey, render NativeViewRenderer) error {
+	if m == nil || m.st == nil {
+		return ErrManagerClosed
+	}
+	norm := normalizeNativeViewKey(key)
+	if norm.PluginID == "" || norm.Slot == "" || norm.SlotID == "" {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "native view key requires non-empty pluginId, slot, and slotId")
+	}
+	if !pluginapi.ValidUISlotKind(norm.Slot) || !isNativeViewMountableSlot(norm.Slot) {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("slot kind %q does not support native view registration", norm.Slot))
+	}
+	if render == nil {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("native view renderer for %s/%s/%s must not be nil", norm.PluginID, norm.Slot, norm.SlotID))
 	}
 	m.mu.Lock()
-	if !m.st.closed {
-		if m.st.nativeViews == nil {
-			m.st.nativeViews = map[NativeViewKey]NativeViewRenderer{}
-		}
-		if renderer == nil {
-			delete(m.st.nativeViews, key)
-		} else {
-			m.st.nativeViews[key] = renderer
-		}
+	if m.st.closed {
+		m.mu.Unlock()
+		return ErrManagerClosed
 	}
+	if m.st.nativeViews == nil {
+		m.st.nativeViews = map[NativeViewKey]NativeViewRenderer{}
+	}
+	if _, dup := m.st.nativeViews[norm]; dup {
+		m.mu.Unlock()
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("duplicate native view registration for %s/%s/%s", norm.PluginID, norm.Slot, norm.SlotID))
+	}
+	m.st.nativeViews[norm] = render
 	m.mu.Unlock()
 	m.invalidate()
+	return nil
 }
 
-// LookupNativeView 按 (Slot, Kind) 查找已注册的通用宿主原生视图渲染器。
-func (m *Manager) LookupNativeView(key NativeViewKey) (NativeViewRenderer, bool) {
-	if m == nil || m.st == nil || key.Slot == "" || key.Kind == "" {
+// LookupNativeView 仅对 Origin == "builtin" 的可信目录项按 (PluginID, Slot.Kind, Slot.ID) 查找内置原生视图函数；
+// 任何外置来源（market/local/env 等）或空来源绝不命中内置视图函数。
+func (m *Manager) LookupNativeView(entry ExternalSlotEntry) (NativeViewRenderer, bool) {
+	if m == nil || m.st == nil || strings.TrimSpace(entry.Origin) != "builtin" {
+		return nil, false
+	}
+	key := normalizeNativeViewKey(NativeViewKey{
+		PluginID: entry.PluginID,
+		Slot:     entry.Slot.Kind,
+		SlotID:   entry.Slot.ID,
+	})
+	if key.PluginID == "" || key.Slot == "" || key.SlotID == "" {
 		return nil, false
 	}
 	m.mu.RLock()
+	if m.st.closed {
+		m.mu.RUnlock()
+		return nil, false
+	}
 	fn, ok := m.st.nativeViews[key]
 	m.mu.RUnlock()
 	return fn, ok && fn != nil
 }
 
-// EnsureNativeViewMounted 幂等挂载通用宿主原生视图实例（零 WebView），分配单调 MountSeq 并异步通知 Runtime.MountUI。
-func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool) {
+// HasNativeViewKey 报告指定 (PluginID, Slot, SlotID) 是否已在管理器中登记内置原生视图，
+// 供适配层在混合声明式槽位（native_settings/composer_chip/composer_above）上强制单生产者排他渲染。
+func (m *Manager) HasNativeViewKey(key NativeViewKey) bool {
 	if m == nil || m.st == nil {
-		return 0, false
+		return false
 	}
-	pluginID := strings.TrimSpace(nvCtx.PluginID)
-	surfaceID := strings.TrimSpace(nvCtx.SurfaceID)
-	if pluginID == "" || surfaceID == "" || !pluginapi.ValidNativeViewKind(nvCtx.Kind) {
-		return 0, false
+	norm := normalizeNativeViewKey(key)
+	if norm.PluginID == "" || norm.Slot == "" || norm.SlotID == "" {
+		return false
 	}
-	gen := firstNonEmptyStr(nvCtx.Generation, "gen0")
-	slotID := firstNonEmptyStr(nvCtx.SlotID, string(nvCtx.Slot))
-	sid := strings.TrimSpace(nvCtx.SessionID)
-	if sid == "" && m.cfg.SessionIDFn != nil {
-		sid = strings.TrimSpace(m.cfg.SessionIDFn())
-	}
-	winID, paneID := strings.TrimSpace(nvCtx.WindowID), strings.TrimSpace(nvCtx.PaneID)
-	initCtx := bytes.Clone(bytes.TrimSpace(nvCtx.InitialContext))
-
-	baseCtx := m.lifeCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	var (
-		mountSeq uint64
-		staleOld *nativeViewInstance
-		mountCtx context.Context
-		inst     *nativeViewInstance
-	)
-	m.mu.Lock()
+	m.mu.RLock()
 	if m.st.closed {
-		m.mu.Unlock()
-		return 0, false
-	}
-	if m.st.nativeInstances == nil {
-		m.st.nativeInstances = map[string]*nativeViewInstance{}
-	}
-	if existing := m.st.nativeInstances[surfaceID]; existing != nil &&
-		existing.pluginID == pluginID && existing.generation == gen &&
-		existing.slot == nvCtx.Slot && existing.kind == nvCtx.Kind {
-		if len(initCtx) > 0 && !bytes.Equal(existing.initialContext, initCtx) {
-			existing.initialContext = initCtx
-		}
-		if winID != "" {
-			existing.windowID = winID
-		}
-		if paneID != "" {
-			existing.paneID = paneID
-		}
-		mountSeq = existing.mountSeq
-		m.mu.Unlock()
-		return mountSeq, true
-	}
-	if existing := m.st.nativeInstances[surfaceID]; existing != nil {
-		staleOld = existing
-		existing.pendingEvents = nil
-		delete(m.st.nativeInstances, surfaceID)
-	}
-	var mountCancel context.CancelFunc
-	mountCtx, mountCancel = context.WithCancel(baseCtx)
-	m.st.mountSeq++
-	mountSeq = m.st.mountSeq
-	var mountDone chan struct{}
-	if m.cfg.Runtime != nil {
-		mountDone = make(chan struct{})
-	}
-	inst = &nativeViewInstance{
-		pluginID:       pluginID,
-		generation:     gen,
-		slotID:         slotID,
-		surfaceID:      surfaceID,
-		sessionID:      sid,
-		windowID:       winID,
-		paneID:         paneID,
-		slot:           nvCtx.Slot,
-		kind:           nvCtx.Kind,
-		initialContext: initCtx,
-		mountCancel:    mountCancel,
-		mountDone:      mountDone,
-		mountCommitted: m.cfg.Runtime == nil,
-		mountSeq:       mountSeq,
-	}
-	m.st.nativeInstances[surfaceID] = inst
-	m.mu.Unlock()
-
-	if staleOld != nil {
-		m.teardownNativeViewInstance(staleOld, "replaced")
-	}
-	if m.cfg.Runtime != nil {
-		m.launchNativeMountAsync(inst, mountCtx)
-	}
-	return mountSeq, true
-}
-
-func (m *Manager) launchNativeMountAsync(inst *nativeViewInstance, mountCtx context.Context) {
-	if m == nil || m.cfg.Runtime == nil || inst == nil {
-		return
-	}
-	go func() {
-		defer close(inst.mountDone)
-		if mountCtx.Err() != nil {
-			m.failPendingNativeMount(inst.surfaceID, inst, mountCtx.Err(), false)
-			return
-		}
-		rpcCtx, cancel := context.WithTimeout(mountCtx, mountRPCTimeout)
-		defer cancel()
-		_, instGen, err := m.cfg.Runtime.MountUI(rpcCtx, inst.pluginID, pluginapi.UIMountRequest{
-			SurfaceID: inst.surfaceID,
-			SlotID:    inst.slotID,
-			Kind:      inst.slot,
-			SessionID: inst.sessionID,
-			Context:   inst.initialContext,
-			MountSeq:  inst.mountSeq,
-		})
-		if err != nil {
-			m.failPendingNativeMount(inst.surfaceID, inst, err, true)
-			return
-		}
-		m.commitPendingNativeMount(inst.surfaceID, inst, strings.TrimSpace(instGen))
-	}()
-}
-
-func (m *Manager) failPendingNativeMount(surfaceID string, inst *nativeViewInstance, err error, report bool) {
-	if m == nil || m.st == nil || inst == nil {
-		return
-	}
-	cleaned := false
-	m.mu.Lock()
-	inst.mountErr = err
-	inst.pendingEvents = nil
-	if m.st.nativeInstances[surfaceID] == inst {
-		delete(m.st.nativeInstances, surfaceID)
-		clearSurfaceGesturesLocked(m.st, surfaceID)
-		cleaned = true
-	}
-	m.mu.Unlock()
-	if report {
-		m.reportError(inst.pluginID, err)
-	}
-	if cleaned {
-		m.invalidate()
-	}
-}
-
-func (m *Manager) commitPendingNativeMount(surfaceID string, inst *nativeViewInstance, instGen string) {
-	if m == nil || m.st == nil || inst == nil {
-		return
-	}
-	committed, delivered := false, false
-	m.mu.Lock()
-	if !m.st.closed && m.st.nativeInstances[surfaceID] == inst {
-		inst.instanceGeneration = instGen
-		inst.mountCommitted = true
-		committed = true
-		staged := inst.pendingEvents
-		inst.pendingEvents = nil
-		if len(staged) > 0 {
-			if m.st.nativePayloads == nil {
-				m.st.nativePayloads = map[string]nativeViewPayload{}
-			}
-			for _, ev := range staged {
-				if ev.mountSeq != inst.mountSeq {
-					continue
-				}
-				if !ev.trustedHost && (inst.instanceGeneration == "" || ev.instanceGeneration != inst.instanceGeneration) {
-					continue
-				}
-				m.st.seq++
-				m.st.nativePayloads[surfaceID] = nativeViewPayload{
-					pluginID: inst.pluginID,
-					topic:    ev.topic,
-					raw:      ev.raw,
-					seq:      m.st.seq,
-				}
-				delivered = true
-			}
-		}
-	} else {
-		inst.mountErr = context.Canceled
-		inst.pendingEvents = nil
-	}
-	m.mu.Unlock()
-	if committed || delivered {
-		m.invalidate()
-	}
-}
-
-// DispatchNativeViewEvent 按 (pluginID, instanceGeneration, SurfaceID, MountSeq) 精确核验并投递插件原生视图事件；
-// 挂载尚在途时按 (instanceGeneration, mountSeq) 有界暂存并在提交成功后按序交付，严禁空 SurfaceID 广播或错代串投。
-func (m *Manager) DispatchNativeViewEvent(pluginID, instanceGeneration string, body pluginapi.UIPublishBody) bool {
-	pluginID = strings.TrimSpace(pluginID)
-	instanceGeneration = strings.TrimSpace(instanceGeneration)
-	surfaceID := strings.TrimSpace(body.SurfaceID)
-	topic := strings.TrimSpace(body.Event)
-	if m == nil || m.st == nil || pluginID == "" || instanceGeneration == "" || surfaceID == "" || body.MountSeq == 0 {
+		m.mu.RUnlock()
 		return false
 	}
-	raw, ok := encodeNativeEventPayload(body.Payload)
-	if !ok {
-		return false
-	}
-
-	changed, accepted := false, false
-	m.mu.Lock()
-	if !m.st.closed {
-		if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.pluginID == pluginID && body.MountSeq == inst.mountSeq {
-			if !inst.mountCommitted {
-				if len(inst.pendingEvents) >= maxPendingNativeEvents {
-					inst.pendingEvents = inst.pendingEvents[1:]
-				}
-				inst.pendingEvents = append(inst.pendingEvents, pendingNativeEvent{
-					instanceGeneration: instanceGeneration,
-					mountSeq:           body.MountSeq,
-					topic:              topic,
-					raw:                raw,
-				})
-				accepted = true
-			} else if inst.instanceGeneration != "" && inst.instanceGeneration == instanceGeneration {
-				if m.st.nativePayloads == nil {
-					m.st.nativePayloads = map[string]nativeViewPayload{}
-				}
-				m.st.seq++
-				m.st.nativePayloads[surfaceID] = nativeViewPayload{
-					pluginID: pluginID,
-					topic:    topic,
-					raw:      raw,
-					seq:      m.st.seq,
-				}
-				changed, accepted = true, true
-			}
-		}
-	}
-	m.mu.Unlock()
-	if changed {
-		m.invalidate()
-	}
-	return accepted
+	fn, ok := m.st.nativeViews[norm]
+	m.mu.RUnlock()
+	return ok && fn != nil
 }
 
-// NotifyHostNativeViews 仅供受信任桌面宿主服务（如 sshhost/deskweb）按已挂载活跃实例的真实身份精准派发刷新通知，
-// 绝不放宽插件事件入口 DispatchNativeViewEvent 的强校验边界。
-func (m *Manager) NotifyHostNativeViews(pluginID, topic string, payload any) int {
-	pluginID = strings.TrimSpace(pluginID)
-	topic = strings.TrimSpace(topic)
-	if m == nil || m.st == nil || pluginID == "" {
-		return 0
-	}
-	raw, ok := encodeNativeEventPayload(payload)
-	if !ok {
-		return 0
-	}
-	delivered, changed := 0, false
-	m.mu.Lock()
-	if !m.st.closed {
-		if m.st.nativePayloads == nil {
-			m.st.nativePayloads = map[string]nativeViewPayload{}
-		}
-		for id, inst := range m.st.nativeInstances {
-			if inst == nil || inst.pluginID != pluginID {
-				continue
-			}
-			if !inst.mountCommitted {
-				if len(inst.pendingEvents) >= maxPendingNativeEvents {
-					inst.pendingEvents = inst.pendingEvents[1:]
-				}
-				inst.pendingEvents = append(inst.pendingEvents, pendingNativeEvent{
-					mountSeq:    inst.mountSeq,
-					topic:       topic,
-					raw:         raw,
-					trustedHost: true,
-				})
-				delivered++
-				continue
-			}
-			m.st.seq++
-			m.st.nativePayloads[id] = nativeViewPayload{
-				pluginID: pluginID,
-				topic:    topic,
-				raw:      raw,
-				seq:      m.st.seq,
-			}
-			delivered++
-			changed = true
-		}
-	}
-	m.mu.Unlock()
-	if changed {
-		m.invalidate()
-	}
-	return delivered
-}
-
-// NativeViewPayload 返回指定宿主原生视图最新一次经 ui.publish 推送的载荷副本与单调序号。
-func (m *Manager) NativeViewPayload(surfaceID string) (json.RawMessage, uint64, bool) {
-	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || surfaceID == "" {
-		return nil, 0, false
+// ValidateBuiltinViewBindings 在完成全部内置清单注册后执行双向绑定一致性核验：
+//   - 正向：每条已登记 NativeViewKey 在 Origin == "builtin" 目录中均存在唯一匹配槽位且槽位类型一致；
+//   - 反向：目录中 Origin == "builtin" 且需原生视图承载的非声明式槽位均已登记，且不存在重复键、HTML 资产残留或多生产者冲突；
+//   - 保留的声明式轻槽位（native_settings/composer_above/environment_section/session_mark/delete_note 等）正常放行，不误报。
+func (m *Manager) ValidateBuiltinViewBindings(catalog []ExternalSlotEntry) error {
+	if m == nil || m.st == nil {
+		return ErrManagerClosed
 	}
 	m.mu.RLock()
-	ent, ok := m.st.nativePayloads[surfaceID]
-	m.mu.RUnlock()
-	if !ok || len(ent.raw) == 0 {
-		return nil, 0, false
+	if m.st.closed {
+		m.mu.RUnlock()
+		return ErrManagerClosed
 	}
-	return bytes.Clone(ent.raw), ent.seq, true
-}
-
-// NativeViewPayloadSeq 零分配返回指定宿主原生视图最新实时载荷的单调序号，供高密度卡片订阅回调快速比对。
-func (m *Manager) NativeViewPayloadSeq(surfaceID string) uint64 {
-	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || surfaceID == "" {
-		return 0
-	}
-	m.mu.RLock()
-	seq := m.st.nativePayloads[surfaceID].seq
-	m.mu.RUnlock()
-	return seq
-}
-
-// NativeViewMountSeq 返回指定宿主原生视图当前登记的单调 MountSeq，供宿主桥接与同步挂载对齐下界。
-func (m *Manager) NativeViewMountSeq(surfaceID string) uint64 {
-	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || surfaceID == "" {
-		return 0
-	}
-	m.mu.RLock()
-	var seq uint64
-	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
-		seq = inst.mountSeq
-	}
-	m.mu.RUnlock()
-	return seq
-}
-
-// SyncNativeViewMountSeq 将目标宿主原生视图的窗口归属与单调 MountSeq 同步推进至 max(cur, seq)；
-// 序号前进时撤销旧暂存与旧手势，并异步重发新序号 MountUI 以同步宿主运行态与插件活跃序号。
-func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64) uint64 {
-	surfaceID = strings.TrimSpace(surfaceID)
-	windowID = strings.TrimSpace(windowID)
-	if m == nil || m.st == nil || surfaceID == "" {
-		return seq
-	}
-	var (
-		cancelOld context.CancelFunc
-		remount   *nativeViewInstance
-		mountCtx  context.Context
-	)
-	m.mu.Lock()
-	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
-		if windowID != "" {
-			inst.windowID = windowID
+	registered := make([]NativeViewKey, 0, len(m.st.nativeViews))
+	registeredSet := make(map[NativeViewKey]struct{}, len(m.st.nativeViews))
+	for k, fn := range m.st.nativeViews {
+		if fn != nil {
+			registered = append(registered, k)
+			registeredSet[k] = struct{}{}
 		}
-		if seq > inst.mountSeq {
-			inst.pendingEvents = nil
-			if m.cfg.Runtime != nil && !m.st.closed {
-				baseCtx := m.lifeCtx
-				if baseCtx == nil {
-					baseCtx = context.Background()
-				}
-				var mountCancel context.CancelFunc
-				mountCtx, mountCancel = context.WithCancel(baseCtx)
-				cancelOld = inst.mountCancel
-				next := *inst
-				next.instanceGeneration = ""
-				next.mountSeq = seq
-				next.mountCancel = mountCancel
-				next.mountDone = make(chan struct{})
-				next.mountErr = nil
-				next.mountCommitted = false
-				m.st.nativeInstances[surfaceID] = &next
-				remount = &next
+	}
+	m.mu.RUnlock()
+
+	slices.SortFunc(registered, compareNativeViewKey)
+
+	type pluginSlotPair struct {
+		pluginID string
+		slotID   string
+	}
+	builtinByPair := make(map[pluginSlotPair]pluginapi.UISlotKind)
+	builtinEntries := make([]ExternalSlotEntry, 0, len(catalog))
+	pageSidebarOwner := make(map[string]NativeViewKey)
+	toolCardOwner := make(map[string]NativeViewKey)
+	requestCardOwner := make(map[string]NativeViewKey)
+	var wildcardRequestOwner *NativeViewKey
+	var errs []error
+
+	for _, e := range catalog {
+		if strings.TrimSpace(e.Origin) != "builtin" {
+			continue
+		}
+		pid := strings.TrimSpace(e.PluginID)
+		sid := strings.TrimSpace(e.Slot.ID)
+		kind := e.Slot.Kind
+		if pid == "" || sid == "" || !pluginapi.ValidUISlotKind(kind) {
+			errs = append(errs, fmt.Errorf("invalid builtin catalog slot entry: plugin=%q slot=%q id=%q", e.PluginID, e.Slot.Kind, e.Slot.ID))
+			continue
+		}
+		key := NativeViewKey{PluginID: pid, Slot: kind, SlotID: sid}
+		if strings.TrimSpace(e.Slot.Entry) != "" {
+			errs = append(errs, fmt.Errorf("builtin slot %s/%s/%s must not declare HTML entry %q", pid, kind, sid, e.Slot.Entry))
+		}
+		if strings.TrimSpace(string(e.Slot.Presentation)) != "" {
+			errs = append(errs, fmt.Errorf("builtin slot %s/%s/%s must omit presentation %q", pid, kind, sid, e.Slot.Presentation))
+		}
+		pair := pluginSlotPair{pluginID: pid, slotID: sid}
+		if prevKind, dup := builtinByPair[pair]; dup {
+			errs = append(errs, fmt.Errorf("duplicate builtin slot id %s/%s (kinds %s and %s)", pid, sid, prevKind, kind))
+			continue
+		}
+		builtinByPair[pair] = kind
+		builtinEntries = append(builtinEntries, e)
+		errs = append(errs, checkBuiltinDualProducer(e, key, pageSidebarOwner, toolCardOwner, requestCardOwner, &wildcardRequestOwner)...)
+	}
+
+	for _, key := range registered {
+		gotKind, ok := builtinByPair[pluginSlotPair{pluginID: key.PluginID, slotID: key.SlotID}]
+		if !ok {
+			errs = append(errs, fmt.Errorf("registered native view %s/%s/%s has no matching builtin manifest slot", key.PluginID, key.Slot, key.SlotID))
+			continue
+		}
+		if gotKind != key.Slot {
+			errs = append(errs, fmt.Errorf("registered native view %s/%s/%s slot kind mismatch: manifest declares %s", key.PluginID, key.Slot, key.SlotID, gotKind))
+		}
+	}
+
+	slices.SortFunc(builtinEntries, func(a, b ExternalSlotEntry) int {
+		return compareNativeViewKey(
+			NativeViewKey{PluginID: strings.TrimSpace(a.PluginID), Slot: a.Slot.Kind, SlotID: strings.TrimSpace(a.Slot.ID)},
+			NativeViewKey{PluginID: strings.TrimSpace(b.PluginID), Slot: b.Slot.Kind, SlotID: strings.TrimSpace(b.Slot.ID)},
+		)
+	})
+	for _, e := range builtinEntries {
+		if !isMandatoryBuiltinNativeSlot(e.Slot.Kind) {
+			continue
+		}
+		key := NativeViewKey{
+			PluginID: strings.TrimSpace(e.PluginID),
+			Slot:     e.Slot.Kind,
+			SlotID:   strings.TrimSpace(e.Slot.ID),
+		}
+		if _, ok := registeredSet[key]; !ok {
+			errs = append(errs, fmt.Errorf("builtin slot %s/%s/%s is missing a registered native view", key.PluginID, key.Slot, key.SlotID))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func checkBuiltinDualProducer(
+	e ExternalSlotEntry,
+	key NativeViewKey,
+	pageSidebarOwner map[string]NativeViewKey,
+	toolCardOwner map[string]NativeViewKey,
+	requestCardOwner map[string]NativeViewKey,
+	wildcardRequestOwner **NativeViewKey,
+) []error {
+	var errs []error
+	switch e.Slot.Kind {
+	case pluginapi.UISlotPageSidebar:
+		pageID := strings.TrimSpace(e.Slot.PageID)
+		if pageID == "" {
+			errs = append(errs, fmt.Errorf("builtin page_sidebar %s/%s requires non-empty pageId", key.PluginID, key.SlotID))
+		} else {
+			pk := key.PluginID + ":" + pageID
+			if prev, dup := pageSidebarOwner[pk]; dup {
+				errs = append(errs, fmt.Errorf("duplicate builtin page_sidebar for %s: %s and %s", pk, prev.SlotID, key.SlotID))
 			} else {
-				inst.mountSeq = seq
+				pageSidebarOwner[pk] = key
 			}
-			clearSurfaceGesturesLocked(m.st, surfaceID)
 		}
-		seq = m.st.nativeInstances[surfaceID].mountSeq
+	case pluginapi.UISlotToolCard:
+		for _, tn := range e.Slot.Tools {
+			tool := strings.TrimSpace(tn)
+			if tool == "" {
+				continue
+			}
+			for _, tk := range builtinToolKeys(key.PluginID, tool) {
+				if prev, dup := toolCardOwner[tk]; dup && prev != key {
+					errs = append(errs, fmt.Errorf("dual builtin tool_card producer for %q: %s/%s and %s/%s", tk, prev.PluginID, prev.SlotID, key.PluginID, key.SlotID))
+				} else {
+					toolCardOwner[tk] = key
+				}
+			}
+		}
+	case pluginapi.UISlotRequestCard:
+		if len(e.Slot.Tools) == 0 {
+			if *wildcardRequestOwner != nil && **wildcardRequestOwner != key {
+				prev := **wildcardRequestOwner
+				errs = append(errs, fmt.Errorf("dual builtin wildcard request_card producer: %s/%s and %s/%s", prev.PluginID, prev.SlotID, key.PluginID, key.SlotID))
+			} else {
+				cp := key
+				*wildcardRequestOwner = &cp
+			}
+		} else {
+			for _, tn := range e.Slot.Tools {
+				tool := strings.TrimSpace(tn)
+				if tool == "" {
+					continue
+				}
+				for _, tk := range builtinToolKeys(key.PluginID, tool) {
+					if prev, dup := requestCardOwner[tk]; dup && prev != key {
+						errs = append(errs, fmt.Errorf("dual builtin request_card producer for %q: %s/%s and %s/%s", tk, prev.PluginID, prev.SlotID, key.PluginID, key.SlotID))
+					} else {
+						requestCardOwner[tk] = key
+					}
+				}
+			}
+		}
 	}
-	if seq > m.st.mountSeq {
-		m.st.mountSeq = seq
-	}
-	m.mu.Unlock()
-	if cancelOld != nil {
-		cancelOld()
-	}
-	if remount != nil {
-		m.launchNativeMountAsync(remount, mountCtx)
-	}
-	return seq
+	return errs
 }
 
-// UnmountNativeView 按精确 (surfaceID, mountSeq) 拆除目标宿主原生视图实例、清理暂存/载荷/手势与元数据，
-// 并携带真实 instanceGeneration 与原 MountSeq 通知后端 UnmountUI；序号不匹配时安全返回 false 不误伤新挂载。
-func (m *Manager) UnmountNativeView(surfaceID string, mountSeq uint64, reason string) bool {
-	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || surfaceID == "" || mountSeq == 0 {
-		return false
+func builtinToolKeys(pluginID, tool string) []string {
+	if strings.Contains(tool, "/") {
+		return []string{tool}
 	}
-	var removed *nativeViewInstance
-	m.mu.Lock()
-	if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.mountSeq == mountSeq {
-		removed = inst
-		inst.pendingEvents = nil
-		delete(m.st.nativeInstances, surfaceID)
-		delete(m.st.nativePayloads, surfaceID)
-		clearSurfaceGesturesLocked(m.st, surfaceID)
-		if clearSurfaceSlotMetaLocked(m.st, surfaceID) {
-			m.slotMetaVer.Add(1)
-		}
-	}
-	m.mu.Unlock()
-	if removed == nil {
-		return false
-	}
-	m.teardownNativeViewInstance(removed, firstNonEmptyStr(reason, "unmounted"))
-	m.invalidate()
-	return true
+	return []string{tool, pluginID + "/" + tool}
 }
 
-// UnmountNativeMatching 锁外执行断言并按精确 (surfaceID, mountSeq) 卸载匹配的宿主原生视图实例。
-func (m *Manager) UnmountNativeMatching(pred func(slot pluginapi.UISlotKind, surfaceID string) bool, reason string) int {
-	if m == nil || m.st == nil || pred == nil {
-		return 0
-	}
-	type candidate struct {
-		slot      pluginapi.UISlotKind
-		surfaceID string
-		mountSeq  uint64
-	}
-	m.mu.RLock()
-	candidates := make([]candidate, 0, len(m.st.nativeInstances))
-	for id, inst := range m.st.nativeInstances {
-		if inst != nil && inst.mountSeq > 0 {
-			candidates = append(candidates, candidate{slot: inst.slot, surfaceID: id, mountSeq: inst.mountSeq})
-		}
-	}
-	m.mu.RUnlock()
-	removed := 0
-	for _, c := range candidates {
-		if pred(c.slot, c.surfaceID) && m.UnmountNativeView(c.surfaceID, c.mountSeq, reason) {
-			removed++
-		}
-	}
-	return removed
+func compareNativeViewKey(a, b NativeViewKey) int {
+	return cmp.Or(
+		cmp.Compare(a.PluginID, b.PluginID),
+		cmp.Compare(string(a.Slot), string(b.Slot)),
+		cmp.Compare(a.SlotID, b.SlotID),
+	)
 }
 
-// ExecuteHostAction 执行来自宿主原生视图用户交互的受控宿主动作；
-// 对需要手势令牌的敏感动作统一经宿主单源登记表签发并原子单次消费，拒绝任何未登记或伪造令牌。
-func (m *Manager) ExecuteHostAction(ctx context.Context, pluginID, surfaceID string, act uischema.HostAction) (json.RawMessage, error) {
-	pluginID = strings.TrimSpace(pluginID)
-	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || m.isClosed() {
-		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "plugin ui manager closed")
+func (m *Manager) buildNativeView(nvCtx NativeViewContext, mountSeq uint64, uiCtx *ui.Context, measuredSize ui.Reader[ui.Size]) pluginsurface.View {
+	pluginID := strings.TrimSpace(nvCtx.PluginID)
+	slotID := firstNonEmptyStr(nvCtx.SlotID, string(nvCtx.Slot))
+	surfaceID := strings.TrimSpace(nvCtx.SurfaceID)
+	sessionID := strings.TrimSpace(nvCtx.SessionID)
+	ownerSessionID := strings.TrimSpace(nvCtx.OwnerSessionID)
+	paneID := strings.TrimSpace(nvCtx.PaneID)
+	windowID := strings.TrimSpace(nvCtx.WindowID)
+
+	var inst *nativeViewInstance
+	var instGen string
+	var baseWidthSig, baseHeightSig *ui.Signal[float32]
+	var baseShownSig *ui.Signal[bool]
+	if m != nil && m.st != nil {
+		m.mu.RLock()
+		if cur := m.st.nativeInstances[surfaceID]; cur != nil && cur.pluginID == pluginID && cur.mountSeq == mountSeq {
+			inst, instGen = cur, cur.instanceGeneration
+			baseWidthSig, baseHeightSig, baseShownSig = cur.widthSig, cur.heightSig, cur.shownSig
+		}
+		m.mu.RUnlock()
 	}
-	if ctx == nil {
-		ctx = m.lifeCtx
+	if baseWidthSig == nil {
+		baseWidthSig = ui.NewSignal(nvCtx.Width)
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	if baseHeightSig == nil {
+		baseHeightSig = ui.NewSignal(nvCtx.Height)
 	}
-	if !act.Kind.Valid() {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "unsupported host action")
+	if baseShownSig == nil {
+		baseShownSig = ui.NewSignal(nvCtx.Shown)
 	}
-	if act.RequiresGesture() {
-		instGen, mountSeq := m.nativeViewIdentitySnapshot(pluginID, surfaceID)
-		target := strings.TrimSpace(act.Target)
-		if strings.TrimSpace(act.GestureToken) == "" {
-			tok, err := m.IssueGesture(pluginID, instGen, surfaceID, mountSeq, string(act.Kind), target)
+	widthReader, heightReader, shownReader := bindNativeViewMetricReaders(nvCtx.Slot, baseWidthSig, baseHeightSig, baseShownSig, uiCtx, measuredSize)
+
+	rpcSessionID := firstNonEmptyStr(sessionID, ownerSessionID)
+	postUI := func(fn func()) {
+		if fn == nil {
+			return
+		}
+		if uiCtx != nil {
+			uiCtx.Post(fn)
+			return
+		}
+		fn()
+	}
+
+	callFn := func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+		cleanMethod := strings.TrimSpace(method)
+		if cleanMethod == "" {
+			postUI(func() {
+				if done != nil {
+					done(nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui.rpc method must not be empty"))
+				}
+			})
+			return
+		}
+		cleanArgs := bytes.Clone(bytes.TrimSpace(args))
+		if len(cleanArgs) == 0 {
+			cleanArgs = json.RawMessage(`{}`)
+		} else if !json.Valid(cleanArgs) {
+			postUI(func() {
+				if done != nil {
+					done(nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui.rpc args must be valid JSON"))
+				}
+			})
+			return
+		}
+		if m == nil || m.cfg.Runtime == nil {
+			postUI(func() {
+				if done != nil {
+					done(nil, pluginapi.NewError(pluginapi.CodeUnsupported, "plugin runtime unavailable"))
+				}
+			})
+			return
+		}
+		if inst == nil || inst.mountCtx == nil || inst.mountCtx.Err() != nil {
+			return
+		}
+		mountCtx := inst.mountCtx
+		go func() {
+			if mountCtx.Err() != nil {
+				return
+			}
+			committedGen, err := m.waitNativeMountCommitted(mountCtx, inst)
 			if err != nil {
-				return nil, err
+				if mountCtx.Err() != nil {
+					return
+				}
+				if done != nil {
+					postUI(func() {
+						if mountCtx.Err() == nil {
+							done(nil, err)
+						}
+					})
+				}
+				return
 			}
-			act.GestureToken = tok
+			rpcCtx, cancel := context.WithTimeout(mountCtx, nativeViewRPCTimeout)
+			resp, rpcErr := m.cfg.Runtime.InvokeUIRPC(rpcCtx, pluginID, committedGen, mountSeq, pluginapi.UIRPCRequest{
+				SurfaceID: surfaceID,
+				Method:    cleanMethod,
+				SessionID: rpcSessionID,
+				Args:      cleanArgs,
+			})
+			cancel()
+			if mountCtx.Err() != nil {
+				return
+			}
+			if rpcErr != nil {
+				m.reportError(pluginID, rpcErr)
+				if done != nil {
+					postUI(func() {
+						if mountCtx.Err() == nil {
+							done(nil, rpcErr)
+						}
+					})
+				}
+				return
+			}
+			res := bytes.Clone(bytes.TrimSpace(resp.Result))
+			if len(res) == 0 {
+				res = json.RawMessage(`{}`)
+			}
+			if done != nil {
+				postUI(func() {
+					if mountCtx.Err() == nil {
+						done(res, nil)
+					}
+				})
+			}
+		}()
+	}
+
+	subscribeFn := func(receive func(topic string, payload json.RawMessage)) func() {
+		if m == nil || inst == nil || receive == nil {
+			return func() {}
 		}
-		if !m.ConsumeGesture(pluginID, instGen, surfaceID, mountSeq, string(act.Kind), target, act.GestureToken) {
-			return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "invalid, expired, or already used gestureToken")
+		return m.subscribeNativeInstance(inst, uiCtx, receive)
+	}
+
+	gestureFn := func(actionID, targetID string) (string, error) {
+		if m == nil || m.st == nil || inst == nil {
+			return "", pluginapi.NewError(pluginapi.CodePermissionDenied, "native view mount inactive")
 		}
-	}
-	if err := act.Validate(); err != nil {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
-	}
-	if metaRes, handled := m.applySlotMetaAction(pluginID, surfaceID, act); handled {
-		if m.cfg.HostActionFn != nil {
-			return m.cfg.HostActionFn(ctx, pluginID, act)
+		m.mu.RLock()
+		active := !m.st.closed && m.st.nativeInstances[surfaceID] == inst && inst.mountSeq == mountSeq
+		curGen := inst.instanceGeneration
+		m.mu.RUnlock()
+		if !active {
+			return "", pluginapi.NewError(pluginapi.CodePermissionDenied, "native view mount inactive")
 		}
-		return marshalRaw(metaRes)
+		if curGen == "" {
+			curGen = m.activePluginGeneration(pluginID)
+		}
+		return m.IssueGesture(pluginID, curGen, surfaceID, mountSeq, actionID, targetID)
 	}
-	if m.cfg.HostActionFn == nil {
-		return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "host action handler unavailable")
+
+	return pluginsurface.View{
+		PluginID:           pluginID,
+		SlotID:             slotID,
+		SurfaceID:          surfaceID,
+		InstanceGeneration: instGen,
+		SessionID:          sessionID,
+		OwnerSessionID:     ownerSessionID,
+		PaneID:             paneID,
+		WindowID:           windowID,
+		MountSeq:           mountSeq,
+		TabID:              nvCtx.TabID,
+		Width:              widthReader,
+		Height:             heightReader,
+		Shown:              shownReader,
+		Popout:             nvCtx.Popout,
+		InitialContext:     bytes.Clone(bytes.TrimSpace(nvCtx.InitialContext)),
+		ExtraCount:         nvCtx.ExtraCount,
+		ExpiresAt:          nvCtx.ExpiresAt,
+		HostManagedMotion:  nvCtx.HostManagedMotion,
+		Call:               callFn,
+		Subscribe:          subscribeFn,
+		Gesture:            gestureFn,
 	}
-	return m.cfg.HostActionFn(ctx, pluginID, act)
 }
 
-func (m *Manager) teardownNativeViewAll(list []*nativeViewInstance, reason string) {
-	for _, inst := range list {
-		m.teardownNativeViewInstance(inst, reason)
+func (m *Manager) waitNativeMountCommitted(ctx context.Context, inst *nativeViewInstance) (string, error) {
+	if m == nil || m.st == nil || inst == nil {
+		return "", pluginapi.NewError(pluginapi.CodeNotFound, "surface not mounted")
+	}
+	for {
+		m.mu.RLock()
+		if m.st.closed {
+			m.mu.RUnlock()
+			return "", ErrManagerClosed
+		}
+		committed := inst.mountCommitted
+		gen := inst.instanceGeneration
+		mountErr := inst.mountErr
+		done := inst.mountDone
+		active := m.st.nativeInstances[inst.surfaceID] == inst
+		m.mu.RUnlock()
+
+		if mountErr != nil {
+			return "", mountErr
+		}
+		if committed || done == nil {
+			if !active {
+				return "", context.Canceled
+			}
+			return gen, nil
+		}
+		select {
+		case <-done:
+			continue
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
 }
 
-func (m *Manager) teardownNativeViewInstance(inst *nativeViewInstance, reason string) {
-	if inst == nil {
-		return
-	}
-	if inst.mountCancel != nil {
-		inst.mountCancel()
+type instanceGenerationProvider interface {
+	InstanceGeneration(pluginID string) (string, bool)
+}
+
+// activePluginGeneration 在冷启动 MountUI 尚未回填实例代际时，先查询运行态当前活跃实例代际，
+// 无运行时查询能力时再回退检索同插件已提交的活跃表面代际，避免首击瞬时误拒。
+func (m *Manager) activePluginGeneration(pluginID string) string {
+	pid := strings.TrimSpace(pluginID)
+	if m == nil || pid == "" {
+		return ""
 	}
 	if m.cfg.Runtime != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), unmountRPCTimeout)
-		defer cancel()
-		if err := m.cfg.Runtime.UnmountUI(ctx, inst.pluginID, inst.instanceGeneration, pluginapi.UIUnmountBody{
-			SurfaceID: inst.surfaceID,
-			Reason:    reason,
-			MountSeq:  inst.mountSeq,
-		}); err != nil {
-			m.reportError(inst.pluginID, err)
+		if gp, ok := m.cfg.Runtime.(instanceGenerationProvider); ok {
+			if gen, alive := gp.InstanceGeneration(pid); alive {
+				if clean := strings.TrimSpace(gen); clean != "" {
+					return clean
+				}
+			}
 		}
 	}
+	if m.st == nil {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.st.closed {
+		return ""
+	}
+	var bestGen string
+	var bestSeq uint64
+	for _, other := range m.st.nativeInstances {
+		if other != nil && other.pluginID == pid && other.mountCommitted && other.instanceGeneration != "" {
+			if bestGen == "" || other.mountSeq > bestSeq {
+				bestGen, bestSeq = other.instanceGeneration, other.mountSeq
+			}
+		}
+	}
+	for _, other := range m.st.instances {
+		if other != nil && other.desc.PluginID == pid && other.instanceGeneration != "" {
+			if bestGen == "" || other.mountSeq > bestSeq {
+				bestGen, bestSeq = other.instanceGeneration, other.mountSeq
+			}
+		}
+	}
+	return bestGen
 }

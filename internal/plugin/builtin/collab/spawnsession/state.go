@@ -139,49 +139,7 @@ type SpawnLink struct {
 	LastReportAt    int64  `json:"lastReportAt,omitempty"`
 }
 
-// SummaryCardBadge 描述宿主通用 NativeViewSummaryCard 卡片上的状态徽章。
-type SummaryCardBadge struct {
-	Label string `json:"label"`
-	Tone  string `json:"tone,omitempty"`
-}
-
-// SummaryCardField 描述宿主通用 NativeViewSummaryCard 卡片上的键值信息行。
-type SummaryCardField struct {
-	Label string `json:"label"`
-	Value string `json:"value"`
-}
-
-// SummaryCardAction 描述宿主通用 NativeViewSummaryCard 卡片上的主操作或链接按钮。
-type SummaryCardAction struct {
-	ID              string         `json:"id"`
-	Label           string         `json:"label"`
-	Icon            string         `json:"icon,omitempty"`
-	Tooltip         string         `json:"tooltip,omitempty"`
-	RPCMethod       string         `json:"rpcMethod,omitempty"`
-	RPCArgs         map[string]any `json:"rpcArgs,omitempty"`
-	HostAction      string         `json:"hostAction,omitempty"`
-	Target          string         `json:"target,omitempty"`
-	TargetKind      string         `json:"targetKind,omitempty"`
-	TargetSessionID string         `json:"targetSessionId,omitempty"`
-	Payload         map[string]any `json:"payload,omitempty"`
-}
-
-// SummaryCard 描述供宿主通用 NativeViewSummaryCard 原生渲染器消费的卡片协议载荷。
-type SummaryCard struct {
-	Title         string             `json:"title"`
-	Icon          string             `json:"icon,omitempty"`
-	Status        string             `json:"status,omitempty"`
-	StatusTone    string             `json:"statusTone,omitempty"`
-	Badges        []SummaryCardBadge `json:"badges,omitempty"`
-	Fields        []SummaryCardField `json:"fields,omitempty"`
-	Preview       string             `json:"preview,omitempty"`
-	Body          string             `json:"body,omitempty"`
-	ErrorText     string             `json:"errorText,omitempty"`
-	PrimaryAction *SummaryCardAction `json:"primaryAction,omitempty"`
-	LinkAction    *SummaryCardAction `json:"linkAction,omitempty"`
-}
-
-// SpawnToolDetails 序列化写入 spawn_session 的 ToolResult.Details 与卡片实时载荷。
+// SpawnToolDetails 序列化写入 spawn_session 的 ToolResult.Details 与 card.updated 实时业务载荷。
 type SpawnToolDetails struct {
 	ProposalID       string         `json:"proposalId,omitempty"`
 	Initiation       InitiationKind `json:"initiation,omitempty"`
@@ -201,21 +159,19 @@ type SpawnToolDetails struct {
 	CreatedAt        int64          `json:"createdAt,omitempty"`
 	Status           string         `json:"status,omitempty"`
 	ErrorText        string         `json:"errorText,omitempty"`
-	SummaryCard      *SummaryCard   `json:"summaryCard,omitempty"`
 }
 
 // HandOffToolDetails 序列化写入 hand_off_to_session 的 ToolResult.Details 与卡片载荷。
 type HandOffToolDetails struct {
-	Title            string       `json:"title,omitempty"`
-	Prompt           string       `json:"prompt,omitempty"`
-	Name             string       `json:"name,omitempty"`
-	UseWorktree      bool         `json:"useWorktree,omitempty"`
-	OriginSessionID  string       `json:"originSessionId,omitempty"`
-	StartedSessionID string       `json:"startedSessionId,omitempty"`
-	WorktreePath     string       `json:"worktreePath,omitempty"`
-	WorktreeBranch   string       `json:"worktreeBranch,omitempty"`
-	CreatedAt        int64        `json:"createdAt,omitempty"`
-	SummaryCard      *SummaryCard `json:"summaryCard,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Prompt           string `json:"prompt,omitempty"`
+	Name             string `json:"name,omitempty"`
+	UseWorktree      bool   `json:"useWorktree,omitempty"`
+	OriginSessionID  string `json:"originSessionId,omitempty"`
+	StartedSessionID string `json:"startedSessionId,omitempty"`
+	WorktreePath     string `json:"worktreePath,omitempty"`
+	WorktreeBranch   string `json:"worktreeBranch,omitempty"`
+	CreatedAt        int64  `json:"createdAt,omitempty"`
 }
 
 // persistedState 落盘至插件 KV（kvKeyState），在重启后恢复提案状态、防重启动映射与派生回传关系。

@@ -12,9 +12,6 @@ import (
 )
 
 func TestCollabSubsessionsConstantsAndManifestCompat(t *testing.T) {
-	if NativeViewChildSession != "child_session" || !ValidNativeViewKind(NativeViewChildSession) {
-		t.Fatalf("unexpected NativeViewChildSession: %q", NativeViewChildSession)
-	}
 	if CapSessionsSubsession != "sessions.subsession" || !ValidCapability(CapSessionsSubsession) {
 		t.Fatalf("unexpected CapSessionsSubsession: %q", CapSessionsSubsession)
 	}
@@ -105,9 +102,10 @@ func TestCollabSubsessionsConstantsAndManifestCompat(t *testing.T) {
 		Kind:         UISlotPanel,
 		ID:           "child_panel",
 		Title:        "Child Panel",
-		Presentation: PresentationHostNative,
-		NativeView:   NativeViewChildSession,
+		Presentation: PresentationHTML,
+		Entry:        "ui/child.html",
 	}})
+	m.UIAssets = []AssetDigest{{Path: "ui/child.html", SHA256: strings.Repeat("b", 64)}}
 	m.Capabilities = []CapabilityGrant{
 		{Name: CapSessionsSubsession, Reason: "orchestrate child sessions and tasks"},
 		{Name: CapParentEnqueue, Reason: "enqueue traceable follow-ups to parent session"},
@@ -120,6 +118,11 @@ func TestCollabSubsessionsConstantsAndManifestCompat(t *testing.T) {
 		t.Fatalf("ParseManifest failed: %v", err)
 	}
 
+	badRaw := `{"manifestVersion":2,"id":"com.acme.child","version":"1.0.0","displayName":"Child","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"panel","id":"child_panel","presentation":"host_native","nativeView":"child_session"}]}`
+	if _, err := ParseManifest([]byte(badRaw)); err == nil {
+		t.Fatal("expected retired host_native/child_session rejected")
+	}
+
 	schemaBytes, err := os.ReadFile("manifest-v2.schema.json")
 	if err != nil {
 		t.Fatalf("read manifest-v2.schema.json: %v", err)
@@ -128,17 +131,19 @@ func TestCollabSubsessionsConstantsAndManifestCompat(t *testing.T) {
 		t.Fatalf("manifest-v2.schema.json invalid strict JSON: %v", err)
 	}
 	schemaText := string(schemaBytes)
-	for _, token := range []string{`"child_session"`, `"sessions.subsession"`, `"parent.enqueue"`} {
+	for _, token := range []string{`"sessions.subsession"`, `"parent.enqueue"`} {
 		if !strings.Contains(schemaText, token) {
 			t.Fatalf("manifest-v2.schema.json missing %s", token)
 		}
+	}
+	if strings.Contains(schemaText, `"child_session"`) {
+		t.Fatal("manifest-v2.schema.json must not contain retired child_session nativeView")
 	}
 }
 
 func TestChildSessionViewStateJSONRoundtrip(t *testing.T) {
 	// 覆盖多标签侧聊与无子会话（provider_native）只读详情两种代表形态，确保零 PluginID 字段且无损往返。
 	tabsState := ChildSessionViewState{
-		ViewKind:           NativeViewChildSession,
 		Mode:               ChildSessionModeTabs,
 		PaneID:             "pane-tabs-1",
 		ParentSessionID:    "parent-1",
@@ -200,12 +205,15 @@ func TestChildSessionViewStateJSONRoundtrip(t *testing.T) {
 		t.Fatalf("marshal ChildSessionViewState(tabs): %v", err)
 	}
 	for _, key := range []string{
-		"viewKind", "mode", "paneId", "parentSessionId", "sessionId", "claimApprovals",
+		"mode", "paneId", "parentSessionId", "sessionId", "claimApprovals",
 		"tabs", "activeTabId", "badges", "headerActions", "topBanners", "aboveComposerBanners",
 	} {
 		if !strings.Contains(string(raw), `"`+key+`"`) {
 			t.Fatalf("ChildSessionViewState missing key %q: %s", key, string(raw))
 		}
+	}
+	if strings.Contains(string(raw), `"viewKind"`) {
+		t.Fatalf("ChildSessionViewState must not emit retired viewKind: %s", string(raw))
 	}
 	var gotTabs ChildSessionViewState
 	if err := json.Unmarshal(raw, &gotTabs); err != nil {
@@ -216,7 +224,6 @@ func TestChildSessionViewStateJSONRoundtrip(t *testing.T) {
 	}
 
 	nativeDetail := ChildSessionViewState{
-		ViewKind:         NativeViewChildSession,
 		Mode:             ChildSessionModeReadOnlyDetail,
 		ParentSessionID:  "parent-1",
 		TaskID:           "ns-a1b2c3",

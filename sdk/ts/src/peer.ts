@@ -1,5 +1,5 @@
 /**
- * Plume 插件体系宿主原生视图原型（host_native / NativeViewKind）、开始页通用摘要项（StartPaneItem）
+ * Plume 插件体系可挂载视图槽位呈现形态校验、开始页通用摘要项（StartPaneItem）
  * 与同伴会话互通能力（sessions.peer）的 TypeScript 类型、校验器、客户端及发布辅助。
  * 与 Go 契约包 `pkg/pluginapi`、`pkg/uischema`、`pkg/pluginsdk` 严格 1:1 对齐。
  */
@@ -17,8 +17,8 @@ import type {
   UITone,
 } from "./protocol.ts";
 
-/** 可挂载视图槽位允许声明的宿主呈现形态枚举。 */
-export const UI_SLOT_PRESENTATIONS = ["html", "host_native"] as const;
+/** 可挂载视图槽位允许显式声明的宿主呈现形态枚举（仅允许隔离 HTML）。 */
+export const UI_SLOT_PRESENTATIONS = ["html"] as const;
 export type UISlotPresentation = (typeof UI_SLOT_PRESENTATIONS)[number];
 const UI_SLOT_PRESENTATION_SET: ReadonlySet<string> = new Set<string>(UI_SLOT_PRESENTATIONS);
 
@@ -26,26 +26,7 @@ export function isValidUISlotPresentation(v: string): v is UISlotPresentation {
   return UI_SLOT_PRESENTATION_SET.has(v);
 }
 
-/** 宿主原生视图渲染器支持的通用视图原型枚举（零 PluginID 硬编码）。 */
-export const NATIVE_VIEW_KINDS = [
-  "summary_card",
-  "diff",
-  "gallery",
-  "child_session",
-  "terminal",
-  "web_surface",
-  "diff_workspace",
-  "media_gallery",
-  "terminal_session",
-] as const;
-export type NativeViewKind = (typeof NATIVE_VIEW_KINDS)[number];
-const NATIVE_VIEW_KIND_SET: ReadonlySet<string> = new Set<string>(NATIVE_VIEW_KINDS);
-
-export function isValidNativeViewKind(v: string): v is NativeViewKind {
-  return NATIVE_VIEW_KIND_SET.has(v);
-}
-
-/** 第一层可挂载视图槽位枚举（支持隔离 HTML 或 host_native 呈现）。 */
+/** 第一层可挂载视图槽位枚举（外置插件须提供隔离 HTML 入口）。 */
 export const MOUNTABLE_VIEW_SLOT_KINDS = [
   "page",
   "panel",
@@ -59,41 +40,54 @@ export const MOUNTABLE_VIEW_SLOT_KINDS = [
 ] as const;
 const MOUNTABLE_VIEW_SLOT_SET: ReadonlySet<string> = new Set<string>(MOUNTABLE_VIEW_SLOT_KINDS);
 
+const ALLOWED_UI_SLOT_KEYS: ReadonlySet<string> = new Set<string>([
+  "kind",
+  "id",
+  "title",
+  "entry",
+  "presentation",
+  "icon",
+  "pageId",
+  "extensions",
+  "languages",
+  "tools",
+  "order",
+  "multiInstance",
+  "toolbar",
+  "navPlacement",
+  "defaultNavSlot",
+  "settingsNavGroup",
+  "toolLine",
+  "skin",
+  "replyTransform",
+]);
+
 export function isMountableViewSlot(kind: string): boolean {
   return MOUNTABLE_VIEW_SLOT_SET.has(kind);
 }
 
-/** 校验 UISlotDecl 的 presentation、nativeView 与 kind/entry 组合约束（对齐 pkg/pluginapi）。 */
+/** 校验外置 UISlotDecl 的字段白名单、presentation 与 kind/entry 组合约束（对齐 pkg/pluginapi）。 */
 export function validateUISlotPresentation(slot: {
   kind: string;
   id: string;
   entry?: string;
   presentation?: string;
-  nativeView?: string;
 }): void {
+  for (const key of Object.keys(slot)) {
+    if (!ALLOWED_UI_SLOT_KEYS.has(key)) {
+      throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" has unknown field "${key}"`);
+    }
+  }
   const presentation = slot.presentation ?? "";
-  const nativeView = slot.nativeView ?? "";
   const entry = slot.entry ?? "";
   if (presentation !== "" && !isValidUISlotPresentation(presentation)) {
     throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" has invalid presentation "${presentation}"`);
   }
-  if (presentation === "host_native") {
-    if (!isMountableViewSlot(slot.kind)) {
-      throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" (${slot.kind}) does not support host_native presentation`);
-    }
-    if (!isValidNativeViewKind(nativeView)) {
-      throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" (host_native) requires valid nativeView`);
-    }
-    if (entry !== "") {
-      throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" (host_native) must not declare html entry`);
-    }
-    return;
-  }
-  if (nativeView !== "") {
-    throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" must not declare nativeView without host_native presentation`);
-  }
   if (presentation === "html" && !isMountableViewSlot(slot.kind)) {
     throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" (${slot.kind}) does not support html presentation`);
+  }
+  if (isMountableViewSlot(slot.kind) && entry === "") {
+    throw new PluginError("invalid_manifest", `external uiSlot "${slot.id}" (${slot.kind}) requires html entry`);
   }
   if (slot.kind === "start_pane_item" && entry !== "") {
     throw new PluginError("invalid_manifest", `uiSlot "${slot.id}" (start_pane_item) must not declare html entry`);

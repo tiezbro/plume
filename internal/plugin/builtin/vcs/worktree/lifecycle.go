@@ -1,4 +1,5 @@
-// lifecycle.go 处理会话生命周期事件（打开/关闭/归档/删除/回合结束）及原生槽位文档发布、清空与 Toast 通知管线。
+// lifecycle.go 处理会话生命周期事件（打开/关闭/归档/删除/停止/回合结束）、
+// SlotDeleteNote 提示文档发布与清空、Toast 通知及定向 worktree.changed 事件推送。
 package worktree
 
 import (
@@ -53,10 +54,9 @@ func (s *worktreeService) handleLifecycleEvent(ctx context.Context, eventName, s
 	switch eventName {
 	case string(pluginapi.EventSessionOpened):
 		s.mu.Lock()
-		s.activeSessionID = sid
 		noteMounted := s.deleteNoteMounted[sid]
 		s.mu.Unlock()
-		if err := s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
+		if err := s.refreshSessionState(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
 			return err
 		}
 		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid})
@@ -71,7 +71,7 @@ func (s *worktreeService) handleLifecycleEvent(ctx context.Context, eventName, s
 		s.mu.Lock()
 		noteMounted := s.deleteNoteMounted[sid]
 		s.mu.Unlock()
-		if err := s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
+		if err := s.refreshSessionState(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
 			return err
 		}
 		running := false
@@ -112,7 +112,7 @@ func (s *worktreeService) handleArchivedEvent(ctx context.Context, h *pluginsdk.
 	s.mu.Lock()
 	noteMounted := s.deleteNoteMounted[sid]
 	s.mu.Unlock()
-	if err := s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{
+	if err := s.refreshSessionState(ctx, h, sid, sessionRefreshOpts{
 		refresh:           true,
 		publishDeleteNote: noteMounted && !archived,
 	}); err != nil {
@@ -124,7 +124,6 @@ func (s *worktreeService) handleArchivedEvent(ctx context.Context, h *pluginsdk.
 	if h != nil {
 		if listResp, err := h.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: false}); err == nil {
 			s.applyListSnapshot(listResp, false)
-			_ = s.publishSettings(ctx, h)
 		}
 	}
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, archived: &archived})
@@ -133,18 +132,10 @@ func (s *worktreeService) handleArchivedEvent(ctx context.Context, h *pluginsdk.
 
 func (s *worktreeService) handleClosedEvent(ctx context.Context, h *pluginsdk.Host, sid string) error {
 	s.mu.Lock()
-	wasChip := s.publishedChips[sid]
 	wasNote := s.deleteNoteMounted[sid]
-	delete(s.publishedChips, sid)
 	delete(s.deleteNoteMounted, sid)
 	delete(s.statuses, sid)
-	if s.activeSessionID == sid {
-		s.activeSessionID = ""
-	}
 	s.mu.Unlock()
-	if wasChip {
-		_ = s.clearSessionChip(ctx, h, sid)
-	}
 	if wasNote {
 		_ = s.clearSessionDeleteNote(ctx, h, sid)
 	}
@@ -156,19 +147,11 @@ func (s *worktreeService) handleClosedEvent(ctx context.Context, h *pluginsdk.Ho
 func (s *worktreeService) handleDeletedEvent(ctx context.Context, h *pluginsdk.Host, sid string) error {
 	s.mu.Lock()
 	wasNote := s.deleteNoteMounted[sid]
-	delete(s.publishedChips, sid)
 	delete(s.deleteNoteMounted, sid)
 	delete(s.statuses, sid)
-	if s.activeSessionID == sid {
-		s.activeSessionID = ""
-	}
 	s.items = removeManagedItemBySession(s.items, sid)
 	s.mu.Unlock()
 
-	// 会话删除时无论本地是否缓存过芯片都显式发送 Disabled=true 清空，保证宿主 uibatch 零残留。
-	if err := s.clearSessionChip(ctx, h, sid); err != nil {
-		return err
-	}
 	if wasNote {
 		_ = s.clearSessionDeleteNote(ctx, h, sid)
 	}
@@ -176,9 +159,6 @@ func (s *worktreeService) handleDeletedEvent(ctx context.Context, h *pluginsdk.H
 		if listResp, err := h.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: false}); err == nil {
 			s.applyListSnapshot(listResp, false)
 		}
-	}
-	if err := s.publishSettings(ctx, h); err != nil {
-		return err
 	}
 	running := false
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, running: &running})
@@ -198,22 +178,12 @@ func removeManagedItemBySession(items []pluginapi.WorktreeManagedItem, sid strin
 	return out
 }
 
-func (s *worktreeService) resolveTargetSession(explicit string) string {
-	if sid := strings.TrimSpace(explicit); sid != "" {
-		return sid
-	}
-	s.mu.Lock()
-	sid := s.activeSessionID
-	s.mu.Unlock()
-	return strings.TrimSpace(sid)
-}
-
 type sessionRefreshOpts struct {
 	refresh           bool
 	publishDeleteNote bool
 }
 
-func (s *worktreeService) refreshAndPublishSession(
+func (s *worktreeService) refreshSessionState(
 	ctx context.Context,
 	host *pluginsdk.Host,
 	sid string,
@@ -231,11 +201,7 @@ func (s *worktreeService) refreshAndPublishSession(
 		if errors.As(err, &perr) && perr.Code == pluginapi.CodeNotFound {
 			s.mu.Lock()
 			delete(s.statuses, sid)
-			delete(s.publishedChips, sid)
 			s.mu.Unlock()
-			if clearErr := s.clearSessionChip(ctx, host, sid); clearErr != nil {
-				return clearErr
-			}
 			if opts.publishDeleteNote {
 				return s.clearSessionDeleteNote(ctx, host, sid)
 			}
@@ -249,98 +215,12 @@ func (s *worktreeService) refreshAndPublishSession(
 
 	s.mu.Lock()
 	s.statuses[sid] = st
-	if strings.TrimSpace(st.ProjectID) != "" {
-		s.projectPicks[st.ProjectID] = st.ProjectPicked
-	}
 	s.mu.Unlock()
 
-	if err := s.publishSessionChipFromCache(ctx, host, sid); err != nil {
-		return err
-	}
 	if opts.publishDeleteNote {
 		return s.publishSessionDeleteNoteFromCache(ctx, host, sid)
 	}
 	return nil
-}
-
-func (s *worktreeService) publishSettings(ctx context.Context, host *pluginsdk.Host) error {
-	h := s.resolveHost(host)
-	if h == nil {
-		return nil
-	}
-
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-
-	s.mu.Lock()
-	loc := s.locale
-	cfg := s.config
-	resolvedRoot := s.resolvedRoot
-	items := append([]pluginapi.WorktreeManagedItem(nil), s.items...)
-	page := s.settingsPage
-	s.mu.Unlock()
-
-	built, err := buildSettingsDocument(loc, cfg, resolvedRoot, items, page)
-	if err != nil {
-		return err
-	}
-
-	s.mu.Lock()
-	s.settingsPage = built.page
-	s.pageBindings = built.bindings
-	s.mu.Unlock()
-
-	return s.publishRawLocked(ctx, h, SettingsSlotID, SettingsSlotID, built.raw)
-}
-
-func (s *worktreeService) publishSessionChipFromCache(ctx context.Context, host *pluginsdk.Host, sid string) error {
-	h := s.resolveHost(host)
-	surfaceID, ok := sessionScopedSurfaceID(sid, ComposerChipSlotID)
-	if h == nil || !ok {
-		return nil
-	}
-
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-
-	s.mu.Lock()
-	loc := s.locale
-	st, exists := s.statuses[sid]
-	s.mu.Unlock()
-
-	var doc uischema.Document
-	if !exists {
-		doc = buildClearedComposerChipDocument(loc)
-	} else {
-		doc = buildComposerChipDocument(loc, st)
-	}
-
-	if err := s.publishDocLocked(ctx, h, surfaceID, ComposerChipSlotID, doc); err != nil {
-		return err
-	}
-
-	s.mu.Lock()
-	if doc.Disabled && len(doc.Nodes) == 0 {
-		delete(s.publishedChips, sid)
-	} else {
-		s.publishedChips[sid] = true
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *worktreeService) clearSessionChip(ctx context.Context, host *pluginsdk.Host, sid string) error {
-	h := s.resolveHost(host)
-	surfaceID, ok := sessionScopedSurfaceID(sid, ComposerChipSlotID)
-	if h == nil || !ok {
-		return nil
-	}
-
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-
-	doc := buildClearedComposerChipDocument(s.currentLocale(h))
-	return s.publishDocLocked(ctx, h, surfaceID, ComposerChipSlotID, doc)
 }
 
 func (s *worktreeService) publishSessionDeleteNoteFromCache(ctx context.Context, host *pluginsdk.Host, sid string) error {
@@ -437,7 +317,7 @@ func (s *worktreeService) notifyHost(ctx context.Context, host *pluginsdk.Host, 
 }
 
 // emitWorktreeChanged 仅向相关已挂载原生表面（带正 MountSeq）定向发送 worktree.changed 重查通知，
-// 保持 publishMu -> mu 锁序且不干扰未带 MountSeq 的旧声明式槽位。
+// 保持 publishMu -> mu 锁序且不干扰声明式 delete_note 槽位。
 func (s *worktreeService) emitWorktreeChanged(
 	ctx context.Context,
 	host *pluginsdk.Host,

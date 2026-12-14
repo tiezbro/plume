@@ -3,6 +3,7 @@ package pluginruntime
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,5 +146,79 @@ func TestInspectLocalDirV21EnginesAndProcessStdio(t *testing.T) {
 	e2eWriteFile(t, filepath.Join(badDir, "manifest.json"), badRaw, 0o600)
 	if _, err := InspectLocalDir(badDir); err == nil {
 		t.Fatal("expected banned shell binary in process.stdio to be rejected")
+	}
+}
+
+func TestInspectLocalDirRejectsRetiredAndEmptyEntryMountableSlots(t *testing.T) {
+	jsBytes := []byte("export default {};\n")
+	jsSHA := e2eSHA256Hex(jsBytes)
+
+	// 1. 合法第二层轻槽位（native_settings / composer_chip / start_pane_item）省略 Entry 应正常通过。
+	okDir := filepath.Join(t.TempDir(), "light-slots-ok")
+	e2eWriteFile(t, filepath.Join(okDir, "dist", "index.mjs"), jsBytes, 0o600)
+	okManifest := pluginapi.Manifest{
+		ManifestVersion: pluginapi.ManifestVersion,
+		ID:              "vendor.lightslots",
+		Version:         "1.0.0",
+		DisplayName:     "Light Slots",
+		API:             pluginapi.V2_2Range,
+		Runtime:         pluginapi.RuntimeNode,
+		Artifacts:       map[string]pluginapi.Artifact{"any": {Path: "dist/index.mjs", SHA256: jsSHA, Size: int64(len(jsBytes))}},
+		UISlots: []pluginapi.UISlotDecl{
+			{Kind: pluginapi.UISlotNativeSettings, ID: "prefs", Title: "Prefs"},
+			{Kind: pluginapi.UISlotComposerChip, ID: "chip", Title: "Chip"},
+			{Kind: pluginapi.UISlotStartPaneItem, ID: "start", Title: "Start"},
+		},
+	}
+	e2eWriteManifest(t, filepath.Join(okDir, "manifest.json"), okManifest)
+	if got, err := InspectLocalDir(okDir); err != nil || !got.HasSettings {
+		t.Fatalf("expected declarative light slots accepted, got=%+v err=%v", got, err)
+	}
+
+	// 2. I21 反例：外置包携带无 Entry 的大页/面板/设置/工具卡/请求卡或废弃 host_native/nativeView 必须明确拒载。
+	badPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "empty_entry_page",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad1","version":"1.0.0","displayName":"Bad1","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"page","id":"p1","title":"Page"}]}`,
+		},
+		{
+			name: "empty_entry_panel",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad2","version":"1.0.0","displayName":"Bad2","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"panel","id":"p1","title":"Panel"}]}`,
+		},
+		{
+			name: "empty_entry_settings",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad3","version":"1.0.0","displayName":"Bad3","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"settings","id":"s1","title":"Settings"}]}`,
+		},
+		{
+			name: "empty_entry_tool_card",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad4","version":"1.0.0","displayName":"Bad4","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"tool_card","id":"t1","tools":["demo"]}]}`,
+		},
+		{
+			name: "empty_entry_request_card",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad5","version":"1.0.0","displayName":"Bad5","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"request_card","id":"r1"}]}`,
+		},
+		{
+			name: "retired_host_native",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad6","version":"1.0.0","displayName":"Bad6","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"panel","id":"p1","presentation":"host_native"}]}`,
+		},
+		{
+			name: "retired_native_view",
+			raw:  `{"manifestVersion":2,"id":"vendor.bad7","version":"1.0.0","displayName":"Bad7","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + jsSHA + `"}},"uiSlots":[{"kind":"page","id":"p1","presentation":"host_native","nativeView":"diff_workspace"}]}`,
+		},
+	}
+	for _, tc := range badPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			d := filepath.Join(t.TempDir(), tc.name)
+			e2eWriteFile(t, filepath.Join(d, "dist", "index.mjs"), jsBytes, 0o600)
+			e2eWriteFile(t, filepath.Join(d, "manifest.json"), []byte(tc.raw), 0o600)
+			_, err := InspectLocalDir(d)
+			var perr *pluginapi.Error
+			if !errors.As(err, &perr) || perr.Code != pluginapi.CodeInvalidManifest {
+				t.Fatalf("%s want CodeInvalidManifest, got %v", tc.name, err)
+			}
+		})
 	}
 }

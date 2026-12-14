@@ -452,7 +452,6 @@ func TestUIUnmountExactSurfaceMountSeqAndCancelsInFlightWork(t *testing.T) {
 		service:         NewService(time.Now),
 		readyCh:         make(chan struct{}),
 		locale:          pluginapi.LocaleZhHans,
-		form:            settingsFormState{Platform: PlatformGitHub},
 		revs:            make(map[string]uint64),
 		mountedSurfaces: make(map[string]mountedSurface),
 	}

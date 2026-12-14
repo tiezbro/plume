@@ -1,5 +1,5 @@
 // server_test.go 通过 plugintest 真双工管道验证 plume.worktree 纯契约插件的
-// 假宿主基础设施、清单合法性与外部发行身份可移植性、启动挂载发布、配置保存/清理与错误透传。
+// 假宿主基础设施、清单合法性与外部发行身份可移植性、强类型配置保存/清理与错误透传。
 package worktree
 
 import (
@@ -294,20 +294,6 @@ func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
 	return raw
 }
 
-func findNodeByID(nodes []uischema.Node, id string) (uischema.Node, bool) {
-	for _, n := range nodes {
-		if n.ID == id {
-			return n, true
-		}
-		if len(n.Children) > 0 {
-			if found, ok := findNodeByID(n.Children, id); ok {
-				return found, true
-			}
-		}
-	}
-	return uischema.Node{}, false
-}
-
 func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 	srv, m := NewServer(pluginapi.Identity{})
 	if srv.Identity().ID != PluginID || srv.Identity().Version != DefaultVersion {
@@ -441,116 +427,110 @@ func TestStartupMountSettingsSaveCleanAndErrorPropagation(t *testing.T) {
 		plugintest.WithCapabilityHandler(pluginapi.CapWorktree, fb.handle),
 	)
 
-	// 1. 启动自动发布设置页与活跃会话工作树芯片。
-	_, initSettings := waitForPublishedUI(t, h, "startup native_settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && doc.ID == SettingsSlotID && doc.Badge == "2"
-	})
-	if _, ok := findNodeByID(initSettings.Nodes, ctrlRootDir); !ok {
-		t.Fatalf("settings missing %s input", ctrlRootDir)
-	}
-	chipPub, initChip := waitForPublishedUI(t, h, "startup active composer_chip", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-active:worktree_chip" && doc.Slot == uischema.SlotComposerChip && !doc.Disabled
-	})
-	if initChip.Title != "plume/feat-login" || initChip.Badge != "↑2" || chipPub.SlotID != ComposerChipSlotID {
-		t.Fatalf("unexpected startup chip: pub=%+v doc=%+v", chipPub, initChip)
-	}
-
-	// 2. 通过 ActionEvent 保存配置并校验新配置与成功 Toast。
-	savePayload := mustMarshalJSON(t, uischema.ActionEvent{
-		DocumentID: SettingsSlotID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   1,
-		ActionID:   actionSaveConfig,
-		Values: map[string]json.RawMessage{
-			ctrlRootDir:    json.RawMessage(`"~/custom-wt"`),
-			ctrlFetchFirst: json.RawMessage(`true`),
-			ctrlAutoClean:  json.RawMessage(`true`),
-			ctrlKeepLimit:  json.RawMessage(`"24"`),
-		},
-	})
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 1. 挂载原生设置页与活跃会话芯片，不得再发布任何旧声明式 settings 或 composer_chip 文档（D20/D21）。
+	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: SettingsSlotID,
 		SlotID:    SettingsSlotID,
-		ActionID:  actionSaveConfig,
-		Payload:   savePayload,
+		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  1,
 	}); err != nil {
-		t.Fatalf("save_config action failed: %v", err)
+		t.Fatalf("MountUI(native_settings) failed: %v", err)
 	}
-	_, updatedSettings := waitForPublishedUI(t, h, "updated settings after save", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		if doc.Slot != uischema.SlotNativeSettings {
-			return false
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "session:s-idle:worktree_chip",
+		SlotID:    ComposerChipSlotID,
+		Kind:      pluginapi.UISlotComposerChip,
+		SessionID: "s-idle",
+		MountSeq:  2,
+	}); err != nil {
+		t.Fatalf("MountUI(composer_chip) failed: %v", err)
+	}
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) > 0 && pub.SlotID != DeleteNoteSlotID {
+			t.Fatalf("D20/D21: must not publish declarative document for slot %q: %+v", pub.SlotID, pub)
 		}
-		keepNode, ok := findNodeByID(doc.Nodes, ctrlKeepLimit)
-		if !ok {
-			return false
-		}
-		v, _ := keepNode.StringValue()
-		return v == "24"
-	})
-	fetchNode, _ := findNodeByID(updatedSettings.Nodes, ctrlFetchFirst)
-	if b, _ := fetchNode.BoolValue(); !b {
-		t.Fatalf("expected fetch_first=true after save, got %+v", fetchNode)
 	}
 
-	// 3. 非法 keep_limit 返回 CodeInvalidArgument 并推送错误 Toast。
-	badKeepPayload := mustMarshalJSON(t, uischema.ActionEvent{
-		DocumentID: SettingsSlotID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   2,
-		ActionID:   actionSaveConfig,
-		Values: map[string]json.RawMessage{
-			ctrlKeepLimit: json.RawMessage(`"not-a-num"`),
-		},
-	})
-	err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 2. 通过强类型 worktree.save_config RPC 保存配置并核验 worktree.get_config 与 worktree.changed。
+	mark := len(h.PublishedUIs())
+	saveResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  actionSaveConfig,
-		Payload:   badKeepPayload,
+		Method:    rpcMethodSaveConfig,
+		Args: mustMarshalJSON(t, pluginapi.WorktreeSaveConfigRequest{
+			Config: pluginapi.WorktreeConfig{
+				RootDir:    "~/custom-wt",
+				FetchFirst: true,
+				AutoClean:  true,
+				KeepLimit:  24,
+			},
+		}),
+	})
+	if err != nil {
+		t.Fatalf("worktree.save_config failed: %v", err)
+	}
+	var savedCfg pluginapi.WorktreeConfigResponse
+	if err := json.Unmarshal(saveResp.Result, &savedCfg); err != nil || !savedCfg.Config.FetchFirst || !savedCfg.Config.AutoClean || savedCfg.Config.KeepLimit != 24 {
+		t.Fatalf("unexpected save_config response: %s err=%v", string(saveResp.Result), err)
+	}
+	if evs := collectChangedEvents(h.PublishedUIs(), mark); len(evs) != 1 || evs[0].SurfaceID != SettingsSlotID {
+		t.Fatalf("expected worktree.changed for settings after save_config, got %+v", evs)
+	}
+
+	// 3. 非法 keepLimit（字符串或越界）返回 CodeInvalidArgument 并推送错误 Toast；旧同义键不再生效。
+	_, err = h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: SettingsSlotID,
+		Method:    rpcMethodSaveConfig,
+		Args:      json.RawMessage(`{"keepLimit":"not-a-num"}`),
 	})
 	var perr *pluginapi.Error
 	if !errors.As(err, &perr) || perr.Code != pluginapi.CodeInvalidArgument {
-		t.Fatalf("expected CodeInvalidArgument for invalid keep_limit, got %v", err)
+		t.Fatalf("expected CodeInvalidArgument for invalid keepLimit, got %v", err)
+	}
+	_, err = h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: SettingsSlotID,
+		Method:    "page_next",
+	})
+	if !errors.As(err, &perr) || perr.Code != pluginapi.CodeNotFound {
+		t.Fatalf("removed pagination action page_next must return CodeNotFound, got %v", err)
 	}
 
-	// 4. 立即清理闲置目录：清理 s-idle、刷新设置页计数为 1 并推送成功 Toast。
-	cleanPayload := mustMarshalJSON(t, uischema.ActionEvent{
-		DocumentID: SettingsSlotID,
-		Slot:       uischema.SlotNativeSettings,
-		Revision:   2,
-		ActionID:   actionCleanNow,
-		Values:     map[string]json.RawMessage{},
-	})
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 4. 立即清理闲置目录：清理 s-idle、定向推送 worktree.changed 并推送成功 Toast。
+	mark = len(h.PublishedUIs())
+	cleanResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  actionCleanNow,
-		Payload:   cleanPayload,
-	}); err != nil {
-		t.Fatalf("clean_now failed: %v", err)
+		Method:    rpcMethodClean,
+		Args:      mustMarshalJSON(t, pluginapi.WorktreeCleanRequest{IgnoreAutoCleanFlag: true}),
+	})
+	if err != nil {
+		t.Fatalf("worktree.clean failed: %v", err)
+	}
+	var cleanOut pluginapi.WorktreeCleanResponse
+	if err := json.Unmarshal(cleanResp.Result, &cleanOut); err != nil || len(cleanOut.CleanedSessionIDs) != 1 || cleanOut.CleanedSessionIDs[0] != "s-idle" {
+		t.Fatalf("unexpected clean response: %s err=%v", string(cleanResp.Result), err)
 	}
 	fb.mu.Lock()
 	cleanIgnoreFlag := fb.lastCleanReq.IgnoreAutoCleanFlag
 	fb.mu.Unlock()
 	if !cleanIgnoreFlag {
-		t.Fatal("expected clean_now to pass ignoreAutoCleanFlag=true")
+		t.Fatal("expected worktree.clean to pass ignoreAutoCleanFlag=true")
 	}
-	waitForPublishedUI(t, h, "settings refreshed after clean", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && doc.Badge == "1"
-	})
-	waitForPublishedUI(t, h, "cleaned session chip disabled", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-idle:worktree_chip" && doc.Disabled && len(doc.Nodes) == 0
-	})
+	cleanEvs := collectChangedEvents(h.PublishedUIs(), mark)
+	seenTargets := map[string]bool{}
+	for _, ev := range cleanEvs {
+		seenTargets[ev.SurfaceID] = true
+	}
+	if !seenTargets[SettingsSlotID] || !seenTargets["session:s-idle:worktree_chip"] {
+		t.Fatalf("expected worktree.changed for settings and cleaned s-idle chip, got %+v", cleanEvs)
+	}
 
 	// 5. 宿主保存配置返回错误时绝不吞错且发出 error Toast。
 	fb.mu.Lock()
 	fb.saveConfigErr = pluginapi.NewError(pluginapi.CodeHandlerError, "disk full")
 	fb.mu.Unlock()
-	err = h.TriggerUIAction(pluginapi.UIActionRequest{
+	_, err = h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  actionSaveConfig,
-		Payload:   savePayload,
+		Method:    rpcMethodSaveConfig,
+		Args:      json.RawMessage(`{"keepLimit":10}`),
 	})
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("expected save_config error to propagate, got %v", err)

@@ -39,12 +39,7 @@ type worktreeService struct {
 	config            pluginapi.WorktreeConfig
 	resolvedRoot      string
 	items             []pluginapi.WorktreeManagedItem
-	settingsPage      int
-	pageBindings      map[string]string
 	statuses          map[string]pluginapi.WorktreeStatusResponse
-	projectPicks      map[string]bool
-	activeSessionID   string
-	publishedChips    map[string]bool
 	deleteNoteMounted map[string]bool
 	mountedSurfaces   map[string]mountedSurface
 }
@@ -61,10 +56,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 		revs:              make(map[string]uint64),
 		locale:            srv.Locale(),
 		config:            pluginapi.WorktreeConfig{KeepLimit: defaultKeepLimit},
-		pageBindings:      make(map[string]string),
 		statuses:          make(map[string]pluginapi.WorktreeStatusResponse),
-		projectPicks:      make(map[string]bool),
-		publishedChips:    make(map[string]bool),
 		deleteNoteMounted: make(map[string]bool),
 		mountedSurfaces:   make(map[string]mountedSurface),
 	}
@@ -73,7 +65,6 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	_ = srv.OnStarted(svc.handleStarted)
 	_ = srv.OnUIMount(svc.handleUIMount)
 	_ = srv.OnUIUnmount(svc.handleUIUnmount)
-	_ = srv.OnUIAction(svc.handleUIAction)
 	_ = srv.OnUIRPC(svc.handleUIRPC)
 	_ = srv.OnLocaleChanged(svc.handleLocaleChanged)
 	_ = srv.OnHook(string(pluginapi.EventSessionOpened), svc.handleHookEvent)
@@ -109,22 +100,13 @@ func (s *worktreeService) handleStarted(ctx context.Context, host *pluginsdk.Hos
 		}
 		s.mu.Unlock()
 
-		var activeChips []string
-		if host != nil {
-			if listResp, err := host.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: false}); err == nil {
-				activeChips = s.applyListSnapshot(listResp, true)
-			} else if cfgResp, cfgErr := host.Worktree().GetConfig(ctx); cfgErr == nil {
-				s.applyConfigSnapshot(cfgResp)
-			}
+		if host == nil {
+			return
 		}
-
-		// 启动初期发布若遇连接已关闭将在后续 ui.mount 自动重试，不阻塞 readyCh 就绪信号。
-		_ = s.publishSettings(ctx, host)
-		for i, sid := range activeChips {
-			if i >= maxStartupChipEmit {
-				break
-			}
-			_ = s.publishSessionChipFromCache(ctx, host, sid)
+		if listResp, err := host.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: false}); err == nil {
+			s.applyListSnapshot(listResp, true)
+		} else if cfgResp, cfgErr := host.Worktree().GetConfig(ctx); cfgErr == nil {
+			s.applyConfigSnapshot(cfgResp)
 		}
 	})
 }
@@ -170,9 +152,8 @@ func (s *worktreeService) applyConfigSnapshot(resp pluginapi.WorktreeConfigRespo
 	s.mu.Unlock()
 }
 
-func (s *worktreeService) applyListSnapshot(resp pluginapi.WorktreeListResponse, seedActive bool) []string {
+func (s *worktreeService) applyListSnapshot(resp pluginapi.WorktreeListResponse, seedActive bool) {
 	itemsCopy := append([]pluginapi.WorktreeManagedItem(nil), resp.Items...)
-	var activeSIDs []string
 
 	s.mu.Lock()
 	s.items = itemsCopy
@@ -189,14 +170,9 @@ func (s *worktreeService) applyListSnapshot(resp pluginapi.WorktreeListResponse,
 				continue
 			}
 			s.statuses[sid] = statusFromManagedItem(it)
-			if s.activeSessionID == "" {
-				s.activeSessionID = sid
-			}
-			activeSIDs = append(activeSIDs, sid)
 		}
 	}
 	s.mu.Unlock()
-	return activeSIDs
 }
 
 func statusFromManagedItem(it pluginapi.WorktreeManagedItem) pluginapi.WorktreeStatusResponse {
@@ -242,39 +218,33 @@ func (s *worktreeService) handleUIMount(ctx context.Context, req pluginapi.UIMou
 			}
 			s.applyListSnapshot(resp, false)
 		}
-		if err := s.publishSettings(ctx, h); err != nil {
-			return err
-		}
 		s.trackMountedSurface(req)
 		return nil
 
 	case pluginapi.UISlotComposerChip:
 		reqSID := strings.TrimSpace(req.SessionID)
 		if reqSID == "" {
-			// 新会话芯片（仅含 projectId、无 sessionId）绝不回退到上一个无关的 activeSessionID。
+			// 新会话芯片（仅含 projectId、无 sessionId）绝不回退探测无关会话，仅登记项目级表面。
 			if extractProjectIDFromContext(req.Context) != "" {
 				s.trackMountedSurface(req)
 			}
 			return nil
 		}
-		s.mu.Lock()
-		s.activeSessionID = reqSID
-		s.mu.Unlock()
-		if err := s.refreshAndPublishSession(ctx, h, reqSID, sessionRefreshOpts{refresh: true}); err != nil {
+		if err := s.refreshSessionState(ctx, h, reqSID, sessionRefreshOpts{refresh: true}); err != nil {
 			return err
 		}
 		s.trackMountedSurface(req)
 		return nil
 
 	case pluginapi.UISlotDeleteNote:
-		sid := s.resolveTargetSession(req.SessionID)
+		sid := firstNonEmpty(req.SessionID, extractSessionIDFromSurface(req.SurfaceID))
 		if sid == "" {
 			return nil
 		}
 		s.mu.Lock()
 		s.deleteNoteMounted[sid] = true
 		s.mu.Unlock()
-		return s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: true})
+		return s.refreshSessionState(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: true})
 
 	default:
 		return nil
@@ -336,7 +306,7 @@ func (s *worktreeService) untrackMountedSurface(surfaceID string, mountSeq uint6
 	}
 	s.mu.Lock()
 	if cur, exists := s.mountedSurfaces[id]; exists {
-		// 按精确 (surfaceID, mountSeq) 注销（mountSeq==0 兼容无序号旧调用），防止迟到的旧卸载误删新挂载。
+		// 按精确 (surfaceID, mountSeq) 注销（mountSeq==0 兼容无序号调用），防止迟到的旧卸载误删新挂载。
 		if mountSeq == 0 || mountSeq == cur.mountSeq {
 			delete(s.mountedSurfaces, id)
 		}
@@ -379,27 +349,15 @@ func (s *worktreeService) handleLocaleChanged(ctx context.Context, locale string
 
 	s.mu.Lock()
 	s.locale = pluginapi.NormalizeLocale(locale)
-	chipSIDs := make([]string, 0, len(s.publishedChips))
-	for sid := range s.publishedChips {
-		chipSIDs = append(chipSIDs, sid)
-	}
 	noteSIDs := make([]string, 0, len(s.deleteNoteMounted))
 	for sid := range s.deleteNoteMounted {
 		noteSIDs = append(noteSIDs, sid)
 	}
 	s.mu.Unlock()
 
-	slices.Sort(chipSIDs)
 	slices.Sort(noteSIDs)
-
-	if err := s.publishSettings(ctx, h); err != nil {
-		return err
-	}
-	for _, sid := range chipSIDs {
-		// 语言切换尽力刷新所有活跃芯片，单会话失败不阻断其余会话文案同步。
-		_ = s.publishSessionChipFromCache(ctx, h, sid)
-	}
 	for _, sid := range noteSIDs {
+		// 语言切换尽力刷新全部已挂载删除风险提示，单会话失败不阻断其余会话同步。
 		_ = s.publishSessionDeleteNoteFromCache(ctx, h, sid)
 	}
 	return nil

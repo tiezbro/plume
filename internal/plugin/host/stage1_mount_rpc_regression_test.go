@@ -61,7 +61,7 @@ func TestStage1HostMountGenerationUnmountIsolationAndNoColdStartRPC(t *testing.T
 		t.Fatalf("mounted InvokeUIRPC must never cold-start plugin, got launches=%d", launches.Load())
 	}
 
-	// 2. 半填写（仅填 generation 或仅填 mountSeq）以及未入白名单的非挂载视图 RPC 一律返 CodeInvalidArgument 且零冷启动。
+	// 2. 半填写（仅填 generation 或仅填 mountSeq）以及未入白名单的非挂载视图 RPC（含 I30 清理后的 5 个 usage/media_gallery 方法）一律返 CodeInvalidArgument 且零冷启动。
 	for _, tc := range []struct {
 		name   string
 		gen    string
@@ -71,6 +71,11 @@ func TestStage1HostMountGenerationUnmountIsolationAndNoColdStartRPC(t *testing.T
 		{"gen_only", "inst:x:1", 0, "ping"},
 		{"seq_only", "", 1, "ping"},
 		{"unmounted_view_rpc", "", 0, "ping"},
+		{"unmounted_usage_query", "", 0, "usage.query"},
+		{"unmounted_usage_export", "", 0, "usage.exportCsv"},
+		{"unmounted_media_gallery_list", "", 0, pluginapi.MediaGalleryRPCList},
+		{"unmounted_media_gallery_detail", "", 0, pluginapi.MediaGalleryRPCDetail},
+		{"unmounted_media_gallery_action", "", 0, pluginapi.MediaGalleryRPCAction},
 	} {
 		_, rerr := host.InvokeUIRPC(ctx, pid, tc.gen, tc.seq, pluginapi.UIRPCRequest{
 			SurfaceID: "panel-1",

@@ -33,7 +33,9 @@ const (
 	panelTopicSessionDeleted   = "web_surface.session_deleted"
 	panelTopicStopTakeover     = "web_surface.stop_takeover"
 	panelTopicPopupClosed      = "web_surface.popup_closed"
-	panelTopicNewTab           = "web_surface.new_tab"
+
+	browserPanelSlotID  = "browser-panel"
+	hostActionOpenPanel = "openPanel"
 
 	// 视口尺寸与缩放边界常量（与 bridge/web 保持 1:1 一致）。
 	panelViewportResponsive = "responsive"

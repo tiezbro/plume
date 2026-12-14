@@ -1,18 +1,14 @@
-// server_test.go 通过 plugintest 验证 plume.usage 的清单资产 SHA-256 一致性、零 inline script 规范、
+// server_test.go 通过 plugintest 验证 plume.usage 的 v2 清单与外部身份可移植性、
 // CapUsageScan/CapSessionsRead 多页拼接查询以及带安全校验的 CapFilesExport CSV 导出与 HostActionNotify。
 package usage
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"math"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,10 +20,10 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-func TestNewServerManifestAndEmbeddedAssetsConsistency(t *testing.T) {
-	srv, manifest, uiFS := NewServer(pluginapi.Identity{})
-	if srv == nil || uiFS == nil {
-		t.Fatal("NewServer 应返回非空 Server 与 fs.FS")
+func TestNewServerManifestAndExternalValidation(t *testing.T) {
+	srv, manifest := NewServer(pluginapi.Identity{})
+	if srv == nil {
+		t.Fatal("NewServer 应返回非空 Server")
 	}
 	if manifest.ID != PluginID || manifest.Version != DefaultVersion || manifest.ManifestVersion != pluginapi.ManifestVersion {
 		t.Fatalf("默认清单身份异常: %+v", manifest)
@@ -35,12 +31,15 @@ func TestNewServerManifestAndEmbeddedAssetsConsistency(t *testing.T) {
 	if manifest.Runtime != pluginapi.RuntimeNativeBin || manifest.Activation.EffectiveMode() != pluginapi.ActivationOnDemand {
 		t.Fatalf("清单运行轨道或激活策略异常: runtime=%q mode=%q", manifest.Runtime, manifest.Activation.Mode)
 	}
+	if len(manifest.UIAssets) != 0 {
+		t.Fatalf("原生设置视图不应携带嵌入式 UIAssets，got=%+v", manifest.UIAssets)
+	}
 	if len(manifest.UISlots) != 1 {
 		t.Fatalf("期望 1 个 UISlotSettings，got=%d", len(manifest.UISlots))
 	}
 	slot := manifest.UISlots[0]
-	if slot.Kind != pluginapi.UISlotSettings || slot.ID != SettingsSlotID || slot.Entry != SettingsSlotEntry {
-		t.Fatalf("UISlot 声明异常: %+v", slot)
+	if slot.Kind != pluginapi.UISlotSettings || slot.ID != SettingsSlotID || slot.Entry != "" || slot.Presentation != "" {
+		t.Fatalf("UISlot 声明异常（应省略 Entry 与 Presentation）: %+v", slot)
 	}
 	if slot.SettingsNavGroup != "" {
 		t.Fatalf("UISlotSettings 不得设置 SettingsNavGroup（避免与固定 SecUsage 重复），got=%q", slot.SettingsNavGroup)
@@ -63,8 +62,9 @@ func TestNewServerManifestAndEmbeddedAssetsConsistency(t *testing.T) {
 		}
 	}
 
-	// 注入合法外部非保留发行 ID 与占位二进制产物后，应通过完整 pluginapi.Manifest.Validate()。
-	_, extManifest, _ := NewServer(pluginapi.Identity{
+	// 注入合法外部非保留发行 ID 与占位二进制产物后，应通过结构体级 pluginapi.Manifest.Validate()；
+	// 外置 ParseManifest 边界则明确拒绝空 Entry 的 UISlotSettings（I21）。
+	_, extManifest := NewServer(pluginapi.Identity{
 		ID:      "official.usage",
 		Version: "2.1.0",
 		API:     pluginapi.V2_2Range,
@@ -77,74 +77,24 @@ func TestNewServerManifestAndEmbeddedAssetsConsistency(t *testing.T) {
 		},
 	}
 	if err := extManifest.Validate(); err != nil {
-		t.Fatalf("外部发行身份清单应通过严格校验: %v", err)
+		t.Fatalf("外部发行身份清单应通过结构校验: %v", err)
 	}
-
-	// 逐文件核对 embed.FS 实际内容与 Manifest.UIAssets 的 SHA-256 和字节长度 100% 一致。
-	if len(manifest.UIAssets) < 3 {
-		t.Fatalf("期望至少包含 ui/index.html、ui/styles.css、ui/app.js，got=%v", manifest.UIAssets)
-	}
-	assetMap := make(map[string]pluginapi.AssetDigest, len(manifest.UIAssets))
-	for _, a := range manifest.UIAssets {
-		raw, err := fs.ReadFile(uiFS, a.Path)
-		if err != nil {
-			t.Fatalf("读取嵌入资产 %q 失败: %v", a.Path, err)
-		}
-		sum := sha256.Sum256(raw)
-		wantHex := hex.EncodeToString(sum[:])
-		if a.SHA256 != wantHex || a.Size != int64(len(raw)) {
-			t.Fatalf("资产 %q 摘要或大小不一致: manifest=(%s,%d) actual=(%s,%d)", a.Path, a.SHA256, a.Size, wantHex, len(raw))
-		}
-		assetMap[a.Path] = a
-	}
-	for _, reqPath := range []string{"ui/index.html", "ui/styles.css", "ui/app.js"} {
-		if _, ok := assetMap[reqPath]; !ok {
-			t.Fatalf("Manifest.UIAssets 缺少 %q", reqPath)
-		}
-	}
-
-	// 核查 ui/index.html 严格无 inline script/style、无内联事件处理器、无外部 CDN 引用。
-	htmlRaw, err := fs.ReadFile(uiFS, "ui/index.html")
+	rawExt, err := json.Marshal(extManifest)
 	if err != nil {
-		t.Fatalf("读取 ui/index.html 失败: %v", err)
+		t.Fatalf("序列化外部清单失败: %v", err)
 	}
-	htmlStr := string(htmlRaw)
-	if strings.Contains(strings.ToLower(htmlStr), "<style") {
-		t.Fatal("ui/index.html 禁止包含内联 <style> 标签")
-	}
-	if regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(htmlStr) {
-		t.Fatal("ui/index.html 禁止包含内联 on* 事件属性")
-	}
-	if regexp.MustCompile(`(?is)<script\b[^>]*>[^<]+</script>`).MatchString(htmlStr) {
-		t.Fatal("ui/index.html 禁止包含非空内联 <script> 代码块")
-	}
-	if regexp.MustCompile(`(?i)https?://`).MatchString(htmlStr) {
-		t.Fatal("ui/index.html 禁止引用外部 HTTP/HTTPS 资源")
-	}
-
-	// 核查 ui/styles.css 消费宿主注入的主题 CSS 变量，ui/app.js 走真实 Bridge 契约。
-	cssRaw, _ := fs.ReadFile(uiFS, "ui/styles.css")
-	for _, token := range []string{"--plume-bg", "--plume-card", "--plume-ink", "--plume-accent", "--plume-line-soft"} {
-		if !strings.Contains(string(cssRaw), token) {
-			t.Fatalf("ui/styles.css 未消费宿主主题变量 %q", token)
-		}
-	}
-	jsRaw, _ := fs.ReadFile(uiFS, "ui/app.js")
-	jsStr := string(jsRaw)
-	for _, needle := range []string{"window.plume.pickDirectory", "usage.query", "usage.exportCsv", "window.plume.resize"} {
-		if !strings.Contains(jsStr, needle) {
-			t.Fatalf("ui/app.js 缺少关键 Bridge 调用 %q", needle)
-		}
+	if _, err := pluginapi.ParseManifest(rawExt); err == nil {
+		t.Fatal("外置 ParseManifest 必须拒绝空 Entry 的 UISlotSettings")
 	}
 }
 
 func TestContractSpecExportsRunStream(t *testing.T) {
-	manifest, runStream, uiFS := ContractSpec(pluginapi.Identity{ID: PluginID, Version: "1.2.3"})
+	manifest, runStream := ContractSpec(pluginapi.Identity{ID: PluginID, Version: "1.2.3"})
 	if manifest.ID != PluginID || manifest.Version != "1.2.3" {
 		t.Fatalf("ContractSpec 清单身份异常: %+v", manifest)
 	}
-	if runStream == nil || uiFS == nil {
-		t.Fatal("ContractSpec 应返回非空 RunStream 与 fs.FS")
+	if runStream == nil {
+		t.Fatal("ContractSpec 应返回非空 RunStream")
 	}
 }
 
@@ -186,7 +136,7 @@ func TestServerQueryPaginationAndFiltering(t *testing.T) {
 
 	var scanCalls atomic.Int32
 	var sessionCalls atomic.Int32
-	srv, _, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	srv, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
 	h := plugintest.New(t, srv,
 		plugintest.WithCapabilities(
 			pluginapi.CapUsageScan,
@@ -320,7 +270,7 @@ func TestServerExportCSVGestureFlowAndSafety(t *testing.T) {
 
 	var exportCalls atomic.Int32
 	var capturedReq pluginsdk.FileExportRequest
-	srv, _, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	srv, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
 	h := plugintest.New(t, srv,
 		plugintest.WithCapabilities(
 			pluginapi.CapUsageScan,
@@ -435,7 +385,7 @@ func TestServerExportCSVGestureFlowAndSafety(t *testing.T) {
 }
 
 func TestServerQueryDuplicateCursorProtection(t *testing.T) {
-	srv, _, _ := NewServer(pluginapi.Identity{})
+	srv, _ := NewServer(pluginapi.Identity{})
 	h := plugintest.New(t, srv,
 		plugintest.WithCapabilities(pluginapi.CapUsageScan, pluginapi.CapSessionsRead),
 		plugintest.WithUsageScanHandler(func(_ context.Context, _ pluginsdk.UsageScanRequest) (pluginsdk.UsageScanResult, error) {

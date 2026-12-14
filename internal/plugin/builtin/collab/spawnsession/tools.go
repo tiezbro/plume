@@ -206,7 +206,7 @@ func (s *spawnService) execOwnInitiative(ctx context.Context, run pluginsdk.Tool
 	s.mu.Unlock()
 
 	_ = s.persistState(ctx, run.Host)
-	det := s.buildProposalDetails(s.currentLocale(run.Host), prop)
+	det := s.buildProposalDetails(prop)
 	detRaw, _ := json.Marshal(det)
 
 	return pluginapi.ToolResult{
@@ -234,10 +234,9 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 	}
 	offerID := firstNonEmpty(run.Call.CallID, newShortID("offer"))
 	nowMs := s.now().UnixMilli()
-	locale := s.currentLocale(run.Host)
 
 	if !s.isOffersEnabled() {
-		return s.buildOfferDeclinedResult(locale, offerID, sid, in.Title, nowMs,
+		return s.buildOfferDeclinedResult(offerID, sid, in.Title, nowMs,
 			fmt.Sprintf(`The person was not asked: they turned these offers off. Do %q here.`, in.Title),
 			"已关闭另开会话询问",
 		)
@@ -271,7 +270,7 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 	switch dec.Action {
 	case OfferNeverAsk:
 		_ = s.setOffersEnabled(ctx, run.Host, false)
-		return s.buildOfferDeclinedResult(locale, offerID, sid, in.Title, nowMs,
+		return s.buildOfferDeclinedResult(offerID, sid, in.Title, nowMs,
 			fmt.Sprintf(`The person does not want to be asked about separate sessions. Do %q here.`, in.Title),
 			"在此会话继续（不再询问）",
 		)
@@ -319,7 +318,7 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 		s.mu.Unlock()
 		_ = s.persistState(ctx, run.Host)
 
-		det := s.buildProposalDetails(locale, prop)
+		det := s.buildProposalDetails(prop)
 		detRaw, _ := json.Marshal(det)
 		return pluginapi.ToolResult{
 			Content: fmt.Sprintf(`The person wants %q in a new session. Call spawn_session now with proposal_id %q, prompt and background (or context "fork"), then tell them in one line and end your turn.`, in.Title, offerID),
@@ -327,14 +326,14 @@ func (s *spawnService) execOffer(ctx context.Context, run pluginsdk.ToolRun, met
 			Details: detRaw,
 		}
 	default:
-		return s.buildOfferDeclinedResult(locale, offerID, sid, in.Title, nowMs,
+		return s.buildOfferDeclinedResult(offerID, sid, in.Title, nowMs,
 			fmt.Sprintf(`The person wants %q done here. Do it in this conversation.`, in.Title),
 			"在当前会话继续",
 		)
 	}
 }
 
-func (s *spawnService) buildOfferDeclinedResult(locale, offerID, sid, title string, createdAt int64, content, summary string) pluginapi.ToolResult {
+func (s *spawnService) buildOfferDeclinedResult(offerID, sid, title string, createdAt int64, content, summary string) pluginapi.ToolResult {
 	prop := Proposal{
 		ID:              offerID,
 		OriginSessionID: sid,
@@ -343,7 +342,7 @@ func (s *spawnService) buildOfferDeclinedResult(locale, offerID, sid, title stri
 		CreatedAt:       createdAt,
 		Status:          ProposalOfferDeclined,
 	}
-	det := s.buildProposalDetails(locale, prop)
+	det := s.buildProposalDetails(prop)
 	detRaw, _ := json.Marshal(det)
 	return pluginapi.ToolResult{
 		Content: content,
@@ -417,7 +416,7 @@ func (s *spawnService) launchFromTool(
 		WorktreePath:     resp.WorktreePath,
 		WorktreeBranch:   resp.WorktreeBranch,
 	}
-	det := s.buildProposalDetails(s.currentLocale(run.Host), prop)
+	det := s.buildProposalDetails(prop)
 	detRaw, _ := json.Marshal(det)
 
 	return pluginapi.ToolResult{

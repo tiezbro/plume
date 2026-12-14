@@ -1,5 +1,6 @@
 // contract_portability_test.go 通过仓库外独立 Go 模块零源码改写编译与真实 OS 沙箱子进程，
-// 验证 ops/sessioncards 与 ops/usage 在内置 InMemoryTransport（含 fs.FS）和外部 SandboxLauncher 双传输下的完全行为等价。
+// 验证 ops/sessioncards 与 ops/usage 在内置 InMemoryTransport 和外部 SandboxLauncher 双传输下的完全行为等价，
+// 以及外置空入口大页与废弃 host_native/nativeView 清单的严格拒载。
 package pluginruntime
 
 import (
@@ -10,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -36,9 +37,12 @@ import (
 )
 
 const (
-	portableSessionCardsID = "official.session-status-cards"
-	portableUsageID        = "official.usage"
-	portableKeyID          = "portability-k1"
+	portableSessionCardsID    = "official.session-status-cards"
+	portableUsageID           = "official.usage"
+	portableUsageNoEntryID    = "official.usage-noentry"
+	portableUsageHostNativeID = "official.usage-hostnative"
+	portableUsageNativeViewID = "official.usage-nativeview"
+	portableKeyID             = "portability-k1"
 )
 
 func portabilityRepoRoot(t *testing.T) string {
@@ -814,6 +818,17 @@ func runUsagePortabilityFlow(
 ) usagePortabilityFlowResult {
 	t.Helper()
 
+	// 0. 显式挂载 UISlotSettings，获取权威 (instanceGen, mountSeq) 后发起全部 UI RPC（I04/I16）。
+	surfaceID := "ext:" + pluginID + ":" + usage.SettingsSlotID
+	const mountSeq uint64 = 1
+	_, instGen, err := rt.MountUI(ctx, pluginID, pluginapi.UIMountRequest{
+		Kind:      pluginapi.UISlotSettings,
+		SurfaceID: surfaceID,
+		SlotID:    usage.SettingsSlotID,
+		MountSeq:  mountSeq,
+	})
+	e2eMust(t, err, pluginID+" MountUI(usage settings)")
+
 	// 1. 调用 usage.query（7d 全量，跨 3 页 CapUsageScan + CapSessionsRead）。
 	queryArgs, err := json.Marshal(map[string]any{
 		"filter": map[string]any{
@@ -823,8 +838,8 @@ func runUsagePortabilityFlow(
 		},
 	})
 	e2eMust(t, err, "marshal usage.query args")
-	queryResp, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
+	queryResp, err := rt.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
 		Method:    "usage.query",
 		Args:      queryArgs,
 	})
@@ -879,8 +894,8 @@ func runUsagePortabilityFlow(
 		},
 	})
 	e2eMust(t, err, "marshal filtered usage.query args")
-	filteredResp, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
+	filteredResp, err := rt.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
 		Method:    "usage.query",
 		Args:      filteredArgs,
 	})
@@ -897,8 +912,8 @@ func runUsagePortabilityFlow(
 	}
 
 	emptyDirArgs, _ := json.Marshal(map[string]any{"dir": "   "})
-	if _, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
+	if _, err := rt.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
 		Method:    "usage.exportCsv",
 		Args:      emptyDirArgs,
 	}); err == nil {
@@ -911,8 +926,8 @@ func runUsagePortabilityFlow(
 	}
 
 	cancelArgs, _ := json.Marshal(map[string]any{"dir": authorizedDir, "cancelled": true})
-	if _, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
+	if _, err := rt.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
 		Method:    "usage.exportCsv",
 		Args:      cancelArgs,
 	}); err == nil {
@@ -929,8 +944,8 @@ func runUsagePortabilityFlow(
 		"filename": "blocked.csv",
 		"filter":   map[string]any{"range": "7d"},
 	})
-	if _, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
+	if _, err := rt.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
 		Method:    "usage.exportCsv",
 		Args:      unauthArgs,
 	}); err == nil {
@@ -953,8 +968,8 @@ func runUsagePortabilityFlow(
 		"filename": fixedFilename,
 		"filter":   map[string]any{"range": "7d"},
 	})
-	exportResp, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
+	exportResp, err := rt.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
 		Method:    "usage.exportCsv",
 		Args:      okExportArgs,
 	})
@@ -1021,7 +1036,7 @@ func TestContractPortabilityUsage(t *testing.T) {
 	ctx := context.Background()
 	repoRoot := portabilityRepoRoot(t)
 
-	// 1. 在仓库外独立 Go 模块零改写编译 ops/usage（含 embed.FS ui/*）为外部原生二进制。
+	// 1. 在仓库外独立 Go 模块零改写编译 ops/usage（纯 Go 后端、零 HTML 静态资产）为外部原生二进制。
 	usageMainSrc := `package main
 
 import (
@@ -1033,7 +1048,7 @@ import (
 )
 
 func main() {
-	srv, _, _ := usage.NewServer(pluginapi.Identity{
+	srv, _ := usage.NewServer(pluginapi.Identity{
 		ID:      "official.usage",
 		Version: "1.0.0",
 		API:     pluginapi.V2_2Range,
@@ -1080,7 +1095,7 @@ func main() {
 		return json.RawMessage(`{"ok":true}`), nil
 	})
 
-	builtinManifest, builtinRunStream, builtinUIFS := usage.ContractSpec(pluginapi.Identity{
+	builtinManifest, builtinRunStream := usage.ContractSpec(pluginapi.Identity{
 		ID:      usage.PluginID,
 		Version: "1.0.0",
 		API:     pluginapi.V2_2Range,
@@ -1088,7 +1103,6 @@ func main() {
 	e2eMust(t, builtinRT.RegisterBuiltinContractPlugin(BuiltinContractSpec{
 		Manifest:  builtinManifest,
 		RunStream: builtinRunStream,
-		UIFiles:   builtinUIFS,
 	}), "register builtin usage")
 	e2eMust(t, builtinRT.RefreshAndSync(ctx), "builtin usage RefreshAndSync")
 
@@ -1098,7 +1112,7 @@ func main() {
 		&builtinNotifyMu, &builtinNotifs,
 	)
 
-	// 4. 运行外部发现 + 真实 OS SandboxLauncher + 磁盘 StagedUIAssets 路径，同时验证伪造 plume.usage 被拦截。
+	// 4. 运行外部发现 + 真实 OS SandboxLauncher + 合成 HTML 入口路径，同时验证保留命名空间、外置空入口大页与废弃字段拒载（D35/I21）。
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	e2eMust(t, err, "generate ed25519 key")
 
@@ -1106,21 +1120,66 @@ func main() {
 	extPluginsDir := filepath.Join(extDataDir, "plugins")
 	extStagingDir := filepath.Join(extDataDir, ".plugin-staging")
 
-	extManifest, extUIFS, err := usage.BuildManifest(pluginapi.Identity{
+	extHTML := []byte("<!doctype html><html><body>external usage portability fixture</body></html>\n")
+	extUIFS := fstest.MapFS{
+		"ui/index.html": &fstest.MapFile{Data: extHTML},
+	}
+	attachExtUsageHTML := func(m pluginapi.Manifest) pluginapi.Manifest {
+		out := m
+		out.UISlots = append([]pluginapi.UISlotDecl(nil), m.UISlots...)
+		for i := range out.UISlots {
+			if out.UISlots[i].Kind == pluginapi.UISlotSettings {
+				out.UISlots[i].Entry = "ui/index.html"
+				out.UISlots[i].Presentation = pluginapi.PresentationHTML
+			}
+		}
+		out.UIAssets = []pluginapi.AssetDigest{{
+			Path:   "ui/index.html",
+			SHA256: e2eSHA256Hex(extHTML),
+			Size:   int64(len(extHTML)),
+		}}
+		return out
+	}
+
+	extManifest, err := usage.BuildManifest(pluginapi.Identity{
 		ID:      portableUsageID,
 		Version: "1.0.0",
 		API:     pluginapi.V2_2Range,
 	})
 	e2eMust(t, err, "build external usage manifest")
-	installSignedExternalPlugin(t, extPluginsDir, extManifest, binBytes, binSHA, extUIFS, priv)
+	installSignedExternalPlugin(t, extPluginsDir, attachExtUsageHTML(extManifest), binBytes, binSHA, extUIFS, priv)
 
-	spoofManifest, spoofUIFS, err := usage.BuildManifest(pluginapi.Identity{
+	// 反例 1：外置包保留空入口 UISlotSettings，须被 ParseManifest 以 CodeInvalidManifest 拒载。
+	noEntryManifest, err := usage.BuildManifest(pluginapi.Identity{
+		ID:      portableUsageNoEntryID,
+		Version: "1.0.0",
+		API:     pluginapi.V2_2Range,
+	})
+	e2eMust(t, err, "build no-entry external usage manifest")
+	installSignedExternalPlugin(t, extPluginsDir, noEntryManifest, binBytes, binSHA, nil, priv)
+
+	// 反例 2/3：外置清单声明废弃 presentation=host_native 或 nativeView 字段，均须返 CodeInvalidManifest 且零进程。
+	targetPlat := pluginhost.CurrentPlatform()
+	artRelPath := "bin/" + targetPlat + "/plugin" + e2eExeExt()
+	rawHostNative := fmt.Sprintf(
+		`{"manifestVersion":2,"id":%q,"version":"1.0.0","displayName":"Legacy Usage HostNative","api":{"major":2,"minMinor":2,"maxMinor":2},"runtime":"native","artifacts":{%q:{"path":%q,"sha256":%q,"size":%d}},"uiSlots":[{"kind":"settings","id":"usage","title":"Usage","entry":"ui/index.html","presentation":"host_native"}]}`,
+		portableUsageHostNativeID, targetPlat, artRelPath, binSHA, len(binBytes),
+	)
+	installSignedRawManifestPlugin(t, extPluginsDir, portableUsageHostNativeID, []byte(rawHostNative), binBytes, portableKeyID, priv)
+
+	rawNativeView := fmt.Sprintf(
+		`{"manifestVersion":2,"id":%q,"version":"1.0.0","displayName":"Legacy Usage NativeView","api":{"major":2,"minMinor":2,"maxMinor":2},"runtime":"native","artifacts":{%q:{"path":%q,"sha256":%q,"size":%d}},"uiSlots":[{"kind":"settings","id":"usage","title":"Usage","entry":"ui/index.html","nativeView":"usage"}]}`,
+		portableUsageNativeViewID, targetPlat, artRelPath, binSHA, len(binBytes),
+	)
+	installSignedRawManifestPlugin(t, extPluginsDir, portableUsageNativeViewID, []byte(rawNativeView), binBytes, portableKeyID, priv)
+
+	spoofManifest, err := usage.BuildManifest(pluginapi.Identity{
 		ID:      usage.PluginID,
 		Version: "1.0.0",
 		API:     pluginapi.V2_2Range,
 	})
 	e2eMust(t, err, "build spoof usage manifest")
-	installForgedBuiltinNamespacePlugin(t, extPluginsDir, spoofManifest, binBytes, binSHA, spoofUIFS, priv)
+	installForgedBuiltinNamespacePlugin(t, extPluginsDir, attachExtUsageHTML(spoofManifest), binBytes, binSHA, extUIFS, priv)
 
 	extAuthDir := e2eEvalDir(t.TempDir())
 	extUnauthDir := e2eEvalDir(t.TempDir())
@@ -1162,6 +1221,9 @@ func main() {
 	})
 	e2eMust(t, extRT.RefreshAndSync(ctx), "external usage RefreshAndSync")
 	assertForgedBuiltinNamespaceRejected(t, extRT, usage.PluginID)
+	assertExternalManifestRejected(t, extRT, portableUsageNoEntryID, "entry")
+	assertExternalManifestRejected(t, extRT, portableUsageHostNativeID, "")
+	assertExternalManifestRejected(t, extRT, portableUsageNativeViewID, "")
 
 	extRes := runUsagePortabilityFlow(
 		t, ctx, extRT, portableUsageID, pluginhost.OriginMarket,
@@ -1206,41 +1268,26 @@ func main() {
 		t.Fatalf("HostActionNotify title mismatch: builtin=%v external=%v", builtinRes.notifyActions[0].Payload, extRes.notifyActions[0].Payload)
 	}
 
-	// 7. 核验 UI 资产（ui/index.html、ui/styles.css、ui/app.js）经内置 OpenUIAsset（fs.FS）与外部 StagedUIAssets（磁盘 staging）逐字节一致。
-	if _, _, _, stagedBuiltin := builtinRT.StagedUIAssets(usage.PluginID); stagedBuiltin {
-		t.Fatal("builtin contract plugin should serve UI assets via OpenUIAsset fs.FS, not disk StagedUIAssets")
+	// 7. 核验内置 plume.usage 零嵌入式 HTML 资产，且外置 official.usage 合成 ui/index.html 正确暂存到 extStagingDir。
+	if len(builtinManifest.UIAssets) != 0 {
+		t.Fatalf("builtin plume.usage must declare 0 UIAssets, got %+v", builtinManifest.UIAssets)
 	}
-	if rc, _, openedExt, oerr := extRT.OpenUIAsset(portableUsageID, "ui/index.html"); openedExt || rc != nil || oerr != nil {
-		t.Fatalf("external plugin must return ok=false from OpenUIAsset, got ok=%v err=%v", openedExt, oerr)
+	if _, _, _, stagedBuiltin := builtinRT.StagedUIAssets(usage.PluginID); stagedBuiltin {
+		t.Fatal("builtin plume.usage must not stage HTML UI assets on disk")
 	}
 
 	stagedUIDir, stagedGen, stagedAssets, ok := extRT.StagedUIAssets(portableUsageID)
-	if !ok || stagedGen == "" || len(stagedAssets) < 3 {
+	if !ok || stagedGen == "" || len(stagedAssets) != 1 || stagedAssets[0].Path != "ui/index.html" {
 		t.Fatalf("external StagedUIAssets invalid: ok=%v gen=%q dir=%q assets=%+v", ok, stagedGen, stagedUIDir, stagedAssets)
 	}
 	relStage, relErr := filepath.Rel(extStagingDir, stagedUIDir)
 	if relErr != nil || strings.HasPrefix(relStage, "..") {
 		t.Fatalf("external StagedUIAssets dir %q must live under stagingDir %q (err=%v)", stagedUIDir, extStagingDir, relErr)
 	}
-
-	for _, assetPath := range []string{"ui/index.html", "ui/styles.css", "ui/app.js"} {
-		rc, sz, isBuiltin, oerr := builtinRT.OpenUIAsset(usage.PluginID, assetPath)
-		if !isBuiltin || oerr != nil || rc == nil {
-			t.Fatalf("builtin OpenUIAsset(%q) failed: ok=%v err=%v", assetPath, isBuiltin, oerr)
-		}
-		builtinAssetBytes, rerr := io.ReadAll(rc)
-		_ = rc.Close() // 只读嵌入资源测试句柄关闭无额外恢复需求
-		e2eMust(t, rerr, "read builtin "+assetPath)
-		if int64(len(builtinAssetBytes)) != sz || sz == 0 {
-			t.Fatalf("builtin %q size mismatch: len=%d sz=%d", assetPath, len(builtinAssetBytes), sz)
-		}
-
-		stagedFile := filepath.Join(stagedUIDir, filepath.FromSlash(strings.TrimPrefix(assetPath, "ui/")))
-		extAssetBytes, err := os.ReadFile(stagedFile)
-		e2eMust(t, err, "read staged external "+assetPath)
-		if !bytes.Equal(builtinAssetBytes, extAssetBytes) {
-			t.Fatalf("UI asset %q bytes mismatch between builtin fs.FS and external staged disk: builtin=%d ext=%d",
-				assetPath, len(builtinAssetBytes), len(extAssetBytes))
-		}
+	extAssetBytes, err := os.ReadFile(filepath.Join(stagedUIDir, "index.html"))
+	e2eMust(t, err, "read staged external ui/index.html")
+	if !bytes.Equal(extAssetBytes, extHTML) || e2eSHA256Hex(extAssetBytes) != stagedAssets[0].SHA256 {
+		t.Fatalf("staged external ui/index.html mismatch: got=%q sha=%s want=%q sha=%s",
+			string(extAssetBytes), e2eSHA256Hex(extAssetBytes), string(extHTML), stagedAssets[0].SHA256)
 	}
 }

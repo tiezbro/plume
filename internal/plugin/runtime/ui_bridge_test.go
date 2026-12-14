@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -359,5 +360,213 @@ func TestPublishAndEmitObservationPayloadIsolationAndNoColdStart(t *testing.T) {
 	}
 	if idleStarts.Load() != 0 {
 		t.Fatalf("observation delivery must never cold-start idle plugin, starts=%d", idleStarts.Load())
+	}
+}
+
+func makeInProcHostActionStream(sendReqs <-chan pluginapi.UIHostActionRequest, results chan<- error) func(context.Context, io.Reader, io.Writer) error {
+	return func(ctx context.Context, in io.Reader, out io.Writer) error {
+		okTrue := true
+		br := bufio.NewReader(in)
+		var outMu = make(chan struct{}, 1)
+		outMu <- struct{}{}
+		writeEnv := func(env pluginapi.Envelope) error {
+			<-outMu
+			err := pluginapi.WriteFrame(out, env)
+			outMu <- struct{}{}
+			return err
+		}
+		pending := make(chan error, 1)
+		go func() {
+			var seq int
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case req, ok := <-sendReqs:
+					if !ok {
+						return
+					}
+					seq++
+					body, _ := json.Marshal(req)
+					if err := writeEnv(pluginapi.Envelope{
+						V:         pluginapi.ProtocolVersion,
+						ID:        fmt.Sprintf("p:%d", seq),
+						Kind:      pluginapi.KindRequest,
+						Op:        pluginapi.OpUIHostAction,
+						TimeoutMs: 2000,
+						Body:      body,
+					}); err != nil {
+						results <- err
+						return
+					}
+					select {
+					case err := <-pending:
+						results <- err
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+		}()
+		for {
+			env, err := pluginapi.ReadFrame(br)
+			if err != nil {
+				return err
+			}
+			switch env.Kind {
+			case pluginapi.KindResponse:
+				if env.OK != nil && *env.OK {
+					pending <- nil
+				} else if env.Error != nil {
+					pending <- env.Error
+				} else {
+					pending <- errors.New("host action rejected")
+				}
+			case pluginapi.KindRequest:
+				switch env.Op {
+				case pluginapi.OpHello:
+					req, err := pluginapi.DecodeHelloRequest(env.Body)
+					if err != nil {
+						return err
+					}
+					resp, _ := json.Marshal(pluginapi.HelloResponse{
+						PluginID: req.PluginID, PluginVersion: req.PluginVersion, ManifestSHA256: req.ManifestSHA256,
+						Selected: pluginapi.Version{Major: 2, Minor: 0}, Nonce: req.Nonce, Concurrency: req.Concurrency,
+					})
+					if err := writeEnv(pluginapi.Envelope{V: pluginapi.ProtocolVersion, ID: env.ID, Kind: pluginapi.KindResponse, OK: &okTrue, Body: resp}); err != nil {
+						return err
+					}
+				case pluginapi.OpUIMount, pluginapi.OpUIUnmount, pluginapi.OpPing:
+					if err := writeEnv(pluginapi.Envelope{V: pluginapi.ProtocolVersion, ID: env.ID, Kind: pluginapi.KindResponse, OK: &okTrue, Body: json.RawMessage(`{}`)}); err != nil {
+						return err
+					}
+				case pluginapi.OpShutdown:
+					_ = writeEnv(pluginapi.Envelope{V: pluginapi.ProtocolVersion, ID: env.ID, Kind: pluginapi.KindResponse, OK: &okTrue, Body: json.RawMessage(`{}`)})
+					return nil
+				}
+			}
+		}
+	}
+}
+
+func TestHostActionSendAllowedSlotRestrictionAndInstanceGeneration(t *testing.T) {
+	rt := NewWithConfig(pluginhost.Config{DataDir: t.TempDir(), Launcher: noopAvailableLauncher{}}, nil)
+	defer rt.Close(context.Background())
+
+	sendReqs := make(chan pluginapi.UIHostActionRequest, 1)
+	results := make(chan error, 1)
+	const pid = "plume.send-guard"
+	if err := rt.RegisterBuiltinContractPlugin(BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              pid,
+			Version:         "1.0.0",
+			DisplayName:     "Send Guard",
+			API:             pluginapi.V2_0Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnStartup},
+			Capabilities:    []pluginapi.CapabilityGrant{{Name: pluginapi.CapUIHostAction}},
+			UISlots: []pluginapi.UISlotDecl{
+				{Kind: pluginapi.UISlotPanel, ID: "side-panel"},
+				{Kind: pluginapi.UISlotPage, ID: "main-page"},
+				{Kind: pluginapi.UISlotSessionMenuItem, ID: "menu-item"},
+				{Kind: pluginapi.UISlotQuoteAction, ID: "quote-act"},
+				{Kind: pluginapi.UISlotToolCard, ID: "card-tool", Tools: []string{"t1"}},
+				{Kind: pluginapi.UISlotRequestCard, ID: "card-req", Tools: []string{"t1"}},
+				{Kind: pluginapi.UISlotConversationCard, ID: "card-conv"},
+				{Kind: pluginapi.UISlotAgentDelivery, ID: "card-deliv"},
+			},
+		},
+		RunStream: makeInProcHostActionStream(sendReqs, results),
+	}); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugin: %v", err)
+	}
+
+	var bridgeCalls atomic.Int32
+	rt.SetHostActionGestureVerifier(func(pluginID, generation, surfaceID, actionID, targetID, token string) bool {
+		return pluginID == pid && generation != "" && token == "valid-tok" && actionID == string(uischema.HostActionSend)
+	})
+	rt.SetHostActionBridge(func(_ context.Context, _ string, _ uischema.HostAction) (json.RawMessage, error) {
+		bridgeCalls.Add(1)
+		return json.RawMessage(`{"ok":true}`), nil
+	})
+
+	// 经 MountUI 触发就绪并登记动态自定义 SurfaceID 的挂载槽位类型。
+	_, mountedGen, err := rt.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
+		SurfaceID: "mounted-custom-card", SlotID: "card-tool", Kind: pluginapi.UISlotToolCard, MountSeq: 1,
+	})
+	if err != nil || mountedGen == "" {
+		t.Fatalf("MountUI card failed: gen=%q err=%v", mountedGen, err)
+	}
+	if _, _, err := rt.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
+		SurfaceID: "mounted-custom-panel", SlotID: "side-panel", Kind: pluginapi.UISlotPanel, MountSeq: 2,
+	}); err != nil {
+		t.Fatalf("MountUI panel failed: %v", err)
+	}
+
+	// 验证 Runtime.InstanceGeneration 返回活跃运行实例代际，不存在插件返回 ("", false)。
+	if gotGen, alive := rt.InstanceGeneration(pid); !alive || gotGen != mountedGen {
+		t.Fatalf("InstanceGeneration(%q) = (%q, %v), want (%q, true)", pid, gotGen, alive, mountedGen)
+	}
+	if gotGen, alive := rt.InstanceGeneration("plume.nonexistent"); alive || gotGen != "" {
+		t.Fatalf("InstanceGeneration unknown plugin = (%q, %v), want (\"\", false)", gotGen, alive)
+	}
+
+	sendAction := func(surfaceID string) error {
+		t.Helper()
+		sendReqs <- pluginapi.UIHostActionRequest{
+			Action:       string(uischema.HostActionSend),
+			SurfaceID:    surfaceID,
+			SessionID:    "sess-1",
+			GestureToken: "valid-tok",
+			Payload:      json.RawMessage(`{"text":"hello"}`),
+		}
+		select {
+		case err := <-results:
+			return err
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for host action response on surface %q", surfaceID)
+			return nil
+		}
+	}
+
+	// 面板、独立页、静态菜单、划选槽、空表面、未声明表面及跨插件表面发起 send 一律拒绝。
+	deniedSurfaces := []string{
+		"",
+		"ext:" + pid + ":side-panel",
+		"ext:" + pid + ":side-panel:1",
+		"mounted-custom-panel",
+		"ext:" + pid + ":main-page",
+		"menu-item",
+		"quote-act",
+		"ext:" + pid + ":unknown-slot",
+		"ext:other.plugin:card-tool:c1",
+	}
+	for _, sid := range deniedSurfaces {
+		err := sendAction(sid)
+		var perr *pluginapi.Error
+		if !errors.As(err, &perr) || perr.Code != pluginapi.CodePermissionDenied {
+			t.Fatalf("send from disallowed surface %q must return permission_denied, got %v", sid, err)
+		}
+	}
+	if bridgeCalls.Load() != 0 {
+		t.Fatalf("disallowed send must never reach host bridge, calls=%d", bridgeCalls.Load())
+	}
+
+	// 顶层对话/请求类卡片槽位（含已 MountUI 登记与清单 UISlots 匹配）携带有效手势应放行。
+	allowedSurfaces := []string{
+		"mounted-custom-card",
+		"ext:" + pid + ":card-tool:call-1",
+		"ext:" + pid + ":card-req:req-1",
+		"ext:" + pid + ":card-conv:c1",
+		"ext:" + pid + ":card-deliv:sess-1:1",
+	}
+	for _, sid := range allowedSurfaces {
+		if err := sendAction(sid); err != nil {
+			t.Fatalf("send from allowed card surface %q unexpectedly failed: %v", sid, err)
+		}
+	}
+	if int(bridgeCalls.Load()) != len(allowedSurfaces) {
+		t.Fatalf("expected %d allowed bridge calls, got %d", len(allowedSurfaces), bridgeCalls.Load())
 	}
 }

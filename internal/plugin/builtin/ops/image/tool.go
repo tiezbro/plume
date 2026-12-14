@@ -210,6 +210,10 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 	if sid != "" && parentSessionID == "" {
 		s.publishSessionStartPane(ctx, run.Host, sid)
 	}
+	s.publishSurfaceEvent(ctx, run.Host, eventMediaGalleryUpdated, map[string]any{
+		"sessionId": sid,
+		"count":     len(records),
+	}, pluginapi.UISlotPage)
 
 	emitToolProgress(ctx, run, ProgressPayload{
 		Stage:       "completed",

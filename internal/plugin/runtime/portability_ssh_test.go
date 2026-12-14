@@ -44,7 +44,8 @@ const (
 	portableSSHOfficialKeyID   = "plume-official-ssh-k1"
 	portableSSHThirdPartyKeyID = "third-party-ssh-k1"
 	portableSpoofSSHID         = "plume.spoof-ssh"
-	sshSidebarSlotID           = "ssh-hosts"
+	sshSidebarSlotID           = opsssh.SidebarSlotID
+	sshSettingsSlotID          = "settings"
 
 	// portabilityTestSSHPassword 仅用于本地回环测试 SSH 服务端认证与脱敏断言，绝非真实凭据。
 	portabilityTestSSHPassword = "PlumePortabilityDummySSHPass!9876"
@@ -867,7 +868,7 @@ func assertSSHRunWithEditedApproval(
 	rt *Runtime,
 	agentReg *agent.Registry,
 	sshSrv *portabilitySSHServer,
-	sessID, workDir, connID, hostID, callID, proposedCmd, editedCmd, stage string,
+	surfaceID, sessID, workDir, connID, hostID, callID, proposedCmd, editedCmd, stage string,
 ) {
 	t.Helper()
 	toolName := opsssh.PluginID + "/" + opsssh.ToolNameRun
@@ -896,7 +897,7 @@ func assertSSHRunWithEditedApproval(
 	var pending pluginapi.SSHApprovalView
 	e2eWaitUntil(t, 5*time.Second, stage+" ssh_run approval visible in terminal_session.state", func() bool {
 		st := invokeUIRPCJSON[pluginapi.TerminalSessionStateRequest, pluginapi.TerminalSessionStateResponse](
-			t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCState,
+			t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCState,
 			pluginapi.TerminalSessionStateRequest{ConnectionID: connID},
 		)
 		for _, a := range st.Approvals {
@@ -915,7 +916,7 @@ func assertSSHRunWithEditedApproval(
 	assertNoSecretLeak(t, stage+" pending approval", string(rawPending), portabilityTestSSHPassword)
 
 	resolveResp := invokeUIRPCJSON[pluginapi.SSHApprovalResolveRequest, pluginapi.TerminalSessionActionResponse](
-		t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCResolveApproval,
+		t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCResolveApproval,
 		pluginapi.SSHApprovalResolveRequest{
 			ApprovalID:    pending.ApprovalID,
 			Approved:      true,
@@ -1020,7 +1021,7 @@ func assertSFTPEndToEnd(
 	rt *Runtime,
 	sshSvc *sshhost.Service,
 	sshSrv *portabilitySSHServer,
-	sessID, connID, filePrefix, stage string,
+	surfaceID, sessID, connID, filePrefix, stage string,
 ) string {
 	t.Helper()
 	localBase := e2eEvalDir(t.TempDir())
@@ -1045,9 +1046,9 @@ func assertSFTPEndToEnd(
 		Wait:         false,
 	})
 	e2eMust(t, err, stage+" marshal unauthorized sftp_upload")
-	sshGen, sshSeq := ensureTestSurfaceMounted(t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPUpload)
+	sshGen, sshSeq := ensureTestSurfaceMounted(t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCSFTPUpload)
 	if _, uerr := rt.InvokeUIRPC(ctx, opsssh.PluginID, sshGen, sshSeq, pluginapi.UIRPCRequest{
-		SurfaceID: opsssh.RailPageID,
+		SurfaceID: surfaceID,
 		SessionID: sessID,
 		Method:    pluginapi.TerminalSessionRPCSFTPUpload,
 		Args:      rawUnauthUp,
@@ -1068,7 +1069,7 @@ func assertSFTPEndToEnd(
 	})
 	e2eMust(t, err, stage+" marshal unauthorized sftp_download")
 	if _, derr := rt.InvokeUIRPC(ctx, opsssh.PluginID, sshGen, sshSeq, pluginapi.UIRPCRequest{
-		SurfaceID: opsssh.RailPageID,
+		SurfaceID: surfaceID,
 		SessionID: sessID,
 		Method:    pluginapi.TerminalSessionRPCSFTPDownload,
 		Args:      rawUnauthDown,
@@ -1087,7 +1088,7 @@ func assertSFTPEndToEnd(
 	e2eMust(t, sshSvc.AuthorizeLocalDir(opsssh.PluginID, downloadDir), stage+" authorize download dir")
 
 	upInit := invokeUIRPCJSON[pluginapi.SSHUploadRequest, pluginapi.SSHTransferView](
-		t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPUpload,
+		t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCSFTPUpload,
 		pluginapi.SSHUploadRequest{
 			ConnectionID: connID,
 			LocalPath:    uploadPath,
@@ -1102,7 +1103,7 @@ func assertSFTPEndToEnd(
 	var completedUp pluginapi.SSHTransferView
 	e2eWaitUntil(t, 8*time.Second, stage+" async sftp_upload completes", func() bool {
 		st := invokeUIRPCJSON[pluginapi.TerminalSessionStateRequest, pluginapi.TerminalSessionStateResponse](
-			t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCState,
+			t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCState,
 			pluginapi.TerminalSessionStateRequest{ConnectionID: connID},
 		)
 		for _, xf := range st.Transfers {
@@ -1141,7 +1142,7 @@ func assertSFTPEndToEnd(
 	defer sshSrv.setSFTPHooks(nil, nil)
 
 	cancelInit := invokeUIRPCJSON[pluginapi.SSHUploadRequest, pluginapi.SSHTransferView](
-		t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPUpload,
+		t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCSFTPUpload,
 		pluginapi.SSHUploadRequest{
 			ConnectionID: connID,
 			LocalPath:    cancelPath,
@@ -1157,7 +1158,7 @@ func assertSFTPEndToEnd(
 		t.Fatalf("%s timed out waiting for in-flight upload chunk 2", stage)
 	}
 	cancelRes := invokeUIRPCJSON[pluginapi.SSHCancelTransferRequest, pluginapi.TerminalSessionActionResponse](
-		t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPCancel,
+		t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCSFTPCancel,
 		pluginapi.SSHCancelTransferRequest{TransferID: cancelInit.TransferID},
 	)
 	if !cancelRes.OK {
@@ -1176,7 +1177,7 @@ func assertSFTPEndToEnd(
 
 	// 4. 列举远端目录并下载已上传文件校验字节完全一致。
 	listResp := invokeUIRPCJSON[pluginapi.SSHFileListRequest, pluginapi.SSHFileListResponse](
-		t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPList,
+		t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCSFTPList,
 		pluginapi.SSHFileListRequest{ConnectionID: connID, Path: "/"},
 	)
 	foundUploaded := false
@@ -1191,7 +1192,7 @@ func assertSFTPEndToEnd(
 	}
 
 	dlResp := invokeUIRPCJSON[pluginapi.SSHDownloadRequest, pluginapi.SSHTransferView](
-		t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPDownload,
+		t, ctx, rt, opsssh.PluginID, surfaceID, sessID, pluginapi.TerminalSessionRPCSFTPDownload,
 		pluginapi.SSHDownloadRequest{
 			ConnectionID: connID,
 			RemotePath:   "/" + uploadName,
@@ -1323,12 +1324,13 @@ func main() {
 	policy, officialPriv := newOfficialPlumeTrustPolicy(t, portableSSHOfficialKeyID, []string{"plume.", "com.plumeai."})
 	thirdPartyPriv := addThirdPartyTrustKey(t, &policy, portableSSHThirdPartyKeyID, []string{"plume.", "thirdparty."})
 
-	// 预装第三方未授权密钥签名的独立伪造包 plume.spoof-ssh@2.0.0，验证零越权加载。
+	// 预装第三方未授权密钥签名的独立伪造包 plume.spoof-ssh@2.0.0（成对剔除空入口大页与 page_sidebar），验证零越权加载。
 	_, spoofSeparateManifest := opsssh.NewServer(pluginapi.Identity{
 		ID:      portableSpoofSSHID,
 		Version: "2.0.0",
 		API:     pluginapi.V2_2Range,
 	})
+	spoofSeparateManifest = stripExternalEmptyMountableSlots(spoofSeparateManifest)
 	installOfficialSignedPlumePlugin(t, pluginsDir, spoofSeparateManifest, sshBin, sshSHA, nil, portableSSHThirdPartyKeyID, thirdPartyPriv)
 
 	observingLauncher := newSSHObservingSandboxLauncher(t)
@@ -1517,7 +1519,7 @@ func main() {
 
 		// ssh_run + 并发审批编辑命令执行 + 输出脱敏校验。
 		assertSSHRunWithEditedApproval(
-			t, ctx, rt, agentReg, sshSrv, testSessID, workDir, connID, savedHostID,
+			t, ctx, rt, agentReg, sshSrv, opsssh.RailPageID, testSessID, workDir, connID, savedHostID,
 			"call-ssh-run-b1",
 			"echo proposed-builtin",
 			"echo edited-builtin-approved",
@@ -1528,7 +1530,7 @@ func main() {
 		assertSSHModelContextIntercept(t, ctx, agentReg, testSessID, workDir, connID, savedHostID, savedHostName, "Path1_Builtin")
 
 		// SFTP 未授权拒绝 + 手势授权后上传（Wait=false）、在途取消、列目录、下载。
-		assertSFTPEndToEnd(t, ctx, rt, sshSvc, sshSrv, testSessID, connID, "builtin", "Path1_Builtin")
+		assertSFTPEndToEnd(t, ctx, rt, sshSvc, sshSrv, opsssh.RailPageID, testSessID, connID, "builtin", "Path1_Builtin")
 
 		// terminal_session.visibility 隐藏暂停 / 显示聚焦恢复。
 		hideResp := invokeUIRPCJSON[pluginapi.TerminalSessionVisibilityRequest, pluginapi.TerminalSessionActionResponse](
@@ -1564,27 +1566,29 @@ func main() {
 			t.Fatalf("expected active metrics and ActiveConnectionID=%s, got %+v", connID, activeState)
 		}
 
-		// page_sidebar 主机树发布与零明文密码校验。
-		var sidebarSurf pluginsurface.Surface
-		e2eWaitUntil(t, 5*time.Second, "builtin page_sidebar published with loopback host", func() bool {
+		// 核验独立的 ssh/settings 偏好设置文档正常发布、旧 page_sidebar 声明式文档绝不再发布，
+		// 且 terminal_session.state 完整返回脱敏主机与活跃会话信息。
+		e2eWaitUntil(t, 5*time.Second, "builtin ssh native_settings published", func() bool {
 			surfMu.Lock()
 			defer surfMu.Unlock()
-			surf, found := surfState.PageSidebarSurface(opsssh.PluginID, sshSidebarSlotID)
-			if !found {
-				return false
-			}
-			raw, mErr := json.Marshal(surf.Document)
-			if mErr != nil || !strings.Contains(string(raw), savedHostName) || !strings.Contains(string(raw), sshSrv.host) {
-				return false
-			}
-			sidebarSurf = surf
-			return true
+			return len(surfState.NativeSettingsFor(opsssh.PluginID)) > 0
 		})
-		rawSidebar, err := json.Marshal(sidebarSurf.Document)
-		e2eMust(t, err, "marshal builtin page_sidebar")
-		assertNoSecretLeak(t, "builtin page_sidebar", string(rawSidebar), portabilityTestSSHPassword)
-		if !strings.HasPrefix(sidebarSurf.Document.Badge, "1/") {
-			t.Fatalf("expected page_sidebar live badge prefix \"1/\", got %q", sidebarSurf.Document.Badge)
+		surfMu.Lock()
+		_, hasLegacySidebar := surfState.PageSidebarSurface(opsssh.PluginID, sshSidebarSlotID)
+		settingsSurfs := surfState.NativeSettingsFor(opsssh.PluginID)
+		surfMu.Unlock()
+		if hasLegacySidebar {
+			t.Fatal("builtin plume.ssh must not publish legacy declarative page_sidebar document")
+		}
+		rawSettingsDoc, err := json.Marshal(settingsSurfs[0].Document)
+		e2eMust(t, err, "marshal builtin ssh native_settings")
+		assertNoSecretLeak(t, "builtin ssh native_settings", string(rawSettingsDoc), portabilityTestSSHPassword)
+
+		rawActiveState, err := json.Marshal(activeState)
+		e2eMust(t, err, "marshal builtin activeState")
+		assertNoSecretLeak(t, "builtin terminal_session.state", string(rawActiveState), portabilityTestSSHPassword)
+		if !strings.Contains(string(rawActiveState), savedHostName) || !strings.Contains(string(rawActiveState), sshSrv.host) || len(activeState.Sessions) != 1 {
+			t.Fatalf("unexpected builtin terminal_session.state: %+v", activeState)
 		}
 
 		if sshSrv.acceptedCount() != hostSSHConnects.Load() {
@@ -1597,12 +1601,25 @@ func main() {
 		return
 	}
 
-	_, officialSSHV11 := opsssh.NewServer(pluginapi.Identity{
+	_, rawOfficialSSHV11 := opsssh.NewServer(pluginapi.Identity{
 		ID:      opsssh.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
 	})
-	assertSSHManifestZeroNetwork(t, "official market v1.1.0", officialSSHV11)
+	assertSSHManifestZeroNetwork(t, "official market v1.1.0", rawOfficialSSHV11)
+	officialSSHV11 := stripExternalEmptyMountableSlots(rawOfficialSSHV11)
+
+	// 外置无入口大页拒载反例：保留空入口 ssh 页面（以及单删 page 残留 ssh-hosts）必须被严格拒载。
+	if !t.Run("Security_ExternalEmptyEntryPageRejected", func(t *testing.T) {
+		_, rejectSSH := opsssh.NewServer(pluginapi.Identity{
+			ID:      "com.plumeai.reject-empty-ssh",
+			Version: "1.1.0",
+			API:     pluginapi.V2_2Range,
+		})
+		assertExternalEmptyEntryPageRejected(t, ctx, rt, pluginsDir, rejectSSH, sshBin, sshSHA, portableSSHOfficialKeyID, officialPriv)
+	}) {
+		return
+	}
 
 	// 路径二：官方 Ed25519 签名市场包 v1.1.0（真实禁网 SandboxLauncher 独立子进程 + 租约回收闭环）。
 	if !t.Run("Path2_OfficialSignedSandbox_v1_1_0", func(t *testing.T) {
@@ -1613,32 +1630,31 @@ func main() {
 		if extPID <= 0 || extPID == os.Getpid() {
 			t.Fatalf("expected independent sandbox subprocess PID, got %d", extPID)
 		}
+		if sshSnap, ok := findCatalogSnapshotEntry(rt, opsssh.PluginID); ok {
+			for _, sl := range sshSnap.UISlots {
+				if sl.ID == opsssh.RailPageID || sl.ID == sshSidebarSlotID {
+					t.Fatalf("external market ssh must strip empty-entry page & paired page_sidebar, got %+v", sshSnap.UISlots)
+				}
+			}
+		}
 		// 路径一内置实例被市场 v1.1.0 热接替停机后，其旧代际活跃 SSH 连接必须经 RevokeLease 自动回收。
 		e2eWaitUntil(t, 5*time.Second, "Path1 builtin SSH connection reclaimed on market supersede", func() bool {
 			return sshSrv.activeConnCount() == 0
 		})
 
-		_, pageGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
-			Kind:      pluginapi.UISlotPage,
-			SurfaceID: opsssh.RailPageID,
-			SlotID:    opsssh.RailPageID,
+		_, settingsGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
+			Kind:      pluginapi.UISlotNativeSettings,
+			SurfaceID: sshSettingsSlotID,
+			SlotID:    sshSettingsSlotID,
 			MountSeq:  1,
 		})
-		e2eMust(t, err, "mount market v1.1.0 page slot")
-		recordTestSurfaceMount(rt, opsssh.PluginID, opsssh.RailPageID, pageGen, 1)
-		_, sidebarGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
-			Kind:      pluginapi.UISlotPageSidebar,
-			SurfaceID: sshSidebarSlotID,
-			SlotID:    sshSidebarSlotID,
-			MountSeq:  1,
-		})
-		e2eMust(t, err, "mount market v1.1.0 page_sidebar slot")
-		recordTestSurfaceMount(rt, opsssh.PluginID, sshSidebarSlotID, sidebarGen, 1)
+		e2eMust(t, err, "mount market v1.1.0 native_settings slot")
+		recordTestSurfaceMount(rt, opsssh.PluginID, sshSettingsSlotID, settingsGen, 1)
 
 		// 验证 v1.0.0 写入加密 Vault 的主机无缝承接且零明文密码出线。
 		assertSSHSessionsToolSanitized(t, ctx, rt, agentReg, testSessID, workDir, "call-ssh-sessions-m1", savedHostID, savedHostName, 0, "Path2_Market_PreConnect")
 		stateBefore := invokeUIRPCJSON[pluginapi.TerminalSessionStateRequest, pluginapi.TerminalSessionStateResponse](
-			t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, testSessID, pluginapi.TerminalSessionRPCState,
+			t, ctx, rt, opsssh.PluginID, sshSettingsSlotID, testSessID, pluginapi.TerminalSessionRPCState,
 			pluginapi.TerminalSessionStateRequest{},
 		)
 		rawStateBefore, err := json.Marshal(stateBefore)
@@ -1650,7 +1666,7 @@ func main() {
 
 		// KnownHosts 已在路径一持久化，外部禁网子进程下直接建连成功（HostKeyUnknown=false）。
 		connResp := invokeUIRPCJSON[pluginapi.SSHConnectRequest, pluginapi.SSHConnectResponse](
-			t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, testSessID, pluginapi.TerminalSessionRPCConnect,
+			t, ctx, rt, opsssh.PluginID, sshSettingsSlotID, testSessID, pluginapi.TerminalSessionRPCConnect,
 			pluginapi.SSHConnectRequest{HostID: savedHostID, Cols: 110, Rows: 32},
 		)
 		if connResp.HostKeyUnknown || !connResp.Session.Connected || connResp.Session.ConnectionID == "" {
@@ -1669,7 +1685,7 @@ func main() {
 		assertPTYEchoAndResize(t, att.PTY, sshSrv, "ping-sandbox-v11\n", "echo:ping-sandbox-v11", 136, 44)
 
 		assertSSHRunWithEditedApproval(
-			t, ctx, rt, agentReg, sshSrv, testSessID, workDir, connID, savedHostID,
+			t, ctx, rt, agentReg, sshSrv, sshSettingsSlotID, testSessID, workDir, connID, savedHostID,
 			"call-ssh-run-m1",
 			"echo proposed-sandbox-v11",
 			"echo edited-sandbox-v11-approved",
@@ -1678,7 +1694,7 @@ func main() {
 
 		assertSSHModelContextIntercept(t, ctx, agentReg, testSessID, workDir, connID, savedHostID, savedHostName, "Path2_Sandbox_v1_1_0")
 
-		dlDir := assertSFTPEndToEnd(t, ctx, rt, sshSvc, sshSrv, testSessID, connID, "sandbox-v11", "Path2_Sandbox_v1_1_0")
+		dlDir := assertSFTPEndToEnd(t, ctx, rt, sshSvc, sshSrv, sshSettingsSlotID, testSessID, connID, "sandbox-v11", "Path2_Sandbox_v1_1_0")
 
 		// 在活跃 SSH 连接、PTY 与 SFTP 均已工作时，实测外部插件子进程外出网络连接数严格为 0。
 		assertPluginZeroOutboundNetwork(t, extPID, observingLauncher, sshSrv, canarySrv, hostSSHConnects.Load())
@@ -1707,7 +1723,7 @@ func main() {
 		defer sshSrv.setSFTPHooks(nil, nil)
 
 		inflightDL := invokeUIRPCJSON[pluginapi.SSHDownloadRequest, pluginapi.SSHTransferView](
-			t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, testSessID, pluginapi.TerminalSessionRPCSFTPDownload,
+			t, ctx, rt, opsssh.PluginID, sshSettingsSlotID, testSessID, pluginapi.TerminalSessionRPCSFTPDownload,
 			pluginapi.SSHDownloadRequest{
 				ConnectionID: connID,
 				RemotePath:   "/" + revokeFileName,
@@ -1831,12 +1847,13 @@ func main() {
 		e2eMust(t, rt.SetPluginEnabled(ctx, opsssh.PluginID, true), "re-enable plume.ssh before Path 3")
 		assertOfficialMarketSupersedesBuiltin(t, rt, opsssh.PluginID, "1.1.0")
 
-		// 安装第三方未授权密钥（AllowReservedPlume=false）签名的伪造 plume.ssh@2.0.0，断言拒绝接替并回落内置 v1.0.0。
+		// 安装第三方未授权密钥（AllowReservedPlume=false）签名的伪造 plume.ssh@2.0.0（成对剔除空入口大页与侧栏），断言拒绝接替并回落内置 v1.0.0。
 		_, spoofSSHV2 := opsssh.NewServer(pluginapi.Identity{
 			ID:      opsssh.PluginID,
 			Version: "2.0.0",
 			API:     pluginapi.V2_2Range,
 		})
+		spoofSSHV2 = stripExternalEmptyMountableSlots(spoofSSHV2)
 		installOfficialSignedPlumePlugin(t, pluginsDir, spoofSSHV2, sshBin, sshSHA, nil, portableSSHThirdPartyKeyID, thirdPartyPriv)
 		e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync after installing third-party forged v2.0.0")
 

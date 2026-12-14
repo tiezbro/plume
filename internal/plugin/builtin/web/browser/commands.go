@@ -3,6 +3,7 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -377,4 +378,47 @@ func (p *browserPlugin) recordSessionTabsAndPublish(
 		"revealPanel": revealPanel,
 		"refresh":     true,
 	})
+}
+
+func (p *browserPlugin) handleUIAction(
+	ctx context.Context,
+	req pluginapi.UIActionRequest,
+	host *pluginsdk.Host,
+) error {
+	if err := p.waitReady(ctx); err != nil {
+		return err
+	}
+	targetHost := p.resolveHost(host)
+
+	var (
+		ev    uischema.ActionEvent
+		hasEv bool
+	)
+	if len(bytes.TrimSpace(req.Payload)) > 0 {
+		decoded, err := pluginsdk.DecodeUIActionEvent(req)
+		if err != nil {
+			if req.ActionID != actionOpenPanel {
+				return err
+			}
+		} else {
+			ev = decoded
+			hasEv = true
+		}
+	}
+
+	actID := strings.TrimSpace(req.ActionID)
+	if hasEv && strings.TrimSpace(ev.ActionID) != "" {
+		actID = strings.TrimSpace(ev.ActionID)
+	}
+	if actID == actionOpenPanel || (hasEv && ev.Slot == uischema.SlotStartPaneItem) {
+		if hasEv && strings.TrimSpace(ev.GestureToken) != "" {
+			_ = p.openBrowserPanelWithGesture(ctx, targetHost, ev.GestureToken)
+		}
+		_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceUpdated, map[string]any{
+			"sessionId":   strings.TrimSpace(req.SessionID),
+			"revealPanel": true,
+			"refresh":     true,
+		})
+	}
+	return nil
 }

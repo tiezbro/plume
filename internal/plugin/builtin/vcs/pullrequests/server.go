@@ -1,4 +1,4 @@
-// server.go 实现 plume.pull-requests 纯 v2 契约插件服务端装配（NewServer / ContractSpec）、设置交互与多槽位发布。
+// server.go 实现 plume.pull-requests 纯 v2 契约插件服务端装配（NewServer / ContractSpec）与环境区/开始页发布。
 package pullrequests
 
 import (
@@ -21,7 +21,7 @@ type pluginServer struct {
 	readyOnce sync.Once
 	readyCh   chan struct{}
 
-	// 锁序：actionMu（串行化设置页表单变更）-> opMu（保护 locale/formState/revs 与递增 ui.publish）。
+	// 锁序：actionMu（串行化账号管理 RPC 变更）-> opMu（保护 locale/revs 与递增 ui.publish）。
 	// mountMu 为叶子锁（仅保护 mountedSurfaces/unmountCount），绝不在持 mountMu 时获取 opMu/actionMu 或调用 cancel。
 	// 严禁在持有 opMu 期间调用远程网络请求（Verify / RefreshAll）。
 	actionMu sync.Mutex
@@ -31,7 +31,6 @@ type pluginServer struct {
 	host               *pluginsdk.Host
 	locale             string
 	lastCWD            string
-	form               settingsFormState
 	envMounted         bool
 	startPanePublished bool
 	revs               map[string]uint64
@@ -49,7 +48,6 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 		service:         NewService(time.Now),
 		readyCh:         make(chan struct{}),
 		locale:          srv.Locale(),
-		form:            settingsFormState{Platform: PlatformGitHub},
 		revs:            make(map[string]uint64),
 		mountedSurfaces: make(map[string]mountedSurface),
 	}
@@ -89,8 +87,6 @@ func (s *pluginServer) handleStarted(ctx context.Context, host *pluginsdk.Host) 
 		if host != nil {
 			s.locale = host.Locale()
 		}
-		// 初始设置文档若遇连接关闭或尚未挂载，会在后续 ui.mount / ui.action 中重新发布。
-		_ = s.publishSettingsLocked(ctx, host)
 		s.opMu.Unlock()
 	})
 }
@@ -137,9 +133,6 @@ func (s *pluginServer) handleLocaleChanged(ctx context.Context, locale string, h
 		s.host = targetHost
 	}
 	s.locale = locale
-	if err := s.publishSettingsLocked(ctx, targetHost); err != nil {
-		return err
-	}
 	if s.envMounted {
 		_ = s.publishEnvSectionLocked(ctx, targetHost)
 	}
@@ -171,10 +164,6 @@ func (s *pluginServer) handleUIAction(ctx context.Context, req pluginapi.UIActio
 		}
 	}
 
-	if hasEv && ev.Slot == uischema.SlotNativeSettings && ev.DocumentID == settingsSlotID {
-		return s.handleSettingsUIAction(ctx, ev, targetHost)
-	}
-
 	actionID := strings.TrimSpace(req.ActionID)
 	if hasEv && strings.TrimSpace(ev.ActionID) != "" {
 		actionID = strings.TrimSpace(ev.ActionID)
@@ -197,202 +186,6 @@ func (s *pluginServer) handleUIAction(ctx context.Context, req pluginapi.UIActio
 	return nil
 }
 
-func (s *pluginServer) handleSettingsUIAction(ctx context.Context, ev uischema.ActionEvent, host *pluginsdk.Host) error {
-	s.actionMu.Lock()
-	defer s.actionMu.Unlock()
-
-	loc := s.currentLocale(host)
-	txt := textsForLocale(loc)
-	actID := strings.TrimSpace(ev.ActionID)
-
-	switch {
-	case actID == ctrlFormPlatform:
-		platRaw, _ := readStringVal(ev.Values, ctrlFormPlatform)
-		plat := Platform(strings.TrimSpace(platRaw))
-		if !ValidPlatform(plat) {
-			plat = PlatformGitHub
-		}
-		s.opMu.Lock()
-		s.form.Platform = plat
-		if s.form.EditingID == "" {
-			s.form.BaseURL = MetaFor(plat).DefaultBaseURL
-		}
-		s.form.StatusMsg = ""
-		err := s.publishSettingsLocked(ctx, host)
-		s.opMu.Unlock()
-		return err
-
-	case actID == actionCancelEdit:
-		s.opMu.Lock()
-		s.form = settingsFormState{Platform: PlatformGitHub}
-		err := s.publishSettingsLocked(ctx, host)
-		s.opMu.Unlock()
-		return err
-
-	case actID == actionSaveAcct:
-		return s.handleSaveAccountAction(ctx, ev.Values, host, txt)
-
-	case actID == actionRefreshPRs:
-		s.service.RefreshAll(ctx, host)
-		s.opMu.Lock()
-		s.form.StatusMsg = txt.refreshedNotice
-		s.form.StatusTone = uischema.ToneSuccess
-		err := s.publishAllSurfacesLocked(ctx, host)
-		s.opMu.Unlock()
-		return err
-
-	case strings.HasPrefix(actID, prefixToggleAcct):
-		suffix := strings.TrimPrefix(actID, prefixToggleAcct)
-		acct, ok := s.findAccountByControlSuffix(suffix)
-		if !ok {
-			return pluginapi.NewError(pluginapi.CodeNotFound, "account not found")
-		}
-		nextEnabled, hasBool := readBoolVal(ev.Values, actID)
-		if !hasBool {
-			nextEnabled = !acct.Enabled
-		}
-		if _, err := s.service.Store().SetEnabled(ctx, host, acct.ID, nextEnabled); err != nil {
-			return s.publishSettingsError(ctx, host, err.Error())
-		}
-		if !nextEnabled {
-			s.service.InvalidateAccountCache(acct.ID)
-		}
-		nativeTargets := s.mountedNativeSurfacesSnapshot()
-		s.opMu.Lock()
-		s.form.StatusMsg = ""
-		err := s.publishAllSurfacesLocked(ctx, host)
-		s.publishAccountsChangedLocked(ctx, host, nativeTargets)
-		s.opMu.Unlock()
-		return err
-
-	case strings.HasPrefix(actID, prefixEditAcct):
-		suffix := strings.TrimPrefix(actID, prefixEditAcct)
-		acct, ok := s.findAccountByControlSuffix(suffix)
-		if !ok {
-			return pluginapi.NewError(pluginapi.CodeNotFound, "account not found")
-		}
-		s.opMu.Lock()
-		// 编辑态仅填充非敏感元数据，绝不填充或读取明文令牌。
-		s.form = settingsFormState{
-			EditingID: acct.ID,
-			Platform:  acct.Platform,
-			BaseURL:   acct.BaseURL,
-			Label:     acct.Label,
-		}
-		err := s.publishSettingsLocked(ctx, host)
-		s.opMu.Unlock()
-		return err
-
-	case strings.HasPrefix(actID, prefixDeleteAcct):
-		suffix := strings.TrimPrefix(actID, prefixDeleteAcct)
-		acct, ok := s.findAccountByControlSuffix(suffix)
-		if !ok {
-			return pluginapi.NewError(pluginapi.CodeNotFound, "account not found")
-		}
-		if err := s.service.Store().Delete(ctx, host, acct.ID); err != nil {
-			return s.publishSettingsError(ctx, host, err.Error())
-		}
-		s.service.InvalidateAccountCache(acct.ID)
-		nativeTargets := s.mountedNativeSurfacesSnapshot()
-		s.opMu.Lock()
-		if s.form.EditingID == acct.ID {
-			s.form = settingsFormState{Platform: PlatformGitHub}
-		}
-		s.form.StatusMsg = txt.deletedNotice
-		s.form.StatusTone = uischema.ToneSuccess
-		err := s.publishAllSurfacesLocked(ctx, host)
-		s.publishAccountsChangedLocked(ctx, host, nativeTargets)
-		s.opMu.Unlock()
-		return err
-	}
-	return nil
-}
-
-func (s *pluginServer) handleSaveAccountAction(
-	ctx context.Context,
-	values map[string]json.RawMessage,
-	host *pluginsdk.Host,
-	txt prTexts,
-) error {
-	s.opMu.Lock()
-	editingID := s.form.EditingID
-	curPlat := s.form.Platform
-	s.opMu.Unlock()
-
-	platStr, _ := readStringVal(values, ctrlFormPlatform)
-	plat := Platform(strings.TrimSpace(platStr))
-	if !ValidPlatform(plat) {
-		plat = curPlat
-	}
-	if !ValidPlatform(plat) {
-		plat = PlatformGitHub
-	}
-	baseURL, _ := readStringVal(values, ctrlFormBaseURL)
-	label, _ := readStringVal(values, ctrlFormLabel)
-	token, _ := readStringVal(values, ctrlFormToken)
-
-	enabled := true
-	if editingID != "" {
-		if existing, ok := s.service.Store().Get(editingID); ok {
-			enabled = existing.Enabled
-		}
-	}
-
-	draft := AccountDraft{
-		ID:       editingID,
-		Platform: plat,
-		BaseURL:  strings.TrimSpace(baseURL),
-		Token:    strings.TrimSpace(token),
-		Label:    strings.TrimSpace(label),
-		Enabled:  enabled,
-	}
-
-	// VerifyAndSaveAccount 在锁外发起网络 Verify 验真，失败时仅展示脱敏提示并保留非敏感表单值。
-	if _, err := s.service.VerifyAndSaveAccount(ctx, host, draft); err != nil {
-		s.opMu.Lock()
-		s.form = settingsFormState{
-			EditingID:  editingID,
-			Platform:   plat,
-			BaseURL:    draft.BaseURL,
-			Label:      draft.Label,
-			StatusMsg:  RedactText(err.Error(), draft.Token),
-			StatusTone: uischema.ToneDanger,
-		}
-		pubErr := s.publishSettingsLocked(ctx, host)
-		s.opMu.Unlock()
-		return pubErr
-	}
-
-	nativeTargets := s.mountedNativeSurfacesSnapshot()
-	s.opMu.Lock()
-	s.form = settingsFormState{
-		Platform:   PlatformGitHub,
-		StatusMsg:  txt.savedNotice,
-		StatusTone: uischema.ToneSuccess,
-	}
-	err := s.publishAllSurfacesLocked(ctx, host)
-	s.publishAccountsChangedLocked(ctx, host, nativeTargets)
-	s.opMu.Unlock()
-	return err
-}
-
-func (s *pluginServer) publishSettingsError(ctx context.Context, host *pluginsdk.Host, msg string) error {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	s.form.StatusMsg = RedactText(msg)
-	s.form.StatusTone = uischema.ToneDanger
-	return s.publishSettingsLocked(ctx, host)
-}
-
-func (s *pluginServer) findAccountByControlSuffix(suffix string) (AccountView, bool) {
-	for _, acct := range s.service.Store().List() {
-		if accountControlSuffix(acct.ID) == suffix || acct.ID == suffix {
-			return acct, true
-		}
-	}
-	return AccountView{}, false
-}
-
 func (s *pluginServer) openPullRequestsPage(ctx context.Context, host *pluginsdk.Host, gestureToken string) error {
 	token := strings.TrimSpace(gestureToken)
 	if token == "" {
@@ -409,22 +202,11 @@ func (s *pluginServer) openPullRequestsPage(ctx context.Context, host *pluginsdk
 }
 
 func (s *pluginServer) publishAllSurfacesLocked(ctx context.Context, host *pluginsdk.Host) error {
-	if err := s.publishSettingsLocked(ctx, host); err != nil {
-		return err
-	}
 	if s.envMounted {
 		_ = s.publishEnvSectionLocked(ctx, host)
 	}
 	_ = s.publishStartPaneLocked(ctx, host)
 	return nil
-}
-
-func (s *pluginServer) publishSettingsLocked(ctx context.Context, host *pluginsdk.Host) error {
-	if host == nil {
-		return nil
-	}
-	doc := buildSettingsDocument(s.locale, s.service.Store().List(), s.form)
-	return s.publishDocLocked(ctx, host, settingsSlotID, settingsSlotID, doc)
 }
 
 func (s *pluginServer) publishEnvSectionLocked(ctx context.Context, host *pluginsdk.Host) error {

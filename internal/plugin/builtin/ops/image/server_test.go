@@ -105,8 +105,7 @@ func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 	pageSlot, ok := slotsByID[gallerySlotID]
 	if !ok ||
 		pageSlot.Kind != pluginapi.UISlotPage ||
-		pageSlot.Presentation != pluginapi.PresentationHostNative ||
-		pageSlot.NativeView != pluginapi.NativeViewMediaGallery ||
+		pageSlot.Entry != "" ||
 		pageSlot.Icon != "images" ||
 		pageSlot.Order != 40 {
 		t.Fatalf("unexpected gallery page slot: %+v", pageSlot)
@@ -114,8 +113,7 @@ func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 	cardSlot, ok := slotsByID[toolCardSlotID]
 	if !ok ||
 		cardSlot.Kind != pluginapi.UISlotToolCard ||
-		cardSlot.Presentation != pluginapi.PresentationHostNative ||
-		cardSlot.NativeView != pluginapi.NativeViewMediaGallery ||
+		cardSlot.Entry != "" ||
 		len(cardSlot.Tools) != 1 ||
 		cardSlot.Tools[0] != ToolName {
 		t.Fatalf("unexpected image-card slot: %+v", cardSlot)

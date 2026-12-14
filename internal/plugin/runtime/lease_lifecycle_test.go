@@ -1,5 +1,5 @@
 // lease_lifecycle_test.go 验证 PluginLease 静态/动态生命周期分界与逆序撤销、重启换代防旧代际误伤、
-// DesiredEnabled/Phase 故障态映射、以及 OriginBuiltin 契约插件经 InMemoryTransport 与 fs.FS 资产的端到端协调。
+// DesiredEnabled/Phase 故障态映射、以及 OriginBuiltin 契约插件经 InMemoryTransport 的端到端协调。
 package pluginruntime
 
 import (
@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +19,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -607,15 +605,6 @@ func TestBuiltinContractPluginInMemoryTransportEndToEndAndRefreshSurvival(t *tes
 	dataDir := t.TempDir()
 	pluginID := "plume.contract-e2e"
 
-	indexHTML := []byte("<html><body>builtin-contract</body></html>")
-	appJS := []byte("console.log('builtin-contract');")
-	uiFS := fstest.MapFS{
-		"ui/index.html": {Data: indexHTML},
-		"ui/app.js":     {Data: appJS},
-		"ui/secret.txt": {Data: []byte("not-whitelisted")},
-		"ui/subdir":     {Mode: fs.ModeDir | 0o555},
-	}
-
 	// 即便宿主注入 DenySandboxLauncher，内置契约插件经 InMemoryTransport 仍可完整运行。
 	rt := NewWithConfig(pluginhost.Config{
 		DataDir:  dataDir,
@@ -653,15 +642,10 @@ func TestBuiltinContractPluginInMemoryTransportEndToEndAndRefreshSurvival(t *tes
 			Capabilities: []pluginapi.CapabilityGrant{
 				{Name: pluginapi.CapResourcesRegister},
 			},
-			UIAssets: []pluginapi.AssetDigest{
-				{Path: "ui/index.html", SHA256: e2eSHA256Hex(indexHTML), Size: int64(len(indexHTML))},
-				{Path: "ui/app.js", SHA256: e2eSHA256Hex(appJS), Size: int64(len(appJS))},
-			},
 			UISlots: []pluginapi.UISlotDecl{{
 				Kind:  pluginapi.UISlotSettings,
 				ID:    "contract-settings",
 				Title: "Contract Settings",
-				Entry: "ui/index.html",
 			}},
 		},
 		RunStream: func(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -748,7 +732,6 @@ func TestBuiltinContractPluginInMemoryTransportEndToEndAndRefreshSurvival(t *tes
 				}
 			}
 		},
-		UIFiles: uiFS,
 	}
 
 	e2eMust(t, rt.RegisterBuiltinContractPlugin(spec), "RegisterBuiltinContractPlugin")
@@ -803,139 +786,51 @@ func TestBuiltinContractPluginInMemoryTransportEndToEndAndRefreshSurvival(t *tes
 		t.Fatalf("unexpected contractdoc content: %+v", doc)
 	}
 
-	// 4. OpenUIAsset 经 fs.FS 读取白名单资产、支持带/不带 ui/ 前缀，并拒绝穿越、目录与非白名单路径。
-	for _, reqPath := range []string{"ui/index.html", "index.html", "/ui/app.js"} {
-		rc, sz, isBuiltin, oerr := rt.OpenUIAsset(pluginID, reqPath)
-		if !isBuiltin || oerr != nil || rc == nil || sz <= 0 {
-			t.Fatalf("OpenUIAsset(%q) failed: ok=%v sz=%d err=%v", reqPath, isBuiltin, sz, oerr)
-		}
-		raw, rerr := io.ReadAll(rc)
-		_ = rc.Close()
-		e2eMust(t, rerr, "read asset "+reqPath)
-		if int64(len(raw)) != sz {
-			t.Fatalf("asset %q size mismatch: len=%d sz=%d", reqPath, len(raw), sz)
-		}
-	}
-	if _, _, isBuiltin, oerr := rt.OpenUIAsset(pluginID, "../escape.html"); !isBuiltin || !errors.Is(oerr, fs.ErrPermission) {
-		t.Fatalf("traversal must be rejected with ErrPermission, got ok=%v err=%v", isBuiltin, oerr)
-	}
-	if _, _, isBuiltin, oerr := rt.OpenUIAsset(pluginID, "ui/secret.txt"); !isBuiltin || !errors.Is(oerr, fs.ErrNotExist) {
-		t.Fatalf("unlisted asset must return ErrNotExist, got ok=%v err=%v", isBuiltin, oerr)
-	}
-	if _, _, isBuiltin, oerr := rt.OpenUIAsset(pluginID, "ui/subdir"); !isBuiltin || !errors.Is(oerr, fs.ErrNotExist) {
-		t.Fatalf("unlisted directory must return ErrNotExist, got ok=%v err=%v", isBuiltin, oerr)
-	}
-	if rc, _, isBuiltin, oerr := rt.OpenUIAsset("vendor.nonbuiltin", "ui/index.html"); isBuiltin || rc != nil || oerr != nil {
-		t.Fatalf("non-builtin plugin must return ok=false, got ok=%v err=%v", isBuiltin, oerr)
+	// 4. D17/D18：内置契约插件绝不走磁盘 staging，且声明任何静态 UI 资产或 HTML Entry 一律在注册期拒载。
+	if _, _, _, staged := rt.StagedUIAssets(pluginID); staged {
+		t.Fatal("builtin contract plugin must not expose staged UI assets")
 	}
 	_ = os.RemoveAll(filepath.Join(dataDir, "local-plugins"))
 
-	// 5. 注册期预校验与运行期 OpenUIAsset 双层纵深防御：
-	// 注册期即拒绝超过 32 MiB 上限的 UI 资产；运行期对无白名单 fs.FS 支持去/补 ui/ 前缀并拦截超大文件与目录。
-	if err := rt.RegisterBuiltinContractPlugin(BuiltinContractSpec{
-		Manifest: pluginapi.Manifest{
-			ManifestVersion: pluginapi.ManifestVersion,
-			ID:              "plume.contract-oversize-reg",
-			Version:         "1.0.0",
-			DisplayName:     "Oversize Reg Guard",
-			API:             pluginapi.V2_0Range,
-			Runtime:         pluginapi.RuntimeNativeBin,
+	for _, bad := range []struct {
+		name     string
+		manifest pluginapi.Manifest
+	}{
+		{
+			name: "builtin_declares_uiAssets",
+			manifest: pluginapi.Manifest{
+				ManifestVersion: pluginapi.ManifestVersion,
+				ID:              "plume.contract-bad-assets",
+				Version:         "1.0.0",
+				DisplayName:     "Bad Builtin Assets",
+				API:             pluginapi.V2_0Range,
+				Runtime:         pluginapi.RuntimeNativeBin,
+				UIAssets:        []pluginapi.AssetDigest{{Path: "ui/index.html", SHA256: strings.Repeat("a", 64), Size: 16}},
+			},
 		},
-		RunStream: func(context.Context, io.Reader, io.Writer) error { return nil },
-		UIFiles:   oversizeTestFS{exposeInWalk: true},
-	}); err == nil {
-		t.Fatal("expected RegisterBuiltinContractPlugin to reject oversize builtin UI asset")
-	}
-	oversizeSpec := BuiltinContractSpec{
-		Manifest: pluginapi.Manifest{
-			ManifestVersion: pluginapi.ManifestVersion,
-			ID:              "plume.contract-oversize",
-			Version:         "1.0.0",
-			DisplayName:     "Oversize Guard",
-			API:             pluginapi.V2_0Range,
-			Runtime:         pluginapi.RuntimeNativeBin,
+		{
+			name: "builtin_declares_html_entry",
+			manifest: pluginapi.Manifest{
+				ManifestVersion: pluginapi.ManifestVersion,
+				ID:              "plume.contract-bad-entry",
+				Version:         "1.0.0",
+				DisplayName:     "Bad Builtin Entry",
+				API:             pluginapi.V2_0Range,
+				Runtime:         pluginapi.RuntimeNativeBin,
+				UISlots:         []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotSettings, ID: "s1", Entry: "ui/index.html"}},
+			},
 		},
-		RunStream: func(context.Context, io.Reader, io.Writer) error { return nil },
-		UIFiles:   oversizeTestFS{},
-	}
-	e2eMust(t, rt.RegisterBuiltinContractPlugin(oversizeSpec), "RegisterBuiltinContractPlugin oversize")
-	_, sz, isBuiltin, oerr := rt.OpenUIAsset("plume.contract-oversize", "ui/huge.bin")
-	var perr *pluginapi.Error
-	if !isBuiltin || sz <= pluginapi.MaxUIAssetsTotalBytes || !errors.As(oerr, &perr) || perr.Code != pluginapi.CodeQuotaExceeded {
-		t.Fatalf("oversize asset must fail with CodeQuotaExceeded, got ok=%v sz=%d err=%v", isBuiltin, sz, oerr)
-	}
-	if _, _, isBuiltin, oerr := rt.OpenUIAsset("plume.contract-oversize", "ui/dir"); !isBuiltin || !errors.Is(oerr, fs.ErrPermission) {
-		t.Fatalf("directory asset must fail with ErrPermission, got ok=%v err=%v", isBuiltin, oerr)
-	}
-}
-
-type oversizeTestFS struct {
-	exposeInWalk bool
-}
-
-func (f oversizeTestFS) Open(name string) (fs.File, error) {
-	switch name {
-	case ".":
-		var entries []fs.DirEntry
-		if f.exposeInWalk {
-			entries = []fs.DirEntry{fs.FileInfoToDirEntry(fakeFSFileInfo{name: "huge.bin", size: pluginapi.MaxUIAssetsTotalBytes + 1})}
+	} {
+		err := rt.RegisterBuiltinContractPlugin(BuiltinContractSpec{
+			Manifest:  bad.manifest,
+			RunStream: func(context.Context, io.Reader, io.Writer) error { return nil },
+		})
+		var perr *pluginapi.Error
+		if !errors.As(err, &perr) || perr.Code != pluginapi.CodeInvalidManifest {
+			t.Fatalf("%s want CodeInvalidManifest, got %v", bad.name, err)
 		}
-		return &fakeDirFile{name: ".", entries: entries}, nil
-	case "huge.bin", "ui/huge.bin":
-		return &fakeFSFile{name: "huge.bin", size: pluginapi.MaxUIAssetsTotalBytes + 1}, nil
-	case "ui/dir":
-		return &fakeFSFile{name: "dir", mode: fs.ModeDir | 0o555}, nil
-	default:
-		return nil, fs.ErrNotExist
 	}
 }
-
-type fakeDirFile struct {
-	name    string
-	entries []fs.DirEntry
-	offset  int
-}
-
-func (d *fakeDirFile) Stat() (fs.FileInfo, error) {
-	return fakeFSFileInfo{name: d.name, mode: fs.ModeDir | 0o555}, nil
-}
-func (d *fakeDirFile) Read([]byte) (int, error) { return 0, io.EOF }
-func (d *fakeDirFile) Close() error             { return nil }
-func (d *fakeDirFile) ReadDir(n int) ([]fs.DirEntry, error) {
-	if d.offset >= len(d.entries) {
-		if n <= 0 {
-			return nil, nil
-		}
-		return nil, io.EOF
-	}
-	if n <= 0 || d.offset+n >= len(d.entries) {
-		out := d.entries[d.offset:]
-		d.offset = len(d.entries)
-		return out, nil
-	}
-	out := d.entries[d.offset : d.offset+n]
-	d.offset += n
-	return out, nil
-}
-
-type fakeFSFile struct {
-	name string
-	size int64
-	mode fs.FileMode
-}
-
-func (f *fakeFSFile) Stat() (fs.FileInfo, error) { return fakeFSFileInfo(*f), nil }
-func (f *fakeFSFile) Read([]byte) (int, error)   { return 0, io.EOF }
-func (f *fakeFSFile) Close() error               { return nil }
-
-type fakeFSFileInfo fakeFSFile
-
-func (i fakeFSFileInfo) Name() string       { return i.name }
-func (i fakeFSFileInfo) Size() int64        { return i.size }
-func (i fakeFSFileInfo) Mode() fs.FileMode  { return i.mode }
-func (i fakeFSFileInfo) ModTime() time.Time { return time.Time{} }
-func (i fakeFSFileInfo) IsDir() bool        { return i.mode.IsDir() }
-func (i fakeFSFileInfo) Sys() any           { return nil }
 
 func TestToolsSyncConcurrentSameGenStopAndCrossGenHandover(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)

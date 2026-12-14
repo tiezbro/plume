@@ -45,7 +45,7 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 			})
 		})
 
-		// 右侧快捷操作组（1:1 对齐 c9e681b7：SFTP 开关 + 问 AI；严禁塞入主机侧栏按钮）
+		// 右侧快捷操作组（1:1 对齐 c9e681b7：SFTP 开关 + 问 AI + 右侧 AI 运维助手开关；严禁塞入主机侧栏按钮）
 		ui.Row().Key("ssh-term-actions").Style(s.Gap(theme.Space6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			ui.DynamicOn(ctrl.sftpOpenSig.Get, func(sftpOpen bool) {
 				action.Button(action.ButtonSpec{
@@ -80,6 +80,16 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 					return !ok
 				},
 				OnClick: ctrl.askAI,
+			})
+			ui.DynamicOn(ctrl.assistantOpenSig.Get, func(rightOpen bool) {
+				action.Button(action.ButtonSpec{
+					Key:     "ssh-assistant-toggle-btn",
+					Label:   locales.SshTermAssistant,
+					Icon:    icons.Bot,
+					Tone:    toggleTone(rightOpen),
+					Size:    action.SizeSM,
+					OnClick: func() { ctrl.assistantOpenSig.Set(!ctrl.assistantOpenSig.Peek()) },
+				})
 			})
 		})
 	})

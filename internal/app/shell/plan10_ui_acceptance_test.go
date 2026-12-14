@@ -216,14 +216,14 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		}},
 	})
 	h.app.Signals.Notify(kit.DomainChat)
-	pumpPlan10Until(t, h, "真实对话流 BuildToolCard 渲染提案卡与批准按钮", func() bool {
-		return h.tester.HasText("工作树隔离重构") && h.tester.HasText("批准并开启")
+	pumpPlan10Until(t, h, "真实对话流 BuildToolCard 渲染提案卡与开始按钮", func() bool {
+		return h.tester.HasText("工作树隔离重构") && h.tester.HasText("开始")
 	})
 
-	// 3. 先注入初始化脚本失败并点击真实 UI「批准并开启」按钮，验证原子 LIFO 回滚（SQLite 与磁盘工作树零残留）。
+	// 3. 先注入初始化脚本失败并点击真实 UI「开始」按钮，验证原子 LIFO 回滚（SQLite 与磁盘工作树零残留）。
 	failInit.Store(true)
-	if err := h.tester.Click("批准并开启"); err != nil {
-		t.Fatalf("点击 BuildToolCard「批准并开启」按钮失败: %v", err)
+	if err := h.tester.Click("开始"); err != nil {
+		t.Fatalf("点击 BuildToolCard「开始」按钮失败: %v", err)
 	}
 	pumpPlan10Until(t, h, "初始化失败触发 LIFO 回滚并在卡片呈现失败提示", func() bool {
 		mu.Lock()
@@ -242,18 +242,22 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		t.Fatalf("原子回滚后磁盘仍残留工作树目录 %s (err=%v)", rbPath, err)
 	}
 
-	// 4. 恢复成功条件后再次点击真实 UI「批准并开启」按钮：原子创建新会话与隔离工作树、调用 StartTurn 并实时刷新卡片状态。
-	if err := h.tester.Click("批准并开启"); err != nil {
-		t.Fatalf("复批点击 BuildToolCard「批准并开启」按钮失败: %v", err)
+	// 4. 恢复成功条件后再次点击真实 UI「重试」按钮：原子创建新会话与隔离工作树、调用 StartTurn 并实时刷新卡片状态。
+	retryLabel := locales.CommonRetry()
+	if !h.tester.HasText(retryLabel) {
+		retryLabel = "开始"
+	}
+	if err := h.tester.Click(retryLabel); err != nil {
+		t.Fatalf("复批点击 BuildToolCard「%s」按钮失败: %v", retryLabel, err)
 	}
 	var spawnedSID string
-	pumpPlan10Until(t, h, "复批成功启跑派生会话并刷新卡片至已开启状态", func() bool {
+	pumpPlan10Until(t, h, "复批成功启跑派生会话并刷新卡片至已开启单行态", func() bool {
 		mu.Lock()
 		if len(startedSIDs) > 0 {
 			spawnedSID = startedSIDs[len(startedSIDs)-1]
 		}
 		mu.Unlock()
-		return spawnedSID != "" && h.tester.HasText("已开启") && h.tester.HasText("打开会话")
+		return spawnedSID != "" && h.tester.HasText("工作树隔离重构") && !h.tester.HasText(retryLabel)
 	})
 	spawnedSum, err := h.store.Get(ctx, spawnedSID)
 	if err != nil || spawnedSum.SpawnedFromMeta == nil || spawnedSum.SpawnedFromMeta.SessionID != originSum.ID || !spawnedSum.SpawnedFromMeta.ReportBack {
@@ -317,8 +321,8 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 			t.Fatalf("spawn-report 摘要正文应受 400 字上限约束，实际=%d 字符: %q", n, excerpt)
 		}
 	}
-	if !h.tester.HasText("工作树隔离重构 · 已完成") {
-		t.Fatalf("源会话状态栏应呈现关联派生会话完成态，texts=%q", h.tester.Texts())
+	if !h.tester.HasText("工作树隔离重构") || !h.tester.HasText("新会话") {
+		t.Fatalf("源会话应保留关联派生会话卡片，texts=%q", h.tester.Texts())
 	}
 
 	// 7. 验证真实对话流 BuildRequestCard（UISlotRequestCard + NativeViewSummaryCard）渲染另开会话确认卡并点击「开新会话」放行。
@@ -356,7 +360,7 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 	offerSurfID := "ext:" + collabspawnsession.PluginID + ":" + collabspawnsession.OfferRequestSlotID + ":call-p10-offer-1"
 	var reqBtnBounds []ui.Rect
 	pumpPlan10Until(t, h, "真实对话流 BuildRequestCard 渲染另开会话请求卡与开新会话按钮", func() bool {
-		if h.app.pluginUIMgr.NativeViewPayloadSeq(offerSurfID) == 0 {
+		if _, _, _, isNative, active := h.app.pluginUIMgr.ActiveSurfaceIdentity(offerSurfID); !active || !isNative {
 			return false
 		}
 		reqBtnBounds = reqBtnBounds[:0]
@@ -497,7 +501,7 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 		pv := h.app.Views[parentSum.ID]
 		return pv != nil && len(pv.Queue) == 1 &&
 			strings.Contains(pv.Queue[0].Text, taskInstruction) &&
-			h.tester.HasText("核查并发锁序") && h.tester.HasText("已排队")
+			h.tester.HasText("核查并发锁序") && h.tester.HasText("立即执行")
 	})
 	qItems, err := h.store.ListQueue(ctx, parentSum.ID)
 	if err != nil || len(qItems) != 1 || qItems[0].FromPlugin != collabsidechat.PluginID || !strings.Contains(qItems[0].Text, taskInstruction) {

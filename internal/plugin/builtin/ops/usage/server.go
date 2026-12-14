@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"path"
 	"strings"
 	"sync"
@@ -54,30 +53,30 @@ type usageService struct {
 	unmountCount int
 }
 
-// NewServer 构造发行身份参数化的使用统计纯契约服务端、完整 v2 清单与只读嵌入 UI 文件系统。
-func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest, fs.FS) {
+// NewServer 构造发行身份参数化的使用统计纯契约服务端与完整 v2 清单。
+func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	return newServerWithClock(id, time.Now, time.Local)
 }
 
-// ContractSpec 返回便于应用壳层零 pluginsdk 依赖注册内置契约插件的清单、流入口与只读 UI 文件系统。
+// ContractSpec 返回便于应用壳层零 pluginsdk 依赖注册内置契约插件的清单与流入口。
 // 每次流启动构造独立 Server，避免极端热重启重叠触发 CodeBusy。
-func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Context, io.Reader, io.Writer) error, fs.FS) {
-	_, manifest, uiFS := NewServer(id)
+func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Context, io.Reader, io.Writer) error) {
+	_, manifest := NewServer(id)
 	run := func(ctx context.Context, in io.Reader, out io.Writer) error {
-		srv, _, _ := NewServer(id)
+		srv, _ := NewServer(id)
 		return srv.RunStream(ctx, in, out)
 	}
-	return manifest, run, uiFS
+	return manifest, run
 }
 
-func newServerWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest, fs.FS) {
-	srv, manifest, uiFS, _ := newServerAndServiceWithClock(id, nowFn, loc)
-	return srv, manifest, uiFS
+func newServerWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest) {
+	srv, manifest, _ := newServerAndServiceWithClock(id, nowFn, loc)
+	return srv, manifest
 }
 
-func newServerAndServiceWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest, fs.FS, *usageService) {
+func newServerAndServiceWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest, *usageService) {
 	norm := normalizeIdentity(id)
-	manifest, uiFS, err := BuildManifest(norm)
+	manifest, err := BuildManifest(norm)
 	if err != nil {
 		panic("usage: build manifest failed: " + err.Error())
 	}
@@ -104,7 +103,7 @@ func newServerAndServiceWithClock(id pluginapi.Identity, nowFn func() time.Time,
 	if err := srv.OnUIRPC(svc.handleUIRPC); err != nil {
 		panic("usage: register ui.rpc handler failed: " + err.Error())
 	}
-	return srv, manifest, uiFS, svc
+	return srv, manifest, svc
 }
 
 type queryRPCRequest struct {

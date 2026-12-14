@@ -20,8 +20,6 @@ const (
 	DefaultVersion = "1.0.0"
 	// RailPageID 是定时任务在左侧活动栏注册的独立页面槽位标识。
 	RailPageID = "scheduled"
-	// PageSlotEntry 是嵌入只读静态资源中的定时任务管理页 HTML 入口路径。
-	PageSlotEntry = "ui/index.html"
 	// SettingsSlotID 是定时任务在「设置 › 插件」声明的原生设置槽位标识。
 	SettingsSlotID = "settings"
 	// AlertSlotID 是定时任务在输入框上方声明的状态提醒原生轻槽位标识。

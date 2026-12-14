@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
@@ -607,5 +609,41 @@ func (a *app) handleDraftInSessionHostAction(sid, text string, act uischema.Host
 	if win := a.mainWin.Load(); act.Payload["focusWindow"] == true && win != nil {
 		win.Show()
 		win.Focus()
+	}
+}
+
+// applyWebSurfaceActionEffects 在 UI 主线程安全回流预览/浏览器 RPC 响应的草稿、受权媒体附加、受控外链与 Toast 副作用。
+func (a *app) applyWebSurfaceActionEffects(sessionID, mode, actionID string, out pluginapi.WebSurfaceActionResponse) {
+	if a == nil {
+		return
+	}
+	targetSID := cmp.Or(strings.TrimSpace(sessionID), a.ActiveSessionID())
+	draft := strings.TrimSpace(out.DraftText)
+	var anyRefs []any
+	for _, ref := range out.AttachMediaRefs {
+		if t := strings.TrimSpace(ref); t != "" {
+			anyRefs = append(anyRefs, t)
+		}
+	}
+	if (draft != "" || len(anyRefs) > 0) && a.sessions != nil {
+		attachPaths := resolveAuthorizedAttachMediaPaths(a.DataDir, targetSID, anyRefs)
+		a.sessions.ApplyComposerDraft(targetSID, draft, false, attachPaths)
+	}
+	if u := strings.TrimSpace(out.OpenURL); u != "" {
+		_ = a.openURL(u, targetSID, true)
+	}
+	if openSID := strings.TrimSpace(out.OpenSessionID); openSID != "" && a.sessions != nil {
+		a.sessions.OpenSession(openSID)
+	}
+	if actionID == "open_settings" && out.OK {
+		sec := map[string]state.SettingsSectionID{"browser": state.SecBrowser}[strings.ToLower(strings.TrimSpace(mode))]
+		a.OpenSettings(cmp.Or(sec, state.SecPlugins))
+	}
+	if msg := strings.TrimSpace(out.Message); msg != "" {
+		toastType := "info"
+		if !out.OK {
+			toastType = "error"
+		}
+		a.PushToast(ui.Toast{Title: msg, Type: toastType})
 	}
 }

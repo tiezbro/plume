@@ -32,6 +32,12 @@ const (
 	galleryActionStopSession      = "stop_session"
 	galleryActionOpenInTab        = "open_in_tab"
 
+	eventMediaGalleryUpdated = "media_gallery.updated"
+	eventSessionDeleted      = "session.deleted"
+	eventTurnStarted         = "turn.started"
+	eventTurnFinished        = "turn.finished"
+	eventSessionState        = "session.state"
+
 	startPaneSubMaxRunes = 120
 )
 
@@ -267,26 +273,23 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		Events: []pluginapi.EventHook{
 			pluginapi.EventSessionDeleted,
 			pluginapi.EventSessionArchived,
+			pluginapi.EventTurnFinished,
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotPage,
-				ID:           gallerySlotID,
-				Title:        "画廊",
-				Icon:         "images",
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewMediaGallery,
-				Order:        pluginSlotOrder,
+				Kind:  pluginapi.UISlotPage,
+				ID:    gallerySlotID,
+				Title: "画廊",
+				Icon:  "images",
+				Order: pluginSlotOrder,
 			},
 			{
-				Kind:         pluginapi.UISlotToolCard,
-				ID:           toolCardSlotID,
-				Title:        "AI 生图",
-				Icon:         "images",
-				Tools:        []string{ToolName},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewMediaGallery,
-				Order:        pluginSlotOrder,
+				Kind:  pluginapi.UISlotToolCard,
+				ID:    toolCardSlotID,
+				Title: "AI 生图",
+				Icon:  "images",
+				Tools: []string{ToolName},
+				Order: pluginSlotOrder,
 			},
 			{
 				Kind:  pluginapi.UISlotStartPaneItem,

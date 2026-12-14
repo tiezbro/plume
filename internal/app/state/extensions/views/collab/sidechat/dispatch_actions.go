@@ -123,7 +123,7 @@ func (c *dispatchController) openTargetSession(targetSessionID string) {
 		"parentSessionId": firstNonEmpty(c.detailsSig.Peek().ParentID, c.view.OwnerSessionID),
 	}
 	if c.view.Gesture != nil {
-		tok, err := c.view.Gesture(rpcOpenSession, sid)
+		tok, err := c.view.Gesture("openPanel", "side-chat")
 		if err != nil {
 			c.errTextSig.Set(fmt.Sprintf("%v", err))
 			return

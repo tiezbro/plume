@@ -38,6 +38,7 @@ func (s PluginPanelSpec) IsAvailable(ctx PanelAvailabilityContext) bool {
 // 显式携带 SessionID、PanelW 与 Shown，使面板内容与单双屏布局解耦。
 type PanelBodyReq struct {
 	TabID          int
+	TabKey         string
 	Kind           string
 	SessionID      string
 	OwnerSessionID string

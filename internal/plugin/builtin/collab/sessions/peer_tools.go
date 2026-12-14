@@ -1,5 +1,5 @@
 // peer_tools.go 实现 plume.sessions 的三个仅顶层会话工具处理器（list_sessions / read_session / send_message），
-// 全部经 host.PeerSessions() 调用宿主 CapSessionPeer 能力并返回兼容 Details 与通用 summaryCard。
+// 全部经 host.PeerSessions() 调用宿主 CapSessionPeer 能力并返回结构化业务 Details。
 package sessions
 
 import (
@@ -135,13 +135,12 @@ func (s *sessionsService) handleSendMessage(ctx context.Context, run pluginsdk.T
 		}, nil
 	}
 
-	locale := s.currentLocale(run.Host)
 	resp, err := run.PeerSessions().Send(ctx, pluginapi.PeerSendRequest{
 		To:      to,
 		Message: args.Message,
 	})
 	if err != nil {
-		failedDet := buildSendDetailsAndCard(locale, sendCardInput{
+		failedDet := buildSendDetails(sendCardInput{
 			FromSession: run.Call.SessionID,
 			InputTo:     to,
 			Body:        args.Message,
@@ -177,7 +176,7 @@ func (s *sessionsService) handleSendMessage(ctx context.Context, run pluginsdk.T
 		Reason:      resp.Reason,
 	})
 
-	det := buildSendDetailsAndCard(locale, sendCardInput{
+	det := buildSendDetails(sendCardInput{
 		LetterID:    resp.LetterID,
 		FromSession: fromSession,
 		ToSession:   resp.ToSession,

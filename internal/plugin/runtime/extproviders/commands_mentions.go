@@ -136,31 +136,38 @@ func (h *CommandHub) ListAll(ctx context.Context) []CommandEntry {
 	return out
 }
 
-// Execute 按名（支持 "/name"、"$name" 或裸名 "name"）匹配外部插件命令并转发执行。
-// 第二个返回值表示是否存在已注册外部插件声明该命令。
-func (h *CommandHub) Execute(ctx context.Context, name, args, sessionID, cwd string) (pluginapi.CommandExecResponse, bool, error) {
+// ExecuteWithPlugin 按名（支持 "/name"、"$name" 或裸名 "name"）匹配外部插件命令并转发执行，
+// 返回实际执行命令的插件 ID、执行响应、是否命中注册命令与错误。
+func (h *CommandHub) ExecuteWithPlugin(ctx context.Context, name, args, sessionID, cwd string) (pluginID string, resp pluginapi.CommandExecResponse, found bool, err error) {
 	prefix, cmdName := parseCommandName(name)
 	if h == nil || cmdName == "" {
-		return pluginapi.CommandExecResponse{}, false, nil
+		return "", pluginapi.CommandExecResponse{}, false, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	target, found, needsSync := h.lookupCommandTarget(prefix, cmdName)
-	if !found && needsSync && h.invoker != nil {
+	target, matched, needsSync := h.lookupCommandTarget(prefix, cmdName)
+	if !matched && needsSync && h.invoker != nil {
 		_ = h.ListAll(ctx) // 首次直接调用未命中静态声明时兜底同步一次动态命令
-		target, found, _ = h.lookupCommandTarget(prefix, cmdName)
+		target, matched, _ = h.lookupCommandTarget(prefix, cmdName)
 	}
-	if !found {
-		return pluginapi.CommandExecResponse{}, false, nil
+	if !matched {
+		return "", pluginapi.CommandExecResponse{}, false, nil
 	}
 	if h.invoker == nil {
-		return pluginapi.CommandExecResponse{}, true, pluginapi.NewError(pluginapi.CodeProcessExited, "command invoker unavailable")
+		return target.PluginID, pluginapi.CommandExecResponse{}, true, pluginapi.NewError(pluginapi.CodeProcessExited, "command invoker unavailable")
 	}
-	resp, err := h.invoker.ExecCommand(ctx, target.PluginID, pluginapi.CommandExecRequest{
+	resp, err = h.invoker.ExecCommand(ctx, target.PluginID, pluginapi.CommandExecRequest{
 		Command: target.Name, Prefix: target.Prefix, Args: args, SessionID: strings.TrimSpace(sessionID), CWD: strings.TrimSpace(cwd),
 	})
-	return resp, true, err
+	return target.PluginID, resp, true, err
+}
+
+// Execute 按名（支持 "/name"、"$name" 或裸名 "name"）匹配外部插件命令并转发执行。
+// 第二个返回值表示是否存在已注册外部插件声明该命令。
+func (h *CommandHub) Execute(ctx context.Context, name, args, sessionID, cwd string) (pluginapi.CommandExecResponse, bool, error) {
+	_, resp, found, err := h.ExecuteWithPlugin(ctx, name, args, sessionID, cwd)
+	return resp, found, err
 }
 
 func (h *CommandHub) fetchDynamicCommands(ctx context.Context, pluginIDs []string, timeout time.Duration) map[string][]pluginapi.CommandDecl {

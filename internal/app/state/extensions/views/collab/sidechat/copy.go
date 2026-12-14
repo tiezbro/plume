@@ -41,7 +41,12 @@ func textEmptySubtitle() string {
 func textComposerPlaceholder() string {
 	return say("问点关于这个会话的事", "Ask something about this session")
 }
-func textSendLabel() string { return locales.CommonSend() }
+
+// ComposerPlaceholder 返回侧边聊天子会话输入框的响应式中英占位文案。
+func ComposerPlaceholder() string { return textComposerPlaceholder() }
+
+func textStartSideChat() string { return say("开始侧边聊天", "Start side chat") }
+func textSendLabel() string     { return locales.CommonSend() }
 
 // --- 关闭确认弹窗文案 ---
 

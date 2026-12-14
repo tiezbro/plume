@@ -1,5 +1,5 @@
 // server_test.go 通过 plugintest 真双工管道端到端验证 plume.review 纯契约插件的
-// 清单声明、review_brief 工具与顶层守卫、原话与已批准计划注入、summaryCard 与 StartPaneItem 发布、
+// 清单声明、review_brief 工具与顶层守卫、原话与已批准计划注入、BriefDetails 与 StartPaneItem 发布、
 // /review 命令与无 delegate 阻断、设置切换与旧偏好一次性迁移、文件预览 HostAction 以及会话删除/归档清理。
 package review
 
@@ -129,8 +129,8 @@ func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 		switch sl.Kind {
 		case pluginapi.UISlotToolCard:
 			if sl.ID == toolCardSlotID &&
-				sl.Presentation == pluginapi.PresentationHostNative &&
-				sl.NativeView == pluginapi.NativeViewSummaryCard &&
+				sl.Presentation == "" &&
+				sl.Entry == "" &&
 				len(sl.Tools) == 1 && sl.Tools[0] == BriefToolName {
 				hasCard = true
 			}
@@ -148,7 +148,7 @@ func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 		t.Fatalf("manifest uiSlots incomplete: card=%v settings=%v startPane=%v slots=%+v", hasCard, hasSettings, hasStartPane, m.UISlots)
 	}
 
-	// 使用非保留外部发行 ID + 占位产物必须完整通过 pluginapi.Manifest.Validate。
+	// 外置市场清单若携带无入口的 tool_card 必须被 ParseManifest 拒绝，补齐隔离 HTML 入口与 uiAssets 后通过校验。
 	_, extM := NewServer(pluginapi.Identity{ID: "market.code-review", Version: "1.2.3"}, nil)
 	extM.Artifacts = map[string]pluginapi.Artifact{
 		"linux-amd64": {
@@ -157,8 +157,29 @@ func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 			Size:   2048,
 		},
 	}
-	if err := extM.Validate(); err != nil {
-		t.Fatalf("external manifest validation failed: %v", err)
+	rawRejected, err := json.Marshal(extM)
+	if err != nil {
+		t.Fatalf("marshal rejected external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawRejected); err == nil {
+		t.Fatal("external manifest with empty-entry tool_card must be rejected by ParseManifest")
+	}
+	for i := range extM.UISlots {
+		if extM.UISlots[i].Kind == pluginapi.UISlotToolCard {
+			extM.UISlots[i].Entry = "ui/review-brief.html"
+			extM.UIAssets = append(extM.UIAssets, pluginapi.AssetDigest{
+				Path:   "ui/review-brief.html",
+				SHA256: strings.Repeat("b", 64),
+				Size:   128,
+			})
+		}
+	}
+	rawExt, err := json.Marshal(extM)
+	if err != nil {
+		t.Fatalf("marshal external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawExt); err != nil {
+		t.Fatalf("external manifest with html entry validation failed: %v", err)
 	}
 }
 
@@ -273,33 +294,24 @@ func TestBriefToolWritesIntentSummaryCardStartPaneAndRejectsNonTopLevel(t *testi
 		}
 	}
 
-	// 3. 核验 Details 同时包含 BriefDetails 与完整通用 summaryCard（对齐 HostActionOpenPanel）。
+	// 3. 核验 Details 仅包含纯净结构化业务字段 BriefDetails，不再内嵌通用 summaryCard。
 	var det BriefDetails
 	if err := json.Unmarshal(out.Result.Details, &det); err != nil {
 		t.Fatalf("unmarshal BriefDetails failed: %v", err)
 	}
 	if det.Path != fakeWrittenPath || det.RelPath != IntentRelPath || det.FileCount != 2 ||
 		det.UserUtterances != 2 || !det.HasApprovedPlan || det.ApprovedPlanTitle != "Auth Middleware Refactor Plan" ||
-		det.ApprovedPlanFile != "plans/plan-auth.md" || det.BytesWritten != len(gotMD) {
+		det.ApprovedPlanFile != "plans/plan-auth.md" || det.BytesWritten != len(gotMD) ||
+		det.Background != "Fix race condition during OAuth token refresh" ||
+		det.Focus != "Deadlock or goroutine leak on canceled context" || len(det.Files) != 2 {
 		t.Fatalf("unexpected BriefDetails: %+v", det)
 	}
-	if det.SummaryCard == nil {
-		t.Fatal("expected non-nil summaryCard in ToolResult.Details")
+	var rawDetMap map[string]any
+	if err := json.Unmarshal(out.Result.Details, &rawDetMap); err != nil {
+		t.Fatalf("unmarshal raw BriefDetails map failed: %v", err)
 	}
-	sc := det.SummaryCard
-	if sc.Icon != "search" || sc.StatusTone != "success" || sc.Preview != IntentRelPath || len(sc.Badges) != 2 || len(sc.Fields) != 2 || len(sc.Items) != 2 {
-		t.Fatalf("unexpected summaryCard metadata: %+v", sc)
-	}
-	for label, act := range map[string]*SummaryCardAction{"primaryAction": sc.PrimaryAction, "linkAction": sc.LinkAction} {
-		if act == nil {
-			t.Fatalf("summaryCard missing %s", label)
-		}
-		if act.HostAction != string(uischema.HostActionOpenPanel) || act.Target != filePreviewTarget || act.TargetPath != fakeWrittenPath {
-			t.Fatalf("summaryCard %s action mismatch: %+v", label, act)
-		}
-		if act.Payload["path"] != fakeWrittenPath {
-			t.Fatalf("summaryCard %s payload.path mismatch: %+v", label, act.Payload)
-		}
+	if _, hasLegacy := rawDetMap["summaryCard"]; hasLegacy {
+		t.Fatalf("BriefDetails must not contain legacy summaryCard field: %s", string(out.Result.Details))
 	}
 
 	// 4. 核验 StartPaneItem 发布。
@@ -855,4 +867,81 @@ func TestServerConcurrentCallsAndLifecycleRace(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestBriefToolPublishesCardUpdatedWithMountSeq(t *testing.T) {
+	srv, _ := NewServer(pluginapi.Identity{ID: PluginID, Version: "1.0.0"}, nil)
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(allReviewCaps...),
+		plugintest.WithSessions(
+			pluginsdk.SessionSummary{ID: "s-card", IsTopLevel: true},
+		),
+	)
+
+	// 1. 先挂载 review-brief-card（携带 callId 与 MountSeq=7），再执行 review_brief。
+	mountCtx := mustMarshalJSON(t, map[string]any{"callId": "call-brief-1"})
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "card-brief-1",
+		SlotID:    toolCardSlotID,
+		Kind:      pluginapi.UISlotToolCard,
+		SessionID: "s-card",
+		MountSeq:  7,
+		Context:   mountCtx,
+	}); err != nil {
+		t.Fatalf("MountUI(card-brief-1) failed: %v", err)
+	}
+
+	out, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-brief-1",
+		Tool:      BriefToolName,
+		SessionID: "s-card",
+		Input:     json.RawMessage(`{"background":"audit auth flow","implementation":"add guard","files":["auth.go","auth_test.go"]}`),
+	})
+	if err != nil || out.Result.IsError {
+		t.Fatalf("CallTool(review_brief) failed: out=%+v err=%v", out, err)
+	}
+
+	waitCardEvent := func(wantSurf string, wantSeq uint64) briefCardEventPayload {
+		t.Helper()
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+		deadline := time.NewTimer(3 * time.Second)
+		defer deadline.Stop()
+		for {
+			for _, pub := range h.PublishedUIs() {
+				if pub.SurfaceID == wantSurf && pub.Event == cardUpdatedEvent && pub.MountSeq == wantSeq {
+					var p briefCardEventPayload
+					if err := json.Unmarshal(pub.Payload, &p); err != nil {
+						t.Fatalf("decode card.updated payload failed: %v raw=%s", err, string(pub.Payload))
+					}
+					return p
+				}
+			}
+			select {
+			case <-ticker.C:
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for card.updated surface=%s mountSeq=%d", wantSurf, wantSeq)
+			}
+		}
+	}
+
+	ev1 := waitCardEvent("card-brief-1", 7)
+	if !ev1.Done || ev1.CallID != "call-brief-1" || ev1.SessionID != "s-card" || ev1.Background != "audit auth flow" || ev1.FileCount != 2 {
+		t.Fatalf("unexpected card.updated payload after tool call: %+v", ev1)
+	}
+
+	// 2. 工具完成后新挂载同一会话的卡片表面（MountSeq=9），应立即补发缓存 BriefDetails。
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "card-brief-2",
+		SlotID:    toolCardSlotID,
+		Kind:      pluginapi.UISlotToolCard,
+		SessionID: "s-card",
+		MountSeq:  9,
+	}); err != nil {
+		t.Fatalf("MountUI(card-brief-2) failed: %v", err)
+	}
+	ev2 := waitCardEvent("card-brief-2", 9)
+	if !ev2.Done || ev2.SessionID != "s-card" || ev2.Implementation != "add guard" || ev2.FileCount != 2 {
+		t.Fatalf("unexpected cached card.updated payload on mount: %+v", ev2)
+	}
 }

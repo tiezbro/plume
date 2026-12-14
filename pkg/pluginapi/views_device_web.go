@@ -1,4 +1,4 @@
-// views_device_web.go 定义 web.preview 受控能力枚举与动作名、web_surface 原生视图原型
+// views_device_web.go 定义 web.preview 受控能力枚举与动作名、web_surface
 // 通用 ui.rpc 方法、预览与表面脱敏 DTO 及快照 ID、状态 JSON、调参 12×12×12 与 URL/文本边界校验。
 package pluginapi
 

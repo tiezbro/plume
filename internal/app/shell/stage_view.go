@@ -1,9 +1,14 @@
-// stage_view.go 负责主窗口对话舞台宽度计算、多窗格分屏顶栏/内容渲染器。
+// stage_view.go 负责主窗口对话舞台宽度计算、多窗格分屏顶栏/内容渲染器、
+// 对话流可见插件卡片视口同步与协作子会话无锁角色策略表。
 package shell
 
 import (
+	"cmp"
 	"math"
 	"runtime"
+	"slices"
+	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,13 +17,20 @@ import (
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskstage "plume/internal/app/desktop/stage"
 	panelframe "plume/internal/app/panel/frame"
+	"plume/internal/app/shell/pluginui"
 	sidebarrail "plume/internal/app/sidebar/rail"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
+	"plume/internal/core/agent"
+	"plume/internal/core/agent/prompt"
+	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
+	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
+
+const collabRolePolicyHookName = "plume.collab.role-policy"
 
 func snapSplitProgress(raw float32, open bool) (float32, bool) {
 	return panelframe.SnapSplitProgress(raw, open)
@@ -464,5 +476,158 @@ func (a *app) makeStagePaneRenderer(palRes ui.Reader[theme.Palette], rightPad fl
 				chattranscript.BuildChatPaneFor(&a.App, &a.chat.transcript, cp)
 			})
 		})
+	}
+}
+
+func (a *app) recordVisiblePluginCodeBlock(paneID, blockID string) {
+	if a == nil || blockID == "" {
+		return
+	}
+	paneKey := cmp.Or(paneID, "primary")
+	if a.frameVisibleCodeBlocks == nil {
+		a.frameVisibleCodeBlocks = map[string]map[string]struct{}{}
+	}
+	set := a.frameVisibleCodeBlocks[paneKey]
+	if set == nil {
+		set = map[string]struct{}{}
+		a.frameVisibleCodeBlocks[paneKey] = set
+	}
+	set[blockID] = struct{}{}
+}
+
+// syncVisiblePluginCards 根据本帧对话流虚拟列表实际渲染的调用、投递、对话富卡与代码块集合同步卡片 WebView 视口可见态，驱动离屏回收。
+func (a *app) syncVisiblePluginCards(paneID, sessionID string, visible chattranscript.VisiblePluginCards) {
+	if a.pluginUIMgr == nil {
+		return
+	}
+	paneKey := cmp.Or(paneID, "primary")
+	var codeBlocks map[string]struct{}
+	if a.frameVisibleCodeBlocks != nil {
+		codeBlocks = a.frameVisibleCodeBlocks[paneKey]
+		delete(a.frameVisibleCodeBlocks, paneKey)
+	}
+	cur := map[string]struct{}{}
+	if rt := a.pluginRT.Load(); rt != nil && (len(visible.CallIDs) > 0 || len(visible.DeliverySeqs) > 0 || len(visible.ConversationCardIDs) > 0 || len(codeBlocks) > 0) {
+		for _, e := range rt.CatalogSnapshot() {
+			if e.Status == "enabled" {
+				pluginui.CollectVisibleCardSurfaceIDs(e.ID, e.UISlots, sessionID, visible.CallIDs, visible.DeliverySeqs, visible.ConversationCardIDs, codeBlocks, cur)
+			}
+		}
+	}
+	for sid := range cur {
+		a.pluginUIMgr.MarkCardVisible(sid, true)
+	}
+	if a.visiblePluginCards == nil && len(cur) == 0 {
+		return
+	}
+	if a.visiblePluginCards == nil {
+		a.visiblePluginCards = map[string]map[string]struct{}{}
+	}
+	prev := a.visiblePluginCards[paneKey]
+	if len(cur) == 0 {
+		delete(a.visiblePluginCards, paneKey)
+	} else {
+		a.visiblePluginCards[paneKey] = cur
+	}
+	for oldID := range prev {
+		if _, still := cur[oldID]; still {
+			continue
+		}
+		visibleElsewhere := false
+		for otherPane, set := range a.visiblePluginCards {
+			if _, ok := set[oldID]; otherPane != paneKey && ok {
+				visibleElsewhere = true
+				break
+			}
+		}
+		if !visibleElsewhere {
+			a.pluginUIMgr.MarkCardVisible(oldID, false)
+		}
+	}
+}
+
+// collabRolePolicyStore 以纯 string 键 sync.Map 维护子会话角色工具边界与附加系统提示词（零互斥锁、无 UI 指针键）。
+type collabRolePolicyStore struct {
+	policies sync.Map // sessionID(string) -> capext.RoleToolPolicy
+}
+
+func (s *collabRolePolicyStore) Apply(policy capext.RoleToolPolicy) {
+	if sid := strings.TrimSpace(policy.SessionID); s != nil && sid != "" {
+		policy.SessionID = sid
+		s.policies.Store(sid, policy)
+	}
+}
+
+func (s *collabRolePolicyStore) Clear(sessionID string) {
+	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
+		s.policies.Delete(sid)
+	}
+}
+
+func (s *collabRolePolicyStore) Lookup(sessionID string) (capext.RoleToolPolicy, bool) {
+	if sid := strings.TrimSpace(sessionID); s != nil && sid != "" {
+		if raw, ok := s.policies.Load(sid); ok {
+			pol, valid := raw.(capext.RoleToolPolicy)
+			return pol, valid
+		}
+	}
+	return capext.RoleToolPolicy{}, false
+}
+
+func (s *collabRolePolicyStore) WrapToolFilter(base agent.SessionToolFilter) agent.SessionToolFilter {
+	return func(sessionID string, t agent.Tool) bool {
+		if base != nil && !base(sessionID, t) {
+			return false
+		}
+		pol, ok := s.Lookup(sessionID)
+		if t == nil || !ok {
+			return true
+		}
+		name := strings.ToLower(strings.TrimSpace(t.Definition().Name))
+		shortName := name[strings.LastIndex(name, "/")+1:]
+		if matchesPolicyToolList(pol.ToolDenylist, name, shortName) {
+			return false
+		}
+		if len(pol.ToolAllowlist) > 0 && !matchesPolicyToolList(pol.ToolAllowlist, name, shortName) {
+			return false
+		}
+		return !pol.ReadOnly || t.ReadOnly() || shortName == collabsubagents.ToolYield || shortName == "todo_write"
+	}
+}
+
+func matchesPolicyToolList(list []string, fullName, shortName string) bool {
+	return slices.ContainsFunc(list, func(item string) bool {
+		n := strings.ToLower(strings.TrimSpace(item))
+		return n != "" && (n == fullName || n == shortName)
+	})
+}
+
+type rolePolicyPromptHook struct{ store *collabRolePolicyStore }
+
+func (h rolePolicyPromptHook) StaticPromptSections(ctx agent.PromptHookContext) []prompt.Section {
+	pol, ok := h.store.Lookup(ctx.SessionID)
+	if !ok || strings.TrimSpace(pol.SystemPromptAppend) == "" {
+		return nil
+	}
+	return []prompt.Section{{
+		ID:       "collab:role-policy:" + cmp.Or(strings.TrimSpace(pol.Role), "subagent"),
+		Category: "role",
+		Text:     strings.TrimSpace(pol.SystemPromptAppend),
+	}}
+}
+
+func (rolePolicyPromptHook) DynamicPromptSections(agent.PromptHookContext) []prompt.Section {
+	return nil
+}
+
+func (s *collabRolePolicyStore) AgentHook() agent.Hook {
+	return agent.Hook{
+		Name:       collabRolePolicyHookName,
+		Order:      15,
+		PromptHook: rolePolicyPromptHook{store: s},
+		SessionReadOnly: func(sessionID string) bool {
+			pol, ok := s.Lookup(sessionID)
+			return ok && pol.ReadOnly
+		},
 	}
 }

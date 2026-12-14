@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
@@ -42,13 +43,43 @@ type panelController struct {
 	r               ui.Reader[theme.Palette]
 	mounted         bool
 	eventSeq        uint64
+	tabKey          string
 	boundTabID      string
+	initDoneSig     *ui.Signal[bool]
 	stateSig        *ui.Signal[pluginapi.ChildSessionViewState]
 	boundChildSig   *ui.Signal[string]
 	pendingCloseSig *ui.Signal[pendingCloseDialog]
 	errTextSig      *ui.Signal[string]
 	busyActionSig   *ui.Signal[string]
 	perChild        map[string]*childSessionLocal
+}
+
+// BuildEmptyState 绘制对齐 c9e681b7 PanelPlaceholder 的居中侧边聊天空态，供宿主 ChildPane EmptySlot 复用。
+func BuildEmptyState(key string) {
+	feedback.EmptyState(feedback.EmptySpec{
+		Key:       key,
+		Icon:      icons.MessagesSquare,
+		IconSize:  30,
+		Title:     textPanelTitle,
+		Subtitle:  textEmptySubtitle,
+		SubSize:   theme.FontLabel,
+		Gap:       theme.Space8,
+		PadBottom: 24,
+	})
+}
+
+func extractInitialTabKey(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var env struct {
+		TabKey string `json:"tabKey,omitempty"`
+		Key    string `json:"key,omitempty"`
+	}
+	if !decodeJSON(raw, &env) {
+		return ""
+	}
+	return firstNonEmpty(env.TabKey, env.Key)
 }
 
 // BuildPanel 渲染单个顶层侧边聊天面板标签的正文视图（V09）。
@@ -65,12 +96,14 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 	initPending := extractCloseConfirmBanner(initState, initBindingTabID, initChildID)
 
 	ctrl := &panelController{
-		view:       v,
-		deps:       deps,
-		viewKey:    scopedViewKey("sidechat-panel", v),
-		r:          theme.Reader(),
-		mounted:    true,
-		boundTabID: initBindingTabID,
+		view:        v,
+		deps:        deps,
+		viewKey:     scopedViewKey("sidechat-panel", v),
+		r:           theme.Reader(),
+		mounted:     true,
+		tabKey:      extractInitialTabKey(v.InitialContext),
+		boundTabID:  initBindingTabID,
+		initDoneSig: ui.NewSignal(initChildID != "" || v.Call == nil),
 		stateSig: ui.NewSignalFunc(initState, func(a, b pluginapi.ChildSessionViewState) bool {
 			return reflect.DeepEqual(a, b)
 		}),
@@ -122,11 +155,15 @@ func (c *panelController) fetchInitialState() {
 	if c.view.TabID > 0 {
 		payload["tabId"] = c.view.TabID
 	}
+	if c.tabKey != "" {
+		payload["tabKey"] = c.tabKey
+	}
 	c.view.Call(rpcChildSessionState, marshalJSON(payload), func(res json.RawMessage, err error) {
 		// 因为请求发出期间可能已收到更新的推送事件，所以通过 eventSeq 防止旧 RPC 覆盖新状态。
 		if !c.mounted || c.eventSeq != reqSeq {
 			return
 		}
+		c.initDoneSig.Set(true)
 		if err != nil {
 			if isPanelStateEmpty(c.stateSig.Peek(), c.boundChildID()) && !isUnsupportedMethodError(err) {
 				c.errTextSig.Set(err.Error())
@@ -172,6 +209,7 @@ func (c *panelController) handleEvent(topic string, payload json.RawMessage) {
 }
 
 func (c *panelController) applyStateSnapshot(st pluginapi.ChildSessionViewState, injected panelInjectedDraft) {
+	c.initDoneSig.Set(true)
 	c.errTextSig.Set("")
 	childID, bindingTabID := resolvePanelSingleBinding(c.view, st, c.boundTabID)
 	c.boundTabID = bindingTabID
@@ -240,29 +278,12 @@ func (c *panelController) resolveParentSessionID() string {
 }
 
 func (c *panelController) buildRoot() {
-	rootAttrs := []s.Attr{
+	// 顶层多标签栏完全由宿主 panel/frame 渲染；本视图直接承载正文（含 AboveComposerSlot 任务条）与关闭确认。
+	// 始终保持 Width(Fill)/Grow(1)/MinHeight(0) 自然贴合宿主面板容器，严禁用固定像素宽高覆写，避免面板展开/收起动画帧滞后。
+	ui.Column().Key(c.viewKey).Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
 		s.Background(theme.ColorOf(c.r, palShell)),
-	}
-	if c.view.Width != nil {
-		rootAttrs = append(rootAttrs, s.Width(func() s.Length {
-			if w := c.view.Width.Get(); w > 0 {
-				return s.Px(w)
-			}
-			return s.Fill
-		}))
-	}
-	if c.view.Height != nil {
-		rootAttrs = append(rootAttrs, s.Height(func() s.Length {
-			if h := c.view.Height.Get(); h > 0 {
-				return s.Px(h)
-			}
-			return s.Fill
-		}))
-	}
-
-	// 顶层多标签栏完全由宿主 panel/frame 渲染；本视图直接承载正文（含 AboveComposerSlot 任务条）与关闭确认。
-	ui.Column().Key(c.viewKey).Style(rootAttrs...).Children(func() {
+	).Children(func() {
 		c.buildScopedShortcuts()
 		c.buildErrorBanner()
 		c.buildTopNoticeBanners()
@@ -313,7 +334,8 @@ func (c *panelController) buildMainBody() {
 	})
 }
 
-// buildEmptyBody 对齐 c9e681b7 PanelPlaceholder 绘制居中空态，不渲染次级标签栏或多余操作按钮。
+// buildEmptyBody 对齐 c9e681b7 PanelPlaceholder 绘制居中空态；
+// 仅在初始状态同步完成仍未绑定子会话且存在父会话时提供显式恢复入口，防止异常路径落入死空白。
 func (c *panelController) buildEmptyBody() {
 	titleFn := func() string {
 		if t := strings.TrimSpace(c.stateSig.Get().EmptyTitle); t != "" {
@@ -327,15 +349,32 @@ func (c *panelController) buildEmptyBody() {
 		}
 		return textEmptySubtitle()
 	}
-	feedback.EmptyState(feedback.EmptySpec{
-		Key:       c.viewKey + "-empty",
-		Icon:      icons.MessagesSquare,
-		IconSize:  30,
-		Title:     titleFn,
-		Subtitle:  subFn,
-		SubSize:   theme.FontLabel,
-		Gap:       theme.Space8,
-		PadBottom: 24,
+	ui.Column().Key(c.viewKey+"-empty-wrap").Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(theme.Space12),
+	).Children(func() {
+		feedback.EmptyState(feedback.EmptySpec{
+			Key:       c.viewKey + "-empty",
+			Icon:      icons.MessagesSquare,
+			IconSize:  30,
+			Title:     titleFn,
+			Subtitle:  subFn,
+			SubSize:   theme.FontLabel,
+			Gap:       theme.Space8,
+			PadBottom: 8,
+		})
+		ui.Show(func() bool {
+			return c.initDoneSig.Get() && c.view.Call != nil && firstNonEmpty(c.stateSig.Get().ParentSessionID, c.view.OwnerSessionID, c.view.SessionID) != ""
+		}, func() {
+			action.Button(action.ButtonSpec{
+				Key:      c.viewKey + "-empty-start",
+				Icon:     icons.Plus,
+				Label:    textStartSideChat,
+				Tone:     action.ToneSecondary,
+				Size:     action.SizeSM,
+				Disabled: func() bool { return c.busyActionSig.Get() != "" },
+				OnClick:  c.addTab,
+			})
+		})
 	})
 }
 

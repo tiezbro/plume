@@ -51,57 +51,6 @@ func newTrackedSecretHandlers(sealCalls, unsealCalls *atomic.Int32) []plugintest
 	}
 }
 
-func makeSettingsActionReq(t *testing.T, doc uischema.Document, actionID string, overrides map[string]any) pluginapi.UIActionRequest {
-	t.Helper()
-	vals := make(map[string]json.RawMessage)
-	var collect func([]uischema.Node)
-	collect = func(nodes []uischema.Node) {
-		for _, nd := range nodes {
-			switch nd.Kind {
-			case uischema.NodeInput, uischema.NodeSelect, uischema.NodeShortcut:
-				s, _ := nd.StringValue()
-				b, _ := json.Marshal(s)
-				vals[nd.ID] = b
-			case uischema.NodeToggle:
-				bv, _ := nd.BoolValue()
-				b, _ := json.Marshal(bv)
-				vals[nd.ID] = b
-			}
-			if len(nd.Children) > 0 {
-				collect(nd.Children)
-			}
-		}
-	}
-	collect(doc.Nodes)
-	for k, v := range overrides {
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Fatalf("marshal override %s: %v", k, err)
-		}
-		vals[k] = b
-	}
-	ev := uischema.ActionEvent{
-		DocumentID: doc.ID,
-		Slot:       doc.Slot,
-		Revision:   1,
-		ActionID:   actionID,
-		Values:     vals,
-	}
-	if err := uischema.ValidateAction(doc, ev); err != nil {
-		t.Fatalf("constructed ActionEvent failed ValidateAction: %v", err)
-	}
-	raw, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatalf("marshal ActionEvent: %v", err)
-	}
-	return pluginapi.UIActionRequest{
-		SurfaceID: settingsSlotID,
-		SlotID:    settingsSlotID,
-		ActionID:  actionID,
-		Payload:   raw,
-	}
-}
-
 func latestDocForSlot(t *testing.T, h *plugintest.Harness, slot uischema.SlotKind) (uischema.Document, []byte) {
 	t.Helper()
 	pubs := h.PublishedUIs()
@@ -155,20 +104,25 @@ func TestSecretsLifecycleVerifyBeforeSaveAndDisableBlocksUnseal(t *testing.T) {
 		SurfaceID: settingsSlotID,
 		SlotID:    settingsSlotID,
 		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI settings failed: %v", err)
 	}
-	doc, _ := latestDocForSlot(t, h, uischema.SlotNativeSettings)
 
-	// 1. 先验后存：Verify 失败时，绝不调用 secrets.seal，绝不写入 KV，且错误文档不含明文 PAT。
-	failReq := makeSettingsActionReq(t, doc, actionSaveAcct, map[string]any{
-		ctrlFormPlatform: string(PlatformGitHub),
-		ctrlFormBaseURL:  "https://github.com",
-		ctrlFormLabel:    "Work",
-		ctrlFormToken:    rawPAT,
+	// 1. 先验后存：Verify 失败时，绝不调用 secrets.seal，绝不写入 KV，且报错绝不含明文 PAT。
+	_, failErr := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsSave,
+		Args: mustMarshalJSON(t, map[string]any{
+			"platform": string(PlatformGitHub),
+			"baseUrl":  "https://github.com",
+			"label":    "Work",
+			"token":    rawPAT,
+			"enabled":  true,
+		}),
 	})
-	if err := h.TriggerUIAction(failReq); err != nil {
-		t.Fatalf("TriggerUIAction save (verify fail) returned transport error: %v", err)
+	if failErr == nil {
+		t.Fatal("Verify 失败时 pr.accounts.save 必须返回错误")
 	}
 	if sealCalls.Load() != 0 {
 		t.Fatalf("Verify 失败时绝不能调用 secrets.seal，实际=%d", sealCalls.Load())
@@ -176,24 +130,31 @@ func TestSecretsLifecycleVerifyBeforeSaveAndDisableBlocksUnseal(t *testing.T) {
 	if _, found := h.StoreValue(accountsKVKey); found {
 		t.Fatal("Verify 失败时绝不能将账号写入 KV")
 	}
-	docAfterFail, rawFailDoc := latestDocForSlot(t, h, uischema.SlotNativeSettings)
-	if strings.Contains(string(rawFailDoc), rawPAT) {
-		t.Fatalf("Verify 失败后的设置文档泄露明文 PAT：%s", string(rawFailDoc))
+	if strings.Contains(failErr.Error(), rawPAT) {
+		t.Fatalf("Verify 失败后的错误泄露明文 PAT：%v", failErr)
 	}
 
-	// 2. Verify 通过后经 secrets.seal 加密落盘，accounts 与 sealed_token 均不含明文。
+	// 2. Verify 通过后经 secrets.seal 加密落盘，accounts、sealed_token 与 RPC 响应均不含明文。
 	verifyAllow.Store(true)
-	okReq := makeSettingsActionReq(t, docAfterFail, actionSaveAcct, map[string]any{
-		ctrlFormPlatform: string(PlatformGitHub),
-		ctrlFormBaseURL:  "https://github.com",
-		ctrlFormLabel:    "Work",
-		ctrlFormToken:    rawPAT,
+	saveResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsSave,
+		Args: mustMarshalJSON(t, map[string]any{
+			"platform": string(PlatformGitHub),
+			"baseUrl":  "https://github.com",
+			"label":    "Work",
+			"token":    rawPAT,
+			"enabled":  true,
+		}),
 	})
-	if err := h.TriggerUIAction(okReq); err != nil {
-		t.Fatalf("TriggerUIAction save failed: %v", err)
+	if err != nil {
+		t.Fatalf("pr.accounts.save failed: %v", err)
 	}
 	if sealCalls.Load() != 1 {
 		t.Fatalf("Verify 通过后应恰好调用 1 次 secrets.seal，实际=%d", sealCalls.Load())
+	}
+	if strings.Contains(string(saveResp.Result), rawPAT) || strings.Contains(string(saveResp.Result), testCustomSealPrefix) {
+		t.Fatalf("账号 RPC 响应严禁回显明文或密文令牌：%s", string(saveResp.Result))
 	}
 	rawAccts, found := h.StoreValue(accountsKVKey)
 	if !found || strings.Contains(string(rawAccts), rawPAT) {
@@ -210,13 +171,14 @@ func TestSecretsLifecycleVerifyBeforeSaveAndDisableBlocksUnseal(t *testing.T) {
 	}
 
 	// 3. 停用账号后，刷新列表与工具查询均严禁调用 secrets.unseal。
-	docWithAcct, rawAcctDoc := latestDocForSlot(t, h, uischema.SlotNativeSettings)
-	if strings.Contains(string(rawAcctDoc), rawPAT) || strings.Contains(string(rawAcctDoc), testCustomSealPrefix) {
-		t.Fatalf("设置页文档严禁回显明文或密文令牌：%s", string(rawAcctDoc))
-	}
-	toggleID := prefixToggleAcct + accountControlSuffix(acctID)
-	disableReq := makeSettingsActionReq(t, docWithAcct, toggleID, map[string]any{toggleID: false})
-	if err := h.TriggerUIAction(disableReq); err != nil {
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsSetEnabled,
+		Args: mustMarshalJSON(t, map[string]any{
+			"id":      acctID,
+			"enabled": false,
+		}),
+	}); err != nil {
 		t.Fatalf("disable account failed: %v", err)
 	}
 	beforeUnseal := unsealCalls.Load()
@@ -239,14 +201,28 @@ func TestSecretsLifecycleVerifyBeforeSaveAndDisableBlocksUnseal(t *testing.T) {
 		t.Fatalf("停用账号期间严禁触发 secrets.unseal，before=%d after=%d", beforeUnseal, unsealCalls.Load())
 	}
 
-	// 4. 删除账号必须同步删除 KV 密文键。
-	docDisabled, _ := latestDocForSlot(t, h, uischema.SlotNativeSettings)
-	delID := prefixDeleteAcct + accountControlSuffix(acctID)
-	if err := h.TriggerUIAction(makeSettingsActionReq(t, docDisabled, delID, nil)); err != nil {
+	// 4. 删除账号必须同步删除 KV 密文键，且全过程不得发布任何旧 native_settings 声明式文档。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsDelete,
+		Args:      mustMarshalJSON(t, map[string]any{"id": acctID}),
+	}); err != nil {
 		t.Fatalf("delete account failed: %v", err)
 	}
 	if _, stillHasSealed := h.StoreValue(SealedTokenKey(acctID)); stillHasSealed {
 		t.Fatal("删除账号后必须同步清除 KV 中的密文令牌")
+	}
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) == 0 {
+			continue
+		}
+		doc, err := uischema.DecodeDocument(pub.Document)
+		if err != nil {
+			t.Fatalf("DecodeDocument failed: %v", err)
+		}
+		if doc.Slot == uischema.SlotNativeSettings {
+			t.Fatalf("native_settings 不得发布旧声明式文档: %s", string(pub.Document))
+		}
 	}
 }
 

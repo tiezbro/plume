@@ -30,13 +30,14 @@ type panelDraftCall struct {
 }
 
 type panelTestHarness struct {
-	calls     []panelTestRPC
-	callErr   map[string]error
-	stateResp json.RawMessage
-	emit      func(topic string, payload json.RawMessage)
-	unsubCnt  int
-	builtIDs  []string
-	drafts    []panelDraftCall
+	calls        []panelTestRPC
+	callErr      map[string]error
+	stateResp    json.RawMessage
+	emit         func(topic string, payload json.RawMessage)
+	unsubCnt     int
+	builtIDs     []string
+	lastChildCfg ChildPaneConfig
+	drafts       []panelDraftCall
 }
 
 func newPanelTestHarness() *panelTestHarness {
@@ -83,9 +84,15 @@ func (h *panelTestHarness) view(sessionID string, initPayload any, shownSig *ui.
 
 func (h *panelTestHarness) deps() Deps {
 	return Deps{
-		BuildChild: func(childSessionID string) {
+		BuildChild: func(childSessionID string, cfg ChildPaneConfig) {
 			h.builtIDs = append(h.builtIDs, childSessionID)
-			ui.Text("CHILD_STREAM:" + childSessionID).Key("test-child-" + childSessionID)
+			h.lastChildCfg = cfg
+			ui.Column().Key("test-child-wrap-" + childSessionID).Children(func() {
+				ui.Text("CHILD_STREAM:" + childSessionID).Key("test-child-" + childSessionID)
+				if cfg.RenderTurnFooter != nil {
+					cfg.RenderTurnFooter(480)
+				}
+			})
 		},
 		EngineMeta: func(provider string) (string, string, bool) {
 			if provider == "nova" {
@@ -537,4 +544,76 @@ func TestPanelWayBackDraftInParentAndVisibility(t *testing.T) {
 		t.Fatalf("provider_native task must never show WayBack button, texts=%q", ttRes.Texts())
 	}
 	settingsAssertCleanReactive(t, ttRes)
+}
+
+func TestPanelSubagentChildPaneHooksParity(t *testing.T) {
+	darkSig := ui.NewSignal(false)
+	h := newPanelTestHarness()
+	donePayload := map[string]any{
+		"parentSessionId": "sess-parent",
+		"sessionId":       "child-hooks-1",
+		"taskId":          "sa-hooks-1",
+		"title":           "检查回归风险",
+		"subtitle":        "review",
+		"state":           pluginapi.CollabTaskStateDone,
+		"origin":          pluginapi.CollabTaskOriginLocal,
+		"prompt":          "请核对所有变更并输出结构化结论。",
+		"resultText":      "全部检查通过，无阻断问题。",
+		"yielded":         map[string]any{"passed": true, "summary": "全部检查通过，无阻断问题。"},
+	}
+
+	tt := mountPanelTester(t, h.view("sess-parent", donePayload, nil), h.deps(), 480, 640, darkSig, nil)
+	cfg := h.lastChildCfg
+	if !cfg.ComposerDisabled || !cfg.ReadOnlyModelBadge {
+		t.Fatalf("done local subagent must disable composer and keep read-only model badge, got %+v", cfg)
+	}
+	if cfg.ModelBadgeTip == "" || cfg.Placeholder == "" {
+		t.Fatalf("expected non-empty ModelBadgeTip and Placeholder, got tip=%q ph=%q", cfg.ModelBadgeTip, cfg.Placeholder)
+	}
+	if cfg.EmptySlot == nil || cfg.RenderFirstUserMsg == nil || cfg.RenderTurnFooter == nil || cfg.FilterReplyText == nil {
+		t.Fatalf("all 6 ChildPaneConfig hooks must be non-nil: %+v", cfg)
+	}
+	// RenderTurnFooter 已自动挂载结构化报告摘要。
+	if !tt.HasText("全部检查通过，无阻断问题。") {
+		t.Fatalf("RenderTurnFooter must display structured report summary, texts=%q", tt.Texts())
+	}
+	// FilterReplyText 对匹配结构化结论的终末回复应去重返回空串，对非终末或不同正文应保留。
+	if got := cfg.FilterReplyText(1, true, "全部检查通过，无阻断问题。"); got != "" {
+		t.Fatalf("expected duplicate final reply suppressed, got %q", got)
+	}
+	if got := cfg.FilterReplyText(1, false, "全部检查通过，无阻断问题。"); got == "" {
+		t.Fatalf("non-last reply must not be suppressed")
+	}
+	if got := cfg.FilterReplyText(1, true, "补充细节说明"); got != "补充细节说明" {
+		t.Fatalf("unrelated reply must be preserved, got %q", got)
+	}
+
+	// 验证 RenderFirstUserMsg 在子流中用任务简报替换首条用户消息。
+	var renderedBrief bool
+	ttBrief := ui.NewTester(func() {
+		palSig := ui.NewSignal(theme.Compute(false, theme.AccentBlue, 0.6))
+		theme.Bind(palSig)
+		renderedBrief = cfg.RenderFirstUserMsg("", 1, 440)
+	}, 460, 260)
+	ttBrief.SetLocale("zh-Hans")
+	ttBrief.Frame()
+	if !renderedBrief || !ttBrief.HasText("请核对所有变更并输出结构化结论。") {
+		t.Fatalf("RenderFirstUserMsg must render collapsible task brief, rendered=%v texts=%q", renderedBrief, ttBrief.Texts())
+	}
+
+	// 运行态切换：ComposerDisabled 变为 false，Placeholder 切为插话提示。
+	h.emit(topicChildSessionUpdated, marshalJSON(map[string]any{
+		"parentSessionId": "sess-parent",
+		"sessionId":       "child-hooks-1",
+		"taskId":          "sa-hooks-1",
+		"title":           "检查回归风险",
+		"subtitle":        "review",
+		"state":           pluginapi.CollabTaskStateRunning,
+		"origin":          pluginapi.CollabTaskOriginLocal,
+	}))
+	tt.Frame()
+	if h.lastChildCfg.ComposerDisabled || !strings.Contains(h.lastChildCfg.Placeholder, "插话") {
+		t.Fatalf("running subagent must enable steer composer with steer placeholder, got %+v", h.lastChildCfg)
+	}
+	settingsAssertCleanReactive(t, tt)
 }

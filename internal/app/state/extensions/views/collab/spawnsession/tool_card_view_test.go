@@ -258,8 +258,8 @@ func TestStartedFlowRowNoBorderNoRunningBadgeAndClearsFailedOnUpdate(t *testing.
 		t.Fatalf("点击已启动过程行失败: %v", err)
 	}
 	tt.Frame()
-	if len(gestures) != 1 || gestures[0] != "open_session:child-1" {
-		t.Fatalf("应先向宿主签发 open_session 手势令牌，got=%v", gestures)
+	if len(gestures) != 1 || gestures[0] != "openSession:child-1" {
+		t.Fatalf("应先向宿主签发 openSession 手势令牌，got=%v", gestures)
 	}
 	if len(opened) != 1 || opened[0].method != rpcOpenSession {
 		t.Fatalf("期望调用 %s，got=%+v", rpcOpenSession, opened)

@@ -75,7 +75,7 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 
 	finalTitle := firstNonEmpty(resp.Title, in.Title)
 	finalName := firstNonEmpty(resp.Name, name)
-	det := s.buildHandOffDetails(s.currentLocale(run.Host), HandOffToolDetails{
+	det := HandOffToolDetails{
 		Title:            finalTitle,
 		Prompt:           plan,
 		Name:             finalName,
@@ -85,7 +85,7 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 		WorktreePath:     resp.WorktreePath,
 		WorktreeBranch:   resp.WorktreeBranch,
 		CreatedAt:        s.now().UnixMilli(),
-	})
+	}
 	detRaw, _ := json.Marshal(det)
 
 	return pluginapi.ToolResult{

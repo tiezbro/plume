@@ -14,6 +14,7 @@ import (
 const (
 	defaultCols    = 100
 	defaultRows    = 30
+	askAIMaxLines  = 200
 	rejectByOpText = "rejected by operator"
 )
 
@@ -53,8 +54,9 @@ type pageCtrl struct {
 	approvalRev    *ui.Signal[uint64]
 	tofuBusySig    *ui.Signal[bool]
 
-	sftpOpenSig *ui.Signal[bool]
-	sftp        *sftpState
+	sftpOpenSig      *ui.Signal[bool]
+	assistantOpenSig *ui.Signal[bool]
+	sftp             *sftpState
 
 	importGen   uint64
 	importModal *importModalState
@@ -66,21 +68,22 @@ func newPageCtrl(v pluginsurface.View, deps Deps, c *ui.Context, ws *sshWorkspac
 	decodeJSON(v.InitialContext, &ic)
 
 	ctrl := &pageCtrl{
-		v:              v,
-		deps:           deps,
-		ctx:            c,
-		ws:             ws,
-		initConnID:     strings.TrimSpace(ic.ConnectionID),
-		initHostID:     strings.TrimSpace(ic.HostID),
-		connectErrSig:  ui.NewSignal(""),
-		infoNoticeSig:  ui.NewSignal(""),
-		approvalDrafts: map[string]*ui.Signal[string]{},
-		approvalBusy:   map[string]bool{},
-		approvalRev:    ui.NewSignal(uint64(0)),
-		tofuBusySig:    ui.NewSignal(false),
-		sftpOpenSig:    ui.NewSignal(false),
-		sftp:           newSFTPState(),
-		importRev:      ui.NewSignal(uint64(0)),
+		v:                v,
+		deps:             deps,
+		ctx:              c,
+		ws:               ws,
+		initConnID:       strings.TrimSpace(ic.ConnectionID),
+		initHostID:       strings.TrimSpace(ic.HostID),
+		connectErrSig:    ui.NewSignal(""),
+		infoNoticeSig:    ui.NewSignal(""),
+		approvalDrafts:   map[string]*ui.Signal[string]{},
+		approvalBusy:     map[string]bool{},
+		approvalRev:      ui.NewSignal(uint64(0)),
+		tofuBusySig:      ui.NewSignal(false),
+		sftpOpenSig:      ui.NewSignal(false),
+		assistantOpenSig: ui.NewSignal(deps.BuildAssistant != nil),
+		sftp:             newSFTPState(),
+		importRev:        ui.NewSignal(uint64(0)),
 	}
 	if ctrl.initConnID != "" {
 		ws.SetActiveConnection(ctrl.initConnID)
@@ -388,9 +391,14 @@ func (ctrl *pageCtrl) askAI() {
 	if cid == "" {
 		return
 	}
+	excerpt := ""
+	if ctrl.deps.CaptureTerminalTail != nil {
+		excerpt = ctrl.deps.CaptureTerminalTail(cid, askAIMaxLines)
+	}
 	callRPC(ctrl.v, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
 		ActionID:     actionAskAI,
 		ConnectionID: cid,
+		Text:         excerpt,
 	}, func(raw json.RawMessage, err error) {
 		if ctrl.disposed {
 			return
@@ -400,14 +408,21 @@ func (ctrl *pageCtrl) askAI() {
 			return
 		}
 		var resp pluginapi.TerminalSessionActionResponse
-		if decodeJSON(raw, &resp) && strings.TrimSpace(resp.DraftText) != "" {
-			if ctrl.deps.CopyText != nil {
-				if cErr := ctrl.deps.CopyText(resp.DraftText); cErr != nil {
-					ctrl.setConnectError("", cErr.Error())
-					return
-				}
-				ctrl.setInfoNotice(peekMessages(ctrl.ctx).CommonCopied())
+		if !decodeJSON(raw, &resp) || strings.TrimSpace(resp.DraftText) == "" {
+			return
+		}
+		if ctrl.deps.BuildAssistant != nil || ctrl.deps.SendAssistantPrompt != nil {
+			ctrl.assistantOpenSig.Set(true)
+		}
+		if ctrl.deps.SendAssistantPrompt != nil && ctrl.deps.SendAssistantPrompt(resp.DraftText) {
+			return
+		}
+		if ctrl.deps.CopyText != nil {
+			if cErr := ctrl.deps.CopyText(resp.DraftText); cErr != nil {
+				ctrl.setConnectError("", cErr.Error())
+				return
 			}
+			ctrl.setInfoNotice(peekMessages(ctrl.ctx).CommonCopied())
 		}
 	})
 }

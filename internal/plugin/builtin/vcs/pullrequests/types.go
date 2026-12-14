@@ -20,6 +20,8 @@ const (
 	PluginID = "plume.pull-requests"
 	// RailPageID 为活动栏「拉取请求」独立页面的唯一槽位标识。
 	RailPageID = "pull-requests"
+	// PageSidebarSlotID 为「拉取请求」独立页专属侧栏的唯一槽位标识。
+	PageSidebarSlotID = "pull-requests-sidebar"
 	// ToolReadPullRequest 为注册给 Agent 的只读拉取请求详情工具名。
 	ToolReadPullRequest = "read_pull_request"
 )

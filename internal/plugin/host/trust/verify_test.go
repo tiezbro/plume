@@ -611,11 +611,14 @@ func TestVerifyReservedPlumeNamespaceDecisionMatrix(t *testing.T) {
 	_, err = NewVerifier().Verify(prettyManifest, thirdSig, policy)
 	assertPluginErr(t, err, pluginapi.CodeInvalidManifest, wantReservedMsg)
 
-	// 7. 官方密钥签发的非法 v2.2 清单（非法 SemVer / 未知字段 / 重复键）仍必须被 ParseManifest 拦截返 CodeInvalidManifest。
+	// 7. 官方密钥签发的非法 v2.2 清单（非法 SemVer / 未知字段 / 重复键 / I21 外置空入口大页及废弃 host_native/nativeView）仍必须被 ParseManifest 拦截返 CodeInvalidManifest。
 	badManifests := [][]byte{
 		mustMarshalNodeManifest(t, "plume.badver", "1.0", bundleBytes, nil),
 		[]byte(`{"manifestVersion":2,"id":"plume.dup","id":"plume.dup","version":"1.0.0","displayName":"Dup","api":{"major":2,"minMinor":0,"maxMinor":0},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}}}`),
 		[]byte(`{"manifestVersion":2,"id":"plume.unk","version":"1.0.0","displayName":"Unk","extraField":1,"api":{"major":2,"minMinor":0,"maxMinor":0},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}}}`),
+		[]byte(`{"manifestVersion":2,"id":"plume.noentry","version":"1.0.0","displayName":"NoEntry","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}},"uiSlots":[{"kind":"page","id":"ops","title":"Ops"}]}`),
+		[]byte(`{"manifestVersion":2,"id":"plume.legacy","version":"1.0.0","displayName":"Legacy","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}},"uiSlots":[{"kind":"panel","id":"p1","presentation":"host_native","nativeView":"diff_workspace"}]}`),
+		[]byte(`{"manifestVersion":2,"id":"plume.legacy2","version":"1.0.0","displayName":"Legacy2","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}},"uiSlots":[{"kind":"panel","id":"p1","presentation":"host_native"}]}`),
 	}
 	for i, badRaw := range badManifests {
 		sig, serr := SignManifest(badRaw, "k-official", officialPriv)
@@ -625,6 +628,14 @@ func TestVerifyReservedPlumeNamespaceDecisionMatrix(t *testing.T) {
 		_, verr := NewVerifier().Verify(badRaw, sig, policy)
 		assertPluginErr(t, verr, pluginapi.CodeInvalidManifest, "")
 		_ = i
+	}
+	// 非保留外置包（OriginLocal）携带空入口面板或废弃 host_native/nativeView 同样在 VerifyForOrigin 边界返 CodeInvalidManifest。
+	for _, badExt := range [][]byte{
+		[]byte(`{"manifestVersion":2,"id":"com.acme.noentry","version":"1.0.0","displayName":"NoEntry","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}},"uiSlots":[{"kind":"panel","id":"p1","title":"Panel"}]}`),
+		[]byte(`{"manifestVersion":2,"id":"com.acme.legacy","version":"1.0.0","displayName":"Legacy","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + artSHA + `"}},"uiSlots":[{"kind":"tool_card","id":"c1","presentation":"host_native","nativeView":"summary_card"}]}`),
+	} {
+		_, verr := VerifyForOrigin(OriginLocal, pluginDir, badExt, nil, policy)
+		assertPluginErr(t, verr, pluginapi.CodeInvalidManifest, "")
 	}
 
 	// 8. IsPolicyTrustingManifest：对 plume.* 要求 !unsigned 且匹配键 AllowReservedPlume==true。

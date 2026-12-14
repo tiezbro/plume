@@ -1,4 +1,4 @@
-// cards.go 定义 send_message 回执卡片（SendMessageDetails / SummaryCard）构建、
+// cards.go 定义 send_message 回执业务详情（SendMessageDetails）构建、
 // ui.mount 上下文解析、回执五态统计聚合与工具输出纯文本格式化辅助函数。
 package sessions
 
@@ -9,49 +9,22 @@ import (
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-// SummaryCardAction 描述宿主通用 NativeViewSummaryCard 卡片上的交互动作按钮。
-// 跳转目标会话统一声明 hostAction="openSession" 并同时携带 target / targetKind / targetSessionId 字段。
-type SummaryCardAction struct {
-	ID              string         `json:"id"`
-	Label           string         `json:"label"`
-	Icon            string         `json:"icon,omitempty"`
-	Tooltip         string         `json:"tooltip,omitempty"`
-	HostAction      string         `json:"hostAction,omitempty"`
-	Target          string         `json:"target,omitempty"`
-	TargetKind      string         `json:"targetKind,omitempty"`
-	TargetSessionID string         `json:"targetSessionId,omitempty"`
-	Payload         map[string]any `json:"payload,omitempty"`
-	RPCMethod       string         `json:"rpcMethod,omitempty"`
-	RPCArgs         map[string]any `json:"rpcArgs,omitempty"`
-}
-
-// SummaryCard 描述供宿主通用 NativeViewSummaryCard 原生渲染器消费的卡片协议载荷。
-type SummaryCard struct {
-	Title         string             `json:"title"`
-	Icon          string             `json:"icon,omitempty"`
-	Status        string             `json:"status,omitempty"`
-	StatusTone    string             `json:"statusTone,omitempty"`
-	Preview       string             `json:"preview,omitempty"`
-	Body          string             `json:"body,omitempty"`
-	ErrorText     string             `json:"errorText,omitempty"`
-	PrimaryAction *SummaryCardAction `json:"primaryAction,omitempty"`
-}
-
-// SendMessageDetails 序列化写入 send_message 的 ToolResult.Details 及 ui.publish 载荷，
-// 同时兼容原有回执字段（letterId/fromSession/toSession/toLabel/toName/preview/fate/reason）与通用 summaryCard 对象。
+// SendMessageDetails 序列化写入 send_message 的 ToolResult.Details 及 card.updated 实时推送载荷，
+// 直接承载完整业务回执字段供宿主原生视图 send-message-card 消费。
 type SendMessageDetails struct {
-	LetterID    string       `json:"letterId"`
-	FromSession string       `json:"fromSession"`
-	ToSession   string       `json:"toSession"`
-	ToLabel     string       `json:"toLabel"`
-	ToName      string       `json:"toName,omitempty"`
-	Preview     string       `json:"preview,omitempty"`
-	Fate        string       `json:"fate"`
-	Reason      string       `json:"reason,omitempty"`
-	SummaryCard *SummaryCard `json:"summaryCard,omitempty"`
+	LetterID    string `json:"letterId"`
+	FromSession string `json:"fromSession"`
+	ToSession   string `json:"toSession"`
+	ToLabel     string `json:"toLabel"`
+	ToName      string `json:"toName,omitempty"`
+	Preview     string `json:"preview,omitempty"`
+	Body        string `json:"body,omitempty"`
+	Fate        string `json:"fate"`
+	Reason      string `json:"reason,omitempty"`
+	IsError     bool   `json:"isError,omitempty"`
+	ErrorText   string `json:"errorText,omitempty"`
 }
 
 type sendCardInput struct {
@@ -85,14 +58,11 @@ type mountCardContext struct {
 	Summary     string
 }
 
-func buildSendDetailsAndCard(locale string, in sendCardInput) SendMessageDetails {
-	txt := textsForLocale(locale)
-
+func buildSendDetails(in sendCardInput) SendMessageDetails {
 	status := resolveCardSentStatus(in)
-	statusLabel, statusTone := txt.statusAppearance(status)
 
 	toSession := strings.TrimSpace(in.ToSession)
-	toLabel := firstNonEmpty(in.ToLabel, in.ToName, in.InputTo, toSession, txt.targetFallback)
+	toLabel := firstNonEmpty(in.ToLabel, in.ToName, in.InputTo, toSession)
 	body := strings.TrimSpace(in.Body)
 	preview := strings.TrimSpace(in.Preview)
 	if preview == "" {
@@ -103,33 +73,12 @@ func buildSendDetailsAndCard(locale string, in sendCardInput) SendMessageDetails
 	}
 
 	rawReason := strings.TrimSpace(in.Reason)
+	errText := strings.TrimSpace(in.ErrorText)
 	if rawReason == "" && in.IsError {
-		rawReason = strings.TrimSpace(in.ErrorText)
+		rawReason = errText
 	}
-	reasonDisplay := txt.reasonLabel(rawReason)
-
-	card := SummaryCard{
-		Title:      txt.sentToPrefix + toLabel,
-		Icon:       "send",
-		Status:     statusLabel,
-		StatusTone: string(statusTone),
-		Preview:    preview,
-		Body:       body,
-	}
-	if reasonDisplay != "" && (status == SentUndelivered || status == SentHeld) {
-		card.ErrorText = reasonDisplay
-	}
-	if toSession != "" {
-		card.PrimaryAction = &SummaryCardAction{
-			ID:              primaryActionJumpID,
-			Label:           txt.jumpToSession,
-			Icon:            primaryActionJumpIcon,
-			Tooltip:         txt.jumpToSession,
-			HostAction:      string(uischema.HostActionOpenSession),
-			Target:          toSession,
-			TargetKind:      "session",
-			TargetSessionID: toSession,
-		}
+	if errText == "" && in.IsError {
+		errText = rawReason
 	}
 
 	fate := strings.TrimSpace(in.Fate)
@@ -144,9 +93,11 @@ func buildSendDetailsAndCard(locale string, in sendCardInput) SendMessageDetails
 		ToLabel:     toLabel,
 		ToName:      strings.TrimSpace(in.ToName),
 		Preview:     preview,
+		Body:        body,
 		Fate:        fate,
 		Reason:      rawReason,
-		SummaryCard: &card,
+		IsError:     in.IsError,
+		ErrorText:   errText,
 	}
 }
 
@@ -211,12 +162,13 @@ func parseMountCardContext(raw json.RawMessage) mountCardContext {
 			out.ToLabel = firstNonEmpty(out.ToLabel, det.ToLabel)
 			out.ToName = firstNonEmpty(out.ToName, det.ToName)
 			out.Preview = firstNonEmpty(out.Preview, det.Preview)
+			out.Body = firstNonEmpty(out.Body, det.Body)
 			out.Fate = firstNonEmpty(out.Fate, det.Fate)
 			out.Reason = firstNonEmpty(out.Reason, det.Reason)
-			if det.SummaryCard != nil {
-				out.Body = firstNonEmpty(out.Body, det.SummaryCard.Body)
-				out.Preview = firstNonEmpty(out.Preview, det.SummaryCard.Preview)
+			if det.IsError {
+				out.IsError = true
 			}
+			out.Result = firstNonEmpty(out.Result, det.ErrorText)
 		}
 	}
 

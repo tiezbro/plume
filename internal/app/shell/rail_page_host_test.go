@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -42,18 +43,25 @@ func mountRailPageHostFixture(t *testing.T, h *harness, pluginID, slotID, title 
 	}
 	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
 	t.Cleanup(mgr.Close)
-	mgr.RegisterNativeView(pluginui.NativeViewKey{
-		Slot: pluginapi.UISlotPage,
-		Kind: pluginapi.NativeViewSummaryCard,
-	}, func(c pluginui.NativeViewContext) {
-		f.lastPageID = c.SurfaceID
-		f.lastW = c.Width
-		f.lastH = c.Height
-		ui.Column().Key("test-rail-page-"+c.SurfaceID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8)).Children(func() {
-			ui.Text("RAIL-PAGE-BODY:"+c.SurfaceID).Style(s.FontSize(16), s.TextColor(theme.Peek().Ink))
+	if err := mgr.RegisterNativeView(pluginui.NativeViewKey{
+		PluginID: f.pluginID,
+		Slot:     pluginapi.UISlotPage,
+		SlotID:   f.slotID,
+	}, func(v pluginsurface.View) {
+		f.lastPageID = v.SurfaceID
+		if v.Width != nil {
+			f.lastW = v.Width.Peek()
+		}
+		if v.Height != nil {
+			f.lastH = v.Height.Peek()
+		}
+		ui.Column().Key("test-rail-page-"+v.SurfaceID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8)).Children(func() {
+			ui.Text("RAIL-PAGE-BODY:"+v.SurfaceID).Style(s.FontSize(16), s.TextColor(theme.Peek().Ink))
 			ui.Text("插件独立页正文内容").Style(s.FontSize(13), s.TextColor(theme.Peek().InkMuted))
 		})
-	})
+	}); err != nil {
+		t.Fatalf("RegisterNativeView failed: %v", err)
+	}
 	f.adapter = pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager:  mgr,
 		Surfaces: h.app.PluginSurfaces,
@@ -63,16 +71,15 @@ func mountRailPageHostFixture(t *testing.T, h *harness, pluginID, slotID, title 
 			}
 			return []pluginui.ExternalSlotEntry{{
 				PluginID:    f.pluginID,
+				Origin:      "builtin",
 				DisplayName: f.title,
 				Generation:  "g1",
 				Slot: pluginapi.UISlotDecl{
-					Kind:         pluginapi.UISlotPage,
-					ID:           f.slotID,
-					Title:        f.title,
-					Icon:         "clock",
-					Order:        10,
-					Presentation: pluginapi.PresentationHostNative,
-					NativeView:   pluginapi.NativeViewSummaryCard,
+					Kind:  pluginapi.UISlotPage,
+					ID:    f.slotID,
+					Title: f.title,
+					Icon:  "clock",
+					Order: 10,
 				},
 			}}
 		},

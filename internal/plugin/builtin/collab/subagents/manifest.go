@@ -15,13 +15,13 @@ const (
 	// DefaultVersion 是子智能体纯契约插件的默认正式版本号。
 	DefaultVersion = "1.0.0"
 
-	// PanelSlotID 是右侧子智能体面板槽位标识（host_native / child_session）。
+	// PanelSlotID 是右侧子智能体面板槽位标识。
 	PanelSlotID = "subagents"
-	// SettingsSlotID 是子智能体原生设置页槽位与文档标识（native_settings）。
+	// SettingsSlotID 是子智能体原生设置页槽位标识（native_settings）。
 	SettingsSlotID = "settings"
 	// StartPaneSlotID 是开始页子智能体任务摘要槽位标识（start_pane_item）。
 	StartPaneSlotID = "subagents-tasks"
-	// ToolCardSlotID 是 task 工具摘要卡片槽位标识（host_native / summary_card）。
+	// ToolCardSlotID 是 task 工具原生卡片槽位标识。
 	ToolCardSlotID = "subagent-task-card"
 	// MentionsSlotID 是 @角色提及槽位标识（mentions）。
 	MentionsSlotID = "subagents-mentions"
@@ -55,8 +55,10 @@ const (
 
 	pluginPriority       = 20
 	interceptOrder       = 20
+	rpcChildSessionState = "child_session.state"
 	childSessionEvt      = "child_session.updated"
-	summaryCardUpdateEvt = "summary_card.updated"
+	cardUpdatedEvt       = "card.updated"
+	settingsUpdatedEvt   = "settings.updated"
 	workspaceAgentsDir   = ".plume/agents"
 
 	kvKeyChoices     = "choices"
@@ -128,40 +130,12 @@ type uiTexts struct {
 	stateFailed  string
 	stateStopped string
 
-	openPanel        string
 	stopTask         string
 	readOnlyBadge    string
 	providerNative   string
 	steerPlaceholder string
 	emptyTitle       string
 	emptyDesc        string
-
-	settingsRoleSection   string
-	settingsSelectRole    string
-	settingsRoleEnabled   string
-	settingsModelLabel    string
-	settingsModelHolder   string
-	settingsThinkingLabel string
-	settingsSaveChoice    string
-	settingsThinkingDef   string
-
-	settingsEditorSection string
-	settingsNewRole       string
-	settingsRoleName      string
-	settingsRoleNamePH    string
-	settingsRoleDesc      string
-	settingsRoleDescPH    string
-	settingsRoleReadOnly  string
-	settingsRoleTools     string
-	settingsRoleToolsPH   string
-	settingsRolePrompt    string
-	settingsRolePromptPH  string
-	settingsSaveRole      string
-	settingsDeleteRole    string
-
-	sourceBuiltin   string
-	sourceUser      string
-	sourceWorkspace string
 }
 
 var zhTexts = uiTexts{
@@ -177,40 +151,12 @@ var zhTexts = uiTexts{
 	stateFailed:  "失败",
 	stateStopped: "已停止",
 
-	openPanel:        "查看子智能体",
 	stopTask:         "停止任务",
 	readOnlyBadge:    "只读",
 	providerNative:   "外部引擎原生",
 	steerPlaceholder: "向运行中的子智能体追加引导…",
 	emptyTitle:       "暂无子智能体任务",
 	emptyDesc:        "主会话通过 task 工具派发子任务后，可在此实时查看子对话流、工具活动与结构化汇报。",
-
-	settingsRoleSection:   "角色列表与模型配置",
-	settingsSelectRole:    "选择角色",
-	settingsRoleEnabled:   "启用该角色",
-	settingsModelLabel:    "模型覆写（留空沿用默认）",
-	settingsModelHolder:   "例如 claude-sonnet-4-5",
-	settingsThinkingLabel: "思考深度覆写",
-	settingsSaveChoice:    "保存角色配置",
-	settingsThinkingDef:   "跟随默认",
-
-	settingsEditorSection: "自定义角色编辑器",
-	settingsNewRole:       "新建角色",
-	settingsRoleName:      "角色名称",
-	settingsRoleNamePH:    "小写字母、数字或连字符，例如 auditor",
-	settingsRoleDesc:      "角色简介",
-	settingsRoleDescPH:    "一句话描述该角色负责的任务范围",
-	settingsRoleReadOnly:  "强制只读（禁用写文件与命令执行）",
-	settingsRoleTools:     "工具白名单（逗号分隔，* 表示全部）",
-	settingsRoleToolsPH:   "例如 read, glob, grep, ls",
-	settingsRolePrompt:    "系统提示词",
-	settingsRolePromptPH:  "描述该角色的职责、检查标准与交付要求",
-	settingsSaveRole:      "保存自定义角色",
-	settingsDeleteRole:    "删除自定义角色",
-
-	sourceBuiltin:   "内置",
-	sourceUser:      "自定义",
-	sourceWorkspace: "工作区",
 }
 
 var enTexts = uiTexts{
@@ -226,40 +172,12 @@ var enTexts = uiTexts{
 	stateFailed:  "Failed",
 	stateStopped: "Stopped",
 
-	openPanel:        "Open Subagent",
 	stopTask:         "Stop Task",
 	readOnlyBadge:    "Read-only",
 	providerNative:   "Provider Native",
 	steerPlaceholder: "Steer running subagent…",
 	emptyTitle:       "No subagent tasks yet",
 	emptyDesc:        "Dispatch a subagent via the task tool to inspect its live conversation, tool activity, and structured report here.",
-
-	settingsRoleSection:   "Roles & Model Overrides",
-	settingsSelectRole:    "Select role",
-	settingsRoleEnabled:   "Enable this role",
-	settingsModelLabel:    "Model override (blank for default)",
-	settingsModelHolder:   "e.g. claude-sonnet-4-5",
-	settingsThinkingLabel: "Thinking effort override",
-	settingsSaveChoice:    "Save role config",
-	settingsThinkingDef:   "Default",
-
-	settingsEditorSection: "Custom Role Editor",
-	settingsNewRole:       "New role",
-	settingsRoleName:      "Role name",
-	settingsRoleNamePH:    "lowercase letters, digits, or hyphens, e.g. auditor",
-	settingsRoleDesc:      "Description",
-	settingsRoleDescPH:    "One-sentence summary of what this role handles",
-	settingsRoleReadOnly:  "Strict read-only (disable file writes and shell exec)",
-	settingsRoleTools:     "Tool allowlist (comma-separated, or * for all)",
-	settingsRoleToolsPH:   "e.g. read, glob, grep, ls",
-	settingsRolePrompt:    "System prompt",
-	settingsRolePromptPH:  "Describe the role's responsibilities and output expectations",
-	settingsSaveRole:      "Save custom role",
-	settingsDeleteRole:    "Delete custom role",
-
-	sourceBuiltin:   "Built-in",
-	sourceUser:      "Custom",
-	sourceWorkspace: "Workspace",
 }
 
 func textsForLocale(locale string) uiTexts {
@@ -281,17 +199,6 @@ func (t uiTexts) stateAppearance(state pluginapi.CollabTaskState) (string, uisch
 		return t.stateFailed, uischema.ToneDanger
 	default:
 		return t.stateStopped, uischema.ToneWarning
-	}
-}
-
-func (t uiTexts) sourceLabel(src RoleSource) string {
-	switch src {
-	case RoleSourceWorkspace:
-		return t.sourceWorkspace
-	case RoleSourceUser:
-		return t.sourceUser
-	default:
-		return t.sourceBuiltin
 	}
 }
 
@@ -409,13 +316,11 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotPanel,
-				ID:           PanelSlotID,
-				Title:        zhTexts.panelTitle,
-				Icon:         "bot",
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewChildSession,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotPanel,
+				ID:    PanelSlotID,
+				Title: zhTexts.panelTitle,
+				Icon:  "bot",
+				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotStartPaneItem,
@@ -425,14 +330,12 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Order: pluginPriority,
 			},
 			{
-				Kind:         pluginapi.UISlotToolCard,
-				ID:           ToolCardSlotID,
-				Title:        zhTexts.cardTitle,
-				Icon:         "bot",
-				Tools:        []string{ToolTask, "subagent"},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewSummaryCard,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotToolCard,
+				ID:    ToolCardSlotID,
+				Title: zhTexts.cardTitle,
+				Icon:  "bot",
+				Tools: []string{ToolTask, "subagent"},
+				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotNativeSettings,

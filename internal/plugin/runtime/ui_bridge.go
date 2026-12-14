@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -20,21 +18,19 @@ import (
 	"plume/internal/ui/engines/pluginsurface"
 )
 
+type surfaceSlotKey struct{ pluginID, surfaceID string }
+
 type uiBridgeCallbacks struct {
 	toolLines               manifestRuleSyncer[uischema.ToolLineRule]
 	skins                   manifestRuleSyncer[uischema.SkinManifest]
 	replyTransforms         manifestRuleSyncer[uischema.ReplyTransformRule]
+	mountedSlotKinds        map[surfaceSlotKey]pluginapi.UISlotKind
 	onProvidersChanged      func(pluginID string)
 	onEngineCommandsChanged func(pluginID string)
 }
 
 // InvokeUIRPC 将视图或静态命令发起的远端调用转发至目标插件后端。
-func (rt *Runtime) InvokeUIRPC(
-	ctx context.Context,
-	pluginID, instanceGeneration string,
-	mountSeq uint64,
-	req pluginapi.UIRPCRequest,
-) (pluginapi.UIRPCResponse, error) {
+func (rt *Runtime) InvokeUIRPC(ctx context.Context, pluginID, instanceGeneration string, mountSeq uint64, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
 	if rt == nil || rt.host == nil {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
@@ -46,7 +42,19 @@ func (rt *Runtime) MountUI(ctx context.Context, pluginID string, req pluginapi.U
 	if rt == nil || rt.host == nil {
 		return nil, "", pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
-	return rt.host.MountUI(ctx, pluginID, req)
+	raw, gen, err := rt.host.MountUI(ctx, pluginID, req)
+	if err == nil {
+		rt.recordMountedSurfaceSlot(pluginID, req.SurfaceID, req.Kind)
+	}
+	return raw, gen, err
+}
+
+// InstanceGeneration 返回指定插件当前活跃运行实例的唯一实例代际标签（未运行或不存在时返回 "", false）。
+func (rt *Runtime) InstanceGeneration(pluginID string) (string, bool) {
+	if rt == nil || rt.host == nil {
+		return "", false
+	}
+	return rt.host.InstanceGeneration(strings.TrimSpace(pluginID))
 }
 
 // UnmountUI 通知目标插件卸载指定实例代际的视图槽位。
@@ -63,92 +71,6 @@ func (rt *Runtime) StagedUIAssets(pluginID string) (dir, generation string, asse
 		return "", "", nil, false
 	}
 	return rt.host.StagedUIAssets(pluginID)
-}
-
-// OpenUIAsset 尝试从已注册内置契约插件的 UIFiles fs.FS 打开只读 UI 静态资源；
-// 非内置契约插件或未绑定 UIFiles 时返回 ok=false，由上层继续读取外部插件 staging 目录。
-func (rt *Runtime) OpenUIAsset(pluginID, relPath string) (rc io.ReadCloser, size int64, ok bool, err error) {
-	if rt == nil || rt.host == nil {
-		return nil, 0, false, nil
-	}
-	pid := strings.TrimSpace(pluginID)
-	if pid == "" {
-		return nil, 0, false, nil
-	}
-	fsys, assets, isBuiltin := rt.host.BuiltinUIAssetsFS(pid)
-	cleanRel := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
-	if !pluginapi.IsSafeRelativePath(cleanRel) {
-		if !isBuiltin || fsys == nil {
-			return nil, 0, false, nil
-		}
-		return nil, 0, true, fmt.Errorf("unsafe ui asset path: %w", fs.ErrPermission)
-	}
-	if !isBuiltin || fsys == nil {
-		return nil, 0, false, nil
-	}
-
-	var candidates []string
-	if len(assets) > 0 {
-		prefixed := cleanRel
-		if !strings.HasPrefix(prefixed, "ui/") {
-			prefixed = "ui/" + cleanRel
-		}
-		matched := ""
-		for _, a := range assets {
-			if ap := strings.TrimSpace(a.Path); pluginapi.IsSafeRelativePath(ap) && (ap == cleanRel || ap == prefixed) {
-				matched = ap
-				break
-			}
-		}
-		if matched == "" {
-			return nil, 0, true, fs.ErrNotExist
-		}
-		candidates = append(candidates, matched)
-		if stripped := strings.TrimPrefix(matched, "ui/"); stripped != matched && pluginapi.IsSafeRelativePath(stripped) {
-			candidates = append(candidates, stripped)
-		}
-	} else {
-		candidates = append(candidates, cleanRel)
-		if strings.HasPrefix(cleanRel, "ui/") {
-			if stripped := strings.TrimPrefix(cleanRel, "ui/"); pluginapi.IsSafeRelativePath(stripped) {
-				candidates = append(candidates, stripped)
-			}
-		} else {
-			if prefixed := "ui/" + cleanRel; pluginapi.IsSafeRelativePath(prefixed) {
-				candidates = append(candidates, prefixed)
-			}
-		}
-	}
-
-	var lastErr error
-	for _, cand := range candidates {
-		f, openErr := fsys.Open(cand)
-		if openErr != nil {
-			lastErr = openErr
-			continue
-		}
-		info, statErr := f.Stat()
-		if statErr != nil {
-			_ = f.Close() // 只读 fs.FS 文件句柄关闭失败无可恢复动作
-			return nil, 0, true, statErr
-		}
-		if info.IsDir() || !info.Mode().IsRegular() {
-			_ = f.Close() // 拒绝目录或非常规资源并回收句柄
-			return nil, 0, true, fmt.Errorf("ui asset %q is not a regular file: %w", cand, fs.ErrPermission)
-		}
-		if info.Size() < 0 || info.Size() > pluginapi.MaxUIAssetsTotalBytes {
-			_ = f.Close() // 超出单个 UI 资产上限时立即关闭并报错
-			return nil, info.Size(), true, pluginapi.NewError(
-				pluginapi.CodeQuotaExceeded,
-				fmt.Sprintf("ui asset exceeds %d byte limit", pluginapi.MaxUIAssetsTotalBytes),
-			)
-		}
-		return f, info.Size(), true, nil
-	}
-	if lastErr != nil && !errors.Is(lastErr, fs.ErrNotExist) {
-		return nil, 0, true, lastErr
-	}
-	return nil, 0, true, fs.ErrNotExist
 }
 
 // OnAction 异步在后台核对实例代际、表面与会话作用域并派发原生轻槽位 UI 动作，绝不在主 UI 线程阻塞等待 IPC。
@@ -195,12 +117,7 @@ func (rt *Runtime) deliverSnapshot(docs []pluginhost.PublishedDocument) {
 	setter(surfaces)
 }
 
-func (rt *Runtime) verifyHostActionGesture(
-	ctx context.Context,
-	pluginID string,
-	req pluginapi.UIHostActionRequest,
-	act uischema.HostAction,
-) error {
+func (rt *Runtime) verifyHostActionGesture(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest, act uischema.HostAction) error {
 	rt.mu.RLock()
 	verifier := rt.hostActionGestureVerifier
 	rt.mu.RUnlock()
@@ -235,6 +152,11 @@ func (rt *Runtime) SetHostActionBridge(fn func(ctx context.Context, pluginID str
 		act, err := decodeHostActionRequest(req)
 		if err != nil {
 			return nil, err
+		}
+		if act.Kind == uischema.HostActionSend {
+			if err := rt.verifySendHostActionSlot(pluginID, req.SurfaceID); err != nil {
+				return nil, err
+			}
 		}
 		if act.RequiresGesture() {
 			if err := rt.verifyHostActionGesture(ctx, pluginID, req, act); err != nil {
@@ -540,6 +462,11 @@ func (rt *Runtime) notifyEngineCommandsChanged(pluginID string) {
 }
 
 func (rt *Runtime) syncToolLineRules(pluginID string, active bool, slots []pluginapi.UISlotDecl) {
+	if !active {
+		if pid := strings.TrimSpace(pluginID); pid != "" {
+			rt.deleteMountedSurfaceSlots(func(k surfaceSlotKey) bool { return k.pluginID == pid })
+		}
+	}
 	syncManifestRules(rt, &rt.uiBridge.toolLines, pluginID, active, slots, rt.extractToolLineRules)
 }
 
@@ -582,7 +509,90 @@ func (rt *Runtime) extractToolLineRules(slots []pluginapi.UISlotDecl) []uischema
 }
 
 func (rt *Runtime) pruneRemovedToolLineOwners(seenIDs map[string]struct{}) {
+	rt.deleteMountedSurfaceSlots(func(k surfaceSlotKey) bool {
+		_, ok := seenIDs[k.pluginID]
+		return !ok
+	})
 	pruneManifestRuleOwners(rt, &rt.uiBridge.toolLines, seenIDs)
+}
+
+func (rt *Runtime) deleteMountedSurfaceSlots(match func(surfaceSlotKey) bool) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	for k := range rt.uiBridge.mountedSlotKinds {
+		if match(k) {
+			delete(rt.uiBridge.mountedSlotKinds, k)
+		}
+	}
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) recordMountedSurfaceSlot(pluginID, surfaceID string, kind pluginapi.UISlotKind) {
+	pid, sid := strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
+	if rt == nil || pid == "" || sid == "" || kind == "" {
+		return
+	}
+	rt.mu.Lock()
+	if rt.uiBridge.mountedSlotKinds == nil {
+		rt.uiBridge.mountedSlotKinds = map[surfaceSlotKey]pluginapi.UISlotKind{}
+	}
+	rt.uiBridge.mountedSlotKinds[surfaceSlotKey{pid, sid}] = kind
+	rt.mu.Unlock()
+}
+
+// isSendAllowedHostActionSlot 与 pluginui.isSendAllowedSlot 保持一致，仅允许顶层对话/请求卡片槽位发起 send。
+func isSendAllowedHostActionSlot(slot uischema.SlotKind) bool {
+	switch slot {
+	case uischema.SlotToolCard, uischema.SlotRequestCard, uischema.SlotConversationCard, uischema.SlotAgentDelivery:
+		return true
+	}
+	return false
+}
+
+func (rt *Runtime) verifySendHostActionSlot(pluginID, surfaceID string) error {
+	if slot, ok := rt.resolveHostActionSlotKind(pluginID, surfaceID); ok && isSendAllowedHostActionSlot(slot) {
+		return nil
+	}
+	return pluginapi.NewError(pluginapi.CodePermissionDenied, "send action is only allowed from top-level conversation or request cards")
+}
+
+func (rt *Runtime) resolveHostActionSlotKind(pluginID, surfaceID string) (uischema.SlotKind, bool) {
+	pid, sid := strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
+	if rt == nil || pid == "" || sid == "" {
+		return "", false
+	}
+	rt.mu.RLock()
+	mountedKind := rt.uiBridge.mountedSlotKinds[surfaceSlotKey{pid, sid}]
+	rt.mu.RUnlock()
+	if mountedKind != "" {
+		return uischema.SlotKind(mountedKind), true
+	}
+	if rt.host == nil {
+		return "", false
+	}
+	for _, entry := range rt.host.List().Plugins {
+		if entry.ID != pid {
+			continue
+		}
+		var prefixKind uischema.SlotKind
+		for _, slot := range entry.UISlots {
+			slotID := strings.TrimSpace(slot.ID)
+			if slotID == "" {
+				continue
+			}
+			extKey := "ext:" + pid + ":" + slotID
+			if sid == slotID || sid == extKey {
+				return uischema.SlotKind(slot.Kind), true
+			}
+			if prefixKind == "" && strings.HasPrefix(sid, extKey+":") {
+				prefixKind = uischema.SlotKind(slot.Kind)
+			}
+		}
+		return prefixKind, prefixKind != ""
+	}
+	return "", false
 }
 
 func decodeHostActionRequest(req pluginapi.UIHostActionRequest) (uischema.HostAction, error) {
@@ -609,20 +619,13 @@ func decodeHostActionRequest(req pluginapi.UIHostActionRequest) (uischema.HostAc
 				act.GestureToken = gestureToken
 			}
 		} else {
-			act = uischema.HostAction{
-				Kind:         actionKind,
-				Payload:      obj,
-				GestureToken: gestureToken,
-			}
+			act = uischema.HostAction{Kind: actionKind, Payload: obj, GestureToken: gestureToken}
 			if t, ok := obj["target"].(string); ok {
 				act.Target = strings.TrimSpace(t)
 			}
 		}
 	} else {
-		act = uischema.HostAction{
-			Kind:         actionKind,
-			GestureToken: gestureToken,
-		}
+		act = uischema.HostAction{Kind: actionKind, GestureToken: gestureToken}
 	}
 
 	if act.Target == "" {

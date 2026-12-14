@@ -142,7 +142,6 @@ type BridgeReceiver interface {
 // RuntimeFacade 抽象 pluginui 依赖的最小外部插件运行时能力，支持无头测试注入假后端。
 type RuntimeFacade interface {
 	StagedUIAssets(pluginID string) (dir, generation string, assets []pluginapi.AssetDigest, ok bool)
-	OpenUIAsset(pluginID, relPath string) (rc io.ReadCloser, size int64, ok bool, err error)
 	MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error)
 	UnmountUI(ctx context.Context, pluginID, instanceGeneration string, body pluginapi.UIUnmountBody) error
 	InvokeUIRPC(ctx context.Context, pluginID, instanceGeneration string, mountSeq uint64, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
@@ -435,7 +434,6 @@ func catalogFingerprint(raw []ExternalSlotEntry) uint64 {
 		putStr(e.Slot.Title)
 		putStr(e.Slot.Entry)
 		putStr(string(e.Slot.Presentation))
-		putStr(string(e.Slot.NativeView))
 		putStr(e.Slot.Icon)
 		putStr(e.Slot.PageID)
 		putStr(string(e.Slot.NavPlacement))

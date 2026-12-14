@@ -623,8 +623,8 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 		t.Fatal("unexpected exported slot/panel constants")
 	}
 	if panel := slotByID[PanelSlotID]; panel.Kind != pluginapi.UISlotPanel ||
-		panel.Presentation != pluginapi.PresentationHostNative ||
-		panel.NativeView != pluginapi.NativeViewWebSurface {
+		panel.Presentation != "" ||
+		panel.Entry != "" {
 		t.Fatalf("unexpected panel slot: %+v", panel)
 	}
 	if slotByID[LinkOpenerSlotID].Kind != pluginapi.UISlotLinkOpener ||

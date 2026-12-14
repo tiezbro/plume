@@ -31,7 +31,7 @@ func (s *spawnService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCReque
 	targetHost := s.resolveHost(host)
 
 	switch strings.TrimSpace(req.Method) {
-	case rpcProposalApprove, rpcProposalStart:
+	case rpcProposalApprove:
 		return s.handleProposalApproveRPC(ctx, req, targetHost)
 	case rpcProposalDismiss:
 		return s.handleProposalDismissRPC(ctx, req, targetHost)
@@ -45,7 +45,7 @@ func (s *spawnService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCReque
 		return s.handleOfferDecisionRPC(ctx, req, targetHost, OfferNeverAsk)
 	case rpcOfferDismiss:
 		return s.handleOfferDecisionRPC(ctx, req, targetHost, OfferDismiss)
-	case rpcOpenSession, rpcSessionOpen:
+	case rpcOpenSession:
 		return s.handleOpenSessionRPC(ctx, req, targetHost)
 	default:
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unknown ui rpc method %q", req.Method))

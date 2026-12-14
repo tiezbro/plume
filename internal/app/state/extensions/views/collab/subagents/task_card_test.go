@@ -198,13 +198,13 @@ func TestTaskCardLocalJumpAndPureSingleRow(t *testing.T) {
 		t.Fatalf("V13 pure single-line task card must not render stop button beside row")
 	}
 
-	// 点击卡片行申请 open_panel 手势并调用 subagents.select_task(openPanel=true, gestureToken=...)。
+	// 点击卡片行申请 openPanel(subagents) 手势并调用 subagents.select_task(openPanel=true, gestureToken=...)。
 	if err := tt.Click("general · 实现本地子会话跳转"); err != nil {
 		t.Fatalf("click task card row failed: %v", err)
 	}
 	tt.Frame()
-	if len(h.gestures) != 1 || h.gestures[0][0] != "open_panel" || h.gestures[0][1] != "sa-local-1" {
-		t.Fatalf("expected open_panel gesture for sa-local-1, got %+v", h.gestures)
+	if len(h.gestures) != 1 || h.gestures[0][0] != "openPanel" || h.gestures[0][1] != "subagents" {
+		t.Fatalf("expected openPanel gesture for subagents, got %+v", h.gestures)
 	}
 	if len(h.calls) != 1 || h.calls[0].method != rpcSubagentsSelectTask ||
 		h.calls[0].args["openPanel"] != true || h.calls[0].args["gestureToken"] != "gst-token-1" {

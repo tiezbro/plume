@@ -4,13 +4,11 @@
 package pluginruntime
 
 import (
-	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +39,9 @@ const (
 	portableScheduledOfficialKeyID   = "plume-official-scheduled-k1"
 	portableScheduledThirdPartyKeyID = "third-party-scheduled-k1"
 	portableSpoofScheduledID         = "plume.spoof-scheduled"
+	portableNoEntryScheduledID       = "plume.scheduled-noentry"
+	portableHostNativeScheduledID    = "plume.scheduled-hostnative"
+	portableNativeViewScheduledID    = "plume.scheduled-nativeview"
 )
 
 type portabilityDeleteNoteResult struct {
@@ -255,78 +256,62 @@ func surfaceDocumentContainsText(doc uischema.Document, needle string) bool {
 	return walk(doc.Nodes)
 }
 
-func assertScheduledUIAssetsBuiltin(t *testing.T, rt *Runtime, pluginID string, manifest pluginapi.Manifest) {
+func assertScheduledNoUIAssets(t *testing.T, rt *Runtime, pluginID string, manifest pluginapi.Manifest) {
 	t.Helper()
+	if len(manifest.UIAssets) != 0 {
+		t.Fatalf("%q manifest must not declare embedded HTML UIAssets, got %+v", pluginID, manifest.UIAssets)
+	}
 	if _, _, _, staged := rt.StagedUIAssets(pluginID); staged {
-		t.Fatalf("builtin %q must serve UI assets via OpenUIAsset fs.FS, not disk StagedUIAssets", pluginID)
-	}
-	digests := make(map[string]pluginapi.AssetDigest, len(manifest.UIAssets))
-	for _, a := range manifest.UIAssets {
-		digests[a.Path] = a
-	}
-	for _, assetPath := range []string{"ui/index.html", "ui/styles.css", "ui/app.js"} {
-		wantDigest, ok := digests[assetPath]
-		if !ok || wantDigest.SHA256 == "" || wantDigest.Size <= 0 {
-			t.Fatalf("builtin %q manifest UIAssets missing valid digest for %q: %+v", pluginID, assetPath, manifest.UIAssets)
-		}
-		rc, sz, isBuiltin, err := rt.OpenUIAsset(pluginID, assetPath)
-		if !isBuiltin || err != nil || rc == nil {
-			t.Fatalf("builtin %q OpenUIAsset(%q) failed: ok=%v err=%v", pluginID, assetPath, isBuiltin, err)
-		}
-		raw, rerr := io.ReadAll(rc)
-		_ = rc.Close() // 测试只读嵌入式 UI 资产句柄关闭无恢复需求
-		e2eMust(t, rerr, "read builtin "+assetPath)
-		if int64(len(raw)) != sz || sz != wantDigest.Size || e2eSHA256Hex(raw) != wantDigest.SHA256 {
-			t.Fatalf("builtin %q asset %q digest mismatch: got=(len=%d sha=%s) want=(size=%d sha=%s)",
-				pluginID, assetPath, len(raw), e2eSHA256Hex(raw), wantDigest.Size, wantDigest.SHA256)
-		}
+		t.Fatalf("%q must not stage HTML UIAssets on disk", pluginID)
 	}
 }
 
-func assertScheduledUIAssetsStaged(t *testing.T, rt *Runtime, stagingDir, pluginID string, wantManifest pluginapi.Manifest) {
+func stripScheduledPageSlot(m pluginapi.Manifest) pluginapi.Manifest {
+	out := m
+	slots := make([]pluginapi.UISlotDecl, 0, len(m.UISlots))
+	for _, sl := range m.UISlots {
+		if sl.Kind == pluginapi.UISlotPage && strings.TrimSpace(sl.Entry) == "" {
+			continue
+		}
+		slots = append(slots, sl)
+	}
+	out.UISlots = slots
+	return out
+}
+
+func installSignedRawManifestPlugin(
+	t *testing.T,
+	pluginsDir, pluginID string,
+	rawManifest, binBytes []byte,
+	keyID string,
+	priv ed25519.PrivateKey,
+) {
 	t.Helper()
-	if rc, _, openedBuiltin, oerr := rt.OpenUIAsset(pluginID, "ui/index.html"); openedBuiltin || rc != nil || oerr != nil {
-		t.Fatalf("market %q must not serve builtin OpenUIAsset, got ok=%v err=%v", pluginID, openedBuiltin, oerr)
-	}
-	stagedUIDir, stagedGen, stagedAssets, ok := rt.StagedUIAssets(pluginID)
-	if !ok || stagedGen == "" || len(stagedAssets) < 3 {
-		t.Fatalf("market %q StagedUIAssets invalid: ok=%v gen=%q dir=%q assets=%+v", pluginID, ok, stagedGen, stagedUIDir, stagedAssets)
-	}
-	relStage, relErr := filepath.Rel(stagingDir, stagedUIDir)
-	if relErr != nil || strings.HasPrefix(relStage, "..") {
-		t.Fatalf("market %q StagedUIDir %q must stay under stagingDir %q (err=%v)", pluginID, stagedUIDir, stagingDir, relErr)
-	}
+	target := pluginhost.CurrentPlatform()
+	artPath := "bin/" + target + "/plugin" + e2eExeExt()
+	pluginDir := filepath.Join(pluginsDir, pluginID)
+	e2eMust(t, os.RemoveAll(pluginDir), "clean raw plugin dir "+pluginID)
+	e2eWriteFile(t, filepath.Join(pluginDir, filepath.FromSlash(artPath)), binBytes, 0o700)
+	e2eWriteFile(t, filepath.Join(pluginDir, "manifest.json"), rawManifest, 0o600)
+	sigRaw, err := pluginhost.SignManifest(rawManifest, keyID, priv)
+	e2eMust(t, err, "sign raw manifest "+pluginID)
+	e2eWriteFile(t, filepath.Join(pluginDir, "manifest.sig"), sigRaw, 0o600)
+}
 
-	stagedByPath := make(map[string]pluginapi.AssetDigest, len(stagedAssets))
-	for _, a := range stagedAssets {
-		stagedByPath[a.Path] = a
+func assertExternalManifestRejected(t *testing.T, rt *Runtime, pluginID, wantReasonSubstr string) {
+	t.Helper()
+	entry, ok := e2eFindEntry(rt, pluginID)
+	if !ok {
+		t.Fatalf("expected invalid external %q to appear as rejected catalog entry", pluginID)
 	}
-	manifestByPath := make(map[string]pluginapi.AssetDigest, len(wantManifest.UIAssets))
-	for _, a := range wantManifest.UIAssets {
-		manifestByPath[a.Path] = a
+	if entry.Status != pluginhost.StatusDisabled || entry.DisabledCode != pluginapi.CodeInvalidManifest {
+		t.Fatalf("invalid external %q must be rejected with CodeInvalidManifest, got %+v", pluginID, entry)
 	}
-
-	uiFS := scheduled.UIFiles()
-	for _, assetPath := range []string{"ui/index.html", "ui/styles.css", "ui/app.js"} {
-		stagedDigest, hasStaged := stagedByPath[assetPath]
-		wantDigest, hasManifest := manifestByPath[assetPath]
-		if !hasStaged || !hasManifest || stagedDigest.SHA256 == "" || stagedDigest.SHA256 != wantDigest.SHA256 {
-			t.Fatalf("market %q UIAsset %q digest mismatch: staged=(%v,%+v) manifest=(%v,%+v)",
-				pluginID, assetPath, hasStaged, stagedDigest, hasManifest, wantDigest)
-		}
-		stagedFile := filepath.Join(stagedUIDir, filepath.FromSlash(strings.TrimPrefix(assetPath, "ui/")))
-		diskBytes, err := os.ReadFile(stagedFile)
-		e2eMust(t, err, "read staged market "+assetPath)
-		if int64(len(diskBytes)) != stagedDigest.Size || e2eSHA256Hex(diskBytes) != stagedDigest.SHA256 {
-			t.Fatalf("market %q staged file %q SHA-256 mismatch: disk=(len=%d sha=%s) want=(size=%d sha=%s)",
-				pluginID, assetPath, len(diskBytes), e2eSHA256Hex(diskBytes), stagedDigest.Size, stagedDigest.SHA256)
-		}
-		embedBytes, err := fs.ReadFile(uiFS, assetPath)
-		e2eMust(t, err, "read embedded "+assetPath)
-		if !bytes.Equal(diskBytes, embedBytes) {
-			t.Fatalf("market %q staged %q differs from embedded UI asset (disk=%d embed=%d)",
-				pluginID, assetPath, len(diskBytes), len(embedBytes))
-		}
+	if wantReasonSubstr != "" && !strings.Contains(entry.DisabledReason, wantReasonSubstr) {
+		t.Fatalf("invalid external %q reason %q missing %q", pluginID, entry.DisabledReason, wantReasonSubstr)
+	}
+	if pid, running := rt.Host().RunningPID(pluginID); running || pid != 0 {
+		t.Fatalf("invalid external %q must never start a process, running=%v pid=%d", pluginID, running, pid)
 	}
 }
 
@@ -759,7 +744,7 @@ func main() {
 func runPortabilityScheduledSubtest(t *testing.T, repoRoot string) {
 	ctx := context.Background()
 
-	// 1. 仓库外独立 Go 1.22 模块零源码改动构建 scheduled（含 embed.FS ui/* 静态资源目录）。
+	// 1. 仓库外独立 Go 1.22 模块零源码改动构建 scheduled（零 HTML 静态资产，仅依赖 github.com/wJiaaa/plume/pkg）。
 	scheduledMainSrc := `package main
 
 import (
@@ -818,13 +803,36 @@ func main() {
 	thirdPartyPriv := addThirdPartyTrustKey(t, &policy, portableScheduledThirdPartyKeyID, []string{"plume.", "thirdparty."})
 
 	// 安装第三方未授权密钥签发的伪造 plume.spoof-scheduled，验证严格拒载与零进程。
-	spoofManifest, spoofUIFS, err := scheduled.BuildManifest(pluginapi.Identity{
+	spoofManifest, err := scheduled.BuildManifest(pluginapi.Identity{
 		ID:      portableSpoofScheduledID,
 		Version: "2.0.0",
 		API:     pluginapi.V2_2Range,
 	})
 	e2eMust(t, err, "BuildManifest spoof scheduled")
-	installOfficialSignedPlumePlugin(t, marketPluginsDir, spoofManifest, schedBin, schedSHA, spoofUIFS, portableScheduledThirdPartyKeyID, thirdPartyPriv)
+	installOfficialSignedPlumePlugin(t, marketPluginsDir, stripScheduledPageSlot(spoofManifest), schedBin, schedSHA, nil, portableScheduledThirdPartyKeyID, thirdPartyPriv)
+
+	// 对抗反例（D35/I21）：官方密钥签发的外置空入口大页、废弃 host_native 与 nativeView 清单均须返 CodeInvalidManifest 且零进程。
+	noEntryManifest, err := scheduled.BuildManifest(pluginapi.Identity{
+		ID:      portableNoEntryScheduledID,
+		Version: "2.0.0",
+		API:     pluginapi.V2_2Range,
+	})
+	e2eMust(t, err, "BuildManifest no-entry scheduled")
+	installOfficialSignedPlumePlugin(t, marketPluginsDir, noEntryManifest, schedBin, schedSHA, nil, portableScheduledOfficialKeyID, officialPriv)
+
+	targetPlat := pluginhost.CurrentPlatform()
+	artRelPath := "bin/" + targetPlat + "/plugin" + e2eExeExt()
+	rawHostNative := fmt.Sprintf(
+		`{"manifestVersion":2,"id":%q,"version":"2.0.0","displayName":"Legacy HostNative","api":{"major":2,"minMinor":2,"maxMinor":2},"runtime":"native","artifacts":{%q:{"path":%q,"sha256":%q,"size":%d}},"uiSlots":[{"kind":"page","id":"scheduled","title":"Scheduled","entry":"ui/index.html","presentation":"host_native"}]}`,
+		portableHostNativeScheduledID, targetPlat, artRelPath, schedSHA, len(schedBin),
+	)
+	installSignedRawManifestPlugin(t, marketPluginsDir, portableHostNativeScheduledID, []byte(rawHostNative), schedBin, portableScheduledOfficialKeyID, officialPriv)
+
+	rawNativeView := fmt.Sprintf(
+		`{"manifestVersion":2,"id":%q,"version":"2.0.0","displayName":"Legacy NativeView","api":{"major":2,"minMinor":2,"maxMinor":2},"runtime":"native","artifacts":{%q:{"path":%q,"sha256":%q,"size":%d}},"uiSlots":[{"kind":"page","id":"scheduled","title":"Scheduled","entry":"ui/index.html","nativeView":"scheduled"}]}`,
+		portableNativeViewScheduledID, targetPlat, artRelPath, schedSHA, len(schedBin),
+	)
+	installSignedRawManifestPlugin(t, marketPluginsDir, portableNativeViewScheduledID, []byte(rawNativeView), schedBin, portableScheduledOfficialKeyID, officialPriv)
 
 	sandboxLauncher := newRealSandboxLauncher(t)
 	var surfMu sync.Mutex
@@ -863,7 +871,7 @@ func main() {
 		return json.RawMessage(`{"ok":true}`), nil
 	})
 
-	builtinManifest, builtinRun, builtinUIFS := scheduled.ContractSpec(pluginapi.Identity{
+	builtinManifest, builtinRun := scheduled.ContractSpec(pluginapi.Identity{
 		ID:      scheduled.PluginID,
 		Version: "1.0.0",
 		API:     pluginapi.V2_2Range,
@@ -871,12 +879,14 @@ func main() {
 	e2eMust(t, rt.RegisterBuiltinContractPlugin(BuiltinContractSpec{
 		Manifest:  builtinManifest,
 		RunStream: builtinRun,
-		UIFiles:   builtinUIFS,
 	}), "register builtin plume.scheduled@1.0.0")
 
 	e2eMust(t, rt.RefreshAndSync(ctx), "initial RefreshAndSync for plume.scheduled")
 	assertForgedBuiltinNamespaceRejected(t, rt, portableSpoofScheduledID)
-	assertScheduledUIAssetsBuiltin(t, rt, scheduled.PluginID, builtinManifest)
+	assertExternalManifestRejected(t, rt, portableNoEntryScheduledID, "entry")
+	assertExternalManifestRejected(t, rt, portableHostNativeScheduledID, "")
+	assertExternalManifestRejected(t, rt, portableNativeViewScheduledID, "")
+	assertScheduledNoUIAssets(t, rt, scheduled.PluginID, builtinManifest)
 
 	// 路径 A：进程内 InMemoryTransport OriginBuiltin v1.0.0（save / tasks.json / list / run_now 单飞去重 / check_due / SlotComposerAbove 失败提示）。
 	saveArgsA, err := json.Marshal(map[string]any{
@@ -918,7 +928,7 @@ func main() {
 	}
 
 	// 验证同任务 scheduled.run_now 严格单飞互斥（用通道精确对齐在途启动，零 sleep）。
-	runSingleFlight := func(label, taskID string) string {
+	runSingleFlight := func(label, surfaceID, taskID string) string {
 		t.Helper()
 		entered := make(chan struct{})
 		release := make(chan struct{})
@@ -944,7 +954,7 @@ func main() {
 		runArgs, merr := json.Marshal(map[string]any{"taskId": taskID})
 		e2eMust(t, merr, label+" marshal run_now args")
 
-		schedGen, schedSeq := ensureTestSurfaceMounted(t, ctx, rt, scheduled.PluginID, scheduled.RailPageID, "", "scheduled.run_now")
+		schedGen, schedSeq := ensureTestSurfaceMounted(t, ctx, rt, scheduled.PluginID, surfaceID, "", "scheduled.run_now")
 		var (
 			wg      sync.WaitGroup
 			first   portabilityScheduledRunNowResult
@@ -954,7 +964,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			resp, rerr := rt.InvokeUIRPC(ctx, scheduled.PluginID, schedGen, schedSeq, pluginapi.UIRPCRequest{
-				SurfaceID: scheduled.RailPageID,
+				SurfaceID: surfaceID,
 				Method:    "scheduled.run_now",
 				Args:      runArgs,
 			})
@@ -973,7 +983,7 @@ func main() {
 
 		// 首个调用仍在执行中时，同任务二次 run_now 必须以 CodeBusy 拒绝。
 		_, dupErr := rt.InvokeUIRPC(ctx, scheduled.PluginID, schedGen, schedSeq, pluginapi.UIRPCRequest{
-			SurfaceID: scheduled.RailPageID,
+			SurfaceID: surfaceID,
 			Method:    "scheduled.run_now",
 			Args:      runArgs,
 		})
@@ -997,7 +1007,7 @@ func main() {
 		return first.SessionID
 	}
 
-	sessRunA := runSingleFlight("builtin", taskAID)
+	sessRunA := runSingleFlight("builtin", scheduled.RailPageID, taskAID)
 	// 验证目标会话处于忙碌态时，run_now 与到期 check_due 均严格跳过不叠跑。
 	schedHost.setBusy(sessRunA, true)
 	schedGen, schedSeq := ensureTestSurfaceMounted(t, ctx, rt, scheduled.PluginID, scheduled.RailPageID, "", "scheduled.run_now")
@@ -1080,35 +1090,34 @@ func main() {
 	}
 
 	// 对抗检查：无 AllowReservedPlume 的第三方密钥冒充更高版本 plume.scheduled@3.0.0 绝不接替内置 1.0.0。
-	thirdPartyV3, thirdPartyUIFS, err := scheduled.BuildManifest(pluginapi.Identity{
+	thirdPartyV3, err := scheduled.BuildManifest(pluginapi.Identity{
 		ID:      scheduled.PluginID,
 		Version: "3.0.0",
 		API:     pluginapi.V2_2Range,
 	})
 	e2eMust(t, err, "BuildManifest third-party scheduled@3.0.0")
-	installOfficialSignedPlumePlugin(t, marketPluginsDir, thirdPartyV3, schedBin, schedSHA, thirdPartyUIFS, portableScheduledThirdPartyKeyID, thirdPartyPriv)
+	installOfficialSignedPlumePlugin(t, marketPluginsDir, stripScheduledPageSlot(thirdPartyV3), schedBin, schedSHA, nil, portableScheduledThirdPartyKeyID, thirdPartyPriv)
 	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync after third-party plume.scheduled@3.0.0")
 	assertFallbackToBuiltinInProcess(t, rt, scheduled.PluginID, "1.0.0")
 	if stats := rt.Host().Stats(); stats.RunningProcs != 0 {
 		t.Fatalf("third-party plume.scheduled@3.0.0 must never launch external process, got %+v", stats)
 	}
 
-	// 路径 B：官方 Ed25519 签名 v2.0.0 独立二进制 + 嵌入 ui/* 资产经真实 SandboxLauncher 运行（外部 PID > 0）。
-	officialV2, officialUIFS, err := scheduled.BuildManifest(pluginapi.Identity{
+	// 路径 B：官方 Ed25519 签名 v2.0.0 独立二进制（外置仅声明声明式槽位，零 HTML 资产）经真实 SandboxLauncher 运行（外部 PID > 0）。
+	officialV2, err := scheduled.BuildManifest(pluginapi.Identity{
 		ID:      scheduled.PluginID,
 		Version: "2.0.0",
 		API:     pluginapi.V2_2Range,
 	})
 	e2eMust(t, err, "BuildManifest official scheduled@2.0.0")
-	installOfficialSignedPlumePlugin(t, marketPluginsDir, officialV2, schedBin, schedSHA, officialUIFS, portableScheduledOfficialKeyID, officialPriv)
+	officialV2 = stripScheduledPageSlot(officialV2)
+	installOfficialSignedPlumePlugin(t, marketPluginsDir, officialV2, schedBin, schedSHA, nil, portableScheduledOfficialKeyID, officialPriv)
 	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync for official plume.scheduled@2.0.0")
-
-	// 验证外部市场包的 ui/index.html、ui/styles.css、ui/app.js 均已暂存且 SHA-256 与字节内容完全可读一致。
-	assertScheduledUIAssetsStaged(t, rt, stagingDir, scheduled.PluginID, officialV2)
+	assertScheduledNoUIAssets(t, rt, scheduled.PluginID, officialV2)
 
 	// 首次 UI RPC 触发 ActivationOnDemand 官方 v2.0.0 二进制在真实 OS 沙箱子进程启动。
 	listBeforeSaveB := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: scheduled.RailPageID,
+		SurfaceID: scheduled.SettingsSlotID,
 		Method:    "scheduled.list",
 	})
 	extPID := assertOfficialMarketSupersedesBuiltin(t, rt, scheduled.PluginID, "2.0.0")
@@ -1135,7 +1144,7 @@ func main() {
 	})
 	e2eMust(t, err, "marshal market scheduled.save args")
 	saveB := invokeUIRPCResult[portabilityScheduledSaveResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: scheduled.RailPageID,
+		SurfaceID: scheduled.SettingsSlotID,
 		Method:    "scheduled.save",
 		Args:      saveArgsB,
 	})
@@ -1146,7 +1155,7 @@ func main() {
 	assertDiskScheduledTasksContain(t, tasksPath, taskAID, taskBID)
 
 	listB := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: scheduled.RailPageID,
+		SurfaceID: scheduled.SettingsSlotID,
 		Method:    "scheduled.list",
 	})
 	if len(listB.Tasks) != 2 {
@@ -1154,14 +1163,14 @@ func main() {
 	}
 
 	// 在真实沙箱外部进程下同样验证 scheduled.run_now（含并发单飞去重）与 scheduled.check_due。
-	sessRunB := runSingleFlight("market-sandbox", taskBID)
+	sessRunB := runSingleFlight("market-sandbox", scheduled.SettingsSlotID, taskBID)
 	if _, _, finErr := sched.OnTurnFinished(sessRunB, false, ""); finErr != nil {
 		t.Fatalf("OnTurnFinished(sessRunB): %v", finErr)
 	}
 
 	clock.Advance(20 * time.Minute)
 	checkDueB := invokeUIRPCResult[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: scheduled.RailPageID,
+		SurfaceID: scheduled.SettingsSlotID,
 		Method:    "scheduled.check_due",
 		Args:      json.RawMessage(`{"notify":false}`),
 	})
@@ -1179,7 +1188,7 @@ func main() {
 	if entry, found := e2eFindEntry(rt, scheduled.PluginID); !found || len(entry.Shadows) != 0 {
 		t.Fatalf("expected plume.scheduled Shadows cleared after uninstall, found=%v shadows=%v", found, entry.Shadows)
 	}
-	assertScheduledUIAssetsBuiltin(t, rt, scheduled.PluginID, builtinManifest)
+	assertScheduledNoUIAssets(t, rt, scheduled.PluginID, builtinManifest)
 
 	listFallback := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,

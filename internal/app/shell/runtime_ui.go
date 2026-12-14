@@ -17,6 +17,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskbridge "plume/internal/app/desktop/bridge"
+	deskweb "plume/internal/app/desktop/bridge/web"
 	deskupdater "plume/internal/app/desktop/updater"
 	deskwin "plume/internal/app/desktop/windows"
 	panelfiles "plume/internal/app/panel/files"
@@ -334,6 +335,26 @@ func (a *app) openURL(rawURL, sessionID string, forceExternal bool) error {
 	return a.routeOpenURL(rawURL, sessionID, forceExternal)
 }
 
+// routeOpenURL 统一执行外链与本地单 .html 协议白名单检查，按优先级路由 LinkOpeners 并绝不将非 http/https 交给 OpenExternal。
+func (a *app) routeOpenURL(rawURL, sessionID string, forceExternal bool) error {
+	_, isLocal, err := deskweb.ValidateOpenURLScheme(rawURL)
+	if err != nil {
+		return err
+	}
+	if isLocal && forceExternal {
+		return &deskweb.SchemeBlockedError{Scheme: "file", RawURL: rawURL}
+	}
+	if a != nil && a.extUI != nil {
+		if handled, oErr := a.extUI.OpenLink(rawURL, sessionID, forceExternal); handled {
+			return oErr
+		}
+	}
+	if isLocal {
+		return &deskweb.SchemeBlockedError{Scheme: "file", RawURL: rawURL}
+	}
+	return a.defaultOpenExternalURL(rawURL, sessionID, forceExternal)
+}
+
 func (a *app) initScreenHost(pluginRT *pluginruntime.Runtime, dataDir string) {
 	mediaStore := sessionops.PluginMediaStore{DataDir: dataDir}
 	a.screenHost = screenhost.New(screenhost.Config{
@@ -616,5 +637,7 @@ func (a *app) openPluginSlot(pluginID, slotID string) {
 			return
 		}
 	}
-	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, a.resolveHostPanelKind(pluginID, slot))
+	if kind := a.resolveHostPanelKind(pluginID, slot); kind != "" {
+		panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
+	}
 }

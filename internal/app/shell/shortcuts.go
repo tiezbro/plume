@@ -4,6 +4,7 @@ package shell
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
@@ -444,23 +445,10 @@ func (b *externalCommandMentionBridge) executeExternalCommand(sessionID, fullNam
 	}
 	sid := cmp.Or(strings.TrimSpace(sessionID), b.app.ActiveSessionID())
 	hub, rt := b.pluginRT.CommandHub(), b.rt
-	cwd, cmds := b.app.SessionCWD(sid), b.listCommands()
-	var cmdPluginID, cmdName string
-	bare := !strings.ContainsAny(fullName, "/$")
-	for _, e := range cmds {
-		if strings.EqualFold(e.FullName(), fullName) {
-			cmdPluginID, cmdName = e.PluginID, e.Name
-			break
-		}
-		if bare && cmdPluginID == "" && strings.EqualFold(e.Name, fullName) {
-			cmdPluginID, cmdName = e.PluginID, e.Name
-		}
-	}
+	cwd := b.app.SessionCWD(sid)
 	rt.Spawn(func() {
 		cmdCtx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), 15*time.Second)
-		revokeGesture := b.app.pluginUIMgr.BeginCommandGesture(cmdPluginID, cmdName)
-		resp, _, err := hub.Execute(cmdCtx, fullName, args, sid, cwd)
-		revokeGesture()
+		execPluginID, resp, _, err := hub.ExecuteWithPlugin(cmdCtx, fullName, args, sid, cwd)
 		cancel()
 		rt.Dispatch(func() {
 			if err != nil {
@@ -470,11 +458,164 @@ func (b *externalCommandMentionBridge) executeExternalCommand(sessionID, fullNam
 			if p := strings.TrimSpace(resp.Prompt); p != "" {
 				b.app.sessions.ApplyComposerDraft(sid, p, false, nil)
 			}
-			b.app.applyExternalCommandData(b.listCommands(), fullName, resp.Data)
+			b.app.applyExternalCommandData(execPluginID, resp.Data)
+			b.app.applyExternalCommandOpenPage(execPluginID, resp.Data)
 			if out := strings.TrimSpace(resp.Output); out != "" {
 				b.app.PushToast(ui.Toast{Title: out, Type: "info"})
 			}
 		})
 	})
 	return true
+}
+
+// applyExternalCommandOpenPage 处理插件命令响应中显式声明的 pageId（action=open_page），
+// 仅放行命令实际执行插件自身已注册的活动栏独立页，杜绝跨插件跳转越权。
+func (a *app) applyExternalCommandOpenPage(pluginID string, raw json.RawMessage) {
+	pid := strings.TrimSpace(pluginID)
+	if a == nil || pid == "" || len(raw) == 0 {
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return
+	}
+	action, _ := payload["action"].(string)
+	if !strings.EqualFold(strings.TrimSpace(action), "open_page") {
+		return
+	}
+	pageID, _ := payload["pageId"].(string)
+	if pageID = strings.TrimSpace(pageID); pageID == "" {
+		return
+	}
+	if a.openHostRailPageIfRegistered(pid, pageID) {
+		a.CloseSettings()
+		mainWin := a.MainWindow()
+		mainWin.CmdK.Open, mainWin.NotifyOpen = false, false
+		mainWin.CloseTransientPopovers()
+		a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
+	}
+}
+
+func (b *externalCommandMentionBridge) MentionItems(req stateplugins.MentionQuery, _ locales.Messages) []stateplugins.MentionItem {
+	if b == nil || b.pluginRT == nil || b.pluginRT.MentionHub() == nil {
+		return nil
+	}
+	key, snap := req.Query+"\x00"+req.SessionID+"\x00"+req.CWD, b.mentionCache.Load()
+	if snap != nil && snap.key == key && time.Since(snap.at) < 2*time.Second {
+		return snap.items
+	}
+	if issued := b.mentionIssued.Load(); b.rt != nil && (issued == nil || issued.key != key || time.Since(issued.at) >= 2*time.Second) {
+		b.mentionIssued.Store(&extMentionReq{key: key, at: time.Now()})
+		seq := b.mentionSeq.Add(1)
+		hub := b.pluginRT.MentionHub()
+		rt := b.rt
+		q, sid, cwd := req.Query, req.SessionID, req.CWD
+		rt.Spawn(func() {
+			timer, parent := time.NewTimer(60*time.Millisecond), cmp.Or(rt.LifeCtx, context.Background())
+			defer timer.Stop()
+			select {
+			case <-parent.Done():
+				return
+			case <-timer.C:
+			}
+			if b.mentionSeq.Load() != seq {
+				return
+			}
+			ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+			raw := hub.Query(ctx, q, sid, cwd, 25)
+			cancel()
+			if b.mentionSeq.Load() != seq {
+				return
+			}
+			items := make([]stateplugins.MentionItem, 0, len(raw))
+			for _, r := range raw {
+				items = append(items, stateplugins.MentionItem{
+					ID:         "ext:" + r.PluginID + ":" + cmp.Or(r.ID, r.Label),
+					InsertText: cmp.Or(r.InsertText, "@"+r.Label),
+					Title:      r.Label,
+					Subtitle:   cmp.Or(r.Description, r.PluginID),
+					Category:   cmp.Or(r.Kind, r.PluginID),
+					Icon:       icons.Puzzle,
+					Priority:   100,
+				})
+			}
+			b.mentionCache.Store(&extMentionSnapshot{key: key, at: time.Now(), items: items})
+			b.mentionVer.Add(1)
+			rt.Dispatch(func() { b.app.Signals.Notify(kit.DomainComposer) })
+		})
+	}
+	if snap != nil && snap.key == key {
+		return snap.items
+	}
+	return nil
+}
+
+func (a *app) inspectLocalPluginDir(dir string) (turnhost.LocalInspectInfo, error) {
+	res, err := pluginruntime.InspectLocalDir(dir)
+	if err != nil {
+		return turnhost.LocalInspectInfo{}, err
+	}
+	return turnhost.LocalInspectInfo{
+		Dir: res.Dir, ID: res.ID, DisplayName: res.DisplayName, Version: res.Version,
+		Description: res.Description, Runtime: res.Runtime, ProtocolVersion: res.ProtocolVersion,
+		Observe: res.Observe, Manage: res.Manage,
+		Capabilities: append([]string(nil), res.Capabilities...), Domains: append([]string(nil), res.Domains...),
+		Engines: append([]string(nil), res.Engines...), ProcessBinaries: append([]string(nil), res.ProcessBinaries...),
+		ManifestSHA256: res.ManifestSHA256, ArtifactPath: res.ArtifactPath,
+		ArtifactSHA256: res.ArtifactSHA256, UIAssetsDigest: res.UIAssetsDigest, HasSettings: res.HasSettings,
+	}, nil
+}
+
+func (a *app) pluginDetailMeta(pluginID string) (turnhost.PluginDetailInfo, bool) {
+	rt := a.pluginRT.Load()
+	if rt == nil || pluginID == "" {
+		return turnhost.PluginDetailInfo{}, false
+	}
+	for _, e := range rt.CatalogSnapshot() {
+		if e.ID == pluginID {
+			hasInline := a.hasPluginSettings(e.ID)
+			return turnhost.PluginDetailInfo{
+				ID: e.ID, Name: e.Name, Description: e.Description, Version: e.Version,
+				Runtime: e.Runtime, Observe: e.Observe, Manage: e.Manage,
+				Permissions: append([]string(nil), e.Capabilities...), Dir: e.Dir,
+				HasSettings: e.HasSettings || hasInline, HasInlineSettings: hasInline,
+			}, true
+		}
+	}
+	return turnhost.PluginDetailInfo{}, false
+}
+
+func (a *app) installedPluginMetaMap() map[string]turnhost.InstalledPluginMeta {
+	rt := a.pluginRT.Load()
+	if rt == nil {
+		return nil
+	}
+	entries := rt.CatalogSnapshot()
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make(map[string]turnhost.InstalledPluginMeta, len(entries))
+	for _, e := range entries {
+		var conflicts []turnhost.PluginServiceConflict
+		if len(e.ServiceConflicts) > 0 {
+			conflicts = make([]turnhost.PluginServiceConflict, len(e.ServiceConflicts))
+			for i, c := range e.ServiceConflicts {
+				conflicts[i] = turnhost.PluginServiceConflict{
+					Service:        c.Service,
+					WinnerPluginID: c.WinnerPluginID,
+					IsWinner:       c.IsWinner,
+					Others:         append([]string(nil), c.Others...),
+				}
+			}
+		}
+		out[e.ID] = turnhost.InstalledPluginMeta{
+			ID: e.ID, Dir: e.Dir, Origin: e.Origin, Runtime: e.Runtime,
+			Status: e.Status, DesiredEnabled: e.DesiredEnabled, Phase: e.Phase,
+			Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
+			Capabilities: append([]string(nil), e.Capabilities...),
+			HasSettings:  e.HasSettings, LocalTrustPending: e.LocalTrustPending,
+			ServiceConflicts: conflicts,
+		}
+	}
+	return out
 }

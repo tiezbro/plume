@@ -1,12 +1,11 @@
-// handlers.go 实现 OnUIAction 与 OnUIRPC 入口、session.deleteNote / slot.invoke 协议适配、
-// 动作统一路由及表单/JSON 载荷解析辅助。
+// handlers.go 实现 OnUIRPC 入口、session.deleteNote / slot.invoke 协议适配、
+// I24 强类型动作路由及严格 JSON 字段解码辅助（零同义键与表单分页分支）。
 package worktree
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -20,15 +19,6 @@ type actionRequest struct {
 	gestureToken string
 	values       map[string]json.RawMessage
 	rawPayload   json.RawMessage
-}
-
-func (s *worktreeService) handleUIAction(ctx context.Context, req pluginapi.UIActionRequest, host *pluginsdk.Host) error {
-	if err := s.waitReady(ctx); err != nil {
-		return err
-	}
-	ar := parseUIActionRequest(req)
-	_, err := s.dispatchAction(ctx, ar, host)
-	return err
 }
 
 func (s *worktreeService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
@@ -149,52 +139,45 @@ func (s *worktreeService) handleSlotInvokeRPC(
 }
 
 func (s *worktreeService) dispatchAction(ctx context.Context, ar actionRequest, host *pluginsdk.Host) (any, error) {
-	actID := strings.TrimSpace(ar.actionID)
-	switch {
-	case actID == actionSaveConfig || actID == rpcMethodSaveConfig || actID == ctrlFetchFirst || actID == ctrlAutoClean:
+	switch strings.TrimSpace(ar.actionID) {
+	case actionSaveConfig, rpcMethodSaveConfig:
 		return s.execSaveConfig(ctx, ar, host)
 
-	case actID == actionCleanNow || actID == rpcMethodClean:
+	case actionCleanNow, rpcMethodClean:
 		return s.execClean(ctx, ar, host)
 
-	case actID == actionRefreshList || actID == rpcMethodList:
+	case actionRefreshList, rpcMethodList:
 		return s.execRefreshList(ctx, ar, host)
 
-	case actID == actionPagePrev:
-		return s.execTurnPage(ctx, -1, host)
-
-	case actID == actionPageNext:
-		return s.execTurnPage(ctx, 1, host)
-
-	case actID == actionSetProjectPick || actID == rpcMethodSetProjectPick:
+	case actionSetProjectPick, rpcMethodSetProjectPick:
 		return s.execSetProjectPick(ctx, ar, host)
 
-	case actID == actionMerge || actID == rpcMethodMerge || strings.HasPrefix(actID, itemActionMergePrefix):
+	case actionMerge, rpcMethodMerge:
 		return s.execMerge(ctx, ar, host)
 
-	case actID == actionSync || actID == rpcMethodSync || strings.HasPrefix(actID, itemActionSyncPrefix):
+	case actionSync, rpcMethodSync:
 		return s.execSync(ctx, ar, false, host)
 
-	case actID == actionAbortSync || actID == rpcMethodAbortSync || strings.HasPrefix(actID, itemActionAbortSyncPrefix):
+	case actionAbortSync, rpcMethodAbortSync:
 		return s.execSync(ctx, ar, true, host)
 
-	case actID == actionRemove || actID == rpcMethodRemove || strings.HasPrefix(actID, itemActionRemovePrefix):
+	case actionRemove, rpcMethodRemove:
 		return s.execRemove(ctx, ar, false, host)
 
-	case actID == actionClearError || actID == rpcMethodClearError || strings.HasPrefix(actID, itemActionClearErrorPrefix):
+	case actionClearError, rpcMethodClearError:
 		return s.execRemove(ctx, ar, true, host)
 
-	case actID == rpcMethodStatus:
+	case rpcMethodStatus:
 		return s.execStatus(ctx, ar, host)
 
-	case actID == rpcMethodGetConfig:
+	case rpcMethodGetConfig:
 		return s.execGetConfig(ctx, host)
 
-	case actID == actionOpenSettings:
+	case actionOpenSettings:
 		return s.execOpenSettings(ctx, ar, host)
 
 	default:
-		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "unknown worktree action "+actID)
+		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "unknown worktree action "+strings.TrimSpace(ar.actionID))
 	}
 }
 
@@ -221,22 +204,22 @@ func mergeConfigFromAction(
 		return next, nil
 	}
 
-	if rootDir, ok, err := readStringValue(values, ctrlRootDir, "rootDir"); err != nil {
+	if rootDir, ok, err := readStringValue(values, "rootDir"); err != nil {
 		return pluginapi.WorktreeConfig{}, err
 	} else if ok {
 		next.RootDir = strings.TrimSpace(rootDir)
 	}
-	if fetchFirst, ok, err := readBoolValue(values, ctrlFetchFirst, "fetchFirst"); err != nil {
+	if fetchFirst, ok, err := readBoolValue(values, "fetchFirst"); err != nil {
 		return pluginapi.WorktreeConfig{}, err
 	} else if ok {
 		next.FetchFirst = fetchFirst
 	}
-	if autoClean, ok, err := readBoolValue(values, ctrlAutoClean, "autoClean"); err != nil {
+	if autoClean, ok, err := readBoolValue(values, "autoClean"); err != nil {
 		return pluginapi.WorktreeConfig{}, err
 	} else if ok {
 		next.AutoClean = autoClean
 	}
-	if keepVal, ok, err := readIntOrStringIntValue(values, ctrlKeepLimit, "keepLimit"); err != nil {
+	if keepVal, ok, err := readIntValue(values, "keepLimit"); err != nil {
 		return pluginapi.WorktreeConfig{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, txt.invalidKeepLimit)
 	} else if ok {
 		if keepVal < minKeepLimit || keepVal > maxKeepLimit {
@@ -245,35 +228,6 @@ func mergeConfigFromAction(
 		next.KeepLimit = keepVal
 	}
 	return next, nil
-}
-
-func parseUIActionRequest(req pluginapi.UIActionRequest) actionRequest {
-	sid := strings.TrimSpace(req.SessionID)
-	if sid == "" {
-		sid = extractSessionIDFromSurface(req.SurfaceID)
-	}
-	ar := actionRequest{
-		actionID:   strings.TrimSpace(req.ActionID),
-		sessionID:  sid,
-		slotID:     strings.TrimSpace(req.SlotID),
-		rawPayload: req.Payload,
-	}
-	if len(bytes.TrimSpace(req.Payload)) > 0 {
-		if ev, err := pluginsdk.DecodeUIActionEvent(req); err == nil {
-			if strings.TrimSpace(ev.ActionID) != "" {
-				ar.actionID = strings.TrimSpace(ev.ActionID)
-			}
-			ar.values = ev.Values
-			ar.gestureToken = strings.TrimSpace(ev.GestureToken)
-		} else {
-			ar.values = decodeFlatValues(req.Payload)
-			ar.gestureToken, _, _ = readStringValue(ar.values, "gestureToken")
-		}
-	}
-	if ar.values == nil {
-		ar.values = map[string]json.RawMessage{}
-	}
-	return ar
 }
 
 func parseRPCActionRequest(method string, req pluginapi.UIRPCRequest) actionRequest {
@@ -318,57 +272,40 @@ func decodeFlatValues(raw json.RawMessage) map[string]json.RawMessage {
 	return out
 }
 
-func readStringValue(values map[string]json.RawMessage, keys ...string) (string, bool, error) {
-	for _, k := range keys {
-		raw, ok := values[k]
-		if !ok || len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return "", false, pluginapi.NewError(pluginapi.CodeInvalidArgument, k+" must be string")
-		}
-		return s, true, nil
+func readStringValue(values map[string]json.RawMessage, key string) (string, bool, error) {
+	raw, ok := values[key]
+	if !ok || len(bytes.TrimSpace(raw)) == 0 {
+		return "", false, nil
 	}
-	return "", false, nil
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false, pluginapi.NewError(pluginapi.CodeInvalidArgument, key+" must be string")
+	}
+	return s, true, nil
 }
 
-func readBoolValue(values map[string]json.RawMessage, keys ...string) (bool, bool, error) {
-	for _, k := range keys {
-		raw, ok := values[k]
-		if !ok || len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var b bool
-		if err := json.Unmarshal(raw, &b); err != nil {
-			return false, false, pluginapi.NewError(pluginapi.CodeInvalidArgument, k+" must be boolean")
-		}
-		return b, true, nil
+func readBoolValue(values map[string]json.RawMessage, key string) (bool, bool, error) {
+	raw, ok := values[key]
+	if !ok || len(bytes.TrimSpace(raw)) == 0 {
+		return false, false, nil
 	}
-	return false, false, nil
+	var b bool
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return false, false, pluginapi.NewError(pluginapi.CodeInvalidArgument, key+" must be boolean")
+	}
+	return b, true, nil
 }
 
-func readIntOrStringIntValue(values map[string]json.RawMessage, keys ...string) (int, bool, error) {
-	for _, k := range keys {
-		raw, ok := values[k]
-		if !ok || len(bytes.TrimSpace(raw)) == 0 {
-			continue
-		}
-		var n int
-		if err := json.Unmarshal(raw, &n); err == nil {
-			return n, true, nil
-		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			parsed, err := strconv.Atoi(strings.TrimSpace(s))
-			if err != nil {
-				return 0, false, pluginapi.NewError(pluginapi.CodeInvalidArgument, k+" must be integer")
-			}
-			return parsed, true, nil
-		}
-		return 0, false, pluginapi.NewError(pluginapi.CodeInvalidArgument, k+" must be integer")
+func readIntValue(values map[string]json.RawMessage, key string) (int, bool, error) {
+	raw, ok := values[key]
+	if !ok || len(bytes.TrimSpace(raw)) == 0 {
+		return 0, false, nil
 	}
-	return 0, false, nil
+	var n int
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return 0, false, pluginapi.NewError(pluginapi.CodeInvalidArgument, key+" must be integer")
+	}
+	return n, true, nil
 }
 
 func encodeRPCResult(v any) (pluginapi.UIRPCResponse, error) {

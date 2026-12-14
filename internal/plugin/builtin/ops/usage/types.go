@@ -14,8 +14,6 @@ const (
 	DefaultVersion = "1.0.0"
 	// SettingsSlotID 为使用统计在 UISlotSettings 中声明的槽位标识。
 	SettingsSlotID = "usage"
-	// SettingsSlotEntry 为嵌入静态资源中的统计页面 HTML 入口路径。
-	SettingsSlotEntry = "ui/index.html"
 	// MinStreamMS 为计入有效吐字速度（stream_ms）的最小流式时长阈值（毫秒）。
 	MinStreamMS int64 = 100
 	// OtherSeriesKey 标识堆叠柱状图中前 8 名之外合并的「其他」系列键。

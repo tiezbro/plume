@@ -1,4 +1,4 @@
-// manifest.go 定义 plume.worktree 的发行身份常量、动作与 RPC 常量及 v2 清单构造入口。
+// manifest.go 定义 plume.worktree 的发行身份常量、RPC 方法常量及 v2 清单构造入口。
 package worktree
 
 import (
@@ -12,11 +12,11 @@ const (
 	PluginID = "plume.worktree"
 	// DefaultVersion 为未显式传入版本时的默认三段语义化版本号。
 	DefaultVersion = "1.0.0"
-	// SettingsSlotID 为 native_settings 设置页槽位与文档 ID（由宿主 SecWorktree 挂载）。
+	// SettingsSlotID 为 native_settings 设置页槽位 ID（由宿主 SecWorktree 挂载原生视图 V02）。
 	SettingsSlotID = "settings"
-	// ComposerChipSlotID 为输入框工作树状态与快捷动作芯片槽位 ID。
+	// ComposerChipSlotID 为输入框工作树状态与快捷动作芯片槽位 ID（由宿主挂载原生视图 V01）。
 	ComposerChipSlotID = "worktree_chip"
-	// DeleteNoteSlotID 为删除会话前的脏树/未合并风险提示槽位 ID。
+	// DeleteNoteSlotID 为删除会话前的脏树/未合并风险提示声明式槽位 ID。
 	DeleteNoteSlotID = "delete_note"
 	// EventWorktreeChanged 为面向已挂载原生工作树视图的增量重查通知事件主题。
 	EventWorktreeChanged = "worktree.changed"
@@ -27,21 +27,13 @@ const (
 	defaultKeepLimit     = 15
 	minKeepLimit         = 1
 	maxKeepLimit         = 100
-	settingsPageSize     = 8
 	maxOpaqueSurfaceLen  = 128
-	maxStartupChipEmit   = 8
 	maxNamedFilesDisplay = 4
 
-	// 表单控件与动作标识常量，全部满足 uischema ^[a-z][a-z0-9_-]{0,63}$ 约束。
-	ctrlRootDir          = "root_dir"
-	ctrlFetchFirst       = "fetch_first"
-	ctrlAutoClean        = "auto_clean"
-	ctrlKeepLimit        = "keep_limit"
+	// 静态槽位与动作标识常量。
 	actionSaveConfig     = "save_config"
 	actionCleanNow       = "clean_now"
 	actionRefreshList    = "refresh_list"
-	actionPagePrev       = "page_prev"
-	actionPageNext       = "page_next"
 	actionMerge          = "merge"
 	actionSync           = "sync"
 	actionAbortSync      = "abort_sync"
@@ -49,12 +41,6 @@ const (
 	actionClearError     = "clear_error"
 	actionOpenSettings   = "open_settings"
 	actionSetProjectPick = "set_project_pick"
-
-	itemActionMergePrefix      = "item_merge_"
-	itemActionSyncPrefix       = "item_sync_"
-	itemActionAbortSyncPrefix  = "item_abort_sync_"
-	itemActionRemovePrefix     = "item_remove_"
-	itemActionClearErrorPrefix = "item_clear_error_"
 
 	// UI RPC 方法名常量。
 	rpcMethodDeleteNote     = "session.deleteNote"
@@ -107,11 +93,11 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			},
 			{
 				Name:   pluginapi.CapSessionsRead,
-				Reason: "Inspect session metadata when updating worktree chips and delete risk notes",
+				Reason: "Inspect session metadata when updating worktree state and delete risk notes",
 			},
 			{
 				Name:   pluginapi.CapUIPublish,
-				Reason: "Publish native settings, per-session composer chips, and delete note documents",
+				Reason: "Publish delete note documents and targeted worktree.changed events",
 			},
 			{
 				Name:   pluginapi.CapUIHostAction,

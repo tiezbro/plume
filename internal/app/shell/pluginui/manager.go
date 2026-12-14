@@ -4,12 +4,13 @@ package pluginui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,27 +44,31 @@ type managerState struct {
 	boundPages                                                                      map[*mygo.Page]pageBinding
 	heights                                                                         map[string]float32
 	gestures                                                                        map[string]gestureRecord
-	cmdGestures                                                                     map[uint64]cmdGestureGrant
 	gestureRates                                                                    map[string][]time.Time
 	slotMeta                                                                        map[string]SlotMeta
 	nativeMounts                                                                    map[string]string
 	nativeViews                                                                     map[NativeViewKey]NativeViewRenderer
 	nativeInstances                                                                 map[string]*nativeViewInstance
-	nativePayloads                                                                  map[string]nativeViewPayload
 	termRelays                                                                      map[termRelayKey]*ptyRelay
 }
 
 func newManagerState() *managerState {
 	initialPal := theme.Compute(false, s.Color{}, 0.5)
 	initialCSS := BuildPaletteCSS(initialPal)
-	nativeViews := map[NativeViewKey]NativeViewRenderer{}
-	registerBuiltinNativeViews(nativeViews)
 	return &managerState{
-		themeCSS: initialCSS, themeHash: hashThemeCSS(initialCSS), bgColor: strings.ToLower(theme.ColorToHex(initialPal.Shell)),
-		instances: map[string]*surfaceInstance{}, boundPages: map[*mygo.Page]pageBinding{}, heights: map[string]float32{},
-		gestures: map[string]gestureRecord{}, gestureRates: map[string][]time.Time{}, slotMeta: map[string]SlotMeta{}, nativeMounts: map[string]string{},
-		nativeViews: nativeViews, nativeInstances: map[string]*nativeViewInstance{}, nativePayloads: map[string]nativeViewPayload{},
-		termRelays: map[termRelayKey]*ptyRelay{},
+		themeCSS:        initialCSS,
+		themeHash:       hashThemeCSS(initialCSS),
+		bgColor:         strings.ToLower(theme.ColorToHex(initialPal.Shell)),
+		instances:       map[string]*surfaceInstance{},
+		boundPages:      map[*mygo.Page]pageBinding{},
+		heights:         map[string]float32{},
+		gestures:        map[string]gestureRecord{},
+		gestureRates:    map[string][]time.Time{},
+		slotMeta:        map[string]SlotMeta{},
+		nativeMounts:    map[string]string{},
+		nativeViews:     map[NativeViewKey]NativeViewRenderer{},
+		nativeInstances: map[string]*nativeViewInstance{},
+		termRelays:      map[termRelayKey]*ptyRelay{},
 	}
 }
 
@@ -120,18 +125,15 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 			if inst.mountCancel != nil {
 				cancelled = append(cancelled, inst.mountCancel)
 			}
+			closeNativeSubscribersLocked(inst)
 			inst.pendingEvents = nil
+			inst.readyEvents = nil
 			delete(m.st.nativeInstances, id)
 			clearSurfaceGesturesLocked(m.st, id)
 			changed = true
 		}
 	}
-	for rk, rl := range m.st.termRelays {
-		if rk.pluginID == pluginID {
-			stoppedRelays = append(stoppedRelays, rl)
-			delete(m.st.termRelays, rk)
-		}
-	}
+	stoppedRelays = detachPluginTermRelaysLocked(m.st, pluginID)
 	m.mu.Unlock()
 	for _, rl := range stoppedRelays {
 		rl.stop()
@@ -402,7 +404,10 @@ func (m *Manager) handleHostAction(ctx context.Context, pluginID, surfaceID stri
 			return nil, err
 		}
 	}
-	if metaRes, handled := m.applySlotMetaAction(pluginID, surfaceID, act); handled {
+	if metaRes, handled, err := m.applySlotMetaAction(pluginID, surfaceID, act); handled {
+		if err != nil {
+			return nil, err
+		}
 		if m.cfg.HostActionFn != nil {
 			return m.cfg.HostActionFn(ctx, pluginID, act)
 		}
@@ -431,152 +436,197 @@ func marshalRaw(v any) (json.RawMessage, error) {
 	return json.RawMessage(raw), nil
 }
 
-type termRelayKey struct {
-	pluginID string
-	connID   string
+// NativeSurfaceSnapshot 是活跃内置原生视图挂载实例的只读身份快照，
+// 供桌面宿主服务（如 sshhost、deskweb）按插件、槽位、会话或窗口精确查找目标表面。
+type NativeSurfaceSnapshot struct {
+	PluginID           string
+	Slot               pluginapi.UISlotKind
+	SlotID             string
+	SurfaceID          string
+	InstanceGeneration string
+	SessionID          string
+	OwnerSessionID     string
+	PaneID             string
+	WindowID           string
+	MountSeq           uint64
+	TabID              int
+	MountCommitted     bool
 }
 
-type relayConn struct {
-	TerminalConn
-	*io.PipeReader
-}
-
-func (c relayConn) Read(p []byte) (int, error) { return c.PipeReader.Read(p) }
-func (c relayConn) Close() error               { return c.PipeReader.Close() }
-
-type ptyRelay struct {
-	attachCh chan *io.PipeWriter
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	exited   chan struct{}
-}
-
-func (r *ptyRelay) stop() {
-	if r != nil {
-		r.stopOnce.Do(func() { close(r.stopCh) })
+// ActiveNativeSurfaces 返回指定插件当前全部活跃挂载原生视图的只读快照；pluginID 为空时返回全部活跃原生视图。
+func (m *Manager) ActiveNativeSurfaces(pluginID string) []NativeSurfaceSnapshot {
+	if m == nil || m.st == nil {
+		return nil
 	}
+	pid := strings.TrimSpace(pluginID)
+	m.mu.RLock()
+	if m.st.closed || len(m.st.nativeInstances) == 0 {
+		m.mu.RUnlock()
+		return nil
+	}
+	out := make([]NativeSurfaceSnapshot, 0, len(m.st.nativeInstances))
+	for _, inst := range m.st.nativeInstances {
+		if inst == nil || (pid != "" && inst.pluginID != pid) {
+			continue
+		}
+		out = append(out, NativeSurfaceSnapshot{
+			PluginID:           inst.pluginID,
+			Slot:               inst.slot,
+			SlotID:             inst.slotID,
+			SurfaceID:          inst.surfaceID,
+			InstanceGeneration: inst.instanceGeneration,
+			SessionID:          inst.sessionID,
+			OwnerSessionID:     inst.ownerSessionID,
+			PaneID:             inst.paneID,
+			WindowID:           inst.windowID,
+			MountSeq:           inst.mountSeq,
+			TabID:              inst.tabID,
+			MountCommitted:     inst.mountCommitted,
+		})
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(out, func(a, b NativeSurfaceSnapshot) int {
+		return cmp.Or(
+			cmp.Compare(a.PluginID, b.PluginID),
+			cmp.Compare(a.SurfaceID, b.SurfaceID),
+			cmp.Compare(a.MountSeq, b.MountSeq),
+		)
+	})
+	return out
 }
 
-func (r *ptyRelay) isDead() bool {
-	if r == nil {
-		return true
-	}
-	select {
-	case <-r.stopCh:
-		return true
-	case <-r.exited:
-		return true
-	default:
+// DispatchNativeViewEvent 按 (pluginID, instanceGeneration, SurfaceID, MountSeq, Revision) 精确核验并投递插件原生视图事件；
+// 挂载尚在途时按 (instanceGeneration, mountSeq) 有界暂存并在提交成功后按序交付，严禁空 SurfaceID 广播或错代串投。
+func (m *Manager) DispatchNativeViewEvent(pluginID, instanceGeneration string, body pluginapi.UIPublishBody) bool {
+	pluginID = strings.TrimSpace(pluginID)
+	instanceGeneration = strings.TrimSpace(instanceGeneration)
+	surfaceID := strings.TrimSpace(body.SurfaceID)
+	topic := strings.TrimSpace(body.Event)
+	if m == nil || m.st == nil || pluginID == "" || instanceGeneration == "" || surfaceID == "" || body.MountSeq == 0 {
 		return false
 	}
-}
-
-// borrowTermRelay 在 Manager 级为活跃 (pluginID, connectionID) 复用唯一 PTY 读泵并交接新管道，
-// 避免视图卸载重挂载或显隐切换重复起读协程抢读丢字节，且关闭视图端绝不误关底层 SSH PTY。
-func (m *Manager) borrowTermRelay(pluginID, connID string, pty TerminalConn) TerminalConn {
-	if m == nil || m.st == nil || pty == nil {
-		return pty
+	raw, ok := encodeNativeEventPayload(body.Payload)
+	if !ok {
+		return false
 	}
-	key := termRelayKey{pluginID: strings.TrimSpace(pluginID), connID: strings.TrimSpace(connID)}
-	pr, pw := io.Pipe()
-	var stalePW *io.PipeWriter
-	var started *ptyRelay
 
+	var toWake []*nativeEventSubscriber
+	accepted := false
 	m.mu.Lock()
-	if m.st.closed {
-		m.mu.Unlock()
-		// 管理器已关闭时立即关闭新管道两端，防止调用方悬空等待。
-		_ = pw.Close()
-		_ = pr.Close()
-		return relayConn{TerminalConn: pty, PipeReader: pr}
-	}
-	if m.st.termRelays == nil {
-		m.st.termRelays = map[termRelayKey]*ptyRelay{}
-	}
-	r := m.st.termRelays[key]
-	if r.isDead() {
-		r = &ptyRelay{
-			attachCh: make(chan *io.PipeWriter, 1),
-			stopCh:   make(chan struct{}),
-			exited:   make(chan struct{}),
-		}
-		m.st.termRelays[key] = r
-		started = r
-	}
-	select {
-	case stalePW = <-r.attachCh:
-	default:
-	}
-	r.attachCh <- pw
-	m.mu.Unlock()
-
-	if stalePW != nil {
-		// 回收尚未被读泵接管的旧写入端，避免悬空管道。
-		_ = stalePW.Close()
-	}
-	if started != nil {
-		go m.runPTYRelay(key, started, pty)
-	}
-	return relayConn{TerminalConn: pty, PipeReader: pr}
-}
-
-// releaseTermRelay 在连接断开、租约撤销或主动断连时注销指定连接的 PTY 读泵并唤醒退出。
-func (m *Manager) releaseTermRelay(pluginID, connID string) {
-	if m == nil || m.st == nil {
-		return
-	}
-	key := termRelayKey{pluginID: strings.TrimSpace(pluginID), connID: strings.TrimSpace(connID)}
-	m.mu.Lock()
-	r := m.st.termRelays[key]
-	delete(m.st.termRelays, key)
-	m.mu.Unlock()
-	r.stop()
-}
-
-func (m *Manager) runPTYRelay(key termRelayKey, r *ptyRelay, src TerminalConn) {
-	var pw *io.PipeWriter
-	defer func() {
-		// 先在锁内关闭 exited 并摘表，阻止并发 borrowTermRelay 继续向 attachCh 投递新写入端，再彻底排空关闭管道。
-		m.mu.Lock()
-		close(r.exited)
-		if m.st != nil && m.st.termRelays[key] == r {
-			delete(m.st.termRelays, key)
-		}
-		m.mu.Unlock()
-		if pw != nil {
-			// 退出清理阶段关闭幂等，忽略重复关闭错误。
-			_ = pw.Close()
-		}
-		select {
-		case next := <-r.attachCh:
-			if next != nil {
-				// 排空尚未交接的写入端，确保对端终端读协程立即收到 EOF 退出。
-				_ = next.Close()
-			}
-		default:
-		}
-	}()
-	for buf := make([]byte, 4096); ; {
-		n, err := src.Read(buf)
-		for off := 0; off < n; {
-			if pw == nil {
-				select {
-				case pw = <-r.attachCh:
-				case <-r.stopCh:
-					return
-				case <-m.lifeCtx.Done():
-					return
+	if !m.st.closed {
+		if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.pluginID == pluginID && body.MountSeq == inst.mountSeq {
+			if !inst.mountCommitted {
+				inst.pendingEvents = appendBoundedPending(inst.pendingEvents, pendingNativeEvent{
+					instanceGeneration: instanceGeneration,
+					mountSeq:           body.MountSeq,
+					revision:           body.Revision,
+					topic:              topic,
+					raw:                raw,
+				})
+				accepted = true
+			} else if inst.instanceGeneration != "" && inst.instanceGeneration == instanceGeneration {
+				staleRev := false
+				if body.Revision > 0 {
+					if inst.pluginTopicRev == nil {
+						inst.pluginTopicRev = map[string]uint64{}
+					}
+					if body.Revision <= inst.pluginTopicRev[topic] {
+						staleRev = true
+					} else {
+						inst.pluginTopicRev[topic] = body.Revision
+					}
+				}
+				if !staleRev {
+					toWake = enqueueNativeEventsLocked(inst, nativeEventItem{topic: topic, raw: raw})
+					accepted = true
 				}
 			}
-			w, werr := pw.Write(buf[off:n])
-			if off += w; werr != nil {
-				// 对端视图已解绑关闭读取端，丢弃旧写入端并保序等待下一次视图重附着。
-				_ = pw.Close()
-				pw = nil
-			}
-		}
-		if err != nil {
-			return
 		}
 	}
+	m.mu.Unlock()
+	m.wakeNativeSubscribers(toWake)
+	return accepted
+}
+
+// DispatchHostNativeViewEvent 供受信任桌面宿主服务（如 sshhost/deskweb）按精确 (surfaceID, slotID)
+// 投递定向刷新通知；宿主版本计数独立于插件发布，且表面未挂载时绝不缓存待执行指令。
+func (m *Manager) DispatchHostNativeViewEvent(surfaceID, slotID, event string, payload json.RawMessage) bool {
+	surfaceID = strings.TrimSpace(surfaceID)
+	slotID = strings.TrimSpace(slotID)
+	event = strings.TrimSpace(event)
+	if m == nil || m.st == nil || surfaceID == "" || event == "" {
+		return false
+	}
+	raw, ok := encodeNativeEventPayload(payload)
+	if !ok {
+		return false
+	}
+
+	var toWake []*nativeEventSubscriber
+	accepted := false
+	m.mu.Lock()
+	if !m.st.closed {
+		if inst := m.st.nativeInstances[surfaceID]; inst != nil && (slotID == "" || inst.slotID == slotID) {
+			if inst.hostTopicRev == nil {
+				inst.hostTopicRev = map[string]uint64{}
+			}
+			rev := inst.hostTopicRev[event] + 1
+			inst.hostTopicRev[event] = rev
+			if !inst.mountCommitted {
+				inst.pendingEvents = appendBoundedPending(inst.pendingEvents, pendingNativeEvent{
+					mountSeq:    inst.mountSeq,
+					revision:    rev,
+					topic:       event,
+					raw:         raw,
+					trustedHost: true,
+				})
+			} else {
+				toWake = enqueueNativeEventsLocked(inst, nativeEventItem{topic: event, raw: raw})
+			}
+			accepted = true
+		}
+	}
+	m.mu.Unlock()
+	m.wakeNativeSubscribers(toWake)
+	return accepted
+}
+
+func detachNativeViewLocked(st *managerState, surfaceID string, inst *nativeViewInstance, slotMetaVer *atomic.Uint64) {
+	closeNativeSubscribersLocked(inst)
+	inst.pendingEvents = nil
+	inst.readyEvents = nil
+	delete(st.nativeInstances, surfaceID)
+	clearSurfaceGesturesLocked(st, surfaceID)
+	if clearSurfaceSlotMetaLocked(st, surfaceID) {
+		slotMetaVer.Add(1)
+	}
+}
+
+// ReleaseNativeViewMount 递减指定 (surfaceID, mountSeq) 原生视图的 UI 作用域引用计数；
+// 当父级 DynamicOn 先建新域再清旧域复用同一实例时仅减计数保持存活，仅在引用归零时拆除实例并发送 UnmountUI。
+func (m *Manager) ReleaseNativeViewMount(surfaceID string, mountSeq uint64, reason string) bool {
+	surfaceID = strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || surfaceID == "" || mountSeq == 0 {
+		return false
+	}
+	var removed *nativeViewInstance
+	var matched bool
+	m.mu.Lock()
+	if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.mountSeq == mountSeq {
+		matched = true
+		if inst.uiRefs > 1 {
+			inst.uiRefs--
+		} else {
+			inst.uiRefs = 0
+			removed = inst
+			detachNativeViewLocked(m.st, surfaceID, inst, &m.slotMetaVer)
+		}
+	}
+	m.mu.Unlock()
+	if removed == nil {
+		return matched
+	}
+	m.teardownNativeViewInstance(removed, firstNonEmptyStr(reason, "unmounted"))
+	m.invalidate()
+	return true
 }

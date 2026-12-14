@@ -705,3 +705,72 @@ func TestPageSidebarPaneReactiveMount(t *testing.T) {
 
 	assertCleanReactive(t, tester)
 }
+
+func TestComposerAboveHiddenDisabledAndReactiveBanner(t *testing.T) {
+	st := NewState(nil)
+	st.SetSurfaces([]Surface{{
+		Owner: "plume.scheduled", OwnerName: "定时任务", Generation: "g1", SurfaceID: "alert", Revision: 1,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotComposerAbove,
+			ID:            "alert",
+			Title:         "定时任务状态",
+			Icon:          "clock",
+			Disabled:      true,
+		},
+	}})
+
+	tester := ui.NewTester(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			st.BuildSlot(uischema.SlotComposerAbove)
+		})
+	}, 640, 320)
+	defer tester.Close()
+	tester.Frame()
+
+	if tester.HasText("定时任务状态") || tester.HasText("插件 · 定时任务") {
+		t.Fatalf("disabled empty composer_above must render nothing, got %q", tester.Texts())
+	}
+
+	// 切为活跃失败提醒后应响应式出现，且走紧凑横幅样式（不显示「插件 · 定时任务」卡片头）。
+	st.SetSurfaces([]Surface{{
+		Owner: "plume.scheduled", OwnerName: "定时任务", Generation: "g1", SurfaceID: "alert", Revision: 2,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotComposerAbove,
+			ID:            "alert",
+			Title:         "定时任务状态",
+			Badge:         "1",
+			Icon:          "clock",
+			Nodes: []uischema.Node{
+				{Kind: uischema.NodeText, Text: "定时任务失败：每日构建 — timeout", Tone: uischema.ToneDanger},
+			},
+		},
+	}})
+	tester.Frame()
+	if !tester.HasText("定时任务状态") || !tester.HasText("定时任务失败：每日构建 — timeout") {
+		t.Fatalf("expected active composer_above banner to render reactively, got %q", tester.Texts())
+	}
+	if tester.HasText("插件 · 定时任务") {
+		t.Fatalf("composer_above banner must not render heavy plugin card meta header, got %q", tester.Texts())
+	}
+
+	// 再次清空回 Disabled + 空 Nodes 时立即消失。
+	st.SetSurfaces([]Surface{{
+		Owner: "plume.scheduled", OwnerName: "定时任务", Generation: "g1", SurfaceID: "alert", Revision: 3,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotComposerAbove,
+			ID:            "alert",
+			Title:         "定时任务状态",
+			Icon:          "clock",
+			Disabled:      true,
+		},
+	}})
+	tester.Frame()
+	if tester.HasText("定时任务状态") || tester.HasText("定时任务失败：每日构建 — timeout") {
+		t.Fatalf("cleared composer_above must disappear immediately, got %q", tester.Texts())
+	}
+
+	assertCleanReactive(t, tester)
+}

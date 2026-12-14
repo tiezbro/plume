@@ -219,7 +219,7 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 						a.buildDeleteChatWorkspaceBox(st, r)
 					}
 				})
-				ui.Row().Style(s.Width(s.Fill), s.Padding(12, 20, 20, 20), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Justify(s.End), s.Padding(12, 20, 20, 20), s.Gap(8), s.Align(s.Center)).Children(func() {
 					// 危险删除确认框默认聚焦安全取消钮，避免 Modal 首焦落到带 Tooltip 的辅助图标钮弹出气泡吞掉首次 Escape。
 					action.Button(action.ButtonSpec{
 						Key:     "delete-cancel",
@@ -228,7 +228,6 @@ func (a *view) buildSessionDeleteDialog(win *state.WindowScope) {
 						Size:    action.SizeXL,
 						OnClick: closeDialog,
 					}).AutoFocus()
-					ui.Spacer()
 					if len(descendants) == 0 {
 						kit.DialogActionButton("delete-confirm", locales.CommonDelete, kit.DialogToneDanger, false, func() {
 							removeWS := st.DeleteChatWorkspace

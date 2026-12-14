@@ -1,5 +1,6 @@
-// server_test.go 使用 plugintest 端到端验证 plume.side-chat 的清单契约、旧设置一次性迁入 KV、
-// 划选提问、排队条转侧聊、/side 命令、多标签 child_session 面板发布、关标签确认与生命周期钩子。
+// server_test.go 使用 plugintest 端到端验证 plume.side-chat 的清单契约（MultiInstance: true）、
+// 旧设置一次性迁入 KV、划选提问、排队条转侧聊、/side 命令、顶层多实例 1:1 面板绑定、
+// child_session.state RPC、定向 panel.beforeClose 及 HostActionSetTitle/HostActionSetUnread 同步。
 package sidechat
 
 import (
@@ -24,29 +25,16 @@ func TestManifestAndContractSpecValidation(t *testing.T) {
 		t.Fatalf("unexpected builtin identity: %s@%s", builtinManifest.ID, builtinManifest.Version)
 	}
 
-	// 验证注入外部发行身份与产物声明后，清单完整通过 v2.2 严格校验。
-	extID := pluginapi.Identity{ID: "com.acme.sidechat", Version: "1.2.3", API: pluginapi.V2_2Range}
-	extManifest, runStream := ContractSpec(extID)
-	if runStream == nil {
-		t.Fatal("ContractSpec returned nil runStream")
-	}
-	extManifest.Artifacts = map[string]pluginapi.Artifact{
-		"darwin-arm64": {
-			Path:   "bin/darwin-arm64/plugin",
-			SHA256: strings.Repeat("a", 64),
-			Size:   1024,
-		},
-	}
-	if err := extManifest.Validate(); err != nil {
-		t.Fatalf("externalized manifest failed Validate(): %v", err)
-	}
-
-	var foundPanel, foundQuote, foundQueue, foundStart, foundSettings bool
+	var foundPanel, foundCard, foundQuote, foundQueue, foundStart, foundSettings bool
 	for _, sl := range builtinManifest.UISlots {
 		switch sl.Kind {
 		case pluginapi.UISlotPanel:
-			if sl.ID == PanelSlotID && sl.Presentation == pluginapi.PresentationHostNative && sl.NativeView == pluginapi.NativeViewChildSession {
+			if sl.ID == PanelSlotID && sl.MultiInstance && sl.Presentation == "" && sl.Entry == "" {
 				foundPanel = true
+			}
+		case pluginapi.UISlotToolCard:
+			if sl.ID == DispatchCardSlotID && sl.Presentation == "" && sl.Entry == "" {
+				foundCard = true
 			}
 		case pluginapi.UISlotQuoteAction:
 			foundQuote = true
@@ -60,9 +48,48 @@ func TestManifestAndContractSpecValidation(t *testing.T) {
 			}
 		}
 	}
-	if !foundPanel || !foundQuote || !foundQueue || !foundStart || !foundSettings {
-		t.Fatalf("missing expected UISlots: panel=%t quote=%t queue=%t start=%t settings=%t",
-			foundPanel, foundQuote, foundQueue, foundStart, foundSettings)
+	if !foundPanel || !foundCard || !foundQuote || !foundQueue || !foundStart || !foundSettings {
+		t.Fatalf("missing expected UISlots: panel=%t card=%t quote=%t queue=%t start=%t settings=%t",
+			foundPanel, foundCard, foundQuote, foundQueue, foundStart, foundSettings)
+	}
+
+	// 外置发行清单若含空入口的可挂载视图槽位必须被 ParseManifest 拒绝；补齐隔离 HTML 入口与 uiAssets 后通过校验。
+	extID := pluginapi.Identity{ID: "com.acme.sidechat", Version: "1.2.3", API: pluginapi.V2_2Range}
+	extManifest, runStream := ContractSpec(extID)
+	if runStream == nil {
+		t.Fatal("ContractSpec returned nil runStream")
+	}
+	extManifest.Artifacts = map[string]pluginapi.Artifact{
+		"darwin-arm64": {
+			Path:   "bin/darwin-arm64/plugin",
+			SHA256: strings.Repeat("a", 64),
+			Size:   1024,
+		},
+	}
+	rawRejected, err := json.Marshal(extManifest)
+	if err != nil {
+		t.Fatalf("marshal rejected external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawRejected); err == nil {
+		t.Fatal("external manifest with empty-entry panel/tool_card must be rejected by ParseManifest")
+	}
+	for i := range extManifest.UISlots {
+		if pluginapi.IsMountableViewSlot(extManifest.UISlots[i].Kind) {
+			entry := "ui/" + extManifest.UISlots[i].ID + ".html"
+			extManifest.UISlots[i].Entry = entry
+			extManifest.UIAssets = append(extManifest.UIAssets, pluginapi.AssetDigest{
+				Path:   entry,
+				SHA256: strings.Repeat("b", 64),
+				Size:   128,
+			})
+		}
+	}
+	rawExt, err := json.Marshal(extManifest)
+	if err != nil {
+		t.Fatalf("marshal external manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawExt); err != nil {
+		t.Fatalf("externalized manifest failed ParseManifest(): %v", err)
 	}
 
 	// 验证 ContractSpec 双向流运行器可独立完成握手并优雅关闭。
@@ -83,19 +110,32 @@ func TestSettingsOneTimeSeedMigrationAndRPCs(t *testing.T) {
 	t.Parallel()
 
 	env := newSideChatTestEnv()
-	env.models = []map[string]any{
-		{"id": "claude-sonnet-4", "name": "Claude Sonnet 4", "provider": "Anthropic"},
-		{"id": "gpt-5", "name": "GPT-5", "provider": "OpenAI"},
-	}
 
-	// 1. 首次启动且 KV 为空：旧 Settings 种子一次性迁入插件 KV。
+	// 1. 首次启动且 KV 为空：旧 Settings 种子一次性迁入插件 KV，且不发布旧声明式设置文档。
 	seed := &Settings{DefaultModelID: "claude-sonnet-4", ConfirmCloseTab: boolPtr(false)}
 	srv, _ := NewServer(pluginapi.Identity{}, seed)
 	h := plugintest.New(t, srv, env.harnessOpts()...)
 
-	// 通过同步 RPC 等待启动初始化完成并核验读写结果。
+	// 挂载原生设置视图，校验下发 settings.updated 事件（带 MountSeq，不含旧 Document）。
+	const setSurf = "ext:plume.side-chat:settings"
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: setSurf,
+		SlotID:    SettingsSlotID,
+		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  2,
+	}); err != nil {
+		t.Fatalf("MountUI(settings) failed: %v", err)
+	}
+	initSetPub := waitForPublishedUI(t, h, "initial settings.updated event", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == setSurf && pub.Event == eventSettingsUpdated
+	})
+	if initSetPub.MountSeq != 2 || len(initSetPub.Document) != 0 {
+		t.Fatalf("settings mount must emit settings.updated with MountSeq=2 and no Document, got %+v", initSetPub)
+	}
+
+	// 通过 sidechat.get_settings RPC 核验读写结果。
 	getResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
-		SurfaceID: SettingsSlotID,
+		SurfaceID: setSurf,
 		Method:    rpcMethodGetSettings,
 	})
 	if err != nil {
@@ -121,37 +161,31 @@ func TestSettingsOneTimeSeedMigrationAndRPCs(t *testing.T) {
 		t.Fatalf("unexpected persisted KV settings: %s", string(rawKV))
 	}
 
-	// 2. 通过 sidechat.set_default_model 修改默认模型并落盘 KV。
+	// 2. 通过 sidechat.set_default_model 与 sidechat.set_settings 更新设置、落盘 KV 并推送 settings.updated。
 	setArgs, _ := json.Marshal(map[string]any{"defaultModelId": "gpt-5"})
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
-		SurfaceID: SettingsSlotID,
+		SurfaceID: setSurf,
 		Method:    rpcMethodSetDefaultModel,
 		Args:      setArgs,
 	}); err != nil {
 		t.Fatalf("sidechat.set_default_model failed: %v", err)
 	}
+	waitForPublishedUI(t, h, "updated settings.updated after set_default_model", func(pub pluginapi.UIPublishBody) bool {
+		if pub.SurfaceID != setSurf || pub.Event != eventSettingsUpdated {
+			return false
+		}
+		var payload struct {
+			DefaultModelID string `json:"defaultModelId"`
+		}
+		return json.Unmarshal(pub.Payload, &payload) == nil && payload.DefaultModelID == "gpt-5"
+	})
 	rawKV2, _ := h.StoreValue(kvKeySettings)
 	var updated Settings
 	if err := json.Unmarshal(rawKV2, &updated); err != nil || updated.DefaultModelID != "gpt-5" {
 		t.Fatalf("expected updated defaultModelId=gpt-5 in KV, got %s", string(rawKV2))
 	}
 
-	// 3. 切换语言到 en 并核验 native_settings 同步更新。
-	if err := h.EmitStateSync(pluginapi.StateSyncBody{
-		Scope: pluginapi.StateScopeLocale,
-		Data:  json.RawMessage(`{"locale":"en"}`),
-	}); err != nil {
-		t.Fatalf("EmitStateSync(locale) failed: %v", err)
-	}
-	waitForPublishedUI(t, h, "english settings document", func(pub pluginapi.UIPublishBody) bool {
-		if pub.SurfaceID != SettingsSlotID || len(pub.Document) == 0 {
-			return false
-		}
-		doc, decErr := uischema.DecodeDocument(pub.Document)
-		return decErr == nil && doc.Title == "Side Chat"
-	})
-
-	// 4. 第二次启动（KV 已有值 + 传入不同旧 seed）：严禁覆盖已有 KV 设置。
+	// 3. 第二次启动（KV 已有值 + 传入不同旧 seed）：严禁覆盖已有 KV 设置。
 	srv2, _ := NewServer(pluginapi.Identity{}, &Settings{DefaultModelID: "legacy-old-model", ConfirmCloseTab: boolPtr(true)})
 	h2 := plugintest.New(t, srv2, env.harnessOpts(plugintest.WithStore(map[string]any{
 		kvKeySettings: updated,
@@ -173,7 +207,7 @@ func TestSettingsOneTimeSeedMigrationAndRPCs(t *testing.T) {
 	}
 }
 
-func TestQuoteActionCreatesSideChatAndPublishesChildSessionState(t *testing.T) {
+func TestQuoteActionCreatesSideChatAndPublishesSingleSessionState(t *testing.T) {
 	t.Parallel()
 
 	env := newSideChatTestEnv()
@@ -188,12 +222,14 @@ func TestQuoteActionCreatesSideChatAndPublishesChildSessionState(t *testing.T) {
 	srv, _ := NewServer(pluginapi.Identity{}, &Settings{DefaultModelID: "side-fast-model"})
 	h := plugintest.New(t, srv, env.harnessOpts(plugintest.WithSessionID("parent-1"))...)
 
-	// 挂载 child_session 原生面板。
+	// 挂载顶层单实例面板 ext:plume.side-chat:side-chat:1。
+	const surf1 = "ext:plume.side-chat:side-chat:1"
 	if err := h.MountUI(pluginapi.UIMountRequest{
-		SurfaceID: "ext:plume.side-chat:side-chat:1",
+		SurfaceID: surf1,
 		SlotID:    PanelSlotID,
 		Kind:      pluginapi.UISlotPanel,
 		SessionID: "parent-1",
+		MountSeq:  10,
 	}); err != nil {
 		t.Fatalf("MountUI panel failed: %v", err)
 	}
@@ -224,7 +260,6 @@ func TestQuoteActionCreatesSideChatAndPublishesChildSessionState(t *testing.T) {
 		t.Fatalf("unexpected quote action response: %s", string(resp.Result))
 	}
 
-	// 验证通过 sessions.subsession/launch 创建了 Owner==plume.side-chat 且使用默认模型的子会话。
 	env.mu.Lock()
 	if len(env.launchReqs) != 1 {
 		env.mu.Unlock()
@@ -245,18 +280,23 @@ func TestQuoteActionCreatesSideChatAndPublishesChildSessionState(t *testing.T) {
 		t.Fatalf("expected quoted draft in side-chat, got count=%d text=%q", draftCount, draftText)
 	}
 
-	// 验证已向面板推送 ChildSessionViewState（Mode==tabs、包含新建标签与当前激活 SessionID）并发布 StartPaneItem。
-	panelPub := waitForPublishedUI(t, h, "child_session view state after quote", func(pub pluginapi.UIPublishBody) bool {
-		if pub.SurfaceID != "ext:plume.side-chat:side-chat:1" || pub.Event != eventChildSessionState {
+	// 验证向 surf1 推送单子会话快照（Mode==single、无 Tabs/AllowAddTab/HeaderActions、带匹配 MountSeq 与路由信封）。
+	panelPub := waitForPublishedUI(t, h, "single child_session view state after quote", func(pub pluginapi.UIPublishBody) bool {
+		if pub.SurfaceID != surf1 || pub.Event != eventChildSessionState {
 			return false
 		}
-		var st pluginapi.ChildSessionViewState
-		return json.Unmarshal(pub.Payload, &st) == nil && st.SessionID == out.SessionID && len(st.Tabs) == 1
+		var envState panelViewStateEnvelope
+		return json.Unmarshal(pub.Payload, &envState) == nil && envState.SessionID == out.SessionID
 	})
-	var state pluginapi.ChildSessionViewState
+	if panelPub.MountSeq != 10 {
+		t.Fatalf("expected MountSeq=10 on panel publish, got %d", panelPub.MountSeq)
+	}
+	var state panelViewStateEnvelope
 	_ = json.Unmarshal(panelPub.Payload, &state)
-	if state.Mode != pluginapi.ChildSessionModeTabs || state.ViewKind != pluginapi.NativeViewChildSession || state.ActiveTabID != out.TabID {
-		t.Fatalf("unexpected ChildSessionViewState: %+v", state)
+	if state.Mode != pluginapi.ChildSessionModeSingle || state.ActiveTabID != out.TabID ||
+		len(state.Tabs) != 0 || state.AllowAddTab || len(state.HeaderActions) != 0 ||
+		state.SurfaceID != surf1 || state.PanelTabID != 1 {
+		t.Fatalf("unexpected single-session ChildSessionViewState: %+v", state)
 	}
 
 	waitForPublishedUI(t, h, "start_pane_item published", func(pub pluginapi.UIPublishBody) bool {
@@ -277,6 +317,278 @@ func TestQuoteActionCreatesSideChatAndPublishesChildSessionState(t *testing.T) {
 	env.mu.Unlock()
 	if launchCount != 1 {
 		t.Fatalf("second quote should reuse active tab, got %d launches", launchCount)
+	}
+}
+
+func TestMultiInstanceOneToOneBindingTitleUnreadAndBeforeClose(t *testing.T) {
+	t.Parallel()
+
+	env := newSideChatTestEnv()
+	env.sessions["parent-1"] = sessionMeta{ID: "parent-1", Title: "Main"}
+
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv, env.harnessOpts(plugintest.WithSessionID("parent-1"))...)
+
+	// 1. 经 /side 创建第一个带消息的侧聊子会话 side-1，再通过 tab_new 创建第二个空子会话 side-2。
+	cmdRes, err := h.ExecCommand(pluginapi.CommandExecRequest{
+		Command:   SlashCommandSide,
+		Prefix:    "/",
+		Args:      "Inspect lock hierarchy",
+		SessionID: "parent-1",
+	})
+	if err != nil || !cmdRes.Handled {
+		t.Fatalf("/side exec failed: res=%+v err=%v", cmdRes, err)
+	}
+	var cmdData struct {
+		TabID     string `json:"tabId"`
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(cmdRes.Data, &cmdData)
+
+	tab2Resp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: PanelSlotID,
+		Method:    actionTabNew,
+		SessionID: "parent-1",
+	})
+	if err != nil {
+		t.Fatalf("tab_new RPC failed: %v", err)
+	}
+	var tab2Data struct {
+		TabID     string `json:"tabId"`
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(tab2Resp.Result, &tab2Data)
+	if tab2Data.SessionID == "" || tab2Data.SessionID == cmdData.SessionID {
+		t.Fatalf("expected distinct second side session, got tab1=%+v tab2=%+v", cmdData, tab2Data)
+	}
+
+	// 2. 挂载两个顶层面板实例（:101 与 :102）：按 1:1 分别绑定 side-2（当前活跃）与 side-1，绝不互串。
+	const surf1 = "ext:plume.side-chat:side-chat:101"
+	const surf2 = "ext:plume.side-chat:side-chat:102"
+	ctx1, _ := json.Marshal(map[string]any{"parentSessionId": "parent-1", "sideSessionId": cmdData.SessionID, "tabId": 101})
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: surf1,
+		SlotID:    PanelSlotID,
+		Kind:      pluginapi.UISlotPanel,
+		SessionID: "parent-1",
+		MountSeq:  1,
+		Context:   ctx1,
+	}); err != nil {
+		t.Fatalf("MountUI surf1 failed: %v", err)
+	}
+	ctx2, _ := json.Marshal(map[string]any{"parentSessionId": "parent-1", "sideSessionId": tab2Data.SessionID, "tabId": 102})
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: surf2,
+		SlotID:    PanelSlotID,
+		Kind:      pluginapi.UISlotPanel,
+		SessionID: "parent-1",
+		MountSeq:  2,
+		Context:   ctx2,
+	}); err != nil {
+		t.Fatalf("MountUI surf2 failed: %v", err)
+	}
+
+	// 3. 验证 child_session.state RPC（携带数值 tabId 与 surfaceId）严格返回各自绑定的单子会话快照。
+	for _, tc := range []struct {
+		surf   string
+		tabNum int
+		wantID string
+	}{
+		{surf1, 101, cmdData.SessionID},
+		{surf2, 102, tab2Data.SessionID},
+	} {
+		args, _ := json.Marshal(map[string]any{
+			"surfaceId":       tc.surf,
+			"sessionId":       "parent-1",
+			"parentSessionId": "parent-1",
+			"tabId":           tc.tabNum,
+		})
+		rpcResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+			SurfaceID: tc.surf,
+			Method:    rpcMethodChildSessionState,
+			SessionID: "parent-1",
+			Args:      args,
+		})
+		if err != nil {
+			t.Fatalf("child_session.state(%s) failed: %v", tc.surf, err)
+		}
+		var envState panelViewStateEnvelope
+		if err := json.Unmarshal(rpcResp.Result, &envState); err != nil {
+			t.Fatalf("decode child_session.state(%s) failed: %v", tc.surf, err)
+		}
+		if envState.Mode != pluginapi.ChildSessionModeSingle || envState.SessionID != tc.wantID ||
+			envState.SurfaceID != tc.surf || envState.PanelTabID != tc.tabNum || len(envState.Tabs) != 0 {
+			t.Fatalf("unexpected child_session.state(%s): %+v", tc.surf, envState)
+		}
+	}
+
+	// 4. 验证 panel.beforeClose 按 req.SurfaceID 精确定位各自绑定的单一 SideID：
+	// surf1（绑定有消息的 side-1）阻止关闭，surf2（绑定空消息的 side-2）放行关闭。
+	bc1, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: surf1, Method: rpcMethodPanelBeforeClose, SessionID: "parent-1"})
+	if err != nil {
+		t.Fatalf("panel.beforeClose(surf1) failed: %v", err)
+	}
+	var bc1Res struct {
+		PreventClose bool `json:"preventClose"`
+		Allow        bool `json:"allow"`
+	}
+	if err := json.Unmarshal(bc1.Result, &bc1Res); err != nil || !bc1Res.PreventClose || bc1Res.Allow {
+		t.Fatalf("non-empty surf1 must preventClose=true, got %s", string(bc1.Result))
+	}
+
+	bc2, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: surf2, Method: rpcMethodPanelBeforeClose, SessionID: "parent-1"})
+	if err != nil {
+		t.Fatalf("panel.beforeClose(surf2) failed: %v", err)
+	}
+	var bc2Res struct {
+		PreventClose bool `json:"preventClose"`
+		Allow        bool `json:"allow"`
+	}
+	if err := json.Unmarshal(bc2.Result, &bc2Res); err != nil || bc2Res.PreventClose || !bc2Res.Allow {
+		t.Fatalf("empty surf2 must allow close, got %s", string(bc2.Result))
+	}
+
+	// 5. 此时活跃标签为 surf2（side-2）；在后台 side-1 上修改标题并触发 turn.finished，
+	// 必须定向向 surf1 发出 HostActionSetTitle("Lock Audit") 与 HostActionSetUnread(true)。
+	env.mu.Lock()
+	s1Meta := env.sessions[cmdData.SessionID]
+	s1Meta.Title = "Lock Audit"
+	env.sessions[cmdData.SessionID] = s1Meta
+	env.mu.Unlock()
+
+	if err := h.EmitHook(pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		EventID:   "ev:turn-side-bg",
+		SessionID: cmdData.SessionID,
+		TurnID:    "turn:bg-1",
+		Outcome:   pluginapi.OutcomeCompleted,
+	}); err != nil {
+		t.Fatalf("EmitHook(turn.finished) failed: %v", err)
+	}
+
+	waitForCondition(t, "HostActionSetTitle and HostActionSetUnread(true) for surf1", func() bool {
+		var sawTitle, sawUnread bool
+		for _, act := range h.HostActions() {
+			if act.Target != surf1 {
+				continue
+			}
+			if act.Kind == uischema.HostActionSetTitle && act.Payload["title"] == "Lock Audit" {
+				sawTitle = true
+			}
+			if act.Kind == uischema.HostActionSetUnread && act.Payload["unread"] == true {
+				sawUnread = true
+			}
+		}
+		return sawTitle && sawUnread
+	})
+
+	// 6. 切回聚焦 surf1（调用 sidechat.open_session），必须清除未读并同步 HostActionSetUnread(false) 至 surf1。
+	openArgs, _ := json.Marshal(map[string]any{"parentSessionId": "parent-1", "sideSessionId": cmdData.SessionID})
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: surf1,
+		Method:    rpcMethodOpenSession,
+		SessionID: "parent-1",
+		Args:      openArgs,
+	}); err != nil {
+		t.Fatalf("sidechat.open_session(surf1) failed: %v", err)
+	}
+
+	waitForCondition(t, "HostActionSetUnread(false) after focusing surf1", func() bool {
+		actions := h.HostActions()
+		for i := len(actions) - 1; i >= 0; i-- {
+			act := actions[i]
+			if act.Target == surf1 && act.Kind == uischema.HostActionSetUnread {
+				return act.Payload["unread"] == false
+			}
+		}
+		return false
+	})
+}
+
+func TestMountAutoCreatesOneToOneChildSessionsAndRespectsTabKey(t *testing.T) {
+	t.Parallel()
+
+	env := newSideChatTestEnv()
+	env.sessions["parent-1"] = sessionMeta{ID: "parent-1", Title: "Main"}
+
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv, env.harnessOpts(plugintest.WithSessionID("parent-1"))...)
+
+	// 1. 首次挂载空白顶层面板 surfA（无现有侧聊标签），应自动创建 1:1 侧聊子会话并发布单子会话快照。
+	surfA := "ext:plume.side-chat:side-chat:201"
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: surfA,
+		SlotID:    PanelSlotID,
+		Kind:      pluginapi.UISlotPanel,
+		SessionID: "parent-1",
+		MountSeq:  1,
+	}); err != nil {
+		t.Fatalf("MountUI(surfA) failed: %v", err)
+	}
+	resA, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: surfA,
+		Method:    rpcMethodChildSessionState,
+		SessionID: "parent-1",
+	})
+	if err != nil {
+		t.Fatalf("child_session.state(surfA) failed: %v", err)
+	}
+	var envA panelViewStateEnvelope
+	if err := json.Unmarshal(resA.Result, &envA); err != nil || envA.SessionID == "" {
+		t.Fatalf("expected auto-created side session for surfA, got %s err=%v", string(resA.Result), err)
+	}
+
+	// 2. 再次新开第二个顶层面板 surfB（无 tabKey），不得复用 surfA 已占用的子会话，必须自动新建独立子会话。
+	surfB := "ext:plume.side-chat:side-chat:202"
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: surfB,
+		SlotID:    PanelSlotID,
+		Kind:      pluginapi.UISlotPanel,
+		SessionID: "parent-1",
+		MountSeq:  2,
+	}); err != nil {
+		t.Fatalf("MountUI(surfB) failed: %v", err)
+	}
+	resB, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: surfB,
+		Method:    rpcMethodChildSessionState,
+		SessionID: "parent-1",
+	})
+	if err != nil {
+		t.Fatalf("child_session.state(surfB) failed: %v", err)
+	}
+	var envB panelViewStateEnvelope
+	if err := json.Unmarshal(resB.Result, &envB); err != nil || envB.SessionID == "" || envB.SessionID == envA.SessionID {
+		t.Fatalf("expected distinct auto-created side session for surfB, got A=%q B=%q", envA.SessionID, envB.SessionID)
+	}
+
+	// 3. 通过 tabKey 定向挂载 surfC 到 sideA，应精确命中既有绑定而不创建第三个子会话。
+	surfC := "ext:plume.side-chat:side-chat:203"
+	tabKeyCtx, _ := json.Marshal(map[string]any{
+		"tabId":  203,
+		"tabKey": "ext:plume.side-chat:side-chat:" + envA.SessionID,
+	})
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: surfC,
+		SlotID:    PanelSlotID,
+		Kind:      pluginapi.UISlotPanel,
+		SessionID: "parent-1",
+		MountSeq:  3,
+		Context:   tabKeyCtx,
+	}); err != nil {
+		t.Fatalf("MountUI(surfC) failed: %v", err)
+	}
+	resC, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: surfC,
+		Method:    rpcMethodChildSessionState,
+		SessionID: "parent-1",
+	})
+	if err != nil {
+		t.Fatalf("child_session.state(surfC) failed: %v", err)
+	}
+	var envC panelViewStateEnvelope
+	if err := json.Unmarshal(resC.Result, &envC); err != nil || envC.SessionID != envA.SessionID {
+		t.Fatalf("expected tabKey mount to bind %q, got %+v", envA.SessionID, envC)
 	}
 }
 
@@ -359,7 +671,7 @@ func TestQueueActionTransfersItemAndPreservesOnSendError(t *testing.T) {
 	}
 }
 
-func TestSlashCommandMultiTabCloseConfirmAndLifecycle(t *testing.T) {
+func TestSlashCommandCloseConfirmDispatchCardEventAndLifecycle(t *testing.T) {
 	t.Parallel()
 
 	env := newSideChatTestEnv()
@@ -395,84 +707,43 @@ func TestSlashCommandMultiTabCloseConfirmAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected /side response data: %s", string(cmdRes.Data))
 	}
 
-	// 2. 新建第二个空标签并挂载面板，随后在后台第一个标签触发 turn.finished 应点亮未读圆点。
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
-		SurfaceID: PanelSlotID,
-		SlotID:    PanelSlotID,
-		ActionID:  actionTabNew,
-		SessionID: "parent-1",
-	}); err != nil {
-		t.Fatalf("tab_new failed: %v", err)
-	}
-	if err := h.EmitHook(pluginapi.HookEvent{
-		Name:      pluginapi.EventTurnFinished,
-		EventID:   "ev:turn-side-1",
+	// 2. 挂载 dispatch_task 卡片并核验推送 card.updated 事件（带 MountSeq，无 summaryCard）。
+	cardOut, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-disp-1",
+		Tool:      ToolDispatchTask,
 		SessionID: cmdData.SessionID,
-		TurnID:    "turn:1",
-		Outcome:   pluginapi.OutcomeCompleted,
+		Input:     json.RawMessage(`{"title":"Check limits","instruction":"Verify capgate tests"}`),
+	})
+	if err != nil || cardOut.Result.IsError {
+		t.Fatalf("dispatch_task failed: out=%+v err=%v", cardOut, err)
+	}
+	var rawDetMap map[string]any
+	if err := json.Unmarshal(cardOut.Result.Details, &rawDetMap); err != nil {
+		t.Fatalf("unmarshal dispatch details map failed: %v", err)
+	}
+	if _, hasLegacy := rawDetMap["summaryCard"]; hasLegacy {
+		t.Fatalf("DispatchCardDetails must not contain legacy summaryCard: %s", string(cardOut.Result.Details))
+	}
+	const cardSurf = "ext:plume.side-chat:dispatch-task-card:call-disp-1"
+	cardMountCtx, _ := json.Marshal(map[string]any{"callId": "call-disp-1", "details": json.RawMessage(cardOut.Result.Details)})
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: cardSurf,
+		SlotID:    DispatchCardSlotID,
+		Kind:      pluginapi.UISlotToolCard,
+		SessionID: cmdData.SessionID,
+		MountSeq:  6,
+		Context:   cardMountCtx,
 	}); err != nil {
-		t.Fatalf("EmitHook(turn.finished) failed: %v", err)
+		t.Fatalf("MountUI dispatch card failed: %v", err)
 	}
-	waitForPublishedUI(t, h, "unread dot on background side tab", func(pub pluginapi.UIPublishBody) bool {
-		if pub.Event != eventChildSessionState {
-			return false
-		}
-		var st pluginapi.ChildSessionViewState
-		if json.Unmarshal(pub.Payload, &st) != nil {
-			return false
-		}
-		for _, tab := range st.Tabs {
-			if tab.SessionID == cmdData.SessionID && tab.Unread {
-				return true
-			}
-		}
-		return false
+	cardPub := waitForPublishedUI(t, h, "dispatch card.updated event", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == cardSurf && pub.Event == eventCardUpdated
 	})
-
-	// 3. 通过 sidechat.open_session 恢复并激活第一个标签，应清除未读圆点。
-	openArgs, _ := json.Marshal(map[string]any{"parentSessionId": "parent-1", "sideSessionId": cmdData.SessionID})
-	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
-		SurfaceID: PanelSlotID,
-		Method:    rpcMethodOpenSession,
-		SessionID: "parent-1",
-		Args:      openArgs,
-	}); err != nil {
-		t.Fatalf("sidechat.open_session failed: %v", err)
-	}
-	waitForPublishedUI(t, h, "unread cleared after open_session", func(pub pluginapi.UIPublishBody) bool {
-		if pub.Event != eventChildSessionState {
-			return false
-		}
-		var st pluginapi.ChildSessionViewState
-		if json.Unmarshal(pub.Payload, &st) != nil || st.SessionID != cmdData.SessionID {
-			return false
-		}
-		for _, tab := range st.Tabs {
-			if tab.SessionID == cmdData.SessionID && !tab.Unread {
-				return true
-			}
-		}
-		return false
-	})
-
-	// 4. 关闭面板前确认 RPC：当前激活的侧聊含消息且 ConfirmCloseTab 默认开启，应返回 preventClose=true。
-	bcResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
-		SurfaceID: PanelSlotID,
-		Method:    rpcMethodPanelBeforeClose,
-		SessionID: "parent-1",
-	})
-	if err != nil {
-		t.Fatalf("panel.beforeClose failed: %v", err)
-	}
-	var bcData struct {
-		PreventClose bool `json:"preventClose"`
-		Allow        bool `json:"allow"`
-	}
-	if err := json.Unmarshal(bcResp.Result, &bcData); err != nil || !bcData.PreventClose || bcData.Allow {
-		t.Fatalf("expected panel.beforeClose preventClose=true, got %s", string(bcResp.Result))
+	if cardPub.MountSeq != 6 {
+		t.Fatalf("expected MountSeq=6 on dispatch card.updated, got %d", cardPub.MountSeq)
 	}
 
-	// 关闭含消息的第一个标签（ConfirmCloseTab 默认开启）：先弹出 TopBanner 确认，不立即删会话。
+	// 3. 关闭含消息的第一个标签（ConfirmCloseTab 默认开启）：先弹出 TopBanner 确认，不立即删会话。
 	closePayload, _ := json.Marshal(map[string]any{"tabId": cmdData.TabID})
 	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
 		SurfaceID: PanelSlotID,
@@ -488,7 +759,7 @@ func TestSlashCommandMultiTabCloseConfirmAndLifecycle(t *testing.T) {
 			return false
 		}
 		var st pluginapi.ChildSessionViewState
-		return json.Unmarshal(pub.Payload, &st) == nil && len(st.TopBanners) == 1 && len(st.Tabs) == 2
+		return json.Unmarshal(pub.Payload, &st) == nil && len(st.TopBanners) == 1
 	})
 
 	// 点击「不再询问并关闭」：删除该子会话且将 ConfirmCloseTab=false 持久化到 KV。
@@ -507,7 +778,7 @@ func TestSlashCommandMultiTabCloseConfirmAndLifecycle(t *testing.T) {
 		t.Fatalf("expected deleted side session %s, got %+v", cmdData.SessionID, deleted)
 	}
 
-	// 5. 父会话删除事件（session.deleted）：清理剩余绑定与 StartPaneItem。
+	// 4. 父会话删除事件（session.deleted）：清理剩余绑定与 StartPaneItem。
 	if err := h.EmitHook(pluginapi.HookEvent{
 		Name:      pluginapi.EventSessionDeleted,
 		EventID:   "ev:del-parent",

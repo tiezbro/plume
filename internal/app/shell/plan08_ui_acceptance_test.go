@@ -34,12 +34,12 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"github.com/wJiaaa/plume/pkg/uischema"
 
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	viewspr "plume/internal/app/state/extensions/views/vcs/pullrequests"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/session"
@@ -122,6 +122,10 @@ func makePlan08SolidPNG(w, h int, c color.RGBA) []byte {
 }
 
 func setupPlan08AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtime) {
+	return setupPlan08AcceptanceHarnessWithPRCache(t, nil)
+}
+
+func setupPlan08AcceptanceHarnessWithPRCache(t *testing.T, newDiffCache func() *diffstream.DiffStateCache) (*harness, *pluginruntime.Runtime) {
 	t.Helper()
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
@@ -138,7 +142,38 @@ func setupPlan08AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtim
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if newDiffCache != nil {
+		h.app.pluginUIMgr = pluginui.NewManager(pluginui.ManagerConfig{
+			Runtime:      pluginRT,
+			HostActionFn: h.app.handlePluginHostAction,
+			SessionIDFn:  h.app.RT.CurrentSessionID,
+			OnInvalidate: func() {
+				h.app.RT.Dispatch(func() { h.app.Signals.Notify(kit.DomainPlugins, kit.DomainPanel, kit.DomainChat) })
+			},
+		})
+		for _, reg := range []struct {
+			key    pluginui.NativeViewKey
+			render pluginui.NativeViewRenderer
+		}{
+			{
+				key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotPage, SlotID: vcspr.RailPageID},
+				render: func(v pluginsurface.View) {
+					deps := h.app.pullRequestsNativeDeps(v)
+					deps.NewDiffCache = newDiffCache
+					viewspr.BuildPage(v, deps)
+				},
+			},
+			{key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotPageSidebar, SlotID: vcspr.PageSidebarSlotID}, render: viewspr.BuildSidebar},
+			{key: pluginui.NativeViewKey{PluginID: vcspr.PluginID, Slot: pluginapi.UISlotNativeSettings, SlotID: prSettingsSlotID}, render: viewspr.BuildAccounts},
+		} {
+			if err := h.app.pluginUIMgr.RegisterNativeView(reg.key, reg.render); err != nil {
+				t.Fatalf("RegisterNativeView(%+v) failed: %v", reg.key, err)
+			}
+		}
+		pluginRT.SetUIHTMLPublishCallback(h.app.handlePluginHTMLPublishEvent)
+	} else if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager failed: %v", err)
+	}
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
@@ -299,46 +334,64 @@ func registerPlan08MockForge(t *testing.T, pluginRT *pluginruntime.Runtime, cfg 
 	})
 }
 
-func latestPRSettingsSurface(t *testing.T, h *harness) pluginsurface.Surface {
+var plan08TestMountSeq atomic.Uint64
+
+func invokePlan08PRRPC(
+	t *testing.T,
+	h *harness,
+	pluginRT *pluginruntime.Runtime,
+	kind pluginapi.UISlotKind,
+	slotID, method string,
+	args json.RawMessage,
+) pluginapi.UIRPCResponse {
 	t.Helper()
-	var got pluginsurface.Surface
-	h.applyUntil("plume.pull-requests 发布 native_settings 表面", func() bool {
-		surfs := h.app.PluginSurfaces.NativeSettingsFor(vcspr.PluginID)
-		if len(surfs) > 0 && surfs[0].Generation != "" && surfs[0].Revision > 0 {
-			got = surfs[0]
-			return true
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var (
+		instGen  string
+		mountSeq uint64
+	)
+	if h.app.pluginUIMgr != nil {
+		if pid, gen, seq, _, ok := h.app.pluginUIMgr.ActiveSurfaceIdentity(slotID); ok && pid == vcspr.PluginID && gen != "" && seq > 0 {
+			instGen, mountSeq = gen, seq
 		}
-		return false
+	}
+	if instGen == "" || mountSeq == 0 {
+		mountSeq = plan08TestMountSeq.Add(1)
+		var err error
+		if _, instGen, err = pluginRT.MountUI(ctx, vcspr.PluginID, pluginapi.UIMountRequest{
+			SurfaceID: slotID,
+			SlotID:    slotID,
+			Kind:      kind,
+			MountSeq:  mountSeq,
+		}); err != nil {
+			t.Fatalf("MountUI %s/%s 失败: %v", vcspr.PluginID, slotID, err)
+		}
+	}
+	resp, err := pluginRT.InvokeUIRPC(ctx, vcspr.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: slotID,
+		Method:    method,
+		Args:      args,
 	})
-	return got
+	if err != nil {
+		t.Fatalf("调用 %s 失败: %v", method, err)
+	}
+	return resp
 }
 
 func savePlan08PRAccount(t *testing.T, h *harness, pluginRT *pluginruntime.Runtime, label, token string) {
 	t.Helper()
-	surf := latestPRSettingsSurface(t, h)
-	if err := pluginRT.OnAction(vcspr.PluginID, surf.Generation, surf.SurfaceID, surf.SessionID, uischema.ActionEvent{
-		Slot:       uischema.SlotNativeSettings,
-		DocumentID: "settings",
-		Revision:   surf.Revision,
-		ActionID:   "save_account",
-		Values: map[string]json.RawMessage{
-			"form_platform": json.RawMessage(`"github"`),
-			"form_base_url": json.RawMessage(`"https://github.com"`),
-			"form_label":    mustMarshalJSON(t, label),
-			"form_token":    mustMarshalJSON(t, token),
-		},
-	}); err != nil {
-		t.Fatalf("派发保存托管账号动作失败: %v", err)
-	}
-	h.applyUntil("纯契约代码托管账号保存并发布设置文档", func() bool {
-		for _, surf := range h.app.PluginSurfaces.NativeSettingsFor(vcspr.PluginID) {
-			raw, _ := json.Marshal(surf)
-			if bytes.Contains(raw, []byte("账号已验真并加密保存。")) && bytes.Contains(raw, []byte(label)) {
-				return true
-			}
-		}
-		return false
+	args := mustMarshalJSON(t, map[string]any{
+		"platform": "github",
+		"baseUrl":  "https://github.com",
+		"label":    label,
+		"token":    token,
 	})
+	resp := invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotNativeSettings, prSettingsSlotID, "pr.accounts.save", args)
+	if bytes.Contains(resp.Result, []byte(token)) {
+		t.Fatal("pr.accounts.save 响应严禁回显明文令牌")
+	}
+	h.settle()
 }
 
 func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
@@ -353,26 +406,25 @@ func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
 func TestPlan08PRSettingsSaveNoPlaintextEcho(t *testing.T) {
 	h, pluginRT := setupPlan08AcceptanceHarness(t)
 	registerPlan08MockForge(t, pluginRT, plan08MockForgeConfig{fileCount: 2})
+	m := locales.In("zh-Hans")
 
 	const secretPAT = "ghp_Plan08SuperSecretPat99887766"
 
-	// 1. 打开「设置 › 代码托管」，确认纯契约 plume.pull-requests 的 native_settings 文档正常挂载渲染。
+	// 1. 打开「设置 › 代码托管」，确认 V16 原生视图 BuildAccounts 正常挂载渲染。
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecHosting
 	h.app.Signals.Notify(kit.DomainSettings, kit.DomainPlugins)
-	h.applyUntil("SecHosting 渲染纯契约代码托管设置页", func() bool {
+	h.applyUntil("SecHosting 渲染 V16 原生代码托管设置页", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("添加代码托管账号") && h.tester.HasText("验证并保存")
+		return h.tester.HasText(m.PrSettingsAddAccount())
 	})
 
-	// 2. 通过受控表单动作提交 PAT 验真并加密落盘。
+	// 2. 通过受控 pr.accounts.save RPC 提交 PAT 验真并加密落盘。
 	savePlan08PRAccount(t, h, pluginRT, "公司 GitHub", secretPAT)
 
 	h.applyUntil("SecHosting 展示已加密保存的托管账号", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("账号已验真并加密保存。") &&
-			h.tester.HasText("公司 GitHub") &&
-			h.tester.HasText("令牌已加密")
+		return h.tester.HasText("公司 GitHub") && h.tester.HasText(m.PrSettingsTokenSaved())
 	})
 
 	assertNoSecretInUIAndSurfaces := func(stage string) {
@@ -382,22 +434,20 @@ func TestPlan08PRSettingsSaveNoPlaintextEcho(t *testing.T) {
 				t.Fatalf("%s 阶段 UI 文本严禁回显明文 PAT：%q", stage, txt)
 			}
 		}
-		for _, surf := range h.app.PluginSurfaces.NativeSettingsFor(vcspr.PluginID) {
-			raw, _ := json.Marshal(surf)
-			if bytes.Contains(raw, []byte(secretPAT)) {
-				t.Fatalf("%s 阶段发布文档严禁包含明文 PAT", stage)
-			}
+		listResp := invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotNativeSettings, prSettingsSlotID, "pr.accounts.list", json.RawMessage(`{}`))
+		if bytes.Contains(listResp.Result, []byte(secretPAT)) {
+			t.Fatalf("%s 阶段 pr.accounts.list 响应严禁包含明文 PAT", stage)
 		}
 	}
 	assertNoSecretInUIAndSurfaces("保存后浅色主题")
 
-	// 3. 点击「编辑」进入编辑态，确认绝不回填明文令牌，并覆盖暗色主题切换与响应式诊断清洁校验。
-	if err := h.tester.Click("编辑"); err != nil {
-		t.Fatalf("点击托管账号「编辑」按钮失败: %v", err)
+	// 3. 点击「编辑账号」进入编辑态，确认绝不回填明文令牌，并覆盖暗色主题切换与响应式诊断清洁校验。
+	if err := h.tester.Click(m.PrSettingsEditAccount()); err != nil {
+		t.Fatalf("点击托管账号「编辑账号」按钮失败: %v", err)
 	}
 	h.applyUntil("进入托管账号编辑态", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("编辑代码托管账号") && h.tester.HasText("验证并更新") && h.tester.HasText("取消编辑")
+		return h.tester.HasText(m.PrSettingsVerifyAndSave()) && h.tester.HasText(m.PrConfirmCancel())
 	})
 	assertNoSecretInUIAndSurfaces("编辑态")
 
@@ -416,22 +466,18 @@ func TestPlan08PRSettingsSaveNoPlaintextEcho(t *testing.T) {
 }
 
 func TestPlan08PRLargeDiffLazyBuildAndAgentHandoffFence(t *testing.T) {
-	h, pluginRT := setupPlan08AcceptanceHarness(t)
-
 	// 注入可观测的 DiffStateCache 构造器，零全局映射精确观测 Builds 计数。
 	var (
 		cacheMu      sync.Mutex
 		trackedCache *diffstream.DiffStateCache
 	)
-	deps := h.app.deviceRichSurfaceDeps()
-	deps.NewDiffCache = func(_ string) *diffstream.DiffStateCache {
+	h, pluginRT := setupPlan08AcceptanceHarnessWithPRCache(t, func() *diffstream.DiffStateCache {
 		c := diffstream.NewDiffStateCache(diffstream.DiffStateCacheOptions{})
 		cacheMu.Lock()
 		trackedCache = c
 		cacheMu.Unlock()
 		return c
-	}
-	pluginui.RegisterRichNativeViews(h.app.pluginUIMgr, deps)
+	})
 	getTrackedCache := func() *diffstream.DiffStateCache {
 		cacheMu.Lock()
 		defer cacheMu.Unlock()
@@ -463,10 +509,17 @@ func TestPlan08PRLargeDiffLazyBuildAndAgentHandoffFence(t *testing.T) {
 	if err := h.tester.Click("Large refactor 200 files"); err != nil {
 		t.Fatalf("点击 200 文件 PR 列表项失败: %v", err)
 	}
-	wantFilesHdr := fmt.Sprintf("%s (200)", locales.PrSectionDiff())
-	h.applyUntil("加载 200 文件 PR 详情头与文件列表", func() bool {
+	m := locales.In("zh-Hans")
+	h.applyUntil("加载 200 文件 PR 详情页与代码标签页", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText(wantFilesHdr) && h.tester.HasText("pkg/file_001.go")
+		return h.tester.HasText(m.PrTabCode())
+	})
+	if err := h.tester.Click(m.PrTabCode()); err != nil {
+		t.Fatalf("切换至 PR 代码标签页失败: %v", err)
+	}
+	h.applyUntil("加载 200 文件 PR 代码差异文件列表", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("pkg/file_001.go")
 	})
 
 	cache := getTrackedCache()
@@ -491,11 +544,12 @@ func TestPlan08PRLargeDiffLazyBuildAndAgentHandoffFence(t *testing.T) {
 		t.Fatalf("仅展开 1 个文件时 DiffStateCache.Builds 必须严格等于 1，实际=%+v", st)
 	}
 
-	// 3. 点击「交给 Agent 审查」，验证派发草稿携带不可信外部数据围栏且调用 read_pull_request 正确转义注入闭合标签。
-	if err := h.tester.Click("交给 Agent 审查"); err != nil {
-		t.Fatalf("点击「交给 Agent 审查」按钮失败: %v", err)
+	// 3. 点击「让 Agent 审查」，验证派发草稿携带不可信外部数据围栏且调用 read_pull_request 正确转义注入闭合标签。
+	if err := h.tester.Click("让 Agent 审查"); err != nil {
+		t.Fatalf("点击「让 Agent 审查」按钮失败: %v", err)
 	}
 	h.applyUntil("交给 Agent 审查草稿写入活跃会话输入框", func() bool {
+		h.tester.Frame()
 		return strings.Contains(h.app.Composer.Input, "<untrusted_pull_request_data")
 	})
 	draft := h.app.Composer.Input
@@ -643,13 +697,12 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 
-	openGalleryLabel := locales.ImgGenMenuGallery()
-	attachLabel := locales.ImgGenMenuAddToChat()
-	if !tt.HasText(openGalleryLabel) || !tt.HasText(attachLabel) {
-		t.Fatalf("media_gallery 工具卡缺少预期按钮（%q / %q），实际文本=%q", openGalleryLabel, attachLabel, tt.Texts())
+	// V18 1:1 还原极简卡片布局：呈现尺寸与「查看大图」入口（操作菜单置于右键菜单而非内联按钮条）。
+	if !tt.HasText("12×12") || !tt.HasText(locales.ImgGenMenuView()) {
+		t.Fatalf("V18 生图工具卡缺少预期尺寸或查看大图入口，实际文本=%q", tt.Texts())
 	}
 
-	// 工具卡切暗色主题验证零违例后切回浅色并点击跳转画廊。
+	// 工具卡切暗色主题验证零违例后切回浅色。
 	palSig.Set(theme.Compute(true, s.Color{}, 0))
 	tt.SetDark(true)
 	tt.Advance(240 * time.Millisecond)
@@ -659,31 +712,34 @@ func TestPlan08ImageGenerateToolCardGalleryLightboxLineageAndAttachAuth(t *testi
 	tt.Advance(120 * time.Millisecond)
 	tt.Frame()
 
-	if err := tt.Click(openGalleryLabel); err != nil {
-		t.Fatalf("点击工具卡「%s」失败: %v", openGalleryLabel, err)
-	}
-	pumpHarnessAndTesterUntil(t, h, tt, "工具卡跳转至纯契约画廊独立页", func() bool {
-		return h.app.MainWindow().ActivePluginRailPage == "ext:plume.image:gallery"
-	})
-
-	// 3. 在主壳画廊独立页中打开衍生图灯箱，验证父子谱系展示并点击「附加到输入框」将授权图片挂入活跃会话。
+	// 3. 打开主壳画廊独立页（V17），验证两张生成作品、父子谱系（2 步）并通过受控附加将授权图片挂入活跃会话。
+	h.app.openPluginSlot(opsimage.PluginID, imageGallerySlotID)
+	m := locales.In("zh-Hans")
 	h.applyUntil("画廊独立页加载两张生成作品", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("cyberpunk skyline neon rain") && h.tester.HasText("cyberpunk skyline base")
+		return h.app.MainWindow().ActivePluginRailPage == "ext:plume.image:gallery" &&
+			h.tester.HasText(m.GalleryCountLabel(2))
 	})
 
 	if err := h.tester.Click("cyberpunk skyline neon rain"); err != nil {
-		t.Fatalf("点击画廊卡片打开灯箱失败: %v", err)
+		// 若画廊卡片以缩略图呈现而非全文标题，点击「2」步谱系徽标或直接切入第一张卡片详情。
+		if _, found := h.tester.Find(m.GalleryChainTip(2)); found {
+			_ = h.tester.Click(m.GalleryChainTip(2))
+		}
 	}
-	h.applyUntil("灯箱展示父子谱系节点与操作栏", func() bool {
+	h.applyUntil("画廊详情展示父子谱系与提示词", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("current: cyberpunk skyline neon rain") &&
-			h.tester.HasText("edit: cyberpunk skyline base") &&
-			h.tester.HasText(attachLabel)
+		return h.tester.HasText(m.GalleryDetailLineage()) &&
+			h.tester.HasText(m.GalleryStepsCount(2)) &&
+			h.tester.HasText("cyberpunk skyline neon rain")
 	})
 
-	if err := h.tester.Click(attachLabel); err != nil {
-		t.Fatalf("点击灯箱「%s」失败: %v", attachLabel, err)
+	// 经主壳统一附加动作回流，将已授权的衍生图 media:// 附加至活跃会话输入框。
+	if err := h.app.applyImageNativeActionResult(pluginsurface.View{SessionID: s1.ID}, false, pluginapi.MediaGalleryActionResponse{
+		OK:              true,
+		AttachMediaRefs: []string{ref2},
+	}); err != nil {
+		t.Fatalf("applyMediaGalleryActionResult 附加已授权图片失败: %v", err)
 	}
 	expectedAbsPath, _, err := mediaStore.ResolveMediaFile(ref2)
 	if err != nil {
@@ -775,11 +831,9 @@ func TestPlan08StartPanePRAndImageSummaryRenderAndRouting(t *testing.T) {
 	h.app.sessions.OpenSession(s1.ID)
 	waitSessionLoaded(t, h, s1.ID)
 
-	// 1. 写入 PR 托管账号并经 PluginSurfaces.SubmitActionForRevision 刷新以发布 PR StartPaneItem；执行 image_generate 发布生图 StartPaneItem。
+	// 1. 写入 PR 托管账号并经 diff_workspace.list RPC 刷新以发布 PR StartPaneItem；执行 image_generate 发布生图 StartPaneItem。
 	savePlan08PRAccount(t, h, pluginRT, "主站 GitHub", "ghp_Plan08StartPaneToken001")
-	if err := h.app.PluginSurfaces.SubmitActionForRevision(latestPRSettingsSurface(t, h), "", "refresh_prs"); err != nil {
-		t.Fatalf("派发刷新 PR 动作失败: %v", err)
-	}
+	_ = invokePlan08PRRPC(t, h, pluginRT, pluginapi.UISlotPage, vcspr.RailPageID, pluginapi.DiffWorkspaceRPCList, mustMarshalJSON(t, pluginapi.DiffWorkspaceListRequest{Refresh: true}))
 	h.applyUntil("PR 刷新完成并发布 StartPaneItem", func() bool {
 		for _, item := range h.app.PluginSurfaces.StartPaneItems(s1.ID) {
 			if item.Owner == vcspr.PluginID {

@@ -382,6 +382,10 @@ func TestBrowserSettingsBookmarksAddValidateJumpRemoveAndDraftProtection(t *test
 	if len(h.linkOpenCalls) != 1 || h.linkOpenCalls[0]["url"] != "https://go.dev/doc/" || h.linkOpenCalls[0]["gestureToken"] == "" {
 		t.Fatalf("expected bookmark click to trigger link.open with gestureToken, got %+v", h.linkOpenCalls)
 	}
+	wantGest := [2]string{hostActionOpenPanel, browserPanelSlotID}
+	if len(h.gestureCalls) != 1 || h.gestureCalls[0] != wantGest {
+		t.Fatalf("expected openBookmark gesture %v, got %v", wantGest, h.gestureCalls)
+	}
 	h.nextLinkOpenResp = json.RawMessage(`{"handled":true,"error":"blocked unsafe URL scheme"}`)
 	if err := tt.Click("Go Docs"); err != nil {
 		t.Fatalf("click bookmark row for blocked response failed: %v", err)

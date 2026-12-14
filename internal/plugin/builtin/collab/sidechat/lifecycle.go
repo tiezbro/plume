@@ -1,11 +1,12 @@
 // lifecycle.go 处理 session.opened、session.deleted、session.archived 与 turn.finished 生命周期钩子，
-// 同步维护侧聊绑定清理、未读圆点、标题刷新与父会话交办任务终态收敛。
+// 同步维护侧聊 1:1 面板绑定清理、未读圆点、顶层标签标题刷新与父会话交办任务终态收敛。
 package sidechat
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -53,6 +54,7 @@ func (s *sideChatService) onSessionOpened(ctx context.Context, host *pluginsdk.H
 	if isBoundSide {
 		s.mu.Lock()
 		delete(s.bindings.unreadBySide, sessionID)
+		s.bindings.setActiveTab(tab.ParentID, tab.TabID)
 		s.mu.Unlock()
 		_ = s.publishPanelsForParent(ctx, host, tab.ParentID)
 		_ = s.publishStartPaneForParent(ctx, host, tab.ParentID)
@@ -65,8 +67,39 @@ func (s *sideChatService) onSessionOpened(ctx context.Context, host *pluginsdk.H
 	}
 	s.mu.Lock()
 	s.activeParentID = parentID
-	for surfID, p := range s.mountedPanels {
+	surfIDs := make([]string, 0, len(s.mountedPanels))
+	for surfID := range s.mountedPanels {
+		surfIDs = append(surfIDs, surfID)
+	}
+	slices.Sort(surfIDs)
+
+	// 切换主会话时，将跟随其他父会话的面板重新按 1:1 绑定到新父会话的可用侧聊标签。
+	usedTabs := make(map[string]bool)
+	for _, surfID := range surfIDs {
+		p := s.mountedPanels[surfID]
+		if p.ParentSessionID == parentID && p.BindingTabID != "" {
+			if _, ok := s.bindings.get(p.BindingTabID); ok {
+				usedTabs[p.BindingTabID] = true
+			}
+		}
+	}
+	parentTabs := s.bindings.tabsForParent(parentID)
+	for _, surfID := range surfIDs {
+		p := s.mountedPanels[surfID]
+		if p.ParentSessionID == parentID {
+			continue
+		}
 		p.ParentSessionID = parentID
+		p.BindingTabID = ""
+		p.SideSessionID = ""
+		for _, cand := range parentTabs {
+			if !usedTabs[cand.TabID] {
+				p.BindingTabID = cand.TabID
+				p.SideSessionID = cand.SideID
+				usedTabs[cand.TabID] = true
+				break
+			}
+		}
 		s.mountedPanels[surfID] = p
 	}
 	if active, ok := s.bindings.activeTab(parentID); ok && active.SideID != "" && len(s.mountedPanels) > 0 {
@@ -93,6 +126,13 @@ func (s *sideChatService) onSessionDeleted(ctx context.Context, host *pluginsdk.
 	for k, rec := range s.dispatches {
 		if rec.ParentID == sessionID || rec.ChildID == sessionID {
 			delete(s.dispatches, k)
+		}
+	}
+	for surfID, p := range s.mountedPanels {
+		if p.SideSessionID == sessionID || p.ParentSessionID == sessionID {
+			p.BindingTabID = ""
+			p.SideSessionID = ""
+			s.mountedPanels[surfID] = p
 		}
 	}
 	if s.activeParentID == sessionID {
@@ -317,7 +357,7 @@ func (s *sideChatService) isSideVisibleLocked(parentID, sideID string) bool {
 		return false
 	}
 	for _, p := range s.mountedPanels {
-		if p.ParentSessionID == parentID {
+		if p.ParentSessionID == parentID && p.SideSessionID == sideID {
 			return true
 		}
 	}

@@ -5,8 +5,6 @@ import {
   CAPABILITIES,
   CAP_SSH,
   MAX_VIEW_LIST_LIMIT,
-  NATIVE_VIEW_KINDS,
-  NATIVE_VIEW_TERMINAL_SESSION,
   PluginError,
   SSH_ACTION_CANCEL_TRANSFER,
   SSH_ACTION_CONNECT,
@@ -50,7 +48,6 @@ import {
   dispatchTerminalSessionRPC,
   isSafeSSHRemotePath,
   isValidCapability,
-  isValidNativeViewKind,
   validateSSHApprovalResolveRequest,
   validateSSHApprovalView,
   validateSSHConnectRequest,
@@ -149,20 +146,21 @@ const sampleTransfer = () => ({
   updatedAtUnix: 1700000080,
 });
 
-test("ops.ssh capability, terminal_session nativeView, constants, path guard and validators", () => {
+test("ops.ssh capability, terminal_session RPC constants, path guard and validators", () => {
   assert.equal(CAP_SSH, "ops.ssh");
   assert.ok(CAPABILITIES.includes("ops.ssh"));
   assert.equal(isValidCapability("ops.ssh"), true);
 
-  assert.equal(NATIVE_VIEW_TERMINAL_SESSION, "terminal_session");
-  assert.ok(NATIVE_VIEW_KINDS.includes("terminal_session"));
-  assert.equal(isValidNativeViewKind("terminal_session"), true);
   validateUISlotPresentation({
     kind: "page",
     id: "ssh-console",
-    presentation: "host_native",
-    nativeView: "terminal_session",
+    presentation: "html",
+    entry: "ui/ssh.html",
   });
+  assert.throws(
+    () => validateUISlotPresentation({ kind: "page", id: "ssh-console", presentation: "host_native", nativeView: "terminal_session" }),
+    (err) => err instanceof PluginError && err.code === "invalid_manifest",
+  );
 
   // 全部 20 项 ops.ssh 动作名与 17 项 terminal_session RPC 方法名与 Go 1:1 对齐。
   assert.deepEqual(

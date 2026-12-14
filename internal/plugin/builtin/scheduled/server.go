@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +16,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
-
-const cmdOpenPageGestureToken = "cmd:scheduled"
 
 type scheduledService struct {
 	clock func() time.Time
@@ -51,11 +48,11 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	return newServerWithClock(id, time.Now, time.Local)
 }
 
-// ContractSpec 返回便于应用壳层零 pluginsdk 依赖注册内置契约插件的清单、流入口与只读 UI 文件系统。
+// ContractSpec 返回便于应用壳层零 pluginsdk 依赖注册内置契约插件的清单与流入口。
 // 每次流启动构造独立 Server 实例，避免热停用重启时残留旧 revision 或缓存。
-func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Context, io.Reader, io.Writer) error, fs.FS) {
+func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Context, io.Reader, io.Writer) error) {
 	norm := normalizeIdentity(id)
-	manifest, uiFS, err := BuildManifest(norm)
+	manifest, err := BuildManifest(norm)
 	if err != nil {
 		panic("scheduled: build manifest failed: " + err.Error())
 	}
@@ -63,12 +60,12 @@ func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Conte
 		srv, _ := NewServer(norm)
 		return srv.RunStream(ctx, in, out)
 	}
-	return manifest, run, uiFS
+	return manifest, run
 }
 
 func newServerWithClock(id pluginapi.Identity, clock func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest) {
 	norm := normalizeIdentity(id)
-	manifest, _, err := BuildManifest(norm)
+	manifest, err := BuildManifest(norm)
 	if err != nil {
 		panic("scheduled: build manifest failed: " + err.Error())
 	}
@@ -216,19 +213,12 @@ func (s *scheduledService) handleCommandList(ctx context.Context, host *pluginsd
 	return buildCommandDecls(s.currentLocale(targetHost), snap), nil
 }
 
-func (s *scheduledService) handleOpenPageCommand(ctx context.Context, _ pluginapi.CommandExecRequest, host *pluginsdk.Host) (pluginapi.CommandExecResponse, error) {
+func (s *scheduledService) handleOpenPageCommand(ctx context.Context, _ pluginapi.CommandExecRequest, _ *pluginsdk.Host) (pluginapi.CommandExecResponse, error) {
 	if err := s.waitReady(ctx); err != nil {
 		return pluginapi.CommandExecResponse{}, err
 	}
-	targetHost := s.bindHost(host)
-	if targetHost == nil {
-		return pluginapi.CommandExecResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
-	}
-	// 因为 command.exec 由用户在 Cmd+K 或斜杠输入显式触发且线协议不携带 gestureToken，
-	// 所以此处使用固定命令标识令牌经 HostActionOpenPanel 打开定时任务独立页。
-	if err := s.openScheduledPage(ctx, targetHost, cmdOpenPageGestureToken, ""); err != nil {
-		return pluginapi.CommandExecResponse{}, err
-	}
+	// 因为 command.exec 线协议不携带交互手势令牌且宿主已禁止伪造固定令牌，
+	// 所以直接通过 CommandExecResponse.Data 返回页面路由意图，由宿主命令入口打开定时任务独立页。
 	data, err := json.Marshal(map[string]any{
 		"action": actionOpenPage,
 		"pageId": RailPageID,

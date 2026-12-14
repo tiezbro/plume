@@ -524,6 +524,7 @@ func (c *Controller) buildPluginPanelTabContent(ref statewf.PanelTabRef, bodyW f
 			curWin := c.currentWindow()
 			req := stateplugins.PanelBodyReq{
 				TabID:          ref.ID,
+				TabKey:         ref.Key,
 				Kind:           ref.Kind,
 				SessionID:      sessionID,
 				OwnerSessionID: ownerSessionID,

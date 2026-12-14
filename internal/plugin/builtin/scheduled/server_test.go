@@ -1,14 +1,10 @@
 // server_test.go 通过 pkg/pluginsdk/plugintest 假宿主验证 plume.scheduled 纯契约插件的
-// 清单与 UIAssets SHA-256 校验、外部身份移植、以及完整 OnUIRPC 方法集闭环。
+// v2 清单与外部身份移植、以及完整 OnUIRPC 方法集闭环。
 package scheduled
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/fs"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +15,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-func TestManifestEmbeddedAssetsAndExternalIdentityPortability(t *testing.T) {
+func TestManifestAndExternalIdentityPortability(t *testing.T) {
 	srv, manifest := NewServer(pluginapi.Identity{})
 	if srv == nil {
 		t.Fatal("NewServer 应返回非空 Server")
@@ -29,6 +25,9 @@ func TestManifestEmbeddedAssetsAndExternalIdentityPortability(t *testing.T) {
 	}
 	if manifest.API != pluginapi.V2_2Range || manifest.Runtime != pluginapi.RuntimeNativeBin || manifest.Activation.EffectiveMode() != pluginapi.ActivationOnDemand {
 		t.Fatalf("清单协议/运行轨道/激活策略异常: api=%+v runtime=%q mode=%q", manifest.API, manifest.Runtime, manifest.Activation.Mode)
+	}
+	if len(manifest.UIAssets) != 0 {
+		t.Fatalf("原生独立页不应声明嵌入式 UIAssets，got=%+v", manifest.UIAssets)
 	}
 
 	wantCaps := map[pluginapi.Capability]bool{
@@ -72,8 +71,8 @@ func TestManifestEmbeddedAssetsAndExternalIdentityPortability(t *testing.T) {
 		slots[sl.Kind] = sl
 	}
 	pageSlot := slots[pluginapi.UISlotPage]
-	if pageSlot.ID != RailPageID || pageSlot.Entry != PageSlotEntry || pageSlot.Icon != "clock" || pageSlot.Order != 30 {
-		t.Fatalf("UISlotPage 声明异常: %+v", pageSlot)
+	if pageSlot.ID != RailPageID || pageSlot.Entry != "" || pageSlot.Presentation != "" || pageSlot.Icon != "clock" || pageSlot.Order != 30 {
+		t.Fatalf("UISlotPage 声明异常（应省略 Entry 与 Presentation）: %+v", pageSlot)
 	}
 	if slots[pluginapi.UISlotNativeSettings].ID != SettingsSlotID {
 		t.Fatalf("UISlotNativeSettings 声明异常: %+v", slots[pluginapi.UISlotNativeSettings])
@@ -82,7 +81,7 @@ func TestManifestEmbeddedAssetsAndExternalIdentityPortability(t *testing.T) {
 		t.Fatalf("UISlotComposerAbove 声明异常: %+v", slots[pluginapi.UISlotComposerAbove])
 	}
 
-	// 验证注入外部非保留发行身份后可通过严格 pluginapi.Manifest.Validate()，零硬编码 plume.scheduled。
+	// 验证注入外部非保留发行身份后可通过结构校验，且外置 ParseManifest 边界明确拒绝无 Entry 的 UISlotPage（I21）。
 	extID := pluginapi.Identity{
 		ID:      "vendor.scheduled",
 		Version: "2.3.0",
@@ -100,65 +99,24 @@ func TestManifestEmbeddedAssetsAndExternalIdentityPortability(t *testing.T) {
 		},
 	}
 	if err := extManifest.Validate(); err != nil {
-		t.Fatalf("外部发行身份清单应通过严格校验: %v", err)
+		t.Fatalf("外部发行身份清单应通过结构校验: %v", err)
+	}
+	rawExt, err := json.Marshal(extManifest)
+	if err != nil {
+		t.Fatalf("序列化外部清单失败: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawExt); err == nil {
+		t.Fatal("外置 ParseManifest 必须拒绝空 Entry 的 UISlotPage")
 	}
 
-	// 验证 ContractSpec 与 UIFiles 一致性及嵌入静态资源 SHA-256 精确匹配。
-	specManifest, runStream, uiFS := ContractSpec(extID)
-	if specManifest.ID != extID.ID || runStream == nil || uiFS == nil || UIFiles() == nil {
-		t.Fatalf("ContractSpec 导出异常: id=%q runStream=%v uiFS=%v", specManifest.ID, runStream != nil, uiFS != nil)
+	// 验证 ContractSpec 与 BuildManifest 新签名（无 UIFiles）。
+	builtManifest, err := BuildManifest(extID)
+	if err != nil || builtManifest.ID != extID.ID {
+		t.Fatalf("BuildManifest 导出异常: id=%q err=%v", builtManifest.ID, err)
 	}
-	assetMap := make(map[string]pluginapi.AssetDigest, len(manifest.UIAssets))
-	for _, a := range manifest.UIAssets {
-		raw, err := fs.ReadFile(uiFS, a.Path)
-		if err != nil {
-			t.Fatalf("读取嵌入资源 %q 失败: %v", a.Path, err)
-		}
-		sum := sha256.Sum256(raw)
-		wantHex := hex.EncodeToString(sum[:])
-		if a.SHA256 != wantHex || a.Size != int64(len(raw)) {
-			t.Fatalf("资产 %q 摘要或大小不一致: manifest=(%s,%d) actual=(%s,%d)", a.Path, a.SHA256, a.Size, wantHex, len(raw))
-		}
-		assetMap[a.Path] = a
-	}
-	for _, reqPath := range []string{"ui/index.html", "ui/styles.css", "ui/app.js"} {
-		if _, ok := assetMap[reqPath]; !ok {
-			t.Fatalf("Manifest.UIAssets 缺少 %q", reqPath)
-		}
-	}
-
-	// 验证独立页严守隔离 WebView CSP：无内联 style/script、无 on* 事件属性、无外链 HTTP(S)。
-	htmlRaw, _ := fs.ReadFile(uiFS, "ui/index.html")
-	htmlStr := string(htmlRaw)
-	if strings.Contains(strings.ToLower(htmlStr), "<style") {
-		t.Fatal("ui/index.html 禁止内联 <style>")
-	}
-	if regexp.MustCompile(`(?i)\son[a-z]+\s*=`).MatchString(htmlStr) {
-		t.Fatal("ui/index.html 禁止内联 on* 属性")
-	}
-	if regexp.MustCompile(`(?is)<script\b[^>]*>[^<]+</script>`).MatchString(htmlStr) {
-		t.Fatal("ui/index.html 禁止非空内联 <script>")
-	}
-	if regexp.MustCompile(`(?i)https?://`).MatchString(htmlStr) {
-		t.Fatal("ui/index.html 禁止外链 CDN")
-	}
-
-	cssRaw, _ := fs.ReadFile(uiFS, "ui/styles.css")
-	for _, token := range []string{"--plume-card", "--plume-ink", "--plume-accent", "--plume-danger", "--plume-line-soft"} {
-		if !strings.Contains(string(cssRaw), token) {
-			t.Fatalf("ui/styles.css 缺少主题变量 %q", token)
-		}
-	}
-	jsRaw, _ := fs.ReadFile(uiFS, "ui/app.js")
-	for _, needle := range []string{
-		"scheduled.list", "scheduled.save", "scheduled.remove",
-		"scheduled.run_now", "scheduled.check_due", "scheduled.mark_seen",
-		"scheduled.mark_all_seen", "window.plume.openSession", "window.plume.pickDirectory",
-		"editingProjectId", "editingOriginCwd", "projectId",
-	} {
-		if !strings.Contains(string(jsRaw), needle) {
-			t.Fatalf("ui/app.js 缺少关键桥接调用 %q", needle)
-		}
+	specManifest, runStream := ContractSpec(extID)
+	if specManifest.ID != extID.ID || runStream == nil {
+		t.Fatalf("ContractSpec 导出异常: id=%q runStream=%v", specManifest.ID, runStream != nil)
 	}
 }
 

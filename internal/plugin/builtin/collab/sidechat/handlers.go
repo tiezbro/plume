@@ -1,4 +1,5 @@
-// handlers.go 实现 OnUIAction 与 OnUIRPC 入口路由、设置读写 RPC、划选提问、排队条转侧聊与参数解析辅助。
+// handlers.go 实现 OnUIAction 与 OnUIRPC 入口路由、child_session.state 快照查询、
+// 单实例 panel.beforeClose 校验、设置读写 RPC、划选提问与排队条转侧聊。
 package sidechat
 
 import (
@@ -44,6 +45,8 @@ func (s *sideChatService) handleUIRPC(
 	method := strings.TrimSpace(req.Method)
 
 	switch method {
+	case rpcMethodChildSessionState:
+		return s.handleChildSessionStateRPC(ctx, req, h)
 	case rpcMethodOpenSession:
 		return s.handleOpenSessionRPC(ctx, req, h)
 	case rpcMethodGetSettings:
@@ -114,7 +117,7 @@ func (s *sideChatService) handleSetDefaultModelRPC(
 	if err := s.persistSettings(ctx, host); err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	_ = s.publishSettings(ctx, host)
+	s.publishSettingsEvent(ctx, host)
 	return encodeRPCJSON(map[string]any{
 		"ok":              true,
 		"defaultModelId":  cur.DefaultModelID,
@@ -150,7 +153,7 @@ func (s *sideChatService) handleSetSettingsRPC(
 	if err := s.persistSettings(ctx, host); err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	_ = s.publishSettings(ctx, host)
+	s.publishSettingsEvent(ctx, host)
 	s.refreshAllMountedPanels(ctx, host)
 	return encodeRPCJSON(map[string]any{
 		"ok":              true,
@@ -202,25 +205,69 @@ func (s *sideChatService) handlePanelBeforeCloseRPC(
 	req pluginapi.UIRPCRequest,
 	host *pluginsdk.Host,
 ) (pluginapi.UIRPCResponse, error) {
+	var args struct {
+		SideSessionID string          `json:"sideSessionId,omitempty"`
+		SessionID     string          `json:"sessionId,omitempty"`
+		TabID         json.RawMessage `json:"tabId,omitempty"`
+	}
+	if raw := bytes.TrimSpace(req.Args); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		_ = json.Unmarshal(raw, &args)
+	}
+
+	surfID := strings.TrimSpace(req.SurfaceID)
 	s.mu.Lock()
 	confirmEnabled := s.settings.ConfirmCloseEnabled()
-	panel := s.mountedPanels[req.SurfaceID]
+	panel, isMounted := s.mountedPanels[surfID]
 	activeParent := s.activeParentID
 	s.mu.Unlock()
 
-	parentID := s.resolveTopParentID(ctx, host, firstNonEmpty(panel.ParentSessionID, req.SessionID, activeParent))
-	var active tabBinding
-	hasTab := false
-	if parentID != "" {
-		s.mu.Lock()
-		active, hasTab = s.bindings.activeTab(parentID)
-		s.mu.Unlock()
-	}
-
-	if !confirmEnabled || !hasTab || active.SideID == "" {
+	if !confirmEnabled {
 		return encodeRPCJSON(map[string]any{"preventClose": false, "allow": true})
 	}
-	if s.sideSessionHasMessages(ctx, host, active.SideID) {
+
+	// 按顶层面板 req.SurfaceID 精确解析该实例 1:1 绑定的单一侧聊子会话，绝不跨标签误判。
+	var sideID string
+	if isMounted {
+		sideID = strings.TrimSpace(panel.SideSessionID)
+		if sideID == "" && panel.BindingTabID != "" {
+			s.mu.Lock()
+			if ent, ok := s.bindings.get(panel.BindingTabID); ok {
+				sideID = ent.SideID
+			}
+			s.mu.Unlock()
+		}
+	} else {
+		bindingTabID, _ := decodeFlexibleTabID(args.TabID)
+		s.mu.Lock()
+		switch {
+		case strings.TrimSpace(args.SideSessionID) != "":
+			sideID = strings.TrimSpace(args.SideSessionID)
+		case bindingTabID != "":
+			if ent, ok := s.bindings.get(bindingTabID); ok {
+				sideID = ent.SideID
+			}
+		case strings.TrimSpace(args.SessionID) != "":
+			if ent, ok := s.bindings.tabForSide(args.SessionID); ok {
+				sideID = ent.SideID
+			}
+		}
+		s.mu.Unlock()
+		if sideID == "" {
+			parentID := s.resolveTopParentID(ctx, host, firstNonEmpty(req.SessionID, activeParent))
+			if parentID != "" {
+				s.mu.Lock()
+				if active, ok := s.bindings.activeTab(parentID); ok {
+					sideID = active.SideID
+				}
+				s.mu.Unlock()
+			}
+		}
+	}
+
+	if sideID == "" {
+		return encodeRPCJSON(map[string]any{"preventClose": false, "allow": true})
+	}
+	if s.sideSessionHasMessages(ctx, host, sideID) {
 		txt := textsForLocale(s.currentLocale(host))
 		return encodeRPCJSON(map[string]any{
 			"preventClose": true,
@@ -242,9 +289,6 @@ func (s *sideChatService) dispatchUIAction(ctx context.Context, inv uiInvocation
 
 	case slotKind == string(pluginapi.UISlotQueueAction) || slotID == QueueActionSlotID || act == actionQueue || act == QueueActionSlotID || act == "queue_action":
 		return s.execQueueAction(ctx, inv, host)
-
-	case act == actionSaveSettings || act == ctrlConfirmCloseTab || act == ctrlDefaultModel:
-		return s.execSettingsAction(ctx, inv, host)
 
 	case act == actionToggleConfirm:
 		return s.execToggleConfirmClose(ctx, host)
@@ -275,6 +319,7 @@ func (s *sideChatService) dispatchUIAction(ctx context.Context, inv uiInvocation
 		if err != nil {
 			return nil, err
 		}
+		s.bindTabToMountedPanel(inv.surfaceID, tab, true)
 		_ = s.publishPanelsForParent(ctx, host, pid)
 		_ = s.publishStartPaneForParent(ctx, host, pid)
 		return map[string]any{"ok": true, "parentSessionId": pid, "tabId": tab.TabID, "sessionId": tab.SideID}, nil
@@ -324,6 +369,7 @@ func (s *sideChatService) execQuoteAction(ctx context.Context, inv uiInvocation,
 		}
 	}
 
+	s.bindTabToMountedPanel("", tab, false)
 	_ = s.publishPanelsForParent(ctx, host, parentID)
 	_ = s.publishStartPaneForParent(ctx, host, parentID)
 	if inv.gestureToken != "" && host != nil {
@@ -404,6 +450,7 @@ func (s *sideChatService) execQueueAction(ctx context.Context, inv uiInvocation,
 		}
 	}
 
+	s.bindTabToMountedPanel("", tab, false)
 	_ = s.publishPanelsForParent(ctx, host, parentID)
 	_ = s.publishStartPaneForParent(ctx, host, parentID)
 	if inv.gestureToken != "" && host != nil {
@@ -424,60 +471,6 @@ func (s *sideChatService) execQueueAction(ctx context.Context, inv uiInvocation,
 	}, nil
 }
 
-func (s *sideChatService) execSettingsAction(ctx context.Context, inv uiInvocation, host *pluginsdk.Host) (any, error) {
-	s.mu.Lock()
-	next := s.settings
-	optMap := make(map[string]string, len(s.modelOptionMap))
-	for k, v := range s.modelOptionMap {
-		optMap[k] = v
-	}
-	s.mu.Unlock()
-
-	if rawModel, ok, err := readStringValue(inv.values, ctrlDefaultModel, "defaultModelId"); err != nil {
-		return nil, err
-	} else if ok {
-		rawModel = strings.TrimSpace(rawModel)
-		if mapped, exists := optMap[rawModel]; exists {
-			next.DefaultModelID = mapped
-		} else if rawModel == modelOptionFollowMainID {
-			next.DefaultModelID = ""
-		} else {
-			next.DefaultModelID = rawModel
-		}
-	}
-	if confirmVal, ok, err := readBoolValue(inv.values, ctrlConfirmCloseTab, "confirmCloseTab"); err != nil {
-		return nil, err
-	} else if ok {
-		v := confirmVal
-		next.ConfirmCloseTab = &v
-	}
-
-	s.mu.Lock()
-	s.settings = next
-	s.mu.Unlock()
-
-	if err := s.persistSettings(ctx, host); err != nil {
-		return nil, err
-	}
-	if err := s.publishSettings(ctx, host); err != nil {
-		return nil, err
-	}
-	s.refreshAllMountedPanels(ctx, host)
-
-	if inv.actionID == actionSaveSettings && host != nil {
-		txt := textsForLocale(s.currentLocale(host))
-		_ = host.HostAction(ctx, uischema.HostAction{
-			Kind:    uischema.HostActionNotify,
-			Payload: map[string]any{"title": txt.settingsSavedToast, "level": "success"},
-		})
-	}
-	return map[string]any{
-		"ok":              true,
-		"defaultModelId":  next.DefaultModelID,
-		"confirmCloseTab": next.ConfirmCloseEnabled(),
-	}, nil
-}
-
 func (s *sideChatService) execToggleConfirmClose(ctx context.Context, host *pluginsdk.Host) (any, error) {
 	s.mu.Lock()
 	nextVal := !s.settings.ConfirmCloseEnabled()
@@ -488,7 +481,7 @@ func (s *sideChatService) execToggleConfirmClose(ctx context.Context, host *plug
 	if err := s.persistSettings(ctx, host); err != nil {
 		return nil, err
 	}
-	_ = s.publishSettings(ctx, host)
+	s.publishSettingsEvent(ctx, host)
 	s.refreshAllMountedPanels(ctx, host)
 	return map[string]any{"ok": true, "confirmCloseTab": cur.ConfirmCloseEnabled()}, nil
 }

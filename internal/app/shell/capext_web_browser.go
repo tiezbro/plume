@@ -512,6 +512,7 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 	uiMgr := a.pluginUIMgr
 	webHostPtr := &a.webHost
 	cancels := &a.webInspectCancels
+	_, initGen, initSeq, _, _ := uiMgr.ActiveSurfaceIdentity(targetSurf)
 	pollOnce := func() bool {
 		if !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) {
 			return true
@@ -560,15 +561,23 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 		if idErr != nil {
 			return true
 		}
+		if (initGen != "" && instGen != initGen) || (initSeq > 0 && mountSeq != initSeq) {
+			return true
+		}
+		if curSeq := svc.CurrentSurfaceMountSeq(a.webLease(pluginID), targetSurf); curSeq > 0 && curSeq != mountSeq {
+			return true
+		}
 		args, err := json.Marshal(pluginapi.WebSurfaceActionRequest{
 			ActionID: "inspect_capture", ResourceID: resolvedTab, MountSeq: mountSeq, Params: params,
 		})
 		if err != nil {
 			return true
 		}
-		_, _ = uiMgr.InvokeUIRPCSync(rpcCtx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		if _, rpcErr := uiMgr.InvokeUIRPCSync(rpcCtx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
 			SurfaceID: targetSurf, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: args,
-		})
+		}); rpcErr != nil {
+			log.Printf("web inspect capture writeback %s error: %v", targetSurf, rpcErr)
+		}
 		return true
 	}
 	a.RT.Spawn(func() {

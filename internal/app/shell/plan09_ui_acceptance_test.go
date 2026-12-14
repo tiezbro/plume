@@ -153,7 +153,9 @@ func setupPlan09Harness(t *testing.T, customSched func(a *app) *capext.Scheduled
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager 失败: %v", err)
+	}
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}

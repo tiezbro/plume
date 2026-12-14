@@ -75,13 +75,12 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	}); err != nil {
 		errs = append(errs, err)
 	}
-	usageManifest, usageRun, usageFiles := opsusage.ContractSpec(
+	usageManifest, usageRun := opsusage.ContractSpec(
 		pluginapi.Identity{ID: opsusage.PluginID, Version: "1.0.0"},
 	)
 	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
 		Manifest:  usageManifest,
 		RunStream: usageRun,
-		UIFiles:   usageFiles,
 	}); err != nil {
 		errs = append(errs, err)
 	}
@@ -125,8 +124,8 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	return errors.Join(errs...)
 }
 
-// initPluginUIManager 构造并绑定隔离 HTML 插件 WebView 管理器及停用卸载回调。
-func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir string) {
+// initPluginUIManager 构造隔离 HTML/原生视图管理器、登记全部 26 个内置原生视图并绑定停用卸载回调。
+func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir string) error {
 	mediaStore := sessionops.PluginMediaStore{DataDir: dataDir}
 	a.pluginUIMgr = pluginui.NewManager(pluginui.ManagerConfig{
 		Runtime: pluginRT, HostActionFn: a.handlePluginHostAction, ResolveRequestFn: a.resolvePluginUIRequest,
@@ -136,13 +135,19 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnError:            func(pluginID string, err error) { log.Printf("pluginui %s error: %v", pluginID, err) },
 		OnErrorToast:       func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
-	a.wireDeviceRichNativeViews()
 	a.ensureSSHHost(dataDir)
-	a.wireDeviceTerminalNativeView()
 	a.ensureWebHost(dataDir)
-	a.wireDeviceWebNativeView()
 	a.initScreenHost(pluginRT, dataDir)
-	a.registerCollabChildSessionViews()
+	for _, reg := range []func(*pluginui.Manager) error{
+		a.registerWorktreeScheduledNativeViews,
+		a.registerCollabNativeViews,
+		a.registerDeviceSurfacesAndSSHNativeViews,
+		a.registerWebAndUsageNativeViews,
+	} {
+		if err := reg(a.pluginUIMgr); err != nil {
+			return err
+		}
+	}
 	a.pluginUIMgr.BindProtocol()
 	if a.PluginSurfaces != nil {
 		a.PluginSurfaces.SetGestureIssuer(func(owner, generation, surfaceID, actionID, targetID string) (string, error) {
@@ -192,6 +197,7 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 			a.pluginUIMgr.ClearNativeMounts(id)
 		}
 	})
+	return nil
 }
 
 // shouldClearPluginNativeMountsOnInstanceStopped 判定实例停止回调是否仍需清空插件原生槽位挂载状态。
@@ -531,6 +537,10 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 				break
 			}
 			kind := a.resolveHostPanelKind(pluginID, panelTarget)
+			if kind == "" {
+				actErr = fmt.Errorf("panel target %q not registered for plugin %q", panelTarget, pluginID)
+				break
+			}
 			panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
 			res["panel"] = string(kind)
 		case uischema.HostActionClosePanel:
@@ -602,32 +612,27 @@ func (a *app) sendToSessionOnUI(sessionID, text string, deliver commands.Deliver
 	return fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano()), nil
 }
 
-var hostPanelKindByName = map[string]state.PanelTabKind{
-	"files":    state.PanelFiles,
-	"git":      state.PanelGit,
-	"terminal": state.PanelTerminal,
-	"tasks":    state.PanelTasks,
-	"trace":    state.PanelTrace,
-}
-
+// resolveHostPanelKind 仅放行归属当前 pluginID 且已在启用目录注册的面板槽位，杜绝跨插件伪造或越权拉起核心面板。
 func (a *app) resolveHostPanelKind(pluginID, target string) state.PanelTabKind {
-	if k, ok := hostPanelKindByName[strings.ToLower(strings.TrimSpace(target))]; ok {
-		return k
+	pid, tgt := strings.TrimSpace(pluginID), strings.TrimSpace(target)
+	if a == nil || a.extUI == nil || pid == "" || tgt == "" {
+		return ""
 	}
-	if !strings.HasPrefix(target, "ext:") && pluginID != "" && a.extUI != nil {
-		ext := "ext:" + pluginID + ":" + target
-		if a.extUI.HasPanelKind(ext) {
-			return state.PanelTabKind(ext)
+	ext := tgt
+	if strings.HasPrefix(tgt, "ext:") {
+		if !strings.HasPrefix(tgt, "ext:"+pid+":") {
+			return ""
 		}
+	} else {
+		ext = "ext:" + pid + ":" + tgt
 	}
-	return state.PanelTabKind(target)
+	if a.extUI.HasPanelKind(ext) {
+		return state.PanelTabKind(ext)
+	}
+	return ""
 }
 func (a *app) closeHostPanelTarget(pluginID, target string) {
-	if target == "" && a.panelCtrl.IsPanelOpen() {
-		panelframe.TogglePanel(&a.App, &a.panels.frame)
-		return
-	}
-	for _, kind := range []state.PanelTabKind{state.PanelTabKind(target), state.PanelTabKind("ext:" + pluginID + ":" + target)} {
+	if kind := a.resolveHostPanelKind(pluginID, target); kind != "" {
 		for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
 			panelframe.ClosePanelTab(&a.App, &a.panels.frame, id)
 		}

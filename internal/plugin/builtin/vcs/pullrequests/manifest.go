@@ -194,13 +194,18 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotPage,
-				ID:           RailPageID,
-				Title:        "拉取请求",
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewDiffWorkspace,
-				Icon:         prIconName,
-				Order:        pageSlotOrder,
+				Kind:  pluginapi.UISlotPage,
+				ID:    RailPageID,
+				Title: "拉取请求",
+				Icon:  prIconName,
+				Order: pageSlotOrder,
+			},
+			{
+				Kind:   pluginapi.UISlotPageSidebar,
+				ID:     PageSidebarSlotID,
+				PageID: RailPageID,
+				Title:  "拉取请求",
+				Icon:   prIconName,
 			},
 			{
 				Kind:             pluginapi.UISlotNativeSettings,

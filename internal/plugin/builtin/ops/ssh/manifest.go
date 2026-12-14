@@ -17,6 +17,8 @@ const (
 	PluginID = "plume.ssh"
 	// RailPageID 为左侧活动栏 SSH 独立页槽位标识。
 	RailPageID = "ssh"
+	// SidebarSlotID 为 SSH 独立页专属侧栏槽位标识。
+	SidebarSlotID = "ssh-hosts"
 	// ToolNameSessions 为列举脱敏活跃会话与保存主机摘要的只读工具名。
 	ToolNameSessions = "ssh_sessions"
 	// ToolNameRun 为经强制人工审批在远端会话执行单条命令的工具名。
@@ -41,7 +43,6 @@ const (
 	defaultPluginVersion = "1.0.0"
 	sshSlotOrder         = 40
 	sshInterceptorOrder  = 40
-	sidebarSlotID        = "ssh-hosts"
 	settingsSlotID       = "settings"
 	sshIconName          = "server"
 	settingsKVKey        = "ssh.settings.v1"
@@ -175,7 +176,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			},
 			{
 				Name:   pluginapi.CapUIPublish,
-				Reason: "Publish sanitized SSH host sidebar, native settings, and terminal_session state events",
+				Reason: "Publish SSH native settings and terminal_session state events",
 			},
 			{
 				Name:   pluginapi.CapUIHostAction,
@@ -207,17 +208,15 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotPage,
-				ID:           RailPageID,
-				Title:        "SSH",
-				Icon:         sshIconName,
-				Order:        sshSlotOrder,
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewTerminalSession,
+				Kind:  pluginapi.UISlotPage,
+				ID:    RailPageID,
+				Title: "SSH",
+				Icon:  sshIconName,
+				Order: sshSlotOrder,
 			},
 			{
 				Kind:   pluginapi.UISlotPageSidebar,
-				ID:     sidebarSlotID,
+				ID:     SidebarSlotID,
 				PageID: RailPageID,
 				Title:  "SSH Hosts",
 				Icon:   sshIconName,

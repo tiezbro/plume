@@ -158,12 +158,58 @@ func TestStaticManifestSlotsInvokeUIRPCAndErrorToast(t *testing.T) {
 	if _, leaked := explicitArgs.Payload["gestureToken"]; leaked {
 		t.Fatalf("payload gestureToken must be stripped before forwarding, payload=%+v", explicitArgs.Payload)
 	}
-	if !mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionOpenExternal), "https://example.com", explicitArgs.GestureToken) {
-		t.Fatalf("host-issued static slot gestureToken must pass single-source verification")
-	}
+	// 静态划选/菜单槽令牌不得越权执行高危动作（send/openExternal/pickDirectory），且调用方代际不得为空。
 	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionOpenExternal), "https://example.com", explicitArgs.GestureToken) {
+		t.Fatal("static slot token with action=quote must not authorize openExternal")
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionSend), "s1", explicitArgs.GestureToken) {
+		t.Fatal("static slot token with action=quote must not authorize send")
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionPickDirectory), "s1", explicitArgs.GestureToken) {
+		t.Fatal("static slot token with action=quote must not authorize pickDirectory")
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "", "ask", string(uischema.HostActionDraftInSession), "s1", explicitArgs.GestureToken) {
+		t.Fatal("static slot verification must reject empty instanceGeneration")
+	}
+	if !mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionDraftInSession), "s1", explicitArgs.GestureToken) {
+		t.Fatalf("host-issued static slot gestureToken must pass non-high-risk verification")
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionDraftInSession), "s1", explicitArgs.GestureToken) {
 		t.Fatalf("host-issued static slot gestureToken must be single-use")
 	}
+
+	// 运行态已有活跃代际时，静态槽位令牌必须绑定该代际，拒绝错代际重放；
+	// 仅当 actionID 与 targetID 均精确绑定高危动作与目标时才允许放行。
+	rt.mu.Lock()
+	rt.activeGenFn = func(pid string) (string, bool) {
+		if pid == "com.demo.act" {
+			return "inst-gen-active", true
+		}
+		return "", false
+	}
+	rt.mu.Unlock()
+	if _, err := mgr.InvokeStaticSlotSync(context.Background(), "com.demo.act", "ActPlugin", "ask", pluginapi.UISlotQuoteAction, string(uischema.HostActionOpenExternal), "https://example.com", nil); err != nil {
+		t.Fatalf("InvokeStaticSlotSync exact high-risk binding failed: %v", err)
+	}
+	boundReq := <-rpcCh
+	var boundArgs struct {
+		GestureToken string `json:"gestureToken"`
+	}
+	if err := json.Unmarshal(boundReq.Args, &boundArgs); err != nil || !isHostGestureTokenHex(boundArgs.GestureToken) {
+		t.Fatalf("expected valid host gestureToken, args=%s err=%v", string(boundReq.Args), err)
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-stale", "ask", string(uischema.HostActionOpenExternal), "https://example.com", boundArgs.GestureToken) {
+		t.Fatal("static slot token bound to active generation must reject mismatched generation")
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-active", "ask", string(uischema.HostActionOpenExternal), "https://evil.example", boundArgs.GestureToken) {
+		t.Fatal("static slot token bound to openExternal must reject mismatched target")
+	}
+	if !mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-active", "ask", string(uischema.HostActionOpenExternal), "https://example.com", boundArgs.GestureToken) {
+		t.Fatal("static slot token with exact action, target, and generation must succeed")
+	}
+	rt.mu.Lock()
+	rt.activeGenFn = nil
+	rt.mu.Unlock()
 	if _, err := mgr.InvokeStaticSlotSync(context.Background(), "com.demo.act", "ActPlugin", "prio", pluginapi.UISlotQueueAction, "queue", "s1", map[string]any{
 		"itemId":       "q1",
 		"gestureToken": "   ",

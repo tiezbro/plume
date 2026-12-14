@@ -126,8 +126,11 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 		t.Fatalf("点击过程行跳转失败: %v", err)
 	}
 	tt2.Frame()
-	if len(h2.calls) != 2 || h2.calls[1].Method != rpcOpenSession || h2.calls[1].Args["sessionId"] != "peer-ok" {
-		t.Fatalf("点击跳转应调用 open_session(peer-ok)，got=%+v", h2.calls)
+	if len(h2.calls) != 2 || h2.calls[1].Method != "sidechat.open_session" || h2.calls[1].Args["sessionId"] != "peer-ok" {
+		t.Fatalf("点击跳转应调用 sidechat.open_session(peer-ok)，got=%+v", h2.calls)
+	}
+	if len(h2.gestures) == 0 || h2.gestures[len(h2.gestures)-1] != "openPanel:side-chat" {
+		t.Fatalf("点击跳转应申请 openPanel:side-chat 手势令牌，got=%v", h2.gestures)
 	}
 	assertCleanReactive(t, tt2)
 

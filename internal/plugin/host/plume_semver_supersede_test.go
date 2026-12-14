@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -191,8 +190,7 @@ func TestOfficialMarketPlumeSupersedesBuiltinAndFallsBack(t *testing.T) {
 	var builtinCalls atomic.Int32
 	builtinManifest := makeBuiltinEchoManifest("plume.demo", "Builtin Demo", pluginapi.ActivationOnDemand)
 	builtinManifest.Version = "1.2.0"
-	builtinManifest.UISlots = []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "main", Title: "Builtin", Entry: "ui/index.html"}}
-	builtinUIFS := fstest.MapFS{"ui/index.html": {Data: []byte("<div>builtin</div>")}}
+	builtinManifest.UISlots = []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "main", Title: "Builtin"}}
 	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
 		Manifest: builtinManifest,
 		RunStream: makeInProcRunStream(testInProcServerOpts{
@@ -205,7 +203,6 @@ func TestOfficialMarketPlumeSupersedesBuiltinAndFallsBack(t *testing.T) {
 				builtinExited <- struct{}{}
 			},
 		}),
-		UIFiles: builtinUIFS,
 	}); err != nil {
 		t.Fatalf("RegisterInProcessPlugin failed: %v", err)
 	}
@@ -268,9 +265,6 @@ func TestOfficialMarketPlumeSupersedesBuiltinAndFallsBack(t *testing.T) {
 	}
 	if !slices.Contains(entry.Shadows, "builtin:plume.demo") {
 		t.Fatalf("expected builtin:plume.demo in Shadows, got %v", entry.Shadows)
-	}
-	if _, _, bOK := host.BuiltinUIAssetsFS("plume.demo"); bOK {
-		t.Fatal("BuiltinUIAssetsFS must return false while superseded by market package")
 	}
 	if _, _, _, sOK := host.StagedUIAssets("plume.demo"); !sOK {
 		t.Fatal("StagedUIAssets must return true right after Refresh supersede")

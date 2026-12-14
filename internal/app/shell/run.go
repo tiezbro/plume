@@ -96,11 +96,11 @@ func Run() {
 	a.pluginRT.Store(pluginRT)
 	a.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
-	a.initPluginUIManager(pluginRT, dataDir)
-	builtinInitErr := RegisterBuiltinContractPlugins(&a.App, pluginRT)
+	builtinInitErr := a.bootstrapBuiltinPlugins(pluginRT, dataDir)
 	a.bindPluginRuntimeToAgent(pluginRT)
 	if builtinInitErr != nil {
-		log.Printf("builtin plugins init warning: %v", builtinInitErr)
+		log.Printf("builtin plugins init error: %v", builtinInitErr)
+		a.ErrorText = cmp.Or(a.ErrorText, builtinInitErr.Error())
 	}
 	a.RT.Ext.ExtBundle.LSP.SetTypeScriptNodeResolver(pluginRT.NodeRuntime().Resolver())
 	unregPluginV2 := a.wirePluginRuntimeV2(pluginRT, store)

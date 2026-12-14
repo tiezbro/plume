@@ -2,6 +2,7 @@
 package pluginsurface
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -59,6 +60,12 @@ func (st *State) BuildSlot(slot uischema.SlotKind) bool {
 // BuildSlotForSession 按原生轻槽位类型与可选会话作用域挂载响应式 Retained 渲染器，
 // 全局文档（SessionID == ""）与匹配 sessionID 的会话私有文档同时可见。
 func (st *State) BuildSlotForSession(slot uischema.SlotKind, sessionID string) bool {
+	return st.BuildSlotForSessionFiltered(slot, sessionID, nil)
+}
+
+// BuildSlotForSessionFiltered 按原生轻槽位类型、可选会话作用域与自定义过滤谓词挂载响应式 Retained 渲染器；
+// filter 为空时等价于 BuildSlotForSession，常用于混排槽位中排除已由原生视图接管或当前作用域不应展示的声明式表面。
+func (st *State) BuildSlotForSessionFiltered(slot uischema.SlotKind, sessionID string, filter func(Surface) bool) bool {
 	if st == nil || !slot.IsNativeSlot() {
 		return false
 	}
@@ -69,13 +76,15 @@ func (st *State) BuildSlotForSession(slot uischema.SlotKind, sessionID string) b
 		slot == uischema.SlotReplyAction
 	fetch := func() []Surface {
 		cur := st.slotSurfacesForSession(slot, sessionID)
-		if isInline {
-			return visibleInlineSurfaces(cur)
-		}
-		return cur
+		return visibleSlotSurfaces(slot, cur, filter)
 	}
 	has := len(fetch()) > 0
 	scopeKey := "slot:" + string(slot) + "\x00" + sessionID
+	if filter != nil {
+		// 因为不同调用方可能在同一 slot+sessionID 上挂载不同过滤谓词，所以为带过滤的挂载分配独立 scopeKey，避免 watchScope 互相覆盖 fetch。
+		st.mountSeq++
+		scopeKey = fmt.Sprintf("%s\x00f#%d", scopeKey, st.mountSeq)
+	}
 	switch {
 	case isInline:
 		st.mountScopedSurfaceList(scopeKey, fetch, func(children func()) {
@@ -85,7 +94,7 @@ func (st *State) BuildSlotForSession(slot uischema.SlotKind, sessionID string) b
 		st.mountScopedSurfaceList(scopeKey, fetch, func(children func()) {
 			ui.Row().Key("pslot-"+string(slot)).Style(s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space4)).Children(children)
 		}, func(ms *mountedSurface) { st.buildMarkSurfaceReactive(ms) })
-	case slot == uischema.SlotWelcomeLine || slot == uischema.SlotComposerHint || slot == uischema.SlotDeleteNote:
+	case slot == uischema.SlotComposerAbove || slot == uischema.SlotWelcomeLine || slot == uischema.SlotComposerHint || slot == uischema.SlotDeleteNote:
 		st.mountScopedSurfaceList(scopeKey, fetch, func(children func()) {
 			ui.Column().Key("pslot-"+string(slot)).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(children)
 		}, func(ms *mountedSurface) { st.buildBannerSurfaceReactive(ms) })
@@ -99,6 +108,36 @@ func (st *State) BuildSlotForSession(slot uischema.SlotKind, sessionID string) b
 		}, func(ms *mountedSurface) { st.buildSurfaceCardReactive(ms) })
 	}
 	return has
+}
+
+func visibleSlotSurfaces(slot uischema.SlotKind, items []Surface, filter func(Surface) bool) []Surface {
+	if len(items) == 0 {
+		return nil
+	}
+	var out []Surface
+	for _, item := range items {
+		if isHiddenSlotSurface(slot, item) {
+			continue
+		}
+		if filter != nil && !filter(item) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func isHiddenSlotSurface(slot uischema.SlotKind, surf Surface) bool {
+	doc := surf.Document
+	switch slot {
+	case uischema.SlotComposerItem:
+		return doc.Disabled && isIconOnlySurface(doc)
+	case uischema.SlotComposerAbove, uischema.SlotWelcomeLine, uischema.SlotComposerHint, uischema.SlotDeleteNote:
+		// 横幅/提醒类槽位发布 Disabled 且空 Nodes 视作显式清空，不渲染空卡片占位。
+		return doc.Disabled && len(doc.Nodes) == 0
+	default:
+		return false
+	}
 }
 
 // BuildEnvSections 挂载指定会话环境卡片位置（EnvPosition）的响应式环境区块渲染器；

@@ -221,7 +221,8 @@ func (st *browserSettingsState) openBookmark(rawURL string) {
 	st.clearNotice()
 	var tok string
 	if st.view.Gesture != nil {
-		issued, err := st.view.Gesture("open_bookmark", u)
+		// 书签跳转在后端触发 HostActionOpenPanel(browser-panel)；按分层规范不引入 pkg/uischema，直接使用其契约动作名 "openPanel"。
+		issued, err := st.view.Gesture(hostActionOpenPanel, browserPanelSlotID)
 		if err != nil {
 			st.setNotice(feedback.NoticeDanger, err.Error())
 			return

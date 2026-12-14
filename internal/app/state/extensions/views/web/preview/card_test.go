@@ -354,8 +354,9 @@ func TestPreviewCardMoveToPanelReleasesOriginalMountAndReturn(t *testing.T) {
 	if !tt.HasText(mZH.PreviewWebMovedToPanelNotice()) {
 		t.Fatalf("移入面板后应展示占位提示：%v", tt.Texts())
 	}
-	if len(gestureReqs) != 1 || gestureReqs[0] != "move_to_panel:"+snapID {
-		t.Fatalf("移入面板应申请 move_to_panel 手势令牌，实际=%v", gestureReqs)
+	wantGest := hostActionOpenPanel + ":" + previewPanelSlotID
+	if len(gestureReqs) != 1 || gestureReqs[0] != wantGest {
+		t.Fatalf("移入面板应申请 %s 手势令牌，实际=%v", wantGest, gestureReqs)
 	}
 	acts := rpc.actionRequests()
 	lastAct := acts[len(acts)-1]

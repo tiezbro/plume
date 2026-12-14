@@ -1,5 +1,5 @@
-// actions_test.go 端到端验证输入框芯片各状态（冲突/收回/建树失败/清空）、合并/同步/放弃同步/移除/项目开关动作、
-// 脏树与干净树 session.deleteNote RPC、SlotDeleteNote 轻槽位生命周期以及中英语言实时刷新。
+// actions_test.go 端到端验证 I24 强类型工作树 RPC（status/list/merge/sync/abort_sync/remove/clear_error/set_project_pick）、
+// 禁止活跃会话写目标回退与同义键拒收、脏树与干净树 session.deleteNote RPC、SlotDeleteNote 轻槽位生命周期以及中英语言实时刷新。
 package worktree
 
 import (
@@ -80,33 +80,37 @@ func TestComposerChipActionsLifecycleAndProjectPick(t *testing.T) {
 		plugintest.WithCapabilityHandler(pluginapi.CapWorktree, fb.handle),
 	)
 
-	// 1. 冲突态芯片包含 abort_sync，且 merge 禁用。
+	// 1. 挂载冲突态芯片后通过 worktree.status 读取状态并触发 worktree.abort_sync 解除冲突。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: "session:s-conf:worktree_chip",
 		SlotID:    ComposerChipSlotID,
 		Kind:      pluginapi.UISlotComposerChip,
 		SessionID: "s-conf",
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI composer_chip failed: %v", err)
 	}
-	_, confChip := waitForPublishedUI(t, h, "conflicted composer chip", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-conf:worktree_chip" && !doc.Disabled && doc.Badge == "冲突"
+	stResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "session:s-conf:worktree_chip",
+		SessionID: "s-conf",
+		Method:    rpcMethodStatus,
+		Args:      json.RawMessage(`{"sessionId":"s-conf","refresh":true}`),
 	})
-	if _, ok := findNodeByID(confChip.Nodes, actionAbortSync); !ok {
-		t.Fatalf("conflicted chip missing abort_sync button: %+v", confChip.Nodes)
+	if err != nil {
+		t.Fatalf("worktree.status failed: %v", err)
 	}
-	if mergeBtn, ok := findNodeByID(confChip.Nodes, actionMerge); !ok || !mergeBtn.Disabled {
-		t.Fatalf("expected merge button disabled while conflicted, got %+v", mergeBtn)
+	var stOut pluginapi.WorktreeStatusResponse
+	if err := json.Unmarshal(stResp.Result, &stOut); err != nil || !stOut.Conflicted || len(stOut.ConflictFiles) != 2 {
+		t.Fatalf("unexpected conflicted status: %s err=%v", string(stResp.Result), err)
 	}
 
-	// 2. 触发 abort_sync -> 清除冲突态，芯片恢复 sync + merge 可用。
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: "session:s-conf:worktree_chip",
-		SlotID:    ComposerChipSlotID,
-		ActionID:  actionAbortSync,
 		SessionID: "s-conf",
+		Method:    rpcMethodAbortSync,
+		Args:      json.RawMessage(`{"sessionId":"s-conf"}`),
 	}); err != nil {
-		t.Fatalf("abort_sync failed: %v", err)
+		t.Fatalf("worktree.abort_sync failed: %v", err)
 	}
 	fb.mu.Lock()
 	abortedReq := fb.lastSyncReq
@@ -114,15 +118,15 @@ func TestComposerChipActionsLifecycleAndProjectPick(t *testing.T) {
 	if abortedReq.SessionID != "s-conf" || !abortedReq.Abort {
 		t.Fatalf("expected sync(abort=true) for s-conf, got %+v", abortedReq)
 	}
-	waitForPublishedUI(t, h, "chip recovered after abort_sync", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		if pub.SurfaceID != "session:s-conf:worktree_chip" || doc.Disabled {
-			return false
-		}
-		_, hasSync := findNodeByID(doc.Nodes, actionSync)
-		return hasSync
-	})
 
-	// 3. 依次通过 worktree.* RPC 执行 sync、merge、list、save_config 与 remove。
+	// 2. 依次通过 worktree.* RPC 执行 sync、merge、list 与 remove，并验证缺失 sessionId 绝不回退到活跃会话（D21）。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: SettingsSlotID,
+		Method:    rpcMethodMerge,
+		Args:      json.RawMessage(`{}`),
+	}); err == nil {
+		t.Fatal("worktree.merge without sessionId must fail instead of falling back to active session")
+	}
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: ComposerChipSlotID,
 		Method:    rpcMethodSync,
@@ -168,27 +172,14 @@ func TestComposerChipActionsLifecycleAndProjectPick(t *testing.T) {
 		t.Fatalf("unexpected remove request for s-det: %+v", remReq)
 	}
 
-	// 4. 建树失败态芯片与 clear_error 动作。
-	if err := h.EmitHook(pluginapi.HookEvent{
-		Name:      pluginapi.EventSessionOpened,
-		EventID:   "ev-open-err",
-		SessionID: "s-err",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, errChip := waitForPublishedUI(t, h, "error chip for s-err", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-err:worktree_chip" && !doc.Disabled && doc.Badge == "失败"
-	})
-	if _, ok := findNodeByID(errChip.Nodes, actionClearError); !ok {
-		t.Fatalf("error chip missing clear_error button: %+v", errChip.Nodes)
-	}
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 3. 建树失败态与 clear_error 动作。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: "session:s-err:worktree_chip",
-		SlotID:    ComposerChipSlotID,
-		ActionID:  actionClearError,
 		SessionID: "s-err",
+		Method:    rpcMethodClearError,
+		Args:      json.RawMessage(`{"sessionId":"s-err"}`),
 	}); err != nil {
-		t.Fatalf("clear_error failed: %v", err)
+		t.Fatalf("worktree.clear_error failed: %v", err)
 	}
 	fb.mu.Lock()
 	clearReq := fb.lastRemoveReq
@@ -196,23 +187,15 @@ func TestComposerChipActionsLifecycleAndProjectPick(t *testing.T) {
 	if clearReq.SessionID != "s-err" || !clearReq.ClearErrorOnly {
 		t.Fatalf("expected remove(clearErrorOnly=true) for s-err, got %+v", clearReq)
 	}
-	waitForPublishedUI(t, h, "s-err chip cleared", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-err:worktree_chip" && doc.Disabled && len(doc.Nodes) == 0
-	})
 
-	// 5. 无工作树会话发布 Disabled=true 清空。
-	if err := h.EmitHook(pluginapi.HookEvent{
-		Name:      pluginapi.EventSessionOpened,
-		EventID:   "ev-open-none",
-		SessionID: "s-none",
-	}); err != nil {
-		t.Fatal(err)
+	// 4. 项目新对话勾选切换（set_project_pick）仅接受规范 projectId/enabled（I24 禁止同义键）。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: ComposerChipSlotID,
+		Method:    rpcMethodSetProjectPick,
+		Args:      json.RawMessage(`{"project_id":"proj-a","value":true}`),
+	}); err == nil {
+		t.Fatal("set_project_pick must reject deprecated synonym keys project_id/value")
 	}
-	waitForPublishedUI(t, h, "no-worktree session cleared", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-none:worktree_chip" && doc.Disabled && len(doc.Nodes) == 0
-	})
-
-	// 6. 项目新对话勾选切换（set_project_pick）与 slot.invoke 路由。
 	pickResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: ComposerChipSlotID,
 		Method:    rpcMethodSlotInvoke,
@@ -231,31 +214,22 @@ func TestComposerChipActionsLifecycleAndProjectPick(t *testing.T) {
 		t.Fatalf("unexpected set_project_pick result: %s err=%v", string(pickResp.Result), err)
 	}
 
-	// 7. open_settings 强校验 gestureToken；带真实令牌时触发 HostActionOpenPanel。
-	err = h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 5. open_settings 强校验 gestureToken；带真实令牌时触发 HostActionOpenPanel。
+	_, err = h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: "session:s-conf:worktree_chip",
-		SlotID:    ComposerChipSlotID,
-		ActionID:  actionOpenSettings,
 		SessionID: "s-conf",
+		Method:    rpcMethodSlotInvoke,
+		Args:      json.RawMessage(`{"slotId":"worktree_chip","actionId":"open_settings"}`),
 	})
 	var perr *pluginapi.Error
 	if !errors.As(err, &perr) || perr.Code != pluginapi.CodeInvalidArgument {
 		t.Fatalf("open_settings without gestureToken must fail with CodeInvalidArgument, got %v", err)
 	}
-	openPayload := mustMarshalJSON(t, uischema.ActionEvent{
-		DocumentID:   ComposerChipSlotID,
-		Slot:         uischema.SlotComposerChip,
-		Revision:     1,
-		ActionID:     actionOpenSettings,
-		GestureToken: "tok-open-settings-1",
-		Values:       map[string]json.RawMessage{},
-	})
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: "session:s-conf:worktree_chip",
-		SlotID:    ComposerChipSlotID,
-		ActionID:  actionOpenSettings,
 		SessionID: "s-conf",
-		Payload:   openPayload,
+		Method:    rpcMethodSlotInvoke,
+		Args:      json.RawMessage(`{"slotId":"worktree_chip","actionId":"open_settings","gestureToken":"tok-open-settings-1"}`),
 	}); err != nil {
 		t.Fatalf("open_settings with gestureToken failed: %v", err)
 	}
@@ -270,17 +244,12 @@ func TestComposerChipActionsLifecycleAndProjectPick(t *testing.T) {
 		t.Fatalf("expected HostActionOpenPanel(settings), got %+v", h.HostActions())
 	}
 
-	// 8. 会话删除与关闭后立即清空芯片。
-	if err := h.EmitHook(pluginapi.HookEvent{
-		Name:      pluginapi.EventSessionDeleted,
-		EventID:   "ev-del-conf",
-		SessionID: "s-conf",
-	}); err != nil {
-		t.Fatal(err)
+	// 6. 全流程严禁发布非 delete_note 的声明式文档（D20/D21）。
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) > 0 && pub.SlotID != DeleteNoteSlotID {
+			t.Fatalf("unexpected declarative document published for slot %q: %+v", pub.SlotID, pub)
+		}
 	}
-	waitForPublishedUI(t, h, "deleted session chip cleared", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return pub.SurfaceID == "session:s-conf:worktree_chip" && doc.Disabled && len(doc.Nodes) == 0
-	})
 }
 
 func TestDeleteNoteRPCAndLocaleSwitch(t *testing.T) {
@@ -355,7 +324,7 @@ func TestDeleteNoteRPCAndLocaleSwitch(t *testing.T) {
 		t.Fatalf("expected clean tree show=false with empty fields, got %+v", cleanOut)
 	}
 
-	// 3. 显式挂载 SlotDeleteNote 与 SlotComposerChip 后切换至 en，核验双语同步刷新。
+	// 3. 显式挂载 SlotDeleteNote 后切换至 en，核验仅 delete_note 声明式横幅随语言刷新。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: "session:s-dirty:delete_note",
 		SlotID:    DeleteNoteSlotID,
@@ -369,32 +338,12 @@ func TestDeleteNoteRPCAndLocaleSwitch(t *testing.T) {
 			!doc.Disabled && strings.Contains(doc.Title, "未保存改动")
 	})
 
-	if err := h.MountUI(pluginapi.UIMountRequest{
-		SurfaceID: "session:s-dirty:worktree_chip",
-		SlotID:    ComposerChipSlotID,
-		Kind:      pluginapi.UISlotComposerChip,
-		SessionID: "s-dirty",
-	}); err != nil {
-		t.Fatalf("MountUI(worktree_chip) failed: %v", err)
-	}
-
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	waitForPublishedUI(t, h, "en native_settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && doc.Title == "Worktrees"
-	})
-	waitForPublishedUI(t, h, "en composer_chip", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		if pub.SurfaceID != "session:s-dirty:worktree_chip" || doc.Disabled {
-			return false
-		}
-		btn, ok := findNodeByID(doc.Nodes, actionMerge)
-		return ok && btn.Label == "Merge"
-	})
 	waitForPublishedUI(t, h, "en delete_note banner", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
 		return pub.SurfaceID == "session:s-dirty:delete_note" && doc.Slot == uischema.SlotDeleteNote &&
 			!doc.Disabled && strings.Contains(doc.Title, "unsaved work")

@@ -209,14 +209,17 @@ func (a *ExternalUIAdapter) HasRailPage(pageID string) bool {
 	return ok
 }
 
-// BuildRailPage 渲染目标外部插件独立主舞台页面（支持隔离 HTML 或 host_native 原生视图）。
+// BuildRailPage 渲染目标插件独立主舞台页面：内置可信槽位命中注册键时渲染原生 Go 视图，外置插件挂载隔离 HTML。
 func (a *ExternalUIAdapter) BuildRailPage(_ locales.Messages, pageID string, width, height float32) {
 	if e, ok := a.findSlot(pluginapi.UISlotPage, pageID); ok {
 		winID := a.resolveWindowID("", false)
-		if e.Slot.Presentation == pluginapi.PresentationHostNative {
-			nvCtx := a.nativeViewCtxFromEntry(e, pageID, "", "", nil, width, height, nil)
-			nvCtx.WindowID = winID
-			a.renderHostNativeView(nvCtx)
+		nvCtx := a.nativeViewCtxFromEntry(e, pageID, "", "", nil, width, height)
+		nvCtx.WindowID = winID
+		nvCtx.Shown = true
+		if a.mountNativeView(e, nvCtx) {
+			return
+		}
+		if strings.TrimSpace(e.Origin) == "builtin" {
 			return
 		}
 		desc := descriptorFromEntry(e, pageID, uischema.SlotPage, "")
@@ -294,28 +297,43 @@ func (a *ExternalUIAdapter) CleanupPlugin(pluginID string) {
 	a.InvalidateCatalogCache()
 }
 
-// BuildPanelBody 渲染右侧面板或独立副窗中的外部插件标签页内容（支持隔离 HTML 或 host_native 原生视图）。
+// BuildPanelBody 渲染右侧面板或独立副窗中的插件标签页内容：内置可信槽位命中注册键时渲染原生 Go 视图，外置插件挂载隔离 HTML。
 func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.PanelBodyReq) {
 	if e, ok := a.findSlot(pluginapi.UISlotPanel, req.Kind); ok && req.Shown {
 		sid := panelSurfaceID(req.Kind, req.TabID, e.Slot.MultiInstance)
 		sessID := firstNonEmptyStr(req.SessionID, req.OwnerSessionID)
 		winID := a.resolveWindowID(req.WindowID, req.Popout)
-		if e.Slot.Presentation == pluginapi.PresentationHostNative {
-			// 右侧面板宽度由外层 panel-plugin-host 实时驱动；Width 保持 0 避免 child_session 等原生视图被首帧静态宽锁死，
-			// web_surface 等需要初始参考宽的视图显式读取 PanelW。
-			nvCtx := a.nativeViewCtxFromEntry(e, sid, sessID, "", nil, 0, req.PanelH, nil)
-			nvCtx.TabID = req.TabID
-			nvCtx.Shown = req.Shown
-			nvCtx.Popout = req.Popout
-			nvCtx.WindowID = winID
-			nvCtx.CWD = strings.TrimSpace(req.CWD)
-			nvCtx.PanelW = req.PanelW
-			nvCtx.NewWebView = req.NewWebView
-			a.renderHostNativeView(nvCtx)
+		initMap := map[string]any{}
+		if cwd := strings.TrimSpace(req.CWD); cwd != "" {
+			initMap["cwd"] = cwd
+		}
+		if tabKey := strings.TrimSpace(req.TabKey); tabKey != "" {
+			initMap["tabKey"] = tabKey
+		}
+		if req.TabID > 0 {
+			initMap["tabId"] = req.TabID
+		}
+		var initCtx json.RawMessage
+		if len(initMap) > 0 {
+			if raw, err := json.Marshal(initMap); err == nil {
+				initCtx = raw
+			}
+		}
+		nvCtx := a.nativeViewCtxFromEntry(e, sid, sessID, "", initCtx, req.PanelW, req.PanelH)
+		nvCtx.OwnerSessionID = strings.TrimSpace(req.OwnerSessionID)
+		nvCtx.TabID = req.TabID
+		nvCtx.Shown = req.Shown
+		nvCtx.Popout = req.Popout
+		nvCtx.WindowID = winID
+		if a.mountNativeView(e, nvCtx) {
+			return
+		}
+		if strings.TrimSpace(e.Origin) == "builtin" {
 			return
 		}
 		desc := descriptorFromEntry(e, sid, uischema.SlotPanel, sessID)
 		desc.Popout, desc.WindowID, desc.NewWebView = req.Popout, winID, req.NewWebView
+		desc.InitialContext = initCtx
 		a.mountPane("ext-panel-body-"+sid, desc, 0, req.PanelH)
 	}
 }
@@ -332,7 +350,7 @@ func (a *ExternalUIAdapter) CleanupPanelTab(tabID int, kind string) {
 		tabSID := fmt.Sprintf("%s:%d", kind, tabID)
 		a.cfg.Manager.UnmountSurface(tabSID, "panel_closed")
 		a.cfg.Manager.UnmountSurface(kind, "panel_closed")
-		// 同步按当前 MountSeq 精确清理 host_native 面板实例与实时载荷，防止关闭标签后残留挂载状态。
+		// 同步按当前 MountSeq 精确清理内置原生面板实例与实时载荷，防止关闭标签后残留挂载状态。
 		if seq := a.cfg.Manager.NativeViewMountSeq(tabSID); seq > 0 {
 			a.cfg.Manager.UnmountNativeView(tabSID, seq, "panel_closed")
 		}
@@ -527,44 +545,80 @@ func (a *ExternalUIAdapter) matchToolCard(toolName string) (ExternalSlotEntry, b
 
 func (a *ExternalUIAdapter) nativeViewCtxFromEntry(
 	e ExternalSlotEntry, surfaceID, sessionID, paneID string, initCtx json.RawMessage,
-	width, height float32, fallback func(),
+	width, height float32,
 ) NativeViewContext {
 	return NativeViewContext{
-		Manager:        a.cfg.Manager,
 		PluginID:       e.PluginID,
 		DisplayName:    e.DisplayName,
 		Generation:     e.Generation,
 		SlotID:         e.Slot.ID,
 		SurfaceID:      surfaceID,
 		Slot:           e.Slot.Kind,
-		Kind:           e.Slot.NativeView,
 		SessionID:      sessionID,
 		PaneID:         paneID,
-		Title:          firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
-		Icon:           e.Slot.Icon,
 		InitialContext: initCtx,
 		Width:          width,
 		Height:         height,
-		BuildFallback:  fallback,
 	}
 }
 
-func (a *ExternalUIAdapter) renderHostNativeView(nvCtx NativeViewContext) bool {
+func (a *ExternalUIAdapter) mountNativeView(e ExternalSlotEntry, nvCtx NativeViewContext) bool {
 	if a == nil || a.cfg.Manager == nil {
-		if nvCtx.BuildFallback != nil {
-			nvCtx.BuildFallback()
-		}
 		return false
 	}
-	renderer, ok := a.cfg.Manager.LookupNativeView(NativeViewKey{Slot: nvCtx.Slot, Kind: nvCtx.Kind})
+	renderer, ok := a.cfg.Manager.LookupNativeView(e)
 	if !ok {
-		if nvCtx.BuildFallback != nil {
-			nvCtx.BuildFallback()
-		}
 		return false
 	}
-	a.cfg.Manager.EnsureNativeViewMounted(nvCtx)
-	renderer(nvCtx)
+	mountSeq, mounted := a.cfg.Manager.EnsureNativeViewMounted(nvCtx)
+	if !mounted {
+		return false
+	}
+	uiCtx := ui.Current()
+	var measuredSize ui.Reader[ui.Size]
+	wrapRender := func(render func()) { render() }
+	if uiCtx != nil {
+		switch e.Slot.Kind {
+		case pluginapi.UISlotPage, pluginapi.UISlotPanel:
+			// 因为外层面板或窗口缩放时不会重建视图子树，所以在构建期绑定容器 Size() 驱动 v.Width/v.Height 实时更新。
+			box := ui.Column().Key("ext-nv-box-"+sanitizeSurfaceSegment(nvCtx.SurfaceID)).Style(
+				s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Overflow(s.Clip),
+			)
+			measuredSize = box.Size()
+			wrapRender = func(render func()) { box.Children(render) }
+		case pluginapi.UISlotToolCard:
+			box := ui.Column().Key("ext-nv-box-"+sanitizeSurfaceSegment(nvCtx.SurfaceID)).Style(
+				s.Width(s.Fill), s.MinWidth(0),
+			)
+			measuredSize = box.Size()
+			wrapRender = func(render func()) { box.Children(render) }
+		}
+	}
+	view := a.cfg.Manager.buildNativeView(nvCtx, mountSeq, uiCtx, measuredSize)
+	// 先登记卸载清理，再构建视图子树：MyGo 清理时先执行子视图 OnCleanup 停用信号，再精确卸载本次 MountSeq。
+	if uiCtx != nil {
+		mgr := a.cfg.Manager
+		sid := view.SurfaceID
+		var cancelFallback func()
+		mgr.mu.RLock()
+		if inst := mgr.st.nativeInstances[sid]; inst != nil && inst.mountSeq == mountSeq {
+			cancelFallback = inst.mountCancel
+		}
+		mgr.mu.RUnlock()
+		released := false
+		ui.OnCleanup(func() {
+			if released {
+				return
+			}
+			released = true
+			if !mgr.ReleaseNativeViewMount(sid, mountSeq, "view_unmounted") && cancelFallback != nil {
+				cancelFallback()
+			}
+		})
+	}
+	wrapRender(func() {
+		renderer(view)
+	})
 	return true
 }
 

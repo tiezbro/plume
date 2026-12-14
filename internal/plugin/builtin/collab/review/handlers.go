@@ -113,7 +113,6 @@ func (s *reviewService) handleBriefTool(ctx context.Context, run pluginsdk.ToolR
 		det.ApprovedPlanTitle = approvedPlan.Title
 		det.ApprovedPlanFile = filepath.ToSlash(approvedPlan.File)
 	}
-	det.SummaryCard = buildSummaryCard(locale, det)
 	detJSON, err := json.Marshal(det)
 	if err != nil {
 		return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeInvalidResult, "failed to encode review brief details")
@@ -129,6 +128,8 @@ func (s *reviewService) handleBriefTool(ctx context.Context, run pluginsdk.ToolR
 		s.publishedItems[sid] = startPaneItemID(sid)
 	}
 	s.opMu.Unlock()
+
+	s.publishBriefCardsForSession(ctx, run.Host, sid, run.Call.CallID, det)
 
 	var msg strings.Builder
 	msg.WriteString(fmt.Sprintf("Review brief written to `%s` (%d bytes, %d files listed", det.Path, det.BytesWritten, det.FileCount))

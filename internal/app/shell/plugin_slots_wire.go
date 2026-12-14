@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -21,6 +23,8 @@ import (
 	"plume/internal/app/state/environment"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	stateprefs "plume/internal/app/state/prefs"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	"plume/internal/infra/locales"
@@ -574,4 +578,70 @@ func (a *app) settingsDialogPluginSlots() *setdialog.PluginSlotsHost {
 			return a.extUI.SettingsNavEntries(m)
 		},
 	}
+}
+
+// handleSideChatOpenPanelAction 处理 plume.side-chat 的 HostActionOpenPanel：
+// 优先按 surfaceId/tabId/sessionId 聚焦已有顶层多实例标签，否则按稳定键新开顶层标签。
+func (a *app) handleSideChatOpenPanelAction(pluginID, panelTarget string, payload, res map[string]any) bool {
+	kindStr := stateprefs.CanonicalPanelKindSideChat
+	if !strings.EqualFold(strings.TrimSpace(pluginID), "plume.side-chat") ||
+		(panelTarget != "" && panelTarget != "side-chat" && panelTarget != kindStr) || a == nil || a.panelCtrl == nil {
+		return false
+	}
+	strVal := func(keys ...string) string {
+		for _, k := range keys {
+			if s, _ := payload[k].(string); strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+		return ""
+	}
+	parentSID := cmp.Or(strVal("parentSessionId"), a.panelCtrl.CurrentScope().SessionID, strings.TrimSpace(a.CurrentID))
+	sideSID, logicalTabID := strVal("sideSessionId"), strVal("tabId")
+	if cand := strVal("sessionId"); sideSID == "" && cand != parentSID {
+		sideSID = cand
+	}
+	wantTabID := parseSideChatPanelTabID(kindStr, strVal("surfaceId"), payload)
+	var sideKey, tabKey, explicitKey string
+	if sideSID != "" {
+		sideKey = kindStr + ":" + sideSID
+	}
+	if logicalTabID != "" {
+		tabKey = kindStr + ":" + logicalTabID
+	}
+	for _, ref := range a.panelCtrl.LayoutSnapshot(parentSID).Tabs {
+		if ref.Kind == kindStr && ((wantTabID > 0 && ref.ID == wantTabID) ||
+			(sideKey != "" && ref.Key == sideKey) || (tabKey != "" && ref.Key == tabKey)) {
+			explicitKey = ref.Key
+			break
+		}
+	}
+	ref, ok := a.panelCtrl.Open(panelframe.OpenRequest{
+		Kind: state.PanelTabKind(kindStr), Scope: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: parentSID},
+		Key: cmp.Or(explicitKey, sideKey, tabKey), Multiple: true, OpenPanel: true,
+	})
+	if !ok {
+		return false
+	}
+	res["panel"], res["tabId"], res["surfaceId"] = kindStr, ref.ID, fmt.Sprintf("%s:%d", kindStr, ref.ID)
+	if sideSID != "" {
+		res["sessionId"] = sideSID
+	}
+	return true
+}
+
+func parseSideChatPanelTabID(kindStr, surfaceID string, payload map[string]any) int {
+	if suffix, ok := strings.CutPrefix(surfaceID, kindStr+":"); ok {
+		if id, err := strconv.Atoi(strings.TrimSpace(suffix)); err == nil && id > 0 {
+			return id
+		}
+	}
+	for _, k := range []string{"panelTabId", "tabId"} {
+		if raw := payload[k]; raw != nil {
+			if id, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(raw))); err == nil && id > 0 {
+				return id
+			}
+		}
+	}
+	return 0
 }

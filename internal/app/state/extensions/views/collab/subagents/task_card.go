@@ -316,7 +316,7 @@ func BuildTask(v pluginsurface.View, _ Deps) {
 		sn := snapMemo.Peek()
 		var token string
 		if v.Gesture != nil {
-			tok, err := v.Gesture("open_panel", firstNonEmpty(sn.TaskID, sn.ToolCallID, v.SurfaceID))
+			tok, err := v.Gesture("openPanel", "subagents")
 			if err != nil {
 				return
 			}

@@ -127,3 +127,73 @@ func TestUIBatchSessionIsolationClearTombstoneAndQuota(t *testing.T) {
 		t.Fatal("expected snapshot deliveries")
 	}
 }
+
+func TestUIBatchGlobalComposerAboveClearAndWelcomeLinePreserved(t *testing.T) {
+	var snapshots [][]PublishedDocument
+	b := NewUIBatch(UIBatchConfig{
+		Deliver:     func(fn func()) { fn() },
+		OnSnapshot:  func(docs []PublishedDocument) { snapshots = append(snapshots, docs) },
+		MinInterval: time.Nanosecond,
+	})
+	defer b.Close()
+
+	// 1. 全局 composer_above 首次发布 Disabled + 空 Nodes 时直接记作清空墓碑，不进入活跃快照。
+	emptyAlert := uischema.Document{
+		SchemaVersion: uischema.SchemaVersion,
+		Slot:          uischema.SlotComposerAbove,
+		ID:            "alert",
+		Title:         "定时任务状态",
+		Icon:          "clock",
+		Disabled:      true,
+	}
+	if !b.PublishForSession("plume.scheduled", "定时任务", "g1", "alert", "", "alert", 1, emptyAlert, 96) {
+		t.Fatal("expected initial empty global composer_above clear ok")
+	}
+	if st := b.Stats(); st.ActiveDocs != 0 {
+		t.Fatalf("empty disabled composer_above must not stay active, got %+v", st)
+	}
+
+	// 2. 高版本带节点激活后进入快照，再次发布 Disabled + 空 Nodes 时立即删除并阻止旧版本复活。
+	activeAlert := uischema.Document{
+		SchemaVersion: uischema.SchemaVersion,
+		Slot:          uischema.SlotComposerAbove,
+		ID:            "alert",
+		Title:         "定时任务状态",
+		Badge:         "1",
+		Nodes:         []uischema.Node{{Kind: uischema.NodeText, Text: "定时任务失败：巡检"}},
+	}
+	if !b.PublishForSession("plume.scheduled", "定时任务", "g1", "alert", "", "alert", 2, activeAlert, 160) {
+		t.Fatal("expected active global composer_above publish ok")
+	}
+	if st := b.Stats(); st.ActiveDocs != 1 {
+		t.Fatalf("ActiveDocs after alert activation = %d, want 1", st.ActiveDocs)
+	}
+	if !b.PublishForSession("plume.scheduled", "定时任务", "g1", "alert", "", "alert", 3, emptyAlert, 96) {
+		t.Fatal("expected global composer_above clear at rev=3 ok")
+	}
+	if st := b.Stats(); st.ActiveDocs != 0 {
+		t.Fatalf("ActiveDocs after rev=3 clear = %d, want 0", st.ActiveDocs)
+	}
+	if last := snapshots[len(snapshots)-1]; len(last) != 0 {
+		t.Fatalf("expected flushed empty snapshot after clear, got %+v", last)
+	}
+	if b.PublishForSession("plume.scheduled", "定时任务", "g1", "alert", "", "alert", 2, activeAlert, 160) {
+		t.Fatal("stale revision after global composer_above clear must be dropped")
+	}
+
+	// 3. 全局 welcome_line 的 Disabled 文档仍须保留，供宿主区分「已就绪留空」与「尚未首推」。
+	disabledWelcome := uischema.Document{
+		SchemaVersion: uischema.SchemaVersion,
+		Slot:          uischema.SlotWelcomeLine,
+		ID:            "daily",
+		Badge:         "hidden",
+		Icon:          "sparkles",
+		Disabled:      true,
+	}
+	if !b.PublishForSession("com.demo.welcome", "Welcome", "g1", "daily", "", "daily", 1, disabledWelcome, 96) {
+		t.Fatal("expected disabled welcome_line publish ok")
+	}
+	if st := b.Stats(); st.ActiveDocs != 1 {
+		t.Fatalf("disabled welcome_line must stay in active docs for ready detection, got %+v", st)
+	}
+}

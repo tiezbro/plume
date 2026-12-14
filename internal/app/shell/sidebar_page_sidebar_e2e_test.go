@@ -17,7 +17,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
-	"github.com/wJiaaa/plume/pkg/uischema"
 
 	"plume/internal/app/state"
 	"plume/internal/core/llm"
@@ -26,7 +25,6 @@ import (
 	domainpr "plume/internal/plugin/builtin/vcs/pullrequests"
 	"plume/internal/plugin/host/capgate"
 	"plume/internal/plugin/runtime/capext/sshhost"
-	"plume/internal/ui/engines/pluginsurface"
 )
 
 func dumpSSHSidebarShot(t *testing.T, h *harness, name string) {
@@ -96,7 +94,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	h.applyUntil("切入纯契约 SSH 独立页并呈现空态", func() bool {
 		h.tester.Frame()
 		return h.app.MainWindow().ActivePluginRailPage == sshPageID &&
-			h.tester.HasText("暂无已保存的 SSH 主机。") &&
+			h.tester.HasText(m.SshHostsEmpty()) &&
 			h.tester.HasText(m.SshTermEmpty())
 	})
 	if h.tester.HasText(m.MenuNewChat()) || h.tester.HasText("运维巡检记录") {
@@ -127,19 +125,17 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	if err := h.tester.Click("刷新"); err != nil {
 		t.Fatalf("点击 SSH 侧栏刷新按钮失败: %v", err)
 	}
-	h.app.pluginUIMgr.NotifyHostNativeViews(domainssh.PluginID, "refresh", map[string]any{"refresh": true})
+	h.app.dispatchSSHHostEvent(sshhost.Lease{PluginID: domainssh.PluginID}, "refresh", map[string]any{"refresh": true})
 
 	wantTexts := []string{
-		"▾ 常用收藏 (1)",
-		"prod-gateway-01 · ops@10.20.0.10:22",
-		"▾ 生产集群 (2)",
-		"prod-api-01 · ops@10.20.0.21:22",
-		"▾ 预发环境 (1)",
-		"staging-worker · deploy@10.30.1.8:2222",
-		"▾ 未分组 (1)",
-		"sandbox-lab · dev@192.168.50.9:22",
-		"prod-api-01 ops@10.20.0.21",
-		"sandbox-lab dev@192.168.50.9",
+		m.SidebarSectionPinned(),
+		"prod-gateway-01",
+		"生产集群",
+		"prod-api-01",
+		"预发环境",
+		"staging-worker",
+		m.SshHostsTitle(),
+		"sandbox-lab",
 	}
 	h.applyUntil("page_sidebar 与 terminal_session 同步渲染主机树", func() bool {
 		h.tester.Frame()
@@ -168,21 +164,19 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	dumpSSHSidebarShot(t, h, "02_ssh_light_hosts_grouped")
 
 	// 3. page_sidebar 分组折叠与展开验证。
-	if err := h.tester.Click("▾ 预发环境 (1)"); err != nil {
+	if err := h.tester.Click("预发环境"); err != nil {
 		t.Fatalf("点击「预发环境」分组折叠失败: %v", err)
 	}
 	h.applyUntil("折叠预发环境分组", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("▸ 预发环境 (1)") &&
-			!h.tester.HasText("staging-worker · deploy@10.30.1.8:2222")
+		return !h.tester.HasText("staging-worker")
 	})
-	if err := h.tester.Click("▸ 预发环境 (1)"); err != nil {
+	if err := h.tester.Click("预发环境"); err != nil {
 		t.Fatalf("再次点击「预发环境」分组展开失败: %v", err)
 	}
 	h.applyUntil("展开预发环境分组", func() bool {
 		h.tester.Frame()
-		return h.tester.HasText("▾ 预发环境 (1)") &&
-			h.tester.HasText("staging-worker · deploy@10.30.1.8:2222")
+		return h.tester.HasText("staging-worker")
 	})
 
 	// 4. 深色主题真实渲染核验。
@@ -305,43 +299,37 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 		t.Fatalf("切入拉取请求页应保留底部「设置」栏，texts=%v", h.tester.Texts())
 	}
 
-	// 2. 通过纯契约设置表单保存 Mock 托管账号，点击工作台刷新按钮拉取 PR 列表并切换两条 PR 详情。
-	var prSurf pluginsurface.Surface
-	h.applyUntil("plume.pull-requests 发布 native_settings 表面", func() bool {
-		surfs := h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID)
-		if len(surfs) > 0 && surfs[0].Generation != "" && surfs[0].Revision > 0 {
-			prSurf = surfs[0]
-			return true
-		}
-		return false
+	// 2. 通过 pr.accounts.save RPC 保存 Mock 托管账号，点击工作台刷新按钮拉取 PR 列表并切换两条 PR 详情。
+	saveArgs, err := json.Marshal(map[string]any{
+		"platform": "github",
+		"baseUrl":  "https://github.com",
+		"label":    "公司 GitHub",
+		"token":    "ghp_e2eMockToken1234567890",
 	})
-	if err := pluginRT.OnAction(domainpr.PluginID, prSurf.Generation, prSurf.SurfaceID, prSurf.SessionID, uischema.ActionEvent{
-		Slot:       uischema.SlotNativeSettings,
-		DocumentID: "settings",
-		Revision:   prSurf.Revision,
-		ActionID:   "save_account",
-		Values: map[string]json.RawMessage{
-			"form_platform": json.RawMessage(`"github"`),
-			"form_base_url": json.RawMessage(`"https://github.com"`),
-			"form_label":    json.RawMessage(`"公司 GitHub"`),
-			"form_token":    json.RawMessage(`"ghp_e2eMockToken1234567890"`),
-		},
+	if err != nil {
+		t.Fatalf("序列化保存托管账号参数失败: %v", err)
+	}
+	var prGen string
+	var prSeq uint64
+	h.applyUntil("等待 PR 独立页完成原生挂载并取得代际与序号", func() bool {
+		h.tester.Frame()
+		pid, gen, seq, _, ok := h.app.pluginUIMgr.ActiveSurfaceIdentity(prPageID)
+		if !ok || pid != domainpr.PluginID || gen == "" || seq == 0 {
+			return false
+		}
+		prGen, prSeq = gen, seq
+		return true
+	})
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer saveCancel()
+	if _, err := pluginRT.InvokeUIRPC(saveCtx, domainpr.PluginID, prGen, prSeq, pluginapi.UIRPCRequest{
+		SurfaceID: prPageID,
+		Method:    "pr.accounts.save",
+		Args:      saveArgs,
 	}); err != nil {
-		t.Fatalf("派发保存 mock 托管账号动作失败: %v", err)
+		t.Fatalf("调用 pr.accounts.save 保存 mock 托管账号失败: %v", err)
 	}
-	h.applyUntil("保存纯契约托管账号完成", func() bool {
-		for _, surf := range h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID) {
-			raw, _ := json.Marshal(surf)
-			if bytes.Contains(raw, []byte("账号已验真并加密保存。")) {
-				return true
-			}
-		}
-		return false
-	})
-
-	if err := h.tester.Click("Refresh"); err != nil {
-		t.Fatalf("点击差异工作台刷新按钮失败: %v", err)
-	}
+	// 保存托管账号后 pr.accounts.changed 自动驱动 PR 侧栏与列表刷新，等待条目出现。
 	h.applyUntil("加载 PR 列表项", func() bool {
 		h.tester.Frame()
 		return h.tester.HasText("Fix sidebar alignment") && h.tester.HasText("Add PR sidebar")
@@ -398,11 +386,22 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 		<-uiDone
 	})
 
-	deps := a.deviceTerminalSurfaceDeps()
 	const pid = "com.test.ssh-picker"
+	pickSync := func(directory bool) (string, error) {
+		type pickRes struct {
+			path string
+			err  error
+		}
+		ch := make(chan pickRes, 1)
+		a.pickSSHLocalPathAsync(pid, directory, func(p string, err error) {
+			ch <- pickRes{path: p, err: err}
+		})
+		r := <-ch
+		return r.path, r.err
+	}
 
 	// 0. sshHost 未初始化时不得惰性写入，直接返回错误并保持 a.sshHost.Load() == nil。
-	if p, err := deps.PickLocalFile(pid); err == nil || p != "" || a.sshHost.Load() != nil {
+	if p, err := pickSync(false); err == nil || p != "" || a.sshHost.Load() != nil {
 		t.Fatalf("sshHost 未初始化时 PickLocalFile 不得惰性创建，got path=%q err=%v sshHost=%v", p, err, a.sshHost.Load())
 	}
 
@@ -464,14 +463,14 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 		return nil, errors.New("dir dialog boom")
 	}
 
-	// 1. 后台经 RT.CallUI 拾取常规文件并完成授权，同时并发读取 atomic sshHost 验证 -race 零竞态。
+	// 1. 后台拾取常规文件并完成授权，同时并发读取 atomic sshHost 验证零竞态。
 	var wg sync.WaitGroup
 	var pickedFile string
 	var pickFileErr error
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		pickedFile, pickFileErr = deps.PickLocalFile(pid)
+		pickedFile, pickFileErr = pickSync(false)
 	}()
 	go func() {
 		defer wg.Done()
@@ -485,7 +484,7 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 	var pickDirErr error
 	go func() {
 		defer wg.Done()
-		pickedDir, pickDirErr = deps.PickLocalDir(pid)
+		pickedDir, pickDirErr = pickSync(true)
 	}()
 	wg.Wait()
 
@@ -496,7 +495,7 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 		t.Fatalf("PickLocalDir 应成功授权并返回目录，got path=%q err=%v", pickedDir, pickDirErr)
 	}
 	if dispatchCount.Load() < 2 {
-		t.Fatalf("异步派发模式下 PickLocalFile/PickLocalDir 须经 RT.CallUI 读取对话框句柄，dispatchCount=%d", dispatchCount.Load())
+		t.Fatalf("异步派发模式下 pickSSHLocalPathAsync 须经 RT.Dispatch 回主线程投递结果，dispatchCount=%d", dispatchCount.Load())
 	}
 	if _, err := svc.ValidateAuthorizedFile(pid, regularFile); err != nil {
 		t.Fatalf("已拾取文件应通过 ValidateAuthorizedFile: %v", err)
@@ -506,13 +505,13 @@ func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
 	}
 
 	// 2. 符号链接授权失败与对话框报错均必须原样返回错误，绝不静默吞错。
-	if p, err := deps.PickLocalFile(pid); err == nil || p != "" {
+	if p, err := pickSync(false); err == nil || p != "" {
 		t.Fatalf("选中符号链接必须被 AuthorizeLocalFile 拒绝并返回错误，got path=%q err=%v", p, err)
 	}
-	if p, err := deps.PickLocalFile(pid); err == nil || !strings.Contains(err.Error(), "file dialog boom") || p != "" {
+	if p, err := pickSync(false); err == nil || !strings.Contains(err.Error(), "file dialog boom") || p != "" {
 		t.Fatalf("文件选择器错误须原样上抛，got path=%q err=%v", p, err)
 	}
-	if p, err := deps.PickLocalDir(pid); err == nil || !strings.Contains(err.Error(), "dir dialog boom") || p != "" {
+	if p, err := pickSync(true); err == nil || !strings.Contains(err.Error(), "dir dialog boom") || p != "" {
 		t.Fatalf("目录选择器错误须原样上抛，got path=%q err=%v", p, err)
 	}
 }

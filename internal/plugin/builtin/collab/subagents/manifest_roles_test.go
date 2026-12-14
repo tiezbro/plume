@@ -37,18 +37,15 @@ func TestManifestAndExternalPortability(t *testing.T) {
 			}
 			delete(wantSlots, s.ID)
 		}
-		if s.ID == PanelSlotID && (s.Presentation != pluginapi.PresentationHostNative || s.NativeView != pluginapi.NativeViewChildSession) {
-			t.Fatalf("panel slot must be host_native/child_session, got %q/%q", s.Presentation, s.NativeView)
-		}
-		if s.ID == ToolCardSlotID && (s.Presentation != pluginapi.PresentationHostNative || s.NativeView != pluginapi.NativeViewSummaryCard) {
-			t.Fatalf("tool card slot must be host_native/summary_card, got %q/%q", s.Presentation, s.NativeView)
+		if (s.ID == PanelSlotID || s.ID == ToolCardSlotID) && s.Presentation != "" {
+			t.Fatalf("slot %q must not declare legacy presentation, got %q", s.ID, s.Presentation)
 		}
 	}
 	if len(wantSlots) > 0 {
 		t.Fatalf("missing manifest ui slots: %v", wantSlots)
 	}
 
-	// 验证外部可移植性：传入非 plume.* ID 并补齐制品后必须通过完整外部清单校验 pluginapi.ParseManifest。
+	// 验证外部可移植性：外部插件空 Entry 的可挂载槽位必须被 ParseManifest 拒绝，补齐 HTML Entry 与 UIAssets 后通过。
 	_, portable := NewServer(pluginapi.Identity{
 		ID:      "com.example.subagents",
 		Version: "2.1.0",
@@ -60,6 +57,25 @@ func TestManifestAndExternalPortability(t *testing.T) {
 			SHA256: strings.Repeat("a", 64),
 			Size:   1024,
 		},
+	}
+	rawEmptyEntry, err := json.Marshal(portable)
+	if err != nil {
+		t.Fatalf("marshal empty-entry portable manifest: %v", err)
+	}
+	if _, err := pluginapi.ParseManifest(rawEmptyEntry); err == nil {
+		t.Fatalf("external manifest with empty-entry mountable slots must be rejected by ParseManifest")
+	}
+
+	for i := range portable.UISlots {
+		if portable.UISlots[i].Kind == pluginapi.UISlotPanel || portable.UISlots[i].Kind == pluginapi.UISlotToolCard {
+			entry := "ui/" + portable.UISlots[i].ID + ".html"
+			portable.UISlots[i].Entry = entry
+			portable.UIAssets = append(portable.UIAssets, pluginapi.AssetDigest{
+				Path:   entry,
+				SHA256: strings.Repeat("b", 64),
+				Size:   128,
+			})
+		}
 	}
 	raw, err := json.Marshal(portable)
 	if err != nil {

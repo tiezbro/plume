@@ -14,11 +14,17 @@ import (
 	"plume/internal/ui/engines/pluginsurface"
 )
 
-// Deps 封装宿主向 SSH 主页（BuildPage）注入的受控终端绘制、本地路径拾取与剪贴板回调。
-// 所有回调均绑定当前挂载视图与已验证连接租约，视图包不直接持有底层 PTY 或文件系统句柄。
+// Deps 封装宿主向 SSH 主页（BuildPage）注入的受控终端绘制、右侧 AI 运维助手、本地路径拾取与剪贴板回调。
+// 所有回调均绑定当前挂载视图与已验证连接租约，视图包不直接持有底层 PTY、核心会话存储或文件系统句柄。
 type Deps struct {
 	// BuildTerminal 按已验证的 connectionID 在当前容器内渲染受管原生终端视图。
 	BuildTerminal func(connectionID string)
+	// BuildAssistant 在右侧 AI 运维助手栏内渲染独立隐藏子会话窗格（Owner="plume.ssh"，绝不进主侧栏）。
+	BuildAssistant func(headerSlot, emptySlot func())
+	// CaptureTerminalTail 采集指定活跃连接终端末 maxLines 行文本，并在宿主侧完成主机密钥与通用凭据脱敏。
+	CaptureTerminalTail func(connectionID string, maxLines int) string
+	// SendAssistantPrompt 确保独立 SSH 运维助手会话就绪，并将组装好的排障提示投递至右侧助手（成功返回 true）。
+	SendAssistantPrompt func(text string) bool
 	// PickLocalPath 唤起宿主受控文件或目录选择器并在用户确认后异步回调已授权路径（取消时返回空串与 nil）。
 	PickLocalPath func(directory bool, done func(string, error))
 	// CopyText 将文本写入系统剪贴板。

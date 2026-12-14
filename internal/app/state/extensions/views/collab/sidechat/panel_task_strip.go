@@ -378,7 +378,7 @@ func (c *panelController) invokeSlotHandoff(slotID, slotKind, actionID string, p
 	}
 	tok := ""
 	if c.view.Gesture != nil {
-		if issued, err := c.view.Gesture(actionID, slotID); err == nil {
+		if issued, err := c.view.Gesture("openPanel", "side-chat"); err == nil {
 			tok = issued
 		}
 	}

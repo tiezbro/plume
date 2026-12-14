@@ -54,7 +54,9 @@ func setupPlan07AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtim
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager failed: %v", err)
+	}
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
@@ -488,8 +490,8 @@ func TestPlan07SessionsSendMessageReceiptLiveUpdateJumpAndIsolation(t *testing.T
 	tt.Advance(200 * time.Millisecond)
 	tt.Frame()
 
-	if !tt.HasText("跳转会话") {
-		t.Fatalf("回执卡片应渲染「跳转会话」动作按钮，实际文本=%q", tt.Texts())
+	if !tt.HasText("前往目标会话") {
+		t.Fatalf("回执卡片应渲染「前往目标会话」动作按钮，实际文本=%q", tt.Texts())
 	}
 
 	// 推进账本状态至 replied 并广播 turn.finished，验证 plume.sessions 经 ui.publish 实时推送回执更新。
@@ -506,12 +508,12 @@ func TestPlan07SessionsSendMessageReceiptLiveUpdateJumpAndIsolation(t *testing.T
 	tt.SetDark(true)
 	tt.Advance(400 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("已回复") || !tt.HasText("跳转会话") {
+	if !tt.HasText("已回复") || !tt.HasText("前往目标会话") {
 		t.Fatalf("暗色主题下回执卡渲染异常，实际文本=%q", tt.Texts())
 	}
 
-	if err := tt.Click("跳转会话"); err != nil {
-		t.Fatalf("点击回执卡「跳转会话」按钮失败: %v", err)
+	if err := tt.Click("前往目标会话"); err != nil {
+		t.Fatalf("点击回执卡「前往目标会话」按钮失败: %v", err)
 	}
 	pumpHarnessAndTesterUntil(t, h, tt, "HostActionOpenSession 跳转至目标会话 peerB", func() bool {
 		return h.app.CurrentID == peerB.ID

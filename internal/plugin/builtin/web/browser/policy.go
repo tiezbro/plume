@@ -57,11 +57,10 @@ func (e *schemeBlockedError) Error() string {
 }
 
 var (
-	errEmptyTarget    = errors.New("browser: empty url or path")
-	errPathTraversal  = errors.New("browser: path traversal rejected")
-	errInvalidLocal   = errors.New("browser: only local .html/.htm files are allowed")
-	errMissingScheme  = errors.New("browser: url missing scheme (expected http://, https://, or local .html path)")
-	builtinZoomLevels = []float64{0.75, 0.9, 1.0, 1.1, 1.25, 1.5}
+	errEmptyTarget   = errors.New("browser: empty url or path")
+	errPathTraversal = errors.New("browser: path traversal rejected")
+	errInvalidLocal  = errors.New("browser: only local .html/.htm files are allowed")
+	errMissingScheme = errors.New("browser: url missing scheme (expected http://, https://, or local .html path)")
 )
 
 func builtinSearchEngines() []searchEnginePreset {

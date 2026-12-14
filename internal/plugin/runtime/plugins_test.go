@@ -408,8 +408,12 @@ func TestDesktopPluginProductionDenyAndEndToEndCoalescingNonBlockingUI(t *testin
 	}
 	tester.Frame()
 
-	if !tester.HasText("插件 · 桌面夹具插件") || !tester.HasText("修订 1000") {
-		t.Fatalf("expected surface dock to render plugin name and rev 1000, texts=%q", tester.Texts())
+	batchDoc, batchOK := findUIBatchDoc(rt.Host().UIBatch(), "fixture.example", "live")
+	if !batchOK || batchDoc.DisplayName != "桌面夹具插件" || batchDoc.Revision != 1000 {
+		t.Fatalf("expected UIBatch doc for fixture.example/live with DisplayName=桌面夹具插件 rev=1000, got ok=%v doc=%+v", batchOK, batchDoc)
+	}
+	if !tester.HasText("状态 rev 1000") || !tester.HasText("修订 1000") {
+		t.Fatalf("expected compact composer_above banner to render rev 1000 title and body, texts=%q", tester.Texts())
 	}
 
 	// 4. 挂起真实外部 fixture 的 slow_echo RPC（经确定性 tool.progress 通知确认已进入子进程挂起）时，

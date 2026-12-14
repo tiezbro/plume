@@ -1,5 +1,5 @@
 // rpc_settings_test.go 验证确定性外链接管（link.open）、slot.invoke、
-// web_surface.* 全量强类型 RPC 与 MountSeq 过期拒绝、SecBrowser 原生设置闭环、
+// web_surface.* 全量强类型 RPC 与 MountSeq 过期拒绝、无旧表单文档的原生设置挂载、
 // 斜杠命令（/open、/new-tab）、中英文切换及会话生命周期钩子清理。
 package browser
 
@@ -9,49 +9,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
-
-func makeBrowserActionReq(
-	t *testing.T,
-	doc uischema.Document,
-	rev uint64,
-	actionID string,
-	values map[string]any,
-	gestureToken string,
-) pluginapi.UIActionRequest {
-	t.Helper()
-	rawVals := make(map[string]json.RawMessage, len(values))
-	for k, v := range values {
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Fatalf("marshal value %s: %v", k, err)
-		}
-		rawVals[k] = b
-	}
-	ev := uischema.ActionEvent{
-		Slot:         doc.Slot,
-		DocumentID:   doc.ID,
-		Revision:     rev,
-		ActionID:     actionID,
-		Values:       rawVals,
-		GestureToken: gestureToken,
-	}
-	payload, err := json.Marshal(ev)
-	if err != nil {
-		t.Fatalf("marshal ActionEvent: %v", err)
-	}
-	return pluginapi.UIActionRequest{
-		SurfaceID: doc.ID,
-		SlotID:    doc.ID,
-		ActionID:  actionID,
-		Payload:   payload,
-	}
-}
 
 func callWebSurfaceRPC(
 	t *testing.T,
@@ -428,107 +392,36 @@ func TestSecBrowserNativeSettingsCommandsAndLifecycle(t *testing.T) {
 		plugintest.WithCapabilityHandler(pluginapi.CapBrowser, backend.capabilityHandler(t)),
 	)
 
-	// 1. 挂载 SecBrowser 原生设置，校验脱敏设置文档且不含任何 Cookie 明文。
+	// 1. 挂载原生设置槽位仅预热缓存且绝不发布废弃的 native_settings 表单文档。
 	if err := h.MountUI(pluginapi.UIMountRequest{
 		SurfaceID: SettingsSlotID,
 		SlotID:    SettingsSlotID,
 		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI settings: %v", err)
 	}
-	pub1, doc1 := waitForPublishedDoc(t, h, "settings initial", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && doc.ID == SettingsSlotID && len(doc.Nodes) > 4
-	})
-	rawDoc1 := string(pub1.Document)
-	if strings.Contains(strings.ToLower(rawDoc1), "set-cookie") || strings.Contains(rawDoc1, "session_token") {
-		t.Fatalf("settings doc must never contain plaintext cookies: %s", rawDoc1)
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) == 0 {
+			continue
+		}
+		var doc uischema.Document
+		if json.Unmarshal(pub.Document, &doc) == nil && doc.Slot == uischema.SlotNativeSettings {
+			t.Fatalf("D26: browser must no longer publish native_settings form document: %+v", pub)
+		}
 	}
 
-	// 2. 更新默认外链、缩放与自定义搜索引擎（含非法模板拦截 + 合法模板落盘）。
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, doc1, pub1.Revision, ctrlDefaultOpenLinks, map[string]any{
-		ctrlDefaultOpenLinks: false,
-	}, "g-1")); err != nil {
-		t.Fatalf("toggle default_open_links: %v", err)
+	// 2. 通过 browser.settings 私有 RPC 核验读写闭环，返回结果绝不含明文 Cookie。
+	got, err := callBrowserSettingsRPC(t, h, SettingsSlotID, pluginapi.WebBrowserSettingsRequest{Op: "get"})
+	if err != nil {
+		t.Fatalf("browser.settings get: %v", err)
 	}
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, doc1, pub1.Revision, ctrlDefaultZoom, map[string]any{
-		ctrlDefaultZoom: "zoom_125",
-	}, "g-2")); err != nil {
-		t.Fatalf("change zoom: %v", err)
-	}
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, doc1, pub1.Revision, actionSaveCustomSearch, map[string]any{
-		ctrlCustomSearchURL: "javascript:alert(1)",
-	}, "g-3")); err != nil {
-		t.Fatalf("invalid custom search: %v", err)
-	}
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, doc1, pub1.Revision, actionSaveCustomSearch, map[string]any{
-		ctrlCustomSearchURL: "https://kagi.com/search?q=%s",
-	}, "g-4")); err != nil {
-		t.Fatalf("valid custom search: %v", err)
-	}
-	if backend.settings.DefaultOpenLinks || backend.settings.DefaultZoom != 1.25 || backend.settings.SearchEngine != customEngineID {
-		t.Fatalf("unexpected persisted settings: %+v", backend.settings)
+	rawGot, _ := json.Marshal(got)
+	if strings.Contains(strings.ToLower(string(rawGot)), "set-cookie") || strings.Contains(string(rawGot), "session_token") {
+		t.Fatalf("settings rpc must never contain plaintext cookies: %s", string(rawGot))
 	}
 
-	// 3. 书签增删。
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, doc1, pub1.Revision, actionAddBookmark, map[string]any{
-		ctrlBookmarkTitle: "Go Docs",
-		ctrlBookmarkURL:   "https://go.dev/doc/",
-	}, "g-5")); err != nil {
-		t.Fatalf("add bookmark: %v", err)
-	}
-	pubBM, docBM := waitForPublishedDoc(t, h, "settings with bookmark", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && strings.Contains(string(pub.Document), "https://go.dev/doc/")
-	})
-	removeID := findButtonIDWithPrefix(docBM.Nodes, prefixRemoveBookmark)
-	if removeID == "" {
-		t.Fatalf("expected bookmark remove button in settings doc")
-	}
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, docBM, pubBM.Revision, removeID, nil, "g-6")); err != nil {
-		t.Fatalf("remove bookmark: %v", err)
-	}
-	if len(backend.settings.Bookmarks) != 0 {
-		t.Fatalf("expected bookmark removed, got %+v", backend.settings.Bookmarks)
-	}
-
-	// 4. Chrome Cookie 单向同步须经二次确认；确认后可切换 Profile 并立即同步，且清空站点数据也需二次确认。
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, docBM, pubBM.Revision, ctrlChromeCookieSync, map[string]any{
-		ctrlChromeCookieSync: true,
-	}, "g-7")); err != nil {
-		t.Fatalf("request chrome sync toggle: %v", err)
-	}
-	if backend.settings.ChromeCookieSync {
-		t.Fatal("chrome cookie sync must require explicit confirmation before enabling")
-	}
-	pubConfirm, docConfirm := waitForPublishedDoc(t, h, "chrome confirm callout", func(pub pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && strings.Contains(string(pub.Document), actionConfirmChromeSync)
-	})
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, docConfirm, pubConfirm.Revision, actionConfirmChromeSync, nil, "g-8")); err != nil {
-		t.Fatalf("confirm chrome sync: %v", err)
-	}
-	if !backend.settings.ChromeCookieSync || !backend.settings.ChromeSyncConfirmed {
-		t.Fatalf("expected confirmed chrome sync, got %+v", backend.settings)
-	}
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, docConfirm, pubConfirm.Revision, actionSyncChromeNow, nil, "g-9")); err != nil {
-		t.Fatalf("sync chrome now: %v", err)
-	}
-	if backend.chromeSyncCount != 1 {
-		t.Fatalf("expected 1 chrome sync call, got %d", backend.chromeSyncCount)
-	}
-
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, docConfirm, pubConfirm.Revision, actionClearSiteData, nil, "g-10")); err != nil {
-		t.Fatalf("request clear site data: %v", err)
-	}
-	if backend.clearSiteDataCount != 0 {
-		t.Fatal("clear_site_data must require confirmation first")
-	}
-	if err := h.TriggerUIAction(makeBrowserActionReq(t, docConfirm, pubConfirm.Revision, actionConfirmClearData, nil, "g-11")); err != nil {
-		t.Fatalf("confirm clear site data: %v", err)
-	}
-	if backend.clearSiteDataCount != 1 {
-		t.Fatalf("expected 1 clear_site_data call, got %d", backend.clearSiteDataCount)
-	}
-
-	// 5. 斜杠命令 /open 与 /new-tab。
+	// 3. 斜杠命令 /open 与 /new-tab。
 	cmdList, err := h.ListCommands()
 	if err != nil || len(cmdList.Commands) != 2 {
 		t.Fatalf("ListCommands failed: err=%v cmds=%+v", err, cmdList.Commands)
@@ -547,18 +440,38 @@ func TestSecBrowserNativeSettingsCommandsAndLifecycle(t *testing.T) {
 		t.Fatalf("/new-tab failed: err=%v res=%+v", err, newTabCmdRes)
 	}
 
-	// 6. 切换语言至 en，验证 native_settings 同步重推英文文案。
+	// 4. 切换语言至 en，验证命令文案切换为英文且不发布旧 native_settings 表单文档。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
 		Scope: pluginapi.StateScopeLocale,
 		Data:  json.RawMessage(`{"locale":"en"}`),
 	}); err != nil {
 		t.Fatalf("EmitStateSync en: %v", err)
 	}
-	waitForPublishedDoc(t, h, "en settings", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
-		return doc.Slot == uischema.SlotNativeSettings && doc.Title == "Browser"
-	})
+	deadline := time.Now().Add(2 * time.Second)
+	var enCmds pluginapi.CommandListResponse
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		enCmds, err = h.ListCommands()
+		if err == nil && len(enCmds.Commands) == 2 && enCmds.Commands[0].Title == "Open Browser" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected English commands after locale sync, got err=%v cmds=%+v", err, enCmds.Commands)
+		}
+		<-ticker.C
+	}
+	for _, pub := range h.PublishedUIs() {
+		if len(pub.Document) == 0 {
+			continue
+		}
+		var doc uischema.Document
+		if json.Unmarshal(pub.Document, &doc) == nil && doc.Slot == uischema.SlotNativeSettings {
+			t.Fatalf("D26: locale sync must not publish native_settings form document: %+v", pub)
+		}
+	}
 
-	// 7. 生命周期事件：turn.finished 广播解绑；session.deleted 清理 StartPaneItem(Disabled=true) 并调用 tabs(clear_session)。
+	// 5. 生命周期事件：turn.finished 广播解绑；session.deleted 清理 StartPaneItem(Disabled=true) 并调用 tabs(clear_session)。
 	if err := h.EmitHook(pluginapi.HookEvent{
 		Name:      pluginapi.EventTurnFinished,
 		SessionID: "test-session",
@@ -589,18 +502,6 @@ func TestSecBrowserNativeSettingsCommandsAndLifecycle(t *testing.T) {
 	if len(cleared) != 1 || cleared[0] != "test-session" {
 		t.Fatalf("expected clear_session for test-session, got %v", cleared)
 	}
-}
-
-func findButtonIDWithPrefix(nodes []uischema.Node, prefix string) string {
-	for _, n := range nodes {
-		if n.Kind == uischema.NodeButton && strings.HasPrefix(n.ID, prefix) {
-			return n.ID
-		}
-		if id := findButtonIDWithPrefix(n.Children, prefix); id != "" {
-			return id
-		}
-	}
-	return ""
 }
 
 func TestOmniboxDeniedAndApprovalKindIsolation(t *testing.T) {

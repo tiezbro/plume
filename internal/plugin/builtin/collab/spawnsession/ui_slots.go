@@ -1,5 +1,5 @@
-// ui_slots.go 处理三大原生轻槽位（composer_above / environment_section / native_settings）
-// 的 ui.action 交互、worktree 状态探测以及 ui.publish 文档/事件发布。
+// ui_slots.go 处理原生轻槽位（environment_section / native_settings）的 ui.action 交互、
+// composer_above 实时 composer.updated 事件推送、worktree 状态探测及 ui.publish 发布。
 package spawnsession
 
 import (
@@ -46,40 +46,14 @@ func (s *spawnService) handleUIAction(ctx context.Context, req pluginapi.UIActio
 		return s.handleSettingsAction(ctx, targetHost, actionID, ev.Values)
 	}
 
-	sid := strings.TrimSpace(req.SessionID)
-	if sid == "" {
-		if parsed, ok := parseSessionSurface(surfaceID, ComposerAboveSlotID); ok {
-			sid = parsed
-		} else if parsed, ok := parseSessionSurface(surfaceID, EnvSectionSlotID); ok {
-			sid = parsed
-		}
-	}
-
-	switch actionID {
-	case actionOfferAccept:
-		return s.handleComposerOfferAction(sid, ev.Values, OfferAccept)
-	case actionOfferDecline:
-		return s.handleComposerOfferAction(sid, ev.Values, OfferDecline)
-	case actionOfferNeverAsk:
-		return s.handleComposerOfferAction(sid, ev.Values, OfferNeverAsk)
-	case actionOfferDismiss:
-		return s.handleComposerOfferAction(sid, ev.Values, OfferDismiss)
-	case actionOpenOrigin:
-		targetID := s.lookupSlotBinding(surfaceID, actionOpenOrigin)
+	if strings.HasPrefix(actionID, actionOpenPrefix) {
+		targetID := s.lookupSlotBinding(surfaceID, actionID)
 		if targetID == "" && hasEv {
 			targetID = readActionString(ev.Values, "sessionId")
 		}
 		return s.openSessionHostAction(ctx, targetHost, targetID, ev.GestureToken)
-	default:
-		if strings.HasPrefix(actionID, actionOpenPrefix) {
-			targetID := s.lookupSlotBinding(surfaceID, actionID)
-			if targetID == "" && hasEv {
-				targetID = readActionString(ev.Values, "sessionId")
-			}
-			return s.openSessionHostAction(ctx, targetHost, targetID, ev.GestureToken)
-		}
-		return nil
 	}
+	return nil
 }
 
 func (s *spawnService) handleSettingsAction(
@@ -114,25 +88,6 @@ func (s *spawnService) handleSettingsAction(
 		return s.setOffersEnabled(ctx, host, nextOffers)
 	}
 	return s.publishSettings(ctx, host)
-}
-
-func (s *spawnService) handleComposerOfferAction(sid string, values map[string]json.RawMessage, action OfferAction) error {
-	offer, ok := s.pendingOfferForSession(sid)
-	if !ok {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "no pending offer for session")
-	}
-	dec := OfferDecision{Action: action}
-	if action == OfferAccept {
-		if wt, hasWT := readActionBool(values, ctrlOfferWorktree); hasWT {
-			dec.UseWorktree = BoolPtr(wt)
-		}
-		dec.Model = readActionString(values, ctrlOfferModel)
-		dec.ThinkingEffort = normalizeEffortValue(readActionString(values, ctrlOfferEffort))
-	}
-	if _, resolved := s.resolveOffer(offer.ID, dec); !resolved {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "pending offer already settled")
-	}
-	return nil
 }
 
 func (s *spawnService) refreshSessionSurfaces(ctx context.Context, host *pluginsdk.Host, sid string) {
@@ -192,12 +147,15 @@ func (s *spawnService) publishComposerAbove(ctx context.Context, host *pluginsdk
 		return nil
 	}
 
-	locale := s.currentLocale(targetHost)
-	surfID := sessionScopedSurfaceID(sid, ComposerAboveSlotID)
+	targets := s.mountedComposersForSession(sid)
+	if len(targets) == 0 {
+		return nil
+	}
 
+	var payload composerStatePayload
 	if offer, hasOffer := s.pendingOfferForSession(sid); hasOffer {
-		doc := buildOfferComposerDocument(locale, offer)
-		return s.publishDocument(ctx, targetHost, surfID, ComposerAboveSlotID, doc)
+		oc := s.buildOfferCardPayload(offer, true)
+		payload.Offer = &oc
 	}
 
 	s.mu.Lock()
@@ -212,24 +170,50 @@ func (s *spawnService) publishComposerAbove(ctx context.Context, host *pluginsdk
 	s.mu.Unlock()
 
 	slices.SortFunc(children, compareSpawnLinks)
-	doc, bindings := buildLinkedComposerDocument(linkedComposerView{
-		Locale:            locale,
-		SelfLink:          selfLink,
-		IsSpawned:         isSpawned,
-		Children:          children,
-		WorktreeStatus:    wtStatus,
-		HasWorktreeStatus: hasWTStatus,
-	})
+	if isSpawned {
+		lc := selfLink
+		payload.Link = &lc
+	}
+	if len(children) > 0 {
+		payload.Children = children
+	}
+	if hasWTStatus && wtStatus.HasActiveWorktree {
+		wc := wtStatus
+		payload.Worktree = &wc
+	}
 
+	raw := json.RawMessage("{}")
+	if payload.Offer != nil || payload.Link != nil || len(payload.Children) > 0 || payload.Worktree != nil {
+		payload.SessionID = sid
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		raw = encoded
+	}
+
+	var firstErr error
+	for _, mc := range targets {
+		if err := s.publishEvent(ctx, targetHost, mc.SurfaceID, mc.SlotID, mc.MountSeq, composerEventUpdated, raw); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (s *spawnService) mountedComposersForSession(sid string) []mountedComposerSurface {
 	s.mu.Lock()
-	if len(bindings) > 0 {
-		s.slotBindings[surfID] = bindings
-	} else {
-		delete(s.slotBindings, surfID)
+	var targets []mountedComposerSurface
+	for _, mc := range s.mountedComposer {
+		if mc.SessionID == sid {
+			targets = append(targets, mc)
+		}
 	}
 	s.mu.Unlock()
-
-	return s.publishDocument(ctx, targetHost, surfID, ComposerAboveSlotID, doc)
+	slices.SortFunc(targets, func(a, b mountedComposerSurface) int {
+		return strings.Compare(a.SurfaceID, b.SurfaceID)
+	})
+	return targets
 }
 
 func (s *spawnService) publishEnvironmentSection(ctx context.Context, host *pluginsdk.Host, sid string) error {
@@ -264,16 +248,16 @@ func (s *spawnService) publishEnvironmentSection(ctx context.Context, host *plug
 	return s.publishDocument(ctx, targetHost, surfID, EnvSectionSlotID, doc)
 }
 
-func (s *spawnService) clearSessionNativeSlots(ctx context.Context, host *pluginsdk.Host, sid string) error {
+func (s *spawnService) clearSessionNativeSlots(ctx context.Context, host *pluginsdk.Host, sid string, composerTargets []mountedComposerSurface) error {
 	targetHost := s.resolveHost(host)
 	if targetHost == nil || strings.TrimSpace(sid) == "" {
 		return nil
 	}
+	for _, mc := range composerTargets {
+		_ = s.publishEvent(ctx, targetHost, mc.SurfaceID, mc.SlotID, mc.MountSeq, composerEventUpdated, json.RawMessage("{}"))
+	}
 	locale := s.currentLocale(targetHost)
-	compDoc, _ := buildLinkedComposerDocument(linkedComposerView{Locale: locale})
 	envDoc, _ := buildEnvironmentSectionDocument(locale, nil)
-
-	_ = s.publishDocument(ctx, targetHost, sessionScopedSurfaceID(sid, ComposerAboveSlotID), ComposerAboveSlotID, compDoc)
 	_ = s.publishDocument(ctx, targetHost, sessionScopedSurfaceID(sid, EnvSectionSlotID), EnvSectionSlotID, envDoc)
 	return nil
 }
@@ -309,7 +293,7 @@ func (s *spawnService) publishDocument(ctx context.Context, host *pluginsdk.Host
 	})
 }
 
-func (s *spawnService) publishEvent(ctx context.Context, host *pluginsdk.Host, surfaceID, slotID, eventName string, payload json.RawMessage) error {
+func (s *spawnService) publishEvent(ctx context.Context, host *pluginsdk.Host, surfaceID, slotID string, mountSeq uint64, eventName string, payload json.RawMessage) error {
 	if host == nil {
 		return nil
 	}
@@ -324,6 +308,7 @@ func (s *spawnService) publishEvent(ctx context.Context, host *pluginsdk.Host, s
 	return host.PublishUI(ctx, pluginapi.UIPublishBody{
 		SurfaceID: surfaceID,
 		SlotID:    slotID,
+		MountSeq:  mountSeq,
 		Revision:  rev,
 		Event:     eventName,
 		Payload:   payload,

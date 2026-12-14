@@ -39,7 +39,7 @@ func TestOpenSettingsRPCRequiresGestureAndEmitsHostAction(t *testing.T) {
 
 	// 2. 携带有效手势令牌应通过受控 HostActionOpenPanel 打开设置槽位。
 	resp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
-		SurfaceID: pageSidebarSlotID,
+		SurfaceID: PageSidebarSlotID,
 		Method:    rpcOpenSettings,
 		Args:      json.RawMessage(`{"section":"hosting","gestureToken":"gst-open-settings-1"}`),
 	})
@@ -260,7 +260,7 @@ func TestAccountsMutationPublishesTargetedChangedEventToMountedNativeSurfaces(t 
 	)
 	for _, req := range []pluginapi.UIMountRequest{
 		{SurfaceID: pageSurfID, SlotID: RailPageID, Kind: pluginapi.UISlotPage, MountSeq: 11},
-		{SurfaceID: sidebarSurfID, SlotID: pageSidebarSlotID, Kind: pluginapi.UISlotPageSidebar, MountSeq: 12},
+		{SurfaceID: sidebarSurfID, SlotID: PageSidebarSlotID, Kind: pluginapi.UISlotPageSidebar, MountSeq: 12},
 		{SurfaceID: settingsSurfID, SlotID: settingsSlotID, Kind: pluginapi.UISlotNativeSettings, MountSeq: 13},
 	} {
 		if err := h.MountUI(req); err != nil {
@@ -317,7 +317,7 @@ func TestAccountsMutationPublishesTargetedChangedEventToMountedNativeSurfaces(t 
 		seq  uint64
 	}{
 		{pageSurfID, RailPageID, 11},
-		{sidebarSurfID, pageSidebarSlotID, 12},
+		{sidebarSurfID, PageSidebarSlotID, 12},
 		{settingsSurfID, settingsSlotID, 13},
 	} {
 		evs := collectChanged(want.surf)

@@ -6,8 +6,18 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/infra/locales"
+	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/engines/pluginsurface"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
+)
+
+const (
+	assistantWideWidth   float32 = 340
+	assistantNarrowWidth float32 = 290
+	assistantCompactAt   float32 = 1080
 )
 
 // BuildPage 渲染「SSH 主机」独立主舞台（V19），通过 pluginsurface.View 绑定宿主 RPC、订阅与受控回调。
@@ -50,6 +60,15 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 	}
 
 	shellBg := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })
+	widthFn := func() float32 {
+		if v.Width != nil {
+			return v.Width.Get()
+		}
+		if c != nil {
+			return c.Size().Get().Width
+		}
+		return 0
+	}
 	heightFn := func() float32 {
 		if v.Height != nil {
 			return v.Height.Get()
@@ -64,7 +83,7 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 		s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		s.Background(shellBg), s.Align(s.Stretch), s.Overflow(s.Clip),
 	).Children(func() {
-		// 主舞台单列：多连接终端 + 5s 资源监控条 + 待批命令卡 + 可展开 SFTP 抽屉（零重复主机侧栏）
+		// 中栏主舞台：多连接终端 + 5s 资源监控条 + 待批命令卡 + 可展开 SFTP 抽屉（零重复主机侧栏）
 		ui.Column().Key("ssh-center-col").Style(
 			s.Grow(1), s.MinWidth(260), s.Height(s.Fill),
 			s.Background(shellBg), s.Overflow(s.Clip),
@@ -74,6 +93,11 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 			ui.Show(ctrl.sftpOpenSig, func() {
 				buildSFTPDrawer(ctrl, heightFn)
 			})
+		})
+
+		// 右栏：可折叠独立 AI 运维助手（1:1 复刻 c9e681b7，宽 340 / 窄屏 290）
+		ui.Show(ctrl.assistantOpenSig, func() {
+			buildRightAssistantPane(ctrl, widthFn)
 		})
 	})
 
@@ -171,5 +195,71 @@ func watchPageVisibility(ctrl *pageCtrl, v pluginsurface.View, c *ui.Context) {
 			}
 		}
 		ctrl.syncVisibility(cur.visible, cur.focused, cur.connID)
+	})
+}
+
+func sshAssistantColumnWidth(pageWidth float32) float32 {
+	if pageWidth > 0 && pageWidth < assistantCompactAt {
+		return assistantNarrowWidth
+	}
+	return assistantWideWidth
+}
+
+func buildRightAssistantPane(ctrl *pageCtrl, widthFn func() float32) {
+	c := ui.Current()
+	r := theme.Reader()
+	shellBg := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Shell })
+	rightWidth := func() float32 { return sshAssistantColumnWidth(widthFn()) }
+
+	headerSlot := func() {
+		ui.Row().Key("ssh-assistant-hdr").Style(
+			s.Width(s.Fill), s.Height(38), s.Padding(0, theme.Space12), s.Gap(theme.Space8),
+			s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.NoShrink(true),
+			s.BorderColor(themeLineSoft(r)),
+		).Children(func() {
+			ui.Icon(icons.Bot).Style(
+				s.Width(15), s.Height(15), s.NoShrink(true),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Accent })),
+			)
+			ui.Text(locales.SshAssistantTitle).Style(
+				s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightSemibold),
+				s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+				s.TextColor(themeInk(r)),
+			)
+			action.IconButton(action.IconSpec{
+				Key:      "ssh-assistant-close",
+				Icon:     icons.Close,
+				Label:    func() string { return liveMessages(c).SshTermAssistant() },
+				Size:     24,
+				IconSize: 13,
+				OnClick:  func() { ctrl.assistantOpenSig.Set(false) },
+			})
+		})
+	}
+	emptySlot := func() {
+		ui.Box().Key("ssh-assistant-empty-wrap").Style(
+			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+			s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space16),
+		).Children(func() {
+			feedback.EmptyState(feedback.EmptySpec{
+				Key:      "ssh-assistant-empty",
+				Icon:     icons.Bot,
+				Title:    locales.SshAssistantTitle,
+				Subtitle: locales.SshAssistantEmpty,
+			})
+		})
+	}
+
+	ui.Column().Key("ssh-right-col").Style(
+		s.Width(rightWidth), s.Height(s.Fill), s.NoShrink(true),
+		s.BorderWidth(0, 0, 0, 1), s.BorderColor(themeLineSoft(r)),
+		s.Background(shellBg), s.Overflow(s.Clip),
+	).Children(func() {
+		if ctrl.deps.BuildAssistant != nil {
+			ctrl.deps.BuildAssistant(headerSlot, emptySlot)
+			return
+		}
+		headerSlot()
+		emptySlot()
 	})
 }

@@ -160,14 +160,14 @@ func TestExternalUIAdapterCleanupRequestCardAndDocumentViewer(t *testing.T) {
 	}
 	nativeSeq, ok := mgr.EnsureNativeViewMounted(NativeViewContext{
 		PluginID: "com.acme.native", Generation: "g1", SlotID: "card", SurfaceID: nativeReqSID,
-		Slot: pluginapi.UISlotRequestCard, Kind: pluginapi.NativeViewSummaryCard,
+		Slot: pluginapi.UISlotRequestCard,
 	})
 	if !ok || nativeSeq == 0 {
 		t.Fatalf("mount native request_card failed: seq=%d ok=%v", nativeSeq, ok)
 	}
 	otherNativeSeq, ok := mgr.EnsureNativeViewMounted(NativeViewContext{
 		PluginID: "com.acme.native", Generation: "g1", SlotID: "card", SurfaceID: otherNativeReqSID,
-		Slot: pluginapi.UISlotRequestCard, Kind: pluginapi.NativeViewSummaryCard,
+		Slot: pluginapi.UISlotRequestCard,
 	})
 	if !ok || otherNativeSeq == 0 {
 		t.Fatalf("mount unrelated native request_card failed: seq=%d ok=%v", otherNativeSeq, ok)

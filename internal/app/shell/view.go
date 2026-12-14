@@ -2,7 +2,11 @@
 package shell
 
 import (
+	"cmp"
+	"context"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -17,8 +21,12 @@ import (
 	"plume/internal/app/shell/turnhost"
 	sidebarrail "plume/internal/app/sidebar/rail"
 	"plume/internal/app/state/anim"
+	viewssidechat "plume/internal/app/state/extensions/views/collab/sidechat"
+	viewssubagents "plume/internal/app/state/extensions/views/collab/subagents"
 	"plume/internal/app/state/kit"
+	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -543,4 +551,96 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 			}
 		})
 	})
+}
+
+// collabVerifyChildOwnership 校验 childID 是否归属当前宿主父会话；
+// 若 OnSessionCreated 的异步 Dispatch 尚未把新建子会话写入 a.Sessions，则同步回查 SQLite Store 并补齐内存视图，消除首帧空白竞态。
+func (a *app) collabVerifyChildOwnership(v pluginsurface.View, childID string, allowRebind bool) bool {
+	gotParent := ""
+	if sum, ok := a.FindSession(childID); ok {
+		gotParent = strings.TrimSpace(sum.ParentID())
+	} else if a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		sum, err := a.RT.Data.Store.Get(ctx, childID)
+		cancel()
+		if err == nil {
+			gotParent = strings.TrimSpace(sum.ParentID())
+			if !slices.ContainsFunc(a.Sessions, func(cur session.Summary) bool { return cur.ID == sum.ID }) {
+				a.Sessions = append([]session.Summary{sum}, a.Sessions...)
+			}
+			a.ensureCollabSessionViewOnUI(sum.ID)
+		}
+	}
+	if gotParent == "" && a.RT != nil && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil {
+		if rec, ok := a.RT.Collab.Tasks().FindBySession(childID); ok {
+			gotParent = strings.TrimSpace(rec.ParentSessionID)
+		}
+	}
+	if gotParent == "" {
+		return false
+	}
+	owner := strings.TrimSpace(v.OwnerSessionID)
+	sess := strings.TrimSpace(v.SessionID)
+	active := strings.TrimSpace(a.ActiveSessionID())
+	if allowRebind {
+		return (active != "" && gotParent == active) || (owner != "" && gotParent == owner) || (sess != "" && gotParent == sess)
+	}
+	if owner != "" || sess != "" {
+		return (owner != "" && gotParent == owner) || (sess != "" && gotParent == sess)
+	}
+	return active != "" && gotParent == active
+}
+
+func (a *app) collabSideChatChildBuilder(v pluginsurface.View) func(childSessionID string, aboveComposer func()) {
+	cp := chattranscript.NewChildPane(&a.chat.transcript)
+	ui.OnCleanup(cp.ReleaseAll)
+	paneID := cmp.Or(strings.TrimSpace(v.SurfaceID), strings.TrimSpace(v.PaneID), strings.TrimSpace(v.SlotID), "sidechat-child")
+	return func(childSessionID string, aboveComposer func()) {
+		childID := strings.TrimSpace(childSessionID)
+		if childID == "" {
+			return
+		}
+		ui.DynamicOn(func() bool {
+			_ = a.Signals.Signal(kit.DomainSidebar).Get()
+			return a.collabVerifyChildOwnership(v, childID, false)
+		}, func(owned bool) {
+			if !owned {
+				return
+			}
+			cp.Build(&a.App, chattranscript.ChildPaneOptions{
+				PaneID: paneID, SessionID: childID, Popout: v.Popout,
+				Placeholder:       ui.Untrack(viewssidechat.ComposerPlaceholder),
+				EmptySlot:         func() { viewssidechat.BuildEmptyState("sidechat-empty-" + paneID) },
+				AboveComposerSlot: aboveComposer,
+				ClaimApprovals:    true,
+			})
+		})
+	}
+}
+
+func (a *app) collabSubagentChildBuilder(v pluginsurface.View) func(childSessionID string, cfg viewssubagents.ChildPaneConfig) {
+	cp := chattranscript.NewChildPane(&a.chat.transcript)
+	ui.OnCleanup(cp.ReleaseAll)
+	paneID := cmp.Or(strings.TrimSpace(v.SurfaceID), strings.TrimSpace(v.PaneID), strings.TrimSpace(v.SlotID), "subagents-child")
+	return func(childSessionID string, cfg viewssubagents.ChildPaneConfig) {
+		childID := strings.TrimSpace(childSessionID)
+		if childID == "" {
+			return
+		}
+		ui.DynamicOn(func() bool {
+			_ = a.Signals.Signal(kit.DomainSidebar).Get()
+			return a.collabVerifyChildOwnership(v, childID, true)
+		}, func(owned bool) {
+			if !owned {
+				return
+			}
+			cp.Build(&a.App, chattranscript.ChildPaneOptions{
+				PaneID: paneID, SessionID: childID, Popout: v.Popout, SteerMode: true,
+				ComposerDisabled: cfg.ComposerDisabled, ReadOnlyModelBadge: cfg.ReadOnlyModelBadge,
+				ModelBadgeTip: cfg.ModelBadgeTip, Placeholder: cfg.Placeholder, EmptySlot: cfg.EmptySlot,
+				RenderFirstUserMsg: cfg.RenderFirstUserMsg, RenderTurnFooter: cfg.RenderTurnFooter,
+				FilterReplyText: cfg.FilterReplyText, ClaimApprovals: true,
+			})
+		})
+	}
 }

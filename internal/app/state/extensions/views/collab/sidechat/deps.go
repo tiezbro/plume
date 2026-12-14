@@ -22,7 +22,7 @@ const (
 	// RPC 方法名常量（与后端 internal/plugin/builtin/collab/sidechat 严格对齐）。
 	rpcChildSessionState = "child_session.state"
 	rpcDispatchAction    = "sidechat.dispatch_action"
-	rpcOpenSession       = "open_session"
+	rpcOpenSession       = "sidechat.open_session"
 	rpcGetSettings       = "sidechat.get_settings"
 	rpcSetSettings       = "sidechat.set_settings"
 	rpcSetDefaultModel   = "sidechat.set_default_model"

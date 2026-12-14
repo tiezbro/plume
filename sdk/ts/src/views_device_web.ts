@@ -1,5 +1,5 @@
 /**
- * Plume web.preview 与 web.browser 受控能力契约、web_surface 原生视图原型 ui.rpc 强类型 DTO、
+ * Plume web.preview 与 web.browser 受控能力契约、web_surface 标准 ui.rpc 强类型 DTO、
  * 快照 ID/状态 JSON/调参 12×12×12 与 URL/文本边界校验器、双客户端工厂及 RPC 分发器。
  * 与 Go 契约包 `pkg/pluginapi` 及 `pkg/pluginsdk/clients_views_device_web.go` 严格 1:1 对齐。
  */
@@ -24,7 +24,6 @@ import type { ViewRPCDispatchResult } from "./views_device.ts";
 
 export const CAP_WEB_PREVIEW = "web.preview" as const;
 export const CAP_BROWSER = "web.browser" as const;
-export const NATIVE_VIEW_WEB_SURFACE = "web_surface" as const;
 
 export const WEB_PREVIEW_ACTION_CREATE = "create" as const;
 export const WEB_PREVIEW_ACTION_GET = "get" as const;

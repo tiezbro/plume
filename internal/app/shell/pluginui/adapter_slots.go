@@ -344,7 +344,7 @@ func (a *ExternalUIAdapter) MatchToolCard(req stateplugins.ToolCardReq) bool {
 	return a.HasToolCard(req.ToolName)
 }
 
-// BuildToolCard 渲染外部插件自定义工具调用卡片；当槽位声明 host_native 时零 WebView 路由至注册的宿主原生视图，否则挂载隔离 HTML。
+// BuildToolCard 渲染插件自定义工具调用卡片：内置可信槽位命中注册键时渲染原生 Go 视图，外置插件挂载隔离 HTML。
 func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
 	e, ok := a.matchToolCard(req.ToolName)
 	if !ok {
@@ -356,19 +356,17 @@ func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.T
 	sid := fmt.Sprintf("%s:%s", externalSlotKey(e.PluginID, e.Slot.ID), firstNonEmptyStr(req.CallID, req.SessionID, "card"))
 	initCtx := buildToolCardContext(req)
 	winID := a.resolveWindowID(req.WindowID, req.Popout)
-	if e.Slot.Presentation == pluginapi.PresentationHostNative {
-		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0, req.BuildFallback)
-		nvCtx.Details = req.Details
-		nvCtx.Input = req.Input
-		nvCtx.Summary = req.Summary
-		nvCtx.Result = req.Result
-		nvCtx.Pending = req.Pending
-		nvCtx.Done = req.Done
-		nvCtx.IsError = req.IsError
-		nvCtx.Popout = req.Popout
-		nvCtx.WindowID = winID
-		nvCtx.NewWebView = req.NewWebView
-		a.renderHostNativeView(nvCtx)
+	nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0)
+	nvCtx.Shown = true
+	nvCtx.Popout = req.Popout
+	nvCtx.WindowID = winID
+	if a.mountNativeView(e, nvCtx) {
+		return
+	}
+	if strings.TrimSpace(e.Origin) == "builtin" {
+		if req.BuildFallback != nil {
+			req.BuildFallback()
+		}
 		return
 	}
 	a.mountExtraHTML(e, sid, uischema.SlotToolCard, req.SessionID, "", req.Popout, winID, req.NewWebView,
@@ -386,22 +384,23 @@ func (a *ExternalUIAdapter) MatchDeliveryRow(_ stateplugins.DeliveryRowReq) bool
 	return a.HasDeliveryRow()
 }
 
-// BuildDeliveryRow 渲染外部插件自定义后台投递卡片（支持 host_native 零 WebView 或隔离 HTML）。
+// BuildDeliveryRow 渲染插件自定义后台投递卡片：内置可信槽位命中注册键时渲染原生 Go 视图，外置插件挂载隔离 HTML。
 func (a *ExternalUIAdapter) BuildDeliveryRow(_ locales.Messages, req stateplugins.DeliveryRowReq) {
 	if entries := a.slotsByKind(pluginapi.UISlotAgentDelivery, ""); len(entries) > 0 {
 		e := entries[0]
 		sid := fmt.Sprintf("%s:%s:%d", externalSlotKey(e.PluginID, e.Slot.ID), req.SessionID, req.MessageSeq)
 		initCtx := buildDeliveryRowContext(req)
-		if e.Slot.Presentation == pluginapi.PresentationHostNative {
-			nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0, nil)
-			nvCtx.WindowID = a.resolveWindowID("", false)
-			nvCtx.Details = req.Details
-			nvCtx.Summary = req.Summary
-			nvCtx.Result = req.Body
-			a.renderHostNativeView(nvCtx)
+		winID := a.resolveWindowID("", false)
+		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0)
+		nvCtx.Shown = true
+		nvCtx.WindowID = winID
+		if a.mountNativeView(e, nvCtx) {
 			return
 		}
-		a.mountExtraHTML(e, sid, uischema.SlotAgentDelivery, req.SessionID, "", false, a.resolveWindowID("", false), nil,
+		if strings.TrimSpace(e.Origin) == "builtin" {
+			return
+		}
+		a.mountExtraHTML(e, sid, uischema.SlotAgentDelivery, req.SessionID, "", false, winID, nil,
 			initCtx, req.Width, 0, defaultCardHeight, nil)
 	}
 }
@@ -520,4 +519,74 @@ func buildDeliveryRowContext(req stateplugins.DeliveryRowReq) json.RawMessage {
 	}
 	raw, _ := json.Marshal(obj)
 	return raw
+}
+
+// BuildComposerItems 渲染 composer_item 原生轻槽位。
+func (a *ExternalUIAdapter) BuildComposerItems(sessionID string) bool {
+	return a.BuildNativeSlotForSession(uischema.SlotComposerItem, sessionID)
+}
+
+// BuildSessionToolbar 渲染 session_toolbar 原生轻槽位。
+func (a *ExternalUIAdapter) BuildSessionToolbar(sessionID string) bool {
+	return a.BuildNativeSlotForSession(uischema.SlotSessionToolbar, sessionID)
+}
+
+// BuildTurnFooter 渲染 turn_footer 原生轻槽位。
+func (a *ExternalUIAdapter) BuildTurnFooter(_ string) bool {
+	return a.BuildNativeSlot(uischema.SlotTurnFooter)
+}
+
+// BuildReplyActions 渲染 reply_action 原生轻槽位。
+func (a *ExternalUIAdapter) BuildReplyActions(_ string) bool {
+	return a.BuildNativeSlot(uischema.SlotReplyAction)
+}
+
+// BuildWelcomeLine 渲染 welcome_line 原生轻槽位。
+func (a *ExternalUIAdapter) BuildWelcomeLine() bool {
+	return a.BuildNativeSlot(uischema.SlotWelcomeLine)
+}
+
+// BuildComposerHint 渲染 composer_hint 原生轻槽位。
+func (a *ExternalUIAdapter) BuildComposerHint(sessionID string) bool {
+	return a.BuildNativeSlotForSession(uischema.SlotComposerHint, sessionID)
+}
+
+// BuildDeleteNote 渲染 delete_note 原生轻槽位。
+func (a *ExternalUIAdapter) BuildDeleteNote(_ string) bool {
+	return a.BuildNativeSlot(uischema.SlotDeleteNote)
+}
+
+// HasWelcomeLine 基于预编译槽位快照报告当前是否存在已发布或已声明 welcome_line 槽位的插件。
+func (a *ExternalUIAdapter) HasWelcomeLine() bool {
+	if a == nil {
+		return false
+	}
+	if a.cfg.Surfaces != nil && a.cfg.Surfaces.HasSlot(uischema.SlotWelcomeLine) {
+		return true
+	}
+	snap := a.catalogSnapshot()
+	return snap != nil && snap.hasWelcomeSlot
+}
+
+// CurrentWelcomeLine 返回优先级最高的插件 welcome_line 文本，供欢迎页窄 Host 槽位渲染；
+// 已声明槽位但尚未首推时返回 ("", false) 以保留占位并触发按需挂载；插件显式推送 Disabled 文档时视为已就绪留空。
+func (a *ExternalUIAdapter) CurrentWelcomeLine(_ string) (string, bool) {
+	surfaces := a.nativeSurfacesBySlot(uischema.SlotWelcomeLine, "")
+	for _, surf := range surfaces {
+		if surf.Document.Disabled {
+			continue
+		}
+		if text := firstNonEmptyStr(surf.Document.Title, surf.Document.Subtitle, firstNodeSummaryText(surf.Document.Nodes)); text != "" {
+			return text, true
+		}
+	}
+	if len(surfaces) > 0 || len(a.slotsByKind(pluginapi.UISlotWelcomeLine, "")) == 0 {
+		return "", true
+	}
+	return "", false
+}
+
+// RefreshWelcomeLine 按 (surfaceID, generation) 去重异步触发声明了 welcome_line 槽位的插件挂载。
+func (a *ExternalUIAdapter) RefreshWelcomeLine(_ context.Context, _ string) {
+	a.ensureNativeSlotsMounted(a.slotsByKind(pluginapi.UISlotWelcomeLine, ""), pluginapi.UISlotWelcomeLine)
 }

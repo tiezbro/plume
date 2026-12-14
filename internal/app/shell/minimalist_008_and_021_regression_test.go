@@ -181,7 +181,7 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	dumpDir := os.Getenv("PLUME_DUMP_008_PNG")
 
 	// 1. 验证 7 只并发子智能体通过纯契约 NativeViewSummaryCard 呈现紧凑摘要单行（标题完整无挤压、无历史杂音）。
-	r1RowAcc, ok := h.tester.AccessByRole(ui.RoleButton, "@explore · Vue 3 组件库路由与状态管理重构方案深度审计")
+	r1RowAcc, ok := h.tester.AccessByRole(ui.RoleButton, "explore · Vue 3 组件库路由与状态管理重构方案深度审计")
 	if !ok {
 		t.Fatalf("未找到纯契约子智能体摘要单行，texts=%q", h.tester.Texts())
 	}
@@ -365,18 +365,9 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 		t.Fatalf("WideChat=true 宽屏下输入框宽度应收紧至 ContentWideMaxWidth(%.0f)，实际=%+v", kit.ContentWideMaxWidth, wideCompRect)
 	}
 
-	var openSubagentRect ui.Rect
-	for _, acc := range h.tester.AccessAll() {
-		if acc.Role == ui.RoleButton && acc.Name == "查看子智能体" && acc.Bounds.W > 0 && acc.Bounds.H > 0 {
-			openSubagentRect = acc.Bounds
-		}
+	if err := h.tester.Click("review · 复核极简宽屏单栏 760px 布局对齐精度"); err != nil {
+		t.Fatalf("点击子智能体原生摘要单行失败：%v（texts=%q）", err, h.tester.Texts())
 	}
-	if openSubagentRect.H <= 0 {
-		t.Fatalf("未找到子智能体摘要卡主操作按钮「查看子智能体」，texts=%q", h.tester.Texts())
-	}
-	clickPt := ui.Point{X: openSubagentRect.X + openSubagentRect.W/2, Y: openSubagentRect.Y + openSubagentRect.H/2}
-	h.tester.Press(clickPt, 0)
-	h.tester.Release(clickPt)
 	h.applyUntil("点击摘要卡「查看子智能体」直达纯契约子智能体右侧面板", func() bool {
 		_, ok := h.findPanelTab(state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
 		return h.app.panelCtrl.IsPanelOpen() && ok

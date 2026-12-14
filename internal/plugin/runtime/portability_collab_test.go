@@ -81,6 +81,8 @@ type collabTriadHarness struct {
 	rolePolicies     map[string]capext.RoleToolPolicy
 	syncedQueueIDs   []string
 	childViews       map[string]pluginapi.ChildSessionViewState
+	composerViews    map[string]json.RawMessage
+	cardViews        map[string]json.RawMessage
 }
 
 func collabTriadMainSrc(modPath, subPkg, pluginID string) string {
@@ -196,6 +198,8 @@ func newCollabTriadHarness(
 		wokeCh:        wokeCh,
 		rolePolicies:  make(map[string]capext.RoleToolPolicy),
 		childViews:    make(map[string]pluginapi.ChildSessionViewState),
+		composerViews: make(map[string]json.RawMessage),
+		cardViews:     make(map[string]json.RawMessage),
 	}
 
 	h.subCoord = capext.NewDefaultCollabSubsessionCoordinator(capext.CollabSubsessionConfig{
@@ -273,16 +277,27 @@ func newCollabTriadHarness(
 	})
 	rt.Attach(surfState.SetSurfaces)
 	rt.SetUIHTMLPublishCallback(func(pluginID, _ string, body pluginapi.UIPublishBody) {
-		var view pluginapi.ChildSessionViewState
-		if len(body.Payload) == 0 || json.Unmarshal(body.Payload, &view) != nil {
+		if len(body.Payload) == 0 {
 			return
 		}
-		if view.ViewKind != pluginapi.NativeViewChildSession {
-			return
+		switch body.Event {
+		case "child_session.state", "child_session.updated":
+			var view pluginapi.ChildSessionViewState
+			if json.Unmarshal(body.Payload, &view) != nil {
+				return
+			}
+			h.mu.Lock()
+			h.childViews[pluginID+"|"+body.SurfaceID] = view
+			h.mu.Unlock()
+		case "composer.updated":
+			h.mu.Lock()
+			h.composerViews[pluginID+"|"+body.SurfaceID] = append(json.RawMessage(nil), body.Payload...)
+			h.mu.Unlock()
+		case "card.updated":
+			h.mu.Lock()
+			h.cardViews[pluginID+"|"+body.SurfaceID] = append(json.RawMessage(nil), body.Payload...)
+			h.mu.Unlock()
 		}
-		h.mu.Lock()
-		h.childViews[pluginID+"|"+body.SurfaceID] = view
-		h.mu.Unlock()
 	})
 
 	agentReg := agent.NewRegistry()
@@ -311,6 +326,13 @@ func (h *collabTriadHarness) getChildView(pluginID, surfaceID string) (pluginapi
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	v, ok := h.childViews[pluginID+"|"+surfaceID]
+	return v, ok
+}
+
+func (h *collabTriadHarness) getComposerView(pluginID, surfaceID string) (json.RawMessage, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok := h.composerViews[pluginID+"|"+surfaceID]
 	return v, ok
 }
 
@@ -363,20 +385,35 @@ func installCollabTriadMarketPackages(
 	priv ed25519.PrivateKey,
 ) {
 	t.Helper()
-	_, spawnM := spawnsession.NewServer(pluginapi.Identity{
+	_, rawSpawnM := spawnsession.NewServer(pluginapi.Identity{
 		ID: spawnsession.PluginID, Version: version, API: pluginapi.V2_2Range,
 	})
-	installOfficialSignedPlumePlugin(t, pluginsDir, spawnM, bins.spawn.bytes, bins.spawn.sha, nil, keyID, priv)
+	assertExternalEmptyMountableRejected(t, rawSpawnM)
+	spawnM, spawnUI := attachPortableStubHTMLSlots(rawSpawnM)
+	installOfficialSignedPlumePlugin(t, pluginsDir, spawnM, bins.spawn.bytes, bins.spawn.sha, spawnUI, keyID, priv)
 
-	_, sideM := sidechat.NewServer(pluginapi.Identity{
+	_, rawSideM := sidechat.NewServer(pluginapi.Identity{
 		ID: sidechat.PluginID, Version: version, API: pluginapi.V2_2Range,
 	})
-	installOfficialSignedPlumePlugin(t, pluginsDir, sideM, bins.side.bytes, bins.side.sha, nil, keyID, priv)
+	var sideMulti bool
+	for _, sl := range rawSideM.UISlots {
+		if sl.ID == sidechat.PanelSlotID {
+			sideMulti = sl.MultiInstance
+		}
+	}
+	if !sideMulti {
+		t.Fatalf("sidechat %q slot must declare MultiInstance=true", sidechat.PanelSlotID)
+	}
+	assertExternalEmptyMountableRejected(t, rawSideM)
+	sideM, sideUI := attachPortableStubHTMLSlots(rawSideM)
+	installOfficialSignedPlumePlugin(t, pluginsDir, sideM, bins.side.bytes, bins.side.sha, sideUI, keyID, priv)
 
-	_, subM := subagents.NewServer(pluginapi.Identity{
+	_, rawSubM := subagents.NewServer(pluginapi.Identity{
 		ID: subagents.PluginID, Version: version, API: pluginapi.V2_2Range,
 	})
-	installOfficialSignedPlumePlugin(t, pluginsDir, subM, bins.sub.bytes, bins.sub.sha, nil, keyID, priv)
+	assertExternalEmptyMountableRejected(t, rawSubM)
+	subM, subUI := attachPortableStubHTMLSlots(rawSubM)
+	installOfficialSignedPlumePlugin(t, pluginsDir, subM, bins.sub.bytes, bins.sub.sha, subUI, keyID, priv)
 }
 
 func verifySpawnSessionFlow(
@@ -416,9 +453,28 @@ func verifySpawnSessionFlow(
 
 	var propDet spawnsession.SpawnToolDetails
 	e2eMust(t, json.Unmarshal(out.Details, &propDet), "decode SpawnToolDetails")
+	if strings.Contains(string(out.Details), `"summaryCard"`) {
+		t.Fatalf("[%s] spawn_session details must not contain legacy summaryCard: %s", phaseTag, string(out.Details))
+	}
 	if propDet.ProposalID == "" || propDet.Status != string(spawnsession.ProposalPending) || !propDet.UseWorktree {
 		t.Fatalf("[%s] unexpected pending proposal details: %+v", phaseTag, propDet)
 	}
+
+	// 挂载主输入区上方联动条（composer_above），验证收到 composer.updated 事件（零声明式文档回流）。
+	composerSurf := "composer-spawn-" + phaseTag
+	_, compGen, err := h.rt.MountUI(ctx, spawnsession.PluginID, pluginapi.UIMountRequest{
+		SurfaceID: composerSurf,
+		SlotID:    spawnsession.ComposerAboveSlotID,
+		Kind:      pluginapi.UISlotComposerAbove,
+		SessionID: parentSID,
+		MountSeq:  1,
+	})
+	e2eMust(t, err, "mount spawnsession composer_above")
+	recordTestSurfaceMount(h.rt, spawnsession.PluginID, composerSurf, compGen, 1)
+	e2eWaitUntil(t, 5*time.Second, phaseTag+" spawnsession composer.updated published", func() bool {
+		_, ok := h.getComposerView(spawnsession.PluginID, composerSurf)
+		return ok
+	})
 
 	approveArgs, err := json.Marshal(map[string]any{
 		"proposalId": propDet.ProposalID,
@@ -432,9 +488,9 @@ func verifySpawnSessionFlow(
 	h.rolledBackWTPath = ""
 	h.mu.Unlock()
 	h.failNextWTInit.Store(true)
-	spawnGen, spawnSeq := ensureTestSurfaceMounted(t, ctx, h.rt, spawnsession.PluginID, spawnsession.ProposalCardSlotID, parentSID, "proposal.approve")
+	spawnGen, spawnSeq := ensureTestSurfaceMounted(t, ctx, h.rt, spawnsession.PluginID, spawnsession.OfferRequestSlotID, parentSID, "proposal.approve")
 	_, failErr := h.rt.InvokeUIRPC(ctx, spawnsession.PluginID, spawnGen, spawnSeq, pluginapi.UIRPCRequest{
-		SurfaceID: spawnsession.ProposalCardSlotID,
+		SurfaceID: spawnsession.OfferRequestSlotID,
 		SessionID: parentSID,
 		Method:    "proposal.approve",
 		Args:      approveArgs,
@@ -463,7 +519,7 @@ func verifySpawnSessionFlow(
 
 	// 清除故障后再次审批同一提案，验证原子创建新顶层派生会话与真实隔离 Git 工作树。
 	approveResp := invokeUIRPCResult[spawnApproveRPCResp](t, ctx, h.rt, spawnsession.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: spawnsession.ProposalCardSlotID,
+		SurfaceID: spawnsession.OfferRequestSlotID,
 		SessionID: parentSID,
 		Method:    "proposal.approve",
 		Args:      approveArgs,
@@ -602,6 +658,9 @@ func verifySideChatFlow(
 
 	var det sidechat.DispatchCardDetails
 	e2eMust(t, json.Unmarshal(out.Details, &det), "decode DispatchCardDetails")
+	if strings.Contains(string(out.Details), `"summaryCard"`) {
+		t.Fatalf("[%s] dispatch_task details must not contain legacy summaryCard: %s", phaseTag, string(out.Details))
+	}
 	if det.QueueItemID == "" || det.ParentID != parentSID || det.ChildID != sideSID || det.Status != "queued" {
 		t.Fatalf("[%s] unexpected dispatch_task details: %+v", phaseTag, det)
 	}
@@ -631,25 +690,35 @@ func verifySideChatFlow(
 		t.Fatalf("[%s] expected SyncQueueAppend callback fired for queue item %s", phaseTag, det.QueueItemID)
 	}
 
-	// 核验侧聊面板推送的 ChildSessionViewState 包含活动子会话标签与派单横幅。
+	// 核验 MultiInstance 单行顶层多标签模式下，侧聊面板输出单子会话快照（去 Tabs/AllowAddTab/HeaderActions）与派单横幅。
 	wantBannerID := "dispatch-" + det.TaskID
-	e2eWaitUntil(t, 6*time.Second, phaseTag+" sidechat ChildSessionViewState published with dispatch banner", func() bool {
+	e2eWaitUntil(t, 6*time.Second, phaseTag+" sidechat single-session ChildSessionViewState published with dispatch banner", func() bool {
 		view, exists := h.getChildView(sidechat.PluginID, surfaceID)
 		if !exists ||
 			view.ParentSessionID != parentSID ||
 			view.SessionID != sideSID ||
-			view.Mode != pluginapi.ChildSessionModeTabs ||
-			view.Origin != pluginapi.CollabTaskOriginSideChat {
+			view.Mode != pluginapi.ChildSessionModeSingle ||
+			view.Origin != pluginapi.CollabTaskOriginSideChat ||
+			len(view.Tabs) != 0 ||
+			view.AllowAddTab ||
+			len(view.HeaderActions) != 0 {
 			return false
 		}
-		hasTab := slices.ContainsFunc(view.Tabs, func(tab pluginapi.ChildSessionTabItem) bool {
-			return tab.SessionID == sideSID
-		})
-		hasBanner := slices.ContainsFunc(view.AboveComposerBanners, func(b pluginapi.ChildSessionBanner) bool {
+		return slices.ContainsFunc(view.AboveComposerBanners, func(b pluginapi.ChildSessionBanner) bool {
 			return b.ID == wantBannerID && b.Title == taskTitle
 		})
-		return hasTab && hasBanner
 	})
+
+	// 核验 child_session.state RPC 返回该顶层标签 1:1 绑定的单个侧聊子会话快照。
+	stateResp := invokeUIRPCResult[pluginapi.ChildSessionViewState](t, ctx, h.rt, sidechat.PluginID, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID,
+		SessionID: parentSID,
+		Method:    "child_session.state",
+		Args:      json.RawMessage(`{"surfaceId":"` + surfaceID + `","sessionId":"` + parentSID + `"}`),
+	})
+	if stateResp.SessionID != sideSID || stateResp.Mode != pluginapi.ChildSessionModeSingle || len(stateResp.Tabs) != 0 {
+		t.Fatalf("[%s] unexpected sidechat child_session.state response: %+v", phaseTag, stateResp)
+	}
 }
 
 func assertSubagentReadOnlyToolInterception(
@@ -753,9 +822,12 @@ func verifySubagentsFlow(
 
 	var taskDet subagents.TaskToolDetails
 	e2eMust(t, json.Unmarshal(taskOut.Details, &taskDet), "decode TaskToolDetails")
+	if strings.Contains(string(taskOut.Details), `"summaryCard"`) {
+		t.Fatalf("[%s] subagents task details must not contain legacy summaryCard: %s", phaseTag, string(taskOut.Details))
+	}
 	taskID := taskDet.TaskID
 	childSID := taskDet.SessionID
-	if taskID == "" || childSID == "" || taskDet.Agent != "review" {
+	if taskID == "" || childSID == "" || taskDet.ChildSessionID != childSID || taskDet.Agent != "review" {
 		t.Fatalf("[%s] unexpected task details: %+v", phaseTag, taskDet)
 	}
 
@@ -923,7 +995,8 @@ func TestPortabilityCollab(t *testing.T) {
 	_, spoofManifest := spawnsession.NewServer(pluginapi.Identity{
 		ID: collabTriadSpoofID, Version: "3.0.0", API: pluginapi.V2_2Range,
 	})
-	installOfficialSignedPlumePlugin(t, h.pluginsDir, spoofManifest, bins.spawn.bytes, bins.spawn.sha, nil, collabTriadThirdPartyKeyID, thirdPartyPriv)
+	spoofManifest, spoofUI := attachPortableStubHTMLSlots(spoofManifest)
+	installOfficialSignedPlumePlugin(t, h.pluginsDir, spoofManifest, bins.spawn.bytes, bins.spawn.sha, spoofUI, collabTriadThirdPartyKeyID, thirdPartyPriv)
 	e2eMust(t, h.rt.RefreshAndSync(ctx), "RefreshAndSync after third-party v3.0.0 spoof")
 	assertForgedBuiltinNamespaceRejected(t, h.rt, collabTriadSpoofID)
 	for _, pid := range triadIDs {

@@ -21,36 +21,29 @@ type visibilityState struct {
 	ConnectionID string
 }
 
+type mountedNativeSurface struct {
+	SurfaceID string
+	SlotID    string
+	Kind      pluginapi.UISlotKind
+	MountSeq  uint64
+}
+
 type sshPlugin struct {
 	readyOnce sync.Once
 	readyCh   chan struct{}
 
 	// mu 仅保护内存状态快照，绝不在持锁期间调用 host.SSH() / host.Store() / host.PublishUI()。
-	mu               sync.Mutex
-	host             *pluginsdk.Host
-	locale           string
-	settings         Settings
-	settingsStatus   string
-	settingsTone     uischema.Tone
-	mountedPages     map[string]struct{}
-	pageVisible      bool
-	pageFocused      bool
-	metricsActive    bool
-	activeConnID     string
-	sidebarMounted   bool
-	sidebarPublished bool
-	sidebarSurfaceID string
-	sidebarQuery     string
-	sidebarGroup     string
-	sidebarOffset    int
-	sidebarStatus    string
-	sidebarTone      uischema.Tone
-	collapsedGroups  map[string]bool
-	sidebarHostByKey map[string]string
-	sidebarSecByKey  map[string]string
-	sidebarGroupOpts map[string]string
-	lastHostPage     pluginapi.SSHHostListResponse
-	lastSessions     []pluginapi.SSHConnectionRef
+	mu              sync.Mutex
+	host            *pluginsdk.Host
+	locale          string
+	settings        Settings
+	settingsStatus  string
+	settingsTone    uischema.Tone
+	mountedSurfaces map[string]mountedNativeSurface
+	pageVisible     bool
+	pageFocused     bool
+	metricsActive   bool
+	activeConnID    string
 
 	// pubMu 串行化 revision 单调递增与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
@@ -64,15 +57,11 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	srv := pluginsdk.New(normID)
 
 	p := &sshPlugin{
-		readyCh:          make(chan struct{}),
-		locale:           srv.Locale(),
-		settings:         DefaultSettings(),
-		mountedPages:     make(map[string]struct{}),
-		collapsedGroups:  make(map[string]bool),
-		sidebarHostByKey: make(map[string]string),
-		sidebarSecByKey:  make(map[string]string),
-		sidebarGroupOpts: make(map[string]string),
-		revs:             make(map[string]uint64),
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		settings:        DefaultSettings(),
+		mountedSurfaces: make(map[string]mountedNativeSurface),
+		revs:            make(map[string]uint64),
 	}
 
 	// 在未启动的新 Server 上注册已静态预校验的回调与 Schema，不会返回注册错误。
@@ -161,6 +150,39 @@ func (p *sshPlugin) currentSettings() Settings {
 	return cfg
 }
 
+func (p *sshPlugin) hasMountedPageLocked() bool {
+	for _, m := range p.mountedSurfaces {
+		if m.Kind == pluginapi.UISlotPage {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *sshPlugin) trackNativeSurfaceMountLocked(req pluginapi.UIMountRequest, kind pluginapi.UISlotKind, defaultSlotID string) bool {
+	surfaceID := strings.TrimSpace(req.SurfaceID)
+	if surfaceID == "" {
+		return true
+	}
+	if prev, exists := p.mountedSurfaces[surfaceID]; exists {
+		// 落后于当前活跃 MountSeq 的迟到挂载必须丢弃，避免覆盖更新的挂载实例。
+		if req.MountSeq > 0 && prev.MountSeq > 0 && req.MountSeq < prev.MountSeq {
+			return false
+		}
+	}
+	slotID := strings.TrimSpace(req.SlotID)
+	if slotID == "" {
+		slotID = defaultSlotID
+	}
+	p.mountedSurfaces[surfaceID] = mountedNativeSurface{
+		SurfaceID: surfaceID,
+		SlotID:    slotID,
+		Kind:      kind,
+		MountSeq:  req.MountSeq,
+	}
+	return true
+}
+
 func (p *sshPlugin) handleUIMount(ctx context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
 	if err := p.waitReady(ctx); err != nil {
 		return err
@@ -171,36 +193,29 @@ func (p *sshPlugin) handleUIMount(ctx context.Context, req pluginapi.UIMountRequ
 	case req.Kind == pluginapi.UISlotNativeSettings || req.SlotID == settingsSlotID:
 		return p.publishSettings(ctx, targetHost)
 
-	case req.Kind == pluginapi.UISlotPageSidebar || req.SlotID == sidebarSlotID:
+	case req.Kind == pluginapi.UISlotPageSidebar || req.SlotID == SidebarSlotID:
 		p.mu.Lock()
-		p.sidebarMounted = true
-		if id := strings.TrimSpace(req.SurfaceID); id != "" {
-			p.sidebarSurfaceID = id
-		}
+		p.trackNativeSurfaceMountLocked(req, pluginapi.UISlotPageSidebar, SidebarSlotID)
 		p.mu.Unlock()
-		return p.refreshAndPublishSidebar(ctx, targetHost)
+		return nil
 
 	case req.Kind == pluginapi.UISlotPage || req.SlotID == RailPageID:
-		surfaceID := strings.TrimSpace(req.SurfaceID)
 		p.mu.Lock()
-		if surfaceID != "" {
-			p.mountedPages[surfaceID] = struct{}{}
+		if !p.trackNativeSurfaceMountLocked(req, pluginapi.UISlotPage, RailPageID) {
+			p.mu.Unlock()
+			return nil
 		}
 		p.pageVisible = true
 		p.pageFocused = true
 		connID := p.activeConnID
 		p.mu.Unlock()
 
-		// 页面挂载默认可见且聚焦，立即恢复远端主机指标轮询并同步左侧主机树。
-		if err := p.applyMetricsVisibility(ctx, targetHost, visibilityState{
+		// 页面挂载默认可见且聚焦，立即恢复远端主机指标轮询。
+		return p.applyMetricsVisibility(ctx, targetHost, visibilityState{
 			Visible:      true,
 			Focused:      true,
 			ConnectionID: connID,
-		}); err != nil {
-			return err
-		}
-		_ = p.refreshAndPublishSidebar(ctx, targetHost)
-		return nil
+		})
 
 	default:
 		return nil
@@ -217,16 +232,16 @@ func (p *sshPlugin) handleUIUnmount(ctx context.Context, body pluginapi.UIUnmoun
 	var pauseMetrics bool
 	p.mu.Lock()
 	if surfaceID != "" {
-		if _, isPage := p.mountedPages[surfaceID]; isPage {
-			delete(p.mountedPages, surfaceID)
-			if len(p.mountedPages) == 0 {
-				p.pageVisible = false
-				p.pageFocused = false
-				pauseMetrics = true
+		if cur, ok := p.mountedSurfaces[surfaceID]; ok {
+			// 按 (surfaceID, mountSeq) 精确匹配：迟到或错序的卸载绝不能误伤当前活跃挂载。
+			if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq == cur.MountSeq {
+				delete(p.mountedSurfaces, surfaceID)
+				if cur.Kind == pluginapi.UISlotPage && !p.hasMountedPageLocked() {
+					p.pageVisible = false
+					p.pageFocused = false
+					pauseMetrics = true
+				}
 			}
-		}
-		if surfaceID == p.sidebarSurfaceID || surfaceID == sidebarSlotID {
-			p.sidebarMounted = false
 		}
 	}
 	p.mu.Unlock()
@@ -245,16 +260,9 @@ func (p *sshPlugin) handleLocaleChanged(ctx context.Context, locale string, host
 
 	p.mu.Lock()
 	p.locale = locale
-	shouldPubSidebar := p.sidebarMounted || p.sidebarPublished || len(p.mountedPages) > 0
 	p.mu.Unlock()
 
-	if err := p.publishSettings(ctx, targetHost); err != nil {
-		return err
-	}
-	if shouldPubSidebar {
-		return p.publishCachedSidebar(ctx, targetHost)
-	}
-	return nil
+	return p.publishSettings(ctx, targetHost)
 }
 
 func (p *sshPlugin) applyMetricsVisibility(ctx context.Context, host *pluginsdk.Host, vis visibilityState) error {
@@ -301,90 +309,6 @@ func (p *sshPlugin) publishSettings(ctx context.Context, host *pluginsdk.Host) e
 	return p.publishDocument(ctx, host, settingsSlotID, settingsSlotID, doc)
 }
 
-func (p *sshPlugin) refreshAndPublishSidebar(ctx context.Context, host *pluginsdk.Host) error {
-	if host == nil {
-		return nil
-	}
-	p.mu.Lock()
-	query := p.sidebarQuery
-	group := p.sidebarGroup
-	offset := p.sidebarOffset
-	p.mu.Unlock()
-
-	hostsResp, err := host.SSH().ListHosts(ctx, pluginapi.SSHHostListRequest{
-		Group:  group,
-		Query:  query,
-		Offset: offset,
-		Limit:  sidebarPageSize,
-	})
-	if err != nil {
-		return err
-	}
-	// 当删除主机导致当前页偏移越界时，自动回退到最后一页并重新拉取。
-	if hostsResp.Total > 0 && offset >= hostsResp.Total {
-		lastOffset := ((hostsResp.Total - 1) / sidebarPageSize) * sidebarPageSize
-		p.mu.Lock()
-		p.sidebarOffset = lastOffset
-		p.mu.Unlock()
-		hostsResp, err = host.SSH().ListHosts(ctx, pluginapi.SSHHostListRequest{
-			Group:  group,
-			Query:  query,
-			Offset: lastOffset,
-			Limit:  sidebarPageSize,
-		})
-		if err != nil {
-			return err
-		}
-	}
-
-	var sessions []pluginapi.SSHConnectionRef
-	if sessResp, sErr := host.SSH().ListSessions(ctx); sErr == nil {
-		sessions = sessResp.Sessions
-	}
-
-	p.mu.Lock()
-	p.lastHostPage = hostsResp
-	p.lastSessions = sessions
-	p.mu.Unlock()
-
-	return p.publishCachedSidebar(ctx, host)
-}
-
-func (p *sshPlugin) publishCachedSidebar(ctx context.Context, host *pluginsdk.Host) error {
-	if host == nil {
-		return nil
-	}
-	p.mu.Lock()
-	in := sidebarDocInput{
-		Locale:          p.locale,
-		HostsResp:       p.lastHostPage,
-		Sessions:        append([]pluginapi.SSHConnectionRef(nil), p.lastSessions...),
-		ActiveConnID:    p.activeConnID,
-		Query:           p.sidebarQuery,
-		SelectedGroup:   p.sidebarGroup,
-		Offset:          p.sidebarOffset,
-		CollapsedGroups: cloneBoolMap(p.collapsedGroups),
-		StatusMsg:       p.sidebarStatus,
-		StatusTone:      p.sidebarTone,
-	}
-	surfaceID := p.sidebarSurfaceID
-	if surfaceID == "" {
-		surfaceID = sidebarSlotID
-	}
-	p.mu.Unlock()
-
-	built := buildBoundedSidebarDocument(in)
-
-	p.mu.Lock()
-	p.sidebarHostByKey = built.hostByKey
-	p.sidebarSecByKey = built.secByKey
-	p.sidebarGroupOpts = built.groupByOpt
-	p.sidebarPublished = true
-	p.mu.Unlock()
-
-	return p.publishDocument(ctx, host, surfaceID, sidebarSlotID, built.doc)
-}
-
 func (p *sshPlugin) publishDocument(
 	ctx context.Context,
 	host *pluginsdk.Host,
@@ -421,15 +345,19 @@ func (p *sshPlugin) publishTerminalEvent(ctx context.Context, host *pluginsdk.Ho
 		return nil
 	}
 	p.mu.Lock()
-	targets := make([]string, 0, len(p.mountedPages))
-	for sid := range p.mountedPages {
-		targets = append(targets, sid)
+	targets := make([]mountedNativeSurface, 0, len(p.mountedSurfaces))
+	for _, surf := range p.mountedSurfaces {
+		if surf.Kind == pluginapi.UISlotPage || surf.Kind == pluginapi.UISlotPageSidebar {
+			targets = append(targets, surf)
+		}
 	}
 	p.mu.Unlock()
 	if len(targets) == 0 {
 		return nil
 	}
-	sort.Strings(targets)
+	sort.Slice(targets, func(i, j int) bool {
+		return targets[i].SurfaceID < targets[j].SurfaceID
+	})
 
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
@@ -439,10 +367,14 @@ func (p *sshPlugin) publishTerminalEvent(ctx context.Context, host *pluginsdk.Ho
 	p.pubMu.Lock()
 	defer p.pubMu.Unlock()
 	var firstErr error
-	for _, surfaceID := range targets {
+	for _, target := range targets {
+		revKey := "event:" + target.SurfaceID + ":" + topic
+		p.revs[revKey]++
 		if pubErr := host.PublishUI(ctx, pluginapi.UIPublishBody{
-			SurfaceID: surfaceID,
-			SlotID:    RailPageID,
+			SurfaceID: target.SurfaceID,
+			SlotID:    target.SlotID,
+			MountSeq:  target.MountSeq,
+			Revision:  p.revs[revKey],
 			Event:     topic,
 			Payload:   rawPayload,
 		}); pubErr != nil && firstErr == nil {
@@ -450,14 +382,6 @@ func (p *sshPlugin) publishTerminalEvent(ctx context.Context, host *pluginsdk.Ho
 		}
 	}
 	return firstErr
-}
-
-func cloneBoolMap(src map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
 }
 
 func firstNonEmpty(vals ...string) string {

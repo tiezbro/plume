@@ -306,7 +306,8 @@ func (a *ExternalUIAdapter) HasRailPageSidebar(pageID string) bool {
 	return ok
 }
 
-// BuildRailPageSidebar 在宿主左侧主侧栏主体区内零 WebView 渲染外部插件发布的 page_sidebar 原生侧栏。
+// BuildRailPageSidebar 在宿主左侧主侧栏主体区内零 WebView 渲染插件 page_sidebar：
+// 内置可信槽位命中注册键时渲染原生 Go 侧栏视图，否则回落至声明式 pluginsurface 侧栏。
 func (a *ExternalUIAdapter) BuildRailPageSidebar(_ locales.Messages, req stateplugins.PageSidebarReq) {
 	if a == nil {
 		return
@@ -315,11 +316,23 @@ func (a *ExternalUIAdapter) BuildRailPageSidebar(_ locales.Messages, req statepl
 	if !ok {
 		return
 	}
-	if entry.Slot.Presentation == pluginapi.PresentationHostNative {
-		sid := externalSlotKey(entry.PluginID, entry.Slot.ID)
-		nvCtx := a.nativeViewCtxFromEntry(entry, sid, "", "", nil, req.Width, 0, nil)
-		nvCtx.WindowID = a.resolveWindowID("", false)
-		a.renderHostNativeView(nvCtx)
+	sid := externalSlotKey(entry.PluginID, entry.Slot.ID)
+	if kp := strings.TrimSpace(req.KeyPrefix); kp != "" {
+		sid += ":" + sanitizeSurfaceSegment(kp)
+	}
+	initCtx, _ := json.Marshal(map[string]any{
+		"keyPrefix":     req.KeyPrefix,
+		"vibrantOuter":  req.VibrantOuter,
+		"reducedMotion": req.ReducedMotion,
+		"drawer":        strings.Contains(req.KeyPrefix, "drawer"),
+	})
+	nvCtx := a.nativeViewCtxFromEntry(entry, sid, "", "", initCtx, req.Width, 0)
+	nvCtx.WindowID = a.resolveWindowID("", false)
+	nvCtx.Shown = true
+	if a.mountNativeView(entry, nvCtx) {
+		return
+	}
+	if strings.TrimSpace(entry.Origin) == "builtin" {
 		return
 	}
 	if a.cfg.Surfaces == nil {
@@ -385,6 +398,55 @@ func (a *ExternalUIAdapter) ensureNativeSettingsMounted(slots []ExternalSlotEntr
 	a.ensureNativeSlotsMounted(slots, pluginapi.UISlotNativeSettings)
 }
 
+func (a *ExternalUIAdapter) hasNativeViewForSurface(slotKind pluginapi.UISlotKind, surf pluginsurface.Surface) bool {
+	if a == nil || a.cfg.Manager == nil {
+		return false
+	}
+	slotID := strings.TrimSpace(surf.Document.ID)
+	if slotID == "" {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(surf.SurfaceID), externalSlotPrefix+surf.Owner+":"); ok {
+			slotID = strings.TrimSpace(rest)
+		}
+	}
+	return a.cfg.Manager.HasNativeViewKey(NativeViewKey{PluginID: surf.Owner, Slot: slotKind, SlotID: slotID})
+}
+
+func (a *ExternalUIAdapter) filterDeclarativeSurfaces(slotKind pluginapi.UISlotKind, items []pluginsurface.Surface) []pluginsurface.Surface {
+	if a == nil || a.cfg.Manager == nil || len(items) == 0 {
+		return items
+	}
+	var out []pluginsurface.Surface
+	for _, surf := range items {
+		if a.hasNativeViewForSurface(slotKind, surf) {
+			continue
+		}
+		out = append(out, surf)
+	}
+	return out
+}
+
+func (a *ExternalUIAdapter) buildDeclarativeSlotExcludingNative(
+	slotKind pluginapi.UISlotKind,
+	uiSlot uischema.SlotKind,
+	sessionID string,
+	extraFilter func(pluginsurface.Surface) bool,
+) {
+	if a == nil || a.cfg.Surfaces == nil || !uiSlot.IsNativeSlot() {
+		return
+	}
+	// 统一经 BuildSlotForSessionFiltered 挂载响应式列表，保证混排槽位既排除原生已接管键，
+	// 又保留槽位专属渲染形态、空禁用隐藏规则与后续 SetSurfaces 增量同步。
+	a.cfg.Surfaces.BuildSlotForSessionFiltered(uiSlot, sessionID, func(surf pluginsurface.Surface) bool {
+		if a.hasNativeViewForSurface(slotKind, surf) {
+			return false
+		}
+		if extraFilter != nil && !extraFilter(surf) {
+			return false
+		}
+		return true
+	})
+}
+
 func (a *ExternalUIAdapter) renderNativeSettingsSection(
 	pluginID string, nativeSlots []ExternalSlotEntry, nativeDocs []pluginsurface.Surface,
 ) {
@@ -392,7 +454,14 @@ func (a *ExternalUIAdapter) renderNativeSettingsSection(
 		if pluginID != "" {
 			a.cfg.Surfaces.BuildNativeSettings(pluginID)
 		} else {
-			a.cfg.Surfaces.BuildSlot(uischema.SlotNativeSettings)
+			seen := make(map[string]struct{}, len(nativeDocs))
+			for _, doc := range nativeDocs {
+				if _, dup := seen[doc.Owner]; dup {
+					continue
+				}
+				seen[doc.Owner] = struct{}{}
+				a.cfg.Surfaces.BuildNativeSettings(doc.Owner)
+			}
 		}
 		return
 	}

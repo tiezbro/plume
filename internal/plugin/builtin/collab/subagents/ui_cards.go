@@ -1,4 +1,4 @@
-// ui_cards.go 实现 task 摘要卡片（NativeViewSummaryCard）、开始页任务摘要项（start_pane_item）
+// ui_cards.go 实现 task 工具业务详情卡片载荷（card.updated）、开始页任务摘要项（start_pane_item）
 // 以及宿主协作任务账本查询与 UI 展示文本规范化辅助。
 package subagents
 
@@ -15,42 +15,28 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-// SummaryCardAction 描述宿主通用 NativeViewSummaryCard 卡片上的主交互按钮。
-type SummaryCardAction struct {
-	ID         string         `json:"id"`
-	Label      string         `json:"label"`
-	Icon       string         `json:"icon,omitempty"`
-	Tooltip    string         `json:"tooltip,omitempty"`
-	HostAction string         `json:"hostAction,omitempty"`
-	Target     string         `json:"target,omitempty"`
-	Payload    map[string]any `json:"payload,omitempty"`
-}
-
-// SummaryCard 描述供宿主 NativeViewSummaryCard 渲染器消费的 task 工具摘要卡片协议载荷。
-type SummaryCard struct {
-	Title         string             `json:"title"`
-	Icon          string             `json:"icon,omitempty"`
-	Status        string             `json:"status,omitempty"`
-	StatusTone    string             `json:"statusTone,omitempty"`
-	Preview       string             `json:"preview,omitempty"`
-	Body          string             `json:"body,omitempty"`
-	ErrorText     string             `json:"errorText,omitempty"`
-	PrimaryAction *SummaryCardAction `json:"primaryAction,omitempty"`
-}
-
-// TaskToolDetails 写入 task 工具的 ToolResult.Details 与 tool_card 的 ui.publish 载荷。
+// TaskToolDetails 写入 task 工具的 ToolResult.Details 与 tool_card 的 card.updated 事件载荷。
 type TaskToolDetails struct {
-	TaskID          string       `json:"taskId"`
-	ParentSessionID string       `json:"parentSessionId,omitempty"`
-	SessionID       string       `json:"sessionId,omitempty"`
-	Agent           string       `json:"agent"`
-	Description     string       `json:"description,omitempty"`
-	State           string       `json:"state"`
-	SummaryCard     *SummaryCard `json:"summaryCard,omitempty"`
+	TaskID          string                     `json:"taskId"`
+	ParentSessionID string                     `json:"parentSessionId,omitempty"`
+	SessionID       string                     `json:"sessionId,omitempty"`
+	ChildSessionID  string                     `json:"childSessionId,omitempty"`
+	ToolCallID      string                     `json:"toolCallId,omitempty"`
+	Agent           string                     `json:"agent"`
+	Description     string                     `json:"description,omitempty"`
+	Prompt          string                     `json:"prompt,omitempty"`
+	State           string                     `json:"state"`
+	Origin          pluginapi.CollabTaskOrigin `json:"origin,omitempty"`
+	Provider        string                     `json:"provider,omitempty"`
+	Model           string                     `json:"model,omitempty"`
+	CurrentActivity string                     `json:"currentActivity,omitempty"`
+	ResultText      string                     `json:"resultText,omitempty"`
+	Error           string                     `json:"error,omitempty"`
+	ToolCallCount   int                        `json:"toolCallCount,omitempty"`
 }
 
-func (s *subagentsService) buildTaskToolResult(host *pluginsdk.Host, snap pluginapi.CollabTaskSnapshot, content string) pluginapi.ToolResult {
-	details := s.buildTaskDetails(s.currentLocale(host), snap)
+func (s *subagentsService) buildTaskToolResult(_ *pluginsdk.Host, snap pluginapi.CollabTaskSnapshot, content string) pluginapi.ToolResult {
+	details := buildTaskDetails(snap)
 	rawDetails, _ := json.Marshal(details)
 	return pluginapi.ToolResult{
 		Content: content,
@@ -59,41 +45,24 @@ func (s *subagentsService) buildTaskToolResult(host *pluginsdk.Host, snap plugin
 	}
 }
 
-func (s *subagentsService) buildTaskDetails(locale string, snap pluginapi.CollabTaskSnapshot) TaskToolDetails {
-	txt := textsForLocale(locale)
-	stateLabel, stateTone := txt.stateAppearance(snap.State)
-	preview := firstSummaryLine(firstNonEmpty(BuildReportCopyText(snap), snap.CurrentActivity, snap.Prompt), 120)
-	body := firstNonEmpty(BuildReportCopyText(snap), snap.Prompt)
-
-	card := &SummaryCard{
-		Title:      fmt.Sprintf("@%s · %s", firstNonEmpty(snap.Agent, "agent"), firstNonEmpty(snap.Description, snap.ID)),
-		Icon:       "bot",
-		Status:     stateLabel,
-		StatusTone: string(stateTone),
-		Preview:    preview,
-		Body:       body,
-		ErrorText:  strings.TrimSpace(snap.Error),
-		PrimaryAction: &SummaryCardAction{
-			ID:         "open-subagent",
-			Label:      txt.openPanel,
-			Icon:       "bot",
-			Tooltip:    txt.openPanel,
-			HostAction: "open_panel",
-			Target:     PanelSlotID,
-			Payload: map[string]any{
-				"taskId":          snap.ID,
-				"parentSessionId": snap.ParentSessionID,
-			},
-		},
-	}
+func buildTaskDetails(snap pluginapi.CollabTaskSnapshot) TaskToolDetails {
 	return TaskToolDetails{
 		TaskID:          snap.ID,
 		ParentSessionID: snap.ParentSessionID,
 		SessionID:       snap.ChildSessionID,
+		ChildSessionID:  snap.ChildSessionID,
+		ToolCallID:      snap.ToolCallID,
 		Agent:           snap.Agent,
 		Description:     snap.Description,
+		Prompt:          snap.Prompt,
 		State:           string(snap.State),
-		SummaryCard:     card,
+		Origin:          snap.Origin,
+		Provider:        snap.Provider,
+		Model:           snap.Model,
+		CurrentActivity: snap.CurrentActivity,
+		ResultText:      firstNonEmpty(snap.ResultText, BuildReportCopyText(snap)),
+		Error:           strings.TrimSpace(snap.Error),
+		ToolCallCount:   snap.ToolCallCount,
 	}
 }
 
@@ -383,7 +352,7 @@ func (s *subagentsService) publishToolCard(ctx context.Context, host *pluginsdk.
 			State:           pluginapi.CollabTaskStateRunning,
 		}
 	}
-	det := s.buildTaskDetails(s.currentLocale(host), snap)
+	det := buildTaskDetails(snap)
 	raw, err := json.Marshal(det)
 	if err != nil {
 		return err
@@ -394,8 +363,9 @@ func (s *subagentsService) publishToolCard(ctx context.Context, host *pluginsdk.
 	return host.PublishUI(ctx, pluginapi.UIPublishBody{
 		SurfaceID: card.SurfaceID,
 		SlotID:    firstNonEmpty(card.SlotID, ToolCardSlotID),
+		MountSeq:  card.MountSeq,
 		Revision:  rev,
-		Event:     summaryCardUpdateEvt,
+		Event:     cardUpdatedEvt,
 		Payload:   raw,
 	})
 }

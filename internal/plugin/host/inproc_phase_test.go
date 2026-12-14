@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -189,16 +188,11 @@ func TestInProcessPluginSurvivesConsecutiveRefreshAndShadowsDisk(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = host.Close(context.Background()) })
 
-	uiFS := fstest.MapFS{
-		"ui/index.html": {Data: []byte("<!doctype html><html><body>ok</body></html>")},
-		"ui/app.js":     {Data: []byte("console.log('ok');")},
-	}
 	mBuiltin := makeBuiltinEchoManifest("plume.demo", "Plume Builtin Demo", pluginapi.ActivationOnDemand)
-	mBuiltin.UISlots = []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "main", Title: "Demo", Entry: "ui/index.html"}}
+	mBuiltin.UISlots = []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "main", Title: "Demo"}}
 	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
 		Manifest:  mBuiltin,
 		RunStream: makeInProcRunStream(testInProcServerOpts{}),
-		UIFiles:   uiFS,
 	}); err != nil {
 		t.Fatalf("RegisterInProcessPlugin(plume.demo) failed: %v", err)
 	}
@@ -211,9 +205,33 @@ func TestInProcessPluginSurvivesConsecutiveRefreshAndShadowsDisk(t *testing.T) {
 	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
 		Manifest:  makeBuiltinEchoManifest("plume.disabled-init", "Disabled At Boot", pluginapi.ActivationOnDemand),
 		RunStream: makeInProcRunStream(testInProcServerOpts{}),
-		UIFiles:   uiFS,
 	}); err != nil {
 		t.Fatalf("RegisterInProcessPlugin(plume.disabled-init) failed: %v", err)
+	}
+	// D17/D18：内置规格若声明静态 uiAssets、非空 HTML Entry 或 presentation=html，必须明确拒载。
+	mWithAssets := makeBuiltinEchoManifest("plume.bad-assets", "Bad Assets", pluginapi.ActivationOnDemand)
+	mWithAssets.UIAssets = []pluginapi.AssetDigest{{Path: "ui/index.html", SHA256: strings.Repeat("a", 64), Size: 16}}
+	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
+		Manifest:  mWithAssets,
+		RunStream: makeInProcRunStream(testInProcServerOpts{}),
+	}); err == nil {
+		t.Fatal("expected builtin plugin declaring uiAssets to be rejected")
+	}
+	mWithEntry := makeBuiltinEchoManifest("plume.bad-entry", "Bad Entry", pluginapi.ActivationOnDemand)
+	mWithEntry.UISlots = []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "main", Title: "Demo", Entry: "ui/index.html"}}
+	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
+		Manifest:  mWithEntry,
+		RunStream: makeInProcRunStream(testInProcServerOpts{}),
+	}); err == nil {
+		t.Fatal("expected builtin plugin declaring HTML slot entry to be rejected")
+	}
+	mWithHTMLPres := makeBuiltinEchoManifest("plume.bad-pres", "Bad Presentation", pluginapi.ActivationOnDemand)
+	mWithHTMLPres.UISlots = []pluginapi.UISlotDecl{{Kind: pluginapi.UISlotPanel, ID: "main", Title: "Demo", Presentation: pluginapi.PresentationHTML}}
+	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
+		Manifest:  mWithHTMLPres,
+		RunStream: makeInProcRunStream(testInProcServerOpts{}),
+	}); err == nil {
+		t.Fatal("expected builtin plugin declaring html presentation to be rejected")
 	}
 	if err := host.RegisterInProcessPlugin(InProcessPluginSpec{
 		Manifest:  makeBuiltinEchoManifest("plume.bad_id", "Invalid ID", pluginapi.ActivationOnDemand),
@@ -272,20 +290,13 @@ func TestInProcessPluginSurvivesConsecutiveRefreshAndShadowsDisk(t *testing.T) {
 		t.Fatalf("disk plume.fake must remain disabled/faulted, got %+v", fakeEntry)
 	}
 
-	// InitialEnabledFn 返回 false 的内置插件保持 DesiredEnabled=false、PhaseStopped，且 BuiltinUIAssetsFS 拒绝返回。
+	// InitialEnabledFn 返回 false 的内置插件保持 DesiredEnabled=false、PhaseStopped。
 	disEntry := findEntry(t, cat, "plume.disabled-init")
 	if disEntry.DesiredEnabled || !disEntry.UserDisabled || disEntry.Phase != PhaseStopped {
 		t.Fatalf("unexpected disabled-init entry: %+v", disEntry)
 	}
-	if _, _, ok := host.BuiltinUIAssetsFS("plume.disabled-init"); ok {
-		t.Fatal("BuiltinUIAssetsFS must return false for user-disabled builtin")
-	}
 
-	// 已启用内置契约插件可经 BuiltinUIAssetsFS 读取嵌入 UI 资产，而 StagedUIAssets 返回 false（不走磁盘 staging）。
-	gotFS, assets, ok := host.BuiltinUIAssetsFS("plume.demo")
-	if !ok || gotFS == nil || len(assets) != 2 {
-		t.Fatalf("BuiltinUIAssetsFS(plume.demo) = (%v, len=%d, ok=%v), want ok=true len=2", gotFS != nil, len(assets), ok)
-	}
+	// 内置契约插件绝不走磁盘 staging。
 	if _, _, _, stagedOK := host.StagedUIAssets("plume.demo"); stagedOK {
 		t.Fatal("StagedUIAssets must return false for OriginBuiltin plugin")
 	}

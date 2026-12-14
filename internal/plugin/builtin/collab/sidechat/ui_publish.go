@@ -1,4 +1,5 @@
-// ui_publish.go 构建并发布 child_session 多标签面板快照、dispatch_task 交互确认卡与 start_pane_item 开始页摘要。
+// ui_publish.go 构建并发布单实例侧聊 child_session.state 快照、宿主顶层标签动态标题/未读同步、
+// dispatch_task 业务卡片 card.updated 事件、设置变更 settings.updated 事件与 start_pane_item 摘要。
 package sidechat
 
 import (
@@ -6,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,39 +26,7 @@ type DispatchCardAction struct {
 	RPCArgs   map[string]any `json:"rpcArgs,omitempty"`
 }
 
-// SummaryCardAction 描述宿主通用 NativeViewSummaryCard 的主操作按钮载荷。
-type SummaryCardAction struct {
-	ID              string         `json:"id"`
-	Label           string         `json:"label"`
-	Icon            string         `json:"icon,omitempty"`
-	Tooltip         string         `json:"tooltip,omitempty"`
-	HostAction      string         `json:"hostAction,omitempty"`
-	Target          string         `json:"target,omitempty"`
-	TargetKind      string         `json:"targetKind,omitempty"`
-	TargetSessionID string         `json:"targetSessionId,omitempty"`
-	RPCMethod       string         `json:"rpcMethod,omitempty"`
-	RPCArgs         map[string]any `json:"rpcArgs,omitempty"`
-}
-
-// SummaryCardField 描述通用摘要卡片正文中的单个键值展示字段。
-type SummaryCardField struct {
-	Label string `json:"label"`
-	Value string `json:"value"`
-}
-
-// SummaryCard 描述供宿主通用 NativeViewSummaryCard 原生渲染器消费的卡片载荷。
-type SummaryCard struct {
-	Title         string             `json:"title"`
-	Icon          string             `json:"icon,omitempty"`
-	Status        string             `json:"status,omitempty"`
-	StatusTone    string             `json:"statusTone,omitempty"`
-	Preview       string             `json:"preview,omitempty"`
-	Body          string             `json:"body,omitempty"`
-	Fields        []SummaryCardField `json:"fields,omitempty"`
-	PrimaryAction *SummaryCardAction `json:"primaryAction,omitempty"`
-}
-
-// DispatchCardDetails 序列化写入 dispatch_task 的 ToolResult.Details 与卡片实时刷新载荷。
+// DispatchCardDetails 序列化写入 dispatch_task 的 ToolResult.Details 与 card.updated 实时业务载荷。
 type DispatchCardDetails struct {
 	Mode            string               `json:"mode"`
 	CallID          string               `json:"callId,omitempty"`
@@ -69,14 +39,20 @@ type DispatchCardDetails struct {
 	Status          string               `json:"status"`
 	Destination     string               `json:"destination,omitempty"`
 	TargetSessionID string               `json:"targetSessionId,omitempty"`
+	TargetTitle     string               `json:"targetTitle,omitempty"`
+	ErrorText       string               `json:"errorText,omitempty"`
 	Actions         []DispatchCardAction `json:"actions,omitempty"`
-	SummaryCard     *SummaryCard         `json:"summaryCard,omitempty"`
+}
+
+// panelViewStateEnvelope 封装单实例侧聊快照与实例路由信封，供宿主按顶层标签 1:1 过滤消费。
+type panelViewStateEnvelope struct {
+	pluginapi.ChildSessionViewState
+	SurfaceID  string `json:"surfaceId,omitempty"`
+	PanelTabID int    `json:"panelTabId,omitempty"`
 }
 
 func buildDispatchCardDetails(locale string, rec dispatchRecord) DispatchCardDetails {
 	txt := textsForLocale(locale)
-	statusLabel, statusTone := txt.dispatchStatusLabel(rec.Status)
-
 	det := DispatchCardDetails{
 		Mode:            rec.Mode,
 		CallID:          rec.CallID,
@@ -89,15 +65,8 @@ func buildDispatchCardDetails(locale string, rec dispatchRecord) DispatchCardDet
 		Status:          rec.Status,
 		Destination:     rec.Destination,
 		TargetSessionID: rec.TargetSessionID,
-	}
-
-	card := &SummaryCard{
-		Title:      firstNonEmpty(rec.Title, txt.dispatchCardTitle),
-		Icon:       "send",
-		Status:     statusLabel,
-		StatusTone: statusTone,
-		Preview:    truncateRunes(rec.Instruction, 120),
-		Body:       rec.Instruction,
+		TargetTitle:     rec.TargetTitle,
+		ErrorText:       rec.ErrorText,
 	}
 
 	if rec.Status == "pending" {
@@ -116,81 +85,36 @@ func buildDispatchCardDetails(locale string, rec dispatchRecord) DispatchCardDet
 			{ID: "send", Label: txt.dispatchActionSend, Tone: "secondary", RPCMethod: rpcMethodDispatchAction, RPCArgs: makeArgs("send")},
 			{ID: "dismiss", Label: txt.dispatchActionDrop, Tone: "ghost", RPCMethod: rpcMethodDispatchAction, RPCArgs: makeArgs("dismiss")},
 		}
-		card.PrimaryAction = &SummaryCardAction{
-			ID:        "enqueue",
-			Label:     txt.dispatchActionQueue,
-			Icon:      "send",
-			Tooltip:   txt.dispatchActionQueue,
-			RPCMethod: rpcMethodDispatchAction,
-			RPCArgs:   makeArgs("enqueue"),
-		}
-	} else if targetSID := firstNonEmpty(rec.TargetSessionID, rec.ParentID); targetSID != "" && rec.Status != "dismissed" {
-		openLabel := txt.dispatchOpenSession
-		if targetSID == rec.ParentID {
-			openLabel = txt.dispatchOpenMain
-		}
-		card.PrimaryAction = &SummaryCardAction{
-			ID:              "open-target-session",
-			Label:           openLabel,
-			Icon:            "arrow-up-right",
-			Tooltip:         openLabel,
-			HostAction:      string(uischema.HostActionOpenSession),
-			Target:          targetSID,
-			TargetKind:      "session",
-			TargetSessionID: targetSID,
-		}
 	}
-
-	det.SummaryCard = card
 	return det
 }
 
-// --- ChildSessionViewState Builder & Publisher ---
+// --- Single-Session ChildSessionViewState Builder & Publisher ---
 
-func (s *sideChatService) buildChildSessionViewState(locale, parentID string) pluginapi.ChildSessionViewState {
+func (s *sideChatService) buildPanelEnvelope(
+	locale string,
+	panel mountedPanelState,
+) (env panelViewStateEnvelope, hostTitle string, hostUnread bool) {
 	txt := textsForLocale(locale)
+
 	s.mu.Lock()
-	tabs := s.bindings.tabsForParent(parentID)
-	active, hasActive := s.bindings.activeTab(parentID)
-	confirmEnabled := s.settings.ConfirmCloseEnabled()
+	var bound tabBinding
+	hasBound := false
+	if panel.BindingTabID != "" {
+		bound, hasBound = s.bindings.get(panel.BindingTabID)
+	}
+	if !hasBound && panel.SideSessionID != "" {
+		bound, hasBound = s.bindings.tabForSide(panel.SideSessionID)
+	}
+	parentID := firstNonEmpty(bound.ParentID, panel.ParentSessionID)
 	pending := s.pendingClose[parentID]
-	unread := make(map[string]bool, len(s.bindings.unreadBySide))
-	for sid, u := range s.bindings.unreadBySide {
-		if u {
-			unread[sid] = true
-		}
+	if hasBound && bound.SideID != "" {
+		hostUnread = s.bindings.unreadBySide[bound.SideID]
 	}
 	s.mu.Unlock()
 
-	viewTabs := make([]pluginapi.ChildSessionTabItem, 0, len(tabs))
-	for i, tab := range tabs {
-		title := firstNonEmpty(tab.Title, txt.defaultTabTitle(i+1))
-		viewTabs = append(viewTabs, pluginapi.ChildSessionTabItem{
-			ID:        tab.TabID,
-			SessionID: tab.SideID,
-			Title:     title,
-			Icon:      "messages-square",
-			Unread:    unread[tab.SideID],
-			Closable:  true,
-		})
-	}
-
-	confirmTip := txt.confirmToggleTipOff
-	if confirmEnabled {
-		confirmTip = txt.confirmToggleTipOn
-	}
-	headerActions := []pluginapi.ChildSessionAction{
-		{
-			ID:      actionToggleConfirm,
-			Label:   txt.confirmToggleLabel,
-			Icon:    "settings",
-			Tooltip: confirmTip,
-			Active:  confirmEnabled,
-		},
-	}
-
 	var topBanners []pluginapi.ChildSessionBanner
-	if pending != nil {
+	if pending != nil && (!hasBound || pending.TabID == bound.TabID || (bound.SideID != "" && pending.SideID == bound.SideID)) {
 		topBanners = append(topBanners, pluginapi.ChildSessionBanner{
 			ID:    "close-confirm-" + pending.TabID,
 			Tone:  "warning",
@@ -205,44 +129,45 @@ func (s *sideChatService) buildChildSessionViewState(locale, parentID string) pl
 		})
 	}
 
-	var activeSideID, activeTabID, activeTitle string
+	var sideID, tabID string
 	var aboveBanners []pluginapi.ChildSessionBanner
-	if hasActive {
-		activeSideID = active.SideID
-		activeTabID = active.TabID
-		activeTitle = firstNonEmpty(active.Title, txt.panelTitle)
-		aboveBanners = s.buildDispatchBanners(txt, activeSideID)
+	hostTitle = txt.panelTitle
+	if hasBound {
+		sideID = bound.SideID
+		tabID = bound.TabID
+		hostTitle = firstNonEmpty(bound.Title, txt.panelTitle)
+		if sideID != "" {
+			aboveBanners = s.buildDispatchBanners(txt, sideID)
+		}
 	}
 
-	return pluginapi.ChildSessionViewState{
-		ViewKind:             pluginapi.NativeViewChildSession,
-		Mode:                 pluginapi.ChildSessionModeTabs,
-		PaneID:               firstNonEmpty(activeTabID, PanelSlotID),
+	state := pluginapi.ChildSessionViewState{
+		Mode:                 pluginapi.ChildSessionModeSingle,
+		PaneID:               firstNonEmpty(panel.SurfaceID, tabID, PanelSlotID),
 		ParentSessionID:      parentID,
-		SessionID:            activeSideID,
-		Title:                firstNonEmpty(activeTitle, txt.panelTitle),
+		SessionID:            sideID,
+		Title:                hostTitle,
 		Subtitle:             txt.panelSubtitle,
 		Icon:                 "messages-square",
 		Origin:               pluginapi.CollabTaskOriginSideChat,
 		Placeholder:          txt.composerPlaceholder,
 		ClaimApprovals:       true,
 		ClaimOwner:           s.ownerID(),
-		Tabs:                 viewTabs,
-		ActiveTabID:          activeTabID,
-		AllowAddTab:          true,
+		ActiveTabID:          tabID,
 		AddTabActionID:       actionTabNew,
-		SelectTabActionID:    actionTabSelect,
 		CloseTabActionID:     actionTabClose,
-		HeaderActions:        headerActions,
 		TopBanners:           topBanners,
 		AboveComposerBanners: aboveBanners,
 		EmptyTitle:           txt.panelTitle,
 		EmptyDescription:     txt.emptySubtitle,
-		EmptyActions: []pluginapi.ChildSessionAction{
-			{ID: actionTabNew, Label: txt.newTabLabel, Icon: "plus", Tone: "primary"},
-		},
-		UpdatedAtUnixMs: time.Now().UnixMilli(),
+		UpdatedAtUnixMs:      time.Now().UnixMilli(),
 	}
+	env = panelViewStateEnvelope{
+		ChildSessionViewState: state,
+		SurfaceID:             panel.SurfaceID,
+		PanelTabID:            panel.PanelTabID,
+	}
+	return env, hostTitle, hostUnread
 }
 
 func (s *sideChatService) buildDispatchBanners(txt sideTexts, sideID string) []pluginapi.ChildSessionBanner {
@@ -284,37 +209,87 @@ func (s *sideChatService) buildDispatchBanners(txt sideTexts, sideID string) []p
 	return banners
 }
 
+func (s *sideChatService) syncPanelHostMeta(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	surfaceID, title string,
+	unread bool,
+) {
+	surfID := strings.TrimSpace(surfaceID)
+	if host == nil || surfID == "" {
+		return
+	}
+	trimmedTitle := strings.TrimSpace(title)
+
+	s.mu.Lock()
+	cur, mounted := s.mountedPanels[surfID]
+	if !mounted {
+		s.mu.Unlock()
+		return
+	}
+	needTitle := !cur.HasSyncedTitle || cur.LastTitle != trimmedTitle
+	needUnread := !cur.HasSyncedUnread || cur.LastUnread != unread
+	if needTitle {
+		cur.LastTitle = trimmedTitle
+		cur.HasSyncedTitle = true
+	}
+	if needUnread {
+		cur.LastUnread = unread
+		cur.HasSyncedUnread = true
+	}
+	s.mountedPanels[surfID] = cur
+	s.mu.Unlock()
+
+	if needTitle {
+		_ = host.HostAction(ctx, uischema.HostAction{
+			Kind:    uischema.HostActionSetTitle,
+			Target:  surfID,
+			Payload: map[string]any{"title": trimmedTitle},
+		})
+	}
+	if needUnread {
+		_ = host.HostAction(ctx, uischema.HostAction{
+			Kind:    uischema.HostActionSetUnread,
+			Target:  surfID,
+			Payload: map[string]any{"unread": unread},
+		})
+	}
+}
+
 func (s *sideChatService) publishPanelSurface(
 	ctx context.Context,
 	host *pluginsdk.Host,
-	surfaceID, slotID, parentID string,
+	panel mountedPanelState,
 ) error {
 	if host == nil {
 		return nil
 	}
-	view := s.buildChildSessionViewState(s.currentLocale(host), parentID)
-	rawPayload, err := json.Marshal(view)
+	env, hostTitle, hostUnread := s.buildPanelEnvelope(s.currentLocale(host), panel)
+	rawPayload, err := json.Marshal(env)
 	if err != nil {
 		return err
 	}
-	surfID := firstNonEmpty(surfaceID, PanelSlotID)
-	slID := firstNonEmpty(slotID, PanelSlotID)
+	surfID := firstNonEmpty(panel.SurfaceID, PanelSlotID)
+	slID := firstNonEmpty(panel.SlotID, PanelSlotID)
 
 	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-
 	s.mu.Lock()
 	s.revs[surfID]++
 	rev := s.revs[surfID]
 	s.mu.Unlock()
 
-	return host.PublishUI(ctx, pluginapi.UIPublishBody{
+	pubErr := host.PublishUI(ctx, pluginapi.UIPublishBody{
 		SurfaceID: surfID,
 		SlotID:    slID,
+		MountSeq:  panel.MountSeq,
 		Revision:  rev,
 		Event:     eventChildSessionState,
 		Payload:   rawPayload,
 	})
+	s.publishMu.Unlock()
+
+	s.syncPanelHostMeta(ctx, host, surfID, hostTitle, hostUnread)
+	return pubErr
 }
 
 func (s *sideChatService) publishPanelsForParent(ctx context.Context, host *pluginsdk.Host, parentID string) error {
@@ -328,15 +303,29 @@ func (s *sideChatService) publishPanelsForParent(ctx context.Context, host *plug
 			targets = append(targets, p)
 		}
 	}
+	active, hasActive := s.bindings.activeTab(parentID)
 	s.mu.Unlock()
 
+	slices.SortFunc(targets, func(a, b mountedPanelState) int {
+		return strings.Compare(a.SurfaceID, b.SurfaceID)
+	})
+
 	if len(targets) == 0 {
-		// 即使面板尚未由宿主挂载（如划选动作先触发、面板随后展开），也发布默认槽位快照确保状态立即可见。
-		return s.publishPanelSurface(ctx, host, PanelSlotID, PanelSlotID, parentID)
+		// 面板尚未挂载时兜底发布当前活跃标签的单子会话快照，便于外部调用方和单测直接观测状态收敛。
+		fallback := mountedPanelState{
+			SurfaceID:       PanelSlotID,
+			SlotID:          PanelSlotID,
+			ParentSessionID: parentID,
+		}
+		if hasActive {
+			fallback.BindingTabID = active.TabID
+			fallback.SideSessionID = active.SideID
+		}
+		return s.publishPanelSurface(ctx, host, fallback)
 	}
 	var firstErr error
 	for _, p := range targets {
-		if err := s.publishPanelSurface(ctx, host, p.SurfaceID, p.SlotID, parentID); err != nil && firstErr == nil {
+		if err := s.publishPanelSurface(ctx, host, p); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -353,9 +342,66 @@ func (s *sideChatService) refreshAllMountedPanels(ctx context.Context, host *plu
 		panels = append(panels, p)
 	}
 	s.mu.Unlock()
+	slices.SortFunc(panels, func(a, b mountedPanelState) int {
+		return strings.Compare(a.SurfaceID, b.SurfaceID)
+	})
 	for _, p := range panels {
-		_ = s.publishPanelSurface(ctx, host, p.SurfaceID, p.SlotID, p.ParentSessionID)
+		_ = s.publishPanelSurface(ctx, host, p)
 	}
+}
+
+// --- Settings Event Publisher (for native_settings V11) ---
+
+func (s *sideChatService) publishSettingsEvent(ctx context.Context, host *pluginsdk.Host) {
+	if host == nil {
+		return
+	}
+	s.mu.Lock()
+	targets := make([]mountedSettingsSurface, 0, len(s.mountedSettings))
+	for _, ms := range s.mountedSettings {
+		targets = append(targets, ms)
+	}
+	s.mu.Unlock()
+	slices.SortFunc(targets, func(a, b mountedSettingsSurface) int {
+		return strings.Compare(a.SurfaceID, b.SurfaceID)
+	})
+	for _, ms := range targets {
+		_ = s.publishSettingsSurface(ctx, host, ms)
+	}
+}
+
+func (s *sideChatService) publishSettingsSurface(ctx context.Context, host *pluginsdk.Host, ms mountedSettingsSurface) error {
+	if host == nil {
+		return nil
+	}
+	s.mu.Lock()
+	cur := s.settings
+	s.mu.Unlock()
+
+	raw, err := json.Marshal(map[string]any{
+		"defaultModelId":  strings.TrimSpace(cur.DefaultModelID),
+		"confirmCloseTab": cur.ConfirmCloseEnabled(),
+	})
+	if err != nil {
+		return err
+	}
+
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+
+	s.mu.Lock()
+	s.revs[ms.SurfaceID]++
+	rev := s.revs[ms.SurfaceID]
+	s.mu.Unlock()
+
+	return host.PublishUI(ctx, pluginapi.UIPublishBody{
+		SurfaceID: ms.SurfaceID,
+		SlotID:    ms.SlotID,
+		MountSeq:  ms.MountSeq,
+		Revision:  rev,
+		Event:     eventSettingsUpdated,
+		Payload:   raw,
+	})
 }
 
 // --- Dispatch Card Surface Publishing ---
@@ -365,6 +411,7 @@ func (s *sideChatService) parseMountedDispatchCard(req pluginapi.UIMountRequest)
 		SurfaceID: req.SurfaceID,
 		SlotID:    firstNonEmpty(req.SlotID, DispatchCardSlotID),
 		SessionID: strings.TrimSpace(req.SessionID),
+		MountSeq:  req.MountSeq,
 	}
 	trimmed := bytes.TrimSpace(req.Context)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -414,8 +461,9 @@ func (s *sideChatService) publishDispatchCardSurface(ctx context.Context, host *
 	return host.PublishUI(ctx, pluginapi.UIPublishBody{
 		SurfaceID: st.SurfaceID,
 		SlotID:    st.SlotID,
+		MountSeq:  st.MountSeq,
 		Revision:  rev,
-		Event:     eventSummaryCardUpdate,
+		Event:     eventCardUpdated,
 		Payload:   raw,
 	})
 }

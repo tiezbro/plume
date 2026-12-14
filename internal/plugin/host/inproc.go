@@ -1,4 +1,4 @@
-// 进程内内置契约插件的 InMemoryTransport（双 io.Pipe）、规格校验注册、Refresh 合并与嵌入 UI 资产只读查询。
+// 进程内内置契约插件的 InMemoryTransport（双 io.Pipe）、规格校验注册与 Refresh 合并。
 package pluginhost
 
 import (
@@ -6,10 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"slices"
 	"sort"
 	"strings"
@@ -23,7 +21,6 @@ import (
 type InProcessPluginSpec struct {
 	Manifest  pluginapi.Manifest
 	RunStream func(ctx context.Context, in io.Reader, out io.Writer) error
-	UIFiles   fs.FS
 }
 
 type builtinSpecRecord struct {
@@ -139,7 +136,6 @@ func (h *Host) RegisterInProcessPlugin(spec InProcessPluginSpec) error {
 		spec: InProcessPluginSpec{
 			Manifest:  manifest,
 			RunStream: spec.RunStream,
-			UIFiles:   spec.UIFiles,
 		},
 		template: tmpl,
 	}
@@ -203,47 +199,6 @@ func (h *Host) RegisterInProcessPlugin(spec InProcessPluginSpec) error {
 	return nil
 }
 
-// BuiltinUIAssetsFS 返回已启用内置契约插件的只读嵌入 UI 文件系统与已核验资产清单。
-// 仅当插件存在、为 OriginBuiltin、未禁用/未停用/未等待依赖且绑定了 UIFiles 时返回 ok=true。
-func (h *Host) BuiltinUIAssetsFS(pluginID string) (fs.FS, []pluginapi.AssetDigest, bool) {
-	if h == nil || h.closed.Load() {
-		return nil, nil, false
-	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" {
-		return nil, nil, false
-	}
-
-	h.mu.RLock()
-	if h.closed.Load() {
-		h.mu.RUnlock()
-		return nil, nil, false
-	}
-	rec := h.builtinSpecs[id]
-	ep := h.externals[id]
-	if rec == nil || rec.spec.UIFiles == nil || ep == nil {
-		h.mu.RUnlock()
-		return nil, nil, false
-	}
-	ep.mu.Lock()
-	cand := ep.current
-	ok := cand != nil &&
-		cand.Origin == OriginBuiltin &&
-		!cand.Disabled() &&
-		!ep.userDisabled &&
-		!ep.waitingDeps
-	var assets []pluginapi.AssetDigest
-	if ok {
-		assets = cloneAssetDigests(cand.Manifest.UIAssets)
-	}
-	ep.mu.Unlock()
-	h.mu.RUnlock()
-	if !ok {
-		return nil, nil, false
-	}
-	return rec.spec.UIFiles, assets, true
-}
-
 func validateAndBuildInProcessTemplate(
 	hostAPI pluginapi.VersionRange,
 	spec InProcessPluginSpec,
@@ -269,16 +224,14 @@ func validateAndBuildInProcessTemplate(
 		return pluginapi.Manifest{}, trust.DiscoveredPlugin{}, err
 	}
 
-	var uiDigest string
-	if spec.UIFiles != nil {
-		assets, digest, err := collectBuiltinUIAssets(spec.UIFiles, m.UIAssets)
-		if err != nil {
-			return pluginapi.Manifest{}, trust.DiscoveredPlugin{}, err
+	// 内置契约插件彻底零 HTML 静态 UI 资产；若清单声明 uiAssets 或任意槽位声明静态 HTML entry/presentation，一律拒载。
+	if len(m.UIAssets) > 0 {
+		return pluginapi.Manifest{}, trust.DiscoveredPlugin{}, pluginapi.NewError(pluginapi.CodeInvalidManifest, "builtin in-process plugin must not declare static uiAssets")
+	}
+	for _, s := range m.UISlots {
+		if s.Entry != "" || s.Presentation == pluginapi.PresentationHTML {
+			return pluginapi.Manifest{}, trust.DiscoveredPlugin{}, pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("builtin uiSlot %q must not declare static HTML entry or presentation", s.ID))
 		}
-		m.UIAssets = assets
-		uiDigest = digest
-	} else if len(m.UIAssets) > 0 {
-		uiDigest = aggregateAssetDigests(m.UIAssets)
 	}
 
 	// 因为内置契约插件合法占用 plume.* 且无需磁盘 Artifacts，所以用占位外域 ID 与占位产物复用 pluginapi.Manifest.Validate 的全部 v2.2 语义校验。
@@ -305,11 +258,6 @@ func validateAndBuildInProcessTemplate(
 	sum := sha256.Sum256(rawManifest)
 	manifestSHA := hex.EncodeToString(sum[:])
 
-	gen := "builtin:" + manifestSHA
-	if uiDigest != "" {
-		gen += ":" + uiDigest
-	}
-
 	tmpl := trust.DiscoveredPlugin{
 		DirName:        m.ID,
 		DirPath:        "",
@@ -317,185 +265,9 @@ func validateAndBuildInProcessTemplate(
 		ID:             m.ID,
 		Manifest:       m,
 		ManifestSHA256: manifestSHA,
-		UIAssetsDigest: uiDigest,
-		Generation:     gen,
+		Generation:     "builtin:" + manifestSHA,
 	}
 	return m, tmpl, nil
-}
-
-func collectBuiltinUIAssets(fsys fs.FS, declared []pluginapi.AssetDigest) ([]pluginapi.AssetDigest, string, error) {
-	if len(declared) == 0 {
-		return walkBuiltinUIAssets(fsys)
-	}
-	if len(declared) > pluginapi.MaxUIAssetsPerManifest {
-		return nil, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("uiAssets exceeds %d items", pluginapi.MaxUIAssetsPerManifest))
-	}
-
-	seen := make(map[string]struct{}, len(declared))
-	verified := make([]pluginapi.AssetDigest, 0, len(declared))
-	var totalBytes int64
-	for _, asset := range declared {
-		if !pluginapi.IsSafeRelativePath(asset.Path) || !strings.HasPrefix(asset.Path, "ui/") {
-			return nil, "", pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("uiAsset path %q must be a safe relative path under ui/", asset.Path))
-		}
-		if _, dup := seen[asset.Path]; dup {
-			return nil, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("duplicate uiAsset path %q", asset.Path))
-		}
-		seen[asset.Path] = struct{}{}
-		if asset.Size < 0 || asset.Size > pluginapi.MaxUIAssetsTotalBytes {
-			return nil, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAsset size out of bounds")
-		}
-
-		remaining := int64(pluginapi.MaxUIAssetsTotalBytes) - totalBytes
-		if remaining < 0 {
-			return nil, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAssets total size exceeds 32 MiB limit")
-		}
-		actualHex, actualSize, err := hashBuiltinFSAsset(fsys, asset.Path, remaining)
-		if err != nil {
-			return nil, "", err
-		}
-		totalBytes += actualSize
-		if totalBytes > pluginapi.MaxUIAssetsTotalBytes {
-			return nil, "", pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAssets total size exceeds 32 MiB limit")
-		}
-		if asset.Size > 0 && actualSize != asset.Size {
-			return nil, "", pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("uiAsset %q size mismatch", asset.Path))
-		}
-		if asset.SHA256 != "" && actualHex != asset.SHA256 {
-			return nil, "", pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("uiAsset %q sha256 mismatch", asset.Path))
-		}
-		verified = append(verified, pluginapi.AssetDigest{
-			Path:   asset.Path,
-			SHA256: actualHex,
-			Size:   actualSize,
-		})
-	}
-	sort.Slice(verified, func(i, j int) bool { return verified[i].Path < verified[j].Path })
-	return verified, aggregateAssetDigests(verified), nil
-}
-
-func walkBuiltinUIAssets(fsys fs.FS) ([]pluginapi.AssetDigest, string, error) {
-	seen := make(map[string]struct{})
-	var (
-		verified   []pluginapi.AssetDigest
-		totalBytes int64
-	)
-	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("walk builtin ui files: %v", walkErr))
-		}
-		if p == "." || d.IsDir() {
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("builtin ui asset %q is not a regular file", p))
-		}
-		if !pluginapi.IsSafeRelativePath(p) {
-			return pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("builtin ui asset path %q is unsafe", p))
-		}
-		assetPath := p
-		if !strings.HasPrefix(assetPath, "ui/") {
-			assetPath = "ui/" + assetPath
-		}
-		if _, dup := seen[assetPath]; dup {
-			return pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("duplicate builtin ui asset %q", assetPath))
-		}
-		seen[assetPath] = struct{}{}
-		if len(verified) >= pluginapi.MaxUIAssetsPerManifest {
-			return pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("uiAssets exceeds %d items", pluginapi.MaxUIAssetsPerManifest))
-		}
-		remaining := int64(pluginapi.MaxUIAssetsTotalBytes) - totalBytes
-		if remaining < 0 {
-			return pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAssets total size exceeds 32 MiB limit")
-		}
-		actualHex, actualSize, herr := hashFSFileBounded(fsys, p, remaining)
-		if herr != nil {
-			return herr
-		}
-		totalBytes += actualSize
-		if totalBytes > pluginapi.MaxUIAssetsTotalBytes {
-			return pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAssets total size exceeds 32 MiB limit")
-		}
-		verified = append(verified, pluginapi.AssetDigest{
-			Path:   assetPath,
-			SHA256: actualHex,
-			Size:   actualSize,
-		})
-		return nil
-	})
-	if err != nil {
-		return nil, "", err
-	}
-	sort.Slice(verified, func(i, j int) bool { return verified[i].Path < verified[j].Path })
-	return verified, aggregateAssetDigests(verified), nil
-}
-
-func hashBuiltinFSAsset(fsys fs.FS, assetPath string, maxBytes int64) (string, int64, error) {
-	sum, size, err := hashFSFileBounded(fsys, assetPath, maxBytes)
-	if err == nil {
-		return sum, size, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", 0, err
-	}
-	trimmed := strings.TrimPrefix(assetPath, "ui/")
-	if trimmed == assetPath || trimmed == "" {
-		return "", 0, pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("builtin ui asset %q not found", assetPath))
-	}
-	sum, size, err = hashFSFileBounded(fsys, trimmed, maxBytes)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", 0, pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("builtin ui asset %q not found", assetPath))
-		}
-		return "", 0, err
-	}
-	return sum, size, nil
-}
-
-func hashFSFileBounded(fsys fs.FS, rel string, maxBytes int64) (string, int64, error) {
-	f, err := fsys.Open(rel)
-	if err != nil {
-		return "", 0, err
-	}
-	defer func() {
-		// 只读文件系统句柄关闭失败不影响已计算的完整性摘要。
-		_ = f.Close()
-	}()
-	fi, err := f.Stat()
-	if err != nil {
-		return "", 0, pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("stat builtin ui asset %q: %v", rel, err))
-	}
-	if !fi.Mode().IsRegular() {
-		return "", 0, pluginapi.NewError(pluginapi.CodeUntrusted, fmt.Sprintf("builtin ui asset %q is not a regular file", rel))
-	}
-	if fi.Size() < 0 || fi.Size() > maxBytes {
-		return "", 0, pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAssets total size exceeds 32 MiB limit")
-	}
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return "", 0, pluginapi.NewError(pluginapi.CodeInvalidManifest, fmt.Sprintf("read builtin ui asset %q: %v", rel, err))
-	}
-	if n > maxBytes {
-		return "", 0, pluginapi.NewError(pluginapi.CodeInvalidManifest, "uiAssets total size exceeds 32 MiB limit")
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
-}
-
-func aggregateAssetDigests(assets []pluginapi.AssetDigest) string {
-	if len(assets) == 0 {
-		return ""
-	}
-	sorted := cloneAssetDigests(assets)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
-	agg := sha256.New()
-	for _, item := range sorted {
-		_, _ = agg.Write([]byte(item.Path))
-		_, _ = agg.Write([]byte{0})
-		_, _ = agg.Write([]byte(item.SHA256))
-		_, _ = agg.Write([]byte{'\n'})
-	}
-	return hex.EncodeToString(agg.Sum(nil))
 }
 
 // mergeDiscoveredWithBuiltins 将磁盘候选与不可变 builtinSpecs 合并：同 ID 内置恒优先并保留被遮蔽磁盘来源记录。

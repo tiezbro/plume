@@ -51,7 +51,6 @@ import (
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/delivery"
@@ -65,11 +64,11 @@ import (
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
+	opsusage "plume/internal/plugin/builtin/ops/usage"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
-	"plume/internal/ui/tokens/icons"
 )
 
 type panelHosts struct {
@@ -148,7 +147,6 @@ type app struct {
 	scheduledSched         *capext.ScheduledTaskScheduler
 	scheduledEnabled       atomic.Bool
 	scheduledRunning       sync.Map
-	worktreeChipMounted    sync.Map
 	buildBackdropLayer     func(scope string)
 	claimStewardFn         func(pluginID string) error
 	stopStewardFn          func()
@@ -349,76 +347,6 @@ func anthropicModel(gateway magpie.Gateway, modelID string) agent.Model {
 	return anthropic.NewAnthropic(anthropic.AnthropicConfig{BaseURL: gateway.BaseURL, APIKey: gateway.APIKey, Model: modelID, Provider: "magpie"})
 }
 
-func (a *app) inspectLocalPluginDir(dir string) (turnhost.LocalInspectInfo, error) {
-	res, err := pluginruntime.InspectLocalDir(dir)
-	if err != nil {
-		return turnhost.LocalInspectInfo{}, err
-	}
-	return turnhost.LocalInspectInfo{
-		Dir: res.Dir, ID: res.ID, DisplayName: res.DisplayName, Version: res.Version,
-		Description: res.Description, Runtime: res.Runtime, ProtocolVersion: res.ProtocolVersion,
-		Observe: res.Observe, Manage: res.Manage,
-		Capabilities: append([]string(nil), res.Capabilities...), Domains: append([]string(nil), res.Domains...),
-		Engines: append([]string(nil), res.Engines...), ProcessBinaries: append([]string(nil), res.ProcessBinaries...),
-		ManifestSHA256: res.ManifestSHA256, ArtifactPath: res.ArtifactPath,
-		ArtifactSHA256: res.ArtifactSHA256, UIAssetsDigest: res.UIAssetsDigest, HasSettings: res.HasSettings,
-	}, nil
-}
-
-func (a *app) pluginDetailMeta(pluginID string) (turnhost.PluginDetailInfo, bool) {
-	rt := a.pluginRT.Load()
-	if rt == nil || pluginID == "" {
-		return turnhost.PluginDetailInfo{}, false
-	}
-	for _, e := range rt.CatalogSnapshot() {
-		if e.ID == pluginID {
-			hasInline := a.hasPluginSettings(e.ID)
-			return turnhost.PluginDetailInfo{
-				ID: e.ID, Name: e.Name, Description: e.Description, Version: e.Version,
-				Runtime: e.Runtime, Observe: e.Observe, Manage: e.Manage,
-				Permissions: append([]string(nil), e.Capabilities...), Dir: e.Dir,
-				HasSettings: e.HasSettings || hasInline, HasInlineSettings: hasInline,
-			}, true
-		}
-	}
-	return turnhost.PluginDetailInfo{}, false
-}
-
-func (a *app) installedPluginMetaMap() map[string]turnhost.InstalledPluginMeta {
-	rt := a.pluginRT.Load()
-	if rt == nil {
-		return nil
-	}
-	entries := rt.CatalogSnapshot()
-	if len(entries) == 0 {
-		return nil
-	}
-	out := make(map[string]turnhost.InstalledPluginMeta, len(entries))
-	for _, e := range entries {
-		var conflicts []turnhost.PluginServiceConflict
-		if len(e.ServiceConflicts) > 0 {
-			conflicts = make([]turnhost.PluginServiceConflict, len(e.ServiceConflicts))
-			for i, c := range e.ServiceConflicts {
-				conflicts[i] = turnhost.PluginServiceConflict{
-					Service:        c.Service,
-					WinnerPluginID: c.WinnerPluginID,
-					IsWinner:       c.IsWinner,
-					Others:         append([]string(nil), c.Others...),
-				}
-			}
-		}
-		out[e.ID] = turnhost.InstalledPluginMeta{
-			ID: e.ID, Dir: e.Dir, Origin: e.Origin, Runtime: e.Runtime,
-			Status: e.Status, DesiredEnabled: e.DesiredEnabled, Phase: e.Phase,
-			Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
-			Capabilities: append([]string(nil), e.Capabilities...),
-			HasSettings:  e.HasSettings, LocalTrustPending: e.LocalTrustPending,
-			ServiceConflicts: conflicts,
-		}
-	}
-	return out
-}
-
 func installScrollGestureBridge() func() {
 	stopMon := platform.InstallMacScrollPhaseMonitor()
 	restore := anim.SetScrollGestureResolver(func(ev ui.ScrollEvent) anim.ScrollGestureInfo {
@@ -437,6 +365,36 @@ func installScrollGestureBridge() func() {
 		restore()
 		stopMon()
 	}
+}
+
+// bootstrapBuiltinPlugins 按两步装配全部 26 个内置原生视图与 14 个内置清单，并执行启动期绑定全量核验。
+func (a *app) bootstrapBuiltinPlugins(pluginRT *pluginruntime.Runtime, dataDir string) error {
+	if err := a.initPluginUIManager(pluginRT, dataDir); err != nil {
+		return err
+	}
+	regErr := RegisterBuiltinContractPlugins(&a.App, pluginRT)
+	bindErr := a.validateBuiltinViewBindings(pluginRT)
+	return errors.Join(regErr, bindErr)
+}
+
+// validateBuiltinViewBindings 汇总全部内置插件清单（含用户停用项）并交由 pluginui.Manager 核验双向完备性。
+func (a *app) validateBuiltinViewBindings(pluginRT *pluginruntime.Runtime) error {
+	if a == nil || a.pluginUIMgr == nil || pluginRT == nil {
+		return errors.New("builtin view binding validation requires initialized manager and runtime")
+	}
+	var catalog []pluginui.ExternalSlotEntry
+	for _, e := range pluginRT.CatalogSnapshot() {
+		if e.Origin != "builtin" {
+			continue
+		}
+		for _, slot := range e.UISlots {
+			catalog = append(catalog, pluginui.ExternalSlotEntry{
+				PluginID: e.ID, Origin: e.Origin, DisplayName: e.Name,
+				Generation: e.Generation, EnabledOrder: e.EnabledOrder, Slot: slot,
+			})
+		}
+	}
+	return a.pluginUIMgr.ValidateBuiltinViewBindings(catalog)
 }
 
 // startPluginSessionStatusObserver 在 UI 主线程基于 a.Signals 变化（零轮询、零锁）追踪各会话状态摘要并推送 "session.status"。
@@ -528,60 +486,84 @@ func sessionViewTimestamps(v *state.SessionView, running bool) (startedAtMs, fin
 	return startedAtMs, finishedAtMs
 }
 
-func (b *externalCommandMentionBridge) MentionItems(req stateplugins.MentionQuery, _ locales.Messages) []stateplugins.MentionItem {
-	if b == nil || b.pluginRT == nil || b.pluginRT.MentionHub() == nil {
-		return nil
+type webInspectPollerEntry struct {
+	pluginID string
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+func cancelWebInspectEntry(raw any) {
+	if entry, ok := raw.(*webInspectPollerEntry); ok && entry != nil && entry.cancel != nil {
+		entry.cancel()
 	}
-	key, snap := req.Query+"\x00"+req.SessionID+"\x00"+req.CWD, b.mentionCache.Load()
-	if snap != nil && snap.key == key && time.Since(snap.at) < 2*time.Second {
-		return snap.items
+}
+
+func (a *app) cancelWebInspectPoller(sid string) {
+	if a != nil {
+		if prev, loaded := a.webInspectCancels.LoadAndDelete(sid); loaded {
+			cancelWebInspectEntry(prev)
+		}
 	}
-	if issued := b.mentionIssued.Load(); b.rt != nil && (issued == nil || issued.key != key || time.Since(issued.at) >= 2*time.Second) {
-		b.mentionIssued.Store(&extMentionReq{key: key, at: time.Now()})
-		seq := b.mentionSeq.Add(1)
-		hub := b.pluginRT.MentionHub()
-		rt := b.rt
-		q := req.Query
-		sid := req.SessionID
-		cwd := req.CWD
-		rt.Spawn(func() {
-			timer, parent := time.NewTimer(60*time.Millisecond), cmp.Or(rt.LifeCtx, context.Background())
-			defer timer.Stop()
-			select {
-			case <-parent.Done():
-				return
-			case <-timer.C:
+}
+
+func (a *app) cancelWebInspectPollersByPlugin(pluginID string) {
+	pid := strings.TrimSpace(pluginID)
+	if a == nil || pid == "" {
+		return
+	}
+	a.webInspectCancels.Range(func(k, v any) bool {
+		if entry, ok := v.(*webInspectPollerEntry); ok && entry != nil && entry.pluginID == pid {
+			if a.webInspectCancels.CompareAndDelete(k, v) {
+				cancelWebInspectEntry(v)
 			}
-			if b.mentionSeq.Load() != seq {
-				return
-			}
-			ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
-			raw := hub.Query(ctx, q, sid, cwd, 25)
-			cancel()
-			if b.mentionSeq.Load() != seq {
-				return
-			}
-			items := make([]stateplugins.MentionItem, 0, len(raw))
-			for _, r := range raw {
-				items = append(items, stateplugins.MentionItem{
-					ID:         "ext:" + r.PluginID + ":" + cmp.Or(r.ID, r.Label),
-					InsertText: cmp.Or(r.InsertText, "@"+r.Label),
-					Title:      r.Label,
-					Subtitle:   cmp.Or(r.Description, r.PluginID),
-					Category:   cmp.Or(r.Kind, r.PluginID),
-					Icon:       icons.Puzzle,
-					Priority:   100,
-				})
-			}
-			b.mentionCache.Store(&extMentionSnapshot{key: key, at: time.Now(), items: items})
-			b.mentionVer.Add(1)
-			rt.Dispatch(func() { b.app.Signals.Notify(kit.DomainComposer) })
+		}
+		return true
+	})
+}
+
+func (a *app) cancelAllWebInspectPollers() {
+	if a != nil {
+		a.webInspectCancels.Range(func(k, v any) bool {
+			a.webInspectCancels.Delete(k)
+			cancelWebInspectEntry(v)
+			return true
 		})
 	}
-	if snap != nil && snap.key == key {
-		return snap.items
+}
+
+func (a *app) pickUsageExportDir(done func(string, error)) {
+	if done == nil {
+		return
 	}
-	return nil
+	dlg := a.Host.OpenDirDialog
+	if dlg == nil {
+		done("", errors.New("directory dialog unavailable"))
+		return
+	}
+	title, screenHost, rt := cmp.Or(strings.TrimSpace(locales.UsageExportCSV()), "Select Directory"), a.screenHost, a.RT
+	run := func() {
+		paths, err := dlg(mygo.OpenDialogOptions{Title: title, Directory: true})
+		if err != nil {
+			done("", err)
+			return
+		}
+		var picked string
+		if len(paths) > 0 {
+			picked = strings.TrimSpace(paths[0])
+		}
+		if picked != "" && screenHost != nil {
+			if allowErr := screenHost.AllowExportDir(opsusage.PluginID, picked); allowErr != nil {
+				done("", allowErr)
+				return
+			}
+		}
+		done(picked, nil)
+	}
+	if rt != nil {
+		rt.Spawn(run)
+		return
+	}
+	go run()
 }
 
 func (a *app) isScheduledSessionBusyOnUI(sid string) bool {

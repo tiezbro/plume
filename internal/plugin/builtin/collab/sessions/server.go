@@ -266,6 +266,7 @@ func (s *sessionsService) handleOpenSessionRPC(
 		SessionID       string `json:"sessionId"`
 		TargetSessionID string `json:"targetSessionId"`
 		Target          string `json:"target"`
+		Split           bool   `json:"split,omitempty"`
 		GestureToken    string `json:"gestureToken"`
 	}
 	if raw := bytes.TrimSpace(req.Args); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
@@ -289,11 +290,15 @@ func (s *sessionsService) handleOpenSessionRPC(
 	if host == nil {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
-	if err := host.HostAction(ctx, uischema.HostAction{
+	action := uischema.HostAction{
 		Kind:         uischema.HostActionOpenSession,
 		Target:       targetID,
 		GestureToken: strings.TrimSpace(args.GestureToken),
-	}); err != nil {
+	}
+	if args.Split {
+		action.Payload = map[string]any{"split": true}
+	}
+	if err := host.HostAction(ctx, action); err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
 
@@ -425,14 +430,9 @@ func (s *sessionsService) refreshAndPublishCard(ctx context.Context, host *plugi
 	}
 	state.Ctx = cardCtx
 	s.mountedCards[state.SurfaceID] = state
-	locale := s.locale
 	s.mu.Unlock()
 
-	if locale == "" {
-		locale = host.Locale()
-	}
-
-	det := buildSendDetailsAndCard(locale, sendCardInput{
+	det := buildSendDetails(sendCardInput{
 		LetterID:    cardCtx.LetterID,
 		FromSession: cardCtx.FromSession,
 		ToSession:   cardCtx.ToSession,
@@ -468,7 +468,7 @@ func (s *sessionsService) refreshAndPublishCard(ctx context.Context, host *plugi
 		SlotID:    state.SlotID,
 		MountSeq:  state.MountSeq,
 		Revision:  rev,
-		Event:     summaryCardUpdateEvt,
+		Event:     cardUpdateEvt,
 		Payload:   rawPayload,
 	})
 }

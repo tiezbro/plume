@@ -52,10 +52,18 @@ type mountedCard struct {
 	SlotID     string
 	Kind       pluginapi.UISlotKind
 	SessionID  string
+	MountSeq   uint64
 	ProposalID string
 	OfferID    string
 	ToolName   string
 	RawContext json.RawMessage
+}
+
+type mountedComposerSurface struct {
+	SurfaceID string
+	SlotID    string
+	SessionID string
+	MountSeq  uint64
 }
 
 type serviceOption func(*spawnService)
@@ -118,7 +126,7 @@ type spawnService struct {
 	pendingArchive map[string]bool
 
 	mountedCards     map[string]mountedCard
-	mountedComposer  map[string]bool
+	mountedComposer  map[string]mountedComposerSurface
 	mountedEnv       map[string]bool
 	slotBindings     map[string]map[string]string // surfaceID -> actionID -> targetSessionID
 	publishedWorktre map[string]pluginapi.WorktreeStatusResponse
@@ -170,7 +178,7 @@ func newServerWithOptions(id pluginapi.Identity, legacySeed *Settings, opts ...s
 		turnCauses:        make(map[string]turnCauseKind),
 		pendingArchive:    make(map[string]bool),
 		mountedCards:      make(map[string]mountedCard),
-		mountedComposer:   make(map[string]bool),
+		mountedComposer:   make(map[string]mountedComposerSurface),
 		mountedEnv:        make(map[string]bool),
 		slotBindings:      make(map[string]map[string]string),
 		publishedWorktre:  make(map[string]pluginapi.WorktreeStatusResponse),

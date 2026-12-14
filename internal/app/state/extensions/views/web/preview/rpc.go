@@ -11,6 +11,11 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 )
 
+const (
+	previewPanelSlotID  = "preview-panel"
+	hostActionOpenPanel = "openPanel"
+)
+
 func (sc *surfaceController) callRPC(method string, req any, onDone func(json.RawMessage, error)) {
 	if sc.disposed || sc.view.Call == nil {
 		return
@@ -172,7 +177,12 @@ func (sc *surfaceController) sendAction(
 			sc.bump()
 			return
 		}
-		tok, err := sc.view.Gesture(actionID, targetID)
+		gestureAction, gestureTarget := actionID, targetID
+		if actionID == actionMoveToPanel {
+			// move_to_panel 在后端触发 HostActionOpenPanel(preview-panel)；按分层规范不引入 pkg/uischema，直接使用契约动作名 "openPanel"。
+			gestureAction, gestureTarget = hostActionOpenPanel, previewPanelSlotID
+		}
+		tok, err := sc.view.Gesture(gestureAction, gestureTarget)
 		if err != nil {
 			sc.setErrorMessage(err.Error())
 			sc.bump()

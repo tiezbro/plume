@@ -40,20 +40,6 @@ func isIconOnlySurface(doc uischema.Document) bool {
 		strings.TrimSpace(doc.Icon) != ""
 }
 
-func visibleInlineSurfaces(items []Surface) []Surface {
-	var out []Surface
-	for _, item := range items {
-		if !isHiddenInlineSurface(item) {
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
-func isHiddenInlineSurface(surf Surface) bool {
-	return surf.Document.Slot == uischema.SlotComposerItem && surf.Document.Disabled && isIconOnlySurface(surf.Document)
-}
-
 func (st *State) renderIconOnlyComposerButtonReactive(keyPrefix string, ms *mountedSurface) {
 	guard := newActionPressGuard()
 	actionIDFn := func() string { return ms.surfPeek().Document.ID }

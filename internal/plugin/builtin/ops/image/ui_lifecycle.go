@@ -2,8 +2,11 @@
 package image
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -185,4 +188,79 @@ func (s *imageService) lifecycleCounts() (mounted, mounts, unmounts int) {
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	return len(s.surfaces), s.mountCount, s.unmountCount
+}
+
+// publishSurfaceEvent 向当前已挂载且槽位类型匹配的画廊/生图卡片表面定向推送原生视图事件。
+// 未挂载任何目标表面时不发送空广播；每个表面按独立单调递增 Revision 携带 MountSeq，避免竞态与乱序。
+func (s *imageService) publishSurfaceEvent(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	event string,
+	payload any,
+	kinds ...pluginapi.UISlotKind,
+) {
+	topic := strings.TrimSpace(event)
+	if topic == "" {
+		return
+	}
+	targetHost := s.resolveHost(host)
+	if targetHost == nil {
+		return
+	}
+
+	s.lifecycleMu.Lock()
+	var targets []mountedImageSurface
+	for _, surf := range s.surfaces {
+		if surf == nil {
+			continue
+		}
+		if len(kinds) > 0 && !slices.Contains(kinds, surf.kind) {
+			continue
+		}
+		targets = append(targets, *surf)
+	}
+	s.lifecycleMu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	slices.SortFunc(targets, func(a, b mountedImageSurface) int {
+		return strings.Compare(a.surfaceID, b.surfaceID)
+	})
+
+	var raw json.RawMessage
+	switch v := payload.(type) {
+	case nil:
+		raw = json.RawMessage(`{}`)
+	case json.RawMessage:
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 {
+			raw = json.RawMessage(`{}`)
+		} else {
+			raw = append(json.RawMessage(nil), trimmed...)
+		}
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return
+		}
+		raw = encoded
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.host == nil && host != nil {
+		s.host = host
+	}
+	for _, surf := range targets {
+		s.revs[surf.surfaceID]++
+		// 尽力通知各已挂载表面，单个表面传输失败不阻断其余表面更新。
+		_ = targetHost.PublishUI(ctx, pluginapi.UIPublishBody{
+			SurfaceID: surf.surfaceID,
+			SlotID:    surf.slotID,
+			MountSeq:  surf.mountSeq,
+			Revision:  s.revs[surf.surfaceID],
+			Event:     topic,
+			Payload:   raw,
+		})
+	}
 }

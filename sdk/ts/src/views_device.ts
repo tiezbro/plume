@@ -1,5 +1,5 @@
 /**
- * Plume 通用宿主原生视图原型（diff_workspace / media_gallery）ui.rpc 强类型契约、
+ * Plume diff_workspace / media_gallery 标准 ui.rpc 强类型契约、
  * media.rw 元数据列表 DTO、分页与安全边界校验器、RPC 分发器及客户端辅助。
  * 与 Go 契约包 `pkg/pluginapi/views_device.go` 及 `pkg/pluginsdk/clients_views_device.go` 严格 1:1 对齐。
  */
@@ -9,8 +9,6 @@ import type { HostAction, UIRPCRequest } from "./protocol.ts";
 import { isSafeRelativePath } from "./peer.ts";
 import type { CapabilityCaller } from "./peer.ts";
 
-export const NATIVE_VIEW_DIFF_WORKSPACE = "diff_workspace" as const;
-export const NATIVE_VIEW_MEDIA_GALLERY = "media_gallery" as const;
 export const DIFF_WORKSPACE_RPC_LIST = "diff_workspace.list" as const;
 export const DIFF_WORKSPACE_RPC_DETAIL = "diff_workspace.detail" as const;
 export const DIFF_WORKSPACE_RPC_PATCH = "diff_workspace.patch" as const;

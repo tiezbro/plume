@@ -1,4 +1,5 @@
-// actions.go 实现经 CapWorktree 调用的全部受管工作树业务动作执行器及成功/警告/错误 Toast 反馈。
+// actions.go 实现经 CapWorktree 调用的全部受管工作树强类型业务执行器、
+// 定向 worktree.changed 通知与成功/警告/错误 Toast 反馈。
 package worktree
 
 import (
@@ -53,9 +54,6 @@ func (s *worktreeService) execSaveConfig(
 	}
 
 	s.applyConfigSnapshot(resp)
-	if err := s.publishSettings(ctx, h); err != nil {
-		return pluginapi.WorktreeConfigResponse{}, err
-	}
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true})
 	if err := s.notifyHost(ctx, h, "success", txt.toastConfigSaved, resp.ResolvedRootDir); err != nil {
 		return pluginapi.WorktreeConfigResponse{}, err
@@ -75,7 +73,7 @@ func (s *worktreeService) execClean(
 	txt := textsForLocale(s.currentLocale(h))
 
 	ignoreFlag := true
-	if v, ok, err := readBoolValue(ar.values, "ignoreAutoCleanFlag", "ignore_auto_clean_flag"); err != nil {
+	if v, ok, err := readBoolValue(ar.values, "ignoreAutoCleanFlag"); err != nil {
 		return pluginapi.WorktreeCleanResponse{}, err
 	} else if ok {
 		ignoreFlag = v
@@ -95,10 +93,8 @@ func (s *worktreeService) execClean(
 		}
 		s.mu.Lock()
 		delete(s.statuses, cleanSID)
-		delete(s.publishedChips, cleanSID)
 		wasNote := s.deleteNoteMounted[cleanSID]
 		s.mu.Unlock()
-		_ = s.clearSessionChip(ctx, h, cleanSID)
 		if wasNote {
 			_ = s.clearSessionDeleteNote(ctx, h, cleanSID)
 		}
@@ -107,9 +103,6 @@ func (s *worktreeService) execClean(
 
 	if listResp, listErr := h.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: true}); listErr == nil {
 		s.applyListSnapshot(listResp, false)
-	}
-	if err := s.publishSettings(ctx, h); err != nil {
-		return pluginapi.WorktreeCleanResponse{}, err
 	}
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true})
 
@@ -145,32 +138,7 @@ func (s *worktreeService) execRefreshList(
 		return pluginapi.WorktreeListResponse{}, err
 	}
 	s.applyListSnapshot(resp, false)
-	if err := s.publishSettings(ctx, h); err != nil {
-		return pluginapi.WorktreeListResponse{}, err
-	}
 	return resp, nil
-}
-
-func (s *worktreeService) execTurnPage(ctx context.Context, delta int, host *pluginsdk.Host) (map[string]any, error) {
-	s.mu.Lock()
-	totalPages := 1
-	if len(s.items) > 0 {
-		totalPages = (len(s.items) + settingsPageSize - 1) / settingsPageSize
-	}
-	next := s.settingsPage + delta
-	if next < 0 {
-		next = 0
-	}
-	if next >= totalPages {
-		next = totalPages - 1
-	}
-	s.settingsPage = next
-	s.mu.Unlock()
-
-	if err := s.publishSettings(ctx, host); err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": true, "page": next}, nil
 }
 
 func (s *worktreeService) execSetProjectPick(
@@ -184,7 +152,7 @@ func (s *worktreeService) execSetProjectPick(
 	}
 	txt := textsForLocale(s.currentLocale(h))
 
-	pid, _, err := readStringValue(ar.values, "projectId", "project_id")
+	pid, _, err := readStringValue(ar.values, "projectId")
 	if err != nil {
 		return pluginapi.WorktreeSetProjectPickResponse{}, err
 	}
@@ -195,15 +163,15 @@ func (s *worktreeService) execSetProjectPick(
 		return pluginapi.WorktreeSetProjectPickResponse{}, err
 	}
 
-	enabled, hasEnabled, err := readBoolValue(ar.values, "enabled", "value")
+	enabled, hasEnabled, err := readBoolValue(ar.values, "enabled")
 	if err != nil {
 		_ = s.notifyHost(ctx, h, "error", txt.toastPickFailed, err.Error())
 		return pluginapi.WorktreeSetProjectPickResponse{}, err
 	}
 	if !hasEnabled {
-		s.mu.Lock()
-		enabled = !s.projectPicks[pid]
-		s.mu.Unlock()
+		err := pluginapi.NewError(pluginapi.CodeInvalidArgument, "set_project_pick requires boolean enabled")
+		_ = s.notifyHost(ctx, h, "error", txt.toastPickFailed, err.Error())
+		return pluginapi.WorktreeSetProjectPickResponse{}, err
 	}
 
 	resp, err := h.Worktree().SetProjectPick(ctx, pluginapi.WorktreeSetProjectPickRequest{
@@ -216,9 +184,6 @@ func (s *worktreeService) execSetProjectPick(
 		return pluginapi.WorktreeSetProjectPickResponse{}, err
 	}
 
-	s.mu.Lock()
-	s.projectPicks[resp.ProjectID] = resp.Enabled
-	s.mu.Unlock()
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{projectID: resp.ProjectID})
 
 	title := txt.toastPickDisabled
@@ -240,11 +205,11 @@ func (s *worktreeService) execStatus(
 	if h == nil {
 		return pluginapi.WorktreeStatusResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
-	sid, _, err := readStringValue(ar.values, "sessionId", "session_id")
+	sid, _, err := readStringValue(ar.values, "sessionId")
 	if err != nil {
 		return pluginapi.WorktreeStatusResponse{}, err
 	}
-	pid, _, err := readStringValue(ar.values, "projectId", "project_id")
+	pid, _, err := readStringValue(ar.values, "projectId")
 	if err != nil {
 		return pluginapi.WorktreeStatusResponse{}, err
 	}
@@ -260,9 +225,8 @@ func (s *worktreeService) execStatus(
 			"sessionId mismatch between request scope and arguments",
 		)
 	}
-	sid = firstNonEmpty(sid, reqSID)
-	if sid == "" && strings.TrimSpace(pid) == "" {
-		sid = s.resolveTargetSession("")
+	if !s.isSettingsSurface(ar.slotID) {
+		sid = firstNonEmpty(sid, reqSID)
 	}
 
 	resp, err := h.Worktree().Status(ctx, pluginapi.WorktreeStatusRequest{
@@ -281,9 +245,6 @@ func (s *worktreeService) execStatus(
 		s.statuses[targetSID] = resp
 		noteMounted := s.deleteNoteMounted[targetSID]
 		s.mu.Unlock()
-		if err := s.publishSessionChipFromCache(ctx, h, targetSID); err != nil {
-			return pluginapi.WorktreeStatusResponse{}, err
-		}
 		if noteMounted {
 			_ = s.publishSessionDeleteNoteFromCache(ctx, h, targetSID)
 		}
@@ -408,7 +369,7 @@ func (s *worktreeService) execRemove(
 	}
 	clearOnly := forceClearErrorOnly
 	if !clearOnly {
-		if v, ok, err := readBoolValue(ar.values, "clearErrorOnly", "clear_error_only"); err != nil {
+		if v, ok, err := readBoolValue(ar.values, "clearErrorOnly"); err != nil {
 			return pluginapi.WorktreeRemoveResponse{}, err
 		} else if ok {
 			clearOnly = v
@@ -433,19 +394,16 @@ func (s *worktreeService) execRemove(
 
 	s.mu.Lock()
 	delete(s.statuses, sid)
-	delete(s.publishedChips, sid)
 	wasNote := s.deleteNoteMounted[sid]
 	s.items = removeManagedItemBySession(s.items, sid)
 	s.mu.Unlock()
 
-	_ = s.clearSessionChip(ctx, h, sid)
 	if wasNote {
 		_ = s.clearSessionDeleteNote(ctx, h, sid)
 	}
 	if listResp, listErr := h.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: true}); listErr == nil {
 		s.applyListSnapshot(listResp, false)
 	}
-	_ = s.publishSettings(ctx, h)
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid})
 
 	okTitle := txt.toastRemoveSuccess
@@ -484,36 +442,32 @@ func (s *worktreeService) refreshAfterSessionMutation(ctx context.Context, h *pl
 	s.mu.Lock()
 	noteMounted := s.deleteNoteMounted[sid]
 	s.mu.Unlock()
-	// 变更操作已成功提交，后续视图刷新失败仅降级跳过，避免将已成功的 Git 操作误报失败。
-	_ = s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted})
+	// 变更操作已成功提交，后续状态同步失败仅降级跳过，避免将已成功的 Git 操作误报失败。
+	_ = s.refreshSessionState(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted})
 	if listResp, listErr := h.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: true}); listErr == nil {
 		s.applyListSnapshot(listResp, false)
-		_ = s.publishSettings(ctx, h)
 	}
 }
 
 func (s *worktreeService) resolveActionSession(ar actionRequest) (string, error) {
-	explicit, _, err := readStringValue(ar.values, "sessionId", "session_id")
+	explicit, _, err := readStringValue(ar.values, "sessionId")
 	if err != nil {
 		return "", err
 	}
 	explicit = strings.TrimSpace(explicit)
+	// I24：全局管理页必须严格以选中记录的 args.sessionId 定位，严禁回退到默认/活跃会话。
+	if s.isSettingsSurface(ar.slotID) {
+		return explicit, nil
+	}
 	reqSID := strings.TrimSpace(ar.sessionID)
-	// I24：会话级命令以 req.SessionID 绑定，二者并存时必须相等；全局设置页按选中记录的 args.sessionId 定位。
-	if !s.isSettingsSurface(ar.slotID) && explicit != "" && reqSID != "" && explicit != reqSID {
+	// I24：会话级命令以 req.SessionID 绑定，与 args.sessionId 并存时必须相等。
+	if explicit != "" && reqSID != "" && explicit != reqSID {
 		return "", pluginapi.NewError(
 			pluginapi.CodeInvalidArgument,
 			"sessionId mismatch between request scope and arguments",
 		)
 	}
-	if explicit != "" {
-		return explicit, nil
-	}
-	s.mu.Lock()
-	bound := s.pageBindings[strings.TrimSpace(ar.actionID)]
-	active := s.activeSessionID
-	s.mu.Unlock()
-	return firstNonEmpty(bound, reqSID, active), nil
+	return firstNonEmpty(explicit, reqSID), nil
 }
 
 func (s *worktreeService) isSettingsSurface(surfaceOrSlotID string) bool {

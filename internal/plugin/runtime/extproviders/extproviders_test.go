@@ -416,28 +416,28 @@ func TestCommandHubSlashDollarConflictAndIsolation(t *testing.T) {
 		t.Fatalf("expected deterministic conflict winner com.alpha.cmd, got %+v", got)
 	}
 
-	// 验证 / 命令、$ 命令与裸名匹配执行。
-	resp, matched, err := hub.Execute(context.Background(), "/ping", "now", "s1", "/work")
-	if err != nil || !matched || !resp.Handled || resp.Output != "com.alpha.cmd|/ping|now|s1|/work" {
-		t.Fatalf("unexpected /ping execution result: resp=%+v matched=%v err=%v", resp, matched, err)
+	// 验证 / 命令、$ 命令与裸名匹配执行，同时验证 ExecuteWithPlugin 返回实际执行命令的 PluginID。
+	execPID, resp, matched, err := hub.ExecuteWithPlugin(context.Background(), "/ping", "now", "s1", "/work")
+	if err != nil || !matched || execPID != "com.alpha.cmd" || !resp.Handled || resp.Output != "com.alpha.cmd|/ping|now|s1|/work" {
+		t.Fatalf("unexpected /ping ExecuteWithPlugin result: pid=%q resp=%+v matched=%v err=%v", execPID, resp, matched, err)
 	}
 	resp, matched, err = hub.Execute(context.Background(), "$status", "--short", "s1", "/work")
 	if err != nil || !matched || resp.Output != "com.alpha.cmd|$status|--short|s1|/work" {
 		t.Fatalf("unexpected $status execution result: resp=%+v matched=%v err=%v", resp, matched, err)
 	}
-	resp, matched, err = hub.Execute(context.Background(), "lint", "pkg", "s2", "/repo")
-	if err != nil || !matched || resp.Output != "com.beta.cmd|$lint|pkg|s2|/repo" {
-		t.Fatalf("bare name should match $lint when /lint absent: resp=%+v matched=%v err=%v", resp, matched, err)
+	execPID, resp, matched, err = hub.ExecuteWithPlugin(context.Background(), "lint", "pkg", "s2", "/repo")
+	if err != nil || !matched || execPID != "com.beta.cmd" || resp.Output != "com.beta.cmd|$lint|pkg|s2|/repo" {
+		t.Fatalf("bare name should match $lint when /lint absent: pid=%q resp=%+v matched=%v err=%v", execPID, resp, matched, err)
 	}
-	if _, matched, err := hub.Execute(context.Background(), "/missing", "", "s1", "/work"); err != nil || matched {
-		t.Fatalf("unknown command should return matched=false, err=nil; got matched=%v err=%v", matched, err)
+	if execPID, _, matched, err := hub.ExecuteWithPlugin(context.Background(), "/missing", "", "s1", "/work"); err != nil || matched || execPID != "" {
+		t.Fatalf("unknown command should return empty pid, matched=false, err=nil; got pid=%q matched=%v err=%v", execPID, matched, err)
 	}
 
 	// 注销高优先级插件后，同名 /ping 必须确定性回落到 com.beta.cmd。
 	hub.RemovePlugin("com.alpha.cmd")
-	resp, matched, err = hub.Execute(context.Background(), "/ping", "fallback", "s1", "/work")
-	if err != nil || !matched || resp.Output != "com.beta.cmd|/ping|fallback|s1|/work" {
-		t.Fatalf("expected fallback to com.beta.cmd after removal: resp=%+v matched=%v err=%v", resp, matched, err)
+	execPID, resp, matched, err = hub.ExecuteWithPlugin(context.Background(), "/ping", "fallback", "s1", "/work")
+	if err != nil || !matched || execPID != "com.beta.cmd" || resp.Output != "com.beta.cmd|/ping|fallback|s1|/work" {
+		t.Fatalf("expected fallback to com.beta.cmd after removal: pid=%q resp=%+v matched=%v err=%v", execPID, resp, matched, err)
 	}
 }
 

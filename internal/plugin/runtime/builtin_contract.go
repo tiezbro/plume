@@ -4,7 +4,6 @@ package pluginruntime
 import (
 	"context"
 	"io"
-	"io/fs"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
@@ -15,7 +14,6 @@ import (
 type BuiltinContractSpec struct {
 	Manifest  pluginapi.Manifest
 	RunStream func(ctx context.Context, in io.Reader, out io.Writer) error
-	UIFiles   fs.FS
 }
 
 // RegisterBuiltinContractPlugin 将编译期内置契约插件注册进插件微内核，并立即同步目录与全部运行子系统。
@@ -26,7 +24,6 @@ func (rt *Runtime) RegisterBuiltinContractPlugin(spec BuiltinContractSpec) error
 	if err := rt.host.RegisterInProcessPlugin(pluginhost.InProcessPluginSpec{
 		Manifest:  spec.Manifest,
 		RunStream: spec.RunStream,
-		UIFiles:   spec.UIFiles,
 	}); err != nil {
 		return err
 	}

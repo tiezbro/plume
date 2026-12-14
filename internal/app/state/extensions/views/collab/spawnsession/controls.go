@@ -468,7 +468,7 @@ func invokeOpenSession(v pluginsurface.View, targetSessionID, proposalID string,
 	}
 	var token string
 	if v.Gesture != nil {
-		tok, err := v.Gesture(rpcOpenSession, targetID)
+		tok, err := v.Gesture("openSession", targetID)
 		if err != nil {
 			if onError != nil {
 				onError(err.Error())

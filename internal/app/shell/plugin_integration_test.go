@@ -210,7 +210,9 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	h.app.pluginRT.Store(pluginRT)
 	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
-	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+	if err := h.app.initPluginUIManager(pluginRT, h.app.DataDir); err != nil {
+		t.Fatalf("initPluginUIManager failed: %v", err)
+	}
 
 	var evMu sync.Mutex
 	var events []pluginapi.HookEvent
@@ -589,9 +591,6 @@ type staticSlotTestFacade struct {
 
 func (*staticSlotTestFacade) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
 	return "", "", nil, false
-}
-func (*staticSlotTestFacade) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
-	return nil, 0, false, nil
 }
 func (*staticSlotTestFacade) MountUI(context.Context, string, pluginapi.UIMountRequest) (json.RawMessage, string, error) {
 	return nil, "inst-static-1", nil

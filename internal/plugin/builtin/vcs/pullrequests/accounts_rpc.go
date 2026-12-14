@@ -225,7 +225,7 @@ func (s *pluginServer) handleAccountsSave(
 		s.service.InvalidateAccountCache(saved.ID)
 	}
 
-	s.syncSurfacesAfterAccountMutation(ctx, host, "")
+	s.syncSurfacesAfterAccountMutation(ctx, host)
 	return encodeAccountsListResponse(s.service.Store().List())
 }
 
@@ -252,7 +252,7 @@ func (s *pluginServer) handleAccountsSetEnabled(
 	if !*in.Enabled {
 		s.service.InvalidateAccountCache(id)
 	}
-	s.syncSurfacesAfterAccountMutation(ctx, host, "")
+	s.syncSurfacesAfterAccountMutation(ctx, host)
 	return encodeAccountsListResponse(s.service.Store().List())
 }
 
@@ -277,7 +277,7 @@ func (s *pluginServer) handleAccountsDelete(
 		return pluginapi.UIRPCResponse{}, mapDomainErrToPluginErr(err)
 	}
 	s.service.InvalidateAccountCache(id)
-	s.syncSurfacesAfterAccountMutation(ctx, host, id)
+	s.syncSurfacesAfterAccountMutation(ctx, host)
 	return encodeAccountsListResponse(s.service.Store().List())
 }
 
@@ -504,15 +504,12 @@ func (s *pluginServer) buildPRDetailMetaResponse(accountID string, det PRDetail)
 	}
 }
 
-func (s *pluginServer) syncSurfacesAfterAccountMutation(ctx context.Context, host *pluginsdk.Host, deletedID string) {
+func (s *pluginServer) syncSurfacesAfterAccountMutation(ctx context.Context, host *pluginsdk.Host) {
 	// 因为锁序规定 mountMu 为叶子锁且不得在持 mountMu 时获取 opMu，所以先快照活跃原生表面再持 opMu 发布。
 	nativeTargets := s.mountedNativeSurfacesSnapshot()
 
 	s.opMu.Lock()
-	if deletedID != "" && s.form.EditingID == deletedID {
-		s.form = settingsFormState{Platform: PlatformGitHub}
-	}
-	// 账号持久化已提交，此处同步刷新旧设置文档、环境区与开始页及定向事件均属于最佳努力广播，不因未挂载覆盖成功写入结果。
+	// 账号持久化已提交，此处同步刷新环境区、开始页与定向原生事件均属于最佳努力广播，不因未挂载覆盖成功写入结果。
 	_ = s.publishAllSurfacesLocked(ctx, host)
 	s.publishAccountsChangedLocked(ctx, host, nativeTargets)
 	s.opMu.Unlock()

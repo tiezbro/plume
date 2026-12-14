@@ -1,4 +1,4 @@
-// scale_test.go 验证 1,000 条受管工作树列表下的 64 KiB/节点上限分页守卫、翻页绑定精度、
+// scale_test.go 验证 1,000 条受管工作树列表下的 worktree.list RPC 吞吐与显式 sessionId 定位、
 // ContractSpec 热重启收敛及多会话并发竞态安全（无固定休眠等待）。
 package worktree
 
@@ -8,17 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
-	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-func TestThousandManagedWorktreesScaleBudgetAndPagination(t *testing.T) {
+func TestThousandManagedWorktreesScaleListAndExplicitSessionTarget(t *testing.T) {
 	fb := newFakeWorktreeBackend()
 	fb.items = make([]pluginapi.WorktreeManagedItem, 1000)
 	for i := 0; i < 1000; i++ {
@@ -56,64 +54,48 @@ func TestThousandManagedWorktreesScaleBudgetAndPagination(t *testing.T) {
 		SurfaceID: SettingsSlotID,
 		SlotID:    SettingsSlotID,
 		Kind:      pluginapi.UISlotNativeSettings,
+		MountSeq:  1,
 	}); err != nil {
 		t.Fatalf("MountUI(1000 items) failed: %v", err)
 	}
-	pub, doc := waitForPublishedUI(t, h, "1000-item settings page 1", func(_ pluginapi.UIPublishBody, d uischema.Document) bool {
-		return d.Slot == uischema.SlotNativeSettings && d.Badge == "1000"
+	listResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: SettingsSlotID,
+		Method:    rpcMethodList,
+		Args:      json.RawMessage(`{"refresh":true}`),
 	})
+	if err != nil {
+		t.Fatalf("worktree.list(1000 items) failed: %v", err)
+	}
 	elapsed := time.Since(start)
-
-	if len(pub.Document) > uischema.MaxDocumentBytes {
-		t.Fatalf("settings document exceeded 64 KiB: %d bytes", len(pub.Document))
-	}
-	if err := doc.Validate(); err != nil {
-		t.Fatalf("1000-item settings document invalid: %v", err)
-	}
 	if elapsed > 2*time.Second {
-		t.Fatalf("1000-item settings projection too slow: %v", elapsed)
-	}
-	if _, ok := findNodeByID(doc.Nodes, actionPageNext); !ok {
-		t.Fatal("expected pagination next button for 1000-item list")
+		t.Fatalf("1000-item worktree.list too slow: %v", elapsed)
 	}
 
-	// 翻到第 2 页并对第 2 页首条（sess-0008）触发 item_merge_0，核验索引绑定精确命中 sess-0008。
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
-		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  actionPageNext,
-	}); err != nil {
-		t.Fatalf("page_next failed: %v", err)
+	var listOut pluginapi.WorktreeListResponse
+	if err := json.Unmarshal(listResp.Result, &listOut); err != nil || len(listOut.Items) != 1000 {
+		t.Fatalf("expected 1000 items from worktree.list, got len=%d err=%v", len(listOut.Items), err)
 	}
-	waitForPublishedUI(t, h, "1000-item settings page 2", func(p pluginapi.UIPublishBody, d uischema.Document) bool {
-		return d.Slot == uischema.SlotNativeSettings && strings.Contains(string(p.Document), "9-16 / 1000")
-	})
 
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
+	// 管理页操作严格以选中记录的显式 sessionId 定位，移除旧行下标动作 item_merge_0（D21/I24）。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
 		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  itemActionMergePrefix + "0",
+		Method:    "item_merge_0",
+	}); err == nil {
+		t.Fatal("removed row-index action item_merge_0 must fail")
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: SettingsSlotID,
+		Method:    rpcMethodMerge,
+		Args:      json.RawMessage(`{"sessionId":"sess-0008"}`),
 	}); err != nil {
-		t.Fatalf("item_merge_0 on page 2 failed: %v", err)
+		t.Fatalf("worktree.merge(sess-0008) failed: %v", err)
 	}
 	fb.mu.Lock()
 	mergedSID := fb.lastMergeReq.SessionID
 	fb.mu.Unlock()
 	if mergedSID != "sess-0008" {
-		t.Fatalf("expected page 2 item_merge_0 to target sess-0008, got %q", mergedSID)
+		t.Fatalf("expected merge to target sess-0008, got %q", mergedSID)
 	}
-
-	// 翻回第 1 页核验边界恢复。
-	if err := h.TriggerUIAction(pluginapi.UIActionRequest{
-		SurfaceID: SettingsSlotID,
-		SlotID:    SettingsSlotID,
-		ActionID:  actionPagePrev,
-	}); err != nil {
-		t.Fatalf("page_prev failed: %v", err)
-	}
-	waitForPublishedUI(t, h, "1000-item settings back to page 1", func(p pluginapi.UIPublishBody, d uischema.Document) bool {
-		return d.Slot == uischema.SlotNativeSettings && strings.Contains(string(p.Document), "1-8 / 1000")
-	})
 }
 
 func TestContractSpecRepeatedRestartAndConcurrentRace(t *testing.T) {

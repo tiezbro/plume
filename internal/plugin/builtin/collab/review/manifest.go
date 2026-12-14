@@ -1,5 +1,5 @@
 // manifest.go 定义 plume.review 的 v2 清单声明、工具 JSON Schema、双语界面文案、
-// native_settings 设置表单、通用 summaryCard 与 StartPaneItem 构造逻辑。
+// native_settings 设置表单与 StartPaneItem 构造逻辑。
 package review
 
 import (
@@ -15,21 +15,19 @@ import (
 )
 
 const (
-	defaultPluginVersion   = "1.0.0"
-	pluginPriority         = 40
-	settingsKVKey          = "settings"
-	settingsDocID          = "settings"
-	toolCardSlotID         = "review-brief-card"
-	startPaneSlotID        = "review-intent"
-	selectDefaultEffortID  = "default_effort"
-	openIntentActionID     = "open_intent"
-	openPreviewActionID    = "open_preview"
-	filePreviewTarget      = "file_preview"
-	reviewCommandName      = "review"
-	reviewCommandUsage     = "[target] [--effort low|medium|high] [--comment]"
-	briefCardMaxBgRunes    = 220
-	briefCardMaxFocusRunes = 180
-	startPaneSubMaxRunes   = 120
+	defaultPluginVersion  = "1.0.0"
+	pluginPriority        = 40
+	settingsKVKey         = "settings"
+	settingsDocID         = "settings"
+	toolCardSlotID        = "review-brief-card"
+	startPaneSlotID       = "review-intent"
+	selectDefaultEffortID = "default_effort"
+	openIntentActionID    = "open_intent"
+	openPreviewActionID   = "open_preview"
+	filePreviewTarget     = "file_preview"
+	reviewCommandName     = "review"
+	reviewCommandUsage    = "[target] [--effort low|medium|high] [--comment]"
+	startPaneSubMaxRunes  = 120
 )
 
 var briefInputSchema = json.RawMessage(`{
@@ -91,11 +89,6 @@ type reviewTexts struct {
 	briefFailed             string
 	briefTopLevelOnly       string
 	briefInvalidArgs        string
-	briefBackground         string
-	briefFocus              string
-	briefPlanBadge          string
-	previewIntentBtn        string
-	previewIntentTip        string
 	invalidArgsPrefix       string
 	delegateRequiredNotice  string
 	subagentSessionRejected string
@@ -121,11 +114,6 @@ func textsForLocale(locale string) reviewTexts {
 			briefFailed:             "Failed",
 			briefTopLevelOnly:       "Only top-level sessions can write a review brief",
 			briefInvalidArgs:        "Invalid review_brief arguments",
-			briefBackground:         "Background",
-			briefFocus:              "Focus",
-			briefPlanBadge:          "Approved Plan",
-			previewIntentBtn:        "Preview intent.md",
-			previewIntentTip:        "Open review brief intent.md in the preview panel",
 			invalidArgsPrefix:       "Invalid /review arguments: ",
 			delegateRequiredNotice:  "Subagents are disabled. Enable subagents in Settings › Agents before running /review.",
 			subagentSessionRejected: "Cannot run /review inside a subagent session to review its own changes. Return to the main conversation first.",
@@ -149,11 +137,6 @@ func textsForLocale(locale string) reviewTexts {
 		briefFailed:             "写入失败",
 		briefTopLevelOnly:       "仅顶层会话可写入审阅简报",
 		briefInvalidArgs:        "review_brief 参数无效",
-		briefBackground:         "背景",
-		briefFocus:              "关注点",
-		briefPlanBadge:          "含已批准计划",
-		previewIntentBtn:        "预览 intent.md",
-		previewIntentTip:        "在右侧预览面板打开审阅简报 intent.md",
 		invalidArgsPrefix:       "/review 参数无效：",
 		delegateRequiredNotice:  "当前未启用子智能体，请前往「设置 › 智能体」开启子智能体后再运行 /review。",
 		subagentSessionRejected: "子智能体会话不支持审阅自身改动，请回到主对话后执行 /review。",
@@ -286,14 +269,12 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotToolCard,
-				ID:           toolCardSlotID,
-				Title:        "审阅简报",
-				Icon:         "search",
-				Tools:        []string{BriefToolName},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewSummaryCard,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotToolCard,
+				ID:    toolCardSlotID,
+				Title: "审阅简报",
+				Icon:  "search",
+				Tools: []string{BriefToolName},
+				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotNativeSettings,
@@ -395,79 +376,6 @@ func readStringValue(values map[string]json.RawMessage, keys ...string) (string,
 		return s, true, nil
 	}
 	return "", false, nil
-}
-
-func buildSummaryCard(locale string, det BriefDetails) *SummaryCard {
-	txt := textsForLocale(locale)
-	var badges []SummaryCardBadge
-	if det.FileCount > 0 {
-		badges = append(badges, SummaryCardBadge{
-			Label: fileCountLabel(txt, det.FileCount),
-			Tone:  string(uischema.ToneNeutral),
-		})
-	}
-	if det.HasApprovedPlan {
-		badges = append(badges, SummaryCardBadge{
-			Label: txt.briefPlanBadge,
-			Tone:  string(uischema.ToneInfo),
-		})
-	}
-
-	var fields []SummaryCardField
-	if bg := strings.TrimSpace(det.Background); bg != "" {
-		fields = append(fields, SummaryCardField{
-			Label: txt.briefBackground,
-			Value: truncateRunes(bg, briefCardMaxBgRunes),
-		})
-	}
-	if focus := strings.TrimSpace(det.Focus); focus != "" {
-		fields = append(fields, SummaryCardField{
-			Label: txt.briefFocus,
-			Value: truncateRunes(focus, briefCardMaxFocusRunes),
-		})
-	}
-
-	items := append([]string(nil), det.Files...)
-	writtenPath := strings.TrimSpace(det.Path)
-	if writtenPath == "" {
-		writtenPath = IntentRelPath
-	}
-
-	primaryAction := &SummaryCardAction{
-		ID:         "preview-intent",
-		Label:      txt.previewIntentBtn,
-		Icon:       "eye",
-		Tooltip:    txt.previewIntentTip,
-		HostAction: string(uischema.HostActionOpenPanel),
-		Target:     filePreviewTarget,
-		TargetKind: filePreviewTarget,
-		TargetPath: writtenPath,
-		Payload:    map[string]any{"path": writtenPath},
-	}
-	linkAction := &SummaryCardAction{
-		ID:         "open-intent-link",
-		Label:      IntentRelPath,
-		Icon:       "file-text",
-		Tooltip:    txt.previewIntentTip,
-		HostAction: string(uischema.HostActionOpenPanel),
-		Target:     filePreviewTarget,
-		TargetKind: filePreviewTarget,
-		TargetPath: writtenPath,
-		Payload:    map[string]any{"path": writtenPath},
-	}
-
-	return &SummaryCard{
-		Title:         txt.briefTitle,
-		Icon:          "search",
-		Status:        txt.briefReady,
-		StatusTone:    string(uischema.ToneSuccess),
-		Badges:        badges,
-		Fields:        fields,
-		Items:         items,
-		Preview:       IntentRelPath,
-		PrimaryAction: primaryAction,
-		LinkAction:    linkAction,
-	}
 }
 
 func buildStartPaneItem(locale, sessionID string, det BriefDetails) uischema.StartPaneItem {

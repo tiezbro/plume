@@ -1,4 +1,4 @@
-// views_device.go 定义 diff_workspace 与 media_gallery 通用宿主原生视图原型、ui.rpc 强类型 DTO、
+// views_device.go 定义 diff_workspace 与 media_gallery 标准 ui.rpc 强类型 DTO、
 // media.rw 元数据列表 DTO 及分页与安全边界校验函数（零具体业务/PluginID 绑定）。
 package pluginapi
 
@@ -11,35 +11,29 @@ import (
 	"github.com/wJiaaa/plume/pkg/internal/manifestcheck"
 )
 
-// NativeViewDiffWorkspace 等常量扩展通用原生视图原型枚举、标准 ui.rpc 方法名及分页与文本安全边界。
+// DiffWorkspaceRPCList 等常量定义差异工作台与媒体画廊标准 ui.rpc 方法名及分页与文本安全边界。
 const (
-	NativeViewDiffWorkspace    NativeViewKind = "diff_workspace"
-	NativeViewMediaGallery     NativeViewKind = "media_gallery"
-	DiffWorkspaceRPCList                      = "diff_workspace.list"
-	DiffWorkspaceRPCDetail                    = "diff_workspace.detail"
-	DiffWorkspaceRPCPatch                     = "diff_workspace.patch"
-	DiffWorkspaceRPCAction                    = "diff_workspace.action"
-	MediaGalleryRPCList                       = "media_gallery.list"
-	MediaGalleryRPCDetail                     = "media_gallery.detail"
-	MediaGalleryRPCAction                     = "media_gallery.action"
-	DefaultViewListLimit                      = 50
-	MaxViewListLimit                          = 200
-	MaxViewPathBytes                          = 512
-	MaxViewURLLen                             = 2048
-	MaxDiffWorkspaceFiles                     = 500
-	MaxDiffWorkspacePatchBytes                = 192 * 1024
-	MaxAttachMediaRefs                        = 16
-	MaxViewActions                            = 32
-	MaxViewBadges                             = 16
-	MaxViewMetaEntries                        = 32
-	MaxViewTextBytes                          = 64 * 1024
-	MaxViewShortTextRunes                     = 256
-	MaxViewTitleRunes                         = 512
+	DiffWorkspaceRPCList       = "diff_workspace.list"
+	DiffWorkspaceRPCDetail     = "diff_workspace.detail"
+	DiffWorkspaceRPCPatch      = "diff_workspace.patch"
+	DiffWorkspaceRPCAction     = "diff_workspace.action"
+	MediaGalleryRPCList        = "media_gallery.list"
+	MediaGalleryRPCDetail      = "media_gallery.detail"
+	MediaGalleryRPCAction      = "media_gallery.action"
+	DefaultViewListLimit       = 50
+	MaxViewListLimit           = 200
+	MaxViewPathBytes           = 512
+	MaxViewURLLen              = 2048
+	MaxDiffWorkspaceFiles      = 500
+	MaxDiffWorkspacePatchBytes = 192 * 1024
+	MaxAttachMediaRefs         = 16
+	MaxViewActions             = 32
+	MaxViewBadges              = 16
+	MaxViewMetaEntries         = 32
+	MaxViewTextBytes           = 64 * 1024
+	MaxViewShortTextRunes      = 256
+	MaxViewTitleRunes          = 512
 )
-
-func isDeviceNativeViewKind(k NativeViewKind) bool {
-	return k == NativeViewDiffWorkspace || k == NativeViewMediaGallery || k == NativeViewTerminalSession
-}
 
 // DiffWorkspaceBadge 描述差异工作台条目上展示的通用语义徽章。
 type DiffWorkspaceBadge struct {

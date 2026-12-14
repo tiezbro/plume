@@ -5,13 +5,17 @@ package pluginruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -38,6 +42,53 @@ const (
 	portableCollabThirdPartyKeyID = "third-party-collab-k1"
 	portableSpoofCollabID         = "plume.spoof-collab"
 )
+
+// attachPortableStubHTMLSlots 为外置市场包中尚未声明 HTML Entry 的第一层可挂载槽位补齐最小隔离 HTML 入口与 SHA-256 资产清单，
+// 同时验证未补齐空入口的外置清单会被 ParseManifest 严格拒载。
+func attachPortableStubHTMLSlots(m pluginapi.Manifest) (pluginapi.Manifest, fs.FS) {
+	uiMap := fstest.MapFS{}
+	slots := slices.Clone(m.UISlots)
+	assets := slices.Clone(m.UIAssets)
+	for i := range slots {
+		if !pluginapi.IsMountableViewSlot(slots[i].Kind) || strings.TrimSpace(slots[i].Entry) != "" {
+			continue
+		}
+		entry := "ui/" + slots[i].ID + ".html"
+		body := []byte("<!doctype html><html><body>" + slots[i].ID + "</body></html>")
+		sum := sha256.Sum256(body)
+		slots[i].Entry = entry
+		uiMap[entry] = &fstest.MapFile{Data: body}
+		assets = append(assets, pluginapi.AssetDigest{
+			Path:   entry,
+			SHA256: hex.EncodeToString(sum[:]),
+			Size:   int64(len(body)),
+		})
+	}
+	m.UISlots = slots
+	m.UIAssets = assets
+	if len(uiMap) == 0 {
+		return m, nil
+	}
+	return m, uiMap
+}
+
+func assertExternalEmptyMountableRejected(t *testing.T, rawManifest pluginapi.Manifest) {
+	t.Helper()
+	ext := rawManifest
+	ext.ID = "com.plumeai.reject-" + strings.TrimPrefix(rawManifest.ID, "plume.")
+	ext.Artifacts = map[string]pluginapi.Artifact{
+		pluginhost.CurrentPlatform(): {
+			Path:   "bin/" + pluginhost.CurrentPlatform() + "/plugin",
+			SHA256: strings.Repeat("a", 64),
+			Size:   1024,
+		},
+	}
+	raw, err := json.Marshal(ext)
+	e2eMust(t, err, "marshal empty-entry external manifest "+ext.ID)
+	if _, err := pluginapi.ParseManifest(raw); err == nil {
+		t.Fatalf("external manifest %q with empty-entry mountable slot must be rejected by ParseManifest", ext.ID)
+	}
+}
 
 type portabilityReviewSessionOps struct {
 	scratchMgr *scratch.Manager
@@ -286,12 +337,11 @@ func assertReviewBriefEndToEnd(
 		det.BytesWritten <= 0 {
 		t.Fatalf("unexpected review.BriefDetails: %+v", det)
 	}
-	if det.SummaryCard == nil ||
-		det.SummaryCard.StatusTone != string(uischema.ToneSuccess) ||
-		det.SummaryCard.PrimaryAction == nil ||
-		det.SummaryCard.PrimaryAction.HostAction != string(uischema.HostActionOpenPanel) ||
-		det.SummaryCard.LinkAction == nil {
-		t.Fatalf("unexpected review_brief summaryCard: %+v", det.SummaryCard)
+	if strings.Contains(string(out.Details), `"summaryCard"`) {
+		t.Fatalf("review_brief details must not contain legacy summaryCard: %s", string(out.Details))
+	}
+	if det.Path == "" || det.Background == "" || det.Focus != focusMarker || len(det.Files) != 2 {
+		t.Fatalf("unexpected review.BriefDetails business fields: %+v", det)
 	}
 
 	sessionScratchDir, err := scratchMgr.EnsureSessionDir(fix.originSess.ID)
@@ -470,12 +520,11 @@ func assertSessionsReadSendAndIntercept(
 		sendDet.Fate != string(delivery.LetterQueued) {
 		t.Fatalf("unexpected SendMessageDetails: %+v", sendDet)
 	}
-	if sendDet.SummaryCard == nil ||
-		sendDet.SummaryCard.PrimaryAction == nil ||
-		sendDet.SummaryCard.PrimaryAction.HostAction != string(uischema.HostActionOpenSession) ||
-		sendDet.SummaryCard.PrimaryAction.Target != fix.workerSess.ID ||
-		sendDet.SummaryCard.PrimaryAction.TargetSessionID != fix.workerSess.ID {
-		t.Fatalf("unexpected send_message summaryCard jump action: %+v", sendDet.SummaryCard)
+	if strings.Contains(string(sendOut.Details), `"summaryCard"`) {
+		t.Fatalf("send_message details must not contain legacy summaryCard: %s", string(sendOut.Details))
+	}
+	if sendDet.Body != letterBody || sendDet.IsError {
+		t.Fatalf("unexpected send_message business details: %+v", sendDet)
 	}
 
 	rec, foundRec := ledger.Get(sendDet.LetterID)
@@ -666,7 +715,8 @@ func main() {
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
 	}, nil)
-	installOfficialSignedPlumePlugin(t, pluginsDir, spoofManifest, reviewBin, reviewSHA, nil, portableCollabThirdPartyKeyID, thirdPartyPriv)
+	spoofManifest, spoofUI := attachPortableStubHTMLSlots(spoofManifest)
+	installOfficialSignedPlumePlugin(t, pluginsDir, spoofManifest, reviewBin, reviewSHA, spoofUI, portableCollabThirdPartyKeyID, thirdPartyPriv)
 
 	sandboxLauncher := newRealSandboxLauncher(t)
 	var surfMu sync.Mutex
@@ -770,7 +820,8 @@ func main() {
 		Version: "2.0.0",
 		API:     pluginapi.V2_2Range,
 	}, nil)
-	installOfficialSignedPlumePlugin(t, pluginsDir, thirdPartyReviewV2, reviewBin, reviewSHA, nil, portableCollabThirdPartyKeyID, thirdPartyPriv)
+	thirdPartyReviewV2, thirdPartyReviewUI := attachPortableStubHTMLSlots(thirdPartyReviewV2)
+	installOfficialSignedPlumePlugin(t, pluginsDir, thirdPartyReviewV2, reviewBin, reviewSHA, thirdPartyReviewUI, portableCollabThirdPartyKeyID, thirdPartyPriv)
 	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync after third-party plume.review@2.0.0")
 	assertFallbackToBuiltinInProcess(t, rt, review.PluginID, "1.0.0")
 	if stats := rt.Host().Stats(); stats.RunningProcs != 0 {
@@ -778,19 +829,23 @@ func main() {
 	}
 
 	// 3. 官方 Ed25519 签名 1.1.0 自动接替内置，并在真实 SandboxLauncher 下跑通全套端到端业务。
-	_, officialReviewV11 := review.NewServer(pluginapi.Identity{
+	_, rawOfficialReviewV11 := review.NewServer(pluginapi.Identity{
 		ID:      review.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
 	}, nil)
-	installOfficialSignedPlumePlugin(t, pluginsDir, officialReviewV11, reviewBin, reviewSHA, nil, portableCollabOfficialKeyID, officialPriv)
+	assertExternalEmptyMountableRejected(t, rawOfficialReviewV11)
+	officialReviewV11, officialReviewUI := attachPortableStubHTMLSlots(rawOfficialReviewV11)
+	installOfficialSignedPlumePlugin(t, pluginsDir, officialReviewV11, reviewBin, reviewSHA, officialReviewUI, portableCollabOfficialKeyID, officialPriv)
 
-	_, officialSessionsV11 := sessions.NewServer(pluginapi.Identity{
+	_, rawOfficialSessionsV11 := sessions.NewServer(pluginapi.Identity{
 		ID:      sessions.PluginID,
 		Version: "1.1.0",
 		API:     pluginapi.V2_2Range,
 	})
-	installOfficialSignedPlumePlugin(t, pluginsDir, officialSessionsV11, sessionsBin, sessionsSHA, nil, portableCollabOfficialKeyID, officialPriv)
+	assertExternalEmptyMountableRejected(t, rawOfficialSessionsV11)
+	officialSessionsV11, officialSessionsUI := attachPortableStubHTMLSlots(rawOfficialSessionsV11)
+	installOfficialSignedPlumePlugin(t, pluginsDir, officialSessionsV11, sessionsBin, sessionsSHA, officialSessionsUI, portableCollabOfficialKeyID, officialPriv)
 
 	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync for official 1.1.0 supersede")
 	reviewPID := assertOfficialMarketSupersedesBuiltin(t, rt, review.PluginID, "1.1.0")
@@ -824,7 +879,7 @@ func main() {
 	assertSessionsReadSendAndIntercept(t, ctx, rt, agentReg, hub, ledger, wokeCh, fix)
 
 	// 4. 对抗检查 2：用第三方密钥签发的更高版本 plume.review@2.0.0 覆写磁盘后绝不接替（无损回落内置 1.0.0）。
-	installOfficialSignedPlumePlugin(t, pluginsDir, thirdPartyReviewV2, reviewBin, reviewSHA, nil, portableCollabThirdPartyKeyID, thirdPartyPriv)
+	installOfficialSignedPlumePlugin(t, pluginsDir, thirdPartyReviewV2, reviewBin, reviewSHA, thirdPartyReviewUI, portableCollabThirdPartyKeyID, thirdPartyPriv)
 	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync after overwriting with third-party 2.0.0")
 	assertFallbackToBuiltinInProcess(t, rt, review.PluginID, "1.0.0")
 	assertCatalogPhaseReady(t, rt, review.PluginID, pluginhost.OriginBuiltin)

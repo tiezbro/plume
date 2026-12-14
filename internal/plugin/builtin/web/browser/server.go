@@ -12,7 +12,6 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
-	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
 const (
@@ -70,21 +69,15 @@ type browserPlugin struct {
 	readyCh   chan struct{}
 
 	// mu 仅保护内存状态快照，严禁在持锁期间调用 host.WebBrowser() / host.PublishUI() / host.HostAction()。
-	mu                  sync.Mutex
-	host                *pluginsdk.Host
-	locale              string
-	sessions            map[string]*sessionState
-	mountedPanels       map[string]surfaceMountState
-	mountedSettings     map[string]surfaceMountState
-	settings            pluginapi.BrowserSettingsView
-	settingsLoaded      bool
-	settingsStatus      string
-	settingsTone        uischema.Tone
-	confirmSyncPending  bool
-	confirmClearPending bool
-	profileOptToDir     map[string]string
-	bookmarkCtrlToKey   map[string]string
-	approvalSeq         uint64
+	mu              sync.Mutex
+	host            *pluginsdk.Host
+	locale          string
+	sessions        map[string]*sessionState
+	mountedPanels   map[string]surfaceMountState
+	mountedSettings map[string]surfaceMountState
+	settings        pluginapi.BrowserSettingsView
+	settingsLoaded  bool
+	approvalSeq     uint64
 
 	// pubMu 串行化单调递增 revision 与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
@@ -98,15 +91,13 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	srv := pluginsdk.New(normID)
 
 	p := &browserPlugin{
-		readyCh:           make(chan struct{}),
-		locale:            srv.Locale(),
-		sessions:          make(map[string]*sessionState),
-		mountedPanels:     make(map[string]surfaceMountState),
-		mountedSettings:   make(map[string]surfaceMountState),
-		settings:          defaultSettingsView(),
-		profileOptToDir:   make(map[string]string),
-		bookmarkCtrlToKey: make(map[string]string),
-		revs:              make(map[string]uint64),
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		sessions:        make(map[string]*sessionState),
+		mountedPanels:   make(map[string]surfaceMountState),
+		mountedSettings: make(map[string]surfaceMountState),
+		settings:        defaultSettingsView(),
+		revs:            make(map[string]uint64),
 	}
 
 	// 以下注册均在未启动的新 Server 上绑定已静态预校验的 Schema 与非空回调，不会返回注册错误。
@@ -155,8 +146,8 @@ func (p *browserPlugin) handleStarted(ctx context.Context, host *pluginsdk.Host)
 		}
 		p.mu.Unlock()
 
-		// 启动期尽力拉取持久化浏览器设置并发布初始 native_settings；若宿主尚未就绪则在 ui.mount 重试。
-		_ = p.refreshAndPublishSettings(ctx, host, false)
+		// 启动期尽力预热持久化浏览器设置缓存；若宿主尚未就绪则在 ui.mount / browser.settings 重试。
+		p.refreshSettingsCache(ctx, host, false)
 	})
 }
 
@@ -230,7 +221,8 @@ func (p *browserPlugin) handleUIMount(ctx context.Context, req pluginapi.UIMount
 			p.mountedSettings[surfaceID] = cur
 		}
 		p.mu.Unlock()
-		return p.refreshAndPublishSettings(ctx, targetHost, true)
+		p.refreshSettingsCache(ctx, targetHost, true)
+		return nil
 
 	case req.Kind == pluginapi.UISlotPanel || req.SlotID == PanelSlotID:
 		surfaceID := firstNonEmpty(req.SurfaceID, PanelSlotID)
@@ -293,9 +285,6 @@ func (p *browserPlugin) handleLocaleChanged(ctx context.Context, locale string, 
 	}
 	p.mu.Unlock()
 
-	if err := p.publishCachedSettings(ctx, targetHost); err != nil {
-		return err
-	}
 	sort.Slice(activeSessions, func(i, j int) bool { return activeSessions[i].sid < activeSessions[j].sid })
 	for _, item := range activeSessions {
 		_ = p.syncSessionStartPaneItem(ctx, targetHost, item.sid, item.tabs)

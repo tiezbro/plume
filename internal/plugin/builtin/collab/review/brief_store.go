@@ -1,5 +1,5 @@
 // brief_store.go 负责审阅简报的结构化入参解析（柔性字符串/数组兼容）、用户原话裁剪、
-// 通用 summaryCard 摘要结构定义以及 review/intent.md Markdown 渲染（纯标准库，零内部包与磁盘 I/O 依赖）。
+// 审阅简报业务详情定义以及 review/intent.md Markdown 渲染（纯标准库，零内部包与磁盘 I/O 依赖）。
 package review
 
 import (
@@ -39,65 +39,25 @@ type ApprovedPlanSummary struct {
 	Notes string `json:"notes,omitempty"`
 }
 
-// SummaryCardBadge 描述宿主通用 NativeViewSummaryCard 头部展示的单条语义标签。
-type SummaryCardBadge struct {
-	Label string `json:"label"`
-	Tone  string `json:"tone,omitempty"`
-}
-
-// SummaryCardField 描述宿主通用 NativeViewSummaryCard 正文区的单条键值字段。
-type SummaryCardField struct {
-	Label string `json:"label"`
-	Value string `json:"value"`
-}
-
-// SummaryCardAction 描述宿主通用 NativeViewSummaryCard 的主操作按钮或路径链接动作。
-type SummaryCardAction struct {
-	ID         string         `json:"id"`
-	Label      string         `json:"label"`
-	Icon       string         `json:"icon,omitempty"`
-	Tooltip    string         `json:"tooltip,omitempty"`
-	HostAction string         `json:"hostAction,omitempty"`
-	Target     string         `json:"target,omitempty"`
-	TargetKind string         `json:"targetKind,omitempty"`
-	TargetPath string         `json:"targetPath,omitempty"`
-	Payload    map[string]any `json:"payload,omitempty"`
-}
-
-// SummaryCard 是面向宿主通用 NativeViewSummaryCard 渲染器的声明式摘要卡片载荷。
-type SummaryCard struct {
-	Title         string             `json:"title"`
-	Icon          string             `json:"icon,omitempty"`
-	Status        string             `json:"status,omitempty"`
-	StatusTone    string             `json:"statusTone,omitempty"`
-	Badges        []SummaryCardBadge `json:"badges,omitempty"`
-	Fields        []SummaryCardField `json:"fields,omitempty"`
-	Items         []string           `json:"items,omitempty"`
-	Preview       string             `json:"preview,omitempty"`
-	PrimaryAction *SummaryCardAction `json:"primaryAction,omitempty"`
-	LinkAction    *SummaryCardAction `json:"linkAction,omitempty"`
-}
-
-// BriefDetails 是 review_brief 序列化到 ToolResult.Details 的结构化摘要，
-// 同时携带通用 summaryCard 供宿主 NativeViewSummaryCard 原生渲染。
+// BriefDetails 是 review_brief 序列化到 ToolResult.Details 的结构化业务摘要，
+// 供宿主原生视图 review-brief-card 直接消费渲染。
 type BriefDetails struct {
-	Path              string       `json:"path"`
-	RelPath           string       `json:"relPath"`
-	SessionID         string       `json:"sessionId,omitempty"`
-	Background        string       `json:"background,omitempty"`
-	Decisions         string       `json:"decisions,omitempty"`
-	Implementation    string       `json:"implementation,omitempty"`
-	Files             []string     `json:"files,omitempty"`
-	FileCount         int          `json:"fileCount"`
-	OutOfScope        string       `json:"outOfScope,omitempty"`
-	Unverified        string       `json:"unverified,omitempty"`
-	Focus             string       `json:"focus,omitempty"`
-	UserUtterances    int          `json:"userUtterances"`
-	HasApprovedPlan   bool         `json:"hasApprovedPlan"`
-	ApprovedPlanTitle string       `json:"approvedPlanTitle,omitempty"`
-	ApprovedPlanFile  string       `json:"approvedPlanFile,omitempty"`
-	BytesWritten      int          `json:"bytesWritten"`
-	SummaryCard       *SummaryCard `json:"summaryCard,omitempty"`
+	Path              string   `json:"path"`
+	RelPath           string   `json:"relPath"`
+	SessionID         string   `json:"sessionId,omitempty"`
+	Background        string   `json:"background,omitempty"`
+	Decisions         string   `json:"decisions,omitempty"`
+	Implementation    string   `json:"implementation,omitempty"`
+	Files             []string `json:"files,omitempty"`
+	FileCount         int      `json:"fileCount"`
+	OutOfScope        string   `json:"outOfScope,omitempty"`
+	Unverified        string   `json:"unverified,omitempty"`
+	Focus             string   `json:"focus,omitempty"`
+	UserUtterances    int      `json:"userUtterances"`
+	HasApprovedPlan   bool     `json:"hasApprovedPlan"`
+	ApprovedPlanTitle string   `json:"approvedPlanTitle,omitempty"`
+	ApprovedPlanFile  string   `json:"approvedPlanFile,omitempty"`
+	BytesWritten      int      `json:"bytesWritten"`
 }
 
 // ParseBriefInput 解析并规范化 review_brief 的 JSON 入参（兼容字符串或字符串数组形式的文本字段）。

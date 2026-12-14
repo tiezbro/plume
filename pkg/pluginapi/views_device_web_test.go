@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestWebCapabilitiesNativeViewAndConstants(t *testing.T) {
+func TestWebCapabilitiesAndConstants(t *testing.T) {
 	for _, cap := range []Capability{CapWebPreview, CapBrowser} {
 		if !ValidCapability(cap) {
 			t.Fatalf("expected capability %q valid", cap)
@@ -19,9 +19,6 @@ func TestWebCapabilitiesNativeViewAndConstants(t *testing.T) {
 	}
 	if CapWebPreview != "web.preview" || CapBrowser != "web.browser" {
 		t.Fatalf("unexpected web capability names: %q %q", CapWebPreview, CapBrowser)
-	}
-	if NativeViewWebSurface != "web_surface" || !ValidNativeViewKind(NativeViewWebSurface) {
-		t.Fatalf("expected NativeViewWebSurface=%q valid", NativeViewWebSurface)
 	}
 
 	previewActions := map[string]string{
@@ -65,9 +62,10 @@ func TestWebCapabilitiesNativeViewAndConstants(t *testing.T) {
 		Kind:         UISlotPanel,
 		ID:           "web-surface-panel",
 		Title:        "Web Surface",
-		Presentation: PresentationHostNative,
-		NativeView:   NativeViewWebSurface,
+		Presentation: PresentationHTML,
+		Entry:        "ui/web.html",
 	}})
+	m.UIAssets = []AssetDigest{{Path: "ui/web.html", SHA256: strings.Repeat("b", 64)}}
 	m.Capabilities = []CapabilityGrant{
 		{Name: CapWebPreview, Reason: "render interactive previews"},
 		{Name: CapBrowser, Reason: "control built-in browser"},
@@ -78,10 +76,15 @@ func TestWebCapabilitiesNativeViewAndConstants(t *testing.T) {
 	}
 	parsed, err := ParseManifest(raw)
 	if err != nil {
-		t.Fatalf("ParseManifest with CapWebPreview + CapBrowser + web_surface failed: %v", err)
+		t.Fatalf("ParseManifest with CapWebPreview + CapBrowser failed: %v", err)
 	}
-	if len(parsed.Capabilities) != 2 || parsed.UISlots[0].NativeView != NativeViewWebSurface {
+	if len(parsed.Capabilities) != 2 || parsed.UISlots[0].Entry != "ui/web.html" {
 		t.Fatalf("unexpected parsed manifest: %+v", parsed)
+	}
+
+	badRaw := `{"manifestVersion":2,"id":"com.acme.web","version":"1.0.0","displayName":"Web","api":{"major":2,"minMinor":0,"maxMinor":2},"runtime":"node","artifacts":{"any":{"path":"dist/index.mjs","sha256":"` + strings.Repeat("a", 64) + `"}},"uiSlots":[{"kind":"panel","id":"web-surface-panel","presentation":"host_native","nativeView":"web_surface"}]}`
+	if _, err := ParseManifest([]byte(badRaw)); err == nil {
+		t.Fatal("expected retired host_native/web_surface rejected")
 	}
 }
 

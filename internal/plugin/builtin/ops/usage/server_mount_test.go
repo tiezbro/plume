@@ -19,7 +19,7 @@ import (
 func TestServerColdMountRemountAndStaleUnmountProtection(t *testing.T) {
 	loc := time.UTC
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, loc)
-	srv, _, _, svc := newServerAndServiceWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	srv, _, svc := newServerAndServiceWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
 	h := plugintest.New(t, srv,
 		plugintest.WithCapabilities(
 			pluginapi.CapUsageScan,
@@ -156,7 +156,7 @@ func TestServerColdMountRemountAndStaleUnmountProtection(t *testing.T) {
 func TestServerUnmountCancelsInFlightQuery(t *testing.T) {
 	loc := time.UTC
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, loc)
-	srv, _, _, _ := newServerAndServiceWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	srv, _, _ := newServerAndServiceWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
 
 	scanStarted := make(chan struct{})
 	scanCancelled := make(chan struct{})
@@ -237,7 +237,7 @@ func TestServerDeletedSessionPreservedInQueryAndExportCSV(t *testing.T) {
 	}
 
 	var exportedCSV string
-	srv, _, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	srv, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
 	h := plugintest.New(t, srv,
 		plugintest.WithCapabilities(
 			pluginapi.CapUsageScan,

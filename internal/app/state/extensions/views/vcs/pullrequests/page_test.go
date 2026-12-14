@@ -385,8 +385,11 @@ func TestPageVisualRenderParityAndSignedOutEmptyStates(t *testing.T) {
 	if emptyRPC.openSettingsCt != 1 {
 		t.Fatalf("期望触发 1 次 pr.open_settings，got=%d", emptyRPC.openSettingsCt)
 	}
-	if len(emptyRPC.openSettingsToks) != 1 || emptyRPC.openSettingsToks[0] != "tok-openSettings" {
-		t.Fatalf("pr.open_settings 必须携带 v.Gesture(openSettings) 令牌，got=%v", emptyRPC.openSettingsToks)
+	if len(emptyRPC.openSettingsToks) != 1 || emptyRPC.openSettingsToks[0] != "tok-openPanel" {
+		t.Fatalf("pr.open_settings 必须携带 v.Gesture(openPanel, settings) 令牌，got=%v", emptyRPC.openSettingsToks)
+	}
+	if len(emptyRPC.gestureCalls) != 1 || emptyRPC.gestureCalls[0] != "openPanel:settings" {
+		t.Fatalf("pr.open_settings 手势必须精确绑定 openPanel:settings，got=%v", emptyRPC.gestureCalls)
 	}
 	// 打开设置报错不得静默吞掉，应就地可见提示。
 	emptyRPC.openSettingsErr = errors.New("settings action blocked")

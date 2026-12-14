@@ -430,10 +430,9 @@ func TestWorktreeMountFailureNoLeakAndNewSessionNoActiveFallback(t *testing.T) {
 			actionsBefore, actionsAfter, pubBefore, len(h.PublishedUIs()))
 	}
 
-	// 白盒直测字面量 SessionID==""（不经 plugintest 默认填充），确认仅登记 projectId 表面且绝不读取 activeSessionID。
+	// 白盒直测字面量 SessionID==""（不经 plugintest 默认填充），确认仅登记 projectId 表面且绝不触发无关会话探测。
 	directSvc := &worktreeService{
 		readyCh:         make(chan struct{}),
-		activeSessionID: "s-active",
 		mountedSurfaces: make(map[string]mountedSurface),
 	}
 	close(directSvc.readyCh)

@@ -3,7 +3,7 @@
  * 与 Go 契约子模块 `pkg/pluginapi` 和 `pkg/uischema` 严格 1:1 对齐，零第三方运行时依赖。
  */
 
-import type { NativeViewKind, StartPaneItem, UISlotPresentation } from "./peer.ts";
+import type { StartPaneItem, UISlotPresentation } from "./peer.ts";
 
 export const PROTOCOL_VERSION = 2 as const;
 export const MANIFEST_VERSION = 2 as const;
@@ -526,7 +526,6 @@ export interface UISlotDecl {
   title?: string;
   entry?: string;
   presentation?: UISlotPresentation;
-  nativeView?: NativeViewKind;
   icon?: string;
   pageId?: string;
   extensions?: string[];

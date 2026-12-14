@@ -181,14 +181,20 @@ func TestCmdKCommandsHookEventsAndLocaleSwitch(t *testing.T) {
 	if err != nil || !openRes.Handled {
 		t.Fatalf("执行 /scheduled 失败: res=%+v err=%v", openRes, err)
 	}
-	foundCmdOpen := false
+	var openPayload struct {
+		Action string `json:"action"`
+		PageID string `json:"pageId"`
+	}
+	if err := json.Unmarshal(openRes.Data, &openPayload); err != nil {
+		t.Fatalf("解码 /scheduled 响应 Data 失败: %v (raw=%s)", err, string(openRes.Data))
+	}
+	if openPayload.Action != actionOpenPage || openPayload.PageID != RailPageID {
+		t.Fatalf("期望 /scheduled 返回 open_page/scheduled，got=%+v", openPayload)
+	}
 	for _, act := range h.HostActions() {
 		if act.Kind == uischema.HostActionOpenPanel && act.Target == RailPageID {
-			foundCmdOpen = true
+			t.Fatalf("/scheduled 命令不得在无交互手势令牌时发送 HostActionOpenPanel，actions=%+v", h.HostActions())
 		}
-	}
-	if !foundCmdOpen {
-		t.Fatalf("期望 /scheduled 触发 HostActionOpenPanel(scheduled)，actions=%+v", h.HostActions())
 	}
 
 	checkRes, err := h.ExecCommand(pluginapi.CommandExecRequest{Command: cmdCheckDue, Prefix: "/"})

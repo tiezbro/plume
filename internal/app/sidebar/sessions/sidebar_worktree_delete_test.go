@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
+	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -168,6 +169,81 @@ func TestSessionDeleteDialogCoordinatorDirtyWorktreeWhenPluginDisabled(t *testin
 		if !strings.Contains(joined, want) {
 			t.Fatalf("删除确认弹窗应展示 %q，实际文本：\n%s", want, joined)
 		}
+	}
+	assertCleanSessionSignals(t, tester)
+}
+
+func TestSessionDeleteDialogButtonsRightAlignedAndInsideClickShielded(t *testing.T) {
+	rt := state.NewRuntime(state.RuntimeOptions{})
+	a := &state.App{
+		RT: rt,
+		Sessions: []session.Summary{
+			{ID: "s-del", Title: "你好（分叉）", MessageCount: 4},
+		},
+	}
+	v := newView(a, &Host{})
+	v.openSessionDeleteConfirm(a.Sessions[0])
+	if a.SessionList.ConfirmDelete == nil {
+		t.Fatal("打开删除确认框失败")
+	}
+
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.With(p, func() {
+			ui.Current().Root().Style(s.Background(p.Shell))
+			v.buildSessionDeleteDialog(a.MainWindow())
+		})
+	}, 640, 480)
+	defer tester.Close()
+	tester.Frame()
+
+	msgs := locales.In("zh-Hans")
+	dlgInfo, ok := tester.AccessByRole(ui.RoleDialog, msgs.SessionDeleteTitle())
+	if !ok {
+		msgs = locales.In("en")
+		dlgInfo, ok = tester.AccessByRole(ui.RoleDialog, msgs.SessionDeleteTitle())
+	}
+	if !ok {
+		t.Fatalf("找不到删除确认框无障碍节点，texts=%v", tester.Texts())
+	}
+
+	cancelBtn, okCancel := tester.AccessByRole(ui.RoleButton, msgs.CommonCancel())
+	deleteBtn, okDelete := tester.AccessByRole(ui.RoleButton, msgs.CommonDelete())
+	if !okCancel || !okDelete {
+		t.Fatalf("删除确认框按钮缺失：cancel=%v delete=%v texts=%v", okCancel, okDelete, tester.Texts())
+	}
+	dialogMidX := dlgInfo.Bounds.X + dlgInfo.Bounds.W/2
+	if cancelBtn.Bounds.X < dialogMidX {
+		t.Fatalf("取消按钮应靠右对齐而非位于左侧：cancel=%+v delete=%+v dialog=%+v", cancelBtn.Bounds, deleteBtn.Bounds, dlgInfo.Bounds)
+	}
+	if gap := deleteBtn.Bounds.X - (cancelBtn.Bounds.X + cancelBtn.Bounds.W); gap < 4 || gap > 16 {
+		t.Fatalf("取消与删除按钮应紧邻排列（约 8px），实际 gap=%.1f cancel=%+v delete=%+v", gap, cancelBtn.Bounds, deleteBtn.Bounds)
+	}
+
+	// 点击弹窗正文与内边距空白区：不得穿透暗幕关闭弹窗。
+	detailText := msgs.SessionDeleteDetail("你好（分叉）", 4)
+	detailRect, okDetail := tester.Find(detailText)
+	if !okDetail {
+		t.Fatalf("找不到删除说明文案 %q，texts=%v", detailText, tester.Texts())
+	}
+	tester.ClickAt(ui.Point{X: detailRect.X + detailRect.W/2, Y: detailRect.Y + detailRect.H/2})
+	tester.Frame()
+	if a.SessionList.ConfirmDelete == nil {
+		t.Fatal("点击删除确认框正文不应关闭弹窗")
+	}
+	tester.ClickAt(ui.Point{X: dlgInfo.Bounds.X + 8, Y: dlgInfo.Bounds.Y + 8})
+	tester.Frame()
+	if a.SessionList.ConfirmDelete == nil {
+		t.Fatal("点击删除确认框空白区域不应关闭弹窗")
+	}
+
+	// 点击暗幕外部应正常关闭。
+	tester.Press(ui.Point{X: 12, Y: 12}, 0)
+	tester.Release(ui.Point{X: 12, Y: 12})
+	tester.Frame()
+	if a.SessionList.ConfirmDelete != nil {
+		t.Fatal("点击暗幕外部应关闭删除确认框")
 	}
 	assertCleanSessionSignals(t, tester)
 }

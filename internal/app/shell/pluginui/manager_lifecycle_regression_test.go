@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,10 +33,6 @@ func newBlockingMountRuntime() *blockingMountRuntime {
 
 func (r *blockingMountRuntime) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
 	return "", "", nil, false
-}
-
-func (r *blockingMountRuntime) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
-	return nil, 0, false, nil
 }
 
 func (r *blockingMountRuntime) MountUI(ctx context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
@@ -184,10 +179,6 @@ func newRecordingMountSeqRuntime() *recordingMountSeqRuntime {
 
 func (r *recordingMountSeqRuntime) StagedUIAssets(string) (string, string, []pluginapi.AssetDigest, bool) {
 	return "", "", nil, false
-}
-
-func (r *recordingMountSeqRuntime) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
-	return nil, 0, false, nil
 }
 
 func (r *recordingMountSeqRuntime) MountUI(_ context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {

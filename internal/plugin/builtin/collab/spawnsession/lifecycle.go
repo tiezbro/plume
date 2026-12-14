@@ -113,11 +113,17 @@ func (s *spawnService) handleSessionRemoved(ctx context.Context, host *pluginsdk
 	s.cancelOffersForSession(sid)
 
 	var originID string
+	var composerTargets []mountedComposerSurface
 	s.mu.Lock()
 	delete(s.pendingArchive, sid)
 	delete(s.turnProposals, sid)
 	delete(s.turnCauses, sid)
-	delete(s.mountedComposer, sid)
+	for surfID, mc := range s.mountedComposer {
+		if mc.SessionID == sid {
+			composerTargets = append(composerTargets, mc)
+			delete(s.mountedComposer, surfID)
+		}
+	}
 	delete(s.mountedEnv, sid)
 	delete(s.publishedWorktre, sid)
 	if link, ok := s.links[sid]; ok {
@@ -131,8 +137,11 @@ func (s *spawnService) handleSessionRemoved(ctx context.Context, host *pluginsdk
 	}
 	s.mu.Unlock()
 
+	slices.SortFunc(composerTargets, func(a, b mountedComposerSurface) int {
+		return strings.Compare(a.SurfaceID, b.SurfaceID)
+	})
 	_ = s.persistState(ctx, host)
-	_ = s.clearSessionNativeSlots(ctx, host, sid)
+	_ = s.clearSessionNativeSlots(ctx, host, sid, composerTargets)
 	if originID != "" {
 		s.refreshSessionSurfaces(ctx, host, originID)
 	}
@@ -197,7 +206,13 @@ func (s *spawnService) handleLocaleChanged(ctx context.Context, locale string, h
 	s.mu.Lock()
 	s.locale = pluginapi.NormalizeLocale(locale)
 	activeSettings := s.settingsActive
-	composerSIDs := mapSortedKeys(s.mountedComposer)
+	composerSIDSet := make(map[string]bool, len(s.mountedComposer))
+	for _, mc := range s.mountedComposer {
+		if mc.SessionID != "" {
+			composerSIDSet[mc.SessionID] = true
+		}
+	}
+	composerSIDs := mapSortedKeys(composerSIDSet)
 	envSIDs := mapSortedKeys(s.mountedEnv)
 	cardIDs := make([]string, 0, len(s.mountedCards))
 	for k := range s.mountedCards {

@@ -506,3 +506,70 @@ func TestMenuItemTitleFallsBackToLabelWhenEmpty(t *testing.T) {
 	}
 	assertNoReactiveIssues(t, tester)
 }
+
+func TestModalAndConfirmDialogClickInsideDoesNotClose(t *testing.T) {
+	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
+	p.Reduced = true
+	open := ui.NewSignal(true)
+	closed := 0
+	confirmed := 0
+
+	tester := ui.NewTester(func() {
+		theme.With(p, func() {
+			ui.Show(open, func() {
+				ConfirmDialog(ConfirmDialogSpec{
+					DialogKey:    "inside-click-confirm",
+					Title:        "确认执行？",
+					Detail:       "点击弹窗正文或空白区域不应关闭弹窗。",
+					CancelKey:    "inside-cancel",
+					CancelLabel:  func() string { return "取消" },
+					ConfirmKey:   "inside-confirm",
+					ConfirmLabel: "确认",
+					ConfirmTone:  DialogToneDanger,
+					OnCancel: func() {
+						closed++
+						open.Set(false)
+					},
+					OnConfirm: func() {
+						confirmed++
+						open.Set(false)
+					},
+				})
+			})
+		})
+	}, 640, 480)
+	defer tester.Close()
+	tester.Frame()
+
+	detailRect, ok := tester.Find("点击弹窗正文或空白区域不应关闭弹窗。")
+	if !ok {
+		t.Fatalf("找不到弹窗正文，texts=%v", tester.Texts())
+	}
+	dlgInfo, ok := tester.AccessByRole(ui.RoleDialog, "确认执行？")
+	if !ok {
+		t.Fatalf("找不到弹窗卡片无障碍节点，texts=%v", tester.Texts())
+	}
+
+	// 点击弹窗正文文字区：不得穿透到暗幕关闭弹窗。
+	tester.ClickAt(ui.Point{X: detailRect.X + detailRect.W/2, Y: detailRect.Y + detailRect.H/2})
+	tester.Frame()
+	if !open.Peek() || closed != 0 {
+		t.Fatalf("点击弹窗正文不应关闭弹窗：open=%v closed=%d", open.Peek(), closed)
+	}
+
+	// 点击弹窗卡片内边距空白区：不得穿透到暗幕关闭弹窗。
+	tester.ClickAt(ui.Point{X: dlgInfo.Bounds.X + 8, Y: dlgInfo.Bounds.Y + 8})
+	tester.Frame()
+	if !open.Peek() || closed != 0 {
+		t.Fatalf("点击弹窗内部空白区不应关闭弹窗：open=%v closed=%d", open.Peek(), closed)
+	}
+
+	// 点击弹窗外部暗幕：应正常关闭。
+	tester.Press(ui.Point{X: 12, Y: 12}, 0)
+	tester.Release(ui.Point{X: 12, Y: 12})
+	tester.Frame()
+	if open.Peek() || closed != 1 || confirmed != 0 {
+		t.Fatalf("点击暗幕外部应关闭弹窗：open=%v closed=%d confirmed=%d", open.Peek(), closed, confirmed)
+	}
+	assertNoReactiveIssues(t, tester)
+}

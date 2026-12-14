@@ -1,13 +1,13 @@
 /**
  * Plume 插件体系协作轨道公共 TypeScript 契约类型、动作常量与类型化客户端工厂：
  * 覆盖受管工作树（workspace.worktree）、持久化定时唤醒（wakeups.schedule）、
- * child_session 宿主原生视图状态、父子任务调度（sessions.subsession）与父会话派单队列（parent.enqueue）。
+ * child_session 子会话视图状态、父子任务调度（sessions.subsession）与父会话派单队列（parent.enqueue）。
  * 与 Go 契约包 `pkg/pluginapi/{collab_worktree,collab_subsessions}.go` 及
  * `pkg/pluginsdk/{clients_collab_worktree,clients_collab_subsessions}.go` 严格 1:1 对齐。
  */
 
 import { PluginError } from "./protocol.ts";
-import type { CapabilityCaller, NativeViewKind } from "./peer.ts";
+import type { CapabilityCaller } from "./peer.ts";
 
 /** 受管工作树能力名（与只读 workspace.git 正交）。 */
 export const CAP_WORKTREE = "workspace.worktree" as const;
@@ -482,16 +482,13 @@ export function createWakeupsClient(callCapability: CapabilityCaller): WakeupsCl
   };
 }
 
-/** 宿主原生嵌入式子会话视图原型常量（镜像 pkg/pluginapi.NativeViewChildSession）。 */
-export const NATIVE_VIEW_CHILD_SESSION = "child_session" as const;
-
 /** 父子会话与协作任务调度能力名（镜像 pkg/pluginapi.CapSessionsSubsession）。 */
 export const CAP_SESSIONS_SUBSESSION = "sessions.subsession" as const;
 
 /** 父会话安全派单与排队管理能力名（镜像 pkg/pluginapi.CapParentEnqueue）。 */
 export const CAP_PARENT_ENQUEUE = "parent.enqueue" as const;
 
-/** child_session 宿主原生视图支持的 3 种展示形态枚举。 */
+/** child_session 子会话视图支持的 3 种展示形态枚举。 */
 export const CHILD_SESSION_MODE_SINGLE = "single" as const;
 export const CHILD_SESSION_MODE_TABS = "tabs" as const;
 export const CHILD_SESSION_MODE_READONLY_DETAIL = "readonly_detail" as const;
@@ -664,9 +661,8 @@ export interface ChildSessionTabItem {
   badges?: ChildSessionBadge[];
 }
 
-/** 面向 NativeViewChildSession（"child_session"）宿主原生视图的通用状态载荷。 */
+/** 描述 child_session 子会话视图的通用状态载荷。 */
 export interface ChildSessionViewState {
-  viewKind?: NativeViewKind;
   mode?: ChildSessionMode | string;
   paneId?: string;
   parentSessionId?: string;

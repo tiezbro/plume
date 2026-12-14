@@ -49,8 +49,8 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 
 	pal := kit.PlumePalette(false, s.RGB(51, 156, 255), 0.5)
 
-	// 1. 主窗渲染：透传主窗 NewWebView 与当前会话 ID。
-	mainRef, ok := ctrl.Open(OpenRequest{Kind: "test-wv-kind", Multiple: true, OpenPanel: true})
+	// 1. 主窗渲染：透传主窗 NewWebView、当前会话 ID 与稳定 TabKey。
+	mainRef, ok := ctrl.Open(OpenRequest{Kind: "test-wv-kind", Key: "test-wv-kind:side-1", Multiple: true, OpenPanel: true})
 	if !ok {
 		t.Fatal("主窗打开插件标签失败")
 	}
@@ -61,7 +61,7 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	tester.Frame()
 	assertNoReactiveIssues(t, tester)
 
-	if lastReq.Popout || lastReq.OwnerSessionID != "sess-main" || lastReq.WindowID != state.MainWindowID || lastReq.NewWebView == nil {
+	if lastReq.Popout || lastReq.OwnerSessionID != "sess-main" || lastReq.WindowID != state.MainWindowID || lastReq.NewWebView == nil || lastReq.TabKey != "test-wv-kind:side-1" {
 		t.Fatalf("主窗 PanelBodyReq 字段异常：%+v", lastReq)
 	}
 	_ = lastReq.NewWebView(mygo.WebViewOptions{})
@@ -72,7 +72,7 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	// 2. 弹出窗渲染：透传弹出窗专属 NewWebView、OwnerSessionID 与稳定 WindowID，绝不串用主窗工厂。
 	popWVCalls := 0
 	ownerScope := statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-owner"}
-	tab2, ok := ctrl.Open(OpenRequest{Scope: ownerScope, Kind: "test-wv-kind", Multiple: true, OpenPanel: true})
+	tab2, ok := ctrl.Open(OpenRequest{Scope: ownerScope, Kind: "test-wv-kind", Key: "test-wv-kind:side-2", Multiple: true, OpenPanel: true})
 	if !ok {
 		t.Fatal("打开待弹出标签失败")
 	}
@@ -92,7 +92,7 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	popTester.Frame()
 	assertNoReactiveIssues(t, popTester)
 
-	if !lastReq.Popout || lastReq.OwnerSessionID != "sess-owner" || lastReq.WindowID != "panel-pop-9" || lastReq.NewWebView == nil {
+	if !lastReq.Popout || lastReq.OwnerSessionID != "sess-owner" || lastReq.WindowID != "panel-pop-9" || lastReq.NewWebView == nil || lastReq.TabKey != "test-wv-kind:side-2" {
 		t.Fatalf("弹出窗 PanelBodyReq 字段异常：got=%+v", lastReq)
 	}
 	_ = lastReq.NewWebView(mygo.WebViewOptions{})

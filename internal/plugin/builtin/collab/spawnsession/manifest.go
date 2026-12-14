@@ -28,8 +28,6 @@ const (
 	OfferRequestSlotID = "offer-request"
 	// SpawnToolCardSlotID 是 spawn_session 与 hand_off_to_session 工具卡片（UISlotToolCard）的槽位标识。
 	SpawnToolCardSlotID = "spawn-tool-card"
-	// ProposalCardSlotID 保留供既有 ui.rpc 与移植性测试传递的提案卡片表面标识；清单中提案卡统一由 SpawnToolCardSlotID（UISlotToolCard）承载。
-	ProposalCardSlotID = "proposal-card"
 	// ComposerAboveSlotID 是主输入框上方顶部联动条（UISlotComposerAbove）的槽位标识。
 	ComposerAboveSlotID = "spawn-composer-above"
 	// EnvSectionSlotID 是环境区「关联会话」分区（UISlotEnvironmentSection）的槽位标识。
@@ -73,28 +71,20 @@ const (
 	maxOpaqueSurfaceLen   = 128
 	maxPersistedProposals = 120
 	maxPersistedLinks     = 200
-	cardEventUpdated      = "summary_card.updated"
+	cardEventUpdated      = "card.updated"
+	composerEventUpdated  = "composer.updated"
 
 	// KV 持久化键名。
 	kvKeySettings = "settings"
 	kvKeyState    = "state"
 
-	// 原生控件与动作标识常量（均符合 uischema ^[a-z][a-z0-9_-]{0,63}$）。
-	ctrlOffersEnabled   = "offers_enabled"
-	ctrlOfferWorktree   = "offer_use_worktree"
-	ctrlOfferModel      = "offer_model"
-	ctrlOfferEffort     = "offer_thinking_effort"
-	actionClearDismiss  = "clear_dismissed"
-	actionOfferAccept   = "offer_accept"
-	actionOfferDecline  = "offer_decline"
-	actionOfferNeverAsk = "offer_never_ask"
-	actionOfferDismiss  = "offer_dismiss"
-	actionOpenOrigin    = "open_origin"
-	actionOpenPrefix    = "open_session_"
+	// 原生声明式槽位（native_settings / environment_section）控件与动作标识常量。
+	ctrlOffersEnabled  = "offers_enabled"
+	actionClearDismiss = "clear_dismissed"
+	actionOpenPrefix   = "open_session_"
 
 	// UI RPC 方法名常量。
 	rpcProposalApprove = "proposal.approve"
-	rpcProposalStart   = "proposal.start"
 	rpcProposalDismiss = "proposal.dismiss"
 	rpcProposalOptions = "proposal.update_options"
 	rpcOfferAccept     = "offer.accept"
@@ -102,7 +92,6 @@ const (
 	rpcOfferNeverAsk   = "offer.never_ask"
 	rpcOfferDismiss    = "offer.dismiss"
 	rpcOpenSession     = "open_session"
-	rpcSessionOpen     = "session.open"
 )
 
 // Settings 定义 plume.spawn-session 的持久化设置结构，用于插件 KV 存储及旧 PluginPrefs 一次性种子迁入。
@@ -373,24 +362,20 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotRequestCard,
-				ID:           OfferRequestSlotID,
-				Title:        zhTexts.offerCardSlotTitle,
-				Icon:         "git-fork",
-				Tools:        []string{ToolSpawnSession},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewSummaryCard,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotRequestCard,
+				ID:    OfferRequestSlotID,
+				Title: zhTexts.offerCardSlotTitle,
+				Icon:  "git-fork",
+				Tools: []string{ToolSpawnSession},
+				Order: pluginPriority,
 			},
 			{
-				Kind:         pluginapi.UISlotToolCard,
-				ID:           SpawnToolCardSlotID,
-				Title:        zhTexts.toolCardSlotTitle,
-				Icon:         "git-fork",
-				Tools:        []string{ToolSpawnSession, ToolHandOffToSession},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewSummaryCard,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotToolCard,
+				ID:    SpawnToolCardSlotID,
+				Title: zhTexts.toolCardSlotTitle,
+				Icon:  "git-fork",
+				Tools: []string{ToolSpawnSession, ToolHandOffToSession},
+				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotComposerAbove,

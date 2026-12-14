@@ -241,7 +241,7 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 	}
 	var removed []*surfaceInstance
 	var removedNative []*nativeViewInstance
-	var hadNativePayload bool
+	var stoppedRelays []*ptyRelay
 	m.mu.Lock()
 	for id, inst := range m.st.instances {
 		if inst != nil && inst.desc.PluginID == pluginID {
@@ -252,17 +252,15 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 	}
 	for id, inst := range m.st.nativeInstances {
 		if inst != nil && inst.pluginID == pluginID {
+			closeNativeSubscribersLocked(inst)
+			inst.pendingEvents = nil
+			inst.readyEvents = nil
 			removedNative = append(removedNative, inst)
 			delete(m.st.nativeInstances, id)
 			clearSurfaceGesturesLocked(m.st, id)
 		}
 	}
-	for id, pay := range m.st.nativePayloads {
-		if pay.pluginID == pluginID || strings.HasPrefix(id, externalSlotPrefix+pluginID+":") {
-			delete(m.st.nativePayloads, id)
-			hadNativePayload = true
-		}
-	}
+	stoppedRelays = detachPluginTermRelaysLocked(m.st, pluginID)
 	for pg, bind := range m.st.boundPages {
 		if bind.pluginID == pluginID {
 			delete(m.st.boundPages, pg)
@@ -276,13 +274,16 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 		m.nativeMountVer.Add(1)
 	}
 	m.mu.Unlock()
+	for _, rl := range stoppedRelays {
+		rl.stop()
+	}
 	if len(removed) > 0 {
 		m.teardownAll(removed, "plugin_disabled")
 	}
 	if len(removedNative) > 0 {
 		m.teardownNativeViewAll(removedNative, "plugin_disabled")
 	}
-	if len(removed) > 0 || len(removedNative) > 0 || hadNativePayload {
+	if len(removed) > 0 || len(removedNative) > 0 || len(stoppedRelays) > 0 {
 		m.invalidate()
 	}
 }
@@ -300,9 +301,10 @@ func (m *Manager) Close() {
 	m.uiNotif.Clear()
 	var removed []*surfaceInstance
 	var removedNative []*nativeViewInstance
+	var stoppedRelays []*ptyRelay
 	if m.st != nil {
 		m.mu.Lock()
-		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 || len(m.st.nativeInstances) > 0 {
+		if !m.st.closed || len(m.st.instances) > 0 || len(m.st.boundPages) > 0 || len(m.st.nativeInstances) > 0 || len(m.st.termRelays) > 0 {
 			m.st.closed = true
 			for _, inst := range m.st.instances {
 				if inst != nil {
@@ -311,9 +313,13 @@ func (m *Manager) Close() {
 			}
 			for _, inst := range m.st.nativeInstances {
 				if inst != nil {
+					closeNativeSubscribersLocked(inst)
+					inst.pendingEvents = nil
+					inst.readyEvents = nil
 					removedNative = append(removedNative, inst)
 				}
 			}
+			stoppedRelays = detachAllTermRelaysLocked(m.st)
 			if len(m.st.slotMeta) > 0 {
 				m.slotMetaVer.Add(1)
 			}
@@ -323,10 +329,12 @@ func (m *Manager) Close() {
 			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
 			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
-			m.st.cmdGestures = map[uint64]cmdGestureGrant{}
-			m.st.nativeInstances, m.st.nativePayloads = map[string]*nativeViewInstance{}, map[string]nativeViewPayload{}
+			m.st.nativeInstances = map[string]*nativeViewInstance{}
 		}
 		m.mu.Unlock()
+	}
+	for _, rl := range stoppedRelays {
+		rl.stop()
 	}
 	m.teardownAll(removed, "host_closed")
 	m.teardownNativeViewAll(removedNative, "host_closed")

@@ -107,9 +107,13 @@ func (st *browserPanelState) sendAction(
 		return
 	}
 	resID := panelFirstNonEmpty(resourceID, st.activeResourceID())
-	tok, ok := st.issueGesture(actionID, resID, requireGesture)
-	if !ok {
-		return
+	var tok string
+	if requireGesture {
+		var ok bool
+		tok, ok = st.issueGesture(actionID, resID, true)
+		if !ok {
+			return
+		}
 	}
 	cleanParams := make(map[string]string, len(params))
 	for k, v := range params {
@@ -458,8 +462,5 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 		st.addrDraftSig.Set("")
 		st.bumpInspect()
 		st.bumpPanel()
-
-	case panelTopicNewTab:
-		st.startNewBlankTab()
 	}
 }

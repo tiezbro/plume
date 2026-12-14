@@ -1,5 +1,5 @@
-// ui_panel.go 实现右侧子智能体面板（NativeViewChildSession，覆盖本地子会话与无 ChildSessionID 的
-// provider_native 只读详情）、ui.mount/ui.unmount/ui.action 路由与 subagents.select_task / stop_task RPC。
+// ui_panel.go 实现右侧子智能体面板（覆盖本地子会话与无 ChildSessionID 的
+// provider_native 只读详情）、ui.mount/ui.unmount/ui.action 路由与 child_session.state / subagents.select_task / stop_task RPC。
 package subagents
 
 import (
@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -23,10 +22,19 @@ func (s *subagentsService) handleUIMount(ctx context.Context, req pluginapi.UIMo
 
 	switch {
 	case req.Kind == pluginapi.UISlotNativeSettings || req.SlotID == SettingsSlotID:
+		surfID := firstNonEmpty(req.SurfaceID, SettingsSlotID)
 		s.mu.Lock()
-		s.settingsMount = true
+		if prev, ok := s.mountedSettings[surfID]; ok && req.MountSeq > 0 && prev.MountSeq > req.MountSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		s.mountedSettings[surfID] = mountedSettingsSurface{
+			SurfaceID: surfID,
+			SlotID:    firstNonEmpty(req.SlotID, SettingsSlotID),
+			MountSeq:  req.MountSeq,
+		}
 		s.mu.Unlock()
-		return s.publishSettings(ctx, targetHost)
+		return nil
 
 	case req.Kind == pluginapi.UISlotPanel || req.SlotID == PanelSlotID:
 		mountTaskID, mountParentID := parsePanelMountContext(req.Context)
@@ -81,6 +89,9 @@ func (s *subagentsService) handleUIUnmount(_ context.Context, body pluginapi.UIU
 	if prev, ok := s.mountedCards[sid]; ok && (body.MountSeq == 0 || body.MountSeq >= prev.MountSeq) {
 		delete(s.mountedCards, sid)
 	}
+	if prev, ok := s.mountedSettings[sid]; ok && (body.MountSeq == 0 || body.MountSeq >= prev.MountSeq) {
+		delete(s.mountedSettings, sid)
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -93,6 +104,8 @@ func (s *subagentsService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCR
 	switch strings.TrimSpace(req.Method) {
 	case "slot.invoke":
 		return s.handleSlotInvokeRPC(ctx, targetHost, req)
+	case rpcChildSessionState:
+		return s.handleChildSessionStateRPC(ctx, targetHost, req)
 	case RPCSelectTask:
 		return s.handleSelectTaskRPC(ctx, targetHost, req)
 	case RPCStopTask:
@@ -102,6 +115,33 @@ func (s *subagentsService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCR
 	default:
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unknown ui rpc method %q", req.Method))
 	}
+}
+
+func (s *subagentsService) handleChildSessionStateRPC(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	req pluginapi.UIRPCRequest,
+) (pluginapi.UIRPCResponse, error) {
+	var args struct {
+		SurfaceID string `json:"surfaceId"`
+		SessionID string `json:"sessionId"`
+	}
+	if raw := bytes.TrimSpace(req.Args); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid child_session.state args")
+		}
+	}
+	surfID := firstNonEmpty(args.SurfaceID, req.SurfaceID)
+	parentID := firstNonEmpty(args.SessionID, req.SessionID)
+	if parentID == "" && surfID != "" {
+		s.mu.Lock()
+		if p, ok := s.mountedPanels[surfID]; ok {
+			parentID = p.SessionID
+		}
+		s.mu.Unlock()
+	}
+	tasks := s.listTasksForSession(ctx, host, parentID)
+	return encodeRPCResult(s.buildPanelPayload(ctx, host, parentID, tasks))
 }
 
 func (s *subagentsService) handleSlotInvokeRPC(
@@ -141,18 +181,6 @@ func (s *subagentsService) handleSlotInvokeRPC(
 	gesture := firstNonEmpty(args.GestureToken, payload.GestureToken)
 
 	switch {
-	case args.SlotID == SettingsSlotID || args.SlotKind == string(pluginapi.UISlotNativeSettings):
-		if err := s.handleSettingsAction(ctx, host, pluginapi.UIActionRequest{
-			SurfaceID: SettingsSlotID,
-			SlotID:    SettingsSlotID,
-			ActionID:  actionID,
-			SessionID: parentID,
-			Payload:   args.Payload,
-		}); err != nil {
-			return pluginapi.UIRPCResponse{}, err
-		}
-		return encodeRPCResult(map[string]any{"ok": true, "actionId": actionID})
-
 	case strings.HasPrefix(actionID, "stop_task:"):
 		taskID := strings.TrimSpace(strings.TrimPrefix(actionID, "stop_task:"))
 		task, found := s.lookupTaskByRef(ctx, host, parentID, firstNonEmpty(taskID, payload.TaskID))
@@ -369,10 +397,6 @@ func (s *subagentsService) handleUIAction(ctx context.Context, req pluginapi.UIA
 	}
 	targetHost := s.currentHost(host)
 
-	if req.SlotID == SettingsSlotID || req.SlotID == string(uischema.SlotNativeSettings) || req.SurfaceID == SettingsSlotID {
-		return s.handleSettingsAction(ctx, targetHost, req)
-	}
-
 	actionID := strings.TrimSpace(req.ActionID)
 	parentID := strings.TrimSpace(req.SessionID)
 	switch {
@@ -475,173 +499,5 @@ func (s *subagentsService) refreshPanelsForParent(ctx context.Context, host *plu
 	s.mu.Unlock()
 	for _, p := range panels {
 		_ = s.publishPanel(ctx, host, p)
-	}
-}
-
-func (s *subagentsService) publishPanel(ctx context.Context, host *pluginsdk.Host, panel mountedPanel) error {
-	if host == nil {
-		return nil
-	}
-	parentID := strings.TrimSpace(panel.SessionID)
-	tasks := s.listTasksForSession(ctx, host, parentID)
-	state := s.buildChildSessionViewState(ctx, host, parentID, tasks)
-
-	raw, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-	rev := s.nextRev(panel.SurfaceID)
-	return host.PublishUI(ctx, pluginapi.UIPublishBody{
-		SurfaceID: panel.SurfaceID,
-		SlotID:    firstNonEmpty(panel.SlotID, PanelSlotID),
-		Revision:  rev,
-		Event:     childSessionEvt,
-		Payload:   raw,
-	})
-}
-
-func (s *subagentsService) buildChildSessionViewState(
-	ctx context.Context,
-	host *pluginsdk.Host,
-	parentID string,
-	tasks []pluginapi.CollabTaskSnapshot,
-) pluginapi.ChildSessionViewState {
-	txt := textsForLocale(s.currentLocale(host))
-	base := pluginapi.ChildSessionViewState{
-		ViewKind:        pluginapi.NativeViewChildSession,
-		Mode:            pluginapi.ChildSessionModeSingle,
-		PaneID:          PanelSlotID,
-		ParentSessionID: parentID,
-		Title:           txt.panelTitle,
-		Icon:            "bot",
-		UpdatedAtUnixMs: s.nowMs(),
-	}
-	if len(tasks) == 0 {
-		base.ComposerDisabled = true
-		base.EmptyTitle = txt.emptyTitle
-		base.EmptyDescription = txt.emptyDesc
-		return base
-	}
-
-	sel := s.pickSelectedTask(parentID, tasks)
-	tabs := make([]pluginapi.ChildSessionTabItem, 0, len(tasks))
-	for _, t := range tasks {
-		_, tone := txt.stateAppearance(t.State)
-		tabs = append(tabs, pluginapi.ChildSessionTabItem{
-			ID:        t.ID,
-			SessionID: t.ChildSessionID,
-			TaskID:    t.ID,
-			Title:     firstNonEmpty(t.Description, "@"+t.Agent, t.ID),
-			Subtitle:  "@" + firstNonEmpty(t.Agent, "agent"),
-			Icon:      "bot",
-			State:     t.State,
-			Tone:      string(tone),
-		})
-	}
-
-	stateLabel, stateTone := txt.stateAppearance(sel.State)
-	badges := []pluginapi.ChildSessionBadge{
-		{ID: "state", Label: stateLabel, Tone: string(stateTone)},
-		{ID: "role", Label: "@" + firstNonEmpty(sel.Agent, "agent"), Tone: "neutral"},
-	}
-	if role, ok := s.resolveRole(ctx, host, "", parentID, sel.CWD, sel.Agent); ok && isReadOnlyRole(role) {
-		badges = append(badges, pluginapi.ChildSessionBadge{ID: "readonly", Label: txt.readOnlyBadge, Tone: "info"})
-	}
-	if strings.TrimSpace(sel.Model) != "" {
-		modelLabel := sel.Model
-		if sel.Thinking != "" {
-			modelLabel += " · " + sel.Thinking
-		}
-		badges = append(badges, pluginapi.ChildSessionBadge{ID: "model", Label: modelLabel, Tone: "neutral"})
-	}
-	if sel.ToolCallCount > 0 {
-		badges = append(badges, pluginapi.ChildSessionBadge{ID: "tools", Label: fmt.Sprintf("%d tools", sel.ToolCallCount), Tone: "neutral"})
-	}
-
-	isProviderNative := sel.IsProviderNative() || strings.TrimSpace(sel.ChildSessionID) == ""
-	if isProviderNative {
-		providerLabel := firstNonEmpty(sel.Provider, txt.providerNative)
-		badges = append(badges, pluginapi.ChildSessionBadge{ID: "provider", Label: providerLabel, Tone: "info"})
-		base.Mode = pluginapi.ChildSessionModeReadOnlyDetail
-		base.SessionID = ""
-		base.Origin = pluginapi.CollabTaskOriginProviderNative
-		base.Provider = sel.Provider
-		base.ReadOnly = true
-		base.SteerMode = false
-		base.ComposerDisabled = true
-		base.ReadOnlyModelBadge = true
-	} else {
-		base.Mode = pluginapi.ChildSessionModeSingle
-		base.SessionID = sel.ChildSessionID
-		base.Origin = pluginapi.CollabTaskOriginLocal
-		base.ReadOnly = false
-		base.SteerMode = true
-		base.ComposerDisabled = sel.State != pluginapi.CollabTaskStateRunning
-		base.Placeholder = txt.steerPlaceholder
-		base.ReadOnlyModelBadge = true
-		base.ClaimApprovals = true
-		base.ClaimOwner = PanelSlotID
-	}
-
-	base.TaskID = sel.ID
-	base.Title = firstNonEmpty(sel.Description, "@"+sel.Agent, sel.ID)
-	base.Subtitle = "@" + firstNonEmpty(sel.Agent, "agent")
-	base.State = sel.State
-	base.MascotState = mascotStateForTask(sel.State)
-	base.Tabs = tabs
-	base.ActiveTabID = sel.ID
-	base.SelectTabActionID = "select_task"
-	base.Badges = badges
-	base.Prompt = sel.Prompt
-	base.CurrentActivity = sel.CurrentActivity
-	base.ActivityLog = slices.Clone(sel.ActivityLog)
-	base.ResultText = firstNonEmpty(sel.ResultText, BuildReportCopyText(sel))
-	base.ErrorText = sel.Error
-	base.Yielded = append(json.RawMessage(nil), sel.Yielded...)
-	base.YieldWarnings = slices.Clone(sel.YieldWarnings)
-	if sel.State.IsActive() {
-		base.HeaderActions = []pluginapi.ChildSessionAction{{
-			ID:    "stop_task:" + sel.ID,
-			Label: txt.stopTask,
-			Icon:  "square",
-			Tone:  "danger",
-		}}
-	}
-	return base
-}
-
-func (s *subagentsService) pickSelectedTask(parentID string, tasks []pluginapi.CollabTaskSnapshot) pluginapi.CollabTaskSnapshot {
-	s.mu.Lock()
-	selectedID := s.selectedTasks[parentID]
-	s.mu.Unlock()
-
-	if selectedID != "" {
-		for _, t := range tasks {
-			if t.ID == selectedID {
-				return t
-			}
-		}
-	}
-	for i := len(tasks) - 1; i >= 0; i-- {
-		if tasks[i].State.IsActive() {
-			return tasks[i]
-		}
-	}
-	return tasks[len(tasks)-1]
-}
-
-func mascotStateForTask(st pluginapi.CollabTaskState) string {
-	switch st {
-	case pluginapi.CollabTaskStateQueued, pluginapi.CollabTaskStateRunning:
-		return "working"
-	case pluginapi.CollabTaskStateDone:
-		return "done"
-	case pluginapi.CollabTaskStateFailed:
-		return "error"
-	default:
-		return "idle"
 	}
 }

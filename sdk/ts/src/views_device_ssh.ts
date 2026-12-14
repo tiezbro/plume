@@ -1,5 +1,5 @@
 /**
- * Plume ops.ssh 受控能力契约与 terminal_session 原生视图原型 ui.rpc 强类型 DTO、
+ * Plume ops.ssh 受控能力契约与 terminal_session 标准 ui.rpc 强类型 DTO、
  * 远端路径与安全边界校验器、SSHClient 工厂及 RPC 分发器。
  * 与 Go 契约包 `pkg/pluginapi/views_device_ssh.go` 及 `pkg/pluginsdk/clients_views_device_ssh.go` 严格 1:1 对齐。
  */
@@ -17,7 +17,6 @@ import {
 import type { ViewRPCDispatchResult } from "./views_device.ts";
 
 export const CAP_SSH = "ops.ssh" as const;
-export const NATIVE_VIEW_TERMINAL_SESSION = "terminal_session" as const;
 
 export const SSH_ACTION_LIST_HOSTS = "list_hosts" as const;
 export const SSH_ACTION_SAVE_HOST = "save_host" as const;

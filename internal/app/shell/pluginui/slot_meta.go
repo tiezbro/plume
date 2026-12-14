@@ -294,33 +294,44 @@ func (m *Manager) PanelMeta(tabID int, kind string) (SlotMeta, bool) {
 	return merged, true
 }
 
-func (m *Manager) applySlotMetaAction(pluginID, surfaceID string, act uischema.HostAction) (map[string]any, bool) {
+func (m *Manager) applySlotMetaAction(pluginID, surfaceID string, act uischema.HostAction) (map[string]any, bool, error) {
+	switch act.Kind {
+	case uischema.HostActionSetBadge, uischema.HostActionSetTitle, uischema.HostActionSetUnread:
+	default:
+		return nil, false, nil
+	}
+	pid := strings.TrimSpace(pluginID)
 	target := strings.TrimSpace(act.Target)
 	if target == "" {
 		target = strings.TrimSpace(surfaceID)
-	} else if !strings.HasPrefix(target, externalSlotPrefix) && target != surfaceID && strings.TrimSpace(pluginID) != "" {
+	} else if !strings.HasPrefix(target, externalSlotPrefix) && target != surfaceID && pid != "" {
 		m.mu.RLock()
-		_, exists := m.st.instances[target]
+		inst := m.st.instances[target]
+		owned := inst != nil && inst.desc.PluginID == pid
 		m.mu.RUnlock()
-		if !exists {
-			target = externalSlotKey(pluginID, target)
+		if !owned {
+			target = externalSlotKey(pid, target)
 		}
+	}
+	key := normalizeMetaKey(pid, target)
+	if key == "" {
+		return nil, true, pluginapi.NewError(pluginapi.CodePermissionDenied, "slot metadata target does not belong to caller plugin")
 	}
 	switch act.Kind {
 	case uischema.HostActionSetBadge:
 		count := extractBadgeCount(act.Payload)
-		m.SetSlotBadge(pluginID, target, count)
-		return map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "count": count}, true
+		m.SetSlotBadge(pid, key, count)
+		return map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "count": count}, true, nil
 	case uischema.HostActionSetTitle:
 		title := strings.TrimSpace(extractPayload[string](act.Payload, "title", "text", "label"))
-		m.SetSlotTitle(pluginID, target, title)
-		return map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "title": title}, true
+		m.SetSlotTitle(pid, key, title)
+		return map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "title": title}, true, nil
 	case uischema.HostActionSetUnread:
 		unread := extractPayload[bool](act.Payload, "unread", "value")
-		m.SetSlotUnread(pluginID, target, unread)
-		return map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "unread": unread}, true
+		m.SetSlotUnread(pid, key, unread)
+		return map[string]any{"ok": true, "kind": string(act.Kind), "target": target, "unread": unread}, true, nil
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 func clearSurfaceSlotMetaLocked(next *managerState, surfaceID string) bool {
@@ -387,9 +398,20 @@ func (m *Manager) EnsureNativeSlotMounted(pluginID, generation, slotID, surfaceI
 	}()
 }
 
+// normalizeMetaKey 归一化槽位元数据键；对带 "ext:" 前缀的目标强制校验归属调用插件，阻断跨插件覆写。
 func normalizeMetaKey(pluginID, target string) string {
 	raw, pid := strings.TrimSpace(target), strings.TrimSpace(pluginID)
-	if raw != "" && !strings.HasPrefix(raw, externalSlotPrefix) && pid != "" {
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, externalSlotPrefix) {
+		prefix := externalSlotPrefix + pid + ":"
+		if pid == "" || !strings.HasPrefix(raw, prefix) || len(raw) <= len(prefix) {
+			return ""
+		}
+		return raw
+	}
+	if pid != "" {
 		return externalSlotKey(pid, raw)
 	}
 	return raw
@@ -546,11 +568,6 @@ func clearPluginGesturesLocked(next *managerState, pluginID string) {
 			delete(next.gestures, tok)
 		}
 	}
-	for id, grant := range next.cmdGestures {
-		if grant.pluginID == pluginID {
-			delete(next.cmdGestures, id)
-		}
-	}
 }
 
 func filterRecentTimes(src []time.Time, cutoff time.Time) []time.Time {
@@ -593,4 +610,39 @@ func (m *Manager) SurfaceHeight(surfaceID string, fallback float32) float32 {
 		return inst.height
 	}
 	return fallback
+}
+
+// bindNativeViewMetricReaders 为内置原生视图组合单轨响应式的宽高与显隐读取器：
+// 优先采用构建期绑定的容器 Size()，未完成首帧布局时回退至实例基础信号，并叠加窗口隐藏态。
+func bindNativeViewMetricReaders(
+	slot pluginapi.UISlotKind,
+	baseWidthSig, baseHeightSig *ui.Signal[float32],
+	baseShownSig *ui.Signal[bool],
+	uiCtx *ui.Context,
+	measuredSize ui.Reader[ui.Size],
+) (widthReader, heightReader ui.Reader[float32], shownReader ui.Reader[bool]) {
+	widthReader, heightReader, shownReader = baseWidthSig, baseHeightSig, baseShownSig
+	if measuredSize != nil {
+		widthReader = ui.NewMemo(func() float32 {
+			if sz := measuredSize.Get(); sz.Width > 0 {
+				return sz.Width
+			}
+			return baseWidthSig.Get()
+		})
+		if slot == pluginapi.UISlotPage || slot == pluginapi.UISlotPanel {
+			heightReader = ui.NewMemo(func() float32 {
+				if sz := measuredSize.Get(); sz.Height > 0 {
+					return sz.Height
+				}
+				return baseHeightSig.Get()
+			})
+		}
+	}
+	if uiCtx != nil {
+		winHidden := uiCtx.WindowHidden()
+		shownReader = ui.NewMemo(func() bool {
+			return baseShownSig.Get() && !winHidden.Get()
+		})
+	}
+	return widthReader, heightReader, shownReader
 }

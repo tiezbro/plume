@@ -13,7 +13,7 @@ const (
 	PluginID = "plume.side-chat"
 	// DefaultVersion 为未显式传入版本时的默认三段语义化版本号。
 	DefaultVersion = "1.0.0"
-	// PanelSlotID 为多标签 child_session 原生面板槽位标识。
+	// PanelSlotID 为支持 MultiInstance 单行顶层多标签的侧聊原生面板槽位标识。
 	PanelSlotID = "side-chat"
 	// SettingsSlotID 为 native_settings 设置页槽位与文档标识。
 	SettingsSlotID = "settings"
@@ -53,7 +53,6 @@ const (
 	maxQuoteRunes      = 600
 	recentDoneKeep     = 3
 	maxDispatchRecords = 200
-	maxSelectModels    = 30
 
 	// 持久化 KV 键名常量。
 	kvKeySettings = "settings"
@@ -65,35 +64,33 @@ const (
 	sectionDeltaID    = "sidechat:main_delta"
 	sectionChangesID  = "sidechat:changes"
 
-	// 面板与卡片实时 ui.publish 事件主题。
+	// 面板、卡片与设置页实时 ui.publish 事件主题。
 	eventChildSessionState = "child_session.state"
-	eventSummaryCardUpdate = "summary_card.updated"
+	eventCardUpdated       = "card.updated"
+	eventSettingsUpdated   = "settings.updated"
 
 	// UI RPC 方法名常量。
-	rpcMethodOpenSession      = "sidechat.open_session"
-	rpcMethodGetSettings      = "sidechat.get_settings"
-	rpcMethodSetDefaultModel  = "sidechat.set_default_model"
-	rpcMethodSetSettings      = "sidechat.set_settings"
-	rpcMethodDispatchAction   = "sidechat.dispatch_action"
-	rpcMethodSlotInvoke       = "slot.invoke"
-	rpcMethodPanelBeforeClose = "panel.beforeClose"
+	rpcMethodChildSessionState = "child_session.state"
+	rpcMethodOpenSession       = "sidechat.open_session"
+	rpcMethodGetSettings       = "sidechat.get_settings"
+	rpcMethodSetDefaultModel   = "sidechat.set_default_model"
+	rpcMethodSetSettings       = "sidechat.set_settings"
+	rpcMethodDispatchAction    = "sidechat.dispatch_action"
+	rpcMethodSlotInvoke        = "slot.invoke"
+	rpcMethodPanelBeforeClose  = "panel.beforeClose"
 
-	// UI 控件与动作 ID 常量（均满足 uischema ^[a-z][a-z0-9_-]{0,63}$ 约束）。
-	ctrlDefaultModel        = "default_model"
-	ctrlConfirmCloseTab     = "confirm_close_tab"
-	actionSaveSettings      = "save_settings"
-	actionTabNew            = "tab_new"
-	actionTabSelect         = "tab_select"
-	actionTabClose          = "tab_close"
-	actionTabCloseConfirm   = "tab_close_confirm"
-	actionTabCloseDontAsk   = "tab_close_dont_ask"
-	actionTabCloseCancel    = "tab_close_cancel"
-	actionToggleConfirm     = "toggle_confirm_close"
-	actionOpenSideSession   = "open_side_session"
-	actionQuote             = "quote"
-	actionQueue             = "queue"
-	actionDispatchPrefix    = "dispatch_"
-	modelOptionFollowMainID = "follow_main"
+	// UI 动作 ID 常量（均满足 uischema ^[a-z][a-z0-9_-]{0,63}$ 约束）。
+	actionTabNew          = "tab_new"
+	actionTabSelect       = "tab_select"
+	actionTabClose        = "tab_close"
+	actionTabCloseConfirm = "tab_close_confirm"
+	actionTabCloseDontAsk = "tab_close_dont_ask"
+	actionTabCloseCancel  = "tab_close_cancel"
+	actionToggleConfirm   = "toggle_confirm_close"
+	actionOpenSideSession = "open_side_session"
+	actionQuote           = "quote"
+	actionQueue           = "queue"
+	actionDispatchPrefix  = "dispatch_"
 )
 
 // Settings 描述侧边聊天插件的可持久化设置（默认模型与关闭标签前确认开关），
@@ -347,23 +344,20 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		},
 		UISlots: []pluginapi.UISlotDecl{
 			{
-				Kind:         pluginapi.UISlotPanel,
-				ID:           PanelSlotID,
-				Title:        zhTexts.panelTitle,
-				Icon:         "messages-square",
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewChildSession,
-				Order:        pluginPriority,
+				Kind:          pluginapi.UISlotPanel,
+				ID:            PanelSlotID,
+				Title:         zhTexts.panelTitle,
+				Icon:          "messages-square",
+				MultiInstance: true,
+				Order:         pluginPriority,
 			},
 			{
-				Kind:         pluginapi.UISlotToolCard,
-				ID:           DispatchCardSlotID,
-				Title:        zhTexts.dispatchCardTitle,
-				Icon:         "send",
-				Tools:        []string{ToolDispatchTask},
-				Presentation: pluginapi.PresentationHostNative,
-				NativeView:   pluginapi.NativeViewSummaryCard,
-				Order:        pluginPriority,
+				Kind:  pluginapi.UISlotToolCard,
+				ID:    DispatchCardSlotID,
+				Title: zhTexts.dispatchCardTitle,
+				Icon:  "send",
+				Tools: []string{ToolDispatchTask},
+				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotQuoteAction,

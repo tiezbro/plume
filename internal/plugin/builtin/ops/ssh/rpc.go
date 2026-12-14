@@ -8,7 +8,6 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
-	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
 const (
@@ -160,7 +159,6 @@ func (p *sshPlugin) rpcConnect(
 		"session":            resp.Session,
 		"refresh":            true,
 	})
-	_ = p.refreshAndPublishSidebar(ctx, host)
 	return resp, nil
 }
 
@@ -183,7 +181,6 @@ func (p *sshPlugin) rpcDisconnect(
 		"disconnectedConnectionId": req.ConnectionID,
 		"refresh":                  true,
 	})
-	_ = p.refreshAndPublishSidebar(ctx, host)
 	return pluginapi.TerminalSessionActionResponse{
 		OK:      true,
 		Message: txt.msgDisconnected,
@@ -196,7 +193,7 @@ func (p *sshPlugin) rpcSaveHost(
 	req pluginapi.SSHHostSaveRequest,
 	host *pluginsdk.Host,
 ) (pluginapi.SSHHostView, error) {
-	// 密码仅透传至宿主特权引擎加密入库，后续广播与侧栏刷新严格只使用脱敏 SSHHostView。
+	// 密码仅透传至宿主特权引擎加密入库，后续广播严格只使用脱敏 SSHHostView。
 	saved, err := host.SSH().SaveHost(ctx, req)
 	if err != nil {
 		return pluginapi.SSHHostView{}, err
@@ -205,7 +202,6 @@ func (p *sshPlugin) rpcSaveHost(
 		"host":    saved,
 		"refresh": true,
 	})
-	_ = p.refreshAndPublishSidebar(ctx, host)
 	return saved, nil
 }
 
@@ -222,7 +218,6 @@ func (p *sshPlugin) rpcRemoveHost(
 		"removedHostId": req.HostID,
 		"refresh":       true,
 	})
-	_ = p.refreshAndPublishSidebar(ctx, host)
 	return pluginapi.TerminalSessionActionResponse{
 		OK:      true,
 		Message: txt.msgHostRemoved,
@@ -243,7 +238,6 @@ func (p *sshPlugin) rpcToggleFavorite(
 		"host":    updated,
 		"refresh": true,
 	})
-	_ = p.refreshAndPublishSidebar(ctx, host)
 	return updated, nil
 }
 
@@ -261,7 +255,6 @@ func (p *sshPlugin) rpcTrustHostKey(
 		"clearTofu": true,
 		"refresh":   true,
 	})
-	_ = p.refreshAndPublishSidebar(ctx, host)
 	return pluginapi.TerminalSessionActionResponse{
 		OK:      true,
 		Message: txt.msgHostKeyTrusted,
@@ -285,7 +278,6 @@ func (p *sshPlugin) rpcImportHosts(
 			"validCount": resp.ValidCount,
 			"refresh":    true,
 		})
-		_ = p.refreshAndPublishSidebar(ctx, host)
 	}
 	return resp, nil
 }
@@ -471,7 +463,6 @@ func (p *sshPlugin) rpcAction(
 			"activeConnectionId": connID,
 			"refresh":            true,
 		})
-		_ = p.refreshAndPublishSidebar(ctx, host)
 		return pluginapi.TerminalSessionActionResponse{
 			OK:            true,
 			OpenSessionID: connID,
@@ -490,42 +481,13 @@ func (p *sshPlugin) rpcAction(
 			"reason":  "manual",
 			"refresh": true,
 		})
-		_ = p.refreshAndPublishSidebar(ctx, host)
 		return pluginapi.TerminalSessionActionResponse{
 			OK:      true,
 			Message: txt.msgRefreshed,
 			Refresh: true,
 		}, nil
 
-	case viewActionSetSearch:
-		query := strings.TrimSpace(req.Text)
-		if query == "" && req.Params != nil {
-			query = strings.TrimSpace(req.Params["query"])
-		}
-		p.mu.Lock()
-		p.sidebarQuery = query
-		p.sidebarOffset = 0
-		p.sidebarStatus = ""
-		p.sidebarTone = uischema.ToneInfo
-		p.mu.Unlock()
-		_ = p.refreshAndPublishSidebar(ctx, host)
-		return pluginapi.TerminalSessionActionResponse{
-			OK:      true,
-			Refresh: true,
-		}, nil
-
-	case viewActionFilterGroup:
-		group := strings.TrimSpace(req.Text)
-		if group == "" && req.Params != nil {
-			group = strings.TrimSpace(req.Params["group"])
-		}
-		p.mu.Lock()
-		p.sidebarGroup = group
-		p.sidebarOffset = 0
-		p.sidebarStatus = ""
-		p.sidebarTone = uischema.ToneInfo
-		p.mu.Unlock()
-		_ = p.refreshAndPublishSidebar(ctx, host)
+	case viewActionSetSearch, viewActionFilterGroup:
 		return pluginapi.TerminalSessionActionResponse{
 			OK:      true,
 			Refresh: true,

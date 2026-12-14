@@ -138,6 +138,8 @@ func ModalDialog(spec ModalDialogSpec) {
 			surfaceAttr,
 		).PassThrough(true)
 		host.Children(func() {
+			// 因为 MyGo 的 hitIn 对无交互标志的普通容器透明，所以显式设 CursorDefault 置位 flagHovers 拦截卡片内点击穿透到暗幕，
+			// 且不置位 flagClickable 以免无障碍树给 RoleDialog 误暴露 ActionPress。
 			card := ui.Column().Key(spec.DialogKey).Style(
 				s.Width(func() s.Length {
 					return s.Px(min(targetW, max(minW, winSize.Get().Width-32)))
@@ -150,6 +152,7 @@ func ModalDialog(spec ModalDialogSpec) {
 				s.BorderWidth(1),
 				s.BorderColor(func() s.Color { return pal.Get().LineFloat }),
 				s.Overflow(s.Clip),
+				s.Cursor(s.CursorDefault),
 				s.Dynamic(func() s.Attr { return theme.DialogShadowAttr(pal.Get().DarkMix) }),
 			).Modal().Role(ui.RoleDialog)
 			if spec.Label != nil {
@@ -386,7 +389,8 @@ func (d *DialogHost) Build(spec DialogHostSpec, body func()) {
 // BindCard 将卡片输入、无障碍可见性和微缩淡变效果绑定到宿主。
 func (d *DialogHost) BindCard(card ui.Element) {
 	leaving := func() bool { return !d.Open() }
-	card.IgnoreInput(leaving).AccessHidden(leaving)
+	// 因为 MyGo 的 hitIn 对无交互标志容器透明，所以追加 CursorDefault 置位 flagHovers 防止卡片内点击穿透到 backdrop.OnPress。
+	card.Style(s.Cursor(s.CursorDefault)).IgnoreInput(leaving).AccessHidden(leaving)
 	ui.Effect(func() {
 		if d.Animating.Get() || !d.Open() {
 			card.Effect(theme.DialogScaleFadeEffect(d.Track, theme.DialogEffectMargin))

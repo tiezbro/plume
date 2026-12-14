@@ -185,7 +185,7 @@ func (p *browserPlugin) rpcAction(
 		return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true}, nil
 
 	case "open_settings":
-		_ = p.refreshAndPublishSettings(ctx, host, false)
+		p.refreshSettingsCache(ctx, host, false)
 		_ = p.publishPanelEvent(ctx, host, eventSurfaceOpenSettings, map[string]any{
 			"section": "browser",
 		})
@@ -349,7 +349,6 @@ func (p *browserPlugin) handleToggleBookmarkAction(
 		return pluginapi.WebSurfaceActionResponse{}, err
 	}
 	p.cacheSettings(resp.Settings)
-	_ = p.publishCachedSettings(ctx, host)
 	_ = p.publishPanelEvent(ctx, host, eventSurfaceSettingsUpdated, map[string]any{"refresh": true})
 	return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true}, nil
 }

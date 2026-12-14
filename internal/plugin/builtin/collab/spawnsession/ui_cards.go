@@ -1,5 +1,5 @@
-// ui_cards.go 实现 UISlotRequestCard 与 UISlotToolCard 的卡片载荷构建、
-// ui.mount/ui.unmount 生命周期管理与已挂载卡片热刷新。
+// ui_cards.go 实现 UISlotRequestCard、UISlotToolCard 与 UISlotComposerAbove 的业务载荷构建、
+// ui.mount/ui.unmount 生命周期管理与已挂载卡片的 card.updated 热刷新。
 package spawnsession
 
 import (
@@ -11,19 +11,17 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
-	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
 type offerCardPayload struct {
-	OfferID        string       `json:"offerId"`
-	SessionID      string       `json:"sessionId"`
-	Title          string       `json:"title"`
-	UseWorktree    bool         `json:"useWorktree"`
-	Model          string       `json:"model,omitempty"`
-	ThinkingEffort string       `json:"thinkingEffort,omitempty"`
-	ExpiresAt      int64        `json:"expiresAt,omitempty"`
-	Pending        bool         `json:"pending"`
-	SummaryCard    *SummaryCard `json:"summaryCard,omitempty"`
+	OfferID        string `json:"offerId"`
+	SessionID      string `json:"sessionId"`
+	Title          string `json:"title"`
+	UseWorktree    bool   `json:"useWorktree"`
+	Model          string `json:"model,omitempty"`
+	ThinkingEffort string `json:"thinkingEffort,omitempty"`
+	ExpiresAt      int64  `json:"expiresAt,omitempty"`
+	Pending        bool   `json:"pending"`
 }
 
 func (s *spawnService) handleUIMount(ctx context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
@@ -49,8 +47,22 @@ func (s *spawnService) handleUIMount(ctx context.Context, req pluginapi.UIMountR
 		if sid == "" {
 			return nil
 		}
+		surfID := strings.TrimSpace(req.SurfaceID)
+		if surfID == "" {
+			surfID = sessionScopedSurfaceID(sid, ComposerAboveSlotID)
+		}
+		slotID := firstNonEmpty(req.SlotID, ComposerAboveSlotID)
 		s.mu.Lock()
-		s.mountedComposer[sid] = true
+		if prev, exists := s.mountedComposer[surfID]; exists && req.MountSeq > 0 && prev.MountSeq > 0 && req.MountSeq < prev.MountSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		s.mountedComposer[surfID] = mountedComposerSurface{
+			SurfaceID: surfID,
+			SlotID:    slotID,
+			SessionID: sid,
+			MountSeq:  req.MountSeq,
+		}
 		s.mu.Unlock()
 		s.probeSessionWorktree(ctx, targetHost, sid)
 		return s.publishComposerAbove(ctx, targetHost, sid)
@@ -72,6 +84,10 @@ func (s *spawnService) handleUIMount(ctx context.Context, req pluginapi.UIMountR
 	case pluginapi.UISlotRequestCard, pluginapi.UISlotToolCard:
 		mc := parseMountedCard(req)
 		s.mu.Lock()
+		if prev, exists := s.mountedCards[req.SurfaceID]; exists && req.MountSeq > 0 && prev.MountSeq > 0 && req.MountSeq < prev.MountSeq {
+			s.mu.Unlock()
+			return nil
+		}
 		s.mountedCards[req.SurfaceID] = mc
 		s.mu.Unlock()
 		return s.republishMountedCard(ctx, targetHost, req.SurfaceID)
@@ -87,11 +103,17 @@ func (s *spawnService) handleUIUnmount(_ context.Context, body pluginapi.UIUnmou
 		return nil
 	}
 	s.mu.Lock()
-	delete(s.mountedCards, surfID)
-	delete(s.slotBindings, surfID)
-	if sid, ok := parseSessionSurface(surfID, ComposerAboveSlotID); ok {
-		delete(s.mountedComposer, sid)
+	if cur, ok := s.mountedCards[surfID]; ok {
+		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
+			delete(s.mountedCards, surfID)
+		}
 	}
+	if cur, ok := s.mountedComposer[surfID]; ok {
+		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
+			delete(s.mountedComposer, surfID)
+		}
+	}
+	delete(s.slotBindings, surfID)
 	if sid, ok := parseSessionSurface(surfID, EnvSectionSlotID); ok {
 		delete(s.mountedEnv, sid)
 	}
@@ -99,98 +121,12 @@ func (s *spawnService) handleUIUnmount(_ context.Context, body pluginapi.UIUnmou
 	return nil
 }
 
-func (s *spawnService) buildProposalDetails(locale string, prop Proposal) SpawnToolDetails {
-	txt := textsForLocale(locale)
+func (s *spawnService) buildProposalDetails(prop Proposal) SpawnToolDetails {
 	status := s.effectiveProposalStatus(prop, prop.OriginSessionID)
 	startedID := firstNonEmpty(prop.StartedSessionID, s.startedSessionForProposal(prop.ID), s.startedSessionForProposal(prop.ToolCallID))
 	if startedID != "" {
 		status = ProposalStarted
 	}
-
-	tone := string(uischema.ToneNeutral)
-	switch status {
-	case ProposalPending:
-		tone = string(uischema.ToneInfo)
-	case ProposalStarted, ProposalOfferAccepted:
-		tone = string(uischema.ToneSuccess)
-	case ProposalExpired, ProposalWithdrawn, ProposalDismissed, ProposalOfferDeclined:
-		tone = string(uischema.ToneNeutral)
-	}
-	if prop.LastError != "" && status == ProposalPending {
-		tone = string(uischema.ToneDanger)
-	}
-
-	ctxLabel := txt.labelContextFresh
-	if prop.Context == ContextFork {
-		ctxLabel = txt.labelContextFork
-	}
-	badges := []SummaryCardBadge{{Label: ctxLabel, Tone: string(uischema.ToneNeutral)}}
-	if prop.UseWorktree {
-		wtText := txt.labelWorktreeBr
-		if br := strings.TrimSpace(prop.WorktreeBranch); br != "" {
-			wtText = br
-		}
-		badges = append(badges, SummaryCardBadge{Label: wtText, Tone: string(uischema.ToneInfo)})
-	}
-
-	var fields []SummaryCardField
-	if mdl := strings.TrimSpace(prop.Model); mdl != "" {
-		fields = append(fields, SummaryCardField{Label: txt.labelModel, Value: mdl})
-	}
-	if eff := strings.TrimSpace(prop.ThinkingEffort); eff != "" {
-		fields = append(fields, SummaryCardField{Label: txt.labelThinking, Value: txt.effortLabel(eff)})
-	}
-
-	card := SummaryCard{
-		Title:      firstNonEmpty(prop.Title, txt.proposalCardTitle),
-		Icon:       "git-fork",
-		Status:     txt.proposalStatusLabel(status),
-		StatusTone: tone,
-		Badges:     badges,
-		Fields:     fields,
-		Preview:    firstNonEmpty(prop.Summary, ExcerptRunes(prop.Prompt, 140)),
-		Body:       firstNonEmpty(prop.Summary, prop.Prompt),
-		ErrorText:  strings.TrimSpace(prop.LastError),
-	}
-
-	switch {
-	case status == ProposalStarted && startedID != "":
-		card.PrimaryAction = &SummaryCardAction{
-			ID:              "open-started-session",
-			Label:           txt.btnOpenSession,
-			Icon:            "arrow-up-right",
-			Tooltip:         txt.btnOpenSession,
-			HostAction:      string(uischema.HostActionOpenSession),
-			Target:          startedID,
-			TargetKind:      "session",
-			TargetSessionID: startedID,
-		}
-	case status == ProposalPending:
-		card.PrimaryAction = &SummaryCardAction{
-			ID:        "approve-proposal",
-			Label:     txt.btnStartProposal,
-			Icon:      "play",
-			RPCMethod: rpcProposalApprove,
-			RPCArgs: map[string]any{
-				"proposalId":     prop.ID,
-				"sessionId":      prop.OriginSessionID,
-				"useWorktree":    prop.UseWorktree,
-				"model":          prop.Model,
-				"thinkingEffort": prop.ThinkingEffort,
-			},
-		}
-		card.LinkAction = &SummaryCardAction{
-			ID:        "dismiss-proposal",
-			Label:     txt.btnDismiss,
-			Icon:      "x",
-			RPCMethod: rpcProposalDismiss,
-			RPCArgs: map[string]any{
-				"proposalId": prop.ID,
-				"sessionId":  prop.OriginSessionID,
-			},
-		}
-	}
-
 	return SpawnToolDetails{
 		ProposalID:       prop.ID,
 		Initiation:       prop.Initiation,
@@ -210,83 +146,10 @@ func (s *spawnService) buildProposalDetails(locale string, prop Proposal) SpawnT
 		CreatedAt:        prop.CreatedAt,
 		Status:           string(status),
 		ErrorText:        prop.LastError,
-		SummaryCard:      &card,
 	}
 }
 
-func (s *spawnService) buildHandOffDetails(locale string, det HandOffToolDetails) HandOffToolDetails {
-	txt := textsForLocale(locale)
-	var badges []SummaryCardBadge
-	badges = append(badges, SummaryCardBadge{Label: txt.labelContextFork, Tone: string(uischema.ToneNeutral)})
-	if det.UseWorktree {
-		wtText := firstNonEmpty(det.WorktreeBranch, txt.labelWorktreeBr)
-		badges = append(badges, SummaryCardBadge{Label: wtText, Tone: string(uischema.ToneInfo)})
-	}
-	card := SummaryCard{
-		Title:      firstNonEmpty(det.Title, txt.handOffCardTitle),
-		Icon:       "git-fork",
-		Status:     txt.handOffBadge,
-		StatusTone: string(uischema.ToneSuccess),
-		Badges:     badges,
-		Preview:    ExcerptRunes(det.Prompt, 140),
-		Body:       det.Prompt,
-	}
-	if det.StartedSessionID != "" {
-		card.PrimaryAction = &SummaryCardAction{
-			ID:              "open-handoff-session",
-			Label:           txt.btnOpenSession,
-			Icon:            "arrow-up-right",
-			HostAction:      string(uischema.HostActionOpenSession),
-			Target:          det.StartedSessionID,
-			TargetKind:      "session",
-			TargetSessionID: det.StartedSessionID,
-		}
-	}
-	det.SummaryCard = &card
-	return det
-}
-
-func (s *spawnService) buildOfferCardPayload(locale string, offer PendingOffer, pending bool) offerCardPayload {
-	txt := textsForLocale(locale)
-	status := txt.offerPendingBadge
-	tone := string(uischema.ToneInfo)
-	if !pending {
-		status = txt.offerDeclinedBadge
-		tone = string(uischema.ToneNeutral)
-	}
-	card := SummaryCard{
-		Title:      firstNonEmpty(offer.Title, txt.offerHeadline),
-		Icon:       "git-fork",
-		Status:     status,
-		StatusTone: tone,
-		Preview:    txt.offerHeadline,
-		Body:       offer.Title,
-	}
-	if pending {
-		card.PrimaryAction = &SummaryCardAction{
-			ID:        "accept-offer",
-			Label:     txt.btnOfferOpenNew,
-			Icon:      "square-pen",
-			RPCMethod: rpcOfferAccept,
-			RPCArgs: map[string]any{
-				"offerId":        offer.ID,
-				"sessionId":      offer.SessionID,
-				"useWorktree":    offer.UseWorktree,
-				"model":          offer.Model,
-				"thinkingEffort": offer.ThinkingEffort,
-			},
-		}
-		card.LinkAction = &SummaryCardAction{
-			ID:        "decline-offer",
-			Label:     txt.btnOfferStayHere,
-			Icon:      "message-circle",
-			RPCMethod: rpcOfferDecline,
-			RPCArgs: map[string]any{
-				"offerId":   offer.ID,
-				"sessionId": offer.SessionID,
-			},
-		}
-	}
+func (s *spawnService) buildOfferCardPayload(offer PendingOffer, pending bool) offerCardPayload {
 	return offerCardPayload{
 		OfferID:        offer.ID,
 		SessionID:      offer.SessionID,
@@ -296,7 +159,6 @@ func (s *spawnService) buildOfferCardPayload(locale string, offer PendingOffer, 
 		ThinkingEffort: offer.ThinkingEffort,
 		ExpiresAt:      offer.ExpiresAt,
 		Pending:        pending,
-		SummaryCard:    &card,
 	}
 }
 
@@ -312,9 +174,7 @@ func (s *spawnService) republishMountedCard(ctx context.Context, host *pluginsdk
 		return nil
 	}
 
-	locale := s.currentLocale(targetHost)
 	var payload any
-
 	switch mc.Kind {
 	case pluginapi.UISlotRequestCard:
 		var offer PendingOffer
@@ -337,15 +197,15 @@ func (s *spawnService) republishMountedCard(ctx context.Context, host *pluginsdk
 			offer.ID = firstNonEmpty(mc.OfferID, mc.ProposalID, surfaceID)
 			offer.SessionID = mc.SessionID
 		}
-		payload = s.buildOfferCardPayload(locale, offer, isPending)
+		payload = s.buildOfferCardPayload(offer, isPending)
 
 	case pluginapi.UISlotToolCard:
-		// 仅对插件内已知的实时提案推送 summary_card.updated；无提案记录时交由宿主直接按 ToolResult.Details 渲染，不伪造空白待审批卡。
+		// 仅对插件内已知的实时提案推送 card.updated；无提案记录时交由宿主直接按 ToolResult.Details 渲染，不伪造空白待审批卡。
 		prop, found := s.lookupProposalAny(mc.ProposalID)
 		if !found {
 			return nil
 		}
-		payload = s.buildProposalDetails(locale, prop)
+		payload = s.buildProposalDetails(prop)
 
 	default:
 		return nil
@@ -355,7 +215,7 @@ func (s *spawnService) republishMountedCard(ctx context.Context, host *pluginsdk
 	if err != nil {
 		return err
 	}
-	return s.publishEvent(ctx, targetHost, mc.SurfaceID, mc.SlotID, cardEventUpdated, raw)
+	return s.publishEvent(ctx, targetHost, mc.SurfaceID, mc.SlotID, mc.MountSeq, cardEventUpdated, raw)
 }
 
 func (s *spawnService) refreshProposalMountedCards(ctx context.Context, host *pluginsdk.Host, proposalID, toolCallID string) {
@@ -402,6 +262,7 @@ func parseMountedCard(req pluginapi.UIMountRequest) mountedCard {
 		SlotID:     req.SlotID,
 		Kind:       req.Kind,
 		SessionID:  strings.TrimSpace(req.SessionID),
+		MountSeq:   req.MountSeq,
 		RawContext: bytes.Clone(bytes.TrimSpace(req.Context)),
 	}
 	if len(mc.RawContext) == 0 || bytes.Equal(mc.RawContext, []byte("null")) {
