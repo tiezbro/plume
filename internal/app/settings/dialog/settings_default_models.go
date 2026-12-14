@@ -42,35 +42,21 @@ func composerModelPickerOptions(models []state.ComposerModel) []modelpicker.Opti
 }
 
 func (a *view) sideChatDefaultModelValue() (string, bool) {
-	if a.host.SideChatDefaultModel != nil {
-		return a.host.SideChatDefaultModel()
+	if a.host.SideChatDefaultModel == nil {
+		return "", false
 	}
-	var raw map[string]any
-	_ = a.prefs.LoadPluginSettings("plume.side-chat", &raw)
-	id, _ := raw["defaultModelId"].(string)
-	enabled := a.prefs.PluginEnabled("plume.side-chat", true)
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		enabled = a.rt.Ext.Plugins.IsEnabled("plume.side-chat")
-	}
+	id, enabled := a.host.SideChatDefaultModel()
 	return strings.TrimSpace(id), enabled
 }
 
 func (a *view) saveSideChatDefaultModel(modelID string) error {
 	trimmed := strings.TrimSpace(modelID)
-	if a.host.SetSideChatDefaultModel != nil {
-		return a.host.SetSideChatDefaultModel(trimmed)
+	if a.host.SetSideChatDefaultModel == nil {
+		return nil
 	}
-	raw := map[string]any{}
-	_ = a.prefs.LoadPluginSettings("plume.side-chat", &raw)
-	if trimmed == "" {
-		delete(raw, "defaultModelId")
-	} else {
-		raw["defaultModelId"] = trimmed
-	}
-	if err := a.prefs.SavePluginSettings("plume.side-chat", raw); err != nil {
+	if err := a.host.SetSideChatDefaultModel(trimmed); err != nil {
 		return err
 	}
-	a.savePreferences()
 	_, enabled := a.sideChatDefaultModelValue()
 	a.syncSideChatSettingsSignal(trimmed, enabled)
 	a.signals.Notify(kit.DomainSettings)

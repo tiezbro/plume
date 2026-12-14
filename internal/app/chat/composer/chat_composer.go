@@ -256,14 +256,17 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 						}
 					})
 				}
-				if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
+				if a.host.BuildComposerAbove != nil {
 					type aboveKeyT struct {
-						p, s, c, l string
-						sig        uint64
+						p, s, c, l, sig string
 					}
 					aboveKey := ui.NewMemo(func() aboveKeyT {
 						a.watchDomains(kit.DomainChat, kit.DomainPlugins)
-						return aboveKeyT{pc.cp.ID, pc.sid(), pc.cwd(), c.Locale(), rt.Ext.Plugins.ComposerAboveSignature()}
+						sig := ""
+						if a.host.ComposerAboveSignature != nil {
+							sig = a.host.ComposerAboveSignature()
+						}
+						return aboveKeyT{pc.cp.ID, pc.sid(), pc.cwd(), c.Locale(), sig}
 					})
 					ui.DynamicOn(aboveKey.Get, func(ak aboveKeyT) {
 						req := stateplugins.ComposerAboveReq{
@@ -274,7 +277,7 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 							Focused:   a.isActivePane(pc.cp),
 							IsChild:   isChild,
 						}
-						rt.Ext.Plugins.BuildComposerAbove(locales.In(ak.l), req)
+						a.host.BuildComposerAbove(locales.In(ak.l), req)
 					})
 				}
 				if !pc.cp.FloatingApprovalHost {

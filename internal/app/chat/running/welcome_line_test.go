@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/ui/tokens/theme"
 )
@@ -28,7 +27,7 @@ func assertCleanReactive(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-type stubWelcomePlugin struct {
+type stubWelcomeLine struct {
 	mu           sync.Mutex
 	has          bool
 	text         string
@@ -36,44 +35,26 @@ type stubWelcomePlugin struct {
 	refreshCalls int
 }
 
-func (p *stubWelcomePlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-welcome",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubWelcomePlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubWelcomePlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubWelcomePlugin) HasWelcomeLine() bool {
+func (p *stubWelcomeLine) HasWelcomeLine() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.has
 }
-func (p *stubWelcomePlugin) CurrentWelcomeLine(string) (string, bool) {
+func (p *stubWelcomeLine) CurrentWelcomeLine(string) (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.text, p.ready
 }
-func (p *stubWelcomePlugin) RefreshWelcomeLine(context.Context, string) {
+func (p *stubWelcomeLine) RefreshWelcomeLine(context.Context, string) {
 	p.mu.Lock()
 	p.refreshCalls++
 	p.mu.Unlock()
 }
 
 func TestWelcomeLinePlaceholderFadeInAndDisable(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubWelcomePlugin{has: true, ready: false}
-	if err := reg.Register(stub); err != nil {
-		t.Fatalf("register stub: %v", err)
-	}
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatalf("activate stub: %v", err)
-	}
+	stub := &stubWelcomeLine{has: true, ready: false}
 
 	app := &state.App{
-		RT:       &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		Models:   []state.ComposerModel{{Id: "m1", Name: "TestModel"}},
 		ModelIdx: 0,
 	}
@@ -83,6 +64,9 @@ func TestWelcomeLinePlaceholderFadeInAndDisable(t *testing.T) {
 		BuildComposer: func(_ bool) {
 			ui.Box().Key("test-composer").Style(s.Width(s.Fill), s.Height(80)).Label("test-composer-box")
 		},
+		HasWelcomeLine:     stub.HasWelcomeLine,
+		CurrentWelcomeLine: stub.CurrentWelcomeLine,
+		RefreshWelcomeLine: stub.RefreshWelcomeLine,
 	}
 
 	tester := ui.NewTester(func() {

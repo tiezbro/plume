@@ -230,8 +230,8 @@ func (a *view) computeSidebarTrailKey(
 		h = kit.FnvMixBool(h, dec.HideUpdatedAt)
 		k.pillSig = h
 	}
-	if (!dec.Active || !dec.HideDefaultBadges) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		if badges := a.rt.Ext.Plugins.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
+	if (!dec.Active || !dec.HideDefaultBadges) && a.host.SidebarBadges != nil {
+		if badges := a.host.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
 			h := uint64(14695981039346656037)
 			h = kit.FnvMixUint64(h, uint64(len(badges)))
 			for _, b := range badges {
@@ -263,8 +263,8 @@ func (a *view) buildSidebarRowTrailing(
 	if dec.Active && dec.HasPill {
 		buildSidebarRowPill(rowKey, dec, r)
 	}
-	if (!dec.Active || !dec.HideDefaultBadges) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		if badges := a.rt.Ext.Plugins.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
+	if (!dec.Active || !dec.HideDefaultBadges) && a.host.SidebarBadges != nil {
+		if badges := a.host.SidebarBadges(a.sidebarSessionReq(summary, false), m); len(badges) > 0 {
 			sidebarsess.BuildSidebarBadges(rowKey, badges)
 		}
 	}

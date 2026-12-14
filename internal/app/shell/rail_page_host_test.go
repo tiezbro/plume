@@ -1,95 +1,100 @@
 package shell
 
 import (
-	"context"
-	"plume/internal/ui/tokens/theme"
 	"runtime"
 	"testing"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/commands"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
-	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/theme"
 )
 
-type railPageHostTestPlugin struct {
-	id           string
-	pageID       string
+type railPageHostTestFixture struct {
+	pluginID     string
+	slotID       string
+	pageKey      string
 	title        string
-	tooltip      string
-	badgeCount   int
+	enabled      bool
 	shortcutHits int
 	lastPageID   string
 	lastW        float32
 	lastH        float32
+	adapter      *pluginui.ExternalUIAdapter
 }
 
-func (p *railPageHostTestPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
+func mountRailPageHostFixture(t *testing.T, h *harness, pluginID, slotID, title string) *railPageHostTestFixture {
+	t.Helper()
+	f := &railPageHostTestFixture{
+		pluginID: pluginID,
+		slotID:   slotID,
+		pageKey:  "ext:" + pluginID + ":" + slotID,
+		title:    title,
+		enabled:  true,
 	}
-}
-func (p *railPageHostTestPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *railPageHostTestPlugin) Deactivate(context.Context) error        { return nil }
-
-func (p *railPageHostTestPlugin) RailPages(locales.Messages) []stateplugins.RailPageSpec {
-	return []stateplugins.RailPageSpec{
-		{
-			ID:         p.pageID,
-			Title:      p.title,
-			Tooltip:    p.tooltip,
-			Icon:       icons.Clock,
-			BadgeCount: p.badgeCount,
-			Order:      10,
-		},
-	}
-}
-
-func (p *railPageHostTestPlugin) BuildRailPage(_ locales.Messages, pageID string, width, height float32) {
-	p.lastPageID = pageID
-	p.lastW = width
-	p.lastH = height
-	ui.Column().Key("test-rail-page-"+pageID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8)).Children(func() {
-		ui.Text("RAIL-PAGE-BODY:"+pageID).Style(s.FontSize(16), s.TextColor(theme.Peek().Ink))
-		ui.Text("插件独立页正文内容").Style(s.FontSize(13), s.TextColor(theme.Peek().InkMuted))
+	mgr := pluginui.NewManager(pluginui.ManagerConfig{})
+	t.Cleanup(mgr.Close)
+	mgr.RegisterNativeView(pluginui.NativeViewKey{
+		Slot: pluginapi.UISlotPage,
+		Kind: pluginapi.NativeViewSummaryCard,
+	}, func(c pluginui.NativeViewContext) {
+		f.lastPageID = c.SurfaceID
+		f.lastW = c.Width
+		f.lastH = c.Height
+		ui.Column().Key("test-rail-page-"+c.SurfaceID).Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(8)).Children(func() {
+			ui.Text("RAIL-PAGE-BODY:"+c.SurfaceID).Style(s.FontSize(16), s.TextColor(theme.Peek().Ink))
+			ui.Text("插件独立页正文内容").Style(s.FontSize(13), s.TextColor(theme.Peek().InkMuted))
+		})
 	})
-}
-
-func (p *railPageHostTestPlugin) CmdKEntries(string, locales.Messages) []stateplugins.PluginCmdKEntry {
-	return nil
-}
-func (p *railPageHostTestPlugin) SlashCommands(locales.Messages) []commands.Entry { return nil }
-func (p *railPageHostTestPlugin) HandleGlobalShortcut(_ string) bool {
-	if ui.Current() == nil {
+	f.adapter = pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
+		Manager:  mgr,
+		Surfaces: h.app.PluginSurfaces,
+		CatalogFn: func() []pluginui.ExternalSlotEntry {
+			if !f.enabled {
+				return nil
+			}
+			return []pluginui.ExternalSlotEntry{{
+				PluginID:    f.pluginID,
+				DisplayName: f.title,
+				Generation:  "g1",
+				Slot: pluginapi.UISlotDecl{
+					Kind:         pluginapi.UISlotPage,
+					ID:           f.slotID,
+					Title:        f.title,
+					Icon:         "clock",
+					Order:        10,
+					Presentation: pluginapi.PresentationHostNative,
+					NativeView:   pluginapi.NativeViewSummaryCard,
+				},
+			}}
+		},
+	})
+	h.app.pluginUIMgr = mgr
+	h.app.extUI = f.adapter
+	h.app.desktop.windows.HandlePluginGlobalShortcut = func(_ string) bool {
+		if ui.Current() == nil {
+			return false
+		}
+		ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+			f.shortcutHits++
+		})
 		return false
 	}
-	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-		p.shortcutHits++
-	})
-	return false
+	h.app.Signals.Notify()
+	return f
 }
 
 func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
-	plug := &railPageHostTestPlugin{
-		id:         "plume.test-railpage-host",
-		pageID:     "scheduled",
-		title:      "定时任务",
-		tooltip:    "定时任务管理",
-		badgeCount: 1,
-	}
-	registerHostSlotTestPlugin(t, &h.app.App, plug)
+	plug := mountRailPageHostFixture(t, h, "plume.test-railpage-host", "scheduled", "定时任务")
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "主对话标题", []llm.Message{
@@ -119,10 +124,10 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 		t.Fatalf("点击命令面板「定时任务」失败: %v", err)
 	}
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != "scheduled" {
-		t.Fatalf("点击入口后 ActivePluginRailPage 应为 scheduled，实际=%q", h.app.MainWindow().ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != plug.pageKey {
+		t.Fatalf("点击入口后 ActivePluginRailPage 应为 %q，实际=%q", plug.pageKey, h.app.MainWindow().ActivePluginRailPage)
 	}
-	if !h.tester.HasText("RAIL-PAGE-BODY:scheduled") {
+	if !h.tester.HasText("RAIL-PAGE-BODY:" + plug.pageKey) {
 		t.Fatalf("主工作区应渲染插件独立页内容，实际 texts=%q", h.tester.Texts())
 	}
 	if h.tester.HasText("主会话正文唯一标") {
@@ -131,7 +136,7 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	if _, found := h.tester.Find("会话操作"); found {
 		t.Fatal("插件独立页开启时应隐藏聊天顶栏会话操作菜单按钮")
 	}
-	if plug.lastPageID != "scheduled" || plug.lastW < 950 || plug.lastH < 500 {
+	if plug.lastPageID != plug.pageKey || plug.lastW < 950 || plug.lastH < 500 {
 		t.Fatalf("BuildRailPage 在侧栏展开时应收到完整右侧主工作区尺寸（不扣除已开面板宽度）：id=%q w=%v h=%v", plug.lastPageID, plug.lastW, plug.lastH)
 	}
 	// 1b. 独立页支持按 Cmd+B 随时收起侧栏获得全宽视野，再按 Cmd+B 恢复常驻侧栏。
@@ -170,7 +175,7 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 		h.tester.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	}
 	h.settle()
-	if termTab.SearchOpen || h.app.MainWindow().ActivePluginRailPage != "scheduled" {
+	if termTab.SearchOpen || h.app.MainWindow().ActivePluginRailPage != plug.pageKey {
 		t.Fatalf("插件独立页下按终端搜索键不得打开隐藏终端搜索或离开插件页：search=%v page=%q", termTab.SearchOpen, h.app.MainWindow().ActivePluginRailPage)
 	}
 
@@ -181,7 +186,7 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	h.settle()
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != "scheduled" {
+	if h.app.MainWindow().ActivePluginRailPage != plug.pageKey {
 		t.Fatalf("设置模态弹窗打开时按 Esc 不应关闭底层插件独立页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	h.app.Settings.SettingsOpen = false
@@ -200,7 +205,7 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	if stopped {
 		t.Fatal("按 Esc 退出插件独立页时不应误停止后台运行中的聊天轮次")
 	}
-	if h.tester.HasText("RAIL-PAGE-BODY:scheduled") || !h.tester.HasText("主会话正文唯一标") {
+	if h.tester.HasText("RAIL-PAGE-BODY:"+plug.pageKey) || !h.tester.HasText("主会话正文唯一标") {
 		t.Fatalf("按 Esc 返回后应恢复原聊天内容，texts=%q", h.tester.Texts())
 	}
 }
@@ -208,14 +213,7 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
-	plug := &railPageHostTestPlugin{
-		id:         "plume.test-railpage-lifecycle",
-		pageID:     "scheduled",
-		title:      "定时任务",
-		tooltip:    "定时任务管理",
-		badgeCount: 1,
-	}
-	reg := registerHostSlotTestPlugin(t, &h.app.App, plug)
+	plug := mountRailPageHostFixture(t, h, "plume.test-railpage-lifecycle", "scheduled", "定时任务")
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "会话一", []llm.Message{
@@ -232,10 +230,9 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	h.settle()
 
 	// 1. openSession 切到另一会话 s2 时自动清零 ActivePluginRailPage 并回到聊天。
-	h.app.OpenPluginRailPage("scheduled")
-	h.app.Signals.Notify()
+	h.app.openRailPage(plug.pageKey)
 	h.settle()
-	if !h.tester.HasText("RAIL-PAGE-BODY:scheduled") {
+	if !h.tester.HasText("RAIL-PAGE-BODY:" + plug.pageKey) {
 		t.Fatalf("前置应处于插件独立页，texts=%q", h.tester.Texts())
 	}
 	h.app.sessions.OpenSession(s2.ID)
@@ -247,13 +244,12 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	if h.app.MainWindow().ActivePluginRailPage != "" || h.app.CurrentID != s2.ID {
 		t.Fatalf("openSession(s2) 应退出插件独立页并打开 s2：page=%q cur=%q", h.app.MainWindow().ActivePluginRailPage, h.app.CurrentID)
 	}
-	if !h.tester.HasText("会话二正文标") || h.tester.HasText("RAIL-PAGE-BODY:scheduled") {
+	if !h.tester.HasText("会话二正文标") || h.tester.HasText("RAIL-PAGE-BODY:"+plug.pageKey) {
 		t.Fatalf("openSession(s2) 后应展示会话二聊天内容，texts=%q", h.tester.Texts())
 	}
 
 	// 2. openSession 重新打开当前同会话 s2 时也必须自动清零 ActivePluginRailPage 回到聊天。
-	h.app.OpenPluginRailPage("scheduled")
-	h.app.Signals.Notify()
+	h.app.openRailPage(plug.pageKey)
 	h.settle()
 	h.app.sessions.OpenSession(s2.ID)
 	h.settle()
@@ -262,21 +258,19 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	}
 
 	// 3. 插件热停用时自动清零 ActivePluginRailPage、移除活动栏入口并平滑回退聊天。
-	h.app.OpenPluginRailPage("scheduled")
-	h.app.Signals.Notify()
+	h.app.openRailPage(plug.pageKey)
 	h.settle()
-	if !h.tester.HasText("RAIL-PAGE-BODY:scheduled") {
+	if !h.tester.HasText("RAIL-PAGE-BODY:" + plug.pageKey) {
 		t.Fatal("前置应已渲染插件独立页")
 	}
-	if err := reg.SetEnabled(plug.id, false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("热停用插件失败: %v", err)
-	}
+	plug.enabled = false
+	plug.adapter.InvalidateCatalogCache()
 	h.app.Signals.Notify()
 	h.settle()
 	if h.app.MainWindow().ActivePluginRailPage != "" {
 		t.Fatalf("插件热停用后应自动清零 ActivePluginRailPage，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
-	if h.tester.HasText("RAIL-PAGE-BODY:scheduled") {
+	if h.tester.HasText("RAIL-PAGE-BODY:" + plug.pageKey) {
 		t.Fatalf("插件热停用后不应残留旧插件页内容，texts=%q", h.tester.Texts())
 	}
 	if _, found := h.tester.Find("定时任务"); found {
@@ -287,9 +281,8 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	}
 
 	// 4. 热重启插件后经命令面板重新进入，并切暗黑主题渲染独立页无崩溃。
-	if err := reg.SetEnabled(plug.id, true, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("热启用插件失败: %v", err)
-	}
+	plug.enabled = true
+	plug.adapter.InvalidateCatalogCache()
 	h.app.Signals.Notify()
 	h.settle()
 	if err := h.tester.Click("搜索"); err != nil {
@@ -301,7 +294,7 @@ func TestRailPageHostOpenSessionAndHotDisableFallback(t *testing.T) {
 	}
 	h.tester.SetDark(true)
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != "scheduled" || !h.tester.HasText("RAIL-PAGE-BODY:scheduled") {
+	if h.app.MainWindow().ActivePluginRailPage != plug.pageKey || !h.tester.HasText("RAIL-PAGE-BODY:"+plug.pageKey) {
 		t.Fatalf("热重启并切暗黑主题后插件独立页应正常渲染：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 }

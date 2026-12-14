@@ -381,7 +381,7 @@ func (a *view) handleComposerHistoryKeyFor(pc paneComposer, targetView *state.Se
 	}
 	return false
 }
-func (a *view) mountExternalComposerSlot(pc paneComposer, render func(string)) {
+func (a *view) mountExternalComposerSlot(pc paneComposer, hasSlot bool, render func(string)) {
 	type extComposerSlotKey struct {
 		pluginVer  uint64
 		sid        string
@@ -389,11 +389,10 @@ func (a *view) mountExternalComposerSlot(pc paneComposer, render func(string)) {
 	}
 	ui.DynamicOn(func() extComposerSlotKey {
 		_ = a.signals.Watch(kit.DomainChat)
-		rt := a.runtime()
 		return extComposerSlotKey{
 			pluginVer:  a.signals.Watch(kit.DomainPlugins),
 			sid:        pc.sid(),
-			hasPlugins: rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil,
+			hasPlugins: hasSlot,
 		}
 	}, func(k extComposerSlotKey) {
 		if k.hasPlugins {
@@ -410,10 +409,8 @@ func (a *view) buildExternalComposerItemsFor(pc paneComposer, onWidth func(float
 	}
 	row := ui.Row().Key(pc.scoped("composer-ext-items")).Style(s.NoShrink(true), s.Align(s.Center), s.Gap(composerBarGap))
 	row.Children(func() {
-		a.mountExternalComposerSlot(pc, func(sid string) {
-			if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-				rt.Ext.Plugins.BuildComposerItems(sid)
-			}
+		a.mountExternalComposerSlot(pc, a.host.BuildComposerItems != nil, func(sid string) {
+			a.host.BuildComposerItems(sid)
 		})
 	})
 	if onWidth != nil {
@@ -427,14 +424,11 @@ func (a *view) buildExternalComposerHintFor(pc paneComposer) {
 	}
 	ui.Show(ui.NewMemo(func() bool {
 		a.watchDomains(kit.DomainPlugins, kit.DomainChat)
-		rt := a.runtime()
-		return rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil && rt.Ext.Plugins.HasComposerHint(pc.sid())
+		return a.host.HasComposerHint != nil && a.host.HasComposerHint(pc.sid())
 	}), func() {
 		ui.Column().Key(pc.scoped("composer-ext-hint")).Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16)).Children(func() {
-			a.mountExternalComposerSlot(pc, func(sid string) {
-				if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-					rt.Ext.Plugins.BuildComposerHint(sid)
-				}
+			a.mountExternalComposerSlot(pc, a.host.BuildComposerHint != nil, func(sid string) {
+				a.host.BuildComposerHint(sid)
 			})
 		})
 	})

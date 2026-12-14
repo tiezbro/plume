@@ -59,14 +59,14 @@ func (a *view) buildShortcutCatalog(m locales.Messages) []sidebarShortcutItem {
 			NavPlacement: state.RailNavPlacementAny,
 		},
 	}
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a.host.RailPages == nil {
 		return items
 	}
 	seen := map[string]struct{}{
 		state.SidebarTopNavHome:         {},
 		state.SidebarShortcutExtensions: {},
 	}
-	for _, spec := range a.rt.Ext.Plugins.RailPages(m) {
+	for _, spec := range a.host.RailPages(m) {
 		id := strings.TrimSpace(spec.ID)
 		if id == "" {
 			continue

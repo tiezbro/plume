@@ -2,7 +2,7 @@
 # 基于 Go AST 检查 internal/app/** 架构与并发所有权红线（8 条硬规则，零盲区）：
 #   1. 禁止包级 UI 指针键（含 import 别名、命名 map 类型与嵌套结构体包装键）外挂 map，
 #      及任意位置 map[*state.App/GitPanelState/Registry]（不误报包级函数值内的局部 map）；
-#   2. 覆盖全 internal/app/**（含 state 子包与 shell/builtin）严禁白名单外私加 sync.Mutex/RWMutex
+#   2. 覆盖全 internal/app/**（含 state 与 shell 子包）严禁白名单外私加 sync.Mutex/RWMutex
 #      （含类型别名、多字段同声明、new(sync.Mutex)）、严禁 uiMu/prefsMu/syncersMu 或新增包级锁；
 #   3. 独立拦截 sync.Cond 值/指针声明与 sync.NewCond 调用（须用 internal/infra/storage/actor）；
 #   4. 后台 go func / Spawn / AfterFunc 沿实际调用链追踪局部闭包、同包函数与方法接收者，

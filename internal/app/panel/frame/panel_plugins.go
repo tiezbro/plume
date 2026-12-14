@@ -1,4 +1,4 @@
-// panel_plugins.go 接入 PanelTabContributor 动态插件面板目录、显式上下文渲染、Escape 派发、清理与热停用退场。
+// panel_plugins.go 经窄 Host 槽位接入动态插件面板目录、显式上下文渲染、Escape 派发、清理与热停用退场。
 package frame
 
 import (
@@ -94,14 +94,14 @@ func formatPanelShortcutHint(hint string) string {
 // listedPanelCatalog 返回内建面板与已启用插件动态面板合并后的完整面板目录。
 func (a *view) listedPanelCatalog(m locales.Messages) []panelCatalogEntry {
 	entries := listedPanelCatalog(m)
-	if a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
+	if a == nil || !a.bound || a.host.PluginPanelSpecs == nil {
 		return entries
 	}
 	seen := make(map[state.PanelTabKind]struct{}, len(entries))
 	for _, e := range entries {
 		seen[e.kind] = struct{}{}
 	}
-	for _, spec := range a.rt.Ext.Plugins.PanelSpecs(m) {
+	for _, spec := range a.host.PluginPanelSpecs(m) {
 		kind := state.PanelTabKind(strings.TrimSpace(spec.Kind))
 		if kind == "" {
 			continue
@@ -133,19 +133,28 @@ func (a *view) listedPanelCatalog(m locales.Messages) []panelCatalogEntry {
 	return entries
 }
 
-func (a *view) findPluginPanel(kind string, m locales.Messages) (stateplugins.PanelTabContributor, stateplugins.PluginPanelSpec, bool) {
-	if a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || strings.TrimSpace(kind) == "" {
-		return nil, stateplugins.PluginPanelSpec{}, false
+func (a *view) findPluginPanelSpec(kind string, m locales.Messages) (stateplugins.PluginPanelSpec, bool) {
+	if a == nil || !a.bound || a.host.PluginPanelSpecs == nil || strings.TrimSpace(kind) == "" {
+		return stateplugins.PluginPanelSpec{}, false
 	}
-	for _, pc := range a.rt.Ext.Plugins.PanelTabContributors() {
-		for _, spec := range pc.PanelSpecs(m) {
-			if spec.Kind == kind {
-				a.rememberPluginPanelMeta(spec)
-				return pc, spec, true
-			}
+	for _, spec := range a.host.PluginPanelSpecs(m) {
+		if spec.Kind == kind {
+			a.rememberPluginPanelMeta(spec)
+			return spec, true
 		}
 	}
-	return nil, stateplugins.PluginPanelSpec{}, false
+	return stateplugins.PluginPanelSpec{}, false
+}
+
+func (a *view) hasPluginPanelKind(kind string) bool {
+	if a == nil || !a.bound || strings.TrimSpace(kind) == "" {
+		return false
+	}
+	if a.host.HasPluginPanelKind != nil {
+		return a.host.HasPluginPanelKind(kind)
+	}
+	_, ok := a.findPluginPanelSpec(kind, locales.Messages{})
+	return ok
 }
 
 func (a *view) panelTabLabelFor(tab *state.PanelTab, m locales.Messages) string {
@@ -159,7 +168,7 @@ func (a *view) panelTabLabelFor(tab *state.PanelTab, m locales.Messages) string 
 		tab.Title = strings.TrimSpace(meta.Title)
 		return tab.Title
 	}
-	if _, spec, ok := a.findPluginPanel(string(tab.Kind), m); ok && strings.TrimSpace(spec.Title) != "" {
+	if spec, ok := a.findPluginPanelSpec(string(tab.Kind), m); ok && strings.TrimSpace(spec.Title) != "" {
 		tab.Title = strings.TrimSpace(spec.Title)
 		return tab.Title
 	}
@@ -173,7 +182,7 @@ func (a *view) panelTabIcon(tab *state.PanelTab) *ui.SVG {
 	if isBuiltinPanelKind(tab.Kind) {
 		return PanelTabIcon(tab)
 	}
-	if _, spec, ok := a.findPluginPanel(string(tab.Kind), locales.Messages{}); ok && spec.Icon != nil {
+	if spec, ok := a.findPluginPanelSpec(string(tab.Kind), locales.Messages{}); ok && spec.Icon != nil {
 		tab.Icon = spec.Icon
 		return spec.Icon
 	}
@@ -187,7 +196,7 @@ func (a *view) panelTabTooltipFor(tab *state.PanelTab, m locales.Messages) strin
 	if isBuiltinPanelKind(tab.Kind) {
 		return panelTabTooltip(tab, m)
 	}
-	if _, spec, ok := a.findPluginPanel(string(tab.Kind), m); ok {
+	if spec, ok := a.findPluginPanelSpec(string(tab.Kind), m); ok {
 		if desc := strings.TrimSpace(spec.Description); desc != "" {
 			return desc
 		}
@@ -200,7 +209,7 @@ func (a *view) panelTabTooltipFor(tab *state.PanelTab, m locales.Messages) strin
 
 func (a *view) launchPluginPanelKind(kind state.PanelTabKind) {
 	m := locales.In(currentLocale())
-	_, spec, ok := a.findPluginPanel(string(kind), m)
+	spec, ok := a.findPluginPanelSpec(string(kind), m)
 	if !ok {
 		return
 	}
@@ -233,10 +242,6 @@ func (a *view) launchPluginPanelKind(kind state.PanelTabKind) {
 	a.insertPanelTab(tab)
 	a.syncPanelPersistence()
 	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
-}
-
-type liveSizePanelContributor interface {
-	BuildPanelBodyWithSize(m locales.Messages, req stateplugins.PanelBodyReq, size ui.Reader[ui.Size])
 }
 
 func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() float32) {
@@ -293,9 +298,10 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 		// 插件面板体接口接收 locales.Messages，语言作为 DynamicOn 键传入，避免构建体直接读语言。
 		ui.DynamicOn(locales.ActiveLocale, func(locale string) {
 			m := locales.In(locale)
-			contrib, spec, ok := a.findPluginPanel(string(tab.Kind), m)
+			spec, specOK := a.findPluginPanelSpec(string(tab.Kind), m)
+			hasKind := specOK || a.hasPluginPanelKind(string(tab.Kind))
 			initSize := liveSize.Peek()
-			if !ok || contrib == nil {
+			if !hasKind || a.host.BuildPluginPanelBody == nil {
 				ui.Box().Key(fmt.Sprintf("panel-plugin-disabled-%d", tab.Id)).Style(
 					s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 				)
@@ -318,11 +324,7 @@ func (a *view) buildPluginPanelTabContent(tab *state.PanelTab, bodyW func() floa
 				WindowID:       windowID,
 				NewWebView:     newWebView,
 			}
-			if live, ok := contrib.(liveSizePanelContributor); ok {
-				live.BuildPanelBodyWithSize(m, req, liveSize)
-				return
-			}
-			contrib.BuildPanelBody(m, req)
+			a.host.BuildPluginPanelBody(m, req)
 		})
 	})
 }
@@ -349,7 +351,7 @@ func (a *view) pruneDisabledPluginTabs(notify bool) bool {
 			kept = append(kept, tab)
 			continue
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.PanelTabContributorFor(string(tab.Kind), locales.Messages{}) != nil {
+		if a.hasPluginPanelKind(string(tab.Kind)) {
 			kept = append(kept, tab)
 			continue
 		}

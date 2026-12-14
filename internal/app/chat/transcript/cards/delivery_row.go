@@ -43,23 +43,20 @@ type DeliveryRowSpec struct {
 	OnOpenSource  func(sessionID string)
 }
 
-// TryBuildPluginToolCard 查询已启用 ChatCardContributor 是否声明接管目标工具调用卡片；
+// TryBuildPluginToolCard 查询宿主插件回调是否声明接管目标工具调用卡片；
 // 命中时交由插件自绘并返回 true，未命中返回 false 由宿主回落默认工具组渲染。
-func TryBuildPluginToolCard(a *state.App, m locales.Messages, req stateplugins.ToolCardReq) bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+func TryBuildPluginToolCard(h *Host, m locales.Messages, req stateplugins.ToolCardReq) bool {
+	if h == nil || h.MatchToolCard == nil || h.BuildToolCard == nil || !h.MatchToolCard(req) {
 		return false
 	}
-	cc := a.RT.Ext.Plugins.FindToolCardContributor(req)
-	if cc == nil {
-		return false
-	}
-	cc.BuildToolCard(m, req)
+	h.BuildToolCard(m, req)
 	return true
 }
 
-// BuildDeliveryRow 渲染关联会话投递/汇报行：优先委托匹配的 ChatCardContributor 自绘，
+// BuildDeliveryRow 渲染关联会话投递/汇报行：优先委托匹配的插件回调自绘，
 // 未命中插件时回落为对齐 Electron DefaultDelivery 的无框过程行与右侧跳转按钮。
 func BuildDeliveryRow(a *state.App, h *Host, m locales.Messages, spec DeliveryRowSpec) {
+	host := h.orEmpty()
 	summary := strings.TrimSpace(spec.Summary)
 	if summary == "" {
 		summary = strings.TrimSpace(spec.Title)
@@ -79,13 +76,11 @@ func BuildDeliveryRow(a *state.App, h *Host, m locales.Messages, spec DeliveryRo
 		Width:         spec.Width,
 	}
 	render := func() {
-		if a != nil && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-			if cc := a.RT.Ext.Plugins.FindDeliveryRowContributor(req); cc != nil {
-				cc.BuildDeliveryRow(m, req)
-				return
-			}
+		if host.MatchDeliveryRow != nil && host.BuildDeliveryRow != nil && host.MatchDeliveryRow(req) {
+			host.BuildDeliveryRow(m, req)
+			return
 		}
-		buildFallbackDeliveryRow(a, h.orEmpty(), spec)
+		buildFallbackDeliveryRow(a, host, spec)
 	}
 	if a != nil {
 		ui.DynamicOn(func() uint64 { return a.Signals.Watch(kit.DomainPlugins) }, func(uint64) { render() })

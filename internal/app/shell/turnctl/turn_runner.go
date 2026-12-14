@@ -15,7 +15,6 @@ import (
 	deskmedia "plume/internal/app/desktop/media"
 	deskwin "plume/internal/app/desktop/windows"
 	setproviders "plume/internal/app/settings/providers"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
@@ -89,6 +88,7 @@ type turnLaunchSnapshot struct {
 	worktreeCoord       *wt.Coordinator
 	runWorktreeInit     func(ctx context.Context, req corescripts.WorktreeInitRequest) (corescripts.WorktreeInitOutcome, error)
 	onWorktreeCWDChange func(sessionID, projectID, newCWD string)
+	onTurnStarted       func(sessionID, parentID, cwd string)
 	worktreeProjectID   string
 	worktreeProjectRoot string
 	worktreeSelected    *bool
@@ -309,6 +309,7 @@ func (t *Controller) captureTurnLaunchSnapshot(
 		worktreeCoord:       t.Worktree,
 		runWorktreeInit:     t.RunWorktreeInit,
 		onWorktreeCWDChange: t.OnWorktreeCWDChanged,
+		onTurnStarted:       t.OnTurnStarted,
 		worktreeProjectID:   wtProjID,
 		worktreeProjectRoot: wtProjRoot,
 		worktreeSelected:    wtSelected,
@@ -412,7 +413,9 @@ func (t *Controller) runTurnInBackground(ctx context.Context, snap turnLaunchSna
 	sessionops.EnsureTurnCauseForStart(snap.rt, sessionID)
 	snap.streamOpts.RetrySource = retrySrc
 	snap.UpdateAndNotify(func() {
-		shellbuiltin.PublishTurnStarted(snap.rt, sessionID, snap.parentIDSnap, snap.scopeSnap.CWD)
+		if snap.onTurnStarted != nil {
+			snap.onTurnStarted(sessionID, snap.parentIDSnap, snap.scopeSnap.CWD)
+		}
 	})
 	endTurn := turnAgent.DeliveryBus().BeginTurn(sessionID)
 	var endOnce sync.Once

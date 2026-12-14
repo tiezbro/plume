@@ -25,14 +25,11 @@ import (
 	chatmd "plume/internal/app/chat/markdown"
 	deskannotate "plume/internal/app/desktop/annotate"
 	deskmedia "plume/internal/app/desktop/media"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/session"
-	"plume/internal/infra/locales"
 	opsimage "plume/internal/plugin/builtin/ops/image"
 	vcspr "plume/internal/plugin/builtin/vcs/pullrequests"
 	pluginruntime "plume/internal/plugin/runtime"
@@ -268,7 +265,7 @@ func (a *app) openDevicePullRequestSlot(_ string) {
 // openHostRailPageIfRegistered 在 HostActionOpenPanel 目标命中已注册插件独立页（且非面板标签）时导航至该独立页。
 func (a *app) openHostRailPageIfRegistered(pluginID, target string) bool {
 	slot := strings.TrimSpace(target)
-	if slot == "" || a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if slot == "" || a == nil || a.extUI == nil {
 		return false
 	}
 	if _, isBuiltinPanel := hostPanelKindByName[strings.ToLower(slot)]; isBuiltinPanel {
@@ -278,17 +275,15 @@ func (a *app) openHostRailPageIfRegistered(pluginID, target string) bool {
 	if pid := strings.TrimSpace(pluginID); pid != "" && !strings.HasPrefix(slot, "ext:") {
 		extKey = "ext:" + pid + ":" + slot
 	}
-	reg := a.RT.Ext.Plugins
-	if reg.PanelTabContributorFor(extKey, locales.Messages{}) != nil ||
-		reg.PanelTabContributorFor(slot, locales.Messages{}) != nil {
+	if a.extUI.HasPanelKind(extKey) || a.extUI.HasPanelKind(slot) {
 		return false
 	}
-	if reg.RailPageContributorFor(extKey, locales.Messages{}) != nil {
-		shellbuiltin.OpenRailPage(&a.App, extKey)
+	if a.extUI.HasRailPage(extKey) {
+		a.openRailPage(extKey)
 		return true
 	}
-	if reg.RailPageContributorFor(slot, locales.Messages{}) != nil {
-		shellbuiltin.OpenRailPage(&a.App, slot)
+	if a.extUI.HasRailPage(slot) {
+		a.openRailPage(slot)
 		return true
 	}
 	return false
@@ -347,19 +342,8 @@ func (a *app) attachDeviceWebRuntime(store *session.Store) func() {
 			unregWebClose = rt.OnClose(unsubWebStore)
 		}
 	}
-	unsubWebTurn := func() {}
-	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-		unsubWebTurn = rt.Ext.Plugins.Subscribe(func(ev stateplugins.SessionEvent) {
-			if ev.Kind == stateplugins.EventTurnFinished {
-				if svc := a.webHost.Load(); svc != nil {
-					svc.BrowserManager().OnTurnFinished(ev.SessionID)
-				}
-			}
-		})
-	}
 	a.syncBrowserSearchRunner()
 	return func() {
-		unsubWebTurn()
 		unregWebClose()
 		unsubWebStore()
 	}

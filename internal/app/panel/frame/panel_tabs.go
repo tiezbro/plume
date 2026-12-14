@@ -88,8 +88,8 @@ func (a *view) panelConsumesEscape() bool {
 			return true
 		}
 	default:
-		if !isBuiltinPanelKind(tab.Kind) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			return a.rt.Ext.Plugins.PanelConsumesEscape(tab.Id, string(tab.Kind))
+		if !isBuiltinPanelKind(tab.Kind) && a.host.PanelConsumesEscape != nil {
+			return a.host.PanelConsumesEscape(tab.Id, string(tab.Kind))
 		}
 	}
 	return false
@@ -188,8 +188,8 @@ func (a *view) newTerminalTab() *state.PanelTab {
 
 func (a *view) addTerminalTab() {
 	a.closePanelAddMenu()
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		if handled, err := a.rt.Ext.Plugins.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: a.currentID(), CWD: a.currentSessionCWD()}); handled {
+	if a.host.OpenTerminal != nil {
+		if handled, err := a.host.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: a.currentID(), CWD: a.currentSessionCWD()}); handled {
 			if err != nil {
 				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
@@ -394,12 +394,12 @@ func (a *view) cleanupPanelTab(tab *state.PanelTab) {
 		if a.host != nil {
 			panelpreview.DisposeTabDocState(a.host.Preview, tab.Id)
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			a.rt.Ext.Plugins.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
+		if a.host.CleanupDocumentViewer != nil {
+			a.host.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
 		}
 	default:
-		if !isBuiltinPanelKind(tab.Kind) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			a.rt.Ext.Plugins.CleanupPanelTab(tab.Id, string(tab.Kind))
+		if !isBuiltinPanelKind(tab.Kind) && a.host.CleanupPanelTab != nil {
+			a.host.CleanupPanelTab(tab.Id, string(tab.Kind))
 		}
 	}
 }

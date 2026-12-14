@@ -18,7 +18,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	panelskinstudio "plume/internal/app/panel/skinstudio"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
@@ -236,7 +235,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	h.app.Workspace.GitStatusPath = wtCWD
 	h.app.Workspace.GitStatus = &wtEntry.GitStatus
 	h.app.Signals.Notify()
-	shellbuiltin.PublishSessionOpened(&h.app.App, wtSID)
+	h.app.publishSessionOpened(wtSID)
 
 	waitBar("纯契约工作树芯片展示 ↑1 ↓1 与合并/同步按钮", func() bool {
 		joined := strings.Join(barTester.Texts(), "\n")
@@ -277,7 +276,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	h.app.setThemeSource(mygo.ThemeLight)
 	h.app.Signals.Notify()
 	barTester.SetDark(false)
-	shellbuiltin.PublishSessionOpened(&h.app.App, failSID)
+	h.app.publishSessionOpened(failSID)
 
 	waitBar("建树失败芯片与常规分支签并存", func() bool {
 		joined := strings.Join(barTester.Texts(), "\n")

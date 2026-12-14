@@ -13,7 +13,6 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
-	"plume/internal/core/commands"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/richinput"
 	"plume/internal/ui/tokens/icons"
@@ -315,39 +314,27 @@ func (a *view) checkAttachmentPathExists(m locales.Messages, att state.PendingAt
 	return a.checkSentPathExists(m, att.Label, att.Name, att.SourcePath)
 }
 
-type dollarCommandContributor interface {
-	DollarCommands(m locales.Messages) []commands.Entry
-	ExecuteDollarCommand(sessionID, name, args string) bool
-}
-
 func (a *view) appendPluginDollarCommandItems(out []state.AcItem, m locales.Messages, q string) []state.AcItem {
-	rt := a.runtime()
-	if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
+	if a.host.DollarCommands == nil {
 		return out
 	}
-	for _, cc := range rt.Ext.Plugins.CommandContributors() {
-		dc, ok := cc.(dollarCommandContributor)
-		if !ok {
+	for _, entry := range a.host.DollarCommands(m) {
+		_, hitName := acMatchScore(q, entry.Name)
+		_, hitDesc := acMatchScore(q, entry.Description)
+		if q != "" && !hitName && !hitDesc {
 			continue
 		}
-		for _, entry := range dc.DollarCommands(m) {
-			_, hitName := acMatchScore(q, entry.Name)
-			_, hitDesc := acMatchScore(q, entry.Description)
-			if q != "" && !hitName && !hitDesc {
-				continue
-			}
-			subtitle := entry.Description
-			if entry.ArgumentHint != "" && subtitle != "" {
-				subtitle = entry.ArgumentHint + " · " + subtitle
-			} else if subtitle == "" {
-				subtitle = entry.ArgumentHint
-			}
-			out = append(out, state.AcItem{
-				Id: "ext-dollar-" + entry.Source + "-" + entry.Name, GroupKey: "custom", Group: m.CmdGroupCustom(),
-				Kind: state.AcKindCommand, Title: "$" + entry.Name, Subtitle: subtitle,
-				Badge: entry.Source, Insert: "$" + entry.Name, CommandName: entry.Name, Icon: icons.Terminal,
-			})
+		subtitle := entry.Description
+		if entry.ArgumentHint != "" && subtitle != "" {
+			subtitle = entry.ArgumentHint + " · " + subtitle
+		} else if subtitle == "" {
+			subtitle = entry.ArgumentHint
 		}
+		out = append(out, state.AcItem{
+			Id: "ext-dollar-" + entry.Source + "-" + entry.Name, GroupKey: "custom", Group: m.CmdGroupCustom(),
+			Kind: state.AcKindCommand, Title: "$" + entry.Name, Subtitle: subtitle,
+			Badge: entry.Source, Insert: "$" + entry.Name, CommandName: entry.Name, Icon: icons.Terminal,
+		})
 	}
 	return out
 }

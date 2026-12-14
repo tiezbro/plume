@@ -36,7 +36,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
@@ -141,9 +140,6 @@ func setupPlan08AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtim
 	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
-	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init failed: %v", err)
 	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
 	t.Cleanup(unregV2)

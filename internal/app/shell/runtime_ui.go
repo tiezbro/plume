@@ -2,6 +2,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskupdater "plume/internal/app/desktop/updater"
@@ -20,15 +22,16 @@ import (
 	panelpreview "plume/internal/app/panel/preview"
 	setdialog "plume/internal/app/settings/dialog"
 	setproviders "plume/internal/app/settings/providers"
+	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/screenhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/infra/locales"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/ui/tokens/icons"
 )
 
 func (a *app) syncPluginUIFrame() {
@@ -46,13 +49,6 @@ func (a *app) syncPluginUIFrame() {
 
 func (a *app) hasMainNonSettingsOverlayOpen() bool {
 	mainWin := a.MainWindow()
-	if mainWin.ActivePluginRailPage != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if rc := a.RT.Ext.Plugins.RailPageContributorFor(mainWin.ActivePluginRailPage, locales.Messages{}); rc != nil {
-			if oc, ok := rc.(stateplugins.RailPageOverlayContributor); ok && oc.HasRailPageOverlay() {
-				return true
-			}
-		}
-	}
 	menuInMain := a.SessionList.Menu != nil && (a.SessionList.Menu.WindowID == "" || a.SessionList.Menu.WindowID == state.MainWindowID)
 	pickerInMain := a.Workspace.ProjectPickerOpen && (a.Workspace.ProjectPickerWindowID == "" || a.Workspace.ProjectPickerWindowID == state.MainWindowID)
 	branchInMain := a.Workspace.BranchMenuOpen && (a.Workspace.BranchMenuWindowID == "" || a.Workspace.BranchMenuWindowID == state.MainWindowID)
@@ -244,19 +240,17 @@ func (a *app) renderBackdropLayer(scope string) {
 		a.buildBackdropLayer(scope)
 	}
 }
-func (a *app) resolveActiveRailPage(m locales.Messages) stateplugins.RailPageContributor {
+func (a *app) resolveActiveRailPageID() string {
 	mainWin := a.MainWindow()
 	if a.AgentRuntime.SidebarNav.IsExtensions() {
 		mainWin.ActivePluginRailPage = ""
-		return nil
+		return ""
 	}
-	if mainWin.ActivePluginRailPage != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if rc := a.RT.Ext.Plugins.RailPageContributorFor(mainWin.ActivePluginRailPage, m); rc != nil {
-			return rc
-		}
+	if mainWin.ActivePluginRailPage != "" && a.extUI != nil && a.extUI.HasRailPage(mainWin.ActivePluginRailPage) {
+		return mainWin.ActivePluginRailPage
 	}
 	mainWin.ActivePluginRailPage = ""
-	return nil
+	return ""
 }
 func (a *app) watchDomains(domains ...kit.UIDomain) {
 	for _, d := range domains {
@@ -302,4 +296,258 @@ func (a *app) initScreenHost(pluginRT *pluginruntime.Runtime, dataDir string) {
 	if a.MainWindow().OnboardingOpen {
 		a.screenHost.SetShortcutsSuspended(true)
 	}
+}
+
+func normalizeHookOutcome(raw string) pluginapi.HookOutcome {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(pluginapi.OutcomeCancelled):
+		return pluginapi.OutcomeCancelled
+	case string(pluginapi.OutcomeFailed), "error":
+		return pluginapi.OutcomeFailed
+	default:
+		return pluginapi.OutcomeCompleted
+	}
+}
+
+func (a *app) lifecycleCtx() context.Context {
+	if a != nil && a.RT != nil && a.RT.LifeCtx != nil {
+		return a.RT.LifeCtx
+	}
+	return context.Background()
+}
+
+func (a *app) publishLifecycle(ev pluginapi.HookEvent) {
+	if a == nil {
+		return
+	}
+	if rt := a.pluginRT.Load(); rt != nil {
+		rt.PublishLifecycle(a.lifecycleCtx(), ev)
+	}
+}
+
+func (a *app) publishSessionLifecycle(kind, sessionID, paneID string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	switch strings.TrimSpace(kind) {
+	case string(pluginapi.EventSessionOpened):
+		a.publishSessionOpened(sid)
+	case string(pluginapi.EventSessionClosed):
+		a.publishSessionClosed(sid)
+	case "pane.focus_changed":
+		a.publishPaneFocusChanged(sid, paneID, a.SessionCWD(sid))
+	}
+}
+
+func (a *app) publishSidebarSessionLifecycle(kind, sessionID, _, projectID, cwd string, deleted, archived bool) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	switch strings.TrimSpace(kind) {
+	case string(pluginapi.EventSessionDeleted):
+		a.publishSessionDeleted(sid)
+	case string(pluginapi.EventSessionArchived):
+		a.publishSessionArchived(sid, projectID, cwd, archived)
+	case string(pluginapi.EventSessionOpened):
+		a.publishSessionOpened(sid)
+	case string(pluginapi.EventSessionClosed):
+		a.publishSessionClosed(sid)
+	default:
+		if deleted {
+			a.publishSessionDeleted(sid)
+		}
+	}
+}
+
+func (a *app) publishSessionOpened(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	rt := a.pluginRT.Load()
+	a.publishLifecycle(pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, SessionID: sid})
+	a.onCollabWorktreeSessionOpened(rt, sid)
+}
+
+func (a *app) publishSessionClosed(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	a.publishLifecycle(pluginapi.HookEvent{Name: pluginapi.EventSessionClosed, SessionID: sid})
+}
+
+func (a *app) publishSessionArchiveOrDelete(sessionID string, deleted, wasArchived bool) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	if deleted {
+		a.publishSessionDeleted(sid)
+		return
+	}
+	if !wasArchived {
+		projectID := ""
+		if sum, ok := a.FindSession(sid); ok {
+			projectID = sum.ProjectID
+		}
+		a.publishSessionArchived(sid, projectID, a.SessionCWD(sid), true)
+	}
+}
+
+func (a *app) publishSessionArchived(sessionID, projectID, cwd string, archived bool) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	if archived {
+		a.publishLifecycle(pluginapi.HookEvent{Name: pluginapi.EventSessionArchived, SessionID: sid})
+	} else if rt := a.pluginRT.Load(); rt != nil {
+		// 恢复归档不触发 session.archived 清理钩子，仅以 archived=false 通知观察流与工作树恢复器。
+		f := false
+		rt.PublishObservationPayload(string(pluginapi.EventSessionArchived), sid, pluginruntime.SessionLifecyclePayload{
+			Archived: &f,
+		}.WithTimestamp(time.Now()))
+	}
+	a.handleWorktreeSessionArchived(sid, projectID, cwd, archived)
+	a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
+}
+
+func (a *app) publishSessionDeleted(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	rt := a.pluginRT.Load()
+	a.publishLifecycle(pluginapi.HookEvent{Name: pluginapi.EventSessionDeleted, SessionID: sid})
+	a.onCollabWorktreeSessionDeleted(rt, sid)
+	a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
+}
+
+// publishTurnStarted 在后台安全广播回合开始观察载荷并标记定时任务运行态（严禁访问非线程安全 UI 状态）。
+func (a *app) publishTurnStarted(sessionID, parentID, _ string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	a.scheduledRunning.Store(sid, true)
+	if rt := a.pluginRT.Load(); rt != nil {
+		rt.PublishObservationPayload("turn.started", sid, pluginruntime.SessionLifecyclePayload{
+			ParentID: strings.TrimSpace(parentID),
+		}.WithTimestamp(time.Now()))
+	}
+}
+
+func (a *app) publishTurnFinished(sessionID, outcome string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	rt := a.pluginRT.Load()
+	a.publishLifecycle(pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		SessionID: sid,
+		Outcome:   normalizeHookOutcome(outcome),
+	})
+	a.onCollabWorktreeTurnFinished(rt, sid, outcome)
+	if svc := a.webHost.Load(); svc != nil {
+		svc.BrowserManager().OnTurnFinished(sid)
+	}
+	a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
+}
+
+func (a *app) publishPaneFocusChanged(sessionID, paneID, cwd string) {
+	sid := strings.TrimSpace(sessionID)
+	if a == nil || sid == "" {
+		return
+	}
+	if rt := a.pluginRT.Load(); rt != nil {
+		rt.PublishObservationPayload("pane.focus_changed", sid, map[string]any{
+			"sessionId": sid,
+			"paneId":    strings.TrimSpace(paneID),
+			"cwd":       strings.TrimSpace(cwd),
+		})
+	}
+}
+
+func (a *app) collectStartPanePlugins(sessionID, _ string, _ locales.Messages) state.StartPanePluginSnapshot {
+	var snap state.StartPanePluginSnapshot
+	if a == nil || a.RT == nil {
+		return snap
+	}
+	sid := strings.TrimSpace(sessionID)
+	if a.isPluginEnabled("plume.subagents") && a.RT.Collab != nil && a.RT.Collab.Tasks() != nil && sid != "" {
+		for _, t := range a.RT.Collab.Tasks().ListForParent(sid) {
+			if !isSubagentCapsuleRecord(t) {
+				continue
+			}
+			title := cmp.Or(strings.TrimSpace(t.Description), "@"+strings.TrimSpace(t.Agent))
+			elapsed := ""
+			if t.StartedAt > 0 {
+				endMs := time.Now().UnixMilli()
+				if t.FinishedAt > 0 {
+					endMs = t.FinishedAt
+				}
+				if diffMs := endMs - t.StartedAt; diffMs >= 1000 {
+					elapsed = (time.Duration(diffMs) * time.Millisecond).Round(time.Second).String()
+				}
+			}
+			snap.Subagents = append(snap.Subagents, state.StartPaneSubagentItem{
+				TaskID: t.ID, SessionID: t.ChildSessionID, Agent: strings.TrimSpace(t.Agent),
+				Title: title, Running: t.State.IsActive(), Status: string(t.State), Elapsed: elapsed,
+			})
+		}
+	}
+	if a.extUI != nil {
+		seen := map[string]struct{}{}
+		for _, spec := range a.extUI.StartPaneRailPages() {
+			id := strings.TrimSpace(spec.ID)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			ic := spec.Icon
+			if ic == nil {
+				ic = icons.Puzzle
+			}
+			snap.RailPages = append(snap.RailPages, state.StartPaneRailPageItem{
+				ID:    id,
+				Title: cmp.Or(strings.TrimSpace(spec.Title), id),
+				Icon:  ic,
+			})
+		}
+	}
+	return snap
+}
+
+func (a *app) openRailPage(pageID string) {
+	if a == nil || strings.TrimSpace(pageID) == "" {
+		return
+	}
+	a.OpenPluginRailPage(strings.TrimSpace(pageID))
+	a.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
+}
+
+func (a *app) openPluginSlot(pluginID, slotID string) {
+	slot := strings.TrimSpace(slotID)
+	if a == nil || slot == "" {
+		return
+	}
+	if a.extUI != nil {
+		nav := pluginui.StartPaneNavigator{
+			OpenRailPage:  a.openRailPage,
+			OpenPanelKind: func(kind string) { panelframe.LaunchPanelKind(&a.App, &a.panels.frame, state.PanelTabKind(kind)) },
+			OpenSession:   a.sessions.OpenSession,
+			OpenURL:       func(rawURL string) { _ = a.openURL(rawURL, a.ActiveSessionID(), false) },
+		}
+		if a.extUI.NavigateStartPaneTarget(pluginui.StartPaneTarget{PluginID: pluginID, SlotID: slot}, nav) {
+			return
+		}
+	}
+	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, a.resolveHostPanelKind(pluginID, slot))
 }

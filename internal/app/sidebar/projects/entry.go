@@ -30,6 +30,7 @@ type Host struct {
 	SetWorktreePickForProject         func(projectID string, on bool)
 	DisposeSessionView                func(view *state.SessionView)
 	InvalidateAutocompleteCaches      func()
+	IsPluginEnabled                   func(pluginID string) bool
 	NotifyPopoutWindows               func()
 	OpenFilesPanelFor                 func(cwd string, extra []string)
 	OpenGitPanel                      func(cwd string)

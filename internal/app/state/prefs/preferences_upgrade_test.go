@@ -379,21 +379,42 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 			t.Fatalf("s-2 升级后标签异常: %+v", s2)
 		}
 
-		// 非目标插件启停与专属设置必须完好保留。
+		// 非目标插件启停必须完好保留，历史 settings 应一次性提炼到内存并在落盘结构中剥离。
 		if !got.PluginEnabled("plume.side-chat", false) || got.PluginEnabled("plume.browser", true) {
 			t.Fatalf("升级历史面板标签不得篡改插件启停偏好: %+v", got.Plugins)
+		}
+		legacySettings := got.LegacyPluginSettings()
+		if len(legacySettings) != 1 || len(legacySettings["plume.side-chat"]) == 0 {
+			t.Fatalf("LegacyPluginSettings 应准确提取 plume.side-chat 历史设置: %+v", legacySettings)
 		}
 		var sideCfg struct {
 			DefaultModelID string `json:"defaultModelId"`
 		}
-		if err := got.LoadPluginSettings("plume.side-chat", &sideCfg); err != nil || sideCfg.DefaultModelID != "fast" {
-			t.Fatalf("升级历史面板标签不得丢失插件设置: cfg=%+v err=%v", sideCfg, err)
+		if found, err := got.DecodeLegacyPluginSetting("plume.side-chat", &sideCfg); err != nil || !found || sideCfg.DefaultModelID != "fast" {
+			t.Fatalf("DecodeLegacyPluginSetting 未能提取历史插件设置: found=%v cfg=%+v err=%v", found, sideCfg, err)
 		}
 
-		// 验证磁盘已原子回写为纯净新格式，且二次升级严格幂等。
+		// 验证磁盘已原子回写为纯净新格式（剥离 plugins.*.settings 且保留 enabled），且二次升级严格幂等。
 		rewritten, err := os.ReadFile(PreferencesPath(dir))
 		if err != nil {
 			t.Fatalf("读取回写后偏好失败: %v", err)
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal(rewritten, &rawMap); err != nil {
+			t.Fatalf("回写后 JSON 解析失败: %v", err)
+		}
+		pluginsMap, ok := rawMap["plugins"].(map[string]any)
+		if !ok {
+			t.Fatalf("回写后磁盘 JSON 应保留 plugins 启停映射: %s", string(rewritten))
+		}
+		for pluginID, rawEntry := range pluginsMap {
+			entryMap, ok := rawEntry.(map[string]any)
+			if !ok {
+				t.Fatalf("回写后 plugins[%q] 格式异常: %#v", pluginID, rawEntry)
+			}
+			if _, hasSettings := entryMap["settings"]; hasSettings {
+				t.Fatalf("回写后磁盘 preferences.json 不应残留 plugins[%q].settings: %s", pluginID, string(rewritten))
+			}
 		}
 		var diskPrefs Preferences
 		if err := json.Unmarshal(rewritten, &diskPrefs); err != nil {
@@ -412,14 +433,17 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		if !reflect.DeepEqual(reloaded.PanelSessions, got.PanelSessions) {
 			t.Fatalf("二次加载 PanelSessions 不一致: got=%+v want=%+v", reloaded.PanelSessions, got.PanelSessions)
 		}
-		var reloadedSideCfg struct {
-			DefaultModelID string `json:"defaultModelId"`
-		}
 		if !reloaded.PluginEnabled("plume.side-chat", false) || reloaded.PluginEnabled("plume.browser", true) {
 			t.Fatalf("二次加载插件启停状态不一致: %+v", reloaded.Plugins)
 		}
-		if err := reloaded.LoadPluginSettings("plume.side-chat", &reloadedSideCfg); err != nil || reloadedSideCfg.DefaultModelID != "fast" {
-			t.Fatalf("二次加载插件设置不一致: cfg=%+v err=%v", reloadedSideCfg, err)
+		if legacyAfterReload := reloaded.LegacyPluginSettings(); len(legacyAfterReload) != 0 {
+			t.Fatalf("二次加载 LegacyPluginSettings 应为空: %+v", legacyAfterReload)
+		}
+		var reloadedSideCfg struct {
+			DefaultModelID string `json:"defaultModelId"`
+		}
+		if found, err := reloaded.DecodeLegacyPluginSetting("plume.side-chat", &reloadedSideCfg); err != nil || found {
+			t.Fatalf("二次加载不应再残留历史插件设置: found=%v cfg=%+v err=%v", found, reloadedSideCfg, err)
 		}
 		upgradedAgain, err := UpgradeRawPreferences(rewritten, &reloaded)
 		if err != nil || upgradedAgain {
@@ -484,6 +508,216 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		}
 		if p.NormalizeLegacyPanelSessions() {
 			t.Fatal("二次归一化应严格幂等返回 false")
+		}
+	})
+}
+
+func TestLoadPreferencesExtractsAndStripsMultipleLegacyPluginSettings(t *testing.T) {
+	t.Run("extracts_multi_plugins_strips_disk_and_cleans_nil_enabled", func(t *testing.T) {
+		dir := t.TempDir()
+		oldJSON := `{
+  "theme": "light",
+  "plugins": {
+    "plume.side-chat": {
+      "enabled": true,
+      "settings": {"defaultModelId": "fast", "confirmCloseTab": false}
+    },
+    "plume.review": {
+      "settings": {"defaultEffort": "high"}
+    },
+    "  plume.spawn-session  ": {
+      "enabled": false,
+      "settings": {"offers": false}
+    },
+    "plume.null-only": {
+      "settings": null
+    },
+    "plume.enabled-with-null": {
+      "enabled": true,
+      "settings": null
+    },
+    "plume.clean": {
+      "enabled": false
+    }
+  }
+}`
+		if err := WritePreferences(dir, []byte(oldJSON)); err != nil {
+			t.Fatalf("写入旧偏好失败: %v", err)
+		}
+
+		got, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatalf("LoadPreferences 失败: %v", err)
+		}
+
+		legacy := got.LegacyPluginSettings()
+		if len(legacy) != 3 {
+			t.Fatalf("期望提取 3 组非空非 null 历史设置，实际 got=%d: %+v", len(legacy), legacy)
+		}
+		for _, wantID := range []string{"plume.side-chat", "plume.review", "plume.spawn-session"} {
+			if len(legacy[wantID]) == 0 {
+				t.Fatalf("缺少历史插件设置 %q: %+v", wantID, legacy)
+			}
+		}
+		// 篡改返回切片不得污染 Preferences 内部状态。
+		legacy["plume.review"][0] = 'X'
+
+		var sideCfg struct {
+			DefaultModelID  string `json:"defaultModelId"`
+			ConfirmCloseTab *bool  `json:"confirmCloseTab"`
+		}
+		if found, err := got.DecodeLegacyPluginSetting("plume.side-chat", &sideCfg); err != nil || !found ||
+			sideCfg.DefaultModelID != "fast" || sideCfg.ConfirmCloseTab == nil || *sideCfg.ConfirmCloseTab {
+			t.Fatalf("解码 plume.side-chat 失败: found=%v cfg=%+v err=%v", found, sideCfg, err)
+		}
+		var reviewCfg struct {
+			DefaultEffort string `json:"defaultEffort"`
+		}
+		if found, err := got.DecodeLegacyPluginSetting("plume.review", &reviewCfg); err != nil || !found || reviewCfg.DefaultEffort != "high" {
+			t.Fatalf("解码 plume.review 失败（外部改写返回切片不应影响内部拷贝）: found=%v cfg=%+v err=%v", found, reviewCfg, err)
+		}
+		var spawnCfg struct {
+			Offers *bool `json:"offers"`
+		}
+		if found, err := got.DecodeLegacyPluginSetting("plume.spawn-session", &spawnCfg); err != nil || !found || spawnCfg.Offers == nil || *spawnCfg.Offers {
+			t.Fatalf("解码 plume.spawn-session 失败: found=%v cfg=%+v err=%v", found, spawnCfg, err)
+		}
+
+		// 验证内存 Plugins：保留显式 enabled、剥离全部 Settings、删除 Enabled==nil 空条目。
+		if _, exists := got.Plugins["plume.review"]; exists {
+			t.Fatalf("Enabled 为 nil 的 plume.review 应在剥离 Settings 后删除: %+v", got.Plugins)
+		}
+		if _, exists := got.Plugins["plume.null-only"]; exists {
+			t.Fatalf("仅含 null settings 且 Enabled 为 nil 的 plume.null-only 应删除: %+v", got.Plugins)
+		}
+		if !got.PluginEnabled("plume.side-chat", false) ||
+			!got.PluginEnabled("plume.enabled-with-null", false) ||
+			got.PluginEnabled("plume.clean", true) {
+			t.Fatalf("剥离历史 settings 不得破坏任何插件的 enabled 状态: %+v", got.Plugins)
+		}
+
+		// 验证磁盘回写后的纯净 JSON 结构。
+		rewritten, err := os.ReadFile(PreferencesPath(dir))
+		if err != nil {
+			t.Fatalf("读取回写磁盘偏好失败: %v", err)
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal(rewritten, &rawMap); err != nil {
+			t.Fatalf("回写 JSON 解析失败: %v", err)
+		}
+		pluginsMap, ok := rawMap["plugins"].(map[string]any)
+		if !ok {
+			t.Fatalf("回写 JSON 应保留有 enabled 标记的 plugins 映射: %s", string(rewritten))
+		}
+		if _, exists := pluginsMap["plume.review"]; exists {
+			t.Fatalf("回写磁盘 JSON 不应保留空条目 plume.review: %s", string(rewritten))
+		}
+		if _, exists := pluginsMap["plume.null-only"]; exists {
+			t.Fatalf("回写磁盘 JSON 不应保留空条目 plume.null-only: %s", string(rewritten))
+		}
+		for id, rawEntry := range pluginsMap {
+			entryMap, ok := rawEntry.(map[string]any)
+			if !ok {
+				t.Fatalf("plugins[%q] 结构异常: %#v", id, rawEntry)
+			}
+			if _, hasSettings := entryMap["settings"]; hasSettings {
+				t.Fatalf("回写磁盘 JSON 不应残留 plugins[%q].settings: %s", id, string(rewritten))
+			}
+		}
+
+		// 二次 LoadPreferences 必须严格幂等且无残留历史设置。
+		reloaded, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatalf("二次 LoadPreferences 失败: %v", err)
+		}
+		if len(reloaded.LegacyPluginSettings()) != 0 {
+			t.Fatalf("二次加载 LegacyPluginSettings 必须为空: %+v", reloaded.LegacyPluginSettings())
+		}
+		upgradedAgain, err := UpgradeRawPreferences(rewritten, &reloaded)
+		if err != nil || upgradedAgain {
+			t.Fatalf("二次升级检测必须严格幂等: upgraded=%v err=%v", upgradedAgain, err)
+		}
+	})
+
+	t.Run("only_nil_enabled_entries_omit_plugins_field_on_disk", func(t *testing.T) {
+		dir := t.TempDir()
+		oldJSON := `{
+  "theme": "dark",
+  "plugins": {
+    "plume.only-settings": {"settings": {"limit": 5}},
+    "plume.only-null": {"settings": null}
+  }
+}`
+		if err := WritePreferences(dir, []byte(oldJSON)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Plugins != nil {
+			t.Fatalf("全部插件条目清理后 Plugins 应为 nil: %+v", got.Plugins)
+		}
+		var cfg struct {
+			Limit int `json:"limit"`
+		}
+		if found, err := got.DecodeLegacyPluginSetting("plume.only-settings", &cfg); err != nil || !found || cfg.Limit != 5 {
+			t.Fatalf("期望提取 plume.only-settings: found=%v cfg=%+v err=%v", found, cfg, err)
+		}
+		if len(got.LegacyPluginSettings()) != 1 {
+			t.Fatalf("null settings 不应进入 LegacyPluginSettings: %+v", got.LegacyPluginSettings())
+		}
+
+		rewritten, err := os.ReadFile(PreferencesPath(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rawMap map[string]any
+		if err := json.Unmarshal(rewritten, &rawMap); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := rawMap["plugins"]; exists {
+			t.Fatalf("全部空条目清理后磁盘 JSON 不应残留 plugins 键: %s", string(rewritten))
+		}
+		reloaded, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.Plugins != nil || len(reloaded.LegacyPluginSettings()) != 0 {
+			t.Fatalf("二次加载应保持纯净: plugins=%+v legacy=%+v", reloaded.Plugins, reloaded.LegacyPluginSettings())
+		}
+	})
+
+	t.Run("raw_overlay_works_without_in_memory_plugin_settings", func(t *testing.T) {
+		raw := []byte(`{
+  "plugins": {
+    "plume.future": {"settings": {"mode": "strict"}},
+    "plume.keep": {"enabled": true, "settings": {"mode": "fast"}}
+  }
+}`)
+		p := DefaultPreferences()
+		p.Plugins = map[string]PluginPref{
+			"plume.future": {Enabled: nil},
+			"plume.keep":   {Enabled: BoolPtr(true)},
+		}
+		upgraded, err := UpgradeRawPreferences(raw, &p)
+		if err != nil || !upgraded {
+			t.Fatalf("overlay 应独立检测并提取历史 settings: upgraded=%v err=%v", upgraded, err)
+		}
+		if _, exists := p.Plugins["plume.future"]; exists {
+			t.Fatalf("仅通过 overlay 发现的 Enabled==nil 项也应清理: %+v", p.Plugins)
+		}
+		if !p.PluginEnabled("plume.keep", false) {
+			t.Fatalf("应保留 plume.keep 的 enabled 标记: %+v", p.Plugins)
+		}
+		var futureCfg, keepCfg struct {
+			Mode string `json:"mode"`
+		}
+		if found, err := p.DecodeLegacyPluginSetting("plume.future", &futureCfg); err != nil || !found || futureCfg.Mode != "strict" {
+			t.Fatalf("overlay 提取 plume.future 失败: found=%v cfg=%+v err=%v", found, futureCfg, err)
+		}
+		if found, err := p.DecodeLegacyPluginSetting("plume.keep", &keepCfg); err != nil || !found || keepCfg.Mode != "fast" {
+			t.Fatalf("overlay 提取 plume.keep 失败: found=%v cfg=%+v err=%v", found, keepCfg, err)
 		}
 	})
 }

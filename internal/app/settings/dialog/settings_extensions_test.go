@@ -2,7 +2,7 @@
 package dialog
 
 import (
-	"context"
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -15,7 +15,6 @@ import (
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/core/agent"
 	toolsext "plume/internal/core/agent/tools/ext"
 	coremarket "plume/internal/core/commands/market"
 	corememory "plume/internal/core/commands/memory"
@@ -226,17 +225,7 @@ func TestDefaultModelsSectionIntegratesAllFiveModelsAndRemovesGeneralDuplicates(
 	assertCleanDialogInternalSignals(t, genTester)
 }
 
-type dialogStubPlugin struct {
-	manifest stateplugins.BuiltinManifest
-}
-
-func (p *dialogStubPlugin) Manifest() stateplugins.BuiltinManifest  { return p.manifest }
-func (p *dialogStubPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *dialogStubPlugin) Deactivate(context.Context) error        { return nil }
-func (p *dialogStubPlugin) AgentTools() []agent.Tool                { return nil }
-func (p *dialogStubPlugin) AgentHooks() []agent.Hook                { return nil }
-func (p *dialogStubPlugin) AllowToolForSession(_, _ string) bool    { return true }
-func (p *dialogStubPlugin) BuildSettingsBody(_ locales.Messages) {
+func renderDialogStubSettingsCard() {
 	display.Card(display.CardSpec{Key: "stub-cfg-card"}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space10)).Children(func() {
 			ui.Text("全局快捷键与截图保存位置").Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.Peek().Ink))
@@ -253,56 +242,73 @@ func (p *dialogStubPlugin) BuildSettingsBody(_ locales.Messages) {
 	})
 }
 
-func TestPluginsDetailDrillDownBreadcrumbAndVisualSnapshots(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&dialogStubPlugin{
-		manifest: stateplugins.BuiltinManifest{
-			ID:      "plume.demo-shot",
-			Version: "1.0.0",
-			Name:    func(locales.Messages) string { return "全局截屏" },
-			Desc: func(locales.Messages) string {
-				return "系统级热键定格截屏、自动选窗、放大镜取色、标注与桌面置顶钉图。"
-			},
-			Category:       stateplugins.CategoryWorkflow,
-			Icon:           icons.Camera,
-			DefaultEnabled: true,
-			CanDisable:     true,
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatal(err)
-	}
-	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-		return []stateplugins.PluginOverview{{
-			ID:           "com.plumeai.codex",
-			Name:         "Codex CLI",
-			Version:      "0.1.0",
-			Desc:         "使用本机 OpenAI Codex 原生 app-server 执行多步编程任务的外部引擎插件。",
-			Source:       stateplugins.SourceExternal,
-			Origin:       "local",
-			Runtime:      "native-bin",
-			Status:       stateplugins.StatusEnabled,
-			CanDisable:   true,
-			HasSettings:  true,
-			Capabilities: []string{"process.stdio", "approval.request", "human.request", "session_store.read", "ui.publish", "settings.write"},
-		}}
+func renderDialogCodexSettingsCard() {
+	display.Card(display.CardSpec{Key: "ext-codex-card"}, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space8)).Children(func() {
+			ui.Text("Codex 引擎独立配置面板").Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.Peek().Ink))
+			ui.Text("支持完整宽度的原生表单或隔离 HTML 设置页。").Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(theme.Peek().InkMuted))
+		})
 	})
-	_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID:          "com.plumeai.codex",
-		Contributor: dialogExtSettingsProvider{},
-		Enabled:     func() bool { return true },
-	})
+}
 
+func TestPluginsDetailDrillDownBreadcrumbAndVisualSnapshots(t *testing.T) {
 	app := newNarrowSettingsApp(t)
-	app.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
 	app.Settings.SettingsOpen = true
 	app.Settings.SettingsSection = state.SecPlugins
 
 	m := locales.In("zh-Hans")
 	dark := ui.NewSignal(true)
 	host := newNarrowSettingsHost()
+	host.Plugins = &PluginSlotsHost{
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			return []stateplugins.PluginOverview{
+				{
+					ID:             "plume.demo-shot",
+					Name:           "全局截屏",
+					Version:        "1.0.0",
+					Desc:           "系统级热键定格截屏、自动选窗、放大镜取色、标注与桌面置顶钉图。",
+					Source:         stateplugins.SourceBuiltin,
+					Category:       stateplugins.CategoryWorkflow,
+					Icon:           icons.Camera,
+					Status:         stateplugins.StatusEnabled,
+					DesiredEnabled: true,
+					Phase:          "ready",
+					CanDisable:     true,
+					HasSettings:    true,
+				},
+				{
+					ID:             "com.plumeai.codex",
+					Name:           "Codex CLI",
+					Version:        "0.1.0",
+					Desc:           "使用本机 OpenAI Codex 原生 app-server 执行多步编程任务的外部引擎插件。",
+					Source:         stateplugins.SourceExternal,
+					Origin:         "local",
+					Runtime:        "native-bin",
+					Status:         stateplugins.StatusEnabled,
+					DesiredEnabled: true,
+					Phase:          "ready",
+					CanDisable:     true,
+					HasSettings:    true,
+					Capabilities:   []string{"process.stdio", "approval.request", "human.request", "session_store.read", "ui.publish", "settings.write"},
+				},
+			}
+		},
+		IsEnabled: func(pluginID string) bool {
+			return pluginID == "plume.demo-shot" || pluginID == "com.plumeai.codex"
+		},
+		HasSettings: func(pluginID string) bool {
+			return pluginID == "plume.demo-shot" || pluginID == "com.plumeai.codex"
+		},
+		BuildSettings: func(pluginID string, _ locales.Messages) {
+			switch pluginID {
+			case "plume.demo-shot":
+				renderDialogStubSettingsCard()
+			case "com.plumeai.codex":
+				renderDialogCodexSettingsCard()
+			}
+		},
+	}
+
 	tester := ui.NewTester(func() {
 		ui.DynamicOn(dark.Get, func(isDark bool) {
 			p := theme.Compute(isDark, theme.AccentBlue, 0.5)
@@ -391,45 +397,7 @@ func TestPluginsDetailDrillDownBreadcrumbAndVisualSnapshots(t *testing.T) {
 	assertCleanDialogInternalSignals(t, tester)
 }
 
-type dialogExtSettingsProvider struct{}
-
-func (dialogExtSettingsProvider) HasPluginSettings(pluginID string) bool {
-	return pluginID == "com.plumeai.codex"
-}
-
-func (dialogExtSettingsProvider) BuildPluginSettingsBody(_ string) {
-	display.Card(display.CardSpec{Key: "ext-codex-card"}, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space8)).Children(func() {
-			ui.Text("Codex 引擎独立配置面板").Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.Peek().Ink))
-			ui.Text("支持完整宽度的原生表单或隔离 HTML 设置页。").Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(theme.Peek().InkMuted))
-		})
-	})
-}
-
-type fixedLegacySettingsStub struct {
-	manifest stateplugins.BuiltinManifest
-}
-
-func (p *fixedLegacySettingsStub) Manifest() stateplugins.BuiltinManifest  { return p.manifest }
-func (p *fixedLegacySettingsStub) Activate(stateplugins.HostContext) error { return nil }
-func (p *fixedLegacySettingsStub) Deactivate(context.Context) error        { return nil }
-func (p *fixedLegacySettingsStub) BuildSettingsBody(_ locales.Messages) {
-	r := theme.Reader()
-	ui.Text("legacy-settings-body:"+p.manifest.ID).Style(
-		s.FontSize(theme.FontControl),
-		s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-	)
-}
-
-type fixedContractSettingsProvider struct {
-	pluginID string
-}
-
-func (p fixedContractSettingsProvider) HasPluginSettings(pluginID string) bool {
-	return pluginID == p.pluginID
-}
-
-func (p fixedContractSettingsProvider) BuildPluginSettingsBody(pluginID string) {
+func renderFixedPluginSettingsBody(pluginID string) {
 	r := theme.Reader()
 	ui.Text("contract-settings-body:"+pluginID).Style(
 		s.FontSize(theme.FontControl),
@@ -437,7 +405,7 @@ func (p fixedContractSettingsProvider) BuildPluginSettingsBody(pluginID string) 
 	)
 }
 
-func TestFixedPluginSettingsPagesContractAndLegacyEnablement(t *testing.T) {
+func TestFixedPluginSettingsPagesHostEnablement(t *testing.T) {
 	cases := []struct {
 		name     string
 		sec      state.SettingsSectionID
@@ -453,13 +421,14 @@ func TestFixedPluginSettingsPagesContractAndLegacyEnablement(t *testing.T) {
 	p := theme.Compute(true, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
-	renderSection := func(t *testing.T, reg *stateplugins.Registry, sec state.SettingsSectionID) (*view, *ui.Tester) {
+	renderSection := func(t *testing.T, slots *PluginSlotsHost, sec state.SettingsSectionID) (*view, *ui.Tester) {
 		t.Helper()
 		app := newNarrowSettingsApp(t)
-		app.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
 		app.Settings.SettingsOpen = true
 		app.Settings.SettingsSection = sec
-		v := newView(app, newNarrowSettingsHost())
+		host := newNarrowSettingsHost()
+		host.Plugins = slots
+		v := newView(app, host)
 		tt := ui.NewTester(func() {
 			ui.Current().Root().Style(s.Background(p.Shell))
 			theme.With(p, func() {
@@ -476,163 +445,212 @@ func TestFixedPluginSettingsPagesContractAndLegacyEnablement(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		t.Run(tc.name+"/contract_enabled", func(t *testing.T) {
-			reg := stateplugins.NewRegistry()
-			reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-				return []stateplugins.PluginOverview{{
-					ID:             tc.pluginID,
-					Name:           tc.name,
-					Source:         stateplugins.SourceBuiltin,
-					Origin:         "builtin",
-					Status:         stateplugins.StatusEnabled,
-					DesiredEnabled: true,
-					Phase:          "ready",
-					CanDisable:     true,
-					HasSettings:    true,
-				}}
-			})
-			_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-				ID:          tc.pluginID,
-				Contributor: fixedContractSettingsProvider{pluginID: tc.pluginID},
-				Enabled:     func() bool { return true },
-			})
-
-			v, tt := renderSection(t, reg, tc.sec)
-			if reg.IsEnabled(tc.pluginID) {
-				t.Fatalf("契约目录插件 %q 不应存在于旧内置注册表", tc.pluginID)
+		t.Run(tc.name+"/host_enabled", func(t *testing.T) {
+			slots := &PluginSlotsHost{
+				IsEnabled:   func(id string) bool { return id == tc.pluginID },
+				HasSettings: func(id string) bool { return id == tc.pluginID },
+				BuildSettings: func(id string, _ locales.Messages) {
+					renderFixedPluginSettingsBody(id)
+				},
 			}
+			v, tt := renderSection(t, slots, tc.sec)
 			if !v.isPluginEnabledForSettings(m, tc.pluginID) {
-				t.Fatalf("契约目录已启用插件 %q 应识别为启用态", tc.pluginID)
+				t.Fatalf("已启用插件 %q 应识别为启用态", tc.pluginID)
 			}
 			if !tt.HasText("contract-settings-body:" + tc.pluginID) {
-				t.Fatalf("契约目录启用态应渲染设置主体，实际 texts=%q", tt.Texts())
+				t.Fatalf("启用态应渲染设置主体，实际 texts=%q", tt.Texts())
 			}
 			if tt.HasText(m.SettingsPluginDisabledGeneric()) {
-				t.Fatalf("契约目录启用态不应渲染停用提示，实际 texts=%q", tt.Texts())
+				t.Fatalf("启用态不应渲染停用提示，实际 texts=%q", tt.Texts())
 			}
 		})
 
-		t.Run(tc.name+"/contract_disabled", func(t *testing.T) {
-			reg := stateplugins.NewRegistry()
-			reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-				return []stateplugins.PluginOverview{{
-					ID:             tc.pluginID,
-					Name:           tc.name,
-					Source:         stateplugins.SourceBuiltin,
-					Origin:         "builtin",
-					Status:         stateplugins.StatusDisabled,
-					DesiredEnabled: false,
-					Phase:          "stopped",
-					CanDisable:     true,
-					HasSettings:    true,
-				}}
-			})
-			// 刻意保留外部设置提供者返回 HasPluginSettings=true，确保由 requireEnabled + isPluginEnabledForSettings 门控拦截。
-			_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-				ID:          tc.pluginID,
-				Contributor: fixedContractSettingsProvider{pluginID: tc.pluginID},
-				Enabled:     func() bool { return true },
-			})
-
-			v, tt := renderSection(t, reg, tc.sec)
+		t.Run(tc.name+"/host_disabled", func(t *testing.T) {
+			// 刻意令 HasSettings=true，确保由 requireEnabled + isPluginEnabledForSettings 门控拦截。
+			slots := &PluginSlotsHost{
+				IsEnabled:   func(string) bool { return false },
+				HasSettings: func(id string) bool { return id == tc.pluginID },
+				BuildSettings: func(id string, _ locales.Messages) {
+					renderFixedPluginSettingsBody(id)
+				},
+			}
+			v, tt := renderSection(t, slots, tc.sec)
 			if v.isPluginEnabledForSettings(m, tc.pluginID) {
-				t.Fatalf("契约目录停用插件 %q 不应识别为启用态", tc.pluginID)
+				t.Fatalf("停用插件 %q 不应识别为启用态", tc.pluginID)
 			}
 			if tt.HasText("contract-settings-body:" + tc.pluginID) {
-				t.Fatalf("契约目录停用态不得渲染设置主体，实际 texts=%q", tt.Texts())
+				t.Fatalf("停用态不得渲染设置主体，实际 texts=%q", tt.Texts())
 			}
 			if !tt.HasText(m.SettingsPluginDisabledGeneric()) || !tt.HasText(m.SettingsAgentsOpenPlugins()) {
-				t.Fatalf("契约目录停用态应渲染停用引导卡片与跳转按钮，实际 texts=%q", tt.Texts())
+				t.Fatalf("停用态应渲染停用引导卡片与跳转按钮，实际 texts=%q", tt.Texts())
 			}
 		})
 
-		t.Run(tc.name+"/contract_unavailable", func(t *testing.T) {
-			reg := stateplugins.NewRegistry()
-			reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-				return []stateplugins.PluginOverview{{
-					ID:             tc.pluginID,
-					Name:           tc.name,
-					Source:         stateplugins.SourceBuiltin,
-					Origin:         "builtin",
-					Status:         stateplugins.StatusUnavailable,
-					DesiredEnabled: true,
-					Phase:          "degraded",
-					CanDisable:     true,
-					HasSettings:    true,
-				}}
-			})
-			_ = reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-				ID:          tc.pluginID,
-				Contributor: fixedContractSettingsProvider{pluginID: tc.pluginID},
-				Enabled:     func() bool { return true },
-			})
+		t.Run(tc.name+"/catalog_enabled", func(t *testing.T) {
+			slots := &PluginSlotsHost{
+				Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+					return []stateplugins.PluginOverview{{
+						ID:             tc.pluginID,
+						Name:           tc.name,
+						Source:         stateplugins.SourceBuiltin,
+						Origin:         "builtin",
+						Status:         stateplugins.StatusEnabled,
+						DesiredEnabled: true,
+						Phase:          "ready",
+						CanDisable:     true,
+						HasSettings:    true,
+					}}
+				},
+				HasSettings: func(id string) bool { return id == tc.pluginID },
+				BuildSettings: func(id string, _ locales.Messages) {
+					renderFixedPluginSettingsBody(id)
+				},
+			}
+			v, tt := renderSection(t, slots, tc.sec)
+			if !v.isPluginEnabledForSettings(m, tc.pluginID) {
+				t.Fatalf("目录回退已启用插件 %q 应识别为启用态", tc.pluginID)
+			}
+			if !tt.HasText("contract-settings-body:" + tc.pluginID) {
+				t.Fatalf("目录回退启用态应渲染设置主体，实际 texts=%q", tt.Texts())
+			}
+		})
 
-			v, tt := renderSection(t, reg, tc.sec)
+		t.Run(tc.name+"/catalog_disabled", func(t *testing.T) {
+			slots := &PluginSlotsHost{
+				Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+					return []stateplugins.PluginOverview{{
+						ID:             tc.pluginID,
+						Name:           tc.name,
+						Source:         stateplugins.SourceBuiltin,
+						Origin:         "builtin",
+						Status:         stateplugins.StatusDisabled,
+						DesiredEnabled: false,
+						Phase:          "stopped",
+						CanDisable:     true,
+						HasSettings:    true,
+					}}
+				},
+				HasSettings: func(id string) bool { return id == tc.pluginID },
+				BuildSettings: func(id string, _ locales.Messages) {
+					renderFixedPluginSettingsBody(id)
+				},
+			}
+			v, tt := renderSection(t, slots, tc.sec)
 			if v.isPluginEnabledForSettings(m, tc.pluginID) {
-				t.Fatalf("契约目录不可用插件 %q（StatusUnavailable 且 DesiredEnabled=true）不应识别为启用态", tc.pluginID)
+				t.Fatalf("目录回退停用插件 %q 不应识别为启用态", tc.pluginID)
 			}
 			if tt.HasText("contract-settings-body:"+tc.pluginID) || !tt.HasText(m.SettingsPluginDisabledGeneric()) {
-				t.Fatalf("契约目录不可用态应回落停用引导而非渲染主体，实际 texts=%q", tt.Texts())
+				t.Fatalf("目录回退停用态应渲染停用引导而非主体，实际 texts=%q", tt.Texts())
 			}
 		})
 
-		t.Run(tc.name+"/legacy_enabled", func(t *testing.T) {
-			reg := stateplugins.NewRegistry()
-			if err := reg.Register(&fixedLegacySettingsStub{
-				manifest: stateplugins.BuiltinManifest{
-					ID:             tc.pluginID,
-					Version:        "1.0.0",
-					DefaultEnabled: true,
-					CanDisable:     true,
+		t.Run(tc.name+"/catalog_unavailable", func(t *testing.T) {
+			slots := &PluginSlotsHost{
+				Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+					return []stateplugins.PluginOverview{{
+						ID:             tc.pluginID,
+						Name:           tc.name,
+						Source:         stateplugins.SourceBuiltin,
+						Origin:         "builtin",
+						Status:         stateplugins.StatusUnavailable,
+						DesiredEnabled: true,
+						Phase:          "degraded",
+						CanDisable:     true,
+						HasSettings:    true,
+					}}
 				},
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if err := reg.ActivateAll(nil); err != nil {
-				t.Fatal(err)
-			}
-
-			v, tt := renderSection(t, reg, tc.sec)
-			if !v.isPluginEnabledForSettings(m, tc.pluginID) {
-				t.Fatalf("旧注册表启用插件 %q 应识别为启用态", tc.pluginID)
-			}
-			if !tt.HasText("legacy-settings-body:" + tc.pluginID) {
-				t.Fatalf("旧注册表启用态应渲染设置主体，实际 texts=%q", tt.Texts())
-			}
-			if tt.HasText(m.SettingsPluginDisabledGeneric()) {
-				t.Fatalf("旧注册表启用态不应渲染停用提示，实际 texts=%q", tt.Texts())
-			}
-		})
-
-		t.Run(tc.name+"/legacy_disabled", func(t *testing.T) {
-			reg := stateplugins.NewRegistry()
-			if err := reg.Register(&fixedLegacySettingsStub{
-				manifest: stateplugins.BuiltinManifest{
-					ID:             tc.pluginID,
-					Version:        "1.0.0",
-					DefaultEnabled: true,
-					CanDisable:     true,
+				HasSettings: func(id string) bool { return id == tc.pluginID },
+				BuildSettings: func(id string, _ locales.Messages) {
+					renderFixedPluginSettingsBody(id)
 				},
-			}); err != nil {
-				t.Fatal(err)
 			}
-			if err := reg.ActivateAll(nil); err != nil {
-				t.Fatal(err)
-			}
-			if err := reg.SetEnabled(tc.pluginID, false, nil); err != nil {
-				t.Fatal(err)
-			}
-
-			v, tt := renderSection(t, reg, tc.sec)
+			v, tt := renderSection(t, slots, tc.sec)
 			if v.isPluginEnabledForSettings(m, tc.pluginID) {
-				t.Fatalf("旧注册表停用插件 %q 不应识别为启用态", tc.pluginID)
+				t.Fatalf("目录回退不可用插件 %q（StatusUnavailable 且 DesiredEnabled=true）不应识别为启用态", tc.pluginID)
 			}
-			if tt.HasText("legacy-settings-body:" + tc.pluginID) {
-				t.Fatalf("旧注册表停用态不得渲染设置主体，实际 texts=%q", tt.Texts())
-			}
-			if !tt.HasText(m.SettingsPluginDisabledGeneric()) || !tt.HasText(m.SettingsAgentsOpenPlugins()) {
-				t.Fatalf("旧注册表停用态应渲染停用引导卡片与跳转按钮，实际 texts=%q", tt.Texts())
+			if tt.HasText("contract-settings-body:"+tc.pluginID) || !tt.HasText(m.SettingsPluginDisabledGeneric()) {
+				t.Fatalf("目录回退不可用态应回落停用引导而非渲染主体，实际 texts=%q", tt.Texts())
 			}
 		})
+	}
+}
+
+func TestPluginSlotsNavEntriesToggleAndSideChatFallback(t *testing.T) {
+	app := newNarrowSettingsApp(t)
+	app.Settings.SettingsOpen = true
+	app.Settings.SettingsSection = state.SettingsSectionID(externalSettingsSectionPrefix + "vendor.custom")
+
+	var toggledID string
+	var toggledEnabled bool
+	sideEnabled := true
+	host := newNarrowSettingsHost()
+	host.SideChatDefaultModel = func() (string, bool) { return "openai/gpt-5", sideEnabled }
+	host.Plugins = &PluginSlotsHost{
+		SettingsNavEntries: func(locales.Messages) []stateplugins.SettingsNavEntry {
+			return []stateplugins.SettingsNavEntry{{
+				GroupID:   SettingsNavGroups[0].ID,
+				SectionID: externalSettingsSectionPrefix + "vendor.custom",
+				PluginID:  "vendor.custom",
+				Title:     "自定义扩展页",
+				Subtitle:  "来自窄契约动态导航",
+				Icon:      icons.Puzzle,
+			}}
+		},
+		SetEnabled: func(pluginID string, enabled bool) error {
+			toggledID = pluginID
+			toggledEnabled = enabled
+			if pluginID == "plume.side-chat" {
+				sideEnabled = enabled
+			}
+			return nil
+		},
+		HasSettings: func(pluginID string) bool {
+			return pluginID == "vendor.custom"
+		},
+		BuildSettings: func(pluginID string, _ locales.Messages) {
+			r := theme.Reader()
+			ui.Text("dynamic-ext-settings:"+pluginID).Style(
+				s.FontSize(theme.FontControl),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+			)
+		},
+	}
+
+	tester := ui.NewTester(func() {
+		p := theme.Compute(true, theme.AccentBlue, 0.5)
+		p.Reduced = true
+		ui.Current().Root().Style(s.Background(p.Shell))
+		BuildSettingsOverlay(app, host)
+	}, 1080, 760)
+	tester.SetDark(true)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	tester.Frame()
+
+	if !tester.HasText("自定义扩展页") || !tester.HasText("dynamic-ext-settings:vendor.custom") {
+		t.Fatalf("动态插件导航项与设置主体未渲染，texts=%q", tester.Texts())
+	}
+	assertCleanDialogInternalSignals(t, tester)
+
+	// 验证 pluginsHost().SetEnabled 委派至 Host.Plugins.SetEnabled 并同步侧边聊天信号。
+	v := newView(app, host)
+	if err := v.pluginsHost().SetEnabled("plume.side-chat", false); err != nil {
+		t.Fatalf("预期 SetEnabled 成功，实际错误：%v", err)
+	}
+	if toggledID != "plume.side-chat" || toggledEnabled || app.SettingsSignals().SideChatEnabled.Peek() {
+		t.Fatalf("SetEnabled 未透传或未同步侧边聊天信号：id=%q enabled=%v sig=%v",
+			toggledID, toggledEnabled, app.SettingsSignals().SideChatEnabled.Peek())
+	}
+
+	// 未注入 Plugins 或 SideChat 回调时须安全返回错误/零值且不回退读旧偏好。
+	bare := newView(app, &Host{})
+	if err := bare.pluginsHost().SetEnabled("plume.side-chat", true); !errors.Is(err, errPluginToggleUnavailable) {
+		t.Fatalf("未注入 Plugins.SetEnabled 时应返回 errPluginToggleUnavailable，got=%v", err)
+	}
+	if gotID, gotOn := bare.sideChatDefaultModelValue(); gotID != "" || gotOn {
+		t.Fatalf("未注入 SideChatDefaultModel 时应返回 (\"\", false)，got=(%q, %v)", gotID, gotOn)
+	}
+	if err := bare.saveSideChatDefaultModel("openai/gpt-5"); err != nil {
+		t.Fatalf("未注入 SetSideChatDefaultModel 时应返回 nil，got=%v", err)
 	}
 }

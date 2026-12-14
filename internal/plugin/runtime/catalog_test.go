@@ -1,8 +1,9 @@
-// catalog_test.go 验证外部插件目录只读映射、多目录优先级透传与恢复、原因码语义与有界异步 Hook 转发行为。
+// catalog_test.go 验证插件目录只读映射、多目录优先级透传与恢复、启停状态回调、类型化生命周期事件分发与主机侧 KV 读写导入。
 package pluginruntime
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -279,7 +280,7 @@ func TestCatalogSnapshotMapsStatusAndReasonCodes(t *testing.T) {
 	if len(snap) != 2 {
 		t.Fatalf("expected 2 external entries, got %+v", snap)
 	}
-	byID := map[string]ExternalPluginEntry{}
+	byID := map[string]PluginEntry{}
 	for _, e := range snap {
 		byID[e.ID] = e
 	}
@@ -321,7 +322,7 @@ func TestCatalogSnapshotMapsStatusAndReasonCodes(t *testing.T) {
 	}
 }
 
-func TestEmitHookForwardsAsyncAndRespectsContext(t *testing.T) {
+func TestPublishLifecycleValidationDefaultsCancelAndObservation(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -348,31 +349,80 @@ func TestEmitHookForwardsAsyncAndRespectsContext(t *testing.T) {
 	}, nil)
 	defer rt.Close(context.Background())
 
-	if _, err := rt.Host().Refresh(context.Background()); err != nil {
+	obsCh := make(chan pluginapi.SessionEventBody, 8)
+	if err := rt.RegisterBuiltinContractPlugin(BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              "plume.lifecycle-obs",
+			Version:         "1.0.0",
+			DisplayName:     "Lifecycle Observer",
+			API:             pluginapi.V2_0Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnStartup},
+			Observe:         pluginapi.StewardObserveAll,
+		},
+		RunStream: makeInProcObsStream(obsCh, nil),
+	}); err != nil {
+		t.Fatalf("register observer failed: %v", err)
+	}
+
+	if err := rt.RefreshAndSync(context.Background()); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
-	// 先通过一次工具调用将外部插件拉起至 Ready 状态（Emit 绝不冷启动未运行的外部子进程）。
+	// 等待常驻观察插件进入 PhaseReady（使用有界 Ticker 轮询，禁用 time.Sleep）。
+	waitObsReady := func() {
+		t.Helper()
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		timeout := time.NewTimer(3 * time.Second)
+		defer timeout.Stop()
+		for {
+			if next, _ := rt.DiffReadyObservers(nil); next["plume.lifecycle-obs"] > 0 {
+				return
+			}
+			select {
+			case <-ticker.C:
+			case <-timeout.C:
+				t.Fatal("timed out waiting for plume.lifecycle-obs to become ready")
+			}
+		}
+	}
+	waitObsReady()
+
+	// 先通过一次工具调用将外部插件拉起至 Ready 状态（PublishLifecycle 绝不冷启动未运行的外部子进程）。
 	if _, err := rt.Host().Call(context.Background(), "vendor.hook-sink/ping", json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("wake external hook sink failed: %v", err)
 	}
 
-	// 取消的 ctx 与不支持的事件名均应安全忽略。
+	// 取消的 ctx、不支持的事件名、空 SessionID 与非法组合载荷均应被静默忽略，既不发 Hook 也不发观察流。
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	rt.EmitHook(canceledCtx, "session.opened", map[string]any{"sessionId": "ignored"})
-	rt.EmitHook(context.Background(), "pane.focus_changed", map[string]any{"sessionId": "ignored"})
+	rt.PublishLifecycle(canceledCtx, pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, SessionID: "ignored"})
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventHook("pane.focus_changed"), SessionID: "ignored"})
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, SessionID: "   "})
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, SessionID: "sess-bad", TurnID: "disallowed"})
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventTurnFinished, SessionID: "sess-bad", Outcome: pluginapi.HookOutcome("bogus")})
 
-	rt.EmitHook(context.Background(), "session.opened", map[string]any{
-		"sessionId": "sess-1",
-		"eventId":   "ev-open-1",
+	// 1. 显式 EventID 的 session.opened。
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{
+		Name:      pluginapi.EventSessionOpened,
+		EventID:   "ev-open-1",
+		SessionID: "sess-1",
 	})
-	rt.EmitHook(context.Background(), "turn.finished", map[string]any{
-		"sessionId": "sess-1",
-		"turnId":    "turn-42",
-		"outcome":   "canceled",
+	// 2. 缺失 EventID / TurnID / Outcome 的 turn.finished 自动补齐默认值。
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		SessionID: "sess-1",
+	})
+	// 3. 显式 TurnID 与 OutcomeCancelled 的 turn.finished 保留显式值。
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		SessionID: "sess-1",
+		TurnID:    "turn-42",
+		Outcome:   pluginapi.OutcomeCancelled,
 	})
 
-	waitEvent := func() pluginapi.HookEvent {
+	waitHook := func() pluginapi.HookEvent {
 		t.Helper()
 		select {
 		case ev := <-launcher.ch:
@@ -382,14 +432,126 @@ func TestEmitHookForwardsAsyncAndRespectsContext(t *testing.T) {
 			return pluginapi.HookEvent{}
 		}
 	}
+	waitObs := func() pluginapi.SessionEventBody {
+		t.Helper()
+		select {
+		case ev := <-obsCh:
+			return ev
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for lifecycle observation event")
+			return pluginapi.SessionEventBody{}
+		}
+	}
 
-	ev1 := waitEvent()
+	ev1 := waitHook()
 	if ev1.Name != pluginapi.EventSessionOpened || ev1.SessionID != "sess-1" || ev1.EventID != "ev-open-1" {
 		t.Fatalf("unexpected first hook event: %+v", ev1)
 	}
-	ev2 := waitEvent()
-	if ev2.Name != pluginapi.EventTurnFinished || ev2.SessionID != "sess-1" || ev2.TurnID != "turn-42" || ev2.Outcome != pluginapi.OutcomeCancelled {
-		t.Fatalf("unexpected second hook event: %+v", ev2)
+	obs1 := waitObs()
+	var obs1Map map[string]string
+	if obs1.Event != string(pluginapi.EventSessionOpened) || obs1.SessionID != "sess-1" || json.Unmarshal(obs1.Payload, &obs1Map) != nil {
+		t.Fatalf("unexpected first observation event: %+v", obs1)
+	}
+	if obs1Map["sessionId"] != "sess-1" || obs1Map["eventId"] != "ev-open-1" || obs1Map["turnId"] != "" || obs1Map["outcome"] != "" {
+		t.Fatalf("unexpected first observation payload: %+v", obs1Map)
+	}
+
+	ev2 := waitHook()
+	if ev2.Name != pluginapi.EventTurnFinished || ev2.SessionID != "sess-1" ||
+		!strings.HasPrefix(ev2.EventID, "rt-") || ev2.TurnID != "turn-"+ev2.EventID || ev2.Outcome != pluginapi.OutcomeCompleted {
+		t.Fatalf("unexpected defaulted turn.finished hook event: %+v", ev2)
+	}
+	obs2 := waitObs()
+	var obs2Map map[string]string
+	if obs2.Event != string(pluginapi.EventTurnFinished) || obs2.SessionID != "sess-1" || json.Unmarshal(obs2.Payload, &obs2Map) != nil {
+		t.Fatalf("unexpected second observation event: %+v", obs2)
+	}
+	if obs2Map["sessionId"] != "sess-1" || obs2Map["eventId"] != ev2.EventID || obs2Map["turnId"] != ev2.TurnID || obs2Map["outcome"] != string(pluginapi.OutcomeCompleted) {
+		t.Fatalf("unexpected second observation payload: %+v", obs2Map)
+	}
+
+	ev3 := waitHook()
+	if ev3.Name != pluginapi.EventTurnFinished || ev3.SessionID != "sess-1" || ev3.TurnID != "turn-42" || ev3.Outcome != pluginapi.OutcomeCancelled {
+		t.Fatalf("unexpected explicit turn.finished hook event: %+v", ev3)
+	}
+	obs3 := waitObs()
+	var obs3Map map[string]string
+	if obs3.Event != string(pluginapi.EventTurnFinished) || obs3.SessionID != "sess-1" || json.Unmarshal(obs3.Payload, &obs3Map) != nil {
+		t.Fatalf("unexpected third observation event: %+v", obs3)
+	}
+	if obs3Map["turnId"] != "turn-42" || obs3Map["outcome"] != string(pluginapi.OutcomeCancelled) || obs3Map["eventId"] != ev3.EventID {
+		t.Fatalf("unexpected third observation payload: %+v", obs3Map)
+	}
+}
+
+func TestPublishLifecycleBoundedNonBlockingAndSyncFallback(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	pluginsDir := filepath.Join(dataDir, "plugins")
+	writeSignedExternalPluginAt(
+		t,
+		filepath.Join(pluginsDir, "vendor.hook-sink"),
+		"vendor.hook-sink",
+		"1.0.0",
+		"Hook Sink",
+		[]pluginapi.EventHook{pluginapi.EventSessionOpened},
+		priv,
+	)
+
+	// 1. 有界通道已满时非阻塞丢弃，且取消 baseCtx 后彻底停止投递。
+	rt := NewWithConfig(pluginhost.Config{DataDir: dataDir, Launcher: noopAvailableLauncher{}}, nil)
+	defer rt.Close(context.Background())
+	rt.hookOnce.Do(func() {
+		rt.hookCh = make(chan pluginapi.HookEvent, 1)
+	})
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, EventID: "ev-1", SessionID: "s1"})
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, EventID: "ev-2", SessionID: "s1"})
+	if len(rt.hookCh) != 1 {
+		t.Fatalf("expected bounded hook queue len=1, got %d", len(rt.hookCh))
+	}
+	gotQueued := <-rt.hookCh
+	if gotQueued.EventID != "ev-1" {
+		t.Fatalf("expected first event retained in bounded queue, got %+v", gotQueued)
+	}
+	rt.baseCancel()
+	rt.PublishLifecycle(context.Background(), pluginapi.HookEvent{Name: pluginapi.EventSessionOpened, EventID: "ev-after-cancel", SessionID: "s1"})
+	if len(rt.hookCh) != 0 {
+		t.Fatalf("expected no enqueue after baseCtx cancel, got len=%d", len(rt.hookCh))
+	}
+
+	// 2. baseCtx == nil 时同步投递 Host.Emit。
+	launcher := &hookCaptureLauncher{ch: make(chan pluginapi.HookEvent, 4)}
+	syncRT := NewWithConfig(pluginhost.Config{
+		DataDir:  dataDir,
+		Launcher: launcher,
+		TrustPolicy: pluginhost.TrustPolicy{
+			Keys: []pluginhost.TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
+		},
+	}, nil)
+	defer syncRT.Close(context.Background())
+	if _, err := syncRT.Host().Refresh(context.Background()); err != nil {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	if _, err := syncRT.Host().Call(context.Background(), "vendor.hook-sink/ping", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("wake sink failed: %v", err)
+	}
+	syncRT.baseCancel()
+	syncRT.baseCtx = nil
+	syncRT.PublishLifecycle(context.Background(), pluginapi.HookEvent{
+		Name:      pluginapi.EventSessionOpened,
+		EventID:   "ev-sync-1",
+		SessionID: "sess-sync",
+	})
+	select {
+	case ev := <-launcher.ch:
+		if ev.EventID != "ev-sync-1" || ev.SessionID != "sess-sync" {
+			t.Fatalf("unexpected sync hook event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for sync PublishLifecycle delivery")
 	}
 }
 
@@ -439,7 +601,7 @@ func TestDefaultPluginRootsPriorityDirectEnvAndRestore(t *testing.T) {
 		t.Fatalf("refresh failed: %v", err)
 	}
 
-	lookup := func(id string) ExternalPluginEntry {
+	lookup := func(id string) PluginEntry {
 		t.Helper()
 		for _, e := range rt.CatalogSnapshot() {
 			if e.ID == id {
@@ -447,7 +609,7 @@ func TestDefaultPluginRootsPriorityDirectEnvAndRestore(t *testing.T) {
 			}
 		}
 		t.Fatalf("missing plugin %q in CatalogSnapshot: %+v", id, rt.CatalogSnapshot())
-		return ExternalPluginEntry{}
+		return PluginEntry{}
 	}
 
 	direct := lookup("vendor.direct")
@@ -562,7 +724,7 @@ func TestCatalogSnapshotExposesServiceConflicts(t *testing.T) {
 	if err := rt.RefreshAndSync(context.Background()); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
-	findEntry := func(id string) ExternalPluginEntry {
+	findEntry := func(id string) PluginEntry {
 		t.Helper()
 		for _, e := range rt.CatalogSnapshot() {
 			if e.ID == id {
@@ -570,7 +732,7 @@ func TestCatalogSnapshotExposesServiceConflicts(t *testing.T) {
 			}
 		}
 		t.Fatalf("missing entry %q", id)
-		return ExternalPluginEntry{}
+		return PluginEntry{}
 	}
 
 	alpha := findEntry("vendor.alpha")
@@ -595,5 +757,141 @@ func TestCatalogSnapshotExposesServiceConflicts(t *testing.T) {
 	}
 	if got := findEntry("vendor.beta").ServiceConflicts; len(got) != 0 {
 		t.Fatalf("expected beta conflicts cleared after disabling beta, got %+v", got)
+	}
+}
+
+func TestIsPluginEnabledAndStateChangedCallback(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	pluginsDir := filepath.Join(dataDir, "plugins")
+	writeSignedExternalManifest(t, pluginsDir, "vendor.toggle", "Toggle Plugin", priv)
+
+	rt := NewWithConfig(pluginhost.Config{
+		DataDir:  dataDir,
+		Launcher: noopAvailableLauncher{},
+		TrustPolicy: pluginhost.TrustPolicy{
+			Keys: []pluginhost.TrustedKey{{KeyID: "k1", PublicKey: pub, AllowedPrefixes: []string{"vendor."}}},
+		},
+	}, nil)
+	defer rt.Close(context.Background())
+
+	if err := rt.RefreshAndSync(context.Background()); err != nil {
+		t.Fatalf("refresh failed: %v", err)
+	}
+	if !rt.IsPluginEnabled("vendor.toggle") {
+		t.Fatal("expected vendor.toggle enabled after RefreshAndSync")
+	}
+	if rt.IsPluginEnabled("") || rt.IsPluginEnabled("vendor.missing") {
+		t.Fatal("unknown or empty pluginID must not be reported enabled")
+	}
+
+	type stateEvent struct {
+		pluginID   string
+		enabled    bool
+		seenActive bool
+	}
+	var events []stateEvent
+	rt.SetOnPluginStateChangedCallback(func(pluginID string, enabled bool) {
+		// 回调在锁外且子系统同步完成后触发，重入 IsPluginEnabled 不得死锁且应反映最新激活态。
+		events = append(events, stateEvent{
+			pluginID:   pluginID,
+			enabled:    enabled,
+			seenActive: rt.IsPluginEnabled(pluginID),
+		})
+	})
+
+	if err := rt.SetPluginEnabled(context.Background(), "vendor.toggle", false); err != nil {
+		t.Fatalf("SetPluginEnabled(false): %v", err)
+	}
+	if rt.IsPluginEnabled("vendor.toggle") {
+		t.Fatal("expected vendor.toggle disabled")
+	}
+	if err := rt.SetPluginEnabled(context.Background(), "vendor.toggle", true); err != nil {
+		t.Fatalf("SetPluginEnabled(true): %v", err)
+	}
+	if !rt.IsPluginEnabled("vendor.toggle") {
+		t.Fatal("expected vendor.toggle re-enabled")
+	}
+	if err := rt.SetPluginEnabled(context.Background(), "vendor.nonexistent", false); err == nil {
+		t.Fatal("expected error when toggling unknown plugin")
+	}
+
+	want := []stateEvent{
+		{pluginID: "vendor.toggle", enabled: false, seenActive: false},
+		{pluginID: "vendor.toggle", enabled: true, seenActive: true},
+	}
+	if !slices.Equal(events, want) {
+		t.Fatalf("state changed callback events mismatch:\ngot =%+v\nwant=%+v", events, want)
+	}
+}
+
+func compactJSONForTest(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		t.Fatalf("compact json %q: %v", string(raw), err)
+	}
+	return buf.String()
+}
+
+func TestRuntimeStoreKVAndImportLegacyPluginSettings(t *testing.T) {
+	rt := New(t.TempDir(), nil)
+	defer rt.Close(context.Background())
+
+	// 1. 缺失键返回 found=false；写入后可精确读回。
+	if raw, found, err := rt.ReadPluginStoreKey("plume.notes", "settings"); err != nil || found || raw != nil {
+		t.Fatalf("expected missing key, got raw=%s found=%v err=%v", raw, found, err)
+	}
+	if err := rt.WritePluginStoreKey("plume.notes", "settings", json.RawMessage(`{"existing":true}`)); err != nil {
+		t.Fatalf("WritePluginStoreKey: %v", err)
+	}
+	raw, found, err := rt.ReadPluginStoreKey("plume.notes", "settings")
+	if err != nil || !found || compactJSONForTest(t, raw) != `{"existing":true}` {
+		t.Fatalf("unexpected ReadPluginStoreKey: raw=%s found=%v err=%v", raw, found, err)
+	}
+
+	// 2. ImportLegacyPluginSettings 首次仅导入合法且尚未存在 settings 键的插件，绝不覆盖已有设置，忽略非法 ID 与非法 JSON。
+	imported, err := rt.ImportLegacyPluginSettings(map[string]json.RawMessage{
+		"plume.alpha":  json.RawMessage(`{"mode":"compact"}`),
+		"plume.beta":   json.RawMessage(`{"limit":5}`),
+		"plume.notes":  json.RawMessage(`{"existing":false}`),
+		"../escape":    json.RawMessage(`{"evil":true}`),
+		"bad/id":       json.RawMessage(`{"evil":true}`),
+		"":             json.RawMessage(`{"evil":true}`),
+		"plume.empty":  json.RawMessage(`   `),
+		"plume.broken": json.RawMessage(`{invalid`),
+	})
+	if err != nil || imported != 2 {
+		t.Fatalf("first ImportLegacyPluginSettings got imported=%d err=%v, want 2, nil", imported, err)
+	}
+
+	for pid, want := range map[string]string{
+		"plume.alpha": `{"mode":"compact"}`,
+		"plume.beta":  `{"limit":5}`,
+		"plume.notes": `{"existing":true}`,
+	} {
+		got, ok, rerr := rt.ReadPluginStoreKey(pid, "settings")
+		if rerr != nil || !ok || compactJSONForTest(t, got) != want {
+			t.Fatalf("plugin %s settings mismatch: got=%s ok=%v err=%v want=%s", pid, got, ok, rerr, want)
+		}
+	}
+	if _, ok, rerr := rt.ReadPluginStoreKey("plume.empty", "settings"); rerr != nil || ok {
+		t.Fatalf("empty legacy payload must be ignored, got ok=%v err=%v", ok, rerr)
+	}
+
+	// 3. 二次重复导入严格幂等，绝不覆盖已有 KV。
+	importedAgain, err := rt.ImportLegacyPluginSettings(map[string]json.RawMessage{
+		"plume.alpha": json.RawMessage(`{"mode":"overwritten"}`),
+		"plume.beta":  json.RawMessage(`{"limit":99}`),
+	})
+	if err != nil || importedAgain != 0 {
+		t.Fatalf("second ImportLegacyPluginSettings got imported=%d err=%v, want 0, nil", importedAgain, err)
+	}
+	gotAlpha, ok, err := rt.ReadPluginStoreKey("plume.alpha", "settings")
+	if err != nil || !ok || compactJSONForTest(t, gotAlpha) != `{"mode":"compact"}` {
+		t.Fatalf("second import overwrote existing settings: got=%s ok=%v err=%v", gotAlpha, ok, err)
 	}
 }

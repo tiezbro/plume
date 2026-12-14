@@ -391,3 +391,128 @@ func (r *Router) execJSONKV(path, action string, in kvPayload, allowAll bool) (j
 		return nil, false, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown storage action %q", action))
 	}
 }
+
+// ReadStoreKey 从指定插件的持久 KV 存储（store.json）读取单个键值，供宿主在进程内读取插件设置与状态。
+func (r *Router) ReadStoreKey(pluginID, key string) (json.RawMessage, bool, error) {
+	if r == nil {
+		return nil, false, pluginapi.NewError(pluginapi.CodeUnsupported, "capability router is nil")
+	}
+	pid := strings.TrimSpace(pluginID)
+	path, err := r.pluginStorageFile(pid, "store.json")
+	if err != nil {
+		return nil, false, err
+	}
+	if err := validateStorageKey(key); err != nil {
+		return nil, false, err
+	}
+	unlock := r.lockStore(path)
+	defer unlock()
+
+	data, err := readJSONObjectFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	v, ok := data[key]
+	if !ok {
+		return nil, false, nil
+	}
+	return cloneRaw(v), true, nil
+}
+
+// WriteStoreKey 向指定插件的持久 KV 存储（store.json）原子写入单个键值，并在释放文件锁后触发 onStateChanged 通知。
+func (r *Router) WriteStoreKey(pluginID, key string, value json.RawMessage) error {
+	if r == nil {
+		return pluginapi.NewError(pluginapi.CodeUnsupported, "capability router is nil")
+	}
+	pid := strings.TrimSpace(pluginID)
+	path, err := r.pluginStorageFile(pid, "store.json")
+	if err != nil {
+		return err
+	}
+	if err := validateStorageKey(key); err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(value)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "kv set requires valid JSON value")
+	}
+	if err := func() error {
+		unlock := r.lockStore(path)
+		defer unlock()
+		data, err := readJSONObjectFile(path)
+		if err != nil {
+			return err
+		}
+		data[key] = cloneRaw(trimmed)
+		return writeJSONObjectAtomic(path, data)
+	}(); err != nil {
+		return err
+	}
+	// 回调在释放文件锁后触发，避免监听方重入读取同一存储文件造成死锁。
+	if r.onStateChanged != nil {
+		r.onStateChanged(pid, "store", "", key)
+	}
+	return nil
+}
+
+// ImportLegacySettings 将历史偏好中的插件配置按排序后的 pluginID 一次性导入对应插件 store.json 的 "settings" 键。
+// 仅处理通过 isSafePluginID 校验且载荷为非空、非 null 合法 JSON 的条目；若目标 store.json 已存在 "settings" 键则跳过，绝不覆盖已有设置。
+func (r *Router) ImportLegacySettings(legacy map[string]json.RawMessage) (int, error) {
+	if r == nil || r.dataDir == "" || len(legacy) == 0 {
+		return 0, nil
+	}
+	ids := make([]string, 0, len(legacy))
+	for pid := range legacy {
+		ids = append(ids, pid)
+	}
+	sort.Strings(ids)
+
+	imported := 0
+	var errs []error
+	for _, pid := range ids {
+		if !isSafePluginID(pid) {
+			continue
+		}
+		trimmed := bytes.TrimSpace(legacy[pid])
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || !json.Valid(trimmed) {
+			continue
+		}
+		path, err := r.pluginStorageFile(pid, "store.json")
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		written, err := r.importSingleLegacySetting(path, trimmed)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if written {
+			imported++
+			// 回调在释放文件锁后触发，避免监听方重入读取同一存储文件造成死锁。
+			if r.onStateChanged != nil {
+				r.onStateChanged(pid, "store", "", "settings")
+			}
+		}
+	}
+	return imported, errors.Join(errs...)
+}
+
+func (r *Router) importSingleLegacySetting(path string, value json.RawMessage) (bool, error) {
+	unlock := r.lockStore(path)
+	defer unlock()
+
+	data, err := readJSONObjectFile(path)
+	if err != nil {
+		return false, err
+	}
+	// 绝不覆盖插件 KV 中已存在的 settings，保证重复启动导入严格幂等。
+	if _, exists := data["settings"]; exists {
+		return false, nil
+	}
+	data["settings"] = cloneRaw(value)
+	if err := writeJSONObjectAtomic(path, data); err != nil {
+		return false, err
+	}
+	return true, nil
+}

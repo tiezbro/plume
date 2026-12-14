@@ -139,13 +139,23 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	h.settle()
 
 	stub := &stubV2ShellSlots{}
-	if h.app.RT.Ext.Plugins == nil {
-		h.app.RT.Ext.Plugins = stateplugins.NewRegistry()
-	}
-	unreg := h.app.RT.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: "test.v2.all-slots", Contributor: stub,
-	})
-	defer unreg()
+	h.app.chat.markdown.MatchCodeBlock = stub.MatchCodeBlock
+	h.app.chat.markdown.BuildCodeBlock = stub.BuildCodeBlock
+	h.app.panels.preview.MatchDocumentViewer = stub.MatchDocumentViewer
+	h.app.panels.preview.BuildDocumentViewer = stub.BuildDocumentViewer
+	h.app.panels.preview.CleanupDocumentViewer = stub.CleanupDocumentViewer
+	h.app.panels.frame.CleanupDocumentViewer = stub.CleanupDocumentViewer
+	h.app.chat.tools.MatchRequestCard = stub.MatchRequestCard
+	h.app.chat.tools.BuildRequestCard = stub.BuildRequestCard
+	h.app.chat.tools.CleanupRequestCard = stub.CleanupRequestCard
+	h.app.chat.transcript.HasConversationCards = stub.HasConversationCards
+	h.app.chat.transcript.BuildConversationCards = stub.BuildConversationCards
+	h.app.chat.transcript.HasTurnFooter = stub.HasTurnFooter
+	h.app.chat.transcript.BuildTurnFooter = stub.BuildTurnFooter
+	h.app.chat.transcript.BuildReplyActions = stub.BuildReplyActions
+	h.app.chat.composer.BuildComposerItems = stub.BuildComposerItems
+	h.app.chat.composer.HasComposerHint = stub.HasComposerHint
+	h.app.chat.composer.BuildComposerHint = stub.BuildComposerHint
 	h.app.Signals.Notify()
 
 	cwd := t.TempDir()
@@ -209,7 +219,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if len(stub.requestCards) == 0 || stub.requestCards[len(stub.requestCards)-1].RequestID != "req-normal" {
 		t.Fatalf("expected normal approval rendered by request_card, got %+v", stub.requestCards)
 	}
-	chattools.CancelApproval(&h.app.App, "req-normal")
+	chattools.CancelApprovalWithHost(&h.app.App, &h.app.chat.tools, "req-normal")
 	if len(stub.cleanedReqCards) == 0 || stub.cleanedReqCards[len(stub.cleanedReqCards)-1] != "req-normal" {
 		t.Fatalf("expected CleanupRequestCard called on CancelApproval, got %+v", stub.cleanedReqCards)
 	}
@@ -224,7 +234,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if len(stub.requestCards) != countBeforeGuard {
 		t.Fatal("security violation: escalation approval must NEVER be hijacked by external request_card")
 	}
-	chattools.CancelApproval(&h.app.App, "req-escalation")
+	chattools.CancelApprovalWithHost(&h.app.App, &h.app.chat.tools, "req-escalation")
 
 	// 3b. DiffPath 触及 DataDir 硬拦截
 	dataDirCh := make(chan agent.ApprovalDecision, 1)
@@ -236,7 +246,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if len(stub.requestCards) != countBeforeGuard {
 		t.Fatal("security violation: approval touching DataDir via DiffPath must NEVER be hijacked by external request_card")
 	}
-	chattools.CancelApproval(&h.app.App, "req-datadir-diff")
+	chattools.CancelApprovalWithHost(&h.app.App, &h.app.chat.tools, "req-datadir-diff")
 
 	// 3c. ToolInput.path 触及 DataDir 硬拦截
 	inputCh := make(chan agent.ApprovalDecision, 1)
@@ -248,7 +258,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if len(stub.requestCards) != countBeforeGuard {
 		t.Fatal("security violation: approval touching DataDir via ToolInput.path must NEVER be hijacked by external request_card")
 	}
-	chattools.CancelApproval(&h.app.App, "req-datadir-input")
+	chattools.CancelApprovalWithHost(&h.app.App, &h.app.chat.tools, "req-datadir-input")
 
 	// 3d. bash 命令写入 DataDir（IsEscalation=false 且 DiffPath=""）同样必须被 request_card 与后端 resolvePluginApprovalDecision 双重拦截。
 	bashCh := make(chan agent.ApprovalDecision, 1)
@@ -268,7 +278,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	if dec, err := h.app.resolvePluginApprovalDecision(pa, "decline", nil); err != nil || dec != agent.DecisionDeny {
 		t.Fatalf("expected plugin decline on protected approval to succeed, got dec=%v err=%v", dec, err)
 	}
-	chattools.CancelApproval(&h.app.App, "req-datadir-bash")
+	chattools.CancelApprovalWithHost(&h.app.App, &h.app.chat.tools, "req-datadir-bash")
 
 	// 4. 验证 CollectVisibleCardSurfaceIDs 同步覆盖 conversation_card 与 code_block 视口卡片 ID。
 	gotVisible := map[string]struct{}{}
@@ -337,13 +347,8 @@ func TestPluginV2TerminalOpenerAndRunnerWiring(t *testing.T) {
 	h.settle()
 
 	stub := &stubV2ShellSlots{openTermHandled: true, runTermHandled: true}
-	if h.app.RT.Ext.Plugins == nil {
-		h.app.RT.Ext.Plugins = stateplugins.NewRegistry()
-	}
-	unreg := h.app.RT.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: "test.v2.terminal", Contributor: stub,
-	})
-	defer unreg()
+	h.app.panels.frame.OpenTerminal = stub.OpenTerminal
+	h.app.panels.terminal.RunInTerminal = stub.RunInTerminal
 
 	// 1. terminal_opener 返回 handled=true 时接管，不打开内置终端标签。
 	panelframe.AddTerminalTab(&h.app.App, &h.app.panels.frame)

@@ -72,6 +72,7 @@ type TurnOps struct {
 	OnAssistantDelta func(sessionID, delta string)
 	ClaimSteward     func(pluginID string) error
 	StopSteward      func()
+	CancelApproval   func(id string)
 }
 
 // WorkspaceOps 封装 turnhost 刷新工作区文件/Git/预览面板与广播文件变更回调（3 字段）。
@@ -81,7 +82,7 @@ type WorkspaceOps struct {
 	OnWorkspaceMutated      func(cwd string, paths ...string)
 }
 
-// ExtensionOps 封装 turnhost 对外部插件信任、目录扫描、元数据与卸载同步的回调（8 字段）。
+// ExtensionOps 封装 turnhost 对外部插件信任、目录扫描、元数据、卸载与槽位查询的回调（11 字段）。
 type ExtensionOps struct {
 	ApproveLocalTrust   func(ctx context.Context, pluginID string, devMode bool) error
 	RevokeLocalTrust    func(ctx context.Context, pluginID string) error
@@ -91,6 +92,9 @@ type ExtensionOps struct {
 	InstalledPluginMeta func() map[string]stateext.InstalledPluginMeta
 	OnPluginUninstalled func(pluginID string)
 	OpenPluginSettings  func(pluginID string)
+	HasPluginSettings   func(pluginID string) bool
+	BuildPluginSettings func(pluginID string)
+	CleanupRequestCard  func(requestID string)
 }
 
 // Host 组合 turnhost 包所需的四个正交跨业务域子契约及主线程扩展中心快照缓存，取代隐式 state.Bus 与 any 缓存访问。
@@ -397,13 +401,17 @@ func resolveMemorySummarizeTargetOnUI(s *state.App, h *Host, preferredID string)
 	return memorySummarizeTarget{cap: capInfo, cfg: extCfg, pricing: pricingOf(extCfg), sessionID: s.CurrentID}
 }
 
-// collectInstalledPluginMeta 直接从宿主外部插件目录快照与内置注册表汇总元数据。
+// collectInstalledPluginMeta 直接从宿主插件目录快照与设置槽位查询汇总元数据。
 func collectInstalledPluginMeta(s *state.App, th *Host, sources []coremarket.ResolvedPluginSource) map[string]stateext.InstalledPluginMeta {
 	var base map[string]stateext.InstalledPluginMeta
-	if th != nil && th.InstalledPluginMeta != nil {
-		base = th.InstalledPluginMeta()
+	var hasSettings func(string) bool
+	if th != nil {
+		if th.InstalledPluginMeta != nil {
+			base = th.InstalledPluginMeta()
+		}
+		hasSettings = th.HasPluginSettings
 	}
-	return marketops.CollectInstalledPluginMeta(s, base, sources)
+	return marketops.CollectInstalledPluginMeta(base, sources, hasSettings)
 }
 
 func buildPluginHubOps(s *state.App, th *Host, mktDeps marketops.Deps, notify func()) sidebarext.PluginsOpsHost {
@@ -447,14 +455,11 @@ func buildPluginHubOps(s *state.App, th *Host, mktDeps marketops.Deps, notify fu
 			notify()
 		},
 		BuildPluginInlineSettings: func(pluginID string) bool {
-			if s.RT == nil || s.RT.Ext == nil || s.RT.Ext.Plugins == nil {
+			if th == nil || th.HasPluginSettings == nil || th.BuildPluginSettings == nil || !th.HasPluginSettings(pluginID) {
 				return false
 			}
-			if sc := s.RT.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
-				sc.BuildSettingsBody(locales.In(currentUILocale()))
-				return true
-			}
-			return false
+			th.BuildPluginSettings(pluginID)
+			return true
 		},
 		StewardActivePluginID: func() string {
 			if s.AgentRuntime.Steward.Active {

@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	stateprefs "plume/internal/app/state/prefs"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/runtime/bgjobs"
 	corediag "plume/internal/core/agent/runtime/diagnostics"
@@ -17,27 +18,6 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 )
-
-type stubSubagentPlugin struct {
-	openedParent string
-	openedTask   string
-}
-
-func (s *stubSubagentPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.subagents",
-		Version:        "1.0.0",
-		Name:           func(locales.Messages) string { return "Subagents" },
-		Category:       stateplugins.CategoryCollaboration,
-		DefaultEnabled: true,
-	}
-}
-func (s *stubSubagentPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (s *stubSubagentPlugin) Deactivate(context.Context) error        { return nil }
-func (s *stubSubagentPlugin) OpenPanelForTask(parentID, taskID string) {
-	s.openedParent = parentID
-	s.openedTask = taskID
-}
 
 func TestTasksHostInjectsSubagentsAndEndpointDiscoveryExport(t *testing.T) {
 	a := &state.App{
@@ -54,15 +34,14 @@ func TestTasksHostInjectsSubagentsAndEndpointDiscoveryExport(t *testing.T) {
 		{ID: "child-hist", ParentSessionID: "sess-1", Owner: "plume.subagents", Title: "历史子任务", CreatedAt: 1000, UpdatedAt: 2000},
 	}
 
-	reg := stateplugins.NewRegistry()
-	stub := &stubSubagentPlugin{}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	a.RT.Ext.Plugins = reg
-
-	var stoppedSession string
-	v := newView(a, &Host{StopSession: func(id string) { stoppedSession = id }})
+	var stoppedSession, openedParent, openedTask string
+	v := newView(a, &Host{
+		StopSession: func(id string) { stoppedSession = id },
+		OpenSubagentTask: func(parentID, taskID string) {
+			openedParent = parentID
+			openedTask = taskID
+		},
+	})
 	host := v.tasksHost(true)
 	if host.OnOpenURL != nil {
 		t.Fatal("无内置浏览器时 tasksHost 不应同时注入 OnOpenURL 造成双外部打开按钮")
@@ -72,8 +51,20 @@ func TestTasksHostInjectsSubagentsAndEndpointDiscoveryExport(t *testing.T) {
 		t.Fatalf("tasksHost 应注入 ChildTasks + 历史子会话共 2 项，got=%d (%+v)", len(subs), subs)
 	}
 	host.OnOpenSubagent("sess-1", "task-1")
-	if stub.openedParent != "sess-1" || stub.openedTask != "task-1" {
-		t.Fatalf("OnOpenSubagent 应委派到 plume.subagents.OpenPanelForTask，got=(%q,%q)", stub.openedParent, stub.openedTask)
+	if openedParent != "sess-1" || openedTask != "task-1" {
+		t.Fatalf("OnOpenSubagent 应委派到 Host.OpenSubagentTask，got=(%q,%q)", openedParent, openedTask)
+	}
+	// 未配置 OpenSubagentTask 时应回落至规范子智能体面板槽位。
+	fallbackView := newView(a, &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
+				return []stateplugins.PluginPanelSpec{{Kind: stateprefs.CanonicalPanelKindSubagents, Title: "Subagents"}}
+			},
+		},
+	})
+	fallbackView.openSubagentFromTasks("sess-1", "task-1")
+	if tab := a.ActivePanelTab(); tab == nil || tab.Kind != state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents) {
+		t.Fatalf("未注入 OpenSubagentTask 时应回落启动规范子智能体面板，got=%+v", tab)
 	}
 	if err := host.OnStopSubagent("task-1"); err != nil {
 		t.Fatalf("OnStopSubagent 失败：%v", err)

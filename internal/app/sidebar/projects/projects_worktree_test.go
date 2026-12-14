@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
 	wt "plume/internal/core/workspace/gitutil/worktree"
@@ -150,13 +149,8 @@ func TestWorkspaceBarWorktreeCoordinatorDirectAndDisabledPluginSafeguard(t *test
 		Project: "p-git", Root: "/tmp/wt-1", CWD: "/tmp/wt-1", Branch: "plume/session-11112222", Base: "main",
 	}, &wt.ProbeStatus{Exists: true})
 
-	reg := stateplugins.NewRegistry()
-	pluginStatus := stateplugins.StatusEnabled
-	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-		return []stateplugins.PluginOverview{{ID: "plume.worktree", Status: pluginStatus}}
-	})
+	pluginEnabled := true
 	rt := state.NewRuntime(state.RuntimeOptions{Dispatch: func(func()) {}})
-	rt.Ext.Plugins = reg
 
 	a := &state.App{
 		RT:       rt,
@@ -173,8 +167,13 @@ func TestWorkspaceBarWorktreeCoordinatorDirectAndDisabledPluginSafeguard(t *test
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
-	// 仅挂接 Host.Worktree，不设置旧回调与 BuildWorktreeComposerBar。
-	v := newView(a, &Host{Worktree: coord})
+	// 仅挂接 Host.Worktree 与插件启用探针，不设置旧回调与 BuildWorktreeComposerBar。
+	v := newView(a, &Host{
+		Worktree: coord,
+		IsPluginEnabled: func(pluginID string) bool {
+			return pluginID == "plume.worktree" && pluginEnabled
+		},
+	})
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
@@ -197,7 +196,7 @@ func TestWorkspaceBarWorktreeCoordinatorDirectAndDisabledPluginSafeguard(t *test
 	}
 
 	// 2. 停用 plume.worktree 后：新对话开关隐藏，但既有工作树会话仍必须隐藏常规 Git 分支签。
-	pluginStatus = stateplugins.StatusDisabled
+	pluginEnabled = false
 	a.Signals.Notify(kit.DomainPlugins, kit.DomainComposer)
 	tester.Frame()
 	if err := tester.Click(locales.In("zh-Hans").WtToggleTipOn()); err == nil {

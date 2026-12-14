@@ -11,7 +11,6 @@ import (
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/llm"
@@ -62,22 +61,11 @@ func (s *Controller) ReloadSessions() {
 	}
 }
 
-func (s *Controller) publishSessionMetaEvent(kind stateplugins.SessionEventKind, sessionID, paneID string) {
-	a := s.App
-	if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || sessionID == "" {
+func (s *Controller) publishSessionMetaEvent(kind, sessionID, paneID string) {
+	if s == nil || s.PublishSessionLifecycle == nil || sessionID == "" {
 		return
 	}
-	ev := stateplugins.SessionEvent{
-		Kind:      kind,
-		SessionID: sessionID,
-		PaneID:    paneID,
-		CWD:       a.SessionCWD(sessionID),
-	}
-	if sum, ok := a.FindSession(sessionID); ok {
-		ev.ParentID = sum.ParentID()
-		ev.ProjectID = sum.ProjectID
-	}
-	a.RT.Ext.Plugins.PublishEvent(ev)
+	s.PublishSessionLifecycle(kind, sessionID, paneID)
 }
 
 func (s *Controller) otherSplitPaneFor(sessionID string) *pane.ChatPane {
@@ -104,7 +92,7 @@ func (s *Controller) FocusPane(target *pane.ChatPane) {
 	keepFocus := ps != nil && ps.ComposerFocusedLast
 	prevPanelOpen := a.Panels.PanelOpen
 	s.SaveCurrentDraft()
-	deskwin.SaveCurrentSessionPanelState(a)
+	deskwin.SaveCurrentSessionPanelStateWithHost(a, s.DeskWin)
 	a.Composer.Panes.SetActive(target.ID)
 	a.CommitActiveSession(sessionID)
 	deskwin.RestoreSessionPanelState(a, s.DeskWin, sessionID)
@@ -125,7 +113,7 @@ func (s *Controller) FocusPane(target *pane.ChatPane) {
 	} else {
 		a.SyncSplitOnPaneFocusChanged(sessionID)
 	}
-	s.publishSessionMetaEvent(stateplugins.EventPaneFocusChanged, sessionID, target.ID)
+	s.publishSessionMetaEvent("pane.focus_changed", sessionID, target.ID)
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar, kit.DomainLayout, kit.DomainPanel)
 }
 
@@ -134,7 +122,7 @@ func (s *Controller) commitSessionSwitch(prevID, sessionID string, keepFocus boo
 	prevPanelOpen := a.Panels.PanelOpen
 	inSplit := a.Composer.Panes.IsSplit()
 	s.SaveCurrentDraft()
-	deskwin.SaveCurrentSessionPanelState(a)
+	deskwin.SaveCurrentSessionPanelStateWithHost(a, s.DeskWin)
 	active := a.ActivePane()
 	active.SessionID = sessionID
 	active.BumpSessionEpoch()
@@ -154,8 +142,8 @@ func (s *Controller) commitSessionSwitch(prevID, sessionID string, keepFocus boo
 	a.SyncSessionModelAndEffortOnSwitch()
 	sidebarproj.OnWorkspaceChanged(a, s.SidebarProj)
 	if prevID != sessionID {
-		s.publishSessionMetaEvent(stateplugins.EventSessionClosed, prevID, "")
-		s.publishSessionMetaEvent(stateplugins.EventSessionOpened, sessionID, "")
+		s.publishSessionMetaEvent("session.closed", prevID, "")
+		s.publishSessionMetaEvent("session.opened", sessionID, "")
 		if s.OnSplitSessionOpened != nil {
 			s.OnSplitSessionOpened(sessionID)
 		} else {

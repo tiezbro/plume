@@ -14,43 +14,31 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/session"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/ui/tokens/theme"
 )
 
-type spyArchivePlugin struct {
-	events []stateplugins.SessionEvent
-}
-
-func (p *spyArchivePlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: "plume.spy-wt", DefaultEnabled: true}
-}
-func (p *spyArchivePlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *spyArchivePlugin) Deactivate(context.Context) error        { return nil }
-func (p *spyArchivePlugin) OnSessionEvent(ev stateplugins.SessionEvent) {
-	p.events = append(p.events, ev)
-}
-
 func TestSessionDeleteDialogShowsWorktreeWarningAndUnarchiveBroadcasts(t *testing.T) {
-	spy := &spyArchivePlugin{}
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(spy); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatal(err)
-	}
-
+	var events []capturedSessionLifecycle
 	rt := state.NewRuntime(state.RuntimeOptions{})
-	rt.Ext.Plugins = reg
 	a := &state.App{
 		RT:       rt,
 		Sessions: []session.Summary{{ID: "s-wt", Title: "Feature", Archived: true, MessageCount: 3}},
 	}
 	host := &Host{
 		OnSessionArchivedOrDeleted: func(string, bool, bool) {},
+		PublishSessionLifecycle: func(kind, sessionID, parentID, projectID, cwd string, deleted, archived bool) {
+			events = append(events, capturedSessionLifecycle{
+				kind:      kind,
+				sessionID: sessionID,
+				parentID:  parentID,
+				projectID: projectID,
+				cwd:       cwd,
+				deleted:   deleted,
+				archived:  archived,
+			})
+		},
 		WorktreeDeleteWarning: func(sid string) ([]string, int, string, bool) {
 			if sid == "s-wt" {
 				return []string{"src/app.go", "README.md"}, 2, "plume/session-aabbccdd", true
@@ -84,14 +72,14 @@ func TestSessionDeleteDialogShowsWorktreeWarningAndUnarchiveBroadcasts(t *testin
 	// 2. 即使 OnSessionArchivedOrDeleted 已绑定，取消归档也必须向插件广播 Archived=false 事件。
 	v.setSessionArchived("s-wt", false)
 	foundUnarchive := false
-	for _, ev := range spy.events {
-		if ev.Kind == stateplugins.EventSessionArchived && ev.SessionID == "s-wt" && !ev.Archived {
+	for _, ev := range events {
+		if ev.kind == sessionLifecycleArchived && ev.sessionID == "s-wt" && !ev.archived {
 			foundUnarchive = true
 			break
 		}
 	}
 	if !foundUnarchive {
-		t.Fatalf("取消归档应向插件广播 EventSessionArchived(Archived=false)，实际事件=%+v", spy.events)
+		t.Fatalf("取消归档应向插件广播 session.archived(archived=false)，实际事件=%+v", events)
 	}
 }
 
@@ -139,13 +127,8 @@ func TestSessionDeleteDialogCoordinatorDirtyWorktreeWhenPluginDisabled(t *testin
 		t.Fatal(err)
 	}
 
-	// 明确将 plume.worktree 标记为停用状态，验证删除会话前仍通过 Coordinator 探出脏树风险。
-	reg := stateplugins.NewRegistry()
-	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-		return []stateplugins.PluginOverview{{ID: "plume.worktree", Status: stateplugins.StatusDisabled}}
-	})
+	// 即使未启用 worktree 插件路径，删除会话前仍应通过 Coordinator 探出脏树风险。
 	rt := state.NewRuntime(state.RuntimeOptions{})
-	rt.Ext.Plugins = reg
 	a := &state.App{
 		RT:       rt,
 		Sessions: []session.Summary{{ID: "s-dirty-wt", Title: "Dirty WT", CWD: ws.CWD, MessageCount: 2}},

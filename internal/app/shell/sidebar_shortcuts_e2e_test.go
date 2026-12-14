@@ -42,11 +42,12 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	h.app.SidebarOpen = true
 	// 画廊、拉取请求与 SSH 已迁入纯契约运行时，按外部独立页槽位 ID 装配默认导航以验证双导航交互全链路。
 	const (
-		extGalleryPageID = "ext:plume.image:gallery"
-		extPRPageID      = "ext:plume.pull-requests:pull-requests"
-		extSSHPageID     = "ext:plume.ssh:ssh"
+		extScheduledPageID = scheduledRailPageKey
+		extGalleryPageID   = "ext:plume.image:gallery"
+		extPRPageID        = "ext:plume.pull-requests:pull-requests"
+		extSSHPageID       = "ext:plume.ssh:ssh"
 	)
-	h.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, state.SidebarShortcutScheduled, extSSHPageID})
+	h.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, extScheduledPageID, extSSHPageID})
 	h.app.Prefs.SetSidebarShortcuts([]string{extGalleryPageID, state.SidebarShortcutExtensions})
 	h.notifyAll()
 	h.tester.Resize(1240, 760)
@@ -90,7 +91,7 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 		t.Fatalf("点击顶部导航「定时任务」失败: %v", err)
 	}
 	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != "scheduled" {
+	if h.app.MainWindow().ActivePluginRailPage != extScheduledPageID {
 		t.Fatalf("点击顶部导航「定时任务」应进入定时任务页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 	dumpShortcutShot(t, h, "01b_light_topnav_capsule_scheduled")
@@ -157,7 +158,7 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	h.settle()
 
 	// 恢复双入口默认，并将 5 项全部放入顶部导航测试入口一「更多顶部导航」溢出菜单。
-	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", "scheduled", extGalleryPageID, extPRPageID, extSSHPageID})
+	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", extScheduledPageID, extGalleryPageID, extPRPageID, extSSHPageID})
 	h.app.Signals.Notify()
 	h.settle()
 	if err := h.tester.Click("更多顶部导航"); err != nil {
@@ -170,6 +171,12 @@ func TestSidebarShortcutsFullShellInteractionsAndVisualStates(t *testing.T) {
 	dumpShortcutShot(t, h, "06c_light_topnav_overflow_more")
 	h.tester.Key(0, ui.KeyEscape)
 	h.app.Prefs.ResetAllSidebarNav()
+	if h.app.Prefs.HasCustomSidebarNav() {
+		t.Fatal("ResetAllSidebarNav 后 HasCustomSidebarNav 应归零")
+	}
+	// 纯契约独立页使用 ext:<pluginID>:<slotID> 标识，重置后按默认双入口重新挂回定时任务与插件市场以便验证态 3 与态 7/8。
+	h.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, extScheduledPageID, extSSHPageID})
+	h.app.Prefs.SetSidebarShortcuts([]string{extGalleryPageID, state.SidebarShortcutExtensions})
 	h.app.Signals.Notify()
 	h.settle()
 

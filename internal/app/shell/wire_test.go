@@ -1,4 +1,4 @@
-// wire_test.go 验证 newApp 装配的控制器、全部垂直业务域 Host、OverlayBuilders、turnhost.Host 与 builtin.Host 零空函数槽。
+// wire_test.go 验证 newApp 装配的控制器、全部垂直业务域 Host、OverlayBuilders 与 turnhost.Host 零空函数槽。
 package shell
 
 import (
@@ -66,6 +66,17 @@ func collectUnwiredHostFields(label string, v reflect.Value, seen map[uintptr]bo
 				errs = append(errs, fmt.Sprintf("%s.%s 嵌套 Host 指针为 nil（未在 wireHosts() 中装配）", label, fieldName))
 				continue
 			}
+			elemType := f.Type().Elem()
+			hasExported := false
+			for j := 0; j < elemType.NumField(); j++ {
+				if elemType.Field(j).IsExported() {
+					hasExported = true
+					break
+				}
+			}
+			if !hasExported {
+				continue
+			}
 			ptr := f.Pointer()
 			if !seen[ptr] {
 				seen[ptr] = true
@@ -96,7 +107,7 @@ func assertAllFuncFieldsWired(t *testing.T, label string, v reflect.Value) {
 	assertAllHostFieldsWired(t, label, v, map[uintptr]bool{})
 }
 
-// TestWiringCompleteOnNewApp 断言 newApp 返回后控制器、全部 27 个域 Host 与 OverlayBuilders 全部函数槽均非 nil。
+// TestWiringCompleteOnNewApp 断言 newApp 返回后控制器、全部 26 个域 Host（含插件槽位）、OverlayBuilders 与 turnhost.Host 全部函数槽均非 nil。
 func TestWiringCompleteOnNewApp(t *testing.T) {
 	a := newApp(t.TempDir(), nil, state.DefaultPreferences(), nil)
 	t.Cleanup(a.close)
@@ -135,7 +146,12 @@ func TestWiringCompleteOnNewApp(t *testing.T) {
 	assertAllFuncFieldsWired(t, "chat.composer.Host", reflect.ValueOf(a.chat.composer))
 	assertAllFuncFieldsWired(t, "chat.transcript.Host", reflect.ValueOf(a.chat.transcript))
 	assertAllFuncFieldsWired(t, "turnhost.Host", reflect.ValueOf(a.turnHost))
-	assertAllFuncFieldsWired(t, "builtin.Host", reflect.ValueOf(a.builtinHost))
+
+	if a.sessions.PublishSessionLifecycle == nil || a.turns.OnTurnStarted == nil ||
+		a.turns.OnTurnFinished == nil || a.turns.OnSessionOpened == nil ||
+		a.turns.ExecutePluginSlashCommand == nil || a.turns.ExecutePluginDollarCommand == nil {
+		t.Fatal("newApp 必须装配 sessions/turns 的插件生命周期与命令回调")
+	}
 
 	if a.Host.ReadClipboardImage == nil || a.Host.ReadClipboardFiles == nil ||
 		a.Host.WriteClipboardText == nil || a.Host.WriteClipboardImage == nil {

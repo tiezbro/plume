@@ -14,7 +14,6 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -34,9 +33,8 @@ import (
 )
 
 const (
-	scheduledRailPageKey            = "ext:" + scheduledplugin.PluginID + ":" + scheduledplugin.RailPageID
-	worktreeProbeRefreshTTL         = 10 * time.Second
-	worktreeHostNotifyContributorID = "plume.host-scheduled-notifications"
+	scheduledRailPageKey    = "ext:" + scheduledplugin.PluginID + ":" + scheduledplugin.RailPageID
+	worktreeProbeRefreshTTL = 10 * time.Second
 )
 
 var errScheduledBoundEngineMissing = errors.New("scheduled: bound engine/model unavailable; refusing silent fallback")
@@ -166,19 +164,11 @@ func (a *app) activeSessionIDsForWorktree(ctx context.Context) map[string]bool {
 }
 
 func (a *app) attachCollabWorktreeRuntime(pluginRT *pluginruntime.Runtime) func() {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+	if a == nil || a.RT == nil {
 		return func() {}
 	}
-	reg := a.RT.Ext.Plugins
 	a.syncScheduledSchedulerState(pluginRT)
-	unsub := reg.Subscribe(func(ev stateplugins.SessionEvent) { a.handleCollabWorktreeSessionEvent(pluginRT, ev) })
-	unregNotify := reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: worktreeHostNotifyContributorID, Priority: 10, Enabled: a.scheduledEnabled.Load, Contributor: &shellScheduledNotifier{app: a},
-	})
-	return func() {
-		unsub()
-		unregNotify()
-	}
+	return func() {}
 }
 
 func (a *app) onCollabWorktreePluginDisabled(pluginID string) {
@@ -227,62 +217,71 @@ func (a *app) applyScheduledEnabledState(enabled bool) {
 	}
 }
 
-func (a *app) handleCollabWorktreeSessionEvent(pluginRT *pluginruntime.Runtime, ev stateplugins.SessionEvent) {
-	if a == nil || a.RT == nil {
+func (a *app) onCollabWorktreeTurnFinished(pluginRT *pluginruntime.Runtime, sid, outcome string) {
+	if a == nil || a.RT == nil || sid == "" {
 		return
 	}
-	sid := strings.TrimSpace(ev.SessionID)
-	if sid == "" {
+	a.scheduledRunning.Delete(sid)
+	if coord := a.worktreeCoord; coord != nil && coord.HasActiveWorktree(sid) {
+		a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, rt *state.Runtime) {
+			if _, _, err := coord.ProbeAndCache(ctx, sid); err != nil {
+				logCollabErr("worktree turn probe", sid, err)
+			}
+			rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
+			if entry, ok := pluginCatalogEntry(pluginRT, vcsworktree.PluginID); ok && entry.Phase == "ready" {
+				logCollabErr("worktree chip refresh", sid, mountWorktreeChip(ctx, pluginRT, sid))
+			}
+		})
+	}
+	a.handleScheduledTurnFinished(pluginRT, sid, outcome)
+}
+
+func (a *app) onCollabWorktreeSessionOpened(pluginRT *pluginruntime.Runtime, sid string) {
+	if a == nil || a.RT == nil || sid == "" {
 		return
 	}
-	switch ev.Kind {
-	case stateplugins.EventTurnStarted:
-		a.scheduledRunning.Store(sid, true)
-	case stateplugins.EventTurnFinished:
-		a.scheduledRunning.Delete(sid)
-		if coord := a.worktreeCoord; coord != nil && coord.HasActiveWorktree(sid) {
+	if coord := a.worktreeCoord; coord != nil {
+		if coord.HasActiveWorktree(sid) && coord.NeedsProbeRefresh(sid, worktreeProbeRefreshTTL) {
 			a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, rt *state.Runtime) {
 				if _, _, err := coord.ProbeAndCache(ctx, sid); err != nil {
-					logCollabErr("worktree turn probe", sid, err)
+					logCollabErr("worktree open probe", sid, err)
 				}
-				rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
-				if entry, ok := pluginCatalogEntry(pluginRT, vcsworktree.PluginID); ok && entry.Phase == "ready" {
-					logCollabErr("worktree chip refresh", sid, mountWorktreeChip(ctx, pluginRT, sid))
-				}
-			})
-		}
-		a.handleScheduledTurnFinished(pluginRT, ev)
-	case stateplugins.EventSessionOpened:
-		if coord := a.worktreeCoord; coord != nil {
-			if coord.HasActiveWorktree(sid) && coord.NeedsProbeRefresh(sid, worktreeProbeRefreshTTL) {
-				a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, rt *state.Runtime) {
-					if _, _, err := coord.ProbeAndCache(ctx, sid); err != nil {
-						logCollabErr("worktree open probe", sid, err)
-					}
-					rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
-				})
-			}
-			if _, hasSnap := coord.SnapshotOf(sid); hasSnap {
-				a.ensureWorktreeComposerChipMounted(sid)
-			}
-		}
-		a.handleScheduledSessionOpened(pluginRT, sid)
-	case stateplugins.EventSessionArchived:
-		a.handleWorktreeSessionArchived(ev)
-	case stateplugins.EventSessionDeleted:
-		a.worktreeChipMounted.Delete(sid)
-		if coord := a.worktreeCoord; coord != nil {
-			a.spawnWorktreeOp(15*time.Second, func(ctx context.Context, rt *state.Runtime) {
-				logCollabErr("worktree delete cleanup", sid, coord.RemoveOnDelete(ctx, sid))
 				rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
 			})
 		}
-		if a.scheduledSched != nil {
-			if count, err := a.scheduledSched.OnSessionDeleted(sid); err != nil {
-				logCollabErr("scheduled session deleted", sid, err)
-			} else if count > 0 {
-				a.notifyAndSyncScheduled(pluginRT)
+		if _, hasSnap := coord.SnapshotOf(sid); hasSnap {
+			a.ensureWorktreeComposerChipMounted(sid)
+		}
+	}
+	a.handleScheduledSessionOpened(pluginRT, sid)
+}
+
+func (a *app) onCollabWorktreeSessionDeleted(pluginRT *pluginruntime.Runtime, sid string) {
+	if a == nil || a.RT == nil || sid == "" {
+		return
+	}
+	a.worktreeChipMounted.Delete(sid)
+	if coord := a.worktreeCoord; coord != nil {
+		_, hadSnap := coord.SnapshotOf(sid)
+		a.spawnWorktreeOp(15*time.Second, func(ctx context.Context, rt *state.Runtime) {
+			hasRecord := hadSnap
+			if !hasRecord && coord.Engine() != nil {
+				if _, ok, err := coord.Engine().Store().GetSession(sid); err == nil && ok {
+					hasRecord = true
+				}
 			}
+			if !hasRecord {
+				return
+			}
+			logCollabErr("worktree delete cleanup", sid, coord.RemoveOnDelete(ctx, sid))
+			rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
+		})
+	}
+	if a.scheduledSched != nil {
+		if count, err := a.scheduledSched.OnSessionDeleted(sid); err != nil {
+			logCollabErr("scheduled session deleted", sid, err)
+		} else if count > 0 {
+			a.notifyAndSyncScheduled(pluginRT)
 		}
 	}
 }
@@ -300,13 +299,13 @@ func (a *app) spawnWorktreeOp(timeout time.Duration, fn func(ctx context.Context
 	})
 }
 
-func (a *app) handleWorktreeSessionArchived(ev stateplugins.SessionEvent) {
+func (a *app) handleWorktreeSessionArchived(sid, projectID, cwd string, archived bool) {
 	coord := a.worktreeCoord
-	if coord == nil || a.RT == nil {
+	if coord == nil || a.RT == nil || sid == "" {
 		return
 	}
-	store, sid := a.RT.Data.Store, strings.TrimSpace(ev.SessionID)
-	if ev.Archived {
+	store := a.RT.Data.Store
+	if archived {
 		a.spawnWorktreeOp(15*time.Second, func(ctx context.Context, rt *state.Runtime) {
 			if _, err := coord.DetachOnArchive(ctx, sid); err != nil {
 				logCollabErr("worktree archive detach", sid, err)
@@ -320,7 +319,7 @@ func (a *app) handleWorktreeSessionArchived(ev stateplugins.SessionEvent) {
 		})
 		return
 	}
-	projID, fallbackCWD := strings.TrimSpace(ev.ProjectID), strings.TrimSpace(ev.CWD)
+	projID, fallbackCWD := strings.TrimSpace(projectID), strings.TrimSpace(cwd)
 	projRoot := ""
 	if proj, _ := a.FindProject(projID); proj != nil {
 		projRoot = proj.Path
@@ -414,18 +413,18 @@ func mountWorktreeChip(ctx context.Context, pluginRT *pluginruntime.Runtime, sid
 	return err
 }
 
-func (a *app) handleScheduledTurnFinished(pluginRT *pluginruntime.Runtime, ev stateplugins.SessionEvent) {
+func (a *app) handleScheduledTurnFinished(pluginRT *pluginruntime.Runtime, sid, outcome string) {
 	if a.scheduledSched == nil {
 		return
 	}
-	out := strings.ToLower(strings.TrimSpace(ev.Outcome))
+	out := strings.ToLower(strings.TrimSpace(outcome))
 	failed := out == "failed" || out == "error"
 	errMsg := ""
 	if failed {
-		errMsg = a.extractScheduledTurnError(ev)
+		errMsg = a.extractScheduledTurnError(sid, outcome)
 	}
-	if _, matched, err := a.scheduledSched.OnTurnFinished(ev.SessionID, failed, errMsg); err != nil {
-		logCollabErr("scheduled turn finished", ev.SessionID, err)
+	if _, matched, err := a.scheduledSched.OnTurnFinished(sid, failed, errMsg); err != nil {
+		logCollabErr("scheduled turn finished", sid, err)
 	} else if matched {
 		a.notifyAndSyncScheduled(pluginRT)
 	}
@@ -466,18 +465,15 @@ func (a *app) notifyAndSyncScheduled(pluginRT *pluginruntime.Runtime) {
 	}
 }
 
-func (a *app) extractScheduledTurnError(ev stateplugins.SessionEvent) string {
-	if msg := strings.TrimSpace(ev.Metadata["error"]); msg != "" {
-		return msg
-	}
-	if a != nil && a.Views != nil && a.Views[ev.SessionID] != nil {
-		for _, m := range slices.Backward(a.Views[ev.SessionID].Messages) {
+func (a *app) extractScheduledTurnError(sid, outcome string) string {
+	if a != nil && a.Views != nil && a.Views[sid] != nil {
+		for _, m := range slices.Backward(a.Views[sid].Messages) {
 			if m != nil && strings.TrimSpace(m.Failed) != "" {
 				return strings.TrimSpace(m.Failed)
 			}
 		}
 	}
-	return cmp.Or(strings.TrimSpace(ev.Outcome), "failed")
+	return cmp.Or(strings.TrimSpace(outcome), "failed")
 }
 
 type shellScheduledTurnHost struct{ app *app }
@@ -518,7 +514,7 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 			lastSum, hasLastSum = a.FindSession(task.LastSessionID)
 		}
 		model, modelErr = resolveScheduledModelForTask(&a.App, task, lastSum, hasLastSum)
-		hasTurnFn = a.builtinHost.StartTurn != nil || a.turns != nil
+		hasTurnFn = a.startTurnFn != nil || a.turns != nil
 	}) {
 		return "", "", cmp.Or(ctx.Err(), capext.ErrScheduledHostUnavailable)
 	}
@@ -568,13 +564,7 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 		} else {
 			a.Sessions = append([]session.Summary{sum}, a.Sessions...)
 		}
-		startFn := a.builtinHost.StartTurn
-		if startFn == nil && a.turns != nil {
-			startFn = a.turns.StartTurn
-		}
-		if startFn != nil {
-			startFn(view, task.Prompt, nil, false, model)
-		}
+		a.startTurn(view, task.Prompt, nil, false, model)
 	}) || startErr != nil {
 		rollback()
 		return "", "", cmp.Or(startErr, ctx.Err(), capext.ErrScheduledHostUnavailable)
@@ -589,19 +579,15 @@ func (h *shellScheduledTurnHost) OnTasksChanged() {
 	}
 }
 
-type shellScheduledNotifier struct{ app *app }
-
-var _ stateplugins.NotificationContributor = (*shellScheduledNotifier)(nil)
-
-func (n *shellScheduledNotifier) NotificationItems(m locales.Messages) []stateplugins.NotificationItem {
-	if n == nil || n.app == nil || n.app.scheduledSched == nil || !n.app.scheduledEnabled.Load() {
+func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.NotificationItem {
+	if a == nil || a.scheduledSched == nil || !a.scheduledEnabled.Load() {
 		return nil
 	}
-	unseen := n.app.scheduledSched.UnseenFailures()
+	unseen := a.scheduledSched.UnseenFailures()
 	if len(unseen) == 0 {
 		return nil
 	}
-	a, statusText := n.app, m.NotifyStatusFailed()
+	statusText := m.NotifyStatusFailed()
 	items := make([]stateplugins.NotificationItem, 0, len(unseen))
 	for _, item := range unseen {
 		task := item
@@ -619,7 +605,7 @@ func (n *shellScheduledNotifier) NotificationItems(m locales.Messages) []statepl
 					a.CloseSettings()
 					a.MainWindow().CmdK.Open = false
 					a.MainWindow().CloseTransientPopovers()
-					shellbuiltin.OpenRailPage(&a.App, scheduledRailPageKey)
+					a.openRailPage(scheduledRailPageKey)
 				}
 				a.notifyAndSyncScheduled(a.pluginRT.Load())
 			},
@@ -628,14 +614,14 @@ func (n *shellScheduledNotifier) NotificationItems(m locales.Messages) []statepl
 	return items
 }
 
-func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.ExternalPluginEntry, bool) {
+func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
 	if pluginRT == nil || pluginID == "" {
-		return pluginruntime.ExternalPluginEntry{}, false
+		return pluginruntime.PluginEntry{}, false
 	}
 	for _, e := range pluginRT.CatalogSnapshot() {
 		if e.ID == pluginID {
 			return e, true
 		}
 	}
-	return pluginruntime.ExternalPluginEntry{}, false
+	return pluginruntime.PluginEntry{}, false
 }

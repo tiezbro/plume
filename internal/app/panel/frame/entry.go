@@ -15,12 +15,28 @@ import (
 	"plume/internal/app/panel/preview"
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
+
+// PluginSlotsHost 定义右侧面板框架访问插件面板目录、渲染、生命周期与终端接管所需的最小槽位回调。
+type PluginSlotsHost struct {
+	PluginPanelSpecs         func(m locales.Messages) []stateplugins.PluginPanelSpec
+	HasPluginPanelKind       func(kind string) bool
+	BuildPluginPanelBody     func(m locales.Messages, req stateplugins.PanelBodyReq)
+	PanelTabMeta             func(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool)
+	InterceptClosePanelTab   func(tabID int, kind string, confirmClose func()) bool
+	BuildPluginPanelOverlays func(m locales.Messages)
+	PanelConsumesEscape      func(tabID int, kind string) bool
+	CleanupPanelTab          func(tabID int, kind string)
+	CleanupDocumentViewer    func(viewerID string)
+	OpenTerminal             func(req stateplugins.TerminalOpenReq) (bool, error)
+	HasRailPage              func(pageID string) bool
+}
 
 // Host 定义右侧面板框架所需的最小跨大域回调与 5 个叶子面板子 Host。
 type Host struct {
@@ -29,6 +45,8 @@ type Host struct {
 	Plan     *plan.Host
 	Preview  *preview.Host
 	Terminal *terminal.Host
+
+	PluginSlotsHost
 
 	ClosePanelWindow                   func(pw *state.PanelPopoutWindow, cleanup bool)
 	PopoutPanelTab                     func(tabID int)
@@ -355,7 +373,12 @@ func OpenPanel(a *state.App, h *Host) {
 
 // PanelConsumesEscape 报告当前右侧面板内是否有优先消费 Escape 的聚焦控件或浮层。
 func PanelConsumesEscape(a *state.App) bool {
-	return newView(a, nil).panelConsumesEscape()
+	return PanelConsumesEscapeWithHost(a, nil)
+}
+
+// PanelConsumesEscapeWithHost 报告当前右侧面板内（含通过 Host 接入的插件面板）是否有优先消费 Escape 的聚焦控件或浮层。
+func PanelConsumesEscapeWithHost(a *state.App, h *Host) bool {
+	return newView(a, h).panelConsumesEscape()
 }
 
 // PanelFocusWithin 报告当前键盘焦点是否位于右侧面板容器或其激活标签内。

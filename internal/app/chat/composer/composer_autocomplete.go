@@ -192,8 +192,8 @@ func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedS
 			sessionsSig = kit.FnvMixUint64(kit.FnvMixString(kit.FnvMixString(sessionsSig, s.ID), s.Title), uint64(s.UpdatedAt))
 		}
 	}
-	if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-		sessionsSig = kit.FnvMixUint64(sessionsSig, rt.Ext.Plugins.MentionRevision())
+	if a.host.MentionRevision != nil {
+		sessionsSig = kit.FnvMixUint64(sessionsSig, a.host.MentionRevision())
 	}
 	if sv := a.viewForPane(pc.cp); sv != nil {
 		for p := range sv.TouchedFiles {
@@ -203,11 +203,10 @@ func (a *view) computeAtAutocompleteSigs(pc paneComposer) (sessionsSig, touchedS
 	return sessionsSig, touchedSig
 }
 func (a *view) appendPluginMentionItems(pc paneComposer, m locales.Messages, query string, out []state.AcItem) []state.AcItem {
-	rt := a.runtime()
-	if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
+	if a.host.MentionItems == nil {
 		return out
 	}
-	mentions := rt.Ext.Plugins.MentionItems(stateplugins.MentionQuery{PaneID: pc.cp.ID, SessionID: pc.sid(), CWD: pc.cwd(), Query: query}, m)
+	mentions := a.host.MentionItems(stateplugins.MentionQuery{PaneID: pc.cp.ID, SessionID: pc.sid(), CWD: pc.cwd(), Query: query}, m)
 	for _, item := range mentions {
 		if query != "" {
 			_, ok1 := acMatchScore(query, item.Title)
@@ -245,8 +244,8 @@ func (a *view) slashCommandEntriesFor(sessionID string, m locales.Messages, disk
 			return e.Action == commands.ActionCompact || strings.EqualFold(strings.TrimSpace(e.Name), "compact")
 		})
 	}
-	if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-		if extra := rt.Ext.Plugins.SlashCommands(m); len(extra) > 0 {
+	if a.host.SlashCommands != nil {
+		if extra := a.host.SlashCommands(m); len(extra) > 0 {
 			seen := make(map[string]struct{}, len(all))
 			for _, e := range all {
 				seen[strings.ToLower(strings.TrimSpace(e.Name))] = struct{}{}

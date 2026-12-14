@@ -20,7 +20,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -59,9 +58,6 @@ func setupPlan07AcceptanceHarness(t *testing.T) (*harness, *pluginruntime.Runtim
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init failed: %v", err)
-	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
 	t.Cleanup(unregV2)
 
@@ -90,12 +86,7 @@ func runAgentToolWithHarness(
 ) agent.ToolOutput {
 	t.Helper()
 	reg := h.app.RT.Agent.Registry()
-	filter := func(sid string, tool agent.Tool) bool {
-		if h.app.RT.Ext.Plugins != nil && !h.app.RT.Ext.Plugins.SessionToolFilter()(sid, tool) {
-			return false
-		}
-		return pluginRT.ToolFilter()(sid, tool)
-	}
+	filter := pluginRT.ToolFilter()
 	tool, ok := reg.LookupFor(tc.SessionID, toolName, filter)
 	if !ok {
 		t.Fatalf("agent.Registry 未对会话 %q 暴露工具 %q", tc.SessionID, toolName)
@@ -215,7 +206,7 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 	if gotCmd.err != nil || !gotCmd.resp.Handled {
 		t.Fatalf("/review 执行失败: err=%v resp=%+v", gotCmd.err, gotCmd.resp)
 	}
-	if !strings.Contains(gotCmd.resp.Prompt, "Delegated via `task`") || !strings.Contains(gotCmd.resp.Prompt, "`review_brief`") {
+	if !strings.Contains(gotCmd.resp.Prompt, "Delegated via `plume.subagents/task`") || !strings.Contains(gotCmd.resp.Prompt, "`review_brief`") {
 		t.Fatalf("/review 提示词缺少 delegate 或 review_brief 指导:\n%s", gotCmd.resp.Prompt)
 	}
 
@@ -509,7 +500,7 @@ func TestPlan07SessionsSendMessageReceiptLiveUpdateJumpAndIsolation(t *testing.T
 	// 推进账本状态至 replied 并广播 turn.finished，验证 plume.sessions 经 ui.publish 实时推送回执更新。
 	h.app.RT.Collab.Ledger().SetFate(det.LetterID, delivery.LetterRead, "")
 	h.app.RT.Collab.Ledger().MarkReplied(det.LetterID, "turn-peer-b-1")
-	shellbuiltin.PublishTurnFinished(&h.app.App, peerB.ID, "completed")
+	h.app.publishTurnFinished(peerB.ID, "completed")
 
 	pumpHarnessAndTesterUntil(t, h, tt, "ui.publish 推送回执卡片更新为已回复", func() bool {
 		return tt.HasText("已回复")

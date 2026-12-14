@@ -2,7 +2,6 @@
 package transcript
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -52,7 +51,7 @@ func newWiringTestApp() *state.App {
 	return a
 }
 
-type fakeChatSlotsPlugin struct {
+type fakeChatSlots struct {
 	composerCalls  []stateplugins.ComposerAboveReq
 	composerClicks []string
 	selCalls       []stateplugins.SelectionActionReq
@@ -62,20 +61,7 @@ type fakeChatSlotsPlugin struct {
 	mentionCalls   []stateplugins.MentionQuery
 }
 
-func (f *fakeChatSlotsPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-chat-slots",
-		Version:        "0.1.0",
-		Category:       stateplugins.CategoryWorkspace,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-
-func (f *fakeChatSlotsPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (f *fakeChatSlotsPlugin) Deactivate(context.Context) error        { return nil }
-
-func (f *fakeChatSlotsPlugin) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
+func (f *fakeChatSlots) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
 	f.composerCalls = append(f.composerCalls, req)
 	label := "插件条-" + req.PaneID + "-" + req.SessionID
 	ui.ButtonBase().Key("plug-above-"+req.PaneID).Style(
@@ -87,7 +73,7 @@ func (f *fakeChatSlotsPlugin) BuildComposerAbove(_ locales.Messages, req statepl
 	})
 }
 
-func (f *fakeChatSlotsPlugin) SelectionActions(req stateplugins.SelectionActionReq, _ locales.Messages) []stateplugins.SelectionActionItem {
+func (f *fakeChatSlots) SelectionActions(req stateplugins.SelectionActionReq, _ locales.Messages) []stateplugins.SelectionActionItem {
 	f.selCalls = append(f.selCalls, req)
 	return []stateplugins.SelectionActionItem{{
 		Key:   "side-ask",
@@ -99,7 +85,7 @@ func (f *fakeChatSlotsPlugin) SelectionActions(req stateplugins.SelectionActionR
 	}}
 }
 
-func (f *fakeChatSlotsPlugin) QueueActions(req stateplugins.QueueActionReq, _ locales.Messages) []stateplugins.QueueActionItem {
+func (f *fakeChatSlots) QueueActions(req stateplugins.QueueActionReq, _ locales.Messages) []stateplugins.QueueActionItem {
 	f.queueCalls = append(f.queueCalls, req)
 	return []stateplugins.QueueActionItem{{
 		Key:   "fork-side",
@@ -110,7 +96,7 @@ func (f *fakeChatSlotsPlugin) QueueActions(req stateplugins.QueueActionReq, _ lo
 	}}
 }
 
-func (f *fakeChatSlotsPlugin) MentionItems(req stateplugins.MentionQuery, _ locales.Messages) []stateplugins.MentionItem {
+func (f *fakeChatSlots) MentionItems(req stateplugins.MentionQuery, _ locales.Messages) []stateplugins.MentionItem {
 	f.mentionCalls = append(f.mentionCalls, req)
 	return []stateplugins.MentionItem{{
 		ID:         "agent-reviewer",
@@ -471,19 +457,28 @@ func TestPluginSlotsComposerSelectionQueueAndMention(t *testing.T) {
 	}
 	assertCleanReactive(t, nilTester)
 
-	// 2. 注册插件后，双屏同时渲染 ComposerAbove 与 QueueActions 并各自触发精准回调。
-	reg := stateplugins.NewRegistry()
-	plug := &fakeChatSlotsPlugin{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatalf("register plugin: %v", err)
+	// 2. 注入插件槽位回调后，双屏同时渲染 ComposerAbove 与 QueueActions 并各自触发精准回调。
+	plug := &fakeChatSlots{}
+	compHost := &composer.Host{
+		PluginSlotsHost: composer.PluginSlotsHost{
+			BuildComposerAbove:  plug.BuildComposerAbove,
+			QueueActions:        plug.QueueActions,
+			HasMentionProviders: func() bool { return true },
+			MentionItems:        plug.MentionItems,
+		},
 	}
-	a.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
+	slotsHost := &Host{
+		Composer: compHost,
+		PluginSlotsHost: PluginSlotsHost{
+			SelectionActions: plug.SelectionActions,
+		},
+	}
 
 	dualTester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(p))
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			BuildChatPaneFor(a, nil, left)
-			BuildChatPaneFor(a, nil, right)
+			BuildChatPaneFor(a, slotsHost, left)
+			BuildChatPaneFor(a, slotsHost, right)
 		})
 	}, 1400, 820)
 	dualTester.Frame()
@@ -535,7 +530,7 @@ func TestPluginSlotsComposerSelectionQueueAndMention(t *testing.T) {
 		listRect := ui.Rect{X: 0, Y: 0, W: 640, H: 480}
 		ui.Dynamic(func() {
 			_ = a.Signals.Watch(kit.DomainOverlays)
-			newView(a, nil).buildSelectionQuotePopoverFor(sv, left, host, listRect, ui.Rect{X: 20, Y: 80, W: 300, H: 24}, "划选正文", "assistant", c.Now())
+			newView(a, slotsHost).buildSelectionQuotePopoverFor(sv, left, host, listRect, ui.Rect{X: 20, Y: 80, W: 300, H: 24}, "划选正文", "assistant", c.Now())
 		})
 	}, 640, 480)
 	selTester.Frame()
@@ -552,7 +547,7 @@ func TestPluginSlotsComposerSelectionQueueAndMention(t *testing.T) {
 	assertCleanReactive(t, selTester)
 
 	// 4. 验证 MentionItems 扩展槽在 @ 补全列表中的接入。
-	items := composer.BuildAutocompleteItems(a, nil, locales.In(""), state.ComposerTrigger{
+	items := composer.BuildAutocompleteItems(a, compHost, locales.In(""), state.ComposerTrigger{
 		Kind:  state.TriggerAt,
 		Query: "rev",
 	}, time.Now())

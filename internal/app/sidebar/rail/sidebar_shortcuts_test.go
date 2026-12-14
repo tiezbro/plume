@@ -1,7 +1,7 @@
 package rail
 
 import (
-	"context"
+	"cmp"
 	"math"
 	"slices"
 	"testing"
@@ -18,52 +18,79 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-type stubShortcutPlugin struct {
-	id    string
-	specs []stateplugins.RailPageSpec
+type testRailPageEntry struct {
+	id      string
+	enabled bool
+	specs   []stateplugins.RailPageSpec
 }
 
-func (p *stubShortcutPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (p *stubShortcutPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubShortcutPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubShortcutPlugin) RailPages(locales.Messages) []stateplugins.RailPageSpec {
-	return p.specs
-}
-func (p *stubShortcutPlugin) BuildRailPage(locales.Messages, string, float32, float32) {
+type testRailPagesFixture struct {
+	entries []*testRailPageEntry
 }
 
-func newShortcutTestRegistry(t *testing.T) *stateplugins.Registry {
-	t.Helper()
-	reg := stateplugins.NewRegistry()
-	plugs := []*stubShortcutPlugin{
-		{id: "plume.scheduled", specs: []stateplugins.RailPageSpec{{ID: "scheduled", Title: "定时任务", Icon: icons.Clock, BadgeCount: 2, Order: 30}}},
-		{id: "plume.image", specs: []stateplugins.RailPageSpec{{ID: "gallery", Title: "画廊", Icon: icons.Images, Order: 40}}},
-		{id: "plume.pr", specs: []stateplugins.RailPageSpec{{ID: "pull-requests", Title: "拉取请求", Icon: icons.GitPullRequestArrow, BadgeCount: 3, Order: 25}}},
-		{id: "plume.ssh", specs: []stateplugins.RailPageSpec{{ID: "ssh", Title: "SSH 主机", Icon: icons.Server, BadgeCount: 1, Order: 40}}},
+func newShortcutTestFixture(extra ...testRailPageEntry) *testRailPagesFixture {
+	fx := &testRailPagesFixture{
+		entries: []*testRailPageEntry{
+			{id: "plume.scheduled", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "scheduled", Title: "定时任务", Icon: icons.Clock, BadgeCount: 2, Order: 30}}},
+			{id: "plume.image", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "gallery", Title: "画廊", Icon: icons.Images, Order: 40}}},
+			{id: "plume.pr", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "pull-requests", Title: "拉取请求", Icon: icons.GitPullRequestArrow, BadgeCount: 3, Order: 25}}},
+			{id: "plume.ssh", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "ssh", Title: "SSH 主机", Icon: icons.Server, BadgeCount: 1, Order: 40}}},
+		},
 	}
-	for _, plug := range plugs {
-		if err := reg.Register(plug); err != nil {
-			t.Fatalf("注册插件 %s 失败: %v", plug.id, err)
-		}
-		if err := reg.SetEnabled(plug.id, true, func(string) stateplugins.HostContext { return nil }); err != nil {
-			t.Fatalf("启用插件 %s 失败: %v", plug.id, err)
+	for _, item := range extra {
+		cp := item
+		cp.enabled = true
+		fx.entries = append(fx.entries, &cp)
+	}
+	return fx
+}
+
+func (f *testRailPagesFixture) add(entry testRailPageEntry) {
+	cp := entry
+	cp.enabled = true
+	f.entries = append(f.entries, &cp)
+}
+
+func (f *testRailPagesFixture) setEnabled(id string, enabled bool) {
+	for _, entry := range f.entries {
+		if entry.id == id {
+			entry.enabled = enabled
 		}
 	}
-	return reg
+}
+
+func (f *testRailPagesFixture) railPages(_ locales.Messages) []stateplugins.RailPageSpec {
+	var out []stateplugins.RailPageSpec
+	for _, entry := range f.entries {
+		if entry.enabled {
+			out = append(out, entry.specs...)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b stateplugins.RailPageSpec) int {
+		if c := cmp.Compare(a.Order, b.Order); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (f *testRailPagesFixture) pluginSlotsHost() PluginSlotsHost {
+	return PluginSlotsHost{
+		RailPages: f.railPages,
+	}
 }
 
 func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
+	fx := newShortcutTestFixture()
 	openNewCount := 0
 	a := &state.App{
 		SidebarOpen: true,
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
-		Sessions:    &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
-		OpenSession: func(string) { openNewCount++ },
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+		OpenSession:     func(string) { openNewCount++ },
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
@@ -249,17 +276,13 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 	}
 
 	// 8. 插件热停用自动隐藏，热重启后自动恢复。
-	if err := reg.SetEnabled("plume.image", false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("停用画廊失败: %v", err)
-	}
+	fx.setEnabled("plume.image", false)
 	a.Signals.Notify(kit.DomainSidebar, kit.DomainPlugins)
 	tester.Frame()
 	if _, ok := tester.Find("画廊"); ok {
 		t.Fatal("停用插件后快捷项应自动隐藏")
 	}
-	if err := reg.SetEnabled("plume.image", true, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("重启画廊失败: %v", err)
-	}
+	fx.setEnabled("plume.image", true)
 	a.Signals.Notify(kit.DomainSidebar, kit.DomainPlugins)
 	tester.Frame()
 	if _, ok := tester.Find("画廊"); !ok {
@@ -269,13 +292,13 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 }
 
 func TestSidebarShortcutsEnterExitCollapseAnimation(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
+	fx := newShortcutTestFixture()
 	a := &state.App{
 		SidebarOpen: true,
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
-		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
 	}
 	// 非减弱动效：验证新增项自 0 平滑展开、移出项原地平滑收拢，而非硬闪现/硬蒸发。
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
@@ -329,13 +352,13 @@ func TestSidebarShortcutsEnterExitCollapseAnimation(t *testing.T) {
 }
 
 func TestSidebarShortcutsNarrowWindowAutoClosesDrawer(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
+	fx := newShortcutTestFixture()
 	a := &state.App{
 		SidebarOpen: true,
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
-		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
@@ -426,14 +449,14 @@ func TestSidebarFooterToolsNotifySkinAndUpdate(t *testing.T) {
 }
 
 func TestSidebarShortcutsPickerMinimalSingleLineStyle(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
+	fx := newShortcutTestFixture()
 	a := &state.App{
 		SidebarOpen: true,
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	a.SessionList.Shortcuts.PickerOpen = true
 	h := &Host{
-		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
 	}
 
 	for _, dark := range []bool{false, true} {

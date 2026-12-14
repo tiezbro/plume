@@ -138,11 +138,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		sidebarW, maxSidebarW := sidebarrail.SidebarWidthFor(&a.App, winW)
 		panelW, minPanelW, maxPanelW := panelframe.PanelWidthFor(&a.App, winW, sidebarW*boolToFloat32(inlineOpen))
 		inExtensions := a.AgentRuntime.SidebarNav.IsExtensions()
-		railPage := a.resolveActiveRailPage(locales.In(c.Locale()))
-		railPageID := ""
-		if railPage != nil {
-			railPageID = mainWin.ActivePluginRailPage
-		}
+		railPageID := a.resolveActiveRailPageID()
 		topBase, navStartX := kit.MainToolbarHeight, float32(86)
 		if hasHeaderBar {
 			topBase = kit.NativeHeaderHeight
@@ -154,7 +150,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 			winW: winW, winH: winH, bar: bar, narrowDrawer: narrowDrawer, inlineSidebarOpen: inlineOpen,
 			sidebarW: sidebarW, maxSidebarW: maxSidebarW, panelW: panelW, minPanelW: minPanelW, maxPanelW: maxPanelW,
 			panelOpen: a.Panels.PanelOpen, wantPanelMax: a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized,
-			inExtensions: inExtensions, railPageID: railPageID, sessionID: a.CurrentID, inStandalonePage: inExtensions || railPage != nil,
+			inExtensions: inExtensions, railPageID: railPageID, sessionID: a.CurrentID, inStandalonePage: inExtensions || railPageID != "",
 			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset),
 			topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
 			navStartX: navStartX, collapsedPad: max(float32(10), navStartX+sidebarrail.TopToolbarWidth+10),
@@ -430,8 +426,7 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 					s.Gap(2),
 					s.Padding(0, hk.end, 0, hk.start),
 				).DragWindow().Children(func() {
-					m := locales.In(ui.Untrack(ui.Current().Locale))
-					sidebarrail.BuildTopToolbarControlsForPage(&a.App, &a.sidebar.rail, true, a.resolvePageToolbarFn(palRes, a.resolveActiveRailPage(m)))
+					sidebarrail.BuildTopToolbarControlsForPage(&a.App, &a.sidebar.rail, true, a.resolvePageToolbarFn(palRes))
 					if runtime.GOOS == "windows" {
 						ui.Spacer()
 						deskbridge.BuildWindowsCaptionButtons(&a.App, &a.desktop.bridge, hk.topH)
@@ -514,14 +509,14 @@ func (a *app) buildMainFrame(palRes ui.Reader[theme.Palette], vs *shellViewState
 					return [2]float32{g.frameInnerW, g.stageH}
 				}, func(sz [2]float32) {
 					m := locales.In(ui.Untrack(ui.Current().Locale))
-					if rc := a.resolveActiveRailPage(m); rc != nil {
+					if a.extUI != nil && a.extUI.HasRailPage(pk.railID) {
 						ui.Box().Key("plugin-rail-page-"+pk.railID).Style(
 							s.Grow(1),
 							s.MinWidth(0),
 							s.Height(s.Fill),
 							s.Background(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Shell })),
 						).Children(func() {
-							rc.BuildRailPage(m, pk.railID, sz[0], sz[1])
+							a.extUI.BuildRailPage(m, pk.railID, sz[0], sz[1])
 						})
 					}
 				})

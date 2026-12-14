@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """校验 Plume 全仓原子化分层目录结构、扇出宽度与单包规模硬红线（ADR-0005）。
 
-机械强制以下 6 项不变量：
+机械强制以下 7 项不变量：
 1. 根目录仅允许 main.go（≤ 30 行）与 automation_e2e.go（≤ 15 行）；
 2. resources/ 仅允许应用图标源 icon.png；
 3. 根目录外全部 Go 代码只能落在 internal/ 或 pkg/（外部市场插件独立存放于 plume-plugins 仓库）；
 4. internal/ 顶层仅允许 5 大域目录 {infra, core, plugin, ui, app}，且 internal/ 与 internal/app/ 根目录禁止平铺 .go 文件；
 5. internal/ 与 pkg/ 下默认代码目录直接子目录扇出宽度严格 ≤ 7；仅对 EXACT_RELAXED_FANOUT_DIRS 精确匹配（非递归）的可扩展容器目录放宽直接子目录扇出宽度，其下级子目录与其余目录仍受默认上限约束；
-6. 全仓任意 Go 包手写生产 .go 文件数严格 ≤ 20（自动排除 // Code generated ... DO NOT EDIT.）。
+6. 全仓任意 Go 包手写生产 .go 文件数严格 ≤ 20（自动排除 // Code generated ... DO NOT EDIT.）；
+7. 已永久退役的旧式内置插件目录 internal/app/shell/builtin（及其下任何 Go 文件）严禁回添，新内置插件须走 internal/plugin/builtin 纯契约轨道。
 """
 
 import os
@@ -31,10 +32,15 @@ EXACT_RELAXED_FANOUT_DIRS = {
     "internal/plugin/builtin/ops",
     "internal/plugin/builtin/vcs",
     "internal/plugin/builtin/web",
-    "internal/app/shell/builtin",
     "internal/app/desktop",
     "internal/app/panel",
     "internal/app/settings/dialog",
+}
+RETIRED_FORBIDDEN_DIRS = {
+    "internal/app/shell/builtin": (
+        "历史旧式内置插件目录 internal/app/shell/builtin 已永久退役，"
+        "禁止回添该目录或其下任何 Go 文件；新内置插件须走 internal/plugin/builtin 纯契约轨道"
+    ),
 }
 MAX_PKG_PROD_FILES = 20
 SKIP_DIRS = {".git", ".mygo", "build", "node_modules", "vendor", ".agents", "testdata"}
@@ -52,9 +58,31 @@ def is_generated_go_file(path: str) -> bool:
     return False
 
 
+def check_retired_dirs(root: str) -> list[str]:
+    """永久禁止回潮检查：拦截已退役目录（含空目录、符号链接或其下任意 Go 文件）重新出现。"""
+    errs: list[str] = []
+    for rel_path, reason in sorted(RETIRED_FORBIDDEN_DIRS.items()):
+        abs_path = os.path.join(root, *rel_path.split("/"))
+        if not os.path.lexists(abs_path):
+            continue
+        go_hits: list[str] = []
+        if os.path.isdir(abs_path) and not os.path.islink(abs_path):
+            for sub_dir, sub_dirs, sub_files in os.walk(abs_path):
+                sub_dirs[:] = sorted(d for d in sub_dirs if d not in SKIP_DIRS and not d.startswith("."))
+                for fn in sorted(sub_files):
+                    if fn.endswith(".go"):
+                        go_hits.append(os.path.relpath(os.path.join(sub_dir, fn), root).replace(os.sep, "/"))
+        if go_hits:
+            sample = ", ".join(go_hits[:5])
+            errs.append(f"{reason}（发现 {len(go_hits)} 个 Go 文件，例如：{sample}）")
+        else:
+            errs.append(f"{reason}（发现已退役路径残留：{rel_path}）")
+    return errs
+
+
 def main() -> int:
     root = sys.argv[1]
-    errors = []
+    errors = check_retired_dirs(root)
 
     # 1. 薄根目录红线
     root_go_files = {

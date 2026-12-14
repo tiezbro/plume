@@ -19,6 +19,7 @@ type Controller struct {
 	OnSessionLoaded         func(sessionID string)
 	OnSplitPaneFocusChanged func(sessionID string)
 	OnSplitSessionOpened    func(sessionID string)
+	PublishSessionLifecycle func(kind, sessionID, paneID string)
 	SidebarProj             *sidebarproj.Host
 	SidebarSess             *sidebarsess.Host
 	DeskWin                 *deskwin.Host

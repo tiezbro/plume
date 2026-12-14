@@ -564,7 +564,7 @@ func TestCatalogSnapshotDesiredEnabledAndFaultedPhaseOnStartFailure(t *testing.T
 	ctx := context.Background()
 	e2eMust(t, rt.RefreshAndSync(ctx), "RefreshAndSync")
 
-	lookup := func() ExternalPluginEntry {
+	lookup := func() PluginEntry {
 		t.Helper()
 		for _, e := range rt.CatalogSnapshot() {
 			if e.ID == pluginID {
@@ -572,7 +572,7 @@ func TestCatalogSnapshotDesiredEnabledAndFaultedPhaseOnStartFailure(t *testing.T
 			}
 		}
 		t.Fatalf("missing %s in CatalogSnapshot", pluginID)
-		return ExternalPluginEntry{}
+		return PluginEntry{}
 	}
 
 	initial := lookup()
@@ -761,7 +761,7 @@ func TestBuiltinContractPluginInMemoryTransportEndToEndAndRefreshSurvival(t *tes
 		e2eMust(t, rt.RefreshAndSync(ctx), fmt.Sprintf("RefreshAndSync #%d", i+1))
 	}
 
-	var found *ExternalPluginEntry
+	var found *PluginEntry
 	for _, e := range rt.CatalogSnapshot() {
 		if e.ID == pluginID {
 			cp := e

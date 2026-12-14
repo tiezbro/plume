@@ -372,3 +372,28 @@ func (rt *Runtime) handlePluginStateSync(pluginID string, body pluginapi.StateSy
 	}
 	rt.dispatchHTMLEvent(pid, "", topic, payload)
 }
+
+// ReadPluginStoreKey 从指定插件的持久 KV 存储（store.json）读取单个键值，委托给能力路由器执行路径校验与文件锁保护。
+func (rt *Runtime) ReadPluginStoreKey(pluginID, key string) (json.RawMessage, bool, error) {
+	if rt == nil || rt.capRouter == nil {
+		return nil, false, pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
+	}
+	return rt.capRouter.ReadStoreKey(pluginID, key)
+}
+
+// WritePluginStoreKey 向指定插件的持久 KV 存储（store.json）原子写入单个键值，并在落盘后触发 state.sync 通知。
+func (rt *Runtime) WritePluginStoreKey(pluginID, key string, value json.RawMessage) error {
+	if rt == nil || rt.capRouter == nil {
+		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
+	}
+	return rt.capRouter.WriteStoreKey(pluginID, key, value)
+}
+
+// ImportLegacyPluginSettings 将历史偏好中的插件配置一次性导入对应插件的 store.json（"settings" 键），
+// 绝不覆盖插件 KV 中已存在的配置，返回实际导入条数。
+func (rt *Runtime) ImportLegacyPluginSettings(legacy map[string]json.RawMessage) (int, error) {
+	if rt == nil || rt.capRouter == nil {
+		return 0, pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
+	}
+	return rt.capRouter.ImportLegacySettings(legacy)
+}

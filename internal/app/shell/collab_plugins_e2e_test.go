@@ -13,10 +13,9 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
@@ -40,9 +39,6 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init 失败: %v", err)
-	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
 	t.Cleanup(unregV2)
 	h.applyUntil("全部纯契约内置插件就绪", func() bool {
@@ -63,14 +59,8 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	m := locales.In("zh-Hans")
-	reg := h.app.RT.Ext.Plugins
-	agentReg := h.app.RT.Agent.Registry()
 
-	// 1. 校验 shellbuiltin.Init 旧式内置插件列表已彻底归零（全部 14 个内置插件均已迁入纯契约插件运行时），
-	//    随后接入 RegisterBuiltinContractPlugins 验证全部 14 个纯契约内置插件在目录与设置页统一呈现。
-	if legacyCat := reg.Catalog(m); len(legacyCat) != 0 {
-		t.Fatalf("默认旧式内置插件目录应已彻底归零，实际=%d (%+v)", len(legacyCat), legacyCat)
-	}
+	// 1. 校验全部 14 个纯契约内置插件统一在唯一目录与设置页呈现（零旧式内置插件注册表）。
 	wantAllPlugins := []string{
 		"plume.session-status-cards",
 		"plume.usage",
@@ -87,22 +77,19 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 		"plume.browser",
 		"plume.preview",
 	}
-	for _, migrated := range wantAllPlugins {
-		if _, exists := reg.Plugin(migrated); exists {
-			t.Fatalf("已迁移纯契约插件 %q 不应继续注册为旧式 BuiltinPlugin", migrated)
-		}
-	}
 
-	pluginRT := attachContractPluginsForCollabE2E(t, h)
-	reg = h.app.RT.Ext.Plugins
-	agentReg = h.app.RT.Agent.Registry()
+	_ = attachContractPluginsForCollabE2E(t, h)
+	agentReg := h.app.RT.Agent.Registry()
 
-	cat := reg.Catalog(m)
+	cat := h.app.pluginCatalog(m)
 	if len(cat) != len(wantAllPlugins) {
-		t.Fatalf("合并纯契约插件后目录应包含 %d 个内置插件，实际=%d (%+v)", len(wantAllPlugins), len(cat), cat)
+		t.Fatalf("目录应包含 %d 个内置插件，实际=%d (%+v)", len(wantAllPlugins), len(cat), cat)
 	}
 	catByID := make(map[string]string, len(cat))
 	for _, item := range cat {
+		if item.Source != stateplugins.SourceBuiltin || item.Origin != "builtin" {
+			t.Fatalf("内置插件来源必须为 SourceBuiltin/builtin，got=%+v", item)
+		}
 		catByID[item.ID] = item.Name
 	}
 	for _, id := range wantAllPlugins {
@@ -144,12 +131,7 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 		t.Fatalf("创建侧边子会话失败: %v", err)
 	}
 	h.app.Sessions = append(h.app.Sessions, sideChild)
-	filter := func(sid string, tool agent.Tool) bool {
-		if !reg.SessionToolFilter()(sid, tool) {
-			return false
-		}
-		return pluginRT.ToolFilter()(sid, tool)
-	}
+	filter := h.app.RT.Agent.SessionToolFilter()
 
 	topTools := []string{
 		"plume.subagents/task", "plume.subagents/stop_subagent",
@@ -194,7 +176,7 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 		{"plume.review", top.ID, "plume.review/review_brief"},
 	}
 	for _, tc := range toggleChecks {
-		if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, tc.pluginID, false); err != nil {
+		if err := h.app.setPluginEnabled(tc.pluginID, false); err != nil {
 			t.Fatalf("热停用 %s 失败: %v", tc.pluginID, err)
 		}
 		h.applyUntil("热停用 "+tc.pluginID+" 屏蔽工具 "+tc.toolName, func() bool {
@@ -202,7 +184,7 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 			return !ok
 		})
 
-		if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, tc.pluginID, true); err != nil {
+		if err := h.app.setPluginEnabled(tc.pluginID, true); err != nil {
 			t.Fatalf("热重启用 %s 失败: %v", tc.pluginID, err)
 		}
 		h.applyUntil("热重启用 "+tc.pluginID+" 恢复工具 "+tc.toolName, func() bool {
@@ -263,7 +245,7 @@ func TestCollabM3M4ReviewDynamicDelegateDiscoveryAndDegradation(t *testing.T) {
 	}
 
 	// 2. 热停用 plume.subagents 后：对齐 Electron 策略，/review 拒绝单会话自审并引导开启子智能体，不发送伪审阅提示词。
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.subagents", false); err != nil {
+	if err := h.app.setPluginEnabled("plume.subagents", false); err != nil {
 		t.Fatalf("停用 plume.subagents 失败: %v", err)
 	}
 	resDisabled := execReview("HEAD~1 --effort high")
@@ -272,7 +254,7 @@ func TestCollabM3M4ReviewDynamicDelegateDiscoveryAndDegradation(t *testing.T) {
 	}
 
 	// 3. 重新启用 plume.subagents 后立即恢复 delegate 动态发现。
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.subagents", true); err != nil {
+	if err := h.app.setPluginEnabled("plume.subagents", true); err != nil {
 		t.Fatalf("重启用 plume.subagents 失败: %v", err)
 	}
 	resReenabled := execReview("HEAD~1 --effort medium")
@@ -306,25 +288,25 @@ func TestCollabM3M4SlashCommandsBtwAndReviewEndToEnd(t *testing.T) {
 	h.applyUntil("外部纯契约命令 /btw 与 /review 进入斜杠补全菜单", func() bool {
 		return hasSlashItem("btw", "/btw") && hasSlashItem("rev", "/review")
 	})
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.review", false); err != nil {
+	if err := h.app.setPluginEnabled("plume.review", false); err != nil {
 		t.Fatal(err)
 	}
 	h.applyUntil("停用 plume.review 后斜杠补全菜单隐藏 /review", func() bool {
 		return !hasSlashItem("rev", "/review")
 	})
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.review", true); err != nil {
+	if err := h.app.setPluginEnabled("plume.review", true); err != nil {
 		t.Fatal(err)
 	}
 	h.applyUntil("重启用 plume.review 后斜杠补全菜单恢复 /review", func() bool {
 		return hasSlashItem("rev", "/review")
 	})
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.side-chat", false); err != nil {
+	if err := h.app.setPluginEnabled("plume.side-chat", false); err != nil {
 		t.Fatal(err)
 	}
 	h.applyUntil("停用 plume.side-chat 后斜杠补全菜单隐藏 /btw", func() bool {
 		return !hasSlashItem("btw", "/btw")
 	})
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.side-chat", true); err != nil {
+	if err := h.app.setPluginEnabled("plume.side-chat", true); err != nil {
 		t.Fatal(err)
 	}
 	h.applyUntil("重新启用 plume.side-chat 后 /btw 恢复出现在补全菜单", func() bool {
@@ -377,7 +359,7 @@ func TestCollabM3M4DynamicRightPanelsCoexistWithSplitView(t *testing.T) {
 	}
 
 	// 2. 验证动态右侧面板目录包含纯契约 subagents 与 side-chat，且在右侧开始页渲染可见。
-	specs := h.app.RT.Ext.Plugins.PanelSpecs(m)
+	specs := h.app.panels.frame.PluginPanelSpecs(m)
 	specTitles := map[string]string{}
 	for _, sp := range specs {
 		specTitles[sp.Kind] = sp.Title
@@ -434,10 +416,10 @@ func TestCollabM3M4DynamicRightPanelsCoexistWithSplitView(t *testing.T) {
 	h.settle()
 
 	// 4. 分屏与右侧面板同开时热停用 subagents 与 side-chat，优雅退场不崩溃且分屏保持完好。
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.subagents", false); err != nil {
+	if err := h.app.setPluginEnabled("plume.subagents", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.side-chat", false); err != nil {
+	if err := h.app.setPluginEnabled("plume.side-chat", false); err != nil {
 		t.Fatal(err)
 	}
 	h.settle()

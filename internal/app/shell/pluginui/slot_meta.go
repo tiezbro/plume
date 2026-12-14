@@ -141,6 +141,38 @@ func (m *Manager) IsOccludedFor(slot uischema.SlotKind) bool {
 	return m.st.mainModalOpen || m.st.settingsModalOpen || m.st.secondaryAboveSettings
 }
 
+// SlotMetaVersion 返回动态槽位元数据（setBadge/setTitle/setUnread 及卸载清理）的单调版本号，
+// 仅在 slotMeta 发生真实增改删时递增，避免 WebView 高度变化或普通重绘击穿槽位目录快照缓存。
+func (m *Manager) SlotMetaVersion() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.slotMetaVer.Load()
+}
+
+func (m *Manager) nativeMountResetVersion() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.nativeMountVer.Load()
+}
+
+func (m *Manager) snapshotSlotMeta() map[string]SlotMeta {
+	if m == nil || m.st == nil || m.slotMetaVer.Load() == 0 {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.st.slotMeta) == 0 {
+		return nil
+	}
+	snap := make(map[string]SlotMeta, len(m.st.slotMeta))
+	for k, v := range m.st.slotMeta {
+		snap[k] = v
+	}
+	return snap
+}
+
 func (m *Manager) updateSlotMeta(pluginID, target string, update func(*SlotMeta) bool) {
 	key := normalizeMetaKey(pluginID, target)
 	if m == nil || m.st == nil || key == "" {
@@ -155,7 +187,10 @@ func (m *Manager) updateSlotMeta(pluginID, target string, update func(*SlotMeta)
 			if trimmedPID != "" {
 				cur.PluginID = trimmedPID
 			}
-			m.st.slotMeta[key], changed = cur, true
+			m.st.slotMeta[key] = cur
+			changed = true
+			// 因为读路径会在检测到新版本号后再读 slotMeta，所以在持写锁状态下递增版本号以保证可见性顺序。
+			m.slotMetaVer.Add(1)
 		}
 	}
 	m.mu.Unlock()
@@ -198,16 +233,6 @@ func (m *Manager) SetSlotUnread(pluginID, target string, unread bool) {
 		cur.Unread, cur.HasUnread = unread, true
 		return true
 	})
-}
-
-func (m *Manager) hasSlotMeta() bool {
-	if m == nil || m.st == nil {
-		return false
-	}
-	m.mu.RLock()
-	has := len(m.st.slotMeta) > 0
-	m.mu.RUnlock()
-	return has
 }
 
 // SlotMeta 查询指定槽位或表面 ID 当前的动态元数据快照。
@@ -295,24 +320,34 @@ func (m *Manager) applySlotMetaAction(pluginID, surfaceID string, act uischema.H
 	return nil, false
 }
 
-func clearSurfaceSlotMetaLocked(next *managerState, surfaceID string) {
+func clearSurfaceSlotMetaLocked(next *managerState, surfaceID string) bool {
+	if _, ok := next.slotMeta[surfaceID]; !ok {
+		return false
+	}
 	delete(next.slotMeta, surfaceID)
+	return true
 }
 
-func clearPluginSlotMetaLocked(next *managerState, pluginID string) {
+func clearPluginSlotMetaLocked(next *managerState, pluginID string) bool {
+	deleted := false
 	for k, meta := range next.slotMeta {
 		if meta.PluginID == pluginID || strings.HasPrefix(k, externalSlotPrefix+pluginID+":") {
 			delete(next.slotMeta, k)
+			deleted = true
 		}
 	}
+	return deleted
 }
 
-func clearPluginNativeMountsLocked(next *managerState, pluginID string) {
+func clearPluginNativeMountsLocked(next *managerState, pluginID string) bool {
+	deleted := false
 	for k := range next.nativeMounts {
 		if strings.HasPrefix(k, externalSlotPrefix+pluginID+":") {
 			delete(next.nativeMounts, k)
+			deleted = true
 		}
 	}
+	return deleted
 }
 
 // EnsureNativeSlotMounted 按 (surfaceID, generation) 去重异步触发一次 MountUI，唤醒 onDemand 原生轻槽位插件。
@@ -339,6 +374,7 @@ func (m *Manager) EnsureNativeSlotMounted(pluginID, generation, slotID, surfaceI
 			m.mu.Lock()
 			if m.st.nativeMounts[surfaceID] == genKey {
 				delete(m.st.nativeMounts, surfaceID)
+				m.nativeMountVer.Add(1)
 			}
 			m.mu.Unlock()
 			m.reportError(pluginID, err)

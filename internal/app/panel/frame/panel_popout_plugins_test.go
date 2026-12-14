@@ -2,7 +2,6 @@
 package frame
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -39,46 +38,26 @@ func (w *stubWebViewPopoutWin) NewWebView(mygo.WebViewOptions) (*mygo.WebView, e
 	return nil, nil
 }
 
-type stubPluginPanel struct {
-	lastReq stateplugins.PanelBodyReq
-}
-
-func (p *stubPluginPanel) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-wv-panel",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubPluginPanel) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubPluginPanel) Deactivate(context.Context) error        { return nil }
-func (p *stubPluginPanel) PanelSpecs(locales.Messages) []stateplugins.PluginPanelSpec {
-	return []stateplugins.PluginPanelSpec{{Kind: "test-wv-kind", Title: "WV Panel"}}
-}
-func (p *stubPluginPanel) BuildPanelBody(_ locales.Messages, req stateplugins.PanelBodyReq) {
-	p.lastReq = req
-	ui.Box().Key("wv-body").Style(s.Width(s.Fill), s.Height(s.Fill))
-}
-func (p *stubPluginPanel) CleanupPanelTab(int, string)          {}
-func (p *stubPluginPanel) PanelConsumesEscape(int, string) bool { return false }
-
-var _ stateplugins.PanelTabContributor = (*stubPluginPanel)(nil)
-
 func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubPluginPanel{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
+	var lastReq stateplugins.PanelBodyReq
+	h := &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
+				return []stateplugins.PluginPanelSpec{{Kind: "test-wv-kind", Title: "WV Panel"}}
+			},
+			HasPluginPanelKind: func(kind string) bool {
+				return kind == "test-wv-kind"
+			},
+			BuildPluginPanelBody: func(_ locales.Messages, req stateplugins.PanelBodyReq) {
+				lastReq = req
+				ui.Box().Key("wv-body").Style(s.Width(s.Fill), s.Height(s.Fill))
+			},
+		},
 	}
 
 	mainWVCalls := 0
 	a := &state.App{
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT:        &state.Runtime{},
 		CurrentID: "sess-main",
 		Panels: state.PanelHostState{
 			PanelOpen: true,
@@ -98,15 +77,15 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	a.Panels.PanelTabs = []*state.PanelTab{mainTab}
 	tester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(pal))
-		newView(a, nil).buildPluginPanelTabContent(mainTab, nil)
+		newView(a, h).buildPluginPanelTabContent(mainTab, nil)
 	}, 600, 400)
 	tester.Frame()
 	assertNoReactiveIssues(t, tester)
 
-	if plug.lastReq.Popout || plug.lastReq.OwnerSessionID != "sess-main" || plug.lastReq.WindowID != "main" || plug.lastReq.NewWebView == nil {
-		t.Fatalf("主窗 PanelBodyReq 字段异常：%+v", plug.lastReq)
+	if lastReq.Popout || lastReq.OwnerSessionID != "sess-main" || lastReq.WindowID != "main" || lastReq.NewWebView == nil {
+		t.Fatalf("主窗 PanelBodyReq 字段异常：%+v", lastReq)
 	}
-	_ = plug.lastReq.NewWebView(mygo.WebViewOptions{})
+	_ = lastReq.NewWebView(mygo.WebViewOptions{})
 	if mainWVCalls != 1 {
 		t.Fatalf("主窗 PanelBodyReq.NewWebView 应转发至主窗工厂，calls=%d", mainWVCalls)
 	}
@@ -119,16 +98,16 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 
 	popTester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(pal))
-		newView(a, nil).buildPluginPanelTabContent(popTab, nil)
+		newView(a, h).buildPluginPanelTabContent(popTab, nil)
 	}, 600, 400)
 	popTester.Frame()
 	assertNoReactiveIssues(t, popTester)
 
 	wantPopWinID := fmt.Sprintf("panel-%p", popWin)
-	if !plug.lastReq.Popout || plug.lastReq.OwnerSessionID != "sess-owner" || plug.lastReq.WindowID != wantPopWinID || plug.lastReq.NewWebView == nil {
-		t.Fatalf("弹出窗 PanelBodyReq 字段异常：got=%+v wantWindowID=%q", plug.lastReq, wantPopWinID)
+	if !lastReq.Popout || lastReq.OwnerSessionID != "sess-owner" || lastReq.WindowID != wantPopWinID || lastReq.NewWebView == nil {
+		t.Fatalf("弹出窗 PanelBodyReq 字段异常：got=%+v wantWindowID=%q", lastReq, wantPopWinID)
 	}
-	_ = plug.lastReq.NewWebView(mygo.WebViewOptions{})
+	_ = lastReq.NewWebView(mygo.WebViewOptions{})
 	if popWin.newWVCalls != 1 || mainWVCalls != 1 {
 		t.Fatalf("弹出窗 PanelBodyReq.NewWebView 应调用弹出窗自身工厂：pop=%d main=%d", popWin.newWVCalls, mainWVCalls)
 	}
@@ -139,26 +118,17 @@ func TestPluginPanelBodyReqForwardsNewWebViewAndOwnerSessionID(t *testing.T) {
 	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pwNoWin}
 	noWinTester := ui.NewTester(func() {
 		theme.Bind(ui.NewSignal(pal))
-		newView(a, nil).buildPluginPanelTabContent(noWinTab, nil)
+		newView(a, h).buildPluginPanelTabContent(noWinTab, nil)
 	}, 600, 400)
 	noWinTester.Frame()
 	assertNoReactiveIssues(t, noWinTester)
-	if plug.lastReq.WindowID != "panel-tab-42" {
-		t.Fatalf("无 Win 弹出窗 WindowID 应回落 panel-tab-42，实际=%q", plug.lastReq.WindowID)
+	if lastReq.WindowID != "panel-tab-42" {
+		t.Fatalf("无 Win 弹出窗 WindowID 应回落 panel-tab-42，实际=%q", lastReq.WindowID)
 	}
 }
 
 func TestPruneDisabledPluginTabsClosesPopoutPanelWindows(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubPluginPanel{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
-
+	enabled := true
 	popWin := &stubWebViewPopoutWin{}
 	popTab := &state.PanelTab{Id: 21, Kind: "test-wv-kind"}
 	pw := &state.PanelPopoutWindow{Id: 3, OwnerSessionID: "s1", Tab: popTab, Win: popWin}
@@ -167,7 +137,7 @@ func TestPruneDisabledPluginTabsClosesPopoutPanelWindows(t *testing.T) {
 	var cleaned bool
 	var a *state.App
 	a = &state.App{
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT: &state.Runtime{},
 		// 故意让主窗 PanelTabs 为空，验证即使主窗无标签仍能清理停用插件的弹出窗。
 		Panels: state.PanelHostState{
 			PanelTabs:    nil,
@@ -175,6 +145,11 @@ func TestPruneDisabledPluginTabsClosesPopoutPanelWindows(t *testing.T) {
 		},
 	}
 	h := &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			HasPluginPanelKind: func(kind string) bool {
+				return enabled && kind == "test-wv-kind"
+			},
+		},
 		ClosePanelWindow: func(target *state.PanelPopoutWindow, cleanup bool) {
 			closedPW = target
 			cleaned = cleanup
@@ -186,9 +161,7 @@ func TestPruneDisabledPluginTabsClosesPopoutPanelWindows(t *testing.T) {
 		},
 	}
 
-	if err := reg.SetEnabled("plume.test-wv-panel", false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	enabled = false
 	newView(a, h).pruneDisabledPluginTabs(true)
 
 	if closedPW != pw || !cleaned || !popWin.closed || len(a.Panels.PanelWindows) != 0 {

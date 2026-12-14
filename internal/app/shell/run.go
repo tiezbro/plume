@@ -40,7 +40,6 @@ import (
 	deskwin "plume/internal/app/desktop/windows"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
 	setproviders "plume/internal/app/settings/providers"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
 )
 
@@ -98,8 +97,8 @@ func Run() {
 	a.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
 	pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 	a.initPluginUIManager(pluginRT, dataDir)
-	contractRegErr := RegisterBuiltinContractPlugins(&a.App, pluginRT)
-	builtinInitErr := errors.Join(contractRegErr, shellbuiltin.Init(&a.App, pluginRT, &a.builtinHost))
+	builtinInitErr := RegisterBuiltinContractPlugins(&a.App, pluginRT)
+	a.bindPluginRuntimeToAgent(pluginRT)
 	if builtinInitErr != nil {
 		log.Printf("builtin plugins init warning: %v", builtinInitErr)
 	}

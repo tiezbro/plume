@@ -367,41 +367,25 @@ func acMatchScore(query, target string) (int, bool) {
 	}
 }
 
-// HasPluginDollarCommand 检查是否存在由外部插件注册的 `$name` 命令（用于提交时免模型放行）。
-func HasPluginDollarCommand(a *state.App, name string) bool {
-	if a == nil || a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil || strings.TrimSpace(name) == "" {
+// HasPluginDollarCommand 检查是否存在由插件注册的 `$name` 命令（用于提交时免模型放行）。
+func (h *Host) HasPluginDollarCommand(name string) bool {
+	if h == nil || h.DollarCommands == nil || strings.TrimSpace(name) == "" {
 		return false
 	}
-	for _, cc := range a.RT.Ext.Plugins.CommandContributors() {
-		if dc, ok := cc.(dollarCommandContributor); ok {
-			for _, e := range dc.DollarCommands(locales.Messages{}) {
-				if strings.EqualFold(e.Name, name) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// ExecutePluginDollarCommand 查找并分发执行由外部插件注册的 `$name` 命令。
-func ExecutePluginDollarCommand(a *state.App, sessionID, name, args string) bool {
-	if a == nil {
-		return false
-	}
-	return executePluginDollarCommand(a.RT, sessionID, name, args)
-}
-
-func executePluginDollarCommand(rt *state.Runtime, sessionID, name, args string) bool {
-	if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
-		return false
-	}
-	for _, cc := range rt.Ext.Plugins.CommandContributors() {
-		if dc, ok := cc.(dollarCommandContributor); ok && dc.ExecuteDollarCommand(sessionID, name, args) {
+	for _, e := range h.DollarCommands(locales.Messages{}) {
+		if strings.EqualFold(e.Name, name) {
 			return true
 		}
 	}
 	return false
+}
+
+// ExecutePluginDollarCommand 查找并分发执行由插件注册的 `$name` 命令。
+func (h *Host) ExecutePluginDollarCommand(sessionID, name, args string) bool {
+	if h == nil || h.ExecuteDollarCommand == nil {
+		return false
+	}
+	return h.ExecuteDollarCommand(sessionID, name, args)
 }
 func (a *view) guardUnsupportedCompactFor(sessionID, raw string) bool {
 	trimmed := strings.TrimSpace(raw)

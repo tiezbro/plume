@@ -254,15 +254,7 @@ func (a *app) isContractPluginEnabled(pluginID string) bool {
 		return false
 	}
 	rt := a.pluginRT.Load()
-	if rt == nil {
-		return false
-	}
-	for _, e := range rt.CatalogSnapshot() {
-		if e.ID == pluginID {
-			return e.Status == "enabled"
-		}
-	}
-	return false
+	return rt != nil && rt.IsPluginEnabled(pluginID)
 }
 
 // hasEnabledPluginCapability 基于运行时目录快照执行最小权限校验，避免在事件桥接中硬编码具体插件 ID。
@@ -550,14 +542,9 @@ func (a *app) routeOpenURL(rawURL, sessionID string, forceExternal bool) error {
 	if isLocal && forceExternal {
 		return &deskweb.SchemeBlockedError{Scheme: "file", RawURL: rawURL}
 	}
-	if a != nil && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		for _, opener := range a.RT.Ext.Plugins.LinkOpeners() {
-			if opener == nil {
-				continue
-			}
-			if handled, oErr := opener.OpenLink(rawURL, sessionID, forceExternal); handled {
-				return oErr
-			}
+	if a != nil && a.extUI != nil {
+		if handled, oErr := a.extUI.OpenLink(rawURL, sessionID, forceExternal); handled {
+			return oErr
 		}
 	}
 	if isLocal {

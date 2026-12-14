@@ -44,11 +44,23 @@ const (
 	topNavExpandedMaxW = float32(98)
 )
 
+// PluginSlotsHost 定义侧栏与活动栏访问插件页面、自定义侧栏、行角标、点击拦截与环形指标所需的最小槽位回调。
+type PluginSlotsHost struct {
+	RailPages             func(m locales.Messages) []stateplugins.RailPageSpec
+	HasRailPageSidebar    func(pageID string) bool
+	BuildRailPageSidebar  func(m locales.Messages, req stateplugins.PageSidebarReq)
+	SidebarBadges         func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarBadge
+	InterceptSidebarClick func(sessionID string, mods ui.Modifiers) bool
+	RailMeters            func() []state.RailMeterItem
+}
+
 // Host 定义侧栏外壳、顶部自定义快捷区、底栏工具与顶行导航区所需的最小跨大域回调与子 Host。
 type Host struct {
 	Projects *sidebarproj.Host
 	Sessions *sidebarsess.Host
 	Worktree *wt.Coordinator
+
+	PluginSlotsHost
 
 	HasModalBackdropOpen          func() bool
 	HasUpdateIndicator            func() bool
@@ -77,6 +89,7 @@ func (h *Host) metersHost() *railmeters.Host {
 	return &railmeters.Host{
 		HasModalBackdropOpen: h.HasModalBackdropOpen,
 		OpenPluginSettings:   h.OpenPluginSettings,
+		RailMeters:           h.RailMeters,
 	}
 }
 
@@ -302,8 +315,8 @@ func BuildRailMeterPopover(a *state.App, h *Host) {
 }
 
 // TopRightMetersReservedWidth 返回顶栏右上角用量环组（含可选分隔线）需要额外预留的横向宽度。
-func TopRightMetersReservedWidth(a *state.App, winW float32, withSeparator bool) float32 {
-	return railmeters.TopRightReservedWidth(a, winW, withSeparator)
+func TopRightMetersReservedWidth(a *state.App, h *Host, winW float32, withSeparator bool) float32 {
+	return railmeters.TopRightReservedWidth(a, h.metersHost(), winW, withSeparator)
 }
 
 // BuildTopRightMeters 在 macOS 顶栏右上角（右侧面板切换钮左侧）浮动渲染紧凑用量环组与溢出 `···` 按钮。
@@ -422,16 +435,16 @@ func (a *view) buildSidebarResizer(winW, sidebarW, maxSidebarW, openProgress, to
 	}).Label(locales.SidebarResizeLabel)
 }
 
-// activePageSidebar 返回当前激活独立页对应的自定义左侧栏贡献者（扩展中心或默认对话态返回 nil）。
-func (a *view) activePageSidebar(m locales.Messages) (state.RailPageSidebarContributor, string) {
+// activePageSidebarID 返回当前激活独立页对应的自定义左侧栏 pageID（扩展中心、默认对话态或未声明自定义侧栏时返回空串）。
+func (a *view) activePageSidebarID() string {
 	pageID := a.mainWin.ActivePluginRailPage
-	if a.agentRuntime.SidebarNav.IsExtensions() || pageID == "" || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-		return nil, ""
+	if a.agentRuntime.SidebarNav.IsExtensions() || pageID == "" {
+		return ""
 	}
-	if sc := a.rt.Ext.Plugins.RailPageSidebarContributorFor(pageID, m); sc != nil {
-		return sc, pageID
+	if a.host.HasRailPageSidebar != nil && a.host.BuildRailPageSidebar != nil && a.host.HasRailPageSidebar(pageID) {
+		return pageID
 	}
-	return nil, ""
+	return ""
 }
 
 func (a *view) buildTopToolbar(left, topBarH float32) {

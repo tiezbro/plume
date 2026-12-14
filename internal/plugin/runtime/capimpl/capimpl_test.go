@@ -2,6 +2,7 @@
 package capimpl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -652,4 +653,98 @@ func TestClearSessionStoreForPluginSharesLockAndIsolatesOtherPlugins(t *testing.
 		}()
 	}
 	wg.Wait()
+}
+
+func TestRouterStoreKeyReadWriteAndImportLegacySettings(t *testing.T) {
+	dataDir := t.TempDir()
+	var (
+		notifiedMu sync.Mutex
+		notified   []string
+	)
+	var r *Router
+	r = New(Config{
+		DataDir: dataDir,
+		OnStateChanged: func(pluginID, scope, sessionID, key string) {
+			// 在回调内重入读取同一 store 文件，验证通知确实在文件锁外触发，不会死锁。
+			if _, ok, err := r.ReadStoreKey(pluginID, key); err != nil || !ok {
+				t.Errorf("reentrant ReadStoreKey(%s,%s) failed: ok=%v err=%v", pluginID, key, ok, err)
+			}
+			notifiedMu.Lock()
+			notified = append(notified, pluginID+":"+scope+":"+sessionID+":"+key)
+			notifiedMu.Unlock()
+		},
+	})
+
+	if err := r.WriteStoreKey("plume.keep", "settings", json.RawMessage(`{"v":1}`)); err != nil {
+		t.Fatalf("WriteStoreKey: %v", err)
+	}
+	if err := r.WriteStoreKey("../bad", "settings", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("WriteStoreKey must reject unsafe pluginID")
+	} else {
+		assertPluginErrCode(t, err, pluginapi.CodeInvalidArgument)
+	}
+	if err := r.WriteStoreKey("plume.keep", "settings", json.RawMessage(`{bad`)); err == nil {
+		t.Fatal("WriteStoreKey must reject invalid JSON")
+	} else {
+		assertPluginErrCode(t, err, pluginapi.CodeInvalidArgument)
+	}
+
+	imported, err := r.ImportLegacySettings(map[string]json.RawMessage{
+		"plume.zeta":  json.RawMessage(`{"z":2}`),
+		"plume.alpha": json.RawMessage(`{"a":1}`),
+		"plume.keep":  json.RawMessage(`{"v":999}`),
+		"../escape":   json.RawMessage(`{"bad":true}`),
+		"plume.nil":   nil,
+		"plume.null":  json.RawMessage(` null `),
+		"plume.bad":   json.RawMessage(`not-json`),
+	})
+	if err != nil || imported != 2 {
+		t.Fatalf("ImportLegacySettings got imported=%d err=%v, want 2, nil", imported, err)
+	}
+
+	compact := func(raw json.RawMessage) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, raw); err != nil {
+			t.Fatalf("compact json %q: %v", string(raw), err)
+		}
+		return buf.String()
+	}
+	gotKeep, ok, err := r.ReadStoreKey("plume.keep", "settings")
+	if err != nil || !ok || compact(gotKeep) != `{"v":1}` {
+		t.Fatalf("existing settings overwritten: got=%s ok=%v err=%v", gotKeep, ok, err)
+	}
+	gotAlpha, ok, err := r.ReadStoreKey("plume.alpha", "settings")
+	if err != nil || !ok || compact(gotAlpha) != `{"a":1}` {
+		t.Fatalf("plume.alpha not imported: got=%s ok=%v err=%v", gotAlpha, ok, err)
+	}
+	gotZeta, ok, err := r.ReadStoreKey("plume.zeta", "settings")
+	if err != nil || !ok || compact(gotZeta) != `{"z":2}` {
+		t.Fatalf("plume.zeta not imported: got=%s ok=%v err=%v", gotZeta, ok, err)
+	}
+	if _, ok, err := r.ReadStoreKey("plume.null", "settings"); err != nil || ok {
+		t.Fatalf("JSON null legacy setting must be skipped, got ok=%v err=%v", ok, err)
+	}
+
+	// 验证按排序顺序触发了 onStateChanged（先 WriteStoreKey 的 plume.keep，再排序后的 alpha、zeta）。
+	notifiedMu.Lock()
+	gotNotified := append([]string(nil), notified...)
+	notifiedMu.Unlock()
+	wantNotified := []string{
+		"plume.keep:store::settings",
+		"plume.alpha:store::settings",
+		"plume.zeta:store::settings",
+	}
+	if strings.Join(gotNotified, ",") != strings.Join(wantNotified, ",") {
+		t.Fatalf("unexpected OnStateChanged order: got=%v want=%v", gotNotified, wantNotified)
+	}
+
+	// 再次导入不覆盖且不触发多余通知。
+	imported2, err := r.ImportLegacySettings(map[string]json.RawMessage{
+		"plume.alpha": json.RawMessage(`{"a":99}`),
+		"plume.zeta":  json.RawMessage(`{"z":99}`),
+	})
+	if err != nil || imported2 != 0 {
+		t.Fatalf("second ImportLegacySettings got imported=%d err=%v, want 0, nil", imported2, err)
+	}
 }

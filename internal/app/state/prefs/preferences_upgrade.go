@@ -1,7 +1,8 @@
-// preferences_upgrade.go 在 preferences.json 反序列化边界一次性吸收历史双轨字段、旧插件开关及历史面板标签并归一化为现行单轨结构。
+// preferences_upgrade.go 在 preferences.json 反序列化边界一次性吸收历史双轨字段、旧插件开关、历史插件设置及历史面板标签并归一化为现行单轨结构。
 package prefs
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -58,21 +59,28 @@ func (p *Preferences) NormalizeLegacyPanelSessions() bool {
 	return changed
 }
 
+// legacyPluginPrefOverlay 仅在加载反序列化边界短暂承接历史 preferences.json 中的插件 settings 载荷，
+// 防止未来 PluginPref 移除 Settings 字段后丧失对旧配置文件的一次性提炼与剥离能力。
+type legacyPluginPrefOverlay struct {
+	Settings json.RawMessage `json:"settings,omitempty"`
+}
+
 // legacyPreferencesOverlay 仅在加载反序列化边界短暂承接历史 preferences.json 中的旧字段，
 // 升级完成后不再驻留于内存 Preferences 结构体中。
 type legacyPreferencesOverlay struct {
-	Accent           *int     `json:"accent,omitempty"`
-	AccentColor      *string  `json:"accentColor,omitempty"`
-	UIFont           *string  `json:"uiFont,omitempty"`
-	Contrast         *float64 `json:"contrast,omitempty"`
-	CodeTheme        *string  `json:"codeTheme,omitempty"`
-	RetryEnabled     *bool    `json:"retryEnabled,omitempty"`
-	RetryMaxAttempts *int     `json:"retryMaxAttempts,omitempty"`
+	Accent           *int                               `json:"accent,omitempty"`
+	AccentColor      *string                            `json:"accentColor,omitempty"`
+	UIFont           *string                            `json:"uiFont,omitempty"`
+	Contrast         *float64                           `json:"contrast,omitempty"`
+	CodeTheme        *string                            `json:"codeTheme,omitempty"`
+	RetryEnabled     *bool                              `json:"retryEnabled,omitempty"`
+	RetryMaxAttempts *int                               `json:"retryMaxAttempts,omitempty"`
+	Plugins          map[string]legacyPluginPrefOverlay `json:"plugins,omitempty"`
 }
 
-// UpgradeRawPreferences 从原始 preferences.json 字节中检测并吸收历史双轨字段、旧内置插件开关
-// 以及历史协作面板标签（"side-chat"、"subagents"）至现行单轨结构。
-// 只要命中任一历史字段、旧插件键或历史面板标签，upgraded 即返回 true，提示调用方原子回写纯净新格式。
+// UpgradeRawPreferences 从原始 preferences.json 字节中检测并吸收历史双轨字段、旧内置插件开关、
+// 历史插件 settings 载荷以及历史协作面板标签（"side-chat"、"subagents"）至现行单轨结构。
+// 只要命中任一历史字段、旧插件键、历史插件 settings 或历史面板标签，upgraded 即返回 true，提示调用方原子回写纯净新格式。
 func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 	if prefs == nil || len(raw) == 0 {
 		return false, nil
@@ -159,12 +167,58 @@ func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 		upgraded = true
 	}
 
-	// 8. panelSessions[*].tabs[*].kind 历史协作面板标签归一化（"side-chat"/"subagents" -> "ext:plume.*:*"）
+	// 8. plugins.<id>.settings 一次性提炼至内存 legacyPluginSettings 并剥离落盘结构，仅保留显式 enabled 开关
+	if extractLegacyPluginSettings(old.Plugins, prefs) {
+		upgraded = true
+	}
+
+	// 9. panelSessions[*].tabs[*].kind 历史协作面板标签归一化（"side-chat"/"subagents" -> "ext:plume.*:*"）
 	if prefs.NormalizeLegacyPanelSessions() {
 		upgraded = true
 	}
 
 	return upgraded, nil
+}
+
+func extractLegacyPluginSettings(oldPlugins map[string]legacyPluginPrefOverlay, prefs *Preferences) bool {
+	if prefs == nil {
+		return false
+	}
+	upgraded := false
+	stripRawKeys := make(map[string]struct{})
+	for id, entry := range oldPlugins {
+		if len(entry.Settings) == 0 {
+			continue
+		}
+		upgraded = true
+		stripRawKeys[id] = struct{}{}
+		trimmedID := strings.TrimSpace(id)
+		if trimmedID == "" {
+			continue
+		}
+		if cleaned := trimLegacyPluginSetting(entry.Settings); len(cleaned) > 0 {
+			if prefs.legacyPluginSettings == nil {
+				prefs.legacyPluginSettings = make(map[string]json.RawMessage)
+			}
+			prefs.legacyPluginSettings[trimmedID] = bytes.Clone(cleaned)
+		}
+	}
+
+	for id, entry := range prefs.Plugins {
+		_, fromRaw := stripRawKeys[id]
+		if !fromRaw && entry.Enabled != nil {
+			continue
+		}
+		upgraded = true
+		if entry.Enabled == nil {
+			delete(prefs.Plugins, id)
+		}
+	}
+
+	if upgraded && len(prefs.Plugins) == 0 {
+		prefs.Plugins = nil
+	}
+	return upgraded
 }
 
 func resolveOldAccentHex(accentIdx *int, accentColor *string) string {

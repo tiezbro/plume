@@ -13,6 +13,7 @@ import (
 	diagpanel "plume/internal/app/panel/frame/diagnostics"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	stateprefs "plume/internal/app/state/prefs"
 	"plume/internal/core/agent/runtime/bgjobs"
 	corediag "plume/internal/core/agent/runtime/diagnostics"
 )
@@ -138,15 +139,11 @@ func (a *view) collectSubagentItems(parentID string) []diagpanel.SubagentItem {
 }
 
 func (a *view) openSubagentFromTasks(sessionID, taskID string) {
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		if plug, ok := a.rt.Ext.Plugins.Plugin("plume.subagents"); ok {
-			if opener, ok := plug.(interface{ OpenPanelForTask(string, string) }); ok {
-				opener.OpenPanelForTask(sessionID, taskID)
-				return
-			}
-		}
+	if a.host.OpenSubagentTask != nil {
+		a.host.OpenSubagentTask(sessionID, taskID)
+		return
 	}
-	a.launchPluginPanelKind(state.PanelTabKind("subagents"))
+	a.launchPluginPanelKind(state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents))
 }
 
 func (a *view) stopSubagentFromTasks(taskID string) error {

@@ -1,6 +1,6 @@
-// adapter_slots.go 实现 ExternalUIAdapter 面向桌面壳层的交互 Contributor 扩展槽：
-// PanelTabMetaProvider、PanelTabCloseGuard、LinkOpenerContributor、DeleteNoteContributor、
-// ChatCard/Selection/Queue/Cmd+K，并将静态槽位点击统一路由至 ui.rpc "slot.invoke"。
+// adapter_slots.go 实现 ExternalUIAdapter 面向各业务域窄 Host 槽位契约的预编译索引查询与渲染：
+// 覆盖面板元数据、关闭守卫、外链打开、删除风险说明、开始页目标导航、工具卡片、划选/排队与 Cmd+K 动作，
+// 并将静态槽位点击统一路由至 ui.rpc "slot.invoke"。
 package pluginui
 
 import (
@@ -205,10 +205,136 @@ func (a *ExternalUIAdapter) SessionDeleteNote(sessionID string) (stateplugins.Se
 	return stateplugins.SessionDeleteNote{}, false
 }
 
+// StartPaneTarget 描述开始页或快捷入口待解析与跳转的纯值目标。
+type StartPaneTarget struct {
+	PluginID  string
+	SlotID    string
+	PageID    string
+	PanelKind string
+	SessionID string
+	Path      string
+	URL       string
+	ActionID  string
+}
+
+// StartPaneNavigator 封装开始页统一跳转的窄宿主回调，避免业务域横向依赖。
+type StartPaneNavigator struct {
+	OpenRailPage    func(pageID string)
+	OpenPanelKind   func(kind string)
+	OpenSession     func(sessionID string)
+	OpenFilePreview func(path string)
+	OpenURL         func(rawURL string)
+	TriggerAction   func(pluginID, slotID, actionID string)
+}
+
+// ResolveStartPaneTarget 经预编译 page/panel 索引将 (PluginID, SlotID) 解析并补全规范 PageID 或 PanelKind，
+// 同时兼容已是 ext:<pluginID>:<slotID> 格式的目标字段。
+func (a *ExternalUIAdapter) ResolveStartPaneTarget(target StartPaneTarget) StartPaneTarget {
+	out := StartPaneTarget{
+		PluginID:  strings.TrimSpace(target.PluginID),
+		SlotID:    strings.TrimSpace(target.SlotID),
+		PageID:    strings.TrimSpace(target.PageID),
+		PanelKind: strings.TrimSpace(target.PanelKind),
+		SessionID: strings.TrimSpace(target.SessionID),
+		Path:      strings.TrimSpace(target.Path),
+		URL:       strings.TrimSpace(target.URL),
+		ActionID:  strings.TrimSpace(target.ActionID),
+	}
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return out
+	}
+
+	if out.PageID != "" {
+		cand := out.PageID
+		if !strings.HasPrefix(cand, externalSlotPrefix) && out.PluginID != "" {
+			cand = externalSlotKey(out.PluginID, cand)
+		}
+		if e, ok := snap.byKey[pluginapi.UISlotPage][cand]; ok {
+			out.PageID = cand
+			if out.PluginID == "" {
+				out.PluginID = e.PluginID
+			}
+			if out.SlotID == "" {
+				out.SlotID = e.Slot.ID
+			}
+		}
+	}
+
+	if out.PanelKind != "" {
+		cand := out.PanelKind
+		if !strings.HasPrefix(cand, externalSlotPrefix) && out.PluginID != "" {
+			cand = externalSlotKey(out.PluginID, cand)
+		}
+		if e, ok := snap.byKey[pluginapi.UISlotPanel][cand]; ok {
+			out.PanelKind = cand
+			if out.PluginID == "" {
+				out.PluginID = e.PluginID
+			}
+			if out.SlotID == "" {
+				out.SlotID = e.Slot.ID
+			}
+		}
+	}
+
+	if out.PageID == "" && out.PanelKind == "" && out.SlotID != "" {
+		cand := ""
+		if strings.HasPrefix(out.SlotID, externalSlotPrefix) {
+			cand = out.SlotID
+		} else if out.PluginID != "" {
+			cand = externalSlotKey(out.PluginID, out.SlotID)
+		}
+		if cand != "" {
+			if e, ok := snap.byKey[pluginapi.UISlotPage][cand]; ok {
+				out.PageID = cand
+				out.PluginID = e.PluginID
+				out.SlotID = e.Slot.ID
+			} else if e, ok := snap.byKey[pluginapi.UISlotPanel][cand]; ok {
+				out.PanelKind = cand
+				out.PluginID = e.PluginID
+				out.SlotID = e.Slot.ID
+			}
+		}
+	}
+	return out
+}
+
+// NavigateStartPaneTarget 先经预编译槽位索引解析目标，再按既定优先级依次分发至可用导航回调；有路由命中返回 true。
+func (a *ExternalUIAdapter) NavigateStartPaneTarget(target StartPaneTarget, nav StartPaneNavigator) bool {
+	resolved := a.ResolveStartPaneTarget(target)
+	switch {
+	case resolved.PageID != "" && nav.OpenRailPage != nil:
+		nav.OpenRailPage(resolved.PageID)
+		return true
+	case resolved.PanelKind != "" && nav.OpenPanelKind != nil:
+		nav.OpenPanelKind(resolved.PanelKind)
+		return true
+	case resolved.SessionID != "" && nav.OpenSession != nil:
+		nav.OpenSession(resolved.SessionID)
+		return true
+	case resolved.Path != "" && nav.OpenFilePreview != nil:
+		nav.OpenFilePreview(resolved.Path)
+		return true
+	case resolved.URL != "" && nav.OpenURL != nil:
+		nav.OpenURL(resolved.URL)
+		return true
+	case resolved.ActionID != "" && nav.TriggerAction != nil:
+		nav.TriggerAction(resolved.PluginID, resolved.SlotID, resolved.ActionID)
+		return true
+	default:
+		return false
+	}
+}
+
+// HasToolCard 以 O(1) 预编译索引报告是否有外部插件声明接管目标工具调用卡片。
+func (a *ExternalUIAdapter) HasToolCard(toolName string) bool {
+	_, ok := a.matchToolCard(toolName)
+	return ok
+}
+
 // MatchToolCard 报告是否有外部插件声明接管目标工具调用卡片。
 func (a *ExternalUIAdapter) MatchToolCard(req stateplugins.ToolCardReq) bool {
-	_, ok := a.matchToolCard(req.ToolName)
-	return ok
+	return a.HasToolCard(req.ToolName)
 }
 
 // BuildToolCard 渲染外部插件自定义工具调用卡片；当槽位声明 host_native 时零 WebView 路由至注册的宿主原生视图，否则挂载隔离 HTML。
@@ -241,9 +367,15 @@ func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.T
 		initCtx, req.Width, 0, defaultCardHeight, req.BuildFallback)
 }
 
+// HasDeliveryRow 以 O(1) 预编译快照标志报告是否有外部插件声明接管后台投递行。
+func (a *ExternalUIAdapter) HasDeliveryRow() bool {
+	snap := a.catalogSnapshot()
+	return snap != nil && snap.hasDeliveryRow
+}
+
 // MatchDeliveryRow 报告是否有外部插件声明接管后台投递行。
 func (a *ExternalUIAdapter) MatchDeliveryRow(_ stateplugins.DeliveryRowReq) bool {
-	return len(a.slotsByKind(pluginapi.UISlotAgentDelivery, "")) > 0
+	return a.HasDeliveryRow()
 }
 
 // BuildDeliveryRow 渲染外部插件自定义后台投递卡片（支持 host_native 零 WebView 或隔离 HTML）。
@@ -267,7 +399,11 @@ func (a *ExternalUIAdapter) BuildDeliveryRow(_ locales.Messages, req stateplugin
 
 // SelectionActions 返回外部插件声明的划选悬浮动作按钮，点击经 ui.rpc "slot.invoke" 路由。
 func (a *ExternalUIAdapter) SelectionActions(req stateplugins.SelectionActionReq, _ locales.Messages) (out []stateplugins.SelectionActionItem) {
-	for _, e := range a.slotsByKind(pluginapi.UISlotQuoteAction, "") {
+	snap := a.catalogSnapshot()
+	if snap == nil || snap.selectionSlotCount == 0 {
+		return nil
+	}
+	for _, e := range snap.byKind[pluginapi.UISlotQuoteAction] {
 		entry, t := e, firstNonEmptyStr(e.Slot.Title, e.Slot.ID)
 		out = append(out, stateplugins.SelectionActionItem{
 			Key: externalSlotKey(entry.PluginID, entry.Slot.ID), Label: t, Tooltip: t, Icon: resolveSlotIcon(entry.Slot.Icon),
@@ -281,7 +417,11 @@ func (a *ExternalUIAdapter) SelectionActions(req stateplugins.SelectionActionReq
 
 // QueueActions 返回外部插件声明的排队条扩展动作，点击经 ui.rpc "slot.invoke" 路由。
 func (a *ExternalUIAdapter) QueueActions(req stateplugins.QueueActionReq, _ locales.Messages) (out []stateplugins.QueueActionItem) {
-	for _, e := range a.slotsByKind(pluginapi.UISlotQueueAction, "") {
+	snap := a.catalogSnapshot()
+	if snap == nil || snap.queueSlotCount == 0 {
+		return nil
+	}
+	for _, e := range snap.byKind[pluginapi.UISlotQueueAction] {
 		entry := e
 		out = append(out, stateplugins.QueueActionItem{
 			Key: externalSlotKey(entry.PluginID, entry.Slot.ID), Label: firstNonEmptyStr(entry.Slot.Title, entry.Slot.ID), Icon: resolveSlotIcon(entry.Slot.Icon),

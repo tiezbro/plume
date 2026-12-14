@@ -28,8 +28,7 @@ var sidebarSlideExitEase = ui.CubicBezier(0.4, 0, 1, 1)
 
 // sidebarBodyTarget 描述侧栏中部主体要呈现的目标身份：id 为空表示默认会话侧栏，非空为插件自定义侧栏 pageID。
 type sidebarBodyTarget struct {
-	id      string
-	contrib state.RailPageSidebarContributor
+	id string
 }
 
 // sidebarBodySlideState 归属单次视口挂载实例的过渡状态机，自动隔离常驻侧栏与窄窗抽屉。
@@ -117,7 +116,6 @@ func (st *sidebarBodySlideState) syncTarget(next sidebarBodyTarget, nextOrder in
 		return
 	}
 	if next.id == st.current.id {
-		st.current.contrib = next.contrib
 		st.navOrder = nextOrder
 		if reduced || sidebarW <= 0 {
 			st.clearTransition()
@@ -163,8 +161,8 @@ func (a *view) buildSidebarBodySlide(m locales.Messages, req sidebarBodySlideReq
 	readNavSnapshot := func() (target sidebarBodyTarget, order int) {
 		catalog := a.buildShortcutCatalog(m)
 		topNavPinned, listPinned := a.resolveDualNavPinned(catalog)
-		if customSidebar, pageID := a.activePageSidebar(m); customSidebar != nil && pageID != "" {
-			target = sidebarBodyTarget{id: pageID, contrib: customSidebar}
+		if pageID := a.activePageSidebarID(); pageID != "" {
+			target = sidebarBodyTarget{id: pageID}
 		}
 		order = resolveSidebarNavOrder(a.activeTopNavID(), topNavPinned, listPinned, catalog)
 		return target, order
@@ -279,7 +277,7 @@ func (a *view) buildSidebarBodySlide(m locales.Messages, req sidebarBodySlideReq
 		_ = a.signals.Watch(kit.DomainSidebar)
 		_ = a.signals.Watch(kit.DomainOverlays)
 		_ = a.signals.Watch(kit.DomainPlugins)
-		_, pageID := a.activePageSidebar(m)
+		pageID := a.activePageSidebarID()
 		return navKey{pageID: pageID, activeNavID: a.activeTopNavID()}
 	}, func(_, _ navKey) {
 		if firstNavWatch {
@@ -358,12 +356,12 @@ func (a *view) buildSidebarBodySlide(m locales.Messages, req sidebarBodySlideReq
 }
 
 func (a *view) renderSidebarBodyTarget(m locales.Messages, req sidebarBodySlideReq, target sidebarBodyTarget) {
-	if target.id != "" && target.contrib != nil {
+	if target.id != "" && a.host.BuildRailPageSidebar != nil {
 		w := float32(0)
 		if req.sidebarW != nil {
 			w = ui.Untrack(req.sidebarW)
 		}
-		target.contrib.BuildRailPageSidebar(m, state.PageSidebarReq{
+		a.host.BuildRailPageSidebar(m, state.PageSidebarReq{
 			PageID:        target.id,
 			KeyPrefix:     req.keyPrefix,
 			Width:         w,

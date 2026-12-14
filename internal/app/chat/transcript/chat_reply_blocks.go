@@ -511,8 +511,8 @@ func (a *view) specialToolGroupSig(cp *pane.ChatPane, sid string, view *state.Se
 		for _, sv := range [5]string{tc.Id, tc.Name, tc.Status, tc.Summary, tc.AnsweredBy} {
 			h = kit.FnvMixString(h, sv)
 		}
-		hasContrib := a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.FindToolCardContributor(a.buildToolCardReqFor(cp, sid, tc, width)) != nil
-		h = kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(h, tc.Pending), tc.Done), tc.IsError), hasContrib)
+		hasPluginCard := a.matchToolCard(a.buildToolCardReqFor(cp, sid, tc, width))
+		h = kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(kit.FnvMixBool(h, tc.Pending), tc.Done), tc.IsError), hasPluginCard)
 		h = kit.FnvMixUint64(h, uint64(len(tc.Input))<<32|uint64(len(tc.PartialInput)))
 		h = kit.FnvMixUint64(h, uint64(len(tc.Result))<<32|uint64(len(tc.LiveOutput)))
 		h = kit.FnvMixUint64(h, uint64(len(tc.Details)))

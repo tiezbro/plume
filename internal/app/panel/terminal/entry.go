@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/project"
 )
@@ -18,6 +19,7 @@ type Host struct {
 	NewTerminalTab        func() *state.PanelTab
 	OpenFilePreviewAtLine func(filePath string, line int)
 	OpenURL               func(rawURL, sessionID string, forceExternal bool) error
+	RunInTerminal         func(req stateplugins.TerminalRunReq) (bool, error)
 	ToggleSidebarClean    func()
 	ToggleTerminalPanel   func()
 	WindowSyncer          state.PanelWindowSyncer

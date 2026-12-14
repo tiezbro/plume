@@ -19,7 +19,6 @@ import (
 	"plume/internal/app/chat/composer"
 	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	statewf "plume/internal/app/state/workflow"
@@ -73,7 +72,7 @@ func makeBashApprovalFor009(sid, id, title string) *state.PendingApproval {
 	}
 }
 
-func setupApproval009Harness(t *testing.T, dark bool, reduced string, stageW, stageH float32, withTodos bool) (*state.App, *state.SessionView, *pane.ChatPane, *ui.Tester, theme.Palette) {
+func setupApproval009Harness(t *testing.T, dark bool, reduced string, stageW, stageH float32, withTodos bool) (*state.App, *state.SessionView, *pane.ChatPane, *Host, *ui.Tester, theme.Palette) {
 	t.Helper()
 	sv := makeMultiRoundView("sess-ghost-009", 14, false)
 	if withTodos {
@@ -114,7 +113,7 @@ func setupApproval009Harness(t *testing.T, dark bool, reduced string, stageW, st
 	a.Composer.Input = guardText
 	a.Signals.Notify(kit.DomainComposer)
 	advanceFrames(tt, 6, 16*time.Millisecond)
-	return a, sv, cp, tt, p
+	return a, sv, cp, host, tt, p
 }
 
 // TestApprovalExitZeroGhostDropDragAndScrollJumpWithInlineTodos 精确复现并回归验证 #009 主症：
@@ -128,7 +127,7 @@ func TestApprovalExitZeroGhostDropDragAndScrollJumpWithInlineTodos(t *testing.T)
 		stageH = 820
 		title  = "允许运行命令?"
 	)
-	a, sv, cp, tt, _ := setupApproval009Harness(t, false, "off", stageW, stageH, true)
+	a, sv, cp, _, tt, _ := setupApproval009Harness(t, false, "off", stageW, stageH, true)
 
 	// 验证待办卡片在审批弹出前处于内联态可见。
 	if !tt.HasText("撰写儿童教育论文第 01 章核心论点与实证案例") {
@@ -300,7 +299,7 @@ func TestApprovalExitZeroGhostDropDragAndScrollJumpWithInlineTodos(t *testing.T)
 // 折叠态审批卡点击重新展开时，首 1..3 帧及稳态对话流底部留白同步抬升，绝不压盖上方「等待你的确认」消息。
 func TestApprovalExpandFirstFramesNoTranscriptOverlap(t *testing.T) {
 	const title = "允许运行命令?"
-	a, sv, _, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
+	a, sv, _, _, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
 
 	pa := makeBashApprovalFor009(sv.Id, "apr-009-expand", title)
 	a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
@@ -345,13 +344,10 @@ func TestApprovalExpandFirstFramesNoTranscriptOverlap(t *testing.T) {
 // 3. ReduceMotion="on" 下审批+待办交接瞬切零滞留零跳滚。
 func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing.T) {
 	t.Run("no_todo_approval_and_ask_and_plugin_cards", func(t *testing.T) {
-		a, sv, cp, tt, _ := setupApproval009Harness(t, true, "off", 860, 720, false)
-		reg := stateplugins.NewRegistry()
-		plug := &stubCountingRequestCardPlugin{}
-		if err := reg.Register(plug); err != nil {
-			t.Fatalf("register stub plugin: %v", err)
-		}
-		a.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
+		a, sv, cp, host, tt, _ := setupApproval009Harness(t, true, "off", 860, 720, false)
+		plug := &stubCountingRequestCard{}
+		host.Composer.Tools.MatchRequestCard = plug.MatchRequestCard
+		host.Composer.Tools.BuildRequestCard = plug.BuildRequestCard
 
 		compRect := cp.Composer.ComposerHandle.Bounds()
 		composerCore := ui.Rect{X: compRect.X + 12, Y: compRect.Y + 12, W: max(float32(20), compRect.W-24), H: max(float32(20), compRect.H-24)}
@@ -449,7 +445,7 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 		assertCleanReactive(t, bt)
 
 		// 2. 端到端验证：退场第 1 帧即可点击底部输入框立即聚焦且键入文字（IgnoreInput 生效），且退场期强拉 dockH+300 零双重计费上跳。
-		a, sv, cp, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
+		a, sv, cp, _, tt, _ := setupApproval009Harness(t, false, "off", 860, 720, false)
 		pa := makeBashApprovalFor009(sv.Id, "apr-009-freeze", "冻结锚点防反拉校验")
 		a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
 		a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
@@ -477,7 +473,7 @@ func TestApprovalExitNoDropAcrossAllFloatingCardKindsAndReducedMotion(t *testing
 	})
 
 	t.Run("reduced_motion_instant_handoff_no_jump", func(t *testing.T) {
-		a, sv, cp, tt, _ := setupApproval009Harness(t, false, "on", 680, 820, true)
+		a, sv, cp, _, tt, _ := setupApproval009Harness(t, false, "on", 680, 820, true)
 		pa := makeBashApprovalFor009(sv.Id, "apr-009-red", "减弱动效审批卡")
 		a.AgentRuntime.Approvals = []*state.PendingApproval{pa}
 		a.Signals.Notify(kit.DomainOverlays, kit.DomainChat)

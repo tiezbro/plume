@@ -15,7 +15,6 @@ import (
 	sidebarrail "plume/internal/app/sidebar/rail"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
-	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -93,15 +92,15 @@ func (a *app) syncStageGeometryForCurrentSession() {
 type topTitleKey struct {
 	show, hasStage, isWS                bool
 	sid, title, projID, projName, wsCWD string
-	plugs                               int
+	plugs                               uint64
 }
 
 func (a *app) topTitleKey() topTitleKey {
 	a.watchDomains(kit.DomainChat, kit.DomainSidebar, kit.DomainLayout, kit.DomainPlugins)
 	hasStage := a.IsSplitStageActive()
-	plugs := 0
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		plugs = len(a.RT.Ext.Plugins.EnabledPlugins())
+	var plugs uint64
+	if a.extUI != nil {
+		plugs = a.extUI.SlotSnapshotVersion()
 	}
 	if !a.sessions.HasActiveChatTitle() {
 		return topTitleKey{hasStage: hasStage, plugs: plugs}
@@ -260,8 +259,7 @@ func (a *app) buildMacTopRow(palRes ui.Reader[theme.Palette], vs *shellViewState
 		})
 		ui.DynamicOn(topMemo.Get, func(tk topKey) {
 			if tk.standalone {
-				m := locales.In(ui.Untrack(ui.Current().Locale))
-				pageToolbarFn := a.resolvePageToolbarFn(palRes, a.resolveActiveRailPage(m))
+				pageToolbarFn := a.resolvePageToolbarFn(palRes)
 				ui.Row().Key("ext-top-drag").Style(
 					s.Grow(1),
 					s.MinWidth(0),

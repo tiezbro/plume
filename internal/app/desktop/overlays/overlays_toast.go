@@ -95,8 +95,8 @@ func (a *view) notificationEntries(m locales.Messages) []NotificationEntry {
 			out = append(out, cand)
 		}
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		for _, item := range a.rt.Ext.Plugins.NotificationItems(m) {
+	if a.host.NotificationItems != nil {
+		for _, item := range a.host.NotificationItems(m) {
 			targetSID := strings.TrimSpace(item.SessionID)
 			if targetSID != "" {
 				if sum, ok := a.findSession(targetSID); ok && isHiddenSubsessionSummary(sum) {
@@ -143,13 +143,13 @@ func (a *view) unreadNotificationCount() int {
 		}
 	}
 	n := len(seenSessions)
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+	if a.host.NotificationItems != nil {
 		loc := ""
 		if a.appHost.ChosenLocale != nil {
 			loc = a.appHost.ChosenLocale()
 		}
 		seenPlugin := map[string]bool{}
-		for i, item := range a.rt.Ext.Plugins.NotificationItems(locales.In(loc)) {
+		for i, item := range a.host.NotificationItems(locales.In(loc)) {
 			if !item.Unread {
 				continue
 			}

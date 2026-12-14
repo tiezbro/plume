@@ -14,6 +14,7 @@ import (
 
 // Host 定义文件签解析、预览打开与多窗口刷新所需的最小跨大域回调契约。
 type Host struct {
+	IsPluginEnabled       func(pluginID string) bool
 	NotifyPopoutWindows   func()
 	OpenFilePreviewAtLine func(filePath string, line int)
 	OpenURL               func(rawURL, sessionID string, forceExternal bool) error

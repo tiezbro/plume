@@ -12,6 +12,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -68,13 +69,15 @@ func newManagerState() *managerState {
 // Manager 统一管理隔离 HTML 插件 WebView 生命周期、双向页面鉴权、手势令牌、动态槽位元数据、LRU 回收与 Bridge 路由。
 // 内部状态表 st 仅在构造期单次初始化，由非导出 mu sync.RWMutex 保护；严禁持锁调用 WebView 方法、RPC、外部回调或 uiNotif.Notify。
 type Manager struct {
-	cfg        ManagerConfig
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
-	nowFn      func() time.Time
-	mu         sync.RWMutex
-	st         *managerState
-	uiNotif    uiNotifier
+	cfg            ManagerConfig
+	lifeCtx        context.Context
+	lifeCancel     context.CancelFunc
+	nowFn          func() time.Time
+	mu             sync.RWMutex
+	st             *managerState
+	uiNotif        uiNotifier
+	slotMetaVer    atomic.Uint64
+	nativeMountVer atomic.Uint64
 }
 
 // NewManager 构造隔离 HTML 插件 WebView 宿主管理器。
@@ -106,9 +109,11 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 	var cancelled []context.CancelFunc
 	var stoppedRelays []*ptyRelay
 	m.mu.Lock()
-	before := len(m.st.nativeMounts)
-	clearPluginNativeMountsLocked(m.st, pluginID)
-	changed := len(m.st.nativeMounts) != before
+	clearedMounts := clearPluginNativeMountsLocked(m.st, pluginID)
+	changed := clearedMounts
+	if clearedMounts {
+		m.nativeMountVer.Add(1)
+	}
 	for id, inst := range m.st.nativeInstances {
 		if inst != nil && inst.pluginID == pluginID {
 			if inst.mountCancel != nil {

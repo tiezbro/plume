@@ -379,7 +379,7 @@ func RecoverReviewingOnTurnEnd(a *state.App, sid string) {
 }
 
 // TriggerPlanDecision 从右侧计划面板触发与中栏一致的审批回传（approve=false 为 Keep planning，true 为 Approve plan）。
-func TriggerPlanDecision(a *state.App, sid string, approve bool) {
+func TriggerPlanDecision(a *state.App, h *Host, sid string, approve bool) {
 	if a == nil || strings.TrimSpace(sid) == "" {
 		return
 	}
@@ -405,7 +405,7 @@ func TriggerPlanDecision(a *state.App, sid string, approve bool) {
 		reply, ok = a.AgentRuntime.Workflow.Plans.BuildPlanReplyForKeepPlanning(sid, feedback)
 	}
 	if ok {
-		ResolvePlanApproval(a, reqID, reply)
+		ResolvePlanApproval(a, h, reqID, reply)
 	}
 }
 

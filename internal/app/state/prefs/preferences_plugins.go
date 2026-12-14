@@ -1,4 +1,4 @@
-// preferences_plugins.go 定义内置插件启停与配置持久化结构以及双会话分屏比例归一化方法。
+// preferences_plugins.go 定义内置插件启停持久化、历史插件设置消费访问器以及双会话分屏比例归一化方法。
 package prefs
 
 import (
@@ -88,10 +88,9 @@ func (p *Preferences) MigrateNativeUIPref() bool {
 	return true
 }
 
-// PluginPref 持久化单个内置插件的显式启停状态与专属 JSON 设置载荷。
+// PluginPref 持久化单个插件的显式启停状态。
 type PluginPref struct {
-	Enabled  *bool           `json:"enabled,omitempty"`
-	Settings json.RawMessage `json:"settings,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // PluginEnabled 返回指定插件的持久化启停状态；未显式记录时回退到 defaultEnabled。
@@ -106,7 +105,7 @@ func (p Preferences) PluginEnabled(id string, defaultEnabled bool) bool {
 	return *pref.Enabled
 }
 
-// SetPluginEnabled 记录指定插件的显式启停状态，并保留其已有的专属 Settings。
+// SetPluginEnabled 记录指定插件的显式启停状态。
 func (p *Preferences) SetPluginEnabled(id string, enabled bool) {
 	if p == nil {
 		return
@@ -123,61 +122,90 @@ func (p *Preferences) SetPluginEnabled(id string, enabled bool) {
 	p.Plugins[key] = cur
 }
 
-// LoadPluginSettings 将指定插件的持久化 JSON 设置反序列化到 dst；未配置或为空对象时保持 dst 原值并返回 nil。
-func (p Preferences) LoadPluginSettings(id string, dst any) error {
-	if dst == nil {
-		return errors.New("prefs: plugin settings destination must not be nil")
-	}
-	if len(p.Plugins) == 0 {
+// trimLegacyPluginSetting 去除首尾空白并过滤空切片与 JSON null；返回 nil 表示无有效载荷。
+func trimLegacyPluginSetting(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
-	pref, ok := p.Plugins[strings.TrimSpace(id)]
-	if !ok {
-		return nil
-	}
-	raw := bytes.TrimSpace(pref.Settings)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return nil
-	}
-	return json.Unmarshal(raw, dst)
+	return trimmed
 }
 
-// SavePluginSettings 将 src 序列化后写入指定插件的专属设置槽，并保留其既有启停标记。
-func (p *Preferences) SavePluginSettings(id string, src any) error {
-	if p == nil {
-		return errors.New("prefs: nil preferences receiver")
+// LegacyPluginSettings 返回当前内存中捕获的全部历史插件设置深拷贝。
+func (p Preferences) LegacyPluginSettings() map[string]json.RawMessage {
+	var out map[string]json.RawMessage
+	for id, raw := range p.legacyPluginSettings {
+		key := strings.TrimSpace(id)
+		if key == "" {
+			continue
+		}
+		cleaned := trimLegacyPluginSetting(raw)
+		if len(cleaned) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]json.RawMessage)
+		}
+		out[key] = bytes.Clone(cleaned)
+	}
+	return out
+}
+
+// DecodeLegacyPluginSetting 按插件 ID 查找加载边界捕获的历史插件设置并反序列化到 dst。
+// 不存在、为空或为 JSON null 时返回 (false, nil) 且保持 dst 原值；dst 为 nil 或反序列化失败时返回错误。
+func (p Preferences) DecodeLegacyPluginSetting(id string, dst any) (bool, error) {
+	if dst == nil {
+		return false, errors.New("prefs: legacy plugin settings destination must not be nil")
 	}
 	key := strings.TrimSpace(id)
 	if key == "" {
-		return errors.New("prefs: plugin id must not be empty")
+		return false, nil
 	}
-	if src == nil {
-		if len(p.Plugins) == 0 {
-			return nil
-		}
-		cur, ok := p.Plugins[key]
-		if !ok {
-			return nil
-		}
-		cur.Settings = nil
-		if cur.Enabled == nil {
-			delete(p.Plugins, key)
-		} else {
-			p.Plugins[key] = cur
-		}
+	raw := p.lookupLegacyPluginSetting(key)
+	if len(raw) == 0 {
+		return false, nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (p Preferences) lookupLegacyPluginSetting(key string) json.RawMessage {
+	if len(p.legacyPluginSettings) == 0 {
 		return nil
 	}
-	raw, err := json.Marshal(src)
-	if err != nil {
-		return err
+	if raw := trimLegacyPluginSetting(p.legacyPluginSettings[key]); len(raw) > 0 {
+		return raw
 	}
-	if p.Plugins == nil {
-		p.Plugins = make(map[string]PluginPref)
+	for id, raw := range p.legacyPluginSettings {
+		if strings.TrimSpace(id) != key {
+			continue
+		}
+		if cleaned := trimLegacyPluginSetting(raw); len(cleaned) > 0 {
+			return cleaned
+		}
 	}
-	cur := p.Plugins[key]
-	cur.Settings = json.RawMessage(raw)
-	p.Plugins[key] = cur
 	return nil
+}
+
+// ConsumeLegacyPluginSettings 返回全部历史插件设置的深拷贝并清空内存缓存与 Enabled 为 nil 的空条目，
+// 保证启动期只迁入插件 KV 一次。
+func (p *Preferences) ConsumeLegacyPluginSettings() map[string]json.RawMessage {
+	if p == nil {
+		return nil
+	}
+	out := p.LegacyPluginSettings()
+	p.legacyPluginSettings = nil
+	for id, pref := range p.Plugins {
+		if pref.Enabled == nil {
+			delete(p.Plugins, id)
+		}
+	}
+	if len(p.Plugins) == 0 {
+		p.Plugins = nil
+	}
+	return out
 }
 
 // ResolvedChatSplitRatio 返回归一化后的双会话分屏比例：未配置或非法值回退 0.5，其余钳制到 [0.2, 0.8]。

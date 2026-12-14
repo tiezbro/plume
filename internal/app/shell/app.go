@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -43,7 +42,6 @@ import (
 	setmodels "plume/internal/app/settings/models"
 	setproviders "plume/internal/app/settings/providers"
 	setstorage "plume/internal/app/settings/storage"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/screenhost"
 	"plume/internal/app/shell/sessionctl"
@@ -134,9 +132,10 @@ type app struct {
 	onboarding             deskonboarding.State
 	chat                   chatHosts
 	turnHost               turnhost.Host
-	builtinHost            shellbuiltin.Host
 	pluginUIMgr            *pluginui.Manager
 	extUI                  *pluginui.ExternalUIAdapter
+	cmdBridge              *externalCommandMentionBridge
+	pluginPersistReady     atomic.Bool
 	screenHost             *screenhost.Service
 	sshHost                atomic.Pointer[sshhost.Service]
 	webHost                atomic.Pointer[deskweb.Service]
@@ -153,6 +152,20 @@ type app struct {
 	buildBackdropLayer     func(scope string)
 	claimStewardFn         func(pluginID string) error
 	stopStewardFn          func()
+	startTurnFn            func(*state.SessionView, string, []llm.Content, bool, state.ComposerModel, ...llm.FileAttachment)
+}
+
+func (a *app) startTurn(view *state.SessionView, text string, imgs []llm.Content, isContinue bool, mdl state.ComposerModel, files ...llm.FileAttachment) {
+	if a == nil {
+		return
+	}
+	if a.startTurnFn != nil {
+		a.startTurnFn(view, text, imgs, isContinue, mdl, files...)
+		return
+	}
+	if a.turns != nil {
+		a.turns.StartTurn(view, text, imgs, isContinue, mdl, files...)
+	}
 }
 
 // newApp 构造停在新对话上的主应用，并一次性建齐并发安全 Runtime、全部协作句柄与串行落盘队列。
@@ -325,13 +338,6 @@ func (a *app) close() {
 			svc.Close()
 		}
 		a.closeWebHost()
-		if a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-			shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if err := shellbuiltin.Shutdown(shutCtx, &a.App); err != nil {
-				log.Printf("builtin plugins shutdown warning: %v", err)
-			}
-			shutCancel()
-		}
 		deskwin.CloseAllSessionTerminals(&a.App, &a.desktop.windows)
 	})
 }
@@ -369,7 +375,7 @@ func (a *app) pluginDetailMeta(pluginID string) (turnhost.PluginDetailInfo, bool
 	}
 	for _, e := range rt.CatalogSnapshot() {
 		if e.ID == pluginID {
-			hasInline := a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.SettingsContributorFor(e.ID) != nil
+			hasInline := a.hasPluginSettings(e.ID)
 			return turnhost.PluginDetailInfo{
 				ID: e.ID, Name: e.Name, Description: e.Description, Version: e.Version,
 				Runtime: e.Runtime, Observe: e.Observe, Manage: e.Manage,
@@ -434,17 +440,6 @@ func installScrollGestureBridge() func() {
 		restore()
 		stopMon()
 	}
-}
-
-func buildSessionObsPayload(ev stateplugins.SessionEvent) pluginruntime.SessionLifecyclePayload {
-	p := pluginruntime.SessionLifecyclePayload{
-		Outcome: ev.Outcome, TurnID: ev.TurnID, ParentID: ev.ParentID, Deleted: ev.Deleted,
-	}.WithTimestamp(ev.Timestamp)
-	if ev.Kind == stateplugins.EventSessionArchived || ev.Archived {
-		archived := ev.Archived
-		p.Archived = &archived
-	}
-	return p
 }
 
 // startPluginSessionStatusObserver 在 UI 主线程基于 a.Signals 变化（零轮询、零锁）追踪各会话状态摘要并推送 "session.status"。
@@ -582,6 +577,7 @@ func (b *externalCommandMentionBridge) MentionItems(req stateplugins.MentionQuer
 				})
 			}
 			b.mentionCache.Store(&extMentionSnapshot{key: key, at: time.Now(), items: items})
+			b.mentionVer.Add(1)
 			rt.Dispatch(func() { b.app.Signals.Notify(kit.DomainComposer) })
 		})
 	}

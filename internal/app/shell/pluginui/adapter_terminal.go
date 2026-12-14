@@ -4,11 +4,13 @@ package pluginui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,8 +30,6 @@ const (
 	maxRailMeters      = 4
 	maxRailMeterRings  = 2
 )
-
-var _ stateplugins.SettingsNavContributor = (*ExternalUIAdapter)(nil)
 
 // OpenTerminal 将「新建终端」请求依次路由给声明了 terminal_opener 槽位的已启用外部插件（ui.rpc "terminal.open"）。
 // 仅当插件明确返回 handled=true 时短路接管；超时、错误或 handled=false 自动回退至下一个或内置终端面板。
@@ -112,29 +112,47 @@ func (a *ExternalUIAdapter) HasTurnFooter(_ string) bool {
 	return a != nil && a.cfg.Surfaces != nil && a.cfg.Surfaces.HasSlot(uischema.SlotTurnFooter)
 }
 
-// RailMeters 将外部插件发布的 rail_meter 原生轻槽位快照映射为左侧栏环形指标项。
-// 首次可见时幂等触发声明了 rail_meter 的外部插件挂载；空节点且非禁用、无错误提示的文档视为隐藏态（0px 不占位）；最多展示 4 项。
+// RailMeters 返回预编译只读的左侧栏环形指标项列表，并在首次可见或清理后幂等按需触发 rail_meter 挂载；
+// 空节点且非禁用、无错误提示的文档视为隐藏态（0px 不占位）；最多展示 4 项；调用方不得修改返回切片。
 func (a *ExternalUIAdapter) RailMeters() []stateplugins.RailMeterItem {
+	if a == nil {
+		return nil
+	}
 	a.ensureRailMetersMounted()
-	surfaces := a.nativeSurfacesBySlot(uischema.SlotRailMeter, "")
+	surfSnap := a.surfaceSnapshot()
+	if surfSnap == nil || len(surfSnap.railMeters) == 0 {
+		return nil
+	}
+	return surfSnap.railMeters
+}
+
+func (a *ExternalUIAdapter) compileRailMeters(cat *slotCatalogCache) []stateplugins.RailMeterItem {
+	surfaces := a.cfg.Surfaces.SurfacesForSlot(uischema.SlotRailMeter)
 	if len(surfaces) == 0 {
 		return nil
 	}
-	out := make([]stateplugins.RailMeterItem, 0, min(len(surfaces), maxRailMeters))
+	out := make([]stateplugins.RailMeterItem, 0, len(surfaces))
 	for _, surf := range surfaces {
-		item, visible := a.buildRailMeterItem(surf)
+		item, visible := a.buildRailMeterItem(cat, surf)
 		if !visible {
 			continue
 		}
 		out = append(out, item)
-		if len(out) >= maxRailMeters {
-			break
-		}
 	}
-	return out
+	if len(out) == 0 {
+		return nil
+	}
+	// 先按最终生效的 (Order, ID) 稳定排序再截断至上限，避免 Document.Priority == 0 回填 Slot.Order 时低 Order 项被提前截断。
+	slices.SortStableFunc(out, func(x, y stateplugins.RailMeterItem) int {
+		return cmp.Or(cmp.Compare(x.Order, y.Order), cmp.Compare(x.ID, y.ID))
+	})
+	if len(out) > maxRailMeters {
+		out = out[:maxRailMeters]
+	}
+	return slices.Clip(out)
 }
 
-func (a *ExternalUIAdapter) buildRailMeterItem(surf pluginsurface.Surface) (stateplugins.RailMeterItem, bool) {
+func (a *ExternalUIAdapter) buildRailMeterItem(cat *slotCatalogCache, surf pluginsurface.Surface) (stateplugins.RailMeterItem, bool) {
 	doc := surf.Document
 	var rings []stateplugins.RailMeterRing
 	var details []stateplugins.RailMeterKV
@@ -147,12 +165,14 @@ func (a *ExternalUIAdapter) buildRailMeterItem(surf pluginsurface.Surface) (stat
 
 	iconName := doc.Icon
 	order := doc.Priority
-	if slotEntry, ok := a.findSlot(pluginapi.UISlotRailMeter, externalSlotKey(surf.Owner, doc.ID)); ok {
-		if iconName == "" {
-			iconName = slotEntry.Slot.Icon
-		}
-		if order == 0 {
-			order = slotEntry.Slot.Order
+	if cat != nil {
+		if slotEntry, ok := cat.byKey[pluginapi.UISlotRailMeter][externalSlotKey(surf.Owner, doc.ID)]; ok {
+			if iconName == "" {
+				iconName = slotEntry.Slot.Icon
+			}
+			if order == 0 {
+				order = slotEntry.Slot.Order
+			}
 		}
 	}
 	var onRefresh func()
@@ -272,12 +292,12 @@ func (a *ExternalUIAdapter) findPageSidebarSlot(pageID string) (ExternalSlotEntr
 	if a == nil || !strings.HasPrefix(pageID, externalSlotPrefix) {
 		return ExternalSlotEntry{}, false
 	}
-	for _, e := range a.slotsByKind(pluginapi.UISlotPageSidebar, "") {
-		if e.Slot.PageID != "" && externalSlotKey(e.PluginID, e.Slot.PageID) == pageID {
-			return e, true
-		}
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return ExternalSlotEntry{}, false
 	}
-	return ExternalSlotEntry{}, false
+	e, ok := snap.pageSidebarByPageID[pageID]
+	return e, ok
 }
 
 // HasRailPageSidebar 报告目标外部插件独立页是否声明了自定义 page_sidebar 原生侧栏槽位。
@@ -336,7 +356,19 @@ func (a *ExternalUIAdapter) ensureNativeSlotsMounted(slots []ExternalSlotEntry, 
 }
 
 func (a *ExternalUIAdapter) ensureRailMetersMounted() {
-	a.ensureNativeSlotsMounted(a.slotsByKind(pluginapi.UISlotRailMeter, ""), pluginapi.UISlotRailMeter)
+	if a == nil || a.cfg.Manager == nil {
+		return
+	}
+	cat := a.catalogSnapshot()
+	if cat == nil || !cat.hasRailMeterSlot {
+		return
+	}
+	mountVer := a.cfg.Manager.nativeMountResetVersion()
+	if mark := a.railMetersMounted.Load(); mark != nil && mark.catalog == cat && mark.mountVer == mountVer {
+		return
+	}
+	a.ensureNativeSlotsMounted(cat.byKind[pluginapi.UISlotRailMeter], pluginapi.UISlotRailMeter)
+	a.railMetersMounted.Store(&railMeterMountMark{catalog: cat, mountVer: mountVer})
 }
 
 func (a *ExternalUIAdapter) ensureNativeSettingsMounted(slots []ExternalSlotEntry) {
@@ -368,31 +400,158 @@ func (a *ExternalUIAdapter) renderNativeSettingsSection(
 	})
 }
 
-// SettingsNavEntries 返回声明了 settingsNavGroup 的已启用外部插件设置左侧导航条目。
+// SettingsNavEntries 返回预编译只读的已启用外部插件设置左侧导航条目（已排序去重）；调用方不得修改返回切片。
 func (a *ExternalUIAdapter) SettingsNavEntries(_ locales.Messages) []stateplugins.SettingsNavEntry {
-	var out []stateplugins.SettingsNavEntry
-	seen := make(map[string]struct{})
-	for _, kind := range []pluginapi.UISlotKind{pluginapi.UISlotNativeSettings, pluginapi.UISlotSettings} {
-		for _, e := range a.slotsByKind(kind, "") {
-			if e.Slot.SettingsNavGroup == "" {
-				continue
-			}
-			if _, dup := seen[e.PluginID]; dup {
-				continue
-			}
-			seen[e.PluginID] = struct{}{}
-			title, sub := firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID), ""
-			if kind == pluginapi.UISlotNativeSettings {
-				if docs := a.nativeSurfacesBySlot(uischema.SlotNativeSettings, e.PluginID); len(docs) > 0 {
-					title = firstNonEmptyStr(docs[0].Document.Title, title)
-					sub = strings.TrimSpace(docs[0].Document.Subtitle)
+	surfSnap := a.surfaceSnapshot()
+	if surfSnap == nil || len(surfSnap.settingsNavEntries) == 0 {
+		return nil
+	}
+	return surfSnap.settingsNavEntries
+}
+
+func indexCompiledSlotKind(cache *slotCatalogCache, kind pluginapi.UISlotKind, list []ExternalSlotEntry) {
+	switch kind {
+	case pluginapi.UISlotToolCard:
+		for _, e := range list {
+			for _, tn := range e.Slot.Tools {
+				if _, exists := cache.toolIndex[tn]; !exists {
+					cache.toolIndex[tn] = e
+				}
+				if !strings.Contains(tn, "/") {
+					qualified := e.PluginID + "/" + tn
+					if _, exists := cache.toolIndex[qualified]; !exists {
+						cache.toolIndex[qualified] = e
+					}
 				}
 			}
-			out = append(out, stateplugins.SettingsNavEntry{
-				SectionID: "ext-settings:" + e.PluginID, PluginID: e.PluginID, GroupID: string(e.Slot.SettingsNavGroup),
-				Title: title, Subtitle: sub, Icon: resolveSlotIcon(e.Slot.Icon), Order: e.Slot.Order,
-			})
 		}
+	case pluginapi.UISlotRequestCard:
+		for i, e := range list {
+			if len(e.Slot.Tools) == 0 {
+				cp := e
+				cache.wildcardRequestCard = &cp
+				// 排好序后的首个通配槽位会匹配一切请求，其后的声明不会胜出。
+				break
+			}
+			for _, tn := range e.Slot.Tools {
+				if tn == "" {
+					continue
+				}
+				if _, exists := cache.requestCardByTool[tn]; !exists {
+					cache.requestCardByTool[tn] = e
+					cache.requestCardRank[tn] = i
+				}
+				if !strings.Contains(tn, "/") {
+					qualified := e.PluginID + "/" + tn
+					if _, exists := cache.requestCardByQualifiedTool[qualified]; !exists {
+						cache.requestCardByQualifiedTool[qualified] = e
+						cache.requestCardQualifiedRank[qualified] = i
+					}
+				}
+			}
+		}
+	case pluginapi.UISlotCodeBlock:
+		for _, e := range list {
+			for _, lang := range e.Slot.Languages {
+				if norm := strings.ToLower(strings.TrimSpace(lang)); norm != "" {
+					if _, exists := cache.codeBlockByLang[norm]; !exists {
+						cache.codeBlockByLang[norm] = e
+					}
+				}
+			}
+		}
+	case pluginapi.UISlotDocumentViewer:
+		for _, e := range list {
+			for _, ext := range e.Slot.Extensions {
+				if norm := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), ".")); norm != "" {
+					if _, exists := cache.docViewerByExt[norm]; !exists {
+						cache.docViewerByExt[norm] = e
+					}
+				}
+			}
+		}
+	case pluginapi.UISlotPageSidebar:
+		for _, e := range list {
+			if e.Slot.PageID != "" {
+				pageKey := externalSlotKey(e.PluginID, e.Slot.PageID)
+				if _, exists := cache.pageSidebarByPageID[pageKey]; !exists {
+					cache.pageSidebarByPageID[pageKey] = e
+				}
+			}
+		}
+	case pluginapi.UISlotPage:
+		pages := make([]stateplugins.RailPageSpec, 0, len(list))
+		pageSet := make(map[string]struct{}, len(list))
+		for _, e := range list {
+			id := externalSlotKey(e.PluginID, e.Slot.ID)
+			title := firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID)
+			pages = append(pages, stateplugins.RailPageSpec{
+				ID:             id,
+				Title:          title,
+				Tooltip:        title,
+				Icon:           resolveSlotIcon(e.Slot.Icon),
+				BadgeCount:     e.BadgeCount,
+				Order:          e.Slot.Order,
+				NavPlacement:   stateplugins.RailNavPlacement(e.Slot.NavPlacement),
+				DefaultNavSlot: stateplugins.RailNavSlot(e.Slot.DefaultNavSlot),
+			})
+			pageSet[id] = struct{}{}
+		}
+		cache.railPages = slices.Clip(pages)
+		cache.railPageSet = pageSet
+	case pluginapi.UISlotPanel:
+		specs := make([]stateplugins.PluginPanelSpec, 0, len(list))
+		kindSet := make(map[string]struct{}, len(list))
+		for _, e := range list {
+			kindID := externalSlotKey(e.PluginID, e.Slot.ID)
+			specs = append(specs, stateplugins.PluginPanelSpec{
+				Kind:        kindID,
+				Title:       firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
+				Description: e.DisplayName,
+				Icon:        resolveSlotIcon(e.Slot.Icon),
+				Multiple:    e.Slot.MultiInstance,
+				Order:       e.Slot.Order,
+			})
+			kindSet[kindID] = struct{}{}
+		}
+		cache.panelSpecs = slices.Clip(specs)
+		cache.panelKindSet = kindSet
+	case pluginapi.UISlotSettings, pluginapi.UISlotNativeSettings:
+		for _, e := range list {
+			cache.hasSettingsPlugin[e.PluginID] = true
+		}
+	case pluginapi.UISlotQuoteAction:
+		cache.selectionSlotCount = len(list)
+	case pluginapi.UISlotQueueAction:
+		cache.queueSlotCount = len(list)
+	case pluginapi.UISlotAgentDelivery:
+		cache.hasDeliveryRow = len(list) > 0
+	case pluginapi.UISlotConversationCard:
+		cache.hasConversationCards = len(list) > 0
+	case pluginapi.UISlotWelcomeLine:
+		cache.hasWelcomeSlot = len(list) > 0
+	case pluginapi.UISlotRailMeter:
+		cache.hasRailMeterSlot = len(list) > 0
 	}
-	return out
+}
+
+func colorRGBAKey(c s.Color) uint32 {
+	return uint32(c.R)<<24 | uint32(c.G)<<16 | uint32(c.B)<<8 | uint32(c.A)
+}
+
+func mixSlotSnapshotVersion(catKey, metaVer, surfRev, invSeq uint64) uint64 {
+	const (
+		m1 uint64 = 0xbf58476d1ce4e5b9
+		m2 uint64 = 0x94d049bb133111eb
+		c1 uint64 = 0x9e3779b97f4a7c15
+	)
+	h := catKey + c1
+	h = (h ^ (h >> 30)) * m1
+	h ^= metaVer + c1 + (h << 6) + (h >> 2)
+	h = (h ^ (h >> 27)) * m2
+	h ^= surfRev + c1 + (h << 6) + (h >> 2)
+	h = (h ^ (h >> 30)) * m1
+	h ^= invSeq + c1 + (h << 6) + (h >> 2)
+	h = (h ^ (h >> 27)) * m2
+	return h ^ (h >> 31)
 }

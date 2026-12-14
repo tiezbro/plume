@@ -30,8 +30,11 @@ import (
 
 // Host 定义文件预览与交付审核面板所需的最小跨大域回调契约。
 type Host struct {
+	BuildDocumentViewer              func(req stateplugins.DocumentViewerReq) bool
 	BuildPreviewFileTree             func(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string))
+	CleanupDocumentViewer            func(viewerID string)
 	ConfigureDocumentMarkdownOptions func(opts *markdown.Options, p theme.Palette, docDir, docText string)
+	MatchDocumentViewer              func(req stateplugins.DocumentViewerReq) bool
 	OpenFilesPanel                   func()
 	OpenURL                          func(rawURL, sessionID string, forceExternal bool) error
 	PlumeEditorTheme                 func(p theme.Palette, bg s.Color) *editor.Theme
@@ -252,23 +255,24 @@ func RefreshPreviewIfChanged(a *state.App, h *Host, st *state.PreviewPanelState)
 }
 
 func (a *view) hasPluginDocumentViewer(st *state.PreviewPanelState) bool {
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || st == nil || strings.TrimSpace(st.Path) == "" {
+	if a == nil || a.host.MatchDocumentViewer == nil || st == nil || strings.TrimSpace(st.Path) == "" {
 		return false
 	}
-	return a.rt.Ext.Plugins.FindDocumentViewerContributor(stateplugins.DocumentViewerReq{FilePath: st.Path}) != nil
+	return a.host.MatchDocumentViewer(stateplugins.DocumentViewerReq{FilePath: st.Path})
 }
 
 func (a *view) cleanupPluginDocumentViewer(tab *state.PanelTab, st *state.PreviewPanelState) {
 	if st != nil {
 		st.PluginDocViewerMounted = false
 	}
-	if a != nil && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && tab != nil {
-		a.rt.Ext.Plugins.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
+	if a != nil && a.host.CleanupDocumentViewer != nil && tab != nil {
+		a.host.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
 	}
 }
 
 func (a *view) tryBuildPluginDocumentViewer(tab *state.PanelTab, st *state.PreviewPanelState) bool {
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || tab == nil || st == nil || st.ShowSource || strings.TrimSpace(st.Path) == "" {
+	if a == nil || a.host.MatchDocumentViewer == nil || a.host.BuildDocumentViewer == nil ||
+		tab == nil || st == nil || st.ShowSource || strings.TrimSpace(st.Path) == "" {
 		return false
 	}
 	popout, windowID, sid, newWV := a.resolveWebViewTarget(tab, st.NewWebView)
@@ -281,15 +285,14 @@ func (a *view) tryBuildPluginDocumentViewer(tab *state.PanelTab, st *state.Previ
 		NewWebView:    newWV,
 		BuildFallback: func() {},
 	}
-	dv := a.rt.Ext.Plugins.FindDocumentViewerContributor(req)
-	if dv == nil {
+	if !a.host.MatchDocumentViewer(req) {
 		return false
 	}
 	rendered := false
 	ui.Column().Key(fmt.Sprintf("prev-plugin-doc-%d", tab.Id)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 	).Children(func() {
-		rendered = dv.BuildDocumentViewer(req)
+		rendered = a.host.BuildDocumentViewer(req)
 	})
 	st.PluginDocViewerMounted = rendered
 	return rendered

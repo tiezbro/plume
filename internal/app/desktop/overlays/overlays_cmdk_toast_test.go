@@ -2,7 +2,6 @@ package overlays
 
 import (
 	"bytes"
-	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -23,43 +22,22 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-type stubCmdKRailPlugin struct{}
-
-func (p *stubCmdKRailPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-cmdk-rail",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubCmdKRailPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubCmdKRailPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubCmdKRailPlugin) RailPages(locales.Messages) []stateplugins.RailPageSpec {
-	return []stateplugins.RailPageSpec{
-		{ID: "scheduled", Title: "定时任务", Tooltip: "自动周期任务", Icon: icons.Clock, Order: 10},
-	}
-}
-func (p *stubCmdKRailPlugin) BuildRailPage(locales.Messages, string, float32, float32) {
-}
-
 func TestCmdKPlacesGroupAndStudioSkinHidesThemeEntries(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&stubCmdKRailPlugin{}); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
 	skinActive := false
-	a := &state.App{
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
-	}
+	a := &state.App{}
 	h := &Host{
 		OverlayCoreHost: OverlayCoreHost{
 			HasActiveStudioSkin: func() bool { return skinActive },
 		},
 		SessionActionsHost: SessionActionsHost{
 			ProjectNameForSession: func(session.Summary) string { return "" },
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			RailPages: func(locales.Messages) []stateplugins.RailPageSpec {
+				return []stateplugins.RailPageSpec{
+					{ID: "scheduled", Title: "定时任务", Tooltip: "自动周期任务", Icon: icons.Clock, Order: 10},
+				}
+			},
 		},
 	}
 

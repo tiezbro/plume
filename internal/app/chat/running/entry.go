@@ -2,6 +2,8 @@
 package running
 
 import (
+	"context"
+
 	"github.com/egoist/mygo/ui"
 
 	chatmodelmenu "plume/internal/app/chat/modelmenu"
@@ -14,8 +16,11 @@ import (
 
 // Host 定义欢迎页、思考档位菜单与运行指示行所需的最小跨大域回调契约。
 type Host struct {
-	ModelMenu     *chatmodelmenu.Host
-	BuildComposer func(centered bool)
+	ModelMenu          *chatmodelmenu.Host
+	BuildComposer      func(centered bool)
+	HasWelcomeLine     func() bool
+	CurrentWelcomeLine func(locale string) (string, bool)
+	RefreshWelcomeLine func(ctx context.Context, locale string)
 }
 
 func (h *Host) orEmpty() *Host {

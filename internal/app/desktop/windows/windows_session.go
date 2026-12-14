@@ -17,10 +17,6 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type sessionToolbarContributor interface {
-	BuildSessionToolbar(m locales.Messages, sessionID string)
-}
-
 func (a *view) resolvedWindowThemeTarget(watchPrefs bool) kit.ThemeTarget {
 	dark := a.prefs.Theme == string(mygo.ThemeDark)
 	if a.host.ResolvedDarkTarget != nil {
@@ -99,15 +95,11 @@ func (a *view) windowPaletteReader() ui.Reader[theme.Palette] {
 	})
 }
 
-func (a *view) buildSessionPluginToolbar(m locales.Messages, sessionID string) {
-	if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || sessionID == "" {
+func (a *view) buildSessionPluginToolbar(sessionID string) {
+	if a.host.BuildSessionToolbar == nil || sessionID == "" {
 		return
 	}
-	for _, plug := range a.rt.Ext.Plugins.EnabledPlugins() {
-		if tc, ok := plug.(sessionToolbarContributor); ok {
-			tc.BuildSessionToolbar(m, sessionID)
-		}
-	}
+	a.host.BuildSessionToolbar(sessionID)
 }
 
 // --- 独立会话窗口（在新窗口中打开）---
@@ -293,7 +285,7 @@ func (a *view) buildSessionWindowView(sw *state.SessionPopoutWindow) {
 			ui.Row().Key("sw-session-toolbar-"+sw.SessionID).Style(
 				s.NoShrink(true), s.Align(s.Center), s.Gap(4),
 			).Children(func() {
-				a.buildSessionPluginToolbar(locales.In(ui.Untrack(c.Locale)), sw.SessionID)
+				a.buildSessionPluginToolbar(sw.SessionID)
 				a.buildEnvironmentToggleForPane(cp)
 			})
 

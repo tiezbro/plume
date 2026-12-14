@@ -161,7 +161,6 @@ func TestSidePanelAttachmentsSideChatDragPasteDialogAndSend(t *testing.T) {
 		sentAttCount = len(atts)
 	}
 	h.app.chat.composer.SendMessageToViewWithDelivery = sendCapture
-	h.app.builtinHost.SendMessageToViewWithDelivery = sendCapture
 	h.tester.Key(0, ui.KeyEnter)
 	h.settle()
 	if sentViewID != sidePane.SessionID || sentAttCount != 4 {

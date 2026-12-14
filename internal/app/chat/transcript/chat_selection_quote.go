@@ -88,10 +88,10 @@ func (a *view) pluginSelectionActions(
 	quote, from string,
 	msgs locales.Messages,
 ) []stateplugins.SelectionActionItem {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a.host.SelectionActions == nil {
 		return nil
 	}
-	return a.rt.Ext.Plugins.SelectionActions(stateplugins.SelectionActionReq{
+	return a.host.SelectionActions(stateplugins.SelectionActionReq{
 		PaneID:       paneID(cp),
 		SessionID:    paneSessionID(cp, view),
 		SelectedText: quote,

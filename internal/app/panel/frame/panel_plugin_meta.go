@@ -134,10 +134,10 @@ func (a *view) canOpenPanelKind(kind state.PanelTabKind) bool {
 }
 
 func (a *view) panelTabMeta(tab *state.PanelTab, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
-	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
+	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || !a.bound || a.host.PanelTabMeta == nil {
 		return stateplugins.PanelTabMeta{}, false
 	}
-	return a.rt.Ext.Plugins.PanelTabMeta(tab.Id, string(tab.Kind), m)
+	return a.host.PanelTabMeta(tab.Id, string(tab.Kind), m)
 }
 
 func (a *view) panelTabUnread(tab *state.PanelTab, m locales.Messages) bool {
@@ -167,11 +167,11 @@ func (a *view) buildPanelTabIconWithBadge(tab *state.PanelTab, fg s.Color, unrea
 }
 
 func (a *view) interceptPluginPanelClose(tab *state.PanelTab) bool {
-	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
+	if tab == nil || isBuiltinPanelKind(tab.Kind) || a == nil || !a.bound || a.host.InterceptClosePanelTab == nil {
 		return false
 	}
 	tabID := tab.Id
-	intercepted := a.rt.Ext.Plugins.InterceptClosePanelTab(tabID, string(tab.Kind), func() {
+	intercepted := a.host.InterceptClosePanelTab(tabID, string(tab.Kind), func() {
 		a.forceClosePanelTab(tabID)
 		a.signals.Notify(kit.DomainPlugins)
 	})
@@ -182,7 +182,7 @@ func (a *view) interceptPluginPanelClose(tab *state.PanelTab) bool {
 }
 
 func (a *view) buildPluginPanelOverlays() {
-	if a == nil || !a.bound || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
+	if a == nil || !a.bound || a.host.BuildPluginPanelOverlays == nil {
 		return
 	}
 	type overlayKey struct {
@@ -195,7 +195,7 @@ func (a *view) buildPluginPanelOverlays() {
 			locale:    locales.ActiveLocale(),
 		}
 	}, func(k overlayKey) {
-		a.rt.Ext.Plugins.BuildPanelTabOverlays(locales.In(k.locale))
+		a.host.BuildPluginPanelOverlays(locales.In(k.locale))
 	})
 }
 
@@ -224,8 +224,7 @@ func (a *view) pruneDisabledSessionPanelTabs() {
 		kept := st.Tabs[:0]
 		removedActive := false
 		for _, tab := range st.Tabs {
-			if tab == nil || isBuiltinPanelKind(tab.Kind) ||
-				(a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.PanelTabContributorFor(string(tab.Kind), locales.Messages{}) != nil) {
+			if tab == nil || isBuiltinPanelKind(tab.Kind) || a.hasPluginPanelKind(string(tab.Kind)) {
 				kept = append(kept, tab)
 				continue
 			}
@@ -332,7 +331,7 @@ func (a *view) pruneDisabledPopoutPanelWindows() bool {
 		if pw == nil || pw.Closing || pw.Tab == nil || isBuiltinPanelKind(pw.Tab.Kind) {
 			continue
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.PanelTabContributorFor(string(pw.Tab.Kind), locales.Messages{}) != nil {
+		if a.hasPluginPanelKind(string(pw.Tab.Kind)) {
 			continue
 		}
 		stale = append(stale, pw)

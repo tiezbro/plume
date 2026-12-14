@@ -15,7 +15,6 @@ import (
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/pluginsurface"
@@ -58,12 +57,7 @@ func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T)
 			}}
 		},
 	})
-	reg := stateplugins.NewRegistry()
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID:          "test-ext-ui",
-		Contributor: extAdapter,
-	})
-	h.app.RT.Ext.Plugins = reg
+	h.app.extUI = extAdapter
 
 	// 1. 发布纯图标 composer_item 与 native_settings，验证按钮显示、点击携带 gestureToken。
 	h.app.PluginSurfaces.SetSurfaces([]pluginsurface.Surface{
@@ -143,7 +137,7 @@ func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T)
 	if h.tester.HasText("启用屏幕截图") {
 		t.Fatalf("切离且停用外部插件后不应再显示其配置")
 	}
-	if len(reg.SettingsNavEntries(locales.In("zh-Hans"))) != 0 {
+	if len(h.app.settings.dialog.Plugins.SettingsNavEntries(locales.In("zh-Hans"))) != 0 {
 		t.Fatalf("停用外部插件后动态设置左侧导航应自动清空")
 	}
 

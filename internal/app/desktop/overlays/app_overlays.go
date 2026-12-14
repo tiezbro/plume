@@ -395,8 +395,8 @@ func (a *view) watchEnvBandQuickSig(c *ui.Context, win *state.WindowScope, cwd s
 	if st := a.resolvedGitStatusForCWD(cwd); st != nil && st.IsRepo {
 		h = kit.FnvMixUint64(h, uint64(len(st.Changes)))
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		h = kit.FnvMixUint64(h, uint64(len(a.rt.Ext.Plugins.EnabledPlugins())))
+	if a.host.PluginSnapshotVersion != nil {
+		h = kit.FnvMixUint64(h, a.host.PluginSnapshotVersion())
 	}
 	return h
 }
@@ -526,8 +526,8 @@ func (a *view) watchEnvBandBodySig(c *ui.Context, win *state.WindowScope, sid st
 			}
 		}
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		h = kit.FnvMixUint64(h, uint64(len(a.rt.Ext.Plugins.EnabledPlugins())))
+	if a.host.PluginSnapshotVersion != nil {
+		h = kit.FnvMixUint64(h, a.host.PluginSnapshotVersion())
 	}
 	return h
 }

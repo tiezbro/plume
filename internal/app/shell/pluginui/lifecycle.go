@@ -162,7 +162,9 @@ func (m *Manager) UnmountSurface(surfaceID, reason string) {
 	removed := detachSurfaceLocked(m.st, surfaceID)
 	if removed != nil {
 		clearSurfaceGesturesLocked(m.st, surfaceID)
-		clearSurfaceSlotMetaLocked(m.st, surfaceID)
+		if clearSurfaceSlotMetaLocked(m.st, surfaceID) {
+			m.slotMetaVer.Add(1)
+		}
 	}
 	m.mu.Unlock()
 	if removed != nil {
@@ -204,13 +206,19 @@ func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason stri
 	}
 
 	var removed []*surfaceInstance
+	metaChanged := false
 	m.mu.Lock()
 	for _, c := range matched {
 		if cur := m.st.instances[c.id]; cur == c.inst {
 			removed = append(removed, detachSurfaceLocked(m.st, c.id))
 			clearSurfaceGesturesLocked(m.st, c.id)
-			clearSurfaceSlotMetaLocked(m.st, c.id)
+			if clearSurfaceSlotMetaLocked(m.st, c.id) {
+				metaChanged = true
+			}
 		}
+	}
+	if metaChanged {
+		m.slotMetaVer.Add(1)
 	}
 	m.mu.Unlock()
 	if len(removed) > 0 {
@@ -255,8 +263,12 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 		}
 	}
 	clearPluginGesturesLocked(m.st, pluginID)
-	clearPluginSlotMetaLocked(m.st, pluginID)
-	clearPluginNativeMountsLocked(m.st, pluginID)
+	if clearPluginSlotMetaLocked(m.st, pluginID) {
+		m.slotMetaVer.Add(1)
+	}
+	if clearPluginNativeMountsLocked(m.st, pluginID) {
+		m.nativeMountVer.Add(1)
+	}
 	m.mu.Unlock()
 	if len(removed) > 0 {
 		m.teardownAll(removed, "plugin_disabled")
@@ -295,6 +307,12 @@ func (m *Manager) Close() {
 				if inst != nil {
 					removedNative = append(removedNative, inst)
 				}
+			}
+			if len(m.st.slotMeta) > 0 {
+				m.slotMetaVer.Add(1)
+			}
+			if len(m.st.nativeMounts) > 0 {
+				m.nativeMountVer.Add(1)
 			}
 			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
 			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}

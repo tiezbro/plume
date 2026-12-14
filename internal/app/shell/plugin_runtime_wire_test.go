@@ -6,16 +6,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -97,8 +99,8 @@ func TestWirePluginBackendRuntimeWithoutStateApp(t *testing.T) {
 	if rt.Ext.DynamicMCPServers == nil || rt.Ext.PluginMCPDirs == nil {
 		t.Fatal("wirePluginBackendRuntime 必须装配 DynamicMCPServers 与 PluginMCPDirs")
 	}
-	rt.Ext.Plugins.PublishEvent(stateplugins.SessionEvent{
-		Kind:      stateplugins.EventSessionOpened,
+	pluginRT.PublishLifecycle(ctx, pluginapi.HookEvent{
+		Name:      pluginapi.EventSessionOpened,
 		SessionID: "obs-1",
 	})
 
@@ -449,10 +451,23 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 	h.app.setGateway(testGateway)
 	h.app.Prefs.ReduceMotion = "on"
 
-	// 预先写入旧偏好，验证 plume.review 一次性 DefaultEffort 种子迁移生效。
-	if err := h.app.Prefs.SavePluginSettings("plume.review", map[string]string{"defaultEffort": "high"}); err != nil {
-		t.Fatalf("seed legacy plume.review settings: %v", err)
+	// 预先写入旧版 preferences.json 插件配置并经 LoadPreferences 提取，验证 plume.review 一次性 DefaultEffort 种子迁移生效。
+	if err := os.WriteFile(filepath.Join(h.app.DataDir, "preferences.json"), []byte(`{
+  "plugins": {
+    "plume.review": {
+      "enabled": true,
+      "settings": {"defaultEffort": "high"}
+    }
+  }
+}`), 0o600); err != nil {
+		t.Fatalf("write legacy preferences.json: %v", err)
 	}
+	loadedPrefs, err := state.LoadPreferences(h.app.DataDir)
+	if err != nil {
+		t.Fatalf("LoadPreferences failed: %v", err)
+	}
+	loadedPrefs.ReduceMotion = "on"
+	h.app.Prefs = loadedPrefs
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
 		return h.app.Prefs.PluginEnabled(id, true)
@@ -468,9 +483,6 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
-	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init failed: %v", err)
 	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
 	t.Cleanup(unregV2)
@@ -489,7 +501,7 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 		return ready["plume.session-status-cards"] && usageEnabled && ready["plume.review"] && ready["plume.sessions"]
 	})
 
-	cat := h.app.RT.Ext.Plugins.Catalog(locales.In("zh-Hans"))
+	cat := h.app.pluginCatalog(locales.In("zh-Hans"))
 	byID := make(map[string]stateplugins.PluginOverview, len(cat))
 	for _, item := range cat {
 		byID[item.ID] = item
@@ -508,18 +520,18 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 		if item.Source != stateplugins.SourceBuiltin || item.Origin != "builtin" || item.Status != stateplugins.StatusEnabled || item.Category != wantCat {
 			t.Fatalf("unexpected catalog overview for %s: %+v (want cat=%v)", id, item, wantCat)
 		}
-		if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, id, false); err != nil {
+		if err := h.app.setPluginEnabled(id, false); err != nil {
 			t.Fatalf("disable pure contract plugin %s failed: %v", id, err)
 		}
-		if h.app.Prefs.PluginEnabled(id, true) {
-			t.Fatalf("disabling %s should persist false to prefs", id)
-		}
-		if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, id, true); err != nil {
+		h.applyUntil("persist disabled state for "+id, func() bool {
+			return !h.app.Prefs.PluginEnabled(id, true)
+		})
+		if err := h.app.setPluginEnabled(id, true); err != nil {
 			t.Fatalf("re-enable pure contract plugin %s failed: %v", id, err)
 		}
-		if !h.app.Prefs.PluginEnabled(id, false) {
-			t.Fatalf("re-enabling %s should persist true to prefs", id)
-		}
+		h.applyUntil("persist re-enabled state for "+id, func() bool {
+			return h.app.Prefs.PluginEnabled(id, false)
+		})
 	}
 
 	// 验证 plume.review 的旧 DefaultEffort="high" 种子生效（不传 --effort 时生成 4 路深度审阅提示词）。
@@ -725,9 +737,6 @@ func TestStartPaneFingerprintChangeNotifiesPanelDomain(t *testing.T) {
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins failed: %v", err)
 	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init failed: %v", err)
-	}
 	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
 	t.Cleanup(unreg)
 
@@ -774,5 +783,92 @@ func TestStartPaneFingerprintChangeNotifiesPanelDomain(t *testing.T) {
 	})
 	if h.app.Signals.Signal(kit.DomainSidebar).Peek() != sidebarBefore {
 		t.Fatal("仅 StartPaneItem 变化不应误触发 DomainSidebar 刷新")
+	}
+}
+
+func TestPublishTurnFinishedNotifiesSidebarDomain(t *testing.T) {
+	h := newHarness(t)
+	pluginRT := pluginruntime.New(h.app.DataDir, h.app.RT.Dispatch)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+
+	var evMu sync.Mutex
+	var gotEvents []pluginapi.HookEvent
+	if err := pluginRT.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              "plume.turn-finished-probe",
+			Version:         "1.0.0",
+			DisplayName:     "Turn Finished Probe",
+			API:             pluginapi.V2_2Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnStartup},
+			Events:          []pluginapi.EventHook{pluginapi.EventTurnFinished},
+		},
+		RunStream: func(ctx context.Context, r io.Reader, w io.Writer) error {
+			srv := pluginsdk.New(pluginapi.Identity{ID: "plume.turn-finished-probe", Version: "1.0.0"})
+			_ = srv.OnHook(string(pluginapi.EventTurnFinished), func(_ context.Context, ev pluginapi.HookEvent) error {
+				evMu.Lock()
+				gotEvents = append(gotEvents, ev)
+				evMu.Unlock()
+				return nil
+			})
+			return srv.RunStream(ctx, r, w)
+		},
+	}); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
+	}
+	unreg := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	t.Cleanup(unreg)
+	h.applyUntil("turn-finished 探针插件就绪", func() bool {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == "plume.turn-finished-probe" && e.Phase == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+
+	before := h.app.Signals.Signal(kit.DomainSidebar).Peek()
+	h.app.publishTurnFinished("s-1", "completed")
+	after := h.app.Signals.Signal(kit.DomainSidebar).Peek()
+	if after <= before {
+		t.Fatalf("publishTurnFinished 必须同步通知 kit.DomainSidebar：before=%d after=%d", before, after)
+	}
+	h.applyUntil("收到 turn.finished 生命周期事件", func() bool {
+		evMu.Lock()
+		defer evMu.Unlock()
+		return len(gotEvents) > 0
+	})
+	evMu.Lock()
+	ev := gotEvents[0]
+	evMu.Unlock()
+	if ev.Name != pluginapi.EventTurnFinished || ev.SessionID != "s-1" || ev.Outcome != pluginapi.OutcomeCompleted {
+		t.Fatalf("publishTurnFinished 应广播 turn.finished(completed)，got=%+v", ev)
+	}
+}
+
+func TestMapPluginOverviewPreservesDesiredEnabledAndPhase(t *testing.T) {
+	ov := mapPluginOverview(pluginruntime.PluginEntry{
+		ID:             "vendor.faulty",
+		Name:           "Faulty Worker",
+		Version:        "1.0.0",
+		Origin:         "external",
+		Status:         "unavailable",
+		DesiredEnabled: true,
+		Phase:          "faulted",
+		Reason:         "process_exited: crash",
+		CanDisable:     true,
+	}, nil, false)
+	if !ov.DesiredEnabled || ov.Phase != "faulted" || ov.Status != stateplugins.StatusUnavailable || ov.Reason != "process_exited: crash" {
+		t.Fatalf("mapPluginOverview 必须透传 DesiredEnabled 与 Phase，got=%+v", ov)
+	}
+	if ov.Source != stateplugins.SourceExternal || ov.Origin != "external" {
+		t.Fatalf("外部插件来源映射错误：got=%+v", ov)
 	}
 }

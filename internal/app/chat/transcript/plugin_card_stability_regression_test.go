@@ -2,7 +2,6 @@
 package transcript
 
 import (
-	"context"
 	"sync/atomic"
 	"testing"
 
@@ -17,40 +16,22 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type countingCardPlugin struct {
+type countingCardSlots struct {
 	builds atomic.Int32
 }
 
-func (*countingCardPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: "plume.test-counting-cards", Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (*countingCardPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (*countingCardPlugin) Deactivate(context.Context) error        { return nil }
-func (*countingCardPlugin) MatchToolCard(req stateplugins.ToolCardReq) bool {
+func (*countingCardSlots) MatchToolCard(req stateplugins.ToolCardReq) bool {
 	return req.ToolName == "task"
 }
-func (p *countingCardPlugin) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
+func (p *countingCardSlots) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
 	p.builds.Add(1)
 	ui.Text("card-" + req.CallID)
 }
-func (*countingCardPlugin) MatchDeliveryRow(stateplugins.DeliveryRowReq) bool { return false }
-func (*countingCardPlugin) BuildDeliveryRow(locales.Messages, stateplugins.DeliveryRowReq) {
-}
 
 func TestPluginToolCardsSurviveUnrelatedDomainChatBroadcasts(t *testing.T) {
-	plug := &countingCardPlugin{}
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = reg.ShutdownAll(context.Background()) })
-
+	plug := &countingCardSlots{}
 	a := &state.App{
 		CurrentID: "parent-1",
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	cp := pane.NewChatPane("main", pane.ModeFull)
 	cp.SessionID = "parent-1"
@@ -63,7 +44,12 @@ func TestPluginToolCardsSurviveUnrelatedDomainChatBroadcasts(t *testing.T) {
 	}
 
 	pal := theme.Compute(false, style.Color{}, 0)
-	v := newView(a, nil)
+	v := newView(a, &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			MatchToolCard: plug.MatchToolCard,
+			BuildToolCard: plug.BuildToolCard,
+		},
+	})
 	tt := ui.NewTester(func() {
 		theme.With(pal, func() {
 			v.buildToolGroupOrPluginCardsLiveFor(

@@ -13,7 +13,6 @@ import (
 	"plume/internal/app/shell/sessionctl"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/runtime/bgjobs"
@@ -124,7 +123,6 @@ func TestEnqueueToViewWithDeliveryMarksBackgroundOriginEvenWithNilMeta(t *testin
 }
 
 func TestFinishReplyNotifiesSidebarDomainAndClearsRunningWithBgJob(t *testing.T) {
-	reg := stateplugins.NewRegistry()
 	mgr := bgjobs.NewManager(scratch.NewManager(t.TempDir()), nil, nil)
 	mgr.SetSoftStopGrace(50 * time.Millisecond)
 	t.Cleanup(mgr.CloseAll)
@@ -153,7 +151,7 @@ func TestFinishReplyNotifiesSidebarDomainAndClearsRunningWithBgJob(t *testing.T)
 		},
 		SessionList: sidebarsess.NewSessionListState(),
 		RT: &state.Runtime{
-			Ext: &state.ExtensionHub{Plugins: reg, BgJobs: mgr},
+			Ext: &state.ExtensionHub{BgJobs: mgr},
 		},
 	}
 	tc := New(a, sessionctl.New(a))

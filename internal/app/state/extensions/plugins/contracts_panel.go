@@ -1,12 +1,10 @@
-// contracts_panel.go 定义右侧多标签面板扩展槽（PanelTabContributor）及其可用性、动态标签元数据与关闭确认扩展接口。
-// 所有方法签名仅使用基础类型、纯值请求结构体与低层 UI 接口，绝不引用 *state.App。
+// contracts_panel.go 定义右侧多标签面板扩展槽的纯值规格、可用性上下文、内容请求与动态标签元数据。
+// 所有结构体仅使用基础类型与低层 UI 句柄，绝不引用 *state.App。
 package plugins
 
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-
-	"plume/internal/infra/locales"
 )
 
 // PanelAvailabilityContext 描述判定面板当前能否新开的上下文（对齐 Electron PanelAvailabilityContext）。
@@ -17,7 +15,7 @@ type PanelAvailabilityContext struct {
 	CWD string
 }
 
-// PluginPanelSpec 声明内置插件向右侧多标签面板注册的一个面板类型。
+// PluginPanelSpec 声明插件向右侧多标签面板注册的一个面板类型。
 type PluginPanelSpec struct {
 	Kind         string
 	Title        string
@@ -56,24 +54,4 @@ type PanelBodyReq struct {
 type PanelTabMeta struct {
 	Title  string
 	Unread bool
-}
-
-// 5. PanelTabContributor 向右侧工具面板贡献自定义标签页。
-type PanelTabContributor interface {
-	PanelSpecs(m locales.Messages) []PluginPanelSpec
-	BuildPanelBody(m locales.Messages, req PanelBodyReq)
-	CleanupPanelTab(tabID int, kind string)
-	PanelConsumesEscape(tabID int, kind string) bool
-}
-
-// PanelTabMetaProvider 可由 PanelTabContributor 按需实现，按顶层标签页 ID 提供动态标题与未读圆点状态。
-type PanelTabMetaProvider interface {
-	PanelTabMeta(tabID int, kind string, m locales.Messages) (PanelTabMeta, bool)
-}
-
-// PanelTabCloseGuard 可由 PanelTabContributor 按需实现，拦截顶层面板标签页关闭（对齐 Electron PanelProps.onClose）。
-// InterceptClosePanelTab 返回 true 表示由插件接管（例如弹出关闭确认框并在确认后调用 confirmClose），返回 false 表示宿主立即关闭。
-type PanelTabCloseGuard interface {
-	InterceptClosePanelTab(tabID int, kind string, confirmClose func()) bool
-	BuildPanelTabOverlay(m locales.Messages)
 }

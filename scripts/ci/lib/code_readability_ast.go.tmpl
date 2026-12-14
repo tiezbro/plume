@@ -610,9 +610,6 @@ func domainOf(rel string) string {
 		}
 		switch parts[1] {
 		case "app":
-			if len(parts) >= 4 && parts[2] == "shell" && parts[3] == "builtin" {
-				return "internal/app/shell/builtin"
-			}
 			if len(parts) >= 3 {
 				return "internal/app/" + parts[2]
 			}

@@ -3,7 +3,6 @@
 package rail
 
 import (
-	"context"
 	"math"
 	"plume/internal/ui/tokens/theme"
 	"slices"
@@ -21,30 +20,6 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
-
-type stubCustomSidebarPlugin struct {
-	id       string
-	pageID   string
-	title    string
-	bodyText string
-}
-
-func (p *stubCustomSidebarPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (p *stubCustomSidebarPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubCustomSidebarPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubCustomSidebarPlugin) RailPages(locales.Messages) []stateplugins.RailPageSpec {
-	return []stateplugins.RailPageSpec{{ID: p.pageID, Title: p.title, Icon: icons.Server, Order: 20}}
-}
-func (p *stubCustomSidebarPlugin) BuildRailPage(locales.Messages, string, float32, float32) {
-}
-func (p *stubCustomSidebarPlugin) HasRailPageSidebar(pageID string) bool { return pageID == p.pageID }
-func (p *stubCustomSidebarPlugin) BuildRailPageSidebar(_ locales.Messages, _ state.PageSidebarReq) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(12)).Children(func() {
-		ui.Text(p.bodyText).Style(s.FontSize(13), s.TextColor(theme.Peek().Ink))
-	})
-}
 
 // TestTopNavFixedSlotInvariantNeverDisplacesVisibleItems 覆盖 ISS-08：
 // 在多种侧栏宽度与 4 字中文标题配置下，点击任何已可见顶部导航图标时 visible 集合 100% 恒定不变、绝不挤走左边或自身。
@@ -76,10 +51,13 @@ func TestTopNavFixedSlotInvariantNeverDisplacesVisibleItems(t *testing.T) {
 
 	// 真机渲染核验：240px 默认侧栏放 4 项 [主页, SSH 主机, 画廊, 定时任务]，依次点每一项（含最右 4 字「定时任务」），
 	// 所有 4 项始终全部可见、绝不挤走左侧或自身且不越出侧栏右缘。
-	reg := newShortcutTestRegistry(t)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
+	fx := newShortcutTestFixture()
+	a := &state.App{SidebarOpen: true}
 	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, "ssh", "gallery", "scheduled"})
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = false
 	const sidebarW = float32(240)
@@ -123,19 +101,26 @@ func TestTopNavFixedSlotInvariantNeverDisplacesVisibleItems(t *testing.T) {
 // TestSidebarThreeZonePersistentSkeletonKeepsTopNavAndFooterAliveOnPluginSidebarSwitch 覆盖 ISS-10 + ISS-06 + ISS-07：
 // 主页 ↔ SSH 主机自定义侧栏来回切换时，TopNav 与 Footer 句柄 100% 零重建、0px 位置抖动；关闭自定义浮层任意帧零 × 闪现。
 func TestSidebarThreeZonePersistentSkeletonKeepsTopNavAndFooterAliveOnPluginSidebarSwitch(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	sshPlug := &stubCustomSidebarPlugin{id: "plume.ssh", pageID: "ssh", title: "SSH 主机", bodyText: "SSH 自定义主机侧栏"}
-	schedPlug := &stubShortcutPlugin{id: "plume.scheduled", specs: []stateplugins.RailPageSpec{{ID: "scheduled", Title: "定时任务", Icon: icons.Clock, Order: 30}}}
-	for _, plug := range []stateplugins.BuiltinPlugin{sshPlug, schedPlug} {
-		if err := reg.Register(plug); err != nil {
-			t.Fatal(err)
-		}
-		if err := reg.SetEnabled(plug.Manifest().ID, true, func(string) stateplugins.HostContext { return nil }); err != nil {
-			t.Fatal(err)
-		}
+	pages := []stateplugins.RailPageSpec{
+		{ID: "ssh", Title: "SSH 主机", Icon: icons.Server, Order: 20},
+		{ID: "scheduled", Title: "定时任务", Icon: icons.Clock, Order: 30},
 	}
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	a := &state.App{SidebarOpen: true}
+	h := &Host{
+		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: PluginSlotsHost{
+			RailPages:          func(locales.Messages) []stateplugins.RailPageSpec { return pages },
+			HasRailPageSidebar: func(pageID string) bool { return pageID == "ssh" },
+			BuildRailPageSidebar: func(_ locales.Messages, req stateplugins.PageSidebarReq) {
+				if req.PageID != "ssh" {
+					return
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Padding(12)).Children(func() {
+					ui.Text("SSH 自定义主机侧栏").Style(s.FontSize(13), s.TextColor(theme.Peek().Ink))
+				})
+			},
+		},
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = false
 

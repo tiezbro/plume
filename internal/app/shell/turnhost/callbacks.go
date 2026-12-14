@@ -60,10 +60,22 @@ func BuildApprover(d CallbackDeps) agent.Approver {
 			}
 			return dec, nil
 		case <-timer.C:
-			d.UpdateAndNotify(func() { chattools.CancelApproval(d.App, req.ID) })
+			d.UpdateAndNotify(func() {
+				if d.Host != nil && d.Host.CancelApproval != nil {
+					d.Host.CancelApproval(req.ID)
+					return
+				}
+				chattools.CancelApproval(d.App, req.ID)
+			})
 			return agent.DecisionDeny, errors.New(locales.ApprovalTimedOut())
 		case <-actx.Done():
-			d.UpdateAndNotify(func() { chattools.CancelApproval(d.App, req.ID) })
+			d.UpdateAndNotify(func() {
+				if d.Host != nil && d.Host.CancelApproval != nil {
+					d.Host.CancelApproval(req.ID)
+					return
+				}
+				chattools.CancelApproval(d.App, req.ID)
+			})
 			return agent.DecisionDeny, actx.Err()
 		}
 	}

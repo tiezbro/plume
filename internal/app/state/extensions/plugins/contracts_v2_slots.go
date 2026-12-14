@@ -1,6 +1,5 @@
-// contracts_v2_slots.go 定义 Plugin v2 新增的 HTML 卡片/查看器槽位（code_block、document_viewer、request_card、
-// conversation_card）、原生轻槽位（composer_item、composer_hint、turn_footer、reply_action、rail_meter）
-// 以及终端接管槽位（terminal_opener、terminal_runner）的纯值请求结构体与标准 Contributor 接口。
+// contracts_v2_slots.go 定义 Plugin v2 HTML 卡片/查看器槽位、终端接管槽位、侧栏环形指标与自定义侧栏
+// 以及对话流状态胶囊的纯值请求结构体与纯分组插槽辅助函数。
 package plugins
 
 import (
@@ -10,8 +9,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"plume/internal/infra/locales"
 )
 
 // RequestCardReq 描述插件接管人工审批、提问或另开会话询问卡片（request_card）时的纯值上下文。
@@ -74,64 +71,6 @@ type TerminalRunReq struct {
 	Command   string
 }
 
-// CodeBlockContributor 允许插件接管指定围栏语言代码块的渲染（未接管或失败时调用 BuildFallback）。
-type CodeBlockContributor interface {
-	MatchCodeBlock(req CodeBlockReq) bool
-	BuildCodeBlock(req CodeBlockReq) bool
-}
-
-// DocumentViewerContributor 允许插件接管指定扩展名本地文件的只读文档预览。
-type DocumentViewerContributor interface {
-	MatchDocumentViewer(req DocumentViewerReq) bool
-	BuildDocumentViewer(req DocumentViewerReq) bool
-}
-
-// DocumentViewerCleanupContributor 允许文档查看器贡献者在关闭预览页签、切换源码或切走文件时主动卸载 WebView。
-type DocumentViewerCleanupContributor interface {
-	CleanupDocumentViewer(viewerID string)
-}
-
-// RequestCardContributor 允许插件接管普通人工审批、Plan 审批或提问卡片的呈现（提权与 DataDir 写入由调用方硬拦截）。
-type RequestCardContributor interface {
-	MatchRequestCard(req RequestCardReq) bool
-	BuildRequestCard(req RequestCardReq) bool
-}
-
-// RequestCardCleanupContributor 允许请求卡片贡献者在审批/提问/计划结算或取消时立即卸载对应 WebView。
-type RequestCardCleanupContributor interface {
-	CleanupRequestCard(requestID string)
-}
-
-// ConversationCardContributor 允许插件向对话流尾部贡献独立富卡片视图。
-type ConversationCardContributor interface {
-	HasConversationCards(sessionID string) bool
-	BuildConversationCards(req ConversationCardReq) bool
-}
-
-// ComposerSlotContributor 允许插件向聊天输入框工具栏项（composer_item）与提示区（composer_hint）贡献原生轻 UI。
-type ComposerSlotContributor interface {
-	HasComposerHint(sessionID string) bool
-	BuildComposerItems(sessionID string) bool
-	BuildComposerHint(sessionID string) bool
-}
-
-// TurnSlotContributor 允许插件向助手回复页脚（turn_footer）与回复操作条（reply_action）贡献原生轻 UI。
-type TurnSlotContributor interface {
-	HasTurnFooter(sessionID string) bool
-	BuildTurnFooter(sessionID string) bool
-	BuildReplyActions(sessionID string) bool
-}
-
-// TerminalOpenerContributor 允许插件接管「新建终端」打开动作；返回 handled=false 时回退到内置终端面板。
-type TerminalOpenerContributor interface {
-	OpenTerminal(req TerminalOpenReq) (handled bool, err error)
-}
-
-// TerminalRunnerContributor 允许插件接管「在终端中运行命令」动作；返回 handled=false 时回退到内置 PTY 终端。
-type TerminalRunnerContributor interface {
-	RunInTerminal(req TerminalRunReq) (handled bool, err error)
-}
-
 // RailMeterRing 描述左侧活动栏环形指示器中的单条同心环数据（外环先、内环后，最多 2 环）。
 type RailMeterRing struct {
 	Label            string  // 窗口名称，如「每周配额」「5 小时配额」
@@ -167,11 +106,6 @@ type RailMeterItem struct {
 	RenderPopover func()
 }
 
-// RailMeterContributor 允许插件向左侧活动栏底部贡献原生环形指标（rail_meter 轻槽位）。
-type RailMeterContributor interface {
-	RailMeters() []RailMeterItem
-}
-
 // PageSidebarReq 描述插件自定义接管左侧主侧边栏主体区时的纯值渲染上下文。
 // 宿主始终保留顶部横向胶囊导航栏与底部系统底栏（设置/通知/换肤/配额），
 // 中间主体区（原「新对话」、快捷列表与项目/会话滚动区）整体交由声明自定义侧栏的独立页插件绘制。
@@ -182,13 +116,6 @@ type PageSidebarReq struct {
 	StickyBg      s.Color
 	VibrantOuter  bool
 	ReducedMotion bool
-}
-
-// RailPageSidebarContributor 允许独立页插件（内置或外部）为指定 pageID 自定义左侧主侧边栏主体区。
-// 切入声明了自定义侧栏的独立页时由宿主自动切换渲染，切回主页/扩展中心或其他页面时自动还原默认会话侧栏。
-type RailPageSidebarContributor interface {
-	HasRailPageSidebar(pageID string) bool
-	BuildRailPageSidebar(m locales.Messages, req PageSidebarReq)
 }
 
 // TranscriptRoundRef 描述单轮对话的回合索引、工具调用 ID 列表与时间窗，供状态胶囊按回合精准归属锚定。
@@ -217,18 +144,6 @@ type TranscriptStatusReq struct {
 	GroupKey    string          // 稳定回合分组后缀（用于派生独立 islandKey / openSig / scrollState）
 	TaskIDs     []string        // 静态任务子集过滤（向后兼容单测或非流式场景）
 	ReadTaskIDs func() []string // 响应式任务子集读取函数（流式增量新增同回合子智能体时 0 重建实时同步）
-}
-
-// TranscriptStatusContributor 允许插件向主会话对话流上下文（ItemAgentStatus 独立稳定行）贡献状态胶囊。
-type TranscriptStatusContributor interface {
-	HasTranscriptStatus(sessionID string, isChild bool) bool
-	BuildTranscriptStatus(m locales.Messages, req TranscriptStatusReq)
-}
-
-// RoundTranscriptStatusContributor 允许状态胶囊贡献者按对话回合精确分组锚定，彻底避免历史回合胶囊漂移与跨轮混算耗时。
-type RoundTranscriptStatusContributor interface {
-	TranscriptStatusContributor
-	TranscriptStatusGroups(sessionID string, isChild bool, rounds []TranscriptRoundRef) []TranscriptStatusGroup
 }
 
 // BuildTranscriptRoundRefs 按统一对话切轮规则构造每轮的工具调用列表与起止时间窗。

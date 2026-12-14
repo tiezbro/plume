@@ -167,9 +167,6 @@ func (a *app) wakeCollabSessionOnUI(sessionID string) {
 
 func (h *capextBackendHost) hostServices() pluginruntime.HostServices {
 	return pluginruntime.HostServices{
-		BuiltinEnabled: func(id string) bool {
-			return h.rt != nil && h.rt.Ext != nil && h.rt.Ext.Plugins != nil && h.rt.Ext.Plugins.IsEnabled(id)
-		},
 		Plan: h.queryStoredPlan,
 	}
 }
@@ -505,7 +502,7 @@ func (a *app) resolvePluginUIRequest(ctx context.Context, _, _, requestID, decis
 				opErr = err
 				return
 			}
-			chattools.ResolveApproval(&a.App, reqID, resolved)
+			chattools.ResolveApprovalWithHost(&a.App, &a.chat.tools, reqID, resolved)
 		case statewf.RequestKindQuestion:
 			var r statewf.AskUserReply
 			if dec == "decline" {
@@ -518,7 +515,7 @@ func (a *app) resolvePluginUIRequest(ctx context.Context, _, _, requestID, decis
 					}
 				}
 			}
-			turnhost.ResolveAskUser(&a.App, reqID, r)
+			turnhost.ResolveAskUser(&a.App, &a.turnHost, reqID, r)
 		case statewf.RequestKindPlan:
 			var r statewf.PlanReply
 			if dec == "decline" {
@@ -540,7 +537,7 @@ func (a *app) resolvePluginUIRequest(ctx context.Context, _, _, requestID, decis
 					return
 				}
 			}
-			turnhost.ResolvePlanApproval(&a.App, reqID, r)
+			turnhost.ResolvePlanApproval(&a.App, &a.turnHost, reqID, r)
 		default:
 			opErr = fmt.Errorf("unsupported request kind %q", pa.Kind)
 		}

@@ -37,13 +37,13 @@ func (a *view) hasFocusedPopoutWindow() bool {
 
 const externalPluginPanelPrefix = "ext:"
 
-// findActivePluginPanel 在已启用的插件面板注册表中按 kind 查找标题、图标与是否允许同种多开。
+// findActivePluginPanel 在已启用的插件面板集合中按 kind 查找标题、图标与是否允许同种多开。
 func (a *view) findActivePluginPanel(kind string) (title string, icon *ui.SVG, multiple, ok bool) {
 	trimmed := strings.TrimSpace(kind)
-	if a == nil || !a.ready || trimmed == "" {
+	if a == nil || !a.ready || trimmed == "" || a.host.PluginPanelSpecs == nil {
 		return "", nil, false, false
 	}
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a.host.HasPluginPanelKind != nil && !a.host.HasPluginPanelKind(trimmed) {
 		return "", nil, false, false
 	}
 	loc := ""
@@ -53,12 +53,9 @@ func (a *view) findActivePluginPanel(kind string) (title string, icon *ui.SVG, m
 	if loc == "" {
 		loc = locales.ActiveLocale()
 	}
-	m := locales.In(loc)
-	for _, pc := range a.rt.Ext.Plugins.PanelTabContributors() {
-		for _, spec := range pc.PanelSpecs(m) {
-			if spec.Kind == trimmed {
-				return strings.TrimSpace(spec.Title), spec.Icon, spec.Multiple, true
-			}
+	for _, spec := range a.host.PluginPanelSpecs(locales.In(loc)) {
+		if spec.Kind == trimmed {
+			return strings.TrimSpace(spec.Title), spec.Icon, spec.Multiple, true
 		}
 	}
 	return "", nil, false, false
@@ -170,8 +167,8 @@ func (a *view) panelStateForSave(open bool, width float32, tabs []*state.PanelTa
 			if kindStr == "" || isDeprecatedLegacyPanelKind(kindStr) {
 				continue
 			}
-			// 若已挂插件注册表则校验为有效插件面板；未挂注册表（如独立测试夹具）直接放行非废弃动态面板。
-			if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+			// 若已挂插件面板查询则校验为有效插件面板；未挂（如独立测试夹具）直接放行非废弃动态面板。
+			if a.host.PluginPanelSpecs != nil {
 				_, _, multiple, ok := a.findActivePluginPanel(kindStr)
 				if !ok {
 					continue

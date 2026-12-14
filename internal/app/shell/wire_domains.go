@@ -33,13 +33,13 @@ import (
 	setmodels "plume/internal/app/settings/models"
 	setproviders "plume/internal/app/settings/providers"
 	setstorage "plume/internal/app/settings/storage"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarrail "plume/internal/app/sidebar/rail"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
@@ -108,6 +108,7 @@ func (a *app) wireSettingsHosts() {
 		Models:                       &a.settings.models,
 		Providers:                    &a.settings.providers,
 		Storage:                      &a.settings.storage,
+		Plugins:                      a.settingsDialogPluginSlots(),
 		ChangeLocale:                 bind1(s, deskbridge.ChangeLocale),
 		CurrentChosenLocale:          bind0R(s, deskbridge.CurrentChosenLocale),
 		HasBlockingNavModal:          bind2HR(s, &a.desktop.bridge, deskbridge.HasBlockingNavModal),
@@ -147,8 +148,9 @@ func (a *app) wireSettingsHosts() {
 
 func (a *app) wirePanelHosts() {
 	s := &a.App
-	syncPanelPersist, notifyPopout := bind0(s, deskwin.SyncCurrentSessionPanelPersistence), bind0(s, deskwin.NotifyPopoutWindows)
-	windowSyncer := &shellPanelWindowSyncer{app: s}
+	syncPanelPersist := func() { deskwin.SyncCurrentSessionPanelPersistenceWithHost(s, &a.desktop.windows) }
+	notifyPopout := bind0(s, deskwin.NotifyPopoutWindows)
+	windowSyncer := &shellPanelWindowSyncer{a: a}
 	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.ReplyMarkdownTheme)
 	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)
 	closePanelWin := bind2H(s, &a.desktop.windows, deskwin.ClosePanelWindow)
@@ -180,6 +182,17 @@ func (a *app) wirePanelHosts() {
 		ReplyMarkdownTheme:               replyMdTheme,
 		RequestDeliveryUndo:              func(sid, cwd, tk, sp string, ids []string) { turnhost.RequestDeliveryUndo(s, sid, cwd, tk, sp, ids) },
 		WindowSyncer:                     windowSyncer,
+		MatchDocumentViewer: func(req stateplugins.DocumentViewerReq) bool {
+			return a.extUI != nil && a.extUI.MatchDocumentViewer(req)
+		},
+		BuildDocumentViewer: func(req stateplugins.DocumentViewerReq) bool {
+			return a.extUI != nil && a.extUI.BuildDocumentViewer(req)
+		},
+		CleanupDocumentViewer: func(viewerID string) {
+			if a.extUI != nil {
+				a.extUI.CleanupDocumentViewer(viewerID)
+			}
+		},
 	}
 	a.panels.git = panelgit.Host{
 		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
@@ -218,6 +231,12 @@ func (a *app) wirePanelHosts() {
 		ToggleSidebarClean:    bind0(s, deskbridge.ToggleSidebarClean),
 		ToggleTerminalPanel:   func() { panelframe.TogglePanelKindShortcut(s, &a.panels.frame, state.PanelTerminal) },
 		WindowSyncer:          windowSyncer,
+		RunInTerminal: func(req stateplugins.TerminalRunReq) (bool, error) {
+			if a.extUI == nil {
+				return false, nil
+			}
+			return a.extUI.RunInTerminal(req)
+		},
 	}
 	a.panels.skinstudio = panelskinstudio.Host{
 		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
@@ -239,38 +258,16 @@ func (a *app) wirePanelHosts() {
 			s.OpenPluginMarket()
 			s.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
 		},
-		OpenRailPage:            func(pageID string) { shellbuiltin.OpenRailPage(s, pageID) },
-		CollectStartPanePlugins: bind3R(s, shellbuiltin.CollectStartPanePlugins),
+		OpenRailPage:            a.openRailPage,
+		CollectStartPanePlugins: a.collectStartPanePlugins,
 		OpenPullRequest:         func(prKey string) { a.openDevicePullRequestSlot(prKey) },
 		OpenSubagentTask:        a.openSubagentTask,
 		OpenSideChatSession:     a.openSideChatSession,
 		OpenPreviewArtifact:     a.openPreviewArtifact,
 		OpenSession:             a.sessions.OpenSession,
 		OpenPluginSlot:          a.openPluginSlot,
+		PluginSlotsHost:         a.panelFramePluginSlots(),
 	}
-}
-
-func (a *app) openPluginSlot(pluginID, slotID string) {
-	slot := strings.TrimSpace(slotID)
-	if slot == "" {
-		return
-	}
-	extKey := slot
-	if pid := strings.TrimSpace(pluginID); pid != "" && !strings.HasPrefix(slot, "ext:") {
-		extKey = "ext:" + pid + ":" + slot
-	}
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		reg := a.RT.Ext.Plugins
-		if reg.RailPageContributorFor(extKey, locales.Messages{}) != nil {
-			shellbuiltin.OpenRailPage(&a.App, extKey)
-			return
-		}
-		if reg.RailPageContributorFor(slot, locales.Messages{}) != nil {
-			shellbuiltin.OpenRailPage(&a.App, slot)
-			return
-		}
-	}
-	panelframe.LaunchPanelKind(&a.App, &a.panels.frame, a.resolveHostPanelKind(pluginID, slot))
 }
 
 func (a *app) wireSidebarHosts() {
@@ -302,9 +299,11 @@ func (a *app) wireSidebarHosts() {
 					a.stage.OnSessionArchived(sid, true)
 				}
 			}
-			shellbuiltin.PublishSessionArchiveOrDelete(s, sid, deleted, wasArchived)
+			a.publishSessionArchiveOrDelete(sid, deleted, wasArchived)
 		},
-		OpenSessionWindow: func(sid string) { deskwin.OpenSessionWindow(s, &a.desktop.windows, sid) },
+		PublishSessionLifecycle: a.publishSidebarSessionLifecycle,
+		SidebarMenuItems:        a.sidebarSessionMenuItems,
+		OpenSessionWindow:       func(sid string) { deskwin.OpenSessionWindow(s, &a.desktop.windows, sid) },
 		OpenSplitSession: func(sid string) {
 			if a.stage != nil {
 				a.stage.OpenSplit(sid)
@@ -326,8 +325,14 @@ func (a *app) wireSidebarHosts() {
 		Worktree: a.worktreeCoord,
 		BuildWorktreeComposerBar: func(sid string) {
 			a.ensureWorktreeComposerChipMounted(sid)
-			shellbuiltin.BuildComposerChips(s, sid)
+			if a.extUI != nil {
+				a.extUI.BuildComposerChips(sid)
+			}
 		},
+		SessionHasWorktree:           a.worktreeCoord.HasActiveWorktree,
+		WorktreePickForProject:       a.worktreeCoord.PickForProject,
+		SetWorktreePickForProject:    a.worktreeCoord.SetPickForProject,
+		IsPluginEnabled:              a.isPluginEnabled,
 		DisposeSessionView:           a.sessions.DisposeSessionView,
 		InvalidateAutocompleteCaches: bind0(s, chatcomposer.InvalidateAutocompleteCaches),
 		NotifyPopoutWindows:          bind0(s, deskwin.NotifyPopoutWindows),
@@ -349,6 +354,7 @@ func (a *app) wireSidebarHosts() {
 	a.sidebar.rail = sidebarrail.Host{
 		Projects:                      &a.sidebar.projects,
 		Sessions:                      &a.sidebar.sessions,
+		PluginSlotsHost:               a.sidebarRailPluginSlots(),
 		HasModalBackdropOpen:          func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) },
 		HasUpdateIndicator:            bind0R(s, deskupdater.HasUpdateIndicator),
 		IsSessionHighlightedInSidebar: bind1R(s, deskwin.IsSessionHighlightedInSidebar),
@@ -475,8 +481,8 @@ func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)
 	h.OnOpenFile = func(path string) { openPreview(panelplan.ResolveFilePath(s, path)) }
 	h.OnRetryStep = func(id string) { turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s), id, false, carryOn) }
 	h.OnSkipStep = func(id string) { turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s), id, true, carryOn) }
-	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, panelplan.ResolveSessionID(s), false) }
-	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, panelplan.ResolveSessionID(s), true) }
+	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s), false) }
+	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s), true) }
 	h.OnOpenTask = a.openSubagentTask
 	h.OnOpenSubagent = func(id string) { a.openSubagentTask(panelplan.ResolveSessionID(s), id) }
 }
@@ -514,17 +520,17 @@ func (a *app) worktreeDeleteWarning(sessionID string) (uncommitted []string, unm
 			}
 		}
 	}
-	for _, note := range shellbuiltin.CollectSessionDeleteNotes(&a.App, sessionID) {
-		if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
-			merge(note.Uncommitted, note.Unmerged, note.Branch)
-			continue
-		}
-		if label, detail := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID)), strings.TrimSpace(note.Detail); label != "" || detail != "" {
-			var items []string
-			if detail != "" {
-				items = []string{detail}
+	if a.extUI != nil {
+		if note, hasNote := a.extUI.SessionDeleteNote(sessionID); hasNote {
+			if len(note.Uncommitted) > 0 || note.Unmerged > 0 || strings.TrimSpace(note.Branch) != "" {
+				merge(note.Uncommitted, note.Unmerged, note.Branch)
+			} else if label, detail := cmp.Or(strings.TrimSpace(note.Title), strings.TrimSpace(note.PluginID)), strings.TrimSpace(note.Detail); label != "" || detail != "" {
+				var items []string
+				if detail != "" {
+					items = []string{detail}
+				}
+				merge(items, 0, label)
 			}
-			merge(items, 0, label)
 		}
 	}
 	return uncommitted, unmerged, branch, ok
@@ -565,7 +571,7 @@ func (a *app) sendDiffCommentsToSession(sessionID, prompt string, fromPopout boo
 		appendDraft()
 		return
 	}
-	submit := a.builtinHost.SubmitComposer
+	submit := a.chat.composer.SubmitComposer
 	if submit == nil && a.turns != nil {
 		submit = a.turns.SubmitComposer
 	}
@@ -617,10 +623,10 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 		extKey = "ext:" + pid + ":" + pageID
 	}
 	var openKey string
-	if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if a.RT.Ext.Plugins.RailPageContributorFor(extKey, locales.Messages{}) != nil {
+	if a.extUI != nil {
+		if a.extUI.HasRailPage(extKey) {
 			openKey = extKey
-		} else if a.RT.Ext.Plugins.RailPageContributorFor(pageID, locales.Messages{}) != nil {
+		} else if a.extUI.HasRailPage(pageID) {
 			openKey = pageID
 		}
 	}
@@ -634,7 +640,7 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 	mainWin := a.MainWindow()
 	mainWin.CmdK.Open, mainWin.NotifyOpen = false, false
 	mainWin.CloseTransientPopovers()
-	shellbuiltin.OpenRailPage(&a.App, openKey)
+	a.openRailPage(openKey)
 	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays, kit.DomainPlugins)
 	res["panel"], res["page"] = openKey, openKey
 	return true, nil

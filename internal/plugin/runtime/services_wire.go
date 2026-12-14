@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -343,9 +342,8 @@ type dynamicMCPEntry struct {
 
 // HostServices 定义宿主计划服务与动态 MCP 服务的生产适配依赖。
 type HostServices struct {
-	BuiltinEnabled func(string) bool
-	Plan           func(context.Context, string, string, bool) (json.RawMessage, error)
-	Changed        func()
+	Plan    func(context.Context, string, string, bool) (json.RawMessage, error)
+	Changed func()
 }
 
 // BindHostServices 将计划查询/打开与动态连接器资源接入宿主服务路由。
@@ -417,17 +415,12 @@ func (rt *Runtime) callMCPService(ctx context.Context, caller capgate.CallerIden
 	config.ManagedBy = mcpstore.ManagedByPlugin
 	config.Plugin = pid
 
-	rt.mu.RLock()
-	builtinEnabledFn := rt.hostServices.BuiltinEnabled
-	rt.mu.RUnlock()
-	builtinActive := builtinEnabledFn != nil && pluginapi.IsBuiltinNamespace(pid) && builtinEnabledFn(pid)
-
 	if req.Method == "register" && gen > 0 {
 		rt.mu.RLock()
 		_, enabled := rt.activePlugins[pid]
 		existing, hasExisting := rt.dynamicMCP[pid][name]
 		rt.mu.RUnlock()
-		if !enabled && !builtinActive {
+		if !enabled {
 			return pluginapi.ServiceCallResponse{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "connector owner is disabled")
 		}
 		if hasExisting && existing.instanceGen > gen {
@@ -452,7 +445,7 @@ func (rt *Runtime) callMCPService(ctx context.Context, caller capgate.CallerIden
 	}
 	rt.mu.Lock()
 	_, enabled := rt.activePlugins[pid]
-	if !enabled && !builtinActive {
+	if !enabled {
 		rt.mu.Unlock()
 		if lockedLease {
 			rt.leaseMu.Unlock()
@@ -567,40 +560,5 @@ func (rt *Runtime) clearDynamicMCPForInstance(pluginID string, instanceGen uint6
 	}
 }
 
-// CallBuiltinService 仅供进程内可信插件上下文调用，固定内置身份并复用外部服务的校验、归属与受控传输。
-func (rt *Runtime) CallBuiltinService(ctx context.Context, pluginID, service, method, sessionID string, payload json.RawMessage) (json.RawMessage, error) {
-	rt.mu.RLock()
-	enabled := rt.hostServices.BuiltinEnabled
-	rt.mu.RUnlock()
-	if !pluginapi.IsBuiltinNamespace(pluginID) || enabled == nil || !enabled(pluginID) {
-		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "builtin plugin is disabled or unavailable")
-	}
-	caller := capgate.CallerIdentity{PluginID: pluginID, Capabilities: []pluginapi.CapabilityGrant{{Name: pluginapi.CapSessionsRead}}}
-	if service == "plume.mcp" {
-		var input struct {
-			Config mcpstore.ServerConfig `json:"config"`
-		}
-		if err := capext.DecodePayload(payload, &input); err != nil {
-			return nil, err
-		}
-		caller.Capabilities = append(caller.Capabilities, builtinConnectorGrant(input.Config))
-	}
-	response, err := rt.svcRouter.Route(ctx, caller, []string{"plume.plan", "plume.mcp"}, pluginapi.ServiceCallRequest{
-		Service: service, Method: method, SessionID: sessionID, Payload: payload,
-	})
-	return response.Data, err
-}
-
-func builtinConnectorGrant(config mcpstore.ServerConfig) pluginapi.CapabilityGrant {
-	if config.Transport == mcpstore.TransportStdio {
-		return pluginapi.CapabilityGrant{Name: pluginapi.CapProcessStdio, Binaries: []string{filepath.Base(config.Command)}}
-	}
-	parsed, err := url.Parse(config.URL)
-	if err != nil {
-		return pluginapi.CapabilityGrant{Name: pluginapi.CapNetFetch}
-	}
-	return pluginapi.CapabilityGrant{Name: pluginapi.CapNetFetch, Domains: []string{parsed.Hostname()}}
-}
-
-// ClearPluginServiceResources 回收指定内置或外部插件动态登记的全部连接器。
+// ClearPluginServiceResources 回收指定插件动态登记的全部连接器。
 func (rt *Runtime) ClearPluginServiceResources(pluginID string) { rt.clearDynamicMCP(pluginID) }

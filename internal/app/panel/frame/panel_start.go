@@ -190,25 +190,22 @@ func (a *view) prepareStartPaneView(
 		if pid != "" && !strings.HasPrefix(slot, "ext:") {
 			extKey = "ext:" + pid + ":" + slot
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			reg := a.rt.Ext.Plugins
-			if reg.PanelTabContributorFor(extKey, m) != nil {
-				launchKind(state.PanelTabKind(extKey))
+		if a.hasPluginPanelKind(extKey) {
+			launchKind(state.PanelTabKind(extKey))
+			return
+		}
+		if a.hasPluginPanelKind(slot) {
+			launchKind(state.PanelTabKind(slot))
+			return
+		}
+		if a.host.OpenRailPage != nil && a.host.HasRailPage != nil {
+			if a.host.HasRailPage(extKey) {
+				a.host.OpenRailPage(extKey)
 				return
 			}
-			if reg.PanelTabContributorFor(slot, m) != nil {
-				launchKind(state.PanelTabKind(slot))
+			if a.host.HasRailPage(slot) {
+				a.host.OpenRailPage(slot)
 				return
-			}
-			if a.host.OpenRailPage != nil {
-				if reg.RailPageContributorFor(extKey, m) != nil {
-					a.host.OpenRailPage(extKey)
-					return
-				}
-				if reg.RailPageContributorFor(slot, m) != nil {
-					a.host.OpenRailPage(slot)
-					return
-				}
 			}
 		}
 		launchKind(state.PanelTabKind(extKey))

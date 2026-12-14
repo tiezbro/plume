@@ -19,6 +19,7 @@ import (
 type Host struct {
 	HasModalBackdropOpen func() bool
 	OpenPluginSettings   func(pluginID string)
+	RailMeters           func() []state.RailMeterItem
 
 	openCancel  func()
 	closeCancel func()
@@ -68,10 +69,10 @@ func newView(a *state.App, host *Host) *view {
 		host:          host,
 		closePopovers: win.CloseTransientPopovers,
 		items: func() []state.RailMeterItem {
-			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
+			if host.RailMeters == nil {
 				return nil
 			}
-			return a.RT.Ext.Plugins.RailMeters()
+			return host.RailMeters()
 		},
 		blocked: func() bool {
 			if host.HasModalBackdropOpen != nil && host.HasModalBackdropOpen() {
@@ -114,8 +115,8 @@ func BuildRailMeters(a *state.App, h *Host) {
 }
 
 // TopRightReservedWidth 返回顶栏右上角用量环组（含可选分隔线）需要额外预留的横向宽度。
-func TopRightReservedWidth(a *state.App, winW float32, withSeparator bool) float32 {
-	return newView(a, nil).topRightMetersReservedWidth(winW, withSeparator)
+func TopRightReservedWidth(a *state.App, h *Host, winW float32, withSeparator bool) float32 {
+	return newView(a, h).topRightMetersReservedWidth(winW, withSeparator)
 }
 
 // BuildTopRight 在 macOS 浮动顶栏右上角（右侧面板切换钮左侧）渲染紧凑用量环组与溢出 `···` 按钮。

@@ -15,15 +15,16 @@ import (
 )
 
 func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
+	fx := newShortcutTestFixture()
+	a := &state.App{SidebarOpen: true}
 	a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "scheduled", "ssh"})
+	h := &Host{PluginSlotsHost: fx.pluginSlotsHost()}
 	rootBuilds := 0
 	tt := ui.NewTester(func() {
 		rootBuilds++
 		theme.Bind(ui.NewSignal(theme.Compute(false, theme.AccentBlue, 0.5)))
-		ui.Column().Style(s.Width(248), s.Height(s.Fill)).Children(func() { BuildSidebar(a, nil, 248, 1, 40) })
-		BuildSidebarShortcutsPicker(a, nil)
+		ui.Column().Style(s.Width(248), s.Height(s.Fill)).Children(func() { BuildSidebar(a, h, 248, 1, 40) })
+		BuildSidebarShortcutsPicker(a, h)
 	}, 920, 560)
 	defer tt.Close()
 	defer tt.SetLocale("")
@@ -123,14 +124,15 @@ func TestSidebarShortEnglishLabelFitsMeasuredFont(t *testing.T) {
 
 func TestSidebarEnglishOverflowMenusAndCompactDrawer(t *testing.T) {
 	for _, compact := range []bool{false, true} {
-		reg := newExtendedDualNavRegistry(t,
-			&stubShortcutPlugin{id: "plume.notes", specs: []stateplugins.RailPageSpec{{ID: "notes", Title: "Notes", Icon: icons.FileText}}},
-			&stubShortcutPlugin{id: "plume.metrics", specs: []stateplugins.RailPageSpec{{ID: "metrics", Title: "Metrics", Icon: icons.Clock}}},
-			&stubShortcutPlugin{id: "plume.deploy", specs: []stateplugins.RailPageSpec{{ID: "deploy", Title: "Deploy", Icon: icons.Server}}},
-			&stubShortcutPlugin{id: "plume.docs", specs: []stateplugins.RailPageSpec{{ID: "docs", Title: "Docs", Icon: icons.FileText}}},
-			&stubShortcutPlugin{id: "plume.kb", specs: []stateplugins.RailPageSpec{{ID: "kb", Title: "Knowledge", Icon: icons.FileText}}},
+		fx := newShortcutTestFixture(
+			testRailPageEntry{id: "plume.notes", specs: []stateplugins.RailPageSpec{{ID: "notes", Title: "Notes", Icon: icons.FileText}}},
+			testRailPageEntry{id: "plume.metrics", specs: []stateplugins.RailPageSpec{{ID: "metrics", Title: "Metrics", Icon: icons.Clock}}},
+			testRailPageEntry{id: "plume.deploy", specs: []stateplugins.RailPageSpec{{ID: "deploy", Title: "Deploy", Icon: icons.Server}}},
+			testRailPageEntry{id: "plume.docs", specs: []stateplugins.RailPageSpec{{ID: "docs", Title: "Docs", Icon: icons.FileText}}},
+			testRailPageEntry{id: "plume.kb", specs: []stateplugins.RailPageSpec{{ID: "kb", Title: "Knowledge", Icon: icons.FileText}}},
 		)
-		a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
+		a := &state.App{SidebarOpen: true}
+		h := &Host{PluginSlotsHost: fx.pluginSlotsHost()}
 		a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "scheduled", "ssh", "gallery", "pull-requests", state.SidebarShortcutExtensions})
 		a.Prefs.SetSidebarShortcuts([]string{"notes", "metrics", "deploy", "docs", "kb"})
 		width := float32(920)
@@ -142,11 +144,11 @@ func TestSidebarEnglishOverflowMenusAndCompactDrawer(t *testing.T) {
 			p.Reduced = true
 			theme.Bind(ui.NewSignal(p))
 			if compact {
-				BuildSidebarDrawer(a, nil, 40)
+				BuildSidebarDrawer(a, h, 40)
 			} else {
-				BuildSidebar(a, nil, 248, 1, 40)
+				BuildSidebar(a, h, 248, 1, 40)
 			}
-			BuildSidebarShortcutsPicker(a, nil)
+			BuildSidebarShortcutsPicker(a, h)
 		}, width, 660)
 		tt.SetLocale("en")
 		tt.Frame()

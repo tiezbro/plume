@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
@@ -12,114 +11,79 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit/pane"
-	"plume/internal/core/commands"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
 
-type hostSlotTestPlugin struct {
-	id           string
+type hostSlotTestHarness struct {
 	openInHits   int
 	cmdKHits     int
 	shortcutHits int
 	intercepted  []string
 	lastMenuReq  stateplugins.SidebarSessionReq
 
-	mu     sync.Mutex
-	events []stateplugins.SessionEvent
+	mu          sync.Mutex
+	focusEvents []struct{ kind, sid, paneID string }
 }
 
-func (p *hostSlotTestPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *hostSlotTestPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *hostSlotTestPlugin) Deactivate(context.Context) error        { return nil }
-
-func (p *hostSlotTestPlugin) SessionBadges(stateplugins.SidebarSessionReq, locales.Messages) []stateplugins.SidebarBadge {
-	return nil
-}
-
-func (p *hostSlotTestPlugin) SessionMenuItems(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarMenuItem {
-	p.lastMenuReq = req
-	if req.InTitleBar {
-		return nil
-	}
-	return []stateplugins.SidebarMenuItem{
-		{
+func attachHostSlotTestHooks(a *app, h *hostSlotTestHarness) {
+	a.sidebar.sessions.SidebarMenuItems = func(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarMenuItem {
+		h.lastMenuReq = req
+		if req.InTitleBar {
+			return nil
+		}
+		return []stateplugins.SidebarMenuItem{{
 			Key:       "split-open",
 			Placement: stateplugins.SidebarMenuOpenIn,
 			Icon:      icons.Box,
 			Title:     "在分屏中打开",
-			OnClick:   func() { p.openInHits++ },
-		},
+			OnClick:   func() { h.openInHits++ },
+		}}
 	}
-}
-
-func (p *hostSlotTestPlugin) InterceptSessionClick(sessionID string, mods ui.Modifiers) bool {
-	if mods&(ui.Cmd|ui.Alt) != 0 {
-		p.intercepted = append(p.intercepted, sessionID)
-		return true
+	a.sidebar.rail.InterceptSidebarClick = func(sessionID string, mods ui.Modifiers) bool {
+		if mods&(ui.Cmd|ui.Alt) != 0 {
+			h.intercepted = append(h.intercepted, sessionID)
+			return true
+		}
+		return false
 	}
-	return false
-}
-
-func (p *hostSlotTestPlugin) CmdKEntries(_ string, _ locales.Messages) []stateplugins.PluginCmdKEntry {
-	return []stateplugins.PluginCmdKEntry{
-		{
+	a.desktop.overlays.CmdKEntries = func(_ string, _ locales.Messages) []stateplugins.PluginCmdKEntry {
+		return []stateplugins.PluginCmdKEntry{{
 			ID:       "split-toggle",
 			Group:    "分屏",
 			Title:    "切换双屏布局",
 			Keywords: []string{"host-slot-split"},
 			Icon:     icons.Box,
-			Run:      func() { p.cmdKHits++ },
-		},
+			Run:      func() { h.cmdKHits++ },
+		}}
 	}
-}
-
-func (p *hostSlotTestPlugin) SlashCommands(locales.Messages) []commands.Entry { return nil }
-
-func (p *hostSlotTestPlugin) HandleGlobalShortcut(_ string) bool {
-	if ui.Current() == nil {
+	a.desktop.windows.HandlePluginGlobalShortcut = func(_ string) bool {
+		if ui.Current() == nil {
+			return false
+		}
+		ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
+			h.shortcutHits++
+		})
 		return false
 	}
-	ui.Shortcut(ui.Cmd, ui.KeyBackslash, func() {
-		p.shortcutHits++
-	})
-	return false
-}
-
-func (p *hostSlotTestPlugin) OnSessionEvent(ev stateplugins.SessionEvent) {
-	p.mu.Lock()
-	p.events = append(p.events, ev)
-	p.mu.Unlock()
-}
-
-func registerHostSlotTestPlugin(t *testing.T, a *state.App, plug stateplugins.BuiltinPlugin) *stateplugins.Registry {
-	t.Helper()
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(plug); err != nil {
-		t.Fatalf("Register failed: %v", err)
+	origPublish := a.sessions.PublishSessionLifecycle
+	a.sessions.PublishSessionLifecycle = func(kind, sessionID, paneID string) {
+		h.mu.Lock()
+		h.focusEvents = append(h.focusEvents, struct{ kind, sid, paneID string }{kind: kind, sid: sessionID, paneID: paneID})
+		h.mu.Unlock()
+		if origPublish != nil {
+			origPublish(kind, sessionID, paneID)
+		}
 	}
-	reg.ConfigureEnabled(func(_ string, def bool) bool { return def })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatalf("ActivateAll failed: %v", err)
-	}
-	a.RT.Ext.Plugins = reg
 	a.Signals.Notify()
-	return reg
 }
 
 func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
-	plug := &hostSlotTestPlugin{id: "plume.host-slot-test"}
-	registerHostSlotTestPlugin(t, &h.app.App, plug)
+	slots := &hostSlotTestHarness{}
+	attachHostSlotTestHooks(h.app, slots)
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "会话甲", []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "你好甲"}}, Timestamp: now - 2000}})
@@ -135,8 +99,8 @@ func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 		t.Fatalf("Cmd+Click 会话乙失败: %v", clickErr)
 	}
 	h.settle()
-	if len(plug.intercepted) != 1 || plug.intercepted[0] != s2.ID || h.app.CurrentID != s1.ID {
-		t.Fatalf("Cmd+Click 应由插件拦截且不切主会话：intercepted=%v cur=%q", plug.intercepted, h.app.CurrentID)
+	if len(slots.intercepted) != 1 || slots.intercepted[0] != s2.ID || h.app.CurrentID != s1.ID {
+		t.Fatalf("Cmd+Click 应由插件拦截且不切主会话：intercepted=%v cur=%q", slots.intercepted, h.app.CurrentID)
 	}
 
 	// 2. SidebarMenuOpenIn 注入与点击执行。
@@ -144,15 +108,15 @@ func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 	h.app.SessionList.Menu.OpenInSubmenu = true
 	h.app.Signals.Notify()
 	h.settle()
-	if plug.lastMenuReq.InTitleBar {
+	if slots.lastMenuReq.InTitleBar {
 		t.Fatal("侧栏菜单应传 InTitleBar=false")
 	}
 	if err := h.tester.Click("在分屏中打开"); err != nil {
 		t.Fatalf("点击插件打开方式子菜单项失败: %v", err)
 	}
 	h.settle()
-	if plug.openInHits != 1 {
-		t.Fatalf("点击插件子菜单项应执行回调，got=%d", plug.openInHits)
+	if slots.openInHits != 1 {
+		t.Fatalf("点击插件子菜单项应执行回调，got=%d", slots.openInHits)
 	}
 
 	// 3. CmdKEntries 合并、关键字检索与点击执行。
@@ -165,23 +129,23 @@ func TestHostSlotsSidebarMenuClickCmdKAndShortcuts(t *testing.T) {
 		t.Fatalf("Cmd+K 未命中插件命令条目：%v", err)
 	}
 	h.settle()
-	if plug.cmdKHits != 1 || h.app.MainWindow().CmdK.Open {
-		t.Fatalf("点击插件 Cmd+K 条目应执行并关闭面板：hits=%d open=%v", plug.cmdKHits, h.app.MainWindow().CmdK.Open)
+	if slots.cmdKHits != 1 || h.app.MainWindow().CmdK.Open {
+		t.Fatalf("点击插件 Cmd+K 条目应执行并关闭面板：hits=%d open=%v", slots.cmdKHits, h.app.MainWindow().CmdK.Open)
 	}
 
-	// 4. HandleGlobalShortcut 派发及模态弹窗门控。
+	// 4. HandlePluginGlobalShortcut 派发及模态弹窗门控。
 	h.tester.Key(ui.Cmd, ui.KeyBackslash)
 	h.settle()
-	if plug.shortcutHits != 1 {
-		t.Fatalf("Cmd+\\ 应派发到插件 HandleGlobalShortcut，got=%d", plug.shortcutHits)
+	if slots.shortcutHits != 1 {
+		t.Fatalf("Cmd+\\ 应派发到插件 HandlePluginGlobalShortcut，got=%d", slots.shortcutHits)
 	}
 	h.app.Settings.SettingsOpen = true
 	h.app.Signals.Notify()
 	h.settle()
 	h.tester.Key(ui.Cmd, ui.KeyBackslash)
 	h.settle()
-	if plug.shortcutHits != 1 {
-		t.Fatalf("设置弹窗打开时应门控插件全局快捷键，got=%d", plug.shortcutHits)
+	if slots.shortcutHits != 1 {
+		t.Fatalf("设置弹窗打开时应门控插件全局快捷键，got=%d", slots.shortcutHits)
 	}
 	h.app.Settings.SettingsOpen = false
 	h.app.Signals.Notify()
@@ -252,8 +216,8 @@ func TestHostSlotsStageLayoutTakeoverAndFallback(t *testing.T) {
 func TestOpenSessionSplitFocusSwapAndBlankAutoCollapse(t *testing.T) {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
-	plug := &hostSlotTestPlugin{id: "plume.host-open-session"}
-	registerHostSlotTestPlugin(t, &h.app.App, plug)
+	slots := &hostSlotTestHarness{}
+	attachHostSlotTestHooks(h.app, slots)
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "会话一", []llm.Message{{Role: llm.RoleUser, Content: []llm.Content{{Type: "text", Text: "1"}}, Timestamp: now - 3000}})
@@ -273,7 +237,7 @@ func TestOpenSessionSplitFocusSwapAndBlankAutoCollapse(t *testing.T) {
 	h.app.Composer.Panes.OpenSecondary(s2.ID)
 	h.app.Composer.Panes.SetActive(pane.PrimaryID)
 
-	// 1. openSession(s2) 命中另一分屏：原地切焦而不破坏分屏、不重复打开 s2、同步面板并广播 EventPaneFocusChanged。
+	// 1. openSession(s2) 命中另一分屏：原地切焦而不破坏分屏、不重复打开 s2、同步面板并广播 pane.focus_changed。
 	h.app.sessions.OpenSession(s2.ID)
 	if !h.app.Composer.Panes.IsSplit() {
 		t.Fatal("命中另一分屏时不应破坏双分屏状态")
@@ -293,16 +257,16 @@ func TestOpenSessionSplitFocusSwapAndBlankAutoCollapse(t *testing.T) {
 	if activeTab := h.app.ActivePanelTab(); activeTab == nil || activeTab.Kind != state.PanelStart || activeTab.Id == 101 {
 		t.Fatalf("切焦到无标签的 s2 后应补齐 s2 独立开始页标签，实际 %+v", activeTab)
 	}
-	plug.mu.Lock()
-	var focusEv *stateplugins.SessionEvent
-	for i := range plug.events {
-		if plug.events[i].Kind == stateplugins.EventPaneFocusChanged {
-			ev := plug.events[i]
+	slots.mu.Lock()
+	var focusEv *struct{ kind, sid, paneID string }
+	for i := range slots.focusEvents {
+		if slots.focusEvents[i].kind == "pane.focus_changed" {
+			ev := slots.focusEvents[i]
 			focusEv = &ev
 		}
 	}
-	plug.mu.Unlock()
-	if focusEv == nil || focusEv.SessionID != s2.ID || focusEv.PaneID != pane.SecondaryID {
+	slots.mu.Unlock()
+	if focusEv == nil || focusEv.sid != s2.ID || focusEv.paneID != pane.SecondaryID {
 		t.Fatalf("原地切焦应发布 pane.focus_changed 事件，实际 %+v", focusEv)
 	}
 

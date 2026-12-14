@@ -130,6 +130,9 @@ func (rt *Runtime) DeleteSessionMCPBridge(sessionID string) {
 
 // PluginMCPTransport 为插件声明或动态登记的连接器复用受控进程通道与域名/SSRF 网络护栏。
 func (rt *Runtime) PluginMCPTransport(server store.ServerConfig, _ []string, _ []string, _ func(string), auth *oauth.Authorizer) (transport.Transport, error) {
+	if rt == nil || rt.host == nil {
+		return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "connector owner is disabled or unavailable")
+	}
 	var caller capgate.CallerIdentity
 	found := false
 	for _, entry := range rt.host.List().Plugins {
@@ -137,22 +140,6 @@ func (rt *Runtime) PluginMCPTransport(server store.ServerConfig, _ []string, _ [
 			caller = capgate.CallerIdentity{PluginID: entry.ID, Capabilities: entry.Capabilities}
 			found = true
 			break
-		}
-	}
-	if !found && pluginapi.IsBuiltinNamespace(server.Plugin) {
-		rt.mu.RLock()
-		enabled := rt.hostServices.BuiltinEnabled
-		var original store.ServerConfig
-		for _, entry := range rt.dynamicMCP[server.Plugin] {
-			if entry.config.ID == server.ID {
-				original = entry.config
-				break
-			}
-		}
-		rt.mu.RUnlock()
-		if original.ID != "" && enabled != nil && enabled(server.Plugin) {
-			caller = capgate.CallerIdentity{PluginID: server.Plugin, Capabilities: []pluginapi.CapabilityGrant{builtinConnectorGrant(original)}}
-			found = true
 		}
 	}
 	if !found {

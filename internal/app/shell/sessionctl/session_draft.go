@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	deskmedia "plume/internal/app/desktop/media"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -117,7 +116,7 @@ func (s *Controller) DisposeSessionView(view *state.SessionView) {
 		view.TitleCancel = nil
 	}
 	if !wasDisposed && view.Id != "" {
-		shellbuiltin.PublishSessionClosed(a, view.Id)
+		s.publishSessionMetaEvent("session.closed", view.Id, "")
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainOverlays)
 }
@@ -138,9 +137,17 @@ func (s *Controller) ClearSessionConfirmModals(targetID string) {
 	}
 }
 
-// NotifySessionSwitched 向内置插件发布会话切换事件。
+// NotifySessionSwitched 向插件微内核发布会话切换生命周期事件。
 func (s *Controller) NotifySessionSwitched(prevID, nextID string) {
-	shellbuiltin.PublishSessionSwitch(s.App, prevID, nextID)
+	if prevID == nextID {
+		return
+	}
+	if prevID != "" {
+		s.publishSessionMetaEvent("session.closed", prevID, "")
+	}
+	if nextID != "" {
+		s.publishSessionMetaEvent("session.opened", nextID, "")
+	}
 }
 
 // AddQuote 追加一条对话引用签（支持多引用，来自划词引用或整条消息引用）。

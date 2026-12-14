@@ -36,6 +36,7 @@ import (
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
 	statewf "plume/internal/app/state/workflow"
@@ -75,6 +76,7 @@ func (a *app) wireChatHosts() {
 	}
 
 	a.chat.filelink = chatfilelink.Host{
+		IsPluginEnabled:       a.isPluginEnabled,
 		NotifyPopoutWindows:   notifyPopout,
 		OpenFilePreviewAtLine: openFilePreviewAtLine,
 		OpenURL:               a.openURL,
@@ -94,6 +96,9 @@ func (a *app) wireChatHosts() {
 	}
 	a.chat.markdown = chatmd.Host{
 		FileLink:                  &a.chat.filelink,
+		IsPluginEnabled:           a.isPluginEnabled,
+		MatchCodeBlock:            func(req stateplugins.CodeBlockReq) bool { return a.extUI != nil && a.extUI.MatchCodeBlock(req) },
+		BuildCodeBlock:            func(req stateplugins.CodeBlockReq) bool { return a.extUI != nil && a.extUI.BuildCodeBlock(req) },
 		DismissChoiceCard:         func(sid, cardKey string) { turnhost.DismissChoiceCard(s, sid, cardKey) },
 		OpenFilePreviewAtLine:     openFilePreviewAtLine,
 		OnPluginCodeBlockRendered: a.recordVisiblePluginCodeBlock,
@@ -141,10 +146,16 @@ func (a *app) wireChatHosts() {
 		RequestDeliveryUndo: func(sid, cwd, turnKey, singlePath string, changeIDs []string) {
 			turnhost.RequestDeliveryUndo(s, sid, cwd, turnKey, singlePath, changeIDs)
 		},
-		ResolvePlanApproval: func(id string, reply statewf.PlanReply) { turnhost.ResolvePlanApproval(s, id, reply) },
-		RetryTurnFromTodo:   s.RequestRetryConfirmation,
-		StopCurrent:         a.turns.StopCurrent,
-		StopSession:         a.turns.StopSession,
+		ResolvePlanApproval: func(id string, reply statewf.PlanReply) {
+			turnhost.ResolvePlanApproval(s, &a.turnHost, id, reply)
+		},
+		RetryTurnFromTodo: s.RequestRetryConfirmation,
+		StopCurrent:       a.turns.StopCurrent,
+		StopSession:       a.turns.StopSession,
+		MatchToolCard:     a.matchToolCard,
+		BuildToolCard:     a.buildToolCard,
+		MatchDeliveryRow:  a.matchDeliveryRow,
+		BuildDeliveryRow:  a.buildDeliveryRow,
 	}
 	a.chat.tools = chattools.Host{
 		Markdown: &a.chat.markdown,
@@ -161,15 +172,21 @@ func (a *app) wireChatHosts() {
 		OpenTasksPanel:          func(id string) { panelframe.OpenTasksPanel(s, &a.panels.frame, id) },
 		PanelFocusWithin:        func() bool { return panelframe.PanelFocusWithin(s) },
 		RefreshProjectConfigFor: func(cwd string) { sidebarproj.RefreshProjectConfigFor(s, &a.sidebar.projects, cwd) },
-		ResolveAskUser:          func(id string, reply statewf.AskUserReply) { turnhost.ResolveAskUser(s, id, reply) },
-		ResolvePlanApproval:     func(id string, reply statewf.PlanReply) { turnhost.ResolvePlanApproval(s, id, reply) },
+		ResolveAskUser:          func(id string, reply statewf.AskUserReply) { turnhost.ResolveAskUser(s, &a.turnHost, id, reply) },
+		ResolvePlanApproval:     func(id string, reply statewf.PlanReply) { turnhost.ResolvePlanApproval(s, &a.turnHost, id, reply) },
 		SessionTitleByID:        a.sessions.SessionTitleByID,
+		MatchRequestCard:        a.matchRequestCard,
+		BuildRequestCard:        a.buildRequestCard,
+		CleanupRequestCard:      a.cleanupRequestCard,
 	}
 	a.chat.running = chatrun.Host{
 		ModelMenu: &a.chat.modelmenu,
 		BuildComposer: func(centered bool) {
 			chatcomposer.BuildComposer(s, &a.chat.composer, centered)
 		},
+		HasWelcomeLine:     a.hasWelcomeLine,
+		CurrentWelcomeLine: a.currentWelcomeLine,
+		RefreshWelcomeLine: a.refreshWelcomeLine,
 	}
 	a.chat.composer = a.buildComposerHost(notifyPopout, openFilePreview, mediaThumb, paneSID)
 	a.chat.transcript = chattranscript.Host{
@@ -218,8 +235,10 @@ func (a *app) wireChatHosts() {
 		},
 		SyncVisiblePluginCards: a.syncVisiblePluginCards,
 		TaskProjection:         a.newCollabTaskProjection(),
+		SelectedTaskID:         func(string) string { return "" },
 		OnOpenTask:             a.openSubagentTask,
 		OnStopTask:             a.stopSubagentTask,
+		PluginSlotsHost:        a.chatTranscriptPluginSlots(),
 	}
 	a.sessions.ChatComposer = &a.chat.composer
 	a.turns.ChatComposer = &a.chat.composer
@@ -296,6 +315,7 @@ func (a *app) buildComposerHost(
 			RemoveQueueItem:               a.turns.RemoveQueueItem,
 			EditQueueItem:                 a.turns.EditQueueItem,
 		},
+		PluginSlotsHost: a.chatComposerPluginSlots(),
 	}
 }
 
@@ -586,37 +606,6 @@ func (a *app) openSideChatSession(parentID, sideID string) {
 	a.invokeCollabUIRPCAsync(collabsidechat.PluginID, prefs.CanonicalPanelKindSideChat, pid, "sidechat.open_session", map[string]any{
 		"parentSessionId": pid, "sideSessionId": strings.TrimSpace(sideID),
 	})
-}
-
-// sideChatDefaultModel 返回侧边聊天插件默认模型与启用状态（纯本地偏好读取，零阻塞主线程）。
-func (a *app) sideChatDefaultModel() (string, bool) {
-	if a == nil {
-		return "", false
-	}
-	var cfg collabsidechat.Settings
-	_ = a.Prefs.LoadPluginSettings(collabsidechat.PluginID, &cfg)
-	return strings.TrimSpace(cfg.DefaultModelID), a.isCollabPluginEnabled(collabsidechat.PluginID)
-}
-
-// setSideChatDefaultModel 更新并持久化侧边聊天默认模型，同时异步同步至纯契约插件 KV。
-func (a *app) setSideChatDefaultModel(modelID string) error {
-	if a == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(modelID)
-	var cfg collabsidechat.Settings
-	_ = a.Prefs.LoadPluginSettings(collabsidechat.PluginID, &cfg)
-	cfg.DefaultModelID = trimmed
-	if err := a.Prefs.SavePluginSettings(collabsidechat.PluginID, cfg); err != nil {
-		return err
-	}
-	a.SavePreferences()
-	if a.isCollabPluginEnabled(collabsidechat.PluginID) {
-		a.invokeCollabUIRPCAsync(collabsidechat.PluginID, collabsidechat.SettingsSlotID, "", "sidechat.set_default_model", map[string]any{
-			"defaultModelId": trimmed,
-		})
-	}
-	return nil
 }
 
 // onCollabSubsessionPluginDisabled 在三套轨道一协作插件停用时清理可能残留的宿主原生面板标签。

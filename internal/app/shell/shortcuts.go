@@ -33,7 +33,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *app) resolvePageToolbarFn(_ ui.Reader[theme.Palette], _ stateplugins.RailPageContributor) func() {
+func (a *app) resolvePageToolbarFn(_ ui.Reader[theme.Palette]) func() {
 	if a.AgentRuntime.SidebarNav.IsExtensions() {
 		return func() { turnhost.BuildExtensionsTopBar(&a.App, &a.turnHost) }
 	}
@@ -41,16 +41,6 @@ func (a *app) resolvePageToolbarFn(_ ui.Reader[theme.Palette], _ stateplugins.Ra
 }
 
 func (a *app) buildMainSessionToolbar(palRes ui.Reader[theme.Palette], stageW float32) {
-	m := locales.In(ui.Untrack(ui.Current().Locale))
-	if a.RT.Ext.Plugins != nil && a.CurrentID != "" {
-		for _, plug := range a.RT.Ext.Plugins.EnabledPlugins() {
-			if tc, ok := plug.(interface {
-				BuildSessionToolbar(locales.Messages, string)
-			}); ok {
-				tc.BuildSessionToolbar(m, a.CurrentID)
-			}
-		}
-	}
 	if a.extUI != nil && a.CurrentID != "" {
 		a.extUI.BuildSessionToolbar(a.CurrentID)
 	}
@@ -131,8 +121,8 @@ func (a *app) registerGlobalShortcuts() {
 		return !modalOpen() && mainWin.ActivePluginRailPage == ""
 	}, func() {
 		ui.DynamicOn(a.Signals.Signal(kit.DomainPlugins).Get, func(uint64) {
-			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-				a.RT.Ext.Plugins.HandleGlobalShortcut(a.ActiveSessionID())
+			if a.desktop.windows.HandlePluginGlobalShortcut != nil {
+				a.desktop.windows.HandlePluginGlobalShortcut(a.ActiveSessionID())
 			}
 		})
 	})
@@ -235,7 +225,7 @@ func (a *app) registerGlobalShortcuts() {
 			case inPlugin:
 				a.LeavePluginRailPage()
 				a.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
-			case !inExt && a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized && !panelframe.PanelConsumesEscape(&a.App):
+			case !inExt && a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized && !panelframe.PanelConsumesEscapeWithHost(&a.App, &a.panels.frame):
 				panelframe.SetPanelMaximized(&a.App, false)
 			case !inExt && !panelframe.PanelFocusWithin(&a.App) && a.Composer.InputHistoryCursor < 0 && !chattools.HasActiveHumanCardForCurrent(&a.App):
 				a.turns.StopCurrent()
@@ -334,6 +324,7 @@ type externalCommandMentionBridge struct {
 	mentionCache  atomic.Pointer[extMentionSnapshot]
 	mentionIssued atomic.Pointer[extMentionReq]
 	mentionSeq    atomic.Uint64
+	mentionVer    atomic.Uint64
 }
 
 func (b *externalCommandMentionBridge) invalidate() {
@@ -341,7 +332,36 @@ func (b *externalCommandMentionBridge) invalidate() {
 		b.cmdEpoch.Add(1)
 		b.mentionCache.Store(nil)
 		b.mentionIssued.Store(nil)
+		b.mentionVer.Add(1)
 	}
+}
+
+func (b *externalCommandMentionBridge) hasCommandProviders() bool {
+	return b != nil && b.pluginRT != nil && b.pluginRT.CommandHub() != nil
+}
+
+func (b *externalCommandMentionBridge) hasMentionProviders() bool {
+	return b != nil && b.pluginRT != nil && b.pluginRT.MentionHub() != nil
+}
+
+func (b *externalCommandMentionBridge) mentionRevision() uint64 {
+	if b == nil {
+		return 0
+	}
+	return b.mentionVer.Load()
+}
+
+func (b *externalCommandMentionBridge) hasCommand(prefix, name string) bool {
+	raw, clean := strings.TrimSpace(name), strings.TrimLeft(strings.TrimSpace(name), "/$")
+	if clean == "" {
+		return false
+	}
+	for _, e := range b.listCommands() {
+		if strings.EqualFold(e.FullName(), raw) || (e.Prefix == prefix && strings.EqualFold(e.Name, clean)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *externalCommandMentionBridge) listCommands() []extproviders.CommandEntry {

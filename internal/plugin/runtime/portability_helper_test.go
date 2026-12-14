@@ -102,13 +102,13 @@ func installOfficialSignedPlumePlugin(
 	return pluginDir
 }
 
-func findCatalogSnapshotEntry(rt *Runtime, pluginID string) (ExternalPluginEntry, bool) {
+func findCatalogSnapshotEntry(rt *Runtime, pluginID string) (PluginEntry, bool) {
 	for _, e := range rt.CatalogSnapshot() {
 		if e.ID == pluginID {
 			return e, true
 		}
 	}
-	return ExternalPluginEntry{}, false
+	return PluginEntry{}, false
 }
 
 // assertOfficialMarketSupersedesBuiltin 断言官方签名高版本市场包已接替内置契约插件，

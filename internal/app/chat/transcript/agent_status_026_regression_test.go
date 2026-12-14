@@ -28,12 +28,12 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type spyRoundStatusPlugin struct {
-	spyTranscriptStatusPlugin
+type spyRoundStatusSlots struct {
+	spyTranscriptStatusSlots
 	groups []stateplugins.TranscriptStatusGroup
 }
 
-func (p *spyRoundStatusPlugin) TranscriptStatusGroups(sessionID string, isChild bool, _ []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
+func (p *spyRoundStatusSlots) TranscriptStatusGroups(sessionID string, isChild bool, _ []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
 	if isChild || sessionID == "" || !p.hasStatus.Load() {
 		return nil
 	}
@@ -52,29 +52,26 @@ func indexOfItemKind(items []state.TranscriptItem, kind state.TranscriptItemKind
 func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *testing.T) {
 	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
 
-	makeHarness := func(withStatus bool, groups []stateplugins.TranscriptStatusGroup) (*state.App, *view, *spyRoundStatusPlugin) {
+	makeHarness := func(withStatus bool, groups []stateplugins.TranscriptStatusGroup) (*state.App, *view, *spyRoundStatusSlots) {
 		a := newWiringTestApp()
 		a.Prefs.ShowThinking = true
-		reg := stateplugins.NewRegistry()
 		a.RT = state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
-		a.RT.Ext.Plugins = reg
 		t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 
-		spy := &spyRoundStatusPlugin{
-			spyTranscriptStatusPlugin: spyTranscriptStatusPlugin{
+		spy := &spyRoundStatusSlots{
+			spyTranscriptStatusSlots: spyTranscriptStatusSlots{
 				openSig: ui.NewSignal(false),
 				snapSig: ui.NewSignal(&agentstatus.Snapshot{State: agentstatus.StateWorking, Headline: "2 个子智能体运行中"}),
 			},
 			groups: groups,
 		}
 		spy.hasStatus.Store(withStatus)
-		if err := reg.Register(spy); err != nil {
-			t.Fatal(err)
-		}
-		if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-			t.Fatal(err)
-		}
-		return a, newView(a, &Host{}), spy
+		return a, newView(a, &Host{
+			PluginSlotsHost: PluginSlotsHost{
+				TranscriptStatusGroups: spy.TranscriptStatusGroups,
+				BuildTranscriptStatus:  spy.BuildTranscriptStatus,
+			},
+		}), spy
 	}
 
 	// 场景 1：运行态（busy）下末行分别为 ItemReply / ItemToolGroup / ItemThinking / ItemUser，
@@ -294,9 +291,7 @@ func TestIssue026LogicalOrderRunningStatusAboveTailAndIdleStatusAboveFooter(t *t
 
 func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t *testing.T) {
 	a := newWiringTestApp()
-	reg := stateplugins.NewRegistry()
 	a.RT = state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
-	a.RT.Ext.Plugins = reg
 	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 
 	initSnap := &agentstatus.Snapshot{
@@ -309,8 +304,8 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 			{ID: "sa-2", Title: "核验点阵脉冲", Role: "verify", Avatar: display.Avatar{Color: "violet"}, MascotState: mascot.StateThinking, State: agentstatus.StateWorking},
 		},
 	}
-	spy := &spyRoundStatusPlugin{
-		spyTranscriptStatusPlugin: spyTranscriptStatusPlugin{
+	spy := &spyRoundStatusSlots{
+		spyTranscriptStatusSlots: spyTranscriptStatusSlots{
 			openSig: ui.NewSignal(false),
 			snapSig: ui.NewSignal(initSnap),
 		},
@@ -319,12 +314,6 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 		},
 	}
 	spy.hasStatus.Store(true)
-	if err := reg.Register(spy); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
 
 	now := time.Now()
 	sv := &state.SessionView{
@@ -356,7 +345,13 @@ func TestIssue026RenderedGeometryCapsuleStrictlyAboveRunningTailAndIdleFooter(t 
 
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
-	h := &Host{Composer: &composer.Host{}}
+	h := &Host{
+		Composer: &composer.Host{},
+		PluginSlotsHost: PluginSlotsHost{
+			TranscriptStatusGroups: spy.TranscriptStatusGroups,
+			BuildTranscriptStatus:  spy.BuildTranscriptStatus,
+		},
+	}
 
 	tt := ui.NewTester(func() {
 		theme.With(p, func() {

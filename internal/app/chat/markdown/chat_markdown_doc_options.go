@@ -40,7 +40,7 @@ func (a *view) configureDocumentMarkdownOptions(opts *markdown.Options, p theme.
 		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
 			shiftHeld := a.currentWindow().ShiftHeld
 			if a.host.OpenURL != nil && !strings.HasPrefix(dest, "mailto:") && !shiftHeld &&
-				((a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.IsEnabled("plume.browser")) || a.hasOpenExternalURL()) {
+				((a.host.IsPluginEnabled != nil && a.host.IsPluginEnabled("plume.browser")) || a.hasOpenExternalURL()) {
 				if err := a.host.OpenURL(dest, a.activeSessionID(), shiftHeld); err != nil {
 					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}

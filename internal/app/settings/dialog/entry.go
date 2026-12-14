@@ -19,6 +19,7 @@ import (
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/settings/storage"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
@@ -29,12 +30,23 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+// PluginSlotsHost 定义设置页所需的统一插件目录、启停控制、设置主体挂载与左侧动态导航窄回调契约。
+type PluginSlotsHost struct {
+	Catalog            func(m locales.Messages) []stateplugins.PluginOverview
+	SetEnabled         func(pluginID string, enabled bool) error
+	IsEnabled          func(pluginID string) bool
+	HasSettings        func(pluginID string) bool
+	BuildSettings      func(pluginID string, m locales.Messages)
+	SettingsNavEntries func(m locales.Messages) []stateplugins.SettingsNavEntry
+}
+
 // Host 定义设置弹窗主容器与常规/归档/扩展子页所需的跨大域回调契约。
 type Host struct {
 	Appearance *appearance.Host
 	Models     *models.Host
 	Providers  *setproviders.Host
 	Storage    *storage.Host
+	Plugins    *PluginSlotsHost
 
 	ChangeLocale                      func(tag string)
 	CurrentChosenLocale               func() string
@@ -68,7 +80,7 @@ type Host struct {
 	webSearch       *searchset.WebSearchState
 	index           *searchset.IndexState
 	memory          *memset.State
-	plugins         *pluginsview.State
+	pluginsView     *pluginsview.State
 }
 
 func (h *Host) orEmpty() *Host {
@@ -152,10 +164,10 @@ func (h *Host) pluginsState() *pluginsview.State {
 	if h == nil {
 		return pluginsview.NewState()
 	}
-	if h.plugins == nil {
-		h.plugins = pluginsview.NewState()
+	if h.pluginsView == nil {
+		h.pluginsView = pluginsview.NewState()
 	}
-	return h.plugins
+	return h.pluginsView
 }
 
 type view struct {
@@ -329,7 +341,7 @@ func BuildSetupStatusBar(a *state.App) {
 	newView(a, nil).buildSetupStatusBar()
 }
 
-// BuildSettingsExtOverlays 渲染 Phase 6 钩子、网页搜索、索引库、默认模型、记忆与插件设置页的子浮层。
+// BuildSettingsExtOverlays 渲染 Phase 6 钩子、网页搜索、索引库、默认模型与记忆设置页的子浮层。
 func BuildSettingsExtOverlays(a *state.App, h *Host) {
 	newView(a, h).buildExtSettingsOverlays()
 }
@@ -547,33 +559,12 @@ func isPluginSettingsSection(sec state.SettingsSectionID) bool {
 	return false
 }
 
-func (a *view) hasPluginSettingsChildOverlay() bool {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-		return false
-	}
-	for _, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
-		if soc.HasSettingsOverlay() {
-			return true
-		}
-	}
-	return false
-}
-
-func (a *view) resetPluginSettingsOverlays() {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-		return
-	}
-	for _, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
-		soc.ResetSettingsOverlays()
-	}
-}
-
 func (a *view) activePluginDetailName(m locales.Messages) string {
-	if a.settings.SettingsSection != state.SecPlugins || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a.settings.SettingsSection != state.SecPlugins {
 		return ""
 	}
 	if selectedID := a.pluginsState().SelectedID(); selectedID != "" {
-		for _, item := range a.rt.Ext.Plugins.Catalog(m) {
+		for _, item := range a.pluginCatalog(m) {
 			if item.ID == selectedID && item.HasSettings {
 				return item.Name
 			}

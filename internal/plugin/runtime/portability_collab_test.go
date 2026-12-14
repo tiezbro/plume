@@ -499,10 +499,11 @@ func verifySpawnSessionFlow(
 		Content: []llm.Content{{Type: "text", Text: "Isolated worktree finished cleanly: " + marker}},
 	}), "append spawned assistant message")
 
-	h.rt.EmitHook(ctx, string(pluginapi.EventTurnFinished), map[string]any{
-		"sessionId": childSID,
-		"turnId":    "turn-spawn-" + phaseTag,
-		"outcome":   string(pluginapi.OutcomeCompleted),
+	h.rt.PublishLifecycle(ctx, pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		SessionID: childSID,
+		TurnID:    "turn-spawn-" + phaseTag,
+		Outcome:   pluginapi.OutcomeCompleted,
 	})
 
 	wakeTimer := time.NewTimer(8 * time.Second)
@@ -801,10 +802,11 @@ func verifySubagentsFlow(
 		t.Fatalf("[%s] subagent yield failed: %+v", phaseTag, yieldOut)
 	}
 
-	h.rt.EmitHook(ctx, string(pluginapi.EventTurnFinished), map[string]any{
-		"sessionId": childSID,
-		"turnId":    "turn-subagent-" + phaseTag,
-		"outcome":   string(pluginapi.OutcomeCompleted),
+	h.rt.PublishLifecycle(ctx, pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		SessionID: childSID,
+		TurnID:    "turn-subagent-" + phaseTag,
+		Outcome:   pluginapi.OutcomeCompleted,
 	})
 
 	e2eWaitUntil(t, 8*time.Second, phaseTag+" TaskLedger updated with yielded payload and done state", func() bool {

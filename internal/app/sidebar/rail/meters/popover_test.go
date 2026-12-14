@@ -10,48 +10,33 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 )
 
-type stubContributor struct {
-	items []stateplugins.RailMeterItem
-}
-
-func (sc *stubContributor) RailMeters() []stateplugins.RailMeterItem {
-	return sc.items
-}
-
 func TestPopoverDelegatesToRenderPopoverWithoutHostDuplicateRefresh(t *testing.T) {
-	reg := stateplugins.NewRegistry()
 	actionCount := 0
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: "ext-custom",
-		Contributor: &stubContributor{
-			items: []stateplugins.RailMeterItem{{
-				ID:        "ext:com.acme.tunnel:status",
-				PluginID:  "com.acme.tunnel",
-				SlotID:    "status",
-				Title:     "Tunnel",
-				Subtitle:  "Online",
-				Order:     10,
-				OnRefresh: func() {},
-				RenderPopover: func() {
-					ui.Column().Key("custom-body").Style(s.Width(s.Fill), s.Padding(8, 12, 10, 12), s.Gap(6)).Children(func() {
-						ui.Text("延迟 12ms").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
-						btn := ui.ButtonBase().Key("custom-btn").Style(s.Height(26), s.Padding(0, 8)).Label("重启隧道")
-						btn.Children(func() {
-							ui.Text("重启隧道").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
-						})
-						btn.OnClick(func() { actionCount++ })
-					})
-				},
-			}},
+	items := []state.RailMeterItem{{
+		ID:        "ext:com.acme.tunnel:status",
+		PluginID:  "com.acme.tunnel",
+		SlotID:    "status",
+		Title:     "Tunnel",
+		Subtitle:  "Online",
+		Order:     10,
+		OnRefresh: func() {},
+		RenderPopover: func() {
+			ui.Column().Key("custom-body").Style(s.Width(s.Fill), s.Padding(8, 12, 10, 12), s.Gap(6)).Children(func() {
+				ui.Text("延迟 12ms").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
+				btn := ui.ButtonBase().Key("custom-btn").Style(s.Height(26), s.Padding(0, 8)).Label("重启隧道")
+				btn.Children(func() {
+					ui.Text("重启隧道").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
+				})
+				btn.OnClick(func() { actionCount++ })
+			})
 		},
-	})
+	}}
 
-	a := &state.App{RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{}
+	a := &state.App{}
+	h := &Host{RailMeters: func() []state.RailMeterItem { return items }}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
@@ -91,26 +76,23 @@ func TestPopoverDelegatesToRenderPopoverWithoutHostDuplicateRefresh(t *testing.T
 }
 
 func TestOverflowPopoverUsesGenericStatusLabels(t *testing.T) {
-	reg := stateplugins.NewRegistry()
 	var refreshed, opened string
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: "ext-four",
-		Contributor: &stubContributor{
-			items: []stateplugins.RailMeterItem{
-				{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []stateplugins.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
-				{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []stateplugins.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
-				{
-					ID: "m3", PluginID: "p3", Title: "Svc 3", Subtitle: "v2", Order: 30,
-					Rings:     []stateplugins.RailMeterRing{{Label: "磁盘", RemainingPercent: 18}},
-					OnRefresh: func() { refreshed = "m3" },
-				},
-				{ID: "m4", PluginID: "p4", Title: "Svc 4", Order: 40, Badge: "待机"},
-			},
+	items := []state.RailMeterItem{
+		{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []state.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
+		{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []state.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
+		{
+			ID: "m3", PluginID: "p3", Title: "Svc 3", Subtitle: "v2", Order: 30,
+			Rings:     []state.RailMeterRing{{Label: "磁盘", RemainingPercent: 18}},
+			OnRefresh: func() { refreshed = "m3" },
 		},
-	})
+		{ID: "m4", PluginID: "p4", Title: "Svc 4", Order: 40, Badge: "待机"},
+	}
 
-	a := &state.App{RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{OpenPluginSettings: func(id string) { opened = id }}
+	a := &state.App{}
+	h := &Host{
+		OpenPluginSettings: func(id string) { opened = id },
+		RailMeters:         func() []state.RailMeterItem { return items },
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
@@ -154,19 +136,13 @@ func TestOverflowPopoverUsesGenericStatusLabels(t *testing.T) {
 }
 
 func TestOverflowPopoverEnglishLocale(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: "ext-en",
-		Contributor: &stubContributor{
-			items: []stateplugins.RailMeterItem{
-				{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []stateplugins.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
-				{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []stateplugins.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
-				{ID: "m3", PluginID: "p3", Title: "Svc 3", Order: 30, OnRefresh: func() {}},
-			},
-		},
-	})
-	a := &state.App{RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{}
+	items := []state.RailMeterItem{
+		{ID: "m1", PluginID: "p1", Title: "Svc 1", Order: 10, Rings: []state.RailMeterRing{{Label: "CPU", RemainingPercent: 85}}},
+		{ID: "m2", PluginID: "p2", Title: "Svc 2", Order: 20, Rings: []state.RailMeterRing{{Label: "MEM", RemainingPercent: 70}}},
+		{ID: "m3", PluginID: "p3", Title: "Svc 3", Order: 30, OnRefresh: func() {}},
+	}
+	a := &state.App{}
+	h := &Host{RailMeters: func() []state.RailMeterItem { return items }}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 

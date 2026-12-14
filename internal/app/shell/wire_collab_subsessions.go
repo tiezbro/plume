@@ -5,6 +5,7 @@ package shell
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,7 +20,6 @@ import (
 	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
 	"plume/internal/core/agent"
@@ -28,7 +28,6 @@ import (
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	corescripts "plume/internal/core/workspace/project/scripts"
-	"plume/internal/infra/locales"
 	collabsidechat "plume/internal/plugin/builtin/collab/sidechat"
 	collabspawnsession "plume/internal/plugin/builtin/collab/spawnsession"
 	collabsubagents "plume/internal/plugin/builtin/collab/subagents"
@@ -37,10 +36,7 @@ import (
 	"plume/internal/plugin/runtime/capext"
 )
 
-const (
-	collabRolePolicyHookName         = "plume.collab.role-policy"
-	collabPanelShortcutContributorID = "plume.host-collab-panel-shortcuts"
-)
+const collabRolePolicyHookName = "plume.collab.role-policy"
 
 // registerCollabSubsessionContractPlugins 将三套轨道一纯契约协作插件注册入微内核，并迁移旧版 Prefs 种子。
 func registerCollabSubsessionContractPlugins(a *state.App, rt *pluginruntime.Runtime) error {
@@ -51,11 +47,13 @@ func registerCollabSubsessionContractPlugins(a *state.App, rt *pluginruntime.Run
 	var sideSeed *collabsidechat.Settings
 	if a != nil {
 		var sSpawn collabspawnsession.Settings
-		if a.Prefs.LoadPluginSettings(collabspawnsession.PluginID, &sSpawn) == nil && (sSpawn.Offers != nil || len(sSpawn.Dismissed) > 0) {
+		if ok, err := a.Prefs.DecodeLegacyPluginSetting(collabspawnsession.PluginID, &sSpawn); err == nil && ok &&
+			(sSpawn.Offers != nil || len(sSpawn.Dismissed) > 0) {
 			spawnSeed = &sSpawn
 		}
 		var sSide collabsidechat.Settings
-		if a.Prefs.LoadPluginSettings(collabsidechat.PluginID, &sSide) == nil && (strings.TrimSpace(sSide.DefaultModelID) != "" || sSide.ConfirmCloseTab != nil) {
+		if ok, err := a.Prefs.DecodeLegacyPluginSetting(collabsidechat.PluginID, &sSide); err == nil && ok &&
+			(strings.TrimSpace(sSide.DefaultModelID) != "" || sSide.ConfirmCloseTab != nil) {
 			sideSeed = &sSide
 		}
 	}
@@ -384,13 +382,7 @@ func (a *app) startCollabSubsessionTurn(ctx context.Context, req capext.Subsessi
 			return
 		}
 		view := a.ensureCollabSessionViewOnUI(sid)
-		startFn := a.builtinHost.StartTurn
-		if startFn == nil && a.turns != nil {
-			startFn = a.turns.StartTurn
-		}
-		if startFn != nil {
-			startFn(view, req.Prompt, nil, req.IsContinue && strings.TrimSpace(req.Prompt) == "", mdl)
-		}
+		a.startTurn(view, req.Prompt, nil, req.IsContinue && strings.TrimSpace(req.Prompt) == "", mdl)
 		turnID = fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano())
 	}); err != nil {
 		return "", err
@@ -491,19 +483,12 @@ func (a *app) attachCollabSubsessionsRuntime(_ *pluginruntime.Runtime, store *se
 			}
 		})
 	}
-	unsubTasks, unregShortcuts := a.attachSubagentAutoRevealListener(rt), func() {}
-	if rt.Ext != nil && rt.Ext.Plugins != nil {
-		unregShortcuts = rt.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{
-			ID: collabPanelShortcutContributorID, Priority: 25, Contributor: &collabPanelShortcutContributor{app: a},
-		})
-		a.Signals.Notify(kit.DomainPlugins)
-	}
+	unsubTasks := a.attachSubagentAutoRevealListener(rt)
 	var cleaned atomic.Bool
 	return func() {
 		if !cleaned.CompareAndSwap(false, true) {
 			return
 		}
-		unregShortcuts()
 		unsubTasks()
 		unsubTrunc()
 		unsubDel()
@@ -544,20 +529,10 @@ func (a *app) attachSubagentAutoRevealListener(rt *state.Runtime) func() {
 	})
 }
 
-type collabPanelShortcutContributor struct{ app *app }
-
-var _ stateplugins.CommandContributor = (*collabPanelShortcutContributor)(nil)
-
-func (*collabPanelShortcutContributor) CmdKEntries(string, locales.Messages) []stateplugins.PluginCmdKEntry {
-	return nil
-}
-func (*collabPanelShortcutContributor) SlashCommands(locales.Messages) []commands.Entry { return nil }
-
-func (c *collabPanelShortcutContributor) HandleGlobalShortcut(_ string) bool {
-	if c == nil || c.app == nil {
+func (a *app) handleCollabPanelShortcuts(_ string) bool {
+	if a == nil {
 		return false
 	}
-	a := c.app
 	if a.isCollabPluginEnabled(collabsubagents.PluginID) {
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyU, func() {
 			panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
@@ -575,18 +550,54 @@ func (c *collabPanelShortcutContributor) HandleGlobalShortcut(_ string) bool {
 }
 
 func (a *app) isCollabPluginEnabled(pluginID string) bool {
+	return a.isPluginEnabled(pluginID)
+}
+
+// sideChatDefaultModel 返回侧边聊天插件默认模型与启用状态（直读插件 KV，零阻塞主线程）。
+func (a *app) sideChatDefaultModel() (string, bool) {
 	if a == nil {
-		return false
+		return "", false
 	}
+	var cfg collabsidechat.Settings
 	if rt := a.pluginRT.Load(); rt != nil {
-		for _, e := range rt.CatalogSnapshot() {
-			if e.ID == pluginID {
-				return e.Status == "enabled"
-			}
+		if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &cfg)
 		}
-		return false
 	}
-	return a.Prefs.PluginEnabled(pluginID, true)
+	if strings.TrimSpace(cfg.DefaultModelID) == "" {
+		_, _ = a.Prefs.DecodeLegacyPluginSetting(collabsidechat.PluginID, &cfg)
+	}
+	return strings.TrimSpace(cfg.DefaultModelID), a.isCollabPluginEnabled(collabsidechat.PluginID)
+}
+
+// setSideChatDefaultModel 更新并持久化侧边聊天默认模型至插件 KV，同时异步通知活跃插件实例刷新。
+func (a *app) setSideChatDefaultModel(modelID string) error {
+	if a == nil {
+		return nil
+	}
+	rt := a.pluginRT.Load()
+	if rt == nil {
+		return errors.New("plugin runtime unavailable")
+	}
+	trimmed := strings.TrimSpace(modelID)
+	var cfg collabsidechat.Settings
+	if raw, ok, err := rt.ReadPluginStoreKey(collabsidechat.PluginID, "settings"); err == nil && ok && len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	cfg.DefaultModelID = trimmed
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	if err := rt.WritePluginStoreKey(collabsidechat.PluginID, "settings", raw); err != nil {
+		return err
+	}
+	if a.isCollabPluginEnabled(collabsidechat.PluginID) {
+		a.invokeCollabUIRPCAsync(collabsidechat.PluginID, collabsidechat.SettingsSlotID, "", "sidechat.set_default_model", map[string]any{
+			"defaultModelId": trimmed,
+		})
+	}
+	return nil
 }
 
 func isPluginStateSyncTopic(topic string) bool {

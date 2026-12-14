@@ -45,6 +45,9 @@ type Host struct {
 	ResolveAskUser          func(id string, reply statewf.AskUserReply)
 	ResolvePlanApproval     func(id string, reply statewf.PlanReply)
 	SessionTitleByID        func(id string) string
+	MatchRequestCard        func(stateplugins.RequestCardReq) bool
+	BuildRequestCard        func(stateplugins.RequestCardReq) bool
+	CleanupRequestCard      func(requestID string)
 
 	askDrafts map[string]*askCardDraft
 }
@@ -236,6 +239,11 @@ func BuildToolGroupForLive(
 	newView(a, h).buildToolGroupReactive(sv, cp, groupKey, readMembers, readTailLive)
 }
 func CancelApproval(a *state.App, id string) { newView(a, nil).cancelApproval(id) }
+
+// CancelApprovalWithHost 取消指定审批并通过 Host 回调清理对应插件请求卡片。
+func CancelApprovalWithHost(a *state.App, h *Host, id string) {
+	newView(a, h).cancelApproval(id)
+}
 func EnqueueApproval(a *state.App, req agent.ApprovalRequest, respCh chan agent.ApprovalDecision, expiresAt time.Time) {
 	newView(a, nil).enqueueApproval(req, respCh, expiresAt)
 }
@@ -253,6 +261,11 @@ func RequestPermissionModeChange(a *state.App, h *Host, mode agent.PermissionMod
 }
 func ResolveApproval(a *state.App, id string, dec agent.ApprovalDecision) {
 	newView(a, nil).resolveApproval(id, dec)
+}
+
+// ResolveApprovalWithHost 结算指定审批决策并通过 Host 回调清理对应插件请求卡片。
+func ResolveApprovalWithHost(a *state.App, h *Host, id string, dec agent.ApprovalDecision) {
+	newView(a, h).resolveApproval(id, dec)
 }
 
 // ToolLineExpandField 描述外部插件 ToolLineRule 求值返回的单个展开详情键值字段。
@@ -399,16 +412,16 @@ func (a *view) baseRequestCardReq(cp *state.ChatPane, pa *state.PendingApproval)
 }
 
 func (a *view) hasPluginRequestCardMatch(cp *state.ChatPane, pa *state.PendingApproval) bool {
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || a.isProtectedRequestCard(pa) {
+	if a == nil || a.host.MatchRequestCard == nil || a.isProtectedRequestCard(pa) {
 		return false
 	}
 	_ = a.signals.Watch(kit.DomainPlugins)
-	return a.rt.Ext.Plugins.FindRequestCardContributor(a.baseRequestCardReq(cp, pa)) != nil
+	return a.host.MatchRequestCard(a.baseRequestCardReq(cp, pa))
 }
 
 func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingApproval, srcLabel string, readExtra func() int, hostManagedMotion bool) bool {
 	// 核心审批判定会顺带按应用语言组装风险说明，但结果与语言无关：Untrack 求值，避免构建体内读语言触发整窗重建。
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || ui.Untrack(func() bool { return a.isProtectedRequestCard(pa) }) {
+	if a == nil || a.host.MatchRequestCard == nil || a.host.BuildRequestCard == nil || ui.Untrack(func() bool { return a.isProtectedRequestCard(pa) }) {
 		return false
 	}
 	req := a.baseRequestCardReq(cp, pa)
@@ -437,8 +450,7 @@ func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingAp
 	req.BuildFallback = func() {}
 	req.HostManagedMotion = hostManagedMotion
 	req.Popout, req.WindowID, req.NewWebView = a.resolveWebViewTarget(cp)
-	rc := a.rt.Ext.Plugins.FindRequestCardContributor(req)
-	if rc == nil {
+	if !a.host.MatchRequestCard(req) {
 		return false
 	}
 	rendered, wrapAttrs := false, []s.Attr{s.Width(s.Fill)}
@@ -450,7 +462,7 @@ func (a *view) tryBuildPluginRequestCard(cp *state.ChatPane, pa *state.PendingAp
 		if srcLabel != "" {
 			buildApprovalSourceBadge(paneScopedKey(cp, "approval-src-"+pa.Req.ID), srcLabel)
 		}
-		rendered = rc.BuildRequestCard(req)
+		rendered = a.host.BuildRequestCard(req)
 	})
 	if rendered && !hostManagedMotion {
 		pal := theme.Reader()

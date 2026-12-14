@@ -10,13 +10,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
-	"plume/internal/ui/tokens/icons"
 )
 
 func assertCleanSessionSignals(t *testing.T, tester *ui.Tester) {
@@ -31,25 +29,6 @@ func assertCleanSessionSignals(t *testing.T, tester *ui.Tester) {
 		t.Fatalf("存在无依赖静态 Effect StaticEffects=%v", se)
 	}
 }
-
-type stubNamedPlugin struct {
-	id   string
-	name string
-	icon *ui.SVG
-}
-
-func (p *stubNamedPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		Name:           func(locales.Messages) string { return p.name },
-		Icon:           p.icon,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubNamedPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubNamedPlugin) Deactivate(context.Context) error        { return nil }
 
 func TestSessionHoverCardOmitsPluginGridAndShowsMinimalSummary(t *testing.T) {
 	ctx := context.Background()
@@ -115,11 +94,6 @@ func TestSessionHoverCardOmitsPluginGridAndShowsMinimalSummary(t *testing.T) {
 		t.Fatalf("record sidechat spend: %v", err)
 	}
 
-	reg := stateplugins.NewRegistry()
-	_ = reg.Register(&stubNamedPlugin{id: "plume.subagents", name: "子智能体", icon: icons.Bot})
-	_ = reg.Register(&stubNamedPlugin{id: "plume.side-chat", name: "侧边聊天", icon: icons.MessagesSquare})
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
 	list, err := store.List(ctx)
 	if err != nil {
 		t.Fatalf("list sessions: %v", err)
@@ -138,7 +112,6 @@ func TestSessionHoverCardOmitsPluginGridAndShowsMinimalSummary(t *testing.T) {
 		RT: &state.Runtime{
 			UI:   state.NewUIDispatcher(nil, nil),
 			Data: &state.DataHub{Store: store},
-			Ext:  &state.ExtensionHub{Plugins: reg},
 		},
 		Sessions:    list,
 		SessionList: NewSessionListState(),

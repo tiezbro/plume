@@ -1,7 +1,6 @@
 package rail
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -16,50 +15,15 @@ import (
 	"plume/internal/infra/locales"
 )
 
-type stubRailPlugin struct {
-	badgesBySession map[string][]stateplugins.SidebarBadge
-	interceptedSID  string
-	interceptedMods ui.Modifiers
-	interceptCount  int
-}
-
-func (p *stubRailPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-rail",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubRailPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubRailPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubRailPlugin) SessionBadges(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
-	return p.badgesBySession[req.SessionID]
-}
-func (p *stubRailPlugin) SessionMenuItems(stateplugins.SidebarSessionReq, locales.Messages) []stateplugins.SidebarMenuItem {
-	return nil
-}
-func (p *stubRailPlugin) InterceptSessionClick(sessionID string, mods ui.Modifiers) bool {
-	if mods&(ui.Cmd|ui.Alt) != 0 {
-		p.interceptedSID = sessionID
-		p.interceptedMods = mods
-		p.interceptCount++
-		return true
-	}
-	return false
-}
-
 func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubRailPlugin{
-		badgesBySession: map[string][]stateplugins.SidebarBadge{
-			"s2": {{Key: "right", Label: "R"}},
-		},
+	badgesBySession := map[string][]stateplugins.SidebarBadge{
+		"s2": {{Key: "right", Label: "R"}},
 	}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
+	var (
+		interceptedSID  string
+		interceptedMods ui.Modifiers
+		interceptCount  int
+	)
 
 	var opened []string
 	a := &state.App{
@@ -69,7 +33,6 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 		},
 		CurrentID:   "s1",
 		SessionList: sidebarsess.NewSessionListState(),
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	ctrl := a.EnsureSplitStage()
 	ctrl.OpenSplit("s1", "s2", 1200)
@@ -79,7 +42,21 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 		HasAnyOverlayOpen:            func() bool { return false },
 	}
 	h := &Host{
-		Sessions:                      sessHost,
+		Sessions: sessHost,
+		PluginSlotsHost: PluginSlotsHost{
+			SidebarBadges: func(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
+				return badgesBySession[req.SessionID]
+			},
+			InterceptSidebarClick: func(sessionID string, mods ui.Modifiers) bool {
+				if mods&(ui.Cmd|ui.Alt) != 0 {
+					interceptedSID = sessionID
+					interceptedMods = mods
+					interceptCount++
+					return true
+				}
+				return false
+			},
+		},
 		OpenSession:                   func(sid string) { opened = append(opened, sid) },
 		IsSessionHighlightedInSidebar: func(sid string) bool { return sid == a.CurrentID },
 	}
@@ -110,8 +87,8 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 		t.Fatalf("Cmd+Click 会话二失败: %v", err)
 	}
 	tester.Frame()
-	if stub.interceptCount != 1 || stub.interceptedSID != "s2" || stub.interceptedMods&ui.Cmd == 0 {
-		t.Fatalf("Cmd+Click 应被插件拦截：count=%d sid=%q mods=%v", stub.interceptCount, stub.interceptedSID, stub.interceptedMods)
+	if interceptCount != 1 || interceptedSID != "s2" || interceptedMods&ui.Cmd == 0 {
+		t.Fatalf("Cmd+Click 应被插件拦截：count=%d sid=%q mods=%v", interceptCount, interceptedSID, interceptedMods)
 	}
 	if len(opened) != 0 {
 		t.Fatalf("插件拦截点击后不应触发常规 OpenSession，实际 opened=%v", opened)
@@ -125,8 +102,8 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 		t.Fatalf("Alt+Click 会话二失败: %v", err)
 	}
 	tester.Frame()
-	if stub.interceptCount != 2 || stub.interceptedMods&ui.Alt == 0 || len(opened) != 0 {
-		t.Fatalf("Alt+Click 应被插件拦截且不走 OpenSession：count=%d opened=%v", stub.interceptCount, opened)
+	if interceptCount != 2 || interceptedMods&ui.Alt == 0 || len(opened) != 0 {
+		t.Fatalf("Alt+Click 应被插件拦截且不走 OpenSession：count=%d opened=%v", interceptCount, opened)
 	}
 
 	// 4. 普通左键点击未被拦截，正常走 OpenSession。
@@ -139,7 +116,7 @@ func TestSidebarRowInterceptClickAndBadges(t *testing.T) {
 	}
 
 	// 5. 清空角标后零角标节点渲染（单屏无插件零变化）。
-	stub.badgesBySession = nil
+	badgesBySession = nil
 	a.Signals.Notify(kit.DomainSidebar, kit.DomainPlugins)
 	tester.Frame()
 	if tester.HasText("R") {

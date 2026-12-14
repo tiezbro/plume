@@ -3,7 +3,6 @@
 package transcript
 
 import (
-	"context"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -39,40 +38,29 @@ func (w *stubSessionPopoutWVWin) NewWebView(mygo.WebViewOptions) (*mygo.WebView,
 	return nil, nil
 }
 
-type stubToolCardPlugin struct {
+type stubToolCardSlots struct {
 	reqs []stateplugins.ToolCardReq
 }
 
-func (p *stubToolCardPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: "plume.test-toolcard-popout", Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (p *stubToolCardPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubToolCardPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubToolCardPlugin) MatchToolCard(req stateplugins.ToolCardReq) bool {
+func (p *stubToolCardSlots) MatchToolCard(req stateplugins.ToolCardReq) bool {
 	return req.ToolName == "web_preview"
 }
-func (p *stubToolCardPlugin) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
+func (p *stubToolCardSlots) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
 	p.reqs = append(p.reqs, req)
 	ui.Box().Key("stub-card-"+req.CallID).Style(s.Height(24), s.Width(s.Fill))
 }
-func (p *stubToolCardPlugin) MatchDeliveryRow(stateplugins.DeliveryRowReq) bool { return false }
-func (p *stubToolCardPlugin) BuildDeliveryRow(locales.Messages, stateplugins.DeliveryRowReq) {
-}
 
 func TestToolCardReqForwardsPopoutWindowIDAndNewWebView(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubToolCardPlugin{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
+	plug := &stubToolCardSlots{}
+	host := &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			MatchToolCard: plug.MatchToolCard,
+			BuildToolCard: plug.BuildToolCard,
+		},
 	}
 
 	mainWVCalls := 0
 	a := &state.App{
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		CurrentID: "sess-1",
 		Host: state.HostBridgeState{
 			NewWebView: func(mygo.WebViewOptions) (*mygo.WebView, error) {
@@ -94,7 +82,7 @@ func TestToolCardReqForwardsPopoutWindowIDAndNewWebView(t *testing.T) {
 	a.MainWindow().RenderPane = nil
 	ttMain := ui.NewTester(func() {
 		theme.With(pal, func() {
-			newView(a, nil).buildToolGroupOrPluginCardsFor(sv, cp, "g1", members, false, 480)
+			newView(a, host).buildToolGroupOrPluginCardsFor(sv, cp, "g1", members, false, 480)
 		})
 	}, 600, 300)
 	ttMain.Frame()
@@ -121,7 +109,7 @@ func TestToolCardReqForwardsPopoutWindowIDAndNewWebView(t *testing.T) {
 	plug.reqs = nil
 	ttPop := ui.NewTester(func() {
 		theme.With(pal, func() {
-			newView(a, nil).buildToolGroupOrPluginCardsFor(sv, cp, "g2", members, false, 480)
+			newView(a, host).buildToolGroupOrPluginCardsFor(sv, cp, "g2", members, false, 480)
 		})
 	}, 600, 300)
 	ttPop.Frame()

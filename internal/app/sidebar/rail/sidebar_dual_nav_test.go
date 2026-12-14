@@ -22,24 +22,13 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-func newExtendedDualNavRegistry(t *testing.T, extra ...*stubShortcutPlugin) *stateplugins.Registry {
-	t.Helper()
-	reg := newShortcutTestRegistry(t)
-	for _, plug := range extra {
-		if err := reg.Register(plug); err != nil {
-			t.Fatalf("注册扩展插件 %s 失败: %v", plug.id, err)
-		}
-		if err := reg.SetEnabled(plug.id, true, func(string) stateplugins.HostContext { return nil }); err != nil {
-			t.Fatalf("启用扩展插件 %s 失败: %v", plug.id, err)
-		}
-	}
-	return reg
-}
-
 func TestSidebarTopNavCapsuleExpandAnimationAndSwitch(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	fx := newShortcutTestFixture()
+	a := &state.App{SidebarOpen: true}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = false
 
@@ -114,9 +103,12 @@ func TestSidebarTopNavCapsuleExpandAnimationAndSwitch(t *testing.T) {
 }
 
 func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	fx := newShortcutTestFixture()
+	a := &state.App{SidebarOpen: true}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
@@ -219,25 +211,22 @@ func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
 }
 
 func TestSidebarDualNavOverflowMoreMenus(t *testing.T) {
-	extra := []*stubShortcutPlugin{
-		{id: "plume.notes", specs: []stateplugins.RailPageSpec{{ID: "notes", Title: "笔记", Icon: icons.FileText, BadgeCount: 2}}},
-		{id: "plume.metrics", specs: []stateplugins.RailPageSpec{{ID: "metrics", Title: "监控", Icon: icons.Activity}}},
-		{id: "plume.deploy", specs: []stateplugins.RailPageSpec{{ID: "deploy", Title: "部署", Icon: icons.Cloud}}},
-		{id: "plume.audit", specs: []stateplugins.RailPageSpec{{ID: "audit", Title: "审计", Icon: icons.Shield}}},
-	}
-	reg := newExtendedDualNavRegistry(t, extra...)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	// 给顶部导航放 6 项触发横向宽度/数量溢出，同时给快捷列表放 6 项触发纵向数量溢出（>4）。
-	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, "scheduled", "ssh", "notes", "metrics", "deploy"})
-	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, "gallery", "pull-requests", "audit", "extra1"})
-	// 把 extra1 换成一个真实存在的注册插件：直接再追加 2 个让快捷列表达 5 项且两入口无交集。
-	extra2 := &stubShortcutPlugin{id: "plume.docs", specs: []stateplugins.RailPageSpec{{ID: "docs", Title: "知识库", Icon: icons.BookOpen, BadgeCount: 4}}}
-	_ = reg.Register(extra2)
-	_ = reg.SetEnabled(extra2.id, true, func(string) stateplugins.HostContext { return nil })
+	fx := newShortcutTestFixture(
+		testRailPageEntry{id: "plume.notes", specs: []stateplugins.RailPageSpec{{ID: "notes", Title: "笔记", Icon: icons.FileText, BadgeCount: 2}}},
+		testRailPageEntry{id: "plume.metrics", specs: []stateplugins.RailPageSpec{{ID: "metrics", Title: "监控", Icon: icons.Activity}}},
+		testRailPageEntry{id: "plume.deploy", specs: []stateplugins.RailPageSpec{{ID: "deploy", Title: "部署", Icon: icons.Cloud}}},
+		testRailPageEntry{id: "plume.audit", specs: []stateplugins.RailPageSpec{{ID: "audit", Title: "审计", Icon: icons.Shield}}},
+	)
+	a := &state.App{SidebarOpen: true}
+	// 给顶部导航放 6 项触发横向宽度/数量溢出，同时给快捷列表放 5 项触发纵向数量溢出（>4）。
+	fx.add(testRailPageEntry{id: "plume.docs", specs: []stateplugins.RailPageSpec{{ID: "docs", Title: "知识库", Icon: icons.BookOpen, BadgeCount: 4}}})
 	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, "scheduled", "ssh", "notes", "metrics", "deploy"})
 	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, "gallery", "pull-requests", "audit", "docs"})
 
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 	sidebarW := float32(236)
@@ -323,19 +312,21 @@ func TestSidebarDualNavOverflowMoreMenus(t *testing.T) {
 }
 
 func TestSidebarDualNavPluginPlacementEnforcement(t *testing.T) {
-	extra := []*stubShortcutPlugin{
-		{id: "plume.toponly", specs: []stateplugins.RailPageSpec{{
+	fx := newShortcutTestFixture(
+		testRailPageEntry{id: "plume.toponly", specs: []stateplugins.RailPageSpec{{
 			ID: "top-only", Title: "仅顶栏页", Icon: icons.Compass,
 			NavPlacement: stateplugins.RailNavPlacementTopBar, DefaultNavSlot: stateplugins.RailNavSlotTopBar,
 		}}},
-		{id: "plume.listonly", specs: []stateplugins.RailPageSpec{{
+		testRailPageEntry{id: "plume.listonly", specs: []stateplugins.RailPageSpec{{
 			ID: "list-only", Title: "仅快捷页", Icon: icons.Briefcase,
 			NavPlacement: stateplugins.RailNavPlacementShortcutList, DefaultNavSlot: stateplugins.RailNavSlotShortcutList,
 		}}},
+	)
+	a := &state.App{SidebarOpen: true}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
 	}
-	reg := newExtendedDualNavRegistry(t, extra...)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
@@ -435,11 +426,14 @@ func dumpEditMotionShot(t *testing.T, tester *ui.Tester, name string) {
 }
 
 func TestSidebarShortcutAddRemoveAndOverflowSmoothNoBounce(t *testing.T) {
-	reg := newShortcutTestRegistry(t)
-	a := &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}}
+	fx := newShortcutTestFixture()
+	a := &state.App{SidebarOpen: true}
 	a.AgentRuntime.SidebarNav.SwitchTo("extensions")
 	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, "scheduled", "pull-requests", "gallery"})
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = false
 

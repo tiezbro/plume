@@ -155,7 +155,11 @@ func (c *Controller) switchFocusedSession(nextSessionID string, focusedSide pane
 	}
 	snap := c.captureSplitDraftSnapshot("")
 	prevPanelOpen := c.panels.PanelOpen
-	c.saveCurrentSessionPanelState()
+	if c.host.SaveCurrentSessionPanelState != nil {
+		c.host.SaveCurrentSessionPanelState()
+	} else {
+		c.saveCurrentSessionPanelState()
+	}
 
 	if collapse {
 		c.chatSplit.Share = c.ensureSplitStage().Share()

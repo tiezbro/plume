@@ -532,8 +532,8 @@ func (a *view) buildReplyActionsFor(
 				},
 			})
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			a.rt.Ext.Plugins.BuildReplyActions(sid)
+		if a.host.BuildReplyActions != nil {
+			a.host.BuildReplyActions(sid)
 		}
 	})
 	a.buildExternalTurnFooterFor(cp, sid, m.Id)

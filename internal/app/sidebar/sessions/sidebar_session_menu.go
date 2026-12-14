@@ -164,9 +164,9 @@ func (a *view) renderActiveSessionMenu(menu *state.SessionMenuState, anchor ui.E
 	r := theme.Reader()
 	isRunning := a.hasRunningSessionOrSubsessions(summary.ID)
 	var mainPluginItems, openInPluginItems []stateplugins.SidebarMenuItem
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+	if a.host.SidebarMenuItems != nil {
 		req := a.sidebarSessionReq(summary, menu.BelowAnchor)
-		for _, item := range a.rt.Ext.Plugins.SidebarMenuItems(req, m) {
+		for _, item := range a.host.SidebarMenuItems(req, m) {
 			if item.Placement == stateplugins.SidebarMenuOpenIn {
 				openInPluginItems = append(openInPluginItems, item)
 			} else {

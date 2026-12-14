@@ -468,9 +468,8 @@ func (c *CollabHub) Close() {
 	}
 }
 
-// ExtensionHub 聚合后台任务、定时唤醒、仓库脚本/工作树、扩展包、插件市场与插件注册表。
+// ExtensionHub 聚合后台任务、定时唤醒、仓库脚本/工作树、扩展包与插件市场句柄。
 type ExtensionHub struct {
-	Plugins            *stateplugins.Registry
 	PluginMCPDirs      func() []mcpstore.PluginDir
 	DynamicMCPServers  func() []mcpstore.ServerConfig
 	BgJobs             *bgjobs.Manager

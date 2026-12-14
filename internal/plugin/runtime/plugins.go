@@ -53,32 +53,33 @@ type Runtime struct {
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
 
-	mu                  sync.RWMutex
-	agentBridge         *agentbridge.Bridge
-	hookAdapter         *agentbridge.HookAdapter
-	providerHub         *extproviders.ProviderHub
-	setSurfaces         func([]pluginsurface.Surface)
-	onError             func(error)
-	onPluginDisabled    func(pluginID string)
-	onInstanceStopped   func(pluginID string, instanceGen uint64)
-	onCatalogChanged    func()
-	htmlEventCb         func(pluginID, surfaceID, topic string, payload any)
-	uiBridge            uiBridgeCallbacks
-	activePlugins       map[string]struct{}
-	enabledOrder        map[string]uint64
-	enableSeq           uint64
-	knownPlugins        map[string]struct{}
-	dynamicToolGen      map[string]uint64
-	dynamicToolDefs     map[string][]pluginapi.ToolDef
-	manifestTools       map[string]manifestToolsSnapshot
-	manifestResMu       sync.Mutex
-	resourceRouterBound bool
-	manifestResources   map[string]map[string]string
-	restartPending      map[string]struct{}
-	restartQueue        []string
-	restartRunning      bool
-	needAutoStart       bool
-	stateSyncFn         func(ctx context.Context, pluginID string, body pluginapi.StateSyncBody) error
+	mu                   sync.RWMutex
+	agentBridge          *agentbridge.Bridge
+	hookAdapter          *agentbridge.HookAdapter
+	providerHub          *extproviders.ProviderHub
+	setSurfaces          func([]pluginsurface.Surface)
+	onError              func(error)
+	onPluginDisabled     func(pluginID string)
+	onPluginStateChanged func(pluginID string, enabled bool)
+	onInstanceStopped    func(pluginID string, instanceGen uint64)
+	onCatalogChanged     func()
+	htmlEventCb          func(pluginID, surfaceID, topic string, payload any)
+	uiBridge             uiBridgeCallbacks
+	activePlugins        map[string]struct{}
+	enabledOrder         map[string]uint64
+	enableSeq            uint64
+	knownPlugins         map[string]struct{}
+	dynamicToolGen       map[string]uint64
+	dynamicToolDefs      map[string][]pluginapi.ToolDef
+	manifestTools        map[string]manifestToolsSnapshot
+	manifestResMu        sync.Mutex
+	resourceRouterBound  bool
+	manifestResources    map[string]map[string]string
+	restartPending       map[string]struct{}
+	restartQueue         []string
+	restartRunning       bool
+	needAutoStart        bool
+	stateSyncFn          func(ctx context.Context, pluginID string, body pluginapi.StateSyncBody) error
 
 	// toolsSyncMu 串行化 tools.sync、实例停止静态工具恢复与目录工具同步；
 	// 严格遵循单向锁序 toolsSyncMu -> leaseMu -> rt.mu -> br.mu，持锁期间绝不调用 rt.host.*。
@@ -242,7 +243,7 @@ func (rt *Runtime) SyncAgentTools() {
 	rt.syncSubsystems()
 }
 
-// SetPluginEnabled 在运行期热启用或热停用指定外部插件，并同步更新 Agent 工具、资源与前端视图可见性。
+// SetPluginEnabled 在运行期热启用或热停用指定插件，并同步更新 Agent 工具、资源与前端视图可见性。
 func (rt *Runtime) SetPluginEnabled(ctx context.Context, pluginID string, enabled bool) error {
 	if rt == nil || rt.host == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
@@ -250,14 +251,22 @@ func (rt *Runtime) SetPluginEnabled(ctx context.Context, pluginID string, enable
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	pid := strings.TrimSpace(pluginID)
 	if err := rt.host.SetUserEnabled(ctx, pluginID, enabled); err != nil {
 		return err
 	}
 	if !enabled {
-		rt.syncSubsystemsWithDisabled(strings.TrimSpace(pluginID))
-		return nil
+		rt.syncSubsystemsWithDisabled(pid)
+	} else {
+		rt.SyncAgentTools()
 	}
-	rt.SyncAgentTools()
+	// 状态变更回调在锁外触发，供主壳持久化偏好并刷新局部 UI 信号，避免与 rt.mu 形成重入死锁。
+	rt.mu.RLock()
+	onStateChanged := rt.onPluginStateChanged
+	rt.mu.RUnlock()
+	if onStateChanged != nil {
+		onStateChanged(pid, enabled)
+	}
 	return nil
 }
 

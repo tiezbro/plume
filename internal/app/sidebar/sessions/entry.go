@@ -6,12 +6,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
+	"plume/internal/infra/locales"
 )
 
 // Host 定义侧栏会话列表与操作菜单所需的最小跨大域回调契约。
@@ -31,10 +33,12 @@ type Host struct {
 	OpenSessionWindow            func(sessionID string)
 	OpenSplitSession             func(sessionID string)
 	OpenTracePanel               func(sessionID string)
+	PublishSessionLifecycle      func(kind, sessionID, parentID, projectID, cwd string, deleted, archived bool)
 	ReloadSessions               func()
 	ResetActiveSession           func()
 	SetAllProjectsCollapsed      func(collapsed bool)
 	SetGlobalProjectSortMode     func(mode string)
+	SidebarMenuItems             func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarMenuItem
 	WorktreeDeleteWarning        func(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool)
 
 	pinnedGen        map[string]uint64

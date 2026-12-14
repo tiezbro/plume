@@ -23,7 +23,7 @@ type mutexQuota struct {
 	maxPkg   int
 }
 
-// 严格收紧的允许出现 sync.Mutex / sync.RWMutex 的生产文件配额白名单（9 个；跨线程宿主服务另走 allowedStructMutexFields 精确字段白名单）。
+// 严格收紧的允许出现 sync.Mutex / sync.RWMutex 的生产文件配额白名单（8 个；跨线程宿主服务另走 allowedStructMutexFields 精确字段白名单）。
 var allowedMutexFiles = map[string]mutexQuota{
 	// 1. OS / PTY / 磁盘只读缓存边界（5 文件）
 	"internal/app/chat/filelink/chat_markdown_apps.go":        {maxTotal: 1, maxPkg: 0},
@@ -31,11 +31,10 @@ var allowedMutexFiles = map[string]mutexQuota{
 	"internal/app/chat/filelink/chat_markdown_link_tokens.go": {maxTotal: 1, maxPkg: 1},
 	"internal/app/desktop/bridge/desktop.go":                  {maxTotal: 1, maxPkg: 0},
 	"internal/app/panel/terminal/panel_terminal_exec.go":      {maxTotal: 1, maxPkg: 0},
-	// 2. 显式并发底座（4 文件）
-	"internal/app/state/agent_runtime.go":               {maxTotal: 1, maxPkg: 0},
-	"internal/app/state/extensions/plugins/registry.go": {maxTotal: 2, maxPkg: 0},
-	"internal/app/state/kit/editors.go":                 {maxTotal: 2, maxPkg: 2},
-	"internal/app/state/workflow/approval_claims.go":    {maxTotal: 1, maxPkg: 0},
+	// 2. 显式并发底座（3 文件）
+	"internal/app/state/agent_runtime.go":            {maxTotal: 1, maxPkg: 0},
+	"internal/app/state/kit/editors.go":              {maxTotal: 2, maxPkg: 2},
+	"internal/app/state/workflow/approval_claims.go": {maxTotal: 1, maxPkg: 0},
 }
 
 // allowedStructMutexFields 定义跨线程宿主服务的精确结构体私有锁字段白名单：
@@ -3474,9 +3473,9 @@ func (c *checker) inspectBgCall(ctx *bgContext, call *ast.CallExpr) {
 		return
 	}
 
-	// 2. 拦截内置插件及全局后台直接调用 .Prefs().Load/Save（PluginPrefStore 为主线程零锁接口）
+	// 2. 拦截后台直接调用 .Prefs().Load/Save（偏好读写为主线程零锁接口）
 	if c.isBgPrefsSaveOrLoad(ctx, call) {
-		c.addErr(call.Pos(), ctx.pf.rel, fmt.Sprintf("%s直接调用 .Prefs().Load/Save（PluginPrefStore 为主线程零锁接口）", c.bgErrPrefix(ctx)))
+		c.addErr(call.Pos(), ctx.pf.rel, fmt.Sprintf("%s直接调用 .Prefs().Load/Save（偏好读写为主线程零锁接口）", c.bgErrPrefix(ctx)))
 	}
 
 	// 3. 完整检查被调函数/方法接收者表达式（不再跳过方法接收者！）

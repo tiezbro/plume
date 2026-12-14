@@ -29,14 +29,12 @@ import (
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	mcpstore "plume/internal/core/agent/runtime/mcp/store"
 	"plume/internal/core/commands"
 	"plume/internal/core/providers"
 	"plume/internal/core/session"
 	"plume/internal/core/skinstudio"
-	"plume/internal/infra/locales"
 	collabreview "plume/internal/plugin/builtin/collab/review"
 	collabsessions "plume/internal/plugin/builtin/collab/sessions"
 	opsessioncards "plume/internal/plugin/builtin/ops/sessioncards"
@@ -58,12 +56,12 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	var reviewSeed *collabreview.Settings
 	if a != nil {
 		var savedCards opsessioncards.Settings
-		if err := a.Prefs.LoadPluginSettings(opsessioncards.PluginID, &savedCards); err == nil &&
+		if ok, err := a.Prefs.DecodeLegacyPluginSetting(opsessioncards.PluginID, &savedCards); err == nil && ok &&
 			(savedCards.ShowTimer != nil || savedCards.ClearDoneOnView != nil) {
 			cardsSeed = &savedCards
 		}
 		var savedReview collabreview.Settings
-		if err := a.Prefs.LoadPluginSettings(collabreview.PluginID, &savedReview); err == nil &&
+		if ok, err := a.Prefs.DecodeLegacyPluginSetting(collabreview.PluginID, &savedReview); err == nil && ok &&
 			strings.TrimSpace(string(savedReview.DefaultEffort)) != "" {
 			reviewSeed = &savedReview
 		}
@@ -115,6 +113,15 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	}
 	if err := registerDeviceSurfaceContractPlugins(a, rt); err != nil {
 		errs = append(errs, err)
+	}
+	if a != nil {
+		if legacy := a.Prefs.ConsumeLegacyPluginSettings(); len(legacy) > 0 {
+			if _, err := rt.ImportLegacyPluginSettings(legacy); err != nil {
+				errs = append(errs, err)
+			} else {
+				a.SavePreferences()
+			}
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -230,16 +237,6 @@ func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
 	if deps.ProviderReg != nil {
 		pluginRT.BindProviderRegistry(deps.ProviderReg)
 	}
-	unsubObs := func() {}
-	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-		unsubObs = rt.Ext.Plugins.Subscribe(func(ev stateplugins.SessionEvent) {
-			switch ev.Kind {
-			case stateplugins.EventSessionOpened, stateplugins.EventSessionClosed, stateplugins.EventSessionDeleted,
-				stateplugins.EventSessionArchived, stateplugins.EventTurnStarted, stateplugins.EventTurnFinished:
-				pluginRT.PublishObservationPayload(string(ev.Kind), ev.SessionID, buildSessionObsPayload(ev))
-			}
-		})
-	}
 	unsubStore := func() {}
 	unregisterStoreCleanup := func() {}
 	if cr := pluginRT.CapRouter(); store != nil && cr != nil {
@@ -253,7 +250,7 @@ func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
 			unregisterStoreCleanup = rt.OnClose(unsubStore)
 		}
 	}
-	backendHost := newCapextBackendHost(rt, store, dataDir, deps.ProviderReg)
+	backendHost := newCapextBackendHost(rt, pluginRT, store, dataDir, deps.ProviderReg)
 	pluginRT.BindExtendedCapabilities(backendHost.buildCapextDeps())
 	pluginRT.BindHostServices(backendHost.hostServices())
 	var cleaned atomic.Bool
@@ -261,7 +258,6 @@ func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
 		if !cleaned.CompareAndSwap(false, true) {
 			return
 		}
-		unsubObs()
 		unregisterStoreCleanup()
 		unsubStore()
 	}
@@ -314,6 +310,8 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	}
 	statusEmitter, unwatchStatus := a.startPluginSessionStatusObserver(pluginRT)
 	cmdBridge := &externalCommandMentionBridge{app: a, rt: rt, pluginRT: pluginRT}
+	a.cmdBridge = cmdBridge
+	pluginRT.SetOnPluginStateChangedCallback(a.handlePluginStateChanged)
 	pluginRT.SetOnCatalogChangedCallback(func() {
 		cmdBridge.invalidate()
 		extUI.InvalidateCatalogCache()
@@ -330,12 +328,8 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		}
 	})
 	statusEmitter()
-	unregUI := func() {}
-	unregCmd := func() {}
-	if rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-		unregUI = rt.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.external-ui-adapter", Contributor: extUI})
-		unregCmd = rt.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.external-commands-mentions", Contributor: cmdBridge})
-	}
+	a.bindPluginRuntimeToAgent(pluginRT)
+	a.pluginPersistReady.Store(true)
 	pluginRT.AttachToolLineRules(func(owner string, rules []uischema.ToolLineRule) {
 		if copied := slices.Clone(rules); rt != nil {
 			rt.PostUI(func() {
@@ -388,11 +382,16 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		unregCollabSub()
 		unregCollabWT()
 		unwatchStatus()
+		pluginRT.SetOnPluginStateChangedCallback(nil)
 		if a.PluginSurfaces != nil {
 			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 		}
-		unregUI()
-		unregCmd()
+		if a.cmdBridge == cmdBridge {
+			a.cmdBridge = nil
+		}
+		if a.extUI == extUI {
+			a.extUI = nil
+		}
 		unregBackend()
 		chattools.SetToolLineEvaluator(nil)
 	}
@@ -617,9 +616,9 @@ func (a *app) resolveHostPanelKind(pluginID, target string) state.PanelTabKind {
 	if k, ok := hostPanelKindByName[strings.ToLower(strings.TrimSpace(target))]; ok {
 		return k
 	}
-	if !strings.HasPrefix(target, "ext:") && pluginID != "" && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
+	if !strings.HasPrefix(target, "ext:") && pluginID != "" && a.extUI != nil {
 		ext := "ext:" + pluginID + ":" + target
-		if a.RT.Ext.Plugins.PanelTabContributorFor(ext, locales.Messages{}) != nil {
+		if a.extUI.HasPanelKind(ext) {
 			return state.PanelTabKind(ext)
 		}
 	}

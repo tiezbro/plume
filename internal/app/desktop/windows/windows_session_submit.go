@@ -122,7 +122,7 @@ func (a *view) submitSessionWindowComposer(sw *state.SessionPopoutWindow, raw st
 			a.executeSessionWindowPlan(sw, inv.Rest, later, setText)
 			return
 		default:
-			if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.ExecuteSlashCommand(sw.SessionID, inv.Name, inv.Rest) {
+			if a.host.ExecutePluginSlashCommand != nil && a.host.ExecutePluginSlashCommand(sw.SessionID, inv.Name, inv.Rest) {
 				a.clearSessionWindowInput(sw, setText)
 				return
 			}

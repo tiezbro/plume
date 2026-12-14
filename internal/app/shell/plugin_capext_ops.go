@@ -24,7 +24,6 @@ import (
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
@@ -40,10 +39,11 @@ import (
 
 // capextBackendHost 承载与窗口及 *state.App 完全隔离的纯后端高阶插件能力宿主实现。
 type capextBackendHost struct {
-	rt      *state.Runtime
-	store   *session.Store
-	dataDir string
-	provReg *providers.Registry
+	rt       *state.Runtime
+	pluginRT *pluginruntime.Runtime
+	store    *session.Store
+	dataDir  string
+	provReg  *providers.Registry
 }
 
 var (
@@ -54,7 +54,7 @@ var (
 	_ capext.PeerOps    = (*capextHost)(nil)
 )
 
-func newCapextBackendHost(rt *state.Runtime, store *session.Store, dataDir string, provReg *providers.Registry) *capextBackendHost {
+func newCapextBackendHost(rt *state.Runtime, pluginRT *pluginruntime.Runtime, store *session.Store, dataDir string, provReg *providers.Registry) *capextBackendHost {
 	if store == nil && rt != nil && rt.Data != nil {
 		store = rt.Data.Store
 	}
@@ -63,10 +63,11 @@ func newCapextBackendHost(rt *state.Runtime, store *session.Store, dataDir strin
 		dataDir = strings.TrimSpace(rt.Data.DataDir)
 	}
 	return &capextBackendHost{
-		rt:      rt,
-		store:   store,
-		dataDir: dataDir,
-		provReg: provReg,
+		rt:       rt,
+		pluginRT: pluginRT,
+		store:    store,
+		dataDir:  dataDir,
+		provReg:  provReg,
 	}
 }
 
@@ -200,28 +201,8 @@ func (a *app) bindPluginExtendedCapabilitiesWithRoleStore(pluginRT *pluginruntim
 		return
 	}
 	a.bindExternalEngineModels(pluginRT)
-	if reg := pluginRT.AgentRegistry(); reg != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		a.RT.Ext.Plugins.SetExternalEngineEnricher(func(pluginID string) (out []stateplugins.PluginEngineOverview) {
-			cwd := a.CurrentSessionCWD()
-			for _, ag := range reg.ListAgents() {
-				if ag.Builtin || ag.PluginID != pluginID {
-					continue
-				}
-				out = append(out, stateplugins.PluginEngineOverview{
-					AgentID: ag.ID, EngineID: ag.EngineID, DisplayName: ag.DisplayName, ModelMode: string(ag.ModelMode),
-					Status: string(ag.Status), ModelCount: ag.ModelCount, CommandCount: len(reg.SlashCommands(ag.ID, cwd)),
-					FromCache: ag.FromCache, LastError: ag.LastError,
-					Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, ag.DisplayName, func(ctx context.Context, pCWD string) (int, error) {
-						m, err := reg.RefreshAgent(ctx, ag.ID, pCWD)
-						return len(m), err
-					}),
-				})
-			}
-			return out
-		})
-	}
 	pluginRT.BindExtendedCapabilities(a.buildCapextDepsWithRoleStore(store, roleStore))
-	bh := newCapextBackendHost(a.RT, store, a.DataDir, a.ProviderRegistry)
+	bh := newCapextBackendHost(a.RT, pluginRT, store, a.DataDir, a.ProviderRegistry)
 	uiHost := &capextHost{app: a, rt: a.RT, store: store, dataDir: a.DataDir}
 	hs := bh.hostServices()
 	hs.Changed = func() {
@@ -261,7 +242,7 @@ func (a *app) buildCapextDeps(store *session.Store) capext.Deps {
 }
 
 func (a *app) buildCapextDepsWithRoleStore(store *session.Store, roleStore *collabRolePolicyStore) capext.Deps {
-	bh := newCapextBackendHost(a.RT, store, a.DataDir, a.ProviderRegistry)
+	bh := newCapextBackendHost(a.RT, a.pluginRT.Load(), store, a.DataDir, a.ProviderRegistry)
 	h := &capextHost{app: a, rt: a.RT, store: bh.store, dataDir: bh.dataDir}
 	deps := bh.buildCapextDeps()
 	deps.SessionOps = h
@@ -289,10 +270,12 @@ type capextHost struct {
 
 func (h *capextHost) backend() *capextBackendHost {
 	var provReg *providers.Registry
+	var pluginRT *pluginruntime.Runtime
 	if h.app != nil {
 		provReg = h.app.ProviderRegistry
+		pluginRT = h.app.pluginRT.Load()
 	}
-	return newCapextBackendHost(h.rt, h.store, h.dataDir, provReg)
+	return newCapextBackendHost(h.rt, pluginRT, h.store, h.dataDir, provReg)
 }
 
 func (h *capextHost) ui(ctx context.Context, fn func() error) (err error) {
@@ -377,9 +360,19 @@ func (h *capextBackendHost) listTools(ctx context.Context, sid string) ([]capext
 			isTopLevel = !sum.IsChild() && !sum.IsSubsession() && sum.SessionKind() == session.SessionKindTop
 		}
 	}
-	var filter agent.SessionToolFilter
-	if h.rt.Ext != nil && h.rt.Ext.Plugins != nil {
-		filter = h.rt.Ext.Plugins.SessionToolFilter()
+	agentFilter := h.rt.Agent.SessionToolFilter()
+	var extFilter agent.SessionToolFilter
+	if h.pluginRT != nil {
+		extFilter = h.pluginRT.ToolFilter()
+	}
+	filter := func(sessionID string, t agent.Tool) bool {
+		if agentFilter != nil && !agentFilter(sessionID, t) {
+			return false
+		}
+		if extFilter != nil && !extFilter(sessionID, t) {
+			return false
+		}
+		return true
 	}
 	metas := h.rt.Agent.Registry().ToolMetasForSession(sid, isTopLevel, filter)
 	out := make([]capext.ToolMetaSummary, 0, len(metas))
@@ -569,7 +562,7 @@ func (s capextStewardOps) RespondApproval(ctx context.Context, pid, sid, approva
 		if pa.Req.RecordAnswerer != nil {
 			pa.Req.RecordAnswerer(pid)
 		}
-		chattools.ResolveApproval(&s.app.App, approvalID, dec)
+		chattools.ResolveApprovalWithHost(&s.app.App, &s.app.chat.tools, approvalID, dec)
 		return nil
 	})
 }
@@ -586,7 +579,7 @@ func (s capextStewardOps) AnswerHuman(ctx context.Context, pid, sid, reqID strin
 				return err
 			}
 			r.EnableAuto = false
-			turnhost.ResolvePlanApproval(&s.app.App, reqID, r)
+			turnhost.ResolvePlanApproval(&s.app.App, &s.app.turnHost, reqID, r)
 			return nil
 		}
 		var r statewf.AskUserReply
@@ -595,7 +588,7 @@ func (s capextStewardOps) AnswerHuman(ctx context.Context, pid, sid, reqID strin
 				return err
 			}
 		}
-		turnhost.ResolveAskUser(&s.app.App, reqID, r)
+		turnhost.ResolveAskUser(&s.app.App, &s.app.turnHost, reqID, r)
 		return nil
 	})
 }

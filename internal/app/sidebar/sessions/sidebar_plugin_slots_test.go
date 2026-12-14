@@ -1,8 +1,6 @@
 package sessions
 
 import (
-	"context"
-	"sync"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -16,67 +14,17 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-type stubSidebarPlugin struct {
-	id        string
-	menuReqs  []stateplugins.SidebarSessionReq
-	openInHit int
-	mainHit   int
-	mu        sync.Mutex
-	events    []stateplugins.SessionEvent
-}
-
-func (p *stubSidebarPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubSidebarPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubSidebarPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubSidebarPlugin) SessionBadges(stateplugins.SidebarSessionReq, locales.Messages) []stateplugins.SidebarBadge {
-	return nil
-}
-func (p *stubSidebarPlugin) SessionMenuItems(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarMenuItem {
-	p.menuReqs = append(p.menuReqs, req)
-	items := []stateplugins.SidebarMenuItem{
-		{
-			Key:       "custom-main",
-			Placement: stateplugins.SidebarMenuMain,
-			Icon:      icons.Sparkles,
-			Title:     "插件主菜单动作",
-			OnClick:   func() { p.mainHit++ },
-		},
-	}
-	if !req.InTitleBar {
-		items = append(items, stateplugins.SidebarMenuItem{
-			Key:       "split-view",
-			Placement: stateplugins.SidebarMenuOpenIn,
-			Icon:      icons.Box,
-			Title:     "分屏",
-			OnClick:   func() { p.openInHit++ },
-		})
-	}
-	return items
-}
-func (p *stubSidebarPlugin) InterceptSessionClick(string, ui.Modifiers) bool {
-	return false
-}
-func (p *stubSidebarPlugin) OnSessionEvent(ev stateplugins.SessionEvent) {
-	p.mu.Lock()
-	p.events = append(p.events, ev)
-	p.mu.Unlock()
+type capturedSessionLifecycle struct {
+	kind      string
+	sessionID string
+	parentID  string
+	projectID string
+	cwd       string
+	deleted   bool
+	archived  bool
 }
 
 func TestSidebarGroupsShowsSecondaryAndStageVisibleEmptySession(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubSidebarPlugin{id: "plume.test-sidebar"}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
 	a := &state.App{
 		Sessions: []session.Summary{
 			{ID: "s-main", Title: "主会话", MessageCount: 1},
@@ -85,7 +33,7 @@ func TestSidebarGroupsShowsSecondaryAndStageVisibleEmptySession(t *testing.T) {
 		},
 		CurrentID:   "s-main",
 		SessionList: NewSessionListState(),
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT:          &state.Runtime{},
 	}
 	h := &Host{HasPendingApprovalForSession: func(string) bool { return false }}
 
@@ -112,23 +60,42 @@ func TestSidebarGroupsShowsSecondaryAndStageVisibleEmptySession(t *testing.T) {
 }
 
 func TestSidebarMenuInjectsMainAndOpenInItemsWithTitleBarFlag(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubSidebarPlugin{id: "plume.test-menu"}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
+	var menuReqs []stateplugins.SidebarSessionReq
+	openInHit := 0
+	mainHit := 0
 
 	a := &state.App{
 		Sessions:    []session.Summary{{ID: "s1", Title: "测试会话", MessageCount: 1}},
 		CurrentID:   "s1",
 		SessionList: NewSessionListState(),
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT:          &state.Runtime{},
 	}
 	h := &Host{
 		OpenSessionWindow:     func(string) {},
 		ExportSessionSQLite:   func(string) {},
 		ExportSessionMarkdown: func(string) {},
+		SidebarMenuItems: func(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarMenuItem {
+			menuReqs = append(menuReqs, req)
+			items := []stateplugins.SidebarMenuItem{
+				{
+					Key:       "custom-main",
+					Placement: stateplugins.SidebarMenuMain,
+					Icon:      icons.Sparkles,
+					Title:     "插件主菜单动作",
+					OnClick:   func() { mainHit++ },
+				},
+			}
+			if !req.InTitleBar {
+				items = append(items, stateplugins.SidebarMenuItem{
+					Key:       "split-view",
+					Placement: stateplugins.SidebarMenuOpenIn,
+					Icon:      icons.Box,
+					Title:     "分屏",
+					OnClick:   func() { openInHit++ },
+				})
+			}
+			return items
+		},
 	}
 
 	tester := ui.NewTester(func() {
@@ -146,8 +113,8 @@ func TestSidebarMenuInjectsMainAndOpenInItemsWithTitleBarFlag(t *testing.T) {
 	a.SessionList.Menu.OpenInSubmenu = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if len(stub.menuReqs) == 0 || stub.menuReqs[len(stub.menuReqs)-1].InTitleBar {
-		t.Fatalf("侧栏菜单应传 InTitleBar=false，实际 %+v", stub.menuReqs)
+	if len(menuReqs) == 0 || menuReqs[len(menuReqs)-1].InTitleBar {
+		t.Fatalf("侧栏菜单应传 InTitleBar=false，实际 %+v", menuReqs)
 	}
 	if !tester.HasText("插件主菜单动作") || !tester.HasText("分屏") {
 		t.Fatalf("侧栏菜单与打开方式子菜单应渲染插件条目，实际文本：%q", tester.Texts())
@@ -156,18 +123,18 @@ func TestSidebarMenuInjectsMainAndOpenInItemsWithTitleBarFlag(t *testing.T) {
 		t.Fatalf("点击插件打开方式子菜单项失败: %v", err)
 	}
 	tester.Frame()
-	if stub.openInHit != 1 || a.SessionList.Menu != nil {
-		t.Fatalf("点击打开方式子菜单项应执行回调并关闭菜单：hits=%d menu=%v", stub.openInHit, a.SessionList.Menu)
+	if openInHit != 1 || mainHit != 0 || a.SessionList.Menu != nil {
+		t.Fatalf("点击打开方式子菜单项应执行回调并关闭菜单：openInHit=%d mainHit=%d menu=%v", openInHit, mainHit, a.SessionList.Menu)
 	}
 
 	// 2. 标题栏菜单（BelowAnchor == true => InTitleBar == true）：按约定省略分屏项。
-	stub.menuReqs = nil
+	menuReqs = nil
 	OpenSessionMenuBelowAnchor(a, "s1")
 	a.SessionList.Menu.OpenInSubmenu = true
 	a.Signals.Notify(kit.DomainOverlays)
 	tester.Frame()
-	if len(stub.menuReqs) == 0 || !stub.menuReqs[len(stub.menuReqs)-1].InTitleBar {
-		t.Fatalf("标题栏菜单应传 InTitleBar=true，实际 %+v", stub.menuReqs)
+	if len(menuReqs) == 0 || !menuReqs[len(menuReqs)-1].InTitleBar {
+		t.Fatalf("标题栏菜单应传 InTitleBar=true，实际 %+v", menuReqs)
 	}
 	if tester.HasText("分屏") {
 		t.Fatalf("标题栏菜单中应根据 InTitleBar=true 隐藏分屏项，实际文本：%q", tester.Texts())
@@ -176,12 +143,7 @@ func TestSidebarMenuInjectsMainAndOpenInItemsWithTitleBarFlag(t *testing.T) {
 }
 
 func TestArchiveAndDeleteFallbackPublishEventsWithoutDoubleEmit(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubSidebarPlugin{id: "plume.test-events"}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
+	var events []capturedSessionLifecycle
 
 	a := &state.App{
 		Sessions: []session.Summary{
@@ -191,19 +153,30 @@ func TestArchiveAndDeleteFallbackPublishEventsWithoutDoubleEmit(t *testing.T) {
 		CurrentID:   "s1",
 		Views:       map[string]*state.SessionView{},
 		SessionList: NewSessionListState(),
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT:          &state.Runtime{},
 	}
-	h := &Host{ForgetSessionScratchAsync: func(...string) {}}
+	h := &Host{
+		ForgetSessionScratchAsync: func(...string) {},
+		PublishSessionLifecycle: func(kind, sessionID, parentID, projectID, cwd string, deleted, archived bool) {
+			events = append(events, capturedSessionLifecycle{
+				kind:      kind,
+				sessionID: sessionID,
+				parentID:  parentID,
+				projectID: projectID,
+				cwd:       cwd,
+				deleted:   deleted,
+				archived:  archived,
+			})
+		},
+	}
 
 	// Host.OnSessionArchivedOrDeleted 为 nil 时（独立测试/未走 shell 接线），应直接向插件发布归档与删除事件。
 	SetSessionArchived(a, h, "s2", true)
 	DeleteSession(a, h, "s2")
 
-	stub.mu.Lock()
-	got := append([]stateplugins.SessionEvent(nil), stub.events...)
-	stub.mu.Unlock()
-	if len(got) != 2 || got[0].Kind != stateplugins.EventSessionArchived || !got[0].Archived ||
-		got[1].Kind != stateplugins.EventSessionDeleted || !got[1].Deleted {
+	got := append([]capturedSessionLifecycle(nil), events...)
+	if len(got) != 2 || got[0].kind != sessionLifecycleArchived || !got[0].archived ||
+		got[1].kind != sessionLifecycleDeleted || !got[1].deleted {
 		t.Fatalf("归档/删除回落广播事件不符：got=%+v", got)
 	}
 
@@ -212,9 +185,7 @@ func TestArchiveAndDeleteFallbackPublishEventsWithoutDoubleEmit(t *testing.T) {
 	h.OnSessionArchivedOrDeleted = func(string, bool, bool) { busCalls++ }
 	a.Sessions = append(a.Sessions, session.Summary{ID: "s3", Title: "三", MessageCount: 1})
 	SetSessionArchived(a, h, "s3", true)
-	stub.mu.Lock()
-	afterLen := len(stub.events)
-	stub.mu.Unlock()
+	afterLen := len(events)
 	if busCalls != 1 || afterLen != 2 {
 		t.Fatalf("接线后应仅委托 Bus 而零重复发布：busCalls=%d events=%d", busCalls, afterLen)
 	}

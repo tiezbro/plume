@@ -13,6 +13,7 @@ import (
 
 	"plume/internal/app/chat/filelink"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/ui/engines/markdown"
@@ -24,6 +25,9 @@ type Host struct {
 	FileLink *filelink.Host
 
 	DismissChoiceCard                 func(sessionID, cardKey string)
+	IsPluginEnabled                   func(pluginID string) bool
+	MatchCodeBlock                    func(stateplugins.CodeBlockReq) bool
+	BuildCodeBlock                    func(stateplugins.CodeBlockReq) bool
 	OpenFilePreviewAtLine             func(filePath string, line int)
 	OnPluginCodeBlockRendered         func(paneID, blockID string)
 	OpenMarkdownImageLightbox         func(sessionID, paneID, cwd string, msgID int, clickedDest, clickedAlt string)

@@ -1,7 +1,6 @@
 package cards
 
 import (
-	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -30,7 +29,7 @@ func assertCleanReactive(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-type stubCollabCardPlugin struct {
+type stubCollabCards struct {
 	matchDelivery  bool
 	matchTool      bool
 	deliveryCalls  []stateplugins.DeliveryRowReq
@@ -39,29 +38,19 @@ type stubCollabCardPlugin struct {
 	customTool     string
 }
 
-func (p *stubCollabCardPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-collab-cards",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubCollabCardPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubCollabCardPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubCollabCardPlugin) MatchToolCard(req stateplugins.ToolCardReq) bool {
+func (p *stubCollabCards) MatchToolCard(req stateplugins.ToolCardReq) bool {
 	return p.matchTool && req.ToolName == "subagent_run"
 }
-func (p *stubCollabCardPlugin) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
+func (p *stubCollabCards) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
 	p.toolCardCalls = append(p.toolCardCalls, req)
 	ui.Box().Key("custom-tool-"+req.CallID).Style(s.Width(s.Fill), s.Padding(6, 10), s.Background(theme.Peek().Card)).Children(func() {
 		ui.Text(p.customTool+":"+req.ToolName).Style(s.FontSize(12.5), s.TextColor(theme.Peek().Ink))
 	})
 }
-func (p *stubCollabCardPlugin) MatchDeliveryRow(req stateplugins.DeliveryRowReq) bool {
+func (p *stubCollabCards) MatchDeliveryRow(req stateplugins.DeliveryRowReq) bool {
 	return p.matchDelivery && req.DeliveryKind == "subagent_report"
 }
-func (p *stubCollabCardPlugin) BuildDeliveryRow(_ locales.Messages, req stateplugins.DeliveryRowReq) {
+func (p *stubCollabCards) BuildDeliveryRow(_ locales.Messages, req stateplugins.DeliveryRowReq) {
 	p.deliveryCalls = append(p.deliveryCalls, req)
 	ui.Box().Key("custom-deliv-"+req.SourceSession).Style(s.Width(s.Fill), s.Padding(6, 10), s.Background(theme.Peek().Card)).Children(func() {
 		ui.Text(p.customDelivery+":"+req.Summary).Style(s.FontSize(12.5), s.TextColor(theme.Peek().Ink))
@@ -130,26 +119,26 @@ func TestPeerLetterRowExpandAndJumpLightDark(t *testing.T) {
 }
 
 func TestDeliveryRowFallbackPluginOverrideAndToolCardDispatch(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubCollabCardPlugin{
+	plug := &stubCollabCards{
 		matchDelivery:  false,
 		matchTool:      true,
 		customDelivery: "插件投递卡",
 		customTool:     "插件工具卡",
 	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
 
 	var opened []string
 	a := &state.App{
 		Sessions: []session.Summary{
 			{ID: "sess-worker", Title: "代码审查分支"},
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
-	host := &Host{OpenSession: func(sid string) { opened = append(opened, sid) }}
+	host := &Host{
+		OpenSession:      func(sid string) { opened = append(opened, sid) },
+		MatchToolCard:    plug.MatchToolCard,
+		BuildToolCard:    plug.BuildToolCard,
+		MatchDeliveryRow: plug.MatchDeliveryRow,
+		BuildDeliveryRow: plug.BuildDeliveryRow,
+	}
 
 	var toolMatched bool
 	var toolUnmatched bool
@@ -169,12 +158,12 @@ func TestDeliveryRowFallbackPluginOverrideAndToolCardDispatch(t *testing.T) {
 					Body:          "未发现越权漏洞，全部 12 项单测通过。",
 					Reduced:       true,
 				})
-				toolMatched = TryBuildPluginToolCard(a, m, stateplugins.ToolCardReq{
+				toolMatched = TryBuildPluginToolCard(host, m, stateplugins.ToolCardReq{
 					CallID:   "call-1",
 					ToolName: "subagent_run",
 					Input:    json.RawMessage(`{"task":"audit"}`),
 				})
-				toolUnmatched = TryBuildPluginToolCard(a, m, stateplugins.ToolCardReq{
+				toolUnmatched = TryBuildPluginToolCard(host, m, stateplugins.ToolCardReq{
 					CallID:   "call-2",
 					ToolName: "read_file",
 				})
@@ -213,7 +202,7 @@ func TestDeliveryRowFallbackPluginOverrideAndToolCardDispatch(t *testing.T) {
 	a.Signals.Notify(kit.DomainPlugins)
 	tester.Frame()
 	if !tester.HasText("插件投递卡:安全检查完成") || tester.HasText("来自关联会话 安全检查完成") {
-		t.Fatalf("命中 ChatCardContributor 时应由插件自绘投递行，实际=%q", tester.Texts())
+		t.Fatalf("命中插件投递行匹配时应由插件自绘投递行，实际=%q", tester.Texts())
 	}
 	assertCleanReactive(t, tester)
 }

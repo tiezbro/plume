@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 
 
 def write_file(root: str, rel: str, content: str) -> None:
@@ -363,8 +364,8 @@ func goodPassAndStoreDispatchFn(a *state.App) (deps, func(func())) {
     )
     write_file(
         root,
-        "internal/app/shell/builtin/ops/ssh/plugin.go",
-        """package ssh
+        "internal/app/shell/turnhost/prefs_helper.go",
+        """package turnhost
 
 import (
 	"plume/internal/app/state"
@@ -379,11 +380,11 @@ type hostCtx interface {
 	Prefs() prefStore
 }
 
-type Plugin struct {
+type PrefsHost struct {
 	app *state.App
 }
 
-func (p *Plugin) dispatchUI(fn func()) {
+func (p *PrefsHost) dispatchUI(fn func()) {
 	if fn == nil {
 		return
 	}
@@ -394,7 +395,7 @@ func (p *Plugin) dispatchUI(fn func()) {
 	fn()
 }
 
-func (p *Plugin) safeSavePrefsFromBg(h hostCtx) {
+func (p *PrefsHost) safeSavePrefsFromBg(h hostCtx) {
 	p.app.RT.Spawn(func() {
 		p.dispatchUI(func() {
 			_ = h.Prefs().Save("ok")
@@ -422,9 +423,10 @@ def run_gate(repo_root: str, check_root: str | None = None, args: list[str] | No
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def main() -> int:
+def main(repo_root: str | None = None) -> int:
     t0 = time.monotonic()
-    repo_root = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+    if repo_root is None:
+        repo_root = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
     failures: list[str] = []
     passed = 0
 
@@ -719,16 +721,29 @@ type S struct {
             False,
         ),
         (
-            "R2c-builtin-non-allowlist-mutex",
-            "internal/app/shell/builtin/splitview/bad_lock.go",
-            """package splitview
+            "R2c-shell-non-allowlist-mutex",
+            "internal/app/shell/turnhost/bad_lock.go",
+            """package turnhost
 import "sync"
 type P struct {
 	mu sync.RWMutex
 }
 """,
             "禁止引入 sync.Mutex/RWMutex",
-            "internal/app/shell/builtin/splitview/bad_lock.go:4:",
+            "internal/app/shell/turnhost/bad_lock.go:4:",
+            False,
+        ),
+        (
+            "R2c2-retired-plugins-registry-mutex",
+            "internal/app/state/extensions/plugins/registry.go",
+            """package plugins
+import "sync"
+type Registry struct {
+	mu sync.Mutex
+}
+""",
+            "禁止引入 sync.Mutex/RWMutex",
+            "internal/app/state/extensions/plugins/registry.go:4:",
             False,
         ),
         (
@@ -1156,9 +1171,9 @@ func bad(a *state.App) {
             False,
         ),
         (
-            "R4j-builtin-goroutine-prefs-save",
-            "internal/app/shell/builtin/ops/ssh/bad_prefs.go",
-            """package ssh
+            "R4j-shell-goroutine-prefs-save",
+            "internal/app/shell/turnhost/bad_prefs.go",
+            """package turnhost
 func bad(h hostCtx) {
 	go func() {
 		_ = h.Prefs().Save("x")
@@ -1166,13 +1181,13 @@ func bad(h hostCtx) {
 }
 """,
             "直接调用 .Prefs().Load/Save",
-            "internal/app/shell/builtin/ops/ssh/bad_prefs.go:4:",
+            "internal/app/shell/turnhost/bad_prefs.go:4:",
             False,
         ),
         (
-            "R4k-builtin-goroutine-prefs-load-via-var",
-            "internal/app/shell/builtin/ops/ssh/bad_prefs_var.go",
-            """package ssh
+            "R4k-shell-goroutine-prefs-load-via-var",
+            "internal/app/shell/turnhost/bad_prefs_var.go",
+            """package turnhost
 func bad(h hostCtx) {
 	prefs := h.Prefs()
 	go func() {
@@ -1182,7 +1197,7 @@ func bad(h hostCtx) {
 }
 """,
             "直接调用 .Prefs().Load/Save",
-            "internal/app/shell/builtin/ops/ssh/bad_prefs_var.go:6:",
+            "internal/app/shell/turnhost/bad_prefs_var.go:6:",
             False,
         ),
         (
@@ -1733,6 +1748,12 @@ func bad(a *state.App) {
         f"1 安全缓存回退 + {len(guard_cases)} 防空扫描守卫 + {len(neg_cases)} 独立单责反例（共 {passed} 项）全部精确通过（{elapsed:.2f}s）！"
     )
     return 0
+
+
+class TestAppConcurrencySelfTest(unittest.TestCase):
+    def test_full_self_test_matrix(self) -> None:
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+        self.assertEqual(main(repo_root), 0)
 
 
 if __name__ == "__main__":

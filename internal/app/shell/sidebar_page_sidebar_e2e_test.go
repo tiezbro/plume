@@ -60,8 +60,15 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	h.tester.Resize(1280, 760)
 	h.tester.SetLocale("zh-Hans")
 
-	if _, legacy := h.app.RT.Ext.Plugins.Plugin(domainssh.PluginID); legacy {
-		t.Fatal("plume.ssh 已迁移为纯契约内置插件，不应继续注册为旧式 BuiltinPlugin")
+	foundSSHBuiltin := false
+	for _, item := range h.app.pluginCatalog(locales.In("zh-Hans")) {
+		if item.ID == domainssh.PluginID && item.Origin == "builtin" {
+			foundSSHBuiltin = true
+			break
+		}
+	}
+	if !foundSSHBuiltin {
+		t.Fatal("plume.ssh 应以纯契约内置插件（origin=builtin）出现在唯一目录中")
 	}
 
 	now := time.Now().UnixMilli()

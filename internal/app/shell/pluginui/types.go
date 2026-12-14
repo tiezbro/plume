@@ -19,6 +19,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
+
+	"plume/internal/app/state/environment"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 )
 
 const (
@@ -240,25 +243,111 @@ func hardenWebViewPage(wv *mygo.WebView, pluginID string, onError func(string, e
 }
 
 type slotCatalogCache struct {
-	hasVersion  bool
-	version     uint64
-	rawLen      int
-	fingerprint uint64
-	byKind      map[pluginapi.UISlotKind][]ExternalSlotEntry
-	byKey       map[pluginapi.UISlotKind]map[string]ExternalSlotEntry
-	toolIndex   map[string]ExternalSlotEntry
+	hasVersion                 bool
+	version                    uint64
+	metaVersion                uint64
+	invalidationSeq            uint64
+	rawLen                     int
+	fingerprint                uint64
+	byKind                     map[pluginapi.UISlotKind][]ExternalSlotEntry
+	byKindPlugin               map[pluginapi.UISlotKind]map[string][]ExternalSlotEntry
+	byKey                      map[pluginapi.UISlotKind]map[string]ExternalSlotEntry
+	toolIndex                  map[string]ExternalSlotEntry
+	requestCardByTool          map[string]ExternalSlotEntry
+	requestCardRank            map[string]int
+	requestCardByQualifiedTool map[string]ExternalSlotEntry
+	requestCardQualifiedRank   map[string]int
+	wildcardRequestCard        *ExternalSlotEntry
+	codeBlockByLang            map[string]ExternalSlotEntry
+	docViewerByExt             map[string]ExternalSlotEntry
+	pageSidebarByPageID        map[string]ExternalSlotEntry
+	railPages                  []stateplugins.RailPageSpec
+	railPageSet                map[string]struct{}
+	panelSpecs                 []stateplugins.PluginPanelSpec
+	panelKindSet               map[string]struct{}
+	hasSettingsPlugin          map[string]bool
+	selectionSlotCount         int
+	queueSlotCount             int
+	hasDeliveryRow             bool
+	hasConversationCards       bool
+	hasWelcomeSlot             bool
+	hasRailMeterSlot           bool
+}
+
+type slotSurfaceCache struct {
+	catalog               *slotCatalogCache
+	hasCatalogVer         bool
+	catalogVer            uint64
+	catalogFP             uint64
+	metaVer               uint64
+	invalidationSeq       uint64
+	surfaceRev            uint64
+	accentRGBA            uint32
+	settingsNavEntries    []stateplugins.SettingsNavEntry
+	envSections           []environment.SectionSnapshot
+	sessionBadges         []stateplugins.SidebarBadge
+	railMeters            []stateplugins.RailMeterItem
+	nativeSettingsPlugins map[string]bool
+	composerAboveSig      string
+}
+
+type railMeterMountMark struct {
+	catalog  *slotCatalogCache
+	mountVer uint64
 }
 
 func isTakeoverSlot(kind pluginapi.UISlotKind) bool {
 	return kind == pluginapi.UISlotTerminalOpener || kind == pluginapi.UISlotTerminalRunner
 }
 
-func buildSlotCatalogCache(raw []ExternalSlotEntry, hasVer bool, ver, fp uint64) *slotCatalogCache {
+func resolveLiveBadge(metaSnap map[string]SlotMeta, pluginID, slotID string, fallback int) int {
+	if len(metaSnap) == 0 {
+		return fallback
+	}
+	raw := strings.TrimSpace(slotID)
+	if raw == "" {
+		return fallback
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid != "" && !strings.HasPrefix(raw, externalSlotPrefix) {
+		if meta, ok := metaSnap[externalSlotKey(pid, raw)]; ok {
+			if meta.HasBadge {
+				return meta.BadgeCount
+			}
+			return fallback
+		}
+	}
+	if meta, ok := metaSnap[raw]; ok && meta.HasBadge {
+		return meta.BadgeCount
+	}
+	return fallback
+}
+
+func buildSlotCatalogCache(
+	raw []ExternalSlotEntry,
+	metaSnap map[string]SlotMeta,
+	hasVer bool,
+	ver, metaVer, invSeq, fp uint64,
+) *slotCatalogCache {
 	cache := &slotCatalogCache{
-		hasVersion: hasVer, version: ver, rawLen: len(raw), fingerprint: fp,
-		byKind:    make(map[pluginapi.UISlotKind][]ExternalSlotEntry),
-		byKey:     make(map[pluginapi.UISlotKind]map[string]ExternalSlotEntry),
-		toolIndex: make(map[string]ExternalSlotEntry),
+		hasVersion:                 hasVer,
+		version:                    ver,
+		metaVersion:                metaVer,
+		invalidationSeq:            invSeq,
+		rawLen:                     len(raw),
+		fingerprint:                fp,
+		byKind:                     make(map[pluginapi.UISlotKind][]ExternalSlotEntry),
+		byKindPlugin:               make(map[pluginapi.UISlotKind]map[string][]ExternalSlotEntry),
+		byKey:                      make(map[pluginapi.UISlotKind]map[string]ExternalSlotEntry),
+		toolIndex:                  make(map[string]ExternalSlotEntry),
+		requestCardByTool:          make(map[string]ExternalSlotEntry),
+		requestCardRank:            make(map[string]int),
+		requestCardByQualifiedTool: make(map[string]ExternalSlotEntry),
+		requestCardQualifiedRank:   make(map[string]int),
+		codeBlockByLang:            make(map[string]ExternalSlotEntry),
+		docViewerByExt:             make(map[string]ExternalSlotEntry),
+		pageSidebarByPageID:        make(map[string]ExternalSlotEntry),
+		hasSettingsPlugin:          make(map[string]bool),
 	}
 	type indexedEntry struct {
 		entry ExternalSlotEntry
@@ -293,26 +382,23 @@ func buildSlotCatalogCache(raw []ExternalSlotEntry, hasVer bool, ver, fp uint64)
 		}
 		list := make([]ExternalSlotEntry, len(indexed))
 		km := make(map[string]ExternalSlotEntry, len(indexed))
+		byPlugin := make(map[string][]ExternalSlotEntry)
 		for i, item := range indexed {
 			e := item.entry
+			e.BadgeCount = resolveLiveBadge(metaSnap, e.PluginID, e.Slot.ID, e.BadgeCount)
 			list[i] = e
 			km[externalSlotKey(e.PluginID, e.Slot.ID)] = e
-			if kind == pluginapi.UISlotToolCard {
-				for _, tn := range e.Slot.Tools {
-					if _, exists := cache.toolIndex[tn]; !exists {
-						cache.toolIndex[tn] = e
-					}
-					if !strings.Contains(tn, "/") {
-						qualified := e.PluginID + "/" + tn
-						if _, exists := cache.toolIndex[qualified]; !exists {
-							cache.toolIndex[qualified] = e
-						}
-					}
-				}
-			}
+			byPlugin[e.PluginID] = append(byPlugin[e.PluginID], e)
 		}
+		// 锁死所有预编译发布切片的 cap == len，防止调用方 append 覆写共享缓存底层数组。
+		for pid, items := range byPlugin {
+			byPlugin[pid] = slices.Clip(items)
+		}
+		list = slices.Clip(list)
 		cache.byKind[kind] = list
+		cache.byKindPlugin[kind] = byPlugin
 		cache.byKey[kind] = km
+		indexCompiledSlotKind(cache, kind, list)
 	}
 	return cache
 }
@@ -346,6 +432,9 @@ func catalogFingerprint(raw []ExternalSlotEntry) uint64 {
 		putStr(string(e.Slot.Presentation))
 		putStr(string(e.Slot.NativeView))
 		putStr(e.Slot.Icon)
+		putStr(e.Slot.PageID)
+		putStr(string(e.Slot.NavPlacement))
+		putStr(string(e.Slot.DefaultNavSlot))
 		putStr(string(e.Slot.SettingsNavGroup))
 		putU64(uint64(e.Slot.Order))
 		putU64(e.EnabledOrder)

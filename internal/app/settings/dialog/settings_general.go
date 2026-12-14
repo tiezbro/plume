@@ -83,11 +83,6 @@ func (a *view) buildGeneralPage(m locales.Messages) {
 				a.signals.Notify(kit.DomainSettings, kit.DomainChat)
 			},
 		)
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			for _, gc := range a.rt.Ext.Plugins.GeneralSettingsContributors() {
-				gc.BuildGeneralSettingsRows(m)
-			}
-		}
 		a.buildPreferredEditorRow(m)
 		a.buildChatWorkspaceRootRow(m)
 	})

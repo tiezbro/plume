@@ -422,8 +422,7 @@ func (a *view) buildQueueRowActions(
 	}
 	pluginActsMemo := ui.NewMemoFunc(func() []stateplugins.QueueActionItem {
 		a.watchDomains(kit.DomainPlugins)
-		rt := a.runtime()
-		if rt == nil || rt.Ext == nil || rt.Ext.Plugins == nil {
+		if a.host.QueueActions == nil {
 			return nil
 		}
 		req := stateplugins.QueueActionReq{
@@ -433,7 +432,7 @@ func (a *view) buildQueueRowActions(
 			ItemText:  snapMemo.Get().text,
 			IsChild:   pc.cp.IsChild(),
 		}
-		return rt.Ext.Plugins.QueueActions(req, readMsgs())
+		return a.host.QueueActions(req, readMsgs())
 	}, nil)
 
 	c := ui.Current()

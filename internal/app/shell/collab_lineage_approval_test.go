@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"plume/internal/ui/tokens/theme"
@@ -15,11 +16,12 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	chattools "plume/internal/app/chat/tools"
 	chattranscript "plume/internal/app/chat/transcript"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
@@ -31,6 +33,7 @@ import (
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
+	pluginruntime "plume/internal/plugin/runtime"
 )
 
 type m2ScopeProbeTool struct {
@@ -97,10 +100,9 @@ func (m *m2ToolOnceModel) StreamWithOptions(_ context.Context, _ []llm.Message, 
 	}, nil
 }
 
-type m2CollabTestPlugin struct {
-	id         string
+type m2CollabCardProbe struct {
 	mu         sync.Mutex
-	events     []stateplugins.SessionEvent
+	enabled    bool
 	toolHits   int
 	delivHits  int
 	lastTool   stateplugins.ToolCardReq
@@ -109,25 +111,10 @@ type m2CollabTestPlugin struct {
 	matchDeliv string
 }
 
-func (p *m2CollabTestPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
+func (p *m2CollabCardProbe) MatchToolCard(req stateplugins.ToolCardReq) bool {
+	return p.enabled && p.matchTool != "" && req.ToolName == p.matchTool
 }
-func (p *m2CollabTestPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *m2CollabTestPlugin) Deactivate(context.Context) error        { return nil }
-func (p *m2CollabTestPlugin) OnSessionEvent(ev stateplugins.SessionEvent) {
-	p.mu.Lock()
-	p.events = append(p.events, ev)
-	p.mu.Unlock()
-}
-func (p *m2CollabTestPlugin) MatchToolCard(req stateplugins.ToolCardReq) bool {
-	return p.matchTool != "" && req.ToolName == p.matchTool
-}
-func (p *m2CollabTestPlugin) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
+func (p *m2CollabCardProbe) BuildToolCard(_ locales.Messages, req stateplugins.ToolCardReq) {
 	p.mu.Lock()
 	p.toolHits++
 	p.lastTool = req
@@ -138,10 +125,10 @@ func (p *m2CollabTestPlugin) BuildToolCard(_ locales.Messages, req stateplugins.
 		ui.Text("插件自绘工具卡:"+req.ToolName).Style(s.FontSize(12.5), s.TextColor(theme.Peek().Ink))
 	})
 }
-func (p *m2CollabTestPlugin) MatchDeliveryRow(req stateplugins.DeliveryRowReq) bool {
-	return p.matchDeliv != "" && req.DeliveryKind == p.matchDeliv
+func (p *m2CollabCardProbe) MatchDeliveryRow(req stateplugins.DeliveryRowReq) bool {
+	return p.enabled && p.matchDeliv != "" && req.DeliveryKind == p.matchDeliv
 }
-func (p *m2CollabTestPlugin) BuildDeliveryRow(_ locales.Messages, req stateplugins.DeliveryRowReq) {
+func (p *m2CollabCardProbe) BuildDeliveryRow(_ locales.Messages, req stateplugins.DeliveryRowReq) {
 	p.mu.Lock()
 	p.delivHits++
 	p.lastDeliv = req
@@ -151,12 +138,6 @@ func (p *m2CollabTestPlugin) BuildDeliveryRow(_ locales.Messages, req stateplugi
 	).Children(func() {
 		ui.Text("插件自绘投递行:"+req.Summary).Style(s.FontSize(12.5), s.TextColor(theme.Peek().Ink))
 	})
-}
-
-func (p *m2CollabTestPlugin) snapshotEvents() []stateplugins.SessionEvent {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]stateplugins.SessionEvent(nil), p.events...)
 }
 
 func TestCollabM2LineageScratchDirsTurnCauseWaitersAndStop(t *testing.T) {
@@ -298,10 +279,55 @@ func TestCollabM2DeleteTreeAndArchiveCascade(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
 
-	plugin := &m2CollabTestPlugin{id: "plume.m2-lifecycle-probe"}
-	if err := shellbuiltin.InitWithPlugins(&h.app.App, nil, &h.app.builtinHost, plugin); err != nil {
-		t.Fatalf("初始化测试插件失败: %v", err)
+	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(string) bool { return true })
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(shutCtx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+
+	var evMu sync.Mutex
+	var hookEvents []pluginapi.HookEvent
+	recordHook := func(_ context.Context, ev pluginapi.HookEvent) error {
+		evMu.Lock()
+		hookEvents = append(hookEvents, ev)
+		evMu.Unlock()
+		return nil
 	}
+	snapshotEvents := func() []pluginapi.HookEvent {
+		evMu.Lock()
+		defer evMu.Unlock()
+		return append([]pluginapi.HookEvent(nil), hookEvents...)
+	}
+	if err := pluginRT.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              "plume.m2-lifecycle-probe",
+			Version:         "1.0.0",
+			DisplayName:     "M2 Probe",
+			API:             pluginapi.V2_2Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnStartup},
+			Events:          []pluginapi.EventHook{pluginapi.EventSessionArchived, pluginapi.EventSessionDeleted},
+		},
+		RunStream: func(runCtx context.Context, r io.Reader, w io.Writer) error {
+			srv := pluginsdk.New(pluginapi.Identity{ID: "plume.m2-lifecycle-probe", Version: "1.0.0"})
+			_ = srv.OnHook(string(pluginapi.EventSessionArchived), recordHook)
+			_ = srv.OnHook(string(pluginapi.EventSessionDeleted), recordHook)
+			return srv.RunStream(runCtx, r, w)
+		},
+	}); err != nil {
+		t.Fatalf("初始化生命周期探针插件失败: %v", err)
+	}
+	h.applyUntil("生命周期探针插件就绪", func() bool {
+		for _, e := range pluginRT.CatalogSnapshot() {
+			if e.ID == "plume.m2-lifecycle-probe" && e.Phase == "ready" {
+				return true
+			}
+		}
+		return false
+	})
 
 	// 1. 归档级联：不杀活跃轮次，结清父+子未读来信并广播 EventSessionArchived。
 	archParent, err := h.store.Create(ctx)
@@ -344,15 +370,15 @@ func TestCollabM2DeleteTreeAndArchiveCascade(t *testing.T) {
 			t.Fatalf("归档必须结清父子未读来信 %s 为 LetterClosed，got=%+v", lid, rec)
 		}
 	}
-	archEvents := map[string]int{}
-	for _, ev := range plugin.snapshotEvents() {
-		if ev.Kind == stateplugins.EventSessionArchived && ev.Archived {
-			archEvents[ev.SessionID]++
+	h.applyUntil("归档应向父与子各广播一次 session.archived", func() bool {
+		archEvents := map[string]int{}
+		for _, ev := range snapshotEvents() {
+			if ev.Name == pluginapi.EventSessionArchived {
+				archEvents[ev.SessionID]++
+			}
 		}
-	}
-	if archEvents[archParent.ID] != 1 || archEvents[archChild.ID] != 1 {
-		t.Fatalf("归档应向父与子各广播一次 EventSessionArchived，got=%v", archEvents)
-	}
+		return archEvents[archParent.ID] == 1 && archEvents[archChild.ID] == 1
+	})
 	h.app.Views[archParent.ID].Cancel = nil
 
 	// 2. 删除级联 DeleteTree：停子视图、结清来信、清 ApprovalClaims/ChildTasks/PeerPacer、删 scratch、保留 spend、全量广播 EventSessionDeleted。
@@ -416,8 +442,8 @@ func TestCollabM2DeleteTreeAndArchiveCascade(t *testing.T) {
 			return false
 		}
 		delEvs := map[string]int{}
-		for _, ev := range plugin.snapshotEvents() {
-			if ev.Kind == stateplugins.EventSessionDeleted && ev.Deleted {
+		for _, ev := range snapshotEvents() {
+			if ev.Name == pluginapi.EventSessionDeleted {
 				delEvs[ev.SessionID]++
 			}
 		}
@@ -601,7 +627,7 @@ func TestCollabM2ApprovalBubblingClaimAndReleaseHeadless(t *testing.T) {
 	}
 }
 
-func TestCollabM2ChatCardContributorAndCollabRowsHeadless(t *testing.T) {
+func TestCollabM2ChatCardSlotsAndCollabRowsHeadless(t *testing.T) {
 	rt := state.NewRuntime(state.RuntimeOptions{})
 	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
 	a := &state.App{
@@ -614,13 +640,10 @@ func TestCollabM2ChatCardContributorAndCollabRowsHeadless(t *testing.T) {
 		},
 		Views: map[string]*state.SessionView{},
 	}
-	plugin := &m2CollabTestPlugin{
-		id:         "plume.m2-cards",
+	probe := &m2CollabCardProbe{
+		enabled:    true,
 		matchTool:  "subagent_spawn",
 		matchDeliv: "subagent_report",
-	}
-	if err := shellbuiltin.InitWithPlugins(a, nil, nil, plugin); err != nil {
-		t.Fatalf("初始化卡片测试插件失败: %v", err)
 	}
 	a.EnsurePanes()
 	a.Composer.Panes.Primary.SessionID = "sess-main"
@@ -631,6 +654,12 @@ func TestCollabM2ChatCardContributorAndCollabRowsHeadless(t *testing.T) {
 	trHost := &chattranscript.Host{
 		OpenSession: openSess,
 		Cards:       &chattranscript.CardsHost{OpenSession: openSess},
+		PluginSlotsHost: chattranscript.PluginSlotsHost{
+			MatchToolCard:    probe.MatchToolCard,
+			BuildToolCard:    probe.BuildToolCard,
+			MatchDeliveryRow: probe.MatchDeliveryRow,
+			BuildDeliveryRow: probe.BuildDeliveryRow,
+		},
 	}
 
 	now := time.Now()
@@ -741,9 +770,7 @@ func TestCollabM2ChatCardContributorAndCollabRowsHeadless(t *testing.T) {
 	}
 
 	// 热停用插件后，工具卡片与投递行均优雅回落宿主默认样式，且仍保留 AnsweredBy 注脚。
-	if err := shellbuiltin.SetPluginEnabled(a, nil, plugin.id, false); err != nil {
-		t.Fatalf("热停用卡片插件失败: %v", err)
-	}
+	probe.enabled = false
 	a.Signals.Notify()
 	tester.Frame()
 	if tester.HasText("插件自绘工具卡:subagent_spawn") || tester.HasText("插件自绘投递行:子代理汇报") {

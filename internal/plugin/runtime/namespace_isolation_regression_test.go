@@ -53,7 +53,7 @@ func TestExternalRuntimeRefreshPreservesBuiltinPluginsInSharedRegistry(t *testin
 		}
 	}
 
-	// 模拟 shellbuiltin.Init 完成后共享 agent.Registry 的初始状态。
+	// 模拟内置契约插件注册完成后共享 agent.Registry 的初始状态。
 	agentReg := agent.NewRegistry()
 	agentReg.RegisterPluginTool("plume.subagents", stubBuiltinAgentTool{name: "task"})
 	agentReg.RegisterPluginTool("plume.subagents", stubBuiltinAgentTool{name: "stop_subagent"})

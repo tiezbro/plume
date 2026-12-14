@@ -17,7 +17,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskoverlays "plume/internal/app/desktop/overlays"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
@@ -71,24 +70,17 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	m := locales.In("zh-Hans")
-	reg := h.app.RT.Ext.Plugins
 
-	// 1. 校验 0 旧式 + 14 纯契约共 14 个内置插件全量呈现，且已迁移插件不再注册为旧式 BuiltinPlugin。
-	for _, migrated := range []string{
-		"plume.scheduled", "plume.worktree", "plume.subagents", "plume.side-chat",
-		"plume.spawn-session", "plume.pull-requests", "plume.image", "plume.ssh",
-		"plume.browser", "plume.preview",
-	} {
-		if _, exists := reg.Plugin(migrated); exists {
-			t.Fatalf("已迁移纯契约插件 %q 不应再注册在旧内置注册表", migrated)
-		}
-	}
-	cat := reg.Catalog(m)
+	// 1. 校验 14 个纯契约内置插件在唯一目录全量呈现。
+	cat := h.app.pluginCatalog(m)
 	if len(cat) != 14 {
 		t.Fatalf("期望 14 个纯契约内置插件，实际=%d (%+v)", len(cat), cat)
 	}
 	byID := map[string]stateplugins.PluginOverview{}
 	for _, item := range cat {
+		if item.Source != stateplugins.SourceBuiltin || item.Origin != "builtin" {
+			t.Fatalf("内置插件应为 SourceBuiltin/builtin，got=%+v", item)
+		}
 		byID[item.ID] = item
 	}
 	if wtMeta := byID["plume.worktree"]; wtMeta.Category != stateplugins.CategoryWorkspace || wtMeta.Icon != icons.GitFork {
@@ -118,11 +110,11 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	h.app.sessions.OpenSession(mainSess.ID)
 	waitSessionLoaded(t, h, mainSess.ID)
 
-	// 拦截 builtinHost.StartTurn 记录触发参数与会话 ID，避免真实网络/流式依赖。
+	// 拦截 startTurnFn 记录触发参数与会话 ID，避免真实网络/流式依赖。
 	var turnMu sync.Mutex
 	var launchedSID string
 	var launchedPrompt string
-	h.app.builtinHost.StartTurn = func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(view *state.SessionView, text string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
 		turnMu.Lock()
 		launchedSID = view.Id
 		launchedPrompt = text
@@ -130,8 +122,8 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	}
 
 	// 2. 通过顶栏「搜索」打开 Cmd+K 过滤并点击纯契约命令「定时任务」进入独立主舞台页面。
-	if reg.RailPageContributorFor(scheduledRailPageKey, m) == nil {
-		t.Fatalf("注册表缺少纯契约定时任务独立页 %q", scheduledRailPageKey)
+	if !h.app.panels.frame.HasRailPage(scheduledRailPageKey) {
+		t.Fatalf("插件 UI 适配器缺少纯契约定时任务独立页 %q", scheduledRailPageKey)
 	}
 	if err := h.tester.Click("搜索"); err != nil {
 		t.Fatalf("点击顶栏「搜索」失败: %v", err)
@@ -227,7 +219,7 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	if v := h.app.Views[sid]; v != nil {
 		v.Messages = append(v.Messages, &state.ChatMessage{Mine: false, Failed: "upstream gateway timeout"})
 	}
-	shellbuiltin.PublishTurnFinished(&h.app.App, sid, "failed")
+	h.app.publishTurnFinished(sid, "failed")
 	h.settle()
 
 	if got := len(h.app.scheduledSched.UnseenFailures()); got != 1 {
@@ -256,7 +248,6 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	h := newSplitE2EHarness(t)
 	_ = attachContractPluginsForCollabE2E(t, h)
-	m := locales.In("zh-Hans")
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "暗色回归会话", []llm.Message{
@@ -304,7 +295,7 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	if h.app.scheduledSched == nil || !h.app.scheduledSched.IsRunning() {
 		t.Fatal("热停用前宿主定时任务调度器应处于运行中")
 	}
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, scheduleddomain.PluginID, false); err != nil {
+	if err := h.app.setPluginEnabled(scheduleddomain.PluginID, false); err != nil {
 		t.Fatalf("热停用 %s 失败: %v", scheduleddomain.PluginID, err)
 	}
 	h.applyUntil("热停用后退出定时任务页并停止调度器", func() bool {
@@ -314,7 +305,7 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 	if unread := deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays); unread != 0 {
 		t.Fatalf("热停用后通知角标应归零，实际=%d", unread)
 	}
-	if h.app.RT.Ext.Plugins.RailPageContributorFor(scheduledRailPageKey, m) != nil {
+	if h.app.panels.frame.HasRailPage(scheduledRailPageKey) {
 		t.Fatal("热停用后活动栏「定时任务」入口应立即消失")
 	}
 	if !h.tester.HasText("回退聊天内容标") {
@@ -323,14 +314,14 @@ func TestScheduledM5HotDisableAutoExitAndDualThemes(t *testing.T) {
 
 	// 重新热启用：应立即通知 DomainOverlays 恢复未看失败角标，并在浅色主题验证入口恢复。
 	overlayBefore := h.app.Signals.Signal(kit.DomainOverlays).Peek()
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, scheduleddomain.PluginID, true); err != nil {
+	if err := h.app.setPluginEnabled(scheduleddomain.PluginID, true); err != nil {
 		t.Fatalf("重新热启用 %s 失败: %v", scheduleddomain.PluginID, err)
 	}
 	h.applyUntil("重新热启用后调度器、DomainOverlays 通知与独立页入口恢复", func() bool {
 		return h.app.scheduledSched.IsRunning() &&
 			h.app.Signals.Signal(kit.DomainOverlays).Peek() != overlayBefore &&
 			deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays) == 1 &&
-			h.app.RT.Ext.Plugins.RailPageContributorFor(scheduledRailPageKey, m) != nil
+			h.app.panels.frame.HasRailPage(scheduledRailPageKey)
 	})
 	h.app.Prefs.Theme = "light"
 	h.app.Signals.Notify()
@@ -383,7 +374,7 @@ func TestScheduledTaskRefusesSilentFallbackWhenBoundExternalEngineRemoved(t *tes
 		alphaDir := t.TempDir()
 		h.app.Projects = []project.Project{{ID: "proj-alpha", Name: "Alpha", Path: alphaDir}}
 		var started atomic.Int32
-		h.app.builtinHost.StartTurn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+		h.app.startTurnFn = func(_ *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
 			started.Add(1)
 		}
 		return h, alphaDir, &started

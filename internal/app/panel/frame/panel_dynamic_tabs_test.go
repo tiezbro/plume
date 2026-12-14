@@ -1,7 +1,6 @@
 package frame
 
 import (
-	"context"
 	"fmt"
 	"plume/internal/ui/tokens/theme"
 	"testing"
@@ -17,53 +16,56 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
-type stubDynamicPanelPlugin struct {
-	id           string
+type testDynamicPanelSlots struct {
+	enabled      bool
 	specs        []stateplugins.PluginPanelSpec
 	reqs         []stateplugins.PanelBodyReq
 	cleaned      []string
 	consumeEsc   bool
 	consumeCalls int
-	deactivated  int
 }
 
-func (p *stubDynamicPanelPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
+func (p *testDynamicPanelSlots) pluginSlotsHost() PluginSlotsHost {
+	return PluginSlotsHost{
+		PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
+			if !p.enabled {
+				return nil
+			}
+			return p.specs
+		},
+		HasPluginPanelKind: func(kind string) bool {
+			if !p.enabled {
+				return false
+			}
+			for _, spec := range p.specs {
+				if spec.Kind == kind {
+					return true
+				}
+			}
+			return false
+		},
+		BuildPluginPanelBody: func(_ locales.Messages, req stateplugins.PanelBodyReq) {
+			p.reqs = append(p.reqs, req)
+			label := fmt.Sprintf("插件面板:%s:%s:%s", req.Kind, req.SessionID, req.CWD)
+			ui.Column().Key(fmt.Sprintf("stub-body-%d", req.TabID)).Style(
+				s.Grow(1), s.Width(s.Fill), s.Padding(8),
+			).Children(func() {
+				ui.Text(label).Style(s.FontSize(13), s.TextColor(theme.Peek().Ink), s.SingleLine(true))
+			})
+		},
+		CleanupPanelTab: func(tabID int, kind string) {
+			p.cleaned = append(p.cleaned, fmt.Sprintf("%d:%s", tabID, kind))
+		},
+		PanelConsumesEscape: func(int, string) bool {
+			p.consumeCalls++
+			return p.consumeEsc
+		},
 	}
-}
-func (p *stubDynamicPanelPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubDynamicPanelPlugin) Deactivate(context.Context) error {
-	p.deactivated++
-	return nil
-}
-func (p *stubDynamicPanelPlugin) PanelSpecs(locales.Messages) []stateplugins.PluginPanelSpec {
-	return p.specs
-}
-func (p *stubDynamicPanelPlugin) BuildPanelBody(_ locales.Messages, req stateplugins.PanelBodyReq) {
-	p.reqs = append(p.reqs, req)
-	label := fmt.Sprintf("插件面板:%s:%s:%s", req.Kind, req.SessionID, req.CWD)
-	ui.Column().Key(fmt.Sprintf("stub-body-%d", req.TabID)).Style(
-		s.Grow(1), s.Width(s.Fill), s.Padding(8),
-	).Children(func() {
-		ui.Text(label).Style(s.FontSize(13), s.TextColor(theme.Peek().Ink), s.SingleLine(true))
-	})
-}
-func (p *stubDynamicPanelPlugin) CleanupPanelTab(tabID int, kind string) {
-	p.cleaned = append(p.cleaned, fmt.Sprintf("%d:%s", tabID, kind))
-}
-func (p *stubDynamicPanelPlugin) PanelConsumesEscape(int, string) bool {
-	p.consumeCalls++
-	return p.consumeEsc
 }
 
 func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubDynamicPanelPlugin{
-		id: "plume.test-dynamic-panels",
+	plug := &testDynamicPanelSlots{
+		enabled: true,
 		specs: []stateplugins.PluginPanelSpec{
 			{
 				Kind:         "subagents",
@@ -85,13 +87,6 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 		},
 		consumeEsc: true,
 	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
 
 	a := &state.App{
 		CurrentID: "sess-right",
@@ -106,10 +101,11 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 			ActivePanelTabID: 1,
 			NextPanelTabID:   1,
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT: &state.Runtime{},
 	}
 	a.EnsureSplitStage().OpenSplit("sess-left", "sess-right", 1280)
 	h := &Host{
+		PluginSlotsHost:                    plug.pluginSlotsHost(),
 		SyncCurrentSessionPanelPersistence: func() {},
 		PopoutPanelTab:                     func(int) {},
 	}
@@ -166,10 +162,10 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 		t.Fatalf("插件面板内容未渲染，画面=%q", tester.Texts())
 	}
 
-	// 3. 验证 PanelConsumesEscape 派发至插件。
-	escConsumed := PanelConsumesEscape(a)
+	// 3. 验证 PanelConsumesEscapeWithHost 派发至插件。
+	escConsumed := PanelConsumesEscapeWithHost(a, h)
 	if !escConsumed || plug.consumeCalls == 0 {
-		t.Fatalf("PanelConsumesEscape 应派发至对应插件，consumed=%v calls=%d", escConsumed, plug.consumeCalls)
+		t.Fatalf("PanelConsumesEscapeWithHost 应派发至对应插件，consumed=%v calls=%d", escConsumed, plug.consumeCalls)
 	}
 
 	// 4. 多实例面板 side-chat 可打开多个标签；单实例 subagents 再次启动只聚焦不重复新建。
@@ -217,9 +213,7 @@ func TestDynamicPluginPanelTabsLifecycleAndGracefulDisable(t *testing.T) {
 	}
 
 	// 8. 热停用插件后：已打开的动态插件标签应优雅退场，不 panic、不回落终端。
-	if err := reg.SetEnabled(plug.id, false, func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	plug.enabled = false
 	FlushPendingPanelHeaderActions(a, h)
 	tester.Frame()
 	tester.Frame()

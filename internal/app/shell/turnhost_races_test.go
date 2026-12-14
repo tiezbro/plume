@@ -186,7 +186,7 @@ func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testin
 		}
 		return false
 	})
-	turnhost.ResolvePlanApproval(&h.app.App, planReqID, statewf.PlanReply{Accept: true, EnableAuto: true})
+	turnhost.ResolvePlanApproval(&h.app.App, &h.app.turnHost, planReqID, statewf.PlanReply{Accept: true, EnableAuto: true})
 	h.applyUntil("等待会话 B 计划回合收尾", func() bool {
 		return h.app.Views[sB.ID].Cancel == nil
 	})
@@ -246,7 +246,7 @@ func TestPlanApprovalInBackgroundSessionDoesNotPolluteGlobalPermission(t *testin
 		}
 		return false
 	})
-	turnhost.ResolvePlanApproval(&h.app.App, lockedReqID, statewf.PlanReply{Accept: true, EnableAuto: true})
+	turnhost.ResolvePlanApproval(&h.app.App, &h.app.turnHost, lockedReqID, statewf.PlanReply{Accept: true, EnableAuto: true})
 	h.applyUntil("等待锁定项目计划回合收尾", func() bool { return h.app.Views[sLocked.ID].Cancel == nil })
 	if mode, ok := sessionops.SessionPermissionOverride(&h.app.App, sLocked.ID); ok {
 		t.Fatalf("项目配置显式锁定 ask 时不得写入会话级 auto 覆写：mode=%q", mode)

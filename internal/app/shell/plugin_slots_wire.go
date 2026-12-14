@@ -1,0 +1,577 @@
+// plugin_slots_wire.go 在主壳层集中装配五业务域插件槽位契约、单一插件目录快照、Agent 工具过滤与类型化生命周期事件分发。
+package shell
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	chatcomposer "plume/internal/app/chat/composer"
+	chattranscript "plume/internal/app/chat/transcript"
+	deskoverlays "plume/internal/app/desktop/overlays"
+	deskwin "plume/internal/app/desktop/windows"
+	panelframe "plume/internal/app/panel/frame"
+	setdialog "plume/internal/app/settings/dialog"
+	setproviders "plume/internal/app/settings/providers"
+	sidebarrail "plume/internal/app/sidebar/rail"
+	"plume/internal/app/state"
+	"plume/internal/app/state/environment"
+	stateplugins "plume/internal/app/state/extensions/plugins"
+	"plume/internal/app/state/kit"
+	"plume/internal/core/agent"
+	"plume/internal/core/commands"
+	"plume/internal/infra/locales"
+	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/extproviders"
+	"plume/internal/ui/tokens/icons"
+)
+
+type builtinPluginPresentation struct {
+	category stateplugins.PluginCategory
+	icon     *ui.SVG
+}
+
+var builtinPluginMeta = map[string]builtinPluginPresentation{
+	"plume.session-status-cards": {category: stateplugins.CategoryAppearance, icon: icons.Sparkles},
+	"plume.usage":                {category: stateplugins.CategoryWorkspace, icon: icons.BarChart3},
+	"plume.review":               {category: stateplugins.CategoryWorkflow, icon: icons.FileSearch},
+	"plume.sessions":             {category: stateplugins.CategoryCollaboration, icon: icons.MessagesSquare},
+	"plume.worktree":             {category: stateplugins.CategoryWorkspace, icon: icons.GitFork},
+	"plume.scheduled":            {category: stateplugins.CategoryWorkflow, icon: icons.Clock},
+	"plume.spawn-session":        {category: stateplugins.CategoryCollaboration, icon: icons.GitFork},
+	"plume.side-chat":            {category: stateplugins.CategoryCollaboration, icon: icons.MessagesSquare},
+	"plume.subagents":            {category: stateplugins.CategoryCollaboration, icon: icons.Bot},
+	"plume.pull-requests":        {category: stateplugins.CategoryWorkflow, icon: icons.GitPullRequest},
+	"plume.image":                {category: stateplugins.CategoryWorkspace, icon: icons.Images},
+	"plume.ssh":                  {category: stateplugins.CategoryWorkspace, icon: icons.Server},
+	"plume.preview":              {category: stateplugins.CategoryWorkspace, icon: icons.LayoutGrid},
+	"plume.browser":              {category: stateplugins.CategoryWorkspace, icon: icons.Globe},
+}
+
+func mapPluginStatus(raw string) stateplugins.PluginStatus {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "enabled":
+		return stateplugins.StatusEnabled
+	case "disabled":
+		return stateplugins.StatusDisabled
+	default:
+		return stateplugins.StatusUnavailable
+	}
+}
+
+func mapPluginOverview(e pluginruntime.PluginEntry, engines []stateplugins.PluginEngineOverview, hasInlineSettings bool) stateplugins.PluginOverview {
+	name := cmp.Or(strings.TrimSpace(e.Name), e.ID)
+	src := stateplugins.SourceExternal
+	cat := stateplugins.CategoryExtension
+	var icon *ui.SVG
+	if e.Origin == "builtin" {
+		src = stateplugins.SourceBuiltin
+		if meta, ok := builtinPluginMeta[e.ID]; ok {
+			cat, icon = meta.category, meta.icon
+		}
+	}
+	return stateplugins.PluginOverview{
+		ID:                e.ID,
+		Name:              name,
+		Desc:              e.Description,
+		Version:           e.Version,
+		Origin:            e.Origin,
+		Runtime:           e.Runtime,
+		Source:            src,
+		Category:          cat,
+		Icon:              icon,
+		Status:            mapPluginStatus(e.Status),
+		DesiredEnabled:    e.DesiredEnabled,
+		Phase:             e.Phase,
+		Reason:            e.Reason,
+		CanDisable:        e.CanDisable,
+		HasSettings:       e.HasSettings || hasInlineSettings,
+		LocalTrustPending: e.LocalTrustPending,
+		ToolCount:         e.ToolCount,
+		Capabilities:      append([]string(nil), e.Capabilities...),
+		Engines:           engines,
+	}
+}
+
+func (a *app) pluginCatalog(_ locales.Messages) []stateplugins.PluginOverview {
+	rt := a.pluginRT.Load()
+	if rt == nil {
+		return nil
+	}
+	entries := rt.CatalogSnapshot()
+	if len(entries) == 0 {
+		return nil
+	}
+	reg := rt.AgentRegistry()
+	out := make([]stateplugins.PluginOverview, 0, len(entries))
+	for _, entry := range entries {
+		hasInline := a.extUI != nil && a.extUI.HasPluginSettings(entry.ID)
+		out = append(out, mapPluginOverview(entry, a.pluginEnginesFor(reg, entry.ID), hasInline))
+	}
+	return out
+}
+
+func (a *app) pluginEnginesFor(reg *extproviders.AgentRegistry, pluginID string) []stateplugins.PluginEngineOverview {
+	if reg == nil || pluginID == "" {
+		return nil
+	}
+	cwd := a.CurrentSessionCWD()
+	var out []stateplugins.PluginEngineOverview
+	for _, ag := range reg.ListAgents() {
+		if ag.Builtin || ag.PluginID != pluginID {
+			continue
+		}
+		agentID, displayName := ag.ID, ag.DisplayName
+		out = append(out, stateplugins.PluginEngineOverview{
+			AgentID:      agentID,
+			EngineID:     ag.EngineID,
+			DisplayName:  displayName,
+			ModelMode:    string(ag.ModelMode),
+			Status:       string(ag.Status),
+			ModelCount:   ag.ModelCount,
+			CommandCount: len(reg.SlashCommands(agentID, cwd)),
+			FromCache:    ag.FromCache,
+			LastError:    ag.LastError,
+			Refresh: setproviders.NewExternalEngineProbeAction(&a.App, &a.settings.providers, displayName, func(ctx context.Context, pCWD string) (int, error) {
+				m, err := reg.RefreshAgent(ctx, agentID, pCWD)
+				return len(m), err
+			}),
+		})
+	}
+	return out
+}
+
+func (a *app) isPluginEnabled(pluginID string) bool {
+	if a == nil || strings.TrimSpace(pluginID) == "" {
+		return false
+	}
+	if rt := a.pluginRT.Load(); rt != nil {
+		return rt.IsPluginEnabled(pluginID)
+	}
+	return false
+}
+
+func (a *app) setPluginEnabled(pluginID string, enabled bool) error {
+	if a == nil {
+		return errors.New("plugin runtime unavailable")
+	}
+	rt := a.pluginRT.Load()
+	if rt == nil {
+		return errors.New("plugin runtime unavailable")
+	}
+	return rt.SetPluginEnabled(a.lifecycleCtx(), pluginID, enabled)
+}
+
+func (a *app) handlePluginStateChanged(pluginID string, enabled bool) {
+	if a == nil || a.RT == nil {
+		return
+	}
+	a.RT.PostUI(func() {
+		a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings, kit.DomainPanel)
+		if !a.pluginPersistReady.Load() {
+			return
+		}
+		a.Prefs.SetPluginEnabled(pluginID, enabled)
+		a.SavePreferences()
+	})
+}
+
+func (a *app) combineSessionToolFilter(pluginRT *pluginruntime.Runtime) agent.SessionToolFilter {
+	nativeUIFilter := agent.NativeUISessionToolFilter(
+		func() bool { return a == nil || a.RT == nil || a.RT.Config().NativeUIEnabled() },
+		func(sessionID string) bool { return a == nil || a.IsTopLevelSession(sessionID) },
+	)
+	var extFilter agent.SessionToolFilter
+	if pluginRT != nil {
+		extFilter = pluginRT.ToolFilter()
+	}
+	return func(sessionID string, t agent.Tool) bool {
+		if !nativeUIFilter(sessionID, t) {
+			return false
+		}
+		if extFilter != nil && !extFilter(sessionID, t) {
+			return false
+		}
+		return true
+	}
+}
+
+func (a *app) bindPluginRuntimeToAgent(pluginRT *pluginruntime.Runtime) {
+	if a == nil || a.RT == nil || a.RT.Agent == nil || pluginRT == nil {
+		return
+	}
+	if reg := a.RT.Agent.Registry(); reg != nil {
+		pluginRT.BindAgent(reg)
+	}
+	a.RT.Agent.SetSessionToolFilter(a.combineSessionToolFilter(pluginRT))
+}
+
+func (a *app) hasPluginSettings(pluginID string) bool {
+	return a != nil && a.extUI != nil && a.extUI.HasPluginSettings(pluginID)
+}
+
+func (a *app) buildPluginSettings(pluginID string, _ locales.Messages) {
+	if a != nil && a.extUI != nil {
+		a.extUI.BuildPluginSettingsBody(pluginID)
+	}
+}
+
+func (a *app) hasPluginSlashCommand(name string) bool {
+	return a != nil && a.cmdBridge != nil && a.cmdBridge.hasCommand("/", name)
+}
+
+func (a *app) executePluginSlashCommand(sessionID, name, args string) bool {
+	return a != nil && a.cmdBridge != nil && a.cmdBridge.ExecuteSlashCommand(sessionID, name, args)
+}
+
+func (a *app) hasPluginDollarCommand(name string) bool {
+	return a != nil && a.cmdBridge != nil && a.cmdBridge.hasCommand("$", name)
+}
+
+func (a *app) executePluginDollarCommand(sessionID, name, args string) bool {
+	return a != nil && a.cmdBridge != nil && a.cmdBridge.ExecuteDollarCommand(sessionID, name, args)
+}
+
+func (a *app) mergedCmdKEntries(sessionID string, m locales.Messages) []stateplugins.PluginCmdKEntry {
+	var uiEntries, cmdEntries []stateplugins.PluginCmdKEntry
+	if a.extUI != nil {
+		uiEntries = a.extUI.CmdKEntries(sessionID, m)
+	}
+	if a.cmdBridge != nil {
+		cmdEntries = a.cmdBridge.CmdKEntries(sessionID, m)
+	}
+	if len(cmdEntries) == 0 {
+		return uiEntries
+	}
+	if len(uiEntries) == 0 {
+		return cmdEntries
+	}
+	out := make([]stateplugins.PluginCmdKEntry, 0, len(uiEntries)+len(cmdEntries))
+	out = append(out, uiEntries...)
+	out = append(out, cmdEntries...)
+	return out
+}
+
+func (a *app) chatComposerPluginSlots() chatcomposer.PluginSlotsHost {
+	return chatcomposer.PluginSlotsHost{
+		ComposerAboveSignature: func() string {
+			if a.extUI == nil {
+				return ""
+			}
+			return a.extUI.ComposerAboveSignature()
+		},
+		BuildComposerAbove: func(m locales.Messages, req stateplugins.ComposerAboveReq) {
+			if a.extUI != nil {
+				a.extUI.BuildComposerAbove(m, req)
+			}
+		},
+		BuildComposerItems: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.BuildComposerItems(sessionID)
+		},
+		HasComposerHint: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.HasComposerHint(sessionID)
+		},
+		BuildComposerHint: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.BuildComposerHint(sessionID)
+		},
+		HasMentionProviders: func() bool {
+			return a.cmdBridge != nil && a.cmdBridge.hasMentionProviders()
+		},
+		MentionRevision: func() uint64 {
+			if a.cmdBridge == nil {
+				return 0
+			}
+			return a.cmdBridge.mentionRevision()
+		},
+		MentionItems: func(req stateplugins.MentionQuery, m locales.Messages) []stateplugins.MentionItem {
+			if a.cmdBridge == nil {
+				return nil
+			}
+			return a.cmdBridge.MentionItems(req, m)
+		},
+		HasCommandProviders: func() bool {
+			return a.cmdBridge != nil && a.cmdBridge.hasCommandProviders()
+		},
+		SlashCommands: func(m locales.Messages) []commands.Entry {
+			if a.cmdBridge == nil {
+				return nil
+			}
+			return a.cmdBridge.SlashCommands(m)
+		},
+		ExecuteSlashCommand: a.executePluginSlashCommand,
+		DollarCommands: func(m locales.Messages) []commands.Entry {
+			if a.cmdBridge == nil {
+				return nil
+			}
+			return a.cmdBridge.DollarCommands(m)
+		},
+		ExecuteDollarCommand: a.executePluginDollarCommand,
+		QueueActions: func(req stateplugins.QueueActionReq, m locales.Messages) []stateplugins.QueueActionItem {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.QueueActions(req, m)
+		},
+	}
+}
+
+func (a *app) sidebarSessionMenuItems(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarMenuItem {
+	if a.extUI == nil {
+		return nil
+	}
+	return a.extUI.SessionMenuItems(req, m)
+}
+
+func (a *app) matchToolCard(req stateplugins.ToolCardReq) bool {
+	return a.extUI != nil && a.extUI.MatchToolCard(req)
+}
+
+func (a *app) buildToolCard(m locales.Messages, req stateplugins.ToolCardReq) {
+	if a.extUI != nil {
+		a.extUI.BuildToolCard(m, req)
+	}
+}
+
+func (a *app) matchDeliveryRow(req stateplugins.DeliveryRowReq) bool {
+	return a.extUI != nil && a.extUI.MatchDeliveryRow(req)
+}
+
+func (a *app) buildDeliveryRow(m locales.Messages, req stateplugins.DeliveryRowReq) {
+	if a.extUI != nil {
+		a.extUI.BuildDeliveryRow(m, req)
+	}
+}
+
+func (a *app) matchRequestCard(req stateplugins.RequestCardReq) bool {
+	return a.extUI != nil && a.extUI.MatchRequestCard(req)
+}
+
+func (a *app) buildRequestCard(req stateplugins.RequestCardReq) bool {
+	return a.extUI != nil && a.extUI.BuildRequestCard(req)
+}
+
+func (a *app) cleanupRequestCard(id string) {
+	if a.extUI != nil {
+		a.extUI.CleanupRequestCard(id)
+	}
+}
+
+func (a *app) hasWelcomeLine() bool {
+	return a.extUI != nil && a.extUI.HasWelcomeLine()
+}
+
+func (a *app) currentWelcomeLine(locale string) (string, bool) {
+	if a.extUI == nil {
+		return "", false
+	}
+	return a.extUI.CurrentWelcomeLine(locale)
+}
+
+func (a *app) refreshWelcomeLine(ctx context.Context, locale string) {
+	if a.extUI != nil {
+		a.extUI.RefreshWelcomeLine(ctx, locale)
+	}
+}
+
+func (a *app) chatTranscriptPluginSlots() chattranscript.PluginSlotsHost {
+	return chattranscript.PluginSlotsHost{
+		MatchToolCard:    a.matchToolCard,
+		BuildToolCard:    a.buildToolCard,
+		MatchDeliveryRow: a.matchDeliveryRow,
+		BuildDeliveryRow: a.buildDeliveryRow,
+		HasTurnFooter: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.HasTurnFooter(sessionID)
+		},
+		BuildTurnFooter: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.BuildTurnFooter(sessionID)
+		},
+		BuildReplyActions: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.BuildReplyActions(sessionID)
+		},
+		HasConversationCards: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.HasConversationCards(sessionID)
+		},
+		BuildConversationCards: func(req stateplugins.ConversationCardReq) bool {
+			return a.extUI != nil && a.extUI.BuildConversationCards(req)
+		},
+		TranscriptStatusGroups: func(string, bool, []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
+			return nil
+		},
+		BuildTranscriptStatus: func(locales.Messages, stateplugins.TranscriptStatusReq) {},
+		SelectionActions: func(req stateplugins.SelectionActionReq, m locales.Messages) []stateplugins.SelectionActionItem {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.SelectionActions(req, m)
+		},
+	}
+}
+
+func (a *app) desktopOverlaysPluginSlots() deskoverlays.PluginSlotsHost {
+	return deskoverlays.PluginSlotsHost{
+		PluginSnapshotVersion: func() uint64 {
+			if a.extUI == nil {
+				return 0
+			}
+			return a.extUI.SlotSnapshotVersion()
+		},
+		PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.PanelSpecs(m)
+		},
+		EnvironmentSections: func(req stateplugins.EnvironmentSectionReq, m locales.Messages) []environment.SectionSnapshot {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.EnvironmentSections(req, m)
+		},
+		CmdKEntries: a.mergedCmdKEntries,
+		RailPages: func(m locales.Messages) []stateplugins.RailPageSpec {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.RailPages(m)
+		},
+		SettingsNavEntries: func(m locales.Messages) []stateplugins.SettingsNavEntry {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.SettingsNavEntries(m)
+		},
+		NotificationItems: a.scheduledNotificationItems,
+	}
+}
+
+func (a *app) desktopWindowsPluginSlots() deskwin.PluginSlotsHost {
+	return deskwin.PluginSlotsHost{
+		PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.PanelSpecs(m)
+		},
+		HasPluginPanelKind: func(kind string) bool {
+			return a.extUI != nil && a.extUI.HasPanelKind(kind)
+		},
+		HandlePluginGlobalShortcut: a.handleCollabPanelShortcuts,
+		BuildPluginPanelOverlays: func(m locales.Messages) {
+			if a.extUI != nil {
+				a.extUI.BuildPanelTabOverlay(m)
+			}
+		},
+		BuildSessionToolbar: func(sessionID string) bool {
+			return a.extUI != nil && a.extUI.BuildSessionToolbar(sessionID)
+		},
+		ExecutePluginSlashCommand: a.executePluginSlashCommand,
+	}
+}
+
+func (a *app) sidebarRailPluginSlots() sidebarrail.PluginSlotsHost {
+	return sidebarrail.PluginSlotsHost{
+		RailPages: func(m locales.Messages) []stateplugins.RailPageSpec {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.RailPages(m)
+		},
+		HasRailPageSidebar: func(pageID string) bool {
+			return a.extUI != nil && a.extUI.HasRailPageSidebar(pageID)
+		},
+		BuildRailPageSidebar: func(m locales.Messages, req stateplugins.PageSidebarReq) {
+			if a.extUI != nil {
+				a.extUI.BuildRailPageSidebar(m, req)
+			}
+		},
+		SidebarBadges: func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarBadge {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.SessionBadges(req, m)
+		},
+		InterceptSidebarClick: func(sessionID string, mods ui.Modifiers) bool {
+			return a.extUI != nil && a.extUI.InterceptSessionClick(sessionID, mods)
+		},
+		RailMeters: func() []state.RailMeterItem {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.RailMeters()
+		},
+	}
+}
+
+func (a *app) panelFramePluginSlots() panelframe.PluginSlotsHost {
+	return panelframe.PluginSlotsHost{
+		PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.PanelSpecs(m)
+		},
+		HasPluginPanelKind: func(kind string) bool {
+			return a.extUI != nil && a.extUI.HasPanelKind(kind)
+		},
+		BuildPluginPanelBody: func(m locales.Messages, req stateplugins.PanelBodyReq) {
+			if a.extUI != nil {
+				a.extUI.BuildPanelBody(m, req)
+			}
+		},
+		PanelTabMeta: func(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
+			if a.extUI == nil {
+				return stateplugins.PanelTabMeta{}, false
+			}
+			return a.extUI.PanelTabMeta(tabID, kind, m)
+		},
+		InterceptClosePanelTab: func(tabID int, kind string, confirmClose func()) bool {
+			return a.extUI != nil && a.extUI.InterceptClosePanelTab(tabID, kind, confirmClose)
+		},
+		BuildPluginPanelOverlays: func(m locales.Messages) {
+			if a.extUI != nil {
+				a.extUI.BuildPanelTabOverlay(m)
+			}
+		},
+		PanelConsumesEscape: func(tabID int, kind string) bool {
+			return a.extUI != nil && a.extUI.PanelConsumesEscape(tabID, kind)
+		},
+		CleanupPanelTab: func(tabID int, kind string) {
+			if a.extUI != nil {
+				a.extUI.CleanupPanelTab(tabID, kind)
+			}
+		},
+		CleanupDocumentViewer: func(viewerID string) {
+			if a.extUI != nil {
+				a.extUI.CleanupDocumentViewer(viewerID)
+			}
+		},
+		OpenTerminal: func(req stateplugins.TerminalOpenReq) (bool, error) {
+			if a.extUI == nil {
+				return false, nil
+			}
+			return a.extUI.OpenTerminal(req)
+		},
+		HasRailPage: func(pageID string) bool {
+			return a.extUI != nil && a.extUI.HasRailPage(pageID)
+		},
+	}
+}
+
+func (a *app) settingsDialogPluginSlots() *setdialog.PluginSlotsHost {
+	return &setdialog.PluginSlotsHost{
+		Catalog:       a.pluginCatalog,
+		SetEnabled:    a.setPluginEnabled,
+		IsEnabled:     a.isPluginEnabled,
+		HasSettings:   a.hasPluginSettings,
+		BuildSettings: a.buildPluginSettings,
+		SettingsNavEntries: func(m locales.Messages) []stateplugins.SettingsNavEntry {
+			if a.extUI == nil {
+				return nil
+			}
+			return a.extUI.SettingsNavEntries(m)
+		},
+	}
+}

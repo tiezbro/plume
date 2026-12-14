@@ -15,6 +15,7 @@ import (
 	chattools "plume/internal/app/chat/tools"
 	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
@@ -33,6 +34,22 @@ type VisiblePluginCards struct {
 	ConversationCardIDs map[string]struct{}
 }
 
+// PluginSlotsHost 封装对话流工具卡、投递行、回合页脚、回复动作、对话富卡片、状态胶囊与划词动作的插件窄回调契约。
+type PluginSlotsHost struct {
+	MatchToolCard          func(stateplugins.ToolCardReq) bool
+	BuildToolCard          func(locales.Messages, stateplugins.ToolCardReq)
+	MatchDeliveryRow       func(stateplugins.DeliveryRowReq) bool
+	BuildDeliveryRow       func(locales.Messages, stateplugins.DeliveryRowReq)
+	HasTurnFooter          func(sessionID string) bool
+	BuildTurnFooter        func(sessionID string) bool
+	BuildReplyActions      func(sessionID string) bool
+	HasConversationCards   func(sessionID string) bool
+	BuildConversationCards func(stateplugins.ConversationCardReq) bool
+	TranscriptStatusGroups func(sessionID string, isChild bool, rounds []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup
+	BuildTranscriptStatus  func(locales.Messages, stateplugins.TranscriptStatusReq)
+	SelectionActions       func(stateplugins.SelectionActionReq, locales.Messages) []stateplugins.SelectionActionItem
+}
+
 // Host 声明 transcript 包对跨业务域与外层控制器的显式回调依赖，取代隐式 state.Bus 访问。
 type Host struct {
 	Composer *composer.Host
@@ -40,6 +57,7 @@ type Host struct {
 	Running  *chatrun.Host
 	Tools    *chattools.Host
 	Cards    *cards.Host
+	PluginSlotsHost
 
 	AddQuote                                             func(rawText, from string)
 	OpenMemoryPreview                                    func(path, title string)

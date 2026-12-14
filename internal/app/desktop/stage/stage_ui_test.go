@@ -13,7 +13,6 @@ import (
 
 	deskwin "plume/internal/app/desktop/windows"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
@@ -22,14 +21,20 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+type stageFocusEvent struct {
+	sessionID string
+	paneID    string
+	cwd       string
+}
+
 type stageTestHarness struct {
-	app          *state.App
-	reg          *stateplugins.Registry
-	stage        *Controller
-	dir          string
-	focusEvents  []stateplugins.SessionEvent
-	cleanedTabs  int
-	workspaceRef int
+	app             *state.App
+	stage           *Controller
+	dir             string
+	focusEvents     []stageFocusEvent
+	savedPanelCalls int
+	cleanedTabs     int
+	workspaceRef    int
 }
 
 func newStageTestHarness(t *testing.T) *stageTestHarness {
@@ -38,7 +43,6 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 	writer := prefstore.NewWriter(dir, nil)
 	t.Cleanup(func() { writer.Close() })
 
-	reg := stateplugins.NewRegistry()
 	a := &state.App{
 		DataDir:   dir,
 		CurrentID: "s1",
@@ -57,13 +61,19 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 		},
 		RT: &state.Runtime{
 			Data: &state.DataHub{PrefsWriter: writer},
-			Ext:  &state.ExtensionHub{Plugins: reg},
 		},
 	}
 	a.Prefs.ReduceMotion = "on"
-	h := &stageTestHarness{app: a, reg: reg, dir: dir}
+	h := &stageTestHarness{app: a, dir: dir}
 
 	ctrl := New(a, &Host{
+		OnPaneFocusChanged: func(sessionID, paneID, cwd string) {
+			h.focusEvents = append(h.focusEvents, stageFocusEvent{
+				sessionID: sessionID,
+				paneID:    paneID,
+				cwd:       cwd,
+			})
+		},
 		RestoreSessionPanelState: func(sid string) {
 			deskwin.RestoreSessionPanelState(a, &deskwin.Host{
 				PanelPopoutMetaHost: deskwin.PanelPopoutMetaHost{
@@ -71,6 +81,10 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 					ResetPanelHeaderTransient: func() {},
 				},
 			}, sid)
+		},
+		SaveCurrentSessionPanelState: func() {
+			h.savedPanelCalls++
+			deskwin.SaveCurrentSessionPanelStateWithHost(a, &deskwin.Host{})
 		},
 		SyncOpenPanelsWorkspace: func(bool) { h.workspaceRef++ },
 		SessionTitleByID: func(id string) string {
@@ -87,11 +101,6 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 	})
 	ctrl.Mount()
 	h.stage = ctrl
-	reg.Subscribe(func(ev stateplugins.SessionEvent) {
-		if ev.Kind == stateplugins.EventPaneFocusChanged {
-			h.focusEvents = append(h.focusEvents, ev)
-		}
-	})
 	return h
 }
 
@@ -107,6 +116,9 @@ func TestSplitStageRenderDualTitlesVeilFocusSwitchAndNoRemount(t *testing.T) {
 
 	if !h.stage.OpenSplit("s2") {
 		t.Fatal("OpenSplit(s2) should succeed on 1200px")
+	}
+	if h.savedPanelCalls != 1 {
+		t.Fatalf("OpenSplit switching focus must invoke Host.SaveCurrentSessionPanelState once, got=%d", h.savedPanelCalls)
 	}
 	if h.cleanedTabs != 0 {
 		t.Fatalf("opening split must never destroy background terminal tabs, cleaned=%d", h.cleanedTabs)
@@ -180,8 +192,11 @@ func TestSplitStageRenderDualTitlesVeilFocusSwitchAndNoRemount(t *testing.T) {
 		t.Fatalf("focusing back to s1 must restore live terminal tab intact: open=%v tabs=%d cleaned=%d",
 			h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs), h.cleanedTabs)
 	}
-	if len(h.focusEvents) == 0 || h.focusEvents[len(h.focusEvents)-1].SessionID != "s1" {
-		t.Fatalf("expected EventPaneFocusChanged for s1, got %+v", h.focusEvents)
+	if h.savedPanelCalls != 2 {
+		t.Fatalf("focusing back to s1 must invoke Host.SaveCurrentSessionPanelState, got=%d", h.savedPanelCalls)
+	}
+	if len(h.focusEvents) == 0 || h.focusEvents[len(h.focusEvents)-1].sessionID != "s1" {
+		t.Fatalf("expected OnPaneFocusChanged for s1, got %+v", h.focusEvents)
 	}
 
 	// 4. 切暗色主题与浅色主题多帧渲染，确认非焦点右屏在深浅色下均有压淡遮罩且零 panic。
@@ -403,4 +418,58 @@ func TestNarrowRejectDegradeRestoreAndToggle(t *testing.T) {
 		t.Fatal("SetEnabled(true) must re-enable OpenSplit cleanly")
 	}
 	assertCleanSignals(t, tester)
+}
+
+func TestSwitchFocusedSessionSavePanelCallbackAndNilFallback(t *testing.T) {
+	dir := t.TempDir()
+	writer := prefstore.NewWriter(dir, nil)
+	t.Cleanup(func() { writer.Close() })
+
+	newApp := func() *state.App {
+		return &state.App{
+			DataDir:   dir,
+			CurrentID: "s1",
+			Sessions: []session.Summary{
+				{ID: "s1", Title: "Alpha", UpdatedAt: 100},
+				{ID: "s2", Title: "Beta", UpdatedAt: 200},
+			},
+			Views: map[string]*state.SessionView{
+				"s1": {Id: "s1"},
+				"s2": {Id: "s2"},
+			},
+			Panels: state.PanelHostState{
+				PanelOpen:        true,
+				ActivePanelTabID: 1,
+				PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelTerminal, Number: 1}},
+				SessionPanels:    map[string]*state.SessionPanelState{},
+			},
+			RT: &state.Runtime{Data: &state.DataHub{PrefsWriter: writer}},
+		}
+	}
+
+	// 1. 注入 Host.SaveCurrentSessionPanelState 时，切焦优先走宿主回调而非 nil-Host 默认路径。
+	aCustom := newApp()
+	customSaves := 0
+	ctrlCustom := New(aCustom, &Host{
+		SaveCurrentSessionPanelState: func() {
+			customSaves++
+			deskwin.SaveCurrentSessionPanelStateWithHost(aCustom, &deskwin.Host{})
+		},
+	})
+	if !ctrlCustom.OpenSplit("s2") {
+		t.Fatal("OpenSplit(s2) should succeed with custom SaveCurrentSessionPanelState")
+	}
+	if customSaves != 1 || aCustom.Panels.SessionPanels["s1"] == nil {
+		t.Fatalf("expected custom SaveCurrentSessionPanelState once and s1 panel saved: calls=%d sp=%+v", customSaves, aCustom.Panels.SessionPanels["s1"])
+	}
+
+	// 2. Host.SaveCurrentSessionPanelState 为 nil 时安全回退到内置默认保存，绝不 panic。
+	aFallback := newApp()
+	ctrlFallback := New(aFallback, &Host{})
+	if !ctrlFallback.OpenSplit("s2") {
+		t.Fatal("OpenSplit(s2) should succeed when SaveCurrentSessionPanelState is nil")
+	}
+	if aFallback.Panels.SessionPanels["s1"] == nil || len(aFallback.Panels.SessionPanels["s1"].Tabs) != 1 {
+		t.Fatalf("nil SaveCurrentSessionPanelState should fallback to saving s1 panel state, got=%+v", aFallback.Panels.SessionPanels["s1"])
+	}
 }

@@ -144,8 +144,10 @@ type Preferences struct {
 	EnvironmentCard *envview.Prefs `json:"environmentCard,omitempty"`
 	// StartPane 记住右侧面板开始页自定义分区的显隐勾选状态。
 	StartPane *StartPanePrefs `json:"startPane,omitempty"`
-	// Plugins 保存内置插件的启停状态与专属 JSON 设置。
+	// Plugins 保存内置插件的启停状态（历史 settings 载荷仅在加载边界短暂提炼并剥离，不再持久化）。
 	Plugins map[string]PluginPref `json:"plugins,omitempty"`
+	// legacyPluginSettings 仅在加载反序列化边界短暂携带待迁入插件 KV 的历史设置，不参与 JSON 序列化。
+	legacyPluginSettings map[string]json.RawMessage
 	// MarketAutoUpdate 控制是否开启插件市场空闲自动更新（缺省 nil 表示开启）。
 	MarketAutoUpdate *bool `json:"marketAutoUpdate,omitempty"`
 	// ChatSplitRatio 记住双会话分屏的左右宽度比例（默认 0.5，合法区间 [0.2, 0.8]）。

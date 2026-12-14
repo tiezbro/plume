@@ -97,11 +97,48 @@ type view struct {
 	openSentAttachmentTargetFor          func(sid string, att kit.SentAttachment, onPreview func())
 }
 
+func effectiveCardsHost(host *Host) *cards.Host {
+	host = host.orEmpty()
+	p := host.PluginSlotsHost
+	hasPluginCards := p.MatchToolCard != nil || p.BuildToolCard != nil || p.MatchDeliveryRow != nil || p.BuildDeliveryRow != nil
+	if !hasPluginCards {
+		return host.Cards
+	}
+	var merged cards.Host
+	if host.Cards != nil {
+		merged = *host.Cards
+	}
+	if merged.MatchToolCard == nil {
+		merged.MatchToolCard = p.MatchToolCard
+	}
+	if merged.BuildToolCard == nil {
+		merged.BuildToolCard = p.BuildToolCard
+	}
+	if merged.MatchDeliveryRow == nil {
+		merged.MatchDeliveryRow = p.MatchDeliveryRow
+	}
+	if merged.BuildDeliveryRow == nil {
+		merged.BuildDeliveryRow = p.BuildDeliveryRow
+	}
+	return &merged
+}
+
+func (a *view) matchToolCard(req stateplugins.ToolCardReq) bool {
+	if a == nil {
+		return false
+	}
+	if ch := effectiveCardsHost(a.host); ch != nil && ch.MatchToolCard != nil {
+		return ch.MatchToolCard(req)
+	}
+	return false
+}
+
 func newView(a *state.App, h *Host) *view {
 	host := h.orEmpty()
 	if a == nil {
 		return &view{host: host}
 	}
+	cardsHost := effectiveCardsHost(host)
 	return &view{
 		rt:             a.RT,
 		signals:        &a.Signals,
@@ -183,7 +220,7 @@ func newView(a *state.App, h *Host) *view {
 			chatrun.BuildRunningIndicatorForLiveWithHandoff(a, sv, cp, readTurnMsgs, readLast, handoff)
 		},
 		buildDeliveryRow: func(m locales.Messages, spec cards.DeliveryRowSpec) {
-			cards.BuildDeliveryRow(a, host.Cards, m, spec)
+			cards.BuildDeliveryRow(a, cardsHost, m, spec)
 		},
 		buildDeliveryCard: func(sv *state.SessionView, key string, turnMsgs []*state.ChatMessage) {
 			cards.BuildDeliveryCard(a, host.Cards, sv, key, turnMsgs)
@@ -204,7 +241,7 @@ func newView(a *state.App, h *Host) *view {
 			cards.BuildToolMediaStripForGroupExcluding(a, host.Cards, sv, cp, sid, groupKey, members, exclude)
 		},
 		tryBuildPluginToolCard: func(m locales.Messages, req stateplugins.ToolCardReq) {
-			cards.TryBuildPluginToolCard(a, m, req)
+			cards.TryBuildPluginToolCard(cardsHost, m, req)
 		},
 		buildRetryRowForLive: func(scopedKey func(string) string, reduced bool, m *state.ChatMessage, onHold func(time.Time, float32)) {
 			cards.BuildRetryRowForLive(a, scopedKey, reduced, m, onHold)

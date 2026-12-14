@@ -169,7 +169,7 @@ func (a *view) buildSessionRowMainButton(ctx *sessionRowViewCtx) {
 			a.sessionList.Shortcuts.ExitAllEditModes()
 			a.pressSidebarHoverCard(state.HoverCardSession, ctx.sessionID, false, ui.Point{})
 			mods := ctx.c.Modifiers()
-			if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || !a.rt.Ext.Plugins.InterceptSidebarClick(ctx.sessionID, mods) {
+			if a.host.InterceptSidebarClick == nil || !a.host.InterceptSidebarClick(ctx.sessionID, mods) {
 				if a.host.OpenSession != nil {
 					a.host.OpenSession(ctx.sessionID)
 				}

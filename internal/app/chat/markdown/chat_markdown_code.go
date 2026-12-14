@@ -84,19 +84,19 @@ func (a *view) buildCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, p
 }
 
 func (a *view) mountPluginOrPlainCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID string) bool {
-	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.host.MatchCodeBlock == nil || a.host.BuildCodeBlock == nil {
 		return false
 	}
-	hasContributor := ui.NewMemo(func() bool {
+	hasPluginBlock := ui.NewMemo(func() bool {
 		_ = a.signals.Watch(kit.DomainPlugins)
 		if b.Open() {
 			return false
 		}
 		code := strings.TrimSuffix(b.Code(), "\n")
 		req := a.buildPluginCodeBlockReq(b, msgID, sessionID, paneID, code)
-		return a.rt.Ext.Plugins.FindCodeBlockContributor(req) != nil
+		return a.host.MatchCodeBlock(req)
 	})
-	ui.Show(hasContributor, func() {
+	ui.Show(hasPluginBlock, func() {
 		code := ui.Untrack(b.Code)
 		if !a.renderPluginCodeBlock(b, msgID, sessionID, paneID, strings.TrimSuffix(code, "\n")) {
 			a.renderPlainCodeBlock(b, msgID, sessionID, paneID)
@@ -216,17 +216,16 @@ func (a *view) buildPluginCodeBlockReq(b *markdown.CodeBlockView, msgID int, ses
 }
 
 func (a *view) renderPluginCodeBlock(b *markdown.CodeBlockView, msgID int, sessionID, paneID, code string) bool {
-	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if b == nil || strings.TrimSpace(b.Language) == "" || a == nil || a.host.MatchCodeBlock == nil || a.host.BuildCodeBlock == nil {
 		return false
 	}
 	req := a.buildPluginCodeBlockReq(b, msgID, sessionID, paneID, code)
-	cb := a.rt.Ext.Plugins.FindCodeBlockContributor(req)
-	if cb == nil {
+	if !a.host.MatchCodeBlock(req) {
 		return false
 	}
 	rendered := false
 	ui.Column().Key("plugin-codeblock-"+req.BlockID).Style(s.Width(s.Fill), s.Margin(3, 0)).Children(func() {
-		rendered = cb.BuildCodeBlock(req)
+		rendered = a.host.BuildCodeBlock(req)
 	})
 	if rendered && a.host.OnPluginCodeBlockRendered != nil {
 		a.host.OnPluginCodeBlockRendered(paneID, req.BlockID)

@@ -136,11 +136,17 @@ func (a *view) syncComposerAutocompleteFor(pc paneComposer) bool {
 		SkillsLen:     len(ac.Skills),
 	}
 	var items []state.AcItem
-	rt := a.runtime()
+	hasMentions := a.host.HasMentionProviders != nil && a.host.HasMentionProviders()
+	if !hasMentions && a.host.HasMentionProviders == nil && a.host.MentionItems != nil {
+		hasMentions = true
+	}
+	hasCommands := a.host.HasCommandProviders != nil && a.host.HasCommandProviders()
+	if !hasCommands && a.host.HasCommandProviders == nil && (a.host.SlashCommands != nil || a.host.DollarCommands != nil) {
+		hasCommands = true
+	}
 	hasDynamicPlugins := (trig.Kind == state.TriggerSlash && a.host.EngineSlashCommands != nil) ||
-		(rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil &&
-			((trig.Kind == state.TriggerAt && len(rt.Ext.Plugins.MentionContributors()) > 0) ||
-				((trig.Kind == state.TriggerSlash || trig.Kind == state.TriggerDollar) && len(rt.Ext.Plugins.CommandContributors()) > 0)))
+		(trig.Kind == state.TriggerAt && hasMentions) ||
+		((trig.Kind == state.TriggerSlash || trig.Kind == state.TriggerDollar) && hasCommands)
 	if !hasDynamicPlugins && ac.CachedItemsValid && ac.CachedItemsKey == cacheKey {
 		items = ac.Items
 	} else {

@@ -17,33 +17,17 @@ func TestPluginPrefsDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatal("unset plugin should inherit defaultEnabled=false")
 	}
 
-	type sampleCfg struct {
-		MaxConcurrent int    `json:"maxConcurrent"`
-		DefaultModel  string `json:"defaultModel"`
-	}
-	dst := sampleCfg{MaxConcurrent: 4, DefaultModel: "default"}
-	if err := p.LoadPluginSettings("plume.subagents", &dst); err != nil {
-		t.Fatalf("load unset settings should succeed: %v", err)
-	}
-	if dst.MaxConcurrent != 4 || dst.DefaultModel != "default" {
-		t.Fatalf("load unset settings must preserve caller defaults: %+v", dst)
-	}
-
 	p.SetPluginEnabled("plume.subagents", false)
 	if p.PluginEnabled("plume.subagents", true) {
 		t.Fatal("expected disabled after SetPluginEnabled(false)")
 	}
-	if err := p.SavePluginSettings("plume.subagents", sampleCfg{MaxConcurrent: 8, DefaultModel: "fast"}); err != nil {
-		t.Fatalf("SavePluginSettings failed: %v", err)
-	}
-	// 写设置不应覆盖启停标记。
-	if p.PluginEnabled("plume.subagents", true) {
-		t.Fatal("SavePluginSettings must preserve Enabled=false")
-	}
-	// 改启停不应覆盖设置。
 	p.SetPluginEnabled("plume.subagents", true)
 	if !p.PluginEnabled("plume.subagents", false) {
 		t.Fatal("expected enabled after SetPluginEnabled(true)")
+	}
+	p.SetPluginEnabled("", false)
+	if _, exists := p.Plugins[""]; exists {
+		t.Fatal("SetPluginEnabled must ignore empty plugin id")
 	}
 
 	// JSON 落盘读写回环。
@@ -63,29 +47,8 @@ func TestPluginPrefsDefaultsAndRoundTrip(t *testing.T) {
 	if !loaded.PluginEnabled("plume.subagents", false) {
 		t.Fatal("round-trip lost plugin enabled flag")
 	}
-	var got sampleCfg
-	if err := loaded.LoadPluginSettings("plume.subagents", &got); err != nil {
-		t.Fatalf("LoadPluginSettings after reload failed: %v", err)
-	}
-	if got.MaxConcurrent != 8 || got.DefaultModel != "fast" {
-		t.Fatalf("round-trip settings mismatch: %+v", got)
-	}
 	if loaded.ResolvedChatSplitRatio() != 0.65 {
 		t.Fatalf("round-trip ChatSplitRatio = %v, want 0.65", loaded.ResolvedChatSplitRatio())
-	}
-
-	// 校验空指针与空 ID 防护。
-	if err := loaded.LoadPluginSettings("plume.subagents", nil); err == nil {
-		t.Fatal("expected error for nil dst")
-	}
-	if err := loaded.SavePluginSettings("", got); err == nil {
-		t.Fatal("expected error for empty plugin id")
-	}
-	if err := loaded.SavePluginSettings("plume.subagents", nil); err != nil {
-		t.Fatalf("clearing settings with nil should succeed: %v", err)
-	}
-	if !loaded.PluginEnabled("plume.subagents", false) {
-		t.Fatal("clearing settings must preserve Enabled=true")
 	}
 }
 
@@ -190,4 +153,150 @@ func TestNativeUIPrefDefaultToggleAndMigration(t *testing.T) {
 	if legacy.MigrateNativeUIPref() {
 		t.Fatal("second MigrateNativeUIPref call must be a no-op")
 	}
+}
+
+func TestLegacyPluginSettingsConsumeAndEdgeCases(t *testing.T) {
+	t.Run("consume_once_clears_memory_and_nil_enabled_entries", func(t *testing.T) {
+		var nilPrefs *Preferences
+		if got := nilPrefs.ConsumeLegacyPluginSettings(); got != nil {
+			t.Fatalf("nil receiver ConsumeLegacyPluginSettings 应返回 nil: %+v", got)
+		}
+
+		dir := t.TempDir()
+		raw := `{
+  "plugins": {
+    "plume.side-chat": {
+      "enabled": true,
+      "settings": {"defaultModelId": "fast"}
+    },
+    "plume.mem-enabled": {
+      "enabled": false,
+      "settings": {"count": 3}
+    },
+    "plume.mem-nil-enabled": {
+      "settings": {"flag": true}
+    },
+    "plume.mem-null": {
+      "settings": null
+    }
+  }
+}`
+		if err := WritePreferences(dir, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		p, err := LoadPreferences(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 同时插入仅含 Enabled==nil 的空条目以验证 Consume 清理。
+		p.Plugins["plume.empty-entry"] = PluginPref{}
+
+		consumed := p.ConsumeLegacyPluginSettings()
+		if len(consumed) != 3 {
+			t.Fatalf("期望首次消费返回 3 组有效历史设置，实际 %d: %+v", len(consumed), consumed)
+		}
+		if string(consumed["plume.side-chat"]) != `{"defaultModelId": "fast"}` &&
+			string(consumed["plume.side-chat"]) != `{"defaultModelId":"fast"}` {
+			t.Fatalf("plume.side-chat 消费载荷异常: %s", string(consumed["plume.side-chat"]))
+		}
+		if string(consumed["plume.mem-enabled"]) != `{"count": 3}` &&
+			string(consumed["plume.mem-enabled"]) != `{"count":3}` {
+			t.Fatalf("plume.mem-enabled 消费载荷异常: %s", string(consumed["plume.mem-enabled"]))
+		}
+		if string(consumed["plume.mem-nil-enabled"]) != `{"flag": true}` &&
+			string(consumed["plume.mem-nil-enabled"]) != `{"flag":true}` {
+			t.Fatalf("plume.mem-nil-enabled 消费载荷异常: %s", string(consumed["plume.mem-nil-enabled"]))
+		}
+
+		// 验证单次消费后清空所有历史设置与 Enabled==nil 条目，保留显式 Enabled。
+		if second := p.ConsumeLegacyPluginSettings(); len(second) != 0 {
+			t.Fatalf("二次 ConsumeLegacyPluginSettings 必须返回空: %+v", second)
+		}
+		if remaining := p.LegacyPluginSettings(); len(remaining) != 0 {
+			t.Fatalf("消费后 LegacyPluginSettings 必须为空: %+v", remaining)
+		}
+		var dst map[string]any
+		if found, err := p.DecodeLegacyPluginSetting("plume.side-chat", &dst); err != nil || found {
+			t.Fatalf("消费后 DecodeLegacyPluginSetting 应返回 (false, nil): found=%v err=%v", found, err)
+		}
+		if !p.PluginEnabled("plume.side-chat", false) || p.PluginEnabled("plume.mem-enabled", true) {
+			t.Fatalf("消费后应完整保留显式启停状态: %+v", p.Plugins)
+		}
+		for _, gone := range []string{"plume.mem-nil-enabled", "plume.mem-null", "plume.empty-entry"} {
+			if _, exists := p.Plugins[gone]; exists {
+				t.Fatalf("消费后应清理 Enabled==nil 的 %s: %+v", gone, p.Plugins)
+			}
+		}
+	})
+
+	t.Run("consume_sets_plugins_nil_when_all_entries_had_nil_enabled", func(t *testing.T) {
+		p := Preferences{
+			Plugins: map[string]PluginPref{
+				"plume.only-a": {},
+				"plume.only-b": {},
+			},
+			legacyPluginSettings: map[string]json.RawMessage{
+				"plume.only-a": json.RawMessage(`{"a":1}`),
+				"plume.only-b": json.RawMessage(`null`),
+			},
+		}
+		consumed := p.ConsumeLegacyPluginSettings()
+		if len(consumed) != 1 || string(consumed["plume.only-a"]) != `{"a":1}` {
+			t.Fatalf("期望仅消费非 null 条目: %+v", consumed)
+		}
+		if p.Plugins != nil {
+			t.Fatalf("全部空条目清理后 Plugins 应置 nil: %+v", p.Plugins)
+		}
+	})
+
+	t.Run("invalid_empty_and_null_settings_handling", func(t *testing.T) {
+		p := Preferences{
+			legacyPluginSettings: map[string]json.RawMessage{
+				"plume.empty":      json.RawMessage(""),
+				"plume.whitespace": json.RawMessage(" \t\n "),
+				"plume.null":       json.RawMessage("null"),
+				"plume.null-ws":    json.RawMessage("  null  "),
+				"plume.malformed":  json.RawMessage("{invalid-json"),
+				"plume.wrong-type": json.RawMessage(`"not-an-object"`),
+				"  plume.padded  ": json.RawMessage(`{"v": 7}`),
+			},
+		}
+
+		// 空值与 null 不应出现在 LegacyPluginSettings 中，也不应覆盖调用方默认值。
+		legacy := p.LegacyPluginSettings()
+		for _, skipped := range []string{"plume.empty", "plume.whitespace", "plume.null", "plume.null-ws"} {
+			if _, exists := legacy[skipped]; exists {
+				t.Fatalf("空或 null 设置 %q 不应出现在 LegacyPluginSettings: %+v", skipped, legacy)
+			}
+			out := struct {
+				V int `json:"v"`
+			}{V: 42}
+			if found, err := p.DecodeLegacyPluginSetting(skipped, &out); err != nil || found || out.V != 42 {
+				t.Fatalf("解码空/null 设置 %q 异常: found=%v out=%+v err=%v", skipped, found, out, err)
+			}
+		}
+
+		// dst == nil、空白 ID、未命中 ID 与非法 JSON 载荷错误校验。
+		if found, err := p.DecodeLegacyPluginSetting("plume.padded", nil); err == nil || found {
+			t.Fatalf("dst==nil 必须返回错误: found=%v err=%v", found, err)
+		}
+		var dst struct {
+			V int `json:"v"`
+		}
+		if found, err := p.DecodeLegacyPluginSetting("   ", &dst); err != nil || found {
+			t.Fatalf("空白插件 ID 应返回 (false, nil): found=%v err=%v", found, err)
+		}
+		if found, err := p.DecodeLegacyPluginSetting("plume.missing", &dst); err != nil || found {
+			t.Fatalf("不存在插件 ID 应返回 (false, nil): found=%v err=%v", found, err)
+		}
+		if found, err := p.DecodeLegacyPluginSetting("plume.malformed", &dst); err == nil || found {
+			t.Fatalf("非法 JSON 载荷必须返回反序列化错误: found=%v err=%v", found, err)
+		}
+		if found, err := p.DecodeLegacyPluginSetting("plume.wrong-type", &dst); err == nil || found {
+			t.Fatalf("类型不匹配 JSON 载荷必须返回反序列化错误: found=%v err=%v", found, err)
+		}
+		if found, err := p.DecodeLegacyPluginSetting("plume.padded", &dst); err != nil || !found || dst.V != 7 {
+			t.Fatalf("带空格键名的内存夹具应可解码: found=%v dst=%+v err=%v", found, dst, err)
+		}
+	})
 }

@@ -1,4 +1,4 @@
-// catalog.go 向应用壳层暴露不泄漏 internal/plugin/host 类型的外部插件 v2 目录快照与有界异步事件转发入口。
+// catalog.go 向应用壳层暴露不泄漏 internal/plugin/host 类型的插件 v2 唯一目录快照、只读启用查询与类型化生命周期事件分发入口。
 package pluginruntime
 
 import (
@@ -20,8 +20,8 @@ type PluginServiceConflict struct {
 	Others         []string
 }
 
-// ExternalPluginEntry 是面向应用壳层与设置页暴露的外部插件目录摘要，仅包含基础类型与公开契约类型。
-type ExternalPluginEntry struct {
+// PluginEntry 是面向应用壳层与设置页暴露的插件目录摘要（统一覆盖内置契约与外部插件），仅包含基础类型与公开契约类型。
+type PluginEntry struct {
 	ID                string
 	Name              string
 	Description       string
@@ -55,13 +55,38 @@ func (rt *Runtime) CatalogVersion() uint64 {
 	return rt.catalogVersion.Load()
 }
 
-// SetOnPluginDisabledCallback 绑定外部插件停用、撤销信任、热重载消失或卸载时的清理回调（供壳层立即 UnmountPlugin）。
+// IsPluginEnabled 以 O(1) 零分配方式查询指定插件当前是否处于已启用激活态。
+func (rt *Runtime) IsPluginEnabled(pluginID string) bool {
+	if rt == nil {
+		return false
+	}
+	pid := strings.TrimSpace(pluginID)
+	if pid == "" {
+		return false
+	}
+	rt.mu.RLock()
+	_, ok := rt.activePlugins[pid]
+	rt.mu.RUnlock()
+	return ok
+}
+
+// SetOnPluginDisabledCallback 绑定插件停用、撤销信任、热重载消失或卸载时的清理回调（供壳层立即 UnmountPlugin）。
 func (rt *Runtime) SetOnPluginDisabledCallback(fn func(pluginID string)) {
 	if rt == nil {
 		return
 	}
 	rt.mu.Lock()
 	rt.onPluginDisabled = fn
+	rt.mu.Unlock()
+}
+
+// SetOnPluginStateChangedCallback 绑定 SetPluginEnabled 完成宿主启停与子系统同步后的状态变更回调（锁外调用，供主壳持久化偏好并刷新局部信号）。
+func (rt *Runtime) SetOnPluginStateChangedCallback(fn func(pluginID string, enabled bool)) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.onPluginStateChanged = fn
 	rt.mu.Unlock()
 }
 
@@ -88,8 +113,8 @@ func (rt *Runtime) notifyCatalogChanged() {
 	}
 }
 
-// CatalogSnapshot 读取宿主当前已校验的不可变外部插件目录快照（绝不触发磁盘扫描或拉起进程）。
-func (rt *Runtime) CatalogSnapshot() []ExternalPluginEntry {
+// CatalogSnapshot 读取宿主当前已校验的不可变插件目录快照（绝不触发磁盘扫描或拉起进程）。
+func (rt *Runtime) CatalogSnapshot() []PluginEntry {
 	if rt == nil || rt.host == nil {
 		return nil
 	}
@@ -97,7 +122,7 @@ func (rt *Runtime) CatalogSnapshot() []ExternalPluginEntry {
 	if len(cat.Plugins) == 0 {
 		return nil
 	}
-	out := make([]ExternalPluginEntry, 0, len(cat.Plugins))
+	out := make([]PluginEntry, 0, len(cat.Plugins))
 	var conflictsByPlugin map[string][]PluginServiceConflict
 	if rt.svcReg != nil {
 		if rawConflicts := rt.svcReg.Conflicts(); len(rawConflicts) > 0 {
@@ -138,7 +163,7 @@ func (rt *Runtime) CatalogSnapshot() []ExternalPluginEntry {
 				caps = append(caps, s)
 			}
 		}
-		out = append(out, ExternalPluginEntry{
+		out = append(out, PluginEntry{
 			ID:                p.ID,
 			Name:              name,
 			Description:       p.Description,
@@ -216,9 +241,17 @@ func mapExternalPhase(p pluginhost.PluginEntry, status string) string {
 	return string(pluginhost.PhaseStopped)
 }
 
-// EmitHook 将应用壳层事件异步、有界地转发至宿主 Host.Emit，绝不阻塞调用方且不冷启动未运行的外部插件。
-func (rt *Runtime) EmitHook(ctx context.Context, eventName string, payload map[string]any) {
-	if rt == nil || rt.host == nil {
+type lifecycleObservationPayload struct {
+	SessionID string `json:"sessionId"`
+	EventID   string `json:"eventId"`
+	TurnID    string `json:"turnId,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+}
+
+// PublishLifecycle 将类型化生命周期事件经校验与默认值补全后，单入口同步推送观察流并有界异步转发至宿主 Host.Emit。
+// 绝不阻塞调用方且不冷启动未运行的插件；当 rt.baseCtx 为 nil 时改为同步投递至 Host.Emit。
+func (rt *Runtime) PublishLifecycle(ctx context.Context, ev pluginapi.HookEvent) {
+	if rt == nil || (rt.host == nil && rt.obsHub == nil) {
 		return
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -227,8 +260,37 @@ func (rt *Runtime) EmitHook(ctx context.Context, eventName string, payload map[s
 	if rt.baseCtx != nil && rt.baseCtx.Err() != nil {
 		return
 	}
-	ev, ok := rt.buildHookEvent(eventName, payload)
-	if !ok {
+	ev.Name = pluginapi.EventHook(strings.TrimSpace(string(ev.Name)))
+	ev.SessionID = strings.TrimSpace(ev.SessionID)
+	if !pluginapi.ValidEventHook(ev.Name) || ev.SessionID == "" {
+		return
+	}
+	ev.EventID = strings.TrimSpace(ev.EventID)
+	if ev.EventID == "" {
+		ev.EventID = fmt.Sprintf("rt-%d", rt.hookSeq.Add(1))
+	}
+	ev.TurnID = strings.TrimSpace(ev.TurnID)
+	ev.Outcome = pluginapi.HookOutcome(strings.TrimSpace(string(ev.Outcome)))
+	if ev.Name == pluginapi.EventTurnFinished {
+		if ev.TurnID == "" {
+			ev.TurnID = "turn-" + ev.EventID
+		}
+		if ev.Outcome == "" {
+			ev.Outcome = pluginapi.OutcomeCompleted
+		}
+	}
+	if err := ev.Validate(); err != nil {
+		return
+	}
+	if rt.obsHub != nil {
+		rt.PublishObservationPayload(string(ev.Name), ev.SessionID, lifecycleObservationPayload{
+			SessionID: ev.SessionID,
+			EventID:   ev.EventID,
+			TurnID:    ev.TurnID,
+			Outcome:   string(ev.Outcome),
+		})
+	}
+	if rt.host == nil {
 		return
 	}
 	if rt.baseCtx == nil {
@@ -262,63 +324,4 @@ func (rt *Runtime) ensureHookWorker() {
 			}
 		}()
 	})
-}
-
-func (rt *Runtime) buildHookEvent(eventName string, payload map[string]any) (pluginapi.HookEvent, bool) {
-	hook := pluginapi.EventHook(strings.TrimSpace(eventName))
-	if !pluginapi.ValidEventHook(hook) {
-		return pluginapi.HookEvent{}, false
-	}
-	sessionID := firstPayloadString(payload, "sessionId", "sessionID", "sessionRef")
-	if sessionID == "" {
-		return pluginapi.HookEvent{}, false
-	}
-	eventID := firstPayloadString(payload, "eventId", "eventID")
-	if eventID == "" {
-		eventID = fmt.Sprintf("rt-%d", rt.hookSeq.Add(1))
-	}
-	ev := pluginapi.HookEvent{
-		Name:      hook,
-		EventID:   eventID,
-		SessionID: sessionID,
-	}
-	if hook == pluginapi.EventTurnFinished {
-		turnID := firstPayloadString(payload, "turnId", "turnID", "turnRef")
-		if turnID == "" {
-			turnID = "turn-" + eventID
-		}
-		ev.TurnID = turnID
-		ev.Outcome = normalizeHookOutcome(firstPayloadString(payload, "outcome"))
-	}
-	if err := ev.Validate(); err != nil {
-		return pluginapi.HookEvent{}, false
-	}
-	return ev, true
-}
-
-func firstPayloadString(payload map[string]any, keys ...string) string {
-	if len(payload) == 0 {
-		return ""
-	}
-	for _, k := range keys {
-		if raw, ok := payload[k]; ok {
-			if s, ok := raw.(string); ok {
-				if trimmed := strings.TrimSpace(s); trimmed != "" {
-					return trimmed
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func normalizeHookOutcome(raw string) pluginapi.HookOutcome {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "cancelled", "canceled", "aborted":
-		return pluginapi.OutcomeCancelled
-	case "failed", "error":
-		return pluginapi.OutcomeFailed
-	default:
-		return pluginapi.OutcomeCompleted
-	}
 }

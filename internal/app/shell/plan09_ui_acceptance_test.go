@@ -31,7 +31,6 @@ import (
 
 	chattools "plume/internal/app/chat/tools"
 	deskoverlays "plume/internal/app/desktop/overlays"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -158,9 +157,6 @@ func setupPlan09Harness(t *testing.T, customSched func(a *app) *capext.Scheduled
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init 失败: %v", err)
-	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
 	t.Cleanup(unregV2)
 
@@ -272,7 +268,7 @@ func TestPlan09WorktreeLifecyclePermissionDiffCommentsAndPluginDisabled(t *testi
 	h.app.SessionList.ConfirmDelete = nil
 
 	// 热停用 plume.worktree：验证删会话告警仍由宿主 Coordinator 兜底触发，且既有工作树会话可继续正常聊天。
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, vcsworktree.PluginID, false); err != nil {
+	if err := h.app.setPluginEnabled(vcsworktree.PluginID, false); err != nil {
 		t.Fatalf("停用 plume.worktree 失败: %v", err)
 	}
 	h.settle()
@@ -307,7 +303,7 @@ func TestPlan09WorktreeLifecyclePermissionDiffCommentsAndPluginDisabled(t *testi
 	var focusedMain bool
 	h.app.Host.FocusMainWindow = func() { focusedMain = true }
 	var submittedPrompts []string
-	h.app.builtinHost.SubmitComposer = func(raw string, _ bool, setText func(string)) {
+	h.app.chat.composer.SubmitComposer = func(raw string, _ bool, setText func(string)) {
 		submittedPrompts = append(submittedPrompts, raw)
 		if setText != nil {
 			setText("")
@@ -379,7 +375,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 	var turnMu sync.Mutex
 	var launchedSIDs []string
 	var keepRunningOnStart atomic.Bool
-	h.app.builtinHost.StartTurn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(view *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
 		if keepRunningOnStart.Load() && view != nil {
 			view.Cancel = func() {}
 		}
@@ -506,7 +502,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 		v.Cancel = nil
 		v.Messages = append(v.Messages, &state.ChatMessage{Mine: false, Failed: "scheduled backend failure"})
 	}
-	shellbuiltin.PublishTurnFinished(&h.app.App, latestSID, "failed")
+	h.app.publishTurnFinished(latestSID, "failed")
 	h.settle()
 	assertScheduledNotColdStarted("任务失败写入未看告警后")
 
@@ -519,7 +515,7 @@ func TestPlan09ScheduledColdStartGuardVirtualClockSingleFlightAndNotifications(t
 	if !h.tester.HasText("虚拟时钟巡检") || !h.tester.HasText(m.NotifyStatusFailed()) {
 		t.Fatalf("通知中心应展示定时任务名称与失败状态，texts=%q", h.tester.Texts())
 	}
-	items := h.app.RT.Ext.Plugins.NotificationItems(m)
+	items := h.app.desktop.overlays.NotificationItems(m)
 	if len(items) == 0 || items[0].OnClick == nil {
 		t.Fatalf("通知中心应提供可点击的定时任务失败条目，items=%+v", items)
 	}

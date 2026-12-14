@@ -336,9 +336,7 @@ func TestPanelStartPaneMinimalFlatListAndUnifiedShortcuts(t *testing.T) {
 		}
 	}
 
-	reg := stateplugins.NewRegistry()
-	plug := &stubAvailabilityPlugin{
-		id: "plume.test-start-minimal",
+	plug := &testAvailabilitySlots{
 		specs: []stateplugins.PluginPanelSpec{
 			{
 				Kind:         "browser",
@@ -372,13 +370,6 @@ func TestPanelStartPaneMinimalFlatListAndUnifiedShortcuts(t *testing.T) {
 		},
 		metaByTab: map[int]stateplugins.PanelTabMeta{},
 	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, dark := range []bool{false, true} {
 		a := &state.App{
@@ -391,9 +382,10 @@ func TestPanelStartPaneMinimalFlatListAndUnifiedShortcuts(t *testing.T) {
 				ActivePanelTabID: 1,
 				NextPanelTabID:   1,
 			},
-			RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+			RT: &state.Runtime{},
 		}
 		h := &Host{
+			PluginSlotsHost:                    plug.pluginSlotsHost(),
 			SyncCurrentSessionPanelPersistence: func() {},
 			PopoutPanelTab:                     func(int) {},
 		}

@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	deskwin "plume/internal/app/desktop/windows"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -154,7 +153,9 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 		a.CommitActiveSession(summary.ID)
 		a.History[a.HistoryIdx] = summary.ID
 	}
-	shellbuiltin.PublishSessionOpened(a, summary.ID)
+	if t.OnSessionOpened != nil {
+		t.OnSessionOpened(summary.ID)
+	}
 	if t.Sessions != nil && t.Sessions.OnSplitSessionOpened != nil {
 		t.Sessions.OnSplitSessionOpened(summary.ID)
 	} else {
@@ -239,7 +240,9 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		case res.Stop.Reason == session.StopReasonStalled:
 			outcome = "stalled"
 		}
-		shellbuiltin.PublishTurnFinished(a, view.Id, outcome)
+		if t.OnTurnFinished != nil {
+			t.OnTurnFinished(view.Id, outcome)
+		}
 	}
 
 	orphaned := view.Disposed ||

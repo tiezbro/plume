@@ -566,7 +566,7 @@ func CloseThinkingTimer(msg *ChatMessage) {
 	}
 }
 
-// IsSessionStewardActive 同时查询全局与目标会话的可信代管归属，支持后台审批即时复核。
+// IsSessionStewardActive 同时查询全局与目标会话的可信代管归属，以只读查询避免未落库会话触发本地化错误污染语言依赖。
 func (a *App) IsSessionStewardActive(sessionID string) bool {
 	if a.IsStewardActiveNow() {
 		return true
@@ -574,8 +574,8 @@ func (a *App) IsSessionStewardActive(sessionID string) bool {
 	if a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil || sessionID == "" {
 		return false
 	}
-	summary, err := a.RT.Data.Store.Get(context.Background(), sessionID)
-	return err == nil && summary.Steward != ""
+	rows, err := a.RT.Data.Store.ListWithChildren(context.Background(), sessionID)
+	return err == nil && len(rows) > 0 && rows[0].ID == sessionID && rows[0].Steward != ""
 }
 
 // NotifyApprovalDesktop 按单次调用/请求标识去重发送桌面审批或人工请求通知，防止同一调用重入重复刷屏。

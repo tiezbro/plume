@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/runtime/bgjobs"
@@ -36,9 +35,6 @@ func TestFirstTurnRespectsWorktreeInitialization(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
-				t.Fatal(err)
-			}
 			h.app.setGateway(testGateway)
 			autoTitle := false
 			h.app.Prefs.AutoTitle = &autoTitle

@@ -4,19 +4,21 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"testing"
+
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+
+	"plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/workflow"
-	"plume/internal/plugin/host/capgate"
-	pluginruntime "plume/internal/plugin/runtime"
-	"testing"
-
-	shellbuiltin "plume/internal/app/shell/builtin"
-	"plume/internal/app/sidebar/sessions"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/plugin/host/capgate"
+	pluginruntime "plume/internal/plugin/runtime"
 )
 
 func TestSessionStewardUIAndStopIsolation(t *testing.T) {
@@ -141,9 +143,6 @@ func TestSessionStewardGateAndTrustedPersistence(t *testing.T) {
 
 func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 	h := newHarness(t)
-	if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	summary, err := h.store.CreateWithOptions(ctx, session.CreateOptions{Title: "plan fixture"})
 	if err != nil {
@@ -153,14 +152,44 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 	if err := h.store.Append(ctx, summary.ID, llm.Message{Role: llm.RoleUser, Content: []llm.Content{{Type: "tool_result", Name: "submit_plan", ToolUseID: "plan-call", Details: details}}}); err != nil {
 		t.Fatal(err)
 	}
-	rt := pluginruntime.New(h.app.DataDir, nil)
+	rt := pluginruntime.New(h.app.DataDir, h.app.RT.Dispatch)
 	t.Cleanup(func() {
 		if err := rt.Close(ctx); err != nil {
 			t.Error(err)
 		}
 	})
 	h.app.bindPluginExtendedCapabilities(rt, h.store)
-	if err := rt.RefreshAndSync(ctx); err != nil {
+	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              "plume.plan-probe",
+			Version:         "1.0.0",
+			DisplayName:     "Plan Probe",
+			API:             pluginapi.V2_2Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnDemand},
+			Capabilities: []pluginapi.CapabilityGrant{
+				{Name: pluginapi.CapSessionsRead, Reason: "open stored session plan"},
+			},
+			Inject: []string{"plume.plan"},
+		},
+		RunStream: func(runCtx context.Context, r io.Reader, w io.Writer) error {
+			srv := pluginsdk.New(pluginapi.Identity{ID: "plume.plan-probe", Version: "1.0.0"})
+			_ = srv.OnUIRPC(func(rpcCtx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+				resp, callErr := host.CallService(rpcCtx, pluginapi.ServiceCallRequest{
+					Service:   "plume.plan",
+					Method:    "open",
+					SessionID: req.SessionID,
+					Payload:   json.RawMessage(`{}`),
+				})
+				if callErr != nil {
+					return pluginapi.UIRPCResponse{}, callErr
+				}
+				return pluginapi.UIRPCResponse{Result: resp.Data}, nil
+			})
+			return srv.RunStream(runCtx, r, w)
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	type outcome struct {
@@ -169,8 +198,12 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 	}
 	result := make(chan outcome, 1)
 	go func() {
-		raw, err := rt.CallBuiltinService(ctx, "plume.subagents", "plume.plan", "open", summary.ID, json.RawMessage(`{}`))
-		result <- outcome{raw: raw, err: err}
+		resp, callErr := rt.InvokeUIRPC(ctx, "plume.plan-probe", pluginapi.UIRPCRequest{
+			SurfaceID: "probe",
+			SessionID: summary.ID,
+			Method:    "open_plan",
+		})
+		result <- outcome{raw: resp.Result, err: callErr}
 	}()
 	var out outcome
 	h.applyUntil("host plan opened", func() bool {

@@ -1,7 +1,6 @@
 package rail
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"testing"
@@ -24,36 +23,6 @@ import (
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
-
-type centeringStubPlugin struct{}
-
-func (p *centeringStubPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-centering",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *centeringStubPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *centeringStubPlugin) Deactivate(context.Context) error        { return nil }
-
-func (p *centeringStubPlugin) SessionBadges(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
-	if req.SessionID != "s-plain" {
-		return nil
-	}
-	return []stateplugins.SidebarBadge{
-		{Key: "count", Label: "12", Icon: icons.GitFork, Tooltip: "工作树徽标"},
-	}
-}
-
-func (p *centeringStubPlugin) SessionMenuItems(stateplugins.SidebarSessionReq, locales.Messages) []stateplugins.SidebarMenuItem {
-	return nil
-}
-
-func (p *centeringStubPlugin) InterceptSessionClick(string, ui.Modifiers) bool {
-	return false
-}
 
 func rectCenterY(r ui.Rect) float32 {
 	return r.Y + r.H/2
@@ -101,12 +70,6 @@ func summarizeAccess(tester *ui.Tester) []string {
 
 func TestSidebarRowVerticalCenteringGeometry(t *testing.T) {
 	const tol float32 = 0.5
-
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&centeringStubPlugin{}); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
 
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	zh := locales.In("zh-Hans")
@@ -171,7 +134,6 @@ func TestSidebarRowVerticalCenteringGeometry(t *testing.T) {
 		},
 		SessionList:    sidebarsess.NewSessionListState(),
 		PluginSurfaces: surfState,
-		RT:             &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	a.SessionList.Activity["s-done"] = state.ActivityDone
 
@@ -183,8 +145,18 @@ func TestSidebarRowVerticalCenteringGeometry(t *testing.T) {
 		Sessions: sessHost,
 	}
 	h := &Host{
-		Projects:                      projHost,
-		Sessions:                      sessHost,
+		Projects: projHost,
+		Sessions: sessHost,
+		PluginSlotsHost: PluginSlotsHost{
+			SidebarBadges: func(req stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
+				if req.SessionID != "s-plain" {
+					return nil
+				}
+				return []stateplugins.SidebarBadge{
+					{Key: "count", Label: "12", Icon: icons.GitFork, Tooltip: "工作树徽标"},
+				}
+			},
+		},
 		IsSessionHighlightedInSidebar: func(string) bool { return false },
 	}
 
@@ -306,7 +278,7 @@ func TestSidebarRowVerticalCenteringGeometry(t *testing.T) {
 func TestSidebarFullChromeRowsVerticalCentering(t *testing.T) {
 	const tol float32 = 0.5
 
-	reg := newShortcutTestRegistry(t)
+	fx := newShortcutTestFixture()
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	a := &state.App{
 		SidebarOpen: true,
@@ -317,7 +289,6 @@ func TestSidebarFullChromeRowsVerticalCentering(t *testing.T) {
 			{ID: "s-loose", Title: "常规聊天会话", MessageCount: 1, UpdatedAt: now.Add(-3 * time.Minute).UnixMilli()},
 		},
 		SessionList: sidebarsess.NewSessionListState(),
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	topNav := []string{state.SidebarTopNavHome}
 	shortcuts := []string{state.SidebarShortcutExtensions, "scheduled", "gallery"}
@@ -327,6 +298,7 @@ func TestSidebarFullChromeRowsVerticalCentering(t *testing.T) {
 	h := &Host{
 		Projects:                      &projects.Host{Sessions: sessHost},
 		Sessions:                      sessHost,
+		PluginSlotsHost:               fx.pluginSlotsHost(),
 		IsSessionHighlightedInSidebar: func(string) bool { return false },
 	}
 	pal := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)

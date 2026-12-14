@@ -1,4 +1,4 @@
-// welcome_line.go 接入通用 WelcomeLineContributor（如外部插件声明的 welcome_line 轻槽位）：
+// welcome_line.go 接入插件声明的 welcome_line 欢迎页轻槽位：
 // 启用时在欢迎问候语下方保留 1 行空占位防输入框跳动，内容就绪后居中原地淡入；无插件提供或空值时保持极简空白。
 package running
 
@@ -24,11 +24,7 @@ type welcomeLineState struct {
 }
 
 func (a *view) resolveWelcomeLine(loc string) welcomeLineState {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-		return welcomeLineState{}
-	}
-	wc := a.rt.Ext.Plugins.ActiveWelcomeLineContributor()
-	if wc == nil {
+	if a.host.HasWelcomeLine == nil || a.host.CurrentWelcomeLine == nil || !a.host.HasWelcomeLine() {
 		return welcomeLineState{}
 	}
 
@@ -42,13 +38,18 @@ func (a *view) resolveWelcomeLine(loc string) welcomeLineState {
 	if locale == "" {
 		locale = "zh-Hans"
 	}
-	text, ready := wc.CurrentWelcomeLine(locale)
+	text, ready := a.host.CurrentWelcomeLine(locale)
 	if !ready {
-		lifeCtx := a.rt.LifeCtx
-		if lifeCtx == nil {
-			lifeCtx = context.Background()
+		if a.host.RefreshWelcomeLine != nil {
+			var lifeCtx context.Context
+			if a.rt != nil {
+				lifeCtx = a.rt.LifeCtx
+			}
+			if lifeCtx == nil {
+				lifeCtx = context.Background()
+			}
+			a.host.RefreshWelcomeLine(lifeCtx, locale)
 		}
-		wc.RefreshWelcomeLine(lifeCtx, locale)
 		return welcomeLineState{key: "placeholder", loading: true}
 	}
 	clean := strings.TrimSpace(text)

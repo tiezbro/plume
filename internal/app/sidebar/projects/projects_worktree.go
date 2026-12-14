@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
@@ -19,18 +18,10 @@ import (
 )
 
 func (a *view) isWorktreePluginEnabled() bool {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a.host.IsPluginEnabled == nil {
 		return true
 	}
-	if a.rt.Ext.Plugins.IsEnabled("plume.worktree") {
-		return true
-	}
-	for _, item := range a.rt.Ext.Plugins.Catalog(locales.Messages{}) {
-		if item.ID == "plume.worktree" {
-			return item.Status == stateplugins.StatusEnabled
-		}
-	}
-	return false
+	return a.host.IsPluginEnabled("plume.worktree")
 }
 
 func (a *view) sessionHasWorktree(sid string) bool {

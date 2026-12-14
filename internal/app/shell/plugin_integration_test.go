@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
 	setdialog "plume/internal/app/settings/dialog"
 	setstorage "plume/internal/app/settings/storage"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/pluginui"
+	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	statewf "plume/internal/app/state/workflow"
@@ -31,7 +31,6 @@ import (
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/ui/engines/pluginsurface"
-	"plume/internal/ui/tokens/theme"
 )
 
 func TestAppPluginSurfaceProjectionAndAboutBrandLogo(t *testing.T) {
@@ -197,40 +196,77 @@ func TestStewardBannerAndForbidAlwaysAllowInApprovalCard(t *testing.T) {
 	}
 }
 
-type shellStubPlugin struct {
-	manifest stateplugins.BuiltinManifest
-	mu       sync.Mutex
-	events   []stateplugins.SessionEvent
-}
-
-func (p *shellStubPlugin) Manifest() stateplugins.BuiltinManifest  { return p.manifest }
-func (p *shellStubPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *shellStubPlugin) Deactivate(context.Context) error        { return nil }
-func (p *shellStubPlugin) BuildSettingsBody(_ locales.Messages) {
-	ui.Text("壳层插件专属配置内容").Key("shell-stub-plugin-cfg").Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
-}
-func (p *shellStubPlugin) OnSessionEvent(ev stateplugins.SessionEvent) {
-	p.mu.Lock()
-	p.events = append(p.events, ev)
-	p.mu.Unlock()
-}
-
 func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	h := newHarness(t)
-	stub := &shellStubPlugin{
-		manifest: stateplugins.BuiltinManifest{
-			ID:             "plume.shell-demo",
-			Version:        "1.0.0",
-			Name:           func(locales.Messages) string { return "壳层演示插件" },
-			Desc:           func(locales.Messages) string { return "验证设置页与壳层事件广播集成" },
-			Category:       stateplugins.CategoryWorkflow,
-			DefaultEnabled: true,
-			CanDisable:     true,
+	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
+		return h.app.Prefs.PluginEnabled(id, true)
+	})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = pluginRT.Close(ctx)
+	})
+	h.app.pluginRT.Store(pluginRT)
+	h.app.PluginSurfaces.SetActionCallback(pluginRT.OnAction)
+	pluginRT.Attach(h.app.PluginSurfaces.SetSurfaces)
+	h.app.initPluginUIManager(pluginRT, h.app.DataDir)
+
+	var evMu sync.Mutex
+	var events []pluginapi.HookEvent
+	recordHook := func(_ context.Context, ev pluginapi.HookEvent) error {
+		evMu.Lock()
+		events = append(events, ev)
+		evMu.Unlock()
+		return nil
+	}
+	if err := pluginRT.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
+		Manifest: pluginapi.Manifest{
+			ManifestVersion: pluginapi.ManifestVersion,
+			ID:              "plume.shell-demo",
+			Version:         "1.0.0",
+			DisplayName:     "壳层演示插件",
+			Description:     "验证设置页与壳层事件广播集成",
+			API:             pluginapi.V2_2Range,
+			Runtime:         pluginapi.RuntimeNativeBin,
+			Activation:      pluginapi.ActivationSpec{Mode: pluginapi.ActivationOnStartup},
+			Capabilities: []pluginapi.CapabilityGrant{
+				{Name: pluginapi.CapUIPublish, Reason: "publish native settings document"},
+			},
+			Events: []pluginapi.EventHook{pluginapi.EventSessionOpened, pluginapi.EventSessionClosed, pluginapi.EventSessionArchived},
+			UISlots: []pluginapi.UISlotDecl{{
+				Kind:  pluginapi.UISlotNativeSettings,
+				ID:    "settings",
+				Title: "壳层演示插件",
+			}},
 		},
+		RunStream: func(ctx context.Context, r io.Reader, w io.Writer) error {
+			srv := pluginsdk.New(pluginapi.Identity{ID: "plume.shell-demo", Version: "1.0.0"})
+			doc := uischema.Document{
+				SchemaVersion: uischema.SchemaVersion,
+				Slot:          uischema.SlotNativeSettings,
+				ID:            "settings",
+				Title:         "壳层演示插件",
+				Nodes:         []uischema.Node{{Kind: uischema.NodeText, Text: "壳层插件专属配置内容"}},
+			}
+			_ = srv.OnStarted(func(sCtx context.Context, host *pluginsdk.Host) {
+				_ = host.PublishDocument(sCtx, 1, doc)
+			})
+			_ = srv.OnUIMount(func(mCtx context.Context, _ pluginapi.UIMountRequest, host *pluginsdk.Host) error {
+				return host.PublishDocument(mCtx, 2, doc)
+			})
+			_ = srv.OnHook(string(pluginapi.EventSessionOpened), recordHook)
+			_ = srv.OnHook(string(pluginapi.EventSessionClosed), recordHook)
+			_ = srv.OnHook(string(pluginapi.EventSessionArchived), recordHook)
+			return srv.RunStream(ctx, r, w)
+		},
+	}); err != nil {
+		t.Fatalf("RegisterBuiltinContractPlugin failed: %v", err)
 	}
-	if err := shellbuiltin.InitWithPlugins(&h.app.App, nil, &h.app.builtinHost, stub); err != nil {
-		t.Fatalf("InitWithPlugins failed: %v", err)
-	}
+	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.store)
+	t.Cleanup(unregV2)
+	h.applyUntil("plume.shell-demo 就绪并发布设置面", func() bool {
+		return h.app.hasPluginSettings("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
+	})
 
 	// 1. 打开设置并切到「插件」页，验证导航项、列表、二级详情页、面包屑与 Esc 返回、热切换开关及深链直达。
 	h.app.Settings.SettingsOpen = true
@@ -256,17 +292,17 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	if err := h.tester.Click(m.SettingsPluginsToggleLabel("壳层演示插件")); err != nil {
 		t.Fatalf("点击插件开关失败: %v", err)
 	}
+	h.applyUntil("设置页停用同步更新运行时与偏好", func() bool {
+		return !h.app.isPluginEnabled("plume.shell-demo") && !h.app.Prefs.PluginEnabled("plume.shell-demo", true)
+	})
 	h.settle()
-	if h.app.RT.Ext.Plugins.IsEnabled("plume.shell-demo") || h.app.Prefs.PluginEnabled("plume.shell-demo", true) {
-		t.Fatal("设置页停用插件应同步更新注册表与偏好")
-	}
 	if err := h.tester.Click(m.SettingsPluginsToggleLabel("壳层演示插件")); err != nil {
 		t.Fatalf("重新启用插件失败: %v", err)
 	}
+	h.applyUntil("重新启用后恢复启用态与设置面", func() bool {
+		return h.app.isPluginEnabled("plume.shell-demo") && h.app.PluginSurfaces.HasSlot(uischema.SlotNativeSettings)
+	})
 	h.settle()
-	if !h.app.RT.Ext.Plugins.IsEnabled("plume.shell-demo") {
-		t.Fatal("重新启用插件后应恢复启用态")
-	}
 	// Esc 在详情页先退回列表页，不关闭整个设置弹窗。
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
@@ -295,7 +331,7 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 		t.Fatal("插件列表页按 Esc 应关闭设置弹窗")
 	}
 
-	// 2. 验证主壳会话打开/关闭/归档事件通过 a.RT.Ext.Plugins 广播到订阅者。
+	// 2. 验证主壳会话打开/关闭/归档事件经 PublishLifecycle 广播到纯契约插件 OnHook。
 	s1, err := h.store.Create(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -303,30 +339,31 @@ func TestSettingsPluginsPageAndShellEventWiring(t *testing.T) {
 	h.app.Sessions = append(h.app.Sessions, s1)
 	h.app.sessions.OpenSession(s1.ID)
 	h.app.sessions.OpenSession("")
-	h.app.builtinHost.SetSessionArchived(s1.ID, true)
-	h.settle()
-
-	stub.mu.Lock()
-	defer stub.mu.Unlock()
-	var kinds []stateplugins.SessionEventKind
-	for _, ev := range stub.events {
-		if ev.SessionID == s1.ID {
-			kinds = append(kinds, ev.Kind)
+	sidebarsess.SetSessionArchived(&h.app.App, &h.app.sidebar.sessions, s1.ID, true)
+	wantKinds := []pluginapi.EventHook{
+		pluginapi.EventSessionOpened,
+		pluginapi.EventSessionClosed,
+		pluginapi.EventSessionArchived,
+	}
+	h.applyUntil("等待纯契约插件收到打开/关闭/归档三类生命周期事件", func() bool {
+		evMu.Lock()
+		defer evMu.Unlock()
+		var got []pluginapi.EventHook
+		for _, ev := range events {
+			if ev.SessionID == s1.ID {
+				got = append(got, ev.Name)
+			}
 		}
-	}
-	wantKinds := []stateplugins.SessionEventKind{
-		stateplugins.EventSessionOpened,
-		stateplugins.EventSessionClosed,
-		stateplugins.EventSessionArchived,
-	}
-	if len(kinds) < len(wantKinds) {
-		t.Fatalf("壳层会话生命周期事件数量不足：got=%v want包含%v", kinds, wantKinds)
-	}
-	for i, wk := range wantKinds {
-		if kinds[i] != wk {
-			t.Fatalf("第 %d 个事件不匹配：got=%v want=%v", i, kinds, wantKinds)
+		if len(got) < len(wantKinds) {
+			return false
 		}
-	}
+		for i, wk := range wantKinds {
+			if got[i] != wk {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestExternalPluginDisablePersistsAcrossRestart(t *testing.T) {

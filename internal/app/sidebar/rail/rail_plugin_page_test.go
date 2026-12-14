@@ -100,67 +100,44 @@ func TestSidebarBottomLeftSettingsOpensModal(t *testing.T) {
 	assertCleanRailSignals(t, tester)
 }
 
-type stubPageSidebarPlugin struct {
-	stubShortcutPlugin
-	sidebarPageID string
-	clicked       int
-}
-
-func (st *stubPageSidebarPlugin) HasRailPageSidebar(pageID string) bool {
-	return pageID == st.sidebarPageID
-}
-
-func (st *stubPageSidebarPlugin) BuildRailPageSidebar(_ locales.Messages, req state.PageSidebarReq) {
-	ui.Column().Key(req.KeyPrefix+"stub-custom-sb").Style(
-		s.Grow(1), s.Width(s.Fill), s.Padding(8, 10), s.Gap(6),
-	).Children(func() {
-		ui.Text("插件自定义侧栏头部").Style(s.FontSize(13), s.TextColor(theme.Peek().Ink))
-		btn := ui.ButtonBase().Key(req.KeyPrefix+"stub-custom-sb-act").Style(
-			s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Radius(theme.Peek().RBtn), s.Cursor(s.CursorPointer),
-		).Label("执行侧栏动作")
-		btn.Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Text("触发动作").Style(s.FontSize(13), s.TextColor(theme.Peek().Ink), s.SingleLine(true))
-			})
-		})
-		btn.OnClick(func() { st.clicked++ })
-	})
-}
-
 func TestSidebarCustomPluginPageSidebarTakeoverAndRestore(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	sshStub := &stubPageSidebarPlugin{
-		stubShortcutPlugin: stubShortcutPlugin{
-			id: "plume.ssh",
-			specs: []stateplugins.RailPageSpec{{
-				ID: "ssh", Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 10,
-			}},
-		},
-		sidebarPageID: "ssh",
-	}
-	schedStub := &stubShortcutPlugin{
-		id: "plume.scheduled",
-		specs: []stateplugins.RailPageSpec{{
-			ID: "scheduled", Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 20,
-		}},
-	}
-	if err := reg.Register(sshStub); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.Register(schedStub); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatal(err)
+	sshClicked := 0
+	pages := []stateplugins.RailPageSpec{
+		{ID: "ssh", Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 10},
+		{ID: "scheduled", Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 20},
 	}
 
 	a := &state.App{
 		SidebarOpen: true,
-		RT:          &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		Sessions:    []session.Summary{{ID: "s1", Title: "普通聊天记录"}},
 	}
 	a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "ssh", "scheduled"})
-	h := &Host{Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }}}
+	h := &Host{
+		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: PluginSlotsHost{
+			RailPages:          func(locales.Messages) []stateplugins.RailPageSpec { return pages },
+			HasRailPageSidebar: func(pageID string) bool { return pageID == "ssh" },
+			BuildRailPageSidebar: func(_ locales.Messages, req stateplugins.PageSidebarReq) {
+				if req.PageID != "ssh" {
+					return
+				}
+				ui.Column().Key(req.KeyPrefix+"stub-custom-sb").Style(
+					s.Grow(1), s.Width(s.Fill), s.Padding(8, 10), s.Gap(6),
+				).Children(func() {
+					ui.Text("插件自定义侧栏头部").Style(s.FontSize(13), s.TextColor(theme.Peek().Ink))
+					btn := ui.ButtonBase().Key(req.KeyPrefix+"stub-custom-sb-act").Style(
+						s.Width(s.Fill), s.Height(30), s.Padding(0, 10), s.Radius(theme.Peek().RBtn), s.Cursor(s.CursorPointer),
+					).Label("执行侧栏动作")
+					btn.Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+							ui.Text("触发动作").Style(s.FontSize(13), s.TextColor(theme.Peek().Ink), s.SingleLine(true))
+						})
+					})
+					btn.OnClick(func() { sshClicked++ })
+				})
+			},
+		},
+	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
 
@@ -199,8 +176,8 @@ func TestSidebarCustomPluginPageSidebarTakeoverAndRestore(t *testing.T) {
 		t.Fatalf("点击插件自定义侧栏按钮失败: %v", err)
 	}
 	tester.Frame()
-	if sshStub.clicked != 1 {
-		t.Fatalf("期望插件侧栏按钮点击 1 次，实际=%d", sshStub.clicked)
+	if sshClicked != 1 {
+		t.Fatalf("期望插件侧栏按钮点击 1 次，实际=%d", sshClicked)
 	}
 
 	// 3. 窄窗抽屉同样渲染自定义侧栏。

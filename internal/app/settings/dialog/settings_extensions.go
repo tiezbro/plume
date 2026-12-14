@@ -2,6 +2,7 @@
 package dialog
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -20,6 +21,38 @@ import (
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
+
+var errPluginToggleUnavailable = errors.New("plugins: toggle unavailable")
+
+func (a *view) pluginSlots() *PluginSlotsHost {
+	if a == nil || a.host == nil {
+		return nil
+	}
+	return a.host.Plugins
+}
+
+func (a *view) pluginCatalog(m locales.Messages) []stateplugins.PluginOverview {
+	if p := a.pluginSlots(); p != nil && p.Catalog != nil {
+		return p.Catalog(m)
+	}
+	return nil
+}
+
+func (a *view) hasPluginSettings(pluginID string) bool {
+	if p := a.pluginSlots(); p != nil && p.HasSettings != nil && pluginID != "" {
+		return p.HasSettings(pluginID)
+	}
+	return false
+}
+
+func (a *view) buildPluginSettingsBody(pluginID string, m locales.Messages) bool {
+	p := a.pluginSlots()
+	if p == nil || p.BuildSettings == nil || !a.hasPluginSettings(pluginID) {
+		return false
+	}
+	p.BuildSettings(pluginID, m)
+	return true
+}
 
 func (a *view) hooksState() *hooksset.State {
 	return a.host.hooksState()
@@ -68,7 +101,7 @@ func (a *view) hasExtSettingsChildOverlay() bool {
 	case state.SecMemory:
 		return a.host != nil && a.host.memory != nil && a.host.memory.HasChildOverlay()
 	default:
-		return isPluginSettingsSection(a.settings.SettingsSection) && a.hasPluginSettingsChildOverlay()
+		return false
 	}
 }
 
@@ -264,31 +297,6 @@ func (a *view) buildExtSettingsOverlays() {
 			searchset.BuildIndexOverlays(a.indexState(), a.indexSettingsHost())
 		case state.SecMemory:
 			memset.BuildMemoryOverlays(a.memorySettingsState(), a.memorySettingsHost())
-		default:
-			if isPluginSettingsSection(k.sec) && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-				m := locales.In(k.loc)
-				ui.DynamicOn(func() uint64 {
-					_ = a.signals.Watch(kit.DomainSettings)
-					_ = a.signals.Watch(kit.DomainOverlays)
-					_ = a.signals.Watch(kit.DomainPlugins)
-					var activeSig uint64
-					for idx, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
-						if soc.HasSettingsOverlay() {
-							activeSig = kit.FnvMixUint64(activeSig, uint64(idx+1))
-						}
-					}
-					return activeSig
-				}, func(activeSig uint64) {
-					if activeSig == 0 {
-						return
-					}
-					for _, soc := range a.rt.Ext.Plugins.AllSettingsOverlayContributors() {
-						if soc.HasSettingsOverlay() {
-							soc.BuildSettingsOverlays(m)
-						}
-					}
-				})
-			}
 		}
 	})
 }
@@ -302,7 +310,6 @@ func (a *view) openPluginSettings(pluginID string) {
 	a.agentRuntime.SettingsPluginsActive = true
 	st := a.pluginsState()
 	st.ResetTransient()
-	a.resetPluginSettingsOverlays()
 	if id := strings.TrimSpace(pluginID); id != "" {
 		st.OpenDetail(id)
 	}
@@ -314,48 +321,29 @@ func (a *view) openPluginSettings(pluginID string) {
 func (a *view) closePluginDetail() {
 	a.pluginsState().CloseDetail()
 	kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
-	a.resetPluginSettingsOverlays()
 	a.notifySettingsPluginDetail()
 	a.signals.Notify(kit.DomainSettings)
 }
 
 func (a *view) deactivatePluginsSettings() {
-	wasActive := a.agentRuntime.SettingsPluginsActive
 	a.agentRuntime.SettingsPluginsActive = false
-	if a.host != nil && a.host.plugins != nil {
-		a.host.plugins.ResetTransient()
+	if a.host != nil && a.host.pluginsView != nil {
+		a.host.pluginsView.ResetTransient()
 	}
-	if !wasActive && !a.hasPluginSettingsChildOverlay() {
-		return
-	}
-	if c := ui.Current(); c != nil {
-		c.Post(a.resetPluginSettingsOverlays)
-		return
-	}
-	a.resetPluginSettingsOverlays()
 }
 
 func (a *view) pluginsHost() pluginsview.Host {
 	return pluginsview.Host{
 		Reduced: a.reduceMotion(),
-		Catalog: func(m locales.Messages) []stateplugins.PluginOverview {
-			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-				return nil
-			}
-			return a.rt.Ext.Plugins.Catalog(m)
-		},
+		Catalog: a.pluginCatalog,
 		SetEnabled: func(pluginID string, enabled bool) error {
-			if a.agentRuntime.PluginToggleFn != nil {
-				return a.agentRuntime.PluginToggleFn(pluginID, enabled)
+			p := a.pluginSlots()
+			if p == nil || p.SetEnabled == nil {
+				return errPluginToggleUnavailable
 			}
-			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-				return stateplugins.ErrPluginNotFound
-			}
-			if err := a.rt.Ext.Plugins.SetEnabled(pluginID, enabled, nil); err != nil {
+			if err := p.SetEnabled(pluginID, enabled); err != nil {
 				return err
 			}
-			a.prefs.SetPluginEnabled(pluginID, enabled)
-			a.savePreferences()
 			if pluginID == "plume.side-chat" {
 				modelID, _ := a.sideChatDefaultModelValue()
 				a.syncSideChatSettingsSignal(modelID, enabled)
@@ -363,19 +351,9 @@ func (a *view) pluginsHost() pluginsview.Host {
 			a.signals.Notify(kit.DomainSettings)
 			return nil
 		},
-		BuildSettingsBody: func(pluginID string, m locales.Messages) bool {
-			if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-				return false
-			}
-			if sc := a.rt.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
-				sc.BuildSettingsBody(m)
-				return true
-			}
-			return false
-		},
+		BuildSettingsBody: a.buildPluginSettingsBody,
 		OnOpenDetail: func(string) {
 			kit.EnsureScroll(&a.settings.SettingsScroll).ScrollTo(0, 0)
-			a.resetPluginSettingsOverlays()
 			a.notifySettingsPluginDetail()
 			a.signals.Notify(kit.DomainSettings)
 		},
@@ -412,15 +390,19 @@ func (a *view) buildPluginsSettingsPage(m locales.Messages) {
 }
 
 // isPluginEnabledForSettings 统一判定固定插件设置页的启用态：
-// 先查旧内置注册表 IsEnabled，未命中时再查合并目录 Catalog(m)，以兼容已迁入契约运行时的内置与外部插件。
+// 优先经 Host.Plugins.IsEnabled 判定；未注入时回退扫描统一目录 Catalog(m)，仅 StatusEnabled 视为真实可渲染启用态。
 func (a *view) isPluginEnabledForSettings(m locales.Messages, pluginID string) bool {
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || pluginID == "" {
+	if a == nil || pluginID == "" {
 		return false
 	}
-	if a.rt.Ext.Plugins.IsEnabled(pluginID) {
-		return true
+	p := a.pluginSlots()
+	if p == nil {
+		return false
 	}
-	for _, item := range a.rt.Ext.Plugins.Catalog(m) {
+	if p.IsEnabled != nil {
+		return p.IsEnabled(pluginID)
+	}
+	for _, item := range a.pluginCatalog(m) {
 		if item.ID == pluginID {
 			// 因为契约目录仅在未停用且无缺失依赖/待授信等阻塞时将 Status 标为 StatusEnabled
 			// （不可用状态下 DesiredEnabled 仍可能为 true），所以这里以 StatusEnabled 作为真实可渲染启用态。
@@ -440,11 +422,8 @@ func (a *view) buildPluginDrivenSettingsPage(m locales.Messages, pluginID, title
 				ui.Text(intro).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.45), s.TextColor(inkMuted))
 			}
 		})
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && (!requireEnabled || a.isPluginEnabledForSettings(m, pluginID)) {
-			if sc := a.rt.Ext.Plugins.SettingsContributorFor(pluginID); sc != nil {
-				sc.BuildSettingsBody(m)
-				return
-			}
+		if (!requireEnabled || a.isPluginEnabledForSettings(m, pluginID)) && a.buildPluginSettingsBody(pluginID, m) {
+			return
 		}
 		ui.Row().Key("plugin-settings-disabled-"+pluginID).Style(
 			s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12), s.BorderWidth(1), s.Align(s.Center),

@@ -133,7 +133,7 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		failInit    atomic.Bool
 		rolledBack  struct{ sid, wtPath string }
 	)
-	h.app.builtinHost.StartTurn = func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
+	h.app.startTurnFn = func(v *state.SessionView, _ string, _ []llm.Content, _ bool, _ state.ComposerModel, _ ...llm.FileAttachment) {
 		if v != nil {
 			mu.Lock()
 			startedSIDs = append(startedSIDs, v.Id)
@@ -280,10 +280,11 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("写入派生会话回复失败: %v", err)
 	}
-	pluginRT.EmitHook(ctx, string(pluginapi.EventTurnFinished), map[string]any{
-		"sessionId": spawnedSID,
-		"turnId":    "turn-p10-spawn-1",
-		"outcome":   string(pluginapi.OutcomeCompleted),
+	pluginRT.PublishLifecycle(ctx, pluginapi.HookEvent{
+		Name:      pluginapi.EventTurnFinished,
+		SessionID: spawnedSID,
+		TurnID:    "turn-p10-spawn-1",
+		Outcome:   pluginapi.OutcomeCompleted,
 	})
 
 	// 6. 源会话由宿主 CollabHub OnWake 自动唤醒消费回传信件并渲染到源会话对话流，核验 400 字截断与信件账本。

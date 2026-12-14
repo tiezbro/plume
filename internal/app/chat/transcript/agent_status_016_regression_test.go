@@ -28,7 +28,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type spyTranscriptStatusPlugin struct {
+type spyTranscriptStatusSlots struct {
 	hasStatus       atomic.Bool
 	statusMounts    atomic.Int32
 	composerMounts  atomic.Int32
@@ -37,20 +37,14 @@ type spyTranscriptStatusPlugin struct {
 	selectedAgentID string
 }
 
-func (p *spyTranscriptStatusPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID: "plume.test-agent-status-016", Version: "1.0.0",
-		Category: stateplugins.CategoryCollaboration, DefaultEnabled: true, CanDisable: true,
+func (p *spyTranscriptStatusSlots) TranscriptStatusGroups(sessionID string, isChild bool, _ []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
+	if isChild || sessionID == "" || !p.hasStatus.Load() {
+		return nil
 	}
-}
-func (p *spyTranscriptStatusPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *spyTranscriptStatusPlugin) Deactivate(context.Context) error        { return nil }
-
-func (p *spyTranscriptStatusPlugin) HasTranscriptStatus(sessionID string, isChild bool) bool {
-	return !isChild && sessionID != "" && p.hasStatus.Load()
+	return []stateplugins.TranscriptStatusGroup{{RoundIdx: -1, GroupKey: ""}}
 }
 
-func (p *spyTranscriptStatusPlugin) BuildTranscriptStatus(_ locales.Messages, req stateplugins.TranscriptStatusReq) {
+func (p *spyTranscriptStatusSlots) BuildTranscriptStatus(_ locales.Messages, req stateplugins.TranscriptStatusReq) {
 	p.statusMounts.Add(1)
 	agentstatus.StatusIsland(agentstatus.Options{
 		Key:      "spy-agent-status-" + req.PaneID + "-" + req.SessionID,
@@ -62,16 +56,14 @@ func (p *spyTranscriptStatusPlugin) BuildTranscriptStatus(_ locales.Messages, re
 	})
 }
 
-func (p *spyTranscriptStatusPlugin) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
+func (p *spyTranscriptStatusSlots) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
 	p.composerMounts.Add(1)
 	ui.Text("spy-above-"+req.SessionID).Style(s.FontSize(11), s.TextColor(theme.Color(func(cur theme.Palette) s.Color { return cur.InkFaint })))
 }
 
 func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveStability(t *testing.T) {
 	a := newWiringTestApp()
-	reg := stateplugins.NewRegistry()
 	a.RT = state.NewRuntime(state.RuntimeOptions{DataDir: t.TempDir()})
-	a.RT.Ext.Plugins = reg
 	t.Cleanup(func() { a.RT.Close(time.Second, nil, nil) })
 
 	initSnap := &agentstatus.Snapshot{
@@ -82,17 +74,11 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 			{ID: "sa-2", Title: "验证单测门禁", Role: "verify", Avatar: display.Avatar{Color: "violet"}, MascotState: mascot.StateThinking, State: agentstatus.StateWorking, Activity: "go test ./...", CallsText: "3 次调用", CanStop: true},
 		},
 	}
-	spy := &spyTranscriptStatusPlugin{
+	spy := &spyTranscriptStatusSlots{
 		openSig: ui.NewSignal(false),
 		snapSig: ui.NewSignal(initSnap),
 	}
 	spy.hasStatus.Store(true)
-	if err := reg.Register(spy); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
 
 	sv := &state.SessionView{
 		Id: "sess-016",
@@ -112,7 +98,17 @@ func TestIssue016AgentStatusInlineTailZeroRebuildZeroTeleportAndComposerAboveSta
 
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
-	h := &Host{Composer: &composer.Host{}}
+	h := &Host{
+		Composer: &composer.Host{
+			PluginSlotsHost: composer.PluginSlotsHost{
+				BuildComposerAbove: spy.BuildComposerAbove,
+			},
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			TranscriptStatusGroups: spy.TranscriptStatusGroups,
+			BuildTranscriptStatus:  spy.BuildTranscriptStatus,
+		},
+	}
 
 	tt := ui.NewTester(func() {
 		theme.With(p, func() {

@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	envview "plume/internal/app/state/environment"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -133,13 +134,25 @@ type EnvironmentOpsHost struct {
 	TriggerEndpointDiscovery   func(sessionID string)
 }
 
-// Host 组合全局浮层、命令面板、通知中心与环境卡片所需的五个正交子契约。
+// PluginSlotsHost 封装命令面板、环境卡片与活动栏通知对插件扩展槽位的显式回调契约（7 字段）。
+type PluginSlotsHost struct {
+	PluginSnapshotVersion func() uint64
+	PluginPanelSpecs      func(locales.Messages) []stateplugins.PluginPanelSpec
+	EnvironmentSections   func(stateplugins.EnvironmentSectionReq, locales.Messages) []envview.SectionSnapshot
+	CmdKEntries           func(sessionID string, m locales.Messages) []stateplugins.PluginCmdKEntry
+	RailPages             func(locales.Messages) []stateplugins.RailPageSpec
+	SettingsNavEntries    func(locales.Messages) []stateplugins.SettingsNavEntry
+	NotificationItems     func(locales.Messages) []stateplugins.NotificationItem
+}
+
+// Host 组合全局浮层、命令面板、通知中心与环境卡片所需的五个正交子契约及插件槽位。
 type Host struct {
 	OverlayCoreHost
 	SessionActionsHost
 	SessionMetaHost
 	PanelNavigationHost
 	EnvironmentOpsHost
+	PluginSlotsHost
 
 	envRegistry    *envreg.Registry
 	cmdKTrack      theme.DialogMotionTrack

@@ -302,8 +302,8 @@ func (a *view) buildOverviewPluginEntries(loc string, m locales.Messages, plugSn
 				},
 			})
 		}
-		if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-			for _, pt := range a.rt.Ext.Plugins.PanelSpecs(m) {
+		if a.host.PluginPanelSpecs != nil {
+			for _, pt := range a.host.PluginPanelSpecs(m) {
 				if pt.Kind == "" {
 					continue
 				}
@@ -414,14 +414,14 @@ func (a *view) collectOverviewSideQuestions(sid string) []envreg.SideQuestionIte
 }
 
 func (a *view) pluginEnvironmentSections(m locales.Messages, host envview.Host, projectID string) []envview.SectionSnapshot {
-	if a == nil || !a.ready || (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) {
+	if a == nil || !a.ready || a.host.EnvironmentSections == nil {
 		return nil
 	}
 	isChild := false
 	if s, ok := a.findSession(host.SessionID); ok {
 		isChild = isHiddenSubsessionSummary(s)
 	}
-	raw := a.rt.Ext.Plugins.EnvironmentSections(stateplugins.EnvironmentSectionReq{
+	raw := a.host.EnvironmentSections(stateplugins.EnvironmentSectionReq{
 		SessionID: host.SessionID,
 		CWD:       host.CWD,
 		ProjectID: projectID,

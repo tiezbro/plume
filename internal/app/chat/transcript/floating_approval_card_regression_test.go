@@ -2,7 +2,6 @@
 package transcript
 
 import (
-	"context"
 	"image"
 	"strings"
 	"testing"
@@ -64,29 +63,16 @@ func advanceFrames(tt *ui.Tester, count int, step time.Duration) {
 	}
 }
 
-type stubCountingRequestCardPlugin struct {
+type stubCountingRequestCard struct {
 	buildCalls int
 	lastExtra  func() int
 }
 
-func (p *stubCountingRequestCardPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-float-reqcard",
-		Version:        "0.1.0",
-		Category:       stateplugins.CategoryWorkspace,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-
-func (p *stubCountingRequestCardPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubCountingRequestCardPlugin) Deactivate(context.Context) error        { return nil }
-
-func (p *stubCountingRequestCardPlugin) MatchRequestCard(req stateplugins.RequestCardReq) bool {
+func (p *stubCountingRequestCard) MatchRequestCard(req stateplugins.RequestCardReq) bool {
 	return req.Kind == string(statewf.RequestKindOffer)
 }
 
-func (p *stubCountingRequestCardPlugin) BuildRequestCard(req stateplugins.RequestCardReq) bool {
+func (p *stubCountingRequestCard) BuildRequestCard(req stateplugins.RequestCardReq) bool {
 	p.buildCalls++
 	p.lastExtra = req.ExtraCount
 	ui.Column().Key("stub-plugin-offer-"+req.RequestID).Style(
@@ -126,7 +112,11 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 	a.Composer.Panes.Primary = cp
 	a.Composer.Panes.ActiveID = cp.ID
 
-	host := &Host{Composer: &composer.Host{Tools: &chattools.Host{}}}
+	host := &Host{
+		Composer: &composer.Host{
+			Tools: &chattools.Host{},
+		},
+	}
 	p := theme.Compute(false, s.RGB(59, 130, 246), 0.6)
 
 	tt := ui.NewTester(func() {
@@ -299,12 +289,7 @@ func TestFloatingApprovalCardEnterExitMotionAndNoOverlap(t *testing.T) {
 func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 	a := newWiringTestApp()
 	a.Prefs.ReduceMotion = "off"
-	reg := stateplugins.NewRegistry()
-	stubPlug := &stubCountingRequestCardPlugin{}
-	if err := reg.Register(stubPlug); err != nil {
-		t.Fatalf("register stub plugin: %v", err)
-	}
-	a.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
+	stubPlug := &stubCountingRequestCard{}
 
 	sv := makeMultiRoundView("sess-stable-003", 6, false)
 	a.CurrentID = sv.Id
@@ -329,7 +314,14 @@ func TestFloatingApprovalCardZeroRebuildOnPluginsAndExtraCount(t *testing.T) {
 		ExpiresAt: time.Now().Add(10 * time.Minute),
 	}}
 
-	host := &Host{Composer: &composer.Host{Tools: &chattools.Host{}}}
+	host := &Host{
+		Composer: &composer.Host{
+			Tools: &chattools.Host{
+				MatchRequestCard: stubPlug.MatchRequestCard,
+				BuildRequestCard: stubPlug.BuildRequestCard,
+			},
+		},
+	}
 	p := theme.Compute(false, s.RGB(59, 130, 246), 0.6)
 
 	tt := ui.NewTester(func() {

@@ -59,8 +59,12 @@ func lifeCtxOrBg(s *state.App) context.Context {
 	return context.Background()
 }
 
-// CollectInstalledPluginMeta 从宿主外部插件目录快照与内置注册表汇总元数据，避免重复读盘 manifest.json。
-func CollectInstalledPluginMeta(s *state.App, base map[string]stateext.InstalledPluginMeta, sources []coremarket.ResolvedPluginSource) map[string]stateext.InstalledPluginMeta {
+// CollectInstalledPluginMeta 从宿主插件目录快照与设置槽位查询汇总元数据，避免重复读盘 manifest.json。
+func CollectInstalledPluginMeta(
+	base map[string]stateext.InstalledPluginMeta,
+	sources []coremarket.ResolvedPluginSource,
+	hasSettings func(string) bool,
+) map[string]stateext.InstalledPluginMeta {
 	out := map[string]stateext.InstalledPluginMeta{}
 	for id, meta := range base {
 		out[id] = meta
@@ -76,9 +80,9 @@ func CollectInstalledPluginMeta(s *state.App, base map[string]stateext.Installed
 		}
 		out[src.ID] = meta
 	}
-	if s != nil && s.RT != nil && s.RT.Ext != nil && s.RT.Ext.Plugins != nil {
+	if hasSettings != nil {
 		for id, meta := range out {
-			if s.RT.Ext.Plugins.SettingsContributorFor(id) != nil {
+			if hasSettings(id) {
 				meta.HasSettings, meta.HasInlineSettings = true, true
 				out[id] = meta
 			}

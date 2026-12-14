@@ -2,7 +2,6 @@ package windows
 
 import (
 	"bytes"
-	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -38,21 +37,11 @@ func assertReactiveClean(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-type stubSessionToolbarPlugin struct {
+type stubSessionToolbarSlot struct {
 	clickedSID string
 }
 
-func (p *stubSessionToolbarPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-session-toolbar",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubSessionToolbarPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubSessionToolbarPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubSessionToolbarPlugin) BuildSessionToolbar(_ locales.Messages, sessionID string) {
+func (p *stubSessionToolbarSlot) buildSessionToolbar(sessionID string) bool {
 	btn := ui.ButtonBase().Key("stub-toolbar-"+sessionID).Style(
 		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
 	).Label("插件工具按钮")
@@ -60,6 +49,7 @@ func (p *stubSessionToolbarPlugin) BuildSessionToolbar(_ locales.Messages, sessi
 		ui.Icon(icons.Sparkles).Style(s.Width(13), s.Height(13), s.TextColor(theme.Color(func(cur theme.Palette) s.Color { return cur.Ink })))
 	})
 	btn.OnClick(func() { p.clickedSID = sessionID })
+	return true
 }
 
 func TestSessionPanelPersistenceIsolatesWidthWithoutTouchingGlobalPref(t *testing.T) {
@@ -128,12 +118,7 @@ func TestSessionPanelPersistenceIsolatesWidthWithoutTouchingGlobalPref(t *testin
 }
 
 func TestSessionWindowHeaderRendersPluginToolbarSlotAndModeAppearance(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubSessionToolbarPlugin{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
+	plug := &stubSessionToolbarSlot{}
 
 	lightContrast, darkContrast := 0.30, 0.85
 	darkTarget := false
@@ -150,7 +135,6 @@ func TestSessionWindowHeaderRendersPluginToolbarSlotAndModeAppearance(t *testing
 			DarkContrast:     &darkContrast,
 			ReduceMotion:     "on",
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
 		WindowChromeHost: WindowChromeHost{
@@ -160,6 +144,9 @@ func TestSessionWindowHeaderRendersPluginToolbarSlotAndModeAppearance(t *testing
 		},
 		SessionPopoutHost: SessionPopoutHost{
 			SessionTitleByID: func(string) string { return "独立窗会话" },
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			BuildSessionToolbar: plug.buildSessionToolbar,
 		},
 	}
 
@@ -283,52 +270,20 @@ func TestPanelPopoutWindowOwnsMarkdownImageLightboxAndCleansUpOnClose(t *testing
 	}
 }
 
-type stubPanelPersistencePlugin struct {
-	id    string
-	specs []stateplugins.PluginPanelSpec
-}
-
-func (p *stubPanelPersistencePlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (p *stubPanelPersistencePlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubPanelPersistencePlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubPanelPersistencePlugin) PanelSpecs(_ locales.Messages) []stateplugins.PluginPanelSpec {
-	return p.specs
-}
-func (p *stubPanelPersistencePlugin) BuildPanelBody(_ locales.Messages, _ stateplugins.PanelBodyReq) {
-}
-func (p *stubPanelPersistencePlugin) CleanupPanelTab(int, string)          {}
-func (p *stubPanelPersistencePlugin) PanelConsumesEscape(int, string) bool { return false }
-
-var _ stateplugins.PanelTabContributor = (*stubPanelPersistencePlugin)(nil)
-
 func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 	dir := t.TempDir()
 	pw := prefs.NewWriter(dir, nil)
 	t.Cleanup(pw.Close)
 
-	reg := stateplugins.NewRegistry()
-	builtinPlug := &stubPanelPersistencePlugin{
-		id: "plume.test-panels",
-		specs: []stateplugins.PluginPanelSpec{
-			{Kind: "browser", Title: "浏览器", Icon: icons.Globe},
-			{Kind: "ext:plume.side-chat:side-chat", Title: "侧边聊天", Icon: icons.MessageSquare},
-			{Kind: "ext:plume.subagents:subagents", Title: "子智能体", Icon: icons.Sparkles},
-			{Kind: "web-preview", Title: "交互预览", Icon: icons.Eye},
-		},
+	builtinSpecs := []stateplugins.PluginPanelSpec{
+		{Kind: "browser", Title: "浏览器", Icon: icons.Globe},
+		{Kind: "ext:plume.side-chat:side-chat", Title: "侧边聊天", Icon: icons.MessageSquare},
+		{Kind: "ext:plume.subagents:subagents", Title: "子智能体", Icon: icons.Sparkles},
+		{Kind: "web-preview", Title: "交互预览", Icon: icons.Eye},
 	}
-	if err := reg.Register(builtinPlug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatal(err)
-	}
-
 	extSpecs := []stateplugins.PluginPanelSpec{{Kind: "ext:demo:board", Title: "外部看板", Icon: icons.Puzzle}}
-	extPlug := &stubPanelPersistencePlugin{id: "plume.test-ext-adapter", specs: extSpecs}
-	unregExt := reg.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.test-ext-adapter", Contributor: extPlug})
+	builtinEnabled := true
+	extEnabled := true
 
 	a := &state.App{
 		CurrentID: "s-multi",
@@ -348,7 +303,6 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 		},
 		RT: &state.Runtime{
 			Data: &state.DataHub{PrefsWriter: pw},
-			Ext:  &state.ExtensionHub{Plugins: reg},
 		},
 	}
 
@@ -361,17 +315,29 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 			PreparePlanPanel:   func(_ string, st *statewf.PlanPanelState) { planPrepared = st },
 			PrepareReviewPanel: func(_ string, st *statewf.ReviewPanelState) { reviewPrepared = st },
 		},
+		PluginSlotsHost: PluginSlotsHost{
+			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
+				var out []stateplugins.PluginPanelSpec
+				if builtinEnabled {
+					out = append(out, builtinSpecs...)
+				}
+				if extEnabled {
+					out = append(out, extSpecs...)
+				}
+				return out
+			},
+		},
 	}
 
 	// 1. 落盘保存全部内建与插件面板。
-	SyncCurrentSessionPanelPersistence(a)
+	SyncCurrentSessionPanelPersistenceWithHost(a, h)
 	saved := a.Prefs.PanelSessions["s-multi"]
 	if len(saved.Tabs) != 8 || saved.ActiveIdx != 5 {
 		t.Fatalf("期望落盘 8 个面板且 activeIdx=5，实际 tabs=%d activeIdx=%d", len(saved.Tabs), saved.ActiveIdx)
 	}
 
 	// 2. 模拟冷重启：外部插件尚未就绪时恢复会话，7 个立即可用面板立即还原，外部面板暂存延迟队列。
-	unregExt()
+	extEnabled = false
 	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
 	a.Panels.PanelTabs = nil
 	a.Panels.ActivePanelTabID = 0
@@ -392,13 +358,13 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 	}
 
 	// 中间发生一次保存时，不得抹掉尚待外部插件加载的 ext: 持久化项。
-	SyncCurrentSessionPanelPersistence(a)
+	SyncCurrentSessionPanelPersistenceWithHost(a, h)
 	if len(a.Prefs.PanelSessions["s-multi"].Tabs) != 8 {
 		t.Fatalf("等待外部插件就绪期间的保存不应丢失延迟面板，实际 tabs=%d", len(a.Prefs.PanelSessions["s-multi"].Tabs))
 	}
 
 	// 3. 外部插件异步就绪后调用补恢复，ext:demo:board 自动补齐。
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.test-ext-adapter", Contributor: extPlug})
+	extEnabled = true
 	if !RehydrateDeferredPluginPanels(a, h, "s-multi") {
 		t.Fatal("外部插件就绪后 RehydrateDeferredPluginPanels 应返回 true")
 	}
@@ -407,9 +373,7 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 	}
 
 	// 4. 插件停用后重启恢复应安全跳过已停用内置插件面板。
-	if err := reg.SetEnabled("plume.test-panels", false, nil); err != nil {
-		t.Fatal(err)
-	}
+	builtinEnabled = false
 	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
 	RestoreSessionPanelState(a, h, "s-multi")
 	for _, tab := range a.Panels.PanelTabs {
@@ -419,34 +383,26 @@ func TestSessionPanelPersistenceCoversBuiltinAndPluginPanels(t *testing.T) {
 	}
 }
 
-type localeAwarePanelPlugin struct {
-	id   string
-	kind string
-}
-
-func (p *localeAwarePanelPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (p *localeAwarePanelPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *localeAwarePanelPlugin) Deactivate(context.Context) error        { return nil }
-func (p *localeAwarePanelPlugin) PanelSpecs(m locales.Messages) []stateplugins.PluginPanelSpec {
-	title := "外部看板"
-	if m.EnvToggleLabel() == locales.In("en").EnvToggleLabel() {
-		title = "External Board"
-	}
-	return []stateplugins.PluginPanelSpec{{Kind: p.kind, Title: title, Icon: icons.Puzzle}}
-}
-func (p *localeAwarePanelPlugin) BuildPanelBody(_ locales.Messages, _ stateplugins.PanelBodyReq) {}
-func (p *localeAwarePanelPlugin) CleanupPanelTab(int, string)                                    {}
-func (p *localeAwarePanelPlugin) PanelConsumesEscape(int, string) bool                           { return false }
-
 func TestPanelPersistenceFallbackHomeLocaleAndMultiSessionRehydrate(t *testing.T) {
 	dir := t.TempDir()
 	pw := prefs.NewWriter(dir, nil)
 	t.Cleanup(pw.Close)
 
-	reg := stateplugins.NewRegistry()
-	extPlug := &localeAwarePanelPlugin{id: "plume.locale-ext", kind: "ext:locale:board"}
+	extReady := false
+	h := &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
+				if !extReady {
+					return nil
+				}
+				title := "外部看板"
+				if m.EnvToggleLabel() == locales.In("en").EnvToggleLabel() {
+					title = "External Board"
+				}
+				return []stateplugins.PluginPanelSpec{{Kind: "ext:locale:board", Title: title, Icon: icons.Puzzle}}
+			},
+		},
+	}
 
 	a := &state.App{
 		CurrentID: "s-bg",
@@ -468,20 +424,19 @@ func TestPanelPersistenceFallbackHomeLocaleAndMultiSessionRehydrate(t *testing.T
 		},
 		RT: &state.Runtime{
 			Data: &state.DataHub{PrefsWriter: pw},
-			Ext:  &state.ExtensionHub{Plugins: reg},
 		},
 	}
 
 	// 1. 回退家目录的终端落盘时 Dir 必须留空，避免下次重启误把家目录固化为显式工作目录。
-	saved := PanelStateForSave(a, a.Panels.PanelOpen, 0, a.Panels.PanelTabs, a.Panels.ActivePanelTabID)
+	saved := PanelStateForSaveWithHost(a, h, a.Panels.PanelOpen, 0, a.Panels.PanelTabs, a.Panels.ActivePanelTabID)
 	if len(saved.Tabs) != 1 || saved.Tabs[0].Dir != "" {
 		t.Fatalf("DirIsFallbackHome=true 的终端落盘 Dir 应为空，实际=%+v", saved.Tabs)
 	}
 
 	// 2. 冷启动期间切到另一个会话 s-cur 后，外部插件异步就绪时应同时补恢复后台会话 s-bg 的延迟面板，并按英语语言包取标题。
 	a.CurrentID = "s-cur"
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{ID: "plume.locale-ext", Contributor: extPlug})
-	if !RehydrateDeferredPluginPanels(a, &Host{}, "s-cur") {
+	extReady = true
+	if !RehydrateDeferredPluginPanels(a, h, "s-cur") {
 		t.Fatal("外部插件就绪后应补恢复后台会话 s-bg 的延迟面板")
 	}
 	bgState := a.Panels.SessionPanels["s-bg"]

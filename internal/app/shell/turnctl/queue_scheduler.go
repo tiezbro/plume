@@ -40,9 +40,11 @@ func (t *Controller) SubmitComposer(raw string, later bool, setText func(string)
 		t.SendFromComposerCore(raw, later, setText)
 		return
 	}
-	if inv, ok := commands.ParseInvocation(trimmed); ok && a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-		if (inv.Trigger == '/' && a.RT.Ext.Plugins.HasSlashCommand(inv.Name)) ||
-			(inv.Trigger == '$' && chatcomposer.HasPluginDollarCommand(a, inv.Name)) {
+	if inv, ok := commands.ParseInvocation(trimmed); ok {
+		hasSlash := inv.Trigger == '/' && t.HasPluginSlashCommand != nil && t.HasPluginSlashCommand(inv.Name)
+		hasDollar := inv.Trigger == '$' && ((t.HasPluginDollarCommand != nil && t.HasPluginDollarCommand(inv.Name)) ||
+			(t.HasPluginDollarCommand == nil && t.ChatComposer != nil && t.ChatComposer.HasPluginDollarCommand(inv.Name)))
+		if hasSlash || hasDollar {
 			t.SendFromComposerCore(raw, later, setText)
 			return
 		}
@@ -86,16 +88,21 @@ func (t *Controller) SendFromComposerCore(text string, later bool, setText func(
 			})
 			return
 		default:
-			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil && a.RT.Ext.Plugins.ExecuteSlashCommand(a.ActiveSessionID(), inv.Name, inv.Rest) {
+			if t.ExecutePluginSlashCommand != nil && t.ExecutePluginSlashCommand(a.ActiveSessionID(), inv.Name, inv.Rest) {
 				chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
 				return
 			}
 		}
 	}
-	if inv, ok := commands.ParseInvocation(strings.TrimSpace(text)); ok && inv.Trigger == '$' &&
-		chatcomposer.ExecutePluginDollarCommand(a, a.ActiveSessionID(), inv.Name, inv.Rest) {
-		chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
-		return
+	if inv, ok := commands.ParseInvocation(strings.TrimSpace(text)); ok && inv.Trigger == '$' {
+		execDollar := t.ExecutePluginDollarCommand
+		if execDollar == nil && t.ChatComposer != nil {
+			execDollar = t.ChatComposer.ExecutePluginDollarCommand
+		}
+		if execDollar != nil && execDollar(a.ActiveSessionID(), inv.Name, inv.Rest) {
+			chatcomposer.ClearComposerDraft(a, t.ChatComposer, setText)
+			return
+		}
 	}
 	if note, ok := turnhost.ParseAtCompactCommand(strings.TrimSpace(text)); ok {
 		t.ExecuteBuiltinCompact(note, setText)

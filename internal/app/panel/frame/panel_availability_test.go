@@ -2,7 +2,6 @@
 package frame
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"image/png"
@@ -36,8 +35,7 @@ func assertNoReactiveIssues(t *testing.T, tt *ui.Tester) {
 	}
 }
 
-type stubAvailabilityPlugin struct {
-	id               string
+type testAvailabilitySlots struct {
 	specs            []stateplugins.PluginPanelSpec
 	metaByTab        map[int]stateplugins.PanelTabMeta
 	interceptClose   bool
@@ -46,53 +44,51 @@ type stubAvailabilityPlugin struct {
 	overlayRendered  int
 }
 
-func (p *stubAvailabilityPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             p.id,
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubAvailabilityPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubAvailabilityPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubAvailabilityPlugin) PanelSpecs(locales.Messages) []stateplugins.PluginPanelSpec {
-	return p.specs
-}
-func (p *stubAvailabilityPlugin) BuildPanelBody(_ locales.Messages, req stateplugins.PanelBodyReq) {
-	ui.Column().Key(fmt.Sprintf("avail-body-%d", req.TabID)).Style(
-		s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-	).Children(func() {
-		ui.Text(fmt.Sprintf("body:%s:%d:shown=%v", req.Kind, req.TabID, req.Shown)).Style(
-			s.FontSize(13), s.TextColor(theme.Peek().Ink),
-		)
-	})
-}
-func (p *stubAvailabilityPlugin) CleanupPanelTab(int, string)          {}
-func (p *stubAvailabilityPlugin) PanelConsumesEscape(int, string) bool { return false }
-func (p *stubAvailabilityPlugin) PanelTabMeta(tabID int, _ string, _ locales.Messages) (stateplugins.PanelTabMeta, bool) {
-	meta, ok := p.metaByTab[tabID]
-	return meta, ok
-}
-func (p *stubAvailabilityPlugin) InterceptClosePanelTab(tabID int, _ string, confirmClose func()) bool {
-	if !p.interceptClose {
-		return false
-	}
-	p.interceptedTabID = tabID
-	p.confirmFn = confirmClose
-	return true
-}
-func (p *stubAvailabilityPlugin) BuildPanelTabOverlay(_ locales.Messages) {
-	if p.interceptedTabID != 0 {
-		p.overlayRendered++
-		ui.Text("confirm-overlay-visible").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
+func (p *testAvailabilitySlots) pluginSlotsHost() PluginSlotsHost {
+	return PluginSlotsHost{
+		PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
+			return p.specs
+		},
+		HasPluginPanelKind: func(kind string) bool {
+			for _, spec := range p.specs {
+				if spec.Kind == kind {
+					return true
+				}
+			}
+			return false
+		},
+		BuildPluginPanelBody: func(_ locales.Messages, req stateplugins.PanelBodyReq) {
+			ui.Column().Key(fmt.Sprintf("avail-body-%d", req.TabID)).Style(
+				s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
+			).Children(func() {
+				ui.Text(fmt.Sprintf("body:%s:%d:shown=%v", req.Kind, req.TabID, req.Shown)).Style(
+					s.FontSize(13), s.TextColor(theme.Peek().Ink),
+				)
+			})
+		},
+		PanelTabMeta: func(tabID int, _ string, _ locales.Messages) (stateplugins.PanelTabMeta, bool) {
+			meta, ok := p.metaByTab[tabID]
+			return meta, ok
+		},
+		InterceptClosePanelTab: func(tabID int, _ string, confirmClose func()) bool {
+			if !p.interceptClose {
+				return false
+			}
+			p.interceptedTabID = tabID
+			p.confirmFn = confirmClose
+			return true
+		},
+		BuildPluginPanelOverlays: func(_ locales.Messages) {
+			if p.interceptedTabID != 0 {
+				p.overlayRendered++
+				ui.Text("confirm-overlay-visible").Style(s.FontSize(12), s.TextColor(theme.Peek().Ink))
+			}
+		},
 	}
 }
 
 func TestPanelAvailabilityMatchesElectronAcrossSessionAndCWDMatrix(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubAvailabilityPlugin{
-		id: "plume.test-avail",
+	plug := &testAvailabilitySlots{
 		specs: []stateplugins.PluginPanelSpec{
 			{
 				Kind:        "side-chat",
@@ -115,13 +111,6 @@ func TestPanelAvailabilityMatchesElectronAcrossSessionAndCWDMatrix(t *testing.T)
 		},
 		metaByTab: map[int]stateplugins.PanelTabMeta{},
 	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
-	}
 
 	projDir := t.TempDir()
 	a := &state.App{
@@ -137,9 +126,10 @@ func TestPanelAvailabilityMatchesElectronAcrossSessionAndCWDMatrix(t *testing.T)
 			ActivePanelTabID: 1,
 			NextPanelTabID:   1,
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
+		RT: &state.Runtime{},
 	}
 	h := &Host{
+		PluginSlotsHost:                    plug.pluginSlotsHost(),
 		SyncCurrentSessionPanelPersistence: func() {},
 		PopoutPanelTab:                     func(int) {},
 	}

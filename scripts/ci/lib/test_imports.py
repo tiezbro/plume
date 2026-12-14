@@ -45,10 +45,8 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/app/desktop/windows", "plume/internal/app/desktop/stage"),
             ("plume/internal/app/desktop/stage", "plume/internal/app/desktop/overlays"),
             ("plume/internal/app/desktop/overlays", "plume/internal/app/desktop/stage"),
-            ("plume/internal/app/shell/builtin/web/browser", "plume/internal/app/shell/builtin/web/capture"),
-            ("plume/internal/app/shell/builtin/web/preview", "plume/internal/app/shell/builtin/web/capture"),
-            ("plume/internal/app/shell/builtin/scheduled", "plume/internal/app/shell/builtin/vcs/worktree"),
-            ("plume/internal/app/shell/builtin/ops/ssh", "plume/internal/app/shell/builtin/childchat"),
+            ("plume/internal/app/shell/sessionctl", "plume/internal/app/shell/turnctl"),
+            ("plume/internal/app/shell/pluginui", "plume/internal/app/shell/screenhost"),
             ("plume/internal/plugin/builtin/ops/image", "plume/internal/plugin/builtin/ops/ssh"),
         ]
         for src, dst in cases:
@@ -163,7 +161,7 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/plugin/engine", "plume/internal/infra/storage/actor"),
             ("plume/internal/plugin/engine", "plume/internal/app/state"),
             ("plume/internal/plugin/engine", "plume/internal/app/state/workflow"),
-            ("plume/internal/plugin/engine", "plume/internal/app/shell/builtin"),
+            ("plume/internal/plugin/engine", "plume/internal/app/shell/pluginui"),
             ("plume/internal/plugin/engine", "plume/internal/app/shell/turnhost/sessionops"),
             ("plume/internal/plugin/engine", "plume/internal/ui/tokens/theme"),
             ("plume/internal/plugin/engine", "github.com/egoist/mygo"),
@@ -214,6 +212,52 @@ class TestTwoTierImportRules(unittest.TestCase):
             with self.subTest(negative=f"{src} -> {dst}"):
                 errs = ci.check_dependency_edge(src, dst)
                 self.assertTrue(errs, f"期望拒绝越界/逆向/GUI 边 {src} -> {dst}，但被放行")
+
+    def test_retired_shell_builtin_permanently_forbidden(self):
+        # 1. TIER_B_SAME_DOMAIN_DAG["app/shell"] 严禁残留 builtin 节点或边。
+        shell_dag = ci.TIER_B_SAME_DOMAIN_DAG["app/shell"]
+        self.assertNotIn("builtin", shell_dag)
+        for src, targets in shell_dag.items():
+            for t in targets:
+                self.assertFalse(
+                    t == "builtin" or t.startswith("builtin/"),
+                    f"app/shell 同域 DAG 仍残留已退役 builtin 目标: {src} -> {t}",
+                )
+
+        # 2. classify_package 永久拒绝 internal/app/shell/builtin 及其任意子包。
+        retired_pkgs = (
+            "plume/internal/app/shell/builtin",
+            "plume/internal/app/shell/builtin/ops/demo",
+        )
+        for pkg in retired_pkgs:
+            self.assertIsNone(ci.classify_package(pkg), f"已退役包不应被归类放行: {pkg}")
+            pkg_errs, _ = ci.check_package_object(
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["legacy.go"],
+                    "Imports": [],
+                },
+                "plume",
+            )
+            self.assertTrue(pkg_errs, f"已退役包 {pkg} 存在时必须明确拦截")
+            self.assertIn("已永久退役", pkg_errs[0])
+
+        # 3. 任何壳层或外部包导入已退役目录，或已退役目录自身发出任意导入边，均必须被明确拦截。
+        forbidden_edges = [
+            ("plume/internal/app/shell", "plume/internal/app/shell/builtin"),
+            ("plume/internal/app/shell", "plume/internal/app/shell/builtin/ops/demo"),
+            ("plume/internal/app/shell/turnctl", "plume/internal/app/shell/builtin"),
+            ("plume/internal/app/shell/sessionctl", "plume/internal/app/shell/builtin"),
+            ("plume/internal/app/shell/builtin", "plume/internal/app/shell/builtin/ops/demo"),
+            ("plume/internal/app/shell/builtin/ops/demo", "plume/internal/infra/locales"),
+            ("plume/internal/plugin/engine", "plume/internal/app/shell/builtin"),
+        ]
+        for src, dst in forbidden_edges:
+            with self.subTest(edge=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望永久拦截已退役 shell/builtin 边 {src} -> {dst}")
+                self.assertIn("已永久退役", errs[0])
 
     def test_desktop_bridge_web_boundary(self):
         web_pkg = "plume/internal/app/desktop/bridge/web"
@@ -375,6 +419,51 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
         self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/documents", sdk))
         self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/unlisted/legacy", sdk))
 
+    def test_builtin_contract_plugin_pkgs_bidirectional_tightness(self):
+        sdk = f"{ci.P}/pluginsdk"
+        api = f"{ci.P}/pluginapi"
+
+        # 精确匹配 14 个纯契约内置包（+ 纯后端工具库 documents 与 pkg/pluginsdk/plugintest）必须 PASS。
+        base_seen = set(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS) | {
+            "plume/internal/plugin/builtin/documents",
+            f"{ci.P}/pluginsdk/plugintest",
+        }
+        base_union = {pkg: {sdk} for pkg in ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS}
+        base_union["plume/internal/plugin/builtin/documents"] = set()
+        base_union[f"{ci.P}/pluginsdk/plugintest"] = {sdk, api}
+
+        errs_ok, failed_ok = ci.check_builtin_contract_plugin_pkgs(base_seen, base_union)
+        self.assertEqual(errs_ok, [])
+        self.assertEqual(failed_ok, set())
+
+        # 反向 1：缺少实际包（幽灵条目）-> FAIL。
+        missing_pkg = "plume/internal/plugin/builtin/ops/usage"
+        errs_ghost, _ = ci.check_builtin_contract_plugin_pkgs(base_seen - {missing_pkg}, base_union)
+        self.assertTrue(errs_ghost)
+        self.assertIn("幽灵包", errs_ghost[0])
+        self.assertIn(missing_pkg, errs_ghost[0])
+
+        # 反向 2：包存在但未导入 pkg/pluginsdk（过期残留条目）-> FAIL。
+        stale_pkg = "plume/internal/plugin/builtin/scheduled"
+        stale_union = {k: set(v) for k, v in base_union.items()}
+        stale_union[stale_pkg] = {api}
+        errs_stale, failed_stale = ci.check_builtin_contract_plugin_pkgs(base_seen, stale_union)
+        self.assertTrue(errs_stale)
+        self.assertIn("过期残留", errs_stale[0])
+        self.assertIn(stale_pkg, errs_stale[0])
+        self.assertIn(stale_pkg, failed_stale)
+
+        # 正向：仓库新增未批准导入 pkg/pluginsdk 的 internal 包 -> FAIL。
+        extra_pkg = "plume/internal/plugin/builtin/extra"
+        extra_seen = base_seen | {extra_pkg}
+        extra_union = {k: set(v) for k, v in base_union.items()}
+        extra_union[extra_pkg] = {sdk}
+        errs_extra, failed_extra = ci.check_builtin_contract_plugin_pkgs(extra_seen, extra_union)
+        self.assertTrue(errs_extra)
+        self.assertIn("APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS", errs_extra[0])
+        self.assertIn(extra_pkg, errs_extra[0])
+        self.assertIn(extra_pkg, failed_extra)
+
     def test_e2e_deps_require_exact_one_automation(self):
         errs_zero = ci.check_e2e_deps(["fmt", "plume/internal/app/shell"], "linux")
         self.assertTrue(errs_zero)
@@ -437,6 +526,21 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
                 }
                 for pkg, deps in sorted(ci.ALLOWED_MATRIX.items())
                 if pkg not in ci.SDK_PKGS
+            ] + [
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["server.go"],
+                    "Imports": [f"{ci.P}/pluginsdk"],
+                }
+                for pkg in sorted(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS)
+            ] + [
+                {
+                    "ImportPath": "plume/internal/plugin/builtin/documents",
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["docs.go"],
+                    "Imports": [],
+                }
             ]
             pkg_objs = [
                 {
@@ -541,6 +645,19 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             self.assertIn("[windows]", buf_err.getvalue())
             self.assertIn("期望计数为 1", buf_err.getvalue())
 
+            # 恢复 e2e_deps，若三端均缺失任一 APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS，main() 必须双向紧致拦截。
+            write_lines("root-e2e-deps-windows.txt", ["fmt", ci.AUTOMATION_PKG])
+            missing_contract = "plume/internal/plugin/builtin/ops/usage"
+            trimmed_root = [o for o in root_objs if o["ImportPath"] != missing_contract]
+            for plat in ("darwin", "linux", "windows"):
+                write_json_stream(f"root-pkgs-{plat}.json", trimmed_root)
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_ghost_contract = ci.main(argv)
+            self.assertEqual(rc_ghost_contract, 1)
+            self.assertIn("幽灵包", buf_err.getvalue())
+            self.assertIn(missing_contract, buf_err.getvalue())
+
     def test_derive_from_json_mode_matches_explicit_assertions(self):
         with tempfile.TemporaryDirectory() as tmp:
             def write_json_stream(name: str, objs: list[dict]) -> str:
@@ -566,6 +683,21 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
                 }
                 for pkg, deps in sorted(ci.ALLOWED_MATRIX.items())
                 if pkg not in ci.SDK_PKGS
+            ] + [
+                {
+                    "ImportPath": pkg,
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["server.go"],
+                    "Imports": [f"{ci.P}/pluginsdk"],
+                }
+                for pkg in sorted(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS)
+            ] + [
+                {
+                    "ImportPath": "plume/internal/plugin/builtin/documents",
+                    "Module": {"Path": "plume"},
+                    "GoFiles": ["docs.go"],
+                    "Imports": [],
+                }
             ]
             pkg_deps_objs = [
                 {

@@ -1,7 +1,6 @@
 package overlays
 
 import (
-	"context"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -11,29 +10,18 @@ import (
 	envview "plume/internal/app/state/environment"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
-type stubOverlayPlugin struct {
+type stubOverlaySlots struct {
 	lastSID string
 	ran     int
 }
 
-func (p *stubOverlayPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-overlays",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubOverlayPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubOverlayPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubOverlayPlugin) CmdKEntries(sessionID string, _ locales.Messages) []stateplugins.PluginCmdKEntry {
+func (p *stubOverlaySlots) cmdKEntries(sessionID string, _ locales.Messages) []stateplugins.PluginCmdKEntry {
 	p.lastSID = sessionID
 	return []stateplugins.PluginCmdKEntry{
 		{
@@ -47,25 +35,19 @@ func (p *stubOverlayPlugin) CmdKEntries(sessionID string, _ locales.Messages) []
 		},
 	}
 }
-func (p *stubOverlayPlugin) SlashCommands(locales.Messages) []commands.Entry { return nil }
-func (p *stubOverlayPlugin) HandleGlobalShortcut(string) bool                { return false }
 
 func TestCmdKMergesPluginEntriesAndExecutesOnClickAndEnter(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	stub := &stubOverlayPlugin{}
-	if err := reg.Register(stub); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
+	stub := &stubOverlaySlots{}
 	a := &state.App{
 		CurrentID: "sess-active",
 		Prefs:     state.Preferences{ReduceMotion: "on"},
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
 		SessionActionsHost: SessionActionsHost{
 			ProjectNameForSession: func(session.Summary) string { return "" },
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			CmdKEntries: stub.cmdKEntries,
 		},
 	}
 
@@ -160,34 +142,24 @@ func TestNotificationSuppressesSplitVisibleSessions(t *testing.T) {
 	}
 }
 
-type stubEnvAndNotifyPlugin struct {
+type stubEnvAndNotifySlots struct {
 	envReqs       []stateplugins.EnvironmentSectionReq
 	notifyItems   []stateplugins.NotificationItem
 	envSections   []envview.SectionSnapshot
 	pluginClicked int
 }
 
-func (p *stubEnvAndNotifyPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-env-notify",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubEnvAndNotifyPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubEnvAndNotifyPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubEnvAndNotifyPlugin) EnvironmentSections(req stateplugins.EnvironmentSectionReq, _ locales.Messages) []envview.SectionSnapshot {
+func (p *stubEnvAndNotifySlots) environmentSections(req stateplugins.EnvironmentSectionReq, _ locales.Messages) []envview.SectionSnapshot {
 	p.envReqs = append(p.envReqs, req)
 	return p.envSections
 }
-func (p *stubEnvAndNotifyPlugin) NotificationItems(_ locales.Messages) []stateplugins.NotificationItem {
+
+func (p *stubEnvAndNotifySlots) notificationItems(_ locales.Messages) []stateplugins.NotificationItem {
 	return p.notifyItems
 }
 
 func TestEnvironmentSectionsPluginSlotOrderAndAttention(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubEnvAndNotifyPlugin{
+	plug := &stubEnvAndNotifySlots{
 		envSections: []envview.SectionSnapshot{
 			{
 				ID:         "plugin/late",
@@ -212,10 +184,6 @@ func TestEnvironmentSectionsPluginSlotOrderAndAttention(t *testing.T) {
 			},
 		},
 	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
 
 	openSig := ui.NewSignal(true)
 	a := &state.App{
@@ -229,11 +197,13 @@ func TestEnvironmentSectionsPluginSlotOrderAndAttention(t *testing.T) {
 		Views: map[string]*state.SessionView{
 			"sess-1": {Id: "sess-1"},
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
 		SessionActionsHost: SessionActionsHost{
 			OpenSession: func(string) {},
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			EnvironmentSections: plug.environmentSections,
 		},
 	}
 	a.MainWindow().EnvCard.SectionsMenu = false
@@ -301,8 +271,7 @@ func indexSubstr(str, sub string) int {
 }
 
 func TestNotificationItemsPluginMergeAndSubsessionRollupToParent(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubEnvAndNotifyPlugin{}
+	plug := &stubEnvAndNotifySlots{}
 	plug.notifyItems = []stateplugins.NotificationItem{
 		{
 			ID:       "cron-alert",
@@ -321,10 +290,6 @@ func TestNotificationItemsPluginMergeAndSubsessionRollupToParent(t *testing.T) {
 			Priority:  5,
 		},
 	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
 
 	var opened []string
 	a := &state.App{
@@ -345,13 +310,15 @@ func TestNotificationItemsPluginMergeAndSubsessionRollupToParent(t *testing.T) {
 				"sub-orphan": state.ActivityFailed,
 			},
 		},
-		RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
 		SessionActionsHost: SessionActionsHost{
 			HasPendingApprovalForSession: func(sid string) bool { return sid == "sub-child" },
 			IsSessionVisible:             func(sid string) bool { return sid == a.CurrentID },
 			OpenSession:                  func(sid string) { opened = append(opened, sid) },
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			NotificationItems: plug.notificationItems,
 		},
 	}
 

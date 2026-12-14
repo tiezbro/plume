@@ -16,7 +16,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/session"
@@ -183,7 +182,6 @@ func TestSessionStatusObservationWaitingLifecycleAndInitialSnapshot(t *testing.T
 	updates := make(chan func(), 256)
 	a := newApp(dataDir, store, state.DefaultPreferences(), func(fn func()) { updates <- fn })
 	t.Cleanup(a.close)
-	a.RT.Ext.Plugins = stateplugins.NewRegistry()
 
 	pluginRT := pluginruntime.New(dataDir, a.RT.Dispatch)
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })
@@ -265,25 +263,19 @@ func TestSessionStatusObservationWaitingLifecycleAndInitialSnapshot(t *testing.T
 		t.Fatalf("unexpected waiting=0/done snapshot: %+v", snap0)
 	}
 
-	// 2. EventTurnStarted 与 EventTurnFinished 携带精确 timestampMs、outcome、turnId 及兼容 text 字段。
+	// 2. turn.started 与 turn.finished 携带精确 timestampMs、outcome、turnId 及兼容 text 字段。
 	turnStartTS := time.UnixMilli(1700002000123)
 	turnEndTS := time.UnixMilli(1700002012456)
-	a.RT.Ext.Plugins.PublishEvent(stateplugins.SessionEvent{
-		Kind:      stateplugins.EventTurnStarted,
-		SessionID: "s-turn",
-		TurnID:    "turn-42",
-		Timestamp: turnStartTS,
-	})
-	a.RT.Ext.Plugins.PublishEvent(stateplugins.SessionEvent{
-		Kind:      stateplugins.EventTurnFinished,
-		SessionID: "s-turn",
-		TurnID:    "turn-42",
-		Outcome:   "completed",
-		Timestamp: turnEndTS,
-	})
+	pluginRT.PublishObservationPayload("turn.started", "s-turn", pluginruntime.SessionLifecyclePayload{
+		TurnID: "turn-42",
+	}.WithTimestamp(turnStartTS))
+	pluginRT.PublishObservationPayload("turn.finished", "s-turn", pluginruntime.SessionLifecyclePayload{
+		TurnID:  "turn-42",
+		Outcome: "completed",
+	}.WithTimestamp(turnEndTS))
 
 	startEv := waitForObserverEvent(t, evA, updates, func(ev pluginapi.SessionEventBody) bool {
-		return ev.Event == string(stateplugins.EventTurnStarted) && ev.SessionID == "s-turn"
+		return ev.Event == "turn.started" && ev.SessionID == "s-turn"
 	}, "turn.started event")
 	var startPayload map[string]any
 	if err := json.Unmarshal(startEv.Payload, &startPayload); err != nil {
@@ -294,7 +286,7 @@ func TestSessionStatusObservationWaitingLifecycleAndInitialSnapshot(t *testing.T
 	}
 
 	endEv := waitForObserverEvent(t, evA, updates, func(ev pluginapi.SessionEventBody) bool {
-		return ev.Event == string(stateplugins.EventTurnFinished) && ev.SessionID == "s-turn"
+		return ev.Event == "turn.finished" && ev.SessionID == "s-turn"
 	}, "turn.finished event")
 	var endPayload map[string]any
 	if err := json.Unmarshal(endEv.Payload, &endPayload); err != nil {
@@ -389,7 +381,6 @@ func TestObsSessionMarkSurfacePublishNotifiesSidebarSignal(t *testing.T) {
 	updates := make(chan func(), 256)
 	a := newApp(dataDir, store, state.DefaultPreferences(), func(fn func()) { updates <- fn })
 	t.Cleanup(a.close)
-	a.RT.Ext.Plugins = stateplugins.NewRegistry()
 
 	pluginRT := pluginruntime.New(dataDir, a.RT.Dispatch)
 	t.Cleanup(func() { _ = pluginRT.Close(ctx) })

@@ -8,9 +8,7 @@ import (
 	"testing"
 	"time"
 
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	"plume/internal/core/session"
 	pluginruntime "plume/internal/plugin/runtime"
@@ -36,7 +34,6 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	shellbuiltin.AttachExternalRuntime(h.app.RT.Ext.Plugins, pluginRT)
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
 	t.Cleanup(unregV2)
 
@@ -64,27 +61,10 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	}
 	h.app.SessionList.Activity["sc-done-1"] = state.ActivityDone
 
-	shellbuiltin.PublishEvent(&h.app.App, stateplugins.SessionEvent{
-		Kind:      stateplugins.EventTurnStarted,
-		SessionID: "sc-wait-1",
-		Timestamp: now.Add(-(time.Minute + 43*time.Second)),
-	})
-	shellbuiltin.PublishEvent(&h.app.App, stateplugins.SessionEvent{
-		Kind:      stateplugins.EventTurnStarted,
-		SessionID: "sc-run-1",
-		Timestamp: now.Add(-45 * time.Second),
-	})
-	shellbuiltin.PublishEvent(&h.app.App, stateplugins.SessionEvent{
-		Kind:      stateplugins.EventTurnStarted,
-		SessionID: "sc-done-1",
-		Timestamp: now.Add(-3 * time.Minute),
-	})
-	shellbuiltin.PublishEvent(&h.app.App, stateplugins.SessionEvent{
-		Kind:      stateplugins.EventTurnFinished,
-		SessionID: "sc-done-1",
-		Outcome:   "completed",
-		Timestamp: now.Add(-33 * time.Second),
-	})
+	pluginRT.PublishObservationPayload("turn.started", "sc-wait-1", pluginruntime.SessionLifecyclePayload{}.WithTimestamp(now.Add(-(time.Minute + 43*time.Second))))
+	pluginRT.PublishObservationPayload("turn.started", "sc-run-1", pluginruntime.SessionLifecyclePayload{}.WithTimestamp(now.Add(-45*time.Second)))
+	pluginRT.PublishObservationPayload("turn.started", "sc-done-1", pluginruntime.SessionLifecyclePayload{}.WithTimestamp(now.Add(-3*time.Minute)))
+	pluginRT.PublishObservationPayload("turn.finished", "sc-done-1", pluginruntime.SessionLifecyclePayload{Outcome: "completed"}.WithTimestamp(now.Add(-33*time.Second)))
 
 	h.notifyAll()
 	// 等待纯契约插件经 InMemoryTransport + uibatch 投递两张卡片快照并完成渲染。
@@ -155,7 +135,7 @@ func TestSidebarSessionStatusCardsVisualAndToggle(t *testing.T) {
 	}
 
 	// 热停用插件后，待审批琥珀胶囊与绿色完成胶囊均立即消失并恢复默认侧栏样式。
-	if err := shellbuiltin.SetPluginEnabled(&h.app.App, &h.app.builtinHost, "plume.session-status-cards", false); err != nil {
+	if err := h.app.setPluginEnabled("plume.session-status-cards", false); err != nil {
 		t.Fatalf("热停用 plume.session-status-cards 失败: %v", err)
 	}
 	h.applyUntil("热停用后清除所有会话状态卡片胶囊", func() bool {

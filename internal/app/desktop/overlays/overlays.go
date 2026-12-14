@@ -156,8 +156,8 @@ func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messag
 			},
 		}, "archive")
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		for idx, pe := range a.rt.Ext.Plugins.CmdKEntries(a.activeSessionID(), m) {
+	if a.host.CmdKEntries != nil {
+		for idx, pe := range a.host.CmdKEntries(a.activeSessionID(), m) {
 			if pe.Title == "" {
 				continue
 			}
@@ -236,9 +236,9 @@ func (a *view) appendCmdKPlaceAndProjectEntries(col *cmdKEntryCollector, m local
 			a.signals.Notify(kit.DomainSettings, kit.DomainLayout, kit.DomainOverlays)
 		},
 	}, "extensions", "plugins", "skills", "connectors", "mcp", "扩展", "插件市场")
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+	if a.host.RailPages != nil {
 		seenPages := map[string]struct{}{}
-		for _, spec := range a.rt.Ext.Plugins.RailPages(m) {
+		for _, spec := range a.host.RailPages(m) {
 			pageID := strings.TrimSpace(spec.ID)
 			if pageID == "" {
 				continue
@@ -371,8 +371,8 @@ func (a *view) appendCmdKThemeAndSettingsEntries(col *cmdKEntryCollector, m loca
 			}, "settings")
 		}
 	}
-	if a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
-		for _, dyn := range a.rt.Ext.Plugins.SettingsNavEntries(m) {
+	if a.host.SettingsNavEntries != nil {
+		for _, dyn := range a.host.SettingsNavEntries(m) {
 			entry := dyn
 			col.add(CmdKEntry{
 				ID: "set-" + entry.SectionID, Group: m.CmdKGroupSettings(), Title: m.CmdKSettingsPrefix(entry.Title), Icon: entry.Icon,

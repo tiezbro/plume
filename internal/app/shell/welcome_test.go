@@ -12,10 +12,8 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 	chatcomposer "plume/internal/app/chat/composer"
 	chatrun "plume/internal/app/chat/running"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
@@ -418,14 +416,11 @@ func colorDiff(a, b color.RGBA) int {
 
 func TestWelcomeExternalWelcomeLineSlotAndToggle(t *testing.T) {
 	h := newHarness(t)
-	if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init 失败：%v", err)
-	}
 	h.app.setGateway(testGateway)
 	h.settle()
 
 	// 1. 未安装任何占用 welcome_line 的外部插件时，欢迎页保持极简空白且不冒出旧副标题。
-	if h.app.RT.Ext.Plugins.ActiveWelcomeLineContributor() != nil {
+	if h.app.chat.running.HasWelcomeLine() {
 		t.Fatal("未安装外部 welcome_line 插件时不应存在默认欢迎页副标题贡献者")
 	}
 	if h.tester.HasText("想聊点什么？") {
@@ -436,11 +431,8 @@ func TestWelcomeExternalWelcomeLineSlotAndToggle(t *testing.T) {
 	adapter := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Surfaces: h.app.PluginSurfaces,
 	})
-	unreg := h.app.RT.Ext.Plugins.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID:          "plume.external-ui-adapter",
-		Contributor: adapter,
-	})
-	t.Cleanup(unreg)
+	h.app.extUI = adapter
+	t.Cleanup(func() { h.app.extUI = nil })
 
 	const wantLine = "少即是多，安静的工具更能陪你走得远。"
 	h.app.PluginSurfaces.SetSurfaces([]pluginsurface.Surface{{

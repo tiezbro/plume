@@ -1,5 +1,5 @@
-// contracts.go 定义全部 14 类内置插件按需实现的 Contributor 扩展槽接口、事件订阅接口与纯值请求/响应结构体。
-// 所有方法签名仅使用基础类型、纯值请求结构体及既有低层接口，绝不引用 *state.App。
+// contracts.go 定义侧栏、聊天卡片、命令面板、提及补全、划选与排队操作、输入框上方区、环境卡片、独立页、通知、设置导航与删除提示纯值 DTO。
+// 所有结构体仅使用基础类型、纯值字段及既有低层 UI 句柄，绝不引用 *state.App。
 package plugins
 
 import (
@@ -9,19 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"plume/internal/app/state/environment"
-	"plume/internal/core/agent"
-	"plume/internal/core/commands"
-	"plume/internal/infra/locales"
 )
-
-// 1. AgentContributor 向 Agent 内核贡献原生工具、执行钩子以及按会话过滤规则。
-type AgentContributor interface {
-	AgentTools() []agent.Tool
-	AgentHooks() []agent.Hook
-	AllowToolForSession(sessionID string, toolName string) bool
-}
 
 // SidebarBadge 描述侧边栏单条会话行右侧展示的语义角标（如分屏左/右标识或协作状态）。
 type SidebarBadge struct {
@@ -66,13 +54,6 @@ type SidebarSessionReq struct {
 	InTitleBar bool
 }
 
-// 3. SidebarContributor 向侧边栏会话行角标、右键菜单与点击交互提供扩展点。
-type SidebarContributor interface {
-	SessionBadges(req SidebarSessionReq, m locales.Messages) []SidebarBadge
-	SessionMenuItems(req SidebarSessionReq, m locales.Messages) []SidebarMenuItem
-	InterceptSessionClick(sessionID string, mods ui.Modifiers) bool
-}
-
 // ToolCardReq 描述对话流内渲染单条工具调用卡片时的纯值上下文。
 type ToolCardReq struct {
 	PaneID        string
@@ -114,16 +95,6 @@ type DeliveryRowReq struct {
 	Width         float32
 }
 
-// 4. ChatCardContributor 在聊天消息流中自定义工具卡片与后台投递行的渲染。
-type ChatCardContributor interface {
-	MatchToolCard(req ToolCardReq) bool
-	BuildToolCard(m locales.Messages, req ToolCardReq)
-	MatchDeliveryRow(req DeliveryRowReq) bool
-	BuildDeliveryRow(m locales.Messages, req DeliveryRowReq)
-}
-
-// 5. PanelTabContributor 及相关面板契约定义于 contracts_panel.go。
-
 // PluginCmdKEntry 描述插件向 Cmd+K 快速命令面板注入的单条动作条目。
 type PluginCmdKEntry struct {
 	ID       string
@@ -133,18 +104,6 @@ type PluginCmdKEntry struct {
 	Keywords []string
 	Icon     *ui.SVG
 	Run      func()
-}
-
-// 6. CommandContributor 向 Cmd+K 命令面板、斜杠命令列表与全局快捷键路由贡献扩展能力。
-type CommandContributor interface {
-	CmdKEntries(sessionID string, m locales.Messages) []PluginCmdKEntry
-	SlashCommands(m locales.Messages) []commands.Entry
-	HandleGlobalShortcut(activeSessionID string) bool
-}
-
-// SlashCommandExecutor 可由实现了 CommandContributor 的插件按需实现，用于拦截并执行插件自注册斜杠命令。
-type SlashCommandExecutor interface {
-	ExecuteSlashCommand(sessionID, name, args string) bool
 }
 
 // MentionQuery 描述输入框触发 @ 提及补全时的纯值查询上下文。
@@ -168,16 +127,6 @@ type MentionItem struct {
 	Priority     int
 }
 
-// 7. MentionContributor 向输入框 @ 提及自动补全贡献自定义候选项。
-type MentionContributor interface {
-	MentionItems(req MentionQuery, m locales.Messages) []MentionItem
-}
-
-// MentionVersionProvider 为可选扩展接口，供动态更新 @ 提及项（如智能体形象或角色定义）的插件提供递增版本号以精确失效补全缓存。
-type MentionVersionProvider interface {
-	MentionVersion() uint64
-}
-
 // SelectionActionReq 描述用户在聊天转录中划选文本时唤起悬浮工具栏的纯值上下文。
 type SelectionActionReq struct {
 	PaneID       string
@@ -194,11 +143,6 @@ type SelectionActionItem struct {
 	Tooltip string
 	Icon    *ui.SVG
 	OnClick func()
-}
-
-// 8. SelectionActionContributor 向聊天正文划选悬浮气泡追加扩展动作按钮。
-type SelectionActionContributor interface {
-	SelectionActions(req SelectionActionReq, m locales.Messages) []SelectionActionItem
 }
 
 // QueueActionReq 描述排队消息条「更多」菜单的纯值请求上下文。
@@ -219,11 +163,6 @@ type QueueActionItem struct {
 	OnClick  func()
 }
 
-// 9. QueueActionContributor 向主会话排队条菜单追加扩展动作。
-type QueueActionContributor interface {
-	QueueActions(req QueueActionReq, m locales.Messages) []QueueActionItem
-}
-
 // ComposerAboveReq 描述聊天输入框上方扩展条区域的纯值上下文。
 type ComposerAboveReq struct {
 	PaneID    string
@@ -234,22 +173,12 @@ type ComposerAboveReq struct {
 	IsChild   bool
 }
 
-// 10. ComposerAboveContributor 在聊天输入框上方按需渲染状态条或交互确认条。
-type ComposerAboveContributor interface {
-	BuildComposerAbove(m locales.Messages, req ComposerAboveReq)
-}
-
 // EnvironmentSectionReq 描述会话右上角环境卡片采集扩展分区时的纯值上下文。
 type EnvironmentSectionReq struct {
 	SessionID string
 	CWD       string
 	ProjectID string
 	IsChild   bool
-}
-
-// 11. EnvironmentSectionContributor 向会话右上角环境卡片贡献自定义分区快照。
-type EnvironmentSectionContributor interface {
-	EnvironmentSections(req EnvironmentSectionReq, m locales.Messages) []environment.SectionSnapshot
 }
 
 // RailPageSpec 声明插件向左侧侧栏贡献的一个顶层页面入口（如定时任务页）。
@@ -264,18 +193,6 @@ type RailPageSpec struct {
 	DefaultNavSlot RailNavSlot
 }
 
-// 12. RailPageContributor 向左侧活动栏注册并渲染独立主舞台页面。
-type RailPageContributor interface {
-	RailPages(m locales.Messages) []RailPageSpec
-	BuildRailPage(m locales.Messages, pageID string, width, height float32)
-}
-
-// RailPageOverlayContributor 可由 RailPageContributor 按需实现，报告独立主舞台页面内是否正展示模态弹窗或下拉菜单，
-// 以便宿主 Escape 快捷键优先交由页内弹窗消费，而非直接退出独立页。
-type RailPageOverlayContributor interface {
-	HasRailPageOverlay() bool
-}
-
 // NotificationItem 描述插件向活动栏通知菜单贡献的单条状态或提醒项。
 type NotificationItem struct {
 	ID        string
@@ -288,39 +205,6 @@ type NotificationItem struct {
 	OnClick   func()
 }
 
-// 13. NotificationContributor 向活动栏通知菜单与未读角标计数贡献扩展条目。
-type NotificationContributor interface {
-	NotificationItems(m locales.Messages) []NotificationItem
-}
-
-// 14. SettingsContributor 在「设置 › 插件」或对应独立设置页中为当前插件渲染专属原生配置表单。
-type SettingsContributor interface {
-	BuildSettingsBody(m locales.Messages)
-}
-
-// GeneralSettingsContributor 允许内置插件向「设置 › 常规」行为分组贡献原生配置行（对齐 Electron page: "general"）。
-type GeneralSettingsContributor interface {
-	BuildGeneralSettingsRows(m locales.Messages)
-}
-
-// SettingsOverlayContributor 是 SettingsContributor 的可选扩展，用于将插件设置页的下拉浮层、
-// 模态编辑器与确认弹窗挂载到宿主顶层 Overlay，防止外侧点击或 Escape 误关外层设置弹窗。
-type SettingsOverlayContributor interface {
-	HasSettingsOverlay() bool
-	BuildSettingsOverlays(m locales.Messages)
-	ResetSettingsOverlays()
-}
-
-// SessionEventSubscriber 接收宿主广播的会话、轮次、焦点与工作区生命周期事件。
-type SessionEventSubscriber interface {
-	OnSessionEvent(ev SessionEvent)
-}
-
-// LinkOpenerContributor 允许内置或外部插件接管外链或本地 HTML 链接打开行为（按优先级/后注册顺序路由，返回 handled=false 时继续向下游回退）。
-type LinkOpenerContributor interface {
-	OpenLink(rawURL, sessionID string, forceExternal bool) (handled bool, err error)
-}
-
 // SessionDeleteNote 描述删除会话前由插件提供的结构化风险提示（如未提交 Worktree 改动或外部资源告警）。
 type SessionDeleteNote struct {
 	PluginID    string
@@ -331,18 +215,13 @@ type SessionDeleteNote struct {
 	Unmerged    int
 }
 
-// DeleteNoteContributor 在用户删除会话前贡献需要确认的风险说明。
-type DeleteNoteContributor interface {
-	SessionDeleteNote(sessionID string) (SessionDeleteNote, bool)
-}
-
-// ComposerChipContributor 允许内置或外部插件在输入框工具区渲染状态小签。
-type ComposerChipContributor interface {
-	BuildComposerChips(sessionID string)
-}
-
-// ExternalSettingsProvider 允许宿主外部插件 UI 适配器按 pluginID 按需提供外部插件的设置页渲染。
-type ExternalSettingsProvider interface {
-	HasPluginSettings(pluginID string) bool
-	BuildPluginSettingsBody(pluginID string)
+// SettingsNavEntry 描述插件动态注册到「设置」左侧导航栏与 Cmd+K 设置直达列表的分组条目。
+type SettingsNavEntry struct {
+	SectionID string
+	PluginID  string
+	GroupID   string
+	Title     string
+	Subtitle  string
+	Icon      *ui.SVG
+	Order     int
 }

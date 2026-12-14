@@ -1,6 +1,6 @@
 # 插件体系 v2、插件市场与三端硬沙箱
 
-Plume 采用内置插件 L1/L3 解耦 + 外部插件 v2（Node/Go 双轨、双层 UI、四通道并发协议、三端零 cgo 硬 OS 沙箱）架构（ADR-0002、ADR-0006）。外部插件进程隔离、来源验真与能力授权三道防线严格正交，任何修改不得削弱其中任一道。
+Plume 采用纯契约内置插件与外部插件同构 v2（Node/Go 双轨、双层 UI、四通道并发协议、三端零 cgo 硬 OS 沙箱）架构（ADR-0002、ADR-0006）。外部插件进程隔离、来源验真与能力授权三道防线严格正交，任何修改不得削弱其中任一道。
 
 ## 开发准则
 
@@ -24,10 +24,10 @@ Plume 采用内置插件 L1/L3 解耦 + 外部插件 v2（Node/Go 双轨、双�
 ### 3. Node/Go 双轨后端与双层 UI
 
 - **Node 轨道（`runtime: "node"`）**：只运行宿主按官方 SHA-256 托管的固定版本 Node + 单文件不可变 ESM `dist/index.mjs`（≤ 32 MiB），默认 `--jitless`，严禁散落 `node_modules` 或 `.node` 原生扩展，不依赖用户 `$PATH` 中的随机 Node。
-- **Go 轨道（`runtime: "native-bin"`）与纯契约内置插件**：消费纯标准库 `pkg/pluginsdk` v2 与 `pkg/pluginsdk/plugintest`（≤ 256 MiB）。首批纯契约内置插件（`plume.session-status-cards`、`plume.usage`，位于 `internal/plugin/builtin/ops/{sessioncards,usage}` 并登记于 `APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS`）零 `plume/internal/...` 依赖，在宿主内经 `RegisterBuiltinContractPlugin`（`InMemoryTransport` + `embed.FS`）运行，复制至仓库外独立模块注入非保留发行身份后可零源码改动直接作为外部二进制经 `SandboxLauncher` 运行；应用壳层 `internal/app/**` 仍严禁直引 `pkg/pluginsdk`，统一经 `ContractSpec` 包装与 `pluginruntime` 装配。
-- **隔离 HTML 视图层（`internal/app/shell/pluginui`）**：独立 `mygo.NewEphemeralSession()`、`Untrusted: true`，先强绑定 `*mygo.Page` 与 `surfaceId` 再加载 `plume-plugin-ui://`，严格校验 `mygo.CallerPage` 归属、清单 `uiAssets` SHA-256 白名单与 CSP；敏感 Bridge 动作校验短期 `gestureToken`；严守单窗对话流卡片活跃 WebView 上限（默认 4）与面板/独立页全局 LRU 上限（默认 6），关闭/停用立即取消在途挂载并执行 `Destroy()` + `UnbindPage()`。`Manager` 内部状态表 `st` 由非导出私有 `mu sync.RWMutex` 保护（精确结构体字段白名单），读路径返回副本或不可变实例指针，严禁持锁调用 WebView、`LoadURL`、`Destroy()`、RPC、外部回调或 `uiNotif.Notify()`；宿主 `plugin/host` 通过单调 `surfaceSeq` 围栏防止迟到 `MountUI` 滞留挂载标记。
-- **原生轻槽位层（`internal/ui/engines/pluginsurface`）**：走清单本地求值或 60Hz `UIBatch` 不可变快照；渲染帧、滚动与流式输出严禁阻塞等待插件 RPC。侧栏会话行装饰统一收归 `session_mark` 原生轻槽位（`Document.SessionMark` + L2 `pluginsurface.SessionRowDecoration`），`sidebar/rail` 直读 `PluginSurfaceStore` 按当前 `theme.Palette` 原生渲染，彻底移除旧 `SidebarRowStyleContributor` 与 `ExternalUIAdapter.DecorateSidebarRow`。（注：对话内 ```` ```ui ```` 交互块与 `:followup` 指令底座已内聚入 `internal/core/agent` + `internal/ui/engines/nativeui`，由 `Prefs.IsNativeUIEnabled()` 与 `RuntimeConfig.NativeUIEnabled()` 直接受控，不再作为内置插件挂载。）
-- **双轨插件启停单一归属**：旧式 Go 内置插件启停、Agent 工具可见性与服务资源清理归口 `internal/app/state/extensions/plugins.Registry`（与 `shell/builtin` 按 `isBuiltin` 判定，旧式 Go `BuiltinPlugin` 与 `Contributor` 接口数量由单测冻结只减不增）；纯契约内置插件与外部插件启停、动态 MCP、运行资源与工具可用性唯一归口 `internal/plugin/runtime`（`Origin == "builtin"` 条目在目录中保留 `SourceBuiltin` 归类）。`Registry.SetEnabled` 对非旧式内置插件在释放 `opMu`/`mu` 后锁外委托 `externalToggle`，外部实例关闭回调校验 `instanceGen` 后再回收宿主资源。
+- **Go 轨道（`runtime: "native-bin"`）与 14 个纯契约内置插件**：消费纯标准库 `pkg/pluginsdk` v2 与 `pkg/pluginsdk/plugintest`（≤ 256 MiB）。全部 14 个纯契约内置插件均归口 `internal/plugin/builtin/**` 并登记于 `APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS`（`collab/{review,sessions,sidechat,spawnsession,subagents}`、`ops/{image,sessioncards,ssh,usage}`、`scheduled`、`vcs/{pullrequests,worktree}`、`web/{browser,preview}`，由 `check_imports.py` 双向紧致校验；`internal/plugin/builtin/documents` 保留为不导入 `pkg/pluginsdk` 的纯后端文档工具库），零 `plume/internal/...` 依赖，在宿主内经 `RegisterBuiltinContractPlugin`（`InMemoryTransport` + `embed.FS`）运行，复制至仓库外独立模块注入非保留发行身份后可零源码改动直接作为外部二进制经 `SandboxLauncher` 运行；应用壳层 `internal/app/**` 严禁直引 `pkg/pluginsdk`，统一经 `ContractSpec` 包装与 `internal/plugin/runtime` 装配，历史旧式目录 `internal/app/shell/builtin/` 已永久退役并由 CI 禁止回潮。
+- **隔离 HTML 视图层与预编译槽位快照（`internal/app/shell/pluginui`）**：独立 `mygo.NewEphemeralSession()`、`Untrusted: true`，先强绑定 `*mygo.Page` 与 `surfaceId` 再加载 `plume-plugin-ui://`，严格校验 `mygo.CallerPage` 归属、清单 `uiAssets` SHA-256 白名单与 CSP；敏感 Bridge 动作校验短期 `gestureToken`；严守单窗对话流卡片活跃 WebView 上限（默认 4）与面板/独立页全局 LRU 上限（默认 6），关闭/停用立即取消在途挂载并执行 `Destroy()` + `UnbindPage()`。`Manager` 内部状态表 `st` 由非导出私有 `mu sync.RWMutex` 保护（精确结构体字段白名单），读路径返回副本或不可变实例指针，严禁持锁调用 WebView、`LoadURL`、`Destroy()`、RPC、外部回调或 `uiNotif.Notify()`；宿主 `plugin/host` 通过单调 `surfaceSeq` 围栏防止迟到 `MountUI` 滞留挂载标记。`pluginui` 维护按 `CatalogVersion` 预编译的不可变槽位快照索引（含 `invalidationSeq` 防并发回写），经窄 `Host` 契约直供五大业务域消费。
+- **原生轻槽位层（`internal/ui/engines/pluginsurface`）**：走清单本地求值或 60Hz `UIBatch` 不可变快照；渲染帧、滚动与流式输出严禁阻塞等待插件 RPC。侧栏会话行装饰统一收归 `session_mark` 原生轻槽位（`Document.SessionMark` + L2 `pluginsurface.SessionRowDecoration`），`sidebar/rail` 直读 `PluginSurfaceStore` 按当前 `theme.Palette` 原生渲染。（注：对话内 ```` ```ui ```` 交互块与 `:followup` 指令底座已内聚入 `internal/core/agent` + `internal/ui/engines/nativeui`，由 `Prefs.IsNativeUIEnabled()` 与 `RuntimeConfig.NativeUIEnabled()` 直接受控，不再作为内置插件挂载。）
+- **插件目录、启停、设置 KV 与生命周期单一事实源**：14 个纯契约内置插件与外部插件的目录快照（`CatalogSnapshot`、`CatalogVersion`、`Origin == "builtin"` 保留内置归类）、热启停（`SetPluginEnabled`）、动态 MCP、运行资源、工具可用性、插件设置 KV（各插件独立 `store.json`）及类型化生命周期事件分发（`PublishLifecycle(ctx, pluginapi.HookEvent)`，经校验与默认值补全后单入口同步推送观察流并有界异步转发至 `Host.Emit`）**唯一归口 `internal/plugin/runtime`**。`prefs` 仅在加载边界经 `ConsumeLegacyPluginSettings()` + `Runtime.ImportLegacyPluginSettings()` 将历史旧插件配置一次性幂等导入对应插件 KV 的 `"settings"` 键（不覆盖已有值）并清理旧字段。`internal/app/state/extensions/plugins` 收敛为纯值 DTO 包，外部实例关闭回调校验 `instanceGen` 后回收宿主资源。
 - **跨线程原生桌面宿主服务（`internal/app/shell/screenhost`）**：`screenhost.Service` 是面向外部插件的跨线程有状态原生宿主服务（统一管理全局热键、采集覆盖窗/贴图窗与用户授权导出目录，区别于无状态 L0 原生抓屏与窗口枚举原语 `internal/infra/platform/screencap`）；所有 `HotkeyBinder` 操作经 `PostUI` 主线程串行执行，`shortcutMu` 仅短持保护内存表，导出目录经单一私有 `exportMu` 原子写盘成功后再提交内存；`files.export/save` 同时支持 `mediaRef` 图片与 `contentBase64` 白名单安全数据扩展名（`.csv`/`.tsv`/`.json`/`.txt`/`.md`）原子落盘。
 
 ### 4. 分层依赖边界
@@ -45,7 +45,7 @@ Plume 采用内置插件 L1/L3 解耦 + 外部插件 v2（Node/Go 双轨、双�
 ## 事实来源
 
 - `pkg/{pluginapi,uischema,pluginsdk}`、`internal/plugin/{builtin,host,sandbox,runtime,harness,cli}`
-- `internal/core/commands/market/`、`internal/ui/engines/{pluginsurface,nativeui}`、`internal/app/state/extensions/plugins/`、`internal/app/shell/{pluginui,screenhost,builtin}/`、`internal/infra/platform/{cli_link.go,screencap/}`
+- `internal/core/commands/market/`、`internal/ui/engines/{pluginsurface,nativeui}`、`internal/app/state/extensions/plugins/`、`internal/app/shell/{pluginui,screenhost}/`、`internal/infra/platform/{cli_link.go,screencap/}`
 - `docs/adr/0002-native-plugin-boundary.md`、`docs/adr/0006-plugin-v2-architecture.md`
 - `docs/plugins/v2.md`、`docs/features/plugins-and-market.md`
 - 相关 rule：[`../tech/architecture-layout.md`](../tech/architecture-layout.md)、[`../tech/backend-storage.md`](../tech/backend-storage.md)、[`../safety.md`](../safety.md)

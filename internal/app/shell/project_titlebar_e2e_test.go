@@ -263,48 +263,31 @@ func TestProjectTitlebarBreadcrumbAndInteractions(t *testing.T) {
 	saveTitlebarShot(t, h, shotDir, "06-narrow-long-breadcrumb.png")
 }
 
-type stubTitlebarMeterContributor struct {
-	items []stateplugins.RailMeterItem
-}
-
-func (s *stubTitlebarMeterContributor) RailMeters() []stateplugins.RailMeterItem {
-	return s.items
-}
-
 func TestTopRightMetersPlacedLeftOfEnvironmentToggle(t *testing.T) {
 	h := newHarness(t)
 	h.tester.SetLocale("zh-Hans")
 	h.tester.SetTitleBar(ui.TitleBar{Height: 40, Left: 72})
 	h.tester.Resize(1280, 820)
 
-	reg := h.app.RT.Ext.Plugins
-	if reg == nil {
-		reg = stateplugins.NewRegistry()
-		h.app.RT.Ext.Plugins = reg
-	}
-	reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID: "ext-titlebar-meters",
-		Contributor: &stubTitlebarMeterContributor{
-			items: []stateplugins.RailMeterItem{
-				{
-					ID:       "ext:codex:quota",
-					PluginID: "com.plumeai.codex",
-					Title:    "Codex CLI",
-					IconName: "openai",
-					Order:    10,
-					Rings:    []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 80}},
-				},
-				{
-					ID:       "ext:gemini:quota",
-					PluginID: "com.plumeai.gemini",
-					Title:    "Gemini",
-					IconName: "gemini",
-					Order:    20,
-					Rings:    []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 90}},
-				},
-			},
+	meters := []stateplugins.RailMeterItem{
+		{
+			ID:       "ext:codex:quota",
+			PluginID: "com.plumeai.codex",
+			Title:    "Codex CLI",
+			IconName: "openai",
+			Order:    10,
+			Rings:    []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 80}},
 		},
-	})
+		{
+			ID:       "ext:gemini:quota",
+			PluginID: "com.plumeai.gemini",
+			Title:    "Gemini",
+			IconName: "gemini",
+			Order:    20,
+			Rings:    []stateplugins.RailMeterRing{{Label: "每周配额", RemainingPercent: 90}},
+		},
+	}
+	h.app.sidebar.rail.RailMeters = func() []state.RailMeterItem { return meters }
 	h.notifyAll()
 
 	sess := seedTestSession(t, h, "顶栏环位置校验", []llm.Message{

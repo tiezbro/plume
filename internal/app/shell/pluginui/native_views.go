@@ -343,7 +343,9 @@ func (m *Manager) UnmountNativeView(surfaceID, reason string) bool {
 	}
 	if removed != nil {
 		clearSurfaceGesturesLocked(m.st, surfaceID)
-		clearSurfaceSlotMetaLocked(m.st, surfaceID)
+		if clearSurfaceSlotMetaLocked(m.st, surfaceID) {
+			m.slotMetaVer.Add(1)
+		}
 	}
 	m.mu.Unlock()
 	if removed != nil {

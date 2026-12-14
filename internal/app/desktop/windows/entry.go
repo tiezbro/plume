@@ -7,6 +7,7 @@ import (
 	"plume/internal/app/desktop/bridge"
 	"plume/internal/app/desktop/overlays"
 	"plume/internal/app/state"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
@@ -84,13 +85,24 @@ type PanelPopoutContentHost struct {
 	StartTerminal      func(tab *state.PanelTab)
 }
 
-// Host 组合多窗口（独立会话窗、独立面板窗）与会话面板持久化所需的五个正交子契约。
+// PluginSlotsHost 封装独立窗口与会话面板持久化对插件扩展槽位的显式回调契约（6 字段）。
+type PluginSlotsHost struct {
+	PluginPanelSpecs           func(locales.Messages) []stateplugins.PluginPanelSpec
+	HasPluginPanelKind         func(kind string) bool
+	HandlePluginGlobalShortcut func(activeSessionID string) bool
+	BuildPluginPanelOverlays   func(locales.Messages)
+	BuildSessionToolbar        func(sessionID string) bool
+	ExecutePluginSlashCommand  func(sessionID, name, args string) bool
+}
+
+// Host 组合多窗口（独立会话窗、独立面板窗）与会话面板持久化所需的五个正交子契约及插件槽位。
 type Host struct {
 	WindowChromeHost
 	SessionPopoutHost
 	SessionTurnHost
 	PanelPopoutMetaHost
 	PanelPopoutContentHost
+	PluginSlotsHost
 }
 
 func (h *Host) orEmpty() *Host {
@@ -294,6 +306,11 @@ func PanelStateForSave(a *state.App, open bool, width float32, tabs []*state.Pan
 	return newView(a, nil).panelStateForSave(open, width, tabs, activeID)
 }
 
+// PanelStateForSaveWithHost 使用宿主插件面板契约校验并生成待落盘的会话面板快照。
+func PanelStateForSaveWithHost(a *state.App, h *Host, open bool, width float32, tabs []*state.PanelTab, activeID int) state.SavedPanelState {
+	return newView(a, h).panelStateForSave(open, width, tabs, activeID)
+}
+
 // PopoutPanelTab 将指定主窗面板标签脱离为独立弹出窗口。
 func PopoutPanelTab(a *state.App, h *Host, tabID int) {
 	newView(a, h).popoutPanelTab(tabID)
@@ -350,12 +367,22 @@ func SaveCurrentSessionPanelState(a *state.App) {
 	newView(a, nil).saveCurrentSessionPanelState()
 }
 
+// SaveCurrentSessionPanelStateWithHost 使用宿主插件面板契约保存当前会话的面板标签状态。
+func SaveCurrentSessionPanelStateWithHost(a *state.App, h *Host) {
+	newView(a, h).saveCurrentSessionPanelState()
+}
+
 func SendToSession(a *state.App, h *Host, sessionID, text string) {
 	newView(a, h).sendToSession(sessionID, text)
 }
 
 func SyncCurrentSessionPanelPersistence(a *state.App) {
 	newView(a, nil).syncCurrentSessionPanelPersistence()
+}
+
+// SyncCurrentSessionPanelPersistenceWithHost 使用宿主插件面板契约同步并持久化当前会话的面板状态。
+func SyncCurrentSessionPanelPersistenceWithHost(a *state.App, h *Host) {
+	newView(a, h).syncCurrentSessionPanelPersistence()
 }
 
 func SyncSessionWindowDraft(a *state.App, sw *state.SessionPopoutWindow) {

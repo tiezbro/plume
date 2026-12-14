@@ -281,22 +281,21 @@ func buildSidebarSessionReq(running bool, s session.Summary, inTitleBar bool) st
 	}
 }
 
-func (a *view) publishSessionLifecycleEvent(kind stateplugins.SessionEventKind, id string, deleted, archived bool) {
-	if (a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil) || id == "" {
+const (
+	sessionLifecycleDeleted  = "session.deleted"
+	sessionLifecycleArchived = "session.archived"
+)
+
+func (a *view) publishSessionLifecycleEvent(kind, id string, deleted, archived bool) {
+	if a.host.PublishSessionLifecycle == nil || id == "" {
 		return
 	}
-	ev := stateplugins.SessionEvent{
-		Kind:      kind,
-		SessionID: id,
-		CWD:       a.sessionCWD(id),
-		Deleted:   deleted,
-		Archived:  archived,
-	}
+	var parentID, projectID string
 	if s, ok := a.findSession(id); ok {
-		ev.ParentID = s.ParentID()
-		ev.ProjectID = s.ProjectID
+		parentID = s.ParentID()
+		projectID = s.ProjectID
 	}
-	a.rt.Ext.Plugins.PublishEvent(ev)
+	a.host.PublishSessionLifecycle(kind, id, parentID, projectID, a.sessionCWD(id), deleted, archived)
 }
 
 func (a *view) notifySessionArchivedOrDeleted(id string, deleted, wasArchived bool) {
@@ -318,16 +317,16 @@ func (a *view) notifySessionArchivedOrDeleted(id string, deleted, wasArchived bo
 	}
 	if deleted {
 		a.handleSplitSessionRemoval(id, false)
-		a.publishSessionLifecycleEvent(stateplugins.EventSessionDeleted, id, true, false)
+		a.publishSessionLifecycleEvent(sessionLifecycleDeleted, id, true, false)
 	} else if !wasArchived {
 		a.handleSplitSessionRemoval(id, true)
-		a.publishSessionLifecycleEvent(stateplugins.EventSessionArchived, id, false, true)
+		a.publishSessionLifecycleEvent(sessionLifecycleArchived, id, false, true)
 	}
 }
 
 func (a *view) notifySessionUnarchivedIfUnwired(id string) {
 	// 无论 OnSessionArchivedOrDeleted 是否绑定，取消归档都必须通知插件订阅者（例如 Worktree 自动原处检出恢复目录）。
-	a.publishSessionLifecycleEvent(stateplugins.EventSessionArchived, id, false, false)
+	a.publishSessionLifecycleEvent(sessionLifecycleArchived, id, false, false)
 }
 
 func (a *view) clearActivePaneIfMatch(id string) {

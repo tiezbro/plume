@@ -20,7 +20,6 @@ import (
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
-	"plume/internal/infra/locales"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
 	"plume/internal/plugin/runtime/extproviders"
@@ -250,26 +249,25 @@ func TestBindPluginExtendedCapabilitiesEnrichesCatalogEnginesAndSurfacesErrors(t
 		t.Fatalf("SyncPlugin failed: %v", err)
 	}
 
-	pluginReg := stateplugins.NewRegistry()
-	pluginReg.SetExternalProvider(func() []stateplugins.PluginOverview {
-		return []stateplugins.PluginOverview{{
-			ID:     "com.plume.agy",
-			Name:   "AGY Plugin",
-			Status: stateplugins.StatusEnabled,
-		}}
-	})
-
 	a := &app{
 		App: state.App{
-			RT:      &state.Runtime{Ext: &state.ExtensionHub{Plugins: pluginReg}},
+			RT:      &state.Runtime{Ext: &state.ExtensionHub{}},
 			Prefs:   state.DefaultPreferences(),
 			DataDir: dataDir,
 		},
 	}
 	a.RT.BindDispatch(func(fn func()) { fn() })
+	a.pluginRT.Store(pluginRT)
 	a.bindPluginExtendedCapabilities(pluginRT, nil)
 
-	cat := pluginReg.Catalog(locales.In("zh-Hans"))
+	engines := a.pluginEnginesFor(pluginRT.AgentRegistry(), "com.plume.agy")
+	cat := []stateplugins.PluginOverview{
+		mapPluginOverview(pluginruntime.PluginEntry{
+			ID:     "com.plume.agy",
+			Name:   "AGY Plugin",
+			Status: "enabled",
+		}, engines, false),
+	}
 	if len(cat) != 1 || len(cat[0].Engines) != 1 {
 		t.Fatalf("期望目录条目附带 1 个外部引擎摘要，实际 %+v", cat)
 	}

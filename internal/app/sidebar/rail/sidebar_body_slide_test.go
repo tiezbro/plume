@@ -20,23 +20,18 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// slideStubSidebarPlugin 为切换动画测试提供带可点击满宽按钮的自定义侧栏插件桩。
-type slideStubSidebarPlugin struct {
-	stubShortcutPlugin
-	sidebarPageID string
-	headerText    string
-	actionLabel   string
-	clicked       int
+// slideStubSidebarSpec 为切换动画测试提供带可点击满宽按钮的自定义侧栏页面夹具。
+type slideStubSidebarSpec struct {
+	pageID      string
+	headerText  string
+	actionLabel string
+	clicked     int
 }
 
-func (s *slideStubSidebarPlugin) HasRailPageSidebar(pageID string) bool {
-	return pageID == s.sidebarPageID
-}
-
-func (sb *slideStubSidebarPlugin) BuildRailPageSidebar(_ locales.Messages, req state.PageSidebarReq) {
-	ui.Column().Key(req.KeyPrefix+"slide-stub-"+sb.sidebarPageID).Style(s.Grow(1), s.Width(s.Fill), s.Padding(8, 10), s.Gap(6)).Children(func() {
+func (sb *slideStubSidebarSpec) build(req stateplugins.PageSidebarReq) {
+	ui.Column().Key(req.KeyPrefix+"slide-stub-"+sb.pageID).Style(s.Grow(1), s.Width(s.Fill), s.Padding(8, 10), s.Gap(6)).Children(func() {
 		ui.Text(sb.headerText).Style(s.FontSize(13), s.TextColor(theme.Peek().Ink))
-		btn := ui.ButtonBase().Key(req.KeyPrefix+"slide-stub-btn-"+sb.sidebarPageID).Style(
+		btn := ui.ButtonBase().Key(req.KeyPrefix+"slide-stub-btn-"+sb.pageID).Style(
 			s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Radius(theme.Peek().RBtn), s.Cursor(s.CursorPointer),
 		).Label(sb.actionLabel)
 		btn.Children(func() {
@@ -51,39 +46,23 @@ func (sb *slideStubSidebarPlugin) BuildRailPageSidebar(_ locales.Messages, req s
 type slideTestFixture struct {
 	app    *state.App
 	host   *Host
-	pr     *slideStubSidebarPlugin
-	ssh    *slideStubSidebarPlugin
+	pr     *slideStubSidebarSpec
+	ssh    *slideStubSidebarSpec
 	opened string
 }
 
 func newSlideTestFixture(t *testing.T, sessionCount int) *slideTestFixture {
 	t.Helper()
-	reg := stateplugins.NewRegistry()
-	pr := &slideStubSidebarPlugin{
-		stubShortcutPlugin: stubShortcutPlugin{
-			id:    "plume.pr",
-			specs: []stateplugins.RailPageSpec{{ID: "pull-requests", Title: "拉取请求", Tooltip: "拉取请求", Icon: icons.GitPullRequestArrow, Order: 10}},
-		},
-		sidebarPageID: "pull-requests", headerText: "PR 侧栏头部", actionLabel: "PR 侧栏操作",
+	pr := &slideStubSidebarSpec{pageID: "pull-requests", headerText: "PR 侧栏头部", actionLabel: "PR 侧栏操作"}
+	ssh := &slideStubSidebarSpec{pageID: "ssh", headerText: "SSH 侧栏头部", actionLabel: "SSH 侧栏操作"}
+	pages := []stateplugins.RailPageSpec{
+		{ID: "pull-requests", Title: "拉取请求", Tooltip: "拉取请求", Icon: icons.GitPullRequestArrow, Order: 10},
+		{ID: "ssh", Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 20},
+		{ID: "scheduled", Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 30},
 	}
-	ssh := &slideStubSidebarPlugin{
-		stubShortcutPlugin: stubShortcutPlugin{
-			id:    "plume.ssh",
-			specs: []stateplugins.RailPageSpec{{ID: "ssh", Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 20}},
-		},
-		sidebarPageID: "ssh", headerText: "SSH 侧栏头部", actionLabel: "SSH 侧栏操作",
-	}
-	sched := &stubShortcutPlugin{
-		id:    "plume.scheduled",
-		specs: []stateplugins.RailPageSpec{{ID: "scheduled", Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 30}},
-	}
-	for _, plug := range []stateplugins.BuiltinPlugin{pr, ssh, sched} {
-		if err := reg.Register(plug); err != nil {
-			t.Fatalf("注册插件失败: %v", err)
-		}
-	}
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatalf("激活插件失败: %v", err)
+	sidebars := map[string]*slideStubSidebarSpec{
+		pr.pageID:  pr,
+		ssh.pageID: ssh,
 	}
 
 	sessions := make([]session.Summary, 0, max(1, sessionCount))
@@ -95,11 +74,23 @@ func newSlideTestFixture(t *testing.T, sessionCount int) *slideTestFixture {
 		})
 	}
 	fx := &slideTestFixture{pr: pr, ssh: ssh}
-	fx.app = &state.App{SidebarOpen: true, RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}, Sessions: sessions}
+	fx.app = &state.App{SidebarOpen: true, Sessions: sessions}
 	fx.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "pull-requests", "ssh", "scheduled"})
 	fx.app.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions})
 	fx.host = &Host{
-		Sessions:    &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: PluginSlotsHost{
+			RailPages: func(locales.Messages) []stateplugins.RailPageSpec { return pages },
+			HasRailPageSidebar: func(pageID string) bool {
+				_, ok := sidebars[pageID]
+				return ok
+			},
+			BuildRailPageSidebar: func(_ locales.Messages, req stateplugins.PageSidebarReq) {
+				if sb, ok := sidebars[req.PageID]; ok {
+					sb.build(req)
+				}
+			},
+		},
 		OpenSession: func(id string) { fx.opened = id },
 	}
 	return fx

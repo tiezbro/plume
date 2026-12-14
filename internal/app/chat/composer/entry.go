@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/chat/transcript/cards"
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
+	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/commands"
@@ -81,12 +82,31 @@ type TurnQueueHost struct {
 	EditQueueItem           func(v *state.SessionView, itemID string)
 }
 
-// Host 组合 composer 包所需的四个正交跨业务域子契约。
+// PluginSlotsHost 封装输入框上方扩展槽、工具栏项、提示条、@提及、斜杠/美元命令与排队动作的插件窄回调契约。
+type PluginSlotsHost struct {
+	ComposerAboveSignature func() string
+	BuildComposerAbove     func(locales.Messages, stateplugins.ComposerAboveReq)
+	BuildComposerItems     func(sessionID string) bool
+	HasComposerHint        func(sessionID string) bool
+	BuildComposerHint      func(sessionID string) bool
+	HasMentionProviders    func() bool
+	MentionRevision        func() uint64
+	MentionItems           func(stateplugins.MentionQuery, locales.Messages) []stateplugins.MentionItem
+	HasCommandProviders    func() bool
+	SlashCommands          func(locales.Messages) []commands.Entry
+	ExecuteSlashCommand    func(sessionID, name, args string) bool
+	DollarCommands         func(locales.Messages) []commands.Entry
+	ExecuteDollarCommand   func(sessionID, name, args string) bool
+	QueueActions           func(stateplugins.QueueActionReq, locales.Messages) []stateplugins.QueueActionItem
+}
+
+// Host 组合 composer 包所需的正交跨业务域子契约与插件窄槽位契约。
 type Host struct {
 	ChromeHost
 	MediaHost
 	SessionSyncHost
 	TurnQueueHost
+	PluginSlotsHost
 }
 
 func (h *Host) orEmpty() *Host {
@@ -174,11 +194,11 @@ func (a *view) submitComposerForPane(pc paneComposer, targetView *state.SessionV
 		a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
 	}
 	if inv, ok := commands.ParseInvocation(strings.TrimSpace(raw)); ok {
-		if rt := a.runtime(); rt != nil && rt.Ext != nil && rt.Ext.Plugins != nil {
-			if (inv.Trigger == '/' && rt.Ext.Plugins.ExecuteSlashCommand(sid, inv.Name, inv.Rest)) || (inv.Trigger == '$' && executePluginDollarCommand(rt, sid, inv.Name, inv.Rest)) {
-				clearDraft()
-				return
-			}
+		slashHit := inv.Trigger == '/' && a.host.ExecuteSlashCommand != nil && a.host.ExecuteSlashCommand(sid, inv.Name, inv.Rest)
+		dollarHit := inv.Trigger == '$' && a.host.ExecutePluginDollarCommand(sid, inv.Name, inv.Rest)
+		if slashHit || dollarHit {
+			clearDraft()
+			return
 		}
 	}
 	if targetView == nil || targetView.Loading || targetView.Disposed || targetView.Truncating {

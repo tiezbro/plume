@@ -28,9 +28,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
@@ -421,9 +419,6 @@ func attachWebSurfacesRuntime(t *testing.T, h *harness, drv *e2eFakeWebDriver) (
 	if err := RegisterBuiltinContractPlugins(&h.app.App, pluginRT); err != nil {
 		t.Fatalf("RegisterBuiltinContractPlugins 失败: %v", err)
 	}
-	if err := shellbuiltin.Init(&h.app.App, pluginRT, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init 失败: %v", err)
-	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
 	t.Cleanup(unregV2)
 
@@ -790,9 +785,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	if activeFake.IsClosed() {
 		t.Fatal("轮次进行中（turnActive==true）的 sid 会话句柄不应被 3 会话 LRU 提前淘汰")
 	}
-	h.app.RT.Ext.Plugins.PublishEvent(stateplugins.SessionEvent{
-		Kind: stateplugins.EventTurnFinished, SessionID: sid, Outcome: "completed",
-	})
+	h.app.publishTurnFinished(sid, "completed")
 	if !activeFake.IsClosed() {
 		t.Fatal("EventTurnFinished 经 OnTurnFinished 清理 turnActive 后，第 4 会话必须立即按 3 会话 LRU 淘汰 sid 句柄")
 	}

@@ -27,35 +27,6 @@ import (
 const externalSlotPrefix, defaultCardHeight, defaultSettingsHeight = "ext:", float32(280), float32(320)
 
 var (
-	_ stateplugins.RailPageContributor              = (*ExternalUIAdapter)(nil)
-	_ stateplugins.PanelTabContributor              = (*ExternalUIAdapter)(nil)
-	_ stateplugins.PanelTabMetaProvider             = (*ExternalUIAdapter)(nil)
-	_ stateplugins.PanelTabCloseGuard               = (*ExternalUIAdapter)(nil)
-	_ stateplugins.SettingsContributor              = (*ExternalUIAdapter)(nil)
-	_ stateplugins.ExternalSettingsProvider         = (*ExternalUIAdapter)(nil)
-	_ stateplugins.ComposerAboveContributor         = (*ExternalUIAdapter)(nil)
-	_ stateplugins.ComposerChipContributor          = (*ExternalUIAdapter)(nil)
-	_ stateplugins.EnvironmentSectionContributor    = (*ExternalUIAdapter)(nil)
-	_ stateplugins.SidebarContributor               = (*ExternalUIAdapter)(nil)
-	_ stateplugins.ChatCardContributor              = (*ExternalUIAdapter)(nil)
-	_ stateplugins.SelectionActionContributor       = (*ExternalUIAdapter)(nil)
-	_ stateplugins.QueueActionContributor           = (*ExternalUIAdapter)(nil)
-	_ stateplugins.LinkOpenerContributor            = (*ExternalUIAdapter)(nil)
-	_ stateplugins.DeleteNoteContributor            = (*ExternalUIAdapter)(nil)
-	_ stateplugins.WelcomeLineContributor           = (*ExternalUIAdapter)(nil)
-	_ stateplugins.CodeBlockContributor             = (*ExternalUIAdapter)(nil)
-	_ stateplugins.DocumentViewerContributor        = (*ExternalUIAdapter)(nil)
-	_ stateplugins.DocumentViewerCleanupContributor = (*ExternalUIAdapter)(nil)
-	_ stateplugins.RequestCardContributor           = (*ExternalUIAdapter)(nil)
-	_ stateplugins.RequestCardCleanupContributor    = (*ExternalUIAdapter)(nil)
-	_ stateplugins.ConversationCardContributor      = (*ExternalUIAdapter)(nil)
-	_ stateplugins.ComposerSlotContributor          = (*ExternalUIAdapter)(nil)
-	_ stateplugins.TurnSlotContributor              = (*ExternalUIAdapter)(nil)
-	_ stateplugins.TerminalOpenerContributor        = (*ExternalUIAdapter)(nil)
-	_ stateplugins.TerminalRunnerContributor        = (*ExternalUIAdapter)(nil)
-	_ stateplugins.RailMeterContributor             = (*ExternalUIAdapter)(nil)
-	_ stateplugins.RailPageSidebarContributor       = (*ExternalUIAdapter)(nil)
-
 	slotIconMap = map[string]*ui.SVG{
 		"grid": icons.LayoutGrid, "code": icons.Code2, "terminal": icons.Terminal, "git": icons.GitBranch, "camera": icons.Camera, "scissors": icons.Scissors,
 		"settings": icons.Settings, "search": icons.Search, "bell": icons.Bell, "clock": icons.Clock, "folder": icons.FolderOpen, "pin": icons.Pin,
@@ -88,23 +59,30 @@ type panelClosePrompt struct {
 	confirmClose                              func()
 }
 
-// ExternalUIAdapter 统一承接外部插件第一层隔离 HTML 视图与第二层原生轻槽位，按标准 Contributor 契约接入桌面壳层。
+// ExternalUIAdapter 统一承接插件第一层隔离 HTML 视图与第二层原生轻槽位，经预编译槽位索引与窄 Host 契约接入桌面壳层。
 type ExternalUIAdapter struct {
-	cfg         ExternalUIAdapterConfig
-	catalog     atomic.Pointer[slotCatalogCache]
-	closePrompt atomic.Pointer[panelClosePrompt]
-	promptNotif uiNotifier
+	cfg               ExternalUIAdapterConfig
+	catalog           atomic.Pointer[slotCatalogCache]
+	surfaceCache      atomic.Pointer[slotSurfaceCache]
+	railMetersMounted atomic.Pointer[railMeterMountMark]
+	invalidationSeq   atomic.Uint64
+	closePrompt       atomic.Pointer[panelClosePrompt]
+	promptNotif       uiNotifier
 }
 
-// NewExternalUIAdapter 构造外部插件双层 UI Contributor 适配器。
+// NewExternalUIAdapter 构造插件双层 UI 预编译槽位适配器。
 func NewExternalUIAdapter(cfg ExternalUIAdapterConfig) *ExternalUIAdapter {
 	return &ExternalUIAdapter{cfg: cfg}
 }
 
-// InvalidateCatalogCache 主动清空按 SlotKind 索引的目录快照缓存，强制下次查询重建。
+// InvalidateCatalogCache 主动清空目录快照、表面投影与按需挂载缓存，强制下次查询重建。
 func (a *ExternalUIAdapter) InvalidateCatalogCache() {
 	if a != nil {
+		// 因为后台线程可能与 UI 线程并发失效，所以必须先递增 invalidationSeq 再置空指针，防止在途读回写旧快照吞掉失效。
+		a.invalidationSeq.Add(1)
 		a.catalog.Store(nil)
+		a.surfaceCache.Store(nil)
+		a.railMetersMounted.Store(nil)
 	}
 }
 
@@ -203,27 +181,32 @@ func (a *ExternalUIAdapter) renderHTMLSurfaceBranch(
 	return false
 }
 
-// RailPages 汇总外部插件声明的 page 槽位并透传实时动态角标计数，无声明时返回 nil。
-func (a *ExternalUIAdapter) RailPages(_ locales.Messages) (out []stateplugins.RailPageSpec) {
-	entries := a.slotsByKind(pluginapi.UISlotPage, "")
-	if len(entries) == 0 {
+// RailPages 直接返回预编译只读的外部插件 page 槽位清单（已烘焙实时角标），无声明时返回 nil；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) RailPages(_ locales.Messages) []stateplugins.RailPageSpec {
+	return a.StartPaneRailPages()
+}
+
+// StartPaneRailPages 直接复用预编译只读的外部插件独立页清单，供开始页零分配读取；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) StartPaneRailPages() []stateplugins.RailPageSpec {
+	snap := a.catalogSnapshot()
+	if snap == nil || len(snap.railPages) == 0 {
 		return nil
 	}
-	out = make([]stateplugins.RailPageSpec, 0, len(entries))
-	for _, e := range entries {
-		t := firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID)
-		out = append(out, stateplugins.RailPageSpec{
-			ID:             externalSlotKey(e.PluginID, e.Slot.ID),
-			Title:          t,
-			Tooltip:        t,
-			Icon:           resolveSlotIcon(e.Slot.Icon),
-			BadgeCount:     e.BadgeCount,
-			Order:          e.Slot.Order,
-			NavPlacement:   stateplugins.RailNavPlacement(e.Slot.NavPlacement),
-			DefaultNavSlot: stateplugins.RailNavSlot(e.Slot.DefaultNavSlot),
-		})
+	return snap.railPages
+}
+
+// HasRailPage 以 O(1) 预编译索引报告是否存在目标外部插件独立主舞台页。
+func (a *ExternalUIAdapter) HasRailPage(pageID string) bool {
+	pageID = strings.TrimSpace(pageID)
+	if a == nil || pageID == "" {
+		return false
 	}
-	return out
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return false
+	}
+	_, ok := snap.railPageSet[pageID]
+	return ok
 }
 
 // BuildRailPage 渲染目标外部插件独立主舞台页面（支持隔离 HTML 或 host_native 原生视图）。
@@ -237,20 +220,73 @@ func (a *ExternalUIAdapter) BuildRailPage(_ locales.Messages, pageID string, wid
 	}
 }
 
-// PanelSpecs 汇总外部插件声明的 panel 槽位，无声明时返回 nil。
-func (a *ExternalUIAdapter) PanelSpecs(_ locales.Messages) (out []stateplugins.PluginPanelSpec) {
-	entries := a.slotsByKind(pluginapi.UISlotPanel, "")
-	if len(entries) == 0 {
+// PanelSpecs 直接返回预编译只读的外部插件 panel 槽位清单，无声明时返回 nil；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) PanelSpecs(_ locales.Messages) []stateplugins.PluginPanelSpec {
+	snap := a.catalogSnapshot()
+	if snap == nil || len(snap.panelSpecs) == 0 {
 		return nil
 	}
-	out = make([]stateplugins.PluginPanelSpec, 0, len(entries))
-	for _, e := range entries {
-		out = append(out, stateplugins.PluginPanelSpec{
-			Kind: externalSlotKey(e.PluginID, e.Slot.ID), Title: firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
-			Description: e.DisplayName, Icon: resolveSlotIcon(e.Slot.Icon), Multiple: e.Slot.MultiInstance, Order: e.Slot.Order,
-		})
+	return snap.panelSpecs
+}
+
+// HasPanelKind 以 O(1) 预编译索引报告是否存在目标外部插件右侧面板类型。
+func (a *ExternalUIAdapter) HasPanelKind(kind string) bool {
+	kind = strings.TrimSpace(kind)
+	if a == nil || kind == "" {
+		return false
 	}
-	return out
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return false
+	}
+	_, ok := snap.panelKindSet[kind]
+	return ok
+}
+
+// ComposerAboveSignature 返回预编译的输入框上方槽位版本签名，零分配且不触发响应式订阅。
+func (a *ExternalUIAdapter) ComposerAboveSignature() string {
+	if surfSnap := a.surfaceSnapshot(); surfSnap != nil {
+		return surfSnap.composerAboveSig
+	}
+	return ""
+}
+
+// SlotSnapshotVersion 返回综合目录版本、动态元数据版本与原生表面版本的无锁快照版本号，
+// 使用 RevPeek 避免在非响应式调用处产生 untracked signal 读，供浮层缓存签名精准失效。
+func (a *ExternalUIAdapter) SlotSnapshotVersion() uint64 {
+	if a == nil {
+		return 0
+	}
+	var catKey uint64
+	if a.cfg.CatalogVersionFn != nil {
+		catKey = a.cfg.CatalogVersionFn()
+	} else if snap := a.catalogSnapshot(); snap != nil {
+		catKey = snap.fingerprint
+	}
+	var metaVer uint64
+	if a.cfg.Manager != nil {
+		metaVer = a.cfg.Manager.SlotMetaVersion()
+	}
+	var surfRev uint64
+	if a.cfg.Surfaces != nil {
+		surfRev = a.cfg.Surfaces.RevPeek()
+	}
+	return mixSlotSnapshotVersion(catKey, metaVer, surfRev, a.invalidationSeq.Load())
+}
+
+// CleanupPlugin 在插件停用或卸载时清理其全部隔离 HTML 视图、宿主原生视图与关闭确认弹窗，并失效全部槽位快照缓存。
+func (a *ExternalUIAdapter) CleanupPlugin(pluginID string) {
+	pluginID = strings.TrimSpace(pluginID)
+	if a == nil || pluginID == "" {
+		return
+	}
+	if cur := a.closePrompt.Load(); cur != nil && cur.pluginID == pluginID && a.closePrompt.CompareAndSwap(cur, nil) {
+		a.promptNotif.Notify()
+	}
+	if a.cfg.Manager != nil {
+		a.cfg.Manager.UnmountPlugin(pluginID)
+	}
+	a.InvalidateCatalogCache()
 }
 
 // BuildPanelBody 渲染右侧面板或独立副窗中的外部插件标签页内容（支持隔离 HTML 或 host_native 原生视图）。
@@ -259,7 +295,9 @@ func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.
 		sid := panelSurfaceID(req.Kind, req.TabID, e.Slot.MultiInstance)
 		sessID := firstNonEmptyStr(req.SessionID, req.OwnerSessionID)
 		if e.Slot.Presentation == pluginapi.PresentationHostNative {
-			nvCtx := a.nativeViewCtxFromEntry(e, sid, sessID, "", nil, req.PanelW, req.PanelH, nil)
+			// 右侧面板宽度由外层 panel-plugin-host 实时驱动；Width 保持 0 避免 child_session 等原生视图被首帧静态宽锁死，
+			// web_surface 等需要初始参考宽的视图显式读取 PanelW。
+			nvCtx := a.nativeViewCtxFromEntry(e, sid, sessID, "", nil, 0, req.PanelH, nil)
 			nvCtx.TabID = req.TabID
 			nvCtx.Shown = req.Shown
 			nvCtx.Popout = req.Popout
@@ -331,72 +369,104 @@ func (a *ExternalUIAdapter) catalogSnapshot() *slotCatalogCache {
 	if a == nil || a.cfg.CatalogFn == nil {
 		return nil
 	}
+	invSeq := a.invalidationSeq.Load()
+	var metaVer uint64
+	if a.cfg.Manager != nil {
+		metaVer = a.cfg.Manager.SlotMetaVersion()
+	}
 	cur := a.catalog.Load()
 	if a.cfg.CatalogVersionFn != nil {
 		ver := a.cfg.CatalogVersionFn()
-		if cur != nil && cur.hasVersion && cur.version == ver {
+		if cur != nil && cur.invalidationSeq == invSeq && cur.hasVersion && cur.version == ver && cur.metaVersion == metaVer {
 			return cur
 		}
 		raw := a.cfg.CatalogFn()
-		next := buildSlotCatalogCache(raw, true, ver, catalogFingerprint(raw))
-		a.catalog.Store(next)
+		next := buildSlotCatalogCache(raw, a.cfg.Manager.snapshotSlotMeta(), true, ver, metaVer, invSeq, catalogFingerprint(raw))
+		if a.invalidationSeq.Load() == invSeq {
+			a.catalog.Store(next)
+		}
 		return next
 	}
-	if raw := a.cfg.CatalogFn(); len(raw) == 0 {
-		if cur != nil && cur.rawLen == 0 {
+	raw := a.cfg.CatalogFn()
+	if len(raw) == 0 {
+		if cur != nil && cur.invalidationSeq == invSeq && !cur.hasVersion && cur.rawLen == 0 && cur.metaVersion == metaVer {
 			return cur
 		}
-		empty := &slotCatalogCache{}
-		a.catalog.Store(empty)
+		empty := &slotCatalogCache{metaVersion: metaVer, invalidationSeq: invSeq}
+		if a.invalidationSeq.Load() == invSeq {
+			a.catalog.Store(empty)
+		}
 		return empty
-	} else if fp := catalogFingerprint(raw); cur != nil && !cur.hasVersion && cur.rawLen == len(raw) && cur.fingerprint == fp {
-		return cur
-	} else {
-		next := buildSlotCatalogCache(raw, false, 0, fp)
-		a.catalog.Store(next)
-		return next
 	}
+	fp := catalogFingerprint(raw)
+	if cur != nil && cur.invalidationSeq == invSeq && !cur.hasVersion && cur.rawLen == len(raw) && cur.fingerprint == fp && cur.metaVersion == metaVer {
+		return cur
+	}
+	next := buildSlotCatalogCache(raw, a.cfg.Manager.snapshotSlotMeta(), false, 0, metaVer, invSeq, fp)
+	if a.invalidationSeq.Load() == invSeq {
+		a.catalog.Store(next)
+	}
+	return next
+}
+
+func (a *ExternalUIAdapter) surfaceSnapshot() *slotSurfaceCache {
+	if a == nil {
+		return nil
+	}
+	invSeq := a.invalidationSeq.Load()
+	cat := a.catalogSnapshot()
+	var hasCatVer bool
+	var catVer, catFP, metaVer uint64
+	if cat != nil {
+		hasCatVer = cat.hasVersion
+		catVer = cat.version
+		catFP = cat.fingerprint
+		metaVer = cat.metaVersion
+	} else if a.cfg.Manager != nil {
+		metaVer = a.cfg.Manager.SlotMetaVersion()
+	}
+	var surfRev uint64
+	if a.cfg.Surfaces != nil {
+		// 因为表面缓存读取可能位于非响应式路径，所以必须使用 RevPeek 避免产生 untracked signal 读。
+		surfRev = a.cfg.Surfaces.RevPeek()
+	}
+	accent := theme.Reader().Peek().Accent
+	accentRGBA := colorRGBAKey(accent)
+
+	cur := a.surfaceCache.Load()
+	if cur != nil &&
+		cur.invalidationSeq == invSeq &&
+		cur.catalog == cat &&
+		cur.hasCatalogVer == hasCatVer &&
+		cur.catalogVer == catVer &&
+		cur.catalogFP == catFP &&
+		cur.metaVer == metaVer &&
+		cur.surfaceRev == surfRev &&
+		cur.accentRGBA == accentRGBA {
+		return cur
+	}
+	next := a.buildSlotSurfaceCache(cat, hasCatVer, catVer, catFP, metaVer, invSeq, surfRev, accent, accentRGBA)
+	if a.invalidationSeq.Load() == invSeq {
+		a.surfaceCache.Store(next)
+	}
+	return next
 }
 
 func (a *ExternalUIAdapter) slotsByKind(kind pluginapi.UISlotKind, pluginID string) []ExternalSlotEntry {
 	snap := a.catalogSnapshot()
-	if snap == nil || len(snap.byKind[kind]) == 0 {
+	if snap == nil {
 		return nil
 	}
 	if pluginID == "" {
-		return a.withLiveBadges(snap.byKind[kind])
+		return snap.byKind[kind]
 	}
-	var out []ExternalSlotEntry
-	for _, e := range snap.byKind[kind] {
-		if e.PluginID == pluginID {
-			out = append(out, a.applyLiveBadge(e))
-		}
-	}
-	return out
-}
-
-func (a *ExternalUIAdapter) withLiveBadges(items []ExternalSlotEntry) []ExternalSlotEntry {
-	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.hasSlotMeta() {
-		return items
-	}
-	out := make([]ExternalSlotEntry, len(items))
-	for i, e := range items {
-		out[i] = a.applyLiveBadge(e)
-	}
-	return out
-}
-
-func (a *ExternalUIAdapter) applyLiveBadge(e ExternalSlotEntry) ExternalSlotEntry {
-	if a != nil && a.cfg.Manager != nil {
-		e.BadgeCount = a.cfg.Manager.SlotBadgeCount(e.PluginID, e.Slot.ID, e.BadgeCount)
-	}
-	return e
+	return snap.byKindPlugin[kind][pluginID]
 }
 
 func (a *ExternalUIAdapter) findSlot(kind pluginapi.UISlotKind, key string) (ExternalSlotEntry, bool) {
 	if snap := a.catalogSnapshot(); snap != nil {
 		if e, ok := snap.byKey[kind][key]; ok {
-			return a.applyLiveBadge(e), true
+			return e, true
 		}
 	}
 	return ExternalSlotEntry{}, false

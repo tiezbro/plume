@@ -9,7 +9,6 @@ import (
 
 	deskwin "plume/internal/app/desktop/windows"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/kit/pane"
 	"plume/internal/core/session"
@@ -77,8 +76,10 @@ func (d *dividerDragState) reset() {
 
 // Host 定义主舞台双会话分屏控制器对主壳层的显式回调依赖。
 type Host struct {
+	OnPaneFocusChanged                func(sessionID, paneID, cwd string)
 	OnWorkspaceChanged                func()
 	RestoreSessionPanelState          func(sessionID string)
+	SaveCurrentSessionPanelState      func()
 	SessionTitleByID                  func(id string) string
 	SetSessionActivity                func(sessionID string, activity state.SessionActivity)
 	ShowSession                       func(id string)
@@ -138,8 +139,9 @@ type Controller struct {
 
 // New 构造绑定指定应用状态内核与壳层回调的主舞台双会话分屏控制器。
 func New(a *state.App, h *Host) *Controller {
+	host := h.orEmpty()
 	if a == nil {
-		return &Controller{host: h.orEmpty()}
+		return &Controller{host: host}
 	}
 	a.EnsureSplitStage()
 	return &Controller{
@@ -185,17 +187,11 @@ func New(a *state.App, h *Host) *Controller {
 			deskwin.PreserveSplitPanelOpenState(a, prevOpen, enteredSplit)
 		},
 		publishPaneFocusChanged: func(sessionID, paneID string) {
-			if a.RT == nil || a.RT.Ext == nil || a.RT.Ext.Plugins == nil {
-				return
+			if host.OnPaneFocusChanged != nil {
+				host.OnPaneFocusChanged(sessionID, paneID, a.SessionCWD(sessionID))
 			}
-			a.RT.Ext.Plugins.PublishEvent(stateplugins.SessionEvent{
-				Kind:      stateplugins.EventPaneFocusChanged,
-				SessionID: sessionID,
-				PaneID:    paneID,
-				CWD:       a.SessionCWD(sessionID),
-			})
 		},
-		host: h.orEmpty(),
+		host: host,
 	}
 }
 

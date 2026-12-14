@@ -1,7 +1,6 @@
 package composer
 
 import (
-	"context"
 	"image"
 	"slices"
 	"strings"
@@ -23,24 +22,11 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-type stubQueuePlugin struct {
+type stubQueueActions struct {
 	clicks []string
 }
 
-func (p *stubQueuePlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-queue",
-		Version:        "0.1.0",
-		Category:       stateplugins.CategoryWorkspace,
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-
-func (p *stubQueuePlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubQueuePlugin) Deactivate(context.Context) error        { return nil }
-
-func (p *stubQueuePlugin) QueueActions(req stateplugins.QueueActionReq, _ locales.Messages) []stateplugins.QueueActionItem {
+func (p *stubQueueActions) QueueActions(req stateplugins.QueueActionReq, _ locales.Messages) []stateplugins.QueueActionItem {
 	return []stateplugins.QueueActionItem{
 		{
 			Key:   "side-" + req.ItemID,
@@ -126,13 +112,9 @@ func TestQueueStripCollapsesEditAndPluginActionsIntoMoreMenu(t *testing.T) {
 	}
 	assertCleanReactive(t, tNoPlug)
 
-	// 注册插件动作后，编辑与插件动作收敛进「更多操作」弹层。
-	reg := stateplugins.NewRegistry()
-	plug := &stubQueuePlugin{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatalf("register plugin: %v", err)
-	}
-	a.RT = &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}}
+	// 注入插件动作回调后，编辑与插件动作收敛进「更多操作」弹层。
+	plug := &stubQueueActions{}
+	v.host.QueueActions = plug.QueueActions
 	edited := false
 	v.host.EditQueueItem = func(_ *state.SessionView, id string) {
 		if id == "q1" {
@@ -553,11 +535,7 @@ func TestUI08DisabledChildComposerHidesContextRingAndRendersMutedModelBadge(t *t
 	assertCleanReactive(t, tt)
 }
 
-type bilingualQueuePlugin struct {
-	stubQueuePlugin
-}
-
-func (p *bilingualQueuePlugin) QueueActions(req stateplugins.QueueActionReq, m locales.Messages) []stateplugins.QueueActionItem {
+func bilingualQueueActions(_ stateplugins.QueueActionReq, m locales.Messages) []stateplugins.QueueActionItem {
 	label := "在侧边聊天中打开"
 	if m.ChatEditMessageLabel() == locales.In("en").ChatEditMessageLabel() {
 		label = "Open in side chat"
@@ -590,18 +568,17 @@ func countQueueMenuInkPixels(img *image.RGBA, bounds ui.Rect, bg s.Color) int {
 }
 
 func TestQueueStripMoreMenuRendersVisibleTitlesAndHotSwitchesLocale(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	if err := reg.Register(&bilingualQueuePlugin{}); err != nil {
-		t.Fatalf("register plugin: %v", err)
-	}
 	a := &state.App{
 		CurrentID: "s1",
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		Views: map[string]*state.SessionView{
 			"s1": {Id: "s1", Queue: []session.QueueItem{{ID: "q1", Text: "待发送任务"}}},
 		},
 	}
-	v := newView(a, nil)
+	v := newView(a, &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			QueueActions: bilingualQueueActions,
+		},
+	})
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 	p.Reduced = true
 	cp := a.EnsurePanes().Primary

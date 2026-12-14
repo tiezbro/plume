@@ -2,7 +2,6 @@
 package windows
 
 import (
-	"context"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -15,38 +14,21 @@ import (
 	"plume/internal/app/desktop/bridge"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/core/commands"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
 
-type stubPopoutPlugin struct {
+type stubPopoutSlots struct {
 	overlayBuilt int
 	shortcutHit  int
 	shortcutSID  string
 }
 
-func (p *stubPopoutPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{
-		ID:             "plume.test-popout-browser",
-		Version:        "1.0.0",
-		DefaultEnabled: true,
-		CanDisable:     true,
-	}
-}
-func (p *stubPopoutPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubPopoutPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubPopoutPlugin) InterceptClosePanelTab(int, string, func()) bool {
-	return false
-}
-func (p *stubPopoutPlugin) BuildPanelTabOverlay(locales.Messages) {
+func (p *stubPopoutSlots) buildPanelOverlays(locales.Messages) {
 	p.overlayBuilt++
 }
-func (p *stubPopoutPlugin) CmdKEntries(string, locales.Messages) []stateplugins.PluginCmdKEntry {
-	return nil
-}
-func (p *stubPopoutPlugin) SlashCommands(locales.Messages) []commands.Entry { return nil }
-func (p *stubPopoutPlugin) HandleGlobalShortcut(sid string) bool {
+
+func (p *stubPopoutSlots) handleGlobalShortcut(sid string) bool {
 	mod := ui.Cmd
 	if runtime.GOOS != "darwin" {
 		mod = ui.Ctrl
@@ -90,16 +72,9 @@ func TestResetPreviewPopoutStateClearsDocWebViewFailed(t *testing.T) {
 }
 
 func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	plug := &stubPopoutPlugin{}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-
+	plug := &stubPopoutSlots{}
 	a := &state.App{
 		CurrentID: "sess-main",
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 	h := &Host{
 		PanelPopoutMetaHost: PanelPopoutMetaHost{
@@ -109,6 +84,10 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ *state.PanelTab, _ float32) {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 			},
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			BuildPluginPanelOverlays:   plug.buildPanelOverlays,
+			HandlePluginGlobalShortcut: plug.handleGlobalShortcut,
 		},
 	}
 
@@ -194,47 +173,17 @@ func TestSessionPopoutViewBackdropAndShiftHeld(t *testing.T) {
 	assertReactiveClean(t, tester)
 }
 
-type stubPanelSpecPlugin struct {
-	id    string
-	specs []stateplugins.PluginPanelSpec
-}
-
-func (p *stubPanelSpecPlugin) Manifest() stateplugins.BuiltinManifest {
-	return stateplugins.BuiltinManifest{ID: p.id, Version: "1.0.0", DefaultEnabled: true, CanDisable: true}
-}
-func (p *stubPanelSpecPlugin) Activate(stateplugins.HostContext) error { return nil }
-func (p *stubPanelSpecPlugin) Deactivate(context.Context) error        { return nil }
-func (p *stubPanelSpecPlugin) PanelSpecs(locales.Messages) []stateplugins.PluginPanelSpec {
-	return p.specs
-}
-func (p *stubPanelSpecPlugin) BuildPanelBody(locales.Messages, stateplugins.PanelBodyReq) {
-}
-func (p *stubPanelSpecPlugin) CleanupPanelTab(int, string)          {}
-func (p *stubPanelSpecPlugin) PanelConsumesEscape(int, string) bool { return false }
-
 func TestDockPanelWindowDedupesSingletonPluginPanels(t *testing.T) {
 	// R2-L4-01: 停靠收回主窗时，插件非多实例面板 (Multiple == false) 必须同步去重清理主窗已有同类标签；
 	// Multiple == true 的插件多实例面板则保留两个标签。
-	reg := stateplugins.NewRegistry()
-	plug := &stubPanelSpecPlugin{
-		id: "plume.test-dock-dedupe",
-		specs: []stateplugins.PluginPanelSpec{
-			{Kind: "test-singleton-plugin", Title: "Single", Multiple: false},
-			{Kind: "test-multi-plugin", Title: "Multi", Multiple: true},
-		},
-	}
-	if err := reg.Register(plug); err != nil {
-		t.Fatal(err)
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(func(string) stateplugins.HostContext { return nil }); err != nil {
-		t.Fatal(err)
+	specs := []stateplugins.PluginPanelSpec{
+		{Kind: "test-singleton-plugin", Title: "Single", Multiple: false},
+		{Kind: "test-multi-plugin", Title: "Multi", Multiple: true},
 	}
 
 	var cleaned []int
 	a := &state.App{
 		CurrentID: "s1",
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		Panels: state.PanelHostState{
 			PanelOpen: true,
 		},
@@ -256,6 +205,9 @@ func TestDockPanelWindowDedupesSingletonPluginPanels(t *testing.T) {
 					cleaned = append(cleaned, tab.Id)
 				}
 			},
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec { return specs },
 		},
 	}
 

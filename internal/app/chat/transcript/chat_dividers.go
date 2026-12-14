@@ -146,7 +146,7 @@ func (a *view) hasSpecialToolGroupMembers(cp *pane.ChatPane, sid string, members
 			continue
 		}
 		hasAnsweredBy = hasAnsweredBy || strings.TrimSpace(mb.Call.AnsweredBy) != ""
-		if !hasPlugin && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil && a.rt.Ext.Plugins.FindToolCardContributor(a.buildToolCardReqFor(cp, sid, mb.Call, width)) != nil {
+		if !hasPlugin && a.matchToolCard(a.buildToolCardReqFor(cp, sid, mb.Call, width)) {
 			hasPlugin = true
 		}
 	}
@@ -166,7 +166,7 @@ func (a *view) buildToolGroupOrPluginCardsFor(view *state.SessionView, cp *pane.
 }
 
 // buildToolGroupOrPluginCardsLiveFor 优先将常规工具组直连 tools.BuildToolGroupForLive 以保持流式跨步动画零重建，
-// 仅在命中插件 ChatCardContributor 或协作 AnsweredBy 注脚时按段落派发插件卡与媒体预览条。
+// 仅在命中插件工具卡片或协作 AnsweredBy 注脚时按段落派发插件卡与媒体预览条。
 func (a *view) buildToolGroupOrPluginCardsLiveFor(
 	view *state.SessionView,
 	cp *pane.ChatPane,
@@ -224,9 +224,9 @@ func (a *view) buildToolGroupOrPluginCardsLiveFor(
 					pending = nil
 				}
 				for idx, mb := range members {
-					if mb.Call != nil && a.rt != nil && a.rt.Ext != nil && a.rt.Ext.Plugins != nil {
+					if mb.Call != nil {
 						req := a.buildToolCardReqFor(cp, sid, mb.Call, width)
-						if a.rt.Ext.Plugins.FindToolCardContributor(req) != nil {
+						if a.matchToolCard(req) {
 							flushPending(false)
 							pluginMembers = append(pluginMembers, mb)
 							singleMember := []state.ToolGroupMember{mb}
@@ -412,10 +412,12 @@ func (a *view) buildTranscriptWindowButtonFor(cp *pane.ChatPane, vp *state.Trans
 	}
 }
 func (a *view) buildExternalTurnFooterFor(cp *pane.ChatPane, sid string, msgID int) {
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil || !a.rt.Ext.Plugins.HasTurnFooter(sid) {
+	if a == nil || a.host.HasTurnFooter == nil || a.host.BuildTurnFooter == nil || !a.host.HasTurnFooter(sid) {
 		return
 	}
-	ui.Row().Key(paneScopedKey(cp, fmt.Sprintf("ext-turn-footer-%d", msgID))).Style(s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() { a.rt.Ext.Plugins.BuildTurnFooter(sid) })
+	ui.Row().Key(paneScopedKey(cp, fmt.Sprintf("ext-turn-footer-%d", msgID))).Style(s.Width(s.Fill), s.Padding(2, 0, 0, 0)).Children(func() {
+		a.host.BuildTurnFooter(sid)
+	})
 }
 
 func (a *view) buildConversationCardsFor(view *state.SessionView, cp *pane.ChatPane, width float32) {
@@ -423,7 +425,7 @@ func (a *view) buildConversationCardsFor(view *state.SessionView, cp *pane.ChatP
 		cp.Child.RenderTurnFooter(width)
 		return
 	}
-	if a == nil || a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a == nil || a.host.BuildConversationCards == nil {
 		return
 	}
 	sid := paneSessionID(cp, view)
@@ -433,7 +435,7 @@ func (a *view) buildConversationCardsFor(view *state.SessionView, cp *pane.ChatP
 		cardID = view.UiKey()
 	}
 	ui.Column().Key(paneScopedKey(cp, "plugin-conv-cards-"+cardID)).Style(s.Width(s.Fill), s.Padding(8, 0, 6, 0)).Children(func() {
-		a.rt.Ext.Plugins.BuildConversationCards(stateplugins.ConversationCardReq{
+		a.host.BuildConversationCards(stateplugins.ConversationCardReq{
 			SessionID:     sid,
 			CardID:        cardID,
 			Width:         width,
@@ -457,7 +459,7 @@ func (a *view) buildTranscriptAgentStatusFor(view *state.SessionView, cp *pane.C
 		})
 		return
 	}
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
+	if a.host.BuildTranscriptStatus == nil {
 		return
 	}
 	c := ui.Current()
@@ -467,7 +469,7 @@ func (a *view) buildTranscriptAgentStatusFor(view *state.SessionView, cp *pane.C
 	readTaskIDs := func() []string { return readSnap().statusGroups[rowKey] }
 	ui.Column().Key(paneScopedKey(cp, "agent-status-row-"+rowKey)).Style(s.Width(s.Fill), s.Padding(2, 0, 4, 0)).Children(func() {
 		ui.DynamicOn(c.Locale, func(loc string) {
-			a.rt.Ext.Plugins.BuildTranscriptStatus(locales.In(loc), stateplugins.TranscriptStatusReq{
+			a.host.BuildTranscriptStatus(locales.In(loc), stateplugins.TranscriptStatusReq{
 				PaneID: paneID(cp), SessionID: sid, CWD: cwd, IsChild: isChild,
 				RoundIdx: it.RoundIdx, GroupKey: it.GroupKey, ReadTaskIDs: readTaskIDs,
 			})

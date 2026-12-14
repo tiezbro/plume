@@ -2,8 +2,6 @@
 package plugins
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -12,45 +10,11 @@ import (
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/prefs"
-	"plume/internal/core/agent"
-	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
-
-type testTool struct{ name string }
-
-func (t testTool) Definition() llm.ToolDefinition { return llm.ToolDefinition{Name: t.name} }
-func (t testTool) ReadOnly() bool                 { return true }
-func (t testTool) Execute(_ context.Context, _ *agent.ToolContext, _ json.RawMessage) agent.ToolOutput {
-	return agent.ToolOutput{}
-}
-
-type testPlugin struct {
-	manifest     stateplugins.BuiltinManifest
-	tools        []agent.Tool
-	settingsText string
-	failActivate error
-}
-
-func (p *testPlugin) Manifest() stateplugins.BuiltinManifest { return p.manifest }
-func (p *testPlugin) Activate(_ stateplugins.HostContext) error {
-	return p.failActivate
-}
-func (p *testPlugin) Deactivate(_ context.Context) error   { return nil }
-func (p *testPlugin) AgentTools() []agent.Tool             { return p.tools }
-func (p *testPlugin) AgentHooks() []agent.Hook             { return nil }
-func (p *testPlugin) AllowToolForSession(_, _ string) bool { return true }
-
-type configurableTestPlugin struct {
-	testPlugin
-}
-
-func (p *configurableTestPlugin) BuildSettingsBody(_ locales.Messages) {
-	ui.Text(p.settingsText).Key("stub-settings-body-"+p.manifest.ID).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
-}
 
 func assertNoReactiveIssues(t *testing.T, tt *ui.Tester) {
 	t.Helper()
@@ -66,97 +30,11 @@ func assertNoReactiveIssues(t *testing.T, tt *ui.Tester) {
 }
 
 func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
-	reg := stateplugins.NewRegistry()
-	pSplit := &configurableTestPlugin{
-		testPlugin: testPlugin{
-			manifest: stateplugins.BuiltinManifest{
-				ID:             "plume.sample-workspace",
-				Version:        "1.0.0",
-				Name:           func(locales.Messages) string { return "双会话分屏" },
-				Desc:           func(locales.Messages) string { return "并排打开两个独立会话窗格" },
-				Category:       stateplugins.CategoryWorkspace,
-				Icon:           icons.Columns,
-				DefaultEnabled: true,
-				CanDisable:     true,
-			},
-			tools:        []agent.Tool{testTool{name: "split_open"}, testTool{name: "split_swap"}},
-			settingsText: "分屏默认比例配置表单",
-		},
-	}
-	pCore := &testPlugin{
-		manifest: stateplugins.BuiltinManifest{
-			ID:             "plume.core-guard",
-			Version:        "1.0.0",
-			Name:           func(locales.Messages) string { return "核心安全底座" },
-			Desc:           func(locales.Messages) string { return "不可停用的内置能力" },
-			Category:       stateplugins.CategoryExtension,
-			DefaultEnabled: true,
-			CanDisable:     false,
-		},
-	}
-	if err := reg.Register(pSplit); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.Register(pCore); err != nil {
-		t.Fatal(err)
-	}
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatal(err)
-	}
+	splitEnabled := true
+	var splitToggleErr error
 	extReadyEnabled := true
 	var extToggleErr error
 	var extToggles []string
-	reg.SetExternalToggle(func(id string, enabled bool) error {
-		if extToggleErr != nil {
-			return extToggleErr
-		}
-		if id == "vendor.ext-ready" {
-			extReadyEnabled = enabled
-		}
-		state := "off"
-		if enabled {
-			state = "on"
-		}
-		extToggles = append(extToggles, id+":"+state)
-		return nil
-	})
-	reg.SetExternalProvider(func() []stateplugins.PluginOverview {
-		readyStatus := stateplugins.StatusDisabled
-		readyPhase := "stopped"
-		if extReadyEnabled {
-			readyStatus = stateplugins.StatusEnabled
-			readyPhase = "ready"
-		}
-		return []stateplugins.PluginOverview{
-			{
-				ID:           "vendor.ext-denied",
-				Name:         "External Sandbox Tool",
-				Version:      "0.9.0",
-				Source:       stateplugins.SourceExternal,
-				Origin:       "market",
-				Runtime:      "native-bin",
-				Status:       stateplugins.StatusUnavailable,
-				Phase:        "faulted",
-				Reason:       "isolation_unavailable: sandbox disabled",
-				ToolCount:    1,
-				Capabilities: []string{"workspace.read"},
-			},
-			{
-				ID:             "vendor.ext-ready",
-				Name:           "External Ready Tool",
-				Version:        "1.2.0",
-				Source:         stateplugins.SourceExternal,
-				Origin:         "local",
-				Runtime:        "node",
-				Status:         readyStatus,
-				DesiredEnabled: extReadyEnabled,
-				Phase:          readyPhase,
-				CanDisable:     true,
-				ToolCount:      3,
-				Capabilities:   []string{"workspace.read", "workspace.write", "net.fetch", "store.read", "ui.publish", "model.complete"},
-			},
-		}
-	})
 
 	pref := prefs.Preferences{}
 	st := NewState()
@@ -168,21 +46,107 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 
 	host := Host{
 		Reduced: true,
-		Catalog: reg.Catalog,
+		Catalog: func(locales.Messages) []stateplugins.PluginOverview {
+			splitStatus := stateplugins.StatusDisabled
+			splitPhase := "stopped"
+			if splitEnabled {
+				splitStatus = stateplugins.StatusEnabled
+				splitPhase = "ready"
+			}
+			readyStatus := stateplugins.StatusDisabled
+			readyPhase := "stopped"
+			if extReadyEnabled {
+				readyStatus = stateplugins.StatusEnabled
+				readyPhase = "ready"
+			}
+			return []stateplugins.PluginOverview{
+				{
+					ID:             "plume.sample-workspace",
+					Name:           "双会话分屏",
+					Desc:           "并排打开两个独立会话窗格",
+					Version:        "1.0.0",
+					Source:         stateplugins.SourceBuiltin,
+					Category:       stateplugins.CategoryWorkspace,
+					Icon:           icons.Columns,
+					Status:         splitStatus,
+					DesiredEnabled: splitEnabled,
+					Phase:          splitPhase,
+					CanDisable:     true,
+					HasSettings:    true,
+					ToolCount:      2,
+				},
+				{
+					ID:             "plume.core-guard",
+					Name:           "核心安全底座",
+					Desc:           "不可停用的内置能力",
+					Version:        "1.0.0",
+					Source:         stateplugins.SourceBuiltin,
+					Category:       stateplugins.CategoryExtension,
+					Status:         stateplugins.StatusEnabled,
+					DesiredEnabled: true,
+					Phase:          "ready",
+					CanDisable:     false,
+				},
+				{
+					ID:           "vendor.ext-denied",
+					Name:         "External Sandbox Tool",
+					Version:      "0.9.0",
+					Source:       stateplugins.SourceExternal,
+					Origin:       "market",
+					Runtime:      "native-bin",
+					Status:       stateplugins.StatusUnavailable,
+					Phase:        "faulted",
+					Reason:       "isolation_unavailable: sandbox disabled",
+					ToolCount:    1,
+					Capabilities: []string{"workspace.read"},
+				},
+				{
+					ID:             "vendor.ext-ready",
+					Name:           "External Ready Tool",
+					Version:        "1.2.0",
+					Source:         stateplugins.SourceExternal,
+					Origin:         "local",
+					Runtime:        "node",
+					Status:         readyStatus,
+					DesiredEnabled: extReadyEnabled,
+					Phase:          readyPhase,
+					CanDisable:     true,
+					ToolCount:      3,
+					Capabilities:   []string{"workspace.read", "workspace.write", "net.fetch", "store.read", "ui.publish", "model.complete"},
+				},
+			}
+		},
 		SetEnabled: func(pluginID string, enabled bool) error {
 			toggleCalls++
-			if err := reg.SetEnabled(pluginID, enabled, nil); err != nil {
-				return err
+			switch pluginID {
+			case "plume.sample-workspace":
+				if splitToggleErr != nil {
+					return splitToggleErr
+				}
+				splitEnabled = enabled
+				pref.SetPluginEnabled(pluginID, enabled)
+				return nil
+			case "vendor.ext-ready":
+				if extToggleErr != nil {
+					return extToggleErr
+				}
+				extReadyEnabled = enabled
+				stateText := "off"
+				if enabled {
+					stateText = "on"
+				}
+				extToggles = append(extToggles, pluginID+":"+stateText)
+				pref.SetPluginEnabled(pluginID, enabled)
+				return nil
+			default:
+				return errors.New("plugin not found")
 			}
-			pref.SetPluginEnabled(pluginID, enabled)
-			return nil
 		},
-		BuildSettingsBody: func(pluginID string, msg locales.Messages) bool {
-			sc := reg.SettingsContributorFor(pluginID)
-			if sc == nil {
+		BuildSettingsBody: func(pluginID string, _ locales.Messages) bool {
+			if pluginID != "plume.sample-workspace" {
 				return false
 			}
-			sc.BuildSettingsBody(msg)
+			ui.Text("分屏默认比例配置表单").Key("stub-settings-body-"+pluginID).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.Peek().Ink))
 			return true
 		},
 		OnOpenDetail: func(pluginID string) {
@@ -251,7 +215,7 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 		t.Fatalf("进入详情页状态异常: selected=%q opened=%v", st.SelectedID(), openedDetails)
 	}
 	if !tester.HasText("分屏默认比例配置表单") || !tester.HasText(m.SettingsPluginsConfigTitle()) || !tester.HasText(m.CommonBack()) {
-		t.Fatalf("进入二级详情页后应渲染返回按钮与 SettingsContributor 内容，实际文本：%q", tester.Texts())
+		t.Fatalf("进入二级详情页后应渲染返回按钮与插件配置主体，实际文本：%q", tester.Texts())
 	}
 	if tester.HasText("核心安全底座") || tester.HasText("External Sandbox Tool") {
 		t.Fatalf("二级详情页不应同时保留其他插件列表行，实际文本：%q", tester.Texts())
@@ -288,13 +252,13 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 		t.Fatalf("点击内置插件开关失败: %v", err)
 	}
 	tester.Frame()
-	if toggleCalls != 1 || reg.IsEnabled("plume.sample-workspace") || pref.PluginEnabled("plume.sample-workspace", true) {
-		t.Fatalf("停用后注册表与偏好应同步为 false: calls=%d enabled=%v pref=%v",
-			toggleCalls, reg.IsEnabled("plume.sample-workspace"), pref.PluginEnabled("plume.sample-workspace", true))
+	if toggleCalls != 1 || splitEnabled || pref.PluginEnabled("plume.sample-workspace", true) {
+		t.Fatalf("停用后状态与偏好应同步为 false: calls=%d enabled=%v pref=%v",
+			toggleCalls, splitEnabled, pref.PluginEnabled("plume.sample-workspace", true))
 	}
 
 	// 模拟重新启用失败：展示内联错误横幅。
-	pSplit.failActivate = errors.New("backend missing")
+	splitToggleErr = errors.New("backend missing")
 	if err := tester.Click(switchLabel); err != nil {
 		t.Fatalf("再次点击开关失败: %v", err)
 	}
@@ -304,13 +268,13 @@ func TestPluginsSettingsPageRenderToggleSettingsAndThemes(t *testing.T) {
 	}
 
 	// 恢复后再次点击开关启用成功，错误清空。
-	pSplit.failActivate = nil
+	splitToggleErr = nil
 	if err := tester.Click(switchLabel); err != nil {
 		t.Fatalf("恢复后点击开关失败: %v", err)
 	}
 	tester.Frame()
-	if !reg.IsEnabled("plume.sample-workspace") || !pref.PluginEnabled("plume.sample-workspace", false) || st.Error != "" {
-		t.Fatalf("恢复启用失败: enabled=%v pref=%v err=%q", reg.IsEnabled("plume.sample-workspace"), pref.PluginEnabled("plume.sample-workspace", false), st.Error)
+	if !splitEnabled || !pref.PluginEnabled("plume.sample-workspace", false) || st.Error != "" {
+		t.Fatalf("恢复启用失败: enabled=%v pref=%v err=%q", splitEnabled, pref.PluginEnabled("plume.sample-workspace", false), st.Error)
 	}
 
 	// 4. 点击外部插件开关：验证触发 host.SetEnabled、委托外部切换并支持失败报错与恢复。

@@ -14,7 +14,6 @@ import (
 
 	deskoverlays "plume/internal/app/desktop/overlays"
 	deskwin "plume/internal/app/desktop/windows"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit/pane"
@@ -29,9 +28,6 @@ func newSplitE2EHarness(t *testing.T) *harness {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
 	h.app.Prefs.ReduceMotion = "on"
-	if err := shellbuiltin.Init(&h.app.App, nil, &h.app.builtinHost); err != nil {
-		t.Fatalf("shellbuiltin.Init 失败: %v", err)
-	}
 	h.tester.SetLocale("zh-Hans")
 	h.tester.Resize(1600, 900)
 	h.settle()
@@ -89,8 +85,10 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 	if !h.app.Prefs.IsSplitViewEnabled() {
 		t.Fatal("内建双会话分屏应默认启用")
 	}
-	if _, exists := h.app.RT.Ext.Plugins.Plugin("plume.split-view"); exists {
-		t.Fatal("plume.split-view 已迁出插件层，不应再出现在插件注册表中")
+	for _, ov := range h.app.pluginCatalog(m) {
+		if ov.ID == "plume.split-view" {
+			t.Fatal("plume.split-view 已迁出插件层，不应再出现在插件目录中")
+		}
 	}
 
 	now := time.Now().UnixMilli()
@@ -219,7 +217,7 @@ func TestSmokeSplitFullAppLifecycle(t *testing.T) {
 			h.app.SessionActivity(s3.ID), deskoverlays.UnreadNotificationCount(&h.app.App, &h.app.desktop.overlays), h.app.PendingToasts)
 	}
 	h.app.PendingToasts = nil
-	h.app.builtinHost.SetSessionActivity(s3.ID, state.ActivityNone)
+	sidebarsess.SetSessionActivity(&h.app.App, s3.ID, state.ActivityNone)
 	h.settle()
 
 	// 记录左屏（当前非焦点，带 45% Shell 纯色压淡蒙层）用户气泡背景像素，用于切焦后对比蒙层撤除效果。

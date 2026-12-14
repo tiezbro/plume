@@ -7,48 +7,49 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	stateprefs "plume/internal/app/state/prefs"
+	"plume/internal/infra/locales"
 	"plume/internal/infra/storage/prefs"
 	"plume/internal/ui/tokens/icons"
 )
 
-func newLegacyPanelTestRegistry(t *testing.T, withBrowser bool) *stateplugins.Registry {
-	t.Helper()
-	reg := stateplugins.NewRegistry()
-	if withBrowser {
-		browserPlug := &stubPanelPersistencePlugin{
-			id: "plume.test-browser",
-			specs: []stateplugins.PluginPanelSpec{
-				{Kind: "browser", Title: "浏览器", Icon: icons.Globe},
-			},
-		}
-		if err := reg.Register(browserPlug); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reg.ConfigureEnabled(func(string, bool) bool { return true })
-	if err := reg.ActivateAll(nil); err != nil {
-		t.Fatal(err)
-	}
-	return reg
+type legacyPanelCatalog struct {
+	specs []stateplugins.PluginPanelSpec
 }
 
-func registerCollabContractPanel(reg *stateplugins.Registry, id, kind, title string) func() {
-	plug := &stubPanelPersistencePlugin{
-		id: id,
-		specs: []stateplugins.PluginPanelSpec{
-			{Kind: kind, Title: title, Icon: icons.Sparkles},
-		},
+func newLegacyPanelTestCatalog(withBrowser bool) *legacyPanelCatalog {
+	cat := &legacyPanelCatalog{}
+	if withBrowser {
+		cat.specs = append(cat.specs, stateplugins.PluginPanelSpec{
+			Kind:  "browser",
+			Title: "浏览器",
+			Icon:  icons.Globe,
+		})
 	}
-	return reg.RegisterExternalContributor(stateplugins.ExternalContributor{
-		ID:          id,
-		Contributor: plug,
+	return cat
+}
+
+func (c *legacyPanelCatalog) add(kind, title string) {
+	c.specs = append(c.specs, stateplugins.PluginPanelSpec{
+		Kind:  kind,
+		Title: title,
+		Icon:  icons.Sparkles,
 	})
 }
 
+func (c *legacyPanelCatalog) host() *Host {
+	return &Host{
+		PluginSlotsHost: PluginSlotsHost{
+			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
+				return c.specs
+			},
+		},
+	}
+}
+
 func TestRestoreLegacyCollabPanelKindsImmediateAndPreservesActiveFocus(t *testing.T) {
-	reg := newLegacyPanelTestRegistry(t, true)
-	registerCollabContractPanel(reg, "plume.side-chat", "ext:plume.side-chat:side-chat", "侧边聊天")
-	registerCollabContractPanel(reg, "plume.subagents", "ext:plume.subagents:subagents", "子智能体")
+	cat := newLegacyPanelTestCatalog(true)
+	cat.add("ext:plume.side-chat:side-chat", "侧边聊天")
+	cat.add("ext:plume.subagents:subagents", "子智能体")
 
 	a := &state.App{
 		CurrentID: "s-imm",
@@ -66,12 +67,9 @@ func TestRestoreLegacyCollabPanelKindsImmediateAndPreservesActiveFocus(t *testin
 				},
 			},
 		},
-		RT: &state.Runtime{
-			Ext: &state.ExtensionHub{Plugins: reg},
-		},
 	}
 
-	RestoreSessionPanelState(a, &Host{}, "s-imm")
+	RestoreSessionPanelState(a, cat.host(), "s-imm")
 
 	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 4 {
 		t.Fatalf("所有 4 个面板应立即可用并展开，实际 open=%v tabs=%d", a.Panels.PanelOpen, len(a.Panels.PanelTabs))
@@ -102,13 +100,10 @@ func TestRestoreLegacyCollabPanelKindsDeferredRehydrationPreservesFocus(t *testi
 	pw := prefs.NewWriter(dir, nil)
 	t.Cleanup(pw.Close)
 
-	reg := newLegacyPanelTestRegistry(t, true)
+	cat := newLegacyPanelTestCatalog(true)
 	syncCount := 0
-	h := &Host{
-		WindowChromeHost: WindowChromeHost{
-			SyncStageGeometry: func() { syncCount++ },
-		},
-	}
+	h := cat.host()
+	h.SyncStageGeometry = func() { syncCount++ }
 
 	a := &state.App{
 		CurrentID: "s-cold",
@@ -127,7 +122,6 @@ func TestRestoreLegacyCollabPanelKindsDeferredRehydrationPreservesFocus(t *testi
 		},
 		RT: &state.Runtime{
 			Data: &state.DataHub{PrefsWriter: pw},
-			Ext:  &state.ExtensionHub{Plugins: reg},
 		},
 	}
 
@@ -150,7 +144,7 @@ func TestRestoreLegacyCollabPanelKindsDeferredRehydrationPreservesFocus(t *testi
 	}
 
 	// 2. 等待目录就绪期间触发中间保存，不得抹掉延迟面板且落盘应已是规范新键。
-	SyncCurrentSessionPanelPersistence(a)
+	SyncCurrentSessionPanelPersistenceWithHost(a, h)
 	persisted := a.Prefs.PanelSessions["s-cold"]
 	if len(persisted.Tabs) != 3 ||
 		persisted.Tabs[0].Kind != "browser" ||
@@ -160,7 +154,7 @@ func TestRestoreLegacyCollabPanelKindsDeferredRehydrationPreservesFocus(t *testi
 	}
 
 	// 3. 非激活项 subagents 先就绪：仅追加标签，不抢占待激活的 side-chat 焦点。
-	registerCollabContractPanel(reg, "plume.subagents", "ext:plume.subagents:subagents", "子智能体")
+	cat.add("ext:plume.subagents:subagents", "子智能体")
 	if !RehydrateDeferredPluginPanels(a, h, "s-cold") {
 		t.Fatal("plume.subagents 就绪后 RehydrateDeferredPluginPanels 应返回 true")
 	}
@@ -173,7 +167,7 @@ func TestRestoreLegacyCollabPanelKindsDeferredRehydrationPreservesFocus(t *testi
 	}
 
 	// 4. 原激活项 side-chat 就绪：完整复水并恢复焦点至 ext:plume.side-chat:side-chat。
-	registerCollabContractPanel(reg, "plume.side-chat", "ext:plume.side-chat:side-chat", "侧边聊天")
+	cat.add("ext:plume.side-chat:side-chat", "侧边聊天")
 	if !RehydrateDeferredPluginPanels(a, h, "s-cold") {
 		t.Fatal("plume.side-chat 就绪后 RehydrateDeferredPluginPanels 应返回 true")
 	}
@@ -194,7 +188,8 @@ func TestRestoreLegacyCollabPanelKindsDeferredRehydrationPreservesFocus(t *testi
 }
 
 func TestRestoreOnlyLegacyCollabTabOpensOnDeferredRehydrate(t *testing.T) {
-	reg := newLegacyPanelTestRegistry(t, false)
+	cat := newLegacyPanelTestCatalog(false)
+	h := cat.host()
 	a := &state.App{
 		CurrentID: "s-only",
 		Prefs: state.Preferences{
@@ -208,17 +203,14 @@ func TestRestoreOnlyLegacyCollabTabOpensOnDeferredRehydrate(t *testing.T) {
 				},
 			},
 		},
-		RT: &state.Runtime{
-			Ext: &state.ExtensionHub{Plugins: reg},
-		},
 	}
 
-	RestoreSessionPanelState(a, &Host{}, "s-only")
+	RestoreSessionPanelState(a, h, "s-only")
 	if a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 0 {
 		t.Fatalf("唯一延迟面板未就绪前不应展开空面板，实际 open=%v tabs=%d", a.Panels.PanelOpen, len(a.Panels.PanelTabs))
 	}
-	registerCollabContractPanel(reg, "plume.subagents", "ext:plume.subagents:subagents", "子智能体")
-	if !RehydrateDeferredPluginPanels(a, &Host{}, "s-only") {
+	cat.add("ext:plume.subagents:subagents", "子智能体")
+	if !RehydrateDeferredPluginPanels(a, h, "s-only") {
 		t.Fatal("plume.subagents 就绪后应完成复水")
 	}
 	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 1 {
@@ -230,9 +222,9 @@ func TestRestoreOnlyLegacyCollabTabOpensOnDeferredRehydrate(t *testing.T) {
 }
 
 func TestRehydrateDeferredPluginPanelsNormalizesInMemoryLegacyEntries(t *testing.T) {
-	reg := newLegacyPanelTestRegistry(t, true)
-	registerCollabContractPanel(reg, "plume.side-chat", "ext:plume.side-chat:side-chat", "侧边聊天")
-	registerCollabContractPanel(reg, "plume.subagents", "ext:plume.subagents:subagents", "子智能体")
+	cat := newLegacyPanelTestCatalog(true)
+	cat.add("ext:plume.side-chat:side-chat", "侧边聊天")
+	cat.add("ext:plume.subagents:subagents", "子智能体")
 
 	browserTab := &state.PanelTab{Id: 1, Kind: state.PanelTabKind("browser"), Title: "浏览器"}
 	a := &state.App{
@@ -256,12 +248,9 @@ func TestRehydrateDeferredPluginPanelsNormalizesInMemoryLegacyEntries(t *testing
 				},
 			},
 		},
-		RT: &state.Runtime{
-			Ext: &state.ExtensionHub{Plugins: reg},
-		},
 	}
 
-	if !RehydrateDeferredPluginPanels(a, &Host{}, "s-mem-def") {
+	if !RehydrateDeferredPluginPanels(a, cat.host(), "s-mem-def") {
 		t.Fatal("内存旧 DeferredTabs 应归一化并完成复水")
 	}
 	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 3 {
@@ -279,8 +268,8 @@ func TestRehydrateDeferredPluginPanelsNormalizesInMemoryLegacyEntries(t *testing
 
 func TestRestoreLegacyAndCanonicalDuplicateTabsDeduplicatesAndKeepsFocus(t *testing.T) {
 	t.Run("immediate_dedupe_keeps_active_focus", func(t *testing.T) {
-		reg := newLegacyPanelTestRegistry(t, false)
-		registerCollabContractPanel(reg, "plume.side-chat", "ext:plume.side-chat:side-chat", "侧边聊天")
+		cat := newLegacyPanelTestCatalog(false)
+		cat.add("ext:plume.side-chat:side-chat", "侧边聊天")
 		a := &state.App{
 			CurrentID: "s-dup-imm",
 			Prefs: state.Preferences{
@@ -296,9 +285,8 @@ func TestRestoreLegacyAndCanonicalDuplicateTabsDeduplicatesAndKeepsFocus(t *test
 					},
 				},
 			},
-			RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		}
-		RestoreSessionPanelState(a, &Host{}, "s-dup-imm")
+		RestoreSessionPanelState(a, cat.host(), "s-dup-imm")
 		if len(a.Panels.PanelTabs) != 2 {
 			t.Fatalf("重复单实例协作面板应去重为 2 个标签，实际=%d", len(a.Panels.PanelTabs))
 		}
@@ -308,7 +296,8 @@ func TestRestoreLegacyAndCanonicalDuplicateTabsDeduplicatesAndKeepsFocus(t *test
 	})
 
 	t.Run("deferred_dedupe_keeps_active_focus", func(t *testing.T) {
-		reg := newLegacyPanelTestRegistry(t, false)
+		cat := newLegacyPanelTestCatalog(false)
+		h := cat.host()
 		a := &state.App{
 			CurrentID: "s-dup-def",
 			Prefs: state.Preferences{
@@ -324,15 +313,14 @@ func TestRestoreLegacyAndCanonicalDuplicateTabsDeduplicatesAndKeepsFocus(t *test
 					},
 				},
 			},
-			RT: &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 		}
-		RestoreSessionPanelState(a, &Host{}, "s-dup-def")
+		RestoreSessionPanelState(a, h, "s-dup-def")
 		st := a.Panels.SessionPanels["s-dup-def"]
 		if st == nil || len(st.DeferredTabs) != 1 || st.DeferredActive != "ext:plume.side-chat:side-chat" {
 			t.Fatalf("延迟队列应去重且保留 DeferredActive，实际=%+v", st)
 		}
-		registerCollabContractPanel(reg, "plume.side-chat", "ext:plume.side-chat:side-chat", "侧边聊天")
-		if !RehydrateDeferredPluginPanels(a, &Host{}, "s-dup-def") {
+		cat.add("ext:plume.side-chat:side-chat", "侧边聊天")
+		if !RehydrateDeferredPluginPanels(a, h, "s-dup-def") {
 			t.Fatal("复水应返回 true")
 		}
 		if len(a.Panels.PanelTabs) != 2 {
@@ -368,15 +356,15 @@ func TestRestartFromLegacyPreferencesJSONDiskToDeferredRehydrate(t *testing.T) {
 		t.Fatalf("加载并升级偏好失败: %v", err)
 	}
 
-	reg := newLegacyPanelTestRegistry(t, true)
+	cat := newLegacyPanelTestCatalog(true)
+	h := cat.host()
 	a := &state.App{
 		CurrentID: "s-restart",
 		Prefs:     loaded,
-		RT:        &state.Runtime{Ext: &state.ExtensionHub{Plugins: reg}},
 	}
 
 	// 重启后外部/纯契约插件尚未注册：browser 立即恢复，side-chat/subagents 进入延迟复水队列。
-	RestoreSessionPanelState(a, &Host{}, "s-restart")
+	RestoreSessionPanelState(a, h, "s-restart")
 	if len(a.Panels.PanelTabs) != 1 || a.Panels.PanelTabs[0].Kind != state.PanelTabKind("browser") {
 		t.Fatalf("重启初态应先恢复 browser，实际=%+v", a.Panels.PanelTabs)
 	}
@@ -386,9 +374,9 @@ func TestRestartFromLegacyPreferencesJSONDiskToDeferredRehydrate(t *testing.T) {
 	}
 
 	// 目录就绪后统一补恢复并切回原激活标签 side-chat。
-	registerCollabContractPanel(reg, "plume.side-chat", "ext:plume.side-chat:side-chat", "侧边聊天")
-	registerCollabContractPanel(reg, "plume.subagents", "ext:plume.subagents:subagents", "子智能体")
-	if !RehydrateDeferredPluginPanels(a, &Host{}, "s-restart") {
+	cat.add("ext:plume.side-chat:side-chat", "侧边聊天")
+	cat.add("ext:plume.subagents:subagents", "子智能体")
+	if !RehydrateDeferredPluginPanels(a, h, "s-restart") {
 		t.Fatal("目录就绪后应完成延迟复水")
 	}
 	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 3 {

@@ -12,6 +12,7 @@ P = "github.com/wJiaaa/plume/pkg"
 ESBUILD_PREFIX = "github.com/evanw/esbuild"
 AUTOMATION_PKG = "github.com/egoist/mygo/plugins/automation"
 FIXTURE_ROOT = "example.invalid/plume-fixture"
+RETIRED_SHELL_BUILTIN_PREFIX = "plume/internal/app/shell/builtin"
 
 SDK_PKGS = frozenset({
     f"{P}/internal/manifestcheck",
@@ -47,8 +48,10 @@ ALLOWED_E2E_DIRECT = frozenset({
     AUTOMATION_PKG,
 })
 
-# 经批准的纯契约内置插件包白名单（仅限 plume/internal/plugin/builtin/**）：
-# 放行其直引 pkg/{pluginsdk,pluginapi,uischema}，并在非空时放行桌面普通/E2E 传递依赖中的 pkg/pluginsdk。
+# 经批准的纯契约内置插件包白名单（仅限 plume/internal/plugin/builtin/**，双向紧致校验）：
+# 正向：仓库中任何直接导入 pkg/pluginsdk 的 plume/internal/** 包必须属于本白名单；
+# 反向：白名单每项必须实际存在于 seen_pkgs 且在三端并集中直接导入 pkg/pluginsdk（零幽灵包、零过期残留）；
+# 放行白名单包直引 pkg/{pluginsdk,pluginapi,uischema}，并在非空时放行桌面普通/E2E 传递依赖中的 pkg/pluginsdk。
 APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
     "plume/internal/plugin/builtin/collab/review",
     "plume/internal/plugin/builtin/collab/sessions",
@@ -560,7 +563,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
     },
     "app/shell": {
         "": frozenset({
-            "builtin",
             "pluginui",
             "screenhost",
             "sessionctl",
@@ -572,17 +574,22 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "sessionctl",
             "turnhost",
             "turnhost/sessionops",
-            "builtin",
         }),
-        "sessionctl": frozenset({"builtin", "turnhost/sessionops"}),
+        "sessionctl": frozenset({"turnhost/sessionops"}),
         "turnhost": frozenset({"turnhost/marketops", "turnhost/sessionops"}),
-        "builtin": frozenset({"builtin/*"}),
     },
 }
 
 
+def is_retired_shell_builtin_package(pkg: str) -> bool:
+    """判定包路径是否落入已永久退役的旧式内置插件目录 plume/internal/app/shell/builtin/...。"""
+    return pkg == RETIRED_SHELL_BUILTIN_PREFIX or pkg.startswith(RETIRED_SHELL_BUILTIN_PREFIX + "/")
+
+
 def classify_package(pkg: str) -> tuple[str, str, str] | None:
-    """将项目包路径归类为 (tier, domain, rel_path)；未匹配任何已知域则返回 None（默认拒绝）。"""
+    """将项目包路径归类为 (tier, domain, rel_path)；未匹配任何已知域或属已退役目录则返回 None（默认拒绝）。"""
+    if is_retired_shell_builtin_package(pkg):
+        return None
     if pkg == "plume":
         return ("A", "root", "")
     if pkg == f"{P}/pluginapi":
@@ -691,12 +698,22 @@ def is_approved_builtin_contract_dep(imp_path: str, dep: str) -> bool:
 def check_dependency_edge(imp_path: str, dep: str) -> list[str]:
     """校验单条直接导入边（覆盖全局红线、Tier A 精确白名单、Tier B 默认拒绝与同域 DAG、第三方库红线）。"""
     errs: list[str] = []
+    if is_retired_shell_builtin_package(imp_path):
+        return [
+            f"禁止存在已永久退役的旧式内置插件包（须走 plume/internal/plugin/builtin 纯契约轨道）: {imp_path}"
+        ]
     src_cls = classify_package(imp_path)
     if src_cls is None:
         return [f"未知或未分类生产包（默认拒绝）: {imp_path}"]
     src_tier, src_domain, src_rel = src_cls
     if src_tier == "A" and imp_path not in ALLOWED_MATRIX:
         return [f"未列入 Tier A 精确生产依赖白名单的包: {imp_path}"]
+
+    if is_retired_shell_builtin_package(dep):
+        errs.append(
+            f"{imp_path} 禁止导入已永久退役的旧式内置插件包（须走 plume/internal/plugin/builtin 纯契约轨道）: {dep}"
+        )
+        return errs
 
     if dep == "plume":
         errs.append(f"{imp_path} 禁止反向依赖根包 plume")
@@ -815,6 +832,12 @@ def check_package_object(obj: dict, expected_mod: str) -> tuple[list[str], set[s
         errs.append(f"包 {imp_path} 所属 module={mod!r} 与预期 {expected_mod!r} 不符")
     if not go_files:
         errs.append(f"包 {imp_path} 不含任何生产 GoFiles")
+
+    if is_retired_shell_builtin_package(imp_path):
+        errs.append(
+            f"禁止存在已永久退役的旧式内置插件包（须走 plume/internal/plugin/builtin 纯契约轨道）: {imp_path}"
+        )
+        return errs, proj_used
 
     src_cls = classify_package(imp_path)
     if src_cls is None:
@@ -941,6 +964,51 @@ def check_e2e_root_packages(objs: list[dict], platform: str) -> tuple[list[str],
         if is_project_import(dep):
             proj_used.add(dep)
     return errs, proj_used
+
+
+def check_builtin_contract_plugin_pkgs(
+    seen_pkgs: set[str],
+    actual_union: dict[str, set[str]],
+) -> tuple[list[str], set[str]]:
+    """对 APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS 执行双向紧致集合校验。
+
+    正向：仓库中任何直接导入 github.com/wJiaaa/plume/pkg/pluginsdk 的 plume/internal/** 包必须属于白名单；
+    反向：白名单中登记的每个包必须实际存在于 seen_pkgs（零幽灵包）且在 actual_union[pkg] 中直接导入 pkg/pluginsdk（零过期残留）。
+    """
+    sdk_pkg = f"{P}/pluginsdk"
+    errs: list[str] = []
+    failed_pkgs: set[str] = set()
+
+    for pkg in sorted(seen_pkgs):
+        if not pkg.startswith("plume/internal/"):
+            continue
+        deps = actual_union.get(pkg, set())
+        imports_sdk = sdk_pkg in deps or any(d.startswith(sdk_pkg + "/") for d in deps)
+        if imports_sdk and pkg not in APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS:
+            failed_pkgs.add(pkg)
+            errs.append(
+                f"未列入 APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS 的内部包禁止直接导入 {sdk_pkg}: {pkg}"
+            )
+
+    for pkg in sorted(APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS):
+        if not pkg.startswith("plume/internal/plugin/builtin/"):
+            failed_pkgs.add(pkg)
+            errs.append(
+                f"APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS 仅允许登记 plume/internal/plugin/builtin/** 包: {pkg}"
+            )
+            continue
+        if pkg not in seen_pkgs:
+            errs.append(
+                f"APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS 存在已删除/不存在的幽灵包（请移除）: {pkg}"
+            )
+            continue
+        if sdk_pkg not in actual_union.get(pkg, set()):
+            failed_pkgs.add(pkg)
+            errs.append(
+                f"APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS 存在过期残留条目（未实际导入 {sdk_pkg}，请移除）: {pkg}"
+            )
+
+    return errs, failed_pkgs
 
 
 def check_tier_a_strict_matrix(
@@ -1144,11 +1212,16 @@ def main(argv=None) -> int:
             for err in check_e2e_deps(derived_e2e, plat):
                 add_error(err)
 
-    if not args.no_strict_matrix and all_lists_nonempty:
-        strict_errs, strict_failed = check_tier_a_strict_matrix(seen_pkgs, actual_union)
-        pkg_failed.update(strict_failed)
-        for err in strict_errs:
+    if all_lists_nonempty:
+        contract_errs, contract_failed = check_builtin_contract_plugin_pkgs(seen_pkgs, actual_union)
+        pkg_failed.update(contract_failed)
+        for err in contract_errs:
             add_error(err)
+        if not args.no_strict_matrix:
+            strict_errs, strict_failed = check_tier_a_strict_matrix(seen_pkgs, actual_union)
+            pkg_failed.update(strict_failed)
+            for err in strict_errs:
+                add_error(err)
 
     tier_a_count = 0
     tier_b_count = 0

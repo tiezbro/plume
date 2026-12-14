@@ -98,16 +98,16 @@ func BuildHumanRequester(a *state.App, h *Host, sessionID string) workflow.Human
 		case resp := <-respCh:
 			return resp, nil
 		case <-timer.C:
-			removePendingHumanRequest(a, req.ID)
+			removePendingHumanRequest(a, h, req.ID)
 			return workflow.HumanResponse{Expired: true}, nil
 		case <-ctx.Done():
-			removePendingHumanRequest(a, req.ID)
+			removePendingHumanRequest(a, h, req.ID)
 			return workflow.HumanResponse{}, ctx.Err()
 		}
 	}
 }
 
-func removePendingHumanRequest(a *state.App, id string) {
+func removePendingHumanRequest(a *state.App, h *Host, id string) {
 	if a == nil || !a.RT.HasDispatch() {
 		return
 	}
@@ -121,8 +121,8 @@ func removePendingHumanRequest(a *state.App, id string) {
 			pa.SettleOnce.Do(func() { pa.Answering = true })
 			a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
 			a.ClearCollapsedApprovalID(id)
-			if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-				a.RT.Ext.Plugins.CleanupRequestCard(id)
+			if h != nil && h.CleanupRequestCard != nil {
+				h.CleanupRequestCard(id)
 			}
 			break
 		}
@@ -136,13 +136,13 @@ func removePendingHumanRequest(a *state.App, id string) {
 }
 
 // ResolveAskUser 将用户在 ask_user 卡片上的作答送回等待中的工具协程。
-func ResolveAskUser(a *state.App, id string, reply statewf.AskUserReply) {
+func ResolveAskUser(a *state.App, h *Host, id string, reply statewf.AskUserReply) {
 	raw, _ := json.Marshal(reply)
-	settleHumanRequest(a, id, workflow.HumanResponse{Payload: raw, Declined: reply.Declined, Expired: reply.Expired})
+	settleHumanRequest(a, h, id, workflow.HumanResponse{Payload: raw, Declined: reply.Declined, Expired: reply.Expired})
 }
 
 // ResolvePlanApproval 将用户在计划审批卡上的决策（接受/自动/新会话/修订/拒绝）送回等待中的 submit_plan。
-func ResolvePlanApproval(a *state.App, id string, reply statewf.PlanReply) {
+func ResolvePlanApproval(a *state.App, h *Host, id string, reply statewf.PlanReply) {
 	stewardActive := false
 	if a != nil {
 		for _, pending := range a.AgentRuntime.Approvals {
@@ -187,7 +187,7 @@ func ResolvePlanApproval(a *state.App, id string, reply statewf.PlanReply) {
 		}
 	}
 	raw, _ := json.Marshal(reply)
-	settleHumanRequest(a, id, workflow.HumanResponse{Payload: raw, Declined: reply.Declined, Expired: reply.Expired})
+	settleHumanRequest(a, h, id, workflow.HumanResponse{Payload: raw, Declined: reply.Declined, Expired: reply.Expired})
 }
 
 func applyHandoffEnableAutoOverride(a *state.App, reqID string) {
@@ -210,7 +210,7 @@ func applyHandoffEnableAutoOverride(a *state.App, reqID string) {
 	}
 }
 
-func settleHumanRequest(a *state.App, id string, resp workflow.HumanResponse) {
+func settleHumanRequest(a *state.App, h *Host, id string, resp workflow.HumanResponse) {
 	if a == nil {
 		return
 	}
@@ -228,8 +228,8 @@ func settleHumanRequest(a *state.App, id string, resp workflow.HumanResponse) {
 		}
 		a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
 		a.ClearCollapsedApprovalID(id)
-		if a.RT != nil && a.RT.Ext != nil && a.RT.Ext.Plugins != nil {
-			a.RT.Ext.Plugins.CleanupRequestCard(id)
+		if h != nil && h.CleanupRequestCard != nil {
+			h.CleanupRequestCard(id)
 		}
 		resp.AnsweredBy = pa.AnsweredBy
 		if pa.HumanRespCh != nil {

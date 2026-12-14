@@ -132,10 +132,10 @@ func (a *view) syncSectionLifecycle(open bool, sec state.SettingsSectionID) {
 }
 
 func (a *view) externalSettingsNavEntries(m locales.Messages) []stateplugins.SettingsNavEntry {
-	if a.rt == nil || a.rt.Ext == nil || a.rt.Ext.Plugins == nil {
-		return nil
+	if p := a.pluginSlots(); p != nil && p.SettingsNavEntries != nil {
+		return p.SettingsNavEntries(m)
 	}
-	return a.rt.Ext.Plugins.SettingsNavEntries(m)
+	return nil
 }
 
 func (a *view) externalSettingsNavByGroup(m locales.Messages) map[string][]stateplugins.SettingsNavEntry {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -20,6 +21,7 @@ import (
 	"plume/internal/app/state/environment"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -28,11 +30,27 @@ func (a *ExternalUIAdapter) BuildSettingsBody(_ locales.Messages) {
 	a.BuildPluginSettingsBody("")
 }
 
-// HasPluginSettings 报告目标外部插件是否声明了 HTML 设置槽位、原生设置槽位或已发布原生轻设置表单。
+// HasPluginSettings 以 O(1) 预编译索引报告目标外部插件是否声明了 HTML/原生设置槽位或已发布原生轻设置表单。
 func (a *ExternalUIAdapter) HasPluginSettings(pluginID string) bool {
-	return len(a.slotsByKind(pluginapi.UISlotSettings, pluginID)) > 0 ||
-		len(a.slotsByKind(pluginapi.UISlotNativeSettings, pluginID)) > 0 ||
-		len(a.nativeSurfacesBySlot(uischema.SlotNativeSettings, pluginID)) > 0
+	if a == nil {
+		return false
+	}
+	if snap := a.catalogSnapshot(); snap != nil {
+		if pluginID == "" {
+			if len(snap.hasSettingsPlugin) > 0 {
+				return true
+			}
+		} else if snap.hasSettingsPlugin[pluginID] {
+			return true
+		}
+	}
+	if surfSnap := a.surfaceSnapshot(); surfSnap != nil {
+		if pluginID == "" {
+			return len(surfSnap.nativeSettingsPlugins) > 0
+		}
+		return surfSnap.nativeSettingsPlugins[pluginID]
+	}
+	return false
 }
 
 // BuildPluginSettingsBody 渲染指定外部插件（pluginID 为空则全部）的 HTML 设置页与原生轻设置表单。
@@ -53,38 +71,22 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 	})
 }
 
-// EnvironmentSections 将外部插件发布的 env_section 原生快照映射为环境卡片标准分区列表。
-func (a *ExternalUIAdapter) EnvironmentSections(_ stateplugins.EnvironmentSectionReq, _ locales.Messages) (out []environment.SectionSnapshot) {
-	for _, item := range a.nativeSurfacesBySlot(uischema.SlotEnvSection, "") {
-		surf, place := item, cmp.Or(envPositionMap[item.Document.EffectivePosition()], environment.PlaceBackground)
-		out = append(out, environment.SectionSnapshot{
-			ID: environment.SectionID(externalSlotKey(surf.Owner, surf.Document.ID)), Place: place,
-			Order: surf.Document.Priority, Label: firstNonEmptyStr(surf.Document.Title, surf.OwnerName, surf.Owner),
-			HasContent: len(surf.Document.Nodes) > 0 || strings.TrimSpace(surf.Document.Subtitle) != "",
-			Render: func() {
-				if a.cfg.Surfaces != nil {
-					a.cfg.Surfaces.BuildSurfaceCard(surf)
-				}
-			},
-		})
+// EnvironmentSections 返回预编译只读的环境卡片外部插件分区列表；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) EnvironmentSections(_ stateplugins.EnvironmentSectionReq, _ locales.Messages) []environment.SectionSnapshot {
+	surfSnap := a.surfaceSnapshot()
+	if surfSnap == nil || len(surfSnap.envSections) == 0 {
+		return nil
 	}
-	return out
+	return surfSnap.envSections
 }
 
-// SessionBadges 返回外部插件通过 session_mark 轻槽位发布的会话角标（row:<sessionID> 交由 sidebar/rail 直读 PluginSurfaceStore 渲染）。
-func (a *ExternalUIAdapter) SessionBadges(_ stateplugins.SidebarSessionReq, _ locales.Messages) (out []stateplugins.SidebarBadge) {
-	for _, surf := range a.nativeSurfacesBySlot(uischema.SlotSessionMark, "") {
-		if strings.HasPrefix(surf.Document.ID, "row:") {
-			continue
-		}
-		if lbl := firstNonEmptyStr(surf.Document.Badge, surf.Document.Title); lbl != "" {
-			out = append(out, stateplugins.SidebarBadge{
-				Key: externalSlotKey(surf.Owner, surf.Document.ID), Label: lbl, Tooltip: surf.Document.Tooltip,
-				Icon: resolveSlotIcon(surf.Document.Icon), Color: theme.Reader().Peek().Accent,
-			})
-		}
+// SessionBadges 返回预编译只读的外部插件会话角标列表（按主题 Accent 与表面版本缓存）；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) SessionBadges(_ stateplugins.SidebarSessionReq, _ locales.Messages) []stateplugins.SidebarBadge {
+	surfSnap := a.surfaceSnapshot()
+	if surfSnap == nil || len(surfSnap.sessionBadges) == 0 {
+		return nil
 	}
-	return out
+	return surfSnap.sessionBadges
 }
 
 // SessionMenuItems 返回外部插件声明的 session_menu_item 上下文菜单条目，点击经 ui.rpc "slot.invoke" 路由。
@@ -105,10 +107,15 @@ func (*ExternalUIAdapter) InterceptSessionClick(_ string, _ ui.Modifiers) bool {
 	return false
 }
 
-// MatchRequestCard 报告是否有外部插件声明接管目标审批/人工提问卡片（request_card）。
-func (a *ExternalUIAdapter) MatchRequestCard(req stateplugins.RequestCardReq) bool {
+// HasRequestCard 以 O(1) 预编译索引报告是否有外部插件声明接管目标审批/人工提问卡片（request_card）。
+func (a *ExternalUIAdapter) HasRequestCard(req stateplugins.RequestCardReq) bool {
 	_, ok := a.matchRequestCard(req)
 	return ok
+}
+
+// MatchRequestCard 报告是否有外部插件声明接管目标审批/人工提问卡片（request_card）。
+func (a *ExternalUIAdapter) MatchRequestCard(req stateplugins.RequestCardReq) bool {
+	return a.HasRequestCard(req)
 }
 
 // BuildRequestCard 渲染外部插件接管的 request_card 隔离 HTML 卡片，挂载失败时回退至 BuildFallback。
@@ -140,10 +147,15 @@ func (a *ExternalUIAdapter) BuildRequestCard(req stateplugins.RequestCardReq) bo
 		ctxRaw, req.Width, req.Height, defaultCardHeight, req.BuildFallback)
 }
 
+// HasCodeBlock 以 O(1) 预编译索引报告是否有外部插件声明接管目标围栏语言的代码块 HTML 渲染（code_block）。
+func (a *ExternalUIAdapter) HasCodeBlock(lang string) bool {
+	_, ok := a.matchCodeBlock(lang)
+	return ok
+}
+
 // MatchCodeBlock 报告是否有外部插件声明接管目标围栏语言的代码块 HTML 渲染（code_block）。
 func (a *ExternalUIAdapter) MatchCodeBlock(req stateplugins.CodeBlockReq) bool {
-	_, ok := a.matchCodeBlock(req.Language)
-	return ok
+	return a.HasCodeBlock(req.Language)
 }
 
 // BuildCodeBlock 渲染外部插件接管的 code_block 隔离 HTML 视图，挂载失败时回退至 BuildFallback。
@@ -164,10 +176,15 @@ func (a *ExternalUIAdapter) BuildCodeBlock(req stateplugins.CodeBlockReq) bool {
 		ctxRaw, req.Width, req.Height, defaultCardHeight, req.BuildFallback)
 }
 
+// HasDocumentViewer 以 O(1) 预编译索引报告是否有外部插件声明接管目标文件扩展名的只读文档查看器（document_viewer）。
+func (a *ExternalUIAdapter) HasDocumentViewer(filePath string) bool {
+	_, ok := a.matchDocumentViewer(filePath)
+	return ok
+}
+
 // MatchDocumentViewer 报告是否有外部插件声明接管目标文件扩展名的只读文档查看器（document_viewer）。
 func (a *ExternalUIAdapter) MatchDocumentViewer(req stateplugins.DocumentViewerReq) bool {
-	_, ok := a.matchDocumentViewer(req.FilePath)
-	return ok
+	return a.HasDocumentViewer(req.FilePath)
 }
 
 // BuildDocumentViewer 渲染外部插件只读文档查看器 HTML 视图，严格绑定 DocumentPath 供 ResolveDocumentFile 校验。
@@ -197,9 +214,10 @@ func (a *ExternalUIAdapter) BuildDocumentViewer(req stateplugins.DocumentViewerR
 		ctxRaw, req.Width, req.Height, 0, req.BuildFallback)
 }
 
-// HasConversationCards 报告当前是否存在已启用的外部插件 conversation_card 对话流富卡片槽位。
+// HasConversationCards 以 O(1) 预编译快照标志报告当前是否存在已启用的外部插件 conversation_card 对话流富卡片槽位。
 func (a *ExternalUIAdapter) HasConversationCards(_ string) bool {
-	return len(a.slotsByKind(pluginapi.UISlotConversationCard, "")) > 0
+	snap := a.catalogSnapshot()
+	return snap != nil && snap.hasConversationCards
 }
 
 // BuildConversationCards 依次渲染全部已启用外部插件声明的 conversation_card 隔离 HTML 卡片。
@@ -270,12 +288,12 @@ func (a *ExternalUIAdapter) BuildNativeSlotForSession(slot uischema.SlotKind, se
 	return a != nil && a.cfg.Surfaces != nil && slot.IsNativeSlot() && a.cfg.Surfaces.BuildSlotForSession(slot, sessionID)
 }
 
-// BuildComposerChips 渲染 composer_chip 原生状态小签（实现 ComposerChipContributor）。
+// BuildComposerChips 渲染 composer_chip 原生状态小签，供侧栏/输入框窄 Host 槽位调用。
 func (a *ExternalUIAdapter) BuildComposerChips(sessionID string) {
 	a.BuildNativeSlotForSession(uischema.SlotComposerChip, sessionID)
 }
 
-// BuildComposerAbove 渲染 composer_above 原生轻状态条（实现 ComposerAboveContributor）。
+// BuildComposerAbove 渲染 composer_above 原生轻状态条，供输入框上方窄 Host 槽位调用。
 func (a *ExternalUIAdapter) BuildComposerAbove(_ locales.Messages, req stateplugins.ComposerAboveReq) {
 	a.BuildNativeSlotForSession(uischema.SlotComposerAbove, req.SessionID)
 }
@@ -315,12 +333,19 @@ func (a *ExternalUIAdapter) BuildDeleteNote(_ string) bool {
 	return a.BuildNativeSlot(uischema.SlotDeleteNote)
 }
 
-// HasWelcomeLine 实现 WelcomeLineContributor：报告当前是否存在已发布或已声明 welcome_line 槽位的外部插件。
+// HasWelcomeLine 基于预编译槽位快照报告当前是否存在已发布或已声明 welcome_line 槽位的插件。
 func (a *ExternalUIAdapter) HasWelcomeLine() bool {
-	return len(a.nativeSurfacesBySlot(uischema.SlotWelcomeLine, "")) > 0 || len(a.slotsByKind(pluginapi.UISlotWelcomeLine, "")) > 0
+	if a == nil {
+		return false
+	}
+	if a.cfg.Surfaces != nil && a.cfg.Surfaces.HasSlot(uischema.SlotWelcomeLine) {
+		return true
+	}
+	snap := a.catalogSnapshot()
+	return snap != nil && snap.hasWelcomeSlot
 }
 
-// CurrentWelcomeLine 实现 WelcomeLineContributor：返回优先级最高的外部 welcome_line 文本；
+// CurrentWelcomeLine 返回优先级最高的插件 welcome_line 文本，供欢迎页窄 Host 槽位渲染；
 // 已声明槽位但尚未首推时返回 ("", false) 以保留占位并触发按需挂载；插件显式推送 Disabled 文档时视为已就绪留空。
 func (a *ExternalUIAdapter) CurrentWelcomeLine(_ string) (string, bool) {
 	surfaces := a.nativeSurfacesBySlot(uischema.SlotWelcomeLine, "")
@@ -338,25 +363,42 @@ func (a *ExternalUIAdapter) CurrentWelcomeLine(_ string) (string, bool) {
 	return "", false
 }
 
-// RefreshWelcomeLine 实现 WelcomeLineContributor：按 (surfaceID, generation) 去重异步触发声明了 welcome_line 槽位的外部插件挂载。
+// RefreshWelcomeLine 按 (surfaceID, generation) 去重异步触发声明了 welcome_line 槽位的插件挂载。
 func (a *ExternalUIAdapter) RefreshWelcomeLine(_ context.Context, _ string) {
 	a.ensureNativeSlotsMounted(a.slotsByKind(pluginapi.UISlotWelcomeLine, ""), pluginapi.UISlotWelcomeLine)
 }
 
 func (a *ExternalUIAdapter) matchRequestCard(req stateplugins.RequestCardReq) (ExternalSlotEntry, bool) {
-	entries := a.slotsByKind(pluginapi.UISlotRequestCard, "")
-	tool, kind := strings.TrimSpace(req.ToolName), strings.TrimSpace(req.Kind)
-	toolPID, toolLocal, hasSlash := strings.Cut(tool, "/")
-	for _, e := range entries {
-		if len(e.Slot.Tools) == 0 {
-			return e, true
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return ExternalSlotEntry{}, false
+	}
+	var best ExternalSlotEntry
+	bestRank := -1
+	consider := func(e ExternalSlotEntry, rank int) {
+		if bestRank < 0 || rank < bestRank {
+			best = e
+			bestRank = rank
 		}
-		for _, t := range e.Slot.Tools {
-			if (tool != "" && (t == tool || (hasSlash && toolPID == e.PluginID && t == toolLocal))) ||
-				(kind != "" && t == kind) {
-				return e, true
-			}
+	}
+	if tool := strings.TrimSpace(req.ToolName); tool != "" {
+		if e, ok := snap.requestCardByTool[tool]; ok {
+			consider(e, snap.requestCardRank[tool])
 		}
+		if e, ok := snap.requestCardByQualifiedTool[tool]; ok {
+			consider(e, snap.requestCardQualifiedRank[tool])
+		}
+	}
+	if kind := strings.TrimSpace(req.Kind); kind != "" {
+		if e, ok := snap.requestCardByTool[kind]; ok {
+			consider(e, snap.requestCardRank[kind])
+		}
+	}
+	if bestRank >= 0 {
+		return best, true
+	}
+	if snap.wildcardRequestCard != nil {
+		return *snap.wildcardRequestCard, true
 	}
 	return ExternalSlotEntry{}, false
 }
@@ -366,14 +408,12 @@ func (a *ExternalUIAdapter) matchCodeBlock(lang string) (ExternalSlotEntry, bool
 	if target == "" {
 		return ExternalSlotEntry{}, false
 	}
-	for _, e := range a.slotsByKind(pluginapi.UISlotCodeBlock, "") {
-		for _, item := range e.Slot.Languages {
-			if strings.EqualFold(strings.TrimSpace(item), target) {
-				return e, true
-			}
-		}
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return ExternalSlotEntry{}, false
 	}
-	return ExternalSlotEntry{}, false
+	e, ok := snap.codeBlockByLang[target]
+	return e, ok
 }
 
 func (a *ExternalUIAdapter) matchDocumentViewer(filePath string) (ExternalSlotEntry, bool) {
@@ -381,22 +421,24 @@ func (a *ExternalUIAdapter) matchDocumentViewer(filePath string) (ExternalSlotEn
 	if ext == "" {
 		return ExternalSlotEntry{}, false
 	}
-	for _, e := range a.slotsByKind(pluginapi.UISlotDocumentViewer, "") {
-		for _, item := range e.Slot.Extensions {
-			if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(item), "."), ext) {
-				return e, true
-			}
-		}
+	snap := a.catalogSnapshot()
+	if snap == nil {
+		return ExternalSlotEntry{}, false
 	}
-	return ExternalSlotEntry{}, false
+	e, ok := snap.docViewerByExt[ext]
+	return e, ok
 }
 
 func (a *ExternalUIAdapter) matchConversationCard(req stateplugins.ConversationCardReq) (ExternalSlotEntry, bool) {
-	entries := a.slotsByKind(pluginapi.UISlotConversationCard, strings.TrimSpace(req.PluginID))
+	pluginID := strings.TrimSpace(req.PluginID)
+	slotID := strings.TrimSpace(req.SlotID)
+	if pluginID != "" && slotID != "" {
+		return a.findSlot(pluginapi.UISlotConversationCard, externalSlotKey(pluginID, slotID))
+	}
+	entries := a.slotsByKind(pluginapi.UISlotConversationCard, pluginID)
 	if len(entries) == 0 {
 		return ExternalSlotEntry{}, false
 	}
-	slotID := strings.TrimSpace(req.SlotID)
 	if slotID == "" {
 		return entries[0], true
 	}
@@ -406,4 +448,144 @@ func (a *ExternalUIAdapter) matchConversationCard(req stateplugins.ConversationC
 		}
 	}
 	return ExternalSlotEntry{}, false
+}
+
+func (a *ExternalUIAdapter) buildSlotSurfaceCache(
+	cat *slotCatalogCache,
+	hasCatVer bool,
+	catVer, catFP, metaVer, invSeq, surfRev uint64,
+	accent s.Color,
+	accentRGBA uint32,
+) *slotSurfaceCache {
+	catKey := catFP
+	if hasCatVer {
+		catKey = catVer
+	}
+	cache := &slotSurfaceCache{
+		catalog:          cat,
+		hasCatalogVer:    hasCatVer,
+		catalogVer:       catVer,
+		catalogFP:        catFP,
+		metaVer:          metaVer,
+		invalidationSeq:  invSeq,
+		surfaceRev:       surfRev,
+		accentRGBA:       accentRGBA,
+		composerAboveSig: fmt.Sprintf("ext:%d:%d", catKey, surfRev),
+	}
+
+	var firstNativeSettings map[string]pluginsurface.Surface
+	if a.cfg.Surfaces != nil {
+		nativeDocs := a.cfg.Surfaces.SurfacesForSlot(uischema.SlotNativeSettings)
+		if len(nativeDocs) > 0 {
+			cache.nativeSettingsPlugins = make(map[string]bool, len(nativeDocs))
+			firstNativeSettings = make(map[string]pluginsurface.Surface, len(nativeDocs))
+			for _, doc := range nativeDocs {
+				cache.nativeSettingsPlugins[doc.Owner] = true
+				if _, exists := firstNativeSettings[doc.Owner]; !exists {
+					firstNativeSettings[doc.Owner] = doc
+				}
+			}
+		}
+		cache.envSections = a.compileEnvSections()
+		cache.sessionBadges = a.compileSessionBadges(accent)
+		cache.railMeters = a.compileRailMeters(cat)
+	}
+	cache.settingsNavEntries = compileSettingsNavEntries(cat, firstNativeSettings)
+	return cache
+}
+
+func compileSettingsNavEntries(
+	cat *slotCatalogCache,
+	firstNativeSettings map[string]pluginsurface.Surface,
+) []stateplugins.SettingsNavEntry {
+	if cat == nil {
+		return nil
+	}
+	var out []stateplugins.SettingsNavEntry
+	seen := make(map[string]struct{})
+	for _, kind := range []pluginapi.UISlotKind{pluginapi.UISlotNativeSettings, pluginapi.UISlotSettings} {
+		for _, e := range cat.byKind[kind] {
+			if e.Slot.SettingsNavGroup == "" {
+				continue
+			}
+			if _, dup := seen[e.PluginID]; dup {
+				continue
+			}
+			seen[e.PluginID] = struct{}{}
+			title := firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID)
+			sub := ""
+			if kind == pluginapi.UISlotNativeSettings {
+				if doc, ok := firstNativeSettings[e.PluginID]; ok {
+					title = firstNonEmptyStr(doc.Document.Title, title)
+					sub = strings.TrimSpace(doc.Document.Subtitle)
+				}
+			}
+			out = append(out, stateplugins.SettingsNavEntry{
+				SectionID: "ext-settings:" + e.PluginID,
+				PluginID:  e.PluginID,
+				GroupID:   string(e.Slot.SettingsNavGroup),
+				Title:     title,
+				Subtitle:  sub,
+				Icon:      resolveSlotIcon(e.Slot.Icon),
+				Order:     e.Slot.Order,
+			})
+		}
+	}
+	slices.SortStableFunc(out, func(x, y stateplugins.SettingsNavEntry) int {
+		return cmp.Or(
+			cmp.Compare(x.Order, y.Order),
+			cmp.Compare(x.Title, y.Title),
+			cmp.Compare(x.PluginID, y.PluginID),
+			cmp.Compare(x.SectionID, y.SectionID),
+		)
+	})
+	return slices.Clip(out)
+}
+
+func (a *ExternalUIAdapter) compileEnvSections() []environment.SectionSnapshot {
+	items := a.cfg.Surfaces.SurfacesForSlot(uischema.SlotEnvSection)
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]environment.SectionSnapshot, 0, len(items))
+	for _, item := range items {
+		surf := item
+		place := cmp.Or(envPositionMap[item.Document.EffectivePosition()], environment.PlaceBackground)
+		out = append(out, environment.SectionSnapshot{
+			ID:         environment.SectionID(externalSlotKey(surf.Owner, surf.Document.ID)),
+			Place:      place,
+			Order:      surf.Document.Priority,
+			Label:      firstNonEmptyStr(surf.Document.Title, surf.OwnerName, surf.Owner),
+			HasContent: len(surf.Document.Nodes) > 0 || strings.TrimSpace(surf.Document.Subtitle) != "",
+			Render: func() {
+				if a.cfg.Surfaces != nil {
+					a.cfg.Surfaces.BuildSurfaceCard(surf)
+				}
+			},
+		})
+	}
+	return slices.Clip(out)
+}
+
+func (a *ExternalUIAdapter) compileSessionBadges(accent s.Color) []stateplugins.SidebarBadge {
+	items := a.cfg.Surfaces.SurfacesForSlot(uischema.SlotSessionMark)
+	if len(items) == 0 {
+		return nil
+	}
+	var out []stateplugins.SidebarBadge
+	for _, surf := range items {
+		if strings.HasPrefix(surf.Document.ID, "row:") {
+			continue
+		}
+		if lbl := firstNonEmptyStr(surf.Document.Badge, surf.Document.Title); lbl != "" {
+			out = append(out, stateplugins.SidebarBadge{
+				Key:     externalSlotKey(surf.Owner, surf.Document.ID),
+				Label:   lbl,
+				Tooltip: surf.Document.Tooltip,
+				Icon:    resolveSlotIcon(surf.Document.Icon),
+				Color:   accent,
+			})
+		}
+	}
+	return slices.Clip(out)
 }
