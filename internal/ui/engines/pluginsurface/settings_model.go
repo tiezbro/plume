@@ -2,7 +2,9 @@
 package pluginsurface
 
 import (
+	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -260,83 +262,68 @@ func extractInlineCommand(text string) string {
 	return fallback
 }
 
-// draftIsDirty 递归比较本地草稿态与文档初始快照，报告是否存在未保存修改。
-func draftIsDirty(nodes []uischema.Node, draft *draftState) bool {
-	if draft == nil {
+type settingsBodyItem struct {
+	key          string
+	progressRun  []uischema.Node
+	singleNode   uischema.Node
+	isProgressGp bool
+}
+
+func buildSettingsBodyItems(nodes []uischema.Node) []settingsBodyItem {
+	if len(nodes) == 0 {
+		return nil
+	}
+	var out []settingsBodyItem
+	counts := make(map[string]int, len(nodes))
+	for i := 0; i < len(nodes); {
+		if nodes[i].Kind == uischema.NodeProgress {
+			j := i + 1
+			for j < len(nodes) && nodes[j].Kind == uischema.NodeProgress {
+				j++
+			}
+			base := fmt.Sprintf("pg:%d", i)
+			counts[base]++
+			key := base
+			if counts[base] > 1 {
+				key = fmt.Sprintf("%s#%d", base, counts[base])
+			}
+			out = append(out, settingsBodyItem{key: key, progressRun: nodes[i:j], isProgressGp: true})
+			i = j
+			continue
+		}
+		base := nodeStructuralKey(nodes[i], i)
+		counts[base]++
+		key := base
+		if counts[base] > 1 {
+			key = fmt.Sprintf("%s#%d", base, counts[base])
+		}
+		out = append(out, settingsBodyItem{key: key, singleNode: nodes[i]})
+		i++
+	}
+	return out
+}
+
+func settingsBodyItemsEqual(a, b []settingsBodyItem) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	for _, n := range nodes {
-		switch n.Kind {
-		case uischema.NodeInput, uischema.NodeShortcut:
-			orig, _ := n.StringValue()
-			if sig := draft.textValues[n.ID]; sig != nil && sig.Get() != orig {
-				return true
-			}
-		case uischema.NodeToggle:
-			orig, _ := n.BoolValue()
-			if sig := draft.boolValues[n.ID]; sig != nil && sig.Get() != orig {
-				return true
-			}
-		case uischema.NodeSelect:
-			orig, _ := n.StringValue()
-			if sig := draft.selectValues[n.ID]; sig != nil && sig.Get() != orig {
-				return true
-			}
-		}
-		if len(n.Children) > 0 && draftIsDirty(n.Children, draft) {
-			return true
+	for i := range a {
+		if a[i].key != b[i].key || a[i].isProgressGp != b[i].isProgressGp ||
+			!reflect.DeepEqual(a[i].singleNode, b[i].singleNode) ||
+			!reflect.DeepEqual(a[i].progressRun, b[i].progressRun) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
-// resetDraftToDoc 将本地草稿态原地还原为文档快照初始值并清空校验错误。
-func resetDraftToDoc(nodes []uischema.Node, draft *draftState) {
-	if draft == nil {
-		return
-	}
-	if draft.textValues == nil {
-		draft.textValues = make(map[string]*ui.Signal[string])
-	}
-	if draft.boolValues == nil {
-		draft.boolValues = make(map[string]*ui.Signal[bool])
-	}
-	if draft.selectValues == nil {
-		draft.selectValues = make(map[string]*ui.Signal[string])
-	}
-	resetDraftNodes(nodes, draft)
-	draft.clearAllErrors()
-}
-
-func resetDraftNodes(nodes []uischema.Node, draft *draftState) {
-	for _, n := range nodes {
-		switch n.Kind {
-		case uischema.NodeInput, uischema.NodeShortcut:
-			orig, _ := n.StringValue()
-			if sig := draft.textValues[n.ID]; sig != nil {
-				sig.Set(orig)
-			} else {
-				draft.textValues[n.ID] = ui.NewSignal(orig)
-			}
-		case uischema.NodeToggle:
-			orig, _ := n.BoolValue()
-			if sig := draft.boolValues[n.ID]; sig != nil {
-				sig.Set(orig)
-			} else {
-				draft.boolValues[n.ID] = ui.NewSignal(orig)
-			}
-		case uischema.NodeSelect:
-			orig, _ := n.StringValue()
-			if sig := draft.selectValues[n.ID]; sig != nil {
-				sig.Set(orig)
-			} else {
-				draft.selectValues[n.ID] = ui.NewSignal(orig)
-			}
-		}
-		if len(n.Children) > 0 {
-			resetDraftNodes(n.Children, draft)
+func findSettingsBodyItem(items []settingsBodyItem, key string) (settingsBodyItem, bool) {
+	for i := range items {
+		if items[i].key == key {
+			return items[i], true
 		}
 	}
+	return settingsBodyItem{}, false
 }
 
 // splitModelKV 识别结构化模型目录 KV 条目（如 "gpt-5-codex · 200k · 思考: low/medium/high"），

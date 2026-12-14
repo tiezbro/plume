@@ -215,10 +215,11 @@ type UIRPCResponse struct {
 	Result json.RawMessage `json:"result"`
 }
 
-// UIPublishBody 是插件发往宿主的 ui.publish 通知载荷（支持原生轻槽位快照与 HTML 增量事件）。
+// UIPublishBody 是插件发往宿主的 ui.publish 通知载荷（支持原生轻槽位快照与 HTML/原生视图增量事件）。
 type UIPublishBody struct {
 	SurfaceID string          `json:"surfaceId"`
 	SlotID    string          `json:"slotId,omitempty"`
+	MountSeq  uint64          `json:"mountSeq,omitempty"`
 	Revision  uint64          `json:"revision,omitempty"`
 	Document  json.RawMessage `json:"document,omitempty"`
 	Event     string          `json:"event,omitempty"`

@@ -32,9 +32,34 @@ func assertCleanReactive(t *testing.T, tt *ui.Tester) {
 }
 
 type recordedSubmission struct {
-	owner string
-	gen   string
-	ev    uischema.ActionEvent
+	owner     string
+	gen       string
+	surfaceID string
+	sessionID string
+	ev        uischema.ActionEvent
+}
+
+func attachTestGestureIssuer(st *State) *int {
+	var count int
+	st.SetGestureIssuer(func(owner, generation, surfaceID, actionID, targetID string) (string, error) {
+		count++
+		return "host-gesture-" + actionID, nil
+	})
+	return &count
+}
+
+func findSingleDraftForDoc(t *testing.T, st *State, owner, docID string) *draftState {
+	t.Helper()
+	var found *draftState
+	for id, d := range st.drafts {
+		if id.owner == owner && id.docID == docID {
+			if found != nil {
+				t.Fatalf("expected single draft for %s/%s, found multiple", owner, docID)
+			}
+			found = d
+		}
+	}
+	return found
 }
 
 func testAllSlotsView(st *State, settingsOwner string, dark bool, rendered *map[string]bool) func() {
@@ -185,10 +210,13 @@ func TestNativeSlotsLightDarkDraftValidationAndActions(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			var submitted []recordedSubmission
 			dataDir := t.TempDir()
-			st := NewState(func(owner, generation string, ev uischema.ActionEvent) error {
-				submitted = append(submitted, recordedSubmission{owner: owner, gen: generation, ev: ev})
+			st := NewState(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
+				submitted = append(submitted, recordedSubmission{
+					owner: owner, gen: generation, surfaceID: surfaceID, sessionID: sessionID, ev: ev,
+				})
 				return nil
 			})
+			attachTestGestureIssuer(st)
 
 			rendered := map[string]bool{}
 			tester := ui.NewTester(testAllSlotsView(st, "fixture.ui", dark, &rendered), 1240, 1400)
@@ -353,7 +381,11 @@ func TestNativeSlotsLightDarkDraftValidationAndActions(t *testing.T) {
 			}
 
 			// 旧代际拒投。
-			if err := st.SubmitActionForGeneration("fixture.ui", "g0-stale", "card_1", "ack"); err == nil {
+			staleGenSurf := Surface{
+				Owner: "fixture.ui", Generation: "g0-stale", Revision: 1,
+				Document: uischema.Document{SchemaVersion: uischema.SchemaVersion, Slot: uischema.SlotComposerAbove, ID: "card_1"},
+			}
+			if err := st.SubmitActionForRevision(staleGenSurf, "", "ack"); err == nil {
 				t.Fatal("stale generation submission must be rejected")
 			}
 			if len(submitted) != 3 {
@@ -380,8 +412,13 @@ func TestNativeSlotsLightDarkDraftValidationAndActions(t *testing.T) {
 			}
 
 			// 必填文本置空白提交：本地拦截并响应式显示内联与汇总错误提示。
-			draft := st.drafts[draftKey("fixture.ui", "form_1")]
-			draft.textValues["keyword"].Set("  \t ")
+			draft := findSingleDraftForDoc(t, st, "fixture.ui", "form_1")
+			if draft == nil {
+				t.Fatal("expected mounted draft for form_1")
+			}
+			kwKey := draftFieldKey{id: "keyword", kind: uischema.NodeInput}
+			draft.fields[kwKey].textSig.Set("  \t ")
+			draft.markFieldEdited(kwKey)
 			tester.Frame()
 			if err := tester.Click("应用过滤"); err != nil {
 				t.Fatalf("click invalid form submit failed: %v", err)
@@ -395,7 +432,11 @@ func TestNativeSlotsLightDarkDraftValidationAndActions(t *testing.T) {
 			}
 
 			// native_settings 提交且绝不触碰 preferences.json。
-			if err := st.SubmitAction("fixture.ui", "settings_1", "save"); err != nil {
+			settingsSurf := Surface{
+				Owner: "fixture.ui", Generation: "g1", Revision: 4,
+				Document: uischema.Document{SchemaVersion: uischema.SchemaVersion, Slot: uischema.SlotNativeSettings, ID: "settings_1"},
+			}
+			if err := st.SubmitActionForRevision(settingsSurf, "", "save"); err != nil {
 				t.Fatalf("settings submit failed: %v", err)
 			}
 			if len(submitted) != 5 || string(submitted[4].ev.Values["compact"]) != "false" {
@@ -420,7 +461,11 @@ func TestNativeSlotsLightDarkDraftValidationAndActions(t *testing.T) {
 			if tester.HasText("插件 · 示例插件") || len(st.drafts) != 0 {
 				t.Fatalf("clearing surfaces must remove all slots and drafts: texts=%q drafts=%d", tester.Texts(), len(st.drafts))
 			}
-			if err := st.SubmitAction("fixture.ui", "form_1", "apply"); err == nil {
+			clearedForm := Surface{
+				Owner: "fixture.ui", Generation: "g1", Revision: 3,
+				Document: uischema.Document{SchemaVersion: uischema.SchemaVersion, Slot: uischema.SlotComposerAbove, ID: "form_1"},
+			}
+			if err := st.SubmitActionForRevision(clearedForm, "", "apply"); err == nil {
 				t.Fatal("submitting cleared surface must fail")
 			}
 
@@ -437,8 +482,10 @@ func TestAllTwelveNodeKindsAndAttributes(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			var submitted []recordedSubmission
-			st := NewState(func(owner, generation string, ev uischema.ActionEvent) error {
-				submitted = append(submitted, recordedSubmission{owner: owner, gen: generation, ev: ev})
+			st := NewState(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
+				submitted = append(submitted, recordedSubmission{
+					owner: owner, gen: generation, surfaceID: surfaceID, sessionID: sessionID, ev: ev,
+				})
 				return nil
 			})
 
@@ -517,22 +564,23 @@ func TestAllTwelveNodeKindsAndAttributes(t *testing.T) {
 
 			// 禁用按钮点击与直接提交均不得触发回调。
 			_ = tester.Click("禁用动作")
-			if err := st.SubmitAction("fixture.nodes", "all_nodes", "btn_disabled"); err == nil {
+			if err := st.SubmitActionForRevision(surface, "", "btn_disabled"); err == nil {
 				t.Fatal("disabled button submission must fail")
 			}
 			if len(submitted) != 0 {
 				t.Fatalf("disabled button must not submit, got %+v", submitted)
 			}
 
-			// RequiresGesture 按钮无手势直接提交必须被拒，但 UI 真实点击必须自动附带合法手势令牌通过。
-			if err := st.SubmitAction("fixture.nodes", "all_nodes", "btn_gesture"); err == nil {
-				t.Fatal("requiresGesture button without gesture token must fail")
+			// RequiresGesture 按钮未注入宿主手势签发器时必须被拒；注入后 UI 点击通过宿主签发真实手势令牌提交。
+			if err := st.SubmitActionForRevision(surface, "", "btn_gesture"); err == nil {
+				t.Fatal("requiresGesture button without host gesture issuer must fail")
 			}
+			attachTestGestureIssuer(st)
 			if err := tester.Click("手势提交"); err != nil {
 				t.Fatalf("click gesture button failed: %v", err)
 			}
-			if len(submitted) != 1 || submitted[0].ev.GestureToken == "" {
-				t.Fatalf("expected UI click to populate gestureToken, got %+v", submitted)
+			if len(submitted) != 1 || submitted[0].ev.GestureToken != "host-gesture-btn_gesture" {
+				t.Fatalf("expected UI click to use host-issued gestureToken, got %+v", submitted)
 			}
 			rawEv, err := json.Marshal(submitted[0].ev)
 			if err != nil {
@@ -549,8 +597,10 @@ func TestAllTwelveNodeKindsAndAttributes(t *testing.T) {
 
 func TestPluginSurfaceActionUsesDisplayedRevision(t *testing.T) {
 	var submitted []recordedSubmission
-	st := NewState(func(owner, generation string, ev uischema.ActionEvent) error {
-		submitted = append(submitted, recordedSubmission{owner: owner, gen: generation, ev: ev})
+	st := NewState(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
+		submitted = append(submitted, recordedSubmission{
+			owner: owner, gen: generation, surfaceID: surfaceID, sessionID: sessionID, ev: ev,
+		})
 		return nil
 	})
 
@@ -598,7 +648,7 @@ func TestPluginSurfaceActionUsesDisplayedRevision(t *testing.T) {
 	}
 
 	// 直接携带过时 revision=1 提交也必须被拒绝且不触发回调。
-	if err := st.SubmitActionForRevision("fixture.ui", "g1", "card_1", 1, "ack"); err == nil {
+	if err := st.SubmitActionForRevision(makeCard(1, "第 1 版内容")[0], "", "ack"); err == nil {
 		t.Fatal("stale revision=1 submission must be rejected")
 	}
 	if len(submitted) != 0 {

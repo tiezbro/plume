@@ -40,19 +40,19 @@ func (r *blockingMountRuntime) OpenUIAsset(string, string) (io.ReadCloser, int64
 	return nil, 0, false, nil
 }
 
-func (r *blockingMountRuntime) MountUI(ctx context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+func (r *blockingMountRuntime) MountUI(ctx context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
 	r.mountStarted <- req
 	<-ctx.Done()
 	r.mountReturned <- ctx.Err()
-	return nil, ctx.Err()
+	return nil, "", ctx.Err()
 }
 
-func (r *blockingMountRuntime) UnmountUI(_ context.Context, _ string, body pluginapi.UIUnmountBody) error {
+func (r *blockingMountRuntime) UnmountUI(_ context.Context, _ string, _ string, body pluginapi.UIUnmountBody) error {
 	r.unmountCh <- body
 	return nil
 }
 
-func (r *blockingMountRuntime) InvokeUIRPC(context.Context, string, pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+func (r *blockingMountRuntime) InvokeUIRPC(context.Context, string, string, uint64, pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
 	return pluginapi.UIRPCResponse{}, nil
 }
 
@@ -190,17 +190,17 @@ func (r *recordingMountSeqRuntime) OpenUIAsset(string, string) (io.ReadCloser, i
 	return nil, 0, false, nil
 }
 
-func (r *recordingMountSeqRuntime) MountUI(_ context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+func (r *recordingMountSeqRuntime) MountUI(_ context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
 	r.mountCh <- req
-	return json.RawMessage(`{}`), nil
+	return json.RawMessage(`{}`), "inst-seq-1", nil
 }
 
-func (r *recordingMountSeqRuntime) UnmountUI(_ context.Context, _ string, body pluginapi.UIUnmountBody) error {
+func (r *recordingMountSeqRuntime) UnmountUI(_ context.Context, _ string, _ string, body pluginapi.UIUnmountBody) error {
 	r.unmountCh <- body
 	return nil
 }
 
-func (r *recordingMountSeqRuntime) InvokeUIRPC(context.Context, string, pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+func (r *recordingMountSeqRuntime) InvokeUIRPC(context.Context, string, string, uint64, pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
 	return pluginapi.UIRPCResponse{}, nil
 }
 

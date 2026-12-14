@@ -96,20 +96,16 @@ func TestStaticManifestSlotsInvokeUIRPCAndErrorToast(t *testing.T) {
 		return pluginapi.UIRPCResponse{Result: json.RawMessage(`{"ok":true}`)}, nil
 	}
 
-	legacyCalled := false
 	slots := []ExternalSlotEntry{
-		{PluginID: "com.demo.act", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotSessionMenuItem, ID: "export", Title: "Export"}},
-		{PluginID: "com.demo.act", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotQuoteAction, ID: "ask", Title: "Ask"}},
-		{PluginID: "com.demo.act", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotQueueAction, ID: "prio", Title: "Prioritize"}},
-		{PluginID: "com.demo.act", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotComposerItem, ID: "quick", Title: "Quick"}},
+		{PluginID: "com.demo.act", Origin: "marketplace", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotSessionMenuItem, ID: "export", Title: "Export"}},
+		{PluginID: "com.demo.act", Origin: "marketplace", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotQuoteAction, ID: "ask", Title: "Ask"}},
+		{PluginID: "com.demo.act", Origin: "marketplace", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotQueueAction, ID: "prio", Title: "Prioritize"}},
+		{PluginID: "com.demo.act", Origin: "marketplace", DisplayName: "ActPlugin", Generation: "g1", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotComposerItem, ID: "quick", Title: "Quick"}},
 	}
 	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
 		Manager: mgr,
 		CatalogFn: func() []ExternalSlotEntry {
 			return slots
-		},
-		OnSlotAction: func(_, _, _, _ string, _ map[string]any) {
-			legacyCalled = true
 		},
 	})
 	m := locales.Messages{}
@@ -143,11 +139,8 @@ func TestStaticManifestSlotsInvokeUIRPCAndErrorToast(t *testing.T) {
 			t.Fatalf("timed out waiting for slot.invoke #%d", i)
 		}
 	}
-	if legacyCalled {
-		t.Fatal("static manifest slot click must route via ui.rpc slot.invoke rather than legacy OnSlotAction")
-	}
 
-	// 显式携带非空 payload["gestureToken"] 时应原样透传；空白令牌则自动回退签发 16 字节随机 hex 令牌。
+	// 调用方载荷自带 gestureToken（无论非空还是空白）必须被剥离并替换为宿主单源登记表签发的一次性令牌。
 	if _, err := mgr.InvokeStaticSlotSync(context.Background(), "com.demo.act", "ActPlugin", "ask", pluginapi.UISlotQuoteAction, "quote", "s1", map[string]any{
 		"text":         "quoted",
 		"gestureToken": "explicit-gesture-token-42",
@@ -156,10 +149,20 @@ func TestStaticManifestSlotsInvokeUIRPCAndErrorToast(t *testing.T) {
 	}
 	explicitReq := <-rpcCh
 	var explicitArgs struct {
-		GestureToken string `json:"gestureToken"`
+		GestureToken string         `json:"gestureToken"`
+		Payload      map[string]any `json:"payload"`
 	}
-	if err := json.Unmarshal(explicitReq.Args, &explicitArgs); err != nil || explicitArgs.GestureToken != "explicit-gesture-token-42" {
-		t.Fatalf("expected explicit gestureToken forwarded verbatim, args=%s err=%v", string(explicitReq.Args), err)
+	if err := json.Unmarshal(explicitReq.Args, &explicitArgs); err != nil || !isHostGestureTokenHex(explicitArgs.GestureToken) || explicitArgs.GestureToken == "explicit-gesture-token-42" {
+		t.Fatalf("payload gestureToken must be ignored and replaced with host 16-byte hex token, args=%s err=%v", string(explicitReq.Args), err)
+	}
+	if _, leaked := explicitArgs.Payload["gestureToken"]; leaked {
+		t.Fatalf("payload gestureToken must be stripped before forwarding, payload=%+v", explicitArgs.Payload)
+	}
+	if !mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionOpenExternal), "https://example.com", explicitArgs.GestureToken) {
+		t.Fatalf("host-issued static slot gestureToken must pass single-source verification")
+	}
+	if mgr.VerifyHostActionGesture("com.demo.act", "inst-gen-1", "ask", string(uischema.HostActionOpenExternal), "https://example.com", explicitArgs.GestureToken) {
+		t.Fatalf("host-issued static slot gestureToken must be single-use")
 	}
 	if _, err := mgr.InvokeStaticSlotSync(context.Background(), "com.demo.act", "ActPlugin", "prio", pluginapi.UISlotQueueAction, "queue", "s1", map[string]any{
 		"itemId":       "q1",
@@ -169,10 +172,14 @@ func TestStaticManifestSlotsInvokeUIRPCAndErrorToast(t *testing.T) {
 	}
 	blankReq := <-rpcCh
 	var blankArgs struct {
-		GestureToken string `json:"gestureToken"`
+		GestureToken string         `json:"gestureToken"`
+		Payload      map[string]any `json:"payload"`
 	}
 	if err := json.Unmarshal(blankReq.Args, &blankArgs); err != nil || !isHostGestureTokenHex(blankArgs.GestureToken) {
-		t.Fatalf("blank gestureToken must fall back to host 16-byte hex token, args=%s err=%v", string(blankReq.Args), err)
+		t.Fatalf("blank gestureToken must issue host 16-byte hex token, args=%s err=%v", string(blankReq.Args), err)
+	}
+	if _, leaked := blankArgs.Payload["gestureToken"]; leaked {
+		t.Fatalf("blank payload gestureToken must be stripped, payload=%+v", blankArgs.Payload)
 	}
 
 	failNext.Store(true)

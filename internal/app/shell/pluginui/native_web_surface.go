@@ -205,7 +205,7 @@ func (vm *webSurfaceVM) syncMount(initial bool) {
 	if vm.deps.SyncMount != nil {
 		seq, chg = vm.deps.SyncMount(nv.PluginID, nv.SurfaceID, vm.isPanel, minSeq, nv.WindowID, nv.Popout, nv.NewWebView)
 	}
-	seq = vm.h.mgr.SyncNativeViewMountSeq(nv.SurfaceID, max(seq, minSeq, 1))
+	seq = vm.h.mgr.SyncNativeViewMountSeq(nv.SurfaceID, nv.WindowID, max(seq, minSeq, 1))
 	if initial || chg || seq != vm.mountSeq {
 		vm.mountSeq, vm.stateGen = seq, vm.stateGen+1
 		vm.activeMountSeq.Store(seq)
@@ -305,9 +305,9 @@ func (vm *webSurfaceVM) send(actionID, resID, text string, params map[string]str
 			p[k] = string([]rune(v)[:min(len([]rune(v)), pluginapi.MaxViewShortTextRunes)])
 		}
 	}
-	tok, _ := generateHostGestureToken()
-	req := pluginapi.WebSurfaceActionRequest{ActionID: actionID, ResourceID: strings.TrimSpace(firstNonEmptyStr(resID, vm.resID())),
-		MountSeq: vm.mountSeq, GestureToken: tok, Text: text, Params: p}
+	res := strings.TrimSpace(firstNonEmptyStr(resID, vm.resID()))
+	tok, _ := vm.h.mgr.issueNativeGesture(vm.h.nvCtx.PluginID, vm.h.nvCtx.SurfaceID, vm.mountSeq, actionID, res)
+	req := pluginapi.WebSurfaceActionRequest{ActionID: actionID, ResourceID: res, MountSeq: vm.mountSeq, GestureToken: tok, Text: text, Params: p}
 	vm.sendActRPC(pluginapi.WebSurfaceRPCAction, actionID, req)
 }
 func (vm *webSurfaceVM) nav(op, resID string) {

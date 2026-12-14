@@ -207,6 +207,14 @@ func (l *inProcMockLauncher) Launch(_ context.Context, img VerifiedImage, _ Laun
 						Body: body,
 					})
 				}()
+			case pluginapi.OpUIMount:
+				_ = writeEnv(pluginapi.Envelope{
+					V:    pluginapi.ProtocolVersion,
+					Kind: pluginapi.KindResponse,
+					ID:   env.ID,
+					OK:   pluginapi.BoolPtr(true),
+					Body: json.RawMessage(`{}`),
+				})
 			case pluginapi.OpUIRPC:
 				var req pluginapi.UIRPCRequest
 				if uerr := json.Unmarshal(env.Body, &req); uerr != nil {

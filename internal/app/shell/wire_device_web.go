@@ -3,6 +3,7 @@
 package shell
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -117,14 +118,14 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		},
 		OnPreviewChange: func(sessionID, snapshotID string) {
 			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.DispatchNativeViewEvent(webpreview.PluginID, "", "web_surface.updated", map[string]any{
+				a.pluginUIMgr.NotifyHostNativeViews(webpreview.PluginID, "web_surface.updated", map[string]any{
 					"sessionId": sessionID, "snapshotId": snapshotID, "refresh": true,
 				})
 			}
 		},
 		OnBrowserChange: func() {
 			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.DispatchNativeViewEvent(webbrowser.PluginID, "", "web_surface.updated", map[string]any{"refresh": true})
+				a.pluginUIMgr.NotifyHostNativeViews(webbrowser.PluginID, "web_surface.updated", map[string]any{"refresh": true})
 			}
 			if a.RT != nil {
 				a.RT.PostUI(func() { a.Signals.Notify(kit.DomainPanel) })
@@ -132,7 +133,7 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		},
 		OnBrowserPageMeta: func(sessionID, tabID string) {
 			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.DispatchNativeViewEvent(webbrowser.PluginID, "", "web_surface.updated", map[string]any{
+				a.pluginUIMgr.NotifyHostNativeViews(webbrowser.PluginID, "web_surface.updated", map[string]any{
 					"sessionId": sessionID, "tabId": tabID, "refresh": true,
 				})
 			}
@@ -147,7 +148,7 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		},
 		OnChromeSyncStatus: func(_ deskweb.ChromeSyncStatus) {
 			if a.pluginUIMgr != nil {
-				a.pluginUIMgr.DispatchNativeViewEvent(webbrowser.PluginID, "", "web_surface.settings_updated", map[string]any{"refresh": true})
+				a.pluginUIMgr.NotifyHostNativeViews(webbrowser.PluginID, "web_surface.settings_updated", map[string]any{"refresh": true})
 			}
 		},
 	})
@@ -305,27 +306,30 @@ func (a *app) webPanelSurfaceID(pluginID, defaultSlotID string) string {
 	return "ext:" + pid + ":" + slotID
 }
 
-// handlePluginHTMLPublishEvent 先将事件派发至 pluginui 视图层，再按最小权限校验驱动桌面浏览器宿主。
-func (a *app) handlePluginHTMLPublishEvent(pluginID, surfaceID, topic string, payload any) {
+// handlePluginHTMLPublishEvent 接收带真实实例代际的 ui.publish 视图事件：
+// 按精确身份投递至原生视图，仅对活跃外置 HTML 实例解码派发，再按最小权限校验驱动桌面浏览器宿主。
+func (a *app) handlePluginHTMLPublishEvent(pluginID, instanceGeneration string, body pluginapi.UIPublishBody) {
 	if a == nil {
 		return
 	}
-	// 因为 capimpl / state.sync 的空 surfaceID KV 广播仅面向 HTML WebView 的 plume.state.on 监听，
-	// 对无 HTML 槽位的纯宿主原生插件透传会覆盖 nativePayloads 中已发布的 child_session / summary_card 状态。
-	if rt := a.pluginRT.Load(); rt != nil && strings.TrimSpace(surfaceID) == "" && isPluginStateSyncTopic(topic) && !pluginHasHTMLSlots(rt, pluginID) {
-		return
-	}
 	if a.pluginUIMgr != nil {
-		a.pluginUIMgr.DispatchHTMLEvent(pluginID, surfaceID, topic, payload)
+		a.pluginUIMgr.DispatchNativeViewEvent(pluginID, instanceGeneration, body)
+		if a.pluginUIMgr.HasHTMLSurface(pluginID, body.SurfaceID) {
+			var payload any
+			if raw := bytes.TrimSpace(body.Payload); len(raw) > 0 {
+				_ = json.Unmarshal(raw, &payload)
+			}
+			a.pluginUIMgr.DispatchHTMLEvent(pluginID, body.SurfaceID, body.Event, payload)
+		}
 	}
-	trimmedTopic := strings.TrimSpace(topic)
+	trimmedTopic := strings.TrimSpace(body.Event)
 	if !strings.HasPrefix(trimmedTopic, "web_surface.") {
 		return
 	}
 	if !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) {
 		return
 	}
-	a.handleBrowserSurfacePublishEvent(pluginID, surfaceID, trimmedTopic, payload)
+	a.handleBrowserSurfacePublishEvent(pluginID, body.SurfaceID, trimmedTopic, body.Payload)
 }
 
 type webInspectPollerEntry struct {
@@ -586,10 +590,10 @@ func (a *app) openPreviewArtifact(sessionID, snapID string) {
 	})
 }
 
-// dispatchWebSurfaceActionAsync 在受生命周期约束的后台协程发起 web_surface.action RPC，避免阻塞 UI 线程或重入 CallUI 死锁。
+// dispatchWebSurfaceActionAsync 在受生命周期约束的后台协程等待本次面板挂载提交后发起 web_surface.action RPC，
+// 绑定真实 (instanceGeneration, mountSeq)，严禁早于挂载提交发 RPC 或在 UI 线程阻塞。
 func (a *app) dispatchWebSurfaceActionAsync(pluginID, surfaceID, sessionID string, req pluginapi.WebSurfaceActionRequest) {
-	args, err := json.Marshal(req)
-	if err != nil || a.RT == nil || a.pluginUIMgr == nil {
+	if a.RT == nil || a.pluginUIMgr == nil {
 		return
 	}
 	mgr := a.pluginUIMgr
@@ -597,7 +601,16 @@ func (a *app) dispatchWebSurfaceActionAsync(pluginID, surfaceID, sessionID strin
 	rt.Spawn(func() {
 		ctx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), webPanelRPCTimeout)
 		defer cancel()
-		rpcResp, rpcErr := mgr.InvokeUIRPCSync(ctx, pluginID, pluginapi.UIRPCRequest{
+		instGen, mountSeq, err := mgr.WaitSurfaceMounted(ctx, pluginID, surfaceID)
+		if err != nil {
+			return
+		}
+		req.MountSeq = mountSeq
+		args, err := json.Marshal(req)
+		if err != nil {
+			return
+		}
+		rpcResp, rpcErr := mgr.InvokeUIRPCSync(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
 			SurfaceID: surfaceID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sessionID, Args: args,
 		})
 		var toastMsg string

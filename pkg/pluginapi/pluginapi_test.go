@@ -595,3 +595,57 @@ func TestDecodeUIMountAndUnmountMountSeq(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeUIPublishBodyMountSeq(t *testing.T) {
+	// 省略 mountSeq 时允许为 0，且序列化时不输出 mountSeq 字段。
+	omitted, err := DecodeUIPublishBody(json.RawMessage(`{"surfaceId":"surf-1","slotId":"main","revision":1,"document":{"ok":true}}`))
+	if err != nil || omitted.MountSeq != 0 || omitted.Revision != 1 {
+		t.Fatalf("DecodeUIPublishBody without mountSeq failed: %+v err=%v", omitted, err)
+	}
+	omittedRaw, err := json.Marshal(omitted)
+	if err != nil || strings.Contains(string(omittedRaw), `"mountSeq"`) {
+		t.Fatalf("zero mountSeq must be omitted on marshal: %s err=%v", string(omittedRaw), err)
+	}
+
+	// 合法正整数边界：1 与 MaxSafeInt，并验证编解码往返一致。
+	for _, seq := range []uint64{1, uint64(MaxSafeInt)} {
+		in := UIPublishBody{
+			SurfaceID: "ext:com.demo:panel:1",
+			SlotID:    "panel",
+			MountSeq:  seq,
+			Event:     "state",
+			Payload:   json.RawMessage(`{"ok":true}`),
+		}
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatalf("marshal UIPublishBody(mountSeq=%d) failed: %v", seq, err)
+		}
+		out, err := DecodeUIPublishBody(raw)
+		if err != nil || out.MountSeq != seq || out.SurfaceID != in.SurfaceID || out.Event != in.Event {
+			t.Fatalf("roundtrip UIPublishBody(mountSeq=%d) failed: %+v err=%v", seq, out, err)
+		}
+	}
+
+	// 非法 mountSeq（0、负数、小数、科学计数、超 MaxSafeInt、字符串、布尔）均须返回 CodeInvalidArgument。
+	badArgCases := []string{
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":0}`,
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":-1}`,
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":1.5}`,
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":1e2}`,
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":9007199254740992}`,
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":"1"}`,
+		`{"surfaceId":"surf-1","event":"refresh","mountSeq":true}`,
+	}
+	for _, raw := range badArgCases {
+		_, err := DecodeUIPublishBody(json.RawMessage(raw))
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Code != CodeInvalidArgument {
+			t.Fatalf("DecodeUIPublishBody(%s) expected invalid_argument, got %v", raw, err)
+		}
+	}
+
+	// null 字段沿用 strictjson 对象字段白名单契约，在解析阶段直接拒绝。
+	if _, err := DecodeUIPublishBody(json.RawMessage(`{"surfaceId":"surf-1","event":"refresh","mountSeq":null}`)); err == nil {
+		t.Fatal("DecodeUIPublishBody with null mountSeq must fail")
+	}
+}

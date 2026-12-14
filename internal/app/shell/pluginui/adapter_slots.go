@@ -39,7 +39,7 @@ func (a *ExternalUIAdapter) PanelTabMeta(tabID int, kind string, _ locales.Messa
 	return stateplugins.PanelTabMeta{Title: meta.Title, Unread: meta.Unread}, true
 }
 
-// InterceptClosePanelTab 向运行中的外部插件面板触发 ui.rpc "panel.beforeClose"，按其返回决定拦截或放行关闭。
+// InterceptClosePanelTab 向运行中的外部插件面板（同时覆盖 HTML 与宿主原生实例）触发 ui.rpc "panel.beforeClose"，按其返回决定拦截或放行关闭。
 func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confirmClose func()) bool {
 	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() || !strings.HasPrefix(kind, externalSlotPrefix) {
 		return false
@@ -49,7 +49,8 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 		return false
 	}
 	sid := panelSurfaceID(kind, tabID, e.Slot.MultiInstance)
-	if _, active := a.cfg.Manager.Instance(sid); !active {
+	instPluginID, _, _, _, active := a.cfg.Manager.ActiveSurfaceIdentity(sid)
+	if !active || instPluginID != e.PluginID {
 		return false
 	}
 	args, err := marshalRaw(map[string]any{"tabId": tabID, "kind": kind, "surfaceId": sid})
@@ -58,7 +59,11 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), panelCloseGuardTimeout)
 	defer cancel()
-	resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, pluginapi.UIRPCRequest{
+	instGen, mountSeq, isNative, waitErr := a.cfg.Manager.WaitSurfaceIdentity(ctx, e.PluginID, sid)
+	if waitErr != nil {
+		return false
+	}
+	resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
 		SurfaceID: sid, Method: "panel.beforeClose", Args: args,
 	})
 	if rpcErr != nil {
@@ -84,7 +89,9 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 		confirmClose: confirmClose,
 	})
 	a.promptNotif.Notify()
-	a.cfg.Manager.DispatchHTMLEvent(e.PluginID, sid, "beforeClose", map[string]any{"tabId": tabID, "surfaceId": sid})
+	if !isNative {
+		a.cfg.Manager.DispatchHTMLEvent(e.PluginID, sid, "beforeClose", map[string]any{"tabId": tabID, "surfaceId": sid})
+	}
 	return true
 }
 
@@ -146,7 +153,7 @@ func (a *ExternalUIAdapter) OpenLink(rawURL, sessionID string, forceExternal boo
 	}
 	for _, e := range entries {
 		ctx, cancel := context.WithTimeout(context.Background(), linkOpenerRPCTimeout)
-		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, pluginapi.UIRPCRequest{
+		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, "", 0, pluginapi.UIRPCRequest{
 			SurfaceID: e.Slot.ID, Method: "link.open", SessionID: sessionID, Args: args,
 		})
 		cancel()
@@ -182,7 +189,7 @@ func (a *ExternalUIAdapter) SessionDeleteNote(sessionID string) (stateplugins.Se
 	}
 	for _, e := range entries {
 		ctx, cancel := context.WithTimeout(context.Background(), deleteNoteRPCTimeout)
-		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, pluginapi.UIRPCRequest{
+		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, "", 0, pluginapi.UIRPCRequest{
 			SurfaceID: e.Slot.ID, Method: "session.deleteNote", SessionID: sessionID, Args: args,
 		})
 		cancel()
@@ -348,6 +355,7 @@ func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.T
 	}
 	sid := fmt.Sprintf("%s:%s", externalSlotKey(e.PluginID, e.Slot.ID), firstNonEmptyStr(req.CallID, req.SessionID, "card"))
 	initCtx := buildToolCardContext(req)
+	winID := a.resolveWindowID(req.WindowID, req.Popout)
 	if e.Slot.Presentation == pluginapi.PresentationHostNative {
 		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0, req.BuildFallback)
 		nvCtx.Details = req.Details
@@ -358,12 +366,12 @@ func (a *ExternalUIAdapter) BuildToolCard(_ locales.Messages, req stateplugins.T
 		nvCtx.Done = req.Done
 		nvCtx.IsError = req.IsError
 		nvCtx.Popout = req.Popout
-		nvCtx.WindowID = strings.TrimSpace(req.WindowID)
+		nvCtx.WindowID = winID
 		nvCtx.NewWebView = req.NewWebView
 		a.renderHostNativeView(nvCtx)
 		return
 	}
-	a.mountExtraHTML(e, sid, uischema.SlotToolCard, req.SessionID, "", req.Popout, req.WindowID, req.NewWebView,
+	a.mountExtraHTML(e, sid, uischema.SlotToolCard, req.SessionID, "", req.Popout, winID, req.NewWebView,
 		initCtx, req.Width, 0, defaultCardHeight, req.BuildFallback)
 }
 
@@ -386,13 +394,14 @@ func (a *ExternalUIAdapter) BuildDeliveryRow(_ locales.Messages, req stateplugin
 		initCtx := buildDeliveryRowContext(req)
 		if e.Slot.Presentation == pluginapi.PresentationHostNative {
 			nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, initCtx, req.Width, 0, nil)
+			nvCtx.WindowID = a.resolveWindowID("", false)
 			nvCtx.Details = req.Details
 			nvCtx.Summary = req.Summary
 			nvCtx.Result = req.Body
 			a.renderHostNativeView(nvCtx)
 			return
 		}
-		a.mountExtraHTML(e, sid, uischema.SlotAgentDelivery, req.SessionID, "", false, "", nil,
+		a.mountExtraHTML(e, sid, uischema.SlotAgentDelivery, req.SessionID, "", false, a.resolveWindowID("", false), nil,
 			initCtx, req.Width, 0, defaultCardHeight, nil)
 	}
 }
@@ -454,15 +463,33 @@ func (a *ExternalUIAdapter) CmdKEntries(sessionID string, _ locales.Messages) (o
 }
 
 func (a *ExternalUIAdapter) fireAction(e ExternalSlotEntry, actionID, sessionID string, payload map[string]any) {
-	if a == nil {
+	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() {
 		return
 	}
-	if a.cfg.Manager != nil && a.cfg.Manager.HasRuntime() {
-		a.cfg.Manager.InvokeStaticSlot(e.PluginID, e.DisplayName, e.Slot.ID, e.Slot.Kind, actionID, sessionID, payload)
+	// 发出静态槽位动作前按当前已启用目录重新核对来源、插件、槽位与动作白名单，禁止借空身份或陈旧闭包绕过检查。
+	cur, ok := a.findSlot(e.Slot.Kind, externalSlotKey(e.PluginID, e.Slot.ID))
+	if !ok || cur.PluginID != e.PluginID || cur.Origin != e.Origin || cur.Slot.ID != e.Slot.ID || cur.Slot.Kind != e.Slot.Kind {
 		return
 	}
-	if a.cfg.OnSlotAction != nil {
-		a.cfg.OnSlotAction(e.PluginID, e.Slot.ID, actionID, sessionID, payload)
+	if !isAllowedStaticSlotAction(cur.Slot.Kind, actionID) {
+		return
+	}
+	a.cfg.Manager.InvokeStaticSlot(cur.PluginID, cur.DisplayName, cur.Slot.ID, cur.Slot.Kind, actionID, sessionID, payload)
+}
+
+func isAllowedStaticSlotAction(kind pluginapi.UISlotKind, actionID string) bool {
+	aid := strings.TrimSpace(actionID)
+	switch kind {
+	case pluginapi.UISlotQuoteAction:
+		return aid == "quote"
+	case pluginapi.UISlotQueueAction:
+		return aid == "queue"
+	case pluginapi.UISlotSessionMenuItem:
+		return aid == "click" || aid == "cmdk"
+	case pluginapi.UISlotComposerItem, pluginapi.UISlotSessionToolbar:
+		return aid == "cmdk" || aid == "click"
+	default:
+		return false
 	}
 }
 

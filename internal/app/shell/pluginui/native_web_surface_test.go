@@ -309,7 +309,7 @@ func TestWebSurfaceBrowserPanelEndToEnd(t *testing.T) {
 		mu.Lock()
 		state = next
 		mu.Unlock()
-		if !mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", next) {
+		if !dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", next) {
 			t.Fatalf("DispatchNativeViewEvent returned false for %q", sid)
 		}
 		wsSignalWake(wake)
@@ -670,7 +670,7 @@ func TestWebSurfacePreviewToolCardAndPanel(t *testing.T) {
 		// 2. 失焦时退回海报并显示暂停提示，且失焦期间不查询 LiveWebView。
 		beforeBlur := liveCalls.Load()
 		appBlurred.Store(true)
-		mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", curState)
+		dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", curState)
 		waitNativeCond(t, tt, wake, func() bool {
 			return tt.HasText(locales.PreviewWebPausedBlur())
 		}, "preview blur fallback")
@@ -680,7 +680,7 @@ func TestWebSurfacePreviewToolCardAndPanel(t *testing.T) {
 		appBlurred.Store(false)
 
 		// 4. 复制与移入面板、面板退回聊天。
-		mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", curState)
+		dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", curState)
 		waitNativeCond(t, tt, wake, func() bool {
 			return tt.HasText(locales.PreviewWebMoveToPanel())
 		}, "preview header controls")
@@ -695,7 +695,7 @@ func TestWebSurfacePreviewToolCardAndPanel(t *testing.T) {
 		movedState := pluginapi.WebSurfaceStateResponse{
 			Mode: "preview", MountSeq: 1, ActiveID: snapID, Artifacts: []pluginapi.PreviewArtifactView{inPanelArt},
 		}
-		mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", movedState)
+		dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", movedState)
 		waitNativeCond(t, tt, wake, func() bool {
 			return tt.HasText(locales.PreviewWebReturnToChat())
 		}, "moved-to-panel return button")
@@ -703,7 +703,7 @@ func TestWebSurfacePreviewToolCardAndPanel(t *testing.T) {
 		waitNativeCond(t, tt, wake, func() bool { return hasAct("return_from_panel") }, "return_from_panel action")
 
 		// 5. 切回卡片并展开调参面板，触发 toggle/select/text/send/reset。
-		mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", curState)
+		dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", curState)
 		waitNativeCond(t, tt, wake, func() bool {
 			return tt.HasText(locales.PreviewWebTweakToggle())
 		}, "tweak toggle button")
@@ -802,7 +802,7 @@ func TestWebSurfacePreviewToolCardAndPanel(t *testing.T) {
 			return tt.HasText(locales.PreviewWebPanelDesc())
 		}, "preview panel empty state")
 
-		mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", pluginapi.WebSurfaceStateResponse{
+		dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", pluginapi.WebSurfaceStateResponse{
 			Mode: "preview", MountSeq: 1, ActiveID: snapID,
 			Artifacts: []pluginapi.PreviewArtifactView{{SnapshotID: snapID, Title: "Panel Art", InPanel: true}},
 		})
@@ -996,7 +996,7 @@ func TestWebSurfaceMountSeqStaleCallbacksDiscarded(t *testing.T) {
 	}, "initial MountSeq=1 tab")
 
 	// 在 MountSeq=1 下发起在途 state 刷新与在途 action（均卡在通道上）。
-	mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.refresh", map[string]any{"refresh": true})
+	dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.refresh", map[string]any{"refresh": true})
 	tt.Frame()
 	wsClick(t, tt, locales.BrowserDevTools())
 	waitNativeCond(t, tt, wake, func() bool {
@@ -1280,7 +1280,7 @@ func TestWebSurfaceIncrementalBroadcastPreservesActiveArtifacts(t *testing.T) {
 	}, "initial preview v1 rendered")
 
 	// 推送含 mode:"preview" 与单数 artifact、但无 artifacts 数组的增量广播，验证异步刷新完成前绝不清零现场导致闪空态。
-	mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.updated", map[string]any{
+	dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.updated", map[string]any{
 		"mode":       "preview",
 		"reason":     "published",
 		"snapshotId": snapID,
@@ -1436,7 +1436,7 @@ func TestWebSurfacePreviewTweakResetWaitsForBackendDefaults(t *testing.T) {
 	}, "tweaked values persisted on backend")
 
 	sid := externalSlotKey(pluginID, cardSlot) + ":call-tweak"
-	mgr.DispatchNativeViewEvent(pluginID, sid, "web_surface.refresh", map[string]any{"refresh": true})
+	dispatchTestNativeEvent(t, mgr, pluginID, sid, "web_surface.refresh", map[string]any{"refresh": true})
 	tt.Frame()
 
 	// 点击 Reset（卡在通道上），放行后等待 Refresh 带回默认值，再点 Send 验证本地与控件已恢复默认值而非卡死旧值。

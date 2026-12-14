@@ -36,10 +36,11 @@ func TestShortcutRecorderHelpers(t *testing.T) {
 
 func TestIconOnlyComposerItemVisibilityAndGesture(t *testing.T) {
 	var gotActions []uischema.ActionEvent
-	st := NewState(func(_, _ string, ev uischema.ActionEvent) error {
+	st := NewState(func(_, _, _, _ string, ev uischema.ActionEvent) error {
 		gotActions = append(gotActions, ev)
 		return nil
 	})
+	attachTestGestureIssuer(st)
 	st.SetSurfaces([]Surface{{
 		Owner: "com.plumeai.screenshot", OwnerName: "截屏", Generation: "g1", Revision: 1,
 		Document: uischema.Document{
@@ -89,10 +90,11 @@ func TestIconOnlyComposerItemVisibilityAndGesture(t *testing.T) {
 
 func TestNativeSettingsShortcutSubmitOnChangeAndActionRow(t *testing.T) {
 	var gotEvents []uischema.ActionEvent
-	st := NewState(func(_, _ string, ev uischema.ActionEvent) error {
+	st := NewState(func(_, _, _, _ string, ev uischema.ActionEvent) error {
 		gotEvents = append(gotEvents, ev)
 		return nil
 	})
+	attachTestGestureIssuer(st)
 	doc := uischema.Document{
 		SchemaVersion: uischema.SchemaVersion,
 		Slot:          uischema.SlotNativeSettings,
@@ -148,13 +150,18 @@ func TestNativeSettingsShortcutSubmitOnChangeAndActionRow(t *testing.T) {
 	}
 
 	// 验证 NodeShortcut 已进入草稿并支持 SubmitOnChange 提交。
-	draft := st.drafts[draftKey("com.plumeai.screenshot", "settings")]
-	if draft == nil || draft.textValues["shortcut"] == nil || draft.textValues["shortcut"].Peek() != "Alt+A" {
+	draft := findSingleDraftForDoc(t, st, "com.plumeai.screenshot", "settings")
+	hkKey := draftFieldKey{id: "shortcut", kind: uischema.NodeShortcut}
+	if draft == nil || draft.fields[hkKey] == nil || draft.fields[hkKey].textSig.Peek() != "Alt+A" {
 		t.Fatalf("shortcut draft not initialized: %+v", draft)
 	}
-	draft.textValues["shortcut"].Set("CmdOrCtrl+Shift+4")
-	if err := st.SubmitAction("com.plumeai.screenshot", "settings", "shortcut"); err != nil {
-		t.Fatalf("SubmitAction(shortcut) failed: %v", err)
+	draft.fields[hkKey].textSig.Set("CmdOrCtrl+Shift+4")
+	draft.markFieldEdited(hkKey)
+	surf := Surface{
+		Owner: "com.plumeai.screenshot", OwnerName: "截屏", Generation: "g1", Revision: 3, Document: doc,
+	}
+	if err := st.SubmitActionForRevision(surf, draft.id.mountID, "shortcut"); err != nil {
+		t.Fatalf("SubmitActionForRevision(shortcut) failed: %v", err)
 	}
 	last := gotEvents[len(gotEvents)-1]
 	if last.ActionID != "shortcut" || string(last.Values["shortcut"]) != `"CmdOrCtrl+Shift+4"` {
@@ -173,8 +180,8 @@ func TestNativeSettingsShortcutSubmitOnChangeAndActionRow(t *testing.T) {
 		t.Fatalf("click action row button failed: %v", err)
 	}
 	last = gotEvents[len(gotEvents)-1]
-	if last.ActionID != "pick_dir" || last.GestureToken == "" {
-		t.Fatalf("expected pick_dir with gestureToken, got %+v", last)
+	if last.ActionID != "pick_dir" || last.GestureToken != "host-gesture-pick_dir" {
+		t.Fatalf("expected pick_dir with host gestureToken, got %+v", last)
 	}
 	assertCleanReactive(t, tester)
 }

@@ -64,7 +64,7 @@ func (a *app) ensureSSHHost(dataDir string) *sshhost.Service {
 				return
 			}
 			for _, pid := range collectSSHApprovalEventPlugins(svc) {
-				a.pluginUIMgr.DispatchNativeViewEvent(pid, "", "approvals", map[string]any{
+				a.pluginUIMgr.NotifyHostNativeViews(pid, "approvals", map[string]any{
 					"refresh": true,
 				})
 			}
@@ -81,7 +81,7 @@ func (a *app) ensureSSHHost(dataDir string) *sshhost.Service {
 			if pid == "" {
 				return
 			}
-			a.pluginUIMgr.DispatchNativeViewEvent(pid, "", "metrics", map[string]any{
+			a.pluginUIMgr.NotifyHostNativeViews(pid, "metrics", map[string]any{
 				"refresh": true,
 			})
 		},
@@ -100,7 +100,7 @@ func (a *app) ensureSSHHost(dataDir string) *sshhost.Service {
 				payload["connectionId"] = snap.ConnectionID
 				payload["sftpRefresh"] = true
 			}
-			a.pluginUIMgr.DispatchNativeViewEvent(pid, "", "transfer", payload)
+			a.pluginUIMgr.NotifyHostNativeViews(pid, "transfer", payload)
 		},
 	})
 	if err != nil {

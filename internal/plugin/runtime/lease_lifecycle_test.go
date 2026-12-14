@@ -305,7 +305,7 @@ func TestPluginLeaseIdleExitPreservesStaticAndRevokesDynamicInReverseOrder(t *te
 
 	e2eWaitUntil(t, 2*time.Second, "dynamic tool and UI snapshot visible", func() bool {
 		_, hasDyn := agentReg.LookupFor("s1", pluginID+"/dynamic_extra", rt.ToolFilter())
-		_, hasDoc := rt.Host().UIBatch().LookupCurrent(pluginID, "live-card")
+		_, hasDoc := findUIBatchDoc(rt.Host().UIBatch(), pluginID, "live-card")
 		return hasDyn && hasDoc
 	})
 
@@ -393,7 +393,7 @@ func TestPluginLeaseIdleExitPreservesStaticAndRevokesDynamicInReverseOrder(t *te
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("closed instance mcp bridge route must return 404, got %d", resp.StatusCode)
 	}
-	if _, hasDoc := rt.Host().UIBatch().LookupCurrent(pluginID, "live-card"); hasDoc {
+	if _, hasDoc := findUIBatchDoc(rt.Host().UIBatch(), pluginID, "live-card"); hasDoc {
 		t.Fatal("dynamic UIBatch surface snapshot must be invalidated on idle exit")
 	}
 	orderMu.Lock()
@@ -528,7 +528,7 @@ func TestPluginLeaseRestartIncrementingGenStaleStopNeverHarmsNewInstance(t *test
 	if tools := listBridgeToolsHTTP(t, ep2.URL, ep2.Headers["Authorization"]); len(tools) == 0 {
 		t.Fatal("stale stop must not revoke gen2 MCP bridge session route")
 	}
-	if _, ok := rt.Host().UIBatch().LookupCurrent(pluginID, "status-doc"); !ok {
+	if _, ok := findUIBatchDoc(rt.Host().UIBatch(), pluginID, "status-doc"); !ok {
 		t.Fatal("stale stop must not invalidate gen2 UIBatch snapshot")
 	}
 	if gen2Cleaned.Load() {

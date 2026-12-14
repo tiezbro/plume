@@ -312,10 +312,10 @@ func (a *app) wireSidebarHosts() {
 			sidebarrail.BuildSessionTreeNodes(s, &a.sidebar.rail, kp, pid, nodes, roots, drag, now)
 		},
 		Worktree: a.worktreeCoord,
-		BuildWorktreeComposerBar: func(sid string) {
+		BuildWorktreeComposerBar: func(sid, paneID, windowID string) {
 			a.ensureWorktreeComposerChipMounted(sid)
 			if a.extUI != nil {
-				a.extUI.BuildComposerChips(sid)
+				a.extUI.BuildComposerChips(sid, paneID, windowID)
 			}
 		},
 		SessionHasWorktree:           a.worktreeCoord.HasActiveWorktree,

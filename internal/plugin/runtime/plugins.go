@@ -53,33 +53,35 @@ type Runtime struct {
 	baseCtx      context.Context
 	baseCancel   context.CancelFunc
 
-	mu                   sync.RWMutex
-	agentBridge          *agentbridge.Bridge
-	hookAdapter          *agentbridge.HookAdapter
-	providerHub          *extproviders.ProviderHub
-	setSurfaces          func([]pluginsurface.Surface)
-	onError              func(error)
-	onPluginDisabled     func(pluginID string)
-	onPluginStateChanged func(pluginID string, enabled bool)
-	onInstanceStopped    func(pluginID string, instanceGen uint64)
-	onCatalogChanged     func()
-	htmlEventCb          func(pluginID, surfaceID, topic string, payload any)
-	uiBridge             uiBridgeCallbacks
-	activePlugins        map[string]struct{}
-	enabledOrder         map[string]uint64
-	enableSeq            uint64
-	knownPlugins         map[string]struct{}
-	dynamicToolGen       map[string]uint64
-	dynamicToolDefs      map[string][]pluginapi.ToolDef
-	manifestTools        map[string]manifestToolsSnapshot
-	manifestResMu        sync.Mutex
-	resourceRouterBound  bool
-	manifestResources    map[string]map[string]string
-	restartPending       map[string]struct{}
-	restartQueue         []string
-	restartRunning       bool
-	needAutoStart        bool
-	stateSyncFn          func(ctx context.Context, pluginID string, body pluginapi.StateSyncBody) error
+	mu                        sync.RWMutex
+	agentBridge               *agentbridge.Bridge
+	hookAdapter               *agentbridge.HookAdapter
+	providerHub               *extproviders.ProviderHub
+	setSurfaces               func([]pluginsurface.Surface)
+	onError                   func(error)
+	onPluginDisabled          func(pluginID string)
+	onPluginStateChanged      func(pluginID string, enabled bool)
+	onInstanceStopped         func(pluginID string, instanceGen uint64)
+	onCatalogChanged          func()
+	htmlStateSyncCb           func(pluginID, topic string, payload any)
+	hostActionGestureVerifier func(pluginID, generation, surfaceID, actionID, targetID, token string) bool
+	onActionResult            func(owner, generation, surfaceID, sessionID, docID string, revision uint64, success bool)
+	uiBridge                  uiBridgeCallbacks
+	activePlugins             map[string]struct{}
+	enabledOrder              map[string]uint64
+	enableSeq                 uint64
+	knownPlugins              map[string]struct{}
+	dynamicToolGen            map[string]uint64
+	dynamicToolDefs           map[string][]pluginapi.ToolDef
+	manifestTools             map[string]manifestToolsSnapshot
+	manifestResMu             sync.Mutex
+	resourceRouterBound       bool
+	manifestResources         map[string]map[string]string
+	restartPending            map[string]struct{}
+	restartQueue              []string
+	restartRunning            bool
+	needAutoStart             bool
+	stateSyncFn               func(ctx context.Context, pluginID string, body pluginapi.StateSyncBody) error
 
 	// toolsSyncMu 串行化 tools.sync、实例停止静态工具恢复与目录工具同步；
 	// 严格遵循单向锁序 toolsSyncMu -> leaseMu -> rt.mu -> br.mu，持锁期间绝不调用 rt.host.*。

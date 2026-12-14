@@ -54,11 +54,11 @@ func TestP2CrossPluginSetSurfacesPreservesUnrelatedInputFocus(t *testing.T) {
 	tt.Type("-xyz")
 	tt.Frame()
 
-	draft := st.drafts[draftKey("plugin-b", "set-b")]
+	draft := findSingleDraftForDoc(t, st, "plugin-b", "set-b")
 	if draft == nil {
 		t.Fatalf("expected plugin-b draft state")
 	}
-	got := draft.textValues["token"].Peek()
+	got := draft.fields[draftFieldKey{id: "token", kind: uischema.NodeInput}].textSig.Peek()
 	if got != "init-abc-xyz" {
 		t.Fatalf("plugin-b input lost focus during plugin-a update: got %q, want %q", got, "init-abc-xyz")
 	}

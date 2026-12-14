@@ -29,8 +29,13 @@ func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T)
 	h.app.setGateway(testGateway)
 	h.app.Prefs.PermissionMode = string(agent.PermissionFull)
 
+	gestureMgr := pluginui.NewManager(pluginui.ManagerConfig{})
+	t.Cleanup(gestureMgr.Close)
+	h.app.PluginSurfaces.SetGestureIssuer(func(owner, generation, surfaceID, actionID, targetID string) (string, error) {
+		return gestureMgr.IssueDeclarativeGesture(owner, generation, surfaceID, actionID, targetID)
+	})
 	var gotAction uischema.ActionEvent
-	h.app.PluginSurfaces.SetActionCallback(func(_, _ string, ev uischema.ActionEvent) error {
+	h.app.PluginSurfaces.SetActionCallback(func(_, _, _, _ string, ev uischema.ActionEvent) error {
 		gotAction = ev
 		return nil
 	})

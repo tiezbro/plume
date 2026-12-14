@@ -166,6 +166,7 @@ type QueueActionItem struct {
 // ComposerAboveReq 描述聊天输入框上方扩展条区域的纯值上下文。
 type ComposerAboveReq struct {
 	PaneID    string
+	WindowID  string
 	SessionID string
 	CWD       string
 	Width     float32

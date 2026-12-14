@@ -316,9 +316,9 @@ func DecodeCapabilityResult(raw json.RawMessage) (CapabilityResult, error) {
 	return CapabilityResult{Data: data}, nil
 }
 
-// DecodeUIPublishBody 严格解码 v2 ui.publish 通知载荷。
+// DecodeUIPublishBody 严格解码 v2 ui.publish 通知载荷，校验字段白名单、可选 mountSeq（1..2^53-1）与 revision。
 func DecodeUIPublishBody(raw json.RawMessage) (UIPublishBody, error) {
-	root, err := parseWireObject(raw, CodeProtocolError, "ui.publish", []string{"surfaceId"}, []string{"slotId", "revision", "document", "event", "payload"})
+	root, err := parseWireObject(raw, CodeProtocolError, "ui.publish", []string{"surfaceId"}, []string{"slotId", "mountSeq", "revision", "document", "event", "payload"})
 	if err != nil {
 		return UIPublishBody{}, err
 	}
@@ -333,6 +333,13 @@ func DecodeUIPublishBody(raw json.RawMessage) (UIPublishBody, error) {
 	}
 	if !manifestcheck.IsValidOpaqueRef(out.SurfaceID) || (len(out.Document) == 0 && out.Event == "") {
 		return UIPublishBody{}, NewError(CodeInvalidArgument, "ui.publish requires valid surfaceId and document or event")
+	}
+	if mn := root.Get("mountSeq"); mn != nil {
+		seq, err := mn.AsUint64()
+		if err != nil || seq < 1 || seq > uint64(MaxSafeInt) {
+			return UIPublishBody{}, NewError(CodeInvalidArgument, "ui.publish mountSeq must be in 1..2^53-1")
+		}
+		out.MountSeq = seq
 	}
 	if rn := root.Get("revision"); rn != nil {
 		rev, err := rn.AsUint64()

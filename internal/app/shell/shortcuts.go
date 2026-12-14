@@ -4,6 +4,7 @@ package shell
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -435,4 +436,45 @@ func (b *externalCommandMentionBridge) matchAndExecute(sessionID, prefix, name, 
 		}
 	}
 	return false
+}
+
+func (b *externalCommandMentionBridge) executeExternalCommand(sessionID, fullName, args string) bool {
+	if fullName == "" || b.rt == nil || b.pluginRT == nil || b.pluginRT.CommandHub() == nil {
+		return false
+	}
+	sid := cmp.Or(strings.TrimSpace(sessionID), b.app.ActiveSessionID())
+	hub, rt := b.pluginRT.CommandHub(), b.rt
+	cwd, cmds := b.app.SessionCWD(sid), b.listCommands()
+	var cmdPluginID, cmdName string
+	bare := !strings.ContainsAny(fullName, "/$")
+	for _, e := range cmds {
+		if strings.EqualFold(e.FullName(), fullName) {
+			cmdPluginID, cmdName = e.PluginID, e.Name
+			break
+		}
+		if bare && cmdPluginID == "" && strings.EqualFold(e.Name, fullName) {
+			cmdPluginID, cmdName = e.PluginID, e.Name
+		}
+	}
+	rt.Spawn(func() {
+		cmdCtx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), 15*time.Second)
+		revokeGesture := b.app.pluginUIMgr.BeginCommandGesture(cmdPluginID, cmdName)
+		resp, _, err := hub.Execute(cmdCtx, fullName, args, sid, cwd)
+		revokeGesture()
+		cancel()
+		rt.Dispatch(func() {
+			if err != nil {
+				b.app.PushToast(ui.Toast{Title: fmt.Sprintf("%s: %v", fullName, err), Type: "error"})
+				return
+			}
+			if p := strings.TrimSpace(resp.Prompt); p != "" {
+				b.app.sessions.ApplyComposerDraft(sid, p, false, nil)
+			}
+			b.app.applyExternalCommandData(b.listCommands(), fullName, resp.Data)
+			if out := strings.TrimSpace(resp.Output); out != "" {
+				b.app.PushToast(ui.Toast{Title: out, Type: "info"})
+			}
+		})
+	})
+	return true
 }

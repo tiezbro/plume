@@ -28,6 +28,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
+	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
@@ -35,6 +36,43 @@ import (
 	webpreview "plume/internal/plugin/builtin/web/preview"
 	pluginruntime "plume/internal/plugin/runtime"
 )
+
+func invokeWebSurfaceTestRPC(
+	t *testing.T,
+	h *harness,
+	pluginID, surfaceID, sessionID, method string,
+	args json.RawMessage,
+) (pluginapi.UIRPCResponse, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	instGen, mountSeq, _, err := h.app.pluginUIMgr.WaitSurfaceIdentity(ctx, pluginID, surfaceID)
+	if err != nil {
+		slot := pluginapi.UISlotPanel
+		slotID := webbrowser.PanelSlotID
+		if strings.Contains(surfaceID, ":"+webpreview.CardSlotID+":") {
+			slot = pluginapi.UISlotToolCard
+			slotID = webpreview.CardSlotID
+		} else if pluginID == webpreview.PluginID {
+			slotID = webpreview.PanelSlotID
+		}
+		h.app.pluginUIMgr.EnsureNativeViewMounted(pluginui.NativeViewContext{
+			PluginID:  pluginID,
+			SlotID:    slotID,
+			SurfaceID: surfaceID,
+			SessionID: sessionID,
+			Slot:      slot,
+			Kind:      pluginapi.NativeViewWebSurface,
+		})
+		instGen, mountSeq, _, err = h.app.pluginUIMgr.WaitSurfaceIdentity(ctx, pluginID, surfaceID)
+		if err != nil {
+			return pluginapi.UIRPCResponse{}, err
+		}
+	}
+	return h.app.pluginUIMgr.InvokeUIRPCSync(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID, Method: method, SessionID: sessionID, Args: args,
+	})
+}
 
 func mustTestPNG(t *testing.T, w, h int) []byte {
 	t.Helper()
@@ -609,9 +647,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 		ActionID: "approve_origin",
 		Params:   map[string]string{"origin": "https://origin-b.test", "kind": "navigation"},
 	})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: approveArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, approveArgs); err != nil {
 		t.Fatalf("人工审批跨源站点失败: %v", err)
 	}
 	h.applyUntil("原生审批条写回 BrowserManager", func() bool {
@@ -645,9 +681,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	// 若同轮短路已生效，经用户停止接管重置短路后再次打开验证审批放行。
 	if openApproved.IsError {
 		stopArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{ActionID: "stop_takeover"})
-		_, _ = h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-			SurfaceID: webbrowser.PanelSlotID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: stopArgs,
-		})
+		_, _ = invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, stopArgs)
 		openApproved = execContractTool(t, agentReg, sid, "plume.browser/browser_open", map[string]any{
 			"url": "https://origin-c.test/vault", "newTab": true,
 		}, allowAll)
@@ -667,9 +701,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	}
 
 	devToolsArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{ActionID: "open_devtools", ResourceID: activeInfo.ID})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: devToolsArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, devToolsArgs); err != nil {
 		t.Fatalf("open_devtools 调用失败: %v", err)
 	}
 	h.applyUntil("open_devtools 驱动句柄 ToggleDevTools", func() bool {
@@ -680,9 +712,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	inspectArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: activeInfo.ID, Params: map[string]string{"active": "true"},
 	})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: inspectArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, inspectArgs); err != nil {
 		t.Fatalf("toggle_inspect 调用失败: %v", err)
 	}
 	h.applyUntil("toggle_inspect 开启句柄元素检视", func() bool {
@@ -695,9 +725,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	})
 	h.applyUntil("PopInspectCapture 回流 inspect_capture 至插件状态", func() bool {
 		stateArgs, _ := json.Marshal(pluginapi.WebSurfaceStateRequest{ResourceID: activeInfo.ID})
-		resp, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-			SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCState, SessionID: sid, Args: stateArgs,
-		})
+		resp, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCState, stateArgs)
 		if err != nil {
 			return false
 		}
@@ -706,9 +734,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	})
 
 	stopLoadArgs, _ := json.Marshal(pluginapi.WebSurfaceNavigateRequest{ResourceID: activeInfo.ID, Op: "stop"})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCNavigate, SessionID: sid, Args: stopLoadArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCNavigate, stopLoadArgs); err != nil {
 		t.Fatalf("navigate(stop) 调用失败: %v", err)
 	}
 	h.applyUntil("navigate(stop) 驱动句柄 StopLoading", func() bool {
@@ -718,9 +744,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 
 	activeFake.SetCrashed(true)
 	recoverArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{ActionID: "recover_crash", ResourceID: activeInfo.ID})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: recoverArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, recoverArgs); err != nil {
 		t.Fatalf("recover_crash 调用失败: %v", err)
 	}
 	if _, _, rc, _ := activeFake.ControlCounts(); rc < 1 || activeFake.IsCrashed() {
@@ -730,15 +754,19 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	svc.BrowserManager().SetAgentLock(sid, activeInfo.ID, "点击操作", 1, 1)
 	// 未授权插件伪造 web_surface.* 事件否定校验：无 CapBrowser 权限的插件（plume.preview 与未知插件）必须 100% 被拒。
 	dtBeforeSpoof, _, _, _ := activeFake.ControlCounts()
+	curBrowserSeq := max(uint64(1), h.app.pluginUIMgr.NativeViewMountSeq(browserPanelSurfID))
 	for _, spoofID := range []string{webpreview.PluginID, "unknown.untrusted"} {
-		h.app.handlePluginHTMLPublishEvent(spoofID, browserPanelSurfID, "web_surface.approval_resolved", map[string]any{
-			"sessionId": sid, "origin": "https://spoofed-" + spoofID + ".test", "kind": "navigation", "approved": true,
+		h.app.handlePluginHTMLPublishEvent(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
+			SurfaceID: browserPanelSurfID, MountSeq: curBrowserSeq, Event: "web_surface.approval_resolved",
+			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "origin": "https://spoofed-" + spoofID + ".test", "kind": "navigation", "approved": true}),
 		})
-		h.app.handlePluginHTMLPublishEvent(spoofID, browserPanelSurfID, "web_surface.stop_takeover", map[string]any{
-			"sessionId": sid, "reason": "spoof",
+		h.app.handlePluginHTMLPublishEvent(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
+			SurfaceID: browserPanelSurfID, MountSeq: curBrowserSeq, Event: "web_surface.stop_takeover",
+			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "reason": "spoof"}),
 		})
-		h.app.handlePluginHTMLPublishEvent(spoofID, browserPanelSurfID, "web_surface.open_devtools", map[string]any{
-			"sessionId": sid, "tabId": activeInfo.ID,
+		h.app.handlePluginHTMLPublishEvent(spoofID, "inst-spoof-1", pluginapi.UIPublishBody{
+			SurfaceID: browserPanelSurfID, MountSeq: curBrowserSeq, Event: "web_surface.open_devtools",
+			Payload: mustMarshalJSON(t, map[string]any{"sessionId": sid, "tabId": activeInfo.ID}),
 		})
 	}
 	h.settle()
@@ -755,9 +783,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	}
 
 	stopTakeoverArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{ActionID: "stop_takeover"})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: stopTakeoverArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, stopTakeoverArgs); err != nil {
 		t.Fatalf("stop_takeover 调用失败: %v", err)
 	}
 	h.applyUntil("stop_takeover 释放 BrowserManager Agent 锁", func() bool {
@@ -854,13 +880,15 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	}
 
 	// 从对话流卡片 SurfaceID 发起 move_to_panel，验证宿主强制归一化目标面板 SurfaceID 为 ext:plume.preview:preview-panel。
-	moveArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{ActionID: "move_to_panel", ResourceID: "demo-widget"})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webpreview.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: "ext:" + webpreview.PluginID + ":" + webpreview.CardSlotID + ":call-1",
-		Method:    pluginapi.WebSurfaceRPCAction,
-		SessionID: sid,
-		Args:      moveArgs,
-	}); err != nil {
+	cardSurfID := "ext:" + webpreview.PluginID + ":" + webpreview.CardSlotID + ":call-1"
+	cardSeq, _ := h.app.pluginUIMgr.EnsureNativeViewMounted(pluginui.NativeViewContext{
+		PluginID: webpreview.PluginID, SlotID: webpreview.CardSlotID, SurfaceID: cardSurfID,
+		SessionID: sid, Slot: pluginapi.UISlotToolCard, Kind: pluginapi.NativeViewWebSurface,
+	})
+	moveArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
+		ActionID: "move_to_panel", ResourceID: "demo-widget", MountSeq: cardSeq,
+	})
+	if _, err := invokeWebSurfaceTestRPC(t, h, webpreview.PluginID, cardSurfID, sid, pluginapi.WebSurfaceRPCAction, moveArgs); err != nil {
 		t.Fatalf("对话卡片 move_to_panel 失败: %v", err)
 	}
 	h.app.openPreviewArtifact(sid, "demo-widget")
@@ -898,9 +926,7 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 		MountSeq:   oldSeq,
 		Values:     map[string]any{"gain": 0.75},
 	})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webpreview.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: surfID, Method: pluginapi.WebSurfaceRPCTweaks, SessionID: sid, Args: tweakArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webpreview.PluginID, surfID, sid, pluginapi.WebSurfaceRPCTweaks, tweakArgs); err != nil {
 		t.Fatalf("web_surface.tweaks 实时调参调用失败: %v", err)
 	}
 	foundLiveTweak := false
@@ -925,23 +951,27 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	if !changed || newSeq <= oldSeq {
 		t.Fatalf("移窗 SyncSurfaceMountSeq 应递增 MountSeq: old=%d new=%d changed=%v", oldSeq, newSeq, changed)
 	}
+	h.app.pluginUIMgr.SyncNativeViewMountSeq(surfID, "popout-win-1", newSeq)
 	if !livePreview.IsDestroyed() {
 		t.Fatal("移窗递增 MountSeq 后旧预览页面句柄必须立即销毁")
 	}
-	// 通知插件侧同步新 MountSeq 后，再携带旧 MountSeq 发起 state RPC 必须 100% 被拒。
+	// 通知插件侧同步新 MountSeq 后，再携带旧 MountSeq 发起 state RPC 必须 100% 被拒（宿主与插件双层门禁）。
 	syncArgs, _ := json.Marshal(pluginapi.WebSurfaceSyncMountRequest{
 		ResourceID: "demo-widget", MountSeq: newSeq, WindowID: "popout-win-1", Popout: true, IsPanel: true, Visible: true, Focused: true,
 	})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webpreview.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: surfID, Method: pluginapi.WebSurfaceRPCSyncMount, SessionID: sid, Args: syncArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webpreview.PluginID, surfID, sid, pluginapi.WebSurfaceRPCSyncMount, syncArgs); err != nil {
 		t.Fatalf("同步新 MountSeq 失败: %v", err)
 	}
 	staleArgs, _ := json.Marshal(pluginapi.WebSurfaceStateRequest{ResourceID: "demo-widget", MountSeq: oldSeq})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webpreview.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: surfID, Method: pluginapi.WebSurfaceRPCState, SessionID: sid, Args: staleArgs,
-	}); err == nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webpreview.PluginID, surfID, sid, pluginapi.WebSurfaceRPCState, staleArgs); err == nil {
 		t.Fatal("旧 MountSeq 发起的 web_surface.state 回调必须 100% 被拒")
+	}
+	if instGen, _, _, idErr := h.app.pluginUIMgr.WaitSurfaceIdentity(context.Background(), webpreview.PluginID, surfID); idErr == nil {
+		if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webpreview.PluginID, instGen, oldSeq, pluginapi.UIRPCRequest{
+			SurfaceID: surfID, Method: pluginapi.WebSurfaceRPCState, SessionID: sid, Args: staleArgs,
+		}); err == nil {
+			t.Fatal("宿主 InvokeUIRPC 必须拒绝落后于活跃挂载的旧 MountSeq")
+		}
 	}
 	if rr := postPreviewBridge(t, "demo-widget", "state", map[string]any{"state": map[string]any{"stale": true}}, oldPage); rr.Code != http.StatusForbidden {
 		t.Fatalf("旧 MountSeq 页面发起的 Bridge 请求必须返回 403，实际=%d", rr.Code)
@@ -1103,17 +1133,13 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	toggleArgs, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabs[0].ID, Params: map[string]string{"active": "true"},
 	})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: toggleArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, toggleArgs); err != nil {
 		t.Fatalf("toggle_inspect(p1): %v", err)
 	}
 	entryClose := waitPollerEntry("p1 检视轮询启动")
 
 	closeArgs, _ := json.Marshal(pluginapi.WebSurfaceNavigateRequest{ResourceID: tabs[0].ID, Op: "close_tab"})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCNavigate, SessionID: sid, Args: closeArgs,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCNavigate, closeArgs); err != nil {
 		t.Fatalf("close_tab(p1): %v", err)
 	}
 	assertPollerExited("关闭标签页后", entryClose)
@@ -1129,9 +1155,7 @@ func TestWebInspectPollerExitsOnTabCloseAndInstanceStop(t *testing.T) {
 	toggleArgs2, _ := json.Marshal(pluginapi.WebSurfaceActionRequest{
 		ActionID: "toggle_inspect", ResourceID: tabs2[0].ID, Params: map[string]string{"active": "true"},
 	})
-	if _, err := h.app.pluginUIMgr.InvokeUIRPCSync(context.Background(), webbrowser.PluginID, pluginapi.UIRPCRequest{
-		SurfaceID: browserPanelSurfID, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: toggleArgs2,
-	}); err != nil {
+	if _, err := invokeWebSurfaceTestRPC(t, h, webbrowser.PluginID, browserPanelSurfID, sid, pluginapi.WebSurfaceRPCAction, toggleArgs2); err != nil {
 		t.Fatalf("toggle_inspect(p2): %v", err)
 	}
 	entryStop := waitPollerEntry("p2 检视轮询启动")

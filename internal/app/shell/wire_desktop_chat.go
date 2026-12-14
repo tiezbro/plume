@@ -508,7 +508,7 @@ func (a *app) invokeCollabUIRPCAsync(pluginID, surfaceID, sessionID, method stri
 	}
 	argsRaw, _ := json.Marshal(args)
 	a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, _ *state.Runtime) {
-		_, err := pluginRT.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+		_, err := pluginRT.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 			SurfaceID: surfaceID, SessionID: sessionID, Method: method, Args: argsRaw,
 		})
 		logCollabErr(method, sessionID, err)

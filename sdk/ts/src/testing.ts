@@ -28,6 +28,7 @@ import {
   isValidAllowedBinaryName,
   isValidEngineTurnEventKind,
   isValidHostActionKind,
+  isValidMountSeq,
   validateAskHumanAction,
   validateEngineSlashCommand,
   validateEngineTurnEventDiff,
@@ -914,6 +915,9 @@ export class TestHarness {
         return;
       }
       case "ui.publish":
+        if (!isValidUIPublishBody(env.body)) {
+          return;
+        }
         this.publishedUIList.push(cloneValue(env.body) as UIPublishBody);
         return;
       case "tools.sync":
@@ -1515,6 +1519,45 @@ function isValidEngineTurnEventBody(body: Record<string, unknown>): boolean {
     return false;
   }
   return true;
+}
+
+const ALLOWED_UI_PUBLISH_KEYS = new Set([
+  "surfaceId",
+  "slotId",
+  "mountSeq",
+  "revision",
+  "document",
+  "event",
+  "payload",
+]);
+
+function isValidUIPublishBody(body: Record<string, unknown>): boolean {
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_UI_PUBLISH_KEYS.has(key) || body[key] === null) {
+      return false;
+    }
+  }
+  if (typeof body.surfaceId !== "string" || body.surfaceId.length === 0) {
+    return false;
+  }
+  if (body.slotId !== undefined && typeof body.slotId !== "string") {
+    return false;
+  }
+  if (body.mountSeq !== undefined && !isValidMountSeq(body.mountSeq)) {
+    return false;
+  }
+  if (body.revision !== undefined && !isValidMountSeq(body.revision)) {
+    return false;
+  }
+  if (body.event !== undefined && typeof body.event !== "string") {
+    return false;
+  }
+  const hasDoc = body.document !== undefined;
+  const hasEvent = typeof body.event === "string" && body.event.length > 0;
+  if (hasDoc && (!isPlainObject(body.document) || body.revision === undefined)) {
+    return false;
+  }
+  return hasDoc || hasEvent;
 }
 
 function cloneValue<T>(value: T): T {

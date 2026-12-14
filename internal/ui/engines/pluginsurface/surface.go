@@ -1,6 +1,7 @@
-// Package pluginsurface 承载编译期隔离的原生轻槽位插件 UI 投影状态、渲染引擎与零 IPC 工具行求值器。
-// 本包仅依赖 mygo/ui、internal/ui/{tokens,atoms,molecules} 与 pkg/uischema，严禁引用 *app、业务领域包、plugin/host 或 pluginsdk；
-// 动作草稿与校验见 action.go，原生槽位与节点渲染见 render.go、render_nodes.go、render_controls.go，原生设置页模型与渲染见 settings_model.go、render_settings.go、render_settings_controls.go，零 IPC 工具行求值见 toolline.go。
+// Package pluginsurface 承载编译期隔离的原生轻槽位插件 UI 投影状态、最终态原生视图输入契约 View、渲染引擎与零 IPC 工具行求值器。
+// 本包仅依赖 mygo/ui、internal/ui/{tokens,atoms,molecules} 与 pkg/uischema，严禁引用 *app、业务领域包、plugin/host、pluginapi 或 pluginsdk；
+// 原生视图契约见 view.go，草稿状态机见 draft.go，动作校验与手势提交见 action.go，
+// 原生槽位与节点渲染见 render.go、render_nodes.go、render_controls.go，设置页模型与渲染见 settings_model.go、render_settings.go、render_settings_controls.go，零 IPC 工具行求值见 toolline.go。
 package pluginsurface
 
 import (
@@ -18,13 +19,18 @@ type Surface struct {
 	Owner      string
 	OwnerName  string
 	Generation string
+	SurfaceID  string
 	SessionID  string
 	Revision   uint64
 	Document   uischema.Document
 }
 
-// ActionCallback 是宿主注入的纯值动作派发回调，携带点击时屏幕快照的实例代际。
-type ActionCallback func(owner, generation string, ev uischema.ActionEvent) error
+// ActionCallback 是宿主注入的纯值动作派发回调，携带点击时屏幕快照的实例代际、表面标识与会话作用域。
+type ActionCallback func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error
+
+// HostGestureIssuer 为要求手势确认的轻槽位动作向宿主申请一次性手势令牌。
+// 参数依次对应点击快照的插件 ID、实例代际、表面标识、动作 ID 与目标文档 ID；未注入或返回错误时拒绝提交。
+type HostGestureIssuer func(owner, generation, surfaceID, actionID, targetID string) (string, error)
 
 // Palette 直接复用全站统一的 theme.Palette，确保插件轻槽位与主窗口色板及明暗动效完全同频。
 // 注：internal/plugin/runtime/plugins_test.go 仍依赖此导出别名，待跨 L1/L3 统一收口后再移除。
@@ -35,10 +41,12 @@ type Palette = theme.Palette
 type State struct {
 	rev               *ui.Signal[uint64]
 	scopeRevs         map[string]*scopeWatch
+	mounted           []*mountedSurface
+	mountSeq          uint64
 	surfaces          []Surface
 	bySlot            map[uischema.SlotKind][]Surface
-	drafts            map[string]*draftState
-	settingsUI        map[string]*nativeSettingsUIState
+	drafts            map[draftIdentity]*draftState
+	settingsUI        map[surfaceIdentity]*nativeSettingsUIState
 	toolRulesByOwner  map[string][]uischema.ToolLineRule
 	toolRuleOwners    []string
 	toolRuleIndex     map[string]uischema.ToolLineRule
@@ -46,8 +54,8 @@ type State struct {
 	replyRuleOwners   []string
 	replyRules        []compiledReplyRule
 	replyRuleVersion  uint64
-	gestureSeq        uint64
 	onAction          ActionCallback
+	gestureIssuer     HostGestureIssuer
 }
 
 // NewState 创建原生轻槽位插件渲染状态。
@@ -88,11 +96,20 @@ func (st *State) SetActionCallback(fn ActionCallback) {
 	st.onAction = fn
 }
 
+// SetGestureIssuer 注入宿主一次性手势签发回调，供 RequiresGesture 按钮、纯图标入口与开始页动作获取真实手势令牌。
+func (st *State) SetGestureIssuer(fn HostGestureIssuer) {
+	if st == nil {
+		return
+	}
+	st.gestureIssuer = fn
+}
+
 func cloneSurface(s Surface) Surface {
 	return Surface{
 		Owner:      s.Owner,
 		OwnerName:  s.OwnerName,
 		Generation: s.Generation,
+		SurfaceID:  s.SurfaceID,
 		SessionID:  s.SessionID,
 		Revision:   s.Revision,
 		Document:   s.Document.Clone(),
@@ -111,16 +128,14 @@ func cloneSurfaces(src []Surface) []Surface {
 }
 
 func compareSurfaces(a, b Surface) int {
-	if c := cmp.Compare(a.Document.Priority, b.Document.Priority); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.Owner, b.Owner); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.Document.ID, b.Document.ID); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.SessionID, b.SessionID)
+	return cmp.Or(
+		cmp.Compare(a.Document.Priority, b.Document.Priority),
+		cmp.Compare(a.Owner, b.Owner),
+		cmp.Compare(a.SessionID, b.SessionID),
+		cmp.Compare(a.SurfaceID, b.SurfaceID),
+		cmp.Compare(a.Document.ID, b.Document.ID),
+		cmp.Compare(a.Generation, b.Generation),
+	)
 }
 
 // HasSurfaces 返回当前是否存在已投影的原生轻槽位文档。
@@ -134,19 +149,23 @@ func (st *State) HasSlot(slot uischema.SlotKind) bool {
 }
 
 // SetSurfaces 在主线程整体替换来自合批器的不可变 UI 快照列表，
-// 按 Document.Priority 升序、Owner 与 Document.ID 重建槽位索引与本地草稿态，
-// 丢弃已退出或换代文档的旧草稿，并递增响应式版本号驱动 Retained 视图增量重绘。
+// 按 Document.Priority、Owner、SessionID、SurfaceID 与 Document.ID 重建槽位索引并协调本地草稿态，
+// 丢弃已退出、切换对象或换代文档的旧草稿（同时立即清空安全输入值），并递增响应式版本号驱动 Retained 视图增量更新。
 func (st *State) SetSurfaces(surfaces []Surface) {
 	if st == nil {
 		return
 	}
 	if len(surfaces) == 0 {
+		for _, draft := range st.drafts {
+			draft.wipeSecrets()
+		}
 		st.surfaces = nil
 		st.bySlot = nil
 		st.drafts = nil
 		st.settingsUI = nil
 		st.bumpRev()
 		st.syncScopeRevs()
+		st.syncMountedSurfaces()
 		return
 	}
 	next := make([]Surface, len(surfaces))
@@ -156,43 +175,44 @@ func (st *State) SetSurfaces(surfaces []Surface) {
 	slices.SortStableFunc(next, compareSurfaces)
 
 	bySlot := make(map[uischema.SlotKind][]Surface)
-	alive := make(map[string]struct{}, len(next))
-	if st.drafts == nil {
-		st.drafts = make(map[string]*draftState, len(next))
-	}
+	aliveByID := make(map[surfaceIdentity]Surface, len(next))
 	for _, cp := range next {
 		bySlot[cp.Document.Slot] = append(bySlot[cp.Document.Slot], cp)
-		key := draftKey(cp.Owner, cp.Document.ID)
-		alive[key] = struct{}{}
-		st.syncDraft(key, cp)
+		aliveByID[surfaceIdentityOf(cp)] = cp
 	}
-	for k := range st.drafts {
-		if _, ok := alive[k]; !ok {
-			delete(st.drafts, k)
+	for dk, draft := range st.drafts {
+		if surf, ok := aliveByID[dk.surface()]; ok {
+			draft.syncFromSurface(surf)
+			continue
 		}
+		// 文档移除、对象切换或实例换代时立即清空安全字段并销毁旧草稿。
+		draft.wipeSecrets()
+		delete(st.drafts, dk)
 	}
-	for k := range st.settingsUI {
-		if _, ok := alive[k]; !ok {
-			delete(st.settingsUI, k)
+	for sid := range st.settingsUI {
+		if _, ok := aliveByID[sid]; !ok {
+			delete(st.settingsUI, sid)
 		}
 	}
 	st.surfaces = next
 	st.bySlot = bySlot
 	st.bumpRev()
 	st.syncScopeRevs()
+	st.syncMountedSurfaces()
 }
 
-func (st *State) settingsUIState(key string) *nativeSettingsUIState {
+func (st *State) settingsUIState(surf Surface) *nativeSettingsUIState {
 	if st == nil {
 		return newNativeSettingsUIState()
 	}
+	sid := surfaceIdentityOf(surf)
 	if st.settingsUI == nil {
-		st.settingsUI = make(map[string]*nativeSettingsUIState)
+		st.settingsUI = make(map[surfaceIdentity]*nativeSettingsUIState)
 	}
-	uiSt := st.settingsUI[key]
+	uiSt := st.settingsUI[sid]
 	if uiSt == nil {
 		uiSt = newNativeSettingsUIState()
-		st.settingsUI[key] = uiSt
+		st.settingsUI[sid] = uiSt
 	}
 	return uiSt
 }
@@ -231,7 +251,7 @@ func (st *State) NativeSettingsFor(owner string) []Surface {
 }
 
 // PageSidebarSurface 查找指定插件已发布的 page_sidebar 原生侧栏快照；
-// 优先精确匹配 docID（对应清单 uiSlot.id），未命中且该插件仅发布一份 page_sidebar 文档时回落命中该文档。
+// 优先精确匹配 SurfaceID 或 Document.ID（对应清单 uiSlot.id），未命中且该插件仅发布一份 page_sidebar 文档时回落命中该文档。
 func (st *State) PageSidebarSurface(owner, docID string) (Surface, bool) {
 	if st == nil || owner == "" {
 		return Surface{}, false
@@ -240,6 +260,7 @@ func (st *State) PageSidebarSurface(owner, docID string) (Surface, bool) {
 	if len(src) == 0 {
 		return Surface{}, false
 	}
+	var docMatch *Surface
 	var fallback *Surface
 	count := 0
 	for i := range src {
@@ -247,14 +268,21 @@ func (st *State) PageSidebarSurface(owner, docID string) (Surface, bool) {
 		if surf.Owner != owner {
 			continue
 		}
-		if docID != "" && surf.Document.ID == docID {
+		if docID != "" && surf.SurfaceID == docID {
 			return cloneSurface(surf), true
+		}
+		if docID != "" && surf.Document.ID == docID && docMatch == nil {
+			cp := surf
+			docMatch = &cp
 		}
 		if fallback == nil {
 			cp := surf
 			fallback = &cp
 		}
 		count++
+	}
+	if docMatch != nil {
+		return cloneSurface(*docMatch), true
 	}
 	if fallback != nil && (docID == "" || count == 1) {
 		return cloneSurface(*fallback), true

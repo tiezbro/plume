@@ -64,23 +64,24 @@ func TestSettingsModelHelpers(t *testing.T) {
 				{ID: "low", Label: "低"}, {ID: "medium", Label: "中"}, {ID: "high", Label: "高"},
 			}},
 		}
-		draft := &draftState{
-			textValues:      make(map[string]*ui.Signal[string]),
-			boolValues:      make(map[string]*ui.Signal[bool]),
-			selectValues:    make(map[string]*ui.Signal[string]),
-			fieldErrors:     make(map[string]*ui.Signal[string]),
-			validationError: ui.NewSignal(""),
-		}
-		initDraftNodes(draft, nodes)
-		draft.setFieldError("endpoint", "必填")
+		draft := newDraftState(draftIdentity{owner: "demo", generation: "g1", docID: "cfg"}, Surface{
+			Revision: 1, Document: uischema.Document{Nodes: nodes},
+		})
+		epKey := draftFieldKey{id: "endpoint", kind: uischema.NodeInput}
+		stKey := draftFieldKey{id: "stream", kind: uischema.NodeToggle}
+		efKey := draftFieldKey{id: "effort", kind: uischema.NodeSelect}
+		draft.setFieldError(epKey, "必填")
 		if draftIsDirty(nodes, draft) {
 			t.Fatal("freshly initialized draft must not be dirty")
 		}
 
-		origSig := draft.textValues["endpoint"]
+		origSig := draft.fields[epKey].textSig
 		origSig.Set("https://changed.example.com")
-		draft.boolValues["stream"].Set(false)
-		draft.selectValues["effort"].Set("high")
+		draft.markFieldEdited(epKey)
+		draft.fields[stKey].boolSig.Set(false)
+		draft.markFieldEdited(stKey)
+		draft.fields[efKey].textSig.Set("high")
+		draft.markFieldEdited(efKey)
 		draft.validationError.Set("err")
 		if !draftIsDirty(nodes, draft) {
 			t.Fatal("mutated draft must report dirty")
@@ -90,13 +91,13 @@ func TestSettingsModelHelpers(t *testing.T) {
 		if draftIsDirty(nodes, draft) {
 			t.Fatal("reset draft must be clean")
 		}
-		if draft.textValues["endpoint"] != origSig || origSig.Peek() != "https://api.example.com" {
+		if draft.fields[epKey].textSig != origSig || origSig.Peek() != "https://api.example.com" {
 			t.Fatalf("reset must restore input signal in place, got %q", origSig.Peek())
 		}
-		if !draft.boolValues["stream"].Peek() || draft.selectValues["effort"].Peek() != "medium" {
-			t.Fatalf("reset did not restore toggle/select: bool=%v select=%q", draft.boolValues["stream"].Peek(), draft.selectValues["effort"].Peek())
+		if !draft.fields[stKey].boolSig.Peek() || draft.fields[efKey].textSig.Peek() != "medium" {
+			t.Fatalf("reset did not restore toggle/select: bool=%v select=%q", draft.fields[stKey].boolSig.Peek(), draft.fields[efKey].textSig.Peek())
 		}
-		if draft.fieldErrors["endpoint"].Peek() != "" || draft.validationError.Peek() != "" {
+		if draft.fields[epKey].errSig.Peek() != "" || draft.validationError.Peek() != "" {
 			t.Fatal("reset must clear validation errors")
 		}
 	})
@@ -168,8 +169,10 @@ func TestDashboardNativeSettingsLightDarkAndInteractions(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			var submitted []recordedSubmission
-			st := NewState(func(owner, generation string, ev uischema.ActionEvent) error {
-				submitted = append(submitted, recordedSubmission{owner: owner, gen: generation, ev: ev})
+			st := NewState(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
+				submitted = append(submitted, recordedSubmission{
+					owner: owner, gen: generation, surfaceID: surfaceID, sessionID: sessionID, ev: ev,
+				})
 				return nil
 			})
 			st.SetSurfaces([]Surface{makeDashboardSettingsSurface(1)})
@@ -288,7 +291,7 @@ func TestDashboardNativeSettingsLightDarkAndInteractions(t *testing.T) {
 			}
 
 			// 模拟模型搜索实时过滤、空匹配状态与清除筛选。
-			uiKey := draftKey("com.plume.codex", "codex_settings")
+			uiKey := surfaceIdentityOf(makeDashboardSettingsSurface(1))
 			st.settingsUI[uiKey].modelQuery.Set("claude")
 			tester.Frame()
 			if !tester.HasText("Claude Sonnet") || !tester.HasText("1 / 4") || tester.HasText("GPT-5 Codex") {
@@ -339,8 +342,10 @@ func TestDashboardNativeSettingsLightDarkAndInteractions(t *testing.T) {
 
 func TestSimpleNativeSettingsCompat(t *testing.T) {
 	var submitted []recordedSubmission
-	st := NewState(func(owner, generation string, ev uischema.ActionEvent) error {
-		submitted = append(submitted, recordedSubmission{owner: owner, gen: generation, ev: ev})
+	st := NewState(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
+		submitted = append(submitted, recordedSubmission{
+			owner: owner, gen: generation, surfaceID: surfaceID, sessionID: sessionID, ev: ev,
+		})
 		return nil
 	})
 	st.SetSurfaces([]Surface{{
@@ -403,8 +408,7 @@ func TestNativeSettingsVisualSnapshots(t *testing.T) {
 		t.Helper()
 		st := NewState(nil)
 		st.SetSurfaces([]Surface{surf})
-		key := draftKey(surf.Owner, surf.Document.ID)
-		st.settingsUIState(key).activeTab.Set(activeTab)
+		st.settingsUIState(surf).activeTab.Set(activeTab)
 		if mutate != nil {
 			mutate(st)
 		}
@@ -436,8 +440,10 @@ func TestNativeSettingsVisualSnapshots(t *testing.T) {
 
 	surf := makeDashboardSettingsSurface(1)
 	renderSnap("01_dark_tab0_prefs", true, surf, 0, func(st *State) {
-		d := st.drafts[draftKey(surf.Owner, surf.Document.ID)]
-		d.selectValues["effort"].Set("high")
+		d := st.ensureDraft(surf, "")
+		efKey := draftFieldKey{id: "effort", kind: uischema.NodeSelect}
+		d.fields[efKey].textSig.Set("high")
+		d.markFieldEdited(efKey)
 	})
 	renderSnap("02_dark_tab1_quota_models", true, surf, 1, nil)
 	renderSnap("03_light_tab2_diagnostics", false, surf, 2, nil)

@@ -137,12 +137,12 @@ func TestProviderChangedCallbackReentryDoesNotDeadlockReadLoop(t *testing.T) {
 
 	mountCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := host.MountUI(mountCtx, "demo.reentry", pluginapi.UIMountRequest{
+	if _, gen, err := host.MountUI(mountCtx, "demo.reentry", pluginapi.UIMountRequest{
 		SurfaceID: "ext:demo.reentry:cfg",
 		SlotID:    "cfg",
 		Kind:      pluginapi.UISlotNativeSettings,
-	}); err != nil {
-		t.Fatalf("MountUI deadlocked or failed: %v", err)
+	}); err != nil || gen == "" {
+		t.Fatalf("MountUI deadlocked or failed: gen=%q err=%v", gen, err)
 	}
 
 	select {

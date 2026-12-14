@@ -43,6 +43,7 @@ type managerState struct {
 	boundPages                                                                      map[*mygo.Page]pageBinding
 	heights                                                                         map[string]float32
 	gestures                                                                        map[string]gestureRecord
+	cmdGestures                                                                     map[uint64]cmdGestureGrant
 	gestureRates                                                                    map[string][]time.Time
 	slotMeta                                                                        map[string]SlotMeta
 	nativeMounts                                                                    map[string]string
@@ -119,7 +120,9 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 			if inst.mountCancel != nil {
 				cancelled = append(cancelled, inst.mountCancel)
 			}
+			inst.pendingEvents = nil
 			delete(m.st.nativeInstances, id)
+			clearSurfaceGesturesLocked(m.st, id)
 			changed = true
 		}
 	}
@@ -308,7 +311,13 @@ func (m *Manager) handleRemoteCall(ctx context.Context, pluginID, surfaceID, sid
 	} else if !json.Valid(args) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "remote.call args must be valid JSON")
 	}
-	resp, err := m.cfg.Runtime.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{SurfaceID: surfaceID, Method: method, SessionID: sid, Args: args})
+	instGen, mountSeq, _, err := m.WaitSurfaceIdentity(ctx, pluginID, surfaceID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := m.cfg.Runtime.InvokeUIRPC(ctx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
+		SurfaceID: surfaceID, Method: method, SessionID: sid, Args: args,
+	})
 	if err != nil {
 		m.reportError(pluginID, err)
 		return nil, err

@@ -333,18 +333,24 @@ func TestNativeDiffWorkspaceActionHandoffToAgentReview(t *testing.T) {
 	defer mgr.Close()
 	RegisterRichNativeViews(mgr, RichSurfaceDeps{})
 
+	nvCtx := NativeViewContext{
+		Manager:        mgr,
+		PluginID:       "com.demo.reviews",
+		SlotID:         "reviews-page",
+		SurfaceID:      "diff-handoff",
+		SessionID:      "sess-main",
+		Slot:           pluginapi.UISlotPage,
+		Kind:           pluginapi.NativeViewDiffWorkspace,
+		Title:          "Review Hub",
+		InitialContext: json.RawMessage(`{"itemId":"pr-42"}`),
+	}
+	mgr.EnsureNativeViewMounted(nvCtx)
+
 	palSig := ui.NewSignal(makeNativeRichPalette(false))
 	tester := ui.NewTester(func() {
 		theme.Bind(palSig)
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			renderNativeDiffWorkspace(RichSurfaceDeps{}, NativeViewContext{
-				Manager:        mgr,
-				PluginID:       "com.demo.reviews",
-				SurfaceID:      "diff-handoff",
-				SessionID:      "sess-main",
-				Title:          "Review Hub",
-				InitialContext: json.RawMessage(`{"itemId":"pr-42"}`),
-			})
+			renderNativeDiffWorkspace(RichSurfaceDeps{}, nvCtx)
 		})
 	}, 1120, 640)
 	defer tester.Close()
@@ -471,13 +477,17 @@ func TestNativeMediaGalleryLightboxLineageAnnotateAndToolCard(t *testing.T) {
 	}
 	RegisterRichNativeViews(mgr, deps)
 
+	nvCtx := NativeViewContext{
+		Manager: mgr, PluginID: "com.demo.media", SlotID: "gallery-page", SurfaceID: "gal-main", SessionID: "sess-chat-1",
+		Slot: pluginapi.UISlotPage, Kind: pluginapi.NativeViewMediaGallery, Title: "Media Studio",
+	}
+	mgr.EnsureNativeViewMounted(nvCtx)
+
 	palSig := ui.NewSignal(makeNativeRichPalette(false))
 	tester := ui.NewTester(func() {
 		theme.Bind(palSig)
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			renderNativeMediaGallery(deps, NativeViewContext{
-				Manager: mgr, PluginID: "com.demo.media", SurfaceID: "gal-main", SessionID: "sess-chat-1", Title: "Media Studio",
-			})
+			renderNativeMediaGallery(deps, nvCtx)
 		})
 	}, 960, 640)
 	defer tester.Close()
@@ -581,7 +591,7 @@ func TestNativeMediaGalleryLightboxLineageAnnotateAndToolCard(t *testing.T) {
 	cardTester.Frame()
 
 	surfaceID := externalSlotKey("com.demo.media", "media-card") + ":call-img-1"
-	mgr.DispatchHTMLEvent("com.demo.media", surfaceID, "media.done", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.demo.media", surfaceID, "media.done", map[string]any{
 		"mediaGallery": map[string]any{
 			"title":       "Final Poster",
 			"status":      "Done",
@@ -650,13 +660,16 @@ func TestNativeRichSurfaces120fpsScrollP95(t *testing.T) {
 		}
 		mgr := NewManager(ManagerConfig{Runtime: rt})
 		defer mgr.Close()
+		nvCtx := NativeViewContext{
+			Manager: mgr, PluginID: "com.demo.perf", SlotID: "perf-pr", SurfaceID: "perf-pr-1000",
+			Slot: pluginapi.UISlotPage, Kind: pluginapi.NativeViewDiffWorkspace, Title: "PRs 1000",
+		}
+		mgr.EnsureNativeViewMounted(nvCtx)
 		palSig := ui.NewSignal(makeNativeRichPalette(false))
 		tester := ui.NewTester(func() {
 			theme.Bind(palSig)
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				renderNativeDiffWorkspace(RichSurfaceDeps{}, NativeViewContext{
-					Manager: mgr, PluginID: "com.demo.perf", SurfaceID: "perf-pr-1000", Title: "PRs 1000",
-				})
+				renderNativeDiffWorkspace(RichSurfaceDeps{}, nvCtx)
 			})
 		}, 1160, 680)
 		defer tester.Close()
@@ -710,14 +723,17 @@ func TestNativeRichSurfaces120fpsScrollP95(t *testing.T) {
 		}
 		mgr := NewManager(ManagerConfig{Runtime: rt})
 		defer mgr.Close()
+		nvCtx := NativeViewContext{
+			Manager: mgr, PluginID: "com.demo.perf", SlotID: "perf-pr-files", SurfaceID: "perf-pr-200f",
+			Slot: pluginapi.UISlotPage, Kind: pluginapi.NativeViewDiffWorkspace, Title: "PR 200 Files",
+			InitialContext: json.RawMessage(`{"itemId":"pr-big"}`),
+		}
+		mgr.EnsureNativeViewMounted(nvCtx)
 		palSig := ui.NewSignal(makeNativeRichPalette(false))
 		tester := ui.NewTester(func() {
 			theme.Bind(palSig)
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				renderNativeDiffWorkspace(RichSurfaceDeps{}, NativeViewContext{
-					Manager: mgr, PluginID: "com.demo.perf", SurfaceID: "perf-pr-200f", Title: "PR 200 Files",
-					InitialContext: json.RawMessage(`{"itemId":"pr-big"}`),
-				})
+				renderNativeDiffWorkspace(RichSurfaceDeps{}, nvCtx)
 			})
 		}, 1160, 680)
 		defer tester.Close()
@@ -768,13 +784,16 @@ func TestNativeRichSurfaces120fpsScrollP95(t *testing.T) {
 		}
 		mgr := NewManager(ManagerConfig{Runtime: rt})
 		defer mgr.Close()
+		nvCtx := NativeViewContext{
+			Manager: mgr, PluginID: "com.demo.perf", SlotID: "perf-gal", SurfaceID: "perf-gal-1000",
+			Slot: pluginapi.UISlotPage, Kind: pluginapi.NativeViewMediaGallery, Title: "Gallery 1000",
+		}
+		mgr.EnsureNativeViewMounted(nvCtx)
 		palSig := ui.NewSignal(makeNativeRichPalette(false))
 		tester := ui.NewTester(func() {
 			theme.Bind(palSig)
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-				renderNativeMediaGallery(RichSurfaceDeps{}, NativeViewContext{
-					Manager: mgr, PluginID: "com.demo.perf", SurfaceID: "perf-gal-1000", Title: "Gallery 1000",
-				})
+				renderNativeMediaGallery(RichSurfaceDeps{}, nvCtx)
 			})
 		}, 980, 680)
 		defer tester.Close()
@@ -864,14 +883,18 @@ func TestNativeDiffWorkspaceLRUEvictionRebuildAndPatchBinary(t *testing.T) {
 		},
 	}
 
+	nvCtx := NativeViewContext{
+		Manager: mgr, PluginID: "com.demo.lru", SlotID: "diff-lru-slot", SurfaceID: "diff-lru",
+		Slot: pluginapi.UISlotPage, Kind: pluginapi.NativeViewDiffWorkspace,
+		Title: "LRU Diff", InitialContext: json.RawMessage(`{"itemId":"pr-lru"}`),
+	}
+	mgr.EnsureNativeViewMounted(nvCtx)
+
 	palSig := ui.NewSignal(makeNativeRichPalette(false))
 	tester := ui.NewTester(func() {
 		theme.Bind(palSig)
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			renderNativeDiffWorkspace(deps, NativeViewContext{
-				Manager: mgr, PluginID: "com.demo.lru", SurfaceID: "diff-lru",
-				Title: "LRU Diff", InitialContext: json.RawMessage(`{"itemId":"pr-lru"}`),
-			})
+			renderNativeDiffWorkspace(deps, nvCtx)
 		})
 	}, 1120, 420)
 	defer tester.Close()
@@ -1004,14 +1027,17 @@ func TestNativeMediaGalleryActionRejectedNoHostFallback(t *testing.T) {
 					return nil
 				},
 			}
+			nvCtx := NativeViewContext{
+				Manager: mgr, PluginID: "com.demo.media", SlotID: "gal-deny", SurfaceID: "gal-deny-" + tc.name,
+				Slot: pluginapi.UISlotPage, Kind: pluginapi.NativeViewMediaGallery,
+				SessionID: "sess-chat", Title: "Gallery Deny",
+			}
+			mgr.EnsureNativeViewMounted(nvCtx)
 			palSig := ui.NewSignal(makeNativeRichPalette(false))
 			tester := ui.NewTester(func() {
 				theme.Bind(palSig)
 				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					renderNativeMediaGallery(deps, NativeViewContext{
-						Manager: mgr, PluginID: "com.demo.media", SurfaceID: "gal-deny-" + tc.name,
-						SessionID: "sess-chat", Title: "Gallery Deny",
-					})
+					renderNativeMediaGallery(deps, nvCtx)
 				})
 			}, 960, 640)
 			defer tester.Close()

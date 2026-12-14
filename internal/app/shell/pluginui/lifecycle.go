@@ -106,8 +106,12 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	if height <= 0 && norm.PreferredHeight > 0 {
 		height = clampSurfaceHeight(norm.PreferredHeight)
 	}
+	var mountDone chan struct{}
+	if m.cfg.Runtime != nil {
+		mountDone = make(chan struct{})
+	}
 	inst := &surfaceInstance{
-		desc: norm, win: win, handle: handle, page: pg, mountCancel: mountCancel,
+		desc: norm, win: win, handle: handle, page: pg, mountCancel: mountCancel, mountDone: mountDone,
 		mountSeq: mountSeq, visible: true, height: height, lastUsedSeq: m.st.seq,
 	}
 	m.st.instances[norm.SurfaceID] = inst
@@ -122,11 +126,11 @@ func (m *Manager) EnsureMounted(win *mygo.Window, desc SurfaceDescriptor) (*surf
 	m.teardownAll(evicted, "lru_evicted")
 	if lErr := handle.LoadURL(SurfaceURL(norm.PluginID, norm.SurfaceID, norm.Entry)); lErr != nil {
 		mountCancel()
-		m.rollbackMounted(norm.SurfaceID, handle)
+		m.rollbackMounted(norm.SurfaceID, handle, lErr)
 		m.reportError(norm.PluginID, lErr)
 		return nil, lErr
 	}
-	m.notifyMountAsync(mountCtx, norm, mountSeq)
+	m.notifyMountAsync(mountCtx, inst)
 	return mounted, nil
 }
 
@@ -172,7 +176,9 @@ func (m *Manager) UnmountSurface(surfaceID, reason string) {
 		m.invalidate()
 		return
 	}
-	m.UnmountNativeView(surfaceID, reason)
+	if seq := m.NativeViewMountSeq(surfaceID); seq > 0 {
+		m.UnmountNativeView(surfaceID, seq, reason)
+	}
 }
 
 // UnmountMatching 按断言批量主动卸载匹配的已挂载视图，用于审批结算或预览切页时立即回收 WebView 配额。
@@ -317,6 +323,7 @@ func (m *Manager) Close() {
 			m.st.instances, m.st.boundPages = map[string]*surfaceInstance{}, map[*mygo.Page]pageBinding{}
 			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
+			m.st.cmdGestures = map[uint64]cmdGestureGrant{}
 			m.st.nativeInstances, m.st.nativePayloads = map[string]*nativeViewInstance{}, map[string]nativeViewPayload{}
 		}
 		m.mu.Unlock()
@@ -345,21 +352,104 @@ func (m *Manager) Instance(surfaceID string) (*surfaceInstance, bool) {
 	return &snap, true
 }
 
-// SurfaceHeight 返回视图经 resize 记录的高度，未设置时返回 fallback。
-func (m *Manager) SurfaceHeight(surfaceID string, fallback float32) float32 {
-	if m == nil || m.st == nil {
-		return fallback
+// ActiveSurfaceIdentity 返回指定表面当前活跃挂载（HTML 或宿主原生实例）的身份快照。
+func (m *Manager) ActiveSurfaceIdentity(surfaceID string) (pluginID, instanceGeneration string, mountSeq uint64, isNative, ok bool) {
+	sid := strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || sid == "" {
+		return "", "", 0, false, false
 	}
-	id := strings.TrimSpace(surfaceID)
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if h := m.st.heights[id]; h > 0 {
-		return h
+	if !m.st.closed {
+		if inst := m.st.instances[sid]; inst != nil && inst.handle != nil {
+			h := inst.handle
+			pid, gen, seq := inst.desc.PluginID, inst.instanceGeneration, inst.mountSeq
+			m.mu.RUnlock()
+			if h.IsDestroyed() {
+				return "", "", 0, false, false
+			}
+			return pid, gen, seq, false, true
+		}
+		if inst := m.st.nativeInstances[sid]; inst != nil {
+			pid, gen, seq := inst.pluginID, inst.instanceGeneration, inst.mountSeq
+			m.mu.RUnlock()
+			return pid, gen, seq, true, true
+		}
 	}
-	if inst := m.st.instances[id]; inst != nil && inst.height > 0 {
-		return inst.height
+	m.mu.RUnlock()
+	return "", "", 0, false, false
+}
+
+// WaitSurfaceIdentity 等待目标表面（HTML 或宿主原生实例）在途挂载提交完成并返回其真实 (instanceGeneration, mountSeq)。
+func (m *Manager) WaitSurfaceIdentity(ctx context.Context, pluginID, surfaceID string) (instanceGeneration string, mountSeq uint64, isNative bool, err error) {
+	pid, sid := strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || sid == "" {
+		return "", 0, false, pluginapi.NewError(pluginapi.CodeNotFound, "surface not mounted")
 	}
-	return fallback
+	if ctx == nil {
+		ctx = m.lifeCtx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		m.mu.RLock()
+		if m.st.closed {
+			m.mu.RUnlock()
+			return "", 0, false, ErrManagerClosed
+		}
+		if inst := m.st.instances[sid]; inst != nil && (pid == "" || inst.desc.PluginID == pid) {
+			done := inst.mountDone
+			gen, seq, mountErr := inst.instanceGeneration, inst.mountSeq, inst.mountErr
+			m.mu.RUnlock()
+			if done == nil {
+				if mountErr != nil {
+					return "", 0, false, mountErr
+				}
+				if gen == "" {
+					return "", 0, false, pluginapi.NewError(pluginapi.CodeNotFound, "surface mount identity unavailable")
+				}
+				return gen, seq, false, nil
+			}
+			select {
+			case <-done:
+				m.mu.RLock()
+				stillActive := !m.st.closed && m.st.instances[sid] == inst
+				gen, seq, mountErr = inst.instanceGeneration, inst.mountSeq, inst.mountErr
+				m.mu.RUnlock()
+				if mountErr != nil {
+					return "", 0, false, mountErr
+				}
+				if !stillActive {
+					return "", 0, false, context.Canceled
+				}
+				if gen == "" {
+					return "", 0, false, pluginapi.NewError(pluginapi.CodeNotFound, "surface mount identity unavailable")
+				}
+				return gen, seq, false, nil
+			case <-ctx.Done():
+				return "", 0, false, ctx.Err()
+			}
+		}
+		if inst := m.st.nativeInstances[sid]; inst != nil && (pid == "" || inst.pluginID == pid) {
+			done := inst.mountDone
+			committed, gen, seq := inst.mountCommitted, inst.instanceGeneration, inst.mountSeq
+			m.mu.RUnlock()
+			if committed || done == nil {
+				return gen, seq, true, nil
+			}
+			select {
+			case <-done:
+				if inst.mountErr != nil {
+					return "", 0, true, inst.mountErr
+				}
+				continue
+			case <-ctx.Done():
+				return "", 0, true, ctx.Err()
+			}
+		}
+		m.mu.RUnlock()
+		return "", 0, false, pluginapi.NewError(pluginapi.CodeNotFound, "surface not mounted")
+	}
 }
 
 // ActiveCounts 返回当前总活跃数、卡片池活跃数与面板池活跃数。
@@ -403,18 +493,24 @@ func (m *Manager) UnbindPage(pg *mygo.Page) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) rollbackMounted(surfaceID string, handle WebViewHandle) {
+func (m *Manager) rollbackMounted(surfaceID string, handle WebViewHandle, loadErr error) {
 	var removed *surfaceInstance
 	if m != nil && m.st != nil {
 		m.mu.Lock()
 		if inst := m.st.instances[surfaceID]; inst != nil && inst.handle == handle {
 			removed = detachSurfaceLocked(m.st, surfaceID)
+			removed.mountErr = loadErr
 			clearSurfaceGesturesLocked(m.st, surfaceID)
 		}
 		m.mu.Unlock()
 	}
-	if removed != nil && removed.mountCancel != nil {
-		removed.mountCancel()
+	if removed != nil {
+		if removed.mountDone != nil {
+			close(removed.mountDone)
+		}
+		if removed.mountCancel != nil {
+			removed.mountCancel()
+		}
 	}
 	if handle != nil && !handle.IsDestroyed() {
 		handle.Destroy()
@@ -444,8 +540,8 @@ func (m *Manager) teardownInstance(inst *surfaceInstance, reason string) {
 	if m.cfg.Runtime != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), unmountRPCTimeout)
 		defer cancel()
-		// 因为卸载可能晚于同表面新实例挂载到达，所以必须携带该被卸载实例原本的 mountSeq。
-		if err := m.cfg.Runtime.UnmountUI(ctx, inst.desc.PluginID, pluginapi.UIUnmountBody{
+		// 因为卸载可能晚于同表面新实例挂载到达，所以必须携带该被卸载实例原本的代际与 mountSeq。
+		if err := m.cfg.Runtime.UnmountUI(ctx, inst.desc.PluginID, inst.instanceGeneration, pluginapi.UIUnmountBody{
 			SurfaceID: inst.desc.SurfaceID, Reason: reason, MountSeq: inst.mountSeq,
 		}); err != nil {
 			m.reportError(inst.desc.PluginID, err)
@@ -453,8 +549,8 @@ func (m *Manager) teardownInstance(inst *surfaceInstance, reason string) {
 	}
 }
 
-func (m *Manager) notifyMountAsync(mountCtx context.Context, desc SurfaceDescriptor, mountSeq uint64) {
-	if m.cfg.Runtime == nil {
+func (m *Manager) notifyMountAsync(mountCtx context.Context, inst *surfaceInstance) {
+	if inst == nil || m.cfg.Runtime == nil {
 		return
 	}
 	if mountCtx == nil {
@@ -463,22 +559,50 @@ func (m *Manager) notifyMountAsync(mountCtx context.Context, desc SurfaceDescrip
 	if mountCtx == nil {
 		mountCtx = context.Background()
 	}
+	desc, mountSeq := inst.desc, inst.mountSeq
 	sid := desc.SessionID
 	if sid == "" && m.cfg.SessionIDFn != nil {
 		sid = strings.TrimSpace(m.cfg.SessionIDFn())
 	}
 	slotID, initCtx := firstNonEmptyStr(desc.SlotID, string(desc.Slot)), bytes.Clone(bytes.TrimSpace(desc.InitialContext))
 	go func() {
+		defer func() {
+			if inst.mountDone != nil {
+				close(inst.mountDone)
+			}
+		}()
 		if mountCtx.Err() != nil {
+			m.mu.Lock()
+			inst.mountErr = mountCtx.Err()
+			m.mu.Unlock()
 			return
 		}
 		ctx, cancel := context.WithTimeout(mountCtx, mountRPCTimeout)
 		defer cancel()
-		if _, err := m.cfg.Runtime.MountUI(ctx, desc.PluginID, pluginapi.UIMountRequest{
+		_, instGen, err := m.cfg.Runtime.MountUI(ctx, desc.PluginID, pluginapi.UIMountRequest{
 			SurfaceID: desc.SurfaceID, SlotID: slotID, Kind: pluginapi.UISlotKind(desc.Slot),
 			SessionID: sid, Context: initCtx, MountSeq: mountSeq,
-		}); err != nil {
+		})
+		if err != nil {
+			m.mu.Lock()
+			inst.mountErr = err
+			m.mu.Unlock()
 			m.reportError(desc.PluginID, err)
+			return
+		}
+		cleanGen := strings.TrimSpace(instGen)
+		if m.st != nil {
+			m.mu.Lock()
+			if !m.st.closed && m.st.instances[desc.SurfaceID] == inst && inst.mountSeq == mountSeq {
+				if cleanGen != "" {
+					inst.instanceGeneration = cleanGen
+				} else {
+					inst.mountErr = pluginapi.NewError(pluginapi.CodeProcessExited, "empty plugin instance generation")
+				}
+			} else {
+				inst.mountErr = context.Canceled
+			}
+			m.mu.Unlock()
 		}
 	}()
 }

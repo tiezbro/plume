@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
@@ -609,30 +608,4 @@ func (a *app) handleDraftInSessionHostAction(sid, text string, act uischema.Host
 		win.Show()
 		win.Focus()
 	}
-}
-func (b *externalCommandMentionBridge) executeExternalCommand(sessionID, fullName, args string) bool {
-	if fullName == "" || b.rt == nil || b.pluginRT == nil || b.pluginRT.CommandHub() == nil {
-		return false
-	}
-	sid, hub, rt := cmp.Or(strings.TrimSpace(sessionID), b.app.ActiveSessionID()), b.pluginRT.CommandHub(), b.rt
-	cwd := b.app.SessionCWD(sid)
-	rt.Spawn(func() {
-		cmdCtx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), 15*time.Second)
-		resp, _, err := hub.Execute(cmdCtx, fullName, args, sid, cwd)
-		cancel()
-		rt.Dispatch(func() {
-			if err != nil {
-				b.app.PushToast(ui.Toast{Title: fmt.Sprintf("%s: %v", fullName, err), Type: "error"})
-				return
-			}
-			if p := strings.TrimSpace(resp.Prompt); p != "" {
-				b.app.sessions.ApplyComposerDraft(sid, p, false, nil)
-			}
-			b.app.applyExternalCommandData(b.listCommands(), fullName, resp.Data)
-			if out := strings.TrimSpace(resp.Output); out != "" {
-				b.app.PushToast(ui.Toast{Title: out, Type: "info"})
-			}
-		})
-	})
-	return true
 }

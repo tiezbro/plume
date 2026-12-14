@@ -46,7 +46,7 @@ func TestAppPluginSurfaceProjectionAndAboutBrandLogo(t *testing.T) {
 	// 2. 注入 v2 原生轻槽位快照后，主窗口绝不再渲染旧 308px 停靠栏，而是经槽位投影与代际/修订动作校验回传。
 	var gotOwner, gotGen string
 	var gotEvent uischema.ActionEvent
-	h.app.PluginSurfaces.SetActionCallback(func(owner, generation string, ev uischema.ActionEvent) error {
+	h.app.PluginSurfaces.SetActionCallback(func(owner, generation, _, _ string, ev uischema.ActionEvent) error {
 		gotOwner = owner
 		gotGen = generation
 		gotEvent = ev
@@ -73,10 +73,11 @@ func TestAppPluginSurfaceProjectionAndAboutBrandLogo(t *testing.T) {
 	if h.tester.HasText("插件 · 合并验证插件") {
 		t.Fatalf("legacy 308px plugin dock must no longer render in main shell: %q", h.tester.Texts())
 	}
-	if len(h.app.PluginSurfaces.SurfacesForSlot(uischema.SlotComposerAbove)) != 1 {
+	composerSurfs := h.app.PluginSurfaces.SurfacesForSlot(uischema.SlotComposerAbove)
+	if len(composerSurfs) != 1 {
 		t.Fatalf("expected 1 composer_above slot surface")
 	}
-	if err := h.app.PluginSurfaces.SubmitActionForRevision("fixture.merged", "gen-merge-1", "card_merged", 3, "confirm"); err != nil {
+	if err := h.app.PluginSurfaces.SubmitActionForRevision(composerSurfs[0], "", "confirm"); err != nil {
 		t.Fatalf("submit v2 plugin slot action failed: %v", err)
 	}
 	if gotOwner != "fixture.merged" || gotGen != "gen-merge-1" || gotEvent.DocumentID != "card_merged" || gotEvent.Revision != 3 || gotEvent.ActionID != "confirm" {
@@ -592,13 +593,13 @@ func (*staticSlotTestFacade) StagedUIAssets(string) (string, string, []pluginapi
 func (*staticSlotTestFacade) OpenUIAsset(string, string) (io.ReadCloser, int64, bool, error) {
 	return nil, 0, false, nil
 }
-func (*staticSlotTestFacade) MountUI(context.Context, string, pluginapi.UIMountRequest) (json.RawMessage, error) {
-	return nil, nil
+func (*staticSlotTestFacade) MountUI(context.Context, string, pluginapi.UIMountRequest) (json.RawMessage, string, error) {
+	return nil, "inst-static-1", nil
 }
-func (*staticSlotTestFacade) UnmountUI(context.Context, string, pluginapi.UIUnmountBody) error {
+func (*staticSlotTestFacade) UnmountUI(context.Context, string, string, pluginapi.UIUnmountBody) error {
 	return nil
 }
-func (f *staticSlotTestFacade) InvokeUIRPC(_ context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+func (f *staticSlotTestFacade) InvokeUIRPC(_ context.Context, pluginID, _ string, _ uint64, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
 	f.rpcCh <- capturedStaticRPC{pluginID: pluginID, req: req}
 	return pluginapi.UIRPCResponse{Result: json.RawMessage(`{"ok":true}`)}, nil
 }
@@ -628,9 +629,6 @@ func TestExternalUIAdapterStaticSlotRoutesToSlotInvokeRPC(t *testing.T) {
 					Title: "发送到静态槽位",
 				},
 			}}
-		},
-		OnSlotAction: func(pluginID, slotID, actionID, sessionID string, _ map[string]any) {
-			t.Errorf("静态槽位点击必须经 InvokeStaticSlot 走 slot.invoke RPC，禁止回落旧 OnSlotAction/uiBatch.Lookup (%s/%s/%s)", pluginID, slotID, actionID)
 		},
 	})
 

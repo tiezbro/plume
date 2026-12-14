@@ -298,7 +298,17 @@ func TestTask52AutocompleteAndCmdKFilterHiddenSubsessionsAndShowAgentAvatars(t *
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := pluginRT.InvokeUIRPC(ctx, subagentsdomain.PluginID, pluginapi.UIRPCRequest{
+		_, instGen, mountErr := pluginRT.MountUI(ctx, subagentsdomain.PluginID, pluginapi.UIMountRequest{
+			SurfaceID: subagentsdomain.SettingsSlotID,
+			SlotID:    subagentsdomain.SettingsSlotID,
+			Kind:      pluginapi.UISlotNativeSettings,
+			MountSeq:  1,
+		})
+		if mountErr != nil {
+			saveDone <- mountErr
+			return
+		}
+		_, err := pluginRT.InvokeUIRPC(ctx, subagentsdomain.PluginID, instGen, 1, pluginapi.UIRPCRequest{
 			SurfaceID: subagentsdomain.SettingsSlotID,
 			Method:    subagentsdomain.RPCSaveRole,
 			Args:      saveArgs,

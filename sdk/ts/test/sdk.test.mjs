@@ -4161,5 +4161,183 @@ test("dispatchDiffWorkspaceRPC, dispatchMediaGalleryRPC and createMediaMetaClien
   );
 });
 
+test("ui.publish mountSeq auto-fill, explicit override, active mount tracking, and validation", async () => {
+  const notifyMounted = createDeferred();
+
+  const plugin = definePlugin({
+    id: "com.example.uipub.seq",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.onUIMount(async (req) => {
+        if (req.surfaceId === "surf-fail") {
+          throw new PluginError("handler_error", "mount rejected");
+        }
+        if (req.surfaceId === "surf-a" && req.mountSeq === 3) {
+          await ctx.publishUI({
+            surfaceId: "",
+            event: "mount_auto",
+            payload: { k: "a" },
+          });
+          await ctx.publishUI({
+            surfaceId: "surf-a",
+            event: "mount_override",
+            mountSeq: 77,
+            payload: { k: "override" },
+          });
+          await ctx.publishUI({
+            surfaceId: "surf-a",
+            event: "mount_max",
+            mountSeq: Number.MAX_SAFE_INTEGER,
+            payload: { k: "max" },
+          });
+        }
+        if (req.surfaceId === "surf-b") {
+          await ctx.publishUI({
+            surfaceId: "",
+            event: "notify_auto",
+            payload: { k: "b" },
+          });
+          // 跨 surface 发布不得将 surf-b 的 scope.mountSeq(11) 错填到 surf-a，而应命中 surf-a 的 activeSeq(3)。
+          await ctx.publishUI({
+            surfaceId: "surf-a",
+            event: "cross_surface",
+            payload: { k: "cross" },
+          });
+          notifyMounted.resolve();
+        }
+      });
+
+      ctx.onUIUnmount(() => {});
+
+      ctx.onUIRPC("push", async () => {
+        await ctx.publishUI({
+          surfaceId: "",
+          event: "rpc_auto",
+          payload: { from: "rpc" },
+        });
+        await ctx.publishUI({
+          surfaceId: "",
+          event: "rpc_override",
+          mountSeq: 88,
+          payload: { from: "rpc-override" },
+        });
+        return { ok: true };
+      });
+
+      ctx.tool("emit", async (input) => {
+        const req = input;
+        if (req.badSeq) {
+          const invalidValues = [
+            0,
+            -1,
+            1.5,
+            Number.MAX_SAFE_INTEGER + 1,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            "1",
+            null,
+            true,
+          ];
+          for (const bad of invalidValues) {
+            await assert.rejects(
+              () =>
+                ctx.publishUI({
+                  surfaceId: req.surfaceId,
+                  event: "invalid_seq",
+                  mountSeq: bad,
+                }),
+              (err) => err instanceof PluginError && err.code === "invalid_argument",
+            );
+          }
+          return { content: "validated" };
+        }
+        if (req.docOnly) {
+          await ctx.publishUI({
+            surfaceId: req.surfaceId,
+            slotId: "env_section",
+            revision: 1,
+            document: {
+              schemaVersion: 2,
+              slot: "env_section",
+              id: req.surfaceId,
+              title: "Light Slot",
+            },
+          });
+          return { content: "doc" };
+        }
+        await ctx.publishUI({
+          surfaceId: req.surfaceId,
+          event: req.event,
+          payload: {},
+        });
+        return { content: "event" };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin);
+  try {
+    // 1. ui.mount 请求路径：自动回填 scope.mountSeq=3，显式 mountSeq=77 与 MAX_SAFE_INTEGER 优先透传。
+    await harness.mountUI({ surfaceId: "surf-a", slotId: "slot-a", kind: "panel", mountSeq: 3 });
+
+    // 2. ui.mount 通知路径：回填自身 scope.mountSeq=11，且跨 surface 发布不串用当前 scope。
+    harness.emitUIMount({ surfaceId: "surf-b", slotId: "slot-b", kind: "panel", mountSeq: 11 });
+    await notifyMounted.promise;
+    await harness.ping();
+
+    // 3. ui.rpc 上下文自动回填 activeSeq=3，显式覆盖为 88。
+    await harness.callUIRPC({ surfaceId: "surf-a", method: "push" });
+
+    // 4. 替换挂载 surf-a(4) 后收到陈旧 unmount(3)：activeSeq 仍保持 4。
+    await harness.mountUI({ surfaceId: "surf-a", slotId: "slot-a2", kind: "panel", mountSeq: 4 });
+    await harness.unmountUI({ surfaceId: "surf-a", reason: "replaced", mountSeq: 3 });
+    await harness.callTool("emit", { surfaceId: "surf-a", event: "bg_active" });
+
+    // 5. 匹配序号 unmount(4) 精确清理 activeSeq，后续事件省略 mountSeq。
+    await harness.unmountUI({ surfaceId: "surf-a", reason: "closed", mountSeq: 4 });
+    await harness.callTool("emit", { surfaceId: "surf-a", event: "bg_cleared" });
+
+    // 6. 挂载失败自动回滚 activeSeq，后续事件不得携带失效 mountSeq。
+    await assert.rejects(
+      () => harness.mountUI({ surfaceId: "surf-fail", slotId: "slot-f", kind: "panel", mountSeq: 9 }),
+      (err) => err instanceof PluginError && err.code === "handler_error",
+    );
+    await harness.callTool("emit", { surfaceId: "surf-fail", event: "after_fail" });
+
+    // 7. 轻槽位纯文档发布不回填 activeSeq（即使与已挂载 surface 同名），非法 mountSeq 全量拒绝且不发出帧。
+    await harness.callTool("emit", { surfaceId: "surf-b", docOnly: true });
+    await harness.callTool("emit", { surfaceId: "surf-b", badSeq: true });
+    await harness.ping();
+
+    const pubs = harness.publishedUIs();
+    const expected = [
+      { surfaceId: "surf-a", event: "mount_auto", mountSeq: 3 },
+      { surfaceId: "surf-a", event: "mount_override", mountSeq: 77 },
+      { surfaceId: "surf-a", event: "mount_max", mountSeq: Number.MAX_SAFE_INTEGER },
+      { surfaceId: "surf-b", event: "notify_auto", mountSeq: 11 },
+      { surfaceId: "surf-a", event: "cross_surface", mountSeq: 3 },
+      { surfaceId: "surf-a", event: "rpc_auto", mountSeq: 3 },
+      { surfaceId: "surf-a", event: "rpc_override", mountSeq: 88 },
+      { surfaceId: "surf-a", event: "bg_active", mountSeq: 4 },
+      { surfaceId: "surf-a", event: "bg_cleared", mountSeq: undefined },
+      { surfaceId: "surf-fail", event: "after_fail", mountSeq: undefined },
+      { surfaceId: "surf-b", event: undefined, mountSeq: undefined },
+    ];
+    assert.equal(pubs.length, expected.length);
+    for (let i = 0; i < expected.length; i++) {
+      const got = pubs[i];
+      const want = expected[i];
+      assert.equal(got.surfaceId, want.surfaceId, `pubs[${i}].surfaceId`);
+      assert.equal(got.event, want.event, `pubs[${i}].event`);
+      assert.equal(got.mountSeq, want.mountSeq, `pubs[${i}].mountSeq`);
+      if (want.mountSeq === undefined) {
+        assert.equal("mountSeq" in got, false, `pubs[${i}] must omit mountSeq key`);
+      }
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
 await import("./views_device_ssh.test.mjs");
 await import("./views_device_web.test.mjs");

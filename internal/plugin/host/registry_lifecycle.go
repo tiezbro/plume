@@ -26,8 +26,8 @@ func (h *Host) SetHostActionCallback(fn func(ctx context.Context, pluginID strin
 	storeCallback(h, &h.onHostAction, fn)
 }
 
-// SetUIHTMLPublishCallback 注册插件 HTML 视图增量状态推送回调。
-func (h *Host) SetUIHTMLPublishCallback(fn func(pluginID string, body pluginapi.UIPublishBody)) {
+// SetUIHTMLPublishCallback 注册插件视图增量事件推送回调（由宿主附带真实实例代际标签）。
+func (h *Host) SetUIHTMLPublishCallback(fn func(pluginID, instanceGeneration string, body pluginapi.UIPublishBody)) {
 	storeCallback(h, &h.onUIHTMLPublish, fn)
 }
 

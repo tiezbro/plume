@@ -56,13 +56,27 @@ type NativeViewContext struct {
 // NativeViewRenderer 是按 (Slot, Kind) 注册的通用宿主原生 MyGo 视图渲染函数。
 type NativeViewRenderer func(ctx NativeViewContext)
 
+const maxPendingNativeEvents = 64
+
+type pendingNativeEvent struct {
+	instanceGeneration string
+	mountSeq           uint64
+	topic              string
+	raw                json.RawMessage
+	trustedHost        bool
+}
+
 type nativeViewInstance struct {
-	pluginID, generation, slotID, surfaceID, sessionID string
-	slot                                               pluginapi.UISlotKind
-	kind                                               pluginapi.NativeViewKind
-	initialContext                                     json.RawMessage
-	mountCancel                                        context.CancelFunc
-	mountSeq                                           uint64
+	pluginID, generation, instanceGeneration, slotID, surfaceID, sessionID, windowID, paneID string
+	slot                                                                                     pluginapi.UISlotKind
+	kind                                                                                     pluginapi.NativeViewKind
+	initialContext                                                                           json.RawMessage
+	mountCancel                                                                              context.CancelFunc
+	mountDone                                                                                chan struct{}
+	mountErr                                                                                 error
+	mountCommitted                                                                           bool
+	mountSeq                                                                                 uint64
+	pendingEvents                                                                            []pendingNativeEvent
 }
 
 type nativeViewPayload struct {
@@ -131,6 +145,7 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 	if sid == "" && m.cfg.SessionIDFn != nil {
 		sid = strings.TrimSpace(m.cfg.SessionIDFn())
 	}
+	winID, paneID := strings.TrimSpace(nvCtx.WindowID), strings.TrimSpace(nvCtx.PaneID)
 	initCtx := bytes.Clone(bytes.TrimSpace(nvCtx.InitialContext))
 
 	baseCtx := m.lifeCtx
@@ -141,6 +156,7 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 		mountSeq uint64
 		staleOld *nativeViewInstance
 		mountCtx context.Context
+		inst     *nativeViewInstance
 	)
 	m.mu.Lock()
 	if m.st.closed {
@@ -156,80 +172,184 @@ func (m *Manager) EnsureNativeViewMounted(nvCtx NativeViewContext) (uint64, bool
 		if len(initCtx) > 0 && !bytes.Equal(existing.initialContext, initCtx) {
 			existing.initialContext = initCtx
 		}
+		if winID != "" {
+			existing.windowID = winID
+		}
+		if paneID != "" {
+			existing.paneID = paneID
+		}
 		mountSeq = existing.mountSeq
 		m.mu.Unlock()
 		return mountSeq, true
 	}
 	if existing := m.st.nativeInstances[surfaceID]; existing != nil {
 		staleOld = existing
+		existing.pendingEvents = nil
 		delete(m.st.nativeInstances, surfaceID)
 	}
 	var mountCancel context.CancelFunc
 	mountCtx, mountCancel = context.WithCancel(baseCtx)
 	m.st.mountSeq++
 	mountSeq = m.st.mountSeq
-	m.st.nativeInstances[surfaceID] = &nativeViewInstance{
+	var mountDone chan struct{}
+	if m.cfg.Runtime != nil {
+		mountDone = make(chan struct{})
+	}
+	inst = &nativeViewInstance{
 		pluginID:       pluginID,
 		generation:     gen,
 		slotID:         slotID,
 		surfaceID:      surfaceID,
 		sessionID:      sid,
+		windowID:       winID,
+		paneID:         paneID,
 		slot:           nvCtx.Slot,
 		kind:           nvCtx.Kind,
 		initialContext: initCtx,
 		mountCancel:    mountCancel,
+		mountDone:      mountDone,
+		mountCommitted: m.cfg.Runtime == nil,
 		mountSeq:       mountSeq,
 	}
+	m.st.nativeInstances[surfaceID] = inst
 	m.mu.Unlock()
 
 	if staleOld != nil {
 		m.teardownNativeViewInstance(staleOld, "replaced")
 	}
 	if m.cfg.Runtime != nil {
-		go func() {
-			if mountCtx.Err() != nil {
-				return
-			}
-			rpcCtx, cancel := context.WithTimeout(mountCtx, mountRPCTimeout)
-			defer cancel()
-			if _, err := m.cfg.Runtime.MountUI(rpcCtx, pluginID, pluginapi.UIMountRequest{
-				SurfaceID: surfaceID,
-				SlotID:    slotID,
-				Kind:      nvCtx.Slot,
-				SessionID: sid,
-				Context:   initCtx,
-				MountSeq:  mountSeq,
-			}); err != nil {
-				m.reportError(pluginID, err)
-			}
-		}()
+		m.launchNativeMountAsync(inst, mountCtx)
 	}
 	return mountSeq, true
 }
 
-// DispatchNativeViewEvent 将插件经 ui.publish 推送的实时载荷写入目标原生视图状态并触发 uiNotif.Notify 增量刷新。
-// 当 surfaceID 为空时广播给该插件全部已挂载的宿主原生视图实例。
-func (m *Manager) DispatchNativeViewEvent(pluginID, surfaceID, topic string, payload any) bool {
+func (m *Manager) launchNativeMountAsync(inst *nativeViewInstance, mountCtx context.Context) {
+	if m == nil || m.cfg.Runtime == nil || inst == nil {
+		return
+	}
+	go func() {
+		defer close(inst.mountDone)
+		if mountCtx.Err() != nil {
+			m.failPendingNativeMount(inst.surfaceID, inst, mountCtx.Err(), false)
+			return
+		}
+		rpcCtx, cancel := context.WithTimeout(mountCtx, mountRPCTimeout)
+		defer cancel()
+		_, instGen, err := m.cfg.Runtime.MountUI(rpcCtx, inst.pluginID, pluginapi.UIMountRequest{
+			SurfaceID: inst.surfaceID,
+			SlotID:    inst.slotID,
+			Kind:      inst.slot,
+			SessionID: inst.sessionID,
+			Context:   inst.initialContext,
+			MountSeq:  inst.mountSeq,
+		})
+		if err != nil {
+			m.failPendingNativeMount(inst.surfaceID, inst, err, true)
+			return
+		}
+		m.commitPendingNativeMount(inst.surfaceID, inst, strings.TrimSpace(instGen))
+	}()
+}
+
+func (m *Manager) failPendingNativeMount(surfaceID string, inst *nativeViewInstance, err error, report bool) {
+	if m == nil || m.st == nil || inst == nil {
+		return
+	}
+	cleaned := false
+	m.mu.Lock()
+	inst.mountErr = err
+	inst.pendingEvents = nil
+	if m.st.nativeInstances[surfaceID] == inst {
+		delete(m.st.nativeInstances, surfaceID)
+		clearSurfaceGesturesLocked(m.st, surfaceID)
+		cleaned = true
+	}
+	m.mu.Unlock()
+	if report {
+		m.reportError(inst.pluginID, err)
+	}
+	if cleaned {
+		m.invalidate()
+	}
+}
+
+func (m *Manager) commitPendingNativeMount(surfaceID string, inst *nativeViewInstance, instGen string) {
+	if m == nil || m.st == nil || inst == nil {
+		return
+	}
+	committed, delivered := false, false
+	m.mu.Lock()
+	if !m.st.closed && m.st.nativeInstances[surfaceID] == inst {
+		inst.instanceGeneration = instGen
+		inst.mountCommitted = true
+		committed = true
+		staged := inst.pendingEvents
+		inst.pendingEvents = nil
+		if len(staged) > 0 {
+			if m.st.nativePayloads == nil {
+				m.st.nativePayloads = map[string]nativeViewPayload{}
+			}
+			for _, ev := range staged {
+				if ev.mountSeq != inst.mountSeq {
+					continue
+				}
+				if !ev.trustedHost && (inst.instanceGeneration == "" || ev.instanceGeneration != inst.instanceGeneration) {
+					continue
+				}
+				m.st.seq++
+				m.st.nativePayloads[surfaceID] = nativeViewPayload{
+					pluginID: inst.pluginID,
+					topic:    ev.topic,
+					raw:      ev.raw,
+					seq:      m.st.seq,
+				}
+				delivered = true
+			}
+		}
+	} else {
+		inst.mountErr = context.Canceled
+		inst.pendingEvents = nil
+	}
+	m.mu.Unlock()
+	if committed || delivered {
+		m.invalidate()
+	}
+}
+
+// DispatchNativeViewEvent 按 (pluginID, instanceGeneration, SurfaceID, MountSeq) 精确核验并投递插件原生视图事件；
+// 挂载尚在途时按 (instanceGeneration, mountSeq) 有界暂存并在提交成功后按序交付，严禁空 SurfaceID 广播或错代串投。
+func (m *Manager) DispatchNativeViewEvent(pluginID, instanceGeneration string, body pluginapi.UIPublishBody) bool {
 	pluginID = strings.TrimSpace(pluginID)
-	surfaceID = strings.TrimSpace(surfaceID)
-	topic = strings.TrimSpace(topic)
-	if m == nil || m.st == nil || pluginID == "" {
+	instanceGeneration = strings.TrimSpace(instanceGeneration)
+	surfaceID := strings.TrimSpace(body.SurfaceID)
+	topic := strings.TrimSpace(body.Event)
+	if m == nil || m.st == nil || pluginID == "" || instanceGeneration == "" || surfaceID == "" || body.MountSeq == 0 {
 		return false
 	}
-	raw, ok := encodeNativeEventPayload(payload)
+	raw, ok := encodeNativeEventPayload(body.Payload)
 	if !ok {
 		return false
 	}
 
-	changed := false
+	changed, accepted := false, false
 	m.mu.Lock()
 	if !m.st.closed {
-		if m.st.nativePayloads == nil {
-			m.st.nativePayloads = map[string]nativeViewPayload{}
-		}
-		if surfaceID != "" {
-			// EnsureNativeViewMounted 在发起 MountUI 前已同步登记原生实例；严格拒绝未挂载或已卸载视图的迟到事件，防止载荷表泄漏。
-			if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.pluginID == pluginID {
+		if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.pluginID == pluginID && body.MountSeq == inst.mountSeq {
+			if !inst.mountCommitted {
+				if len(inst.pendingEvents) >= maxPendingNativeEvents {
+					inst.pendingEvents = inst.pendingEvents[1:]
+				}
+				inst.pendingEvents = append(inst.pendingEvents, pendingNativeEvent{
+					instanceGeneration: instanceGeneration,
+					mountSeq:           body.MountSeq,
+					topic:              topic,
+					raw:                raw,
+				})
+				accepted = true
+			} else if inst.instanceGeneration != "" && inst.instanceGeneration == instanceGeneration {
+				if m.st.nativePayloads == nil {
+					m.st.nativePayloads = map[string]nativeViewPayload{}
+				}
 				m.st.seq++
 				m.st.nativePayloads[surfaceID] = nativeViewPayload{
 					pluginID: pluginID,
@@ -237,20 +357,7 @@ func (m *Manager) DispatchNativeViewEvent(pluginID, surfaceID, topic string, pay
 					raw:      raw,
 					seq:      m.st.seq,
 				}
-				changed = true
-			}
-		} else {
-			for id, inst := range m.st.nativeInstances {
-				if inst != nil && inst.pluginID == pluginID {
-					m.st.seq++
-					m.st.nativePayloads[id] = nativeViewPayload{
-						pluginID: pluginID,
-						topic:    topic,
-						raw:      raw,
-						seq:      m.st.seq,
-					}
-					changed = true
-				}
+				changed, accepted = true, true
 			}
 		}
 	}
@@ -258,7 +365,60 @@ func (m *Manager) DispatchNativeViewEvent(pluginID, surfaceID, topic string, pay
 	if changed {
 		m.invalidate()
 	}
-	return changed
+	return accepted
+}
+
+// NotifyHostNativeViews 仅供受信任桌面宿主服务（如 sshhost/deskweb）按已挂载活跃实例的真实身份精准派发刷新通知，
+// 绝不放宽插件事件入口 DispatchNativeViewEvent 的强校验边界。
+func (m *Manager) NotifyHostNativeViews(pluginID, topic string, payload any) int {
+	pluginID = strings.TrimSpace(pluginID)
+	topic = strings.TrimSpace(topic)
+	if m == nil || m.st == nil || pluginID == "" {
+		return 0
+	}
+	raw, ok := encodeNativeEventPayload(payload)
+	if !ok {
+		return 0
+	}
+	delivered, changed := 0, false
+	m.mu.Lock()
+	if !m.st.closed {
+		if m.st.nativePayloads == nil {
+			m.st.nativePayloads = map[string]nativeViewPayload{}
+		}
+		for id, inst := range m.st.nativeInstances {
+			if inst == nil || inst.pluginID != pluginID {
+				continue
+			}
+			if !inst.mountCommitted {
+				if len(inst.pendingEvents) >= maxPendingNativeEvents {
+					inst.pendingEvents = inst.pendingEvents[1:]
+				}
+				inst.pendingEvents = append(inst.pendingEvents, pendingNativeEvent{
+					mountSeq:    inst.mountSeq,
+					topic:       topic,
+					raw:         raw,
+					trustedHost: true,
+				})
+				delivered++
+				continue
+			}
+			m.st.seq++
+			m.st.nativePayloads[id] = nativeViewPayload{
+				pluginID: pluginID,
+				topic:    topic,
+				raw:      raw,
+				seq:      m.st.seq,
+			}
+			delivered++
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.invalidate()
+	}
+	return delivered
 }
 
 // NativeViewPayload 返回指定宿主原生视图最新一次经 ui.publish 推送的载荷副本与单调序号。
@@ -303,63 +463,120 @@ func (m *Manager) NativeViewMountSeq(surfaceID string) uint64 {
 	return seq
 }
 
-// SyncNativeViewMountSeq 将目标宿主原生视图与 Manager 的单调 MountSeq 推进至 max(cur, seq)，
-// 确保移窗/弹出递增后 CleanupPanelTab -> UnmountNativeView -> UnmountUI 携带最新 MountSeq 不被插件侧旧围栏拒收。
-func (m *Manager) SyncNativeViewMountSeq(surfaceID string, seq uint64) uint64 {
+// SyncNativeViewMountSeq 将目标宿主原生视图的窗口归属与单调 MountSeq 同步推进至 max(cur, seq)；
+// 序号前进时撤销旧暂存与旧手势，并异步重发新序号 MountUI 以同步宿主运行态与插件活跃序号。
+func (m *Manager) SyncNativeViewMountSeq(surfaceID, windowID string, seq uint64) uint64 {
 	surfaceID = strings.TrimSpace(surfaceID)
+	windowID = strings.TrimSpace(windowID)
 	if m == nil || m.st == nil || surfaceID == "" {
 		return seq
 	}
+	var (
+		cancelOld context.CancelFunc
+		remount   *nativeViewInstance
+		mountCtx  context.Context
+	)
 	m.mu.Lock()
 	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
-		if seq > inst.mountSeq {
-			inst.mountSeq = seq
+		if windowID != "" {
+			inst.windowID = windowID
 		}
-		seq = inst.mountSeq
+		if seq > inst.mountSeq {
+			inst.pendingEvents = nil
+			if m.cfg.Runtime != nil && !m.st.closed {
+				baseCtx := m.lifeCtx
+				if baseCtx == nil {
+					baseCtx = context.Background()
+				}
+				var mountCancel context.CancelFunc
+				mountCtx, mountCancel = context.WithCancel(baseCtx)
+				cancelOld = inst.mountCancel
+				next := *inst
+				next.instanceGeneration = ""
+				next.mountSeq = seq
+				next.mountCancel = mountCancel
+				next.mountDone = make(chan struct{})
+				next.mountErr = nil
+				next.mountCommitted = false
+				m.st.nativeInstances[surfaceID] = &next
+				remount = &next
+			} else {
+				inst.mountSeq = seq
+			}
+			clearSurfaceGesturesLocked(m.st, surfaceID)
+		}
+		seq = m.st.nativeInstances[surfaceID].mountSeq
 	}
 	if seq > m.st.mountSeq {
 		m.st.mountSeq = seq
 	}
 	m.mu.Unlock()
+	if cancelOld != nil {
+		cancelOld()
+	}
+	if remount != nil {
+		m.launchNativeMountAsync(remount, mountCtx)
+	}
 	return seq
 }
 
-// UnmountNativeView 主动卸载单个宿主原生视图实例、清理实时载荷与元数据并携带原 MountSeq 通知后端 UnmountUI。
-func (m *Manager) UnmountNativeView(surfaceID, reason string) bool {
+// UnmountNativeView 按精确 (surfaceID, mountSeq) 拆除目标宿主原生视图实例、清理暂存/载荷/手势与元数据，
+// 并携带真实 instanceGeneration 与原 MountSeq 通知后端 UnmountUI；序号不匹配时安全返回 false 不误伤新挂载。
+func (m *Manager) UnmountNativeView(surfaceID string, mountSeq uint64, reason string) bool {
 	surfaceID = strings.TrimSpace(surfaceID)
-	if m == nil || m.st == nil || surfaceID == "" {
+	if m == nil || m.st == nil || surfaceID == "" || mountSeq == 0 {
 		return false
 	}
 	var removed *nativeViewInstance
-	var hadPayload bool
 	m.mu.Lock()
-	if inst := m.st.nativeInstances[surfaceID]; inst != nil {
+	if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.mountSeq == mountSeq {
 		removed = inst
+		inst.pendingEvents = nil
 		delete(m.st.nativeInstances, surfaceID)
-	}
-	if _, ok := m.st.nativePayloads[surfaceID]; ok {
-		hadPayload = true
 		delete(m.st.nativePayloads, surfaceID)
-	}
-	if removed != nil {
 		clearSurfaceGesturesLocked(m.st, surfaceID)
 		if clearSurfaceSlotMetaLocked(m.st, surfaceID) {
 			m.slotMetaVer.Add(1)
 		}
 	}
 	m.mu.Unlock()
-	if removed != nil {
-		m.teardownNativeViewInstance(removed, firstNonEmptyStr(reason, "unmounted"))
+	if removed == nil {
+		return false
 	}
-	if removed != nil || hadPayload {
-		m.invalidate()
-		return true
+	m.teardownNativeViewInstance(removed, firstNonEmptyStr(reason, "unmounted"))
+	m.invalidate()
+	return true
+}
+
+// UnmountNativeMatching 锁外执行断言并按精确 (surfaceID, mountSeq) 卸载匹配的宿主原生视图实例。
+func (m *Manager) UnmountNativeMatching(pred func(slot pluginapi.UISlotKind, surfaceID string) bool, reason string) int {
+	if m == nil || m.st == nil || pred == nil {
+		return 0
 	}
-	return false
+	type candidate struct {
+		slot      pluginapi.UISlotKind
+		surfaceID string
+		mountSeq  uint64
+	}
+	m.mu.RLock()
+	candidates := make([]candidate, 0, len(m.st.nativeInstances))
+	for id, inst := range m.st.nativeInstances {
+		if inst != nil && inst.mountSeq > 0 {
+			candidates = append(candidates, candidate{slot: inst.slot, surfaceID: id, mountSeq: inst.mountSeq})
+		}
+	}
+	m.mu.RUnlock()
+	removed := 0
+	for _, c := range candidates {
+		if pred(c.slot, c.surfaceID) && m.UnmountNativeView(c.surfaceID, c.mountSeq, reason) {
+			removed++
+		}
+	}
+	return removed
 }
 
 // ExecuteHostAction 执行来自宿主原生视图用户交互的受控宿主动作；
-// 对需要手势令牌的敏感动作自动签发加密随机一次性令牌并通过完整 uischema 校验后转发 HostActionFn。
+// 对需要手势令牌的敏感动作统一经宿主单源登记表签发并原子单次消费，拒绝任何未登记或伪造令牌。
 func (m *Manager) ExecuteHostAction(ctx context.Context, pluginID, surfaceID string, act uischema.HostAction) (json.RawMessage, error) {
 	pluginID = strings.TrimSpace(pluginID)
 	surfaceID = strings.TrimSpace(surfaceID)
@@ -375,13 +592,19 @@ func (m *Manager) ExecuteHostAction(ctx context.Context, pluginID, surfaceID str
 	if !act.Kind.Valid() {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "unsupported host action")
 	}
-	if act.RequiresGesture() && strings.TrimSpace(act.GestureToken) == "" {
-		// 因为点击直接来自宿主原生 MyGo 控件（非隔离 WebView 脚本），所以由宿主当场签发合规加密手势令牌。
-		tok, err := generateHostGestureToken()
-		if err != nil {
-			return nil, err
+	if act.RequiresGesture() {
+		instGen, mountSeq := m.nativeViewIdentitySnapshot(pluginID, surfaceID)
+		target := strings.TrimSpace(act.Target)
+		if strings.TrimSpace(act.GestureToken) == "" {
+			tok, err := m.IssueGesture(pluginID, instGen, surfaceID, mountSeq, string(act.Kind), target)
+			if err != nil {
+				return nil, err
+			}
+			act.GestureToken = tok
 		}
-		act.GestureToken = tok
+		if !m.ConsumeGesture(pluginID, instGen, surfaceID, mountSeq, string(act.Kind), target, act.GestureToken) {
+			return nil, pluginapi.NewError(pluginapi.CodePermissionDenied, "invalid, expired, or already used gestureToken")
+		}
 	}
 	if err := act.Validate(); err != nil {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, err.Error())
@@ -414,44 +637,12 @@ func (m *Manager) teardownNativeViewInstance(inst *nativeViewInstance, reason st
 	if m.cfg.Runtime != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), unmountRPCTimeout)
 		defer cancel()
-		if err := m.cfg.Runtime.UnmountUI(ctx, inst.pluginID, pluginapi.UIUnmountBody{
+		if err := m.cfg.Runtime.UnmountUI(ctx, inst.pluginID, inst.instanceGeneration, pluginapi.UIUnmountBody{
 			SurfaceID: inst.surfaceID,
 			Reason:    reason,
 			MountSeq:  inst.mountSeq,
 		}); err != nil {
 			m.reportError(inst.pluginID, err)
 		}
-	}
-}
-
-func encodeNativeEventPayload(payload any) (json.RawMessage, bool) {
-	if payload == nil {
-		return json.RawMessage(`{}`), true
-	}
-	switch v := payload.(type) {
-	case json.RawMessage:
-		trimmed := bytes.TrimSpace(v)
-		if len(trimmed) == 0 {
-			return json.RawMessage(`{}`), true
-		}
-		if !json.Valid(trimmed) {
-			return nil, false
-		}
-		return bytes.Clone(trimmed), true
-	case []byte:
-		trimmed := bytes.TrimSpace(v)
-		if len(trimmed) == 0 {
-			return json.RawMessage(`{}`), true
-		}
-		if !json.Valid(trimmed) {
-			return nil, false
-		}
-		return bytes.Clone(trimmed), true
-	default:
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return nil, false
-		}
-		return json.RawMessage(raw), true
 	}
 }

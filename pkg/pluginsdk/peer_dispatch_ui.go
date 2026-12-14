@@ -275,6 +275,33 @@ func (p *peer) acceptUIUnmount(surfaceID string, mountSeq uint64) bool {
 	return true
 }
 
+func (p *peer) activeUIMountSeq(surfaceID string) uint64 {
+	if p == nil || surfaceID == "" {
+		return 0
+	}
+	p.mu.Lock()
+	seq := p.uiMountState[surfaceID].activeSeq
+	p.mu.Unlock()
+	return seq
+}
+
+func (p *peer) rollbackUIMount(surfaceID string, mountSeq uint64) {
+	if p == nil || surfaceID == "" || mountSeq == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.uiMountState[surfaceID]
+	if state.activeSeq != mountSeq {
+		return
+	}
+	state.activeSeq = 0
+	if mountSeq > state.unmountedSeq {
+		state.unmountedSeq = mountSeq
+	}
+	p.uiMountState[surfaceID] = state
+}
+
 func (p *peer) execUIMount(reqCtx context.Context, env pluginapi.Envelope) (json.RawMessage, *pluginapi.Error) {
 	req, err := pluginapi.DecodeUIMountRequest(env.Body)
 	if err != nil {
@@ -290,14 +317,28 @@ func (p *peer) execUIMount(reqCtx context.Context, env pluginapi.Envelope) (json
 	if !p.acceptUIMount(req.SurfaceID, req.MountSeq) {
 		return json.RawMessage(`{}`), nil
 	}
+	mounted := false
+	defer func() {
+		// 因为挂载回调失败或 panic 后宿主不会保留该次挂载，所以回滚活跃序号避免后续事件误填失效 mountSeq。
+		if !mounted {
+			p.rollbackUIMount(req.SurfaceID, req.MountSeq)
+		}
+	}()
 
-	scope := &callScope{requestID: env.ID, sessionID: req.SessionID, surfaceID: req.SurfaceID, slotID: req.SlotID}
+	scope := &callScope{
+		requestID: env.ID,
+		sessionID: req.SessionID,
+		surfaceID: req.SurfaceID,
+		slotID:    req.SlotID,
+		mountSeq:  req.MountSeq,
+	}
 	scope.active.Store(true)
 	defer scope.active.Store(false)
 
 	if err := fn(withCallScope(reqCtx, scope), req, p.host); err != nil {
 		return nil, mapHandlerError(reqCtx, err)
 	}
+	mounted = true
 	return json.RawMessage(`{}`), nil
 }
 
@@ -447,10 +488,24 @@ func (p *peer) dispatchNotify(env pluginapi.Envelope, ch channelKind) {
 		fn := p.server.onUIMount
 		p.server.mu.RUnlock()
 		if fn != nil {
-			scope := &callScope{sessionID: req.SessionID, surfaceID: req.SurfaceID, slotID: req.SlotID}
+			mounted := false
+			defer func() {
+				if !mounted {
+					p.rollbackUIMount(req.SurfaceID, req.MountSeq)
+				}
+			}()
+			scope := &callScope{
+				sessionID: req.SessionID,
+				surfaceID: req.SurfaceID,
+				slotID:    req.SlotID,
+				mountSeq:  req.MountSeq,
+			}
 			scope.active.Store(true)
 			defer scope.active.Store(false)
-			_ = fn(withCallScope(p.sessionCtx, scope), req, p.host)
+			if err := fn(withCallScope(p.sessionCtx, scope), req, p.host); err != nil {
+				return
+			}
+			mounted = true
 		}
 	case pluginapi.OpUIUnmount:
 		body, err := pluginapi.DecodeUIUnmountBody(env.Body)

@@ -57,8 +57,17 @@ func TestP0_4_PublishAfterNormalIdleAndQueuedActionGenerationIsolation(t *testin
 	if !ok {
 		t.Fatal("expected running PID #1")
 	}
+	findDoc := func(owner, docID string) (PublishedDocument, bool) {
+		for _, d := range batch.Snapshot() {
+			if d.PluginID == owner && d.Document.ID == docID {
+				return d, true
+			}
+		}
+		return PublishedDocument{}, false
+	}
+
 	waitUntil(t, 2*time.Second, func() bool {
-		cur, exists := batch.LookupCurrent("fixture.gen", "shared")
+		cur, exists := findDoc("fixture.gen", "shared")
 		return exists && cur.Revision == 1
 	}, "first run doc rev 1")
 
@@ -75,7 +84,7 @@ func TestP0_4_PublishAfterNormalIdleAndQueuedActionGenerationIsolation(t *testin
 		t.Fatalf("expected new PID != %d after idle recycle, got %d", pid1, pid2)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
-		cur, exists := batch.LookupCurrent("fixture.gen", "shared")
+		cur, exists := findDoc("fixture.gen", "shared")
 		return exists && cur.Revision == 1
 	}, "second run doc rev 1 after normal idle")
 	if drops := batch.Stats().Dropped; drops != 0 {
@@ -83,7 +92,7 @@ func TestP0_4_PublishAfterNormalIdleAndQueuedActionGenerationIsolation(t *testin
 	}
 
 	// 2. 捕获 v1.0.0 当前在屏幕上的实例代际 genV1（模拟用户点击排队中），升级至 v1.0.1 发布相同 doc_id/revision。
-	docV1, ok := batch.LookupCurrent("fixture.gen", "shared")
+	docV1, ok := findDoc("fixture.gen", "shared")
 	if !ok {
 		t.Fatal("expected v1.0.0 published doc")
 	}
@@ -99,7 +108,7 @@ func TestP0_4_PublishAfterNormalIdleAndQueuedActionGenerationIsolation(t *testin
 		t.Fatalf("v1.0.1 publish_ui failed: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
-		cur, exists := batch.LookupCurrent("fixture.gen", "shared")
+		cur, exists := findDoc("fixture.gen", "shared")
 		return exists && cur.Generation != genV1 && cur.Revision == 1
 	}, "v1.0.1 published same doc_id/rev with new generation")
 
@@ -111,7 +120,7 @@ func TestP0_4_PublishAfterNormalIdleAndQueuedActionGenerationIsolation(t *testin
 		ActionID:   "ack",
 		Values:     map[string]json.RawMessage{},
 	}
-	if err := host.DispatchActionForGeneration(context.Background(), "fixture.gen", genV1, queuedEv); err == nil {
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.gen", genV1, docV1.SurfaceID, docV1.SessionID, queuedEv); err == nil {
 		t.Fatal("queued action from v1.0.0 generation must be rejected after upgrade to v1.0.1")
 	}
 	resV2, err := host.Call(context.Background(), "fixture.gen/echo", json.RawMessage(`{"text":"check_actions"}`))
@@ -127,11 +136,14 @@ func TestP0_4_PublishAfterNormalIdleAndQueuedActionGenerationIsolation(t *testin
 	}
 
 	// 新点击携带 v1.0.1 的新实例代际：必须正常投递成功。
-	docV2, ok := batch.LookupCurrent("fixture.gen", "shared")
+	docV2, ok := findDoc("fixture.gen", "shared")
 	if !ok {
 		t.Fatal("expected v1.0.1 doc")
 	}
-	if err := host.DispatchActionForGeneration(context.Background(), "fixture.gen", docV2.Generation, queuedEv); err != nil {
+	if _, ok := batch.Lookup("fixture.gen", docV2.Generation, docV2.SurfaceID, docV2.SessionID, "shared"); !ok {
+		t.Fatal("expected 5-arg Lookup to find v1.0.1 doc")
+	}
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.gen", docV2.Generation, docV2.SurfaceID, docV2.SessionID, queuedEv); err != nil {
 		t.Fatalf("valid action for v1.0.1 generation failed: %v", err)
 	}
 }

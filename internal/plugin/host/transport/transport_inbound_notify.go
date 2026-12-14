@@ -3,6 +3,7 @@ package transport
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/uischema"
@@ -100,6 +101,8 @@ func (t *HostTransport) handleUIPublish(raw json.RawMessage) {
 		t.notifyUIDrop()
 		return
 	}
+	pub.SurfaceID = strings.TrimSpace(pub.SurfaceID)
+	pub.SlotID = strings.TrimSpace(pub.SlotID)
 	handled := false
 	if len(pub.Document) > 0 {
 		handled = true
@@ -107,8 +110,12 @@ func (t *HostTransport) handleUIPublish(raw json.RawMessage) {
 			t.notifyUIDrop()
 		} else {
 			doc, derr := uischema.DecodeDocument(pub.Document)
-			sid := uibatch.ParseSessionScopeFromSurfaceID(pub.SurfaceID)
-			if derr != nil || !t.cb.UIBatch.PublishForSession(t.cb.PluginID, t.cb.DisplayName, t.cb.Generation, sid, pub.Revision, doc, len(pub.Document)) {
+			sid, scopeOK := uibatch.ParseSessionScopeFromSurfaceID(pub.SurfaceID)
+			if derr != nil || !scopeOK || !t.cb.UIBatch.PublishForSession(
+				t.cb.PluginID, t.cb.DisplayName, t.cb.Generation,
+				pub.SurfaceID, sid, pub.SlotID,
+				pub.Revision, doc, len(pub.Document),
+			) {
 				t.notifyUIDrop()
 			}
 		}

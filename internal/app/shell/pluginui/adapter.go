@@ -48,9 +48,9 @@ type ExternalUIAdapterConfig struct {
 	Manager          *Manager
 	Surfaces         *pluginsurface.State
 	WindowFn         func() *mygo.Window
+	WindowIDFn       func() string
 	CatalogFn        func() []ExternalSlotEntry
 	CatalogVersionFn func() uint64
-	OnSlotAction     func(pluginID, slotID, actionID, sessionID string, payload map[string]any)
 }
 
 type panelClosePrompt struct {
@@ -212,11 +212,16 @@ func (a *ExternalUIAdapter) HasRailPage(pageID string) bool {
 // BuildRailPage 渲染目标外部插件独立主舞台页面（支持隔离 HTML 或 host_native 原生视图）。
 func (a *ExternalUIAdapter) BuildRailPage(_ locales.Messages, pageID string, width, height float32) {
 	if e, ok := a.findSlot(pluginapi.UISlotPage, pageID); ok {
+		winID := a.resolveWindowID("", false)
 		if e.Slot.Presentation == pluginapi.PresentationHostNative {
-			a.renderHostNativeView(a.nativeViewCtxFromEntry(e, pageID, "", "", nil, width, height, nil))
+			nvCtx := a.nativeViewCtxFromEntry(e, pageID, "", "", nil, width, height, nil)
+			nvCtx.WindowID = winID
+			a.renderHostNativeView(nvCtx)
 			return
 		}
-		a.mountPane("ext-rail-page-"+pageID, descriptorFromEntry(e, pageID, uischema.SlotPage, ""), width, height)
+		desc := descriptorFromEntry(e, pageID, uischema.SlotPage, "")
+		desc.WindowID = winID
+		a.mountPane("ext-rail-page-"+pageID, desc, width, height)
 	}
 }
 
@@ -294,6 +299,7 @@ func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.
 	if e, ok := a.findSlot(pluginapi.UISlotPanel, req.Kind); ok && req.Shown {
 		sid := panelSurfaceID(req.Kind, req.TabID, e.Slot.MultiInstance)
 		sessID := firstNonEmptyStr(req.SessionID, req.OwnerSessionID)
+		winID := a.resolveWindowID(req.WindowID, req.Popout)
 		if e.Slot.Presentation == pluginapi.PresentationHostNative {
 			// 右侧面板宽度由外层 panel-plugin-host 实时驱动；Width 保持 0 避免 child_session 等原生视图被首帧静态宽锁死，
 			// web_surface 等需要初始参考宽的视图显式读取 PanelW。
@@ -301,7 +307,7 @@ func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.
 			nvCtx.TabID = req.TabID
 			nvCtx.Shown = req.Shown
 			nvCtx.Popout = req.Popout
-			nvCtx.WindowID = strings.TrimSpace(req.WindowID)
+			nvCtx.WindowID = winID
 			nvCtx.CWD = strings.TrimSpace(req.CWD)
 			nvCtx.PanelW = req.PanelW
 			nvCtx.NewWebView = req.NewWebView
@@ -309,7 +315,7 @@ func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.
 			return
 		}
 		desc := descriptorFromEntry(e, sid, uischema.SlotPanel, sessID)
-		desc.Popout, desc.WindowID, desc.NewWebView = req.Popout, strings.TrimSpace(req.WindowID), req.NewWebView
+		desc.Popout, desc.WindowID, desc.NewWebView = req.Popout, winID, req.NewWebView
 		a.mountPane("ext-panel-body-"+sid, desc, 0, req.PanelH)
 	}
 }
@@ -326,14 +332,18 @@ func (a *ExternalUIAdapter) CleanupPanelTab(tabID int, kind string) {
 		tabSID := fmt.Sprintf("%s:%d", kind, tabID)
 		a.cfg.Manager.UnmountSurface(tabSID, "panel_closed")
 		a.cfg.Manager.UnmountSurface(kind, "panel_closed")
-		// 同步清理 host_native 面板实例与实时载荷，防止关闭标签后残留挂载状态。
-		a.cfg.Manager.UnmountNativeView(tabSID, "panel_closed")
-		a.cfg.Manager.UnmountNativeView(kind, "panel_closed")
+		// 同步按当前 MountSeq 精确清理 host_native 面板实例与实时载荷，防止关闭标签后残留挂载状态。
+		if seq := a.cfg.Manager.NativeViewMountSeq(tabSID); seq > 0 {
+			a.cfg.Manager.UnmountNativeView(tabSID, seq, "panel_closed")
+		}
+		if seq := a.cfg.Manager.NativeViewMountSeq(kind); seq > 0 {
+			a.cfg.Manager.UnmountNativeView(kind, seq, "panel_closed")
+		}
 	}
 }
 
-// SyncPanelMountSeq 将外部插件面板对应的原生视图 MountSeq 推进至至少 mountSeq，返回插件 ID、SurfaceID 与同步后世代号。
-func (a *ExternalUIAdapter) SyncPanelMountSeq(tabID int, kind string, mountSeq uint64) (pluginID, surfaceID string, synced uint64, ok bool) {
+// SyncPanelMountSeq 将外部插件面板对应的原生视图窗口归属与 MountSeq 推进至至少 mountSeq，返回插件 ID、SurfaceID 与同步后世代号。
+func (a *ExternalUIAdapter) SyncPanelMountSeq(tabID int, kind, windowID string, mountSeq uint64) (pluginID, surfaceID string, synced uint64, ok bool) {
 	if a == nil || a.cfg.Manager == nil || !strings.HasPrefix(kind, externalSlotPrefix) {
 		return "", "", 0, false
 	}
@@ -342,7 +352,21 @@ func (a *ExternalUIAdapter) SyncPanelMountSeq(tabID int, kind string, mountSeq u
 		return "", "", 0, false
 	}
 	sid := panelSurfaceID(kind, tabID, e.Slot.MultiInstance)
-	return e.PluginID, sid, a.cfg.Manager.SyncNativeViewMountSeq(sid, mountSeq), true
+	return e.PluginID, sid, a.cfg.Manager.SyncNativeViewMountSeq(sid, windowID, mountSeq), true
+}
+
+func (a *ExternalUIAdapter) resolveWindowID(explicit string, popout bool) string {
+	if id := strings.TrimSpace(explicit); id != "" {
+		return id
+	}
+	if popout {
+		// 副窗上下文缺失显式 WindowID 时严禁用主窗口推断，避免副窗实例串并主窗。
+		return ""
+	}
+	if a != nil && a.cfg.WindowIDFn != nil {
+		return strings.TrimSpace(a.cfg.WindowIDFn())
+	}
+	return ""
 }
 
 // PanelConsumesEscape 在存在挂起关闭确认框时优先消费 Escape，避免直接关窗。

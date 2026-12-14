@@ -119,6 +119,7 @@ func (st *State) SessionMarkFingerprint() uint64 {
 		doc := surf.Document
 		writeStr(surf.Owner)
 		writeStr(surf.Generation)
+		writeStr(surf.SurfaceID)
 		writeStr(surf.SessionID)
 		writeU64(surf.Revision)
 		writeStr(doc.ID)

@@ -753,7 +753,7 @@ func main() {
 		reviewSettingsSurf = docs[0]
 		return true
 	})
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, review.PluginID, reviewSettingsSurf.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, review.PluginID, reviewSettingsSurf.Generation, reviewSettingsSurf.SurfaceID, reviewSettingsSurf.SessionID, uischema.ActionEvent{
 		DocumentID: reviewSettingsSurf.Document.ID,
 		Slot:       uischema.SlotNativeSettings,
 		Revision:   reviewSettingsSurf.Revision,

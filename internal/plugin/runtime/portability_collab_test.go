@@ -272,7 +272,7 @@ func newCollabTriadHarness(
 		sandboxLauncher.assertZeroResidual(t)
 	})
 	rt.Attach(surfState.SetSurfaces)
-	rt.SetUIHTMLPublishCallback(func(pluginID string, body pluginapi.UIPublishBody) {
+	rt.SetUIHTMLPublishCallback(func(pluginID, _ string, body pluginapi.UIPublishBody) {
 		var view pluginapi.ChildSessionViewState
 		if len(body.Payload) == 0 || json.Unmarshal(body.Payload, &view) != nil {
 			return
@@ -432,7 +432,8 @@ func verifySpawnSessionFlow(
 	h.rolledBackWTPath = ""
 	h.mu.Unlock()
 	h.failNextWTInit.Store(true)
-	_, failErr := h.rt.InvokeUIRPC(ctx, spawnsession.PluginID, pluginapi.UIRPCRequest{
+	spawnGen, spawnSeq := ensureTestSurfaceMounted(t, ctx, h.rt, spawnsession.PluginID, spawnsession.ProposalCardSlotID, parentSID, "proposal.approve")
+	_, failErr := h.rt.InvokeUIRPC(ctx, spawnsession.PluginID, spawnGen, spawnSeq, pluginapi.UIRPCRequest{
 		SurfaceID: spawnsession.ProposalCardSlotID,
 		SessionID: parentSID,
 		Method:    "proposal.approve",
@@ -543,13 +544,15 @@ func verifySideChatFlow(
 ) {
 	t.Helper()
 	surfaceID := "panel-sidechat-" + phaseTag
-	_, err := h.rt.MountUI(ctx, sidechat.PluginID, pluginapi.UIMountRequest{
+	_, sideGen, err := h.rt.MountUI(ctx, sidechat.PluginID, pluginapi.UIMountRequest{
 		SurfaceID: surfaceID,
 		SlotID:    sidechat.PanelSlotID,
 		Kind:      pluginapi.UISlotPanel,
 		SessionID: parentSID,
+		MountSeq:  1,
 	})
 	e2eMust(t, err, "mount sidechat panel")
+	recordTestSurfaceMount(h.rt, sidechat.PluginID, surfaceID, sideGen, 1)
 
 	cmdResp, found, err := h.rt.CommandHub().Execute(ctx, "/side", "Inspect parent queue flow for "+phaseTag, parentSID, h.repoDir)
 	e2eMust(t, err, "execute /side command")
@@ -715,13 +718,15 @@ func verifySubagentsFlow(
 	}
 
 	surfaceID := "panel-subagents-" + phaseTag
-	_, err = h.rt.MountUI(ctx, subagents.PluginID, pluginapi.UIMountRequest{
+	_, subGen, err := h.rt.MountUI(ctx, subagents.PluginID, pluginapi.UIMountRequest{
 		SurfaceID: surfaceID,
 		SlotID:    subagents.PanelSlotID,
 		Kind:      pluginapi.UISlotPanel,
 		SessionID: parentSID,
+		MountSeq:  1,
 	})
 	e2eMust(t, err, "mount subagents panel")
+	recordTestSurfaceMount(h.rt, subagents.PluginID, surfaceID, subGen, 1)
 
 	// 1. 主会话调用 task 委派内置只读角色 review，验证只读工具过滤拒绝写工具。
 	taskToolName := subagents.PluginID + "/" + subagents.ToolTask

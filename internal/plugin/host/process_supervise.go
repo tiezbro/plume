@@ -183,6 +183,20 @@ func (inst *runningInstance) commitSurfaceMount(surfaceID string, seq uint64) bo
 	return true
 }
 
+// isSurfaceMounted 核验 (surfaceID, mountSeq) 当前是否仍处于该活动实例的已提交挂载态。
+func (inst *runningInstance) isSurfaceMounted(surfaceID string, mountSeq uint64) bool {
+	if inst == nil || surfaceID == "" || mountSeq == 0 {
+		return false
+	}
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	if inst.stopping || inst.retired {
+		return false
+	}
+	mountedSeq, ok := inst.mountedSurfaces[surfaceID]
+	return ok && mountedSeq == mountSeq
+}
+
 // markSurfaceUnmounted 按可选实例序号 mountSeq 撤销宿主活跃挂载登记并推进已卸载高水位。
 // 当 mountSeq > 0 时，只要当前已提交的 mountedSeq 不高于 mountSeq 均会清理 mountedSurfaces（防止新挂载失败后旧登记残留）；
 // 同时当 mountSeq 落后于当前 surfaceSeq 或既有已卸载高水位时返回 stale=true，避免向不支持序号的旧客户端下发无序号 ui.unmount。

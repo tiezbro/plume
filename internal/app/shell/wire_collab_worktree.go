@@ -404,7 +404,7 @@ func mountWorktreeChip(ctx context.Context, pluginRT *pluginruntime.Runtime, sid
 	if pluginRT == nil || sid == "" {
 		return nil
 	}
-	_, err := pluginRT.MountUI(ctx, vcsworktree.PluginID, pluginapi.UIMountRequest{
+	_, _, err := pluginRT.MountUI(ctx, vcsworktree.PluginID, pluginapi.UIMountRequest{
 		SurfaceID: "session:" + sid + ":" + vcsworktree.ComposerChipSlotID,
 		SlotID:    vcsworktree.ComposerChipSlotID,
 		Kind:      pluginapi.UISlotComposerChip,
@@ -454,7 +454,7 @@ func (a *app) notifyAndSyncScheduled(pluginRT *pluginruntime.Runtime) {
 	a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
 	if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok && entry.Phase == "ready" {
 		a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, _ *state.Runtime) {
-			if _, err := pluginRT.MountUI(ctx, capext.ScheduledPluginID, pluginapi.UIMountRequest{
+			if _, _, err := pluginRT.MountUI(ctx, capext.ScheduledPluginID, pluginapi.UIMountRequest{
 				SurfaceID: scheduledplugin.AlertSlotID,
 				SlotID:    scheduledplugin.AlertSlotID,
 				Kind:      pluginapi.UISlotComposerAbove,

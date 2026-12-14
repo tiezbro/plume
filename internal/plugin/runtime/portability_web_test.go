@@ -1687,7 +1687,8 @@ func assertUIRPCStaleMountSeqRejected(
 	t.Helper()
 	rawArgs, err := json.Marshal(req)
 	e2eMust(t, err, label+" marshal stale mountSeq args")
-	_, err = rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	gen, seq := ensureTestSurfaceMounted(t, ctx, rt, pluginID, surfaceID, sessionID, method)
+	_, err = rt.InvokeUIRPC(ctx, pluginID, gen, seq, pluginapi.UIRPCRequest{
 		SurfaceID: surfaceID,
 		SessionID: sessionID,
 		Method:    method,
@@ -1906,7 +1907,7 @@ func assertPreviewWorkflowEndToEnd(
 	startPaneGen = startItem.Generation
 
 	// 4. MountUI + web_surface.sync_mount 递增 MountSeq -> 拒绝旧 MountSeq -> web_surface.tweaks 实时调参。
-	_, err = rt.MountUI(ctx, webpreview.PluginID, pluginapi.UIMountRequest{
+	_, previewGen, err := rt.MountUI(ctx, webpreview.PluginID, pluginapi.UIMountRequest{
 		Kind:      pluginapi.UISlotToolCard,
 		SurfaceID: webPreviewCardSurfID,
 		SlotID:    webpreview.CardSlotID,
@@ -1914,6 +1915,7 @@ func assertPreviewWorkflowEndToEnd(
 		MountSeq:  p.baseMountSeq,
 	})
 	e2eMust(t, err, p.stage+" MountUI preview card")
+	recordTestSurfaceMount(rt, webpreview.PluginID, webPreviewCardSurfID, previewGen, p.baseMountSeq)
 
 	sync1 := invokeUIRPCJSON[pluginapi.WebSurfaceSyncMountRequest, pluginapi.WebSurfaceSyncMountResponse](
 		t, ctx, rt, webpreview.PluginID, webPreviewCardSurfID, p.sessID, pluginapi.WebSurfaceRPCSyncMount,
@@ -2121,7 +2123,7 @@ func assertPreviewWorkflowEndToEnd(
 	}
 
 	// 验证点击 StartPaneItem（ActionID="open_snapshot"）在携带手势令牌时打开右侧面板，缺失令牌时拒绝。
-	if err := rt.Host().DispatchActionForGeneration(ctx, webpreview.PluginID, startItem.Generation, uischema.ActionEvent{
+	if err := rt.Host().DispatchActionForGeneration(ctx, webpreview.PluginID, startItem.Generation, startItem.SurfaceID, startItem.SessionID, uischema.ActionEvent{
 		DocumentID: startItem.DocumentID,
 		Slot:       uischema.SlotStartPaneItem,
 		Revision:   startItem.Revision,
@@ -2130,7 +2132,7 @@ func assertPreviewWorkflowEndToEnd(
 		t.Fatalf("%s open_snapshot without GestureToken must fail", p.stage)
 	}
 	beforeStartOpen := rec.countHostActions(uischema.HostActionOpenPanel, webpreview.PanelSlotID)
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webpreview.PluginID, startItem.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webpreview.PluginID, startItem.Generation, startItem.SurfaceID, startItem.SessionID, uischema.ActionEvent{
 		DocumentID:   startItem.DocumentID,
 		Slot:         uischema.SlotStartPaneItem,
 		Revision:     startItem.Revision,
@@ -2179,7 +2181,7 @@ func invokeBrowserLinkOpen(
 	t.Helper()
 	rawArgs, err := json.Marshal(args)
 	e2eMust(t, err, label+" marshal link.open args")
-	rpcResp, err := rt.InvokeUIRPC(ctx, webbrowser.PluginID, pluginapi.UIRPCRequest{
+	rpcResp, err := rt.InvokeUIRPC(ctx, webbrowser.PluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: webbrowser.LinkOpenerSlotID,
 		SessionID: sessID,
 		Method:    "link.open",
@@ -2463,7 +2465,7 @@ func assertBrowserWorkflowEndToEnd(
 	}
 
 	// 6. web_surface.sync_mount / navigate / action（omnibox、approve_origin、过期 MountSeq 拒绝）。
-	_, err := rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
+	_, browserGen, err := rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
 		Kind:      pluginapi.UISlotPanel,
 		SurfaceID: webBrowserPanelSurfID,
 		SlotID:    webbrowser.PanelSlotID,
@@ -2471,6 +2473,7 @@ func assertBrowserWorkflowEndToEnd(
 		MountSeq:  p.baseMountSeq,
 	})
 	e2eMust(t, err, p.stage+" MountUI browser panel")
+	recordTestSurfaceMount(rt, webbrowser.PluginID, webBrowserPanelSurfID, browserGen, p.baseMountSeq)
 
 	bSync1 := invokeUIRPCJSON[pluginapi.WebSurfaceSyncMountRequest, pluginapi.WebSurfaceSyncMountResponse](
 		t, ctx, rt, webbrowser.PluginID, webBrowserPanelSurfID, p.sessID, pluginapi.WebSurfaceRPCSyncMount,
@@ -2692,7 +2695,7 @@ func assertBrowserWorkflowEndToEnd(
 		return strings.Contains(string(raw), `"value":"`+p.wantSearchEngine+`"`)
 	})
 
-	_, err = rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
+	_, _, err = rt.MountUI(ctx, webbrowser.PluginID, pluginapi.UIMountRequest{
 		Kind:      pluginapi.UISlotNativeSettings,
 		SurfaceID: webbrowser.SettingsSlotID,
 		SlotID:    webbrowser.SettingsSlotID,
@@ -2706,7 +2709,7 @@ func assertBrowserWorkflowEndToEnd(
 	settingsGen = initSurf.Generation
 
 	// 更新搜索引擎。
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, initSurf.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, initSurf.Generation, initSurf.SurfaceID, initSurf.SessionID, uischema.ActionEvent{
 		DocumentID: initSurf.Document.ID,
 		Slot:       uischema.SlotNativeSettings,
 		Revision:   initSurf.Revision,
@@ -2719,7 +2722,7 @@ func assertBrowserWorkflowEndToEnd(
 	})
 
 	// 添加书签。
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, afterEngine.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, afterEngine.Generation, afterEngine.SurfaceID, afterEngine.SessionID, uischema.ActionEvent{
 		DocumentID: afterEngine.Document.ID,
 		Slot:       uischema.SlotNativeSettings,
 		Revision:   afterEngine.Revision,
@@ -2737,7 +2740,7 @@ func assertBrowserWorkflowEndToEnd(
 	// 首次启用 Chrome Cookie 同步需经二次确认并携带 GestureToken，随后触发立即同步并核验零明文 Cookie 泄漏。
 	curSurf := afterBM
 	if !p.expectSettingsSync {
-		e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, curSurf.Generation, uischema.ActionEvent{
+		e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, curSurf.Generation, curSurf.SurfaceID, curSurf.SessionID, uischema.ActionEvent{
 			DocumentID: curSurf.Document.ID,
 			Slot:       uischema.SlotNativeSettings,
 			Revision:   curSurf.Revision,
@@ -2748,7 +2751,7 @@ func assertBrowserWorkflowEndToEnd(
 			raw, _ := json.Marshal(s.Document)
 			return strings.Contains(string(raw), "confirm_chrome_sync")
 		})
-		e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, confirmSurf.Generation, uischema.ActionEvent{
+		e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, confirmSurf.Generation, confirmSurf.SurfaceID, confirmSurf.SessionID, uischema.ActionEvent{
 			DocumentID:   confirmSurf.Document.ID,
 			Slot:         uischema.SlotNativeSettings,
 			Revision:     confirmSurf.Revision,
@@ -2760,7 +2763,7 @@ func assertBrowserWorkflowEndToEnd(
 	}
 
 	beforeSynced := webHost.settingsSnapshot().ChromeSyncStatus.SyncedCount
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, curSurf.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, webbrowser.PluginID, curSurf.Generation, curSurf.SurfaceID, curSurf.SessionID, uischema.ActionEvent{
 		DocumentID:   curSurf.Document.ID,
 		Slot:         uischema.SlotNativeSettings,
 		Revision:     curSurf.Revision,
@@ -2930,12 +2933,22 @@ func main() {
 		observingLauncher.assertZeroResidual(t)
 	})
 	rt.Attach(surfState.SetSurfaces)
+	rt.SetHostActionGestureVerifier(func(pluginID, generation, _, _, _, token string) bool {
+		return pluginID != "" && generation != "" && strings.TrimSpace(token) != ""
+	})
 	rt.SetHostActionBridge(func(_ context.Context, _ string, act uischema.HostAction) (json.RawMessage, error) {
 		flowRec.recordHostAction(act)
 		return json.RawMessage(`{"ok":true}`), nil
 	})
-	rt.SetUIHTMLPublishEventCallback(func(pluginID, surfaceID, topic string, payload any) {
-		flowRec.recordHTMLEvent(pluginID, surfaceID, topic, payload)
+	rt.SetUIHTMLPublishCallback(func(pluginID, instanceGen string, body pluginapi.UIPublishBody) {
+		if instanceGen == "" {
+			return
+		}
+		var payload any
+		if len(body.Payload) > 0 {
+			_ = json.Unmarshal(body.Payload, &payload)
+		}
+		flowRec.recordHTMLEvent(pluginID, body.SurfaceID, body.Event, payload)
 	})
 
 	agentReg := agent.NewRegistry()

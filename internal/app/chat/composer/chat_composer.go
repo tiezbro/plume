@@ -258,7 +258,7 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 				}
 				if a.host.BuildComposerAbove != nil {
 					type aboveKeyT struct {
-						p, s, c, l, sig string
+						p, w, s, c, l, sig string
 					}
 					aboveKey := ui.NewMemo(func() aboveKeyT {
 						a.watchDomains(kit.DomainChat, kit.DomainPlugins)
@@ -266,11 +266,18 @@ func (a *view) buildComposerFor(centered bool, cp *pane.ChatPane) {
 						if a.host.ComposerAboveSignature != nil {
 							sig = a.host.ComposerAboveSignature()
 						}
-						return aboveKeyT{pc.cp.ID, pc.sid(), pc.cwd(), c.Locale(), sig}
+						winID := ""
+						if a.windowForPane != nil {
+							if win := a.windowForPane(pc.cp); win != nil {
+								winID = win.WindowID
+							}
+						}
+						return aboveKeyT{pc.cp.ID, winID, pc.sid(), pc.cwd(), c.Locale(), sig}
 					})
 					ui.DynamicOn(aboveKey.Get, func(ak aboveKeyT) {
 						req := stateplugins.ComposerAboveReq{
 							PaneID:    ak.p,
+							WindowID:  ak.w,
 							SessionID: ak.s,
 							CWD:       ak.c,
 							Width:     peekCardW(),

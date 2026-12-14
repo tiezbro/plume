@@ -356,9 +356,9 @@ func TestDesktopPluginProductionDenyAndEndToEndCoalescingNonBlockingUI(t *testin
 		actionRPCs  atomic.Int64
 		streamText  = ui.NewSignal("")
 		chatScroll  = ui.NewScrollState()
-		surfaceStat = pluginsurface.NewState(func(owner, generation string, ev uischema.ActionEvent) error {
+		surfaceStat = pluginsurface.NewState(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
 			actionRPCs.Add(1)
-			return rt.OnAction(owner, generation, ev)
+			return rt.OnAction(owner, generation, surfaceID, sessionID, ev)
 		})
 	)
 	rt.Attach(surfaceStat.SetSurfaces)
@@ -389,7 +389,7 @@ func TestDesktopPluginProductionDenyAndEndToEndCoalescingNonBlockingUI(t *testin
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		cur, ok := rt.Host().UIBatch().LookupCurrent("fixture.example", "live")
+		cur, ok := findUIBatchDoc(rt.Host().UIBatch(), "fixture.example", "live")
 		if ok && cur.Revision == 1000 {
 			break
 		}

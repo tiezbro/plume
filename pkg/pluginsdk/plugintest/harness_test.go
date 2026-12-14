@@ -485,3 +485,105 @@ func TestHarnessUsageScanRecordsAndPagination(t *testing.T) {
 		t.Fatalf("scan_all failed: out=%+v err=%v", out, err)
 	}
 }
+
+func TestHarnessPublishUIMountSeqRoundtrip(t *testing.T) {
+	srv := pluginsdk.NewV2(pluginapi.Identity{ID: "com.example.uiseq.pub", Version: "1.0.0"})
+
+	if err := srv.OnUIMount(func(ctx context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
+		if req.MountSeq == 5 {
+			if err := host.PublishUI(ctx, pluginapi.UIPublishBody{
+				Event:   "mounted_auto",
+				Payload: json.RawMessage(`{"seq":"auto"}`),
+			}); err != nil {
+				return err
+			}
+			return host.PublishUI(ctx, pluginapi.UIPublishBody{
+				Event:    "mounted_override",
+				MountSeq: 99,
+				Payload:  json.RawMessage(`{"seq":"override"}`),
+			})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.OnUIUnmount(func(_ context.Context, _ pluginapi.UIUnmountBody, _ *pluginsdk.Host) error {
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.OnUIRPC(func(ctx context.Context, _ pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
+		if err := host.PublishUI(ctx, pluginapi.UIPublishBody{
+			Event:   "rpc_push",
+			Payload: json.RawMessage(`{}`),
+		}); err != nil {
+			return pluginapi.UIRPCResponse{}, err
+		}
+		return pluginapi.UIRPCResponse{Result: json.RawMessage(`{"ok":true}`)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Tool("bg_push", emptyObjSchema, func(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+		if err := run.Host.PublishUI(ctx, pluginapi.UIPublishBody{
+			SurfaceID: "panel-main",
+			Event:     "bg_event",
+			Payload:   json.RawMessage(`{}`),
+		}); err != nil {
+			return pluginapi.ToolResult{}, err
+		}
+		return pluginapi.ToolResult{Content: "pushed"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := plugintest.New(t, srv)
+
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "panel-main", SlotID: "main", Kind: pluginapi.UISlotPanel, MountSeq: 5,
+	}); err != nil {
+		t.Fatalf("MountUI(5) failed: %v", err)
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: "panel-main", Method: "push"}); err != nil {
+		t.Fatalf("CallUIRPC failed: %v", err)
+	}
+	// 替换挂载到 seq=6 后投递陈旧 unmount(5)，后台推送仍应回填 6。
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "panel-main", SlotID: "main", Kind: pluginapi.UISlotPanel, MountSeq: 6,
+	}); err != nil {
+		t.Fatalf("MountUI(6) failed: %v", err)
+	}
+	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "panel-main", Reason: "replaced", MountSeq: 5}); err != nil {
+		t.Fatalf("stale UnmountUI(5) failed: %v", err)
+	}
+	if _, err := h.CallTool("bg_push", nil); err != nil {
+		t.Fatalf("CallTool bg_push(active=6) failed: %v", err)
+	}
+	// 匹配序号 unmount(6) 清理后，后台推送不再回填旧 mountSeq。
+	if err := h.UnmountUI(pluginapi.UIUnmountBody{SurfaceID: "panel-main", Reason: "closed", MountSeq: 6}); err != nil {
+		t.Fatalf("UnmountUI(6) failed: %v", err)
+	}
+	if _, err := h.CallTool("bg_push", nil); err != nil {
+		t.Fatalf("CallTool bg_push(cleared) failed: %v", err)
+	}
+
+	pubs := h.PublishedUIs()
+	want := []struct {
+		event    string
+		mountSeq uint64
+	}{
+		{"mounted_auto", 5},
+		{"mounted_override", 99},
+		{"rpc_push", 5},
+		{"bg_event", 6},
+		{"bg_event", 0},
+	}
+	if len(pubs) != len(want) {
+		t.Fatalf("expected %d published UIs, got %d: %+v", len(want), len(pubs), pubs)
+	}
+	for i, w := range want {
+		if pubs[i].SurfaceID != "panel-main" || pubs[i].Event != w.event || pubs[i].MountSeq != w.mountSeq {
+			t.Fatalf("pubs[%d] = {surface=%q event=%q mountSeq=%d}, want {surface=%q event=%q mountSeq=%d}",
+				i, pubs[i].SurfaceID, pubs[i].Event, pubs[i].MountSeq, "panel-main", w.event, w.mountSeq)
+		}
+	}
+}

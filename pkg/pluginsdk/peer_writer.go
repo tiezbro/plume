@@ -89,6 +89,7 @@ type callScope struct {
 	sessionID string
 	surfaceID string
 	slotID    string
+	mountSeq  uint64
 	active    atomic.Bool
 }
 

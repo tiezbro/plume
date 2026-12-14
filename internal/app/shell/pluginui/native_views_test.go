@@ -24,6 +24,33 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
+func mustJSONRaw(v any) json.RawMessage {
+	if raw, ok := v.(json.RawMessage); ok {
+		return raw
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return json.RawMessage(b)
+}
+
+func dispatchTestNativeEvent(t testing.TB, mgr *Manager, pluginID, surfaceID, event string, payload any) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	instGen, mountSeq, _, err := mgr.WaitSurfaceIdentity(ctx, pluginID, surfaceID)
+	if err != nil {
+		t.Fatalf("WaitSurfaceIdentity(%s, %s) failed: %v", pluginID, surfaceID, err)
+	}
+	return mgr.DispatchNativeViewEvent(pluginID, instGen, pluginapi.UIPublishBody{
+		SurfaceID: surfaceID,
+		MountSeq:  mountSeq,
+		Event:     event,
+		Payload:   mustJSONRaw(payload),
+	})
+}
+
 func assertNativeNoReactiveIssues(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	if u := tt.Untracked(); len(u) > 0 {
@@ -196,32 +223,65 @@ func TestNativeViewRegistryAndToolCardRouting(t *testing.T) {
 		t.Fatalf("idempotent remount seq=%d ok=%v, want %d", seqAgain, ok, alphaMount.MountSeq)
 	}
 
-	// 未挂载表面或插件不匹配的事件必须被严格拒绝，不得写入 nativePayloads 造成泄漏。
-	if mgr.DispatchNativeViewEvent("com.demo.alpha", "unmounted-surface", "update", map[string]any{"title": "Leak"}) {
+	// 未挂载表面、空 SurfaceID、插件不匹配、错代际或错 MountSeq 的事件必须被严格拒绝，不得写入 nativePayloads 造成泄漏。
+	instGen, activeSeq, _, err := mgr.WaitSurfaceIdentity(context.Background(), "com.demo.alpha", alphaMount.SurfaceID)
+	if err != nil || instGen == "" || activeSeq != alphaMount.MountSeq {
+		t.Fatalf("WaitSurfaceIdentity alpha failed: gen=%q seq=%d err=%v", instGen, activeSeq, err)
+	}
+	if mgr.DispatchNativeViewEvent("com.demo.alpha", instGen, pluginapi.UIPublishBody{
+		SurfaceID: "unmounted-surface", MountSeq: alphaMount.MountSeq, Event: "update", Payload: mustJSONRaw(map[string]any{"title": "Leak"}),
+	}) {
 		t.Fatalf("DispatchNativeViewEvent must reject unmounted surface")
 	}
 	if mgr.NativeViewPayloadSeq("unmounted-surface") != 0 {
 		t.Fatalf("unmounted surface leaked into nativePayloads")
 	}
-	if mgr.DispatchNativeViewEvent("com.demo.other", alphaMount.SurfaceID, "update", map[string]any{"title": "Spoof"}) {
+	if mgr.DispatchNativeViewEvent("com.demo.alpha", instGen, pluginapi.UIPublishBody{
+		SurfaceID: "", MountSeq: alphaMount.MountSeq, Event: "update", Payload: mustJSONRaw(map[string]any{"title": "Broadcast"}),
+	}) {
+		t.Fatalf("DispatchNativeViewEvent must reject empty surfaceId")
+	}
+	if mgr.DispatchNativeViewEvent("com.demo.other", instGen, pluginapi.UIPublishBody{
+		SurfaceID: alphaMount.SurfaceID, MountSeq: alphaMount.MountSeq, Event: "update", Payload: mustJSONRaw(map[string]any{"title": "Spoof"}),
+	}) {
 		t.Fatalf("DispatchNativeViewEvent must reject mismatched pluginID")
 	}
+	if mgr.DispatchNativeViewEvent("com.demo.alpha", "wrong-gen", pluginapi.UIPublishBody{
+		SurfaceID: alphaMount.SurfaceID, MountSeq: alphaMount.MountSeq, Event: "update", Payload: mustJSONRaw(map[string]any{"title": "WrongGen"}),
+	}) {
+		t.Fatalf("DispatchNativeViewEvent must reject mismatched instanceGeneration")
+	}
+	if mgr.DispatchNativeViewEvent("com.demo.alpha", instGen, pluginapi.UIPublishBody{
+		SurfaceID: alphaMount.SurfaceID, MountSeq: alphaMount.MountSeq + 1, Event: "update", Payload: mustJSONRaw(map[string]any{"title": "WrongSeq"}),
+	}) {
+		t.Fatalf("DispatchNativeViewEvent must reject mismatched mountSeq")
+	}
 	if mgr.NativeViewPayloadSeq(alphaMount.SurfaceID) != 0 {
-		t.Fatalf("mismatched pluginID overwrote nativePayloads")
+		t.Fatalf("rejected events overwrote nativePayloads")
 	}
 
-	// 卸载单个原生视图，验证携带原 MountSeq 通知 UnmountUI、清理载荷并拒绝卸载后的迟到事件。
-	mgr.DispatchHTMLEvent("com.demo.alpha", alphaMount.SurfaceID, "update", map[string]any{"summaryCard": map[string]any{"title": "Updated"}})
+	// 卸载单个原生视图，验证精确匹配 (SurfaceID, MountSeq) 才执行卸载并携带原 MountSeq 通知 UnmountUI、清理载荷及拒绝迟到事件。
+	if !mgr.DispatchNativeViewEvent("com.demo.alpha", instGen, pluginapi.UIPublishBody{
+		SurfaceID: alphaMount.SurfaceID, MountSeq: alphaMount.MountSeq, Event: "update",
+		Payload: mustJSONRaw(map[string]any{"summaryCard": map[string]any{"title": "Updated"}}),
+	}) {
+		t.Fatalf("exact DispatchNativeViewEvent must succeed")
+	}
 	if _, _, hasPayload := mgr.NativeViewPayload(alphaMount.SurfaceID); !hasPayload {
 		t.Fatalf("expected payload stored before unmount")
 	}
-	if !mgr.UnmountNativeView(alphaMount.SurfaceID, "test_unmount") {
+	if mgr.UnmountNativeView(alphaMount.SurfaceID, alphaMount.MountSeq+99, "stale_seq") {
+		t.Fatalf("UnmountNativeView must ignore mismatched mountSeq")
+	}
+	if !mgr.UnmountNativeView(alphaMount.SurfaceID, alphaMount.MountSeq, "test_unmount") {
 		t.Fatalf("UnmountNativeView returned false")
 	}
 	if _, _, hasPayload := mgr.NativeViewPayload(alphaMount.SurfaceID); hasPayload {
 		t.Fatalf("expected payload cleared after unmount")
 	}
-	if mgr.DispatchNativeViewEvent("com.demo.alpha", alphaMount.SurfaceID, "late", map[string]any{"title": "Late"}) {
+	if mgr.DispatchNativeViewEvent("com.demo.alpha", instGen, pluginapi.UIPublishBody{
+		SurfaceID: alphaMount.SurfaceID, MountSeq: alphaMount.MountSeq, Event: "late", Payload: mustJSONRaw(map[string]any{"title": "Late"}),
+	}) {
 		t.Fatalf("late event after unmount must not be stored")
 	}
 	if mgr.NativeViewPayloadSeq(alphaMount.SurfaceID) != 0 {
@@ -400,7 +460,7 @@ func TestNativeSummaryCardRenderLiveUpdateThemeAndActions(t *testing.T) {
 
 	// 4. 模拟插件经 ui.publish 实时更新回执状态（排队中 -> 已回复）。
 	receiptSID := externalSlotKey("com.demo.cards", "summary-slot") + ":call-receipt"
-	mgr.DispatchHTMLEvent("com.demo.cards", receiptSID, "summary.update", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.demo.cards", receiptSID, "summary.update", map[string]any{
 		"summaryCard": map[string]any{
 			"title":      "发给 Worker A",
 			"icon":       "send",
@@ -425,7 +485,7 @@ func TestNativeSummaryCardRenderLiveUpdateThemeAndActions(t *testing.T) {
 
 	// 4b. 同数量徽标仅修改文案与色调时（仍为 2 个徽标）必须即时重绘，不得因 len(Badges) 未变而漏刷。
 	briefSID := externalSlotKey("com.demo.cards", "summary-slot") + ":call-brief"
-	mgr.DispatchHTMLEvent("com.demo.cards", briefSID, "summary.update", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.demo.cards", briefSID, "summary.update", map[string]any{
 		"summaryCard": map[string]any{
 			"title":      "审阅简报",
 			"icon":       "search",
@@ -530,7 +590,7 @@ func TestNativeSummaryCardRenderLiveUpdateThemeAndActions(t *testing.T) {
 
 func TestNativeSummaryCards1000FrameP95Budget(t *testing.T) {
 	const cardCount = 1000
-	mgr := NewManager(ManagerConfig{})
+	mgr := NewManager(ManagerConfig{Runtime: newFakeRuntime()})
 	defer mgr.Close()
 
 	entries := []ExternalSlotEntry{
@@ -583,18 +643,37 @@ func TestNativeSummaryCards1000FrameP95Budget(t *testing.T) {
 	const samples = 25
 	durations := make([]time.Duration, 0, samples)
 	prefix := externalSlotKey("com.demo.scale", "receipt-card")
+	type cardIdent struct {
+		sid string
+		gen string
+		seq uint64
+	}
+	idents := make([]cardIdent, samples)
 	for i := 0; i < samples; i++ {
 		sid := fmt.Sprintf("%s:call-%04d", prefix, i)
+		gen, seq, _, err := mgr.WaitSurfaceIdentity(context.Background(), "com.demo.scale", sid)
+		if err != nil {
+			t.Fatalf("WaitSurfaceIdentity(%s) failed: %v", sid, err)
+		}
+		idents[i] = cardIdent{sid: sid, gen: gen, seq: seq}
+	}
+	for i := 0; i < samples; i++ {
+		id := idents[i]
 		start := time.Now()
-		mgr.DispatchHTMLEvent("com.demo.scale", sid, "summary.update", map[string]any{
-			"summaryCard": map[string]any{
-				"title":      fmt.Sprintf("Peer #%04d", i),
-				"icon":       "send",
-				"status":     "已送达",
-				"statusTone": "success",
-				"preview":    fmt.Sprintf("message payload %d", i),
-				"body":       fmt.Sprintf("full body %d", i),
-			},
+		mgr.DispatchNativeViewEvent("com.demo.scale", id.gen, pluginapi.UIPublishBody{
+			SurfaceID: id.sid,
+			MountSeq:  id.seq,
+			Event:     "summary.update",
+			Payload: mustJSONRaw(map[string]any{
+				"summaryCard": map[string]any{
+					"title":      fmt.Sprintf("Peer #%04d", i),
+					"icon":       "send",
+					"status":     "已送达",
+					"statusTone": "success",
+					"preview":    fmt.Sprintf("message payload %d", i),
+					"body":       fmt.Sprintf("full body %d", i),
+				},
+			}),
 		})
 		tester.Frame()
 		durations = append(durations, time.Since(start))
@@ -745,7 +824,7 @@ func TestNativeRequestCardSummaryRendererAndRPCAction(t *testing.T) {
 
 func BenchmarkNativeSummaryCards1000(b *testing.B) {
 	const cardCount = 1000
-	mgr := NewManager(ManagerConfig{})
+	mgr := NewManager(ManagerConfig{Runtime: newFakeRuntime()})
 	defer mgr.Close()
 
 	entries := []ExternalSlotEntry{
@@ -794,19 +873,38 @@ func BenchmarkNativeSummaryCards1000(b *testing.B) {
 	tester.Frame()
 
 	prefix := externalSlotKey("com.demo.bench", "receipt-card")
+	type benchIdent struct {
+		sid string
+		gen string
+		seq uint64
+	}
+	idents := make([]benchIdent, cardCount)
+	for i := 0; i < cardCount; i++ {
+		sid := fmt.Sprintf("%s:call-%04d", prefix, i)
+		gen, seq, _, err := mgr.WaitSurfaceIdentity(context.Background(), "com.demo.bench", sid)
+		if err != nil {
+			b.Fatalf("WaitSurfaceIdentity(%s) failed: %v", sid, err)
+		}
+		idents[i] = benchIdent{sid: sid, gen: gen, seq: seq}
+	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		idx := i % cardCount
-		sid := fmt.Sprintf("%s:call-%04d", prefix, idx)
-		mgr.DispatchHTMLEvent("com.demo.bench", sid, "summary.update", map[string]any{
-			"summaryCard": map[string]any{
-				"title":      fmt.Sprintf("Peer #%04d", idx),
-				"icon":       "send",
-				"status":     fmt.Sprintf("已更新-%d", i),
-				"statusTone": "success",
-				"preview":    fmt.Sprintf("msg %d", idx),
-			},
+		id := idents[idx]
+		mgr.DispatchNativeViewEvent("com.demo.bench", id.gen, pluginapi.UIPublishBody{
+			SurfaceID: id.sid,
+			MountSeq:  id.seq,
+			Event:     "summary.update",
+			Payload: mustJSONRaw(map[string]any{
+				"summaryCard": map[string]any{
+					"title":      fmt.Sprintf("Peer #%04d", idx),
+					"icon":       "send",
+					"status":     fmt.Sprintf("已更新-%d", i),
+					"statusTone": "success",
+					"preview":    fmt.Sprintf("msg %d", idx),
+				},
+			}),
 		})
 		tester.Frame()
 	}

@@ -1045,7 +1045,8 @@ func assertSFTPEndToEnd(
 		Wait:         false,
 	})
 	e2eMust(t, err, stage+" marshal unauthorized sftp_upload")
-	if _, uerr := rt.InvokeUIRPC(ctx, opsssh.PluginID, pluginapi.UIRPCRequest{
+	sshGen, sshSeq := ensureTestSurfaceMounted(t, ctx, rt, opsssh.PluginID, opsssh.RailPageID, sessID, pluginapi.TerminalSessionRPCSFTPUpload)
+	if _, uerr := rt.InvokeUIRPC(ctx, opsssh.PluginID, sshGen, sshSeq, pluginapi.UIRPCRequest{
 		SurfaceID: opsssh.RailPageID,
 		SessionID: sessID,
 		Method:    pluginapi.TerminalSessionRPCSFTPUpload,
@@ -1066,7 +1067,7 @@ func assertSFTPEndToEnd(
 		Wait:         true,
 	})
 	e2eMust(t, err, stage+" marshal unauthorized sftp_download")
-	if _, derr := rt.InvokeUIRPC(ctx, opsssh.PluginID, pluginapi.UIRPCRequest{
+	if _, derr := rt.InvokeUIRPC(ctx, opsssh.PluginID, sshGen, sshSeq, pluginapi.UIRPCRequest{
 		SurfaceID: opsssh.RailPageID,
 		SessionID: sessID,
 		Method:    pluginapi.TerminalSessionRPCSFTPDownload,
@@ -1409,18 +1410,22 @@ func main() {
 			t.Fatalf("builtin plume.ssh expected running=true pid=0, got running=%v pid=%d", running, pid)
 		}
 
-		_, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
+		_, pageGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
 			Kind:      pluginapi.UISlotPage,
 			SurfaceID: opsssh.RailPageID,
 			SlotID:    opsssh.RailPageID,
+			MountSeq:  1,
 		})
 		e2eMust(t, err, "mount builtin page slot")
-		_, err = rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
+		recordTestSurfaceMount(rt, opsssh.PluginID, opsssh.RailPageID, pageGen, 1)
+		_, sidebarGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
 			Kind:      pluginapi.UISlotPageSidebar,
 			SurfaceID: sshSidebarSlotID,
 			SlotID:    sshSidebarSlotID,
+			MountSeq:  1,
 		})
 		e2eMust(t, err, "mount builtin page_sidebar slot")
+		recordTestSurfaceMount(rt, opsssh.PluginID, sshSidebarSlotID, sidebarGen, 1)
 
 		// 保存目标回环主机与绝不应被自动拨号的 canary/RFC 5737 参考主机。
 		savedHost := invokeUIRPCJSON[pluginapi.SSHHostSaveRequest, pluginapi.SSHHostView](
@@ -1613,18 +1618,22 @@ func main() {
 			return sshSrv.activeConnCount() == 0
 		})
 
-		_, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
+		_, pageGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
 			Kind:      pluginapi.UISlotPage,
 			SurfaceID: opsssh.RailPageID,
 			SlotID:    opsssh.RailPageID,
+			MountSeq:  1,
 		})
 		e2eMust(t, err, "mount market v1.1.0 page slot")
-		_, err = rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
+		recordTestSurfaceMount(rt, opsssh.PluginID, opsssh.RailPageID, pageGen, 1)
+		_, sidebarGen, err := rt.MountUI(ctx, opsssh.PluginID, pluginapi.UIMountRequest{
 			Kind:      pluginapi.UISlotPageSidebar,
 			SurfaceID: sshSidebarSlotID,
 			SlotID:    sshSidebarSlotID,
+			MountSeq:  1,
 		})
 		e2eMust(t, err, "mount market v1.1.0 page_sidebar slot")
+		recordTestSurfaceMount(rt, opsssh.PluginID, sshSidebarSlotID, sidebarGen, 1)
 
 		// 验证 v1.0.0 写入加密 Vault 的主机无缝承接且零明文密码出线。
 		assertSSHSessionsToolSanitized(t, ctx, rt, agentReg, testSessID, workDir, "call-ssh-sessions-m1", savedHostID, savedHostName, 0, "Path2_Market_PreConnect")

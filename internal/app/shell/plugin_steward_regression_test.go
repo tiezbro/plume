@@ -175,6 +175,9 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 		},
 		RunStream: func(runCtx context.Context, r io.Reader, w io.Writer) error {
 			srv := pluginsdk.New(pluginapi.Identity{ID: "plume.plan-probe", Version: "1.0.0"})
+			_ = srv.OnUIMount(func(context.Context, pluginapi.UIMountRequest, *pluginsdk.Host) error {
+				return nil
+			})
 			_ = srv.OnUIRPC(func(rpcCtx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
 				resp, callErr := host.CallService(rpcCtx, pluginapi.ServiceCallRequest{
 					Service:   "plume.plan",
@@ -198,7 +201,18 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 	}
 	result := make(chan outcome, 1)
 	go func() {
-		resp, callErr := rt.InvokeUIRPC(ctx, "plume.plan-probe", pluginapi.UIRPCRequest{
+		_, instGen, mountErr := rt.MountUI(ctx, "plume.plan-probe", pluginapi.UIMountRequest{
+			SurfaceID: "probe",
+			SlotID:    "probe",
+			Kind:      pluginapi.UISlotPanel,
+			SessionID: summary.ID,
+			MountSeq:  1,
+		})
+		if mountErr != nil {
+			result <- outcome{err: mountErr}
+			return
+		}
+		resp, callErr := rt.InvokeUIRPC(ctx, "plume.plan-probe", instGen, 1, pluginapi.UIRPCRequest{
 			SurfaceID: "probe",
 			SessionID: summary.ID,
 			Method:    "open_plan",

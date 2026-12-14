@@ -26,6 +26,7 @@ import (
 	domainpr "plume/internal/plugin/builtin/vcs/pullrequests"
 	"plume/internal/plugin/host/capgate"
 	"plume/internal/plugin/runtime/capext/sshhost"
+	"plume/internal/ui/engines/pluginsurface"
 )
 
 func dumpSSHSidebarShot(t *testing.T, h *harness, name string) {
@@ -126,7 +127,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	if err := h.tester.Click("刷新"); err != nil {
 		t.Fatalf("点击 SSH 侧栏刷新按钮失败: %v", err)
 	}
-	h.app.pluginUIMgr.DispatchNativeViewEvent(domainssh.PluginID, "", "refresh", map[string]any{"refresh": true})
+	h.app.pluginUIMgr.NotifyHostNativeViews(domainssh.PluginID, "refresh", map[string]any{"refresh": true})
 
 	wantTexts := []string{
 		"▾ 常用收藏 (1)",
@@ -305,23 +306,19 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 	}
 
 	// 2. 通过纯契约设置表单保存 Mock 托管账号，点击工作台刷新按钮拉取 PR 列表并切换两条 PR 详情。
-	var (
-		prGen string
-		prRev uint64
-	)
+	var prSurf pluginsurface.Surface
 	h.applyUntil("plume.pull-requests 发布 native_settings 表面", func() bool {
 		surfs := h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID)
 		if len(surfs) > 0 && surfs[0].Generation != "" && surfs[0].Revision > 0 {
-			prGen = surfs[0].Generation
-			prRev = surfs[0].Revision
+			prSurf = surfs[0]
 			return true
 		}
 		return false
 	})
-	if err := pluginRT.OnAction(domainpr.PluginID, prGen, uischema.ActionEvent{
+	if err := pluginRT.OnAction(domainpr.PluginID, prSurf.Generation, prSurf.SurfaceID, prSurf.SessionID, uischema.ActionEvent{
 		Slot:       uischema.SlotNativeSettings,
 		DocumentID: "settings",
-		Revision:   prRev,
+		Revision:   prSurf.Revision,
 		ActionID:   "save_account",
 		Values: map[string]json.RawMessage{
 			"form_platform": json.RawMessage(`"github"`),

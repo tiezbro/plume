@@ -14,17 +14,43 @@ import (
 	"plume/internal/plugin/host/transport"
 )
 
-// MountUI 在界面与事件通道通知插件挂载 HTML 视图或原生轻槽位（按需冷启动）。
-func (h *Host) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
-	if req.MountSeq > uint64(pluginapi.MaxSafeInt) {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "mountSeq exceeds MaxSafeInt")
+type mountUIResult struct {
+	raw json.RawMessage
+	gen string
+}
+
+// isAllowedStaticUnmountedUIRPC 判定允许在未挂载态（instanceGeneration=="" && mountSeq==0）执行的静态命令白名单。
+func isAllowedStaticUnmountedUIRPC(method string) bool {
+	switch strings.TrimSpace(method) {
+	case "slot.invoke", "link.open", "session.deleteNote", "panel.beforeClose", "terminal.open", "terminal.run",
+		"sidechat.set_default_model", "sidechat.open_session",
+		"subagents.select_task", "subagents.stop_task":
+		return true
+	// TODO(I30): Stage 2 补齐 ops/usage 与 ops/image 的 OnUIMount 后于 Stage 3.1 移除临时放行。
+	case "usage.query", "usage.exportCsv",
+		pluginapi.MediaGalleryRPCList, pluginapi.MediaGalleryRPCDetail, pluginapi.MediaGalleryRPCAction:
+		return true
+	default:
+		return false
 	}
-	return dispatchChannelRPC(h, ctx, pluginID, slotUIEvent, defaultUIMountTimeoutMs, "uim", func(c context.Context, inst *runningInstance) (json.RawMessage, error) {
+}
+
+// MountUI 在界面与事件通道通知插件挂载 HTML 视图或原生轻槽位（按需冷启动）。
+// 第二个返回值为实际挂载成功实例的 instanceGenTag；若请求过期、被更新序号抢占或提交前已卸载，
+// 明确返回错误且第二项恒为 ""，绝不返回假成功。
+func (h *Host) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
+	if strings.TrimSpace(req.SurfaceID) == "" {
+		return nil, "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "surfaceId is required")
+	}
+	if req.MountSeq > uint64(pluginapi.MaxSafeInt) {
+		return nil, "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "mountSeq exceeds MaxSafeInt")
+	}
+	res, err := dispatchChannelRPC(h, ctx, pluginID, slotUIEvent, defaultUIMountTimeoutMs, "uim", func(c context.Context, inst *runningInstance) (mountUIResult, error) {
 		// 因为 UnmountUI 或新挂载可能先于本次 RPC 到达，所以先校验/分配单调序号；
-		// 若 req.MountSeq 已落后于宿主记录则短路返回，避免下发过期挂载或覆写当前活跃表面。
+		// 若 req.MountSeq 已落后于宿主记录则显式报错，绝不向调用方返回假成功。
 		seq, ok := inst.beginSurfaceMount(req.SurfaceID, req.MountSeq)
 		if !ok {
-			return json.RawMessage(`{}`), nil
+			return mountUIResult{}, pluginapi.NewError(pluginapi.CodeCancelled, "ui mount request is stale or superseded")
 		}
 		wireReq := req
 		// 因为旧外部插件可能使用严格未知字段解码，所以仅在对端宣告 FeatureUIMountSeq 时序列化 mountSeq。
@@ -35,15 +61,24 @@ func (h *Host) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMou
 		}
 		resp, err := inst.transport.MountUI(c, wireReq)
 		if err != nil {
-			return nil, err
+			return mountUIResult{}, err
 		}
-		inst.commitSurfaceMount(req.SurfaceID, seq)
-		return resp, nil
+		// 因为在途期间可能已被卸载或被更高序号抢占，所以提交被拒时返回明确错误且不返回实例代际。
+		if !inst.commitSurfaceMount(req.SurfaceID, seq) {
+			return mountUIResult{}, pluginapi.NewError(pluginapi.CodeCancelled, "ui mount superseded or unmounted before commit")
+		}
+		return mountUIResult{raw: resp, gen: inst.instanceGenTag}, nil
 	})
+	if err != nil {
+		return nil, "", err
+	}
+	return res.raw, res.gen, nil
 }
 
 // UnmountUI 向当前运行中的插件发送视图销毁通知（绝不冷启动未运行的插件）。
-func (h *Host) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UIUnmountBody) error {
+// 传入非空 instanceGeneration 时仅匹配当前活跃实例代际才推进 unmountedSeq 并下发 ui.unmount；
+// 若实例已重启换代或已停止则直接安全返回 nil，绝不误伤新一代际同 SurfaceID。
+func (h *Host) UnmountUI(ctx context.Context, pluginID, instanceGeneration string, body pluginapi.UIUnmountBody) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -57,11 +92,15 @@ func (h *Host) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UI
 	if err != nil {
 		return err
 	}
+	gen := strings.TrimSpace(instanceGeneration)
 	ep.mu.Lock()
 	inst := ep.activeInst
 	ready := ep.state == StateReady
 	ep.mu.Unlock()
 	if inst == nil || !ready {
+		return nil
+	}
+	if gen != "" && inst.instanceGenTag != gen {
 		return nil
 	}
 	stale := inst.markSurfaceUnmounted(body.SurfaceID, body.MountSeq)
@@ -77,28 +116,105 @@ func (h *Host) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UI
 	return inst.transport.UnmountUI(ctx, wireBody)
 }
 
-// InvokeUIRPC 在界面与事件通道将 HTML 前端 Bridge RPC 转发至插件后端（ui.rpc，绝不被慢工具阻塞）。
-func (h *Host) InvokeUIRPC(ctx context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
-	return dispatchChannelRPC(h, ctx, pluginID, slotUIEvent, defaultUIRPCTimeoutMs, "uirpc", func(c context.Context, inst *runningInstance) (pluginapi.UIRPCResponse, error) {
-		return inst.transport.InvokeUIRPC(c, req)
-	})
+// InvokeUIRPC 在界面与事件通道将视图或静态命令 RPC 转发至插件后端（ui.rpc，绝不被慢工具阻塞）。
+// 挂载态调用（instanceGeneration != "" && mountSeq > 0）严禁冷启动新代际，必须精确命中当前活跃实例及已挂载序号；
+// 非挂载态静态命令调用（两者皆空/零）仅放行白名单静态命令，半填写直接返回 CodeInvalidArgument。
+func (h *Host) InvokeUIRPC(
+	ctx context.Context,
+	pluginID, instanceGeneration string,
+	mountSeq uint64,
+	req pluginapi.UIRPCRequest,
+) (pluginapi.UIRPCResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	gen := strings.TrimSpace(instanceGeneration)
+	if mountSeq > uint64(pluginapi.MaxSafeInt) {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "mountSeq exceeds MaxSafeInt")
+	}
+	if (gen != "") != (mountSeq > 0) {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "instanceGeneration and mountSeq must both be set or both be empty")
+	}
+	if strings.TrimSpace(req.Method) == "" {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui.rpc method is required")
+	}
+	if gen == "" {
+		if !isAllowedStaticUnmountedUIRPC(req.Method) {
+			return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "mounted ui.rpc requires instanceGeneration and mountSeq")
+		}
+		return dispatchChannelRPC(h, ctx, pluginID, slotUIEvent, defaultUIRPCTimeoutMs, "uirpc", func(c context.Context, inst *runningInstance) (pluginapi.UIRPCResponse, error) {
+			return inst.transport.InvokeUIRPC(c, req)
+		})
+	}
+	if strings.TrimSpace(req.SurfaceID) == "" {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "surfaceId is required for mounted ui.rpc")
+	}
+	if err := checkPreAbortedContext(ctx); err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	ep, err := h.lookupExternal(pluginID)
+	if err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	isProbe, cbErr := ep.acquireBreakerProbe()
+	if cbErr != nil {
+		return pluginapi.UIRPCResponse{}, cbErr
+	}
+	ep.mu.Lock()
+	if _, cerr := ep.checkCallableLocked(); cerr != nil {
+		ep.mu.Unlock()
+		ep.finishNeutralProbe(isProbe)
+		return pluginapi.UIRPCResponse{}, cerr
+	}
+	inst := ep.activeInst
+	if inst == nil || ep.state != StateReady || inst.instanceGenTag != gen {
+		ep.mu.Unlock()
+		ep.finishNeutralProbe(isProbe)
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "plugin instance generation is no longer active")
+	}
+	ep.mu.Unlock()
+
+	if !inst.isSurfaceMounted(req.SurfaceID, mountSeq) {
+		ep.finishNeutralProbe(isProbe)
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "target ui surface mount is not active")
+	}
+	budgetMs := transport.EffectiveBudgetMs(ctx, defaultUIRPCTimeoutMs)
+	if budgetMs <= 0 {
+		ep.finishNeutralProbe(isProbe)
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeDeadlineExceeded, "request deadline already exceeded")
+	}
+	callCtx, cancel := context.WithTimeout(ctx, time.Duration(budgetMs)*time.Millisecond)
+	defer cancel()
+
+	if err := inst.acquireUIEvent(callCtx); err != nil {
+		ep.finishNeutralProbe(isProbe)
+		return pluginapi.UIRPCResponse{}, err
+	}
+	// 拿到通道槽位后再次核对挂载态，防止排队期间已完成卸载或被更高序号覆盖。
+	if !inst.isSurfaceMounted(req.SurfaceID, mountSeq) {
+		inst.releaseUIEvent(false)
+		ep.finishNeutralProbe(isProbe)
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "target ui surface mount is no longer active")
+	}
+	res, callErr := inst.transport.InvokeUIRPC(callCtx, req)
+	if callErr != nil {
+		inst.releaseUIEvent(false)
+		h.handleCallError(ctx, callCtx, ep, inst, isProbe, callErr, fmt.Sprintf("uirpc:%s:%d", ep.id, h.clock.Now().UnixNano()), false)
+		return pluginapi.UIRPCResponse{}, transport.ToHostPluginErr(callErr, pluginapi.CodeHandlerError)
+	}
+	ep.recordCallSuccess(isProbe)
+	inst.releaseUIEvent(true)
+	return res, nil
 }
 
-// DispatchAction 将用户显式触发的原生轻槽位 UI 动作经文档/revision/字段校验后路由到原插件当前实例代际。
-func (h *Host) DispatchAction(ctx context.Context, owner string, event uischema.ActionEvent) error {
-	if owner == "" {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "action owner is empty")
-	}
-	cur, ok := h.uiBatch.LookupCurrent(owner, event.DocumentID)
-	if !ok {
-		return pluginapi.NewError(pluginapi.CodeNotFound, "target ui document not found for owner")
-	}
-	return h.DispatchActionForGeneration(ctx, owner, cur.Generation, event)
-}
-
-// DispatchActionForGeneration 按绘制时捕获的 (owner, expectedGeneration, documentId, revision) 精确校验并派发 UI 动作。
-// 若原实例代际已退出或已被新版本替代（即使新版本发布相同 documentId/revision），一律拒绝，绝不串投至新代 handler。
-func (h *Host) DispatchActionForGeneration(ctx context.Context, owner, expectedGeneration string, event uischema.ActionEvent) error {
+// DispatchActionForGeneration 按绘制时捕获的 (owner, expectedGeneration, surfaceID, sessionID, documentId, revision) 精确校验并派发 UI 动作。
+// 若原实例代际已退出或已被新版本替代（即使新版本发布相同 documentId/revision），一律拒绝，绝不串投至新代 handler；
+// 派发时向插件回填真实 cur.SurfaceID、cur.SlotID 与 cur.SessionID。
+func (h *Host) DispatchActionForGeneration(
+	ctx context.Context,
+	owner, expectedGeneration, surfaceID, sessionID string,
+	event uischema.ActionEvent,
+) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -109,7 +225,7 @@ func (h *Host) DispatchActionForGeneration(ctx context.Context, owner, expectedG
 		return err
 	}
 
-	cur, ok := h.uiBatch.Lookup(owner, expectedGeneration, event.DocumentID)
+	cur, ok := h.uiBatch.Lookup(owner, expectedGeneration, surfaceID, sessionID, event.DocumentID)
 	if !ok {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "target ui document generation is no longer active")
 	}
@@ -161,9 +277,10 @@ func (h *Host) DispatchActionForGeneration(ctx context.Context, owner, expectedG
 
 	callToken := fmt.Sprintf("act:%s:%d:%d", ext.id, inst.pid, h.clock.Now().UnixNano())
 	callErr := inst.transport.SendUIAction(actCtx, pluginapi.UIActionRequest{
-		SurfaceID: event.DocumentID,
-		SlotID:    string(cur.Document.Slot),
+		SurfaceID: cur.SurfaceID,
+		SlotID:    cur.SlotID,
 		ActionID:  event.ActionID,
+		SessionID: cur.SessionID,
 		Payload:   payload,
 	})
 	if callErr != nil {

@@ -599,30 +599,3 @@ func (a *app) setSideChatDefaultModel(modelID string) error {
 	}
 	return nil
 }
-
-func isPluginStateSyncTopic(topic string) bool {
-	switch strings.ToLower(strings.TrimSpace(topic)) {
-	case "store", "settings", "session_store", "shortcut":
-		return true
-	default:
-		return false
-	}
-}
-
-func pluginHasHTMLSlots(rt *pluginruntime.Runtime, pluginID string) bool {
-	if rt == nil {
-		return false
-	}
-	for _, e := range rt.CatalogSnapshot() {
-		if e.ID != pluginID {
-			continue
-		}
-		for _, sl := range e.UISlots {
-			if sl.Presentation == pluginapi.PresentationHTML || strings.TrimSpace(sl.Entry) != "" {
-				return true
-			}
-		}
-		return false
-	}
-	return false
-}

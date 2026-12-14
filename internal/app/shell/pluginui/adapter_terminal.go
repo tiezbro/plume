@@ -62,7 +62,7 @@ func (a *ExternalUIAdapter) RunInTerminal(req stateplugins.TerminalRunReq) (bool
 func (a *ExternalUIAdapter) invokeTerminalRPC(entries []ExternalSlotEntry, method, sessionID string, args json.RawMessage) (bool, error) {
 	for _, e := range entries {
 		ctx, cancel := context.WithTimeout(context.Background(), terminalRPCTimeout)
-		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, pluginapi.UIRPCRequest{
+		resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, "", 0, pluginapi.UIRPCRequest{
 			SurfaceID: e.Slot.ID, Method: method, SessionID: sessionID, Args: args,
 		})
 		cancel()
@@ -80,7 +80,7 @@ func (a *ExternalUIAdapter) invokeTerminalRPC(entries []ExternalSlotEntry, metho
 	return false, nil
 }
 
-// CleanupRequestCard 在审批、提问或计划请求结算/取消后立即卸载关联的 request_card 视图。
+// CleanupRequestCard 在审批、提问或计划请求结算/取消后立即卸载关联的 request_card 视图（同时覆盖 HTML 与宿主原生实例）。
 func (a *ExternalUIAdapter) CleanupRequestCard(requestID string) {
 	if a == nil || a.cfg.Manager == nil || strings.TrimSpace(requestID) == "" {
 		return
@@ -88,6 +88,9 @@ func (a *ExternalUIAdapter) CleanupRequestCard(requestID string) {
 	suffix := ":" + sanitizeSurfaceSegment(requestID)
 	a.cfg.Manager.UnmountMatching(func(d SurfaceDescriptor) bool {
 		return d.Slot == uischema.SlotRequestCard && strings.HasSuffix(d.SurfaceID, suffix)
+	}, "request_settled")
+	a.cfg.Manager.UnmountNativeMatching(func(slot pluginapi.UISlotKind, surfaceID string) bool {
+		return slot == pluginapi.UISlotRequestCard && strings.HasSuffix(surfaceID, suffix)
 	}, "request_settled")
 }
 
@@ -177,15 +180,12 @@ func (a *ExternalUIAdapter) buildRailMeterItem(cat *slotCatalogCache, surf plugi
 	}
 	var onRefresh func()
 	if refreshActionID != "" && !doc.Disabled && a.cfg.Surfaces != nil {
-		owner := surf.Owner
-		gen := surf.Generation
-		docID := doc.ID
-		rev := surf.Revision
+		snap := surf
 		actID := refreshActionID
 		surfaces := a.cfg.Surfaces
 		onRefresh = func() {
 			// 旧修订点击由 SubmitActionForRevision 静默拦截，正常提交失败由 runtime.OnAction 诊断通道上报。
-			_ = surfaces.SubmitActionForRevision(owner, gen, docID, rev, actID)
+			_ = surfaces.SubmitActionForRevision(snap, "rail-meter", actID)
 		}
 	}
 	var renderPopover func()
@@ -306,13 +306,23 @@ func (a *ExternalUIAdapter) HasRailPageSidebar(pageID string) bool {
 	return ok
 }
 
-// BuildRailPageSidebar 在宿主左侧主侧栏主体区内零 WebView 渲染外部插件发布的 page_sidebar 原生轻槽位文档。
+// BuildRailPageSidebar 在宿主左侧主侧栏主体区内零 WebView 渲染外部插件发布的 page_sidebar 原生侧栏。
 func (a *ExternalUIAdapter) BuildRailPageSidebar(_ locales.Messages, req stateplugins.PageSidebarReq) {
-	if a == nil || a.cfg.Surfaces == nil {
+	if a == nil {
 		return
 	}
 	entry, ok := a.findPageSidebarSlot(req.PageID)
 	if !ok {
+		return
+	}
+	if entry.Slot.Presentation == pluginapi.PresentationHostNative {
+		sid := externalSlotKey(entry.PluginID, entry.Slot.ID)
+		nvCtx := a.nativeViewCtxFromEntry(entry, sid, "", "", nil, req.Width, 0, nil)
+		nvCtx.WindowID = a.resolveWindowID("", false)
+		a.renderHostNativeView(nvCtx)
+		return
+	}
+	if a.cfg.Surfaces == nil {
 		return
 	}
 	r := theme.Reader()

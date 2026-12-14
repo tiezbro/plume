@@ -19,6 +19,7 @@ import (
 
 type workspaceBarSnap struct {
 	paneID          string
+	windowID        string
 	sid             string
 	projID          string
 	projName        string
@@ -56,15 +57,21 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 		if pane == nil {
 			pane = a.activePane()
 		}
-		sid, paneID := a.currentID(), ""
+		sid, paneID, winID := a.currentID(), "", ""
 		if pane != nil {
 			sid, paneID = pane.SessionID, pane.ID
+		}
+		if a.windowForPane != nil {
+			if win := a.windowForPane(pane); win != nil {
+				winID = win.WindowID
+			}
 		}
 		curProj := a.projectForSession(sid)
 		cwd := a.sessionCWD(sid)
 		gitSt := a.gitStatusForCWD(cwd)
 		snap := workspaceBarSnap{
 			paneID:          paneID,
+			windowID:        winID,
 			sid:             sid,
 			cwd:             cwd,
 			branchSwitching: a.workspace.BranchSwitching,
@@ -116,7 +123,7 @@ func (a *view) buildComposerWorkspaceBarFor(cp *state.ChatPane) {
 		).Children(func() {
 			a.buildWorkspaceProjectChip(pane, snap.projName, snap.projID != "", pickerOpenHere, uiSize, r, m)
 			a.buildWorkspaceGitChip(pane, snap.sid, snap.cwd, gitSt, branchOpenHere, uiSize, r, m)
-			a.buildWorkspaceWorktreeControl(pane, snap.sid, curProj, gitSt, m)
+			a.buildWorkspaceWorktreeControl(pane, snap.paneID, snap.windowID, snap.sid, curProj, gitSt, m)
 			ui.Box().Style(s.Grow(1), s.MinWidth(8))
 			a.buildWorkspaceChangesControls(pane, snap.cwd, gitSt, uiSize, r, m)
 		})

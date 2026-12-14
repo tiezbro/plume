@@ -996,6 +996,7 @@ export interface UINativeDocument extends Record<string, unknown> {
 export interface UIPublishBody {
   surfaceId: string;
   slotId?: string;
+  mountSeq?: number;
   revision?: number;
   document?: Record<string, unknown> & {
     sessionMark?: SessionMarkSpec;

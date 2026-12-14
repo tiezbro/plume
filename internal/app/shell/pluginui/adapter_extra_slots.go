@@ -61,12 +61,15 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 	if len(htmlSlots) == 0 && len(nativeSlots) == 0 && len(nativeDocs) == 0 {
 		return
 	}
+	winID := a.resolveWindowID("", false)
 	a.ensureNativeSettingsMounted(nativeSlots)
 	ui.Column().Key("ext-settings-"+pluginID).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
 		a.renderNativeSettingsSection(pluginID, nativeSlots, nativeDocs)
 		for _, e := range htmlSlots {
 			sid := externalSlotKey(e.PluginID, e.Slot.ID)
-			a.buildHTMLSurface(descriptorFromEntry(e, sid, uischema.SlotSettings, ""), 0, 0, defaultSettingsHeight, true, nil)
+			desc := descriptorFromEntry(e, sid, uischema.SlotSettings, "")
+			desc.WindowID = winID
+			a.buildHTMLSurface(desc, 0, 0, defaultSettingsHeight, true, nil)
 		}
 	})
 }
@@ -136,14 +139,17 @@ func (a *ExternalUIAdapter) BuildRequestCard(req stateplugins.RequestCardReq) bo
 		obj["payload"] = json.RawMessage(raw)
 	}
 	ctxRaw, _ := json.Marshal(obj)
+	winID := a.resolveWindowID(req.WindowID, req.Popout)
 	if e.Slot.Presentation == pluginapi.PresentationHostNative {
-		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, "", ctxRaw, req.Width, req.Height, req.BuildFallback)
+		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, req.PaneID, ctxRaw, req.Width, req.Height, req.BuildFallback)
 		nvCtx.Details = req.Payload
 		nvCtx.Title = firstNonEmptyStr(req.Title, nvCtx.Title)
 		nvCtx.Summary = req.Summary
+		nvCtx.Popout = req.Popout
+		nvCtx.WindowID = winID
 		return a.renderHostNativeView(nvCtx)
 	}
-	return a.mountExtraHTML(e, sid, uischema.SlotRequestCard, req.SessionID, "", req.Popout, req.WindowID, req.NewWebView,
+	return a.mountExtraHTML(e, sid, uischema.SlotRequestCard, req.SessionID, "", req.Popout, winID, req.NewWebView,
 		ctxRaw, req.Width, req.Height, defaultCardHeight, req.BuildFallback)
 }
 
@@ -269,12 +275,15 @@ func (a *ExternalUIAdapter) BuildConversationCard(req stateplugins.ConversationC
 		obj["payload"] = json.RawMessage(raw)
 	}
 	ctxRaw, _ := json.Marshal(obj)
+	winID := a.resolveWindowID(req.WindowID, req.Popout)
 	if e.Slot.Presentation == pluginapi.PresentationHostNative {
 		nvCtx := a.nativeViewCtxFromEntry(e, sid, req.SessionID, "", ctxRaw, req.Width, req.Height, req.BuildFallback)
 		nvCtx.Details = req.Payload
+		nvCtx.Popout = req.Popout
+		nvCtx.WindowID = winID
 		return a.renderHostNativeView(nvCtx)
 	}
-	return a.mountExtraHTML(e, sid, uischema.SlotConversationCard, req.SessionID, "", req.Popout, req.WindowID, req.NewWebView,
+	return a.mountExtraHTML(e, sid, uischema.SlotConversationCard, req.SessionID, "", req.Popout, winID, req.NewWebView,
 		ctxRaw, req.Width, req.Height, defaultCardHeight, req.BuildFallback)
 }
 
@@ -289,7 +298,8 @@ func (a *ExternalUIAdapter) BuildNativeSlotForSession(slot uischema.SlotKind, se
 }
 
 // BuildComposerChips 渲染 composer_chip 原生状态小签，供侧栏/输入框窄 Host 槽位调用。
-func (a *ExternalUIAdapter) BuildComposerChips(sessionID string) {
+func (a *ExternalUIAdapter) BuildComposerChips(sessionID, paneID, windowID string) {
+	_, _ = paneID, windowID
 	a.BuildNativeSlotForSession(uischema.SlotComposerChip, sessionID)
 }
 

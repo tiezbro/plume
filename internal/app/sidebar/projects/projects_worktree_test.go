@@ -42,11 +42,11 @@ func TestWorkspaceBarWorktreeToggleAndDelegation(t *testing.T) {
 	picks := map[string]bool{}
 	activeWorktreeSessions := map[string]bool{}
 	barDelegated := false
-	var delegatedSID string
+	var delegatedSID, delegatedPaneID, delegatedWinID string
 	host := &Host{
-		BuildWorktreeComposerBar: func(sid string) {
+		BuildWorktreeComposerBar: func(sid, paneID, windowID string) {
 			barDelegated = true
-			delegatedSID = sid
+			delegatedSID, delegatedPaneID, delegatedWinID = sid, paneID, windowID
 			ui.Text("wt-chip-delegated-" + sid)
 		},
 		SessionHasWorktree: func(sid string) bool {
@@ -136,8 +136,8 @@ func TestWorkspaceBarWorktreeToggleAndDelegation(t *testing.T) {
 	}, 640, 100)
 	secTester.SetLocale("zh-Hans")
 	secTester.Frame()
-	if delegatedSID != "sess-secondary" || !strings.Contains(strings.Join(secTester.Texts(), "\n"), "wt-chip-delegated-sess-secondary") {
-		t.Fatalf("非焦点分屏应传自身 SessionID，got sid=%q texts=%v", delegatedSID, secTester.Texts())
+	if delegatedSID != "sess-secondary" || delegatedPaneID != "secondary" || delegatedWinID != state.MainWindowID || !strings.Contains(strings.Join(secTester.Texts(), "\n"), "wt-chip-delegated-sess-secondary") {
+		t.Fatalf("非焦点分屏应传自身 SessionID/PaneID/WindowID，got sid=%q pane=%q win=%q texts=%v", delegatedSID, delegatedPaneID, delegatedWinID, secTester.Texts())
 	}
 	assertCleanProjectSignals(t, secTester)
 }

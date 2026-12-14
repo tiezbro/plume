@@ -1,8 +1,8 @@
-// render_settings_controls.go 实现 native_settings 专用的 Satin 表单行控件、诊断键值对、模型目录行与脏态保存栏。
+// render_settings_controls.go 实现 native_settings 专用的 Satin 零重建表单行控件、诊断键值对、模型目录行与脏态保存栏。
 package pluginsurface
 
 import (
-	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,153 +17,204 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (st *State) renderSettingsNodeRow(
-	key, stableKey string, surf Surface, n uischema.Node, draft *draftState,
+func (st *State) renderSettingsNodeRowReactive(
+	key, stableKey string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
 ) {
-	switch n.Kind {
+	switch initNode.Kind {
 	case uischema.NodeToggle:
-		st.renderSettingsToggleRow(key, surf, n, draft)
+		st.renderSettingsToggleRowReactive(key, ms, initNode, nodeFn)
 	case uischema.NodeSelect:
-		st.renderSettingsSelectRow(key, stableKey, surf, n, draft)
+		st.renderSettingsSelectRowReactive(key, stableKey, ms, initNode, nodeFn)
 	case uischema.NodeInput:
-		renderSettingsInputRow(key, surf, n, draft)
+		renderSettingsInputRowReactive(key, ms, initNode, nodeFn)
 	case uischema.NodeShortcut:
-		st.renderSettingsShortcutRow(key, stableKey, surf, n, draft)
+		st.renderSettingsShortcutRowReactive(key, stableKey, ms, initNode, nodeFn)
 	case uischema.NodeRow:
-		if n.Align == "between" {
-			st.renderSettingsActionRow(key, surf, n)
+		if initNode.Align == "between" {
+			st.renderSettingsActionRowReactive(key, ms, nodeFn)
 			return
 		}
 		ui.Column().Key(key+"-wrap").Style(s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16), s.Gap(theme.Space6)).Children(func() {
-			st.buildNodes(key, surf, []uischema.Node{n}, false)
+			st.renderKeyedNode(key, ms, initNode, nodeFn, nodeRenderMode{})
 		})
 	case uischema.NodeKV:
-		if id, tags, ok := splitModelKV(n); ok {
-			renderSettingsModelRow(key, n, id, tags)
+		if _, _, ok := splitModelKV(initNode); ok {
+			renderSettingsModelRowReactive(key, nodeFn)
 		} else {
-			renderSettingsKVRow(key, n)
+			renderSettingsKVRowReactive(key, nodeFn)
 		}
 	case uischema.NodeCallout:
 		ui.Box().Style(s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16)).Children(func() {
-			st.renderSettingsCallout(key, surf, n, false)
+			st.renderSettingsCalloutReactive(key, ms, nodeFn, false)
 		})
 	default:
 		ui.Column().Key(key+"-wrap").Style(s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16), s.Gap(theme.Space6)).Children(func() {
-			st.buildNodes(key, surf, []uischema.Node{n}, false)
+			st.renderKeyedNode(key, ms, initNode, nodeFn, nodeRenderMode{})
 		})
 	}
 }
 
-func (st *State) renderSettingsToggleRow(key string, surf Surface, n uischema.Node, draft *draftState) {
+func (st *State) renderSettingsToggleRowReactive(
+	key string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
+) {
 	r := theme.Reader()
-	disabled := surf.Document.Disabled || n.Disabled
-	valSig := draft.boolSignal(n)
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeToggle}
+	valSig := ms.draft.boolSignal(initNode)
+	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
+	labelFn := func() string { return nodeFn().Label }
+	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
 
-	rowAttrs := []s.Attr{s.Width(s.Fill), s.Padding(13, theme.Space16), s.Align(s.Center), s.Gap(theme.Space12)}
-	if disabled {
-		rowAttrs = append(rowAttrs, s.Opacity(0.50))
+	commit := func(on bool) {
+		if ui.Untrack(disabledFn) || ms.draft == nil {
+			return
+		}
+		valSig.Set(on)
+		commitField()
 	}
-	ui.Row().Key(key + "-tgl-row-" + n.ID).Style(rowAttrs...).Children(func() {
-		var disFn func() bool
-		if disabled {
-			disFn = func() bool { return true }
-		}
-		var onChange func(bool)
-		var onLabelClick func()
-		if !disabled && draft != nil {
-			commitField := st.fieldChangeCommitter(surf, n, draft)
-			commit := func(on bool) {
-				valSig.Set(on)
-				commitField()
+
+	ui.Row().Key(key+"-tgl-row-"+initNode.ID).Style(
+		s.Width(s.Fill), s.Padding(13, theme.Space16), s.Align(s.Center), s.Gap(theme.Space12),
+		s.Dynamic(func() s.Attr {
+			if disabledFn() {
+				return s.Opacity(0.50)
 			}
-			onLabelClick = func() { commit(!valSig.Peek()) }
-			onChange = commit
-		}
+			return s.Of()
+		}),
+	).Children(func() {
 		primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key:        key + "-tgl-lbl-" + n.ID,
-			Label:      func() string { return n.Label },
+			Key:        key + "-tgl-lbl-" + initNode.ID,
+			Label:      labelFn,
 			Tone:       primitive.ToneBare,
 			Radius:     primitive.RadiusSM,
-			Disabled:   disFn,
+			Disabled:   disabledFn,
 			ExtraStyle: []s.Attr{s.Grow(1), s.MinWidth(0)},
-			OnClick:    onLabelClick,
+			OnClick:    func() { commit(!valSig.Peek()) },
 			Children: func(primitive.InteractiveState) {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
-					ui.Text(n.Label).Style(
+					ui.Text(labelFn).Style(
 						s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)),
 					)
-					if tip := strings.TrimSpace(n.Tooltip); tip != "" {
-						ui.Text(tip).Style(
+					ui.Show(func() bool { return strings.TrimSpace(nodeFn().Tooltip) != "" }, func() {
+						ui.Text(func() string { return strings.TrimSpace(nodeFn().Tooltip) }).Style(
 							s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(r, colorInkMuted)),
 						)
-					}
+					})
 				})
 			},
 		})
-		sw := form.Switch(key+"-tgl-sw-"+n.ID, n.Label, valSig, onChange)
-		if disabled {
-			sw.Disabled(true).Style(s.Cursor(s.CursorDefault))
+		sw := form.Switch(key+"-tgl-sw-"+initNode.ID, labelFn, valSig, commit)
+		sw.Disabled(disabledFn)
+	})
+}
+
+func settingsSelectLayoutKey(n uischema.Node) string {
+	if !shouldUseSegmentedSelect(n) {
+		return "chips"
+	}
+	var b strings.Builder
+	b.WriteString("seg:")
+	for i, opt := range n.Options {
+		if i > 0 {
+			b.WriteByte('\x00')
 		}
-	})
+		b.WriteString(opt.ID)
+		b.WriteByte('=')
+		b.WriteString(opt.Label)
+	}
+	return b.String()
 }
 
-func (st *State) renderSettingsSelectRow(
-	key, stableKey string, surf Surface, n uischema.Node, draft *draftState,
+func (st *State) renderSettingsSelectRowReactive(
+	key, stableKey string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
 ) {
-	disabled := surf.Document.Disabled || n.Disabled
-	valSig := draft.selectSignal(n)
-	errSig := draft.errorSignal(n.ID)
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeSelect}
+	valSig := ms.draft.selectSignal(initNode)
+	errSig := ms.draft.errorSignal(fieldKey)
+	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
+	layoutKey := ui.NewMemo(func() string { return settingsSelectLayoutKey(nodeFn()) })
 
-	if shouldUseSegmentedSelect(n) {
-		st.renderSettingsSegmentedSelect(key, stableKey, surf, n, valSig, errSig, disabled, draft)
-		return
-	}
-
-	colAttrs := []s.Attr{s.Width(s.Fill), s.Padding(13, theme.Space16), s.Gap(theme.Space8)}
-	if disabled {
-		colAttrs = append(colAttrs, s.Opacity(0.50))
-	}
-	ui.Column().Key(key + "-sel-col-" + n.ID).Style(colAttrs...).Children(func() {
-		renderSettingsFieldHeader(n.Label, n.Tooltip, n.Required)
-		ui.Row().Key(key+"-sel-chips-"+n.ID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
-			commitField := st.fieldChangeCommitter(surf, n, draft)
-			for _, opt := range n.Options {
-				optID := opt.ID
-				var onClick func()
-				if !disabled && draft != nil {
-					onClick = func() {
-						valSig.Set(optID)
-						commitField()
-					}
-				}
-				action.Chip(action.ChipSpec{
-					Key:      fmt.Sprintf("%s-opt-%s-%s", key, n.ID, opt.ID),
-					Label:    opt.Label,
-					Selected: func() bool { return valSig.Get() == optID },
-					Accent:   true,
-					Disabled: disabled,
-					OnClick:  onClick,
-				})
+	ui.DynamicOn(layoutKey.Get, func(modeKey string) {
+		if strings.HasPrefix(modeKey, "seg:") {
+			st.renderSettingsSegmentedSelectReactive(key, stableKey, ms, initNode, nodeFn, valSig, errSig, disabledFn)
+			return
+		}
+		optIDs := ui.NewMemoFunc(func() []string {
+			opts := nodeFn().Options
+			if len(opts) == 0 {
+				return nil
 			}
+			out := make([]string, len(opts))
+			for i, opt := range opts {
+				out[i] = opt.ID
+			}
+			return out
+		}, slices.Equal)
+		commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
+
+		ui.Column().Key(key+"-sel-col-"+initNode.ID).Style(
+			s.Width(s.Fill), s.Padding(13, theme.Space16), s.Gap(theme.Space8),
+			s.Dynamic(func() s.Attr {
+				if disabledFn() {
+					return s.Opacity(0.50)
+				}
+				return s.Of()
+			}),
+		).Children(func() {
+			renderSettingsFieldHeaderReactive(
+				func() string { return nodeFn().Label },
+				func() string { return nodeFn().Tooltip },
+				func() bool { return nodeFn().Required },
+			)
+			ui.Row().Key(key+"-sel-chips-"+initNode.ID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
+				ui.For(optIDs, func(id string) string { return id }, func(optID string) {
+					renderReactiveOptionChip(
+						key+"-opt-"+initNode.ID+"-"+optID,
+						func() string { return findOptionLabel(nodeFn().Options, optID) },
+						func() bool { return valSig.Get() == optID },
+						disabledFn,
+						func() {
+							if ui.Untrack(disabledFn) || ms.draft == nil {
+								return
+							}
+							valSig.Set(optID)
+							commitField()
+						},
+					)
+				})
+			})
+			renderInlineFieldError(errSig)
 		})
-		renderInlineFieldError(errSig)
 	})
 }
 
-func (st *State) renderSettingsSegmentedSelect(
-	key, stableKey string, surf Surface, n uischema.Node,
-	valSig, errSig *ui.Signal[string], disabled bool, draft *draftState,
+func (st *State) renderSettingsSegmentedSelectReactive(
+	key, stableKey string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
+	valSig, errSig *ui.Signal[string],
+	disabledFn func() bool,
 ) {
-	labels := make([]string, len(n.Options))
+	opts := ui.Untrack(nodeFn).Options
+	labels := make([]string, len(opts))
 	findIdx := func(id string) int {
-		for i, opt := range n.Options {
+		for i, opt := range opts {
 			if opt.ID == id {
 				return i
 			}
 		}
 		return -1
 	}
-	for i, opt := range n.Options {
+	for i, opt := range opts {
 		labels[i] = opt.Label
 	}
 	segSig := ui.NewSignal(findIdx(valSig.Peek()))
@@ -174,86 +225,85 @@ func (st *State) renderSettingsSegmentedSelect(
 	})
 
 	r := theme.Reader()
-	rowAttrs := []s.Attr{s.Width(s.Fill), s.Padding(13, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.GapX(theme.Space12), s.GapY(theme.Space8), s.Wrap(true)}
-	if disabled {
-		rowAttrs = append(rowAttrs, s.Opacity(0.50))
-	}
-	ui.Row().Key(key + "-sel-row-" + n.ID).Style(rowAttrs...).Children(func() {
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeSelect}
+	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
+
+	ui.Row().Key(key+"-sel-row-"+initNode.ID).Style(
+		s.Width(s.Fill), s.Padding(13, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween),
+		s.GapX(theme.Space12), s.GapY(theme.Space8), s.Wrap(true),
+		s.Dynamic(func() s.Attr {
+			if disabledFn() {
+				return s.Opacity(0.50)
+			}
+			return s.Of()
+		}),
+	).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
-				ui.Text(n.Label).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)))
-				if n.Required {
+				ui.Text(func() string { return nodeFn().Label }).Style(
+					s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)),
+				)
+				ui.Show(func() bool { return nodeFn().Required }, func() {
 					ui.Text("*").Style(s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(r, colorDanger)))
-				}
+				})
 			})
-			tip := strings.TrimSpace(n.Tooltip)
-			if tip != "" {
-				ui.Text(tip).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(r, colorInkMuted)))
-			} else {
-				ui.Text(func() string {
-					if i := findIdx(valSig.Get()); i >= 0 {
-						return n.Options[i].Label
-					}
-					return ""
-				}).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(r, colorInkMuted)))
-			}
+			ui.Text(func() string {
+				if tip := strings.TrimSpace(nodeFn().Tooltip); tip != "" {
+					return tip
+				}
+				if i := findIdx(valSig.Get()); i >= 0 {
+					return opts[i].Label
+				}
+				return ""
+			}).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(r, colorInkMuted)))
 			renderInlineFieldError(errSig)
 		})
 
-		commitField := st.fieldChangeCommitter(surf, n, draft)
-		form.Segmented(stableKey+"-seg-"+n.ID, segSig, labels, false, func(next int) {
-			if disabled || draft == nil || next < 0 || next >= len(n.Options) {
+		form.Segmented(stableKey+"-seg-"+initNode.ID, segSig, labels, false, func(next int) {
+			if ui.Untrack(disabledFn) || ms.draft == nil || next < 0 || next >= len(opts) {
 				if prev := findIdx(valSig.Peek()); segSig.Peek() != prev {
 					segSig.Set(prev)
 				}
 				return
 			}
-			valSig.Set(n.Options[next].ID)
+			valSig.Set(opts[next].ID)
 			commitField()
 		})
 	})
 }
 
-func renderSettingsInputRow(key string, surf Surface, n uischema.Node, draft *draftState) {
-	r := theme.Reader()
-	disabled := surf.Document.Disabled || n.Disabled
-	valSig := draft.textSignal(n)
-	errSig := draft.errorSignal(n.ID)
+func renderSettingsInputRowReactive(
+	key string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
+) {
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeInput}
+	field := ms.draft.fieldFor(initNode)
+	valSig := field.textSig
+	errSig := field.errSig
+	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
+	labelFn := func() string { return nodeFn().Label }
+	placeholderFn := func() string { return nodeFn().Placeholder }
 	var hasErr func() bool
 	if errSig != nil {
 		hasErr = func() bool { return errSig.Get() != "" }
 	}
-	fldID := n.ID
-	clearErr := func() {
-		if !disabled {
-			draft.clearFieldError(fldID)
+	onEdit := func() {
+		if !ui.Untrack(disabledFn) && ms.draft != nil {
+			ms.draft.markFieldEdited(fieldKey)
 		}
 	}
-	inPrefix := key + "-in-" + n.ID
+	inPrefix := key + "-in-" + initNode.ID
 
-	ui.Column().Key(key+"-in-col-"+n.ID).Style(s.Width(s.Fill), s.Padding(13, theme.Space16), s.Gap(theme.Space6)).Children(func() {
-		renderSettingsFieldHeader(n.Label, n.Tooltip, n.Required)
-		switch {
-		case n.Multiline && !n.Secret:
-			renderMultilineInput(inPrefix, n, valSig, hasErr, disabled, clearErr)
-		case n.Secret:
-			renderSecretInput(inPrefix, n, valSig, hasErr, disabled, clearErr)
-		default:
-			box, _ := form.TextField(form.TextFieldSpec{
-				BoxKey:      inPrefix + "-box",
-				InputKey:    inPrefix + "-ed",
-				Value:       valSig,
-				Label:       func() string { return n.Label },
-				Placeholder: func() string { return n.Placeholder },
-				Height:      theme.HeightDefault,
-				Disabled:    disabled,
-				OnChange:    func(string) { clearErr() },
-			})
-			if hasErr != nil {
-				box.Style(theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-					return s.When(hasErr, s.BorderColor(cur.Danger))
-				}))
-			}
+	ui.Column().Key(key+"-in-col-"+initNode.ID).Style(
+		s.Width(s.Fill), s.Padding(13, theme.Space16), s.Gap(theme.Space6),
+	).Children(func() {
+		renderSettingsFieldHeaderReactive(labelFn, func() string { return nodeFn().Tooltip }, func() bool { return nodeFn().Required })
+		if initNode.Multiline && !initNode.Secret {
+			renderMultilineInput(inPrefix, labelFn, placeholderFn, disabledFn, valSig, hasErr, field, onEdit)
+		} else {
+			renderSingleLineInput(inPrefix, labelFn, placeholderFn, disabledFn, valSig, hasErr, initNode.Secret, field, onEdit)
 		}
 		renderInlineFieldError(errSig)
 	})
@@ -269,122 +319,173 @@ func renderInlineFieldError(errSig *ui.Signal[string]) {
 	})
 }
 
-func renderSettingsFieldHeader(label, tooltip string, required bool) {
+func renderSettingsFieldHeaderReactive(labelFn, tooltipFn func() string, requiredFn func() bool) {
 	r := theme.Reader()
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8), s.Wrap(true)).Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
-			ui.Text(label).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)))
-			if required {
+			ui.Text(labelFn).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)))
+			ui.Show(requiredFn, func() {
 				ui.Text("*").Style(s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(r, colorDanger)))
-			}
+			})
 		})
-		if tip := strings.TrimSpace(tooltip); tip != "" {
-			ui.Text(tip).Style(s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, colorInkFaint)))
-		}
+		ui.Show(func() bool { return strings.TrimSpace(tooltipFn()) != "" }, func() {
+			ui.Text(func() string { return strings.TrimSpace(tooltipFn()) }).Style(
+				s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, colorInkFaint)),
+			)
+		})
 	})
 }
 
-func renderSettingsModelRow(key string, n uischema.Node, modelID string, tags []string) {
+func renderSettingsModelRowReactive(key string, nodeFn func() uischema.Node) {
 	r := theme.Reader()
-	row := ui.Row().Key(key).Style(s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12), s.Wrap(true))
-	if tip := strings.TrimSpace(n.Tooltip); tip != "" {
-		row.Tooltip(tip)
-	}
+	tagsMemo := ui.NewMemoFunc(func() []string {
+		_, tags, _ := splitModelKV(nodeFn())
+		return tags
+	}, slices.Equal)
+
+	row := ui.Row().Key(key).Style(
+		s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16), s.Align(s.Center),
+		s.Justify(s.SpaceBetween), s.Gap(theme.Space12), s.Wrap(true),
+	)
+	row.Tooltip(func() string { return strings.TrimSpace(nodeFn().Tooltip) })
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
-			ui.Text(n.Key).Style(s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)), s.SingleLine(true), s.Ellipsis("…"))
-			ui.Text(modelID).Style(s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(theme.ColorOf(r, colorInkFaint)), s.SingleLine(true), s.Ellipsis("…"))
+			ui.Text(func() string { return nodeFn().Key }).Style(
+				s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)),
+				s.SingleLine(true), s.Ellipsis("…"),
+			)
+			ui.Text(func() string {
+				id, _, _ := splitModelKV(nodeFn())
+				return id
+			}).Style(
+				s.Font("monospace"), s.FontSize(theme.FontLabel), s.TextColor(theme.ColorOf(r, colorInkFaint)),
+				s.SingleLine(true), s.Ellipsis("…"),
+			)
 		})
 		ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true), s.NoShrink(true)).Children(func() {
-			for i, tag := range tags {
+			ui.For(tagsMemo, func(t string) string { return t }, func(tag string) {
 				display.Badge(display.BadgeSpec{
-					Key:      fmt.Sprintf("%s-t%d", key, i),
+					Key:      key + "-t-" + tag,
 					Text:     func() string { return tag },
 					Tone:     display.BadgeNeutral,
 					Outlined: true,
 					FontSize: theme.FontMicro,
 				})
-			}
+			})
 		})
 	})
 }
 
-func renderSettingsKVRow(key string, n uischema.Node) {
+func renderSettingsKVRowReactive(key string, nodeFn func() uischema.Node) {
 	r := theme.Reader()
-	tone := n.Tone
-	val, _ := n.StringValue()
-	tip := strings.TrimSpace(n.Tooltip)
-	if tip == "" {
-		tip = val
-	}
 	row := ui.Row().Key(key).Style(s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16), s.Align(s.Center), s.Gap(theme.Space12))
-	if tip != "" {
-		row.Tooltip(tip)
-	}
+	row.Tooltip(func() string {
+		n := nodeFn()
+		if tip := strings.TrimSpace(n.Tooltip); tip != "" {
+			return tip
+		}
+		val, _ := n.StringValue()
+		return val
+	})
 	row.Children(func() {
-		ui.Text(n.Key).Style(s.Width(132), s.NoShrink(true), s.FontSize(theme.FontCaption), s.TextColor(theme.ColorOf(r, colorInkFaint)), s.SingleLine(true), s.Ellipsis("…"))
+		ui.Text(func() string { return nodeFn().Key }).Style(
+			s.Width(132), s.NoShrink(true), s.FontSize(theme.FontCaption),
+			s.TextColor(theme.ColorOf(r, colorInkFaint)), s.SingleLine(true), s.Ellipsis("…"),
+		)
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center)).Children(func() {
-			valAttrs := []s.Attr{
-				s.FontSize(theme.FontCaption),
-				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return nodeTextColor(cur, tone, false) })),
-				s.SingleLine(true),
-				s.Ellipsis("…"),
-				s.Shrink(1),
-				s.MinWidth(0),
-			}
-			if n.Mono {
-				valAttrs = append(valAttrs, s.Font("monospace"))
-			}
-			ui.Text(val).Style(valAttrs...)
+			ui.Text(func() string {
+				val, _ := nodeFn().StringValue()
+				return val
+			}).Style(
+				s.FontSize(theme.FontCaption), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+					n := nodeFn()
+					col := nodeTextColor(cur, n.Tone, false)
+					if n.Mono {
+						return s.Of(s.TextColor(col), s.Font("monospace"))
+					}
+					return s.TextColor(col)
+				}),
+			)
 		})
 	})
 }
 
-func (st *State) renderSettingsToolbarButton(key string, surf Surface, n uischema.Node) {
-	disabled := surf.Document.Disabled || n.Disabled
-	tip := n.Tooltip
-	if tip == "" && n.Href != "" {
-		tip = n.Href
-	}
-	tone := action.ToneOutline
-	switch n.EffectiveStyle() {
-	case uischema.StyleGhost:
-		tone = action.ToneGhost
-	case uischema.StyleDanger:
-		tone = action.ToneDangerOutline
-	case uischema.StylePrimary:
-		tone = action.ToneAccent
-	}
-	action.Button(action.ButtonSpec{
-		Key:      key + "-tbtn-" + n.ID,
-		Label:    func() string { return n.Label },
-		Tooltip:  func() string { return tip },
-		Tone:     tone,
-		Size:     action.SizeSM,
-		Disabled: func() bool { return disabled },
-		OnClick:  st.actionSubmitter(surf, n),
+func (st *State) renderSettingsToolbarButtonReactive(
+	key string,
+	ms *mountedSurface,
+	initNode uischema.Node,
+	nodeFn func() uischema.Node,
+) {
+	styleMemo := ui.NewMemo(func() uischema.ActionStyle { return nodeFn().EffectiveStyle() })
+	ui.DynamicOn(styleMemo.Get, func(actStyle uischema.ActionStyle) {
+		tone := action.ToneOutline
+		switch actStyle {
+		case uischema.StyleGhost:
+			tone = action.ToneGhost
+		case uischema.StyleDanger:
+			tone = action.ToneDangerOutline
+		case uischema.StylePrimary:
+			tone = action.ToneAccent
+		}
+		guard := newActionPressGuard()
+		actionIDFn := func() string { return initNode.ID }
+		btn := action.Button(action.ButtonSpec{
+			Key:   key + "-tbtn-" + initNode.ID,
+			Label: func() string { return nodeFn().Label },
+			Tooltip: func() string {
+				n := nodeFn()
+				if n.Tooltip != "" {
+					return n.Tooltip
+				}
+				return n.Href
+			},
+			Tone:     tone,
+			Size:     action.SizeSM,
+			Disabled: func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled },
+			OnClick:  func() { guard.submitClick(ms, actionIDFn) },
+		})
+		guard.attachPress(btn, ms, actionIDFn)
 	})
 }
 
-func (st *State) buildSettingsSaveBar(key string, surf Surface, btn uischema.Node, draft *draftState) {
-	tip := btn.Tooltip
-	if tip == "" && btn.Href != "" {
-		tip = btn.Href
-	}
-	submitSpec := action.ButtonSpec{
-		Key:      key + "-submit-" + btn.ID,
-		Label:    func() string { return btn.Label },
-		Tooltip:  func() string { return tip },
-		Tone:     action.ToneAccent,
-		Size:     action.SizeMD,
-		Disabled: func() bool { return surf.Document.Disabled || btn.Disabled },
-		OnClick:  st.actionSubmitter(surf, btn),
-	}
-	docNodes := surf.Document.Nodes
-	docDisabled := surf.Document.Disabled
-
+func (st *State) buildSettingsSaveBarReactive(key string, ms *mountedSurface, btnFn func() (uischema.Node, bool)) {
 	r := theme.Reader()
-	ui.Show(func() bool { return draftIsDirty(docNodes, draft) }, func() {
+	renderSubmitBtn := func(suffix string) {
+		guard := newActionPressGuard()
+		actionIDFn := func() string {
+			return ui.Untrack(func() string {
+				btn, _ := btnFn()
+				return btn.ID
+			})
+		}
+		btn := action.Button(action.ButtonSpec{
+			Key: key + "-submit-" + suffix,
+			Label: func() string {
+				b, _ := btnFn()
+				return b.Label
+			},
+			Tooltip: func() string {
+				b, _ := btnFn()
+				if b.Tooltip != "" {
+					return b.Tooltip
+				}
+				return b.Href
+			},
+			Tone: action.ToneAccent,
+			Size: action.SizeMD,
+			Disabled: func() bool {
+				b, ok := btnFn()
+				return !ok || ms.surf().Document.Disabled || b.Disabled
+			},
+			OnClick: func() { guard.submitClick(ms, actionIDFn) },
+		})
+		guard.attachPress(btn, ms, actionIDFn)
+	}
+
+	ui.Show(func() bool {
+		return draftIsDirty(ms.surf().Document.Nodes, ms.draft)
+	}, func() {
 		ui.Row().Key(key+"-save-dirty").Style(
 			s.Width(s.Fill), s.Padding(theme.Space10, theme.Space16), s.BorderWidth(1),
 			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12), s.Wrap(true),
@@ -402,15 +503,17 @@ func (st *State) buildSettingsSaveBar(key string, surf Surface, btn uischema.Nod
 					Label:    func() string { return "还原" },
 					Tone:     action.ToneGhost,
 					Size:     action.SizeMD,
-					Disabled: func() bool { return docDisabled },
-					OnClick:  func() { resetDraftToDoc(docNodes, draft) },
+					Disabled: func() bool { return ms.surf().Document.Disabled },
+					OnClick:  func() { resetDraftToDoc(ms.surfPeek().Document.Nodes, ms.draft) },
 				})
-				action.Button(submitSpec)
+				renderSubmitBtn("dirty")
 			})
 		})
 	}, func() {
-		ui.Row().Key(key+"-save-clean").Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space2), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space8)).Children(func() {
-			action.Button(submitSpec)
+		ui.Row().Key(key+"-save-clean").Style(
+			s.Width(s.Fill), s.Padding(theme.Space4, theme.Space2), s.Align(s.Center), s.Justify(s.End), s.Gap(theme.Space8),
+		).Children(func() {
+			renderSubmitBtn("clean")
 		})
 	})
 }

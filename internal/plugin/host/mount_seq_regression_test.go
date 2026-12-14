@@ -220,13 +220,17 @@ func TestMountUIMonotonicSeqFenceLateMountIgnored(t *testing.T) {
 		t.Fatalf("Refresh failed: %v", err)
 	}
 
-	// 场景 1：Mount A（在途）→ Unmount A → Mount B（成功）→ A 迟到。
-	mountAErrCh := make(chan error, 1)
+	// 场景 1：Mount A（在途）→ Unmount A → Mount B（成功）→ A 迟到（提交被拒，必须返回 CodeCancelled 且 gen==""）。
+	type mountOutcome struct {
+		gen string
+		err error
+	}
+	mountAErrCh := make(chan mountOutcome, 1)
 	go func() {
-		_, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
+		_, gen, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
 			SurfaceID: "surf-A", SlotID: "slot-A", Kind: pluginapi.UISlotPanel,
 		})
-		mountAErrCh <- err
+		mountAErrCh <- mountOutcome{gen: gen, err: err}
 	}()
 	select {
 	case <-mountARecv:
@@ -234,7 +238,7 @@ func TestMountUIMonotonicSeqFenceLateMountIgnored(t *testing.T) {
 		t.Fatal("timed out waiting for Mount A request")
 	}
 
-	if err := host.UnmountUI(context.Background(), "vendor.uiseq", pluginapi.UIUnmountBody{
+	if err := host.UnmountUI(context.Background(), "vendor.uiseq", "", pluginapi.UIUnmountBody{
 		SurfaceID: "surf-A", Reason: "unmounted",
 	}); err != nil {
 		t.Fatalf("UnmountUI(surf-A) failed: %v", err)
@@ -248,18 +252,19 @@ func TestMountUIMonotonicSeqFenceLateMountIgnored(t *testing.T) {
 		t.Fatal("timed out waiting for Unmount A notification")
 	}
 
-	if _, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
+	if _, genB, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
 		SurfaceID: "surf-B", SlotID: "slot-B", Kind: pluginapi.UISlotPanel,
-	}); err != nil {
-		t.Fatalf("MountUI(surf-B) failed: %v", err)
+	}); err != nil || genB == "" {
+		t.Fatalf("MountUI(surf-B) failed: gen=%q err=%v", genB, err)
 	}
 
-	// 放行迟到的 Mount A 响应：不得重新标回 surf-A 为 mounted，不得影响 surf-B，也不得补发补偿 UnmountUI。
+	// 放行迟到的 Mount A 响应：必须显式返回 CodeCancelled 且 gen==""，不得重新标回 surf-A，也不得补发补偿 UnmountUI。
 	close(releaseMountA)
 	select {
-	case err := <-mountAErrCh:
-		if err != nil {
-			t.Fatalf("late MountUI(surf-A) returned unexpected error: %v", err)
+	case out := <-mountAErrCh:
+		var perr *pluginapi.Error
+		if !errors.As(out.err, &perr) || perr.Code != pluginapi.CodeCancelled || out.gen != "" {
+			t.Fatalf("late MountUI(surf-A) must return CodeCancelled and empty gen, got gen=%q err=%v", out.gen, out.err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for late Mount A completion")
@@ -290,20 +295,20 @@ func TestMountUIMonotonicSeqFenceLateMountIgnored(t *testing.T) {
 		t.Fatalf("late Mount A must not send compensating UnmountUI, got unmount count=%d", got)
 	}
 
-	// 场景 2：同表面重挂竞态 Mount X1（在途）→ Unmount X → Mount X2（成功）→ X1 迟到。
-	mountX1ErrCh := make(chan error, 1)
+	// 场景 2：同表面重挂竞态 Mount X1（在途）→ Unmount X → Mount X2（成功）→ X1 迟到（必须返回 CodeCancelled 且 gen==""）。
+	mountX1ErrCh := make(chan mountOutcome, 1)
 	go func() {
-		_, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
+		_, gen, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
 			SurfaceID: "surf-X", SlotID: "slot-X1", Kind: pluginapi.UISlotPanel,
 		})
-		mountX1ErrCh <- err
+		mountX1ErrCh <- mountOutcome{gen: gen, err: err}
 	}()
 	select {
 	case <-mountX1Recv:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for Mount X1 request")
 	}
-	if err := host.UnmountUI(context.Background(), "vendor.uiseq", pluginapi.UIUnmountBody{
+	if err := host.UnmountUI(context.Background(), "vendor.uiseq", "", pluginapi.UIUnmountBody{
 		SurfaceID: "surf-X", Reason: "replaced",
 	}); err != nil {
 		t.Fatalf("UnmountUI(surf-X) failed: %v", err)
@@ -316,16 +321,17 @@ func TestMountUIMonotonicSeqFenceLateMountIgnored(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for Unmount X notification")
 	}
-	if _, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
+	if _, genX2, err := host.MountUI(context.Background(), "vendor.uiseq", pluginapi.UIMountRequest{
 		SurfaceID: "surf-X", SlotID: "slot-X2", Kind: pluginapi.UISlotPanel,
-	}); err != nil {
-		t.Fatalf("MountUI(surf-X2) failed: %v", err)
+	}); err != nil || genX2 == "" {
+		t.Fatalf("MountUI(surf-X2) failed: gen=%q err=%v", genX2, err)
 	}
 	close(releaseMountX1)
 	select {
-	case err := <-mountX1ErrCh:
-		if err != nil {
-			t.Fatalf("late MountUI(surf-X1) returned unexpected error: %v", err)
+	case out := <-mountX1ErrCh:
+		var perr *pluginapi.Error
+		if !errors.As(out.err, &perr) || perr.Code != pluginapi.CodeCancelled || out.gen != "" {
+			t.Fatalf("late MountUI(surf-X1) must return CodeCancelled and empty gen, got gen=%q err=%v", out.gen, out.err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for late Mount X1 completion")
@@ -583,18 +589,20 @@ func newMountSeqTestHost(t *testing.T, pluginID string, child Child) *Host {
 	return host
 }
 
-func mustMountSeqPanel(t *testing.T, host *Host, pid, surf, slot string, seq uint64) {
+func mustMountSeqPanel(t *testing.T, host *Host, pid, surf, slot string, seq uint64) string {
 	t.Helper()
-	if _, err := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
+	_, gen, err := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
 		SurfaceID: surf, SlotID: slot, Kind: pluginapi.UISlotPanel, MountSeq: seq,
-	}); err != nil {
-		t.Fatalf("MountUI(%s,%s,%d) failed: %v", surf, slot, seq, err)
+	})
+	if err != nil || gen == "" {
+		t.Fatalf("MountUI(%s,%s,%d) failed: gen=%q err=%v", surf, slot, seq, gen, err)
 	}
+	return gen
 }
 
-func mustUnmountSeqPanel(t *testing.T, host *Host, pid, surf, reason string, seq uint64) {
+func mustUnmountSeqPanel(t *testing.T, host *Host, pid, gen, surf, reason string, seq uint64) {
 	t.Helper()
-	if err := host.UnmountUI(context.Background(), pid, pluginapi.UIUnmountBody{
+	if err := host.UnmountUI(context.Background(), pid, gen, pluginapi.UIUnmountBody{
 		SurfaceID: surf, Reason: reason, MountSeq: seq,
 	}); err != nil {
 		t.Fatalf("UnmountUI(%s,%d) failed: %v", surf, seq, err)
@@ -606,16 +614,28 @@ func TestMountSeqEndToEndDelayedUnmountPreservesActiveSurface(t *testing.T) {
 	child := newMountSeqAwareChild(41010, true, false)
 	host := newMountSeqTestHost(t, pid, child)
 
-	// 1. mount A (seq=1) -> mount B (seq=2) -> 延迟 unmount A (seq=1) -> 过期 mount A (seq=1)。
-	mustMountSeqPanel(t, host, pid, "surf-shared", "slot-A", 1)
-	mustMountSeqPanel(t, host, pid, "surf-shared", "slot-B", 2)
-	mustUnmountSeqPanel(t, host, pid, "surf-shared", "replaced", 1)
+	// 1. mount A (seq=1) -> mount B (seq=2) -> 延迟 unmount A (seq=1) -> 过期 mount A (seq=1 必须明确拒返 CodeCancelled)。
+	genA := mustMountSeqPanel(t, host, pid, "surf-shared", "slot-A", 1)
+	genB := mustMountSeqPanel(t, host, pid, "surf-shared", "slot-B", 2)
+	if genA != genB {
+		t.Fatalf("expected same active instance generation, got genA=%q genB=%q", genA, genB)
+	}
+	mustUnmountSeqPanel(t, host, pid, genA, "surf-shared", "replaced", 1)
 	if u := waitWireUnmount(t, child.unmountRecvCh, "wire unmount A"); u.SurfaceID != "surf-shared" || u.MountSeq != 1 {
 		t.Fatalf("expected wire unmount mountSeq=1, got %+v", u)
 	}
-	mustMountSeqPanel(t, host, pid, "surf-shared", "slot-A", 1)
+	if _, staleGen, staleErr := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
+		SurfaceID: "surf-shared", SlotID: "slot-A", Kind: pluginapi.UISlotPanel, MountSeq: 1,
+	}); staleGen != "" || staleErr == nil {
+		t.Fatalf("stale MountUI(seq=1) must fail with empty gen, got gen=%q err=%v", staleGen, staleErr)
+	} else {
+		var perr *pluginapi.Error
+		if !errors.As(staleErr, &perr) || perr.Code != pluginapi.CodeCancelled {
+			t.Fatalf("stale MountUI(seq=1) expected CodeCancelled, got %v", staleErr)
+		}
+	}
 
-	// 2. 宿主表仍保留 B(seq=2)，过期 mount A 未下发，插件端未卸载 B，B 仍正常收发 ui.rpc。
+	// 2. 宿主表仍保留 B(seq=2)，过期 mount A 未下发，插件端未卸载 B，B 仍正常收发 ui.rpc，旧 seq=1 被拒。
 	ep, lookupErr := host.lookupExternal(pid)
 	if lookupErr != nil {
 		t.Fatal(lookupErr)
@@ -635,13 +655,16 @@ func TestMountSeqEndToEndDelayedUnmountPreservesActiveSurface(t *testing.T) {
 	if rawMountCount != 2 || unmountApplied != 0 {
 		t.Fatalf("unexpected plugin state after stale ops: mounts=%d unmountsApplied=%d", rawMountCount, unmountApplied)
 	}
-	rpcRes, rpcErr := host.InvokeUIRPC(context.Background(), pid, pluginapi.UIRPCRequest{SurfaceID: "surf-shared", Method: "ping"})
+	if _, staleRPCErr := host.InvokeUIRPC(context.Background(), pid, genB, 1, pluginapi.UIRPCRequest{SurfaceID: "surf-shared", Method: "ping"}); staleRPCErr == nil {
+		t.Fatal("stale mountSeq=1 ui.rpc must fail when seq=2 is mounted")
+	}
+	rpcRes, rpcErr := host.InvokeUIRPC(context.Background(), pid, genB, 2, pluginapi.UIRPCRequest{SurfaceID: "surf-shared", Method: "ping"})
 	if rpcErr != nil || !strings.Contains(string(rpcRes.Result), `"slot-B"`) {
 		t.Fatalf("B must still handle ui.rpc after delayed unmount A, got res=%+v err=%v", rpcRes, rpcErr)
 	}
 
 	// 3. 匹配序号 UnmountUI(seq=2) 撤销宿主表并卸载插件端 B。
-	mustUnmountSeqPanel(t, host, pid, "surf-shared", "closed", 2)
+	mustUnmountSeqPanel(t, host, pid, genB, "surf-shared", "closed", 2)
 	if u := waitWireUnmount(t, child.unmountRecvCh, "wire unmount B"); u.MountSeq != 2 {
 		t.Fatalf("expected wire unmount seq=2, got %+v", u)
 	}
@@ -651,7 +674,7 @@ func TestMountSeqEndToEndDelayedUnmountPreservesActiveSurface(t *testing.T) {
 	if stillMounted {
 		t.Fatal("matching UnmountUI(seq=2) must remove surf-shared from mountedSurfaces")
 	}
-	if _, err := host.InvokeUIRPC(context.Background(), pid, pluginapi.UIRPCRequest{SurfaceID: "surf-shared", Method: "ping"}); err == nil {
+	if _, err := host.InvokeUIRPC(context.Background(), pid, genB, 2, pluginapi.UIRPCRequest{SurfaceID: "surf-shared", Method: "ping"}); err == nil {
 		t.Fatal("expected ui.rpc to fail after matching unmount B")
 	}
 }
@@ -662,15 +685,15 @@ func TestMountSeqLegacyStrictClientNeverReceivesMountSeqField(t *testing.T) {
 	host := newMountSeqTestHost(t, pid, child)
 
 	// 旧严格解码客户端未宣告 ui.mount_seq，线协议绝不出现 mountSeq 字段，且过期卸载绝不下发无序号 ui.unmount。
-	mustMountSeqPanel(t, host, pid, "surf-leg", "slot-A", 1)
-	mustMountSeqPanel(t, host, pid, "surf-leg", "slot-B", 2)
-	mustUnmountSeqPanel(t, host, pid, "surf-leg", "replaced", 1)
+	genA := mustMountSeqPanel(t, host, pid, "surf-leg", "slot-A", 1)
+	genB := mustMountSeqPanel(t, host, pid, "surf-leg", "slot-B", 2)
+	mustUnmountSeqPanel(t, host, pid, genA, "surf-leg", "replaced", 1)
 
-	rpcRes, rpcErr := host.InvokeUIRPC(context.Background(), pid, pluginapi.UIRPCRequest{SurfaceID: "surf-leg", Method: "ping"})
+	rpcRes, rpcErr := host.InvokeUIRPC(context.Background(), pid, genB, 2, pluginapi.UIRPCRequest{SurfaceID: "surf-leg", Method: "ping"})
 	if rpcErr != nil || !strings.Contains(string(rpcRes.Result), `"slot-B"`) {
 		t.Fatalf("legacy client surface B must stay alive after stale unmount A, got res=%+v err=%v", rpcRes, rpcErr)
 	}
-	mustUnmountSeqPanel(t, host, pid, "surf-leg", "closed", 2)
+	mustUnmountSeqPanel(t, host, pid, genB, "surf-leg", "closed", 2)
 	if u := waitWireUnmount(t, child.unmountRecvCh, "legacy matching unmount"); u.SurfaceID != "surf-leg" || u.Reason != "closed" {
 		t.Fatalf("unexpected legacy unmount body: %+v", u)
 	}
@@ -692,7 +715,7 @@ func TestMountSeqLegacyStrictClientNeverReceivesMountSeqField(t *testing.T) {
 		}
 	}
 	var perr *pluginapi.Error
-	if _, err := host.InvokeUIRPC(context.Background(), pid, pluginapi.UIRPCRequest{SurfaceID: "surf-leg", Method: "ping"}); !errors.As(err, &perr) || perr.Code != pluginapi.CodeNotFound {
+	if _, err := host.InvokeUIRPC(context.Background(), pid, genB, 2, pluginapi.UIRPCRequest{SurfaceID: "surf-leg", Method: "ping"}); !errors.As(err, &perr) || perr.Code != pluginapi.CodeNotFound {
 		t.Fatalf("expected not_found after matching unmount B, got %v", err)
 	}
 }
@@ -705,11 +728,11 @@ func TestMountSeqFailedNewMountDoesNotLeakOldMountedSurface(t *testing.T) {
 		host := newMountSeqTestHost(t, pid, child)
 
 		// MountUI(surf, 1) 成功 -> MountUI(surf, 2) 失败未提交 -> UnmountUI(surf, 1) 必须清空 mountedSurfaces。
-		mustMountSeqPanel(t, host, pid, "surf-leak", "slot-A", 1)
-		if _, err := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
+		gen1 := mustMountSeqPanel(t, host, pid, "surf-leak", "slot-A", 1)
+		if _, genFail, err := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
 			SurfaceID: "surf-leak", SlotID: "slot-fail", Kind: pluginapi.UISlotPanel, MountSeq: 2,
-		}); err == nil {
-			t.Fatal("expected MountUI(surf-leak, 2) to fail")
+		}); err == nil || genFail != "" {
+			t.Fatalf("expected MountUI(surf-leak, 2) to fail with empty gen, got gen=%q err=%v", genFail, err)
 		}
 
 		ep, err := host.lookupExternal(pid)
@@ -728,7 +751,7 @@ func TestMountSeqFailedNewMountDoesNotLeakOldMountedSurface(t *testing.T) {
 			t.Fatalf("expected mountedSurfaces=1 and surfaceSeq=2 before unmount(1), got ok=%v mounted=%d seq=%d", okBefore, mountedBefore, seqBefore)
 		}
 
-		mustUnmountSeqPanel(t, host, pid, "surf-leak", "closed", 1)
+		mustUnmountSeqPanel(t, host, pid, gen1, "surf-leak", "closed", 1)
 		if u := waitWireUnmount(t, child.unmountRecvCh, "wire unmount after failed mount(2)"); u.SurfaceID != "surf-leak" || u.MountSeq != 1 {
 			t.Fatalf("expected wire unmount seq=1, got %+v", u)
 		}
@@ -741,7 +764,7 @@ func TestMountSeqFailedNewMountDoesNotLeakOldMountedSurface(t *testing.T) {
 			t.Fatalf("expected mountedSurfaces to be empty after UnmountUI(surf-leak, 1), got stillMounted=%v len=%d", stillMounted, mountedLen)
 		}
 		var perr *pluginapi.Error
-		if _, err := host.InvokeUIRPC(context.Background(), pid, pluginapi.UIRPCRequest{SurfaceID: "surf-leak", Method: "ping"}); !errors.As(err, &perr) || perr.Code != pluginapi.CodeNotFound {
+		if _, err := host.InvokeUIRPC(context.Background(), pid, gen1, 1, pluginapi.UIRPCRequest{SurfaceID: "surf-leak", Method: "ping"}); !errors.As(err, &perr) || perr.Code != pluginapi.CodeNotFound {
 			t.Fatalf("expected not_found after unmount(1), got %v", err)
 		}
 	})
@@ -752,13 +775,13 @@ func TestMountSeqFailedNewMountDoesNotLeakOldMountedSurface(t *testing.T) {
 		child.failSlot = "slot-fail"
 		host := newMountSeqTestHost(t, pid, child)
 
-		mustMountSeqPanel(t, host, pid, "surf-leg-leak", "slot-A", 1)
-		if _, err := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
+		gen1 := mustMountSeqPanel(t, host, pid, "surf-leg-leak", "slot-A", 1)
+		if _, genFail, err := host.MountUI(context.Background(), pid, pluginapi.UIMountRequest{
 			SurfaceID: "surf-leg-leak", SlotID: "slot-fail", Kind: pluginapi.UISlotPanel, MountSeq: 2,
-		}); err == nil {
-			t.Fatal("expected legacy MountUI(surf-leg-leak, 2) to fail")
+		}); err == nil || genFail != "" {
+			t.Fatalf("expected legacy MountUI(surf-leg-leak, 2) to fail with empty gen, got gen=%q err=%v", genFail, err)
 		}
-		mustUnmountSeqPanel(t, host, pid, "surf-leg-leak", "closed", 1)
+		mustUnmountSeqPanel(t, host, pid, gen1, "surf-leg-leak", "closed", 1)
 
 		ep, err := host.lookupExternal(pid)
 		if err != nil {

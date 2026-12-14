@@ -554,13 +554,19 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 				params["styles"] = string(rawStyles)
 			}
 		}
-		args, err := json.Marshal(pluginapi.WebSurfaceActionRequest{ActionID: "inspect_capture", ResourceID: resolvedTab, Params: params})
+		rpcCtx, rpcCancel := context.WithTimeout(ctx, webPanelRPCTimeout)
+		defer rpcCancel()
+		instGen, mountSeq, _, idErr := uiMgr.WaitSurfaceIdentity(rpcCtx, pluginID, targetSurf)
+		if idErr != nil {
+			return true
+		}
+		args, err := json.Marshal(pluginapi.WebSurfaceActionRequest{
+			ActionID: "inspect_capture", ResourceID: resolvedTab, MountSeq: mountSeq, Params: params,
+		})
 		if err != nil {
 			return true
 		}
-		rpcCtx, rpcCancel := context.WithTimeout(ctx, webPanelRPCTimeout)
-		defer rpcCancel()
-		_, _ = uiMgr.InvokeUIRPCSync(rpcCtx, pluginID, pluginapi.UIRPCRequest{
+		_, _ = uiMgr.InvokeUIRPCSync(rpcCtx, pluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
 			SurfaceID: targetSurf, Method: pluginapi.WebSurfaceRPCAction, SessionID: sid, Args: args,
 		})
 		return true

@@ -28,28 +28,33 @@ type uiBridgeCallbacks struct {
 	onEngineCommandsChanged func(pluginID string)
 }
 
-// InvokeUIRPC 将 HTML 插件视图发起的远端调用转发至目标插件后端。
-func (rt *Runtime) InvokeUIRPC(ctx context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+// InvokeUIRPC 将视图或静态命令发起的远端调用转发至目标插件后端。
+func (rt *Runtime) InvokeUIRPC(
+	ctx context.Context,
+	pluginID, instanceGeneration string,
+	mountSeq uint64,
+	req pluginapi.UIRPCRequest,
+) (pluginapi.UIRPCResponse, error) {
 	if rt == nil || rt.host == nil {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
-	return rt.host.InvokeUIRPC(ctx, pluginID, req)
+	return rt.host.InvokeUIRPC(ctx, pluginID, instanceGeneration, mountSeq, req)
 }
 
-// MountUI 通知目标插件挂载 HTML 或原生视图槽位。
-func (rt *Runtime) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+// MountUI 通知目标插件挂载 HTML 或原生视图槽位，返回初始响应与实际挂载成功实例的 instanceGenTag。
+func (rt *Runtime) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
 	if rt == nil || rt.host == nil {
-		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
+		return nil, "", pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
 	return rt.host.MountUI(ctx, pluginID, req)
 }
 
-// UnmountUI 通知目标插件卸载指定视图槽位。
-func (rt *Runtime) UnmountUI(ctx context.Context, pluginID string, body pluginapi.UIUnmountBody) error {
+// UnmountUI 通知目标插件卸载指定实例代际的视图槽位。
+func (rt *Runtime) UnmountUI(ctx context.Context, pluginID, instanceGeneration string, body pluginapi.UIUnmountBody) error {
 	if rt == nil || rt.host == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
-	return rt.host.UnmountUI(ctx, pluginID, body)
+	return rt.host.UnmountUI(ctx, pluginID, instanceGeneration, body)
 }
 
 // StagedUIAssets 返回目标插件经校验的不可变 UI 静态资源暂存目录与清单摘要。
@@ -146,8 +151,8 @@ func (rt *Runtime) OpenUIAsset(pluginID, relPath string) (rc io.ReadCloser, size
 	return nil, 0, true, fs.ErrNotExist
 }
 
-// OnAction 异步在后台核对实例代际并派发原生轻槽位 UI 动作，绝不在主 UI 线程阻塞等待 IPC。
-func (rt *Runtime) OnAction(owner, generation string, event uischema.ActionEvent) error {
+// OnAction 异步在后台核对实例代际、表面与会话作用域并派发原生轻槽位 UI 动作，绝不在主 UI 线程阻塞等待 IPC。
+func (rt *Runtime) OnAction(owner, generation, surfaceID, sessionID string, event uischema.ActionEvent) error {
 	if rt == nil || rt.host == nil {
 		return pluginapi.NewError(pluginapi.CodeNotFound, "plugin runtime unavailable")
 	}
@@ -155,9 +160,11 @@ func (rt *Runtime) OnAction(owner, generation string, event uischema.ActionEvent
 	go func() {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
-		if err := rt.host.DispatchActionForGeneration(ctx, owner, generation, event); err != nil {
+		err := rt.host.DispatchActionForGeneration(ctx, owner, generation, surfaceID, sessionID, event)
+		if err != nil {
 			rt.reportError("action", err)
 		}
+		rt.notifyActionResult(owner, generation, surfaceID, sessionID, event.DocumentID, event.Revision, err == nil)
 	}()
 	return nil
 }
@@ -179,6 +186,7 @@ func (rt *Runtime) deliverSnapshot(docs []pluginhost.PublishedDocument) {
 			Owner:      d.PluginID,
 			OwnerName:  d.DisplayName,
 			Generation: d.Generation,
+			SurfaceID:  d.SurfaceID,
 			SessionID:  d.SessionID,
 			Revision:   d.Revision,
 			Document:   d.Document,
@@ -187,16 +195,25 @@ func (rt *Runtime) deliverSnapshot(docs []pluginhost.PublishedDocument) {
 	setter(surfaces)
 }
 
-func (rt *Runtime) dispatchHTMLEvent(pluginID, surfaceID, topic string, payload any) {
-	if rt == nil {
-		return
-	}
+func (rt *Runtime) verifyHostActionGesture(
+	ctx context.Context,
+	pluginID string,
+	req pluginapi.UIHostActionRequest,
+	act uischema.HostAction,
+) error {
 	rt.mu.RLock()
-	fn := rt.htmlEventCb
+	verifier := rt.hostActionGestureVerifier
 	rt.mu.RUnlock()
-	if fn != nil {
-		fn(pluginID, surfaceID, topic, payload)
+	if verifier == nil {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("host action %q gesture verifier not configured", act.Kind))
 	}
+	generation := pluginhost.HostActionGeneration(ctx)
+	surfaceID := strings.TrimSpace(req.SurfaceID)
+	token := strings.TrimSpace(act.GestureToken)
+	if token == "" || !verifier(pluginID, generation, surfaceID, string(act.Kind), strings.TrimSpace(act.Target), token) {
+		return pluginapi.NewError(pluginapi.CodePermissionDenied, fmt.Sprintf("host action %q gesture verification failed", act.Kind))
+	}
+	return nil
 }
 
 // AttachToolLineRules 绑定零 IPC 工具行摘要规则同步目标（通常接入 pluginsurface.State.SetToolLineRules）。
@@ -218,6 +235,11 @@ func (rt *Runtime) SetHostActionBridge(fn func(ctx context.Context, pluginID str
 		act, err := decodeHostActionRequest(req)
 		if err != nil {
 			return nil, err
+		}
+		if act.RequiresGesture() {
+			if err := rt.verifyHostActionGesture(ctx, pluginID, req, act); err != nil {
+				return nil, err
+			}
 		}
 		return fn(ctx, pluginID, act)
 	})

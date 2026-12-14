@@ -30,6 +30,8 @@ import (
 	"plume/internal/ui/tokens/icons"
 )
 
+var scheduledTestMountSeq atomic.Uint64
+
 func invokeScheduledRPCWithHarness(t *testing.T, h *harness, pluginRT *pluginruntime.Runtime, method string, args any) pluginapi.UIRPCResponse {
 	t.Helper()
 	rawArgs, err := json.Marshal(args)
@@ -44,7 +46,29 @@ func invokeScheduledRPCWithHarness(t *testing.T, h *harness, pluginRT *pluginrun
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		resp, callErr := pluginRT.InvokeUIRPC(ctx, scheduleddomain.PluginID, pluginapi.UIRPCRequest{
+		var (
+			instGen  string
+			mountSeq uint64
+			callErr  error
+		)
+		if h.app.pluginUIMgr != nil {
+			if pid, gen, seq, _, ok := h.app.pluginUIMgr.ActiveSurfaceIdentity(scheduleddomain.RailPageID); ok && pid == scheduleddomain.PluginID {
+				instGen, mountSeq = gen, seq
+			}
+		}
+		if instGen == "" || mountSeq == 0 {
+			mountSeq = scheduledTestMountSeq.Add(1)
+			if _, instGen, callErr = pluginRT.MountUI(ctx, scheduleddomain.PluginID, pluginapi.UIMountRequest{
+				SurfaceID: scheduleddomain.RailPageID,
+				SlotID:    scheduleddomain.RailPageID,
+				Kind:      pluginapi.UISlotPage,
+				MountSeq:  mountSeq,
+			}); callErr != nil {
+				ch <- rpcOut{err: callErr}
+				return
+			}
+		}
+		resp, callErr := pluginRT.InvokeUIRPC(ctx, scheduleddomain.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
 			SurfaceID: scheduleddomain.RailPageID,
 			Method:    method,
 			Args:      rawArgs,

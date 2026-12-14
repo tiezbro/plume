@@ -598,7 +598,8 @@ func invokeUIRPCJSON[Req any, Resp interface{ Validate() error }](
 	t.Helper()
 	rawArgs, err := json.Marshal(req)
 	e2eMust(t, err, "marshal ui.rpc args "+method)
-	rpcResp, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	gen, seq := ensureTestSurfaceMounted(t, ctx, rt, pluginID, surfaceID, sessionID, method)
+	rpcResp, err := rt.InvokeUIRPC(ctx, pluginID, gen, seq, pluginapi.UIRPCRequest{
 		SurfaceID: surfaceID,
 		SessionID: sessionID,
 		Method:    method,
@@ -664,7 +665,7 @@ func configureMockGitHubAccountViaSettings(
 	// 先用无效令牌触发一次 Verify 失败，确认 Mock Forge 校验请求头且错误提示零明文令牌泄露。
 	badTokJSON, err := json.Marshal(portabilityBadForgeToken)
 	e2eMust(t, err, "marshal bad forge token")
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, pullrequests.PluginID, initSurf.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, pullrequests.PluginID, initSurf.Generation, initSurf.SurfaceID, initSurf.SessionID, uischema.ActionEvent{
 		DocumentID: initSurf.Document.ID,
 		Slot:       uischema.SlotNativeSettings,
 		Revision:   initSurf.Revision,
@@ -700,7 +701,7 @@ func configureMockGitHubAccountViaSettings(
 
 	tokJSON, err := json.Marshal(portabilityTestForgeToken)
 	e2eMust(t, err, "marshal forge token")
-	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, pullrequests.PluginID, errSurf.Generation, uischema.ActionEvent{
+	e2eMust(t, rt.Host().DispatchActionForGeneration(ctx, pullrequests.PluginID, errSurf.Generation, errSurf.SurfaceID, errSurf.SessionID, uischema.ActionEvent{
 		DocumentID: errSurf.Document.ID,
 		Slot:       uischema.SlotNativeSettings,
 		Revision:   errSurf.Revision,

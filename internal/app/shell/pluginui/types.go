@@ -119,6 +119,7 @@ type SlotMeta struct {
 // ExternalSlotEntry 描述已启用外部插件声明的单个 UI 槽位元信息，供壳层从目录快照投影传入。
 type ExternalSlotEntry struct {
 	PluginID     string
+	Origin       string
 	DisplayName  string
 	Generation   string
 	EnabledOrder uint64
@@ -142,24 +143,27 @@ type BridgeReceiver interface {
 type RuntimeFacade interface {
 	StagedUIAssets(pluginID string) (dir, generation string, assets []pluginapi.AssetDigest, ok bool)
 	OpenUIAsset(pluginID, relPath string) (rc io.ReadCloser, size int64, ok bool, err error)
-	MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, error)
-	UnmountUI(ctx context.Context, pluginID string, body pluginapi.UIUnmountBody) error
-	InvokeUIRPC(ctx context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
+	MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error)
+	UnmountUI(ctx context.Context, pluginID, instanceGeneration string, body pluginapi.UIUnmountBody) error
+	InvokeUIRPC(ctx context.Context, pluginID, instanceGeneration string, mountSeq uint64, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
 	InvokeCapability(ctx context.Context, pluginID string, cap pluginapi.Capability, action, sessionID string, payload json.RawMessage) (json.RawMessage, error)
 }
 
 type pageBinding struct{ pluginID, surfaceID string }
 
 type surfaceInstance struct {
-	desc        SurfaceDescriptor
-	win         *mygo.Window
-	handle      WebViewHandle
-	page        *mygo.Page
-	mountCancel context.CancelFunc
-	mountSeq    uint64
-	visible     bool
-	height      float32
-	lastUsedSeq uint64
+	desc               SurfaceDescriptor
+	instanceGeneration string
+	win                *mygo.Window
+	handle             WebViewHandle
+	page               *mygo.Page
+	mountCancel        context.CancelFunc
+	mountDone          chan struct{}
+	mountErr           error
+	mountSeq           uint64
+	visible            bool
+	height             float32
+	lastUsedSeq        uint64
 }
 
 // WebView 返回底层原生 *mygo.WebView（无头假句柄或已销毁时返回 nil）。
@@ -423,6 +427,7 @@ func catalogFingerprint(raw []ExternalSlotEntry) uint64 {
 	putU64(uint64(len(raw)))
 	for _, e := range raw {
 		putStr(e.PluginID)
+		putStr(e.Origin)
 		putStr(e.DisplayName)
 		putStr(e.Generation)
 		putStr(string(e.Slot.Kind))

@@ -116,7 +116,7 @@ func (a *app) onPanelTabMountSeq(tabID int, kind, windowID string, popout bool, 
 	if a == nil || a.extUI == nil {
 		return
 	}
-	pluginID, surfaceID, synced, ok := a.extUI.SyncPanelMountSeq(tabID, kind, mountSeq)
+	pluginID, surfaceID, synced, ok := a.extUI.SyncPanelMountSeq(tabID, kind, windowID, mountSeq)
 	if !ok {
 		return
 	}

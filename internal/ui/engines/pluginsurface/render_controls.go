@@ -1,7 +1,9 @@
-// render_controls.go 实现 4 类交互表单控件节点（button/toggle/input/select）的 Retained 原生渲染与信号化草稿绑定。
+// render_controls.go 实现 4 类交互表单控件节点（button/toggle/input/select）的零重建 Retained 原生渲染、IME 预编辑绑定与按压守卫。
 package pluginsurface
 
 import (
+	"slices"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -9,116 +11,107 @@ import (
 	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/primitive"
-	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
-func (st *State) renderButtonNode(key string, surf Surface, n uischema.Node, compact bool) {
-	disabled := surf.Document.Disabled || n.Disabled
+func (st *State) renderButtonNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node, compact bool) {
 	size := action.SizeMD
 	if compact {
 		size = action.SizeSM
 	}
-	tip := n.Tooltip
-	if tip == "" && n.Href != "" {
-		tip = n.Href
-	}
-	action.Button(action.ButtonSpec{
-		Key:      key + "-btn-" + n.ID,
-		Label:    func() string { return n.Label },
-		Tooltip:  func() string { return tip },
-		Tone:     mapActionTone(n.EffectiveStyle()),
-		Size:     size,
-		Disabled: func() bool { return disabled },
-		OnClick:  st.actionSubmitter(surf, n),
+	styleMemo := ui.NewMemo(func() uischema.ActionStyle { return nodeFn().EffectiveStyle() })
+	ui.DynamicOn(styleMemo.Get, func(actStyle uischema.ActionStyle) {
+		guard := newActionPressGuard()
+		actionIDFn := func() string { return initNode.ID }
+		btn := action.Button(action.ButtonSpec{
+			Key:   key + "-btn-" + initNode.ID,
+			Label: func() string { return nodeFn().Label },
+			Tooltip: func() string {
+				n := nodeFn()
+				if n.Tooltip != "" {
+					return n.Tooltip
+				}
+				return n.Href
+			},
+			Tone:     mapActionTone(actStyle),
+			Size:     size,
+			Disabled: func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled },
+			OnClick:  func() { guard.submitClick(ms, actionIDFn) },
+		})
+		guard.attachPress(btn, ms, actionIDFn)
 	})
 }
 
-func (st *State) actionSubmitter(surf Surface, n uischema.Node) func() {
-	owner := surf.Owner
-	gen := surf.Generation
-	docID := surf.Document.ID
-	rev := surf.Revision
-	actID := n.ID
-	reqGesture := n.RequiresGesture
+func (st *State) fieldChangeCommitter(ms *mountedSurface, fieldKey draftFieldKey, nodeFn func() uischema.Node) func() {
 	return func() {
-		_ = st.submitUIAction(owner, gen, docID, rev, actID, reqGesture)
-	}
-}
-
-func (st *State) fieldChangeCommitter(surf Surface, n uischema.Node, draft *draftState) func() {
-	owner := surf.Owner
-	gen := surf.Generation
-	docID := surf.Document.ID
-	rev := surf.Revision
-	fldID := n.ID
-	submit := n.SubmitOnChange
-	return func() {
-		draft.clearFieldError(fldID)
-		if submit {
-			_ = st.submitUIAction(owner, gen, docID, rev, fldID, false)
+		if ms == nil {
+			return
+		}
+		if ms.draft != nil {
+			ms.draft.markFieldEdited(fieldKey)
+		}
+		if ms.st != nil && ui.Untrack(func() bool { return nodeFn().SubmitOnChange }) {
+			_ = ms.st.SubmitActionForRevision(ms.displayed, ms.mountID, fieldKey.id)
 		}
 	}
 }
 
-func (st *State) renderToggleNode(key string, surf Surface, n uischema.Node, draft *draftState, compact bool) {
+func (st *State) renderToggleNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node, compact bool) {
 	r := theme.Reader()
-	disabled := surf.Document.Disabled || n.Disabled
-	valSig := draft.boolSignal(n)
-	btnKey := key + "-tgl-" + n.ID
-
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeToggle}
+	valSig := ms.draft.boolSignal(initNode)
+	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
 	height := theme.HeightDefault
 	if compact {
 		height = theme.HeightSM
 	}
-	var disFn func() bool
-	var extra []s.Attr
-	if disabled {
-		disFn = func() bool { return true }
-		extra = append(extra, s.Opacity(0.45))
-	}
-	var tipFn func() string
-	if n.Tooltip != "" {
-		tip := n.Tooltip
-		tipFn = func() string { return tip }
-	}
-	var onClick func()
-	if !disabled && draft != nil {
-		commitField := st.fieldChangeCommitter(surf, n, draft)
-		onClick = func() {
-			valSig.Set(!valSig.Peek())
-			commitField()
-		}
-	}
+	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
 
 	primitive.ClickableBox(primitive.ClickableBoxSpec{
-		Key:        btnKey,
-		Label:      func() string { return n.Label },
-		Tooltip:    tipFn,
-		Tone:       primitive.ToneGhost,
-		Radius:     primitive.RadiusBtn,
-		Height:     height,
-		FillWidth:  !compact,
-		Padding:    s.Padding(0, theme.Space8),
-		Disabled:   disFn,
-		ExtraStyle: extra,
-		OnClick:    onClick,
+		Key:       key + "-tgl-" + initNode.ID,
+		Label:     func() string { return nodeFn().Label },
+		Tooltip:   func() string { return nodeFn().Tooltip },
+		Tone:      primitive.ToneGhost,
+		Radius:    primitive.RadiusBtn,
+		Height:    height,
+		FillWidth: !compact,
+		Padding:   s.Padding(0, theme.Space8),
+		Disabled:  disabledFn,
+		ExtraStyle: []s.Attr{
+			s.Dynamic(func() s.Attr {
+				if disabledFn() {
+					return s.Opacity(0.45)
+				}
+				return s.Of()
+			}),
+		},
+		OnClick: func() {
+			if disabledFn() || ms.draft == nil {
+				return
+			}
+			valSig.Set(!valSig.Peek())
+			commitField()
+		},
 		Children: func(primitive.InteractiveState) {
 			innerAttrs := []s.Attr{s.Align(s.Center), s.Gap(theme.Space8)}
 			if !compact {
 				innerAttrs = append(innerAttrs, s.Width(s.Fill))
 			}
 			ui.Row().Style(innerAttrs...).Children(func() {
-				lblColFn := colorInk
-				if disabled {
-					lblColFn = colorInkFaint
+				lblAttrs := []s.Attr{
+					s.FontSize(theme.FontControl),
+					s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+						if disabledFn() {
+							return cur.InkFaint
+						}
+						return cur.Ink
+					})),
 				}
-				lblAttrs := []s.Attr{s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(r, lblColFn))}
 				if !compact {
 					lblAttrs = append(lblAttrs, s.Grow(1), s.MinWidth(0))
 				}
-				ui.Text(n.Label).Style(lblAttrs...)
+				ui.Text(func() string { return nodeFn().Label }).Style(lblAttrs...)
 				ui.Show(valSig, func() {
 					display.Badge(display.BadgeSpec{Text: func() string { return "开" }, Tone: display.BadgeInfo})
 				}, func() {
@@ -129,106 +122,109 @@ func (st *State) renderToggleNode(key string, surf Surface, n uischema.Node, dra
 	})
 }
 
-func renderInputNode(key string, surf Surface, n uischema.Node, draft *draftState) {
-	r := theme.Reader()
-	disabled := surf.Document.Disabled || n.Disabled
-	valSig := draft.textSignal(n)
-	errSig := draft.errorSignal(n.ID)
+func renderInputNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node) {
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeInput}
+	field := ms.draft.fieldFor(initNode)
+	valSig := field.textSig
+	errSig := field.errSig
+	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
+	labelFn := func() string { return nodeFn().Label }
+	placeholderFn := func() string { return nodeFn().Placeholder }
 	var errFn func() string
 	var hasErr func() bool
 	if errSig != nil {
 		errFn = errSig.Get
 		hasErr = func() bool { return errSig.Get() != "" }
 	}
-	fldID := n.ID
-	clearErr := func() {
-		if !disabled {
-			draft.clearFieldError(fldID)
+	onEdit := func() {
+		if !ui.Untrack(disabledFn) && ms.draft != nil {
+			ms.draft.markFieldEdited(fieldKey)
 		}
 	}
 
-	inPrefix := key + "-in-" + n.ID
-	form.Field(form.FieldSpec{
-		Key:      key + "-fld-" + n.ID,
-		Label:    n.Label,
-		Required: n.Required,
-		Hint:     n.Tooltip,
-		Error:    errFn,
-	}, func() {
-		if n.Multiline && !n.Secret {
-			renderMultilineInput(inPrefix, n, valSig, hasErr, disabled, clearErr)
-			return
-		}
-		if n.Secret {
-			renderSecretInput(inPrefix, n, valSig, hasErr, disabled, clearErr)
-			return
-		}
-		box, _ := form.TextField(form.TextFieldSpec{
-			BoxKey:      inPrefix + "-box",
-			InputKey:    inPrefix + "-ed",
-			Value:       valSig,
-			Label:       func() string { return n.Label },
-			Placeholder: func() string { return n.Placeholder },
-			Height:      theme.HeightDefault,
-			Disabled:    disabled,
-			OnChange:    func(string) { clearErr() },
-		})
-		if hasErr != nil {
-			box.Style(theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-				return s.When(hasErr, s.BorderColor(cur.Danger))
-			}))
-		}
-	})
-}
-
-func renderMultilineInput(inPrefix string, n uischema.Node, valSig *ui.Signal[string], hasErr func() bool, disabled bool, onChange func()) {
-	r := theme.Reader()
-	boxAttrs := []s.Attr{
-		s.Width(s.Fill),
-		s.Padding(theme.Space6, theme.Space8),
-		s.BorderWidth(1),
-		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-			base := []s.Attr{s.Radius(cur.RBtn), s.Background(cur.Input), s.BorderColor(cur.Line)}
-			if hasErr != nil {
-				base = append(base, s.When(hasErr, s.BorderColor(cur.Danger)))
+	inPrefix := key + "-in-" + initNode.ID
+	renderReactiveField(
+		key+"-fld-"+initNode.ID,
+		labelFn,
+		func() bool { return nodeFn().Required },
+		func() string { return nodeFn().Tooltip },
+		errFn,
+		func() {
+			if initNode.Multiline && !initNode.Secret {
+				renderMultilineInput(inPrefix, labelFn, placeholderFn, disabledFn, valSig, hasErr, field, onEdit)
+				return
 			}
-			return s.Of(base...)
-		}),
-	}
-	if disabled {
-		boxAttrs = append(boxAttrs, s.Opacity(0.50))
-	}
-	ui.Box().Key(inPrefix + "-box").Style(boxAttrs...).Children(func() {
-		ta := ui.TextAreaBase(valSig).Placeholder(n.Placeholder).
-			Key(inPrefix+"-ta").
-			Label(n.Label).
-			Disabled(disabled).
-			Style(
-				s.Width(s.Fill), s.MinHeight(64), s.MaxHeight(140),
-				s.FontSize(theme.FontControl), s.LineHeight(1.45),
-				s.TextColor(theme.ColorOf(r, colorInk)), s.PlaceholderColor(theme.ColorOf(r, colorInkFaint)),
-			).
-			ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
-		ta.OnChange(onChange)
+			renderSingleLineInput(inPrefix, labelFn, placeholderFn, disabledFn, valSig, hasErr, initNode.Secret, field, onEdit)
+		},
+	)
+}
+
+func renderReactiveField(
+	key string,
+	labelFn func() string,
+	requiredFn func() bool,
+	hintFn func() string,
+	errFn func() string,
+	control func(),
+) {
+	r := theme.Reader()
+	inkFaint := theme.ColorOf(r, colorInkFaint)
+	ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
+		ui.Show(func() bool { return labelFn() != "" }, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space4), s.Align(s.Center)).Children(func() {
+				ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(s.Palette.TextMuted))
+				ui.Show(requiredFn, func() {
+					ui.Text("*").Style(s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium), s.TextColor(s.Palette.Danger))
+				})
+			})
+		})
+		if control != nil {
+			control()
+		}
+		if errFn != nil {
+			ui.Show(func() bool { return errFn() != "" }, func() {
+				ui.Text(errFn).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(s.Palette.Danger))
+			}, func() {
+				ui.Show(func() bool { return hintFn() != "" }, func() {
+					ui.Text(hintFn).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(inkFaint))
+				})
+			})
+			return
+		}
+		ui.Show(func() bool { return hintFn() != "" }, func() {
+			ui.Text(hintFn).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(inkFaint))
+		})
 	})
 }
 
-func renderSecretInput(inPrefix string, n uischema.Node, valSig *ui.Signal[string], hasErr func() bool, disabled bool, onChange func()) {
+func renderSingleLineInput(
+	inPrefix string,
+	labelFn, placeholderFn func() string,
+	disabledFn func() bool,
+	valSig *ui.Signal[string],
+	hasErr func() bool,
+	secret bool,
+	field *draftField,
+	onChange func(),
+) {
 	r := theme.Reader()
-	boxAttrs := []s.Attr{
+	ui.Row().Key(inPrefix+"-box").Style(
 		s.Width(s.Fill),
 		s.Height(theme.HeightDefault),
 		s.Padding(0, theme.Space8),
 		s.BorderWidth(1),
 		s.Align(s.Center),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			disabled := disabledFn()
 			base := []s.Attr{
 				s.Radius(cur.RBtn),
 				s.Background(cur.Input),
 				s.BorderColor(cur.Line),
 				theme.HoverWithAttr(motion.FieldFocusSpec(), cur.Animating),
 			}
-			if !disabled {
+			if disabled {
+				base = append(base, s.Opacity(0.50))
+			} else {
 				base = append(base,
 					s.Hover(s.BorderColor(cur.InkFaint.Alpha(0.55))),
 					s.FocusWithin(s.BorderColor(cur.InkFaint.Alpha(0.55))),
@@ -239,16 +235,15 @@ func renderSecretInput(inPrefix string, n uischema.Node, valSig *ui.Signal[strin
 			}
 			return s.Of(base...)
 		}),
-	}
-	if disabled {
-		boxAttrs = append(boxAttrs, s.Opacity(0.50))
-	}
-	ui.Row().Key(inPrefix + "-box").Style(boxAttrs...).Children(func() {
-		ti := ui.TextInputBase(valSig).Placeholder(n.Placeholder).Password(true)
+	).Children(func() {
+		ti := ui.TextInputBase(valSig).Placeholder(placeholderFn)
+		if secret {
+			ti.Password(true)
+		}
 		ti.OnChange(onChange)
 		ti.Key(inPrefix+"-ed").
-			Label(n.Label).
-			Disabled(disabled).
+			Label(labelFn).
+			Disabled(disabledFn).
 			Style(
 				s.PlaceholderColor(theme.ColorOf(r, colorInkFaint)),
 				s.FontSize(theme.FontControl),
@@ -256,46 +251,152 @@ func renderSecretInput(inPrefix string, n uischema.Node, valSig *ui.Signal[strin
 				s.Grow(1), s.MinWidth(0),
 			).
 			ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
+		// 绑定真实输入法预编辑探针，在 syncDraft 协调发布值时避免打断进行中的 IME 组合文本。
+		field.bindComposing(func() bool { return ui.Untrack(ti.Composing) })
+		ui.OnCleanup(func() { field.unbindComposing() })
 	})
 }
 
-func (st *State) renderSelectNode(key string, surf Surface, n uischema.Node, draft *draftState) {
-	disabled := surf.Document.Disabled || n.Disabled
-	valSig := draft.selectSignal(n)
-	errSig := draft.errorSignal(n.ID)
+func renderMultilineInput(
+	inPrefix string,
+	labelFn, placeholderFn func() string,
+	disabledFn func() bool,
+	valSig *ui.Signal[string],
+	hasErr func() bool,
+	field *draftField,
+	onChange func(),
+) {
+	r := theme.Reader()
+	ui.Box().Key(inPrefix+"-box").Style(
+		s.Width(s.Fill),
+		s.Padding(theme.Space6, theme.Space8),
+		s.BorderWidth(1),
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			base := []s.Attr{s.Radius(cur.RBtn), s.Background(cur.Input), s.BorderColor(cur.Line)}
+			if disabledFn() {
+				base = append(base, s.Opacity(0.50))
+			}
+			if hasErr != nil {
+				base = append(base, s.When(hasErr, s.BorderColor(cur.Danger)))
+			}
+			return s.Of(base...)
+		}),
+	).Children(func() {
+		ta := ui.TextAreaBase(valSig).Placeholder(placeholderFn)
+		ta.OnChange(onChange)
+		ta.Key(inPrefix+"-ta").
+			Label(labelFn).
+			Disabled(disabledFn).
+			Style(
+				s.Width(s.Fill), s.MinHeight(64), s.MaxHeight(140),
+				s.FontSize(theme.FontControl), s.LineHeight(1.45),
+				s.TextColor(theme.ColorOf(r, colorInk)), s.PlaceholderColor(theme.ColorOf(r, colorInkFaint)),
+			).
+			ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
+		field.bindComposing(func() bool { return ui.Untrack(ta.Composing) })
+		ui.OnCleanup(func() { field.unbindComposing() })
+	})
+}
+
+func (st *State) renderSelectNodeReactive(key string, ms *mountedSurface, initNode uischema.Node, nodeFn func() uischema.Node) {
+	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeSelect}
+	valSig := ms.draft.selectSignal(initNode)
+	errSig := ms.draft.errorSignal(fieldKey)
+	disabledFn := func() bool { return ms.surf().Document.Disabled || nodeFn().Disabled }
 	var errFn func() string
 	if errSig != nil {
 		errFn = errSig.Get
 	}
 
-	form.Field(form.FieldSpec{
-		Key:      key + "-fld-" + n.ID,
-		Label:    n.Label,
-		Required: n.Required,
-		Hint:     n.Tooltip,
-		Error:    errFn,
-	}, func() {
-		ui.Row().Key(key+"-opts-"+n.ID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
-			commitField := st.fieldChangeCommitter(surf, n, draft)
-			for _, opt := range n.Options {
-				optID := opt.ID
-				var onClick func()
-				if !disabled && draft != nil {
-					onClick = func() {
-						valSig.Set(optID)
-						commitField()
-					}
-				}
-				action.Chip(action.ChipSpec{
-					Key:      key + "-opt-" + n.ID + "-" + opt.ID,
-					Label:    opt.Label,
-					Selected: func() bool { return valSig.Get() == optID },
-					Accent:   true,
-					Disabled: disabled,
-					OnClick:  onClick,
+	optIDs := ui.NewMemoFunc(func() []string {
+		opts := nodeFn().Options
+		if len(opts) == 0 {
+			return nil
+		}
+		out := make([]string, len(opts))
+		for i, opt := range opts {
+			out[i] = opt.ID
+		}
+		return out
+	}, slices.Equal)
+
+	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
+	renderReactiveField(
+		key+"-fld-"+initNode.ID,
+		func() string { return nodeFn().Label },
+		func() bool { return nodeFn().Required },
+		func() string { return nodeFn().Tooltip },
+		errFn,
+		func() {
+			ui.Row().Key(key+"-opts-"+initNode.ID).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space6)).Children(func() {
+				ui.For(optIDs, func(id string) string { return id }, func(optID string) {
+					labelFn := func() string { return findOptionLabel(nodeFn().Options, optID) }
+					renderReactiveOptionChip(
+						key+"-opt-"+initNode.ID+"-"+optID,
+						labelFn,
+						func() bool { return valSig.Get() == optID },
+						disabledFn,
+						func() {
+							if disabledFn() || ms.draft == nil {
+								return
+							}
+							valSig.Set(optID)
+							commitField()
+						},
+					)
 				})
-			}
-		})
+			})
+		},
+	)
+}
+
+func findOptionLabel(opts []uischema.Option, id string) string {
+	for _, opt := range opts {
+		if opt.ID == id {
+			return opt.Label
+		}
+	}
+	return id
+}
+
+func renderReactiveOptionChip(
+	key string,
+	labelFn func() string,
+	selectedFn func() bool,
+	disabledFn func() bool,
+	onClick func(),
+) {
+	r := theme.Reader()
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:      key,
+		Label:    labelFn,
+		Tone:     primitive.ToneActiveAccent,
+		Radius:   primitive.RadiusSM,
+		Height:   theme.HeightCompact,
+		Padding:  s.Padding(0, 9),
+		Justify:  s.Center,
+		Selected: selectedFn,
+		Disabled: disabledFn,
+		ExtraStyle: []s.Attr{
+			s.BorderWidth(1),
+			s.Dynamic(func() s.Attr {
+				cur := r.Get()
+				var attrs []s.Attr
+				if selectedFn() {
+					attrs = []s.Attr{s.BorderColor(cur.Accent), s.FontWeight(theme.WeightMedium)}
+				} else {
+					attrs = []s.Attr{s.Background(cur.Input), s.BorderColor(cur.LineSoft), s.TextColor(cur.InkMuted), s.FontWeight(theme.WeightRegular)}
+				}
+				if disabledFn() {
+					attrs = append(attrs, s.Opacity(0.45))
+				}
+				return s.Of(attrs...)
+			}),
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Text(labelFn).Style(s.FontSize(theme.FontCaption), s.SingleLine(true))
+		},
 	})
 }
 
@@ -346,15 +447,5 @@ func calloutAccentOf(r ui.Reader[theme.Palette], tone uischema.Tone) func() s.Co
 	return theme.ColorOf(r, func(cur theme.Palette) s.Color {
 		accent, _, _ := calloutColors(cur, tone)
 		return accent
-	})
-}
-
-func progressBarColorOf(r ui.Reader[theme.Palette], tone uischema.Tone, indet bool) func() s.Color {
-	return theme.ColorOf(r, func(cur theme.Palette) s.Color {
-		fc := progressToneColor(cur, tone)
-		if indet {
-			return fc.Alpha(theme.Lerp(0.55, 0.70, cur.DarkMix))
-		}
-		return fc
 	})
 }

@@ -227,36 +227,60 @@ func effectiveBridgeCapabilities(entry pluginhost.PluginEntry, cap pluginapi.Cap
 	return grants
 }
 
-// SetUIHTMLPublishCallback 绑定接收外部插件 HTML 视图增量事件推送的宿主回调。
-func (rt *Runtime) SetUIHTMLPublishCallback(fn func(pluginID string, body pluginapi.UIPublishBody)) {
+// SetUIHTMLPublishCallback 绑定接收外部插件视图增量事件推送的宿主回调（附带宿主真实实例代际标签）。
+func (rt *Runtime) SetUIHTMLPublishCallback(fn func(pluginID, instanceGeneration string, body pluginapi.UIPublishBody)) {
 	if rt == nil || rt.host == nil {
 		return
 	}
 	rt.host.SetUIHTMLPublishCallback(fn)
 }
 
-// SetUIHTMLPublishEventCallback 以纯标量签名桥接 HTML 视图事件广播与 state.sync 状态推送，避免应用壳层引入 pkg/pluginapi。
-func (rt *Runtime) SetUIHTMLPublishEventCallback(fn func(pluginID, surfaceID, topic string, payload any)) {
+// SetHTMLStateSyncCallback 绑定外置 HTML 视图专用的 state.sync 状态同步回调，不与原生视图事件通道混流。
+func (rt *Runtime) SetHTMLStateSyncCallback(fn func(pluginID, topic string, payload any)) {
 	if rt == nil {
 		return
 	}
 	rt.mu.Lock()
-	rt.htmlEventCb = fn
+	rt.htmlStateSyncCb = fn
 	rt.mu.Unlock()
-	if fn == nil {
-		rt.SetUIHTMLPublishCallback(nil)
+}
+
+// SetHostActionGestureVerifier 注入敏感 ui.host_action 的一次性宿主手势令牌校验器；
+// 未注入或校验失败时 SetHostActionBridge 一律拒绝执行 RequiresGesture 动作。
+func (rt *Runtime) SetHostActionGestureVerifier(
+	fn func(pluginID, generation, surfaceID, actionID, targetID, token string) bool,
+) {
+	if rt == nil {
 		return
 	}
-	rt.SetUIHTMLPublishCallback(func(pluginID string, body pluginapi.UIPublishBody) {
-		var payload any
-		if len(body.Payload) > 0 {
-			if err := json.Unmarshal(body.Payload, &payload); err != nil {
-				rt.reportError("ui.publish decode", err)
-				return
-			}
-		}
-		fn(pluginID, body.SurfaceID, body.Event, payload)
-	})
+	rt.mu.Lock()
+	rt.hostActionGestureVerifier = fn
+	rt.mu.Unlock()
+}
+
+// SetActionResultCallback 注册原生轻槽位 UI 动作派发完成后的结果回执回调（成功与失败均触发），
+// 供应用壳层调度回 UI 主线程调用 pluginsurface.State.AckActionResult 收口草稿脏态与安全凭据清零。
+func (rt *Runtime) SetActionResultCallback(
+	fn func(owner, generation, surfaceID, sessionID, docID string, revision uint64, success bool),
+) {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.onActionResult = fn
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) notifyActionResult(owner, generation, surfaceID, sessionID, docID string, revision uint64, success bool) {
+	if rt == nil {
+		return
+	}
+	rt.mu.RLock()
+	fn := rt.onActionResult
+	rt.mu.RUnlock()
+	if fn != nil {
+		fn(owner, generation, surfaceID, sessionID, docID, revision, success)
+	}
 }
 
 // SetHostActionCallback 绑定接收外部插件 ui.host_action 请求的宿主回调。

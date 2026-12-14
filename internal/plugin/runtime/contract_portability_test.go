@@ -332,7 +332,7 @@ func runSessionCardsPortabilityFlow(
 	rt.PublishObservationPayload("turn.started", sid, SessionLifecyclePayload{
 		TimestampMs: t0.UnixMilli(),
 	})
-	_, err := rt.MountUI(ctx, pluginID, pluginapi.UIMountRequest{
+	_, _, err := rt.MountUI(ctx, pluginID, pluginapi.UIMountRequest{
 		Kind:      pluginapi.UISlotNativeSettings,
 		SurfaceID: "settings",
 		SlotID:    "settings",
@@ -374,7 +374,7 @@ func runSessionCardsPortabilityFlow(
 		StartedAtMs:  t0.UnixMilli(),
 		ObservedAtMs: tWaitRepeat.UnixMilli(),
 	})
-	_, err = rt.MountUI(ctx, pluginID, pluginapi.UIMountRequest{
+	_, _, err = rt.MountUI(ctx, pluginID, pluginapi.UIMountRequest{
 		Kind:      pluginapi.UISlotNativeSettings,
 		SurfaceID: "settings",
 		SlotID:    "settings",
@@ -823,7 +823,7 @@ func runUsagePortabilityFlow(
 		},
 	})
 	e2eMust(t, err, "marshal usage.query args")
-	queryResp, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	queryResp, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
 		Method:    "usage.query",
 		Args:      queryArgs,
@@ -879,7 +879,7 @@ func runUsagePortabilityFlow(
 		},
 	})
 	e2eMust(t, err, "marshal filtered usage.query args")
-	filteredResp, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	filteredResp, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
 		Method:    "usage.query",
 		Args:      filteredArgs,
@@ -897,7 +897,7 @@ func runUsagePortabilityFlow(
 	}
 
 	emptyDirArgs, _ := json.Marshal(map[string]any{"dir": "   "})
-	if _, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	if _, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
 		Method:    "usage.exportCsv",
 		Args:      emptyDirArgs,
@@ -911,7 +911,7 @@ func runUsagePortabilityFlow(
 	}
 
 	cancelArgs, _ := json.Marshal(map[string]any{"dir": authorizedDir, "cancelled": true})
-	if _, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	if _, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
 		Method:    "usage.exportCsv",
 		Args:      cancelArgs,
@@ -929,7 +929,7 @@ func runUsagePortabilityFlow(
 		"filename": "blocked.csv",
 		"filter":   map[string]any{"range": "7d"},
 	})
-	if _, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	if _, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
 		Method:    "usage.exportCsv",
 		Args:      unauthArgs,
@@ -953,7 +953,7 @@ func runUsagePortabilityFlow(
 		"filename": fixedFilename,
 		"filter":   map[string]any{"range": "7d"},
 	})
-	exportResp, err := rt.InvokeUIRPC(ctx, pluginID, pluginapi.UIRPCRequest{
+	exportResp, err := rt.InvokeUIRPC(ctx, pluginID, "", 0, pluginapi.UIRPCRequest{
 		SurfaceID: "ext:" + pluginID + ":" + usage.SettingsSlotID,
 		Method:    "usage.exportCsv",
 		Args:      okExportArgs,

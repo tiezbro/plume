@@ -50,6 +50,7 @@ import (
 	"plume/internal/plugin/host/capgate"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext"
+	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/molecules/diffstream"
 	"plume/internal/ui/tokens/theme"
 )
@@ -298,27 +299,27 @@ func registerPlan08MockForge(t *testing.T, pluginRT *pluginruntime.Runtime, cfg 
 	})
 }
 
-func latestPRSettingsSurface(t *testing.T, h *harness) (gen string, rev uint64) {
+func latestPRSettingsSurface(t *testing.T, h *harness) pluginsurface.Surface {
 	t.Helper()
+	var got pluginsurface.Surface
 	h.applyUntil("plume.pull-requests 发布 native_settings 表面", func() bool {
 		surfs := h.app.PluginSurfaces.NativeSettingsFor(vcspr.PluginID)
 		if len(surfs) > 0 && surfs[0].Generation != "" && surfs[0].Revision > 0 {
-			gen = surfs[0].Generation
-			rev = surfs[0].Revision
+			got = surfs[0]
 			return true
 		}
 		return false
 	})
-	return gen, rev
+	return got
 }
 
 func savePlan08PRAccount(t *testing.T, h *harness, pluginRT *pluginruntime.Runtime, label, token string) {
 	t.Helper()
-	gen, rev := latestPRSettingsSurface(t, h)
-	if err := pluginRT.OnAction(vcspr.PluginID, gen, uischema.ActionEvent{
+	surf := latestPRSettingsSurface(t, h)
+	if err := pluginRT.OnAction(vcspr.PluginID, surf.Generation, surf.SurfaceID, surf.SessionID, uischema.ActionEvent{
 		Slot:       uischema.SlotNativeSettings,
 		DocumentID: "settings",
-		Revision:   rev,
+		Revision:   surf.Revision,
 		ActionID:   "save_account",
 		Values: map[string]json.RawMessage{
 			"form_platform": json.RawMessage(`"github"`),
@@ -774,9 +775,9 @@ func TestPlan08StartPanePRAndImageSummaryRenderAndRouting(t *testing.T) {
 	h.app.sessions.OpenSession(s1.ID)
 	waitSessionLoaded(t, h, s1.ID)
 
-	// 1. 写入 PR 托管账号并经 PluginSurfaces.SubmitAction 刷新以发布 PR StartPaneItem；执行 image_generate 发布生图 StartPaneItem。
+	// 1. 写入 PR 托管账号并经 PluginSurfaces.SubmitActionForRevision 刷新以发布 PR StartPaneItem；执行 image_generate 发布生图 StartPaneItem。
 	savePlan08PRAccount(t, h, pluginRT, "主站 GitHub", "ghp_Plan08StartPaneToken001")
-	if err := h.app.PluginSurfaces.SubmitAction(vcspr.PluginID, "settings", "refresh_prs"); err != nil {
+	if err := h.app.PluginSurfaces.SubmitActionForRevision(latestPRSettingsSurface(t, h), "", "refresh_prs"); err != nil {
 		t.Fatalf("派发刷新 PR 动作失败: %v", err)
 	}
 	h.applyUntil("PR 刷新完成并发布 StartPaneItem", func() bool {

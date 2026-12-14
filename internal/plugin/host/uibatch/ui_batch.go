@@ -3,6 +3,7 @@ package uibatch
 
 import (
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,8 @@ type PublishedDocument struct {
 	PluginID    string
 	DisplayName string
 	Generation  string
+	SurfaceID   string
+	SlotID      string
 	SessionID   string
 	Revision    uint64
 	Document    uischema.Document
@@ -47,6 +50,7 @@ type UIBatchConfig struct {
 type docKey struct {
 	pluginID   string
 	generation string
+	surfaceID  string
 	sessionID  string
 	docID      string
 }
@@ -54,6 +58,11 @@ type docKey struct {
 type storedDoc struct {
 	pub  PublishedDocument
 	size int
+}
+
+type clearedDoc struct {
+	revision uint64
+	size     int
 }
 
 // UIBatch 在后台以最高 60Hz 节拍和每窗口单 pending ticket 合并多路 ui.publish 推送，
@@ -67,6 +76,7 @@ type UIBatch struct {
 	mu             sync.Mutex
 	closed         bool
 	docs           map[docKey]storedDoc
+	clearedDocs    map[docKey]clearedDoc
 	perPluginCount map[string]int
 	revokedGen     map[string]map[string]struct{} // pluginID -> invalidated generations
 	totalBytes     int
@@ -98,19 +108,20 @@ func NewUIBatch(cfg UIBatchConfig) *UIBatch {
 		clock:          clk,
 		minInterval:    interval,
 		docs:           make(map[docKey]storedDoc),
+		clearedDocs:    make(map[docKey]clearedDoc),
 		perPluginCount: make(map[string]int),
 		revokedGen:     make(map[string]map[string]struct{}),
 	}
 }
 
 // Publish 合并或插入一条全局作用域的经验证 UI 文档。
-// 遵循 (pluginID, generation, docID) 严格递增 revision、每插件 <=8 文档、总字节 <=1 MiB 约束；
+// 遵循 (pluginID, generation, surfaceID, sessionID, docID) 严格递增 revision、每插件 <=8 文档、总字节 <=1 MiB 约束；
 // 满载时优先允许更新已有同键，新键超限直接丢弃计数且绝不阻塞。
 func (b *UIBatch) Publish(pluginID, displayName, generation string, revision uint64, doc uischema.Document, rawBytes int) bool {
-	return b.PublishForSession(pluginID, displayName, generation, "", revision, doc, rawBytes)
+	return b.PublishForSession(pluginID, displayName, generation, doc.ID, "", "", revision, doc, rawBytes)
 }
 
-// InvalidatePlugin 立即作废指定插件（或特定代际）的快照，阻止旧代迟到包复活界面。
+// InvalidatePlugin 立即作废指定插件（或特定代际）的快照与清空水位记录，阻止旧代迟到包复活界面并回收配额预算。
 func (b *UIBatch) InvalidatePlugin(pluginID, generation string) {
 	b.mu.Lock()
 	if b.closed {
@@ -138,6 +149,19 @@ func (b *UIBatch) InvalidatePlugin(pluginID, generation string) {
 			removed = true
 		}
 	}
+	for k, c := range b.clearedDocs {
+		if k.pluginID == pluginID && (generation == "" || k.generation == generation) {
+			delete(b.clearedDocs, k)
+			b.totalBytes -= c.size
+			b.perPluginCount[pluginID]--
+			if b.perPluginCount[pluginID] <= 0 {
+				delete(b.perPluginCount, pluginID)
+			}
+		}
+	}
+	if b.totalBytes < 0 {
+		b.totalBytes = 0
+	}
 	var dispatchNow bool
 	if removed {
 		b.dirty = true
@@ -159,6 +183,7 @@ func (b *UIBatch) Close() {
 		b.scheduledTimer = nil
 	}
 	b.docs = make(map[docKey]storedDoc)
+	b.clearedDocs = make(map[docKey]clearedDoc)
 	b.perPluginCount = make(map[string]int)
 	b.revokedGen = make(map[string]map[string]struct{})
 	b.totalBytes = 0
@@ -167,65 +192,31 @@ func (b *UIBatch) Close() {
 	b.mu.Unlock()
 }
 
-// Lookup 按 (pluginID, instanceGeneration, docID) 精确返回指定实例代际的当前文档快照副本，
-// 供宿主在 UI 点击回传时严格核对原实例代际，阻止旧代点击串投至新代进程。
-func (b *UIBatch) Lookup(pluginID, generation, docID string) (PublishedDocument, bool) {
+// Lookup 按 (pluginID, generation, surfaceID, sessionID, docID) 五元精确键返回指定文档快照副本，
+// 供宿主在 UI 点击回传时严格核对来源表面、会话与运行实例代际，阻止跨表面/跨会话/旧代串投。
+func (b *UIBatch) Lookup(pluginID, generation, surfaceID, sessionID, docID string) (PublishedDocument, bool) {
 	if pluginID == "" || generation == "" || docID == "" {
 		return PublishedDocument{}, false
 	}
+	k := docKey{
+		pluginID:   pluginID,
+		generation: generation,
+		surfaceID:  strings.TrimSpace(surfaceID),
+		sessionID:  strings.TrimSpace(sessionID),
+		docID:      docID,
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return PublishedDocument{}, false
 	}
-	if v, ok := b.docs[docKey{pluginID: pluginID, generation: generation, docID: docID}]; ok {
-		out := v.pub
-		out.Document = out.Document.Clone()
-		return out, true
-	}
-	var (
-		best  PublishedDocument
-		found bool
-	)
-	for k, v := range b.docs {
-		if k.pluginID == pluginID && k.generation == generation && k.docID == docID {
-			if !found || v.pub.Revision > best.Revision {
-				best = v.pub
-				found = true
-			}
-		}
-	}
-	if !found {
+	v, ok := b.docs[k]
+	if !ok {
 		return PublishedDocument{}, false
 	}
-	best.Document = best.Document.Clone()
-	return best, true
-}
-
-// LookupCurrent 返回指定插件与文档 ID 当前已生效的最新快照副本，供 DispatchAction 验证 revision 与字段。
-func (b *UIBatch) LookupCurrent(pluginID, docID string) (PublishedDocument, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed {
-		return PublishedDocument{}, false
-	}
-	var (
-		best  PublishedDocument
-		found bool
-	)
-	for k, v := range b.docs {
-		if k.pluginID == pluginID && k.docID == docID {
-			if !found || v.pub.Revision > best.Revision {
-				best = v.pub
-				found = true
-			}
-		}
-	}
-	if !found {
-		return PublishedDocument{}, false
-	}
-	best.Document = best.Document.Clone()
-	return best, true
+	out := v.pub
+	out.Document = out.Document.Clone()
+	return out, true
 }
 
 // Snapshot 返回当前所有已验证文档的不可变有序副本。
@@ -328,11 +319,17 @@ func (b *UIBatch) buildSnapshotLocked() []PublishedDocument {
 		if out[i].PluginID != out[j].PluginID {
 			return out[i].PluginID < out[j].PluginID
 		}
+		if out[i].SessionID != out[j].SessionID {
+			return out[i].SessionID < out[j].SessionID
+		}
+		if out[i].SurfaceID != out[j].SurfaceID {
+			return out[i].SurfaceID < out[j].SurfaceID
+		}
 		if out[i].Document.ID != out[j].Document.ID {
 			return out[i].Document.ID < out[j].Document.ID
 		}
-		if out[i].SessionID != out[j].SessionID {
-			return out[i].SessionID < out[j].SessionID
+		if out[i].Generation != out[j].Generation {
+			return out[i].Generation < out[j].Generation
 		}
 		return out[i].Revision < out[j].Revision
 	})

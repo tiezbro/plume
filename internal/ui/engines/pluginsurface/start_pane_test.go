@@ -8,12 +8,13 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-func makeStartPaneSurface(owner, gen, surfSID string, rev uint64, disabled bool, item uischema.StartPaneItem) Surface {
+func makeStartPaneSurface(owner, gen, surfaceID, surfSID string, rev uint64, disabled bool, item uischema.StartPaneItem) Surface {
 	it := item
 	return Surface{
 		Owner:      owner,
 		OwnerName:  owner + "-display",
 		Generation: gen,
+		SurfaceID:  surfaceID,
 		SessionID:  surfSID,
 		Revision:   rev,
 		Document: uischema.Document{
@@ -33,25 +34,25 @@ func TestStartPaneItemsScopeSortAndFingerprint(t *testing.T) {
 	}
 
 	st.SetSurfaces([]Surface{
-		makeStartPaneSurface("plugin.b", "gen-1", "", 1, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.b", "gen-1", "sp-b", "", 1, false, uischema.StartPaneItem{
 			ID: "item-global-b", Kind: "artifact", Title: "Global B", Order: 10, UpdatedAt: 100,
 		}),
-		makeStartPaneSurface("plugin.a", "gen-1", "", 1, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.a", "gen-1", "sp-a1", "", 1, false, uischema.StartPaneItem{
 			ID: "item-global-a-old", Kind: "document", Title: "Global A Old", Order: 10, UpdatedAt: 100,
 		}),
-		makeStartPaneSurface("plugin.a", "gen-1", "", 1, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.a", "gen-1", "sp-a2", "", 1, false, uischema.StartPaneItem{
 			ID: "item-global-a-new", Kind: "review", Title: "Global A New", Order: 10, UpdatedAt: 200,
 		}),
-		makeStartPaneSurface("plugin.top", "gen-1", "", 1, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.top", "gen-1", "sp-top", "", 1, false, uischema.StartPaneItem{
 			ID: "item-first", Kind: "pr", Title: "Priority PR", Order: 1, UpdatedAt: 50,
 		}),
-		makeStartPaneSurface("plugin.scoped", "gen-1", "sess-a", 2, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.scoped", "gen-1", "session:sess-a:brief", "sess-a", 2, false, uischema.StartPaneItem{
 			ID: "item-sess-a", Kind: "review", Title: "Review Brief A", SessionID: "sess-a", TargetPath: "review/intent.md", Order: 5, UpdatedAt: 300,
 		}),
-		makeStartPaneSurface("plugin.scoped", "gen-1", "", 2, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.scoped", "gen-1", "sp-b-only", "", 2, false, uischema.StartPaneItem{
 			ID: "item-only-item-sid", Kind: "subagent", Title: "Task B", SessionID: "sess-b", Order: 5, UpdatedAt: 300,
 		}),
-		makeStartPaneSurface("plugin.disabled", "gen-1", "sess-a", 3, true, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.disabled", "gen-1", "session:sess-a:cleared", "sess-a", 3, true, uischema.StartPaneItem{
 			ID: "item-disabled", Kind: "review", Title: "Cleared", SessionID: "sess-a", Order: 0,
 		}),
 	})
@@ -95,15 +96,24 @@ func TestStartPaneItemsScopeSortAndFingerprint(t *testing.T) {
 		}
 	}
 
-	// 更新 Badge 字段后指纹必须变化。
+	// 更新 Badge 或 SurfaceID 后指纹均必须变化。
 	st.SetSurfaces([]Surface{
-		makeStartPaneSurface("plugin.top", "gen-1", "", 2, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.top", "gen-1", "sp-top", "", 2, false, uischema.StartPaneItem{
 			ID: "item-first", Kind: "pr", Title: "Priority PR", Badge: "Merged", Order: 1, UpdatedAt: 50,
 		}),
 	})
 	fp2 := st.StartPaneFingerprint()
 	if fp2 == 0 || fp2 == fp1 {
 		t.Fatalf("StartPaneFingerprint did not change after update: fp1=%d fp2=%d", fp1, fp2)
+	}
+	st.SetSurfaces([]Surface{
+		makeStartPaneSurface("plugin.top", "gen-1", "sp-top-v2", "", 2, false, uischema.StartPaneItem{
+			ID: "item-first", Kind: "pr", Title: "Priority PR", Badge: "Merged", Order: 1, UpdatedAt: 50,
+		}),
+	})
+	fpSurfaceChanged := st.StartPaneFingerprint()
+	if fpSurfaceChanged == fp2 {
+		t.Fatalf("StartPaneFingerprint must include SurfaceID: fp2=%d fpSurfaceChanged=%d", fp2, fpSurfaceChanged)
 	}
 
 	// 清空后归零。
@@ -116,21 +126,25 @@ func TestStartPaneItemsScopeSortAndFingerprint(t *testing.T) {
 func TestTriggerStartPaneItemValidationAndGuards(t *testing.T) {
 	st := NewState(nil)
 	var (
-		calledOwner string
-		calledGen   string
-		calledEvent uischema.ActionEvent
-		callCount   int
+		calledOwner     string
+		calledGen       string
+		calledSurfaceID string
+		calledSessionID string
+		calledEvent     uischema.ActionEvent
+		callCount       int
 	)
-	st.SetActionCallback(func(owner, generation string, ev uischema.ActionEvent) error {
+	st.SetActionCallback(func(owner, generation, surfaceID, sessionID string, ev uischema.ActionEvent) error {
 		callCount++
 		calledOwner = owner
 		calledGen = generation
+		calledSurfaceID = surfaceID
+		calledSessionID = sessionID
 		calledEvent = ev
 		return nil
 	})
 
 	st.SetSurfaces([]Surface{
-		makeStartPaneSurface("plugin.demo", "gen-2", "sess-1", 4, false, uischema.StartPaneItem{
+		makeStartPaneSurface("plugin.demo", "gen-2", "session:sess-1:brief-1", "sess-1", 4, false, uischema.StartPaneItem{
 			ID:        "brief-1",
 			Kind:      "review",
 			Title:     "Review Brief",
@@ -144,14 +158,45 @@ func TestTriggerStartPaneItemValidationAndGuards(t *testing.T) {
 		t.Fatalf("expected 1 start pane item, got %d", len(items))
 	}
 	entry := items[0]
+	if entry.SurfaceID != "session:sess-1:brief-1" {
+		t.Fatalf("StartPaneEntry.SurfaceID = %q, want %q", entry.SurfaceID, "session:sess-1:brief-1")
+	}
+
+	// 未注入宿主手势签发器时必须拒绝触发，绝不伪造 ui:%d:%d。
+	if err := st.TriggerStartPaneItem(entry); err == nil {
+		t.Fatalf("expected error when host gesture issuer is not configured")
+	}
+	if callCount != 0 {
+		t.Fatalf("missing gesture issuer must not invoke callback, got count=%d", callCount)
+	}
+
+	var issuedSurfaceID, issuedActionID, issuedTargetID string
+	st.SetGestureIssuer(func(owner, generation, surfaceID, actionID, targetID string) (string, error) {
+		issuedSurfaceID = surfaceID
+		issuedActionID = actionID
+		issuedTargetID = targetID
+		return "host-sp-token-1", nil
+	})
 
 	if err := st.TriggerStartPaneItem(entry); err != nil {
 		t.Fatalf("TriggerStartPaneItem valid failed: %v", err)
 	}
 	if callCount != 1 || calledOwner != "plugin.demo" || calledGen != "gen-2" ||
+		calledSurfaceID != "session:sess-1:brief-1" || calledSessionID != "sess-1" ||
 		calledEvent.DocumentID != "brief-1" || calledEvent.Slot != uischema.SlotStartPaneItem ||
-		calledEvent.Revision != 4 || calledEvent.ActionID != "open_intent" || calledEvent.GestureToken == "" {
-		t.Fatalf("unexpected dispatched action: count=%d owner=%q gen=%q ev=%+v", callCount, calledOwner, calledGen, calledEvent)
+		calledEvent.Revision != 4 || calledEvent.ActionID != "open_intent" || calledEvent.GestureToken != "host-sp-token-1" {
+		t.Fatalf("unexpected dispatched action: count=%d owner=%q gen=%q sid=%q sess=%q ev=%+v",
+			callCount, calledOwner, calledGen, calledSurfaceID, calledSessionID, calledEvent)
+	}
+	if issuedSurfaceID != "session:sess-1:brief-1" || issuedActionID != "open_intent" || issuedTargetID != "brief-1" {
+		t.Fatalf("unexpected gesture issuer args: surfaceID=%q actionID=%q targetID=%q", issuedSurfaceID, issuedActionID, issuedTargetID)
+	}
+
+	// SurfaceID 失配必须被拒绝。
+	wrongSurf := entry
+	wrongSurf.SurfaceID = "session:sess-1:other"
+	if err := st.TriggerStartPaneItem(wrongSurf); err == nil {
+		t.Fatalf("expected error on surfaceID mismatch")
 	}
 
 	// 旧代际必须被拒绝且不触发回调。

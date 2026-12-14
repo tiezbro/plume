@@ -19,6 +19,7 @@ type StartPaneEntry struct {
 	Owner           string
 	OwnerName       string
 	Generation      string
+	SurfaceID       string
 	SessionID       string
 	DocumentID      string
 	Revision        uint64
@@ -69,6 +70,7 @@ func (st *State) StartPaneItems(sessionID string) []StartPaneEntry {
 			Owner:           surf.Owner,
 			OwnerName:       surf.OwnerName,
 			Generation:      surf.Generation,
+			SurfaceID:       surf.SurfaceID,
 			SessionID:       scopeSID,
 			DocumentID:      surf.Document.ID,
 			Revision:        surf.Revision,
@@ -96,13 +98,14 @@ func compareStartPaneEntries(a, b StartPaneEntry) int {
 		cmp.Compare(a.Order, b.Order),
 		cmp.Compare(b.UpdatedAt, a.UpdatedAt),
 		cmp.Compare(a.Owner, b.Owner),
+		cmp.Compare(a.SurfaceID, b.SurfaceID),
 		cmp.Compare(a.ID, b.ID),
 		cmp.Compare(a.DocumentID, b.DocumentID),
 	)
 }
 
-// TriggerStartPaneItem 按渲染时刻的实例代际与修订号校验目标 start_pane_item 快照，
-// 构造合法 ActionEvent 经 uischema.ValidateAction 校验后通过宿主回调派发给插件。
+// TriggerStartPaneItem 按渲染时刻的实例代际、表面标识、会话作用域与修订号校验目标 start_pane_item 快照，
+// 通过宿主手势签发器获取一次性手势令牌，经 uischema.ValidateAction 校验后通过宿主回调派发给插件。
 func (st *State) TriggerStartPaneItem(entry StartPaneEntry) error {
 	if st == nil {
 		return fmt.Errorf("plugin surface state is nil")
@@ -115,22 +118,32 @@ func (st *State) TriggerStartPaneItem(entry StartPaneEntry) error {
 	if owner == "" || docID == "" {
 		return fmt.Errorf("start pane entry owner and document id are required")
 	}
+	if strings.TrimSpace(entry.Generation) == "" {
+		return fmt.Errorf("start pane surface %s/%s generation is empty", owner, docID)
+	}
+	if entry.Revision == 0 {
+		return fmt.Errorf("start pane surface %s/%s revision must be positive", owner, docID)
+	}
 
+	wantSID := strings.TrimSpace(entry.SessionID)
 	var (
-		target Surface
-		found  bool
+		target      Surface
+		found       bool
+		genMismatch Surface
+		hasGenDiff  bool
 	)
 	for _, surf := range st.bySlot[uischema.SlotStartPaneItem] {
-		if surf.Owner != owner || surf.Document.ID != docID {
+		if surf.Owner != owner || surf.Document.ID != docID || surf.SurfaceID != entry.SurfaceID || strings.TrimSpace(surf.SessionID) != wantSID {
 			continue
 		}
-		if entry.SessionID != "" && surf.SessionID != entry.SessionID {
+		if surf.Generation != entry.Generation {
+			if !hasGenDiff {
+				genMismatch = surf
+				hasGenDiff = true
+			}
 			continue
 		}
-		if entry.Generation != "" && surf.Generation != entry.Generation {
-			return fmt.Errorf("start pane surface %s/%s generation mismatch: displayed=%s current=%s", owner, docID, entry.Generation, surf.Generation)
-		}
-		if entry.Revision != 0 && surf.Revision != entry.Revision {
+		if surf.Revision != entry.Revision {
 			return fmt.Errorf("start pane surface %s/%s revision mismatch: displayed=%d current=%d", owner, docID, entry.Revision, surf.Revision)
 		}
 		target = surf
@@ -138,7 +151,13 @@ func (st *State) TriggerStartPaneItem(entry StartPaneEntry) error {
 		break
 	}
 	if !found {
+		if hasGenDiff {
+			return fmt.Errorf("start pane surface %s/%s generation mismatch: displayed=%s current=%s", owner, docID, entry.Generation, genMismatch.Generation)
+		}
 		return fmt.Errorf("start pane surface %s/%s not found", owner, docID)
+	}
+	if target.Document.Disabled {
+		return fmt.Errorf("start pane surface %s/%s is disabled", owner, docID)
 	}
 
 	actionID := strings.TrimSpace(entry.ActionID)
@@ -149,8 +168,10 @@ func (st *State) TriggerStartPaneItem(entry StartPaneEntry) error {
 		actionID = target.Document.ID
 	}
 
-	st.gestureSeq++
-	gestureToken := fmt.Sprintf("ui:%d:%d", target.Revision, st.gestureSeq)
+	gestureToken, err := st.issueGestureToken(target, actionID)
+	if err != nil {
+		return err
+	}
 	ev := uischema.ActionEvent{
 		DocumentID:   target.Document.ID,
 		Slot:         target.Document.Slot,
@@ -163,7 +184,7 @@ func (st *State) TriggerStartPaneItem(entry StartPaneEntry) error {
 		return err
 	}
 	if st.onAction != nil {
-		return st.onAction(target.Owner, target.Generation, ev)
+		return st.onAction(target.Owner, target.Generation, target.SurfaceID, target.SessionID, ev)
 	}
 	return nil
 }
@@ -202,6 +223,7 @@ func (st *State) StartPaneFingerprint() uint64 {
 		doc := surf.Document
 		writeStr(surf.Owner)
 		writeStr(surf.Generation)
+		writeStr(surf.SurfaceID)
 		writeStr(surf.SessionID)
 		writeU64(surf.Revision)
 		writeStr(doc.ID)

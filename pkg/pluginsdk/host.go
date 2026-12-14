@@ -136,7 +136,9 @@ func (h *Host) EngineTurnEvent(ctx context.Context, ev pluginapi.EngineTurnEvent
 	return h.peer.sendNotifyWait(ctx, pluginapi.OpEngineTurnEvent, raw)
 }
 
-// PublishUI 向宿主发送 ui.publish 通知（原生轻槽位文档快照或 HTML 视图增量事件）。
+// PublishUI 向宿主发送 ui.publish 通知（原生轻槽位文档快照或 HTML/原生视图增量事件）。
+// 当 MountSeq 为 0 时，优先回填当前 ui.mount 上下文序号，其次在事件发布且目标 surface 存在活跃挂载时回填 activeSeq；
+// 显式传入的非零 MountSeq 始终优先透传。
 func (h *Host) PublishUI(ctx context.Context, body pluginapi.UIPublishBody) error {
 	if h == nil || h.peer == nil {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
@@ -147,6 +149,14 @@ func (h *Host) PublishUI(ctx context.Context, body pluginapi.UIPublishBody) erro
 		}
 		if body.SlotID == "" {
 			body.SlotID = scope.slotID
+		}
+		if body.MountSeq == 0 && scope.mountSeq > 0 && body.SurfaceID == scope.surfaceID {
+			body.MountSeq = scope.mountSeq
+		}
+	}
+	if body.MountSeq == 0 && body.SurfaceID != "" && body.Event != "" {
+		if activeSeq := h.peer.activeUIMountSeq(body.SurfaceID); activeSeq > 0 {
+			body.MountSeq = activeSeq
 		}
 	}
 	raw, err := json.Marshal(body)

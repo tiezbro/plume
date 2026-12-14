@@ -24,7 +24,7 @@ type Host struct {
 	Worktree *wt.Coordinator
 
 	BuildSessionTreeNodes             func(keyPrefix, projectID string, nodes []state.SessionTreeNode, rootIDs []string, draggable bool, now time.Time)
-	BuildWorktreeComposerBar          func(sessionID string)
+	BuildWorktreeComposerBar          func(sessionID, paneID, windowID string)
 	SessionHasWorktree                func(sessionID string) bool
 	WorktreePickForProject            func(projectID string) bool
 	SetWorktreePickForProject         func(projectID string, on bool)

@@ -2,6 +2,7 @@
 package pluginui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -145,28 +146,64 @@ func TestExternalUIAdapterTerminalLatestEnabledWinsAndFallback(t *testing.T) {
 }
 
 func TestExternalUIAdapterCleanupRequestCardAndDocumentViewer(t *testing.T) {
-	mgr, _, _ := newTestHarness(t)
+	mgr, rt, _ := newTestHarness(t)
 	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{Manager: mgr})
 
 	reqSID := "ext:com.acme.req:card:req-42"
+	nativeReqSID := "ext:com.acme.native:card:req-42"
+	otherNativeReqSID := "ext:com.acme.native:card:req-99"
 	docSID := "ext:com.acme.doc:viewer:tab-7"
 	if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
 		PluginID: "com.acme.req", Generation: "g1", SurfaceID: reqSID, SlotID: "card", Slot: uischema.SlotRequestCard, Entry: "ui/index.html",
 	}); err != nil {
 		t.Fatalf("mount request_card failed: %v", err)
 	}
+	nativeSeq, ok := mgr.EnsureNativeViewMounted(NativeViewContext{
+		PluginID: "com.acme.native", Generation: "g1", SlotID: "card", SurfaceID: nativeReqSID,
+		Slot: pluginapi.UISlotRequestCard, Kind: pluginapi.NativeViewSummaryCard,
+	})
+	if !ok || nativeSeq == 0 {
+		t.Fatalf("mount native request_card failed: seq=%d ok=%v", nativeSeq, ok)
+	}
+	otherNativeSeq, ok := mgr.EnsureNativeViewMounted(NativeViewContext{
+		PluginID: "com.acme.native", Generation: "g1", SlotID: "card", SurfaceID: otherNativeReqSID,
+		Slot: pluginapi.UISlotRequestCard, Kind: pluginapi.NativeViewSummaryCard,
+	})
+	if !ok || otherNativeSeq == 0 {
+		t.Fatalf("mount unrelated native request_card failed: seq=%d ok=%v", otherNativeSeq, ok)
+	}
 	if _, err := mgr.EnsureMounted(nil, SurfaceDescriptor{
 		PluginID: "com.acme.doc", Generation: "g1", SurfaceID: docSID, SlotID: "viewer", Slot: uischema.SlotDocumentViewer, Entry: "ui/index.html", DocumentPath: "/tmp/a.csv",
 	}); err != nil {
 		t.Fatalf("mount document_viewer failed: %v", err)
 	}
+	if _, _, _, err := mgr.WaitSurfaceIdentity(context.Background(), "com.acme.native", nativeReqSID); err != nil {
+		t.Fatalf("wait native request_card mount: %v", err)
+	}
 
 	adapter.CleanupRequestCard("req-42")
 	if _, ok := mgr.Instance(reqSID); ok {
-		t.Fatalf("expected request_card %q unmounted by CleanupRequestCard", reqSID)
+		t.Fatalf("expected HTML request_card %q unmounted by CleanupRequestCard", reqSID)
+	}
+	if mgr.NativeViewMountSeq(nativeReqSID) != 0 {
+		t.Fatalf("expected native request_card %q unmounted by CleanupRequestCard", nativeReqSID)
+	}
+	if mgr.NativeViewMountSeq(otherNativeReqSID) != otherNativeSeq {
+		t.Fatalf("CleanupRequestCard must not unmount unrelated native request_card %q", otherNativeReqSID)
 	}
 	if _, ok := mgr.Instance(docSID); !ok {
 		t.Fatalf("CleanupRequestCard must not unmount unrelated document_viewer %q", docSID)
+	}
+	rt.mu.Lock()
+	var foundNativeUnmount bool
+	for _, u := range rt.unmounts {
+		if u.SurfaceID == nativeReqSID && u.MountSeq == nativeSeq {
+			foundNativeUnmount = true
+		}
+	}
+	rt.mu.Unlock()
+	if !foundNativeUnmount {
+		t.Fatalf("CleanupRequestCard must send UnmountUI with exact (SurfaceID=%q, MountSeq=%d)", nativeReqSID, nativeSeq)
 	}
 
 	adapter.CleanupDocumentViewer("tab-7")
@@ -179,7 +216,7 @@ func TestExternalUIAdapterRailMetersMappingHiddenAndCap(t *testing.T) {
 	var gotOwner, gotGen, gotAction string
 	var gotDocID string
 	var gotRev uint64
-	surfaces := pluginsurface.NewState(func(owner, gen string, ev uischema.ActionEvent) error {
+	surfaces := pluginsurface.NewState(func(owner, gen, _, _ string, ev uischema.ActionEvent) error {
 		gotOwner, gotGen, gotDocID, gotRev, gotAction = owner, gen, ev.DocumentID, ev.Revision, ev.ActionID
 		return nil
 	})
@@ -274,7 +311,7 @@ func TestExternalUIAdapterRailMetersMappingHiddenAndCap(t *testing.T) {
 func TestExternalUIAdapterPageSidebarContributor(t *testing.T) {
 	var gotOwner, gotGen, gotDocID, gotAction string
 	var gotRev uint64
-	surfaces := pluginsurface.NewState(func(owner, gen string, ev uischema.ActionEvent) error {
+	surfaces := pluginsurface.NewState(func(owner, gen, _, _ string, ev uischema.ActionEvent) error {
 		gotOwner, gotGen, gotDocID, gotRev, gotAction = owner, gen, ev.DocumentID, ev.Revision, ev.ActionID
 		return nil
 	})
@@ -411,7 +448,7 @@ func TestRailMetersDeduplicatedAutoMountAndRemount(t *testing.T) {
 func TestExternalUIAdapterRailMeterPopoverRendersArbitraryPluginNodes(t *testing.T) {
 	var gotOwner, gotGen, gotDocID, gotAction string
 	var gotRev uint64
-	surfaces := pluginsurface.NewState(func(owner, gen string, ev uischema.ActionEvent) error {
+	surfaces := pluginsurface.NewState(func(owner, gen, _, _ string, ev uischema.ActionEvent) error {
 		gotOwner, gotGen, gotDocID, gotRev, gotAction = owner, gen, ev.DocumentID, ev.Revision, ev.ActionID
 		return nil
 	})

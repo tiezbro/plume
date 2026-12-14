@@ -9,26 +9,32 @@ import (
 
 func TestParseSessionScopeFromSurfaceID(t *testing.T) {
 	cases := []struct {
-		in   string
-		want string
+		in     string
+		want   string
+		wantOK bool
 	}{
-		{"pi-settings", ""},
-		{"session:", ""},
-		{"session:abc", ""},
-		{"session::pi-ext-status", ""},
-		{"session:abc:", ""},
-		{"session:has space:pi-ext-status", ""},
-		{"session:sess-1:pi-ext-status", "sess-1"},
-		{"session:sess_2:pi-ext-widget:sub", "sess_2"},
+		{"", "", true},
+		{"pi-settings", "", true},
+		{"session:", "", false},
+		{"session:abc", "", false},
+		{"session::pi-ext-status", "", false},
+		{"session:abc:", "", false},
+		{"session:has space:pi-ext-status", "", false},
+		{"session:sess-1:has space", "", false},
+		{" session:sess-1:pi-ext-status", "", false},
+		{"session:sess-1:pi-ext-status\n", "", false},
+		{"session:sess-1:pi-ext-status", "sess-1", true},
+		{"session:sess_2:pi-ext-widget:sub", "sess_2", true},
 	}
 	for _, tc := range cases {
-		if got := ParseSessionScopeFromSurfaceID(tc.in); got != tc.want {
-			t.Fatalf("ParseSessionScopeFromSurfaceID(%q) = %q, want %q", tc.in, got, tc.want)
+		got, ok := ParseSessionScopeFromSurfaceID(tc.in)
+		if got != tc.want || ok != tc.wantOK {
+			t.Fatalf("ParseSessionScopeFromSurfaceID(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
 		}
 	}
 }
 
-func TestUIBatchSessionIsolationAndClearReclaimsQuota(t *testing.T) {
+func TestUIBatchSessionIsolationClearTombstoneAndQuota(t *testing.T) {
 	var snapshots [][]PublishedDocument
 	b := NewUIBatch(UIBatchConfig{
 		Deliver:     func(fn func()) { fn() },
@@ -48,29 +54,76 @@ func TestUIBatchSessionIsolationAndClearReclaimsQuota(t *testing.T) {
 		}
 	}
 
-	// 同插件给两个不同会话发相同 docID，应分别保留互不覆盖。
-	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "sess-a", 1, makeDoc("pi-ext-status", "A", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "plan:on"}}), 128) {
+	// 1. 同插件不同会话发布相同 docID 且携带真实 SurfaceID/SlotID，互不覆盖。
+	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-a:pi-ext-status", "sess-a", "chip-slot-a", 1, makeDoc("pi-ext-status", "A", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "plan:on"}}), 128) {
 		t.Fatal("expected sess-a publish ok")
 	}
-	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "sess-b", 1, makeDoc("pi-ext-status", "B", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "git:clean"}}), 128) {
+	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-b:pi-ext-status", "sess-b", "chip-slot-b", 1, makeDoc("pi-ext-status", "B", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "git:clean"}}), 128) {
 		t.Fatal("expected sess-b publish ok")
 	}
-	if st := b.Stats(); st.ActiveDocs != 2 {
-		t.Fatalf("ActiveDocs = %d, want 2", st.ActiveDocs)
+	// 同会话不同 SurfaceID 亦须按五元键严格隔离。
+	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-b:alt-surface", "sess-b", "chip-slot-alt", 1, makeDoc("pi-ext-status", "B-alt", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "alt"}}), 128) {
+		t.Fatal("expected sess-b alt-surface publish ok")
+	}
+	if st := b.Stats(); st.ActiveDocs != 3 {
+		t.Fatalf("ActiveDocs = %d, want 3", st.ActiveDocs)
+	}
+	gotA, ok := b.Lookup("com.plumeai.pi", "g1", "session:sess-a:pi-ext-status", "sess-a", "pi-ext-status")
+	if !ok || gotA.SurfaceID != "session:sess-a:pi-ext-status" || gotA.SlotID != "chip-slot-a" || gotA.SessionID != "sess-a" {
+		t.Fatalf("Lookup sess-a unexpected: ok=%v got=%+v", ok, gotA)
+	}
+	if _, ok := b.Lookup("com.plumeai.pi", "g1", "session:sess-b:pi-ext-status", "sess-a", "pi-ext-status"); ok {
+		t.Fatal("Lookup with mismatched surfaceID/sessionID must fail")
 	}
 
-	// 清空 sess-a（Disabled + 空 Nodes + 合法 Title）应删除该会话文档并归还配额，且不影响 sess-b。
-	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "sess-a", 2, makeDoc("pi-ext-status", "Pi", true, nil), 64) {
+	// 2. 清空 sess-a（Disabled + 空 Nodes）删除活跃文档并记住 rev=2 水位，阻止低/等版本复活，高版本 rev=3 可重新激活。
+	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-a:pi-ext-status", "sess-a", "chip-slot-a", 2, makeDoc("pi-ext-status", "Pi", true, nil), 64) {
 		t.Fatal("expected sess-a clear ok")
 	}
-	if st := b.Stats(); st.ActiveDocs != 1 {
-		t.Fatalf("ActiveDocs after clear = %d, want 1", st.ActiveDocs)
+	if st := b.Stats(); st.ActiveDocs != 2 || st.PendingBytes <= 256 {
+		t.Fatalf("expected ActiveDocs=2 and PendingBytes covering cleared tombstone (>256), got %+v", st)
 	}
-	snap := b.Snapshot()
-	if len(snap) != 1 || snap[0].SessionID != "sess-b" || snap[0].Document.Title != "B" {
-		t.Fatalf("unexpected remaining snapshot: %+v", snap)
+	if b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-a:pi-ext-status", "sess-a", "chip-slot-a", 1, makeDoc("pi-ext-status", "stale-1", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "old"}}), 128) {
+		t.Fatal("lower revision after clear must not resurrect cleared doc")
 	}
-	if len(snapshots) < 3 {
-		t.Fatalf("expected snapshot delivery after clear, got %d deliveries", len(snapshots))
+	if b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-a:pi-ext-status", "sess-a", "chip-slot-a", 2, makeDoc("pi-ext-status", "stale-2", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "eq"}}), 128) {
+		t.Fatal("equal revision after clear must not resurrect cleared doc")
+	}
+	if !b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:sess-a:pi-ext-status", "sess-a", "chip-slot-a", 3, makeDoc("pi-ext-status", "revived", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "new"}}), 128) {
+		t.Fatal("higher revision after clear must succeed")
+	}
+	if st := b.Stats(); st.ActiveDocs != 3 {
+		t.Fatalf("ActiveDocs after higher rev = %d, want 3", st.ActiveDocs)
+	}
+
+	// 3. 格式非法 session: 作用域在 PublishForSession 入口同样直接拒收。
+	if b.PublishForSession("com.plumeai.pi", "Pi", "g1", "session:broken", "", "chip", 1, makeDoc("bad", "Bad", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "x"}}), 64) {
+		t.Fatal("malformed session: surfaceID must be rejected")
+	}
+
+	// 4. 清空记录计入每插件 MaxDocsPerPlugin 配额，且 InvalidatePlugin 清理代际时一并回收配额与字节预算。
+	b.InvalidatePlugin("com.plumeai.pi", "g1")
+	if st := b.Stats(); st.ActiveDocs != 0 || st.PendingBytes != 0 {
+		t.Fatalf("InvalidatePlugin must reclaim all docs and tombstones, got %+v", st)
+	}
+	for i := 1; i <= MaxDocsPerPlugin; i++ {
+		sid := "s-" + string(rune('a'+i))
+		surf := "session:" + sid + ":chip"
+		if !b.PublishForSession("com.plumeai.pi", "Pi", "g2", surf, sid, "chip", 1, makeDoc("chip", "C", true, nil), 64) {
+			t.Fatalf("expected tombstone #%d within MaxDocsPerPlugin quota", i)
+		}
+	}
+	if b.PublishForSession("com.plumeai.pi", "Pi", "g2", "session:s-overflow:chip", "s-overflow", "chip", 1, makeDoc("chip", "O", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "over"}}), 64) {
+		t.Fatal("cleared tombstones must count toward MaxDocsPerPlugin quota")
+	}
+	b.InvalidatePlugin("com.plumeai.pi", "g2")
+	if st := b.Stats(); st.ActiveDocs != 0 || st.PendingBytes != 0 {
+		t.Fatalf("InvalidatePlugin(g2) must reclaim tombstone bytes and quota, got %+v", st)
+	}
+	if !b.PublishForSession("com.plumeai.pi", "Pi", "g3", "session:s-fresh:chip", "s-fresh", "chip", 1, makeDoc("chip", "Fresh", false, []uischema.Node{{Kind: uischema.NodeBadge, Text: "ok"}}), 128) {
+		t.Fatal("fresh generation after InvalidatePlugin must reclaim full quota")
+	}
+	if len(snapshots) == 0 {
+		t.Fatal("expected snapshot deliveries")
 	}
 }

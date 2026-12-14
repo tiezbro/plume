@@ -3,12 +3,15 @@
 package pluginui
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -370,7 +373,7 @@ func (m *Manager) EnsureNativeSlotMounted(pluginID, generation, slotID, surfaceI
 	go func() {
 		ctx, cancel := context.WithTimeout(m.lifeCtx, mountRPCTimeout)
 		defer cancel()
-		if _, err := m.cfg.Runtime.MountUI(ctx, pluginID, pluginapi.UIMountRequest{SurfaceID: surfaceID, SlotID: slotID, Kind: kind}); err != nil {
+		if _, _, err := m.cfg.Runtime.MountUI(ctx, pluginID, pluginapi.UIMountRequest{SurfaceID: surfaceID, SlotID: slotID, Kind: kind}); err != nil {
 			m.mu.Lock()
 			if m.st.nativeMounts[surfaceID] == genKey {
 				delete(m.st.nativeMounts, surfaceID)
@@ -451,4 +454,143 @@ func firstNonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func encodeNativeEventPayload(payload any) (json.RawMessage, bool) {
+	if payload == nil {
+		return json.RawMessage(`{}`), true
+	}
+	switch v := payload.(type) {
+	case json.RawMessage:
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 {
+			return json.RawMessage(`{}`), true
+		}
+		if !json.Valid(trimmed) {
+			return nil, false
+		}
+		return bytes.Clone(trimmed), true
+	case []byte:
+		trimmed := bytes.TrimSpace(v)
+		if len(trimmed) == 0 {
+			return json.RawMessage(`{}`), true
+		}
+		if !json.Valid(trimmed) {
+			return nil, false
+		}
+		return bytes.Clone(trimmed), true
+	default:
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, false
+		}
+		return json.RawMessage(raw), true
+	}
+}
+
+func pruneExpiredGesturesLocked(next *managerState, now time.Time) bool {
+	changed := false
+	for tok, rec := range next.gestures {
+		if !now.Before(rec.expiresAt) {
+			delete(next.gestures, tok)
+			changed = true
+		}
+	}
+	cutoff := now.Add(-gestureRateWindow)
+	for sid, times := range next.gestureRates {
+		filtered := filterRecentTimes(times, cutoff)
+		if len(filtered) == 0 {
+			delete(next.gestureRates, sid)
+			changed = true
+		} else if len(filtered) != len(times) {
+			next.gestureRates[sid] = filtered
+			changed = true
+		}
+	}
+	return changed
+}
+
+func evictExcessGesturesLocked(next *managerState, pluginID, surfaceID string, maxKeep int) {
+	maxKeep = max(0, maxKeep)
+	for {
+		count, oldestTok := 0, ""
+		var oldestAt time.Time
+		for tok, rec := range next.gestures {
+			if rec.pluginID != pluginID || rec.surfaceID != surfaceID {
+				continue
+			}
+			count++
+			if oldestTok == "" || rec.issuedAt.Before(oldestAt) {
+				oldestTok, oldestAt = tok, rec.issuedAt
+			}
+		}
+		if count <= maxKeep || oldestTok == "" {
+			return
+		}
+		delete(next.gestures, oldestTok)
+	}
+}
+
+func clearSurfaceGesturesLocked(next *managerState, surfaceID string) {
+	for tok, rec := range next.gestures {
+		if rec.surfaceID == surfaceID {
+			delete(next.gestures, tok)
+		}
+	}
+	delete(next.gestureRates, surfaceID)
+}
+
+func clearPluginGesturesLocked(next *managerState, pluginID string) {
+	for tok, rec := range next.gestures {
+		if rec.pluginID == pluginID {
+			delete(next.gestures, tok)
+		}
+	}
+	for id, grant := range next.cmdGestures {
+		if grant.pluginID == pluginID {
+			delete(next.cmdGestures, id)
+		}
+	}
+}
+
+func filterRecentTimes(src []time.Time, cutoff time.Time) []time.Time {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]time.Time, 0, len(src))
+	for _, ts := range src {
+		if !ts.Before(cutoff) {
+			out = append(out, ts)
+		}
+	}
+	return out
+}
+
+func firstNodeSummaryText(nodes []uischema.Node) string {
+	for _, n := range nodes {
+		if t := firstNonEmptyStr(n.Text, n.Title, n.Label); t != "" {
+			return t
+		}
+		if sub := firstNodeSummaryText(n.Children); sub != "" {
+			return sub
+		}
+	}
+	return ""
+}
+
+// SurfaceHeight 返回视图经 resize 记录的高度，未设置时返回 fallback。
+func (m *Manager) SurfaceHeight(surfaceID string, fallback float32) float32 {
+	if m == nil || m.st == nil {
+		return fallback
+	}
+	id := strings.TrimSpace(surfaceID)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if h := m.st.heights[id]; h > 0 {
+		return h
+	}
+	if inst := m.st.instances[id]; inst != nil && inst.height > 0 {
+		return inst.height
+	}
+	return fallback
 }

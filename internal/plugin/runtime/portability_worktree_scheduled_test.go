@@ -228,7 +228,8 @@ func initPortabilityGitRepo(t *testing.T) string {
 
 func invokeUIRPCResult[T any](t *testing.T, ctx context.Context, rt *Runtime, pluginID string, req pluginapi.UIRPCRequest) T {
 	t.Helper()
-	resp, err := rt.InvokeUIRPC(ctx, pluginID, req)
+	gen, seq := ensureTestSurfaceMounted(t, ctx, rt, pluginID, req.SurfaceID, req.SessionID, req.Method)
+	resp, err := rt.InvokeUIRPC(ctx, pluginID, gen, seq, req)
 	e2eMust(t, err, fmt.Sprintf("%s InvokeUIRPC(%s)", pluginID, req.Method))
 	var out T
 	e2eMust(t, json.Unmarshal(resp.Result, &out), fmt.Sprintf("%s decode %s result (%s)", pluginID, req.Method, string(resp.Result)))
@@ -675,7 +676,8 @@ func main() {
 	}
 
 	// 脏树直接 merge 必须报错且不破坏未提交文件；提交后执行 merge 合并至 main 并验证幂等查询。
-	if _, dirtyMergeErr := rt.InvokeUIRPC(ctx, worktree.PluginID, pluginapi.UIRPCRequest{
+	wtGen, wtSeq := ensureTestSurfaceMounted(t, ctx, rt, worktree.PluginID, worktree.ComposerChipSlotID, sidMarket, "worktree.merge")
+	if _, dirtyMergeErr := rt.InvokeUIRPC(ctx, worktree.PluginID, wtGen, wtSeq, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidMarket,
 		Method:    "worktree.merge",
@@ -942,6 +944,7 @@ func main() {
 		runArgs, merr := json.Marshal(map[string]any{"taskId": taskID})
 		e2eMust(t, merr, label+" marshal run_now args")
 
+		schedGen, schedSeq := ensureTestSurfaceMounted(t, ctx, rt, scheduled.PluginID, scheduled.RailPageID, "", "scheduled.run_now")
 		var (
 			wg      sync.WaitGroup
 			first   portabilityScheduledRunNowResult
@@ -950,7 +953,7 @@ func main() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, rerr := rt.InvokeUIRPC(ctx, scheduled.PluginID, pluginapi.UIRPCRequest{
+			resp, rerr := rt.InvokeUIRPC(ctx, scheduled.PluginID, schedGen, schedSeq, pluginapi.UIRPCRequest{
 				SurfaceID: scheduled.RailPageID,
 				Method:    "scheduled.run_now",
 				Args:      runArgs,
@@ -969,7 +972,7 @@ func main() {
 		}
 
 		// 首个调用仍在执行中时，同任务二次 run_now 必须以 CodeBusy 拒绝。
-		_, dupErr := rt.InvokeUIRPC(ctx, scheduled.PluginID, pluginapi.UIRPCRequest{
+		_, dupErr := rt.InvokeUIRPC(ctx, scheduled.PluginID, schedGen, schedSeq, pluginapi.UIRPCRequest{
 			SurfaceID: scheduled.RailPageID,
 			Method:    "scheduled.run_now",
 			Args:      runArgs,
@@ -997,8 +1000,9 @@ func main() {
 	sessRunA := runSingleFlight("builtin", taskAID)
 	// 验证目标会话处于忙碌态时，run_now 与到期 check_due 均严格跳过不叠跑。
 	schedHost.setBusy(sessRunA, true)
+	schedGen, schedSeq := ensureTestSurfaceMounted(t, ctx, rt, scheduled.PluginID, scheduled.RailPageID, "", "scheduled.run_now")
 	busyArgs, _ := json.Marshal(map[string]any{"taskId": taskAID})
-	if _, busyErr := rt.InvokeUIRPC(ctx, scheduled.PluginID, pluginapi.UIRPCRequest{
+	if _, busyErr := rt.InvokeUIRPC(ctx, scheduled.PluginID, schedGen, schedSeq, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.run_now",
 		Args:      busyArgs,

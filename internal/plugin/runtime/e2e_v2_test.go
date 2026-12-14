@@ -418,7 +418,18 @@ func e2eExecToolJSON(t *testing.T, ctx context.Context, reg *agent.Registry, rt 
 
 func e2eVerifyUIAndRPC(t *testing.T, ctx context.Context, rt *Runtime, pluginID, stagingDir string, req pluginapi.UIRPCRequest, wantHTML []byte, wantTokens ...string) {
 	t.Helper()
-	resp, err := rt.InvokeUIRPC(ctx, pluginID, req)
+	_, gen, err := rt.MountUI(ctx, pluginID, pluginapi.UIMountRequest{
+		SurfaceID: req.SurfaceID,
+		SlotID:    req.SurfaceID,
+		Kind:      pluginapi.UISlotPanel,
+		SessionID: req.SessionID,
+		MountSeq:  1,
+	})
+	e2eMust(t, err, "MountUI")
+	if gen == "" {
+		t.Fatalf("MountUI(%s) returned empty instanceGeneration", pluginID)
+	}
+	resp, err := rt.InvokeUIRPC(ctx, pluginID, gen, 1, req)
 	e2eMust(t, err, "InvokeUIRPC")
 	for _, tok := range wantTokens {
 		if !strings.Contains(string(resp.Result), tok) {

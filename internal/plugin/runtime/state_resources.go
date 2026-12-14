@@ -222,7 +222,7 @@ func (rt *Runtime) onCapStateChanged(pluginID, scope, sessionID, key string) {
 				rt.reportError("state.sync:"+pid, err)
 			}
 		}
-		rt.dispatchHTMLEvent(pid, "", wireScope, eventPayload)
+		rt.dispatchHTMLStateSync(pid, wireScope, eventPayload)
 	}()
 }
 
@@ -370,7 +370,19 @@ func (rt *Runtime) handlePluginStateSync(pluginID string, body pluginapi.StateSy
 		}
 		payload["data"] = data
 	}
-	rt.dispatchHTMLEvent(pid, "", topic, payload)
+	rt.dispatchHTMLStateSync(pid, topic, payload)
+}
+
+func (rt *Runtime) dispatchHTMLStateSync(pluginID, topic string, payload any) {
+	if rt == nil {
+		return
+	}
+	rt.mu.RLock()
+	fn := rt.htmlStateSyncCb
+	rt.mu.RUnlock()
+	if fn != nil {
+		fn(pluginID, topic, payload)
+	}
 }
 
 // ReadPluginStoreKey 从指定插件的持久 KV 存储（store.json）读取单个键值，委托给能力路由器执行路径校验与文件锁保护。

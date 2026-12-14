@@ -188,13 +188,35 @@ func (m *Manager) NotifySessionChanged(sessionID string) {
 	}
 }
 
-// DispatchHTMLEvent 将宿主收到的 ui.publish 视图增量事件推送到目标活跃 WebView，并同步刷新匹配的宿主原生视图实例。
+// HasHTMLSurface 报告指定插件是否存在目标（或任意）活跃隔离 HTML WebView 实例。
+func (m *Manager) HasHTMLSurface(pluginID, surfaceID string) bool {
+	pid, sid := strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID)
+	if m == nil || m.st == nil || pid == "" {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.st.closed {
+		return false
+	}
+	if sid != "" {
+		inst := m.st.instances[sid]
+		return inst != nil && inst.desc.PluginID == pid && inst.handle != nil
+	}
+	for _, inst := range m.st.instances {
+		if inst != nil && inst.desc.PluginID == pid && inst.handle != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// DispatchHTMLEvent 将事件推送到目标活跃隔离 HTML WebView（绝不回投宿主原生视图）。
 func (m *Manager) DispatchHTMLEvent(pluginID, surfaceID, topic string, payload any) {
 	pluginID, surfaceID, topic = strings.TrimSpace(pluginID), strings.TrimSpace(surfaceID), strings.TrimSpace(topic)
 	if m == nil || m.st == nil || pluginID == "" || topic == "" {
 		return
 	}
-	m.DispatchNativeViewEvent(pluginID, surfaceID, topic, payload)
 	var targets []WebViewHandle
 	m.mu.RLock()
 	if !m.st.closed {

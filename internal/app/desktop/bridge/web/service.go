@@ -367,7 +367,8 @@ func (s *Service) syncSurfaceMountSeq(
 		case prev.popout != popout ||
 			((prev.windowID != "" || winID != "") && prev.windowID != winID) ||
 			(prev.windowID == "" && winID == "" && prev.factoryPtr != ptr):
-			seq, changed = max(prev.mountSeq, minSeq)+1, true
+			// 因为 Manager 已作为唯一单调 MountSeq 分配源，调用方传入更高 minSeq 时直接采用不再二次 +1。
+			seq, changed = max(minSeq, prev.mountSeq+1), true
 		default:
 			seq = max(prev.mountSeq, minSeq)
 			if seq == prev.mountSeq && prev.isPanel == isPanel && prev.factoryPtr == ptr {

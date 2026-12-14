@@ -186,6 +186,7 @@ interface CallScope {
   sessionId?: string;
   surfaceId?: string;
   slotId?: string;
+  mountSeq?: number;
   signal?: AbortSignal;
   deadlineMs?: number;
 }
@@ -749,6 +750,31 @@ class PeerSession {
     state.activeSeq = 0;
     this.uiMountState.set(surfaceId, state);
     return true;
+  }
+
+  /** 返回指定 surfaceId 当前活跃挂载序号；未挂载时返回 undefined。 */
+  activeUIMountSeq(surfaceId: string): number | undefined {
+    if (!surfaceId) {
+      return undefined;
+    }
+    const seq = this.uiMountState.get(surfaceId)?.activeSeq ?? 0;
+    return seq > 0 ? seq : undefined;
+  }
+
+  /** 当 ui.mount 回调抛错时回滚当前活跃序号并抬高高水位，避免后续事件误填失效 mountSeq。 */
+  rollbackUIMount(surfaceId: string, mountSeq?: number): void {
+    if (!surfaceId || mountSeq === undefined) {
+      return;
+    }
+    const state = this.uiMountState.get(surfaceId);
+    if (!state || state.activeSeq !== mountSeq) {
+      return;
+    }
+    state.activeSeq = 0;
+    if (mountSeq > state.unmountedSeq) {
+      state.unmountedSeq = mountSeq;
+    }
+    this.uiMountState.set(surfaceId, state);
   }
 
   /**
@@ -1640,10 +1666,21 @@ export class PluginServer {
             }
             const fn = this.uiMountHandler;
             if (fn) {
-              await this.scopeStorage.run(
-                { sessionId: req.sessionId, surfaceId: req.surfaceId, slotId: req.slotId, signal },
-                () => fn(req, signal),
-              );
+              try {
+                await this.scopeStorage.run(
+                  {
+                    sessionId: req.sessionId,
+                    surfaceId: req.surfaceId,
+                    slotId: req.slotId,
+                    mountSeq: req.mountSeq,
+                    signal,
+                  },
+                  () => fn(req, signal),
+                );
+              } catch (err) {
+                peer.rollbackUIMount(req.surfaceId, req.mountSeq);
+                throw err;
+              }
             }
           },
           signal,
@@ -1959,17 +1996,23 @@ export class PluginServer {
         if (!peer.acceptUIMount(req.surfaceId, req.mountSeq)) {
           return {};
         }
-        await this.scopeStorage.run(
-          {
-            requestId: env.id,
-            sessionId: req.sessionId,
-            surfaceId: req.surfaceId,
-            slotId: req.slotId,
-            signal,
-            deadlineMs,
-          },
-          () => fn(req, signal),
-        );
+        try {
+          await this.scopeStorage.run(
+            {
+              requestId: env.id,
+              sessionId: req.sessionId,
+              surfaceId: req.surfaceId,
+              slotId: req.slotId,
+              mountSeq: req.mountSeq,
+              signal,
+              deadlineMs,
+            },
+            () => fn(req, signal),
+          );
+        } catch (err) {
+          peer.rollbackUIMount(req.surfaceId, req.mountSeq);
+          throw err;
+        }
         return {};
       },
       signal,
@@ -3235,10 +3278,33 @@ export class PluginServer {
         if (!surfaceId || (!body.document && !body.event)) {
           throw new PluginError("invalid_argument", "ui.publish requires surfaceId and document or event");
         }
-        if (body.document && (!body.revision || !Number.isInteger(body.revision) || body.revision < 1)) {
+        if (body.document && (!body.revision || !Number.isSafeInteger(body.revision) || body.revision < 1)) {
           throw new PluginError("invalid_argument", "ui.publish document requires integer revision >= 1");
         }
-        const merged: UIPublishBody = { ...body, surfaceId, slotId };
+        if (body.revision !== undefined && (!Number.isSafeInteger(body.revision) || body.revision < 1)) {
+          throw new PluginError("invalid_argument", "ui.publish revision must be in 1..2^53-1");
+        }
+        let mountSeq = body.mountSeq;
+        if (mountSeq !== undefined) {
+          if (!isValidMountSeq(mountSeq)) {
+            throw new PluginError("invalid_argument", "ui.publish mountSeq must be in 1..2^53-1");
+          }
+        } else if (scope?.mountSeq !== undefined && scope.surfaceId === surfaceId) {
+          mountSeq = scope.mountSeq;
+        } else if (body.event) {
+          mountSeq = this.activePeer?.activeUIMountSeq(surfaceId);
+        }
+        const merged: UIPublishBody = { ...body, surfaceId };
+        if (slotId !== undefined) {
+          merged.slotId = slotId;
+        } else {
+          delete merged.slotId;
+        }
+        if (mountSeq !== undefined) {
+          merged.mountSeq = mountSeq;
+        } else {
+          delete merged.mountSeq;
+        }
         await this.requirePeer().sendNotify("ui.publish", merged as unknown as Record<string, unknown>, false);
       },
       publishStartPaneItem: async (revision: number, item: StartPaneItem): Promise<void> => {

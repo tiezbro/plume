@@ -128,7 +128,7 @@ func renderNativeTerminalSession(deps TerminalSurfaceDeps, nvCtx NativeViewConte
 				defer cancel()
 				req := pluginapi.UIRPCRequest{SurfaceID: h.nvCtx.SurfaceID, Method: pluginapi.TerminalSessionRPCVisibility, SessionID: h.nvCtx.SessionID, Args: raw}
 				// 卸载后尽力通知暂停指标轮询，调用方不再消费返回结果。
-				_, _ = h.mgr.InvokeUIRPCSync(ctx, h.nvCtx.PluginID, req)
+				_, _ = h.mgr.invokeMountedUIRPC(ctx, h.nvCtx.PluginID, req)
 			}()
 		}
 	})

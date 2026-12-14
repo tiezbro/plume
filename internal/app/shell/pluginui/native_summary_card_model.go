@@ -148,7 +148,7 @@ func dispatchSummaryCardAction(nvCtx NativeViewContext, act summaryCardAction) {
 			}
 			rpcCtx, cancel := context.WithTimeout(baseCtx, slotInvokeTimeout)
 			defer cancel()
-			if _, err := mgr.InvokeUIRPCSync(rpcCtx, nvCtx.PluginID, pluginapi.UIRPCRequest{
+			if _, err := mgr.invokeMountedUIRPC(rpcCtx, nvCtx.PluginID, pluginapi.UIRPCRequest{
 				SurfaceID: nvCtx.SurfaceID,
 				Method:    method,
 				SessionID: nvCtx.SessionID,

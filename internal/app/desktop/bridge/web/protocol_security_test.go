@@ -767,4 +767,42 @@ func TestSyncSurfaceMountSeqPromoteMainWindowAndPopoutInvalidate(t *testing.T) {
 	if popoutFactoryHits.Load() < 1 {
 		t.Fatalf("expected post-popout browser handle to use popout newWV factory, hits=%d", popoutFactoryHits.Load())
 	}
+
+	// 4. Manager 已提前分配更高 minSeq 再移窗（minSeq > prev.mountSeq）：
+	//    必须直接采用 minSeq 且不二次 +1，同时照常使旧句柄和桥接令牌失效。
+	prevHandle2, err := svc.PreviewHost().MoveToPanel(context.Background(), prevLease, "s1", prevSurf, snap.ID)
+	if err != nil || prevHandle2 == nil {
+		t.Fatalf("MoveToPanel post-popout: %v", err)
+	}
+	if code := callBridge(prevHandle2.Page()); code != http.StatusOK {
+		t.Fatalf("post-popout preview bridge got %d, want 200", code)
+	}
+	dockSeqTarget := pPopSeq + 3
+	pDockSeq, pDockChanged := svc.SyncSurfaceMountSeq(prevLease, prevSurf, true, dockSeqTarget, "main-win", false, mainWV)
+	if !pDockChanged || pDockSeq != dockSeqTarget {
+		t.Fatalf("dock sync with higher minSeq got (seq=%d, changed=%v), want (%d, true) without secondary +1",
+			pDockSeq, pDockChanged, dockSeqTarget)
+	}
+	if !prevHandle2.IsDestroyed() {
+		t.Fatal("dock sync with higher minSeq must still destroy old preview handle")
+	}
+	if code := callBridge(prevHandle2.Page()); code != http.StatusForbidden {
+		t.Fatalf("stale popout bridge after dock sync got %d, want 403", code)
+	}
+
+	_, localURL3 := svc.RegisterLocalHTML(PageBinding{
+		Lease: browLease, SessionID: "s1", ResourceID: tabInfo.ID, SurfaceID: browSurf, MountSeq: bPopSeq,
+	}, htmlPath, browPage, PolicyOptions{CWD: cwd, DataDir: svc.opts.DataDir})
+	if code := callLocal(localURL3, browPage); code != http.StatusOK {
+		t.Fatalf("popout local HTML before dock sync got %d, want 200", code)
+	}
+	bDockTarget := bPopSeq + 4
+	bDockSeq, bDockChanged := svc.SyncSurfaceMountSeq(browLease, browSurf, true, bDockTarget, "main-win", false, mainWV)
+	if !bDockChanged || bDockSeq != bDockTarget {
+		t.Fatalf("browser dock sync with higher minSeq got (seq=%d, changed=%v), want (%d, true) without secondary +1",
+			bDockSeq, bDockChanged, bDockTarget)
+	}
+	if code := callLocal(localURL3, browPage); code != http.StatusForbidden {
+		t.Fatalf("stale popout local HTML after dock sync got %d, want 403", code)
+	}
 }

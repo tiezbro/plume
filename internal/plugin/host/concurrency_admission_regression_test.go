@@ -198,10 +198,19 @@ func TestP0_1_FourChannelConcurrencyAndZeroBlocking(t *testing.T) {
 		t.Fatalf("third simultaneous call over concurrency limit expected busy, got %v", thirdErr)
 	}
 
-	// 3. 在 2 个慢工具占满全部工具槽期间，界面通道 InvokeUIRPC 必须零阻塞立刻完成。
+	// 3. 在 2 个慢工具占满全部工具槽期间，界面通道 MountUI 与 InvokeUIRPC 必须零阻塞立刻完成。
 	rpcCtx, rpcCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer rpcCancel()
-	rpcResp, rpcErr := host.InvokeUIRPC(rpcCtx, "fixture.conc", pluginapi.UIRPCRequest{
+	_, mountGen, mountErr := host.MountUI(rpcCtx, "fixture.conc", pluginapi.UIMountRequest{
+		SurfaceID: "panel-1",
+		SlotID:    "panel",
+		Kind:      pluginapi.UISlotPanel,
+		MountSeq:  1,
+	})
+	if mountErr != nil || mountGen == "" {
+		t.Fatalf("MountUI blocked or failed during full tool slots: gen=%q err=%v", mountGen, mountErr)
+	}
+	rpcResp, rpcErr := host.InvokeUIRPC(rpcCtx, "fixture.conc", mountGen, 1, pluginapi.UIRPCRequest{
 		SurfaceID: "panel-1",
 		Method:    "status.ping",
 		Args:      json.RawMessage(`{}`),

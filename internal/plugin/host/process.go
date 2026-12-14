@@ -195,7 +195,7 @@ func buildTransportCallbacks(host *Host, p *externalPlugin, inst *runningInstanc
 		},
 		OnUIHTMLPublish: func(body pluginapi.UIPublishBody) {
 			if cb := loadCallback(&host.cbMu, &host.onUIHTMLPublish); cb != nil {
-				cb(p.id, body)
+				cb(p.id, inst.instanceGenTag, body)
 			}
 		},
 		OnHostAction: func(ctx context.Context, req pluginapi.UIHostActionRequest) (json.RawMessage, error) {
@@ -206,7 +206,7 @@ func buildTransportCallbacks(host *Host, p *externalPlugin, inst *runningInstanc
 			if cb == nil {
 				return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "ui.host_action handler not configured")
 			}
-			return cb(ctx, p.id, req)
+			return cb(withHostActionGeneration(ctx, inst.instanceGenTag), p.id, req)
 		},
 		OnServiceCall: func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error) {
 			cb := loadCallback(&host.cbMu, &host.onServiceCall)
@@ -393,6 +393,24 @@ func (p *externalPlugin) clearTurnsForInstanceLocked(inst *runningInstance) {
 			delete(p.turnInst, tid)
 		}
 	}
+}
+
+type hostActionGenCtxKey struct{}
+
+func withHostActionGeneration(ctx context.Context, gen string) context.Context {
+	if ctx == nil || gen == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, hostActionGenCtxKey{}, gen)
+}
+
+// HostActionGeneration 返回宿主在 ui.host_action 回调上下文中注入的真实运行实例代际标签。
+func HostActionGeneration(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	gen, _ := ctx.Value(hostActionGenCtxKey{}).(string)
+	return gen
 }
 
 func checkEngineDecl(engines []pluginapi.EngineDecl, engineID string) *pluginapi.Error {

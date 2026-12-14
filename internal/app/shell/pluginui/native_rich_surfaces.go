@@ -91,7 +91,7 @@ func (h richAsyncHost) rpc(method string, req, dst any) error {
 	}
 	ctx, cancel := context.WithTimeout(h.lifeCtx, slotInvokeTimeout)
 	defer cancel()
-	resp, err := h.mgr.InvokeUIRPCSync(ctx, h.nvCtx.PluginID, pluginapi.UIRPCRequest{
+	resp, err := h.mgr.invokeMountedUIRPC(ctx, h.nvCtx.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: h.nvCtx.SurfaceID,
 		Method:    method,
 		SessionID: h.nvCtx.SessionID,

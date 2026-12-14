@@ -63,7 +63,7 @@ func (a *view) shouldHideBranchChipForWorktree(sid string, gitSt *gitutil.Status
 	return false
 }
 
-func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, curProj *project.Project, gitSt *gitutil.Status, m locales.Messages) {
+func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, paneID, windowID, sid string, curProj *project.Project, gitSt *gitutil.Status, m locales.Messages) {
 	if !a.isWorktreePluginEnabled() {
 		return
 	}
@@ -134,6 +134,6 @@ func (a *view) buildWorkspaceWorktreeControl(cp *state.ChatPane, sid string, cur
 
 	// 已有会话：委托工作树签渲染回调（纯契约插件化后由 SlotComposerChip 承接）。
 	if a.host.BuildWorktreeComposerBar != nil {
-		a.host.BuildWorktreeComposerBar(sid)
+		a.host.BuildWorktreeComposerBar(sid, paneID, windowID)
 	}
 }

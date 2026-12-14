@@ -95,14 +95,23 @@ type fakeRuntime struct {
 	staged      map[string]stagedFixture
 	openAssetFn func(pluginID, relPath string) (io.ReadCloser, int64, bool, error)
 	mountCh     chan pluginapi.UIMountRequest
+	mountFn     func(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error)
+	instanceGen string
 	unmounts    []pluginapi.UIUnmountBody
+	unmountGens []string
 	rpcs        []pluginapi.UIRPCRequest
+	rpcGens     []string
+	rpcSeqs     []uint64
 	rpcFn       func(pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error)
 	caps        []pluginapi.Capability
 }
 
 func newFakeRuntime() *fakeRuntime {
-	return &fakeRuntime{staged: map[string]stagedFixture{}, mountCh: make(chan pluginapi.UIMountRequest, 32)}
+	return &fakeRuntime{
+		staged:      map[string]stagedFixture{},
+		mountCh:     make(chan pluginapi.UIMountRequest, 32),
+		instanceGen: "inst-gen-1",
+	}
 }
 
 func (r *fakeRuntime) StagedUIAssets(pluginID string) (string, string, []pluginapi.AssetDigest, bool) {
@@ -122,24 +131,37 @@ func (r *fakeRuntime) OpenUIAsset(pluginID, relPath string) (io.ReadCloser, int6
 	return nil, 0, false, nil
 }
 
-func (r *fakeRuntime) MountUI(_ context.Context, _ string, req pluginapi.UIMountRequest) (json.RawMessage, error) {
+func (r *fakeRuntime) MountUI(ctx context.Context, pluginID string, req pluginapi.UIMountRequest) (json.RawMessage, string, error) {
 	select {
 	case r.mountCh <- req:
 	default:
 	}
-	return json.RawMessage(`{"mounted":true}`), nil
+	r.mu.Lock()
+	fn := r.mountFn
+	gen := r.instanceGen
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, pluginID, req)
+	}
+	if gen == "" {
+		gen = "inst-gen-1"
+	}
+	return json.RawMessage(`{"mounted":true}`), gen, nil
 }
 
-func (r *fakeRuntime) UnmountUI(_ context.Context, _ string, body pluginapi.UIUnmountBody) error {
+func (r *fakeRuntime) UnmountUI(_ context.Context, _ string, instanceGeneration string, body pluginapi.UIUnmountBody) error {
 	r.mu.Lock()
 	r.unmounts = append(r.unmounts, body)
+	r.unmountGens = append(r.unmountGens, instanceGeneration)
 	r.mu.Unlock()
 	return nil
 }
 
-func (r *fakeRuntime) InvokeUIRPC(_ context.Context, pluginID string, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
+func (r *fakeRuntime) InvokeUIRPC(_ context.Context, pluginID, instanceGeneration string, mountSeq uint64, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {
 	r.mu.Lock()
 	r.rpcs = append(r.rpcs, req)
+	r.rpcGens = append(r.rpcGens, instanceGeneration)
+	r.rpcSeqs = append(r.rpcSeqs, mountSeq)
 	fn := r.rpcFn
 	r.mu.Unlock()
 	if fn != nil {

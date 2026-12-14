@@ -144,7 +144,20 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 	a.initScreenHost(pluginRT, dataDir)
 	a.registerCollabChildSessionViews()
 	a.pluginUIMgr.BindProtocol()
-	pluginRT.SetUIHTMLPublishEventCallback(a.handlePluginHTMLPublishEvent)
+	if a.PluginSurfaces != nil {
+		a.PluginSurfaces.SetGestureIssuer(func(owner, generation, surfaceID, actionID, targetID string) (string, error) {
+			return a.pluginUIMgr.IssueDeclarativeGesture(owner, generation, surfaceID, actionID, targetID)
+		})
+	}
+	pluginRT.SetHostActionGestureVerifier(func(pluginID, generation, surfaceID, actionID, targetID, token string) bool {
+		return a.pluginUIMgr.VerifyHostActionGesture(pluginID, generation, surfaceID, actionID, targetID, token)
+	})
+	pluginRT.SetUIHTMLPublishCallback(a.handlePluginHTMLPublishEvent)
+	pluginRT.SetHTMLStateSyncCallback(func(pluginID, topic string, payload any) {
+		if a.pluginUIMgr != nil {
+			a.pluginUIMgr.DispatchHTMLEvent(pluginID, "", topic, payload)
+		}
+	})
 	pluginRT.SetOnPluginDisabledCallback(func(id string) {
 		if a.screenHost != nil {
 			a.screenHost.ClosePlugin(id)
@@ -277,22 +290,38 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	})
 	extUI := pluginui.NewExternalUIAdapter(pluginui.ExternalUIAdapterConfig{
 		Manager: a.pluginUIMgr, Surfaces: a.PluginSurfaces, WindowFn: a.mainWin.Load, CatalogVersionFn: pluginRT.CatalogVersion,
+		WindowIDFn: func() string {
+			if w := a.CurrentWindow(); w != nil {
+				return w.WindowID
+			}
+			return state.MainWindowID
+		},
 		CatalogFn: func() (out []pluginui.ExternalSlotEntry) {
 			for _, e := range pluginRT.CatalogSnapshot() {
 				for _, slot := range e.UISlots {
 					if e.Status == "enabled" {
-						out = append(out, pluginui.ExternalSlotEntry{PluginID: e.ID, DisplayName: e.Name, Generation: e.Generation, EnabledOrder: e.EnabledOrder, Slot: slot})
+						out = append(out, pluginui.ExternalSlotEntry{
+							PluginID: e.ID, Origin: e.Origin, DisplayName: e.Name, Generation: e.Generation, EnabledOrder: e.EnabledOrder, Slot: slot,
+						})
 					}
 				}
 			}
 			return out
 		},
-		OnSlotAction: func(pid, sid, aid, sess string, p map[string]any) {
-			dispatchExternalSlotAction(pluginRT, pid, sid, aid, sess, p)
-		},
 	})
 	a.extUI = extUI
 	if a.PluginSurfaces != nil {
+		pluginRT.SetActionResultCallback(func(owner, generation, surfaceID, sessionID, docID string, revision uint64, success bool) {
+			ack := func() {
+				a.PluginSurfaces.AckActionResult(owner, generation, surfaceID, sessionID, docID, revision, success)
+				a.Signals.Notify(kit.DomainPlugins, kit.DomainSettings, kit.DomainSidebar)
+			}
+			if rt != nil {
+				rt.PostUI(ack)
+			} else {
+				ack()
+			}
+		})
 		pluginRT.Attach(func(surfaces []pluginsurface.Surface) {
 			prevStartFP := a.PluginSurfaces.StartPaneFingerprint()
 			markChanged := a.PluginSurfaces.SetSurfacesDetectSessionMarkChange(surfaces)
@@ -382,6 +411,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		unregCollabWT()
 		unwatchStatus()
 		pluginRT.SetOnPluginStateChangedCallback(nil)
+		pluginRT.SetActionResultCallback(nil)
 		if a.PluginSurfaces != nil {
 			pluginRT.Attach(a.PluginSurfaces.SetSurfaces)
 		}
@@ -416,37 +446,6 @@ func (a *app) wirePluginProviders(pluginRT *pluginruntime.Runtime) {
 		a.turns.EngineRunner = turnengine.NewRuntimeRunner(pluginRT)
 	}
 	setproviders.SyncPluginProviders(&a.App, &a.settings.providers)
-}
-func dispatchExternalSlotAction(pluginRT *pluginruntime.Runtime, pluginID, slotID, actionID, sessionID string, payload map[string]any) {
-	gen, vals := "", make(map[string]json.RawMessage, len(payload)+1)
-	for _, e := range pluginRT.CatalogSnapshot() {
-		if e.ID == pluginID {
-			gen = e.Generation
-			break
-		}
-	}
-	for k, v := range payload {
-		if raw, err := json.Marshal(v); err == nil {
-			vals[k] = raw
-		}
-	}
-	if sessionID != "" {
-		if raw, err := json.Marshal(sessionID); err == nil {
-			vals["sessionId"] = raw
-		}
-	}
-	slotKind := cmp.Or(map[string]uischema.SlotKind{"quote": uischema.SlotReplyAction, "queue": uischema.SlotComposerItem}[actionID], uischema.SlotSessionToolbar)
-	ev := uischema.ActionEvent{
-		DocumentID:   slotID,
-		Slot:         slotKind,
-		Revision:     1,
-		ActionID:     actionID,
-		Values:       vals,
-		GestureToken: fmt.Sprintf("slot-%d", time.Now().UnixNano()),
-	}
-	if err := pluginRT.OnAction(pluginID, gen, ev); err != nil {
-		log.Printf("plugin slot action %s/%s failed: %v", pluginID, actionID, err)
-	}
 }
 
 // handlePluginHostAction 统一处理隔离 HTML 视图与原生槽位的宿主动作，所有 UI 状态访问均经 RT.CallUI 切回主线程。

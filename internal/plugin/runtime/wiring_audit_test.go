@@ -570,7 +570,7 @@ func TestInvokeCapabilityViaGateCallbacksAndStateSync(t *testing.T) {
 	)
 	rt.SetOnPluginDisabledCallback(func(id string) { disabledIDs = append(disabledIDs, id) })
 	rt.SetOnCatalogChangedCallback(func() { changedCnt.Add(1) })
-	rt.SetUIHTMLPublishEventCallback(func(_, _, topic string, payload any) {
+	rt.SetHTMLStateSyncCallback(func(_, topic string, payload any) {
 		htmlEvents <- struct {
 			topic   string
 			payload any

@@ -235,9 +235,22 @@ func TestProtocolFaultsStderrUIBatchCoalescingAndActions(t *testing.T) {
 		t.Fatalf("unexpected publish_ui output: %s", res.Output)
 	}
 	// 等待第 1000 个通知到达宿主的读循环并入批。
+	findDoc := func(owner, docID string) (PublishedDocument, bool) {
+		for _, d := range batch.Snapshot() {
+			if d.PluginID == owner && d.Document.ID == docID {
+				return d, true
+			}
+		}
+		return PublishedDocument{}, false
+	}
+	var doc1000 PublishedDocument
 	waitUntil(t, 3*time.Second, func() bool {
-		cur, ok := batch.LookupCurrent("fixture.ui", "live")
-		return ok && cur.Revision == 1000
+		cur, ok := findDoc("fixture.ui", "live")
+		if ok && cur.Revision == 1000 {
+			doc1000 = cur
+			return true
+		}
+		return false
 	}, "revision 1000 absorbed into batch")
 
 	// 在一拍尚未消费前，只应有 1 个 pending ticket！
@@ -252,33 +265,39 @@ func TestProtocolFaultsStderrUIBatchCoalescingAndActions(t *testing.T) {
 		t.Fatalf("expected final snapshot revision 1000, got %+v", snap)
 	}
 
-	// 2. DispatchAction：过期 revision、跨插件 owner、非法选项全部拒绝不调插件；合法提交闭环更新为 rev 1001。
-	if err := host.DispatchAction(context.Background(), "fixture.ui", uischema.ActionEvent{
+	// 2. DispatchActionForGeneration：过期 revision、跨插件 owner、错 surfaceID、非法选项全部拒绝；合法提交闭环更新为 rev 1001。
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.ui", doc1000.Generation, doc1000.SurfaceID, doc1000.SessionID, uischema.ActionEvent{
 		DocumentID: "live", Slot: uischema.SlotNativeSettings, Revision: 999, ActionID: "save",
 		Values: map[string]json.RawMessage{"compact": json.RawMessage(`true`), "level": json.RawMessage(`"high"`)},
 	}); err == nil {
 		t.Fatal("stale revision action must be rejected")
 	}
-	if err := host.DispatchAction(context.Background(), "fixture.fault", uischema.ActionEvent{
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.fault", doc1000.Generation, doc1000.SurfaceID, doc1000.SessionID, uischema.ActionEvent{
 		DocumentID: "live", Slot: uischema.SlotNativeSettings, Revision: 1000, ActionID: "save",
 		Values: map[string]json.RawMessage{"compact": json.RawMessage(`true`), "level": json.RawMessage(`"high"`)},
 	}); err == nil {
 		t.Fatal("cross-plugin action must be rejected")
 	}
-	if err := host.DispatchAction(context.Background(), "fixture.ui", uischema.ActionEvent{
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.ui", doc1000.Generation, "wrong-surface", doc1000.SessionID, uischema.ActionEvent{
+		DocumentID: "live", Slot: uischema.SlotNativeSettings, Revision: 1000, ActionID: "save",
+		Values: map[string]json.RawMessage{"compact": json.RawMessage(`true`), "level": json.RawMessage(`"high"`)},
+	}); err == nil {
+		t.Fatal("wrong surfaceID action must be rejected")
+	}
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.ui", doc1000.Generation, doc1000.SurfaceID, doc1000.SessionID, uischema.ActionEvent{
 		DocumentID: "live", Slot: uischema.SlotNativeSettings, Revision: 1000, ActionID: "save",
 		Values: map[string]json.RawMessage{"compact": json.RawMessage(`true`), "level": json.RawMessage(`"invalid_option"`)},
 	}); err == nil {
 		t.Fatal("invalid select option action must be rejected")
 	}
-	if err := host.DispatchAction(context.Background(), "fixture.ui", uischema.ActionEvent{
+	if err := host.DispatchActionForGeneration(context.Background(), "fixture.ui", doc1000.Generation, doc1000.SurfaceID, doc1000.SessionID, uischema.ActionEvent{
 		DocumentID: "live", Slot: uischema.SlotNativeSettings, Revision: 1000, ActionID: "save",
 		Values: map[string]json.RawMessage{"compact": json.RawMessage(`true`), "level": json.RawMessage(`"high"`)},
 	}); err != nil {
-		t.Fatalf("valid DispatchAction failed: %v", err)
+		t.Fatalf("valid DispatchActionForGeneration failed: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
-		cur, ok := batch.LookupCurrent("fixture.ui", "live")
+		cur, ok := batch.Lookup("fixture.ui", doc1000.Generation, doc1000.SurfaceID, doc1000.SessionID, "live")
 		return ok && cur.Revision == 1001
 	}, "plugin ui.action response published rev 1001")
 

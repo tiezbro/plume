@@ -104,7 +104,7 @@ type Config struct {
 
 	OnToolsSync        func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)
 	OnHostAction       func(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
-	OnUIHTMLPublish    func(pluginID string, body pluginapi.UIPublishBody)
+	OnUIHTMLPublish    func(pluginID, instanceGeneration string, body pluginapi.UIPublishBody)
 	OnServiceCall      func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
 	OnProviderChanged  func(pluginID string, body pluginapi.ProviderChangedBody)
 	OnStateSync        func(pluginID string, body pluginapi.StateSyncBody)
@@ -225,7 +225,7 @@ type Host struct {
 	capRouter          capgate.Router
 	onToolsSync        func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef)
 	onHostAction       func(ctx context.Context, pluginID string, req pluginapi.UIHostActionRequest) (json.RawMessage, error)
-	onUIHTMLPublish    func(pluginID string, body pluginapi.UIPublishBody)
+	onUIHTMLPublish    func(pluginID, instanceGeneration string, body pluginapi.UIPublishBody)
 	onServiceCall      func(ctx context.Context, caller capgate.CallerIdentity, req pluginapi.ServiceCallRequest) (pluginapi.ServiceCallResponse, error)
 	onProviderChanged  func(pluginID string, body pluginapi.ProviderChangedBody)
 	onStateSync        func(pluginID string, body pluginapi.StateSyncBody)

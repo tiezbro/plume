@@ -167,7 +167,7 @@ func TestChildSessionNativeViewRegistrationTabsLivePublishAndRPC(t *testing.T) {
 			{ID: "ban-comp", Tone: "info", Title: "选区上下文", Text: "auth.go:12-30"},
 		},
 	}
-	mgr.DispatchHTMLEvent("com.example.collab", mountReq.SurfaceID, "child_session.state", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.example.collab", mountReq.SurfaceID, "child_session.state", map[string]any{
 		"childSession": initialView,
 	})
 	tester.Advance(16 * time.Millisecond)
@@ -246,7 +246,7 @@ func TestChildSessionNativeViewRegistrationTabsLivePublishAndRPC(t *testing.T) {
 	updatedView.AboveComposerBanners = []pluginapi.ChildSessionBanner{
 		{ID: "ban-comp-2", Tone: "success", Title: "已回传主会话"},
 	}
-	mgr.DispatchHTMLEvent("com.example.collab", mountReq.SurfaceID, "child_session.state", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.example.collab", mountReq.SurfaceID, "child_session.state", map[string]any{
 		"childSession": updatedView,
 	})
 	tester.Advance(16 * time.Millisecond)
@@ -382,7 +382,7 @@ func TestChildSessionNativeViewProviderNativeReadOnlyAndEmptyState(t *testing.T)
 	}
 
 	// 1. 空态展示自定义标题、说明与动作按钮。
-	mgr.DispatchHTMLEvent("com.example.runner", mountReq.SurfaceID, "child_session.state", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.example.runner", mountReq.SurfaceID, "child_session.state", map[string]any{
 		"state": pluginapi.ChildSessionViewState{
 			EmptyTitle:       "暂无子任务",
 			EmptyDescription: "点击按钮派发外部引擎任务",
@@ -407,7 +407,7 @@ func TestChildSessionNativeViewProviderNativeReadOnlyAndEmptyState(t *testing.T)
 	mu.Unlock()
 
 	// 2. provider_native 且 SessionID == ""：渲染只读活动日志/产物/告警/错误卡片，绝不实例化 ChildPane 或 WebView。
-	mgr.DispatchHTMLEvent("com.example.runner", mountReq.SurfaceID, "child_session.state", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.example.runner", mountReq.SurfaceID, "child_session.state", map[string]any{
 		"childSession": pluginapi.ChildSessionViewState{
 			Mode:            pluginapi.ChildSessionModeReadOnlyDetail,
 			TaskID:          "task-ext-1",
@@ -450,7 +450,7 @@ func TestChildSessionNativeViewProviderNativeReadOnlyAndEmptyState(t *testing.T)
 	}
 
 	// 3. 活跃无日志外部引擎回退加载态与 slug 人性化名称 + 暗色主题热切换。
-	mgr.DispatchHTMLEvent("com.example.runner", mountReq.SurfaceID, "child_session.state", map[string]any{
+	dispatchTestNativeEvent(t, mgr, "com.example.runner", mountReq.SurfaceID, "child_session.state", map[string]any{
 		"childSession": pluginapi.ChildSessionViewState{
 			TaskID:    "task-ext-2",
 			SessionID: "",

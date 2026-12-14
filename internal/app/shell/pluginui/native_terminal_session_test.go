@@ -852,7 +852,7 @@ func (h *termSessionHarness) handleRPC(_ string, req pluginapi.UIRPCRequest) (pl
 		var in pluginapi.SSHUploadRequest
 		_ = json.Unmarshal(req.Args, &in)
 		snap, err := h.svc.StartUpload(context.Background(), h.lease, in.ConnectionID, in.LocalPath, in.RemoteDir, func(ts sshhost.TransferSnapshot) {
-			h.mgr.DispatchNativeViewEvent(h.lease.PluginID, req.SurfaceID, "transfer", map[string]any{
+			h.dispatchEvent(req.SurfaceID, "transfer", map[string]any{
 				"transfer": pluginapi.SSHTransferView{
 					TransferID: ts.TransferID, ConnectionID: ts.ConnectionID, Direction: string(ts.Direction),
 					LocalPath: ts.LocalPath, RemotePath: ts.RemotePath, BytesDone: ts.BytesDone,
@@ -875,7 +875,7 @@ func (h *termSessionHarness) handleRPC(_ string, req pluginapi.UIRPCRequest) (pl
 		var in pluginapi.SSHDownloadRequest
 		_ = json.Unmarshal(req.Args, &in)
 		snap, err := h.svc.StartDownload(context.Background(), h.lease, in.ConnectionID, in.RemotePath, in.LocalDir, func(ts sshhost.TransferSnapshot) {
-			h.mgr.DispatchNativeViewEvent(h.lease.PluginID, req.SurfaceID, "transfer", map[string]any{
+			h.dispatchEvent(req.SurfaceID, "transfer", map[string]any{
 				"transfer": pluginapi.SSHTransferView{
 					TransferID: ts.TransferID, ConnectionID: ts.ConnectionID, Direction: string(ts.Direction),
 					LocalPath: ts.LocalPath, RemotePath: ts.RemotePath, BytesDone: ts.BytesDone,
@@ -912,6 +912,25 @@ func (h *termSessionHarness) handleRPC(_ string, req pluginapi.UIRPCRequest) (pl
 	default:
 		return pluginapi.UIRPCResponse{}, nil
 	}
+}
+
+func (h *termSessionHarness) dispatchEvent(surfaceID, event string, payload any) bool {
+	sid := surfaceID
+	if sid == "" {
+		sid = externalSlotKey(h.lease.PluginID, "ssh-workspace")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	instGen, mountSeq, _, err := h.mgr.WaitSurfaceIdentity(ctx, h.lease.PluginID, sid)
+	if err != nil {
+		return false
+	}
+	return h.mgr.DispatchNativeViewEvent(h.lease.PluginID, instGen, pluginapi.UIPublishBody{
+		SurfaceID: sid,
+		MountSeq:  mountSeq,
+		Event:     event,
+		Payload:   mustJSONRaw(payload),
+	})
 }
 
 func (h *termSessionHarness) mountPage(t *testing.T, width, height float32) *ui.Tester {
@@ -1112,7 +1131,7 @@ func TestNativeTerminalSessionEditableApprovalCard(t *testing.T) {
 		return false
 	}, "pending approval creation")
 
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "approvals", map[string]any{
+	h.dispatchEvent("", "approvals", map[string]any{
 		"approvals": []pluginapi.SSHApprovalView{{
 			ApprovalID:   pending.ApprovalID,
 			ConnectionID: connID,
@@ -1359,7 +1378,7 @@ func TestNativeTerminalSessionVisibilityHideShowAndUnmount(t *testing.T) {
 	}
 
 	// 推送 MetricsPaused=true，验证指标栏显示暂停状态。
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "metrics", map[string]any{"metricsPaused": true})
+	h.dispatchEvent("", "metrics", map[string]any{"metricsPaused": true})
 	waitNativeCond(t, tt, h.wake, func() bool {
 		return tt.HasText(locales.SshMetricsPaused())
 	}, "metrics paused indicator")
@@ -1554,7 +1573,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 		t.Fatalf("Connect 1: %v", err)
 	}
 	snap1 := sess1.Snapshot()
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.connected", map[string]any{
+	h.dispatchEvent("", "terminal_session.connected", map[string]any{
 		"activeConnectionId": snap1.ConnectionID,
 		"session": pluginapi.SSHConnectionRef{
 			ConnectionID: snap1.ConnectionID, HostID: snap1.HostID, HostName: snap1.Name,
@@ -1572,7 +1591,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 	}
 
 	// 2. eventHostKeyUnknown：嵌套 hostKeyUnknown 弹出 TOFU 横幅；eventHostKeyTrusted（clearTofu）立即清除且不重弹。
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.host_key_unknown", map[string]any{
+	h.dispatchEvent("", "terminal_session.host_key_unknown", map[string]any{
 		"hostKeyUnknown": pluginapi.SSHTrustHostKeyRequest{
 			HostID: hostID, Addr: h.srv.addr, KeyType: "ssh-ed25519", Fingerprint: "SHA256:test-tofu-fp",
 		},
@@ -1584,7 +1603,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 	h.mu.Lock()
 	stateBeforeTrust := h.stateCalls
 	h.mu.Unlock()
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.host_key_trusted", map[string]any{
+	h.dispatchEvent("", "terminal_session.host_key_trusted", map[string]any{
 		"clearTofu": true,
 		"refresh":   true,
 	})
@@ -1600,7 +1619,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 	connectsBeforeRemove := h.connectCalls
 	stateBeforeRemove := h.stateCalls
 	h.mu.Unlock()
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.host_removed", map[string]any{
+	h.dispatchEvent("", "terminal_session.host_removed", map[string]any{
 		"hostId":  "deleted-host-999",
 		"refresh": true,
 	})
@@ -1621,7 +1640,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 		t.Fatalf("Connect 2: %v", err)
 	}
 	snap2 := sess2.Snapshot()
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.focus_session", map[string]any{
+	h.dispatchEvent("", "terminal_session.focus_session", map[string]any{
 		"activeConnectionId": snap2.ConnectionID,
 		"refresh":            true,
 	})
@@ -1649,7 +1668,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 	h.mu.Lock()
 	h.customTransfers = []pluginapi.SSHTransferView{pubTransfer}
 	h.mu.Unlock()
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.transfer_updated", map[string]any{
+	h.dispatchEvent("", "terminal_session.transfer_updated", map[string]any{
 		"transfer": pubTransfer,
 		"refresh":  true,
 	})
@@ -1664,7 +1683,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 	if err := os.WriteFile(filepath.Join(h.srv.sftpRoot, "renamed.txt"), []byte("beta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.sftp_changed", map[string]any{
+	h.dispatchEvent("", "terminal_session.sftp_changed", map[string]any{
 		"connectionId": snap2.ConnectionID,
 		"sftpRefresh":  true,
 		"refresh":      true,
@@ -1676,7 +1695,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 		return reloaded && tt.HasText("renamed.txt")
 	}, "eventSFTPChanged directory reload")
 
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.transfer_cancelled", map[string]any{
+	h.dispatchEvent("", "terminal_session.transfer_cancelled", map[string]any{
 		"transferId": "xf-pub-1",
 		"refresh":    true,
 	})
@@ -1689,7 +1708,7 @@ func TestNativeTerminalSessionOpsSSHPublishEventsAndStaleSessionCleanup(t *testi
 	// 6. eventDisconnected + 全会话断开后 loadState 清空过期 ActiveConnectionID，恢复空态占位并释放读泵。
 	_ = h.svc.Disconnect(h.lease, snap1.ConnectionID)
 	_ = h.svc.Disconnect(h.lease, snap2.ConnectionID)
-	h.mgr.DispatchNativeViewEvent(h.lease.PluginID, "", "terminal_session.disconnected", map[string]any{
+	h.dispatchEvent("", "terminal_session.disconnected", map[string]any{
 		"disconnectedConnectionId": snap2.ConnectionID,
 		"refresh":                  true,
 	})
