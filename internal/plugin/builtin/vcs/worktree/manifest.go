@@ -18,6 +18,8 @@ const (
 	ComposerChipSlotID = "worktree_chip"
 	// DeleteNoteSlotID 为删除会话前的脏树/未合并风险提示槽位 ID。
 	DeleteNoteSlotID = "delete_note"
+	// EventWorktreeChanged 为面向已挂载原生工作树视图的增量重查通知事件主题。
+	EventWorktreeChanged = "worktree.changed"
 )
 
 const (
@@ -121,6 +123,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			pluginapi.EventSessionClosed,
 			pluginapi.EventSessionArchived,
 			pluginapi.EventSessionDeleted,
+			pluginapi.EventSessionStopped,
 			pluginapi.EventTurnFinished,
 		},
 		UISlots: []pluginapi.UISlotDecl{

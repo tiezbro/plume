@@ -71,7 +71,8 @@ func (s *scheduledService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCR
 }
 
 func (s *scheduledService) handleListRPC(ctx context.Context, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
-	tasks, err := s.refreshAndSync(ctx, host, false)
+	// 因为 scheduled.list 是纯读快照操作，所以绝不触发新一轮 scheduled.changed 通知以防刷新死循环。
+	tasks, _, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
@@ -95,9 +96,12 @@ func (s *scheduledService) handleSaveRPC(ctx context.Context, rawArgs json.RawMe
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, err := s.refreshAndSync(ctx, host, false)
+	tasks, changed, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
+	}
+	if changed || (!saveReq.MarkAllSeen && !saveReq.MarkSeen) || res.MarkedCount > 0 {
+		s.notifyMountedPagesChanged(ctx, host)
 	}
 	return s.encodeMutationResponse(host, map[string]any{
 		"task":        res.Task,
@@ -118,10 +122,11 @@ func (s *scheduledService) handleRemoveRPC(ctx context.Context, rawArgs json.Raw
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, err := s.refreshAndSync(ctx, host, false)
+	tasks, _, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
+	s.notifyMountedPagesChanged(ctx, host)
 	return s.encodeMutationResponse(host, map[string]any{
 		"ok":     res.OK,
 		"taskId": res.TaskID,
@@ -141,10 +146,11 @@ func (s *scheduledService) handleRunNowRPC(ctx context.Context, rawArgs json.Raw
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, err := s.refreshAndSync(ctx, host, false)
+	tasks, _, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
+	s.notifyMountedPagesChanged(ctx, host)
 	return s.encodeMutationResponse(host, map[string]any{
 		"task":      res.Task,
 		"sessionId": res.SessionID,
@@ -186,9 +192,12 @@ func (s *scheduledService) handleMarkSeenRPC(ctx context.Context, rawArgs json.R
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, err := s.refreshAndSync(ctx, host, false)
+	tasks, changed, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
+	}
+	if res.MarkedCount > 0 || changed {
+		s.notifyMountedPagesChanged(ctx, host)
 	}
 	return s.encodeMutationResponse(host, map[string]any{
 		"task":        res.Task,
@@ -205,9 +214,12 @@ func (s *scheduledService) handleMarkAllSeenRPC(ctx context.Context, host *plugi
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	tasks, err := s.refreshAndSync(ctx, host, false)
+	tasks, changed, err := s.refreshAndSync(ctx, host, false)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
+	}
+	if res.MarkedCount > 0 || changed {
+		s.notifyMountedPagesChanged(ctx, host)
 	}
 	return s.encodeMutationResponse(host, map[string]any{
 		"markedCount": res.MarkedCount,
@@ -261,11 +273,15 @@ func (s *scheduledService) handleOpenSessionRPC(ctx context.Context, req plugina
 		s.mu.Unlock()
 	}
 	if taskID != "" {
-		if _, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
+		if res, err := host.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
 			Task:     pluginapi.ScheduledTask{ID: taskID},
 			MarkSeen: true,
 		}); err == nil {
-			_, _ = s.refreshAndSync(ctx, host, false)
+			// 会话已成功打开且标已读落盘，快照刷新失败不影响已完成的跳转响应。
+			_, changed, _ := s.refreshAndSync(ctx, host, false)
+			if res.MarkedCount > 0 || changed {
+				s.notifyMountedPagesChanged(ctx, host)
+			}
 		}
 	}
 	return encodeJSONResult(map[string]any{
@@ -315,7 +331,7 @@ func (s *scheduledService) handleSlotInvokeRPC(ctx context.Context, req pluginap
 				return pluginapi.UIRPCResponse{}, err
 			}
 		} else {
-			_, _ = s.refreshAndSync(ctx, host, false)
+			_, _, _ = s.refreshAndSync(ctx, host, false)
 		}
 		return encodeJSONResult(map[string]any{"ok": true, "actionId": actionID, "pageId": RailPageID})
 	case actionCheckDue, "check":
@@ -331,7 +347,7 @@ func (s *scheduledService) handleSlotInvokeRPC(ctx context.Context, req pluginap
 		rawTaskID, _ := json.Marshal(map[string]string{"taskId": taskID})
 		return s.handleRunNowRPC(ctx, rawTaskID, host)
 	case "refresh", "":
-		tasks, err := s.refreshAndSync(ctx, host, false)
+		tasks, _, err := s.refreshAndSync(ctx, host, false)
 		if err != nil {
 			return pluginapi.UIRPCResponse{}, err
 		}

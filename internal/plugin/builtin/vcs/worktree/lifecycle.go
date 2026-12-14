@@ -6,12 +6,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
+
+type worktreeChangedPayload struct {
+	SessionID string `json:"sessionId,omitempty"`
+	ProjectID string `json:"projectId,omitempty"`
+	Running   *bool  `json:"running,omitempty"`
+	Archived  *bool  `json:"archived,omitempty"`
+}
+
+type worktreeChangedOpts struct {
+	notifySettings bool
+	sessionID      string
+	projectID      string
+	running        *bool
+	archived       *bool
+}
 
 func (s *worktreeService) handleHookEvent(ctx context.Context, ev pluginapi.HookEvent) error {
 	if err := s.waitReady(ctx); err != nil {
@@ -40,13 +56,32 @@ func (s *worktreeService) handleLifecycleEvent(ctx context.Context, eventName, s
 		s.activeSessionID = sid
 		noteMounted := s.deleteNoteMounted[sid]
 		s.mu.Unlock()
-		return s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted})
+		if err := s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
+			return err
+		}
+		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid})
+		return nil
+
+	case "turn.started":
+		running := true
+		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid, running: &running})
+		return nil
 
 	case string(pluginapi.EventTurnFinished):
 		s.mu.Lock()
 		noteMounted := s.deleteNoteMounted[sid]
 		s.mu.Unlock()
-		return s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted})
+		if err := s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
+			return err
+		}
+		running := false
+		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, running: &running})
+		return nil
+
+	case string(pluginapi.EventSessionStopped):
+		running := false
+		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid, running: &running})
+		return nil
 
 	case string(pluginapi.EventSessionArchived):
 		return s.handleArchivedEvent(ctx, h, sid, payload)
@@ -92,6 +127,7 @@ func (s *worktreeService) handleArchivedEvent(ctx context.Context, h *pluginsdk.
 			_ = s.publishSettings(ctx, h)
 		}
 	}
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, archived: &archived})
 	return nil
 }
 
@@ -112,6 +148,8 @@ func (s *worktreeService) handleClosedEvent(ctx context.Context, h *pluginsdk.Ho
 	if wasNote {
 		_ = s.clearSessionDeleteNote(ctx, h, sid)
 	}
+	running := false
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid, running: &running})
 	return nil
 }
 
@@ -139,7 +177,12 @@ func (s *worktreeService) handleDeletedEvent(ctx context.Context, h *pluginsdk.H
 			s.applyListSnapshot(listResp, false)
 		}
 	}
-	return s.publishSettings(ctx, h)
+	if err := s.publishSettings(ctx, h); err != nil {
+		return err
+	}
+	running := false
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, running: &running})
+	return nil
 }
 
 func removeManagedItemBySession(items []pluginapi.WorktreeManagedItem, sid string) []pluginapi.WorktreeManagedItem {
@@ -391,4 +434,86 @@ func (s *worktreeService) notifyHost(ctx context.Context, host *pluginsdk.Host, 
 		Kind:    uischema.HostActionNotify,
 		Payload: payload,
 	})
+}
+
+// emitWorktreeChanged 仅向相关已挂载原生表面（带正 MountSeq）定向发送 worktree.changed 重查通知，
+// 保持 publishMu -> mu 锁序且不干扰未带 MountSeq 的旧声明式槽位。
+func (s *worktreeService) emitWorktreeChanged(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	opts worktreeChangedOpts,
+) {
+	h := s.resolveHost(host)
+	if h == nil {
+		return
+	}
+	sid := strings.TrimSpace(opts.sessionID)
+	pid := strings.TrimSpace(opts.projectID)
+
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+
+	s.mu.Lock()
+	targets := s.matchMountedSurfacesLocked(opts.notifySettings, sid, pid)
+	s.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	payload, err := json.Marshal(worktreeChangedPayload{
+		SessionID: sid,
+		ProjectID: pid,
+		Running:   opts.running,
+		Archived:  opts.archived,
+	})
+	if err != nil {
+		return
+	}
+	for _, ms := range targets {
+		s.revs[ms.surfaceID]++
+		// 增量重查通知属尽力推送，单个表面投递失败不阻断其余表面或已提交的业务操作结果。
+		_ = h.PublishUI(ctx, pluginapi.UIPublishBody{
+			SurfaceID: ms.surfaceID,
+			SlotID:    ms.slotID,
+			MountSeq:  ms.mountSeq,
+			Revision:  s.revs[ms.surfaceID],
+			Event:     EventWorktreeChanged,
+			Payload:   payload,
+		})
+	}
+}
+
+func (s *worktreeService) matchMountedSurfacesLocked(notifySettings bool, sid, pid string) []mountedSurface {
+	if len(s.mountedSurfaces) == 0 {
+		return nil
+	}
+	matched := make([]mountedSurface, 0, len(s.mountedSurfaces))
+	for _, ms := range s.mountedSurfaces {
+		if ms.mountSeq == 0 || ms.surfaceID == "" {
+			continue
+		}
+		switch ms.kind {
+		case pluginapi.UISlotNativeSettings:
+			if notifySettings {
+				matched = append(matched, ms)
+			}
+		case pluginapi.UISlotComposerChip:
+			switch {
+			case sid != "":
+				if ms.sessionID == sid {
+					matched = append(matched, ms)
+				}
+			case pid != "":
+				if ms.projectID == pid ||
+					(ms.sessionID != "" && strings.TrimSpace(s.statuses[ms.sessionID].ProjectID) == pid) ||
+					(ms.sessionID == "" && ms.projectID == "") {
+					matched = append(matched, ms)
+				}
+			}
+		}
+	}
+	slices.SortFunc(matched, func(a, b mountedSurface) int {
+		return strings.Compare(a.surfaceID, b.surfaceID)
+	})
+	return matched
 }

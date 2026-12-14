@@ -28,33 +28,43 @@ type reviewService struct {
 	readyOnce sync.Once
 	readyCh   chan struct{}
 
-	// 锁序：settingsMu（串行化 KV 写盘）-> opMu（串行化内存状态更新与递增 revision 的 ui.publish）。
+	// 锁序：settingsMu（串行化 KV 写盘）-> opMu（串行化内存状态更新与递增 revision 的 ui.publish）；
+	// mountMu 为独立叶子锁，仅短持保护 mountedSurfaces 与 unmountCount，严禁持锁做任何网络/宿主 I/O。
 	settingsMu sync.Mutex
 	opMu       sync.Mutex
+	mountMu    sync.Mutex
 
-	host           *pluginsdk.Host
-	locale         string
-	settings       Settings
-	briefs         map[string]BriefDetails
-	publishedItems map[string]string // sessionID -> StartPaneItem ID
-	revs           map[string]uint64
+	host            *pluginsdk.Host
+	locale          string
+	settings        Settings
+	briefs          map[string]BriefDetails
+	publishedItems  map[string]string // sessionID -> StartPaneItem ID
+	revs            map[string]uint64
+	mountedSurfaces map[string]mountedSurface
+	unmountCount    uint64
 }
 
 // NewServer 构造发行身份参数化的代码审阅纯契约插件服务端与对应 v2 清单。
 // 首次激活时若插件 KV 无历史记录且 legacySeed 非空，将一次性迁移 legacySeed 写入 KV 并生效。
 func NewServer(id pluginapi.Identity, legacySeed *Settings) (*pluginsdk.Server, pluginapi.Manifest) {
+	srv, manifest, _ := newServerWithService(id, legacySeed)
+	return srv, manifest
+}
+
+func newServerWithService(id pluginapi.Identity, legacySeed *Settings) (*pluginsdk.Server, pluginapi.Manifest, *reviewService) {
 	normID := normalizeIdentity(id)
 	manifest := buildManifest(normID)
 	srv := pluginsdk.New(normID)
 
 	svc := &reviewService{
-		legacySeed:     cloneSettingsPtr(legacySeed),
-		readyCh:        make(chan struct{}),
-		locale:         srv.Locale(),
-		settings:       Settings{DefaultEffort: DefaultEffort},
-		briefs:         make(map[string]BriefDetails),
-		publishedItems: make(map[string]string),
-		revs:           make(map[string]uint64),
+		legacySeed:      cloneSettingsPtr(legacySeed),
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		settings:        Settings{DefaultEffort: DefaultEffort},
+		briefs:          make(map[string]BriefDetails),
+		publishedItems:  make(map[string]string),
+		revs:            make(map[string]uint64),
+		mountedSurfaces: make(map[string]mountedSurface),
 	}
 
 	// 以下注册在未启动的新 Server 上仅校验静态非空回调与预校验 Schema，恒定成功。
@@ -66,11 +76,12 @@ func NewServer(id pluginapi.Identity, legacySeed *Settings) (*pluginsdk.Server, 
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleHookEvent)
 	_ = srv.OnSessionEvent(svc.handleSessionEvent)
 	_ = srv.OnUIMount(svc.handleUIMount)
+	_ = srv.OnUIUnmount(svc.handleUIUnmount)
 	_ = srv.OnUIAction(svc.handleUIAction)
 	_ = srv.OnUIRPC(svc.handleUIRPC)
 	_ = srv.OnLocaleChanged(svc.handleLocaleChanged)
 
-	return srv, manifest
+	return srv, manifest, svc
 }
 
 // ContractSpec 返回便于应用壳层零 pluginsdk 导入装配的内置契约插件清单与双向流运行器。
@@ -135,21 +146,6 @@ func (s *reviewService) waitReady(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (s *reviewService) handleUIMount(ctx context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
-	if err := s.waitReady(ctx); err != nil {
-		return err
-	}
-	if req.Kind != pluginapi.UISlotNativeSettings {
-		return nil
-	}
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	if s.host == nil && host != nil {
-		s.host = host
-	}
-	return s.publishSettingsLocked(ctx, host)
 }
 
 func (s *reviewService) handleLocaleChanged(ctx context.Context, locale string, host *pluginsdk.Host) error {

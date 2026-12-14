@@ -56,6 +56,7 @@ func (s *worktreeService) execSaveConfig(
 	if err := s.publishSettings(ctx, h); err != nil {
 		return pluginapi.WorktreeConfigResponse{}, err
 	}
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true})
 	if err := s.notifyHost(ctx, h, "success", txt.toastConfigSaved, resp.ResolvedRootDir); err != nil {
 		return pluginapi.WorktreeConfigResponse{}, err
 	}
@@ -101,6 +102,7 @@ func (s *worktreeService) execClean(
 		if wasNote {
 			_ = s.clearSessionDeleteNote(ctx, h, cleanSID)
 		}
+		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: cleanSID})
 	}
 
 	if listResp, listErr := h.Worktree().List(ctx, pluginapi.WorktreeListRequest{Refresh: true}); listErr == nil {
@@ -109,6 +111,7 @@ func (s *worktreeService) execClean(
 	if err := s.publishSettings(ctx, h); err != nil {
 		return pluginapi.WorktreeCleanResponse{}, err
 	}
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true})
 
 	toastMsg := txt.toastCleanResult(len(resp.CleanedSessionIDs), resp.SkippedDirty, resp.SkippedActive)
 	if err := s.notifyHost(ctx, h, "success", toastMsg, ""); err != nil {
@@ -216,6 +219,7 @@ func (s *worktreeService) execSetProjectPick(
 	s.mu.Lock()
 	s.projectPicks[resp.ProjectID] = resp.Enabled
 	s.mu.Unlock()
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{projectID: resp.ProjectID})
 
 	title := txt.toastPickDisabled
 	if resp.Enabled {
@@ -248,7 +252,15 @@ func (s *worktreeService) execStatus(
 	if err != nil {
 		return pluginapi.WorktreeStatusResponse{}, err
 	}
-	sid = firstNonEmpty(sid, ar.sessionID)
+	sid = strings.TrimSpace(sid)
+	reqSID := strings.TrimSpace(ar.sessionID)
+	if !s.isSettingsSurface(ar.slotID) && sid != "" && reqSID != "" && sid != reqSID {
+		return pluginapi.WorktreeStatusResponse{}, pluginapi.NewError(
+			pluginapi.CodeInvalidArgument,
+			"sessionId mismatch between request scope and arguments",
+		)
+	}
+	sid = firstNonEmpty(sid, reqSID)
 	if sid == "" && strings.TrimSpace(pid) == "" {
 		sid = s.resolveTargetSession("")
 	}
@@ -289,7 +301,11 @@ func (s *worktreeService) execMerge(
 		return pluginapi.WorktreeMergeResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
 	txt := textsForLocale(s.currentLocale(h))
-	sid := s.resolveActionSession(ar)
+	sid, err := s.resolveActionSession(ar)
+	if err != nil {
+		_ = s.notifyHost(ctx, h, "error", txt.toastMergeFailed, err.Error())
+		return pluginapi.WorktreeMergeResponse{}, err
+	}
 	if sid == "" {
 		err := pluginapi.NewError(pluginapi.CodeInvalidArgument, "merge requires non-empty sessionId")
 		_ = s.notifyHost(ctx, h, "error", txt.toastMergeFailed, err.Error())
@@ -304,6 +320,7 @@ func (s *worktreeService) execMerge(
 	}
 
 	s.refreshAfterSessionMutation(ctx, h, sid)
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid})
 
 	level, msg := describeMergeToast(txt, resp)
 	if err := s.notifyHost(ctx, h, level, msg, ""); err != nil {
@@ -323,7 +340,11 @@ func (s *worktreeService) execSync(
 		return pluginapi.WorktreeSyncResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
 	txt := textsForLocale(s.currentLocale(h))
-	sid := s.resolveActionSession(ar)
+	sid, err := s.resolveActionSession(ar)
+	if err != nil {
+		_ = s.notifyHost(ctx, h, "error", txt.toastSyncFailed, err.Error())
+		return pluginapi.WorktreeSyncResponse{}, err
+	}
 	if sid == "" {
 		err := pluginapi.NewError(pluginapi.CodeInvalidArgument, "sync requires non-empty sessionId")
 		_ = s.notifyHost(ctx, h, "error", txt.toastSyncFailed, err.Error())
@@ -350,6 +371,7 @@ func (s *worktreeService) execSync(
 	}
 
 	s.refreshAfterSessionMutation(ctx, h, sid)
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid})
 
 	level, msg := describeSyncToast(txt, resp)
 	if err := s.notifyHost(ctx, h, level, msg, ""); err != nil {
@@ -369,7 +391,11 @@ func (s *worktreeService) execRemove(
 		return pluginapi.WorktreeRemoveResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
 	txt := textsForLocale(s.currentLocale(h))
-	sid := s.resolveActionSession(ar)
+	sid, err := s.resolveActionSession(ar)
+	if err != nil {
+		_ = s.notifyHost(ctx, h, "error", txt.toastRemoveFailed, err.Error())
+		return pluginapi.WorktreeRemoveResponse{}, err
+	}
 	if sid == "" {
 		err := pluginapi.NewError(pluginapi.CodeInvalidArgument, "remove requires non-empty sessionId")
 		_ = s.notifyHost(ctx, h, "error", txt.toastRemoveFailed, err.Error())
@@ -420,6 +446,7 @@ func (s *worktreeService) execRemove(
 		s.applyListSnapshot(listResp, false)
 	}
 	_ = s.publishSettings(ctx, h)
+	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid})
 
 	okTitle := txt.toastRemoveSuccess
 	if clearOnly {
@@ -465,15 +492,42 @@ func (s *worktreeService) refreshAfterSessionMutation(ctx context.Context, h *pl
 	}
 }
 
-func (s *worktreeService) resolveActionSession(ar actionRequest) string {
-	if explicit, _, err := readStringValue(ar.values, "sessionId", "session_id"); err == nil && strings.TrimSpace(explicit) != "" {
-		return strings.TrimSpace(explicit)
+func (s *worktreeService) resolveActionSession(ar actionRequest) (string, error) {
+	explicit, _, err := readStringValue(ar.values, "sessionId", "session_id")
+	if err != nil {
+		return "", err
+	}
+	explicit = strings.TrimSpace(explicit)
+	reqSID := strings.TrimSpace(ar.sessionID)
+	// I24：会话级命令以 req.SessionID 绑定，二者并存时必须相等；全局设置页按选中记录的 args.sessionId 定位。
+	if !s.isSettingsSurface(ar.slotID) && explicit != "" && reqSID != "" && explicit != reqSID {
+		return "", pluginapi.NewError(
+			pluginapi.CodeInvalidArgument,
+			"sessionId mismatch between request scope and arguments",
+		)
+	}
+	if explicit != "" {
+		return explicit, nil
 	}
 	s.mu.Lock()
 	bound := s.pageBindings[strings.TrimSpace(ar.actionID)]
 	active := s.activeSessionID
 	s.mu.Unlock()
-	return firstNonEmpty(bound, ar.sessionID, active)
+	return firstNonEmpty(bound, reqSID, active), nil
+}
+
+func (s *worktreeService) isSettingsSurface(surfaceOrSlotID string) bool {
+	id := strings.TrimSpace(surfaceOrSlotID)
+	if id == "" {
+		return false
+	}
+	if id == SettingsSlotID || strings.HasSuffix(id, ":"+SettingsSlotID) {
+		return true
+	}
+	s.mu.Lock()
+	ms, ok := s.mountedSurfaces[id]
+	s.mu.Unlock()
+	return ok && ms.kind == pluginapi.UISlotNativeSettings
 }
 
 func describeMergeToast(txt worktreeTexts, resp pluginapi.WorktreeMergeResponse) (level, title string) {

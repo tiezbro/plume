@@ -37,7 +37,10 @@ type mountedCardState struct {
 	SurfaceID string
 	SlotID    string
 	SessionID string
+	MountSeq  uint64
 	Ctx       mountCardContext
+	mountCtx  context.Context
+	cancel    context.CancelFunc
 }
 
 type sessionsService struct {
@@ -49,27 +52,35 @@ type sessionsService struct {
 	publishMu sync.Mutex
 	mu        sync.Mutex
 
-	host           *pluginsdk.Host
-	locale         string
-	settingsActive bool
-	sentOrder      []string
-	sentCache      map[string]sentLetterRecord
-	mountedCards   map[string]mountedCardState
-	revs           map[string]uint64
+	host            *pluginsdk.Host
+	locale          string
+	settingsActive  bool
+	sentOrder       []string
+	sentCache       map[string]sentLetterRecord
+	mountedCards    map[string]mountedCardState
+	mountedSettings map[string]mountedSettingsSurface
+	unmountCount    uint64
+	revs            map[string]uint64
 }
 
 // NewServer 构造发行身份参数化的 plume.sessions 纯契约插件服务端与对应 v2 清单。
 func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
+	srv, manifest, _ := newServerWithService(id)
+	return srv, manifest
+}
+
+func newServerWithService(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest, *sessionsService) {
 	normID := normalizeIdentity(id)
 	manifest := buildManifest(normID)
 	srv := pluginsdk.New(normID)
 
 	svc := &sessionsService{
-		readyCh:      make(chan struct{}),
-		locale:       srv.Locale(),
-		sentCache:    make(map[string]sentLetterRecord),
-		mountedCards: make(map[string]mountedCardState),
-		revs:         make(map[string]uint64),
+		readyCh:         make(chan struct{}),
+		locale:          srv.Locale(),
+		sentCache:       make(map[string]sentLetterRecord),
+		mountedCards:    make(map[string]mountedCardState),
+		mountedSettings: make(map[string]mountedSettingsSurface),
+		revs:            make(map[string]uint64),
 	}
 
 	// 以下注册项均使用静态有效标识符与非空回调，在未启动的新 Server 上恒定成功。
@@ -86,7 +97,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), svc.handleLifecycleHook)
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleLifecycleHook)
 
-	return srv, manifest
+	return srv, manifest, svc
 }
 
 // ContractSpec 返回便于应用壳层零 pluginsdk 导入装配的内置契约插件清单与双向流运行器。
@@ -228,57 +239,7 @@ func (s *sessionsService) handleModelContextIntercept(
 	return pluginapi.HookInterceptResponse{Patch: rawPatch}, nil
 }
 
-// --- UI 挂载、卸载、RPC、事件与语言切换 ---
-
-func (s *sessionsService) handleUIMount(ctx context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
-	if err := s.waitReady(ctx); err != nil {
-		return err
-	}
-	targetHost := s.currentHost(host)
-
-	switch {
-	case req.Kind == pluginapi.UISlotNativeSettings || req.SlotID == SettingsSlotID:
-		s.mu.Lock()
-		s.settingsActive = true
-		s.mu.Unlock()
-		return s.refreshAndPublishSettings(ctx, targetHost)
-
-	case req.Kind == pluginapi.UISlotToolCard || req.SlotID == SendMessageCardSlotID:
-		cardCtx := parseMountCardContext(req.Context)
-		if cardCtx.FromSession == "" {
-			cardCtx.FromSession = strings.TrimSpace(req.SessionID)
-		}
-		if cached, ok := s.lookupSentLetter(cardCtx.LetterID); ok {
-			cardCtx = mergeMountWithCache(cardCtx, cached)
-		}
-		slotID := firstNonEmpty(req.SlotID, SendMessageCardSlotID)
-		state := mountedCardState{
-			SurfaceID: req.SurfaceID,
-			SlotID:    slotID,
-			SessionID: strings.TrimSpace(req.SessionID),
-			Ctx:       cardCtx,
-		}
-		s.mu.Lock()
-		s.mountedCards[req.SurfaceID] = state
-		s.mu.Unlock()
-
-		return s.refreshAndPublishCard(ctx, targetHost, state)
-
-	default:
-		return nil
-	}
-}
-
-func (s *sessionsService) handleUIUnmount(_ context.Context, body pluginapi.UIUnmountBody, _ *pluginsdk.Host) error {
-	sid := strings.TrimSpace(body.SurfaceID)
-	if sid == "" {
-		return nil
-	}
-	s.mu.Lock()
-	delete(s.mountedCards, sid)
-	s.mu.Unlock()
-	return nil
-}
+// --- UI RPC、事件与语言切换（OnUIMount/OnUIUnmount 见 ui_lifecycle.go） ---
 
 func (s *sessionsService) handleUIRPC(
 	ctx context.Context,
@@ -416,12 +377,18 @@ func (s *sessionsService) refreshAndPublishCard(ctx context.Context, host *plugi
 	if host == nil {
 		return nil
 	}
+	workCtx, stop := mergeCancelContext(ctx, state.mountCtx)
+	defer stop()
+
 	cardCtx := state.Ctx
 	if cardCtx.LetterID != "" {
-		res, err := host.PeerSessions().Receipts(ctx, pluginapi.PeerReceiptsRequest{
+		res, err := host.PeerSessions().Receipts(workCtx, pluginapi.PeerReceiptsRequest{
 			SessionID: state.SessionID,
 			LetterIDs: []string{cardCtx.LetterID},
 		})
+		if workCtx.Err() != nil {
+			return nil
+		}
 		if err == nil {
 			for _, rec := range res.Receipts {
 				if strings.TrimSpace(rec.LetterID) == cardCtx.LetterID {
@@ -452,10 +419,12 @@ func (s *sessionsService) refreshAndPublishCard(ctx context.Context, host *plugi
 	}
 
 	s.mu.Lock()
-	if _, stillMounted := s.mountedCards[state.SurfaceID]; stillMounted {
-		state.Ctx = cardCtx
-		s.mountedCards[state.SurfaceID] = state
+	if !s.isCardMountActiveLocked(state.SurfaceID, state.MountSeq) {
+		s.mu.Unlock()
+		return nil
 	}
+	state.Ctx = cardCtx
+	s.mountedCards[state.SurfaceID] = state
 	locale := s.locale
 	s.mu.Unlock()
 
@@ -486,13 +455,18 @@ func (s *sessionsService) refreshAndPublishCard(ctx context.Context, host *plugi
 	defer s.publishMu.Unlock()
 
 	s.mu.Lock()
+	if !s.isCardMountActiveLocked(state.SurfaceID, state.MountSeq) {
+		s.mu.Unlock()
+		return nil
+	}
 	s.revs[state.SurfaceID]++
 	rev := s.revs[state.SurfaceID]
 	s.mu.Unlock()
 
-	return host.PublishUI(ctx, pluginapi.UIPublishBody{
+	return host.PublishUI(workCtx, pluginapi.UIPublishBody{
 		SurfaceID: state.SurfaceID,
 		SlotID:    state.SlotID,
+		MountSeq:  state.MountSeq,
 		Revision:  rev,
 		Event:     summaryCardUpdateEvt,
 		Payload:   rawPayload,

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -30,9 +31,27 @@ const (
 	sessionMaxPages    = 100
 )
 
+type mountedUsageSurface struct {
+	surfaceID string
+	slotID    string
+	kind      pluginapi.UISlotKind
+	sessionID string
+	mountSeq  uint64
+	mountedAt time.Time
+	ctx       context.Context
+	cancel    context.CancelFunc
+}
+
 type usageService struct {
 	nowFn func() time.Time
 	loc   *time.Location
+
+	mu           sync.Mutex
+	host         *pluginsdk.Host
+	surfaces     map[string]*mountedUsageSurface
+	unmountedSeq map[string]uint64
+	mountCount   int
+	unmountCount int
 }
 
 // NewServer 构造发行身份参数化的使用统计纯契约服务端、完整 v2 清单与只读嵌入 UI 文件系统。
@@ -52,6 +71,11 @@ func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Conte
 }
 
 func newServerWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest, fs.FS) {
+	srv, manifest, uiFS, _ := newServerAndServiceWithClock(id, nowFn, loc)
+	return srv, manifest, uiFS
+}
+
+func newServerAndServiceWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time.Location) (*pluginsdk.Server, pluginapi.Manifest, fs.FS, *usageService) {
 	norm := normalizeIdentity(id)
 	manifest, uiFS, err := BuildManifest(norm)
 	if err != nil {
@@ -64,12 +88,23 @@ func newServerWithClock(id pluginapi.Identity, nowFn func() time.Time, loc *time
 		loc = time.Local
 	}
 
-	svc := &usageService{nowFn: nowFn, loc: loc}
+	svc := &usageService{
+		nowFn:        nowFn,
+		loc:          loc,
+		surfaces:     map[string]*mountedUsageSurface{},
+		unmountedSeq: map[string]uint64{},
+	}
 	srv := pluginsdk.New(norm)
+	if err := srv.OnUIMount(svc.handleUIMount); err != nil {
+		panic("usage: register ui.mount handler failed: " + err.Error())
+	}
+	if err := srv.OnUIUnmount(svc.handleUIUnmount); err != nil {
+		panic("usage: register ui.unmount handler failed: " + err.Error())
+	}
 	if err := srv.OnUIRPC(svc.handleUIRPC); err != nil {
 		panic("usage: register ui.rpc handler failed: " + err.Error())
 	}
-	return srv, manifest, uiFS
+	return srv, manifest, uiFS, svc
 }
 
 type queryRPCRequest struct {
@@ -123,11 +158,159 @@ type exportCSVRPCResponse struct {
 	Size     int64  `json:"size"`
 }
 
+// handleUIMount 校验使用统计设置槽位并按 (surfaceID, mountSeq) 登记活跃挂载状态。
+// 重挂同表面时会释放旧挂载上下文以取消陈旧在途查询；落后于当前或已卸载序号的迟到挂载会被幂等忽略。
+func (s *usageService) handleUIMount(_ context.Context, req pluginapi.UIMountRequest, host *pluginsdk.Host) error {
+	surfaceID := strings.TrimSpace(req.SurfaceID)
+	if surfaceID == "" {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "surfaceId is required")
+	}
+	if req.Kind != pluginapi.UISlotSettings {
+		return pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unsupported ui slot kind %q", req.Kind))
+	}
+	slotID := strings.TrimSpace(req.SlotID)
+	if slotID != "" && slotID != SettingsSlotID {
+		return pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unknown ui slot %q", slotID))
+	}
+	if slotID == "" {
+		slotID = SettingsSlotID
+	}
+
+	var prevCancel context.CancelFunc
+	s.mu.Lock()
+	if s.surfaces == nil {
+		s.surfaces = map[string]*mountedUsageSurface{}
+	}
+	if s.unmountedSeq == nil {
+		s.unmountedSeq = map[string]uint64{}
+	}
+	if req.MountSeq > 0 {
+		if cur := s.surfaces[surfaceID]; cur != nil && req.MountSeq < cur.mountSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		if last := s.unmountedSeq[surfaceID]; req.MountSeq <= last {
+			s.mu.Unlock()
+			return nil
+		}
+	}
+	if prev := s.surfaces[surfaceID]; prev != nil {
+		prevCancel = prev.cancel
+	}
+	surfCtx, surfCancel := context.WithCancel(context.Background())
+	s.surfaces[surfaceID] = &mountedUsageSurface{
+		surfaceID: surfaceID,
+		slotID:    slotID,
+		kind:      req.Kind,
+		sessionID: strings.TrimSpace(req.SessionID),
+		mountSeq:  req.MountSeq,
+		mountedAt: s.nowFn(),
+		ctx:       surfCtx,
+		cancel:    surfCancel,
+	}
+	s.mountCount++
+	if host != nil {
+		s.host = host
+	}
+	s.mu.Unlock()
+
+	// 因为取消上下文可能触发依赖回调，所以统一在释放锁后执行旧挂载清理。
+	if prevCancel != nil {
+		prevCancel()
+	}
+	return nil
+}
+
+// handleUIUnmount 按 (surfaceID, mountSeq) 精确注销已挂载表面并取消该挂载名下的在途查询。
+// 序号落后于当前活跃挂载的过期卸载通知会被安全忽略，防止旧卸载误杀新重挂实例。
+func (s *usageService) handleUIUnmount(_ context.Context, body pluginapi.UIUnmountBody, _ *pluginsdk.Host) error {
+	surfaceID := strings.TrimSpace(body.SurfaceID)
+	if surfaceID == "" {
+		return nil
+	}
+
+	var cancel context.CancelFunc
+	s.mu.Lock()
+	if s.unmountedSeq == nil {
+		s.unmountedSeq = map[string]uint64{}
+	}
+	cur := s.surfaces[surfaceID]
+	if body.MountSeq > 0 {
+		if body.MountSeq > s.unmountedSeq[surfaceID] {
+			s.unmountedSeq[surfaceID] = body.MountSeq
+		}
+		if cur == nil || (cur.mountSeq > 0 && body.MountSeq < cur.mountSeq) {
+			s.mu.Unlock()
+			return nil
+		}
+	} else {
+		if cur != nil && cur.mountSeq > s.unmountedSeq[surfaceID] {
+			s.unmountedSeq[surfaceID] = cur.mountSeq
+		}
+		if cur == nil {
+			s.mu.Unlock()
+			return nil
+		}
+	}
+	delete(s.surfaces, surfaceID)
+	cancel = cur.cancel
+	s.unmountCount++
+	s.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// bindSurfaceContext 将只读查询绑定到已挂载表面的生命周期上下文；未挂载直调兼容沿用原 ctx。
+func (s *usageService) bindSurfaceContext(ctx context.Context, surfaceID string) (context.Context, func()) {
+	sid := strings.TrimSpace(surfaceID)
+	if sid == "" {
+		return ctx, func() {}
+	}
+	s.mu.Lock()
+	cur := s.surfaces[sid]
+	var surfCtx context.Context
+	if cur != nil {
+		surfCtx = cur.ctx
+	}
+	s.mu.Unlock()
+	if surfCtx == nil {
+		return ctx, func() {}
+	}
+	merged, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(surfCtx, cancel)
+	return merged, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (s *usageService) surfaceSnapshot(surfaceID string) (mountedUsageSurface, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.surfaces[strings.TrimSpace(surfaceID)]
+	if cur == nil {
+		return mountedUsageSurface{}, false
+	}
+	return *cur, true
+}
+
+func (s *usageService) lifecycleCounts() (mounted, mounts, unmounts int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.surfaces), s.mountCount, s.unmountCount
+}
+
 func (s *usageService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
 	switch strings.TrimSpace(req.Method) {
 	case rpcMethodQuery:
-		return s.handleQuery(ctx, req.Args, host)
+		qCtx, release := s.bindSurfaceContext(ctx, req.SurfaceID)
+		defer release()
+		return s.handleQuery(qCtx, req.Args, host)
 	case rpcMethodExportCSV:
+		// 已提交的 CSV 导出写盘沿用调用方 ctx，避免视图瞬时卸载截断正在提交的文件写入。
 		return s.handleExportCSV(ctx, req.Args, host)
 	default:
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unknown ui rpc method %q", req.Method))

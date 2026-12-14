@@ -3,7 +3,9 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"slices"
 	"strings"
@@ -12,6 +14,15 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
+
+type mountedSurface struct {
+	surfaceID string
+	slotID    string
+	kind      pluginapi.UISlotKind
+	sessionID string
+	projectID string
+	mountSeq  uint64
+}
 
 type worktreeService struct {
 	readyOnce sync.Once
@@ -35,6 +46,7 @@ type worktreeService struct {
 	activeSessionID   string
 	publishedChips    map[string]bool
 	deleteNoteMounted map[string]bool
+	mountedSurfaces   map[string]mountedSurface
 }
 
 // NewServer 构造发行身份参数化的受管 Git 工作树纯契约插件服务端与对应 v2 清单。
@@ -54,6 +66,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 		projectPicks:      make(map[string]bool),
 		publishedChips:    make(map[string]bool),
 		deleteNoteMounted: make(map[string]bool),
+		mountedSurfaces:   make(map[string]mountedSurface),
 	}
 
 	// 以下注册在未启动的新 Server 上仅校验非空回调与合法事件名，恒定成功。
@@ -67,6 +80,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	_ = srv.OnHook(string(pluginapi.EventSessionClosed), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionArchived), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), svc.handleHookEvent)
+	_ = srv.OnHook(string(pluginapi.EventSessionStopped), svc.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventTurnFinished), svc.handleHookEvent)
 	_ = srv.OnSessionEvent(svc.handleSessionEvent)
 
@@ -228,17 +242,29 @@ func (s *worktreeService) handleUIMount(ctx context.Context, req pluginapi.UIMou
 			}
 			s.applyListSnapshot(resp, false)
 		}
-		return s.publishSettings(ctx, h)
+		if err := s.publishSettings(ctx, h); err != nil {
+			return err
+		}
+		s.trackMountedSurface(req)
+		return nil
 
 	case pluginapi.UISlotComposerChip:
-		sid := s.resolveTargetSession(req.SessionID)
-		if sid == "" {
+		reqSID := strings.TrimSpace(req.SessionID)
+		if reqSID == "" {
+			// 新会话芯片（仅含 projectId、无 sessionId）绝不回退到上一个无关的 activeSessionID。
+			if extractProjectIDFromContext(req.Context) != "" {
+				s.trackMountedSurface(req)
+			}
 			return nil
 		}
 		s.mu.Lock()
-		s.activeSessionID = sid
+		s.activeSessionID = reqSID
 		s.mu.Unlock()
-		return s.refreshAndPublishSession(ctx, h, sid, sessionRefreshOpts{refresh: true})
+		if err := s.refreshAndPublishSession(ctx, h, reqSID, sessionRefreshOpts{refresh: true}); err != nil {
+			return err
+		}
+		s.trackMountedSurface(req)
+		return nil
 
 	case pluginapi.UISlotDeleteNote:
 		sid := s.resolveTargetSession(req.SessionID)
@@ -259,6 +285,8 @@ func (s *worktreeService) handleUIUnmount(ctx context.Context, body pluginapi.UI
 	if err := s.waitReady(ctx); err != nil {
 		return err
 	}
+	s.untrackMountedSurface(body.SurfaceID, body.MountSeq)
+
 	sid, ok := parseSessionSurfaceForSlot(body.SurfaceID, DeleteNoteSlotID)
 	if !ok {
 		return nil
@@ -271,6 +299,63 @@ func (s *worktreeService) handleUIUnmount(ctx context.Context, body pluginapi.UI
 		return nil
 	}
 	return s.clearSessionDeleteNote(ctx, s.resolveHost(host), sid)
+}
+
+func (s *worktreeService) trackMountedSurface(req pluginapi.UIMountRequest) {
+	surfaceID := strings.TrimSpace(req.SurfaceID)
+	if surfaceID == "" || req.MountSeq == 0 {
+		return
+	}
+	if req.Kind != pluginapi.UISlotNativeSettings && req.Kind != pluginapi.UISlotComposerChip {
+		return
+	}
+	defaultSlot := SettingsSlotID
+	if req.Kind == pluginapi.UISlotComposerChip {
+		defaultSlot = ComposerChipSlotID
+	}
+	entry := mountedSurface{
+		surfaceID: surfaceID,
+		slotID:    firstNonEmpty(req.SlotID, defaultSlot),
+		kind:      req.Kind,
+		sessionID: strings.TrimSpace(req.SessionID),
+		projectID: extractProjectIDFromContext(req.Context),
+		mountSeq:  req.MountSeq,
+	}
+	s.mu.Lock()
+	// 仅接受不低于当前序号的挂载，防止乱序到达的旧挂载覆盖新序号。
+	if cur, exists := s.mountedSurfaces[surfaceID]; !exists || req.MountSeq >= cur.mountSeq {
+		s.mountedSurfaces[surfaceID] = entry
+	}
+	s.mu.Unlock()
+}
+
+func (s *worktreeService) untrackMountedSurface(surfaceID string, mountSeq uint64) {
+	id := strings.TrimSpace(surfaceID)
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	if cur, exists := s.mountedSurfaces[id]; exists {
+		// 按精确 (surfaceID, mountSeq) 注销（mountSeq==0 兼容无序号旧调用），防止迟到的旧卸载误删新挂载。
+		if mountSeq == 0 || mountSeq == cur.mountSeq {
+			delete(s.mountedSurfaces, id)
+		}
+	}
+	s.mu.Unlock()
+}
+
+func extractProjectIDFromContext(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var payload struct {
+		ProjectID string `json:"projectId,omitempty"`
+	}
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.ProjectID)
 }
 
 func parseSessionSurfaceForSlot(surfaceID, slotID string) (string, bool) {
