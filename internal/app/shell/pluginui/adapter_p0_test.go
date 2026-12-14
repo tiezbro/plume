@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -22,6 +23,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
+	stateprefs "plume/internal/app/state/prefs"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
@@ -720,4 +722,102 @@ func TestPanelCloseOverlayAndOcclusionReactive(t *testing.T) {
 		t.Fatalf("confirm must dismiss overlay and call confirmClose once: confirmed=%d texts=%v", confirmed, tt.Texts())
 	}
 	assertNoReactiveIssues(t, tt)
+}
+
+func TestBuiltinRailPagesAndPanelSpecsEnglishLocaleNoChineseResidual(t *testing.T) {
+	mgr, _, _ := newTestHarness(t)
+	var catalogVer atomic.Uint64
+	catalogVer.Store(1)
+	slots := []ExternalSlotEntry{
+		{PluginID: "plume.scheduled", Origin: "builtin", DisplayName: "定时任务", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPage, ID: "scheduled", Title: "定时任务", Order: 10}},
+		{PluginID: "plume.image", Origin: "builtin", DisplayName: "AI 生图与画廊", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPage, ID: "gallery", Title: "画廊", Order: 20}},
+		{PluginID: "plume.ssh", Origin: "builtin", DisplayName: "SSH", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPage, ID: "ssh", Title: "SSH", Order: 30}},
+		{PluginID: "plume.pull-requests", Origin: "builtin", DisplayName: "拉取请求", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPage, ID: "pull-requests", Title: "拉取请求", Order: 40}},
+		{PluginID: "plume.side-chat", Origin: "builtin", DisplayName: "侧边聊天", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPanel, ID: "side-chat", Title: "侧边聊天", MultiInstance: true, Order: 10}},
+		{PluginID: "plume.subagents", Origin: "builtin", DisplayName: "子智能体", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPanel, ID: "subagents", Title: "子智能体", Order: 20}},
+		{PluginID: "plume.preview", Origin: "builtin", DisplayName: "交互网页预览", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPanel, ID: "preview-panel", Title: "交互预览", Order: 30}},
+		{PluginID: "plume.browser", Origin: "builtin", DisplayName: "内置浏览器", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPanel, ID: "browser-panel", Title: "浏览器", Order: 40}},
+		{PluginID: "com.acme.custom", Origin: "market", DisplayName: "自定义外置插件", Slot: pluginapi.UISlotDecl{Kind: pluginapi.UISlotPanel, ID: "custom", Title: "自定义面板", Entry: "ui/index.html", Order: 50}},
+	}
+	adapter := NewExternalUIAdapter(ExternalUIAdapterConfig{
+		Manager:          mgr,
+		CatalogVersionFn: func() uint64 { return catalogVer.Load() },
+		CatalogFn:        func() []ExternalSlotEntry { return slots },
+	})
+
+	zh, en := locales.In("zh-Hans"), locales.In("en")
+	hasHan := func(text string) bool {
+		for _, r := range text {
+			if unicode.Is(unicode.Han, r) {
+				return true
+			}
+		}
+		return false
+	}
+
+	zhPages := adapter.RailPages(zh)
+	enPages1 := adapter.RailPages(en)
+	enPages2 := adapter.RailPages(en)
+	if len(enPages1) != 4 || &enPages1[0] != &enPages2[0] || cap(enPages1) != len(enPages1) {
+		t.Fatalf("English RailPages must reuse clipped backing array: len=%d cap=%d", len(enPages1), cap(enPages1))
+	}
+	wantZHPage := map[string]string{
+		stateprefs.SidebarShortcutScheduled:    "定时任务",
+		stateprefs.SidebarShortcutGallery:      "画廊",
+		stateprefs.SidebarShortcutSSH:          "SSH",
+		stateprefs.SidebarShortcutPullRequests: "拉取请求",
+	}
+	for _, p := range zhPages {
+		if want := wantZHPage[p.ID]; p.Title != want {
+			t.Fatalf("zh RailPage %q mismatch: got=%q want=%q", p.ID, p.Title, want)
+		}
+	}
+	wantENPage := map[string]string{
+		stateprefs.SidebarShortcutScheduled:    en.EnvSectionWakeups(),
+		stateprefs.SidebarShortcutGallery:      en.GalleryPageTitle(),
+		stateprefs.SidebarShortcutSSH:          en.SshRailTitle(),
+		stateprefs.SidebarShortcutPullRequests: en.PrPageTitle(),
+	}
+	for _, p := range enPages1 {
+		if want := wantENPage[p.ID]; p.Title != want {
+			t.Fatalf("en RailPage %q mismatch: got=%q want=%q", p.ID, p.Title, want)
+		}
+		if hasHan(p.Title) || hasHan(p.Tooltip) {
+			t.Fatalf("en RailPage %q still contains Chinese: %+v", p.ID, p)
+		}
+	}
+
+	zhPanels := adapter.PanelSpecs(zh)
+	enPanels1 := adapter.PanelSpecs(en)
+	enPanels2 := adapter.PanelSpecs(en)
+	if len(enPanels1) != 5 || &enPanels1[0] != &enPanels2[0] || cap(enPanels1) != len(enPanels1) {
+		t.Fatalf("English PanelSpecs must reuse clipped backing array: len=%d cap=%d", len(enPanels1), cap(enPanels1))
+	}
+	wantZHPanel := map[string]string{
+		stateprefs.CanonicalPanelKindSideChat:  "侧边聊天",
+		stateprefs.CanonicalPanelKindSubagents: "子智能体",
+		canonicalPanelKindPreview:              "交互预览",
+		canonicalPanelKindBrowser:              "浏览器",
+		"ext:com.acme.custom:custom":           "自定义面板",
+	}
+	for _, sp := range zhPanels {
+		if want := wantZHPanel[sp.Kind]; sp.Title != want {
+			t.Fatalf("zh PanelSpec %q mismatch: got=%q want=%q", sp.Kind, sp.Title, want)
+		}
+	}
+	wantENPanel := map[string]string{
+		stateprefs.CanonicalPanelKindSideChat:  "Side Chat",
+		stateprefs.CanonicalPanelKindSubagents: en.ContextSegSubagents(),
+		canonicalPanelKindPreview:              en.PreviewWebPanelTitle(),
+		canonicalPanelKindBrowser:              en.BrowserPanelTitle(),
+		"ext:com.acme.custom:custom":           "自定义面板",
+	}
+	for _, sp := range enPanels1 {
+		if want := wantENPanel[sp.Kind]; sp.Title != want {
+			t.Fatalf("en PanelSpec %q mismatch: got=%q want=%q", sp.Kind, sp.Title, want)
+		}
+		if sp.Kind != "ext:com.acme.custom:custom" && (hasHan(sp.Title) || hasHan(sp.Description)) {
+			t.Fatalf("en builtin PanelSpec %q still contains Chinese: %+v", sp.Kind, sp)
+		}
+	}
 }

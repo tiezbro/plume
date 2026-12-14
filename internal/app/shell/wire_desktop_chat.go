@@ -365,14 +365,14 @@ func (a *app) selectedSubagentTaskID(parentID string) string {
 	return ""
 }
 func (a *app) setSelectedSubagentTaskID(parentID, taskID string) {
+	if a == nil {
+		return
+	}
 	pid, tid := strings.TrimSpace(parentID), strings.TrimSpace(taskID)
-	if proj, ok := a.chat.transcript.TaskProjection.(*ledgerTaskProjectionAdapter); a != nil && pid != "" && ok && proj != nil {
+	if proj, ok := a.chat.transcript.TaskProjection.(*ledgerTaskProjectionAdapter); pid != "" && ok && proj != nil {
 		if prev, _ := proj.selectedTasks.Swap(pid, tid); prev != tid {
-			if c := ui.Current(); c != nil {
-				c.Post(func() { a.Signals.Notify(kit.DomainChat) })
-			} else {
-				a.Signals.Notify(kit.DomainChat)
-			}
+			// 因为 openSubagentTask 可在非渲染期回调中触发，所以经 RT.PostUI 切回主线程通知，避免裸调 ui.Current() panic。
+			a.RT.PostUI(func() { a.Signals.Notify(kit.DomainChat) })
 		}
 	}
 }

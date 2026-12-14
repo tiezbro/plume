@@ -227,8 +227,9 @@ func (a *app) bindCollabWorktreeCapextDeps(deps *capext.Deps, store *session.Sto
 		deps.WorktreeOps = capext.NewCoordinatorWorktreeOps(a.worktreeCoord, capext.CoordinatorWorktreeHooks{
 			Store: store, ActiveSessionIDs: a.activeSessionIDsForWorktree,
 			IsSessionRunning: func(ctx context.Context, sid string) bool {
+				// 因为 UI 查询失败时无法证实空闲，所以 fail-closed 返回 true 拦截危险工作树操作。
 				var running bool
-				return sid != "" && a.RT != nil && a.RT.CallUI(ctx, func() { running = a.IsRunning(sid) }) && running
+				return sid != "" && (a.RT == nil || !a.RT.CallUI(ctx, func() { running = a.IsRunning(sid) }) || running)
 			},
 			IsSessionArchived: func(ctx context.Context, sid string) bool {
 				var archived bool
@@ -312,8 +313,8 @@ func (a *app) syncScheduledSchedulerState(pluginRT *pluginruntime.Runtime) {
 }
 
 func (a *app) applyScheduledEnabledState(enabled bool) {
-	a.scheduledEnabled.Store(enabled)
-	if a.scheduledSched == nil {
+	prev := a.scheduledEnabled.Swap(enabled)
+	if a.scheduledSched == nil || (prev == enabled && a.scheduledSched.IsRunning() == enabled) {
 		return
 	}
 	if enabled && a.RT != nil {

@@ -59,6 +59,10 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 			unsub()
 		}
 		clear(st.reloadingTabs)
+		// 因为 MyGo ui.Shortcut 卸载尾槽可能暂留最后一次闭包引用，所以清理时置空 view/deps 断开宿主引用链。
+		st.view = pluginsurface.View{}
+		st.deps = Deps{}
+		st.ctx = nil
 	})
 
 	// 监听可见性与窗口焦点变化（首帧跳过），同步 web_surface.sync_mount 并在恢复可见时唤醒休眠标签。

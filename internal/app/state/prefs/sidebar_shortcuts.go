@@ -11,14 +11,14 @@ const (
 	SidebarTopNavHome = "home"
 	// SidebarShortcutExtensions 是侧栏「插件市场 / 扩展」快捷入口的固定标识。
 	SidebarShortcutExtensions = "extensions"
-	// SidebarShortcutScheduled 是内置定时任务独立页的快捷标识。
-	SidebarShortcutScheduled = "scheduled"
-	// SidebarShortcutGallery 是内置画廊独立页的快捷标识。
-	SidebarShortcutGallery = "gallery"
-	// SidebarShortcutSSH 是内置 SSH 主机独立页的快捷标识。
-	SidebarShortcutSSH = "ssh"
-	// SidebarShortcutPullRequests 是内置拉取请求独立页的快捷标识。
-	SidebarShortcutPullRequests = "pull-requests"
+	// SidebarShortcutScheduled 是内置定时任务独立页的规范快捷标识。
+	SidebarShortcutScheduled = "ext:plume.scheduled:scheduled"
+	// SidebarShortcutGallery 是内置画廊独立页的规范快捷标识。
+	SidebarShortcutGallery = "ext:plume.image:gallery"
+	// SidebarShortcutSSH 是内置 SSH 主机独立页的规范快捷标识。
+	SidebarShortcutSSH = "ext:plume.ssh:ssh"
+	// SidebarShortcutPullRequests 是内置拉取请求独立页的规范快捷标识。
+	SidebarShortcutPullRequests = "ext:plume.pull-requests:pull-requests"
 
 	// SidebarNavSlotTopBar 表示第一自定义导航入口（新对话上方横向胶囊导航栏）。
 	SidebarNavSlotTopBar = "top_bar"
@@ -48,6 +48,23 @@ func DefaultSidebarShortcuts() []string {
 	}
 }
 
+// canonicalizeSidebarNavID 在加载归一化边界将历史持久化到 preferences.json 的 4 个裸 ID 一次性映射为规范 ext:<pluginID>:<slotID>。
+func canonicalizeSidebarNavID(raw string) string {
+	id := strings.TrimSpace(raw)
+	switch id {
+	case "scheduled":
+		return SidebarShortcutScheduled
+	case "gallery":
+		return SidebarShortcutGallery
+	case "ssh":
+		return SidebarShortcutSSH
+	case "pull-requests":
+		return SidebarShortcutPullRequests
+	default:
+		return id
+	}
+}
+
 func normalizeShortcutIDs(ids []string) []string {
 	if len(ids) == 0 {
 		return []string{}
@@ -55,7 +72,7 @@ func normalizeShortcutIDs(ids []string) []string {
 	out := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))
 	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
+		id := canonicalizeSidebarNavID(raw)
 		if id == "" || id == SidebarTopNavHome {
 			continue
 		}
@@ -73,7 +90,7 @@ func normalizeTopNavIDs(ids []string) []string {
 	out = append(out, SidebarTopNavHome)
 	seen := map[string]struct{}{SidebarTopNavHome: {}}
 	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
+		id := canonicalizeSidebarNavID(raw)
 		if id == "" {
 			continue
 		}

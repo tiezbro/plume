@@ -208,12 +208,12 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Icon:   prIconName,
 			},
 			{
-				Kind:             pluginapi.UISlotNativeSettings,
-				ID:               settingsSlotID,
-				Title:            "代码托管",
-				Icon:             prIconName,
-				SettingsNavGroup: pluginapi.SettingsNavVCS,
-				Order:            settingsSlotOrder,
+				// 不声明 SettingsNavGroup，由宿主 SecHosting 路由直接挂载，避免设置侧栏 VCS 组重复导航项。
+				Kind:  pluginapi.UISlotNativeSettings,
+				ID:    settingsSlotID,
+				Title: "代码托管",
+				Icon:  prIconName,
+				Order: settingsSlotOrder,
 			},
 			{
 				Kind:  pluginapi.UISlotEnvironmentSection,

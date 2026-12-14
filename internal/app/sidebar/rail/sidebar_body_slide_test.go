@@ -53,12 +53,12 @@ type slideTestFixture struct {
 
 func newSlideTestFixture(t *testing.T, sessionCount int) *slideTestFixture {
 	t.Helper()
-	pr := &slideStubSidebarSpec{pageID: "pull-requests", headerText: "PR 侧栏头部", actionLabel: "PR 侧栏操作"}
-	ssh := &slideStubSidebarSpec{pageID: "ssh", headerText: "SSH 侧栏头部", actionLabel: "SSH 侧栏操作"}
+	pr := &slideStubSidebarSpec{pageID: state.SidebarShortcutPullRequests, headerText: "PR 侧栏头部", actionLabel: "PR 侧栏操作"}
+	ssh := &slideStubSidebarSpec{pageID: state.SidebarShortcutSSH, headerText: "SSH 侧栏头部", actionLabel: "SSH 侧栏操作"}
 	pages := []stateplugins.RailPageSpec{
-		{ID: "pull-requests", Title: "拉取请求", Tooltip: "拉取请求", Icon: icons.GitPullRequestArrow, Order: 10},
-		{ID: "ssh", Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 20},
-		{ID: "scheduled", Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 30},
+		{ID: state.SidebarShortcutPullRequests, Title: "拉取请求", Tooltip: "拉取请求", Icon: icons.GitPullRequestArrow, Order: 10},
+		{ID: state.SidebarShortcutSSH, Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 20},
+		{ID: state.SidebarShortcutScheduled, Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 30},
 	}
 	sidebars := map[string]*slideStubSidebarSpec{
 		pr.pageID:  pr,
@@ -75,7 +75,7 @@ func newSlideTestFixture(t *testing.T, sessionCount int) *slideTestFixture {
 	}
 	fx := &slideTestFixture{pr: pr, ssh: ssh}
 	fx.app = &state.App{SidebarOpen: true, Sessions: sessions}
-	fx.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "pull-requests", "ssh", "scheduled"})
+	fx.app.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, state.SidebarShortcutPullRequests, state.SidebarShortcutSSH, state.SidebarShortcutScheduled})
 	fx.app.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions})
 	fx.host = &Host{
 		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
@@ -424,7 +424,7 @@ func TestSidebarBodySlideDrawerIsolation(t *testing.T) {
 	drawerRest := mustFind(t, drawerTester, m.MenuNewChat())
 
 	// 切换至 PR 页：常驻侧栏先推进至收敛，抽屉按自身独立时钟仍停留在 55ms 双层中段，验证零状态串扰。
-	fx.app.OpenPluginRailPage("pull-requests")
+	fx.app.OpenPluginRailPage(state.SidebarShortcutPullRequests)
 	fx.app.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 	permTester.Frame()
 	drawerTester.Frame()

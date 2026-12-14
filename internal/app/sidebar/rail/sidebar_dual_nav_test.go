@@ -67,7 +67,7 @@ func TestSidebarTopNavCapsuleExpandAnimationAndSwitch(t *testing.T) {
 		t.Fatalf("点击顶部导航「定时任务」失败: %v", err)
 	}
 	tester.Frame()
-	if a.MainWindow().ActivePluginRailPage != "scheduled" {
+	if a.MainWindow().ActivePluginRailPage != state.SidebarShortcutScheduled {
 		t.Fatalf("点击顶部导航应切换至 scheduled 页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 	tester.Advance(60 * time.Millisecond)
@@ -148,21 +148,21 @@ func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
 		t.Fatalf("浮层内移出 SSH 主机失败: %v", err)
 	}
 	tester.Frame()
-	if a.Prefs.IsSidebarTopNavPinned("ssh") {
+	if a.Prefs.IsSidebarTopNavPinned(state.SidebarShortcutSSH) {
 		t.Fatal("浮层点击移出后 ssh 应从顶部导航移除")
 	}
 	if err := tester.Click("恢复默认"); err != nil {
 		t.Fatalf("点击恢复默认失败: %v", err)
 	}
 	tester.Frame()
-	if !a.Prefs.IsSidebarTopNavPinned("ssh") {
+	if !a.Prefs.IsSidebarTopNavPinned(state.SidebarShortcutSSH) {
 		t.Fatal("恢复默认后 ssh 应回到顶部导航")
 	}
 	if err := tester.Click("上移 SSH 主机"); err != nil {
 		t.Fatalf("点击浮层内「上移 SSH 主机」失败: %v", err)
 	}
 	tester.Frame()
-	if got := a.Prefs.ResolvedSidebarTopNav(); !slices.Equal(got, []string{stateprefs.SidebarTopNavHome, "ssh", "scheduled"}) {
+	if got := a.Prefs.ResolvedSidebarTopNav(); !slices.Equal(got, []string{stateprefs.SidebarTopNavHome, state.SidebarShortcutSSH, state.SidebarShortcutScheduled}) {
 		t.Fatalf("浮层内上移后顶部导航顺序不符：got=%v", got)
 	}
 	tester.Key(0, ui.KeyEscape)
@@ -190,7 +190,7 @@ func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
 	tester.Frame()
 	tester.Release(ui.Point{X: rSched2.X + 2, Y: rSched2.Y + rSched2.H/2})
 	tester.Frame()
-	wantTop := []string{stateprefs.SidebarTopNavHome, "ssh", "scheduled"}
+	wantTop := []string{stateprefs.SidebarTopNavHome, state.SidebarShortcutSSH, state.SidebarShortcutScheduled}
 	if got := a.Prefs.ResolvedSidebarTopNav(); !slices.Equal(got, wantTop) {
 		t.Fatalf("横向拖拽后顶部导航顺序不符：want=%v got=%v", wantTop, got)
 	}
@@ -204,8 +204,8 @@ func TestSidebarTopNavLongPressRightClickAndHorizontalDrag(t *testing.T) {
 		t.Fatalf("点击「移至快捷列表」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Prefs.IsSidebarTopNavPinned("ssh") || !a.Prefs.IsSidebarShortcutPinned("ssh") {
-		t.Fatalf("右键迁移后 ssh 应仅在快捷列表：top=%v list=%v", a.Prefs.IsSidebarTopNavPinned("ssh"), a.Prefs.IsSidebarShortcutPinned("ssh"))
+	if a.Prefs.IsSidebarTopNavPinned(state.SidebarShortcutSSH) || !a.Prefs.IsSidebarShortcutPinned(state.SidebarShortcutSSH) {
+		t.Fatalf("右键迁移后 ssh 应仅在快捷列表：top=%v list=%v", a.Prefs.IsSidebarTopNavPinned(state.SidebarShortcutSSH), a.Prefs.IsSidebarShortcutPinned(state.SidebarShortcutSSH))
 	}
 	assertCleanRailSignals(t, tester)
 }
@@ -220,8 +220,8 @@ func TestSidebarDualNavOverflowMoreMenus(t *testing.T) {
 	a := &state.App{SidebarOpen: true}
 	// 给顶部导航放 6 项触发横向宽度/数量溢出，同时给快捷列表放 5 项触发纵向数量溢出（>4）。
 	fx.add(testRailPageEntry{id: "plume.docs", specs: []stateplugins.RailPageSpec{{ID: "docs", Title: "知识库", Icon: icons.BookOpen, BadgeCount: 4}}})
-	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, "scheduled", "ssh", "notes", "metrics", "deploy"})
-	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, "gallery", "pull-requests", "audit", "docs"})
+	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, state.SidebarShortcutScheduled, state.SidebarShortcutSSH, "notes", "metrics", "deploy"})
+	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, state.SidebarShortcutGallery, state.SidebarShortcutPullRequests, "audit", "docs"})
 
 	h := &Host{
 		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
@@ -429,7 +429,7 @@ func TestSidebarShortcutAddRemoveAndOverflowSmoothNoBounce(t *testing.T) {
 	fx := newShortcutTestFixture()
 	a := &state.App{SidebarOpen: true}
 	a.AgentRuntime.SidebarNav.SwitchTo("extensions")
-	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, "scheduled", "pull-requests", "gallery"})
+	a.Prefs.SetSidebarShortcuts([]string{state.SidebarShortcutExtensions, state.SidebarShortcutScheduled, state.SidebarShortcutPullRequests, state.SidebarShortcutGallery})
 	h := &Host{
 		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost: fx.pluginSlotsHost(),
@@ -452,7 +452,7 @@ func TestSidebarShortcutAddRemoveAndOverflowSmoothNoBounce(t *testing.T) {
 
 	// 新增第 5 项「SSH 主机」：底部平滑展开「更多快捷功能」行推开「项目」约 32px，绝不出现半透明白雾或逆向抽搐。
 	projBeforeAdd, _ := tester.Find("项目")
-	a.Prefs.ToggleSidebarShortcut("ssh")
+	a.Prefs.ToggleSidebarShortcut(state.SidebarShortcutSSH)
 	a.Signals.Notify(kit.DomainSidebar)
 	tester.Frame()
 	prevY := projBeforeAdd.Y
@@ -476,7 +476,7 @@ func TestSidebarShortcutAddRemoveAndOverflowSmoothNoBounce(t *testing.T) {
 	}
 
 	// 移回 4 项：「更多快捷功能」原地平滑收拢，下方「项目」单调回到原位。
-	a.Prefs.ToggleSidebarShortcut("ssh")
+	a.Prefs.ToggleSidebarShortcut(state.SidebarShortcutSSH)
 	a.Signals.Notify(kit.DomainSidebar)
 	tester.Frame()
 	for _, ms := range []int{45, 45, 70, 220} {

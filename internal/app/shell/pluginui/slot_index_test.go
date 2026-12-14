@@ -157,7 +157,7 @@ func TestPrecompiledSlotSnapshotSingleScanAndZeroRealloc(t *testing.T) {
 	m := locales.Messages{}
 
 	pages1 := adapter.RailPages(m)
-	startPages1 := adapter.StartPaneRailPages()
+	zhPages1 := adapter.RailPages(locales.In("zh-Hans"))
 	panels1 := adapter.PanelSpecs(m)
 	nav1 := adapter.SettingsNavEntries(m)
 	env1 := adapter.EnvironmentSections(stateplugins.EnvironmentSectionReq{}, m)
@@ -219,7 +219,7 @@ func TestPrecompiledSlotSnapshotSingleScanAndZeroRealloc(t *testing.T) {
 
 	// 版本未变时二次读取：CatalogFn 仅调用 1 次，且全部预编译切片复用同一底层数组（零重排、零分配）。
 	pages2 := adapter.RailPages(m)
-	startPages2 := adapter.StartPaneRailPages()
+	zhPages2 := adapter.RailPages(locales.In("zh-Hans"))
 	panels2 := adapter.PanelSpecs(m)
 	nav2 := adapter.SettingsNavEntries(m)
 	env2 := adapter.EnvironmentSections(stateplugins.EnvironmentSectionReq{}, m)
@@ -231,8 +231,8 @@ func TestPrecompiledSlotSnapshotSingleScanAndZeroRealloc(t *testing.T) {
 	if catalogCalls.Load() != 1 {
 		t.Fatalf("expected CatalogFn called exactly once across steady reads, got %d", catalogCalls.Load())
 	}
-	if &pages1[0] != &pages2[0] || &pages1[0] != &startPages1[0] || &startPages1[0] != &startPages2[0] {
-		t.Fatal("RailPages / StartPaneRailPages must reuse identical precompiled backing array")
+	if &pages1[0] != &pages2[0] || &pages1[0] != &zhPages1[0] || &zhPages1[0] != &zhPages2[0] {
+		t.Fatal("RailPages must reuse identical precompiled backing array")
 	}
 	if &panels1[0] != &panels2[0] || &nav1[0] != &nav2[0] || &env1[0] != &env2[0] || &badges1[0] != &badges2[0] || &meters1[0] != &meters2[0] {
 		t.Fatal("PanelSpecs/SettingsNavEntries/EnvironmentSections/SessionBadges/RailMeters must reuse precompiled backing arrays")
@@ -615,7 +615,7 @@ func TestHighFrequencySlotSnapshotReadsP95Budget(t *testing.T) {
 	for f := 0; f < frames; f++ {
 		start := time.Now()
 		_ = adapter.RailPages(m)
-		_ = adapter.StartPaneRailPages()
+		_ = adapter.RailPages(locales.In("zh-Hans"))
 		_ = adapter.HasRailPage("plume.builtin-00")
 		_ = adapter.HasRailPage("ext:plume.builtin-00:page")
 		_ = adapter.PanelSpecs(m)

@@ -455,10 +455,9 @@ func TestWirePluginBackendRuntimeUsageScanFullFieldsAndPagination(t *testing.T) 
 
 func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T) {
 	h := newHarness(t)
-	h.app.setGateway(testGateway)
-	h.app.Prefs.ReduceMotion = "on"
 
-	// 预先写入旧版 preferences.json 插件配置并经 LoadPreferences 提取，验证 plume.review 一次性 DefaultEffort 种子迁移生效。
+	// 因为 setGateway 会触发后台 PrefsWriter 异步写 preferences.json，
+	// 所以须在 setGateway 之前写入并加载旧版 preferences.json，避免后台写盘覆写夹具导致旧种子丢失。
 	if err := os.WriteFile(filepath.Join(h.app.DataDir, "preferences.json"), []byte(`{
   "plugins": {
     "plume.review": {
@@ -473,8 +472,15 @@ func TestRegisterBuiltinContractPluginsCatalogMigrationAndHotToggle(t *testing.T
 	if err != nil {
 		t.Fatalf("LoadPreferences failed: %v", err)
 	}
+	var seedProbe struct {
+		DefaultEffort string `json:"defaultEffort"`
+	}
+	if ok, decErr := loadedPrefs.DecodeLegacyPluginSetting("plume.review", &seedProbe); decErr != nil || !ok || seedProbe.DefaultEffort != "high" {
+		t.Fatalf("legacy preferences seed not loaded: ok=%v err=%v probe=%+v", ok, decErr, seedProbe)
+	}
 	loadedPrefs.ReduceMotion = "on"
 	h.app.Prefs = loadedPrefs
+	h.app.setGateway(testGateway)
 
 	pluginRT := pluginruntime.NewWithOptions(h.app.DataDir, h.app.RT.Dispatch, func(id string) bool {
 		return h.app.Prefs.PluginEnabled(id, true)

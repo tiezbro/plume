@@ -200,6 +200,27 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		t.Fatalf("ExternalUIAdapter.MatchToolCard 应匹配 %s", spawnToolName)
 	}
 	originView := h.app.Views[originSum.ID]
+	// 与真实 Agent.SendTurn 保持一致，将 spawn_session 的 tool_use 与 tool_result 持久化至 SQLite，
+	// 供 subsessions.report_back 校验来源调用未被用户截断回滚。
+	if err := h.store.Append(ctx, originSum.ID, llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.Content{
+			{Type: "text", Text: "已生成隔离工作树重构提案，请点击下方卡片按钮审批启动。"},
+			{Type: "tool_use", ID: "call-p10-spawn-1", Name: spawnToolName, Input: spawnArgs},
+		},
+		Timestamp: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("写入源会话 spawn_session tool_use 失败: %v", err)
+	}
+	if err := h.store.Append(ctx, originSum.ID, llm.Message{
+		Role: llm.RoleUser,
+		Content: []llm.Content{
+			{Type: "tool_result", ToolUseID: "call-p10-spawn-1", Name: spawnToolName, Result: spawnOut.Content, Details: spawnOut.Details},
+		},
+		Timestamp: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("写入源会话 spawn_session tool_result 失败: %v", err)
+	}
 	originView.Messages = append(originView.Messages, &state.ChatMessage{
 		Id:        len(originView.Messages) + 1,
 		Seq:       len(originView.Messages),
@@ -291,41 +312,94 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		Outcome:   pluginapi.OutcomeCompleted,
 	})
 
-	// 6. 源会话由宿主 CollabHub OnWake 自动唤醒消费回传信件并渲染到源会话对话流，核验 400 字截断与信件账本。
-	var reportMsg string
-	pumpPlan10Until(t, h, "源会话自动消费并呈现 spawn-report 精简回传", func() bool {
+	// 6. 源会话由宿主 CollabHub OnWake 自动唤醒消费 spawned_report 精简回传并渲染到源会话对话流，核验结构化投递与 400 字截断。
+	var reportEntry *state.ChatMessage
+	pumpPlan10Until(t, h, "源会话自动消费并呈现 spawned_report 精简回传", func() bool {
 		ov := h.app.Views[originSum.ID]
 		if ov == nil {
 			return false
 		}
 		for _, m := range ov.Messages {
-			if m != nil && strings.Contains(m.Text, "[spawn-report status=done") {
-				reportMsg = m.Text
+			if m != nil && m.Delivery != nil && m.Delivery.Kind == "spawned_report" &&
+				m.Delivery.SourceSession == spawnedSID && strings.Contains(m.Text, "<session-report") {
+				reportEntry = m
 				return true
 			}
 		}
 		return false
 	})
+	if reportEntry.Delivery.Status != "done" || reportEntry.Delivery.Summary != "工作树隔离重构" {
+		t.Fatalf("spawned_report 投递元数据异常: delivery=%+v", reportEntry.Delivery)
+	}
+	var reportDetails struct {
+		Reports []struct {
+			SessionID  string `json:"sessionId"`
+			Name       string `json:"name"`
+			Title      string `json:"title"`
+			Status     string `json:"status"`
+			Incomplete bool   `json:"incomplete"`
+			Body       string `json:"body"`
+		} `json:"reports"`
+	}
+	if err := json.Unmarshal(reportEntry.Delivery.Details, &reportDetails); err != nil || len(reportDetails.Reports) != 1 {
+		t.Fatalf("spawned_report 结构化 details 解析失败: err=%v raw=%s", err, string(reportEntry.Delivery.Details))
+	}
+	repItem := reportDetails.Reports[0]
+	if repItem.SessionID != spawnedSID || repItem.Name != "p10-wt-refactor" || repItem.Title != "工作树隔离重构" || repItem.Status != "done" || repItem.Incomplete {
+		t.Fatalf("spawned_report 结构化汇报字段不符: got=%+v", repItem)
+	}
+	if !strings.Contains(repItem.Body, longPrefix) || strings.Contains(repItem.Body, longTail) {
+		t.Fatalf("spawned_report 摘要应保留前缀并截断超长尾部: body=%q", repItem.Body)
+	}
+	if n := utf8.RuneCountInString(repItem.Body); !strings.HasSuffix(repItem.Body, "…") || n != delivery.ReportMaxChars+1 {
+		t.Fatalf("spawned_report 摘要应严格截断至 %d 字+省略号，实际=%d 字符: %q", delivery.ReportMaxChars, n, repItem.Body)
+	}
+	reportMsg := reportEntry.Text
 	if !strings.Contains(reportMsg, longPrefix) {
 		t.Fatalf("回传正文应包含前缀标记 %q，got=%q", longPrefix, reportMsg)
 	}
 	if strings.Contains(reportMsg, longTail) {
 		t.Fatalf("回传正文应截断至 400 字上限，不应包含超长尾部标记: gotLen=%d text=%q", utf8.RuneCountInString(reportMsg), reportMsg)
 	}
-	if _, startIdx, ok := strings.Cut(reportMsg, "<session-report>\n"); ok {
-		excerpt := startIdx
-		if endIdx := strings.Index(excerpt, "\n</session-report>"); endIdx >= 0 {
-			excerpt = excerpt[:endIdx]
+	_, afterOpenTag, ok := strings.Cut(reportMsg, "<session-report")
+	if !ok {
+		t.Fatalf("回传正文缺少 <session-report> 包装: text=%q", reportMsg)
+	}
+	tagAttrs, afterGT, ok := strings.Cut(afterOpenTag, ">\n")
+	if !ok {
+		t.Fatalf("回传正文 <session-report> 起始标签格式异常: text=%q", reportMsg)
+	}
+	for _, wantAttr := range []string{
+		fmt.Sprintf(`id="%s"`, spawnedSID),
+		`name="p10-wt-refactor"`,
+		`title="工作树隔离重构"`,
+		`status="done"`,
+	} {
+		if !strings.Contains(tagAttrs, wantAttr) {
+			t.Fatalf("<session-report> 标签缺少属性 %s，attrs=%q", wantAttr, tagAttrs)
 		}
-		if n := utf8.RuneCountInString(strings.TrimSpace(excerpt)); n > 405 {
-			t.Fatalf("spawn-report 摘要正文应受 400 字上限约束，实际=%d 字符: %q", n, excerpt)
-		}
+	}
+	excerpt, _, hasClose := strings.Cut(afterGT, "\n</session-report>")
+	if !hasClose {
+		t.Fatalf("回传正文缺少 </session-report> 闭合标签: text=%q", reportMsg)
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(excerpt)); n != delivery.ReportMaxChars+1 {
+		t.Fatalf("spawn-report 摘要正文应受 400 字+省略号上限约束，实际=%d 字符: %q", n, excerpt)
 	}
 	if !h.tester.HasText("工作树隔离重构") || !h.tester.HasText("新会话") {
 		t.Fatalf("源会话应保留关联派生会话卡片，texts=%q", h.tester.Texts())
 	}
 
-	// 7. 验证真实对话流 BuildRequestCard（UISlotRequestCard + NativeViewSummaryCard）渲染另开会话确认卡并点击「开新会话」放行。
+	// 7. 结束第 6 步后台汇报唤醒回合后切回人类新回合，验证真实对话流 BuildRequestCard（UISlotRequestCard + NativeViewSummaryCard）渲染另开会话确认卡并点击「开新会话」放行。
+	h.app.turns.StopSession(originSum.ID)
+	// 因为 StopSession 仅同步取消上下文，后台回合退出时执行 finishBusTurn -> CauseTracker.FinishTurn 后才经主线程 FinishReply 清空 Cancel，
+	// 所以这里必须先等源会话回到空闲态再调用 RecordHumanTurnStart，防止延迟 FinishTurn 覆盖 CauseHuman 触发反链式拒绝。
+	pumpPlan10Until(t, h, "第 6 步后台汇报唤醒回合取消收尾并回到空闲态", func() bool {
+		ov := h.app.Views[originSum.ID]
+		return ov != nil && ov.Cancel == nil && h.app.RT.Agent.DeliveryBus().State(originSum.ID) == delivery.StateIdle
+	})
+	h.app.RT.Collab.RecordHumanTurnStart(originSum.ID)
+	h.settle()
 	if !h.app.extUI.MatchRequestCard(stateplugins.RequestCardReq{ToolName: spawnToolName, Kind: string(statewf.RequestKindOffer)}) {
 		t.Fatalf("ExternalUIAdapter.MatchRequestCard 应匹配 %s", spawnToolName)
 	}
@@ -344,22 +418,14 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 		}, offerArgs)
 		offerOutCh <- out
 	}()
-	h.app.AgentRuntime.Approvals = []*state.PendingApproval{{
-		Kind: statewf.RequestKindOffer,
-		Req: agent.ApprovalRequest{
-			ID:        "call-p10-offer-1",
-			CallID:    "call-p10-offer-1",
-			SessionID: originSum.ID,
-			ToolName:  spawnToolName,
-			Title:     "另开会话同步文档",
-		},
-		RespCh:    make(chan agent.ApprovalDecision, 1),
-		ExpiresAt: time.Now().Add(5 * time.Minute),
-	}}
-	h.app.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
 	offerSurfID := "ext:" + collabspawnsession.PluginID + ":" + collabspawnsession.OfferRequestSlotID + ":call-p10-offer-1"
 	var reqBtnBounds []ui.Rect
-	pumpPlan10Until(t, h, "真实对话流 BuildRequestCard 渲染另开会话请求卡与开新会话按钮", func() bool {
+	pumpPlan10Until(t, h, "offer_pending 入队并通过真实 BuildRequestCard 渲染另开会话请求卡与开新会话按钮", func() bool {
+		select {
+		case earlyOut := <-offerOutCh:
+			t.Fatalf("spawn_session(offer) 在 offer_pending 挂载前提前返回: %+v", earlyOut)
+		default:
+		}
 		if _, _, _, isNative, active := h.app.pluginUIMgr.ActiveSurfaceIdentity(offerSurfID); !active || !isNative {
 			return false
 		}
@@ -388,8 +454,9 @@ func TestPlan10ScenarioASpawnSessionApproveWorktreeAndReportBack(t *testing.T) {
 	if offerOut.IsError {
 		t.Fatalf("点击 BuildRequestCard 批准 offer 后工具返回错误: %+v", offerOut)
 	}
-	h.app.AgentRuntime.Approvals = nil
-	h.app.Signals.Notify(kit.DomainOverlays, kit.DomainChat)
+	pumpPlan10Until(t, h, "offer_resolved 自动清理宿主审批队列", func() bool {
+		return len(h.app.AgentRuntime.Approvals) == 0
+	})
 	h.settle()
 	assertPlan10DiagnosticsEmpty(t, h.tester)
 }
@@ -421,6 +488,7 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 	selActions := h.app.extUI.SelectionActions(stateplugins.SelectionActionReq{
 		SessionID:    parentSum.ID,
 		SelectedText: quoteText,
+		FromLabel:    "assistant",
 	}, zhLoc)
 	var sideQuoteClick func()
 	for _, it := range selActions {
@@ -456,8 +524,16 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 		}
 		return false
 	})
-	if draftText := h.app.SavedSessionDraft(sideSum.ID).Text; !strings.Contains(draftText, quoteText) {
-		t.Fatalf("划选打开侧聊后应预填引用草稿至侧聊会话草稿池，draft=%q", draftText)
+	var sideDraft state.SessionDraft
+	pumpPlan10Until(t, h, "划选打开侧聊后将结构化引文芯片落入侧聊会话草稿并物化到输入框", func() bool {
+		sideDraft = h.app.SnapshotSessionDraft(sideSum.ID)
+		return len(sideDraft.Quotes) > 0 && !sideDraft.Quotes[0].PendingInsert
+	})
+	if len(sideDraft.Quotes) != 1 || sideDraft.Quotes[0].Text != quoteText || sideDraft.Quotes[0].From != "assistant" {
+		t.Fatalf("划选打开侧聊后应预填结构化引用草稿至侧聊会话草稿池，quotes=%+v", sideDraft.Quotes)
+	}
+	if tok := sideDraft.Quotes[0].ChipToken(); tok == "" || !strings.Contains(sideDraft.Text, tok) {
+		t.Fatalf("结构化引文应作为内联芯片落位侧聊输入框，token=%q draftText=%q", tok, sideDraft.Text)
 	}
 
 	// 2. 在侧聊子会话中执行 plume.side-chat/dispatch_task(direct=true)，将任务写入父会话 SQLite 队列并同步至 UI 队列条。

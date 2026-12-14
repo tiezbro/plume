@@ -65,44 +65,29 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 			reviewSeed = &savedReview
 		}
 	}
+	register := func(spec pluginruntime.BuiltinContractSpec) {
+		if err := rt.RegisterBuiltinContractPlugin(spec); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	cardsManifest, cardsRun := opsessioncards.ContractSpec(
 		pluginapi.Identity{ID: opsessioncards.PluginID, Version: "1.0.0"},
 		cardsSeed,
 	)
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
-		Manifest:  cardsManifest,
-		RunStream: cardsRun,
-	}); err != nil {
-		errs = append(errs, err)
-	}
+	register(pluginruntime.BuiltinContractSpec{Manifest: cardsManifest, RunStream: cardsRun})
 	usageManifest, usageRun := opsusage.ContractSpec(
 		pluginapi.Identity{ID: opsusage.PluginID, Version: "1.0.0"},
 	)
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
-		Manifest:  usageManifest,
-		RunStream: usageRun,
-	}); err != nil {
-		errs = append(errs, err)
-	}
+	register(pluginruntime.BuiltinContractSpec{Manifest: usageManifest, RunStream: usageRun})
 	reviewManifest, reviewRun := collabreview.ContractSpec(
 		pluginapi.Identity{ID: collabreview.PluginID, Version: "1.0.0"},
 		reviewSeed,
 	)
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
-		Manifest:  reviewManifest,
-		RunStream: reviewRun,
-	}); err != nil {
-		errs = append(errs, err)
-	}
+	register(pluginruntime.BuiltinContractSpec{Manifest: reviewManifest, RunStream: reviewRun})
 	sessionsManifest, sessionsRun := collabsessions.ContractSpec(
 		pluginapi.Identity{ID: collabsessions.PluginID, Version: "1.0.0"},
 	)
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{
-		Manifest:  sessionsManifest,
-		RunStream: sessionsRun,
-	}); err != nil {
-		errs = append(errs, err)
-	}
+	register(pluginruntime.BuiltinContractSpec{Manifest: sessionsManifest, RunStream: sessionsRun})
 	if err := registerCollabWorktreeContractPlugins(rt); err != nil {
 		errs = append(errs, err)
 	}
@@ -137,6 +122,7 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnError:      func(pluginID string, err error) { log.Printf("pluginui %s error: %v", pluginID, err) },
 		OnErrorToast: func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
+	a.pluginUIMgr.SetOnPanelMetaInvalidate(func() { a.RT.Dispatch(func() { a.Signals.Notify(kit.DomainPanel) }) })
 	a.ensureSSHHost(dataDir)
 	a.ensureWebHost(dataDir)
 	a.initScreenHost(pluginRT, dataDir)
@@ -244,7 +230,8 @@ func wirePluginBackendRuntime(deps pluginBackendWireDeps) func() {
 		rt.Ext.PluginMCPDirs = func() []mcpstore.PluginDir {
 			var dirs []mcpstore.PluginDir
 			for _, entry := range pluginRT.CatalogSnapshot() {
-				if entry.Status == "enabled" {
+				// 因为内置契约插件没有外部落盘目录，过滤空 Dir 可避免误读当前工作目录下的 .mcp.json。
+				if entry.Status == "enabled" && strings.TrimSpace(entry.Dir) != "" {
 					dirs = append(dirs, mcpstore.PluginDir{Name: entry.ID, Dir: entry.Dir})
 				}
 			}
@@ -348,14 +335,19 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	cmdBridge := &externalCommandMentionBridge{app: a, rt: rt, pluginRT: pluginRT}
 	a.cmdBridge = cmdBridge
 	pluginRT.SetOnPluginStateChangedCallback(a.handlePluginStateChanged)
+	dataDir := a.DataDir
+	var catalogDispatchPending atomic.Bool
 	pluginRT.SetOnCatalogChangedCallback(func() {
 		cmdBridge.invalidate()
 		extUI.InvalidateCatalogCache()
 		a.syncScheduledSchedulerState(pluginRT)
 		a.syncBrowserSearchRunner()
-		if rt != nil {
+		// 因为目录变更回调运行在插件后台线程，所以在此直接执行无 *state.App 依赖的 MCP 同步，避免阻塞 UI 主线程。
+		turnhost.SyncMCPServersForRuntime(rt, dataDir, "", false)
+		// 因为单次热启停会连续触发多次目录/阶段通知，所以合批折叠为单次待执行的 UI 刷新。
+		if rt != nil && catalogDispatchPending.CompareAndSwap(false, true) {
 			rt.Dispatch(func() {
-				turnhost.SyncMCPServersForApp(&a.App, false)
+				catalogDispatchPending.Store(false)
 				turnhost.InvalidateExtensionsHubCache(&a.App)
 				a.panelCtrl.ReconcileCatalog()
 				statusEmitter()

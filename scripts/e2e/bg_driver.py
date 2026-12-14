@@ -2,7 +2,7 @@
 """Plume 零干扰后台 E2E 自动化驱动器（基于 MyGo 1.0 plugins/automation）。
 
 设计红线：
-1. 严禁触碰物理鼠标（CGEvent/cliclick）、严禁抢占键盘焦点或置顶截屏；
+1. 严禁触碰物理鼠标或外部模拟输入、严禁抢占键盘焦点或置顶截屏；
 2. 自动构建临时 `-tags=e2e` 测试二进制（不污染正式 `make build` 发布产物）；
 3. 通过 `PLUME_MYGO_HOME` 隔离数据目录（自动跳过单实例锁，不干扰用户运行中的正式 `Plume.app`）；
 4. 通过 `PLUME_E2E_HIDDEN=1` 后台隐藏开窗 + `MYGO_AUTOMATION` Unix Socket 进程内驱动 `tree`/`act`/`input`/`idle`/`capture`；
@@ -397,10 +397,13 @@ class BackgroundPlumeSession:
                 )
 
         exe = self._ensure_binary(self.tmp_dir)
+        chrome_iso = self.tmp_dir / "chrome-empty"
+        chrome_iso.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         env["GOWORK"] = "off"
         env["PLUME_MYGO_HOME"] = str(self.home_dir)
         env["MYGO_AUTOMATION"] = str(self.sock_path)
+        env.setdefault("PLUME_CHROME_USER_DATA_DIR", str(chrome_iso))
         if self.hidden:
             env["PLUME_E2E_HIDDEN"] = "1"
 

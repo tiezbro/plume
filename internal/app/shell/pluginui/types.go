@@ -265,8 +265,10 @@ type slotCatalogCache struct {
 	docViewerByExt             map[string]ExternalSlotEntry
 	pageSidebarByPageID        map[string]ExternalSlotEntry
 	railPages                  []stateplugins.RailPageSpec
+	railPagesEN                []stateplugins.RailPageSpec
 	railPageSet                map[string]struct{}
 	panelSpecs                 []stateplugins.PluginPanelSpec
+	panelSpecsEN               []stateplugins.PluginPanelSpec
 	panelKindSet               map[string]struct{}
 	hasSettingsPlugin          map[string]bool
 	selectionSlotCount         int

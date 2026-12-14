@@ -136,3 +136,97 @@ func TestDarwinChromeReaderViaSQLiteDB(t *testing.T) {
 		t.Fatalf("expected partitioned cookie flagged: %+v", byName["chip"])
 	}
 }
+
+func writeFakeChromeProfileRoot(t *testing.T, root, profileName string) {
+	t.Helper()
+	netDir := filepath.Join(root, "Default", "Network")
+	if err := os.MkdirAll(netDir, 0o700); err != nil {
+		t.Fatalf("mkdir %s failed: %v", netDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(netDir, "Cookies"), []byte("placeholder"), 0o600); err != nil {
+		t.Fatalf("write Cookies failed: %v", err)
+	}
+	localState := `{"profile":{"last_used":"Default","info_cache":{"Default":{"name":"` + profileName + `"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "Local State"), []byte(localState), 0o600); err != nil {
+		t.Fatalf("write Local State failed: %v", err)
+	}
+}
+
+func TestChromeUserDataDirEnvIsolation(t *testing.T) {
+	// 构造带模拟宿主机 Chrome 数据的假 HOME，验证设置 PLUME_CHROME_USER_DATA_DIR 时绝不回退读取宿主机目录。
+	fakeHome := t.TempDir()
+	hostChromeRoot := filepath.Join(fakeHome, "Library", "Application Support", "Google", "Chrome")
+	writeFakeChromeProfileRoot(t, hostChromeRoot, "HostRealProfile")
+	t.Setenv("HOME", fakeHome)
+
+	t.Run("empty temp dir isolates from host chrome", func(t *testing.T) {
+		t.Setenv(EnvChromeUserDataDir, t.TempDir())
+		profiles, err := ListChromeProfiles()
+		if err != nil {
+			t.Fatalf("ListChromeProfiles failed: %v", err)
+		}
+		if len(profiles) != 0 {
+			t.Fatalf("expected 0 profiles in isolated empty temp dir, got %+v", profiles)
+		}
+		reader := &darwinChromeReader{}
+		if err := reader.CheckAccess(""); err != nil {
+			t.Fatalf("CheckAccess failed: %v", err)
+		}
+		if fp := reader.SourceFingerprint(""); fp != "" {
+			t.Fatalf("expected empty SourceFingerprint in isolated empty dir, got %q", fp)
+		}
+		cookies, err := reader.ReadCookies(context.Background(), "")
+		if err != nil || len(cookies) != 0 {
+			t.Fatalf("expected empty cookies in isolated empty dir, got cookies=%v err=%v", cookies, err)
+		}
+	})
+
+	for _, sentinel := range []string{"none", "NONE", ""} {
+		t.Run("sentinel_"+sentinel, func(t *testing.T) {
+			t.Setenv(EnvChromeUserDataDir, sentinel)
+			profiles, err := ListChromeProfiles()
+			if err != nil {
+				t.Fatalf("ListChromeProfiles(%q) failed: %v", sentinel, err)
+			}
+			if len(profiles) != 0 {
+				t.Fatalf("expected 0 profiles for sentinel %q, got %+v", sentinel, profiles)
+			}
+			reader := &darwinChromeReader{}
+			if fp := reader.SourceFingerprint(""); fp != "" {
+				t.Fatalf("expected empty SourceFingerprint for sentinel %q, got %q", sentinel, fp)
+			}
+			cookies, err := reader.ReadCookies(context.Background(), "")
+			if err != nil || len(cookies) != 0 {
+				t.Fatalf("expected empty cookies for sentinel %q, got cookies=%v err=%v", sentinel, cookies, err)
+			}
+		})
+	}
+
+	t.Run("explicit custom dir overrides host chrome", func(t *testing.T) {
+		isolatedRoot := t.TempDir()
+		writeFakeChromeProfileRoot(t, isolatedRoot, "IsolatedTestProfile")
+		t.Setenv(EnvChromeUserDataDir, isolatedRoot)
+
+		profiles, err := ListChromeProfiles()
+		if err != nil {
+			t.Fatalf("ListChromeProfiles failed: %v", err)
+		}
+		if len(profiles) != 1 || profiles[0].DisplayName != "IsolatedTestProfile" {
+			t.Fatalf("expected only IsolatedTestProfile, got %+v", profiles)
+		}
+	})
+
+	t.Run("unset falls back to home dir", func(t *testing.T) {
+		t.Setenv(EnvChromeUserDataDir, "")
+		if err := os.Unsetenv(EnvChromeUserDataDir); err != nil {
+			t.Fatalf("unsetenv failed: %v", err)
+		}
+		profiles, err := ListChromeProfiles()
+		if err != nil {
+			t.Fatalf("ListChromeProfiles failed: %v", err)
+		}
+		if len(profiles) != 1 || profiles[0].DisplayName != "HostRealProfile" {
+			t.Fatalf("expected HostRealProfile from fake HOME fallback, got %+v", profiles)
+		}
+	})
+}

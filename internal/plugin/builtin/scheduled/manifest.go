@@ -36,7 +36,7 @@ func BuildManifest(id pluginapi.Identity) (pluginapi.Manifest, error) {
 		API:             norm.API,
 		Runtime:         pluginapi.RuntimeNativeBin,
 		Activation: pluginapi.ActivationSpec{
-			Mode: pluginapi.ActivationOnStartup,
+			Mode: pluginapi.ActivationOnDemand,
 		},
 		Capabilities: []pluginapi.CapabilityGrant{
 			{

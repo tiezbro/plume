@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -31,10 +32,10 @@ type testRailPagesFixture struct {
 func newShortcutTestFixture(extra ...testRailPageEntry) *testRailPagesFixture {
 	fx := &testRailPagesFixture{
 		entries: []*testRailPageEntry{
-			{id: "plume.scheduled", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "scheduled", Title: "定时任务", Icon: icons.Clock, BadgeCount: 2, Order: 30}}},
-			{id: "plume.image", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "gallery", Title: "画廊", Icon: icons.Images, Order: 40}}},
-			{id: "plume.pr", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "pull-requests", Title: "拉取请求", Icon: icons.GitPullRequestArrow, BadgeCount: 3, Order: 25}}},
-			{id: "plume.ssh", enabled: true, specs: []stateplugins.RailPageSpec{{ID: "ssh", Title: "SSH 主机", Icon: icons.Server, BadgeCount: 1, Order: 40}}},
+			{id: "plume.scheduled", enabled: true, specs: []stateplugins.RailPageSpec{{ID: state.SidebarShortcutScheduled, Title: "定时任务", Icon: icons.Clock, BadgeCount: 2, Order: 30}}},
+			{id: "plume.image", enabled: true, specs: []stateplugins.RailPageSpec{{ID: state.SidebarShortcutGallery, Title: "画廊", Icon: icons.Images, Order: 40}}},
+			{id: "plume.pr", enabled: true, specs: []stateplugins.RailPageSpec{{ID: state.SidebarShortcutPullRequests, Title: "拉取请求", Icon: icons.GitPullRequestArrow, BadgeCount: 3, Order: 25}}},
+			{id: "plume.ssh", enabled: true, specs: []stateplugins.RailPageSpec{{ID: state.SidebarShortcutSSH, Title: "SSH 主机", Icon: icons.Server, BadgeCount: 1, Order: 40}}},
 		},
 	}
 	for _, item := range extra {
@@ -204,7 +205,7 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 		t.Fatalf("点击右键菜单「从侧栏移出」失败: %v", err)
 	}
 	tester.Frame()
-	if a.Prefs.IsSidebarShortcutPinned("gallery") {
+	if a.Prefs.IsSidebarShortcutPinned(state.SidebarShortcutGallery) {
 		t.Fatal("点击右键菜单「从侧栏移出」后应移除画廊")
 	}
 
@@ -236,7 +237,7 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 	}
 	a.SessionList.Shortcuts.PickerOpen = false
 	a.Prefs.ResetAllSidebarNav()
-	a.Prefs.ToggleSidebarShortcut("pull-requests")
+	a.Prefs.ToggleSidebarShortcut(state.SidebarShortcutPullRequests)
 	a.Signals.Notify(kit.DomainSidebar, kit.DomainOverlays)
 	tester.Frame()
 
@@ -245,7 +246,7 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 		t.Fatalf("短按「定时任务」失败: %v", err)
 	}
 	tester.Frame()
-	if a.MainWindow().ActivePluginRailPage != "scheduled" {
+	if a.MainWindow().ActivePluginRailPage != state.SidebarShortcutScheduled {
 		t.Fatalf("短按应打开 scheduled 页，实际=%q", a.MainWindow().ActivePluginRailPage)
 	}
 	if err := tester.Click("定时任务"); err != nil {
@@ -267,7 +268,7 @@ func TestSidebarShortcutsIdleCleanLongPressRightClickStablePickerAndDrag(t *test
 	tester.Frame()
 	tester.Release(ui.Point{X: rExt.X + 24, Y: rPR.Y + rPR.H - 2})
 	tester.Frame()
-	wantReordered := []string{state.SidebarShortcutGallery, "pull-requests", state.SidebarShortcutExtensions}
+	wantReordered := []string{state.SidebarShortcutGallery, state.SidebarShortcutPullRequests, state.SidebarShortcutExtensions}
 	if got := a.Prefs.ResolvedSidebarShortcuts(); !slices.Equal(got, wantReordered) {
 		t.Fatalf("拖拽重排顺序不匹配：want=%v got=%v", wantReordered, got)
 	}
@@ -316,7 +317,7 @@ func TestSidebarShortcutsEnterExitCollapseAnimation(t *testing.T) {
 	projIdle, _ := tester.Find("项目")
 
 	// 新增「拉取请求」：100ms 时下方「项目」应处于平滑过渡中间位，400ms 后稳定落位（+32px）。
-	a.Prefs.ToggleSidebarShortcut("pull-requests")
+	a.Prefs.ToggleSidebarShortcut(state.SidebarShortcutPullRequests)
 	a.Signals.Notify(kit.DomainSidebar)
 	tester.Frame()
 	tester.Advance(90 * time.Millisecond)
@@ -330,7 +331,7 @@ func TestSidebarShortcutsEnterExitCollapseAnimation(t *testing.T) {
 	}
 
 	// 移出「画廊」：90ms 时应处于收拢中段（仍在原地保活 LeavingCollapses），400ms 后彻底收拢消失。
-	a.Prefs.ToggleSidebarShortcut("gallery")
+	a.Prefs.ToggleSidebarShortcut(state.SidebarShortcutGallery)
 	a.Signals.Notify(kit.DomainSidebar)
 	tester.Frame()
 	tester.Advance(90 * time.Millisecond)
@@ -375,7 +376,7 @@ func TestSidebarShortcutsNarrowWindowAutoClosesDrawer(t *testing.T) {
 		t.Fatalf("窄窗抽屉点击「画廊」失败: %v", err)
 	}
 	tester.Frame()
-	if a.MainWindow().ActivePluginRailPage != "gallery" || a.SidebarOpen {
+	if a.MainWindow().ActivePluginRailPage != state.SidebarShortcutGallery || a.SidebarOpen {
 		t.Fatalf("窄窗抽屉点击快捷功能后应打开页面并自动收起抽屉：page=%q open=%v", a.MainWindow().ActivePluginRailPage, a.SidebarOpen)
 	}
 	assertCleanRailSignals(t, tester)
@@ -507,10 +508,75 @@ func TestSidebarShortcutsPickerMinimalSingleLineStyle(t *testing.T) {
 			t.Fatalf("dark=%v 点击加入快捷列表失败: %v", dark, err)
 		}
 		tester.Frame()
-		if !a.Prefs.IsSidebarShortcutPinned("pull-requests") {
+		if !a.Prefs.IsSidebarShortcutPinned(state.SidebarShortcutPullRequests) {
 			t.Fatalf("dark=%v 点击后应将拉取请求固定到快捷列表", dark)
 		}
 		assertCleanRailSignals(t, tester)
 		a.Prefs.ResetAllSidebarNav()
+	}
+}
+
+func TestSidebarFreshDefaultPrefsCanonicalExtCatalogAndEnglishLocale(t *testing.T) {
+	fx := newShortcutTestFixture()
+	a := &state.App{SidebarOpen: true}
+	h := &Host{
+		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
+		PluginSlotsHost: fx.pluginSlotsHost(),
+	}
+	v := newView(a, h)
+
+	zhCat := v.buildShortcutCatalog(locales.In("zh-Hans"))
+	topNav, shortcuts := v.resolveDualNavPinned(zhCat)
+	gotTop := make([]string, len(topNav))
+	for i, it := range topNav {
+		gotTop[i] = it.ID
+	}
+	wantTop := []string{state.SidebarTopNavHome, state.SidebarShortcutScheduled, state.SidebarShortcutSSH}
+	if !slices.Equal(gotTop, wantTop) {
+		t.Fatalf("全新默认 Preferences 顶部导航解析不符：want=%v got=%v", wantTop, gotTop)
+	}
+	gotList := make([]string, len(shortcuts))
+	for i, it := range shortcuts {
+		gotList[i] = it.ID
+	}
+	wantList := []string{state.SidebarShortcutExtensions, state.SidebarShortcutGallery}
+	if !slices.Equal(gotList, wantList) {
+		t.Fatalf("全新默认 Preferences 快捷列表解析不符：want=%v got=%v", wantList, gotList)
+	}
+
+	en := locales.In("en")
+	enCat := v.buildShortcutCatalog(en)
+	byID := make(map[string]sidebarShortcutItem, len(enCat))
+	for _, it := range enCat {
+		byID[it.ID] = it
+	}
+	wantEN := map[string]struct {
+		title string
+		desc  string
+	}{
+		state.SidebarShortcutScheduled:    {title: en.EnvSectionWakeups(), desc: en.SidebarNavScheduledDesc()},
+		state.SidebarShortcutGallery:      {title: en.GalleryPageTitle(), desc: en.SidebarNavGalleryDesc()},
+		state.SidebarShortcutSSH:          {title: en.SshRailTitle(), desc: en.SidebarNavSSHDesc()},
+		state.SidebarShortcutPullRequests: {title: en.PrPageTitle(), desc: en.SidebarNavPullRequestsDesc()},
+	}
+	hasHan := func(text string) bool {
+		for _, r := range text {
+			if unicode.Is(unicode.Han, r) {
+				return true
+			}
+		}
+		return false
+	}
+	for id, want := range wantEN {
+		got, ok := byID[id]
+		if !ok {
+			t.Fatalf("英文侧栏目录缺少内置页 %q", id)
+		}
+		if got.Title != want.title || got.Description != want.desc {
+			t.Fatalf("英文侧栏条目 %q 不符：got=(%q,%q) want=(%q,%q)", id, got.Title, got.Description, want.title, want.desc)
+		}
+		if hasHan(got.Title) || hasHan(got.Tooltip) || hasHan(got.Description) {
+			t.Fatalf("英文侧栏条目 %q 残留中文：%+v", id, got)
+		}
 	}
 }

@@ -345,8 +345,6 @@ func invokePlan08PRRPC(
 	args json.RawMessage,
 ) pluginapi.UIRPCResponse {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	var (
 		instGen  string
 		mountSeq uint64
@@ -356,27 +354,53 @@ func invokePlan08PRRPC(
 			instGen, mountSeq = gen, seq
 		}
 	}
-	if instGen == "" || mountSeq == 0 {
-		mountSeq = plan08TestMountSeq.Add(1)
-		var err error
-		if _, instGen, err = pluginRT.MountUI(ctx, vcspr.PluginID, pluginapi.UIMountRequest{
-			SurfaceID: slotID,
-			SlotID:    slotID,
-			Kind:      kind,
-			MountSeq:  mountSeq,
-		}); err != nil {
-			t.Fatalf("MountUI %s/%s 失败: %v", vcspr.PluginID, slotID, err)
+	type rpcOutcome struct {
+		resp  pluginapi.UIRPCResponse
+		stage string
+		err   error
+	}
+	doneCh := make(chan rpcOutcome, 1)
+	// 与真实 UI RPC 路径一致，在后台协程调用 MountUI/InvokeUIRPC 并泵送 h.updates，避免 HostAction 经 CallUI 切回主线程时自锁。
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		gen, seq := instGen, mountSeq
+		if gen == "" || seq == 0 {
+			seq = plan08TestMountSeq.Add(1)
+			var err error
+			if _, gen, err = pluginRT.MountUI(ctx, vcspr.PluginID, pluginapi.UIMountRequest{
+				SurfaceID: slotID,
+				SlotID:    slotID,
+				Kind:      kind,
+				MountSeq:  seq,
+			}); err != nil {
+				doneCh <- rpcOutcome{stage: "mount", err: err}
+				return
+			}
 		}
-	}
-	resp, err := pluginRT.InvokeUIRPC(ctx, vcspr.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
-		SurfaceID: slotID,
-		Method:    method,
-		Args:      args,
+		resp, err := pluginRT.InvokeUIRPC(ctx, vcspr.PluginID, gen, seq, pluginapi.UIRPCRequest{
+			SurfaceID: slotID,
+			Method:    method,
+			Args:      args,
+		})
+		doneCh <- rpcOutcome{resp: resp, stage: "invoke", err: err}
+	}()
+	var out rpcOutcome
+	h.applyUntil("执行 PR UI RPC "+method, func() bool {
+		select {
+		case out = <-doneCh:
+			return true
+		default:
+			return false
+		}
 	})
-	if err != nil {
-		t.Fatalf("调用 %s 失败: %v", method, err)
+	if out.err != nil {
+		if out.stage == "mount" {
+			t.Fatalf("MountUI %s/%s 失败: %v", vcspr.PluginID, slotID, out.err)
+		}
+		t.Fatalf("调用 %s 失败: %v", method, out.err)
 	}
-	return resp
+	return out.resp
 }
 
 func savePlan08PRAccount(t *testing.T, h *harness, pluginRT *pluginruntime.Runtime, label, token string) {

@@ -88,8 +88,8 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 	if sb, ok := slotByID[PageSidebarSlotID]; !ok || sb.Kind != pluginapi.UISlotPageSidebar || sb.PageID != RailPageID || sb.Entry != "" {
 		t.Fatalf("page_sidebar slot mismatch: %+v", sb)
 	}
-	if st, ok := slotByID[settingsSlotID]; !ok || st.Kind != pluginapi.UISlotNativeSettings || st.SettingsNavGroup != pluginapi.SettingsNavVCS {
-		t.Fatalf("native_settings slot mismatch: %+v", st)
+	if st, ok := slotByID[settingsSlotID]; !ok || st.Kind != pluginapi.UISlotNativeSettings || st.SettingsNavGroup != "" {
+		t.Fatalf("native_settings slot must omit SettingsNavGroup (mounted via SecHosting): %+v", st)
 	}
 	if env, ok := slotByID[envSlotID]; !ok || env.Kind != pluginapi.UISlotEnvironmentSection {
 		t.Fatalf("environment_section slot mismatch: %+v", env)

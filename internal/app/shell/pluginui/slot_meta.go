@@ -176,7 +176,7 @@ func (m *Manager) snapshotSlotMeta() map[string]SlotMeta {
 	return snap
 }
 
-func (m *Manager) updateSlotMeta(pluginID, target string, update func(*SlotMeta) bool) {
+func (m *Manager) updateSlotMeta(pluginID, target string, panelOnly bool, update func(*SlotMeta) bool) {
 	key := normalizeMetaKey(pluginID, target)
 	if m == nil || m.st == nil || key == "" {
 		return
@@ -198,14 +198,14 @@ func (m *Manager) updateSlotMeta(pluginID, target string, update func(*SlotMeta)
 	}
 	m.mu.Unlock()
 	if changed {
-		m.invalidate()
+		m.invalidateMeta(panelOnly)
 	}
 }
 
 // SetSlotBadge 更新指定槽位或视图的实时角标计数（负值归零），并在值变化时触发宿主重绘。
 func (m *Manager) SetSlotBadge(pluginID, target string, count int) {
 	count = max(0, count)
-	m.updateSlotMeta(pluginID, target, func(cur *SlotMeta) bool {
+	m.updateSlotMeta(pluginID, target, false, func(cur *SlotMeta) bool {
 		if cur.HasBadge && cur.BadgeCount == count {
 			return false
 		}
@@ -214,11 +214,11 @@ func (m *Manager) SetSlotBadge(pluginID, target string, count int) {
 	})
 }
 
-// SetSlotTitle 更新指定槽位或面板标签页的动态标题（空串清除覆写以恢复默认标题），并在值变化时触发宿主重绘。
+// SetSlotTitle 更新指定槽位或面板标签页的动态标题（空串清除覆写以恢复默认标题），并在值变化时仅触发面板域重绘。
 func (m *Manager) SetSlotTitle(pluginID, target, title string) {
 	trimmed := strings.TrimSpace(title)
 	hasTitle := trimmed != ""
-	m.updateSlotMeta(pluginID, target, func(cur *SlotMeta) bool {
+	m.updateSlotMeta(pluginID, target, true, func(cur *SlotMeta) bool {
 		if cur.HasTitle == hasTitle && cur.Title == trimmed {
 			return false
 		}
@@ -229,7 +229,7 @@ func (m *Manager) SetSlotTitle(pluginID, target, title string) {
 
 // SetSlotUnread 更新指定槽位或面板标签页的未读红点状态，并在值变化时触发宿主重绘。
 func (m *Manager) SetSlotUnread(pluginID, target string, unread bool) {
-	m.updateSlotMeta(pluginID, target, func(cur *SlotMeta) bool {
+	m.updateSlotMeta(pluginID, target, false, func(cur *SlotMeta) bool {
 		if cur.HasUnread && cur.Unread == unread {
 			return false
 		}

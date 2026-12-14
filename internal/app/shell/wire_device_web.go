@@ -44,16 +44,12 @@ func registerWebContractPlugins(rt *pluginruntime.Runtime) error {
 	if rt == nil {
 		return nil
 	}
-	var errs []error
-	pManifest, pRun := webpreview.ContractSpec(pluginapi.Identity{ID: webpreview.PluginID, Version: "1.0.0"})
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: pManifest, RunStream: pRun}); err != nil {
-		errs = append(errs, err)
-	}
-	bManifest, bRun := webbrowser.ContractSpec(pluginapi.Identity{ID: webbrowser.PluginID, Version: "1.0.0"})
-	if err := rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: bManifest, RunStream: bRun}); err != nil {
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
+	pM, pRun := webpreview.ContractSpec(pluginapi.Identity{ID: webpreview.PluginID, Version: "1.0.0"})
+	bM, bRun := webbrowser.ContractSpec(pluginapi.Identity{ID: webbrowser.PluginID, Version: "1.0.0"})
+	return errors.Join(
+		rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: pM, RunStream: pRun}),
+		rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: bM, RunStream: bRun}),
+	)
 }
 
 // ensureWebHost 幂等初始化主壳桌面 WebView 宿主服务，以 CAS 保证零互斥锁单例发布并绑定协议处理器与后台搜索执行器。
@@ -100,9 +96,7 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 		SendSessionMessage:  a.sendWebPreviewMessage,
 		OpenExternalURL:     a.defaultOpenExternalURL,
 		WriteClipboardImage: a.writeWebClipboardImage,
-		CallUI: func(ctx context.Context, fn func()) bool {
-			return a.RT != nil && a.RT.CallUI(ctx, fn)
-		},
+		CallUI:              func(ctx context.Context, fn func()) bool { return a.RT != nil && a.RT.CallUI(ctx, fn) },
 		PostUI: func(fn func()) {
 			if a.RT != nil {
 				a.RT.PostUI(fn)
@@ -113,20 +107,8 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 				"sessionId": sessionID, "snapshotId": snapshotID, "refresh": true,
 			})
 		},
-		OnBrowserChange: func() {
-			a.dispatchWebHostNativeEvent(webbrowser.PluginID, "", webbrowser.PanelSlotID, "web_surface.updated", map[string]any{"refresh": true})
-			if a.RT != nil {
-				a.RT.PostUI(func() { a.Signals.Notify(kit.DomainPanel) })
-			}
-		},
-		OnBrowserPageMeta: func(sessionID, tabID string) {
-			a.dispatchWebHostNativeEvent(webbrowser.PluginID, sessionID, webbrowser.PanelSlotID, "web_surface.updated", map[string]any{
-				"sessionId": sessionID, "tabId": tabID, "refresh": true,
-			})
-			if a.RT != nil {
-				a.RT.PostUI(func() { a.Signals.Notify(kit.DomainPanel) })
-			}
-		},
+		OnBrowserChange:   func() { a.onBrowserPageMeta("", "") },
+		OnBrowserPageMeta: a.onBrowserPageMeta,
 		OnBrowserPopupLogin: func(sessionID, tabID string, res deskweb.PopupLoginResult) {
 			a.dispatchWebHostNativeEvent(webbrowser.PluginID, sessionID, webbrowser.PanelSlotID, "web_surface.popup_closed", map[string]any{
 				"sessionId": sessionID, "tabId": tabID, "wallCleared": res.WallCleared, "refresh": true,
@@ -150,61 +132,88 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 	return svc
 }
 
+// onBrowserPageMeta 仅在主面板可见或存在同会话浏览器副窗且目标标签处于用户活跃态时通知 kit.DomainPanel，绝不广播 kit.DomainPlugins。
+func (a *app) onBrowserPageMeta(sessionID, tabID string) {
+	payload := map[string]any{"sessionId": sessionID, "tabId": tabID, "refresh": true}
+	a.dispatchWebHostNativeEvent(webbrowser.PluginID, sessionID, webbrowser.PanelSlotID, "web_surface.updated", payload)
+	if a.RT != nil {
+		a.RT.PostUI(func() {
+			if a.shouldNotifyBrowserPanelDomain(sessionID, tabID) {
+				a.Signals.Notify(kit.DomainPanel)
+			}
+		})
+	}
+}
+
+func (a *app) shouldNotifyBrowserPanelDomain(sessionID, tabID string) bool {
+	if a == nil || a.panelCtrl == nil || !a.isPluginEnabled(webbrowser.PluginID) {
+		return false
+	}
+	sid, tid := strings.TrimSpace(sessionID), strings.TrimSpace(tabID)
+	if tid != "" {
+		svc := a.webHost.Load()
+		if svc == nil {
+			return false
+		}
+		isActive := slices.ContainsFunc(svc.BrowserManager().ListTabs(sid), func(t deskweb.TabInfo) bool {
+			return t.ID == tid && t.ActiveForUser
+		})
+		if !isActive {
+			return false
+		}
+	}
+	kind := state.PanelTabKind(a.webPanelSurfaceID(webbrowser.PluginID, webbrowser.PanelSlotID))
+	for _, id := range a.panelCtrl.VisibleTabIDsByKind(kind) {
+		if ref, ok := a.panelCtrl.TabByID(id); ok && a.panelCtrl.HasPopoutTab(id) {
+			if ownerSID := strings.TrimSpace(ref.Owner.SessionID); ownerSID == "" || sid == "" || ownerSID == sid {
+				return true
+			}
+		}
+	}
+	if !a.panelCtrl.IsPanelOpen() {
+		return false
+	}
+	if activeSID := strings.TrimSpace(a.ActiveSessionID()); sid != "" && activeSID != "" && sid != activeSID {
+		return false
+	}
+	act, ok := a.panelCtrl.ActiveTab()
+	return !ok || act.Kind == string(state.PanelStart) || len(a.panelCtrl.MainTabIDsByKind(kind)) > 0
+}
+
 // hasEnabledPluginCapability 基于运行时目录快照执行最小权限校验，避免在事件桥接中硬编码具体插件 ID。
 func (a *app) hasEnabledPluginCapability(pluginID string, cap pluginapi.Capability) bool {
-	pid := strings.TrimSpace(pluginID)
-	want := strings.TrimSpace(string(cap))
+	pid, want := strings.TrimSpace(pluginID), strings.TrimSpace(string(cap))
 	if a == nil || pid == "" || want == "" {
 		return false
 	}
-	rt := a.pluginRT.Load()
-	if rt == nil {
-		return false
-	}
-	for _, e := range rt.CatalogSnapshot() {
-		if e.ID != pid {
-			continue
-		}
-		return e.Status == "enabled" && slices.Contains(e.Capabilities, want)
-	}
-	return false
+	e, ok := pluginCatalogEntry(a.pluginRT.Load(), pid)
+	return ok && e.Status == "enabled" && slices.Contains(e.Capabilities, want)
 }
 
 // webPanelSurfaceID 解析插件在目录中声明的面板真实表面标识（ext:<pluginID>:<slotID>），
 // 缺失目录项时回退到默认槽位拼装，保证与 pluginui 原生视图注册键完全对齐且绝不双拼 ext: 前缀。
 func (a *app) webPanelSurfaceID(pluginID, defaultSlotID string) string {
-	pid := strings.TrimSpace(pluginID)
-	slotID := strings.TrimSpace(defaultSlotID)
-	if strings.HasPrefix(slotID, "ext:") {
+	pid, slotID := strings.TrimSpace(pluginID), strings.TrimSpace(defaultSlotID)
+	if strings.HasPrefix(slotID, "ext:") || pid == "" {
 		return slotID
 	}
-	if a != nil && pid != "" {
-		if rt := a.pluginRT.Load(); rt != nil {
-			for _, e := range rt.CatalogSnapshot() {
-				if e.ID != pid {
+	if a != nil {
+		if e, ok := pluginCatalogEntry(a.pluginRT.Load(), pid); ok {
+			var firstPanel string
+			for _, slot := range e.UISlots {
+				if slot.Kind != pluginapi.UISlotPanel {
 					continue
 				}
-				var firstPanel string
-				for _, slot := range e.UISlots {
-					if slot.Kind != pluginapi.UISlotPanel {
-						continue
-					}
-					if sid := strings.TrimSpace(slot.ID); sid != "" {
-						if sid == slotID {
-							return "ext:" + pid + ":" + sid
-						}
-						firstPanel = cmp.Or(firstPanel, sid)
-					}
+				if sid := strings.TrimSpace(slot.ID); sid == slotID && sid != "" {
+					return "ext:" + pid + ":" + sid
+				} else if sid != "" {
+					firstPanel = cmp.Or(firstPanel, sid)
 				}
-				if firstPanel != "" {
-					return "ext:" + pid + ":" + firstPanel
-				}
-				break
+			}
+			if firstPanel != "" {
+				return "ext:" + pid + ":" + firstPanel
 			}
 		}
-	}
-	if pid == "" {
-		return slotID
 	}
 	return "ext:" + pid + ":" + slotID
 }

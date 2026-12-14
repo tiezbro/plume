@@ -80,27 +80,22 @@ func newManagerState() *managerState {
 // Manager 统一管理隔离 HTML 插件 WebView 生命周期、双向页面鉴权、手势令牌、动态槽位元数据、LRU 回收与 Bridge 路由。
 // 内部状态表 st 仅在构造期单次初始化，由非导出 mu sync.RWMutex 保护；严禁持锁调用 WebView 方法、RPC、外部回调或 uiNotif.Notify。
 type Manager struct {
-	cfg            ManagerConfig
-	lifeCtx        context.Context
-	lifeCancel     context.CancelFunc
-	nowFn          func() time.Time
-	mu             sync.RWMutex
-	st             *managerState
-	uiNotif        uiNotifier
-	slotMetaVer    atomic.Uint64
-	nativeMountVer atomic.Uint64
+	cfg                   ManagerConfig
+	lifeCtx               context.Context
+	lifeCancel            context.CancelFunc
+	nowFn                 func() time.Time
+	mu                    sync.RWMutex
+	st                    *managerState
+	uiNotif               uiNotifier
+	slotMetaVer           atomic.Uint64
+	nativeMountVer        atomic.Uint64
+	onPanelMetaInvalidate atomic.Pointer[func()]
 }
 
 // NewManager 构造隔离 HTML 插件 WebView 宿主管理器。
 func NewManager(cfg ManagerConfig) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{
-		cfg:        cfg,
-		lifeCtx:    ctx,
-		lifeCancel: cancel,
-		nowFn:      time.Now,
-		st:         newManagerState(),
-	}
+	return &Manager{cfg: cfg, lifeCtx: ctx, lifeCancel: cancel, nowFn: time.Now, st: newManagerState()}
 }
 
 // BindProtocol 注册 plume-plugin-ui 自定义协议并将当前管理器绑定为活跃桥接接收者。
@@ -193,11 +188,24 @@ func (m *Manager) watchUI(c *ui.Context, fn func()) func() {
 	return m.uiNotif.Watch(c, fn)
 }
 
-func (m *Manager) invalidate() {
+// SetOnPanelMetaInvalidate 注册仅驱动面板域刷新的窄回调，避免 SetSlotTitle 误广播插件全局域。
+func (m *Manager) SetOnPanelMetaInvalidate(fn func()) {
+	if m != nil {
+		m.onPanelMetaInvalidate.Store(&fn)
+	}
+}
+
+func (m *Manager) invalidate() { m.invalidateMeta(false) }
+
+func (m *Manager) invalidateMeta(panelOnly bool) {
 	if m == nil {
 		return
 	}
 	m.uiNotif.Notify()
+	if fn := m.onPanelMetaInvalidate.Load(); panelOnly && fn != nil && *fn != nil {
+		(*fn)()
+		return
+	}
 	if m.cfg.OnInvalidate != nil {
 		m.cfg.OnInvalidate()
 	}

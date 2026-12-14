@@ -559,44 +559,9 @@ func indexCompiledSlotKind(cache *slotCatalogCache, kind pluginapi.UISlotKind, l
 			}
 		}
 	case pluginapi.UISlotPage:
-		pages := make([]stateplugins.RailPageSpec, 0, len(list))
-		pageSet := make(map[string]struct{}, len(list))
-		for _, e := range list {
-			id := externalSlotKey(e.PluginID, e.Slot.ID)
-			title := firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID)
-			pages = append(pages, stateplugins.RailPageSpec{
-				ID:             id,
-				Title:          title,
-				Tooltip:        title,
-				Icon:           resolveSlotIcon(e.Slot.Icon),
-				BadgeCount:     e.BadgeCount,
-				Order:          e.Slot.Order,
-				NavPlacement:   stateplugins.RailNavPlacement(e.Slot.NavPlacement),
-				DefaultNavSlot: stateplugins.RailNavSlot(e.Slot.DefaultNavSlot),
-			})
-			pageSet[id] = struct{}{}
-		}
-		cache.railPages = slices.Clip(pages)
-		cache.railPageSet = pageSet
+		cache.railPages, cache.railPagesEN, cache.railPageSet = compileRailPageSpecs(list)
 	case pluginapi.UISlotPanel:
-		specs := make([]stateplugins.PluginPanelSpec, 0, len(list))
-		kindSet := make(map[string]struct{}, len(list))
-		for _, e := range list {
-			kindID := externalSlotKey(e.PluginID, e.Slot.ID)
-			spec := stateplugins.PluginPanelSpec{
-				Kind:        kindID,
-				Title:       firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
-				Description: e.DisplayName,
-				Icon:        resolveSlotIcon(e.Slot.Icon),
-				Multiple:    e.Slot.MultiInstance,
-				Order:       e.Slot.Order,
-			}
-			applyBuiltinPanelSpecMetadata(e, &spec)
-			specs = append(specs, spec)
-			kindSet[kindID] = struct{}{}
-		}
-		cache.panelSpecs = slices.Clip(specs)
-		cache.panelKindSet = kindSet
+		cache.panelSpecs, cache.panelSpecsEN, cache.panelKindSet = compilePanelSpecs(list)
 	case pluginapi.UISlotSettings, pluginapi.UISlotNativeSettings:
 		for _, e := range list {
 			cache.hasSettingsPlugin[e.PluginID] = true

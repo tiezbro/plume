@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
@@ -347,10 +348,10 @@ func TestNetFetchTransportNoRedirectChunkReassemblyPaginationAndHandoff(t *testi
 	part1 := fullDiff[:600]
 	part2 := fullDiff[600:]
 
-	var capturedHost *pluginsdk.Host
+	hostCh := make(chan *pluginsdk.Host, 1)
 	hostSrv := pluginsdk.New(pluginapi.Identity{ID: "test.host.capture", Version: "1.0.0"})
 	_ = hostSrv.OnStarted(func(_ context.Context, h *pluginsdk.Host) {
-		capturedHost = h
+		hostCh <- h
 	})
 	_ = plugintest.New(t, hostSrv,
 		plugintest.WithAllCapabilities(),
@@ -398,6 +399,13 @@ func TestNetFetchTransportNoRedirectChunkReassemblyPaginationAndHandoff(t *testi
 			return pluginapi.CapabilityResult{Data: json.RawMessage(`{"status":404,"body":"{}"}`)}, nil
 		}),
 	)
+
+	var capturedHost *pluginsdk.Host
+	select {
+	case capturedHost = <-hostCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for OnStarted host")
+	}
 
 	clRedir, err := NewForgeClient(ClientOptions{
 		Account: Account{ID: "a-redir", Platform: PlatformGitHub, BaseURL: "https://ghe.corp.example/redir"},

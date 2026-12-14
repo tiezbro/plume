@@ -242,6 +242,8 @@ const (
 	SidebarShortcutExtensions            = stateprefs.SidebarShortcutExtensions
 	SidebarShortcutScheduled             = stateprefs.SidebarShortcutScheduled
 	SidebarShortcutGallery               = stateprefs.SidebarShortcutGallery
+	SidebarShortcutSSH                   = stateprefs.SidebarShortcutSSH
+	SidebarShortcutPullRequests          = stateprefs.SidebarShortcutPullRequests
 	SidebarNavSlotTopBar                 = stateprefs.SidebarNavSlotTopBar
 	SidebarNavSlotShortcutList           = stateprefs.SidebarNavSlotShortcutList
 	SidebarTopNavMaxVisible              = stateprefs.SidebarTopNavMaxVisible

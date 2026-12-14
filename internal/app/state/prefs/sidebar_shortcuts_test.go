@@ -7,6 +7,13 @@ import (
 )
 
 func TestSidebarShortcutsDefaultToggleEmptyAndPersist(t *testing.T) {
+	if SidebarShortcutScheduled != "ext:plume.scheduled:scheduled" ||
+		SidebarShortcutGallery != "ext:plume.image:gallery" ||
+		SidebarShortcutSSH != "ext:plume.ssh:ssh" ||
+		SidebarShortcutPullRequests != "ext:plume.pull-requests:pull-requests" {
+		t.Fatalf("内置侧栏独立页常量必须使用规范 ext:<pluginID>:<slotID> 格式：scheduled=%q gallery=%q ssh=%q pr=%q",
+			SidebarShortcutScheduled, SidebarShortcutGallery, SidebarShortcutSSH, SidebarShortcutPullRequests)
+	}
 	var p Preferences
 	wantTopDefault := []string{SidebarTopNavHome, SidebarShortcutScheduled, SidebarShortcutSSH}
 	wantListDefault := []string{SidebarShortcutExtensions, SidebarShortcutGallery}
@@ -101,5 +108,59 @@ func TestSidebarTopNavLegacyMigrationAvoidsDuplicates(t *testing.T) {
 	}
 	if got := p.ResolvedSidebarShortcuts(); !slices.Equal(got, legacy) {
 		t.Fatalf("旧配置快捷列表应保持原样：got=%v", got)
+	}
+}
+
+func TestSidebarNavLegacyBareIDsDeserializeAndNormalize(t *testing.T) {
+	// 1. 反序列化包含旧版裸 ID 与规范 ID 混排的 preferences.json，验证一次性映射、原序保留、去重与双栏互斥。
+	rawJSON := `{
+		"sidebarTopNav": ["home", "pull-requests", "scheduled", "ext:plume.scheduled:scheduled", "ssh", "  "],
+		"sidebarShortcuts": ["extensions", "gallery", "ext:plume.image:gallery", "ssh", "pull-requests", "ext:com.acme.demo:board"]
+	}`
+	var p Preferences
+	if err := json.Unmarshal([]byte(rawJSON), &p); err != nil {
+		t.Fatalf("反序列化旧版侧栏偏好失败: %v", err)
+	}
+	wantTop := []string{
+		SidebarTopNavHome,
+		SidebarShortcutPullRequests,
+		SidebarShortcutScheduled,
+		SidebarShortcutSSH,
+	}
+	if got := p.ResolvedSidebarTopNav(); !slices.Equal(got, wantTop) {
+		t.Fatalf("顶部导航旧裸 ID 归一化结果不符：want=%v got=%v", wantTop, got)
+	}
+	wantList := []string{
+		SidebarShortcutExtensions,
+		SidebarShortcutGallery,
+		"ext:com.acme.demo:board",
+	}
+	if got := p.ResolvedSidebarShortcuts(); !slices.Equal(got, wantList) {
+		t.Fatalf("快捷列表旧裸 ID 归一化与互斥去重结果不符：want=%v got=%v", wantList, got)
+	}
+	if !p.IsSidebarTopNavPinned(SidebarShortcutPullRequests) || !p.IsSidebarShortcutPinned(SidebarShortcutGallery) {
+		t.Fatal("归一化后应能以规范 ID 命中对应固定状态")
+	}
+
+	// 2. 历史仅配置过裸 ID sidebarShortcuts（sidebarTopNav 为 nil）时，默认顶部导航须正确识别并剔除重复项。
+	var onlyShortcuts Preferences
+	if err := json.Unmarshal([]byte(`{"sidebarShortcuts":["extensions","scheduled","ssh"]}`), &onlyShortcuts); err != nil {
+		t.Fatalf("反序列化仅含旧快捷列表的偏好失败: %v", err)
+	}
+	if got := onlyShortcuts.ResolvedSidebarTopNav(); !slices.Equal(got, []string{SidebarTopNavHome}) {
+		t.Fatalf("旧裸 ID 快捷列表迁移时默认顶部导航应剔除重复项：got=%v", got)
+	}
+	wantOnlyList := []string{SidebarShortcutExtensions, SidebarShortcutScheduled, SidebarShortcutSSH}
+	if got := onlyShortcuts.ResolvedSidebarShortcuts(); !slices.Equal(got, wantOnlyList) {
+		t.Fatalf("旧裸 ID 快捷列表应按原序映射为规范常量：want=%v got=%v", wantOnlyList, got)
+	}
+
+	// 3. 旧版出厂默认裸 ID 集合反序列化后不应误判为自定义偏离。
+	var legacyDefault Preferences
+	if err := json.Unmarshal([]byte(`{"sidebarTopNav":["home","scheduled","ssh"],"sidebarShortcuts":["extensions","gallery"]}`), &legacyDefault); err != nil {
+		t.Fatalf("反序列化旧版默认偏好失败: %v", err)
+	}
+	if legacyDefault.HasCustomSidebarTopNav() || legacyDefault.HasCustomSidebarShortcuts() || legacyDefault.HasCustomSidebarNav() {
+		t.Fatal("旧版默认裸 ID 集合归一化后应与默认集合等价，HasCustomSidebar* 均应为 false")
 	}
 }

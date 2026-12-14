@@ -270,8 +270,12 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	case <-readDone:
 	}
 
-	// 退出 Serve 前先取消并等待全部在途处理器协程收尾，确保调用方重启或关闭资源时无竞态。
+	// 退出 Serve 前先取消会话并持 p.mu 封口 businessWG 增量入口，再等待全部在途处理器协程收尾，
+	// 避免与仍在 runReadLoop 中的并发 Add(1) 产生数据竞争或 WaitGroup 复用 panic。
 	p.cancelSession()
+	p.mu.Lock()
+	p.closing = true
+	p.mu.Unlock()
 	p.businessWG.Wait()
 	p.writer.close()
 	<-p.writer.done

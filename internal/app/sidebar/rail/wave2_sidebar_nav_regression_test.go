@@ -26,10 +26,10 @@ import (
 func TestTopNavFixedSlotInvariantNeverDisplacesVisibleItems(t *testing.T) {
 	items := []sidebarShortcutItem{
 		{ID: stateprefs.SidebarTopNavHome, Title: "主页", Locked: true},
-		{ID: "ssh", Title: "SSH 主机"},
-		{ID: "gallery", Title: "画廊"},
-		{ID: "scheduled", Title: "定时任务"},
-		{ID: "pull-requests", Title: "拉取请求"},
+		{ID: state.SidebarShortcutSSH, Title: "SSH 主机"},
+		{ID: state.SidebarShortcutGallery, Title: "画廊"},
+		{ID: state.SidebarShortcutScheduled, Title: "定时任务"},
+		{ID: state.SidebarShortcutPullRequests, Title: "拉取请求"},
 	}
 	for _, availW := range []float32{220, 216, 200, 180} {
 		baseVis, baseOv := partitionTopNavItems(items, availW, state.SidebarTopNavMaxVisible, ui.Font{Size: 13, Weight: 500})
@@ -53,7 +53,7 @@ func TestTopNavFixedSlotInvariantNeverDisplacesVisibleItems(t *testing.T) {
 	// 所有 4 项始终全部可见、绝不挤走左侧或自身且不越出侧栏右缘。
 	fx := newShortcutTestFixture()
 	a := &state.App{SidebarOpen: true}
-	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, "ssh", "gallery", "scheduled"})
+	a.Prefs.SetSidebarTopNav([]string{stateprefs.SidebarTopNavHome, state.SidebarShortcutSSH, state.SidebarShortcutGallery, state.SidebarShortcutScheduled})
 	h := &Host{
 		Sessions:        &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost: fx.pluginSlotsHost(),
@@ -102,17 +102,17 @@ func TestTopNavFixedSlotInvariantNeverDisplacesVisibleItems(t *testing.T) {
 // 主页 ↔ SSH 主机自定义侧栏来回切换时，TopNav 与 Footer 句柄 100% 零重建、0px 位置抖动；关闭自定义浮层任意帧零 × 闪现。
 func TestSidebarThreeZonePersistentSkeletonKeepsTopNavAndFooterAliveOnPluginSidebarSwitch(t *testing.T) {
 	pages := []stateplugins.RailPageSpec{
-		{ID: "ssh", Title: "SSH 主机", Icon: icons.Server, Order: 20},
-		{ID: "scheduled", Title: "定时任务", Icon: icons.Clock, Order: 30},
+		{ID: state.SidebarShortcutSSH, Title: "SSH 主机", Icon: icons.Server, Order: 20},
+		{ID: state.SidebarShortcutScheduled, Title: "定时任务", Icon: icons.Clock, Order: 30},
 	}
 	a := &state.App{SidebarOpen: true}
 	h := &Host{
 		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost: PluginSlotsHost{
 			RailPages:          func(locales.Messages) []stateplugins.RailPageSpec { return pages },
-			HasRailPageSidebar: func(pageID string) bool { return pageID == "ssh" },
+			HasRailPageSidebar: func(pageID string) bool { return pageID == state.SidebarShortcutSSH },
 			BuildRailPageSidebar: func(_ locales.Messages, req stateplugins.PageSidebarReq) {
-				if req.PageID != "ssh" {
+				if req.PageID != state.SidebarShortcutSSH {
 					return
 				}
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12)).Children(func() {

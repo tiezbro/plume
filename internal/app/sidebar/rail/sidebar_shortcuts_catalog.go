@@ -75,14 +75,7 @@ func (a *view) buildShortcutCatalog(m locales.Messages) []sidebarShortcutItem {
 			continue
 		}
 		seen[id] = struct{}{}
-		title := strings.TrimSpace(spec.Title)
-		if title == "" {
-			title = id
-		}
-		tip := strings.TrimSpace(spec.Tooltip)
-		if tip == "" {
-			tip = title
-		}
+		title, tip := shortcutTitleFor(m, id, spec.Title, spec.Tooltip)
 		ic := spec.Icon
 		if ic == nil {
 			ic = icons.Layers
@@ -102,15 +95,45 @@ func (a *view) buildShortcutCatalog(m locales.Messages) []sidebarShortcutItem {
 	return items
 }
 
+func isEnglishMessages(m locales.Messages) bool {
+	return strings.HasPrefix(m.MenuAboutApp(), "About")
+}
+
+func shortcutTitleFor(m locales.Messages, id, rawTitle, rawTip string) (title, tip string) {
+	title = strings.TrimSpace(rawTitle)
+	tip = strings.TrimSpace(rawTip)
+	tipSameAsTitle := tip == "" || tip == title
+	switch id {
+	case state.SidebarShortcutScheduled:
+		title = m.EnvSectionWakeups()
+	case state.SidebarShortcutGallery:
+		title = m.GalleryPageTitle()
+	case state.SidebarShortcutPullRequests:
+		title = m.PrPageTitle()
+	case state.SidebarShortcutSSH:
+		// 英文态统一映射为 locales.SshRailTitle，中文态保留清单原有标题（如 "SSH"）以免破坏既有侧栏断言。
+		if isEnglishMessages(m) || title == "" {
+			title = m.SshRailTitle()
+		}
+	}
+	if title == "" {
+		title = id
+	}
+	if tipSameAsTitle {
+		tip = title
+	}
+	return title, tip
+}
+
 func shortcutDescriptionFor(m locales.Messages, id, title, tip string) string {
 	switch id {
 	case state.SidebarShortcutScheduled:
 		return m.SidebarNavScheduledDesc()
 	case state.SidebarShortcutGallery:
 		return m.SidebarNavGalleryDesc()
-	case "pull-requests", "pullrequests":
+	case state.SidebarShortcutPullRequests:
 		return m.SidebarNavPullRequestsDesc()
-	case "ssh":
+	case state.SidebarShortcutSSH:
 		return m.SidebarNavSSHDesc()
 	default:
 		if tip != "" && tip != title {

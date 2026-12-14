@@ -59,6 +59,7 @@ func syncManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], pluginID st
 		items = extract(slots)
 	}
 	rt.mu.Lock()
+	_, hadOwner := s.owners[pid]
 	if len(items) > 0 {
 		if s.owners == nil {
 			s.owners = make(map[string]struct{})
@@ -68,6 +69,10 @@ func syncManifestRules[T any](rt *Runtime, s *manifestRuleSyncer[T], pluginID st
 		delete(s.owners, pid)
 	}
 	rt.mu.Unlock()
+	// 因为先前未持有规则且本次仍为空，所以跳过空派发，避免热启停时为全部无规则插件刷出冗余 UI 通知。
+	if !hadOwner && len(items) == 0 {
+		return
+	}
 	setter(pid, items)
 }
 

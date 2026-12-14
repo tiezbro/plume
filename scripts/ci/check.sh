@@ -79,6 +79,7 @@ run_concurrency_selftest=0
 run_readability_selftest=0
 run_ui_comp_selftest=0
 run_backend_selftest=0
+run_builtin_views_selftest=0
 
 if [ -n "${CI:-}" ] || [ "${PLUME_CHECK_FULL:-0}" = "1" ]; then
 	run_sdk_gate=1
@@ -87,6 +88,7 @@ if [ -n "${CI:-}" ] || [ "${PLUME_CHECK_FULL:-0}" = "1" ]; then
 	run_readability_selftest=1
 	run_ui_comp_selftest=1
 	run_backend_selftest=1
+	run_builtin_views_selftest=1
 else
 	if printf '%s' "$changed_files" | grep -Eq '^(pkg/|internal/plugin/|scripts/ci/|go\.mod$|go\.sum$)'; then
 		run_sdk_gate=1
@@ -108,6 +110,9 @@ else
 				;;
 			scripts/ci/check-backend-contracts.sh|scripts/ci/lib/backend_contracts_ast.go.tmpl|scripts/ci/lib/test_backend_contracts.py|scripts/ci/backend-contracts-baseline.txt)
 				run_backend_selftest=1
+				;;
+			scripts/ci/check_builtin_views.py)
+				run_builtin_views_selftest=1
 				;;
 		esac
 	done <<< "$changed_files"
@@ -210,6 +215,7 @@ launch_p1 "check-readability" bash scripts/ci/check-code-readability.sh
 # U1–U7 历史基线已彻底清零，生产门禁强制剥离 PLUME_UI_COMP_BASELINE 并以零豁免模式执行（同时阻断回添基线条目）。
 launch_p1 "check-ui-composition" env -u PLUME_UI_COMP_BASELINE bash scripts/ci/check-ui-composition.sh
 launch_p1 "check-backend-contracts" bash scripts/ci/check-backend-contracts.sh
+launch_p1 "check-builtin-views" python3 scripts/ci/check_builtin_views.py
 flush_p1
 
 launch_p1 "mygo-vet" env CGO_ENABLED=0 go tool mygo vet .
@@ -242,6 +248,11 @@ if [ "$run_backend_selftest" -eq 1 ]; then
 	launch_p1 "check-backend-contracts-selftest" bash scripts/ci/check-backend-contracts.sh --self-test
 else
 	skipped_selftests="${skipped_selftests:+${skipped_selftests} }backend-contracts"
+fi
+if [ "$run_builtin_views_selftest" -eq 1 ]; then
+	launch_p1 "check-builtin-views-selftest" python3 scripts/ci/check_builtin_views.py --self-test
+else
+	skipped_selftests="${skipped_selftests:+${skipped_selftests} }builtin-views"
 fi
 
 if [ "$run_sdk_gate" -eq 1 ]; then

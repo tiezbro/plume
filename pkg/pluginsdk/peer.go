@@ -30,6 +30,7 @@ type peer struct {
 	mu              sync.Mutex
 	handshaked      bool
 	draining        bool
+	closing         bool
 	limits          [4]int
 	inFlight        [4]int
 	lastHostSeq     uint64
@@ -78,6 +79,21 @@ func newPeer(parent context.Context, server *Server, out io.Writer) *peer {
 		p.failSession(err)
 	})
 	return p
+}
+
+func (p *peer) tryAddBusinessLocked() bool {
+	if p.closing {
+		return false
+	}
+	p.businessWG.Add(1)
+	return true
+}
+
+func (p *peer) tryAddBusiness() bool {
+	p.mu.Lock()
+	ok := p.tryAddBusinessLocked()
+	p.mu.Unlock()
+	return ok
 }
 
 func (p *peer) failSession(err error) {
@@ -222,9 +238,14 @@ func (p *peer) handleInboundRequest(env pluginapi.Envelope) error {
 
 	surfaceID := uiLifecycleSurfaceID(env.Op, env.Body)
 	p.mu.Lock()
-	if p.inFlight[ch] >= p.limits[ch] {
+	if !p.closing && p.inFlight[ch] >= p.limits[ch] {
 		p.mu.Unlock()
 		p.sendResponseError(env.ID, pluginapi.NewError(pluginapi.CodeBusy, ch.busyMessage()))
+		return nil
+	}
+	// 因为 Serve 停机阶段会先持 p.mu 置 closing=true 再 Wait，所以在同锁内登记 businessWG 避免竞态与槽位泄漏。
+	if !p.tryAddBusinessLocked() {
+		p.mu.Unlock()
 		return nil
 	}
 	p.inFlight[ch]++
@@ -238,7 +259,6 @@ func (p *peer) handleInboundRequest(env pluginapi.Envelope) error {
 	}
 	p.mu.Unlock()
 
-	p.businessWG.Add(1)
 	go func() {
 		defer p.businessWG.Done()
 		if myDone != nil {
@@ -310,7 +330,9 @@ func (p *peer) handleHello(env pluginapi.Envelope) error {
 	onStarted := p.server.onStarted
 	p.server.mu.RUnlock()
 	if onStarted != nil {
-		p.businessWG.Add(1)
+		if !p.tryAddBusiness() {
+			return nil
+		}
 		go func() {
 			defer p.businessWG.Done()
 			defer func() { _ = recover() }()
@@ -383,6 +405,12 @@ func (p *peer) handleInboundNotify(env pluginapi.Envelope) error {
 		return nil
 	}
 	if env.Op == pluginapi.OpEngineTurnCancel {
+		// 因为 handleEngineTurnCancel 内部会异步派生回调并递增 businessWG，
+		// 所以先经 tryAddBusiness 占住非零计数或在停机封口后按 draining=true 短路，避免与 Serve Wait 并发竞争。
+		if !p.tryAddBusiness() {
+			return p.handleEngineTurnCancel(env, true)
+		}
+		defer p.businessWG.Done()
 		return p.handleEngineTurnCancel(env, draining)
 	}
 	if env.Op == pluginapi.OpProcessStdioEvent {
@@ -399,9 +427,13 @@ func (p *peer) handleInboundNotify(env pluginapi.Envelope) error {
 
 	surfaceID := uiLifecycleSurfaceID(env.Op, env.Body)
 	p.mu.Lock()
-	if p.inFlight[ch] >= p.limits[ch] {
+	if !p.closing && p.inFlight[ch] >= p.limits[ch] {
 		p.mu.Unlock()
 		p.server.droppedEvents.Add(1)
+		return nil
+	}
+	if !p.tryAddBusinessLocked() {
+		p.mu.Unlock()
 		return nil
 	}
 	p.inFlight[ch]++
@@ -411,7 +443,6 @@ func (p *peer) handleInboundNotify(env pluginapi.Envelope) error {
 	}
 	p.mu.Unlock()
 
-	p.businessWG.Add(1)
 	go func() {
 		defer p.businessWG.Done()
 		if myDone != nil {

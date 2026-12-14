@@ -212,7 +212,7 @@ func onSessionArchivedExtensions(s *state.App, sessionID, cwd string) {
 	}()
 }
 
-// OnWorkspaceOrSessionChanged 在会话切换或工作区变更时同步 LSP/Memory/SkillTools、刷新待审核项目钩子并增量同步项目 MCP。
+// OnWorkspaceOrSessionChanged 在会话切换或工作区变更时同步 LSP/Memory/SkillTools、刷新待审核项目钩子并异步增量同步项目 MCP。
 func OnWorkspaceOrSessionChanged(s *state.App, sessionID, cwd string) {
 	if s == nil || s.RT.Ext.ExtBundle == nil {
 		return
@@ -222,7 +222,7 @@ func OnWorkspaceOrSessionChanged(s *state.App, sessionID, cwd string) {
 	}
 	InvalidateExtensionsHubCache(s)
 	RefreshPendingHooksForWorkspace(s, cwd)
-	SyncMCPServersForApp(s, false)
+	SyncMCPServersAsync(s, cwd, false)
 }
 
 // CloseExtensionsRuntime 在应用退出时触发 ≤2s SessionEnd(quit) 钩子并释放全部扩展子系统协程与子进程。

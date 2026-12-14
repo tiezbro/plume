@@ -175,7 +175,9 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 
 	trimmedReason := strings.TrimSpace(reason)
 	ep.mu.Lock()
+	prevWaiting := ep.waitingDeps
 	prevReason := ep.waitingDepsWhy
+	prevState := ep.state
 	ep.waitingDeps = waiting
 	ep.waitingDepsWhy = trimmedReason
 	if waiting {
@@ -188,8 +190,18 @@ func (h *Host) SetWaitingDeps(pluginID string, waiting bool, reason string) {
 	} else if ep.state == StateWaitingDeps {
 		ep.state = ep.idleFallbackStateLocked()
 	}
+	changed := prevWaiting != ep.waitingDeps ||
+		prevReason != ep.waitingDepsWhy ||
+		prevState != ep.state ||
+		len(toCancels) > 0 ||
+		len(toStop) > 0
 	ep.mu.Unlock()
 
+	// 因为依赖等待状态与实例均未变化，所以跳过无意义的目录重建与全量通知，避免 reconcileServices 循环放大回调风暴。
+	if !changed {
+		h.mu.Unlock()
+		return
+	}
 	h.rebuildCatalogLocked()
 	h.mu.Unlock()
 

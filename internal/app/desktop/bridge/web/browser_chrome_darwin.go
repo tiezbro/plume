@@ -46,6 +46,9 @@ func ListChromeProfiles() ([]ChromeProfileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	if root == "" {
+		return []ChromeProfileInfo{}, nil
+	}
 	profiles, _, err := discoverChromeProfilesInDir(root)
 	return profiles, err
 }
@@ -66,6 +69,15 @@ func (r *darwinChromeReader) ensureKeySem() chan struct{} {
 }
 
 func defaultChromeDataDir() (string, error) {
+	// 因为测试与后台 E2E 严禁触碰宿主机真实 Chrome 用户目录，
+	// 所以显式设置 PLUME_CHROME_USER_DATA_DIR 时仅以该目录为唯一候选根，绝不回退 os.UserHomeDir()。
+	if raw, ok := os.LookupEnv(EnvChromeUserDataDir); ok {
+		dir := strings.TrimSpace(raw)
+		if dir == "" || strings.EqualFold(dir, "none") {
+			return "", nil
+		}
+		return dir, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", errors.New("browser: home directory unavailable")
@@ -157,6 +169,9 @@ func (r *darwinChromeReader) resolveSource(profile string) (string, string, erro
 		root, err = defaultChromeDataDir()
 		if err != nil {
 			return "", "", err
+		}
+		if root == "" {
+			return "", "", os.ErrNotExist
 		}
 	}
 	return resolveChromeCookieSourceInDir(root, profile)

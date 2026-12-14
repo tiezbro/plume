@@ -551,3 +551,27 @@ func TestBrowserUserNavigateNonBlockingAndChromeSyncRecovery(t *testing.T) {
 		t.Fatalf("expected RetryOrSync to clear Paused and restart polling, status=%+v polling=%v", svc.ChromeSyncer().Status(), svc.ChromeSyncer().IsPolling())
 	}
 }
+
+func TestBrowserSettingsAddBookmarkRejectsNonHTTP(t *testing.T) {
+	store := NewBrowserSettingsStore(t.TempDir())
+	for _, raw := range []string{
+		"javascript:void(0)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"https://",
+		"https://:443/path",
+	} {
+		if _, err := store.AddBookmark("Bad", raw); err == nil {
+			t.Fatalf("AddBookmark(%q) should fail", raw)
+		}
+		if store.HasBookmark(raw) {
+			t.Fatalf("rejected bookmark %q must not be stored", raw)
+		}
+	}
+	if _, err := store.AddBookmark("Example", "https://example.com"); err != nil {
+		t.Fatalf("AddBookmark valid https failed: %v", err)
+	}
+	if got := store.Get().Bookmarks; len(got) != 1 || got[0].URL != "https://example.com" {
+		t.Fatalf("unexpected bookmarks after valid add: %+v", got)
+	}
+}

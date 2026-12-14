@@ -1,5 +1,5 @@
 // native_views_test.go 全面验证 I02–I05 与 I32 最终态契约：
-// RegisterNativeView / LookupNativeView（严禁外置同名命中）/ ValidateBuiltinViewBindings（26 项全集 + 保留声明式 + 双生产者/缺绑/错类拒载）、
+// RegisterNativeView / LookupNativeView（严禁外置同名命中）/ ValidateBuiltinViewBindings（27 项全集 + 保留声明式 + 双生产者/缺绑/错类拒载）、
 // pluginsurface.View 装配（Call/Subscribe/Gesture/卸载取消与迟到丢弃）、DispatchHostNativeViewEvent 与 ActiveNativeSurfaces，
 // 以及 ExternalUIAdapter 全槽位单生产者排他路由。
 package pluginui
@@ -25,7 +25,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func buildFull26BuiltinCatalogAndKeys() ([]ExternalSlotEntry, []NativeViewKey) {
+func buildFull27BuiltinCatalogAndKeys() ([]ExternalSlotEntry, []NativeViewKey) {
 	type slotDef struct {
 		pid, id, pageID string
 		kind            pluginapi.UISlotKind
@@ -33,7 +33,7 @@ func buildFull26BuiltinCatalogAndKeys() ([]ExternalSlotEntry, []NativeViewKey) {
 		native          bool
 	}
 	defs := []slotDef{
-		// 26 项内置原生视图（V01–V25 + V15b）
+		// 27 项内置原生视图（V01–V25 + V15b + Stage 3.5 subagent-delivery）
 		{pid: "plume.worktree", kind: pluginapi.UISlotComposerChip, id: "worktree_chip", native: true},
 		{pid: "plume.worktree", kind: pluginapi.UISlotNativeSettings, id: "settings", native: true},
 		{pid: "plume.scheduled", kind: pluginapi.UISlotPage, id: "scheduled", native: true},
@@ -47,6 +47,7 @@ func buildFull26BuiltinCatalogAndKeys() ([]ExternalSlotEntry, []NativeViewKey) {
 		{pid: "plume.side-chat", kind: pluginapi.UISlotNativeSettings, id: "settings", native: true},
 		{pid: "plume.subagents", kind: pluginapi.UISlotPanel, id: "subagents", native: true},
 		{pid: "plume.subagents", kind: pluginapi.UISlotToolCard, id: "subagent-task-card", tools: []string{"spawn_agent"}, native: true},
+		{pid: "plume.subagents", kind: pluginapi.UISlotAgentDelivery, id: "subagent-delivery", native: true},
 		{pid: "plume.subagents", kind: pluginapi.UISlotNativeSettings, id: "settings", native: true},
 		{pid: "plume.pull-requests", kind: pluginapi.UISlotPage, id: "pull-requests", native: true},
 		{pid: "plume.pull-requests", kind: pluginapi.UISlotPageSidebar, id: "pull-requests-sidebar", pageID: "pull-requests", native: true},
@@ -117,10 +118,10 @@ func TestRegisterLookupAndValidateBuiltinViewBindings(t *testing.T) {
 		t.Fatal("RegisterNativeView with nil renderer must fail")
 	}
 
-	// 2. 全量 26 项内置绑定 + 全部保留声明式槽位 + 同名外置条目共存，ValidateBuiltinViewBindings 必须通过。
-	catalog, keys := buildFull26BuiltinCatalogAndKeys()
-	if len(keys) != 26 {
-		t.Fatalf("expected 26 builtin native view keys, got %d", len(keys))
+	// 2. 全量 27 项内置绑定 + 全部保留声明式槽位 + 同名外置条目共存，ValidateBuiltinViewBindings 必须通过。
+	catalog, keys := buildFull27BuiltinCatalogAndKeys()
+	if len(keys) != 27 {
+		t.Fatalf("expected 27 builtin native view keys, got %d", len(keys))
 	}
 	for _, k := range keys {
 		if err := mgr.RegisterNativeView(k, noop); err != nil {
@@ -138,7 +139,7 @@ func TestRegisterLookupAndValidateBuiltinViewBindings(t *testing.T) {
 		Slot:     pluginapi.UISlotDecl{Kind: pluginapi.UISlotPage, ID: "scheduled", Entry: "ui/index.html", Presentation: pluginapi.PresentationHTML},
 	}
 	if err := mgr.ValidateBuiltinViewBindings(append(slices.Clone(catalog), extSame)); err != nil {
-		t.Fatalf("ValidateBuiltinViewBindings failed on valid 26-entry catalog: %v", err)
+		t.Fatalf("ValidateBuiltinViewBindings failed on valid 27-entry catalog: %v", err)
 	}
 
 	// 3. LookupNativeView 仅 Origin == "builtin" 命中，任何外置或空来源均返回 false。

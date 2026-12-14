@@ -17,7 +17,7 @@ import (
 func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
 	fx := newShortcutTestFixture()
 	a := &state.App{SidebarOpen: true}
-	a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "scheduled", "ssh"})
+	a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, state.SidebarShortcutScheduled, state.SidebarShortcutSSH})
 	h := &Host{PluginSlotsHost: fx.pluginSlotsHost()}
 	rootBuilds := 0
 	tt := ui.NewTester(func() {
@@ -51,12 +51,17 @@ func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "Customize sidebar navigation"); !ok {
 		t.Fatalf("英文浮层标题缺失 texts=%v access=%v", tt.Texts(), tt.AccessAll())
 	}
-	for _, name := range []string{"Move down 定时任务", "Move to shortcuts 定时任务", "Remove from top navigation 定时任务"} {
+	for _, name := range []string{"Move down Scheduled", "Move to shortcuts Scheduled", "Remove from top navigation Scheduled"} {
 		if _, ok := tt.AccessNamed(name); !ok {
 			t.Errorf("英文动作读屏名称缺失 %q", name)
 		}
 	}
-	down, _ := tt.AccessNamed("Move down 定时任务")
+	for _, zhTitle := range []string{"定时任务", "画廊", "拉取请求", "SSH 主机"} {
+		if tt.HasText(zhTitle) {
+			t.Errorf("英文模式下侧栏浮层不应残留中文标题 %q: texts=%v", zhTitle, tt.Texts())
+		}
+	}
+	down, _ := tt.AccessNamed("Move down Scheduled")
 	tt.MoveTo(ui.Point{X: down.Bounds.X + down.Bounds.W/2, Y: down.Bounds.Y + down.Bounds.H/2})
 	tt.Advance(time.Second)
 	tt.Frame()
@@ -66,10 +71,10 @@ func TestSidebarEnglishCustomizerActionsAndLocaleSwitch(t *testing.T) {
 			tooltipVisible = true
 		}
 	}
-	if !tooltipVisible || !tt.HasText("Move down 定时任务") {
+	if !tooltipVisible || !tt.HasText("Move down Scheduled") {
 		t.Fatalf("英文动作提示缺失 %v", tt.Texts())
 	}
-	for _, name := range []string{"Move down 定时任务", "Move to shortcuts 定时任务", "Remove from sidebar 定时任务", "Add 定时任务 to top navigation"} {
+	for _, name := range []string{"Move down Scheduled", "Move to shortcuts Scheduled", "Remove from sidebar Scheduled", "Add Scheduled to top navigation"} {
 		if err := tt.Click(name); err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +138,14 @@ func TestSidebarEnglishOverflowMenusAndCompactDrawer(t *testing.T) {
 		)
 		a := &state.App{SidebarOpen: true}
 		h := &Host{PluginSlotsHost: fx.pluginSlotsHost()}
-		a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "scheduled", "ssh", "gallery", "pull-requests", state.SidebarShortcutExtensions})
+		a.Prefs.SetSidebarTopNav([]string{
+			state.SidebarTopNavHome,
+			state.SidebarShortcutScheduled,
+			state.SidebarShortcutSSH,
+			state.SidebarShortcutGallery,
+			state.SidebarShortcutPullRequests,
+			state.SidebarShortcutExtensions,
+		})
 		a.Prefs.SetSidebarShortcuts([]string{"notes", "metrics", "deploy", "docs", "kb"})
 		width := float32(920)
 		if compact {

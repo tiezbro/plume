@@ -560,16 +560,25 @@ func topNavLabelWrapWidth(title string, font ui.Font) float32 {
 	return min(float32(58), max(float32(28), width+2)) + 15
 }
 
-func topNavExpandedWidth(title string, font ui.Font) float32 {
-	return min(topNavExpandedMaxW, max(topNavExpandedMinW, float32(9)+16+topNavLabelWrapWidth(title, font)))
-}
-
 // partitionTopNavItems 按「恒定可见槽位不变量」切分顶部横向胶囊栏的直出项与溢出项：
 // 预算计算仅依赖可见前缀中最宽可能展开胶囊宽，与当前激活项 activeID 彻底解耦，
 // 保证点击任意已可见图标时 visible 集合 100% 恒定，绝不挤走左边/相邻项或自身，且零重建打断弹簧动画。
 func partitionTopNavItems(items []sidebarShortcutItem, availW float32, maxVisible int, font ui.Font) (visible, overflow []sidebarShortcutItem) {
+	return partitionTopNavItemsWithMeasure(items, availW, maxVisible, font, topNavLabelWrapWidth)
+}
+
+func partitionTopNavItemsWithMeasure(
+	items []sidebarShortcutItem,
+	availW float32,
+	maxVisible int,
+	font ui.Font,
+	measureLabel func(string, ui.Font) float32,
+) (visible, overflow []sidebarShortcutItem) {
 	if len(items) == 0 {
 		return nil, nil
+	}
+	if measureLabel == nil {
+		measureLabel = topNavLabelWrapWidth
 	}
 	if availW <= 0 {
 		availW = kit.SidebarDefaultWidth - 20
@@ -578,27 +587,24 @@ func partitionTopNavItems(items []sidebarShortcutItem, availW float32, maxVisibl
 		maxVisible = state.SidebarTopNavMaxVisible
 	}
 	gap := topNavItemGap
-	worstTotal := func(prefix []sidebarShortcutItem) float32 {
-		if len(prefix) == 0 {
-			return 0
+	limit := min(len(items), maxVisible)
+	prefixMax := make([]float32, limit)
+	var runMax float32
+	for i := range limit {
+		w := min(topNavExpandedMaxW, max(topNavExpandedMinW, float32(9)+16+measureLabel(items[i].Title, font)))
+		if w > runMax {
+			runMax = w
 		}
-		var maxExp float32
-		for _, it := range prefix {
-			if w := topNavExpandedWidth(it.Title, font); w > maxExp {
-				maxExp = w
-			}
-		}
-		return maxExp + float32(len(prefix)-1)*(topNavIconWidth+gap)
+		prefixMax[i] = runMax
 	}
-	if len(items) <= maxVisible && worstTotal(items) <= availW+0.5 {
+	if len(items) <= maxVisible && prefixMax[len(items)-1]+float32(len(items)-1)*(topNavIconWidth+gap) <= availW+0.5 {
 		return items, nil
 	}
 
 	budget := max(topNavExpandedMinW, availW-(topNavIconWidth+gap))
-	limit := min(len(items), maxVisible)
 	cut := 1
 	for k := 2; k <= limit; k++ {
-		if worstTotal(items[:k]) <= budget+0.5 {
+		if prefixMax[k-1]+float32(k-1)*(topNavIconWidth+gap) <= budget+0.5 {
 			cut = k
 		} else {
 			break

@@ -183,18 +183,9 @@ func (a *ExternalUIAdapter) renderHTMLSurfaceBranch(
 	return false
 }
 
-// RailPages 直接返回预编译只读的外部插件 page 槽位清单（已烘焙实时角标），无声明时返回 nil；调用方不得修改返回切片。
-func (a *ExternalUIAdapter) RailPages(_ locales.Messages) []stateplugins.RailPageSpec {
-	return a.StartPaneRailPages()
-}
-
-// StartPaneRailPages 直接复用预编译只读的外部插件独立页清单，供开始页零分配读取；调用方不得修改返回切片。
-func (a *ExternalUIAdapter) StartPaneRailPages() []stateplugins.RailPageSpec {
-	snap := a.catalogSnapshot()
-	if snap == nil || len(snap.railPages) == 0 {
-		return nil
-	}
-	return snap.railPages
+// RailPages 直接返回预编译只读的外部插件 page 槽位清单（已烘焙实时角标并按 m 匹配内置页双语标题），无声明时返回 nil；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) RailPages(m locales.Messages) []stateplugins.RailPageSpec {
+	return a.catalogSnapshot().railPagesFor(m)
 }
 
 // HasRailPage 以 O(1) 预编译索引报告是否存在目标外部插件独立主舞台页。
@@ -230,13 +221,9 @@ func (a *ExternalUIAdapter) BuildRailPage(_ locales.Messages, pageID string, wid
 	}
 }
 
-// PanelSpecs 直接返回预编译只读的外部插件 panel 槽位清单，无声明时返回 nil；调用方不得修改返回切片。
-func (a *ExternalUIAdapter) PanelSpecs(_ locales.Messages) []stateplugins.PluginPanelSpec {
-	snap := a.catalogSnapshot()
-	if snap == nil || len(snap.panelSpecs) == 0 {
-		return nil
-	}
-	return snap.panelSpecs
+// PanelSpecs 直接返回预编译只读的外部插件 panel 槽位清单（按 m 匹配内置面板双语标题），无声明时返回 nil；调用方不得修改返回切片。
+func (a *ExternalUIAdapter) PanelSpecs(m locales.Messages) []stateplugins.PluginPanelSpec {
+	return a.catalogSnapshot().panelSpecsFor(m)
 }
 
 // HasPanelKind 以 O(1) 预编译索引报告是否存在目标外部插件右侧面板类型。

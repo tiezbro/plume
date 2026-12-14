@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,6 +221,20 @@ func TestActivationOnStartupPrewarmMaxRunningDepsAndServiceConflict(t *testing.T
 	if st, _ := host.State("vendor.auto2"); st != StateWaitingDeps {
 		t.Fatalf("vendor.auto2 expected StateWaitingDeps, got %v", st)
 	}
+
+	// 状态未变化时重复调用 SetWaitingDeps 不得触发无意义的目录变更通知风暴。
+	var catalogNotifs atomic.Int32
+	host.SetCatalogChangedCallback(func() { catalogNotifs.Add(1) })
+	host.SetWaitingDeps("vendor.auto2", true, "missing services: svc.core")
+	host.SetWaitingDeps("vendor.demand", false, "")
+	if got := catalogNotifs.Load(); got != 0 {
+		t.Fatalf("no-op SetWaitingDeps must not notify catalog changed, got %d", got)
+	}
+	host.SetWaitingDeps("vendor.auto2", false, "")
+	if got := catalogNotifs.Load(); got != 1 {
+		t.Fatalf("transitioning SetWaitingDeps(false) should notify once, got %d", got)
+	}
+	host.SetCatalogChangedCallback(nil)
 
 	// 记录与清除命名服务冲突诊断：重复相同内容不重复告警，清空后从快照移除。
 	host.SetServiceConflict("svc.shared", "service claimed by alpha and beta")

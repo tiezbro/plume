@@ -103,22 +103,22 @@ func TestSidebarBottomLeftSettingsOpensModal(t *testing.T) {
 func TestSidebarCustomPluginPageSidebarTakeoverAndRestore(t *testing.T) {
 	sshClicked := 0
 	pages := []stateplugins.RailPageSpec{
-		{ID: "ssh", Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 10},
-		{ID: "scheduled", Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 20},
+		{ID: state.SidebarShortcutSSH, Title: "SSH 主机", Tooltip: "SSH 主机", Icon: icons.Server, Order: 10},
+		{ID: state.SidebarShortcutScheduled, Title: "定时任务", Tooltip: "定时任务", Icon: icons.Clock, Order: 20},
 	}
 
 	a := &state.App{
 		SidebarOpen: true,
 		Sessions:    []session.Summary{{ID: "s1", Title: "普通聊天记录"}},
 	}
-	a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, "ssh", "scheduled"})
+	a.Prefs.SetSidebarTopNav([]string{state.SidebarTopNavHome, state.SidebarShortcutSSH, state.SidebarShortcutScheduled})
 	h := &Host{
 		Sessions: &sidebarsess.Host{HasAnyOverlayOpen: func() bool { return false }},
 		PluginSlotsHost: PluginSlotsHost{
 			RailPages:          func(locales.Messages) []stateplugins.RailPageSpec { return pages },
-			HasRailPageSidebar: func(pageID string) bool { return pageID == "ssh" },
+			HasRailPageSidebar: func(pageID string) bool { return pageID == state.SidebarShortcutSSH },
 			BuildRailPageSidebar: func(_ locales.Messages, req stateplugins.PageSidebarReq) {
-				if req.PageID != "ssh" {
+				if req.PageID != state.SidebarShortcutSSH {
 					return
 				}
 				ui.Column().Key(req.KeyPrefix+"stub-custom-sb").Style(
@@ -163,8 +163,8 @@ func TestSidebarCustomPluginPageSidebarTakeoverAndRestore(t *testing.T) {
 		t.Fatalf("点击顶部导航 SSH 主机失败: %v", err)
 	}
 	tester.Frame()
-	if a.MainWindow().ActivePluginRailPage != "ssh" {
-		t.Fatalf("期望切换到 ssh 页，实际=%q", a.MainWindow().ActivePluginRailPage)
+	if a.MainWindow().ActivePluginRailPage != state.SidebarShortcutSSH {
+		t.Fatalf("期望切换到 %s 页，实际=%q", state.SidebarShortcutSSH, a.MainWindow().ActivePluginRailPage)
 	}
 	if tester.HasText(m.MenuNewChat()) || tester.HasText("普通聊天记录") {
 		t.Fatalf("切入自定义侧栏页后应替换默认新对话与聊天列表，got=%v", tester.Texts())

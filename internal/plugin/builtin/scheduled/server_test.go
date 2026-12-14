@@ -23,7 +23,7 @@ func TestManifestAndExternalIdentityPortability(t *testing.T) {
 	if manifest.ID != PluginID || manifest.Version != DefaultVersion || manifest.ManifestVersion != pluginapi.ManifestVersion {
 		t.Fatalf("默认清单身份异常: %+v", manifest)
 	}
-	if manifest.API != pluginapi.V2_2Range || manifest.Runtime != pluginapi.RuntimeNativeBin || manifest.Activation.EffectiveMode() != pluginapi.ActivationOnStartup {
+	if manifest.API != pluginapi.V2_2Range || manifest.Runtime != pluginapi.RuntimeNativeBin || manifest.Activation.EffectiveMode() != pluginapi.ActivationOnDemand {
 		t.Fatalf("清单协议/运行轨道/激活策略异常: api=%+v runtime=%q mode=%q", manifest.API, manifest.Runtime, manifest.Activation.Mode)
 	}
 	if len(manifest.UIAssets) != 0 {

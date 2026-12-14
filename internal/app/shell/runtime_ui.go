@@ -566,7 +566,7 @@ func (a *app) publishPaneFocusChanged(sessionID, paneID, cwd string) {
 	}
 }
 
-func (a *app) collectStartPanePlugins(sessionID, _ string, _ locales.Messages) state.StartPanePluginSnapshot {
+func (a *app) collectStartPanePlugins(sessionID, _ string, m locales.Messages) state.StartPanePluginSnapshot {
 	var snap state.StartPanePluginSnapshot
 	if a == nil || a.RT == nil {
 		return snap
@@ -596,7 +596,7 @@ func (a *app) collectStartPanePlugins(sessionID, _ string, _ locales.Messages) s
 	}
 	if a.extUI != nil {
 		seen := map[string]struct{}{}
-		for _, spec := range a.extUI.StartPaneRailPages() {
+		for _, spec := range a.extUI.RailPages(m) {
 			id := strings.TrimSpace(spec.ID)
 			if id == "" {
 				continue

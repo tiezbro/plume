@@ -389,7 +389,15 @@ func (h *PreviewHost) CaptureFullPagePNG(ctx context.Context, lease Lease, snapI
 	if ephemeral {
 		defer h.destroyHandle(wv)
 	}
-	return capturePreviewFullPage(ctx, wv)
+	pngBytes, err := capturePreviewFullPage(ctx, wv)
+	// 因为静帧卡片临时离屏抓图在无头或隐藏环境下可能失败，所以非取消/非超限错误时安全回退缓存静帧 PNG。
+	if err != nil && ephemeral && ctx.Err() == nil &&
+		!errors.Is(err, ErrSnapshotTooTall) && !errors.Is(err, ErrSnapshotTooLarge) {
+		if poster := h.PosterPNG(snapID); len(poster) > 0 {
+			return poster, nil
+		}
+	}
+	return pngBytes, err
 }
 
 func capturePreviewFullPage(ctx context.Context, wv PageHandle) ([]byte, error) {

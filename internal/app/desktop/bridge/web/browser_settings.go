@@ -25,6 +25,10 @@ const (
 	defaultSearchEngineID   = "bing"
 	customSearchEngineID    = "custom"
 	defaultCustomSearchTmpl = "https://www.bing.com/search?q=%s"
+
+	// EnvChromeUserDataDir 指定 Chrome 用户数据根目录的测试隔离环境变量名；
+	// 显式设置后仅探测该目录，绝不回退 os.UserHomeDir()，设为空或 "none" 时直接返回空配置列表。
+	EnvChromeUserDataDir = "PLUME_CHROME_USER_DATA_DIR"
 )
 
 // SearchEnginePreset 描述内置搜索引擎选项。
@@ -304,28 +308,29 @@ func (s *BrowserSettingsStore) Update(fn func(*BrowserSettings)) (BrowserSetting
 	return next, nil
 }
 
-// AddBookmark 新增或更新一条书签（按 URL 忽略大小写去重）。
+// AddBookmark 新增或更新一条书签（按 URL 忽略大小写去重，仅放行 http/https）。
 func (s *BrowserSettingsStore) AddBookmark(title, rawURL string) (BrowserSettings, error) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
 		return s.Get(), errors.New("browser: empty bookmark url")
 	}
+	// 因为书签最终会进入点击打开路径，所以在宿主存储层纵深拦截非 http/https 协议与无主机 URL。
+	parsed, err := url.Parse(u)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Hostname() == "" {
+		return s.Get(), errors.New("browser: bookmark url must use http or https with non-empty host")
+	}
+	t := strings.TrimSpace(title)
 	return s.Update(func(st *BrowserSettings) {
-		key := strings.ToLower(u)
 		for i := range st.Bookmarks {
-			if strings.ToLower(st.Bookmarks[i].URL) == key {
-				if t := strings.TrimSpace(title); t != "" {
+			if strings.EqualFold(st.Bookmarks[i].URL, u) {
+				if t != "" {
 					st.Bookmarks[i].Title = t
 				}
 				return
 			}
 		}
-		t := strings.TrimSpace(title)
-		if t == "" {
-			t = u
-		}
 		st.Bookmarks = append(st.Bookmarks, Bookmark{
-			ID: fmt.Sprintf("bm-%d", len(st.Bookmarks)+1), Title: t, URL: u,
+			ID: fmt.Sprintf("bm-%d", len(st.Bookmarks)+1), Title: cmp.Or(t, u), URL: u,
 		})
 	})
 }
@@ -447,6 +452,9 @@ func resolveProfileCookiesPath(root, profileDir string) (string, error) {
 }
 
 func discoverChromeProfilesInDir(root string) ([]ChromeProfileInfo, string, error) {
+	if strings.TrimSpace(root) == "" {
+		return []ChromeProfileInfo{}, "", nil
+	}
 	ls, err := readChromeLocalState(root)
 	if err != nil {
 		return nil, "", err

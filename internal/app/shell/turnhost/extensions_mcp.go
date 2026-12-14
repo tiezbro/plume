@@ -19,34 +19,71 @@ import (
 	toolsext "plume/internal/core/agent/tools/ext"
 )
 
-func userMCPConfigPath(s *state.App) string {
-	if s == nil || strings.TrimSpace(s.DataDir) == "" {
+func mcpConfigPath(dataDir string) string {
+	if strings.TrimSpace(dataDir) == "" {
 		return ""
 	}
-	return filepath.Join(s.DataDir, "mcp", "servers.json")
+	return filepath.Join(dataDir, "mcp", "servers.json")
 }
 
-// loadMCPConfigs 读取用户级 servers.json（经 Vault 解密并保留 plugins 段）、项目级 .plume/mcp.json|.mcp.json 与 Magpie 外部托管服务。
-func loadMCPConfigs(s *state.App) (store.ConfigFile, []store.ServerConfig, []store.ServerConfig) {
+func userMCPConfigPath(s *state.App) string {
+	if s == nil {
+		return ""
+	}
+	return mcpConfigPath(s.DataDir)
+}
+
+func readUserMCPConfigForRuntime(rt *state.Runtime, path string) (store.ConfigFile, error) {
+	cfg, err := store.ReadConfigFile(path)
+	if err != nil {
+		return store.ConfigFile{}, err
+	}
+	if rt == nil || rt.Ext == nil || rt.Ext.ExtBundle == nil || rt.Ext.ExtBundle.Vault == nil {
+		return cfg, nil
+	}
+	v := rt.Ext.ExtBundle.Vault
+	openedSrvs, err := store.OpenServers(cfg.Servers, v)
+	if err != nil {
+		return store.ConfigFile{}, err
+	}
+	openedPlugins, err := store.OpenPluginStates(cfg.Plugins, v)
+	if err != nil {
+		return store.ConfigFile{}, err
+	}
+	cfg.Servers = openedSrvs
+	cfg.Plugins = openedPlugins
+	return cfg, nil
+}
+
+// loadMCPConfigsFromRuntime 在无 *state.App 依赖的并发安全上下文中加载用户级、项目级、Magpie 与插件 MCP 配置。
+func loadMCPConfigsFromRuntime(rt *state.Runtime, dataDir, cwd string) (store.ConfigFile, []store.ServerConfig, []store.ServerConfig) {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" && rt != nil && rt.Data != nil {
+		dir = strings.TrimSpace(rt.Data.DataDir)
+	}
 	var userCfg store.ConfigFile
-	if p := userMCPConfigPath(s); p != "" {
-		if cfg, err := readUserMCPConfig(s, p); err == nil {
+	if p := mcpConfigPath(dir); p != "" {
+		if cfg, err := readUserMCPConfigForRuntime(rt, p); err == nil {
 			userCfg = cfg
 		} else {
 			log.Printf("plume: read user mcp config %q: %v", p, err)
 		}
 	}
+	cleanCWD := strings.TrimSpace(cwd)
+	if cleanCWD == "" && rt != nil && rt.Ext != nil && rt.Ext.ExtBundle != nil {
+		cleanCWD = strings.TrimSpace(rt.Ext.ExtBundle.SessionCWD(rt.CurrentSessionID()))
+	}
 	var projSrvs []store.ServerConfig
-	if cwd := strings.TrimSpace(s.CurrentSessionCWD()); cwd != "" {
-		if srvs, _, err := store.ReadProjectServers(cwd); err == nil {
+	if cleanCWD != "" {
+		if srvs, _, err := store.ReadProjectServers(cleanCWD); err == nil {
 			projSrvs = srvs
 		} else {
-			log.Printf("plume: read project mcp config %q: %v", cwd, err)
+			log.Printf("plume: read project mcp config %q: %v", cleanCWD, err)
 		}
 	}
 	var extSrvs []store.ServerConfig
-	if s != nil && s.RT.Ext.ExtBundle != nil && s.RT.Ext.ExtBundle.MCP != nil {
-		b := s.RT.Ext.ExtBundle
+	if rt != nil && rt.Ext != nil && rt.Ext.ExtBundle != nil && rt.Ext.ExtBundle.MCP != nil {
+		b := rt.Ext.ExtBundle
 		if reg := b.MCP.ExternalRegistry(); reg != nil {
 			if strings.TrimSpace(b.MagpieRoot) != "" {
 				magpiePath := filepath.Join(b.MagpieRoot, "mcp.json")
@@ -62,23 +99,70 @@ func loadMCPConfigs(s *state.App) (store.ConfigFile, []store.ServerConfig, []sto
 			})
 		}
 	}
-	if s != nil && s.RT != nil && s.RT.Ext != nil && s.RT.Ext.PluginMCPDirs != nil {
+	if rt != nil && rt.Ext != nil && rt.Ext.PluginMCPDirs != nil {
 		taken := append(append(append([]store.ServerConfig(nil), userCfg.Servers...), projSrvs...), extSrvs...)
-		pluginServers := store.ReadPluginServers(s.RT.Ext.PluginMCPDirs(), taken, userCfg.Plugins, func(msg string) {
+		pluginServers := store.ReadPluginServers(rt.Ext.PluginMCPDirs(), taken, userCfg.Plugins, func(msg string) {
 			log.Printf("plume: plugin mcp warning: %s", msg)
 		})
 		extSrvs = append(extSrvs, pluginServers...)
 	}
-	if s != nil && s.RT != nil && s.RT.Ext != nil && s.RT.Ext.DynamicMCPServers != nil {
+	if rt != nil && rt.Ext != nil && rt.Ext.DynamicMCPServers != nil {
 		taken := append(append(append([]store.ServerConfig(nil), userCfg.Servers...), projSrvs...), extSrvs...)
-		extSrvs = append(extSrvs, store.MergePluginServers(s.RT.Ext.DynamicMCPServers(), taken, userCfg.Plugins)...)
+		extSrvs = append(extSrvs, store.MergePluginServers(rt.Ext.DynamicMCPServers(), taken, userCfg.Plugins)...)
 	}
 	return userCfg, projSrvs, extSrvs
 }
 
+// loadMCPConfigs 读取用户级 servers.json（经 Vault 解密并保留 plugins 段）、项目级 .plume/mcp.json|.mcp.json 与 Magpie 外部托管服务。
+func loadMCPConfigs(s *state.App) (store.ConfigFile, []store.ServerConfig, []store.ServerConfig) {
+	if s == nil {
+		return store.ConfigFile{}, nil, nil
+	}
+	return loadMCPConfigsFromRuntime(s.RT, s.DataDir, s.CurrentSessionCWD())
+}
+
+// SyncMCPServersForRuntime 在无 *state.App 依赖的并发安全上下文中同步 MCP 连接池，供后台插件目录变更与异步会话切换调用。
+func SyncMCPServersForRuntime(rt *state.Runtime, dataDir, cwd string, retry bool) {
+	if rt == nil || rt.Ext == nil || rt.Ext.ExtBundle == nil || rt.Ext.ExtBundle.MCP == nil {
+		return
+	}
+	if rt.LifeCtx != nil && rt.LifeCtx.Err() != nil {
+		return
+	}
+	userCfg, projSrvs, extSrvs := loadMCPConfigsFromRuntime(rt, dataDir, cwd)
+	all := make([]mcp.ServerConfig, 0, len(userCfg.Servers)+len(projSrvs)+len(extSrvs))
+	all = append(all, userCfg.Servers...)
+	all = append(all, projSrvs...)
+	all = append(all, extSrvs...)
+	rt.Ext.ExtBundle.MCP.Sync(all, retry)
+}
+
+// SyncMCPServersAsync 在主线程拍下运行时与工作目录快照后，把 MCP 磁盘读取与连接池同步卸载到受控后台协程，避免阻塞交互帧。
+func SyncMCPServersAsync(s *state.App, cwd string, retry bool) {
+	if s == nil || s.RT == nil || s.RT.Ext == nil || s.RT.Ext.ExtBundle == nil || s.RT.Ext.ExtBundle.MCP == nil {
+		return
+	}
+	rt, dataDir := s.RT, s.DataDir
+	if rt.LifeCtx != nil && rt.LifeCtx.Err() != nil {
+		return
+	}
+	fallbackCWD := strings.TrimSpace(cwd)
+	if fallbackCWD == "" {
+		fallbackCWD = strings.TrimSpace(s.CurrentSessionCWD())
+	}
+	rt.Spawn(func() {
+		// 因为快速连续切会话可能使多个后台任务乱序执行，所以优先读取并发安全的最新活跃会话目录以收敛到最终态。
+		latestCWD := fallbackCWD
+		if cur := strings.TrimSpace(rt.Ext.ExtBundle.SessionCWD(rt.CurrentSessionID())); cur != "" {
+			latestCWD = cur
+		}
+		SyncMCPServersForRuntime(rt, dataDir, latestCWD, retry)
+	})
+}
+
 // SyncMCPServersForApp 将当前用户级、项目级与 Magpie 外部托管 MCP 配置全量增量同步至运行时连接池。
 func SyncMCPServersForApp(s *state.App, retry bool) {
-	if s == nil || s.RT.Ext.ExtBundle == nil || s.RT.Ext.ExtBundle.MCP == nil {
+	if s == nil || s.RT == nil || s.RT.Ext == nil || s.RT.Ext.ExtBundle == nil || s.RT.Ext.ExtBundle.MCP == nil {
 		return
 	}
 	userCfg, projSrvs, extSrvs := loadMCPConfigs(s)

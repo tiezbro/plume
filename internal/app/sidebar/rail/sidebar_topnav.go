@@ -34,11 +34,16 @@ type topNavSnap struct {
 	canDragAny      bool
 }
 
-func (a *view) computeTopNavSnap(m locales.Messages, availW float32, font ui.Font) *topNavSnap {
+type topNavWidthKey struct {
+	title string
+	font  ui.Font
+}
+
+func (a *view) computeTopNavSnap(m locales.Messages, availW float32, font ui.Font, measureLabel func(string, ui.Font) float32) *topNavSnap {
 	st := &a.sessionList.Shortcuts
 	items, _ := a.resolveDualNavPinned(a.buildShortcutCatalog(m))
 	displayActiveID := a.activeTopNavID()
-	visible, overflow := partitionTopNavItems(items, availW, state.SidebarTopNavMaxVisible, font)
+	visible, overflow := partitionTopNavItemsWithMeasure(items, availW, state.SidebarTopNavMaxVisible, font, measureLabel)
 	visibleIDs := make([]string, 0, len(visible))
 	visibleIdx := make(map[string]int, len(visible))
 	for i, it := range visible {
@@ -71,6 +76,22 @@ func (a *view) buildSidebarTopNavBar(r ui.Reader[theme.Palette], keyPrefix strin
 	c := ui.Current()
 	st := &a.sessionList.Shortcuts
 
+	// 因为顶栏导航标签集合与字体在常规会话切换/插件刷新期间极少变化，
+	// 在 UI 线程局部缓存整形宽度（有界 64 项、零锁）可避免每次 DomainSidebar/DomainPlugins 通知重复触发 CoreText 整形。
+	labelWidthCache := map[topNavWidthKey]float32{}
+	measureLabel := func(title string, font ui.Font) float32 {
+		key := topNavWidthKey{title: title, font: font}
+		if w, ok := labelWidthCache[key]; ok {
+			return w
+		}
+		w := topNavLabelWrapWidth(title, font)
+		if len(labelWidthCache) >= 64 {
+			clear(labelWidthCache)
+		}
+		labelWidthCache[key] = w
+		return w
+	}
+
 	var prevSnap *topNavSnap
 	snapMemo := ui.NewMemo(func() *topNavSnap {
 		_ = a.signals.Watch(kit.DomainSidebar)
@@ -80,7 +101,12 @@ func (a *view) buildSidebarTopNavBar(r ui.Reader[theme.Palette], keyPrefix strin
 		if availW != nil {
 			w = availW()
 		}
-		next := a.computeTopNavSnap(locales.In(c.Locale()), w, ui.Font{Family: c.Theme().Font, Size: 13, Weight: int(theme.WeightMedium), Lang: c.Locale()})
+		next := a.computeTopNavSnap(
+			locales.In(c.Locale()),
+			w,
+			ui.Font{Family: c.Theme().Font, Size: 13, Weight: int(theme.WeightMedium), Lang: c.Locale()},
+			measureLabel,
+		)
 		if prevSnap != nil && topNavSnapEquivalent(prevSnap, next) {
 			return prevSnap
 		}
@@ -96,7 +122,7 @@ func (a *view) buildSidebarTopNavBar(r ui.Reader[theme.Palette], keyPrefix strin
 	bar.Children(func() {
 		ui.DynamicOn(func() string { return snapMemo.Get().visibleSig }, func(_ string) {
 			for idx, item := range snapMemo.Peek().visible {
-				a.buildTopNavCapsuleItem(r, keyPrefix, idx, item, snapMemo)
+				a.buildTopNavCapsuleItem(r, keyPrefix, idx, item, snapMemo, measureLabel)
 			}
 		})
 		ui.Show(func() bool { return len(snapMemo.Get().overflow) > 0 }, func() {
@@ -108,6 +134,7 @@ func (a *view) buildSidebarTopNavBar(r ui.Reader[theme.Palette], keyPrefix strin
 func (a *view) buildTopNavCapsuleItem(
 	r ui.Reader[theme.Palette], keyPrefix string, idx int,
 	initItem sidebarShortcutItem, snapMemo *ui.Memo[*topNavSnap],
+	measureLabel func(string, ui.Font) float32,
 ) {
 	st := &a.sessionList.Shortcuts
 	itemID, itemKey, radius := initItem.ID, keyPrefix+"topnav-"+initItem.ID, topNavItemHeight/2
@@ -118,7 +145,7 @@ func (a *view) buildTopNavCapsuleItem(
 		}
 		return initItem
 	}
-	labelWrapWidth := ui.NewMemo(func() float32 { return topNavLabelWrapWidth(liveItem().Title, snapMemo.Get().font) })
+	labelWrapWidth := ui.NewMemo(func() float32 { return measureLabel(liveItem().Title, snapMemo.Get().font) })
 	reducedFn := func() bool { return a.reduceMotion() || r.Get().Reduced }
 	activeFn := func() bool { return snapMemo.Get().displayActiveID == itemID }
 	canDragFn := func() bool { return snapMemo.Get().canDragAny && !initItem.Locked }

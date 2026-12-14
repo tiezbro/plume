@@ -85,6 +85,7 @@ concurrency_gate_touched=0
 readability_gate_touched=0
 ui_comp_gate_touched=0
 backend_contracts_gate_touched=0
+builtin_views_gate_touched=0
 
 while IFS= read -r f; do
 	[ -z "$f" ] && continue
@@ -103,6 +104,9 @@ while IFS= read -r f; do
 			;;
 		scripts/ci/check-backend-contracts.sh|scripts/ci/lib/backend_contracts_ast.go.tmpl|scripts/ci/lib/test_backend_contracts.py|scripts/ci/backend-contracts-baseline.txt)
 			backend_contracts_gate_touched=1
+			;;
+		scripts/ci/check_builtin_views.py)
+			builtin_views_gate_touched=1
 			;;
 	esac
 	case "$f" in
@@ -173,7 +177,7 @@ flush_tasks() {
 		log="${task_logs[$i]}"
 		if wait "${task_pids[$i]}"; then
 			case "$name" in
-				gofmt|check-imports|check-imports-selftest|check-theme|check-pitfalls|check-size|check-layout|check-concurrency|check-concurrency-selftest|check-readability|check-readability-selftest|check-ui-composition|check-ui-composition-selftest|check-backend-contracts|check-backend-contracts-selftest|pkg-vet|race-changed)
+				gofmt|check-imports|check-imports-selftest|check-theme|check-pitfalls|check-size|check-layout|check-concurrency|check-concurrency-selftest|check-readability|check-readability-selftest|check-ui-composition|check-ui-composition-selftest|check-backend-contracts|check-backend-contracts-selftest|check-builtin-views|check-builtin-views-selftest|pkg-vet|race-changed)
 					[ -s "$log" ] && cat "$log"
 					;;
 				mygo-vet)
@@ -278,6 +282,10 @@ fi
 launch_task "check-backend-contracts" bash scripts/ci/check-backend-contracts.sh
 if [ "$backend_contracts_gate_touched" -eq 1 ]; then
 	launch_task "check-backend-contracts-selftest" bash scripts/ci/check-backend-contracts.sh --self-test
+fi
+launch_task "check-builtin-views" python3 scripts/ci/check_builtin_views.py
+if [ "$builtin_views_gate_touched" -eq 1 ]; then
+	launch_task "check-builtin-views-selftest" python3 scripts/ci/check_builtin_views.py --self-test
 fi
 flush_tasks
 
