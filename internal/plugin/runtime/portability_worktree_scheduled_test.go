@@ -226,7 +226,7 @@ func initPortabilityGitRepo(t *testing.T) string {
 	return dir
 }
 
-func invokeUIRPCJSON[T any](t *testing.T, ctx context.Context, rt *Runtime, pluginID string, req pluginapi.UIRPCRequest) T {
+func invokeUIRPCResult[T any](t *testing.T, ctx context.Context, rt *Runtime, pluginID string, req pluginapi.UIRPCRequest) T {
 	t.Helper()
 	resp, err := rt.InvokeUIRPC(ctx, pluginID, req)
 	e2eMust(t, err, fmt.Sprintf("%s InvokeUIRPC(%s)", pluginID, req.Method))
@@ -507,7 +507,7 @@ func main() {
 	portabilityRunGit(t, wsA.CWD, "commit", "-m", "builtin worktree change")
 	e2eWriteFile(t, filepath.Join(wsA.CWD, "dirty_builtin.txt"), []byte("uncommitted builtin change\n"), 0o600)
 
-	cfgBefore := invokeUIRPCJSON[pluginapi.WorktreeConfigResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	cfgBefore := invokeUIRPCResult[pluginapi.WorktreeConfigResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.SettingsSlotID,
 		Method:    "worktree.get_config",
 	})
@@ -522,7 +522,7 @@ func main() {
 		t.Fatalf("builtin plume.worktree must spawn 0 external procs, got %+v", stats)
 	}
 
-	cfgSaved := invokeUIRPCJSON[pluginapi.WorktreeConfigResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	cfgSaved := invokeUIRPCResult[pluginapi.WorktreeConfigResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.SettingsSlotID,
 		Method:    "worktree.save_config",
 		Args:      json.RawMessage(`{"autoClean":true,"keepLimit":7,"fetchFirst":false}`),
@@ -530,7 +530,7 @@ func main() {
 	if !cfgSaved.Config.AutoClean || cfgSaved.Config.KeepLimit != 7 || cfgSaved.Config.FetchFirst {
 		t.Fatalf("builtin worktree.save_config unexpected: %+v", cfgSaved)
 	}
-	cfgReload := invokeUIRPCJSON[pluginapi.WorktreeConfigResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	cfgReload := invokeUIRPCResult[pluginapi.WorktreeConfigResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.SettingsSlotID,
 		Method:    "worktree.get_config",
 	})
@@ -538,7 +538,7 @@ func main() {
 		t.Fatalf("builtin worktree.get_config after save unexpected: %+v", cfgReload)
 	}
 
-	statusA := invokeUIRPCJSON[pluginapi.WorktreeStatusResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	statusA := invokeUIRPCResult[pluginapi.WorktreeStatusResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidBuiltin,
 		Method:    "worktree.status",
@@ -549,7 +549,7 @@ func main() {
 		t.Fatalf("builtin worktree.status unexpected: %+v", statusA)
 	}
 
-	listA := invokeUIRPCJSON[pluginapi.WorktreeListResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	listA := invokeUIRPCResult[pluginapi.WorktreeListResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.SettingsSlotID,
 		Method:    "worktree.list",
 		Args:      json.RawMessage(`{"refresh":true}`),
@@ -558,7 +558,7 @@ func main() {
 		t.Fatalf("builtin worktree.list unexpected: %+v", listA)
 	}
 
-	noteDirtyA := invokeUIRPCJSON[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	noteDirtyA := invokeUIRPCResult[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.DeleteNoteSlotID,
 		SessionID: sidBuiltin,
 		Method:    "session.deleteNote",
@@ -572,7 +572,7 @@ func main() {
 	// 提交脏文件后经 worktree.merge 合并回基分支 main，验证主仓真实落盘与 deleteNote 风险清零。
 	portabilityRunGit(t, wsA.CWD, "add", "dirty_builtin.txt")
 	portabilityRunGit(t, wsA.CWD, "commit", "-m", "commit builtin dirty file")
-	mergeA := invokeUIRPCJSON[pluginapi.WorktreeMergeResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	mergeA := invokeUIRPCResult[pluginapi.WorktreeMergeResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidBuiltin,
 		Method:    "worktree.merge",
@@ -586,7 +586,7 @@ func main() {
 			t.Fatalf("expected merged file %q in main repo after builtin merge: %v", f, statErr)
 		}
 	}
-	noteCleanA := invokeUIRPCJSON[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	noteCleanA := invokeUIRPCResult[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.DeleteNoteSlotID,
 		SessionID: sidBuiltin,
 		Method:    "session.deleteNote",
@@ -639,7 +639,7 @@ func main() {
 	e2eWriteFile(t, filepath.Join(wsB.CWD, "dirty_market.txt"), []byte("sandbox dirty file\n"), 0o600)
 
 	// plume.worktree 声明 ActivationOnDemand，首次 UI RPC 触发 SandboxLauncher 按需拉起外部 v2.0.0 进程。
-	statusB := invokeUIRPCJSON[pluginapi.WorktreeStatusResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	statusB := invokeUIRPCResult[pluginapi.WorktreeStatusResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidMarket,
 		Method:    "worktree.status",
@@ -654,7 +654,7 @@ func main() {
 		t.Fatalf("market v2.0.0 worktree.status unexpected: %+v", statusB)
 	}
 
-	listB := invokeUIRPCJSON[pluginapi.WorktreeListResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	listB := invokeUIRPCResult[pluginapi.WorktreeListResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.SettingsSlotID,
 		Method:    "worktree.list",
 		Args:      json.RawMessage(`{"refresh":true}`),
@@ -663,7 +663,7 @@ func main() {
 		t.Fatalf("market v2.0.0 worktree.list unexpected (expected 2 items & preserved config): %+v", listB)
 	}
 
-	noteDirtyB := invokeUIRPCJSON[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	noteDirtyB := invokeUIRPCResult[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.DeleteNoteSlotID,
 		SessionID: sidMarket,
 		Method:    "session.deleteNote",
@@ -686,7 +686,7 @@ func main() {
 
 	portabilityRunGit(t, wsB.CWD, "add", "dirty_market.txt")
 	portabilityRunGit(t, wsB.CWD, "commit", "-m", "commit market dirty file")
-	mergeB := invokeUIRPCJSON[pluginapi.WorktreeMergeResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	mergeB := invokeUIRPCResult[pluginapi.WorktreeMergeResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidMarket,
 		Method:    "worktree.merge",
@@ -700,7 +700,7 @@ func main() {
 			t.Fatalf("expected merged file %q in main repo after market merge: %v", f, statErr)
 		}
 	}
-	mergeIdempotent := invokeUIRPCJSON[pluginapi.WorktreeMergeResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	mergeIdempotent := invokeUIRPCResult[pluginapi.WorktreeMergeResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidMarket,
 		Method:    "worktree.merge",
@@ -709,7 +709,7 @@ func main() {
 	if !mergeIdempotent.AlreadyUpToDate {
 		t.Fatalf("expected AlreadyUpToDate on second market worktree.merge, got %+v", mergeIdempotent)
 	}
-	noteCleanB := invokeUIRPCJSON[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	noteCleanB := invokeUIRPCResult[portabilityDeleteNoteResult](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.DeleteNoteSlotID,
 		SessionID: sidMarket,
 		Method:    "session.deleteNote",
@@ -730,7 +730,7 @@ func main() {
 		t.Fatalf("expected plume.worktree Shadows cleared after uninstall, found=%v shadows=%v", found, entry.Shadows)
 	}
 
-	statusFallback := invokeUIRPCJSON[pluginapi.WorktreeStatusResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
+	statusFallback := invokeUIRPCResult[pluginapi.WorktreeStatusResponse](t, ctx, rt, worktree.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: worktree.ComposerChipSlotID,
 		SessionID: sidMarket,
 		Method:    "worktree.status",
@@ -888,7 +888,7 @@ func main() {
 		},
 	})
 	e2eMust(t, err, "marshal builtin scheduled.save args")
-	saveA := invokeUIRPCJSON[portabilityScheduledSaveResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	saveA := invokeUIRPCResult[portabilityScheduledSaveResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.save",
 		Args:      saveArgsA,
@@ -907,7 +907,7 @@ func main() {
 		t.Fatalf("builtin plume.scheduled must spawn 0 external procs, got %+v", stats)
 	}
 
-	listA := invokeUIRPCJSON[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	listA := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.list",
 	})
@@ -1018,7 +1018,7 @@ func main() {
 	schedHost.setLaunchFn(func(context.Context, pluginapi.ScheduledTask) (string, string, error) {
 		return "", "", errors.New(simulatedFailReason)
 	})
-	checkFailA := invokeUIRPCJSON[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	checkFailA := invokeUIRPCResult[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.check_due",
 		Args:      json.RawMessage(`{"notify":true}`),
@@ -1060,7 +1060,7 @@ func main() {
 
 	// 再推进 20 分钟后恢复正常调度，验证 builtin scheduled.check_due 成功拉起目标会话回合。
 	clock.Advance(20 * time.Minute)
-	checkOK := invokeUIRPCJSON[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	checkOK := invokeUIRPCResult[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.check_due",
 		Args:      json.RawMessage(`{"notify":false}`),
@@ -1103,7 +1103,7 @@ func main() {
 	assertScheduledUIAssetsStaged(t, rt, stagingDir, scheduled.PluginID, officialV2)
 
 	// 首次 UI RPC 触发 ActivationOnDemand 官方 v2.0.0 二进制在真实 OS 沙箱子进程启动。
-	listBeforeSaveB := invokeUIRPCJSON[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	listBeforeSaveB := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.list",
 	})
@@ -1130,7 +1130,7 @@ func main() {
 		},
 	})
 	e2eMust(t, err, "marshal market scheduled.save args")
-	saveB := invokeUIRPCJSON[portabilityScheduledSaveResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	saveB := invokeUIRPCResult[portabilityScheduledSaveResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.save",
 		Args:      saveArgsB,
@@ -1141,7 +1141,7 @@ func main() {
 	taskBID := saveB.Task.ID
 	assertDiskScheduledTasksContain(t, tasksPath, taskAID, taskBID)
 
-	listB := invokeUIRPCJSON[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	listB := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.list",
 	})
@@ -1156,7 +1156,7 @@ func main() {
 	}
 
 	clock.Advance(20 * time.Minute)
-	checkDueB := invokeUIRPCJSON[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	checkDueB := invokeUIRPCResult[portabilityScheduledCheckDueResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.check_due",
 		Args:      json.RawMessage(`{"notify":false}`),
@@ -1177,7 +1177,7 @@ func main() {
 	}
 	assertScheduledUIAssetsBuiltin(t, rt, scheduled.PluginID, builtinManifest)
 
-	listFallback := invokeUIRPCJSON[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
+	listFallback := invokeUIRPCResult[portabilityScheduledListResult](t, ctx, rt, scheduled.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: scheduled.RailPageID,
 		Method:    "scheduled.list",
 	})

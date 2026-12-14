@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	deskbridge "plume/internal/app/desktop/bridge"
+	deskweb "plume/internal/app/desktop/bridge/web"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state/kit"
@@ -137,6 +138,10 @@ func Run() {
 		if a.screenHost != nil {
 			a.screenHost.CloseAll()
 		}
+		if svc := a.sshHost.Load(); svc != nil {
+			svc.Close()
+		}
+		a.closeWebHost()
 		if a.pluginUIMgr != nil {
 			a.pluginUIMgr.Close()
 		}
@@ -218,7 +223,7 @@ func Run() {
 			// Windows 使用自绘三枚原生风控制钮，支持设置/弹窗遮罩打开时同步压暗按钮。
 			options.HideWindowButtons = true
 		}
-		shellbuiltin.RegisterProtocols()
+		deskweb.RegisterProtocols()
 		win := mygo.NewWindow(options)
 		a.mainWin.Store(win)
 		a.RT.BindDispatch(win.Update)

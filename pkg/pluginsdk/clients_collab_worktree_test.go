@@ -12,11 +12,14 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 )
 
-func assertPluginErrCode(t *testing.T, err error, want pluginapi.Code, desc string) {
+func assertPluginErrCode(t *testing.T, err error, want pluginapi.Code, desc ...string) {
 	t.Helper()
 	var perr *pluginapi.Error
 	if !errors.As(err, &perr) || perr.Code != want {
-		t.Fatalf("%s: expected error code %q, got %v", desc, want, err)
+		if len(desc) > 0 && desc[0] != "" {
+			t.Fatalf("%s: expected error code %q, got %v", desc[0], want, err)
+		}
+		t.Fatalf("expected plugin error code %q, got %v", want, err)
 	}
 }
 

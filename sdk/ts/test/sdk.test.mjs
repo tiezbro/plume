@@ -13,12 +13,18 @@ import {
   CAPABILITIES,
   DEFAULT_BUSY_RETRY_AFTER_MS,
   DEFAULT_HUMAN_REQUEST_TIMEOUT_MS,
+  DIFF_WORKSPACE_RPC_ACTION,
+  DIFF_WORKSPACE_RPC_DETAIL,
+  DIFF_WORKSPACE_RPC_LIST,
+  DIFF_WORKSPACE_RPC_PATCH,
   ENGINE_TURN_ACTIONS,
   ENGINE_TURN_EVENT_KINDS,
   FEATURE_UI_MOUNT_SEQ,
   MAX_ASK_HUMAN_ACTION_LABEL_LEN,
   MAX_ASK_HUMAN_ACTION_URL_LEN,
+  MAX_ATTACH_MEDIA_REFS,
   MAX_BINARIES_PER_CAP,
+  MAX_DIFF_WORKSPACE_PATCH_BYTES,
   MAX_ENGINES_PER_MANIFEST,
   MAX_ENGINE_DIFF_BYTES,
   MAX_ENGINE_DIFF_PATH_BYTES,
@@ -26,7 +32,13 @@ import {
   MAX_START_PANE_PATH_LEN,
   MAX_STDIO_CHUNK_BYTES,
   MAX_TIMEOUT_MS,
+  MAX_VIEW_LIST_LIMIT,
+  MEDIA_GALLERY_RPC_ACTION,
+  MEDIA_GALLERY_RPC_DETAIL,
+  MEDIA_GALLERY_RPC_LIST,
+  NATIVE_VIEW_DIFF_WORKSPACE,
   NATIVE_VIEW_KINDS,
+  NATIVE_VIEW_MEDIA_GALLERY,
   NOTIFY_OPS,
   OPS,
   PROTOCOL_VERSION,
@@ -35,12 +47,19 @@ import {
   UI_SLOT_PRESENTATIONS,
   V2_0_RANGE,
   V2_1_RANGE,
+  createAttachMediaDraftAction,
+  createMediaMetaClient,
   decodeFrame,
   definePlugin,
+  dispatchDiffWorkspaceRPC,
+  dispatchMediaGalleryRPC,
   encodeFrame,
   isMountableViewSlot,
   isNotifyOp,
+  isSafeHTTPURL,
+  isSafeMediaRef,
   isSafeRelativePath,
+  isSafeViewFilePath,
   isValidAllowedBinaryName,
   isValidCapability,
   isValidEngineTurnAction,
@@ -52,8 +71,19 @@ import {
   isValidUISlotPresentation,
   publishStartPaneItem,
   validateAskHumanAction,
+  validateDiffWorkspaceActionResponse,
+  validateDiffWorkspaceDetailResponse,
+  validateDiffWorkspaceItem,
+  validateDiffWorkspacePatchResponse,
+  validateHostAction,
+  validateMediaGalleryActionResponse,
+  validateMediaGalleryDetailResponse,
+  validateMediaGalleryItem,
+  validateMediaListMetaRequest,
+  validateMediaListMetaResponse,
   validateStartPaneItem,
   validateUISlotPresentation,
+  validateViewPage,
 } from "../src/index.ts";
 import { createTestHarness } from "../src/testing.ts";
 
@@ -3519,6 +3549,9 @@ test("host_native presentation, NativeViewKind, StartPaneItem validation and enu
     "child_session",
     "terminal",
     "web_surface",
+    "diff_workspace",
+    "media_gallery",
+    "terminal_session",
   ]);
   for (const kind of NATIVE_VIEW_KINDS) {
     assert.equal(isValidNativeViewKind(kind), true);
@@ -3806,3 +3839,327 @@ test("PeerSessionsClient, extended SessionSummary and publishStartPaneItem end-t
     await deniedHarness.close();
   }
 });
+
+test("diff_workspace and media_gallery native views, validators, and safety bounds", () => {
+  assert.equal(NATIVE_VIEW_DIFF_WORKSPACE, "diff_workspace");
+  assert.equal(NATIVE_VIEW_MEDIA_GALLERY, "media_gallery");
+  assert.equal(isValidNativeViewKind("diff_workspace"), true);
+  assert.equal(isValidNativeViewKind("media_gallery"), true);
+  assert.equal(DIFF_WORKSPACE_RPC_LIST, "diff_workspace.list");
+  assert.equal(DIFF_WORKSPACE_RPC_DETAIL, "diff_workspace.detail");
+  assert.equal(DIFF_WORKSPACE_RPC_PATCH, "diff_workspace.patch");
+  assert.equal(DIFF_WORKSPACE_RPC_ACTION, "diff_workspace.action");
+  assert.equal(MEDIA_GALLERY_RPC_LIST, "media_gallery.list");
+  assert.equal(MEDIA_GALLERY_RPC_DETAIL, "media_gallery.detail");
+  assert.equal(MEDIA_GALLERY_RPC_ACTION, "media_gallery.action");
+
+  validateUISlotPresentation({
+    kind: "page",
+    id: "diff-bench",
+    presentation: "host_native",
+    nativeView: "diff_workspace",
+  });
+  validateUISlotPresentation({
+    kind: "panel",
+    id: "media-lib",
+    presentation: "host_native",
+    nativeView: "media_gallery",
+  });
+
+  // 安全路径、媒体引用与 URL 校验正反例。
+  assert.equal(isSafeMediaRef("media://sess-1/img.png"), true);
+  for (const badRef of ["", "https://example.com/a.png", "media://../x.png", "media://s\\a.png"]) {
+    assert.equal(isSafeMediaRef(badRef), false);
+  }
+  assert.equal(isSafeViewFilePath("sdk/ts/src/views_device.ts"), true);
+  for (const badPath of ["", "/abs/path.ts", "../escape.ts", "a/../b.ts", "a\\b.ts", "C:a.ts"]) {
+    assert.equal(isSafeViewFilePath(badPath), false);
+  }
+  assert.equal(isSafeHTTPURL("https://example.com/org/repo/pull/1"), true);
+  for (const badUrl of ["javascript:alert(1)", "file:///etc/passwd", "https://user:pass@example.com/a", "https:///nohost"]) {
+    assert.equal(isSafeHTTPURL(badUrl), false);
+  }
+  validateViewPage(0, MAX_VIEW_LIST_LIMIT);
+  assert.throws(() => validateViewPage(-1, 10), (err) => err instanceof PluginError && err.code === "invalid_argument");
+  assert.throws(() => validateViewPage(0, MAX_VIEW_LIST_LIMIT + 1), (err) => err instanceof PluginError && err.code === "invalid_argument");
+
+  // DTO 正反例覆盖。
+  const dwItem = {
+    id: "pr-7",
+    title: "Add device views",
+    repo: "acme/plume",
+    number: 7,
+    state: "open",
+    author: "alice",
+    avatarUrl: "https://example.com/alice.png",
+    branchHead: "feat/views",
+    branchBase: "main",
+    unread: true,
+    added: 42,
+    removed: 5,
+    changedFiles: 2,
+    badges: [{ text: "ready", tone: "success" }],
+    url: "https://example.com/acme/plume/pull/7",
+    untrusted: true,
+    meta: { sha: "deadbeef" },
+  };
+  validateDiffWorkspaceItem(dwItem);
+  validateDiffWorkspaceDetailResponse({
+    item: dwItem,
+    untrusted: true,
+    files: [{ path: "sdk/ts/src/views_device.ts", added: 40, removed: 0 }],
+    totalFiles: 1,
+    comments: [{ id: "c1", body: "LGTM\nShip it", side: "right", untrusted: true }],
+    checks: [{ name: "ci", status: "completed", conclusion: "success", url: "https://example.com/run/1" }],
+    actions: [{ id: "approve", label: "Approve", style: "primary", tone: "success" }],
+  });
+  validateDiffWorkspacePatchResponse({
+    itemId: "pr-7",
+    filePath: "sdk/ts/src/views_device.ts",
+    patch: "@@ -1 +1 @@\n-a\n+b\n",
+    byteSize: 18,
+  });
+  validateDiffWorkspaceActionResponse({
+    ok: true,
+    unread: false,
+    openUrl: "https://example.com/acme/plume/pull/7",
+    attachMediaRefs: ["media://sess-1/shot.png"],
+  });
+
+  assert.throws(
+    () => validateDiffWorkspaceItem({ id: "pr-7", title: "x", url: "javascript:alert(1)" }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+  assert.throws(
+    () =>
+      validateDiffWorkspacePatchResponse({
+        itemId: "pr-7",
+        filePath: "a.ts",
+        oldText: "a".repeat(MAX_DIFF_WORKSPACE_PATCH_BYTES / 2 + 1),
+        newText: "b".repeat(MAX_DIFF_WORKSPACE_PATCH_BYTES / 2 + 1),
+      }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+
+  const mgItem = {
+    id: "img-1",
+    mediaRef: "media://sess-1/gen.png",
+    thumbRef: "media://sess-1/gen-thumb.webp",
+    mime: "image/png",
+    width: 1024,
+    height: 1024,
+    prompt: "Feather logo\nclean lines",
+    familySize: 2,
+    parentIds: ["img-0"],
+    childIds: ["img-2"],
+  };
+  validateMediaGalleryItem(mgItem);
+  validateMediaGalleryDetailResponse({
+    item: mgItem,
+    family: [mgItem],
+    edges: [{ parentId: "img-0", childId: "img-1", relation: "edit" }],
+  });
+  validateMediaGalleryActionResponse({
+    ok: true,
+    selectItemId: "img-1",
+    attachMediaRefs: ["media://sess-1/gen.png"],
+    copyMediaRef: "media://sess-1/gen.png",
+    annotateMediaRef: "media://sess-1/gen.png",
+    openSessionId: "sess-1",
+  });
+  assert.throws(
+    () => validateMediaGalleryDetailResponse({ item: mgItem, edges: [{ parentId: "img-1", childId: "img-1" }] }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+  assert.throws(
+    () => validateMediaGalleryItem({ id: "img-1", mediaRef: "https://example.com/a.png" }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+
+  validateMediaListMetaRequest({ sessionId: "sess-1", offset: 0, limit: 20 });
+  validateMediaListMetaResponse({
+    sessionId: "sess-1",
+    items: [{ mediaRef: "media://sess-1/gen.png", size: 1024, width: 512, height: 512 }],
+    total: 1,
+    offset: 0,
+    limit: 20,
+    hasMore: false,
+  });
+
+  assert.equal(MAX_ATTACH_MEDIA_REFS, 16);
+  const maxRefs = Array.from({ length: MAX_ATTACH_MEDIA_REFS }, (_, i) => `media://sess-1/img-${i}.png`);
+  validateMediaGalleryActionResponse({ ok: true, attachMediaRefs: maxRefs });
+  assert.throws(
+    () => validateMediaGalleryActionResponse({ ok: true, attachMediaRefs: [...maxRefs, "media://sess-1/overflow.png"] }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+  assert.throws(
+    () => validateDiffWorkspaceActionResponse({ ok: true, attachMediaRefs: [...maxRefs, "media://sess-1/overflow.png"] }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+
+  const draftAct = createAttachMediaDraftAction({
+    sessionId: " sess-1 ",
+    text: "Refine image",
+    mediaRefs: [" media://sess-1/gen.png ", ""],
+    append: true,
+    focusWindow: true,
+  });
+  draftAct.gestureToken = "tok-1";
+  validateHostAction(draftAct);
+  assert.equal(draftAct.kind, "draftInSession");
+  assert.equal(draftAct.target, "sess-1");
+  assert.deepEqual(draftAct.payload, {
+    text: "Refine image",
+    attachMediaRefs: ["media://sess-1/gen.png"],
+    append: true,
+    focusWindow: true,
+  });
+});
+
+test("dispatchDiffWorkspaceRPC, dispatchMediaGalleryRPC and createMediaMetaClient end-to-end", async () => {
+  const diffHandlers = {
+    list: async (req) => {
+      if (req.query === "bad-resp") {
+        return { items: [{ id: "p1", title: "bad", url: "file:///etc/passwd" }], total: 1, offset: 0, limit: 10, hasMore: false };
+      }
+      return { items: [], total: 0, offset: req.offset ?? 0, limit: req.limit ?? 20, hasMore: false };
+    },
+    detail: async (req) => ({
+      item: { id: req.itemId, title: "Change 1", untrusted: true },
+      untrusted: true,
+      files: [{ path: "src/index.ts", added: 2, removed: 1 }],
+      totalFiles: 1,
+    }),
+    patch: async (req) => ({
+      itemId: req.itemId,
+      filePath: req.filePath,
+      patch: "@@ -1 +1 @@\n-old\n+new\n",
+      byteSize: 22,
+    }),
+    action: async (req) => ({
+      ok: true,
+      message: `ok:${req.actionId}`,
+      refreshDetail: true,
+      unread: false,
+    }),
+  };
+
+  const galleryHandlers = {
+    list: async (req) => ({
+      items: [],
+      total: 0,
+      offset: req.offset ?? 0,
+      limit: req.limit ?? 20,
+      hasMore: false,
+      emptyLibrary: true,
+    }),
+    detail: async (req) => ({
+      item: { id: req.itemId, mediaRef: "media://sess-1/a.png" },
+      edges: [{ parentId: "img-0", childId: req.itemId, relation: "edit" }],
+    }),
+  };
+
+  const plugin = definePlugin({
+    id: "com.example.p8views",
+    version: "1.0.0",
+    setup(ctx) {
+      ctx.onUIRPC(async (req, signal) => {
+        const dRes = await dispatchDiffWorkspaceRPC(req, diffHandlers, signal);
+        if (dRes.handled) return dRes.result;
+        const gRes = await dispatchMediaGalleryRPC(req, galleryHandlers, signal);
+        if (gRes.handled) return gRes.result;
+        return { fallback: req.method };
+      });
+    },
+  });
+
+  const harness = await createTestHarness(plugin, { sessionId: "sess-1" });
+  try {
+    const dwList = (await harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_LIST })).result;
+    assert.deepEqual(dwList.items, []);
+    const dwDetail = (await harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_DETAIL, args: { itemId: "pr-1" } })).result;
+    assert.equal(dwDetail.item.id, "pr-1");
+    const dwPatch = (await harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_PATCH, args: { itemId: "pr-1", filePath: "src/index.ts" } })).result;
+    assert.equal(dwPatch.byteSize, 22);
+    const dwAction = (await harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_ACTION, args: { itemId: "pr-1", actionId: "approve" } })).result;
+    assert.equal(dwAction.ok, true);
+    assert.equal(dwAction.unread, false);
+
+    const mgList = (await harness.callUIRPC({ surfaceId: "mg", method: MEDIA_GALLERY_RPC_LIST })).result;
+    assert.equal(mgList.emptyLibrary, true);
+    const mgDetail = (await harness.callUIRPC({ surfaceId: "mg", method: MEDIA_GALLERY_RPC_DETAIL, args: { itemId: "img-1" } })).result;
+    assert.equal(mgDetail.edges.length, 1);
+
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "mg", method: MEDIA_GALLERY_RPC_ACTION, args: { itemId: "img-1", actionId: "attach" } }),
+      (err) => err instanceof PluginError && err.code === "unsupported",
+    );
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_LIST, args: { unknownField: 1 } }),
+      (err) => err instanceof PluginError && err.code === "invalid_argument",
+    );
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_PATCH, args: { itemId: "pr-1", filePath: "../escape.ts" } }),
+      (err) => err instanceof PluginError && err.code === "invalid_argument",
+    );
+    await assert.rejects(
+      () => harness.callUIRPC({ surfaceId: "dw", method: DIFF_WORKSPACE_RPC_LIST, args: { query: "bad-resp" } }),
+      (err) => err instanceof PluginError && err.code === "invalid_result",
+    );
+
+    const fallback = (await harness.callUIRPC({ surfaceId: "dw", method: "custom.echo" })).result;
+    assert.deepEqual(fallback, { fallback: "custom.echo" });
+  } finally {
+    await harness.close();
+  }
+
+  // 验证 createMediaMetaClient list / listMeta 正反例。
+  const seen = [];
+  let badResp = false;
+  const mediaMeta = createMediaMetaClient(async (cap, action, payload) => {
+    seen.push({ cap, action, payload });
+    if (action === "list") {
+      return { data: { mediaRefs: ["media://sess-1/a.png", "media://sess-1/b.png"] } };
+    }
+    if (action === "list_meta") {
+      if (badResp) {
+        return { data: { items: [{ mediaRef: "media://../bad.png" }], total: 1, offset: 0, limit: 10, hasMore: false } };
+      }
+      return {
+        data: {
+          sessionId: "sess-1",
+          items: [{ mediaRef: "media://sess-1/a.png", mime: "image/png", size: 2048, width: 640, height: 480 }],
+          total: 2,
+          offset: 0,
+          limit: 10,
+          hasMore: true,
+        },
+      };
+    }
+    throw new PluginError("invalid_argument", "unexpected action");
+  });
+
+  const refs = await mediaMeta.list();
+  assert.deepEqual(refs, ["media://sess-1/a.png", "media://sess-1/b.png"]);
+  const meta = await mediaMeta.listMeta({ sessionId: "sess-1", offset: 0, limit: 10 });
+  assert.equal(meta.total, 2);
+  assert.equal(meta.hasMore, true);
+  assert.equal(meta.items[0].width, 640);
+  assert.equal(seen[0].cap, "media.rw");
+  assert.equal(seen[0].action, "list");
+  assert.equal(seen[1].action, "list_meta");
+
+  await assert.rejects(
+    () => mediaMeta.listMeta({ limit: MAX_VIEW_LIST_LIMIT + 1 }),
+    (err) => err instanceof PluginError && err.code === "invalid_argument",
+  );
+  badResp = true;
+  await assert.rejects(
+    () => mediaMeta.listMeta({ sessionId: "sess-1" }),
+    (err) => err instanceof PluginError && err.code === "invalid_result",
+  );
+});
+
+await import("./views_device_ssh.test.mjs");
+await import("./views_device_web.test.mjs");

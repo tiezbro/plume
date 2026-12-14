@@ -148,16 +148,6 @@ import "os"
 func ExportTrace(dst string, data []byte) error { return os.WriteFile(dst, data, 0o600) }
 """,
         ),
-        (
-            "internal/app/shell/builtin/ops/image/actions.go",
-            """// Package image 提供图片显式另存导出能力。
-package image
-
-import "os"
-
-func SaveExport(tmp, dst string) error { return os.Rename(tmp, dst) }
-""",
-        ),
     ]
     for rel, content in b2_whitelist_files:
         write_file(root, rel, content)
@@ -207,25 +197,6 @@ func Preview(ctx context.Context, dst string, raw []byte) (*sqlite.DB, error) {
 }
 """,
     )
-    write_file(
-        root,
-        "internal/plugin/builtin/web/browser/chrome_sync_darwin.go",
-        """// Package browser 提供系统浏览器书签只读导入。
-package browser
-
-import (
-	"context"
-
-	"github.com/egoist/mygo/plugins/sqlite"
-)
-
-func ImportBookmarks(ctx context.Context, p string) (*sqlite.DB, error) {
-	_ = "PRAGMA query_only = ON"
-	return sqlite.Open(ctx, p, sqlite.OpenOptions{ReadOnly: true})
-}
-""",
-    )
-
     # 4. 非白名单合规正例（注释/字符串豁免、非 os/sqlite 调用、B4 前缀相似名、B6 L2 放行与 L3 <15 字段放行）
     write_file(
         root,
@@ -627,6 +598,26 @@ func Rotate(a, b string) error {
             ["[B5]"],
         ),
         # --- B3 ---
+        (
+            "B3-chrome-sync-removed-from-whitelist",
+            "internal/plugin/builtin/web/browser/chrome_sync_darwin.go",
+            """// Package browser 验证已迁出插件的 chrome_sync_darwin 不再享有 B3 白名单。
+package browser
+
+import (
+	"context"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+func ImportBookmarks(ctx context.Context, p string) (*sqlite.DB, error) {
+	return sqlite.Open(ctx, p, sqlite.OpenOptions{ReadOnly: true})
+}
+""",
+            "[B3]",
+            "internal/plugin/builtin/web/browser/chrome_sync_darwin.go:11",
+            ["[B5]"],
+        ),
         (
             "B3a-sqlite-open-aliased",
             "internal/core/session/bad_open.go",

@@ -1,0 +1,349 @@
+// commands.go 实现浏览器斜杠命令（/open、/new-tab）、StartPaneItem 链接条目发布清理
+// 及通用 ui.publish 文档与面板事件推送辅助方法。
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/uischema"
+)
+
+func (p *browserPlugin) handleCommandList(ctx context.Context, host *pluginsdk.Host) ([]pluginapi.CommandDecl, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return nil, err
+	}
+	return buildCommandDecls(p.currentLocale(host)), nil
+}
+
+func (p *browserPlugin) handleOpenCommand(
+	ctx context.Context,
+	req pluginapi.CommandExecRequest,
+	host *pluginsdk.Host,
+) (pluginapi.CommandExecResponse, error) {
+	return p.runBrowserCommand(ctx, req, host, false)
+}
+
+func (p *browserPlugin) handleNewTabCommand(
+	ctx context.Context,
+	req pluginapi.CommandExecRequest,
+	host *pluginsdk.Host,
+) (pluginapi.CommandExecResponse, error) {
+	return p.runBrowserCommand(ctx, req, host, true)
+}
+
+func (p *browserPlugin) runBrowserCommand(
+	ctx context.Context,
+	req pluginapi.CommandExecRequest,
+	host *pluginsdk.Host,
+	newTab bool,
+) (pluginapi.CommandExecResponse, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.CommandExecResponse{}, err
+	}
+	targetHost := p.resolveHost(host)
+	sid := strings.TrimSpace(req.SessionID)
+	rawArgs := strings.TrimSpace(req.Args)
+	txt := textsForLocale(p.currentLocale(targetHost))
+
+	if rawArgs != "" {
+		st := p.loadCachedSettings(ctx, targetHost)
+		targetURL, err := resolveOmniboxInput(rawArgs, st)
+		if err != nil {
+			return pluginapi.CommandExecResponse{Handled: true, Output: err.Error()}, nil
+		}
+		openResp, err := targetHost.WebBrowser().WithSession(sid).Open(ctx, pluginapi.WebBrowserOpenRequest{
+			SessionID: sid,
+			URL:       targetURL,
+			NewTab:    newTab,
+			FromAgent: false,
+		})
+		if err != nil {
+			return pluginapi.CommandExecResponse{}, err
+		}
+		p.afterTabsMutated(ctx, targetHost, sid, openResp.Tab.ID, true)
+		data, _ := json.Marshal(map[string]any{"tabId": openResp.Tab.ID, "url": openResp.Tab.URL})
+		return pluginapi.CommandExecResponse{
+			Handled: true,
+			Output:  fmt.Sprintf("%s %s", txt.msgOpenedPage, firstNonEmpty(openResp.Tab.Title, openResp.Tab.URL)),
+			Data:    data,
+		}, nil
+	}
+
+	if newTab {
+		tabsResp, err := targetHost.WebBrowser().WithSession(sid).Tabs(ctx, pluginapi.WebBrowserTabsRequest{
+			SessionID: sid,
+			Op:        "new",
+			FromAgent: false,
+		})
+		if err != nil {
+			return pluginapi.CommandExecResponse{}, err
+		}
+		activeID := ""
+		if tabsResp.ActiveTab != nil {
+			activeID = tabsResp.ActiveTab.ID
+		}
+		p.recordSessionTabsAndPublish(ctx, targetHost, sid, tabsResp.Tabs, activeID, true)
+		data, _ := json.Marshal(map[string]any{"tabId": activeID, "count": len(tabsResp.Tabs)})
+		return pluginapi.CommandExecResponse{Handled: true, Output: txt.msgNewTabOpened, Data: data}, nil
+	}
+
+	_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceUpdated, map[string]any{
+		"sessionId":   sid,
+		"revealPanel": true,
+		"refresh":     true,
+	})
+	return pluginapi.CommandExecResponse{Handled: true, Output: txt.msgPanelOpened}, nil
+}
+
+func (p *browserPlugin) syncSessionStartPaneItem(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sessionID string,
+	tabs []pluginapi.BrowserTabView,
+) error {
+	if host == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	key := normalizeSessionKey(sid)
+
+	var validTabs []pluginapi.BrowserTabView
+	for _, t := range tabs {
+		if strings.TrimSpace(t.URL) != "" {
+			validTabs = append(validTabs, t)
+		}
+	}
+
+	p.mu.Lock()
+	st := p.getOrCreateSessionLocked(sid)
+	st.lastTabs = append([]pluginapi.BrowserTabView(nil), validTabs...)
+	prevID := st.publishedStartID
+	loc := p.locale
+	p.mu.Unlock()
+
+	if len(validTabs) == 0 {
+		if prevID != "" {
+			if err := p.clearSessionStartPaneItem(ctx, host, sid, prevID); err == nil {
+				p.mu.Lock()
+				if cur, ok := p.sessions[key]; ok {
+					cur.publishedStartID = ""
+				}
+				p.mu.Unlock()
+			}
+		}
+		return nil
+	}
+
+	active := validTabs[0]
+	for _, t := range validTabs {
+		if t.ActiveForUser {
+			active = t
+			break
+		}
+	}
+	txt := textsForLocale(loc)
+	title := sanitizeSingleLine(firstNonEmpty(active.Title, active.URL, txt.panelTitle), uischema.MaxLabelRunes)
+	subtitle := sanitizeSingleLine(active.URL, uischema.MaxTooltipRunes)
+	badge := fmt.Sprintf("%d", len(validTabs))
+	if len(validTabs) == 1 {
+		badge = txt.badgeOneTab
+	} else if txt.english {
+		badge = fmt.Sprintf("%d tabs", len(validTabs))
+	} else {
+		badge = fmt.Sprintf("%d 个标签", len(validTabs))
+	}
+
+	item := uischema.StartPaneItem{
+		ID:           startPaneItemID(sid),
+		Kind:         "link",
+		Title:        title,
+		Subtitle:     subtitle,
+		Badge:        sanitizeSingleLine(badge, uischema.MaxLabelRunes),
+		Icon:         browserIconName,
+		Tone:         uischema.ToneInfo,
+		TargetSlotID: PanelSlotID,
+		SessionID:    sid,
+		ActionID:     actionOpenPanel,
+		Order:        browserSlotOrder,
+	}
+
+	p.pubMu.Lock()
+	p.revs[item.ID]++
+	rev := p.revs[item.ID]
+	err := host.PublishStartPaneItem(ctx, rev, item)
+	p.pubMu.Unlock()
+
+	if err == nil {
+		p.mu.Lock()
+		if cur, ok := p.sessions[key]; ok {
+			cur.publishedStartID = item.ID
+		}
+		p.mu.Unlock()
+	}
+	return err
+}
+
+func (p *browserPlugin) clearSessionStartPaneItem(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sessionID, itemID string,
+) error {
+	if host == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		id = startPaneItemID(sessionID)
+	}
+	txt := textsForLocale(p.currentLocale(host))
+	// 遵循宿主 uibatch 会话清理契约：携带最小合法 StartPaneItem 并置 Disabled=true 以立即移除条目。
+	doc := uischema.Document{
+		SchemaVersion: uischema.SchemaVersion,
+		Slot:          uischema.SlotStartPaneItem,
+		ID:            id,
+		Disabled:      true,
+		StartPaneItem: &uischema.StartPaneItem{
+			ID:        id,
+			Kind:      "link",
+			Title:     txt.panelTitle,
+			SessionID: strings.TrimSpace(sessionID),
+		},
+	}
+	surfaceID := id
+	if scoped := "session:" + strings.TrimSpace(sessionID) + ":" + id; len(scoped) <= maxOpaqueSurfaceLen &&
+		!strings.ContainsAny(scoped, " \t\r\n") {
+		surfaceID = scoped
+	}
+	return p.publishDocument(ctx, host, surfaceID, string(uischema.SlotStartPaneItem), doc)
+}
+
+func (p *browserPlugin) publishDocument(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	surfaceID, slotID string,
+	doc uischema.Document,
+) error {
+	if host == nil {
+		return nil
+	}
+	if err := doc.Validate(); err != nil {
+		return err
+	}
+	rawDoc, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(rawDoc) > uischema.MaxDocumentBytes {
+		return pluginapi.NewError(pluginapi.CodeInvalidArgument, "ui document exceeds 64 KiB limit")
+	}
+
+	p.pubMu.Lock()
+	defer p.pubMu.Unlock()
+	p.revs[doc.ID]++
+	return host.PublishUI(ctx, pluginapi.UIPublishBody{
+		SurfaceID: surfaceID,
+		SlotID:    slotID,
+		Revision:  p.revs[doc.ID],
+		Document:  rawDoc,
+	})
+}
+
+func (p *browserPlugin) publishPanelEvent(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	topic string,
+	payload any,
+) error {
+	if host == nil || strings.TrimSpace(topic) == "" {
+		return nil
+	}
+	p.mu.Lock()
+	targets := make([]string, 0, len(p.mountedPanels)+1)
+	for sid := range p.mountedPanels {
+		targets = append(targets, sid)
+	}
+	p.mu.Unlock()
+	if len(targets) == 0 {
+		// 即使面板尚未挂载，也向默认 PanelSlotID 发送事件，确保宿主能响应自动展开或状态通知。
+		targets = []string{PanelSlotID}
+	} else {
+		sort.Strings(targets)
+	}
+
+	rawPayload, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	p.pubMu.Lock()
+	defer p.pubMu.Unlock()
+	var firstErr error
+	for _, surfaceID := range targets {
+		if pubErr := host.PublishUI(ctx, pluginapi.UIPublishBody{
+			SurfaceID: surfaceID,
+			SlotID:    PanelSlotID,
+			Event:     topic,
+			Payload:   rawPayload,
+		}); pubErr != nil && firstErr == nil {
+			firstErr = pubErr
+		}
+	}
+	return firstErr
+}
+
+func (p *browserPlugin) afterTabsMutated(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sessionID, activeTabID string,
+	revealPanel bool,
+) {
+	if host == nil {
+		return
+	}
+	tabsResp, err := host.WebBrowser().WithSession(sessionID).Tabs(ctx, pluginapi.WebBrowserTabsRequest{
+		SessionID: sessionID,
+		Op:        "list",
+	})
+	if err == nil {
+		p.recordSessionTabsAndPublish(ctx, host, sessionID, tabsResp.Tabs, activeTabID, revealPanel)
+		return
+	}
+	_ = p.publishPanelEvent(ctx, host, eventSurfaceUpdated, map[string]any{
+		"sessionId":   sessionID,
+		"activeTabId": activeTabID,
+		"revealPanel": revealPanel,
+		"refresh":     true,
+	})
+}
+
+func (p *browserPlugin) recordSessionTabsAndPublish(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sessionID string,
+	tabs []pluginapi.BrowserTabView,
+	activeTabID string,
+	revealPanel bool,
+) {
+	p.mu.Lock()
+	st := p.getOrCreateSessionLocked(sessionID)
+	if activeTabID != "" {
+		st.activeTabID = activeTabID
+	}
+	st.lastTabs = append([]pluginapi.BrowserTabView(nil), tabs...)
+	p.mu.Unlock()
+
+	_ = p.syncSessionStartPaneItem(ctx, host, sessionID, tabs)
+	_ = p.publishPanelEvent(ctx, host, eventSurfaceUpdated, map[string]any{
+		"sessionId":   sessionID,
+		"activeTabId": activeTabID,
+		"tabCount":    len(tabs),
+		"revealPanel": revealPanel,
+		"refresh":     true,
+	})
+}

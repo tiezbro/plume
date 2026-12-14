@@ -45,7 +45,10 @@ class TestTwoTierImportRules(unittest.TestCase):
             ("plume/internal/app/desktop/windows", "plume/internal/app/desktop/stage"),
             ("plume/internal/app/desktop/stage", "plume/internal/app/desktop/overlays"),
             ("plume/internal/app/desktop/overlays", "plume/internal/app/desktop/stage"),
-            ("plume/internal/app/shell/builtin/ops/image", "plume/internal/app/shell/builtin/ops/ssh"),
+            ("plume/internal/app/shell/builtin/web/browser", "plume/internal/app/shell/builtin/web/capture"),
+            ("plume/internal/app/shell/builtin/web/preview", "plume/internal/app/shell/builtin/web/capture"),
+            ("plume/internal/app/shell/builtin/scheduled", "plume/internal/app/shell/builtin/vcs/worktree"),
+            ("plume/internal/app/shell/builtin/ops/ssh", "plume/internal/app/shell/builtin/childchat"),
             ("plume/internal/plugin/builtin/ops/image", "plume/internal/plugin/builtin/ops/ssh"),
         ]
         for src, dst in cases:
@@ -174,6 +177,84 @@ class TestTwoTierImportRules(unittest.TestCase):
                 errs = ci.check_dependency_edge(src, dst)
                 self.assertTrue(errs, f"期望拒绝越界/GUI 边 {src} -> {dst}，但被放行")
 
+    def test_capext_sshhost_boundary_and_zero_gui(self):
+        sshhost = "plume/internal/plugin/runtime/capext/sshhost"
+        self.assertTrue(ci.is_zero_gui_package(sshhost))
+        self.assertEqual(ci.classify_package(sshhost), ("B", "plugin/runtime", "capext/sshhost"))
+
+        positive = [
+            ("plume/internal/plugin/runtime/capext", sshhost),
+            ("plume/internal/app/shell", sshhost),
+            (sshhost, f"{ci.P}/pluginapi"),
+            (sshhost, "plume/internal/infra/storage/atomicfile"),
+            (sshhost, "plume/internal/infra/storage/vault"),
+            (sshhost, "plume/internal/infra/redact"),
+        ]
+        for src, dst in positive:
+            with self.subTest(positive=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertEqual(errs, [], f"期望放行合法边 {src} -> {dst}，却报错: {errs}")
+
+        negative = [
+            (sshhost, "plume/internal/plugin/runtime"),
+            (sshhost, "plume/internal/plugin/runtime/capext"),
+            (sshhost, "plume/internal/plugin/runtime/capimpl"),
+            (sshhost, "plume/internal/plugin/runtime/extproviders"),
+            (sshhost, "plume/internal/app/state"),
+            (sshhost, "plume/internal/app/shell"),
+            (sshhost, "plume/internal/ui/tokens/theme"),
+            (sshhost, "plume/internal/ui/engines/pluginsurface"),
+            (sshhost, f"{ci.P}/pluginsdk"),
+            (sshhost, "github.com/egoist/mygo"),
+            (sshhost, "github.com/egoist/mygo/ui"),
+            ("plume/internal/plugin/runtime", sshhost),
+            ("plume/internal/plugin/builtin/ops/ssh", sshhost),
+        ]
+        for src, dst in negative:
+            with self.subTest(negative=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝越界/逆向/GUI 边 {src} -> {dst}，但被放行")
+
+    def test_desktop_bridge_web_boundary(self):
+        web_pkg = "plume/internal/app/desktop/bridge/web"
+        self.assertEqual(ci.classify_package(web_pkg), ("B", "app/desktop", "bridge/web"))
+        self.assertFalse(ci.is_zero_gui_package(web_pkg))
+
+        positive = [
+            ("plume/internal/app/shell", web_pkg),
+            (web_pkg, "plume/internal/infra/storage/atomicfile"),
+            (web_pkg, "plume/internal/infra/storage/jsonstore"),
+            (web_pkg, "plume/internal/infra/storage/sqlitedb"),
+            (web_pkg, "plume/internal/infra/storage/actor"),
+            (web_pkg, "plume/internal/core/workspace"),
+            (web_pkg, "plume/internal/core/agent/runtime/websearch"),
+            (web_pkg, "plume/internal/app/state/kit"),
+            (web_pkg, "github.com/egoist/mygo"),
+        ]
+        for src, dst in positive:
+            with self.subTest(positive=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertEqual(errs, [], f"期望放行合法边 {src} -> {dst}，却报错: {errs}")
+
+        negative = [
+            (web_pkg, "plume/internal/app/shell"),
+            (web_pkg, "plume/internal/plugin/host"),
+            (web_pkg, f"{ci.P}/pluginsdk"),
+            (web_pkg, "plume/internal/plugin/builtin/web/browser"),
+            (web_pkg, "plume/internal/plugin/builtin/web/preview"),
+            (web_pkg, "plume/internal/app/panel/git"),
+            (web_pkg, "plume/internal/app/desktop/bridge"),
+            (web_pkg, "plume/internal/app/desktop/stage"),
+            (web_pkg, "github.com/egoist/mygo/plugins/sqlite"),
+            ("plume/internal/app/chat/composer", web_pkg),
+            ("plume/internal/app/panel/git", web_pkg),
+            ("plume/internal/plugin/builtin/web/browser", web_pkg),
+        ]
+        for src, dst in negative:
+            with self.subTest(negative=f"{src} -> {dst}"):
+                errs = ci.check_dependency_edge(src, dst)
+                self.assertTrue(errs, f"期望拒绝非法/越界边 {src} -> {dst}，但被放行")
+
 
 class TestPerPlatformTransitiveChecks(unittest.TestCase):
     def test_clean_and_e2e_deps_reject_esbuild_on_any_platform(self):
@@ -266,20 +347,33 @@ class TestPerPlatformTransitiveChecks(unittest.TestCase):
             "plume/internal/plugin/builtin/collab/sidechat",
             "plume/internal/plugin/builtin/collab/spawnsession",
             "plume/internal/plugin/builtin/collab/subagents",
+            "plume/internal/plugin/builtin/ops/image",
             "plume/internal/plugin/builtin/ops/sessioncards",
+            "plume/internal/plugin/builtin/ops/ssh",
             "plume/internal/plugin/builtin/ops/usage",
             "plume/internal/plugin/builtin/scheduled",
+            "plume/internal/plugin/builtin/vcs/pullrequests",
             "plume/internal/plugin/builtin/vcs/worktree",
+            "plume/internal/plugin/builtin/web/browser",
+            "plume/internal/plugin/builtin/web/preview",
         })
-        self.assertTrue(expected.issubset(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS))
+        self.assertEqual(ci.APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS, expected)
         for pkg in sorted(expected):
             for dep in (sdk, api, ui_schema):
                 self.assertEqual(ci.check_dependency_edge(pkg, dep), [])
             self.assertTrue(ci.check_dependency_edge(pkg, f"{ci.P}/pluginsdk/plugintest"))
             self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/plugin/host"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/plugin/runtime/capext/sshhost"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/app/desktop/bridge/web"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/infra/locales"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/infra/storage/vault"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/core/session"))
+            self.assertTrue(ci.check_dependency_edge(pkg, "plume/internal/app/shell"))
             self.assertTrue(ci.check_dependency_edge(pkg, "github.com/egoist/mygo/ui"))
-        # 未登记的内置插件仍严禁直引 pluginsdk。
-        self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/ops/image", sdk))
+            self.assertTrue(ci.check_dependency_edge(pkg, "github.com/egoist/mygo/plugins/sqlite"))
+        # 未登记的非纯契约内置包仍严禁直引 pluginsdk。
+        self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/documents", sdk))
+        self.assertTrue(ci.check_dependency_edge("plume/internal/plugin/builtin/unlisted/legacy", sdk))
 
     def test_e2e_deps_require_exact_one_automation(self):
         errs_zero = ci.check_e2e_deps(["fmt", "plume/internal/app/shell"], "linux")

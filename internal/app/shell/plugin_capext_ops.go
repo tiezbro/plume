@@ -272,6 +272,8 @@ func (a *app) buildCapextDepsWithRoleStore(store *session.Store, roleStore *coll
 	deps.DesktopOps = a.screenHost
 	a.bindCollabWorktreeCapextDeps(&deps, bh.store)
 	a.bindCollabSubsessionCapextDeps(&deps, bh.store, roleStore)
+	deps.SSHHost = a.ensureSSHHost(bh.dataDir)
+	deps.WebHost = a.capextWebHost(bh.dataDir)
 	deps.TrashFn = func(_ context.Context, path string) error {
 		return mygo.Shell.TrashItem(path)
 	}
@@ -606,15 +608,9 @@ func findPendingApproval(list []*state.PendingApproval, sid, id string) *state.P
 	return nil
 }
 func (a *app) handleDraftInSessionHostAction(sid, text string, act uischema.HostAction) {
-	var attachPaths []string
 	rawRefs, _ := act.Payload["attachMediaRefs"].([]any)
-	for _, item := range rawRefs {
-		if ref, _ := item.(string); strings.TrimSpace(ref) != "" {
-			if absPath, _, err := (sessionops.PluginMediaStore{DataDir: a.DataDir}).ResolveMediaFile(ref); err == nil {
-				attachPaths = append(attachPaths, absPath)
-			}
-		}
-	}
+	targetSID := cmp.Or(strings.TrimSpace(sid), a.ActiveSessionID())
+	attachPaths := resolveAuthorizedAttachMediaPaths(a.DataDir, targetSID, rawRefs)
 	a.sessions.ApplyComposerDraft(sid, text, act.Payload["append"] == true, attachPaths)
 	if win := a.mainWin.Load(); act.Payload["focusWindow"] == true && win != nil {
 		win.Show()

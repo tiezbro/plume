@@ -7,5 +7,8 @@
 
 export * from "./protocol.ts";
 export * from "./peer.ts";
+export * from "./views_device.ts";
+export * from "./views_device_ssh.ts";
+export * from "./views_device_web.ts";
 export * from "./server.ts";
 export * from "./collab_worktree.ts";

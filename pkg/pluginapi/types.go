@@ -292,7 +292,8 @@ func ValidCapability(c Capability) bool {
 		CapModelComplete, CapModelImage, CapUsageScan,
 		CapMediaRW, CapResourcesRegister, CapNetFetch, CapSystemTrash,
 		CapUIPublish, CapUIHostAction, CapEngineList,
-		CapGlobalShortcut, CapScreenCapture, CapScreenPin, CapClipboardWrite, CapFilesExport:
+		CapGlobalShortcut, CapScreenCapture, CapScreenPin, CapClipboardWrite, CapFilesExport, CapSSH,
+		CapWebPreview, CapBrowser:
 		return true
 	default:
 		return false

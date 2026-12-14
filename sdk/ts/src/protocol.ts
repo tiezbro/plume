@@ -309,7 +309,7 @@ export function isValidInterceptorHook(h: string): h is InterceptorHook {
 
 export type InterceptorPhase = "before" | "after" | "both";
 
-/** 全部 44 个受控宿主能力声明枚举（覆盖 12 类能力域）。 */
+/** 受控宿主能力声明枚举（覆盖核心及设备扩展能力域）。 */
 export const CAPABILITIES = [
   "tools.list",
   "tools.sync",
@@ -356,6 +356,9 @@ export const CAPABILITIES = [
   "system.trash",
   "ui.publish",
   "ui.host_action",
+  "ops.ssh",
+  "web.preview",
+  "web.browser",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];

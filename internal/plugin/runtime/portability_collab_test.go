@@ -461,7 +461,7 @@ func verifySpawnSessionFlow(
 	}
 
 	// 清除故障后再次审批同一提案，验证原子创建新顶层派生会话与真实隔离 Git 工作树。
-	approveResp := invokeUIRPCJSON[spawnApproveRPCResp](t, ctx, h.rt, spawnsession.PluginID, pluginapi.UIRPCRequest{
+	approveResp := invokeUIRPCResult[spawnApproveRPCResp](t, ctx, h.rt, spawnsession.PluginID, pluginapi.UIRPCRequest{
 		SurfaceID: spawnsession.ProposalCardSlotID,
 		SessionID: parentSID,
 		Method:    "proposal.approve",
@@ -839,7 +839,7 @@ func verifySubagentsFlow(
 		"taskId":          nativeRec.ID,
 	})
 	e2eMust(t, err, "marshal subagents.select_task args")
-	selectResp := invokeUIRPCJSON[struct {
+	selectResp := invokeUIRPCResult[struct {
 		OK        bool   `json:"ok"`
 		TaskID    string `json:"taskId"`
 		SessionID string `json:"sessionId"`

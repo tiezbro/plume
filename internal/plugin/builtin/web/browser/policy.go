@@ -1,429 +1,275 @@
-// policy.go 实现内置浏览器协议安全校验、本机单 .html 路径防穿越与敏感路径拦截、
-// 站点/文件审批 Subject 归一化、地址栏输入解析以及外部链接分流策略。
+// policy.go 实现纯标准库 Go 1.22 的地址安全分类、云元数据 SSRF 判定、Omnibox 解析、
+// 搜索引擎模板构造、元素检视 Markdown 格式化及受控 UI 标识符归一化辅助函数。
 package browser
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
-	"runtime"
-	"slices"
+	"path"
+	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
-	"plume/internal/core/workspace"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-// TargetKind 表示通过安全策略校验后的目标类型。
-type TargetKind string
+type targetKind string
 
 const (
-	TargetHTTP      TargetKind = "http"
-	TargetLocalHTML TargetKind = "local_html"
+	targetHTTP      targetKind = "http"
+	targetLocalHTML targetKind = "local_html"
+
+	defaultEngineID   = "bing"
+	customEngineID    = "custom"
+	defaultCustomTmpl = "https://www.bing.com/search?q=%s"
 )
 
-// ResolvedTarget 描述一条通过策略校验、可直接打开或授权的目标。
-type ResolvedTarget struct {
-	Kind            TargetKind
-	URL             string   // http(s) 规范 URL，或 file:// 展示 URL
-	LocalPath       string   // 仅 TargetLocalHTML 非空：解析符号链接后的规范绝对路径
-	ApprovalSubject string   // browser:site:<origin> 或 browser:file:<canonicalPath>
-	DisplayLabel    string   // 面向审批卡与 UI 的站点或文件名描述
-	AllowedRoots    []string // 仅 TargetLocalHTML 非空：规范化后的允许根列表（CWD + ExtraRoots）
+type searchEnginePreset struct {
+	ID       string
+	Name     string
+	Template string
 }
 
-// SchemeBlockedError 表示目标 URL 协议不被内置浏览器放行，应交由系统浏览器或系统默认应用处理。
-type SchemeBlockedError struct {
-	Scheme string
-	RawURL string
+type classifiedTarget struct {
+	kind          targetKind
+	rawURL        string
+	normalizedURL string
+	origin        string
+	host          string
+	subject       string
+	label         string
+	isMetadata    bool
 }
 
-func (e *SchemeBlockedError) Error() string {
-	return fmt.Sprintf("内置浏览器仅放行 http/https 与本机单 .html 文件，协议 %q 已拦截，请交由系统浏览器打开。", e.Scheme)
+type schemeBlockedError struct {
+	scheme string
+	rawURL string
+}
+
+func (e *schemeBlockedError) Error() string {
+	return fmt.Sprintf("内置浏览器仅放行 http/https 与本机单 .html 文件，协议 %q 已拦截。", e.scheme)
 }
 
 var (
-	// ErrEmptyTarget 表示地址或路径为空。
-	ErrEmptyTarget = errors.New("browser: empty url or path")
-	// ErrInvalidLocalHTML 表示本机文件不存在、不是常规 .html/.htm 文件或路径非法。
-	ErrInvalidLocalHTML = errors.New("browser: only existing single local .html/.htm files are allowed")
-	// ErrSensitivePath 表示本机路径命中系统敏感目录、密钥目录或应用私有配置目录。
-	ErrSensitivePath = errors.New("browser: local path targets a protected or sensitive location")
-	// ErrPathTraversal 表示路径包含非法目录穿越。
-	ErrPathTraversal = errors.New("browser: path traversal rejected")
+	errEmptyTarget    = errors.New("browser: empty url or path")
+	errPathTraversal  = errors.New("browser: path traversal rejected")
+	errInvalidLocal   = errors.New("browser: only local .html/.htm files are allowed")
+	errMissingScheme  = errors.New("browser: url missing scheme (expected http://, https://, or local .html path)")
+	builtinZoomLevels = []float64{0.75, 0.9, 1.0, 1.1, 1.25, 1.5}
 )
 
-// PolicyOptions 配置路径解析与敏感目录拦截上下文。
-type PolicyOptions struct {
-	CWD        string
-	HomeDir    string
-	DataDir    string
-	ExtraRoots []string
+func builtinSearchEngines() []searchEnginePreset {
+	return []searchEnginePreset{
+		{ID: "bing", Name: "Bing", Template: "https://www.bing.com/search?q=%s"},
+		{ID: "google", Name: "Google", Template: "https://www.google.com/search?q=%s"},
+		{ID: "duckduckgo", Name: "DuckDuckGo", Template: "https://duckduckgo.com/?q=%s"},
+		{ID: "baidu", Name: "Baidu", Template: "https://www.baidu.com/s?wd=%s"},
+	}
 }
 
-// ResolveTarget 校验并归一化 Agent 或地址栏传入的 URL / 本地单 .html 路径。
-// 规则：
-//  1. 仅放行 http:// 与 https://；其余协议（如 mailto:/tel:/javascript:/data:/ftp:）返回 *SchemeBlockedError；
-//  2. 本地单 .html 支持 file://、~/、绝对路径与相对 CWD 路径；强制 .html/.htm、拒绝目录穿越与敏感路径。
-func ResolveTarget(raw string, opts PolicyOptions) (ResolvedTarget, error) {
+func defaultSettingsView() pluginapi.BrowserSettingsView {
+	return pluginapi.BrowserSettingsView{
+		DefaultOpenLinks: true,
+		DefaultZoom:      1.0,
+		SearchEngine:     defaultEngineID,
+		Bookmarks:        []pluginapi.BrowserBookmarkView{},
+		ChromeProfiles:   []pluginapi.BrowserChromeProfileView{},
+	}
+}
+
+func normalizeSettingsView(st pluginapi.BrowserSettingsView) pluginapi.BrowserSettingsView {
+	out := st
+	if out.DefaultZoom <= 0 {
+		out.DefaultZoom = 1.0
+	} else if out.DefaultZoom < 0.5 {
+		out.DefaultZoom = 0.5
+	} else if out.DefaultZoom > 2.0 {
+		out.DefaultZoom = 2.0
+	}
+	out.SearchEngine = strings.TrimSpace(strings.ToLower(out.SearchEngine))
+	validEngine := out.SearchEngine == customEngineID
+	for _, p := range builtinSearchEngines() {
+		if p.ID == out.SearchEngine {
+			validEngine = true
+			break
+		}
+	}
+	if !validEngine {
+		out.SearchEngine = defaultEngineID
+	}
+	out.CustomSearchURL = strings.TrimSpace(out.CustomSearchURL)
+	if out.SearchEngine == customEngineID && out.CustomSearchURL == "" {
+		out.CustomSearchURL = defaultCustomTmpl
+	}
+	if out.Bookmarks == nil {
+		out.Bookmarks = []pluginapi.BrowserBookmarkView{}
+	}
+	if out.ChromeProfiles == nil {
+		out.ChromeProfiles = []pluginapi.BrowserChromeProfileView{}
+	}
+	return out
+}
+
+func buildSearchURL(st pluginapi.BrowserSettingsView, query string) string {
+	norm := normalizeSettingsView(st)
+	q := url.QueryEscape(strings.TrimSpace(query))
+	tmpl := defaultCustomTmpl
+	if norm.SearchEngine == customEngineID && norm.CustomSearchURL != "" {
+		tmpl = norm.CustomSearchURL
+	} else {
+		for _, p := range builtinSearchEngines() {
+			if p.ID == norm.SearchEngine {
+				tmpl = p.Template
+				break
+			}
+		}
+	}
+	switch {
+	case strings.Contains(tmpl, "{query}"):
+		return strings.ReplaceAll(tmpl, "{query}", q)
+	case strings.Contains(tmpl, "%s"):
+		return strings.ReplaceAll(tmpl, "%s", q)
+	default:
+		sep := "?"
+		if strings.Contains(tmpl, "?") {
+			sep = "&"
+		}
+		return tmpl + sep + "q=" + q
+	}
+}
+
+func classifyTarget(raw string) (classifiedTarget, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return ResolvedTarget{}, ErrEmptyTarget
+		return classifiedTarget{}, errEmptyTarget
 	}
 	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
-		return ResolvedTarget{}, &SchemeBlockedError{Scheme: "unc", RawURL: trimmed}
+		return classifiedTarget{}, &schemeBlockedError{scheme: "unc", rawURL: trimmed}
 	}
 	if looksLikeLocalHTMLInput(trimmed) {
-		return resolveLocalHTML(trimmed, opts)
+		return classifyLocalHTML(trimmed)
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return ResolvedTarget{}, fmt.Errorf("browser: invalid url: %w", err)
+		return classifiedTarget{}, fmt.Errorf("browser: invalid url: %w", err)
 	}
 	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
 	switch scheme {
 	case "http", "https":
-		if strings.TrimSpace(parsed.Host) == "" {
-			return ResolvedTarget{}, fmt.Errorf("browser: url %q missing host", trimmed)
+		host := strings.TrimSpace(parsed.Host)
+		if host == "" {
+			return classifiedTarget{}, fmt.Errorf("browser: url %q missing host", trimmed)
 		}
-		origin := scheme + "://" + strings.ToLower(parsed.Host)
-		return ResolvedTarget{
-			Kind:            TargetHTTP,
-			URL:             parsed.String(),
-			ApprovalSubject: "browser:site:" + origin,
-			DisplayLabel:    origin,
+		lowerHost := strings.ToLower(host)
+		origin := scheme + "://" + lowerHost
+		hostname := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+		return classifiedTarget{
+			kind:          targetHTTP,
+			rawURL:        trimmed,
+			normalizedURL: parsed.String(),
+			origin:        origin,
+			host:          hostname,
+			subject:       "browser:site:" + origin,
+			label:         origin,
+			isMetadata:    isCloudMetadataHost(hostname),
 		}, nil
 	case "file":
-		return resolveLocalHTML(trimmed, opts)
+		return classifyLocalHTML(trimmed)
 	case "":
-		return ResolvedTarget{}, fmt.Errorf("browser: url %q missing scheme (expected http://, https://, or local .html path)", trimmed)
+		return classifiedTarget{}, errMissingScheme
 	default:
-		return ResolvedTarget{}, &SchemeBlockedError{Scheme: scheme, RawURL: trimmed}
+		return classifiedTarget{}, &schemeBlockedError{scheme: scheme, rawURL: trimmed}
 	}
 }
 
-// ResolveOmniboxInput 把地址栏用户输入解析为可导航目标：
-// 支持完整 URL、裸域名（如 example.com/docs）、localhost:3000、本地 .html 路径，其余一律转为搜索引擎查询。
-func ResolveOmniboxInput(raw string, st Settings, opts PolicyOptions) (ResolvedTarget, error) {
+func classifyLocalHTML(raw string) (classifiedTarget, error) {
+	trimmed := strings.TrimSpace(raw)
+	norm := strings.ReplaceAll(trimmed, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return classifiedTarget{}, errPathTraversal
+		}
+	}
+	low := strings.ToLower(norm)
+	if !strings.HasSuffix(low, ".html") && !strings.HasSuffix(low, ".htm") {
+		return classifiedTarget{}, errInvalidLocal
+	}
+	base := path.Base(strings.TrimPrefix(norm, "file://"))
+	if base == "" || base == "." || base == "/" {
+		base = trimmed
+	}
+	return classifiedTarget{
+		kind:          targetLocalHTML,
+		rawURL:        trimmed,
+		normalizedURL: trimmed,
+		origin:        trimmed,
+		subject:       "browser:file:" + trimmed,
+		label:         base,
+	}, nil
+}
+
+func resolveOmniboxInput(raw string, st pluginapi.BrowserSettingsView) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return ResolvedTarget{}, ErrEmptyTarget
+		return "", errEmptyTarget
 	}
 	if looksLikeLocalHTMLInput(trimmed) || strings.HasPrefix(strings.ToLower(trimmed), "file://") {
-		return resolveLocalHTML(trimmed, opts)
+		target, err := classifyLocalHTML(trimmed)
+		if err != nil {
+			return "", err
+		}
+		return target.normalizedURL, nil
 	}
 	if strings.Contains(trimmed, "://") || hasExplicitScheme(trimmed) {
-		return ResolveTarget(trimmed, opts)
+		target, err := classifyTarget(trimmed)
+		if err != nil {
+			return "", err
+		}
+		return target.normalizedURL, nil
 	}
 	if !strings.ContainsAny(trimmed, " \t\r\n") && looksLikeHostOrLoopback(trimmed) {
 		scheme := "https://"
 		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "localhost") || strings.HasPrefix(lower, "127.0.0.1") || strings.HasPrefix(lower, "[::1]") {
+		if strings.HasPrefix(lower, "localhost") ||
+			strings.HasPrefix(lower, "127.0.0.1") ||
+			strings.HasPrefix(lower, "[::1]") {
 			scheme = "http://"
 		}
-		return ResolveTarget(scheme+trimmed, opts)
+		target, err := classifyTarget(scheme + trimmed)
+		if err != nil {
+			return "", err
+		}
+		return target.normalizedURL, nil
 	}
-	return ResolveTarget(st.SearchURL(trimmed), opts)
+	return buildSearchURL(st, trimmed), nil
 }
 
-// ValidateLocalHTMLReopen 供 plume-local 协议每次读盘前复核规范路径的扩展名、敏感目录与工作区边界。
-func ValidateLocalHTMLReopen(realPath string, opts PolicyOptions) error {
-	clean := filepath.Clean(strings.TrimSpace(realPath))
-	if clean == "" {
-		return ErrInvalidLocalHTML
-	}
-	ext := strings.ToLower(filepath.Ext(clean))
-	if ext != ".html" && ext != ".htm" {
-		return ErrInvalidLocalHTML
-	}
-	home := strings.TrimSpace(opts.HomeDir)
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	if isSensitiveLocalPath(clean, home, opts.DataDir) {
-		return ErrSensitivePath
-	}
-	if strings.TrimSpace(opts.CWD) != "" || len(opts.ExtraRoots) > 0 {
-		roots := make([]string, 0, 1+len(opts.ExtraRoots))
-		if strings.TrimSpace(opts.CWD) != "" {
-			roots = append(roots, opts.CWD)
-		}
-		roots = append(roots, opts.ExtraRoots...)
-		if !workspace.IsPathWithinAny(clean, roots) {
-			return ErrPathTraversal
-		}
-	}
-	return nil
-}
-
-func looksLikeLocalHTMLInput(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
-		return false
-	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "file://") {
-		return true
-	}
-	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, "./") || strings.HasPrefix(trimmed, "../") || strings.HasPrefix(trimmed, "/") {
-		return true
-	}
-	if len(trimmed) >= 3 && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
-		return true
-	}
-	if !strings.Contains(trimmed, "://") && (strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm")) {
-		return true
-	}
-	return false
-}
-
-func resolveLocalHTML(raw string, opts PolicyOptions) (ResolvedTarget, error) {
-	rawPath := strings.TrimSpace(raw)
-	if strings.HasPrefix(rawPath, `\\`) || strings.HasPrefix(rawPath, "//") {
-		return ResolvedTarget{}, &SchemeBlockedError{Scheme: "unc", RawURL: rawPath}
-	}
-	if strings.HasPrefix(strings.ToLower(rawPath), "file://") {
-		extracted, ok := extractFileURLPath(rawPath)
-		if !ok {
-			return ResolvedTarget{}, ErrInvalidLocalHTML
-		}
-		rawPath = extracted
-	}
-	if hasRawTraversalSegment(rawPath) {
-		return ResolvedTarget{}, ErrPathTraversal
-	}
-
-	home := strings.TrimSpace(opts.HomeDir)
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	if strings.HasPrefix(rawPath, "~/") || rawPath == "~" {
-		if home == "" {
-			return ResolvedTarget{}, ErrInvalidLocalHTML
-		}
-		rawPath = filepath.Join(home, strings.TrimPrefix(rawPath, "~/"))
-	} else if !filepath.IsAbs(rawPath) {
-		base := strings.TrimSpace(opts.CWD)
-		if base == "" {
-			return ResolvedTarget{}, ErrInvalidLocalHTML
-		}
-		rawPath = filepath.Join(base, rawPath)
-	}
-
-	cleaned := filepath.Clean(rawPath)
-	ext := strings.ToLower(filepath.Ext(cleaned))
-	if ext != ".html" && ext != ".htm" {
-		return ResolvedTarget{}, ErrInvalidLocalHTML
-	}
-	info, err := os.Stat(cleaned)
-	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
-		return ResolvedTarget{}, ErrInvalidLocalHTML
-	}
-	realPath, err := filepath.EvalSymlinks(cleaned)
+func normalizeOrigin(rawURL string) (scheme, origin, host string, ok bool) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return ResolvedTarget{}, ErrInvalidLocalHTML
+		return "", "", "", false
 	}
-	realPath = filepath.Clean(realPath)
-	if err := ValidateLocalHTMLReopen(realPath, opts); err != nil {
-		return ResolvedTarget{}, err
+	scheme = strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+		return "", "", "", false
 	}
-
-	fileURL := (&url.URL{Scheme: "file", Path: filepath.ToSlash(realPath)}).String()
-	return ResolvedTarget{
-		Kind:            TargetLocalHTML,
-		URL:             fileURL,
-		LocalPath:       realPath,
-		ApprovalSubject: "browser:file:" + realPath,
-		DisplayLabel:    filepath.Base(realPath),
-		AllowedRoots:    normalizePolicyRoots(opts),
-	}, nil
+	origin = scheme + "://" + strings.ToLower(parsed.Host)
+	host = strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	return scheme, origin, host, true
 }
 
-func extractFileURLPath(raw string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || !strings.EqualFold(u.Scheme, "file") {
-		return "", false
-	}
-	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-		return "", false
-	}
-	unescaped, err := url.PathUnescape(u.Path)
-	if err != nil || strings.TrimSpace(unescaped) == "" {
-		return "", false
-	}
-	if runtime.GOOS == "windows" && len(unescaped) >= 3 && unescaped[0] == '/' && unescaped[2] == ':' {
-		unescaped = unescaped[1:]
-	}
-	return unescaped, true
+func isCloudMetadataURL(rawURL string) bool {
+	_, _, host, ok := normalizeOrigin(rawURL)
+	return ok && isCloudMetadataHost(host)
 }
 
-func normalizePolicyRoots(opts PolicyOptions) []string {
-	var roots []string
-	add := func(r string) {
-		if c := workspace.CanonicalizePath(r); c != "" && !slices.Contains(roots, c) {
-			roots = append(roots, c)
-		}
-	}
-	add(opts.CWD)
-	for _, r := range opts.ExtraRoots {
-		add(r)
-	}
-	return roots
-}
-
-func hasRawTraversalSegment(p string) bool {
-	norm := strings.ReplaceAll(p, "\\", "/")
-	for _, seg := range strings.Split(norm, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func isSensitiveLocalPath(realPath, homeDir, dataDir string) bool {
-	canonTarget := workspace.CanonicalizePath(realPath)
-	if workspace.IsSecretPath(canonTarget) {
-		return true
-	}
-	slashed := strings.ToLower(filepath.ToSlash(canonTarget))
-	blockedPrefixes := []string{
-		"/etc/", "/private/etc/", "/var/db/", "/private/var/db/",
-		"/system/", "/library/keychains/", "/proc/", "/sys/", "/dev/",
-	}
-	for _, pfx := range blockedPrefixes {
-		if strings.HasPrefix(slashed, pfx) {
-			return true
-		}
-	}
-	if strings.TrimSpace(homeDir) != "" {
-		h := strings.TrimRight(strings.ToLower(filepath.ToSlash(workspace.CanonicalizePath(homeDir))), "/")
-		homeSensitive := []string{
-			"/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.config/gcloud/",
-			"/.config/google-chrome/", "/.config/chromium/",
-			"/library/keychains/", "/library/application support/google/chrome/",
-			"/library/cookies/", "/library/safari/",
-			"/appdata/local/google/chrome/",
-		}
-		for _, sub := range homeSensitive {
-			if strings.HasPrefix(slashed, h+sub) {
-				return true
-			}
-		}
-	}
-	if strings.TrimSpace(dataDir) != "" {
-		if workspace.IsPathWithinAny(canonTarget, []string{dataDir}) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasExplicitScheme(s string) bool {
-	idx := strings.IndexByte(s, ':')
-	if idx <= 0 {
-		return false
-	}
-	for i := 0; i < idx; i++ {
-		ch := s[i]
-		isLetter := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-		isRest := isLetter || (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.'
-		if (i == 0 && !isLetter) || (i > 0 && !isRest) {
-			return false
-		}
-	}
-	// 排除 host:port 形式（冒号后紧跟纯数字端口或端口+路径）。
-	rest := s[idx+1:]
-	if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
-		return false
-	}
-	return true
-}
-
-func looksLikeHostOrLoopback(s string) bool {
-	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "localhost") || strings.HasPrefix(lower, "127.0.0.1") || strings.HasPrefix(lower, "[::1]") {
-		return true
-	}
-	host := s
-	if slash := strings.IndexByte(host, '/'); slash >= 0 {
-		host = host[:slash]
-	}
-	if colon := strings.LastIndexByte(host, ':'); colon >= 0 {
-		host = host[:colon]
-	}
-	dot := strings.LastIndexByte(host, '.')
-	return dot > 0 && dot < len(host)-1 && len(host)-dot-1 >= 2
-}
-
-// isCanonicalMirrorOrigin 放行安全的同站规范镜像跳转（禁止 HTTPS→HTTP 降级、禁止私网/回环与任意兄弟子域）：
-// 1. 同一主机的 http→https 升级或裸域↔www. 切换；
-// 2. 必应官方区域镜像（www.bing.com / bing.com / cn.bing.com / global.bing.com）；
-// 3. 维基百科桌面端↔移动版（<lang>.wikipedia.org ↔ <lang>.m.wikipedia.org）。
-func isCanonicalMirrorOrigin(fromOrigin, toOrigin string) bool {
-	fromScheme, _, fromHost, ok1 := NormalizeOrigin(fromOrigin)
-	toScheme, _, toHost, ok2 := NormalizeOrigin(toOrigin)
-	if !ok1 || !ok2 || IsPrivateOrLoopbackHost(fromHost) || IsPrivateOrLoopbackHost(toHost) {
-		return false
-	}
-	if fromScheme == "https" && toScheme != "https" {
-		return false
-	}
-	fromURL, err1 := url.Parse(fromOrigin)
-	toURL, err2 := url.Parse(toOrigin)
-	if err1 != nil || err2 != nil || fromURL.Port() != toURL.Port() {
-		return false
-	}
-	if strings.TrimPrefix(fromHost, "www.") == strings.TrimPrefix(toHost, "www.") {
-		return true
-	}
-	if toScheme == "https" && isBingOfficialHost(fromHost) && isBingOfficialHost(toHost) {
-		return true
-	}
-	return toScheme == "https" && sameWikipediaLangHost(fromHost, toHost)
-}
-
-func isBingOfficialHost(host string) bool {
-	switch host {
-	case "bing.com", "www.bing.com", "cn.bing.com", "global.bing.com":
-		return true
-	default:
-		return false
-	}
-}
-
-func sameWikipediaLangHost(a, b string) bool {
-	normWiki := func(h string) (string, bool) {
-		if !strings.HasSuffix(h, ".wikipedia.org") {
-			return "", false
-		}
-		prefix := strings.TrimSuffix(strings.TrimSuffix(h, ".wikipedia.org"), ".m")
-		if prefix == "" || strings.Contains(prefix, ".") {
-			return "", false
-		}
-		return prefix, true
-	}
-	la, ok1 := normWiki(a)
-	lb, ok2 := normWiki(b)
-	return ok1 && ok2 && la == lb
-}
-
-func hasRealPageTitle(title, pageURL string) bool {
-	t := strings.TrimSpace(title)
-	if t == "" || t == strings.TrimSpace(pageURL) {
-		return false
-	}
-	lower := strings.ToLower(t)
-	return !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://")
-}
-
-// IsCloudMetadataHost 判断主机名或 IP 是否命中云元数据服务或高危 SSRF 地址黑名单
-// （如 169.254.0.0/16、fe80::/10、fd00:ec2::254、100.100.100.200、192.0.0.192、0.0.0.0 与主流云厂商 metadata 主机名）。
-// 本地回环开发地址（localhost / 127.0.0.1 / ::1）不在此黑名单中，以便「完全访问」下顺畅调试本地页面。
-func IsCloudMetadataHost(host string) bool {
+func isCloudMetadataHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
 	h = strings.TrimSuffix(h, ".")
 	if h == "" {
@@ -441,12 +287,25 @@ func IsCloudMetadataHost(host string) bool {
 	if addr, err := netip.ParseAddr(h); err == nil {
 		return isCloudMetadataAddr(addr)
 	}
-	// 按 WHATWG URL IPv4 解析器规则复检 1–4 段十进制/十六进制(0x)/八进制(0前缀)及缩略段编码
-	// （如 0251.0376.0251.0376、0xa9.0xfe.0xa9.0xfe、169.254.43518、169.16689662、2852039166）。
 	if addr, ok := parseWHATWGIPv4(h); ok {
 		return isCloudMetadataAddr(addr)
 	}
 	return false
+}
+
+func isCloudMetadataAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	if addr.Is4() {
+		b := addr.As4()
+		if (b[0] == 100 && b[1] == 100 && b[2] == 100 && b[3] == 200) ||
+			(b[0] == 192 && b[1] == 0 && b[2] == 0 && b[3] == 192) {
+			return true
+		}
+	}
+	return addr.String() == "fd00:ec2::254"
 }
 
 func parseWHATWGIPv4(host string) (netip.Addr, bool) {
@@ -520,29 +379,200 @@ func parseWHATWGIPv4Number(part string) (uint64, bool) {
 	return v, true
 }
 
-func isCloudMetadataAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
-		return true
-	}
-	if addr.Is4() {
-		b := addr.As4()
-		if (b[0] == 100 && b[1] == 100 && b[2] == 100 && b[3] == 200) ||
-			(b[0] == 192 && b[1] == 0 && b[2] == 0 && b[3] == 192) {
-			return true
-		}
-	}
-	if addr.String() == "fd00:ec2::254" {
-		return true
-	}
-	return false
-}
-
-// IsCloudMetadataURL 判断 http/https URL 的目标主机是否命中云元数据/SSRF 黑名单。
-func IsCloudMetadataURL(rawURL string) bool {
-	_, _, host, ok := NormalizeOrigin(rawURL)
-	if !ok {
+func looksLikeLocalHTMLInput(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
 		return false
 	}
-	return IsCloudMetadataHost(host)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "file://") {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "~/") ||
+		strings.HasPrefix(trimmed, "./") ||
+		strings.HasPrefix(trimmed, "../") ||
+		strings.HasPrefix(trimmed, "/") {
+		return true
+	}
+	if len(trimmed) >= 3 &&
+		((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) &&
+		trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/') {
+		return true
+	}
+	return !strings.Contains(trimmed, "://") &&
+		(strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm"))
+}
+
+func hasExplicitScheme(s string) bool {
+	idx := strings.IndexByte(s, ':')
+	if idx <= 0 {
+		return false
+	}
+	for i := 0; i < idx; i++ {
+		ch := s[i]
+		isLetter := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isRest := isLetter || (ch >= '0' && ch <= '9') || ch == '+' || ch == '-' || ch == '.'
+		if (i == 0 && !isLetter) || (i > 0 && !isRest) {
+			return false
+		}
+	}
+	rest := s[idx+1:]
+	if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
+		return false
+	}
+	return true
+}
+
+func looksLikeHostOrLoopback(s string) bool {
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "localhost") ||
+		strings.HasPrefix(lower, "127.0.0.1") ||
+		strings.HasPrefix(lower, "[::1]") {
+		return true
+	}
+	host := s
+	if slash := strings.IndexByte(host, '/'); slash >= 0 {
+		host = host[:slash]
+	}
+	if colon := strings.LastIndexByte(host, ':'); colon >= 0 {
+		host = host[:colon]
+	}
+	dot := strings.LastIndexByte(host, '.')
+	return dot > 0 && dot < len(host)-1 && len(host)-dot-1 >= 2
+}
+
+// formatInspectPrompt 将元素检视捕获视图格式化为面向 Agent 草稿的紧凑 Markdown 上下文块。
+func formatInspectPrompt(cap *pluginapi.BrowserInspectCaptureView) string {
+	if cap == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("请参考我在内置浏览器中选中的页面元素：\n")
+	if u := strings.TrimSpace(cap.URL); u != "" {
+		fmt.Fprintf(&b, "- 页面地址：%s\n", u)
+	}
+	if t := strings.TrimSpace(cap.Title); t != "" {
+		fmt.Fprintf(&b, "- 页面标题：%s\n", t)
+	}
+	if sel := strings.TrimSpace(cap.Selector); sel != "" {
+		fmt.Fprintf(&b, "- CSS 选择器：`%s`\n", sel)
+	}
+	if tag := strings.TrimSpace(cap.Tag); tag != "" {
+		fmt.Fprintf(&b, "- 元素标签：`<%s>`\n", tag)
+	}
+	if text := strings.TrimSpace(cap.Text); text != "" {
+		fmt.Fprintf(&b, "- 文本内容：%s\n", sanitizeSingleLine(text, 240))
+	}
+	if len(cap.Styles) > 0 {
+		keys := make([]string, 0, len(cap.Styles))
+		for k := range cap.Styles {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var pairs []string
+		for _, k := range keys {
+			if v := strings.TrimSpace(cap.Styles[k]); v != "" {
+				pairs = append(pairs, fmt.Sprintf("%s: %s", k, v))
+			}
+		}
+		if len(pairs) > 0 {
+			fmt.Fprintf(&b, "- 计算样式：`%s`\n", strings.Join(pairs, "; "))
+		}
+	}
+	if html := strings.TrimSpace(cap.OuterHTML); html != "" {
+		fmt.Fprintf(&b, "\n```html\n%s\n```\n", html)
+	}
+	return b.String()
+}
+
+func shortControlHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:6])
+}
+
+func startPaneItemID(sessionID string) string {
+	const prefix = "browser-links-"
+	raw := strings.TrimSpace(sessionID)
+	if raw == "" {
+		return StartPaneSlotID
+	}
+	candidate := prefix + raw
+	if isValidUIID(candidate) {
+		return candidate
+	}
+	var b strings.Builder
+	b.WriteString(prefix)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_', c == '-':
+			b.WriteByte(c)
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		default:
+			b.WriteByte('-')
+		}
+	}
+	suffix := "-" + shortControlHash(raw)[:8]
+	sanitized := b.String()
+	maxBase := uischema.MaxIDLen - len(suffix)
+	if len(sanitized) > maxBase {
+		sanitized = sanitized[:maxBase]
+	}
+	return sanitized + suffix
+}
+
+func isValidUIID(s string) bool {
+	if len(s) == 0 || len(s) > uischema.MaxIDLen || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeSingleLine(s string, maxRunes int) string {
+	var b strings.Builder
+	prevSpace := true
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	return truncateRunes(strings.TrimSpace(b.String()), maxRunes)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }

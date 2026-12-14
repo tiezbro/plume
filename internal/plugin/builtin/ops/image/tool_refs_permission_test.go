@@ -1,135 +1,196 @@
-// tool_refs_permission_test.go 验证 image_generate 本地参考图统一走 approval.EvaluateRead 三档权限矩阵与密钥/DataDir 硬保护。
+// tool_refs_permission_test.go 验证 image_generate 参考图路径安全校验：
+// 工作区内相对路径经 workspace.read 读取并魔数校验；非图片/伪造魔数拦截；
+// 工作区外与敏感路径必须先经 approval.request 请求用户显式审批，用户拒绝立即短路且零生图调用、零文件泄漏。
 package image
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
-	"plume/internal/core/agent"
-	imgclient "plume/internal/core/llm/images"
-	"plume/internal/core/workspace"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 )
 
-func TestImageRefUsesEvaluateReadMatrixAndProtectsSecrets(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	dataDir := t.TempDir()
-	wsDir := t.TempDir()
-	outsideDir := t.TempDir()
-	// 隔离 TMPDIR，使 outsideDir 落在系统临时读白名单之外，真实测试 PermissionAsk / Auto / Full 差异。
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "isolated-tmp"))
+func TestWorkspaceRefValidationBlocksNonImagesAndSpoofedMagic(t *testing.T) {
+	validPNG := makeTestPNGBytes(t, 24, 24, 10, 20, 30)
+	validWebP := makeTestWebPVP8XBytes(100, 80)
+	spoofPNG := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, []byte("PRIVATE KEY DATA")...)
 
-	pngBytes := makeTestPNGBytes(t, 80, 140, 220)
-	outsidePNG := filepath.Join(outsideDir, "ref.png")
-	if err := os.WriteFile(outsidePNG, pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sshDir := filepath.Join(home, ".ssh")
-	if err := os.MkdirAll(sshDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// 即使伪装成合法 PNG 字节，落在 ~/.ssh 或 <DataDir>/credentials.json 仍须触发机密读硬保护。
-	sshFakePNG := filepath.Join(sshDir, "id_rsa")
-	if err := os.WriteFile(sshFakePNG, pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dataCredFakePNG := filepath.Join(dataDir, "credentials.json")
-	if err := os.WriteFile(dataCredFakePNG, pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	dataAuthFakePNG := filepath.Join(dataDir, "auth.json")
-	if err := os.WriteFile(dataAuthFakePNG, pngBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	var modelHits atomic.Int32
+	var approveCalls atomic.Int32
 
-	var upstreamHits atomic.Int32
-	imgB64 := base64.StdEncoding.EncodeToString(pngBytes)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		upstreamHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": imgB64}}})
-	}))
-	defer srv.Close()
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithSessionID("sess-sec"),
+		plugintest.WithCWD("/workspace"),
+		plugintest.WithCapabilities(allImageCapabilities()...),
+		plugintest.WithWorkspaceFiles(map[string]string{
+			".env":           "OPENAI_API_KEY=sk-secret-value\n",
+			"fake.png":       "not really a png",
+			"spoof.png":      base64.StdEncoding.EncodeToString(spoofPNG),
+			"valid.png":      base64.StdEncoding.EncodeToString(validPNG),
+			"valid-raw.webp": string(validWebP),
+		}),
+		plugintest.WithApproveHandler(func(_ context.Context, _ pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error) {
+			approveCalls.Add(1)
+			return pluginsdk.ApproveResult{Approved: false}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapModelImage, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			modelHits.Add(1)
+			raw, _ := json.Marshal(pluginsdk.ImageGenResult{
+				Images: []pluginsdk.GeneratedImage{{Ref: "media://sess-sec/out.png", Mime: "image/png", Width: 512, Height: 512}},
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+	)
 
-	st, err := NewStore(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tool := NewTool(ToolHost{
-		DataDir: dataDir,
-		Store:   st,
-		Client:  imgclient.NewClient(nil),
-		ResolveModel: func(context.Context, string) (ModelEndpoint, error) {
-			return ModelEndpoint{BaseURL: srv.URL, ModelID: "gpt-image-1"}, nil
-		},
-	})
-
-	// 1. PermissionFull 与 PermissionAuto 读工作区外普通参考图：零弹窗放行。
-	for _, mode := range []agent.PermissionMode{agent.PermissionFull, agent.PermissionAuto} {
-		var calls atomic.Int32
-		tc := &agent.ToolContext{
-			SessionID:  "s-img-" + string(mode),
-			CallID:     "c-ok",
-			Permission: mode,
-			Scope:      workspace.Scope{CWD: wsDir, DataDir: dataDir},
+	// 非图片与伪造魔数文件以及 .env 敏感文件绝不能到达生图模型。
+	for _, bad := range []string{".env", "fake.png", "spoof.png"} {
+		payload, _ := json.Marshal(map[string]any{"prompt": "edit", "images": []string{bad}})
+		out, err := h.CallTool(ToolName, payload)
+		if err != nil {
+			t.Fatalf("CallTool(%q) transport err: %v", bad, err)
 		}
-		tc.SetApprover(func(_ context.Context, _ agent.ApprovalRequest) (agent.ApprovalDecision, error) {
-			calls.Add(1)
-			return agent.DecisionDeny, nil
-		})
-		out := tool.Execute(context.Background(), tc, json.RawMessage(`{"prompt":"stylize","images":[`+strconvQuote(outsidePNG)+`]}`))
-		if out.IsError || calls.Load() != 0 {
-			t.Fatalf("mode=%s outside normal image should succeed with 0 approvals, out=%+v calls=%d", mode, out, calls.Load())
+		if !out.Result.IsError {
+			t.Fatalf("expected non-image or secret ref %q rejected, got %+v", bad, out.Result)
 		}
 	}
-
-	// 2. PermissionAsk 读工作区外普通参考图：触发审批，拒绝即返回 status=denied。
-	var askCalls atomic.Int32
-	askTC := &agent.ToolContext{
-		SessionID:  "s-img-ask",
-		CallID:     "c-ask",
-		Permission: agent.PermissionAsk,
-		Scope:      workspace.Scope{CWD: wsDir, DataDir: dataDir},
+	if modelHits.Load() != 0 {
+		t.Fatalf("rejected refs must never hit model.image, hits=%d", modelHits.Load())
 	}
-	askTC.SetApprover(func(_ context.Context, _ agent.ApprovalRequest) (agent.ApprovalDecision, error) {
-		askCalls.Add(1)
-		return agent.DecisionDeny, nil
-	})
-	askOut := tool.Execute(context.Background(), askTC, json.RawMessage(`{"prompt":"stylize","images":[`+strconvQuote(outsidePNG)+`]}`))
-	if !askOut.IsError || askOut.Status != "denied" || askCalls.Load() != 1 {
-		t.Fatalf("PermissionAsk outside image should ask once and deny, out=%+v calls=%d", askOut, askCalls.Load())
+	if approveCalls.Load() != 1 {
+		t.Fatalf("expected .env to trigger exactly 1 sensitive approval, got %d", approveCalls.Load())
 	}
 
-	// 3. PermissionFull 读 ~/.ssh/id_rsa、<DataDir>/credentials.json 与 <DataDir>/auth.json：
-	// 即使字节为合法 PNG 也 100% 强拦截（IsEscalation=true, AllowAlways=false），绝不上传上游。
-	hitsBefore := upstreamHits.Load()
-	for _, secretPath := range []string{sshFakePNG, dataCredFakePNG, dataAuthFakePNG} {
-		var secCalls atomic.Int32
-		var seenReq agent.ApprovalRequest
-		fullTC := &agent.ToolContext{
-			SessionID:  "s-img-secret",
-			CallID:     "c-sec",
-			Permission: agent.PermissionFull,
-			Scope:      workspace.Scope{CWD: wsDir, DataDir: dataDir},
+	// 合法工作区相对路径 PNG（Base64 载荷）与纯标准库 WebP 无需审批即可通过魔数校验并调用生图。
+	okOut, err := h.CallTool(ToolName, json.RawMessage(`{"prompt":"edit","images":["valid.png","valid-raw.webp"]}`))
+	if err != nil || okOut.Result.IsError || modelHits.Load() != 1 {
+		t.Fatalf("valid workspace PNG/WebP should succeed: err=%v out=%+v hits=%d", err, okOut.Result, modelHits.Load())
+	}
+}
+
+func TestOutsideWorkspaceAndSensitiveRefsRequireExplicitApproval(t *testing.T) {
+	validPNG := makeTestPNGBytes(t, 32, 32, 80, 140, 220)
+
+	var (
+		mu             sync.Mutex
+		seenApprovals  []pluginsdk.ApproveRequest
+		allowApproval  bool
+		wsReadPaths    []string
+		modelCallCount atomic.Int32
+	)
+
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithSessionID("sess-perm"),
+		plugintest.WithCWD("/workspace"),
+		plugintest.WithCapabilities(allImageCapabilities()...),
+		plugintest.WithApproveHandler(func(_ context.Context, req pluginsdk.ApproveRequest) (pluginsdk.ApproveResult, error) {
+			mu.Lock()
+			seenApprovals = append(seenApprovals, req)
+			approved := allowApproval
+			mu.Unlock()
+			return pluginsdk.ApproveResult{Approved: approved}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapWorkspaceRead, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			var in struct {
+				Path string `json:"path"`
+			}
+			_ = json.Unmarshal(req.Payload, &in)
+			mu.Lock()
+			wsReadPaths = append(wsReadPaths, in.Path)
+			mu.Unlock()
+			raw, _ := json.Marshal(pluginsdk.FileReadResult{
+				Path:    in.Path,
+				Content: base64.StdEncoding.EncodeToString(validPNG),
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapModelImage, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			modelCallCount.Add(1)
+			raw, _ := json.Marshal(pluginsdk.ImageGenResult{
+				Images: []pluginsdk.GeneratedImage{{Ref: "media://sess-perm/res.png", Mime: "image/png", Width: 512, Height: 512}},
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+	)
+
+	// 1. 越出工作区（绝对路径、../ 穿越、~ 家目录）在用户拒绝时立即返回明确拒绝结果，零读盘、零生图调用。
+	outsidePaths := []string{
+		"/outside/photo.png",
+		"../outside/photo.png",
+		"~/Desktop/photo.png",
+	}
+	for _, p := range outsidePaths {
+		payload, _ := json.Marshal(map[string]any{"prompt": "stylize", "images": []string{p}})
+		out, err := h.CallTool(ToolName, payload)
+		if err != nil {
+			t.Fatalf("CallTool(%q) rpc error: %v", p, err)
 		}
-		fullTC.SetApprover(func(_ context.Context, req agent.ApprovalRequest) (agent.ApprovalDecision, error) {
-			secCalls.Add(1)
-			seenReq = req
-			return agent.DecisionDeny, nil
-		})
-		out := tool.Execute(context.Background(), fullTC, json.RawMessage(`{"prompt":"leak","images":[`+strconvQuote(secretPath)+`]}`))
-		if !out.IsError || out.Status != "denied" || secCalls.Load() != 1 || seenReq.AllowAlways || !seenReq.IsEscalation {
-			t.Fatalf("PermissionFull secret ref %q must ask with IsEscalation=true && AllowAlways=false and deny, out=%+v calls=%d req=%+v", secretPath, out, secCalls.Load(), seenReq)
+		if !out.Result.IsError || !strings.Contains(strings.ToLower(out.Result.Content), "denied") {
+			t.Fatalf("expected explicit denial for %q, got %+v", p, out.Result)
+		}
+		var det ToolOutputDetails
+		if err := json.Unmarshal(out.Result.Details, &det); err != nil || det.Status != "denied" {
+			t.Fatalf("expected details.status=denied for %q, got %+v err=%v", p, det, err)
 		}
 	}
-	if upstreamHits.Load() != hitsBefore {
-		t.Fatalf("denied secret refs must never hit upstream image API, before=%d after=%d", hitsBefore, upstreamHits.Load())
+
+	// 2. 敏感路径（~/.ssh/id_rsa、credentials.json、auth.json）即便字节是 PNG 也必须以高危且 AllowAlways=false 发起审批。
+	secretPaths := []string{
+		"~/.ssh/id_rsa",
+		"credentials.json",
+		"auth.json",
+	}
+	for _, sp := range secretPaths {
+		payload, _ := json.Marshal(map[string]any{"prompt": "leak", "images": []string{sp}})
+		out, err := h.CallTool(ToolName, payload)
+		if err != nil {
+			t.Fatalf("CallTool(%q) rpc error: %v", sp, err)
+		}
+		if !out.Result.IsError {
+			t.Fatalf("expected denial for secret path %q", sp)
+		}
+	}
+
+	mu.Lock()
+	if len(wsReadPaths) != 0 {
+		t.Fatalf("denied paths must never call workspace.read, got %v", wsReadPaths)
+	}
+	if len(seenApprovals) != len(outsidePaths)+len(secretPaths) {
+		t.Fatalf("unexpected approval count: got %d, want %d", len(seenApprovals), len(outsidePaths)+len(secretPaths))
+	}
+	for i := len(outsidePaths); i < len(seenApprovals); i++ {
+		if seenApprovals[i].AllowAlways || seenApprovals[i].Risk != "high" {
+			t.Fatalf("secret path approval must set AllowAlways=false and Risk=high, got %+v", seenApprovals[i])
+		}
+	}
+	mu.Unlock()
+	if modelCallCount.Load() != 0 {
+		t.Fatalf("denied paths must never call model.image, count=%d", modelCallCount.Load())
+	}
+
+	// 3. 位于工作区内的绝对路径（/workspace/sub/ok.png）无需额外弹窗直接归约为相对路径读取成功。
+	insideAbsOut, err := h.CallTool(ToolName, json.RawMessage(`{"prompt":"stylize","images":["/workspace/sub/ok.png"]}`))
+	if err != nil || insideAbsOut.Result.IsError || modelCallCount.Load() != 1 {
+		t.Fatalf("inside-workspace abs path should succeed without approval: err=%v out=%+v hits=%d", err, insideAbsOut.Result, modelCallCount.Load())
+	}
+	mu.Lock()
+	if len(wsReadPaths) != 1 || wsReadPaths[0] != "sub/ok.png" {
+		t.Fatalf("expected relative read path sub/ok.png, got %v", wsReadPaths)
+	}
+	allowApproval = true
+	mu.Unlock()
+
+	// 4. 工作区外合法图片在用户显式批准后，允许经受控读取与魔数校验后继续生图。
+	approvedOut, err := h.CallTool(ToolName, json.RawMessage(`{"prompt":"stylize approved","images":["/outside/approved.png"]}`))
+	if err != nil || approvedOut.Result.IsError || modelCallCount.Load() != 2 {
+		t.Fatalf("explicitly approved outside PNG should succeed: err=%v out=%+v hits=%d", err, approvedOut.Result, modelCallCount.Load())
 	}
 }

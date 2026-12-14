@@ -2,7 +2,7 @@
 # 基于 Go AST 检查 Plume 后端内核、统一数据层与纯血 MyGo 1.0 单轨架构契约（7 条精确规则 B1–B7 + 双向棘轮基线）：
 #   B1 零双轨结构体：禁止 pkg/**、internal/** 任意 struct 同名字段对 X + XFunc/XFn/XReader 或 X + XFor；全仓零白名单；
 #   B2 零裸持久化写盘：禁止 internal/{infra,core,plugin,app}/** 裸调 os.WriteFile( / os.Rename(；精确白名单仅限 atomicfile、用户工作区文件操作、用户显式另存导出与 documents/sqlite.go 预览沙箱拷贝；
-#   B3 SQLite 唯一引擎底座：禁止 internal/** 直调 sqlite.Open( 或散写 PRAGMA SQL；精确白名单仅限 infra/storage/sqlitedb/**、plugin/builtin/documents/sqlite.go、plugin/builtin/web/browser/chrome_sync_darwin.go；
+#   B3 SQLite 唯一引擎底座：禁止 internal/** 直调 sqlite.Open( 或散写 PRAGMA SQL；精确白名单仅限 infra/storage/sqlitedb/**、plugin/builtin/documents/sqlite.go；
 #   B4 零旧世代兼容符号：拦截 IsLegacyPrimaryPane、MapLegacy、PlanReport、SynthesizePlanReport、DomainAll 与 *_legacy*.go / legacy_import* 文件；无白名单；
 #   B5 doc.go 纯净度与包注释全覆盖：pkg/**、internal/** 每个非生成生产包须含紧邻 package 的 GoDoc；任何 doc.go 的 ast.File.Decls 必须为 0；
 #   B6 L3 本地化单一事实源：禁止 internal/app/** 定义含 >=15 个 string 字段的 Labels 结构体或 pickExtText 内联双语函数；

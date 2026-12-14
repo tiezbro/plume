@@ -1,23 +1,31 @@
 package shell
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"image/png"
-	"math"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/uischema"
 
-	builtinssh "plume/internal/app/shell/builtin/ops/ssh"
-	builtinpr "plume/internal/app/shell/builtin/vcs/pullrequests"
+	"plume/internal/app/state"
 	"plume/internal/core/llm"
 	"plume/internal/infra/locales"
 	domainssh "plume/internal/plugin/builtin/ops/ssh"
 	domainpr "plume/internal/plugin/builtin/vcs/pullrequests"
-	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
+	"plume/internal/plugin/host/capgate"
+	"plume/internal/plugin/runtime/capext/sshhost"
 )
 
 func dumpSSHSidebarShot(t *testing.T, h *harness, name string) {
@@ -40,13 +48,21 @@ func dumpSSHSidebarShot(t *testing.T, h *harness, name string) {
 }
 
 func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
+	t.Setenv(pluginapi.EnvPluginLocale, "zh-Hans")
 	h := newSplitE2EHarness(t)
+	_ = attachContractPluginsForCollabE2E(t, h)
 	h.app.setGateway(testGateway)
 	h.app.SidebarOpen = true
-	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", "ssh"})
-	h.app.Signals.Notify()
+
+	sshPageID := "ext:" + domainssh.PluginID + ":" + domainssh.RailPageID
+	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", sshPageID})
+	h.notifyAll()
 	h.tester.Resize(1280, 760)
 	h.tester.SetLocale("zh-Hans")
+
+	if _, legacy := h.app.RT.Ext.Plugins.Plugin(domainssh.PluginID); legacy {
+		t.Fatal("plume.ssh 已迁移为纯契约内置插件，不应继续注册为旧式 BuiltinPlugin")
+	}
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "运维巡检记录", []llm.Message{
@@ -61,44 +77,34 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	h.settle()
 
 	m := locales.In("zh-Hans")
-	newChatRect, okNewChat := h.tester.Find(m.MenuNewChat())
-	if !okNewChat {
+	if _, okNewChat := h.tester.Find(m.MenuNewChat()); !okNewChat {
 		t.Fatalf("默认主页应渲染「新对话」胶囊，texts=%v", h.tester.Texts())
 	}
 
-	// 1. 点击顶部横向导航胶囊「SSH 主机」切入 SSH 独立页。
-	if err := h.tester.Click(m.SshRailTitle()); err != nil {
-		t.Fatalf("点击顶部导航「SSH 主机」失败: %v", err)
+	// 1. 点击顶部横向导航胶囊「SSH」切入纯契约 terminal_session 独立页与 page_sidebar 主机树。
+	if err := h.tester.Click("SSH"); err != nil {
+		t.Fatalf("点击顶部导航「SSH」失败: %v", err)
 	}
-	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != domainssh.RailPageID {
-		t.Fatalf("期望激活 SSH 主机独立页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
-	}
+	h.applyUntil("切入纯契约 SSH 独立页并呈现空态", func() bool {
+		h.tester.Frame()
+		return h.app.MainWindow().ActivePluginRailPage == sshPageID &&
+			h.tester.HasText("暂无已保存的 SSH 主机。") &&
+			h.tester.HasText(m.SshTermEmpty())
+	})
 	if h.tester.HasText(m.MenuNewChat()) || h.tester.HasText("运维巡检记录") {
 		t.Fatalf("切入 SSH 主机页后默认会话侧栏内容应已被替换，texts=%v", h.tester.Texts())
 	}
-	newHostRect, okNewHost := h.tester.Find(m.SshHostsAdd())
-	if !okNewHost {
-		t.Fatalf("SSH 自定义左侧栏应展示「新建主机」胶囊，texts=%v", h.tester.Texts())
-	}
-	if math.Abs(float64(newHostRect.Y-newChatRect.Y)) > 1.5 {
-		t.Fatalf("「新建主机」应与默认侧栏「新对话」垂直像素对齐：newChatY=%.2f newHostY=%.2f", newChatRect.Y, newHostRect.Y)
-	}
-	if !h.tester.HasText(m.SettingsTitle()) || !h.tester.HasText(m.SshAssistantTitle()) {
-		t.Fatalf("切入 SSH 主机页应保留底部「设置」栏并展示右侧 AI 运维助手，texts=%v", h.tester.Texts())
+	if !h.tester.HasText(m.SettingsTitle()) {
+		t.Fatalf("切入 SSH 主机页应保留底部「设置」栏，texts=%v", h.tester.Texts())
 	}
 	dumpSSHSidebarShot(t, h, "01_ssh_light_empty")
 
-	// 2. 向内置 plume.ssh 插件加密主机库写入多环境主机，验证置顶/分组/未分组渲染。
-	rawPlug, ok := h.app.RT.Ext.Plugins.Plugin(domainssh.PluginID)
-	if !ok {
-		t.Fatal("未找到已注册的 plume.ssh 内置插件")
+	// 2. 经主壳特权 sshHost.Store() 写入多环境主机，验证 page_sidebar 分组树与 terminal_session 原生页同步渲染且零密码回显。
+	sshSvc := h.app.sshHost.Load()
+	if sshSvc == nil {
+		t.Fatal("主壳应已初始化特权 sshHost 服务")
 	}
-	sshPlug, ok := rawPlug.(*builtinssh.Plugin)
-	if !ok {
-		t.Fatalf("plume.ssh 插件类型不符: %T", rawPlug)
-	}
-	seeds := []domainssh.HostInput{
+	seeds := []sshhost.HostInput{
 		{Name: "prod-gateway-01", Group: "生产集群", Address: "10.20.0.10", Port: 22, User: "ops", Password: "secret-gw-password", Tags: []string{"nginx", "edge"}, Favorite: true},
 		{Name: "prod-api-01", Group: "生产集群", Address: "10.20.0.21", Port: 22, User: "ops", Password: "secret-api-password", Tags: []string{"go"}},
 		{Name: "prod-db-01", Group: "生产集群", Address: "10.20.0.35", Port: 22, User: "dba", Password: "secret-db-password", Tags: []string{"pg"}},
@@ -106,71 +112,82 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 		{Name: "sandbox-lab", Address: "192.168.50.9", Port: 22, User: "dev", Password: "secret-dev-password"},
 	}
 	for _, in := range seeds {
-		if _, err := sshPlug.Store().Upsert(in); err != nil {
+		if _, err := sshSvc.Store().Upsert(in); err != nil {
 			t.Fatalf("写入测试主机 %s 失败: %v", in.Name, err)
 		}
 	}
-	h.app.Signals.Notify()
-	h.settle()
-	for _, want := range []string{m.SidebarSectionPinned(), "prod-gateway-01", "生产集群", "prod-api-01", "预发环境", "未分组", "sandbox-lab"} {
-		if !h.tester.HasText(want) {
-			t.Fatalf("SSH 自定义左侧栏缺少预期分组或主机 %q，texts=%v", want, h.tester.Texts())
+	if err := h.tester.Click("刷新"); err != nil {
+		t.Fatalf("点击 SSH 侧栏刷新按钮失败: %v", err)
+	}
+	h.app.pluginUIMgr.DispatchNativeViewEvent(domainssh.PluginID, "", "refresh", map[string]any{"refresh": true})
+
+	wantTexts := []string{
+		"▾ 常用收藏 (1)",
+		"prod-gateway-01 · ops@10.20.0.10:22",
+		"▾ 生产集群 (2)",
+		"prod-api-01 · ops@10.20.0.21:22",
+		"▾ 预发环境 (1)",
+		"staging-worker · deploy@10.30.1.8:2222",
+		"▾ 未分组 (1)",
+		"sandbox-lab · dev@192.168.50.9:22",
+		"prod-api-01 ops@10.20.0.21",
+		"sandbox-lab dev@192.168.50.9",
+	}
+	h.applyUntil("page_sidebar 与 terminal_session 同步渲染主机树", func() bool {
+		h.tester.Frame()
+		for _, want := range wantTexts {
+			if !h.tester.HasText(want) {
+				return false
+			}
+		}
+		return true
+	})
+	rendered := strings.Join(h.tester.Texts(), "\n")
+	for _, in := range seeds {
+		if strings.Contains(rendered, in.Password) {
+			t.Fatalf("渲染画面严禁回显主机明文密码 %q，texts=%v", in.Password, h.tester.Texts())
+		}
+	}
+	pubJSON, err := json.Marshal(sshSvc.Store().ListPublic("", ""))
+	if err != nil {
+		t.Fatalf("序列化脱敏主机列表失败: %v", err)
+	}
+	for _, in := range seeds {
+		if bytes.Contains(pubJSON, []byte(in.Password)) {
+			t.Fatalf("脱敏主机视图严禁包含明文密码 %q", in.Password)
 		}
 	}
 	dumpSSHSidebarShot(t, h, "02_ssh_light_hosts_grouped")
 
-	// 3. 悬停主机行，验证右侧平滑浮出连接/收藏/编辑三颗图标按钮并打开编辑弹窗且绝不回显密码。
-	rowRect, okRow := h.tester.Find("prod-api-01")
-	if !okRow {
-		t.Fatal("未找到 prod-api-01 主机行")
-	}
-	h.tester.MoveTo(ui.Point{X: rowRect.X + 40, Y: rowRect.Y + rowRect.H/2})
-	h.tester.Advance(240 * time.Millisecond)
-	h.settle()
-	if _, okEdit := h.tester.Find(m.SshHostEditTitle()); !okEdit {
-		t.Fatalf("悬停主机行后应浮出编辑图标按钮，texts=%v", h.tester.Texts())
-	}
-	dumpSSHSidebarShot(t, h, "03_ssh_light_host_hover")
-
-	if err := h.tester.Click(m.SshHostEditTitle()); err != nil {
-		t.Fatalf("点击悬停编辑主机按钮失败: %v", err)
-	}
-	h.settle()
-	if !h.tester.HasText(m.SshHostEditTitle()) || h.tester.HasText("secret-api-password") {
-		t.Fatalf("编辑弹窗应打开且严禁回显明文密码，texts=%v", h.tester.Texts())
-	}
-	if err := h.tester.Click(m.CommonCancel()); err != nil {
-		t.Fatalf("关闭编辑主机弹窗失败: %v", err)
-	}
-	h.settle()
-
-	// 4. 分组折叠与展开验证。
-	if err := h.tester.Click("预发环境"); err != nil {
+	// 3. page_sidebar 分组折叠与展开验证。
+	if err := h.tester.Click("▾ 预发环境 (1)"); err != nil {
 		t.Fatalf("点击「预发环境」分组折叠失败: %v", err)
 	}
-	h.settle()
-	if h.tester.HasText("staging-worker") {
-		t.Fatal("折叠「预发环境」分组后不应显示其下主机")
-	}
-	if err := h.tester.Click("预发环境"); err != nil {
+	h.applyUntil("折叠预发环境分组", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("▸ 预发环境 (1)") &&
+			!h.tester.HasText("staging-worker · deploy@10.30.1.8:2222")
+	})
+	if err := h.tester.Click("▸ 预发环境 (1)"); err != nil {
 		t.Fatalf("再次点击「预发环境」分组展开失败: %v", err)
 	}
-	h.settle()
-	if !h.tester.HasText("staging-worker") {
-		t.Fatal("展开「预发环境」分组后应恢复显示 staging-worker")
-	}
+	h.applyUntil("展开预发环境分组", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("▾ 预发环境 (1)") &&
+			h.tester.HasText("staging-worker · deploy@10.30.1.8:2222")
+	})
 
-	// 5. 深色主题真实渲染核验。
+	// 4. 深色主题真实渲染核验。
 	h.app.Prefs.Theme = "dark"
-	h.app.Signals.Notify()
+	h.notifyAll()
 	h.tester.Advance(600 * time.Millisecond)
 	h.settle()
 	dumpSSHSidebarShot(t, h, "04_ssh_dark_hosts")
 	h.app.Prefs.Theme = "light"
-	h.app.Signals.Notify()
+	h.notifyAll()
 	h.settle()
 
-	// 6. 点击顶部「主页」胶囊返回对话，完整恢复默认会话侧栏。
+	// 5. 点击顶部「主页」胶囊返回对话，完整恢复默认会话侧栏。
 	if err := h.tester.Click("主页"); err != nil {
 		t.Fatalf("点击「主页」返回默认侧栏失败: %v", err)
 	}
@@ -180,31 +197,75 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 	}
 }
 
-type e2eMockForgeClient struct {
-	prs     []forge.PRSummary
-	details map[int]forge.PRDetail
-}
-
-func (c *e2eMockForgeClient) Platform() forge.Platform { return forge.PlatformGitHub }
-func (c *e2eMockForgeClient) Verify(context.Context) (forge.Identity, error) {
-	return forge.Identity{Username: "reviewer", DisplayName: "Reviewer"}, nil
-}
-func (c *e2eMockForgeClient) ListPRs(context.Context, string) ([]forge.PRSummary, error) {
-	return append([]forge.PRSummary(nil), c.prs...), nil
-}
-func (c *e2eMockForgeClient) GetDetail(_ context.Context, _ string, num int, _, _ bool) (forge.PRDetail, error) {
-	return c.details[num], nil
-}
-func (c *e2eMockForgeClient) SubmitReview(context.Context, forge.ReviewRequest) error { return nil }
-
 func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 	h := newSplitE2EHarness(t)
+	pluginRT := attachContractPluginsForCollabE2E(t, h)
 	h.app.setGateway(testGateway)
 	h.app.SidebarOpen = true
-	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", domainpr.RailPageID})
+
+	prPageID := "ext:" + domainpr.PluginID + ":" + domainpr.RailPageID
+	h.app.Prefs.SetSidebarTopNav([]string{"home", "extensions", prPageID})
 	h.notifyAll()
 	h.tester.Resize(1280, 760)
 	h.tester.SetLocale("zh-Hans")
+
+	tNow := time.Now().UTC().Format(time.RFC3339)
+	tPrev := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+
+	// 经宿主 CapNetFetch 注入受控 Mock GitHub API，不访问真实外网。
+	pluginRT.CapRouter().RegisterExtra(pluginapi.CapNetFetch, func(
+		_ context.Context, capReq capgate.Request,
+	) (json.RawMessage, error) {
+		var req struct {
+			Method  string            `json:"method"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		}
+		if err := json.Unmarshal(capReq.Payload, &req); err != nil {
+			return nil, err
+		}
+		reply := func(status int, body string) (json.RawMessage, error) {
+			return json.Marshal(map[string]any{
+				"status":  status,
+				"headers": map[string]string{"Content-Type": "application/json"},
+				"body":    body,
+			})
+		}
+		parsed, err := url.Parse(req.URL)
+		if err != nil {
+			return reply(400, `{"message":"bad url"}`)
+		}
+		switch {
+		case parsed.Path == "/user":
+			return reply(200, `{"login":"reviewer","name":"Reviewer"}`)
+		case parsed.Path == "/search/issues":
+			q := parsed.Query().Get("q")
+			switch {
+			case strings.Contains(q, "review-requested:@me"):
+				return reply(200, `{"items":[{"number":101,"title":"Fix sidebar alignment","state":"open","html_url":"https://github.com/acme/core/pull/101","repository_url":"https://api.github.com/repos/acme/core","updated_at":"`+tNow+`","user":{"login":"alice"}}]}`)
+			case strings.Contains(q, "author:@me") && !strings.Contains(q, "-author:@me"):
+				return reply(200, `{"items":[{"number":102,"title":"Add PR sidebar","state":"open","html_url":"https://github.com/acme/ui/pull/102","repository_url":"https://api.github.com/repos/acme/ui","updated_at":"`+tPrev+`","user":{"login":"reviewer"}}]}`)
+			default:
+				return reply(200, `{"items":[]}`)
+			}
+		case parsed.Path == "/repos/acme/core/pulls/101":
+			if strings.Contains(req.Headers["Accept"], ".diff") {
+				return reply(200, "diff --git a/sidebar.go b/sidebar.go\n--- a/sidebar.go\n+++ b/sidebar.go\n@@ -1,1 +1,1 @@\n-old\n+new\n")
+			}
+			return reply(200, `{"number":101,"title":"Fix sidebar alignment","body":"Alignment fix details.","state":"open","html_url":"https://github.com/acme/core/pull/101","updated_at":"`+tNow+`","additions":1,"deletions":1,"changed_files":1,"user":{"login":"alice"},"head":{"ref":"fix/sidebar","sha":"sha101"},"base":{"ref":"main"}}`)
+		case parsed.Path == "/repos/acme/ui/pulls/102":
+			if strings.Contains(req.Headers["Accept"], ".diff") {
+				return reply(200, "diff --git a/pr_bar.go b/pr_bar.go\n--- a/pr_bar.go\n+++ b/pr_bar.go\n@@ -1,1 +1,1 @@\n-before\n+after\n")
+			}
+			return reply(200, `{"number":102,"title":"Add PR sidebar","body":"PR sidebar details.","state":"open","html_url":"https://github.com/acme/ui/pull/102","updated_at":"`+tPrev+`","additions":1,"deletions":1,"changed_files":1,"user":{"login":"reviewer"},"head":{"ref":"feat/pr-sidebar","sha":"sha102"},"base":{"ref":"main"}}`)
+		case strings.HasSuffix(parsed.Path, "/check-runs"):
+			return reply(200, `{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}`)
+		case strings.HasSuffix(parsed.Path, "/comments"), strings.HasSuffix(parsed.Path, "/files"):
+			return reply(200, `[]`)
+		default:
+			return reply(404, `{"message":"not found"}`)
+		}
+	})
 
 	now := time.Now().UnixMilli()
 	s1 := seedTestSession(t, h, "日常聊天记录", []llm.Message{
@@ -219,101 +280,77 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 	h.settle()
 
 	m := locales.In("zh-Hans")
-	newChatRect, okNewChat := h.tester.Find(m.MenuNewChat())
-	if !okNewChat {
+	if _, okNewChat := h.tester.Find(m.MenuNewChat()); !okNewChat {
 		t.Fatalf("默认主页应渲染「新对话」胶囊，texts=%v", h.tester.Texts())
 	}
 
-	// 1. 点击顶部横向导航胶囊「拉取请求」切入独立页（未配置账号态）。
+	// 1. 点击顶部横向导航胶囊「拉取请求」切入纯契约 diff_workspace 独立页（未配置账号态）。
 	if err := h.tester.Click(m.PrPageTitle()); err != nil {
 		t.Fatalf("点击顶部导航「拉取请求」失败: %v", err)
 	}
-	h.settle()
-	if h.app.MainWindow().ActivePluginRailPage != domainpr.RailPageID {
-		t.Fatalf("期望激活拉取请求独立页，实际=%q", h.app.MainWindow().ActivePluginRailPage)
-	}
-	if h.tester.HasText(m.MenuNewChat()) || h.tester.HasText("日常聊天记录") {
-		t.Fatalf("切入拉取请求页后默认会话侧栏内容应已被替换，texts=%v", h.tester.Texts())
-	}
-	addAcctRect, okAddAcct := h.tester.Find(m.PrEmptyAddAccount())
-	if !okAddAcct {
-		t.Fatalf("未登录态 PR 自定义侧栏应展示「添加托管账号」胶囊，texts=%v", h.tester.Texts())
-	}
-	if math.Abs(float64(addAcctRect.Y-newChatRect.Y)) > 1.5 {
-		t.Fatalf("PR 侧栏首行主胶囊应与默认侧栏「新对话」垂直像素对齐：newChatY=%.2f prTopY=%.2f", newChatRect.Y, addAcctRect.Y)
-	}
+	h.applyUntil("切入拉取请求独立页并呈现空态提示", func() bool {
+		h.tester.Frame()
+		return h.app.MainWindow().ActivePluginRailPage == prPageID &&
+			h.tester.HasText("尚未连接代码托管账号")
+	})
 	if !h.tester.HasText(m.SettingsTitle()) {
 		t.Fatalf("切入拉取请求页应保留底部「设置」栏，texts=%v", h.tester.Texts())
 	}
 
-	// 2. 向内置 plume.pull-requests 注入 mock 账号与 PR，验证已登录侧栏刷新胶囊齐平、分组列表与选中切换。
-	rawPlug, ok := h.app.RT.Ext.Plugins.Plugin(domainpr.PluginID)
-	if !ok {
-		t.Fatal("未找到已注册的 plume.pull-requests 内置插件")
-	}
-	prPlug, ok := rawPlug.(*builtinpr.Plugin)
-	if !ok {
-		t.Fatalf("plume.pull-requests 插件类型不符: %T", rawPlug)
-	}
-	mc := &e2eMockForgeClient{}
-	prPlug.SetTestOverrides(func(forge.ClientOptions) (forge.Client, error) { return mc, nil }, nil, time.Now)
-	if err := prPlug.Activate(nil); err != nil {
-		t.Fatalf("重新激活 pullrequests 失败: %v", err)
-	}
-	acct, err := prPlug.Service().VerifyAndSaveAccount(context.Background(), domainpr.AccountDraft{
-		Platform: forge.PlatformGitHub, BaseURL: "https://github.com", Token: "pat_e2e_ok", Label: "公司 GitHub",
+	// 2. 通过纯契约设置表单保存 Mock 托管账号，点击工作台刷新按钮拉取 PR 列表并切换两条 PR 详情。
+	var (
+		prGen string
+		prRev uint64
+	)
+	h.applyUntil("plume.pull-requests 发布 native_settings 表面", func() bool {
+		surfs := h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID)
+		if len(surfs) > 0 && surfs[0].Generation != "" && surfs[0].Revision > 0 {
+			prGen = surfs[0].Generation
+			prRev = surfs[0].Revision
+			return true
+		}
+		return false
 	})
-	if err != nil {
-		t.Fatalf("保存 mock 托管账号失败: %v", err)
+	if err := pluginRT.OnAction(domainpr.PluginID, prGen, uischema.ActionEvent{
+		Slot:       uischema.SlotNativeSettings,
+		DocumentID: "settings",
+		Revision:   prRev,
+		ActionID:   "save_account",
+		Values: map[string]json.RawMessage{
+			"form_platform": json.RawMessage(`"github"`),
+			"form_base_url": json.RawMessage(`"https://github.com"`),
+			"form_label":    json.RawMessage(`"公司 GitHub"`),
+			"form_token":    json.RawMessage(`"ghp_e2eMockToken1234567890"`),
+		},
+	}); err != nil {
+		t.Fatalf("派发保存 mock 托管账号动作失败: %v", err)
 	}
-	tNow := time.Now().UTC()
-	pr1 := forge.PRSummary{
-		AccountID: acct.ID, AccountLabel: "公司 GitHub", Platform: forge.PlatformGitHub, BaseURL: "https://github.com",
-		RepoFullName: "acme/core", Number: 101, Title: "Fix sidebar alignment", Author: "alice",
-		HeadBranch: "fix/sidebar", BaseBranch: "main", WebURL: "https://github.com/acme/core/pull/101",
-		UpdatedAt: tNow, Groups: []forge.PRGroup{forge.GroupWaitingReview}, Checks: forge.CheckSuccess,
+	h.applyUntil("保存纯契约托管账号完成", func() bool {
+		for _, surf := range h.app.PluginSurfaces.NativeSettingsFor(domainpr.PluginID) {
+			raw, _ := json.Marshal(surf)
+			if bytes.Contains(raw, []byte("账号已验真并加密保存。")) {
+				return true
+			}
+		}
+		return false
+	})
+
+	if err := h.tester.Click("Refresh"); err != nil {
+		t.Fatalf("点击差异工作台刷新按钮失败: %v", err)
 	}
-	pr2 := forge.PRSummary{
-		AccountID: acct.ID, AccountLabel: "公司 GitHub", Platform: forge.PlatformGitHub, BaseURL: "https://github.com",
-		RepoFullName: "acme/ui", Number: 102, Title: "Add PR sidebar", Author: "reviewer",
-		HeadBranch: "feat/pr-sidebar", BaseBranch: "main", WebURL: "https://github.com/acme/ui/pull/102",
-		UpdatedAt: tNow.Add(-time.Minute), Groups: []forge.PRGroup{forge.GroupAuthored}, Checks: forge.CheckPending,
+	h.applyUntil("加载 PR 列表项", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("Fix sidebar alignment") && h.tester.HasText("Add PR sidebar")
+	})
+
+	// 点击第一条 PR，主舞台加载其详情正文。
+	if err := h.tester.Click("Fix sidebar alignment"); err != nil {
+		t.Fatalf("点击第一条 PR 失败: %v", err)
 	}
-	mc.prs = []forge.PRSummary{pr1, pr2}
-	mc.details = map[int]forge.PRDetail{
-		101: {Summary: pr1, Body: "Alignment fix details."},
-		102: {Summary: pr2, Body: "PR sidebar details."},
-	}
-	prPlug.Service().RefreshAll(context.Background())
-	h.notifyAll()
-	h.settle()
-	h.applyUntil("加载首个 PR 详情", func() bool {
+	h.applyUntil("加载第一条 PR 详情", func() bool {
 		h.tester.Frame()
 		return h.tester.HasText("Alignment fix details.")
 	})
-
-	refreshRect, okRef := h.tester.Find(m.PrRefresh())
-	if !okRef {
-		t.Fatalf("已登录态 PR 自定义侧栏应展示顶部刷新胶囊，texts=%v", h.tester.Texts())
-	}
-	if math.Abs(float64(refreshRect.Y-newChatRect.Y)) > 1.5 {
-		t.Fatalf("已登录态 PR 顶部刷新胶囊应与「新对话」垂直像素对齐：newChatY=%.2f refreshY=%.2f", newChatRect.Y, refreshRect.Y)
-	}
-	for _, want := range []string{m.PrGroupWaitingReview(), m.PrGroupAuthored(), "Fix sidebar alignment", "Add PR sidebar", "Alignment fix details."} {
-		if !h.tester.HasText(want) {
-			t.Fatalf("PR 联合页面缺少预期文本 %q，texts=%v", want, h.tester.Texts())
-		}
-	}
-
-	// 折叠/展开「等你审查」分组
-	if err := h.tester.Click(m.PrGroupWaitingReview()); err != nil {
-		t.Fatalf("点击「等你审查」分组折叠失败: %v", err)
-	}
-	h.settle()
-	if err := h.tester.Click(m.PrGroupWaitingReview()); err != nil {
-		t.Fatalf("再次点击「等你审查」分组展开失败: %v", err)
-	}
-	h.settle()
 
 	// 点击第二条 PR，主舞台切换到对应详情。
 	if err := h.tester.Click("Add PR sidebar"); err != nil {
@@ -324,12 +361,154 @@ func TestPullRequestsCustomSidebarFullShellE2E(t *testing.T) {
 		return h.tester.HasText("PR sidebar details.")
 	})
 
-	// 3. 点击顶部「主页」返回默认会话侧栏。
+	// 3. 点击顶部「主页」返回默认会话侧栏与主聊天区。
 	if err := h.tester.Click("主页"); err != nil {
 		t.Fatalf("点击「主页」返回失败: %v", err)
 	}
 	h.settle()
 	if h.app.MainWindow().ActivePluginRailPage != "" || !h.tester.HasText(m.MenuNewChat()) || !h.tester.HasText("日常聊天记录") {
 		t.Fatalf("切回主页后应完整恢复默认会话侧栏，page=%q texts=%v", h.app.MainWindow().ActivePluginRailPage, h.tester.Texts())
+	}
+}
+
+func TestDeviceSSHHostPickLocalPathCallUIAndRaceSafety(t *testing.T) {
+	dataDir := t.TempDir()
+	uiCh := make(chan func(), 64)
+	uiDone := make(chan struct{})
+	var dispatchCount atomic.Int64
+
+	go func() {
+		defer close(uiDone)
+		for fn := range uiCh {
+			fn()
+		}
+	}()
+
+	a := newApp(dataDir, nil, state.DefaultPreferences(), func(fn func()) {
+		dispatchCount.Add(1)
+		uiCh <- fn
+	})
+	t.Cleanup(func() {
+		a.close()
+		close(uiCh)
+		<-uiDone
+	})
+
+	deps := a.deviceTerminalSurfaceDeps()
+	const pid = "com.test.ssh-picker"
+
+	// 0. sshHost 未初始化时不得惰性写入，直接返回错误并保持 a.sshHost.Load() == nil。
+	if p, err := deps.PickLocalFile(pid); err == nil || p != "" || a.sshHost.Load() != nil {
+		t.Fatalf("sshHost 未初始化时 PickLocalFile 不得惰性创建，got path=%q err=%v sshHost=%v", p, err, a.sshHost.Load())
+	}
+
+	svc := a.ensureSSHHost(dataDir)
+	if svc == nil {
+		t.Fatal("ensureSSHHost 应返回非 nil 特权 SSH 宿主服务")
+	}
+
+	tmpDir := t.TempDir()
+	regularFile := filepath.Join(tmpDir, "bundle.tar.gz")
+	if err := os.WriteFile(regularFile, []byte("ssh-upload-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkFile := filepath.Join(tmpDir, "escape-link")
+	if err := os.Symlink(regularFile, symlinkFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// probeUIResponsive 验证当前回调未占用单线程 UI 派发协程：若在 RT.CallUI 内阻塞执行，该探针会死锁超时。
+	probeUIResponsive := func() error {
+		done := make(chan struct{})
+		uiCh <- func() { close(done) }
+		select {
+		case <-done:
+			return nil
+		case <-time.After(2 * time.Second):
+			return errors.New("dialog blocked UI dispatcher goroutine")
+		}
+	}
+
+	var fileDlgCalls atomic.Int32
+	var dirDlgCalls atomic.Int32
+	a.Host.OpenFileDialog = func(opts mygo.OpenDialogOptions) ([]string, error) {
+		if err := probeUIResponsive(); err != nil {
+			return nil, err
+		}
+		if opts.Directory {
+			return nil, errors.New("file dialog unexpectedly requested directory mode")
+		}
+		switch fileDlgCalls.Add(1) {
+		case 1:
+			return []string{regularFile}, nil
+		case 2:
+			return []string{symlinkFile}, nil
+		default:
+			return nil, errors.New("file dialog boom")
+		}
+	}
+	a.Host.OpenDirDialog = func(opts mygo.OpenDialogOptions) ([]string, error) {
+		if err := probeUIResponsive(); err != nil {
+			return nil, err
+		}
+		if !opts.Directory {
+			return nil, errors.New("dir dialog must request directory mode")
+		}
+		if dirDlgCalls.Add(1) == 1 {
+			return []string{tmpDir}, nil
+		}
+		return nil, errors.New("dir dialog boom")
+	}
+
+	// 1. 后台经 RT.CallUI 拾取常规文件并完成授权，同时并发读取 atomic sshHost 验证 -race 零竞态。
+	var wg sync.WaitGroup
+	var pickedFile string
+	var pickFileErr error
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		pickedFile, pickFileErr = deps.PickLocalFile(pid)
+	}()
+	go func() {
+		defer wg.Done()
+		for range 16 {
+			if a.sshHost.Load() != svc {
+				t.Errorf("并发读取 a.sshHost.Load() 应始终返回同一单例")
+			}
+		}
+	}()
+	var pickedDir string
+	var pickDirErr error
+	go func() {
+		defer wg.Done()
+		pickedDir, pickDirErr = deps.PickLocalDir(pid)
+	}()
+	wg.Wait()
+
+	if pickFileErr != nil || pickedFile != regularFile {
+		t.Fatalf("PickLocalFile 应成功授权并返回常规文件，got path=%q err=%v", pickedFile, pickFileErr)
+	}
+	if pickDirErr != nil || pickedDir != tmpDir {
+		t.Fatalf("PickLocalDir 应成功授权并返回目录，got path=%q err=%v", pickedDir, pickDirErr)
+	}
+	if dispatchCount.Load() < 2 {
+		t.Fatalf("异步派发模式下 PickLocalFile/PickLocalDir 须经 RT.CallUI 读取对话框句柄，dispatchCount=%d", dispatchCount.Load())
+	}
+	if _, err := svc.ValidateAuthorizedFile(pid, regularFile); err != nil {
+		t.Fatalf("已拾取文件应通过 ValidateAuthorizedFile: %v", err)
+	}
+	if _, err := svc.ValidateAuthorizedDir(pid, tmpDir); err != nil {
+		t.Fatalf("已拾取目录应通过 ValidateAuthorizedDir: %v", err)
+	}
+
+	// 2. 符号链接授权失败与对话框报错均必须原样返回错误，绝不静默吞错。
+	if p, err := deps.PickLocalFile(pid); err == nil || p != "" {
+		t.Fatalf("选中符号链接必须被 AuthorizeLocalFile 拒绝并返回错误，got path=%q err=%v", p, err)
+	}
+	if p, err := deps.PickLocalFile(pid); err == nil || !strings.Contains(err.Error(), "file dialog boom") || p != "" {
+		t.Fatalf("文件选择器错误须原样上抛，got path=%q err=%v", p, err)
+	}
+	if p, err := deps.PickLocalDir(pid); err == nil || !strings.Contains(err.Error(), "dir dialog boom") || p != "" {
+		t.Fatalf("目录选择器错误须原样上抛，got path=%q err=%v", p, err)
 	}
 }

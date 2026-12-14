@@ -26,7 +26,7 @@ export function isValidUISlotPresentation(v: string): v is UISlotPresentation {
   return UI_SLOT_PRESENTATION_SET.has(v);
 }
 
-/** 宿主原生视图渲染器支持的 6 类通用视图原型枚举（零 PluginID 硬编码）。 */
+/** 宿主原生视图渲染器支持的通用视图原型枚举（零 PluginID 硬编码）。 */
 export const NATIVE_VIEW_KINDS = [
   "summary_card",
   "diff",
@@ -34,6 +34,9 @@ export const NATIVE_VIEW_KINDS = [
   "child_session",
   "terminal",
   "web_surface",
+  "diff_workspace",
+  "media_gallery",
+  "terminal_session",
 ] as const;
 export type NativeViewKind = (typeof NATIVE_VIEW_KINDS)[number];
 const NATIVE_VIEW_KIND_SET: ReadonlySet<string> = new Set<string>(NATIVE_VIEW_KINDS);

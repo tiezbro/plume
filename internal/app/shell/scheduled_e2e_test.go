@@ -1,5 +1,5 @@
 // scheduled_e2e_test.go 在真实桌面壳层（shell + RegisterBuiltinContractPlugins + wirePluginRuntimeV2 + ui.NewTester）中端到端验证：
-// 8 旧式 + 6 纯契约全量目录呈现、活动栏「定时任务」独立页与 Cmd+K 路由、经纯契约 UI RPC 创建与立即运行（CauseRuntime）、
+// 14 个纯契约内置插件全量目录呈现、活动栏「定时任务」独立页与 Cmd+K 路由、经纯契约 UI RPC 创建与立即运行（CauseRuntime）、
 // Esc 与 OpenSession 自动返回聊天、失败后主输入框上方 SlotComposerAbove 提醒条与宿主通知中心聚合，以及热停用自动退场并停宿主调度器。
 package shell
 
@@ -73,15 +73,19 @@ func TestScheduledM5SevenPluginsRailPageRunAlertAndNotifications(t *testing.T) {
 	m := locales.In("zh-Hans")
 	reg := h.app.RT.Ext.Plugins
 
-	// 1. 校验 8 旧式 + 6 纯契约共 14 个内置插件全量呈现，且 plume.scheduled / plume.worktree 不再注册为旧式 BuiltinPlugin。
-	for _, migrated := range []string{"plume.scheduled", "plume.worktree"} {
+	// 1. 校验 0 旧式 + 14 纯契约共 14 个内置插件全量呈现，且已迁移插件不再注册为旧式 BuiltinPlugin。
+	for _, migrated := range []string{
+		"plume.scheduled", "plume.worktree", "plume.subagents", "plume.side-chat",
+		"plume.spawn-session", "plume.pull-requests", "plume.image", "plume.ssh",
+		"plume.browser", "plume.preview",
+	} {
 		if _, exists := reg.Plugin(migrated); exists {
 			t.Fatalf("已迁移纯契约插件 %q 不应再注册在旧内置注册表", migrated)
 		}
 	}
 	cat := reg.Catalog(m)
 	if len(cat) != 14 {
-		t.Fatalf("期望 14 个内置插件（8 旧式 + 6 纯契约），实际=%d (%+v)", len(cat), cat)
+		t.Fatalf("期望 14 个纯契约内置插件，实际=%d (%+v)", len(cat), cat)
 	}
 	byID := map[string]stateplugins.PluginOverview{}
 	for _, item := range cat {

@@ -30,7 +30,6 @@ import (
 	panelterminal "plume/internal/app/panel/terminal"
 	setdialog "plume/internal/app/settings/dialog"
 	setproviders "plume/internal/app/settings/providers"
-	shellbuiltin "plume/internal/app/shell/builtin"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
@@ -155,7 +154,7 @@ func (a *app) wireChatHosts() {
 		EffectivePermission:     a.turns.EffectivePermissionFor,
 		HasAnyOverlayOpen:       a.hasAnyOverlayOpen,
 		HasModalBackdropOpen:    hasModalBackdrop,
-		OpenBrowserPanel:        func(sid string) { shellbuiltin.OpenBrowserPanel(s, sid) },
+		OpenBrowserPanel:        a.openBrowserPanel,
 		OpenFilePreview:         openFilePreview,
 		OpenPlanPanel:           a.openPlanPanel,
 		OpenSession:             a.sessions.OpenSession,

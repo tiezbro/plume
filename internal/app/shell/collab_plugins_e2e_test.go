@@ -45,7 +45,7 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 	}
 	unregV2 := h.app.wirePluginRuntimeV2(pluginRT, h.app.RT.Data.Store)
 	t.Cleanup(unregV2)
-	h.applyUntil("全部 5 个协作纯契约插件就绪", func() bool {
+	h.applyUntil("全部纯契约内置插件就绪", func() bool {
 		ready := map[string]bool{}
 		for _, e := range pluginRT.CatalogSnapshot() {
 			if e.Phase == "ready" {
@@ -53,7 +53,9 @@ func attachContractPluginsForCollabE2E(t *testing.T, h *harness) *pluginruntime.
 			}
 		}
 		return ready["plume.review"] && ready["plume.sessions"] &&
-			ready["plume.subagents"] && ready["plume.side-chat"] && ready["plume.spawn-session"]
+			ready["plume.subagents"] && ready["plume.side-chat"] && ready["plume.spawn-session"] &&
+			ready["plume.pull-requests"] && ready["plume.image"] && ready["plume.ssh"] &&
+			ready["plume.browser"] && ready["plume.preview"]
 	})
 	return pluginRT
 }
@@ -64,32 +66,12 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 	reg := h.app.RT.Ext.Plugins
 	agentReg := h.app.RT.Agent.Registry()
 
-	// 1. 校验 shellbuiltin.Init 仅注册 5 个旧式内置插件（全部协作/工作树/定时/用量/状态卡已迁入纯契约插件运行时），
-	//    随后接入 RegisterBuiltinContractPlugins 验证全部 14 个内置插件（5 旧式 + 9 纯契约）在目录与设置页统一呈现。
-	wantLegacyPlugins := []string{
-		"plume.pull-requests",
-		"plume.ssh",
-		"plume.browser",
-		"plume.preview",
-		"plume.image",
+	// 1. 校验 shellbuiltin.Init 旧式内置插件列表已彻底归零（全部 14 个内置插件均已迁入纯契约插件运行时），
+	//    随后接入 RegisterBuiltinContractPlugins 验证全部 14 个纯契约内置插件在目录与设置页统一呈现。
+	if legacyCat := reg.Catalog(m); len(legacyCat) != 0 {
+		t.Fatalf("默认旧式内置插件目录应已彻底归零，实际=%d (%+v)", len(legacyCat), legacyCat)
 	}
-	if legacyCat := reg.Catalog(m); len(legacyCat) != len(wantLegacyPlugins) {
-		t.Fatalf("默认旧式内置插件目录应包含 %d 个插件，实际=%d (%+v)", len(wantLegacyPlugins), len(legacyCat), legacyCat)
-	}
-	for _, migrated := range []string{
-		"plume.sessions", "plume.review", "plume.worktree", "plume.scheduled",
-		"plume.subagents", "plume.side-chat", "plume.spawn-session",
-	} {
-		if _, exists := reg.Plugin(migrated); exists {
-			t.Fatalf("已迁移纯契约插件 %q 不应继续注册为旧式 BuiltinPlugin", migrated)
-		}
-	}
-
-	pluginRT := attachContractPluginsForCollabE2E(t, h)
-	reg = h.app.RT.Ext.Plugins
-	agentReg = h.app.RT.Agent.Registry()
-
-	wantAllPlugins := append(append([]string{}, wantLegacyPlugins...),
+	wantAllPlugins := []string{
 		"plume.session-status-cards",
 		"plume.usage",
 		"plume.review",
@@ -99,7 +81,22 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 		"plume.spawn-session",
 		"plume.side-chat",
 		"plume.subagents",
-	)
+		"plume.pull-requests",
+		"plume.image",
+		"plume.ssh",
+		"plume.browser",
+		"plume.preview",
+	}
+	for _, migrated := range wantAllPlugins {
+		if _, exists := reg.Plugin(migrated); exists {
+			t.Fatalf("已迁移纯契约插件 %q 不应继续注册为旧式 BuiltinPlugin", migrated)
+		}
+	}
+
+	pluginRT := attachContractPluginsForCollabE2E(t, h)
+	reg = h.app.RT.Ext.Plugins
+	agentReg = h.app.RT.Agent.Registry()
+
 	cat := reg.Catalog(m)
 	if len(cat) != len(wantAllPlugins) {
 		t.Fatalf("合并纯契约插件后目录应包含 %d 个内置插件，实际=%d (%+v)", len(wantAllPlugins), len(cat), cat)
@@ -107,11 +104,6 @@ func TestCollabM3M4BuiltinPluginsCatalogToolsAndHotToggle(t *testing.T) {
 	catByID := make(map[string]string, len(cat))
 	for _, item := range cat {
 		catByID[item.ID] = item.Name
-	}
-	for _, id := range wantLegacyPlugins {
-		if !reg.IsEnabled(id) {
-			t.Fatalf("默认旧式内置插件 %q 应处于启用态", id)
-		}
 	}
 	for _, id := range wantAllPlugins {
 		if catByID[id] == "" {

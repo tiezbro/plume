@@ -1,99 +1,69 @@
-// service.go 聚合 Store、四平台客户端工厂、并发列表刷新、先验后存账号绑定、详情缓存与安全头像缓存。
+// service.go 协调账号验真落盘、并发聚合刷新、详情与单文件补丁分片缓存、审查提交及工作区 Git 仓库匹配。
 package pullrequests
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"plume/internal/infra/redact"
-	"plume/internal/infra/storage/vault"
-	"plume/internal/plugin/builtin/vcs/pullrequests/forge"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-// ClientFactory 允许测试注入自定义 mock 平台客户端，生产默认使用 forge.NewClient。
-type ClientFactory func(opts forge.ClientOptions) (forge.Client, error)
+const maxDetailCacheEntries = 32
 
-// ServiceOptions 配置拉取请求领域服务。
-type ServiceOptions struct {
-	DataDir       string
-	Vault         *vault.Vault
-	ClientFactory ClientFactory
-	Transport     http.RoundTripper
-	Clock         func() time.Time
+type prCoord struct {
+	AccountID    string
+	RepoFullName string
+	Number       int
+	Summary      PRSummary
 }
 
-// AccountDraft 描述添加或编辑代码托管账号时待验证保存的表单输入。
-type AccountDraft struct {
-	ID       string
-	Platform forge.Platform
-	BaseURL  string
-	Token    string // 编辑且留空时沿用 Vault 已有令牌再校验
-	Label    string
-	Enabled  bool
+type cachedPRDetail struct {
+	detail       PRDetail
+	version      string
+	hasDiff      bool
+	hasComments  bool
+	fetchedAt    time.Time
+	patches      map[string]DiffFile
+	patchRefPath map[string]string
 }
 
-// Service 提供面向 L3 UI 与 Agent 工具的线程安全拉取请求核心业务门面。
+// Service 提供面向插件工具、diff_workspace RPC 与设置槽位的线程安全拉取请求核心业务门面。
 type Service struct {
-	store     *Store
-	readState *ReadState
-	factory   ClientFactory
-	transport http.RoundTripper
-	clock     func() time.Time
+	store *Store
+	clock func() time.Time
 
 	mu          sync.RWMutex
 	refreshSeq  uint64
 	snapshotGen uint64
 	snapshot    Snapshot
-	avatarCache *avatarCache
+	itemByID    map[string]prCoord
+	detailCache map[string]*cachedPRDetail
+	repoHead    RepoHeadInfo
 }
 
-// NewService 初始化拉取请求领域服务。
-func NewService(opts ServiceOptions) (*Service, error) {
-	st, err := NewStore(opts.DataDir, opts.Vault)
-	if err != nil {
-		return nil, err
-	}
-	clk := opts.Clock
-	if clk == nil {
-		clk = time.Now
-	}
-	st.clock = clk
-	fac := opts.ClientFactory
-	if fac == nil {
-		fac = forge.NewClient
+// NewService 初始化拉取请求纯契约领域服务。
+func NewService(clock func() time.Time) *Service {
+	if clock == nil {
+		clock = time.Now
 	}
 	return &Service{
-		store:       st,
-		readState:   NewReadState(opts.DataDir),
-		factory:     fac,
-		transport:   opts.Transport,
-		clock:       clk,
-		avatarCache: newAvatarCache(defaultMaxAvatarCacheEntries),
-	}, nil
+		store:       NewStore(clock),
+		clock:       clock,
+		itemByID:    make(map[string]prCoord),
+		detailCache: make(map[string]*cachedPRDetail),
+	}
 }
 
-// Store 返回底层的账号与加密凭据存储句柄。
+// Store 返回底层 KV 账号与加密凭据存储句柄。
 func (s *Service) Store() *Store { return s.store }
 
-// IsUnread 报告指定拉取请求是否存在尚未查看的更新（持久化状态化未读）。
-func (s *Service) IsUnread(pr forge.PRSummary) bool {
-	if s == nil || s.readState == nil {
-		return false
-	}
-	return s.readState.IsUnread(pr)
-}
-
-// MarkRead 将指定拉取请求当前版本标记为已读并持久化落盘。
-func (s *Service) MarkRead(pr forge.PRSummary) error {
-	if s == nil || s.readState == nil {
-		return nil
-	}
-	return s.readState.MarkRead(pr)
+// Load 从宿主 KV 初始化加载账号列表与已读状态。
+func (s *Service) Load(ctx context.Context, host *pluginsdk.Host) error {
+	return s.store.Load(ctx, host)
 }
 
 // Snapshot 返回最近一次聚合刷新得到的只读快照副本。
@@ -101,7 +71,7 @@ func (s *Service) Snapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	cp := Snapshot{
-		Items:         append([]forge.PRSummary(nil), s.snapshot.Items...),
+		Items:         append([]PRSummary(nil), s.snapshot.Items...),
 		AccountErrors: make(map[string]string, len(s.snapshot.AccountErrors)),
 		FetchedAt:     s.snapshot.FetchedAt,
 		UpdatedKeys:   make(map[string]bool, len(s.snapshot.UpdatedKeys)),
@@ -115,27 +85,36 @@ func (s *Service) Snapshot() Snapshot {
 	return cp
 }
 
-// VerifyAndSaveAccount 强制先调用平台 API 验证凭据有效后再落盘保存（验证失败绝不写入 Store 或 Vault）。
-func (s *Service) VerifyAndSaveAccount(ctx context.Context, draft AccountDraft) (forge.Account, error) {
-	base, err := forge.NormalizeBaseURL(draft.Platform, draft.BaseURL)
+// LastRepoHead 返回最近一次探测到的当前工作区 origin 与分支信息。
+func (s *Service) LastRepoHead() RepoHeadInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.repoHead
+}
+
+// VerifyAndSaveAccount 强制先调用平台 API 验证凭据有效后再经 secrets.seal 封存落盘。
+func (s *Service) VerifyAndSaveAccount(ctx context.Context, host *pluginsdk.Host, draft AccountDraft) (Account, error) {
+	if !ValidPlatform(draft.Platform) {
+		return Account{}, fmt.Errorf("不支持的代码托管平台：%q", draft.Platform)
+	}
+	base, err := NormalizeBaseURL(draft.Platform, draft.BaseURL)
 	if err != nil {
-		return forge.Account{}, err
+		return Account{}, err
 	}
 	tok := strings.TrimSpace(draft.Token)
 	existingID := strings.TrimSpace(draft.ID)
 	if tok == "" {
 		if existingID == "" {
-			return forge.Account{}, errors.New("请填写个人访问令牌（PAT）")
+			return Account{}, errors.New("请填写个人访问令牌（PAT）")
 		}
-		// 编辑已有账号但未输入新令牌：若账号启用则取旧令牌验证，停用账号要求重新填写以确认可用。
-		_, oldTok, terr := s.store.TokenForEnabled(existingID)
+		_, oldTok, terr := s.store.TokenForEnabled(ctx, host, existingID)
 		if terr != nil || oldTok == "" {
-			return forge.Account{}, errors.New("未读取到已保存令牌，请重新填写个人访问令牌后再验证保存")
+			return Account{}, errors.New("未读取到已保存令牌，请重新填写个人访问令牌后再验证保存")
 		}
 		tok = oldTok
 	}
 
-	acct := forge.Account{
+	acct := Account{
 		ID:       existingID,
 		Platform: draft.Platform,
 		BaseURL:  base,
@@ -146,40 +125,35 @@ func (s *Service) VerifyAndSaveAccount(ctx context.Context, draft AccountDraft) 
 		acct.Enabled = true
 	}
 
-	cl, err := s.factory(forge.ClientOptions{
-		Account:   acct,
-		Token:     tok,
-		Transport: s.transport,
+	cl, err := NewForgeClient(ClientOptions{
+		Account: acct,
+		Token:   tok,
+		Host:    host,
 	})
 	if err != nil {
-		return forge.Account{}, err
+		return Account{}, err
 	}
 	ident, err := cl.Verify(ctx)
 	if err != nil {
-		return forge.Account{}, fmt.Errorf("凭据验证失败：%s", redact.Text(err.Error()))
+		return Account{}, fmt.Errorf("凭据验证失败：%s", RedactText(err.Error(), tok))
 	}
 	acct.Username = ident.Username
 	acct.DisplayName = ident.DisplayName
 	acct.AvatarURL = ident.AvatarURL
 
-	// 仅在 Verify 成功后落盘；编辑且沿用旧令牌时传空 plainToken 避免重复重加密。
+	// 仅在 Verify 成功后封存落盘；编辑且沿用旧令牌时传空 plainToken 保留原密文。
 	saveToken := strings.TrimSpace(draft.Token)
-	return s.store.Upsert(acct, saveToken)
+	return s.store.Upsert(ctx, host, acct, saveToken)
 }
 
-// RefreshAll 并发刷新全部已启用账号的 PR 列表（自动跳过已停用账号，单账号报错不影响其他账号；按单调序号防乱序覆盖）。
-func (s *Service) RefreshAll(ctx context.Context) Snapshot {
+// RefreshAll 并发刷新全部已启用账号的 PR 列表（自动跳过已停用账号，单账号报错不影响其余账号）。
+func (s *Service) RefreshAll(ctx context.Context, host *pluginsdk.Host) Snapshot {
 	s.mu.Lock()
 	s.refreshSeq++
 	gen := s.refreshSeq
 	s.mu.Unlock()
 
 	views := s.store.List()
-	type resItem struct {
-		accountID string
-		items     []forge.PRSummary
-		errText   string
-	}
 	enabledViews := make([]AccountView, 0, len(views))
 	for _, v := range views {
 		if v.Enabled {
@@ -187,6 +161,11 @@ func (s *Service) RefreshAll(ctx context.Context) Snapshot {
 		}
 	}
 
+	type resItem struct {
+		accountID string
+		items     []PRSummary
+		errText   string
+	}
 	results := make([]resItem, len(enabledViews))
 	var wg sync.WaitGroup
 	for i, view := range enabledViews {
@@ -194,23 +173,23 @@ func (s *Service) RefreshAll(ctx context.Context) Snapshot {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			acct, tok, err := s.store.TokenForEnabled(view.ID)
+			acct, tok, err := s.store.TokenForEnabled(ctx, host, view.ID)
 			if err != nil {
-				results[i] = resItem{accountID: view.ID, errText: redact.Text(err.Error())}
+				results[i] = resItem{accountID: view.ID, errText: RedactText(err.Error())}
 				return
 			}
-			cl, err := s.factory(forge.ClientOptions{
-				Account:   acct,
-				Token:     tok,
-				Transport: s.transport,
+			cl, err := NewForgeClient(ClientOptions{
+				Account: acct,
+				Token:   tok,
+				Host:    host,
 			})
 			if err != nil {
-				results[i] = resItem{accountID: view.ID, errText: redact.Text(err.Error())}
+				results[i] = resItem{accountID: view.ID, errText: RedactText(err.Error(), tok)}
 				return
 			}
 			list, err := cl.ListPRs(ctx, acct.Username)
 			if err != nil {
-				results[i] = resItem{accountID: view.ID, errText: redact.Text(err.Error())}
+				results[i] = resItem{accountID: view.ID, errText: RedactText(err.Error(), tok)}
 				return
 			}
 			results[i] = resItem{accountID: view.ID, items: list}
@@ -218,8 +197,8 @@ func (s *Service) RefreshAll(ctx context.Context) Snapshot {
 	}
 	wg.Wait()
 
-	var all []forge.PRSummary
-	errs := map[string]string{}
+	var all []PRSummary
+	errs := make(map[string]string)
 	for _, r := range results {
 		if r.errText != "" {
 			errs[r.accountID] = r.errText
@@ -238,58 +217,257 @@ func (s *Service) RefreshAll(ctx context.Context) Snapshot {
 			UpdatedKeys:   updated,
 		}
 		s.snapshotGen = gen
+		for _, item := range all {
+			id := MakePRItemID(item.AccountID, item.RepoFullName, item.Number)
+			s.itemByID[id] = prCoord{
+				AccountID:    item.AccountID,
+				RepoFullName: item.RepoFullName,
+				Number:       item.Number,
+				Summary:      item,
+			}
+		}
 	}
 	s.mu.Unlock()
-	if len(errs) == 0 && s.readState != nil && len(enabledViews) > 0 {
+
+	if len(errs) == 0 && len(enabledViews) > 0 {
 		activeKeys := make(map[string]bool, len(all))
 		for _, item := range all {
 			activeKeys[item.Key()] = true
 		}
-		_ = s.readState.Prune(activeKeys) // 仅在全账号刷新无报错时按当前全量快照修剪历史已读键
+		// 全账号刷新无报错时按最新全量快照剪枝过期已读键，剪枝失败不覆盖已刷新列表。
+		_ = s.store.PruneReadState(ctx, host, activeKeys)
 	}
 	return s.Snapshot()
 }
 
-// LoadDetail 按指定已启用账号拉取单个 PR 的完整只读详情（正文、检查、评论与 300×4000 受限 Diff）。
-func (s *Service) LoadDetail(ctx context.Context, accountID, repo string, number int, includeDiff, includeComments bool) (forge.PRDetail, error) {
-	acct, tok, err := s.store.TokenForEnabled(accountID)
-	if err != nil {
-		return forge.PRDetail{}, err
+// QueryRepoHead 通过宿主只读 workspace.git 能力查询工作区 origin URL 与当前分支。
+func (s *Service) QueryRepoHead(ctx context.Context, host *pluginsdk.Host, cwd string) (RepoHeadInfo, bool) {
+	if host == nil {
+		return RepoHeadInfo{}, false
 	}
-	cl, err := s.factory(forge.ClientOptions{
-		Account:   acct,
-		Token:     tok,
-		Transport: s.transport,
-	})
-	if err != nil {
-		return forge.PRDetail{}, err
+	var info RepoHeadInfo
+	if res, err := host.Workspace().Git(ctx, pluginsdk.GitRequest{
+		Op:   "remote",
+		CWD:  strings.TrimSpace(cwd),
+		Args: []string{"get-url", "origin"},
+	}); err == nil {
+		info.OriginURL = extractRemoteURLFromGitOutput(res.Output)
+		if b := cleanGitBranch(res.Branch); b != "" {
+			info.Branch = b
+		}
 	}
-	return cl.GetDetail(ctx, repo, number, includeDiff, includeComments)
+	if info.Branch == "" || info.OriginURL == "" {
+		if st, err := host.Workspace().Git(ctx, pluginsdk.GitRequest{
+			Op:  "status",
+			CWD: strings.TrimSpace(cwd),
+		}); err == nil {
+			if info.Branch == "" {
+				info.Branch = cleanGitBranch(st.Branch)
+			}
+			if info.OriginURL == "" {
+				info.OriginURL = extractRemoteURLFromGitOutput(st.Output)
+			}
+		}
+	}
+	if info.OriginURL == "" && info.Branch == "" {
+		return RepoHeadInfo{}, false
+	}
+	s.mu.Lock()
+	s.repoHead = info
+	s.mu.Unlock()
+	return info, true
 }
 
-// SubmitReview 校验并提交评论/批准/请求修改至精确绑定的目标账号、仓库与 PR 编号。
-func (s *Service) SubmitReview(ctx context.Context, sub ReviewSubmission) error {
+func extractRemoteURLFromGitOutput(output string) string {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if _, _, ok := ParseGitRemote(line); ok {
+			return line
+		}
+		// 兼容 git remote -v 格式（如 "origin\thttps://github.com/org/repo.git (fetch)"）。
+		for _, field := range strings.Fields(line) {
+			if _, _, ok := ParseGitRemote(field); ok {
+				return field
+			}
+		}
+	}
+	return ""
+}
+
+func cleanGitBranch(raw string) string {
+	b := strings.TrimSpace(raw)
+	if b == "" || b == "HEAD" {
+		return ""
+	}
+	return b
+}
+
+// LoadDetailOptions 控制 Service.LoadDetail 的附属拉取范围与缓存强制刷新策略。
+type LoadDetailOptions struct {
+	IncludeDiff     bool
+	IncludeComments bool
+	ForceRefresh    bool
+}
+
+// LoadDetail 按指定已启用账号拉取单个 PR 的只读详情，并写入详情与单文件补丁分片缓存。
+func (s *Service) LoadDetail(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	accountID, repo string,
+	number int,
+	opts LoadDetailOptions,
+) (PRDetail, string, error) {
+	itemID := MakePRItemID(accountID, repo, number)
+	if !opts.ForceRefresh {
+		s.mu.RLock()
+		ent := s.detailCache[itemID]
+		s.mu.RUnlock()
+		if ent != nil && (!opts.IncludeDiff || ent.hasDiff) && (!opts.IncludeComments || ent.hasComments) {
+			return ent.detail, ent.version, nil
+		}
+	}
+
+	acct, tok, err := s.store.TokenForEnabled(ctx, host, accountID)
+	if err != nil {
+		return PRDetail{}, "", err
+	}
+	cl, err := NewForgeClient(ClientOptions{
+		Account: acct,
+		Token:   tok,
+		Host:    host,
+	})
+	if err != nil {
+		return PRDetail{}, "", err
+	}
+	detailOpts := PRDetailOptions{
+		IncludeDiff:     opts.IncludeDiff,
+		IncludeComments: opts.IncludeComments,
+	}
+	det, err := cl.GetPRDetail(ctx, repo, number, detailOpts)
+	if err != nil {
+		return PRDetail{}, "", errors.New(RedactText(err.Error(), tok))
+	}
+
+	// 保留列表快照中的分组标签，避免详情接口缺省覆盖三分组元数据。
+	s.mu.RLock()
+	if coord, ok := s.itemByID[itemID]; ok && len(coord.Summary.Groups) > 0 && len(det.Summary.Groups) == 0 {
+		det.Summary.Groups = append([]PRGroup(nil), coord.Summary.Groups...)
+	}
+	s.mu.RUnlock()
+
+	ver := detailVersionTag(det.Summary)
+	s.storeDetailCache(itemID, det, ver, detailOpts)
+	return det, ver, nil
+}
+
+// LoadFilePatch 按 itemId + filePath / patchRef 返回单文件补丁（优先命中分片缓存，未命中时按需拉取单文件）。
+func (s *Service) LoadFilePatch(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	itemID, filePath, patchRef, wantVersion string,
+) (DiffFile, string, bool, error) {
+	coord, ok := s.ResolveItemCoord(itemID)
+	if !ok {
+		return DiffFile{}, "", false, fmt.Errorf("未找到拉取请求 %q", itemID)
+	}
+	cleanPath := strings.TrimPrefix(strings.TrimSpace(filePath), "./")
+
+	s.mu.RLock()
+	ent := s.detailCache[itemID]
+	if ent != nil {
+		if cleanPath == "" && patchRef != "" {
+			cleanPath = ent.patchRefPath[patchRef]
+		}
+		if f, exists := ent.patches[cleanPath]; exists {
+			versionMatch := wantVersion == "" || ent.version == "" || ent.version == wantVersion
+			if versionMatch && (f.Patch != "" || f.Binary) {
+				ver := ent.version
+				s.mu.RUnlock()
+				return f, ver, true, nil
+			}
+		}
+	}
+	s.mu.RUnlock()
+
+	if cleanPath == "" {
+		return DiffFile{}, "", false, errors.New("缺少有效的文件路径")
+	}
+
+	acct, tok, err := s.store.TokenForEnabled(ctx, host, coord.AccountID)
+	if err != nil {
+		return DiffFile{}, "", false, err
+	}
+	cl, err := NewForgeClient(ClientOptions{
+		Account: acct,
+		Token:   tok,
+		Host:    host,
+	})
+	if err != nil {
+		return DiffFile{}, "", false, err
+	}
+	file, err := cl.GetFilePatch(ctx, coord.RepoFullName, coord.Number, cleanPath)
+	if err != nil {
+		return DiffFile{}, "", false, errors.New(RedactText(err.Error(), tok))
+	}
+	file.Patch = RedactText(file.Patch, tok)
+
+	ver := wantVersion
+	s.mu.Lock()
+	if cur := s.detailCache[itemID]; cur != nil {
+		if cur.patches == nil {
+			cur.patches = make(map[string]DiffFile)
+		}
+		cur.patches[cleanPath] = file
+		if ver == "" {
+			ver = cur.version
+		}
+	}
+	s.mu.Unlock()
+	if ver == "" {
+		ver = detailVersionTag(coord.Summary)
+	}
+	return file, ver, false, nil
+}
+
+// SubmitReview 校验并向目标托管平台提交评论、批准或请求修改，并失效对应详情缓存。
+func (s *Service) SubmitReview(ctx context.Context, host *pluginsdk.Host, sub ReviewSubmission) error {
 	if err := ValidateReviewSubmission(sub); err != nil {
 		return err
 	}
-	acct, tok, err := s.store.TokenForEnabled(sub.AccountID)
+	acct, tok, err := s.store.TokenForEnabled(ctx, host, sub.AccountID)
 	if err != nil {
 		return err
 	}
-	cl, err := s.factory(forge.ClientOptions{
-		Account:   acct,
-		Token:     tok,
-		Transport: s.transport,
+	cl, err := NewForgeClient(ClientOptions{
+		Account: acct,
+		Token:   tok,
+		Host:    host,
 	})
 	if err != nil {
 		return err
 	}
-	return cl.SubmitReview(ctx, forge.ReviewRequest{
-		RepoFullName: sub.RepoFullName,
-		Number:       sub.Number,
-		Action:       sub.Action,
-		Body:         sub.Body,
-	})
+	var callErr error
+	if sub.Action == ActionComment {
+		callErr = cl.AddComment(ctx, sub.RepoFullName, sub.Number, sub.Body)
+	} else {
+		callErr = cl.SubmitReview(ctx, ReviewRequest{
+			RepoFullName: sub.RepoFullName,
+			Number:       sub.Number,
+			Action:       sub.Action,
+			Body:         sub.Body,
+		})
+	}
+	if callErr != nil {
+		return errors.New(RedactText(callErr.Error(), tok))
+	}
+	itemID := MakePRItemID(sub.AccountID, sub.RepoFullName, sub.Number)
+	s.mu.Lock()
+	delete(s.detailCache, itemID)
+	s.mu.Unlock()
+	return nil
 }
 
 // ResolveAccountIDForTool 为 read_pull_request 工具定位目标已启用账号 ID。
@@ -304,17 +482,20 @@ func (s *Service) ResolveAccountIDForTool(explicitID, repo string, number int) (
 		}
 		return id, nil
 	}
-	// 先在最近快照中按 repo + number 精准命中
 	s.mu.RLock()
 	for _, it := range s.snapshot.Items {
 		if strings.EqualFold(it.RepoFullName, strings.TrimSpace(repo)) && it.Number == number {
 			id := it.AccountID
 			s.mu.RUnlock()
-			return id, nil
+			if v, ok := s.store.Get(id); ok && v.Enabled {
+				return id, nil
+			}
+			s.mu.RLock()
+			break
 		}
 	}
 	s.mu.RUnlock()
-	// 再退回唯一已启用账号
+
 	var enabled []AccountView
 	for _, v := range s.store.List() {
 		if v.Enabled {
@@ -330,17 +511,96 @@ func (s *Service) ResolveAccountIDForTool(explicitID, repo string, number int) (
 	return "", errors.New("存在多个已启用账号，请在调用参数中指定 account_id")
 }
 
-// FetchAvatarCached 带 256 项有界 LRU 缓存与 singleflight 并发去重安全抓取用户头像；失败记录负缓存供界面回退首字头像。
-func (s *Service) FetchAvatarCached(ctx context.Context, avatarURL, instanceBaseURL string) ([]byte, bool) {
-	u := strings.TrimSpace(avatarURL)
-	if u == "" || s.avatarCache == nil {
-		return nil, false
+// ResolveItemCoord 按 diff_workspace itemId 解析 PR 坐标与已知摘要。
+func (s *Service) ResolveItemCoord(itemID string) (prCoord, bool) {
+	id := strings.TrimSpace(itemID)
+	if id == "" {
+		return prCoord{}, false
 	}
-	cacheKey := strings.TrimSpace(instanceBaseURL) + "\x00" + u
-	return s.avatarCache.getOrFetch(ctx, cacheKey, func(fctx context.Context) ([]byte, error) {
-		return forge.FetchAvatarBytes(fctx, u, forge.AvatarFetchOptions{
-			InstanceBaseURL: instanceBaseURL,
-			Transport:       s.transport,
-		})
-	})
+	s.mu.RLock()
+	if c, ok := s.itemByID[id]; ok {
+		s.mu.RUnlock()
+		return c, true
+	}
+	s.mu.RUnlock()
+
+	acctID, repo, num, ok := parseCanonicalPRItemID(id)
+	if !ok {
+		return prCoord{}, false
+	}
+	return prCoord{
+		AccountID:    acctID,
+		RepoFullName: repo,
+		Number:       num,
+		Summary: PRSummary{
+			AccountID:    acctID,
+			RepoFullName: repo,
+			Number:       num,
+		},
+	}, true
+}
+
+// InvalidateAccountCache 清理指定账号在内存中的快照与详情缓存（用于停用或删除账号后即时隔离）。
+func (s *Service) InvalidateAccountCache(accountID string) {
+	id := strings.TrimSpace(accountID)
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	kept := make([]PRSummary, 0, len(s.snapshot.Items))
+	for _, it := range s.snapshot.Items {
+		if it.AccountID != id {
+			kept = append(kept, it)
+		}
+	}
+	s.snapshot.Items = kept
+	delete(s.snapshot.AccountErrors, id)
+	for itemID, coord := range s.itemByID {
+		if coord.AccountID == id {
+			delete(s.itemByID, itemID)
+			delete(s.detailCache, itemID)
+		}
+	}
+}
+
+func (s *Service) storeDetailCache(itemID string, det PRDetail, ver string, opts PRDetailOptions) {
+	patches := make(map[string]DiffFile, len(det.Diff.Files))
+	refMap := make(map[string]string, len(det.Diff.Files))
+	for i, f := range det.Diff.Files {
+		patches[f.Path] = f
+		refMap[makePatchRef(i, f.Path)] = f.Path
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.detailCache) >= maxDetailCacheEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range s.detailCache {
+			if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.fetchedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.detailCache, oldestKey)
+		}
+	}
+	s.detailCache[itemID] = &cachedPRDetail{
+		detail:       det,
+		version:      ver,
+		hasDiff:      opts.IncludeDiff,
+		hasComments:  opts.IncludeComments,
+		fetchedAt:    s.clock(),
+		patches:      patches,
+		patchRefPath: refMap,
+	}
+	s.itemByID[itemID] = prCoord{
+		AccountID:    det.Summary.AccountID,
+		RepoFullName: det.Summary.RepoFullName,
+		Number:       det.Summary.Number,
+		Summary:      det.Summary,
+	}
 }

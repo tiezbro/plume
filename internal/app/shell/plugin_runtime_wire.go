@@ -20,6 +20,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	chattools "plume/internal/app/chat/tools"
+	deskweb "plume/internal/app/desktop/bridge/web"
 	deskwin "plume/internal/app/desktop/windows"
 	panelframe "plume/internal/app/panel/frame"
 	panelpreview "plume/internal/app/panel/preview"
@@ -42,6 +43,7 @@ import (
 	opsusage "plume/internal/plugin/builtin/ops/usage"
 	turnengine "plume/internal/plugin/engine"
 	pluginruntime "plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext/sshhost"
 	"plume/internal/ui/engines/pluginsurface"
 )
 
@@ -111,6 +113,9 @@ func RegisterBuiltinContractPlugins(a *state.App, rt *pluginruntime.Runtime) err
 	if err := registerCollabSubsessionContractPlugins(a, rt); err != nil {
 		errs = append(errs, err)
 	}
+	if err := registerDeviceSurfaceContractPlugins(a, rt); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -125,23 +130,26 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		OnError:            func(pluginID string, err error) { log.Printf("pluginui %s error: %v", pluginID, err) },
 		OnErrorToast:       func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
+	a.wireDeviceRichNativeViews()
+	a.ensureSSHHost(dataDir)
+	a.wireDeviceTerminalNativeView()
+	a.ensureWebHost(dataDir)
+	a.wireDeviceWebNativeView()
 	a.initScreenHost(pluginRT, dataDir)
 	a.registerCollabChildSessionViews()
 	a.pluginUIMgr.BindProtocol()
-	pluginRT.SetUIHTMLPublishEventCallback(func(pluginID, surfaceID, topic string, payload any) {
-		// 因为 capimpl / state.sync 的空 surfaceID KV 广播仅面向 HTML WebView 的 plume.state.on 监听，
-		// 对无 HTML 槽位的纯宿主原生插件透传会覆盖 nativePayloads 中已发布的 child_session / summary_card 状态。
-		if strings.TrimSpace(surfaceID) == "" && isPluginStateSyncTopic(topic) && !pluginHasHTMLSlots(pluginRT, pluginID) {
-			return
-		}
-		a.pluginUIMgr.DispatchHTMLEvent(pluginID, surfaceID, topic, payload)
-	})
+	pluginRT.SetUIHTMLPublishEventCallback(a.handlePluginHTMLPublishEvent)
 	pluginRT.SetOnPluginDisabledCallback(func(id string) {
 		if a.screenHost != nil {
 			a.screenHost.ClosePlugin(id)
 		}
 		a.onCollabWorktreePluginDisabled(id)
 		a.onCollabSubsessionPluginDisabled(id)
+		if svc := a.sshHost.Load(); svc != nil {
+			svc.RevokePlugin(id)
+		}
+		a.revokeWebPlugin(id)
+		a.syncBrowserSearchRunner()
 		a.RT.Dispatch(func() {
 			if a.pluginUIMgr != nil {
 				a.pluginUIMgr.UnmountPlugin(id)
@@ -149,6 +157,13 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		})
 	})
 	pluginRT.SetOnInstanceStoppedCallback(func(id string, instanceGen uint64) {
+		if svc := a.sshHost.Load(); svc != nil && instanceGen > 0 {
+			svc.RevokeLease(sshhost.Lease{PluginID: id, InstanceGen: instanceGen})
+		}
+		if svc := a.webHost.Load(); svc != nil && instanceGen > 0 {
+			svc.RevokeLease(deskweb.Lease{PluginID: id, InstanceGen: instanceGen})
+		}
+		a.cancelWebInspectPollersByPlugin(id)
 		// 因为 screenhost 实例级全局快捷键与运行中贴图已由 PluginLease 按精确 instanceGen 撤销，
 		// 所以实例停止回调不再调用整插件异步清场的 screenHost.ClosePlugin，仅按代际回收原生槽位挂载状态。
 		if !shouldClearPluginNativeMountsOnInstanceStopped(instanceGen, pluginRT.InstanceGen(id)) {
@@ -303,6 +318,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 		cmdBridge.invalidate()
 		extUI.InvalidateCatalogCache()
 		a.syncScheduledSchedulerState(pluginRT)
+		a.syncBrowserSearchRunner()
 		if rt != nil {
 			rt.Dispatch(func() {
 				turnhost.SyncMCPServersForApp(&a.App, false)
@@ -366,7 +382,9 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 	a.bindPluginExtendedCapabilitiesWithRoleStore(pluginRT, store, roleStore)
 	unregCollabWT := a.attachCollabWorktreeRuntime(pluginRT)
 	unregCollabSub := a.attachCollabSubsessionsRuntime(pluginRT, store, roleStore)
+	unregDeviceWeb := a.attachDeviceWebRuntime(store)
 	return func() {
+		unregDeviceWeb()
 		unregCollabSub()
 		unregCollabWT()
 		unwatchStatus()
@@ -469,6 +487,11 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 					return nil, err
 				}
 			}
+			if svc := a.sshHost.Load(); svc != nil {
+				if err := svc.AuthorizeLocalDir(pluginID, picked); err != nil {
+					return nil, err
+				}
+			}
 		}
 		return marshalHostActionJSON(map[string]any{"path": picked, "paths": paths, "cancelled": picked == ""})
 	}
@@ -504,6 +527,10 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 				}
 				panelpreview.OpenFilePreview(&a.App, &a.panels.preview, resolvedPath)
 				res["panel"], res["path"] = "file_preview", resolvedPath
+				break
+			}
+			if a.openHostRailPageIfRegistered(pluginID, panelTarget) {
+				res["panel"] = panelTarget
 				break
 			}
 			kind := a.resolveHostPanelKind(pluginID, panelTarget)

@@ -40,7 +40,6 @@ ALLOWED_HOST_NONSTD = frozenset({
 ALLOWED_SQLITE_PKGS = frozenset({
     "plume/internal/infra/storage/sqlitedb",
     "plume/internal/plugin/builtin/documents",
-    "plume/internal/plugin/builtin/web/browser",
 })
 
 ALLOWED_E2E_DIRECT = frozenset({
@@ -56,10 +55,15 @@ APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS: frozenset[str] = frozenset({
     "plume/internal/plugin/builtin/collab/sidechat",
     "plume/internal/plugin/builtin/collab/spawnsession",
     "plume/internal/plugin/builtin/collab/subagents",
+    "plume/internal/plugin/builtin/ops/image",
     "plume/internal/plugin/builtin/ops/sessioncards",
+    "plume/internal/plugin/builtin/ops/ssh",
     "plume/internal/plugin/builtin/ops/usage",
     "plume/internal/plugin/builtin/scheduled",
+    "plume/internal/plugin/builtin/vcs/pullrequests",
     "plume/internal/plugin/builtin/vcs/worktree",
+    "plume/internal/plugin/builtin/web/browser",
+    "plume/internal/plugin/builtin/web/preview",
 })
 
 BIZ_DOMAINS = frozenset({"panel", "settings", "desktop", "sidebar", "chat"})
@@ -501,9 +505,7 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "runtime/mcp/transport",
         }),
     },
-    "plugin/builtin": {
-        "vcs/pullrequests": frozenset({"vcs/pullrequests/forge"}),
-    },
+    "plugin/builtin": {},
     "plugin/engine": {},
     "plugin/harness": {},
     "plugin/cli": {
@@ -519,7 +521,8 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
             "noderuntime",
             "procstdio",
         }),
-        "capext": frozenset({"capimpl", "extproviders"}),
+        "capext": frozenset({"capext/sshhost", "capimpl", "extproviders"}),
+        "capext/sshhost": frozenset(),
         "extproviders": frozenset({"procstdio"}),
         "mcpbridge": frozenset({"procstdio"}),
     },
@@ -574,8 +577,6 @@ TIER_B_SAME_DOMAIN_DAG: dict[str, dict[str, frozenset[str]]] = {
         "sessionctl": frozenset({"builtin", "turnhost/sessionops"}),
         "turnhost": frozenset({"turnhost/marketops", "turnhost/sessionops"}),
         "builtin": frozenset({"builtin/*"}),
-        "builtin/web/browser": frozenset({"builtin/web/capture"}),
-        "builtin/web/preview": frozenset({"builtin/web/capture"}),
     },
 }
 
@@ -755,6 +756,14 @@ def check_dependency_edge(imp_path: str, dep: str) -> list[str]:
                     f"UI 四级原子单向约束违例（{src_ui_tier} 禁止反向依赖 {dst_ui_tier}）: {imp_path} -> {dep}"
                 )
                 return errs
+
+    if (
+        imp_path.startswith("plume/internal/plugin/builtin/")
+        and imp_path in APPROVED_BUILTIN_CONTRACT_PLUGIN_PKGS
+        and dep.startswith("plume/internal/")
+    ):
+        errs.append(f"纯契约内置插件包 {imp_path} 禁止依赖任何内部包 plume/internal/...: {dep}")
+        return errs
 
     if is_project_import(dep):
         if src_tier == "A":

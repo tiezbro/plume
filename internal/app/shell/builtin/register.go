@@ -13,11 +13,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	chattranscript "plume/internal/app/chat/transcript"
-	opsimage "plume/internal/app/shell/builtin/ops/image"
-	opsssh "plume/internal/app/shell/builtin/ops/ssh"
-	vcspr "plume/internal/app/shell/builtin/vcs/pullrequests"
-	webbrowser "plume/internal/app/shell/builtin/web/browser"
-	webpreview "plume/internal/app/shell/builtin/web/preview"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
@@ -114,63 +109,9 @@ func (h *Host) orEmpty() *Host {
 }
 
 // defaultBuiltinPlugins 返回随桌面端启动自动注册的进程内旧式内置插件清单：
-// 涵盖拉取请求、SSH 运维台、浏览器、交互网页与生图画廊分组（协作/定时/工作树/用量/状态卡已全部迁入纯契约运行时）。
-func defaultBuiltinPlugins(a *state.App, h *Host) []stateplugins.BuiltinPlugin {
-	sh := h.orEmpty()
-	// 仅在宿主实际提供回调时按 sh 指针动态转发：既保留 nil 语义使可选回退（如 SubmitComposer）生效，
-	// 又支持测试在 Init 后覆写 builtinHost 字段。
-	var sendWithDelivery func(v *state.SessionView, allowCreate bool, raw string, atts []state.PendingAttachment, qs []state.DraftQuote, deliver commands.Delivery, later bool)
-	if sh.SendMessageToViewWithDelivery != nil {
-		sendWithDelivery = func(v *state.SessionView, allowCreate bool, raw string, atts []state.PendingAttachment, qs []state.DraftQuote, deliver commands.Delivery, later bool) {
-			if sh.SendMessageToViewWithDelivery != nil {
-				sh.SendMessageToViewWithDelivery(v, allowCreate, raw, atts, qs, deliver, later)
-			}
-		}
-	}
-	return []stateplugins.BuiltinPlugin{
-		vcspr.New(a, &vcspr.Host{
-			NewChatInProject: sh.NewChatInProject,
-			OpenURL:          sh.OpenURL,
-			PlumeEditorTheme: sh.PlumeEditorTheme,
-		}),
-		opsssh.New(a, &opsssh.Host{
-			ChildChat:                     sh.ChildChat,
-			HasAnyWindowFocused:           sh.HasAnyWindowFocused,
-			SendMessageToViewWithDelivery: sendWithDelivery,
-		}),
-		webbrowser.New(a, &webbrowser.Host{
-			MainWindow:                         sh.MainWindow,
-			OpenExternal:                       sh.OpenExternal,
-			StopSession:                        sh.StopSession,
-			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-		}),
-		webpreview.New(a, &webpreview.Host{
-			HasAnyWindowFocused:                sh.HasAnyWindowFocused,
-			SendMessageToViewWithDelivery:      sendWithDelivery,
-			SyncCurrentSessionPanelPersistence: sh.SyncCurrentSessionPanelPersistence,
-		}),
-		opsimage.New(a, &opsimage.Host{
-			AllDisplayProviders:           sh.AllDisplayProviders,
-			ApplyComposerDraft:            sh.ApplyComposerDraft,
-			AttachFilePaths:               sh.AttachFilePaths,
-			CopyImageToClipboard:          sh.CopyImageToClipboard,
-			HasAnnotateOpen:               sh.HasAnnotateOpen,
-			MediaBitmapState:              sh.MediaBitmapState,
-			MediaThumbBitmapState:         sh.MediaThumbBitmapState,
-			OpenAnnotateWithCallback:      sh.OpenAnnotateWithCallback,
-			OpenFilePreview:               sh.OpenFilePreview,
-			OpenSession:                   sh.OpenSession,
-			RevealPath:                    sh.RevealPath,
-			SendMessageToViewWithDelivery: sendWithDelivery,
-			StopSession:                   sh.StopSession,
-		}),
-	}
-}
-
-// RegisterProtocols 在主窗口创建前注册所有内置插件所需的自定义 WebView 协议（如 plume-local / plume-preview）。
-func RegisterProtocols() {
-	webbrowser.RegisterProtocol()
-	webpreview.RegisterProtocol()
+// 全部 14 个内置插件均已迁入纯契约插件运行时，旧式清单已彻底归零。
+func defaultBuiltinPlugins(_ *state.App, _ *Host) []stateplugins.BuiltinPlugin {
+	return nil
 }
 
 // Init 初始化应用旧式内置插件注册表并激活全部已启用的旧式内置插件。

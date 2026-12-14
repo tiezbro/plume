@@ -1,635 +1,515 @@
-// tools.go 实现内置浏览器全部 5 个原生工具（browser_open/act/tabs/viewport/screenshot）：
-// 按站点/文件审批、正文分页与元素上限、点击遮挡检测、登录/验证墙提示以及同回复遇错短路后续非读调用。
+// tools.go 实现内置浏览器全部 6 个纯契约工具（browser_open/read/act/tabs/viewport/screenshot）的入口分发。
+// 审批守卫、批处理短路保护与快照输出格式化拆分在 tools_approval.go。
 package browser
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
-	"time"
 
-	"plume/internal/core/agent"
-	"plume/internal/core/agent/prompt"
-	"plume/internal/core/llm"
-	"plume/internal/core/workspace"
-	"plume/internal/core/workspace/approval"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-// ToolOptions 配置浏览器工具组的外部回调与数据目录。
-type ToolOptions struct {
-	DataDir         string
-	HomeDir         string
-	OnPageOpened    func(sessionID, tabID string)
-	OnAgentActivity func(sessionID, tabID, actionLabel string)
+var allowedBrowserActions = []string{
+	"read", "click", "type", "hover", "move", "drag", "scroll",
+	"press", "eval", "wait", "wait_for", "back", "forward", "reload",
 }
 
-// NewTools 构建全套 5 个内置浏览器 Agent 工具及配套短路追踪器。
-func NewTools(mgr *Manager, opts ToolOptions) ([]agent.Tool, *BatchShortCircuit) {
-	sc := NewBatchShortCircuit()
-	tools := []agent.Tool{
-		&openTool{mgr: mgr, opts: opts, sc: sc},
-		&actTool{mgr: mgr, opts: opts, sc: sc},
-		&tabsTool{mgr: mgr, sc: sc},
-		&viewportTool{mgr: mgr, sc: sc},
-		&screenshotTool{mgr: mgr, opts: opts},
-	}
-	return tools, sc
+type openToolInput struct {
+	URL    string `json:"url"`
+	NewTab bool   `json:"newTab,omitempty"`
 }
 
-// --- 1. browser_open ---
-
-type openTool struct {
-	mgr  *Manager
-	opts ToolOptions
-	sc   *BatchShortCircuit
+type readToolInput struct {
+	TabID    string `json:"tabId,omitempty"`
+	Selector string `json:"selector,omitempty"`
+	Offset   int    `json:"offset,omitempty"`
+	MaxChars int    `json:"maxChars,omitempty"`
 }
 
-func (t *openTool) Definition() llm.ToolDefinition { return openToolDef() }
-func (t *openTool) ReadOnly() bool                 { return false }
-func (t *openTool) Meta() prompt.ToolMeta          { return browserToolMeta(ToolOpen, prompt.ToolKindCommand) }
+type actStepInput struct {
+	Action     string `json:"action"`
+	Ref        string `json:"ref,omitempty"`
+	Selector   string `json:"selector,omitempty"`
+	Text       string `json:"text,omitempty"`
+	X          int    `json:"x,omitempty"`
+	Y          int    `json:"y,omitempty"`
+	ToX        int    `json:"toX,omitempty"`
+	ToY        int    `json:"toY,omitempty"`
+	ToRef      string `json:"toRef,omitempty"`
+	ToSelector string `json:"toSelector,omitempty"`
+	DX         int    `json:"dx,omitempty"`
+	DY         int    `json:"dy,omitempty"`
+	Key        string `json:"key,omitempty"`
+	Script     string `json:"script,omitempty"`
+	WaitMs     int    `json:"waitMs,omitempty"`
+	TimeoutMs  int    `json:"timeoutMs,omitempty"`
+	State      string `json:"state,omitempty"`
+	Label      string `json:"label,omitempty"`
+}
 
-func (t *openTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.RawMessage) agent.ToolOutput {
-	if reason, tripped := t.sc.Check(tc); tripped {
-		return shortCircuitOutput(ToolOpen, reason)
+type actToolInput struct {
+	TabID      string         `json:"tabId,omitempty"`
+	Action     string         `json:"action,omitempty"`
+	Ref        string         `json:"ref,omitempty"`
+	Selector   string         `json:"selector,omitempty"`
+	Text       string         `json:"text,omitempty"`
+	X          int            `json:"x,omitempty"`
+	Y          int            `json:"y,omitempty"`
+	ToX        int            `json:"toX,omitempty"`
+	ToY        int            `json:"toY,omitempty"`
+	ToRef      string         `json:"toRef,omitempty"`
+	ToSelector string         `json:"toSelector,omitempty"`
+	DX         int            `json:"dx,omitempty"`
+	DY         int            `json:"dy,omitempty"`
+	Key        string         `json:"key,omitempty"`
+	Script     string         `json:"script,omitempty"`
+	WaitMs     int            `json:"waitMs,omitempty"`
+	TimeoutMs  int            `json:"timeoutMs,omitempty"`
+	State      string         `json:"state,omitempty"`
+	Label      string         `json:"label,omitempty"`
+	Steps      []actStepInput `json:"steps,omitempty"`
+	Read       bool           `json:"read,omitempty"`
+	Offset     int            `json:"offset,omitempty"`
+	MaxChars   int            `json:"maxChars,omitempty"`
+}
+
+type tabsToolInput struct {
+	Action string  `json:"action"`
+	TabID  string  `json:"tabId,omitempty"`
+	Preset string  `json:"preset,omitempty"`
+	Width  int     `json:"width,omitempty"`
+	Height int     `json:"height,omitempty"`
+	Zoom   float64 `json:"zoom,omitempty"`
+}
+
+type viewportToolInput struct {
+	TabID  string  `json:"tabId,omitempty"`
+	Preset string  `json:"preset,omitempty"`
+	Width  int     `json:"width,omitempty"`
+	Height int     `json:"height,omitempty"`
+	Zoom   float64 `json:"zoom,omitempty"`
+}
+
+type screenshotToolInput struct {
+	TabID string `json:"tabId,omitempty"`
+}
+
+func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
 	}
-	var in openInput
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return agent.ToolOutput{Content: "invalid browser_open input: " + err.Error(), IsError: true, SkipRepetition: true}
+	sid := strings.TrimSpace(run.Call.SessionID)
+	if reason, tripped := p.checkShortCircuit(sid); tripped {
+		return shortCircuitToolResult(ToolOpen, reason), nil
 	}
-	if tc != nil && tc.EffectiveReadOnly {
+	var in openToolInput
+	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+		return pluginapi.ToolResult{
+			Content:    "invalid browser_open input: " + err.Error(),
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+	if run.Call.ReadOnly {
 		msg := "计划模式（只读）下禁止调用 browser_open 导航或打开新页面。"
-		t.sc.RecordFailure(tc, msg)
-		return agent.ToolOutput{Content: msg, IsError: true, Status: "denied", Summary: "计划只读模式已拒绝 browser_open"}
+		p.recordShortCircuit(sid, msg)
+		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "计划只读模式已拒绝 browser_open"}, nil
 	}
-	polOpts := effectivePolicyOptions(t.opts, tc)
-	target, err := ResolveTarget(in.URL, polOpts)
+
+	target, err := classifyTarget(in.URL)
 	if err != nil {
-		t.sc.RecordFailure(tc, err.Error())
-		return agent.ToolOutput{Content: err.Error(), IsError: true, Summary: "browser_open: 地址被策略拦截"}
+		p.recordShortCircuit(sid, err.Error())
+		return pluginapi.ToolResult{Content: err.Error(), IsError: true, Summary: "browser_open: 地址被策略拦截"}, nil
 	}
-	localReadAllowed := true
-	if target.Kind == TargetLocalHTML {
-		allowed, blocked, denyReason := checkLocalFileReadPolicy(tc, t.opts, target.LocalPath)
-		if blocked {
-			t.sc.RecordFailure(tc, denyReason)
-			return agent.ToolOutput{Content: denyReason, IsError: true, Status: "denied", Summary: "browser_open: 机密或受保护文件已拦截"}
-		}
-		localReadAllowed = allowed
-	}
-	isMetadata := target.Kind == TargetHTTP && IsCloudMetadataURL(target.URL)
-	autoApprove := isFullAccessInteractive(tc) && !isMetadata && (target.Kind != TargetLocalHTML || localReadAllowed)
-	if tc != nil && !autoApprove {
-		reason := ""
-		allowAlways := true
-		if isMetadata {
-			reason = "目标地址命中云元数据/SSRF 黑名单，禁止自动放行或永久授权，必须人工显式确认。"
-			allowAlways = false
-		}
-		ok, aErr := tc.Approve(ctx, agent.ApprovalRequest{
-			ToolName:     ToolOpen,
-			Title:        fmt.Sprintf("在内置浏览器中打开 %s", target.DisplayLabel),
-			Summary:      target.URL,
-			Reason:       reason,
-			Detail:       target.URL,
-			Subject:      target.ApprovalSubject,
-			Plugin:       PluginID,
-			AllowAlways:  allowAlways,
-			IsEscalation: isMetadata,
-		})
-		if aErr != nil {
-			t.sc.RecordFailure(tc, aErr.Error())
-			return agent.ToolOutput{Content: "approval error: " + aErr.Error(), IsError: true, Status: "stopped"}
-		}
+
+	approvedNow := p.isTargetApproved(sid, target)
+	fullAuto := isFullPermission(run.Call) && !target.isMetadata
+	askedOrigins := make(map[string]bool)
+
+	if !approvedNow && !fullAuto {
+		askedOrigins[target.origin] = true
+		ok, errRes := p.requestTargetApproval(ctx, run, sid, target, "")
 		if !ok {
-			msg := fmt.Sprintf("用户拒绝在内置浏览器中打开 %s", target.DisplayLabel)
-			t.sc.RecordFailure(tc, msg)
-			return agent.ToolOutput{Content: msg, IsError: true, Status: "denied", Summary: msg}
+			return errRes, nil
 		}
-	}
-	sid := sessionIDFromTC(tc)
-	if target.Kind == TargetHTTP {
-		t.mgr.ApproveOrigin(sid, target.URL)
-	} else if target.Kind == TargetLocalHTML && target.LocalPath != "" {
-		t.mgr.ApproveFile(sid, target.LocalPath)
-	}
-	openLabel := "打开 " + target.DisplayLabel
-	t.mgr.SetAgentLock(sid, "", openLabel, 0, 0)
-	info, handle, err := t.mgr.OpenTab(ctx, sid, target, in.NewTab, true)
-	if err != nil {
-		t.mgr.ReleaseAgentLock(sid, "open_failed")
-		t.sc.RecordFailure(tc, err.Error())
-		return agent.ToolOutput{Content: err.Error(), IsError: true, Summary: "browser_open 失败"}
-	}
-	t.mgr.SetAgentLock(sid, info.ID, openLabel, 0, 0)
-	if t.opts.OnPageOpened != nil {
-		t.opts.OnPageOpened(sid, info.ID)
-	}
-	if t.opts.OnAgentActivity != nil {
-		t.opts.OnAgentActivity(sid, info.ID, openLabel)
-	}
-	snap, err := t.mgr.WaitStable(ctx, handle, time.Duration(DefaultStableWaitMs)*time.Millisecond)
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		if ctx.Err() != nil {
-			t.mgr.ReleaseAgentLock(sid, "cancelled")
-		}
-		t.sc.RecordFailure(tc, err.Error())
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
-	}
-	if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-		// 遇到登录墙或人机验证墙时立即解除操作锁，交由用户在内置浏览器中完成验证。
-		t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
-	} else {
-		// 页面打开完成进入模型思考间隙，保持锁定并将页面光标切换为思考四点脉冲态。
-		t.mgr.SetAgentThinking(sid, info.ID)
-	}
-	return formatPageSnapshotOutput(info, snap, nil, "已打开 "+target.DisplayLabel)
-}
-
-// --- 2. browser_act ---
-
-type actTool struct {
-	mgr  *Manager
-	opts ToolOptions
-	sc   *BatchShortCircuit
-}
-
-func (t *actTool) Definition() llm.ToolDefinition { return actToolDef() }
-func (t *actTool) ReadOnly() bool                 { return false }
-func (t *actTool) Meta() prompt.ToolMeta          { return browserToolMeta(ToolAct, prompt.ToolKindCommand) }
-
-func (t *actTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.RawMessage) agent.ToolOutput {
-	var in actInput
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return agent.ToolOutput{Content: "invalid browser_act input: " + err.Error(), IsError: true, SkipRepetition: true}
-	}
-	steps, sErr := buildActSteps(in)
-	if sErr != nil {
-		return agent.ToolOutput{Content: sErr.Error(), IsError: true, SkipRepetition: true}
-	}
-	isSingleReadOnly := len(steps) == 1 && steps[0].Action == "read"
-	if !isSingleReadOnly {
-		if tc != nil && tc.EffectiveReadOnly {
-			msg := fmt.Sprintf("计划模式（只读）下禁止执行 browser_act(%s) 写交互或页面脚本。", steps[0].Action)
-			t.sc.RecordFailure(tc, msg)
-			return agent.ToolOutput{Content: msg, IsError: true, Status: "denied", Summary: "计划只读模式已拒绝 " + steps[0].Action}
-		}
-		if reason, tripped := t.sc.Check(tc); tripped {
-			return shortCircuitOutput(ToolAct+":"+steps[0].Action, reason)
-		}
+		p.markTargetApproved(sid, target)
 	}
 
-	sid := sessionIDFromTC(tc)
-	info, handle, err := t.mgr.ResolveHandle(ctx, sid, in.TabID, true)
-	if err != nil {
-		if !isSingleReadOnly {
-			t.sc.RecordFailure(tc, err.Error())
-		}
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
-	}
-	if isSingleReadOnly {
-		curURL := firstNonEmpty(handle.URL(), info.URL)
-		siteLabel, approved, denyReason := checkPageApprovedForContext(t.mgr, tc, t.opts, curURL, info.LocalPath)
-		if !approved {
-			msg := firstNonEmpty(denyReason, fmt.Sprintf("当前页面 %s 未获审批，请先通过 browser_open 重新向用户审批后再执行 read。", firstNonEmpty(siteLabel, curURL)))
-			return denyUnapprovedPage(info, handle, msg, "未获批页面操作已拦截")
-		}
-		offset, maxChars := clampReadParams(in.Offset, in.MaxChars)
-		snap, rErr := handle.ReadSnapshot(ctx, PageReadRequest{Selector: steps[0].Selector, Offset: offset, MaxChars: maxChars})
-		if rErr != nil {
-			return agent.ToolOutput{Content: rErr.Error(), IsError: true}
-		}
-		if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-			t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
-		}
-		if info.LastPopupLogin != nil {
-			t.mgr.ClearPopupLoginResult(sid, info.ID)
-		}
-		return formatPageSnapshotOutput(info, snap, nil, "已读取页面内容")
-	}
-
-	var (
-		allDialogs  []DialogRecord
-		stepRecords []map[string]any
-		lastOutcome ActOutcome
-		batchMode   = len(in.Steps) > 0
-	)
-	for idx, stepReq := range steps {
-		if ctx.Err() != nil {
-			t.mgr.ReleaseAgentLock(sid, "cancelled")
-			t.sc.RecordFailure(tc, ctx.Err().Error())
-			return agent.ToolOutput{Content: ctx.Err().Error(), IsError: true, Status: "stopped"}
-		}
-		curURL := firstNonEmpty(handle.URL(), info.URL)
-		siteLabel, approved, denyReason := checkPageApprovedForContext(t.mgr, tc, t.opts, curURL, info.LocalPath)
-		if !approved {
-			msg := firstNonEmpty(denyReason, fmt.Sprintf("当前页面 %s 未获审批，请先通过 browser_open 重新向用户审批后再执行 %s。", firstNonEmpty(siteLabel, curURL), stepReq.Action))
-			t.sc.RecordFailure(tc, msg)
-			return denyUnapprovedPage(info, handle, msg, "未获批页面操作已拦截")
-		}
-		if stepReq.Action == "eval" {
-			if out, blocked := t.approveEvalStep(ctx, tc, sid, info, handle, curURL, siteLabel, stepReq.Script); blocked {
-				return out
-			}
-		}
-
-		actLabel := DescribeActLabel(stepReq)
-		if stepReq.Action != "read" {
-			stepIdx, stepTot := 0, 0
-			if batchMode {
-				stepIdx, stepTot = idx+1, len(steps)
-			}
-			t.mgr.SetAgentLock(sid, info.ID, actLabel, stepIdx, stepTot)
-			if t.opts.OnAgentActivity != nil {
-				t.opts.OnAgentActivity(sid, info.ID, actLabel)
-			}
-		}
-
-		var (
-			outcome   ActOutcome
-			aErr      error
-			beforeURL = handle.URL()
-		)
-		switch stepReq.Action {
-		case "read":
-			offset, maxChars := clampReadParams(in.Offset, in.MaxChars)
-			snap, rErr := handle.ReadSnapshot(ctx, PageReadRequest{Selector: stepReq.Selector, Offset: offset, MaxChars: maxChars})
-			if rErr != nil {
-				aErr = rErr
-			} else {
-				outcome = ActOutcome{OK: true, Message: "read snapshot", Value: snap.Title, Dialogs: snap.Dialogs}
-				if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-					t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
-				}
-			}
-		case "wait_for":
-			outcome, aErr = runWaitForCondition(ctx, handle, stepReq)
-		default:
-			outcome, aErr = handle.Act(ctx, stepReq)
-		}
-		if aErr != nil {
-			if ctx.Err() != nil {
-				t.mgr.ReleaseAgentLock(sid, "cancelled")
-			}
-			t.sc.RecordFailure(tc, aErr.Error())
-			return agent.ToolOutput{Content: aErr.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 失败", stepReq.Action)}
-		}
-		allDialogs = MergeDialogs(allDialogs, outcome.Dialogs)
-		lastOutcome = outcome
-		if !outcome.OK {
-			msg := outcome.Message
-			if outcome.Occluded {
-				msg = fmt.Sprintf("click blocked: target element is occluded by %s (%s). Dismiss the covering element or scroll before retrying.", outcome.OccludedBy, outcome.OccludedSelector)
-			}
-			if msg == "" {
-				msg = fmt.Sprintf("browser_act(%s) failed", stepReq.Action)
-			}
-			t.sc.RecordFailure(tc, msg)
-			payloadMap := map[string]any{
-				"tabId": info.ID, "action": stepReq.Action, "ok": false,
-				"occluded": outcome.Occluded, "occludedBy": outcome.OccludedBy,
-				"occludedSelector": outcome.OccludedSelector, "error": msg,
-			}
-			if batchMode {
-				payloadMap["completedSteps"] = idx
-				payloadMap["failedStep"] = idx
-				payloadMap["totalSteps"] = len(steps)
-				payloadMap["steps"] = stepRecords
-			}
-			if len(allDialogs) > 0 {
-				payloadMap["dialogs"] = allDialogs
-			}
-			payload, _ := json.Marshal(payloadMap)
-			return agent.ToolOutput{Content: string(payload), IsError: true, Summary: msg}
-		}
-		if settledSnap, settled, sErr := settleNavigationAfterAct(ctx, t.mgr, handle, stepReq.Action, beforeURL, outcome.MayNavigate); sErr != nil {
-			if ctx.Err() != nil {
-				t.mgr.ReleaseAgentLock(sid, "cancelled")
-			}
-			t.sc.RecordFailure(tc, sErr.Error())
-			return agent.ToolOutput{Content: sErr.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 等待页面稳定失败", stepReq.Action)}
-		} else if settled {
-			allDialogs = MergeDialogs(allDialogs, settledSnap.Dialogs)
-			t.mgr.syncTabMeta(sid, info.ID, handle)
-			if strings.TrimSpace(handle.URL()) != strings.TrimSpace(beforeURL) {
-				t.mgr.ClearPopupLoginResult(sid, info.ID)
-				info.LastPopupLogin = nil
-			}
-			if wall := DetectWall(settledSnap.WallSignals); wall.Wall != WallNone {
-				t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
-			}
-		}
-		if batchMode {
-			rec := map[string]any{"index": idx, "action": stepReq.Action, "ok": true, "message": outcome.Message}
-			if outcome.TargetText != "" {
-				rec["targetText"] = outcome.TargetText
-			}
-			stepRecords = append(stepRecords, rec)
-			if idx+1 < len(steps) {
-				if pErr := paceBatchVisualStep(ctx, handle, stepReq.Action, steps[idx+1].Action); pErr != nil {
-					t.mgr.ReleaseAgentLock(sid, "cancelled")
-					t.sc.RecordFailure(tc, pErr.Error())
-					return agent.ToolOutput{Content: pErr.Error(), IsError: true, Status: "stopped"}
-				}
-			}
-		}
-	}
-
-	lastOutcome.Dialogs = allDialogs
-	if in.Read {
-		offset, maxChars := clampReadParams(in.Offset, in.MaxChars)
-		snap, rErr := handle.ReadSnapshot(ctx, PageReadRequest{Offset: offset, MaxChars: maxChars})
-		if rErr != nil {
-			return agent.ToolOutput{Content: rErr.Error(), IsError: true}
-		}
-		if wall := DetectWall(snap.WallSignals); wall.Wall != WallNone {
-			t.mgr.ReleaseAgentLock(sid, "wall:"+string(wall.Wall))
-		} else {
-			t.mgr.SetAgentThinking(sid, info.ID)
-		}
-		summary := fmt.Sprintf("已执行 %s 并读取页面", steps[len(steps)-1].Action)
-		if batchMode {
-			summary = fmt.Sprintf("已完成 %d 步浏览器操作并读取页面", len(steps))
-		}
-		if info.LastPopupLogin != nil {
-			t.mgr.ClearPopupLoginResult(sid, info.ID)
-		}
-		return formatPageSnapshotOutput(info, snap, &lastOutcome, summary)
-	}
-	res := map[string]any{
-		"tabId": info.ID, "url": handle.URL(), "title": handle.Title(),
-		"action": steps[len(steps)-1].Action, "ok": true, "message": lastOutcome.Message,
-	}
-	if lastOutcome.TargetText != "" {
-		res["targetText"] = lastOutcome.TargetText
-	}
-	if lastOutcome.Value != nil {
-		res["value"] = lastOutcome.Value
-	}
-	if batchMode {
-		res["completedSteps"] = len(steps)
-		res["totalSteps"] = len(steps)
-		res["steps"] = stepRecords
-	}
-	if len(allDialogs) > 0 {
-		res["dialogs"] = allDialogs
-	}
-	t.mgr.SetAgentThinking(sid, info.ID)
-	rawOut, _ := json.Marshal(res)
-	summary := fmt.Sprintf("browser_act(%s)", steps[0].Action)
-	if batchMode {
-		summary = fmt.Sprintf("已完成 %d 步浏览器操作", len(steps))
-	}
-	return agent.ToolOutput{Content: string(rawOut), Details: rawOut, Summary: summary}
-}
-
-// --- 3. browser_tabs ---
-
-type tabsTool struct {
-	mgr *Manager
-	sc  *BatchShortCircuit
-}
-
-func (t *tabsTool) Definition() llm.ToolDefinition { return tabsToolDef() }
-func (t *tabsTool) ReadOnly() bool                 { return false }
-func (t *tabsTool) Meta() prompt.ToolMeta          { return browserToolMeta(ToolTabs, prompt.ToolKindModify) }
-
-func (t *tabsTool) Execute(_ context.Context, tc *agent.ToolContext, raw json.RawMessage) agent.ToolOutput {
-	var in tabsInput
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return agent.ToolOutput{Content: "invalid browser_tabs input: " + err.Error(), IsError: true, SkipRepetition: true}
-	}
-	sid := sessionIDFromTC(tc)
-	switch strings.ToLower(strings.TrimSpace(in.Action)) {
-	case "list":
-		tabs := t.mgr.ListTabs(sid)
-		body, _ := json.Marshal(map[string]any{"tabs": tabs, "count": len(tabs), "maxTabs": MaxTabsPerSession})
-		return agent.ToolOutput{Content: string(body), Summary: fmt.Sprintf("共 %d 个标签页", len(tabs))}
-	case "switch":
-		if reason, tripped := t.sc.Check(tc); tripped {
-			return shortCircuitOutput(ToolTabs+":switch", reason)
-		}
-		info, err := t.mgr.SwitchTab(sid, strings.TrimSpace(in.TabID), true)
-		if err != nil {
-			t.sc.RecordFailure(tc, err.Error())
-			return agent.ToolOutput{Content: err.Error(), IsError: true}
-		}
-		body, _ := json.Marshal(map[string]any{"tab": info, "stealUserFocus": false})
-		return agent.ToolOutput{Content: string(body), Summary: "已切换 Agent 目标页 " + info.ID}
-	case "close":
-		if reason, tripped := t.sc.Check(tc); tripped {
-			return shortCircuitOutput(ToolTabs+":close", reason)
-		}
-		if err := t.mgr.CloseTab(sid, strings.TrimSpace(in.TabID)); err != nil {
-			t.sc.RecordFailure(tc, err.Error())
-			return agent.ToolOutput{Content: err.Error(), IsError: true}
-		}
-		tabs := t.mgr.ListTabs(sid)
-		body, _ := json.Marshal(map[string]any{"closed": in.TabID, "remaining": len(tabs)})
-		return agent.ToolOutput{Content: string(body), Summary: "已关闭标签页 " + in.TabID}
-	default:
-		return agent.ToolOutput{Content: fmt.Sprintf("unknown browser_tabs action: %q", in.Action), IsError: true, SkipRepetition: true}
-	}
-}
-
-// --- 4. browser_viewport ---
-
-type viewportTool struct {
-	mgr *Manager
-	sc  *BatchShortCircuit
-}
-
-func (t *viewportTool) Definition() llm.ToolDefinition { return viewportToolDef() }
-func (t *viewportTool) ReadOnly() bool                 { return false }
-func (t *viewportTool) Meta() prompt.ToolMeta {
-	return browserToolMeta(ToolViewport, prompt.ToolKindModify)
-}
-
-func (t *viewportTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.RawMessage) agent.ToolOutput {
-	if reason, tripped := t.sc.Check(tc); tripped {
-		return shortCircuitOutput(ToolViewport, reason)
-	}
-	var in viewportInput
-	if err := json.Unmarshal(raw, &in); err != nil {
-		return agent.ToolOutput{Content: "invalid browser_viewport input: " + err.Error(), IsError: true, SkipRepetition: true}
-	}
-	info, err := t.mgr.UpdateViewport(ctx, sessionIDFromTC(tc), in.TabID, ViewportSpec{
-		Preset: ViewportPreset(in.Preset),
-		Width:  in.Width,
-		Height: in.Height,
-		Zoom:   in.Zoom,
-	}, true)
-	if err != nil {
-		t.sc.RecordFailure(tc, err.Error())
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
-	}
-	body, _ := json.Marshal(map[string]any{"tabId": info.ID, "viewport": info.Viewport})
-	return agent.ToolOutput{Content: string(body), Summary: fmt.Sprintf("视口 %s %.0f%%", info.Viewport.Preset, info.Viewport.Zoom*100)}
-}
-
-// --- 5. browser_screenshot（免审批） ---
-
-type screenshotTool struct {
-	mgr  *Manager
-	opts ToolOptions
-}
-
-func (t *screenshotTool) Definition() llm.ToolDefinition { return screenshotToolDef() }
-func (t *screenshotTool) ReadOnly() bool                 { return true }
-func (t *screenshotTool) Meta() prompt.ToolMeta {
-	return browserToolMeta(ToolScreenshot, prompt.ToolKindView)
-}
-
-func (t *screenshotTool) Execute(ctx context.Context, tc *agent.ToolContext, raw json.RawMessage) agent.ToolOutput {
-	var in screenshotInput
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return agent.ToolOutput{Content: "invalid browser_screenshot input: " + err.Error(), IsError: true, SkipRepetition: true}
-		}
-	}
-	sid := sessionIDFromTC(tc)
-	info, handle, err := t.mgr.ResolveHandle(ctx, sid, in.TabID, true)
-	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
-	}
-	curURL := firstNonEmpty(handle.URL(), info.URL)
-	if siteLabel, approved, denyReason := checkPageApprovedForContext(t.mgr, tc, t.opts, curURL, info.LocalPath); !approved {
-		msg := denyReason
-		if msg == "" {
-			msg = fmt.Sprintf("当前页面 %s 未获审批，禁止截图，请先通过 browser_open 向用户审批。", firstNonEmpty(siteLabel, curURL))
-		}
-		return denyUnapprovedPage(info, handle, msg, "未获批页面截图已拦截")
-	}
-	shot, err := handle.Screenshot(ctx)
-	if err != nil {
-		return agent.ToolOutput{Content: err.Error(), IsError: true}
-	}
-	rawOut, _ := json.Marshal(map[string]any{
-		"tabId": info.ID, "url": shot.URL, "title": shot.Title,
-		"width": shot.Width, "height": shot.Height, "bytes": len(shot.PNG),
+	resp, err := run.WebBrowser().Open(ctx, pluginapi.WebBrowserOpenRequest{
+		SessionID: sid,
+		URL:       target.normalizedURL,
+		NewTab:    in.NewTab,
+		FromAgent: true,
 	})
-	var imgs []llm.Content
-	if len(shot.PNG) > 0 {
-		imgs = []llm.Content{{Type: "image", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString(shot.PNG)}}
+	if err != nil {
+		p.recordShortCircuit(sid, err.Error())
+		return pluginapi.ToolResult{Content: "browser_open failed: " + err.Error(), IsError: true, Summary: "browser_open 失败"}, nil
 	}
-	return agent.ToolOutput{Content: string(rawOut), Details: rawOut, Images: imgs, Summary: fmt.Sprintf("页面截图 %dx%d", shot.Width, shot.Height)}
-}
 
-func denyUnapprovedPage(info TabInfo, handle PageHandle, msg, summary string) agent.ToolOutput {
-	if !info.ActiveForBot && handle != nil {
-		handle.SetAgentMode(false)
-	}
-	return agent.ToolOutput{Content: msg, IsError: true, Status: "denied", Summary: summary}
-}
-
-func isFullAccessInteractive(tc *agent.ToolContext) bool {
-	return tc != nil && !tc.EffectiveReadOnly && agent.NormalizePermissionMode(tc.Permission) == agent.PermissionFull
-}
-
-func effectivePolicyOptions(opts ToolOptions, tc *agent.ToolContext) PolicyOptions {
-	pol := PolicyOptions{HomeDir: opts.HomeDir, DataDir: opts.DataDir}
-	if tc != nil {
-		pol.CWD = tc.Scope.CWD
-		pol.ExtraRoots = tc.Scope.ExtraRoots
-		if strings.TrimSpace(pol.DataDir) == "" {
-			pol.DataDir = tc.Scope.DataDir
-		}
-	}
-	return pol
-}
-
-func effectiveWorkspaceScope(opts ToolOptions, tc *agent.ToolContext) workspace.Scope {
-	var scope workspace.Scope
-	if tc != nil {
-		scope = tc.Scope
-	}
-	if strings.TrimSpace(scope.DataDir) == "" && strings.TrimSpace(opts.DataDir) != "" {
-		scope.DataDir = opts.DataDir
-	}
-	return scope
-}
-
-func checkLocalFileReadPolicy(tc *agent.ToolContext, opts ToolOptions, localPath string) (allowed bool, blocked bool, denyReason string) {
-	canon := workspace.CanonicalizePath(localPath)
-	if canon == "" {
-		return false, true, "目标本地文件路径无效，已拦截。"
-	}
-	scope := effectiveWorkspaceScope(opts, tc)
-	perm := approval.PermissionAuto
-	if tc != nil {
-		perm = approval.PermissionMode(agent.NormalizePermissionMode(tc.Permission))
-	}
-	if workspace.IsSecretPath(canon) {
-		return false, true, fmt.Sprintf("目标文件 %s 命中机密凭据保护禁令，禁止通过浏览器访问。", filepath.Base(canon))
-	}
-	inScratch := workspace.IsScratchPath(scope.ScratchDirs, canon)
-	if !inScratch && (workspace.IsDataDirPath(scope.DataDir, canon) || workspace.IsDataDirPath(opts.DataDir, canon)) {
-		return false, true, "目标文件位于 Plume 受保护数据目录，禁止通过浏览器访问。"
-	}
-	readDec := approval.EvaluateRead(scope, canon, perm)
-	if readDec.MustAskHuman {
-		reason := readDec.Reason
-		if strings.TrimSpace(reason) == "" {
-			reason = "目标本地文件命中机密凭据保护禁令，禁止通过浏览器访问。"
-		}
-		return false, true, reason
-	}
-	if err := ValidateLocalHTMLReopen(canon, effectivePolicyOptions(opts, tc)); err != nil {
-		return false, true, err.Error()
-	}
-	return !readDec.NeedAsk, false, ""
-}
-
-func checkPageApprovedForContext(mgr *Manager, tc *agent.ToolContext, opts ToolOptions, curURL, infoLocalPath string) (string, bool, string) {
-	sid := sessionIDFromTC(tc)
-	trimmed := strings.TrimSpace(curURL)
-	fullAuto := isFullAccessInteractive(tc)
-	if _, origin, host, isHTTP := NormalizeOrigin(trimmed); isHTTP {
-		if IsCloudMetadataHost(host) {
-			if mgr.IsOriginApproved(sid, origin) {
-				return origin, true, ""
+	// 若宿主返回 Denied（如未获批站点或跨源跳转至未批站点），发起审批并在批准后重试打开一次。
+	if resp.Denied {
+		retryTarget := target
+		if candidateURL := strings.TrimSpace(resp.Tab.URL); candidateURL != "" {
+			if parsed, pErr := classifyTarget(candidateURL); pErr == nil {
+				retryTarget = parsed
 			}
-			return origin, false, fmt.Sprintf("当前页面 %s 命中云元数据/SSRF 黑名单，禁止自动放行，请先通过 browser_open 显式审批。", origin)
 		}
-		if mgr.IsOriginApproved(sid, origin) {
-			return origin, true, ""
+		if !askedOrigins[retryTarget.origin] {
+			askedOrigins[retryTarget.origin] = true
+			ok, errRes := p.requestTargetApproval(ctx, run, sid, retryTarget, resp.DenyReason)
+			if !ok {
+				return errRes, nil
+			}
+			p.markTargetApproved(sid, retryTarget)
+			resp, err = run.WebBrowser().Open(ctx, pluginapi.WebBrowserOpenRequest{
+				SessionID: sid,
+				URL:       retryTarget.normalizedURL,
+				NewTab:    in.NewTab,
+				FromAgent: true,
+			})
+			if err != nil {
+				p.recordShortCircuit(sid, err.Error())
+				return pluginapi.ToolResult{Content: "browser_open retry failed: " + err.Error(), IsError: true}, nil
+			}
 		}
-		if fullAuto {
-			mgr.ApproveOrigin(sid, origin)
-			return origin, true, ""
+		if resp.Denied {
+			reason := firstNonEmpty(resp.DenyReason, fmt.Sprintf("目标站点 %s 未获审批，已被内置浏览器拦截。", retryTarget.label))
+			p.recordBlockedApproval(ctx, sid, "navigation", "需要审批："+retryTarget.label, reason, retryTarget.origin, !retryTarget.isMetadata)
+			p.recordShortCircuit(sid, reason)
+			return pluginapi.ToolResult{Content: reason, IsError: true, Summary: "browser_open 已拒绝"}, nil
 		}
-		return origin, false, ""
 	}
-	lower := strings.ToLower(trimmed)
-	localPath := ""
-	if strings.HasPrefix(lower, "file://") {
-		if extracted, ok := extractFileURLPath(trimmed); ok {
-			localPath = extracted
-		} else {
-			return trimmed, false, ""
+
+	p.mu.Lock()
+	st := p.getOrCreateSessionLocked(sid)
+	st.activeTabID = resp.Tab.ID
+	st.lastWall = cloneWallInfo(resp.Wall)
+	p.mu.Unlock()
+
+	p.syncOpenPageState(ctx, run.Host, sid, resp.Tab)
+	return formatOpenSnapshotResult(resp, "已打开 "+firstNonEmpty(resp.Tab.Title, target.label)), nil
+}
+
+func (p *browserPlugin) handleReadTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	var in readToolInput
+	if len(bytes.TrimSpace(run.Call.Input)) > 0 {
+		if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+			return pluginapi.ToolResult{
+				Content:    "invalid browser_read input: " + err.Error(),
+				IsError:    true,
+				Uneventful: true,
+			}, nil
 		}
-	} else if strings.TrimSpace(infoLocalPath) != "" && (trimmed == "" || strings.HasPrefix(lower, LocalScheme+"://")) {
-		localPath = infoLocalPath
-	} else {
-		return trimmed, false, ""
 	}
-	canon := workspace.CanonicalizePath(localPath)
-	if canon == "" {
-		return trimmed, false, ""
+	offset, maxChars := clampReadParams(in.Offset, in.MaxChars)
+	resp, err := run.WebBrowser().Act(ctx, pluginapi.WebBrowserActRequest{
+		TabID:    strings.TrimSpace(in.TabID),
+		Action:   "read",
+		Selector: strings.TrimSpace(in.Selector),
+		Offset:   offset,
+		MaxChars: maxChars,
+		Read:     true,
+	})
+	if err != nil {
+		return pluginapi.ToolResult{Content: "browser_read failed: " + err.Error(), IsError: true}, nil
 	}
-	readAllowed, blocked, denyReason := checkLocalFileReadPolicy(tc, opts, canon)
-	if blocked {
-		return canon, false, denyReason
+	sid := strings.TrimSpace(run.Call.SessionID)
+	if resp.Denied {
+		msg := firstNonEmpty(resp.Message, "当前页面未获审批，请先通过 browser_open 审批后再读取。")
+		p.recordBlockedApproval(ctx, sid, "navigation", "页面读取受阻", msg, resp.URL, true)
+		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "未获批页面读取已拦截"}, nil
 	}
-	if mgr.IsFileApproved(sid, canon) {
-		return canon, true, ""
+	if resp.Page != nil {
+		p.updateSessionWall(sid, resp.Page.Wall)
+		return formatOpenSnapshotResult(*resp.Page, "已读取页面内容"), nil
 	}
-	if fullAuto && readAllowed {
-		mgr.ApproveFile(sid, canon)
-		return canon, true, ""
+	raw, _ := json.Marshal(resp)
+	return pluginapi.ToolResult{Content: string(raw), Details: raw, Summary: "已读取页面内容"}, nil
+}
+
+func (p *browserPlugin) handleActTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
 	}
-	return canon, false, ""
+	var in actToolInput
+	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+		return pluginapi.ToolResult{
+			Content:    "invalid browser_act input: " + err.Error(),
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+	actReq, firstAction, isSingleRead, err := buildWebBrowserActRequest(in)
+	if err != nil {
+		return pluginapi.ToolResult{Content: err.Error(), IsError: true, Uneventful: true}, nil
+	}
+
+	sid := strings.TrimSpace(run.Call.SessionID)
+	if !isSingleRead {
+		if run.Call.ReadOnly {
+			msg := fmt.Sprintf("计划模式（只读）下禁止执行 browser_act(%s) 写交互或页面脚本。", firstAction)
+			p.recordShortCircuit(sid, msg)
+			return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "计划只读模式已拒绝 " + firstAction}, nil
+		}
+		if reason, tripped := p.checkShortCircuit(sid); tripped {
+			return shortCircuitToolResult(ToolAct+":"+firstAction, reason), nil
+		}
+		if evalScript, hasEval := extractEvalScript(actReq); hasEval {
+			ok, errRes := p.approveEvalIfNeeded(ctx, run, sid, actReq.TabID, evalScript)
+			if !ok {
+				return errRes, nil
+			}
+		}
+	}
+
+	resp, err := run.WebBrowser().Act(ctx, actReq)
+	if err != nil {
+		if !isSingleRead {
+			p.recordShortCircuit(sid, err.Error())
+		}
+		return pluginapi.ToolResult{Content: err.Error(), IsError: true, Summary: fmt.Sprintf("browser_act(%s) 失败", firstAction)}, nil
+	}
+	if resp.Denied {
+		msg := firstNonEmpty(resp.Message, fmt.Sprintf("当前页面未获审批，请先通过 browser_open 审批后再执行 %s。", firstAction))
+		if !isSingleRead {
+			p.recordShortCircuit(sid, msg)
+		}
+		p.recordBlockedApproval(ctx, sid, "navigation", "页面操作受阻", msg, resp.URL, true)
+		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "未获批页面操作已拦截"}, nil
+	}
+	if !resp.OK {
+		msg := resp.Message
+		if resp.Occluded {
+			msg = fmt.Sprintf(
+				"click blocked: target element is occluded by %s (%s). Dismiss the covering element or scroll before retrying.",
+				resp.OccludedBy, resp.OccludedSelector,
+			)
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("browser_act(%s) failed", firstAction)
+		}
+		if !isSingleRead {
+			p.recordShortCircuit(sid, msg)
+		}
+		rawErr, _ := json.Marshal(map[string]any{
+			"tabId":            resp.TabID,
+			"action":           firstNonEmpty(resp.Action, firstAction),
+			"ok":               false,
+			"occluded":         resp.Occluded,
+			"occludedBy":       resp.OccludedBy,
+			"occludedSelector": resp.OccludedSelector,
+			"completedSteps":   resp.CompletedSteps,
+			"totalSteps":       resp.TotalSteps,
+			"dialogs":          resp.Dialogs,
+			"error":            msg,
+		})
+		return pluginapi.ToolResult{Content: string(rawErr), Details: rawErr, IsError: true, Summary: msg}, nil
+	}
+
+	if resp.Page != nil {
+		p.updateSessionWall(sid, resp.Page.Wall)
+		if !isSingleRead {
+			p.afterTabsMutated(ctx, run.Host, sid, resp.Page.Tab.ID, false)
+		}
+		if in.Read || isSingleRead {
+			summary := fmt.Sprintf("已执行 %s 并读取页面", firstAction)
+			if len(actReq.Steps) > 0 {
+				summary = fmt.Sprintf("已完成 %d 步浏览器操作并读取页面", len(actReq.Steps))
+			}
+			return formatOpenSnapshotResult(*resp.Page, summary), nil
+		}
+	}
+
+	raw, _ := json.Marshal(resp)
+	summary := fmt.Sprintf("browser_act(%s)", firstAction)
+	if len(actReq.Steps) > 0 {
+		summary = fmt.Sprintf("已完成 %d 步浏览器操作", len(actReq.Steps))
+	}
+	return pluginapi.ToolResult{Content: string(raw), Details: raw, Summary: summary}, nil
+}
+
+func (p *browserPlugin) handleTabsTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	var in tabsToolInput
+	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+		return pluginapi.ToolResult{
+			Content:    "invalid browser_tabs input: " + err.Error(),
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+	sid := strings.TrimSpace(run.Call.SessionID)
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+
+	switch action {
+	case "list":
+		resp, err := run.WebBrowser().Tabs(ctx, pluginapi.WebBrowserTabsRequest{
+			SessionID: sid,
+			Op:        "list",
+		})
+		if err != nil {
+			return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
+		}
+		maxTabs := resp.MaxTabs
+		if maxTabs <= 0 {
+			maxTabs = pluginapi.MaxWebBrowserTabs
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"tabs":      resp.Tabs,
+			"count":     len(resp.Tabs),
+			"maxTabs":   maxTabs,
+			"activeTab": resp.ActiveTab,
+			"agentLock": resp.AgentLock,
+		})
+		return pluginapi.ToolResult{Content: string(raw), Details: raw, Summary: fmt.Sprintf("共 %d 个标签页", len(resp.Tabs))}, nil
+
+	case "switch", "close":
+		if reason, tripped := p.checkShortCircuit(sid); tripped {
+			return shortCircuitToolResult(ToolTabs+":"+action, reason), nil
+		}
+		tabID := strings.TrimSpace(in.TabID)
+		if tabID == "" {
+			return pluginapi.ToolResult{Content: "browser_tabs " + action + " requires tabId", IsError: true, Uneventful: true}, nil
+		}
+		resp, err := run.WebBrowser().Tabs(ctx, pluginapi.WebBrowserTabsRequest{
+			SessionID: sid,
+			Op:        action,
+			TabID:     tabID,
+			FromAgent: true,
+		})
+		if err != nil {
+			p.recordShortCircuit(sid, err.Error())
+			return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
+		}
+		activeID := ""
+		if resp.ActiveTab != nil {
+			activeID = resp.ActiveTab.ID
+		}
+		p.recordSessionTabsAndPublish(ctx, run.Host, sid, resp.Tabs, activeID, false)
+		raw, _ := json.Marshal(resp)
+		summary := "已切换 Agent 目标页 " + tabID
+		if action == "close" {
+			summary = "已关闭标签页 " + tabID
+		}
+		return pluginapi.ToolResult{Content: string(raw), Details: raw, Summary: summary}, nil
+
+	case "viewport":
+		return p.executeViewport(ctx, run, viewportToolInput{
+			TabID:  in.TabID,
+			Preset: in.Preset,
+			Width:  in.Width,
+			Height: in.Height,
+			Zoom:   in.Zoom,
+		})
+
+	default:
+		return pluginapi.ToolResult{
+			Content:    fmt.Sprintf("unknown browser_tabs action: %q", in.Action),
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+}
+
+func (p *browserPlugin) handleViewportTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	var in viewportToolInput
+	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+		return pluginapi.ToolResult{
+			Content:    "invalid browser_viewport input: " + err.Error(),
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
+	return p.executeViewport(ctx, run, in)
+}
+
+func (p *browserPlugin) executeViewport(ctx context.Context, run pluginsdk.ToolRun, in viewportToolInput) (pluginapi.ToolResult, error) {
+	sid := strings.TrimSpace(run.Call.SessionID)
+	if reason, tripped := p.checkShortCircuit(sid); tripped {
+		return shortCircuitToolResult(ToolViewport, reason), nil
+	}
+	vp := normalizeViewportInput(in.Preset, in.Width, in.Height, in.Zoom)
+	tab, err := run.WebBrowser().Viewport(ctx, pluginapi.WebBrowserViewportRequest{
+		TabID:     strings.TrimSpace(in.TabID),
+		Viewport:  vp,
+		FromAgent: true,
+	})
+	if err != nil {
+		p.recordShortCircuit(sid, err.Error())
+		return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
+	}
+	_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceUpdated, map[string]any{
+		"sessionId": sid,
+		"tabId":     tab.ID,
+		"viewport":  tab.Viewport,
+		"refresh":   true,
+	})
+	raw, _ := json.Marshal(map[string]any{"tabId": tab.ID, "viewport": tab.Viewport})
+	zoomPct := tab.Viewport.Zoom * 100
+	if zoomPct <= 0 {
+		zoomPct = 100
+	}
+	return pluginapi.ToolResult{
+		Content: string(raw),
+		Details: raw,
+		Summary: fmt.Sprintf("视口 %s %.0f%%", firstNonEmpty(tab.Viewport.Preset, "responsive"), zoomPct),
+	}, nil
+}
+
+func (p *browserPlugin) handleScreenshotTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.ToolResult{}, err
+	}
+	var in screenshotToolInput
+	if len(bytes.TrimSpace(run.Call.Input)) > 0 {
+		if err := json.Unmarshal(run.Call.Input, &in); err != nil {
+			return pluginapi.ToolResult{
+				Content:    "invalid browser_screenshot input: " + err.Error(),
+				IsError:    true,
+				Uneventful: true,
+			}, nil
+		}
+	}
+	resp, err := run.WebBrowser().Screenshot(ctx, pluginapi.WebBrowserScreenshotRequest{
+		TabID: strings.TrimSpace(in.TabID),
+	})
+	if err != nil {
+		return pluginapi.ToolResult{Content: err.Error(), IsError: true}, nil
+	}
+	mime := firstNonEmpty(resp.MIME, "image/png")
+	raw, _ := json.Marshal(map[string]any{
+		"tabId":    resp.TabID,
+		"url":      resp.URL,
+		"title":    resp.Title,
+		"mediaRef": resp.MediaRef,
+		"mime":     mime,
+		"width":    resp.Width,
+		"height":   resp.Height,
+		"bytes":    resp.Bytes,
+	})
+	return pluginapi.ToolResult{
+		Content: string(raw),
+		Details: raw,
+		Images: []pluginapi.MediaRef{
+			{
+				URI:      resp.MediaRef,
+				MediaURI: resp.MediaRef,
+				MimeType: mime,
+				Alt:      sanitizeSingleLine(firstNonEmpty(resp.Title, resp.URL, "Browser screenshot"), 120),
+			},
+		},
+		Summary: fmt.Sprintf("页面截图 %dx%d", resp.Width, resp.Height),
+	}, nil
 }
