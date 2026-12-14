@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,7 +19,9 @@ import (
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskupdater "plume/internal/app/desktop/updater"
 	deskwin "plume/internal/app/desktop/windows"
+	panelfiles "plume/internal/app/panel/files"
 	panelframe "plume/internal/app/panel/frame"
+	panelgit "plume/internal/app/panel/git"
 	panelpreview "plume/internal/app/panel/preview"
 	setdialog "plume/internal/app/settings/dialog"
 	setproviders "plume/internal/app/settings/providers"
@@ -57,13 +60,21 @@ func (a *app) hasMainNonSettingsOverlayOpen() bool {
 		pickerInMain || branchInMain ||
 		mainWin.HasAnyPanePopoverOpen() ||
 		mainWin.NotifyOpen || a.SkinStudio.QuickPopoverOpen ||
-		a.Panels.PanelAddMenuOpen ||
+		a.panelCtrl.HasAddMenuOpen() ||
 		a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open ||
 		mainWin.EnvCard.HasOpenMenu() || mainWin.EnvCard.OverlayOpen ||
 		a.AgentRuntime.Workflow.HasOpenPopover() ||
-		a.HasOpenPreviewTreePopover() || mainWin.EnvRuntime.HasOpenMenu() ||
+		a.hasOpenPreviewTreePopover() || mainWin.EnvRuntime.HasOpenMenu() ||
 		panelframe.HasDiagnosticsPopoverOpen(&a.App) ||
 		panelframe.HasDiagnosticsModalOpen(&a.App)
+}
+
+func (a *app) hasOpenPreviewTreePopover() bool {
+	if !a.panelCtrl.IsPanelOpen() {
+		return false
+	}
+	ref, ok := a.panelCtrl.ActiveTab()
+	return ok && ref.Kind == string(state.PanelPreview) && panelpreview.HasOpenTreePopover(&a.panels.preview, ref.ID)
 }
 
 func (a *app) hasAnyOverlayOpen() bool {
@@ -91,14 +102,70 @@ func (a *app) onMainWindowFocused() {
 			setdialog.RefreshSettingsPersonalization(&a.App, &a.settings.dialog)
 		}
 	}
-	for _, tab := range a.Panels.PanelTabs {
-		if tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil {
-			panelpreview.RefreshPreviewIfChanged(&a.App, &a.panels.preview, tab.Preview)
+	for _, id := range a.panelCtrl.MainTabIDsByKind(state.PanelPreview) {
+		panelpreview.RefreshTabIfChanged(&a.App, &a.panels.preview, id)
+	}
+	for _, ref := range deskwin.PopoutTabRefs(&a.desktop.windows) {
+		if ref.Kind == string(state.PanelPreview) {
+			panelpreview.RefreshTabIfChanged(&a.App, &a.panels.preview, ref.ID)
 		}
 	}
-	for _, pw := range a.Panels.PanelWindows {
-		if pw != nil && pw.Tab != nil && pw.Tab.Kind == state.PanelPreview && pw.Tab.Preview != nil {
-			panelpreview.RefreshPreviewIfChanged(&a.App, &a.panels.preview, pw.Tab.Preview)
+}
+
+func (a *app) onPanelTabMountSeq(tabID int, kind, windowID string, popout bool, mountSeq uint64) {
+	if a == nil || a.extUI == nil {
+		return
+	}
+	pluginID, surfaceID, synced, ok := a.extUI.SyncPanelMountSeq(tabID, kind, mountSeq)
+	if !ok {
+		return
+	}
+	if svc := a.webHost.Load(); svc != nil {
+		_, _, _, newWV := a.panelCtrl.ResolveWebViewTarget(tabID, nil)
+		svc.SyncSurfaceMountSeq(a.webLease(pluginID), surfaceID, true, synced, windowID, popout, newWV)
+	}
+}
+
+func (a *app) syncPopoutPanelsForCWD(cleanScope string) {
+	if cleanScope == "" {
+		return
+	}
+	s := &a.App
+	overlaps := func(dir string) bool {
+		if dir == "" {
+			return false
+		}
+		aDir, bDir := filepath.Clean(cleanScope), filepath.Clean(dir)
+		if aDir == bDir {
+			return true
+		}
+		if r, err := filepath.Rel(aDir, bDir); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return true
+		}
+		if r, err := filepath.Rel(bDir, aDir); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return true
+		}
+		return false
+	}
+	for _, ref := range deskwin.PopoutTabRefs(&a.desktop.windows) {
+		if ref.Owner.SessionID == s.CurrentID {
+			continue
+		}
+		switch state.PanelTabKind(ref.Kind) {
+		case state.PanelFiles:
+			if cwd := s.SessionCWD(ref.Owner.SessionID); overlaps(cwd) {
+				var extra []string
+				if proj := s.ProjectForSession(ref.Owner.SessionID); proj != nil {
+					extra = proj.ExtraFolders()
+				}
+				panelfiles.RebindTab(s, &a.panels.files, ref.ID, cwd, extra, true)
+			}
+		case state.PanelGit:
+			if cwd := s.SessionCWD(ref.Owner.SessionID); overlaps(cwd) {
+				panelgit.RefreshTab(s, &a.panels.git, ref.ID, cwd, true)
+			}
+		case state.PanelPreview:
+			panelpreview.RefreshTabIfChanged(s, &a.panels.preview, ref.ID)
 		}
 	}
 }
@@ -163,7 +230,7 @@ func (a *app) setThemeSource(source mygo.ThemeSource) {
 	}
 	a.SavePreferences()
 	a.Signals.Notify(kit.DomainTheme, kit.DomainSettings)
-	deskwin.NotifyPopoutWindows(&a.App)
+	deskwin.NotifyPopoutWindowsWithHost(&a.App, &a.desktop.windows)
 }
 
 // setWindowVibrancy 切换窗口毛玻璃并落盘偏好；底层窗口经 setVibrancy 钩子同步系统材质。

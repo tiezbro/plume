@@ -48,6 +48,7 @@ func TestPanelStartEndToEndHarvestingAndCenteredWideRender(t *testing.T) {
 	)
 
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-1",
 		Prefs:     state.Preferences{PanelWidth: 760},
 		Sessions: []session.Summary{
@@ -96,12 +97,6 @@ func TestPanelStartEndToEndHarvestingAndCenteredWideRender(t *testing.T) {
 				},
 			},
 		},
-		Panels: state.PanelHostState{
-			PanelOpen:        true,
-			PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelStart}},
-			ActivePanelTabID: 1,
-			NextPanelTabID:   1,
-		},
 		RT: &state.Runtime{
 			Ext: &state.ExtensionHub{
 				Wakeups: wakesMgr,
@@ -114,16 +109,15 @@ func TestPanelStartEndToEndHarvestingAndCenteredWideRender(t *testing.T) {
 	}
 
 	h := &Host{
-		SyncCurrentSessionPanelPersistence: func() {},
-		PopoutPanelTab:                     func(int) {},
-		OpenFilePreview:                    func(p string) { openedFile = p },
-		OpenURL:                            func(u, _ string, _ bool) error { openedURL = u; return nil },
-		OpenPlanPanel:                      func(_, _, title, _, _ string) { openedPlan = title },
-		OpenImagesLightbox:                 func(imgs []llm.Content, _ int) { openedImages = len(imgs) },
-		OpenPullRequest:                    func(key string) { openedPR = key },
-		OpenSubagentTask:                   func(_, tid string) { openedSub = tid },
-		OpenSideChatSession:                func(_, sid string) { openedSide = sid },
-		OpenPreviewArtifact:                func(_, id string) { openedPrev = id },
+		PopoutPanelTab:      func(int) {},
+		OpenFilePreview:     func(p string) { openedFile = p },
+		OpenURL:             func(u, _ string, _ bool) error { openedURL = u; return nil },
+		OpenPlanPanel:       func(_, _, title, _, _ string) { openedPlan = title },
+		OpenImagesLightbox:  func(imgs []llm.Content, _ int) { openedImages = len(imgs) },
+		OpenPullRequest:     func(key string) { openedPR = key },
+		OpenSubagentTask:    func(_, tid string) { openedSub = tid },
+		OpenSideChatSession: func(_, sid string) { openedSide = sid },
+		OpenPreviewArtifact: func(_, id string) { openedPrev = id },
 		CollectStartPanePlugins: func(_, _ string, _ locales.Messages) state.StartPanePluginSnapshot {
 			return state.StartPanePluginSnapshot{
 				PullRequests:     []state.StartPanePRItem{{Key: "acc::org/plume#12", Number: 12, Title: "Center start pane", Repo: "org/plume", State: "open", CheckState: "success", SameRepo: true}},
@@ -133,6 +127,10 @@ func TestPanelStartEndToEndHarvestingAndCenteredWideRender(t *testing.T) {
 				RailPages:        []state.StartPaneRailPageItem{{ID: "gallery", Title: "画廊", Icon: icons.FileImage}},
 			}
 		},
+	}
+	ctrl := NewController(a, h)
+	if _, ok := ctrl.Open(OpenRequest{Kind: state.PanelStart, OpenPanel: true}); !ok {
+		t.Fatal("打开开始页失败")
 	}
 
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
@@ -224,11 +222,11 @@ func TestPanelStartEndToEndHarvestingAndCenteredWideRender(t *testing.T) {
 	}
 	tester.Frame()
 	tester.Frame()
-	if !a.Panels.StartPane.CustomizeMenuOpen {
+	if !ctrl.StartPane().CustomizeMenuOpen {
 		t.Fatal("点击 ⋮ 后自定义分区菜单应展开")
 	}
-	if !PanelConsumesEscape(a) {
-		t.Fatal("自定义分区菜单展开时 PanelConsumesEscape 应返回 true")
+	if !PanelConsumesEscapeWithHost(a, h) {
+		t.Fatal("自定义分区菜单展开时 PanelConsumesEscapeWithHost 应返回 true")
 	}
 	lbl := startpane.LabelsFor("zh-Hans")
 	if err := tester.Click(lbl.ToggleSectionAria(lbl.SectionTitle(startpane.SectionSkillsUsed))); err != nil {
@@ -246,20 +244,16 @@ func TestPanelStartEndToEndHarvestingAndCenteredWideRender(t *testing.T) {
 
 func TestPanelAddMenuPopoverAndScrollWheelFilter(t *testing.T) {
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-menu",
 		Prefs:     state.Preferences{PanelWidth: 420},
 		Sessions:  []session.Summary{{ID: "sess-menu", Title: "菜单测试"}},
-		Panels: state.PanelHostState{
-			PanelOpen:        true,
-			PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelFiles}},
-			ActivePanelTabID: 1,
-			NextPanelTabID:   1,
-		},
-		RT: &state.Runtime{},
+		RT:        &state.Runtime{},
 	}
-	h := &Host{
-		SyncCurrentSessionPanelPersistence: func() {},
-		PopoutPanelTab:                     func(int) {},
+	h := &Host{PopoutPanelTab: func(int) {}}
+	ctrl := NewController(a, h)
+	if _, ok := ctrl.Open(OpenRequest{Kind: state.PanelFiles, OpenPanel: true}); !ok {
+		t.Fatal("打开初始文件标签失败")
 	}
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	p.Reduced = true
@@ -284,13 +278,13 @@ func TestPanelAddMenuPopoverAndScrollWheelFilter(t *testing.T) {
 	}
 	tester.Frame()
 	tester.Frame()
-	if cur := a.ActivePanelTab(); cur == nil || cur.Kind != state.PanelStart {
-		t.Fatalf("点击 + 按钮应直接新建并激活「开始」新标签页，实际=%+v", cur)
+	if cur, ok := ctrl.ActiveTab(); !ok || cur.Kind != string(state.PanelStart) {
+		t.Fatalf("点击 + 按钮应直接新建并激活「开始」新标签页，实际=%+v ok=%v", cur, ok)
 	}
-	if len(a.Panels.PanelTabs) != 2 {
-		t.Fatalf("点击 + 后应保留原标签并在右侧新增开始标签页，实际 tabs=%d", len(a.Panels.PanelTabs))
+	if snap := ctrl.LayoutSnapshot("sess-menu"); len(snap.Tabs) != 2 {
+		t.Fatalf("点击 + 后应保留原标签并在右侧新增开始标签页，实际 tabs=%d", len(snap.Tabs))
 	}
-	if !a.Panels.StartPane.QueryHandle.Valid() || !a.Panels.StartPane.QueryHandle.Focused() {
+	if !ctrl.StartPane().QueryHandle.Valid() || !ctrl.StartPane().QueryHandle.Focused() {
 		t.Fatalf("点击 + 打开开始新标签页后顶部搜索框应自动获得焦点")
 	}
 
@@ -299,18 +293,18 @@ func TestPanelAddMenuPopoverAndScrollWheelFilter(t *testing.T) {
 		t.Fatalf("在开始页点击后台任务失败: %v", err)
 	}
 	tester.Frame()
-	if cur := a.ActivePanelTab(); cur == nil || cur.Kind != state.PanelTasks {
-		t.Fatalf("点击后台任务应切换至后台任务面板，实际=%+v", cur)
+	if cur, ok := ctrl.ActiveTab(); !ok || cur.Kind != string(state.PanelTasks) {
+		t.Fatalf("点击后台任务应切换至后台任务面板，实际=%+v ok=%v", cur, ok)
 	}
-	if len(a.Panels.PanelTabs) != 2 {
-		t.Fatalf("选中具体面板后应原地替换当前开始页，实际 tabs=%d", len(a.Panels.PanelTabs))
+	if snap := ctrl.LayoutSnapshot("sess-menu"); len(snap.Tabs) != 2 {
+		t.Fatalf("选中具体面板后应原地替换当前开始页，实际 tabs=%d", len(snap.Tabs))
 	}
 
 	// 验证 HandlePanelTabScrollInput 过滤 Ctrl/Shift 滚轮。
-	if HandlePanelTabScrollInput(a, ui.ScrollEvent{DY: 90, Mods: ui.Ctrl}, false) {
+	if HandlePanelTabScrollInput(a, h, ui.ScrollEvent{DY: 90, Mods: ui.Ctrl}, false) {
 		t.Fatal("Ctrl+滚轮应放行缩放，不应被标签条消费")
 	}
-	if HandlePanelTabScrollInput(a, ui.ScrollEvent{DY: 90, Mods: ui.Shift}, false) {
+	if HandlePanelTabScrollInput(a, h, ui.ScrollEvent{DY: 90, Mods: ui.Shift}, false) {
 		t.Fatal("Shift+滚轮应放行原生横滚，不应重复消费")
 	}
 	assertNoReactiveIssues(t, tester)
@@ -334,19 +328,20 @@ func TestStartPaneHarvestCacheHitAndSessionSwitchGenInvalidation(t *testing.T) {
 			},
 		},
 	}
+	var sp state.StartPaneState
 	var cache startpane.HarvestCache
-	a.Panels.StartPane.SyncSession("sess-1")
-	gen1 := a.Panels.StartPane.CacheGen
+	sp.SyncSession("sess-1")
+	gen1 := sp.CacheGen
 	if gen1 == 0 {
 		t.Fatalf("首次 SyncSession(sess-1) 后 CacheGen 应递增为非零，got=%d", gen1)
 	}
 
-	sec1 := startpane.CollectAllSections(a, &cache, "sess-1", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
-	if a.Panels.StartPane.CacheSessionID != "sess-1" || a.Panels.StartPane.CacheSignature == "" {
-		t.Fatalf("首次采集后应写回签名：sid=%q sig=%q", a.Panels.StartPane.CacheSessionID, a.Panels.StartPane.CacheSignature)
+	sec1 := startpane.CollectAllSections(a, &sp, &cache, "sess-1", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
+	if sp.CacheSessionID != "sess-1" || sp.CacheSignature == "" {
+		t.Fatalf("首次采集后应写回签名：sid=%q sig=%q", sp.CacheSessionID, sp.CacheSignature)
 	}
 	// 同会话同签名再次采集应直接命中 HarvestCache。
-	sec1Again := startpane.CollectAllSections(a, &cache, "sess-1", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
+	sec1Again := startpane.CollectAllSections(a, &sp, &cache, "sess-1", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
 	var links1, links1Again []startpane.SectionItem
 	for _, s := range sec1 {
 		if s.ID == startpane.SectionLinks {
@@ -363,12 +358,12 @@ func TestStartPaneHarvestCacheHitAndSessionSwitchGenInvalidation(t *testing.T) {
 	}
 
 	// 切换会话应递增 CacheGen 并清空签名，触发 HarvestCache 自动失效重建。
-	a.Panels.StartPane.SyncSession("sess-2")
-	if a.Panels.StartPane.CacheGen != gen1+1 || a.Panels.StartPane.CacheSessionID != "" || a.Panels.StartPane.CacheSignature != "" {
+	sp.SyncSession("sess-2")
+	if sp.CacheGen != gen1+1 || sp.CacheSessionID != "" || sp.CacheSignature != "" {
 		t.Fatalf("切会话后应递增 CacheGen 并清空旧签名：gen=%d->%d sid=%q sig=%q",
-			gen1, a.Panels.StartPane.CacheGen, a.Panels.StartPane.CacheSessionID, a.Panels.StartPane.CacheSignature)
+			gen1, sp.CacheGen, sp.CacheSessionID, sp.CacheSignature)
 	}
-	sec2 := startpane.CollectAllSections(a, &cache, "sess-2", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
+	sec2 := startpane.CollectAllSections(a, &sp, &cache, "sess-2", "/repo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{})
 	var links2 []startpane.SectionItem
 	for _, s := range sec2 {
 		if s.ID == startpane.SectionLinks {

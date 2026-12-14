@@ -12,6 +12,7 @@ import (
 	"plume/internal/app/desktop/overlays"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
@@ -71,10 +72,10 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 			SessionTitleByID: func(string) string { return "会话 A" },
 		},
 		PanelPopoutMetaHost: PanelPopoutMetaHost{
-			PanelTabIcon:         func(*state.PanelTab) *ui.SVG { return icons.Folder },
-			PanelTabLabel:        func(*state.PanelTab, locales.Messages) string { return "文件" },
-			PanelTabHasGitDialog: func(*state.PanelTab) bool { return false },
-			BuildSinglePanelTabContent: func(*state.WindowScope, *state.PanelTab, float32) {
+			PanelTabIcon:         func(statewf.PanelTabRef) *ui.SVG { return icons.Folder },
+			PanelTabLabel:        func(statewf.PanelTabRef, locales.Messages) string { return "文件" },
+			PanelTabHasGitDialog: func(int) bool { return false },
+			BuildSinglePanelTabContent: func(*state.WindowScope, statewf.PanelTabRef, float32) {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 			},
 		},
@@ -97,7 +98,7 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 	// 场景 2：挂载前入队（聚焦会话窗尚未执行 view 挂载）-> 挂载后在副窗消费 1 次，主窗 0 条。
 	swWin := &t1FakePopoutWin{focused: true}
 	sw := &state.SessionPopoutWindow{SessionID: "sess-a", Win: swWin}
-	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-a": sw}
+	a.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-a": sw}
 
 	preCloseCount := 0
 	a.PushToast(ui.Toast{
@@ -181,18 +182,29 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 
 	// 场景 5：独立面板窗挂载后投递 + 投递后下一帧前关窗回投主窗 + 关闭后到达的过期 OnClose 回调被窗口生命周期拦截。
 	pwWin := &t1FakePopoutWin{focused: true}
-	pw := &state.PanelPopoutWindow{
-		Id:             42,
-		OwnerSessionID: "sess-a",
-		Tab:            &state.PanelTab{Id: 1, Kind: state.PanelFiles},
-		Win:            pwWin,
+	pw := &PanelPopoutWindow{
+		ID:       42,
+		WindowID: state.PanelWindowID(42),
+		TabRef: statewf.PanelTabRef{
+			ID:    1,
+			Kind:  string(state.PanelFiles),
+			Owner: statewf.PanelOwnerKey{WindowID: state.PanelWindowID(42), SessionID: "sess-a"},
+		},
+		Win: pwWin,
 	}
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pw}
+	h.panelWindows = []*PanelPopoutWindow{pw}
 	pwTT := ui.NewTester(func() { v.buildPanelWindowView(pw) }, 640, 360)
 	pwTT.Frame()
 
 	staleClose := 0
-	a.PushToast(ui.Toast{ID: "stale-panel-toast", Title: "面板旧提示", Type: "info", OnClose: func() { staleClose++ }})
+	if !PushToastToFocusedPanelWindow(a, h, ui.Toast{
+		ID:      "stale-panel-toast",
+		Title:   "面板旧提示",
+		Type:    "info",
+		OnClose: func() { staleClose++ },
+	}) {
+		t.Fatal("获焦面板窗应接管 PushToastToFocusedPanelWindow 路由")
+	}
 	// 捕获包装后的 OnClose 模拟关窗后迟到的过期回调。
 	if len(pw.PendingToasts) != 1 || pw.PendingToasts[0].OnClose == nil {
 		t.Fatalf("面板窗入队应带有生命周期包装后的 OnClose：pending=%+v", pw.PendingToasts)
@@ -206,7 +218,14 @@ func TestT1PopoutToastOwnershipLifecycleAllCases(t *testing.T) {
 
 	// 再向面板窗投递一条提示并在下一帧消费前立即关闭面板窗，验证完整回投主窗且旧窗口残余帧不消费。
 	panelHandoffClose := 0
-	a.PushToast(ui.Toast{ID: "panel-handoff", Title: "面板回投主窗", Type: "warning", OnClose: func() { panelHandoffClose++ }})
+	if !PushToastToFocusedPanelWindow(a, h, ui.Toast{
+		ID:      "panel-handoff",
+		Title:   "面板回投主窗",
+		Type:    "warning",
+		OnClose: func() { panelHandoffClose++ },
+	}) {
+		t.Fatal("获焦面板窗应接管回投测试提示")
+	}
 	v.closePanelWindow(pw, true)
 	pwTT.Frame()
 	if pwTT.HasText("面板回投主窗") {

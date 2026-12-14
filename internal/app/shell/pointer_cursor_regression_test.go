@@ -16,9 +16,7 @@ import (
 
 func TestPointerPreferenceSwitchAndResetUpdateMountedApplication(t *testing.T) {
 	h := newHarness(t)
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 1, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 1
+	h.setPanelOpen(true)
 	h.app.Signals.Notify()
 	h.settle()
 	rootRuns := h.viewRuns

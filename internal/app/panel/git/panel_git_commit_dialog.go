@@ -12,7 +12,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/workspace/gitutil"
@@ -24,7 +23,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) openGitCommitDialog(st *state.GitPanelState, stagedCount, unstagedCount int) {
+func (a *view) openGitCommitDialog(st *TabState, stagedCount, unstagedCount int) {
 	if st == nil {
 		return
 	}
@@ -37,8 +36,8 @@ func (a *view) openGitCommitDialog(st *state.GitPanelState, stagedCount, unstage
 	a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
 }
 
-func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
-	if st == nil || st.Busy || st.CommitAction != "" || !st.Status.IsRepo || st.Status.Root == "" {
+func (a *view) submitGitCommitDialog(st *TabState, pushAfter bool) {
+	if st == nil || st.disposed || st.Busy || st.CommitAction != "" || !st.Status.IsRepo || st.Status.Root == "" {
 		return
 	}
 	createNew := st.CommitTargetNew
@@ -78,13 +77,19 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 	if rt != nil {
 		ag = rt.Agent
 	}
-	run := func(async bool) {
+	run := func(dispatch func(func())) {
 		runUI := func(fn func()) {
-			if async {
-				rt.Dispatch(fn)
+			guarded := func() {
+				if st.disposed {
+					return
+				}
+				fn()
+			}
+			if dispatch != nil {
+				dispatch(guarded)
 				return
 			}
-			fn()
+			guarded()
 		}
 		ctx := context.Background()
 		var err error
@@ -112,9 +117,7 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 						a.pushToast(ui.Toast{Title: locales.EnvGitGenerateFailed(), Description: desc, Type: "error"})
 						a.refreshGitPanel(st)
 						a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-						if a.host.WindowSyncer != nil {
-							a.host.WindowSyncer.NotifyPopoutWindows()
-						}
+						a.notifyPopoutWindows()
 					})
 					return
 				}
@@ -134,9 +137,7 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 				a.pushToast(ui.Toast{Title: locales.GitMutationFailedToast(opLabel, err.Error()), Type: "error"})
 				a.refreshGitPanel(st)
 				a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
-				}
+				a.notifyPopoutWindows()
 				return
 			}
 			st.CommitMsg = ""
@@ -149,16 +150,15 @@ func (a *view) submitGitCommitDialog(st *state.GitPanelState, pushAfter bool) {
 				a.runGitRemoteSync(st, "push", locales.GitPush(), gitutil.Push)
 			}
 			a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			a.notifyPopoutWindows()
 		})
 	}
-	if rt == nil || !rt.HasDispatch() {
-		run(false)
+	dispatch := rt.DispatchFn()
+	if dispatch == nil {
+		run(nil)
 		return
 	}
-	rt.Spawn(func() { run(true) })
+	rt.Spawn(func() { run(dispatch) })
 }
 
 type commitDialogSnap struct {
@@ -168,7 +168,7 @@ type commitDialogSnap struct {
 	canPush, publish                     bool
 }
 
-func (a *view) buildGitCommitDialog(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitCommitDialog(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
 	msgSig, newBrSig := ui.NewSignal(st.CommitMsg), ui.NewSignal(st.CommitNewBranch)
 	overlayRev, panelRev := a.signals.Signal(kit.DomainOverlays), a.signals.Signal(kit.DomainPanel)

@@ -258,7 +258,7 @@ func TestOverviewCardAndWideTaskPlanFullInteractionAnd2xVisuals(t *testing.T) {
 			}
 			h.tester.MoveTo(ui.Point{X: 12, Y: 12})
 			h.settle()
-			if !h.app.Panels.PanelOpen {
+			if !h.app.panelCtrl.IsPanelOpen() {
 				t.Fatalf("[%s] 点击「详情」应打开右侧计划详情面板", tc.name)
 			}
 			if h.app.MainWindow().EnvCard.RightPlanDocked {

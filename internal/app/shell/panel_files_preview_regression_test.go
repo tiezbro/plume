@@ -4,6 +4,7 @@ package shell
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -14,11 +15,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	deskwin "plume/internal/app/desktop/windows"
 	panelfiles "plume/internal/app/panel/files"
+	panelframe "plume/internal/app/panel/frame"
 	panelpreview "plume/internal/app/panel/preview"
 	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
 )
@@ -42,7 +43,7 @@ func TestFilesPanelExtraRootCreateAndScopeSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st := &state.FilesPanelState{RootPath: mainDir, ExtraRoots: []string{extraDir}}
+	st := &panelfiles.TabState{RootPath: mainDir, ExtraRoots: []string{extraDir}}
 
 	// 1. 支持向额外源目录新建文件与新建文件夹（BUG-7 回归）。
 	st.CreatingFile = true
@@ -95,7 +96,7 @@ func TestFilesPanelRenameCopyConflictAtomicRestoreAndDelete(t *testing.T) {
 	if err := os.WriteFile(srcFile, []byte("v1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st := &state.FilesPanelState{RootPath: root}
+	st := &panelfiles.TabState{RootPath: root}
 
 	// 打开预览标签，验证行内改名联动更新预览路径。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, srcFile)
@@ -107,8 +108,8 @@ func TestFilesPanelRenameCopyConflictAtomicRestoreAndDelete(t *testing.T) {
 		t.Fatalf("行内改名失败：%v", err)
 	}
 	foundRenamed := false
-	for _, tab := range h.app.Panels.PanelTabs {
-		if tab.Kind == state.PanelPreview && tab.Preview != nil && filepath.Clean(tab.Preview.Path) == filepath.Clean(renamed) {
+	for _, tab := range h.panelTabs() {
+		if tab.Kind == string(state.PanelPreview) && filepath.Clean(h.panelTabTooltip(tab)) == filepath.Clean(renamed) {
 			foundRenamed = true
 		}
 	}
@@ -183,8 +184,8 @@ func TestFilesPanelRenameCopyConflictAtomicRestoreAndDelete(t *testing.T) {
 	if _, err := os.Stat(renamed); !os.IsNotExist(err) {
 		t.Fatalf("确认永久删除后文件应消失：err=%v", err)
 	}
-	for _, tab := range h.app.Panels.PanelTabs {
-		if tab.Kind == state.PanelPreview && tab.Preview != nil && filepath.Clean(tab.Preview.Path) == filepath.Clean(renamed) {
+	for _, tab := range h.panelTabs() {
+		if tab.Kind == string(state.PanelPreview) && filepath.Clean(h.panelTabTooltip(tab)) == filepath.Clean(renamed) {
 			t.Fatal("永久删除文件后应自动关闭对应已打开预览标签")
 		}
 	}
@@ -239,39 +240,70 @@ func TestPreviewSafePathDocumentMarkdownAudioAndPersistence(t *testing.T) {
 	}
 
 	// 2. Markdown 文件预览使用文档专用选项，不注册对话文件签（CodeLink / LinkIcon 均为 nil）。
+	m := locales.In("zh-Hans")
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, outsideFile)
 	h.applyUntil("Markdown 预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewMarkdown
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeMarkdown
 	})
 	h.settle()
-	mdTab := h.app.ActivePanelTab()
-	if mdTab.Preview.Md.CodeLink != nil || mdTab.Preview.Md.LinkIcon != nil {
+	mdTab, _ := h.activePanelTab()
+	mdSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, mdTab.ID)
+	if mdSnap.HasCodeLink || mdSnap.HasLinkIcon {
 		t.Fatal("文件面板 Markdown 预览不得注册对话文件签（CodeLink/LinkIcon 应为 nil）")
 	}
 
 	// 3. 预览标签持久化并恢复滚动位置、Markdown 源码态与换行态。
-	mdTab.Preview.ShowSource = true
-	mdTab.Preview.Wrap = false
-	kit.EnsureScroll(&mdTab.Preview.ScrollState).ScrollTo(0, 148)
-	if mdTab.Preview.Ed != nil {
-		mdTab.Preview.Ed.SetScrollY(148)
+	if err := h.tester.Click(m.PreviewMarkdownToggleLabel(m.PreviewMarkdownSource())); err != nil {
+		t.Fatalf("点击切换 Markdown 源码模式失败：%v", err)
 	}
-	h.tester.Frame()
-	saved := deskwin.PanelStateForSave(&h.app.App, true, 420, h.app.Panels.PanelTabs, mdTab.Id)
-	if len(saved.Tabs) != 1 || !saved.Tabs[0].ShowSource || saved.Tabs[0].Wrap == nil || *saved.Tabs[0].Wrap != false || saved.Tabs[0].ScrollY < 140 {
-		t.Fatalf("预览持久化应保存 showSource/wrap/scrollY，got=%+v", saved.Tabs)
+	h.settle()
+	if err := h.tester.Click(m.PreviewWrapLabel()); err != nil {
+		t.Fatalf("点击关闭代码自动换行失败：%v", err)
 	}
-	h.app.Prefs.PanelSessions = map[string]state.SavedPanelState{"s-restore": saved}
-	h.app.Panels.SessionPanels = map[string]*state.SessionPanelState{}
-	deskwin.RestoreSessionPanelState(&h.app.App, &h.app.desktop.windows, "s-restore")
+	h.settle()
+	pr := h.panelRect()
+	for range 8 {
+		snap, _ := panelpreview.InspectTab(&h.app.panels.preview, mdTab.ID)
+		if snap.ScrollY >= 148 {
+			break
+		}
+		h.tester.Scroll(ui.Point{X: pr.X + pr.W*0.5, Y: pr.Y + pr.H*0.5}, 0, 120)
+		h.tester.Frame()
+	}
+	h.settle()
+	h.app.panelCtrl.PersistScope(h.app.CurrentID)
+	saved := h.app.Prefs.PanelSessions[h.app.CurrentID]
+	var savedBlob struct {
+		FilePath   string  `json:"filePath"`
+		ScrollY    float32 `json:"scrollY"`
+		ShowSource bool    `json:"showSource"`
+		Wrap       *bool   `json:"wrap"`
+	}
+	if len(saved.Tabs) != 1 || json.Unmarshal(saved.Tabs[0].RestoreBlob, &savedBlob) != nil ||
+		!savedBlob.ShowSource || savedBlob.Wrap == nil || *savedBlob.Wrap || savedBlob.ScrollY < 140 {
+		t.Fatalf("预览持久化应保存 showSource/wrap/scrollY，saved=%+v blob=%+v", saved.Tabs, savedBlob)
+	}
+	h.app.Prefs.PanelSessions["s-restore"] = saved
+	h.app.CurrentID = "s-restore"
+	h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "s-restore"})
 	h.applyUntil("恢复预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewMarkdown
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeMarkdown
 	})
-	restored := h.app.ActivePanelTab().Preview
-	if !restored.ShowSource || restored.Wrap {
-		t.Fatalf("恢复后 showSource/wrap 状态不符：showSource=%v wrap=%v", restored.ShowSource, restored.Wrap)
+	h.settle()
+	restoredTab, _ := h.activePanelTab()
+	restoredSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, restoredTab.ID)
+	if !restoredSnap.ShowSource || restoredSnap.Wrap {
+		t.Fatalf("恢复后 showSource/wrap 状态不符：showSource=%v wrap=%v", restoredSnap.ShowSource, restoredSnap.Wrap)
 	}
 
 	// 4. 纯音频预览走 mygo/audio 流式解码并在关闭标签时安全清理句柄。
@@ -279,16 +311,25 @@ func TestPreviewSafePathDocumentMarkdownAudioAndPersistence(t *testing.T) {
 	writeMinimalWAV(t, wavPath)
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, wavPath)
 	h.applyUntil("音频预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewAudio
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(wavPath) {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeAudio
 	})
-	audioTab := h.app.ActivePanelTab()
-	if audioTab.Preview.AudioPlayer == nil {
+	audioTab, ok := h.activePanelTab()
+	if !ok {
+		t.Fatal("应存在激活音频预览标签")
+	}
+	audioSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, audioTab.ID)
+	if !audioSnap.HasAudioPlayer {
 		t.Fatal("合法 WAV 应成功打开 audio.Player")
 	}
-	audioTab.Preview.CleanupMedia()
-	if audioTab.Preview.AudioPlayer != nil || audioTab.Preview.AudioFile != nil {
-		t.Fatal("cleanupMedia 应清空并关闭 audioPlayer 与 audioFile")
+	panelframe.ForceClosePanelTab(&h.app.App, &h.app.panels.frame, audioTab.ID)
+	h.settle()
+	if afterAudio, exists := panelpreview.InspectTab(&h.app.panels.preview, audioTab.ID); exists || afterAudio.HasAudioPlayer || afterAudio.HasAudioFile {
+		t.Fatalf("关闭音频预览标签后应释放并清空 audioPlayer 与 audioFile：exists=%v snap=%+v", exists, afterAudio)
 	}
 	_ = ui.KeyEnter
 }
@@ -300,7 +341,7 @@ func TestFileTreeCaseOnlyRenameAllowed(t *testing.T) {
 	if err := os.WriteFile(orig, []byte("case-test"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st := &state.FilesPanelState{RootPath: root}
+	st := &panelfiles.TabState{RootPath: root}
 	panelfiles.StartFilesRename(&h.app.App, &h.app.panels.files, st, orig)
 	st.RenameDraft = "README.txt"
 	panelfiles.CommitFilesRename(&h.app.App, &h.app.panels.files, st)
@@ -324,10 +365,10 @@ func TestFileTreeDragDownwardIntoSubdirWorks(t *testing.T) {
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	st := &state.FilesPanelState{RootPath: root, DragActivePath: topFile, DragSourcePaths: []string{topFile}}
+	st := &panelfiles.TabState{RootPath: root, DragActivePath: topFile, DragSourcePaths: []string{topFile}}
 	rows := []panelfiles.FlatFileRow{
-		{Key: "node:" + topFile, Kind: panelfiles.FlatFileNode, Node: &state.FileTreeNode{Path: topFile, Name: "a_top.txt", IsDir: false}},
-		{Key: "node:" + subDir, Kind: panelfiles.FlatFileNode, Node: &state.FileTreeNode{Path: subDir, Name: "z_sub", IsDir: true}},
+		{Key: "node:" + topFile, Kind: panelfiles.FlatFileNode, Node: &panelfiles.FileTreeNode{Path: topFile, Name: "a_top.txt", IsDir: false}},
+		{Key: "node:" + subDir, Kind: panelfiles.FlatFileNode, Node: &panelfiles.FileTreeNode{Path: subDir, Name: "z_sub", IsDir: true}},
 	}
 	frameRects := map[string]ui.Rect{
 		topFile: {X: 10, Y: 40, W: 220, H: 26},
@@ -374,7 +415,7 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString("LOG-HEAD-START\n")
 	line := "2026-12-04 INFO 模拟高吞吐服务运行日志记录内容。\n"
-	for sb.Len() < state.MaxPreviewFileBytes+128*1024 {
+	for sb.Len() < panelpreview.MaxPreviewFileBytes+128*1024 {
 		sb.WriteString(line)
 	}
 	sb.WriteString("LOG-TAIL-FINAL\n")
@@ -384,13 +425,18 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, bigLog)
 	h.applyUntil("大日志首段预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewCode && tab.Preview.TextTruncated
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && snap.TextTruncated
 	})
 	h.settle()
-	tab := h.app.ActivePanelTab()
-	if tab.Preview.TextSlice != state.PreviewSliceHead || !strings.Contains(tab.Preview.Text, "LOG-HEAD-START") {
-		t.Fatalf("大日志默认应加载开头片段，slice=%v", tab.Preview.TextSlice)
+	logTab, _ := h.activePanelTab()
+	logSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, logTab.ID)
+	if logSnap.TextSlice != panelpreview.SliceHead || !strings.Contains(logSnap.Text, "LOG-HEAD-START") {
+		t.Fatalf("大日志默认应加载开头片段，slice=%v", logSnap.TextSlice)
 	}
 	if !h.tester.HasText(locales.PreviewLargeTextShowTail()) || !h.tester.HasText(locales.PreviewLargeTextLoadFull()) {
 		t.Fatalf("大日志横幅应显示「查看末尾」和「加载完整文件」，画面上是 %q", h.tester.Texts())
@@ -400,11 +446,12 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 		t.Fatalf("点击「查看末尾」失败：%v", err)
 	}
 	h.applyUntil("大日志尾段预览加载完", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewCode && cur.Preview.TextSlice == state.PreviewSliceTail
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, logTab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && snap.TextSlice == panelpreview.SliceTail
 	})
 	h.settle()
-	if !strings.Contains(h.app.ActivePanelTab().Preview.Text, "LOG-TAIL-FINAL") || !h.tester.HasText(locales.PreviewLargeTextShowHead()) {
+	logSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, logTab.ID)
+	if !strings.Contains(logSnap.Text, "LOG-TAIL-FINAL") || !h.tester.HasText(locales.PreviewLargeTextShowHead()) {
 		t.Fatalf("切换末尾模式后应展示末尾内容和「查看开头」，画面上是 %q", h.tester.Texts())
 	}
 
@@ -422,9 +469,9 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 		t.Fatalf("点击顶栏刷新按钮失败：%v", err)
 	}
 	h.applyUntil("末尾模式刷新加载完", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewCode &&
-			cur.Preview.TextSlice == state.PreviewSliceTail && strings.Contains(cur.Preview.Text, "LOG-TAIL-REFRESHED")
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, logTab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode &&
+			snap.TextSlice == panelpreview.SliceTail && strings.Contains(snap.Text, "LOG-TAIL-REFRESHED")
 	})
 	h.settle()
 
@@ -432,11 +479,12 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 		t.Fatalf("点击「加载完整文件」失败：%v", err)
 	}
 	h.applyUntil("大日志完整加载完成", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewCode && !cur.Preview.TextTruncated
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, logTab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && !snap.TextTruncated
 	})
 	h.settle()
-	if !strings.Contains(h.app.ActivePanelTab().Preview.Text, "LOG-HEAD-START") || !strings.Contains(h.app.ActivePanelTab().Preview.Text, "LOG-TAIL-REFRESHED") {
+	logSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, logTab.ID)
+	if !strings.Contains(logSnap.Text, "LOG-HEAD-START") || !strings.Contains(logSnap.Text, "LOG-TAIL-REFRESHED") {
 		t.Fatal("完整加载后应同时包含文件开头与最新末尾")
 	}
 
@@ -447,20 +495,26 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, bigMD)
 	h.applyUntil("大 Markdown 源码窗口加载完", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewCode && cur.Preview.TextTruncated
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && snap.TextTruncated
 	})
 	h.settle()
+	mdBigTab, _ := h.activePanelTab()
 	if err := h.tester.Click(locales.PreviewLargeTextLoadFull()); err != nil {
 		t.Fatalf("点击大 Markdown「加载完整文件」失败：%v", err)
 	}
 	h.applyUntil("大 Markdown 全量源码加载完", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewCode && !cur.Preview.TextTruncated
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, mdBigTab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && !snap.TextTruncated
 	})
 	h.settle()
-	if h.app.ActivePanelTab().Preview.Mode != state.PreviewCode {
-		t.Fatalf("超过 4 MiB 的 Markdown 完整加载后仍应保持 previewCode 源码模式，实际=%v", h.app.ActivePanelTab().Preview.Mode)
+	mdBigSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, mdBigTab.ID)
+	if mdBigSnap.Mode != panelpreview.ModeCode {
+		t.Fatalf("超过 4 MiB 的 Markdown 完整加载后仍应保持 ModeCode 源码模式，实际=%v", mdBigSnap.Mode)
 	}
 
 	// 3. 高分辨率大图降采样渲染，保留原图尺寸并显示「已缩放预览」。
@@ -476,14 +530,19 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, bigImg)
 	h.applyUntil("高分大图降采样加载完", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewImage
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeImage
 	})
 	h.settle()
-	imgSt := h.app.ActivePanelTab().Preview
-	bw, bh := imgSt.Bitmap.Size()
-	if !imgSt.ImgScaled || imgSt.ImgW != 3200 || imgSt.ImgH != 1600 || bw > 2400 || bh > 2400 {
-		t.Fatalf("高分大图应降采样到 ≤2400 并保留原图尺寸 3200x1600，got scaled=%v orig=%dx%d bmp=%dx%d", imgSt.ImgScaled, imgSt.ImgW, imgSt.ImgH, bw, bh)
+	imgTab, _ := h.activePanelTab()
+	imgSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, imgTab.ID)
+	if !imgSnap.ImgScaled || imgSnap.ImgW != 3200 || imgSnap.ImgH != 1600 || !imgSnap.HasBitmap || imgSnap.BitmapW > 2400 || imgSnap.BitmapH > 2400 {
+		t.Fatalf("高分大图应降采样到 ≤2400 并保留原图尺寸 3200x1600，got scaled=%v orig=%dx%d bmp=%dx%d",
+			imgSnap.ImgScaled, imgSnap.ImgW, imgSnap.ImgH, imgSnap.BitmapW, imgSnap.BitmapH)
 	}
 	if !h.tester.HasText(locales.PreviewImageScaledMeta(3200, 1600)) {
 		t.Fatalf("高分大图底部应显示原图尺寸与已缩放标注，画面上是 %q", h.tester.Texts())
@@ -496,12 +555,18 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, brokenJPG)
 	h.applyUntil("损坏图片进入回退态", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewBinary
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeBinary
 	})
 	h.settle()
-	if h.app.ActivePanelTab().Preview.FallbackReason != state.PreviewFallbackImageDecodeFailed {
-		t.Fatalf("损坏图片应设置 FallbackReason=ImageDecodeFailed，实际=%v", h.app.ActivePanelTab().Preview.FallbackReason)
+	brokenTab, _ := h.activePanelTab()
+	brokenSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, brokenTab.ID)
+	if brokenSnap.FallbackReason != panelpreview.FallbackImageDecodeFailed {
+		t.Fatalf("损坏图片应设置 FallbackReason=FallbackImageDecodeFailed，实际=%v", brokenSnap.FallbackReason)
 	}
 	if !h.tester.HasText("无法解码此图片") || h.tester.HasText("不支持文本内嵌预览") {
 		t.Fatalf("损坏图片不应误报文本内嵌预览提示，画面上是 %q", h.tester.Texts())
@@ -514,11 +579,17 @@ func TestPreviewLargeFilesAndFallbackCategories(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, binFile)
 	h.applyUntil("二进制文件进入回退态", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewBinary
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeBinary
 	})
 	h.settle()
-	if h.app.ActivePanelTab().Preview.FallbackReason != state.PreviewFallbackBinary || !h.tester.HasText("二进制文件") {
-		t.Fatalf("二进制文件应准确归类并展示二进制提示，reason=%v texts=%q", h.app.ActivePanelTab().Preview.FallbackReason, h.tester.Texts())
+	binTab, _ := h.activePanelTab()
+	binSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, binTab.ID)
+	if binSnap.FallbackReason != panelpreview.FallbackBinary || !h.tester.HasText("二进制文件") {
+		t.Fatalf("二进制文件应准确归类并展示二进制提示，reason=%v texts=%q", binSnap.FallbackReason, h.tester.Texts())
 	}
 }

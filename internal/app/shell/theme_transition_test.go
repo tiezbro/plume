@@ -156,8 +156,8 @@ func TestRailSkinStudioModalAndThemeTransition(t *testing.T) {
 		t.Fatalf("点击命令面板「换肤工坊」入口失败：%v", err)
 	}
 	h.settle()
-	if !h.app.SkinStudio.DialogOpen || h.app.Panels.PanelOpen {
-		t.Fatalf("打开「换肤工坊」应以弹窗呈现且不展开侧边面板：dialog=%v panel=%v", h.app.SkinStudio.DialogOpen, h.app.Panels.PanelOpen)
+	if !h.app.SkinStudio.DialogOpen || h.app.panelCtrl.IsPanelOpen() {
+		t.Fatalf("打开「换肤工坊」应以弹窗呈现且不展开侧边面板：dialog=%v panel=%v", h.app.SkinStudio.DialogOpen, h.app.panelCtrl.IsPanelOpen())
 	}
 
 	// 采样弹窗内部空白背景像素（标题栏右侧空白区），确认点击弹窗内「深色」触发平滑 Oklab 主题过渡并落定深色。

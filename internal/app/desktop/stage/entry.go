@@ -76,8 +76,10 @@ func (d *dividerDragState) reset() {
 
 // Host 定义主舞台双会话分屏控制器对主壳层的显式回调依赖。
 type Host struct {
+	IsPanelOpen                       func() bool
 	OnPaneFocusChanged                func(sessionID, paneID, cwd string)
 	OnWorkspaceChanged                func()
+	PreserveSplitPanelOpenState       func(prevOpen, enteredSplit bool)
 	RestoreSessionPanelState          func(sessionID string)
 	SaveCurrentSessionPanelState      func()
 	SessionTitleByID                  func(id string) string
@@ -101,7 +103,6 @@ type Controller struct {
 	prefs     *state.Preferences
 	chatSplit *state.ChatSplitState
 	composer  *state.ComposerUIState
-	panels    *state.PanelHostState
 	appHost   *state.HostBridgeState
 
 	mainWindow                        func() *state.WindowScope
@@ -127,9 +128,6 @@ type Controller struct {
 	reduceMotion                      func() bool
 	findSession                       func(id string) (session.Summary, bool)
 	setExtraSessionVisibilityCheck    func(fn func(string) bool)
-	saveCurrentSessionPanelState      func()
-	restoreSessionPanelState          func(sessionID string)
-	preserveSplitPanelOpenState       func(prevOpen, enteredSplit bool)
 	publishPaneFocusChanged           func(sessionID, paneID string)
 
 	host  *Host
@@ -150,7 +148,6 @@ func New(a *state.App, h *Host) *Controller {
 		prefs:                             &a.Prefs,
 		chatSplit:                         &a.ChatSplit,
 		composer:                          &a.Composer,
-		panels:                            &a.Panels,
 		appHost:                           &a.Host,
 		mainWindow:                        a.MainWindow,
 		ensureSplitStage:                  a.EnsureSplitStage,
@@ -176,15 +173,6 @@ func New(a *state.App, h *Host) *Controller {
 		findSession:                       a.FindSession,
 		setExtraSessionVisibilityCheck: func(fn func(string) bool) {
 			deskwin.SetExtraSessionVisibilityCheck(a, fn)
-		},
-		saveCurrentSessionPanelState: func() {
-			deskwin.SaveCurrentSessionPanelState(a)
-		},
-		restoreSessionPanelState: func(sessionID string) {
-			deskwin.RestoreSessionPanelState(a, nil, sessionID)
-		},
-		preserveSplitPanelOpenState: func(prevOpen, enteredSplit bool) {
-			deskwin.PreserveSplitPanelOpenState(a, prevOpen, enteredSplit)
 		},
 		publishPaneFocusChanged: func(sessionID, paneID string) {
 			if host.OnPaneFocusChanged != nil {

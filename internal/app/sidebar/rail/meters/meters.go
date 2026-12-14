@@ -84,7 +84,7 @@ func newView(a *state.App, host *Host) *view {
 			return a.Settings.SettingsOpen || a.SkinStudio.DialogOpen || win.CmdK.Open ||
 				win.Lightbox.Active != nil || win.NotifyOpen || a.SessionList.Menu != nil ||
 				a.Workspace.ProjectMenu != nil || a.SessionList.ProjectSortMenuOpen ||
-				win.HasAnyPanePopoverOpen() || a.Panels.PanelAddMenuOpen
+				win.HasAnyPanePopoverOpen() || (a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen())
 		},
 	}
 }

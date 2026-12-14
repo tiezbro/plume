@@ -21,6 +21,7 @@ import (
 	"plume/internal/core/commands/memory"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/filechanges"
 	"plume/internal/infra/locales"
 )
 
@@ -75,11 +76,14 @@ type TurnOps struct {
 	CancelApproval   func(id string)
 }
 
-// WorkspaceOps 封装 turnhost 刷新工作区文件/Git/预览面板与广播文件变更回调（3 字段）。
+// WorkspaceOps 封装 turnhost 刷新工作区面板、交付审核面板与广播文件变更回调（6 字段）。
 type WorkspaceOps struct {
-	Panels                  state.PanelRefresher
-	SyncOpenPanelsWorkspace func(force bool)
-	OnWorkspaceMutated      func(cwd string, paths ...string)
+	SyncOpenPanelsWorkspace   func(force bool)
+	SyncPopoutPanelsForCWD    func(cleanScope string)
+	SetDeliveryReviewUndoing  func(sessionID, turnKey string, undoing bool)
+	SyncDeliveryReviewSummary func(sessionID, turnKey string, sum filechanges.Summary, undoing bool)
+	NotifyPopoutWindows       func()
+	OnWorkspaceMutated        func(cwd string, paths ...string)
 }
 
 // ExtensionOps 封装 turnhost 对外部插件信任、目录扫描、元数据、卸载与槽位查询的回调（11 字段）。

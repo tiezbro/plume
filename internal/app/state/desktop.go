@@ -2,6 +2,7 @@
 package state
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -10,6 +11,8 @@ import (
 	envview "plume/internal/app/state/environment"
 	"plume/internal/app/state/kit"
 	stateprefs "plume/internal/app/state/prefs"
+	"plume/internal/core/workspace"
+	"plume/internal/infra/locales"
 )
 
 // ModelMenuUIState 封装单个窗格模型选择弹层的开关、检索词、厂商筛选轨、键盘高亮、折叠组与缓存状态（主线程独占）。
@@ -316,4 +319,71 @@ func (a *App) CloseSettings() {
 	a.Settings.SettingsOpen = false
 	a.SyncSettingsSignals()
 	a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+}
+
+// OpenLocalPath 在后台解析实际文件，只在 UI 线程调用系统应用和显示错误。
+func (a *App) OpenLocalPath(path string) {
+	apply := func(target workspace.LocalOpenTarget, err error) {
+		if err == nil {
+			err = a.Host.openTarget(target)
+		}
+		if err != nil {
+			a.PushToast(ui.Toast{Title: fmt.Sprintf("%s：%v", locales.PreviewOpenFailedTitle(), err), Type: "error"})
+		}
+	}
+	dispatch := a.RT.DispatchFn()
+	if dispatch == nil {
+		apply(workspace.ResolveLocalOpen(path))
+		return
+	}
+	a.RT.Spawn(func() {
+		target, err := workspace.ResolveLocalOpen(path)
+		dispatch(func() { apply(target, err) })
+	})
+}
+
+// OpenLocalPathChecked 供需要同步返回错误的宿主回调使用。
+func (h *HostBridgeState) OpenLocalPathChecked(path string) error {
+	target, err := workspace.ResolveLocalOpen(path)
+	if err != nil {
+		return err
+	}
+	return h.openTarget(target)
+}
+
+func (h *HostBridgeState) openTarget(target workspace.LocalOpenTarget) error {
+	if target.Reveal {
+		reveal := h.RevealPathFn
+		if reveal == nil {
+			reveal = mygo.Shell.ShowItemInFolder
+		}
+		reveal(target.Path)
+		return nil
+	}
+	if h.OpenPathFn != nil {
+		return h.OpenPathFn(target.Path)
+	}
+	return mygo.Shell.OpenPath(target.Path)
+}
+
+// ValidateChatWorkspaceRoot 校验用户选定的自定义聊天工作区根目录是否安全合法。
+func (a *App) ValidateChatWorkspaceRoot(raw string) (string, error) {
+	return workspace.ValidateChatWorkspaceRoot(raw, a.DataDir)
+}
+
+// InspectChatWorkspace 检查指定聊天临时工作区的存在状态与用户文件计数。
+func (a *App) InspectChatWorkspace(dir string) workspace.ChatWorkspaceInfo {
+	return workspace.InspectChatWorkspace(dir)
+}
+
+// CleanupChatWorkspaces 在后台协程中安全清理聊天工作区目录（纯值参数，无主线程字段访问）。
+func CleanupChatWorkspaces(configuredRoot, dataDir string, dirs []string, removeNonEmpty bool) {
+	for _, dir := range dirs {
+		if !workspace.IsChatWorkspacePath(configuredRoot, dataDir, dir) {
+			continue
+		}
+		if info := workspace.InspectChatWorkspace(dir); info.Exists && (removeNonEmpty || info.FileCount == 0) {
+			_ = workspace.RemoveChatWorkspace(configuredRoot, dataDir, dir)
+		}
+	}
 }

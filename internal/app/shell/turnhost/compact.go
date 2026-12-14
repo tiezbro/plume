@@ -360,7 +360,7 @@ func isTurnSessionVisible(a *state.App, sid string) bool {
 	if p := a.Composer.Panes.Secondary; p != nil && p.SessionID == sid {
 		return true
 	}
-	return a.Panels.SessionWindows != nil && a.Panels.SessionWindows[sid] != nil
+	return a.SessionWindows != nil && a.SessionWindows[sid] != nil
 }
 
 func notifyStreamDelta(a *state.App, sid string, cur *state.ChatMessage, force bool, now time.Time, lastNotify *time.Time) {
@@ -373,7 +373,7 @@ func notifyStreamDelta(a *state.App, sid string, cur *state.ChatMessage, force b
 	}
 	*lastNotify = now
 	notifyDomains(a, kit.DomainChat)
-	if a != nil && sid != "" && a.Panels.SessionWindows != nil && a.Panels.SessionWindows[sid] != nil {
+	if a != nil && sid != "" && a.SessionWindows != nil && a.SessionWindows[sid] != nil {
 		deskwin.NotifyPopoutWindows(a)
 	}
 }
@@ -384,7 +384,7 @@ func notifyToolDelta(a *state.App, sid string, force bool, now time.Time, lastNo
 	}
 	*lastNotify = now
 	notifyDomains(a, kit.DomainChat)
-	if a != nil && sid != "" && a.Panels.SessionWindows != nil && a.Panels.SessionWindows[sid] != nil {
+	if a != nil && sid != "" && a.SessionWindows != nil && a.SessionWindows[sid] != nil {
 		deskwin.NotifyPopoutWindows(a)
 	}
 }

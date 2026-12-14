@@ -8,9 +8,9 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -24,17 +24,22 @@ type gitRootKey struct {
 }
 
 type gitSyncRowKey struct {
-	view                        state.GitPanelView
+	view                        PanelView
 	roomForWords, busy, silent  bool
 	syncKind, commitAction, loc string
 	changeCount, statusRev      int
 }
 
-func (a *view) buildGitPane(tab *state.PanelTab) {
-	if tab == nil || tab.Git == nil {
+func (a *view) buildGitPane(ref statewf.PanelTabRef) {
+	if !ref.Valid() {
 		return
 	}
-	pal, st := theme.Reader(), tab.Git
+	st := a.host.ensureTabState(ref)
+	if st == nil {
+		return
+	}
+	tabID := ref.ID
+	pal := theme.Reader()
 	st.EnsureMaps()
 	panelRev := a.signals.Signal(kit.DomainPanel)
 
@@ -49,20 +54,20 @@ func (a *view) buildGitPane(tab *state.PanelTab) {
 			return
 		}
 		if rk.broken {
-			a.buildGitBrokenRepoEmpty(tab.Id, st)
+			a.buildGitBrokenRepoEmpty(tabID, st)
 			return
 		}
 		if !rk.isRepo {
-			a.buildGitNoRepoEmpty(tab.Id, st)
+			a.buildGitNoRepoEmpty(tabID, st)
 			return
 		}
-		ui.Column().Key(fmt.Sprintf("git-pane-%d", tab.Id)).Style(
+		ui.Column().Key(fmt.Sprintf("git-pane-%d", tabID)).Style(
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Shell })),
 		).Children(func() {
-			a.buildGitHeader(tab.Id, st)
+			a.buildGitHeader(tabID, st)
 			ui.Show(watchRev(panelRev, func() bool { return st.RiskyRepoKind != gitutil.RiskyRepoNone }), func() {
 				warnCol := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Warning })
-				ui.Row().Key(fmt.Sprintf("git-risky-banner-%d", tab.Id)).Style(
+				ui.Row().Key(fmt.Sprintf("git-risky-banner-%d", tabID)).Style(
 					s.NoShrink(true), s.Width(s.Fill), s.Padding(6, 12), s.Gap(6), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 					theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 						return s.Of(s.Background(cur.Warning.Alpha(0.10)), s.BorderColor(cur.Warning.Alpha(0.28)))
@@ -92,33 +97,33 @@ func (a *view) buildGitPane(tab *state.PanelTab) {
 					)
 				})
 			})
-			ui.DynamicOn(watchRev(panelRev, func() state.GitPanelView { return st.View }), func(v state.GitPanelView) {
+			ui.DynamicOn(watchRev(panelRev, func() PanelView { return st.View }), func(v PanelView) {
 				switch v {
-				case state.GitViewHistory:
-					a.buildGitHistoryView(tab, st)
-				case state.GitViewBranches:
-					a.buildGitBranchesView(tab, st)
+				case ViewHistory:
+					a.buildGitHistoryView(tabID, st)
+				case ViewBranches:
+					a.buildGitBranchesView(tabID, st)
 				default:
-					a.buildGitChangesView(tab, st)
+					a.buildGitChangesView(tabID, st)
 				}
 			})
 		})
 	})
 
-	a.buildGitRepoPickerPopover(tab.Id, st)
-	a.buildGitDiscardConfirmDialog(tab.Id, st)
-	a.buildGitDeleteBranchConfirmDialog(tab.Id, st)
+	a.buildGitRepoPickerPopover(tabID, st)
+	a.buildGitDiscardConfirmDialog(tabID, st)
+	a.buildGitDeleteBranchConfirmDialog(tabID, st)
 	ui.Show(func() bool {
 		_ = a.signals.Watch(kit.DomainOverlays)
 		_ = panelRev.Get()
 		return st.CommitDialogOpen
 	}, func() {
-		a.buildGitCommitDialog(tab.Id, st)
+		a.buildGitCommitDialog(tabID, st)
 	})
 }
 
 // buildGitHeader 渲染对齐 Electron .git-header 的三段式头部：可选仓库切换条 + 34px 同步行 + 视图切换排。
-func (a *view) buildGitHeader(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitHeader(tabID int, st *TabState) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	ui.Column().Key(fmt.Sprintf("git-header-%d", tabID)).Style(
 		s.NoShrink(true), s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0),
@@ -171,7 +176,7 @@ func (a *view) buildGitHeader(tabID int, st *state.GitPanelState) {
 			}, func(sk gitSyncRowKey) {
 				m := locales.In(sk.loc)
 				plan := ComputeGitSyncPlan(st.Status, m)
-				if sk.view == state.GitViewChanges {
+				if sk.view == ViewChanges {
 					pullRunning := sk.syncKind == "pull"
 					pullDisabled := plan.Pull.Disabled || sk.busy || (sk.syncKind != "" && !pullRunning)
 					a.buildGitSyncControl(gitSyncControlSpec{
@@ -254,7 +259,7 @@ func (a *view) buildGitHeader(tabID int, st *state.GitPanelState) {
 	})
 }
 
-func (a *view) buildGitViewNav(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitViewNav(tabID int, st *TabState) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	navRow := ui.Row().Key(fmt.Sprintf("git-views-%d", tabID)).Style(
 		s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 12, 8, 10), s.Gap(2), s.Align(s.Center),
@@ -266,16 +271,16 @@ func (a *view) buildGitViewNav(tabID int, st *state.GitPanelState) {
 		return len(sc) + len(uc)
 	})
 	type navEntry struct {
-		id      state.GitPanelView
+		id      PanelView
 		key     string
 		labelFn func(locales.Messages) string
 		icon    *ui.SVG
 		hasCnt  bool
 	}
 	entries := []navEntry{
-		{id: state.GitViewChanges, key: "changes", labelFn: func(m locales.Messages) string { return m.GitViewChanges() }, icon: icons.GitCompare, hasCnt: true},
-		{id: state.GitViewHistory, key: "history", labelFn: func(m locales.Messages) string { return m.GitViewHistory() }, icon: icons.GitCommit},
-		{id: state.GitViewBranches, key: "branches", labelFn: func(m locales.Messages) string { return m.GitViewBranches() }, icon: icons.GitBranch},
+		{id: ViewChanges, key: "changes", labelFn: func(m locales.Messages) string { return m.GitViewChanges() }, icon: icons.GitCompare, hasCnt: true},
+		{id: ViewHistory, key: "history", labelFn: func(m locales.Messages) string { return m.GitViewHistory() }, icon: icons.GitCommit},
+		{id: ViewBranches, key: "branches", labelFn: func(m locales.Messages) string { return m.GitViewBranches() }, icon: icons.GitBranch},
 	}
 	navRow.Children(func() {
 		ui.DynamicOn(func() bool {
@@ -287,9 +292,9 @@ func (a *view) buildGitViewNav(tabID int, st *state.GitPanelState) {
 				activeFn := watchRev(panelRev, func() bool { return st.View == item.id })
 				onSelect := func() {
 					st.View = item.id
-					if item.id == state.GitViewHistory {
+					if item.id == ViewHistory {
 						a.loadGitHistory(st, false)
-					} else if item.id == state.GitViewBranches {
+					} else if item.id == ViewBranches {
 						a.loadGitBranches(st, false)
 					}
 					a.signals.Notify(kit.DomainPanel)
@@ -441,7 +446,7 @@ func (a *view) buildGitSyncControl(spec gitSyncControlSpec) {
 	})
 }
 
-func (a *view) buildGitRepoPickerBar(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitRepoPickerBar(tabID int, st *TabState) {
 	pal, panelRev := theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	type pickerSnap struct {
 		label      string

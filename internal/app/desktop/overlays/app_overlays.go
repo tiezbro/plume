@@ -174,10 +174,10 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	})
 
 	a.showPopoverOverlay(b.BuildPanelAddMenu, func() bool {
-		return a.panels.PanelAddMenuOpen
+		return a.host.IsPanelAddMenuOpen != nil && a.host.IsPanelAddMenuOpen()
 	}, kit.DomainOverlays, kit.DomainPanel)
 	a.showPopoverOverlay(b.BuildStartPaneOverlays, func() bool {
-		return a.panels.StartPane.HasOpenMenu()
+		return a.host.HasStartPaneMenuOpen != nil && a.host.HasStartPaneMenuOpen()
 	}, kit.DomainOverlays, kit.DomainPanel)
 	a.showPopoverByCond(func() { a.buildEnvironmentOverlays(win) }, func() bool {
 		_ = win.EnvCard.Version()
@@ -187,7 +187,7 @@ func (a *view) buildGlobalOverlaysWithTop(drawerTop float32, drawerTopFn func() 
 	})
 	callOverlay(b.BuildDiagnosticsOverlays)
 	a.showOverlay(b.BuildEnvCommitDialogOverlay, func() bool {
-		return a.workspace.EnvCommitState != nil && a.workspace.EnvCommitState.CommitDialogOpen
+		return a.host.HasEnvCommitDialog != nil && a.host.HasEnvCommitDialog()
 	}, kit.DomainOverlays)
 	a.buildCmdKOverlay(win)
 	callOverlay(b.BuildSettingsOverlay)

@@ -109,7 +109,7 @@ func TestCollectAllSectionsMergesPluginStartPaneItemsAndKinds(t *testing.T) {
 		},
 	}
 
-	sections := startpane.CollectAllSections(a, nil, "sess-1", t.TempDir(), state.StartPanePluginSnapshot{}, cb)
+	sections := startpane.CollectAllSections(a, nil, nil, "sess-1", t.TempDir(), state.StartPanePluginSnapshot{}, cb)
 
 	prSec := findSectionByID(t, sections, startpane.SectionPullRequests)
 	if !hasItemTitle(prSec, "PR #101") || !hasItemTitle(prSec, "PR #102") || prSec.TotalCount != 2 {
@@ -219,7 +219,7 @@ func TestStartPanePluginItemsRenderSearchAndClickRouting(t *testing.T) {
 		},
 	}
 
-	sections := startpane.CollectAllSections(a, nil, sid, cwd, state.StartPanePluginSnapshot{}, cb)
+	sections := startpane.CollectAllSections(a, nil, nil, sid, cwd, state.StartPanePluginSnapshot{}, cb)
 
 	// 验证所有 6 条路由点击分支（路径安全解析、拒绝穿越、会话跳转、槽位打开、动作回退）。
 	clickByTitle := func(secID startpane.SectionID, title string) {
@@ -383,7 +383,7 @@ func TestStartPanePluginItemsRejectSymlinkEscapes(t *testing.T) {
 		},
 		PluginStartItems: pluginItems,
 	}
-	sections := startpane.CollectAllSections(a, nil, sid, cwd, state.StartPanePluginSnapshot{}, cb)
+	sections := startpane.CollectAllSections(a, nil, nil, sid, cwd, state.StartPanePluginSnapshot{}, cb)
 	docSec := findSectionByID(t, sections, startpane.SectionDocuments)
 
 	for _, it := range docSec.Items {

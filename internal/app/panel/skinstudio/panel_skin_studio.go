@@ -32,15 +32,31 @@ const (
 
 // openSkinStudio 打开「换肤工坊」居中模态弹窗，并收起设置页、命令面板与瞬态弹层。
 func (a *view) openSkinStudio() {
-	win := a.mainWin
-	win.CloseTransientPopovers()
-	a.closePanelAddMenu()
-	a.skinStudio.DismissQuickPopover()
-	win.CmdK.Open = false
-	win.SyncCmdKSignals()
-	a.closeSettings()
-	a.skinStudio.DialogOpen = true
-	a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+	if a == nil {
+		return
+	}
+	if a.mainWin != nil {
+		a.mainWin.CloseTransientPopovers()
+	}
+	if a.host != nil && a.host.ClosePanelAddMenu != nil {
+		a.host.ClosePanelAddMenu()
+	}
+	if a.skinStudio != nil {
+		a.skinStudio.DismissQuickPopover()
+	}
+	if a.mainWin != nil {
+		a.mainWin.CmdK.Open = false
+		a.mainWin.SyncCmdKSignals()
+	}
+	if a.closeSettings != nil {
+		a.closeSettings()
+	}
+	if a.skinStudio != nil {
+		a.skinStudio.DialogOpen = true
+	}
+	if a.signals != nil {
+		a.signals.Notify(kit.DomainOverlays, kit.DomainSettings)
+	}
 }
 
 // SkinStudioGridCols 按 Electron CSS `repeat(auto-fill, minmax(min(100%, 120px), 1fr))` 与 12px 间距推导列数。

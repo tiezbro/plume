@@ -318,7 +318,8 @@ func TestCollabM3M4SlashCommandsBtwAndReviewEndToEnd(t *testing.T) {
 	h.app.Composer.Input = draft
 	h.app.turns.SubmitComposer(draft, false, func(next string) { draft = next })
 	h.applyUntil("执行 /btw 打开纯契约 side-chat 右侧面板并创建子会话", func() bool {
-		if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
+		tab, ok := h.activePanelTab()
+		if !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
 			return false
 		}
 		children, err := h.store.ListChildren(context.Background(), s1.ID)
@@ -368,10 +369,7 @@ func TestCollabM3M4DynamicRightPanelsCoexistWithSplitView(t *testing.T) {
 		t.Fatalf("动态面板目录应同时包含纯契约 subagents 与 side-chat，实际 specs=%+v", specs)
 	}
 
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 1, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 1
-	h.app.Panels.NextPanelTabID = 1
+	h.setPanelOpen(true)
 	h.app.Signals.Notify()
 	h.settle()
 	// 纯契约扩展面板在右侧面板开始页统一收纳在「插件」子菜单中，点击展开核验两项入口可见。
@@ -388,8 +386,8 @@ func TestCollabM3M4DynamicRightPanelsCoexistWithSplitView(t *testing.T) {
 	// 3. 通过全局快捷键 ⌥⌘U 打开子智能体面板，再按 ⌥⌘S 打开侧边聊天面板，与 split-view 明暗双主题同屏共存不崩溃。
 	h.tester.Key(ui.Cmd|ui.Alt, ui.KeyU)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSubagents) {
-		t.Fatalf("按 ⌥⌘U 应打开纯契约 subagents 面板，open=%v active=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if tab, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(prefs.CanonicalPanelKindSubagents) {
+		t.Fatalf("按 ⌥⌘U 应打开纯契约 subagents 面板，open=%v active=%+v", h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	if !h.app.Composer.Panes.IsSplit() {
 		t.Fatal("打开 subagents 面板不应破坏双会话分屏")
@@ -397,8 +395,8 @@ func TestCollabM3M4DynamicRightPanelsCoexistWithSplitView(t *testing.T) {
 
 	h.tester.Key(ui.Cmd|ui.Alt, ui.KeyS)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
-		t.Fatalf("按 ⌥⌘S 应打开纯契约 side-chat 面板，open=%v active=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if tab, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
+		t.Fatalf("按 ⌥⌘S 应打开纯契约 side-chat 面板，open=%v active=%+v", h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	if !h.app.Composer.Panes.IsSplit() {
 		t.Fatal("打开 side-chat 面板不应破坏双会话分屏")
@@ -408,7 +406,7 @@ func TestCollabM3M4DynamicRightPanelsCoexistWithSplitView(t *testing.T) {
 	h.app.Prefs.Theme = "dark"
 	h.app.Signals.Notify()
 	h.settle()
-	if !h.app.Composer.Panes.IsSplit() || !h.app.Panels.PanelOpen {
+	if !h.app.Composer.Panes.IsSplit() || !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("暗色主题切换后双分屏与右侧协作面板应持续保持稳定")
 	}
 	h.app.Prefs.Theme = "light"

@@ -2,6 +2,7 @@
 package shell
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	panelpreview "plume/internal/app/panel/preview"
 	"plume/internal/app/state"
@@ -148,20 +150,23 @@ func TestPerfDragResizePreservesReadingAnchorAndSmoothWrap(t *testing.T) {
 	seedPerfSession(h, "拖拽换行与锚点稳定回归", workDir, msgs)
 
 	paperPath := filepath.Join(workDir, "人性研究论文.md")
-	if err := os.WriteFile(paperPath, []byte(buildLargePaperMarkdown(165*1024)), 0o644); err != nil {
+	paperText := buildLargePaperMarkdown(165 * 1024)
+	if err := os.WriteFile(paperPath, []byte(paperText), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if prepared := markdown.PrepareDocument(paperText, parser.Default|parser.ExtDollarMath, 8*1024, 8, 1); prepared == nil || prepared.ChunkCount() < 120 {
+		t.Fatalf("165KB Markdown 应按细粒度切分（>=120 块以支撑精准锚定与 120fps 局部重排），实际=%v", prepared)
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, paperPath)
 	h.waitUntil("加载 165KB Markdown", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && !tab.Preview.Loading && tab.Preview.MdPrepared != nil
+		tab, ok := h.app.panelCtrl.ActiveTab()
+		if !ok || tab.Kind != string(state.PanelPreview) {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("第 1 章 人性概念的历史谱系与现代演进")
 	})
 	h.settle()
-
-	tab := h.app.ActivePanelTab()
-	if tab.Preview.MdPrepared.ChunkCount() < 120 {
-		t.Fatalf("165KB Markdown 应按细粒度切分（>=120 块以支撑精准锚定与 120fps 局部重排），实际=%d", tab.Preview.MdPrepared.ChunkCount())
-	}
 
 	// 将右侧预览滚动到中段，锁定当前顶部可见章节。
 	panelRect := h.panelRect()
@@ -220,13 +225,27 @@ func TestPerfDragResizePreservesReadingAnchorAndSmoothWrap(t *testing.T) {
 	h.settle()
 
 	// 2. 验证拖拽结束后用户再次滚轮滚动能立刻解除锚点锁并正常下滚。
-	beforeScrollY := tab.Preview.ScrollState.Y()
+	readPreviewScrollY := func() float32 {
+		h.app.panelCtrl.PersistScope(h.app.CurrentID)
+		for _, st := range h.app.Prefs.PanelSessions[h.app.CurrentID].Tabs {
+			var blob struct {
+				FilePath string  `json:"filePath"`
+				ScrollY  float32 `json:"scrollY"`
+			}
+			if json.Unmarshal(st.RestoreBlob, &blob) == nil && filepath.Clean(blob.FilePath) == filepath.Clean(paperPath) {
+				return blob.ScrollY
+			}
+		}
+		return 0
+	}
+	beforeScrollY := readPreviewScrollY()
 	for i := 0; i < 6; i++ {
 		h.tester.Scroll(previewPt, 0, 120)
 		h.tester.Frame()
 	}
-	if tab.Preview.ScrollState.Y()-beforeScrollY < 100 {
-		t.Fatalf("拖拽结束后滚轮应正常解锁下滚: before=%.1f after=%.1f", beforeScrollY, tab.Preview.ScrollState.Y())
+	afterScrollY := readPreviewScrollY()
+	if afterScrollY-beforeScrollY < 100 {
+		t.Fatalf("拖拽结束后滚轮应正常解锁下滚: before=%.1f after=%.1f", beforeScrollY, afterScrollY)
 	}
 }
 

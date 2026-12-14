@@ -28,7 +28,7 @@ func TestT1ApplyComposerDraftToPopoutNotifiesComposerWhenMainDiffers(t *testing.
 		Viewport:  state.TranscriptViewport{QnavHovered: -1},
 	}
 	cp := sw.EnsurePane()
-	h.app.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-popout": sw}
+	h.app.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-popout": sw}
 	h.app.Signals.Notify()
 	h.settle()
 

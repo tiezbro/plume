@@ -16,7 +16,7 @@ func TestAsyncImageUpdatesSavedDraftAndLiveWindow(t *testing.T) {
 	a := &state.App{CurrentID: "s1"}
 	ctrl := New(a)
 	popout := &state.SessionPopoutWindow{SessionID: "s1"}
-	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"s1": popout}
+	a.SessionWindows = map[string]*state.SessionPopoutWindow{"s1": popout}
 	image := media.PreparePendingImagePlaceholder(a, "one.png", "one.png")
 	a.Composer.Attachments = []state.PendingAttachment{image}
 	popout.EnsurePane().Composer.Attachments = []state.PendingAttachment{image}
@@ -79,7 +79,7 @@ func TestApplyComposerDraftAppendsToSameSourceAsSnapshot(t *testing.T) {
 	app.Composer.Input = "正在编辑"
 	app.Composer.Quotes = []state.DraftQuote{{Id: "quote"}}
 	window := &state.SessionPopoutWindow{SessionID: "shared"}
-	app.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"shared": window}
+	app.SessionWindows = map[string]*state.SessionPopoutWindow{"shared": window}
 	popout := window.EnsurePane().EnsureComposer()
 	popout.Input = "旧副本"
 	before := app.SnapshotSessionDraft("shared")

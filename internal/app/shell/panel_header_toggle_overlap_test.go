@@ -40,16 +40,14 @@ func captureToggleSlideFrames(t *testing.T, vibrancy, withTabs, closing bool) (t
 	if withTabs {
 		openPreviewTabs(t, h, "terminal-1.go", "workspace-long-preview-tab.go")
 	} else {
-		h.app.Panels.PanelOpen = true
-		h.app.Panels.PanelTabs = nil
-		h.app.Panels.ActivePanelTabID = 0
+		h.setPanelOpen(true)
 		h.app.Signals.Notify(kit.DomainPanel)
 		h.settle()
 	}
 
 	clickLabel := "收起面板"
 	if !closing {
-		h.app.Panels.PanelOpen = false
+		h.setPanelOpen(false)
 		h.app.Signals.Notify(kit.DomainPanel)
 		h.settle()
 		clickLabel = "打开面板"

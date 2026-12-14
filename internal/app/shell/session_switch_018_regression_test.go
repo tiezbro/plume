@@ -24,7 +24,7 @@ func setup018WideProjectHarness(t *testing.T) (*harness, string) {
 	h.app.setGateway(testGateway)
 	h.app.Prefs.ReduceMotion = "off"
 	h.app.Prefs.EnvironmentCard = &envview.Prefs{Open: true}
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	cwd := "/repo/plume-018"
 	h.app.Projects = []project.Project{{ID: "proj-018", Name: "Plume018", Path: cwd}}
 	h.app.Workspace.GitStatusPath = cwd

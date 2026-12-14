@@ -4,9 +4,17 @@ package windows
 import (
 	"testing"
 
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
 	"plume/internal/app/state"
+	"plume/internal/app/state/kit"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
+	"plume/internal/core/session"
+	"plume/internal/infra/locales"
+	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/theme"
 )
 
 func TestSubmitSessionWindowComposerExpandingOrderPreventsDeadlock(t *testing.T) {
@@ -74,10 +82,8 @@ func TestSubmitSessionWindowComposerExpandingOrderPreventsDeadlock(t *testing.T)
 func TestExtraSessionVisibilityCheckMainThreadOwnership(t *testing.T) {
 	a := &state.App{
 		CurrentID: "sess-primary",
-		Panels: state.PanelHostState{
-			SessionWindows: map[string]*state.SessionPopoutWindow{
-				"sess-popout": {SessionID: "sess-popout"},
-			},
+		SessionWindows: map[string]*state.SessionPopoutWindow{
+			"sess-popout": {SessionID: "sess-popout"},
 		},
 	}
 	if !IsSessionVisible(a, "sess-primary") || !IsSessionVisible(a, "sess-popout") {
@@ -194,12 +200,10 @@ func TestSubmitSessionWindowComposerAsyncAbortsOnAttachmentOrQuoteChange(t *test
 
 func TestClearSessionWindowInputClearsMediaAndPushSyncsSameLengthReplacement(t *testing.T) {
 	a := &state.App{
-		CurrentID: "s-shared",
-		RT:        &state.Runtime{Agent: &agent.Kernel{}},
-		Views:     map[string]*state.SessionView{"s-shared": {Id: "s-shared"}},
-		Panels: state.PanelHostState{
-			SessionWindows: map[string]*state.SessionPopoutWindow{},
-		},
+		CurrentID:      "s-shared",
+		RT:             &state.Runtime{Agent: &agent.Kernel{}},
+		Views:          map[string]*state.SessionView{"s-shared": {Id: "s-shared"}},
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
 	}
 	a.Composer.Input = "hello"
 	a.Composer.Attachments = []state.PendingAttachment{{Id: "att-old", Name: "old.png", IsImage: true}}
@@ -211,7 +215,7 @@ func TestClearSessionWindowInputClearsMediaAndPushSyncsSameLengthReplacement(t *
 	cp.Composer.Input = "hello"
 	cp.Composer.Attachments = []state.PendingAttachment{{Id: "att-old", Name: "old.png", IsImage: true}}
 	cp.Composer.Quotes = []state.DraftQuote{{Id: "q-old", Text: "old quote", From: "assistant"}}
-	a.Panels.SessionWindows["s-shared"] = sw
+	a.SessionWindows["s-shared"] = sw
 
 	// 1. 独立窗发送后清空输入：即使主窗正展示同一会话，也不得将主窗旧附件/引用回写到草稿，并应同步清空主窗媒体。
 	h := &Host{
@@ -256,16 +260,14 @@ func TestSessionWindowDraftSyncAndSubmitQuoteComparisonContracts(t *testing.T) {
 	q2 := state.DraftQuote{Id: "q-2", Text: "quote B", From: "assistant"}
 
 	a := &state.App{
-		CurrentID: "s-sync",
-		RT:        &state.Runtime{Agent: &agent.Kernel{}},
-		Views:     map[string]*state.SessionView{"s-sync": {Id: "s-sync"}},
-		Panels: state.PanelHostState{
-			SessionWindows: map[string]*state.SessionPopoutWindow{},
-		},
+		CurrentID:      "s-sync",
+		RT:             &state.Runtime{Agent: &agent.Kernel{}},
+		Views:          map[string]*state.SessionView{"s-sync": {Id: "s-sync"}},
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
 	}
 	sw := &state.SessionPopoutWindow{SessionID: "s-sync"}
 	cp := sw.EnsurePane()
-	a.Panels.SessionWindows["s-sync"] = sw
+	a.SessionWindows["s-sync"] = sw
 
 	// 1. nil vs 空切片：PushDraftToSessionWindow 应判定相等，不误触发媒体刷新。
 	a.Composer.Input = "same"
@@ -341,5 +343,93 @@ func TestSessionWindowDraftSyncAndSubmitQuoteComparisonContracts(t *testing.T) {
 	pendingDone("expanded-same-quotes", "", "")
 	if len(sent) != 1 || sent[0] != "expanded-same-quotes" {
 		t.Fatalf("异步展开期间引用语义未变应正常完成发送：sent=%v", sent)
+	}
+}
+
+type stubSessionToolbarSlot struct {
+	clickedSID string
+}
+
+func (p *stubSessionToolbarSlot) buildSessionToolbar(sessionID string) bool {
+	btn := ui.ButtonBase().Key("stub-toolbar-"+sessionID).Style(
+		s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center),
+	).Label("插件工具按钮")
+	btn.Children(func() {
+		ui.Icon(icons.Sparkles).Style(s.Width(13), s.Height(13), s.TextColor(theme.Color(func(cur theme.Palette) s.Color { return cur.Ink })))
+	})
+	btn.OnClick(func() { p.clickedSID = sessionID })
+	return true
+}
+
+func TestSessionWindowHeaderRendersPluginToolbarSlotAndModeAppearance(t *testing.T) {
+	plug := &stubSessionToolbarSlot{}
+
+	lightContrast, darkContrast := 0.30, 0.85
+	darkTarget := false
+	a := &state.App{
+		Sessions: []session.Summary{
+			{ID: "s-pop", Title: "独立窗会话", MessageCount: 1},
+		},
+		Prefs: state.Preferences{
+			LightAccentColor: "#1F9D6B",
+			DarkAccentColor:  "#3ECF8E",
+			LightUIFont:      "SF Pro Text",
+			DarkUIFont:       "JetBrains Sans",
+			LightContrast:    &lightContrast,
+			DarkContrast:     &darkContrast,
+			ReduceMotion:     "on",
+		},
+	}
+	h := &Host{
+		WindowChromeHost: WindowChromeHost{
+			ResolvedDarkTarget:  func() bool { return darkTarget },
+			EffectiveDarkTarget: func() bool { return darkTarget },
+			ActiveSkinOverride:  func() *theme.SkinOverride { return nil },
+		},
+		SessionPopoutHost: SessionPopoutHost{
+			SessionTitleByID: func(string) string { return "独立窗会话" },
+		},
+		PluginSlotsHost: PluginSlotsHost{
+			BuildSessionToolbar: plug.buildSessionToolbar,
+		},
+	}
+
+	sw := &state.SessionPopoutWindow{SessionID: "s-pop"}
+	a.SessionWindows = map[string]*state.SessionPopoutWindow{"s-pop": sw}
+	v := newView(a, h)
+	lightPal, lightFont := v.resolvedWindowPaletteAndFont()
+
+	tester := ui.NewTester(func() {
+		BuildSessionWindowView(a, h, sw)
+	}, 780, 640)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	assertReactiveClean(t, tester)
+
+	// 1. 独立会话窗口标题栏渲染插件会话工具栏扩展按钮与环境卡片开关。
+	if _, ok := tester.Find("插件工具按钮"); !ok {
+		t.Fatalf("独立会话窗口标题栏应渲染插件会话工具栏按钮，all=%+v", tester.AccessAll())
+	}
+	if err := tester.Click("插件工具按钮"); err != nil {
+		t.Fatalf("点击插件工具栏按钮失败: %v", err)
+	}
+	if plug.clickedSID != "s-pop" {
+		t.Fatalf("插件会话工具栏按钮应收到当前窗口会话 ID s-pop，实际=%q", plug.clickedSID)
+	}
+	if _, ok := tester.Find(locales.In("zh-Hans").EnvToggleLabel()); !ok {
+		t.Fatalf("独立会话窗口标题栏应保留环境卡片开关，all=%+v", tester.AccessAll())
+	}
+
+	// 2. 切换深色模式验证浅/深独立外观访问器（强调色、UI 字体、对比度）均独立生效。
+	darkTarget = true
+	a.Signals.Notify(kit.DomainTheme)
+	tester.Frame()
+	assertReactiveClean(t, tester)
+	darkPal, darkFont := v.resolvedWindowPaletteAndFont()
+	if lightFont != "SF Pro Text" || darkFont != "JetBrains Sans" {
+		t.Fatalf("独立会话窗应分别消费浅/深独立 UI 字体栈：light=%q dark=%q", lightFont, darkFont)
+	}
+	if lightPal.Accent != s.Hex("#1F9D6B") || darkPal.Accent != s.Hex("#3ECF8E") {
+		t.Fatalf("独立会话窗应分别消费浅/深独立强调色：light=%v dark=%v", lightPal.Accent, darkPal.Accent)
 	}
 }

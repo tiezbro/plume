@@ -101,9 +101,8 @@ func TestThreeWindowScopesIndependentOverlaysAndZeroLeakDispose(t *testing.T) {
 	sessWin := sw.EnsureScope(a)
 	sessPane := sessWin.EnsurePane(swPane)
 
-	pw := &PanelPopoutWindow{Id: 7, OwnerSessionID: "s-main"}
-	panelWinID := PanelWindowID(pw.Id)
-	panelWin := pw.EnsureScope(a)
+	panelWinID := PanelWindowID(7)
+	panelWin := a.EnsureWindow(panelWinID, true)
 
 	if mainWin.WindowID != MainWindowID || mainWin.Popout {
 		t.Fatalf("主窗作用域异常: %+v", mainWin)
@@ -148,7 +147,7 @@ func TestThreeWindowScopesIndependentOverlaysAndZeroLeakDispose(t *testing.T) {
 	sessWin.SyncOverlaySignals()
 
 	panelWin.OpenImageLightbox(panelWinID, []LightboxImage{{Title: "panel.png", Path: "panel.png"}}, 0)
-	panelWin.Confirms.TerminalClose = &TerminalCloseConfirmState{Title: "term-1", Popout: pw}
+	panelWin.Confirms.TerminalClose = &TerminalCloseConfirmState{TabID: 7, Title: "term-1"}
 	panelWin.ShiftHeld = true
 	panelWin.SyncOverlaySignals()
 

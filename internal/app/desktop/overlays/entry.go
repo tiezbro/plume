@@ -108,9 +108,13 @@ type SessionMetaHost struct {
 	SetSessionPinned     func(id string, pinned bool)
 }
 
-// PanelNavigationHost 封装命令面板与浮层触发右侧各类工具面板及活动栏页的导航回调（11 字段）。
+// PanelNavigationHost 封装命令面板与浮层触发右侧各类工具面板及活动栏页的导航与只读状态查询回调（15 字段）。
 type PanelNavigationHost struct {
 	CollectStartPanePlugins func(sessionID, cwd string, m locales.Messages) state.StartPanePluginSnapshot
+	HasEnvCommitDialog      func() bool
+	HasStartPaneMenuOpen    func() bool
+	IsPanelAddMenuOpen      func() bool
+	IsTerminalPanelActive   func() bool
 	LaunchPanelKind         func(kind state.PanelTabKind)
 	OpenFilesPanel          func()
 	OpenGitPanel            func()
@@ -173,7 +177,6 @@ type view struct {
 	prefs        *state.Preferences
 	appHost      *state.HostBridgeState
 	workspace    *state.WorkspaceUIState
-	panels       *state.PanelHostState
 	settings     *state.SettingsUIState
 	composer     *state.ComposerUIState
 	chatSplit    *state.ChatSplitState
@@ -199,7 +202,6 @@ type view struct {
 	currentSessionCWD         func() string
 	activeSessionID           func() string
 	activePane                func() *state.ChatPane
-	activePanelTab            func() *state.PanelTab
 	findSession               func(string) (session.Summary, bool)
 	projectForSession         func(string) *project.Project
 	currentProject            func() *project.Project
@@ -252,7 +254,6 @@ func newView(a *state.App, h *Host) *view {
 	v.prefs = &a.Prefs
 	v.appHost = &a.Host
 	v.workspace = &a.Workspace
-	v.panels = &a.Panels
 	v.settings = &a.Settings
 	v.composer = &a.Composer
 	v.chatSplit = &a.ChatSplit
@@ -277,7 +278,6 @@ func newView(a *state.App, h *Host) *view {
 	v.currentSessionCWD = a.CurrentSessionCWD
 	v.activeSessionID = a.ActiveSessionID
 	v.activePane = a.ActivePane
-	v.activePanelTab = a.ActivePanelTab
 	v.findSession = a.FindSession
 	v.projectForSession = a.ProjectForSession
 	v.currentProject = a.CurrentProject

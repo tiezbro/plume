@@ -229,7 +229,7 @@ func TestTranscriptWindowViewportCacheIsolationAndReset(t *testing.T) {
 		CurrentID: sv.Id,
 		Views:     map[string]*state.SessionView{sv.Id: sv},
 	}
-	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{sv.Id: popout}
+	a.SessionWindows = map[string]*state.SessionPopoutWindow{sv.Id: popout}
 
 	mainVP := &sv.TranscriptViewport
 	popVP := &popout.Viewport

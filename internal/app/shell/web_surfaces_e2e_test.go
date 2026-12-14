@@ -540,15 +540,16 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	if !slices.Equal(extOpened, []string{"https://ext-only.test/doc"}) {
 		t.Fatalf("forceExternal 外链未命中 OpenExternal: %v", extOpened)
 	}
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("前置条件错误：routeOpenURL 接管前右侧面板应处于关闭状态")
 	}
 	if err := h.app.routeOpenURL("https://origin-a.test/home", sid, false); err != nil {
 		t.Fatalf("默认内置浏览器路由失败: %v", err)
 	}
 	h.applyUntil("routeOpenURL 在 PanelOpen==false 时自动展开受控浏览器面板", func() bool {
-		return h.app.Panels.PanelOpen &&
-			h.app.FindPanelTabByKind(state.PanelTabKind(browserPanelSurfID)) != nil &&
+		_, ok := h.findPanelTab(state.PanelTabKind(browserPanelSurfID))
+		return h.app.panelCtrl.IsPanelOpen() &&
+			ok &&
 			len(svc.BrowserManager().ListTabs(sid)) >= 1
 	})
 
@@ -582,8 +583,9 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	// 2. Omnibox 唤起受控浏览器面板，并经 ui.NewTester 渲染可见。
 	h.app.openBrowserOmnibox(sid, h.app.DataDir, "https://origin-a.test/home")
 	h.applyUntil("Omnibox 展开受控浏览器面板", func() bool {
-		return h.app.Panels.PanelOpen &&
-			h.app.FindPanelTabByKind(state.PanelTabKind(browserPanelSurfID)) != nil &&
+		_, ok := h.findPanelTab(state.PanelTabKind(browserPanelSurfID))
+		return h.app.panelCtrl.IsPanelOpen() &&
+			ok &&
 			len(svc.BrowserManager().ListTabs(sid)) >= 1
 	})
 	h.settle()
@@ -863,7 +865,8 @@ func TestWebSurfacesHeadlessEndToEnd(t *testing.T) {
 	}
 	h.app.openPreviewArtifact(sid, "demo-widget")
 	h.applyUntil("交互预览面板创建并挂载活页面", func() bool {
-		return h.app.FindPanelTabByKind(state.PanelTabKind(previewPanelSurfID)) != nil &&
+		_, ok := h.findPanelTab(state.PanelTabKind(previewPanelSurfID))
+		return ok &&
 			drv.latestPreviewPage("demo-widget") != nil
 	})
 	h.settle()
@@ -1233,8 +1236,8 @@ func TestWebSurfacesPoolCapsAnd120fpsChatScrollBudget(t *testing.T) {
 	// 3. 打开右侧活交互预览面板，在 1600x900 视口内对 220 条消息主对话流执行稳态预热与高频滚屏采样 >=60 帧（80 帧）。
 	h.app.openPreviewArtifact(sid, panelIDs[totalPanels-1])
 	h.applyUntil("右侧活预览面板就绪", func() bool {
-		return h.app.Panels.PanelOpen &&
-			h.app.FindPanelTabByKind("ext:"+webpreview.PluginID+":"+webpreview.PanelSlotID) != nil
+		_, ok := h.findPanelTab("ext:" + webpreview.PluginID + ":" + webpreview.PanelSlotID)
+		return h.app.panelCtrl.IsPanelOpen() && ok
 	})
 	h.settle()
 

@@ -24,6 +24,7 @@ type Host struct {
 	OpenFilePreview             func(filePath string)
 	OpenPlanPanel               func(sessionID, reqID, title, filePath, md string)
 	OpenReviewPanel             func(sessionID, cwd, turnKey, title, singleFile string, sum filechanges.Summary)
+	SyncDeliveryReviewSummary   func(sessionID, turnKey string, sum filechanges.Summary, undoing bool)
 	OpenSession                 func(sessionID string)
 	PlumeEditorTheme            func(p theme.Palette, bg s.Color) *editor.Theme
 	RequestDeliveryUndo         func(sessionID, cwd, turnKey, singlePath string, changeIDs []string)

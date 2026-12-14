@@ -191,7 +191,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 			t.Fatalf("中途点击退出全屏失败：%v", err)
 		}
 		h.settle()
-		if h.app.Panels.PanelHeader.Maximized {
+		if h.app.panelCtrl.IsMaximized() {
 			t.Fatal("中途反向后 Maximized 应为 false")
 		}
 		if diff := math.Abs(float64(h.panelRect().W - normalPanelW)); diff > 1.5 {
@@ -227,14 +227,14 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 			t.Fatal("全屏态收起面板期间应观察到平滑收缩中间帧")
 		}
 		h.settle()
-		if h.app.Panels.PanelOpen || h.app.Panels.PanelHeader.Maximized || h.panelRect().W > 1 {
-			t.Fatalf("全屏态收起面板落位异常：open=%v max=%v rect=%+v", h.app.Panels.PanelOpen, h.app.Panels.PanelHeader.Maximized, h.panelRect())
+		if h.app.panelCtrl.IsPanelOpen() || h.app.panelCtrl.IsMaximized() || h.panelRect().W > 1 {
+			t.Fatalf("全屏态收起面板落位异常：open=%v max=%v rect=%+v", h.app.panelCtrl.IsPanelOpen(), h.app.panelCtrl.IsMaximized(), h.panelRect())
 		}
 	})
 
 	t.Run("ReduceMotionJumpsInstantly", func(t *testing.T) {
 		h, normalPanelW, _, _ := newWideHarness(t, "on")
-		panelframe.SetPanelMaximized(&h.app.App, true)
+		panelframe.SetPanelMaximized(&h.app.App, &h.app.panels.frame, true)
 		h.tester.Frame()
 		h.tester.Frame()
 		h.tester.Frame()
@@ -244,7 +244,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 		if h.tester.FrameRequested() {
 			t.Fatal("开启减少动态效果全屏到位后不应残留动画帧")
 		}
-		panelframe.SetPanelMaximized(&h.app.App, false)
+		panelframe.SetPanelMaximized(&h.app.App, &h.app.panels.frame, false)
 		h.tester.Frame()
 		h.tester.Frame()
 		h.tester.Frame()
@@ -262,7 +262,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 		h.app.Prefs.ReduceMotion = "off"
 		// 无左侧 48px 活动栏时，760px（>= CompactWindowWidth 保留全屏按钮）展开侧栏后主卡片可用宽 504px (< 720px)，触发单屏上下堆叠。
 		h.app.SidebarOpen = true
-		h.app.Panels.PanelOpen = false
+		h.setPanelOpen(false)
 		h.notifyAll()
 		h.tester.Resize(760, 660)
 		h.settle()
@@ -277,7 +277,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 			t.Fatalf("前置条件失败：窄窗底部面板高度异常 %.1f", normalH)
 		}
 
-		initialShell := h.app.Panels.PanelHandle
+		initialShell := h.app.panelCtrl.PanelHandle()
 		initialInput := h.app.ActivePane().EnsureComposer().InputHandle
 		if err := h.tester.Click("全屏"); err != nil {
 			t.Fatalf("窄窗点击全屏失败：%v", err)
@@ -288,7 +288,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 				h.tester.Advance(16 * time.Millisecond)
 			}
 			h.tester.Frame()
-			if h.app.Panels.PanelHandle != initialShell || !initialInput.Valid() {
+			if h.app.panelCtrl.PanelHandle() != initialShell || !initialInput.Valid() {
 				t.Fatal("窄窗放大还原销毁了面板或主输入框")
 			}
 			pr := h.panelRect()
@@ -322,7 +322,7 @@ func TestSidePanelMaximizeAndRestoreSmoothMotion(t *testing.T) {
 				h.tester.Advance(16 * time.Millisecond)
 			}
 			h.tester.Frame()
-			if h.app.Panels.PanelHandle != initialShell || !initialInput.Valid() {
+			if h.app.panelCtrl.PanelHandle() != initialShell || !initialInput.Valid() {
 				t.Fatal("窄窗放大还原销毁了面板或主输入框")
 			}
 			pr := h.panelRect()
@@ -369,8 +369,8 @@ func TestSideChatMaximizeAndRestoreNoLagClipAndCenteredWide(t *testing.T) {
 	// 打开侧边聊天面板（⌥⌘S），并激活新建侧聊子会话以验证 ModeChild 子窗格展开/收起逐帧几何不变量。
 	h.tester.Key(ui.Cmd|ui.Alt, ui.KeyS)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
-		t.Fatalf("应打开纯契约 side-chat 面板，open=%v tab=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if tab, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
+		t.Fatalf("应打开纯契约 side-chat 面板，open=%v tab=%+v", h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	h.app.openSideChatSession(mainSess.ID, "")
 	h.applyUntil("等待纯契约 side-chat 子窗格挂载就绪", func() bool {
@@ -521,12 +521,16 @@ func TestExpandedMarkdownPreviewCentersAtReadingWidth(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, mdPath)
 	h.applyUntil("Markdown 预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewMarkdown
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("居中阅读标题")
 	})
 	h.settle()
 
-	panelframe.SetPanelMaximized(&h.app.App, true)
+	panelframe.SetPanelMaximized(&h.app.App, &h.app.panels.frame, true)
 	h.settle()
 	fullPR := h.panelRect()
 	if fullPR.W < 1050 {

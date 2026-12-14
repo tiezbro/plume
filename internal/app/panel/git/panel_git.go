@@ -13,6 +13,7 @@ import (
 	"plume/internal/app/state"
 	envview "plume/internal/app/state/environment"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 	uiaction "plume/internal/ui/atoms/action"
@@ -32,52 +33,68 @@ func (a *view) openGitPanel() {
 
 func (a *view) openGitPanelFor(cwd string) {
 	a.closePanelAddMenu()
-	a.panels.PanelOpen = true
-	if existing := a.findPanelTabByKind(state.PanelGit); existing != nil {
-		a.dropActiveStartTab()
-		a.panels.ActivePanelTabID = existing.Id
-		if existing.Git == nil {
-			existing.Git = &state.GitPanelState{}
+	var ref statewf.PanelTabRef
+	if a.host.EnsureGitTab != nil {
+		var ok bool
+		ref, ok = a.host.EnsureGitTab()
+		if !ok || ref.ID <= 0 {
+			return
 		}
-		if cwd != "" && existing.Git.Cwd != cwd {
-			a.switchGitPanelCWD(existing.Git, cwd)
+	} else if ids := a.host.sortedTabIDs(); len(ids) > 0 {
+		existing := a.host.tabs[ids[0]]
+		ref = statewf.PanelTabRef{ID: ids[0], Kind: string(state.PanelGit), Owner: existing.Owner}
+	} else {
+		ref = statewf.PanelTabRef{
+			ID:    a.host.allocLocalTabID(),
+			Kind:  string(state.PanelGit),
+			Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: a.currentID()},
+		}
+	}
+	if st := a.host.tabState(ref.ID); st != nil {
+		if norm := ref.Owner.Normalized(); norm != (statewf.PanelOwnerKey{}) {
+			st.Owner = norm
+		}
+		st.Visible = true
+		if cwd != "" && st.Cwd != cwd {
+			a.switchGitPanelCWD(st, cwd)
 		} else {
 			if cwd != "" {
-				existing.Git.Cwd = cwd
+				st.Cwd = cwd
 			}
-			a.refreshGitPanel(existing.Git)
+			a.refreshGitPanel(st)
 		}
-		if a.host.WindowSyncer != nil {
-			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-		}
+		a.notifyPersistNeeded(ref.ID)
 		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 		return
 	}
-	a.panels.NextPanelTabID++
-	st := &state.GitPanelState{Cwd: cwd}
-	tab := &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelGit, Git: st}
-	a.insertPanelTab(tab)
-	a.refreshGitPanel(st)
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
+	st := &TabState{
+		Owner:   ref.Owner.Normalized(),
+		Visible: true,
+		Cwd:     cwd,
 	}
+	st.EnsureMaps()
+	a.host.setTabState(ref.ID, st)
+	a.refreshGitPanel(st)
+	a.notifyPersistNeeded(ref.ID)
 	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
-func (a *view) switchGitPanelCWD(st *state.GitPanelState, cwd string) {
+func (a *view) switchGitPanelCWD(st *TabState, cwd string) {
 	if st == nil {
 		return
 	}
 	a.cancelGitRemoteSync(st)
 	a.cancelSilentGitFetch(st)
-	a.clearDiffDraftForState(st)
+	a.clearDiffDraftIfUnused(st)
 	st.RiskyRepoKind = gitutil.RiskyRepoNone
 	st.Cwd = cwd
 	st.RepoMenuOpen = false
 	st.OpenStaged = map[string]bool{}
 	st.OpenUnstaged = map[string]bool{}
 	st.CollapsedDirs = map[string]bool{}
-	st.DiffCache = map[string]*state.GitDiffEntry{}
+	st.clearDiffCache()
+	st.DiffCache = map[string]*DiffEntry{}
+	st.changesCache = gitChangesCache{}
 	st.HistoryLoaded = false
 	st.Commits = nil
 	st.CommitsRev++
@@ -98,8 +115,8 @@ func (a *view) switchGitPanelCWD(st *state.GitPanelState, cwd string) {
 	a.signals.Notify(kit.DomainPanel)
 }
 
-func (a *view) refreshGitPanel(st *state.GitPanelState) {
-	if st == nil {
+func (a *view) refreshGitPanel(st *TabState) {
+	if st == nil || st.disposed {
 		return
 	}
 	st.EnsureMaps()
@@ -115,14 +132,18 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	st.Loading = true
 	st.ErrText = ""
 	st.BrokenRepo = false
 	st.Gen++
 	gen := st.Gen
+	update := a.rt.DispatchFn()
+	if update == nil {
+		st.Loading = false
+		return
+	}
+	st.Loading = true
 	prevSubRepos := append([]string(nil), st.SubRepos...)
 	baseCWD := strings.TrimSpace(a.currentSessionCWD())
-	update := a.rt.Dispatch
 	go func() {
 		res, err := gitutil.Inspect(context.Background(), cwd)
 		var worktrees []gitutil.WorktreeRef
@@ -136,7 +157,7 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 			subRepos = gitutil.DiscoverSubRepos(cwd)
 		}
 		update(func() {
-			if st.Gen != gen {
+			if st.disposed || st.Gen != gen {
 				return
 			}
 			st.Loading = false
@@ -149,9 +170,7 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 					st.StatusRev++
 				}
 				a.signals.Notify(kit.DomainPanel)
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
-				}
+				a.notifyPopoutWindows()
 				return
 			}
 			st.Status = res
@@ -164,18 +183,16 @@ func (a *view) refreshGitPanel(st *state.GitPanelState) {
 				a.workspace.GitStatus = &cp
 			}
 			a.reconcileGitOpenDiffs(st)
-			if st.View == state.GitViewHistory {
+			if st.View == ViewHistory {
 				a.loadGitHistory(st, true)
-			} else if st.View == state.GitViewBranches {
+			} else if st.View == ViewBranches {
 				a.loadGitBranches(st, true)
 			}
 			if risky == gitutil.RiskyRepoNone && res.IsRepo && res.Root != "" && res.RemoteState != gitutil.RemoteNone && res.RemoteState != "" {
 				a.triggerSilentGitFetch(st, res.Root)
 			}
 			a.signals.Notify(kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			a.notifyPopoutWindows()
 		})
 	}()
 }
@@ -210,7 +227,7 @@ func sameGitScope(panelCWD, panelRoot, cwd, root string) bool {
 }
 
 // reconcileGitOpenDiffs 清理已消失文件的展开态，并对仍展开的改动文件重新拉取最新 Diff。
-func (a *view) reconcileGitOpenDiffs(st *state.GitPanelState) {
+func (a *view) reconcileGitOpenDiffs(st *TabState) {
 	st.EnsureMaps()
 	if !st.Status.IsRepo || len(st.Status.Changes) == 0 {
 		st.OpenStaged = map[string]bool{}
@@ -245,28 +262,6 @@ func (a *view) reconcileGitOpenDiffs(st *state.GitPanelState) {
 	}
 }
 
-// PanelTabHasGitDialog 报告单个右侧面板标签页的 Git 状态是否正展示任意模态弹窗。
-func PanelTabHasGitDialog(tab *state.PanelTab) bool {
-	if tab == nil || tab.Git == nil {
-		return false
-	}
-	st := tab.Git
-	return st.CommitDialogOpen || st.DiscardConfirm != nil || st.DeleteBranchConfirm != ""
-}
-
-// hasMainGitDialog 仅检查主窗口面板及环境卡片独立提交弹窗，避免独立面板窗中的 Git 弹窗误锁主窗口。
-func (a *view) hasMainGitDialog() bool {
-	if a.workspace.EnvCommitState != nil && a.workspace.EnvCommitState.CommitDialogOpen {
-		return true
-	}
-	for _, tab := range a.panels.PanelTabs {
-		if PanelTabHasGitDialog(tab) {
-			return true
-		}
-	}
-	return false
-}
-
 // gitSmallPillButton 保留给审批条等已有调用方复用的紧凑卡片按钮。
 func (a *view) gitSmallPillButton(key, label string, disabled bool, onClick func()) {
 	uiaction.Button(uiaction.ButtonSpec{
@@ -291,7 +286,7 @@ func splitGitChanges(changes []gitutil.FileChange) (staged, unstaged []gitutil.F
 	return staged, unstaged
 }
 
-// openEnvCommitDialog 从环境卡片唤起提交弹窗：若右侧已展示同仓库 Git 面板则直接复用，否则启用独立 EnvCommitState。
+// openEnvCommitDialog 从环境卡片唤起提交弹窗：若右侧已展示同仓库 Git 面板则直接复用，否则启用 Host 私有 envCommit。
 func (a *view) openEnvCommitDialog(cwd string) {
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
@@ -308,10 +303,10 @@ func (a *view) openEnvCommitDialog(cwd string) {
 		a.openGitCommitDialog(panelSt, len(staged), len(unstaged))
 		return
 	}
-	if a.workspace.EnvCommitState == nil {
-		a.workspace.EnvCommitState = &state.GitPanelState{}
+	if a.host.envCommit == nil {
+		a.host.envCommit = &TabState{}
 	}
-	st := a.workspace.EnvCommitState
+	st := a.host.envCommit
 	if st.Cwd != cwd {
 		st.Cwd = cwd
 		st.BranchesLoaded = false
@@ -337,10 +332,10 @@ func (a *view) buildEnvCommitDialogOverlay() {
 	ui.Show(func() bool {
 		_ = a.signals.Watch(kit.DomainOverlays)
 		_ = a.signals.Watch(kit.DomainPanel)
-		st := a.workspace.EnvCommitState
+		st := a.host.envCommit
 		return st != nil && st.CommitDialogOpen
 	}, func() {
-		st := a.workspace.EnvCommitState
+		st := a.host.envCommit
 		if st == nil {
 			return
 		}
@@ -386,10 +381,13 @@ func (a *view) runEnvGitQuickAction(cwd string, action envview.GitActionKind) {
 	case envview.GitActionPublish:
 		progress, doneLabel, opLabel = locales.EnvGitPublishing(), locales.EnvGitPublished(), locales.GitPublishBranch()
 	}
+	update := a.rt.DispatchFn()
+	if update == nil {
+		return
+	}
 	win.EnvCard.GitWork.ProgressLabel = progress
 	win.NotifyEnvCardChanged()
 	a.signals.Notify(kit.DomainOverlays)
-	update := a.rt.Dispatch
 	go func() {
 		ctx := context.Background()
 		st, err := gitutil.Inspect(ctx, cwd)

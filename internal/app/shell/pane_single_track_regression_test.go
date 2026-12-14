@@ -119,7 +119,7 @@ func TestThreePaneSingleTrackInitInvariants(t *testing.T) {
 
 	// 3. 打开独立弹出窗 PanePopout：创建即绑定非空 PanePopout 与独立 Composer。
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, "sess-popout")
-	sw := h.app.Panels.SessionWindows["sess-popout"]
+	sw := h.app.SessionWindows["sess-popout"]
 	if sw == nil || sw.Pane == nil || sw.Pane.Kind != pane.PanePopout || !sw.Pane.IsPopout() || sw.Pane.Composer == nil {
 		t.Fatalf("OpenSessionWindow 必须立即绑定非空 PanePopout：sw=%+v", sw)
 	}
@@ -158,7 +158,7 @@ func TestThreePaneConcurrentPastePlanApprovalAndRevertIsolation(t *testing.T) {
 	primaryPane := mgr.Primary
 
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, sumC.ID)
-	sw := h.app.Panels.SessionWindows[sumC.ID]
+	sw := h.app.SessionWindows[sumC.ID]
 	if sw == nil {
 		t.Fatal("打开独立弹出窗 C 失败")
 	}

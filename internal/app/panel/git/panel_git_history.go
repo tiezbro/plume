@@ -33,16 +33,22 @@ const (
 	gitGraphOpacity    float32 = 0.85
 )
 
-func (a *view) loadGitHistory(st *state.GitPanelState, force bool) {
-	if st == nil || !st.Status.IsRepo || st.Status.Root == "" || (!force && (st.HistoryLoaded || st.HistoryLoading)) {
+func (a *view) loadGitHistory(st *TabState, force bool) {
+	if st == nil || st.disposed || !st.Status.IsRepo || st.Status.Root == "" || (!force && (st.HistoryLoaded || st.HistoryLoading)) {
 		return
 	}
-	st.HistoryLoading, st.HistoryGen = true, st.HistoryGen+1
-	gen, root, update := st.HistoryGen, st.Status.Root, a.rt.Dispatch
+	st.HistoryGen++
+	gen, root := st.HistoryGen, st.Status.Root
+	update := a.rt.DispatchFn()
+	if update == nil {
+		st.HistoryLoading = false
+		return
+	}
+	st.HistoryLoading = true
 	go func() {
 		commits, err := gitutil.Log(context.Background(), root, 80)
 		update(func() {
-			if st.HistoryGen != gen {
+			if st.disposed || st.HistoryGen != gen {
 				return
 			}
 			st.HistoryLoading, st.HistoryLoaded = false, true
@@ -53,15 +59,15 @@ func (a *view) loadGitHistory(st *state.GitPanelState, force bool) {
 			}
 			st.CommitsRev++
 			a.signals.Notify(kit.DomainPanel)
-			if err == nil && a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
+			if err == nil {
+				a.notifyPopoutWindows()
 			}
 		})
 	}()
 }
 
-func (a *view) toggleGitHistoryCommit(st *state.GitPanelState, sha string) {
-	if st == nil || !st.Status.IsRepo || st.Status.Root == "" {
+func (a *view) toggleGitHistoryCommit(st *TabState, sha string) {
+	if st == nil || st.disposed || !st.Status.IsRepo || st.Status.Root == "" {
 		return
 	}
 	st.EnsureMaps()
@@ -70,14 +76,21 @@ func (a *view) toggleGitHistoryCommit(st *state.GitPanelState, sha string) {
 		a.signals.Notify(kit.DomainPanel)
 		return
 	}
-	st.ExpandedCommit, st.CommitFiles, st.CommitFilesLoading = sha, nil, true
+	st.ExpandedCommit, st.CommitFiles = sha, nil
 	st.CommitOpenFiles, st.CommitFilesGen = map[string]bool{}, st.CommitFilesGen+1
+	update := a.rt.DispatchFn()
+	if update == nil {
+		st.CommitFilesLoading = false
+		a.signals.Notify(kit.DomainPanel)
+		return
+	}
+	st.CommitFilesLoading = true
 	a.signals.Notify(kit.DomainPanel)
-	gen, root, update := st.CommitFilesGen, st.Status.Root, a.rt.Dispatch
+	gen, root := st.CommitFilesGen, st.Status.Root
 	go func() {
 		files, err := gitutil.CommitFiles(context.Background(), root, sha)
 		update(func() {
-			if st.CommitFilesGen != gen || st.ExpandedCommit != sha {
+			if st.disposed || st.CommitFilesGen != gen || st.ExpandedCommit != sha {
 				return
 			}
 			st.CommitFilesLoading = false
@@ -87,14 +100,14 @@ func (a *view) toggleGitHistoryCommit(st *state.GitPanelState, sha string) {
 				st.CommitFiles = files
 			}
 			a.signals.Notify(kit.DomainPanel)
-			if err == nil && a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
+			if err == nil {
+				a.notifyPopoutWindows()
 			}
 		})
 	}()
 }
 
-func (a *view) toggleGitCommitFile(st *state.GitPanelState, sha string, ch gitutil.RefFileChange) {
+func (a *view) toggleGitCommitFile(st *TabState, sha string, ch gitutil.RefFileChange) {
 	st.EnsureMaps()
 	key := "c:" + sha + ":" + ch.Path
 	if st.CommitOpenFiles[ch.Path] {
@@ -121,11 +134,11 @@ type gitHistoryListKey struct {
 	loc        string
 }
 
-func (a *view) ensureGitGraphCache(tab *state.PanelTab, st *state.GitPanelState) ([]gitutil.GraphRow, []float32) {
+func (a *view) ensureGitGraphCache(st *TabState) ([]gitutil.GraphRow, []float32) {
 	if st == nil || len(st.Commits) == 0 {
 		return nil, nil
 	}
-	cache := a.changesCacheFor(tab)
+	cache := &st.changesCache
 	headSHA := st.Commits[0].SHA
 	if cache.graphRev != st.CommitsRev || cache.graphCount != len(st.Commits) ||
 		cache.graphHeadSHA != headSHA || len(cache.graphRows) != len(st.Commits) ||
@@ -139,13 +152,13 @@ func (a *view) ensureGitGraphCache(tab *state.PanelTab, st *state.GitPanelState)
 	return cache.graphRows, cache.graphWidths
 }
 
-func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState) {
+func (a *view) buildGitHistoryView(tabID int, st *TabState) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	if !st.HistoryLoaded && !st.HistoryLoading {
 		c.Post(func() { a.loadGitHistory(st, false) })
 	}
 	sc := kit.EnsureScroll(&st.HistoryScroll)
-	host := ui.Box().Key(fmt.Sprintf("git-hist-wrap-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	host := ui.Box().Key(fmt.Sprintf("git-hist-wrap-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	hostSize := host.Size()
 	canSplitMemo := ui.NewMemo(func() bool { return a.gitCanSplitWidth(hostSize.Get().Width) })
 
@@ -163,7 +176,7 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 			}
 			if hk.count == 0 {
 				kit.PanelPlaceholder(kit.PlaceholderSpec{
-					Key:       fmt.Sprintf("git-hist-empty-%d", tab.Id),
+					Key:       fmt.Sprintf("git-hist-empty-%d", tabID),
 					Icon:      icons.GitCommit,
 					IconSize:  30,
 					IconColor: pal.Peek().InkFaint,
@@ -176,18 +189,18 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 				return
 			}
 
-			rows, widths := a.ensureGitGraphCache(tab, st)
+			rows, widths := a.ensureGitGraphCache(st)
 			now := c.Now()
-			layout.NativeScroll(fmt.Sprintf("git-hist-scroll-%d", tab.Id), sc, layout.NativeScrollOptions{
+			layout.NativeScroll(fmt.Sprintf("git-hist-scroll-%d", tabID), sc, layout.NativeScrollOptions{
 				TopInset: 4, BottomInset: func() float32 { return 4 },
 			}, func() {
-				ui.Column().Key(fmt.Sprintf("git-hist-list-%d", tab.Id)).Style(s.Width(s.Fill), s.Padding(4, 6, 10, 6)).Children(func() {
+				ui.Column().Key(fmt.Sprintf("git-hist-list-%d", tabID)).Style(s.Width(s.Fill), s.Padding(4, 6, 10, 6)).Children(func() {
 					for idx, row := range rows {
-						a.buildGitCommitRow(tab.Id, st, row, widths[idx], canSplitMemo.Get, now, m)
+						a.buildGitCommitRow(tabID, st, row, widths[idx], canSplitMemo.Get, now, m)
 					}
 				})
 			}).Style(s.Width(s.Fill), s.Height(s.Fill))
-			buildGitScrollFades(fmt.Sprintf("git-hist-fade-%d", tab.Id), sc, hostSize, pal, func() bool {
+			buildGitScrollFades(fmt.Sprintf("git-hist-fade-%d", tabID), sc, hostSize, pal, func() bool {
 				_ = panelRev.Get()
 				return len(st.CommitOpenFiles) == 0
 			})
@@ -195,7 +208,7 @@ func (a *view) buildGitHistoryView(tab *state.PanelTab, st *state.GitPanelState)
 	})
 }
 
-func (a *view) buildGitCommitRow(tabID int, st *state.GitPanelState, row gitutil.GraphRow, graphW float32, canSplitFn func() bool, now time.Time, m locales.Messages) {
+func (a *view) buildGitCommitRow(tabID int, st *TabState, row gitutil.GraphRow, graphW float32, canSplitFn func() bool, now time.Time, m locales.Messages) {
 	pal, panelRev := theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	commit := row.Commit
 	expandedMemo := ui.NewMemo(watchRev(panelRev, func() bool { return st.ExpandedCommit == commit.SHA }))

@@ -194,7 +194,7 @@ func (a *view) loadBranchesFor(cwd string) {
 				e.Branches, e.HasBranch = list, true
 			}
 			a.signals.Notify(kit.DomainOverlays, kit.DomainComposer)
-			if len(a.panels.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
+			if len(a.sessionWindows()) > 0 && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		})
@@ -234,7 +234,7 @@ func (a *view) runBranchSwitch(cwd, target string, create bool) {
 				a.host.SyncOpenPanelsWorkspace(true)
 			}
 			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-			if len(a.panels.SessionWindows) > 0 && a.host.NotifyPopoutWindows != nil {
+			if len(a.sessionWindows()) > 0 && a.host.NotifyPopoutWindows != nil {
 				a.host.NotifyPopoutWindows()
 			}
 		})

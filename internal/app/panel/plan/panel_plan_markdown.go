@@ -27,32 +27,36 @@ type planBodyKey struct {
 	docDir     string
 }
 
-func (a *view) syncPlanMetadata(st *statewf.PlanPanelState) (*state.PendingApproval, *statewf.PlanReviewState, int) {
+func (a *view) syncPlanMetadata(st *TabState) (*state.PendingApproval, *statewf.PlanReviewState, int) {
 	if st == nil {
 		return nil, nil, 0
 	}
-	if v := a.viewFor(st.SessionID); v != nil {
-		st.Plans = collectApprovedPlansCached(a.agentRuntime, v)
+	if a.viewFor != nil {
+		if v := a.viewFor(st.SessionID); v != nil {
+			st.Plans = collectApprovedPlansCached(a.agentRuntime, v)
+		}
 	}
 	pending := pendingPlanForSession(a.agentRuntime, st.SessionID)
 	totalChoices := len(st.Plans)
 	if pending != nil {
 		totalChoices++
 	}
-	a.agentRuntime.Workflow.EnsureInit()
 	var rev *statewf.PlanReviewState
-	if st.RequestID != "" {
-		rev = a.agentRuntime.Workflow.PlanReviews[st.RequestID]
-		// 审批已结束或取消时清零陈旧 RequestID，让多计划下拉准确高亮当前已批计划。
-		if rev == nil && (pending == nil || pending.Req.ID != st.RequestID) {
-			st.RequestID = ""
+	if a.agentRuntime != nil {
+		a.agentRuntime.Workflow.EnsureInit()
+		if st.RequestID != "" {
+			rev = a.agentRuntime.Workflow.PlanReviews[st.RequestID]
+			// 审批已结束或取消时清零陈旧 RequestID，让多计划下拉准确高亮当前已批计划。
+			if rev == nil && (pending == nil || pending.Req.ID != st.RequestID) {
+				st.RequestID = ""
+			}
 		}
 	}
 	return pending, rev, totalChoices
 }
 
 func (a *view) buildMarkdownPlanPane(
-	tab *state.PanelTab,
+	tabID int,
 	revTick func() uint64,
 	extMenuOpen *ui.Signal[bool],
 	extMenuEl *ui.Element,
@@ -65,11 +69,11 @@ func (a *view) buildMarkdownPlanPane(
 	c := ui.Current()
 	pal := theme.Reader()
 
-	a.buildPlanToolbar(tab, revTick, extMenuOpen, extMenuEl, bump, onBackUnified)
+	a.buildPlanToolbar(tabID, revTick, extMenuOpen, extMenuEl, bump, onBackUnified)
 
 	bodyKey := func() planBodyKey {
 		_ = revTick()
-		st := tab.Plan
+		st := a.host.tabState(tabID)
 		if st == nil {
 			return planBodyKey{}
 		}
@@ -85,7 +89,7 @@ func (a *view) buildMarkdownPlanPane(
 	}
 
 	ui.DynamicOn(bodyKey, func(k planBodyKey) {
-		st := tab.Plan
+		st := a.host.tabState(tabID)
 		if st == nil {
 			return
 		}
@@ -134,7 +138,7 @@ func (a *view) buildMarkdownPlanPane(
 					}
 					ed.Refresh()
 				})
-				kit.EditorView(ed).Key(fmt.Sprintf("plan-src-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+				kit.EditorView(ed).Key(fmt.Sprintf("plan-src-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 			})
 			return
 		}
@@ -188,7 +192,7 @@ func (a *view) buildMarkdownPlanPane(
 		ui.DynamicOn(prepMemo.Get, func(prep *markdown.PreparedDocument) {
 			if prep != nil {
 				scrollSt := st.ScrollState()
-				docEl = ui.Box().Key(fmt.Sprintf("plan-doc-list-wrap-%d", tab.Id)).
+				docEl = ui.Box().Key(fmt.Sprintf("plan-doc-list-wrap-%d", tabID)).
 					Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).
 					Selectable()
 				docEl.OnPointer(func(ev ui.PointerEvent) {
@@ -218,27 +222,27 @@ func (a *view) buildMarkdownPlanPane(
 							botPad = 24
 						}
 						ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-							ui.Box().Key(fmt.Sprintf("plan-chunk-wrap-%d-%d", tab.Id, i)).Style(
+							ui.Box().Key(fmt.Sprintf("plan-chunk-wrap-%d-%d", tabID, i)).Style(
 								s.Grow(1), s.MinWidth(0), s.MaxWidth(896), s.Padding(topPad, 24, botPad, 24),
 							).Children(func() {
-								markdown.ViewChunk(prep, i, mdOpts).Key(fmt.Sprintf("plan-md-%d-c%d", tab.Id, i))
+								markdown.ViewChunk(prep, i, mdOpts).Key(fmt.Sprintf("plan-md-%d-c%d", tabID, i))
 							})
 						})
 					}).RowStyle(s.Of(s.Radius(0), s.Padding(0)))
-					listEl.Key(fmt.Sprintf("plan-md-list-%d", tab.Id)).
+					listEl.Key(fmt.Sprintf("plan-md-list-%d", tabID)).
 						TrackScroll(scrollSt).Scrollbars(false).
 						Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill))
-					layout.AttachNativeListPhysics(fmt.Sprintf("plan-scroll-%d", tab.Id), docEl, listEl.Element, scrollSt, layout.NativeScrollOptions{
+					layout.AttachNativeListPhysics(fmt.Sprintf("plan-scroll-%d", tabID), docEl, listEl.Element, scrollSt, layout.NativeScrollOptions{
 						TopInset: 6, BottomInset: func() float32 { return 6 },
 					})
 				})
 				return
 			}
-			layout.NativeScroll(fmt.Sprintf("plan-scroll-%d", tab.Id), st.ScrollState(), layout.NativeScrollOptions{
+			layout.NativeScroll(fmt.Sprintf("plan-scroll-%d", tabID), st.ScrollState(), layout.NativeScrollOptions{
 				TopInset: 6, BottomInset: func() float32 { return 6 },
 			}, func() {
 				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-					docEl = ui.Box().Key(fmt.Sprintf("plan-doc-wrap-%d", tab.Id)).
+					docEl = ui.Box().Key(fmt.Sprintf("plan-doc-wrap-%d", tabID)).
 						Style(s.Grow(1), s.MinWidth(0), s.MaxWidth(896), s.Padding(20, 24)).
 						Selectable()
 					docEl.OnPointer(func(ev ui.PointerEvent) {
@@ -251,7 +255,7 @@ func (a *view) buildMarkdownPlanPane(
 						return false
 					})
 					docEl.Children(func() {
-						markdown.View(mdTextSig, mdOpts).Key(fmt.Sprintf("plan-md-%d", tab.Id))
+						markdown.View(mdTextSig, mdOpts).Key(fmt.Sprintf("plan-md-%d", tabID))
 					})
 				})
 			})
@@ -260,14 +264,14 @@ func (a *view) buildMarkdownPlanPane(
 
 	ui.Show(func() bool {
 		_ = revTick()
-		st := tab.Plan
+		st := a.host.tabState(tabID)
 		if st == nil || st.ShowSource || (st.Loading && strings.TrimSpace(st.Markdown) == "") {
 			return false
 		}
 		_, rev, _ := a.syncPlanMetadata(st)
 		return rev != nil
 	}, func() {
-		a.buildPlanReviewCommentBar(tab, revTick, selectedQuote, quoteInput, noteInput, bump)
+		a.buildPlanReviewCommentBar(tabID, revTick, selectedQuote, quoteInput, noteInput, bump)
 	})
 }
 

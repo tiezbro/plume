@@ -64,7 +64,7 @@ func (w *WindowScope) CloseTransientPopovers() {
 			menuOwned || a.Workspace.ProjectMenu != nil ||
 			a.SessionList.ProjectSortMenuOpen || pickerOwned || branchOwned ||
 			a.SessionList.Shortcuts.HasOverlay() || a.SkinStudio.QuickPopoverOpen ||
-			a.Panels.PanelAddMenuOpen || a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open
+			(a.Host.IsPanelAddMenuOpen != nil && a.Host.IsPanelAddMenuOpen()) || a.Composer.QuotePreviewID != "" || a.Composer.Ac.Open
 		a.DismissSidebarHoverCard()
 		if menuOwned {
 			a.CloseSessionMenu()
@@ -81,7 +81,9 @@ func (w *WindowScope) CloseTransientPopovers() {
 		}
 		a.SessionList.Shortcuts.CloseTransient()
 		a.SkinStudio.DismissQuickPopover()
-		a.ClosePanelAddMenu()
+		if a.Host.ClosePanelAddMenu != nil {
+			a.Host.ClosePanelAddMenu()
+		}
 		a.Composer.QuotePreviewID = ""
 		a.Composer.Ac.Open = false
 		a.AgentRuntime.Workflow.ClosePopovers()

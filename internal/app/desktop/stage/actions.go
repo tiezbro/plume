@@ -154,11 +154,9 @@ func (c *Controller) switchFocusedSession(nextSessionID string, focusedSide pane
 		return
 	}
 	snap := c.captureSplitDraftSnapshot("")
-	prevPanelOpen := c.panels.PanelOpen
+	prevPanelOpen := c.host.IsPanelOpen != nil && c.host.IsPanelOpen()
 	if c.host.SaveCurrentSessionPanelState != nil {
 		c.host.SaveCurrentSessionPanelState()
-	} else {
-		c.saveCurrentSessionPanelState()
 	}
 
 	if collapse {
@@ -186,11 +184,9 @@ func (c *Controller) switchFocusedSession(nextSessionID string, focusedSide pane
 	}
 	if c.host.RestoreSessionPanelState != nil {
 		c.host.RestoreSessionPanelState(nextSessionID)
-	} else {
-		c.restoreSessionPanelState(nextSessionID)
 	}
-	if !collapse {
-		c.preserveSplitPanelOpenState(prevPanelOpen, !snap.WasSplit)
+	if !collapse && c.host.PreserveSplitPanelOpenState != nil {
+		c.host.PreserveSplitPanelOpenState(prevPanelOpen, !snap.WasSplit)
 	}
 	if nextSessionID != "" && c.host.SetSessionActivity != nil {
 		c.host.SetSessionActivity(nextSessionID, state.ActivityNone)

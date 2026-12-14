@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 
 	chatfilelink "plume/internal/app/chat/filelink"
 	deskwin "plume/internal/app/desktop/windows"
@@ -73,7 +72,9 @@ func ExecuteDeliveryUndo(a *state.App, h *Host) {
 		return
 	}
 	entry.Undoing = true
-	setOpenReviewUndoing(a, req.SessionID, req.TurnKey, true)
+	if h != nil && h.SetDeliveryReviewUndoing != nil {
+		h.SetDeliveryReviewUndoing(req.SessionID, req.TurnKey, true)
+	}
 	notifyDomains(a, kit.DomainChat, kit.DomainPanel)
 	runningCWDs := RunningCWDs(a, req.SessionID)
 	rt := a.RT
@@ -85,7 +86,9 @@ func ExecuteDeliveryUndo(a *state.App, h *Host) {
 		restored, err := mgr.UndoFiles(sid, cwd, ids, runningCWDs)
 		apply := func() {
 			entry.Undoing = false
-			setOpenReviewUndoing(a, sid, turnKey, false)
+			if h != nil && h.SetDeliveryReviewUndoing != nil {
+				h.SetDeliveryReviewUndoing(sid, turnKey, false)
+			}
 			a.AgentRuntime.Workflow.Delivery.Bump()
 			notifyDomains(a, kit.DomainChat, kit.DomainPanel)
 			if err != nil {
@@ -95,10 +98,10 @@ func ExecuteDeliveryUndo(a *state.App, h *Host) {
 			if h != nil && h.OnWorkspaceMutated != nil {
 				h.OnWorkspaceMutated(cwd, restored...)
 			}
-			refreshOpenReviewPanelsAsync(a, mgr, sid, cwd, turnKey)
+			refreshOpenReviewPanelsAsync(a, h, mgr, sid, cwd, turnKey, entry, ids)
 			refreshAfterDiskChange(a, h, cwd)
 			a.PushToast(ui.Toast{Title: locales.FileUndoSuccessToast(len(restored)), Type: "success"})
-			deskwin.NotifyPopoutWindows(a)
+			notifyPopoutWindowsForHost(a, h)
 		}
 		if async {
 			rt.Dispatch(apply)
@@ -113,85 +116,72 @@ func ExecuteDeliveryUndo(a *state.App, h *Host) {
 	rt.Spawn(func() { run(true) })
 }
 
-func forEachReviewPanel(a *state.App, sid, turnKey string, fn func(*statewf.ReviewPanelState)) {
-	if a == nil || fn == nil {
+func notifyPopoutWindowsForHost(a *state.App, h *Host) {
+	if h != nil && h.NotifyPopoutWindows != nil {
+		h.NotifyPopoutWindows()
 		return
 	}
-	seen := map[*statewf.ReviewPanelState]bool{}
-	visit := func(tab *state.PanelTab) {
-		if tab == nil || tab.Kind != state.PanelReview || tab.Review == nil || seen[tab.Review] {
-			return
-		}
-		if tab.Review.SessionID != sid || (turnKey != "" && tab.Review.TurnKey != turnKey) {
-			return
-		}
-		seen[tab.Review] = true
-		fn(tab.Review)
-	}
-	for _, tab := range a.Panels.PanelTabs {
-		visit(tab)
-	}
-	for _, pw := range a.Panels.PanelWindows {
-		if pw != nil {
-			visit(pw.Tab)
-		}
-	}
-	for _, sp := range a.Panels.SessionPanels {
-		if sp == nil {
-			continue
-		}
-		for _, tab := range sp.Tabs {
-			visit(tab)
-		}
-	}
+	deskwin.NotifyPopoutWindows(a)
 }
 
-func setOpenReviewUndoing(a *state.App, sid, turnKey string, undoing bool) {
-	forEachReviewPanel(a, sid, turnKey, func(rev *statewf.ReviewPanelState) {
-		rev.Undoing = undoing
-	})
-}
-
-func refreshOpenReviewPanelsAsync(a *state.App, mgr *filechanges.Manager, sid, cwd, turnKey string) {
-	if a == nil || mgr == nil {
+func refreshOpenReviewPanelsAsync(
+	a *state.App,
+	h *Host,
+	mgr *filechanges.Manager,
+	sid, cwd, turnKey string,
+	entry *statewf.DeliveryEntry,
+	fallbackIDs []string,
+) {
+	if a == nil || mgr == nil || h == nil || h.SyncDeliveryReviewSummary == nil {
 		return
 	}
-	forEachReviewPanel(a, sid, turnKey, func(rev *statewf.ReviewPanelState) {
-		var allIDs []string
-		for _, f := range rev.Summary.Files {
+	var allIDs []string
+	var origWarns []string
+	var origUnrecorded bool
+	if entry != nil && len(entry.Summary.Files) > 0 {
+		for _, f := range entry.Summary.Files {
 			allIDs = append(allIDs, f.ChangeIDs...)
 		}
-		origWarns := append([]string(nil), rev.Summary.Warnings...)
-		origUnrecorded := rev.Summary.Unrecorded
-		refs := []*llm.FileChangeRef{{IDs: allIDs}}
-		mergeMeta := func(next filechanges.Summary) filechanges.Summary {
-			if len(next.Warnings) == 0 && len(origWarns) > 0 {
-				next.Warnings = origWarns
-			}
-			if !next.Unrecorded && origUnrecorded {
-				next.Unrecorded = true
-			}
-			return next
+		origWarns = append([]string(nil), entry.Summary.Warnings...)
+		origUnrecorded = entry.Summary.Unrecorded
+	}
+	inputs := a.CaptureRestoredReviewInputs(sid, cwd, turnKey)
+	if len(allIDs) == 0 {
+		allIDs = append([]string(nil), fallbackIDs...)
+	}
+	refs := []*llm.FileChangeRef{{IDs: allIDs}}
+	collect := func() filechanges.Summary {
+		var next filechanges.Summary
+		if len(allIDs) > 0 {
+			next = mgr.CollectTurnSummary(sid, cwd, refs)
 		}
-		if !a.RT.HasDispatch() {
-			rev.Summary = mergeMeta(mgr.CollectTurnSummary(sid, cwd, refs))
-			rev.DiffStates = map[string]*editor.DiffState{}
+		if len(next.Files) == 0 {
+			next = state.BuildRestoredReviewSummary(inputs)
+		}
+		if len(next.Warnings) == 0 && len(origWarns) > 0 {
+			next.Warnings = origWarns
+		}
+		if !next.Unrecorded && origUnrecorded {
+			next.Unrecorded = true
+		}
+		return next
+	}
+	if !a.RT.HasDispatch() {
+		h.SyncDeliveryReviewSummary(sid, turnKey, collect(), false)
+		notifyDomains(a, kit.DomainPanel)
+		return
+	}
+	update := a.RT.Dispatch
+	doneTurn := a.RT.TrackTurn()
+	go func() {
+		defer doneTurn()
+		nextSum := collect()
+		update(func() {
+			h.SyncDeliveryReviewSummary(sid, turnKey, nextSum, false)
 			notifyDomains(a, kit.DomainPanel)
-			return
-		}
-		update := a.RT.Dispatch
-		doneTurn := a.RT.TrackTurn()
-		go func() {
-			defer doneTurn()
-			nextSum := mergeMeta(mgr.CollectTurnSummary(sid, cwd, refs))
-			update(func() {
-				rev.Summary = nextSum
-				rev.DiffStates = map[string]*editor.DiffState{}
-				notifyDomains(a, kit.DomainPanel)
-				deskwin.NotifyPopoutWindows(a)
-			})
-		}()
-	})
+			notifyPopoutWindowsForHost(a, h)
+		})
+	}()
 }
 
 func refreshAfterDiskChange(a *state.App, h *Host, cwd string) {
@@ -223,7 +213,9 @@ func RefreshWorkspaceAfterDiskChange(a *state.App, h *Host, scopeCWD, touchedPat
 	if (cleanScope == "" || activePanelWorkspaceMatches(a, cleanScope)) && host.SyncOpenPanelsWorkspace != nil {
 		host.SyncOpenPanelsWorkspace(true)
 	}
-	syncMatchingPopoutPanelsForCWD(a, host, cleanScope)
+	if cleanScope != "" && host.SyncPopoutPanelsForCWD != nil {
+		host.SyncPopoutPanelsForCWD(cleanScope)
+	}
 }
 
 func activeWorkspaceMatchesDiskChange(a *state.App, cleanScope, absTouched string) bool {
@@ -293,31 +285,6 @@ func invalidateExternalAndIndexForCWD(a *state.App, cleanScope, absTouched strin
 		}
 	}
 	idx.Mu.Unlock()
-}
-
-func syncMatchingPopoutPanelsForCWD(a *state.App, host *Host, cleanScope string) {
-	if cleanScope == "" || host == nil || host.Panels == nil {
-		return
-	}
-	for _, pw := range a.Panels.PanelWindows {
-		if pw == nil || pw.Tab == nil || pw.OwnerSessionID == a.CurrentID {
-			continue
-		}
-		switch pw.Tab.Kind {
-		case state.PanelFiles:
-			if pw.Tab.Files != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Files.RootPath)) {
-				host.Panels.RebindFilesPanel(pw.Tab.Files, pw.Tab.Files.RootPath, pw.Tab.Files.ExtraRoots, true)
-			}
-		case state.PanelGit:
-			if pw.Tab.Git != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Git.Cwd)) {
-				host.Panels.RefreshGitPanel(pw.Tab.Git)
-			}
-		case state.PanelPreview:
-			if pw.Tab.Preview != nil && dirsOverlap(cleanScope, canonicalWorkspaceDir(pw.Tab.Preview.Path)) {
-				host.Panels.RefreshPreviewIfChanged(pw.Tab.Preview)
-			}
-		}
-	}
 }
 
 func resolveTouchedAbsPath(cleanScope, raw string) string {

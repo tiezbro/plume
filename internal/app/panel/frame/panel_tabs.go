@@ -1,405 +1,439 @@
-// panel_tabs.go 管理面板开关、快捷键切换、顶栏全屏/瞬态状态以及多标签页的创建、激活与清理。
+// panel_tabs.go 管理面板开关、最大化、快捷键切换、Escape 优先消费、顶栏新建开始页与「+」添加菜单。
 package frame
 
 import (
-	"fmt"
-
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/panel/files"
 	"plume/internal/app/panel/git"
-	panelpreview "plume/internal/app/panel/preview"
+	"plume/internal/app/panel/plan"
+	"plume/internal/app/panel/preview"
+	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
+	"plume/internal/infra/locales"
+	"plume/internal/ui/molecules/overlay"
+	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) flushPendingPanelHeaderActions() {
-	a.pruneDisabledPluginTabs(true)
-	if id := a.panels.PanelHeader.PendingCloseTabID; id != 0 {
-		a.panels.PanelHeader.PendingCloseTabID = 0
-		a.closePanelTab(id)
+type addMenuOverlayKey struct {
+	open     bool
+	anchorID uint64
+	locale   string
+}
+
+func (c *Controller) flushPendingPanelHeaderActions() {
+	c.reconcileCatalog(true)
+	if id := c.header.PendingCloseTabID; id != 0 {
+		c.header.PendingCloseTabID = 0
+		c.Close(id, false)
 	}
 }
 
-func (a *view) resetPanelHeaderTransient() {
-	a.panels.PanelHeader.RevealActiveTab = true
-	a.panels.PanelHeader.WheelActive = false
-	a.panels.PanelHeader.NativeSideways = false
-	a.panels.PanelHeader.MiddleDownTabID = 0
-	a.panels.PanelHeader.PendingCloseTabID = 0
-	if a.panels.PanelTabScroll != nil {
-		a.panels.PanelTabScroll.ScrollTo(0, 0)
-	}
-}
-
-func (a *view) setPanelMaximized(maximized bool) {
-	if a.panels.PanelHeader.Maximized == maximized {
+// ResetHeaderTransient 重置面板顶栏的滚轮惯性、中键按压与延迟关闭瞬态，并复位标签条滚动位置。
+func (c *Controller) ResetHeaderTransient() {
+	if c == nil {
 		return
 	}
-	a.closePanelAddMenu()
-	a.panels.PanelHeader.Maximized = maximized
-	a.panels.PanelHeader.RevealActiveTab = true
-	if a.panels.SessionPanels != nil {
-		if st := a.panels.SessionPanels[a.currentID()]; st != nil {
-			st.Maximized = maximized
-		}
+	c.header.RevealActiveTab = true
+	c.header.WheelActive = false
+	c.header.NativeSideways = false
+	c.header.MiddleDownTabID = 0
+	c.header.PendingCloseTabID = 0
+	if c.tabScroll != nil {
+		c.tabScroll.ScrollTo(0, 0)
 	}
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
 }
 
-func (a *view) togglePanelMaximized() {
-	a.setPanelMaximized(!a.panels.PanelHeader.Maximized)
+func (c *Controller) setPanelMaximized(maximized bool) {
+	if c == nil || c.header.Maximized == maximized {
+		return
+	}
+	c.CloseAddMenu()
+	c.header.Maximized = maximized
+	c.header.RevealActiveTab = true
+	c.currentLayout().Maximized = maximized
+	c.notifyPanelLayout()
 }
 
-// panelConsumesEscape 判断当前面板内是否有优先处理 Escape 的聚焦控件（终端 PTY、文件筛选/新建输入框、Git 提交框）。
-func (a *view) panelConsumesEscape() bool {
-	tab := a.activePanelTab()
-	if tab == nil {
+func (c *Controller) togglePanelMaximized() {
+	c.setPanelMaximized(!c.header.Maximized)
+}
+
+// ConsumesEscape 判断当前激活面板标签内是否有优先消费 Escape 的聚焦控件或瞬态浮层。
+func (c *Controller) ConsumesEscape() bool {
+	if c == nil {
 		return false
 	}
-	switch tab.Kind {
+	tab, ok := c.ActiveTab()
+	if !ok {
+		return false
+	}
+	switch state.PanelTabKind(tab.Kind) {
 	case state.PanelStart:
-		return a.panels.StartPane.HasOpenMenu() || (a.panels.StartPane.Query != "" && isElementFocused(a.panels.StartPane.QueryHandle))
+		return c.startPane.HasOpenMenu() || (c.startPane.Query != "" && isElementFocused(c.startPane.QueryHandle))
 	case state.PanelTerminal:
-		return isElementFocused(tab.Handle) || (tab.SearchOpen && isElementFocused(tab.SearchHandle))
+		return terminal.ConsumesEscape(c.host.Terminal, tab.ID)
 	case state.PanelFiles:
-		if tab.Files != nil {
-			if tab.Files.RenamingPath != "" && isElementFocused(tab.Files.RenameInput) {
-				return true
-			}
-			if tab.Files.CreatingFile && isElementFocused(tab.Files.NewFileInput) {
-				return true
-			}
-			if tab.Files.Query != "" && isElementFocusWithin(a.panels.PanelHandle) {
-				return true
-			}
-		}
+		return files.ConsumesEscape(c.host.Files, tab.ID, c.panelHandle)
 	case state.PanelGit:
-		if tab.Git != nil && isElementFocused(tab.Git.CommitInput) {
-			return true
-		}
+		return git.ConsumesEscape(c.host.Git, tab.ID)
 	case state.PanelPlan:
-		if tab.Plan != nil && (tab.Plan.PickerOpen || isElementFocused(tab.Plan.CommentInputHandle)) {
-			return true
-		}
+		return plan.ConsumesEscape(c.host.Plan, tab.ID)
+	case state.PanelPreview:
+		return preview.HasOpenTreePopover(c.host.Preview, tab.ID)
 	case state.PanelTrace:
-		if isElementFocused(a.agentRuntime.TracePanel.SearchHandle) || a.agentRuntime.TracePanel.SelectedEntryID != "" {
-			return true
+		if c.agentRuntime != nil {
+			return isElementFocused(c.agentRuntime.TracePanel.SearchHandle) || c.agentRuntime.TracePanel.SelectedEntryID != ""
 		}
+		return false
 	default:
-		if !isBuiltinPanelKind(tab.Kind) && a.host.PanelConsumesEscape != nil {
-			return a.host.PanelConsumesEscape(tab.Id, string(tab.Kind))
+		if !isBuiltinPanelKind(state.PanelTabKind(tab.Kind)) && c.host != nil && c.host.PanelConsumesEscape != nil {
+			return c.host.PanelConsumesEscape(tab.ID, tab.Kind)
 		}
-	}
-	return false
-}
-
-func (a *view) newStartTab() *state.PanelTab {
-	a.panels.NextPanelTabID++
-	tab := &state.PanelTab{
-		Id:   a.panels.NextPanelTabID,
-		Kind: state.PanelStart,
-	}
-	a.panels.PanelTabs = append(a.panels.PanelTabs, tab)
-	a.panels.ActivePanelTabID = tab.Id
-	return tab
-}
-
-func (a *view) openPanel() {
-	a.panels.PanelOpen = true
-	tab := a.activePanelTab()
-	if tab == nil {
-		tab = a.newStartTab()
-	}
-	a.syncPanelPersistence()
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
-	if tab != nil && tab.Kind == state.PanelTerminal && tab.Term != nil {
-		a.focusTerminalTab(tab)
+		return false
 	}
 }
 
-func (a *view) resetAllFilesDragStates() {
-	for _, tab := range a.panels.PanelTabs {
-		if tab.Kind == state.PanelFiles && tab.Files != nil && tab.Files.DragActivePath != "" {
-			files.ResetFilesDragState(tab.Files)
-		}
-		if tab.Kind == state.PanelPreview && tab.Preview != nil {
-			tab.Preview.ImgView.Dragging = false
-			tab.Preview.ImgView.Gliding = false
-		}
-	}
-}
-
-func (a *view) closePanel() {
-	a.closePanelAddMenu()
-	a.resetAllFilesDragStates()
-	if !a.panels.PanelOpen {
+func (c *Controller) openPanel() {
+	if c == nil {
 		return
 	}
-	wasFocused := a.panelFocusWithin()
-	a.host.pendingTermFocusID = 0
-	a.panels.PanelOpen = false
-	a.panels.PanelHeader.Maximized = false
-	a.syncPanelPersistence()
-	if wasFocused && !a.settings.SettingsOpen && !a.mainWin.HasAnyPaneModelMenuOpen() && !a.mainWin.HasSessionDialog() && !a.hasProjectDialog() {
-		a.focusActivePaneComposer()
+	layout := c.ensureHydratedLayout(c.activeScope)
+	layout.Open = true
+	tab, ok := c.activeTabInLayout(layout)
+	if !ok {
+		tab = c.appendStartTab(layout)
 	}
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
+	c.setTabVisible(tab, true)
+	c.PersistScope(c.activeScope.SessionID)
+	c.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+	if tab.Kind == string(state.PanelTerminal) {
+		c.focusTerminalByID(tab.ID)
+	}
 }
 
-func (a *view) togglePanel() {
-	if a.panels.PanelOpen {
-		a.closePanel()
+func (c *Controller) closePanel() {
+	if c == nil {
 		return
 	}
-	a.openPanel()
-}
-
-func (a *view) focusTerminalTab(tab *state.PanelTab) {
-	if tab == nil || tab.Term == nil {
+	c.CloseAddMenu()
+	layout := c.currentLayout()
+	c.resetLayoutTransientInteractions(layout)
+	if !layout.Open {
 		return
 	}
-	a.host.pendingTermFocusID = tab.Id
-	focusElementDeferred(&tab.Handle)
-}
-
-func (a *view) ensureTerminalToggleWiring() {
-	if a.host.Terminal != nil && a.host.Terminal.ToggleTerminalPanel == nil {
-		a.host.Terminal.ToggleTerminalPanel = func() {
-			a.togglePanelKindShortcut(state.PanelTerminal)
-		}
+	wasFocused := c.PanelFocusWithin()
+	c.pendingTermFocusID = 0
+	layout.Open = false
+	layout.DeferredOpen = false
+	layout.Maximized = false
+	c.header.Maximized = false
+	if act, ok := c.activeTabInLayout(layout); ok {
+		c.setTabVisible(act, false)
 	}
-}
-
-func (a *view) newTerminalTab() *state.PanelTab {
-	a.ensureTerminalToggleWiring()
-	a.panels.NextPanelTabID++
-	a.panels.NextTerminalNum++
-	tab := &state.PanelTab{
-		Id:     a.panels.NextPanelTabID,
-		Kind:   state.PanelTerminal,
-		Number: a.panels.NextTerminalNum,
+	c.PersistScope(c.activeScope.SessionID)
+	if wasFocused && !c.hasFocusBlocker() {
+		c.focusActivePaneComposer()
 	}
-	a.insertPanelTab(tab)
-	a.startTerminal(tab)
-	return tab
+	c.notifyPanelLayout()
 }
 
-func (a *view) addTerminalTab() {
-	a.closePanelAddMenu()
-	if a.host.OpenTerminal != nil {
-		if handled, err := a.host.OpenTerminal(stateplugins.TerminalOpenReq{SessionID: a.currentID(), CWD: a.currentSessionCWD()}); handled {
+func (c *Controller) togglePanel() {
+	if c.IsPanelOpen() {
+		c.closePanel()
+		return
+	}
+	c.openPanel()
+}
+
+func (c *Controller) newTerminalTab() (statewf.PanelTabRef, bool) {
+	return c.Open(OpenRequest{
+		Kind:      state.PanelTerminal,
+		Multiple:  true,
+		OpenPanel: true,
+	})
+}
+
+func (c *Controller) addTerminalTab() {
+	c.CloseAddMenu()
+	if c.host != nil && c.host.OpenTerminal != nil {
+		handled, err := c.host.OpenTerminal(stateplugins.TerminalOpenReq{
+			SessionID: c.currentID(),
+			CWD:       c.currentSessionCWD(),
+		})
+		if handled {
 			if err != nil {
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
+				c.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
-			a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
+			c.notifyPanelLayout()
 			return
 		}
 	}
-	a.panels.PanelOpen = true
-	tab := a.newTerminalTab()
-	a.syncPanelPersistence()
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
-	if tab.Term != nil {
-		a.focusTerminalTab(tab)
-	}
+	_, _ = c.newTerminalTab()
 }
 
 // launchPanelKind 从开始页或「+」添加面板菜单打开指定类型的面板：
 // 可多开面板新开一个标签；单实例面板已打开则切过去；当前停在开始页时原地替换它。
-func (a *view) launchPanelKind(kind state.PanelTabKind) {
-	a.closePanelAddMenu()
-	if !a.canOpenPanelKind(kind) {
-		a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+func (c *Controller) launchPanelKind(kind state.PanelTabKind) {
+	c.CloseAddMenu()
+	if !c.canOpenPanelKind(kind) {
+		c.notifyPanelOverlay()
 		return
 	}
 	switch kind {
 	case state.PanelFiles:
-		a.openFilesPanel()
+		if c.openFilesPanel != nil {
+			c.openFilesPanel()
+		}
 	case state.PanelGit:
-		a.openGitPanel()
+		if c.openGitPanel != nil {
+			c.openGitPanel()
+		}
 	case state.PanelTerminal:
-		a.addTerminalTab()
+		c.addTerminalTab()
 	case state.PanelTasks:
-		a.openTasksPanel("")
+		c.openTasksPanel("")
 	case state.PanelTrace:
-		a.openTracePanel(a.currentID())
+		c.openTracePanel(c.activeScope.SessionID)
 	default:
 		if !isBuiltinPanelKind(kind) {
-			a.launchPluginPanelKind(kind)
+			c.launchPluginPanelKind(kind)
 		}
 	}
 }
 
 // togglePanelKindShortcut 响应面板专属快捷键（⌃` / ⌘P / ⇧⌘R）：
-// 面板区正打开且当前就在该面板时收起面板区，否则打开或切到对应面板（对齐旧 Plume app.tsx）。
-func (a *view) togglePanelKindShortcut(kind state.PanelTabKind) {
-	a.closePanelAddMenu()
-	if a.panels.PanelOpen {
-		if cur := a.activePanelTab(); cur != nil && cur.Kind == kind {
-			// 终端快捷键 ⌃` 仅在焦点正位于终端内时收起，否则优先聚焦终端输入（对齐 terminal-and-ssh.md）。
-			if kind == state.PanelTerminal && cur.Term != nil && cur.Handle.Valid() && !isElementFocused(cur.Handle) {
-				cur.Handle.Focus()
-				a.signals.Notify(kit.DomainPanel)
-				return
+// 面板区正打开且当前就在该面板时收起面板区，否则打开或切到对应面板。
+func (c *Controller) togglePanelKindShortcut(kind state.PanelTabKind) {
+	c.CloseAddMenu()
+	if c.IsPanelOpen() {
+		if cur, ok := c.ActiveTab(); ok && cur.Kind == string(kind) {
+			// 终端快捷键 ⌃` 仅在焦点正位于终端内时收起，否则优先聚焦终端输入。
+			if kind == state.PanelTerminal && terminal.HasLiveTerminal(c.host.Terminal, cur.ID) {
+				if h := terminal.TabHandle(c.host.Terminal, cur.ID); h != nil && h.Valid() && !isElementFocused(*h) {
+					h.Focus()
+					c.signals.Notify(kit.DomainPanel)
+					return
+				}
 			}
-			a.closePanel()
+			c.closePanel()
 			return
 		}
 	}
-	if !a.canOpenPanelKind(kind) {
+	if !c.canOpenPanelKind(kind) {
 		return
 	}
 	switch kind {
 	case state.PanelFiles:
-		a.openFilesPanel()
+		if c.openFilesPanel != nil {
+			c.openFilesPanel()
+		}
 	case state.PanelGit:
-		a.openGitPanel()
+		if c.openGitPanel != nil {
+			c.openGitPanel()
+		}
 	case state.PanelTasks:
-		a.openTasksPanel("")
+		c.openTasksPanel("")
 	case state.PanelTrace:
-		a.openTracePanel(a.currentID())
+		c.openTracePanel(c.activeScope.SessionID)
 	case state.PanelTerminal:
-		for i := len(a.panels.PanelTabs) - 1; i >= 0; i-- {
-			if a.panels.PanelTabs[i].Kind == state.PanelTerminal {
-				existing := a.panels.PanelTabs[i]
-				a.dropActiveStartTab()
-				a.panels.PanelOpen = true
-				a.panels.ActivePanelTabID = existing.Id
-				a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
-				if existing.Term != nil {
-					a.focusTerminalTab(existing)
-				}
+		layout := c.ensureHydratedLayout(c.activeScope)
+		for i := len(layout.Tabs) - 1; i >= 0; i-- {
+			if layout.Tabs[i].Kind == string(state.PanelTerminal) {
+				c.openAndSelectTab(layout.Tabs[i].ID, true)
 				return
 			}
 		}
-		a.addTerminalTab()
+		c.addTerminalTab()
 	default:
 		if !isBuiltinPanelKind(kind) {
-			a.launchPluginPanelKind(kind)
+			c.launchPluginPanelKind(kind)
 		}
 	}
 }
 
-func (a *view) selectPanelTab(id int) {
-	a.closePanelAddMenu()
-	a.resetAllFilesDragStates()
-	if a.panels.ActivePanelTabID == id {
-		a.panels.PanelHeader.RevealActiveTab = true
-		a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-		if tab := a.activePanelTab(); tab != nil && tab.Kind == state.PanelTerminal && tab.Term != nil {
-			a.focusTerminalTab(tab)
-		}
-		return
+// openNewStartTab 响应右侧面板顶栏「+」按钮：像浏览器新标签页一样打开/切入居中「开始」新标签页并自动聚焦搜索框。
+func (c *Controller) openNewStartTab() {
+	if c.mainWin != nil {
+		c.mainWin.CloseTransientPopovers()
 	}
-	for _, tab := range a.panels.PanelTabs {
-		if tab.Id == id {
-			a.panels.ActivePanelTabID = id
-			a.syncPanelPersistence()
-			a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
-			if tab.Kind == state.PanelTerminal && tab.Term != nil {
-				a.focusTerminalTab(tab)
-			} else {
-				a.host.pendingTermFocusID = 0
+	layout := c.ensureHydratedLayout(c.activeScope)
+	layout.Open = true
+	c.startPane.Query = ""
+	c.startPane.CloseMenus()
+
+	if cur, ok := c.activeTabInLayout(layout); !ok || cur.Kind != string(state.PanelStart) {
+		if ok {
+			c.setTabVisible(cur, false)
+		}
+		// 清理既有非激活空开始页并在最右侧新建激活一个全新的开始新标签页，避免堆积重复「开始」页。
+		kept := layout.Tabs[:0]
+		for _, ref := range layout.Tabs {
+			if ref.Kind == string(state.PanelStart) {
+				delete(c.tabShell, ref.ID)
+				continue
 			}
-			return
+			kept = append(kept, ref)
 		}
+		layout.Tabs = kept
+		c.appendStartTab(layout)
 	}
+	c.header.RevealActiveTab = true
+	c.PersistScope(c.activeScope.SessionID)
+	c.notifyPanelLayout()
+	focusElementDeferred(&c.startPane.QueryHandle)
 }
 
-func (a *view) closePanelTab(id int) {
-	a.closePanelAddMenu()
-	for _, tab := range a.panels.PanelTabs {
-		if tab.Id != id {
-			continue
+// buildPanelAddMenu 画添加面板弹出菜单（保留兼容入口供快捷键/显式打开场景使用）。
+func (c *Controller) buildPanelAddMenu() {
+	ui.DynamicOn(func() addMenuOverlayKey {
+		_ = c.signals.Watch(kit.DomainOverlays)
+		if !c.addMenuOpen || !c.IsPanelOpen() {
+			return addMenuOverlayKey{}
 		}
-		if a.panelTabNeedsCloseConfirm(tab) {
-			win := a.mainWin
-			win.Confirms.TerminalClose = &state.TerminalCloseConfirmState{
-				TabID: tab.Id,
-				Title: PanelTabLabel(tab),
+		var anchorID uint64
+		if c.addBtnHandle.Valid() {
+			anchorID = c.addBtnHandle.ID()
+		}
+		return addMenuOverlayKey{open: true, anchorID: anchorID, locale: locales.ActiveLocale()}
+	}, func(k addMenuOverlayKey) {
+		if !k.open {
+			return
+		}
+		c.buildPanelAddMenuPopover(locales.In(k.locale))
+	})
+}
+
+func (c *Controller) buildPanelAddMenuPopover(m locales.Messages) {
+	entries := c.availablePanelCatalog(c.currentPanelSessionID(), m)
+	enabled := make([]bool, len(entries))
+	enabledIdx := make([]int, 0, len(entries))
+	for i, entry := range entries {
+		ok := entry.multiple || !c.hasDockedTabOfKind(entry.kind)
+		enabled[i] = ok
+		if ok {
+			enabledIdx = append(enabledIdx, i)
+		}
+	}
+	if len(enabledIdx) == 0 {
+		return
+	}
+	if c.addMenuIdx >= len(entries) || (c.addMenuIdx >= 0 && !enabled[c.addMenuIdx]) {
+		c.addMenuIdx = -1
+	}
+	idxSig := ui.NewSignal(c.addMenuIdx)
+
+	posInEnabled := func(idx int) int {
+		for pos, entryIdx := range enabledIdx {
+			if entryIdx == idx {
+				return pos
 			}
-			win.SyncConfirmDialogSignals()
-			a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-			return
 		}
-		if a.interceptPluginPanelClose(tab) {
-			a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-			return
+		return -1
+	}
+	setIdx := func(next int) {
+		c.addMenuIdx = next
+		idxSig.Set(next)
+	}
+	closeMenu := func(restoreFocus bool) {
+		c.CloseAddMenu()
+		c.notifyPanelOverlay()
+		if restoreFocus && c.addBtnHandle.Valid() {
+			c.addBtnHandle.Focus()
 		}
 	}
-	a.forceClosePanelTab(id)
+
+	pal := theme.Reader()
+	overlay.Popover(overlay.PopoverSpec{
+		Key:          "panel-add-menu",
+		Anchor:       c.addBtnHandle,
+		Placement:    overlay.PlacementBottom,
+		Align:        overlay.AlignStart,
+		Width:        overlay.PopoverWidthDefault,
+		MaxHeight:    overlay.PopoverMaxHeight,
+		Surface:      overlay.SurfaceMenu,
+		Role:         ui.RoleMenu,
+		Label:        func() string { return m.PanelAddMenuLabel() },
+		HandleEscape: true,
+		OnClose:      func() { closeMenu(false) },
+		OnCard: func(card ui.Element) {
+			card.Focusable().FocusRing(false).Ref(&c.addMenuHandle)
+			card.OverlayShortcut(0, ui.KeyEscape, func() { closeMenu(true) })
+			card.OverlayShortcut(0, ui.KeyHome, func() { setIdx(enabledIdx[0]) })
+			card.OverlayShortcut(0, ui.KeyEnd, func() { setIdx(enabledIdx[len(enabledIdx)-1]) })
+			card.OverlayShortcut(0, ui.KeyDown, func() {
+				pos := posInEnabled(idxSig.Peek())
+				setIdx(enabledIdx[(pos+1)%len(enabledIdx)])
+			})
+			card.OverlayShortcut(0, ui.KeyUp, func() {
+				pos := posInEnabled(idxSig.Peek())
+				if pos <= 0 {
+					setIdx(enabledIdx[len(enabledIdx)-1])
+				} else {
+					setIdx(enabledIdx[pos-1])
+				}
+			})
+			confirm := func() {
+				cur := idxSig.Peek()
+				if cur >= 0 && cur < len(entries) && enabled[cur] {
+					c.launchPanelKind(entries[cur].kind)
+				}
+			}
+			card.OverlayShortcut(0, ui.KeyEnter, confirm)
+			card.OverlayShortcut(0, ui.KeySpace, confirm)
+			for i, raw := range entries {
+				entry := raw
+				if enabled[i] && entry.tailKey != 0 {
+					card.OverlayShortcut(0, entry.tailKey, func() {
+						c.launchPanelKind(entry.kind)
+					})
+				}
+			}
+		},
+		Body: func(_ ui.Element) {
+			for i, item := range entries {
+				entry := item
+				idx := i
+				isEnabled := enabled[i]
+				el := overlay.MenuItem(overlay.MenuItemSpec{
+					Key:          "panel-add-item-" + string(entry.kind),
+					Icon:         entry.icon,
+					Title:        entry.title,
+					Tooltip:      entry.description,
+					Disabled:     !isEnabled,
+					TrailingText: entry.shortcutHint,
+					OnHover: func() {
+						if isEnabled {
+							setIdx(idx)
+						}
+					},
+					OnClick: func() { c.launchPanelKind(entry.kind) },
+				})
+				if isEnabled {
+					el.Style(theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
+						if idxSig.Get() == idx {
+							return s.Background(cur.CardHover)
+						}
+						return s.Attr{}
+					}))
+				}
+			}
+		},
+	})
 }
 
-func (a *view) forceClosePanelTab(id int) {
-	a.closePanelAddMenu()
-	idx := -1
-	for i, tab := range a.panels.PanelTabs {
-		if tab.Id == id {
-			idx = i
-			break
-		}
+func (c *Controller) hasDockedTabOfKind(kind state.PanelTabKind) bool {
+	if c == nil {
+		return false
 	}
-	if idx < 0 {
-		return
+	layout := c.layouts[c.activeScope.SessionID]
+	if layout == nil {
+		return false
 	}
-	wasFocused := a.panelFocusWithin()
-	tab := a.panels.PanelTabs[idx]
-	tab.Handle = ui.Element{}
-	a.cleanupPanelTab(tab)
-	a.panels.PanelTabs = append(a.panels.PanelTabs[:idx], a.panels.PanelTabs[idx+1:]...)
-
-	if len(a.panels.PanelTabs) == 0 {
-		a.panels.ActivePanelTabID, a.panels.PanelOpen, a.panels.PanelHeader.Maximized = 0, false, false
-		a.syncPanelPersistence()
-		if wasFocused && !a.settings.SettingsOpen && !a.mainWin.HasAnyPaneModelMenuOpen() && !a.mainWin.HasSessionDialog() && !a.hasProjectDialog() {
-			a.focusActivePaneComposer()
-		}
-		a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
-		return
-	}
-	if a.panels.ActivePanelTabID == id {
-		nextIdx := min(idx, len(a.panels.PanelTabs)-1)
-		next := a.panels.PanelTabs[nextIdx]
-		a.panels.ActivePanelTabID = next.Id
-		if a.panels.PanelOpen && next.Kind == state.PanelTerminal && next.Term != nil {
-			focusElementDeferred(&next.Handle)
-		}
-	}
-	a.syncPanelPersistence()
-	a.signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainOverlays)
-}
-
-func (a *view) cleanupPanelTab(tab *state.PanelTab) {
-	if tab == nil {
-		return
-	}
-	switch tab.Kind {
-	case state.PanelTerminal:
-		a.stopTerminal(tab)
-	case state.PanelFiles:
-		if tab.Files != nil {
-			tab.Files.StopWatchers()
-		}
-	case state.PanelGit:
-		if a.host != nil {
-			git.DisposeTabCache(a.host.Git, tab.Id)
-		}
-	case state.PanelPreview:
-		if tab.Preview != nil {
-			tab.Preview.StopLoad()
-			tab.Preview.CleanupMedia()
-		}
-		if a.host != nil {
-			panelpreview.DisposeTabDocState(a.host.Preview, tab.Id)
-		}
-		if a.host.CleanupDocumentViewer != nil {
-			a.host.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
-		}
-	default:
-		if !isBuiltinPanelKind(tab.Kind) && a.host.CleanupPanelTab != nil {
-			a.host.CleanupPanelTab(tab.Id, string(tab.Kind))
-		}
-	}
+	_, ok := findRefByKind(layout.Tabs, string(kind))
+	return ok
 }

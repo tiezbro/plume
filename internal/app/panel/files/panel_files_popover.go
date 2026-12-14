@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
@@ -23,7 +22,7 @@ import (
 )
 
 // preparePreviewFileTree 为预览顶栏下拉文件树初始化工作区根节点并预展开当前文件祖先目录链（不启动后台 WatchFiles）。
-func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, extra []string, openPath string) {
+func (a *view) preparePreviewFileTree(st *TabState, cwd string, extra []string, openPath string) {
 	if st == nil {
 		return
 	}
@@ -48,8 +47,8 @@ func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, ext
 	if same && len(st.Roots) > 0 {
 		// 保留已有展开态并同步展开当前文件祖先节点，递增 TreeGen 淘汰旧请求，刷新目录内容而不启动常驻监听器。
 		st.TreeGen++
-		var syncOpen func(nodes []*state.FileTreeNode)
-		syncOpen = func(nodes []*state.FileTreeNode) {
+		var syncOpen func(nodes []*FileTreeNode)
+		syncOpen = func(nodes []*FileTreeNode) {
 			for _, n := range nodes {
 				if n.IsDir {
 					if openPaths[n.Path] {
@@ -67,7 +66,7 @@ func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, ext
 		for _, root := range st.Roots {
 			a.loadFileTreeDir(st, root, openPaths)
 		}
-		a.signals.Notify(kit.DomainPanel)
+		a.notifyPanel()
 		return
 	}
 
@@ -76,7 +75,7 @@ func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, ext
 	st.ExtraRoots = cleanExtra
 	st.Roots = nil
 	for _, r := range st.AllRoots() {
-		node := &state.FileTreeNode{
+		node := &FileTreeNode{
 			Name:  filepath.Base(r),
 			Path:  r,
 			IsDir: true,
@@ -85,7 +84,7 @@ func (a *view) preparePreviewFileTree(st *state.FilesPanelState, cwd string, ext
 		st.Roots = append(st.Roots, node)
 		a.loadFileTreeDir(st, node, openPaths)
 	}
-	a.signals.Notify(kit.DomainPanel)
+	a.notifyPanel()
 }
 
 func collectAncestorDirs(cwd string, extra []string, openPath string) map[string]bool {
@@ -133,8 +132,8 @@ func relInsideRoot(root, cleanPath, canonPath string) (string, bool) {
 }
 
 // buildPreviewFileTree 渲染预览顶栏下拉 Popover 内的紧凑文件树（顶部搜索已由 PopoverSpec.Header 承载，此处独占唯一滚动区）。
-func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string)) {
-	if st == nil {
+func (a *view) buildPreviewFileTree(keyPrefix string, st *TabState, openPath string, onPick func(path string)) {
+	if st == nil || a.signals == nil {
 		return
 	}
 	c := ui.Current()
@@ -267,7 +266,7 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 								if n.Open && !n.Loaded && !n.Loading {
 									a.loadFileTreeDir(st, n, nil)
 								}
-								a.signals.Notify(kit.DomainPanel)
+								a.notifyPanel()
 								return
 							}
 							if onPick != nil {
@@ -328,7 +327,7 @@ func (a *view) buildPreviewFileTree(keyPrefix string, st *state.FilesPanelState,
 
 func (a *view) buildEmbeddedFileSearchResults(
 	keyPrefix string,
-	st *state.FilesPanelState,
+	st *TabState,
 	panelRev *ui.Signal[uint64],
 	isSameOpenPath func(string) bool,
 	onPick func(path string),
@@ -356,7 +355,7 @@ func (a *view) buildEmbeddedFileSearchResults(
 				ui.Text(locales.FilesNoMatch).Style(s.FontSize(12), s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })), s.Padding(8, 6))
 			})
 		case searchModeHits:
-			hitsMemo := ui.NewMemoFunc(func() []state.FileSearchHit {
+			hitsMemo := ui.NewMemoFunc(func() []FileSearchHit {
 				_ = panelRev.Get()
 				return st.SearchHits
 			}, slices.Equal)
@@ -365,7 +364,7 @@ func (a *view) buildEmbeddedFileSearchResults(
 				s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 			)
 			popSearchWrap.Children(func() {
-				listEl := ui.List(hitsMemo, func(hit state.FileSearchHit) string { return hit.Path }, func(hit state.FileSearchHit, _ ui.ListRow) {
+				listEl := ui.List(hitsMemo, func(hit FileSearchHit) string { return hit.Path }, func(hit FileSearchHit, _ ui.ListRow) {
 					same := isSameOpenPath(hit.Path)
 					action.RowSurface(primitive.ClickableBoxSpec{
 						Key:     fmt.Sprintf("%s-hit-%s", keyPrefix, hit.Path),

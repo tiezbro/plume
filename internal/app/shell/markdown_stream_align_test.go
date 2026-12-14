@@ -177,26 +177,26 @@ func TestMarkdownStreamAlignTableLinksFileChipsAndClick(t *testing.T) {
 
 	// 1. 点击表格单元格中的反引号文件链接 `demo.go:3`，应打开右侧文件面板预览 demo.go。
 	clickRect(codeFileLink.Bounds)
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("点击表格内反引号文件链接应打开右侧文件预览面板")
 	}
-	tab := h.app.ActivePanelTab()
-	if tab == nil || tab.Kind != state.PanelPreview || tab.Preview == nil || filepath.Clean(tab.Preview.Path) != filepath.Clean(goFile) {
-		t.Fatalf("点击 demo.go:3 后文件面板状态异常：%#v", tab)
+	tab, ok := h.activePanelTab()
+	if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(goFile) {
+		t.Fatalf("点击 demo.go:3 后文件面板状态异常：%#v (ok=%v)", tab, ok)
 	}
 
 	// 2. 关闭面板后点击 Markdown 文件链接 [源码文件](demo.go#L4)，应重新打开 demo.go 预览。
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.notifyAll()
 	h.settle()
 	mdFileLink = findLink("源码文件")
 	clickRect(mdFileLink.Bounds)
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("点击表格内 Markdown 文件链接应打开右侧文件预览面板")
 	}
-	tab = h.app.ActivePanelTab()
-	if tab == nil || tab.Kind != state.PanelPreview || tab.Preview == nil || filepath.Clean(tab.Preview.Path) != filepath.Clean(goFile) {
-		t.Fatalf("点击 源码文件 后文件面板状态异常：%#v", tab)
+	tab, ok = h.activePanelTab()
+	if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(goFile) {
+		t.Fatalf("点击 源码文件 后文件面板状态异常：%#v (ok=%v)", tab, ok)
 	}
 
 	// 3. 点击表格内外部链接，应通过 Services.OpenURL 记录到 OpenedURLs。
@@ -449,7 +449,7 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 	// 拦截终端输出管道，验证点击「在终端运行」后确实向终端发送了完整命令。
 	var sentMu sync.Mutex
 	var sentBuf strings.Builder
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		r, w := io.Pipe()
 		opts.Conn = &captureTermConn{
 			r: r,
@@ -574,7 +574,7 @@ func TestMarkdownStreamAlignStreamingCodeBlockGrowthCopyAndRun(t *testing.T) {
 		t.Fatalf("点击「在终端运行」失败：%v", err)
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("点击「在终端运行」后应打开右侧终端面板")
 	}
 	readSent := func() string {

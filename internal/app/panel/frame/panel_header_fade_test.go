@@ -5,9 +5,12 @@
 package frame
 
 import (
+	"encoding/json"
 	"image"
 	"image/color"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/session"
 )
 
@@ -34,6 +38,21 @@ func maxBandColorDiff(img *image.RGBA, x0, y0, x1, y1 int, ref color.RGBA) float
 		}
 	}
 	return peak
+}
+
+func makePreviewBlob(t *testing.T, dir, name string) json.RawMessage {
+	t.Helper()
+	fp := filepath.Join(dir, name)
+	if err := os.WriteFile(fp, []byte("# "+name+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(struct {
+		FilePath string `json:"filePath"`
+	}{FilePath: fp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 func TestUI16PanelHeaderTabsUseTrueAlphaFadeWithoutWhitePatch(t *testing.T) {
@@ -77,27 +96,33 @@ func TestUI16PanelHeaderTabsUseTrueAlphaFadeWithoutWhitePatch(t *testing.T) {
 		},
 	}
 
+	tmpDir := t.TempDir()
+	blob1 := makePreviewBlob(t, tmpDir, "chapter01_overview_long_title.md")
+	blob2 := makePreviewBlob(t, tmpDir, "chapter02_market_analysis_long.md")
+	blob3 := makePreviewBlob(t, tmpDir, "chapter03_architecture_notes.md")
+	blob4 := makePreviewBlob(t, tmpDir, "chapter04_implementation_plan.md")
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &state.App{
+				DataDir:   t.TempDir(),
 				CurrentID: "sess-ui16-fade",
 				Prefs:     state.Preferences{PanelWidth: 340},
 				Sessions:  []session.Summary{{ID: "sess-ui16-fade", Title: "UI-16 顶栏羽化"}},
-				Panels: state.PanelHostState{
-					PanelOpen:        true,
-					ActivePanelTabID: 3,
-					NextPanelTabID:   6,
-					PanelTabs: []*state.PanelTab{
-						{Id: 1, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/chapter01_overview_long_title.md"}},
-						{Id: 2, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/chapter02_market_analysis_long.md"}},
-						{Id: 3, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/chapter03_architecture_notes.md"}},
-						{Id: 4, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/chapter04_implementation_plan.md"}},
-						{Id: 5, Kind: state.PanelFiles},
-						{Id: 6, Kind: state.PanelGit},
-					},
-				},
 			}
-			h := &Host{SyncCurrentSessionPanelPersistence: func() {}, PopoutPanelTab: func(int) {}}
+			h := &Host{PopoutPanelTab: func(int) {}}
+			ctrl := NewController(a, h)
+			ref1, ok := ctrl.Open(OpenRequest{Kind: state.PanelPreview, RestoreVersion: statewf.PanelRestoreVersionV1, InitialBlob: blob1, OpenPanel: true})
+			if !ok {
+				t.Fatal("打开预览标签 1 失败")
+			}
+			_, _ = ctrl.Open(OpenRequest{Kind: state.PanelPreview, RestoreVersion: statewf.PanelRestoreVersionV1, InitialBlob: blob2, OpenPanel: true})
+			ref3, _ := ctrl.Open(OpenRequest{Kind: state.PanelPreview, RestoreVersion: statewf.PanelRestoreVersionV1, InitialBlob: blob3, OpenPanel: true})
+			_, _ = ctrl.Open(OpenRequest{Kind: state.PanelPreview, RestoreVersion: statewf.PanelRestoreVersionV1, InitialBlob: blob4, OpenPanel: true})
+			_, _ = ctrl.Open(OpenRequest{Kind: state.PanelFiles, OpenPanel: true})
+			_, _ = ctrl.Open(OpenRequest{Kind: state.PanelGit, OpenPanel: true})
+			ctrl.Select(ref3.ID)
+
 			p := kit.PlumePalette(tc.dark, state.AccentPresets[0].Color, 0.5)
 			p.Reduced = true
 			want := tc.wantRGB
@@ -124,7 +149,7 @@ func TestUI16PanelHeaderTabsUseTrueAlphaFadeWithoutWhitePatch(t *testing.T) {
 			tester.Frame()
 			tester.Frame()
 
-			scrollSt := kit.EnsureScroll(&a.Panels.PanelTabScroll)
+			scrollSt := ctrl.TabScroll()
 			maxX := ui.Untrack(scrollSt.MaxX)
 			if maxX <= 40 {
 				t.Fatalf("多标签应产生足够横向溢出（maxX>40），实际 maxX=%.1f", maxX)
@@ -197,8 +222,8 @@ func TestUI16PanelHeaderTabsUseTrueAlphaFadeWithoutWhitePatch(t *testing.T) {
 				t.Fatalf("渐隐激活态下点击左侧首标签被阻断: %v", err)
 			}
 			tester.Frame()
-			if a.Panels.ActivePanelTabID != 1 {
-				t.Fatalf("点击首标签后 ActivePanelTabID=%d，期望 1", a.Panels.ActivePanelTabID)
+			if act, ok := ctrl.ActiveTab(); !ok || act.ID != ref1.ID {
+				t.Fatalf("点击首标签后 ActiveTab=%+v (ok=%v)，期望 ID=%d", act, ok, ref1.ID)
 			}
 
 			if u := tester.Untracked(); len(u) > 0 {

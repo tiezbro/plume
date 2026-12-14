@@ -160,7 +160,7 @@ func seed008MultiRoundSession(t *testing.T, h *harness) (*session.Summary, *stat
 	}
 	h.app.Views[sess.ID] = view
 	h.app.CurrentID = sess.ID
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.AgentRuntime.Workflow.EnsureInit()
 	// 模拟真实多轮过程：第 1 轮先同步了旧计划，第 2 轮再同步新计划（旧实现会残留旧 Goal 并把新步骤全标 AddedByAgent）。
 	h.app.AgentRuntime.Workflow.Plans.SyncFromToolDone(sess.ID, "第一轮旧计划：初始化工程脚手架", "todo_write", r1TodoRaw, nil)
@@ -290,7 +290,8 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	view.Messages[len(view.Messages)-1].Done = false
 	h.app.Signals.Notify()
 	h.applyUntil("活跃子智能体由 0 → 1 时自动展开右侧子 Agent 面板", func() bool {
-		return h.app.Panels.PanelOpen && h.app.FindPanelTabByKind(state.PanelTabKind(prefs.CanonicalPanelKindSubagents)) != nil
+		_, ok := h.findPanelTab(state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
+		return h.app.panelCtrl.IsPanelOpen() && ok
 	})
 	h.tester.Advance(160 * time.Millisecond)
 	h.tester.Frame()
@@ -309,7 +310,7 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	}
 	liveCompRect := h.app.ActivePane().Composer.ComposerHandle.Bounds()
 	// 运行中子智能体由 0 → 1 自动展开右侧子 Agent 面板，对话舞台收窄后计划卡无缝回落至输入框正上方且与活跃胶囊零压盖。
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatalf("活跃子智能体由 0 → 1 时应自动展开右侧子 Agent 面板")
 	}
 	if expandedPlanHead.Y+expandedPlanHead.H > liveCompRect.Y+1 {
@@ -327,7 +328,7 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	dump008RetinaPNG(t, h, dumpDir, "dark-plan-expanded-and-streaming.png")
 
 	// 6. 验证关闭右侧面板并缩窄至 920px 时计划卡依然稳居输入框正上方且与底部活跃胶囊零压盖。
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.Prefs.Theme = "light"
 	h.tester.Resize(920, 1080)
 	h.app.Signals.Notify()
@@ -354,7 +355,7 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	h.tester.Resize(1680, 1080)
 	view.Cancel = nil
 	view.Messages[len(view.Messages)-1].Done = true
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.Prefs.Theme = "light"
 	h.app.Prefs.WideChat = true
 	h.app.Signals.Notify()
@@ -377,7 +378,8 @@ func TestMinimalist008And021LayoutOrderSubagentRowsDockedPlanAndCrossTurnReset(t
 	h.tester.Press(clickPt, 0)
 	h.tester.Release(clickPt)
 	h.applyUntil("点击摘要卡「查看子智能体」直达纯契约子智能体右侧面板", func() bool {
-		return h.app.Panels.PanelOpen && h.app.FindPanelTabByKind(state.PanelTabKind(prefs.CanonicalPanelKindSubagents)) != nil
+		_, ok := h.findPanelTab(state.PanelTabKind(prefs.CanonicalPanelKindSubagents))
+		return h.app.panelCtrl.IsPanelOpen() && ok
 	})
 	_ = fmt.Sprint(sess.ID)
 }

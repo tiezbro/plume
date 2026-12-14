@@ -15,6 +15,7 @@ import (
 
 	chatcomposer "plume/internal/app/chat/composer"
 	deskbridge "plume/internal/app/desktop/bridge"
+	panelterminal "plume/internal/app/panel/terminal"
 	setdialog "plume/internal/app/settings/dialog"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
@@ -658,11 +659,11 @@ func TestPhase6EndToEndWiring_Wave6ExtensionsNarrowDrawerShortcutsAndWelcomeElic
 	// 先打开一个真实终端面板标签。
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	termTab := h.app.ActivePanelTab()
-	if !h.app.Panels.PanelOpen || termTab == nil || termTab.Kind != state.PanelTerminal || termTab.Term == nil {
-		t.Fatalf("前置应打开活跃终端标签: open=%v tab=%+v", h.app.Panels.PanelOpen, termTab)
+	termTab, ok := h.activePanelTab()
+	if !h.app.panelCtrl.IsPanelOpen() || !ok || termTab.Kind != string(state.PanelTerminal) || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, termTab.ID) {
+		t.Fatalf("前置应打开活跃终端标签: open=%v tab=%+v", h.app.panelCtrl.IsPanelOpen(), termTab)
 	}
-	if termTab.SearchOpen {
+	if h.tester.HasText(m.PanelTerminalSearchPlaceholder()) || h.tester.HasText(m.PanelTerminalSearchClose()) {
 		t.Fatalf("前置终端搜索栏应为关闭态")
 	}
 
@@ -679,7 +680,10 @@ func TestPhase6EndToEndWiring_Wave6ExtensionsNarrowDrawerShortcutsAndWelcomeElic
 	if !h.app.AgentRuntime.SidebarNav.IsExtensions() {
 		t.Fatalf("扩展页下按终端搜索快捷键不应离开扩展页")
 	}
-	if termTab.SearchOpen {
+	h.app.AgentRuntime.LeaveExtensions()
+	h.app.Signals.Notify()
+	h.settle()
+	if h.tester.HasText(m.PanelTerminalSearchPlaceholder()) || h.tester.HasText(m.PanelTerminalSearchClose()) {
 		t.Fatalf("扩展页下按终端搜索快捷键绝不得偷偷打开隐藏终端的搜索栏")
 	}
 

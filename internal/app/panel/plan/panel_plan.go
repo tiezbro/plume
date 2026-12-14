@@ -11,7 +11,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
@@ -30,63 +29,73 @@ const (
 )
 
 func (a *view) openPlanPanel(sessionID, reqID, title, filePath, md string) {
-	a.closePanelAddMenu()
-	plans := collectApprovedPlansCached(a.agentRuntime, a.viewFor(sessionID))
-	st := &statewf.PlanPanelState{
-		SessionID: sessionID,
+	if a.host.ClosePanelAddMenu != nil {
+		a.host.ClosePanelAddMenu()
+	}
+	sid := strings.TrimSpace(sessionID)
+	var plans []statewf.ApprovedPlanEntry
+	if a.viewFor != nil {
+		plans = collectApprovedPlansCached(a.agentRuntime, a.viewFor(sid))
+	}
+
+	var (
+		ref       statewf.PanelTabRef
+		poppedOut bool
+	)
+	if a.host.EnsurePlanTab != nil {
+		ref, poppedOut = a.host.EnsurePlanTab(sid)
+	}
+	if ref.ID <= 0 {
+		ref = a.host.ensureLocalPlanTabRef(sid)
+	}
+
+	owner := ref.Owner.Normalized()
+	if owner.SessionID == "" && sid != "" {
+		owner = owner.WithSession(sid)
+	}
+	nextGen := 0
+	if prev := a.host.tabState(ref.ID); prev != nil {
+		// 递增旧运行态世代号，防止旧在途异步读盘回写新打开的计划内容。
+		prev.LoadGen++
+		nextGen = prev.LoadGen
+	}
+	st := &TabState{
+		Owner:     owner,
+		Visible:   true,
+		LoadGen:   nextGen,
+		SessionID: sid,
 		RequestID: reqID,
 		Title:     title,
 		FilePath:  filePath,
 		Markdown:  md,
 		Plans:     plans,
 	}
-	a.loadPlanContentIfNeeded(st)
-	a.attachOrFocusPlanTab(sessionID, st)
-}
-
-func (a *view) attachOrFocusPlanTab(sessionID string, st *statewf.PlanPanelState) {
-	// 仅复用归属同一会话的已弹出独立计划窗，防止跨会话覆写 OwnerSessionID 导致收回错切或误删关窗。
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.Tab != nil && pw.Tab.Kind == state.PanelPlan && pw.OwnerSessionID == sessionID {
-			pw.Tab.Plan = st
-			if pw.Win != nil {
-				pw.Win.Update(func() {})
-				pw.Win.Focus()
-			}
-			a.signals.Notify(kit.DomainPanel)
-			return
-		}
+	if st.SessionID == "" {
+		st.SessionID = owner.SessionID
 	}
-	a.panels.PanelOpen = true
-	if existing := a.findPanelTabByKind(state.PanelPlan); existing != nil {
-		a.dropActiveStartTab()
-		existing.Plan = st
-		a.panels.ActivePanelTabID = existing.Id
-		if a.host.WindowSyncer != nil {
-			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-		}
+	a.host.setTabState(ref.ID, st)
+	a.loadPlanContentIfNeeded(ref.ID, st)
+
+	if poppedOut {
+		a.notifyPopoutWindows()
+	} else {
+		a.notifyPersistNeeded(ref.ID)
+	}
+	if a.signals != nil {
 		a.signals.Notify(kit.DomainPanel)
-		return
 	}
-	a.panels.NextPanelTabID++
-	tab := &state.PanelTab{
-		Id:   a.panels.NextPanelTabID,
-		Kind: state.PanelPlan,
-		Plan: st,
-	}
-	a.insertPanelTab(tab)
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-	}
-	a.signals.Notify(kit.DomainPanel)
 }
 
-func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
+func (a *view) loadPlanContentIfNeeded(tabID int, st *TabState) {
 	if st == nil || st.Markdown != "" || st.FilePath == "" {
 		return
 	}
 	path := st.FilePath
-	if a.rt == nil || !a.rt.HasDispatch() {
+	var dispatch func(func())
+	if a.rt != nil {
+		dispatch = a.rt.DispatchFn()
+	}
+	if dispatch == nil {
 		if raw, err := os.ReadFile(path); err == nil {
 			st.Markdown = string(raw)
 		} else {
@@ -94,40 +103,56 @@ func (a *view) loadPlanContentIfNeeded(st *statewf.PlanPanelState) {
 		}
 		return
 	}
+
+	st.LoadGen++
+	gen := st.LoadGen
 	st.Loading = true
 	rt := a.rt
 	rt.Spawn(func() {
 		raw, err := os.ReadFile(path)
-		rt.Dispatch(func() {
-			if st.FilePath != path {
+		dispatch(func() {
+			// 校验 tab 仍存活、指向同一实例且世代号/路径未变，确保 Dispose 或切计划后在途回调安全丢弃。
+			if tabID > 0 && a.host.tabState(tabID) != st {
+				return
+			}
+			if st.LoadGen != gen || st.FilePath != path {
 				return
 			}
 			st.Loading = false
 			if err != nil {
 				log.Printf("plume: async read plan file %q failed: %v", path, err)
-				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
-				a.signals.Notify(kit.DomainPanel)
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
+				if a.pushToast != nil {
+					a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 				}
+				if a.signals != nil {
+					a.signals.Notify(kit.DomainPanel)
+				}
+				a.notifyPopoutWindows()
 				return
 			}
 			st.Markdown = string(raw)
-			a.signals.Notify(kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
+			if a.signals != nil {
+				a.signals.Notify(kit.DomainPanel)
 			}
+			a.notifyPopoutWindows()
 		})
 	})
 }
 
-func (a *view) buildPlanPane(tab *state.PanelTab) {
-	if tab == nil {
+func (a *view) buildPlanPane(ref statewf.PanelTabRef) {
+	if !ref.Valid() {
 		return
 	}
+	tabID := ref.ID
+	a.host.ensureTabState(ref)
 	pal := theme.Reader()
-	a.agentRuntime.Workflow.EnsureInit()
-	plans := a.agentRuntime.Workflow.Plans
+	if a.agentRuntime != nil {
+		a.agentRuntime.Workflow.EnsureInit()
+	}
+	var plans *statewf.UnifiedPlanManager
+	if a.agentRuntime != nil {
+		plans = a.agentRuntime.Workflow.Plans
+	}
 	panelRev := a.signals.Signal(kit.DomainPanel)
 	chatRev := a.signals.Signal(kit.DomainChat)
 	localRev := ui.NewSignal[uint64](0)
@@ -135,17 +160,25 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 		localRev.Set(localRev.Peek() + 1)
 		a.signals.Notify(kit.DomainPanel)
 	}
+	resolveTabSessionID := func() string {
+		if sid := tabSessionID(a.host.tabState(tabID)); sid != "" {
+			return sid
+		}
+		if sid := strings.TrimSpace(ref.Owner.SessionID); sid != "" {
+			return sid
+		}
+		if a.activeSessionID != nil {
+			return strings.TrimSpace(a.activeSessionID())
+		}
+		return ""
+	}
 	msgCountMemo := ui.NewMemo(func() int {
 		_ = chatRev.Get()
-		sid := ""
-		if tab.Plan != nil {
-			sid = strings.TrimSpace(tab.Plan.SessionID)
-		}
-		if sid == "" {
-			sid = strings.TrimSpace(a.activeSessionID())
-		}
-		if v := a.viewFor(sid); v != nil {
-			return len(v.Messages)
+		sid := resolveTabSessionID()
+		if a.viewFor != nil {
+			if v := a.viewFor(sid); v != nil {
+				return len(v.Messages)
+			}
 		}
 		return 0
 	})
@@ -153,10 +186,7 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 
 	sidMemo := ui.NewMemo(func() string {
 		_ = revTick()
-		if tab.Plan != nil && strings.TrimSpace(tab.Plan.SessionID) != "" {
-			return strings.TrimSpace(tab.Plan.SessionID)
-		}
-		return strings.TrimSpace(a.activeSessionID())
+		return resolveTabSessionID()
 	})
 	planRev := func() uint64 {
 		sid := sidMemo.Get()
@@ -195,8 +225,8 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 	})
 
 	initMD := ""
-	if tab.Plan != nil {
-		initMD = tab.Plan.Markdown
+	if st := a.host.tabState(tabID); st != nil {
+		initMD = st.Markdown
 	}
 	mdOpts := &markdown.Options{}
 	mdTextSig := ui.NewSignal(initMD)
@@ -213,30 +243,35 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 			firstRev = false
 			return
 		}
-		if tab.Plan != nil && tab.Plan.Markdown != mdTextSig.Peek() {
-			mdTextSig.Set(tab.Plan.Markdown)
+		if st := a.host.tabState(tabID); st != nil && st.Markdown != mdTextSig.Peek() {
+			mdTextSig.Set(st.Markdown)
 		}
 	})
 
 	openRawMarkdown := func() {
 		sid := sidMemo.Peek()
-		up := plans.ActivePlan(sid)
-		if tab.Plan == nil {
-			tab.Plan = &statewf.PlanPanelState{SessionID: sid}
+		st := a.host.ensureTabState(ref)
+		if st == nil {
+			return
 		}
-		if up != nil {
-			if strings.TrimSpace(tab.Plan.Title) == "" {
-				tab.Plan.Title = up.DisplayGoal()
+		if strings.TrimSpace(st.SessionID) == "" {
+			st.SessionID = sid
+		}
+		if plans != nil {
+			if up := plans.ActivePlan(sid); up != nil {
+				if strings.TrimSpace(st.Title) == "" {
+					st.Title = up.DisplayGoal()
+				}
+				if strings.TrimSpace(st.FilePath) == "" {
+					st.FilePath = up.PlanFile
+				}
+				if rendered := up.RenderMarkdown(); rendered != "" && (strings.TrimSpace(st.Markdown) == "" || st.RequestID == "") {
+					st.Markdown = rendered
+				} else if strings.TrimSpace(st.Markdown) == "" && up.MarkdownFallback != "" {
+					st.Markdown = up.MarkdownFallback
+				}
+				mdTextSig.Set(st.Markdown)
 			}
-			if strings.TrimSpace(tab.Plan.FilePath) == "" {
-				tab.Plan.FilePath = up.PlanFile
-			}
-			if rendered := up.RenderMarkdown(); rendered != "" && (strings.TrimSpace(tab.Plan.Markdown) == "" || tab.Plan.RequestID == "") {
-				tab.Plan.Markdown = rendered
-			} else if strings.TrimSpace(tab.Plan.Markdown) == "" && up.MarkdownFallback != "" {
-				tab.Plan.Markdown = up.MarkdownFallback
-			}
-			mdTextSig.Set(tab.Plan.Markdown)
 		}
 		markdownDocMode.Set(true)
 		bump()
@@ -257,18 +292,18 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 		if hasUnified() && !markdownDocMode.Get() {
 			return planPaneUnified
 		}
-		st := tab.Plan
+		st := a.host.tabState(tabID)
 		if st == nil || (!st.Loading && strings.TrimSpace(st.Markdown) == "" && strings.TrimSpace(st.FilePath) == "") {
 			return planPaneEmpty
 		}
 		return planPaneMarkdown
 	})
 
-	ui.Column().Key(fmt.Sprintf("plan-pane-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+	ui.Column().Key(fmt.Sprintf("plan-pane-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 		ui.DynamicOn(modeMemo.Get, func(mode planPaneMode) {
 			switch mode {
 			case planPaneUnified:
-				a.buildUnifiedPlanPane(tab, sidMemo, planRev, openRawMarkdown)
+				a.buildUnifiedPlanPane(tabID, sidMemo, planRev, openRawMarkdown)
 			case planPaneMarkdown:
 				var onBackUnified func()
 				if ui.Untrack(hasUnified) {
@@ -277,10 +312,10 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 						bump()
 					}
 				}
-				a.buildMarkdownPlanPane(tab, revTick, extMenuOpen, &extMenuEl, mdOpts, mdTextSig, selectedQuote, quoteInput, noteInput, &lastAutoQuote, bump, onBackUnified)
+				a.buildMarkdownPlanPane(tabID, revTick, extMenuOpen, &extMenuEl, mdOpts, mdTextSig, selectedQuote, quoteInput, noteInput, &lastAutoQuote, bump, onBackUnified)
 			default:
 				kit.PanelPlaceholder(kit.PlaceholderSpec{
-					Key:       fmt.Sprintf("plan-empty-%d", tab.Id),
+					Key:       fmt.Sprintf("plan-empty-%d", tabID),
 					Icon:      icons.FileText,
 					IconSize:  28,
 					IconColor: pal.Peek().InkFaint,
@@ -293,20 +328,23 @@ func (a *view) buildPlanPane(tab *state.PanelTab) {
 
 	overlay.PopoverHost(func() bool {
 		_ = revTick()
-		st := tab.Plan
+		st := a.host.tabState(tabID)
 		if st == nil || !st.PickerOpen || modeMemo.Get() != planPaneMarkdown {
 			return false
 		}
 		_, _, totalChoices := a.syncPlanMetadata(st)
 		return totalChoices > 0
 	}, overlay.PopoverHostOptions{}, func() {
-		a.buildPlanPickerPopover(tab, revTick, bump)
+		a.buildPlanPickerPopover(tabID, revTick, bump)
 	})
 
 	overlay.PopoverHost(func() bool {
 		_ = revTick()
-		return modeMemo.Get() == planPaneMarkdown && extMenuOpen.Get() && tab.Plan != nil && tab.Plan.FilePath != ""
+		st := a.host.tabState(tabID)
+		return modeMemo.Get() == planPaneMarkdown && extMenuOpen.Get() && st != nil && st.FilePath != ""
 	}, overlay.PopoverHostOptions{}, func() {
-		a.buildPlanExternalAppMenu(tab.Id, tab.Plan.FilePath, &extMenuEl, extMenuOpen)
+		if st := a.host.tabState(tabID); st != nil {
+			a.buildPlanExternalAppMenu(tabID, st.FilePath, &extMenuEl, extMenuOpen)
+		}
 	})
 }

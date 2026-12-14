@@ -27,7 +27,29 @@ import (
 // openReviewPanel 打开或复用隐藏的「审核变更」面板标签；不加入开始页或「+」菜单。
 func (a *view) openReviewPanel(sessionID, cwd, turnKey, title, singleFile string, sum filechanges.Summary) {
 	a.closePanelAddMenu()
-	a.panels.PanelOpen = true
+	var ref statewf.PanelTabRef
+	if a.host.EnsureReviewTab != nil {
+		var ok bool
+		ref, ok = a.host.EnsureReviewTab()
+		if !ok || ref.ID <= 0 {
+			return
+		}
+	} else {
+		for _, id := range a.host.sortedReviewIDs() {
+			rst := a.host.reviews[id]
+			if rst != nil && (sessionID == "" || rst.SessionID == sessionID) {
+				ref = statewf.PanelTabRef{ID: id, Kind: string(state.PanelReview), Owner: rst.Owner}
+				break
+			}
+		}
+		if ref.ID <= 0 {
+			ref = statewf.PanelTabRef{
+				ID:    a.host.allocLocalTabID(),
+				Kind:  string(state.PanelReview),
+				Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sessionID},
+			}
+		}
+	}
 	openFiles := map[string]bool{}
 	for _, f := range sum.Files {
 		if singleFile == "" || f.Path == singleFile || f.DisplayPath == singleFile {
@@ -41,26 +63,22 @@ func (a *view) openReviewPanel(sessionID, cwd, turnKey, title, singleFile string
 			undoing = de.Undoing
 		}
 	}
-	st := &statewf.ReviewPanelState{
+	owner := ref.Owner.Normalized()
+	if owner.SessionID == "" && sessionID != "" {
+		owner.SessionID = sessionID
+	}
+	st := &ReviewTabState{
+		Owner: owner, Visible: true,
 		SessionID: sessionID, CWD: cwd, Title: title, SingleFile: singleFile, TurnKey: turnKey,
 		Summary: sum, OpenFiles: openFiles, DiffStates: map[string]*editor.DiffState{}, Undoing: undoing,
 	}
-	if existing := a.findPanelTabByKind(state.PanelReview); existing != nil {
-		a.dropActiveStartTab()
-		existing.Review = st
-		a.panels.ActivePanelTabID = existing.Id
-	} else {
-		a.panels.NextPanelTabID++
-		a.insertPanelTab(&state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelReview, Review: st})
-	}
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-	}
+	a.host.setReviewState(ref.ID, st)
+	a.notifyPersistNeeded(ref.ID)
 	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 type reviewStructKey struct {
-	st                      *statewf.ReviewPanelState
+	st                      *ReviewTabState
 	fileCount, warningCount int
 	singleFile              string
 }
@@ -74,14 +92,18 @@ type reviewFileHdrKey struct {
 }
 
 // buildReviewPane 渲染隐藏审核面板的固定 Diff 工具栏与可折叠吸顶文件 Diff 流（外壳常驻，单文件独立 ui.Show 展开不重建其他 DiffView）。
-func (a *view) buildReviewPane(tab *state.PanelTab) {
+func (a *view) buildReviewPane(ref statewf.PanelTabRef) {
+	if !ref.Valid() {
+		return
+	}
+	tabID := ref.ID
 	c, pal := ui.Current(), theme.Reader()
-	host := ui.Column().Key(fmt.Sprintf("review-host-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	host := ui.Column().Key(fmt.Sprintf("review-host-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	hostSize := host.Size()
 	canSplitMemo := ui.NewMemo(func() bool {
 		w := hostSize.Get().Width
-		if w <= 0 && a.panels.PanelHandle.Valid() {
-			w = a.panels.PanelHandle.Bounds().W
+		if w <= 0 && a.host.PanelBoundsWidth != nil {
+			w = a.host.PanelBoundsWidth()
 		}
 		// 因为首帧尚未测宽时若默认放行分栏，窄面板会先按分栏挂载再立刻回切，未测出有效宽度一律先走统一视图。
 		return w >= diffstream.SplitMinWidth
@@ -90,7 +112,7 @@ func (a *view) buildReviewPane(tab *state.PanelTab) {
 
 	structKeyMemo := ui.NewMemo(func() reviewStructKey {
 		_ = panelRev.Get()
-		st := tab.Review
+		st := a.host.reviewState(tabID)
 		if st == nil || len(st.Summary.Files) == 0 {
 			return reviewStructKey{}
 		}
@@ -103,7 +125,7 @@ func (a *view) buildReviewPane(tab *state.PanelTab) {
 			if st == nil || sk.fileCount == 0 {
 				ui.DynamicOn(c.Locale, func(loc string) {
 					kit.PanelPlaceholder(kit.PlaceholderSpec{
-						Key:       fmt.Sprintf("review-empty-%d", tab.Id),
+						Key:       fmt.Sprintf("review-empty-%d", tabID),
 						Icon:      icons.Check,
 						IconSize:  28,
 						IconColor: pal.Peek().InkFaint,
@@ -119,18 +141,18 @@ func (a *view) buildReviewPane(tab *state.PanelTab) {
 			if st.DiffStates == nil {
 				st.DiffStates = map[string]*editor.DiffState{}
 			}
-			a.renderReviewContent(tab.Id, st, canSplitMemo, ctxMenu)
+			a.renderReviewContent(tabID, st, canSplitMemo, ctxMenu)
 		})
 	})
 
 	overlay.PopoverHost(func() bool { return ctxMenu.Get() != nil }, overlay.PopoverHostOptions{}, func() {
-		if st := tab.Review; st != nil {
-			a.buildReviewContextMenu(tab.Id, st, ctxMenu)
+		if st := a.host.reviewState(tabID); st != nil {
+			a.buildReviewContextMenu(tabID, st, ctxMenu)
 		}
 	})
 }
 
-func (a *view) renderReviewContent(tabID int, st *statewf.ReviewPanelState, canSplitMemo *ui.Memo[bool], ctxMenu *ui.Signal[*reviewCtxMenuState]) {
+func (a *view) renderReviewContent(tabID int, st *ReviewTabState, canSplitMemo *ui.Memo[bool], ctxMenu *ui.Signal[*reviewCtxMenuState]) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	files := filterReviewFiles(st)
 	totalAdded, totalRemoved := 0, 0
@@ -312,7 +334,7 @@ type reviewCtxMenuState struct {
 	ChangeIDs          []string
 }
 
-func (a *view) buildReviewContextMenu(tabID int, st *statewf.ReviewPanelState, ctxMenu *ui.Signal[*reviewCtxMenuState]) {
+func (a *view) buildReviewContextMenu(tabID int, st *ReviewTabState, ctxMenu *ui.Signal[*reviewCtxMenuState]) {
 	menu := ctxMenu.Peek()
 	if menu == nil {
 		return
@@ -374,7 +396,7 @@ func (a *view) buildReviewContextMenu(tabID int, st *statewf.ReviewPanelState, c
 	})
 }
 
-func filterReviewFiles(st *statewf.ReviewPanelState) []filechanges.ChangedFile {
+func filterReviewFiles(st *ReviewTabState) []filechanges.ChangedFile {
 	if st.SingleFile == "" {
 		return st.Summary.Files
 	}
@@ -401,7 +423,7 @@ func reviewStatusBadge(f filechanges.ChangedFile, p theme.Palette) (string, s.Co
 	}
 }
 
-func (a *view) buildReviewDiffBody(tabID int, st *statewf.ReviewPanelState, f filechanges.ChangedFile, rowKey string, canSplitMemo *ui.Memo[bool]) {
+func (a *view) buildReviewDiffBody(tabID int, st *ReviewTabState, f filechanges.ChangedFile, rowKey string, canSplitMemo *ui.Memo[bool]) {
 	c, pal := ui.Current(), theme.Reader()
 	if f.IsImage {
 		a.buildReviewImageDiffBody(st, f, rowKey)
@@ -496,7 +518,7 @@ func reviewImageDiffMode(f filechanges.ChangedFile) diffstream.ImageDiffMode {
 	return diffstream.ImageDiffSideBySide
 }
 
-func (a *view) buildReviewImageDiffBody(st *statewf.ReviewPanelState, f filechanges.ChangedFile, rowKey string) {
+func (a *view) buildReviewImageDiffBody(st *ReviewTabState, f filechanges.ChangedFile, rowKey string) {
 	c, pal := ui.Current(), theme.Reader()
 	if st.ImageDiffs == nil {
 		st.ImageDiffs = map[string]*statewf.ReviewImageDiff{}

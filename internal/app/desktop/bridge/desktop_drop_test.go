@@ -68,15 +68,18 @@ func TestDispatchFileDropRoutesToChildPaneAndBlocksReadOnlySubagents(t *testing.
 	sideChild.SessionID = "sess-side"
 	sideChild.PaneRect = ui.Rect{X: 700, Y: 80, W: 360, H: 720}
 
-	a.Panels.PanelOpen = true
-	a.Panels.PanelRect = ui.Rect{X: 700, Y: 0, W: 360, H: 800}
-	a.Panels.PanelTabs = []*state.PanelTab{{Id: 1, Kind: state.PanelTabKind("side-chat")}}
-	a.Panels.ActivePanelTabID = 1
+	panelOpen := true
+	panelRect := ui.Rect{X: 700, Y: 0, W: 360, H: 800}
+	panelKind := state.PanelTabKind("side-chat")
+	panelTabID := 1
 	a.RegisterVisibleChildPane(sideChild)
 
 	var gotTarget *state.ChatPane
 	var gotPaths []string
 	h := &Host{
+		ActivePanelDropTarget: func() (bool, ui.Rect, state.PanelTabKind, int) {
+			return panelOpen, panelRect, panelKind, panelTabID
+		},
 		HasSkinStudioDialog:        func() bool { return false },
 		HasMainGitDialog:           func() bool { return false },
 		HasSettingsCommandsOverlay: func() bool { return false },
@@ -104,8 +107,8 @@ func TestDispatchFileDropRoutesToChildPaneAndBlocksReadOnlySubagents(t *testing.
 
 	// 3. 切到只读子智能体面板（无已登记可写子窗格）：拦截不透传到主聊天。
 	a.ResetVisibleChildPanes()
-	a.Panels.PanelTabs = []*state.PanelTab{{Id: 2, Kind: state.PanelTabKind("subagents")}}
-	a.Panels.ActivePanelTabID = 2
+	panelKind = state.PanelTabKind("subagents")
+	panelTabID = 2
 	gotTarget, gotPaths = nil, nil
 	DispatchFileDrop(a, h, []string{"/tmp/readonly.txt"}, 820, 400)
 	if gotTarget != nil || len(gotPaths) != 0 {

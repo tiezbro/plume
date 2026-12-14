@@ -227,7 +227,7 @@ func TestSwitchToExistingSessionDoesNotStealFocusAndAttachmentOpensPreview(t *te
 	}
 	h.tester.ClickAt(ui.Point{X: chipRect.X + chipRect.W/2, Y: chipRect.Y + chipRect.H/2})
 	h.applyUntil("点击文件附件芯片打开预览", func() bool {
-		tab := h.app.ActivePanelTab()
-		return h.app.Panels.PanelOpen && tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && filepath.Clean(tab.Preview.Path) == filepath.Clean(txtPath)
+		tab, ok := h.activePanelTab()
+		return h.app.panelCtrl.IsPanelOpen() && ok && tab.Kind == string(state.PanelPreview) && filepath.Clean(h.panelTabTooltip(tab)) == filepath.Clean(txtPath)
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -22,57 +23,45 @@ import (
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
-	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/engines/markdown"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
-// Host 定义文件预览与交付审核面板所需的最小跨大域回调契约。
+// Host 定义文件预览与交付审核面板所需的最小跨大域回调契约，并按 tabID 自治持有私有运行态。
 type Host struct {
 	BuildDocumentViewer              func(req stateplugins.DocumentViewerReq) bool
-	BuildPreviewFileTree             func(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string))
+	BuildPreviewFileTree             func(keyPrefix, treeKey, openPath string, onPick func(path string))
 	CleanupDocumentViewer            func(viewerID string)
+	ClosePanelAddMenu                func()
 	ConfigureDocumentMarkdownOptions func(opts *markdown.Options, p theme.Palette, docDir, docText string)
+	DisposePreviewFileTree           func(treeKey string)
+	EnsureMemoryDocTab               func(sessionID, docID string) (ref statewf.PanelTabRef, active bool)
+	EnsurePreviewTab                 func(filePath string) (statewf.PanelTabRef, bool)
+	EnsureReviewTab                  func() (statewf.PanelTabRef, bool)
+	FocusLatestPreviewTab            func() bool
 	MatchDocumentViewer              func(req stateplugins.DocumentViewerReq) bool
+	NotifyPopoutWindows              func()
+	OnPersistNeeded                  func(tabID int)
 	OpenFilesPanel                   func()
 	OpenURL                          func(rawURL, sessionID string, forceExternal bool) error
+	PanelBoundsWidth                 func() float32
+	PanelResizing                    func() bool
 	PlumeEditorTheme                 func(p theme.Palette, bg s.Color) *editor.Theme
-	PreparePreviewFileTree           func(st *state.FilesPanelState, cwd string, extra []string, openPath string)
+	PreparePreviewFileTree           func(treeKey, cwd string, extra []string, openPath string)
+	PreviewFileTreeQuery             func(treeKey string) string
 	ReplyMarkdownTheme               func(p theme.Palette) *markdown.Theme
 	RequestDeliveryUndo              func(sessionID, cwd, turnKey, singlePath string, changeIDs []string)
-	WindowSyncer                     state.PanelWindowSyncer
+	ResetPreviewFileTree             func(treeKey string)
+	ResolveWebViewTarget             func(
+		tabID int,
+		fallback func(mygo.WebViewOptions) (*mygo.WebView, error),
+	) (popout bool, windowID string, sessionID string, newWV func(mygo.WebViewOptions) *mygo.WebView)
+	SetPreviewFileTreeQuery func(treeKey, query string)
 
-	docStates map[int]*docPreviewRuntimeState
-}
-
-// DisposeTabDocState 释放指定文件预览标签页在 Host 中缓存的只读文档解析结果与表格交互状态。
-func DisposeTabDocState(h *Host, tabID int) {
-	if h == nil || h.docStates == nil {
-		return
-	}
-	delete(h.docStates, tabID)
-}
-
-func (h *Host) docStateFor(tabID int) *docPreviewRuntimeState {
-	if h == nil || tabID <= 0 || h.docStates == nil {
-		return nil
-	}
-	return h.docStates[tabID]
-}
-
-func (h *Host) setDocState(tabID int, rt *docPreviewRuntimeState) {
-	if h == nil || tabID <= 0 {
-		return
-	}
-	if rt == nil {
-		DisposeTabDocState(h, tabID)
-		return
-	}
-	if h.docStates == nil {
-		h.docStates = map[int]*docPreviewRuntimeState{}
-	}
-	h.docStates[tabID] = rt
+	tabs           map[int]*TabState
+	reviews        map[int]*ReviewTabState
+	nextLocalTabID int
 }
 
 func (h *Host) orEmpty() *Host {
@@ -82,75 +71,246 @@ func (h *Host) orEmpty() *Host {
 	return h
 }
 
+func previewTreeKey(tabID int) string {
+	if tabID <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("preview-%d", tabID)
+}
+
+func (h *Host) tabState(tabID int) *TabState {
+	if h == nil || tabID <= 0 || h.tabs == nil {
+		return nil
+	}
+	return h.tabs[tabID]
+}
+
+func (h *Host) setTabState(tabID int, st *TabState) {
+	if h == nil || tabID <= 0 {
+		return
+	}
+	if st == nil {
+		delete(h.tabs, tabID)
+		return
+	}
+	if h.tabs == nil {
+		h.tabs = map[int]*TabState{}
+	}
+	if st.TreeKey == "" {
+		st.TreeKey = previewTreeKey(tabID)
+	}
+	h.tabs[tabID] = st
+}
+
+func (h *Host) ensureTabState(ref statewf.PanelTabRef) *TabState {
+	if h == nil || ref.ID <= 0 {
+		return nil
+	}
+	if st := h.tabState(ref.ID); st != nil {
+		if norm := ref.Owner.Normalized(); norm != (statewf.PanelOwnerKey{}) {
+			st.Owner = norm
+		}
+		if st.TreeKey == "" {
+			st.TreeKey = previewTreeKey(ref.ID)
+		}
+		return st
+	}
+	st := &TabState{
+		Owner:   ref.Owner.Normalized(),
+		TreeKey: previewTreeKey(ref.ID),
+		Wrap:    true,
+	}
+	h.setTabState(ref.ID, st)
+	return st
+}
+
+func (h *Host) reviewState(tabID int) *ReviewTabState {
+	if h == nil || tabID <= 0 || h.reviews == nil {
+		return nil
+	}
+	return h.reviews[tabID]
+}
+
+func (h *Host) setReviewState(tabID int, rst *ReviewTabState) {
+	if h == nil || tabID <= 0 {
+		return
+	}
+	if rst == nil {
+		delete(h.reviews, tabID)
+		return
+	}
+	if h.reviews == nil {
+		h.reviews = map[int]*ReviewTabState{}
+	}
+	h.reviews[tabID] = rst
+}
+
+func (h *Host) allocLocalTabID() int {
+	h.nextLocalTabID++
+	for (h.tabs != nil && h.tabs[h.nextLocalTabID] != nil) || (h.reviews != nil && h.reviews[h.nextLocalTabID] != nil) {
+		h.nextLocalTabID++
+	}
+	return h.nextLocalTabID
+}
+
+func (h *Host) sortedTabIDs() []int {
+	if h == nil || len(h.tabs) == 0 {
+		return nil
+	}
+	ids := make([]int, 0, len(h.tabs))
+	for id := range h.tabs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (h *Host) sortedReviewIDs() []int {
+	if h == nil || len(h.reviews) == 0 {
+		return nil
+	}
+	ids := make([]int, 0, len(h.reviews))
+	for id := range h.reviews {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (h *Host) tabIDForState(target *TabState) int {
+	if h == nil || target == nil {
+		return 0
+	}
+	for _, id := range h.sortedTabIDs() {
+		if h.tabs[id] == target {
+			return id
+		}
+	}
+	return 0
+}
+
 type view struct {
-	rt                   *state.Runtime
-	signals              *kit.UISignals
-	prefs                *state.Preferences
-	panels               *state.PanelHostState
-	agentRuntime         *state.AgentRuntimeState
-	hostBridge           *state.HostBridgeState
-	sidebarResizer       *kit.EdgeResizerState
-	host                 *Host
-	currentID            func() string
-	currentWindow        func() *state.WindowScope
-	closePanelAddMenu    func()
-	dropActiveStartTab   func()
-	ensureSessionPanel   func(string) *state.SessionPanelState
-	findPanelTabByKind   func(state.PanelTabKind) *state.PanelTab
-	findSession          func(string) (session.Summary, bool)
-	insertPanelTab       func(*state.PanelTab)
-	openLocalPath        func(string)
-	projectForSession    func(string) *project.Project
-	pushToast            func(ui.Toast)
-	reduceMotion         func() bool
-	resolvedCodeFont     func() string
-	savePreferences      func()
-	sessionCWD           func(string) string
-	resolveWebViewTarget func(tab *state.PanelTab, fallback func(mygo.WebViewOptions) (*mygo.WebView, error)) (bool, string, string, func(mygo.WebViewOptions) *mygo.WebView)
+	rt                          *state.Runtime
+	signals                     *kit.UISignals
+	prefs                       *state.Preferences
+	agentRuntime                *state.AgentRuntimeState
+	hostBridge                  *state.HostBridgeState
+	sidebarResizer              *kit.EdgeResizerState
+	host                        *Host
+	currentID                   func() string
+	currentWindow               func() *state.WindowScope
+	windowByID                  func(string) *state.WindowScope
+	findSession                 func(string) (session.Summary, bool)
+	openLocalPath               func(string)
+	projectForSession           func(string) *project.Project
+	pushToast                   func(ui.Toast)
+	reduceMotion                func() bool
+	resolvedCodeFont            func() string
+	savePreferences             func()
+	sessionCWD                  func(string) string
+	captureRestoredReviewInputs func(sessionID, cwd, turnKey string) state.RestoredReviewInputs
 }
 
 func newView(a *state.App, h *Host) *view {
 	if a == nil {
-		return &view{host: h.orEmpty()}
+		return &view{
+			signals:                     &kit.UISignals{},
+			prefs:                       &state.Preferences{},
+			agentRuntime:                &state.AgentRuntimeState{},
+			hostBridge:                  &state.HostBridgeState{},
+			sidebarResizer:              &kit.EdgeResizerState{},
+			host:                        h.orEmpty(),
+			currentID:                   func() string { return "" },
+			currentWindow:               func() *state.WindowScope { return nil },
+			windowByID:                  func(string) *state.WindowScope { return nil },
+			findSession:                 func(string) (session.Summary, bool) { return session.Summary{}, false },
+			openLocalPath:               func(string) {},
+			projectForSession:           func(string) *project.Project { return nil },
+			pushToast:                   func(ui.Toast) {},
+			reduceMotion:                func() bool { return false },
+			resolvedCodeFont:            func() string { return "" },
+			savePreferences:             func() {},
+			sessionCWD:                  func(string) string { return "" },
+			captureRestoredReviewInputs: func(string, string, string) state.RestoredReviewInputs { return state.RestoredReviewInputs{} },
+		}
 	}
 	return &view{
-		rt:                 a.RT,
-		signals:            &a.Signals,
-		prefs:              &a.Prefs,
-		panels:             &a.Panels,
-		agentRuntime:       &a.AgentRuntime,
-		hostBridge:         &a.Host,
-		sidebarResizer:     &a.SidebarResizer,
-		host:               h.orEmpty(),
-		currentID:          func() string { return a.CurrentID },
-		currentWindow:      a.CurrentWindow,
-		closePanelAddMenu:  a.ClosePanelAddMenu,
-		dropActiveStartTab: a.DropActiveStartTab,
-		ensureSessionPanel: a.EnsureSessionPanel,
-		findPanelTabByKind: a.FindPanelTabByKind,
-		findSession:        a.FindSession,
-		insertPanelTab:     a.InsertPanelTab,
-		openLocalPath:      a.OpenLocalPath,
-		projectForSession:  a.ProjectForSession,
-		pushToast:          a.PushToast,
-		reduceMotion:       a.ReduceMotion,
-		resolvedCodeFont:   a.ResolvedCodeFont,
-		savePreferences:    a.SavePreferences,
-		sessionCWD:         a.SessionCWD,
-		resolveWebViewTarget: func(tab *state.PanelTab, fallback func(mygo.WebViewOptions) (*mygo.WebView, error)) (bool, string, string, func(mygo.WebViewOptions) *mygo.WebView) {
-			return state.ResolvePanelWebViewTarget(a, tab, fallback)
-		},
+		rt:                          a.RT,
+		signals:                     &a.Signals,
+		prefs:                       &a.Prefs,
+		agentRuntime:                &a.AgentRuntime,
+		hostBridge:                  &a.Host,
+		sidebarResizer:              &a.SidebarResizer,
+		host:                        h.orEmpty(),
+		currentID:                   func() string { return a.CurrentID },
+		currentWindow:               a.CurrentWindow,
+		windowByID:                  a.Window,
+		findSession:                 a.FindSession,
+		openLocalPath:               a.OpenLocalPath,
+		projectForSession:           a.ProjectForSession,
+		pushToast:                   a.PushToast,
+		reduceMotion:                a.ReduceMotion,
+		resolvedCodeFont:            a.ResolvedCodeFont,
+		savePreferences:             a.SavePreferences,
+		sessionCWD:                  a.SessionCWD,
+		captureRestoredReviewInputs: a.CaptureRestoredReviewInputs,
 	}
+}
+
+func (a *view) closePanelAddMenu() {
+	if a != nil && a.host != nil && a.host.ClosePanelAddMenu != nil {
+		a.host.ClosePanelAddMenu()
+	}
+}
+
+func (a *view) notifyPopoutWindows() {
+	if a != nil && a.host != nil && a.host.NotifyPopoutWindows != nil {
+		a.host.NotifyPopoutWindows()
+	}
+}
+
+func (a *view) notifyPersistNeeded(tabID int) {
+	if a != nil && a.host != nil && a.host.OnPersistNeeded != nil && tabID > 0 {
+		a.host.OnPersistNeeded(tabID)
+	}
+}
+
+func (a *view) isPanelResizing() bool {
+	if a != nil && a.host != nil && a.host.PanelResizing != nil {
+		return a.host.PanelResizing()
+	}
+	return false
+}
+
+func (a *view) resolveWebViewTarget(
+	tabID int,
+	st *TabState,
+	fallback func(mygo.WebViewOptions) (*mygo.WebView, error),
+) (popout bool, windowID, sessionID string, newWV func(mygo.WebViewOptions) *mygo.WebView) {
+	if a != nil && a.host != nil && a.host.ResolveWebViewTarget != nil {
+		return a.host.ResolveWebViewTarget(tabID, fallback)
+	}
+	windowID = state.MainWindowID
+	if st != nil && st.Owner.WindowID != "" {
+		windowID = st.Owner.WindowID
+		popout = st.isPopout()
+	}
+	sessionID = a.ownerSessionForPreviewState(st)
+	rawFactory := fallback
+	if rawFactory == nil && a != nil && a.hostBridge != nil {
+		rawFactory = a.hostBridge.NewWebView
+	}
+	return popout, windowID, sessionID, state.WrapWebViewFactory(rawFactory)
 }
 
 // BuildPreviewPane 渲染文件预览标签页。
-func BuildPreviewPane(a *state.App, h *Host, tab *state.PanelTab) {
-	newView(a, h).buildPreviewPane(tab)
+func BuildPreviewPane(a *state.App, h *Host, ref statewf.PanelTabRef) {
+	newView(a, h).buildPreviewPane(ref)
 }
 
 // BuildReviewPane 渲染隐藏交付审核标签页。
-func BuildReviewPane(a *state.App, h *Host, tab *state.PanelTab) {
-	newView(a, h).buildReviewPane(tab)
+func BuildReviewPane(a *state.App, h *Host, ref statewf.PanelTabRef) {
+	newView(a, h).buildReviewPane(ref)
 }
 
 // OpenReviewPanel 打开或复用隐藏的交付审核标签页。
@@ -159,11 +319,18 @@ func OpenReviewPanel(a *state.App, h *Host, sessionID, cwd, turnKey, title, sing
 }
 
 // PrepareRestoredReviewPanel 从当前会话交付缓存或持久化消息快照回填重启恢复的审核变更面板摘要与默认展开项。
-func PrepareRestoredReviewPanel(a *state.App, sessionID string, st *statewf.ReviewPanelState) {
+func PrepareRestoredReviewPanel(a *state.App, sessionID string, st *ReviewTabState) {
 	if a == nil || st == nil {
 		return
 	}
-	a.AgentRuntime.Workflow.EnsureInit()
+	newView(a, nil).prepareRestoredReview(sessionID, st)
+}
+
+func (a *view) prepareRestoredReview(sessionID string, st *ReviewTabState) {
+	if a == nil || st == nil || st.disposed {
+		return
+	}
+	a.agentRuntime.Workflow.EnsureInit()
 	if st.OpenFiles == nil {
 		st.OpenFiles = map[string]bool{}
 	}
@@ -182,8 +349,8 @@ func PrepareRestoredReviewPanel(a *state.App, sessionID string, st *statewf.Revi
 			}
 		}
 	}
-	if st.TurnKey != "" && a.AgentRuntime.Workflow.Delivery != nil {
-		if de, ok := a.AgentRuntime.Workflow.Delivery.Entries[st.TurnKey]; ok && de != nil && len(de.Summary.Files) > 0 {
+	if st.TurnKey != "" && a.agentRuntime.Workflow.Delivery != nil {
+		if de, ok := a.agentRuntime.Workflow.Delivery.Entries[st.TurnKey]; ok && de != nil && len(de.Summary.Files) > 0 {
 			applySummary(de.Summary, de.Undoing)
 			return
 		}
@@ -192,26 +359,26 @@ func PrepareRestoredReviewPanel(a *state.App, sessionID string, st *statewf.Revi
 	if sid == "" {
 		sid = strings.TrimSpace(st.SessionID)
 	}
-	if sid == "" || a.AgentRuntime.Workflow.FileChanges == nil {
+	if sid == "" || a.agentRuntime.Workflow.FileChanges == nil {
 		return
 	}
-	inputs := a.CaptureRestoredReviewInputs(sid, st.CWD, st.TurnKey)
-	if a.RT == nil || !a.RT.HasDispatch() {
+	inputs := a.captureRestoredReviewInputs(sid, st.CWD, st.TurnKey)
+	dispatch := a.rt.DispatchFn()
+	if dispatch == nil {
 		applySummary(state.BuildRestoredReviewSummary(inputs), false)
 		return
 	}
-	rt := a.RT
-	rt.Spawn(func() {
+	a.rt.Spawn(func() {
 		collected := state.BuildRestoredReviewSummary(inputs)
 		if len(collected.Files) == 0 {
 			return
 		}
-		rt.Dispatch(func() {
-			if len(st.Summary.Files) > 0 {
+		dispatch(func() {
+			if st.disposed || len(st.Summary.Files) > 0 {
 				return
 			}
 			applySummary(collected, false)
-			a.Signals.Notify(kit.DomainPanel)
+			a.signals.Notify(kit.DomainPanel)
 		})
 	})
 }
@@ -221,9 +388,13 @@ func FocusPreviewPanel(a *state.App, h *Host) {
 	newView(a, h).focusPreviewPanel()
 }
 
-// LoadFilePreview 触发指定预览状态的异步文件加载。
-func LoadFilePreview(a *state.App, h *Host, st *state.PreviewPanelState) {
-	newView(a, h).loadFilePreview(st)
+// LoadFilePreview 触发指定 tabID 对应预览标签页的异步文件加载。
+func LoadFilePreview(a *state.App, h *Host, tabID int) {
+	st := h.tabState(tabID)
+	if st == nil {
+		return
+	}
+	newView(a, h).loadFilePreviewForTab(tabID, st, previewLoadOpts{})
 }
 
 // OpenFilePreview 打开或复用指定路径的文件预览标签页。
@@ -249,36 +420,31 @@ func PreviewRelPath(a *state.App, clean string) string {
 	return newView(a, nil).previewRelPath(clean)
 }
 
-// RefreshPreviewIfChanged 检测磁盘改动并在变化时无闪烁热刷新预览内容。
-func RefreshPreviewIfChanged(a *state.App, h *Host, st *state.PreviewPanelState) {
-	newView(a, h).refreshPreviewIfChanged(st)
-}
-
-func (a *view) hasPluginDocumentViewer(st *state.PreviewPanelState) bool {
+func (a *view) hasPluginDocumentViewer(st *TabState) bool {
 	if a == nil || a.host.MatchDocumentViewer == nil || st == nil || strings.TrimSpace(st.Path) == "" {
 		return false
 	}
 	return a.host.MatchDocumentViewer(stateplugins.DocumentViewerReq{FilePath: st.Path})
 }
 
-func (a *view) cleanupPluginDocumentViewer(tab *state.PanelTab, st *state.PreviewPanelState) {
+func (a *view) cleanupPluginDocumentViewer(tabID int, st *TabState) {
 	if st != nil {
 		st.PluginDocViewerMounted = false
 	}
-	if a != nil && a.host.CleanupDocumentViewer != nil && tab != nil {
-		a.host.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tab.Id))
+	if a != nil && a.host.CleanupDocumentViewer != nil && tabID > 0 {
+		a.host.CleanupDocumentViewer(fmt.Sprintf("tab-%d", tabID))
 	}
 }
 
-func (a *view) tryBuildPluginDocumentViewer(tab *state.PanelTab, st *state.PreviewPanelState) bool {
+func (a *view) tryBuildPluginDocumentViewer(tabID int, st *TabState) bool {
 	if a == nil || a.host.MatchDocumentViewer == nil || a.host.BuildDocumentViewer == nil ||
-		tab == nil || st == nil || st.ShowSource || strings.TrimSpace(st.Path) == "" {
+		tabID <= 0 || st == nil || st.ShowSource || strings.TrimSpace(st.Path) == "" {
 		return false
 	}
-	popout, windowID, sid, newWV := a.resolveWebViewTarget(tab, st.NewWebView)
+	popout, windowID, sid, newWV := a.resolveWebViewTarget(tabID, st, st.NewWebView)
 	req := stateplugins.DocumentViewerReq{
 		SessionID:     sid,
-		ViewerID:      fmt.Sprintf("tab-%d", tab.Id),
+		ViewerID:      fmt.Sprintf("tab-%d", tabID),
 		FilePath:      st.Path,
 		Popout:        popout,
 		WindowID:      windowID,
@@ -289,7 +455,7 @@ func (a *view) tryBuildPluginDocumentViewer(tab *state.PanelTab, st *state.Previ
 		return false
 	}
 	rendered := false
-	ui.Column().Key(fmt.Sprintf("prev-plugin-doc-%d", tab.Id)).Style(
+	ui.Column().Key(fmt.Sprintf("prev-plugin-doc-%d", tabID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 	).Children(func() {
 		rendered = a.host.BuildDocumentViewer(req)
@@ -325,15 +491,10 @@ func previewRelToRoot(root, cleanPath, canonPath string) (string, bool) {
 	return "", false
 }
 
-func (a *view) workspaceForTab(tab *state.PanelTab) (cwd string, extra []string, roots []string) {
-	sid := a.currentID()
-	if tab != nil {
-		for _, pw := range a.panels.PanelWindows {
-			if pw != nil && pw.Tab == tab {
-				sid = pw.OwnerSessionID
-				break
-			}
-		}
+func (a *view) workspaceForSession(sid string) (cwd string, extra []string, roots []string) {
+	sid = strings.TrimSpace(sid)
+	if sid == "" {
+		sid = a.currentID()
 	}
 	cwd = a.sessionCWD(sid)
 	if proj := a.projectForSession(sid); proj != nil {
@@ -346,12 +507,21 @@ func (a *view) workspaceForTab(tab *state.PanelTab) (cwd string, extra []string,
 	return cwd, extra, roots
 }
 
+func (a *view) workspaceForState(st *TabState) (cwd string, extra []string, roots []string) {
+	return a.workspaceForSession(a.ownerSessionForPreviewState(st))
+}
+
 func (a *view) currentWorkspaceRoots() []string {
-	_, _, roots := a.workspaceForTab(nil)
+	_, _, roots := a.workspaceForSession("")
 	return roots
 }
 
-func (a *view) previewExternalOpenTooltip(m locales.Messages, mode state.PreviewMode) string {
+func (a *view) previewRelPathForOwner(clean string, owner statewf.PanelOwnerKey) string {
+	_, _, roots := a.workspaceForSession(owner.SessionID)
+	return previewRelPathInRoots(clean, roots)
+}
+
+func (a *view) previewExternalOpenTooltip(m locales.Messages, mode Mode) string {
 	if previewShouldUseCodeEditor(mode) {
 		if ed, ok := kit.PreferredEditorCachedFor(a.prefs.PreferredEditor); ok {
 			return m.MdContextOpenInEditor(ed.Name)
@@ -360,7 +530,7 @@ func (a *view) previewExternalOpenTooltip(m locales.Messages, mode state.Preview
 	return m.PreviewOpenDefault()
 }
 
-func (a *view) openPreviewExternally(st *state.PreviewPanelState) {
+func (a *view) openPreviewExternally(st *TabState) {
 	if st == nil || st.Path == "" {
 		return
 	}
@@ -375,7 +545,7 @@ func (a *view) openPreviewExternally(st *state.PreviewPanelState) {
 	a.openLocalPath(st.Path)
 }
 
-func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, useExternalHelper bool, st *state.PreviewPanelState) {
+func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, useExternalHelper bool, st *TabState) {
 	ui.Row().Style(s.Gap(8)).Children(func() {
 		action.Button(action.ButtonSpec{
 			Key:   keyPrefix + "-open",
@@ -400,16 +570,16 @@ func (a *view) buildPreviewOpenRevealActions(keyPrefix string, filePath string, 
 	})
 }
 
-func previewFallbackPresentation(m locales.Messages, st *state.PreviewPanelState) (*ui.SVG, string) {
+func previewFallbackPresentation(m locales.Messages, st *TabState) (*ui.SVG, string) {
 	sizeStr := kit.FormatByteSize(st.SizeBytes)
 	switch st.FallbackReason {
-	case state.PreviewFallbackImageTooLarge:
+	case FallbackImageTooLarge:
 		meta := sizeStr
 		if st.ImgW > 0 && st.ImgH > 0 {
 			meta = fmt.Sprintf("%d × %d · %s", st.ImgW, st.ImgH, sizeStr)
 		}
 		return icons.Image, m.PreviewImageTooLargeSubtitle(meta)
-	case state.PreviewFallbackImageDecodeFailed:
+	case FallbackImageDecodeFailed:
 		return icons.Image, m.PreviewImageDecodeFailedSubtitle(sizeStr)
 	default:
 		return icons.File, m.PreviewBinarySubtitle(sizeStr)
@@ -428,80 +598,4 @@ func previewRelPathInRoots(clean string, roots []string) string {
 		}
 	}
 	return kit.ShortenHomePath(clean)
-}
-
-func (a *view) renderPreviewMarkdown(tab *state.PanelTab, st *state.PreviewPanelState) {
-	pal := theme.Reader()
-	if a.host.ReplyMarkdownTheme != nil {
-		st.Md.Theme = func() *markdown.Theme { return a.host.ReplyMarkdownTheme(pal.Get()) }
-	}
-	st.Md.WrapCode = previewMarkdownWrapCode(len(st.Text))
-	st.Md.ShareSelection = true
-	st.Md.Reveal = nil
-	if a.host.ConfigureDocumentMarkdownOptions != nil {
-		a.host.ConfigureDocumentMarkdownOptions(&st.Md, pal.Peek(), filepath.Dir(st.Path), st.Text)
-	}
-	scrollSt := kit.EnsureScroll(&st.ScrollState)
-	prep := st.MdPrepared
-	if (prep == nil || prep.Source() != st.Text) && len(st.Text) >= previewMdChunkMinBytes {
-		prep = preparePreviewMarkdown(st.Text)
-		st.MdPrepared = prep
-	}
-	if prep != nil && prep.ChunkCount() > 1 {
-		indices := make([]int, prep.ChunkCount())
-		for i := range indices {
-			indices[i] = i
-		}
-		wrap := ui.Box().Key(fmt.Sprintf("prev-md-list-wrap-%d-%d", tab.Id, st.ContentGen)).
-			Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip)).
-			Selectable()
-		wrap.Children(func() {
-			anchor := layout.NewResizeScrollAnchor()
-			var listEl *ui.ListElement[int, int]
-			listEl = ui.List(indices, func(i int) int { return i }, func(i int, row ui.ListRow) {
-				anchor.TrackRow(row.Index, row.Element())
-				topPad, botPad := float32(12), float32(0)
-				if i > 0 {
-					var mdTheme *markdown.Theme
-					if st.Md.Theme != nil {
-						mdTheme = ui.Untrack(st.Md.Theme)
-					}
-					topPad = prep.ChunkTopGap(i, mdTheme)
-				}
-				if i == prep.ChunkCount()-1 {
-					botPad = 12
-				}
-				ui.Box().Key(fmt.Sprintf("prev-md-chunk-wrap-%d-%d", tab.Id, i)).Style(
-					s.Width(s.Fill), s.MinWidth(0), s.Padding(topPad, 12, botPad, 12),
-				).Children(func() {
-					markdown.ViewChunk(prep, i, &st.Md).Key(fmt.Sprintf("prev-md-chunk-%d-%d-%d", tab.Id, st.ContentGen, i))
-				})
-			}).RowStyle(s.Of(s.Radius(0), s.Padding(0), s.Width(s.Fill))).Overscan(previewMarkdownOverscan(len(st.Text))).OnWidth(anchor.OnWidth)
-			listEl.HoldRow(func() (int, float32, bool) {
-				return anchor.Resolve(listEl.Bounds, listEl.Visible, func() float32 { return ui.Untrack(scrollSt.Y) }, nil)
-			})
-			ui.Watch(scrollSt.Scrolling, func(scrolling, _ bool) {
-				if scrolling {
-					anchor.ClearLock()
-				}
-			})
-			listEl.Key(fmt.Sprintf("prev-md-list-%d-%d", tab.Id, st.ContentGen)).
-				TrackScroll(scrollSt).Scrollbars(false).
-				Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Height(s.Fill))
-			layout.AttachNativeListPhysics(fmt.Sprintf("prev-md-scroll-%d-%d", tab.Id, st.ContentGen), wrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
-				TopInset: 6, BottomInset: func() float32 { return 6 },
-				OnScrollEvent: func(_ ui.ScrollEvent) { anchor.ClearLock() },
-			})
-		})
-		return
-	}
-	layout.NativeScroll(fmt.Sprintf("prev-md-scroll-%d", tab.Id), scrollSt, layout.NativeScrollOptions{
-		TopInset: 6, BottomInset: func() float32 { return 6 },
-	}, func() {
-		ui.Box().Key(fmt.Sprintf("prev-md-wrap-%d", tab.Id)).Style(
-			s.Width(s.Fill), s.MinWidth(0), s.Padding(12, 12),
-		).Children(func() {
-			markdown.View(st.Text, &st.Md).Key(fmt.Sprintf("prev-md-view-%d-%d", tab.Id, st.ContentGen))
-		})
-	})
 }

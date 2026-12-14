@@ -25,7 +25,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) buildGitBrokenRepoEmpty(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitBrokenRepoEmpty(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
 	panelRev := a.signals.Signal(kit.DomainPanel)
 	ui.DynamicOn(c.Locale, func(loc string) {
@@ -66,7 +66,7 @@ func (a *view) buildGitBrokenRepoEmpty(tabID int, st *state.GitPanelState) {
 	})
 }
 
-func (a *view) buildGitNoRepoEmpty(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitNoRepoEmpty(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
 	busyFn := a.gitBusyReader(st)
 	ui.DynamicOn(c.Locale, func(loc string) {
@@ -113,7 +113,10 @@ func (a *view) buildGitNoRepoEmpty(tabID int, st *state.GitPanelState) {
 											)
 										}),
 									},
-									OnClick: func() { a.switchGitPanelCWD(st, targetDir) },
+									OnClick: func() {
+										a.switchGitPanelCWD(st, targetDir)
+										a.notifyPersistNeeded(tabID)
+									},
 									Children: func(primitive.InteractiveState) {
 										ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 											ui.Icon(icons.GitBranch).Style(
@@ -166,7 +169,7 @@ type gitRepoPickerEntry struct {
 	IsWorktree bool
 }
 
-func gitRepoPickerEntries(st *state.GitPanelState, baseCWD string) []gitRepoPickerEntry {
+func gitRepoPickerEntries(st *TabState, baseCWD string) []gitRepoPickerEntry {
 	if st == nil {
 		return nil
 	}
@@ -203,7 +206,7 @@ func gitRepoPickerEntries(st *state.GitPanelState, baseCWD string) []gitRepoPick
 	return out
 }
 
-func (a *view) buildGitRepoPickerPopover(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitRepoPickerPopover(tabID int, st *TabState) {
 	c := ui.Current()
 	overlay.PopoverHost(func() bool {
 		_ = a.signals.Watch(kit.DomainOverlays)
@@ -249,6 +252,7 @@ func (a *view) buildGitRepoPickerPopover(tabID int, st *state.GitPanelState) {
 								a.signals.Notify(kit.DomainOverlays)
 								if !selected {
 									a.switchGitPanelCWD(st, entry.Path)
+									a.notifyPersistNeeded(tabID)
 								}
 							},
 						})
@@ -259,7 +263,7 @@ func (a *view) buildGitRepoPickerPopover(tabID int, st *state.GitPanelState) {
 	})
 }
 
-func (a *view) buildGitDiscardConfirmDialog(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitDiscardConfirmDialog(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
 	ui.Show(a.watchOverlayBool(func() bool { return st.DiscardConfirm != nil }), func() {
 		if st.DiscardConfirm == nil {
@@ -292,7 +296,7 @@ func (a *view) buildGitDiscardConfirmDialog(tabID int, st *state.GitPanelState) 
 	})
 }
 
-func (a *view) buildGitDeleteBranchConfirmDialog(tabID int, st *state.GitPanelState) {
+func (a *view) buildGitDeleteBranchConfirmDialog(tabID int, st *TabState) {
 	c, pal := ui.Current(), theme.Reader()
 	ui.Show(a.watchOverlayBool(func() bool { return st.DeleteBranchConfirm != "" }), func() {
 		branch := st.DeleteBranchConfirm
@@ -344,18 +348,25 @@ func (a *view) cachedGitStatusFor(cwd string) (*gitutil.Status, bool) {
 	return nil, false
 }
 
-func (a *view) findVisibleGitPanelForCWD(cwd string) *state.GitPanelState {
-	if !a.panels.PanelOpen || cwd == "" {
+func (a *view) findVisibleGitPanelForCWD(cwd string) *TabState {
+	if cwd == "" || a.host == nil || len(a.host.tabs) == 0 {
 		return nil
 	}
 	root := ""
 	if st, ok := a.cachedGitStatusFor(cwd); ok && st != nil {
 		root = st.Root
 	}
-	for _, tab := range a.panels.PanelTabs {
-		if tab != nil && tab.Id == a.panels.ActivePanelTabID && tab.Kind == state.PanelGit && tab.Git != nil &&
-			sameGitScope(tab.Git.Cwd, tab.Git.Status.Root, cwd, root) {
-			return tab.Git
+	if a.host.VisibleTabIDs != nil {
+		for _, id := range a.host.VisibleTabIDs() {
+			if st := a.host.tabState(id); st != nil && sameGitScope(st.Cwd, st.Status.Root, cwd, root) {
+				return st
+			}
+		}
+		return nil
+	}
+	for _, id := range a.host.sortedTabIDs() {
+		if st := a.host.tabs[id]; st != nil && st.Visible && sameGitScope(st.Cwd, st.Status.Root, cwd, root) {
+			return st
 		}
 	}
 	return nil
@@ -430,10 +441,13 @@ func (a *view) initEnvGitRepo(cwd string) {
 	if cwd == "" || win.EnvCard.GitWork.Initializing {
 		return
 	}
+	update := a.rt.DispatchFn()
+	if update == nil {
+		return
+	}
 	win.EnvCard.GitWork.Initializing = true
 	win.NotifyEnvCardChanged()
 	a.signals.Notify(kit.DomainOverlays)
-	update := a.rt.Dispatch
 	go func() {
 		err := gitutil.InitRepo(context.Background(), cwd)
 		update(func() {

@@ -72,12 +72,12 @@ type App struct {
 	SplitStage                                   *pane.SplitController
 
 	// 命名子域状态（显式命名字段，取消匿名嵌入；窗口/窗格级浮层收敛在 windows[*WindowScope]）
-	Host      HostBridgeState
-	Workspace WorkspaceUIState
-	Panels    PanelHostState
-	Settings  SettingsUIState
-	Composer  ComposerUIState
-	windows   map[string]*WindowScope
+	Host           HostBridgeState
+	Workspace      WorkspaceUIState
+	SessionWindows map[string]*SessionPopoutWindow
+	Settings       SettingsUIState
+	Composer       ComposerUIState
+	windows        map[string]*WindowScope
 
 	// 声明式插件 UI 表面快照（仅消费不可变 uischema 快照与纯值回调）与换肤工坊内置扩展状态
 	PluginSurfaces *pluginsurface.State
@@ -132,6 +132,10 @@ type HostBridgeState struct {
 	WriteClipboardImage                        func([]byte) error
 	OpenPathFn, OpenCommandFileFn, TrashPathFn func(path string) error
 	RevealPathFn                               func(path string)
+	ExtraSessionVisible                        func(sessionID string) bool
+	PushPanelWindowToast                       func(ui.Toast) bool
+	IsPanelAddMenuOpen                         func() bool
+	ClosePanelAddMenu                          func()
 	KeepAwakeActive                            bool
 	KeepAwakeDisplayActive                     bool
 }
@@ -157,7 +161,6 @@ type WorkspaceUIState struct {
 	GitStatus                                    *gitutil.Status
 	GitStatusCache                               map[string]gitutil.Status
 	GitStatusBusy, ProjectCfgLoaded              bool
-	EnvCommitState                               *GitPanelState
 	ProjectCfg                                   project.ProjectConfig
 	WorkspaceCache                               map[string]*WorkspaceCacheEntry
 }
@@ -390,17 +393,14 @@ func (a *App) enqueueToastInto(queue *[]ui.Toast, owner *toastWindowOwner, t ui.
 
 // PushToast 将提示定向推送至当前聚焦的未关闭独立子窗口，否则入队到主窗口待展示列表。
 func (a *App) PushToast(t ui.Toast) {
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.SessionWindows {
 		if sw != nil && !sw.Closing && sw.Win != nil && sw.Win.IsFocused() {
 			a.EnqueueSessionWindowToast(sw, t)
 			return
 		}
 	}
-	for _, pw := range a.Panels.PanelWindows {
-		if pw != nil && !pw.Closing && pw.Win != nil && pw.Win.IsFocused() {
-			a.EnqueuePanelWindowToast(pw, t)
-			return
-		}
+	if a.Host.PushPanelWindowToast != nil && a.Host.PushPanelWindowToast(t) {
+		return
 	}
 	a.EnqueueToast(t)
 }
@@ -419,18 +419,6 @@ func (a *App) EnqueueSessionWindowToast(sw *SessionPopoutWindow, t ui.Toast) {
 	a.enqueueToastInto(&sw.PendingToasts, a.toastOwnerFor(sw), t, nil)
 	if sw.Win != nil {
 		sw.Win.Update(func() {})
-	}
-}
-
-// EnqueuePanelWindowToast 将提示入队至指定独立面板窗（已关闭时回退至主窗），同步触发信号与窗口帧唤醒。
-func (a *App) EnqueuePanelWindowToast(pw *PanelPopoutWindow, t ui.Toast) {
-	if pw == nil || pw.Closing {
-		a.EnqueueToast(t)
-		return
-	}
-	a.enqueueToastInto(&pw.PendingToasts, a.toastOwnerFor(pw), t, nil)
-	if pw.Win != nil {
-		pw.Win.Update(func() {})
 	}
 }
 
@@ -569,11 +557,11 @@ func (a *App) BindWindowPopout(sw *SessionPopoutWindow) {
 	sw.UICtx = c
 	scope := sw.EnsureScope(a)
 	scope.BindContext(c)
-	if a.Panels.SessionWindows == nil {
-		a.Panels.SessionWindows = map[string]*SessionPopoutWindow{}
+	if a.SessionWindows == nil {
+		a.SessionWindows = map[string]*SessionPopoutWindow{}
 	}
-	if _, ok := a.Panels.SessionWindows[sw.SessionID]; !ok {
-		a.Panels.SessionWindows[sw.SessionID] = sw
+	if _, ok := a.SessionWindows[sw.SessionID]; !ok {
+		a.SessionWindows[sw.SessionID] = sw
 	}
 	ui.OnCleanup(func() {
 		if sw.UICtx == c {
@@ -584,14 +572,14 @@ func (a *App) BindWindowPopout(sw *SessionPopoutWindow) {
 
 // WindowPopout 返回当前渲染窗口绑定的独立会话弹出窗口；主窗口返回 nil。
 func (a *App) WindowPopout() *SessionPopoutWindow {
-	if a == nil || len(a.Panels.SessionWindows) == 0 {
+	if a == nil || len(a.SessionWindows) == 0 {
 		return nil
 	}
 	c := currentUIContext()
 	if c == nil {
 		return nil
 	}
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.SessionWindows {
 		if sw != nil && sw.UICtx == c {
 			return sw
 		}

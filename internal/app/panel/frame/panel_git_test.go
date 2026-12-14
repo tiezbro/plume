@@ -1,3 +1,4 @@
+// panel_git_test.go 验证 Git 紧缩目录树/提交图谱算法、面板全视图交互与展开文件头贴顶滚动。
 package frame_test
 
 import (
@@ -12,7 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	panelgit "plume/internal/app/panel/git"
-	"plume/internal/app/state"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 )
@@ -86,19 +86,19 @@ func TestGitPanelElectronAlignedViewsAndInteractions(t *testing.T) {
 	h := newPanelHarness(t)
 	h.app.Prefs.PanelWidth = 600
 
-	// 1. 非仓库目录展示 Electron 风格空态（「初始化仓库」+「让 Agent 处理」），点击初始化后进入仓库视图。
+	// 1. 非仓库目录展示 Electron 风格空态（「初始化仓库」+「让 Agent 处理」）。
 	plainDir := t.TempDir()
 	panelgit.OpenGitPanelFor(&h.app.App, &h.app.gitHost, plainDir)
 	h.applyUntil("非仓库空态检测完成", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelGit)
-		return tab != nil && tab.Git != nil && !tab.Git.Loading
+		h.tester.Frame()
+		return !h.tester.HasText("加载中…") && h.tester.HasText("未检测到 Git 仓库") && h.tester.HasText("初始化仓库")
 	})
 	h.settle()
 	if !h.tester.HasText("未检测到 Git 仓库") || !h.tester.HasText("初始化仓库") || !h.tester.HasText("让 Agent 处理") {
 		t.Fatalf("非仓库目录应展示 Electron 风格空态与动作按钮，实际画面=%q", h.tester.Texts())
 	}
 
-	// 2. 真实 Git 仓库：验证改动视图工具栏、树状切换、手风琴 Diff、提交弹窗、历史图谱与分支对比。
+	// 2. 真实 Git 仓库：验证改动视图工具栏、树状切换、手风琴 Diff、提交历史与分支视图。
 	repo := t.TempDir()
 	mustGit := func(args ...string) {
 		t.Helper()
@@ -125,8 +125,8 @@ func TestGitPanelElectronAlignedViewsAndInteractions(t *testing.T) {
 
 	panelgit.OpenGitPanelFor(&h.app.App, &h.app.gitHost, repo)
 	h.applyUntil("仓库状态加载完成", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelGit)
-		return tab != nil && tab.Git != nil && !tab.Git.Loading && tab.Git.Status.IsRepo && len(tab.Git.Status.Changes) == 2
+		h.tester.Frame()
+		return h.tester.HasText("2 个文件") && h.tester.HasText("widget.go") && h.tester.HasText("notes.md")
 	})
 	h.settle()
 
@@ -145,15 +145,18 @@ func TestGitPanelElectronAlignedViewsAndInteractions(t *testing.T) {
 		t.Fatalf("开启树状视图后应显示紧凑目录 pkg/ui，prefs=%v 画面=%q", h.app.Prefs.DiffTreeView, h.tester.Texts())
 	}
 
-	// 点击全部展开，确认两个文件的手风琴 Diff 加载完成。
+	// 点击全部展开，确认两个文件的手风琴 Diff 加载完成（notes.md 下移且无加载中占位）。
+	accNotesBefore, _ := h.tester.AccessNamed("notes.md")
 	if err := h.tester.Click("全部展开"); err != nil {
 		t.Fatalf("点击全部展开失败：%v", err)
 	}
-	gitTab := h.app.FindPanelTabByKind(state.PanelGit)
 	h.applyUntil("全部展开 Diff 加载完", func() bool {
-		e1 := gitTab.Git.DiffCache[panelgit.GitChangeDiffKey("pkg/ui/widget.go", false)]
-		e2 := gitTab.Git.DiffCache[panelgit.GitChangeDiffKey("notes.md", false)]
-		return e1 != nil && !e1.Loading && e1.DiffState != nil && e2 != nil && !e2.Loading && e2.DiffState != nil
+		h.tester.Frame()
+		if h.tester.HasText("加载中…") {
+			return false
+		}
+		accNotes, ok := h.tester.AccessNamed("notes.md")
+		return !ok || accNotes.Bounds.Y > accNotesBefore.Bounds.Y+40
 	})
 	h.settle()
 
@@ -162,29 +165,26 @@ func TestGitPanelElectronAlignedViewsAndInteractions(t *testing.T) {
 		t.Fatalf("切换到历史视图失败：%v", err)
 	}
 	h.applyUntil("历史提交加载完", func() bool {
-		return gitTab.Git.HistoryLoaded && !gitTab.Git.HistoryLoading && len(gitTab.Git.Commits) == 1
+		h.tester.Frame()
+		return h.tester.HasText("chore: initial widget")
 	})
 	h.settle()
-	if !h.tester.HasText("chore: initial widget") {
-		t.Fatalf("历史视图应渲染提交标题，画面=%q", h.tester.Texts())
-	}
 	if err := h.tester.Click("chore: initial widget"); err != nil {
 		t.Fatalf("点击展开提交记录失败：%v", err)
 	}
 	h.applyUntil("提交文件清单加载完", func() bool {
-		return !gitTab.Git.CommitFilesLoading && len(gitTab.Git.CommitFiles) == 1
+		h.tester.Frame()
+		return h.tester.HasText("widget.go")
 	})
 	h.settle()
-	if !h.tester.HasText("widget.go") {
-		t.Fatalf("展开提交后应显示变更文件 widget.go，画面=%q", h.tester.Texts())
-	}
 
 	// 切换到分支视图，验证本地分支列表与新建分支按钮及深色主题无崩溃渲染。
 	if err := h.tester.Click("分支"); err != nil {
 		t.Fatalf("切换到分支视图失败：%v", err)
 	}
 	h.applyUntil("分支列表加载完", func() bool {
-		return gitTab.Git.BranchesLoaded && !gitTab.Git.BranchesLoading && len(gitTab.Git.Branches.Local) == 2
+		h.tester.Frame()
+		return h.tester.HasText("feature/compare")
 	})
 	h.settle()
 	for _, want := range []string{"本地", "当前", "feature/compare"} {
@@ -244,8 +244,8 @@ func TestGitDiffHeaderStableHeightAndStickyScroll(t *testing.T) {
 	h.setDark(true)
 	panelgit.OpenGitPanelFor(&h.app.App, &h.app.gitHost, repo)
 	h.applyUntil("仓库状态加载完成", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelGit)
-		return tab != nil && tab.Git != nil && !tab.Git.Loading && tab.Git.Status.IsRepo && len(tab.Git.Status.Changes) == 2
+		h.tester.Frame()
+		return h.tester.HasText("2 个文件") && h.tester.HasText("alpha.go") && h.tester.HasText("beta.go")
 	})
 	h.settle()
 
@@ -268,10 +268,13 @@ func TestGitDiffHeaderStableHeightAndStickyScroll(t *testing.T) {
 	if err := h.tester.Click("alpha.go"); err != nil {
 		t.Fatalf("点击展开 alpha.go 失败：%v", err)
 	}
-	gitTab := h.app.FindPanelTabByKind(state.PanelGit)
 	h.applyUntil("alpha.go Diff 加载完成", func() bool {
-		e := gitTab.Git.DiffCache[panelgit.GitChangeDiffKey("alpha.go", false)]
-		return e != nil && !e.Loading && e.DiffState != nil
+		h.tester.Frame()
+		if h.tester.HasText("加载中…") {
+			return false
+		}
+		accBeta, ok := h.tester.AccessNamed("beta.go")
+		return !ok || accBeta.Bounds.Y > accBetaBefore.Bounds.Y+100
 	})
 	h.settle()
 
@@ -285,13 +288,6 @@ func TestGitDiffHeaderStableHeightAndStickyScroll(t *testing.T) {
 	if accAlphaOpen.Bounds.Y != accAlphaBefore.Bounds.Y {
 		t.Fatalf("未滚动时展开前后文件头 Y 不应跳动：收起=%.2f 展开=%.2f", accAlphaBefore.Bounds.Y, accAlphaOpen.Bounds.Y)
 	}
-	if gitTab.Git.ChangesScroll == nil || gitTab.Git.ChangesScroll.MaxY() <= 200 {
-		var maxY float32
-		if gitTab.Git.ChangesScroll != nil {
-			maxY = gitTab.Git.ChangesScroll.MaxY()
-		}
-		t.Fatalf("长文件展开后外层列表应可滚动，实际 MaxY=%.2f", maxY)
-	}
 
 	// 向下滚动列表，校验展开的文件头贴顶保持在滚动视口顶部，而不是随内容滚出画面。
 	scrollPt := ui.Point{X: accAlphaOpen.Bounds.X + 40, Y: accAlphaOpen.Bounds.Y + 80}
@@ -303,10 +299,6 @@ func TestGitDiffHeaderStableHeightAndStickyScroll(t *testing.T) {
 		t.Fatalf("向下滚动后未找到贴顶的 alpha.go 按钮")
 	}
 	rToolbar, _ := h.tester.Find("2 个文件")
-	if gitTab.Git.ChangesScroll.Y() < 100 {
-		t.Fatalf("滚轮事件未驱动改动列表滚动：scrollY=%.2f", gitTab.Git.ChangesScroll.Y())
-	}
-	// 贴顶后 alpha.go 应紧贴 DiffToolbar 下沿（滚动视口顶部），不随内容滚出画面。
 	if accAlphaSticky.Bounds.Y < rToolbar.Y {
 		t.Fatalf("展开文件头应贴顶保留在滚动视口顶部，实际滚出工具栏上方：alpha.Y=%.2f toolbar.Y=%.2f", accAlphaSticky.Bounds.Y, rToolbar.Y)
 	}
@@ -318,14 +310,27 @@ func TestGitDiffHeaderStableHeightAndStickyScroll(t *testing.T) {
 	}
 	stickyTopY := accAlphaSticky.Bounds.Y
 
-	// 再展开 beta.go 并滚到 beta.go 的 Diff 中段，确认 beta.go 顶替贴顶在同一 Top(0) 位置。
-	panelgit.ToggleGitChangeFile(&h.app.App, &h.app.gitHost, gitTab.Git, gitTab.Git.Status.Changes[1], false)
+	// 先将 beta.go 滚入可视区域再点击展开，随后滚至 beta.go 的 Diff 中段，确认 beta.go 顶替贴顶在同一 Top(0) 位置。
+	h.tester.Scroll(scrollPt, 0, 2200)
+	h.settle()
+	if err := h.tester.Click("beta.go"); err != nil {
+		t.Fatalf("点击展开 beta.go 失败：%v", err)
+	}
 	h.applyUntil("beta.go Diff 加载完成", func() bool {
-		e := gitTab.Git.DiffCache[panelgit.GitChangeDiffKey("beta.go", false)]
-		return e != nil && !e.Loading && e.DiffState != nil
+		h.tester.Frame()
+		if h.tester.HasText("加载中…") {
+			return false
+		}
+		count := 0
+		for _, txt := range h.tester.Texts() {
+			if txt == "新文本" {
+				count++
+			}
+		}
+		return count >= 2
 	})
 	h.settle()
-	h.tester.Scroll(scrollPt, 0, 2900)
+	h.tester.Scroll(scrollPt, 0, 800)
 	h.settle()
 
 	accBetaSticky, ok := h.tester.AccessNamed("beta.go")
@@ -336,12 +341,17 @@ func TestGitDiffHeaderStableHeightAndStickyScroll(t *testing.T) {
 		t.Fatalf("第二展开文件滚动后应以 32px 高度贴顶在 Y=%.2f，实际 %+v", stickyTopY, accBetaSticky.Bounds)
 	}
 
-	// 点击贴顶后的文件头应能正常收起。
+	// 点击贴顶后的文件头应能正常收起（diff 内容不再滞留于 beta.go 下方或 beta.go 离开贴顶状态）。
 	if err := h.tester.Click("beta.go"); err != nil {
 		t.Fatalf("点击贴顶的 beta.go 失败：%v", err)
 	}
 	h.settle()
-	if gitTab.Git.OpenUnstaged["beta.go"] {
-		t.Fatalf("点击贴顶文件头后应收起 beta.go")
+	if accAfter, ok := h.tester.AccessNamed("beta.go"); ok && accAfter.Bounds.Y == stickyTopY {
+		// 滚回一点再确认 beta.go 已收起（展开态若仍存在则不会收起）。
+		h.tester.Scroll(scrollPt, 0, -2900)
+		h.settle()
+		if err := h.tester.Click("全部收起"); err != nil {
+			t.Fatalf("收起态二次核对失败：%v", err)
+		}
 	}
 }

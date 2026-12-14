@@ -1,4 +1,4 @@
-// windows_panel.go 负责独立工具面板弹出窗口的脱离、停靠回主窗、关闭与批量刷新。
+// windows_panel.go 负责独立工具面板弹出窗口的身份模型、脱离、回停靠、关闭、Toast 路由与视图渲染。
 package windows
 
 import (
@@ -14,49 +14,108 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
-// --- 面板独立窗口（弹出 / 收回主窗口）---
-func (a *view) popoutPanelTab(tabID int) {
-	idx := -1
-	for i, tab := range a.panels.PanelTabs {
-		if tab.Id == tabID {
-			idx = i
-			break
+type panelToastTicket struct {
+	id        string
+	gen       int
+	origClose func()
+	closed    bool
+}
+
+// PanelPopoutWindow 表示从主窗口面板区弹出的独立面板窗口，仅持有窗口标识、纯身份标签引用与原生 OS 窗口句柄。
+type PanelPopoutWindow struct {
+	ID            int
+	WindowID      string
+	TabRef        statewf.PanelTabRef
+	Win           state.PopoutWindow
+	Scope         *state.WindowScope
+	AlwaysOnTop   bool
+	Docking       bool
+	Closing       bool
+	PendingToasts []ui.Toast
+
+	pendingToastTickets []*panelToastTicket
+	toastUnmounted      bool
+}
+
+func (pw *PanelPopoutWindow) windowID() string {
+	if pw == nil {
+		return ""
+	}
+	if pw.WindowID != "" {
+		return pw.WindowID
+	}
+	return state.PanelWindowID(pw.ID)
+}
+
+// EnsureScope 惰性关联并返回本独立面板窗口专属的 WindowScope（当 a 非空时登记到 App 窗口表并绑定 Win 句柄）。
+func (pw *PanelPopoutWindow) EnsureScope(a *state.App) *state.WindowScope {
+	if pw == nil {
+		return nil
+	}
+	winID := pw.windowID()
+	if pw.WindowID == "" {
+		pw.WindowID = winID
+	}
+	if a != nil {
+		pw.Scope = a.EnsureWindow(winID, true)
+	} else if pw.Scope == nil {
+		pw.Scope = &state.WindowScope{
+			WindowID: winID,
+			Popout:   true,
 		}
 	}
-	if idx < 0 {
-		return
+	if pw.Win != nil {
+		pw.Scope.Win = pw.Win
 	}
-	tab := a.panels.PanelTabs[idx]
-	if tab.Kind == state.PanelStart {
-		return
-	}
-	a.closePanelAddMenu()
-	a.panels.PanelTabs = append(a.panels.PanelTabs[:idx], a.panels.PanelTabs[idx+1:]...)
-	if len(a.panels.PanelTabs) == 0 {
-		a.panels.ActivePanelTabID = 0
-		a.panels.PanelOpen = false
-		a.panels.PanelHeader.Maximized = false
-	} else if a.panels.ActivePanelTabID == tabID {
-		a.panels.ActivePanelTabID = a.panels.PanelTabs[min(idx, len(a.panels.PanelTabs)-1)].Id
-	}
-	a.syncCurrentSessionPanelPersistence()
+	return pw.Scope
+}
 
-	a.panels.NextPanelWinID++
-	pw := &state.PanelPopoutWindow{
-		Id:             a.panels.NextPanelWinID,
-		OwnerSessionID: a.currentID(),
-		Tab:            tab,
+func (a *view) disposePanelScope(pw *PanelPopoutWindow) {
+	if a == nil || !a.ready || pw == nil {
+		return
+	}
+	winID := pw.windowID()
+	if pw.Scope != nil {
+		a.disposeWindowIf(winID, pw.Scope)
+		return
+	}
+	a.disposeWindow(winID)
+}
+
+func (a *view) popoutPanelTab(tabID int) {
+	if a == nil || !a.ready || tabID <= 0 || a.host.DetachPanelTab == nil {
+		return
+	}
+	id := a.host.nextPanelWinID + 1
+	winID := state.PanelWindowID(id)
+	ref, ok := a.host.DetachPanelTab(tabID, winID)
+	if !ok || !ref.Valid() {
+		return
+	}
+	a.host.nextPanelWinID = id
+	if ref.Owner.WindowID == "" {
+		ref = ref.WithWindow(winID)
+	}
+	if a.host.ClosePanelAddMenu != nil {
+		a.host.ClosePanelAddMenu()
+	}
+
+	pw := &PanelPopoutWindow{
+		ID:       id,
+		WindowID: winID,
+		TabRef:   ref,
 	}
 	pwScope := a.ensurePanelScope(pw)
 
 	tabLabel := ""
 	if a.host.PanelTabLabel != nil {
-		tabLabel = a.host.PanelTabLabel(tab, locales.In(locales.ActiveLocale()))
+		tabLabel = a.host.PanelTabLabel(ref, locales.In(locales.ActiveLocale()))
 	}
 	opts := mygo.WindowOptions{
 		Title:          tabLabel + " — Plume",
@@ -87,38 +146,59 @@ func (a *view) popoutPanelTab(tabID int) {
 		factory = DefaultPopoutWindowFactory
 	}
 	win := factory(opts)
+	if win == nil {
+		// 因为窗口工厂可能返回 nil，所以先清理临时 WindowScope，并优先将已脱离标签回停靠（失败则释放）以避免标签孤立。
+		a.disposePanelScope(pw)
+		recovered := false
+		if a.host.DockPanelTab != nil {
+			_, recovered = a.host.DockPanelTab(ref.ID, statewf.PanelOwnerKey{
+				WindowID:  state.MainWindowID,
+				SessionID: ref.Owner.SessionID,
+			})
+		}
+		if !recovered && a.host.ClosePanelTab != nil {
+			a.host.ClosePanelTab(ref.ID, true)
+		}
+		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+		return
+	}
 	if runtime.GOOS == "windows" {
 		if mw, ok := win.(interface{ SetAutoHideMenuBar(bool) }); ok {
 			mw.SetAutoHideMenuBar(true)
 		}
 	}
-	// PDF 预览在独立面板窗中使用该窗体自身 WebView 工厂，先销毁原主窗句柄避免跨窗残留；同时关闭预览下拉树并重置交互瞬态。
-	if pw.Tab.Preview != nil {
-		resetPreviewPopoutState(pw.Tab.Preview)
+	if a.host.BindPopoutWebViewFactory != nil {
 		if wv, ok := win.(interface {
 			NewWebView(mygo.WebViewOptions) (*mygo.WebView, error)
 		}); ok {
-			pw.Tab.Preview.NewWebView = wv.NewWebView
+			a.host.BindPopoutWebViewFactory(ref.ID, wv.NewWebView)
 		}
 	}
 	pw.Win = win
 	pwScope.Win = win
-	a.panels.PanelWindows = append(a.panels.PanelWindows, pw)
+	a.host.panelWindows = append(a.host.panelWindows, pw)
+
+	rt := a.rt
+	host := a.host.orEmpty()
 	win.OnClose(func(e *mygo.CloseEvent) {
 		if pw.Closing || pw.Docking {
 			return
 		}
-		if a.host.PanelTabNeedsCloseConfirm(pw.Tab) {
+		if host.PanelTabNeedsCloseConfirm != nil && host.PanelTabNeedsCloseConfirm(pw.TabRef.ID) {
 			e.PreventDefault()
-			a.rt.Dispatch(func() {
+			rt.PostUI(func() {
+				// 因为异步投递期间窗口可能已关闭或回停靠，所以再次守卫避免写入过期确认框。
+				if pw.Closing || pw.Docking {
+					return
+				}
 				closeTitle := ""
-				if a.host.PanelTabLabel != nil {
-					closeTitle = a.host.PanelTabLabel(pw.Tab, locales.In(locales.ActiveLocale()))
+				if host.PanelTabLabel != nil {
+					closeTitle = host.PanelTabLabel(pw.TabRef, locales.In(locales.ActiveLocale()))
 				}
 				mainWin := a.mainWindow()
 				mainWin.Confirms.TerminalClose = &state.TerminalCloseConfirmState{
-					Title:  closeTitle,
-					Popout: pw,
+					TabID: pw.TabRef.ID,
+					Title: closeTitle,
 				}
 				mainWin.SyncConfirmDialogSignals()
 				a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
@@ -129,19 +209,23 @@ func (a *view) popoutPanelTab(tabID int) {
 		}
 	})
 	a.attachPanelPopoutFocus(pw, win)
-	rt := a.rt
 	win.OnClosed(func() {
 		a.setPopoutWindowFocused(pw, false)
 		rt.PostUI(func() {
 			alreadyClosing := pw.Closing
 			pw.Closing = true
 			a.cleanupPanelWindowOverlays(pw)
-			a.drainPopoutToasts(pw, &pw.PendingToasts)
+			a.drainPanelPopoutToasts(pw)
 			a.removePanelWindow(pw)
-			a.disposeWindow(state.PanelWindowID(pw.Id))
-			// 因为 closePanelWindow(pw, true) 会先设 Closing=true 并已执行清理，此处仅在原生关闭路径补调一次。
-			if !alreadyClosing && !pw.Docking && a.host.CleanupPanelTab != nil {
-				a.host.CleanupPanelTab(pw.Tab)
+			a.disposePanelScope(pw)
+			// 因为 closePanelWindow(pw, true) 会先置 Closing=true 并完成解绑与释放，所以仅在原生关窗路径补调一次。
+			if !alreadyClosing && !pw.Docking {
+				if host.BindPopoutWebViewFactory != nil {
+					host.BindPopoutWebViewFactory(pw.TabRef.ID, nil)
+				}
+				if host.ClosePanelTab != nil {
+					host.ClosePanelTab(pw.TabRef.ID, true)
+				}
 			}
 			a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 		})
@@ -149,41 +233,46 @@ func (a *view) popoutPanelTab(tabID int) {
 	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
-func (a *view) removePanelWindow(target *state.PanelPopoutWindow) {
+func (a *view) removePanelWindow(target *PanelPopoutWindow) {
 	a.setPopoutWindowFocused(target, false)
-	next := a.panels.PanelWindows[:0]
-	for _, pw := range a.panels.PanelWindows {
+	next := a.host.panelWindows[:0]
+	for _, pw := range a.host.panelWindows {
 		if pw != target {
 			next = append(next, pw)
 		}
 	}
-	a.panels.PanelWindows = next
+	a.host.panelWindows = next
 }
 
-func (a *view) closePanelWindow(pw *state.PanelPopoutWindow, cleanup bool) {
-	if pw == nil || pw.Closing {
+func (a *view) closePanelWindow(pw *PanelPopoutWindow, disposeTab bool) {
+	if a == nil || !a.ready || pw == nil || pw.Closing {
 		return
 	}
+	wasDocking := pw.Docking
 	pw.Closing = true
 	a.setPopoutWindowFocused(pw, false)
 	a.cleanupPanelWindowOverlays(pw)
-	a.drainPopoutToasts(pw, &pw.PendingToasts)
-	if !cleanup {
+	a.drainPanelPopoutToasts(pw)
+	if !disposeTab {
 		pw.Docking = true
 	}
 	a.removePanelWindow(pw)
-	a.disposeWindow(state.PanelWindowID(pw.Id))
+	a.disposePanelScope(pw)
+	// 因为原生子 WebView 须在宿主 OS 窗口关闭前解绑，所以非回停靠路径在此先传 nil 解绑一次。
+	if !wasDocking && a.host.BindPopoutWebViewFactory != nil {
+		a.host.BindPopoutWebViewFactory(pw.TabRef.ID, nil)
+	}
 	if pw.Win != nil {
 		pw.Win.Close()
 	}
-	if cleanup && a.host.CleanupPanelTab != nil {
-		a.host.CleanupPanelTab(pw.Tab)
+	if disposeTab && a.host.ClosePanelTab != nil {
+		a.host.ClosePanelTab(pw.TabRef.ID, true)
 	}
 	a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
 }
 
-func (a *view) dockPanelWindow(pw *state.PanelPopoutWindow) {
-	if pw == nil || pw.Tab == nil || pw.Docking {
+func (a *view) dockPanelWindow(pw *PanelPopoutWindow) {
+	if a == nil || !a.ready || pw == nil || !pw.TabRef.Valid() || pw.Docking || pw.Closing {
 		return
 	}
 	if a.hasBlockingNavModal(true, true) {
@@ -197,79 +286,150 @@ func (a *view) dockPanelWindow(pw *state.PanelPopoutWindow) {
 	mainWin.CmdK.Open = false
 	mainWin.SyncCmdKSignals()
 	mainWin.CloseTransientPopovers()
+
 	pw.Docking = true
-	ownerID := pw.OwnerSessionID
-	tab := pw.Tab
-	if tab.Preview != nil {
-		resetPreviewPopoutState(tab.Preview)
+	ref := pw.TabRef
+	if a.host.BindPopoutWebViewFactory != nil {
+		a.host.BindPopoutWebViewFactory(ref.ID, nil)
 	}
 	a.closePanelWindow(pw, false)
 
-	// 无归属草稿面板在主窗已切至正式会话时放回草稿会话槽位，避免强并进其它会话的面板列表。
-	if ownerID == "" && a.currentID() != "" {
-		// 面板即将进入隐藏草稿槽位，先暂停其中的音视频播放防止后台持续解码发声。
-		if tab.Preview != nil {
-			if tab.Preview.VideoPlayer != nil {
-				tab.Preview.VideoPlayer.Pause()
-			}
-			if tab.Preview.AudioPlayer != nil {
-				tab.Preview.AudioPlayer.Pause()
-			}
-		}
-		st := a.ensureSessionPanel("")
-		st.Open = true
-		st.Tabs = a.dedupeSingletonPanelTabs(st.Tabs, tab)
-		replacedStart := false
-		for i, existing := range st.Tabs {
-			if existing != nil && existing.Kind == state.PanelStart {
-				st.Tabs[i], replacedStart = tab, true
-				break
-			}
-		}
-		if !replacedStart {
-			st.Tabs = append(st.Tabs, tab)
-		}
-		st.ActiveTabID = tab.Id
-		if a.prefs.PanelSessions == nil {
-			a.prefs.PanelSessions = map[string]state.SavedPanelState{}
-		}
-		a.prefs.PanelSessions[""] = a.panelStateForSave(st.Open, st.Width, st.Tabs, st.ActiveTabID)
-		a.savePreferences()
-		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
-		a.notifyAndFocusMainWindow()
-		return
-	}
-
-	if ownerID != "" && ownerID != a.currentID() {
-		if _, ok := a.findSession(ownerID); ok {
-			a.host.OpenSession(ownerID)
+	ownerSID := ref.Owner.SessionID
+	if ownerSID != "" && ownerSID != a.currentID() {
+		if _, ok := a.findSession(ownerSID); ok && a.host.OpenSession != nil {
+			a.host.OpenSession(ownerSID)
 		}
 	}
-	a.panels.PanelOpen = true
-	// 收回单实例面板（含内建单实例与插件 Multiple==false 非多实例面板）前清理主窗已有同类旧标签，杜绝停靠后残留重复标签。
-	a.panels.PanelTabs = a.dedupeSingletonPanelTabs(a.panels.PanelTabs, tab)
-	a.insertPanelTab(tab)
-	a.panels.ActivePanelTabID = tab.Id
-	a.syncCurrentSessionPanelPersistence()
+	if a.host.DockPanelTab != nil {
+		a.host.DockPanelTab(ref.ID, statewf.PanelOwnerKey{
+			WindowID:  state.MainWindowID,
+			SessionID: ownerSID,
+		})
+	}
 	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	a.notifyAndFocusMainWindow()
 }
 
 func (a *view) notifyAndFocusMainWindow() {
-	if a.rt.HasDispatch() {
-		a.rt.Dispatch(func() {})
+	if dispatch := a.rt.DispatchFn(); dispatch != nil {
+		dispatch(func() {})
 	}
 	if a.appHost.FocusMainWindow != nil {
 		a.appHost.FocusMainWindow()
 	}
 }
 
-func isSingletonPanelKind(kind state.PanelTabKind) bool {
-	return kind == state.PanelFiles || kind == state.PanelGit ||
-		kind == state.PanelPlan || kind == state.PanelReview
+func (a *view) pushToastToFocusedPanelWindow(t ui.Toast) bool {
+	if a == nil || !a.ready || a.host == nil {
+		return false
+	}
+	for _, pw := range a.host.panelWindows {
+		if pw != nil && !pw.Closing && pw.Win != nil && pw.Win.IsFocused() {
+			a.enqueuePanelWindowToast(pw, t)
+			return true
+		}
+	}
+	return false
 }
 
-func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
+func (a *view) enqueuePanelWindowToast(pw *PanelPopoutWindow, t ui.Toast) {
+	if a == nil || !a.ready {
+		return
+	}
+	if pw == nil || pw.Closing {
+		a.enqueueToast(t)
+		return
+	}
+	if len(pw.PendingToasts) == 0 {
+		pw.pendingToastTickets = nil
+	} else if len(pw.pendingToastTickets) != len(pw.PendingToasts) {
+		pw.pendingToastTickets = make([]*panelToastTicket, len(pw.PendingToasts))
+	}
+
+	countsRef := a.toastCountsRef()
+	genRef := a.toastCountGenRef()
+	tk := &panelToastTicket{id: t.ID, origClose: t.OnClose}
+	if t.ID != "" {
+		if *countsRef == nil {
+			*countsRef = map[string]int{}
+		}
+		if *genRef == nil {
+			*genRef = map[string]int{}
+		}
+		(*countsRef)[t.ID]++
+		(*genRef)[t.ID]++
+		tk.gen = (*genRef)[t.ID]
+	}
+	t.OnClose = func() {
+		if tk.closed {
+			return
+		}
+		tk.closed = true
+		if tk.id != "" && (*genRef)[tk.id] == tk.gen {
+			delete(*countsRef, tk.id)
+		}
+		// 窗口已关闭或卸载后到达的过期 OnClose 不再触发旧窗口业务清理回调。
+		if pw.Closing || pw.toastUnmounted {
+			return
+		}
+		if tk.origClose != nil {
+			tk.origClose()
+		}
+	}
+
+	replaced := false
+	if t.ID != "" {
+		for i := range pw.PendingToasts {
+			if pw.PendingToasts[i].ID == t.ID {
+				pw.PendingToasts[i] = t
+				pw.pendingToastTickets[i] = tk
+				replaced = true
+				break
+			}
+		}
+	}
+	if !replaced {
+		pw.PendingToasts = append(pw.PendingToasts, t)
+		pw.pendingToastTickets = append(pw.pendingToastTickets, tk)
+	}
+	a.signals.Notify(kit.DomainOverlays)
+	if pw.Win != nil {
+		pw.Win.Update(func() {})
+	}
+}
+
+func (a *view) drainPanelPopoutToasts(pw *PanelPopoutWindow) {
+	if a == nil || !a.ready || pw == nil {
+		return
+	}
+	// 先通过 state.App 标记该面板窗 Toast 所有者已进入关闭态，阻断残余帧消费并允许卸载后 GC。
+	a.drainPopoutToasts(pw, nil)
+	if len(pw.PendingToasts) == 0 {
+		pw.pendingToastTickets = nil
+		return
+	}
+	items := append([]ui.Toast(nil), pw.PendingToasts...)
+	tickets := pw.pendingToastTickets
+	pw.PendingToasts = pw.PendingToasts[:0]
+	pw.pendingToastTickets = nil
+
+	countsRef := a.toastCountsRef()
+	for i, item := range items {
+		if i < len(tickets) && tickets[i] != nil {
+			item.OnClose = tickets[i].origClose
+			// 因为 EnqueueToast 会对同 ID 计数 +1，所以迁回主窗前先抵消一次以保持累计次数不变。
+			if item.ID != "" && *countsRef != nil && (*countsRef)[item.ID] > 0 {
+				(*countsRef)[item.ID]--
+			}
+		}
+		a.enqueueToast(item)
+	}
+}
+
+func (a *view) buildPanelWindowView(pw *PanelPopoutWindow) {
+	if a == nil || !a.ready || pw == nil {
+		return
+	}
 	c := ui.Current()
 	winScope := a.ensurePanelScope(pw)
 	winScope.BindOverlaysDomainBridge()
@@ -290,6 +450,8 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 		}
 	})
 	a.dispatchPanelWindowShortcuts(pw)
+	pw.toastUnmounted = false
+	ui.OnCleanup(func() { pw.toastUnmounted = true })
 	a.watchPopoutPendingToasts(c, pw, &pw.PendingToasts, func() bool { return !pw.Closing })
 
 	headerH, leftPad, rightPad := float32(32), float32(12), float32(10)
@@ -307,10 +469,10 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 	}
 
 	pinnedSig := ui.NewSignal(pw.AlwaysOnTop)
-	ui.Column().Key(fmt.Sprintf("pw-root-%d", pw.Id)).Style(
+	ui.Column().Key(fmt.Sprintf("pw-root-%d", pw.ID)).Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background),
 	).Children(func() {
-		ui.Row().Key(fmt.Sprintf("pw-hdr-%d", pw.Id)).Style(
+		ui.Row().Key(fmt.Sprintf("pw-hdr-%d", pw.ID)).Style(
 			s.Height(headerH), s.NoShrink(true), s.Width(s.Fill),
 			s.Padding(0, rightPad, 0, leftPad), leftPadAttr, s.Gap(8), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0),
@@ -319,7 +481,7 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 			ui.Icon(func() *ui.SVG {
 				a.signals.Watch(kit.DomainPanel)
 				if a.host.PanelTabIcon != nil {
-					return a.host.PanelTabIcon(pw.Tab)
+					return a.host.PanelTabIcon(pw.TabRef)
 				}
 				return icons.Folder
 			}).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
@@ -327,7 +489,7 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 				a.signals.Watch(kit.DomainPanel)
 				m := locales.In(c.Locale())
 				if a.host.PanelTabLabel != nil {
-					return a.host.PanelTabLabel(pw.Tab, m)
+					return a.host.PanelTabLabel(pw.TabRef, m)
 				}
 				return ""
 			}).Style(
@@ -335,7 +497,7 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 				s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 			)
 
-			a.popoutPinButton(fmt.Sprintf("pw-pin-%d", pw.Id), pinnedSig, palReader, func() {
+			a.popoutPinButton(fmt.Sprintf("pw-pin-%d", pw.ID), pinnedSig, palReader, func() {
 				pw.AlwaysOnTop = !pw.AlwaysOnTop
 				pinnedSig.Set(pw.AlwaysOnTop)
 				if pw.Win != nil {
@@ -343,24 +505,24 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 				}
 			})
 
-			a.popoutHeaderButton(fmt.Sprintf("pw-dock-%d", pw.Id), locales.WindowDockToMain, icons.CornerDownLeft, palReader, func() {
+			a.popoutHeaderButton(fmt.Sprintf("pw-dock-%d", pw.ID), locales.WindowDockToMain, icons.CornerDownLeft, palReader, func() {
 				a.dockPanelWindow(pw)
 			})
 			if runtime.GOOS == "windows" {
 				onMin, onMax, onClose := bridge.BindPopoutWindowCaptionActions(pw.Win)
-				a.buildWinCaptionButtonsForLive(headerH, fmt.Sprintf("pw-%d", pw.Id), func() bool {
+				a.buildWinCaptionButtonsForLive(headerH, fmt.Sprintf("pw-%d", pw.ID), func() bool {
 					a.signals.Watch(kit.DomainPanel)
 					a.signals.Watch(kit.DomainOverlays)
-					return a.host.PanelTabHasGitDialog != nil && a.host.PanelTabHasGitDialog(pw.Tab)
+					return a.host.PanelTabHasGitDialog != nil && a.host.PanelTabHasGitDialog(pw.TabRef.ID)
 				}, onMin, onMax, onClose)
 			}
 		})
 
-		ui.Column().Key(fmt.Sprintf("pw-body-%d", pw.Id)).Style(
+		ui.Column().Key(fmt.Sprintf("pw-body-%d", pw.ID)).Style(
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 		).Children(func() {
 			if a.host.BuildSinglePanelTabContent != nil {
-				a.host.BuildSinglePanelTabContent(winScope, pw.Tab, 0)
+				a.host.BuildSinglePanelTabContent(winScope, pw.TabRef, 0)
 			}
 		})
 	})
@@ -370,23 +532,29 @@ func (a *view) buildPanelWindowView(pw *state.PanelPopoutWindow) {
 }
 
 func (a *view) notifyPopoutWindows() {
-	for _, sw := range a.panels.SessionWindows {
+	if a == nil || !a.ready {
+		return
+	}
+	for _, sw := range a.sessionWindows() {
 		if sw != nil && sw.Win != nil {
 			sw.Win.Update(func() {})
 		}
 	}
-	for _, pw := range a.panels.PanelWindows {
+	for _, pw := range a.host.panelWindows {
 		if pw != nil && pw.Win != nil {
 			pw.Win.Update(func() {})
 		}
 	}
 }
 
-func (a *view) closeAllPopoutWindows() {
-	for sid := range a.panels.SessionWindows {
+func (a *view) closeAllPopoutWindows(disposeTabs bool) {
+	if a == nil || !a.ready {
+		return
+	}
+	for sid := range a.sessionWindows() {
 		a.closeSessionWindow(sid)
 	}
-	for len(a.panels.PanelWindows) > 0 {
-		a.closePanelWindow(a.panels.PanelWindows[0], true)
+	for len(a.host.panelWindows) > 0 {
+		a.closePanelWindow(a.host.panelWindows[0], disposeTabs)
 	}
 }

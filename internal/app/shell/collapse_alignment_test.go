@@ -61,7 +61,7 @@ func TestTodoCardSmoothCollapseExpandAndReduceMotion(t *testing.T) {
 	if h.tester.HasText("停在第 2 步") {
 		t.Fatalf("执行态计划卡不应再渲染已取消的底部状态栏，画面=%q", h.tester.Texts())
 	}
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if _, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatal("初始挂载执行态待办卡绝不应自动打开右侧计划栏")
 	}
 
@@ -127,7 +127,7 @@ func TestTodoCardSmoothCollapseExpandAndReduceMotion(t *testing.T) {
 		t.Fatalf("点击待办卡顶栏详情入口失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) == nil {
+	if _, ok := h.findPanelTab(state.PanelPlan); !h.app.panelCtrl.IsPanelOpen() || !ok {
 		t.Fatal("主动点击待办卡顶栏详情应打开右侧计划面板")
 	}
 }
@@ -242,7 +242,7 @@ func TestDeliveryCardExpandFooterSmoothCollapseAndInertOnClose(t *testing.T) {
 	}
 	_ = h.tester.Click("file5.go")
 	h.tester.Frame()
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("收起动画途中多余文件行不应接收点击并打开审核面板")
 	}
 	h.tester.Advance(300 * time.Millisecond)

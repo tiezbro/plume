@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,22 +41,29 @@ func TestPlanPanelExternalAppDropdownAndCentered896Layout(t *testing.T) {
 		SessionID: "s1",
 		RequestID: "req-1",
 	}
-	tab := &state.PanelTab{
-		Id:   1,
-		Kind: state.PanelPlan,
-		Plan: &statewf.PlanPanelState{
-			SessionID: "s1",
-			RequestID: "req-1",
-			Title:     "实施计划",
-			FilePath:  planPath,
-			Markdown:  "# 实施计划\n\n第一段说明正文。\n",
-		},
+	host := &Host{}
+	leaf := NewLeaf(a, host)
+	ref := statewf.PanelTabRef{
+		ID:    1,
+		Kind:  "plan",
+		Owner: statewf.PanelOwnerKey{SessionID: "s1"},
+	}
+	blob, err := json.Marshal(planRestoreBlobV1{
+		Title:     "实施计划",
+		FilePath:  planPath,
+		RequestID: "req-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leaf.Restore(ref, statewf.PanelRestoreVersionV1, blob); err != nil {
+		t.Fatalf("恢复计划标签失败: %v", err)
 	}
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0)
 
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		BuildPlanPane(a, &Host{}, tab)
+		BuildPlanPane(a, host, ref)
 	}, 1400, 720)
 	tt.Frame()
 	tt.Frame()
@@ -120,14 +128,14 @@ func TestPlanPanelExternalAppDropdownAndCentered896Layout(t *testing.T) {
 		t.Fatalf("切换源码视图失败: %v", err)
 	}
 	tt.Frame()
-	if !tab.Plan.ShowSource {
+	if st := host.tabState(ref.ID); st == nil || !st.ShowSource {
 		t.Fatalf("点击源码切换按钮后 ShowSource 应为 true")
 	}
 	if err := tt.Click(m.PlanViewDocumentTip()); err != nil {
 		t.Fatalf("切回文档视图失败: %v", err)
 	}
 	tt.Frame()
-	if tab.Plan.ShowSource {
+	if st := host.tabState(ref.ID); st == nil || st.ShowSource {
 		t.Fatalf("再次点击后 ShowSource 应恢复 false")
 	}
 

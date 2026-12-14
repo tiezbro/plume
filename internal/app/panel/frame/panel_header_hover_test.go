@@ -74,8 +74,8 @@ func closeBtnBgProbes(r ui.Rect) [][2]int {
 
 func countExactText(tester *ui.Tester, text string) int {
 	n := 0
-	for _, s := range tester.Texts() {
-		if s == text {
+	for _, str := range tester.Texts() {
+		if str == text {
 			n++
 		}
 	}
@@ -94,22 +94,20 @@ func hasVisibleTooltip(tester *ui.Tester, text string, baseCount int) bool {
 	return false
 }
 
-func newPanelHeaderHoverTester(dark, reduced bool) (*ui.Tester, *state.App, theme.Palette) {
+func newPanelHeaderHoverTester(t *testing.T, dark, reduced bool) (*ui.Tester, *state.App, *Host, *Controller, theme.Palette) {
+	t.Helper()
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-tab-hover",
 		Prefs:     state.Preferences{PanelWidth: 360},
 		Sessions:  []session.Summary{{ID: "sess-tab-hover", Title: "悬停测试"}},
-		Panels: state.PanelHostState{
-			PanelOpen:        true,
-			ActivePanelTabID: 1,
-			NextPanelTabID:   3,
-			PanelTabs: []*state.PanelTab{
-				{Id: 1, Kind: state.PanelFiles},
-				{Id: 2, Kind: state.PanelGit},
-			},
-		},
 	}
-	h := &Host{SyncCurrentSessionPanelPersistence: func() {}, PopoutPanelTab: func(int) {}}
+	h := &Host{PopoutPanelTab: func(int) {}}
+	ctrl := NewController(a, h)
+	ref1, _ := ctrl.Open(OpenRequest{Kind: state.PanelFiles, OpenPanel: true})
+	_, _ = ctrl.Open(OpenRequest{Kind: state.PanelGit, OpenPanel: true})
+	ctrl.Select(ref1.ID)
+
 	pal := kit.PlumePalette(dark, state.AccentPresets[0].Color, 0.5)
 	pal.Reduced = reduced
 	palSig := ui.NewSignal(pal)
@@ -133,7 +131,7 @@ func newPanelHeaderHoverTester(dark, reduced bool) (*ui.Tester, *state.App, them
 	tester.SetVibrancy(false)
 	tester.Frame()
 	tester.Frame()
-	return tester, a, pal
+	return tester, a, h, ctrl, pal
 }
 
 func advanceFrames(tester *ui.Tester, total time.Duration) {
@@ -154,12 +152,13 @@ func TestPanelTabCloseButtonHoverBackgroundAndTooltip(t *testing.T) {
 		{name: "dark", dark: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tester, a, _ := newPanelHeaderHoverTester(tc.dark, true)
+			tester, a, h, ctrl, _ := newPanelHeaderHoverTester(t, tc.dark, true)
 			defer tester.Close()
 
 			msgs := locales.In("zh-Hans")
-			activeCloseLabel := msgs.PanelCloseTabLabel(PanelTabLabelFor(a.Panels.PanelTabs[0], msgs))
-			inactiveCloseLabel := msgs.PanelCloseTabLabel(PanelTabLabelFor(a.Panels.PanelTabs[1], msgs))
+			tabs := ctrl.LayoutSnapshot("sess-tab-hover").Tabs
+			activeCloseLabel := msgs.PanelCloseTabLabel(TabLabelFor(a, h, tabs[0], msgs))
+			inactiveCloseLabel := msgs.PanelCloseTabLabel(TabLabelFor(a, h, tabs[1], msgs))
 
 			activeCloseBaseTextCount := countExactText(tester, activeCloseLabel)
 			inactiveCloseBaseTextCount := countExactText(tester, inactiveCloseLabel)
@@ -248,9 +247,9 @@ func TestPanelTabCloseButtonHoverBackgroundAndTooltip(t *testing.T) {
 func TestPanelMaximizeButtonHoverTriggersIconAnimationAndTooltip(t *testing.T) {
 	// 对比 Reduced=false（允许分段图标悬停微动效）与 Reduced=true（静态图标，仅保留声明式 s.Hover 背景/前景色）：
 	// 若 hoverSig 被 AttachTooltip 覆写，两者悬停态像素完全一致；串联修复后 Maximize2 双向展开会产生明显像素位移差。
-	animTester, _, _ := newPanelHeaderHoverTester(false, false)
+	animTester, _, _, _, _ := newPanelHeaderHoverTester(t, false, false)
 	defer animTester.Close()
-	staticTester, _, _ := newPanelHeaderHoverTester(false, true)
+	staticTester, _, _, _, _ := newPanelHeaderHoverTester(t, false, true)
 	defer staticTester.Close()
 
 	fullLabel := locales.In("zh-Hans").PanelFullScreenLabel()
@@ -290,7 +289,7 @@ func TestPanelMaximizeButtonHoverTriggersIconAnimationAndTooltip(t *testing.T) {
 }
 
 func TestPanelHeaderKeyboardActionsAndLocaleSwitch(t *testing.T) {
-	tester, a, _ := newPanelHeaderHoverTester(false, true)
+	tester, a, h, ctrl, _ := newPanelHeaderHoverTester(t, false, true)
 	defer tester.Close()
 	defer tester.SetLocale("")
 	tester.SetLocale("en")
@@ -302,7 +301,7 @@ func TestPanelHeaderKeyboardActionsAndLocaleSwitch(t *testing.T) {
 	}
 	tester.Key(0, ui.KeySpace)
 	tester.Frame()
-	if !a.Panels.PanelHeader.Maximized {
+	if !ctrl.HeaderState().Maximized {
 		t.Fatal("键盘 Space 未切换最大化")
 	}
 	if !tester.Focused(m.PanelExitFullScreenLabel()) {
@@ -310,17 +309,19 @@ func TestPanelHeaderKeyboardActionsAndLocaleSwitch(t *testing.T) {
 	}
 	tester.Key(0, ui.KeyEnter)
 	tester.Frame()
-	if a.Panels.PanelHeader.Maximized {
+	if ctrl.HeaderState().Maximized {
 		t.Fatal("键盘 Enter 未退出最大化")
 	}
-	closeLabel := m.PanelCloseTabLabel(PanelTabLabelFor(a.Panels.PanelTabs[1], m))
+	tabs := ctrl.LayoutSnapshot("sess-tab-hover").Tabs
+	closeLabel := m.PanelCloseTabLabel(TabLabelFor(a, h, tabs[1], m))
 	if err := tester.Focus(closeLabel); err != nil {
 		t.Fatal(err)
 	}
 	tester.Key(0, ui.KeyEnter)
 	tester.Frame()
-	if len(a.Panels.PanelTabs) != 1 || a.Panels.PanelTabs[0].Id != 1 {
-		t.Fatalf("键盘关闭错误目标 %+v", a.Panels.PanelTabs)
+	afterTabs := ctrl.LayoutSnapshot("sess-tab-hover").Tabs
+	if len(afterTabs) != 1 || afterTabs[0].ID != tabs[0].ID {
+		t.Fatalf("键盘关闭错误目标 %+v", afterTabs)
 	}
 	for name, values := range map[string][]string{"Untracked": tester.Untracked(), "StaticEffects": tester.StaticEffects(), "OwnedWrites": tester.OwnedWrites()} {
 		if len(values) > 0 {

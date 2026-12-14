@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
@@ -38,7 +39,7 @@ func TestGitP6DiffSelectionCommentTargetsLiveStateAndClearsHighlight(t *testing.
 		t.Fatal("构造测试 DiffState 失败")
 	}
 
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd: repoRoot,
 		Status: gitutil.Status{
 			IsRepo: true,
@@ -51,7 +52,7 @@ func TestGitP6DiffSelectionCommentTargetsLiveStateAndClearsHighlight(t *testing.
 	}
 	st.EnsureMaps()
 	st.OpenUnstaged["main.go"] = true
-	st.DiffCache[diffKey] = &state.GitDiffEntry{
+	st.DiffCache[diffKey] = &DiffEntry{
 		DiffState: ds,
 		Fit:       fit,
 	}
@@ -60,7 +61,8 @@ func TestGitP6DiffSelectionCommentTargetsLiveStateAndClearsHighlight(t *testing.
 	h := &Host{
 		PlumeEditorTheme: func(p theme.Palette, bg s.Color) *editor.Theme { return &editor.Theme{} },
 	}
-	tab := &state.PanelTab{Id: 3, Kind: state.PanelGit, Git: st}
+	h.setTabState(3, st)
+	ref := statewf.PanelTabRef{ID: 3, Kind: string(state.PanelGit)}
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)
@@ -70,7 +72,7 @@ func TestGitP6DiffSelectionCommentTargetsLiveStateAndClearsHighlight(t *testing.
 		palSig = ui.NewSignal(lightPal)
 		theme.Bind(palSig)
 		ui.Current().Root().Style(s.Background(theme.ColorOf(palSig, func(cur theme.Palette) s.Color { return cur.Shell })))
-		BuildGitPane(a, h, tab)
+		BuildGitPane(a, h, ref)
 	}, 720, 560, ui.TesterOptions{ReduceMotion: true})
 	tt.Frame()
 
@@ -153,7 +155,7 @@ func TestGitDiffSplitThreshold720AndCleanRemount(t *testing.T) {
 		t.Fatal("构造测试 DiffState 失败")
 	}
 
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd: repoRoot,
 		Status: gitutil.Status{
 			IsRepo: true,
@@ -166,7 +168,7 @@ func TestGitDiffSplitThreshold720AndCleanRemount(t *testing.T) {
 	}
 	st.EnsureMaps()
 	st.OpenUnstaged["main.go"] = true
-	st.DiffCache[diffKey] = &state.GitDiffEntry{DiffState: ds, Fit: fit}
+	st.DiffCache[diffKey] = &DiffEntry{DiffState: ds, Fit: fit}
 
 	wrap := true
 	a := &state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}}
@@ -175,14 +177,15 @@ func TestGitDiffSplitThreshold720AndCleanRemount(t *testing.T) {
 			return &editor.Theme{Background: bg, Text: s.RGB(212, 212, 212), Deleted: s.RGB(248, 81, 73)}
 		},
 	}
-	tab := &state.PanelTab{Id: 4, Kind: state.PanelGit, Git: st}
+	h.setTabState(4, st)
+	ref := statewf.PanelTabRef{ID: 4, Kind: string(state.PanelGit)}
 	widthSig := ui.NewSignal(float32(680))
 	palSig := ui.NewSignal(theme.Compute(true, theme.AccentBlue, 0.5))
 
 	tt := ui.NewTesterWith(func() {
 		theme.Bind(palSig)
 		ui.Box().Style(s.Width(widthSig.Get), s.Height(s.Fill)).Children(func() {
-			BuildGitPane(a, h, tab)
+			BuildGitPane(a, h, ref)
 		})
 	}, 900, 560, ui.TesterOptions{ReduceMotion: true})
 	t.Cleanup(tt.Close)

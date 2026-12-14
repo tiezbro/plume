@@ -103,7 +103,7 @@ func TestExternalComposerIconButtonDynamicSettingsNavAndMediaDraft(t *testing.T)
 
 	// 2. 窄栏下按 Level 2 自动收起外部按钮，发送按钮绝不溢出卡片右边界。
 	h.app.SidebarOpen = true
-	h.app.Panels.PanelOpen = true
+	h.setPanelOpen(true)
 	h.app.Prefs.PanelWidth = 340
 	h.notifyAll()
 	h.tester.Resize(960, 760)

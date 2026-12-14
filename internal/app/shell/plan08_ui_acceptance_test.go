@@ -803,10 +803,7 @@ func TestPlan08StartPanePRAndImageSummaryRenderAndRouting(t *testing.T) {
 	}
 
 	// 2. 打开真实右侧 PanelStart，验证 PR 摘要项与 AI 生图摘要项同屏渲染。
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 1, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 1
-	h.app.Panels.NextPanelTabID = 1
+	h.resetPanelToStart()
 	h.app.Signals.Notify(kit.DomainPanel, kit.DomainPlugins)
 
 	const (

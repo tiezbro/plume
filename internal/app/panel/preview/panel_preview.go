@@ -13,6 +13,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/engines/markdown"
@@ -37,88 +38,98 @@ func (a *view) openFilePreviewAtLine(filePath string, line int) {
 	}
 	clean := filepath.Clean(filePath)
 	a.closePanelAddMenu()
-	wasOpen := a.panels.PanelOpen
-	prevActiveID := a.panels.ActivePanelTabID
-	prevTabCount := len(a.panels.PanelTabs)
-	a.panels.PanelOpen = true
-	for _, tab := range a.panels.PanelTabs {
-		if tab.Kind == state.PanelPreview && tab.Preview != nil && filepath.Clean(tab.Preview.Path) == clean {
-			st := tab.Preview
-			prevShowSource := st.ShowSource
-			a.dropActiveStartTab()
-			a.panels.ActivePanelTabID = tab.Id
-			a.panels.PanelHeader.RevealActiveTab = true
-			if line > 0 {
-				st.TargetLine = line
-				st.RevealLine = line
-				st.RevealAt = time.Time{}
-				if st.Mode == state.PreviewMarkdown || st.Mode == state.PreviewLoading {
-					st.ShowSource = true
-				}
-			} else {
-				st.TargetLine = 0
-				st.RevealLine = 0
-				st.RevealAt = time.Time{}
-			}
-			switch st.Mode {
-			case state.PreviewError:
-				a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
-			case state.PreviewLoading:
-				if !st.Loading || (line > 0 && st.TextSlice == state.PreviewSliceTail) {
-					a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
-				}
-			default:
-				if line > 0 && st.Ed != nil && st.TextSlice != state.PreviewSliceTail {
-					jumpEditorToLine(st.Ed, st.Text, line)
-					st.Ed.Refresh()
-					kit.SyncEditorClones(st.Ed)
-					st.TargetLine = 0
-					if cur := tryPreviewUI(); cur != nil {
-						st.RevealAt = cur.Now()
-					}
-					a.refreshPreviewIfChangedAt(tab.Id, st, line)
-				} else if line > 0 && st.TextSlice == state.PreviewSliceTail {
-					a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
-				} else {
-					st.TargetLine = 0
-					a.refreshPreviewIfChangedAt(tab.Id, st, 0)
-				}
-			}
-			if (!wasOpen || prevActiveID != tab.Id || len(a.panels.PanelTabs) != prevTabCount || st.ShowSource != prevShowSource) &&
-				a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-			}
-			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+
+	var ref statewf.PanelTabRef
+	if a.host.EnsurePreviewTab != nil {
+		var ok bool
+		ref, ok = a.host.EnsurePreviewTab(clean)
+		if !ok || ref.ID <= 0 {
 			return
 		}
+	} else {
+		for _, id := range a.host.sortedTabIDs() {
+			st := a.host.tabs[id]
+			if st != nil && st.Path != "" && filepath.Clean(st.Path) == clean {
+				ref = statewf.PanelTabRef{ID: id, Kind: string(state.PanelPreview), Owner: st.Owner}
+				break
+			}
+		}
+		if ref.ID <= 0 {
+			ref = statewf.PanelTabRef{
+				ID:    a.host.allocLocalTabID(),
+				Kind:  string(state.PanelPreview),
+				Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: a.currentID()},
+			}
+		}
 	}
-	rel := a.previewRelPath(clean)
-	a.panels.NextPanelTabID++
-	st := &state.PreviewPanelState{
-		Path: clean, RelPath: rel, Mode: state.PreviewLoading, Wrap: true,
+
+	if st := a.host.tabState(ref.ID); st != nil {
+		if norm := ref.Owner.Normalized(); norm != (statewf.PanelOwnerKey{}) {
+			st.Owner = norm
+		}
+		st.Visible = true
+		if st.TreeKey == "" {
+			st.TreeKey = previewTreeKey(ref.ID)
+		}
+		if line > 0 {
+			st.TargetLine = line
+			st.RevealLine = line
+			st.RevealAt = time.Time{}
+			if st.Mode == ModeMarkdown || st.Mode == ModeLoading {
+				st.ShowSource = true
+			}
+		} else {
+			st.TargetLine = 0
+			st.RevealLine = 0
+			st.RevealAt = time.Time{}
+		}
+		switch st.Mode {
+		case ModeError:
+			a.loadFilePreviewForTab(ref.ID, st, previewLoadOpts{})
+		case ModeLoading:
+			if !st.Loading || (line > 0 && st.TextSlice == SliceTail) {
+				a.loadFilePreviewForTab(ref.ID, st, previewLoadOpts{})
+			}
+		default:
+			if line > 0 && st.Ed != nil && st.TextSlice != SliceTail {
+				jumpEditorToLine(st.Ed, st.Text, line)
+				st.Ed.Refresh()
+				kit.SyncEditorClones(st.Ed)
+				st.TargetLine = 0
+				if cur := tryPreviewUI(); cur != nil {
+					st.RevealAt = cur.Now()
+				}
+				a.refreshPreviewIfChangedAt(ref.ID, st, line)
+			} else if line > 0 && st.TextSlice == SliceTail {
+				a.loadFilePreviewForTab(ref.ID, st, previewLoadOpts{})
+			} else {
+				st.TargetLine = 0
+				a.refreshPreviewIfChangedAt(ref.ID, st, 0)
+			}
+		}
+		a.notifyPersistNeeded(ref.ID)
+		a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
+		return
+	}
+
+	owner := ref.Owner.Normalized()
+	rel := a.previewRelPathForOwner(clean, owner)
+	st := &TabState{
+		Owner: owner, Visible: true, TreeKey: previewTreeKey(ref.ID),
+		Path: clean, RelPath: rel, Mode: ModeLoading, Wrap: true,
 		TargetLine: line, RevealLine: line, ShowSource: line > 0,
 	}
-	tab := &state.PanelTab{Id: a.panels.NextPanelTabID, Kind: state.PanelPreview, Preview: st}
-	a.insertPanelTab(tab)
-	a.loadFilePreviewForTab(tab.Id, st, previewLoadOpts{})
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-	}
+	a.host.setTabState(ref.ID, st)
+	a.loadFilePreviewForTab(ref.ID, st, previewLoadOpts{})
+	a.notifyPersistNeeded(ref.ID)
 	a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
 }
 
 // focusPreviewPanel 聚焦最近打开的文件预览标签（⌥⌘P）。
 func (a *view) focusPreviewPanel() {
 	a.closePanelAddMenu()
-	for i := len(a.panels.PanelTabs) - 1; i >= 0; i-- {
-		if a.panels.PanelTabs[i].Kind == state.PanelPreview {
-			target := a.panels.PanelTabs[i]
-			a.dropActiveStartTab()
-			a.panels.PanelOpen = true
-			a.panels.ActivePanelTabID = target.Id
-			a.signals.Notify(kit.DomainPanel, kit.DomainLayout)
-			return
-		}
+	if a.host.FocusLatestPreviewTab != nil && a.host.FocusLatestPreviewTab() {
+		return
 	}
 	if a.host.OpenFilesPanel != nil {
 		a.host.OpenFilesPanel()
@@ -130,43 +141,43 @@ type previewLoadOpts struct {
 	keepContent   bool // 刷新期间保留旧内容显示，待后台读完后再原子切换，消除「正在读取文件...」闪烁
 }
 
-func capturePreviewScroll(st *state.PreviewPanelState) {
+func capturePreviewScroll(st *TabState) {
 	if st == nil || st.TargetLine > 0 {
 		return
 	}
-	if st.Ed != nil && (st.Mode == state.PreviewCode || (st.Mode == state.PreviewMarkdown && st.ShowSource)) {
+	if st.Ed != nil && (st.Mode == ModeCode || (st.Mode == ModeMarkdown && st.ShowSource)) {
 		st.PendingScrollY = float32(st.Ed.ScrollY())
-	} else if st.Mode == state.PreviewMarkdown {
+	} else if st.Mode == ModeMarkdown {
 		st.PendingScrollY = kit.ScrollY(st.ScrollState)
 	}
 }
 
-func (a *view) clearPreviewPayload(tabID int, st *state.PreviewPanelState) {
+func (a *view) clearPreviewPayload(st *TabState) {
 	if st == nil {
 		return
 	}
 	st.ClearMediaResources()
-	DisposeTabDocState(a.host, tabID)
+	st.Doc = nil
 	st.ErrText, st.PdfWebViewFailed, st.PdfFallbackTried = "", false, false
 	st.SizeBytes, st.ModTime, st.Text = 0, time.Time{}, ""
 	st.Ed = nil
 	st.ImgW, st.ImgH, st.ImgScaled = 0, 0, false
-	st.FallbackReason = state.PreviewFallbackBinary
+	st.FallbackReason = FallbackBinary
 	st.TextTruncated, st.TextShownBytes = false, 0
 	st.MdPrepared = nil
 	st.Md.ClearImages()
 }
 
-func (a *view) loadFilePreview(st *state.PreviewPanelState) {
-	a.loadFilePreviewForTab(a.tabIDForPreviewState(st), st, previewLoadOpts{})
+func (a *view) loadFilePreview(st *TabState) {
+	a.loadFilePreviewForTab(a.host.tabIDForState(st), st, previewLoadOpts{})
 }
 
-func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opts previewLoadOpts) {
+func (a *view) loadFilePreviewForTab(tabID int, st *TabState, opts previewLoadOpts) {
 	if st == nil {
 		return
 	}
 	if tabID <= 0 {
-		tabID = a.tabIDForPreviewState(st)
+		tabID = a.host.tabIDForState(st)
 	}
 	if st.Path == "" {
 		if st.DocMemoryID != "" {
@@ -181,40 +192,40 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 	gen, reqSlice, reqForceFull := st.LoadGen, st.TextSlice, st.TextForceFull
 	st.Loading = true
 	if !opts.keepTextSlice {
-		st.TextSlice, st.TextForceFull = state.PreviewSliceFull, false
-		reqSlice, reqForceFull = state.PreviewSliceFull, false
+		st.TextSlice, st.TextForceFull = SliceFull, false
+		reqSlice, reqForceFull = SliceFull, false
 	}
 	if !opts.keepContent {
 		st.CleanupMedia()
-		a.clearPreviewPayload(tabID, st)
-		st.Mode = state.PreviewLoading
+		a.clearPreviewPayload(st)
+		st.Mode = ModeLoading
 		st.ContentGen++
 	}
 	filePath, ownerSID := st.Path, a.ownerSessionForPreviewState(st)
-	wsRoots := a.currentWorkspaceRoots()
+	_, _, wsRoots := a.workspaceForState(st)
 	if err := workspace.IsSafeLocalPreviewPath(filePath, wsRoots); err != nil {
 		st.Loading = false
-		a.clearPreviewPayload(tabID, st)
-		st.Mode = state.PreviewError
+		a.clearPreviewPayload(st)
+		st.Mode = ModeError
 		st.ErrText = err.Error()
 		st.ContentGen++
 		a.signals.Notify(kit.DomainPanel)
 		return
 	}
 	a.signals.Notify(kit.DomainPanel)
+	dispatch := a.rt.DispatchFn()
+	if dispatch == nil {
+		st.Loading = false
+		return
+	}
 	update := func(fn func()) {
-		if !a.rt.HasDispatch() {
-			return
-		}
-		a.rt.Dispatch(func() {
+		dispatch(func() {
 			fn()
 			a.signals.Notify(kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			a.notifyPopoutWindows()
 		})
 	}
-	commit := func(onStale func(), apply func(resolvedTabID int)) {
+	commit := func(onStale func(), apply func()) {
 		update(func() {
 			if st.LoadGen != gen {
 				if onStale != nil {
@@ -222,24 +233,20 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 				}
 				return
 			}
-			resolvedTabID := tabID
-			if resolvedTabID <= 0 {
-				resolvedTabID = a.tabIDForPreviewState(st)
-			}
 			st.Loading = false
 			if opts.keepContent && st.TargetLine == 0 && st.PendingScrollY == 0 {
 				capturePreviewScroll(st)
 			}
-			a.clearPreviewPayload(resolvedTabID, st)
-			apply(resolvedTabID)
+			a.clearPreviewPayload(st)
+			apply()
 			st.ContentGen++
 		})
 	}
 	commitError := func(errText string, size int64, modTime time.Time) {
-		commit(nil, func(_ int) {
+		commit(nil, func() {
 			st.SizeBytes = size
 			st.ModTime = modTime
-			st.Mode = state.PreviewError
+			st.Mode = ModeError
 			st.ErrText = errText
 		})
 	}
@@ -274,13 +281,13 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 				closeVP()
 				return
 			}
-			commit(closeVP, func(_ int) {
+			commit(closeVP, func() {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				if vpErr == nil && vp != nil {
 					st.VideoPlayer = vp
 				}
-				st.Mode = state.PreviewVideo
+				st.Mode = ModeVideo
 			})
 			return
 		}
@@ -300,14 +307,14 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 				closeAudio()
 				return
 			}
-			commit(closeAudio, func(_ int) {
+			commit(closeAudio, func() {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				if apErr == nil && ap != nil {
 					st.AudioPlayer = ap
 					st.AudioFile = af
 				}
-				st.Mode = state.PreviewAudio
+				st.Mode = ModeAudio
 			})
 			return
 		}
@@ -318,36 +325,36 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 			if res.Canceled || ctx.Err() != nil {
 				return
 			}
-			commit(nil, func(_ int) {
+			commit(nil, func() {
 				st.SizeBytes = size
 				st.ModTime = modTime
 				st.ImgW, st.ImgH = res.ImgW, res.ImgH
 				st.ImgScaled = res.ImgScaled
 				if res.Bitmap == nil && res.SVG == nil {
 					st.FallbackReason = res.FallbackReason
-					st.Mode = state.PreviewBinary
+					st.Mode = ModeBinary
 					return
 				}
 				st.Bitmap = res.Bitmap
 				st.ImgView.SVG = res.SVG
-				st.FallbackReason = state.PreviewFallbackBinary
-				st.Mode = state.PreviewImage
+				st.FallbackReason = FallbackBinary
+				st.Mode = ModeImage
 			})
 			return
 		}
 
 		// PDF 预览：优先走原生 WebView 多页展示，仅在 WebView 不可用时再按需懒降级为 macOS sips 首页位图。
 		if ext == ".pdf" {
-			commit(nil, func(_ int) {
+			commit(nil, func() {
 				st.SizeBytes = size
 				st.ModTime = modTime
-				st.Mode = state.PreviewPDF
+				st.Mode = ModePDF
 			})
 			return
 		}
 		// 办公文档与 SQLite 只读预览（XLSX/XLSB/XLS/ODS/SQLite 走 docgrid，DOCX/PPTX 走受限只读 WebView）。
 		if isPreviewDocumentExt(ext) {
-			a.loadDiskDocumentPreview(ctx, tabID, st, ownerSID, filePath, size, modTime, commit, commitError)
+			a.loadDiskDocumentPreview(ctx, st, ownerSID, filePath, size, modTime, commit, commitError)
 			return
 		}
 
@@ -361,23 +368,23 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 			return
 		}
 		if res.Binary {
-			commit(nil, func(_ int) {
+			commit(nil, func() {
 				st.SizeBytes = res.ActualSize
 				st.ModTime = modTime
-				st.FallbackReason = state.PreviewFallbackBinary
-				st.Mode = state.PreviewBinary
+				st.FallbackReason = FallbackBinary
+				st.Mode = ModeBinary
 			})
 			return
 		}
 
 		buf := buildPreviewEditorBuffer(filePath, res.Text)
-		isMD := !res.Truncated && res.ActualSize <= state.MaxPreviewFileBytes && (ext == ".md" || ext == ".markdown" || ext == ".mdx")
+		isMD := !res.Truncated && res.ActualSize <= MaxPreviewFileBytes && (ext == ".md" || ext == ".markdown" || ext == ".mdx")
 		var preparedMD *markdown.PreparedDocument
 		if isMD {
 			preparedMD = preparePreviewMarkdown(res.Text)
 		}
 
-		commit(nil, func(_ int) {
+		commit(nil, func() {
 			st.SizeBytes, st.ModTime, st.Text = res.ActualSize, modTime, res.Text
 			st.TextTruncated, st.TextSlice, st.TextShownBytes = res.Truncated, res.Slice, res.ShownBytes
 			if res.Truncated {
@@ -400,9 +407,9 @@ func (a *view) loadFilePreviewForTab(tabID int, st *state.PreviewPanelState, opt
 				st.PendingScrollY = 0
 			}
 			if isMD {
-				st.Mode = state.PreviewMarkdown
+				st.Mode = ModeMarkdown
 			} else {
-				st.Mode = state.PreviewCode
+				st.Mode = ModeCode
 			}
 		})
 	}()

@@ -32,8 +32,8 @@ const (
 )
 
 func (a *view) gitCanSplitWidth(measured float32) bool {
-	if measured <= 0 && a.panels.PanelHandle.Valid() {
-		measured = a.panels.PanelHandle.Bounds().W
+	if measured <= 0 && a.host != nil && a.host.PanelBoundsWidth != nil {
+		measured = a.host.PanelBoundsWidth()
 	}
 	// 因为首帧尚未测宽时若默认放行分栏会导致窄面板误按分栏挂载，仅在实测宽度达到阈值后才允许分栏。
 	return measured >= diffstream.SplitMinWidth
@@ -59,8 +59,11 @@ type gitChangesListKey struct {
 	loc       string
 }
 
-func (a *view) ensureGitChangesCache(tab *state.PanelTab, st *state.GitPanelState) (*gitChangesCache, []gitutil.FileChange, []gitutil.FileChange) {
-	cache := a.changesCacheFor(tab)
+func (a *view) ensureGitChangesCache(st *TabState) (*gitChangesCache, []gitutil.FileChange, []gitutil.FileChange) {
+	if st == nil {
+		return &gitChangesCache{}, nil, nil
+	}
+	cache := &st.changesCache
 	staged, unstaged := splitGitChanges(st.Status.Changes)
 	totalRaw := len(staged) + len(unstaged)
 	if cache.rev != st.StatusRev || cache.count != totalRaw || cache.cwd != st.Cwd ||
@@ -73,14 +76,14 @@ func (a *view) ensureGitChangesCache(tab *state.PanelTab, st *state.GitPanelStat
 	return cache, staged, unstaged
 }
 
-func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState) {
+func (a *view) buildGitChangesView(tabID int, st *TabState) {
 	c, pal, panelRev := ui.Current(), theme.Reader(), a.signals.Signal(kit.DomainPanel)
 	isCleanMemo := ui.NewMemo(func() bool {
 		_ = panelRev.Get()
 		sc, uc := splitGitChanges(st.Status.Changes)
 		return len(sc) == 0 && len(uc) == 0 && !st.Loading
 	})
-	host := ui.Column().Key(fmt.Sprintf("git-changes-host-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	host := ui.Column().Key(fmt.Sprintf("git-changes-host-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	hostSize := host.Size()
 	canSplitMemo := ui.NewMemo(func() bool { return a.gitCanSplitWidth(hostSize.Get().Width) })
 
@@ -88,7 +91,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 		ui.DynamicOn(isCleanMemo.Get, func(clean bool) {
 			if clean {
 				kit.PanelPlaceholder(kit.PlaceholderSpec{
-					Key:       fmt.Sprintf("git-clean-%d", tab.Id),
+					Key:       fmt.Sprintf("git-clean-%d", tabID),
 					Icon:      icons.Check,
 					IconSize:  30,
 					IconColor: pal.Peek().InkFaint,
@@ -120,7 +123,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 			})
 			toolbarKeyMemo := ui.NewMemo(func() gitChangesToolbarKey {
 				_ = panelRev.Get()
-				cache, _, _ := a.ensureGitChangesCache(tab, st)
+				cache, _, _ := a.ensureGitChangesCache(st)
 				return gitChangesToolbarKey{
 					files: len(cache.stagedItems) + len(cache.unstagedItems), added: cache.stagedAdded + cache.unstagedAdded,
 					removed: cache.stagedRemoved + cache.unstagedRemoved, anyExpanded: anyExpandedMemo.Get(),
@@ -129,16 +132,16 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 				}
 			})
 			ui.DynamicOn(toolbarKeyMemo.Get, func(tk gitChangesToolbarKey) {
-				a.buildGitDiffToolbar(tab.Id, tk.files, tk.added, tk.removed, tk.anyExpanded, tk.canSplit, tk.reduced, locales.In(tk.loc), func() {
+				a.buildGitDiffToolbar(tabID, tk.files, tk.added, tk.removed, tk.anyExpanded, tk.canSplit, tk.reduced, locales.In(tk.loc), func() {
 					sc, uc := splitGitChanges(st.Status.Changes)
 					a.toggleAllGitChanges(st, sc, uc)
 				})
 			})
 			sc := kit.EnsureScroll(&st.ChangesScroll)
-			scrollWrap := ui.Box().Key(fmt.Sprintf("git-changes-wrap-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+			scrollWrap := ui.Box().Key(fmt.Sprintf("git-changes-wrap-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 			wrapSize := scrollWrap.Size()
 			scrollWrap.Children(func() {
-				layout.NativeScroll(fmt.Sprintf("git-changes-scroll-%d", tab.Id), sc, layout.NativeScrollOptions{
+				layout.NativeScroll(fmt.Sprintf("git-changes-scroll-%d", tabID), sc, layout.NativeScrollOptions{
 					TopInset: 4, BottomInset: func() float32 { return 4 },
 				}, func() {
 					ui.DynamicOn(func() gitChangesListKey {
@@ -146,11 +149,11 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 						return gitChangesListKey{statusRev: st.StatusRev, treeView: a.prefs.DiffTreeView, root: st.Status.Root, loc: c.Locale()}
 					}, func(lk gitChangesListKey) {
 						m := locales.In(lk.loc)
-						cache, staged, unstaged := a.ensureGitChangesCache(tab, st)
-						ui.Column().Key(fmt.Sprintf("git-changes-list-%d", tab.Id)).Style(s.Width(s.Fill), s.Padding(0, 0, 12, 0)).Children(func() {
+						cache, staged, unstaged := a.ensureGitChangesCache(st)
+						ui.Column().Key(fmt.Sprintf("git-changes-list-%d", tabID)).Style(s.Width(s.Fill), s.Padding(0, 0, 12, 0)).Children(func() {
 							if len(cache.stagedItems) > 0 {
 								a.buildGitChangeSection(gitChangeSectionSpec{
-									tabID:      tab.Id,
+									tabID:      tabID,
 									st:         st,
 									cache:      cache,
 									scopeKey:   "staged",
@@ -170,7 +173,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 									ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineSoft })))
 								}
 								a.buildGitChangeSection(gitChangeSectionSpec{
-									tabID:      tab.Id,
+									tabID:      tabID,
 									st:         st,
 									cache:      cache,
 									scopeKey:   "unstaged",
@@ -187,7 +190,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 						})
 					})
 				}).Style(s.Width(s.Fill), s.Height(s.Fill))
-				buildGitScrollFades(fmt.Sprintf("git-changes-fade-%d", tab.Id), sc, wrapSize, pal, func() bool { return !anyExpandedMemo.Get() })
+				buildGitScrollFades(fmt.Sprintf("git-changes-fade-%d", tabID), sc, wrapSize, pal, func() bool { return !anyExpandedMemo.Get() })
 			})
 		})
 
@@ -203,7 +206,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 			}
 			m, repoRoot := locales.In(ck.loc), ck.root
 			diffstream.CommentsBar(diffstream.CommentsBarSpec{
-				Key:        fmt.Sprintf("git-comments-bar-%d", tab.Id),
+				Key:        fmt.Sprintf("git-comments-bar-%d", tabID),
 				Count:      ck.count,
 				CountLabel: m.GitP8CommentsCount(ck.count),
 				ClearLabel: m.GitP8CommentsClear(),
@@ -212,7 +215,7 @@ func (a *view) buildGitChangesView(tab *state.PanelTab, st *state.GitPanelState)
 					a.clearDiffComments(repoRoot)
 				},
 				OnSend: func() {
-					a.deliverDiffComments(tab, repoRoot)
+					a.deliverDiffComments(st, repoRoot)
 				},
 			})
 		})
@@ -227,7 +230,7 @@ func (a *view) clearDiffComments(repoRoot string) {
 
 // deliverDiffComments 剥离评论路径的内部暂存/未暂存作用域前缀并格式化提示词，
 // 优先经宿主通用会话投递回调发送，回调为空时回退为追加输入框草稿，投递后清空该仓库评论。
-func (a *view) deliverDiffComments(tab *state.PanelTab, repoRoot string) {
+func (a *view) deliverDiffComments(st *TabState, repoRoot string) {
 	comments := gitDiffComments.List(repoRoot)
 	if len(comments) == 0 {
 		return
@@ -241,7 +244,7 @@ func (a *view) deliverDiffComments(tab *state.PanelTab, repoRoot string) {
 	if prompt == "" {
 		return
 	}
-	targetSID, popout := a.resolveGitTabOwnerSessionID(tab)
+	targetSID, popout := a.resolveGitTabOwnerSessionID(st)
 	if a.host.SendDiffCommentsToAgent != nil {
 		a.host.SendDiffCommentsToAgent(targetSID, prompt, popout)
 	} else {
@@ -338,7 +341,7 @@ func (a *view) buildGitDiffToolbar(tabID, files, added, removed int, expanded, c
 
 type gitChangeSectionSpec struct {
 	tabID      int
-	st         *state.GitPanelState
+	st         *TabState
 	cache      *gitChangesCache
 	scopeKey   string
 	title      string
@@ -528,8 +531,8 @@ func (a *view) buildGitChangeSection(spec gitChangeSectionSpec) {
 	}
 }
 
-func (a *view) generateCommitMessageIntoDialog(st *state.GitPanelState) {
-	if st == nil || st.Busy || st.CommitAction != "" || !st.Status.IsRepo || st.Status.Root == "" {
+func (a *view) generateCommitMessageIntoDialog(st *TabState) {
+	if st == nil || st.disposed || st.Busy || st.CommitAction != "" || !st.Status.IsRepo || st.Status.Root == "" {
 		return
 	}
 	genPlan := a.resolveCommitGenPlan(true)
@@ -556,14 +559,15 @@ func (a *view) generateCommitMessageIntoDialog(st *state.GitPanelState) {
 		}
 		return generateCommitMessageThreeTier(ctx, ag, genPlan, runOneshot, sessionID, root, patch.Patch, string(patch.Source), locale)
 	}
-	if rt == nil || !rt.HasDispatch() {
+	dispatch := rt.DispatchFn()
+	if dispatch == nil {
 		msg, err := exec()
 		a.finishCommitGenIntoDialog(st, msg, err)
 		return
 	}
 	rt.Spawn(func() {
 		msg, err := exec()
-		rt.Dispatch(func() {
+		dispatch(func() {
 			a.finishCommitGenIntoDialog(st, msg, err)
 		})
 	})

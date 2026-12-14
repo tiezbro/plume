@@ -78,7 +78,7 @@ func setupRound3TodoSession(t *testing.T, h *harness, sid string, running bool, 
 	h.app.Views[sid] = sv
 	h.app.CurrentID = sid
 	h.app.SidebarOpen = false
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.EnsurePanes()
 	if p := h.app.Composer.Panes.Primary; p != nil {
 		p.SessionID = sid
@@ -442,23 +442,24 @@ func TestChatFullCanvasScrollZoneAndPanelAddStartTab(t *testing.T) {
 		t.Fatalf("点击项目文件失败: %v", err)
 	}
 	h.settle()
-	if cur := h.app.ActivePanelTab(); cur == nil || cur.Kind != state.PanelFiles {
-		t.Fatalf("当前应停在项目文件标签，实际=%+v", cur)
+	if cur, ok := h.activePanelTab(); !ok || cur.Kind != string(state.PanelFiles) {
+		t.Fatalf("当前应停在项目文件标签，实际=%+v (ok=%v)", cur, ok)
 	}
 	if err := h.tester.Click(m.PanelAddLabel()); err != nil {
 		t.Fatalf("点击右侧面板顶栏 + 按钮失败: %v", err)
 	}
 	h.settle()
-	if cur := h.app.ActivePanelTab(); cur == nil || cur.Kind != state.PanelStart {
-		t.Fatalf("点击 + 按钮应打开居中开始新标签页，实际=%+v", cur)
+	if cur, ok := h.activePanelTab(); !ok || cur.Kind != string(state.PanelStart) {
+		t.Fatalf("点击 + 按钮应打开居中开始新标签页，实际=%+v (ok=%v)", cur, ok)
 	}
-	if !h.app.Panels.StartPane.QueryHandle.Valid() || !h.app.Panels.StartPane.QueryHandle.Focused() {
+	startPane := h.app.panelCtrl.StartPane()
+	if !startPane.QueryHandle.Valid() || !startPane.QueryHandle.Focused() {
 		t.Fatal("点击 + 打开开始新标签页后顶部搜索框应自动获得焦点")
 	}
 	h.tester.Type("终端")
 	h.tester.Frame()
-	if h.app.Panels.StartPane.Query != "终端" {
-		t.Fatalf("自动聚焦后直接键入应写入开始页搜索框，实际 Query=%q", h.app.Panels.StartPane.Query)
+	if startPane.Query != "终端" {
+		t.Fatalf("自动聚焦后直接键入应写入开始页搜索框，实际 Query=%q", startPane.Query)
 	}
 	dumpRound3PNGIfRequested(t, "12_light_panel_plus_new_start_tab_focused.png", h.tester)
 }

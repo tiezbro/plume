@@ -1,3 +1,4 @@
+// panel_layout_isolation_test.go 验证会话级面板宽度隔离、窄窗上下排堆叠平滑收起与开始页极简平铺样式。
 package frame
 
 import (
@@ -16,6 +17,7 @@ import (
 	"plume/internal/app/state/anim"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
@@ -45,6 +47,7 @@ func TestGitPanelCatalogShortcutAlignedToR(t *testing.T) {
 
 func TestPanelWidthStrictlyIsolatedPerSessionWithDynamic40PercentDefault(t *testing.T) {
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-a",
 		Prefs: state.Preferences{
 			PanelWidth: 600, // 历史全局值不应干扰独立会话
@@ -53,33 +56,36 @@ func TestPanelWidthStrictlyIsolatedPerSessionWithDynamic40PercentDefault(t *test
 			},
 		},
 	}
+	h := &Host{}
+	ctrl := NewController(a, h)
+	ctrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-a"})
 
 	const winW, sideW float32 = 1400, 248
 	avail := winW - kit.RailWidth - kit.CardInset - sideW
 
 	// 1. 会话 A 使用自身记忆宽度 520。
-	wA, _, _ := PanelWidthFor(a, winW, sideW)
+	wA, _, _ := PanelWidthFor(a, h, winW, sideW)
 	if wA != 520 {
 		t.Fatalf("会话 A 应恢复自身记忆宽度 520，实际=%v", wA)
 	}
 
 	// 2. 切到未拖过宽度的会话 B：动态默认占工作区可用宽度 40%，绝不被会话 A 或全局 PanelWidth 污染。
 	a.CurrentID = "sess-b"
-	wB, minB, maxB := PanelWidthFor(a, winW, sideW)
+	ctrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-b"})
+	wB, minB, maxB := PanelWidthFor(a, h, winW, sideW)
 	wantDefault := min(maxB, max(minB, float32(math.Round(float64(avail*0.4)))))
 	if wB != wantDefault {
 		t.Fatalf("未拖过宽度的会话 B 应动态默认占可用宽 40%% (%v)，实际=%v", wantDefault, wB)
 	}
 
 	// 3. 修改会话 B 的内存态宽度为 360 后，切回会话 A 仍保持 520，且全局 Prefs.PanelWidth 未被改写。
-	a.Panels.SessionPanels = map[string]*state.SessionPanelState{
-		"sess-b": {Open: true, Width: 360},
-	}
-	if wB2, _, _ := PanelWidthFor(a, winW, sideW); wB2 != 360 {
+	ctrl.ensureLayout("sess-b").Width = 360
+	if wB2, _, _ := PanelWidthFor(a, h, winW, sideW); wB2 != 360 {
 		t.Fatalf("会话 B 独立宽度应为 360，实际=%v", wB2)
 	}
 	a.CurrentID = "sess-a"
-	if wA2, _, _ := PanelWidthFor(a, winW, sideW); wA2 != 520 {
+	ctrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-a"})
+	if wA2, _, _ := PanelWidthFor(a, h, winW, sideW); wA2 != 520 {
 		t.Fatalf("切回会话 A 应严格保持 520，实际=%v", wA2)
 	}
 	if a.Prefs.PanelWidth != 600 {
@@ -91,26 +97,27 @@ func TestPanelDefaultWidthInvariantAcrossSidebarToggle(t *testing.T) {
 	a := &state.App{
 		CurrentID: "sess-undragged",
 	}
+	h := &Host{}
 
 	const winW float32 = 1508
-	wOpenDefault, _, _ := PanelWidthFor(a, winW, kit.SidebarDefaultWidth)
-	wOpenWide, _, _ := PanelWidthFor(a, winW, 297)
-	wCollapsed, _, _ := PanelWidthFor(a, winW, 0)
+	wOpenDefault, _, _ := PanelWidthFor(a, h, winW, kit.SidebarDefaultWidth)
+	wOpenWide, _, _ := PanelWidthFor(a, h, winW, 297)
+	wCollapsed, _, _ := PanelWidthFor(a, h, winW, 0)
 	if wOpenDefault != wCollapsed || wOpenWide != wCollapsed {
 		t.Fatalf("未拖过宽度的会话收起或拖动侧栏不应改变右侧面板宽度：openDefault=%v openWide=%v collapsed=%v", wOpenDefault, wOpenWide, wCollapsed)
 	}
 
 	// 双分屏模式下收起侧栏同样保持默认宽度稳定。
 	a.EnsureSplitStage().OpenSplit("sess-undragged", "sess-other", winW)
-	wSplitOpen, _, _ := PanelWidthFor(a, winW, kit.SidebarDefaultWidth)
-	wSplitCollapsed, _, _ := PanelWidthFor(a, winW, 0)
+	wSplitOpen, _, _ := PanelWidthFor(a, h, winW, kit.SidebarDefaultWidth)
+	wSplitCollapsed, _, _ := PanelWidthFor(a, h, winW, 0)
 	if wSplitOpen != wSplitCollapsed {
 		t.Fatalf("双分屏未拖过宽度的会话收起侧栏不应改变右侧面板宽度：open=%v collapsed=%v", wSplitOpen, wSplitCollapsed)
 	}
 
 	// 窄窗触发 ContentMinWidth 空间保护时，仍按当前可用宽度的 maxWidth 钳制。
 	a.EnsureSplitStage().Reset()
-	wTight, _, maxTight := PanelWidthFor(a, 1050, 320)
+	wTight, _, maxTight := PanelWidthFor(a, h, 1050, 320)
 	wantTightMax := float32(1050) - 320 - kit.CardInset - kit.ContentMinWidth
 	if maxTight != wantTightMax || wTight != wantTightMax {
 		t.Fatalf("窄窗带侧栏时仍应受可用空间 maxWidth 钳制：got=%v max=%v wantMax=%v", wTight, maxTight, wantTightMax)
@@ -119,14 +126,12 @@ func TestPanelDefaultWidthInvariantAcrossSidebarToggle(t *testing.T) {
 
 func TestSingleScreenNarrowWindowStacksPanelBelowChat(t *testing.T) {
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-narrow",
-		Panels: state.PanelHostState{
-			PanelOpen:        true,
-			ActivePanelTabID: 1,
-			PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelStart}},
-		},
 	}
-	h := &Host{SyncCurrentSessionPanelPersistence: func() {}}
+	h := &Host{}
+	ctrl := NewController(a, h)
+	_, _ = ctrl.Open(OpenRequest{Kind: state.PanelStart, OpenPanel: true})
 
 	// 1. 可用宽 < ContentMinWidth(420) + PanelMinWidth(300) = 720 且高度足够时切为上下排；拉宽后自动恢复横排。
 	if !ShouldStackSinglePanel(a, 640, 680, false) {
@@ -161,7 +166,7 @@ func TestSingleScreenNarrowWindowStacksPanelBelowChat(t *testing.T) {
 	tester.Frame()
 
 	chatRect := chatBox.Bounds()
-	panelRect := a.Panels.PanelHandle.Bounds()
+	panelRect := ctrl.PanelHandle().Bounds()
 	if !tester.HasText("CHAT-TOP-BODY") {
 		t.Fatal("上下排上半部应渲染对话区内容")
 	}
@@ -184,17 +189,15 @@ func TestSingleScreenNarrowWindowStacksPanelBelowChat(t *testing.T) {
 
 func TestSingleScreenStackedPanelStaysStackedWhileClosing(t *testing.T) {
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-closing",
-		Panels: state.PanelHostState{
-			PanelOpen:        false, // 刚点击收起面板，动画仍在 1->0 途中
-			ActivePanelTabID: 1,
-			PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelStart}},
-		},
 	}
-	h := &Host{SyncCurrentSessionPanelPersistence: func() {}}
+	h := &Host{}
+	ctrl := NewController(a, h)
+	_, _ = ctrl.Open(OpenRequest{Kind: state.PanelStart, OpenPanel: false})
 
 	if !ShouldStackSinglePanel(a, 640, 680, false) {
-		t.Fatal("窄窗关闭面板动画途中（PanelOpen=false）仍应维持上下排布局，防止面板瞬间跳回右侧并排")
+		t.Fatal("窄窗关闭面板动画途中（Open=false）仍应维持上下排布局，防止面板瞬间跳回右侧并排")
 	}
 	if ShouldStackSinglePanel(a, 760, 680, false) {
 		t.Fatal("宽窗关闭面板时不应触发上下排布局")
@@ -205,12 +208,12 @@ func TestSingleScreenStackedPanelStaysStackedWhileClosing(t *testing.T) {
 
 	// 验证 BuildMainStageLayout 在横排/上下排切换与面板开合期间：
 	// 1. 对话子树不被重挂载（AnimateFrom 不重播、聚焦输入框不丢焦）；
-	// 2. 面板在底部以中间高度平滑收起，落位后清空 PanelRect 与 PanelLastBodyW。
+	// 2. 面板在底部以中间高度平滑收起，落位后清空 PanelLastBodyW。
 	p := kit.PlumePalette(false, state.AccentPresets[0].Color, 0.5)
 	stackedSig := ui.NewSignal(false)
 	progressSig := ui.NewSignal[float32](0)
-	a.Panels.PanelOpen = false
-	a.Panels.PanelLastBodyW = 360
+	ctrl.ensureLayout("sess-closing").Open = false
+	ctrl.panelLastBodyW = 360
 	var inputH ui.Element
 	var chipEl ui.Element
 	draftSig := ui.NewSignal("")
@@ -273,7 +276,7 @@ func TestSingleScreenStackedPanelStaysStackedWhileClosing(t *testing.T) {
 
 	// 切到窄窗堆叠并打开面板：首帧 welcome-chip 不得闪回透明、输入框不丢焦、PanelLastBodyW 归零。
 	stackedSig.Set(true)
-	a.Panels.PanelOpen = true
+	ctrl.ensureLayout("sess-closing").Open = true
 	progressSig.Set(1)
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	tester.Frame()
@@ -284,17 +287,17 @@ func TestSingleScreenStackedPanelStaysStackedWhileClosing(t *testing.T) {
 		t.Fatalf("切换至上下排首帧 welcome-chip 不应因重挂载重播淡入动画，色差=%d", d)
 	}
 	tester.Frame()
-	if a.Panels.PanelLastBodyW != 0 {
-		t.Fatalf("进入上下排模式后应清零历史横排 PanelLastBodyW，实际=%v", a.Panels.PanelLastBodyW)
+	if ctrl.LastPanelBodyWidth() != 0 {
+		t.Fatalf("进入上下排模式后应清零历史横排 LastPanelBodyWidth，实际=%v", ctrl.LastPanelBodyWidth())
 	}
-	openRect := a.Panels.PanelHandle.Bounds()
+	openRect := ctrl.PanelHandle().Bounds()
 	openH := openRect.H
 	if openH < 200 {
 		t.Fatalf("展开后底部面板应具正常高度：panel=%+v", openRect)
 	}
 
-	// 关闭动画中段（PanelOpen=false, progress=0.5）：仍在底部渲染且高度约减半，输入框焦点保持。
-	a.Panels.PanelOpen = false
+	// 关闭动画中段（Open=false, progress=0.5）：仍在底部渲染且高度约减半，输入框焦点保持。
+	ctrl.ensureLayout("sess-closing").Open = false
 	progressSig.Set(0.5)
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	tester.Frame()
@@ -302,7 +305,7 @@ func TestSingleScreenStackedPanelStaysStackedWhileClosing(t *testing.T) {
 	if !isElementFocused(inputH) {
 		t.Fatal("关闭底部面板途中输入框不应丢失焦点")
 	}
-	midRect := a.Panels.PanelHandle.Bounds()
+	midRect := ctrl.PanelHandle().Bounds()
 	if midRect.H <= 10 || midRect.H >= openH-20 {
 		t.Fatalf("关闭中段面板高度应在 0 与展开高度之间平滑缩小：mid=%v open=%v", midRect.H, openH)
 	}
@@ -311,8 +314,8 @@ func TestSingleScreenStackedPanelStaysStackedWhileClosing(t *testing.T) {
 	progressSig.Set(0)
 	a.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	tester.Frame()
-	if a.Panels.PanelHandle.Valid() && a.Panels.PanelHandle.Bounds().H > 0 {
-		t.Fatalf("关闭落位后底部面板应已卸载或高度归零，实际=%+v", a.Panels.PanelHandle.Bounds())
+	if ctrl.PanelHandle().Valid() && ctrl.PanelHandle().Bounds().H > 0 {
+		t.Fatalf("关闭落位后底部面板应已卸载或高度归零，实际=%+v", ctrl.PanelHandle().Bounds())
 	}
 	if !isElementFocused(inputH) || chipPixelDiff() < 40 {
 		t.Fatalf("关闭落位后对话区不应重挂载：focused=%v chipDiff=%d", isElementFocused(inputH), chipPixelDiff())
@@ -373,22 +376,19 @@ func TestPanelStartPaneMinimalFlatListAndUnifiedShortcuts(t *testing.T) {
 
 	for _, dark := range []bool{false, true} {
 		a := &state.App{
+			DataDir:   t.TempDir(),
 			CurrentID: "sess-start-minimal",
 			Prefs:     state.Preferences{PanelWidth: 360},
 			Sessions:  []session.Summary{{ID: "sess-start-minimal", Title: "开始页测试"}},
-			Panels: state.PanelHostState{
-				PanelOpen:        true,
-				PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelStart}},
-				ActivePanelTabID: 1,
-				NextPanelTabID:   1,
-			},
-			RT: &state.Runtime{},
+			RT:        &state.Runtime{},
 		}
 		h := &Host{
-			PluginSlotsHost:                    plug.pluginSlotsHost(),
-			SyncCurrentSessionPanelPersistence: func() {},
-			PopoutPanelTab:                     func(int) {},
+			PluginSlotsHost: plug.pluginSlotsHost(),
+			PopoutPanelTab:  func(int) {},
 		}
+		ctrl := NewController(a, h)
+		_, _ = ctrl.Open(OpenRequest{Kind: state.PanelStart, OpenPanel: true})
+
 		p := kit.PlumePalette(dark, state.AccentPresets[0].Color, 0.5)
 		p.Reduced = true
 
@@ -485,8 +485,8 @@ func TestPanelStartPaneMinimalFlatListAndUnifiedShortcuts(t *testing.T) {
 			t.Fatalf("dark=%v 点击浏览器入口失败: %v", dark, err)
 		}
 		tester.Frame()
-		if cur := a.ActivePanelTab(); cur == nil || cur.Kind != state.PanelTabKind("browser") {
-			t.Fatalf("dark=%v 点击开始页「浏览器」后应打开 browser 面板，实际=%+v", dark, cur)
+		if cur, ok := ctrl.ActiveTab(); !ok || cur.Kind != "browser" {
+			t.Fatalf("dark=%v 点击开始页「浏览器」后应打开 browser 面板，实际=%+v ok=%v", dark, cur, ok)
 		}
 		assertNoReactiveIssues(t, tester)
 	}

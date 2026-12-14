@@ -173,7 +173,7 @@ func (a *view) invalidateAutocompleteCaches() {
 			resetAc(&cp.Composer.Ac)
 		}
 	}
-	for _, sw := range a.panels.SessionWindows {
+	for _, sw := range a.sessionWindows() {
 		if sw != nil && sw.Pane != nil {
 			resetAc(&sw.Pane.Composer.Ac)
 		}

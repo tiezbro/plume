@@ -20,6 +20,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/ui/molecules/diffstream"
 	"plume/internal/ui/tokens/theme"
@@ -83,13 +84,14 @@ func TestGitPanelImageDiffAndRenameSubtitle(t *testing.T) {
 	h := &Host{
 		PlumeEditorTheme: func(p theme.Palette, bg s.Color) *editor.Theme { return &editor.Theme{} },
 	}
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd:    repo,
 		Status: status,
 	}
 	st.EnsureMaps()
+	h.setTabState(7, st)
 	v := newView(a, h)
-	tab := &state.PanelTab{Id: 7, Kind: state.PanelGit, Git: st}
+	ref := statewf.PanelTabRef{ID: 7, Kind: string(state.PanelGit)}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
@@ -119,7 +121,7 @@ func TestGitPanelImageDiffAndRenameSubtitle(t *testing.T) {
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 640, 620)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -149,8 +151,9 @@ func TestGitPanelDiffCommentsSendAndReadOnlyViewsDisabled(t *testing.T) {
 		},
 	}
 
-	st := &state.GitPanelState{
-		Cwd: repo,
+	st := &TabState{
+		Owner: statewf.PanelOwnerKey{WindowID: "popout:panel:9"},
+		Cwd:   repo,
 		Status: gitutil.Status{
 			IsRepo: true,
 			Root:   repo,
@@ -167,7 +170,7 @@ func TestGitPanelDiffCommentsSendAndReadOnlyViewsDisabled(t *testing.T) {
 		OldText: "package main\nfunc a() {}\n",
 		NewText: "package main\nfunc a() { println(1) }\n",
 	})
-	st.DiffCache[changeKey] = &state.GitDiffEntry{
+	st.DiffCache[changeKey] = &DiffEntry{
 		OldText:   "package main\nfunc a() {}\n",
 		NewText:   "package main\nfunc a() { println(1) }\n",
 		DiffState: changeDS,
@@ -185,15 +188,15 @@ func TestGitPanelDiffCommentsSendAndReadOnlyViewsDisabled(t *testing.T) {
 		Body:       "请改用结构化日志",
 	})
 
+	h.setTabState(9, st)
 	v := newView(a, h)
-	tab := &state.PanelTab{Id: 9, Kind: state.PanelGit, Git: st}
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{{Tab: tab}} // 模拟弹出窗场景
+	ref := statewf.PanelTabRef{ID: 9, Kind: string(state.PanelGit), Owner: st.Owner}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 640, 620)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -226,13 +229,13 @@ func TestGitPanelDiffCommentsSendAndReadOnlyViewsDisabled(t *testing.T) {
 	})
 	histDS.LineSelection = true
 	histKey := "c:deadbeef:main.go"
-	st.DiffCache[histKey] = &state.GitDiffEntry{
+	st.DiffCache[histKey] = &DiffEntry{
 		OldText:   "a\n",
 		NewText:   "b\n",
 		DiffState: histDS,
 		Fit:       histFit,
 	}
-	st.View = state.GitViewHistory
+	st.View = ViewHistory
 	st.HistoryLoaded = true
 	st.Commits = []gitutil.CommitEntry{{SHA: "deadbeef", ShortSHA: "deadbee", Subject: "chore: test"}}
 	st.ExpandedCommit = "deadbeef"
@@ -247,7 +250,7 @@ func TestGitPanelDiffCommentsSendAndReadOnlyViewsDisabled(t *testing.T) {
 }
 
 func TestGitPanelRiskyRepoBannerAndSilentFetchCancel(t *testing.T) {
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd:           "/Users/demo",
 		Status:        gitutil.Status{IsRepo: true, Root: "/Users/demo", Branch: "main"},
 		RiskyRepoKind: gitutil.RiskyRepoHome,
@@ -257,14 +260,16 @@ func TestGitPanelRiskyRepoBannerAndSilentFetchCancel(t *testing.T) {
 	st.SilentFetchCancel = func() { canceled = true }
 
 	a := &state.App{}
-	v := newView(a, &Host{})
-	tab := &state.PanelTab{Id: 11, Kind: state.PanelGit, Git: st}
+	h := &Host{}
+	h.setTabState(11, st)
+	v := newView(a, h)
+	ref := statewf.PanelTabRef{ID: 11, Kind: string(state.PanelGit)}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 520, 480)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -298,8 +303,9 @@ func TestGitPanelStagedUnstagedCommentIsolationAndPopoutOwnerSession(t *testing.
 		},
 	}
 
-	st := &state.GitPanelState{
-		Cwd: repo,
+	st := &TabState{
+		Owner: statewf.PanelOwnerKey{WindowID: "popout:panel:1", SessionID: "sess-popout-owner"},
+		Cwd:   repo,
 		Status: gitutil.Status{
 			IsRepo: true,
 			Root:   repo,
@@ -320,8 +326,8 @@ func TestGitPanelStagedUnstagedCommentIsolationAndPopoutOwnerSession(t *testing.
 
 	stagedDS, stagedFit := buildGitEditorDiff("app.go", gitutil.FileDiffDetail{OldText: stagedOld, NewText: stagedNew})
 	unstagedDS, unstagedFit := buildGitEditorDiff("app.go", gitutil.FileDiffDetail{OldText: unstagedOld, NewText: unstagedNew})
-	st.DiffCache[stagedKey] = &state.GitDiffEntry{OldText: stagedOld, NewText: stagedNew, DiffState: stagedDS, Fit: stagedFit}
-	st.DiffCache[unstagedKey] = &state.GitDiffEntry{OldText: unstagedOld, NewText: unstagedNew, DiffState: unstagedDS, Fit: unstagedFit}
+	st.DiffCache[stagedKey] = &DiffEntry{OldText: stagedOld, NewText: stagedNew, DiffState: stagedDS, Fit: stagedFit}
+	st.DiffCache[unstagedKey] = &DiffEntry{OldText: unstagedOld, NewText: unstagedNew, DiffState: unstagedDS, Fit: unstagedFit}
 
 	// 同文件分别在 staged 与 unstaged 作用域写入评论
 	stagedStoredPath := scopedDiffCommentPath(stagedKey, "app.go")
@@ -363,15 +369,15 @@ func TestGitPanelStagedUnstagedCommentIsolationAndPopoutOwnerSession(t *testing.
 	}
 
 	// 2. 渲染验证 staged / unstaged 各自仅显示本作用域的 1 条 Annotation（绝不串行）
+	h.setTabState(19, st)
 	v := newView(a, h)
-	tab := &state.PanelTab{Id: 19, Kind: state.PanelGit, Git: st}
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{{Id: 1, OwnerSessionID: "sess-popout-owner", Tab: tab}}
+	ref := statewf.PanelTabRef{ID: 19, Kind: string(state.PanelGit), Owner: st.Owner}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 640, 720)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -396,10 +402,11 @@ func TestGitPanelStagedUnstagedCommentIsolationAndPopoutOwnerSession(t *testing.
 	assertCleanGitSignals(t, tester)
 }
 
-func newDiffCommentDeliveryFixture(t *testing.T, repo string, tabID int) (*state.GitPanelState, *state.PanelTab) {
+func newDiffCommentDeliveryFixture(t *testing.T, h *Host, repo string, tabID int, owner statewf.PanelOwnerKey) (*TabState, statewf.PanelTabRef) {
 	t.Helper()
-	st := &state.GitPanelState{
-		Cwd: repo,
+	st := &TabState{
+		Owner: owner,
+		Cwd:   repo,
 		Status: gitutil.Status{
 			IsRepo: true,
 			Root:   repo,
@@ -414,13 +421,14 @@ func newDiffCommentDeliveryFixture(t *testing.T, repo string, tabID int) (*state
 	oldText := "package main\nfunc run() {}\n"
 	newText := "package main\nfunc run() { println(1) }\n"
 	ds, fit := buildGitEditorDiff("main.go", gitutil.FileDiffDetail{OldText: oldText, NewText: newText})
-	st.DiffCache[GitChangeDiffKey("main.go", false)] = &state.GitDiffEntry{
+	st.DiffCache[GitChangeDiffKey("main.go", false)] = &DiffEntry{
 		OldText:   oldText,
 		NewText:   newText,
 		DiffState: ds,
 		Fit:       fit,
 	}
-	return st, &state.PanelTab{Id: tabID, Kind: state.PanelGit, Git: st}
+	h.setTabState(tabID, st)
+	return st, statewf.PanelTabRef{ID: tabID, Kind: string(state.PanelGit), Owner: owner}
 }
 
 func TestCountDiffCommentsInPrompt(t *testing.T) {
@@ -469,7 +477,7 @@ func TestGitPanelDiffCommentsFallbackToAppendComposerPromptWhenCallbackNil(t *te
 			appended = append(appended, prompt)
 		},
 	}
-	_, tab := newDiffCommentDeliveryFixture(t, repo, 21)
+	st, ref := newDiffCommentDeliveryFixture(t, h, repo, 21, statewf.PanelOwnerKey{WindowID: state.MainWindowID})
 	v := newView(a, h)
 
 	storedPath := scopedDiffCommentPath(GitChangeDiffKey("main.go", false), "main.go")
@@ -495,7 +503,7 @@ func TestGitPanelDiffCommentsFallbackToAppendComposerPromptWhenCallbackNil(t *te
 	p.Reduced = true
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 640, 620)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -535,7 +543,7 @@ func TestGitPanelDiffCommentsFallbackToAppendComposerPromptWhenCallbackNil(t *te
 		EndLine:   2,
 		Body:      "空回调安全兜底",
 	})
-	newView(a, &Host{}).deliverDiffComments(tab, repo)
+	newView(a, &Host{}).deliverDiffComments(st, repo)
 	if DiffCommentStore().Count(repo) != 0 {
 		t.Fatal("空回调安全兜底路径投递后应清空评论")
 	}
@@ -565,15 +573,14 @@ func TestGitPanelDiffCommentsRouteMainWindowAndPopoutWithoutWorktreeCoupling(t *
 			})
 		},
 	}
-	_, tab := newDiffCommentDeliveryFixture(t, repo, 22)
-	a.Panels.PanelTabs = []*state.PanelTab{tab}
+	_, ref := newDiffCommentDeliveryFixture(t, h, repo, 22, statewf.PanelOwnerKey{WindowID: state.MainWindowID})
 	v := newView(a, h)
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 640, 620)
 	tester.SetLocale("zh-Hans")
 
@@ -609,23 +616,19 @@ func TestGitPanelDiffCommentsRouteMainWindowAndPopoutWithoutWorktreeCoupling(t *
 		t.Fatal("主窗投递后应清空评论")
 	}
 
-	// 2. 主窗多会话标签归属路由（SessionPanels 优先于 CurrentID，fromPopout=false）。
+	// 2. 主窗多会话标签归属路由（Owner.SessionID 优先于 CurrentID，fromPopout=false）。
 	a.CurrentID = "sess-other"
-	a.Panels.SessionPanels = map[string]*state.SessionPanelState{
-		"sess-tab-owner": {Tabs: []*state.PanelTab{tab}},
-	}
+	UpdateTabOwner(h, 22, statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-tab-owner"})
 	addScopedComment(false, "归属会话主窗意见")
 	if err := tester.Click("发给 Agent"); err != nil {
 		t.Fatalf("主窗归属会话点击发给 Agent 失败：%v", err)
 	}
 	if len(records) != 2 || records[1].sessionID != "sess-tab-owner" || records[1].fromPopout {
-		t.Fatalf("主窗 SessionPanels 归属路由异常：%+v", records)
+		t.Fatalf("主窗 Owner.SessionID 归属路由异常：%+v", records)
 	}
 
-	// 3. 弹出窗精确路由（PanelWindows OwnerSessionID 优先，fromPopout=true）。
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{
-		{Id: 42, OwnerSessionID: "sess-popout-42", Tab: tab},
-	}
+	// 3. 弹出窗精确路由（Owner.WindowID != main，fromPopout=true）。
+	UpdateTabOwner(h, 22, statewf.PanelOwnerKey{WindowID: "popout:panel:42", SessionID: "sess-popout-42"})
 	addScopedComment(false, "弹出窗审查意见")
 	if err := tester.Click("发给 Agent"); err != nil {
 		t.Fatalf("弹出窗点击发给 Agent 失败：%v", err)

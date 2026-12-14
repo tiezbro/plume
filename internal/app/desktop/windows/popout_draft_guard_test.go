@@ -10,10 +10,8 @@ import (
 
 func TestSessionPopoutCloseDoesNotClobberMainDraft(t *testing.T) {
 	a := &state.App{
-		CurrentID: "s-draft-guard",
-		Panels: state.PanelHostState{
-			SessionWindows: map[string]*state.SessionPopoutWindow{},
-		},
+		CurrentID:      "s-draft-guard",
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
 	}
 	sid := a.CurrentID
 	a.Composer.Input = "主窗口正在写的草稿"
@@ -26,7 +24,7 @@ func TestSessionPopoutCloseDoesNotClobberMainDraft(t *testing.T) {
 		InputDirty: false,
 	}
 	sw.EnsurePane().Composer.Input = ""
-	a.Panels.SessionWindows[sid] = sw
+	a.SessionWindows[sid] = sw
 	deskwin.CloseSessionWindow(a, sid)
 	if a.Composer.Input != "主窗口正在写的草稿" {
 		t.Fatalf("未编辑的独立窗关闭不应覆写主窗草稿，实际 %q", a.Composer.Input)
@@ -34,7 +32,7 @@ func TestSessionPopoutCloseDoesNotClobberMainDraft(t *testing.T) {
 
 	// 一旦在独立窗确实编辑了文本，同步应保留主窗的附件与引用。
 	sw = &state.SessionPopoutWindow{SessionID: sid}
-	a.Panels.SessionWindows[sid] = sw
+	a.SessionWindows[sid] = sw
 	sw.EnsurePane().Composer.Input = "独立窗修改后的草稿"
 	sw.InputDirty = true
 	deskwin.SyncSessionWindowDraft(a, sw)

@@ -2,7 +2,6 @@
 package sessionctl
 
 import (
-	deskwin "plume/internal/app/desktop/windows"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
@@ -56,14 +55,18 @@ func (s *Controller) CleanupDeletedSessions(ids []string, settled map[string]boo
 // ResetActiveSession 将已归档或删除的当前会话切回新对话，不再保存刚离开的窗格草稿。
 func (s *Controller) ResetActiveSession() {
 	app := s.App
-	if active := app.Composer.Panes.Active(); active != nil && active.SessionID == app.CurrentID {
-		active.SessionID = ""
-		active.BumpSessionEpoch()
-	}
-	app.CommitActiveSession("")
+	app.Signals.Batch(func() {
+		if active := app.Composer.Panes.Active(); active != nil && active.SessionID == app.CurrentID {
+			active.SessionID = ""
+			active.BumpSessionEpoch()
+		}
+		app.CommitActiveSession("")
+		if s.ActivatePanelScope != nil {
+			s.ActivatePanelScope("")
+		}
+	})
 	app.Composer.WelcomeShown++
 	s.RestoreDraft()
-	deskwin.RestoreSessionPanelState(app, s.DeskWin, "")
 	sidebarproj.OnWorkspaceChanged(app, s.SidebarProj)
 	app.SyncSessionModelAndEffortOnSwitch()
 }

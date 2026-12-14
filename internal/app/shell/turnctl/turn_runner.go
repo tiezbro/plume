@@ -123,8 +123,12 @@ func (t *Controller) startTurnCore(
 	snap.UpdateAndNotify = func(fn func()) {
 		snap.rt.Dispatch(func() {
 			fn()
-			if len(a.Panels.SessionWindows) > 0 {
-				deskwin.NotifyPopoutWindows(a)
+			if len(a.SessionWindows) > 0 {
+				if t.NotifyPopoutWindows != nil {
+					t.NotifyPopoutWindows()
+				} else {
+					deskwin.NotifyPopoutWindows(a)
+				}
 			}
 		})
 	}

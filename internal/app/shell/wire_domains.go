@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
@@ -41,6 +42,7 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/commands"
 	"plume/internal/core/llm"
@@ -55,7 +57,7 @@ func (a *app) wireSettingsHosts() {
 	syncModelEffort := s.SyncSessionModelAndEffortOnSwitch
 	a.settings.providers = setproviders.Host{
 		EffectiveProjectImageModel:        func(cwd string) string { return sidebarproj.EffectiveProjectConfigFor(s, cwd).Effective.ImageModel },
-		NotifyPopoutWindows:               bind0(s, deskwin.NotifyPopoutWindows),
+		NotifyPopoutWindows:               func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
 		SetGateway:                        a.setGateway,
 		SyncSessionModelAndEffortOnSwitch: syncModelEffort,
 		ExternalEngines: &setproviders.ExternalEngineSource{
@@ -79,7 +81,7 @@ func (a *app) wireSettingsHosts() {
 			return panelskinstudio.SkinStudioDisplayName(m, skin), skin.Base, true
 		},
 		ApplySkinStudioID:          func(id *string) bool { return panelskinstudio.ApplySkinStudioID(s, &a.panels.skinstudio, id) },
-		NotifyPopoutWindows:        bind0(s, deskwin.NotifyPopoutWindows),
+		NotifyPopoutWindows:        func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
 		OpenSkinStudio:             func() { panelskinstudio.OpenSkinStudio(s, &a.panels.skinstudio) },
 		ResolvedDarkTarget:         a.resolvedDarkTarget,
 		SetFontSmoothingPreference: a.setFontSmoothingPreference,
@@ -119,7 +121,7 @@ func (a *app) wireSettingsHosts() {
 			turnhost.ResolveMemorySummarizeCapability(s, &a.turnHost, "")
 			return s.AgentRuntime.MemoryPreview.SummarizeDisabledReason()
 		},
-		NotifyPopoutWindows:   bind0(s, deskwin.NotifyPopoutWindows),
+		NotifyPopoutWindows:   func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
 		OpenFilePreviewAtLine: func(p string, line int) { panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, p, line) },
 		OpenHookRunsModal:     bind1(s, turnhost.OpenHookRunsModal),
 		OpenOnboarding: func() {
@@ -148,40 +150,26 @@ func (a *app) wireSettingsHosts() {
 
 func (a *app) wirePanelHosts() {
 	s := &a.App
-	syncPanelPersist := func() { deskwin.SyncCurrentSessionPanelPersistenceWithHost(s, &a.desktop.windows) }
-	notifyPopout := bind0(s, deskwin.NotifyPopoutWindows)
-	windowSyncer := &shellPanelWindowSyncer{a: a}
+	notifyPopout := func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
 	editorTheme, replyMdTheme := bind2R(s, chatmd.PlumeEditorTheme), bind1R(s, chatmd.ReplyMarkdownTheme)
 	docMdTheme := bind1R(s, chatmd.DocumentMarkdownTheme)
-	closePanelWin := bind2H(s, &a.desktop.windows, deskwin.ClosePanelWindow)
-	forceCloseTab := func(id int) { panelframe.ForceClosePanelTab(s, &a.panels.frame, id) }
 	openPreview := func(path string) { panelpreview.OpenFilePreview(s, &a.panels.preview, path) }
 	openPreviewLine := func(path string, line int) { panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, path, line) }
 	docMdOpts := bind4H(s, &a.chat.markdown, chatmd.ConfigureDocumentMarkdownOptions)
 
 	a.panels.files = panelfiles.Host{
-		ClosePanelWindow:     closePanelWin,
 		CurrentScope:         bind0R(s, sidebarproj.CurrentScope),
-		ForceClosePanelTab:   forceCloseTab,
-		OpenFilePreview:      openPreview,
-		PreviewRelPath:       bind1R(s, panelpreview.PreviewRelPath),
 		PromoteChatWorkspace: func(sid, dir string) { sidebarproj.PromoteChatWorkspace(s, &a.sidebar.projects, sid, dir) },
 		RefreshGitStatusFor:  bind2(s, sidebarproj.RefreshGitStatusFor),
-		StartTerminal:        func(tab *state.PanelTab) { panelterminal.StartTerminal(s, &a.panels.terminal, tab) },
-		WindowSyncer:         windowSyncer,
+		NotifyPopoutWindows:  notifyPopout,
 	}
 	a.panels.preview = panelpreview.Host{
-		BuildPreviewFileTree: func(kp string, st *state.FilesPanelState, openPath string, onPick func(string)) {
-			panelfiles.BuildPreviewFileTree(s, &a.panels.files, kp, st, openPath, onPick)
-		},
 		ConfigureDocumentMarkdownOptions: docMdOpts,
-		OpenFilesPanel:                   func() { panelfiles.OpenFilesPanel(s, &a.panels.files) },
 		OpenURL:                          a.openURL,
 		PlumeEditorTheme:                 editorTheme,
-		PreparePreviewFileTree:           bind4H(s, &a.panels.files, panelfiles.PreparePreviewFileTree),
 		ReplyMarkdownTheme:               replyMdTheme,
 		RequestDeliveryUndo:              func(sid, cwd, tk, sp string, ids []string) { turnhost.RequestDeliveryUndo(s, sid, cwd, tk, sp, ids) },
-		WindowSyncer:                     windowSyncer,
+		NotifyPopoutWindows:              notifyPopout,
 		MatchDocumentViewer: func(req stateplugins.DocumentViewerReq) bool {
 			return a.extUI != nil && a.extUI.MatchDocumentViewer(req)
 		},
@@ -195,42 +183,34 @@ func (a *app) wirePanelHosts() {
 		},
 	}
 	a.panels.git = panelgit.Host{
-		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
-		CreateAndSwitchGitBranch: func(cwd, target string) {
-			sidebarproj.CreateAndSwitchGitBranch(s, &a.sidebar.projects, cwd, target)
-		},
+		AppendComposerPrompt:        a.sessions.AppendComposerPrompt,
+		CreateAndSwitchGitBranch:    func(cwd, target string) { sidebarproj.CreateAndSwitchGitBranch(s, &a.sidebar.projects, cwd, target) },
 		CreateTurnModel:             bind1R(s, setproviders.CreateTurnModel),
 		LoadBranchesFor:             func(cwd string) { sidebarproj.LoadBranchesFor(s, &a.sidebar.projects, cwd) },
-		OpenFilePreview:             openPreview,
 		PlumeEditorTheme:            editorTheme,
 		RefreshGitStatusFor:         bind2(s, sidebarproj.RefreshGitStatusFor),
 		ResolveComposerModelPricing: a.resolveComposerModelPricing,
 		RunOneshotText:              a.runOneshotText,
 		SendDiffCommentsToAgent:     a.sendDiffCommentsToSession,
-		SwitchGitBranch: func(cwd, target string) {
-			sidebarproj.SwitchGitBranch(s, &a.sidebar.projects, cwd, target)
-		},
-		WindowSyncer: windowSyncer,
+		SwitchGitBranch:             func(cwd, target string) { sidebarproj.SwitchGitBranch(s, &a.sidebar.projects, cwd, target) },
+		NotifyPopoutWindows:         notifyPopout,
 	}
 	a.panels.plan = panelplan.Host{
 		ConfigureDocumentMarkdownOptions: docMdOpts,
 		DocumentMarkdownTheme:            docMdTheme,
 		PlumeEditorTheme:                 editorTheme,
 		ReplyMarkdownTheme:               replyMdTheme,
-		WindowSyncer:                     windowSyncer,
+		NotifyPopoutWindows:              notifyPopout,
 	}
 	a.wirePlanPanelCallbacks(&a.panels.plan, openPreview)
 	a.panels.terminal = panelterminal.Host{
-		ClosePanelWindow:      closePanelWin,
+		NewTerminal:           terminal.New,
 		FocusPreviewPanel:     func() { panelpreview.FocusPreviewPanel(s, &a.panels.preview) },
-		ForceClosePanelTab:    forceCloseTab,
 		HasBlockingNavModal:   bind2HR(s, &a.desktop.bridge, deskbridge.HasBlockingNavModal),
-		NewTerminalTab:        func() *state.PanelTab { return panelframe.NewTerminalTab(s, &a.panels.frame) },
 		OpenFilePreviewAtLine: openPreviewLine,
 		OpenURL:               a.openURL,
 		ToggleSidebarClean:    bind0(s, deskbridge.ToggleSidebarClean),
-		ToggleTerminalPanel:   func() { panelframe.TogglePanelKindShortcut(s, &a.panels.frame, state.PanelTerminal) },
-		WindowSyncer:          windowSyncer,
+		NotifyPopoutWindows:   notifyPopout,
 		RunInTerminal: func(req stateplugins.TerminalRunReq) (bool, error) {
 			if a.extUI == nil {
 				return false, nil
@@ -240,34 +220,43 @@ func (a *app) wirePanelHosts() {
 	}
 	a.panels.skinstudio = panelskinstudio.Host{
 		AppendComposerPrompt: a.sessions.AppendComposerPrompt,
+		ClosePanelAddMenu:    func() { a.panelCtrl.CloseAddMenu() },
 		HasModalBackdropOpen: func() bool { return deskbridge.HasModalBackdropOpen(s, &a.desktop.bridge) },
+		HasPanelAddMenuOpen:  func() bool { return a.panelCtrl.HasAddMenuOpen() },
 		NotifyPopoutWindows:  notifyPopout,
 		ResolvedDarkTarget:   a.resolvedDarkTarget,
 		SetThemeSource:       a.setThemeSource,
 	}
 	a.panels.frame = panelframe.Host{
 		Files: &a.panels.files, Git: &a.panels.git, Plan: &a.panels.plan, Preview: &a.panels.preview, Terminal: &a.panels.terminal,
-		ClosePanelWindow: closePanelWin, PopoutPanelTab: func(id int) { deskwin.PopoutPanelTab(s, &a.desktop.windows, id) },
-		SessionTitleByID: a.sessions.SessionTitleByID, StopSession: a.turns.StopSession, SyncCurrentSessionPanelPersistence: syncPanelPersist,
-		OpenBrowserOmnibox: a.openBrowserOmnibox,
-		OpenURL:            a.openURL,
-		OpenFilePreview:    openPreview,
-		OpenPlanPanel:      a.openPlanPanel,
+		PluginSlotsHost: a.panelFramePluginSlots(),
+		ClosePopoutWindowByTabID: func(tabID int, disposeTab bool) {
+			deskwin.ClosePanelWindowByTabID(s, &a.desktop.windows, tabID, disposeTab)
+		},
+		FocusPopoutWindowByTabID: func(tabID int) bool { return deskwin.FocusPanelWindowByTabID(&a.desktop.windows, tabID) },
+		PopoutPanelTab:           func(id int) { deskwin.PopoutPanelTab(s, &a.desktop.windows, id) },
+		OnPopoutSessionAdopted:   func(oldSID, newSID string) { deskwin.UpdatePopoutSessionOwner(&a.desktop.windows, oldSID, newSID) },
+		SyncStageGeometry:        a.syncStageGeometryForCurrentSession,
+		OnPanelTabMountSeq:       a.onPanelTabMountSeq,
+		UpdateExtraLeafOwner: func(kind state.PanelTabKind, tabID int, owner statewf.PanelOwnerKey) {
+			if kind == state.PanelTabKind("skinstudio") {
+				panelskinstudio.UpdateTabOwner(&a.panels.skinstudio, tabID, owner)
+			}
+		},
+		SessionTitleByID: a.sessions.SessionTitleByID, StopSession: a.turns.StopSession,
+		OpenBrowserOmnibox: a.openBrowserOmnibox, OpenURL: a.openURL, OpenFilePreview: openPreview, OpenPlanPanel: a.openPlanPanel,
 		OpenImagesLightbox: func(imgs []llm.Content, idx int) { deskoverlays.OpenContentImagesLightbox(s, imgs, idx) },
 		OpenPluginMarket: func() {
 			s.OpenPluginMarket()
 			s.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
 		},
-		OpenRailPage:            a.openRailPage,
-		CollectStartPanePlugins: a.collectStartPanePlugins,
-		OpenPullRequest:         func(prKey string) { a.openDevicePullRequestSlot(prKey) },
-		OpenSubagentTask:        a.openSubagentTask,
-		OpenSideChatSession:     a.openSideChatSession,
-		OpenPreviewArtifact:     a.openPreviewArtifact,
-		OpenSession:             a.sessions.OpenSession,
-		OpenPluginSlot:          a.openPluginSlot,
-		PluginSlotsHost:         a.panelFramePluginSlots(),
+		OpenRailPage: a.openRailPage, CollectStartPanePlugins: a.collectStartPanePlugins,
+		OpenPullRequest:  func(prKey string) { a.openDevicePullRequestSlot(prKey) },
+		OpenSubagentTask: a.openSubagentTask, OpenSideChatSession: a.openSideChatSession,
+		OpenPreviewArtifact: a.openPreviewArtifact, OpenSession: a.sessions.OpenSession, OpenPluginSlot: a.openPluginSlot,
 	}
+	a.panelCtrl = panelframe.NewController(s, &a.panels.frame)
+	a.panelCtrl.RegisterLeaf(state.PanelTabKind("skinstudio"), panelskinstudio.NewLeaf(s, &a.panels.skinstudio))
 }
 
 func (a *app) wireSidebarHosts() {
@@ -335,7 +324,7 @@ func (a *app) wireSidebarHosts() {
 		IsPluginEnabled:              a.isPluginEnabled,
 		DisposeSessionView:           a.sessions.DisposeSessionView,
 		InvalidateAutocompleteCaches: bind0(s, chatcomposer.InvalidateAutocompleteCaches),
-		NotifyPopoutWindows:          bind0(s, deskwin.NotifyPopoutWindows),
+		NotifyPopoutWindows:          func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) },
 		OpenFilesPanelFor:            func(cwd string, extra []string) { panelfiles.OpenFilesPanelFor(s, &a.panels.files, cwd, extra) },
 		OpenGitPanel: func(cwd string) {
 			if cwd != "" {
@@ -450,7 +439,7 @@ func (a *app) makeSyncOpenPanelsWithBarrier() func(bool) {
 	s := &a.App
 	lastBranch := map[string]string{}
 	return func(force bool) {
-		panelframe.SyncOpenPanelsWorkspace(s, &a.panels.frame, force)
+		a.panelCtrl.SyncOpenPanelsWorkspace(force)
 		cwd := s.CurrentSessionCWD()
 		if cur := s.Workspace.BranchCache[cwd].Current; cwd != "" && cur != "" {
 			if prev, seen := lastBranch[cwd]; seen && prev != cur {
@@ -478,13 +467,17 @@ func (a *app) wirePlanPanelCallbacks(h *panelplan.Host, openPreview func(string)
 			a.turns.CarryOnSession(sid, p)
 		}
 	}
-	h.OnOpenFile = func(path string) { openPreview(panelplan.ResolveFilePath(s, path)) }
-	h.OnRetryStep = func(id string) { turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s), id, false, carryOn) }
-	h.OnSkipStep = func(id string) { turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s), id, true, carryOn) }
-	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s), false) }
-	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s), true) }
+	h.OnOpenFile = func(path string) { openPreview(panelplan.ResolveFilePath(s, h, path)) }
+	h.OnRetryStep = func(id string) {
+		turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s, h), id, false, carryOn)
+	}
+	h.OnSkipStep = func(id string) {
+		turnhost.TriggerPlanStepAction(s, panelplan.ResolveSessionID(s, h), id, true, carryOn)
+	}
+	h.OnKeepPlanning = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s, h), false) }
+	h.OnApprovePlan = func() { turnhost.TriggerPlanDecision(s, &a.turnHost, panelplan.ResolveSessionID(s, h), true) }
 	h.OnOpenTask = a.openSubagentTask
-	h.OnOpenSubagent = func(id string) { a.openSubagentTask(panelplan.ResolveSessionID(s), id) }
+	h.OnOpenSubagent = func(id string) { a.openSubagentTask(panelplan.ResolveSessionID(s, h), id) }
 }
 
 func (a *app) worktreeDeleteWarning(sessionID string) (uncommitted []string, unmerged int, branch string, ok bool) {

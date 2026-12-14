@@ -67,8 +67,9 @@ func TestUI17StartPaneDeduplicatesScratchVirtualAndPhysicalPaths(t *testing.T) {
 	}
 
 	var opened []string
+	var sp state.StartPaneState
 	var cache startpane.HarvestCache
-	sections := startpane.CollectAllSections(a, &cache, sid, "/workspace/demo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{
+	sections := startpane.CollectAllSections(a, &sp, &cache, sid, "/workspace/demo", state.StartPanePluginSnapshot{}, startpane.CollectCallbacks{
 		OpenFilePreview: func(path string) { opened = append(opened, path) },
 	})
 

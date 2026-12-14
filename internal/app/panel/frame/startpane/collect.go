@@ -39,6 +39,7 @@ type CollectCallbacks struct {
 // CollectAllSections 汇总当前会话全部 11 类动态分区快照，严格按 SectionCatalog 确定性顺序产出。
 func CollectAllSections(
 	a *state.App,
+	sp *state.StartPaneState,
 	cache *HarvestCache,
 	sid, cwd string,
 	plug state.StartPanePluginSnapshot,
@@ -48,7 +49,7 @@ func CollectAllSections(
 		a = &state.App{}
 	}
 	scratchRoot := sessionScratchRoot(a, sid)
-	h := harvestSessionCached(&a.Panels.StartPane, cache, a.Views[sid], sid, cwd, scratchRoot)
+	h := harvestSessionCached(sp, cache, a.Views[sid], sid, cwd, scratchRoot)
 	var jobs []bgjobs.JobSnapshot
 	var scheduled []wakeups.Entry
 	if sid != "" && a.RT != nil && a.RT.Ext != nil {

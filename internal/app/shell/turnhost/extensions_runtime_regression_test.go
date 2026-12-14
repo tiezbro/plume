@@ -229,7 +229,7 @@ func TestWave4B_WebFetchBlockPrivateAndIdleSummarizerWired(t *testing.T) {
 	// 3. 验证 OnMemoryUpdated 回调写入最近会话轻提示并同步刷新独立会话窗。
 	rt.BindDispatch(func(fn func()) { fn() })
 	popWin := &stubPopoutWin{}
-	s.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{
+	s.SessionWindows = map[string]*state.SessionPopoutWindow{
 		sess.ID: {SessionID: sess.ID, Win: popWin},
 	}
 	applyMemoryUpdateNotice(s, memory.UpdateNotice{

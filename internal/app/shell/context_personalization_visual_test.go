@@ -293,7 +293,7 @@ func TestPhase3VisualPopoutWindowPhase3Parity(t *testing.T) {
 	}
 
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s.ID)
-	sw := h.app.Panels.SessionWindows[s.ID]
+	sw := h.app.SessionWindows[s.ID]
 	if sw == nil {
 		t.Fatal("应创建独立会话窗实例")
 	}
@@ -403,7 +403,7 @@ func TestPhase3VisualPopoutResumeNoCrossTurnAndAtCompactCaseInsensitive(t *testi
 	}
 	h.app.Views[s.ID] = view
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s.ID)
-	sw := h.app.Panels.SessionWindows[s.ID]
+	sw := h.app.SessionWindows[s.ID]
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 780, 640)
 	swTester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	swTester.Frame()

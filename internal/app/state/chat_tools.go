@@ -314,7 +314,7 @@ func (a *App) ClearCollapsedApprovalID(id string) {
 			cp.CollapsedApprovalID = ""
 		}
 	}
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.SessionWindows {
 		if sw != nil && sw.Pane != nil && sw.Pane.CollapsedApprovalID == id {
 			sw.Pane.CollapsedApprovalID = ""
 		}

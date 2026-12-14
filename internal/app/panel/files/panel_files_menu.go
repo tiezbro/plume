@@ -7,8 +7,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
 	"plume/internal/infra/locales"
 )
@@ -16,17 +14,19 @@ import (
 type flatFileRowKind uint8
 
 const (
+	// FlatFileNode 表示文件树展开列表中的常规文件或目录节点行。
 	FlatFileNode flatFileRowKind = iota
 	flatFileLoading
 	flatFileErr
 )
 
+// FlatFileRow 表示将树状目录展平后的单行视图项，供虚拟列表与拖拽命中判定使用。
 type FlatFileRow struct {
 	Key    string
 	Kind   flatFileRowKind
 	Depth  int
 	IsRoot bool
-	Node   *state.FileTreeNode
+	Node   *FileTreeNode
 	Text   string
 }
 
@@ -64,7 +64,7 @@ func findFlatRowIndex(rows []FlatFileRow, path string) int {
 	return -1
 }
 
-func (a *view) selectFileTreeNode(st *state.FilesPanelState, rows []FlatFileRow, idx int, mods ui.Modifiers) {
+func (a *view) selectFileTreeNode(st *TabState, rows []FlatFileRow, idx int, mods ui.Modifiers) {
 	if st == nil || idx < 0 || idx >= len(rows) || rows[idx].Node == nil {
 		return
 	}
@@ -115,7 +115,7 @@ func (a *view) selectFileTreeNode(st *state.FilesPanelState, rows []FlatFileRow,
 	st.AnchorPath = target
 }
 
-func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []FlatFileRow, nodePath string, nodeIsDir bool, row ui.Element) {
+func (a *view) bindFileTreeShortcuts(st *TabState, rowsFn func() []FlatFileRow, nodePath string, nodeIsDir bool, row ui.Element) {
 	moveSelection := func(step int) {
 		if st.RenamingPath != "" {
 			return
@@ -132,7 +132,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 				if st.TreeScrollTo != nil {
 					st.TreeScrollTo(next)
 				}
-				a.signals.Notify(kit.DomainPanel)
+				a.notifyPanel()
 				return
 			}
 		}
@@ -153,7 +153,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 			if !n.Loaded && !n.Loading {
 				a.loadFileTreeDir(st, n, nil)
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.notifyPanel()
 			return
 		}
 		rows := rowsFn()
@@ -161,7 +161,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 		if idx >= 0 && idx+1 < len(rows) && rows[idx+1].Node != nil && rows[idx+1].Depth == rows[idx].Depth+1 {
 			a.selectFileTreeNode(st, rows, idx+1, 0)
 			st.PendingFocusPath = rows[idx+1].Node.Path
-			a.signals.Notify(kit.DomainPanel)
+			a.notifyPanel()
 		}
 	})
 	row.OnShortcut(0, ui.KeyLeft, func() {
@@ -171,7 +171,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 		if nodeIsDir {
 			if n := findFileTreeNode(st.Roots, nodePath); n != nil && n.Open {
 				n.Open = false
-				a.signals.Notify(kit.DomainPanel)
+				a.notifyPanel()
 				return
 			}
 		}
@@ -182,7 +182,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 				if rows[prev].Node != nil && rows[prev].Depth < rows[idx].Depth {
 					a.selectFileTreeNode(st, rows, prev, 0)
 					st.PendingFocusPath = rows[prev].Node.Path
-					a.signals.Notify(kit.DomainPanel)
+					a.notifyPanel()
 					break
 				}
 			}
@@ -201,7 +201,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 			if n.Open && !n.Loaded && !n.Loading {
 				a.loadFileTreeDir(st, n, nil)
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.notifyPanel()
 		} else if a.host.OpenFilePreview != nil {
 			a.host.OpenFilePreview(nodePath)
 		}
@@ -240,7 +240,7 @@ func (a *view) bindFileTreeShortcuts(st *state.FilesPanelState, rowsFn func() []
 	row.OnShortcut(0, ui.KeyDelete, trashFn)
 }
 
-func (a *view) attachFileTreeContextMenu(st *state.FilesPanelState, nodePath string, nodeIsDir, rowIsRoot bool, row ui.Element) {
+func (a *view) attachFileTreeContextMenu(st *TabState, nodePath string, nodeIsDir, rowIsRoot bool, row ui.Element) {
 	c := ui.Current()
 	targetDir := nodePath
 	if !nodeIsDir {
@@ -259,7 +259,7 @@ func (a *view) attachFileTreeContextMenu(st *state.FilesPanelState, nodePath str
 				if st.Query != "" {
 					a.runFilesSearch(st)
 				}
-				a.signals.Notify(kit.DomainPanel)
+				a.notifyPanel()
 			})
 		}
 		menu.Separator()

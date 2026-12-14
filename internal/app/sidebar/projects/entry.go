@@ -50,20 +50,20 @@ func (h *Host) orEmpty() *Host {
 }
 
 type view struct {
-	rt           *state.Runtime
-	signals      *kit.UISignals
-	prefs        *state.Preferences
-	panels       *state.PanelHostState
-	workspace    *state.WorkspaceUIState
-	sessionList  *state.SessionListState
-	composer     *state.ComposerUIState
-	agentRuntime *state.AgentRuntimeState
-	hostBridge   *state.HostBridgeState
-	mainWin      *state.WindowScope
-	projects     *[]project.Project
-	sessions     *[]session.Summary
-	draft        **state.SessionView
-	host         *Host
+	rt             *state.Runtime
+	signals        *kit.UISignals
+	prefs          *state.Preferences
+	sessionWindows func() map[string]*state.SessionPopoutWindow
+	workspace      *state.WorkspaceUIState
+	sessionList    *state.SessionListState
+	composer       *state.ComposerUIState
+	agentRuntime   *state.AgentRuntimeState
+	hostBridge     *state.HostBridgeState
+	mainWin        *state.WindowScope
+	projects       *[]project.Project
+	sessions       *[]session.Summary
+	draft          **state.SessionView
+	host           *Host
 
 	currentID                func() string
 	dataDir                  func() string
@@ -111,7 +111,7 @@ func newView(a *state.App, h *Host) *view {
 		rt:                       a.RT,
 		signals:                  &a.Signals,
 		prefs:                    &a.Prefs,
-		panels:                   &a.Panels,
+		sessionWindows:           func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
 		workspace:                &a.Workspace,
 		sessionList:              &a.SessionList,
 		composer:                 &a.Composer,

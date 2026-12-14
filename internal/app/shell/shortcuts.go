@@ -163,19 +163,19 @@ func (a *app) registerGlobalShortcuts() {
 	// 终端搜索：仅当终端面板打开且当前标签页为终端、无遮罩时挂载，避免抢占编辑器/网页查找。
 	ui.Show(func() bool {
 		a.watchDomains(kit.DomainPanel, kit.DomainOverlays, kit.DomainLayout)
-		if modalOpen() || mainWin.CmdK.Open || a.AgentRuntime.SidebarNav.IsExtensions() || mainWin.ActivePluginRailPage != "" || !a.Panels.PanelOpen {
+		if modalOpen() || mainWin.CmdK.Open || a.AgentRuntime.SidebarNav.IsExtensions() || mainWin.ActivePluginRailPage != "" || !a.panelCtrl.IsPanelOpen() {
 			return false
 		}
-		tab := a.ActivePanelTab()
-		return tab != nil && tab.Kind == state.PanelTerminal && tab.Term != nil
+		ref, ok := a.panelCtrl.ActiveTab()
+		return ok && ref.Kind == string(state.PanelTerminal) && panelterminal.HasLiveTerminal(&a.panels.terminal, ref.ID)
 	}, func() {
 		mods := ui.Cmd
 		if runtime.GOOS != "darwin" {
 			mods = ui.Ctrl | ui.Shift
 		}
 		ui.Shortcut(mods, ui.KeyF, func() {
-			if tab := a.ActivePanelTab(); tab != nil && tab.Kind == state.PanelTerminal && tab.Term != nil {
-				panelterminal.OpenTerminalSearch(&a.App, tab)
+			if ref, ok := a.panelCtrl.ActiveTab(); ok && ref.Kind == string(state.PanelTerminal) && panelterminal.HasLiveTerminal(&a.panels.terminal, ref.ID) {
+				panelterminal.OpenSearch(&a.App, &a.panels.terminal, ref.ID)
 			}
 		})
 	})
@@ -186,7 +186,7 @@ func (a *app) registerGlobalShortcuts() {
 		return !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == ""
 	}, func() {
 		step := func(delta int) {
-			if !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App) {
+			if !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App, &a.panels.frame) {
 				a.sessions.StepHistory(delta)
 			}
 		}
@@ -210,7 +210,7 @@ func (a *app) registerGlobalShortcuts() {
 		}
 		inExt, inPlugin := a.AgentRuntime.SidebarNav.IsExtensions(), mainWin.ActivePluginRailPage != ""
 		return a.SessionList.Shortcuts.HasAnyEditMode() || inPlugin ||
-			(!inExt && a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized) ||
+			(!inExt && a.panelCtrl.IsPanelOpen() && a.panelCtrl.IsMaximized()) ||
 			(!inExt && a.Composer.InputHistoryCursor < 0 && !chattools.HasActiveHumanCardForCurrent(&a.App))
 	}, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {
@@ -225,9 +225,9 @@ func (a *app) registerGlobalShortcuts() {
 			case inPlugin:
 				a.LeavePluginRailPage()
 				a.Signals.Notify(kit.DomainLayout, kit.DomainSidebar)
-			case !inExt && a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized && !panelframe.PanelConsumesEscapeWithHost(&a.App, &a.panels.frame):
-				panelframe.SetPanelMaximized(&a.App, false)
-			case !inExt && !panelframe.PanelFocusWithin(&a.App) && a.Composer.InputHistoryCursor < 0 && !chattools.HasActiveHumanCardForCurrent(&a.App):
+			case !inExt && a.panelCtrl.IsPanelOpen() && a.panelCtrl.IsMaximized() && !panelframe.PanelConsumesEscapeWithHost(&a.App, &a.panels.frame):
+				panelframe.SetPanelMaximized(&a.App, &a.panels.frame, false)
+			case !inExt && !panelframe.PanelFocusWithin(&a.App, &a.panels.frame) && a.Composer.InputHistoryCursor < 0 && !chattools.HasActiveHumanCardForCurrent(&a.App):
 				a.turns.StopCurrent()
 			}
 		})
@@ -275,7 +275,7 @@ func (a *app) handleRichInputConflictShortcut(mods ui.Modifiers, key ui.Key) boo
 		a.triggerCmdKShortcut()
 		return true
 	case ui.KeyBracketLeft, ui.KeyBracketRight:
-		if runtime.GOOS == "darwin" && !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App) {
+		if runtime.GOOS == "darwin" && !a.hasAnyOverlayOpen() && mainWin.ActivePluginRailPage == "" && !panelframe.PanelFocusWithin(&a.App, &a.panels.frame) {
 			delta := 1
 			if key == ui.KeyBracketLeft {
 				delta = -1

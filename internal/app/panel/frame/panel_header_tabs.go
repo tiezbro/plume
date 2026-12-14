@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/atoms/primitive"
@@ -24,57 +25,60 @@ const (
 
 // handlePanelTabScrollInput 对齐旧版 Sideways(plainWheel: true)：
 // 普通鼠标垂直滚轮直接横滚标签条，忽略 Ctrl+滚轮（缩放），触摸板原生横划 250ms 内防抖不叠加垂直量，Shift+滚轮留给 MyGo 原生横滚。
-func (a *view) handlePanelTabScrollInput(ev ui.ScrollEvent, reduced bool) bool {
+func (c *Controller) handlePanelTabScrollInput(ev ui.ScrollEvent, reduced bool) bool {
 	if ev.Mods&ui.Ctrl != 0 {
 		return false
 	}
 	now := time.Now()
-	if c := currentUIContext(); c != nil {
-		now = c.Now()
+	if uiCtx := currentUIContext(); uiCtx != nil {
+		now = uiCtx.Now()
 	}
-	if !a.panels.PanelHeader.LastWheelAt.IsZero() && now.Sub(a.panels.PanelHeader.LastWheelAt) > panelTabNativeWheelSpan {
-		a.panels.PanelHeader.NativeSideways = false
+	if !c.header.LastWheelAt.IsZero() && now.Sub(c.header.LastWheelAt) > panelTabNativeWheelSpan {
+		c.header.NativeSideways = false
 	}
-	a.panels.PanelHeader.LastWheelAt = now
+	c.header.LastWheelAt = now
 	if ev.DX != 0 {
-		a.panels.PanelHeader.NativeSideways = true
-		a.panels.PanelHeader.WheelActive = false
+		c.header.NativeSideways = true
+		c.header.WheelActive = false
 		return false
 	}
-	scrollSt := kit.EnsureScroll(&a.panels.PanelTabScroll)
-	curX, maxX, scrolling := ui.Untrack(scrollSt.X), ui.Untrack(scrollSt.MaxX), ui.Untrack(scrollSt.Scrolling)
-	if a.panels.PanelHeader.NativeSideways || ev.DY == 0 || maxX <= 0.5 {
+	scrollSt := kit.EnsureScroll(&c.tabScroll)
+	curX := ui.Untrack(scrollSt.X)
+	maxX := ui.Untrack(scrollSt.MaxX)
+	scrolling := ui.Untrack(scrollSt.Scrolling)
+	if c.header.NativeSideways || ev.DY == 0 || maxX <= 0.5 {
 		return false
 	}
 	if ev.Mods&ui.Shift != 0 {
-		a.panels.PanelHeader.WheelActive = false
+		c.header.WheelActive = false
 		return false
 	}
 	if ev.Precise || reduced {
-		a.panels.PanelHeader.WheelActive = false
+		c.header.WheelActive = false
 		scrollSt.ScrollTo(min(maxX, max(0, curX+ev.DY)), 0)
 		return true
 	}
 	base := curX
-	if a.panels.PanelHeader.WheelActive && scrolling {
-		curDir := a.panels.PanelHeader.WheelTargetX - curX
+	if c.header.WheelActive && scrolling {
+		curDir := c.header.WheelTargetX - curX
 		if (ev.DY > 0 && curDir >= 0) || (ev.DY < 0 && curDir <= 0) {
-			base = a.panels.PanelHeader.WheelTargetX
+			base = c.header.WheelTargetX
 		}
 	}
 	targetX := min(maxX, max(0, base+ev.DY))
-	a.panels.PanelHeader.WheelTargetX = targetX
-	a.panels.PanelHeader.WheelActive = true
+	c.header.WheelTargetX = targetX
+	c.header.WheelActive = true
 	scrollSt.ScrollTo(targetX, 0, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 	return true
 }
 
 // attachPanelTabEdgeFades 为右侧面板顶栏横向滚动标签条挂载纯 GPU 真 Alpha 左右边缘渐隐（ColorEffect），
-// 零 Element.Mask（杜绝 CPU ClipMask 与 Metal waitLast() 停顿）、不阻断点击/悬停，
-// 在默认 macOS VibrancyHUD 毛玻璃与实底双模式下均平滑羽化最左/最右溢出标签，彻底消除硬切半截字。
-func (a *view) attachPanelTabEdgeFades(scroll ui.Element, scrollSt *ui.ScrollState, wrapSize ui.Reader[ui.Size]) {
+// 零 Element.Mask（杜绝 CPU ClipMask 与 Metal waitLast() 停顿）、不阻断点击/悬停。
+func (c *Controller) attachPanelTabEdgeFades(scroll ui.Element, scrollSt *ui.ScrollState, wrapSize ui.Reader[ui.Size]) {
 	edgefade.Attach(scroll, func() edgefade.Spec {
-		viewW, maxX, curX := wrapSize.Get().Width, scrollSt.MaxX(), scrollSt.X()
+		viewW := wrapSize.Get().Width
+		maxX := scrollSt.MaxX()
+		curX := scrollSt.X()
 		if viewW <= 1 || maxX <= 1 {
 			return edgefade.Spec{}
 		}
@@ -95,11 +99,13 @@ func revealPanelTabInScroll(chip, scroll ui.Element, scrollSt *ui.ScrollState, i
 	if !chip.Valid() || !scroll.Valid() || scrollSt == nil {
 		return false
 	}
-	sr, cr := scroll.Bounds(), chip.Bounds()
+	sr := scroll.Bounds()
+	cr := chip.Bounds()
 	if sr.W <= 1 || cr.W <= 1 {
 		return false
 	}
-	curX, maxX := ui.Untrack(scrollSt.X), ui.Untrack(scrollSt.MaxX)
+	curX := ui.Untrack(scrollSt.X)
+	maxX := ui.Untrack(scrollSt.MaxX)
 	if maxX <= 1 {
 		return true
 	}
@@ -130,8 +136,8 @@ func revealPanelTabInScroll(chip, scroll ui.Element, scrollSt *ui.ScrollState, i
 }
 
 // buildPanelTabChip 对齐旧版 ClosableTab：图标 + 名称（窄面板下非激活标签适度收窄优先保障激活标签完整展示）+ 关闭按钮 + 中键关闭。
-func (a *view) buildPanelTabChip(
-	tab *state.PanelTab,
+func (c *Controller) buildPanelTabChip(
+	ref statewf.PanelTabRef,
 	isCurrent func() bool,
 	initNeedReveal bool,
 	revealSeq ui.Reader[uint64],
@@ -142,39 +148,40 @@ func (a *view) buildPanelTabChip(
 	wrapSize ui.Reader[ui.Size],
 ) {
 	controlCursor := theme.ControlCursor()
-
-	c := currentUIContext()
+	uiCtx := currentUIContext()
 	pal := theme.Reader()
 	msgsFn := func() locales.Messages {
-		if c != nil {
-			return locales.In(c.Locale())
+		if uiCtx != nil {
+			return locales.In(uiCtx.Locale())
 		}
 		return locales.In("")
 	}
 	labelFn := func() string {
-		_ = a.signals.Watch(kit.DomainPanel)
-		_ = a.signals.Watch(kit.DomainPlugins)
-		return a.panelTabLabelFor(tab, msgsFn())
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainPlugins)
+		return c.TabLabelFor(ref, msgsFn())
 	}
 	tooltipFn := func() string {
-		_ = a.signals.Watch(kit.DomainPanel)
-		_ = a.signals.Watch(kit.DomainPlugins)
-		return a.panelTabTooltipFor(tab, msgsFn())
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainPlugins)
+		return c.TabTooltipFor(ref, msgsFn())
 	}
 	unreadFn := func() bool {
-		_ = a.signals.Watch(kit.DomainPanel)
-		_ = a.signals.Watch(kit.DomainPlugins)
-		return a.panelTabUnread(tab, msgsFn())
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainPlugins)
+		return c.panelTabUnread(ref, msgsFn())
 	}
-	tabID := tab.Id
+	tabID := ref.ID
 	chipHoverSig := ui.NewSignal(false)
 
 	chip := ui.Row().Key(fmt.Sprintf("panel-tab-%d", tabID)).Group().Style(
 		s.Height(26), s.NoShrink(true), s.Align(s.Center), s.Padding(0, 2, 0, 0),
 		theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
-			bg, hoverBg := s.Transparent, cur.CardHover.Alpha(0.6)
+			bg := s.Transparent
+			hoverBg := cur.CardHover.Alpha(0.6)
 			if isCurrent() {
-				bg, hoverBg = cur.CardHover, cur.CardHover
+				bg = cur.CardHover
+				hoverBg = cur.CardHover
 			}
 			return s.Of(s.Radius(cur.RBtn), s.Background(bg), s.Hover(s.Background(hoverBg)), theme.HoverAttr(cur.Animating))
 		}),
@@ -188,7 +195,7 @@ func (a *view) buildPanelTabChip(
 		active := isCurrent()
 		seq := revealSeq.Get()
 		cw := chipSize.Get().Width
-		ww, maxX := float32(0), float32(0)
+		var ww, maxX float32
 		if wrapSize != nil {
 			ww = wrapSize.Get().Width
 		}
@@ -224,8 +231,8 @@ func (a *view) buildPanelTabChip(
 				chip.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			}
 		}
-		if c != nil {
-			c.Post(runReveal)
+		if uiCtx != nil {
+			uiCtx.Post(runReveal)
 		} else {
 			runReveal()
 		}
@@ -235,23 +242,23 @@ func (a *view) buildPanelTabChip(
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button == 2 {
-					a.panels.PanelHeader.MiddleDownTabID = tabID
+					c.header.MiddleDownTabID = tabID
 				}
 			case ui.PointerCancel:
-				if a.panels.PanelHeader.MiddleDownTabID == tabID {
-					a.panels.PanelHeader.MiddleDownTabID = 0
+				if c.header.MiddleDownTabID == tabID {
+					c.header.MiddleDownTabID = 0
 				}
 			case ui.PointerRelease:
 				if ev.Button != 2 {
 					return
 				}
-				matched := a.panels.PanelHeader.MiddleDownTabID == tabID
-				a.panels.PanelHeader.MiddleDownTabID = 0
+				matched := c.header.MiddleDownTabID == tabID
+				c.header.MiddleDownTabID = 0
 				r := chip.Bounds()
 				if matched && r.W > 0 && r.H > 0 &&
 					ev.Window.X >= r.X && ev.Window.Y >= r.Y &&
 					ev.Window.X <= r.X+r.W && ev.Window.Y <= r.Y+r.H {
-					a.closePanelTab(tabID)
+					c.Close(tabID, false)
 				}
 			}
 		})
@@ -260,9 +267,14 @@ func (a *view) buildPanelTabChip(
 
 	chip.Children(func() {
 		sel := primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key: fmt.Sprintf("panel-tab-sel-%d", tabID), Role: ui.RoleTab, Label: labelFn,
-			Tooltip: tooltipFn, TooltipPlacement: theme.TooltipBottom, Tone: primitive.ToneBare,
-			OnClick: func() { a.selectPanelTab(tabID) }, ExtraStyle: []s.Attr{
+			Key:              fmt.Sprintf("panel-tab-sel-%d", tabID),
+			Role:             ui.RoleTab,
+			Label:            labelFn,
+			Tooltip:          tooltipFn,
+			TooltipPlacement: theme.TooltipBottom,
+			Tone:             primitive.ToneBare,
+			OnClick:          func() { c.Select(tabID) },
+			ExtraStyle: []s.Attr{
 				s.Height(s.Fill), s.Padding(0, 4, 0, 8), s.Align(s.Center), s.Cursor(controlCursor),
 				theme.StyleOf(pal, func(cur theme.Palette) s.Attr {
 					fg := cur.Icon
@@ -275,7 +287,7 @@ func (a *view) buildPanelTabChip(
 		}).AccessSelected(isCurrent)
 		sel.Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				a.buildPanelTabIconWithBadge(tab, s.Color{}, unreadFn, chipHoverSig)
+				c.buildPanelTabIconWithBadge(ref, s.Color{}, unreadFn, chipHoverSig)
 				ui.Text(labelFn).Style(
 					s.FontSize(13),
 					s.MaxWidth(func() s.Length {
@@ -289,11 +301,12 @@ func (a *view) buildPanelTabChip(
 			})
 		})
 		attachMiddleClose(sel)
-		if tab.Kind == state.PanelTerminal {
-			termTab := tab
+		if ref.Kind == string(state.PanelTerminal) {
 			sel.ContextMenu(func(menu *ui.Menu) {
 				menu.Item(locales.TerminalRenameAction()).OnClick(func() {
-					a.openTerminalRenameDialog(termTab)
+					if c.openTerminalRenameDialog != nil {
+						c.openTerminalRenameDialog(tabID)
+					}
 				})
 			})
 		}
@@ -301,9 +314,13 @@ func (a *view) buildPanelTabChip(
 		closeLabelFn := func() string { return locales.PanelCloseTabLabel(labelFn()) }
 		closeHoverSig := ui.NewSignal(false)
 		closeBtn := primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key: fmt.Sprintf("panel-tab-close-%d", tabID), Label: closeLabelFn, Tooltip: closeLabelFn,
-			TooltipPlacement: theme.TooltipBottom, Tone: primitive.ToneBare,
-			OnHover: closeHoverSig.Set, OnClick: func() { a.closePanelTab(tabID) },
+			Key:              fmt.Sprintf("panel-tab-close-%d", tabID),
+			Label:            closeLabelFn,
+			Tooltip:          closeLabelFn,
+			TooltipPlacement: theme.TooltipBottom,
+			Tone:             primitive.ToneBare,
+			OnHover:          closeHoverSig.Set,
+			OnClick:          func() { c.Close(tabID, false) },
 			ExtraStyle: []s.Attr{
 				s.Width(16), s.Height(16), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center), s.Cursor(controlCursor),

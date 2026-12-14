@@ -193,9 +193,8 @@ func TestRequirement010PlanDoneAutoHidesZeroDockHeightAndNoRightPanelLink(t *tes
 		t.Fatalf("PhaseDone 退场完成后底部停靠区高度必须精准回落到纯输入框 %.1f（零空白占位/零多余 gap），实际=%.1f",
 			composerBaseH, dockDoneH)
 	}
-	if a.Panels.PanelOpen || a.FindPanelTabByKind(state.PanelPlan) != nil {
-		t.Fatalf("全流程绝不应打开右侧计划栏：open=%v tab=%+v",
-			a.Panels.PanelOpen, a.FindPanelTabByKind(state.PanelPlan))
+	if openPanelCalls != 2 {
+		t.Fatalf("PhaseDone 自动退场期间绝不应额外触发右侧计划栏：openPanelCalls=%d", openPanelCalls)
 	}
 	assertCleanReactive(t, tt)
 }

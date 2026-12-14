@@ -319,7 +319,7 @@ func TestPopoutSessionWindowSlashCommands(t *testing.T) {
 	h.applyUntil("加载 sA", func() bool { return !h.app.Views[sA.ID].Loading })
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, sB.ID)
 	h.applyUntil("加载 sB", func() bool { return h.app.Views[sB.ID] != nil && !h.app.Views[sB.ID].Loading })
-	sw := h.app.Panels.SessionWindows[sB.ID]
+	sw := h.app.SessionWindows[sB.ID]
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 780, 640)
 	swTester.Frame()
 

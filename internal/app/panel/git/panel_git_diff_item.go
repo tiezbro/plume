@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
@@ -24,7 +23,7 @@ import (
 // gitDiffFileItemSpec 描述改动、历史提交与分支对比共用的文件行渲染参数。
 type gitDiffFileItemSpec struct {
 	tabID        int
-	st           *state.GitPanelState
+	st           *TabState
 	item         gitutil.DiffItem
 	openFn       func() bool
 	indent       float32
@@ -38,7 +37,7 @@ type gitDiffFileItemSpec struct {
 // gitDiffTreeSpec 描述目录树递归渲染参数。
 type gitDiffTreeSpec struct {
 	tabID       int
-	st          *state.GitPanelState
+	st          *TabState
 	scopeKey    string
 	nodes       []*gitutil.TreeNode
 	depth       int
@@ -234,7 +233,7 @@ type gitDiffSyncKey struct {
 	settingsRev, pRev uint64
 }
 
-func buildGitDiffBodyKey(e *state.GitDiffEntry) gitDiffBodyKey {
+func buildGitDiffBodyKey(e *DiffEntry) gitDiffBodyKey {
 	switch {
 	case e == nil || e.Loading:
 		return gitDiffBodyKey{kind: 0}
@@ -253,7 +252,7 @@ func buildGitDiffBodyKey(e *state.GitDiffEntry) gitDiffBodyKey {
 	}
 }
 
-func (a *view) buildGitDiffFileBody(tabID int, st *state.GitPanelState, item gitutil.DiffItem, canSplitFn func() bool, commentable bool) {
+func (a *view) buildGitDiffFileBody(tabID int, st *TabState, item gitutil.DiffItem, canSplitFn func() bool, commentable bool) {
 	c, pal := ui.Current(), theme.Reader()
 	panelRev, settingsRev := a.signals.Signal(kit.DomainPanel), a.signals.Signal(kit.DomainSettings)
 	bodyKeyMemo := ui.NewMemo(watchRev(panelRev, func() gitDiffBodyKey {
@@ -345,7 +344,7 @@ func (a *view) buildGitDiffFileBody(tabID int, st *state.GitPanelState, item git
 	})
 }
 
-func (a *view) buildGitImageDiffBody(tabID int, item gitutil.DiffItem, entry *state.GitDiffEntry) {
+func (a *view) buildGitImageDiffBody(tabID int, item gitutil.DiffItem, entry *DiffEntry) {
 	c, pal := ui.Current(), theme.Reader()
 	if entry.ImageTooLarge && entry.OldImage == nil && entry.NewImage == nil {
 		ui.Box().Style(s.Width(s.Fill), s.Padding(14, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {

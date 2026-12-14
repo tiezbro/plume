@@ -7,12 +7,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
 )
 
-func cancelDragHoverTimer(st *state.FilesPanelState) {
+func cancelDragHoverTimer(st *TabState) {
 	if st == nil || st.DragHoverCancel == nil {
 		return
 	}
@@ -21,7 +19,11 @@ func cancelDragHoverTimer(st *state.FilesPanelState) {
 	cancel()
 }
 
-func ResetFilesDragState(st *state.FilesPanelState) {
+// ResetFilesDragState 重置指定文件树运行态的拖拽路径、位移与悬停展开定时器。
+func ResetFilesDragState(st *TabState) {
+	if st == nil {
+		return
+	}
 	cancelDragHoverTimer(st)
 	st.DragActivePath = ""
 	st.DragDeltaX = 0
@@ -31,6 +33,7 @@ func ResetFilesDragState(st *state.FilesPanelState) {
 	st.DragHoverSince = time.Time{}
 }
 
+// FileTreeDragSample 描述单次文件树指针拖拽采样状态，供指针事件与单元测试共用。
 type FileTreeDragSample struct {
 	ActiveRendered bool
 	Held           bool
@@ -43,7 +46,7 @@ type FileTreeDragSample struct {
 // bindFileTreeRowDrag 在 MyGo 1.0 Retained 行元素上监听指针按压、拖动与释放，
 // 累计位移达到 6px 后激活树内拖拽并在松手时统一委托 finalizeFileTreeDrag 执行移动/复制。
 func (a *view) bindFileTreeRowDrag(
-	st *state.FilesPanelState,
+	st *TabState,
 	rowsFn func() []FlatFileRow,
 	rowEls map[string]ui.Element,
 	nodePath string,
@@ -122,14 +125,17 @@ func (a *view) bindFileTreeRowDrag(
 }
 
 // finalizeFileTreeDrag 根据全量行包围盒统一判定上下任意方向落点目录、悬停展开与松手移动/复制。
-func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRow, frameRects map[string]ui.Rect, sample FileTreeDragSample) {
+func (a *view) finalizeFileTreeDrag(st *TabState, rows []FlatFileRow, frameRects map[string]ui.Rect, sample FileTreeDragSample) {
+	if st == nil {
+		return
+	}
 	st.DragRowRects = frameRects
 	if st.DragActivePath == "" {
 		return
 	}
 	if !sample.ActiveRendered || sample.Canceled {
 		ResetFilesDragState(st)
-		a.signals.Notify(kit.DomainPanel)
+		a.notifyPanel()
 		return
 	}
 	c := currentUIContext()
@@ -141,7 +147,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 		if len(st.DragSourcePaths) == 0 {
 			return
 		}
-		var hitNode *state.FileTreeNode
+		var hitNode *FileTreeNode
 		for _, r := range rows {
 			if r.Node == nil {
 				continue
@@ -161,7 +167,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 				cancelDragHoverTimer(st)
 				st.DragHoverDir = dstDir
 				st.DragHoverSince = now
-				a.signals.Notify(kit.DomainPanel)
+				a.notifyPanel()
 				if hitNode.IsDir && !hitNode.Open && c != nil {
 					targetDir := dstDir
 					st.DragHoverCancel = c.After(600*time.Millisecond, func() {
@@ -172,7 +178,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 							if !dirNode.Loaded && !dirNode.Loading {
 								a.loadFileTreeDir(st, dirNode, nil)
 							}
-							a.signals.Notify(kit.DomainPanel)
+							a.notifyPanel()
 						}
 					})
 				}
@@ -182,13 +188,13 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 				if !hitNode.Loaded && !hitNode.Loading {
 					a.loadFileTreeDir(st, hitNode, nil)
 				}
-				a.signals.Notify(kit.DomainPanel)
+				a.notifyPanel()
 			}
 		} else if st.DragHoverDir != "" {
 			cancelDragHoverTimer(st)
 			st.DragHoverDir = ""
 			st.DragHoverSince = time.Time{}
-			a.signals.Notify(kit.DomainPanel)
+			a.notifyPanel()
 		}
 		return
 	}
@@ -196,7 +202,7 @@ func (a *view) finalizeFileTreeDrag(st *state.FilesPanelState, rows []FlatFileRo
 	dstDir := st.DragHoverDir
 	cut := sample.Mods&ui.Alt == 0
 	ResetFilesDragState(st)
-	a.signals.Notify(kit.DomainPanel)
+	a.notifyPanel()
 	if sample.Ended && len(srcs) > 0 && dstDir != "" {
 		a.moveOrCopyFilePaths(st, srcs, dstDir, cut, false)
 	}

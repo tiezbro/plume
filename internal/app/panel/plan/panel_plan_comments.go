@@ -22,7 +22,7 @@ import (
 )
 
 func (a *view) buildPlanReviewCommentBar(
-	tab *state.PanelTab,
+	tabID int,
 	revTick func() uint64,
 	selectedQuote, quoteInput, noteInput *ui.Signal[string],
 	bump func(),
@@ -31,11 +31,10 @@ func (a *view) buildPlanReviewCommentBar(
 	ink := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
-	tabID := tab.Id
 	cmScroll := ui.NewScrollState()
 
-	currentReview := func() (*statewf.PlanPanelState, *statewf.PlanReviewState) {
-		st := tab.Plan
+	currentReview := func() (*TabState, *statewf.PlanReviewState) {
+		st := a.host.tabState(tabID)
 		if st == nil {
 			return nil, nil
 		}
@@ -213,8 +212,8 @@ func (a *view) buildPlanReviewCommentBar(
 					Label(ph).
 					Style(s.Width(s.Fill), s.FontSize(12), s.TextColor(ink), s.PlaceholderColor(inkFaint)).
 					ContextMenu(func(menu *ui.Menu) { menu.EditItems() })
-				if tab.Plan != nil {
-					inp.Ref(&tab.Plan.CommentInputHandle)
+				if st := a.host.tabState(tabID); st != nil {
+					inp.Ref(&st.CommentInputHandle)
 				}
 			})
 			noteBlank := ui.NewMemo(func() bool { return strings.TrimSpace(noteInput.Get()) == "" })

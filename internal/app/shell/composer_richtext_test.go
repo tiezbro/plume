@@ -464,7 +464,7 @@ func TestComposerRichTextDraftHistoryAndPopoutSync(t *testing.T) {
 
 	// 3. 独立会话窗与主窗双向同步富文本草稿，并在独立窗按 Enter 正常发送。
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s1.ID)
-	sw := h.app.Panels.SessionWindows[s1.ID]
+	sw := h.app.SessionWindows[s1.ID]
 	if sw == nil {
 		t.Fatal("应已创建 s1 独立会话窗")
 	}

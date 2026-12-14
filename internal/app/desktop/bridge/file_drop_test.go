@@ -32,7 +32,15 @@ func TestQuotePathsForShellPOSIXAndWindows(t *testing.T) {
 
 func TestDispatchFileDropRoutesByRectAndModals(t *testing.T) {
 	a := &state.App{}
+	var droppedToFiles []string
 	h := &deskbridge.Host{
+		ActivePanelDropTarget: func() (bool, ui.Rect, state.PanelTabKind, int) {
+			return true, ui.Rect{X: 600, Y: 40, W: 400, H: 600}, state.PanelFiles, 1
+		},
+		HandleFilesExternalDrop: func(paths []string) bool {
+			droppedToFiles = append([]string(nil), paths...)
+			return true
+		},
 		AttachFilePaths: func(_ *state.ChatPane, paths []string) {
 			for _, p := range paths {
 				a.Composer.Attachments = append(a.Composer.Attachments, state.PendingAttachment{Name: filepath.Base(p)})
@@ -43,20 +51,6 @@ func TestDispatchFileDropRoutesByRectAndModals(t *testing.T) {
 	if err := os.WriteFile(tmpFile, []byte("hello"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	var droppedToFiles []string
-	a.Panels.FilesDropHandler = func(_ *state.FilesPanelState, paths []string) bool {
-		droppedToFiles = append([]string(nil), paths...)
-		return true
-	}
-	a.Panels.PanelOpen = true
-	a.Panels.PanelRect = ui.Rect{X: 600, Y: 40, W: 400, H: 600}
-	a.Panels.PanelTabs = []*state.PanelTab{{
-		Id:    1,
-		Kind:  state.PanelFiles,
-		Files: &state.FilesPanelState{RootPath: t.TempDir()},
-	}}
-	a.Panels.ActivePanelTabID = 1
 
 	// 1. 落点在打开的文件面板内：交给文件树处理器，不加入输入框附件。
 	deskbridge.DispatchFileDrop(a, h, []string{tmpFile}, 720, 200)

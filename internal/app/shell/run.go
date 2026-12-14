@@ -37,10 +37,10 @@ import (
 	"plume/internal/plugin/runtime"
 
 	deskmedia "plume/internal/app/desktop/media"
-	deskwin "plume/internal/app/desktop/windows"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 )
 
 // Run 启动 Plume 桌面端主进程：完成单实例检测、数据目录与偏好加载、SQLite 会话库打开、
@@ -250,7 +250,7 @@ func Run() {
 				win.SetVibrancy(mygo.VibrancyNone)
 			}
 		}
-		deskwin.RestoreSessionPanelState(&a.App, &a.desktop.windows, "")
+		a.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID})
 		_ = deskbridge.SetupDesktopBridge(win, &a.App, &a.desktop.bridge, pluginRT, deepLinks)
 		deskmedia.GarbageCollectMediaAsync(&a.App)
 		deskmedia.PruneOrphanScratchAsync(&a.App)

@@ -21,11 +21,25 @@ func pendingTicketEntryCount(a *App) int {
 	return len(a.toastOwners.pending)
 }
 
+type testPanelToastOwner struct {
+	id            int
+	closing       bool
+	pendingToasts []ui.Toast
+}
+
+func enqueueTestPanelOwnerToast(a *App, pw *testPanelToastOwner, t ui.Toast) {
+	if pw == nil || pw.closing {
+		a.EnqueueToast(t)
+		return
+	}
+	a.enqueueToastInto(&pw.pendingToasts, a.toastOwnerFor(pw), t, nil)
+}
+
 func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 	t.Run("先关后卸_会话窗与面板窗均释放且拦截过期OnClose", func(t *testing.T) {
 		a := &App{}
 		sw := &SessionPopoutWindow{SessionID: "sess-close-first"}
-		pw := &PanelPopoutWindow{Id: 1}
+		pw := &testPanelToastOwner{id: 1}
 
 		swClosedFired := 0
 		pwClosedFired := 0
@@ -37,7 +51,7 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 		}, 320, 200)
 		pwTester := ui.NewTester(func() {
 			c := ui.Current()
-			a.MountPendingToastConsumer(c, pw, &pw.PendingToasts, nil)
+			a.MountPendingToastConsumer(c, pw, &pw.pendingToasts, nil)
 		}, 320, 200)
 		swTester.Frame()
 		pwTester.Frame()
@@ -48,13 +62,13 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			Title:   "会话已投递",
 			OnClose: func() { swClosedFired++ },
 		})
-		a.EnqueuePanelWindowToast(pw, ui.Toast{
+		enqueueTestPanelOwnerToast(a, pw, ui.Toast{
 			ID:      "pw-delivered",
 			Title:   "面板已投递",
 			OnClose: func() { pwClosedFired++ },
 		})
 		swCloseFn = sw.PendingToasts[0].OnClose
-		pwCloseFn = pw.PendingToasts[0].OnClose
+		pwCloseFn = pw.pendingToasts[0].OnClose
 		swTester.Frame()
 		swTester.Frame()
 		pwTester.Frame()
@@ -66,11 +80,11 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 
 		// 再各入队一条尚未被副窗消费的 Toast，然后先关闭再卸载 UI。
 		a.EnqueueSessionWindowToast(sw, ui.Toast{ID: "sw-handoff", Title: "会话待迁移"})
-		a.EnqueuePanelWindowToast(pw, ui.Toast{ID: "pw-handoff", Title: "面板待迁移"})
+		enqueueTestPanelOwnerToast(a, pw, ui.Toast{ID: "pw-handoff", Title: "面板待迁移"})
 		sw.Closing = true
-		pw.Closing = true
+		pw.closing = true
 		a.DrainPopoutToasts(sw, &sw.PendingToasts)
-		a.DrainPopoutToasts(pw, &pw.PendingToasts)
+		a.DrainPopoutToasts(pw, &pw.pendingToasts)
 
 		// 卸载两副窗后，popouts 表项必须彻底清零，不能残留任何强引用。
 		swTester.Close()
@@ -101,7 +115,7 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 	t.Run("先卸后关_会话窗与面板窗均释放且拦截过期OnClose", func(t *testing.T) {
 		a := &App{}
 		sw := &SessionPopoutWindow{SessionID: "sess-unmount-first"}
-		pw := &PanelPopoutWindow{Id: 2}
+		pw := &testPanelToastOwner{id: 2}
 
 		swClosedFired := 0
 		pwClosedFired := 0
@@ -110,7 +124,7 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			a.MountPendingToastConsumer(ui.Current(), sw, &sw.PendingToasts, nil)
 		}, 320, 200)
 		pwTester := ui.NewTester(func() {
-			a.MountPendingToastConsumer(ui.Current(), pw, &pw.PendingToasts, nil)
+			a.MountPendingToastConsumer(ui.Current(), pw, &pw.pendingToasts, nil)
 		}, 320, 200)
 		swTester.Frame()
 		pwTester.Frame()
@@ -120,13 +134,13 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			Title:   "先卸会话提示",
 			OnClose: func() { swClosedFired++ },
 		})
-		a.EnqueuePanelWindowToast(pw, ui.Toast{
+		enqueueTestPanelOwnerToast(a, pw, ui.Toast{
 			ID:      "pw-uf",
 			Title:   "先卸面板提示",
 			OnClose: func() { pwClosedFired++ },
 		})
 		swCloseFn := sw.PendingToasts[0].OnClose
-		pwCloseFn := pw.PendingToasts[0].OnClose
+		pwCloseFn := pw.pendingToasts[0].OnClose
 		swTester.Frame()
 		swTester.Frame()
 		pwTester.Frame()
@@ -136,9 +150,9 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 		swTester.Close()
 		pwTester.Close()
 		sw.Closing = true
-		pw.Closing = true
+		pw.closing = true
 		a.DrainPopoutToasts(sw, &sw.PendingToasts)
-		a.DrainPopoutToasts(pw, &pw.PendingToasts)
+		a.DrainPopoutToasts(pw, &pw.pendingToasts)
 
 		if got := popoutOwnerEntryCount(a); got != 0 {
 			t.Fatalf("先卸后关后 toastOwners.popouts 必须立即清空，got=%d", got)
@@ -158,9 +172,9 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 	t.Run("未挂载即关_含入队与零入队均不残留表项", func(t *testing.T) {
 		a := &App{}
 		swQueued := &SessionPopoutWindow{SessionID: "sess-unmounted-queued"}
-		pwQueued := &PanelPopoutWindow{Id: 3}
+		pwQueued := &testPanelToastOwner{id: 3}
 		swEmpty := &SessionPopoutWindow{SessionID: "sess-unmounted-empty"}
-		pwEmpty := &PanelPopoutWindow{Id: 4}
+		pwEmpty := &testPanelToastOwner{id: 4}
 
 		// 未挂载前先入队再关闭：回投主窗并删除 popouts 表项。
 		handoffFired := 0
@@ -169,20 +183,20 @@ func TestT1ToastPopoutOwnerGCReleasesEntriesAcrossAllCloseOrders(t *testing.T) {
 			Title:   "未挂载会话提示",
 			OnClose: func() { handoffFired++ },
 		})
-		a.EnqueuePanelWindowToast(pwQueued, ui.Toast{
+		enqueueTestPanelOwnerToast(a, pwQueued, ui.Toast{
 			ID:    "uq-p",
 			Title: "未挂载面板提示",
 		})
 		swQueued.Closing = true
-		pwQueued.Closing = true
+		pwQueued.closing = true
 		a.DrainPopoutToasts(swQueued, &swQueued.PendingToasts)
-		a.DrainPopoutToasts(pwQueued, &pwQueued.PendingToasts)
+		a.DrainPopoutToasts(pwQueued, &pwQueued.pendingToasts)
 
 		// 从未挂载且从未入队 Toast 直接关闭：不得向 popouts 写入死条目。
 		swEmpty.Closing = true
-		pwEmpty.Closing = true
+		pwEmpty.closing = true
 		a.DrainPopoutToasts(swEmpty, &swEmpty.PendingToasts)
-		a.DrainPopoutToasts(pwEmpty, &pwEmpty.PendingToasts)
+		a.DrainPopoutToasts(pwEmpty, &pwEmpty.pendingToasts)
 
 		if got := popoutOwnerEntryCount(a); got != 0 {
 			t.Fatalf("未挂载即关（含入队与零入队）后 toastOwners.popouts 必须为 0，got=%d", got)

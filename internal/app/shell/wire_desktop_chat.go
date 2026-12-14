@@ -50,7 +50,7 @@ import (
 
 func (a *app) wireChatHosts() {
 	s := &a.App
-	notifyPopout := bind0(s, deskwin.NotifyPopoutWindows)
+	notifyPopout := func() { deskwin.NotifyPopoutWindowsWithHost(s, &a.desktop.windows) }
 	openFilePreview := func(path string) { panelpreview.OpenFilePreview(s, &a.panels.preview, path) }
 	openFilePreviewAtLine := func(filePath string, line int) {
 		panelpreview.OpenFilePreviewAtLine(s, &a.panels.preview, filePath, line)
@@ -141,8 +141,9 @@ func (a *app) wireChatHosts() {
 		OpenReviewPanel: func(sid, cwd, turnKey, title, singleFile string, sum filechanges.Summary) {
 			panelpreview.OpenReviewPanel(s, &a.panels.preview, sid, cwd, turnKey, title, singleFile, sum)
 		},
-		OpenSession:      a.sessions.OpenSession,
-		PlumeEditorTheme: bind2R(s, chatmd.PlumeEditorTheme),
+		SyncDeliveryReviewSummary: a.syncDeliveryReviewSummary,
+		OpenSession:               a.sessions.OpenSession,
+		PlumeEditorTheme:          bind2R(s, chatmd.PlumeEditorTheme),
 		RequestDeliveryUndo: func(sid, cwd, turnKey, singlePath string, changeIDs []string) {
 			turnhost.RequestDeliveryUndo(s, sid, cwd, turnKey, singlePath, changeIDs)
 		},
@@ -170,7 +171,7 @@ func (a *app) wireChatHosts() {
 		OpenPlanPanel:           a.openPlanPanel,
 		OpenSession:             a.sessions.OpenSession,
 		OpenTasksPanel:          func(id string) { panelframe.OpenTasksPanel(s, &a.panels.frame, id) },
-		PanelFocusWithin:        func() bool { return panelframe.PanelFocusWithin(s) },
+		PanelFocusWithin:        func() bool { return panelframe.PanelFocusWithin(s, &a.panels.frame) },
 		RefreshProjectConfigFor: func(cwd string) { sidebarproj.RefreshProjectConfigFor(s, &a.sidebar.projects, cwd) },
 		ResolveAskUser:          func(id string, reply statewf.AskUserReply) { turnhost.ResolveAskUser(s, &a.turnHost, id, reply) },
 		ResolvePlanApproval:     func(id string, reply statewf.PlanReply) { turnhost.ResolvePlanApproval(s, &a.turnHost, id, reply) },
@@ -623,9 +624,12 @@ func (a *app) onCollabSubsessionPluginDisabled(pluginID string) {
 		return
 	}
 	a.RT.Dispatch(func() {
-		for _, tab := range slices.Clone(a.Panels.PanelTabs) {
-			if tab != nil && tab.Kind == kind {
-				panelframe.ForceClosePanelTab(&a.App, &a.panels.frame, tab.Id)
+		for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
+			panelframe.ForceClosePanelTab(&a.App, &a.panels.frame, id)
+		}
+		for _, ref := range deskwin.PopoutTabRefs(&a.desktop.windows) {
+			if ref.Kind == string(kind) {
+				a.panelCtrl.Close(ref.ID, true)
 			}
 		}
 		a.Signals.Notify(kit.DomainPanel, kit.DomainLayout, kit.DomainPlugins)

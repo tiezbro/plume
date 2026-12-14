@@ -15,6 +15,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -36,7 +37,7 @@ func TestComputeImageFitScale(t *testing.T) {
 }
 
 func TestZoomImageAtPointerCenterClampingAndHugePoster(t *testing.T) {
-	iv := &state.PreviewImageViewState{FittedScale: 0.25, LastViewW: 800, LastViewH: 600}
+	iv := &ImageViewState{FittedScale: 0.25, LastViewW: 800, LastViewH: 600}
 	viewW, viewH := float32(800), float32(600)
 	ptrX, ptrY := float32(620), float32(180)
 	imgW, imgH := 3200, 2400
@@ -86,7 +87,7 @@ func TestZoomImageAtPointerCenterClampingAndHugePoster(t *testing.T) {
 	}
 
 	// 5. 超大海报（FittedScale < 0.05）：缩小绝不反向放大，双击精准到 100%。
-	poster := &state.PreviewImageViewState{FittedScale: 0.03, LastViewW: 500, LastViewH: 400}
+	poster := &ImageViewState{FittedScale: 0.03, LastViewW: 500, LastViewH: 400}
 	zoomImageAt(poster, 1.0/1.4, 500, 400, 250, 200, true, true, 16000, 10000)
 	if poster.HasCustomScale && poster.Scale > 0.0301 {
 		t.Fatalf("超大海报缩小操作绝不能反向放大至 0.05，got=%v", poster.Scale)
@@ -127,7 +128,7 @@ func TestComputeVisibleImageDrawClipsHighZoomAndGuardsNaN(t *testing.T) {
 }
 
 func TestHandleImageViewportInputGesturesPanGuardsAndTripleClick(t *testing.T) {
-	iv := &state.PreviewImageViewState{
+	iv := &ImageViewState{
 		FittedScale: 0.25,
 		LastViewW:   800,
 		LastViewH:   600,
@@ -191,23 +192,21 @@ func TestBuildImagePreviewPaneRenderAndInteractions(t *testing.T) {
 	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1200, 800)))
 	a := &state.App{}
 	h := &Host{}
-	tab := &state.PanelTab{
-		Id:   1,
-		Kind: state.PanelPreview,
-		Preview: &state.PreviewPanelState{
-			Path:   "/tmp/photo.png",
-			Mode:   state.PreviewImage,
-			Bitmap: bmp,
-			ImgW:   1200,
-			ImgH:   800,
-		},
+	st := &TabState{
+		Path:   "/tmp/photo.png",
+		Mode:   ModeImage,
+		Bitmap: bmp,
+		ImgW:   1200,
+		ImgH:   800,
 	}
+	h.setTabState(1, st)
+	ref := statewf.PanelTabRef{ID: 1, Kind: string(state.PanelPreview)}
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			BuildPreviewPane(a, h, tab)
+			BuildPreviewPane(a, h, ref)
 		})
 	}, 640, 440)
 	tester.SetLocale("zh-Hans")
@@ -217,7 +216,7 @@ func TestBuildImagePreviewPaneRenderAndInteractions(t *testing.T) {
 		t.Fatalf("图片预览底栏应展示分辨率，texts=%v", tester.Texts())
 	}
 	tester.Wheel(ui.Point{X: 320, Y: 200}, 0, -160, true, 0)
-	if !tab.Preview.ImgView.HasCustomScale {
+	if !st.ImgView.HasCustomScale {
 		t.Fatal("滚轮缩放后应进入自定义缩放态")
 	}
 	tester.Pinch(ui.Point{X: 320, Y: 200}, 1.25)
@@ -249,13 +248,13 @@ func TestLoadImagePreviewSVGAVIFAndICO(t *testing.T) {
 		t.Fatal(err)
 	}
 	zeroRes := loadImagePreviewWith(context.Background(), zeroSVGPath, int64(len(zeroSVG)), false, nil)
-	if zeroRes.SVG != nil || zeroRes.FallbackReason != state.PreviewFallbackImageDecodeFailed {
+	if zeroRes.SVG != nil || zeroRes.FallbackReason != FallbackImageDecodeFailed {
 		t.Fatalf("0 尺寸 SVG 无 sips 时应返回 ImageDecodeFailed，got=%+v", zeroRes)
 	}
 
 	// 3. 超过 4 MiB 的 SVG 归类为 ImageTooLarge。
 	tooBigSVG := loadImagePreviewWith(context.Background(), svgPath, previewSVGMaxBytes+1, false, nil)
-	if tooBigSVG.SVG != nil || tooBigSVG.FallbackReason != state.PreviewFallbackImageTooLarge {
+	if tooBigSVG.SVG != nil || tooBigSVG.FallbackReason != FallbackImageTooLarge {
 		t.Fatalf("超限 SVG 应归类为 ImageTooLarge，got=%+v", tooBigSVG)
 	}
 
@@ -265,7 +264,7 @@ func TestLoadImagePreviewSVGAVIFAndICO(t *testing.T) {
 		t.Fatal(err)
 	}
 	badRes := loadImagePreviewWith(context.Background(), badSVGPath, 8, false, nil)
-	if badRes.SVG != nil || badRes.Bitmap != nil || badRes.FallbackReason != state.PreviewFallbackImageDecodeFailed {
+	if badRes.SVG != nil || badRes.Bitmap != nil || badRes.FallbackReason != FallbackImageDecodeFailed {
 		t.Fatalf("损坏 SVG 应归类为 ImageDecodeFailed，got=%+v", badRes)
 	}
 
@@ -285,7 +284,7 @@ func TestLoadImagePreviewSVGAVIFAndICO(t *testing.T) {
 			t.Fatalf("%s 在 allowSIPS=true 时应经 sips 解码为 64x64，called=%v res=%+v", ext, sipsCalled, okRes)
 		}
 		noSips := loadImagePreviewWith(context.Background(), p, 10, false, nil)
-		if noSips.Bitmap != nil || noSips.FallbackReason != state.PreviewFallbackImageDecodeFailed {
+		if noSips.Bitmap != nil || noSips.FallbackReason != FallbackImageDecodeFailed {
 			t.Fatalf("%s 在非 macOS 下应回落 ImageDecodeFailed，got=%+v", ext, noSips)
 		}
 	}

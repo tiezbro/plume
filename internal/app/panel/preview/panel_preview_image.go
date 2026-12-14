@@ -24,7 +24,6 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 )
 
@@ -47,7 +46,7 @@ type imagePreviewResult struct {
 	ImgW           int
 	ImgH           int
 	ImgScaled      bool
-	FallbackReason state.PreviewFallbackReason
+	FallbackReason FallbackReason
 	Canceled       bool
 }
 
@@ -123,7 +122,7 @@ func loadImagePreviewWith(
 		hardMaxBytes = previewImageMacOSMaxBytes
 	}
 	if size > hardMaxBytes {
-		return imagePreviewResult{FallbackReason: state.PreviewFallbackImageTooLarge}
+		return imagePreviewResult{FallbackReason: FallbackImageTooLarge}
 	}
 
 	// AVIF / ICO 无纯 Go 解码器，跳过 Go 通道直接走平台 sips 转 PNG 解码。
@@ -163,9 +162,9 @@ func loadImagePreviewWith(
 		decodeAttempted = true
 		bmp = decodeImageFileScaled(filePath, previewImageMaxSide)
 	default:
-		reason := state.PreviewFallbackImageTooLarge
+		reason := FallbackImageTooLarge
 		if needsNative {
-			reason = state.PreviewFallbackImageDecodeFailed
+			reason = FallbackImageDecodeFailed
 		}
 		return imagePreviewResult{
 			ImgW:           origW,
@@ -178,9 +177,9 @@ func loadImagePreviewWith(
 		return imagePreviewResult{Canceled: true}
 	}
 	if bmp == nil {
-		reason := state.PreviewFallbackImageDecodeFailed
+		reason := FallbackImageDecodeFailed
 		if !needsNative && (!decodeAttempted || (hasDim && (size > previewImageGoMaxBytes || pixelsTooLargeForGo))) {
-			reason = state.PreviewFallbackImageTooLarge
+			reason = FallbackImageTooLarge
 		}
 		return imagePreviewResult{
 			ImgW:           origW,
@@ -207,17 +206,17 @@ func loadSVGPreviewWith(
 	sipsFn func(context.Context, string, int) *ui.Bitmap,
 ) imagePreviewResult {
 	if size > previewSVGMaxBytes {
-		return imagePreviewResult{FallbackReason: state.PreviewFallbackImageTooLarge}
+		return imagePreviewResult{FallbackReason: FallbackImageTooLarge}
 	}
 	raw, err := readFileLimited(filePath, previewSVGMaxBytes+1)
 	if ctx != nil && ctx.Err() != nil {
 		return imagePreviewResult{Canceled: true}
 	}
 	if err != nil {
-		return imagePreviewResult{FallbackReason: state.PreviewFallbackImageDecodeFailed}
+		return imagePreviewResult{FallbackReason: FallbackImageDecodeFailed}
 	}
 	if int64(len(raw)) > previewSVGMaxBytes {
-		return imagePreviewResult{FallbackReason: state.PreviewFallbackImageTooLarge}
+		return imagePreviewResult{FallbackReason: FallbackImageTooLarge}
 	}
 	if parsed, parseErr := ui.ParseSVG(raw); parseErr == nil && parsed != nil && len(parsed.Unsupported()) == 0 {
 		sw, sh := parsed.Size()
@@ -250,7 +249,7 @@ func loadSVGPreviewWith(
 			return imagePreviewResult{Bitmap: bmp, ImgW: bw, ImgH: bh}
 		}
 	}
-	return imagePreviewResult{FallbackReason: state.PreviewFallbackImageDecodeFailed}
+	return imagePreviewResult{FallbackReason: FallbackImageDecodeFailed}
 }
 
 func svgFallbackRasterDims(w, h int) (rw, rh int) {
@@ -269,12 +268,16 @@ func svgFallbackRasterDims(w, h int) (rw, rh int) {
 	return max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale)))
 }
 
-func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
+func (a *view) maybeStartPixelatedDecode(st *TabState) {
 	if st == nil || st.ImgScaled || st.Bitmap == nil || st.ImgView.SVG != nil ||
 		st.ImgView.PixelatedBmp != nil || st.ImgView.PixelatedTried || st.Path == "" {
 		return
 	}
-	if int64(st.ImgW)*int64(st.ImgH) > imagePixelatedMaxPix || !a.rt.HasDispatch() {
+	if int64(st.ImgW)*int64(st.ImgH) > imagePixelatedMaxPix {
+		return
+	}
+	update := a.rt.DispatchFn()
+	if update == nil {
 		return
 	}
 	st.ImgView.PixelatedTried = true
@@ -286,7 +289,6 @@ func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	update := a.rt.Dispatch
 	go func() {
 		if parentCtx.Err() != nil {
 			return
@@ -312,14 +314,12 @@ func (a *view) maybeStartPixelatedDecode(st *state.PreviewPanelState) {
 		}
 		bmp.Pixelated()
 		update(func() {
-			if st.LoadGen != gen || st.Mode != state.PreviewImage {
+			if st.LoadGen != gen || st.Mode != ModeImage {
 				return
 			}
 			st.ImgView.PixelatedBmp = bmp
 			a.signals.Notify(kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			a.notifyPopoutWindows()
 		})
 	}()
 }

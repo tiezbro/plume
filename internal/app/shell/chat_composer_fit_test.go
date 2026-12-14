@@ -93,7 +93,7 @@ func TestComposerToolbarFitPreventsSendOverflow(t *testing.T) {
 	// 场景 1：打开侧栏 + 右侧面板，窗口 980px（并排下对话列压至最小宽 ~424px），触发 Level 1 退让：
 	// 权限签收起文字仅留 28×28 图标按钮、模型名保有可读宽度、发送按钮绝不溢出卡片右边界。
 	h.app.SidebarOpen = true
-	h.app.Panels.PanelOpen = true
+	h.setPanelOpen(true)
 	h.app.Prefs.PanelWidth = 300
 	h.tester.Resize(980, 760)
 	h.settle()
@@ -131,7 +131,7 @@ func TestComposerToolbarFitPreventsSendOverflow(t *testing.T) {
 
 	// 场景 2：极窄单列 350px 下触发 Level 2 退让：收起上下文圆环，权限保持纯图标，发送按钮绝不越界。
 	h.app.SidebarOpen = false
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.tester.Resize(350, 760)
 	h.settle()
 
@@ -155,7 +155,7 @@ func TestComposerToolbarFitPreventsSendOverflow(t *testing.T) {
 	}
 
 	// 场景 3：窗口拉宽到 1440px 并收起面板，退让级别自动恢复到全量展示。
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.tester.Resize(1440, 760)
 	h.settle()
 

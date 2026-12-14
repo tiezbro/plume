@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	chattools "plume/internal/app/chat/tools"
 	deskmedia "plume/internal/app/desktop/media"
+	deskwin "plume/internal/app/desktop/windows"
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -230,9 +232,9 @@ func TestWave4PlanAutoOpenHandoffModelAndCleanup(t *testing.T) {
 		st := h.app.AgentRuntime.Workflow.Plans.Get(sess.ID)
 		return st != nil && st.Plan != nil && st.Plan.Phase == workflow.PhaseDraft && st.RequestID == "plan-auto-1"
 	})
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if tab, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatalf("#010-D 计划草案到达时绝不应自动展开右侧计划面板：open=%v tab=%+v",
-			h.app.Panels.PanelOpen, h.app.FindPanelTabByKind(state.PanelPlan))
+			h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	cancel()
 	if rerr := <-errCh; rerr == nil {
@@ -315,19 +317,29 @@ func TestWave4ReviewPanelRefreshAfterUndo(t *testing.T) {
 	}
 	h.settle()
 
-	revTab := h.app.FindPanelTabByKind(state.PanelReview)
-	if revTab == nil || revTab.Review == nil || len(revTab.Review.Summary.Files) != 1 || !revTab.Review.Summary.Files[0].CanUndo {
-		t.Fatalf("打开审核面板后应包含 1 个可撤销文件，实际=%+v", revTab)
+	revTab, ok := h.findPanelTab(state.PanelReview)
+	if !ok {
+		t.Fatalf("打开审核面板后应存在 PanelReview 标签，实际=%+v", h.panelTabs())
 	}
-	f := revTab.Review.Summary.Files[0]
-	turnhost.RequestDeliveryUndo(&h.app.App, view.Id, cwd, revTab.Review.TurnKey, f.DisplayPath, f.ChangeIDs)
+	var entry *statewf.DeliveryEntry
+	for _, e := range h.app.AgentRuntime.Workflow.Delivery.Entries {
+		if e != nil && len(e.Summary.Files) == 1 && e.Summary.Files[0].CanUndo {
+			entry = e
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatalf("打开审核面板后应包含 1 个可撤销文件，实际 tab=%+v", revTab)
+	}
+	f := entry.Summary.Files[0]
+	turnhost.RequestDeliveryUndo(&h.app.App, view.Id, cwd, entry.TurnKey, f.DisplayPath, f.ChangeIDs)
 	turnhost.ExecuteDeliveryUndo(&h.app.App, &h.app.turnHost)
 	h.applyUntil("撤销并异步刷新审核面板", func() bool {
 		raw, err := os.ReadFile(absPath)
 		if err != nil || string(raw) != "package src\nconst V = 1\n" {
 			return false
 		}
-		return !revTab.Review.Undoing && len(revTab.Review.Summary.Files) == 1 && !revTab.Review.Summary.Files[0].CanUndo
+		return !entry.Undoing && len(entry.Summary.Files) == 1 && !entry.Summary.Files[0].CanUndo
 	})
 }
 
@@ -468,21 +480,26 @@ func TestWave4Round2AdversarialRegressions(t *testing.T) {
 	}
 
 	// 4c. 独立计划窗属其他会话时，当前会话打开计划绝不得跨会话覆写独立窗。
-	otherPop := &state.PanelPopoutWindow{
-		Id:             99,
-		OwnerSessionID: "other-session-id",
-		Tab: &state.PanelTab{
-			Id:   99,
-			Kind: state.PanelPlan,
-			Plan: &statewf.PlanPanelState{SessionID: "other-session-id", Title: "会话A旧计划", Markdown: "old"},
-		},
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		return &fakePopoutWindow{}
 	}
-	h.app.Panels.PanelWindows = append(h.app.Panels.PanelWindows, otherPop)
+	h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "other-session-id"})
+	h.app.turnHost.OpenPlanPanel("other-session-id", "", "会话A旧计划", "", "old")
+	otherTab, ok := h.findPanelTab(state.PanelPlan)
+	if !ok {
+		t.Fatal("应为 other-session-id 打开计划标签")
+	}
+	deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, otherTab.ID)
+	otherPop := deskwin.FindPanelWindowByTabID(&h.app.desktop.windows, otherTab.ID)
+	if otherPop == nil {
+		t.Fatal("应弹出 other-session-id 的独立计划窗")
+	}
+	h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sess.ID})
 	h.app.turnHost.OpenPlanPanel(sess.ID, "", "会话B新计划", "", "## B")
-	if otherPop.Tab.Plan.Title != "会话A旧计划" {
-		t.Fatalf("打开当前会话计划不得跨会话覆写其他会话的独立计划窗：actual=%+v", otherPop.Tab.Plan)
+	if got := h.panelTabLabel(otherPop.TabRef); got != "会话A旧计划" {
+		t.Fatalf("打开当前会话计划不得跨会话覆写其他会话的独立计划窗：actual=%q", got)
 	}
-	h.app.Panels.PanelWindows = h.app.Panels.PanelWindows[:len(h.app.Panels.PanelWindows)-1]
+	deskwin.ClosePanelWindow(&h.app.App, &h.app.desktop.windows, otherPop, true)
 
 	// 5. 删除带待审批与 PlanReviews 的会话后同步清理 Approvals 与 PlanReviews，且重置 EnvCard。
 	h.app.AgentRuntime.Workflow.PlanReviews["plan-orphan"] = &statewf.PlanReviewState{SessionID: sess.ID, RequestID: "plan-orphan"}

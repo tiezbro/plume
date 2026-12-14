@@ -51,7 +51,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 	}
 	h.app.Views[sess.ID] = view
 	h.app.CurrentID = sess.ID
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.AgentRuntime.Workflow.EnsureInit()
 
 	// 1. submit_plan 经 BuildHumanRequester 到达：计划草案必须落在对话流上下文正下方（正文下、底部操作栏与输入框上），绝不压盖输入框。
@@ -88,9 +88,9 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 		return st != nil && st.Plan != nil && st.Plan.Phase == workflow.PhaseDraft
 	})
 	// #010-D：计划草案到达时绝不自动弹出右侧计划侧边栏！
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if tab, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatalf("submit_plan 草案到达时绝不应自动弹出右侧计划侧边栏：open=%v tab=%+v",
-			h.app.Panels.PanelOpen, h.app.FindPanelTabByKind(state.PanelPlan))
+			h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	h.app.Signals.Notify()
 	h.settle()
@@ -142,7 +142,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 		t.Fatalf("Draft 态点击步骤标题原地编辑失败: %v", err)
 	}
 	h.settle()
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if _, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatal("Draft 态点击计划步骤原地改名绝不应自动打开右侧「计划」面板")
 	}
 	h.tester.Key(0, ui.KeyEscape)
@@ -192,7 +192,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 		st := plans.Get(sess.ID)
 		return st != nil && st.Plan != nil && st.Plan.Phase == workflow.PhaseDraft && st.RequestID == "plan-req-r2"
 	})
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if _, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatal("AI Review 二次 submit_plan 到达时绝不应自动弹出右侧计划侧边栏")
 	}
 	h.app.Signals.Notify()
@@ -252,7 +252,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 	if h.tester.HasText("批准执行") || h.tester.HasText("添加步骤") || h.tester.HasText("正在执行第") || h.tester.HasText("暂停") {
 		t.Fatalf("进入 PhaseRunning 后 Draft 操作栏与执行态底栏均不应存在，texts=%q", h.tester.Texts())
 	}
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("批准进入 PhaseRunning 后绝不应自动弹出右侧计划侧边栏")
 	}
 	wideDockedBeforeDone := h.app.MainWindow().EnvCard.RightPlanDocked
@@ -285,7 +285,7 @@ func TestUnifiedPlan006FullLifecycleMorphKeepPlanningReportAndDualPane(t *testin
 			t.Fatalf("PhaseDone 后计划卡片与总报告必须彻底消失，不应残留 %q，texts=%q", banned, h.tester.Texts())
 		}
 	}
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("PhaseDone 后绝不应自动打开右侧计划面板")
 	}
 	if h.app.MainWindow().EnvCard.RightPlanDocked {
@@ -364,18 +364,18 @@ func TestAutoModeTodoWriteSkipsDraftAndDefaultsCollapsed006And018(t *testing.T) 
 	if !h.tester.HasText("自动重构数据库连接池") || !h.tester.HasText("1/3") || !h.tester.HasText("引入连接健康检查") || h.tester.HasText("批准执行") {
 		t.Fatalf("自动运行态计划卡应无折叠直呈步骤且无 Draft 批准按钮，画面=%q", h.tester.Texts())
 	}
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if tab, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatalf("自动模式计划卡首次出现绝不应自动弹出右侧计划栏：open=%v tab=%+v",
-			h.app.Panels.PanelOpen, h.app.FindPanelTabByKind(state.PanelPlan))
+			h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	if err := h.tester.Click("引入连接健康检查"); err != nil {
 		t.Fatalf("点击自动模式计划步骤失败: %v", err)
 	}
 	h.tester.Advance(120 * time.Millisecond)
 	h.tester.Frame()
-	if !h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) == nil {
+	if tab, ok := h.findPanelTab(state.PanelPlan); !h.app.panelCtrl.IsPanelOpen() || !ok {
 		t.Fatalf("用户主动点击运行中计划步骤应打开右侧计划详情面板：open=%v tab=%+v",
-			h.app.Panels.PanelOpen, h.app.FindPanelTabByKind(state.PanelPlan))
+			h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	if cur := h.app.AgentRuntime.Workflow.Plans.Get(sess.ID); cur == nil || cur.SelectedStepID != "a2" {
 		t.Fatalf("点击步骤后应高亮选中 a2，got=%+v", cur)
@@ -440,16 +440,16 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 		{Id: 2, Seq: 1, Text: "已生成草案。", Done: true},
 	}
 	h.app.AgentRuntime.Workflow.Plans.LoadDraftFromPayload(sess.ID, reqID, "Claude", "anthropic", payload)
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.Signals.Notify(kit.DomainChat, kit.DomainPanel)
 	h.settle()
 	if err := h.tester.Click("核验执行档案"); err != nil {
 		t.Fatalf("点击计划草案步骤标题失败: %v (texts=%q)", err, h.tester.Texts())
 	}
 	h.settle()
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if tab, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatalf("Draft 态点击步骤标题原地编辑绝不应自动弹出右侧计划侧边栏：open=%v tab=%+v",
-			h.app.Panels.PanelOpen, h.app.FindPanelTabByKind(state.PanelPlan))
+			h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
@@ -457,11 +457,11 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 		t.Fatalf("点击计划卡顶栏详情按钮失败: %v (texts=%q)", err, h.tester.Texts())
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) == nil {
+	if _, ok := h.findPanelTab(state.PanelPlan); !h.app.panelCtrl.IsPanelOpen() || !ok {
 		t.Fatal("主动点击顶栏详情按钮应打开右侧计划面板")
 	}
 	h.app.openPlanPanel(sess.ID, reqID, payload.Title, "/tmp/orig-plan.md", "# 原始方案")
-	if firstTab := h.app.FindPanelTabByKind(state.PanelPlan); firstTab == nil || firstTab.Plan == nil {
+	if _, ok := h.findPanelTab(state.PanelPlan); !ok {
 		t.Fatal("显式调用 openPlanPanel 应能打开计划面板")
 	}
 
@@ -528,9 +528,9 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 
 	// 5. 验证 OnOpenFile 自动解析会话相对路径并打开预览面板。
 	ph.OnOpenFile(relFile)
-	prevTab := h.app.ActivePanelTab()
-	if prevTab == nil || prevTab.Kind != state.PanelPreview || prevTab.Preview == nil || filepath.Clean(prevTab.Preview.Path) != filepath.Clean(absFile) {
-		t.Fatalf("OnOpenFile 应基于会话 CWD 打开预览标签页：tab=%+v", prevTab)
+	prevTab, ok := h.activePanelTab()
+	if !ok || prevTab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(prevTab)) != filepath.Clean(absFile) {
+		t.Fatalf("OnOpenFile 应基于会话 CWD 打开预览标签页：tab=%+v (ok=%v)", prevTab, ok)
 	}
 
 	// 6. 验证 OnOpenTask / OnOpenSubagent 支持按 ToolCallID 反查并精准聚焦纯契约子 Agent 面板。
@@ -545,9 +545,9 @@ func TestUnifiedPlanDualPaneHostWiring006(t *testing.T) {
 		t.Fatalf("写入任务账本失败: %v", err)
 	}
 	ph.OnOpenSubagent("tc-sub-9")
-	act := h.app.ActivePanelTab()
-	if !h.app.Panels.PanelOpen || act == nil || act.Kind != state.PanelTabKind(prefs.CanonicalPanelKindSubagents) {
-		t.Fatalf("OnOpenSubagent 应打开并聚焦纯契约 subagents 面板：open=%v active=%+v", h.app.Panels.PanelOpen, act)
+	act, ok := h.activePanelTab()
+	if !h.app.panelCtrl.IsPanelOpen() || !ok || act.Kind != string(prefs.CanonicalPanelKindSubagents) {
+		t.Fatalf("OnOpenSubagent 应打开并聚焦纯契约 subagents 面板：open=%v active=%+v", h.app.panelCtrl.IsPanelOpen(), act)
 	}
 }
 

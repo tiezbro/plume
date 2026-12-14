@@ -1,4 +1,4 @@
-// regression_p6_test.go 回归测试 Phase P6 面板框架改造：诊断浮层零预拉取与切会话实时切换、PanelResizer 切会话写入新会话槽位且不写 PanelRect。
+// regression_p6_test.go 回归测试 Phase P6 面板框架改造：诊断浮层零预拉取与切会话实时切换、PanelResizer 切会话写入新会话槽位且单点落盘。
 package frame
 
 import (
@@ -11,6 +11,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent/delivery"
 	"plume/internal/core/agent/runtime/bgjobs"
 	corediag "plume/internal/core/agent/runtime/diagnostics"
@@ -79,7 +80,7 @@ func TestFrameP6DiagnosticsSessionSwitchAndNoPrefetchWhenClosed(t *testing.T) {
 			return ""
 		},
 	}
-	v := newView(a, h)
+	ctrl := NewController(a, h)
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)
@@ -99,8 +100,8 @@ func TestFrameP6DiagnosticsSessionSwitchAndNoPrefetchWhenClosed(t *testing.T) {
 	}
 
 	// 2. tasksHost / traceHost 闭包应实时读取最新会话 ID，切会话后立即指向 sess-B。
-	th := v.tasksHost(true)
-	trh := v.traceHost(true, 0)
+	th := ctrl.tasksHost(true)
+	trh := ctrl.traceHost(true, 0)
 	select {
 	case fn := <-uiQueue:
 		fn()
@@ -113,6 +114,7 @@ func TestFrameP6DiagnosticsSessionSwitchAndNoPrefetchWhenClosed(t *testing.T) {
 
 	// 切换到 sess-B：闭包实时返回 sess-B。
 	a.CurrentID = "sess-B"
+	ctrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-B"})
 	a.AgentRuntime.TracePanel.ActiveSessionID = ""
 	a.Signals.Notify(kit.DomainChat, kit.DomainOverlays, kit.DomainPanel)
 	tt.Frame()
@@ -130,17 +132,13 @@ func TestFrameP6DiagnosticsSessionSwitchAndNoPrefetchWhenClosed(t *testing.T) {
 
 func TestFrameP6PanelResizerSwitchesSessionSlotAndNoPanelRectWrite(t *testing.T) {
 	a := &state.App{
+		DataDir:   t.TempDir(),
 		CurrentID: "sess-A",
-		Panels: state.PanelHostState{
-			PanelOpen: true,
-			SessionPanels: map[string]*state.SessionPanelState{
-				"sess-A": {Width: 360},
-				"sess-B": {Width: 400},
+		Prefs: state.Preferences{
+			PanelSessions: map[string]state.SavedPanelState{
+				"sess-A": {Open: true, Width: 360, Tabs: []state.SavedPanelTab{{Kind: string(state.PanelFiles), Key: string(state.PanelFiles)}}},
+				"sess-B": {Open: true, Width: 400, Tabs: []state.SavedPanelTab{{Kind: string(state.PanelFiles), Key: string(state.PanelFiles)}}},
 			},
-			PanelTabs: []*state.PanelTab{
-				{Id: 1, Kind: state.PanelStart},
-			},
-			ActivePanelTabID: 1,
 		},
 	}
 	h := &Host{
@@ -153,6 +151,9 @@ func TestFrameP6PanelResizerSwitchesSessionSlotAndNoPanelRectWrite(t *testing.T)
 			return ""
 		},
 	}
+	ctrl := NewController(a, h)
+	ctrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-A"})
+
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	var palSig *ui.Signal[theme.Palette]
 	var widthSig *ui.Signal[float32]
@@ -173,13 +174,9 @@ func TestFrameP6PanelResizerSwitchesSessionSlotAndNoPanelRectWrite(t *testing.T)
 	}, 1000, 600, ui.TesterOptions{ReduceMotion: true})
 	tt.Frame()
 
-	// 1. 不再向废弃缓存 a.Panels.PanelRect 写入任何值。
-	if a.Panels.PanelRect != (ui.Rect{}) {
-		t.Fatalf("P6 后不得再写入 a.Panels.PanelRect，got=%+v", a.Panels.PanelRect)
-	}
-
-	// 2. 在不重建 BuildPanelResizer 的前提下切换会话到 sess-B 并拖拽分隔条。
+	// 1. 在不重建 BuildPanelResizer 的前提下切换会话到 sess-B 并拖拽分隔条。
 	a.CurrentID = "sess-B"
+	ctrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-B"})
 	a.Signals.Notify(kit.DomainChat, kit.DomainLayout)
 	tt.Frame()
 
@@ -195,13 +192,16 @@ func TestFrameP6PanelResizerSwitchesSessionSlotAndNoPanelRectWrite(t *testing.T)
 	tt.Release(end)
 	tt.Frame()
 
-	slotA := a.Panels.SessionPanels["sess-A"]
-	slotB := a.Panels.SessionPanels["sess-B"]
+	slotA := ctrl.LayoutSnapshot("sess-A")
+	slotB := ctrl.LayoutSnapshot("sess-B")
 	if slotA.Width != 360 {
 		t.Fatalf("切会话后拖拽分隔条不得篡改旧会话 sess-A 槽位宽度：want=360 got=%v", slotA.Width)
 	}
 	if slotB.Width <= 400 {
 		t.Fatalf("切会话后拖拽分隔条应更新新会话 sess-B 槽位宽度：got=%v", slotB.Width)
+	}
+	if savedB := a.Prefs.PanelSessions["sess-B"]; savedB.Width != slotB.Width {
+		t.Fatalf("松手提交后应将 sess-B 新宽度落盘到 Prefs.PanelSessions：want=%v got=%v", slotB.Width, savedB.Width)
 	}
 
 	assertP6ReactiveClean(t, tt)

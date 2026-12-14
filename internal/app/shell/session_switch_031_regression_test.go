@@ -54,8 +54,8 @@ func captureSwitchSample(h *harness) switchFrameSample {
 		stageW = cp.PaneHandle.Bounds().W
 	}
 	var panelW float32
-	if h.app.Panels.PanelHandle.Valid() {
-		panelW = h.app.Panels.PanelHandle.Bounds().W
+	if handle := h.app.panelCtrl.PanelHandle(); handle.Valid() {
+		panelW = handle.Bounds().W
 	}
 	return switchFrameSample{
 		stageW:   stageW,
@@ -147,22 +147,20 @@ func TestSessionSwitch031ZeroGhostingAndZeroFrameCreep(t *testing.T) {
 	})
 
 	// 为会话 A / B / C 预设差异化右侧面板状态：A 宽面板 460px、B 关闭面板、C 窄面板 300px。
-	h.app.Panels.SessionPanels = map[string]*state.SessionPanelState{
+	h.app.Prefs.PanelSessions = map[string]state.SavedPanelState{
 		sidA: {
-			Open:        true,
-			Width:       460,
-			Tabs:        []*state.PanelTab{{Id: 101, Kind: state.PanelStart}},
-			ActiveTabID: 101,
+			Open:  true,
+			Width: 460,
+			Tabs:  []state.SavedPanelTab{{Kind: string(state.PanelFiles)}},
 		},
 		sidB: {
 			Open:  false,
 			Width: 320,
 		},
 		sidC: {
-			Open:        true,
-			Width:       300,
-			Tabs:        []*state.PanelTab{{Id: 102, Kind: state.PanelStart}},
-			ActiveTabID: 102,
+			Open:  true,
+			Width: 300,
+			Tabs:  []state.SavedPanelTab{{Kind: string(state.PanelFiles)}},
 		},
 	}
 
@@ -336,12 +334,11 @@ func TestSessionSwitch031SameSessionAnimationsIntact(t *testing.T) {
 	now := time.Now().UnixMilli()
 	h.app.Sessions = []session.Summary{{ID: sid, Title: "同会话动效校验", MessageCount: 2, UpdatedAt: now}}
 	h.app.Views[sid] = make031SessionView(sid, "请检查同会话动效", "正在处理同会话动效检查。", false)
-	h.app.Panels.SessionPanels = map[string]*state.SessionPanelState{
+	h.app.Prefs.PanelSessions = map[string]state.SavedPanelState{
 		sid: {
-			Open:        true,
-			Width:       400,
-			Tabs:        []*state.PanelTab{{Id: 201, Kind: state.PanelStart}},
-			ActiveTabID: 201,
+			Open:  true,
+			Width: 400,
+			Tabs:  []state.SavedPanelTab{{Kind: string(state.PanelFiles)}},
 		},
 	}
 	h.app.AgentRuntime.Workflow.EnsureInit()
@@ -352,21 +349,21 @@ func TestSessionSwitch031SameSessionAnimationsIntact(t *testing.T) {
 	h.settle()
 
 	// 1. 同一会话内手动关闭右侧面板：中段帧（~80ms）应保留弹簧平滑过渡宽度（0 < midW < fullW）。
-	fullPanelW := h.app.Panels.PanelHandle.Bounds().W
+	fullPanelW := h.app.panelCtrl.PanelHandle().Bounds().W
 	if fullPanelW < 360 {
 		t.Fatalf("初始右侧面板应展开至 ~400px，实际=%.1f", fullPanelW)
 	}
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	for range 5 {
 		h.tester.Frame()
 	}
-	midPanelW := h.app.Panels.PanelHandle.Bounds().W
+	midPanelW := h.app.panelCtrl.PanelHandle().Bounds().W
 	if midPanelW <= 5 || midPanelW >= fullPanelW-5 {
 		t.Fatalf("同一会话内手动关闭右侧面板应播放弹簧滑出动效（0 < midW < %.1f），实际 midW=%.1f", fullPanelW, midPanelW)
 	}
 	h.settle()
-	if endW := h.app.Panels.PanelHandle.Bounds().W; endW > 0.5 {
+	if endW := h.app.panelCtrl.PanelHandle().Bounds().W; endW > 0.5 {
 		t.Fatalf("右侧面板滑出结束后应归零，实际=%.1f", endW)
 	}
 

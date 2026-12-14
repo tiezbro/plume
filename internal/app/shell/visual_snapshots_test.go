@@ -112,9 +112,9 @@ func renderSnapshotDarkTerminal(t *testing.T) *image.RGBA {
 	h.app.Prefs.Theme = string(mygo.ThemeDark)
 	h.tester.SetDark(true)
 	h.app.SidebarOpen = true
-	h.app.Panels.PanelOpen = true
+	h.setPanelOpen(true)
 	h.app.Signals.Notify()
-	_ = panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
+	_, _ = panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
 	for range 25 {
 		h.tester.Advance(16 * time.Millisecond)
 		h.tester.Frame()
@@ -203,8 +203,12 @@ func renderSnapshotFilesPanel(t *testing.T) *image.RGBA {
 	panelfiles.OpenFilesPanel(&h.app.App, &h.app.panels.files)
 	h.tester.Frame()
 	h.applyUntil("文件树根目录加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Files != nil && len(tab.Files.Roots) > 0 && tab.Files.Roots[0].Loaded
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelFiles) {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("README.md")
 	})
 	h.settle()
 	return h.tester.Image()

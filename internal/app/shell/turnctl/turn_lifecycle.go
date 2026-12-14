@@ -148,7 +148,9 @@ func (t *Controller) adoptDraft(view *state.SessionView, summary session.Summary
 		a.AgentRuntime.Workflow.PlanDraftMode = false
 	}
 	if a.CurrentID == "" {
-		deskwin.MigrateDraftPanelState(a, summary.ID)
+		if t.AdoptDraftPanel != nil {
+			t.AdoptDraftPanel(summary.ID)
+		}
 		a.ActivePane().SessionID = summary.ID
 		a.CommitActiveSession(summary.ID)
 		a.History[a.HistoryIdx] = summary.ID
@@ -253,7 +255,11 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		view.PendingSendNow = nil
 		view.Queue = nil
 		view.QueueOpGen++
-		deskwin.NotifyPopoutWindows(a)
+		if t.NotifyPopoutWindows != nil {
+			t.NotifyPopoutWindows()
+		} else {
+			deskwin.NotifyPopoutWindows(a)
+		}
 		if a.Host.RefreshTray != nil {
 			a.Host.RefreshTray()
 		}
@@ -361,7 +367,11 @@ func (t *Controller) FinishReply(view *state.SessionView, reply *state.ChatMessa
 		}
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar)
-	deskwin.NotifyPopoutWindows(a)
+	if t.NotifyPopoutWindows != nil {
+		t.NotifyPopoutWindows()
+	} else {
+		deskwin.NotifyPopoutWindows(a)
+	}
 	if a.Host.RefreshTray != nil {
 		a.Host.RefreshTray()
 	}
@@ -390,7 +400,11 @@ func (t *Controller) StopSession(sessionID string) {
 		turnhost.NotifyStoppedWithWakeups(a, canceled)
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar)
-	deskwin.NotifyPopoutWindows(a)
+	if t.NotifyPopoutWindows != nil {
+		t.NotifyPopoutWindows()
+	} else {
+		deskwin.NotifyPopoutWindows(a)
+	}
 	if a.RT != nil && a.RT.HasDispatch() {
 		a.RT.Dispatch(func() {})
 	}

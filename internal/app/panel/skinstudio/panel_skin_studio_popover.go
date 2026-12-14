@@ -46,6 +46,9 @@ func (a *view) hasQuickPopoverBlocker() bool {
 	if a.host != nil && a.host.HasModalBackdropOpen != nil && a.host.HasModalBackdropOpen() {
 		return true
 	}
+	if a.host != nil && a.host.HasPanelAddMenuOpen != nil && a.host.HasPanelAddMenuOpen() {
+		return true
+	}
 	if a.hostBridge.IsWindowFocused != nil && !a.hostBridge.IsWindowFocused() {
 		return true
 	}
@@ -53,7 +56,7 @@ func (a *view) hasQuickPopoverBlocker() bool {
 	return a.settings.SettingsOpen || win.CmdK.Open || win.Lightbox.Active != nil ||
 		win.NotifyOpen || a.sessionList.Menu != nil ||
 		a.workspace.ProjectMenu != nil || a.sessionList.ProjectSortMenuOpen || a.sessionList.Shortcuts.HasOverlay() ||
-		win.HasAnyPanePopoverOpen() || a.panels.PanelAddMenuOpen
+		win.HasAnyPanePopoverOpen()
 }
 
 func (a *view) ensureRailHoverSig() *ui.Signal[bool] {

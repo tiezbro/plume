@@ -21,7 +21,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func newTestUnifiedDraftApp(sid string) (*state.App, *state.PanelTab) {
+func newTestUnifiedDraftApp(sid string) (*state.App, statewf.PanelTabRef) {
 	a := &state.App{}
 	a.CurrentID = sid
 	a.AgentRuntime.Workflow.EnsureInit()
@@ -58,12 +58,12 @@ func newTestUnifiedDraftApp(sid string) (*state.App, *state.PanelTab) {
 			},
 		},
 	})
-	tab := &state.PanelTab{
-		Id:   10,
-		Kind: state.PanelPlan,
-		Plan: &statewf.PlanPanelState{SessionID: sid},
+	ref := statewf.PanelTabRef{
+		ID:    10,
+		Kind:  "plan",
+		Owner: statewf.PanelOwnerKey{SessionID: sid},
 	}
-	return a, tab
+	return a, ref
 }
 
 func savePNG2x(t *testing.T, dir, name string, img image.Image) {
@@ -86,7 +86,7 @@ func savePNG2x(t *testing.T, dir, name string, img image.Image) {
 }
 
 func TestUnifiedPlanDraftBidirectionalEditAndActions(t *testing.T) {
-	a, tab := newTestUnifiedDraftApp("sess-draft")
+	a, ref := newTestUnifiedDraftApp("sess-draft")
 	plans := a.AgentRuntime.Workflow.Plans
 	var openedFile string
 	keepCnt, approveCnt := 0, 0
@@ -101,7 +101,7 @@ func TestUnifiedPlanDraftBidirectionalEditAndActions(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		theme.With(p, func() {
-			BuildPlanPane(a, host, tab)
+			BuildPlanPane(a, host, ref)
 		})
 	}, 460, 860)
 	tt.Frame()
@@ -218,7 +218,7 @@ func TestUnifiedPlanDraftBidirectionalEditAndActions(t *testing.T) {
 }
 
 func TestUnifiedPlanNodeSwitchSmoothTransitionAndReduceMotion(t *testing.T) {
-	a, tab := newTestUnifiedDraftApp("sess-nav")
+	a, ref := newTestUnifiedDraftApp("sess-nav")
 	plans := a.AgentRuntime.Workflow.Plans
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
 	m := locales.In("")
@@ -226,7 +226,7 @@ func TestUnifiedPlanNodeSwitchSmoothTransitionAndReduceMotion(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		theme.With(p, func() {
-			BuildPlanPane(a, &Host{}, tab)
+			BuildPlanPane(a, &Host{}, ref)
 		})
 	}, 460, 760)
 	tt.Frame()
@@ -311,14 +311,14 @@ func TestUnifiedPlanExecArchiveTraceSubagentsAndRetrySkip(t *testing.T) {
 		OnRetryStep: func(id string) { retriedID = id },
 		OnSkipStep:  func(id string) { skippedID = id },
 	}
-	tab := &state.PanelTab{Id: 11, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sid}}
+	ref := statewf.PanelTabRef{ID: 11, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sid}}
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
 	m := locales.In("")
 
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		theme.With(p, func() {
-			BuildPlanPane(a, host, tab)
+			BuildPlanPane(a, host, ref)
 		})
 	}, 480, 900)
 	tt.Frame()
@@ -358,7 +358,7 @@ func TestUnifiedPlanExecArchiveTraceSubagentsAndRetrySkip(t *testing.T) {
 	ttNil := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		theme.With(p, func() {
-			BuildPlanPane(a, &Host{}, tab)
+			BuildPlanPane(a, &Host{}, ref)
 		})
 	}, 460, 760)
 	ttNil.Frame()
@@ -391,13 +391,13 @@ func TestUnifiedPlanReportViewRemovedFallsBackToNodeDetail(t *testing.T) {
 
 	var openedFile string
 	host := &Host{OnOpenFile: func(fp string) { openedFile = fp }}
-	tab := &state.PanelTab{Id: 12, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sid}}
+	ref := statewf.PanelTabRef{ID: 12, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sid}}
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
 
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		theme.With(p, func() {
-			BuildPlanPane(a, host, tab)
+			BuildPlanPane(a, host, ref)
 		})
 	}, 480, 920)
 	tt.Frame()
@@ -428,7 +428,7 @@ func TestUnifiedPlanReportViewRemovedFallsBackToNodeDetail(t *testing.T) {
 }
 
 func TestUnifiedPlanReactiveThemeSwitchZeroRebuild(t *testing.T) {
-	a, tab := newTestUnifiedDraftApp("sess-theme")
+	a, ref := newTestUnifiedDraftApp("sess-theme")
 	light := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
 	dark := kit.PlumePalette(true, s.Hex("#339cff"), 0.5)
 	palSig := ui.NewSignal(light)
@@ -437,7 +437,7 @@ func TestUnifiedPlanReactiveThemeSwitchZeroRebuild(t *testing.T) {
 	tt := ui.NewTester(func() {
 		theme.Bind(palSig)
 		ui.Current().Root().Style(s.Background(theme.Color(func(cur theme.Palette) s.Color { return cur.Shell })))
-		BuildPlanPane(a, &Host{}, tab)
+		BuildPlanPane(a, &Host{}, ref)
 	}, 460, 820)
 	tt.Frame()
 	tt.Frame()
@@ -474,12 +474,12 @@ func TestUnifiedPlanVisual2xPNG(t *testing.T) {
 		m := locales.In("")
 
 		// 1. Draft 节点双向编辑态 + 切换中帧
-		aDraft, tabDraft := newTestUnifiedDraftApp("vis-draft-" + tc.name)
+		aDraft, refDraft := newTestUnifiedDraftApp("vis-draft-" + tc.name)
 		hostDraft := &Host{OnOpenFile: func(string) {}, OnKeepPlanning: func() {}, OnApprovePlan: func() {}}
 		ttDraft := ui.NewTester(func() {
 			ui.Current().Root().Style(s.Background(p.Shell))
 			theme.With(p, func() {
-				BuildPlanPane(aDraft, hostDraft, tabDraft)
+				BuildPlanPane(aDraft, hostDraft, refDraft)
 			})
 		}, 460, 820)
 		ttDraft.SetScale(2)
@@ -524,11 +524,11 @@ func TestUnifiedPlanVisual2xPNG(t *testing.T) {
 		})
 		aExec.AgentRuntime.Workflow.Plans.SelectStep(sidExec, "s2")
 		hostExec := &Host{OnOpenFile: func(string) {}, OnRetryStep: func(string) {}, OnSkipStep: func(string) {}, OnOpenSubagent: func(string) {}}
-		tabExec := &state.PanelTab{Id: 20, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sidExec}}
+		refExec := statewf.PanelTabRef{ID: 20, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sidExec}}
 		ttExec := ui.NewTester(func() {
 			ui.Current().Root().Style(s.Background(p.Shell))
 			theme.With(p, func() {
-				BuildPlanPane(aExec, hostExec, tabExec)
+				BuildPlanPane(aExec, hostExec, refExec)
 			})
 		}, 460, 880)
 		ttExec.SetScale(2)
@@ -578,14 +578,14 @@ func TestPlanDetailEnrichedOverviewActivitySummaryFilesAndOutlineSwitch(t *testi
 		},
 	}
 	a.AgentRuntime.Workflow.Plans.SelectStep(sid, "s3")
-	tab := &state.PanelTab{Id: 91, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sid}}
+	ref := statewf.PanelTabRef{ID: 91, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sid}}
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
 
 	var openedFile string
 	tt := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		theme.With(p, func() {
-			BuildPlanPane(a, &Host{OnOpenFile: func(fp string) { openedFile = fp }}, tab)
+			BuildPlanPane(a, &Host{OnOpenFile: func(fp string) { openedFile = fp }}, ref)
 		})
 	}, 460, 760)
 	defer tt.Close()
@@ -623,7 +623,7 @@ func TestPlanDetailEnrichedOverviewActivitySummaryFilesAndOutlineSwitch(t *testi
 
 func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 	sid := "plan-task-open-1c"
-	setupApp := func() (*state.App, *state.PanelTab) {
+	setupApp := func() (*state.App, statewf.PanelTabRef) {
 		a := &state.App{CurrentID: sid}
 		a.AgentRuntime.Workflow.EnsureInit()
 		a.AgentRuntime.Workflow.Plans.SyncExecutionPlan(sid, &corewf.UnifiedPlan{
@@ -648,8 +648,8 @@ func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 			},
 		}
 		a.AgentRuntime.Workflow.Plans.SelectStep(sid, "s1")
-		tab := &state.PanelTab{Id: 92, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sid}}
-		return a, tab
+		ref := statewf.PanelTabRef{ID: 92, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sid}}
+		return a, ref
 	}
 
 	p := kit.PlumePalette(false, s.Hex("#339cff"), 0.5)
@@ -657,7 +657,7 @@ func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 
 	// 1. 优先触发 Host.OnOpenTask(sid, target)，不触发旧 OnOpenSubagent。
 	t.Run("prefers_on_open_task", func(t *testing.T) {
-		a, tab := setupApp()
+		a, ref := setupApp()
 		var gotSID, gotTask, fallbackID string
 		host := &Host{
 			OnOpenTask: func(sessionID, taskID string) {
@@ -669,7 +669,7 @@ func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 		}
 		tt := ui.NewTester(func() {
 			ui.Current().Root().Style(s.Background(p.Shell))
-			theme.With(p, func() { BuildPlanPane(a, host, tab) })
+			theme.With(p, func() { BuildPlanPane(a, host, ref) })
 		}, 460, 760)
 		defer tt.Close()
 		tt.Frame()
@@ -696,14 +696,14 @@ func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 
 	// 2. OnOpenTask 为空时平滑回落至兼容字段 OnOpenSubagent(target)。
 	t.Run("falls_back_to_on_open_subagent", func(t *testing.T) {
-		a, tab := setupApp()
+		a, ref := setupApp()
 		var fallbackID string
 		host := &Host{
 			OnOpenSubagent: func(id string) { fallbackID = id },
 		}
 		tt := ui.NewTester(func() {
 			ui.Current().Root().Style(s.Background(p.Shell))
-			theme.With(p, func() { BuildPlanPane(a, host, tab) })
+			theme.With(p, func() { BuildPlanPane(a, host, ref) })
 		}, 460, 760)
 		defer tt.Close()
 		tt.Frame()
@@ -721,10 +721,10 @@ func TestPlanExecActivitySubstepOpensTaskAndFallsBackToSubagent(t *testing.T) {
 
 	// 3. 两个回调均为空时优雅降级为非可点击静态行，零 panic。
 	t.Run("graceful_degrade_when_nil", func(t *testing.T) {
-		a, tab := setupApp()
+		a, ref := setupApp()
 		tt := ui.NewTester(func() {
 			ui.Current().Root().Style(s.Background(p.Shell))
-			theme.With(p, func() { BuildPlanPane(a, &Host{}, tab) })
+			theme.With(p, func() { BuildPlanPane(a, &Host{}, ref) })
 		}, 460, 760)
 		defer tt.Close()
 		tt.Frame()

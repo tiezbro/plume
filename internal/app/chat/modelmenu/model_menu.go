@@ -50,7 +50,7 @@ func (a *view) syncAllModelMenuSignals() {
 		}
 	}
 	syncWin(a.mainWindow())
-	for _, sw := range a.panels.SessionWindows {
+	for _, sw := range a.sessionWindows() {
 		if sw != nil && sw.Scope != nil {
 			syncWin(sw.Scope)
 		}

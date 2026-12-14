@@ -52,6 +52,8 @@ type Controller struct {
 	HasPluginDollarCommand     func(name string) bool
 	ExecutePluginDollarCommand func(sessionID, name, args string) bool
 	OnSessionOpened            func(sessionID string)
+	AdoptDraftPanel            func(newSessionID string)
+	NotifyPopoutWindows        func()
 	OnTurnStarted              func(sessionID, parentID, cwd string)
 	OnTurnFinished             func(sessionID, outcome string)
 	ApprovalTimeout            time.Duration

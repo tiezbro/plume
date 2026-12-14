@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	chatcomposer "plume/internal/app/chat/composer"
@@ -124,6 +123,7 @@ type app struct {
 	sessions               *sessionctl.Controller
 	turns                  *turnctl.Controller
 	stage                  *deskstage.Controller
+	panelCtrl              *panelframe.Controller
 	overlayBuilders        deskoverlays.OverlayBuilders
 	settings               settingsHosts
 	panels                 panelHosts
@@ -218,10 +218,7 @@ func newApp(dataDir string, store *session.Store, pref state.Preferences, update
 		Workspace: state.WorkspaceUIState{
 			WorkspaceCache: map[string]*state.WorkspaceCacheEntry{},
 		},
-		Panels: state.PanelHostState{
-			NewTerminal:    terminal.New,
-			SessionWindows: map[string]*state.SessionPopoutWindow{},
-		},
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
 		Settings: state.SettingsUIState{
 			SettingsSection:  state.SecGeneral,
 			ArchivedSelected: map[string]bool{},

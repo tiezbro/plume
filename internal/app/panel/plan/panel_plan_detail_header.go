@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	corewf "plume/internal/core/agent/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -35,14 +34,13 @@ type planHeaderSnap struct {
 }
 
 func (a *view) buildUnifiedPlanPane(
-	tab *state.PanelTab,
+	tabID int,
 	sidMemo *ui.Memo[string],
 	planRev func() uint64,
 	onOpenRawDoc func(),
 ) {
 	pal := theme.Reader()
 	palReduced := theme.ReducedOf(pal)
-	tabID := tab.Id
 	plans := a.agentRuntime.Workflow.Plans
 	detailScroll := ui.NewScrollState()
 
@@ -74,10 +72,11 @@ func (a *view) buildUnifiedPlanPane(
 		if stepIdx >= 0 && stepIdx+1 < len(up.Steps) {
 			nextID = up.Steps[stepIdx+1].ID
 		}
+		tabSt := a.host.tabState(tabID)
 		hasRaw := strings.TrimSpace(up.PlanFile) != "" ||
 			strings.TrimSpace(up.MarkdownFallback) != "" ||
 			len(up.Steps) > 0 ||
-			(tab.Plan != nil && (strings.TrimSpace(tab.Plan.FilePath) != "" || strings.TrimSpace(tab.Plan.Markdown) != ""))
+			(tabSt != nil && (strings.TrimSpace(tabSt.FilePath) != "" || strings.TrimSpace(tabSt.Markdown) != ""))
 		return planHeaderSnap{
 			sessionID:  sid,
 			title:      up.DisplayGoal(),

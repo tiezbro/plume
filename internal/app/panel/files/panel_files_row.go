@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/anim"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
@@ -23,7 +22,7 @@ import (
 )
 
 // fileListItem 是无指针的文件树列表值项：仅携带稳定路径键与展示元信息，
-// 防止后台目录刷新替换 *state.FileTreeNode 指针时触发 ui.List 重建正在重命名或拖拽的行。
+// 防止后台目录刷新替换 *FileTreeNode 指针时触发 ui.List 重建正在重命名或拖拽的行。
 type fileListItem struct {
 	Key    string
 	Kind   flatFileRowKind
@@ -35,7 +34,7 @@ type fileListItem struct {
 	Text   string
 }
 
-func (a *view) buildFilesTreeList(tab *state.PanelTab, st *state.FilesPanelState, panelRev *ui.Signal[uint64]) {
+func (a *view) buildFilesTreeList(tabID int, st *TabState, panelRev *ui.Signal[uint64]) {
 	c := ui.Current()
 	pal := theme.Reader()
 	rowEls := map[string]ui.Element{}
@@ -77,7 +76,7 @@ func (a *view) buildFilesTreeList(tab *state.PanelTab, st *state.FilesPanelState
 	}
 
 	scrollSt := kit.EnsureScroll(&st.TreeScroll)
-	treeWrap := ui.Box().Key(fmt.Sprintf("files-tree-wrap-%d", tab.Id)).Style(
+	treeWrap := ui.Box().Key(fmt.Sprintf("files-tree-wrap-%d", tabID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 	)
 	treeWrap.Children(func() {
@@ -108,7 +107,7 @@ func (a *view) buildFilesTreeList(tab *state.PanelTab, st *state.FilesPanelState
 				a.buildFileTreeNodeRow(st, rowsLive, rowEls, r, panelRev, pal)
 			})
 		})
-		listEl.Key(fmt.Sprintf("files-tree-list-%d", tab.Id))
+		listEl.Key(fmt.Sprintf("files-tree-list-%d", tabID))
 		listEl.Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, 6, 12, 6), s.Gap(1))
 		listEl.TrackScroll(scrollSt).Scrollbars(false).Role(ui.RoleTree)
 		st.TreeScrollTo = func(i int) { listEl.ScrollTo(i, s.Center) }
@@ -116,14 +115,14 @@ func (a *view) buildFilesTreeList(tab *state.PanelTab, st *state.FilesPanelState
 			st.TreeScrollTo = nil
 			cancelDragHoverTimer(st)
 		})
-		layout.AttachNativeListPhysics(fmt.Sprintf("files-tree-list-%d", tab.Id), treeWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
+		layout.AttachNativeListPhysics(fmt.Sprintf("files-tree-list-%d", tabID), treeWrap, listEl.Element, scrollSt, layout.NativeScrollOptions{
 			TopInset:    4,
 			BottomInset: func() float32 { return 4 },
 		})
 	})
 }
 
-func (a *view) buildFileTreeInlineRenameRow(st *state.FilesPanelState, r fileListItem) {
+func (a *view) buildFileTreeInlineRenameRow(st *TabState, r fileListItem) {
 	draftSig := ui.NewSignal(st.RenameDraft)
 	st.RenameFocusPending = false
 	ui.Row().Key("ftree-rename-"+r.Path).Style(
@@ -147,7 +146,7 @@ func (a *view) buildFileTreeInlineRenameRow(st *state.FilesPanelState, r fileLis
 				if k.Mods == 0 && k.Key == ui.KeyEscape {
 					st.RenamingPath = ""
 					st.RenameDraft = ""
-					a.signals.Notify(kit.DomainPanel)
+					a.notifyPanel()
 					return true
 				}
 				return false
@@ -158,7 +157,7 @@ func (a *view) buildFileTreeInlineRenameRow(st *state.FilesPanelState, r fileLis
 }
 
 func (a *view) buildFileTreeNodeRow(
-	st *state.FilesPanelState,
+	st *TabState,
 	rowsFn func() []FlatFileRow,
 	rowEls map[string]ui.Element,
 	r fileListItem,
@@ -242,7 +241,7 @@ func (a *view) buildFileTreeNodeRow(
 					a.host.OpenFilePreview(nodePath)
 				}
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.notifyPanel()
 		},
 		Children: func(primitive.InteractiveState) {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center)).Children(func() {

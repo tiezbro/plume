@@ -8,6 +8,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 )
 
@@ -119,10 +120,10 @@ func TestPreviewHeaderCrumbResolvesSymlinkRoot(t *testing.T) {
 }
 
 func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
-	if !previewShouldUseCodeEditor(state.PreviewCode) || !previewShouldUseCodeEditor(state.PreviewMarkdown) {
+	if !previewShouldUseCodeEditor(ModeCode) || !previewShouldUseCodeEditor(ModeMarkdown) {
 		t.Fatal("代码与 Markdown 预览应优先使用首选代码编辑器")
 	}
-	for _, mode := range []state.PreviewMode{state.PreviewImage, state.PreviewVideo, state.PreviewAudio, state.PreviewPDF, state.PreviewBinary} {
+	for _, mode := range []Mode{ModeImage, ModeVideo, ModeAudio, ModePDF, ModeBinary} {
 		if previewShouldUseCodeEditor(mode) {
 			t.Fatalf("媒体/PDF/二进制模式 %v 不应交给代码编辑器打开", mode)
 		}
@@ -144,7 +145,7 @@ func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
 
 	// reveal 偏好或图片模式一律回落默认应用，避免把壁纸丢给代码编辑器。
 	app.Prefs.PreferredEditor = kit.PreferredEditorReveal
-	if got := v.previewExternalOpenTooltip(m, state.PreviewCode); got != m.PreviewOpenDefault() {
+	if got := v.previewExternalOpenTooltip(m, ModeCode); got != m.PreviewOpenDefault() {
 		t.Fatalf("reveal 偏好下打开按钮 Tooltip 应为默认应用，got=%q", got)
 	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -157,8 +158,8 @@ func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	v.openPreviewExternally(&state.PreviewPanelState{Path: image, Mode: state.PreviewImage})
-	v.openPreviewExternally(&state.PreviewPanelState{Path: source, Mode: state.PreviewCode})
+	v.openPreviewExternally(&TabState{Path: image, Mode: ModeImage})
+	v.openPreviewExternally(&TabState{Path: source, Mode: ModeCode})
 	if len(opened) != 2 || opened[0] != image || opened[1] != source {
 		t.Fatalf("默认打开钩子调用记录不符预期：%v", opened)
 	}
@@ -166,7 +167,7 @@ func TestPreviewShouldUseCodeEditorAndExternalOpen(t *testing.T) {
 	if err := os.WriteFile(script, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	v.openPreviewExternally(&state.PreviewPanelState{Path: script, Mode: state.PreviewCode})
+	v.openPreviewExternally(&TabState{Path: script, Mode: ModeCode})
 	if len(opened) != 2 {
 		t.Fatalf("脚本被传给默认应用：%v", opened)
 	}
@@ -185,22 +186,23 @@ func TestPickPreviewFileFromTreeInPopoutSameFileDoesNotResetOrReload(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := &state.PreviewPanelState{
+	st := &TabState{
+		Owner:     statewf.PanelOwnerKey{WindowID: "popout:panel:1"},
 		Path:      filePath,
 		RelPath:   "same.go",
-		Mode:      state.PreviewCode,
+		Mode:      ModeCode,
 		SizeBytes: info.Size(),
 		ModTime:   info.ModTime(),
 		Text:      "package same\n",
 		LoadGen:   7,
 	}
-	tab := &state.PanelTab{Id: 1, Kind: state.PanelPreview, Preview: st}
 	app := &state.App{}
-	app.Panels.PanelWindows = []*state.PanelPopoutWindow{{Id: 1, Tab: tab}}
-	v := newView(app, &Host{})
+	h := &Host{}
+	h.setTabState(1, st)
+	v := newView(app, h)
 
-	v.pickPreviewFileFromTree(tab, st, filePath)
-	if st.Mode != state.PreviewCode {
+	v.pickPreviewFileFromTree(1, st, filePath)
+	if st.Mode != ModeCode {
 		t.Fatalf("独立弹窗下拉树重复选中当前文件不应切回加载态，got mode=%v", st.Mode)
 	}
 	if st.LoadGen != 7 {

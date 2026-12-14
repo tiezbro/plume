@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	panelterminal "plume/internal/app/panel/terminal"
 	"plume/internal/app/shell/pluginui"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -110,9 +111,9 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	// 先打开真实终端面板，用于验证切到插件独立页后快捷键门控不会偷偷唤醒隐藏终端搜索栏。
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	termTab := h.app.ActivePanelTab()
-	if !h.app.Panels.PanelOpen || termTab == nil || termTab.Kind != state.PanelTerminal || termTab.Term == nil {
-		t.Fatalf("前置应打开终端面板: open=%v tab=%+v", h.app.Panels.PanelOpen, termTab)
+	termTab, ok := h.activePanelTab()
+	if !h.app.panelCtrl.IsPanelOpen() || !ok || termTab.Kind != string(state.PanelTerminal) || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, termTab.ID) {
+		t.Fatalf("前置应打开终端面板: open=%v tab=%+v", h.app.panelCtrl.IsPanelOpen(), termTab)
 	}
 
 	// 1. 通过顶栏「搜索」打开 Cmd+K 点击插件页入口，渲染独立主舞台并隐藏聊天顶栏与右侧面板。
@@ -175,8 +176,8 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 		h.tester.Key(ui.Ctrl|ui.Shift, ui.KeyF)
 	}
 	h.settle()
-	if termTab.SearchOpen || h.app.MainWindow().ActivePluginRailPage != plug.pageKey {
-		t.Fatalf("插件独立页下按终端搜索键不得打开隐藏终端搜索或离开插件页：search=%v page=%q", termTab.SearchOpen, h.app.MainWindow().ActivePluginRailPage)
+	if h.app.MainWindow().ActivePluginRailPage != plug.pageKey {
+		t.Fatalf("插件独立页下按终端搜索键不得离开插件页：page=%q", h.app.MainWindow().ActivePluginRailPage)
 	}
 
 	// 4. 有模态弹窗或浮层打开时，按 Esc 不得误关闭底层插件独立页。
@@ -207,6 +208,9 @@ func TestRailPageHostOpenEscapeAndShortcutGating(t *testing.T) {
 	}
 	if h.tester.HasText("RAIL-PAGE-BODY:"+plug.pageKey) || !h.tester.HasText("主会话正文唯一标") {
 		t.Fatalf("按 Esc 返回后应恢复原聊天内容，texts=%q", h.tester.Texts())
+	}
+	if h.tester.HasText(m.PanelTerminalSearchPlaceholder()) || h.tester.HasText(m.PanelTerminalSearchClose()) {
+		t.Fatalf("返回对话页后隐藏终端的搜索栏必须保持关闭态，texts=%q", h.tester.Texts())
 	}
 }
 

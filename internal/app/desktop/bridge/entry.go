@@ -11,9 +11,11 @@ import (
 // Host 定义桌面原生桥接（菜单、托盘、拖放、窗口按钮与模态门控）所需的最小跨大域回调契约。
 type Host struct {
 	FocusPane                    func(target *state.ChatPane)
+	ActivePanelDropTarget        func() (open bool, rect ui.Rect, kind state.PanelTabKind, tabID int)
 	AttachFilePaths              func(cp *state.ChatPane, paths []string)
 	CloseAllSessionTerminals     func()
-	HandleFilesDropCopy          func(st *state.FilesPanelState, paths []string) bool
+	HandleFilesExternalDrop      func(paths []string) bool
+	HandleTerminalExternalDrop   func(tabID int, paths []string) bool
 	HasDiagnosticsModalOpen      func() bool
 	HasExtensionsModalOpen       func() bool
 	HasFocusedPopoutWindow       func() bool
@@ -27,7 +29,6 @@ type Host struct {
 	OpenAboutAndCheckUpdates     func()
 	OpenLooseNewChat             func()
 	OpenSession                  func(sessionID string)
-	QuoteTerminalPaths           func(tab *state.PanelTab, paths []string) string
 	SaveCurrentSessionPanelState func()
 	StartAutoUpdateLoop          func(stopCh <-chan struct{})
 	ToggleOpenAtLogin            func(enabled bool)
@@ -48,7 +49,6 @@ func callBool(fn func() bool) bool {
 type view struct {
 	signals                   *kit.UISignals
 	appHost                   *state.HostBridgeState
-	panels                    *state.PanelHostState
 	settings                  *state.SettingsUIState
 	agentRuntime              *state.AgentRuntimeState
 	sessionList               *state.SessionListState
@@ -60,7 +60,6 @@ type view struct {
 	childPaneWithinRect       func(rect ui.Rect) *state.ChatPane
 	paneAtPoint               func(x, y float32) *state.ChatPane
 	activePane                func() *state.ChatPane
-	activePanelTab            func() *state.PanelTab
 	hasProjectDialog          func() bool
 	hasSettingsModelsOverlay  func() bool
 	retryConfirmationInWindow func(*state.RetryConfirmState, string) bool
@@ -74,7 +73,6 @@ func newView(a *state.App, h *Host) *view {
 	}
 	v.signals = &a.Signals
 	v.appHost = &a.Host
-	v.panels = &a.Panels
 	v.settings = &a.Settings
 	v.agentRuntime = &a.AgentRuntime
 	v.sessionList = &a.SessionList
@@ -86,7 +84,6 @@ func newView(a *state.App, h *Host) *view {
 	v.childPaneWithinRect = a.ChildPaneWithinRect
 	v.paneAtPoint = a.PaneAtPoint
 	v.activePane = a.ActivePane
-	v.activePanelTab = a.ActivePanelTab
 	v.hasProjectDialog = a.HasProjectDialog
 	v.hasSettingsModelsOverlay = a.HasSettingsModelsOverlay
 	v.retryConfirmationInWindow = a.RetryConfirmationInWindow

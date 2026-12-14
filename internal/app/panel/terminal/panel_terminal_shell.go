@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strings"
 
-	"plume/internal/app/state"
 	"plume/internal/core/agent/runtime/bgjobs"
 	"plume/internal/core/workspace"
 )
@@ -31,8 +30,12 @@ var suffixMatchSkipDirs = map[string]bool{
 	".next": true, "__pycache__": true, ".venv": true, "vendor": true, "target": true,
 }
 
-// DetectTabShellKind 根据终端标签标题、自定义标题与平台 Shell 环境推断当前终端的 Shell 类型（powershell / cmd / posix）。
-func DetectTabShellKind(tab *state.PanelTab) string {
+// DetectTabShellKind 根据指定终端标签的标题、自定义标题与平台 Shell 环境推断当前终端的 Shell 类型（powershell / cmd / posix）。
+func DetectTabShellKind(h *Host, tabID int) string {
+	return detectShellKindForState(h.tab(tabID))
+}
+
+func detectShellKindForState(st *TabState) string {
 	classify := func(raw string) string {
 		s := strings.ToLower(strings.TrimSpace(raw))
 		if s == "" {
@@ -58,16 +61,16 @@ func DetectTabShellKind(tab *state.PanelTab) string {
 		}
 		return ""
 	}
-	if tab != nil {
-		if k := classify(tab.Title); k != "" {
+	if st != nil {
+		if k := classify(st.Title); k != "" {
 			return k
 		}
-		if tab.Term != nil {
-			if k := classify(tab.Term.Title()); k != "" {
+		if st.Term != nil {
+			if k := classify(st.Term.Title()); k != "" {
 				return k
 			}
 		}
-		if k := classify(tab.CustomTitle); k != "" {
+		if k := classify(st.CustomTitle); k != "" {
 			return k
 		}
 	}
@@ -150,6 +153,7 @@ func findUniqueSuffixMatchInRoots(roots []string, rel string) (string, bool) {
 		}
 		seenRoots[cleanRoot] = true
 
+		// 只读路径后缀探测，跳过单目录权限错误继续遍历其余根目录。
 		_ = filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, err error) error {
 			if ambiguous || visited >= suffixMatchMaxEntries {
 				return fs.SkipAll

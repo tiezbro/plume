@@ -1,12 +1,10 @@
-// panel_files_scratch_terminal_test.go 回归测试文件树同脉 scratch 白名单放行与目录打开复用已有终端并按 Shell 转义 cd。
+// panel_files_scratch_terminal_test.go 回归测试文件树同脉 scratch 白名单放行与目录打开终端回调委托。
 package files
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/egoist/mygo/plugins/terminal"
 
 	"plume/internal/app/state"
 	"plume/internal/core/session"
@@ -49,7 +47,7 @@ func TestFilesOpsAllowLineageScratchDirsAndBlockUnrelatedScratch(t *testing.T) {
 			{ID: "sess-other"},
 		},
 	}
-	st := &state.FilesPanelState{RootPath: projDir}
+	st := &TabState{RootPath: projDir}
 	v := newView(a, &Host{})
 
 	// 1. 同脉父会话 scratch 目录内允许改名、复制副本，且自身临时目录根受保护不可直接改名。
@@ -88,61 +86,24 @@ func TestFilesOpsAllowLineageScratchDirsAndBlockUnrelatedScratch(t *testing.T) {
 	}
 }
 
-func TestOpenDirInTerminalTabReusesExistingTabAndFormatsCDByShell(t *testing.T) {
-	if got := formatShellCDCommand(`/tmp/my dir's/app`, "posix"); got != `cd -- '/tmp/my dir'\''s/app'` {
-		t.Fatalf("POSIX cd 转义不符：got=%q", got)
-	}
-	if got := formatShellCDCommand(`C:\Users\o'neil\proj`, "powershell"); got != `Set-Location -LiteralPath 'C:\Users\o''neil\proj'` {
-		t.Fatalf("PowerShell cd 转义不符：got=%q", got)
-	}
-	if got := formatShellCDCommand(`C:\work\my app`, "cmd"); got != `cd /d "C:\work\my app"` {
-		t.Fatalf("cmd cd 转义不符：got=%q", got)
-	}
-
-	var sentTab *state.PanelTab
-	var sentCmd string
-	origSend := sendTerminalCD
-	sendTerminalCD = func(tab *state.PanelTab, cmdline string) bool {
-		sentTab = tab
-		sentCmd = cmdline
-		return true
-	}
-	defer func() { sendTerminalCD = origSend }()
-
+func TestOpenDirInTerminalTabDelegatesToHostCallback(t *testing.T) {
 	targetDir := t.TempDir()
-	existingTerm := &state.PanelTab{
-		Id:    10,
-		Kind:  state.PanelTerminal,
-		Title: "pwsh",
-		Dir:   "/tmp",
-		Term:  &terminal.Terminal{}, // 仅作为非空存活标记，发送逻辑已由 sendTerminalCD 接管
-	}
-	filesTab := &state.PanelTab{Id: 20, Kind: state.PanelFiles}
-	a := &state.App{
-		Panels: state.PanelHostState{
-			PanelTabs:        []*state.PanelTab{existingTerm, filesTab},
-			ActivePanelTabID: 20,
-		},
-	}
-	startedNew := false
-	v := newView(a, &Host{StartTerminal: func(*state.PanelTab) { startedNew = true }})
-	v.openDirInTerminalTab(targetDir)
+	closedAddMenu := 0
+	var gotDir string
+	v := newView(&state.App{}, &Host{
+		ClosePanelAddMenu: func() { closedAddMenu++ },
+		OpenTerminalInDir: func(dir string) { gotDir = dir },
+	})
 
-	if startedNew || len(a.Panels.PanelTabs) != 2 {
-		t.Fatalf("已有存活终端标签时应复用而不是新建：startedNew=%v tabs=%d", startedNew, len(a.Panels.PanelTabs))
-	}
-	if a.Panels.ActivePanelTabID != 10 || !a.Panels.PanelOpen {
-		t.Fatalf("应激活已有终端标签并打开面板：open=%v active=%d", a.Panels.PanelOpen, a.Panels.ActivePanelTabID)
-	}
-	if sentTab != existingTerm || sentCmd != formatShellCDCommand(targetDir, "powershell") {
-		t.Fatalf("复用终端应按 PowerShell 发送安全 cd：tab=%v cmd=%q", sentTab, sentCmd)
+	// 空白路径不触发回调。
+	v.openDirInTerminalTab("   ")
+	if closedAddMenu != 0 || gotDir != "" {
+		t.Fatalf("空目录不应触发打开终端回调：closed=%d dir=%q", closedAddMenu, gotDir)
 	}
 
-	// 若现有终端已退出，则回落新建终端标签。
-	existingTerm.Exited = true
-	sentCmd = ""
-	v.openDirInTerminalTab(targetDir)
-	if !startedNew || len(a.Panels.PanelTabs) != 3 {
-		t.Fatalf("无存活终端时应新建终端标签：startedNew=%v tabs=%d", startedNew, len(a.Panels.PanelTabs))
+	// 合法路径清洗后关闭添加菜单并委托给 Host.OpenTerminalInDir。
+	v.openDirInTerminalTab(targetDir + string(filepath.Separator) + ".")
+	if closedAddMenu != 1 || gotDir != filepath.Clean(targetDir) {
+		t.Fatalf("应清洗路径并委托 Host.OpenTerminalInDir：closed=%d got=%q want=%q", closedAddMenu, gotDir, filepath.Clean(targetDir))
 	}
 }

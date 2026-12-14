@@ -240,34 +240,30 @@ func gitFileLookFor(name string, isDir bool, p theme.Palette) (*ui.SVG, s.Color)
 	}
 }
 
-func (a *view) syncGitPanelAndWorkspace(st *state.GitPanelState) {
-	if st == nil {
+func (a *view) syncGitPanelAndWorkspace(st *TabState) {
+	if st == nil || st.disposed {
 		return
 	}
 	if strings.TrimSpace(st.Cwd) != "" {
 		a.syncAfterEnvOrPanelGitMutation(st.Cwd)
-		if !a.isTrackedGitPanelState(st) {
+		if !a.isTrackedTabState(st) {
 			a.refreshGitPanel(st)
 		}
 		return
 	}
 	a.refreshGitPanel(st)
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.NotifyPopoutWindows()
-	}
+	a.notifyPopoutWindows()
 }
 
-func (a *view) isTrackedGitPanelState(target *state.GitPanelState) bool {
-	if target == a.workspace.EnvCommitState {
+func (a *view) isTrackedTabState(target *TabState) bool {
+	if target == nil || a.host == nil {
+		return false
+	}
+	if target == a.host.envCommit {
 		return true
 	}
-	for _, tab := range a.panels.PanelTabs {
-		if tab != nil && tab.Git == target {
-			return true
-		}
-	}
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.Tab != nil && pw.Tab.Git == target {
+	for _, st := range a.host.tabs {
+		if st == target {
 			return true
 		}
 	}
@@ -290,25 +286,18 @@ func (a *view) syncAfterEnvOrPanelGitMutation(cwd string) {
 	if a.host.LoadBranchesFor != nil {
 		a.host.LoadBranchesFor(cwd)
 	}
-	for _, tab := range a.panels.PanelTabs {
-		if tab != nil && tab.Kind == state.PanelGit && tab.Git != nil && sameGitScope(tab.Git.Cwd, tab.Git.Status.Root, cwd, root) {
-			a.refreshGitPanel(tab.Git)
+	for _, id := range a.host.sortedTabIDs() {
+		st := a.host.tabs[id]
+		if st != nil && sameGitScope(st.Cwd, st.Status.Root, cwd, root) {
+			a.refreshGitPanel(st)
 		}
 	}
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.Tab != nil && pw.Tab.Kind == state.PanelGit && pw.Tab.Git != nil &&
-			sameGitScope(pw.Tab.Git.Cwd, pw.Tab.Git.Status.Root, cwd, root) {
-			a.refreshGitPanel(pw.Tab.Git)
-		}
-	}
-	if a.workspace.EnvCommitState != nil && a.workspace.EnvCommitState.CommitDialogOpen &&
-		sameGitScope(a.workspace.EnvCommitState.Cwd, a.workspace.EnvCommitState.Status.Root, cwd, root) {
-		a.refreshGitPanel(a.workspace.EnvCommitState)
+	if a.host.envCommit != nil && a.host.envCommit.CommitDialogOpen &&
+		sameGitScope(a.host.envCommit.Cwd, a.host.envCommit.Status.Root, cwd, root) {
+		a.refreshGitPanel(a.host.envCommit)
 	}
 	a.signals.Notify(kit.DomainPanel, kit.DomainOverlays)
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.NotifyPopoutWindows()
-	}
+	a.notifyPopoutWindows()
 }
 
 // commitLangChoice 表示提交说明 AI 生成的语言偏好：空串跟随界面，zh-Hans 为中文，en 为英文。
@@ -331,29 +320,15 @@ func commitLangLabel(lang commitLangChoice, m locales.Messages) string {
 	}
 }
 
-// resolveGitTabOwnerSessionID 优先返回独立弹出窗的 OwnerSessionID 或所属会话面板 ID，避免跨会话串发 Diff 评论。
-func (a *view) resolveGitTabOwnerSessionID(tab *state.PanelTab) (sessionID string, popout bool) {
-	if tab != nil {
-		for _, pw := range a.panels.PanelWindows {
-			if pw != nil && pw.Tab == tab {
-				if sid := strings.TrimSpace(pw.OwnerSessionID); sid != "" {
-					return sid, true
-				}
-				return a.currentID(), true
-			}
-		}
-		for sid, sp := range a.panels.SessionPanels {
-			if sp == nil || strings.TrimSpace(sid) == "" {
-				continue
-			}
-			for _, t := range sp.Tabs {
-				if t == tab {
-					return strings.TrimSpace(sid), false
-				}
-			}
+// resolveGitTabOwnerSessionID 优先返回标签归属键中的 SessionID，并按 WindowID 判断是否来自独立弹出窗。
+func (a *view) resolveGitTabOwnerSessionID(st *TabState) (sessionID string, popout bool) {
+	if st != nil {
+		popout = st.isPopout()
+		if sid := strings.TrimSpace(st.Owner.SessionID); sid != "" {
+			return sid, popout
 		}
 	}
-	return a.currentID(), false
+	return a.currentID(), popout
 }
 
 func (a *view) resolveCommitGenPlan(instantiate bool) commitGenPlan {

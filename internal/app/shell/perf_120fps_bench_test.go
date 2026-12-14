@@ -41,10 +41,14 @@ type perfHarness struct {
 }
 
 func (h *perfHarness) panelRect() ui.Rect {
-	if h == nil || h.app == nil || !h.app.Panels.PanelHandle.Valid() {
+	if h == nil || h.app == nil || h.app.panelCtrl == nil {
 		return ui.Rect{}
 	}
-	r := h.app.Panels.PanelHandle.Bounds()
+	handle := h.app.panelCtrl.PanelHandle()
+	if !handle.Valid() {
+		return ui.Rect{}
+	}
+	r := handle.Bounds()
 	if r.W <= 0 || r.H <= 0 {
 		return ui.Rect{}
 	}
@@ -73,14 +77,14 @@ func newPerfHarness(tb testing.TB, winW, winH int) *perfHarness {
 	h.app.RT.Ext.MarketClient = nil
 	h.app.Host.ReadClipboardFiles = nil
 	h.app.NewModel = func(gateway magpie.Gateway, modelID string) agent.Model { return &scriptedModel{} }
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		opts.Command = []string{"/bin/sh"}
 		opts.Dir = dataDir
 		opts.ShellIntegration = false
 		return terminal.New(opts)
 	}
 	h.app.setGateway(testGateway)
-	tb.Cleanup(func() { panelframe.CloseAllTerminals(&h.app.App, &h.app.panels.frame) })
+	tb.Cleanup(func() { panelframe.CloseAll(&h.app.App, &h.app.panels.frame) })
 	tb.Cleanup(h.app.close)
 	h.tester = ui.NewTester(func() {
 		h.ctx = ui.Current()
@@ -491,13 +495,16 @@ func runHeavyDragResize120(tb testing.TB) (frameLatencyStats, float32, float32) 
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, paperPath)
 	h.waitUntil("加载 165KB Markdown 预览", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && !tab.Preview.Loading && len(tab.Preview.Text) >= 150*1024
+		tab, ok := h.app.panelCtrl.ActiveTab()
+		if !ok || tab.Kind != string(state.PanelPreview) {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("第 1 章 人性概念的历史谱系与现代演进")
 	})
 	h.settle()
 
 	// 先将右侧预览与中栏对话流都滚动到中段历史阅读位置，准备测量拖拽过程中的锚点漂移！
-	tab := h.app.ActivePanelTab()
 	previewRect := h.panelRect()
 	previewPt := ui.Point{X: previewRect.X + previewRect.W*0.5, Y: previewRect.Y + previewRect.H*0.5}
 	for i := 0; i < 18; i++ {
@@ -548,7 +555,7 @@ func runHeavyDragResize120(tb testing.TB) (frameLatencyStats, float32, float32) 
 		}
 	}
 
-	initShell := h.app.Panels.PanelHandle
+	initShell := h.app.panelCtrl.PanelHandle()
 	initChatList := vp.ListEl
 	startX := previewRect.X
 	dragY := previewRect.Y + previewRect.H*0.5
@@ -559,7 +566,7 @@ func runHeavyDragResize120(tb testing.TB) (frameLatencyStats, float32, float32) 
 	samples := make([]time.Duration, 0, 120)
 	var maxPreviewDrift, maxChatDrift float32
 	checkAnchors := func(step int) {
-		if h.app.Panels.PanelHandle != initShell {
+		if h.app.panelCtrl.PanelHandle() != initShell {
 			tb.Fatalf("第 %d 帧拖拽调宽重建了 panel-shell", step)
 		}
 		if vp.ListEl != initChatList {
@@ -620,7 +627,6 @@ func runHeavyDragResize120(tb testing.TB) (frameLatencyStats, float32, float32) 
 	}
 	h.tester.Release(ui.Point{X: sideX, Y: dragY})
 	h.settle()
-	_ = tab
 	return computeFrameStats(samples), maxPreviewDrift, maxChatDrift
 }
 

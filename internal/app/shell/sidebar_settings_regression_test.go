@@ -4,6 +4,7 @@ package shell
 import (
 	"context"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"strings"
 	"testing"
 	"time"
@@ -122,10 +123,13 @@ func TestSessionMoveKeepsCWDBlocksRunningArchiveKeepsRunningAndDeleteDescendants
 		t.Fatalf("应识别 2 条后续派生会话，got=%+v", h.app.SessionList.ConfirmDelete)
 	}
 	h.app.SaveSessionDraft(sA.ID, state.SessionDraft{Text: "待删除"})
-	h.app.EnsureSessionPanel(sA.ID)
+	h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sA.ID})
+	h.setPanelOpen(true)
+	h.app.panelCtrl.PersistScope(sA.ID)
 	sidebarsess.ToggleParentSessionCollapsed(&h.app.App, sA.ID)
 	sidebarsess.DeleteSession(&h.app.App, &h.app.sidebar.sessions, sA.ID)
-	if h.app.HasSessionDraft(sA.ID) || h.app.Panels.SessionPanels[sA.ID] != nil {
+	snapA := h.app.panelCtrl.LayoutSnapshot(sA.ID)
+	if h.app.HasSessionDraft(sA.ID) || snapA.Open || len(snapA.Tabs) > 0 {
 		t.Fatal("删除会话应清理草稿与面板")
 	}
 	if sidebarsess.IsParentSessionCollapsed(&h.app.App, sA.ID) {

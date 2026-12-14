@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/color"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,14 +22,15 @@ import (
 	deskupdater "plume/internal/app/desktop/updater"
 	deskwin "plume/internal/app/desktop/windows"
 	panelfiles "plume/internal/app/panel/files"
+	panelgit "plume/internal/app/panel/git"
 	panelpreview "plume/internal/app/panel/preview"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
+	"plume/internal/infra/locales"
 )
 
 // --- 输入框 @ / $ 补全菜单与展开 ---
@@ -306,21 +308,21 @@ func TestPerSessionPanelPersistence(t *testing.T) {
 
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, sampleFile)
 	h.settle()
-	if !h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 1 || h.app.Panels.PanelTabs[0].Kind != state.PanelPreview {
-		t.Fatalf("会话 A 应打开文件预览标签：open=%v tabs=%d", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	if tabs := h.panelTabs(); !h.app.panelCtrl.IsPanelOpen() || len(tabs) != 1 || tabs[0].Kind != string(state.PanelPreview) {
+		t.Fatalf("会话 A 应打开文件预览标签：open=%v tabs=%d", h.app.panelCtrl.IsPanelOpen(), len(tabs))
 	}
 
 	h.app.sessions.OpenSession(sB.ID)
 	h.applyUntil("加载 B", func() bool { return !h.app.CurrentView().Loading })
 	h.settle()
-	if h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("会话 B 尚未打开面板，切到 B 后应独立收起：open=%v tabs=%d", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	if tabs := h.panelTabs(); h.app.panelCtrl.IsPanelOpen() || len(tabs) != 0 {
+		t.Fatalf("会话 B 尚未打开面板，切到 B 后应独立收起：open=%v tabs=%d", h.app.panelCtrl.IsPanelOpen(), len(tabs))
 	}
 
 	h.app.sessions.OpenSession(sA.ID)
 	h.settle()
-	if !h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 1 || h.app.Panels.PanelTabs[0].Kind != state.PanelPreview {
-		t.Fatalf("切回会话 A 应恢复文件预览面板：open=%v tabs=%d", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	if tabs := h.panelTabs(); !h.app.panelCtrl.IsPanelOpen() || len(tabs) != 1 || tabs[0].Kind != string(state.PanelPreview) {
+		t.Fatalf("切回会话 A 应恢复文件预览面板：open=%v tabs=%d", h.app.panelCtrl.IsPanelOpen(), len(tabs))
 	}
 
 	// 2. 模拟重启：新建 app 实例载入 preferences.json，切到 sA 自动恢复文件预览标签页。
@@ -332,7 +334,13 @@ func TestPerSessionPanelPersistence(t *testing.T) {
 			return false
 		}
 		savedA, ok := reloadedPrefs.PanelSessions[sA.ID]
-		return ok && savedA.Open && len(savedA.Tabs) == 1 && savedA.Tabs[0].FilePath == sampleFile
+		if !ok || !savedA.Open || len(savedA.Tabs) != 1 {
+			return false
+		}
+		var blob struct {
+			FilePath string `json:"filePath"`
+		}
+		return json.Unmarshal(savedA.Tabs[0].RestoreBlob, &blob) == nil && filepath.Clean(blob.FilePath) == filepath.Clean(sampleFile)
 	}) {
 		t.Fatalf("preferences.json 应保存会话 A 的面板标签：prefs=%+v err=%v", reloadedPrefs.PanelSessions, reloadErr)
 	}
@@ -340,12 +348,12 @@ func TestPerSessionPanelPersistence(t *testing.T) {
 	t.Cleanup(app2.close)
 	app2.Sessions = h.app.Sessions
 	app2.sessions.OpenSession(sA.ID)
-	if !app2.Panels.PanelOpen || len(app2.Panels.PanelTabs) != 1 || app2.Panels.PanelTabs[0].Kind != state.PanelPreview {
-		t.Fatalf("重启后切回会话 A 应恢复文件预览面板：open=%v tabs=%d", app2.Panels.PanelOpen, len(app2.Panels.PanelTabs))
+	snap2 := app2.panelCtrl.LayoutSnapshot(sA.ID)
+	if !app2.panelCtrl.IsPanelOpen() || len(snap2.Tabs) != 1 || snap2.Tabs[0].Kind != string(state.PanelPreview) {
+		t.Fatalf("重启后切回会话 A 应恢复文件预览面板：open=%v tabs=%d", app2.panelCtrl.IsPanelOpen(), len(snap2.Tabs))
 	}
 	h.applyUntil("重启后加载会话和预览", func() bool {
-		preview := app2.Panels.PanelTabs[0].Preview
-		return !app2.CurrentView().Loading && preview != nil && !preview.Loading
+		return !app2.CurrentView().Loading && filepath.Clean(panelpreview.TabTooltip(&app2.panels.preview, snap2.Tabs[0], locales.In("zh-Hans"))) == filepath.Clean(sampleFile)
 	})
 }
 
@@ -412,7 +420,7 @@ func TestPopoutSessionAndPanelWindows(t *testing.T) {
 	if len(created) != 1 || created[0].focused != 1 {
 		t.Fatalf("同一会话再次打开应复用并 Focus 已有窗口：len=%d focused=%d", len(created), created[0].focused)
 	}
-	sw := h.app.Panels.SessionWindows[s1.ID]
+	sw := h.app.SessionWindows[s1.ID]
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 780, 640)
 	swTester.Frame()
 	if !swTester.HasText("独立窗会话") || !swTester.HasText("独立窗口里的消息") {
@@ -437,12 +445,17 @@ func TestPopoutSessionAndPanelWindows(t *testing.T) {
 	f := filepath.Join(workDir, "note.md")
 	_ = os.WriteFile(f, []byte("# Hello Popout\n"), 0o600)
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, f)
-	tabID := h.app.ActivePanelTab().Id
-	deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, tabID)
-	if len(h.app.Panels.PanelTabs) != 0 || h.app.Panels.PanelOpen || len(h.app.Panels.PanelWindows) != 1 {
-		t.Fatalf("弹出唯一面板标签后主面板应收起并创建面板独立窗：tabs=%d open=%v pws=%d", len(h.app.Panels.PanelTabs), h.app.Panels.PanelOpen, len(h.app.Panels.PanelWindows))
+	activeTab, ok := h.activePanelTab()
+	if !ok {
+		t.Fatal("打开预览后应有激活标签")
 	}
-	pw := h.app.Panels.PanelWindows[0]
+	tabID := activeTab.ID
+	deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, tabID)
+	pws := deskwin.PopoutPanelWindows(&h.app.desktop.windows)
+	if len(h.panelTabs()) != 0 || h.app.panelCtrl.IsPanelOpen() || len(pws) != 1 {
+		t.Fatalf("弹出唯一面板标签后主面板应收起并创建面板独立窗：tabs=%d open=%v pws=%d", len(h.panelTabs()), h.app.panelCtrl.IsPanelOpen(), len(pws))
+	}
+	pw := pws[0]
 	pwTester := ui.NewTester(func() { deskwin.BuildPanelWindowView(&h.app.App, &h.app.desktop.windows, pw) }, 720, 560)
 	pwTester.Frame()
 	if !pwTester.HasText("note.md") {
@@ -451,8 +464,9 @@ func TestPopoutSessionAndPanelWindows(t *testing.T) {
 	if err := pwTester.Click("收回主窗口"); err != nil {
 		t.Fatalf("点击收回主窗口失败：%v", err)
 	}
-	if len(h.app.Panels.PanelWindows) != 0 || !h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 1 || h.app.ActivePanelTab().Id != tabID {
-		t.Fatalf("收回后原标签应回到主面板并展开：pws=%d open=%v tabs=%d", len(h.app.Panels.PanelWindows), h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	dockedActive, dockedOK := h.activePanelTab()
+	if len(deskwin.PopoutPanelWindows(&h.app.desktop.windows)) != 0 || !h.app.panelCtrl.IsPanelOpen() || len(h.panelTabs()) != 1 || !dockedOK || dockedActive.ID != tabID {
+		t.Fatalf("收回后原标签应回到主面板并展开：pws=%d open=%v tabs=%d", len(deskwin.PopoutPanelWindows(&h.app.desktop.windows)), h.app.panelCtrl.IsPanelOpen(), len(h.panelTabs()))
 	}
 }
 
@@ -810,8 +824,11 @@ func TestVirtualizedSecondaryListsRenderAndInteract(t *testing.T) {
 	sidebarproj.AddProjectPath(&h.app.App, &h.app.sidebar.projects, projDir)
 	panelfiles.OpenFilesPanel(&h.app.App, &h.app.panels.files)
 	h.applyUntil("等待文件树根目录加载", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelFiles)
-		return tab != nil && tab.Files != nil && len(tab.Files.Roots) > 0 && len(tab.Files.Roots[0].Children) == 40
+		if _, ok := h.findPanelTab(state.PanelFiles); !ok {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("file_00.go")
 	})
 	h.settle()
 	if !h.tester.HasText("file_00.go") {
@@ -819,27 +836,43 @@ func TestVirtualizedSecondaryListsRenderAndInteract(t *testing.T) {
 	}
 
 	// 3. Git 改动列表虚拟化：大量暂存与未暂存改动可渲染并滚动。
-	gitSt := &state.GitPanelState{
-		Cwd: projDir,
-		Status: gitutil.Status{
-			IsRepo: true,
-			Branch: "main",
-		},
+	gitDir := initTempGitRepo(t)
+	_ = os.MkdirAll(filepath.Join(gitDir, "pkg"), 0o755)
+	for i := 0; i < 40; i++ {
+		rel := fmt.Sprintf("pkg/mod_%02d.go", i)
+		_ = os.WriteFile(filepath.Join(gitDir, rel), []byte("package pkg\n"), 0o644)
+	}
+	gitAdd := exec.Command("git", "add", "pkg")
+	gitAdd.Dir = gitDir
+	if out, err := gitAdd.CombinedOutput(); err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+	gitCommit := exec.Command("git", "commit", "-m", "add 40 files")
+	gitCommit.Dir = gitDir
+	if out, err := gitCommit.CombinedOutput(); err != nil {
+		t.Fatalf("git commit failed: %v\n%s", err, out)
 	}
 	for i := 0; i < 40; i++ {
-		gitSt.Status.Changes = append(gitSt.Status.Changes, gitutil.FileChange{
-			Path:     fmt.Sprintf("pkg/mod_%02d.go", i),
-			Staged:   i < 15,
-			Unstaged: i >= 15,
-			Index:    'M',
-			WorkTree: 'M',
-		})
+		rel := fmt.Sprintf("pkg/mod_%02d.go", i)
+		_ = os.WriteFile(filepath.Join(gitDir, rel), []byte("package pkg\n// modified\n"), 0o644)
 	}
-	h.app.Panels.NextPanelTabID++
-	gitTab := &state.PanelTab{Id: h.app.Panels.NextPanelTabID, Kind: state.PanelGit, Git: gitSt}
-	h.app.Panels.PanelTabs = append(h.app.Panels.PanelTabs, gitTab)
-	h.app.Panels.ActivePanelTabID = gitTab.Id
-	h.notifyAll()
+	stageArgs := append([]string{"add"}, func() []string {
+		out := make([]string, 0, 15)
+		for i := 0; i < 15; i++ {
+			out = append(out, fmt.Sprintf("pkg/mod_%02d.go", i))
+		}
+		return out
+	}()...)
+	gitStage := exec.Command("git", stageArgs...)
+	gitStage.Dir = gitDir
+	if out, err := gitStage.CombinedOutput(); err != nil {
+		t.Fatalf("git stage failed: %v\n%s", err, out)
+	}
+	panelgit.OpenGitPanelFor(&h.app.App, &h.app.panels.git, gitDir)
+	h.applyUntil("等待 40 项 Git 改动渲染", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("mod_00.go")
+	})
 	h.settle()
 	if !h.tester.HasText("mod_00.go") {
 		t.Fatalf("虚拟化 Git 列表应渲染改动项，画面上是 %q", h.tester.Texts())

@@ -27,6 +27,7 @@ import (
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/core/workspace/project"
+	"plume/internal/infra/locales"
 )
 
 // scriptedRichModel 实现 agent.RichModel，用于端到端测试多步工具调用循环与审批卡。
@@ -97,7 +98,7 @@ func TestProjectsSidebarGroupingMultiFolderAndTerminalCWD(t *testing.T) {
 	}
 
 	var gotTermDir string
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		gotTermDir = opts.Dir
 		opts.Command = []string{"/bin/sh"}
 		opts.ShellIntegration = false
@@ -274,8 +275,11 @@ func TestFileTreeAndFilePreviewPanels(t *testing.T) {
 	// ⌘P 打开「项目文件」面板并加载文件树。
 	h.tester.Key(ui.Cmd, ui.KeyP)
 	h.applyUntil("文件树根目录加载完", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelFiles)
-		return tab != nil && tab.Files != nil && len(tab.Files.Roots) == 1 && tab.Files.Roots[0].Loaded
+		if _, ok := h.findPanelTab(state.PanelFiles); !ok {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("hello.go")
 	})
 	h.settle()
 
@@ -284,43 +288,53 @@ func TestFileTreeAndFilePreviewPanels(t *testing.T) {
 	}
 
 	// 点击 hello.go -> 打开只读代码预览（MyGo editor.View）。
+	m := locales.In("zh-Hans")
 	if err := h.tester.Click("hello.go"); err != nil {
 		t.Fatal(err)
 	}
 	h.applyUntil("代码文件预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.Mode == state.PreviewCode
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(goFile) {
+			return false
+		}
+		h.tester.Frame()
+		return !h.tester.HasText(m.PreviewLoading())
 	})
 	h.settle()
-	prevTab := h.app.ActivePanelTab()
-	if prevTab.Preview.Ed == nil || !prevTab.Preview.Ed.ReadOnly {
-		t.Fatalf("代码预览应初始化只读 editor.State")
+	if _, ok := h.tester.Find(m.PreviewWrapLabel()); !ok {
+		t.Fatalf("代码预览应渲染只读源码编辑器及换行按钮，texts=%q", h.tester.Texts())
 	}
 
 	// 打开 Markdown 预览并切换渲染 / 源码模式。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, mdFile)
 	h.applyUntil("Markdown 预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.Mode == state.PreviewMarkdown
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(mdFile) {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("标题")
 	})
 	h.settle()
 	if !h.tester.HasText("标题") {
 		t.Fatalf("Markdown 预览应渲染标题，画面上是 %q", h.tester.Texts())
 	}
-	h.app.ActivePanelTab().Preview.ShowSource = true
-	h.app.Signals.Notify(kit.DomainPanel)
+	if err := h.tester.Click(m.PreviewMarkdownToggleLabel(m.PreviewMarkdownSource())); err != nil {
+		t.Fatalf("点击切换 Markdown 源码模式失败：%v，texts=%q", err, h.tester.Texts())
+	}
 	h.tester.Frame()
 
-	// 打开图片预览 -> 解码为 *ui.Bitmap。
+	// 打开图片预览 -> 解码为位图并显示缩放底栏。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, imgFile)
 	h.applyUntil("图片预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.Mode == state.PreviewImage
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(imgFile) {
+			return false
+		}
+		h.tester.Frame()
+		return !h.tester.HasText(m.PreviewLoading()) && h.tester.HasText("2 × 2")
 	})
 	h.settle()
-	if h.app.ActivePanelTab().Preview.Bitmap == nil {
-		t.Fatal("图片预览应解码出位图")
-	}
 }
 
 func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
@@ -349,19 +363,25 @@ func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
 	// ⇧⌘R 打开 Git 面板，校验工具栏、改动列表与手风琴内联 editor.DiffView 加载。
 	h.tester.Key(ui.Cmd|ui.Shift, ui.KeyR)
 	h.applyUntil("Git 面板状态加载完", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelGit)
-		return tab != nil && tab.Git != nil && !tab.Git.Loading && len(tab.Git.Status.Changes) == 2
+		if _, ok := h.findPanelTab(state.PanelGit); !ok {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("main.go") && h.tester.HasText("extra.txt")
 	})
 	h.settle()
 
-	gitTab := h.app.FindPanelTabByKind(state.PanelGit)
+	gitTab, ok := h.findPanelTab(state.PanelGit)
+	if !ok {
+		t.Fatal("找不到 Git 面板标签")
+	}
 	// 点击展开 main.go 的手风琴内联 Diff 并验证分栏渲染不出错。
 	if err := h.tester.Click("main.go"); err != nil {
 		t.Fatalf("展开 main.go 手风琴 Diff 失败：%v", err)
 	}
 	h.applyUntil("main.go 内联 Diff 加载完", func() bool {
-		ent := gitTab.Git.DiffCache[panelgit.GitChangeDiffKey("main.go", false)]
-		return ent != nil && !ent.Loading && ent.DiffState != nil
+		h.tester.Frame()
+		return !h.tester.HasText(locales.In("zh-Hans").GitDiffLoading())
 	})
 	h.app.Prefs.DiffSplit = true
 	h.app.Signals.Notify(kit.DomainPanel)
@@ -372,16 +392,8 @@ func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.applyUntil("全部暂存完成", func() bool {
-		if gitTab.Git.Busy || gitTab.Git.Loading {
-			return false
-		}
-		staged := 0
-		for _, ch := range gitTab.Git.Status.Changes {
-			if ch.Staged {
-				staged++
-			}
-		}
-		return staged == 2
+		h.tester.Frame()
+		return h.tester.HasText("已暂存") && !h.tester.HasText("全部暂存")
 	})
 	h.settle()
 
@@ -390,17 +402,20 @@ func TestGitPanelInspectDiffStageAndCommit(t *testing.T) {
 		t.Fatalf("打开提交弹窗失败：%v", err)
 	}
 	h.settle()
-	if !gitTab.Git.CommitDialogOpen {
+	if !panelgit.TabHasDialog(&h.app.panels.git, gitTab.ID) {
 		t.Fatal("点击同步行提交按钮后应打开提交弹窗")
 	}
-	gitTab.Git.CommitMsg = "feat: update demo"
-	h.app.Signals.Notify(kit.DomainPanel, kit.DomainOverlays)
+	if err := h.tester.Focus(locales.In("zh-Hans").GitCommitMsgLabel()); err != nil {
+		t.Fatalf("聚焦提交说明输入框失败：%v", err)
+	}
+	h.tester.Type("feat: update demo")
 	h.tester.Frame()
 	if err := h.tester.Click("提交"); err != nil {
 		t.Fatalf("点击弹窗内提交按钮失败：%v", err)
 	}
 	h.applyUntil("提交后工作区干净", func() bool {
-		return !gitTab.Git.Busy && !gitTab.Git.Loading && len(gitTab.Git.Status.Changes) == 0
+		h.tester.Frame()
+		return h.tester.HasText("工作区干净")
 	})
 	h.settle()
 	if !h.tester.HasText("工作区干净") {
@@ -702,10 +717,10 @@ func TestComposerWorkspaceTrayProjectBranchAndChanges(t *testing.T) {
 	// 通过快捷键 ⇧⌘R 打开 Git 面板核验当前项目 Git 改动面板正常挂载。
 	h.tester.Key(ui.Cmd|ui.Shift, ui.KeyR)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Kind != state.PanelGit {
-		t.Fatalf("⇧⌘R 应打开 Git 面板：panelOpen=%v tab=%v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if tab, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(state.PanelGit) {
+		t.Fatalf("⇧⌘R 应打开 Git 面板：panelOpen=%v tab=%+v", h.app.panelCtrl.IsPanelOpen(), tab)
 	}
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	h.settle()
 

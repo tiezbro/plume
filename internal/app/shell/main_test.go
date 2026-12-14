@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
@@ -18,10 +19,12 @@ import (
 	chatrun "plume/internal/app/chat/running"
 	panelframe "plume/internal/app/panel/frame"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/providers/magpie"
 	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 )
 
 // scriptedModel 每收到 next 里的一段就吐一段，next 关掉时答完，ctx 取消时按停下收尾。
@@ -76,14 +79,77 @@ func (h *harness) notifyAll() {
 }
 
 func (h *harness) panelRect() ui.Rect {
-	if h == nil || h.app == nil || !h.app.Panels.PanelHandle.Valid() {
+	if h == nil || h.app == nil || h.app.panelCtrl == nil {
 		return ui.Rect{}
 	}
-	r := h.app.Panels.PanelHandle.Bounds()
+	handle := h.app.panelCtrl.PanelHandle()
+	if !handle.Valid() {
+		return ui.Rect{}
+	}
+	r := handle.Bounds()
 	if r.W <= 0 || r.H <= 0 {
 		return ui.Rect{}
 	}
 	return r
+}
+
+func (h *harness) setPanelOpen(open bool) {
+	if h == nil || h.app == nil || h.app.panelCtrl == nil {
+		return
+	}
+	if open {
+		if !h.app.panelCtrl.IsPanelOpen() {
+			panelframe.OpenPanel(&h.app.App, &h.app.panels.frame)
+		}
+		return
+	}
+	if h.app.panelCtrl.IsPanelOpen() {
+		panelframe.TogglePanel(&h.app.App, &h.app.panels.frame)
+	}
+}
+
+func (h *harness) activePanelTab() (statewf.PanelTabRef, bool) {
+	if h == nil || h.app == nil || h.app.panelCtrl == nil {
+		return statewf.PanelTabRef{}, false
+	}
+	return h.app.panelCtrl.ActiveTab()
+}
+
+func (h *harness) panelTabs() []statewf.PanelTabRef {
+	if h == nil || h.app == nil || h.app.panelCtrl == nil {
+		return nil
+	}
+	return h.app.panelCtrl.LayoutSnapshot(h.app.panelCtrl.CurrentScope().SessionID).Tabs
+}
+
+func (h *harness) findPanelTab(kind state.PanelTabKind) (statewf.PanelTabRef, bool) {
+	for _, ref := range h.panelTabs() {
+		if ref.Kind == string(kind) {
+			return ref, true
+		}
+	}
+	return statewf.PanelTabRef{}, false
+}
+
+func (h *harness) panelTabTooltip(ref statewf.PanelTabRef) string {
+	if h == nil || h.app == nil {
+		return ""
+	}
+	return panelframe.TabTooltipFor(&h.app.App, &h.app.panels.frame, ref, locales.In(i18n.Locale()))
+}
+
+func (h *harness) panelTabLabel(ref statewf.PanelTabRef) string {
+	if h == nil || h.app == nil {
+		return ""
+	}
+	return panelframe.TabLabelFor(&h.app.App, &h.app.panels.frame, ref, locales.In(i18n.Locale()))
+}
+
+func (h *harness) resetPanelToStart() {
+	for _, ref := range h.panelTabs() {
+		panelframe.ForceClosePanelTab(&h.app.App, &h.app.panels.frame, ref.ID)
+	}
+	panelframe.OpenPanel(&h.app.App, &h.app.panels.frame)
 }
 
 var testGateway = magpie.Gateway{
@@ -110,13 +176,13 @@ func newHarness(t *testing.T) *harness {
 		h.usedIDs = append(h.usedIDs, modelID)
 		return h.model
 	}
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		opts.Command = []string{"/bin/sh"}
 		opts.Dir = dataDir
 		opts.ShellIntegration = false
 		return terminal.New(opts)
 	}
-	t.Cleanup(func() { panelframe.CloseAllTerminals(&h.app.App, &h.app.panels.frame) })
+	t.Cleanup(func() { panelframe.CloseAll(&h.app.App, &h.app.panels.frame) })
 	t.Cleanup(h.app.close)
 	h.tester = ui.NewTester(func() {
 		h.viewRuns++

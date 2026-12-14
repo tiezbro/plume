@@ -45,19 +45,15 @@ type ExecutorOptions struct {
 
 // Executor 维护托管终端标签元数据并实现 bgjobs.TerminalExecutor（全方法并发安全，零 cgo）。
 type Executor struct {
-	boundUI            bool
-	rt                 *state.Runtime
-	panels             *state.PanelHostState
-	signals            *kit.UISignals
-	currentID          func() string
-	dropActiveStartTab func()
-	insertPanelTab     func(*state.PanelTab)
-	ensureSessionPanel func(string) *state.SessionPanelState
-	startTermTab       func(tab *state.PanelTab, extraEnv map[string]string, onExit func(code int))
-	host               *Host
-	pollInterval       time.Duration
-	detectDialect      func() bgjobs.TerminalShellDialect
-	createTerm         func(dir string, extraEnv map[string]string) (ptyTerm, error)
+	boundUI       bool
+	rt            *state.Runtime
+	signals       *kit.UISignals
+	currentID     func() string
+	startTermTab  func(st *TabState, extraEnv map[string]string, onExit func(code int))
+	host          *Host
+	pollInterval  time.Duration
+	detectDialect func() bgjobs.TerminalShellDialect
+	createTerm    func(dir string, extraEnv map[string]string) (ptyTerm, error)
 
 	mu        sync.Mutex
 	seq       atomic.Uint64
@@ -74,7 +70,6 @@ type managedTermTab struct {
 	cwd              string
 	title            string
 	dialect          bgjobs.TerminalShellDialect
-	panelTab         *state.PanelTab
 	term             ptyTerm
 	nativeExitHooked bool
 	busyWaiting      bool
@@ -113,16 +108,14 @@ func NewExecutorWithOptions(a *state.App, opts ExecutorOptions) *Executor {
 	if a != nil {
 		ex.boundUI = true
 		ex.rt = a.RT
-		ex.panels = &a.Panels
 		ex.signals = &a.Signals
 		ex.currentID = func() string { return a.CurrentID }
-		ex.dropActiveStartTab = a.DropActiveStartTab
-		ex.insertPanelTab = a.InsertPanelTab
-		ex.ensureSessionPanel = a.EnsureSessionPanel
-		ex.startTermTab = func(tab *state.PanelTab, extraEnv map[string]string, onExit func(code int)) {
-			newView(a, host).startTerminalWithEnvAndExit(tab, extraEnv, onExit)
+		ex.startTermTab = func(st *TabState, extraEnv map[string]string, onExit func(code int)) {
+			newView(a, host).startTerminalWithEnvAndExit(st, extraEnv, onExit)
 		}
 	}
+	// 当宿主通过 Leaf.Dispose 关闭终端标签时，自动同步清理对应托管元数据与退出观察者。
+	host.registerDisposeHook(ex.cleanupManagedByPanelID)
 	return ex
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
@@ -100,11 +101,9 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
 
 	a := &state.App{
-		RT:        rt,
-		CurrentID: "s-main",
-		Panels: state.PanelHostState{
-			SessionWindows: map[string]*state.SessionPopoutWindow{},
-		},
+		RT:             rt,
+		CurrentID:      "s-main",
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
 		Host: state.HostBridgeState{
 			NewPopoutWindow: func(opts mygo.WindowOptions) state.PopoutWindow {
 				w := &racePopoutWin{}
@@ -121,10 +120,17 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 			SessionTitleByID: func(id string) string { return id },
 		},
 		PanelPopoutMetaHost: PanelPopoutMetaHost{
-			PanelTabLabel:             func(*state.PanelTab, locales.Messages) string { return "Tab" },
-			PanelTabIcon:              func(*state.PanelTab) *ui.SVG { return icons.Terminal },
-			PanelTabNeedsCloseConfirm: func(*state.PanelTab) bool { return false },
-			CleanupPanelTab:           func(*state.PanelTab) {},
+			DetachPanelTab: func(tabID int, targetWindowID string) (statewf.PanelTabRef, bool) {
+				return statewf.PanelTabRef{
+					ID:    tabID,
+					Kind:  string(state.PanelTerminal),
+					Owner: statewf.PanelOwnerKey{WindowID: targetWindowID, SessionID: "s-main"},
+				}, true
+			},
+			PanelTabLabel:             func(statewf.PanelTabRef, locales.Messages) string { return "Tab" },
+			PanelTabIcon:              func(statewf.PanelTabRef) *ui.SVG { return icons.Terminal },
+			PanelTabNeedsCloseConfirm: func(int) bool { return false },
+			ClosePanelTab:             func(int, bool) {},
 		},
 	}
 
@@ -133,7 +139,7 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 	if HasFocusedPopoutWindow(a) {
 		t.Fatal("未获焦的新独立会话窗不应报告 HasFocusedPopoutWindow=true")
 	}
-	sw1 := a.Panels.SessionWindows["s1"].Win.(*racePopoutWin)
+	sw1 := a.SessionWindows["s1"].Win.(*racePopoutWin)
 	sw1.SetFocused(true)
 	sw1.SetFocused(true) // 重复 OnFocus 必须幂等
 	if !HasFocusedPopoutWindow(a) {
@@ -150,15 +156,12 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 	}
 
 	// 2. 验证面板弹出窗获焦/失焦/关闭同步。
-	tab := &state.PanelTab{Id: 10, Kind: state.PanelTerminal}
-	a.Panels.PanelTabs = []*state.PanelTab{tab}
-	a.Panels.ActivePanelTabID = 10
-	a.Panels.PanelOpen = true
 	PopoutPanelTab(a, h, 10)
-	if len(a.Panels.PanelWindows) != 1 {
-		t.Fatalf("期望 1 个弹出面板窗，got=%d", len(a.Panels.PanelWindows))
+	popWins := PopoutPanelWindows(h)
+	if len(popWins) != 1 {
+		t.Fatalf("期望 1 个弹出面板窗，got=%d", len(popWins))
 	}
-	pw1 := a.Panels.PanelWindows[0]
+	pw1 := popWins[0]
 	pwWin := pw1.Win.(*racePopoutWin)
 	pwWin.SetFocused(true)
 	if !HasFocusedPopoutWindow(a) {
@@ -169,7 +172,7 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 		t.Fatal("关闭聚焦中的独立面板窗后 HasFocusedPopoutWindow 必须归零返回 false")
 	}
 
-	// 3. 跨线程并发压力测试：后台高频轮询 HasFocusedPopoutWindow，主线程持续增删 SessionWindows/PanelWindows 并切焦点。
+	// 3. 跨线程并发压力测试：后台高频轮询 HasFocusedPopoutWindow，主线程持续增删会话窗/面板窗并切焦点。
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
 	for range 4 {
@@ -190,17 +193,15 @@ func TestHasFocusedPopoutWindow_ConcurrentLifecycleZeroRace(t *testing.T) {
 	for i := range 80 {
 		sid := fmt.Sprintf("s-conc-%d", i)
 		OpenSessionWindow(a, h, sid)
-		if sw := a.Panels.SessionWindows[sid]; sw != nil {
+		if sw := a.SessionWindows[sid]; sw != nil {
 			sw.Win.(*racePopoutWin).SetFocused(true)
 			sw.Win.(*racePopoutWin).SetFocused(false)
 		}
 		CloseSessionWindow(a, sid)
 
-		pt := &state.PanelTab{Id: 100 + i, Kind: state.PanelTerminal}
-		a.Panels.PanelTabs = []*state.PanelTab{pt}
-		PopoutPanelTab(a, h, pt.Id)
-		if len(a.Panels.PanelWindows) > 0 {
-			pw := a.Panels.PanelWindows[len(a.Panels.PanelWindows)-1]
+		tabID := 100 + i
+		PopoutPanelTab(a, h, tabID)
+		if pw := FindPanelWindowByTabID(h, tabID); pw != nil {
 			pw.Win.(*racePopoutWin).SetFocused(true)
 			ClosePanelWindow(a, h, pw, true)
 		}

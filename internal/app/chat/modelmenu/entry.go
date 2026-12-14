@@ -26,7 +26,7 @@ type view struct {
 	signals                  *kit.UISignals
 	prefs                    *state.Preferences
 	composer                 *state.ComposerUIState
-	panels                   *state.PanelHostState
+	sessionWindows           func() map[string]*state.SessionPopoutWindow
 	host                     *Host
 	models                   func() []state.ComposerModel
 	modelCatalogGen          func() uint64
@@ -62,7 +62,7 @@ func newView(a *state.App, h *Host) *view {
 		signals:              &a.Signals,
 		prefs:                &a.Prefs,
 		composer:             &a.Composer,
-		panels:               &a.Panels,
+		sessionWindows:       func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
 		host:                 host,
 		models:               func() []state.ComposerModel { return a.Models },
 		modelCatalogGen:      func() uint64 { return a.ModelCatalogGen },

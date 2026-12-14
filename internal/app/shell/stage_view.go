@@ -30,7 +30,7 @@ func (a *app) computeStageWidth(winW, curSidebarW, curPanelW, leftInset float32)
 	if curSidebarW < 0.5 {
 		curSidebarW = 0
 	}
-	if curPanelW < 0.5 && !a.Panels.PanelOpen {
+	if curPanelW < 0.5 && !a.panelCtrl.IsPanelOpen() {
 		curPanelW = 0
 	}
 	return max(float32(1), max(float32(0), winW-curSidebarW-leftInset-kit.CardInset-2)-curPanelW)
@@ -50,14 +50,14 @@ func (a *app) syncStageGeometryForCurrentSession() {
 	inlineF := boolToFloat32(inlineOpen)
 	curSidebarW := kit.SplitShellWidth(sidebarW, inlineF)
 	leftInset := kit.CardInset * (1 - inlineF)
-	panelW, _, _ := panelframe.PanelWidthFor(&a.App, winW, sidebarW*inlineF)
+	panelW, _, _ := panelframe.PanelWidthFor(&a.App, &a.panels.frame, winW, sidebarW*inlineF)
 	frameInnerW := max(float32(1), winW-curSidebarW-leftInset-kit.CardInset-2)
 	stacked := false
 	if a.ChatSplit.StageH > 0 {
 		stacked = panelframe.ShouldStackSinglePanel(&a.App, frameInnerW+2, a.ChatSplit.StageH, false)
 	}
-	open := a.Panels.PanelOpen
-	wantMax := open && a.Panels.PanelHeader.Maximized
+	open := a.panelCtrl.IsPanelOpen()
+	wantMax := open && a.panelCtrl.IsMaximized()
 	slide := panelframe.PanelSlideLayout{
 		Open:           open,
 		WantMax:        wantMax,

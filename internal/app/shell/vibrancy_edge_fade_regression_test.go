@@ -15,9 +15,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	panelfiles "plume/internal/app/panel/files"
+	panelgit "plume/internal/app/panel/git"
+	panelpreview "plume/internal/app/panel/preview"
 	sidebarproj "plume/internal/app/sidebar/projects"
-	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 )
 
 // TestVibrancyEdgeFadesSidebarAndPanelTabsAllModes 对 4 组合（浅/深 × 毛玻璃开/关）执行端到端像素回归校验。
@@ -49,18 +50,17 @@ func TestVibrancyEdgeFadesSidebarAndPanelTabsAllModes(t *testing.T) {
 				seedNamedSession(t, h, fmt.Sprintf("自由聊天边缘虚化长列表验证会话 %02d", i))
 			}
 			// 同时打开 6 个右侧面板长标签，使顶栏横向溢出。
-			h.app.Panels.PanelOpen = true
 			h.app.Prefs.PanelWidth = 340
-			h.app.Panels.ActivePanelTabID = 3
-			h.app.Panels.NextPanelTabID = 7
-			h.app.Panels.PanelTabs = []*state.PanelTab{
-				{Id: 1, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/design_doc_alpha_01.md"}},
-				{Id: 2, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/architecture_beta_02.md"}},
-				{Id: 3, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/performance_gamma_03.md"}},
-				{Id: 4, Kind: state.PanelPreview, Preview: &state.PreviewPanelState{Path: "/tmp/security_delta_04.md"}},
-				{Id: 5, Kind: state.PanelFiles},
-				{Id: 6, Kind: state.PanelGit},
+			for _, name := range []string{
+				"design_doc_alpha_01.md",
+				"architecture_beta_02.md",
+				"performance_gamma_03.md",
+				"security_delta_04.md",
+			} {
+				panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, "/tmp/"+name)
 			}
+			panelfiles.OpenFilesPanel(&h.app.App, &h.app.panels.files)
+			panelgit.OpenGitPanel(&h.app.App, &h.app.panels.git)
 			refreshHarnessSessions(t, h)
 			h.tester.SetDark(tc.dark)
 			h.tester.SetVibrancy(tc.vibrancy)
@@ -143,7 +143,7 @@ func TestVibrancyEdgeFadesSidebarAndPanelTabsAllModes(t *testing.T) {
 			}
 
 			// 3. 右侧面板顶栏横向标签溢出验证（在切换会话清面板前执行）：左右最外 2px 平滑融底、中段清晰、零白/黑块色差。
-			tabScroll := kit.EnsureScroll(&h.app.Panels.PanelTabScroll)
+			tabScroll := h.app.panelCtrl.TabScroll()
 			tabMaxX := ui.Untrack(tabScroll.MaxX)
 			if tabMaxX <= 30 {
 				t.Fatalf("右侧面板多标签应横向溢出（maxX>30），实际 %.1f", tabMaxX)

@@ -14,6 +14,7 @@ import (
 
 	chatmodelmenu "plume/internal/app/chat/modelmenu"
 	panelframe "plume/internal/app/panel/frame"
+	panelterminal "plume/internal/app/panel/terminal"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
@@ -27,8 +28,8 @@ func TestRegressionSmokeTerminalDarkRenderPixels(t *testing.T) {
 	h.app.setGateway(testGateway)
 
 	var capturedOpts terminal.Options
-	origFactory := h.app.Panels.NewTerminal
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	origFactory := h.app.panels.terminal.NewTerminal
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		capturedOpts = opts
 		return origFactory(opts)
 	}
@@ -36,16 +37,11 @@ func TestRegressionSmokeTerminalDarkRenderPixels(t *testing.T) {
 	h.app.Prefs.Theme = string(mygo.ThemeDark)
 	h.tester.SetDark(true)
 	h.app.SidebarOpen = false
-	h.app.Panels.PanelOpen = true
+	h.setPanelOpen(true)
 	h.app.Signals.Notify()
-	tab := panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
-	if tab == nil || tab.Term == nil {
-		t.Fatalf("新建终端标签失败：initErr=%q", func() string {
-			if tab == nil {
-				return "<nil tab>"
-			}
-			return tab.InitErr
-		}())
+	tab, ok := panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
+	if !ok || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID) {
+		t.Fatalf("新建终端标签失败：ok=%v tab=%+v", ok, tab)
 	}
 	if capturedOpts.DarkTheme == nil || capturedOpts.DarkTheme.Background.R > 60 {
 		t.Fatalf("终端初始化 Options.DarkTheme 应为深色底，实际=%+v", capturedOpts.DarkTheme)

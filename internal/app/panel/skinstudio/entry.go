@@ -11,10 +11,12 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// Host 定义换肤工坊所需的最小跨大域回调契约。
+// Host 定义换肤工坊所需的最小跨大域回调契约，并按 tabID 自治维护标签级私有运行态（主线程独占，零锁）。
 type Host struct {
 	AppendComposerPrompt func(prompt string)
+	ClosePanelAddMenu    func()
 	HasModalBackdropOpen func() bool
+	HasPanelAddMenuOpen  func() bool
 	NotifyPopoutWindows  func()
 	ResolvedDarkTarget   func() bool
 	SetThemeSource       func(source mygo.ThemeSource)
@@ -22,6 +24,7 @@ type Host struct {
 	backdrop         *backdropRuntime
 	quickCardHovered bool
 	dialogTrack      theme.DialogMotionTrack
+	tabs             map[int]*tabRuntimeState
 }
 
 func (h *Host) orEmpty() *Host {
@@ -38,7 +41,6 @@ type view struct {
 	skinStudio          *state.SkinStudioState
 	hostBridge          *state.HostBridgeState
 	agentRuntime        *state.AgentRuntimeState
-	panels              *state.PanelHostState
 	settings            *state.SettingsUIState
 	sessionList         *state.SessionListState
 	workspace           *state.WorkspaceUIState
@@ -46,7 +48,6 @@ type view struct {
 	host                *Host
 	dataDir             string
 	sidebarOpen         *bool
-	closePanelAddMenu   func()
 	closeSettings       func()
 	leavePluginRailPage func()
 	pushToast           func(ui.Toast)
@@ -65,7 +66,6 @@ func newView(a *state.App, h *Host) *view {
 		skinStudio:          &a.SkinStudio,
 		hostBridge:          &a.Host,
 		agentRuntime:        &a.AgentRuntime,
-		panels:              &a.Panels,
 		settings:            &a.Settings,
 		sessionList:         &a.SessionList,
 		workspace:           &a.Workspace,
@@ -73,7 +73,6 @@ func newView(a *state.App, h *Host) *view {
 		host:                h.orEmpty(),
 		dataDir:             a.DataDir,
 		sidebarOpen:         &a.SidebarOpen,
-		closePanelAddMenu:   a.ClosePanelAddMenu,
 		closeSettings:       a.CloseSettings,
 		leavePluginRailPage: a.LeavePluginRailPage,
 		pushToast:           a.PushToast,

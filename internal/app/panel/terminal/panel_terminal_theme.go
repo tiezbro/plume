@@ -6,7 +6,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/ui/tokens/theme"
 )
@@ -71,8 +70,8 @@ func mixTerminalThemeFor(bg, fg s.Color, darkMix float32) *terminal.Theme {
 	return &out
 }
 
-func (a *view) syncTerminalAppearance(tab *state.PanelTab, pal ui.Reader[theme.Palette]) {
-	if tab == nil || tab.Term == nil {
+func (a *view) syncTerminalAppearance(st *TabState, pal ui.Reader[theme.Palette]) {
+	if st == nil || st.Term == nil {
 		return
 	}
 	var cur theme.Palette
@@ -84,19 +83,22 @@ func (a *view) syncTerminalAppearance(tab *state.PanelTab, pal ui.Reader[theme.P
 	// 终端配色必须调用 SetTheme(th, th)（UseTheme 仅对无 View 服务端终端生效），
 	// 并按 (darkMix, shell, ink) 缓存同步：兼顾明暗过渡、自定义基底色与换肤工坊皮肤。
 	targetMix := kit.QuantizedDarkMix(cur.DarkMix)
-	if !tab.TermDarkMixSet || tab.TermDarkMix != targetMix || tab.TermThemeBg != cur.Shell || tab.TermThemeFg != cur.Ink {
-		tab.TermDarkMix = targetMix
-		tab.TermThemeBg = cur.Shell
-		tab.TermThemeFg = cur.Ink
-		tab.TermDarkMixSet = true
+	if !st.TermDarkMixSet || st.TermDarkMix != targetMix || st.TermThemeBg != cur.Shell || st.TermThemeFg != cur.Ink {
+		st.TermDarkMix = targetMix
+		st.TermThemeBg = cur.Shell
+		st.TermThemeFg = cur.Ink
+		st.TermDarkMixSet = true
 		th := mixTerminalThemeFor(cur.Shell, cur.Ink, targetMix)
-		tab.Term.SetTheme(th, th)
+		st.Term.SetTheme(th, th)
 	}
 	wantFontFamily := a.resolvedCodeFont()
-	wantFontSize := a.prefs.CodeFontSizeValue()
-	if tab.TermFontFamily != wantFontFamily || tab.TermFontSize != wantFontSize {
-		tab.TermFontFamily = wantFontFamily
-		tab.TermFontSize = wantFontSize
-		tab.Term.SetFont(terminal.Font{Family: wantFontFamily, Size: wantFontSize, LineHeight: 1.2})
+	wantFontSize := float32(13)
+	if a.prefs != nil {
+		wantFontSize = a.prefs.CodeFontSizeValue()
+	}
+	if st.TermFontFamily != wantFontFamily || st.TermFontSize != wantFontSize {
+		st.TermFontFamily = wantFontFamily
+		st.TermFontSize = wantFontSize
+		st.Term.SetFont(terminal.Font{Family: wantFontFamily, Size: wantFontSize, LineHeight: 1.2})
 	}
 }

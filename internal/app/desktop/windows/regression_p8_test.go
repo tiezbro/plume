@@ -10,6 +10,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
@@ -34,26 +35,30 @@ func TestP8PanelPopoutZeroRebuildOnThemeLocaleAndPinStable(t *testing.T) {
 			EffectiveDarkTarget: func() bool { return darkTarget },
 		},
 		PanelPopoutMetaHost: PanelPopoutMetaHost{
-			PanelTabIcon:         func(*state.PanelTab) *ui.SVG { return tabIcon },
-			PanelTabHasGitDialog: func(*state.PanelTab) bool { return false },
-			PanelTabLabel: func(_ *state.PanelTab, m locales.Messages) string {
+			PanelTabIcon:         func(statewf.PanelTabRef) *ui.SVG { return tabIcon },
+			PanelTabHasGitDialog: func(int) bool { return false },
+			PanelTabLabel: func(_ statewf.PanelTabRef, m locales.Messages) string {
 				if m.WindowUnpin() == "Unpin" {
 					return tabTitleEN
 				}
 				return tabTitleZH
 			},
-			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ *state.PanelTab, _ float32) {
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ statewf.PanelTabRef, _ float32) {
 				bodyMounts++
 				ui.Box().Key("pw-body-probe").Ref(&bodyEl).Style(s.Width(s.Fill), s.Height(s.Fill))
 			},
 		},
 	}
 
-	pw := &state.PanelPopoutWindow{
-		Id:             42,
-		OwnerSessionID: "sess-main",
-		Tab:            &state.PanelTab{Id: 1, Kind: state.PanelFiles},
-		Win:            &stubPanelPopoutWin{focused: true},
+	pw := &PanelPopoutWindow{
+		ID:       42,
+		WindowID: state.PanelWindowID(42),
+		TabRef: statewf.PanelTabRef{
+			ID:    1,
+			Kind:  string(state.PanelFiles),
+			Owner: statewf.PanelOwnerKey{WindowID: state.PanelWindowID(42), SessionID: "sess-main"},
+		},
+		Win: &stubPanelPopoutWin{focused: true},
 	}
 
 	tester := ui.NewTester(func() {

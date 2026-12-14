@@ -260,22 +260,21 @@ func TestSpliceAgentStatusGroupsPlacesCapsuleBeforeItemTailAndFooter(t *testing.
 	})
 }
 
-func TestHydrateRestoredReviewPanelsMatchesStableTurnPrefixAcrossRestart(t *testing.T) {
-	rst := &statewf.ReviewPanelState{
-		SessionID: "sess-r",
-		TurnKey:   "sess-r:delivery-t1-999",
-		OpenFiles: map[string]bool{},
-	}
-	a := &state.App{
-		Panels: state.PanelHostState{
-			PanelTabs: []*state.PanelTab{{Id: 1, Kind: state.PanelReview, Review: rst}},
-		},
-	}
+func TestHydrateRestoredReviewPanelsForwardsDeliverySummaryToHost(t *testing.T) {
+	a := &state.App{}
 	sum := filechanges.Summary{
 		Files: []filechanges.ChangedFile{{Path: "/repo/a.go", DisplayPath: "a.go", Added: 2}},
 	}
-	hydrateRestoredReviewPanels(a, "sess-r:delivery-t1-3", &statewf.DeliveryEntry{SessionID: "sess-r", Summary: sum})
-	if len(rst.Summary.Files) != 1 || rst.TurnKey != "sess-r:delivery-t1-3" {
-		t.Fatalf("重启后应按稳定轮次前缀 delivery-t1- 匹配并刷新审核面板 TurnKey，实际=%+v", rst)
+	var gotSID, gotTurnKey string
+	var gotSum filechanges.Summary
+	var gotUndoing bool
+	h := &Host{
+		SyncDeliveryReviewSummary: func(sessionID, turnKey string, s filechanges.Summary, undoing bool) {
+			gotSID, gotTurnKey, gotSum, gotUndoing = sessionID, turnKey, s, undoing
+		},
+	}
+	hydrateRestoredReviewPanels(a, h, "sess-r:delivery-t1-3", &statewf.DeliveryEntry{SessionID: "sess-r", Summary: sum, Undoing: true})
+	if gotSID != "sess-r" || gotTurnKey != "sess-r:delivery-t1-3" || len(gotSum.Files) != 1 || !gotUndoing {
+		t.Fatalf("水合完成应转发给 Host.SyncDeliveryReviewSummary，got sid=%q key=%q files=%d undoing=%v", gotSID, gotTurnKey, len(gotSum.Files), gotUndoing)
 	}
 }

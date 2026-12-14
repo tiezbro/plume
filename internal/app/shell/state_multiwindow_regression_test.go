@@ -13,6 +13,7 @@ import (
 
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskwin "plume/internal/app/desktop/windows"
+	panelfiles "plume/internal/app/panel/files"
 	panelgit "plume/internal/app/panel/git"
 	setproviders "plume/internal/app/settings/providers"
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -83,23 +84,42 @@ func TestFinishReplyStoppedAndDisposedOrphanNeverRestartsTurn(t *testing.T) {
 // P1-11：独立面板窗打开 Git 弹窗时不得误锁主窗口，且该独立窗自身应识别到 Git 弹窗。
 func TestPopoutGitDialogIsolatedFromMainModalGuard(t *testing.T) {
 	h := newHarness(t)
-	tab := &state.PanelTab{
-		Id:   101,
-		Kind: state.PanelGit,
-		Git:  &state.GitPanelState{CommitDialogOpen: true},
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		return &fakePopoutWindow{}
 	}
-	pw := &state.PanelPopoutWindow{Id: 1, Tab: tab}
-	h.app.Panels.PanelWindows = []*state.PanelPopoutWindow{pw}
+	repoDir := initLocaleDiffRepo(t)
+	panelgit.OpenGitPanelFor(&h.app.App, &h.app.panels.git, repoDir)
+	gitTab, ok := h.findPanelTab(state.PanelGit)
+	if !ok {
+		t.Fatal("应已打开 Git 面板标签")
+	}
+	deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, gitTab.ID)
+	pw := deskwin.FindPanelWindowByTabID(&h.app.desktop.windows, gitTab.ID)
+	if pw == nil {
+		t.Fatal("应已创建独立 Git 面板窗")
+	}
+	pwTester := ui.NewTester(func() { deskwin.BuildPanelWindowView(&h.app.App, &h.app.desktop.windows, pw) }, 560, 640)
+	defer pwTester.Close()
+	m := locales.In("zh-Hans")
+	h.applyUntil("等待独立 Git 窗加载变更列表", func() bool {
+		pwTester.Frame()
+		return pwTester.HasText(m.GitOpenCommitDialog())
+	})
+	if err := pwTester.Click(m.GitOpenCommitDialog()); err != nil {
+		t.Fatalf("点击独立 Git 窗提交按钮失败：%v，texts=%q", err, pwTester.Texts())
+	}
+	pwTester.Frame()
 
-	if panelgit.HasMainGitDialog(&h.app.App) {
-		t.Fatal("独立面板窗中的 Git 弹窗不应让 hasMainGitDialog 返回 true")
+	if panelgit.HasMainGitDialog(&h.app.panels.git, h.app.panelCtrl.MainTabIDsByKind(state.PanelGit)) {
+		t.Fatal("独立面板窗中的 Git 弹窗不应让 HasMainGitDialog 返回 true")
 	}
 	if deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
-		t.Fatal("独立面板窗中的 Git 弹窗不应锁死主窗口 hasModalBackdropOpen")
+		t.Fatal("独立面板窗中的 Git 弹窗不应锁死主窗口 HasModalBackdropOpen")
 	}
-	if !panelgit.PanelTabHasGitDialog(pw.Tab) {
-		t.Fatal("独立面板窗自身应通过 panelTabHasGitDialog 识别 Git 弹窗以压暗 Windows 标题栏按钮")
+	if !panelgit.TabHasDialog(&h.app.panels.git, pw.TabRef.ID) {
+		t.Fatal("独立面板窗自身应通过 TabHasDialog 识别 Git 弹窗以压暗 Windows 标题栏按钮")
 	}
+	deskwin.ClosePanelWindow(&h.app.App, &h.app.desktop.windows, pw, true)
 }
 
 // P1-14：断开 Magpie 后必须退出连接态并清零旧测速结果。
@@ -192,7 +212,7 @@ func TestSessionWindowLoadingNoSwallowBidirectionalDraftToastAndDock(t *testing.
 
 	s1 := seedTestSession(t, h, "多窗测试会话", nil)
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s1.ID)
-	sw := h.app.Panels.SessionWindows[s1.ID]
+	sw := h.app.SessionWindows[s1.ID]
 	if sw == nil {
 		t.Fatal("应已创建独立会话窗")
 	}
@@ -232,17 +252,26 @@ func TestSessionWindowLoadingNoSwallowBidirectionalDraftToastAndDock(t *testing.
 
 	// 4. 收回 ownerSessionID=="" 的独立面板时若主窗已切至正式会话 s1，应放入 sessionPanels[""] 不污染 s1。
 	h.app.Views[s1.ID].Loading = false
-	h.app.sessions.OpenSession(s1.ID)
-	h.app.Panels.PanelTabs = nil
-	draftTab := &state.PanelTab{Id: 777, Kind: state.PanelFiles, Files: &state.FilesPanelState{RootPath: t.TempDir()}}
-	pw := &state.PanelPopoutWindow{Id: 9, OwnerSessionID: "", Tab: draftTab, Win: &fakePopoutWindow{}}
-	h.app.Panels.PanelWindows = []*state.PanelPopoutWindow{pw}
-	deskwin.DockPanelWindow(&h.app.App, &h.app.desktop.windows, pw)
-	if len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("无归属草稿面板收回不应污染当前正式会话面板：len=%d", len(h.app.Panels.PanelTabs))
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		return &fakePopoutWindow{}
 	}
-	if st := h.app.Panels.SessionPanels[""]; st == nil || len(st.Tabs) != 1 || st.Tabs[0].Id != 777 {
-		t.Fatalf("无归属草稿面板应放回 sessionPanels[\"\"]：got=%+v", st)
+	panelfiles.OpenFilesPanelFor(&h.app.App, &h.app.panels.files, t.TempDir(), nil)
+	draftTab, ok := h.findPanelTab(state.PanelFiles)
+	if !ok {
+		t.Fatal("应在草稿会话打开文件面板")
+	}
+	deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, draftTab.ID)
+	pw := deskwin.FindPanelWindowByTabID(&h.app.desktop.windows, draftTab.ID)
+	if pw == nil {
+		t.Fatal("应已弹出草稿文件面板")
+	}
+	h.app.sessions.OpenSession(s1.ID)
+	deskwin.DockPanelWindow(&h.app.App, &h.app.desktop.windows, pw)
+	if len(h.panelTabs()) != 0 {
+		t.Fatalf("无归属草稿面板收回不应污染当前正式会话面板：len=%d", len(h.panelTabs()))
+	}
+	if snap := h.app.panelCtrl.LayoutSnapshot(""); len(snap.Tabs) != 1 || snap.Tabs[0].ID != draftTab.ID {
+		t.Fatalf("无归属草稿面板应放回草稿作用域：got=%+v", snap)
 	}
 }
 

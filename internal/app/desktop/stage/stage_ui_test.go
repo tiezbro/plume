@@ -27,6 +27,15 @@ type stageFocusEvent struct {
 	cwd       string
 }
 
+type stagePanelStateStub struct {
+	open    bool
+	tabIDs  []int
+	savedBy map[string]struct {
+		open   bool
+		tabIDs []int
+	}
+}
+
 type stageTestHarness struct {
 	app             *state.App
 	stage           *Controller
@@ -35,6 +44,7 @@ type stageTestHarness struct {
 	savedPanelCalls int
 	cleanedTabs     int
 	workspaceRef    int
+	panel           stagePanelStateStub
 }
 
 func newStageTestHarness(t *testing.T) *stageTestHarness {
@@ -56,17 +66,24 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 			"s2": {Id: "s2"},
 			"s3": {Id: "s3"},
 		},
-		Panels: state.PanelHostState{
-			SessionPanels: map[string]*state.SessionPanelState{},
-		},
 		RT: &state.Runtime{
 			Data: &state.DataHub{PrefsWriter: writer},
 		},
 	}
 	a.Prefs.ReduceMotion = "on"
-	h := &stageTestHarness{app: a, dir: dir}
+	h := &stageTestHarness{
+		app: a,
+		dir: dir,
+		panel: stagePanelStateStub{
+			savedBy: map[string]struct {
+				open   bool
+				tabIDs []int
+			}{},
+		},
+	}
 
 	ctrl := New(a, &Host{
+		IsPanelOpen: func() bool { return h.panel.open },
 		OnPaneFocusChanged: func(sessionID, paneID, cwd string) {
 			h.focusEvents = append(h.focusEvents, stageFocusEvent{
 				sessionID: sessionID,
@@ -75,16 +92,24 @@ func newStageTestHarness(t *testing.T) *stageTestHarness {
 			})
 		},
 		RestoreSessionPanelState: func(sid string) {
-			deskwin.RestoreSessionPanelState(a, &deskwin.Host{
-				PanelPopoutMetaHost: deskwin.PanelPopoutMetaHost{
-					CleanupPanelTab:           func(*state.PanelTab) { h.cleanedTabs++ },
-					ResetPanelHeaderTransient: func() {},
-				},
-			}, sid)
+			st := h.panel.savedBy[sid]
+			h.panel.open = st.open
+			h.panel.tabIDs = append([]int(nil), st.tabIDs...)
 		},
 		SaveCurrentSessionPanelState: func() {
 			h.savedPanelCalls++
-			deskwin.SaveCurrentSessionPanelStateWithHost(a, &deskwin.Host{})
+			h.panel.savedBy[a.CurrentID] = struct {
+				open   bool
+				tabIDs []int
+			}{
+				open:   h.panel.open,
+				tabIDs: append([]int(nil), h.panel.tabIDs...),
+			}
+		},
+		PreserveSplitPanelOpenState: func(prevOpen, enteredSplit bool) {
+			if prevOpen && !h.panel.open && (enteredSplit || len(h.panel.tabIDs) > 0) {
+				h.panel.open = true
+			}
 		},
 		SyncOpenPanelsWorkspace: func(bool) { h.workspaceRef++ },
 		SessionTitleByID: func(id string) string {
@@ -109,10 +134,8 @@ func TestSplitStageRenderDualTitlesVeilFocusSwitchAndNoRemount(t *testing.T) {
 	h.app.MainWindow().LastWinW = 1200
 
 	// 为 s1 预先挂一个常驻终端标签，验证切焦保存/恢复面板态且绝不销毁 PTY。
-	termTab := &state.PanelTab{Id: 1, Kind: state.PanelTerminal, Number: 1}
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{termTab}
-	h.app.Panels.ActivePanelTabID = 1
+	h.panel.open = true
+	h.panel.tabIDs = []int{1}
 
 	if !h.stage.OpenSplit("s2") {
 		t.Fatal("OpenSplit(s2) should succeed on 1200px")
@@ -188,9 +211,9 @@ func TestSplitStageRenderDualTitlesVeilFocusSwitchAndNoRemount(t *testing.T) {
 	if mounts[pane.PrimaryID] != 1 || mounts[pane.SecondaryID] != 1 {
 		t.Fatalf("focus switch must not remount panes: mounts=%+v", mounts)
 	}
-	if !h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 1 || h.app.Panels.PanelTabs[0] != termTab || h.cleanedTabs != 0 {
-		t.Fatalf("focusing back to s1 must restore live terminal tab intact: open=%v tabs=%d cleaned=%d",
-			h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs), h.cleanedTabs)
+	if !h.panel.open || len(h.panel.tabIDs) != 1 || h.panel.tabIDs[0] != 1 || h.cleanedTabs != 0 {
+		t.Fatalf("focusing back to s1 must restore live terminal tab intact: open=%v tabs=%v cleaned=%d",
+			h.panel.open, h.panel.tabIDs, h.cleanedTabs)
 	}
 	if h.savedPanelCalls != 2 {
 		t.Fatalf("focusing back to s1 must invoke Host.SaveCurrentSessionPanelState, got=%d", h.savedPanelCalls)
@@ -437,39 +460,41 @@ func TestSwitchFocusedSessionSavePanelCallbackAndNilFallback(t *testing.T) {
 				"s1": {Id: "s1"},
 				"s2": {Id: "s2"},
 			},
-			Panels: state.PanelHostState{
-				PanelOpen:        true,
-				ActivePanelTabID: 1,
-				PanelTabs:        []*state.PanelTab{{Id: 1, Kind: state.PanelTerminal, Number: 1}},
-				SessionPanels:    map[string]*state.SessionPanelState{},
-			},
 			RT: &state.Runtime{Data: &state.DataHub{PrefsWriter: writer}},
 		}
 	}
 
-	// 1. 注入 Host.SaveCurrentSessionPanelState 时，切焦优先走宿主回调而非 nil-Host 默认路径。
+	// 1. 注入 Host 面板回调时，切焦按序触发 SaveCurrentSessionPanelState、RestoreSessionPanelState 与 PreserveSplitPanelOpenState。
 	aCustom := newApp()
-	customSaves := 0
+	var savedFor []string
+	var restoredFor []string
+	var preserved []bool
 	ctrlCustom := New(aCustom, &Host{
+		IsPanelOpen: func() bool { return true },
 		SaveCurrentSessionPanelState: func() {
-			customSaves++
-			deskwin.SaveCurrentSessionPanelStateWithHost(aCustom, &deskwin.Host{})
+			savedFor = append(savedFor, aCustom.CurrentID)
+		},
+		RestoreSessionPanelState: func(sid string) {
+			restoredFor = append(restoredFor, sid)
+		},
+		PreserveSplitPanelOpenState: func(prevOpen, enteredSplit bool) {
+			preserved = append(preserved, prevOpen && enteredSplit)
 		},
 	})
 	if !ctrlCustom.OpenSplit("s2") {
 		t.Fatal("OpenSplit(s2) should succeed with custom SaveCurrentSessionPanelState")
 	}
-	if customSaves != 1 || aCustom.Panels.SessionPanels["s1"] == nil {
-		t.Fatalf("expected custom SaveCurrentSessionPanelState once and s1 panel saved: calls=%d sp=%+v", customSaves, aCustom.Panels.SessionPanels["s1"])
+	if !slices.Equal(savedFor, []string{"s1"}) || !slices.Equal(restoredFor, []string{"s2"}) || !slices.Equal(preserved, []bool{true}) {
+		t.Fatalf("expected save(s1) -> restore(s2) -> preserve(true), got saved=%v restored=%v preserved=%v", savedFor, restoredFor, preserved)
 	}
 
-	// 2. Host.SaveCurrentSessionPanelState 为 nil 时安全回退到内置默认保存，绝不 panic。
+	// 2. Host 面板回调全为 nil 时安全执行切焦，绝不 panic。
 	aFallback := newApp()
 	ctrlFallback := New(aFallback, &Host{})
 	if !ctrlFallback.OpenSplit("s2") {
 		t.Fatal("OpenSplit(s2) should succeed when SaveCurrentSessionPanelState is nil")
 	}
-	if aFallback.Panels.SessionPanels["s1"] == nil || len(aFallback.Panels.SessionPanels["s1"].Tabs) != 1 {
-		t.Fatalf("nil SaveCurrentSessionPanelState should fallback to saving s1 panel state, got=%+v", aFallback.Panels.SessionPanels["s1"])
+	if aFallback.CurrentID != "s2" {
+		t.Fatalf("nil panel callbacks should still switch focused session to s2, got=%q", aFallback.CurrentID)
 	}
 }

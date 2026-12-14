@@ -2,6 +2,9 @@
 package windows
 
 import (
+	"strings"
+
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/desktop/bridge"
@@ -9,9 +12,9 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/theme"
 )
@@ -63,29 +66,24 @@ type SessionTurnHost struct {
 	TogglePlanModeFor func(sessionID string)
 }
 
-// PanelPopoutMetaHost 封装独立面板弹出窗的标签元信息、关闭确认与通用内容渲染回调（7 字段）。
+// PanelPopoutMetaHost 封装独立面板弹出窗与面板控制器协同所需的纯身份窄回调契约（13 字段）。
 type PanelPopoutMetaHost struct {
-	BuildSinglePanelTabContent func(win *state.WindowScope, tab *state.PanelTab, frozenTermW float32)
-	CleanupPanelTab            func(tab *state.PanelTab)
-	PanelTabHasGitDialog       func(tab *state.PanelTab) bool
-	PanelTabIcon               func(tab *state.PanelTab) *ui.SVG
-	PanelTabLabel              func(tab *state.PanelTab, m locales.Messages) string
-	PanelTabNeedsCloseConfirm  func(tab *state.PanelTab) bool
-	ResetPanelHeaderTransient  func()
+	DetachPanelTab             func(tabID int, targetWindowID string) (statewf.PanelTabRef, bool)
+	DockPanelTab               func(tabID int, targetScope statewf.PanelOwnerKey) (statewf.PanelTabRef, bool)
+	ClosePanelTab              func(tabID int, force bool)
+	DeleteSessionPanels        func(sessionID string)
+	CloseAllPanels             func()
+	BindPopoutWebViewFactory   func(tabID int, newWV func(mygo.WebViewOptions) (*mygo.WebView, error))
+	RefreshPreviewTab          func(tabID int)
+	BuildSinglePanelTabContent func(win *state.WindowScope, ref statewf.PanelTabRef, frozenTermW float32)
+	PanelTabLabel              func(ref statewf.PanelTabRef, m locales.Messages) string
+	PanelTabIcon               func(ref statewf.PanelTabRef) *ui.SVG
+	PanelTabNeedsCloseConfirm  func(tabID int) bool
+	PanelTabHasGitDialog       func(tabID int) bool
+	ClosePanelAddMenu          func()
 }
 
-// PanelPopoutContentHost 封装独立面板弹出窗与会话面板恢复所需的生命周期回调（7 字段）。
-type PanelPopoutContentHost struct {
-	Panels             state.PanelRefresher
-	LoadFilePreview    func(st *state.PreviewPanelState)
-	PreparePlanPanel   func(sessionID string, st *state.PlanPanelState)
-	PrepareReviewPanel func(sessionID string, st *state.ReviewPanelState)
-	PrepareTracePanel  func(sessionID string)
-	PreviewRelPath     func(clean string) string
-	StartTerminal      func(tab *state.PanelTab)
-}
-
-// PluginSlotsHost 封装独立窗口与会话面板持久化对插件扩展槽位的显式回调契约（6 字段）。
+// PluginSlotsHost 封装独立窗口对插件扩展槽位的显式回调契约（6 字段）。
 type PluginSlotsHost struct {
 	PluginPanelSpecs           func(locales.Messages) []stateplugins.PluginPanelSpec
 	HasPluginPanelKind         func(kind string) bool
@@ -95,14 +93,17 @@ type PluginSlotsHost struct {
 	ExecutePluginSlashCommand  func(sessionID, name, args string) bool
 }
 
-// Host 组合多窗口（独立会话窗、独立面板窗）与会话面板持久化所需的五个正交子契约及插件槽位。
+// Host 组合独立会话窗与独立面板窗所需的正交子契约、插件槽位与独立面板窗运行表。
 type Host struct {
 	WindowChromeHost
 	SessionPopoutHost
 	SessionTurnHost
 	PanelPopoutMetaHost
-	PanelPopoutContentHost
 	PluginSlotsHost
+
+	// 主线程独占的独立面板弹出窗运行表与自增窗口序号（零互斥锁）。
+	panelWindows   []*PanelPopoutWindow
+	nextPanelWinID int
 }
 
 func (h *Host) orEmpty() *Host {
@@ -118,7 +119,6 @@ type view struct {
 	signals      *kit.UISignals
 	prefs        *state.Preferences
 	appHost      *state.HostBridgeState
-	panels       *state.PanelHostState
 	agentRuntime *state.AgentRuntimeState
 	sessionList  *state.SessionListState
 	draft        **state.SessionView
@@ -126,11 +126,6 @@ type view struct {
 	currentID                 func() string
 	viewByID                  func(string) *state.SessionView
 	hasFocusedPopoutAtomic    func() bool
-	ensureSessionPanel        func(string) *state.SessionPanelState
-	savePreferences           func()
-	closePanelAddMenu         func()
-	currentSessionCWD         func() string
-	currentProject            func() *project.Project
 	mainWindow                func() *state.WindowScope
 	windowByID                func(string) *state.WindowScope
 	disposeWindow             func(string)
@@ -138,7 +133,6 @@ type view struct {
 	setPopoutWindowFocused    func(any, bool)
 	closeSettings             func()
 	findSession               func(string) (session.Summary, bool)
-	insertPanelTab            func(*state.PanelTab)
 	activeSessionID           func() string
 	mountPendingToastConsumer func(*ui.Context, any, *[]ui.Toast, func() bool)
 	reduceMotion              func() bool
@@ -150,12 +144,17 @@ type view struct {
 	viewForPane               func(*state.ChatPane) *state.SessionView
 	resetDraftModelSelection  func()
 	syncKeepAwake             func()
+	enqueueToast              func(ui.Toast)
 	drainPopoutToastsFn       func(any, *[]ui.Toast)
+	toastCountsRef            func() *map[string]int
+	toastCountGenRef          func() *map[string]int
 	savedSessionDraft         func(string) state.SessionDraft
 	saveSessionDraft          func(string, state.SessionDraft)
 	enqueueSessionWindowToast func(*state.SessionPopoutWindow, ui.Toast)
+	sessionWindowsRef         func() *map[string]*state.SessionPopoutWindow
+	extraVisibilitySlot       func() *func(sessionID string) bool
 
-	ensurePanelScope              func(*state.PanelPopoutWindow) *state.WindowScope
+	ensurePanelScope              func(*PanelPopoutWindow) *state.WindowScope
 	ensureSessionScope            func(*state.SessionPopoutWindow) *state.WindowScope
 	attachSessionPopoutFocus      func(*state.SessionPopoutWindow, state.PopoutWindow)
 	hasBlockingNavModal           func(allowSettings, allowCmdK bool) bool
@@ -180,18 +179,12 @@ func newView(a *state.App, h *Host) *view {
 	v.signals = &a.Signals
 	v.prefs = &a.Prefs
 	v.appHost = &a.Host
-	v.panels = &a.Panels
 	v.agentRuntime = &a.AgentRuntime
 	v.sessionList = &a.SessionList
 	v.draft = &a.Draft
 	v.currentID = func() string { return a.CurrentID }
 	v.viewByID = func(id string) *state.SessionView { return a.Views[id] }
 	v.hasFocusedPopoutAtomic = a.HasFocusedPopoutAtomic
-	v.ensureSessionPanel = a.EnsureSessionPanel
-	v.savePreferences = a.SavePreferences
-	v.closePanelAddMenu = a.ClosePanelAddMenu
-	v.currentSessionCWD = a.CurrentSessionCWD
-	v.currentProject = a.CurrentProject
 	v.mainWindow = a.MainWindow
 	v.windowByID = a.Window
 	v.disposeWindow = a.DisposeWindow
@@ -199,7 +192,6 @@ func newView(a *state.App, h *Host) *view {
 	v.setPopoutWindowFocused = a.SetPopoutWindowFocused
 	v.closeSettings = a.CloseSettings
 	v.findSession = a.FindSession
-	v.insertPanelTab = a.InsertPanelTab
 	v.activeSessionID = a.ActiveSessionID
 	v.mountPendingToastConsumer = a.MountPendingToastConsumer
 	v.reduceMotion = a.ReduceMotion
@@ -211,11 +203,16 @@ func newView(a *state.App, h *Host) *view {
 	v.viewForPane = a.ViewForPane
 	v.resetDraftModelSelection = a.ResetDraftModelSelection
 	v.syncKeepAwake = a.SyncKeepAwake
+	v.enqueueToast = a.EnqueueToast
 	v.drainPopoutToastsFn = a.DrainPopoutToasts
+	v.toastCountsRef = func() *map[string]int { return &a.ToastCounts }
+	v.toastCountGenRef = func() *map[string]int { return &a.ToastCountGen }
 	v.savedSessionDraft = a.SavedSessionDraft
 	v.saveSessionDraft = a.SaveSessionDraft
 	v.enqueueSessionWindowToast = a.EnqueueSessionWindowToast
-	v.ensurePanelScope = func(pw *state.PanelPopoutWindow) *state.WindowScope { return pw.EnsureScope(a) }
+	v.sessionWindowsRef = func() *map[string]*state.SessionPopoutWindow { return sessionWindowsMap(a) }
+	v.extraVisibilitySlot = func() *func(sessionID string) bool { return extraSessionVisibilityCheckSlot(a) }
+	v.ensurePanelScope = func(pw *PanelPopoutWindow) *state.WindowScope { return pw.EnsureScope(a) }
 	v.ensureSessionScope = func(sw *state.SessionPopoutWindow) *state.WindowScope { return sw.EnsureScope(a) }
 	v.attachSessionPopoutFocus = func(sw *state.SessionPopoutWindow, win state.PopoutWindow) {
 		attachPopoutFocusRefresh(a, sw, win)
@@ -245,7 +242,7 @@ func newView(a *state.App, h *Host) *view {
 }
 
 // BuildPanelWindowView 在独立工具面板弹出窗的根视图作用域内挂载标题栏、主体、浮层与 Toast 视口。
-func BuildPanelWindowView(a *state.App, h *Host, pw *state.PanelPopoutWindow) {
+func BuildPanelWindowView(a *state.App, h *Host, pw *PanelPopoutWindow) {
 	newView(a, h).buildPanelWindowView(pw)
 }
 
@@ -254,70 +251,133 @@ func BuildSessionWindowView(a *state.App, h *Host, sw *state.SessionPopoutWindow
 	newView(a, h).buildSessionWindowView(sw)
 }
 
-func CleanupSessionPanels(a *state.App, h *Host, sessionID string) {
-	newView(a, h).cleanupSessionPanels(sessionID)
-}
-
+// CloseAllSessionTerminals 关闭全部独立会话窗与独立面板弹出窗，并通知宿主释放全部面板资源。
 func CloseAllSessionTerminals(a *state.App, h *Host) {
 	newView(a, h).closeAllSessionTerminals()
 }
 
-func ClosePanelWindow(a *state.App, h *Host, pw *state.PanelPopoutWindow, cleanup bool) {
-	newView(a, h).closePanelWindow(pw, cleanup)
+// ClosePanelWindow 关闭指定独立面板弹出窗并清理其窗口作用域与浮层，按 disposeTab 决定是否释放面板标签。
+func ClosePanelWindow(a *state.App, h *Host, pw *PanelPopoutWindow, disposeTab bool) {
+	newView(a, h).closePanelWindow(pw, disposeTab)
 }
 
+// ClosePanelWindowByTabID 按面板标签 ID 查找并关闭对应独立面板弹出窗，按 disposeTab 决定是否释放面板标签。
+func ClosePanelWindowByTabID(a *state.App, h *Host, tabID int, disposeTab bool) {
+	if pw := FindPanelWindowByTabID(h, tabID); pw != nil {
+		ClosePanelWindow(a, h, pw, disposeTab)
+	}
+}
+
+// CloseSessionWindow 关闭指定会话对应的独立会话弹出窗并同步未保存草稿与待展示 Toast。
 func CloseSessionWindow(a *state.App, sessionID string) {
 	newView(a, nil).closeSessionWindow(sessionID)
 }
 
-func DockPanelWindow(a *state.App, h *Host, pw *state.PanelPopoutWindow) {
+// DockPanelWindow 将独立面板弹出窗平滑停靠回主窗口面板区，保持原标签身份与活状态零中断。
+func DockPanelWindow(a *state.App, h *Host, pw *PanelPopoutWindow) {
 	newView(a, h).dockPanelWindow(pw)
 }
 
+// FindPanelWindowByTabID 按面板标签 ID 查找当前未关闭的独立面板弹出窗，未命中返回 nil。
+func FindPanelWindowByTabID(h *Host, tabID int) *PanelPopoutWindow {
+	if h == nil || tabID <= 0 {
+		return nil
+	}
+	for _, pw := range h.panelWindows {
+		if pw != nil && !pw.Closing && pw.TabRef.ID == tabID {
+			return pw
+		}
+	}
+	return nil
+}
+
+// FocusPanelWindowByTabID 聚焦指定标签 ID 对应的独立面板弹出窗，命中并聚焦成功时返回 true。
+func FocusPanelWindowByTabID(h *Host, tabID int) bool {
+	pw := FindPanelWindowByTabID(h, tabID)
+	if pw == nil || pw.Win == nil {
+		return false
+	}
+	pw.Win.Focus()
+	return true
+}
+
+// HasFocusedPopoutWindow 通过原子态跨线程安全判定当前是否存在获焦的独立会话窗或独立面板窗。
 func HasFocusedPopoutWindow(a *state.App) bool {
 	return newView(a, nil).hasFocusedPopoutWindow()
 }
 
+// IsSessionHighlightedInSidebar 判断指定会话在侧栏中是否应保持高亮状态。
 func IsSessionHighlightedInSidebar(a *state.App, sessionID string) bool {
 	return newView(a, nil).isSessionHighlightedInSidebar(sessionID)
 }
 
+// IsSessionVisible 判断指定会话当前是否在主窗口、独立会话窗或附加可见检查钩子中可见。
 func IsSessionVisible(a *state.App, sessionID string) bool {
 	return newView(a, nil).isSessionVisible(sessionID)
 }
 
-func MigrateDraftPanelState(a *state.App, newSessionID string) {
-	newView(a, nil).migrateDraftPanelState(newSessionID)
-}
-
+// NotifyPopoutWindows 通知全部独立会话弹出窗刷新重绘。
 func NotifyPopoutWindows(a *state.App) {
 	newView(a, nil).notifyPopoutWindows()
 }
 
+// NotifyPopoutWindowsWithHost 同时通知全部独立会话弹出窗与 Host 登记的独立面板弹出窗刷新重绘。
+func NotifyPopoutWindowsWithHost(a *state.App, h *Host) {
+	newView(a, h).notifyPopoutWindows()
+}
+
+// OnSessionArchivedOrDeleted 在会话归档或删除时关闭对应独立会话窗，删除时同步关闭所属面板窗并通知控制器清理面板。
 func OnSessionArchivedOrDeleted(a *state.App, h *Host, sessionID string, deleted bool, wasArchived bool) {
 	newView(a, h).onSessionArchivedOrDeleted(sessionID, deleted, wasArchived)
 }
 
+// OpenSessionWindow 在独立新窗口中打开指定会话；若已打开则直接聚焦该窗口。
 func OpenSessionWindow(a *state.App, h *Host, sessionID string) {
 	newView(a, h).openSessionWindow(sessionID)
 }
 
-func PanelStateForSave(a *state.App, open bool, width float32, tabs []*state.PanelTab, activeID int) state.SavedPanelState {
-	return newView(a, nil).panelStateForSave(open, width, tabs, activeID)
-}
-
-// PanelStateForSaveWithHost 使用宿主插件面板契约校验并生成待落盘的会话面板快照。
-func PanelStateForSaveWithHost(a *state.App, h *Host, open bool, width float32, tabs []*state.PanelTab, activeID int) state.SavedPanelState {
-	return newView(a, h).panelStateForSave(open, width, tabs, activeID)
-}
-
-// PopoutPanelTab 将指定主窗面板标签脱离为独立弹出窗口。
+// PopoutPanelTab 将指定主窗面板标签脱离为独立面板弹出窗口。
 func PopoutPanelTab(a *state.App, h *Host, tabID int) {
 	newView(a, h).popoutPanelTab(tabID)
 }
 
+// PopoutPanelWindows 返回当前登记的独立面板弹出窗口切片副本。
+func PopoutPanelWindows(h *Host) []*PanelPopoutWindow {
+	if h == nil || len(h.panelWindows) == 0 {
+		return nil
+	}
+	out := make([]*PanelPopoutWindow, len(h.panelWindows))
+	copy(out, h.panelWindows)
+	return out
+}
+
+// PopoutTabRefs 返回当前未关闭独立面板弹出窗持有的全部纯身份标签引用副本。
+func PopoutTabRefs(h *Host) []statewf.PanelTabRef {
+	if h == nil || len(h.panelWindows) == 0 {
+		return nil
+	}
+	out := make([]statewf.PanelTabRef, 0, len(h.panelWindows))
+	for _, pw := range h.panelWindows {
+		if pw != nil && !pw.Closing && pw.TabRef.Valid() {
+			out = append(out, pw.TabRef)
+		}
+	}
+	return out
+}
+
+// PushDraftToSessionWindow 将主窗口对当前会话草稿的变更同步至打开中的独立会话窗。
 func PushDraftToSessionWindow(a *state.App, sessionID, text string) {
 	newView(a, nil).pushDraftToSessionWindow(sessionID, text)
+}
+
+// PushToastToFocusedPanelWindow 若当前存在获焦的未关闭独立面板弹出窗，将提示入队至该窗并返回 true。
+func PushToastToFocusedPanelWindow(a *state.App, h *Host, t ui.Toast) bool {
+	return newView(a, h).pushToastToFocusedPanelWindow(t)
+}
+
+// SendToSession 向指定会话视图直接发送纯文本消息。
+func SendToSession(a *state.App, h *Host, sessionID, text string) {
+	newView(a, h).sendToSession(sessionID, text)
 }
 
 // SubmitPopoutComposer 按会话 ID 派发独立会话窗口的斜杠命令展开与消息提交。
@@ -330,61 +390,7 @@ func SubmitSessionWindowComposer(a *state.App, h *Host, sw *state.SessionPopoutW
 	newView(a, h).submitSessionWindowComposer(sw, raw, later, setText)
 }
 
-func RestoreSessionPanelState(a *state.App, h *Host, sessionID string) {
-	newView(a, h).restoreSessionPanelState(sessionID)
-}
-
-// RehydrateDeferredPluginPanels 在外部插件异步注册完成后，为指定会话补恢复冷启动阶段暂存的外部插件面板标签。
-func RehydrateDeferredPluginPanels(a *state.App, h *Host, sessionID string) bool {
-	return newView(a, h).rehydrateDeferredPluginPanels(sessionID)
-}
-
-// PreserveSplitPanelOpenState 在双分屏形态下稳定右侧单面板的展开态：
-// 进入分屏时只要原会话或新分屏会话任一打开面板就保持展开；分屏内切焦或切换会话时延续切换前的开合态，
-// 避免两屏面板开合态不同导致切焦时右侧面板反复开关跳动；保持展开且目标会话无标签时补齐「开始」页。
-func PreserveSplitPanelOpenState(a *state.App, prevOpen, enteringSplit bool) {
-	if a == nil {
-		return
-	}
-	wantOpen := prevOpen
-	if enteringSplit {
-		wantOpen = prevOpen || a.Panels.PanelOpen
-	}
-	a.Panels.PanelOpen = wantOpen
-	a.Panels.PanelHeader.Maximized = false
-	if !wantOpen {
-		return
-	}
-	if a.ActivePanelTab() == nil {
-		a.Panels.NextPanelTabID++
-		tab := &state.PanelTab{Id: a.Panels.NextPanelTabID, Kind: state.PanelStart}
-		a.Panels.PanelTabs = []*state.PanelTab{tab}
-		a.Panels.ActivePanelTabID = tab.Id
-	}
-}
-
-func SaveCurrentSessionPanelState(a *state.App) {
-	newView(a, nil).saveCurrentSessionPanelState()
-}
-
-// SaveCurrentSessionPanelStateWithHost 使用宿主插件面板契约保存当前会话的面板标签状态。
-func SaveCurrentSessionPanelStateWithHost(a *state.App, h *Host) {
-	newView(a, h).saveCurrentSessionPanelState()
-}
-
-func SendToSession(a *state.App, h *Host, sessionID, text string) {
-	newView(a, h).sendToSession(sessionID, text)
-}
-
-func SyncCurrentSessionPanelPersistence(a *state.App) {
-	newView(a, nil).syncCurrentSessionPanelPersistence()
-}
-
-// SyncCurrentSessionPanelPersistenceWithHost 使用宿主插件面板契约同步并持久化当前会话的面板状态。
-func SyncCurrentSessionPanelPersistenceWithHost(a *state.App, h *Host) {
-	newView(a, h).syncCurrentSessionPanelPersistence()
-}
-
+// SyncSessionWindowDraft 将指定独立会话窗的草稿编辑回写至共享草稿池与主窗口。
 func SyncSessionWindowDraft(a *state.App, sw *state.SessionPopoutWindow) {
 	newView(a, nil).syncSessionWindowDraft(sw)
 }
@@ -392,4 +398,21 @@ func SyncSessionWindowDraft(a *state.App, sw *state.SessionPopoutWindow) {
 // SyncSessionWindowDraftByID 按会话 ID 标记并同步独立会话窗口草稿回写至共享草稿池与主窗口。
 func SyncSessionWindowDraftByID(a *state.App, sessionID string) {
 	newView(a, nil).syncSessionWindowDraftByID(sessionID)
+}
+
+// UpdatePopoutSessionOwner 在草稿转正或会话过户时原地更新归属 oldSessionID 的独立面板弹出窗标签归属。
+func UpdatePopoutSessionOwner(h *Host, oldSessionID, newSessionID string) {
+	if h == nil {
+		return
+	}
+	oldID := strings.TrimSpace(oldSessionID)
+	newID := strings.TrimSpace(newSessionID)
+	if oldID == newID {
+		return
+	}
+	for _, pw := range h.panelWindows {
+		if pw != nil && strings.TrimSpace(pw.TabRef.Owner.SessionID) == oldID {
+			pw.TabRef = pw.TabRef.WithSession(newID)
+		}
+	}
 }

@@ -22,7 +22,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 )
 
@@ -62,60 +61,19 @@ func openAudioPreview(path string) (*audio.Player, *os.File, error) {
 	return p, f, nil
 }
 
-func (a *view) tabIDForPreviewState(st *state.PreviewPanelState) int {
-	if a == nil || a.panels == nil || st == nil {
-		return 0
-	}
-	for _, tab := range a.panels.PanelTabs {
-		if tab != nil && tab.Preview == st {
-			return tab.Id
-		}
-	}
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.Tab != nil && pw.Tab.Preview == st {
-			return pw.Tab.Id
-		}
-	}
-	for _, sp := range a.panels.SessionPanels {
-		if sp == nil {
-			continue
-		}
-		for _, tab := range sp.Tabs {
-			if tab != nil && tab.Preview == st {
-				return tab.Id
-			}
-		}
-	}
-	return 0
-}
-
-func (a *view) ownerSessionForPreviewState(st *state.PreviewPanelState) string {
-	if st != nil {
-		for _, pw := range a.panels.PanelWindows {
-			if pw != nil && pw.Tab != nil && pw.Tab.Preview == st && strings.TrimSpace(pw.OwnerSessionID) != "" {
-				return strings.TrimSpace(pw.OwnerSessionID)
-			}
-		}
-		for sid, sp := range a.panels.SessionPanels {
-			if sp == nil || strings.TrimSpace(sid) == "" {
-				continue
-			}
-			for _, tab := range sp.Tabs {
-				if tab != nil && tab.Preview == st {
-					return strings.TrimSpace(sid)
-				}
-			}
-		}
+func (a *view) ownerSessionForPreviewState(st *TabState) string {
+	if sid := st.ownerSession(); sid != "" {
+		return sid
 	}
 	return a.currentID()
 }
 
-func (a *view) ensurePDFWebView(st *state.PreviewPanelState) {
+func (a *view) ensurePDFWebView(st *TabState) {
 	if st == nil || st.PdfWebView != nil || st.PdfWebViewFailed {
 		return
 	}
 	factory := st.NewWebView
-	if factory == nil {
+	if factory == nil && a.hostBridge != nil {
 		factory = a.hostBridge.NewWebView
 	}
 	if factory == nil {
@@ -163,7 +121,7 @@ func (a *view) ensurePDFWebView(st *state.PreviewPanelState) {
 
 // handlePDFWebViewNavigate 对齐受限文档 WebView 安全策略：
 // 仅放行 about:blank 与当前目标本地 PDF 文件自身加载/页内锚点跳转；
-// 拦截一切其他导航，并仅在用户主动点击合法 http/https 外链时经 Bus.OpenURL 打开。
+// 拦截一切其他导航，并仅在用户主动点击合法 http/https 外链时经 Host.OpenURL 路由打开。
 func handlePDFWebViewNavigate(e *mygo.NavigateEvent, targetPDFPath string, openURL func(string) error) {
 	if e == nil {
 		return
@@ -186,7 +144,7 @@ func handlePDFWebViewNavigate(e *mygo.NavigateEvent, targetPDFPath string, openU
 	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
 		return
 	}
-	_ = openURL(raw) // 外链打开失败由 Bus.OpenURL 内部或系统处理，不影响只读 PDF 预览态
+	_ = openURL(raw) // 外链打开失败由 Host.OpenURL 或系统处理，不影响只读 PDF 预览态
 }
 
 func fileURLToLocalPath(u *url.URL) string {
@@ -221,12 +179,12 @@ func sameLocalPDFPath(aPath, bPath string) bool {
 	return errRA == nil && errRB == nil && filepath.Clean(realA) == filepath.Clean(realB)
 }
 
-func (a *view) ensureDocWebView(st *state.PreviewPanelState, rt *docPreviewRuntimeState) {
+func (a *view) ensureDocWebView(st *TabState, rt *docPreviewRuntimeState) {
 	if st == nil || rt == nil || rt.Preview == nil || st.DocWebView != nil || st.DocWebViewFailed {
 		return
 	}
 	factory := st.NewWebView
-	if factory == nil {
+	if factory == nil && a.hostBridge != nil {
 		factory = a.hostBridge.NewWebView
 	}
 	if factory == nil {
@@ -285,22 +243,26 @@ func handleDocWebViewNavigate(e *mygo.NavigateEvent, openURL func(string) error)
 	if scheme != "http" && scheme != "https" {
 		return
 	}
-	_ = openURL(raw) // 外链打开失败由 Bus.OpenURL 内部或系统处理，不影响只读文档预览态
+	_ = openURL(raw) // 外链打开失败由 Host.OpenURL 或系统处理，不影响只读文档预览态
 }
 
-func (a *view) maybeStartPDFFallbackBitmap(st *state.PreviewPanelState) {
+func (a *view) maybeStartPDFFallbackBitmap(st *TabState) {
 	if st == nil || st.PdfFallbackTried || st.Bitmap != nil || runtime.GOOS != "darwin" || st.SizeBytes > maxPreviewPDFBytes || st.Path == "" {
 		return
 	}
 	st.PdfFallbackTried = true
-	gen, filePath, update := st.LoadGen, st.Path, a.rt.DispatchFn()
+	update := a.rt.DispatchFn()
+	if update == nil {
+		return
+	}
+	gen, filePath := st.LoadGen, st.Path
 	parentCtx := st.LoadCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
 	go func() {
 		bmp := rasterizePDFFirstPage(parentCtx, filePath)
-		if bmp == nil || update == nil {
+		if bmp == nil {
 			return
 		}
 		update(func() {
@@ -310,9 +272,7 @@ func (a *view) maybeStartPDFFallbackBitmap(st *state.PreviewPanelState) {
 			st.Bitmap = bmp
 			st.ImgW, st.ImgH = bmp.Size()
 			a.signals.Notify(kit.DomainPanel)
-			if a.host != nil && a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			a.notifyPopoutWindows()
 		})
 	}()
 }

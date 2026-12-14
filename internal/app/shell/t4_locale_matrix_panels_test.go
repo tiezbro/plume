@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	deskwin "plume/internal/app/desktop/windows"
@@ -19,6 +20,7 @@ import (
 	panelgit "plume/internal/app/panel/git"
 	panelpreview "plume/internal/app/panel/preview"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
+	panelterminal "plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	stateext "plume/internal/app/state/extensions"
 	"plume/internal/app/state/kit"
@@ -72,14 +74,15 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		h.settle()
 
 		clickOrFatal(t, h, zh.PanelToggleOpen())
-		if !h.app.Panels.StartPane.QueryHandle.Valid() {
+		sp := h.app.panelCtrl.StartPane()
+		if !sp.QueryHandle.Valid() {
 			t.Fatal("开始页搜索框未挂载")
 		}
-		h.app.Panels.StartPane.QueryHandle.Focus()
+		sp.QueryHandle.Focus()
 		h.tester.Frame()
 		h.tester.Type("git")
 		h.tester.Frame()
-		initHandle := h.app.Panels.StartPane.QueryHandle
+		initHandle := sp.QueryHandle
 		rootBefore := h.viewRuns
 
 		assertT4HasAnyTextOrLabel(t, "开始页-中文", h.tester, "自定义分区", "清除搜索", "Git")
@@ -90,18 +93,18 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		if h.viewRuns != rootBefore {
 			t.Fatalf("开始页切英文+深色发生根重建：%d -> %d", rootBefore, h.viewRuns)
 		}
-		if h.app.Panels.StartPane.Query != "git" || h.app.Panels.StartPane.QueryHandle != initHandle || !h.app.Panels.StartPane.QueryHandle.Focused() {
+		if sp.Query != "git" || sp.QueryHandle != initHandle || !sp.QueryHandle.Focused() {
 			t.Fatalf("开始页切语言丢失搜索词或焦点：query=%q sameEl=%v focused=%v",
-				h.app.Panels.StartPane.Query, h.app.Panels.StartPane.QueryHandle == initHandle, h.app.Panels.StartPane.QueryHandle.Focused())
+				sp.Query, sp.QueryHandle == initHandle, sp.QueryHandle.Focused())
 		}
 		assertT4HasAnyTextOrLabel(t, "开始页-英文", h.tester, "Customize Sections", "Clear search", "Git")
 
 		h.app.setThemeSource(mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
-		if h.viewRuns != rootBefore || h.app.Panels.StartPane.Query != "git" || !h.app.Panels.StartPane.QueryHandle.Focused() {
+		if h.viewRuns != rootBefore || sp.Query != "git" || !sp.QueryHandle.Focused() {
 			t.Fatalf("开始页切回中文异常：root=%d->%d query=%q focused=%v",
-				rootBefore, h.viewRuns, h.app.Panels.StartPane.Query, h.app.Panels.StartPane.QueryHandle.Focused())
+				rootBefore, h.viewRuns, sp.Query, sp.QueryHandle.Focused())
 		}
 		assertT4HasAnyTextOrLabel(t, "开始页-回中文", h.tester, "自定义分区", "清除搜索", "Git")
 		assertT4CleanSignals(t, "矩阵3-开始页", h.tester)
@@ -116,16 +119,20 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		}
 		panelfiles.OpenFilesPanelFor(&h.app.App, &h.app.panels.files, dir, nil)
 		h.applyUntil("等待文件面板目录加载完成", func() bool {
-			tab := h.app.FindPanelTabByKind(state.PanelFiles)
-			return tab != nil && tab.Files != nil && len(tab.Files.Roots) > 0 && tab.Files.Roots[0].Loaded
+			if _, ok := h.findPanelTab(state.PanelFiles); !ok {
+				return false
+			}
+			h.tester.Frame()
+			return h.tester.HasText("alpha.go")
 		})
 		h.settle()
-		tab := h.app.FindPanelTabByKind(state.PanelFiles)
-		if tab == nil || tab.Files == nil {
+		tab, ok := h.findPanelTab(state.PanelFiles)
+		if !ok {
 			t.Fatal("文件面板未打开")
 		}
-		tab.Files.SelectedPath = alphaPath
-		h.app.Signals.Notify(kit.DomainPanel)
+		if err := h.tester.RightClick("alpha.go"); err == nil {
+			h.tester.CloseMenu()
+		}
 		h.settle()
 		rootBefore := h.viewRuns
 
@@ -134,16 +141,16 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		h.app.setThemeSource(mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
-		if h.viewRuns != rootBefore || tab.Files.SelectedPath != alphaPath {
-			t.Fatalf("文件面板切英文异常：root=%d->%d sel=%q", rootBefore, h.viewRuns, tab.Files.SelectedPath)
+		if cur, ok := h.findPanelTab(state.PanelFiles); h.viewRuns != rootBefore || !ok || cur.ID != tab.ID {
+			t.Fatalf("文件面板切英文异常：root=%d->%d tab=%+v", rootBefore, h.viewRuns, cur)
 		}
 		assertT4HasAnyTextOrLabel(t, "文件面板-英文", h.tester, en.MenuProjectFiles(), en.FilesNewFileLabel(), "alpha.go")
 
 		h.app.setThemeSource(mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
-		if h.viewRuns != rootBefore || tab.Files.SelectedPath != alphaPath {
-			t.Fatalf("文件面板切回中文异常：root=%d->%d sel=%q", rootBefore, h.viewRuns, tab.Files.SelectedPath)
+		if cur, ok := h.findPanelTab(state.PanelFiles); h.viewRuns != rootBefore || !ok || cur.ID != tab.ID {
+			t.Fatalf("文件面板切回中文异常：root=%d->%d tab=%+v", rootBefore, h.viewRuns, cur)
 		}
 		assertT4HasAnyTextOrLabel(t, "文件面板-回中文", h.tester, zh.MenuProjectFiles(), zh.FilesNewFileLabel())
 		assertT4CleanSignals(t, "矩阵3-文件面板", h.tester)
@@ -154,8 +161,11 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		plainDir := t.TempDir()
 		panelgit.OpenGitPanelFor(&h.app.App, &h.app.panels.git, plainDir)
 		h.applyUntil("等待非仓库 Git 检测完成", func() bool {
-			tab := h.app.FindPanelTabByKind(state.PanelGit)
-			return tab != nil && tab.Git != nil && !tab.Git.Loading
+			if _, ok := h.findPanelTab(state.PanelGit); !ok {
+				return false
+			}
+			h.tester.Frame()
+			return h.tester.HasText(zh.GitNoRepoTitle())
 		})
 		h.settle()
 		rootBefore := h.viewRuns
@@ -175,8 +185,11 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		repoDir := initT4GitRepoWithChange(t)
 		panelgit.OpenGitPanelFor(&h.app.App, &h.app.panels.git, repoDir)
 		h.applyUntil("等待真实 Git 仓库状态加载", func() bool {
-			tab := h.app.FindPanelTabByKind(state.PanelGit)
-			return tab != nil && tab.Git != nil && tab.Git.Status.IsRepo && len(tab.Git.Status.Changes) > 0
+			if _, ok := h.findPanelTab(state.PanelGit); !ok {
+				return false
+			}
+			h.tester.Frame()
+			return h.tester.HasText("README.md")
 		})
 		h.settle()
 		assertT4HasAnyTextOrLabel(t, "Git有内容-中文", h.tester, zh.GitDiffFileCount(1), zh.GitStageAll(), zh.GitScopeUnstaged(), "README.md")
@@ -240,8 +253,11 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		missingPath := filepath.Join(t.TempDir(), "does-not-exist.go")
 		panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, missingPath)
 		h.applyUntil("等待预览失败态返回", func() bool {
-			tab := h.app.FindPanelTabByKind(state.PanelPreview)
-			return tab != nil && tab.Preview != nil && tab.Preview.ErrText != ""
+			if _, ok := h.findPanelTab(state.PanelPreview); !ok {
+				return false
+			}
+			h.tester.Frame()
+			return h.tester.HasText(zh.PreviewOpenFailedTitle())
 		})
 		h.settle()
 		rootBefore := h.viewRuns
@@ -264,36 +280,51 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		}
 		panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, codePath)
 		h.applyUntil("等待代码预览文件加载", func() bool {
-			tab := h.app.ActivePanelTab()
-			return tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.Path == codePath && tab.Preview.Text != ""
+			tab, ok := h.activePanelTab()
+			if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(codePath) {
+				return false
+			}
+			h.tester.Frame()
+			return !h.tester.HasText(zh.PreviewLoading())
 		})
 		h.settle()
-		tab := h.app.ActivePanelTab()
-		if tab == nil || tab.Preview == nil || tab.Preview.Path != codePath {
+		tab, ok := h.activePanelTab()
+		if !ok || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(codePath) {
 			t.Fatalf("代码预览未加载目标文件：%v", tab)
 		}
 		h.tester.SetLocale("en")
 		h.settle()
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
-		if h.viewRuns != rootBefore || tab.Preview.Path != codePath {
-			t.Fatalf("预览面板往返异常：root=%d->%d path=%q", rootBefore, h.viewRuns, tab.Preview.Path)
+		if h.viewRuns != rootBefore || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(codePath) {
+			t.Fatalf("预览面板往返异常：root=%d->%d path=%q", rootBefore, h.viewRuns, h.panelTabTooltip(tab))
 		}
 		assertT4CleanSignals(t, "矩阵3-预览面板", h.tester)
 	})
 
 	t.Run("终端面板_保活实例与退出码动态文案", func(t *testing.T) {
 		h := newT4Harness(t)
+		var spawnedTerms []*terminal.Terminal
+		h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+			opts.Command = []string{"/bin/sh", "-c", "exit 2"}
+			opts.Dir = h.app.DataDir
+			opts.ShellIntegration = false
+			term, err := terminal.New(opts)
+			if err == nil {
+				spawnedTerms = append(spawnedTerms, term)
+			}
+			return term, err
+		}
 		clickOrFatal(t, h, zh.PanelToggleOpen())
 		clickOrFatal(t, h, zh.PanelTerminalTitle())
-		tab := h.app.FindPanelTabByKind(state.PanelTerminal)
-		if tab == nil || tab.Term == nil {
+		tab, ok := h.findPanelTab(state.PanelTerminal)
+		if !ok || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID) {
 			t.Fatal("终端面板未启动")
 		}
-		initTerm, initGen := tab.Term, tab.Gen
-		tab.Exited = true
-		tab.ExitCode = 2
-		h.app.Signals.Notify(kit.DomainPanel)
+		h.applyUntil("等待终端进程以退出码 2 退出", func() bool {
+			h.tester.Frame()
+			return h.tester.HasText(zh.PanelTerminalExited(2))
+		})
 		h.settle()
 
 		rootBefore := h.viewRuns
@@ -302,17 +333,17 @@ func TestT4Matrix3RightPanelStartAndSixPanelsWithThemeAndLocale(t *testing.T) {
 		h.app.setThemeSource(mygo.ThemeDark)
 		h.tester.SetLocale("en")
 		h.settle()
-		if h.viewRuns != rootBefore || tab.Term != initTerm || tab.Gen != initGen {
-			t.Fatalf("终端面板切英文发生重建：root=%d->%d sameTerm=%v gen=%d->%d",
-				rootBefore, h.viewRuns, tab.Term == initTerm, initGen, tab.Gen)
+		if h.viewRuns != rootBefore || len(spawnedTerms) != 1 {
+			t.Fatalf("终端面板切英文发生重建：root=%d->%d spawned=%d",
+				rootBefore, h.viewRuns, len(spawnedTerms))
 		}
 		assertT4HasAnyTextOrLabel(t, "终端面板-英文", h.tester, en.PanelTerminalExited(2), en.PanelTerminalNew())
 
 		h.app.setThemeSource(mygo.ThemeLight)
 		h.tester.SetLocale("zh-Hans")
 		h.settle()
-		if h.viewRuns != rootBefore || tab.Term != initTerm || tab.Gen != initGen {
-			t.Fatalf("终端面板切回中文发生重建：root=%d->%d", rootBefore, h.viewRuns)
+		if h.viewRuns != rootBefore || len(spawnedTerms) != 1 {
+			t.Fatalf("终端面板切回中文发生重建：root=%d->%d spawned=%d", rootBefore, h.viewRuns, len(spawnedTerms))
 		}
 		assertT4HasAnyTextOrLabel(t, "终端面板-回中文", h.tester, zh.PanelTerminalExited(2), zh.PanelTerminalNew())
 		assertT4CleanSignals(t, "矩阵3-终端面板", h.tester)
@@ -481,7 +512,7 @@ func TestT4Matrix4BuiltinPagesSD1AndPopoutSessionPanelWindows(t *testing.T) {
 
 		// 1. 打开独立会话窗并挂载独立 ui.Tester，输入草稿。
 		deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, sPop.ID)
-		sw := h.app.Panels.SessionWindows[sPop.ID]
+		sw := h.app.SessionWindows[sPop.ID]
 		if sw == nil {
 			t.Fatal("独立会话窗未创建")
 		}
@@ -513,15 +544,16 @@ func TestT4Matrix4BuiltinPagesSD1AndPopoutSessionPanelWindows(t *testing.T) {
 		}
 		panelfiles.OpenFilesPanelFor(&h.app.App, &h.app.panels.files, fileDir, nil)
 		h.settle()
-		fileTab := h.app.FindPanelTabByKind(state.PanelFiles)
-		if fileTab == nil {
+		fileTab, ok := h.findPanelTab(state.PanelFiles)
+		if !ok {
 			t.Fatal("文件面板未打开")
 		}
-		deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, fileTab.Id)
-		if len(h.app.Panels.PanelWindows) == 0 {
+		deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, fileTab.ID)
+		pws := deskwin.PopoutPanelWindows(&h.app.desktop.windows)
+		if len(pws) == 0 {
 			t.Fatal("独立面板窗未创建")
 		}
-		pw := h.app.Panels.PanelWindows[len(h.app.Panels.PanelWindows)-1]
+		pw := pws[len(pws)-1]
 		pwWin := popouts[len(popouts)-1]
 		pwRootBuilds := 0
 		pwTester := ui.NewTester(func() {

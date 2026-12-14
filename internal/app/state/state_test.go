@@ -24,11 +24,6 @@ func TestDefaultPreferencesAndCaches(t *testing.T) {
 	if ws == nil || a.WorkspaceCacheEntryFor("/tmp/demo") != ws {
 		t.Fatal("WorkspaceCacheEntryFor 应稳定复用目录条目")
 	}
-	a.Prefs.PanelSessions = map[string]SavedPanelState{"s1": {Width: 321}}
-	su := a.EnsureSessionPanel("s1")
-	if su == nil || su.Width != 321 || a.EnsureSessionPanel("s1") != su {
-		t.Fatal("EnsureSessionPanel 应加载偏好宽度并稳定复用会话面板")
-	}
 
 	// 单屏模式下 EnsurePanes / ActivePane 应与 CurrentID 保持同步。
 	a.CurrentID = "s1"
@@ -75,24 +70,6 @@ func TestPluginRailPageStateTransitions(t *testing.T) {
 	a.LeavePluginRailPage()
 	if mainWin.ActivePluginRailPage != "" {
 		t.Fatalf("LeavePluginRailPage 应清空 ActivePluginRailPage，实际=%q", mainWin.ActivePluginRailPage)
-	}
-}
-
-func TestPreviewCleanupMediaReleasesDocMemoryBytes(t *testing.T) {
-	st := &PreviewPanelState{
-		DocMemoryID:    "doc-1",
-		DocMemoryName:  "report.xlsx",
-		DocMemoryBytes: []byte("spreadsheet-payload"),
-	}
-	// ClearMediaResources 供内存文档重载前清理旧渲染态，必须保留 DocMemoryBytes。
-	st.ClearMediaResources()
-	if len(st.DocMemoryBytes) == 0 {
-		t.Fatal("ClearMediaResources 不应提前清空仍在加载中的 DocMemoryBytes")
-	}
-	// CleanupMedia 在关闭标签页或切换文件时释放内存字节。
-	st.CleanupMedia()
-	if st.DocMemoryBytes != nil {
-		t.Fatalf("CleanupMedia 必须释放 DocMemoryBytes，actual len=%d", len(st.DocMemoryBytes))
 	}
 }
 
@@ -154,7 +131,7 @@ func TestUpdateSessionDraftMirrorsPopoutWithoutTakingFocus(t *testing.T) {
 	app := &App{CurrentID: "main"}
 	app.Composer.Input = "主窗内容"
 	window := &SessionPopoutWindow{SessionID: "other"}
-	app.Panels.SessionWindows = map[string]*SessionPopoutWindow{"other": window}
+	app.SessionWindows = map[string]*SessionPopoutWindow{"other": window}
 	composer := window.EnsurePane().EnsureComposer()
 	draft := SessionDraft{
 		Text:        "后台更新",
@@ -250,23 +227,23 @@ func TestSessionDraftHasContentAndAppLookup(t *testing.T) {
 	}
 }
 
-func TestClearingDraftPreservesSessionPanel(t *testing.T) {
+func TestClearingDraftPreservesPanelSessionPrefs(t *testing.T) {
 	a := &App{}
-	panel := a.EnsureSessionPanel("s-panel")
+	a.Prefs.PanelSessions = map[string]SavedPanelState{"s-panel": {Width: 360}}
 	if a.HasSessionDraft("s-panel") {
-		t.Fatal("仅有面板的会话不应显示草稿标记")
+		t.Fatal("仅有面板偏好的会话不应显示草稿标记")
 	}
 	a.SaveSessionDraft("s-panel", SessionDraft{Text: "草稿"})
 	a.SaveSessionDraft("s-panel", SessionDraft{})
-	if a.HasSessionDraft("s-panel") || a.SavedDraftCount() != 0 || a.Panels.SessionPanels["s-panel"] != panel {
-		t.Fatal("清空草稿后应保留原会话面板")
+	if a.HasSessionDraft("s-panel") || a.SavedDraftCount() != 0 || a.Prefs.PanelSessions["s-panel"].Width != 360 {
+		t.Fatal("清空草稿后应保留原会话面板偏好")
 	}
 }
 
 func TestDraftMediaIncludesEveryEditingSurface(t *testing.T) {
 	app := &App{CurrentID: "main"}
 	window := &SessionPopoutWindow{SessionID: "popout"}
-	app.Panels.SessionWindows = map[string]*SessionPopoutWindow{"popout": window}
+	app.SessionWindows = map[string]*SessionPopoutWindow{"popout": window}
 	child := NewChatPane("child", pane.ModeChild)
 	app.RegisterVisibleChildPane(child)
 	secondary, ok := app.EnsurePanes().OpenSecondary("other")

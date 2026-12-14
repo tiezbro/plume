@@ -76,7 +76,7 @@ func (a *view) ensureWorkspaceFilesLoadedFor(pc paneComposer) {
 			ac.CachedItemsValid = false
 			ac.FileCacheGen++
 			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-			if len(a.panels.SessionWindows) > 0 && notify != nil {
+			if len(a.sessionWindows()) > 0 && notify != nil {
 				notify()
 			}
 		})
@@ -178,7 +178,7 @@ func (a *view) refreshLocalExtensionsFor(pc paneComposer, force bool) {
 			ac.CachedItemsValid = false
 			ac.ExtCacheGen++
 			a.signals.Notify(kit.DomainComposer, kit.DomainOverlays)
-			if len(a.panels.SessionWindows) > 0 && notify != nil {
+			if len(a.sessionWindows()) > 0 && notify != nil {
 				notify()
 			}
 		})

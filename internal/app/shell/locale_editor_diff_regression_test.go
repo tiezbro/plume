@@ -74,19 +74,20 @@ func TestLocaleSwitchWithCodePreviewUpdatesContextMenuWithoutRemount(t *testing.
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, codePath)
 	h.applyUntil("等待源码预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil && tab.Preview.Path == codePath && tab.Preview.Text != ""
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(codePath) {
+			return false
+		}
+		h.tester.Frame()
+		return !h.tester.HasText(locales.In("zh-Hans").PreviewLoading())
 	})
 	h.settle()
 
-	tab := h.app.ActivePanelTab()
-	if tab == nil || !tab.Handle.Valid() {
-		t.Fatalf("源码预览编辑器句柄未绑定：tab=%v", tab)
+	panelRect := h.panelRect()
+	if panelRect.W <= 0 || panelRect.H <= 0 {
+		t.Fatalf("源码预览面板未获得有效布局区域：%v", panelRect)
 	}
-	editorRect := tab.Handle.Bounds()
-	if editorRect.W <= 0 || editorRect.H <= 0 {
-		t.Fatalf("源码预览编辑器未获得有效布局区域：%v", editorRect)
-	}
+	editorPt := ui.Point{X: panelRect.X + panelRect.W*0.5, Y: panelRect.Y + panelRect.H*0.5}
 	// 打开设置弹窗，确保语言切换时已展开浮层不会被整窗重载冲掉。
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecGeneral
@@ -100,7 +101,7 @@ func TestLocaleSwitchWithCodePreviewUpdatesContextMenuWithoutRemount(t *testing.
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
 
-	h.tester.RightClickAt(editorRect.Center())
+	h.tester.RightClickAt(editorPt)
 	h.tester.Frame()
 	assertMenuContains(t, "源码预览-中文", h.tester.Menu(), "复制", "全选")
 	h.tester.CloseMenu()
@@ -122,10 +123,12 @@ func TestLocaleSwitchWithCodePreviewUpdatesContextMenuWithoutRemount(t *testing.
 	h.app.Settings.SettingsOpen = false
 	h.app.Signals.Notify(kit.DomainOverlays)
 	h.settle()
-	if !tab.Handle.Valid() {
-		t.Fatal("切英文后源码预览编辑器句柄失效")
+	panelRect = h.panelRect()
+	if panelRect.W <= 0 || panelRect.H <= 0 {
+		t.Fatal("切英文后源码预览面板区域失效")
 	}
-	h.tester.RightClickAt(tab.Handle.Bounds().Center())
+	editorPt = ui.Point{X: panelRect.X + panelRect.W*0.5, Y: panelRect.Y + panelRect.H*0.5}
+	h.tester.RightClickAt(editorPt)
 	h.tester.Frame()
 	assertMenuContains(t, "源码预览-英文", h.tester.Menu(), "Copy", "Select All")
 	h.tester.CloseMenu()
@@ -136,7 +139,7 @@ func TestLocaleSwitchWithCodePreviewUpdatesContextMenuWithoutRemount(t *testing.
 	if h.viewRuns != rootBefore {
 		t.Fatalf("打开源码预览切回中文发生整窗重载：viewRuns %d->%d", rootBefore, h.viewRuns)
 	}
-	h.tester.RightClickAt(tab.Handle.Bounds().Center())
+	h.tester.RightClickAt(editorPt)
 	h.tester.Frame()
 	assertMenuContains(t, "源码预览-回中文", h.tester.Menu(), "复制", "全选")
 	h.tester.CloseMenu()
@@ -151,21 +154,17 @@ func TestLocaleSwitchWithExpandedGitDiffAndGutterHoverWithoutRemount(t *testing.
 	repoDir := initLocaleDiffRepo(t)
 	panelgit.OpenGitPanelFor(&h.app.App, &h.app.panels.git, repoDir)
 	h.applyUntil("等待 Git 仓库状态加载", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelGit)
-		return tab != nil && tab.Git != nil && tab.Git.Status.IsRepo && len(tab.Git.Status.Changes) == 1
+		if _, ok := h.findPanelTab(state.PanelGit); !ok {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("main.go")
 	})
 	h.settle()
 
-	gitTab := h.app.FindPanelTabByKind(state.PanelGit)
 	if err := h.tester.Click("main.go"); err != nil {
 		t.Fatalf("展开 main.go 差异视图失败：%v", err)
 	}
-	h.applyUntil("等待 main.go DiffState 加载完成", func() bool {
-		ent := gitTab.Git.DiffCache[panelgit.GitChangeDiffKey("main.go", false)]
-		return ent != nil && !ent.Loading && ent.DiffState != nil
-	})
-	h.settle()
-
 	findTextWith := func(sub string) string {
 		for _, txt := range h.tester.Texts() {
 			if strings.Contains(txt, sub) {
@@ -174,6 +173,12 @@ func TestLocaleSwitchWithExpandedGitDiffAndGutterHoverWithoutRemount(t *testing.
 		}
 		return ""
 	}
+	h.applyUntil("等待 main.go DiffState 加载完成", func() bool {
+		h.tester.Frame()
+		return findTextWith("行未修改") != ""
+	})
+	h.settle()
+
 	zhSep := findTextWith("行未修改")
 	if zhSep == "" {
 		t.Fatalf("中文态差异视图应显示未修改行分隔条，实际文本=%q", h.tester.Texts())

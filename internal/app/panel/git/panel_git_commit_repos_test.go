@@ -16,6 +16,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/workspace/gitutil"
@@ -98,7 +99,7 @@ func TestCommitDialogEmptyAutoGenerateWithLanguageChoice(t *testing.T) {
 	}
 	a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
 
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd:                   repo,
 		Status:                status,
 		CommitDialogOpen:      true,
@@ -196,7 +197,7 @@ func TestGitHeaderShowsRepoSwitcherForSiblingSubRepos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd:       repoA,
 		Status:    statusA,
 		Worktrees: []gitutil.WorktreeRef{{Path: statusA.Root, Branch: "main", Label: "repo-a"}},
@@ -209,12 +210,14 @@ func TestGitHeaderShowsRepoSwitcherForSiblingSubRepos(t *testing.T) {
 	a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
-	tab := &state.PanelTab{Id: 1, Kind: state.PanelGit, Git: st}
-	v := newView(a, &Host{})
+	h := &Host{}
+	h.setTabState(1, st)
+	ref := statewf.PanelTabRef{ID: 1, Kind: string(state.PanelGit)}
+	v := newView(a, h)
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildGitPane(tab)
+		v.buildGitPane(ref)
 	}, 420, 560)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()

@@ -16,6 +16,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -48,19 +49,20 @@ func TestPreviewP6EditorThreeFixesAndPDFBitmapKey(t *testing.T) {
 		Buffer:   buildPreviewEditorBuffer(filePath, content),
 		ReadOnly: true,
 	}
-	st := &state.PreviewPanelState{
+	st := &TabState{
 		Path:       filePath,
 		RelPath:    "sample.go",
-		Mode:       state.PreviewCode,
+		Mode:       ModeCode,
 		Text:       content,
 		Ed:         ed,
 		RevealLine: 5,
 	}
-	tab := &state.PanelTab{Id: 11, Kind: state.PanelPreview, Preview: st}
 	a := &state.App{}
 	h := &Host{
 		PlumeEditorTheme: func(p theme.Palette, bg s.Color) *editor.Theme { return &editor.Theme{} },
 	}
+	h.setTabState(11, st)
+	ref := statewf.PanelTabRef{ID: 11, Kind: string(state.PanelPreview)}
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)
@@ -70,7 +72,7 @@ func TestPreviewP6EditorThreeFixesAndPDFBitmapKey(t *testing.T) {
 		palSig = ui.NewSignal(lightPal)
 		theme.Bind(palSig)
 		ui.Current().Root().Style(s.Background(theme.ColorOf(palSig, func(cur theme.Palette) s.Color { return cur.Shell })))
-		BuildPreviewPane(a, h, tab)
+		BuildPreviewPane(a, h, ref)
 	}, 640, 480, ui.TesterOptions{ReduceMotion: false})
 	tt.Frame()
 
@@ -111,7 +113,7 @@ func TestPreviewP6EditorThreeFixesAndPDFBitmapKey(t *testing.T) {
 	}
 
 	// 4. PDF 降级首页位图就绪后，previewBodyKey 因包含 hasBitmap 立刻从占位切换到位图渲染。
-	st.Mode = state.PreviewPDF
+	st.Mode = ModePDF
 	st.PdfWebViewFailed = true
 	st.Bitmap = nil
 	a.Signals.Notify(kit.DomainPanel)

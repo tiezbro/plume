@@ -136,7 +136,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		narrowDrawer := winW > 0 && winW < kit.CompactWindowWidth
 		inlineOpen := a.SidebarOpen && !narrowDrawer
 		sidebarW, maxSidebarW := sidebarrail.SidebarWidthFor(&a.App, winW)
-		panelW, minPanelW, maxPanelW := panelframe.PanelWidthFor(&a.App, winW, sidebarW*boolToFloat32(inlineOpen))
+		panelW, minPanelW, maxPanelW := panelframe.PanelWidthFor(&a.App, &a.panels.frame, winW, sidebarW*boolToFloat32(inlineOpen))
 		inExtensions := a.AgentRuntime.SidebarNav.IsExtensions()
 		railPageID := a.resolveActiveRailPageID()
 		topBase, navStartX := kit.MainToolbarHeight, float32(86)
@@ -149,7 +149,7 @@ func (a *app) initShellViewState(c *ui.Context, palRes *theme.Resolver, vibrancy
 		return shellLayoutSnap{
 			winW: winW, winH: winH, bar: bar, narrowDrawer: narrowDrawer, inlineSidebarOpen: inlineOpen,
 			sidebarW: sidebarW, maxSidebarW: maxSidebarW, panelW: panelW, minPanelW: minPanelW, maxPanelW: maxPanelW,
-			panelOpen: a.Panels.PanelOpen, wantPanelMax: a.Panels.PanelOpen && a.Panels.PanelHeader.Maximized,
+			panelOpen: a.panelCtrl.IsPanelOpen(), wantPanelMax: a.panelCtrl.IsPanelOpen() && a.panelCtrl.IsMaximized(),
 			inExtensions: inExtensions, railPageID: railPageID, sessionID: a.CurrentID, inStandalonePage: inExtensions || railPageID != "",
 			panelToggleRight: max(kit.CardInset+8, bar.Right+8), panelTogglePad: max(kit.PanelToggleRoom, bar.Right+8+28+6-kit.CardInset),
 			topInsetH: max(bar.Height, topBase), headerStart: max(bar.Left, float32(12)), headerEnd: bar.Right,
@@ -357,7 +357,7 @@ func (a *app) buildShellBody(palRes ui.Reader[theme.Palette], vs *shellViewState
 		ui.Show(func() bool {
 			ls, g := vs.layoutMemo.Get(), vs.geomMemo.Get()
 			return !ls.inStandalonePage && !g.slide.SingleStacked &&
-				a.Panels.PanelOpen && !a.Panels.PanelHeader.Maximized &&
+				a.panelCtrl.IsPanelOpen() && !a.panelCtrl.IsMaximized() &&
 				g.slide.PanelProgress >= 0.99 && g.slide.MaxProgress <= 0.01 &&
 				ls.panelW >= 1 && ls.maxPanelW > ls.minPanelW
 		}, func() {

@@ -279,10 +279,13 @@ func TestEnvironmentReferencesPaginationPreviewAndLightbox(t *testing.T) {
 		t.Fatalf("点击文件芯片 ref-02.txt 失败: %v", err)
 	}
 	h.applyUntil("等待文件预览面板打开并加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return h.app.Panels.PanelOpen && tab != nil && tab.Kind == state.PanelPreview && tab.Preview != nil &&
-			filepath.Clean(tab.Preview.Path) == filepath.Clean(filePaths[1]) &&
-			tab.Preview.Mode == state.PreviewCode
+		tab, ok := h.activePanelTab()
+		if !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(state.PanelPreview) ||
+			filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(filePaths[1]) {
+			return false
+		}
+		h.tester.Frame()
+		return !h.tester.HasText(m.PreviewLoading())
 	})
 	h.settle()
 

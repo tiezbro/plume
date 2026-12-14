@@ -15,6 +15,7 @@ import (
 
 	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
@@ -136,17 +137,27 @@ func TestDeliveryCardRenderAndReviewPanelOpen(t *testing.T) {
 	}
 	h.settle()
 
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatalf("点击审核后应展开右侧面板")
 	}
-	revTab := h.app.FindPanelTabByKind(state.PanelReview)
-	if revTab == nil || revTab.Review == nil || len(revTab.Review.Summary.Files) != 1 {
-		t.Fatalf("应打开隐藏 PanelReview 审核标签并含 1 个变更文件，实际=%+v", revTab)
+	revTab, ok := h.findPanelTab(state.PanelReview)
+	if !ok {
+		t.Fatalf("应打开隐藏 PanelReview 审核标签，实际=%+v", h.panelTabs())
+	}
+	var entry *statewf.DeliveryEntry
+	for _, e := range h.app.AgentRuntime.Workflow.Delivery.Entries {
+		if e != nil && len(e.Summary.Files) == 1 {
+			entry = e
+			break
+		}
+	}
+	if entry == nil {
+		t.Fatalf("应存在含 1 个变更文件的交付卡摘要，tab=%+v", revTab)
 	}
 
 	// 验证单文件撤销流程：请求确认 -> 确认执行 -> 磁盘回滚。
-	f := revTab.Review.Summary.Files[0]
-	turnhost.RequestDeliveryUndo(&h.app.App, view.Id, cwd, revTab.Review.TurnKey, f.DisplayPath, f.ChangeIDs)
+	f := entry.Summary.Files[0]
+	turnhost.RequestDeliveryUndo(&h.app.App, view.Id, cwd, entry.TurnKey, f.DisplayPath, f.ChangeIDs)
 	h.settle()
 	if h.app.AgentRuntime.Workflow.UndoConfirm == nil {
 		t.Fatalf("应弹出交付卡撤销确认框")

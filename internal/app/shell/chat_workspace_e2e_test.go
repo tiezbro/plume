@@ -73,8 +73,12 @@ func TestChatWorkspaceUIPanelPromoteDeleteGuardAndSettings(t *testing.T) {
 	}
 	h.settle()
 	h.applyUntil("文件面板加载出 fibonacci.py", func() bool {
-		tab := h.app.FindPanelTabByKind(state.PanelFiles)
-		return tab != nil && tab.Files != nil && len(tab.Files.Roots) > 0 && tab.Files.Roots[0].Loaded
+		_, ok := h.findPanelTab(state.PanelFiles)
+		if !ok {
+			return false
+		}
+		h.tester.Frame()
+		return h.tester.HasText("fibonacci.py")
 	})
 	h.settle()
 	if !h.tester.HasText("fibonacci.py") || !h.tester.HasText("转为项目") {

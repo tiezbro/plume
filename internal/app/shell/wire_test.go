@@ -178,7 +178,7 @@ func TestNewAppMigratesLegacySplitViewPref(t *testing.T) {
 	if a.Prefs.PluginEnabled("plume.side-chat", true) {
 		t.Fatal("迁移分屏偏好不应破坏其他插件偏好")
 	}
-	if a.Panels.ExtraVisibilityCheck != nil {
+	if a.Host.ExtraSessionVisible != nil {
 		t.Fatal("分屏被迁移为关闭态时不应挂载分屏额外可见性钩子")
 	}
 }
@@ -376,18 +376,20 @@ func TestRunOneshotTextAndPricingHostWiring(t *testing.T) {
 
 // TestAssertAllHostFieldsWiredRejectsNilAndTypedNilInterface 断言反射装配校验拦截 nil 与 typed nil 接口字段。
 func TestAssertAllHostFieldsWiredRejectsNilAndTypedNilInterface(t *testing.T) {
+	type sampleSyncer interface{ sync() }
+	type sampleRefresher interface{ refresh() }
 	type sampleHost struct {
-		Syncer   state.PanelWindowSyncer
-		Panels   state.PanelRefresher
-		Callback func()
+		Syncer    sampleSyncer
+		Refresher sampleRefresher
+		Callback  func()
 	}
 
-	var nilSyncer *shellPanelWindowSyncer
-	var nilRefresher *shellPanelRefresher
+	var nilSyncer *stubWiredSyncer
+	var nilRefresher *stubWiredRefresher
 	checked, errs := collectUnwiredHostFields("sampleHost", reflect.ValueOf(sampleHost{
-		Syncer:   nil,
-		Panels:   nilRefresher,
-		Callback: func() {},
+		Syncer:    nil,
+		Refresher: nilRefresher,
+		Callback:  func() {},
 	}), map[uintptr]bool{})
 	if checked != 3 {
 		t.Fatalf("期望检测 3 个字段，实际 %d", checked)
@@ -398,16 +400,24 @@ func TestAssertAllHostFieldsWiredRejectsNilAndTypedNilInterface(t *testing.T) {
 	if !strings.Contains(errs[0], "sampleHost.Syncer") || !strings.Contains(errs[0], "nil") {
 		t.Fatalf("期望首条错误指向 Syncer nil，实际: %s", errs[0])
 	}
-	if !strings.Contains(errs[1], "sampleHost.Panels") || !strings.Contains(errs[1], "typed nil") {
-		t.Fatalf("期望次条错误指向 Panels typed nil，实际: %s", errs[1])
+	if !strings.Contains(errs[1], "sampleHost.Refresher") || !strings.Contains(errs[1], "typed nil") {
+		t.Fatalf("期望次条错误指向 Refresher typed nil，实际: %s", errs[1])
 	}
 
 	checked, errs = collectUnwiredHostFields("sampleHost", reflect.ValueOf(sampleHost{
-		Syncer:   nilSyncer,
-		Panels:   &shellPanelRefresher{},
-		Callback: func() {},
+		Syncer:    nilSyncer,
+		Refresher: &stubWiredRefresher{},
+		Callback:  func() {},
 	}), map[uintptr]bool{})
 	if checked != 3 || len(errs) != 1 || !strings.Contains(errs[0], "typed nil") {
 		t.Fatalf("期望拦截 Syncer typed nil 且放行有效 Refresher，实际 checked=%d errs=%v", checked, errs)
 	}
 }
+
+type stubWiredSyncer struct{}
+
+func (*stubWiredSyncer) sync() {}
+
+type stubWiredRefresher struct{}
+
+func (*stubWiredRefresher) refresh() {}

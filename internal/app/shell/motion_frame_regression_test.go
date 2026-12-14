@@ -167,7 +167,7 @@ func TestPhase1MotionFramesTerminalSyncWithTheme(t *testing.T) {
 	h := newHarness(t)
 	h.app.setGateway(testGateway)
 	h.app.SidebarOpen = true
-	h.app.Panels.PanelOpen = true
+	h.setPanelOpen(true)
 	h.app.Settings.SettingsOpen = true
 	h.app.Settings.SettingsSection = state.SecAppearance
 	h.app.Prefs.Theme = string(mygo.ThemeLight)

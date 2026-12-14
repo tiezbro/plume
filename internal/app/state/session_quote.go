@@ -123,8 +123,8 @@ func (a *App) RecordUnreadIfAwayForSession(view *SessionView) {
 		return
 	}
 	view.RecordUnreadIfAway()
-	if a != nil && view.Id != "" && a.Panels.SessionWindows != nil {
-		if sw := a.Panels.SessionWindows[view.Id]; sw != nil {
+	if a != nil && view.Id != "" && a.SessionWindows != nil {
+		if sw := a.SessionWindows[view.Id]; sw != nil {
 			sw.Viewport.RecordUnreadIfAway()
 		}
 	}
@@ -136,8 +136,8 @@ func (a *App) ResetTranscriptToLatestForSession(view *SessionView) {
 		return
 	}
 	view.TranscriptViewport.ResetToLatest()
-	if a != nil && view.Id != "" && a.Panels.SessionWindows != nil {
-		if sw := a.Panels.SessionWindows[view.Id]; sw != nil {
+	if a != nil && view.Id != "" && a.SessionWindows != nil {
+		if sw := a.SessionWindows[view.Id]; sw != nil {
 			sw.Viewport.ResetToLatest()
 		}
 	}
@@ -556,7 +556,7 @@ func (a *App) DraftPane(target DraftTarget) *ChatPane {
 	if main := a.MainDraftPane(target.SessionID); main != nil {
 		return main
 	}
-	if window := a.Panels.SessionWindows[target.SessionID]; window != nil && !window.Closing {
+	if window := a.SessionWindows[target.SessionID]; window != nil && !window.Closing {
 		return window.EnsurePane()
 	}
 	return nil
@@ -586,7 +586,7 @@ func (a *App) UpdateSessionDraft(sessionID string, draft SessionDraft) {
 		composer.Attachments = slices.Clone(draft.Attachments)
 		composer.Quotes = slices.Clone(draft.Quotes)
 	}
-	a.Panels.SessionWindows[sessionID].SyncDraft(draft)
+	a.SessionWindows[sessionID].SyncDraft(draft)
 	a.Signals.Notify(kit.DomainComposer, kit.DomainSidebar)
 }
 

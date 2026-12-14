@@ -11,10 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace"
-	"plume/internal/infra/locales"
 )
 
 var idleShellNames = map[string]bool{
@@ -23,7 +20,7 @@ var idleShellNames = map[string]bool{
 	"login": true,
 }
 
-// extractTerminalProcessName 从终端 OSC 标题里识别当前运行中的前台程序名；若仍停在空闲 shell 或路径则返回 ""。
+// ExtractTerminalProcessName 从终端 OSC 标题里识别当前运行中的前台程序名；若仍停在空闲 shell 或路径则返回 ""。
 func ExtractTerminalProcessName(rawTitle string) string {
 	t := strings.TrimSpace(rawTitle)
 	if t == "" {
@@ -93,63 +90,41 @@ func extractTerminalProcessNameForDir(rawTitle, dir string) string {
 	return proc
 }
 
-func TerminalTabDisplayLabel(tab *state.PanelTab, m locales.Messages) string {
-	base := strings.TrimSpace(tab.CustomTitle)
-	if base == "" {
-		base = m.PanelTerminalTabTitle(tab.Number)
-	}
-	if tab.Exited {
-		return base
-	}
-	if proc := extractTerminalProcessNameForDir(tab.Title, tab.Dir); proc != "" {
-		return base + " · " + proc
-	}
-	return base
-}
-
-func (a *view) panelTabNeedsCloseConfirm(tab *state.PanelTab) bool {
-	if tab == nil || tab.Kind != state.PanelTerminal || tab.Exited || tab.Term == nil {
+func (a *view) tabNeedsCloseConfirm(st *TabState) bool {
+	if st == nil || st.Exited || st.Term == nil {
 		return false
 	}
-	return extractTerminalProcessNameForDir(tab.Title, tab.Dir) != ""
+	return extractTerminalProcessNameForDir(st.Title, st.Dir) != ""
 }
 
-func (a *view) isPopoutTerminalTab(tab *state.PanelTab) bool {
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.Tab == tab {
-			return true
-		}
-	}
-	return false
-}
-
-func (a *view) openTerminalSearch(tab *state.PanelTab) {
-	if tab == nil || tab.Term == nil {
+func (a *view) openTerminalSearch(st *TabState) {
+	if st == nil || st.Term == nil {
 		return
 	}
-	tab.SearchOpen = true
-	tab.SearchFocusPending = true
-	a.signals.Notify(kit.DomainPanel)
-	a.focusElementDeferred(&tab.SearchHandle)
+	st.SearchOpen = true
+	st.SearchFocusPending = true
+	a.notifyPanel()
+	a.notifyPopoutWindows()
+	a.focusElementDeferred(&st.SearchHandle)
 }
 
-func (a *view) closeTerminalSearch(tab *state.PanelTab) {
-	if tab == nil {
+func (a *view) closeTerminalSearch(st *TabState) {
+	if st == nil {
 		return
 	}
-	tab.SearchOpen = false
-	tab.SearchQuery = ""
-	if tab.Term != nil {
-		tab.Term.EndSearch()
+	st.SearchOpen = false
+	st.SearchQuery = ""
+	if st.Term != nil {
+		st.Term.EndSearch()
 	}
-	a.signals.Notify(kit.DomainPanel)
-	if tab.Term != nil {
-		a.focusElementDeferred(&tab.Handle)
+	a.notifyPanel()
+	if st.Term != nil {
+		a.focusElementDeferred(&st.Handle)
 	}
 }
 
-func (a *view) handleTerminalOnKey(tab *state.PanelTab, mods ui.Modifiers, key ui.Key) bool {
-	if tab == nil || tab.Term == nil {
+func (a *view) handleTerminalOnKey(st *TabState, mods ui.Modifiers, key ui.Key) bool {
+	if st == nil || st.Term == nil {
 		return false
 	}
 	runUI := func(fn func()) {
@@ -161,12 +136,14 @@ func (a *view) handleTerminalOnKey(tab *state.PanelTab, mods ui.Modifiers, key u
 	}
 	// ⌃` 在主面板停靠终端聚焦时直接切回面板收起：MyGo 1.0 terminal.View 仅放行 ui.Super，
 	// 若不在此拦截会被编码送入 PTY 并消费按键，导致窗口级 ⌃` 快捷键永远收不到。
-	if mods == ui.Ctrl && key == ui.KeyBackquote && a.host.ToggleTerminalPanel != nil && !a.isPopoutTerminalTab(tab) {
+	if mods == ui.Ctrl && key == ui.KeyBackquote && a.host.ToggleTerminalPanel != nil && !isPopoutOwner(st.Owner) {
 		win := a.mainWin
-		if win.CmdK.Open || (a.host.HasBlockingNavModal != nil && a.host.HasBlockingNavModal(false, false)) {
+		if (win != nil && win.CmdK.Open) || (a.host.HasBlockingNavModal != nil && a.host.HasBlockingNavModal(false, false)) {
 			return false
 		}
-		win.CloseTransientPopovers()
+		if win != nil {
+			win.CloseTransientPopovers()
+		}
 		a.host.ToggleTerminalPanel()
 		return true
 	}
@@ -174,12 +151,10 @@ func (a *view) handleTerminalOnKey(tab *state.PanelTab, mods ui.Modifiers, key u
 	if (runtime.GOOS == "darwin" && mods == ui.Cmd && key == ui.KeyF) ||
 		(runtime.GOOS != "darwin" && mods == (ui.Ctrl|ui.Shift) && key == ui.KeyF) {
 		runUI(func() {
-			tab.SearchOpen = true
-			tab.SearchFocusPending = true
-			a.signals.Notify(kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			st.SearchOpen = true
+			st.SearchFocusPending = true
+			a.notifyPanel()
+			a.notifyPopoutWindows()
 		})
 		return true
 	}
@@ -201,7 +176,9 @@ func (a *view) handleTerminalOnKey(tab *state.PanelTab, mods ui.Modifiers, key u
 				if a.host.HasBlockingNavModal != nil && a.host.HasBlockingNavModal(false, false) {
 					return
 				}
-				a.mainWin.CloseTransientPopovers()
+				if a.mainWin != nil {
+					a.mainWin.CloseTransientPopovers()
+				}
 				if a.host.FocusPreviewPanel != nil {
 					a.host.FocusPreviewPanel()
 				}
@@ -219,35 +196,23 @@ func (a *view) handleTerminalOnKey(tab *state.PanelTab, mods ui.Modifiers, key u
 	return false
 }
 
-func (a *view) ownerSessionForTerminalTab(tab *state.PanelTab) string {
-	if tab != nil {
-		for _, pw := range a.panels.PanelWindows {
-			if pw != nil && pw.Tab == tab && strings.TrimSpace(pw.OwnerSessionID) != "" {
-				return strings.TrimSpace(pw.OwnerSessionID)
-			}
-		}
-		for sid, sp := range a.panels.SessionPanels {
-			if sp == nil || strings.TrimSpace(sid) == "" {
-				continue
-			}
-			for _, t := range sp.Tabs {
-				if t == tab {
-					return strings.TrimSpace(sid)
-				}
-			}
+func (a *view) ownerSessionForTab(st *TabState) string {
+	if st != nil {
+		if sid := strings.TrimSpace(st.Owner.SessionID); sid != "" {
+			return sid
 		}
 	}
 	return a.currentID()
 }
 
-// handleTerminalOpenLink 响应终端内 ⌘+点击（Win/Linux Ctrl+点击）URL 或文件路径：
+// handleTerminalOpenLinkState 响应终端内 ⌘+点击（Win/Linux Ctrl+点击）URL 或文件路径：
 // URL 遵循外链分流交系统浏览器；文件路径在按住 Shift 时交系统默认打开，否则在文件预览面板定位行号并通过主线程刷新。
-func (a *view) handleTerminalOpenLink(tab *state.PanelTab, raw string) bool {
+func (a *view) handleTerminalOpenLinkState(st *TabState, raw string) bool {
 	link := strings.TrimSpace(raw)
 	if link == "" {
 		return false
 	}
-	ownerSID := a.ownerSessionForTerminalTab(tab)
+	ownerSID := a.ownerSessionForTab(st)
 	lower := strings.ToLower(link)
 	win := a.currentWindow()
 	shiftHeld := win != nil && win.ShiftHeld
@@ -265,13 +230,13 @@ func (a *view) handleTerminalOpenLink(tab *state.PanelTab, raw string) bool {
 	}
 	// 无会话且无有效工作目录（含仅回退默认家目录）时不解析裸路径链，避免误打开无关本机路径。
 	cwd := a.sessionCWD(ownerSID)
-	if cwd == "" && tab != nil && !tab.DirIsFallbackHome {
-		cwd = tab.Dir
+	if cwd == "" && st != nil && !st.DirIsFallbackHome {
+		cwd = st.Dir
 	}
 	if ownerSID == "" && cwd == "" {
 		return false
 	}
-	resolved, line, ok := a.resolveTerminalFileLink(tab, link)
+	resolved, line, ok := a.resolveTerminalFileLinkState(st, link)
 	if !ok {
 		return false
 	}
@@ -283,7 +248,7 @@ func (a *view) handleTerminalOpenLink(tab *state.PanelTab, raw string) bool {
 		if a.host.OpenFilePreviewAtLine != nil {
 			a.host.OpenFilePreviewAtLine(resolved, line)
 		}
-		if a.hostBridge.FocusMainWindow != nil {
+		if a.hostBridge != nil && a.hostBridge.FocusMainWindow != nil {
 			a.hostBridge.FocusMainWindow()
 		}
 	}
@@ -304,8 +269,8 @@ func pathHasDotDotSegment(p string) bool {
 	return false
 }
 
-func (a *view) resolveTerminalFileLink(tab *state.PanelTab, raw string) (string, int, bool) {
-	ownerSID := a.ownerSessionForTerminalTab(tab)
+func (a *view) resolveTerminalFileLinkState(st *TabState, raw string) (string, int, bool) {
+	ownerSID := a.ownerSessionForTab(st)
 	clean := strings.Trim(raw, `"'()[]<>`)
 	if clean == "" || pathHasDotDotSegment(clean) {
 		return "", 0, false
@@ -320,8 +285,8 @@ func (a *view) resolveTerminalFileLink(tab *state.PanelTab, raw string) (string,
 		}
 	}
 	var roots []string
-	if tab != nil && tab.Dir != "" && (!tab.DirIsFallbackHome || a.sessionCWD(ownerSID) != "") {
-		roots = append(roots, tab.Dir)
+	if st != nil && st.Dir != "" && (!st.DirIsFallbackHome || a.sessionCWD(ownerSID) != "") {
+		roots = append(roots, st.Dir)
 	}
 	if cwd := a.sessionCWD(ownerSID); cwd != "" {
 		roots = append(roots, cwd)
@@ -353,11 +318,11 @@ func (a *view) resolveTerminalFileLink(tab *state.PanelTab, raw string) (string,
 	return "", 0, false
 }
 
-// splitPathAndLine 拆解 "src/app.go:42"、"src/app.go:42:10" 或带尾冒号的 "src/app.go:42:10:" 路径与行号。
-func SplitPathAndLine(s string) (string, int) {
-	trimmed := strings.TrimRight(s, ":")
+// SplitPathAndLine 拆解 "src/app.go:42"、"src/app.go:42:10" 或带尾冒号的 "src/app.go:42:10:" 路径与行号。
+func SplitPathAndLine(raw string) (string, int) {
+	trimmed := strings.TrimRight(raw, ":")
 	if trimmed == "" {
-		return s, 0
+		return raw, 0
 	}
 	// 兼容 Windows 盘符 C:\foo\bar.go:12：若仅在索引 1 处有盘符冒号则不拆。
 	prefix := ""

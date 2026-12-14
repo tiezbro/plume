@@ -665,9 +665,9 @@ func TestHostActionOpenPanelFilePreviewAndPathGuard(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("relative file_preview failed: %v", err)
 	}
-	tab := h.app.ActivePanelTab()
-	if !h.app.Panels.PanelOpen || tab == nil || tab.Kind != state.PanelPreview || tab.Preview == nil || filepath.Clean(tab.Preview.Path) != filepath.Clean(intentFile) {
-		t.Fatalf("expected preview tab for %q, got open=%v tab=%+v", intentFile, h.app.Panels.PanelOpen, tab)
+	tab, ok := h.activePanelTab()
+	if !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(state.PanelPreview) || filepath.Clean(h.panelTabTooltip(tab)) != filepath.Clean(intentFile) {
+		t.Fatalf("expected preview tab for %q, got open=%v tab=%+v", intentFile, h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 
 	// 2. 分屏场景：当前激活会话切至 s2 后，携带 payload.sessionId=s1 仍可合法打开 s1 自身 scratch 绝对路径。

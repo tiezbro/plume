@@ -31,12 +31,12 @@ func (p Preferences) Mode() string { return p.Theme }
 
 type HostBridgeState struct{ Focus func() }
 type WorkspaceUIState struct{}
-type PanelHostState struct{}
 type SettingsUIState struct{}
 type ComposerUIState struct{}
 type CmdKUIState struct{ Open bool }
 type ModelMenuUIState struct{ Open bool }
 type PopoutWindow interface{ Update(func()) }
+type SessionPopoutWindow struct{ SessionID string }
 type WindowScope struct {
 	CmdK CmdKUIState
 	Win  PopoutWindow
@@ -47,9 +47,6 @@ type PaneScope struct {
 	ModelMenu ModelMenuUIState
 }
 func (p *PaneScope) SyncModelMenuSignals() {}
-type GitPanelState struct{ Busy bool }
-type PanelTab struct{ Id int; Dir string }
-type SessionPanelState struct{ Open bool }
 type AcItemsCacheKey struct{ CurrentID string }
 
 type SessionView struct {
@@ -61,18 +58,18 @@ type SessionView struct {
 func (v *SessionView) SetGroupOpen(key string, open bool) {}
 
 type App struct {
-	RT            *Runtime
-	Prefs         Preferences
-	Host          HostBridgeState
-	Workspace     WorkspaceUIState
-	Panels        PanelHostState
-	Settings      SettingsUIState
-	Composer      ComposerUIState
-	Draft         *SessionView
-	Views         map[string]*SessionView
-	CurrentID     string
-	PendingToasts []string
-	ErrorText     string
+	RT             *Runtime
+	Prefs          Preferences
+	Host           HostBridgeState
+	Workspace      WorkspaceUIState
+	SessionWindows map[string]*SessionPopoutWindow
+	Settings       SettingsUIState
+	Composer       ComposerUIState
+	Draft          *SessionView
+	Views          map[string]*SessionView
+	CurrentID      string
+	PendingToasts  []string
+	ErrorText      string
 }
 
 func (a *App) FindSession(id string) (string, bool) { return "", false }
@@ -80,9 +77,69 @@ func (a *App) PushToast(msg string)                 {}
 func (a *App) CurrentView() *SessionView            { return a.Draft }
 func (a *App) SavePreferences()                     {}
 func (a *App) CommitActiveSession(id string)        { a.CurrentID = id }
-func (a *App) EnsureSessionPanel(id string) *SessionPanelState { return nil }
 func (a *App) MainWindow() *WindowScope             { return nil }
 func (a *App) PaneScopeFor(id string) *PaneScope    { return nil }
+""",
+    )
+    write_file(
+        root,
+        "internal/app/panel/frame/controller.go",
+        """package frame
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"plume/internal/app/state"
+)
+
+type Host struct {
+	Ctrl *Controller
+}
+
+func (h *Host) Controller(a *state.App) *Controller { return h.Ctrl }
+
+type Controller struct {
+	rt          *state.Runtime
+	addMenuOpen bool
+}
+
+func NewController(a *state.App, h *Host) *Controller { return &Controller{rt: a.RT} }
+func (c *Controller) Open(kind string)                {}
+func (c *Controller) Close(tabID int, force bool)     {}
+func (c *Controller) Select(tabID int)                {}
+
+// 正例：受控 UI 调度器（RT.Dispatch / Window.Update / c.Post）内访问 *frame.Controller 合法放行
+func (c *Controller) goodControllerDispatch(nativeWin *mygo.Window, uiCtx *ui.Context) {
+	rt := c.rt
+	cur := ui.Current()
+	rt.Spawn(func() {
+		rt.Dispatch(func() {
+			c.addMenuOpen = false
+			c.Open("files")
+		})
+		nativeWin.Update(func() {
+			c.Select(1)
+		})
+		uiCtx.Post(func() {
+			c.Close(1, true)
+		})
+		cur.Post(func() {
+			c.addMenuOpen = true
+		})
+	})
+}
+
+func (c *Controller) goodControllerDispatchFn() {
+	dispatch := c.rt.DispatchFn()
+	if dispatch == nil {
+		return
+	}
+	go func() {
+		dispatch(func() {
+			c.Open("git")
+		})
+	}()
+}
 """,
     )
     write_file(
@@ -509,6 +566,39 @@ func wire(a *state.App) callbacks {
 """,
             },
         ),
+        (
+            "POS-frame-controller-cross-pkg-controlled-dispatch",
+            "internal/app/state/app.go",
+            {
+                "internal/app/shell/good_panel_ctrl.go": """package shell
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	panelframe "plume/internal/app/panel/frame"
+	"plume/internal/app/state"
+)
+type panelShellHolder struct {
+	rt   *state.Runtime
+	ctrl *panelframe.Controller
+	host panelframe.Host
+}
+func (h *panelShellHolder) goodCrossPkgDispatch(nativeWin *mygo.Window, uiCtx *ui.Context) {
+	h.rt.Spawn(func() {
+		h.rt.Dispatch(func() {
+			h.ctrl.Open("files")
+			h.host.Ctrl.Select(1)
+		})
+		nativeWin.Update(func() {
+			h.ctrl.Close(1, true)
+		})
+		uiCtx.Post(func() {
+			h.host.Ctrl.Open("terminal")
+		})
+	})
+}
+""",
+            },
+        ),
     ]
     for name, app_file, extra_files in pos_cases:
         tmp = tempfile.mkdtemp(prefix=f"plume-ast-{name}-")
@@ -691,6 +781,93 @@ var leak = map[*st.PaneScope]int{}
 """,
             "禁止声明包级 UI 指针外挂表 map[*state.PaneScope]...",
             "internal/app/chat/composer/bad_pane_map.go:3:",
+            False,
+        ),
+        (
+            "R1h-pkg-map-frame-controller",
+            "internal/app/shell/bad_ctrl_pkg_map.go",
+            """package shell
+import "plume/internal/app/panel/frame"
+var leak = map[*frame.Controller]int{}
+""",
+            "禁止声明包级 UI 指针外挂表 map[*frame.Controller]...",
+            "internal/app/shell/bad_ctrl_pkg_map.go:3:",
+            False,
+        ),
+        (
+            "R1i-pkg-map-frame-controller-alias-nested",
+            "internal/app/shell/bad_ctrl_nested_pkg_map.go",
+            """package shell
+import pf "plume/internal/app/panel/frame"
+type inner struct {
+	ctrl *pf.Controller
+}
+type outer struct {
+	in inner
+	id string
+}
+var leak = map[outer]bool{}
+""",
+            "含 UI 指针字段的结构体键",
+            "internal/app/shell/bad_ctrl_nested_pkg_map.go:10:",
+            False,
+        ),
+        (
+            "R1j-local-map-frame-controller-alias",
+            "internal/app/shell/bad_ctrl_local_map.go",
+            """package shell
+import pf "plume/internal/app/panel/frame"
+func bad() {
+	_ = map[*pf.Controller]bool{}
+}
+""",
+            "禁止以顶层 UI 宿主指针为键的 map[*frame.Controller]...",
+            "internal/app/shell/bad_ctrl_local_map.go:4:",
+            False,
+        ),
+        (
+            "R1k-local-map-frame-controller-type-alias",
+            "internal/app/shell/bad_ctrl_type_alias_map.go",
+            """package shell
+import "plume/internal/app/panel/frame"
+type ctrlPtr = *frame.Controller
+func bad() {
+	_ = map[ctrlPtr]bool{}
+}
+""",
+            "禁止以顶层 UI 宿主指针为键的 map[*frame.Controller]...",
+            "internal/app/shell/bad_ctrl_type_alias_map.go:5:",
+            False,
+        ),
+        (
+            "R1l-local-map-frame-controller-nested-struct",
+            "internal/app/shell/bad_ctrl_local_nested.go",
+            """package shell
+import pf "plume/internal/app/panel/frame"
+type inner struct {
+	ctrl *pf.Controller
+}
+type outer struct {
+	in inner
+}
+func bad() {
+	_ = map[outer]bool{}
+}
+""",
+            "含顶层 UI 宿主指针字段的结构体键",
+            "internal/app/shell/bad_ctrl_local_nested.go:10:",
+            False,
+        ),
+        (
+            "R1m-same-pkg-map-frame-controller",
+            "internal/app/panel/frame/bad_same_pkg_map.go",
+            """package frame
+func bad() {
+	_ = map[*Controller]int{}
+}
+""",
+            "禁止以顶层 UI 宿主指针为键的 map[*frame.Controller]...",
+            "internal/app/panel/frame/bad_same_pkg_map.go:3:",
             False,
         ),
         # Rule 2: 互斥锁白名单、多字段配额、类型别名、new 分配与包级锁禁令
@@ -1201,30 +1378,145 @@ func bad(h hostCtx) {
             False,
         ),
         (
-            "R4l-goroutine-ensured-panel",
-            "internal/app/panel/frame/bad_ensure.go",
-            """package frame
-import "plume/internal/app/state"
-func bad(host *state.App) {
-	panel := host.EnsureSessionPanel("id")
-	go func() { panel.Open = true }()
+            "R4l-goroutine-frame-controller-param-method",
+            "internal/app/shell/bad_ctrl_param_method.go",
+            """package shell
+import pf "plume/internal/app/panel/frame"
+func bad(ctrl *pf.Controller) {
+	go func() {
+		ctrl.Open("files")
+	}()
 }
 """,
-            "直接读写主线程 UI 状态字段 .Open",
-            "internal/app/panel/frame/bad_ensure.go:5:",
+            "调用主线程 UI 状态方法 .Open()",
+            "internal/app/shell/bad_ctrl_param_method.go:5:",
             False,
         ),
         (
-            "R4m-goroutine-panel-param",
-            "internal/app/panel/frame/bad_panel.go",
+            "R4m-goroutine-frame-controller-same-pkg-field",
+            "internal/app/panel/frame/bad_ctrl_field.go",
             """package frame
-import "plume/internal/app/state"
-func bad(panel *state.SessionPanelState) {
-	go func() { panel.Open = true }()
+func (c *Controller) badField() {
+	go func() {
+		c.addMenuOpen = true
+	}()
 }
 """,
-            "直接读写主线程 UI 状态字段 .Open",
-            "internal/app/panel/frame/bad_panel.go:4:",
+            "直接读写主线程 UI 状态字段 .addMenuOpen",
+            "internal/app/panel/frame/bad_ctrl_field.go:4:",
+            False,
+        ),
+        (
+            "R4m2-goroutine-frame-controller-same-pkg-method",
+            "internal/app/panel/frame/bad_ctrl_method.go",
+            """package frame
+func (c *Controller) badMethod() {
+	go func() {
+		c.Close(1, true)
+	}()
+}
+""",
+            "调用主线程 UI 状态方法 .Close()",
+            "internal/app/panel/frame/bad_ctrl_method.go:4:",
+            False,
+        ),
+        (
+            "R4m3-spawn-wrapper-struct-frame-controller",
+            "internal/app/shell/bad_ctrl_wrapper.go",
+            """package shell
+import (
+	pf "plume/internal/app/panel/frame"
+	"plume/internal/app/state"
+)
+type ctrlHolder struct {
+	rt   *state.Runtime
+	ctrl *pf.Controller
+}
+func (h *ctrlHolder) bad() {
+	h.rt.Spawn(func() {
+		h.ctrl.Select(1)
+	})
+}
+""",
+            "调用主线程 UI 状态方法 .Select()",
+            "internal/app/shell/bad_ctrl_wrapper.go:12:",
+            False,
+        ),
+        (
+            "R4m4-afterfunc-frame-controller",
+            "internal/app/shell/bad_ctrl_afterfunc.go",
+            """package shell
+import (
+	"time"
+	"plume/internal/app/panel/frame"
+)
+func bad(ctrl *frame.Controller) {
+	time.AfterFunc(time.Second, func() {
+		ctrl.Open("git")
+	})
+}
+""",
+            "调用主线程 UI 状态方法 .Open()",
+            "internal/app/shell/bad_ctrl_afterfunc.go:8:",
+            False,
+        ),
+        (
+            "R4m5-goroutine-embedded-wrapper-frame-controller",
+            "internal/app/shell/bad_ctrl_embed_wrapper.go",
+            """package shell
+import "plume/internal/app/panel/frame"
+type embeddedCtrl struct {
+	*frame.Controller
+}
+func (w *embeddedCtrl) bad() {
+	go func() {
+		w.Close(1, true)
+	}()
+}
+""",
+            "调用主线程 UI 状态方法 .Close()",
+            "internal/app/shell/bad_ctrl_embed_wrapper.go:8:",
+            False,
+        ),
+        (
+            "R4m6-goroutine-host-ctrl-cross-pkg",
+            "internal/app/shell/bad_ctrl_host_field.go",
+            """package shell
+import (
+	pf "plume/internal/app/panel/frame"
+	"plume/internal/app/state"
+)
+type shellHost struct {
+	rt   *state.Runtime
+	host pf.Host
+}
+func (h *shellHost) bad() {
+	h.rt.Spawn(func() {
+		h.host.Ctrl.Open("terminal")
+	})
+}
+""",
+            "调用主线程 UI 状态方法 .Open()",
+            "internal/app/shell/bad_ctrl_host_field.go:12:",
+            False,
+        ),
+        (
+            "R4m7-goroutine-newcontroller-var",
+            "internal/app/shell/bad_new_ctrl.go",
+            """package shell
+import (
+	"plume/internal/app/panel/frame"
+	"plume/internal/app/state"
+)
+func bad(a *state.App, h *frame.Host) {
+	ctrl := frame.NewController(a, h)
+	go func() {
+		ctrl.Select(2)
+	}()
+}
+""",
+            "调用主线程 UI 状态方法 .Select()",
+            "internal/app/shell/bad_new_ctrl.go:9:",
             False,
         ),
         (

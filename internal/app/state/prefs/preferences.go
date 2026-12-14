@@ -130,7 +130,7 @@ type Preferences struct {
 	DiffTreeView bool `json:"diffTreeView,omitempty"`
 	// ProjectSortMode 控制项目分组内会话默认排序："created"（默认，最近创建）、"updated"（最近更新）、"manual"（手动顺序）。
 	ProjectSortMode string `json:"projectSortMode,omitempty"`
-	// PanelSessions 按会话持久化可恢复的侧边面板状态（开合、宽度、标签页与激活下标）。
+	// PanelSessions 按会话持久化可恢复的侧边面板状态（开合、宽度、激活稳定键与单轨标签恢复描述）。
 	PanelSessions map[string]SavedPanelState `json:"panelSessions,omitempty"`
 	// UpdateCheckHours 控制自动检查更新频率（小时，0 表示仅手动，nil 表示默认 6 小时）。
 	UpdateCheckHours *int `json:"updateCheckHours,omitempty"`
@@ -166,26 +166,21 @@ type Preferences struct {
 	OnboardingCompleted bool `json:"onboardingCompleted,omitempty"`
 }
 
-// SavedPanelTab 是落盘到 preferences.json 的单个可恢复面板标签。
+// SavedPanelTab 是落盘到 preferences.json 的单个可恢复面板标签描述（零运行期活句柄，单轨 RestoreBlob 格式）。
 type SavedPanelTab struct {
-	Kind        string  `json:"kind"`
-	Title       string  `json:"title,omitempty"`
-	FilePath    string  `json:"filePath,omitempty"`
-	Dir         string  `json:"dir,omitempty"`
-	CustomTitle string  `json:"customTitle,omitempty"`
-	RequestID   string  `json:"requestId,omitempty"`
-	TurnKey     string  `json:"turnKey,omitempty"`
-	SingleFile  string  `json:"singleFile,omitempty"`
-	ScrollY     float32 `json:"scrollY,omitempty"`
-	ShowSource  bool    `json:"showSource,omitempty"`
-	Wrap        *bool   `json:"wrap,omitempty"`
+	Key            string          `json:"key,omitempty"`
+	Kind           string          `json:"kind"`
+	Owner          string          `json:"owner,omitempty"`
+	Title          string          `json:"title,omitempty"`
+	RestoreVersion int             `json:"restoreVersion,omitempty"`
+	RestoreBlob    json.RawMessage `json:"restoreBlob,omitempty"`
 }
 
-// savedPanelState 是单个会话持久化的面板状态。
+// SavedPanelState 是单个会话持久化的面板布局与标签恢复状态（单轨 ActiveKey 格式）。
 type SavedPanelState struct {
 	Open      bool            `json:"open"`
 	Width     float32         `json:"width,omitempty"`
-	ActiveIdx int             `json:"activeIdx,omitempty"`
+	ActiveKey string          `json:"activeKey,omitempty"`
 	Tabs      []SavedPanelTab `json:"tabs,omitempty"`
 }
 

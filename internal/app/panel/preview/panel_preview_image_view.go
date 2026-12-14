@@ -13,7 +13,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -76,7 +75,7 @@ type imageViewSnapshot struct {
 	canPan   bool
 }
 
-func (a *view) buildImagePreviewPane(tab *state.PanelTab, st *state.PreviewPanelState) {
+func (a *view) buildImagePreviewPane(tabID int, st *TabState) {
 	iv := &st.ImgView
 	if st.Bitmap == nil && iv.SVG == nil {
 		return
@@ -85,10 +84,10 @@ func (a *view) buildImagePreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 	imgRev := ui.NewSignal(0)
 	bump := func() { imgRev.Set(imgRev.Peek() + 1) }
 
-	ui.Column().Key(fmt.Sprintf("prev-img-wrap-%d", tab.Id)).Style(
+	ui.Column().Key(fmt.Sprintf("prev-img-wrap-%d", tabID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 	).Children(func() {
-		viewport := ui.Box().Key(fmt.Sprintf("prev-img-stage-%d-%d", tab.Id, st.ContentGen)).Style(
+		viewport := ui.Box().Key(fmt.Sprintf("prev-img-stage-%d-%d", tabID, st.ContentGen)).Style(
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 		).Ref(&st.ImgViewportHandle)
 
@@ -228,27 +227,27 @@ func (a *view) buildImagePreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 			}
 		})
 
-		a.buildImageControlBar(tab, st, viewSnap, bump)
+		a.buildImageControlBar(tabID, st, viewSnap, bump)
 	})
 }
 
 func (a *view) buildImageControlBar(
-	tab *state.PanelTab,
-	st *state.PreviewPanelState,
+	tabID int,
+	st *TabState,
 	viewSnap *ui.Memo[imageViewSnapshot],
 	bump func(),
 ) {
 	pal := theme.Reader()
 	iv := &st.ImgView
 
-	ui.Row().Key(fmt.Sprintf("prev-img-bar-%d", tab.Id)).Style(
+	ui.Row().Key(fmt.Sprintf("prev-img-bar-%d", tabID)).Style(
 		s.NoShrink(true), s.Width(s.Fill), s.Padding(6, 8), s.Gap(4),
 		s.Align(s.Center), s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineSoft })),
 	).Children(func() {
 		ctrlBtn := func(suffix string, ic *ui.SVG, labelFn func() string, onClick func()) {
 			action.IconButton(action.IconSpec{
-				Key:        fmt.Sprintf("prev-img-%s-%d", suffix, tab.Id),
+				Key:        fmt.Sprintf("prev-img-%s-%d", suffix, tabID),
 				Icon:       ic,
 				Label:      labelFn,
 				Tooltip:    labelFn,

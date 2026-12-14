@@ -90,7 +90,7 @@ var NewChatPane = pane.NewChatPane
 // DraftPanes 返回持有活输入的舞台、子会话和独立窗格，供附件回填和媒体回收使用。
 func (a *App) DraftPanes() []*ChatPane {
 	panes := append(a.VisiblePanes(), a.Composer.VisibleChildPanes...)
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.SessionWindows {
 		if sw != nil && !sw.Closing && sw.Pane != nil {
 			panes = append(panes, sw.Pane)
 		}
@@ -357,7 +357,7 @@ func (a *App) IsPopoutPaneID(id string) bool {
 	if a == nil || id == "" {
 		return false
 	}
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.SessionWindows {
 		if sw != nil && sw.Pane != nil && sw.Pane.ID == id {
 			return true
 		}
@@ -370,7 +370,7 @@ func (a *App) PopoutWindowForPane(paneID string) *SessionPopoutWindow {
 	if a == nil || paneID == "" {
 		return nil
 	}
-	for _, sw := range a.Panels.SessionWindows {
+	for _, sw := range a.SessionWindows {
 		if sw != nil && sw.Pane != nil && sw.Pane.ID == paneID {
 			return sw
 		}

@@ -53,7 +53,7 @@ func (s *Controller) ReloadSessions() {
 			if a.Host.RefreshTray != nil {
 				a.Host.RefreshTray()
 			}
-			deskwin.NotifyPopoutWindows(a)
+			deskwin.NotifyPopoutWindowsWithHost(a, s.DeskWin)
 		})
 	}) {
 		a.ErrorText = context.Canceled.Error()
@@ -90,19 +90,28 @@ func (s *Controller) FocusPane(target *pane.ChatPane) {
 	sessionID := target.SessionID
 	ps := a.ActivePaneScope()
 	keepFocus := ps != nil && ps.ComposerFocusedLast
-	prevPanelOpen := a.Panels.PanelOpen
+	prevPanelOpen := s.IsPanelOpen != nil && s.IsPanelOpen()
 	s.SaveCurrentDraft()
-	deskwin.SaveCurrentSessionPanelStateWithHost(a, s.DeskWin)
-	a.Composer.Panes.SetActive(target.ID)
-	a.CommitActiveSession(sessionID)
-	deskwin.RestoreSessionPanelState(a, s.DeskWin, sessionID)
-	deskwin.PreserveSplitPanelOpenState(a, prevPanelOpen, false)
-	if s.SyncStageGeometry != nil {
-		s.SyncStageGeometry()
+	if s.PersistPanelScope != nil {
+		s.PersistPanelScope(a.CurrentID)
 	}
-	if s.SyncOpenPanels != nil {
-		s.SyncOpenPanels(false)
-	}
+	// 因为会话焦点切换期间面板水合可能同步调用 Notify(DomainPanel)，所以通过 Batch 保证 CurrentID 与面板作用域原子提交。
+	a.Signals.Batch(func() {
+		a.Composer.Panes.SetActive(target.ID)
+		a.CommitActiveSession(sessionID)
+		if s.ActivatePanelScope != nil {
+			s.ActivatePanelScope(sessionID)
+		}
+		if s.PreserveSplitPanelOpenState != nil {
+			s.PreserveSplitPanelOpenState(prevPanelOpen, false)
+		}
+		if s.SyncStageGeometry != nil {
+			s.SyncStageGeometry()
+		}
+		if s.SyncOpenPanels != nil {
+			s.SyncOpenPanels(false)
+		}
+	})
 	if keepFocus {
 		target.Composer.PendingFocus = true
 	}
@@ -119,22 +128,29 @@ func (s *Controller) FocusPane(target *pane.ChatPane) {
 
 func (s *Controller) commitSessionSwitch(prevID, sessionID string, keepFocus bool) {
 	a := s.App
-	prevPanelOpen := a.Panels.PanelOpen
+	prevPanelOpen := s.IsPanelOpen != nil && s.IsPanelOpen()
 	inSplit := a.Composer.Panes.IsSplit()
 	s.SaveCurrentDraft()
-	deskwin.SaveCurrentSessionPanelStateWithHost(a, s.DeskWin)
+	if s.PersistPanelScope != nil {
+		s.PersistPanelScope(prevID)
+	}
 	active := a.ActivePane()
-	active.SessionID = sessionID
-	active.BumpSessionEpoch()
-	a.CommitActiveSession(sessionID)
+	// 因为首次水合目标会话面板叶子时内部可能触发 Notify(DomainPanel)，所以仅包裹会话提交与面板作用域激活，避免 ui.Watch 在 layout.Open 就位前误判，同时不改变后续 RestoreDraft 与 DomainChat 的通知顺序。
+	a.Signals.Batch(func() {
+		active.SessionID = sessionID
+		active.BumpSessionEpoch()
+		a.CommitActiveSession(sessionID)
+		if s.ActivatePanelScope != nil {
+			s.ActivatePanelScope(sessionID)
+		}
+		if inSplit && s.PreserveSplitPanelOpenState != nil {
+			s.PreserveSplitPanelOpenState(prevPanelOpen, false)
+		}
+		if s.SyncStageGeometry != nil {
+			s.SyncStageGeometry()
+		}
+	})
 	s.RestoreDraft()
-	deskwin.RestoreSessionPanelState(a, s.DeskWin, sessionID)
-	if inSplit {
-		deskwin.PreserveSplitPanelOpenState(a, prevPanelOpen, false)
-	}
-	if s.SyncStageGeometry != nil {
-		s.SyncStageGeometry()
-	}
 	if keepFocus {
 		active.EnsureComposer().PendingFocus = true
 	}
@@ -381,8 +397,8 @@ func (s *Controller) applyLoadedSession(
 			}
 		}
 	}
-	if len(a.Panels.SessionWindows) > 0 {
-		deskwin.NotifyPopoutWindows(a)
+	if len(a.SessionWindows) > 0 {
+		deskwin.NotifyPopoutWindowsWithHost(a, s.DeskWin)
 	}
 	a.Signals.Notify(kit.DomainChat, kit.DomainComposer, kit.DomainSidebar, kit.DomainPanel)
 	if s.OnSessionLoaded != nil {

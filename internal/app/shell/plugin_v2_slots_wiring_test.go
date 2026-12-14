@@ -28,6 +28,7 @@ import (
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
+	"plume/internal/infra/locales"
 )
 
 type stubV2ShellSlots struct {
@@ -182,21 +183,27 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, csvFile)
 	h.applyUntil("csv preview loaded", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode != state.PreviewLoading
+		tab, ok := h.activePanelTab()
+		if !ok || tab.Kind != string(state.PanelPreview) {
+			return false
+		}
+		h.tester.Frame()
+		return len(stub.docViewers) > 0
 	})
 	h.settle()
 	if len(stub.docViewers) == 0 {
 		t.Fatal("expected document_viewer slot rendered for .csv file")
 	}
-	tab := h.app.ActivePanelTab()
-	if tab == nil || tab.Preview == nil {
+	tab, ok := h.activePanelTab()
+	if !ok || tab.Kind != string(state.PanelPreview) {
 		t.Fatal("expected active preview tab")
 	}
 	beforeSource := len(stub.docViewers)
 	beforeDocClean := len(stub.cleanedDocViewers)
-	tab.Preview.ShowSource = true
-	h.app.Signals.Notify()
+	m := locales.In("zh-Hans")
+	if err := h.tester.Click(m.PreviewMarkdownToggleLabel(m.PreviewMarkdownSource())); err != nil {
+		t.Fatalf("点击切换源码按钮失败: %v, texts=%q", err, h.tester.Texts())
+	}
 	h.settle()
 	if len(stub.docViewers) != beforeSource {
 		t.Fatal("document_viewer must fall back to native preview when ShowSource is true")
@@ -205,7 +212,7 @@ func TestPluginV2AllEightUISlotsWiringAndSecurityGuards(t *testing.T) {
 		t.Fatal("expected CleanupDocumentViewer called when switching preview to ShowSource")
 	}
 	beforeCloseClean := len(stub.cleanedDocViewers)
-	panelframe.ClosePanelTab(&h.app.App, &h.app.panels.frame, tab.Id)
+	panelframe.ClosePanelTab(&h.app.App, &h.app.panels.frame, tab.ID)
 	if len(stub.cleanedDocViewers) <= beforeCloseClean {
 		t.Fatal("expected CleanupDocumentViewer called when closing preview tab")
 	}
@@ -355,15 +362,15 @@ func TestPluginV2TerminalOpenerAndRunnerWiring(t *testing.T) {
 	if len(stub.openTermReqs) != 1 {
 		t.Fatalf("expected terminal_opener called once, got %d", len(stub.openTermReqs))
 	}
-	if len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("expected no built-in terminal tab created when opener handled request, got %d tabs", len(h.app.Panels.PanelTabs))
+	if len(h.panelTabs()) != 0 {
+		t.Fatalf("expected no built-in terminal tab created when opener handled request, got %d tabs", len(h.panelTabs()))
 	}
 
 	// 2. terminal_opener 返回 handled=true + error 时弹 Toast 且仍不误开内置终端。
 	stub.openTermErr = errors.New("iterm bridge offline")
 	panelframe.AddTerminalTab(&h.app.App, &h.app.panels.frame)
-	if len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("expected no built-in terminal tab on handled error, got %d", len(h.app.Panels.PanelTabs))
+	if len(h.panelTabs()) != 0 {
+		t.Fatalf("expected no built-in terminal tab on handled error, got %d", len(h.panelTabs()))
 	}
 
 	// 3. terminal_runner 返回 handled=true 时清洗命令并路由给插件，不打开内置终端面板。
@@ -371,14 +378,14 @@ func TestPluginV2TerminalOpenerAndRunnerWiring(t *testing.T) {
 	if len(stub.runTermReqs) != 1 || stub.runTermReqs[0].Command != "go version" {
 		t.Fatalf("expected cleaned command routed to terminal_runner, got %+v", stub.runTermReqs)
 	}
-	if len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("expected no built-in terminal tab opened when runner handled command, got %d", len(h.app.Panels.PanelTabs))
+	if len(h.panelTabs()) != 0 {
+		t.Fatalf("expected no built-in terminal tab opened when runner handled command, got %d", len(h.panelTabs()))
 	}
 
 	// 4. terminal_opener 返回 handled=false 时自动回退打开内置终端标签。
 	stub.openTermHandled, stub.openTermErr = false, nil
 	panelframe.AddTerminalTab(&h.app.App, &h.app.panels.frame)
-	if len(h.app.Panels.PanelTabs) != 1 || h.app.Panels.PanelTabs[0].Kind != state.PanelTerminal {
-		t.Fatalf("expected fallback to built-in terminal tab when opener returns handled=false, got %+v", h.app.Panels.PanelTabs)
+	if tabs := h.panelTabs(); len(tabs) != 1 || tabs[0].Kind != string(state.PanelTerminal) {
+		t.Fatalf("expected fallback to built-in terminal tab when opener returns handled=false, got %+v", tabs)
 	}
 }

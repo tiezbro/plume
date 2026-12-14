@@ -12,6 +12,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -39,24 +40,26 @@ func TestFilesP6BackgroundRefreshPreservesInlineRenameInput(t *testing.T) {
 		}
 	}
 
-	rootNode := &state.FileTreeNode{
+	rootNode := &FileTreeNode{
 		Name:   filepath.Base(root),
 		Path:   root,
 		IsDir:  true,
 		Open:   true,
 		Loaded: true,
-		Children: []*state.FileTreeNode{
+		Children: []*FileTreeNode{
 			{Name: "main.go", Path: mainFile},
 			{Name: "other.go", Path: otherFile},
 		},
 	}
-	st := &state.FilesPanelState{
+	st := &TabState{
+		ID:       1,
 		RootPath: root,
-		Roots:    []*state.FileTreeNode{rootNode},
+		Roots:    []*FileTreeNode{rootNode},
+		Visible:  true,
 	}
-	tab := &state.PanelTab{Id: 1, Kind: state.PanelFiles, Files: st}
+	ref := statewf.PanelTabRef{ID: 1, Kind: "files"}
 	a := &state.App{}
-	h := &Host{}
+	h := &Host{tabs: map[int]*TabState{1: st}}
 
 	lightPal := theme.Compute(false, theme.AccentBlue, 0.5)
 	darkPal := theme.Compute(true, theme.AccentBlue, 0.5)
@@ -66,7 +69,7 @@ func TestFilesP6BackgroundRefreshPreservesInlineRenameInput(t *testing.T) {
 		palSig = ui.NewSignal(lightPal)
 		theme.Bind(palSig)
 		ui.Current().Root().Style(s.Background(theme.ColorOf(palSig, func(cur theme.Palette) s.Color { return cur.Shell })))
-		BuildFilesPane(a, h, tab)
+		BuildFilesPane(a, h, ref)
 	}, 420, 480, ui.TesterOptions{ReduceMotion: true})
 	tt.Frame()
 
@@ -85,7 +88,7 @@ func TestFilesP6BackgroundRefreshPreservesInlineRenameInput(t *testing.T) {
 	}
 
 	// 2. 模拟后台目录刷新：整组替换 rootNode.Children 为全新 *FileTreeNode 指针并插入新兄弟节点。
-	rootNode.Children = []*state.FileTreeNode{
+	rootNode.Children = []*FileTreeNode{
 		{Name: "main.go", Path: mainFile},
 		{Name: "new_sibling.go", Path: siblingFile},
 		{Name: "other.go", Path: otherFile},
@@ -126,23 +129,25 @@ func TestFilesP6DragHoverCancelPreventsStaleExpand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	subNode := &state.FileTreeNode{Name: "folder", Path: subDir, IsDir: true, Open: false, Loaded: true}
-	fileNode := &state.FileTreeNode{Name: "a.txt", Path: fileA, IsDir: false}
-	rootNode := &state.FileTreeNode{
+	subNode := &FileTreeNode{Name: "folder", Path: subDir, IsDir: true, Open: false, Loaded: true}
+	fileNode := &FileTreeNode{Name: "a.txt", Path: fileA, IsDir: false}
+	rootNode := &FileTreeNode{
 		Name:     filepath.Base(root),
 		Path:     root,
 		IsDir:    true,
 		Open:     true,
 		Loaded:   true,
-		Children: []*state.FileTreeNode{subNode, fileNode},
+		Children: []*FileTreeNode{subNode, fileNode},
 	}
-	st := &state.FilesPanelState{
+	st := &TabState{
+		ID:       2,
 		RootPath: root,
-		Roots:    []*state.FileTreeNode{rootNode},
+		Roots:    []*FileTreeNode{rootNode},
+		Visible:  true,
 	}
-	tab := &state.PanelTab{Id: 2, Kind: state.PanelFiles, Files: st}
+	ref := statewf.PanelTabRef{ID: 2, Kind: "files"}
 	a := &state.App{}
-	h := &Host{}
+	h := &Host{tabs: map[int]*TabState{2: st}}
 	v := newView(a, h)
 
 	rows := []FlatFileRow{
@@ -163,7 +168,7 @@ func TestFilesP6DragHoverCancelPreventsStaleExpand(t *testing.T) {
 		palSig = ui.NewSignal(lightPal)
 		theme.Bind(palSig)
 		ui.Current().Root().Style(s.Background(theme.ColorOf(palSig, func(cur theme.Palette) s.Color { return cur.Shell })))
-		BuildFilesPane(a, h, tab)
+		BuildFilesPane(a, h, ref)
 		first := true
 		ui.Watch(triggerHover.Get, func(step, _ int) {
 			if first {

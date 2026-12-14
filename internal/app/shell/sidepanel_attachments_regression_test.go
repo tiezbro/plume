@@ -78,8 +78,9 @@ func TestSidePanelAttachmentsSideChatDragPasteDialogAndSend(t *testing.T) {
 	h.applyUntil("纯契约 side-chat 面板就绪并挂载可写子窗格", func() bool {
 		h.tester.Advance(16 * time.Millisecond)
 		h.tester.Frame()
-		return h.app.Panels.PanelOpen && h.app.ActivePanelTab() != nil &&
-			h.app.ActivePanelTab().Kind == state.PanelTabKind(prefs.CanonicalPanelKindSideChat) &&
+		tab, ok := h.activePanelTab()
+		return h.app.panelCtrl.IsPanelOpen() && ok &&
+			tab.Kind == string(prefs.CanonicalPanelKindSideChat) &&
 			len(h.app.Composer.VisibleChildPanes) == 1 &&
 			h.app.Composer.VisibleChildPanes[0].PaneRect.W > 0
 	})
@@ -227,8 +228,8 @@ func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 	h.settle()
 
 	// 活跃子任务 0→1 自动展板后，先收起再验证全局快捷键 ⌥⌘U 打开右侧纯契约「子智能体」面板。
-	if h.app.Panels.PanelOpen {
-		h.app.Panels.PanelOpen = false
+	if h.app.panelCtrl.IsPanelOpen() {
+		h.setPanelOpen(false)
 		h.app.Signals.Notify()
 		h.settle()
 	}
@@ -236,8 +237,9 @@ func TestSidePanelAttachmentsSubagentsActiveAndReadOnly(t *testing.T) {
 	h.applyUntil("纯契约 subagents 面板就绪并挂载可写子窗格", func() bool {
 		h.tester.Advance(16 * time.Millisecond)
 		h.tester.Frame()
-		return h.app.Panels.PanelOpen && h.app.ActivePanelTab() != nil &&
-			h.app.ActivePanelTab().Kind == state.PanelTabKind(prefs.CanonicalPanelKindSubagents) &&
+		tab, ok := h.activePanelTab()
+		return h.app.panelCtrl.IsPanelOpen() && ok &&
+			tab.Kind == string(prefs.CanonicalPanelKindSubagents) &&
 			len(h.app.Composer.VisibleChildPanes) == 1 &&
 			h.app.Composer.VisibleChildPanes[0].PaneRect.W > 0
 	})

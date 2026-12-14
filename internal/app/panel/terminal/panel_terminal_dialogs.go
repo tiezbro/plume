@@ -17,13 +17,13 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-func (a *view) buildTerminalSearchBar(tab *state.PanelTab, panelRev *ui.Signal[uint64]) {
-	if tab == nil || tab.Term == nil {
+func (a *view) buildTerminalSearchBar(st *TabState, panelRev *ui.Signal[uint64]) {
+	if st == nil || st.Term == nil {
 		return
 	}
 	pal := theme.Reader()
-	querySig := ui.NewSignal(tab.SearchQuery)
-	tab.SearchFocusPending = false
+	querySig := ui.NewSignal(st.SearchQuery)
+	st.SearchFocusPending = false
 
 	watchFirst := true
 	ui.Watch(panelRev.Get, func(_, _ uint64) {
@@ -31,16 +31,16 @@ func (a *view) buildTerminalSearchBar(tab *state.PanelTab, panelRev *ui.Signal[u
 			watchFirst = false
 			return
 		}
-		if tab.SearchQuery != querySig.Peek() {
-			querySig.Set(tab.SearchQuery)
+		if st.SearchQuery != querySig.Peek() {
+			querySig.Set(st.SearchQuery)
 		}
-		if tab.SearchFocusPending {
-			tab.SearchFocusPending = false
-			a.focusElementDeferred(&tab.SearchHandle)
+		if st.SearchFocusPending {
+			st.SearchFocusPending = false
+			a.focusElementDeferred(&st.SearchHandle)
 		}
 	})
 
-	ui.Row().Key(fmt.Sprintf("term-search-%d", tab.Id)).Style(
+	ui.Row().Key(fmt.Sprintf("term-search-%d", st.ID)).Style(
 		s.NoShrink(true), s.Width(s.Fill),
 		s.Padding(6, 10), s.Gap(6), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 		s.Background(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Card })),
@@ -49,39 +49,39 @@ func (a *view) buildTerminalSearchBar(tab *state.PanelTab, panelRev *ui.Signal[u
 		// 同一条消息只说一次再两处原样传入，MyGo 才能把这次语言读取认领为绑定。
 		searchLabel := locales.PanelTerminalSearchPlaceholder()
 		box, _ := form.TextField(form.TextFieldSpec{
-			InputKey:    fmt.Sprintf("term-search-inp-%d", tab.Id),
+			InputKey:    fmt.Sprintf("term-search-inp-%d", st.ID),
 			Value:       querySig,
-			Ref:         &tab.SearchHandle,
+			Ref:         &st.SearchHandle,
 			Label:       func() string { return searchLabel },
 			Placeholder: func() string { return searchLabel },
 			Height:      26,
 			FontSize:    12.5,
 			AutoFocus:   true,
 			OnChange: func(v string) {
-				tab.SearchQuery = v
-				if tab.Term == nil {
+				st.SearchQuery = v
+				if st.Term == nil {
 					return
 				}
 				if v == "" {
-					tab.Term.EndSearch()
+					st.Term.EndSearch()
 				} else {
-					tab.Term.Search(v)
+					st.Term.Search(v)
 				}
 			},
 			OnTextKey: func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter {
-					if tab.Term != nil {
+					if st.Term != nil {
 						win := a.currentWindow()
 						if k.Mods == ui.Shift || (win != nil && win.ShiftHeld) {
-							tab.Term.SearchPrevious()
+							st.Term.SearchPrevious()
 						} else if k.Mods == 0 {
-							tab.Term.SearchNext()
+							st.Term.SearchNext()
 						}
 					}
 					return true
 				}
 				if k.Mods == 0 && k.Key == ui.KeyEscape {
-					a.closeTerminalSearch(tab)
+					a.closeTerminalSearch(st)
 					return true
 				}
 				return false
@@ -92,8 +92,8 @@ func (a *view) buildTerminalSearchBar(tab *state.PanelTab, panelRev *ui.Signal[u
 		ui.Show(func() bool { return querySig.Get() != "" }, func() {
 			ui.Text(func() string {
 				_ = panelRev.Get()
-				st := tab.SearchStatus
-				return fmt.Sprintf("%d / %d", st.Selected, st.Total)
+				status := st.SearchStatus
+				return fmt.Sprintf("%d / %d", status.Selected, status.Total)
 			}).Style(
 				s.FontSize(11.5), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
 				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
@@ -101,39 +101,39 @@ func (a *view) buildTerminalSearchBar(tab *state.PanelTab, panelRev *ui.Signal[u
 		})
 
 		action.IconButton(action.IconSpec{
-			Key:      fmt.Sprintf("term-search-prev-%d", tab.Id),
+			Key:      fmt.Sprintf("term-search-prev-%d", st.ID),
 			Icon:     icons.ChevronUp,
 			Label:    locales.PanelTerminalSearchPrev,
 			Size:     24,
 			IconSize: 13,
 			Radius:   pal.Peek().RSM,
 			OnClick: func() {
-				if tab.Term != nil {
-					tab.Term.SearchPrevious()
+				if st.Term != nil {
+					st.Term.SearchPrevious()
 				}
 			},
 		})
 		action.IconButton(action.IconSpec{
-			Key:      fmt.Sprintf("term-search-next-%d", tab.Id),
+			Key:      fmt.Sprintf("term-search-next-%d", st.ID),
 			Icon:     icons.ChevronDown,
 			Label:    locales.PanelTerminalSearchNext,
 			Size:     24,
 			IconSize: 13,
 			Radius:   pal.Peek().RSM,
 			OnClick: func() {
-				if tab.Term != nil {
-					tab.Term.SearchNext()
+				if st.Term != nil {
+					st.Term.SearchNext()
 				}
 			},
 		})
 		action.IconButton(action.IconSpec{
-			Key:      fmt.Sprintf("term-search-close-%d", tab.Id),
+			Key:      fmt.Sprintf("term-search-close-%d", st.ID),
 			Icon:     icons.Close,
 			Label:    locales.PanelTerminalSearchClose,
 			Size:     24,
 			IconSize: 13,
 			Radius:   pal.Peek().RSM,
-			OnClick:  func() { a.closeTerminalSearch(tab) },
+			OnClick:  func() { a.closeTerminalSearch(st) },
 		})
 	})
 }
@@ -141,6 +141,9 @@ func (a *view) buildTerminalSearchBar(tab *state.PanelTab, panelRev *ui.Signal[u
 func (a *view) buildTerminalCloseConfirmDialog(win *state.WindowScope) {
 	if win == nil {
 		win = a.mainWin
+	}
+	if win == nil || a.signals == nil {
+		return
 	}
 	c := ui.Current()
 	overlayRev := a.signals.Signal(kit.DomainOverlays)
@@ -177,17 +180,11 @@ func (a *view) buildTerminalCloseConfirmDialog(win *state.WindowScope) {
 					win.Confirms.TerminalClose = nil
 					win.SyncConfirmDialogSignals()
 					a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
-					if target == nil {
+					if target == nil || target.TabID == 0 {
 						return
 					}
-					if target.Popout != nil {
-						if a.host.ClosePanelWindow != nil {
-							a.host.ClosePanelWindow(target.Popout, true)
-						}
-					} else if target.TabID != 0 {
-						if a.host.ForceClosePanelTab != nil {
-							a.host.ForceClosePanelTab(target.TabID)
-						}
+					if a.host.ForceClosePanelTab != nil {
+						a.host.ForceClosePanelTab(target.TabID)
 					}
 				},
 			})
@@ -195,32 +192,26 @@ func (a *view) buildTerminalCloseConfirmDialog(win *state.WindowScope) {
 	})
 }
 
-func (a *view) openTerminalRenameDialog(tab *state.PanelTab) {
-	if tab == nil || tab.Kind != state.PanelTerminal {
+func (a *view) openTerminalRenameDialog(st *TabState) {
+	if st == nil {
 		return
 	}
-	win := a.mainWin
+	win := a.currentWindow()
+	if win == nil {
+		win = a.mainWin
+	}
+	if win == nil {
+		return
+	}
 	win.Confirms.TerminalRename = &state.TerminalRenameState{
-		TabID:        tab.Id,
-		Draft:        tab.CustomTitle,
+		TabID:        st.ID,
+		Draft:        st.CustomTitle,
 		FocusPending: true,
 	}
 	win.SyncConfirmDialogSignals()
-	a.signals.Notify(kit.DomainOverlays)
-}
-
-func (a *view) findTerminalPanelTab(tabID int) *state.PanelTab {
-	for _, tab := range a.panels.PanelTabs {
-		if tab != nil && tab.Id == tabID {
-			return tab
-		}
+	if a.signals != nil {
+		a.signals.Notify(kit.DomainOverlays)
 	}
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.Tab != nil && pw.Tab.Id == tabID {
-			return pw.Tab
-		}
-	}
-	return nil
 }
 
 func (a *view) commitTerminalRename() {
@@ -231,25 +222,31 @@ func (a *view) commitTerminalRenameFor(win *state.WindowScope) {
 	if win == nil {
 		win = a.mainWin
 	}
+	if win == nil {
+		return
+	}
 	st := win.Confirms.TerminalRename
 	if st == nil {
 		return
 	}
 	win.Confirms.TerminalRename = nil
 	win.SyncConfirmDialogSignals()
-	if tab := a.findTerminalPanelTab(st.TabID); tab != nil && tab.Kind == state.PanelTerminal {
+	if tab := a.host.tab(st.TabID); tab != nil {
 		tab.CustomTitle = strings.TrimSpace(st.Draft)
-		if a.host.WindowSyncer != nil {
-			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-			a.host.WindowSyncer.NotifyPopoutWindows()
-		}
+		a.notifyPersist(tab.ID)
+		a.notifyPopoutWindows()
 	}
-	a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+	if a.signals != nil {
+		a.signals.Notify(kit.DomainOverlays, kit.DomainPanel)
+	}
 }
 
 func (a *view) buildTerminalRenameDialog(win *state.WindowScope) {
 	if win == nil {
 		win = a.mainWin
+	}
+	if win == nil || a.signals == nil {
+		return
 	}
 	pal := theme.Reader()
 	overlayRev := a.signals.Signal(kit.DomainOverlays)

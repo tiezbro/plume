@@ -35,14 +35,14 @@ func TestTasksHostInjectsSubagentsAndEndpointDiscoveryExport(t *testing.T) {
 	}
 
 	var stoppedSession, openedParent, openedTask string
-	v := newView(a, &Host{
+	ctrl := NewController(a, &Host{
 		StopSession: func(id string) { stoppedSession = id },
 		OpenSubagentTask: func(parentID, taskID string) {
 			openedParent = parentID
 			openedTask = taskID
 		},
 	})
-	host := v.tasksHost(true)
+	host := ctrl.tasksHost(true)
 	if host.OnOpenURL != nil {
 		t.Fatal("无内置浏览器时 tasksHost 不应同时注入 OnOpenURL 造成双外部打开按钮")
 	}
@@ -55,16 +55,16 @@ func TestTasksHostInjectsSubagentsAndEndpointDiscoveryExport(t *testing.T) {
 		t.Fatalf("OnOpenSubagent 应委派到 Host.OpenSubagentTask，got=(%q,%q)", openedParent, openedTask)
 	}
 	// 未配置 OpenSubagentTask 时应回落至规范子智能体面板槽位。
-	fallbackView := newView(a, &Host{
+	fallbackCtrl := NewController(a, &Host{
 		PluginSlotsHost: PluginSlotsHost{
 			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec {
 				return []stateplugins.PluginPanelSpec{{Kind: stateprefs.CanonicalPanelKindSubagents, Title: "Subagents"}}
 			},
 		},
 	})
-	fallbackView.openSubagentFromTasks("sess-1", "task-1")
-	if tab := a.ActivePanelTab(); tab == nil || tab.Kind != state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents) {
-		t.Fatalf("未注入 OpenSubagentTask 时应回落启动规范子智能体面板，got=%+v", tab)
+	fallbackCtrl.openSubagentFromTasks("sess-1", "task-1")
+	if tab, ok := fallbackCtrl.ActiveTab(); !ok || tab.Kind != stateprefs.CanonicalPanelKindSubagents {
+		t.Fatalf("未注入 OpenSubagentTask 时应回落启动规范子智能体面板，got=%+v ok=%v", tab, ok)
 	}
 	if err := host.OnStopSubagent("task-1"); err != nil {
 		t.Fatalf("OnStopSubagent 失败：%v", err)
@@ -135,8 +135,8 @@ func TestTraceHostFallsBackToSessionHistoryAndCaches(t *testing.T) {
 		uiQueue <- fn
 	})
 
-	v := newView(a, &Host{})
-	_ = v.traceHost(true, 0)
+	ctrl := NewController(a, &Host{})
+	_ = ctrl.traceHost(true, 0)
 	select {
 	case fn := <-uiQueue:
 		fn()
@@ -144,8 +144,8 @@ func TestTraceHostFallsBackToSessionHistoryAndCaches(t *testing.T) {
 		t.Fatal("等待历史轨迹回退加载超时")
 	}
 
-	a.Panels.PanelRect.W = 400
-	host := v.traceHost(true, 820)
+	ctrl.panelLastBodyW = 400
+	host := ctrl.traceHost(true, 820)
 	if w := host.PanelWidth(); w != 820 {
 		t.Fatalf("traceHost 应优先采用当帧 bodyW 避免跨阈值滞后 1 帧：got=%.1f want=820", w)
 	}
@@ -158,7 +158,7 @@ func TestTraceHostFallsBackToSessionHistoryAndCaches(t *testing.T) {
 	}
 	// 再次渲染不应重复查库触发 Update。
 	before := updateCalls.Load()
-	_ = v.traceHost(true, 0)
+	_ = ctrl.traceHost(true, 0)
 	if updateCalls.Load() != before {
 		t.Fatalf("版本未变时 traceHost 应命中缓存，不应重复加载：before=%d after=%d", before, updateCalls.Load())
 	}

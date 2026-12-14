@@ -5,8 +5,6 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/ui"
-
-	"plume/internal/app/state"
 )
 
 const (
@@ -24,14 +22,14 @@ func isFiniteFloat32(v float32) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
-func minImageScaleFor(iv *state.PreviewImageViewState) float32 {
+func minImageScaleFor(iv *ImageViewState) float32 {
 	if iv != nil && iv.FittedScale > 0 && iv.FittedScale < imageZoomMin {
 		return iv.FittedScale
 	}
 	return imageZoomMin
 }
 
-func clampImageScaleFor(iv *state.PreviewImageViewState, scale float32) float32 {
+func clampImageScaleFor(iv *ImageViewState, scale float32) float32 {
 	lo := minImageScaleFor(iv)
 	if scale < lo {
 		return lo
@@ -56,7 +54,7 @@ func computeImageFitScale(viewW, viewH float32, imgW, imgH int) float32 {
 	return fitted
 }
 
-func effectiveImageScale(iv *state.PreviewImageViewState) float32 {
+func effectiveImageScale(iv *ImageViewState) float32 {
 	if iv == nil {
 		return 1
 	}
@@ -70,7 +68,7 @@ func effectiveImageScale(iv *state.PreviewImageViewState) float32 {
 }
 
 // canPanImage 判断当前图片在视口中是否大于视口或已存在偏移，避免适应态单击误闪抓取光标并拖偏图片。
-func canPanImage(iv *state.PreviewImageViewState, imgW, imgH int) bool {
+func canPanImage(iv *ImageViewState, imgW, imgH int) bool {
 	if iv == nil || imgW <= 0 || imgH <= 0 {
 		return false
 	}
@@ -88,7 +86,7 @@ func canPanImage(iv *state.PreviewImageViewState, imgW, imgH int) bool {
 }
 
 // clampImageOffset 将平移偏移限制在合理边界内：若图像小于视口则归中，否则至少保留可见边缘不彻底甩丢。
-func clampImageOffset(iv *state.PreviewImageViewState, imgW, imgH int) {
+func clampImageOffset(iv *ImageViewState, imgW, imgH int) {
 	if iv == nil || imgW <= 0 || imgH <= 0 || iv.LastViewW <= 0 || iv.LastViewH <= 0 {
 		return
 	}
@@ -109,7 +107,7 @@ func clampImageOffset(iv *state.PreviewImageViewState, imgW, imgH int) {
 }
 
 // zoomImageAt 以视口中心（hasPointer=false）或指针局部坐标 (ptrX, ptrY) 为不动点执行缩放，并按比例同步偏移。
-func zoomImageAt(iv *state.PreviewImageViewState, factor, viewW, viewH, ptrX, ptrY float32, hasPointer, glide bool, imgW, imgH int) {
+func zoomImageAt(iv *ImageViewState, factor, viewW, viewH, ptrX, ptrY float32, hasPointer, glide bool, imgW, imgH int) {
 	if iv == nil || !isFiniteFloat32(factor) || factor <= 0 {
 		return
 	}
@@ -133,7 +131,7 @@ func zoomImageAt(iv *state.PreviewImageViewState, factor, viewW, viewH, ptrX, pt
 	clampImageOffset(iv, imgW, imgH)
 }
 
-func resetImageFit(iv *state.PreviewImageViewState) {
+func resetImageFit(iv *ImageViewState) {
 	if iv == nil {
 		return
 	}
@@ -184,7 +182,7 @@ func computeVisibleImageDraw(viewport ui.Rect, imgW, imgH, bmpW, bmpH int, scale
 }
 
 // handleImageScroll 处理滚轮或触控板双指滚动缩放。
-func handleImageScroll(iv *state.PreviewImageViewState, imgW, imgH int, ev ui.ScrollEvent) bool {
+func handleImageScroll(iv *ImageViewState, imgW, imgH int, ev ui.ScrollEvent) bool {
 	if iv == nil || ev.DY == 0 {
 		return false
 	}
@@ -195,7 +193,7 @@ func handleImageScroll(iv *state.PreviewImageViewState, imgW, imgH int, ev ui.Sc
 }
 
 // handleImagePinch 处理触控板/触摸屏双指捏合缩放。
-func handleImagePinch(iv *state.PreviewImageViewState, imgW, imgH int, ev ui.Pinch) bool {
+func handleImagePinch(iv *ImageViewState, imgW, imgH int, ev ui.Pinch) bool {
 	if iv == nil || ev.Scale <= 0 {
 		return false
 	}
@@ -205,7 +203,7 @@ func handleImagePinch(iv *state.PreviewImageViewState, imgW, imgH int, ev ui.Pin
 }
 
 // handleImagePointer 处理图片视口内的双击切缩放与拖拽平移。
-func handleImagePointer(iv *state.PreviewImageViewState, imgW, imgH int, ev ui.PointerEvent) bool {
+func handleImagePointer(iv *ImageViewState, imgW, imgH int, ev ui.PointerEvent) bool {
 	if iv == nil {
 		return false
 	}

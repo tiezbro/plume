@@ -111,7 +111,7 @@ var baselineAppMainThreadFields = map[string]bool{
 	"ChatSplit":           true,
 	"Host":                true,
 	"Workspace":           true,
-	"Panels":              true,
+	"SessionWindows":      true,
 	"Settings":            true,
 	"Composer":            true,
 	"PluginSurfaces":      true,
@@ -127,7 +127,6 @@ var baselineAppMainThreadMethods = map[string]bool{
 	"EnqueueToast":               true,
 	"SavePreferences":            true,
 	"WorkspaceCacheEntryFor":     true,
-	"EnsureSessionPanel":         true,
 	"CommitActiveSession":        true,
 	"ReduceMotion":               true,
 	"ChatMaxWidth":               true,
@@ -146,20 +145,16 @@ var baselineAppMainThreadMethods = map[string]bool{
 	"ModelIndexByID":             true,
 }
 
-// 顶层共享 UI 子状态指针类型（位于 internal/app/state 中，除 Runtime / RuntimeConfig 外）。
+// 顶层共享 UI 子状态指针类型（位于 internal/app/state 中除 Runtime / RuntimeConfig 外，以及独立面板编排器 panel/frame.Controller）。
 var knownUISubstatePtrTypes = map[string]bool{
-	"GitPanelState":             true,
-	"FilesPanelState":           true,
-	"PreviewPanelState":         true,
-	"PanelTab":                  true,
 	"ChatPane":                  true,
 	"ComposerAutocompleteState": true,
 	"WorkspaceCacheEntry":       true,
-	"SessionPanelState":         true,
 	"ProjectMenuState":          true,
 	"RevertModalState":          true,
 	"WindowScope":               true,
 	"PaneScope":                 true,
+	"panel/frame.Controller":    true,
 }
 
 // businessDomainRoots 列出五大垂直业务域根目录；其生产结构体严禁以匿名嵌入或具名字段持有 state.App / *state.App。
@@ -210,12 +205,13 @@ type typeDef struct {
 }
 
 type structInfo struct {
-	pf         *parsedFile
-	name       string
-	embedsApp  bool
-	hasUIPtr   bool
-	fieldKinds map[string]valKind
-	fieldType  map[string]string // same-package struct type name (stripped of *)
+	pf               *parsedFile
+	name             string
+	embedsApp        bool
+	embedsUISubstate bool
+	hasUIPtr         bool
+	fieldKinds       map[string]valKind
+	fieldType        map[string]string // 同包结构体名或 "pkgDir#StructName"（已剥离 *）
 }
 
 type funcInfo struct {
@@ -696,6 +692,8 @@ func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCatego
 			return "stateplugins", x.Sel.Name, isPtr
 		case impPath == "plume/internal/app/state/kit/pane" || isImportPathMatch(impPath, "internal/app/state/kit/pane"):
 			return "pane", x.Sel.Name, isPtr
+		case impPath == "plume/internal/app/panel/frame" || isImportPathMatch(impPath, "internal/app/panel/frame"):
+			return "panelframe", x.Sel.Name, isPtr
 		case impPath == "github.com/egoist/mygo":
 			return "mygo", x.Sel.Name, isPtr
 		case impPath == "github.com/egoist/mygo/ui":
@@ -711,6 +709,8 @@ func (c *checker) resolveStateTypeName(pf *parsedFile, expr ast.Expr) (pkgCatego
 			return "stateplugins", x.Name, isPtr
 		case pf.pkgDir == "internal/app/state/kit/pane" || pf.hasDotImport("internal/app/state/kit/pane"):
 			return "pane", x.Name, isPtr
+		case pf.pkgDir == "internal/app/panel/frame" || pf.hasDotImport("internal/app/panel/frame"):
+			return "panelframe", x.Name, isPtr
 		case pf.hasDotImport("github.com/egoist/mygo/ui"):
 			return "mygoui", x.Name, isPtr
 		case pf.hasDotImport("sync"):
@@ -738,12 +738,16 @@ func (c *checker) isUIPtrTypeExpr(pf *parsedFile, expr ast.Expr) (string, bool) 
 		if name == "ChatPane" {
 			return "*pane.ChatPane", true
 		}
+	case "panelframe":
+		if knownUISubstatePtrTypes["panel/frame."+name] {
+			return "*frame." + name, true
+		}
 	}
-	// 同包内指向嵌入 state.App 的结构体指针（如 *view / *app）同样是 UI 指针
+	// 同包内指向嵌入 state.App 或受控 UI 子状态指针的结构体指针（如 *view / *app）同样是 UI 指针
 	pf2, inner := c.resolveTypeAlias(pf, expr, nil)
 	if star, ok := inner.(*ast.StarExpr); ok {
 		if id, ok := stripParens(star.X).(*ast.Ident); ok {
-			if si := c.pkgStructs[pf2.pkgDir][id.Name]; si != nil && si.embedsApp {
+			if si := c.pkgStructs[pf2.pkgDir][id.Name]; si != nil && (si.embedsApp || si.embedsUISubstate) {
 				return "*" + id.Name, true
 			}
 		}
@@ -758,8 +762,12 @@ func (c *checker) isTopLevelHostPtr(pf *parsedFile, expr ast.Expr) (string, bool
 	}
 	switch cat {
 	case "state":
-		if name == "App" || name == "GitPanelState" {
+		if name == "App" {
 			return "*state." + name, true
+		}
+	case "panelframe":
+		if knownUISubstatePtrTypes["panel/frame."+name] {
+			return "*frame." + name, true
 		}
 	case "stateplugins":
 		if name == "Registry" {
@@ -824,6 +832,14 @@ func (c *checker) classifyTypeExpr(pf *parsedFile, expr ast.Expr) (valKind, stri
 		if isPtr && name == "ChatPane" {
 			return kindUISubstatePtr, ""
 		}
+	case "panelframe":
+		if isPtr && knownUISubstatePtrTypes["panel/frame."+name] {
+			// 同包内保留结构体名，使 c.rt 等已知并发通道字段仍可经 structInfo 精确识别。
+			if pf.pkgDir == "internal/app/panel/frame" {
+				return kindUISubstatePtr, name
+			}
+			return kindUISubstatePtr, ""
+		}
 	case "mygo":
 		if isPtr && name == "Window" {
 			return kindWindow, ""
@@ -838,21 +854,52 @@ func (c *checker) classifyTypeExpr(pf *parsedFile, expr ast.Expr) (valKind, stri
 	if star, ok := inner.(*ast.StarExpr); ok {
 		pf2, inner = c.resolveTypeAlias(pf2, star.X, nil)
 	}
-	if id, ok := inner.(*ast.Ident); ok {
-		if si := c.pkgStructs[pf2.pkgDir][id.Name]; si != nil {
+	switch x := inner.(type) {
+	case *ast.Ident:
+		if si := c.pkgStructs[pf2.pkgDir][x.Name]; si != nil {
 			if si.embedsApp {
-				return kindApp, id.Name
+				return kindApp, x.Name
 			}
-			return kindUnknown, id.Name
+			if si.embedsUISubstate {
+				return kindUISubstatePtr, x.Name
+			}
+			return kindUnknown, x.Name
+		}
+	case *ast.SelectorExpr:
+		if pkgIdent, ok := x.X.(*ast.Ident); ok {
+			impPath := pf2.resolvePkgPath(pkgIdent.Name)
+			if strings.HasPrefix(impPath, "plume/internal/app/") {
+				targetDir := strings.TrimPrefix(impPath, "plume/")
+				if si := c.pkgStructs[targetDir][x.Sel.Name]; si != nil {
+					ref := targetDir + "#" + x.Sel.Name
+					if si.embedsApp {
+						return kindApp, ref
+					}
+					if si.embedsUISubstate {
+						return kindUISubstatePtr, ref
+					}
+					return kindUnknown, ref
+				}
+			}
 		}
 	}
 	return kindUnknown, ""
 }
 
-// computeStructClosures 以不动点方式计算同包内全部结构体的 embedsApp、hasUIPtr（支持任意深度嵌套字段）与字段所有权分类。
+func (c *checker) lookupStruct(curPkgDir, name string) *structInfo {
+	if name == "" {
+		return nil
+	}
+	if pkgDir, sname, hasPkg := strings.Cut(name, "#"); hasPkg {
+		return c.pkgStructs[pkgDir][sname]
+	}
+	return c.pkgStructs[curPkgDir][name]
+}
+
+// computeStructClosures 以不动点方式计算全包结构体的 embedsApp、embedsUISubstate、hasUIPtr（支持跨包与任意深度嵌套字段）与字段所有权分类。
 func (c *checker) computeStructClosures() {
+	// Pass A: 字段直接类型（先全包完成，再进行跨包不动点传播）
 	for pkgDir, smap := range c.pkgStructs {
-		// Pass A: 字段直接类型
 		for _, si := range smap {
 			td := c.pkgTypes[pkgDir][si.name]
 			if td == nil {
@@ -874,6 +921,9 @@ func (c *checker) computeStructClosures() {
 					si.hasUIPtr = true
 				}
 				kind, structName := c.classifyTypeExpr(si.pf, field.Type)
+				if len(field.Names) == 0 && kind == kindUISubstatePtr {
+					si.embedsUISubstate = true
+				}
 				for _, fn := range field.Names {
 					if kind != kindUnknown {
 						si.fieldKinds[fn.Name] = kind
@@ -886,7 +936,11 @@ func (c *checker) computeStructClosures() {
 				}
 				if len(field.Names) == 0 {
 					if structName != "" {
-						si.fieldType[structName] = structName
+						embName := structName
+						if _, sname, hasPkg := strings.Cut(structName, "#"); hasPkg {
+							embName = sname
+						}
+						si.fieldType[embName] = structName
 					}
 					if kind != kindUnknown && tname != "" {
 						si.fieldKinds[tname] = kind
@@ -894,11 +948,13 @@ func (c *checker) computeStructClosures() {
 				}
 			}
 		}
+	}
 
-		// Pass B: 不动点传播 embedsApp 与嵌套结构体 hasUIPtr
-		changed := true
-		for changed {
-			changed = false
+	// Pass B: 全包不动点传播 embedsApp、embedsUISubstate 与嵌套结构体 hasUIPtr
+	changed := true
+	for changed {
+		changed = false
+		for pkgDir, smap := range c.pkgStructs {
 			for _, si := range smap {
 				td := c.pkgTypes[pkgDir][si.name]
 				if td == nil {
@@ -911,9 +967,15 @@ func (c *checker) computeStructClosures() {
 				for _, field := range st.Fields.List {
 					if len(field.Names) == 0 {
 						_, sname := c.classifyTypeExpr(si.pf, field.Type)
-						if other := smap[sname]; other != nil && other.embedsApp && !si.embedsApp {
-							si.embedsApp = true
-							changed = true
+						if other := c.lookupStruct(pkgDir, sname); other != nil {
+							if other.embedsApp && !si.embedsApp {
+								si.embedsApp = true
+								changed = true
+							}
+							if other.embedsUISubstate && !si.embedsUISubstate {
+								si.embedsUISubstate = true
+								changed = true
+							}
 						}
 					}
 					if !si.hasUIPtr && c.typeExprContainsUIPtrStruct(si.pf, field.Type, map[string]bool{}) {
@@ -923,12 +985,18 @@ func (c *checker) computeStructClosures() {
 				}
 			}
 		}
+	}
 
-		// Pass C: 刷新嵌入了 embedsApp 结构体字段的 fieldKinds
+	// Pass C: 刷新嵌入了 embedsApp / embedsUISubstate 结构体字段的 fieldKinds
+	for pkgDir, smap := range c.pkgStructs {
 		for _, si := range smap {
 			for fname, sname := range si.fieldType {
-				if other := smap[sname]; other != nil && other.embedsApp {
-					si.fieldKinds[fname] = kindApp
+				if other := c.lookupStruct(pkgDir, sname); other != nil {
+					if other.embedsApp {
+						si.fieldKinds[fname] = kindApp
+					} else if other.embedsUISubstate && si.fieldKinds[fname] == kindUnknown {
+						si.fieldKinds[fname] = kindUISubstatePtr
+					}
 				}
 			}
 		}
@@ -984,12 +1052,28 @@ func (c *checker) typeExprContainsUIPtrStruct(pf *parsedFile, expr ast.Expr, vis
 			}
 		}
 	case *ast.Ident:
-		if visited[x.Name] {
+		key := pf.pkgDir + "#" + x.Name
+		if visited[key] {
 			return false
 		}
-		visited[x.Name] = true
-		if si := c.pkgStructs[pf.pkgDir][x.Name]; si != nil && (si.hasUIPtr || si.embedsApp) {
+		visited[key] = true
+		if si := c.pkgStructs[pf.pkgDir][x.Name]; si != nil && (si.hasUIPtr || si.embedsApp || si.embedsUISubstate) {
 			return true
+		}
+	case *ast.SelectorExpr:
+		if pkgIdent, ok := x.X.(*ast.Ident); ok {
+			impPath := pf.resolvePkgPath(pkgIdent.Name)
+			if strings.HasPrefix(impPath, "plume/internal/app/") {
+				targetDir := strings.TrimPrefix(impPath, "plume/")
+				key := targetDir + "#" + x.Sel.Name
+				if visited[key] {
+					return false
+				}
+				visited[key] = true
+				if si := c.pkgStructs[targetDir][x.Sel.Name]; si != nil && (si.hasUIPtr || si.embedsApp || si.embedsUISubstate) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -1391,17 +1475,85 @@ func (c *checker) checkUIPtrMaps(pf *parsedFile) {
 		}
 	}
 
-	// 1b. 全文件任意位置严禁 map[*state.App] / map[*state.GitPanelState] / map[*stateplugins.Registry]（支持别名）
+	// 1b. 全文件任意位置严禁 map[*state.App] / map[*frame.Controller] / map[*stateplugins.Registry]（含别名与嵌套结构体包装）
 	ast.Inspect(pf.file, func(n ast.Node) bool {
 		mt, ok := n.(*ast.MapType)
 		if !ok {
 			return true
 		}
-		if desc, hit := c.isTopLevelHostPtr(pf, mt.Key); hit {
+		if desc, hit := c.isForbiddenTopLevelHostMapKey(pf, mt.Key); hit {
 			c.addErr(mt.Pos(), pf.rel, fmt.Sprintf("禁止以顶层 UI 宿主指针为键的 map[%s]...", desc))
 		}
 		return true
 	})
+}
+
+func (c *checker) isForbiddenTopLevelHostMapKey(pf *parsedFile, key ast.Expr) (string, bool) {
+	if desc, ok := c.isTopLevelHostPtr(pf, key); ok {
+		return desc, true
+	}
+	if c.typeExprContainsTopLevelHostPtr(pf, key, map[string]bool{}) {
+		_, resolved := c.resolveTypeAlias(pf, key, nil)
+		if id, ok := resolved.(*ast.Ident); ok {
+			return id.Name + "（含顶层 UI 宿主指针字段的结构体键）", true
+		}
+		return "含顶层 UI 宿主指针字段的结构体键", true
+	}
+	return "", false
+}
+
+func (c *checker) typeExprContainsTopLevelHostPtr(pf *parsedFile, expr ast.Expr, visited map[string]bool) bool {
+	if expr == nil {
+		return false
+	}
+	if _, hit := c.isTopLevelHostPtr(pf, expr); hit {
+		return true
+	}
+	pf, expr = c.resolveTypeAlias(pf, expr, nil)
+	switch x := expr.(type) {
+	case *ast.StarExpr:
+		return c.typeExprContainsTopLevelHostPtr(pf, x.X, visited)
+	case *ast.ArrayType:
+		return c.typeExprContainsTopLevelHostPtr(pf, x.Elt, visited)
+	case *ast.StructType:
+		if x.Fields == nil {
+			return false
+		}
+		for _, f := range x.Fields.List {
+			if c.typeExprContainsTopLevelHostPtr(pf, f.Type, visited) {
+				return true
+			}
+		}
+	case *ast.Ident:
+		key := pf.pkgDir + "#" + x.Name
+		if visited[key] {
+			return false
+		}
+		visited[key] = true
+		if td := c.pkgTypes[pf.pkgDir][x.Name]; td != nil {
+			if st, ok := td.spec.Type.(*ast.StructType); ok {
+				return c.typeExprContainsTopLevelHostPtr(td.pf, st, visited)
+			}
+		}
+	case *ast.SelectorExpr:
+		if pkgIdent, ok := x.X.(*ast.Ident); ok {
+			impPath := pf.resolvePkgPath(pkgIdent.Name)
+			if strings.HasPrefix(impPath, "plume/internal/app/") {
+				targetDir := strings.TrimPrefix(impPath, "plume/")
+				key := targetDir + "#" + x.Sel.Name
+				if visited[key] {
+					return false
+				}
+				visited[key] = true
+				if td := c.pkgTypes[targetDir][x.Sel.Name]; td != nil {
+					if st, ok := td.spec.Type.(*ast.StructType); ok {
+						return c.typeExprContainsTopLevelHostPtr(td.pf, st, visited)
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // --- Rule 2 & 3: 互斥锁精确配额、包级锁禁令与 sync.Cond/NewCond 独立拦截 ---
@@ -2032,15 +2184,27 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 			return kindTrustedDispatch, ""
 		}
 		if baseStruct != "" {
-			if si := c.pkgStructs[pf.pkgDir][baseStruct]; si != nil {
+			if si := c.lookupStruct(pf.pkgDir, baseStruct); si != nil {
+				qualify := func(ft string) string {
+					if ft == "" || strings.Contains(ft, "#") || si.pf.pkgDir == pf.pkgDir {
+						return ft
+					}
+					return si.pf.pkgDir + "#" + ft
+				}
 				if fk, ok := si.fieldKinds[field]; ok {
-					return fk, si.fieldType[field]
+					return fk, qualify(si.fieldType[field])
 				}
 				if ft, ok := si.fieldType[field]; ok {
-					if target := c.pkgStructs[pf.pkgDir][ft]; target != nil && target.embedsApp {
-						return kindApp, ft
+					qft := qualify(ft)
+					if target := c.lookupStruct(si.pf.pkgDir, ft); target != nil {
+						if target.embedsApp {
+							return kindApp, qft
+						}
+						if target.embedsUISubstate {
+							return kindUISubstatePtr, qft
+						}
 					}
-					return kindUnknown, ft
+					return kindUnknown, qft
 				}
 			}
 		}
@@ -2080,21 +2244,37 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 		if c.isDispatchFnCall(pf, sc, x) {
 			return kindTrustedDispatch, ""
 		}
+		if id, ok := stripParens(x.Fun).(*ast.Ident); ok && id.Name == "NewController" {
+			if pf.pkgDir == "internal/app/panel/frame" {
+				return kindUISubstatePtr, "Controller"
+			}
+			if pf.hasDotImport("internal/app/panel/frame") {
+				return kindUISubstatePtr, ""
+			}
+		}
 		if sel, ok := stripParens(x.Fun).(*ast.SelectorExpr); ok {
 			if sel.Sel.Name == "Current" && len(x.Args) == 0 {
 				if pkgIdent, ok := stripParens(sel.X).(*ast.Ident); ok && pf.resolvePkgPath(pkgIdent.Name) == "github.com/egoist/mygo/ui" {
 					return kindUIContext, ""
 				}
 			}
+			if sel.Sel.Name == "NewController" {
+				if pkgIdent, ok := stripParens(sel.X).(*ast.Ident); ok {
+					impPath := pf.resolvePkgPath(pkgIdent.Name)
+					if impPath == "plume/internal/app/panel/frame" || isImportPathMatch(impPath, "internal/app/panel/frame") {
+						return kindUISubstatePtr, ""
+					}
+				}
+			}
 			if sel.Sel.Name == "Prefs" && len(x.Args) == 0 {
 				return kindPrefStore, ""
 			}
-			baseKind, _ := c.evalExprKind(pf, sc, sel.X)
+			baseKind, baseStruct := c.evalExprKind(pf, sc, sel.X)
 			if baseKind == kindApp {
 				switch sel.Sel.Name {
 				case "CurrentView":
 					return kindSessionView, ""
-				case "WorkspaceCacheEntryFor", "EnsureSessionPanel",
+				case "WorkspaceCacheEntryFor",
 					"MainWindow", "EnsureWindow", "Window", "WindowForContext", "CurrentWindow",
 					"WindowForPaneID", "WindowForPane", "PaneScopeFor", "ActivePaneScope":
 					return kindUISubstatePtr, ""
@@ -2103,6 +2283,14 @@ func (c *checker) evalExprKind(pf *parsedFile, sc *lexScope, expr ast.Expr) (val
 			if baseKind == kindUISubstatePtr {
 				switch sel.Sel.Name {
 				case "EnsurePane", "Pane", "ActivePaneScope", "Window":
+					return kindUISubstatePtr, ""
+				}
+			}
+			if sel.Sel.Name == "Controller" {
+				if si := c.lookupStruct(pf.pkgDir, baseStruct); si != nil && si.pf.pkgDir == "internal/app/panel/frame" && si.name == "Host" {
+					if pf.pkgDir == "internal/app/panel/frame" {
+						return kindUISubstatePtr, "Controller"
+					}
 					return kindUISubstatePtr, ""
 				}
 			}
@@ -3514,9 +3702,12 @@ func (c *checker) inspectBgCall(ctx *bgContext, call *ast.CallExpr) {
 			c.enterBgPkgFunc(ctx, fi, call.Args)
 		}
 	case *ast.SelectorExpr:
-		if fi := c.resolvePkgFuncCall(ctx.pf, ctx.scope, call); fi != nil && fi.decl != nil && fi.decl.Body != nil {
-			steppedIntoCallee = true
-			c.enterBgPkgFunc(ctx, fi, call.Args)
+		// 接收者已判定为 kindUISubstatePtr 时，前序 checkBgSelector 已在调用点报错，不再重复展开同包方法体造成级联噪音。
+		if recvKind, _ := c.evalExprKind(ctx.pf, ctx.scope, f.X); recvKind != kindUISubstatePtr {
+			if fi := c.resolvePkgFuncCall(ctx.pf, ctx.scope, call); fi != nil && fi.decl != nil && fi.decl.Body != nil {
+				steppedIntoCallee = true
+				c.enterBgPkgFunc(ctx, fi, call.Args)
+			}
 		}
 	}
 	if !steppedIntoCallee {

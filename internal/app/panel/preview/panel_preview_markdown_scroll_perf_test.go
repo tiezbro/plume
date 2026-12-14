@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -55,25 +56,23 @@ func TestLargeMarkdownPreviewFastFirstScrollAndStrategy(t *testing.T) {
 
 	a := &state.App{}
 	h := &Host{}
-	st := &state.PreviewPanelState{
+	st := &TabState{
 		Path:       "/tmp/large_spec_155kb.md",
 		RelPath:    "large_spec_155kb.md",
-		Mode:       state.PreviewMarkdown,
+		Mode:       ModeMarkdown,
 		Text:       doc,
 		SizeBytes:  int64(len(doc)),
 		MdPrepared: prep,
 		ContentGen: 1,
 	}
-	tab := &state.PanelTab{Id: 7, Kind: state.PanelPreview, Preview: st}
-	a.Panels.PanelOpen = true
-	a.Panels.PanelTabs = []*state.PanelTab{tab}
-	a.Panels.ActivePanelTabID = tab.Id
+	h.setTabState(7, st)
+	ref := statewf.PanelTabRef{ID: 7, Kind: string(state.PanelPreview)}
 
 	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			BuildPreviewPane(a, h, tab)
+			BuildPreviewPane(a, h, ref)
 		})
 	}, 640, 760)
 	tester.SetLocale("zh-Hans")

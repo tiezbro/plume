@@ -176,7 +176,7 @@ func TestPhase1ReviewFileTreeSecurityAndFocusFollow(t *testing.T) {
 	}
 
 	// 2. 重命名不允许 "." 或 ".."。
-	st := &state.FilesPanelState{RootPath: root, RenamingPath: f1, RenameDraft: ".."}
+	st := &panelfiles.TabState{RootPath: root, RenamingPath: f1, RenameDraft: ".."}
 	panelfiles.CommitFilesRename(&h.app.App, &h.app.panels.files, st)
 	if _, err := os.Stat(f1); err != nil {
 		t.Fatalf("非法重命名 '..' 不应移动原文件：%v", err)
@@ -184,12 +184,12 @@ func TestPhase1ReviewFileTreeSecurityAndFocusFollow(t *testing.T) {
 
 	// 3. 文件树导航设置 pendingFocusPath，且预览标签在删除前关闭（不占句柄）。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, f1)
-	if len(h.app.Panels.PanelTabs) == 0 {
+	if len(h.panelTabs()) == 0 {
 		t.Fatal("应已打开预览标签")
 	}
 	panelfiles.ClosePreviewTabsUnder(&h.app.App, &h.app.panels.files, []string{f1})
-	if len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("closePreviewTabsUnder 应先关闭受影响的预览标签，剩余=%d", len(h.app.Panels.PanelTabs))
+	if len(h.panelTabs()) != 0 {
+		t.Fatalf("closePreviewTabsUnder 应先关闭受影响的预览标签，剩余=%d", len(h.panelTabs()))
 	}
 	if err := workspace.IsSafeLocalPreviewPath(f2, []string{root}); err != nil {
 		t.Fatalf("正常文件应通过安全路径校验：%v", err)
@@ -203,14 +203,17 @@ func TestPhase1ReviewTerminalLinksProcessNameAndRename(t *testing.T) {
 	_ = os.MkdirAll(filepath.Dir(good), 0o755)
 	_ = os.WriteFile(good, []byte("package sub\n"), 0o600)
 
-	tab := &state.PanelTab{Id: 99, Kind: state.PanelTerminal, Number: 1, Dir: root}
-	h.app.Panels.PanelTabs = []*state.PanelTab{tab}
+	panelterminal.OpenInDir(&h.app.App, &h.app.panels.terminal, root)
+	tab, ok := h.activePanelTab()
+	if !ok || tab.Kind != string(state.PanelTerminal) {
+		t.Fatalf("应已打开终端标签，got=%+v", tab)
+	}
 
 	// 1. 中间段包含 .. 的路径链接必须被拒绝。
-	if _, _, ok := panelterminal.ResolveTerminalFileLink(&h.app.App, tab, "sub/../../etc/passwd:10"); ok {
+	if _, _, ok := panelterminal.ResolveTerminalFileLink(&h.app.App, &h.app.panels.terminal, tab.ID, "sub/../../etc/passwd:10"); ok {
 		t.Fatal("终端链接包含中间 '..' 段时应被拒绝")
 	}
-	gotPath, gotLine, ok := panelterminal.ResolveTerminalFileLink(&h.app.App, tab, "sub/app.go:42:5")
+	gotPath, gotLine, ok := panelterminal.ResolveTerminalFileLink(&h.app.App, &h.app.panels.terminal, tab.ID, "sub/app.go:42:5")
 	if !ok || filepath.Clean(gotPath) != filepath.Clean(good) || gotLine != 42 {
 		t.Fatalf("合法终端相对路径解析异常：ok=%v path=%q line=%d", ok, gotPath, gotLine)
 	}
@@ -224,14 +227,14 @@ func TestPhase1ReviewTerminalLinksProcessNameAndRename(t *testing.T) {
 	}
 
 	// 3. 终端自定义重命名弹窗与提交生效。
-	panelterminal.OpenTerminalRenameDialog(&h.app.App, &h.app.panels.terminal, tab)
+	panelterminal.OpenRenameDialog(&h.app.App, &h.app.panels.terminal, tab.ID)
 	if h.app.MainWindow().Confirms.TerminalRename == nil || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
 		t.Fatal("打开终端重命名弹窗后应置位 terminalRename 并触发模态拦截")
 	}
 	h.app.MainWindow().Confirms.TerminalRename.Draft = "后端服务"
 	panelterminal.CommitTerminalRename(&h.app.App, &h.app.panels.terminal)
-	if tab.CustomTitle != "后端服务" {
-		t.Fatalf("提交终端重命名后 customTitle 应更新，got=%q", tab.CustomTitle)
+	if got := panelterminal.TabDisplayLabel(&h.app.panels.terminal, tab.ID, locales.In("zh-Hans")); got != "后端服务" {
+		t.Fatalf("提交终端重命名后 customTitle 应更新，got=%q", got)
 	}
 }
 

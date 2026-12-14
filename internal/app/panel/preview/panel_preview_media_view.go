@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -35,16 +34,16 @@ type mediaControlSpec struct {
 	onRate   func(float64)
 }
 
-func (a *view) buildVideoPreviewPane(tab *state.PanelTab, st *state.PreviewPanelState) {
+func (a *view) buildVideoPreviewPane(tabID int, st *TabState) {
 	vp := st.VideoPlayer
 	if vp == nil {
-		a.buildMediaFallbackPane(tab, st, icons.Film)
+		a.buildMediaFallbackPane(tabID, st, icons.Film)
 		return
 	}
-	ui.Column().Key(fmt.Sprintf("prev-video-wrap-%d", tab.Id)).Style(
+	ui.Column().Key(fmt.Sprintf("prev-video-wrap-%d", tabID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 	).Children(func() {
-		ui.Box().Key(fmt.Sprintf("prev-video-stage-%d", tab.Id)).Style(
+		ui.Box().Key(fmt.Sprintf("prev-video-stage-%d", tabID)).Style(
 			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Background(s.RGB(10, 10, 12)),
 			s.Align(s.Center), s.Justify(s.Center),
 		).Children(func() {
@@ -58,7 +57,7 @@ func (a *view) buildVideoPreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 				})
 			})
 		})
-		a.buildMediaControlBar(fmt.Sprintf("vctrl-%d", tab.Id), mediaControlSpec{
+		a.buildMediaControlBar(fmt.Sprintf("vctrl-%d", tabID), mediaControlSpec{
 			playing: vp.Playing,
 			pos:     vp.Position,
 			dur:     vp.Duration,
@@ -83,12 +82,12 @@ func (a *view) buildVideoPreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 	})
 }
 
-func (a *view) buildAudioPreviewPane(tab *state.PanelTab, st *state.PreviewPanelState) {
+func (a *view) buildAudioPreviewPane(tabID int, st *TabState) {
 	c := ui.Current()
 	pal := theme.Reader()
 	ap := st.AudioPlayer
 	if ap == nil {
-		a.buildMediaFallbackPane(tab, st, icons.Music)
+		a.buildMediaFallbackPane(tabID, st, icons.Music)
 		return
 	}
 	tick := ui.NewSignal(0)
@@ -132,7 +131,7 @@ func (a *view) buildAudioPreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 		}
 	}
 
-	ui.Column().Key(fmt.Sprintf("prev-audio-wrap-%d", tab.Id)).Style(
+	ui.Column().Key(fmt.Sprintf("prev-audio-wrap-%d", tabID)).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 	).Children(func() {
 		ui.Column().Style(
@@ -157,7 +156,7 @@ func (a *view) buildAudioPreviewPane(tab *state.PanelTab, st *state.PreviewPanel
 				s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
 			)
 		})
-		a.buildMediaControlBar(fmt.Sprintf("actrl-%d", tab.Id), mediaControlSpec{
+		a.buildMediaControlBar(fmt.Sprintf("actrl-%d", tabID), mediaControlSpec{
 			playing: watchMediaTick(tick, ap.Playing),
 			pos:     watchMediaTick(tick, ap.Position),
 			dur:     watchMediaTick(tick, ap.Duration),
@@ -360,26 +359,26 @@ func (a *view) buildMediaControlBar(key string, ms mediaControlSpec) {
 	})
 }
 
-func (a *view) buildMediaFallbackPane(tab *state.PanelTab, st *state.PreviewPanelState, ic *ui.SVG) {
+func (a *view) buildMediaFallbackPane(tabID int, st *TabState, ic *ui.SVG) {
 	ui.DynamicOn(ui.Current().Locale, func(loc string) {
 		kit.PanelPlaceholder(kit.PlaceholderSpec{
-			Key:      fmt.Sprintf("prev-media-fb-%d", tab.Id),
+			Key:      fmt.Sprintf("prev-media-fb-%d", tabID),
 			Icon:     ic,
 			Title:    func() string { return filepath.Base(st.Path) },
 			Subtitle: func() string { return locales.In(loc).PreviewMediaUnsupported() },
-			Actions:  func() { a.buildPreviewOpenRevealActions(fmt.Sprintf("prev-mf-%d", tab.Id), st.Path, false, nil) },
+			Actions:  func() { a.buildPreviewOpenRevealActions(fmt.Sprintf("prev-mf-%d", tabID), st.Path, false, nil) },
 		})
 	})
 }
 
-func (a *view) buildPDFPreviewPane(tab *state.PanelTab, st *state.PreviewPanelState) {
+func (a *view) buildPDFPreviewPane(tabID int, st *TabState) {
 	pal := theme.Reader()
 	a.ensurePDFWebView(st)
 	if st.PdfWebView != nil && !st.PdfWebView.IsDestroyed() {
-		ui.WebView(st.PdfWebView).Key(fmt.Sprintf("prev-pdf-wv-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+		ui.WebView(st.PdfWebView).Key(fmt.Sprintf("prev-pdf-wv-%d", tabID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 		return
 	}
-	layout.NativeScroll(fmt.Sprintf("prev-pdf-scroll-%d", tab.Id), nil, layout.NativeScrollOptions{
+	layout.NativeScroll(fmt.Sprintf("prev-pdf-scroll-%d", tabID), nil, layout.NativeScrollOptions{
 		TopInset: 6, BottomInset: func() float32 { return 6 },
 	}, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(16), s.Gap(12)).Children(func() {
@@ -403,7 +402,7 @@ func (a *view) buildPDFPreviewPane(tab *state.PanelTab, st *state.PreviewPanelSt
 					s.TextColor(theme.ColorOf(pal, func(cp theme.Palette) s.Color { return cp.InkMuted })),
 				)
 			}
-			a.buildPreviewOpenRevealActions(fmt.Sprintf("prev-pdf-%d", tab.Id), st.Path, false, nil)
+			a.buildPreviewOpenRevealActions(fmt.Sprintf("prev-pdf-%d", tabID), st.Path, false, nil)
 		})
 	})
 }

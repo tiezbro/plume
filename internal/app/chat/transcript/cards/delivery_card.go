@@ -68,7 +68,7 @@ func BuildDeliveryCard(a *state.App, h *Host, view *state.SessionView, turnKey s
 			if !a.RT.HasDispatch() {
 				entry.Summary, entry.Signature, entry.PendingSig = mgr.CollectTurnSummary(view.Id, cwd, refs), sig, ""
 				entry.SessionID, entry.CWD, entry.PreviewDiff = view.Id, cwd, nil
-				hydrateRestoredReviewPanels(a, cacheKey, entry)
+				hydrateRestoredReviewPanels(a, h, cacheKey, entry)
 			} else if entry.PendingSig != sig {
 				// 在后台协程异步采集文件快照摘要，严禁在 UI 渲染主线程同步读盘。
 				entry.PendingSig, entry.SessionID, entry.CWD = sig, view.Id, cwd
@@ -82,7 +82,7 @@ func BuildDeliveryCard(a *state.App, h *Host, view *state.SessionView, turnKey s
 						}
 						entry.Summary, entry.Signature, entry.PendingSig = collected, sig, ""
 						entry.SessionID, entry.CWD, entry.PreviewDiff = sid, cwd, nil
-						hydrateRestoredReviewPanels(a, cacheKey, entry)
+						hydrateRestoredReviewPanels(a, h, cacheKey, entry)
 						a.Signals.Notify(kit.DomainChat)
 					})
 				})
@@ -477,51 +477,10 @@ func SpliceAgentStatusGroups(
 		})
 }
 
-// hydrateRestoredReviewPanels 将异步水合完成的交付摘要同步回重启恢复的空审核面板标签。
-func hydrateRestoredReviewPanels(a *state.App, turnKey string, entry *statewf.DeliveryEntry) {
-	if a == nil || entry == nil || turnKey == "" || len(entry.Summary.Files) == 0 {
+// hydrateRestoredReviewPanels 将异步水合完成的交付摘要通过宿主回调同步回已恢复的审核面板标签。
+func hydrateRestoredReviewPanels(a *state.App, h *Host, turnKey string, entry *statewf.DeliveryEntry) {
+	if a == nil || h == nil || h.SyncDeliveryReviewSummary == nil || entry == nil || turnKey == "" || len(entry.Summary.Files) == 0 {
 		return
 	}
-	livePrefix := state.DeliveryTurnPrefix(turnKey)
-	updated := false
-	fill := func(tabs []*state.PanelTab) {
-		for _, tab := range tabs {
-			if tab == nil || tab.Kind != state.PanelReview || tab.Review == nil {
-				continue
-			}
-			rst := tab.Review
-			if len(rst.Summary.Files) > 0 {
-				continue
-			}
-			matched := rst.TurnKey == turnKey
-			if !matched && rst.SessionID == entry.SessionID {
-				savedPrefix := state.DeliveryTurnPrefix(rst.TurnKey)
-				matched = rst.TurnKey == "" || (livePrefix != "" && savedPrefix == livePrefix)
-			}
-			if !matched {
-				continue
-			}
-			rst.TurnKey = turnKey
-			rst.Summary = entry.Summary
-			rst.Undoing = entry.Undoing
-			if rst.OpenFiles == nil {
-				rst.OpenFiles = map[string]bool{}
-			}
-			for _, f := range entry.Summary.Files {
-				if rst.SingleFile == "" || f.Path == rst.SingleFile || f.DisplayPath == rst.SingleFile {
-					rst.OpenFiles[f.Path] = true
-				}
-			}
-			updated = true
-		}
-	}
-	fill(a.Panels.PanelTabs)
-	for _, sp := range a.Panels.SessionPanels {
-		if sp != nil {
-			fill(sp.Tabs)
-		}
-	}
-	if updated {
-		a.Signals.Notify(kit.DomainPanel)
-	}
+	h.SyncDeliveryReviewSummary(entry.SessionID, turnKey, entry.Summary, entry.Undoing)
 }

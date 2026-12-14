@@ -9,6 +9,11 @@ import (
 	"plume/internal/core/agent/runtime/bgjobs"
 )
 
+type closedTabRef struct {
+	sessionID  string
+	panelTabID int
+}
+
 // RunFromUI 在 UI 主线程直接同步派发命令，绝不经 Update+<-done 阻塞，彻底避免主线程死锁。
 func (e *Executor) RunFromUI(ctx context.Context, opts bgjobs.TerminalRunOptions) (bgjobs.TerminalRunResult, error) {
 	return e.runInternal(ctx, opts, true, nil)
@@ -92,22 +97,18 @@ func (e *Executor) revealInternal(sessionID, tabID string, onUI bool) {
 		return
 	}
 	apply := func() {
-		if sid == "" || sid == e.currentID() {
-			e.dropActiveStartTab()
-			e.panels.PanelOpen = true
-			e.panels.ActivePanelTabID = panelTabID
-			if e.host.WindowSyncer != nil {
-				e.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-			}
+		targetSID := strings.TrimSpace(sid)
+		if targetSID == "" && e.currentID != nil {
+			targetSID = e.currentID()
+		}
+		if e.host.RevealTab != nil && panelTabID > 0 {
+			e.host.RevealTab(targetSID, panelTabID)
+		}
+		if e.host.OnPersistNeeded != nil && panelTabID > 0 {
+			e.host.OnPersistNeeded(panelTabID)
+		}
+		if e.signals != nil {
 			e.signals.Notify(kit.DomainPanel)
-			return
-		}
-		if e.panels.SessionPanels == nil {
-			return
-		}
-		if sp := e.panels.SessionPanels[sid]; sp != nil {
-			sp.Open = true
-			sp.ActiveTabID = panelTabID
 		}
 	}
 	if onUI {
@@ -148,10 +149,14 @@ func (e *Executor) closeByTagInternal(sessionID, tag string, onUI bool) {
 		return
 	}
 
-	panelIDs := make(map[int]bool, len(matched))
+	closedRefs := make([]closedTabRef, 0, len(matched))
 	for _, mt := range matched {
 		if mt.panelTabID != 0 {
-			panelIDs[mt.panelTabID] = true
+			sid := mt.sessionID
+			if sid == "" {
+				sid = sessionID
+			}
+			closedRefs = append(closedRefs, closedTabRef{sessionID: sid, panelTabID: mt.panelTabID})
 		}
 		if mt.term != nil {
 			// 强制关闭归档/删除标签的底层 PTY，清理阶段忽略已关闭句柄错误。
@@ -165,7 +170,7 @@ func (e *Executor) closeByTagInternal(sessionID, tag string, onUI bool) {
 		return
 	}
 	apply := func() {
-		e.detachClosedTabsLocked(sessionID, panelIDs)
+		e.detachClosedTabsOnUI(closedRefs)
 	}
 	if onUI {
 		apply()
@@ -205,9 +210,9 @@ func (e *Executor) stopTabInternal(sessionID, tabID string, onUI bool) error {
 		e.dispatchExitCallback(exitItem.sessionID, exitItem.tabID, exitItem.exitCode, exitItem.onExit, onUI)
 	}
 	if e.boundUI && panelID != 0 {
-		panelIDs := map[int]bool{panelID: true}
+		closedRefs := []closedTabRef{{sessionID: targetSession, panelTabID: panelID}}
 		apply := func() {
-			e.detachClosedTabsLocked(targetSession, panelIDs)
+			e.detachClosedTabsOnUI(closedRefs)
 		}
 		if onUI {
 			apply()
@@ -216,6 +221,28 @@ func (e *Executor) stopTabInternal(sessionID, tabID string, onUI bool) error {
 		}
 	}
 	return closeErr
+}
+
+// cleanupManagedByPanelID 在 Leaf.Dispose(tabID) 时回收对应托管终端元数据与退出监听（幂等，仅主线程调用）。
+func (e *Executor) cleanupManagedByPanelID(tabID int) {
+	if e == nil || tabID <= 0 {
+		return
+	}
+	e.mu.Lock()
+	mt := e.byPanelID[tabID]
+	if mt == nil {
+		e.mu.Unlock()
+		return
+	}
+	mt.closed = true
+	delete(e.byPanelID, tabID)
+	delete(e.tabs, mt.tabID)
+	closeWatchSignal(mt)
+	exitItem, hasExit := e.takeTabExitLocked(mt, -1)
+	e.mu.Unlock()
+	if hasExit {
+		e.dispatchExitCallback(exitItem.sessionID, exitItem.tabID, exitItem.exitCode, exitItem.onExit, true)
+	}
 }
 
 type exitDispatch struct {

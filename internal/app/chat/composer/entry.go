@@ -131,7 +131,7 @@ func (a *view) syncDraftCrossWindow(pc paneComposer) {
 	}
 	if a.host.PushDraftToSessionWindow != nil {
 		a.host.PushDraftToSessionWindow(sid, pc.draft.Input)
-		if sw := a.panels.SessionWindows[sid]; sw != nil && !sw.Closing {
+		if sw := a.sessionWindows()[sid]; sw != nil && !sw.Closing {
 			a.signals.Notify(kit.DomainComposer)
 		}
 	}

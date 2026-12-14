@@ -19,7 +19,6 @@ import (
 
 	panelframe "plume/internal/app/panel/frame"
 	panelpreview "plume/internal/app/panel/preview"
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/project"
@@ -117,8 +116,12 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 	h.tester.SetDark(true)
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, bannerPath)
 	h.applyUntil("大图预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewImage && tab.Preview.Bitmap != nil
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeImage && snap.HasBitmap
 	})
 	for range 25 {
 		h.tester.Advance(16 * time.Millisecond)
@@ -143,10 +146,10 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 		}
 	}
 
-	tab := h.app.ActivePanelTab()
-	st := tab.Preview
-	if st.ImgView.HasCustomScale || st.ImgView.FittedScale >= 0.99 || st.ImgView.FittedScale <= 0.1 {
-		t.Fatalf("1600x900 初始应处于适应缩放态，got hasCustom=%v fitted=%v", st.ImgView.HasCustomScale, st.ImgView.FittedScale)
+	bannerTab, _ := h.activePanelTab()
+	bannerSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
+	if bannerSnap.HasCustomScale || bannerSnap.ImgFittedScale >= 0.99 || bannerSnap.ImgFittedScale <= 0.1 {
+		t.Fatalf("1600x900 初始应处于适应缩放态，got hasCustom=%v fitted=%v", bannerSnap.HasCustomScale, bannerSnap.ImgFittedScale)
 	}
 
 	// 采样画布左上空白区域验证深色棋盘格明暗交替（使用 hdrRect 定位到真实画布内并按图像缩放比换算）。
@@ -178,8 +181,9 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 		t.Fatalf("点击实际大小失败：%v", err)
 	}
 	h.settle()
-	if !st.ImgView.HasCustomScale || math.Abs(float64(st.ImgView.Scale-1.0)) > 1e-3 || !h.tester.HasText("100%") {
-		t.Fatalf("点击实际大小后应为 100%%，got scale=%v texts=%q", st.ImgView.Scale, h.tester.Texts())
+	bannerSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
+	if !bannerSnap.HasCustomScale || math.Abs(float64(bannerSnap.ImgScale-1.0)) > 1e-3 || !h.tester.HasText("100%") {
+		t.Fatalf("点击实际大小后应为 100%%，got scale=%v texts=%q", bannerSnap.ImgScale, h.tester.Texts())
 	}
 
 	// 4. 在画布中心拖拽平移并用 CancelPress 验证拖拽态必被清理。
@@ -193,12 +197,14 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 	h.tester.Press(ui.Point{X: cx, Y: cy}, 0)
 	h.tester.MoveTo(ui.Point{X: cx + 60, Y: cy - 40})
 	h.tester.Frame()
-	if !st.ImgView.Dragging || math.Abs(float64(st.ImgView.OffsetX-60)) > 2 || math.Abs(float64(st.ImgView.OffsetY+40)) > 2 {
-		t.Fatalf("拖拽中偏移与状态不符：dragging=%v off=(%.1f,%.1f)", st.ImgView.Dragging, st.ImgView.OffsetX, st.ImgView.OffsetY)
+	bannerSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
+	if !bannerSnap.ImgDragging || math.Abs(float64(bannerSnap.ImgOffsetX-60)) > 2 || math.Abs(float64(bannerSnap.ImgOffsetY+40)) > 2 {
+		t.Fatalf("拖拽中偏移与状态不符：dragging=%v off=(%.1f,%.1f)", bannerSnap.ImgDragging, bannerSnap.ImgOffsetX, bannerSnap.ImgOffsetY)
 	}
 	h.tester.CancelPress()
 	h.tester.Frame()
-	if st.ImgView.Dragging {
+	bannerSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
+	if bannerSnap.ImgDragging {
 		t.Fatal("CancelPress 后必须退出拖拽态")
 	}
 
@@ -206,40 +212,57 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 	h.app.Prefs.ReduceMotion = "on"
 	h.notifyAll()
 	h.tester.Frame()
-	beforeScale := st.ImgView.Scale
+	beforeSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
 	h.tester.Wheel(ui.Point{X: cx, Y: cy}, 0, -160, false, 0)
 	h.tester.Frame()
-	if st.ImgView.Scale <= beforeScale {
-		t.Fatalf("向上滚轮应放大：before=%v after=%v", beforeScale, st.ImgView.Scale)
+	afterSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
+	if afterSnap.ImgScale <= beforeSnap.ImgScale {
+		t.Fatalf("向上滚轮应放大：before=%v after=%v", beforeSnap.ImgScale, afterSnap.ImgScale)
 	}
 	if err := h.tester.Click(m.LightboxZoomFitLabel()); err != nil {
 		t.Fatalf("点击适应窗口失败：%v", err)
 	}
 	h.tester.Frame()
-	if st.ImgView.HasCustomScale || st.ImgView.OffsetX != 0 || st.ImgView.OffsetY != 0 {
-		t.Fatalf("点击适应窗口后应复位缩放与偏移：%+v", st.ImgView)
+	fitSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, bannerTab.ID)
+	if fitSnap.HasCustomScale || fitSnap.ImgOffsetX != 0 || fitSnap.ImgOffsetY != 0 {
+		t.Fatalf("点击适应窗口后应复位缩放与偏移：hasCustom=%v off=(%.1f,%.1f)", fitSnap.HasCustomScale, fitSnap.ImgOffsetX, fitSnap.ImgOffsetY)
 	}
 
 	// 6. 32x32 小图只缩不放（初始 100%），放大至 ≥ 300% 按需解码独立 PixelatedBmp，不污染原平滑位图。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, iconPath)
 	h.applyUntil("小图加载完成", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewImage && cur.Preview.ImgW == 32
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeImage && snap.ImgW == 32
 	})
 	h.settle()
-	smallSt := h.app.ActivePanelTab().Preview
+	smallTab, _ := h.activePanelTab()
 	if !h.tester.HasText("100%") || !h.tester.HasText("32 × 32") {
 		t.Fatalf("32x32 小图初始应显示 100%% 与 32 × 32，texts=%q", h.tester.Texts())
 	}
-	for range 4 {
+	for range 8 {
+		snap, _ := panelpreview.InspectTab(&h.app.panels.preview, smallTab.ID)
+		if snap.ImgScale >= 3.0 {
+			break
+		}
 		if err := h.tester.Click(m.LightboxZoomInLabel()); err != nil {
 			t.Fatalf("点击放大失败：%v", err)
 		}
+		h.tester.Frame()
 	}
 	h.applyUntil("小图 ≥300% 按需生成独立 PixelatedBmp", func() bool {
-		return smallSt.ImgView.PixelatedBmp != nil
+		h.tester.Frame()
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, smallTab.ID)
+		return ok && snap.HasPixelatedBitmap
 	})
-	if smallSt.ImgView.PixelatedBmp == smallSt.Bitmap {
+	smallSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, smallTab.ID)
+	if smallSnap.ImgScale < 3.0 {
+		t.Fatalf("小图放大后缩放倍数应达到 ≥300%%，got=%v", smallSnap.ImgScale)
+	}
+	if !smallSnap.PixelatedDistinct {
 		t.Fatal("PixelatedBmp 必须与主平滑 Bitmap 独立，禁止就地污染")
 	}
 
@@ -251,15 +274,27 @@ func TestPreviewImageCheckerboardControlBarAndZoomInteractions(t *testing.T) {
 	}
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, svgPath)
 	h.applyUntil("SVG 预览加载完成", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && cur.Preview.Mode == state.PreviewImage && cur.Preview.ImgView.SVG != nil
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeImage && snap.HasSVG
 	})
-	svgSt := h.app.ActivePanelTab().Preview
-	svgSt.ImgView.HasCustomScale = true
-	svgSt.ImgView.Scale = 12.0
-	svgSt.ImgView.Gliding = false
-	h.notifyAll()
+	svgTab, _ := h.activePanelTab()
+	for range 24 {
+		snap, _ := panelpreview.InspectTab(&h.app.panels.preview, svgTab.ID)
+		if snap.ImgScale >= 12.0 {
+			break
+		}
+		h.tester.Wheel(ui.Point{X: cx, Y: cy}, 0, -240, false, 0)
+		h.tester.Frame()
+	}
 	h.settle()
+	svgSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, svgTab.ID)
+	if svgSnap.ImgScale < 12.0 {
+		t.Fatalf("SVG 应放大至 ≥1200%%，实际=%.2f", svgSnap.ImgScale)
+	}
 	svgImg := h.tester.Image()
 	midX := int(cx * scaleX)
 	midY := int(cy * scaleY)
@@ -297,42 +332,32 @@ func TestPreviewHeaderDropdownFileTreePopoverAndShortWindow(t *testing.T) {
 
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, fileA)
 	h.applyUntil("alpha.md 预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewMarkdown
+		h.tester.Frame()
+		return h.tester.HasText("Alpha")
 	})
 	h.settle()
 	if !h.tester.HasText("docs / guide") || !h.tester.HasText("alpha.md") {
 		t.Fatalf("顶栏应显示面包屑 docs / guide 与 alpha.md，texts=%q", h.tester.Texts())
 	}
 
+	tabA, ok := h.activePanelTab()
+	if !ok {
+		t.Fatal("缺少激活预览标签")
+	}
 	m := locales.In("zh-Hans")
 	if err := h.tester.Click(m.MenuProjectFiles()); err != nil {
 		t.Fatalf("点击顶栏下拉文件树按钮失败：%v", err)
 	}
-	st := h.app.ActivePanelTab().Preview
-	if !st.TreePopoverOpen || st.TreeState == nil {
-		t.Fatal("点击下拉按钮后应展开文件树浮层并初始化 TreeState")
-	}
-	if st.TreeState.WatchCancel != nil {
-		t.Fatal("嵌入式下拉文件树严禁启动后台 WatchFiles")
+	h.tester.Frame()
+	if !panelpreview.HasOpenTreePopover(&h.app.panels.preview, tabA.ID) {
+		t.Fatal("点击下拉按钮后应展开文件树浮层")
 	}
 	if !h.app.hasAnyOverlayOpen() {
 		t.Fatal("主窗口预览下拉树展开时 hasAnyOverlayOpen 应返回 true")
 	}
 	h.applyUntil("下拉文件树加载出根目录与祖先节点 docs/guide/alpha.md", func() bool {
-		if len(st.TreeState.Roots) == 0 || !st.TreeState.Roots[0].Loaded {
-			return false
-		}
-		for _, ch := range st.TreeState.Roots[0].Children {
-			if ch.Name == "docs" && ch.Loaded {
-				for _, g := range ch.Children {
-					if g.Name == "guide" && g.Loaded {
-						return true
-					}
-				}
-			}
-		}
-		return false
+		h.tester.Frame()
+		return h.tester.HasText("guide") && h.tester.HasText("beta.go")
 	})
 	h.settle()
 	maybeWritePreviewShot(t, "preview_tree_popover", h.tester.Image())
@@ -352,17 +377,18 @@ func TestPreviewHeaderDropdownFileTreePopoverAndShortWindow(t *testing.T) {
 	h.tester.Type("beta")
 	h.settle()
 	h.applyUntil("下拉树搜索命中 beta.go", func() bool {
-		return !st.TreeState.Searching && len(st.TreeState.SearchHits) == 1
+		h.tester.Frame()
+		return !h.tester.HasText(m.FilesSearching()) && h.tester.HasText("beta.go")
 	})
 	h.settle()
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if !st.TreePopoverOpen || st.TreeState.Query != "" {
-		t.Fatalf("首按 Esc 应先清空搜索词且保持弹层打开：open=%v query=%q", st.TreePopoverOpen, st.TreeState.Query)
+	if !panelpreview.HasOpenTreePopover(&h.app.panels.preview, tabA.ID) || !h.tester.HasText("guide") {
+		t.Fatalf("首按 Esc 应先清空搜索词且保持弹层打开：open=%v texts=%q", panelpreview.HasOpenTreePopover(&h.app.panels.preview, tabA.ID), h.tester.Texts())
 	}
 	h.tester.Key(0, ui.KeyEscape)
 	h.settle()
-	if st.TreePopoverOpen {
+	if panelpreview.HasOpenTreePopover(&h.app.panels.preview, tabA.ID) {
 		t.Fatal("搜索词为空时再按 Esc 应关闭下拉文件树弹层")
 	}
 
@@ -373,17 +399,22 @@ func TestPreviewHeaderDropdownFileTreePopoverAndShortWindow(t *testing.T) {
 		t.Fatalf("重新打开下拉树失败：%v", err)
 	}
 	h.applyUntil("下拉树重开加载完成", func() bool {
-		return len(st.TreeState.Roots) > 0 && st.TreeState.Roots[0].Loaded
+		h.tester.Frame()
+		return panelpreview.HasOpenTreePopover(&h.app.panels.preview, tabA.ID) && h.tester.HasText("beta.go")
 	})
 	h.settle()
 	if err := h.tester.Click("beta.go"); err != nil {
 		t.Fatalf("点击下拉树中的 beta.go 失败：%v", err)
 	}
 	h.applyUntil("切换到 beta.go 预览", func() bool {
-		cur := h.app.ActivePanelTab()
-		return cur != nil && cur.Preview != nil && filepath.Base(cur.Preview.Path) == "beta.go" && cur.Preview.Mode == state.PreviewCode
+		cur, ok := h.activePanelTab()
+		if !ok || filepath.Base(h.panelTabTooltip(cur)) != "beta.go" {
+			return false
+		}
+		h.tester.Frame()
+		return !h.tester.HasText(m.PreviewLoading())
 	})
-	if st.TreePopoverOpen {
+	if panelpreview.HasOpenTreePopover(&h.app.panels.preview, tabA.ID) {
 		t.Fatal("从下拉树选中文件后应自动关闭原标签的下拉弹层")
 	}
 }
@@ -414,32 +445,39 @@ func TestPreviewCodeRevealLineHighlightFadeAndReduceMotion(t *testing.T) {
 	// 1. 跳行打开第 6 行：首帧应立即挂上 Accent 行高亮（alpha≈0.18）。
 	panelpreview.OpenFilePreviewAtLine(&h.app.App, &h.app.panels.preview, goPath, 6)
 	h.applyUntil("代码预览加载完成", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewCode && tab.Preview.Ed != nil
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && snap.HasEditor
 	})
 	h.tester.Frame()
-	st := h.app.ActivePanelTab().Preview
-	if len(st.Ed.LineBackgrounds) != 1 || st.Ed.LineBackgrounds[0].First != 5 || st.Ed.LineBackgrounds[0].Last != 5 {
-		t.Fatalf("跳行第 6 行应高亮 0-based 第 5 行：got=%+v", st.Ed.LineBackgrounds)
+	revTab, _ := h.activePanelTab()
+	revSnap, _ := panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 1 || revSnap.LineHighlights[0].First != 5 || revSnap.LineHighlights[0].Last != 5 {
+		t.Fatalf("跳行第 6 行应高亮 0-based 第 5 行：got=%+v", revSnap.LineHighlights)
 	}
-	if st.Ed.LineBackgrounds[0].Color.A < 40 || st.Ed.LineBackgrounds[0].Color.A > 52 {
-		t.Fatalf("停留期高亮 alpha 应约 46 (0.18×255)，got=%d", st.Ed.LineBackgrounds[0].Color.A)
+	if revSnap.LineHighlights[0].Alpha < 40 || revSnap.LineHighlights[0].Alpha > 52 {
+		t.Fatalf("停留期高亮 alpha 应约 46 (0.18×255)，got=%d", revSnap.LineHighlights[0].Alpha)
 	}
 
 	// 2. 推进 1000ms（仍在 1400ms 停留期）高亮保持不变。
 	h.tester.Advance(1000 * time.Millisecond)
 	h.tester.Frame()
-	if len(st.Ed.LineBackgrounds) != 1 || st.Ed.LineBackgrounds[0].Color.A < 40 || st.Ed.LineBackgrounds[0].Color.A > 52 {
-		t.Fatalf("1000ms 时高亮应仍处于停留期：got=%+v", st.Ed.LineBackgrounds)
+	revSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 1 || revSnap.LineHighlights[0].Alpha < 40 || revSnap.LineHighlights[0].Alpha > 52 {
+		t.Fatalf("1000ms 时高亮应仍处于停留期：got=%+v", revSnap.LineHighlights)
 	}
 
 	// 3. 推进至 1580ms（360ms 淡出中段）透明度应平滑下降。
 	h.tester.Advance(580 * time.Millisecond)
 	h.tester.Frame()
-	if len(st.Ed.LineBackgrounds) != 1 {
-		t.Fatalf("1580ms 时应处于淡出中段，got=%+v", st.Ed.LineBackgrounds)
+	revSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 1 {
+		t.Fatalf("1580ms 时应处于淡出中段，got=%+v", revSnap.LineHighlights)
 	}
-	midAlpha := st.Ed.LineBackgrounds[0].Color.A
+	midAlpha := revSnap.LineHighlights[0].Alpha
 	if midAlpha < 10 || midAlpha >= 38 {
 		t.Fatalf("淡出中段 alpha 应介于 [10, 38)，got=%d", midAlpha)
 	}
@@ -447,15 +485,17 @@ func TestPreviewCodeRevealLineHighlightFadeAndReduceMotion(t *testing.T) {
 	// 4. 推进至 1880ms（超过 1400+360ms）高亮彻底清空。
 	h.tester.Advance(300 * time.Millisecond)
 	h.tester.Frame()
-	if len(st.Ed.LineBackgrounds) != 0 || st.RevealLine != 0 {
-		t.Fatalf("淡出结束后应清空高亮：bg=%+v revealLine=%d", st.Ed.LineBackgrounds, st.RevealLine)
+	revSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 0 || revSnap.RevealLine != 0 {
+		t.Fatalf("淡出结束后应清空高亮：bg=%+v revealLine=%d", revSnap.LineHighlights, revSnap.RevealLine)
 	}
 
 	// 5. 越界行号应被安全清空不残留。
 	panelpreview.OpenFilePreviewAtLine(&h.app.App, &h.app.panels.preview, goPath, 9999)
 	h.tester.Frame()
-	if len(st.Ed.LineBackgrounds) != 0 || st.RevealLine != 0 {
-		t.Fatalf("越界行号不应保留高亮：bg=%+v revealLine=%d", st.Ed.LineBackgrounds, st.RevealLine)
+	revSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 0 || revSnap.RevealLine != 0 {
+		t.Fatalf("越界行号不应保留高亮：bg=%+v revealLine=%d", revSnap.LineHighlights, revSnap.RevealLine)
 	}
 
 	// 6. 减弱动效模式下：停留 1400ms 后直接瞬清，不进入渐隐淡出。
@@ -463,13 +503,15 @@ func TestPreviewCodeRevealLineHighlightFadeAndReduceMotion(t *testing.T) {
 	h.notifyAll()
 	panelpreview.OpenFilePreviewAtLine(&h.app.App, &h.app.panels.preview, goPath, 10)
 	h.tester.Frame()
-	if len(st.Ed.LineBackgrounds) != 1 || st.Ed.LineBackgrounds[0].First != 9 {
-		t.Fatalf("减弱动效模式下首帧应高亮第 10 行：got=%+v", st.Ed.LineBackgrounds)
+	revSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 1 || revSnap.LineHighlights[0].First != 9 {
+		t.Fatalf("减弱动效模式下首帧应高亮第 10 行：got=%+v", revSnap.LineHighlights)
 	}
 	h.tester.Advance(1450 * time.Millisecond)
 	h.tester.Frame()
-	if len(st.Ed.LineBackgrounds) != 0 || st.RevealLine != 0 {
-		t.Fatalf("减弱动效模式下 1450ms 应瞬清高亮：bg=%+v revealLine=%d", st.Ed.LineBackgrounds, st.RevealLine)
+	revSnap, _ = panelpreview.InspectTab(&h.app.panels.preview, revTab.ID)
+	if len(revSnap.LineHighlights) != 0 || revSnap.RevealLine != 0 {
+		t.Fatalf("减弱动效模式下 1450ms 应瞬清高亮：bg=%+v revealLine=%d", revSnap.LineHighlights, revSnap.RevealLine)
 	}
 }
 
@@ -502,20 +544,34 @@ func TestPreviewZeroFDAutoRefreshOnDiskChange(t *testing.T) {
 	// 1. 打开代码文件并设定滚动位，验证磁盘未改动时不触发误刷新。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, codePath)
 	h.applyUntil("代码预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewCode && tab.Preview.Ed != nil
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && snap.HasEditor
 	})
 	h.settle()
-	codeSt := h.app.ActivePanelTab().Preview
-	codeSt.Ed.SetScrollY(180)
-	h.tester.Frame()
-	genBefore := codeSt.LoadGen
+	codeTab, _ := h.activePanelTab()
+	pr := h.panelRect()
+	for range 8 {
+		snap, _ := panelpreview.InspectTab(&h.app.panels.preview, codeTab.ID)
+		if snap.ScrollY >= 180 {
+			break
+		}
+		h.tester.Scroll(ui.Point{X: pr.X + pr.W*0.5, Y: pr.Y + pr.H*0.5}, 0, 120)
+		h.tester.Frame()
+	}
+	h.settle()
+	codeSnapBefore, _ := panelpreview.InspectTab(&h.app.panels.preview, codeTab.ID)
+	genBefore := codeSnapBefore.LoadGen
 
 	h.app.onMainWindowFocused()
 	panelframe.SyncOpenPanelsWorkspace(&h.app.App, &h.app.panels.frame, false)
 	h.settle()
-	if codeSt.LoadGen != genBefore {
-		t.Fatalf("磁盘未改动时不应触发误刷新：before=%d after=%d", genBefore, codeSt.LoadGen)
+	codeSnapNoChange, _ := panelpreview.InspectTab(&h.app.panels.preview, codeTab.ID)
+	if codeSnapNoChange.LoadGen != genBefore {
+		t.Fatalf("磁盘未改动时不应触发误刷新：before=%d after=%d", genBefore, codeSnapNoChange.LoadGen)
 	}
 
 	// 2. 外部改写代码文件并推进 mtime，焦点回归后自动热刷新并保留原滚动位。
@@ -529,20 +585,26 @@ func TestPreviewZeroFDAutoRefreshOnDiskChange(t *testing.T) {
 	}
 	h.app.onMainWindowFocused()
 	h.applyUntil("代码预览自动热刷新出外部新内容", func() bool {
-		return codeSt.Mode == state.PreviewCode && strings.Contains(codeSt.Text, "UPDATED_BY_EXTERNAL_TOOL")
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, codeTab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode && strings.Contains(snap.Text, "UPDATED_BY_EXTERNAL_TOOL")
 	})
 	h.settle()
-	if codeSt.Ed == nil || codeSt.Ed.ScrollY() < 100 {
-		t.Fatalf("代码热刷新后应尽量保留原滚动位：scrollY=%v", codeSt.Ed.ScrollY())
+	codeSnapAfter, _ := panelpreview.InspectTab(&h.app.panels.preview, codeTab.ID)
+	if !codeSnapAfter.HasEditor || codeSnapAfter.ScrollY < 100 {
+		t.Fatalf("代码热刷新后应尽量保留原滚动位：scrollY=%v", codeSnapAfter.ScrollY)
 	}
 
 	// 3. 图片预览在外部覆写后经工作区同步自动刷新出新尺寸。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, imgPath)
 	h.applyUntil("64x64 图片预览加载完", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewImage && tab.Preview.ImgW == 64
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeImage && snap.ImgW == 64
 	})
-	imgSt := h.app.ActivePanelTab().Preview
+	imgTab, _ := h.activePanelTab()
 	writeCenterBoxTransparentPNG(t, imgPath, 128, 96)
 	futureImg := time.Now().Add(5 * time.Second)
 	if err := os.Chtimes(imgPath, futureImg, futureImg); err != nil {
@@ -550,21 +612,27 @@ func TestPreviewZeroFDAutoRefreshOnDiskChange(t *testing.T) {
 	}
 	panelframe.SyncOpenPanelsWorkspace(&h.app.App, &h.app.panels.frame, false)
 	h.applyUntil("图片预览自动热刷新为 128x96", func() bool {
-		return imgSt.Mode == state.PreviewImage && imgSt.ImgW == 128 && imgSt.ImgH == 96
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, imgTab.ID)
+		return ok && snap.Mode == panelpreview.ModeImage && snap.ImgW == 128 && snap.ImgH == 96
 	})
 
-	// 4. 先前缺失进入 PreviewError 的文件后来落盘为 0 字节空文件时，也能在焦点回归时恢复预览。
+	// 4. 先前缺失进入 ModeError 的文件后来落盘为 0 字节空文件时，也能在焦点回归时恢复预览。
 	panelpreview.OpenFilePreview(&h.app.App, &h.app.panels.preview, missingPath)
-	h.applyUntil("缺失文件进入 PreviewError", func() bool {
-		tab := h.app.ActivePanelTab()
-		return tab != nil && tab.Preview != nil && tab.Preview.Mode == state.PreviewError
+	h.applyUntil("缺失文件进入 ModeError", func() bool {
+		tab, ok := h.activePanelTab()
+		if !ok {
+			return false
+		}
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, tab.ID)
+		return ok && snap.Mode == panelpreview.ModeError
 	})
-	errSt := h.app.ActivePanelTab().Preview
+	errTab, _ := h.activePanelTab()
 	if err := os.WriteFile(missingPath, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h.app.onMainWindowFocused()
 	h.applyUntil("缺失文件落盘空文件后自动恢复为代码预览", func() bool {
-		return errSt.Mode == state.PreviewCode
+		snap, ok := panelpreview.InspectTab(&h.app.panels.preview, errTab.ID)
+		return ok && snap.Mode == panelpreview.ModeCode
 	})
 }

@@ -19,7 +19,9 @@
   - **窗口级 `state.WindowScope`**：对称覆盖主窗口（`MainWindowID = "main"`，经 `MainWindow()` 获取且与进程同寿）、独立面板副窗（`PanelWindowID`，`windows_panel.go`）与独立会话副窗（`SessionWindowID`，`windows_session.go`），建窗与关窗对称调用 `EnsureWindow` 与 `DisposeWindow` / `DisposeWindowIf` 杜绝残留。独占窗口级 `CmdK`、`Confirms`、`Lightbox`、`EnvCard`/`EnvRuntime`、通知与文件候选浮层、每窗口独立响应式信号（`OverlaySignals` / `BindOverlaysDomainBridge`）及仅限本窗的 `CloseTransientPopovers()`，确保单窗 `Escape` 与浮层开关绝不跨窗误关。
   - **持久窗格级 `state.PaneScope` / `ChatPane`**：按 `paneID` 持久存活于所属 `WindowScope`（经 `EnsurePane` 复用、收起分屏时 `DisposePane` 回收，绝不在每帧渲染时临时新建），独占 `ModelMenu`、自动补全（`ChatPane.Composer.Ac`）、思考档位（`ThinkingOpen`）、权限菜单（`PermOpen`）、上下文弹层（`ContextOpen`）、输入框焦点态及每窗格独立响应式信号（`PaneSignals`），保障主窗左右双分屏与独立会话副窗的菜单、锚点与焦点完全隔离。
 - 独立会话副窗必须复用主窗 `BuildChatPaneFor` / `BuildComposerFor`，显式传递该副窗的 `*state.WindowScope` 与持久 `*state.PaneScope`，并持有独立的 `TranscriptViewport` 与 `theme.Bind(palRes)` 响应式主题绑定。
-- 右侧面板 `internal/app/panel/{terminal,files,preview,git,plan,skinstudio}` 六个叶子面板包彼此零 `import`，仅由 `internal/app/panel/frame` 单向组合；与外部业务域联动经最小 `Host` 子契约由 `shell/wire*.go` 装配。
+- **`panel/frame.Controller` 与六大叶子面板 `LeafPanel` 运行态自治**：`internal/app/panel/frame.Controller`（主线程零锁，纳入 AST 并发所有权守护）唯一掌管右侧面板容器布局、页签外壳与生命周期（`ActivateScope`、`AdoptDraft`、`Open`、`Select`、`Close`、`Detach`、`Dock`、`DeleteSession`、`ReconcileCatalog`）；`internal/app/panel/{terminal,files,preview,git,plan,skinstudio}` 六个叶子面板包彼此零 `import`，各自在包内按 `TabRef.ID` 自治持有活资源并统一实现 `internal/app/state/workflow.LeafPanel`（`Restore`、`Snapshot`、`SetVisible`、`Dispose`）。切换或隐藏时经 `SetVisible(false)` 暂停轮询与媒体解码、关闭或删会话时经 `Dispose(tabID)` 彻底释放 PTY、文件 watcher、媒体播放器、位图与 `DiffState`；`panel/frame` 单向组合前 5 个页签叶子，`skinstudio` 由 `shell` 经 `LeafPanel` 注入，跨垂直业务域联动经最小 `Host` 子契约由 `shell/wire*.go` 装配。
+- **运行期句柄与 `RestoreBlob` 持久化分离及单一写 Owner 落盘**：`internal/app/state/workflow` 定义纯值 `PanelOwnerKey{WindowID, PaneID, SessionID}`（新对话草稿经 `AdoptDraft` 原地平滑过户）与纯身份 `PanelTabRef{ID, Kind, Owner, Key}`（严禁携带任何活资源句柄）；持久化结构 `SavedPanelTab{Key, Kind, Owner, Title, RestoreVersion, RestoreBlob json.RawMessage}` 与 `SavedPanelState.ActiveKey` 由 `prefs.LoadPreferences` 在读取边界一次性归一化历史扁平字段与 `ActiveIdx`。拖拽调宽过程中严禁写盘，松手与布局变更统一由 `frame.Controller` 单点调用叶子 `Snapshot` 落盘。
+- **多窗弹出/回停靠 `MountSeq` 移交与零 `state.App.Panels` 红线**：`desktop/windows` 的 `PanelPopoutWindow` 纯身份化，仅持有 `WindowID`、`PanelTabRef` 与 OS 窗口句柄，经窄回调与 `frame.Controller` 协同弹出（`Detach`）、回停靠（`Dock`）与关窗释放；弹出与回停靠保持同一 `TabRef{ID, Key}` 以确保终端与编辑器活状态零中断，契约面板跨窗移交或延迟就绪重挂时递增 `MountSeq` 使旧窗口回调失效。`state.App.Panels` 与 `state/panel_views.go` 已物理退场，严禁向 `internal/app/state` 回添混合式面板运行态或活资源字段。
 
 ### 3. 在线自动更新与二进制差分增量更新（OTA）
 
@@ -34,13 +36,13 @@
 ## 检查点
 
 - 改动侧栏或顶栏后未意外恢复 48px 左侧图标活动栏，未丢失顶栏搜索、侧栏左下角设置入口及 `⌘K` 各独立页跳转。
-- 改动右侧面板未引入 6 个叶子面板包间横向引用。
+- 改动右侧面板未引入 6 个叶子面板包间横向引用，未向 `internal/app/state` 回添 `App.Panels`、`state/panel_views.go` 或混合式面板活资源字段，且叶子 `SetVisible(false)` / `Dispose(tabID)` 与 `frame.Controller` 松手单点落盘保持完整。
 - 改动更新器或 `release.yml` 后，验签、断点续传、失败自动降级全量、同卷原子替换及包体定型后再签清单的顺序全部保持完整；`mygo.json` 无私钥或测试公钥。
 - 校验命令：`make check-fast`；涉及更新器并发状态补 `make race-changed`。
 
 ## 事实来源
 
-- `internal/app/state/scopes.go`、`internal/app/sidebar/rail/`、`internal/app/panel/`、`internal/app/desktop/{windows,updater,overlays}/`
+- `internal/app/state/scopes.go`、`internal/app/state/workflow/panel_contract.go`、`internal/app/state/prefs/preferences.go`、`internal/app/sidebar/rail/`、`internal/app/panel/`、`internal/app/desktop/{windows,updater,overlays}/`
 - `internal/infra/platform/ota/`、`mygo.json`、`.github/workflows/release.yml`
 - `docs/features/removed-left-rail-features.md`、`docs/features/online-incremental-update.md`、`ARCHITECTURE.md`
 - 相关 rule：[`../tech/app-concurrency.md`](../tech/app-concurrency.md)、[`../tech/ui-design-system.md`](../tech/ui-design-system.md)、[`../tech/backend-storage.md`](../tech/backend-storage.md)

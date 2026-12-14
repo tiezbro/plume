@@ -1,7 +1,12 @@
-// windows_panel_popout_test.go 验证 L4-03/08/11/13/L3-11：弹出窗 DocWebView 重置、SkinStudio 弹窗、插件浮层/快捷键、独立窗背景层与 ShiftHeld。
+// windows_panel_popout_test.go 验证独立面板窗与独立会话窗的视图挂载、插件浮层/快捷键、灯箱所有权、背景层与作用域隔离。
 package windows
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -11,12 +16,25 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/desktop/bridge"
+	"plume/internal/app/desktop/overlays"
 	"plume/internal/app/state"
-	stateplugins "plume/internal/app/state/extensions/plugins"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
+
+func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked signal reads: %v", u)
+	}
+	if st := tt.StaticEffects(); len(st) > 0 {
+		t.Fatalf("static effects: %v", st)
+	}
+	if ow := tt.OwnedWrites(); len(ow) > 0 {
+		t.Fatalf("owned writes: %v", ow)
+	}
+}
 
 type stubPopoutSlots struct {
 	overlayBuilt int
@@ -41,15 +59,21 @@ func (p *stubPopoutSlots) handleGlobalShortcut(sid string) bool {
 }
 
 type stubPanelPopoutWin struct {
-	focused bool
-	closed  bool
+	focused    bool
+	closed     bool
+	focusCalls int
+	updates    int
 }
 
-func (w *stubPanelPopoutWin) Focus()              {}
+func (w *stubPanelPopoutWin) Focus() {
+	w.focusCalls++
+	w.focused = true
+}
 func (w *stubPanelPopoutWin) IsFocused() bool     { return w.focused }
 func (w *stubPanelPopoutWin) Close()              { w.closed = true }
 func (w *stubPanelPopoutWin) SetAlwaysOnTop(bool) {}
 func (w *stubPanelPopoutWin) Update(fn func()) {
+	w.updates++
 	if fn != nil {
 		fn()
 	}
@@ -58,17 +82,64 @@ func (w *stubPanelPopoutWin) Bounds() mygo.Rectangle                { return myg
 func (w *stubPanelPopoutWin) OnClose(func(*mygo.CloseEvent)) func() { return func() {} }
 func (w *stubPanelPopoutWin) OnClosed(func()) func()                { return func() {} }
 
-func TestResetPreviewPopoutStateClearsDocWebViewFailed(t *testing.T) {
-	st := &state.PreviewPanelState{
-		PdfWebViewFailed: true,
-		DocWebViewFailed: true,
-		TreePopoverOpen:  true,
-		NewWebView:       func(mygo.WebViewOptions) (*mygo.WebView, error) { return nil, nil },
+type hookablePanelPopoutWin struct {
+	stubPanelPopoutWin
+	onClose  []func(*mygo.CloseEvent)
+	onClosed []func()
+	onFocus  []func()
+	onBlur   []func()
+}
+
+func (w *hookablePanelPopoutWin) OnClose(fn func(*mygo.CloseEvent)) func() {
+	w.onClose = append(w.onClose, fn)
+	return func() {}
+}
+
+func (w *hookablePanelPopoutWin) OnClosed(fn func()) func() {
+	w.onClosed = append(w.onClosed, fn)
+	return func() {}
+}
+
+func (w *hookablePanelPopoutWin) OnFocus(fn func()) func() {
+	w.onFocus = append(w.onFocus, fn)
+	return func() {}
+}
+
+func (w *hookablePanelPopoutWin) OnBlur(fn func()) func() {
+	w.onBlur = append(w.onBlur, fn)
+	return func() {}
+}
+
+func (w *hookablePanelPopoutWin) Close() {
+	if w.closed {
+		return
 	}
-	resetPreviewPopoutState(st)
-	if st.DocWebViewFailed || st.PdfWebViewFailed || st.NewWebView != nil || st.TreePopoverOpen {
-		t.Fatalf("resetPreviewPopoutState 未完整重置状态：%+v", st)
+	w.closed = true
+	for _, fn := range w.onClosed {
+		fn()
 	}
+}
+
+func (w *hookablePanelPopoutWin) triggerFocus() {
+	w.focused = true
+	for _, fn := range w.onFocus {
+		fn()
+	}
+}
+
+func (w *hookablePanelPopoutWin) triggerBlur() {
+	w.focused = false
+	for _, fn := range w.onBlur {
+		fn()
+	}
+}
+
+func (w *hookablePanelPopoutWin) triggerOnClose() *mygo.CloseEvent {
+	ev := &mygo.CloseEvent{}
+	for _, fn := range w.onClose {
+		fn(ev)
+	}
+	return ev
 }
 
 func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
@@ -78,10 +149,10 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 	}
 	h := &Host{
 		PanelPopoutMetaHost: PanelPopoutMetaHost{
-			PanelTabIcon:         func(*state.PanelTab) *ui.SVG { return icons.Folder },
-			PanelTabLabel:        func(*state.PanelTab, locales.Messages) string { return "项目文件" },
-			PanelTabHasGitDialog: func(*state.PanelTab) bool { return false },
-			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ *state.PanelTab, _ float32) {
+			PanelTabIcon:         func(statewf.PanelTabRef) *ui.SVG { return icons.Folder },
+			PanelTabLabel:        func(statewf.PanelTabRef, locales.Messages) string { return "项目文件" },
+			PanelTabHasGitDialog: func(int) bool { return false },
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ statewf.PanelTabRef, _ float32) {
 				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
 			},
 		},
@@ -91,13 +162,17 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 		},
 	}
 
-	pw := &state.PanelPopoutWindow{
-		Id:             7,
-		OwnerSessionID: "sess-pop",
-		Tab:            &state.PanelTab{Id: 11, Kind: state.PanelFiles},
-		Win:            &stubPanelPopoutWin{focused: true},
+	pw := &PanelPopoutWindow{
+		ID:       7,
+		WindowID: state.PanelWindowID(7),
+		TabRef: statewf.PanelTabRef{
+			ID:    11,
+			Kind:  string(state.PanelFiles),
+			Owner: statewf.PanelOwnerKey{WindowID: state.PanelWindowID(7), SessionID: "sess-pop"},
+		},
+		Win: &stubPanelPopoutWin{focused: true},
 	}
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pw}
+	h.panelWindows = []*PanelPopoutWindow{pw}
 
 	v := newView(a, h)
 	tester := ui.NewTester(func() {
@@ -107,7 +182,7 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 	assertReactiveClean(t, tester)
 
 	if plug.overlayBuilt == 0 {
-		t.Fatal("独立面板弹出窗必须挂接 BuildPanelTabOverlays")
+		t.Fatal("独立面板弹出窗必须挂接 BuildPluginPanelOverlays")
 	}
 
 	mod := ui.Cmd
@@ -118,7 +193,88 @@ func TestPanelPopoutViewMountsOverlaysAndShortcuts(t *testing.T) {
 	tester.Frame()
 	assertReactiveClean(t, tester)
 	if plug.shortcutHit != 1 || plug.shortcutSID != "sess-pop" {
-		t.Fatalf("弹出面板窗应派发全局快捷键给插件并传入 OwnerSessionID，got hit=%d sid=%q", plug.shortcutHit, plug.shortcutSID)
+		t.Fatalf("弹出面板窗应派发全局快捷键给插件并传入 TabRef.Owner.SessionID，got hit=%d sid=%q", plug.shortcutHit, plug.shortcutSID)
+	}
+}
+
+func TestPanelPopoutWindowOwnsMarkdownImageLightboxAndCleansUpOnClose(t *testing.T) {
+	docDir := t.TempDir()
+	img := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	for y := 0; y < 24; y++ {
+		for x := 0; x < 24; x++ {
+			img.Set(x, y, color.RGBA{R: 60, G: 140, B: 230, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	imgPath := filepath.Join(docDir, "diagram.png")
+	if err := os.WriteFile(imgPath, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &state.App{
+		Prefs: state.Preferences{ReduceMotion: "on"},
+	}
+	pw := &PanelPopoutWindow{
+		ID:       7,
+		WindowID: state.PanelWindowID(7),
+		TabRef: statewf.PanelTabRef{
+			ID:    11,
+			Kind:  string(state.PanelPreview),
+			Owner: statewf.PanelOwnerKey{WindowID: state.PanelWindowID(7), SessionID: "s1"},
+			Key:   filepath.Join(docDir, "README.md"),
+		},
+	}
+
+	h := &Host{
+		PanelPopoutMetaHost: PanelPopoutMetaHost{
+			PanelTabIcon:         func(statewf.PanelTabRef) *ui.SVG { return icons.FileText },
+			PanelTabLabel:        func(statewf.PanelTabRef, locales.Messages) string { return "README.md" },
+			PanelTabHasGitDialog: func(int) bool { return false },
+			ClosePanelTab:        func(int, bool) {},
+			BuildSinglePanelTabContent: func(_ *state.WindowScope, _ statewf.PanelTabRef, _ float32) {
+				btn := ui.ButtonBase().Key("preview-md-img").Style(s.Width(80), s.Height(40)).Label("预览图")
+				btn.OnClick(func() {
+					overlays.OpenSingleMarkdownImageLightbox(a, docDir, imgPath, "预览图")
+				})
+			},
+		},
+		panelWindows: []*PanelPopoutWindow{pw},
+	}
+
+	tester := ui.NewTester(func() {
+		BuildPanelWindowView(a, h, pw)
+	}, 720, 560)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	assertReactiveClean(t, tester)
+
+	// 1. 在独立面板窗内点击预览图：灯箱必须归属该面板窗的 popout:panel:7，且主窗 IsPopoutPaneID 为 true 避免落到主窗。
+	if err := tester.Click("预览图"); err != nil {
+		t.Fatalf("点击独立面板窗内图片失败：%v", err)
+	}
+	tester.Frame()
+	assertReactiveClean(t, tester)
+	pwWin := pw.EnsureScope(a)
+	if pwWin.Lightbox.Active == nil {
+		t.Fatal("独立面板窗点击图片应打开灯箱")
+	}
+	if pwWin.Lightbox.Active.PaneID != "popout:panel:7" {
+		t.Fatalf("独立面板窗灯箱 PaneID 归属错误：got=%q want=%q", pwWin.Lightbox.Active.PaneID, "popout:panel:7")
+	}
+	if !a.IsPopoutPaneID(pwWin.Lightbox.Active.PaneID) {
+		t.Fatalf("面板独立窗灯箱 PaneID 应被主窗识别为独立窗以防错渲染到主窗：%q", pwWin.Lightbox.Active.PaneID)
+	}
+	if _, ok := tester.Find(locales.In("zh-Hans").LightboxCloseLabel()); !ok {
+		t.Fatalf("独立面板窗内应实际挂载灯箱关闭按钮，all=%+v", tester.AccessAll())
+	}
+
+	// 2. 关闭独立面板窗时应顺带清理归属该窗的灯箱与 WindowScope。
+	ClosePanelWindow(a, h, pw, true)
+	if pwWin.Lightbox.Active != nil || a.Window(state.PanelWindowID(pw.ID)) != nil {
+		t.Fatalf("关闭独立面板窗后不应残留归属该窗的灯箱或作用域：got=%+v win=%v", pwWin.Lightbox.Active, a.Window(state.PanelWindowID(pw.ID)))
 	}
 }
 
@@ -173,273 +329,6 @@ func TestSessionPopoutViewBackdropAndShiftHeld(t *testing.T) {
 	assertReactiveClean(t, tester)
 }
 
-func TestDockPanelWindowDedupesSingletonPluginPanels(t *testing.T) {
-	// R2-L4-01: 停靠收回主窗时，插件非多实例面板 (Multiple == false) 必须同步去重清理主窗已有同类标签；
-	// Multiple == true 的插件多实例面板则保留两个标签。
-	specs := []stateplugins.PluginPanelSpec{
-		{Kind: "test-singleton-plugin", Title: "Single", Multiple: false},
-		{Kind: "test-multi-plugin", Title: "Multi", Multiple: true},
-	}
-
-	var cleaned []int
-	a := &state.App{
-		CurrentID: "s1",
-		Panels: state.PanelHostState{
-			PanelOpen: true,
-		},
-	}
-	h := &Host{
-		WindowChromeHost: WindowChromeHost{
-			Bridge: &bridge.Host{
-				HasSkinStudioDialog:     func() bool { return false },
-				HasMainGitDialog:        func() bool { return false },
-				HasSettingsChildOverlay: func() bool { return false },
-			},
-		},
-		SessionPopoutHost: SessionPopoutHost{
-			OpenSession: func(string) {},
-		},
-		PanelPopoutMetaHost: PanelPopoutMetaHost{
-			CleanupPanelTab: func(tab *state.PanelTab) {
-				if tab != nil {
-					cleaned = append(cleaned, tab.Id)
-				}
-			},
-		},
-		PluginSlotsHost: PluginSlotsHost{
-			PluginPanelSpecs: func(locales.Messages) []stateplugins.PluginPanelSpec { return specs },
-		},
-	}
-
-	// 1. Multiple == false：主窗已存在 dupTab(Id=2)，停靠 popTab(Id=1) 必须清理 dupTab，仅保留 popTab。
-	popSingle := &state.PanelTab{Id: 1, Kind: "test-singleton-plugin"}
-	dupSingle := &state.PanelTab{Id: 2, Kind: "test-singleton-plugin"}
-	a.Panels.PanelTabs = []*state.PanelTab{dupSingle}
-	pwSingle := &state.PanelPopoutWindow{
-		Id:             1,
-		OwnerSessionID: "s1",
-		Tab:            popSingle,
-		Win:            &stubPanelPopoutWin{},
-	}
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pwSingle}
-
-	DockPanelWindow(a, h, pwSingle)
-	if len(a.Panels.PanelTabs) != 1 || a.Panels.PanelTabs[0].Id != 1 {
-		t.Fatalf("非多实例插件面板停靠后应去重仅保留收回标签：got=%+v", a.Panels.PanelTabs)
-	}
-	if len(cleaned) != 1 || cleaned[0] != 2 {
-		t.Fatalf("非多实例插件面板停靠去重时应清理旧重复标签 Id=2：cleaned=%v", cleaned)
-	}
-
-	// 2. Multiple == true：主窗已存在 existingMulti(Id=20)，停靠 popMulti(Id=10) 必须保留两者。
-	cleaned = nil
-	popMulti := &state.PanelTab{Id: 10, Kind: "test-multi-plugin"}
-	existingMulti := &state.PanelTab{Id: 20, Kind: "test-multi-plugin"}
-	a.Panels.PanelTabs = []*state.PanelTab{existingMulti}
-	pwMulti := &state.PanelPopoutWindow{
-		Id:             2,
-		OwnerSessionID: "s1",
-		Tab:            popMulti,
-		Win:            &stubPanelPopoutWin{},
-	}
-	a.Panels.PanelWindows = []*state.PanelPopoutWindow{pwMulti}
-
-	DockPanelWindow(a, h, pwMulti)
-	if len(a.Panels.PanelTabs) != 2 || len(cleaned) != 0 {
-		t.Fatalf("多实例插件面板停靠不应去重或清理已有标签：tabs=%d cleaned=%v", len(a.Panels.PanelTabs), cleaned)
-	}
-}
-
-type hookablePanelPopoutWin struct {
-	stubPanelPopoutWin
-	onClosed []func()
-}
-
-func (w *hookablePanelPopoutWin) OnClosed(fn func()) func() {
-	w.onClosed = append(w.onClosed, fn)
-	return func() {}
-}
-
-func (w *hookablePanelPopoutWin) Close() {
-	if w.closed {
-		return
-	}
-	w.closed = true
-	for _, fn := range w.onClosed {
-		fn()
-	}
-}
-
-func TestPanelCleanupLifecycleAcrossPopoutDockCloseAndDelete(t *testing.T) {
-	var cleaned []int
-	a := &state.App{
-		CurrentID: "s1",
-		RT:        &state.Runtime{},
-		Panels: state.PanelHostState{
-			PanelOpen:     true,
-			SessionPanels: map[string]*state.SessionPanelState{},
-		},
-	}
-	var wins []*hookablePanelPopoutWin
-	a.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
-		w := &hookablePanelPopoutWin{}
-		wins = append(wins, w)
-		return w
-	}
-	h := &Host{
-		WindowChromeHost: WindowChromeHost{
-			Bridge: &bridge.Host{
-				HasSkinStudioDialog:     func() bool { return false },
-				HasMainGitDialog:        func() bool { return false },
-				HasSettingsChildOverlay: func() bool { return false },
-			},
-		},
-		SessionPopoutHost: SessionPopoutHost{
-			OpenSession: func(string) {},
-		},
-		PanelPopoutMetaHost: PanelPopoutMetaHost{
-			CleanupPanelTab: func(tab *state.PanelTab) {
-				if tab != nil {
-					cleaned = append(cleaned, tab.Id)
-				}
-			},
-			PanelTabNeedsCloseConfirm: func(*state.PanelTab) bool { return false },
-		},
-	}
-
-	// 1. 弹出与停靠 Git 标签页保留原 tab.Id，不触发 CleanupPanelTab。
-	gitTab := &state.PanelTab{Id: 31, Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: "/repo"}}
-	a.Panels.PanelTabs = []*state.PanelTab{gitTab}
-	a.Panels.ActivePanelTabID = gitTab.Id
-	PopoutPanelTab(a, h, gitTab.Id)
-	if len(cleaned) != 0 || len(a.Panels.PanelWindows) != 1 {
-		t.Fatalf("弹出标签页不应触发 CleanupPanelTab：cleaned=%v windows=%d", cleaned, len(a.Panels.PanelWindows))
-	}
-	DockPanelWindow(a, h, a.Panels.PanelWindows[0])
-	if len(cleaned) != 0 || len(a.Panels.PanelTabs) != 1 || a.Panels.PanelTabs[0].Id != 31 {
-		t.Fatalf("停靠收回标签页不应触发 CleanupPanelTab：cleaned=%v tabs=%+v", cleaned, a.Panels.PanelTabs)
-	}
-
-	// 2. 再次弹出后由系统原生关闭窗口触发一次 CleanupPanelTab。
-	PopoutPanelTab(a, h, gitTab.Id)
-	wins[len(wins)-1].Close()
-	if len(cleaned) != 1 || cleaned[0] != 31 {
-		t.Fatalf("弹出窗原生关闭应触发一次 CleanupPanelTab(31)，got=%v", cleaned)
-	}
-
-	// 3. 程序主动 ClosePanelWindow(cleanup=true) 即便连带触发 OnClosed 也只清理一次。
-	cleaned = nil
-	gitTab2 := &state.PanelTab{Id: 32, Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: "/repo"}}
-	a.Panels.PanelTabs = []*state.PanelTab{gitTab2}
-	PopoutPanelTab(a, h, gitTab2.Id)
-	ClosePanelWindow(a, h, a.Panels.PanelWindows[0], true)
-	if len(cleaned) != 1 || cleaned[0] != 32 {
-		t.Fatalf("ClosePanelWindow(cleanup=true) 应只触发一次 CleanupPanelTab(32)，got=%v", cleaned)
-	}
-
-	// 4. 删除当前会话时，即便 PanelTabs 尚未同步进 SessionPanels，也能清理全部标签且不重复。
-	cleaned = nil
-	liveTab := &state.PanelTab{Id: 33, Kind: state.PanelGit, Git: &state.GitPanelState{Cwd: "/repo"}}
-	a.Panels.PanelTabs = []*state.PanelTab{liveTab}
-	CleanupSessionPanels(a, h, "s1")
-	if len(cleaned) != 1 || cleaned[0] != 33 {
-		t.Fatalf("CleanupSessionPanels 应清理当前会话未回写标签 33，got=%v", cleaned)
-	}
-}
-
-type stubWindowPanelRefresher struct {
-	rebindDirs   []string
-	gitCwds      []string
-	previewPaths []string
-}
-
-func (s *stubWindowPanelRefresher) RebindFilesPanel(_ *state.FilesPanelState, cwd string, _ []string, _ bool) {
-	s.rebindDirs = append(s.rebindDirs, cwd)
-}
-
-func (s *stubWindowPanelRefresher) RefreshGitPanel(st *state.GitPanelState) {
-	if st != nil {
-		s.gitCwds = append(s.gitCwds, st.Cwd)
-	}
-}
-
-func (s *stubWindowPanelRefresher) RefreshPreviewIfChanged(st *state.PreviewPanelState) {
-	if st != nil {
-		s.previewPaths = append(s.previewPaths, st.Path)
-	}
-}
-
-var _ state.PanelRefresher = (*stubWindowPanelRefresher)(nil)
-
-func TestPanelPopoutAndRestoreUsePanelRefresher(t *testing.T) {
-	repoDir := t.TempDir()
-	previewPath := filepath.Join(repoDir, "doc.md")
-	rt := state.NewRuntime(state.RuntimeOptions{
-		Dispatch: func(fn func()) {
-			if fn != nil {
-				fn()
-			}
-		},
-	})
-	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
-
-	a := &state.App{
-		CurrentID: "s-ref",
-		RT:        rt,
-		Prefs: state.Preferences{
-			PanelSessions: map[string]state.SavedPanelState{
-				"s-ref": {
-					Open: true,
-					Tabs: []state.SavedPanelTab{
-						{Kind: string(state.PanelFiles), Dir: repoDir},
-						{Kind: string(state.PanelGit), Dir: repoDir},
-					},
-				},
-			},
-		},
-	}
-
-	// Panels 为 nil 时恢复面板与弹出窗获焦均不得 panic。
-	RestoreSessionPanelState(a, &Host{}, "s-ref")
-	a.Panels.SessionPanels = map[string]*state.SessionPanelState{}
-
-	refresher := &stubWindowPanelRefresher{}
-	h := &Host{
-		PanelPopoutContentHost: PanelPopoutContentHost{
-			Panels: refresher,
-		},
-	}
-	RestoreSessionPanelState(a, h, "s-ref")
-	if len(refresher.rebindDirs) != 1 || refresher.rebindDirs[0] != repoDir {
-		t.Fatalf("恢复文件面板应调用 Panels.RebindFilesPanel，got=%v", refresher.rebindDirs)
-	}
-	if len(refresher.gitCwds) != 1 || refresher.gitCwds[0] != repoDir {
-		t.Fatalf("恢复 Git 面板应调用 Panels.RefreshGitPanel，got=%v", refresher.gitCwds)
-	}
-
-	win := &racePopoutWin{}
-	pw := &state.PanelPopoutWindow{
-		Id:             9,
-		OwnerSessionID: "s-ref",
-		Tab: &state.PanelTab{
-			Id:      99,
-			Kind:    state.PanelPreview,
-			Preview: &state.PreviewPanelState{Path: previewPath},
-		},
-		Win: win,
-	}
-	newView(a, &Host{}).attachPanelPopoutFocus(pw, win)
-	win.SetFocused(true)
-
-	win2 := &racePopoutWin{}
-	pw.Win = win2
-	newView(a, h).attachPanelPopoutFocus(pw, win2)
-	win2.SetFocused(true)
-	if len(refresher.previewPaths) != 1 || refresher.previewPaths[0] != previewPath {
-		t.Fatalf("预览弹出窗获焦应调用 Panels.RefreshPreviewIfChanged，got=%v", refresher.previewPaths)
-	}
-}
-
 func TestSessionPopoutReopenLateOnClosedDoesNotKillNewWindowScope(t *testing.T) {
 	var queued []func()
 	rt := state.NewRuntime(state.RuntimeOptions{
@@ -453,11 +342,9 @@ func TestSessionPopoutReopenLateOnClosedDoesNotKillNewWindowScope(t *testing.T) 
 
 	var wins []*hookablePanelPopoutWin
 	a := &state.App{
-		CurrentID: "s-main",
-		RT:        rt,
-		Panels: state.PanelHostState{
-			SessionWindows: map[string]*state.SessionPopoutWindow{},
-		},
+		CurrentID:      "s-main",
+		RT:             rt,
+		SessionWindows: map[string]*state.SessionPopoutWindow{},
 	}
 	a.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
 		w := &hookablePanelPopoutWin{}
@@ -474,7 +361,7 @@ func TestSessionPopoutReopenLateOnClosedDoesNotKillNewWindowScope(t *testing.T) 
 	const sid = "s-reopen"
 	winID := state.SessionWindowID(sid)
 	OpenSessionWindow(a, h, sid)
-	sw1 := a.Panels.SessionWindows[sid]
+	sw1 := a.SessionWindows[sid]
 	if sw1 == nil || sw1.Scope == nil {
 		t.Fatal("首次打开独立会话窗应创建 WindowScope")
 	}
@@ -482,7 +369,7 @@ func TestSessionPopoutReopenLateOnClosedDoesNotKillNewWindowScope(t *testing.T) 
 	// 同步关闭旧窗（其 OnClosed 投递到 queued 尚未执行），立即重开同会话新窗并在新窗打开 Cmd+K 与灯箱。
 	CloseSessionWindow(a, sid)
 	OpenSessionWindow(a, h, sid)
-	sw2 := a.Panels.SessionWindows[sid]
+	sw2 := a.SessionWindows[sid]
 	if sw2 == nil || sw2 == sw1 || sw2.Scope == nil || sw2.Scope == sw1.Scope {
 		t.Fatal("重开同会话独立窗应分配全新的 SessionPopoutWindow 与 WindowScope")
 	}
@@ -502,7 +389,7 @@ func TestSessionPopoutReopenLateOnClosedDoesNotKillNewWindowScope(t *testing.T) 
 	if !sw2.Scope.CmdK.Open || sw2.Scope.Lightbox.Active == nil {
 		t.Fatalf("旧窗晚到 OnClosed 不得误关新窗浮层或灯箱：cmdk=%v lb=%v", sw2.Scope.CmdK.Open, sw2.Scope.Lightbox.Active)
 	}
-	if a.Panels.SessionWindows[sid] != sw2 {
+	if a.SessionWindows[sid] != sw2 {
 		t.Fatal("旧窗晚到 OnClosed 不得删除新窗表项")
 	}
 }

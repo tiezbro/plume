@@ -299,6 +299,65 @@ class TestTwoTierImportRules(unittest.TestCase):
                 errs = ci.check_dependency_edge(src, dst)
                 self.assertTrue(errs, f"期望拒绝非法/越界边 {src} -> {dst}，但被放行")
 
+    def test_panel_frame_and_six_leaves_zero_mutual_imports(self):
+        frame_pkg = "plume/internal/app/panel/frame"
+        frame_subs = (
+            "plume/internal/app/panel/frame/startpane",
+            "plume/internal/app/panel/frame/diagnostics",
+        )
+        direct_leaves = (
+            "plume/internal/app/panel/terminal",
+            "plume/internal/app/panel/files",
+            "plume/internal/app/panel/preview",
+            "plume/internal/app/panel/git",
+            "plume/internal/app/panel/plan",
+        )
+        skinstudio_leaf = "plume/internal/app/panel/skinstudio"
+        all_six_leaves = (*direct_leaves, skinstudio_leaf)
+
+        # 1. panel/frame 可单向组合 5 个直连页签叶子及其 frame/* 子包；shell 可装配全部 6 叶子与 panel/frame。
+        for dst in (*direct_leaves, *frame_subs):
+            with self.subTest(frame_positive=f"{frame_pkg} -> {dst}"):
+                self.assertEqual(ci.check_dependency_edge(frame_pkg, dst), [])
+        for dst in (frame_pkg, *all_six_leaves):
+            with self.subTest(shell_positive=f"shell -> {dst}"):
+                self.assertEqual(ci.check_dependency_edge("plume/internal/app/shell", dst), [])
+
+        # 2. 六个叶子面板包彼此严格零互引（30 条有向边全拒）。
+        for src in all_six_leaves:
+            for dst in all_six_leaves:
+                if src == dst:
+                    continue
+                with self.subTest(leaf_cross=f"{src} -> {dst}"):
+                    errs = ci.check_dependency_edge(src, dst)
+                    self.assertTrue(errs, f"期望拒绝叶子面板横向互引 {src} -> {dst}")
+                    self.assertIn("禁止横向互引或反引框架", errs[0])
+
+        # 3. 六个叶子面板严禁反引 panel/frame 或 frame/*；frame/* 子包同样禁止反引框架、互引或直引叶子。
+        for leaf in all_six_leaves:
+            for dst in (frame_pkg, *frame_subs):
+                with self.subTest(leaf_reverse=f"{leaf} -> {dst}"):
+                    errs = ci.check_dependency_edge(leaf, dst)
+                    self.assertTrue(errs, f"期望拒绝叶子反引框架 {leaf} -> {dst}")
+                    self.assertIn("禁止横向互引或反引框架", errs[0])
+        for sub in frame_subs:
+            for dst in (frame_pkg, *all_six_leaves, *(s for s in frame_subs if s != sub)):
+                with self.subTest(sub_forbidden=f"{sub} -> {dst}"):
+                    errs = ci.check_dependency_edge(sub, dst)
+                    self.assertTrue(errs, f"期望拒绝 frame 子包越界边 {sub} -> {dst}")
+
+        # 4. 保持只降不升：panel/frame 未放宽直引 skinstudio（由 shell 经 LeafPanel 注入），且 panel 域禁横引其他业务域。
+        self.assertTrue(ci.check_dependency_edge(frame_pkg, skinstudio_leaf))
+        for src in (frame_pkg, *all_six_leaves):
+            for other_dom in (
+                "plume/internal/app/chat/composer",
+                "plume/internal/app/desktop/windows",
+                "plume/internal/app/settings/dialog",
+                "plume/internal/app/sidebar/rail",
+            ):
+                with self.subTest(domain_cross=f"{src} -> {other_dom}"):
+                    self.assertTrue(ci.check_dependency_edge(src, other_dom))
+
 
 class TestPerPlatformTransitiveChecks(unittest.TestCase):
     def test_clean_and_e2e_deps_reject_esbuild_on_any_platform(self):

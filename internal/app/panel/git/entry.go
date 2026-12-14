@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -16,6 +17,7 @@ import (
 	"plume/internal/app/state"
 	envview "plume/internal/app/state/environment"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -26,13 +28,18 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// Host 定义 Git 面板与环境卡片提交弹窗所需的最小跨大域回调契约。
+// Host 定义 Git 面板与环境卡片提交弹窗所需的最小跨大域回调契约，并按 tabID 自治持有私有运行态。
 type Host struct {
 	AppendComposerPrompt        func(prompt string)
+	ClosePanelAddMenu           func()
 	CreateAndSwitchGitBranch    func(cwd, target string)
 	CreateTurnModel             func(model state.ComposerModel) agent.Model
+	EnsureGitTab                func() (statewf.PanelTabRef, bool)
 	LoadBranchesFor             func(cwd string)
+	NotifyPopoutWindows         func()
+	OnPersistNeeded             func(tabID int)
 	OpenFilePreview             func(filePath string)
+	PanelBoundsWidth            func() float32
 	PlumeEditorTheme            func(p theme.Palette, bg s.Color) *editor.Theme
 	RefreshGitStatusFor         func(cwd string, force bool)
 	ResolveComposerModelPricing func(model state.ComposerModel) *llm.ModelPricing
@@ -46,39 +53,12 @@ type Host struct {
 	// fromPopout 指示触发来源是否为独立弹出面板窗，未注入回调时面板回退到 AppendComposerPrompt。
 	SendDiffCommentsToAgent func(sessionID, prompt string, fromPopout bool)
 	SwitchGitBranch         func(cwd, target string)
-	WindowSyncer            state.PanelWindowSyncer
+	VisibleTabIDs           func() []int
 
-	diffDrafts    map[string]*diffCommentDraft
-	changesCaches map[int]*gitChangesCache
-}
-
-// gitChangesCache 缓存单个 Git 标签页改动视图的派生列表/紧凑目录树与历史视图的提交图布局，按 tab.Id 归属 Host 生命周期。
-type gitChangesCache struct {
-	rev             int
-	count           int
-	cwd             string
-	stagedItems     []gitutil.DiffItem
-	stagedAdded     int
-	stagedRemoved   int
-	unstagedItems   []gitutil.DiffItem
-	unstagedAdded   int
-	unstagedRemoved int
-	stagedTree      *gitutil.TreeNode
-	unstagedTree    *gitutil.TreeNode
-
-	graphRev     int
-	graphCount   int
-	graphHeadSHA string
-	graphRows    []gitutil.GraphRow
-	graphWidths  []float32
-}
-
-// DisposeTabCache 释放指定 Git 标签页在 Host 中缓存的改动列表、目录树与提交图布局派生数据。
-func DisposeTabCache(h *Host, tabID int) {
-	if h == nil || h.changesCaches == nil {
-		return
-	}
-	delete(h.changesCaches, tabID)
+	tabs           map[int]*TabState
+	envCommit      *TabState
+	diffDrafts     map[string]*diffCommentDraft
+	nextLocalTabID int
 }
 
 func (h *Host) orEmpty() *Host {
@@ -88,75 +68,144 @@ func (h *Host) orEmpty() *Host {
 	return h
 }
 
+func (h *Host) tabState(tabID int) *TabState {
+	if h == nil || tabID <= 0 || h.tabs == nil {
+		return nil
+	}
+	return h.tabs[tabID]
+}
+
+func (h *Host) setTabState(tabID int, st *TabState) {
+	if h == nil || tabID <= 0 {
+		return
+	}
+	if st == nil {
+		delete(h.tabs, tabID)
+		return
+	}
+	if h.tabs == nil {
+		h.tabs = map[int]*TabState{}
+	}
+	h.tabs[tabID] = st
+}
+
+func (h *Host) ensureTabState(ref statewf.PanelTabRef) *TabState {
+	if h == nil || ref.ID <= 0 {
+		return nil
+	}
+	if st := h.tabState(ref.ID); st != nil {
+		if norm := ref.Owner.Normalized(); norm != (statewf.PanelOwnerKey{}) {
+			st.Owner = norm
+		}
+		st.EnsureMaps()
+		return st
+	}
+	st := &TabState{Owner: ref.Owner.Normalized()}
+	st.EnsureMaps()
+	h.setTabState(ref.ID, st)
+	return st
+}
+
+func (h *Host) allocLocalTabID() int {
+	h.nextLocalTabID++
+	for h.tabs != nil && h.tabs[h.nextLocalTabID] != nil {
+		h.nextLocalTabID++
+	}
+	return h.nextLocalTabID
+}
+
+func (h *Host) sortedTabIDs() []int {
+	if h == nil || len(h.tabs) == 0 {
+		return nil
+	}
+	ids := make([]int, 0, len(h.tabs))
+	for id := range h.tabs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 type view struct {
-	rt                 *state.Runtime
-	signals            *kit.UISignals
-	prefs              *state.Preferences
-	panels             *state.PanelHostState
-	workspace          *state.WorkspaceUIState
-	mainWin            *state.WindowScope
-	host               *Host
-	currentID          func() string
-	currentWindow      func() *state.WindowScope
-	currentProject     func() *project.Project
-	currentSessionCWD  func() string
-	activeModel        func() (state.ComposerModel, bool)
-	models             func() []state.ComposerModel
-	closePanelAddMenu  func()
-	dropActiveStartTab func()
-	findPanelTabByKind func(state.PanelTabKind) *state.PanelTab
-	findSession        func(string) (session.Summary, bool)
-	insertPanelTab     func(*state.PanelTab)
-	pushToast          func(ui.Toast)
-	reduceMotion       func() bool
-	resolvedCodeFont   func() string
-	savePreferences    func()
+	rt                *state.Runtime
+	signals           *kit.UISignals
+	prefs             *state.Preferences
+	workspace         *state.WorkspaceUIState
+	mainWin           *state.WindowScope
+	host              *Host
+	currentID         func() string
+	currentWindow     func() *state.WindowScope
+	currentProject    func() *project.Project
+	currentSessionCWD func() string
+	sessionCWD        func(string) string
+	activeModel       func() (state.ComposerModel, bool)
+	models            func() []state.ComposerModel
+	findSession       func(string) (session.Summary, bool)
+	pushToast         func(ui.Toast)
+	reduceMotion      func() bool
+	resolvedCodeFont  func() string
+	savePreferences   func()
 }
 
 func newView(a *state.App, h *Host) *view {
 	if a == nil {
-		return &view{host: h.orEmpty()}
+		return &view{
+			signals:           &kit.UISignals{},
+			prefs:             &state.Preferences{},
+			workspace:         &state.WorkspaceUIState{},
+			host:              h.orEmpty(),
+			currentID:         func() string { return "" },
+			currentWindow:     func() *state.WindowScope { return nil },
+			currentProject:    func() *project.Project { return nil },
+			currentSessionCWD: func() string { return "" },
+			sessionCWD:        func(string) string { return "" },
+			activeModel:       func() (state.ComposerModel, bool) { return state.ComposerModel{}, false },
+			models:            func() []state.ComposerModel { return nil },
+			findSession:       func(string) (session.Summary, bool) { return session.Summary{}, false },
+			pushToast:         func(ui.Toast) {},
+			reduceMotion:      func() bool { return false },
+			resolvedCodeFont:  func() string { return "" },
+			savePreferences:   func() {},
+		}
 	}
 	return &view{
-		rt:                 a.RT,
-		signals:            &a.Signals,
-		prefs:              &a.Prefs,
-		panels:             &a.Panels,
-		workspace:          &a.Workspace,
-		mainWin:            a.MainWindow(),
-		host:               h.orEmpty(),
-		currentID:          func() string { return a.CurrentID },
-		currentWindow:      a.CurrentWindow,
-		currentProject:     a.CurrentProject,
-		currentSessionCWD:  a.CurrentSessionCWD,
-		activeModel:        a.ActiveModel,
-		models:             func() []state.ComposerModel { return a.Models },
-		closePanelAddMenu:  a.ClosePanelAddMenu,
-		dropActiveStartTab: a.DropActiveStartTab,
-		findPanelTabByKind: a.FindPanelTabByKind,
-		findSession:        a.FindSession,
-		insertPanelTab:     a.InsertPanelTab,
-		pushToast:          a.PushToast,
-		reduceMotion:       a.ReduceMotion,
-		resolvedCodeFont:   a.ResolvedCodeFont,
-		savePreferences:    a.SavePreferences,
+		rt:                a.RT,
+		signals:           &a.Signals,
+		prefs:             &a.Prefs,
+		workspace:         &a.Workspace,
+		mainWin:           a.MainWindow(),
+		host:              h.orEmpty(),
+		currentID:         func() string { return a.CurrentID },
+		currentWindow:     a.CurrentWindow,
+		currentProject:    a.CurrentProject,
+		currentSessionCWD: a.CurrentSessionCWD,
+		sessionCWD:        a.SessionCWD,
+		activeModel:       a.ActiveModel,
+		models:            func() []state.ComposerModel { return a.Models },
+		findSession:       a.FindSession,
+		pushToast:         a.PushToast,
+		reduceMotion:      a.ReduceMotion,
+		resolvedCodeFont:  a.ResolvedCodeFont,
+		savePreferences:   a.SavePreferences,
 	}
 }
 
-func (a *view) changesCacheFor(tab *state.PanelTab) *gitChangesCache {
-	// 因为 tab.Id <= 0（如未分配 ID 的临时渲染）共用键 0 会互相覆盖并造成残留，所以改用局部临时缓存不写入 map。
-	if a.host == nil || tab == nil || tab.Id <= 0 {
-		return &gitChangesCache{}
+func (a *view) closePanelAddMenu() {
+	if a != nil && a.host != nil && a.host.ClosePanelAddMenu != nil {
+		a.host.ClosePanelAddMenu()
 	}
-	if a.host.changesCaches == nil {
-		a.host.changesCaches = map[int]*gitChangesCache{}
+}
+
+func (a *view) notifyPopoutWindows() {
+	if a != nil && a.host != nil && a.host.NotifyPopoutWindows != nil {
+		a.host.NotifyPopoutWindows()
 	}
-	if cache, ok := a.host.changesCaches[tab.Id]; ok && cache != nil {
-		return cache
+}
+
+func (a *view) notifyPersistNeeded(tabID int) {
+	if a != nil && a.host != nil && a.host.OnPersistNeeded != nil && tabID > 0 {
+		a.host.OnPersistNeeded(tabID)
 	}
-	cache := &gitChangesCache{}
-	a.host.changesCaches[tab.Id] = cache
-	return cache
 }
 
 // watchRev 构造先订阅修订信号再读取派生值的响应式闭包，消除面板各视图重复的修订订阅样板。
@@ -167,7 +216,7 @@ func watchRev[T any](sig ui.Reader[uint64], read func() T) func() T {
 	}
 }
 
-func (a *view) gitBusyReader(st *state.GitPanelState) func() bool {
+func (a *view) gitBusyReader(st *TabState) func() bool {
 	return watchRev(a.signals.Signal(kit.DomainPanel), func() bool {
 		return st.Busy
 	})
@@ -193,18 +242,13 @@ func BuildEnvCommitDialogOverlay(a *state.App, h *Host) {
 }
 
 // BuildGitPane 渲染右侧面板 Git 标签页（含改动/历史/分支三视图与对应弹窗浮层）。
-func BuildGitPane(a *state.App, h *Host, tab *state.PanelTab) {
-	newView(a, h).buildGitPane(tab)
+func BuildGitPane(a *state.App, h *Host, ref statewf.PanelTabRef) {
+	newView(a, h).buildGitPane(ref)
 }
 
 // GitSmallPillButton 保留给审批条等已有调用方复用的紧凑卡片按钮。
 func GitSmallPillButton(a *state.App, key, label string, disabled bool, onClick func()) {
 	newView(a, nil).gitSmallPillButton(key, label, disabled, onClick)
-}
-
-// HasMainGitDialog 报告主窗口 Git 面板或环境卡片提交弹窗是否存在打开的模态框。
-func HasMainGitDialog(a *state.App) bool {
-	return newView(a, nil).hasMainGitDialog()
 }
 
 // OpenGitPanel 打开当前会话工作区的 Git 面板。
@@ -238,12 +282,12 @@ func SyncAfterEnvOrPanelGitMutation(a *state.App, h *Host, cwd string) {
 }
 
 // RefreshGitPanel 触发 Git 面板状态与子仓/工作树信息的异步刷新。
-func RefreshGitPanel(a *state.App, h *Host, st *state.GitPanelState) {
+func RefreshGitPanel(a *state.App, h *Host, st *TabState) {
 	newView(a, h).refreshGitPanel(st)
 }
 
 // ToggleGitChangeFile 展开或折叠单个改动文件并按需异步加载 Diff。
-func ToggleGitChangeFile(a *state.App, h *Host, st *state.GitPanelState, ch gitutil.FileChange, staged bool) {
+func ToggleGitChangeFile(a *state.App, h *Host, st *TabState, ch gitutil.FileChange, staged bool) {
 	newView(a, h).toggleGitChangeFile(st, ch, staged)
 }
 
@@ -373,16 +417,46 @@ func (a *view) setDiffDraftFor(repoRoot string, d *diffCommentDraft) {
 	a.host.diffDrafts[repoRoot] = d
 }
 
-func (a *view) clearDiffDraftForState(st *state.GitPanelState) {
+func (a *view) clearDiffDraftIfUnused(st *TabState) {
 	if st == nil || a.host == nil || len(a.host.diffDrafts) == 0 {
 		return
 	}
-	if root := filepath.Clean(strings.TrimSpace(st.Status.Root)); root != "" && root != "." {
-		delete(a.host.diffDrafts, root)
+	deleteIfUnused := func(raw string) {
+		key := filepath.Clean(strings.TrimSpace(raw))
+		if key == "" || key == "." {
+			return
+		}
+		if a.hasLiveTabUsingGitPath(key, st) {
+			return
+		}
+		delete(a.host.diffDrafts, key)
 	}
-	if cwd := filepath.Clean(strings.TrimSpace(st.Cwd)); cwd != "" && cwd != "." {
-		delete(a.host.diffDrafts, cwd)
+	deleteIfUnused(st.Status.Root)
+	deleteIfUnused(st.Cwd)
+}
+
+func (a *view) hasLiveTabUsingGitPath(cleanPath string, exclude *TabState) bool {
+	if a.host == nil || cleanPath == "" {
+		return false
 	}
+	matches := func(other *TabState) bool {
+		if other == nil || other == exclude || other.disposed {
+			return false
+		}
+		if r := filepath.Clean(strings.TrimSpace(other.Status.Root)); r != "" && r != "." && r == cleanPath {
+			return true
+		}
+		if c := filepath.Clean(strings.TrimSpace(other.Cwd)); c != "" && c != "." && c == cleanPath {
+			return true
+		}
+		return false
+	}
+	for _, other := range a.host.tabs {
+		if matches(other) {
+			return true
+		}
+	}
+	return matches(a.host.envCommit)
 }
 
 func splitDiffTextLines(text string) []string {
@@ -396,7 +470,7 @@ func splitDiffTextLines(text string) []string {
 	return lines
 }
 
-func buildDiffCommentExcerpt(entry *state.GitDiffEntry, side diffstream.CommentSide, start1, end1 int) (anchorText string, excerpt []string) {
+func buildDiffCommentExcerpt(entry *DiffEntry, side diffstream.CommentSide, start1, end1 int) (anchorText string, excerpt []string) {
 	if entry == nil {
 		return "", nil
 	}
@@ -432,7 +506,7 @@ func toEditorSide(side diffstream.CommentSide) editor.DiffSide {
 	return editor.DiffNew
 }
 
-func (a *view) wireGitDiffComments(tabID int, st *state.GitPanelState, item gitutil.DiffItem, entry *state.GitDiffEntry, ds *editor.DiffState) {
+func (a *view) wireGitDiffComments(tabID int, st *TabState, item gitutil.DiffItem, entry *DiffEntry, ds *editor.DiffState) {
 	if ds == nil {
 		return
 	}

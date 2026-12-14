@@ -2,10 +2,12 @@
 package frame_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 
@@ -14,6 +16,7 @@ import (
 	panelpreview "plume/internal/app/panel/preview"
 	panelterminal "plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
@@ -41,12 +44,6 @@ func TestTerminalProcessTitleLinksAndCloseConfirm(t *testing.T) {
 		}
 	}
 
-	m := locales.In("zh-Hans")
-	tab := &state.PanelTab{Id: 7, Kind: state.PanelTerminal, Number: 1, Title: "node — ~/repo"}
-	if got := panelterminal.TerminalTabDisplayLabel(tab, m); !strings.Contains(got, "node") {
-		t.Fatalf("运行中终端标签应展示前台程序名，got=%q", got)
-	}
-
 	// 验证 splitPathAndLine（含 Windows 盘符与 :line:col）。
 	p1, l1 := panelterminal.SplitPathAndLine("src/app.go:42:10")
 	if p1 != "src/app.go" || l1 != 42 {
@@ -60,23 +57,34 @@ func TestTerminalProcessTitleLinksAndCloseConfirm(t *testing.T) {
 	// 验证路径解析（拒 ../、拒目录、支持主目录和额外源目录、无会话无 CWD 拒裸链）。
 	mainDir := t.TempDir()
 	extraDir := t.TempDir()
+	dataDir := t.TempDir()
+	uiQueue := make(chan func(), 64)
+	rt := state.NewRuntime(state.RuntimeOptions{
+		DataDir:  dataDir,
+		Dispatch: func(fn func()) { uiQueue <- fn },
+	})
+	t.Cleanup(func() { rt.Close(time.Second, nil, nil) })
+
 	a := &state.App{
-		RT: &state.Runtime{},
-		Panels: state.PanelHostState{
-			NewTerminal: func(opts terminal.Options) (*terminal.Terminal, error) {
-				opts.Command = []string{"/bin/sh"}
-				opts.Dir = mainDir
-				opts.ShellIntegration = false
-				return terminal.New(opts)
-			},
+		DataDir: dataDir,
+		RT:      rt,
+	}
+	termHost := &panelterminal.Host{
+		NewTerminal: func(opts terminal.Options) (*terminal.Terminal, error) {
+			// 通过真实 OSC 0 序列上报前台进程标题并保持运行，验证 PTY OnTitle -> TabDisplayLabel -> NeedsCloseConfirm 全链路。
+			opts.Command = []string{"/bin/sh", "-c", "printf '\\033]0;node — ~/repo\\007'; exec sleep 30"}
+			opts.Dir = mainDir
+			opts.ShellIntegration = false
+			return terminal.New(opts)
 		},
 	}
-	termHost := &panelterminal.Host{WindowSyncer: nopWindowSyncer{}}
 	frameHost := &panelframe.Host{
-		Terminal:                           termHost,
-		SyncCurrentSessionPanelPersistence: func() {},
+		Terminal: termHost,
+		Git:      &panelgit.Host{},
+		Preview:  &panelpreview.Host{},
 	}
-	t.Cleanup(func() { panelframe.CloseAllTerminals(a, frameHost) })
+	ctrl := panelframe.NewController(a, frameHost)
+	t.Cleanup(func() { panelframe.CloseAll(a, frameHost) })
 
 	mainFile := filepath.Join(mainDir, "hello.go")
 	extraFile := filepath.Join(extraDir, "sub", "extra.go")
@@ -93,61 +101,68 @@ func TestTerminalProcessTitleLinksAndCloseConfirm(t *testing.T) {
 	// 无会话且无工作目录时不解析裸路径。
 	a.CurrentID = ""
 	a.Prefs.SelectedProjectID = ""
-	if panelterminal.HandleTerminalOpenLink(a, termHost, tab, "hello.go:3") {
+	if panelterminal.HandleTerminalOpenLink(a, termHost, 999, "hello.go:3") {
 		t.Fatal("无会话且无工作目录时不应解析裸路径")
 	}
 
 	proj := project.Project{ID: "p1", Name: "P1", Path: mainDir, Folders: []string{mainDir, extraDir}}
 	a.Projects = []project.Project{proj}
 	a.Prefs.SelectedProjectID = proj.ID
-	tab.Dir = mainDir
 
-	if _, _, ok := panelterminal.ResolveTerminalFileLink(a, tab, "../escape.go:1"); ok {
+	// 运行中终端经 Controller.Open 启动后，等待真实 PTY 上报 OSC 标题，再验证展示文案、链接解析与关闭确认。
+	m := locales.In("zh-Hans")
+	blob, _ := json.Marshal(struct {
+		Dir string `json:"dir"`
+	}{Dir: mainDir})
+	realRef, ok := ctrl.Open(panelframe.OpenRequest{
+		Kind:           state.PanelTerminal,
+		RestoreVersion: statewf.PanelRestoreVersionV1,
+		InitialBlob:    blob,
+		OpenPanel:      true,
+	})
+	if !ok || !realRef.Valid() {
+		t.Fatalf("打开终端标签失败：ref=%+v ok=%v", realRef, ok)
+	}
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(panelterminal.TabDisplayLabel(termHost, realRef.ID, m), "node") {
+		select {
+		case fn := <-uiQueue:
+			fn()
+		case <-deadline:
+			t.Fatalf("等待终端 PTY OSC 标题上报超时，当前展示标签=%q", panelterminal.TabDisplayLabel(termHost, realRef.ID, m))
+		}
+	}
+
+	if _, _, ok := panelterminal.ResolveTerminalFileLink(a, termHost, realRef.ID, "../escape.go:1"); ok {
 		t.Fatal("应拒绝 ../ 开头的逃逸路径")
 	}
-	if _, _, ok := panelterminal.ResolveTerminalFileLink(a, tab, "sub"); ok {
+	if _, _, ok := panelterminal.ResolveTerminalFileLink(a, termHost, realRef.ID, "sub"); ok {
 		t.Fatal("应拒绝目录路径")
 	}
-	gotPath, gotLine, ok := panelterminal.ResolveTerminalFileLink(a, tab, "sub/extra.go:9:2")
+	gotPath, gotLine, ok := panelterminal.ResolveTerminalFileLink(a, termHost, realRef.ID, "sub/extra.go:9:2")
 	if !ok || gotPath != extraFile || gotLine != 9 {
 		t.Fatalf("应解析额外源目录文件与行号：ok=%v path=%q line=%d", ok, gotPath, gotLine)
 	}
 
-	// 运行中终端关闭触发确认框而不直接关闭。
-	a.Panels.PanelOpen = true
-	realTab := panelframe.NewTerminalTab(a, frameHost)
-	realTab.Title = "node — ~/repo"
-	a.Panels.ActivePanelTabID = realTab.Id
-	if got := panelterminal.TerminalTabDisplayLabel(realTab, m); !strings.Contains(got, "node") {
-		t.Fatalf("运行中终端标签应展示前台程序名，got=%q", got)
-	}
-	panelframe.ClosePanelTab(a, frameHost, realTab.Id)
-	if a.MainWindow().Confirms.TerminalClose == nil || a.MainWindow().Confirms.TerminalClose.TabID != realTab.Id {
+	panelframe.ClosePanelTab(a, frameHost, realRef.ID)
+	if a.MainWindow().Confirms.TerminalClose == nil || a.MainWindow().Confirms.TerminalClose.TabID != realRef.ID {
 		t.Fatalf("运行中终端关闭应弹出确认框，got=%+v", a.MainWindow().Confirms.TerminalClose)
 	}
-	if len(a.Panels.PanelTabs) != 1 {
-		t.Fatalf("确认前不应直接移除终端标签，got=%d", len(a.Panels.PanelTabs))
+	if snap := ctrl.LayoutSnapshot(""); len(snap.Tabs) != 1 {
+		t.Fatalf("确认前不应直接移除终端标签，got=%d", len(snap.Tabs))
 	}
-	panelframe.ForceClosePanelTab(a, frameHost, realTab.Id)
-	if len(a.Panels.PanelTabs) != 0 {
-		t.Fatalf("forceClosePanelTab 应直接移除标签，got=%d", len(a.Panels.PanelTabs))
+	panelframe.ForceClosePanelTab(a, frameHost, realRef.ID)
+	if snap := ctrl.LayoutSnapshot(""); len(snap.Tabs) != 0 {
+		t.Fatalf("ForceClosePanelTab 应直接移除标签，got=%d", len(snap.Tabs))
 	}
 
-	// 验证 CleanupPanelTab 新签名在传入 Git/Preview Host 与 nil Host 时均安全执行。
-	gitTab := &state.PanelTab{Id: 9, Kind: state.PanelGit, Git: &state.GitPanelState{}}
-	frameHost.Git = &panelgit.Host{}
-	panelframe.CleanupPanelTab(a, frameHost, gitTab)
-	panelframe.CleanupPanelTab(a, nil, gitTab)
-
-	frameHost.Preview = &panelpreview.Host{}
-	prevTab := &state.PanelTab{
-		Id:      10,
-		Kind:    state.PanelPreview,
-		Preview: &state.PreviewPanelState{DocMemoryID: "doc-10", DocMemoryBytes: []byte("payload")},
+	// 验证打开 Git 与文件预览后 CloseAll 安全释放所有叶子运行态并收起空面板。
+	if _, ok := ctrl.Open(panelframe.OpenRequest{Kind: state.PanelGit, OpenPanel: true}); !ok {
+		t.Fatal("打开 Git 标签失败")
 	}
-	panelframe.CleanupPanelTab(a, frameHost, prevTab)
-	if prevTab.Preview.DocMemoryBytes != nil {
-		t.Fatal("CleanupPanelTab(PanelPreview) 应清理预览媒体与内存字节并释放 Host.docStates")
+	panelpreview.OpenFilePreview(a, frameHost.Preview, mainFile)
+	panelframe.CloseAll(a, frameHost)
+	if snap := ctrl.LayoutSnapshot(""); len(snap.Tabs) != 0 || ctrl.IsPanelOpen() {
+		t.Fatalf("CloseAll 后应清空全部标签并关闭面板：tabs=%d open=%v", len(snap.Tabs), ctrl.IsPanelOpen())
 	}
-	panelframe.CleanupPanelTab(a, nil, prevTab)
 }

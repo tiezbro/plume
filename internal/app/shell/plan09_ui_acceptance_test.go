@@ -565,10 +565,7 @@ func TestPlan09ResizeZeroGitTraversalAndZeroDiskIO(t *testing.T) {
 	}
 	h.app.CurrentID = activeSID
 	h.app.SidebarOpen = true
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 1, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 1
-	h.app.Panels.NextPanelTabID = 1
+	h.setPanelOpen(true)
 	h.app.Signals.Notify()
 	h.settle()
 

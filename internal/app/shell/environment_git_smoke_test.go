@@ -172,22 +172,23 @@ func TestEnvironmentGitNoModelFallbackCommitDialog(t *testing.T) {
 	h.settle()
 
 	m := locales.In("zh-Hans")
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatalf("测试前提右侧 Git 面板应保持关闭")
 	}
 	if err := h.tester.Click(m.GitCommit()); err != nil {
 		t.Fatalf("点击环境卡片主按钮「提交」失败: %v", err)
 	}
 	h.applyUntil("等待回退打开独立提交弹窗", func() bool {
-		return h.app.Workspace.EnvCommitState != nil && h.app.Workspace.EnvCommitState.CommitDialogOpen &&
+		st := panelgit.EnvCommitState(&h.app.panels.git)
+		return st != nil && st.CommitDialogOpen &&
 			h.app.MainWindow().EnvCard.GitWork.ProgressLabel == ""
 	})
 	h.settle()
 
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatalf("环境卡片独立提交弹窗不得强制打开右侧 Git 面板")
 	}
-	if !panelgit.HasMainGitDialog(&h.app.App) || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
+	if !panelgit.HasMainGitDialog(&h.app.panels.git, h.app.panelCtrl.MainTabIDsByKind(state.PanelGit)) || !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
 		t.Fatalf("独立提交弹窗打开时 hasMainGitDialog 与 hasModalBackdropOpen 应为 true")
 	}
 	if !h.tester.HasText(m.EnvGitGenerateFailed()) {
@@ -198,7 +199,7 @@ func TestEnvironmentGitNoModelFallbackCommitDialog(t *testing.T) {
 	}
 
 	const manualMsg = "feat: manual fallback commit"
-	h.app.Workspace.EnvCommitState.CommitMsg = manualMsg
+	panelgit.EnvCommitState(&h.app.panels.git).CommitMsg = manualMsg
 	h.app.Signals.Notify()
 	h.settle()
 
@@ -209,7 +210,8 @@ func TestEnvironmentGitNoModelFallbackCommitDialog(t *testing.T) {
 	}
 	h.tester.ClickAt(ui.Point{X: cancelRect.X + cancelRect.W + 24, Y: cancelRect.Y + cancelRect.H/2})
 	h.applyUntil("等待手动提交完成且工作区变干净", func() bool {
-		return !h.app.Workspace.EnvCommitState.CommitDialogOpen &&
+		st := panelgit.EnvCommitState(&h.app.panels.git)
+		return (st == nil || !st.CommitDialogOpen) &&
 			!h.app.Workspace.GitStatusBusy && h.app.Workspace.GitStatus != nil && len(h.app.Workspace.GitStatus.Changes) == 0
 	})
 	h.settle()

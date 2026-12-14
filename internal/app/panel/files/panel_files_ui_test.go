@@ -11,6 +11,7 @@ import (
 
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 )
 
@@ -42,37 +43,45 @@ func TestFilesPaneTreeCreateRenameConfirmAndPreviewTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	subNode := &state.FileTreeNode{
+	subNode := &FileTreeNode{
 		Name:   "pkg",
 		Path:   subDir,
 		IsDir:  true,
 		Open:   false,
 		Loaded: true,
-		Children: []*state.FileTreeNode{
+		Children: []*FileTreeNode{
 			{Name: "util.go", Path: subFile, IsDir: false},
 		},
 	}
-	rootNode := &state.FileTreeNode{
+	rootNode := &FileTreeNode{
 		Name:   filepath.Base(root),
 		Path:   root,
 		IsDir:  true,
 		Open:   true,
 		Loaded: true,
-		Children: []*state.FileTreeNode{
+		Children: []*FileTreeNode{
 			subNode,
 			{Name: "main.go", Path: mainFile, IsDir: false},
 		},
 	}
-	st := &state.FilesPanelState{
+	st := &TabState{
+		ID:       1,
 		RootPath: root,
-		Roots:    []*state.FileTreeNode{rootNode},
+		Roots:    []*FileTreeNode{rootNode},
+		Visible:  true,
 	}
-	tab := &state.PanelTab{Id: 1, Kind: state.PanelFiles, Files: st}
+	ref := statewf.PanelTabRef{
+		ID:    1,
+		Kind:  "files",
+		Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID},
+	}
 
 	var openedPath, pickedPath string
 	a := &state.App{}
 	h := &Host{
 		OpenFilePreview: func(fp string) { openedPath = fp },
+		tabs:            map[int]*TabState{1: st},
+		previewTrees:    map[string]*TabState{"prev-1": st},
 	}
 	p := kit.PlumePalette(false, s.Hex("#3b82f6"), 0.5)
 	p.Reduced = true
@@ -81,10 +90,10 @@ func TestFilesPaneTreeCreateRenameConfirmAndPreviewTree(t *testing.T) {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(320), s.Height(s.Fill)).Children(func() {
-				BuildFilesPane(a, h, tab)
+				BuildFilesPane(a, h, ref)
 			})
 			ui.Column().Style(s.Width(280), s.Height(s.Fill)).Children(func() {
-				BuildPreviewFileTree(a, h, "prev-tree", st, mainFile, func(path string) { pickedPath = path })
+				BuildPreviewFileTree(a, h, "prev-tree", "prev-1", mainFile, func(path string) { pickedPath = path })
 			})
 		})
 		BuildFilesConfirmDialogs(a, h)
@@ -140,8 +149,14 @@ func TestFilesPaneTreeCreateRenameConfirmAndPreviewTree(t *testing.T) {
 		t.Fatalf("内联重命名回车后应生成 app.go: %v", err)
 	}
 
-	// 4. 弹出永久删除确认框并点击确认删除刚创建的 hello.txt。
+	// 4. 弹出永久删除确认框（不依赖 FileDeleteConfirmState.St）并点击确认删除刚创建的 hello.txt。
 	RequestPermanentDeleteFiles(a, h, st, []string{createdFile})
+	if dc := a.MainWindow().Confirms.FileDelete; dc == nil || len(dc.Paths) != 1 {
+		t.Fatalf("FileDelete 确认框状态异常：%+v", dc)
+	}
+	if h.confirmDeleteTabs[state.MainWindowID] != 1 {
+		t.Fatalf("Host 应按 windowID 记录待删除确认 tabID=1，got=%d", h.confirmDeleteTabs[state.MainWindowID])
+	}
 	tt.Frame()
 	if err := tt.Click(m.FilesDeletePermanentLabel()); err != nil {
 		t.Fatalf("点击永久删除确认按钮失败: %v", err)

@@ -170,7 +170,7 @@ func TestPanelExpandSmoothReflowWithoutFreezing(t *testing.T) {
 				closedListW, settledOpenW)
 
 			// 收起后应完整回到原宽度。
-			h.app.Panels.PanelOpen = false
+			h.setPanelOpen(false)
 			h.notifyAll()
 			h.settle()
 			if diff := math.Abs(float64(view.SelQuote.ListRect.W - closedListW)); diff > 0.5 {

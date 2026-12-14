@@ -371,7 +371,7 @@ func TestChatPhase1MarkdownHooksTableAndLightboxZoomSave(t *testing.T) {
 	}
 	h.app.Composer.Md.OnLink(chatfilelink.EncodeFileLinkDest(goFile, 3))
 	h.settle()
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("点击 Markdown 文件芯片应打开右侧文件预览面板")
 	}
 

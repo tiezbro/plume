@@ -2,7 +2,6 @@
 package bridge
 
 import (
-	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -26,22 +25,16 @@ func (a *view) resolveFileDropPane(x, y float32) *state.ChatPane {
 	return a.activePane()
 }
 
-// activePanelAtPoint 返回命中坐标 (x, y) 的右侧面板当前激活标签及其外框矩形。
-// 优先读取 PanelHandle.Bounds() 实时布局矩形，仅在无头单测未挂载 PanelHandle 时回退历史 PanelRect。
-func (a *view) activePanelAtPoint(x, y float32) (*state.PanelTab, ui.Rect) {
-	if !a.panels.PanelOpen {
-		return nil, ui.Rect{}
+// activePanelAtPoint 返回命中坐标 (x, y) 的右侧面板当前激活标签类型、标识与实时外框矩形。
+func (a *view) activePanelAtPoint(x, y float32) (state.PanelTabKind, int, ui.Rect) {
+	if a.host.ActivePanelDropTarget == nil {
+		return "", 0, ui.Rect{}
 	}
-	var rect ui.Rect
-	if a.panels.PanelHandle.Valid() {
-		rect = a.panels.PanelHandle.Bounds()
-	} else {
-		rect = a.panels.PanelRect
+	open, rect, kind, tabID := a.host.ActivePanelDropTarget()
+	if open && kind != "" && rectContainsPoint(rect, x, y) {
+		return kind, tabID, rect
 	}
-	if rectContainsPoint(rect, x, y) {
-		return a.activePanelTab(), rect
-	}
-	return nil, ui.Rect{}
+	return "", 0, ui.Rect{}
 }
 
 func (a *view) dispatchAttachToPane(target *state.ChatPane, paths []string) {
@@ -70,23 +63,14 @@ func (a *view) dispatchFileDrop(paths []string, x, y float32) {
 		a.dispatchAttachToPane(child, paths)
 		return
 	}
-	if tab, panelRect := a.activePanelAtPoint(x, y); tab != nil {
-		switch tab.Kind {
+	if kind, tabID, panelRect := a.activePanelAtPoint(x, y); kind != "" {
+		switch kind {
 		case state.PanelTerminal:
-			if tab.Term != nil && !tab.Exited {
-				quoted := ""
-				if a.host.QuoteTerminalPaths != nil {
-					quoted = a.host.QuoteTerminalPaths(tab, paths)
-				} else {
-					quoted = QuotePathsForShell(paths, runtime.GOOS == "windows")
-				}
-				if quoted != "" {
-					tab.Term.Paste(quoted)
-				}
+			if a.host.HandleTerminalExternalDrop != nil && a.host.HandleTerminalExternalDrop(tabID, paths) {
 				return
 			}
 		case state.PanelFiles:
-			if tab.Files != nil && a.handleFilesPanelExternalDrop(tab.Files, paths) {
+			if a.host.HandleFilesExternalDrop != nil && a.host.HandleFilesExternalDrop(paths) {
 				return
 			}
 		case state.PanelTabKind("side-chat"), state.PanelTabKind("subagents"),
@@ -99,17 +83,6 @@ func (a *view) dispatchFileDrop(paths []string, x, y float32) {
 		}
 	}
 	a.dispatchAttachToPane(a.resolveFileDropPane(x, y), paths)
-}
-
-// handleFilesPanelExternalDrop 处理向文件树拖入外部文件：优先走自定义注入回调，否则默认安全复制到当前目录。
-func (a *view) handleFilesPanelExternalDrop(st *state.FilesPanelState, paths []string) bool {
-	if st == nil || st.RootPath == "" || len(paths) == 0 {
-		return false
-	}
-	if a.panels.FilesDropHandler != nil {
-		return a.panels.FilesDropHandler(st, paths)
-	}
-	return a.host.HandleFilesDropCopy != nil && a.host.HandleFilesDropCopy(st, paths)
 }
 
 // quotePathsForShell 按目标平台 shell 规则转义路径并以空格拼接（末尾保留空格不自动回车）。

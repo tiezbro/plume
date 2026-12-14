@@ -1,15 +1,18 @@
+// panel_terminal_exec_test.go 回归测试托管终端执行器的环境变量注入、空闲标签复用、哨兵退出码解析、cmd.exe 拒接与按 tag 关闭。
 package terminal
 
 import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/agent/runtime/bgjobs"
 )
 
@@ -111,15 +114,96 @@ func (f *fakePTYTerm) Done() <-chan struct{} {
 	return f.doneCh
 }
 
+type fakeSessionFrame struct {
+	open        bool
+	activeTabID int
+	tabIDs      []int
+}
+
+type fakePanelFrame struct {
+	nextID   int
+	current  func() string
+	sessions map[string]*fakeSessionFrame
+}
+
+func newFakePanelFrame(current func() string) *fakePanelFrame {
+	return &fakePanelFrame{
+		current:  current,
+		sessions: map[string]*fakeSessionFrame{},
+	}
+}
+
+func (f *fakePanelFrame) session(sid string) *fakeSessionFrame {
+	if sid == "" && f.current != nil {
+		sid = f.current()
+	}
+	sf := f.sessions[sid]
+	if sf == nil {
+		sf = &fakeSessionFrame{}
+		f.sessions[sid] = sf
+	}
+	return sf
+}
+
+func (f *fakePanelFrame) bindHost(h *Host) *Host {
+	h.EnsureTerminalTab = func(sessionID, _ string, activate bool) (statewf.PanelTabRef, bool) {
+		f.nextID++
+		id := f.nextID
+		sf := f.session(sessionID)
+		sf.tabIDs = append(sf.tabIDs, id)
+		if activate {
+			sf.open = true
+			sf.activeTabID = id
+		}
+		return statewf.PanelTabRef{
+			ID:   id,
+			Kind: "terminal",
+			Owner: statewf.PanelOwnerKey{
+				WindowID:  state.MainWindowID,
+				SessionID: sessionID,
+			},
+		}, true
+	}
+	h.ActiveTerminalTabID = func() int {
+		return f.session("").activeTabID
+	}
+	h.SessionTerminalTabIDs = func(sessionID string) []int {
+		return slices.Clone(f.session(sessionID).tabIDs)
+	}
+	h.RevealTab = func(sessionID string, tabID int) {
+		sf := f.session(sessionID)
+		sf.open = true
+		sf.activeTabID = tabID
+	}
+	h.CloseTab = func(sessionID string, tabID int) {
+		sf := f.session(sessionID)
+		kept := sf.tabIDs[:0]
+		for _, id := range sf.tabIDs {
+			if id != tabID {
+				kept = append(kept, id)
+			}
+		}
+		sf.tabIDs = kept
+		if len(sf.tabIDs) == 0 {
+			sf.open = false
+			sf.activeTabID = 0
+		} else if sf.activeTabID == tabID {
+			sf.activeTabID = sf.tabIDs[0]
+		}
+	}
+	return h
+}
+
 var sentinelTokenRe = regexp.MustCompile(`'([0-9a-f]{24})'`)
 
 func TestExecutorEnvInjectionHistorySuppressionAndReuseIdle(t *testing.T) {
-	app := &state.App{}
-	app.CurrentID = "s1"
-	app.Panels.SessionPanels = map[string]*state.SessionPanelState{}
+	app := &state.App{CurrentID: "s1"}
+	frame := newFakePanelFrame(func() string { return app.CurrentID })
+	host := frame.bindHost(&Host{})
 
 	var created []*fakePTYTerm
 	exec := NewExecutorWithOptions(app, ExecutorOptions{
+		Host:          host,
 		PollInterval:  10 * time.Millisecond,
 		DetectDialect: func() bgjobs.TerminalShellDialect { return bgjobs.TerminalShellPOSIX },
 		CreateTerm: func(dir string, extraEnv map[string]string) (ptyTerm, error) {
@@ -142,7 +226,8 @@ func TestExecutorEnvInjectionHistorySuppressionAndReuseIdle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if app.Panels.PanelOpen {
+	s1 := frame.session("s1")
+	if s1.open {
 		t.Fatal("Reveal=false 后台打开不应展开收起的面板")
 	}
 	if len(created) != 1 {
@@ -172,7 +257,7 @@ func TestExecutorEnvInjectionHistorySuppressionAndReuseIdle(t *testing.T) {
 	if res2.TabID != res1.TabID || len(created) != 1 {
 		t.Fatalf("空闲标签应被复用：tab1=%s tab2=%s created=%d", res1.TabID, res2.TabID, len(created))
 	}
-	if !app.Panels.PanelOpen || app.Panels.ActivePanelTabID != app.Panels.PanelTabs[0].Id {
+	if !s1.open || s1.activeTabID != s1.tabIDs[0] {
 		t.Fatal("Reveal=true 应打开面板并激活目标标签")
 	}
 	if !strings.Contains(created[0].SentAll(), "cd -- '/repo/sub'") {
@@ -195,17 +280,19 @@ func TestExecutorEnvInjectionHistorySuppressionAndReuseIdle(t *testing.T) {
 		t.Fatalf("忙碌终端不应被复用：tab1=%s tab3=%s created=%d", res1.TabID, res3.TabID, len(created))
 	}
 	// Reveal=false 打开新标签绝不能切走当前活跃标签。
-	if app.Panels.ActivePanelTabID != app.Panels.PanelTabs[0].Id {
-		t.Fatalf("后台打开新标签不应抢夺当前活跃标签：active=%d want=%d", app.Panels.ActivePanelTabID, app.Panels.PanelTabs[0].Id)
+	if s1.activeTabID != s1.tabIDs[0] {
+		t.Fatalf("后台打开新标签不应抢夺当前活跃标签：active=%d want=%d", s1.activeTabID, s1.tabIDs[0])
 	}
 }
 
 func TestExecutorWaitForExitSentinelAndCmdExeRejection(t *testing.T) {
 	// 1. cmd.exe 下 waitForExit=true 必须明确返回 ErrCmdExeWaitUnsupported 且不创建孤儿标签。
-	cmdApp := &state.App{}
-	cmdApp.CurrentID = "s-cmd"
+	cmdApp := &state.App{CurrentID: "s-cmd"}
+	cmdFrame := newFakePanelFrame(func() string { return cmdApp.CurrentID })
+	cmdHost := cmdFrame.bindHost(&Host{})
 	cmdCreated := 0
 	cmdExec := NewExecutorWithOptions(cmdApp, ExecutorOptions{
+		Host:          cmdHost,
 		PollInterval:  10 * time.Millisecond,
 		DetectDialect: func() bgjobs.TerminalShellDialect { return bgjobs.TerminalShellCmd },
 		CreateTerm: func(dir string, extraEnv map[string]string) (ptyTerm, error) {
@@ -222,8 +309,8 @@ func TestExecutorWaitForExitSentinelAndCmdExeRejection(t *testing.T) {
 	if !errors.Is(err, bgjobs.ErrCmdExeWaitUnsupported) {
 		t.Fatalf("cmd.exe waitForExit 应返回 ErrCmdExeWaitUnsupported，实际 %v", err)
 	}
-	if cmdCreated != 0 || len(cmdApp.Panels.PanelTabs) != 0 {
-		t.Fatalf("cmd.exe 拒接时不得残留孤儿终端：created=%d tabs=%d", cmdCreated, len(cmdApp.Panels.PanelTabs))
+	if cmdCreated != 0 || len(cmdFrame.session("s-cmd").tabIDs) != 0 || len(cmdHost.tabs) != 0 {
+		t.Fatalf("cmd.exe 拒接时不得残留孤儿终端：created=%d tabs=%d hostTabs=%d", cmdCreated, len(cmdFrame.session("s-cmd").tabIDs), len(cmdHost.tabs))
 	}
 
 	// 2. POSIX 下 waitForExit=true：12B hex 哨兵 + Ticker 轮询 History()+"\n"+Text() 解析带 ANSI 的退出码。
@@ -285,12 +372,13 @@ func TestExecutorWaitForExitSentinelAndCmdExeRejection(t *testing.T) {
 }
 
 func TestExecutorBackgroundTaggedOpenRevealAndCloseByTag(t *testing.T) {
-	app := &state.App{}
-	app.CurrentID = "s1"
-	app.Panels.SessionPanels = map[string]*state.SessionPanelState{}
+	app := &state.App{CurrentID: "s1"}
+	frame := newFakePanelFrame(func() string { return app.CurrentID })
+	host := frame.bindHost(&Host{})
 
 	terms := map[string]*fakePTYTerm{}
 	exec := NewExecutorWithOptions(app, ExecutorOptions{
+		Host:          host,
 		PollInterval:  10 * time.Millisecond,
 		DetectDialect: func() bgjobs.TerminalShellDialect { return bgjobs.TerminalShellPOSIX },
 		CreateTerm: func(dir string, extraEnv map[string]string) (ptyTerm, error) {
@@ -322,10 +410,11 @@ func TestExecutorBackgroundTaggedOpenRevealAndCloseByTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s1 := frame.session("s1")
 	if taggedRes.TabID == plainRes.TabID {
 		t.Fatal("带 tag 打开的后台终端绝不可复用普通空闲标签")
 	}
-	if app.Panels.ActivePanelTabID != app.Panels.PanelTabs[0].Id {
+	if s1.activeTabID != s1.tabIDs[0] {
 		t.Fatal("后台带 tag 打开不应切换当前活跃标签")
 	}
 	otherRes, err := exec.Run(context.Background(), bgjobs.TerminalRunOptions{
@@ -338,13 +427,13 @@ func TestExecutorBackgroundTaggedOpenRevealAndCloseByTag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if otherRes.TabID == "" || app.Panels.SessionPanels["s2"] == nil || len(app.Panels.SessionPanels["s2"].Tabs) != 1 {
-		t.Fatalf("非当前会话 s2 的后台标签应挂在 SessionPanels[s2]：%+v", app.Panels.SessionPanels["s2"])
+	if otherRes.TabID == "" || len(frame.session("s2").tabIDs) != 1 {
+		t.Fatalf("非当前会话 s2 的后台标签应归属 s2：%+v", frame.session("s2"))
 	}
 
 	// Reveal 可将 s1 后台标签切至前台。
 	exec.Reveal("s1", taggedRes.TabID)
-	if app.Panels.ActivePanelTabID != app.Panels.PanelTabs[1].Id {
+	if s1.activeTabID != s1.tabIDs[1] {
 		t.Fatal("Reveal 应激活目标托管标签")
 	}
 
@@ -359,8 +448,8 @@ func TestExecutorBackgroundTaggedOpenRevealAndCloseByTag(t *testing.T) {
 	if terms["/s2/dev"].IsClosed() {
 		t.Fatal("CloseByTag(s1, ...) 不应误关其他会话 s2 的终端")
 	}
-	if len(app.Panels.PanelTabs) != 1 || app.Panels.ActivePanelTabID != app.Panels.PanelTabs[0].Id {
-		t.Fatalf("CloseByTag 后 s1 应仅剩普通标签且 ActivePanelTabID 自动回退：tabs=%d active=%d", len(app.Panels.PanelTabs), app.Panels.ActivePanelTabID)
+	if len(s1.tabIDs) != 1 || s1.activeTabID != s1.tabIDs[0] {
+		t.Fatalf("CloseByTag 后 s1 应仅剩普通标签且 ActiveTabID 自动回退：tabs=%v active=%d", s1.tabIDs, s1.activeTabID)
 	}
 }
 

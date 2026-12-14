@@ -10,6 +10,7 @@ import (
 	"plume/internal/app/panel/frame/startpane"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 )
 
@@ -25,24 +26,24 @@ func isCoreFlatPanelKind(kind state.PanelTabKind) bool {
 	}
 }
 
-func (a *view) buildPanelStartPane(tab *state.PanelTab) {
-	a.buildPanelStartPaneScoped(tab, a.currentPanelSessionID(), "", nil)
+func (c *Controller) buildPanelStartPane(ref statewf.PanelTabRef) {
+	c.buildPanelStartPaneScoped(ref, c.currentPanelSessionID(), "", nil)
 }
 
-func (a *view) buildPanelStartPaneScoped(
-	tab *state.PanelTab,
+func (c *Controller) buildPanelStartPaneScoped(
+	ref statewf.PanelTabRef,
 	sid, keyPrefix string,
 	onLaunch func(state.PanelTabKind),
 ) {
-	a.panels.StartPane.SyncSession(sid)
+	c.startPane.SyncSession(sid)
 	// 不把整个开始页套进语言 DynamicOn，保证顶部搜索框在语言切换时零重建、不丢焦点与搜索词；
 	// 快捷入口与动态分区通过 DataForLocale 按当前窗口语言实时求值。
-	baseData, host := a.prepareStartPaneView(tab, sid, keyPrefix, onLaunch, locales.In(""))
+	baseData, host := c.prepareStartPaneView(ref, sid, keyPrefix, onLaunch, locales.In(""))
 	baseData.DataForLocale = func(locale string) startpane.ViewData {
-		d, _ := a.prepareStartPaneView(tab, sid, keyPrefix, onLaunch, locales.In(locale))
+		d, _ := c.prepareStartPaneView(ref, sid, keyPrefix, onLaunch, locales.In(locale))
 		return d
 	}
-	startpane.Build(&a.panels.StartPane, baseData, host)
+	startpane.Build(&c.startPane, baseData, host)
 }
 
 type startOverlayKey struct {
@@ -52,21 +53,21 @@ type startOverlayKey struct {
 	locale         string
 }
 
-func (a *view) buildStartPaneOverlays() {
+func (c *Controller) buildStartPaneOverlays() {
 	ui.DynamicOn(func() startOverlayKey {
-		_ = a.signals.Watch(kit.DomainOverlays)
-		if !a.panels.StartPane.HasOpenMenu() || !a.panels.PanelOpen {
+		_ = c.signals.Watch(kit.DomainOverlays)
+		if !c.startPane.HasOpenMenu() || !c.IsPanelOpen() {
 			return startOverlayKey{}
 		}
-		if tab := a.activePanelTab(); tab != nil && tab.Kind != state.PanelStart {
+		if tab, ok := c.ActiveTab(); ok && tab.Kind != string(state.PanelStart) {
 			return startOverlayKey{}
 		}
 		var custID, plugID uint64
-		if a.panels.StartPane.CustomizeBtnHandle.Valid() {
-			custID = a.panels.StartPane.CustomizeBtnHandle.ID()
+		if c.startPane.CustomizeBtnHandle.Valid() {
+			custID = c.startPane.CustomizeBtnHandle.ID()
 		}
-		if a.panels.StartPane.PluginsBtnHandle.Valid() {
-			plugID = a.panels.StartPane.PluginsBtnHandle.ID()
+		if c.startPane.PluginsBtnHandle.Valid() {
+			plugID = c.startPane.PluginsBtnHandle.ID()
 		}
 		return startOverlayKey{
 			open:           true,
@@ -78,26 +79,26 @@ func (a *view) buildStartPaneOverlays() {
 		if !k.open {
 			return
 		}
-		tab := a.activePanelTab()
-		sid := a.currentPanelSessionID()
-		data, host := a.prepareStartPaneView(tab, sid, "", nil, locales.In(k.locale))
-		startpane.BuildOverlays(&a.panels.StartPane, data, host)
+		tab, _ := c.ActiveTab()
+		sid := c.currentPanelSessionID()
+		data, host := c.prepareStartPaneView(tab, sid, "", nil, locales.In(k.locale))
+		startpane.BuildOverlays(&c.startPane, data, host)
 	})
 }
 
-func (a *view) prepareStartPaneView(
-	tab *state.PanelTab,
+func (c *Controller) prepareStartPaneView(
+	ref statewf.PanelTabRef,
 	sid, keyPrefix string,
 	onLaunch func(state.PanelTabKind),
 	m locales.Messages,
 ) (startpane.ViewData, startpane.Host) {
-	cwd := strings.TrimSpace(a.sessionCWD(sid))
+	cwd := strings.TrimSpace(c.sessionCWD(sid))
 	var pluginSnap state.StartPanePluginSnapshot
-	if a.host.CollectStartPanePlugins != nil {
-		pluginSnap = a.host.CollectStartPanePlugins(sid, cwd, m)
+	if c.host != nil && c.host.CollectStartPanePlugins != nil {
+		pluginSnap = c.host.CollectStartPanePlugins(sid, cwd, m)
 	}
 
-	entries := a.availablePanelCatalog(sid, m)
+	entries := c.availablePanelCatalog(sid, m)
 	quick := make([]startpane.QuickEntry, 0, len(entries))
 	plugins := make([]startpane.PluginMenuItem, 0, len(pluginSnap.RailPages)+2)
 	for _, raw := range entries {
@@ -107,7 +108,7 @@ func (a *view) prepareStartPaneView(
 				onLaunch(entry.kind)
 				return
 			}
-			a.launchPanelKind(entry.kind)
+			c.launchPanelKind(entry.kind)
 		}
 		if isCoreFlatPanelKind(entry.kind) {
 			quick = append(quick, startpane.QuickEntry{
@@ -138,8 +139,8 @@ func (a *view) prepareStartPaneView(
 			Icon:  pg.Icon,
 			Group: "page",
 			OnClick: func() {
-				if a.host.OpenRailPage != nil {
-					a.host.OpenRailPage(pg.ID)
+				if c.host != nil && c.host.OpenRailPage != nil {
+					c.host.OpenRailPage(pg.ID)
 				}
 			},
 		})
@@ -147,34 +148,34 @@ func (a *view) prepareStartPaneView(
 
 	scrollKey := keyPrefix + "panel-start-scroll"
 	var startScroll *ui.ScrollState
-	if tab != nil {
-		scrollKey = fmt.Sprintf("%spanel-start-scroll-%d", keyPrefix, tab.Id)
-		startScroll = kit.EnsureScroll(&tab.StartScroll)
+	if ref.ID > 0 {
+		scrollKey = fmt.Sprintf("%spanel-start-scroll-%d", keyPrefix, ref.ID)
+		startScroll = c.tabStartScroll(ref.ID)
 	}
 	openFile := func(path string) {
-		if a.host.OpenFilePreview != nil {
-			a.host.OpenFilePreview(path)
+		if c.host != nil && c.host.OpenFilePreview != nil {
+			c.host.OpenFilePreview(path)
 			return
 		}
-		a.openFilePreview(path)
+		if c.openFilePreview != nil {
+			c.openFilePreview(path)
+		}
 	}
 	openPlan := func(targetSID, reqID, title, filePath, md string) {
-		if a.host.OpenPlanPanel != nil {
-			a.host.OpenPlanPanel(targetSID, reqID, title, filePath, md)
+		if c.host != nil && c.host.OpenPlanPanel != nil {
+			c.host.OpenPlanPanel(targetSID, reqID, title, filePath, md)
 			return
 		}
-		a.openPlanPanel(targetSID, reqID, title, filePath, md)
-	}
-	var harvestCache *startpane.HarvestCache
-	if a.host != nil {
-		harvestCache = &a.host.startHarvest
+		if c.openPlanPanel != nil {
+			c.openPlanPanel(targetSID, reqID, title, filePath, md)
+		}
 	}
 	launchKind := func(kind state.PanelTabKind) {
 		if onLaunch != nil {
 			onLaunch(kind)
 			return
 		}
-		a.launchPanelKind(kind)
+		c.launchPanelKind(kind)
 	}
 	openPluginSlot := func(pluginID, slotID string) {
 		pid := strings.TrimSpace(pluginID)
@@ -182,51 +183,55 @@ func (a *view) prepareStartPaneView(
 		if slot == "" {
 			return
 		}
-		if a.host.OpenPluginSlot != nil {
-			a.host.OpenPluginSlot(pid, slot)
+		if c.host != nil && c.host.OpenPluginSlot != nil {
+			c.host.OpenPluginSlot(pid, slot)
 			return
 		}
 		extKey := slot
-		if pid != "" && !strings.HasPrefix(slot, "ext:") {
-			extKey = "ext:" + pid + ":" + slot
+		if pid != "" && !strings.HasPrefix(slot, externalPluginPanelPrefix) {
+			extKey = externalPluginPanelPrefix + pid + ":" + slot
 		}
-		if a.hasPluginPanelKind(extKey) {
+		if c.hasPluginPanelKind(extKey) {
 			launchKind(state.PanelTabKind(extKey))
 			return
 		}
-		if a.hasPluginPanelKind(slot) {
+		if c.hasPluginPanelKind(slot) {
 			launchKind(state.PanelTabKind(slot))
 			return
 		}
-		if a.host.OpenRailPage != nil && a.host.HasRailPage != nil {
-			if a.host.HasRailPage(extKey) {
-				a.host.OpenRailPage(extKey)
+		if c.host != nil && c.host.OpenRailPage != nil && c.host.HasRailPage != nil {
+			if c.host.HasRailPage(extKey) {
+				c.host.OpenRailPage(extKey)
 				return
 			}
-			if a.host.HasRailPage(slot) {
-				a.host.OpenRailPage(slot)
+			if c.host.HasRailPage(slot) {
+				c.host.OpenRailPage(slot)
 				return
 			}
 		}
 		launchKind(state.PanelTabKind(extKey))
 	}
-	sections := a.collectStartSections(harvestCache, sid, cwd, pluginSnap, startpane.CollectCallbacks{
-		LaunchKind:          launchKind,
-		OpenTasksPanel:      a.openTasksPanel,
-		OpenGitPanel:        func() { a.openGitPanel() },
-		OpenFilePreview:     openFile,
-		OpenPlanPanel:       openPlan,
-		OpenImagesLightbox:  a.host.OpenImagesLightbox,
-		OpenURL:             a.host.OpenURL,
-		OpenBrowserOmnibox:  a.host.OpenBrowserOmnibox,
-		OpenPullRequest:     a.host.OpenPullRequest,
-		OpenSubagentTask:    a.host.OpenSubagentTask,
-		OpenSideChatSession: a.host.OpenSideChatSession,
-		OpenPreviewArtifact: a.host.OpenPreviewArtifact,
-		OpenSession:         a.host.OpenSession,
-		OpenPluginSlot:      openPluginSlot,
-		CanOpenGitPanel:     cwd != "" && !a.isChatWorkspaceWithoutGit(cwd),
-	})
+
+	var sections []startpane.SectionSnapshot
+	if c.collectStartSections != nil {
+		sections = c.collectStartSections(&c.startPane, &c.startHarvest, sid, cwd, pluginSnap, startpane.CollectCallbacks{
+			LaunchKind:          launchKind,
+			OpenTasksPanel:      c.openTasksPanel,
+			OpenGitPanel:        func() { c.openGitPanel() },
+			OpenFilePreview:     openFile,
+			OpenPlanPanel:       openPlan,
+			OpenImagesLightbox:  c.host.OpenImagesLightbox,
+			OpenURL:             c.host.OpenURL,
+			OpenBrowserOmnibox:  c.host.OpenBrowserOmnibox,
+			OpenPullRequest:     c.host.OpenPullRequest,
+			OpenSubagentTask:    c.host.OpenSubagentTask,
+			OpenSideChatSession: c.host.OpenSideChatSession,
+			OpenPreviewArtifact: c.host.OpenPreviewArtifact,
+			OpenSession:         c.host.OpenSession,
+			OpenPluginSlot:      openPluginSlot,
+			CanOpenGitPanel:     cwd != "" && !c.isChatWorkspaceWithoutGit(cwd),
+		})
+	}
 
 	data := startpane.ViewData{
 		KeyPrefix:   keyPrefix,
@@ -235,45 +240,45 @@ func (a *view) prepareStartPaneView(
 		Quick:       quick,
 		PluginItems: plugins,
 		Sections:    sections,
-		Reduced:     a.reduceMotion(),
+		Reduced:     c.reduceMotion(),
 	}
 	host := startpane.Host{
-		Revision: a.signals.Signal(kit.DomainPanel),
+		Revision: c.signals.Signal(kit.DomainPanel),
 		OnNotify: func() {
-			a.signals.Notify(kit.DomainPanel)
+			c.signals.Notify(kit.DomainPanel)
 			// 延后到同帧 Post 通知浮层域，确保 startpane 内按钮因 active 态重建写回新 Ref 后再挂载 Popover 锚点。
-			if c := currentUIContext(); c != nil {
-				c.Post(func() { a.signals.Notify(kit.DomainOverlays) })
+			if uiCtx := currentUIContext(); uiCtx != nil {
+				uiCtx.Post(func() { c.signals.Notify(kit.DomainOverlays) })
 			} else {
-				a.signals.Notify(kit.DomainOverlays)
+				c.signals.Notify(kit.DomainOverlays)
 			}
 		},
 		IsSectionHidden: func(id startpane.SectionID) bool {
-			return a.prefs.StartPanePrefs().IsSectionHidden(string(id))
+			return c.prefs.StartPanePrefs().IsSectionHidden(string(id))
 		},
 		ToggleSectionHidden: func(id startpane.SectionID) {
-			next := a.prefs.StartPanePrefs().ToggleSectionHidden(string(id))
-			a.prefs.StartPane = &next
-			a.savePreferences()
-			a.signals.Notify(kit.DomainPanel)
+			next := c.prefs.StartPanePrefs().ToggleSectionHidden(string(id))
+			c.prefs.StartPane = &next
+			c.savePreferences()
+			c.signals.Notify(kit.DomainPanel)
 		},
 		ShowAllSections: func() {
-			next := a.prefs.StartPanePrefs().ShowAllSections()
-			a.prefs.StartPane = &next
-			a.savePreferences()
-			a.signals.Notify(kit.DomainPanel)
+			next := c.prefs.StartPanePrefs().ShowAllSections()
+			c.prefs.StartPane = &next
+			c.savePreferences()
+			c.signals.Notify(kit.DomainPanel)
 		},
 		HiddenCount: func() int {
-			return a.prefs.StartPanePrefs().HiddenCount()
+			return c.prefs.StartPanePrefs().HiddenCount()
 		},
 		OpenBrowserOmnibox: func(raw string) {
-			if a.host.OpenBrowserOmnibox != nil {
-				a.host.OpenBrowserOmnibox(sid, cwd, raw)
+			if c.host != nil && c.host.OpenBrowserOmnibox != nil {
+				c.host.OpenBrowserOmnibox(sid, cwd, raw)
 				return
 			}
-			a.launchPanelKind(state.PanelTabKind("browser"))
+			c.launchPanelKind(state.PanelTabKind("browser"))
 		},
-		OpenPluginMarket: a.host.OpenPluginMarket,
+		OpenPluginMarket: c.host.OpenPluginMarket,
 	}
 	return data, host
 }

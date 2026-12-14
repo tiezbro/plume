@@ -228,10 +228,15 @@ func TestOpenSessionSplitFocusSwapAndBlankAutoCollapse(t *testing.T) {
 	h.settle()
 
 	// 为 s1 打开右侧面板状态，为 s2 预设关闭且无标签状态，验证分屏内切焦保存 s1 状态并按 PreserveSplitPanelOpenState 保持单面板展开且为 s2 补齐独立开始页。
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 101, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 101
-	h.app.Panels.SessionPanels[s2.ID] = &state.SessionPanelState{Open: false}
+	h.setPanelOpen(true)
+	s1Tab, ok := h.activePanelTab()
+	if !ok || s1Tab.Kind != string(state.PanelStart) {
+		t.Fatalf("s1 应已打开开始页标签，实际=%+v (ok=%v)", s1Tab, ok)
+	}
+	if h.app.Prefs.PanelSessions == nil {
+		h.app.Prefs.PanelSessions = map[string]state.SavedPanelState{}
+	}
+	h.app.Prefs.PanelSessions[s2.ID] = state.SavedPanelState{Open: false}
 
 	h.app.EnsurePanes()
 	h.app.Composer.Panes.OpenSecondary(s2.ID)
@@ -248,13 +253,13 @@ func TestOpenSessionSplitFocusSwapAndBlankAutoCollapse(t *testing.T) {
 	if h.app.Composer.Panes.ActiveID != pane.SecondaryID || h.app.CurrentID != s2.ID {
 		t.Fatalf("激活窗格与 CurrentID 应切到副屏 s2：active=%q current=%q", h.app.Composer.Panes.ActiveID, h.app.CurrentID)
 	}
-	if saved := h.app.Panels.SessionPanels[s1.ID]; saved == nil || !saved.Open {
+	if saved := h.app.panelCtrl.LayoutSnapshot(s1.ID); !saved.Open {
 		t.Fatalf("切焦前应保存 s1 的面板开启态，实际 %+v", saved)
 	}
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("双分屏内原地切焦应按 PreserveSplitPanelOpenState 保持右侧单面板展开不跳动")
 	}
-	if activeTab := h.app.ActivePanelTab(); activeTab == nil || activeTab.Kind != state.PanelStart || activeTab.Id == 101 {
+	if activeTab, ok := h.activePanelTab(); !ok || activeTab.Kind != string(state.PanelStart) || activeTab.ID == s1Tab.ID {
 		t.Fatalf("切焦到无标签的 s2 后应补齐 s2 独立开始页标签，实际 %+v", activeTab)
 	}
 	slots.mu.Lock()

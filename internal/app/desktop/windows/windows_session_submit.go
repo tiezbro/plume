@@ -88,10 +88,11 @@ func (a *view) executeSessionWindowPlan(sw *state.SessionPopoutWindow, rest stri
 }
 
 func (a *view) submitPopoutComposer(sessionID, raw string, later bool, setText func(string)) {
-	if sessionID == "" || a.panels.SessionWindows == nil {
+	sessWins := a.sessionWindows()
+	if sessionID == "" || sessWins == nil {
 		return
 	}
-	if sw := a.panels.SessionWindows[sessionID]; sw != nil {
+	if sw := sessWins[sessionID]; sw != nil {
 		a.submitSessionWindowComposer(sw, raw, later, setText)
 	}
 }

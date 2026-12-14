@@ -1,4 +1,4 @@
-// preferences_upgrade.go 在 preferences.json 反序列化边界一次性吸收历史双轨字段、旧插件开关、历史插件设置及历史面板标签并归一化为现行单轨结构。
+// preferences_upgrade.go 在 preferences.json 反序列化边界一次性吸收历史双轨字段、旧插件开关、历史插件设置及历史面板状态并归一化为现行单轨结构。
 package prefs
 
 import (
@@ -11,54 +11,6 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-const (
-	// LegacyPanelKindSideChat 是旧版内建侧边聊天面板在 preferences.json 中落盘的历史标签键。
-	LegacyPanelKindSideChat = "side-chat"
-	// CanonicalPanelKindSideChat 是纯契约插件 plume.side-chat 的右侧面板槽位键。
-	CanonicalPanelKindSideChat = "ext:plume.side-chat:side-chat"
-	// LegacyPanelKindSubagents 是旧版内建子智能体面板在 preferences.json 中落盘的历史标签键。
-	LegacyPanelKindSubagents = "subagents"
-	// CanonicalPanelKindSubagents 是纯契约插件 plume.subagents 的右侧面板槽位键。
-	CanonicalPanelKindSubagents = "ext:plume.subagents:subagents"
-)
-
-// NormalizeLegacyPanelKind 将历史已落盘的协作面板标签（"side-chat"、"subagents"）
-// 归一化为纯契约插件槽位键（"ext:plume.side-chat:side-chat"、"ext:plume.subagents:subagents"）。
-// 非目标标签原样返回且 changed 为 false，确保不误改轨道二或其他插件标签。
-func NormalizeLegacyPanelKind(raw string) (string, bool) {
-	switch strings.TrimSpace(raw) {
-	case LegacyPanelKindSideChat:
-		return CanonicalPanelKindSideChat, true
-	case LegacyPanelKindSubagents:
-		return CanonicalPanelKindSubagents, true
-	default:
-		return raw, false
-	}
-}
-
-// NormalizeLegacyPanelSessions 扫描并就地归一化 PanelSessions 中各会话面板标签的历史协作种类，
-// 命中任一历史标签时返回 true；重复调用严格幂等且不覆盖非目标标签或插件数据。
-func (p *Preferences) NormalizeLegacyPanelSessions() bool {
-	if p == nil || len(p.PanelSessions) == 0 {
-		return false
-	}
-	changed := false
-	for sid, sess := range p.PanelSessions {
-		sessChanged := false
-		for i := range sess.Tabs {
-			if norm, ok := NormalizeLegacyPanelKind(sess.Tabs[i].Kind); ok {
-				sess.Tabs[i].Kind = norm
-				sessChanged = true
-			}
-		}
-		if sessChanged {
-			p.PanelSessions[sid] = sess
-			changed = true
-		}
-	}
-	return changed
-}
-
 // legacyPluginPrefOverlay 仅在加载反序列化边界短暂承接历史 preferences.json 中的插件 settings 载荷，
 // 防止未来 PluginPref 移除 Settings 字段后丧失对旧配置文件的一次性提炼与剥离能力。
 type legacyPluginPrefOverlay struct {
@@ -68,19 +20,20 @@ type legacyPluginPrefOverlay struct {
 // legacyPreferencesOverlay 仅在加载反序列化边界短暂承接历史 preferences.json 中的旧字段，
 // 升级完成后不再驻留于内存 Preferences 结构体中。
 type legacyPreferencesOverlay struct {
-	Accent           *int                               `json:"accent,omitempty"`
-	AccentColor      *string                            `json:"accentColor,omitempty"`
-	UIFont           *string                            `json:"uiFont,omitempty"`
-	Contrast         *float64                           `json:"contrast,omitempty"`
-	CodeTheme        *string                            `json:"codeTheme,omitempty"`
-	RetryEnabled     *bool                              `json:"retryEnabled,omitempty"`
-	RetryMaxAttempts *int                               `json:"retryMaxAttempts,omitempty"`
-	Plugins          map[string]legacyPluginPrefOverlay `json:"plugins,omitempty"`
+	Accent           *int                                    `json:"accent,omitempty"`
+	AccentColor      *string                                 `json:"accentColor,omitempty"`
+	UIFont           *string                                 `json:"uiFont,omitempty"`
+	Contrast         *float64                                `json:"contrast,omitempty"`
+	CodeTheme        *string                                 `json:"codeTheme,omitempty"`
+	RetryEnabled     *bool                                   `json:"retryEnabled,omitempty"`
+	RetryMaxAttempts *int                                    `json:"retryMaxAttempts,omitempty"`
+	Plugins          map[string]legacyPluginPrefOverlay      `json:"plugins,omitempty"`
+	PanelSessions    map[string]legacySavedPanelStateOverlay `json:"panelSessions,omitempty"`
 }
 
 // UpgradeRawPreferences 从原始 preferences.json 字节中检测并吸收历史双轨字段、旧内置插件开关、
-// 历史插件 settings 载荷以及历史协作面板标签（"side-chat"、"subagents"）至现行单轨结构。
-// 只要命中任一历史字段、旧插件键、历史插件 settings 或历史面板标签，upgraded 即返回 true，提示调用方原子回写纯净新格式。
+// 历史插件 settings 载荷以及历史面板布局/扁平标签字段至现行单轨结构。
+// 只要命中任一历史字段、旧插件键、历史插件 settings 或旧版面板字段，upgraded 即返回 true，提示调用方原子回写纯净新格式。
 func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 	if prefs == nil || len(raw) == 0 {
 		return false, nil
@@ -172,8 +125,8 @@ func UpgradeRawPreferences(raw []byte, prefs *Preferences) (bool, error) {
 		upgraded = true
 	}
 
-	// 9. panelSessions[*].tabs[*].kind 历史协作面板标签归一化（"side-chat"/"subagents" -> "ext:plume.*:*"）
-	if prefs.NormalizeLegacyPanelSessions() {
+	// 9. panelSessions 一次性升级为单轨 ActiveKey + RestoreBlob 格式，剥离 activeIdx 与全部旧扁平叶子字段。
+	if upgradeLegacyPanelSessions(old.PanelSessions, prefs) {
 		upgraded = true
 	}
 

@@ -1,3 +1,4 @@
+// panel_preview_doc_test.go 验证磁盘与 MCP 内存办公文档预览、会话隔离、WebView 安全导航与 Leaf.Dispose 清理。
 package preview
 
 import (
@@ -15,14 +16,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/session"
 	"plume/internal/ui/tokens/theme"
 )
-
-type nopWindowSyncer struct{}
-
-func (nopWindowSyncer) NotifyPopoutWindows()                {}
-func (nopWindowSyncer) SyncCurrentSessionPanelPersistence() {}
 
 func buildMinimalXLSXForPreview(t *testing.T) []byte {
 	t.Helper()
@@ -62,28 +59,31 @@ func TestOpenMemoryDocumentPreviewAndRenderDocGrid(t *testing.T) {
 	if err := OpenMemoryDocumentPreview(a, h, "sess-1", "doc-abc", "budget.xlsx", raw); err != nil {
 		t.Fatalf("OpenMemoryDocumentPreview failed: %v", err)
 	}
-	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 1 {
-		t.Fatalf("expected 1 open preview tab, open=%v count=%d", a.Panels.PanelOpen, len(a.Panels.PanelTabs))
+	ids := h.sortedTabIDs()
+	if len(ids) != 1 {
+		t.Fatalf("expected 1 open preview tab, count=%d", len(ids))
 	}
-	tab := a.Panels.PanelTabs[0]
-	if tab.Preview == nil || tab.Preview.Mode != state.PreviewDocument {
-		t.Fatalf("expected PreviewDocument mode, got %+v", tab.Preview)
+	tabID := ids[0]
+	st := h.tabState(tabID)
+	if st == nil || st.Mode != ModeDocument || !st.Visible {
+		t.Fatalf("expected visible ModeDocument state, got %+v", st)
 	}
 
 	// 同 docID 再次打开应复用既有标签，不重复创建。
 	if err := OpenMemoryDocumentPreview(a, h, "sess-1", "doc-abc", "budget.xlsx", raw); err != nil {
 		t.Fatalf("reopen memory doc failed: %v", err)
 	}
-	if len(a.Panels.PanelTabs) != 1 {
-		t.Fatalf("expected tab reuse, got %d tabs", len(a.Panels.PanelTabs))
+	if len(h.tabs) != 1 {
+		t.Fatalf("expected tab reuse, got %d tabs", len(h.tabs))
 	}
 
 	// 无头渲染整个预览面板，验证 docgrid 渲染出工作表名、单元格内容与只读内存文档标识。
+	ref := statewf.PanelTabRef{ID: tabID, Kind: string(state.PanelPreview), Owner: st.Owner}
 	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			BuildPreviewPane(a, h, tab)
+			BuildPreviewPane(a, h, ref)
 		})
 	}, 640, 400)
 	tester.SetLocale("zh-Hans")
@@ -138,7 +138,7 @@ func TestHandleDocWebViewNavigateSecurityPolicy(t *testing.T) {
 		t.Fatalf("file:// scheme must be blocked, prevented=%v opened=%v", evDanger.DefaultPrevented(), opened)
 	}
 
-	// 4. 用户主动点击 https:// 应阻止 WebView 内部导航并交给 Bus.OpenURL
+	// 4. 用户主动点击 https:// 应阻止 WebView 内部导航并交给 OpenURL
 	evUser := &mygo.NavigateEvent{URL: "https://plume.dev/docs", UserInitiated: true}
 	handleDocWebViewNavigate(evUser, openFn)
 	if !evUser.DefaultPrevented() || len(opened) != 1 || opened[0] != "https://plume.dev/docs" {
@@ -147,47 +147,46 @@ func TestHandleDocWebViewNavigateSecurityPolicy(t *testing.T) {
 }
 
 func TestOpenMemoryDocumentPreviewSessionIsolationNoLeak(t *testing.T) {
-	a := &state.App{
-		CurrentID: "sess-active",
-		Panels: state.PanelHostState{
-			PanelOpen: false,
-		},
-	}
+	a := &state.App{CurrentID: "sess-active"}
 	h := &Host{}
 	raw := buildMinimalXLSXForPreview(t)
 
-	// 1. 后台会话 sess-bg 打开内存文档：绝不弹出覆盖当前激活会话面板，应写入 SessionPanels["sess-bg"]。
+	// 1. 后台会话 sess-bg 打开内存文档：不激活当前前台，归属 sess-bg 且 Visible=false。
 	if err := OpenMemoryDocumentPreview(a, h, "sess-bg", "doc-shared", "bg.xlsx", raw); err != nil {
 		t.Fatalf("bg OpenMemoryDocumentPreview failed: %v", err)
 	}
-	if a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 0 {
-		t.Fatalf("后台会话内存文档不应覆盖当前会话面板：open=%v tabs=%d", a.Panels.PanelOpen, len(a.Panels.PanelTabs))
+	ids := h.sortedTabIDs()
+	if len(ids) != 1 {
+		t.Fatalf("expected 1 background tab, got %d", len(ids))
 	}
-	spBG := a.Panels.SessionPanels["sess-bg"]
-	if spBG == nil || !spBG.Open || len(spBG.Tabs) != 1 {
-		t.Fatalf("应写入 SessionPanels[sess-bg]：sp=%+v", spBG)
-	}
-	if gotSID := docMemorySessionID(h, spBG.Tabs[0].Id); gotSID != "sess-bg" {
-		t.Fatalf("后台标签所属会话应为 sess-bg，got=%q", gotSID)
+	bgID := ids[0]
+	bgSt := h.tabState(bgID)
+	if bgSt == nil || bgSt.Visible || docMemorySessionID(bgSt) != "sess-bg" {
+		t.Fatalf("后台会话内存文档应保持非激活且归属 sess-bg：st=%+v", bgSt)
 	}
 
 	// 同会话同 docID 再次打开应复用该会话内的既有标签
 	if err := OpenMemoryDocumentPreview(a, h, "sess-bg", "doc-shared", "bg.xlsx", raw); err != nil {
 		t.Fatalf("reopen bg doc failed: %v", err)
 	}
-	if len(spBG.Tabs) != 1 {
-		t.Fatalf("同会话同 docID 应复用标签，got=%d", len(spBG.Tabs))
+	if len(h.tabs) != 1 {
+		t.Fatalf("同会话同 docID 应复用标签，got=%d", len(h.tabs))
 	}
 
-	// 2. 当前激活会话 sess-active 打开同名 doc-shared，独立挂载到当前面板而不串扰 sess-bg。
+	// 2. 当前激活会话 sess-active 打开同名 doc-shared，独立新建激活标签而不串扰 sess-bg。
 	if err := OpenMemoryDocumentPreview(a, h, "sess-active", "doc-shared", "active.xlsx", raw); err != nil {
 		t.Fatalf("active OpenMemoryDocumentPreview failed: %v", err)
 	}
-	if !a.Panels.PanelOpen || len(a.Panels.PanelTabs) != 1 || a.Panels.PanelTabs[0].Preview.DocMemoryName != "active.xlsx" {
-		t.Fatalf("当前会话应独立打开 active.xlsx，got open=%v tabs=%+v", a.Panels.PanelOpen, a.Panels.PanelTabs)
+	ids = h.sortedTabIDs()
+	if len(ids) != 2 {
+		t.Fatalf("两个会话打开同 docID 应各自持有独立标签，got=%d", len(ids))
 	}
-	if spBG.Tabs[0].Preview.DocMemoryName != "bg.xlsx" {
-		t.Fatalf("sess-bg 的标签不应被覆盖，got=%q", spBG.Tabs[0].Preview.DocMemoryName)
+	activeSt := h.tabState(ids[1])
+	if activeSt == nil || !activeSt.Visible || activeSt.DocMemoryName != "active.xlsx" || docMemorySessionID(activeSt) != "sess-active" {
+		t.Fatalf("当前会话应独立打开激活态 active.xlsx，got=%+v", activeSt)
+	}
+	if bgSt.DocMemoryName != "bg.xlsx" {
+		t.Fatalf("sess-bg 的标签不应被覆盖，got=%q", bgSt.DocMemoryName)
 	}
 }
 
@@ -204,11 +203,13 @@ func TestLoadDiskDocumentPreviewZeroRaceWithCurrentID(t *testing.T) {
 		Sessions:  []session.Summary{{ID: "sess-doc-owner", CWD: dir}},
 	}
 	a.RT.BindDispatch(func(fn func()) { uiQueue <- fn })
-	h := &Host{WindowSyncer: nopWindowSyncer{}}
+	h := &Host{NotifyPopoutWindows: func() {}}
 
-	st := &state.PreviewPanelState{Path: xlsxPath}
-	tab := &state.PanelTab{Id: 7, Kind: state.PanelPreview, Preview: st}
-	a.Panels.PanelTabs = []*state.PanelTab{tab}
+	st := &TabState{
+		Owner: statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "sess-doc-owner"},
+		Path:  xlsxPath,
+	}
+	h.setTabState(7, st)
 	v := newView(a, h)
 	v.loadFilePreview(st)
 
@@ -223,10 +224,10 @@ func TestLoadDiskDocumentPreviewZeroRaceWithCurrentID(t *testing.T) {
 			t.Fatal("等待磁盘文档异步加载超时")
 		}
 	}
-	if st.Mode != state.PreviewDocument {
-		t.Fatalf("磁盘 xlsx 应加载为 PreviewDocument，got mode=%v err=%q", st.Mode, st.ErrText)
+	if st.Mode != ModeDocument {
+		t.Fatalf("磁盘 xlsx 应加载为 ModeDocument，got mode=%v err=%q", st.Mode, st.ErrText)
 	}
-	if gotSID := docMemorySessionID(h, tab.Id); gotSID != "sess-doc-owner" {
+	if gotSID := docMemorySessionID(st); gotSID != "sess-doc-owner" {
 		t.Fatalf("异步加载应保留启动时捕获的所属会话 sess-doc-owner，got=%q", gotSID)
 	}
 }
@@ -237,7 +238,7 @@ func TestSameMemoryDocIDAcrossSessionsAndDisposeTabDocState(t *testing.T) {
 	rawA := buildCustomXLSXForPreview(t, "表A", "甲会话指标", "101")
 	rawB := buildCustomXLSXForPreview(t, "表B", "乙会话指标", "202")
 
-	// 1. 会话 A 与会话 B 在同一面板队列中先后打开相同 docID（"doc-dup"），必须按会话隔离新建独立标签与 Host.docStates 条目。
+	// 1. 会话 A 与会话 B 先后打开相同 docID（"doc-dup"），必须按会话隔离新建独立标签与 TabState.Doc。
 	if err := OpenMemoryDocumentPreview(a, h, "sess-a", "doc-dup", "report-a.xlsx", rawA); err != nil {
 		t.Fatalf("sess-a open failed: %v", err)
 	}
@@ -245,46 +246,37 @@ func TestSameMemoryDocIDAcrossSessionsAndDisposeTabDocState(t *testing.T) {
 	if err := OpenMemoryDocumentPreview(a, h, "sess-b", "doc-dup", "report-b.xlsx", rawB); err != nil {
 		t.Fatalf("sess-b open failed: %v", err)
 	}
-	if len(a.Panels.PanelTabs) != 2 {
-		t.Fatalf("不同会话打开相同内存文档 ID 应隔离为 2 个独立标签，got=%d", len(a.Panels.PanelTabs))
+	ids := h.sortedTabIDs()
+	if len(ids) != 2 {
+		t.Fatalf("不同会话打开相同内存文档 ID 应隔离为 2 个独立标签，got=%d", len(ids))
 	}
-	tabA, tabB := a.Panels.PanelTabs[0], a.Panels.PanelTabs[1]
-	if tabA.Id == tabB.Id || docMemorySessionID(h, tabA.Id) != "sess-a" || docMemorySessionID(h, tabB.Id) != "sess-b" {
+	idA, idB := ids[0], ids[1]
+	stA, stB := h.tabState(idA), h.tabState(idB)
+	if idA == idB || docMemorySessionID(stA) != "sess-a" || docMemorySessionID(stB) != "sess-b" {
 		t.Fatalf("tabID 或归属会话隔离异常：tabA=(%d,%q) tabB=(%d,%q)",
-			tabA.Id, docMemorySessionID(h, tabA.Id), tabB.Id, docMemorySessionID(h, tabB.Id))
+			idA, docMemorySessionID(stA), idB, docMemorySessionID(stB))
 	}
-	if h.docStates[tabA.Id] == nil || h.docStates[tabB.Id] == nil || h.docStates[tabA.Id] == h.docStates[tabB.Id] {
-		t.Fatalf("Host.docStates 应按 tab.Id 独立保存两份运行态：%+v", h.docStates)
-	}
-
-	// 2. tabID <= 0 或 nil Host 下加载仅走栈上临时态，绝不污染 Host.docStates。
-	orphan := &state.PreviewPanelState{
-		RelPath: "orphan.xlsx", DocMemoryID: "doc-orphan", DocMemoryName: "orphan.xlsx", DocMemoryBytes: rawA,
-	}
-	newView(a, h).loadMemoryDocumentPreview(0, orphan, "sess-b")
-	nilHostView := newView(a, nil)
-	nilHostView.host = nil
-	nilHostView.loadMemoryDocumentPreview(99, orphan, "sess-b")
-	if len(h.docStates) != 2 {
-		t.Fatalf("tabID <= 0 或 nil Host 不得写入 Host.docStates，len=%d", len(h.docStates))
+	if stA.Doc == nil || stB.Doc == nil || stA.Doc == stB.Doc {
+		t.Fatalf("不同标签应独立保存各自的 TabState.Doc：stA=%+v stB=%+v", stA.Doc, stB.Doc)
 	}
 
-	// 3. DisposeTabDocState 判空安全且精确回收目标 tabID，不影响另一会话标签的渲染数据。
-	DisposeTabDocState(nil, tabA.Id)
-	DisposeTabDocState(h, 9999)
-	DisposeTabDocState(h, tabA.Id)
-	if _, exists := h.docStates[tabA.Id]; exists {
-		t.Fatalf("DisposeTabDocState(%d) 后不应残留条目", tabA.Id)
+	// 2. Leaf.Dispose 判空安全且精确回收目标 tabID，不影响另一会话标签的渲染数据。
+	leaf := NewLeaf(a, h)
+	leaf.Dispose(9999)
+	leaf.Dispose(idA)
+	if h.tabState(idA) != nil || stA.Doc != nil || stA.DocMemoryBytes != nil {
+		t.Fatalf("Dispose(%d) 后应清理并移除 tabA：stA=%+v", idA, stA)
 	}
-	if h.docStates[tabB.Id] == nil || h.docStates[tabB.Id].Preview == nil {
-		t.Fatal("DisposeTabDocState(tabA) 不应误删 tabB 的文档预览状态")
+	if h.tabState(idB) == nil || stB.Doc == nil || stB.Doc.Preview == nil {
+		t.Fatal("Dispose(idA) 不应误删 tabB 的文档预览状态")
 	}
 
+	refB := statewf.PanelTabRef{ID: idB, Kind: string(state.PanelPreview), Owner: stB.Owner}
 	p := theme.Compute(false, s.Hex("#339cff"), 0.5)
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-			BuildPreviewPane(a, h, tabB)
+			BuildPreviewPane(a, h, refB)
 		})
 	}, 640, 400)
 	tester.SetLocale("zh-Hans")
@@ -308,7 +300,7 @@ func TestPDFWebViewUntrustedOptionsAndNavigatePolicy(t *testing.T) {
 	var gotOpts mygo.WebViewOptions
 	factoryCalled := false
 	a := &state.App{CurrentID: "sess-pdf"}
-	st := &state.PreviewPanelState{
+	st := &TabState{
 		Path: pdfPath,
 		NewWebView: func(opts mygo.WebViewOptions) (*mygo.WebView, error) {
 			factoryCalled = true

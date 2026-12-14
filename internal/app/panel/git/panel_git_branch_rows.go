@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/workspace/gitutil"
 	"plume/internal/infra/locales"
@@ -35,7 +34,7 @@ func buildGitPlainGroupHeader(label string, count int, actions func()) {
 	})
 }
 
-func (a *view) buildGitCheckoutRow(key string, st *state.GitPanelState, entry gitutil.WorktreeRef, m locales.Messages) {
+func (a *view) buildGitCheckoutRow(tabID int, key string, st *TabState, entry gitutil.WorktreeRef, m locales.Messages) {
 	pal := theme.Reader()
 	here := entry.Path == st.Status.Root || entry.Path == st.Cwd
 	ic, brText := icons.FolderGit2, entry.Branch
@@ -55,6 +54,7 @@ func (a *view) buildGitCheckoutRow(key string, st *state.GitPanelState, entry gi
 		OnClick: func() {
 			if !here {
 				a.switchGitPanelCWD(st, entry.Path)
+				a.notifyPersistNeeded(tabID)
 			}
 		},
 		Children: func(primitive.InteractiveState) {
@@ -78,7 +78,7 @@ func (a *view) buildGitCheckoutRow(key string, st *state.GitPanelState, entry gi
 	})
 }
 
-func (a *view) buildGitBranchRow(tabID int, st *state.GitPanelState, name string, current, remote bool, headBranch string, m locales.Messages) {
+func (a *view) buildGitBranchRow(tabID int, st *TabState, name string, current, remote bool, headBranch string, m locales.Messages) {
 	pal := theme.Reader()
 	busyFn := a.gitBusyReader(st)
 	scope := "l"
@@ -170,7 +170,7 @@ func (a *view) buildGitBranchRow(tabID int, st *state.GitPanelState, name string
 	})
 }
 
-func (a *view) buildGitCommitTargetBranchRow(tabID int, st *state.GitPanelState, newBrSig *ui.Signal[string], branchReader func() string, disabled func() bool) {
+func (a *view) buildGitCommitTargetBranchRow(tabID int, st *TabState, newBrSig *ui.Signal[string], branchReader func() string, disabled func() bool) {
 	pal := theme.Reader()
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Text(locales.GitCommitTo).Style(
@@ -251,7 +251,7 @@ func (a *view) buildGitCommitTargetBranchRow(tabID int, st *state.GitPanelState,
 	})
 }
 
-func (a *view) buildGitCommitDialogPopovers(tabID int, st *state.GitPanelState, branchReader func() string) {
+func (a *view) buildGitCommitDialogPopovers(tabID int, st *TabState, branchReader func() string) {
 	c := ui.Current()
 	overlay.PopoverHost(func() bool {
 		_ = a.signals.Watch(kit.DomainOverlays)
@@ -341,7 +341,7 @@ func (a *view) buildGitCommitDialogPopovers(tabID int, st *state.GitPanelState, 
 	})
 }
 
-func (a *view) cancelSilentGitFetch(st *state.GitPanelState) {
+func (a *view) cancelSilentGitFetch(st *TabState) {
 	if st == nil {
 		return
 	}
@@ -356,12 +356,13 @@ func (a *view) cancelSilentGitFetch(st *state.GitPanelState) {
 }
 
 // triggerSilentGitFetch 在面板打开或刷新后异步静默拉取远端跟踪计数，绑定独立取消句柄允许 UI 随时停止。
-func (a *view) triggerSilentGitFetch(st *state.GitPanelState, root string) {
-	if st == nil || strings.TrimSpace(root) == "" {
+func (a *view) triggerSilentGitFetch(st *TabState, root string) {
+	if st == nil || st.disposed || strings.TrimSpace(root) == "" {
 		return
 	}
 	rt := a.rt
-	if !rt.HasDispatch() {
+	dispatch := rt.DispatchFn()
+	if dispatch == nil {
 		return
 	}
 	baseCtx := rt.LifeCtx
@@ -378,7 +379,10 @@ func (a *view) triggerSilentGitFetch(st *state.GitPanelState, root string) {
 	cleanRoot := filepath.Clean(root)
 	rt.Spawn(func() {
 		dist, ok := gitutil.SilentFetch(fetchCtx, cleanRoot)
-		rt.Dispatch(func() {
+		dispatch(func() {
+			if st.disposed {
+				return
+			}
 			if fetchCtx.Err() == nil && st.SilentFetchCancel != nil {
 				st.SilentFetchCancel = nil
 				st.SilentFetching = false
@@ -400,16 +404,14 @@ func (a *view) triggerSilentGitFetch(st *state.GitPanelState, root string) {
 					cp := st.Status
 					a.workspace.GitStatus = &cp
 				}
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
-				}
+				a.notifyPopoutWindows()
 			}
 			a.signals.Notify(kit.DomainPanel)
 		})
 	})
 }
 
-func (a *view) buildGitCommitGenButton(tabID int, st *state.GitPanelState, unavailableTip func() string, genDisabled func() bool) {
+func (a *view) buildGitCommitGenButton(tabID int, st *TabState, unavailableTip func() string, genDisabled func() bool) {
 	c, pal := ui.Current(), theme.Reader()
 	genLabelFn := func() string {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Locale())), "en") {

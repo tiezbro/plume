@@ -9,15 +9,66 @@ import (
 	"plume/internal/core/commands"
 )
 
+// sessionWindowsMap 集中封装 SessionWindows 字段读写入口。
+func sessionWindowsMap(a *state.App) *map[string]*state.SessionPopoutWindow {
+	if a == nil {
+		return nil
+	}
+	return &a.SessionWindows
+}
+
+// extraSessionVisibilityCheckSlot 集中封装 ExtraSessionVisible 宿主回调读写入口。
+func extraSessionVisibilityCheckSlot(a *state.App) *func(sessionID string) bool {
+	if a == nil {
+		return nil
+	}
+	return &a.Host.ExtraSessionVisible
+}
+
+func (a *view) sessionWindows() map[string]*state.SessionPopoutWindow {
+	if a == nil || !a.ready || a.sessionWindowsRef == nil {
+		return nil
+	}
+	if m := a.sessionWindowsRef(); m != nil {
+		return *m
+	}
+	return nil
+}
+
+func (a *view) ensureSessionWindows() map[string]*state.SessionPopoutWindow {
+	if a == nil || !a.ready || a.sessionWindowsRef == nil {
+		return nil
+	}
+	m := a.sessionWindowsRef()
+	if m == nil {
+		return nil
+	}
+	if *m == nil {
+		*m = map[string]*state.SessionPopoutWindow{}
+	}
+	return *m
+}
+
+func (a *view) extraVisibilityCheck() func(sessionID string) bool {
+	if a == nil || !a.ready || a.extraVisibilitySlot == nil {
+		return nil
+	}
+	if slot := a.extraVisibilitySlot(); slot != nil {
+		return *slot
+	}
+	return nil
+}
+
 func (a *view) drainPopoutToasts(ownerKey any, pending *[]ui.Toast) {
 	a.drainPopoutToastsFn(ownerKey, pending)
 }
 
 func (a *view) syncSessionWindowDraftByID(sessionID string) {
-	if sessionID == "" || a.panels.SessionWindows == nil {
+	sessWins := a.sessionWindows()
+	if sessionID == "" || sessWins == nil {
 		return
 	}
-	if sw := a.panels.SessionWindows[sessionID]; sw != nil {
+	if sw := sessWins[sessionID]; sw != nil {
 		sw.InputDirty = true
 		a.syncSessionWindowDraft(sw)
 	}
@@ -52,15 +103,15 @@ func (a *view) syncSessionWindowDraftWithMedia(sw *state.SessionPopoutWindow, sy
 	a.saveSessionDraft(sw.SessionID, draft)
 	if main != nil && draft.SyncToPane(main) {
 		a.signals.Notify(kit.DomainComposer)
-		if a.rt.HasDispatch() {
-			a.rt.Dispatch(func() {})
+		if dispatch := a.rt.DispatchFn(); dispatch != nil {
+			dispatch(func() {})
 		}
 	}
 }
 
 // pushDraftToSessionWindow 将主窗口对当前会话草稿的编辑或清空实时同步到打开中的独立会话窗。
 func (a *view) pushDraftToSessionWindow(sessionID, text string) {
-	sw := a.panels.SessionWindows[sessionID]
+	sw := a.sessionWindows()[sessionID]
 	if sessionID == "" || sw == nil || sw.Closing {
 		return
 	}
@@ -74,7 +125,7 @@ func (a *view) cleanupSessionWindowOverlays(sw *state.SessionPopoutWindow) {
 	sw.Viewport.SelQuote.Dismiss()
 	// 优先直接操作本窗口持有的 sw.Scope，避免旧窗延迟清理时按固定 sessionID 反查误伤重开的新窗作用域。
 	swScope := sw.Scope
-	if swScope == nil && a.panels.SessionWindows[sw.SessionID] == sw {
+	if swScope == nil && a.sessionWindows()[sw.SessionID] == sw {
 		swScope = a.windowByID(state.SessionWindowID(sw.SessionID))
 	}
 	if swScope != nil {
@@ -99,18 +150,18 @@ func (a *view) cleanupSessionWindowOverlays(sw *state.SessionPopoutWindow) {
 	a.signals.Notify(kit.DomainOverlays)
 }
 
-func panelPopoutPaneID(pw *state.PanelPopoutWindow) string {
+func panelPopoutPaneID(pw *PanelPopoutWindow) string {
 	if pw == nil {
 		return ""
 	}
-	return state.PanelWindowID(pw.Id)
+	return pw.windowID()
 }
 
-func (a *view) cleanupPanelWindowOverlays(pw *state.PanelPopoutWindow) {
+func (a *view) cleanupPanelWindowOverlays(pw *PanelPopoutWindow) {
 	if pw == nil {
 		return
 	}
-	pwScope := a.windowByID(state.PanelWindowID(pw.Id))
+	pwScope := a.windowByID(pw.windowID())
 	if pwScope == nil {
 		pwScope = pw.Scope
 	}
@@ -121,7 +172,8 @@ func (a *view) cleanupPanelWindowOverlays(pw *state.PanelPopoutWindow) {
 }
 
 func (a *view) closeSessionWindow(sessionID string) {
-	sw := a.panels.SessionWindows[sessionID]
+	sessWins := a.sessionWindows()
+	sw := sessWins[sessionID]
 	if sw == nil || sw.Closing {
 		return
 	}
@@ -132,7 +184,7 @@ func (a *view) closeSessionWindow(sessionID string) {
 	a.drainPopoutToasts(sw, &sw.PendingToasts)
 	a.cleanupSessionWindowOverlays(sw)
 	a.setPopoutWindowFocused(sw, false)
-	delete(a.panels.SessionWindows, sessionID)
+	delete(sessWins, sessionID)
 	a.disposeWindowIf(state.SessionWindowID(sessionID), sw.Scope)
 	if sw.Win != nil {
 		sw.Win.Close()
@@ -185,10 +237,9 @@ func (a *view) clearSessionWindowInput(sw *state.SessionPopoutWindow, setText fu
 
 // SetExtraSessionVisibilityCheck 为指定应用实例注册附加会话可见性判定钩子（如双会话分屏插件），传入 nil 解除注册。
 func SetExtraSessionVisibilityCheck(a *state.App, check func(sessionID string) bool) {
-	if a == nil {
-		return
+	if slot := extraSessionVisibilityCheckSlot(a); slot != nil {
+		*slot = check
 	}
-	a.Panels.ExtraVisibilityCheck = check
 }
 
 // IsSessionVisibleWith 判断会话是否在主窗当前会话、独立会话窗、已注册双屏检查钩子或给定附加可见集合中可见。
@@ -212,7 +263,7 @@ func (a *view) isSessionVisibleWith(sessionID string, extraVisible ...string) bo
 	if a.currentID() == sessionID {
 		return true
 	}
-	if a.panels.SessionWindows != nil && a.panels.SessionWindows[sessionID] != nil {
+	if sessWins := a.sessionWindows(); sessWins != nil && sessWins[sessionID] != nil {
 		return true
 	}
 	for _, id := range extraVisible {
@@ -220,7 +271,7 @@ func (a *view) isSessionVisibleWith(sessionID string, extraVisible ...string) bo
 			return true
 		}
 	}
-	if a.panels.ExtraVisibilityCheck != nil && a.panels.ExtraVisibilityCheck(sessionID) {
+	if check := a.extraVisibilityCheck(); check != nil && check(sessionID) {
 		return true
 	}
 	return false
@@ -231,10 +282,10 @@ func (a *view) isSessionHighlightedInSidebar(sessionID string) bool {
 }
 
 func (a *view) onSessionArchivedOrDeleted(sessionID string, deleted bool, wasArchived bool) {
-	if sessionID == "" {
+	if a == nil || !a.ready || sessionID == "" {
 		return
 	}
-	if sw := a.panels.SessionWindows[sessionID]; sw != nil && (deleted || !wasArchived) {
+	if sw := a.sessionWindows()[sessionID]; sw != nil && (deleted || !wasArchived) {
 		if deleted {
 			// 删除不保留未发送草稿，关闭及 OnClosed 回调都必须放弃副窗尚未提交的输入。
 			sw.InputDirty = false
@@ -242,6 +293,19 @@ func (a *view) onSessionArchivedOrDeleted(sessionID string, deleted bool, wasArc
 		a.closeSessionWindow(sessionID)
 	}
 	if deleted {
-		a.cleanupSessionPanels(sessionID)
+		// 先拍快照再关闭，避免 closePanelWindow 原地删除 h.panelWindows 元素导致跳过相邻窗口。
+		var owned []*PanelPopoutWindow
+		for _, pw := range a.host.panelWindows {
+			if pw != nil && pw.TabRef.Owner.SessionID == sessionID {
+				owned = append(owned, pw)
+			}
+		}
+		disposeViaCloseTab := a.host.DeleteSessionPanels == nil
+		for _, pw := range owned {
+			a.closePanelWindow(pw, disposeViaCloseTab)
+		}
+		if a.host.DeleteSessionPanels != nil {
+			a.host.DeleteSessionPanels(sessionID)
+		}
 	}
 }

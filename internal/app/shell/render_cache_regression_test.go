@@ -175,7 +175,7 @@ func TestComposerToolbarMinThreeColumn760pxNoOverflow(t *testing.T) {
 	h.app.ModelIdx = 0
 	h.app.Prefs.ThinkingEffort = string(llm.ThinkingHigh)
 	h.app.SidebarOpen = true
-	h.app.Panels.PanelOpen = true
+	h.setPanelOpen(true)
 	h.app.Prefs.PanelWidth = 260
 	// 使用已建会话并设为 760×450（工作区净高 < 单屏上下排 414px 门限），验证 760px 最小三栏横排下推理强度钮退让为 28×28 纯图标且发送不溢出。
 	h.app.Views["s-narrow-3col"] = &state.SessionView{

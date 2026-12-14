@@ -362,7 +362,7 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 			"ssh",
 		}
 		s1 := got.PanelSessions["s-1"]
-		if !s1.Open || s1.ActiveIdx != 1 || len(s1.Tabs) != len(wantS1Kinds) {
+		if !s1.Open || s1.ActiveKey != CanonicalPanelKindSideChat || len(s1.Tabs) != len(wantS1Kinds) {
 			t.Fatalf("s-1 升级后元数据异常: %+v", s1)
 		}
 		for i, wantKind := range wantS1Kinds {
@@ -373,9 +373,23 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		if s1.Tabs[1].Title != "侧边聊天" || s1.Tabs[2].Title != "子智能体" {
 			t.Fatalf("归一化后应保留原标签标题: side-chat=%q subagents=%q", s1.Tabs[1].Title, s1.Tabs[2].Title)
 		}
+		if s1.Tabs[0].Key != "files" || s1.Tabs[0].Owner != BuiltinPanelOwner || s1.Tabs[0].RestoreVersion != 1 ||
+			string(s1.Tabs[0].RestoreBlob) != `{"dir":"/repo"}` {
+			t.Fatalf("s-1 files 标签应无损打包 RestoreBlob: %+v", s1.Tabs[0])
+		}
+		if s1.Tabs[1].Key != CanonicalPanelKindSideChat || s1.Tabs[1].Owner != "plume.side-chat" ||
+			s1.Tabs[2].Key != CanonicalPanelKindSubagents || s1.Tabs[2].Owner != "plume.subagents" {
+			t.Fatalf("s-1 协作插件标签 Key/Owner 归一化异常: %+v / %+v", s1.Tabs[1], s1.Tabs[2])
+		}
+		if s1.Tabs[4].Key != "preview:/repo/README.md" || s1.Tabs[4].Owner != BuiltinPanelOwner ||
+			s1.Tabs[4].RestoreVersion != 1 || string(s1.Tabs[4].RestoreBlob) != `{"filePath":"/repo/README.md"}` {
+			t.Fatalf("s-1 preview 标签应无损打包 RestoreBlob 与稳定 Key: %+v", s1.Tabs[4])
+		}
 
 		s2 := got.PanelSessions["s-2"]
-		if s2.Open || len(s2.Tabs) != 2 || s2.Tabs[0].Kind != "ext:plume.subagents:subagents" || s2.Tabs[1].Kind != "ext:demo:board" {
+		if s2.Open || s2.ActiveKey != CanonicalPanelKindSubagents || len(s2.Tabs) != 2 ||
+			s2.Tabs[0].Kind != CanonicalPanelKindSubagents || s2.Tabs[1].Kind != "ext:demo:board" ||
+			s2.Tabs[1].Owner != "demo" {
 			t.Fatalf("s-2 升级后标签异常: %+v", s2)
 		}
 
@@ -456,15 +470,22 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
   "panelSessions": {
     "s-clean": {
       "open": true,
+      "activeKey": "files",
       "tabs": [
-        {"kind": "files"},
-        {"kind": "browser"},
-        {"kind": "preview", "filePath": "/repo/a.md"},
-        {"kind": "pull-requests"},
-        {"kind": "image"},
-        {"kind": "ssh"},
-        {"kind": "ext:plume.side-chat:side-chat"},
-        {"kind": "ext:plume.subagents:subagents"}
+        {"key": "files", "kind": "files", "owner": "builtin"},
+        {"key": "browser", "kind": "browser"},
+        {
+          "key": "preview:/repo/a.md",
+          "kind": "preview",
+          "owner": "builtin",
+          "restoreVersion": 1,
+          "restoreBlob": {"filePath": "/repo/a.md"}
+        },
+        {"key": "pull-requests", "kind": "pull-requests"},
+        {"key": "image", "kind": "image"},
+        {"key": "ssh", "kind": "ssh"},
+        {"key": "ext:plume.side-chat:side-chat", "kind": "ext:plume.side-chat:side-chat", "owner": "plume.side-chat"},
+        {"key": "ext:plume.subagents:subagents", "kind": "ext:plume.subagents:subagents", "owner": "plume.subagents"}
       ]
     }
   }
@@ -475,7 +496,7 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		}
 		upgraded, err := UpgradeRawPreferences(raw, &p)
 		if err != nil || upgraded {
-			t.Fatalf("不含历史面板标签的偏好不应触发升级: upgraded=%v err=%v", upgraded, err)
+			t.Fatalf("不含历史面板字段与旧协作标签的纯净新格式不应触发升级: upgraded=%v err=%v", upgraded, err)
 		}
 	})
 
@@ -502,9 +523,15 @@ func TestLoadPreferencesNormalizesLegacyCollabPanelKindsIdempotently(t *testing.
 		if !p.NormalizeLegacyPanelSessions() {
 			t.Fatal("首次归一化应返回 true")
 		}
-		if p.PanelSessions["s-mem"].Tabs[0].Kind != "ext:plume.side-chat:side-chat" ||
-			p.PanelSessions["s-mem"].Tabs[1].Kind != "browser" {
-			t.Fatalf("内存归一化结果异常: %+v", p.PanelSessions["s-mem"].Tabs)
+		gotSess := p.PanelSessions["s-mem"]
+		if gotSess.ActiveKey != CanonicalPanelKindSideChat ||
+			gotSess.Tabs[0].Kind != CanonicalPanelKindSideChat ||
+			gotSess.Tabs[0].Key != CanonicalPanelKindSideChat ||
+			gotSess.Tabs[0].Owner != "plume.side-chat" ||
+			gotSess.Tabs[1].Kind != "browser" ||
+			gotSess.Tabs[1].Key != "browser" ||
+			gotSess.Tabs[1].Owner != "" {
+			t.Fatalf("内存归一化结果异常: %+v", gotSess)
 		}
 		if p.NormalizeLegacyPanelSessions() {
 			t.Fatal("二次归一化应严格幂等返回 false")

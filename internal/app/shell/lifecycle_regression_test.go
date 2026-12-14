@@ -7,12 +7,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/egoist/mygo"
+
 	chatfilelink "plume/internal/app/chat/filelink"
 	deskmedia "plume/internal/app/desktop/media"
 	deskwin "plume/internal/app/desktop/windows"
+	panelframe "plume/internal/app/panel/frame"
 	setstorage "plume/internal/app/settings/storage"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/storage/prefs"
@@ -45,22 +49,36 @@ func TestRefreshProjectConfigForDedupesInFlightCWD(t *testing.T) {
 func TestCleanupSessionPanelsClosesAllPopoutWindows(t *testing.T) {
 	h := newHarness(t)
 	fw1, fw2, fw3, fwOther := &fakePopoutWindow{}, &fakePopoutWindow{}, &fakePopoutWindow{}, &fakePopoutWindow{}
-	h.app.Panels.PanelWindows = []*state.PanelPopoutWindow{
-		{Id: 1, OwnerSessionID: "s1", Win: fw1},
-		{Id: 2, OwnerSessionID: "s1", Win: fw2},
-		{Id: 3, OwnerSessionID: "s1", Win: fw3},
-		{Id: 4, OwnerSessionID: "s2", Win: fwOther},
+	winQueue := []*fakePopoutWindow{fw1, fw2, fw3, fwOther}
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		w := winQueue[0]
+		winQueue = winQueue[1:]
+		return w
 	}
+	popForSession := func(sid string) {
+		h.app.CurrentID = sid
+		h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: sid})
+		ref, ok := panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
+		if !ok {
+			t.Fatalf("创建会话 %q 终端标签失败", sid)
+		}
+		deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, ref.ID)
+	}
+	popForSession("s1")
+	popForSession("s1")
+	popForSession("s1")
+	popForSession("s2")
 
-	deskwin.CleanupSessionPanels(&h.app.App, &h.app.desktop.windows, "s1")
+	deskwin.OnSessionArchivedOrDeleted(&h.app.App, &h.app.desktop.windows, "s1", true, false)
 
 	for idx, fw := range []*fakePopoutWindow{fw1, fw2, fw3} {
 		if !fw.closed {
 			t.Errorf("同会话第 %d 个弹出面板窗口未被关闭", idx+1)
 		}
 	}
-	if fwOther.closed || len(h.app.Panels.PanelWindows) != 1 || h.app.Panels.PanelWindows[0].OwnerSessionID != "s2" {
-		t.Fatalf("其它会话面板窗口不应受影响：closed=%v remaining=%d", fwOther.closed, len(h.app.Panels.PanelWindows))
+	remaining := deskwin.PopoutPanelWindows(&h.app.desktop.windows)
+	if fwOther.closed || len(remaining) != 1 || remaining[0].TabRef.Owner.SessionID != "s2" {
+		t.Fatalf("其它会话面板窗口不应受影响：closed=%v remaining=%d", fwOther.closed, len(remaining))
 	}
 }
 
@@ -85,10 +103,20 @@ func TestDeleteAllArchivedCleansPopoutPanelsAndCancelsRunning(t *testing.T) {
 	}
 	sw := &fakePopoutWindow{}
 	pw1, pw2 := &fakePopoutWindow{}, &fakePopoutWindow{}
-	h.app.Panels.SessionWindows[s.ID] = &state.SessionPopoutWindow{SessionID: s.ID, Win: sw}
-	h.app.Panels.PanelWindows = []*state.PanelPopoutWindow{
-		{Id: 10, OwnerSessionID: s.ID, Win: pw1},
-		{Id: 11, OwnerSessionID: s.ID, Win: pw2},
+	pwQueue := []*fakePopoutWindow{pw1, pw2}
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		w := pwQueue[0]
+		pwQueue = pwQueue[1:]
+		return w
+	}
+	h.app.SessionWindows[s.ID] = &state.SessionPopoutWindow{SessionID: s.ID, Win: sw}
+	h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: s.ID})
+	for range 2 {
+		ref, ok := panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
+		if !ok {
+			t.Fatal("创建归档会话弹出终端失败")
+		}
+		deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, ref.ID)
 	}
 
 	setstorage.DeleteAllArchivedSessions(&h.app.App, &h.app.settings.storage)

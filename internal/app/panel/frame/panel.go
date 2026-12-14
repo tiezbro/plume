@@ -1,20 +1,24 @@
-// panel.go 定义右侧面板标签目录、元数据模型、宽度计算与边缘拖拽控制。
-// 右侧边面板（对齐旧 Plume 的 PanelArea.tsx）：
-// 统一多类型标签页外壳，支持开始页（start）、终端（terminal）、项目文件（files）、文件预览（preview）、Git（git）及诊断/插件动态面板。
+// panel.go 定义右侧面板标签目录、标签展示元信息查询、面板宽度计算、边缘拖拽调宽器与焦点判定。
 package frame
 
 import (
-	"path/filepath"
+	"encoding/json"
+	"fmt"
 	"runtime"
 	"strings"
 
-	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
+	"plume/internal/app/panel/files"
+	"plume/internal/app/panel/git"
+	"plume/internal/app/panel/plan"
+	"plume/internal/app/panel/preview"
 	"plume/internal/app/panel/terminal"
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	stateprefs "plume/internal/app/state/prefs"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
 )
@@ -105,65 +109,57 @@ func listedPanelCatalog(m locales.Messages) []panelCatalogEntry {
 	}
 }
 
-// PanelTabLabel 使用当前全局语言返回指定面板标签的显示标题。
-func PanelTabLabel(tab *state.PanelTab) string {
-	return PanelTabLabelFor(tab, locales.In(i18n.Locale()))
-}
-
-// PanelTabLabelFor 使用给定语言包返回指定面板标签的显示标题。
-func PanelTabLabelFor(tab *state.PanelTab, m locales.Messages) string {
-	switch tab.Kind {
+// TabLabelFor 使用给定语言包返回指定面板标签引用的顶栏显示标题。
+func (c *Controller) TabLabelFor(ref statewf.PanelTabRef, m locales.Messages) string {
+	switch state.PanelTabKind(ref.Kind) {
 	case state.PanelStart:
 		return m.PanelStartTab()
 	case state.PanelFiles:
 		return m.MenuProjectFiles()
-	case state.PanelPreview:
-		if tab.Preview != nil && tab.Preview.Path != "" {
-			return filepath.Base(tab.Preview.Path)
+	case state.PanelPreview, state.PanelReview:
+		var ph *preview.Host
+		if c != nil && c.host != nil {
+			ph = c.host.Preview
 		}
-		return m.PanelPreviewTab()
+		return preview.TabLabel(ph, ref, m)
 	case state.PanelGit:
 		return "Git"
-	case state.PanelReview:
-		if tab.Review != nil && strings.TrimSpace(tab.Review.Title) != "" {
-			return tab.Review.Title
-		}
-		return m.DeliveryReviewTab()
 	case state.PanelPlan:
-		if tab.Plan != nil && strings.TrimSpace(tab.Plan.Title) != "" {
-			return tab.Plan.Title
+		var plh *plan.Host
+		if c != nil && c.host != nil {
+			plh = c.host.Plan
 		}
-		return m.PlanPanelTab()
+		return plan.TabLabel(plh, ref.ID, m)
 	case state.PanelTasks:
 		return m.PanelTasksTitle()
 	case state.PanelTrace:
 		return m.PanelTraceTitle()
 	case state.PanelTerminal, "":
-		return terminal.TerminalTabDisplayLabel(tab, m)
-	default:
-		if title := strings.TrimSpace(tab.Title); title != "" {
-			return title
+		var th *terminal.Host
+		if c != nil && c.host != nil {
+			th = c.host.Terminal
 		}
-		return string(tab.Kind)
+		return terminal.TabDisplayLabel(th, ref.ID, m)
+	default:
+		return c.pluginTabLabelFor(ref, m)
 	}
 }
 
-// PanelTabIcon 返回指定面板标签的 Lucide 矢量图标。
-func PanelTabIcon(tab *state.PanelTab) *ui.SVG {
-	switch tab.Kind {
+// TabIconFor 返回指定面板标签引用的 Lucide 矢量图标。
+func (c *Controller) TabIconFor(ref statewf.PanelTabRef) *ui.SVG {
+	switch state.PanelTabKind(ref.Kind) {
 	case state.PanelStart:
 		return icons.Compass
 	case state.PanelFiles:
 		return icons.Folder
-	case state.PanelPreview:
-		if tab.Preview != nil && tab.Preview.Path != "" {
-			return icons.FileLookFor(filepath.Base(tab.Preview.Path), false, false).Icon
+	case state.PanelPreview, state.PanelReview:
+		var ph *preview.Host
+		if c != nil && c.host != nil {
+			ph = c.host.Preview
 		}
-		return icons.File
+		return preview.TabIcon(ph, ref)
 	case state.PanelGit:
 		return icons.GitBranch
-	case state.PanelReview:
-		return icons.FileCode
 	case state.PanelPlan:
 		return icons.FileText
 	case state.PanelTasks:
@@ -173,56 +169,57 @@ func PanelTabIcon(tab *state.PanelTab) *ui.SVG {
 	case state.PanelTerminal, "":
 		return icons.SquareTerminal
 	default:
-		if tab.Icon != nil {
-			return tab.Icon
-		}
-		return icons.Puzzle
+		return c.pluginTabIcon(ref)
 	}
 }
 
-func panelTabTooltip(tab *state.PanelTab, m locales.Messages) string {
-	switch tab.Kind {
+// TabTooltipFor 使用给定语言包返回指定面板标签引用的悬停提示文本。
+func (c *Controller) TabTooltipFor(ref statewf.PanelTabRef, m locales.Messages) string {
+	switch state.PanelTabKind(ref.Kind) {
 	case state.PanelStart:
 		return ""
 	case state.PanelFiles:
-		if tab.Files != nil {
-			return kit.ShortenHomePath(tab.Files.RootPath)
+		var fh *files.Host
+		if c != nil && c.host != nil {
+			fh = c.host.Files
 		}
-		return m.MenuProjectFiles()
-	case state.PanelPreview:
-		if tab.Preview != nil {
-			return kit.ShortenHomePath(tab.Preview.Path)
+		return files.TabTooltip(fh, ref.ID, m)
+	case state.PanelPreview, state.PanelReview:
+		var ph *preview.Host
+		if c != nil && c.host != nil {
+			ph = c.host.Preview
 		}
-		return ""
+		return preview.TabTooltip(ph, ref, m)
 	case state.PanelGit:
-		if tab.Git != nil && tab.Git.Cwd != "" {
-			return kit.ShortenHomePath(tab.Git.Cwd)
+		var gh *git.Host
+		if c != nil && c.host != nil {
+			gh = c.host.Git
 		}
-		return "Git"
-	case state.PanelReview:
-		if tab.Review != nil && strings.TrimSpace(tab.Review.Title) != "" {
-			return tab.Review.Title
-		}
-		return m.DeliveryReviewTab()
+		return git.TabTooltip(gh, ref.ID)
 	case state.PanelPlan:
-		if tab.Plan != nil && strings.TrimSpace(tab.Plan.FilePath) != "" {
-			return kit.ShortenHomePath(tab.Plan.FilePath)
+		var plh *plan.Host
+		if c != nil && c.host != nil {
+			plh = c.host.Plan
 		}
-		if tab.Plan != nil && strings.TrimSpace(tab.Plan.Title) != "" {
-			return tab.Plan.Title
+		return plan.TabTooltip(plh, ref.ID, m)
+	case state.PanelTerminal, "":
+		var th *terminal.Host
+		if c != nil && c.host != nil {
+			th = c.host.Terminal
 		}
-		return m.PlanPanelTab()
+		return terminal.TabTooltip(th, ref.ID)
 	default:
-		return strings.TrimSpace(tab.Title)
+		return c.pluginTabTooltipFor(ref, m)
 	}
 }
 
 // panelWidthFor 给出当前窗口和侧栏宽度下面板实际显示的宽度与拖拽上下限；严格按会话独立记忆，
 // 未拖过宽度时按不随侧栏开合变化的窗口基准宽取单屏 40% / 双分屏 30%（上限 420px），仅在触碰当前可用空间上限时钳制。
-func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
-	splitActive := a.isSplitStageActive()
+func (c *Controller) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
+	splitActive := c.isSplitStageActive()
+	sid := c.activeScope.SessionID
 	if windowWidth <= 0 {
-		preferred := a.sessionPanelPreferredWidth(a.currentID(), 0, splitActive)
+		preferred := c.sessionPanelPreferredWidth(sid, 0, splitActive)
 		return preferred, kit.PanelMinWidth, preferred
 	}
 	leftInset := float32(0)
@@ -233,7 +230,7 @@ func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth
 	if available <= 0 {
 		return 0, 0, 0
 	}
-	preferred := a.sessionPanelPreferredWidth(a.currentID(), windowWidth, splitActive)
+	preferred := c.sessionPanelPreferredWidth(sid, windowWidth, splitActive)
 	contentMin, panelMin := kit.ContentMinWidth, kit.PanelMinWidth
 	if splitActive {
 		splitMin := splitPaneMinWidth*2 + 2
@@ -251,76 +248,81 @@ func (a *view) panelWidthFor(windowWidth, sidebarWidth float32) (width, minWidth
 	return min(preferred, maxWidth), minWidth, maxWidth
 }
 
-func (a *view) finishPanelDrag() {
-	a.panels.PanelResizer.Finish(a.host.SyncCurrentSessionPanelPersistence)
+func (c *Controller) finishPanelDrag() {
+	c.resizer.Finish(func() {
+		c.PersistScope(c.activeScope.SessionID)
+	})
 }
 
-// buildPanelResizer 在对话区与右侧面板交界处放一条无可见外观的拖拽热区：悬停切左右调宽光标，
-// 有会话时按当前会话独立改宽、双击回 40% 动态默认；空白页兼容沿用 Prefs.PanelWidth。
-func (a *view) buildPanelResizer(
+// buildPanelResizer 在对话区与右侧面板交界处放一条无可见外观的拖拽热区：
+// 拖拽过程仅更新内存宽度（零磁盘 I/O 与零 Snapshot），松手或双击重置才由 Controller 单点 PersistScope 落盘一次。
+func (c *Controller) buildPanelResizer(
 	winW, sidebarW, panelW, minPanelW, maxPanelW, panelProgress, maxProgress, topInset float32,
 	widthSig *ui.Signal[float32],
 	activeSig *ui.Signal[bool],
 ) ui.Element {
-	c := currentUIContext()
-	liveWinW := func() float32 {
-		if c != nil {
-			if w := c.Size().Get().Width; w > 0 {
+	liveWinW := func() float32 { return winW }
+	if uiCtx := currentUIContext(); uiCtx != nil {
+		winSizeSig := uiCtx.Size()
+		liveWinW = func() float32 {
+			if w := winSizeSig.Get().Width; w > 0 {
 				return w
 			}
+			return winW
 		}
-		return winW
 	}
 	liveSideW := func(ww float32) float32 {
-		if !a.sidebarOpen() || (ww > 0 && ww < kit.CompactWindowWidth) {
+		if !c.sidebarOpen() || (ww > 0 && ww < kit.CompactWindowWidth) {
 			return 0
 		}
 		mw := kit.SidebarMaxWidth
 		if ww > 0 {
 			mw = max(kit.SidebarMinWidth, min(kit.SidebarMaxWidth, ww-kit.ContentMinWidth-kit.CardInset))
 		}
-		return min(max(state.NormalizeSidebarWidth(a.prefs.SidebarWidth), kit.SidebarMinWidth), mw)
+		return min(max(state.NormalizeSidebarWidth(c.prefs.SidebarWidth), kit.SidebarMinWidth), mw)
 	}
 	if widthSig == nil {
 		widthSig = ui.NewSignal(panelW)
 	}
 	resetting := false
 	defW := kit.PanelDefaultWidth
-	if a.currentID() != "" {
-		splitActive := a.isSplitStageActive()
+	if c.activeScope.SessionID != "" {
+		splitActive := c.isSplitStageActive()
 		defW = min(maxPanelW, max(minPanelW, defaultSessionPanelWidth(winW, splitActive)))
 	}
 	onCommit := func() {
-		if a.currentID() != "" {
-			a.syncPanelPersistence()
-		} else {
-			a.savePreferences()
-		}
-		a.signals.Notify(kit.DomainLayout, kit.DomainPanel)
+		c.PersistScope(c.activeScope.SessionID)
+		c.signals.Notify(kit.DomainLayout, kit.DomainPanel)
 	}
 	onReset := func() {
 		resetting = true
-		if a.currentID() != "" {
-			a.ensureSessionPanelWidthSlot(a.currentID()).Width = 0
-			a.syncPanelPersistence()
-		} else {
-			a.prefs.PanelWidth = kit.PanelDefaultWidth
-			a.savePreferences()
+		sid := c.activeScope.SessionID
+		c.ensureLayout(sid).Width = 0
+		if sid == "" {
+			c.prefs.PanelWidth = kit.PanelDefaultWidth
 		}
-		a.signals.Notify(kit.DomainLayout)
+		c.PersistScope(sid)
+		c.signals.Notify(kit.DomainLayout)
 	}
-	return kit.BuildEdgeResizer(&a.panels.PanelResizer, kit.EdgeResizerSpec{
-		Key: "panel-resizer", Label: locales.PanelResizeLabel(),
-		Enabled:  a.panels.PanelOpen && !a.panels.PanelHeader.Maximized && panelProgress >= 0.99 && maxProgress <= 0.01 && panelW >= 1 && maxPanelW > minPanelW,
-		TopInset: topInset, CurWidth: panelW, MinWidth: minPanelW, MaxWidth: maxPanelW, DefaultWidth: defW,
-		Width: widthSig, Active: activeSig, InvertDelta: true,
+	return kit.BuildEdgeResizer(&c.resizer, kit.EdgeResizerSpec{
+		Key:          "panel-resizer",
+		Label:        locales.PanelResizeLabel(),
+		Enabled:      c.IsPanelOpen() && !c.header.Maximized && panelProgress >= 0.99 && maxProgress <= 0.01 && panelW >= 1 && maxPanelW > minPanelW,
+		TopInset:     topInset,
+		CurWidth:     panelW,
+		MinWidth:     minPanelW,
+		MaxWidth:     maxPanelW,
+		DefaultWidth: defW,
+		Width:        widthSig,
+		Active:       activeSig,
+		InvertDelta:  true,
 		DynamicBounds: func() (float32, float32, float32, float32) {
-			_ = a.signals.Watch(kit.DomainLayout)
+			_ = c.signals.Watch(kit.DomainLayout)
 			ww := liveWinW()
-			pw, minW, maxW := a.panelWidthFor(ww, liveSideW(ww))
+			pw, minW, maxW := c.panelWidthFor(ww, liveSideW(ww))
 			dw := kit.PanelDefaultWidth
-			if a.currentID() != "" {
-				splitActive := a.isSplitStageActive()
+			if c.activeScope.SessionID != "" {
+				splitActive := c.isSplitStageActive()
 				dw = min(maxW, max(minW, defaultSessionPanelWidth(ww, splitActive)))
 			}
 			return pw, minW, maxW, dw
@@ -331,67 +333,175 @@ func (a *view) buildPanelResizer(
 				resetting = false
 				return
 			}
-			if a.currentID() != "" {
-				a.ensureSessionPanelWidthSlot(a.currentID()).Width = next
-			} else {
-				a.prefs.PanelWidth = next
+			sid := c.activeScope.SessionID
+			c.ensureLayout(sid).Width = next
+			if sid == "" {
+				c.prefs.PanelWidth = next
 			}
 		},
-		OnReset: onReset, OnCommit: onCommit,
+		OnReset:  onReset,
+		OnCommit: onCommit,
 	})
 }
 
-func (a *view) panelFocusWithin() bool {
-	if isElementFocusWithin(a.panels.PanelHandle) {
+// PanelFocusWithin 报告当前键盘焦点是否位于右侧面板容器或当前激活终端视图内。
+func (c *Controller) PanelFocusWithin() bool {
+	if c == nil {
+		return false
+	}
+	if isElementFocusWithin(c.panelHandle) {
 		return true
 	}
-	if tab := a.activePanelTab(); tab != nil && isElementFocused(tab.Handle) {
-		return true
+	if act, ok := c.ActiveTab(); ok && act.Kind == string(state.PanelTerminal) && c.host != nil {
+		if h := terminal.TabHandle(c.host.Terminal, act.ID); h != nil && isElementFocused(*h) {
+			return true
+		}
 	}
 	return false
 }
 
-func (a *view) closeAllTerminals() {
-	for _, tab := range a.panels.PanelTabs {
-		a.cleanupPanelTab(tab)
+func (c *Controller) findReusableTab(
+	layout *scopeLayout,
+	kindStr, explicitKey string,
+	multiple bool,
+) (statewf.PanelTabRef, bool) {
+	if layout == nil {
+		return statewf.PanelTabRef{}, false
+	}
+	if explicitKey != "" {
+		for _, ref := range layout.Tabs {
+			if ref.Key == explicitKey {
+				return ref, true
+			}
+		}
+	}
+	if !multiple {
+		return findRefByKind(layout.Tabs, kindStr)
+	}
+	return statewf.PanelTabRef{}, false
+}
+
+func (c *Controller) allocateUniqueTabKey(
+	layout *scopeLayout,
+	kindStr, explicitKey string,
+	blob json.RawMessage,
+) string {
+	used := map[string]struct{}{}
+	if layout != nil {
+		for _, ref := range layout.Tabs {
+			if ref.Key != "" {
+				used[ref.Key] = struct{}{}
+			}
+		}
+		for _, def := range layout.DeferredTabs {
+			if def.Key != "" {
+				used[def.Key] = struct{}{}
+			}
+		}
+	}
+	for _, dt := range c.detached {
+		if dt != nil && dt.Ref.Key != "" {
+			used[dt.Ref.Key] = struct{}{}
+		}
+	}
+	return allocateKeyWithUsed(kindStr, explicitKey, blob, used)
+}
+
+func allocateKeyWithUsed(kindStr, explicitKey string, blob json.RawMessage, used map[string]struct{}) string {
+	if explicitKey != "" {
+		if _, exists := used[explicitKey]; !exists {
+			return explicitKey
+		}
+	}
+	switch kindStr {
+	case string(state.PanelTerminal):
+		for n := 1; ; n++ {
+			cand := fmt.Sprintf("terminal:%d", n)
+			if _, exists := used[cand]; !exists {
+				return cand
+			}
+		}
+	case string(state.PanelPreview):
+		if fp := extractPreviewBlobPath(blob); fp != "" {
+			base := "preview:" + fp
+			if _, exists := used[base]; !exists {
+				return base
+			}
+			for n := 2; ; n++ {
+				cand := fmt.Sprintf("%s#%d", base, n)
+				if _, exists := used[cand]; !exists {
+					return cand
+				}
+			}
+		}
+		for n := 1; ; n++ {
+			cand := fmt.Sprintf("preview:%d", n)
+			if _, exists := used[cand]; !exists {
+				return cand
+			}
+		}
+	default:
+		base := kindStr
+		if base == "" {
+			base = "tab"
+		}
+		if _, exists := used[base]; !exists {
+			return base
+		}
+		for n := 2; ; n++ {
+			cand := fmt.Sprintf("%s:%d", base, n)
+			if _, exists := used[cand]; !exists {
+				return cand
+			}
+		}
 	}
 }
 
-// syncOpenPanelsWorkspace 在项目或工作目录变化、或工具修改工作区后刷新已打开的文件树与 Git 标签。
-func (a *view) syncOpenPanelsWorkspace(force bool) {
-	cwd := a.currentSessionCWD()
-	var extra []string
-	if proj := a.currentProject(); proj != nil {
-		extra = proj.ExtraFolders()
+func extractPreviewBlobPath(blob json.RawMessage) string {
+	if len(blob) == 0 {
+		return ""
 	}
-	syncTab := func(tab *state.PanelTab) {
-		if tab == nil {
-			return
-		}
-		switch tab.Kind {
-		case state.PanelFiles:
-			if tab.Files != nil && cwd != "" {
-				a.rebindFilesPanel(tab.Files, cwd, extra, force)
-			}
-		case state.PanelGit:
-			if tab.Git != nil && cwd != "" {
-				if force || tab.Git.Cwd != cwd {
-					tab.Git.Cwd = cwd
-					a.refreshGitPanel(tab.Git)
-				}
-			}
-		case state.PanelPreview:
-			if tab.Preview != nil {
-				a.refreshPreviewIfChanged(tab.Preview)
-			}
+	var payload struct {
+		FilePath string `json:"filePath"`
+	}
+	if err := stateprefs.DecodePanelRestoreBlob(blob, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.FilePath)
+}
+
+func findRefByKind(tabs []statewf.PanelTabRef, kindStr string) (statewf.PanelTabRef, bool) {
+	for _, ref := range tabs {
+		if ref.Kind == kindStr {
+			return ref, true
 		}
 	}
-	for _, tab := range a.panels.PanelTabs {
-		syncTab(tab)
+	return statewf.PanelTabRef{}, false
+}
+
+func matchesActiveKey(ref statewf.PanelTabRef, explicitKey, kindStr, wantActiveKey string) bool {
+	if wantActiveKey == "" {
+		return false
 	}
-	for _, pw := range a.panels.PanelWindows {
-		if pw != nil && pw.OwnerSessionID == a.currentID() {
-			syncTab(pw.Tab)
-		}
+	return ref.Key == wantActiveKey || (explicitKey != "" && explicitKey == wantActiveKey) || kindStr == wantActiveKey
+}
+
+func isDeprecatedLegacyPanelKind(kind string) bool {
+	return strings.TrimSpace(kind) == "skin-studio"
+}
+
+func isMultiInstanceBuiltinKind(kind state.PanelTabKind) bool {
+	return kind == state.PanelTerminal || kind == state.PanelPreview
+}
+
+func inferPanelOwner(kind string) string {
+	if strings.HasPrefix(kind, externalPluginPanelPrefix) {
+		rest := strings.TrimPrefix(kind, externalPluginPanelPrefix)
+		pluginID, _, _ := strings.Cut(rest, ":")
+		return strings.TrimSpace(pluginID)
 	}
+	if isBuiltinPanelKind(state.PanelTabKind(kind)) || kind == string(panelSkinStudioKind) {
+		return stateprefs.BuiltinPanelOwner
+	}
+	return ""
 }

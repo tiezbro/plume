@@ -51,11 +51,6 @@ var testGateway = magpie.Gateway{
 	},
 }
 
-type nopWindowSyncer struct{}
-
-func (nopWindowSyncer) NotifyPopoutWindows()                {}
-func (nopWindowSyncer) SyncCurrentSessionPanelPersistence() {}
-
 type panelTestApp struct {
 	state.App
 	filesHost   panelfiles.Host
@@ -85,6 +80,10 @@ func (a *panelTestApp) setThemeSource(src mygo.ThemeSource) {
 	}
 }
 
+func (h *panelHarness) ctrl() *panelframe.Controller {
+	return h.app.frameHost.Controller(&h.app.App)
+}
+
 func newPanelHarness(t *testing.T) *panelHarness {
 	t.Helper()
 	h := &panelHarness{
@@ -104,10 +103,6 @@ func newPanelHarness(t *testing.T) *panelHarness {
 			DataDir: dir,
 			Prefs:   state.DefaultPreferences(),
 			Views:   map[string]*state.SessionView{},
-			Panels: state.PanelHostState{
-				SessionPanels:  map[string]*state.SessionPanelState{},
-				SessionWindows: map[string]*state.SessionPopoutWindow{},
-			},
 		},
 	}
 	h.app = a
@@ -123,7 +118,6 @@ func newPanelHarness(t *testing.T) *panelHarness {
 		OpenFilePreview: func(filePath string) {
 			panelpreview.OpenFilePreview(&a.App, &a.previewHost, filePath)
 		},
-		WindowSyncer: nopWindowSyncer{},
 	}
 	a.gitHost = panelgit.Host{
 		OpenFilePreview: func(filePath string) {
@@ -132,32 +126,24 @@ func newPanelHarness(t *testing.T) *panelHarness {
 		PlumeEditorTheme:    plumeEditorTheme,
 		RefreshGitStatusFor: func(string, bool) {},
 		LoadBranchesFor:     func(string) {},
-		WindowSyncer:        nopWindowSyncer{},
 	}
 	a.previewHost = panelpreview.Host{
-		BuildPreviewFileTree: func(keyPrefix string, st *state.FilesPanelState, openPath string, onPick func(path string)) {
-			panelfiles.BuildPreviewFileTree(&a.App, &a.filesHost, keyPrefix, st, openPath, onPick)
-		},
 		ConfigureDocumentMarkdownOptions: func(_ *markdown.Options, _ theme.Palette, _, _ string) {},
 		OpenFilesPanel:                   func() { panelfiles.OpenFilesPanel(&a.App, &a.filesHost) },
 		PlumeEditorTheme:                 plumeEditorTheme,
-		PreparePreviewFileTree: func(st *state.FilesPanelState, cwd string, extra []string, openPath string) {
-			panelfiles.PreparePreviewFileTree(&a.App, &a.filesHost, st, cwd, extra, openPath)
-		},
 		ReplyMarkdownTheme: func(p theme.Palette) *markdown.Theme {
 			return markdown.DefaultTheme(&ui.Theme{Dark: p.Dark})
 		},
-		WindowSyncer: nopWindowSyncer{},
 	}
 	a.frameHost = panelframe.Host{
-		Files:                              &a.filesHost,
-		Git:                                &a.gitHost,
-		Preview:                            &a.previewHost,
-		PopoutPanelTab:                     func(int) {},
-		SessionTitleByID:                   func(string) string { return "" },
-		StopSession:                        func(string) {},
-		SyncCurrentSessionPanelPersistence: func() {},
+		Files:            &a.filesHost,
+		Git:              &a.gitHost,
+		Preview:          &a.previewHost,
+		PopoutPanelTab:   func(int) {},
+		SessionTitleByID: func(string) string { return "" },
+		StopSession:      func(string) {},
 	}
+	ctrl := panelframe.NewController(&a.App, &a.frameHost)
 
 	type rootKey struct {
 		open   bool
@@ -180,10 +166,13 @@ func newPanelHarness(t *testing.T) *panelHarness {
 					dark = false
 				}
 				panelW := a.Prefs.PanelWidth
+				if snapW := ctrl.LayoutSnapshot(ctrl.CurrentScope().SessionID).Width; snapW > 0 {
+					panelW = snapW
+				}
 				if panelW <= 0 {
 					panelW = 520
 				}
-				return rootKey{open: a.Panels.PanelOpen, dark: dark, panelW: panelW}
+				return rootKey{open: ctrl.IsPanelOpen(), dark: dark, panelW: panelW}
 			}, func(rk rootKey) {
 				if len(a.PendingToasts) > 0 && c != nil {
 					for _, toast := range a.PendingToasts {
@@ -269,7 +258,7 @@ func (h *panelHarness) applyUntil(what string, cond func() bool) {
 		case fn := <-h.updates:
 			fn()
 		case <-deadline:
-			h.t.Fatalf("等待超时：%s", what)
+			h.t.Fatalf("等待超时：%s（texts=%q access=%d）", what, h.tester.Texts(), len(h.tester.AccessAll()))
 		}
 	}
 }

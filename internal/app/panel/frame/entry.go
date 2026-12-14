@@ -1,15 +1,15 @@
-// entry.go 定义 frame 原子业务包的控制器视图壳、最小 Host 契约与对外公开入口。
+// entry.go 定义 frame 包最小单轨 Host 契约、布局响应式配置类型以及委派给 Controller 的全部对外公开入口。
 package frame
 
 import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/app/panel/files"
 	diagpanel "plume/internal/app/panel/frame/diagnostics"
-	"plume/internal/app/panel/frame/startpane"
 	"plume/internal/app/panel/git"
 	"plume/internal/app/panel/plan"
 	"plume/internal/app/panel/preview"
@@ -17,9 +17,8 @@ import (
 	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/llm"
-	"plume/internal/core/session"
-	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
 )
 
@@ -38,8 +37,10 @@ type PluginSlotsHost struct {
 	HasRailPage              func(pageID string) bool
 }
 
-// Host 定义右侧面板框架所需的最小跨大域回调与 5 个叶子面板子 Host。
+// Host 定义右侧面板框架所需的最小跨大域回调、唯一运行态编排器 Controller 以及内置叶子面板子 Host。
 type Host struct {
+	Ctrl *Controller
+
 	Files    *files.Host
 	Git      *git.Host
 	Plan     *plan.Host
@@ -48,11 +49,15 @@ type Host struct {
 
 	PluginSlotsHost
 
-	ClosePanelWindow                   func(pw *state.PanelPopoutWindow, cleanup bool)
-	PopoutPanelTab                     func(tabID int)
-	SessionTitleByID                   func(id string) string
-	StopSession                        func(sessionID string)
-	SyncCurrentSessionPanelPersistence func()
+	ClosePopoutWindowByTabID func(tabID int, disposeTab bool)
+	FocusPopoutWindowByTabID func(tabID int) bool
+	PopoutPanelTab           func(tabID int)
+	OnPopoutSessionAdopted   func(oldSID, newSID string)
+	SyncStageGeometry        func()
+	OnPanelTabMountSeq       func(tabID int, kind, windowID string, popout bool, mountSeq uint64)
+	UpdateExtraLeafOwner     func(kind state.PanelTabKind, tabID int, owner statewf.PanelOwnerKey)
+	SessionTitleByID         func(id string) string
+	StopSession              func(sessionID string)
 
 	// 开始页搜索/网址导航与 11 类会话动态分区跨大域回调。
 	OpenBrowserOmnibox      func(sessionID, cwd, raw string)
@@ -69,9 +74,6 @@ type Host struct {
 	OpenPreviewArtifact     func(sessionID, snapID string)
 	OpenSession             func(sessionID string)
 	OpenPluginSlot          func(pluginID, slotID string)
-
-	pendingTermFocusID int
-	startHarvest       startpane.HarvestCache
 }
 
 func (h *Host) orEmpty() *Host {
@@ -81,147 +83,28 @@ func (h *Host) orEmpty() *Host {
 	return h
 }
 
-type view struct {
-	bound          bool
-	rt             *state.Runtime
-	signals        *kit.UISignals
-	prefs          *state.Preferences
-	panels         *state.PanelHostState
-	agentRuntime   *state.AgentRuntimeState
-	hostBridge     *state.HostBridgeState
-	settings       *state.SettingsUIState
-	composer       *state.ComposerUIState
-	workspace      *state.WorkspaceUIState
-	sidebarResizer *kit.EdgeResizerState
-	mainWin        *state.WindowScope
-	host           *Host
-
-	currentID            func() string
-	sidebarOpen          func() bool
-	sessions             func() []session.Summary
-	views                func() map[string]*state.SessionView
-	currentWindow        func() *state.WindowScope
-	activePane           func() *state.ChatPane
-	activePanelTab       func() *state.PanelTab
-	activeSessionID      func() string
-	activeStageSessionID func() string
-	closePanelAddMenu    func()
-	currentProject       func() *project.Project
-	currentSessionCWD    func() string
-	dropActiveStartTab   func()
-	ensureSessionPanel   func(string) *state.SessionPanelState
-	findPanelTabByKind   func(state.PanelTabKind) *state.PanelTab
-	findSession          func(string) (session.Summary, bool)
-	hasProjectDialog     func() bool
-	insertPanelTab       func(*state.PanelTab)
-	isChatWorkspacePath  func(string) bool
-	isSplitStageActive   func() bool
-	pushToast            func(ui.Toast)
-	reduceMotion         func() bool
-	savePreferences      func()
-	sessionCWD           func(string) string
-
-	openFilesPanel            func()
-	buildFilesPane            func(*state.PanelTab)
-	rebindFilesPanel          func(*state.FilesPanelState, string, []string, bool)
-	openGitPanel              func()
-	buildGitPane              func(*state.PanelTab)
-	refreshGitPanel           func(*state.GitPanelState)
-	openFilePreview           func(string)
-	buildPreviewPane          func(*state.PanelTab)
-	buildReviewPane           func(*state.PanelTab)
-	refreshPreviewIfChanged   func(*state.PreviewPanelState)
-	openPlanPanel             func(string, string, string, string, string)
-	buildPlanPane             func(*state.PanelTab)
-	startTerminal             func(*state.PanelTab)
-	stopTerminal              func(*state.PanelTab)
-	panelTabNeedsCloseConfirm func(*state.PanelTab) bool
-	openTerminalRenameDialog  func(*state.PanelTab)
-	buildTerminalPaneLive     func(*state.PanelTab, func() float32)
-	collectStartSections      func(*startpane.HarvestCache, string, string, state.StartPanePluginSnapshot, startpane.CollectCallbacks) []startpane.SectionSnapshot
-}
-
-func newView(a *state.App, h *Host) *view {
-	host := h.orEmpty()
-	if a == nil {
-		return &view{host: host}
+// Controller 返回挂载在 Host 上的唯一面板容器运行态编排器，未显式初始化时按需惰性创建（兼容独立测试）。
+func (h *Host) Controller(a *state.App) *Controller {
+	if h == nil {
+		return NewController(a, nil)
 	}
-	return &view{
-		bound:                true,
-		rt:                   a.RT,
-		signals:              &a.Signals,
-		prefs:                &a.Prefs,
-		panels:               &a.Panels,
-		agentRuntime:         &a.AgentRuntime,
-		hostBridge:           &a.Host,
-		settings:             &a.Settings,
-		composer:             &a.Composer,
-		workspace:            &a.Workspace,
-		sidebarResizer:       &a.SidebarResizer,
-		mainWin:              a.MainWindow(),
-		host:                 host,
-		currentID:            func() string { return a.CurrentID },
-		sidebarOpen:          func() bool { return a.SidebarOpen },
-		sessions:             func() []session.Summary { return a.Sessions },
-		views:                func() map[string]*state.SessionView { return a.Views },
-		currentWindow:        a.CurrentWindow,
-		activePane:           a.ActivePane,
-		activePanelTab:       a.ActivePanelTab,
-		activeSessionID:      a.ActiveSessionID,
-		activeStageSessionID: a.ActiveStageSessionID,
-		closePanelAddMenu:    a.ClosePanelAddMenu,
-		currentProject:       a.CurrentProject,
-		currentSessionCWD:    a.CurrentSessionCWD,
-		dropActiveStartTab:   a.DropActiveStartTab,
-		ensureSessionPanel:   a.EnsureSessionPanel,
-		findPanelTabByKind:   a.FindPanelTabByKind,
-		findSession:          a.FindSession,
-		hasProjectDialog:     a.HasProjectDialog,
-		insertPanelTab:       a.InsertPanelTab,
-		isChatWorkspacePath:  a.IsChatWorkspacePath,
-		isSplitStageActive:   a.IsSplitStageActive,
-		pushToast:            a.PushToast,
-		reduceMotion:         a.ReduceMotion,
-		savePreferences:      a.SavePreferences,
-		sessionCWD:           a.SessionCWD,
-		openFilesPanel:       func() { files.OpenFilesPanel(a, host.Files) },
-		buildFilesPane:       func(tab *state.PanelTab) { files.BuildFilesPane(a, host.Files, tab) },
-		rebindFilesPanel: func(st *state.FilesPanelState, cwd string, extra []string, force bool) {
-			files.RebindFilesPanel(a, host.Files, st, cwd, extra, force)
-		},
-		openGitPanel:              func() { git.OpenGitPanel(a, host.Git) },
-		buildGitPane:              func(tab *state.PanelTab) { git.BuildGitPane(a, host.Git, tab) },
-		refreshGitPanel:           func(st *state.GitPanelState) { git.RefreshGitPanel(a, host.Git, st) },
-		openFilePreview:           func(path string) { preview.OpenFilePreview(a, host.Preview, path) },
-		buildPreviewPane:          func(tab *state.PanelTab) { preview.BuildPreviewPane(a, host.Preview, tab) },
-		buildReviewPane:           func(tab *state.PanelTab) { preview.BuildReviewPane(a, host.Preview, tab) },
-		refreshPreviewIfChanged:   func(st *state.PreviewPanelState) { preview.RefreshPreviewIfChanged(a, host.Preview, st) },
-		openPlanPanel:             func(sid, reqID, title, fp, md string) { plan.OpenPlanPanel(a, host.Plan, sid, reqID, title, fp, md) },
-		buildPlanPane:             func(tab *state.PanelTab) { plan.BuildPlanPane(a, host.Plan, tab) },
-		startTerminal:             func(tab *state.PanelTab) { terminal.StartTerminal(a, host.Terminal, tab) },
-		stopTerminal:              func(tab *state.PanelTab) { terminal.StopTerminal(a, tab) },
-		panelTabNeedsCloseConfirm: func(tab *state.PanelTab) bool { return terminal.PanelTabNeedsCloseConfirm(a, tab) },
-		openTerminalRenameDialog:  func(tab *state.PanelTab) { terminal.OpenTerminalRenameDialog(a, host.Terminal, tab) },
-		buildTerminalPaneLive: func(tab *state.PanelTab, frozenW func() float32) {
-			terminal.BuildTerminalPaneLive(a, host.Terminal, tab, frozenW)
-		},
-		collectStartSections: func(cache *startpane.HarvestCache, sid, cwd string, snap state.StartPanePluginSnapshot, cb startpane.CollectCallbacks) []startpane.SectionSnapshot {
-			return startpane.CollectAllSections(a, cache, sid, cwd, snap, cb)
-		},
+	if h.Ctrl == nil {
+		h.Ctrl = NewController(a, h)
 	}
+	return h.Ctrl
 }
 
-func (a *view) hasDiagnosticsModalOpen() bool {
-	return a != nil && a.agentRuntime != nil && (a.agentRuntime.JobsPanel.ConfirmForceKill != nil || a.agentRuntime.JobsPanel.FullLogDrawerOpen)
+func (c *Controller) hasDiagnosticsModalOpen() bool {
+	return c != nil && c.agentRuntime != nil && (c.agentRuntime.JobsPanel.ConfirmForceKill != nil || c.agentRuntime.JobsPanel.FullLogDrawerOpen)
 }
 
-func (a *view) hasDiagnosticsPopoverOpen() bool {
-	return a != nil && a.agentRuntime != nil && (a.agentRuntime.TracePanel.FilterMenuOpen || a.agentRuntime.TracePanel.Export.MenuOpen)
+func (c *Controller) hasDiagnosticsPopoverOpen() bool {
+	return c != nil && c.agentRuntime != nil && (c.agentRuntime.TracePanel.FilterMenuOpen || c.agentRuntime.TracePanel.Export.MenuOpen)
 }
 
 // AddTerminalTab 打开面板并新建一个终端标签页（或委托给已启用终端插件）。
 func AddTerminalTab(a *state.App, h *Host) {
-	newView(a, h).addTerminalTab()
+	h.Controller(a).addTerminalTab()
 }
 
 // PrepareRestoredTracePanel 为重启恢复的调用轨迹面板绑定会话并触发异步轨迹刷新。
@@ -236,9 +119,7 @@ func PrepareRestoredTracePanel(a *state.App, h *Host, sessionID string) {
 	if sid == "" {
 		return
 	}
-	v := newView(a, h)
-	v.agentRuntime.TracePanel.SwitchSession(sid)
-	v.refreshTraceEntriesAsync(sid)
+	h.Controller(a).prepareRestoredTracePanel(sid)
 }
 
 // PanelLiveLayout 描述右侧并排面板的响应式几何源，拖拽调宽或开合滑行期间仅更新样式而不重建正文子树。
@@ -275,12 +156,12 @@ func BuildPanel(a *state.App, h *Host, innerPanelW, panelProgress, maxProgress f
 
 // BuildPanelLive 按响应式几何源渲染右侧并排面板外壳与正文，消除拖拽改宽与开合过渡中的整树重建。
 func BuildPanelLive(a *state.App, h *Host, live PanelLiveLayout) {
-	newView(a, h).buildPanelLive(live)
+	h.Controller(a).buildPanelLive(live)
 }
 
 // BuildPanelAddMenu 渲染右侧面板顶栏“+”号新建面板弹出菜单浮层。
 func BuildPanelAddMenu(a *state.App, h *Host) {
-	newView(a, h).buildPanelAddMenu()
+	h.Controller(a).buildPanelAddMenu()
 }
 
 // BuildPanelResizer 渲染对话区与右侧面板交界处的无外观拖拽调宽热区。
@@ -291,12 +172,12 @@ func BuildPanelResizer(
 	widthSig *ui.Signal[float32],
 	activeSig *ui.Signal[bool],
 ) ui.Element {
-	return newView(a, h).buildPanelResizer(winW, sidebarW, panelW, minPanelW, maxPanelW, panelProgress, maxProgress, topInset, widthSig, activeSig)
+	return h.Controller(a).buildPanelResizer(winW, sidebarW, panelW, minPanelW, maxPanelW, panelProgress, maxProgress, topInset, widthSig, activeSig)
 }
 
 // BuildPanelToggle 渲染钉在工作区右上角的右侧面板折叠切换按钮。
 func BuildPanelToggle(a *state.App, h *Host, top, right float32) {
-	newView(a, h).buildPanelToggle(top, right)
+	h.Controller(a).buildPanelToggle(top, right)
 }
 
 // BuildPanelTopRow 渲染 macOS 顶行里右侧面板上方的标签条与右端操作区。
@@ -313,132 +194,157 @@ func BuildPanelTopRow(a *state.App, h *Host, panelW, panelProgress, maxProgress,
 
 // BuildPanelTopRowLive 按响应式几何源渲染 macOS 顶行面板标签条与右端操作区，避免拖拽改宽期间重建标签滚动条。
 func BuildPanelTopRowLive(a *state.App, h *Host, live PanelTopRowLiveLayout) {
-	newView(a, h).buildPanelTopRowLive(live)
+	h.Controller(a).buildPanelTopRowLive(live)
 }
 
 // BuildSinglePanelTabContent 渲染单个独立面板标签页正文（用于主面板或独立弹出窗口）。
-func BuildSinglePanelTabContent(a *state.App, h *Host, tab *state.PanelTab, frozenTermW float32) {
-	newView(a, h).buildSinglePanelTabContent(tab, nil, func() float32 { return frozenTermW })
+func BuildSinglePanelTabContent(a *state.App, h *Host, ref statewf.PanelTabRef, frozenTermW float32) {
+	h.Controller(a).buildSinglePanelTabContent(ref, nil, func() float32 { return frozenTermW })
 }
 
-// CleanupPanelTab 回收单个面板标签页占用的终端进程、监听、预览/Git 派生缓存或插件资源。
-func CleanupPanelTab(a *state.App, h *Host, tab *state.PanelTab) {
-	newView(a, h).cleanupPanelTab(tab)
+// CloseAll 释放全部停靠与弹出面板标签占用的活资源（含终端、文件监听、预览媒体与插件状态）。
+func CloseAll(a *state.App, h *Host) {
+	h.Controller(a).CloseAll()
 }
 
-// CloseAllTerminals 关闭当前全部面板标签关联的终端、监听与派生缓存资源。
-func CloseAllTerminals(a *state.App, h *Host) {
-	newView(a, h).closeAllTerminals()
+// CloseAddMenu 关闭右侧面板顶部的「+」添加菜单、开始页浮层以及预览顶栏下拉文件树浮层。
+func CloseAddMenu(a *state.App, h *Host) {
+	h.Controller(a).CloseAddMenu()
 }
 
 // ClosePanelTab 请求关闭指定标签页（按需弹出终端/插件关闭确认框）。
 func ClosePanelTab(a *state.App, h *Host, id int) {
-	newView(a, h).closePanelTab(id)
+	h.Controller(a).Close(id, false)
 }
 
-// FinishPanelDrag 结束右侧面板宽度拖拽并在有改动时持久化。
+// FinishPanelDrag 结束右侧面板宽度拖拽并在有改动时由 Controller 单点持久化一次。
 func FinishPanelDrag(a *state.App, h *Host) {
-	newView(a, h).finishPanelDrag()
+	h.Controller(a).finishPanelDrag()
 }
 
-// FlushPendingPanelHeaderActions 清理热停用插件标签并执行延迟挂起的顶栏关闭动作。
+// FlushPendingPanelHeaderActions 触发插件目录双向对账并执行延迟挂起的顶栏关闭动作。
 func FlushPendingPanelHeaderActions(a *state.App, h *Host) {
-	newView(a, h).flushPendingPanelHeaderActions()
+	h.Controller(a).flushPendingPanelHeaderActions()
 }
 
 // ForceClosePanelTab 跳过关闭确认直接移除并清理指定面板标签页。
 func ForceClosePanelTab(a *state.App, h *Host, id int) {
-	newView(a, h).forceClosePanelTab(id)
+	h.Controller(a).Close(id, true)
+}
+
+// HandleFilesExternalDrop 将外部拖入路径派发给当前激活的文件树标签页。
+func HandleFilesExternalDrop(a *state.App, h *Host, paths []string) bool {
+	return h.Controller(a).HandleFilesExternalDrop(paths)
 }
 
 // HandlePanelTabScrollInput 处理面板标签条的横向滚轮映射逻辑（供滚轮事件与单测共用）。
-func HandlePanelTabScrollInput(a *state.App, ev ui.ScrollEvent, reduced bool) bool {
-	return newView(a, nil).handlePanelTabScrollInput(ev, reduced)
+func HandlePanelTabScrollInput(a *state.App, h *Host, ev ui.ScrollEvent, reduced bool) bool {
+	return h.Controller(a).handlePanelTabScrollInput(ev, reduced)
 }
 
 // LaunchPanelKind 启动内建或已启用插件声明的右侧面板类型。
 func LaunchPanelKind(a *state.App, h *Host, kind state.PanelTabKind) {
-	newView(a, h).launchPanelKind(kind)
+	h.Controller(a).launchPanelKind(kind)
 }
 
-// NewTerminalTab 创建并启动一个新的内嵌终端标签页。
-func NewTerminalTab(a *state.App, h *Host) *state.PanelTab {
-	return newView(a, h).newTerminalTab()
+// NewTerminalTab 创建并启动一个新的内嵌终端标签页，返回其纯身份引用与成功标志。
+func NewTerminalTab(a *state.App, h *Host) (statewf.PanelTabRef, bool) {
+	return h.Controller(a).newTerminalTab()
 }
 
 // OpenPanel 展开右侧面板（无标签时自动创建开始页）。
 func OpenPanel(a *state.App, h *Host) {
-	newView(a, h).openPanel()
-}
-
-// PanelConsumesEscape 报告当前右侧面板内是否有优先消费 Escape 的聚焦控件或浮层。
-func PanelConsumesEscape(a *state.App) bool {
-	return PanelConsumesEscapeWithHost(a, nil)
+	h.Controller(a).openPanel()
 }
 
 // PanelConsumesEscapeWithHost 报告当前右侧面板内（含通过 Host 接入的插件面板）是否有优先消费 Escape 的聚焦控件或浮层。
 func PanelConsumesEscapeWithHost(a *state.App, h *Host) bool {
-	return newView(a, h).panelConsumesEscape()
+	return h.Controller(a).ConsumesEscape()
 }
 
 // PanelFocusWithin 报告当前键盘焦点是否位于右侧面板容器或其激活标签内。
-func PanelFocusWithin(a *state.App) bool {
-	return newView(a, nil).panelFocusWithin()
+func PanelFocusWithin(a *state.App, h *Host) bool {
+	return h.Controller(a).PanelFocusWithin()
 }
 
 // PanelWidthFor 计算当前窗口与侧栏宽度下右侧面板的显示宽度与拖拽上下限。
-func PanelWidthFor(a *state.App, windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
-	return newView(a, nil).panelWidthFor(windowWidth, sidebarWidth)
+func PanelWidthFor(a *state.App, h *Host, windowWidth, sidebarWidth float32) (width, minWidth, maxWidth float32) {
+	return h.Controller(a).panelWidthFor(windowWidth, sidebarWidth)
+}
+
+// PreserveSplitOpenState 在双分屏形态下稳定右侧单面板的展开态。
+func PreserveSplitOpenState(a *state.App, h *Host, prevOpen, enteringSplit bool) {
+	h.Controller(a).PreserveSplitOpenState(prevOpen, enteringSplit)
 }
 
 // ResetPanelHeaderTransient 重置顶栏滚轮、中键按压等瞬态交互状态。
-func ResetPanelHeaderTransient(a *state.App) {
-	newView(a, nil).resetPanelHeaderTransient()
+func ResetPanelHeaderTransient(a *state.App, h *Host) {
+	h.Controller(a).ResetHeaderTransient()
 }
 
 // SelectPanelTab 激活指定 ID 的面板标签页并按需聚焦终端。
 func SelectPanelTab(a *state.App, h *Host, id int) {
-	newView(a, h).selectPanelTab(id)
+	h.Controller(a).Select(id)
 }
 
 // SetPanelMaximized 切换当前会话右侧面板的全屏最大化状态。
-func SetPanelMaximized(a *state.App, maximized bool) {
-	newView(a, nil).setPanelMaximized(maximized)
+func SetPanelMaximized(a *state.App, h *Host, maximized bool) {
+	h.Controller(a).setPanelMaximized(maximized)
 }
 
 // SyncOpenPanelsWorkspace 在工作目录变化后同步已打开的文件树、Git 与预览标签页。
 func SyncOpenPanelsWorkspace(a *state.App, h *Host, force bool) {
-	newView(a, h).syncOpenPanelsWorkspace(force)
+	h.Controller(a).SyncOpenPanelsWorkspace(force)
+}
+
+// TabLabelFor 使用给定语言包返回指定面板标签引用的顶栏显示标题。
+func TabLabelFor(a *state.App, h *Host, ref statewf.PanelTabRef, m locales.Messages) string {
+	return h.Controller(a).TabLabelFor(ref, m)
+}
+
+// TabLabel 使用当前全局语言返回指定面板标签引用的显示标题。
+func TabLabel(a *state.App, h *Host, ref statewf.PanelTabRef) string {
+	return h.Controller(a).TabLabelFor(ref, locales.In(i18n.Locale()))
+}
+
+// TabIconFor 返回指定面板标签引用的 Lucide 矢量图标。
+func TabIconFor(a *state.App, h *Host, ref statewf.PanelTabRef) *ui.SVG {
+	return h.Controller(a).TabIconFor(ref)
+}
+
+// TabTooltipFor 使用给定语言包返回指定面板标签引用的悬停提示文本。
+func TabTooltipFor(a *state.App, h *Host, ref statewf.PanelTabRef, m locales.Messages) string {
+	return h.Controller(a).TabTooltipFor(ref, m)
 }
 
 // TogglePanel 切换右侧面板的展开与收起状态。
 func TogglePanel(a *state.App, h *Host) {
-	newView(a, h).togglePanel()
+	h.Controller(a).togglePanel()
 }
 
 // TogglePanelKindShortcut 响应面板专属快捷键：已在目标面板则收起，否则打开或切过去。
 func TogglePanelKindShortcut(a *state.App, h *Host, kind state.PanelTabKind) {
-	newView(a, h).togglePanelKindShortcut(kind)
+	h.Controller(a).togglePanelKindShortcut(kind)
 }
 
 // OpenTasksPanel 打开或定位到右侧「后台任务」单实例面板。
 func OpenTasksPanel(a *state.App, h *Host, locateJobID string) {
-	newView(a, h).openTasksPanel(locateJobID)
+	h.Controller(a).openTasksPanel(locateJobID)
 }
 
 // OpenTracePanel 打开或切换到指定会话的右侧「调用轨迹」单实例面板。
 func OpenTracePanel(a *state.App, h *Host, sessionID string) {
-	newView(a, h).openTracePanel(sessionID)
+	h.Controller(a).openTracePanel(sessionID)
 }
 
 // BuildDiagnosticsOverlays 挂载诊断面板（后台任务/调用轨迹）与插件标签关闭确认浮层。
 func BuildDiagnosticsOverlays(a *state.App, h *Host) {
-	newView(a, h).buildDiagnosticsOverlays()
+	h.Controller(a).buildDiagnosticsOverlays()
 }
 
 // BuildStartPaneOverlays 挂载右侧面板「开始」页的自定义分区勾选菜单与插件扩展子菜单浮层。
 func BuildStartPaneOverlays(a *state.App, h *Host) {
-	newView(a, h).buildStartPaneOverlays()
+	h.Controller(a).buildStartPaneOverlays()
 }
 
 const (
@@ -475,7 +381,7 @@ type PanelSlideLayout struct {
 	PanelProgress, MaxProgress                              float32
 }
 
-// PanelHorizontalGeometry 描述横排右侧面板在当前滑行帧的目标内宽与对话剩余宽度。
+// PanelHorizontalGeometry 描述横排右侧面板在当前帧的目标内宽与对话剩余宽度。
 type PanelHorizontalGeometry struct {
 	RegularInnerW, FullInnerW, TargetInnerW, CurPanelW, BasePanelW, ChatRemainingW float32
 }
@@ -496,8 +402,11 @@ func (sl PanelSlideLayout) HorizontalGeometry(frameInnerW, curSidebarW, panelW f
 	}
 	curPanelW := kit.SplitShellWidth(targetInnerW, sl.PanelProgress)
 	return PanelHorizontalGeometry{
-		RegularInnerW: regularInnerW, FullInnerW: fullInnerW, TargetInnerW: targetInnerW,
-		CurPanelW: curPanelW, BasePanelW: kit.SplitShellWidth(regularInnerW, sl.PanelProgress),
+		RegularInnerW:  regularInnerW,
+		FullInnerW:     fullInnerW,
+		TargetInnerW:   targetInnerW,
+		CurPanelW:      curPanelW,
+		BasePanelW:     kit.SplitShellWidth(regularInnerW, sl.PanelProgress),
 		ChatRemainingW: max(float32(0), fullInnerW-curPanelW),
 	}
 }
@@ -522,7 +431,7 @@ func TriggerEndpointDiscoveryForSession(a *state.App, sessionID string) {
 		sid = a.CurrentID
 	}
 	if sid != "" {
-		newView(a, nil).discoverJobEndpointsAsync(sid, a.RT.Ext.BgJobs.List(sid))
+		discoverJobEndpointsForApp(a.RT, &a.Signals, &a.AgentRuntime, sid, a.RT.Ext.BgJobs.List(sid))
 	}
 }
 
@@ -531,32 +440,32 @@ type diagOverlayKey struct {
 	sid  string
 }
 
-func (a *view) buildDiagnosticsOverlays() {
+func (c *Controller) buildDiagnosticsOverlays() {
 	ui.DynamicOn(func() diagOverlayKey {
-		_ = a.signals.Watch(kit.DomainPanel)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainChat)
-		if !a.hasDiagnosticsModalOpen() {
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainOverlays)
+		_ = c.signals.Watch(kit.DomainChat)
+		if !c.hasDiagnosticsModalOpen() {
 			return diagOverlayKey{}
 		}
-		return diagOverlayKey{open: true, sid: a.currentID()}
+		return diagOverlayKey{open: true, sid: c.currentID()}
 	}, func(k diagOverlayKey) {
 		if k.open {
-			diagpanel.BuildTasksOverlays(&a.agentRuntime.JobsPanel, a.tasksHost(false))
+			diagpanel.BuildTasksOverlays(&c.agentRuntime.JobsPanel, c.tasksHost(false))
 		}
 	})
 	ui.DynamicOn(func() diagOverlayKey {
-		_ = a.signals.Watch(kit.DomainPanel)
-		_ = a.signals.Watch(kit.DomainOverlays)
-		_ = a.signals.Watch(kit.DomainChat)
-		if !a.hasDiagnosticsPopoverOpen() {
+		_ = c.signals.Watch(kit.DomainPanel)
+		_ = c.signals.Watch(kit.DomainOverlays)
+		_ = c.signals.Watch(kit.DomainChat)
+		if !c.hasDiagnosticsPopoverOpen() {
 			return diagOverlayKey{}
 		}
-		return diagOverlayKey{open: true, sid: a.traceSessionID()}
+		return diagOverlayKey{open: true, sid: c.traceSessionID()}
 	}, func(k diagOverlayKey) {
 		if k.open {
-			diagpanel.BuildTraceOverlays(&a.agentRuntime.TracePanel, a.traceHost(false, 0))
+			diagpanel.BuildTraceOverlays(&c.agentRuntime.TracePanel, c.traceHost(false, 0))
 		}
 	})
-	a.buildPluginPanelOverlays()
+	c.buildPluginPanelOverlays()
 }

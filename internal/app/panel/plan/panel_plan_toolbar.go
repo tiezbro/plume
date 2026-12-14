@@ -10,7 +10,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
@@ -21,7 +20,7 @@ import (
 )
 
 func (a *view) buildPlanToolbar(
-	tab *state.PanelTab,
+	tabID int,
 	revTick func() uint64,
 	extMenuOpen *ui.Signal[bool],
 	extMenuEl *ui.Element,
@@ -31,7 +30,6 @@ func (a *view) buildPlanToolbar(
 	c := ui.Current()
 	pal := theme.Reader()
 	msgsFn := func() locales.Messages { return locales.In(c.Locale()) }
-	tabID := tab.Id
 	ink := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkFaint := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })
 
@@ -46,7 +44,7 @@ func (a *view) buildPlanToolbar(
 	}
 	snapMemo := ui.NewMemo(func() toolbarSnap {
 		_ = revTick()
-		st := tab.Plan
+		st := a.host.tabState(tabID)
 		if st == nil {
 			return toolbarSnap{}
 		}
@@ -99,8 +97,8 @@ func (a *view) buildPlanToolbar(
 			)
 			ui.Show(multiChoice, func() {
 				var pickerRef *ui.Element
-				if tab.Plan != nil {
-					pickerRef = &tab.Plan.PickerBtnHandle
+				if st := a.host.tabState(tabID); st != nil {
+					pickerRef = &st.PickerBtnHandle
 				}
 				primitive.ClickableBox(primitive.ClickableBoxSpec{
 					Key:     fmt.Sprintf("plan-picker-btn-%d", tabID),
@@ -112,8 +110,8 @@ func (a *view) buildPlanToolbar(
 					Active:  func() bool { return snapMemo.Get().pickerOpen },
 					Ref:     pickerRef,
 					OnClick: func() {
-						if tab.Plan != nil {
-							tab.Plan.PickerOpen = !tab.Plan.PickerOpen
+						if st := a.host.tabState(tabID); st != nil {
+							st.PickerOpen = !st.PickerOpen
 							bump()
 						}
 					},
@@ -198,8 +196,9 @@ func (a *view) buildPlanToolbar(
 				Active:     func() bool { return snapMemo.Get().showSource },
 				ShrinkZero: true,
 				OnClick: func() {
-					if tab.Plan != nil {
-						tab.Plan.ShowSource = !tab.Plan.ShowSource
+					if st := a.host.tabState(tabID); st != nil {
+						st.ShowSource = !st.ShowSource
+						a.notifyPersistNeeded(tabID)
 						bump()
 					}
 				},
@@ -209,16 +208,15 @@ func (a *view) buildPlanToolbar(
 }
 
 func (a *view) buildPlanPickerPopover(
-	tab *state.PanelTab,
+	tabID int,
 	revTick func() uint64,
 	bump func(),
 ) {
-	st := tab.Plan
+	st := a.host.tabState(tabID)
 	if st == nil {
 		return
 	}
 	c := ui.Current()
-	tabID := tab.Id
 	// 待审计划无标题时回落的文案参与条件拼装，语言并进条目重建键，避免浮层构建体直接读语言。
 	type pickerKey struct {
 		hasPending   bool
@@ -235,13 +233,19 @@ func (a *view) buildPlanPickerPopover(
 		Width:     overlay.PopoverWidthWide,
 		Label:     locales.PlanPanelTab,
 		OnClose: func() {
-			st.PickerOpen = false
+			if cur := a.host.tabState(tabID); cur != nil {
+				cur.PickerOpen = false
+			}
 			bump()
 		},
 		Body: func(_ ui.Element) {
 			ui.DynamicOn(func() pickerKey {
 				_ = revTick()
-				pending, _, _ := a.syncPlanMetadata(st)
+				cur := a.host.tabState(tabID)
+				if cur == nil {
+					return pickerKey{locale: c.Locale()}
+				}
+				pending, _, _ := a.syncPlanMetadata(cur)
 				k := pickerKey{locale: c.Locale()}
 				if pending != nil && pending.PlanPayload != nil {
 					k.hasPending = true
@@ -249,16 +253,20 @@ func (a *view) buildPlanPickerPopover(
 					k.pendingTitle = pending.PlanPayload.Title
 				}
 				h := uint64(14695981039346656037)
-				h = kit.FnvMixUint64(h, uint64(len(st.Plans)))
-				for _, item := range st.Plans {
+				h = kit.FnvMixUint64(h, uint64(len(cur.Plans)))
+				for _, item := range cur.Plans {
 					h = kit.FnvMixString(h, item.File)
 					h = kit.FnvMixString(h, item.Title)
 				}
 				k.plansSig = h
 				return k
 			}, func(k pickerKey) {
+				cur := a.host.tabState(tabID)
+				if cur == nil {
+					return
+				}
 				m := locales.In(k.locale)
-				pending, _, _ := a.syncPlanMetadata(st)
+				pending, _, _ := a.syncPlanMetadata(cur)
 				if pending != nil && pending.PlanPayload != nil {
 					pp := pending.PlanPayload
 					reqID := pending.Req.ID
@@ -272,22 +280,29 @@ func (a *view) buildPlanPickerPopover(
 						Title: label,
 						Selected: func() bool {
 							_ = revTick()
-							return st.RequestID != "" && st.RequestID == reqID
+							active := a.host.tabState(tabID)
+							return active != nil && active.RequestID != "" && active.RequestID == reqID
 						},
 						OnClick: func() {
-							st.Title = pp.Title
-							st.FilePath = pp.File
-							st.Markdown = pp.Plan
-							st.RequestID = reqID
-							st.Loading = false
-							st.ResetScroll()
-							st.PickerOpen = false
-							a.loadPlanContentIfNeeded(st)
+							active := a.host.tabState(tabID)
+							if active == nil {
+								return
+							}
+							active.LoadGen++
+							active.Title = pp.Title
+							active.FilePath = pp.File
+							active.Markdown = pp.Plan
+							active.RequestID = reqID
+							active.Loading = false
+							active.ResetScroll()
+							active.PickerOpen = false
+							a.loadPlanContentIfNeeded(tabID, active)
+							a.notifyPersistNeeded(tabID)
 							bump()
 						},
 					})
 				}
-				for idx, item := range st.Plans {
+				for idx, item := range cur.Plans {
 					pl := item
 					overlay.MenuItem(overlay.MenuItemSpec{
 						Key:   fmt.Sprintf("plan-pick-%d-%d", tabID, idx),
@@ -295,17 +310,24 @@ func (a *view) buildPlanPickerPopover(
 						Title: pl.Title,
 						Selected: func() bool {
 							_ = revTick()
-							return st.RequestID == "" && pl.File == st.FilePath
+							active := a.host.tabState(tabID)
+							return active != nil && active.RequestID == "" && pl.File == active.FilePath
 						},
 						OnClick: func() {
-							st.Title = pl.Title
-							st.FilePath = pl.File
-							st.Markdown = pl.Plan
-							st.RequestID = ""
-							st.Loading = false
-							st.ResetScroll()
-							st.PickerOpen = false
-							a.loadPlanContentIfNeeded(st)
+							active := a.host.tabState(tabID)
+							if active == nil {
+								return
+							}
+							active.LoadGen++
+							active.Title = pl.Title
+							active.FilePath = pl.File
+							active.Markdown = pl.Plan
+							active.RequestID = ""
+							active.Loading = false
+							active.ResetScroll()
+							active.PickerOpen = false
+							a.loadPlanContentIfNeeded(tabID, active)
+							a.notifyPersistNeeded(tabID)
 							bump()
 						},
 					})

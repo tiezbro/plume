@@ -104,7 +104,7 @@ func TestToolCardReqForwardsPopoutWindowIDAndNewWebView(t *testing.T) {
 	popWin := &stubSessionPopoutWVWin{}
 	popSW := &state.SessionPopoutWindow{SessionID: "sess-pop-9", Win: popWin}
 	popPane := popSW.EnsurePane()
-	a.Panels.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-pop-9": popSW}
+	a.SessionWindows = map[string]*state.SessionPopoutWindow{"sess-pop-9": popSW}
 	a.MainWindow().RenderPane = popPane
 	plug.reqs = nil
 	ttPop := ui.NewTester(func() {

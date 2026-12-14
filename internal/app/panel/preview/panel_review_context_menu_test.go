@@ -25,7 +25,7 @@ func TestReviewDiffUpdatesForBatchWidthAndTheme(t *testing.T) {
 	v := newView(a, &Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
 		return &editor.Theme{Background: bg}
 	}})
-	st := &statewf.ReviewPanelState{DiffStates: map[string]*editor.DiffState{}}
+	st := &ReviewTabState{DiffStates: map[string]*editor.DiffState{}}
 	before, after := "旧行", "新行"
 	file := filechanges.ChangedFile{Path: "sample.txt", Before: &before, After: &after}
 	wide := ui.NewSignal(true)
@@ -79,23 +79,21 @@ func TestReviewPaneFileItemRightClickOpensContextMenu(t *testing.T) {
 			}
 		},
 	}
-	tab := &state.PanelTab{
-		Id:   1,
-		Kind: state.PanelReview,
-		Review: &statewf.ReviewPanelState{
-			SessionID: "s1",
-			CWD:       dir,
-			TurnKey:   "s1:1",
-			Summary: filechanges.Summary{
-				Files: []filechanges.ChangedFile{{
-					Path: absPath, DisplayPath: "src/app.go",
-					Added: 1, Removed: 0, CanUndo: true, ChangeIDs: []string{"chg-1"},
-					Before: &before, After: &after,
-				}},
-			},
-			OpenFiles: map[string]bool{},
+	rst := &ReviewTabState{
+		SessionID: "s1",
+		CWD:       dir,
+		TurnKey:   "s1:1",
+		Summary: filechanges.Summary{
+			Files: []filechanges.ChangedFile{{
+				Path: absPath, DisplayPath: "src/app.go",
+				Added: 1, Removed: 0, CanUndo: true, ChangeIDs: []string{"chg-1"},
+				Before: &before, After: &after,
+			}},
 		},
+		OpenFiles: map[string]bool{},
 	}
+	h.setReviewState(1, rst)
+	ref := statewf.PanelTabRef{ID: 1, Kind: string(state.PanelReview)}
 
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	p.Reduced = true
@@ -104,7 +102,7 @@ func TestReviewPaneFileItemRightClickOpensContextMenu(t *testing.T) {
 
 	tester := ui.NewTester(func() {
 		ui.Current().Root().Style(s.Background(p.Shell))
-		v.buildReviewPane(tab)
+		v.buildReviewPane(ref)
 	}, 640, 480)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -154,42 +152,38 @@ func TestReviewPaneNarrowWidthDefaultsUnifiedAndRemountsOnThresholdCross(t *test
 	before, after := oldB.String(), newB.String()
 	deletedOnly := "deleted content\n"
 
-	makeTab := func(path, oldStr, newStr string, isDeleted bool) *state.PanelTab {
+	makeReview := func(h *Host, id int, path, oldStr, newStr string, isDeleted bool) (*ReviewTabState, statewf.PanelTabRef) {
 		bCopy, aCopy := oldStr, newStr
-		return &state.PanelTab{
-			Id:   2,
-			Kind: state.PanelReview,
-			Review: &statewf.ReviewPanelState{
-				SessionID: "s-narrow",
-				CWD:       "/tmp/demo",
-				Summary: filechanges.Summary{
-					Files: []filechanges.ChangedFile{{
-						Path: path, DisplayPath: filepath.Base(path),
-						Removed: 2, IsDeleted: isDeleted,
-						Before: &bCopy, After: &aCopy,
-					}},
-				},
-				OpenFiles: map[string]bool{path: true},
+		rst := &ReviewTabState{
+			SessionID: "s-narrow",
+			CWD:       "/tmp/demo",
+			Summary: filechanges.Summary{
+				Files: []filechanges.ChangedFile{{
+					Path: path, DisplayPath: filepath.Base(path),
+					Removed: 2, IsDeleted: isDeleted,
+					Before: &bCopy, After: &aCopy,
+				}},
 			},
+			OpenFiles: map[string]bool{path: true},
 		}
+		h.setReviewState(id, rst)
+		return rst, statewf.PanelTabRef{ID: id, Kind: string(state.PanelReview)}
 	}
 
 	// 1. 窄宽（680px < 720px）且 Prefs.DiffSplit=true：首帧即走统一视图，工具栏隐藏分栏按钮且无旧侧残留。
 	wrap := true
-	v := newView(
-		&state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}},
-		&Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
-			return &editor.Theme{Background: bg, Text: s.RGB(212, 212, 212), Deleted: s.RGB(248, 81, 73)}
-		}},
-	)
+	h := &Host{PlumeEditorTheme: func(_ theme.Palette, bg s.Color) *editor.Theme {
+		return &editor.Theme{Background: bg, Text: s.RGB(212, 212, 212), Deleted: s.RGB(248, 81, 73)}
+	}}
+	v := newView(&state.App{Prefs: state.Preferences{DiffSplit: true, DiffWrap: &wrap}}, h)
 	pal := ui.NewSignal(theme.Compute(true, theme.AccentBlue, 0.5))
 	widthSig := ui.NewSignal(float32(680))
-	tab := makeTab("/tmp/demo/config.yaml", before, after, false)
+	rst, ref := makeReview(h, 2, "/tmp/demo/config.yaml", before, after, false)
 
 	tt := ui.NewTester(func() {
 		theme.Bind(pal)
 		ui.Box().Style(s.Width(widthSig.Get), s.Height(s.Fill)).Children(func() {
-			v.buildReviewPane(tab)
+			v.buildReviewPane(ref)
 		})
 	}, 900, 640)
 	t.Cleanup(tt.Close)
@@ -197,7 +191,7 @@ func TestReviewPaneNarrowWidthDefaultsUnifiedAndRemountsOnThresholdCross(t *test
 	tt.Frame()
 	tt.Frame()
 
-	ds := tab.Review.DiffStates["/tmp/demo/config.yaml"]
+	ds := rst.DiffStates["/tmp/demo/config.yaml"]
 	if ds == nil || ds.Layout != editor.DiffUnified {
 		t.Fatalf("680px (<720px) 打开审核面板应保持统一视图，got=%v", ds)
 	}
@@ -226,18 +220,18 @@ func TestReviewPaneNarrowWidthDefaultsUnifiedAndRemountsOnThresholdCross(t *test
 	assertPreviewSignalHygiene(t, tt)
 
 	// 4. 纯删除文件即使在 820px 宽屏且 DiffSplit=true 下也应保持统一视图。
-	delTab := makeTab("/tmp/demo/removed.yaml", deletedOnly, "", true)
+	delSt, delRef := makeReview(h, 3, "/tmp/demo/removed.yaml", deletedOnly, "", true)
 	ttDel := ui.NewTester(func() {
 		theme.Bind(pal)
 		ui.Box().Style(s.Width(820), s.Height(s.Fill)).Children(func() {
-			v.buildReviewPane(delTab)
+			v.buildReviewPane(delRef)
 		})
 	}, 820, 480)
 	t.Cleanup(ttDel.Close)
 	ttDel.SetLocale("zh-Hans")
 	ttDel.Frame()
 	ttDel.Frame()
-	if delDS := delTab.Review.DiffStates["/tmp/demo/removed.yaml"]; delDS == nil || delDS.Layout != editor.DiffUnified {
+	if delDS := delSt.DiffStates["/tmp/demo/removed.yaml"]; delDS == nil || delDS.Layout != editor.DiffUnified {
 		t.Fatalf("纯删除文件不应进入左右分栏，got=%v", delDS)
 	}
 	assertPreviewSignalHygiene(t, ttDel)
@@ -284,7 +278,7 @@ func TestPrepareRestoredReviewPanelHydratesFromSessionMessagesWhenOffscreen(t *t
 	a.AgentRuntime.Workflow.EnsureInit()
 
 	// 模拟重启冷恢复：Delivery.Entries 缓存为空（对应交付卡尚未滚动进视口），且保存的 TurnKey 带旧进程 msgID。
-	st := &statewf.ReviewPanelState{
+	st := &ReviewTabState{
 		SessionID: "s-off",
 		CWD:       ws,
 		TurnKey:   "s-off:delivery-t1-999",

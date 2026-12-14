@@ -332,6 +332,19 @@ func (a *ExternalUIAdapter) CleanupPanelTab(tabID int, kind string) {
 	}
 }
 
+// SyncPanelMountSeq 将外部插件面板对应的原生视图 MountSeq 推进至至少 mountSeq，返回插件 ID、SurfaceID 与同步后世代号。
+func (a *ExternalUIAdapter) SyncPanelMountSeq(tabID int, kind string, mountSeq uint64) (pluginID, surfaceID string, synced uint64, ok bool) {
+	if a == nil || a.cfg.Manager == nil || !strings.HasPrefix(kind, externalSlotPrefix) {
+		return "", "", 0, false
+	}
+	e, found := a.findSlot(pluginapi.UISlotPanel, kind)
+	if !found {
+		return "", "", 0, false
+	}
+	sid := panelSurfaceID(kind, tabID, e.Slot.MultiInstance)
+	return e.PluginID, sid, a.cfg.Manager.SyncNativeViewMountSeq(sid, mountSeq), true
+}
+
 // PanelConsumesEscape 在存在挂起关闭确认框时优先消费 Escape，避免直接关窗。
 func (a *ExternalUIAdapter) PanelConsumesEscape(tabID int, kind string) bool {
 	if a == nil || !strings.HasPrefix(kind, externalSlotPrefix) {

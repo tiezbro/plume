@@ -406,7 +406,7 @@ func ResolveSessionWebViewTarget(a *App, cp *ChatPane) (popout bool, windowID st
 				return true, "session-" + sw.SessionID, ExtractPopoutWebViewFactory(sw.Win)
 			}
 			if cand.SessionID != "" {
-				if sw := a.Panels.SessionWindows[cand.SessionID]; sw != nil {
+				if sw := a.SessionWindows[cand.SessionID]; sw != nil {
 					return true, "session-" + sw.SessionID, ExtractPopoutWebViewFactory(sw.Win)
 				}
 				return true, "session-" + cand.SessionID, nil
@@ -416,38 +416,6 @@ func ResolveSessionWebViewTarget(a *App, cp *ChatPane) (popout bool, windowID st
 		newWV = WrapWebViewFactory(a.Host.NewWebView)
 	}
 	return false, windowID, newWV
-}
-
-// ResolvePanelWebViewTarget 解析右侧面板或独立弹出面板窗所属窗口、归属会话与 WebView 构造工厂。
-func ResolvePanelWebViewTarget(
-	a *App,
-	tab *PanelTab,
-	override func(mygo.WebViewOptions) (*mygo.WebView, error),
-) (popout bool, windowID, sessionID string, newWV func(mygo.WebViewOptions) *mygo.WebView) {
-	windowID = "main"
-	if a != nil {
-		sessionID = a.CurrentID
-	}
-	rawFactory := override
-	if a != nil && tab != nil {
-		for _, pw := range a.Panels.PanelWindows {
-			if pw != nil && pw.Tab == tab {
-				popout = true
-				windowID = fmt.Sprintf("panel-%d", tab.Id)
-				if pw.OwnerSessionID != "" {
-					sessionID = pw.OwnerSessionID
-				}
-				if rawFactory != nil {
-					return popout, windowID, sessionID, WrapWebViewFactory(rawFactory)
-				}
-				return popout, windowID, sessionID, ExtractPopoutWebViewFactory(pw.Win)
-			}
-		}
-		if rawFactory == nil {
-			rawFactory = a.Host.NewWebView
-		}
-	}
-	return popout, windowID, sessionID, WrapWebViewFactory(rawFactory)
 }
 
 // RailMeterPopoverState 记录侧栏环形配额指示器的悬停详情卡状态（主线程独占，零锁）。

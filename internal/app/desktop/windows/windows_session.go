@@ -109,10 +109,8 @@ func (a *view) openSessionWindow(sessionID string) {
 		return
 	}
 	a.mainWindow().CloseTransientPopovers()
-	if a.panels.SessionWindows == nil {
-		a.panels.SessionWindows = map[string]*state.SessionPopoutWindow{}
-	}
-	if existing := a.panels.SessionWindows[sessionID]; existing != nil && existing.Win != nil {
+	sessWins := a.ensureSessionWindows()
+	if existing := sessWins[sessionID]; existing != nil && existing.Win != nil {
 		existing.Win.Focus()
 		return
 	}
@@ -166,7 +164,7 @@ func (a *view) openSessionWindow(sessionID string) {
 	}
 	sw.Win = win
 	swScope.Win = win
-	a.panels.SessionWindows[sessionID] = sw
+	sessWins[sessionID] = sw
 	a.attachSessionPopoutFocus(sw, win)
 	rt := a.rt
 	win.OnClosed(func() {
@@ -181,8 +179,8 @@ func (a *view) openSessionWindow(sessionID string) {
 				a.cleanupSessionWindowOverlays(sw)
 				a.drainPopoutToasts(sw, &sw.PendingToasts)
 			}
-			if cur := a.panels.SessionWindows[sessionID]; cur == sw {
-				delete(a.panels.SessionWindows, sessionID)
+			if cur := a.sessionWindows()[sessionID]; cur == sw {
+				delete(a.sessionWindows(), sessionID)
 			}
 			a.disposeWindowIf(state.SessionWindowID(sessionID), sw.Scope)
 			a.signals.Notify(kit.DomainOverlays, kit.DomainSidebar)

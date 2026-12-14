@@ -12,9 +12,9 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state"
 	stateplugins "plume/internal/app/state/extensions/plugins"
 	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 	"plume/internal/infra/platform"
 	"plume/internal/ui/tokens/icons"
@@ -46,12 +46,15 @@ func (a *view) focusElementDeferred(ref *ui.Element) {
 	focus()
 }
 
-func (a *view) restartTerminalTab(tab *state.PanelTab) {
-	a.stopTerminal(tab)
-	a.startTerminal(tab)
-	a.signals.Notify(kit.DomainPanel)
-	if tab.Term != nil {
-		a.focusElementDeferred(&tab.Handle)
+func (a *view) restartTerminalTab(st *TabState) {
+	if st == nil {
+		return
+	}
+	a.stopTerminal(st)
+	a.startTerminal(st)
+	a.notifyPanel()
+	if st.Term != nil {
+		a.focusElementDeferred(&st.Handle)
 	}
 }
 
@@ -81,101 +84,116 @@ func (a *view) runCommandInTerminal(raw string) {
 		return
 	}
 	a.closePanelAddMenu()
+	sid := a.currentID()
+	cwd := a.currentSessionCWD()
 	if a.host.RunInTerminal != nil {
 		handled, err := a.host.RunInTerminal(stateplugins.TerminalRunReq{
-			SessionID: a.currentID(),
-			CWD:       a.currentSessionCWD(),
+			SessionID: sid,
+			CWD:       cwd,
 			Command:   cmd,
 		})
 		if handled {
 			if err != nil {
 				a.pushToast(ui.Toast{Title: err.Error(), Type: "error"})
 			}
-			a.signals.Notify(kit.DomainPanel)
+			a.notifyPanel()
 			return
 		}
 	}
-	a.panels.PanelOpen = true
-	var tab *state.PanelTab
-	if cur := a.activePanelTab(); cur != nil && cur.Kind == state.PanelTerminal && !cur.Exited && cur.Term != nil {
-		tab = cur
-	} else {
-		for _, t := range a.panels.PanelTabs {
-			if t.Kind == state.PanelTerminal && !t.Exited && t.Term != nil {
-				tab = t
-				a.dropActiveStartTab()
-				a.panels.ActivePanelTabID = t.Id
-				break
+
+	st := a.findReusableLiveTab(sid)
+	if st != nil {
+		if a.host.RevealTab != nil {
+			a.host.RevealTab(sid, st.ID)
+		}
+	} else if a.host.EnsureTerminalTab != nil {
+		if ref, ok := a.host.EnsureTerminalTab(sid, cwd, true); ok && ref.Valid() {
+			st = a.host.tab(ref.ID)
+			if st == nil || (st.Term == nil && st.InitErr == "") {
+				a.startTab(ref, cwd)
+				st = a.host.tab(ref.ID)
 			}
 		}
 	}
-	if tab == nil && a.host.NewTerminalTab != nil {
-		tab = a.host.NewTerminalTab()
-	}
-	if tab == nil || tab.Term == nil {
+
+	if st == nil || st.Term == nil {
 		a.pushToast(ui.Toast{Title: locales.PanelTerminalNotReadyToast(), Type: "error"})
-		a.signals.Notify(kit.DomainPanel)
+		a.notifyPanel()
 		return
 	}
-	tab.Term.Paste(cmd)
-	tab.Term.Send([]byte("\r"))
-	a.signals.Notify(kit.DomainPanel)
-	a.focusElementDeferred(&tab.Handle)
+	st.Term.Paste(cmd)
+	st.Term.Send([]byte("\r"))
+	a.notifyPanel()
+	a.focusElementDeferred(&st.Handle)
 }
 
-func (a *view) startTerminal(tab *state.PanelTab) {
-	a.startTerminalWithEnv(tab, nil)
+func (a *view) startTerminal(st *TabState) {
+	a.startTerminalWithEnv(st, nil)
 }
 
-func (a *view) startTerminalWithEnv(tab *state.PanelTab, extraEnv map[string]string) {
-	a.startTerminalWithEnvAndExit(tab, extraEnv, nil)
+func (a *view) startTerminalWithEnv(st *TabState, extraEnv map[string]string) {
+	a.startTerminalWithEnvAndExit(st, extraEnv, nil)
 }
 
-func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[string]string, onExit func(code int)) {
-	tab.Gen++
-	gen := tab.Gen
-	tab.Title = ""
-	tab.Exited = false
-	tab.ExitCode = 0
-	tab.InitErr = ""
-	tab.TermDarkMixSet = false
+func (a *view) startTerminalWithEnvAndExit(st *TabState, extraEnv map[string]string, onExit func(code int)) {
+	if st == nil {
+		return
+	}
+	st.Gen++
+	gen := st.Gen
+	st.Title = ""
+	st.Exited = false
+	st.ExitCode = 0
+	st.InitErr = ""
+	st.TermDarkMixSet = false
 
 	var update func(func())
 	if a.rt != nil {
 		update = a.rt.DispatchFn()
 	}
-	factory := a.panels.NewTerminal
+	factory := a.host.NewTerminal
 	if factory == nil {
 		factory = terminal.New
 	}
-	dir := tab.Dir
-	ownerSID := a.ownerSessionForTerminalTab(tab)
+
+	dir := st.Dir
+	ownerSID := a.ownerSessionForTab(st)
 	homeDir, _ := os.UserHomeDir()
 	if dir == "" {
-		dir = a.currentSessionCWD()
+		if ownerSID != "" {
+			dir = a.sessionCWD(ownerSID)
+		} else {
+			dir = a.currentSessionCWD()
+		}
 		if dir == "" && homeDir != "" {
 			dir = homeDir
-			tab.DirIsFallbackHome = true
+			st.DirIsFallbackHome = true
 		}
-		tab.Dir = dir
+		st.Dir = dir
 	} else if ownerSID == "" && homeDir != "" && filepath.Clean(dir) == filepath.Clean(homeDir) {
-		tab.DirIsFallbackHome = true
+		st.DirIsFallbackHome = true
 	}
+
 	initTheme := plumeTerminalLightTheme
-	if a.prefs.Theme == string(mygo.ThemeDark) {
-		initTheme = plumeTerminalDarkTheme
+	initFontSize := float32(13)
+	if a.prefs != nil {
+		if a.prefs.Theme == string(mygo.ThemeDark) {
+			initTheme = plumeTerminalDarkTheme
+		}
+		initFontSize = a.prefs.CodeFontSizeValue()
 	}
 	initFontFamily := a.resolvedCodeFont()
-	initFontSize := a.prefs.CodeFontSizeValue()
 	env := mergeTerminalEnv(platform.FreshTerminalEnv(), extraEnv)
+
 	// 无活动会话且仅回退到用户默认家目录时，不注册 OpenLink，避免终端把默认家目录路径画成可点击链接；
 	// 此时 MyGo 仍会自动把显式 URL/OSC 8 链接交给系统处理。
 	var openLinkFn func(link string) bool
-	if ownerSID != "" || !tab.DirIsFallbackHome {
+	if ownerSID != "" || !st.DirIsFallbackHome {
 		openLinkFn = func(link string) bool {
-			return a.handleTerminalOpenLink(tab, link)
+			return a.handleTerminalOpenLinkState(st, link)
 		}
 	}
+
 	term, err := factory(terminal.Options{
 		Dir:              dir,
 		Env:              env,
@@ -191,41 +209,37 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				return
 			}
 			update(func() {
-				if tab.Gen != gen {
+				if st.Gen != gen {
 					return
 				}
-				tab.Title = title
-				a.signals.Notify(kit.DomainPanel)
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
-				}
+				st.Title = title
+				a.notifyPanel()
+				a.notifyPopoutWindows()
 			})
 		},
-		OnSearch: func(st terminal.SearchStatus) {
+		OnSearch: func(status terminal.SearchStatus) {
 			if update == nil {
 				return
 			}
 			update(func() {
-				if tab.Gen != gen {
+				if st.Gen != gen {
 					return
 				}
-				tab.SearchStatus = st
-				a.signals.Notify(kit.DomainPanel)
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
-				}
+				st.SearchStatus = status
+				a.notifyPanel()
+				a.notifyPopoutWindows()
 			})
 		},
 		OpenLink: openLinkFn,
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
-			return a.handleTerminalOnKey(tab, mods, key)
+			return a.handleTerminalOnKey(st, mods, key)
 		},
 		OnExit: func(code int) {
 			if update == nil {
-				if tab.Gen == gen {
-					tab.Exited = true
-					tab.ExitCode = code
-					a.signals.Notify(kit.DomainPanel)
+				if st.Gen == gen {
+					st.Exited = true
+					st.ExitCode = code
+					a.notifyPanel()
 					if onExit != nil {
 						onExit(code)
 					}
@@ -233,15 +247,13 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 				return
 			}
 			update(func() {
-				if tab.Gen != gen {
+				if st.Gen != gen {
 					return
 				}
-				tab.Exited = true
-				tab.ExitCode = code
-				a.signals.Notify(kit.DomainPanel)
-				if a.host.WindowSyncer != nil {
-					a.host.WindowSyncer.NotifyPopoutWindows()
-				}
+				st.Exited = true
+				st.ExitCode = code
+				a.notifyPanel()
+				a.notifyPopoutWindows()
 				if onExit != nil {
 					onExit(code)
 				}
@@ -249,19 +261,23 @@ func (a *view) startTerminalWithEnvAndExit(tab *state.PanelTab, extraEnv map[str
 		},
 	})
 	if err != nil {
-		tab.InitErr = err.Error()
+		st.InitErr = err.Error()
 		return
 	}
-	tab.Term = term
-	tab.TermFontFamily = initFontFamily
-	tab.TermFontSize = initFontSize
+	st.Term = term
+	st.TermFontFamily = initFontFamily
+	st.TermFontSize = initFontSize
 }
 
-func (a *view) stopTerminal(tab *state.PanelTab) {
-	tab.Gen++
-	if tab.Term != nil {
-		_ = tab.Term.Close()
-		tab.Term = nil
+func (a *view) stopTerminal(st *TabState) {
+	if st == nil {
+		return
+	}
+	st.Gen++
+	if st.Term != nil {
+		// 主动停止终端时忽略已关闭 PTY 句柄的重复关闭错误。
+		_ = st.Term.Close()
+		st.Term = nil
 	}
 }
 
@@ -279,8 +295,9 @@ type termAppearKey struct {
 	ink      s.Color
 }
 
-func (a *view) buildTerminalPane(tab *state.PanelTab, frozenW func() float32) {
-	if tab == nil {
+func (a *view) buildTerminalPane(ref statewf.PanelTabRef, frozenW func() float32) {
+	st := a.host.tab(ref.ID)
+	if st == nil || a.signals == nil {
 		return
 	}
 	pal := theme.Reader()
@@ -288,7 +305,7 @@ func (a *view) buildTerminalPane(tab *state.PanelTab, frozenW func() float32) {
 	layoutRev := a.signals.Signal(kit.DomainLayout)
 	settingsRev := a.signals.Signal(kit.DomainSettings)
 	themeRev := a.signals.Signal(kit.DomainTheme)
-	a.syncTerminalAppearance(tab, pal)
+	a.syncTerminalAppearance(st, pal)
 
 	appearFirst := true
 	ui.Watch(func() termAppearKey {
@@ -310,62 +327,63 @@ func (a *view) buildTerminalPane(tab *state.PanelTab, frozenW func() float32) {
 			appearFirst = false
 			return
 		}
-		a.syncTerminalAppearance(tab, pal)
+		a.syncTerminalAppearance(st, pal)
 	})
 
 	modeKey := func() termPaneMode {
 		_ = panelRev.Get()
 		return termPaneMode{
-			gen:     tab.Gen,
-			initErr: tab.InitErr,
-			hasTerm: tab.Term != nil,
+			gen:     st.Gen,
+			initErr: st.InitErr,
+			hasTerm: st.Term != nil,
 		}
 	}
 
 	ui.DynamicOn(modeKey, func(mode termPaneMode) {
 		if mode.initErr != "" {
 			kit.PanelPlaceholder(kit.PlaceholderSpec{
-				Key:       fmt.Sprintf("panel-err-%d", tab.Id),
+				Key:       fmt.Sprintf("panel-err-%d", st.ID),
 				Icon:      icons.SquareTerminal,
 				Title:     func() string { return locales.PanelTerminalStartFailed() },
 				Subtitle:  func() string { return mode.initErr },
 				PadBottom: 20,
 				Actions: func() {
-					kit.PanelActionButton(fmt.Sprintf("panel-retry-%d", tab.Id), locales.CommonRetry, func() {
-						a.restartTerminalTab(tab)
+					kit.PanelActionButton(fmt.Sprintf("panel-retry-%d", st.ID), locales.CommonRetry, func() {
+						a.restartTerminalTab(st)
 					})
 				},
 			})
 			return
 		}
-		if !mode.hasTerm || tab.Term == nil {
+		if !mode.hasTerm || st.Term == nil {
 			return
 		}
-		a.syncTerminalAppearance(tab, pal)
+		a.syncTerminalAppearance(st, pal)
 
-		ui.Column().Key(fmt.Sprintf("panel-pane-%d", tab.Id)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+		ui.Column().Key(fmt.Sprintf("panel-pane-%d", st.ID)).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Show(func() bool {
 				_ = panelRev.Get()
-				return tab.SearchOpen && tab.Term != nil
+				return st.SearchOpen && st.Term != nil
 			}, func() {
-				a.buildTerminalSearchBar(tab, panelRev)
+				a.buildTerminalSearchBar(st, panelRev)
 			})
 
 			// 拖拽面板或侧栏分界线期间固定终端视口宽度并由外层裁切，避免每帧触发 SIGWINCH 清空提示符闪烁，松手后一次性重排。
-			ui.Row().Key(fmt.Sprintf("panel-term-clip-%d", tab.Id)).Style(
+			ui.Row().Key(fmt.Sprintf("panel-term-clip-%d", st.ID)).Style(
 				s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
 			).Children(func() {
-				terminal.View(tab.Term).
-					Key(fmt.Sprintf("panel-term-%d-%d", tab.Id, tab.Gen)).
+				terminal.View(st.Term).
+					Key(fmt.Sprintf("panel-term-%d-%d", st.ID, st.Gen)).
 					Style(
 						s.Height(s.Fill),
 						s.Dynamic(func() s.Attr {
 							_ = layoutRev.Get()
 							_ = panelRev.Get()
-							dragging := a.panels.PanelResizer.IsDragging() || a.sidebarResizer.IsDragging()
+							dragging := (a.host.IsDraggingResizer != nil && a.host.IsDraggingResizer()) ||
+								(a.sidebarResizer != nil && a.sidebarResizer.IsDragging())
 							w := frozenW()
-							if w <= 0 && dragging {
-								w = a.panels.PanelLastBodyW
+							if w <= 0 && dragging && a.host.LastPanelBodyWidth != nil {
+								w = a.host.LastPanelBodyWidth()
 							}
 							if w > 0 {
 								return s.Of(s.Width(w), s.NoShrink(true))
@@ -373,27 +391,27 @@ func (a *view) buildTerminalPane(tab *state.PanelTab, frozenW func() float32) {
 							return s.Of(s.Grow(1), s.MinWidth(0))
 						}),
 					).
-					Ref(&tab.Handle)
+					Ref(&st.Handle)
 			})
 
 			ui.Show(func() bool {
 				_ = panelRev.Get()
-				return tab.Exited
+				return st.Exited
 			}, func() {
-				ui.Row().Key(fmt.Sprintf("panel-exited-%d", tab.Id)).Style(
+				ui.Row().Key(fmt.Sprintf("panel-exited-%d", st.ID)).Style(
 					s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
 					s.Padding(8, 12), s.Gap(10), s.BorderWidth(1, 0, 0, 0),
 					s.BorderColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.LineSoft })),
 				).Children(func() {
 					ui.Text(func() string {
 						_ = panelRev.Get()
-						return locales.PanelTerminalExited(tab.ExitCode)
+						return locales.PanelTerminalExited(st.ExitCode)
 					}).Style(
 						s.FontSize(12.5), s.Grow(1), s.MinWidth(0),
 						s.TextColor(theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.InkFaint })),
 					)
-					kit.PanelActionButton(fmt.Sprintf("panel-restart-%d", tab.Id), locales.PanelTerminalNew, func() {
-						a.restartTerminalTab(tab)
+					kit.PanelActionButton(fmt.Sprintf("panel-restart-%d", st.ID), locales.PanelTerminalNew, func() {
+						a.restartTerminalTab(st)
 					})
 				})
 			})

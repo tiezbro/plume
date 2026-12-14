@@ -522,7 +522,7 @@ func (a *app) attachSubagentAutoRevealListener(rt *state.Runtime) func() {
 		}
 		rt.Dispatch(func() {
 			kind := state.PanelTabKind(prefs.CanonicalPanelKindSubagents)
-			if a.ActiveSessionID() == pid && a.isCollabPluginEnabled(collabsubagents.PluginID) && !(a.Panels.PanelOpen && a.FindPanelTabByKind(kind) != nil) {
+			if a.ActiveSessionID() == pid && a.isCollabPluginEnabled(collabsubagents.PluginID) && !(a.panelCtrl.IsPanelOpen() && len(a.panelCtrl.MainTabIDsByKind(kind)) > 0) {
 				panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
 			}
 		})
@@ -541,7 +541,7 @@ func (a *app) handleCollabPanelShortcuts(_ string) bool {
 	if a.isCollabPluginEnabled(collabsidechat.PluginID) {
 		ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyS, func() {
 			kind := state.PanelTabKind(prefs.CanonicalPanelKindSideChat)
-			if strings.TrimSpace(a.ActiveSessionID()) != "" || a.FindPanelTabByKind(kind) != nil {
+			if strings.TrimSpace(a.ActiveSessionID()) != "" || len(a.panelCtrl.MainTabIDsByKind(kind)) > 0 {
 				panelframe.TogglePanelKindShortcut(&a.App, &a.panels.frame, kind)
 			}
 		})

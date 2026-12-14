@@ -382,8 +382,8 @@ func TestPlan13CmdKAndStartPaneNavigationRegression(t *testing.T) {
 
 	h.app.openPluginSlot("plume.side-chat", "side-chat")
 	h.settle()
-	if tab := h.app.ActivePanelTab(); tab == nil || tab.Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
-		t.Fatalf("openPluginSlot(side-chat) 应打开右侧侧边聊天面板，实际=%+v", tab)
+	if tab, ok := h.activePanelTab(); !ok || tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
+		t.Fatalf("openPluginSlot(side-chat) 应打开右侧侧边聊天面板，实际=%+v (ok=%v)", tab, ok)
 	}
 
 	h.app.openPluginSlot("plume.scheduled", "scheduled")

@@ -18,8 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
-
-	"plume/internal/app/state"
 )
 
 func writeSolidPNG(t *testing.T, path string, w, h int) {
@@ -176,7 +174,7 @@ func TestLoadImagePreviewClassifiesTooLargeAndCorruptImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	bombRes := loadImagePreviewWith(context.Background(), bombPath, int64(len(bombBytes)), false, nil)
-	if bombRes.Bitmap != nil || bombRes.FallbackReason != state.PreviewFallbackImageTooLarge {
+	if bombRes.Bitmap != nil || bombRes.FallbackReason != FallbackImageTooLarge {
 		t.Fatalf("超像素上限图片应落到 PreviewFallbackImageTooLarge，got bmp=%v reason=%v", bombRes.Bitmap != nil, bombRes.FallbackReason)
 	}
 	if bombRes.ImgW != 10000 || bombRes.ImgH != 10000 {
@@ -197,7 +195,7 @@ func TestLoadImagePreviewClassifiesTooLargeAndCorruptImages(t *testing.T) {
 		sipsInvoked = true
 		return nil
 	})
-	if sipsInvoked || hugeRes.FallbackReason != state.PreviewFallbackImageTooLarge {
+	if sipsInvoked || hugeRes.FallbackReason != FallbackImageTooLarge {
 		t.Fatalf("超过 256 MiB 不应调用 sips 且应归类为 ImageTooLarge，invoked=%v reason=%v", sipsInvoked, hugeRes.FallbackReason)
 	}
 
@@ -207,7 +205,7 @@ func TestLoadImagePreviewClassifiesTooLargeAndCorruptImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	corruptRes := loadImagePreviewWith(context.Background(), corruptPath, 24, false, nil)
-	if corruptRes.Bitmap != nil || corruptRes.FallbackReason != state.PreviewFallbackImageDecodeFailed {
+	if corruptRes.Bitmap != nil || corruptRes.FallbackReason != FallbackImageDecodeFailed {
 		t.Fatalf("损坏图片应归类为 PreviewFallbackImageDecodeFailed，got=%v", corruptRes.FallbackReason)
 	}
 }
@@ -228,11 +226,11 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 	logPath := filepath.Join(dir, "server.log")
 
 	var b strings.Builder
-	b.Grow(state.MaxPreviewFileBytes + 300*1024)
+	b.Grow(MaxPreviewFileBytes + 300*1024)
 	b.WriteString("HEAD-MARKER-中文日志起始\n")
 	// 故意使用非 2 的幂次字节长度的中文行，使 512 KiB 字节边界大概率切在多字节 UTF-8 字符中间。
 	chunk := "2026-12-04 INFO 处理请求：这是一段包含多字节中文字符的模拟运行日志条目。\n"
-	for b.Len() < state.MaxPreviewFileBytes+200*1024 {
+	for b.Len() < MaxPreviewFileBytes+200*1024 {
 		b.WriteString(chunk)
 	}
 	b.WriteString("TAIL-MARKER-日志末尾结束\n")
@@ -243,14 +241,14 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 	size := int64(len(raw))
 
 	// 1. 默认开头窗口：截断、合法 UTF-8、包含开头不含末尾。
-	headRes, err := readTextPreview(logPath, state.PreviewSliceFull, false)
+	headRes, err := readTextPreview(logPath, SliceFull, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if headRes.Binary || !headRes.Truncated || headRes.Slice != state.PreviewSliceHead || headRes.ActualSize != size {
+	if headRes.Binary || !headRes.Truncated || headRes.Slice != SliceHead || headRes.ActualSize != size {
 		t.Fatalf("大文本默认应走开头流式窗口，got=%+v", headRes)
 	}
-	if headRes.ShownBytes <= 0 || headRes.ShownBytes > state.PreviewLargeTextSliceBytes {
+	if headRes.ShownBytes <= 0 || headRes.ShownBytes > PreviewLargeTextSliceBytes {
 		t.Fatalf("开头窗口字节数异常：%d", headRes.ShownBytes)
 	}
 	if !utf8.ValidString(headRes.Text) || !strings.Contains(headRes.Text, "HEAD-MARKER-中文日志起始") || strings.Contains(headRes.Text, "TAIL-MARKER-日志末尾结束") {
@@ -258,11 +256,11 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 	}
 
 	// 2. 末尾窗口：截断、合法 UTF-8、包含末尾不含开头；追加新日志后刷新尾段立即可见最新行。
-	tailRes, err := readTextPreview(logPath, state.PreviewSliceTail, false)
+	tailRes, err := readTextPreview(logPath, SliceTail, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tailRes.Binary || !tailRes.Truncated || tailRes.Slice != state.PreviewSliceTail {
+	if tailRes.Binary || !tailRes.Truncated || tailRes.Slice != SliceTail {
 		t.Fatalf("末尾模式应返回 PreviewSliceTail，got=%+v", tailRes)
 	}
 	if !utf8.ValidString(tailRes.Text) || !strings.Contains(tailRes.Text, "TAIL-MARKER-日志末尾结束") || strings.Contains(tailRes.Text, "HEAD-MARKER-中文日志起始") {
@@ -279,7 +277,7 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 	}
 	_ = fAppend.Close()
 	size += int64(len(appendedLine))
-	tailRes2, err := readTextPreview(logPath, state.PreviewSliceTail, false)
+	tailRes2, err := readTextPreview(logPath, SliceTail, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,20 +286,20 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 	}
 
 	// 3. 显式全量加载（≤ 16 MiB）：返回完整内容。
-	fullRes, err := readTextPreview(logPath, state.PreviewSliceFull, true)
+	fullRes, err := readTextPreview(logPath, SliceFull, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fullRes.Binary || fullRes.Truncated || fullRes.Slice != state.PreviewSliceFull || int64(len(fullRes.Text)) != size {
+	if fullRes.Binary || fullRes.Truncated || fullRes.Slice != SliceFull || int64(len(fullRes.Text)) != size {
 		t.Fatalf("强制全量加载应返回完整文本，got truncated=%v slice=%v len=%d want=%d", fullRes.Truncated, fullRes.Slice, len(fullRes.Text), size)
 	}
 
 	// 4. 超过强制全量上限时即使传入 forceFull=true 也不得全量读取，仍安全回落窗口模式。
-	cappedRes, err := readTextPreviewWithLimits(logPath, state.PreviewSliceFull, true, 1024, 2048, 512)
+	cappedRes, err := readTextPreviewWithLimits(logPath, SliceFull, true, 1024, 2048, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cappedRes.Truncated || cappedRes.Slice != state.PreviewSliceHead || cappedRes.ActualSize != size {
+	if !cappedRes.Truncated || cappedRes.Slice != SliceHead || cappedRes.ActualSize != size {
 		t.Fatalf("超过强制全量上限时 forceFull 应自动回落流式窗口，got=%+v", cappedRes)
 	}
 
@@ -312,7 +310,7 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 	if err := os.WriteFile(exactPath, []byte(firstPart+keepLine), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	exactTail, err := readTextPreviewWithLimits(exactPath, state.PreviewSliceTail, false, 64, 64, int64(len(keepLine)))
+	exactTail, err := readTextPreviewWithLimits(exactPath, SliceTail, false, 64, 64, int64(len(keepLine)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,13 +329,13 @@ func TestReadTextPreviewLargeFileHeadTailFullAndUTF8Boundaries(t *testing.T) {
 func TestReadTextPreviewLargeBinaryAndLongLineProtection(t *testing.T) {
 	dir := t.TempDir()
 	binPath := filepath.Join(dir, "archive.bin")
-	buf := bytes.Repeat([]byte("ASCII-TAIL-DATA\n"), (state.MaxPreviewFileBytes+64*1024)/16)
+	buf := bytes.Repeat([]byte("ASCII-TAIL-DATA\n"), (MaxPreviewFileBytes+64*1024)/16)
 	buf[16] = 0x00 // 头部含空字节，尾部为纯 ASCII
 	if err := os.WriteFile(binPath, buf, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, slice := range []state.PreviewTextSlice{state.PreviewSliceHead, state.PreviewSliceTail} {
+	for _, slice := range []TextSlice{SliceHead, SliceTail} {
 		res, err := readTextPreview(binPath, slice, false)
 		if err != nil {
 			t.Fatal(err)

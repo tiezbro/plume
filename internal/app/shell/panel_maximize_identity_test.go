@@ -26,7 +26,7 @@ func TestMaximizedPanelCloseKeepsVisibleTranscript(t *testing.T) {
 			if !input.Valid() {
 				t.Fatal("缺少主输入框句柄")
 			}
-			panelframe.SetPanelMaximized(&h.app.App, true)
+			panelframe.SetPanelMaximized(&h.app.App, &h.app.panels.frame, true)
 			h.settle()
 			if !input.Valid() {
 				t.Error("最大化销毁了主输入框")
@@ -59,7 +59,7 @@ func TestMaximizedPanelCloseKeepsVisibleTranscript(t *testing.T) {
 				sawVisible = true
 			}
 			h.settle()
-			if h.app.Panels.PanelOpen {
+			if h.app.panelCtrl.IsPanelOpen() {
 				t.Fatal("关闭入口未收起面板")
 			}
 			if !sawVisible {

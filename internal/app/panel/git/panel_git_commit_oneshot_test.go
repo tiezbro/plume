@@ -68,7 +68,7 @@ func initDirtyGitRepoForOneshot(t *testing.T) string {
 	return dir
 }
 
-func newGitOneshotHarness(t *testing.T, models []state.ComposerModel, host *Host) (*view, *session.Store, string, *state.GitPanelState) {
+func newGitOneshotHarness(t *testing.T, models []state.ComposerModel, host *Host) (*view, *session.Store, string, *TabState) {
 	t.Helper()
 	ctx := context.Background()
 	repo := initDirtyGitRepoForOneshot(t)
@@ -91,7 +91,7 @@ func newGitOneshotHarness(t *testing.T, models []state.ComposerModel, host *Host
 		Models:    models,
 		ModelIdx:  0,
 	}
-	st := &state.GitPanelState{
+	st := &TabState{
 		Cwd:              repo,
 		CommitDialogOpen: true,
 		Status: gitutil.Status{

@@ -167,7 +167,7 @@ func TestT1MultiWindowRootScopeAndToastHandoffIntegration(t *testing.T) {
 
 	// 打开独立会话窗与独立面板窗并渲染首帧，确认三类窗口根均正常托管且互不干扰。
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, sB.ID)
-	sw := h.app.Panels.SessionWindows[sB.ID]
+	sw := h.app.SessionWindows[sB.ID]
 	if sw == nil {
 		t.Fatal("独立会话窗应已创建")
 	}

@@ -187,10 +187,10 @@ func TestComposerInlineAttachmentChipsSyncUndoAndStrip(t *testing.T) {
 	}
 	h.tester.ClickAt(ui.Point{X: fileRect.X + fileRect.W/2, Y: fileRect.Y + fileRect.H/2})
 	h.settle()
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("左键单击工作区内文件芯片应打开右侧文件预览面板")
 	}
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.notifyAll()
 	h.settle()
 

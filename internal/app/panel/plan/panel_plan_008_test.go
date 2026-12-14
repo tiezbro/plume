@@ -184,13 +184,13 @@ func TestRequirement008PlanPanelSixDotPulseZeroSpinnerAndMinimalDetail(t *testin
 				},
 			})
 			a.AgentRuntime.Workflow.Plans.SelectStep(sid, "s2")
-			tab := &state.PanelTab{Id: 80, Kind: state.PanelPlan, Plan: &statewf.PlanPanelState{SessionID: sid}}
+			ref := statewf.PanelTabRef{ID: 80, Kind: "plan", Owner: statewf.PanelOwnerKey{SessionID: sid}}
 			p := kit.PlumePalette(tc.dark, s.Hex("#339cff"), 0.5)
 
 			tt := ui.NewTester(func() {
 				ui.Current().Root().Style(s.Background(p.Shell))
 				theme.With(p, func() {
-					BuildPlanPane(a, &Host{OnOpenFile: func(string) {}}, tab)
+					BuildPlanPane(a, &Host{OnOpenFile: func(string) {}}, ref)
 				})
 			}, 440, 680)
 			tt.SetScale(2)

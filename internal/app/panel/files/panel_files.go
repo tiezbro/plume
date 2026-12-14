@@ -12,8 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"plume/internal/app/state"
-	"plume/internal/app/state/kit"
+	statewf "plume/internal/app/state/workflow"
 )
 
 func (a *view) openFilesPanel() {
@@ -27,36 +26,42 @@ func (a *view) openFilesPanel() {
 
 func (a *view) openFilesPanelFor(cwd string, extra []string) {
 	a.closePanelAddMenu()
-	a.panels.PanelOpen = true
-	if existing := a.findPanelTabByKind(state.PanelFiles); existing != nil {
-		a.dropActiveStartTab()
-		a.panels.ActivePanelTabID = existing.Id
-		if existing.Files == nil {
-			existing.Files = &state.FilesPanelState{}
+
+	var (
+		ref statewf.PanelTabRef
+		ok  bool
+	)
+	if a.host.EnsureFilesTab != nil {
+		ref, ok = a.host.EnsureFilesTab()
+		if !ok || !ref.Valid() {
+			a.notifyPanel()
+			return
 		}
-		a.rebindFilesPanel(existing.Files, cwd, extra, false)
-		if a.host.WindowSyncer != nil {
-			a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
+	} else {
+		sid := a.currentID()
+		if existing := a.host.findLocalTabForSession(sid); existing != nil {
+			ref = statewf.PanelTabRef{
+				ID:    existing.ID,
+				Kind:  "files",
+				Owner: existing.Owner,
+			}
+		} else {
+			ref = a.host.allocLocalTabRef(sid)
 		}
-		a.signals.Notify(kit.DomainPanel)
-		return
 	}
-	a.panels.NextPanelTabID++
-	st := &state.FilesPanelState{}
-	tab := &state.PanelTab{
-		Id:    a.panels.NextPanelTabID,
-		Kind:  state.PanelFiles,
-		Files: st,
+
+	st, created := a.host.ensureTab(ref)
+	if owner := ref.Owner.Normalized(); owner != (statewf.PanelOwnerKey{}) {
+		st.Owner = owner
 	}
-	a.insertPanelTab(tab)
-	a.rebindFilesPanel(st, cwd, extra, true)
-	if a.host.WindowSyncer != nil {
-		a.host.WindowSyncer.SyncCurrentSessionPanelPersistence()
-	}
-	a.signals.Notify(kit.DomainPanel)
+	st.Visible = true
+	st.WatchPaused = false
+	a.rebindFilesPanel(st, cwd, extra, created)
+	a.notifyPersist(ref.ID)
+	a.notifyPanel()
 }
 
-func (a *view) rebindFilesPanel(st *state.FilesPanelState, cwd string, extra []string, force bool) {
+func (a *view) rebindFilesPanel(st *TabState, cwd string, extra []string, force bool) {
 	if st == nil {
 		return
 	}
@@ -77,8 +82,8 @@ func (a *view) rebindFilesPanel(st *state.FilesPanelState, cwd string, extra []s
 
 	// 保留已展开目录的展开态，避免刷新或新增文件后树全部折回。
 	openPaths := map[string]bool{}
-	var collectOpen func(nodes []*state.FileTreeNode)
-	collectOpen = func(nodes []*state.FileTreeNode) {
+	var collectOpen func(nodes []*FileTreeNode)
+	collectOpen = func(nodes []*FileTreeNode) {
 		for _, n := range nodes {
 			if n.IsDir && n.Open {
 				openPaths[n.Path] = true
@@ -95,7 +100,7 @@ func (a *view) rebindFilesPanel(st *state.FilesPanelState, cwd string, extra []s
 	st.ExtraRoots = cleanExtra
 	st.Roots = nil
 	for _, r := range st.AllRoots() {
-		node := &state.FileTreeNode{
+		node := &FileTreeNode{
 			Name:  filepath.Base(r),
 			Path:  r,
 			IsDir: true,
@@ -105,15 +110,20 @@ func (a *view) rebindFilesPanel(st *state.FilesPanelState, cwd string, extra []s
 		a.loadFileTreeDir(st, node, openPaths)
 	}
 	if !same {
-		a.startFilesWatchers(st)
+		if st.WatchPaused {
+			// 面板处于隐藏暂停态时仅停旧监听，等待 SetVisible(true) 恢复。
+			st.StopWatchers()
+		} else {
+			a.startFilesWatchers(st)
+		}
 	}
 	if strings.TrimSpace(st.Query) != "" {
 		a.runFilesSearch(st)
 	}
-	a.signals.Notify(kit.DomainPanel)
+	a.notifyPanel()
 }
 
-func (a *view) startFilesWatchers(st *state.FilesPanelState) {
+func (a *view) startFilesWatchers(st *TabState) {
 	st.StopWatchers()
 	roots := st.AllRoots()
 	if len(roots) == 0 || a.rt == nil {
@@ -124,6 +134,7 @@ func (a *view) startFilesWatchers(st *state.FilesPanelState) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	st.watchCtx = ctx
 	st.WatchCancel = cancel
 	st.WatchGen++
 	gen := st.WatchGen
@@ -147,7 +158,7 @@ func (a *view) startFilesWatchers(st *state.FilesPanelState) {
 							return
 						}
 						a.refreshFilesPanel(st)
-						if a.workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
+						if a.workspace != nil && a.workspace.GitStatusPath != "" && a.host.RefreshGitStatusFor != nil {
 							a.host.RefreshGitStatusFor(a.workspace.GitStatusPath, true)
 						}
 					})
@@ -190,14 +201,14 @@ func shouldIgnoreWatchPath(rel string) bool {
 	return false
 }
 
-func (a *view) refreshFilesPanel(st *state.FilesPanelState) {
+func (a *view) refreshFilesPanel(st *TabState) {
 	if st == nil {
 		return
 	}
 	st.TreeGen++
 	openPaths := map[string]bool{}
-	var collect func(nodes []*state.FileTreeNode)
-	collect = func(nodes []*state.FileTreeNode) {
+	var collect func(nodes []*FileTreeNode)
+	collect = func(nodes []*FileTreeNode) {
 		for _, n := range nodes {
 			if n.IsDir && n.Open {
 				openPaths[n.Path] = true
@@ -214,10 +225,10 @@ func (a *view) refreshFilesPanel(st *state.FilesPanelState) {
 	if strings.TrimSpace(st.Query) != "" {
 		a.runFilesSearch(st)
 	}
-	a.signals.Notify(kit.DomainPanel)
+	a.notifyPanel()
 }
 
-func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNode, openPaths map[string]bool) {
+func (a *view) loadFileTreeDir(st *TabState, node *FileTreeNode, openPaths map[string]bool) {
 	if st == nil || node == nil || !node.IsDir || a.rt == nil {
 		return
 	}
@@ -231,7 +242,7 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 	dirPath := node.Path
 	go func() {
 		entries, err := os.ReadDir(dirPath)
-		var kids []*state.FileTreeNode
+		var kids []*FileTreeNode
 		if err == nil {
 			for _, ent := range entries {
 				name := ent.Name()
@@ -245,7 +256,7 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 						isDir = true
 					}
 				}
-				kids = append(kids, &state.FileTreeNode{
+				kids = append(kids, &FileTreeNode{
 					Name:  name,
 					Path:  full,
 					IsDir: isDir,
@@ -267,12 +278,12 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 			node.Loaded = true
 			if err != nil {
 				node.LoadErr = err.Error()
-				a.signals.Notify(kit.DomainPanel)
+				a.notifyPanel()
 				return
 			}
 			// 按路径复用已有节点指针并保留目录折叠/已加载态，防止后台刷新重建正在重命名或拖拽的列表行。
 			if len(node.Children) > 0 {
-				prevByPath := make(map[string]*state.FileTreeNode, len(node.Children))
+				prevByPath := make(map[string]*FileTreeNode, len(node.Children))
 				for _, prev := range node.Children {
 					if prev != nil {
 						prevByPath[prev.Path] = prev
@@ -293,16 +304,14 @@ func (a *view) loadFileTreeDir(st *state.FilesPanelState, node *state.FileTreeNo
 					}
 				}
 			}
-			a.signals.Notify(kit.DomainPanel)
-			if a.host.WindowSyncer != nil {
-				a.host.WindowSyncer.NotifyPopoutWindows()
-			}
+			a.notifyPanel()
+			a.notifyPopoutWindows()
 		})
 	}()
 }
 
-// allowedFilesRoots 返回文件树可操作白名单根目录：项目根、额外源目录与当前会话同脉 scratch 目录。
-func (a *view) allowedFilesRoots(st *state.FilesPanelState) []string {
+// allowedFilesRoots 返回文件树可操作白名单根目录：项目根、额外源目录与归属会话同脉 scratch 目录。
+func (a *view) allowedFilesRoots(st *TabState) []string {
 	var out []string
 	seen := map[string]bool{}
 	appendUnique := func(raw string) {
@@ -327,19 +336,19 @@ func (a *view) allowedFilesRoots(st *state.FilesPanelState) []string {
 			appendUnique(dir)
 		}
 	}
-	for _, dir := range a.lineageScratchDirs() {
+	for _, dir := range a.lineageScratchDirs(st) {
 		appendUnique(dir)
 	}
 	return out
 }
 
-// lineageScratchDirs 计算当前会话及其同脉会话（父子/分叉/派生连通分量）对应的 scratch 目录列表。
-func (a *view) lineageScratchDirs() []string {
+// lineageScratchDirs 计算目标会话及其同脉会话（父子/分叉/派生连通分量）对应的 scratch 目录列表。
+func (a *view) lineageScratchDirs(st *TabState) []string {
 	if a.rt == nil || a.rt.Data == nil || a.rt.Data.ScratchMgr == nil {
 		return nil
 	}
 	mgr := a.rt.Data.ScratchMgr
-	sid := strings.TrimSpace(a.currentID())
+	sid := strings.TrimSpace(a.ownerSessionID(st))
 	if sid == "" {
 		return nil
 	}

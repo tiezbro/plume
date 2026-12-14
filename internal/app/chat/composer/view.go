@@ -21,17 +21,17 @@ import (
 )
 
 type view struct {
-	getRT        func() *state.Runtime
-	signals      *kit.UISignals
-	prefs        *state.Preferences
-	composer     *state.ComposerUIState
-	agentRuntime *state.AgentRuntimeState
-	hostBridge   *state.HostBridgeState
-	panels       *state.PanelHostState
-	chatSplit    *state.ChatSplitState
-	gateway      *magpie.Gateway
-	draftView    **state.SessionView
-	host         *Host
+	getRT          func() *state.Runtime
+	signals        *kit.UISignals
+	prefs          *state.Preferences
+	composer       *state.ComposerUIState
+	agentRuntime   *state.AgentRuntimeState
+	hostBridge     *state.HostBridgeState
+	sessionWindows func() map[string]*state.SessionPopoutWindow
+	chatSplit      *state.ChatSplitState
+	gateway        *magpie.Gateway
+	draftView      **state.SessionView
+	host           *Host
 
 	dataDir                  func() string
 	currentID                func() string
@@ -92,17 +92,17 @@ func newView(a *state.App, h *Host) *view {
 		return &view{host: host}
 	}
 	return &view{
-		getRT:        func() *state.Runtime { return a.RT },
-		signals:      &a.Signals,
-		prefs:        &a.Prefs,
-		composer:     &a.Composer,
-		agentRuntime: &a.AgentRuntime,
-		hostBridge:   &a.Host,
-		panels:       &a.Panels,
-		chatSplit:    &a.ChatSplit,
-		gateway:      &a.Gateway,
-		draftView:    &a.Draft,
-		host:         host,
+		getRT:          func() *state.Runtime { return a.RT },
+		signals:        &a.Signals,
+		prefs:          &a.Prefs,
+		composer:       &a.Composer,
+		agentRuntime:   &a.AgentRuntime,
+		hostBridge:     &a.Host,
+		sessionWindows: func() map[string]*state.SessionPopoutWindow { return a.SessionWindows },
+		chatSplit:      &a.ChatSplit,
+		gateway:        &a.Gateway,
+		draftView:      &a.Draft,
+		host:           host,
 
 		dataDir:                  func() string { return a.DataDir },
 		currentID:                func() string { return a.CurrentID },

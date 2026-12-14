@@ -21,7 +21,6 @@ import (
 
 	chattools "plume/internal/app/chat/tools"
 	deskweb "plume/internal/app/desktop/bridge/web"
-	deskwin "plume/internal/app/desktop/windows"
 	panelframe "plume/internal/app/panel/frame"
 	panelpreview "plume/internal/app/panel/preview"
 	setproviders "plume/internal/app/settings/providers"
@@ -321,7 +320,7 @@ func (a *app) wirePluginRuntimeV2(pluginRT *pluginruntime.Runtime, store *sessio
 			rt.Dispatch(func() {
 				turnhost.SyncMCPServersForApp(&a.App, false)
 				turnhost.InvalidateExtensionsHubCache(&a.App)
-				deskwin.RehydrateDeferredPluginPanels(&a.App, &a.desktop.windows, a.CurrentID)
+				a.panelCtrl.ReconcileCatalog()
 				statusEmitter()
 				a.Signals.Notify(kit.DomainPlugins, kit.DomainSidebar, kit.DomainSettings, kit.DomainPanel)
 			})
@@ -625,13 +624,13 @@ func (a *app) resolveHostPanelKind(pluginID, target string) state.PanelTabKind {
 	return state.PanelTabKind(target)
 }
 func (a *app) closeHostPanelTarget(pluginID, target string) {
-	if target == "" && a.Panels.PanelOpen {
+	if target == "" && a.panelCtrl.IsPanelOpen() {
 		panelframe.TogglePanel(&a.App, &a.panels.frame)
 		return
 	}
-	for _, tab := range slices.Clone(a.Panels.PanelTabs) {
-		if tab != nil && (string(tab.Kind) == target || string(tab.Kind) == "ext:"+pluginID+":"+target) {
-			panelframe.ClosePanelTab(&a.App, &a.panels.frame, tab.Id)
+	for _, kind := range []state.PanelTabKind{state.PanelTabKind(target), state.PanelTabKind("ext:" + pluginID + ":" + target)} {
+		for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
+			panelframe.ClosePanelTab(&a.App, &a.panels.frame, id)
 		}
 	}
 }

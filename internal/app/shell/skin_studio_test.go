@@ -15,9 +15,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	chattools "plume/internal/app/chat/tools"
 	deskbridge "plume/internal/app/desktop/bridge"
-	deskwin "plume/internal/app/desktop/windows"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
 	"plume/internal/app/state"
+	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/skinstudio"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/tokens/icons"
@@ -45,7 +45,7 @@ func TestSkinStudioModalGalleryApplySaveImportRemoveAndAI(t *testing.T) {
 	if !h.app.SkinStudio.DialogOpen {
 		t.Fatal("expected skin studio modal dialog open")
 	}
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("opening skin studio modal must not open side panel")
 	}
 	if !deskbridge.HasModalBackdropOpen(&h.app.App, &h.app.desktop.bridge) {
@@ -286,9 +286,10 @@ func TestSkinStudioAgentToolLiveSyncAndFormatting(t *testing.T) {
 	h.app.Prefs.PanelSessions = map[string]state.SavedPanelState{
 		"legacy-sess": {Open: true, Tabs: []state.SavedPanelTab{{Kind: "skin-studio"}}},
 	}
-	deskwin.RestoreSessionPanelState(&h.app.App, &h.app.desktop.windows, "legacy-sess")
-	if h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("legacy skin-studio panel tab should be skipped on restore, got open=%v tabs=%d", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	h.app.panelCtrl.ActivateScope(statewf.PanelOwnerKey{WindowID: state.MainWindowID, SessionID: "legacy-sess"})
+	snap := h.app.panelCtrl.LayoutSnapshot("legacy-sess")
+	if h.app.panelCtrl.IsPanelOpen() || len(snap.Tabs) != 0 {
+		t.Fatalf("legacy skin-studio panel tab should be skipped on restore, got open=%v tabs=%d", h.app.panelCtrl.IsPanelOpen(), len(snap.Tabs))
 	}
 }
 

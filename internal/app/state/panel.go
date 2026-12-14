@@ -1,19 +1,14 @@
-// panel.go 定义右侧多标签面板、终端、文件树、Git、预览器与换肤工坊共享状态模型。
+// panel.go 定义右侧面板类型常量、纯字段确认弹窗状态、换肤工坊宿主状态与交付审核恢复纯函数。
 package state
 
 import (
 	"context"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/plugins/terminal"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
@@ -22,7 +17,7 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-// 透明转导出 state/workflow 开始页状态与跨插件纯数据摘要类型，保持单包 ≤ 12 生产文件红线。
+// 透明转导出 state/workflow 开始页状态与跨插件纯数据摘要类型，保持单包 ≤ 20 生产文件红线。
 type (
 	StartPaneState          = statewf.StartPaneState
 	StartPanePRItem         = statewf.StartPanePRItem
@@ -32,95 +27,9 @@ type (
 	StartPaneLinkItem       = statewf.StartPaneLinkItem
 	StartPaneRailPageItem   = statewf.StartPaneRailPageItem
 	StartPanePluginSnapshot = statewf.StartPanePluginSnapshot
-	PlanPanelState          = statewf.PlanPanelState
-	ReviewPanelState        = statewf.ReviewPanelState
 )
 
-// PluginPanelMeta 缓存动态插件面板在停用或重连前的最后展示元信息（主线程独占，零锁）。
-type PluginPanelMeta struct {
-	Title string
-	Icon  *ui.SVG
-}
-
-// SessionPanelState 在内存中保留每个会话的常驻面板（含内建与插件标签），切会话或分屏切焦时不重建，
-// 右侧单面板在切焦时直接按当前聚焦会话恢复其展开态、宽度、堆叠比例与标签页列表。
-type SessionPanelState struct {
-	Open, Maximized                bool
-	Width, VerticalShare           float32
-	Tabs                           []*PanelTab
-	ActiveTabID                    int
-	DeferredTabs                   []SavedPanelTab
-	DeferredOpen                   bool
-	DeferredActive                 string
-	VertDragActive                 bool
-	VertDragStartH, VertDragDeltaY float32
-}
-
-// PanelPopoutWindow 表示从主窗口面板区弹出的独立面板窗口（如终端、文件预览、Git）。
-type PanelPopoutWindow struct {
-	Id               int
-	OwnerSessionID   string
-	Tab              *PanelTab
-	Win              PopoutWindow
-	Scope            *WindowScope
-	AlwaysOnTop      bool
-	Docking, Closing bool
-	PendingToasts    []ui.Toast
-}
-
-// EnsureScope 惰性关联并返回本独立面板窗口专属的 WindowScope（当 a 非空时登记到 App 窗口表）。
-func (pw *PanelPopoutWindow) EnsureScope(a *App) *WindowScope {
-	if pw == nil {
-		return nil
-	}
-	winID := PanelWindowID(pw.Id)
-	if a != nil {
-		pw.Scope = a.EnsureWindow(winID, true)
-	} else if pw.Scope == nil {
-		pw.Scope = &WindowScope{
-			WindowID: winID,
-			Popout:   true,
-			panes:    map[string]*PaneScope{},
-		}
-	}
-	if pw.Win != nil {
-		pw.Scope.Win = pw.Win
-	}
-	return pw.Scope
-}
-
-// panelHostState 封装右侧多标签面板、内嵌终端与独立多窗口（会话窗/面板窗）状态。
-type PanelHostState struct {
-	NewTerminal          TerminalFactory
-	PanelOpen            bool
-	PanelResizer         kit.EdgeResizerState
-	PanelLastBodyW       float32
-	PanelHandle          ui.Element
-	PanelRect            ui.Rect
-	FilesDropHandler     func(st *FilesPanelState, paths []string) bool
-	PanelTabs            []*PanelTab
-	PanelTabScroll       *ui.ScrollState
-	PanelTabScrollToID   int
-	PanelHeader          PanelHeaderState
-	ActivePanelTabID     int
-	NextPanelTabID       int
-	NextTerminalNum      int
-	PanelAddMenuOpen     bool
-	PanelAddMenuIdx      int
-	PanelAddBtnHandle    ui.Element
-	PanelAddMenuHandle   ui.Element
-	StartPane            StartPaneState
-	SessionPanels        map[string]*SessionPanelState
-	SessionWindows       map[string]*SessionPopoutWindow
-	PanelWindows         []*PanelPopoutWindow
-	NextPanelWinID       int
-	PluginMeta           map[string]PluginPanelMeta
-	ExtraVisibilityCheck func(sessionID string) bool
-}
-
-// terminalFactory 创建终端实例，默认用 terminal.New，测试里可换成自定义 shell 或故障替身。
-type TerminalFactory func(opts terminal.Options) (*terminal.Terminal, error)
-
+// PanelTabKind 标识右侧多标签面板的类型（含内建类型与外部插件 ext:<plugin>:<slot> 类型）。
 type PanelTabKind string
 
 const (
@@ -135,198 +44,6 @@ const (
 	PanelTrace    PanelTabKind = "trace"
 )
 
-// panelTab 是右侧边面板里的一个标签页。
-type PanelTab struct {
-	Id     int
-	Kind   PanelTabKind
-	Handle ui.Element
-
-	// 开始页滚动状态
-	StartScroll *ui.ScrollState
-
-	// 终端标签字段
-	Number             int
-	Gen                int
-	Dir                string
-	DirIsFallbackHome  bool
-	Term               *terminal.Terminal
-	Title              string
-	Icon               *ui.SVG
-	CustomTitle        string
-	Exited             bool
-	ExitCode           int
-	InitErr            string
-	SearchOpen         bool
-	SearchFocusPending bool
-	SearchQuery        string
-	SearchHandle       ui.Element
-	SearchStatus       terminal.SearchStatus
-	TermDarkMix        float32
-	TermDarkMixSet     bool
-	TermThemeBg        s.Color
-	TermThemeFg        s.Color
-	TermFontFamily     string
-	TermFontSize       float32
-
-	// 非终端面板状态
-	Files   *FilesPanelState
-	Preview *PreviewPanelState
-	Git     *GitPanelState
-	Review  *statewf.ReviewPanelState
-	Plan    *statewf.PlanPanelState
-}
-
-type FileTreeNode struct {
-	Name     string
-	Path     string
-	IsDir    bool
-	Open     bool
-	Loaded   bool
-	Loading  bool
-	LoadErr  string
-	Children []*FileTreeNode
-}
-
-type FileSearchHit struct {
-	Rel  string
-	Path string
-}
-
-type FilesPanelState struct {
-	RootPath          string
-	ExtraRoots        []string
-	Roots             []*FileTreeNode
-	SelectedPath      string
-	SelectedPaths     map[string]bool
-	AnchorPath        string
-	PendingFocusPath  string
-	FocusHandle       ui.Element
-	Query             string
-	PrevQuery         string
-	SearchScope       string
-	SearchHits        []FileSearchHit
-	Searching         bool
-	SearchGen         int
-	SearchCancel      context.CancelFunc
-	SearchTimer       *time.Timer
-	SearchInputHandle ui.Element
-	TreeGen           int
-	TreeScrollTo      func(int)
-	SearchScrollTo    func(int)
-	TreeScroll        *ui.ScrollState
-	SearchScroll      *ui.ScrollState
-
-	CreatingFile  bool
-	CreatingDir   bool
-	CreateBaseDir string
-	NewFileDraft  string
-	NewFileInput  ui.Element
-
-	RenamingPath       string
-	RenameDraft        string
-	RenameInput        ui.Element
-	RenameFocusPending bool
-
-	Clipboard       FileClipboard
-	DragActivePath  string
-	DragDeltaX      float32
-	DragDeltaY      float32
-	DragRowRects    map[string]ui.Rect
-	DragSourcePaths []string
-	DragHoverDir    string
-	DragHoverSince  time.Time
-	DragHoverCancel func()
-	WatchCancel     context.CancelFunc
-	WatchGen        int
-}
-
-func (st *FilesPanelState) StopWatchers() {
-	st.WatchGen++
-	if st.WatchCancel != nil {
-		st.WatchCancel()
-		st.WatchCancel = nil
-	}
-	st.StopSearch()
-}
-
-func (st *FilesPanelState) StopSearch() {
-	if st.SearchTimer != nil {
-		st.SearchTimer.Stop()
-		st.SearchTimer = nil
-	}
-	if st.SearchCancel != nil {
-		st.SearchCancel()
-		st.SearchCancel = nil
-	}
-	st.Searching = false
-}
-
-func (st *FilesPanelState) AllRoots() []string {
-	var out []string
-	if st.RootPath != "" {
-		out = append(out, filepath.Clean(st.RootPath))
-	}
-	for _, r := range st.ExtraRoots {
-		c := filepath.Clean(r)
-		if c != "" && !slices.Contains(out, c) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-const (
-	// MaxPreviewFileBytes 限制默认全量加载的文本/代码/Markdown 上限（4 MiB）；超出后走流式窗口预览。
-	MaxPreviewFileBytes = 4 * 1024 * 1024
-	// PreviewLargeTextSliceBytes 大文本流式预览单次读取的开头/末尾窗口上限（512 KiB）。
-	PreviewLargeTextSliceBytes = 512 * 1024
-	// MaxPreviewForceFullTextBytes 允许用户手动点击「加载完整文件」的文本体积硬上限（16 MiB）。
-	MaxPreviewForceFullTextBytes = 16 * 1024 * 1024
-)
-
-// ClosePanelAddMenu 关闭右侧面板顶部的「+」添加菜单、开始页浮层以及预览顶栏下拉文件树浮层。
-func (a *App) ClosePanelAddMenu() {
-	a.Panels.PanelAddMenuOpen = false
-	a.Panels.PanelAddMenuIdx = -1
-	a.Panels.StartPane.CloseMenus()
-	a.ClosePreviewTreePopovers()
-}
-
-// InsertPanelTab 插入新建面板标签：若当前停在开始页（或只剩开始页），原地替换它，不并排留空开始页。
-func (a *App) InsertPanelTab(tab *PanelTab) {
-	if cur := a.ActivePanelTab(); cur != nil && cur.Kind == PanelStart {
-		for i, existing := range a.Panels.PanelTabs {
-			if existing.Id == cur.Id {
-				a.Panels.PanelTabs[i] = tab
-				a.Panels.ActivePanelTabID = tab.Id
-				return
-			}
-		}
-	}
-	if len(a.Panels.PanelTabs) == 1 && a.Panels.PanelTabs[0].Kind == PanelStart {
-		a.Panels.PanelTabs[0] = tab
-		a.Panels.ActivePanelTabID = tab.Id
-		return
-	}
-	a.Panels.PanelTabs = append(a.Panels.PanelTabs, tab)
-	a.Panels.ActivePanelTabID = tab.Id
-}
-
-// DropActiveStartTab 在从开始页切换到已打开的单实例面板时顺手移除该开始页标签。
-func (a *App) DropActiveStartTab() {
-	cur := a.ActivePanelTab()
-	if cur == nil || cur.Kind != PanelStart {
-		return
-	}
-	for i, existing := range a.Panels.PanelTabs {
-		if existing.Id == cur.Id {
-			a.Panels.PanelTabs = append(a.Panels.PanelTabs[:i], a.Panels.PanelTabs[i+1:]...)
-			return
-		}
-	}
-}
-
-// ActivePanelTab 返回当前激活的右侧面板标签页（越界时回退到首标签）。
 // DeliveryTurnPrefix 提取交付轮次键中跨重启稳定的「delivery-t<N>-」前缀，规避内存消息自增 ID 重启后漂移。
 func DeliveryTurnPrefix(turnKey string) string {
 	idx := strings.Index(turnKey, "delivery-t")
@@ -475,72 +192,26 @@ func collectRefsFromLLMMessages(msgs []llm.Message, wantTurn int) []*llm.FileCha
 	return latest
 }
 
-func (a *App) ActivePanelTab() *PanelTab {
-	for _, tab := range a.Panels.PanelTabs {
-		if tab.Id == a.Panels.ActivePanelTabID {
-			return tab
-		}
-	}
-	if len(a.Panels.PanelTabs) > 0 {
-		a.Panels.ActivePanelTabID = a.Panels.PanelTabs[0].Id
-		return a.Panels.PanelTabs[0]
-	}
-	return nil
-}
-
-// FindPanelTabByKind 查找首个指定类型的右侧面板标签页。
-func (a *App) FindPanelTabByKind(kind PanelTabKind) *PanelTab {
-	for _, tab := range a.Panels.PanelTabs {
-		if tab.Kind == kind {
-			return tab
-		}
-	}
-	return nil
-}
-
-type FileClipboard struct {
-	Paths []string
-	Cut   bool
-}
-
+// FileDeleteConfirmState 保存文件永久删除二次确认弹窗的纯值路径集合。
 type FileDeleteConfirmState struct {
-	St    *FilesPanelState
 	Paths []string
 }
 
+// FileConflictConfirmState 保存文件移动/复制同名冲突替换确认弹窗的纯值目标信息。
 type FileConflictConfirmState struct {
-	St     *FilesPanelState
 	Srcs   []string
 	DstDir string
 	Cut    bool
 	Name   string
 }
 
-type PanelHeaderState struct {
-	Maximized         bool
-	RevealActiveTab   bool
-	LastActiveTabID   int
-	LastTabCount      int
-	LastActiveLabel   string
-	LastPanelOpen     bool
-	LastMaximized     bool
-	LastMaxMoving     bool
-	LastScrollMaxX    float32
-	LastScrollViewW   float32
-	LastWheelAt       time.Time
-	NativeSideways    bool
-	WheelTargetX      float32
-	WheelActive       bool
-	MiddleDownTabID   int
-	PendingCloseTabID int
-}
-
+// TerminalCloseConfirmState 保存运行中终端关闭二次确认弹窗的纯身份目标。
 type TerminalCloseConfirmState struct {
-	TabID  int
-	Title  string
-	Popout *PanelPopoutWindow
+	TabID int
+	Title string
 }
 
+// TerminalRenameState 保存终端标签重命名弹窗的草稿与焦点状态。
 type TerminalRenameState struct {
 	TabID        int
 	Draft        string
@@ -548,6 +219,7 @@ type TerminalRenameState struct {
 	FocusPending bool
 }
 
+// SkinStudioState 保存换肤工坊主题存储、覆写缓存、弹窗及左侧栏快捷悬停浮层状态（主线程独占）。
 type SkinStudioState struct {
 	Store     *skinstudio.Store
 	View      skinstudio.View
@@ -591,30 +263,4 @@ func (a *App) OpenImageLightboxFor(paneID string, images []LightboxImage, index 
 		return
 	}
 	a.WindowForPaneID(paneID).OpenImageLightbox(paneID, images, index)
-}
-
-// EnsureSessionPanel 返回会话唯一的运行态面板槽，仅在首次创建时读取偏好宽度。
-func (a *App) EnsureSessionPanel(sessionID string) *SessionPanelState {
-	if panel := a.Panels.SessionPanels[sessionID]; panel != nil {
-		return panel
-	}
-	if a.Panels.SessionPanels == nil {
-		a.Panels.SessionPanels = make(map[string]*SessionPanelState)
-	}
-	panel := &SessionPanelState{Width: a.Prefs.PanelSessions[sessionID].Width}
-	a.Panels.SessionPanels[sessionID] = panel
-	return panel
-}
-
-// PanelWindowSyncer 封装同时需要通知弹出窗口重绘与同步当前会话面板持久化的跨大域能力。
-type PanelWindowSyncer interface {
-	NotifyPopoutWindows()
-	SyncCurrentSessionPanelPersistence()
-}
-
-// PanelRefresher 封装文件面板重绑定、Git 面板刷新与预览面板变更刷新的跨大域工作区面板刷新能力。
-type PanelRefresher interface {
-	RebindFilesPanel(st *FilesPanelState, cwd string, extra []string, force bool)
-	RefreshGitPanel(st *GitPanelState)
-	RefreshPreviewIfChanged(st *PreviewPanelState)
 }

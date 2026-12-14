@@ -432,8 +432,9 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 
 	var sideSum session.Summary
 	pumpPlan10Until(t, h, "划选动作自动签发手势令牌并打开 child_session 侧聊面板", func() bool {
-		if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil ||
-			h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
+		tab, ok := h.activePanelTab()
+		if !h.app.panelCtrl.IsPanelOpen() || !ok ||
+			tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
 			return false
 		}
 		if len(h.app.Composer.VisibleChildPanes) != 1 || h.app.Composer.VisibleChildPanes[0].PaneRect.W <= 0 {
@@ -505,7 +506,7 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 
 	// 4. 关闭右侧面板后通过真实 ExternalUIAdapter.QueueActions(...).OnClick() 触发「转侧聊」，
 	//    验证宿主自动签发手势令牌重新唤起 child_session 面板、消费父队列条目并转发至侧聊会话。
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	if sv := h.app.Views[sideSum.ID]; sv != nil {
 		// 标记侧聊处于运行态，确保转发消息入侧聊队列而不触发外部网关网络请求。
 		sv.Cancel = func() {}
@@ -531,8 +532,9 @@ func TestPlan10ScenarioBSideChatQuotePanelAndDispatchToParentQueue(t *testing.T)
 	sideQueueClick()
 
 	pumpPlan10Until(t, h, "QueueActions 自动签发手势令牌重开侧聊面板并消费父队列项", func() bool {
-		if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil ||
-			h.app.ActivePanelTab().Kind != state.PanelTabKind(prefs.CanonicalPanelKindSideChat) {
+		tab, ok := h.activePanelTab()
+		if !h.app.panelCtrl.IsPanelOpen() || !ok ||
+			tab.Kind != string(prefs.CanonicalPanelKindSideChat) {
 			return false
 		}
 		remain, err := h.store.ListQueue(ctx, parentSum.ID)
@@ -598,7 +600,7 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 		},
 	}
 	h.app.CurrentID = parentSum.ID
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 
 	// 1. 写入本地子智能体任务（带 ChildSessionID）与外部引擎原生子智能体任务（ChildSessionID == ""，经 engine.TaskEventSink 接口上报）。
 	ledger := h.app.RT.Collab.Tasks()
@@ -670,15 +672,16 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 	// 若点击先展开抽屉，则继续点击任务行直达右侧详情。
 	h.tester.Advance(16 * time.Millisecond)
 	h.tester.Frame()
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		if err := h.tester.Click("外部引擎原生审计"); err != nil {
 			h.app.openSubagentTask(parentSum.ID, nativeRec.ID)
 		}
 	}
 	pumpPlan10Until(t, h, "跳转到 provider_native 只读详情面板并呈现审计结论", func() bool {
-		return h.app.Panels.PanelOpen &&
-			h.app.ActivePanelTab() != nil &&
-			h.app.ActivePanelTab().Kind == state.PanelTabKind(prefs.CanonicalPanelKindSubagents) &&
+		tab, ok := h.activePanelTab()
+		return h.app.panelCtrl.IsPanelOpen() &&
+			ok &&
+			tab.Kind == string(prefs.CanonicalPanelKindSubagents) &&
 			h.tester.HasText(nativeResult)
 	})
 	if len(h.app.Composer.VisibleChildPanes) != 0 {
@@ -787,9 +790,10 @@ func TestPlan10ScenarioCSubagentsLocalAndProviderNativeCapsuleAndDetailJump(t *t
 		}
 	}
 	pumpPlan10Until(t, h, "单实例 subagents 面板切换至会话 B 并直达会话 B 任务详情", func() bool {
-		return h.app.Panels.PanelOpen &&
-			h.app.ActivePanelTab() != nil &&
-			h.app.ActivePanelTab().Kind == state.PanelTabKind(prefs.CanonicalPanelKindSubagents) &&
+		tab, ok := h.activePanelTab()
+		return h.app.panelCtrl.IsPanelOpen() &&
+			ok &&
+			tab.Kind == string(prefs.CanonicalPanelKindSubagents) &&
 			h.tester.HasText(sessionBResult)
 	})
 	assertPlan10DiagnosticsEmpty(t, h.tester)
@@ -983,7 +987,7 @@ func TestPlan10ScenarioEThousandSubtasksPartialRefreshAnd120FPS(t *testing.T) {
 	h.app.Sessions = []session.Summary{sess}
 	h.app.Views[sess.ID] = view
 	h.app.CurrentID = sess.ID
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.Signals.Notify()
 	h.settle()
 

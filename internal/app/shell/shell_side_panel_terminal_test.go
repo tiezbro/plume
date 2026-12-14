@@ -14,13 +14,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	panelframe "plume/internal/app/panel/frame"
+	panelterminal "plume/internal/app/panel/terminal"
 	sidebarproj "plume/internal/app/sidebar/projects"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 )
 
-func (h *harness) waitTerminalText(tab *state.PanelTab, substr string) {
+func (h *harness) waitTerminalText(term *terminal.Terminal, substr string) {
 	h.t.Helper()
 	deadline := time.After(5 * time.Second)
 	tick := time.NewTicker(15 * time.Millisecond)
@@ -37,7 +38,7 @@ func (h *harness) waitTerminalText(tab *state.PanelTab, substr string) {
 	}
 	for {
 		drainUpdates()
-		if tab.Term != nil && strings.Contains(tab.Term.Text(), substr) {
+		if term != nil && strings.Contains(term.Text(), substr) {
 			return
 		}
 		select {
@@ -47,8 +48,8 @@ func (h *harness) waitTerminalText(tab *state.PanelTab, substr string) {
 			h.tester.Frame()
 		case <-deadline:
 			var got string
-			if tab.Term != nil {
-				got = tab.Term.Text()
+			if term != nil {
+				got = term.Text()
 			}
 			h.t.Fatalf("等不到终端输出 %q，当前内容 %q", substr, got)
 		}
@@ -57,10 +58,19 @@ func (h *harness) waitTerminalText(tab *state.PanelTab, substr string) {
 
 func TestSidePanelToggleTabsAndTerminal(t *testing.T) {
 	h := newHarness(t)
+	var spawnedTerms []*terminal.Terminal
+	origNewTerm := h.app.panels.terminal.NewTerminal
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+		term, err := origNewTerm(opts)
+		if err == nil {
+			spawnedTerms = append(spawnedTerms, term)
+		}
+		return term, err
+	}
 	h.settle()
 
-	if h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("初始面板应关闭且未启动终端：open=%v tabs=%d", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	if h.app.panelCtrl.IsPanelOpen() || len(h.panelTabs()) != 0 {
+		t.Fatalf("初始面板应关闭且未启动终端：open=%v tabs=%d", h.app.panelCtrl.IsPanelOpen(), len(h.panelTabs()))
 	}
 	toggleClosed, ok := h.tester.Find("打开面板")
 	if !ok {
@@ -72,8 +82,8 @@ func TestSidePanelToggleTabsAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 1 || h.app.ActivePanelTab().Kind != state.PanelStart {
-		t.Fatalf("首次打开面板应展示开始页：open=%v tabs=%d active=%+v", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || len(h.panelTabs()) != 1 || !ok || cur.Kind != string(state.PanelStart) {
+		t.Fatalf("首次打开面板应展示开始页：open=%v tabs=%d active=%+v", h.app.panelCtrl.IsPanelOpen(), len(h.panelTabs()), cur)
 	}
 	toggleOpen, ok := h.tester.Find("收起面板")
 	if !ok || toggleOpen.X != toggleClosed.X || toggleOpen.Y != toggleClosed.Y {
@@ -94,34 +104,38 @@ func TestSidePanelToggleTabsAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 1 || h.app.ActivePanelTab().Kind != state.PanelTerminal || h.app.ActivePanelTab().Number != 1 {
-		t.Fatalf("从开始页启动终端应原地替换为终端 1：tabs=%d active=%+v", len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	tab1, ok := h.activePanelTab()
+	if len(h.panelTabs()) != 1 || !ok || tab1.Kind != string(state.PanelTerminal) || h.panelTabLabel(tab1) != "终端 1" {
+		t.Fatalf("从开始页启动终端应原地替换为终端 1：tabs=%d active=%+v label=%q", len(h.panelTabs()), tab1, h.panelTabLabel(tab1))
 	}
 	if !h.tester.HasText("终端 1") || h.tester.HasText("关闭开始") {
 		t.Fatalf("顶行应显示终端 1 且不残留开始页，画面上是 %q", h.tester.Texts())
 	}
+	if len(spawnedTerms) != 1 {
+		t.Fatalf("期望启动 1 个终端实例，实际=%d", len(spawnedTerms))
+	}
+	term1 := spawnedTerms[0]
 
-	tab1 := h.app.ActivePanelTab()
 	h.tester.Type("echo plume-term-ok")
 	h.tester.Key(0, ui.KeyEnter)
-	h.waitTerminalText(tab1, "\nplume-term-ok")
+	h.waitTerminalText(term1, "\nplume-term-ok")
 
 	// ⌃` 收起面板：保留后台终端，再按一次恢复同一终端和已有输出。
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("按 Ctrl+` 应收起面板")
 	}
-	if len(h.app.Panels.PanelTabs) != 1 || tab1.Term == nil {
-		t.Fatalf("收起面板不应销毁后台终端：tabs=%d term=%v", len(h.app.Panels.PanelTabs), tab1.Term)
+	if len(h.panelTabs()) != 1 || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab1.ID) {
+		t.Fatalf("收起面板不应销毁后台终端：tabs=%d live=%v", len(h.panelTabs()), panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab1.ID))
 	}
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() != tab1 {
-		t.Fatalf("重新打开应恢复原终端：open=%v active=%v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || cur.ID != tab1.ID || len(spawnedTerms) != 1 {
+		t.Fatalf("重新打开应恢复原终端：open=%v active=%+v spawned=%d", h.app.panelCtrl.IsPanelOpen(), cur, len(spawnedTerms))
 	}
-	if !strings.Contains(tab1.Term.Text(), "plume-term-ok") {
-		t.Fatalf("重新打开后原终端输出应保留，实际 %q", tab1.Term.Text())
+	if !strings.Contains(term1.Text(), "plume-term-ok") {
+		t.Fatalf("重新打开后原终端输出应保留，实际 %q", term1.Text())
 	}
 
 	// 点「+」（添加面板）直接新建并聚焦居中「开始」新标签页，点击「终端」原地替换为终端 2，切回终端 1，再逐个关闭。
@@ -129,36 +143,36 @@ func TestSidePanelToggleTabsAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if cur := h.app.ActivePanelTab(); cur == nil || cur.Kind != state.PanelStart {
+	if cur, ok := h.activePanelTab(); !ok || cur.Kind != string(state.PanelStart) {
 		t.Fatalf("点击 + 按钮应打开开始新标签页，实际=%+v", cur)
 	}
 	if err := h.tester.Click("终端"); err != nil {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 2 || h.app.ActivePanelTab().Number != 2 {
-		t.Fatalf("通过开始新标签页新建后应切到终端 2：tabs=%d active=%+v", len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); len(h.panelTabs()) != 2 || !ok || h.panelTabLabel(cur) != "终端 2" {
+		t.Fatalf("通过开始新标签页新建后应切到终端 2：tabs=%d active=%+v label=%q", len(h.panelTabs()), cur, h.panelTabLabel(cur))
 	}
 	if err := h.tester.Click("终端 1"); err != nil {
 		t.Fatal(err)
 	}
 	h.tester.Frame()
-	if h.app.ActivePanelTab().Id != tab1.Id {
-		t.Fatalf("点击终端 1 应切回终端 1，实际 %+v", h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); !ok || cur.ID != tab1.ID {
+		t.Fatalf("点击终端 1 应切回终端 1，实际 %+v", cur)
 	}
 	if err := h.tester.Click("关闭终端 2"); err != nil {
 		t.Fatal(err)
 	}
 	h.tester.Frame()
-	if len(h.app.Panels.PanelTabs) != 1 || !h.app.Panels.PanelOpen {
-		t.Fatalf("关闭终端 2 后应保留终端 1 且面板仍开着：tabs=%d open=%v", len(h.app.Panels.PanelTabs), h.app.Panels.PanelOpen)
+	if len(h.panelTabs()) != 1 || !h.app.panelCtrl.IsPanelOpen() {
+		t.Fatalf("关闭终端 2 后应保留终端 1 且面板仍开着：tabs=%d open=%v", len(h.panelTabs()), h.app.panelCtrl.IsPanelOpen())
 	}
 	if err := h.tester.Click("关闭终端 1"); err != nil {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 0 || h.app.Panels.PanelOpen {
-		t.Fatalf("关掉最后一个终端标签后应收起面板：tabs=%d open=%v", len(h.app.Panels.PanelTabs), h.app.Panels.PanelOpen)
+	if len(h.panelTabs()) != 0 || h.app.panelCtrl.IsPanelOpen() {
+		t.Fatalf("关掉最后一个终端标签后应收起面板：tabs=%d open=%v", len(h.panelTabs()), h.app.panelCtrl.IsPanelOpen())
 	}
 
 	// 全部关闭后再次点击「打开面板」，应重新展示新的开始页。
@@ -166,15 +180,15 @@ func TestSidePanelToggleTabsAndTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 1 || h.app.ActivePanelTab().Kind != state.PanelStart {
-		t.Fatalf("关闭所有标签后再次打开应回到开始页：open=%v tabs=%d active=%+v", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || len(h.panelTabs()) != 1 || !ok || cur.Kind != string(state.PanelStart) {
+		t.Fatalf("关闭所有标签后再次打开应回到开始页：open=%v tabs=%d active=%+v", h.app.panelCtrl.IsPanelOpen(), len(h.panelTabs()), cur)
 	}
 	if err := h.tester.Click("关闭开始"); err != nil {
 		t.Fatal(err)
 	}
 	h.settle()
-	if h.app.Panels.PanelOpen || len(h.app.Panels.PanelTabs) != 0 {
-		t.Fatalf("关闭开始页后应收起面板：open=%v tabs=%d", h.app.Panels.PanelOpen, len(h.app.Panels.PanelTabs))
+	if h.app.panelCtrl.IsPanelOpen() || len(h.panelTabs()) != 0 {
+		t.Fatalf("关闭开始页后应收起面板：open=%v tabs=%d", h.app.panelCtrl.IsPanelOpen(), len(h.panelTabs()))
 	}
 }
 
@@ -205,8 +219,8 @@ func TestSidePanelAddMenuPopoverAndShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 1 || h.app.ActivePanelTab().Kind != state.PanelFiles {
-		t.Fatalf("从开始页打开项目文件应原地替换开始页：tabs=%d active=%+v", len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); len(h.panelTabs()) != 1 || !ok || cur.Kind != string(state.PanelFiles) {
+		t.Fatalf("从开始页打开项目文件应原地替换开始页：tabs=%d active=%+v", len(h.panelTabs()), cur)
 	}
 
 	// 点击顶栏 + 按钮：直接新建并激活居中「开始」新标签页并自动聚焦搜索框；连点 + 不堆积重复开始页。
@@ -214,18 +228,18 @@ func TestSidePanelAddMenuPopoverAndShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 2 || h.app.ActivePanelTab().Kind != state.PanelStart {
-		t.Fatalf("点击 + 应在右侧新建并激活开始新标签页：tabs=%d active=%+v", len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); len(h.panelTabs()) != 2 || !ok || cur.Kind != string(state.PanelStart) {
+		t.Fatalf("点击 + 应在右侧新建并激活开始新标签页：tabs=%d active=%+v", len(h.panelTabs()), cur)
 	}
-	if !h.app.Panels.StartPane.QueryHandle.Valid() || !h.app.Panels.StartPane.QueryHandle.Focused() {
+	if sp := h.app.panelCtrl.StartPane(); !sp.QueryHandle.Valid() || !sp.QueryHandle.Focused() {
 		t.Fatal("点击 + 打开开始新标签页后顶部搜索框应自动聚焦")
 	}
 	if err := h.tester.Click("添加面板"); err != nil {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 2 {
-		t.Fatalf("已在开始页时重复点击 + 不应堆积多个空开始页：tabs=%d", len(h.app.Panels.PanelTabs))
+	if len(h.panelTabs()) != 2 {
+		t.Fatalf("已在开始页时重复点击 + 不应堆积多个空开始页：tabs=%d", len(h.panelTabs()))
 	}
 
 	// 在开始新标签页中点击「终端」：原地替换开始页并新增终端 1；再点 + 并选「Git」打开 Git。
@@ -233,8 +247,8 @@ func TestSidePanelAddMenuPopoverAndShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 2 || h.app.ActivePanelTab().Kind != state.PanelTerminal {
-		t.Fatalf("从开始新标签页点击终端应原地替换为终端 1：tabs=%d active=%+v", len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); len(h.panelTabs()) != 2 || !ok || cur.Kind != string(state.PanelTerminal) {
+		t.Fatalf("从开始新标签页点击终端应原地替换为终端 1：tabs=%d active=%+v", len(h.panelTabs()), cur)
 	}
 	if err := h.tester.Click("添加面板"); err != nil {
 		t.Fatal(err)
@@ -244,35 +258,44 @@ func TestSidePanelAddMenuPopoverAndShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.settle()
-	if len(h.app.Panels.PanelTabs) != 3 || h.app.ActivePanelTab().Kind != state.PanelGit {
-		t.Fatalf("从开始新标签页点击 Git 应原地替换为 Git：tabs=%d active=%+v", len(h.app.Panels.PanelTabs), h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); len(h.panelTabs()) != 3 || !ok || cur.Kind != string(state.PanelGit) {
+		t.Fatalf("从开始新标签页点击 Git 应原地替换为 Git：tabs=%d active=%+v", len(h.panelTabs()), cur)
 	}
 
 	// 面板快捷键切关语义：当前就在 Git 上，按 ⇧⌘R 收起面板；再按 ⌘P 直接打开并切到项目文件；再按 ⌃` 切到终端；再按 ⌃` 收起。
 	h.tester.Key(ui.Cmd|ui.Shift, ui.KeyR)
 	h.settle()
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("当前停在 Git 面板时按 ⇧⌘R 应收起面板")
 	}
 	h.tester.Key(ui.Cmd, ui.KeyP)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab().Kind != state.PanelFiles {
-		t.Fatalf("按 ⌘P 应展开并切到项目文件：open=%v active=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || cur.Kind != string(state.PanelFiles) {
+		t.Fatalf("按 ⌘P 应展开并切到项目文件：open=%v active=%+v", h.app.panelCtrl.IsPanelOpen(), cur)
 	}
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab().Kind != state.PanelTerminal {
-		t.Fatalf("在项目文件上按 ⌃` 应切到已有终端而非收起：open=%v active=%+v", h.app.Panels.PanelOpen, h.app.ActivePanelTab())
+	if cur, ok := h.activePanelTab(); !h.app.panelCtrl.IsPanelOpen() || !ok || cur.Kind != string(state.PanelTerminal) {
+		t.Fatalf("在项目文件上按 ⌃` 应切到已有终端而非收起：open=%v active=%+v", h.app.panelCtrl.IsPanelOpen(), cur)
 	}
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("当前停在终端面板时按 ⌃` 应收起面板")
 	}
 }
 
 func TestSidePanelEscapeFocusIsolationAndExitRestart(t *testing.T) {
 	h := newHarness(t)
+	var spawnedTerms []*terminal.Terminal
+	origNewTerm := h.app.panels.terminal.NewTerminal
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+		term, err := origNewTerm(opts)
+		if err == nil {
+			spawnedTerms = append(spawnedTerms, term)
+		}
+		return term, err
+	}
 	h.app.setGateway(testGateway)
 	h.tester.Frame()
 
@@ -298,12 +321,18 @@ func TestSidePanelEscapeFocusIsolationAndExitRestart(t *testing.T) {
 	// 重新打开终端，先清空刚才 Esc 留在 sh readline 里的前缀，再执行 exit，验证退出底栏与一键重启。
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	tab := h.app.ActivePanelTab()
-	oldTerm := tab.Term
+	tab, ok := h.activePanelTab()
+	if !ok || len(spawnedTerms) != 1 {
+		t.Fatalf("应存在 1 个运行终端：ok=%v spawned=%d", ok, len(spawnedTerms))
+	}
+	oldTerm := spawnedTerms[0]
 	h.tester.Key(ui.Ctrl, ui.KeyC)
 	h.tester.Type("exit 0")
 	h.tester.Key(0, ui.KeyEnter)
-	h.applyUntil("终端退出", func() bool { return tab.Exited })
+	h.applyUntil("终端退出", func() bool {
+		h.tester.Frame()
+		return h.tester.HasText("shell 已退出（代码 0）。")
+	})
 	if !h.tester.HasText("shell 已退出（代码 0）。") {
 		t.Fatalf("终端退出后应显示退出码提示，画面上是 %q", h.tester.Texts())
 	}
@@ -314,8 +343,8 @@ func TestSidePanelEscapeFocusIsolationAndExitRestart(t *testing.T) {
 	}
 	h.tester.ClickAt(ui.Point{X: 1240 - kit.CardInset - 44, Y: restartRect.Y + restartRect.H/2})
 	h.tester.Frame()
-	if tab.Exited || tab.Term == nil || tab.Term == oldTerm {
-		t.Fatalf("点重启后应启动新终端：exited=%v same=%v", tab.Exited, tab.Term == oldTerm)
+	if len(spawnedTerms) != 2 || spawnedTerms[1] == oldTerm || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID) || h.tester.HasText("shell 已退出（代码 0）。") {
+		t.Fatalf("点重启后应启动新终端：spawned=%d live=%v", len(spawnedTerms), panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID))
 	}
 }
 
@@ -380,7 +409,7 @@ func TestSidePanelResizeAndNarrowWindow(t *testing.T) {
 	if h.app.Prefs.PanelWidth != 460 {
 		t.Fatalf("窄窗不应改写面板偏好宽度，实际 %v", h.app.Prefs.PanelWidth)
 	}
-	if shown, _, _ := panelframe.PanelWidthFor(&h.app.App, 760, kit.SidebarDefaultWidth); shown >= 300 {
+	if shown, _, _ := panelframe.PanelWidthFor(&h.app.App, &h.app.panels.frame, 760, kit.SidebarDefaultWidth); shown >= 300 {
 		t.Fatalf("760px 窄窗带侧栏时面板显示宽度应临时收窄，实际 %v", shown)
 	}
 	h.tester.Resize(1240, 760)
@@ -404,7 +433,7 @@ func TestSidePanelResizeAndNarrowWindow(t *testing.T) {
 	// 拖拽/双击分界线后焦点已离开终端：第一次 ⌃` 先聚焦终端，第二次 ⌃` 才收起面板；收起后分界线不再响应悬停。
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("焦点在终端外时第一次 ⌃` 应先聚焦终端而不收起面板")
 	}
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
@@ -418,8 +447,8 @@ func TestSidePanelResizeAndNarrowWindow(t *testing.T) {
 func TestSidePanelInitErrorFallback(t *testing.T) {
 	h := newHarness(t)
 	fail := true
-	realNew := h.app.Panels.NewTerminal
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	realNew := h.app.panels.terminal.NewTerminal
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		if fail {
 			return nil, errors.New("mock pty unavailable")
 		}
@@ -435,8 +464,8 @@ func TestSidePanelInitErrorFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.tester.Frame()
-	if tab := h.app.ActivePanelTab(); tab == nil || tab.InitErr != "" || tab.Term == nil {
-		t.Fatalf("重试后应成功启动终端：%+v", tab)
+	if tab, ok := h.activePanelTab(); !ok || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID) || h.tester.HasText("终端无法启动") {
+		t.Fatalf("重试后应成功启动终端：%+v (ok=%v)", tab, ok)
 	}
 }
 
@@ -454,53 +483,58 @@ func (p *testTerminalPipe) Close() error {
 
 func TestTerminalResizeFrozenDuringDrag(t *testing.T) {
 	h := newHarness(t)
-	h.app.Panels.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
+	var term *terminal.Terminal
+	h.app.panels.terminal.NewTerminal = func(opts terminal.Options) (*terminal.Terminal, error) {
 		r, w := io.Pipe()
 		opts.Conn = &testTerminalPipe{r: r, w: w}
 		opts.ShellIntegration = true
-		return terminal.New(opts)
+		created, err := terminal.New(opts)
+		if err == nil {
+			term = created
+		}
+		return created, err
 	}
 
 	h.tester.Key(ui.Ctrl, ui.KeyBackquote)
 	h.settle()
-	tab := h.app.ActivePanelTab()
-	if tab == nil || tab.Term == nil {
+	tab, ok := h.activePanelTab()
+	if !ok || term == nil || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID) {
 		t.Fatal("终端标签未创建")
 	}
 
 	feedPrompt := func() {
-		tab.Term.Feed([]byte("\x1b]133;A;cl=line;redraw=1\aplume$ \x1b]133;B\a"))
+		term.Feed([]byte("\x1b]133;A;cl=line;redraw=1\aplume$ \x1b]133;B\a"))
 		h.tester.Frame()
-		if got := tab.Term.Text(); !strings.Contains(got, "plume$") {
+		if got := term.Text(); !strings.Contains(got, "plume$") {
 			t.Fatalf("喂入提示符后终端应包含 plume$，实际是 %q", got)
 		}
 	}
 	feedPrompt()
 
 	dividerX := func(panelW float32) float32 { return 1240 - kit.CardInset - panelW }
-	colsBefore, _ := tab.Term.Size()
+	colsBefore, _ := term.Size()
 
 	// 拖拽右侧面板分界线（先缩窄再拉宽）：拖拽期间不触发终端列数变更，提示符不被清空。
 	h.tester.Press(ui.Point{X: dividerX(kit.PanelDefaultWidth), Y: 300}, 0)
 	h.tester.MoveTo(ui.Point{X: dividerX(340), Y: 300})
-	if cols, _ := tab.Term.Size(); cols != colsBefore {
+	if cols, _ := term.Size(); cols != colsBefore {
 		t.Fatalf("拖拽面板缩窄期间终端列数应保持 %d，实际变为 %d", colsBefore, cols)
 	}
-	if got := tab.Term.Text(); !strings.Contains(got, "plume$") {
+	if got := term.Text(); !strings.Contains(got, "plume$") {
 		t.Fatalf("拖拽面板缩窄期间提示符不应被清空闪烁，实际是 %q", got)
 	}
 	h.tester.MoveTo(ui.Point{X: dividerX(500), Y: 300})
-	if cols, _ := tab.Term.Size(); cols != colsBefore {
+	if cols, _ := term.Size(); cols != colsBefore {
 		t.Fatalf("拖拽面板拉宽期间终端列数应保持 %d，实际变为 %d", colsBefore, cols)
 	}
-	if got := tab.Term.Text(); !strings.Contains(got, "plume$") {
+	if got := term.Text(); !strings.Contains(got, "plume$") {
 		t.Fatalf("拖拽面板拉宽期间提示符不应被清空闪烁，实际是 %q", got)
 	}
 
 	// 松手后一次性提交新宽度，终端列数增大。
 	h.tester.Release(ui.Point{X: dividerX(500), Y: 300})
 	h.tester.Frame()
-	colsAfterPanelDrag, _ := tab.Term.Size()
+	colsAfterPanelDrag, _ := term.Size()
 	if colsAfterPanelDrag <= colsBefore {
 		t.Fatalf("松手后终端列数应大于拖拽前的 %d，实际是 %d", colsBefore, colsAfterPanelDrag)
 	}
@@ -509,15 +543,15 @@ func TestTerminalResizeFrozenDuringDrag(t *testing.T) {
 	feedPrompt()
 	h.tester.Press(ui.Point{X: kit.RailWidth + kit.SidebarDefaultWidth, Y: 300}, 0)
 	h.tester.MoveTo(ui.Point{X: kit.RailWidth + 340, Y: 300})
-	if cols, _ := tab.Term.Size(); cols != colsAfterPanelDrag {
+	if cols, _ := term.Size(); cols != colsAfterPanelDrag {
 		t.Fatalf("拖拽侧栏挤压面板期间终端列数应保持 %d，实际变为 %d", colsAfterPanelDrag, cols)
 	}
-	if got := tab.Term.Text(); !strings.Contains(got, "plume$") {
+	if got := term.Text(); !strings.Contains(got, "plume$") {
 		t.Fatalf("拖拽侧栏挤压面板期间提示符不应被清空闪烁，实际是 %q", got)
 	}
 	h.tester.Release(ui.Point{X: kit.RailWidth + 340, Y: 300})
 	h.tester.Frame()
-	colsAfterSidebarDrag, _ := tab.Term.Size()
+	colsAfterSidebarDrag, _ := term.Size()
 	if colsAfterSidebarDrag >= colsAfterPanelDrag {
 		t.Fatalf("侧栏拖宽挤压松手后终端列数应小于 %d，实际是 %d", colsAfterPanelDrag, colsAfterSidebarDrag)
 	}

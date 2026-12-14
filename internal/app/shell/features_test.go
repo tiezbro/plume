@@ -252,7 +252,8 @@ func TestCodeBlockRunInTerminal(t *testing.T) {
 		t.Fatalf("找不到 shell 代码块的在终端运行按钮：%v", err)
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen || h.app.ActivePanelTab() == nil || h.app.ActivePanelTab().Term == nil {
+	tab, ok := h.activePanelTab()
+	if !h.app.panelCtrl.IsPanelOpen() || !ok || tab.Kind != string(state.PanelTerminal) || !panelterminal.HasLiveTerminal(&h.app.panels.terminal, tab.ID) {
 		t.Fatal("点击在终端运行后应打开右侧终端面板")
 	}
 }

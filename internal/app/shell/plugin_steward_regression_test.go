@@ -224,9 +224,16 @@ func TestHostPlanServiceUsesStoredPlanAndOpensPanel(t *testing.T) {
 	if err := json.Unmarshal(out.raw, &response); err != nil || !response.Opened || response.Plan == nil || response.Plan.Title != "Stored fixture plan" {
 		t.Fatalf("计划响应错误 %s %v", out.raw, err)
 	}
-	tab := h.app.FindPanelTabByKind(state.PanelPlan)
-	if tab == nil || tab.Plan == nil || tab.Plan.SessionID != summary.ID {
-		t.Fatalf("计划面板未打开 %+v", tab)
+	snap := h.app.panelCtrl.LayoutSnapshot(summary.ID)
+	var found bool
+	for _, ref := range snap.Tabs {
+		if ref.Kind == string(state.PanelPlan) && ref.Owner.SessionID == summary.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("计划面板未打开 open=%v tabs=%+v", snap.Open, snap.Tabs)
 	}
 }
 

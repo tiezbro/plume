@@ -26,7 +26,7 @@ func TestSidebarDeleteDiscardsDirtyPopoutBeforeClosing(t *testing.T) {
 		SessionTitleByID: func(string) string { return "会话" },
 	}}
 	OpenSessionWindow(a, h, sid)
-	sw := a.Panels.SessionWindows[sid]
+	sw := a.SessionWindows[sid]
 	sw.EnsurePane().Composer.Input = "副窗尚未提交的输入"
 	sw.Pane.Composer.Attachments = []state.PendingAttachment{{Id: "att-deleted", MediaPath: "deleted.png"}}
 	sw.Pane.Composer.Quotes = []state.DraftQuote{{Id: "q-deleted", Text: "待删引用"}}
@@ -51,8 +51,8 @@ func TestSidebarDeleteDiscardsDirtyPopoutBeforeClosing(t *testing.T) {
 	if got := a.Signals.Signal(kit.DomainComposer).Peek(); got != composerVersion {
 		t.Errorf("删除副窗不应唤醒其它输入框同步脏稿，版本从 %d 变为 %d", composerVersion, got)
 	}
-	if closed != 1 || !sw.Closing || a.Panels.SessionWindows[sid] != nil {
-		t.Errorf("删除后副窗应关闭且移出登记表，closed=%d closing=%v window=%v", closed, sw.Closing, a.Panels.SessionWindows[sid])
+	if closed != 1 || !sw.Closing || a.SessionWindows[sid] != nil {
+		t.Errorf("删除后副窗应关闭且移出登记表，closed=%d closing=%v window=%v", closed, sw.Closing, a.SessionWindows[sid])
 	}
 
 	// 原窗口的在途同步回调仍可能持有 sw，关闭后也不能再次保存或广播草稿。
@@ -77,7 +77,7 @@ func TestSessionPopoutCloseAndArchiveKeepDirtyDraft(t *testing.T) {
 				SessionTitleByID: func(string) string { return "会话" },
 			}}
 			OpenSessionWindow(a, h, sid)
-			sw := a.Panels.SessionWindows[sid]
+			sw := a.SessionWindows[sid]
 			sw.Pane.Composer.Input = "保留未发送输入"
 			sw.Pane.Composer.Attachments = []state.PendingAttachment{{Id: "att-keep", MediaPath: "keep.png"}}
 			sw.Pane.Composer.Quotes = []state.DraftQuote{{Id: "q-keep", Text: "保留引用"}}
@@ -98,7 +98,7 @@ func TestSessionPopoutCloseAndArchiveKeepDirtyDraft(t *testing.T) {
 			if d.Text != "保留未发送输入" || len(d.Attachments) != 1 || d.Attachments[0].Id != "att-keep" || len(d.Quotes) != 1 || d.Quotes[0].Id != "q-keep" {
 				t.Errorf("关闭或归档应保留正文、附件与引用，实际=%+v", d)
 			}
-			if !sw.Closing || a.Panels.SessionWindows[sid] != nil {
+			if !sw.Closing || a.SessionWindows[sid] != nil {
 				t.Error("关闭或归档后副窗仍在登记表中")
 			}
 		})

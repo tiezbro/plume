@@ -288,9 +288,9 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 	}
 	wantIntentPath := resolveExistingSymlinkPath(intentAbsPath)
 	pumpHarnessAndTesterUntil(t, h, tt, "HostActionOpenPanel(file_preview) 打开 intent.md 预览", func() bool {
-		tab := h.app.ActivePanelTab()
-		return h.app.Panels.PanelOpen && tab != nil && tab.Kind == state.PanelPreview &&
-			tab.Preview != nil && resolveExistingSymlinkPath(tab.Preview.Path) == wantIntentPath
+		tab, ok := h.activePanelTab()
+		return h.app.panelCtrl.IsPanelOpen() && ok && tab.Kind == string(state.PanelPreview) &&
+			resolveExistingSymlinkPath(h.panelTabTooltip(tab)) == wantIntentPath
 	})
 	assertTesterDiagnosticsClean(t, tt)
 
@@ -306,10 +306,7 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 	})
 
 	// 关闭此前预览标签并打开开始页（PanelStart），在明暗双主题下验证 StartPaneItem 渲染与点击路由。
-	h.app.Panels.PanelOpen = true
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 100, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 100
-	h.app.Panels.NextPanelTabID = 100
+	h.resetPanelToStart()
 	h.app.Signals.Notify(kit.DomainPanel, kit.DomainLayout)
 	h.settle()
 
@@ -327,8 +324,8 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 		t.Fatalf("点击 startpane 中的「审阅简报」失败: %v", err)
 	}
 	h.settle()
-	if tab := h.app.ActivePanelTab(); tab == nil || tab.Kind != state.PanelPreview || tab.Preview == nil ||
-		resolveExistingSymlinkPath(tab.Preview.Path) != wantIntentPath {
+	if tab, ok := h.activePanelTab(); !ok || tab.Kind != string(state.PanelPreview) ||
+		resolveExistingSymlinkPath(h.panelTabTooltip(tab)) != wantIntentPath {
 		t.Fatalf("点击 startpane 审阅简报应路由打开 %q 预览，实际 tab=%+v", intentAbsPath, tab)
 	}
 
@@ -374,9 +371,7 @@ func TestPlan07ReviewCommandBriefCardPreviewAndStartPaneRouting(t *testing.T) {
 			},
 		},
 	})
-	h.app.Panels.PanelTabs = []*state.PanelTab{{Id: 101, Kind: state.PanelStart}}
-	h.app.Panels.ActivePanelTabID = 101
-	h.app.Panels.NextPanelTabID = 101
+	h.resetPanelToStart()
 	h.app.Signals.Notify(kit.DomainPanel, kit.DomainPlugins)
 	h.settle()
 

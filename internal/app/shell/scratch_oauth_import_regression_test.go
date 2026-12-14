@@ -13,6 +13,8 @@ import (
 
 	deskbridge "plume/internal/app/desktop/bridge"
 	deskmedia "plume/internal/app/desktop/media"
+	deskwin "plume/internal/app/desktop/windows"
+	panelframe "plume/internal/app/panel/frame"
 	setproviders "plume/internal/app/settings/providers"
 	"plume/internal/app/shell/turnhost/sessionops"
 	sidebarsess "plume/internal/app/sidebar/sessions"
@@ -144,13 +146,24 @@ func TestChatGPTOAuthEntryAndVaultBannerAndLegacyImportPreview(t *testing.T) {
 
 	// 7. 独立面板窗聚焦时 pushToast 路由至该独立面板窗且不污染主窗 pendingToasts。
 	h.app.PendingToasts = nil
-	pw := &state.PanelPopoutWindow{Id: 1, Win: focusedStubPopoutWindow{}}
-	h.app.Panels.PanelWindows = []*state.PanelPopoutWindow{pw}
+	h.app.Host.NewPopoutWindow = func(mygo.WindowOptions) state.PopoutWindow {
+		return focusedStubPopoutWindow{}
+	}
+	panelframe.NewTerminalTab(&h.app.App, &h.app.panels.frame)
+	popTab, ok := h.activePanelTab()
+	if !ok {
+		t.Fatal("应存在可弹出的面板标签")
+	}
+	deskwin.PopoutPanelTab(&h.app.App, &h.app.desktop.windows, popTab.ID)
+	pw := deskwin.FindPanelWindowByTabID(&h.app.desktop.windows, popTab.ID)
+	if pw == nil {
+		t.Fatal("弹出独立面板窗失败")
+	}
 	h.app.PushToast(ui.Toast{Title: "独立面板提示"})
 	if len(pw.PendingToasts) != 1 || len(h.app.PendingToasts) != 0 {
 		t.Fatalf("聚焦独立面板窗应独占接收其 Toast：panel=%d main=%d", len(pw.PendingToasts), len(h.app.PendingToasts))
 	}
-	h.app.Panels.PanelWindows = nil
+	deskwin.ClosePanelWindow(&h.app.App, &h.app.desktop.windows, pw, true)
 }
 
 type focusedStubPopoutWindow struct{}

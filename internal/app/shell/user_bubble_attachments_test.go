@@ -121,10 +121,10 @@ func TestUserBubbleFolderAndFilesRenderInlineChipsWithoutPromptLeak(t *testing.T
 		t.Fatalf("左键点击气泡内 demo.go 芯片失败: %v", err)
 	}
 	h.settle()
-	if !h.app.Panels.PanelOpen {
+	if !h.app.panelCtrl.IsPanelOpen() {
 		t.Fatal("左键点击已发气泡内的工作区文件芯片应打开右侧预览面板")
 	}
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.notifyAll()
 	h.settle()
 
@@ -320,7 +320,7 @@ func TestUserBubbleLargeFileNoFalseFoldLegacyAndPopoutWindow(t *testing.T) {
 	// 3. 打开独立弹出会话窗口，验证弹出窗中用户消息同样渲染为芯片、不泄露附件围栏。
 	sid := h.app.CurrentID
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, sid)
-	sw := h.app.Panels.SessionWindows[sid]
+	sw := h.app.SessionWindows[sid]
 	if sw == nil {
 		t.Fatal("独立会话窗口未创建")
 	}

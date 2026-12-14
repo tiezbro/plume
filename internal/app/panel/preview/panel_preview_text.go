@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
-	"plume/internal/app/state"
 	"plume/internal/ui/engines/markdown"
 )
 
@@ -53,7 +52,7 @@ type textPreviewResult struct {
 	Text       string
 	Binary     bool
 	Truncated  bool
-	Slice      state.PreviewTextSlice
+	Slice      TextSlice
 	ShownBytes int64
 	ActualSize int64
 }
@@ -74,20 +73,20 @@ func isBinaryBytes(raw []byte) bool {
 	return !utf8.Valid(raw)
 }
 
-func readTextPreview(filePath string, slice state.PreviewTextSlice, forceFull bool) (textPreviewResult, error) {
+func readTextPreview(filePath string, slice TextSlice, forceFull bool) (textPreviewResult, error) {
 	return readTextPreviewWithLimits(
 		filePath,
 		slice,
 		forceFull,
-		state.MaxPreviewFileBytes,
-		state.MaxPreviewForceFullTextBytes,
-		state.PreviewLargeTextSliceBytes,
+		MaxPreviewFileBytes,
+		MaxPreviewForceFullTextBytes,
+		PreviewLargeTextSliceBytes,
 	)
 }
 
 func readTextPreviewWithLimits(
 	filePath string,
-	slice state.PreviewTextSlice,
+	slice TextSlice,
 	forceFull bool,
 	defaultMaxBytes, forceFullMaxBytes, sliceBytes int64,
 ) (textPreviewResult, error) {
@@ -119,7 +118,7 @@ func readTextPreviewWithLimits(
 			return textPreviewResult{
 				Text:       string(raw),
 				Truncated:  false,
-				Slice:      state.PreviewSliceFull,
+				Slice:      SliceFull,
 				ShownBytes: int64(len(raw)),
 				ActualSize: int64(len(raw)),
 			}, nil
@@ -138,9 +137,9 @@ func readTextPreviewWithLimits(
 	return readLargeTextWindowFromFile(f, actualSize, slice, sliceBytes)
 }
 
-func readLargeTextWindowFromFile(f *os.File, actualSize int64, slice state.PreviewTextSlice, sliceBytes int64) (textPreviewResult, error) {
-	if slice != state.PreviewSliceTail {
-		slice = state.PreviewSliceHead
+func readLargeTextWindowFromFile(f *os.File, actualSize int64, slice TextSlice, sliceBytes int64) (textPreviewResult, error) {
+	if slice != SliceTail {
+		slice = SliceHead
 	}
 
 	// 先探测文件头 8 KiB：避免把带有纯 ASCII 尾部的二进制归档或可执行文件误判成文本。
@@ -158,7 +157,7 @@ func readLargeTextWindowFromFile(f *os.File, actualSize int64, slice state.Previ
 		return textPreviewResult{Binary: true, ActualSize: actualSize}, nil
 	}
 
-	if slice == state.PreviewSliceTail {
+	if slice == SliceTail {
 		return readLargeTextTail(f, actualSize, sliceBytes)
 	}
 	return readLargeTextHead(f, headSniff, actualSize, sliceBytes)
@@ -190,9 +189,9 @@ func readLargeTextHead(f *os.File, headSniff []byte, actualSize, sliceBytes int6
 			window = window[:idx+1]
 		}
 	}
-	outSlice := state.PreviewSliceHead
+	outSlice := SliceHead
 	if !truncated {
-		outSlice = state.PreviewSliceFull
+		outSlice = SliceFull
 	}
 	return textPreviewResult{
 		Text:       string(window),
@@ -258,9 +257,9 @@ func readLargeTextTail(f *os.File, actualSize, sliceBytes int64) (textPreviewRes
 		return textPreviewResult{Binary: true, ActualSize: actualSize}, nil
 	}
 	truncated := offset > 0
-	outSlice := state.PreviewSliceTail
+	outSlice := SliceTail
 	if !truncated {
-		outSlice = state.PreviewSliceFull
+		outSlice = SliceFull
 	}
 	return textPreviewResult{
 		Text:       string(window),

@@ -221,9 +221,9 @@ func TestPhase4PlanChipApprovalCardAndPanelCommentSync(t *testing.T) {
 		t.Fatalf("点击计划步骤原地编辑失败: %v", err)
 	}
 	h.settle()
-	if h.app.Panels.PanelOpen || h.app.FindPanelTabByKind(state.PanelPlan) != nil {
+	if tab, ok := h.findPanelTab(state.PanelPlan); h.app.panelCtrl.IsPanelOpen() || ok {
 		t.Fatalf("点击计划草案步骤原地编辑绝不应自动打开右侧计划面板：open=%v tab=%+v",
-			h.app.Panels.PanelOpen, h.app.FindPanelTabByKind(state.PanelPlan))
+			h.app.panelCtrl.IsPanelOpen(), tab)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestPlanApprovalCardElectronAlignment(t *testing.T) {
 	}
 	h.app.Views[sess.ID] = view
 	h.app.CurrentID = sess.ID
-	h.app.Panels.PanelOpen = false
+	h.setPanelOpen(false)
 	h.app.AgentRuntime.Workflow.EnsureInit()
 
 	reqID := "plan-align-1"
@@ -315,7 +315,7 @@ func TestPlanApprovalCardElectronAlignment(t *testing.T) {
 	h.applyUntil("窄窗入队待批计划", func() bool {
 		return h.app.AgentRuntime.Workflow.PlanReviews["plan-compact-guard"] != nil
 	})
-	if h.app.Panels.PanelOpen {
+	if h.app.panelCtrl.IsPanelOpen() {
 		t.Fatalf("窄窗口（LastWinW=%.0f < 760）收到 submit_plan 时不应自动展开右侧计划面板", h.app.MainWindow().LastWinW)
 	}
 	cancelReq()

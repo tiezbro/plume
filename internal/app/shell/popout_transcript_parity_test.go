@@ -70,7 +70,7 @@ func TestPopoutTranscriptFullParityToolsThinkingAndFooter(t *testing.T) {
 	}
 
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s.ID)
-	sw := h.app.Panels.SessionWindows[s.ID]
+	sw := h.app.SessionWindows[s.ID]
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 820, 660)
 	swTester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	swTester.Frame()
@@ -135,7 +135,7 @@ func TestPopoutSameSessionDualWindowViewportAndEnvCardIsolation(t *testing.T) {
 
 	h.app.sessions.OpenSession(s.ID)
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s.ID)
-	sw := h.app.Panels.SessionWindows[s.ID]
+	sw := h.app.SessionWindows[s.ID]
 
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 780, 520)
 	swTester.SetPreferences(ui.Preferences{ReduceMotion: true})
@@ -232,7 +232,7 @@ func TestPopoutHeaderMenuLightboxAndConfirmDialogsIsolatedAndCleaned(t *testing.
 
 	h.app.sessions.OpenSession(sA.ID)
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, sB.ID)
-	sw := h.app.Panels.SessionWindows[sB.ID]
+	sw := h.app.SessionWindows[sB.ID]
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 780, 640)
 	swTester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	h.tester.Frame()
@@ -326,7 +326,7 @@ func TestPopoutMainPanelActionsFocusMainWindow(t *testing.T) {
 	}
 
 	deskwin.OpenSessionWindow(&h.app.App, &h.app.desktop.windows, s.ID)
-	sw := h.app.Panels.SessionWindows[s.ID]
+	sw := h.app.SessionWindows[s.ID]
 	swTester := ui.NewTester(func() { deskwin.BuildSessionWindowView(&h.app.App, &h.app.desktop.windows, sw) }, 780, 640)
 	swTester.SetPreferences(ui.Preferences{ReduceMotion: true})
 	swTester.Frame()

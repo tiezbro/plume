@@ -185,7 +185,7 @@ func (a *view) appendCmdKActionEntries(col *cmdKEntryCollector, m locales.Messag
 		}
 	}
 	panelLabel := m.CmdKOpenTerminal()
-	if cur := a.activePanelTab(); a.panels.PanelOpen && cur != nil && cur.Kind == state.PanelTerminal {
+	if a.host.IsTerminalPanelActive != nil && a.host.IsTerminalPanelActive() {
 		panelLabel = m.CmdKCloseTerminal()
 	}
 	col.add(CmdKEntry{
