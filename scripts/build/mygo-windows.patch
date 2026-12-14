@@ -1,6 +1,14 @@
 --- a/cmd/mygo/nsis.go
 +++ b/cmd/mygo/nsis.go
-@@ -231,6 +231,9 @@
+@@ -196,6 +196,7 @@ func installerScript(c *Config, out, exe, files, icon, signing string) (string,
+ 	return `Unicode true
+ ManifestDPIAware true
+ SetCompressor /SOLID lzma
++SetCompressorDictSize 32
+ ` + nsisName(c.windowsName()) + `
+ OutFile ` + nsisString(out) + `
+ ` + signing + `InstallDir "$LOCALAPPDATA\Programs\` + nsisEscape(c.installDirName()) + `"
+@@ -231,6 +232,9 @@
  Function CreateDesktopShortcut
    SetOutPath "$INSTDIR"
    CreateShortCut "$DESKTOP\` + shortcut + `" "$INSTDIR\` + nsisEscape(exe) + `"

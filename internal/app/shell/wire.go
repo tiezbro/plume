@@ -43,6 +43,7 @@ import (
 	sidebarrail "plume/internal/app/sidebar/rail"
 	sidebarsess "plume/internal/app/sidebar/sessions"
 	"plume/internal/app/state"
+	viewssubagents "plume/internal/app/state/extensions/views/collab/subagents"
 	"plume/internal/app/state/kit"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/core/commands"
@@ -618,4 +619,30 @@ func resolveScheduledModelForTask(a *state.App, task pluginapi.ScheduledTask, la
 		return a.Models[0], nil
 	}
 	return state.ComposerModel{}, errors.New("no available model configured")
+}
+
+// subagentChildLiveMeta 实时读取子智能体本地子会话的审批、重连、活跃工具与写入状态，供 V12/V13 响应式投影。
+func (a *app) subagentChildLiveMeta(childSessionID string) viewssubagents.ChildLiveMeta {
+	var meta viewssubagents.ChildLiveMeta
+	if cid := strings.TrimSpace(childSessionID); a != nil && cid != "" {
+		a.watchDomains(kit.DomainChat, kit.DomainOverlays)
+		meta.WaitingApproval = slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
+			return pa != nil && pa.Req.SessionID == cid
+		})
+		if v := a.Views[cid]; v != nil && len(v.Messages) > 0 {
+			for i := len(v.Messages) - 1; i >= 0; i-- {
+				if m := v.Messages[i]; m != nil {
+					meta.Reconnecting = meta.Reconnecting || m.Retry != nil
+					for j := len(m.ToolCalls) - 1; meta.CurrentActivity == "" && j >= 0; j-- {
+						if tc := m.ToolCalls[j]; tc != nil && !tc.Done {
+							meta.CurrentActivity = cmp.Or(strings.TrimSpace(tc.EnsureParsedArgs().Description), strings.TrimSpace(tc.Summary), tc.Name)
+						}
+					}
+				}
+			}
+			last := v.Messages[len(v.Messages)-1]
+			meta.Writing = meta.CurrentActivity != "" || (last != nil && !last.Mine && (strings.TrimSpace(last.Text) != "" || len(last.ToolCalls) > 0))
+		}
+	}
+	return meta
 }

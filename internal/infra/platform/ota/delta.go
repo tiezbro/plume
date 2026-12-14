@@ -468,7 +468,7 @@ func computeDeltaStreams(oldData, newData []byte) (blocks []deltaBlock, diffStre
 
 func compressZstdBytes(src []byte) ([]byte, error) {
 	enc, err := zstd.NewWriter(nil,
-		zstd.WithEncoderLevel(zstd.SpeedBetterCompression),
+		zstd.WithEncoderLevel(zstd.SpeedBestCompression),
 		zstd.WithEncoderConcurrency(1),
 	)
 	if err != nil {

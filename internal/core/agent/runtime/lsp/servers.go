@@ -437,10 +437,10 @@ func bundledTypeScriptRootForExecutable(executable, goos string) string {
 }
 
 func verifyBundledTypeScript(root string) error {
-	// 摘要由锁定 npm 官方归档内所有普通文件的路径与内容组成，包含标准库和许可证，拒绝删件、加件与软链。
+	// 摘要由锁定 npm 官方归档经确定性运行裁剪（保留标准库、zh-cn 诊断与全部许可证，移除 _tsc/sourcemap/多余语种）后所有普通文件的路径与内容组成，拒绝删件、加件与软链。
 	packages := []struct{ name, digest string }{
-		{"typescript-language-server", "d6e440d0009db3835eb6bf2f253f5c9695b2c9136c2a5886814eb5353af4d3f7"},
-		{"typescript", "68a454533d107d0a11bb8a0ee25b8e31420166f294da8e7f2261cd9b15fc3bb3"},
+		{"typescript-language-server", "8eaddc85daeb2fc61e52583e806af0c5b5a629f338e32fc066062bf8a911daea"},
+		{"typescript", "9ec25028586fd4b54795662b11223062d7712cc75a1dba7605640572689044f6"},
 	}
 	for _, pkg := range packages {
 		packageRoot := filepath.Join(root, pkg.name)

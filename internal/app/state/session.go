@@ -162,24 +162,6 @@ func (m *ChatMessage) ReplyPrefix(now time.Time, reduced bool) (int, time.Time) 
 	return anim.AdvanceReplyPrefix(&m.Pace, m.Text, m.Done, now, reduced)
 }
 
-// turnRunMetrics 追踪整轮对话的运行行状态（跨多步工具调用保持连续，对齐旧 Plume RunningIndicator）。
-type TurnRunMetrics struct {
-	TurnKey      int
-	StartedAt    time.Time
-	ProgressStep int
-	ProgressLen  int
-	ProgressAt   time.Time
-	SeenProgress bool
-	ProseMsgID   int
-	ProseLen     int
-	ProseAt      time.Time
-	RateSamples  []RateSample
-	LiveRate     float64
-	Arrivals     []anim.TextArrival
-	TraceMsgID   int
-	TraceChars   int
-}
-
 // retryEntry 记录一次请求波动的完整生命周期（对齐旧 Plume HiccupRow）。
 type RetryEntry struct {
 	Outcome  string // "waiting" | "recovered" | "stopped" | "gave_up"
@@ -285,8 +267,8 @@ func (a *App) thinkingEffortForSessionDepth(sessionID string, depth int) llm.Thi
 				return a.thinkingEffortForSessionDepth(pid, depth+1)
 			}
 		}
-	} else if a.Composer.DraftThinkingEffort != "" {
-		return parseThinkingEffort(a.Composer.DraftThinkingEffort, a.Prefs.ResolvedThinkingEffort())
+	} else if raw := a.Composer.DraftThinkingEffort; raw != "" { // 草稿临时档位优先
+		return parseThinkingEffort(raw, a.Prefs.ResolvedThinkingEffort())
 	}
 	if a.ProjectModelOverrideFor != nil {
 		if cwd := a.SessionCWD(sessionID); cwd != "" {
@@ -294,6 +276,9 @@ func (a *App) thinkingEffortForSessionDepth(sessionID string, depth int) llm.Thi
 				return parseThinkingEffort(pt, a.Prefs.ResolvedThinkingEffort())
 			}
 		}
+	}
+	if sessionID == "" && a.LastChosenThinkingEffort != "" { // 无项目覆写时，新会话继承最近一次显式选择的档位
+		return parseThinkingEffort(a.LastChosenThinkingEffort, a.Prefs.ResolvedThinkingEffort())
 	}
 	return a.Prefs.ResolvedThinkingEffort()
 }

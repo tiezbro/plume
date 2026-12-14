@@ -1,6 +1,6 @@
 // Package lightbox 提供对标 Satin lightbox.js 的 L2 通用图片灯箱分子：
-// 单层连续状态机（Opening 340ms SatinOpen / Resetting 220ms SatinInOut / Closing 260ms SatinBack）、
-// 1× 单击图片本体或暗幕原位回飞关闭、放大态先回正再回飞、中途折返、滚动裁切 seenPart 还原与纯 GPU 零白闪渲染。
+// 单层连续状态机（Opening 320ms SatinOpen / Resetting 220ms SatinInOut / Closing 260ms SatinBack）、
+// 单击图片本体切换缩放（1×→2×、放大/平移态回正 1×）、单击暗幕原位回飞关闭、中途折返、滚动裁切 seenPart 还原与纯 GPU 零白闪渲染。
 //
 // 本文件实现零 UI 副作用的单层连续飞行状态机、多图横滑状态机与纯 GPU 解析圆角裁切绘制原语。
 package lightbox
@@ -30,7 +30,7 @@ type Phase uint8
 
 const (
 	PhaseIdle      Phase = iota // 空闲未打开
-	PhaseOpening                // 原位可见区 340ms SatinOpen 展开中
+	PhaseOpening                // 原位可见区 320ms SatinOpen 展开中
 	PhaseSettled                // 居中稳定预览/缩放/平移态
 	PhaseResetting              // 放大/平移态关闭前 220ms SatinInOut 平滑回正至 1×
 	PhaseClosing                // 260ms SatinBack 原位回飞（或无源图时 200ms EaseIn 轻缩淡出）
@@ -120,7 +120,7 @@ type FlightController struct {
 	backdropOpen  bool
 }
 
-// StartOpen 启动 340ms SatinOpen 原位展开；首帧延后定锚以吸收布局/解码开销；reduced 为 true 时单帧落定。
+// StartOpen 启动 320ms SatinOpen 原位展开；首帧延后定锚以吸收布局/解码开销；reduced 为 true 时单帧落定。
 func (fc *FlightController) StartOpen(now time.Time, origin Origin, reduced bool) {
 	if reduced {
 		*fc = FlightController{

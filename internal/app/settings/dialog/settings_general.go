@@ -308,6 +308,10 @@ func (a *view) buildThinkingEffortRow(thinkingLabels []string, m locales.Message
 	}
 	applyEffort := func(val string) {
 		a.prefs.ThinkingEffort = val
+		// 因为用户已在设置中显式修改全局默认思考档位，所以清空跨会话记忆，让后续新会话立即生效新默认。
+		if a.setLastChosenThinkingEffort != nil {
+			a.setLastChosenThinkingEffort("")
+		}
 		a.savePreferences()
 		if a.host.SyncSessionModelAndEffortOnSwitch != nil {
 			a.host.SyncSessionModelAndEffortOnSwitch()

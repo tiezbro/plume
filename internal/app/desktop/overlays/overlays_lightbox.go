@@ -1,5 +1,5 @@
 // overlays_lightbox.go 薄装配全屏图片灯箱：委托 L2 lightbox.View 单层连续状态机
-// （340ms SatinOpen 原位展开 / 260ms SatinBack 原位回飞 / 220ms SatinInOut 缩放回正 / 1× 单击关闭），
+// （320ms SatinOpen 原位展开 / 260ms SatinBack 原位回飞 / 220ms SatinInOut 缩放回正 / 单击图片本体切换缩放），
 // 保持窗口级来源隔离、多图横滑与剪贴板/另存为/标注业务回调。
 package overlays
 

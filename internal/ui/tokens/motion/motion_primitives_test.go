@@ -37,6 +37,10 @@ func TestSatinCurvesBoundsMonotonicityAndAsymmetry(t *testing.T) {
 	if SatinOpen(0.25) <= SatinBack(0.25) {
 		t.Fatalf("期望 SatinOpen 起手快于 SatinBack: open=%.4f back=%.4f", SatinOpen(0.25), SatinBack(0.25))
 	}
+	// SatinBack(0.5) 应落在中段饱满区间 [0.72, 0.82]，防止退化为 90% 长尾拖沓。
+	if mid := SatinBack(0.5); mid < 0.72 || mid > 0.82 {
+		t.Fatalf("SatinBack(0.5) 应保持中段饱满（~0.77），实际 %.4f", mid)
+	}
 }
 
 func TestOverlayMenuSpecsAndReducedInstant(t *testing.T) {
@@ -124,8 +128,8 @@ func TestFlightSeenPartFitAndInterpolation(t *testing.T) {
 	}
 
 	// 5. 灯箱时长与减弱动效瞬切契约。
-	if FlightOpenAnim(false).Duration != 340*time.Millisecond {
-		t.Fatalf("FlightOpenAnim 应为 340ms")
+	if FlightOpenAnim(false).Duration != 320*time.Millisecond {
+		t.Fatalf("FlightOpenAnim 应为 320ms")
 	}
 	if FlightBackAnim(false).Duration != 260*time.Millisecond {
 		t.Fatalf("FlightBackAnim 应为 260ms")

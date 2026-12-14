@@ -79,6 +79,9 @@ type App struct {
 	Composer       ComposerUIState
 	windows        map[string]*WindowScope
 
+	// 用户最近一次在输入框显式选择的思考档位：跨窗格、跨新会话记忆，供草稿与无显式档位的新会话继承；不改写全局默认偏好。
+	LastChosenThinkingEffort string
+
 	// 声明式插件 UI 表面快照（仅消费不可变 uischema 快照与纯值回调）与换肤工坊内置扩展状态
 	PluginSurfaces *pluginsurface.State
 	SkinStudio     SkinStudioState

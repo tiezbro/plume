@@ -1,9 +1,10 @@
 // lightbox_test.go 回归验证 Satin 标杆级图片灯箱分子全部契约：
-//  1. 340ms SatinOpen 原位展开与 260ms SatinBack 原位回飞时长与单调非弹性曲线；
+//  1. 320ms SatinOpen 原位展开与 260ms SatinBack 原位回飞时长与单调非弹性曲线；
 //  2. 放大/平移态触发关闭时先 220ms SatinInOut 平滑回正至 1× 再同帧无缝衔接 260ms SatinBack 回飞；
 //  3. 展开中途折返从实时插值姿态反向回飞，绝不跳回起点；
 //  4. seenPart 滚动容器裁切计算与完全滚出视口降级原地淡出；
-//  5. 1× 单击图片本体或暗幕原位关闭，放大态拖拽平移不误关，双击 1×↔2×，同帧显隐零白闪与 ReduceMotion 瞬切。
+//  5. 单击图片本体切换缩放（1×→2×、放大/平移态回正 1×）且绝不关闭，单击暗幕原位关闭，
+//     放大态拖拽平移不误关，同帧显隐零白闪与 ReduceMotion 瞬切。
 package lightbox
 
 import (
@@ -46,7 +47,7 @@ func TestFlightControllerSatinOpenBackResetAndMidReverse(t *testing.T) {
 	origin := Origin{Rect: ui.Rect{X: 40, Y: 480, W: 120, H: 90}, Radius: 10}
 	rest := ui.Rect{X: 160, Y: 80, W: 640, H: 480}
 
-	// 1. 340ms SatinOpen 展开（双帧预热后起算，非弹性单调逼近目标）。
+	// 1. 320ms SatinOpen 展开（双帧预热后起算，非弹性单调逼近目标）。
 	var fc FlightController
 	fc.StartOpen(t0, origin, false)
 	fc.SetTarget(rest, 14)
@@ -59,13 +60,13 @@ func TestFlightControllerSatinOpenBackResetAndMidReverse(t *testing.T) {
 	tStart := t0.Add(16 * time.Millisecond)
 	_, _, _, _, _ = fc.Sample(tStart) // 定锚
 
-	pMid, bgMid, movingMid, _, okMid := fc.Sample(tStart.Add(170 * time.Millisecond))
+	pMid, bgMid, movingMid, _, okMid := fc.Sample(tStart.Add(160 * time.Millisecond))
 	if !okMid || !movingMid || pMid.Rect.W <= 300 || pMid.Rect.W >= 640 || bgMid <= 0.4 {
-		t.Fatalf("展开中段（170ms / 340ms SatinOpen）应大幅推进且无越界回弹：pose=%+v bg=%.3f", pMid, bgMid)
+		t.Fatalf("展开中段（160ms / 320ms SatinOpen）应大幅推进且无越界回弹：pose=%+v bg=%.3f", pMid, bgMid)
 	}
 	pEnd, bgEnd, movingEnd, _, _ := fc.Sample(tStart.Add(motion.DurationLightboxOpen))
 	if movingEnd || fc.Phase != PhaseSettled || math.Abs(float64(pEnd.Rect.W-640)) > 0.5 || bgEnd != 1 {
-		t.Fatalf("340ms 后应精确落定 PhaseSettled：phase=%v pose=%+v bg=%.3f", fc.Phase, pEnd, bgEnd)
+		t.Fatalf("320ms 后应精确落定 PhaseSettled：phase=%v pose=%+v bg=%.3f", fc.Phase, pEnd, bgEnd)
 	}
 
 	// 2. 放大态关闭：先 220ms SatinInOut 回正至 1×，到点同帧无缝转入 260ms SatinBack 原位回飞。
@@ -122,7 +123,7 @@ func TestSeenPartOriginCaptureAndClippedViewport(t *testing.T) {
 	}
 }
 
-func TestLightboxViewClickImageClosesDoubleClickZoomsAndDragDoesNotClose(t *testing.T) {
+func TestLightboxViewClickImageTogglesZoomBackdropClosesAndDragDoesNotClose(t *testing.T) {
 	bmp := makeSolidTestBitmap(t, 400, 300, color.RGBA{R: 220, G: 60, B: 60, A: 255})
 	p := theme.Compute(false, theme.AccentBlue, 0.5)
 	origin := Origin{Rect: ui.Rect{X: 60, Y: 420, W: 120, H: 90}, Radius: 10}
@@ -202,36 +203,68 @@ func TestLightboxViewClickImageClosesDoubleClickZoomsAndDragDoesNotClose(t *test
 		})
 	}, 900, 640)
 
-	// 1. 打开并推进 340ms SatinOpen 落定。
+	// 1. 打开中（PhaseOpening）单击与滚轮应被门控，避免飞行落地时突然跳变到 2×。
 	openLightbox()
 	tt.Frame()
+	tt.ClickAt(ui.Point{X: 450, Y: 320})
+	tt.Wheel(ui.Point{X: 450, Y: 320}, 0, -40, false, 0)
 	tt.Frame()
+	if scaleSig.Peek() != 1 {
+		t.Fatalf("展开动画期（PhaseOpening）不应响应缩放手势：scale=%.2f", scaleSig.Peek())
+	}
 	tt.Advance(380 * time.Millisecond)
 	tt.Frame()
 	if !openSig.Peek() || fc.Phase != PhaseSettled || !thumbHiddenSig.Peek() {
-		t.Fatalf("展开 340ms 后应稳态打开且源图保持隐藏：open=%v phase=%v hidden=%v", openSig.Peek(), fc.Phase, thumbHiddenSig.Peek())
+		t.Fatalf("展开 320ms 后应稳态打开且源图保持隐藏：open=%v phase=%v hidden=%v", openSig.Peek(), fc.Phase, thumbHiddenSig.Peek())
 	}
 
-	// 2. 1× 正常预览态单击图片本体中心 → 直接触发原位回飞关闭，260ms 后同帧恢复源图可见！
+	// 1.5 滚轮/捏合按比例缩放（含暗幕空白区全视口生效、触控板横向斜滑忽略）。
+	tt.Wheel(ui.Point{X: 450, Y: 320}, 0, -40, false, 0)
+	tt.Frame()
+	if !openSig.Peek() || math.Abs(float64(scaleSig.Peek())-math.Exp(40*0.0022)) > 0.01 {
+		t.Fatalf("滚轮上滑一格（DY=-40）应按指数映射放大到 ≈1.092×：scale=%.3f", scaleSig.Peek())
+	}
+	// 在图片外暗幕空白处滚轮与捏合同样生效，缩小后鼠标偏出图框也不会失灵。
+	tt.Wheel(ui.Point{X: 20, Y: 20}, 0, 40, false, 0)
+	tt.Frame()
+	if math.Abs(float64(scaleSig.Peek()-1)) > 0.01 {
+		t.Fatalf("暗幕空白区滚轮下滑一格应回到 1×：scale=%.3f", scaleSig.Peek())
+	}
+	tt.Pinch(ui.Point{X: 20, Y: 20}, 1.25)
+	tt.Frame()
+	if math.Abs(float64(scaleSig.Peek()-1.25)) > 0.01 {
+		t.Fatalf("暗幕空白区捏合增量 1.25 应乘入当前倍率：scale=%.3f", scaleSig.Peek())
+	}
+	tt.Pinch(ui.Point{X: 450, Y: 320}, 0.8)
+	tt.Frame()
+	if math.Abs(float64(scaleSig.Peek()-1)) > 0.01 {
+		t.Fatalf("捏合增量 0.8 应回到 1×：scale=%.3f", scaleSig.Peek())
+	}
+	// 触控板横向主导斜滑不应误触发缩放。
+	tt.Wheel(ui.Point{X: 450, Y: 320}, 30, -10, true, 0)
+	tt.Frame()
+	if math.Abs(float64(scaleSig.Peek()-1)) > 0.01 {
+		t.Fatalf("触控板横向主导滑动不应误缩放：scale=%.3f", scaleSig.Peek())
+	}
+
+	// 2. 1× 正常预览态单击图片偏心局部 → 放大到 2× 并朝点击点锚定偏移，绝不关闭；
+	//    放大态再单击图片本体 → 回正 1× 居中 (0, 0)，仍不关闭。
+	tt.ClickAt(ui.Point{X: 520, Y: 360})
+	tt.Frame()
+	if !openSig.Peek() || fc.Phase != PhaseSettled || scaleSig.Peek() < 1.9 {
+		t.Fatalf("1× 态单击图片本体应放大到 2× 且绝不关闭：open=%v phase=%v scale=%.2f", openSig.Peek(), fc.Phase, scaleSig.Peek())
+	}
+	if offXSig.Peek() >= -1 || offYSig.Peek() >= -1 {
+		t.Fatalf("单击图片右下方应向焦点锚定补偿偏移（负向平移）：offX=%.1f offY=%.1f", offXSig.Peek(), offYSig.Peek())
+	}
 	tt.ClickAt(ui.Point{X: 450, Y: 320})
 	tt.Frame()
-	if openSig.Peek() || fc.Phase != PhaseClosing {
-		t.Fatalf("1× 态单击图片本体应立即进入 PhaseClosing 回飞关闭：open=%v phase=%v", openSig.Peek(), fc.Phase)
-	}
-	tt.Advance(280 * time.Millisecond)
-	tt.Frame()
-	tt.Frame()
-	if fc.Phase != PhaseIdle || thumbHiddenSig.Peek() || closeCompleteCount != 1 {
-		t.Fatalf("260ms 回飞完成后应同帧恢复源图可见并卸载：phase=%v hidden=%v closeCnt=%d", fc.Phase, thumbHiddenSig.Peek(), closeCompleteCount)
+	if !openSig.Peek() || scaleSig.Peek() > 1.05 || offXSig.Peek() != 0 || offYSig.Peek() != 0 || closeCompleteCount != 0 {
+		t.Fatalf("放大态单击图片本体应回正 1× 居中且绝不关闭：open=%v scale=%.2f offX=%.1f offY=%.1f closeCnt=%d",
+			openSig.Peek(), scaleSig.Peek(), offXSig.Peek(), offYSig.Peek(), closeCompleteCount)
 	}
 
-	// 3. 重新打开，放大到 2× 后拖拽平移：松手绝不误关，点击暗幕空白处先 220ms 回正再 260ms 回飞。
-	openLightbox()
-	tt.Frame()
-	tt.Frame()
-	tt.Advance(380 * time.Millisecond)
-	tt.Frame()
-
+	// 3. 放大到 2× 后拖拽平移：松手绝不误关；点击暗幕空白处先 220ms 回正再 260ms 回飞关闭。
 	scaleSig.Set(2.0)
 	tt.Frame()
 	tt.Drag(ui.Point{X: 450, Y: 320}, ui.Point{X: 520, Y: 350})
@@ -253,11 +286,11 @@ func TestLightboxViewClickImageClosesDoubleClickZoomsAndDragDoesNotClose(t *test
 	tt.Advance(280 * time.Millisecond)
 	tt.Frame()
 	tt.Frame()
-	if fc.Phase != PhaseIdle || thumbHiddenSig.Peek() || closeCompleteCount != 2 {
+	if fc.Phase != PhaseIdle || thumbHiddenSig.Peek() || closeCompleteCount != 1 {
 		t.Fatalf("放大态回正+回飞结束后应归位零残影：phase=%v hidden=%v closeCnt=%d", fc.Phase, thumbHiddenSig.Peek(), closeCompleteCount)
 	}
 
-	// 4. ReduceMotion=true 单帧瞬切打开与关闭。
+	// 4. ReduceMotion=true 单帧瞬切打开与关闭：单击图片本体仍只切换缩放，单击暗幕单帧关闭。
 	reducedSig.Set(true)
 	openLightbox()
 	tt.Frame()
@@ -266,8 +299,50 @@ func TestLightboxViewClickImageClosesDoubleClickZoomsAndDragDoesNotClose(t *test
 	}
 	tt.ClickAt(ui.Point{X: 450, Y: 320})
 	tt.Frame()
-	if fc.Phase != PhaseIdle || thumbHiddenSig.Peek() || closeCompleteCount != 3 {
-		t.Fatalf("ReduceMotion=true 单击图片应单帧关闭并恢复源图可见：phase=%v hidden=%v closeCnt=%d", fc.Phase, thumbHiddenSig.Peek(), closeCompleteCount)
+	if !openSig.Peek() || scaleSig.Peek() < 1.9 {
+		t.Fatalf("ReduceMotion=true 下单击图片本体应只切换缩放到 2× 不关闭：open=%v scale=%.2f", openSig.Peek(), scaleSig.Peek())
+	}
+	tt.ClickAt(ui.Point{X: 12, Y: 12})
+	tt.Frame()
+	if fc.Phase != PhaseIdle || thumbHiddenSig.Peek() || closeCompleteCount != 2 {
+		t.Fatalf("ReduceMotion=true 下单击暗幕应单帧关闭并恢复源图可见：phase=%v hidden=%v closeCnt=%d", fc.Phase, thumbHiddenSig.Peek(), closeCompleteCount)
+	}
+}
+
+func TestScrollZoomFactorFiltersMomentumAndClampsDelta(t *testing.T) {
+	if _, ok := scrollZoomFactor(ui.ScrollEvent{DY: -40, Precise: true, Momentum: true}); ok {
+		t.Fatal("触控板惯性滚动（Momentum=true）必须忽略，避免松手后失控缩放")
+	}
+	if _, ok := scrollZoomFactor(ui.ScrollEvent{DX: 40, DY: -12, Precise: true}); ok {
+		t.Fatal("触控板横向主导滚动不应误缩放")
+	}
+	if f, ok := scrollZoomFactor(ui.ScrollEvent{DY: -40}); !ok || math.Abs(float64(f)-math.Exp(40*0.0022)) > 1e-4 {
+		t.Fatalf("滚轮一格上滑应映射为 ≈1.092×，got f=%.4f ok=%v", f, ok)
+	}
+	if f, ok := scrollZoomFactor(ui.ScrollEvent{DY: -5000}); !ok || f != 2 {
+		t.Fatalf("异常极大上滑 delta 应夹紧到 2×，got f=%.4f ok=%v", f, ok)
+	}
+	if f, ok := scrollZoomFactor(ui.ScrollEvent{DY: 5000}); !ok || f != 0.5 {
+		t.Fatalf("异常极大下滑 delta 应夹紧到 0.5×，got f=%.4f ok=%v", f, ok)
+	}
+}
+
+func TestAnchoredZoomOffsetKeepsFocusInBounds(t *testing.T) {
+	rest := ui.Rect{X: 100, Y: 100, W: 400, H: 300} // 中心 (300, 250)
+	// 点击正中心放大：偏移保持 (0, 0)。
+	ox, oy := anchoredZoomOffset(rest, 1, 2, 0, 0, 300, 250)
+	if ox != 0 || oy != 0 {
+		t.Fatalf("中心放大应保持居中偏移 (0,0)，got (%.1f, %.1f)", ox, oy)
+	}
+	// 点击中心右偏 80、下偏 50 放大到 2×：平移补偿应为 (-80, -50)，让点击点稳停原处。
+	ox, oy = anchoredZoomOffset(rest, 1, 2, 0, 0, 380, 300)
+	if math.Abs(float64(ox+80)) > 0.5 || math.Abs(float64(oy+50)) > 0.5 {
+		t.Fatalf("偏心放大偏移应补偿 (-80, -50)，got (%.1f, %.1f)", ox, oy)
+	}
+	// 鼠标在远处暗幕角落 (0, 0) 放大：偏移应被钳位在最大半幅 [±200, ±150] 内，不把图甩出视口。
+	ox, oy = anchoredZoomOffset(rest, 1, 2, 0, 0, 0, 0)
+	if ox < -200 || ox > 200 || oy < -150 || oy > 150 {
+		t.Fatalf("暗幕远角缩放偏移越界：got (%.1f, %.1f)", ox, oy)
 	}
 }
 

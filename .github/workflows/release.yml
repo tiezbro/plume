@@ -8,9 +8,32 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v0.2.0)'
-        required: true
+        description: '发版版本号（如 v0.1.0 或 0.1.0-preview；留空默认取 mygo.json 版本）'
+        required: false
+        default: ''
         type: string
+      platforms:
+        description: '目标打包平台（全端或单端快速打包）'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows-amd64
+          - macos-arm64
+          - windows
+          - macos
+          - linux
+      skip_verify:
+        description: '快速打包：跳过耗时全量无头单测（仅手动触发有效；公钥安全检查与产物验签仍强制执行）'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: '手动触发时同步发布为 GitHub Pre-release（未勾选仅上传 Actions Artifacts）'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -18,44 +41,127 @@ permissions:
 env:
   GOWORK: off
   GOFLAGS: ''
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
 
 jobs:
   verify:
-    name: Dual-Module CI, Key Safety & Plugin SDK Cold-Build Gate
-    runs-on: macos-15
+    name: Release Plan, Key Safety & Verification Gate
+    runs-on: ubuntu-latest
+    outputs:
+      app_ver: ${{ steps.plan.outputs.app_ver }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      run_macos: ${{ steps.plan.outputs.run_macos }}
+      run_windows: ${{ steps.plan.outputs.run_windows }}
+      run_linux: ${{ steps.plan.outputs.run_linux }}
+      macos_matrix: ${{ steps.plan.outputs.macos_matrix }}
+      windows_matrix: ${{ steps.plan.outputs.windows_matrix }}
+      linux_matrix: ${{ steps.plan.outputs.linux_matrix }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+
+      - name: Resolve release version and target platform matrix
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          GITHUB_SHA_SHORT: ${{ github.sha }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+
+          event = os.environ.get("EVENT_NAME", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          raw_ver = os.environ.get("INPUT_VERSION", "").strip()
+          platforms = os.environ.get("INPUT_PLATFORMS", "all").strip() or "all"
+
+          with open("mygo.json", "r", encoding="utf-8") as f:
+              cfg_ver = str(json.load(f)["version"]).strip()
+
+          if event == "workflow_dispatch" and raw_ver:
+              app_ver = raw_ver[1:] if raw_ver.startswith("v") else raw_ver
+          elif ref_name.startswith("v"):
+              app_ver = ref_name[1:]
+          else:
+              app_ver = cfg_ver
+
+          if not re.fullmatch(r"[0-9A-Za-z._-]+", app_ver):
+              raise SystemExit(f"FAIL: invalid release version: {app_ver!r}")
+
+          release_tag = "v" + app_ver
+          is_pkg_tag = ref_name.startswith("pkg/")
+
+          macos_all = [
+              {"arch": "arm64", "runner": "macos-15", "lipo_arch": "arm64"},
+              {"arch": "amd64", "runner": "macos-15-intel", "lipo_arch": "x86_64"},
+          ]
+          windows_all = [
+              {"arch": "amd64", "pe_machine": "0x8664"},
+              {"arch": "arm64", "pe_machine": "0xAA64"},
+          ]
+          linux_all = [
+              {"arch": "amd64", "runner": "ubuntu-latest"},
+              {"arch": "arm64", "runner": "ubuntu-24.04-arm"},
+          ]
+
+          if is_pkg_tag:
+              macos, windows, linux = [], [], []
+          elif event != "workflow_dispatch" or platforms == "all":
+              macos, windows, linux = macos_all, windows_all, linux_all
+          elif platforms == "windows-amd64":
+              macos, windows, linux = [], [windows_all[0]], []
+          elif platforms == "macos-arm64":
+              macos, windows, linux = [macos_all[0]], [], []
+          elif platforms == "windows":
+              macos, windows, linux = [], windows_all, []
+          elif platforms == "macos":
+              macos, windows, linux = macos_all, [], []
+          elif platforms == "linux":
+              macos, windows, linux = [], [], linux_all
+          else:
+              raise SystemExit(f"FAIL: unsupported platforms choice: {platforms!r}")
+
+          print(f"app_ver={app_ver}")
+          print(f"release_tag={release_tag}")
+          print(f"run_macos={'true' if macos else 'false'}")
+          print(f"run_windows={'true' if windows else 'false'}")
+          print(f"run_linux={'true' if linux else 'false'}")
+          print(f"macos_matrix={json.dumps(macos, separators=(',', ':'))}")
+          print(f"windows_matrix={json.dumps(windows, separators=(',', ':'))}")
+          print(f"linux_matrix={json.dumps(linux, separators=(',', ':'))}")
+          PY
+
       - name: Reject known insecure test public keys in release build
         run: |
           if grep -q "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=" mygo.json internal/plugin/host/trust/keyring.go; then
             echo "FAIL: RFC 8032 public test key detected in release configuration" >&2
             exit 1
           fi
-      - name: Run full 10-step CI check and plugin SDK cold-build
+
+      - name: Setup Go (full gate)
+        if: github.event_name != 'workflow_dispatch' || !inputs.skip_verify
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run full CI check and plugin SDK cold-build
+        if: github.event_name != 'workflow_dispatch' || !inputs.skip_verify
         run: |
           bash scripts/ci/check.sh
           bash scripts/ci/check-plugin-sdk.sh
 
   release-macos:
-    name: macOS ${{ matrix.arch }} (Signed, Slimmed & Delta OTA)
+    name: macOS ${{ matrix.arch }} (ULMO DMG, Slimmed & Delta OTA)
     needs: verify
-    if: "!startsWith(github.ref, 'refs/tags/pkg/')"
+    if: needs.verify.outputs.run_macos == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            lipo_arch: arm64
-          - arch: amd64
-            runner: macos-15-intel
-            lipo_arch: x86_64
+        include: ${{ fromJSON(needs.verify.outputs.macos_matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -63,16 +169,30 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build and verify plume-plugin CLI & ripgrep (SHA-256 + exact lipo arch)
+      - name: Cache bundled tool downloads & MyGo natives
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/plume-build-downloads
+            ~/Library/Caches/mygo
+            ~/.cache/plume-mygo-patched
+          key: plume-build-darwin-${{ matrix.arch }}-${{ hashFiles('go.sum', 'scripts/build/bundle_tools.py', 'scripts/build/mygo-*.patch') }}
+          restore-keys: |
+            plume-build-darwin-${{ matrix.arch }}-
+
+      - name: Build and verify plume-plugin CLI (trimmed & exact lipo arch)
         run: |
           mkdir -p dist-release
+          python3 scripts/build/optimize_assets.py
           CGO_ENABLED=0 GOOS=darwin GOARCH=${{ matrix.arch }} \
-            go build -ldflags="-s -w" -o "dist-release/plume-plugin-darwin-${{ matrix.arch }}" ./internal/plugin/cli/plume-plugin
+            go build -trimpath -ldflags="-s -w" -o "dist-release/plume-plugin-darwin-${{ matrix.arch }}" ./internal/plugin/cli/plume-plugin
           CLI_ARCH="$(lipo -archs "dist-release/plume-plugin-darwin-${{ matrix.arch }}")"
           test "$CLI_ARCH" = "${{ matrix.lipo_arch }}"
 
-      - name: Finalize macOS app (bundle CLI -> slim -> codesign -> DMG/ZIP -> Delta OTA)
+      - name: Finalize macOS app (bundle pruned tools -> slim -> codesign -> ULMO DMG/ZIP-9 -> Delta OTA)
         env:
+          APP_VER: ${{ needs.verify.outputs.app_ver }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -81,12 +201,7 @@ jobs:
           PLUME_RELEASE_PLUGIN_KEYS_JSON: ${{ secrets.PLUME_RELEASE_PLUGIN_KEYS_JSON }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APP_VER="$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
-          RELEASE_TAG="v${APP_VER}"
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            RELEASE_TAG="${GITHUB_REF_NAME}"
-            APP_VER="${RELEASE_TAG#v}"
-          fi
+          set -euo pipefail
           TARGET_OS="darwin"
           TARGET_ARCH="${{ matrix.arch }}"
           FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update-${TARGET_OS}-${TARGET_ARCH}.json"
@@ -133,15 +248,18 @@ jobs:
 
           # 2. 先编译主应用（显式清空 MYGO_UPDATER_PRIVATE_KEY，确保不会对未定型 .app 产出错误清单）。
           env -u MYGO_UPDATER_PRIVATE_KEY GOARCH="${TARGET_ARCH}" \
-            python3 scripts/build/mygo_locale.py go tool mygo build -platform "darwin/${TARGET_ARCH}" -skip-dmg
+            python3 scripts/build/mygo_locale.py go tool mygo build -version "${APP_VER}" -platform "darwin/${TARGET_ARCH}" -skip-dmg
           OUT_DIR="build/darwin-${TARGET_ARCH}"
           APP_DIR="${OUT_DIR}/Plume.app"
           APP_ARCH="$(lipo -archs "${APP_DIR}/Contents/MacOS/Plume")"
           test "$APP_ARCH" = "${{ matrix.lipo_arch }}"
 
-          # 3. 本地打包与 Release 共用工具注入，完整验证 rg、CLI 架构及 JS/TS 资源。
-          python3 scripts/build/bundle_tools.py stage --platform "darwin/${TARGET_ARCH}" \
-            --out "${APP_DIR}/Contents/MacOS" --cli "dist-release/plume-plugin-darwin-${TARGET_ARCH}"
+          # 3. 注入裁剪后的随包工具链（rg + plume-plugin + 精简 TS LSP），并强制校验架构与 SHA-256 树摘要。
+          python3 scripts/build/bundle_tools.py stage \
+            --platform "darwin/${TARGET_ARCH}" \
+            --out "${APP_DIR}/Contents/MacOS" \
+            --cli "dist-release/plume-plugin-darwin-${TARGET_ARCH}" \
+            --cache "$HOME/.cache/plume-build-downloads"
 
           # 4. 执行无损瘦身（dylib strip -x、图标去重压缩）与由内向外最终 codesign + strict 验签。
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
@@ -153,7 +271,7 @@ jobs:
           fi
           codesign --verify --deep --strict "$APP_DIR"
 
-          # 5. 基于最终已瘦身并完成签名的 Plume.app 打包 DMG（含公证）与 ZIP。
+          # 5. 基于最终已瘦身并完成签名的 Plume.app 打包最小体积 ULMO（原生 LZMA，macOS 10.15+）DMG 与最高压缩 ZIP。
           DMG_OUT="${OUT_DIR}/plume-${APP_VER}-${TARGET_ARCH}.dmg"
           DMG_STAGE="$(mktemp -d /tmp/plume-dmg-stage.XXXXXX)"
           DMG_MNT="$(mktemp -d /tmp/plume-dmg-mnt.XXXXXX)"
@@ -164,7 +282,18 @@ jobs:
           trap cleanup_dmg EXIT
           ditto --noclone "$APP_DIR" "${DMG_STAGE}/Plume.app"
           ln -s /Applications "${DMG_STAGE}/Applications"
-          hdiutil create -volname "Plume" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+          # GitHub macOS Runner 上 Spotlight 索引临时卷偶发导致 hdiutil create 报 Resource busy，最多重试 3 次。
+          dmg_ok=0
+          for attempt in 1 2 3; do
+            rm -f "$DMG_OUT"
+            if hdiutil create -volname "Plume" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_OUT"; then
+              dmg_ok=1
+              break
+            fi
+            echo "WARN: hdiutil create attempt ${attempt} failed, retrying in 5s..." >&2
+            sleep 5
+          done
+          test "$dmg_ok" -eq 1
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
             codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_OUT"
             if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
@@ -173,15 +302,17 @@ jobs:
             fi
           fi
           hdiutil attach -readonly -nobrowse -mountpoint "$DMG_MNT" "$DMG_OUT"
+          codesign --verify --deep --strict "${DMG_MNT}/Plume.app"
           python3 scripts/build/bundle_tools.py verify --platform "darwin/${TARGET_ARCH}" \
             --out "${DMG_MNT}/Plume.app/Contents/MacOS"
           hdiutil detach "$DMG_MNT"
 
           ZIP_OUT="${OUT_DIR}/plume-${APP_VER}-darwin-${TARGET_ARCH}.zip"
-          ditto -c -k --keepParent "$APP_DIR" "$ZIP_OUT"
+          rm -f "$ZIP_OUT"
+          (cd "$OUT_DIR" && zip -9 -y -q -r "$(basename "$ZIP_OUT")" "Plume.app")
           cp "$DMG_OUT" "$ZIP_OUT" dist-release/
 
-          # 6. 最后一步：对彻底定型后的 Plume.app 生成确定性 .tar.zst、最近 3 个历史正式版 .patch 与签名 update-darwin-<arch>.json。
+          # 6. 最后一步：对彻底定型后的 Plume.app 生成确定性 .tar.zst（最高 zstd 压缩）、最近 3 个历史正式版 .patch 与签名清单。
           if [ -n "${PLUME_UPDATER_PRIVATE_KEY:-}" ]; then
             bash scripts/release/gen_ota_artifacts.sh release \
               -version "$APP_VER" \
@@ -209,18 +340,14 @@ jobs:
           path: dist-release/*
 
   release-windows:
-    name: Windows ${{ matrix.arch }} (NSIS Installer & Delta OTA)
+    name: Windows ${{ matrix.arch }} (Solid LZMA NSIS & Delta OTA)
     needs: verify
-    if: "!startsWith(github.ref, 'refs/tags/pkg/')"
+    if: needs.verify.outputs.run_windows == 'true'
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            pe_machine: "0x8664"
-          - arch: arm64
-            pe_machine: "0xAA64"
+        include: ${{ fromJSON(needs.verify.outputs.windows_matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -228,14 +355,25 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Build Plume Windows installer, bundle CLI & generate Delta OTA
+      - name: Cache bundled tool downloads & MyGo natives
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/plume-build-downloads
+            ~/AppData/Local/mygo
+            ~/.cache/plume-mygo-patched
+          key: plume-build-windows-${{ matrix.arch }}-${{ hashFiles('go.sum', 'scripts/build/bundle_tools.py', 'scripts/build/mygo-*.patch') }}
+          restore-keys: |
+            plume-build-windows-${{ matrix.arch }}-
+
+      - name: Build Plume Windows installer (32MB Solid LZMA), bundle pruned tools & generate Delta OTA
         shell: pwsh
         env:
+          APP_VER: ${{ needs.verify.outputs.app_ver }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           PLUME_RELEASE_PLUGIN_KEYS_JSON: ${{ secrets.PLUME_RELEASE_PLUGIN_KEYS_JSON }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GOOS: windows
-          GOARCH: ${{ matrix.arch }}
         run: |
           $ErrorActionPreference = "Stop"
           function Assert-PEMachine([string]$Path, [uint16]$Expected) {
@@ -248,25 +386,31 @@ jobs:
           }
           $wantMachine = [uint16]${{ matrix.pe_machine }}
           $targetArch = "${{ matrix.arch }}"
-          $cfg = Get-Content mygo.json -Raw | ConvertFrom-Json
-          $appVer = $cfg.version
-          $releaseTag = "v$appVer"
-          if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) {
-            $releaseTag = $env:GITHUB_REF_NAME
-            $appVer = $releaseTag.Substring(1)
-          }
+          $appVer = $env:APP_VER
+          $releaseTag = $env:RELEASE_TAG
           $feedUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/latest/download/update-windows-$targetArch.json"
           $baseUrl = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$releaseTag"
+          $toolCache = Join-Path $env:LOCALAPPDATA "plume-build-downloads"
+
+          python scripts/build/optimize_assets.py
+          if ($LASTEXITCODE -ne 0) { throw "optimize_assets failed" }
 
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           $prevCgo = $env:CGO_ENABLED
+          $prevGOOS = $env:GOOS
+          $prevGOARCH = $env:GOARCH
           $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = $targetArch
           $cliOut = "dist-release\plume-plugin-windows-$targetArch.exe"
-          go build -ldflags="-s -w" -o $cliOut ./internal/plugin/cli/plume-plugin
+          go build -trimpath -ldflags="-s -w" -o $cliOut ./internal/plugin/cli/plume-plugin
           if ($LASTEXITCODE -ne 0) { throw "go build plume-plugin failed with exit code $LASTEXITCODE" }
           if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
+          if ($null -eq $prevGOOS) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGOOS }
+          if ($null -eq $prevGOARCH) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGOARCH }
           Assert-PEMachine $cliOut $wantMachine
 
+          $cfg = Get-Content mygo.json -Raw | ConvertFrom-Json
           $otaPubKey = ""
           if (-not [string]::IsNullOrWhiteSpace($env:PLUME_UPDATER_PRIVATE_KEY)) {
             $otaPubKey = (& pwsh -File scripts/release/gen_ota_artifacts.ps1 pubkey).Trim()
@@ -279,10 +423,10 @@ jobs:
             $otaPubKey = $cfg.updates.publicKey
           }
 
-          # 经 mygo 平台资源目录将对应架构 plume-plugin.exe 一并打包进 NSIS 安装包，安装后与 Plume.exe 同级。
+          # 经 mygo 平台资源目录将对应架构 plume-plugin.exe、rg.exe 与精简 TS 语言服务打入 32MB 固实 LZMA NSIS 安装包。
           $resArchDir = "resources\windows-$targetArch"
           New-Item -ItemType Directory -Force -Path $resArchDir | Out-Null
-          python scripts/build/bundle_tools.py stage --platform "windows/$targetArch" --out $resArchDir --cli $cliOut
+          python scripts/build/bundle_tools.py stage --platform "windows/$targetArch" --out $resArchDir --cli $cliOut --cache $toolCache
           if ($LASTEXITCODE -ne 0) { throw "bundle tools failed for windows/$targetArch" }
 
           $ldflags = @()
@@ -305,7 +449,7 @@ jobs:
           # 显式清空 MYGO_UPDATER_PRIVATE_KEY，改由定型后 otagen 统一签名与生成滚动差分。
           Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY -ErrorAction SilentlyContinue
           try {
-            python scripts/build/mygo_locale.py go tool mygo build -platform "windows/$targetArch"
+            python scripts/build/mygo_locale.py go tool mygo build -version $appVer -platform "windows/$targetArch"
             if ($LASTEXITCODE -ne 0) { throw "go tool mygo build failed with exit code $LASTEXITCODE" }
           } finally {
             Remove-Item -Recurse -Force $resArchDir -ErrorAction SilentlyContinue
@@ -375,18 +519,14 @@ jobs:
           path: dist-release/*
 
   release-linux:
-    name: Linux ${{ matrix.arch }} (Bundle & Delta OTA)
+    name: Linux ${{ matrix.arch }} (XZ DEB, Slimmed .so & Delta OTA)
     needs: verify
-    if: "!startsWith(github.ref, 'refs/tags/pkg/')"
+    if: needs.verify.outputs.run_linux == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ fromJSON(needs.verify.outputs.linux_matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -394,31 +534,40 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Cache bundled tool downloads & MyGo natives
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/plume-build-downloads
+            ~/.cache/mygo
+            ~/.cache/plume-mygo-patched
+          key: plume-build-linux-${{ matrix.arch }}-${{ hashFiles('go.sum', 'scripts/build/bundle_tools.py', 'scripts/build/mygo-*.patch') }}
+          restore-keys: |
+            plume-build-linux-${{ matrix.arch }}-
+
       - name: Install Linux desktop build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libasound2-dev pkg-config
-      - name: Build Linux bundle, plume-plugin CLI & generate Delta OTA
+            libgl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libasound2-dev pkg-config binutils xz-utils
+      - name: Build Linux bundle, slim .so, recompress DEB (xz -9) & generate Delta OTA
         env:
+          APP_VER: ${{ needs.verify.outputs.app_ver }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
           PLUME_UPDATER_PRIVATE_KEY: ${{ secrets.PLUME_UPDATER_PRIVATE_KEY || secrets.MYGO_UPDATER_PRIVATE_KEY }}
           PLUME_RELEASE_PLUGIN_KEYS_JSON: ${{ secrets.PLUME_RELEASE_PLUGIN_KEYS_JSON }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TARGET_OS="linux"
           TARGET_ARCH="${{ matrix.arch }}"
-          APP_VER="$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
-          RELEASE_TAG="v${APP_VER}"
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            RELEASE_TAG="${GITHUB_REF_NAME}"
-            APP_VER="${RELEASE_TAG#v}"
-          fi
           FEED_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update-${TARGET_OS}-${TARGET_ARCH}.json"
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
 
+          python3 scripts/build/optimize_assets.py
           mkdir -p dist-release
           CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_ARCH}" \
-            go build -ldflags="-s -w" -o "dist-release/plume-plugin-linux-${TARGET_ARCH}" ./internal/plugin/cli/plume-plugin
+            go build -trimpath -ldflags="-s -w" -o "dist-release/plume-plugin-linux-${TARGET_ARCH}" ./internal/plugin/cli/plume-plugin
           chmod +x "dist-release/plume-plugin-linux-${TARGET_ARCH}"
 
           OTA_PUBKEY=""
@@ -461,15 +610,18 @@ jobs:
 
           RES_ARCH_DIR="resources/linux-${TARGET_ARCH}"
           mkdir -p "$RES_ARCH_DIR"
-          python3 scripts/build/bundle_tools.py stage --platform "linux/${TARGET_ARCH}" \
-            --out "$RES_ARCH_DIR" --cli "dist-release/plume-plugin-linux-${TARGET_ARCH}"
+          python3 scripts/build/bundle_tools.py stage \
+            --platform "linux/${TARGET_ARCH}" \
+            --out "$RES_ARCH_DIR" \
+            --cli "dist-release/plume-plugin-linux-${TARGET_ARCH}" \
+            --cache "$HOME/.cache/plume-build-downloads"
           cleanup_linux_res() {
             rm -rf "$RES_ARCH_DIR"
           }
           trap cleanup_linux_res EXIT
 
           env -u MYGO_UPDATER_PRIVATE_KEY GOARCH="${TARGET_ARCH}" \
-            python3 scripts/build/mygo_locale.py go tool mygo build -platform "linux/${TARGET_ARCH}"
+            python3 scripts/build/mygo_locale.py go tool mygo build -version "${APP_VER}" -platform "linux/${TARGET_ARCH}"
 
           LINUX_OUT_DIR="build/linux-${TARGET_ARCH}"
           APP_BIN="$(find "$LINUX_OUT_DIR" -maxdepth 3 -type f \( -name 'Plume' -o -name 'plume' \) | head -n 1)"
@@ -485,11 +637,34 @@ jobs:
             cp -a "$APP_DIR/$entry" "$APP_STAGE_DIR/$entry"
           done < "$APP_DIR/.mygo-files"
           cp "$APP_DIR/.mygo-files" "$APP_STAGE_DIR/"
+
+          # 安全剥离嵌套共享库非导出符号（保留全部动态符号表供 purego/dlopen 调用）。
+          while IFS= read -r sofile; do
+            [ -n "$sofile" ] || continue
+            strip --strip-unneeded "$sofile" || true
+          done < <(find "$APP_STAGE_DIR" -maxdepth 3 -type f \( -name '*.so' -o -name '*.so.*' \) | sort)
+
           python3 scripts/build/bundle_tools.py verify --platform "linux/${TARGET_ARCH}" --out "$APP_DIR"
           python3 scripts/build/bundle_tools.py verify --platform "linux/${TARGET_ARCH}" --out "$APP_STAGE_DIR"
 
           shopt -s nullglob
-          for pkg in "${LINUX_OUT_DIR}"/*.tar.gz "${LINUX_OUT_DIR}"/*.AppImage "${LINUX_OUT_DIR}"/*.deb; do
+          # 用 xz -9 无损重压 .deb（相比 gzip 可再缩减 25%–30%），并同步替换其中已瘦身的 .so。
+          for deb in "${LINUX_OUT_DIR}"/*.deb; do
+            DEB_WORK="$(mktemp -d /tmp/plume-deb-repack.XXXXXX)"
+            dpkg-deb -R "$deb" "$DEB_WORK"
+            while IFS= read -r sofile; do
+              [ -n "$sofile" ] || continue
+              strip --strip-unneeded "$sofile" || true
+            done < <(find "$DEB_WORK" -type f \( -name '*.so' -o -name '*.so.*' \) | sort)
+            dpkg-deb --root-owner-group -Zxz -z9 -b "$DEB_WORK" "dist-release/$(basename "$deb")" >/dev/null
+            dpkg-deb --info "dist-release/$(basename "$deb")" >/dev/null
+            rm -rf "$DEB_WORK"
+          done
+          # 用最高 gzip -9 同步打包瘦身后的 .tar.gz（条目无冗余 ./ 前缀，与 install.sh 兼容），并保留 .AppImage / .rpm。
+          for tgz in "${LINUX_OUT_DIR}"/*.tar.gz; do
+            (cd "$APP_STAGE_DIR" && GZIP=-9 tar -czf "$OLDPWD/dist-release/$(basename "$tgz")" -- * .mygo-files)
+          done
+          for pkg in "${LINUX_OUT_DIR}"/*.AppImage "${LINUX_OUT_DIR}"/*.rpm; do
             cp "$pkg" dist-release/
           done
 
@@ -521,9 +696,15 @@ jobs:
           path: dist-release/*
 
   publish:
-    name: Generate SHA256SUMS & Publish GitHub Release
-    needs: [release-macos, release-windows, release-linux]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    name: Size Summary, SHA256SUMS & Publish Release
+    needs: [verify, release-macos, release-windows, release-linux]
+    if: >-
+      always()
+      && needs.verify.result == 'success'
+      && !contains(fromJSON('["failure","cancelled"]'), needs.release-macos.result)
+      && !contains(fromJSON('["failure","cancelled"]'), needs.release-windows.result)
+      && !contains(fromJSON('["failure","cancelled"]'), needs.release-linux.result)
+      && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -533,15 +714,45 @@ jobs:
         with:
           path: all-artifacts
           merge-multiple: true
-      - name: Compute SHA256SUMS
+      - name: Compute SHA256SUMS and write size summary
         run: |
           cd all-artifacts
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
-      - name: Create GitHub Release
+          {
+            echo "## Plume ${{ needs.verify.outputs.release_tag }} 各端产物体积明细"
+            echo ""
+            echo "| 文件 | 体积 (MiB) | 体积 (MB) | SHA-256 (前 12 位) |"
+            echo "| :--- | ---: | ---: | :--- |"
+            python3 - <<'PY'
+          import hashlib, os
+          for fn in sorted(os.listdir(".")):
+              if fn == "SHA256SUMS" or not os.path.isfile(fn):
+                  continue
+              sz = os.path.getsize(fn)
+              sha = hashlib.sha256(open(fn, "rb").read()).hexdigest()[:12]
+              print(f"| `{fn}` | {sz/1048576:.2f} MiB | {sz/1e6:.2f} MB | `{sha}` |")
+          PY
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload consolidated SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: all-artifacts/SHA256SUMS
+      - name: Create GitHub Release (tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: false
+          generate_release_notes: true
+          files: all-artifacts/*
+      - name: Create GitHub Pre-release (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.release_tag }}
+          name: Plume ${{ needs.verify.outputs.release_tag }} (Preview)
+          prerelease: true
           draft: false
           generate_release_notes: true
           files: all-artifacts/*

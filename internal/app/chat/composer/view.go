@@ -81,7 +81,7 @@ type view struct {
 	hasHandedOffStripForSession        func(string) bool
 	buildHandedOffStripForSession      func(locales.Messages, string, string)
 	hasDockedComposerPlan              func(*state.SessionView, string) bool
-	buildDockedComposerPlanLive        func(*state.SessionView)
+	buildDockedComposerPlanLive        func(*state.SessionView, func() bool)
 	hasOpenSessionTodos                func(*state.SessionView) bool
 	buildInlineTodoCardLive            func(*state.SessionView, func() float32, func() bool)
 }
@@ -175,8 +175,8 @@ func newView(a *state.App, h *Host) *view {
 		hasDockedComposerPlan: func(sv *state.SessionView, sid string) bool {
 			return cards.HasDockedComposerPlan(a, sv, sid)
 		},
-		buildDockedComposerPlanLive: func(sv *state.SessionView) {
-			cards.BuildDockedComposerPlanLive(a, host.Cards, sv)
+		buildDockedComposerPlanLive: func(sv *state.SessionView, suppressedFn func() bool) {
+			cards.BuildDockedComposerPlanLive(a, host.Cards, sv, suppressedFn)
 		},
 		hasOpenSessionTodos: func(sv *state.SessionView) bool {
 			return cards.HasOpenSessionTodos(a, sv)

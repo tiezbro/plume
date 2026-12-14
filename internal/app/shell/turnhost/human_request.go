@@ -1,4 +1,4 @@
-// human_request.go 编排 30 分钟非审批人工请求通道（ask_user / submit_plan）、新会话交接、计划开关与选择卡动作。
+// human_request.go 编排非审批人工请求通道（ask_user 默认 5 分钟、submit_plan 默认 30 分钟）、新会话交接、计划开关与选择卡动作。
 package turnhost
 
 import (
@@ -24,10 +24,13 @@ import (
 	"plume/internal/infra/locales"
 )
 
-// HumanRequestTimeout 为 ask_user 与 submit_plan 非审批通道的默认超时时间（30 分钟，测试可覆写）。
+// AskUserTimeout 为 ask_user 问答卡片的默认超时时间（5 分钟，测试可覆写）。
+var AskUserTimeout = workflow.DefaultAskUserTimeout
+
+// HumanRequestTimeout 为 submit_plan 等计划审核类非审批通道的默认超时时间（30 分钟，测试可覆写）。
 var HumanRequestTimeout = 30 * time.Minute
 
-// BuildHumanRequester 构造独立于权限审批的 30 分钟非审批人工请求入口，绕过权限模式、alwaysAllow 与审批钩子。
+// BuildHumanRequester 构造独立于权限审批的非审批人工请求入口（ask_user 5 分钟、submit_plan 30 分钟），绕过权限模式、alwaysAllow 与审批钩子。
 func BuildHumanRequester(a *state.App, h *Host, sessionID string) workflow.HumanRequester {
 	return func(ctx context.Context, req workflow.HumanRequest) (workflow.HumanResponse, error) {
 		if a == nil || !a.RT.HasDispatch() {
@@ -38,7 +41,12 @@ func BuildHumanRequester(a *state.App, h *Host, sessionID string) workflow.Human
 		}
 		respCh := make(chan workflow.HumanResponse, 1)
 		timeout := HumanRequestTimeout
-		if timeout <= 0 {
+		if req.Kind == workflow.HumanKindQuestion {
+			timeout = AskUserTimeout
+			if timeout <= 0 {
+				timeout = workflow.DefaultAskUserTimeout
+			}
+		} else if timeout <= 0 {
 			timeout = 30 * time.Minute
 		}
 		expiresAt := time.Now().Add(timeout)
@@ -68,6 +76,7 @@ func BuildHumanRequester(a *state.App, h *Host, sessionID string) workflow.Human
 				Req: agent.ApprovalRequest{ID: reqCopy.ID, CallID: reqCopy.CallID, SessionID: reqCopy.SessionID, Title: reqCopy.Title, ToolName: string(reqCopy.Kind)},
 			}
 			a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals, pa)
+			a.SyncHumanWaitMetrics(reqCopy.SessionID, time.Now())
 			if kind == statewf.RequestKindPlan && planPayload != nil {
 				a.AgentRuntime.Workflow.PlanReviews[reqCopy.ID] = &statewf.PlanReviewState{SessionID: reqCopy.SessionID, RequestID: reqCopy.ID}
 				mName, pID := "", ""
@@ -120,6 +129,7 @@ func removePendingHumanRequest(a *state.App, h *Host, id string) {
 			reqSID = pa.Req.SessionID
 			pa.SettleOnce.Do(func() { pa.Answering = true })
 			a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
+			a.SyncHumanWaitMetrics(reqSID, time.Now())
 			a.ClearCollapsedApprovalID(id)
 			if h != nil && h.CleanupRequestCard != nil {
 				h.CleanupRequestCard(id)
@@ -227,6 +237,7 @@ func settleHumanRequest(a *state.App, h *Host, id string, resp workflow.HumanRes
 			return
 		}
 		a.AgentRuntime.Approvals = append(a.AgentRuntime.Approvals[:i], a.AgentRuntime.Approvals[i+1:]...)
+		a.SyncHumanWaitMetrics(pa.Req.SessionID, time.Now())
 		a.ClearCollapsedApprovalID(id)
 		if h != nil && h.CleanupRequestCard != nil {
 			h.CleanupRequestCard(id)

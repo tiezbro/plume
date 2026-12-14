@@ -72,6 +72,11 @@ func (st *browserPanelState) closeTab(tabID string) {
 		return
 	}
 	delete(st.reloadingTabs, tabID)
+	if st.viewportMenuOpen || st.moreMenuOpen {
+		st.viewportMenuOpen = false
+		st.moreMenuOpen = false
+		st.bumpOverlay()
+	}
 	st.navigate("close_tab", tabID)
 }
 
@@ -225,6 +230,12 @@ func (st *browserPanelState) applyViewport(vp pluginapi.BrowserViewportSpec) {
 func (st *browserPanelState) toggleInspect(explicit string) {
 	if st.disposed || st.isLocked() {
 		return
+	}
+	// 元素检视与视口/更多浮层互斥，切换检视态前先收起已展开的工具栏浮层。
+	if st.viewportMenuOpen || st.moreMenuOpen {
+		st.viewportMenuOpen = false
+		st.moreMenuOpen = false
+		st.bumpOverlay()
 	}
 	params := map[string]string{}
 	if explicit != "" {
@@ -464,6 +475,11 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 		st.lastSyncedURL = ""
 		clear(st.reloadingTabs)
 		st.addrDraftSig.Set("")
+		if st.viewportMenuOpen || st.moreMenuOpen {
+			st.viewportMenuOpen = false
+			st.moreMenuOpen = false
+			st.bumpOverlay()
+		}
 		st.bumpInspect()
 		st.bumpPanel()
 	}

@@ -1,5 +1,5 @@
-// toolbar_suggest.go 实现浏览器空起始页搜索与书签芯片、地址栏书签/历史联想建议条，
-// 以及视口预设、自定义尺寸与页面缩放弹层。
+// toolbar_suggest.go 实现浏览器空起始页自适应搜索与书签芯片、地址栏书签/历史联想建议条，
+// 以及窄面板「更多」工具浮层与视口预设/缩放弹层。
 package browser
 
 import (
@@ -13,6 +13,7 @@ import (
 
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/action"
+	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/molecules/form"
 	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
@@ -42,76 +43,109 @@ func (st *browserPanelState) buildEmptyStartView() {
 		})
 	})
 
-	ui.Column().Key(st.kp+"-empty").Style(
-		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
-		s.Justify(s.Center), s.Align(s.Center), s.Padding(theme.Space24), s.Gap(theme.Space16),
-	).Children(func() {
-		ui.Icon(icons.Compass).Style(
-			s.Width(28), s.Height(28),
-			s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
-		)
-		ui.Text(panelLocFn(locales.Messages.BrowserEmptyTitle)).Style(
-			s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold),
-			s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-		)
-		ui.Text(panelLocFn(locales.Messages.BrowserEmptySubtitle)).Style(
-			s.FontSize(theme.FontCaption),
-			s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
-		)
-		ui.Row().Key(st.kp+"-empty-search").Style(s.Width(360), s.MaxWidth(420)).Children(func() {
-			_, _ = form.TextField(form.TextFieldSpec{
-				BoxKey:      st.kp + "-empty-box",
-				InputKey:    st.kp + "-empty-in",
-				Value:       st.addrDraftSig,
-				Label:       locales.BrowserAddressPlaceholder,
-				Placeholder: locales.BrowserAddressPlaceholder,
-				PrefixIcon:  icons.Search,
-				Height:      theme.HeightLG,
-				CardBg:      true,
-				AutoFocus:   autoFocus,
-				Ref:         st.emptyAddrEl,
-				OnChange: func(_ string) {
-					st.addrDirty = true
-					st.awaitingNavSync = false
-				},
-				OnTextKey: func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEnter {
-						st.consumePendingNewTab()
-						st.navigateFromOmnibox(st.addrDraftSig.Peek(), true)
-						return true
-					}
-					return false
-				},
-			})
-		})
-
-		type emptyBmKey struct {
-			draft string
-			rev   uint64
+	// 因为面板宽度可拖拽（窄至 260–280，宽可弹出独立窗）且高度受分窗压缩，
+	// 外层承载原生滚动并在矮面板（可用高 < 210）切换顶对齐紧凑布局 + 隐藏次要副标题，
+	// 保证即使收藏多条书签也不会把标题或搜索框双向裁切出视口。
+	emptyHost := ui.Column().Key(st.kp+"-empty-host").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	hostSize := emptyHost.Size()
+	availHFn := func() float32 {
+		if h := hostSize.Get().Height; h > 0 {
+			return h
 		}
-		ui.DynamicOn(func() emptyBmKey {
-			return emptyBmKey{draft: st.addrDraftSig.Get(), rev: st.bookmarkRev.Get()}
-		}, func(k emptyBmKey) {
-			bookmarks := panelMatchBookmarks(st.surfaceState.Settings, k.draft, 8)
-			if len(bookmarks) == 0 {
-				return
-			}
-			ui.Row().Key(st.kp+"-empty-bookmarks").Style(
-				s.MaxWidth(420), s.Wrap(true), s.Justify(s.Center), s.Gap(theme.Space6),
-			).Children(func() {
-				for i, bm := range bookmarks {
-					b := bm
-					action.Button(action.ButtonSpec{
-						Key:     st.kp + "-bm-chip-" + panelBookmarkKey(b, i),
-						Label:   func() string { return panelFirstNonEmpty(b.Title, b.URL) },
-						Icon:    icons.Globe,
-						Tone:    action.ToneOutline,
-						Size:    action.SizeXS,
-						OnClick: func() { st.navigateFromOmnibox(b.URL, true) },
+		return max(float32(0), panelReadFloat(st.view.Height)-72)
+	}
+	shortMemo := ui.NewMemo(func() bool {
+		h := availHFn()
+		return h > 0 && h < 210
+	})
+	emptyHost.Children(func() {
+		layout.NativeScroll(
+			st.kp+"-empty-scroll",
+			nil,
+			layout.NativeScrollOptions{Grow: true, DisableBounce: true},
+			func() {
+				ui.Column().Key(st.kp+"-empty").Style(
+					s.Width(s.Fill), s.Align(s.Center),
+					s.MinHeight(func() s.Length { return s.Px(availHFn()) }),
+					s.Dynamic(func() s.Attr {
+						if shortMemo.Get() {
+							return s.Of(s.Justify(s.Start), s.Padding(theme.Space10, theme.Space16), s.Gap(theme.Space8))
+						}
+						return s.Of(s.Justify(s.Center), s.Padding(theme.Space16), s.Gap(theme.Space12))
+					}),
+				).Children(func() {
+					ui.Icon(icons.Compass).Style(
+						s.Width(24), s.Height(24),
+						s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })),
+					)
+					ui.Text(panelLocFn(locales.Messages.BrowserEmptyTitle)).Style(
+						s.FontSize(theme.FontH2), s.FontWeight(theme.WeightSemibold),
+						s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
+					)
+					ui.Show(func() bool { return !shortMemo.Get() }, func() {
+						ui.Text(panelLocFn(locales.Messages.BrowserEmptySubtitle)).Style(
+							s.FontSize(theme.FontCaption),
+							s.TextColor(panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })),
+							s.TextAlign(s.Center), s.MaxWidth(400),
+						)
 					})
-				}
-			})
-		})
+					ui.Row().Key(st.kp+"-empty-search").Style(s.Width(s.Fill), s.MaxWidth(400), s.MinWidth(0)).Children(func() {
+						_, _ = form.TextField(form.TextFieldSpec{
+							BoxKey:      st.kp + "-empty-box",
+							InputKey:    st.kp + "-empty-in",
+							Value:       st.addrDraftSig,
+							Label:       locales.BrowserAddressPlaceholder,
+							Placeholder: locales.BrowserAddressPlaceholder,
+							PrefixIcon:  icons.Search,
+							Height:      theme.HeightLG,
+							CardBg:      true,
+							AutoFocus:   autoFocus,
+							Ref:         st.emptyAddrEl,
+							OnChange: func(_ string) {
+								st.addrDirty = true
+								st.awaitingNavSync = false
+							},
+							OnTextKey: func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEnter {
+									st.consumePendingNewTab()
+									st.navigateFromOmnibox(st.addrDraftSig.Peek(), true)
+									return true
+								}
+								return false
+							},
+						})
+					})
+
+					type emptyBmKey struct {
+						draft string
+						rev   uint64
+					}
+					ui.DynamicOn(func() emptyBmKey {
+						return emptyBmKey{draft: st.addrDraftSig.Get(), rev: st.bookmarkRev.Get()}
+					}, func(k emptyBmKey) {
+						bookmarks := panelMatchBookmarks(st.surfaceState.Settings, k.draft, 8)
+						if len(bookmarks) == 0 {
+							return
+						}
+						ui.Row().Key(st.kp+"-empty-bookmarks").Style(
+							s.MaxWidth(400), s.Wrap(true), s.Justify(s.Center), s.Gap(theme.Space6),
+						).Children(func() {
+							for i, bm := range bookmarks {
+								b := bm
+								action.Button(action.ButtonSpec{
+									Key:     st.kp + "-bm-chip-" + panelBookmarkKey(b, i),
+									Label:   func() string { return panelFirstNonEmpty(b.Title, b.URL) },
+									Icon:    icons.Globe,
+									Tone:    action.ToneOutline,
+									Size:    action.SizeXS,
+									OnClick: func() { st.navigateFromOmnibox(b.URL, true) },
+								})
+							}
+						})
+					})
+				})
+			},
+		)
 	})
 }
 
@@ -183,20 +217,97 @@ func (st *browserPanelState) buildAddressSuggestRow(stateMemo *ui.Memo[*browserP
 	})
 }
 
-func (st *browserPanelState) buildViewportPopover(stateMemo *ui.Memo[*browserPanelSnap]) {
+func (st *browserPanelState) buildMoreToolsPopover(
+	stateMemo *ui.Memo[*browserPanelSnap],
+	inspectActiveMemo *ui.Memo[bool],
+) {
+	// 因为原生视图架构已移除旧壳 PanelConsumesEscape，此处保持 HandleEscape=false，
+	// 交由 overlay.Popover 默认注册 OverlayShortcut(KeyEscape) 消费 Esc 并与 OnPressOutside 共享 closeOnce。
+	overlay.Popover(overlay.PopoverSpec{
+		Key:       st.kp + "-more-popover",
+		Anchor:    st.moreAnchor,
+		Placement: overlay.PlacementBottom,
+		Align:     overlay.AlignEnd,
+		Width:     204,
+		Label:     locales.CommonMore,
+		OnClose: func() {
+			st.moreMenuOpen = false
+			st.bumpOverlay()
+		},
+		Body: func(_ ui.Element) {
+			curM := panelLocNow()
+			snap := stateMemo.Peek()
+			overlay.MenuItem(overlay.MenuItemSpec{
+				Key:   st.kp + "-more-vp",
+				Title: curM.BrowserViewportLabel(),
+				Icon:  icons.Monitor,
+				OnClick: func() {
+					st.moreMenuOpen = false
+					st.viewportMenuOpen = true
+					st.syncCustomViewportDraft(stateMemo.Peek().curVP)
+					st.bumpOverlay()
+				},
+			})
+			overlay.MenuItem(overlay.MenuItemSpec{
+				Key:      st.kp + "-more-inspect",
+				Title:    curM.BrowserInspect(),
+				Icon:     icons.Telescope,
+				Selected: inspectActiveMemo.Get,
+				OnClick: func() {
+					st.moreMenuOpen = false
+					st.bumpOverlay()
+					st.toggleInspect("")
+				},
+			})
+			overlay.MenuItem(overlay.MenuItemSpec{
+				Key:   st.kp + "-more-devtools",
+				Title: curM.BrowserDevTools(),
+				Icon:  icons.Code2,
+				OnClick: func() {
+					st.moreMenuOpen = false
+					st.bumpOverlay()
+					if !stateMemo.Peek().agentLock.Locked {
+						st.sendAction("open_devtools", "", "", nil, false, nil)
+					}
+				},
+			})
+			overlay.MenuSeparator()
+			overlay.MenuItem(overlay.MenuItemSpec{
+				Key:      st.kp + "-more-ext-open",
+				Title:    curM.BrowserOpenExternal(),
+				Icon:     icons.ExternalLink,
+				Disabled: snap.curURL == "",
+				OnClick: func() {
+					st.moreMenuOpen = false
+					st.bumpOverlay()
+					st.openExternal()
+				},
+			})
+		},
+	})
+}
+
+func (st *browserPanelState) buildViewportPopover(
+	compactMemo *ui.Memo[bool],
+	stateMemo *ui.Memo[*browserPanelSnap],
+) {
 	r := st.r
 	ink := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	inkMuted := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
 	inkFaint := panelColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
+	anchor := st.viewportAnchor
+	if compactMemo != nil && compactMemo.Peek() && st.moreAnchor.Valid() {
+		anchor = st.moreAnchor
+	}
 
+	// 同上：保持 HandleEscape=false，交由 overlay.Popover 默认注册 OverlayShortcut(KeyEscape) 消费 Esc。
 	overlay.Popover(overlay.PopoverSpec{
-		Key:          st.kp + "-vp-popover",
-		Anchor:       st.viewportAnchor,
-		Placement:    overlay.PlacementBottom,
-		Align:        overlay.AlignEnd,
-		Width:        244,
-		HandleEscape: true,
-		Label:        locales.BrowserViewportLabel,
+		Key:       st.kp + "-vp-popover",
+		Anchor:    anchor,
+		Placement: overlay.PlacementBottom,
+		Align:     overlay.AlignEnd,
+		Width:     244,
+		Label:     locales.BrowserViewportLabel,
 		OnClose: func() {
 			st.viewportMenuOpen = false
 			st.bumpOverlay()

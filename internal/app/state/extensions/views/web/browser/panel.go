@@ -55,6 +55,8 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 	}
 	ui.OnCleanup(func() {
 		st.disposed = true
+		st.viewportMenuOpen = false
+		st.moreMenuOpen = false
 		if unsub != nil {
 			unsub()
 		}
@@ -124,12 +126,12 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		ui.Shortcut(mod, ui.KeyT, onNewTabShortcut)
 	}
 
-	// 元素检视激活且视口弹层未打开时，由 ui.Show 门控的 Esc 快捷键负责退出检视模式。
+	// 元素检视激活且视口/更多弹层未打开时，由 ui.Show 门控的 Esc 快捷键负责退出检视模式。
 	inspectEscMemo := ui.NewMemo(func() bool {
 		_ = st.inspectRev.Get()
 		_ = st.overlayRev.Get()
 		locked := stateMemo.Get().agentLock.Locked
-		return !locked && !st.viewportMenuOpen && st.surfaceState.InspectActive && panelReadShown(v)
+		return !locked && !st.viewportMenuOpen && !st.moreMenuOpen && st.surfaceState.InspectActive && panelReadShown(v)
 	})
 	ui.Show(inspectEscMemo.Get, func() {
 		ui.Shortcut(0, ui.KeyEscape, func() {

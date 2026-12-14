@@ -140,7 +140,12 @@ slim_single_app() {
 		codesign --remove-signature "$tmp_dylib" >/dev/null 2>&1 || true
 		local unsigned_orig_sz
 		unsigned_orig_sz="$(stat -f '%z' "$tmp_dylib")"
-		strip -x "$tmp_dylib"
+		if ! strip -x "$tmp_dylib" 2>/dev/null; then
+			# Zig 等非 Apple 链接器产出的 Mach-O（如 libghostty-vt.dylib）可能因 __LINKEDIT 尾隙被新版 cctools strip 拒绝，保留原样由后续重签与 dlopen 校验兜底。
+			echo "  [strip -x] 跳过不兼容布局 $(basename "$dylib")（保留原样）"
+			rm -f "$tmp_dylib"
+			continue
+		fi
 		local new_sz
 		new_sz="$(stat -f '%z' "$tmp_dylib")"
 		if [ "$new_sz" -lt "$unsigned_orig_sz" ]; then

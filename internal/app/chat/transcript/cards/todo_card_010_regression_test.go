@@ -66,7 +66,7 @@ func TestRequirement010PlanDoneAutoHidesZeroDockHeightAndNoRightPanelLink(t *tes
 				BuildTranscriptTodoCard(a, host, view)
 				ui.Spacer()
 				ui.Column().Key("mock-composer-dock").Ref(&dockEl).Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					BuildDockedComposerPlanLive(a, host, view)
+					BuildDockedComposerPlanLive(a, host, view, nil)
 					ui.Box().Key("mock-composer-box").Style(s.Width(s.Fill), s.Height(composerBaseH), s.Background(p.Float))
 				})
 			})

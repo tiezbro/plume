@@ -1,4 +1,4 @@
-// chat_tools_ask.go 渲染 ask_user 30 分钟非审批单选/多选问答卡（紧凑无分隔线浮卡、数字键帽/多选勾选、无缝自定义行与 1–9/0/Esc/Enter 快捷键）。
+// chat_tools_ask.go 渲染 ask_user 默认 5 分钟非审批单选/多选问答卡（紧凑无分隔线浮卡、数字键帽/多选勾选、无缝自定义行与 1–9/0/Esc/Enter 快捷键）。
 package tools
 
 import (
@@ -109,9 +109,20 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 				ui.Box().Style(s.Width(s.Fill), s.Padding(2, 16, 4, 16)).Children(func() { buildAskActionURLRow(cp, a, pa) })
 			}
 			if len(ap.Options) > 0 {
-				layout.NativeScroll(paneScopedKey(cp, "ask-scroll-"+reqID), st.scroll, layout.NativeScrollOptions{
-					MaxHeight: 240, GuardNested: true, TopInset: 2,
+				winSize := c.Size()
+				var dockSig *ui.Signal[float32]
+				if cp != nil {
+					dockSig = cp.EnsureComposerDockH()
+				}
+				maxScrollLen := func() s.Length {
+					return s.Px(clampFloatingCardScrollMaxH(winSize.Get().Height, dockSig, 240, ap.AllowCustomInput))
+				}
+				scrollWrap := layout.NativeScroll(paneScopedKey(cp, "ask-scroll-"+reqID), st.scroll, layout.NativeScrollOptions{
+					FitContent: true, GuardNested: true, TopInset: 2,
 					BottomInset: func() float32 { return 2 },
+					OnScrollElement: func(sc ui.Element) {
+						sc.Style(s.MaxHeight(maxScrollLen))
+					},
 				}, func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(2, 8), s.Gap(2)).Children(func() {
 						for idx, opt := range ap.Options {
@@ -119,6 +130,7 @@ func (a *view) buildAskUserCardFor(cp *state.ChatPane, pa *state.PendingApproval
 						}
 					})
 				})
+				scrollWrap.Style(s.MaxHeight(maxScrollLen))
 			}
 			if ap.AllowCustomInput {
 				a.buildAskCustomRow(cp, reqID, len(ap.Options), isMulti, st, pal, submitAnswer)
@@ -417,6 +429,50 @@ func (a *view) buildAskCustomRow(cp *state.ChatPane, reqID string, optCount int,
 	})
 }
 
+func askCardDefaultOptionLabel(ap *statewf.AskUserPayload) string {
+	if ap == nil {
+		return ""
+	}
+	if ap.DefaultOptionIndex != nil {
+		idx := *ap.DefaultOptionIndex
+		if idx >= 0 && idx < len(ap.Options) {
+			return strings.TrimSpace(ap.Options[idx].Label)
+		}
+	}
+	for _, opt := range ap.Options {
+		if opt.Recommended {
+			if lbl := strings.TrimSpace(opt.Label); lbl != "" {
+				return lbl
+			}
+		}
+	}
+	return ""
+}
+
+// clampFloatingCardScrollMaxH 根据窗口高度与底部输入停靠区动态计算悬浮审批/问答卡滚动区上限，
+// 防止较矮窗口下卡片顶部标题、倒计时与关闭按钮被顶出顶栏之外。
+func clampFloatingCardScrollMaxH(winH float32, dockSig *ui.Signal[float32], ceiling float32, hasCustomRow bool) float32 {
+	if winH <= 0 {
+		return ceiling
+	}
+	dockH := float32(116)
+	if dockSig != nil {
+		if measured := dockSig.Get(); measured > 0.5 {
+			dockH = measured
+		}
+	}
+	// 预留顶栏（~44px）+ 卡片标题/底栏与安全边距；含自定义输入行时额外留出 42px。
+	reserve := float32(210)
+	if hasCustomRow {
+		reserve += 42
+	}
+	avail := winH - dockH - reserve
+	if avail >= ceiling {
+		return ceiling
+	}
+	return max(float32(84), avail)
+}
+
 func (a *view) buildAskFooter(
 	cp *state.ChatPane,
 	reqID string,
@@ -428,14 +484,17 @@ func (a *view) buildAskFooter(
 	submitAnswer func(),
 ) {
 	ui.Row().Style(s.Width(s.Fill), s.Padding(2, 12, 9, 16), s.Gap(8), s.Align(s.Center)).Children(func() {
+		footerHintStyle := s.Of(
+			s.FontSize(theme.FontLabel), s.LineHeight(1.35),
+			s.TextColor(palFaint(pal)), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
+		)
 		if ap.AllowSkip && ap.DefaultOptionIndex != nil && *ap.DefaultOptionIndex >= 0 && *ap.DefaultOptionIndex < len(ap.Options) {
 			defLbl := ap.Options[*ap.DefaultOptionIndex].Label
-			ui.Text(func() string { return locales.AskUserSkipWithDefault(defLbl) }).Style(
-				s.FontSize(theme.FontLabel), s.LineHeight(1.35),
-				s.TextColor(palFaint(pal)), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-			)
+			ui.Text(func() string { return locales.AskUserSkipWithDefault(defLbl) }).Style(footerHintStyle)
+		} else if defLbl := askCardDefaultOptionLabel(ap); defLbl != "" {
+			ui.Text(func() string { return locales.AskUserTimeoutDefault(defLbl) }).Style(footerHintStyle)
 		} else {
-			ui.Spacer()
+			ui.Text(locales.AskUserTimeoutAuto).Style(footerHintStyle)
 		}
 		if ap.AllowSkip {
 			action.Button(action.ButtonSpec{Key: paneScopedKey(cp, "ask-skip-"+reqID),

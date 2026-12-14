@@ -1,5 +1,5 @@
 // toolbar.go 实现内置浏览器常驻顶部工具栏：前进/后退/刷新停止、受保焦保护的地址与书签联想输入框、
-// 收藏星标、视口缩放弹层入口、元素检视开关、DevTools 与外部浏览器打开（零重建、Tooltip 身份稳定）。
+// 收藏星标、窄面板「更多」收纳入口，以及宽面板视口缩放/元素检视/DevTools/外部浏览器打开（零重建、Tooltip 身份稳定）。
 package browser
 
 import (
@@ -13,6 +13,9 @@ import (
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
+
+// browserToolbarCompactThreshold 低于该宽度的窄面板自动收纳次级开发按钮到「更多」菜单，避免工具栏裁切。
+const browserToolbarCompactThreshold float32 = 380
 
 func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap]) {
 	r := st.r
@@ -60,7 +63,7 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 		return st.surfaceState.InspectActive && !lockedMemo.Get()
 	})
 
-	// Agent 进入独占锁定态时同步当前操作页 URL 并收起冲突的视口弹层。
+	// Agent 进入独占锁定态时同步当前操作页 URL 并收起冲突的视口/更多/元素检视浮层。
 	firstLockSync := true
 	ui.Watch(func() string {
 		snap := stateMemo.Get()
@@ -84,8 +87,9 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 		if !stateMemo.Peek().agentLock.Locked {
 			return
 		}
-		if st.viewportMenuOpen {
+		if st.viewportMenuOpen || st.moreMenuOpen {
 			st.viewportMenuOpen = false
+			st.moreMenuOpen = false
 			st.bumpOverlay()
 		}
 		if st.surfaceState.InspectActive || st.surfaceState.Inspect != nil {
@@ -96,13 +100,38 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 		}
 	})
 
-	ui.Row().Key(st.kp+"-toolbar").Style(
+	tb := ui.Row().Key(st.kp+"-toolbar").Style(
 		s.Width(s.Fill), s.Height(40), s.NoShrink(true),
 		s.Padding(0, theme.Space8), s.Gap(theme.Space4), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.BorderColor(cur.LineSoft), s.Background(cur.Shell))
 		}),
-	).Children(func() {
+	)
+	tbSize := tb.Size()
+	compactMemo := ui.NewMemo(func() bool {
+		w := tbSize.Get().Width
+		if w <= 0 {
+			w = panelReadFloat(st.view.Width)
+		}
+		return w > 0 && w < browserToolbarCompactThreshold
+	})
+	moreOpenMemo := ui.NewMemo(func() bool {
+		_ = st.overlayRev.Get()
+		return st.moreMenuOpen && compactMemo.Get() && stateMemo.Get().activeTab != nil && !lockedMemo.Get()
+	})
+	// 面板从窄栏拉宽时自动清零「更多」开关，避免再次拉窄时残留旧态意外弹出。
+	firstCompactSync := true
+	ui.Watch(compactMemo.Get, func(compact, _ bool) {
+		if firstCompactSync {
+			firstCompactSync = false
+			return
+		}
+		if !compact && st.moreMenuOpen {
+			st.moreMenuOpen = false
+			st.bumpOverlay()
+		}
+	})
+	tb.Children(func() {
 		action.IconButton(action.IconSpec{
 			Key:        st.kp + "-back",
 			Icon:       icons.ArrowLeft,
@@ -140,8 +169,17 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 			func() { st.navigate("reload", "") },
 		)
 
-		// 地址栏仅随 Agent 锁定态切换禁用态，脱离 panelRev/bookmarkRev，确保网页加载、标题或书签变化绝不重建或抢焦。
-		ui.Row().Key(st.kp+"-addr-wrap").Style(s.Grow(1), s.MinWidth(120), s.Align(s.Center)).Children(func() {
+		// 地址栏仅随 Agent 锁定态切换禁用态，脱离 panelRev/bookmarkRev，确保网页加载、标题或书签变化绝不重建或抢焦；
+		// 窄面板自动收窄最小宽度避免挤压右侧操作。
+		ui.Row().Key(st.kp+"-addr-wrap").Style(
+			s.Grow(1), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				if compactMemo.Get() {
+					return s.MinWidth(56)
+				}
+				return s.MinWidth(120)
+			}),
+		).Children(func() {
 			ui.DynamicOn(lockedMemo.Get, func(locked bool) {
 				_, _ = form.TextField(form.TextFieldSpec{
 					BoxKey:      st.kp + "-addr-box",
@@ -197,75 +235,101 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 			func() { st.toggleBookmark() },
 		)
 
-		action.IconButton(action.IconSpec{
-			Key:        st.kp + "-vp-btn",
-			Icon:       icons.Monitor,
-			Label:      panelLocFn(locales.Messages.BrowserViewportLabel),
-			Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserViewportLabel()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Ref:        &st.viewportAnchor,
-			Active:     vpOpenMemo.Get,
-			Disabled:   navDisabledFn,
-			OnClick: func() {
-				snap := stateMemo.Peek()
-				if snap.agentLock.Locked {
-					return
-				}
-				st.viewportMenuOpen = !st.viewportMenuOpen
-				if st.viewportMenuOpen {
-					st.syncCustomViewportDraft(snap.curVP)
-				}
-				st.bumpOverlay()
-			},
-		})
-		action.IconButton(action.IconSpec{
-			Key:        st.kp + "-inspect-btn",
-			Icon:       icons.Telescope,
-			Label:      panelLocFn(locales.Messages.BrowserInspect),
-			Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserInspect()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Active:     inspectActiveMemo.Get,
-			Disabled:   navDisabledFn,
-			OnClick: func() {
-				st.toggleInspect("")
-			},
-		})
-		action.IconButton(action.IconSpec{
-			Key:        st.kp + "-devtools",
-			Icon:       icons.Code2,
-			Label:      panelLocFn(locales.Messages.BrowserDevTools),
-			Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserDevTools()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Disabled:   navDisabledFn,
-			OnClick: func() {
-				if stateMemo.Peek().agentLock.Locked {
-					return
-				}
-				st.sendAction("open_devtools", "", "", nil, false, nil)
-			},
-		})
-		action.IconButton(action.IconSpec{
-			Key:        st.kp + "-ext-open",
-			Icon:       icons.ExternalLink,
-			Label:      panelLocFn(locales.Messages.BrowserOpenExternal),
-			Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserOpenExternal()) },
-			Size:       theme.HeightSM,
-			IconSize:   13.5,
-			ShrinkZero: true,
-			Disabled:   urlActionDisabledFn,
-			OnClick: func() {
-				st.openExternal()
-			},
+		// 窄面板收纳 4 个次级开发工具进「更多」浮层，宽面板保持直接展开。
+		ui.Show(compactMemo.Get, func() {
+			action.IconButton(action.IconSpec{
+				Key:        st.kp + "-more-btn",
+				Icon:       icons.MoreHorizontal,
+				Label:      panelLocFn(locales.Messages.CommonMore),
+				Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.CommonMore()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Ref:        &st.moreAnchor,
+				Active:     func() bool { return moreOpenMemo.Get() || vpOpenMemo.Get() || inspectActiveMemo.Get() },
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if stateMemo.Peek().agentLock.Locked {
+						return
+					}
+					st.viewportMenuOpen = false
+					st.moreMenuOpen = !st.moreMenuOpen
+					st.bumpOverlay()
+				},
+			})
+		}, func() {
+			action.IconButton(action.IconSpec{
+				Key:        st.kp + "-vp-btn",
+				Icon:       icons.Monitor,
+				Label:      panelLocFn(locales.Messages.BrowserViewportLabel),
+				Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserViewportLabel()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Ref:        &st.viewportAnchor,
+				Active:     vpOpenMemo.Get,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					snap := stateMemo.Peek()
+					if snap.agentLock.Locked {
+						return
+					}
+					st.moreMenuOpen = false
+					st.viewportMenuOpen = !st.viewportMenuOpen
+					if st.viewportMenuOpen {
+						st.syncCustomViewportDraft(snap.curVP)
+					}
+					st.bumpOverlay()
+				},
+			})
+			action.IconButton(action.IconSpec{
+				Key:        st.kp + "-inspect-btn",
+				Icon:       icons.Telescope,
+				Label:      panelLocFn(locales.Messages.BrowserInspect),
+				Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserInspect()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Active:     inspectActiveMemo.Get,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					st.toggleInspect("")
+				},
+			})
+			action.IconButton(action.IconSpec{
+				Key:        st.kp + "-devtools",
+				Icon:       icons.Code2,
+				Label:      panelLocFn(locales.Messages.BrowserDevTools),
+				Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserDevTools()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Disabled:   navDisabledFn,
+				OnClick: func() {
+					if stateMemo.Peek().agentLock.Locked {
+						return
+					}
+					st.sendAction("open_devtools", "", "", nil, false, nil)
+				},
+			})
+			action.IconButton(action.IconSpec{
+				Key:        st.kp + "-ext-open",
+				Icon:       icons.ExternalLink,
+				Label:      panelLocFn(locales.Messages.BrowserOpenExternal),
+				Tooltip:    func() string { return panelLockAwareTip(lockedMemo.Get(), locales.BrowserOpenExternal()) },
+				Size:       theme.HeightSM,
+				IconSize:   13.5,
+				ShrinkZero: true,
+				Disabled:   urlActionDisabledFn,
+				OnClick: func() {
+					st.openExternal()
+				},
+			})
 		})
 	})
 
-	ui.Show(vpOpenMemo.Get, func() { st.buildViewportPopover(stateMemo) })
+	ui.Show(moreOpenMemo.Get, func() { st.buildMoreToolsPopover(stateMemo, inspectActiveMemo) })
+	ui.Show(vpOpenMemo.Get, func() { st.buildViewportPopover(compactMemo, stateMemo) })
 	st.buildAddressSuggestRow(stateMemo)
 }
 

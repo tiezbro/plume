@@ -59,6 +59,7 @@ type browserPanelState struct {
 	addrEl         *ui.Element
 	emptyAddrEl    *ui.Element
 	viewportAnchor ui.Element
+	moreAnchor     ui.Element
 
 	// 地址栏草稿与新建标签焦点状态（主线程独占）。
 	addrFocused     bool
@@ -70,6 +71,7 @@ type browserPanelState struct {
 
 	// 浮层、检视、休眠唤醒与后端快照状态（主线程独占）。
 	viewportMenuOpen bool
+	moreMenuOpen     bool
 	crashed          bool
 	lastErr          string
 	mountSeq         uint64
@@ -502,11 +504,12 @@ func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateRe
 	}
 
 	curLocked := st.isLocked()
-	// 刚进入 Agent 锁定时强制把地址栏对齐为当前页，收起冲突的视口浮层并退出元素检视模式。
+	// 刚进入 Agent 锁定时强制把地址栏对齐为当前页，收起冲突的视口/更多浮层并退出元素检视模式。
 	if !prevLocked && curLocked {
 		st.syncAddrFromState(true)
-		if st.viewportMenuOpen {
+		if st.viewportMenuOpen || st.moreMenuOpen {
 			st.viewportMenuOpen = false
+			st.moreMenuOpen = false
 			st.bumpOverlay()
 		}
 		if st.surfaceState.InspectActive || st.surfaceState.Inspect != nil {
@@ -517,6 +520,11 @@ func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateRe
 		}
 	} else {
 		st.syncAddrFromState(false)
+	}
+	if active == nil && (st.viewportMenuOpen || st.moreMenuOpen) {
+		st.viewportMenuOpen = false
+		st.moreMenuOpen = false
+		st.bumpOverlay()
 	}
 
 	if !panelSettingsBookmarksEqual(prevSettings, next.Settings) {

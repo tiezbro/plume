@@ -175,6 +175,13 @@ func panelPeekShown(v pluginsurface.View) bool {
 	return ui.Untrack(v.Shown.Get)
 }
 
+func panelReadFloat(r ui.Reader[float32]) float32 {
+	if r == nil {
+		return 0
+	}
+	return r.Get()
+}
+
 func panelPeekFloat(r ui.Reader[float32]) int {
 	if r == nil {
 		return 0
