@@ -15,7 +15,11 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	deskweb "plume/internal/app/desktop/bridge/web"
+	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/shell/turnhost/sessionops"
+	"plume/internal/core/commands"
+	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	webpreview "plume/internal/plugin/builtin/web/preview"
 	"plume/internal/plugin/runtime/capext"
 )
@@ -100,11 +104,13 @@ func mapWebHostErr(err error) error {
 		errors.Is(err, deskweb.ErrSendUntrusted), errors.Is(err, deskweb.ErrSendReadOnly),
 		errors.Is(err, deskweb.ErrFDARequired), errors.Is(err, deskweb.ErrKeychainUnavailable):
 		return fmt.Errorf("%w: %v", capext.ErrWebPermissionDenied, err)
+	case errors.Is(err, deskweb.ErrSnapshotTooTall):
+		return fmt.Errorf("%w: %s", capext.ErrWebInvalidArgument, locales.In(locales.ActiveLocale()).PreviewWebCopyTooTall())
 	case errors.Is(err, deskweb.ErrInvalidSnapshotID), errors.Is(err, deskweb.ErrInvalidSource),
 		errors.Is(err, deskweb.ErrLocalHTMLRejected), errors.Is(err, deskweb.ErrStateTooLarge),
 		errors.Is(err, deskweb.ErrInvalidStateJSON), errors.Is(err, deskweb.ErrTweakLimitExceeded),
 		errors.Is(err, deskweb.ErrSendTooLong), errors.Is(err, deskweb.ErrPublishUnchecked),
-		errors.Is(err, deskweb.ErrSnapshotTooTall), errors.Is(err, deskweb.ErrSnapshotTooLarge),
+		errors.Is(err, deskweb.ErrSnapshotTooLarge),
 		errors.Is(err, deskweb.ErrEmptyTarget), errors.Is(err, deskweb.ErrInvalidLocalHTML),
 		errors.Is(err, deskweb.ErrTabLimitReached):
 		return fmt.Errorf("%w: %v", capext.ErrWebInvalidArgument, err)
@@ -144,7 +150,8 @@ func (h *capextWebHost) PreviewCreate(ctx context.Context, lease capext.WebLease
 	if err != nil {
 		return pluginapi.WebPreviewCreateResponse{}, mapWebHostErr(err)
 	}
-	resp := pluginapi.WebPreviewCreateResponse{Artifact: toAPIPreviewArtifact(snap), OK: true}
+	ro := h.app != nil && h.app.isWebSessionReadOnly(snap.SessionID)
+	resp := pluginapi.WebPreviewCreateResponse{Artifact: toAPIPreviewArtifactWithHost(svc, snap, ro), OK: true}
 	if checkRes != nil {
 		resp.OK = checkRes.OK()
 		resp.Exceptions = append([]string(nil), checkRes.Exceptions...)
@@ -173,7 +180,8 @@ func (h *capextWebHost) PreviewGet(_ context.Context, _ capext.WebLease, req plu
 	if !ok {
 		return pluginapi.PreviewArtifactView{}, capext.ErrWebNotFound
 	}
-	return toAPIPreviewArtifact(snap), nil
+	ro := h.app != nil && h.app.isWebSessionReadOnly(snap.SessionID)
+	return toAPIPreviewArtifactWithHost(svc, snap, ro), nil
 }
 
 func (h *capextWebHost) PreviewList(_ context.Context, _ capext.WebLease, req pluginapi.WebPreviewListRequest) (pluginapi.WebPreviewListResponse, error) {
@@ -181,7 +189,9 @@ func (h *capextWebHost) PreviewList(_ context.Context, _ capext.WebLease, req pl
 	if svc == nil {
 		return pluginapi.WebPreviewListResponse{}, capext.ErrWebHostClosed
 	}
-	all := svc.PreviewStore().ListForSession(h.activeSessionID(req.SessionID))
+	sid := h.activeSessionID(req.SessionID)
+	ro := h.app != nil && h.app.isWebSessionReadOnly(sid)
+	all := svc.PreviewStore().ListForSession(sid)
 	total := len(all)
 	offset := min(max(0, req.Offset), total)
 	limit := req.Limit
@@ -191,12 +201,12 @@ func (h *capextWebHost) PreviewList(_ context.Context, _ capext.WebLease, req pl
 	end := min(offset+limit, total)
 	items := make([]pluginapi.PreviewArtifactView, 0, end-offset)
 	for _, snap := range all[offset:end] {
-		items = append(items, toAPIPreviewArtifact(snap))
+		items = append(items, toAPIPreviewArtifactWithHost(svc, snap, ro))
 	}
-	return pluginapi.WebPreviewListResponse{Items: items, Total: total, Offset: offset, Limit: limit, HasMore: end < total}, nil
+	return pluginapi.WebPreviewListResponse{Items: items, Total: total, Offset: offset, Limit: limit, HasMore: end < total, ReadOnly: ro}, nil
 }
 
-func (h *capextWebHost) PreviewSetTweaks(_ context.Context, _ capext.WebLease, req pluginapi.WebPreviewSetTweaksRequest) (pluginapi.PreviewArtifactView, error) {
+func (h *capextWebHost) PreviewSetTweaks(ctx context.Context, _ capext.WebLease, req pluginapi.WebPreviewSetTweaksRequest) (pluginapi.PreviewArtifactView, error) {
 	svc := h.service()
 	if svc == nil {
 		return pluginapi.PreviewArtifactView{}, capext.ErrWebHostClosed
@@ -218,10 +228,9 @@ func (h *capextWebHost) PreviewSetTweaks(_ context.Context, _ capext.WebLease, r
 		for _, g := range snap.Tweak.Groups {
 			for _, ctrl := range g.Controls {
 				defaults[ctrl.Key] = ctrl.Value
-				svc.PreviewHost().UpdateTweakValue(req.SnapshotID, ctrl.Key, ctrl.Value)
 			}
 		}
-		svc.PreviewHost().ApplyTweaksToLiveWebView(req.SnapshotID, defaults)
+		svc.PreviewHost().ResetTweaks(req.SnapshotID, defaults)
 	}
 	if len(req.Values) > 0 {
 		var merged map[string]any
@@ -237,7 +246,14 @@ func (h *capextWebHost) PreviewSetTweaks(_ context.Context, _ capext.WebLease, r
 		}
 		snap = updated
 	}
-	return toAPIPreviewArtifact(snap), nil
+	if sendText := strings.TrimSpace(req.SendText); sendText != "" {
+		if err := h.app.sendWebPreviewMessage(ctx, snap.SessionID, sendText); err != nil {
+			return pluginapi.PreviewArtifactView{}, mapWebHostErr(err)
+		}
+		svc.PreviewHost().ClearTweakDirty(req.SnapshotID)
+	}
+	ro := h.app != nil && h.app.isWebSessionReadOnly(snap.SessionID)
+	return toAPIPreviewArtifactWithHost(svc, snap, ro), nil
 }
 
 func (h *capextWebHost) PreviewCapture(ctx context.Context, lease capext.WebLease, req pluginapi.WebPreviewCaptureRequest) (pluginapi.WebPreviewCaptureResponse, error) {
@@ -265,7 +281,9 @@ func (h *capextWebHost) PreviewCapture(ctx context.Context, lease capext.WebLeas
 		return pluginapi.WebPreviewCaptureResponse{}, err
 	}
 	if req.FullPage {
-		_ = h.app.writeWebClipboardImage(pngBytes)
+		if err := h.app.writeWebClipboardImage(pngBytes); err != nil {
+			return pluginapi.WebPreviewCaptureResponse{}, err
+		}
 	}
 	return pluginapi.WebPreviewCaptureResponse{
 		SnapshotID: req.SnapshotID, MediaRef: ref, MIME: "image/png", Width: w, Height: ht, Bytes: int64(len(pngBytes)),
@@ -300,7 +318,6 @@ func (h *capextWebHost) PreviewControl(ctx context.Context, lease capext.WebLeas
 	if cur := svc.CurrentSurfaceMountSeq(dl, surfID); cur > 0 && req.MountSeq > 0 && req.MountSeq < cur {
 		return pluginapi.PreviewArtifactView{}, fmt.Errorf("%w: stale mountSeq %d < %d", capext.ErrWebInvalidArgument, req.MountSeq, cur)
 	}
-	inPanel := false
 	switch req.Op {
 	case "activate":
 		if _, err := svc.PreviewHost().ActivateInChat(ctx, dl, snap.SessionID, surfID, snap.ID); err != nil {
@@ -313,7 +330,6 @@ func (h *capextWebHost) PreviewControl(ctx context.Context, lease capext.WebLeas
 		if _, err := svc.PreviewHost().MoveToPanel(ctx, dl, snap.SessionID, panelSurfID, snap.ID); err != nil {
 			return pluginapi.PreviewArtifactView{}, mapWebHostErr(err)
 		}
-		inPanel = true
 	case "return_from_panel":
 		svc.PreviewHost().ReturnFromPanel(snap.ID)
 	case "reload":
@@ -327,9 +343,8 @@ func (h *capextWebHost) PreviewControl(ctx context.Context, lease capext.WebLeas
 	case "close":
 		svc.PreviewHost().DisposeSnapshots(snap.ID)
 	}
-	art := toAPIPreviewArtifact(snap)
-	art.InPanel = inPanel
-	return art, nil
+	ro := h.app != nil && h.app.isWebSessionReadOnly(snap.SessionID)
+	return toAPIPreviewArtifactWithHost(svc, snap, ro), nil
 }
 
 func (h *capextWebHost) PreviewDeleteSession(_ context.Context, _ capext.WebLease, req pluginapi.WebPreviewDeleteSessionRequest) error {
@@ -344,6 +359,16 @@ func (h *capextWebHost) PreviewDeleteSession(_ context.Context, _ capext.WebLeas
 	}
 	svc.PreviewHost().DisposeSnapshots(ids...)
 	return mapWebHostErr(svc.PreviewStore().DeleteSession(req.SessionID))
+}
+
+func toAPIPreviewArtifactWithHost(svc *deskweb.Service, snap deskweb.PreviewSnapshot, readOnly bool) pluginapi.PreviewArtifactView {
+	art := toAPIPreviewArtifact(snap)
+	art.ReadOnly = readOnly
+	if svc != nil && svc.PreviewHost() != nil {
+		art.InPanel = svc.PreviewHost().IsMovedToPanel(snap.ID)
+		art.TweakDirty = svc.PreviewHost().TweakDirty(snap.ID)
+	}
+	return art
 }
 
 func toAPIPreviewArtifact(snap deskweb.PreviewSnapshot) pluginapi.PreviewArtifactView {
@@ -391,12 +416,27 @@ func fromAPITweakSchema(s pluginapi.PreviewTweakSchema) deskweb.TweakSchema {
 	return deskweb.TweakSchema{Groups: groups}
 }
 
+func toAPIPopupLogin(src *deskweb.PopupLoginResult) *pluginapi.BrowserPopupLoginView {
+	if src == nil {
+		return nil
+	}
+	var completedAt int64
+	if !src.CompletedAt.IsZero() {
+		completedAt = max(int64(0), src.CompletedAt.Unix())
+	}
+	return &pluginapi.BrowserPopupLoginView{
+		PopupURL: src.PopupURL, OpenerURL: src.OpenerURL, OpenerTitle: src.OpenerTitle,
+		Wall: string(src.Wall), WallCleared: src.WallCleared, CompletedAtUnix: completedAt,
+	}
+}
+
 func toAPIBrowserTab(info deskweb.TabInfo, h deskweb.BrowserPageHandle) pluginapi.BrowserTabView {
 	tv := pluginapi.BrowserTabView{
 		ID: info.ID, SessionID: info.SessionID, URL: info.URL, Title: info.Title,
 		ActiveForUser: info.ActiveForUser, ActiveForAgent: info.ActiveForBot,
-		Loaded: info.Loaded, Loading: info.Loading,
-		Viewport: pluginapi.BrowserViewportSpec{Preset: string(info.Viewport.Preset), Width: info.Viewport.Width, Height: info.Viewport.Height, Zoom: info.Viewport.Zoom},
+		Loaded: info.Loaded, Loading: info.Loading, Creating: info.Creating,
+		Viewport:       pluginapi.BrowserViewportSpec{Preset: string(info.Viewport.Preset), Width: info.Viewport.Width, Height: info.Viewport.Height, Zoom: info.Viewport.Zoom},
+		LastPopupLogin: toAPIPopupLogin(info.LastPopupLogin),
 	}
 	if h != nil {
 		tv.URL = cmp.Or(strings.TrimSpace(h.URL()), tv.URL)
@@ -404,6 +444,9 @@ func toAPIBrowserTab(info deskweb.TabInfo, h deskweb.BrowserPageHandle) pluginap
 		tv.Loading = h.IsLoading()
 		tv.CanGoBack = h.CanGoBack()
 		tv.CanGoForward = h.CanGoForward()
+		if cp, ok := h.(interface{ IsCrashed() bool }); ok && cp != nil {
+			tv.IsCrashed = cp.IsCrashed()
+		}
 	}
 	return tv
 }
@@ -492,4 +535,113 @@ func toAPIBrowserSettings(st deskweb.BrowserSettings, syncSt deskweb.ChromeSyncS
 			LastErrMessage: syncSt.LastErrMessage, Paused: syncSt.Paused, ActiveProfile: syncSt.ActiveProfile,
 		},
 	}
+}
+
+// resolveWebSessionCWD 通过线程安全的 SQLite 会话存储解析会话工作目录，避免在同步 link.open 路径中重入 RT.CallUI 导致死锁。
+func (a *app) resolveWebSessionCWD(sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), webReadOnlyTimeout)
+	defer cancel()
+	sess, err := a.RT.Data.Store.Get(ctx, sid)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.CWD)
+}
+
+// isWebSessionReadOnly 遵循 fail-closed 原则判定目标会话是否只读：
+// 优先通过线程安全的 SQLite 会话存储校验存在性、归档/子会话与 PlanMode，避免能力调用链路在 UI 线程同步等待 RPC 时重入 RT.CallUI 死锁；
+// 无持久化存储时再回落 UI 线程检查，任意缺失、错误或调度失败均按只读拦截。
+func (a *app) isWebSessionReadOnly(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || a == nil || a.RT == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(cmp.Or(a.RT.LifeCtx, context.Background()), webReadOnlyTimeout)
+	defer cancel()
+	if a.RT.Data != nil && a.RT.Data.Store != nil {
+		sess, err := a.RT.Data.Store.Get(ctx, sid)
+		if err != nil || sess.Archived || sess.IsChild() || sess.IsSubsession() {
+			return true
+		}
+		rec, cErr := a.RT.Data.Store.Context(ctx, sid)
+		return cErr != nil || rec.PlanMode
+	}
+	readOnly := true
+	ok := a.RT.CallUI(ctx, func() {
+		if a.Views[sid] == nil || turnhost.IsSessionPlanMode(&a.App, sid) || a.isSessionReadOnlyOnUI(sid) {
+			return
+		}
+		readOnly = false
+	})
+	if !ok {
+		return true
+	}
+	return readOnly
+}
+
+func (a *app) isSessionReadOnlyOnUI(sessionID string) bool {
+	return slices.ContainsFunc(a.Sessions, func(sum session.Summary) bool {
+		return sum.ID == sessionID && (sum.Archived || sum.IsChild() || sum.IsSubsession())
+	})
+}
+
+func (a *app) sendWebPreviewMessage(ctx context.Context, sessionID, text string) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || a == nil || a.RT == nil || a.turns == nil {
+		return deskweb.ErrSendReadOnly
+	}
+	if a.RT.Data != nil && a.RT.Data.Store != nil {
+		if sess, err := a.RT.Data.Store.Get(ctx, sid); err == nil && (sess.Archived || sess.IsChild() || sess.IsSubsession()) {
+			return deskweb.ErrSendReadOnly
+		}
+	}
+	var sendErr error
+	if !a.RT.CallUI(ctx, func() {
+		v := a.Views[sid]
+		if v == nil || turnhost.IsSessionPlanMode(&a.App, sid) || a.isSessionReadOnlyOnUI(sid) {
+			sendErr = deskweb.ErrSendReadOnly
+			return
+		}
+		a.turns.SendMessageToViewWithDelivery(v, false, text, nil, nil, commands.DeliveryDefault, false)
+	}) {
+		return uiDispatchErr(ctx)
+	}
+	return sendErr
+}
+
+func (a *app) writeWebClipboardImage(pngBytes []byte) error {
+	if a == nil || len(pngBytes) == 0 {
+		return nil
+	}
+	var writeImg func([]byte) error
+	if a.RT != nil && a.RT.HasDispatch() {
+		ctx, cancel := context.WithTimeout(cmp.Or(a.RT.LifeCtx, context.Background()), clipboardLookupTimeout)
+		defer cancel()
+		if !a.RT.CallUI(ctx, func() { writeImg = a.Host.WriteClipboardImage }) {
+			return uiDispatchErr(ctx)
+		}
+	} else {
+		writeImg = a.Host.WriteClipboardImage
+	}
+	if writeImg == nil {
+		return errors.New("clipboard image writer unavailable")
+	}
+	return writeImg(pngBytes)
+}
+
+func (a *app) callWebUISync(fn func()) {
+	if fn == nil {
+		return
+	}
+	if a != nil && a.RT != nil && a.RT.HasDispatch() {
+		ctx, cancel := context.WithTimeout(cmp.Or(a.RT.LifeCtx, context.Background()), webReadOnlyTimeout)
+		defer cancel()
+		_ = a.RT.CallUI(ctx, fn)
+		return
+	}
+	fn()
 }

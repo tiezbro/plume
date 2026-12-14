@@ -122,11 +122,11 @@ func TestCardGeneratingMultiCanvasProgressRetryAndLiveCompletion(t *testing.T) {
 					return func() { emit = nil }
 				},
 			}, Deps{
-				Bitmap: func(ref string, _ int) *ui.Bitmap {
+				Bitmap: func(ref string, _ int) (*ui.Bitmap, bool) {
 					if ref == "media://s1/out-1.png" {
-						return bmp
+						return bmp, false
 					}
-					return nil
+					return nil, false
 				},
 			})
 		})
@@ -315,19 +315,19 @@ func TestCardCompletedCaptionHoverTwoBtnAnnotateSaveRevealAndErrors(t *testing.T
 	}
 
 	deps := Deps{
-		Bitmap: func(ref string, _ int) *ui.Bitmap {
+		Bitmap: func(ref string, _ int) (*ui.Bitmap, bool) {
 			if ref == "media://s1/harbor.png" {
-				return bmp1
+				return bmp1, false
 			}
-			return nil
+			return nil, false
 		},
 		Annotate: func(mediaRef string, saved func(string)) {
 			annotateSrc = mediaRef
 			saved(nextDerivedRef)
 		},
-		ApplyResult: func(resp pluginapi.MediaGalleryActionResponse) error {
+		ApplyResult: func(resp pluginapi.MediaGalleryActionResponse) (ActionOutcome, error) {
 			applied = append(applied, resp)
-			return nil
+			return ActionOutcomeApplied, nil
 		},
 		SaveMedia: func(mediaRef string) error {
 			savedRefs = append(savedRefs, mediaRef)
@@ -512,24 +512,24 @@ func TestCardMultiLightboxChromeFlightPopoutIsolationAndFlashZeroShift(t *testin
 	}
 
 	deps := Deps{
-		Bitmap: func(ref string, _ int) *ui.Bitmap {
+		Bitmap: func(ref string, _ int) (*ui.Bitmap, bool) {
 			switch ref {
 			case "media://s1/a.png":
-				return bmp1
+				return bmp1, false
 			case "media://s1/b.png":
-				return bmp2
+				return bmp2, false
 			default:
-				return nil
+				return nil, false
 			}
 		},
 		Annotate: func(mediaRef string, _ func(string)) {
 			annotateOpened = append(annotateOpened, mediaRef)
 		},
-		ApplyResult: func(resp pluginapi.MediaGalleryActionResponse) error {
+		ApplyResult: func(resp pluginapi.MediaGalleryActionResponse) (ActionOutcome, error) {
 			if resp.CopyMediaRef != "" {
 				copiedRefs = append(copiedRefs, resp.CopyMediaRef)
 			}
-			return nil
+			return ActionOutcomeApplied, nil
 		},
 		SaveMedia: func(mediaRef string) error {
 			savedRefs = append(savedRefs, mediaRef)
@@ -722,18 +722,18 @@ func TestCardDisposedGuardsLateRPCCallbacksAndAnnotate(t *testing.T) {
 						return func() {}
 					},
 				}, Deps{
-					Bitmap: func(ref string, _ int) *ui.Bitmap {
+					Bitmap: func(ref string, _ int) (*ui.Bitmap, bool) {
 						if ref == "media://s1/late.png" {
-							return bmp
+							return bmp, false
 						}
-						return nil
+						return nil, false
 					},
 					Annotate: func(_ string, saved func(string)) {
 						pendingAnnotate = saved
 					},
-					ApplyResult: func(_ pluginapi.MediaGalleryActionResponse) error {
+					ApplyResult: func(_ pluginapi.MediaGalleryActionResponse) (ActionOutcome, error) {
 						applyCalls++
-						return nil
+						return ActionOutcomeApplied, nil
 					},
 					SaveMedia: func(_ string) error {
 						saveCalls++
@@ -822,12 +822,12 @@ func TestCardAsyncBitmapInvalidRefDeletedSessionAndReactiveThemeLocale(t *testin
 					return func() { emit = nil }
 				},
 			}, Deps{
-				Bitmap: func(ref string, _ int) *ui.Bitmap {
+				Bitmap: func(ref string, _ int) (*ui.Bitmap, bool) {
 					bitmapLookups = append(bitmapLookups, ref)
 					if ref == "media://s1/async.png" && loadedSig.Get() {
-						return bmpReady
+						return bmpReady, false
 					}
-					return nil
+					return nil, true
 				},
 			})
 		})
@@ -885,4 +885,104 @@ func TestCardAsyncBitmapInvalidRefDeletedSessionAndReactiveThemeLocale(t *testin
 		t.Fatalf("deleted session card should show invalidated state, texts=%q", tester.Texts())
 	}
 	assertCleanCardSignals(t, tester)
+}
+
+func TestCardImmediateBitmapFailurePendingLocateTTLAndLightboxOwnership(t *testing.T) {
+	m := locales.In("zh-Hans")
+	bmp1 := makeTestCardBitmap(160, 120, color.NRGBA{R: 90, G: 150, B: 230, A: 255})
+	bmp2 := makeTestCardBitmap(160, 120, color.NRGBA{R: 230, G: 110, B: 80, A: 255})
+
+	// 1. Deps.Bitmap 返回 (nil, false) 时须首帧即刻展示加载失败，无需空转 8 秒超时。
+	detBroken, _ := json.Marshal(cardDetailsWire{
+		ModelName: "GPT Image 1",
+		Count:     1,
+		Records:   []cardRecordWire{{ID: "r-broken", SessionID: "s-imm", MediaPath: "media://s-imm/broken.png", Width: 512, Height: 512}},
+	})
+	ctxBroken, _ := json.Marshal(map[string]any{"sessionId": "s-imm", "callId": "c-broken", "done": true, "details": json.RawMessage(detBroken)})
+	brokenTester := ui.NewTester(func() {
+		ui.Column().Key("imm-root").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() {
+			BuildCard(pluginsurface.View{SessionID: "s-imm", InitialContext: ctxBroken}, Deps{
+				Bitmap: func(string, int) (*ui.Bitmap, bool) { return nil, false },
+			})
+		})
+	}, 720, 320)
+	t.Cleanup(brokenTester.Close)
+	brokenTester.SetLocale("zh-Hans")
+	brokenTester.Frame()
+	if !brokenTester.HasText(m.ImgGenLoadFailed()) {
+		t.Fatalf("expected immediate load-failed state when Bitmap returns (nil, false), texts=%q", brokenTester.Texts())
+	}
+	assertCleanCardSignals(t, brokenTester)
+
+	// 2. 延迟挂载消费 5s TTL 待定位目标（未过期命中、已过期忽略），且灯箱生命周期驱动 SetLightboxOwned。
+	pendingCardLocates = map[string]pendingCardLocate{}
+	now := time.Now()
+	SetPendingCardLocate("s-loc", "c-delayed", "media://s-loc/a.png", now)
+
+	detTwo, _ := json.Marshal(cardDetailsWire{
+		ModelName: "GPT Image 1",
+		Count:     2,
+		Records: []cardRecordWire{
+			{ID: "r1", SessionID: "s-loc", MediaPath: "media://s-loc/a.png", Width: 512, Height: 512},
+			{ID: "r2", SessionID: "s-loc", MediaPath: "media://s-loc/b.png", Width: 512, Height: 512},
+		},
+	})
+	ctxDelayed, _ := json.Marshal(map[string]any{"sessionId": "s-loc", "callId": "c-delayed", "done": true, "details": json.RawMessage(detTwo)})
+
+	var ownedLog []string
+	var cardStateSeen cardState
+	cardStateSeen.sessionID = "s-loc"
+	cardStateSeen.callID = "c-delayed"
+	// 先验证超过 5s TTL 的待定位条目不会被消费。
+	SetPendingCardLocate("s-expired", "c-expired", "", now.Add(-pendingCardLocateTTL-time.Second))
+	if consumePendingCardLocate(cardState{sessionID: "s-expired", callID: "c-expired"}, now) {
+		t.Fatal("expired pending locate must not be consumed")
+	}
+
+	locTester := ui.NewTester(func() {
+		ui.Column().Key("loc-root").Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12)).Children(func() {
+			BuildCard(pluginsurface.View{SessionID: "s-loc", WindowID: "win-loc", InitialContext: ctxDelayed}, Deps{
+				Bitmap: func(ref string, _ int) (*ui.Bitmap, bool) {
+					switch ref {
+					case "media://s-loc/a.png":
+						return bmp1, false
+					case "media://s-loc/b.png":
+						return bmp2, false
+					default:
+						return nil, false
+					}
+				},
+				SetLightboxOwned: func(ref string) {
+					ownedLog = append(ownedLog, ref)
+				},
+			})
+		})
+	}, 960, 560)
+	t.Cleanup(locTester.Close)
+	locTester.SetLocale("zh-Hans")
+	locTester.Frame()
+	if _, stillPending := pendingCardLocates["s-loc"]; stillPending {
+		t.Fatal("expected delayed mounted card to consume pending card locate entry")
+	}
+
+	// 点击首图打开灯箱 -> SetLightboxOwned(a.png) -> 切下一张 -> SetLightboxOwned(b.png) -> 批注关闭 -> SetLightboxOwned("")。
+	if err := locTester.Click(m.ImgGenMenuView()); err != nil {
+		t.Fatalf("open card lightbox: %v", err)
+	}
+	locTester.Frame()
+	if err := locTester.Click(m.LightboxNext()); err != nil {
+		t.Fatalf("step card lightbox next: %v", err)
+	}
+	locTester.Frame()
+	locTester.Key(0, ui.KeyEscape)
+	locTester.Advance(400 * time.Millisecond)
+	locTester.Frame()
+
+	joinedOwned := strings.Join(ownedLog, ",")
+	if !strings.Contains(joinedOwned, "media://s-loc/a.png") ||
+		!strings.Contains(joinedOwned, "media://s-loc/b.png") ||
+		ownedLog[len(ownedLog)-1] != "" {
+		t.Fatalf("expected SetLightboxOwned lifecycle a.png -> b.png -> '', got %v", ownedLog)
+	}
+	assertCleanCardSignals(t, locTester)
 }

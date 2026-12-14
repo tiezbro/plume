@@ -24,6 +24,7 @@ type fakeSSHHostEngine struct {
 	actionsSeen     []string
 	metricsCalls    []pluginapi.SSHMetricsActiveRequest
 	hostKeyUnknown  bool
+	recoveredNotice string
 	nextConnSeq     int
 	nextHostSeq     int
 	nextTransferSeq int
@@ -303,12 +304,13 @@ func (f *fakeSSHHostEngine) listHostsLocked(in pluginapi.SSHHostListRequest) plu
 		end = len(matched)
 	}
 	return pluginapi.SSHHostListResponse{
-		Items:   append([]pluginapi.SSHHostView(nil), matched[offset:end]...),
-		Groups:  groups,
-		Total:   len(matched),
-		Offset:  offset,
-		Limit:   limit,
-		HasMore: end < len(matched),
+		Items:           append([]pluginapi.SSHHostView(nil), matched[offset:end]...),
+		Groups:          groups,
+		Total:           len(matched),
+		Offset:          offset,
+		Limit:           limit,
+		HasMore:         end < len(matched),
+		RecoveredNotice: f.recoveredNotice,
 	}
 }
 
@@ -435,12 +437,33 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 	})
 	assertConnectedEventPayload(t, evConn, connID, savedHost.ID)
 
-	// (6) state
+	// (6) state：校验 RecoveredNotice 本地化填充与 HostActionSetBadge 活动栏角标同步（1 -> 0）。
+	eng.mu.Lock()
+	eng.recoveredNotice = "ssh-hosts.vault.bad-1700000001"
+	eng.mu.Unlock()
 	stateResp := callRPC(pluginapi.TerminalSessionRPCState, pluginapi.TerminalSessionStateRequest{ConnectionID: connID})
 	var st pluginapi.TerminalSessionStateResponse
 	if err := json.Unmarshal(stateResp.Result, &st); err != nil || st.ActiveConnectionID != connID || len(st.Sessions) != 1 || len(st.Approvals) != 1 {
 		t.Fatalf("unexpected state response: %+v err=%v", st, err)
 	}
+	if st.RecoveredNotice == "" {
+		t.Fatalf("expected localized RecoveredNotice populated in state response, got empty")
+	}
+	assertLastSetBadge := func(want int) {
+		t.Helper()
+		actions := h.HostActions()
+		for i := len(actions) - 1; i >= 0; i-- {
+			if actions[i].Kind == uischema.HostActionSetBadge && actions[i].Target == RailPageID {
+				got, _ := actions[i].Payload["count"].(float64)
+				if int(got) != want {
+					t.Fatalf("expected HostActionSetBadge count=%d, got %v (payload=%+v)", want, actions[i].Payload["count"], actions[i].Payload)
+				}
+				return
+			}
+		}
+		t.Fatalf("missing HostActionSetBadge for %q (want count=%d), actions=%+v", RailPageID, want, actions)
+	}
+	assertLastSetBadge(1)
 
 	// (7) resolve_approval
 	callRPC(pluginapi.TerminalSessionRPCResolveApproval, pluginapi.SSHApprovalResolveRequest{ApprovalID: "appr-1", Approved: true})
@@ -448,6 +471,7 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 		return pub.SurfaceID == "page-ssh-1" && pub.Event == eventApprovalResolved
 	})
 	assertEventMapKeys(t, evAppr, map[string]any{"approvalId": "appr-1", "approved": true, "refresh": true}, "addr", "fingerprint")
+	assertLastSetBadge(0)
 
 	// (8)-(13) SFTP 全操作：list / upload / download / rename / delete / cancel
 	callRPC(pluginapi.TerminalSessionRPCSFTPList, pluginapi.SSHFileListRequest{ConnectionID: connID, Path: "/home/ops"})
@@ -497,13 +521,16 @@ func TestAll17TerminalSessionRPCsAndMetricsVisibilityLifecycle(t *testing.T) {
 	})
 	assertEventMapKeys(t, evCancel, map[string]any{"transferId": xfer.TransferID, "refresh": true}, "addr", "fingerprint")
 
-	// (14) action：支持 select_session / ask_ai / refresh / set_search / filter_group
+	// (14) action：支持 select_session / ask_ai（含主机名与 user@addr） / refresh / set_search / filter_group
 	askResp := callRPC(pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
 		ActionID: viewActionAskAI, ConnectionID: connID, Text: "ERROR: disk full",
 	})
 	var askAct pluginapi.TerminalSessionActionResponse
-	if err := json.Unmarshal(askResp.Result, &askAct); err != nil || !strings.Contains(askAct.DraftText, "ERROR: disk full") {
-		t.Fatalf("unexpected ask_ai response: %+v", askAct)
+	if err := json.Unmarshal(askResp.Result, &askAct); err != nil ||
+		!strings.Contains(askAct.DraftText, "ERROR: disk full") ||
+		!strings.Contains(askAct.DraftText, "app-01") ||
+		!strings.Contains(askAct.DraftText, "deploy@198.51.100.20:2222") {
+		t.Fatalf("unexpected ask_ai response (missing host/user@addr/excerpt): %+v", askAct)
 	}
 	callRPC(pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
 		ActionID: viewActionSelectSession, ConnectionID: connID, HostID: savedHost.ID,

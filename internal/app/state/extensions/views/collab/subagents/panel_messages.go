@@ -343,7 +343,7 @@ func localeText(zh, en string) string {
 func taskStateLabel(st pluginapi.CollabTaskState) string {
 	switch st {
 	case pluginapi.CollabTaskStateQueued:
-		return locales.ChatPaused()
+		return localeText("排队中", "Queued")
 	case pluginapi.CollabTaskStateRunning:
 		return locales.NotifyStatusRunning()
 	case pluginapi.CollabTaskStateDone:
@@ -544,12 +544,14 @@ func cardSurfaceAttr(r ui.Reader[theme.Palette], danger bool) s.Attr {
 	})
 }
 
-func headerBadgeColors(st pluginapi.CollabTaskState, waiting bool, pal theme.Palette) (bg, fg s.Color) {
+func headerBadgeColors(st pluginapi.CollabTaskState, waiting, reconnecting bool, pal theme.Palette) (bg, fg s.Color) {
 	switch {
 	case st == pluginapi.CollabTaskStateFailed:
 		return pal.Danger.Alpha(0.14), pal.Danger
 	case waiting:
 		return pal.Accent.Alpha(0.14), pal.Accent
+	case reconnecting:
+		return pal.Warning.Alpha(0.14), pal.Warning
 	case st == pluginapi.CollabTaskStateDone:
 		return pal.Ok.Alpha(0.14), pal.Ok
 	case st == pluginapi.CollabTaskStateRunning:

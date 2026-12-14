@@ -26,6 +26,7 @@ const (
 	eventVisibility       = "terminal_session.visibility"
 	eventFocusSession     = "terminal_session.focus_session"
 	eventRefresh          = "terminal_session.refresh"
+	eventSettingsUpdated  = "terminal_session.settings_updated"
 
 	viewActionSelectSession = "select_session"
 	viewActionFocusSession  = "focus_session"
@@ -112,6 +113,13 @@ func (p *sshPlugin) rpcState(
 	metricsPaused := !p.metricsActive
 	p.mu.Unlock()
 
+	p.syncApprovalBadge(ctx, host, len(apprResp.Approvals))
+
+	recoveredNotice := strings.TrimSpace(hostsResp.RecoveredNotice)
+	if strings.HasPrefix(recoveredNotice, "ssh-hosts.vault.bad-") {
+		recoveredNotice = textsForLocale(p.currentLocale(host)).msgVaultRecovered
+	}
+
 	return pluginapi.TerminalSessionStateResponse{
 		Hosts:              hostsResp.Items,
 		Groups:             hostsResp.Groups,
@@ -121,6 +129,7 @@ func (p *sshPlugin) rpcState(
 		Transfers:          xferResp.Transfers,
 		ActiveConnectionID: activeConn,
 		MetricsPaused:      metricsPaused,
+		RecoveredNotice:    recoveredNotice,
 	}, nil
 }
 
@@ -176,6 +185,7 @@ func (p *sshPlugin) rpcDisconnect(
 	}
 	p.mu.Unlock()
 
+	p.refreshApprovalBadge(ctx, host)
 	txt := textsForLocale(p.currentLocale(host))
 	_ = p.publishTerminalEvent(ctx, host, eventDisconnected, map[string]any{
 		"disconnectedConnectionId": req.ConnectionID,
@@ -290,6 +300,7 @@ func (p *sshPlugin) rpcResolveApproval(
 	if err := host.SSH().ResolveApproval(ctx, req); err != nil {
 		return pluginapi.TerminalSessionActionResponse{}, err
 	}
+	p.refreshApprovalBadge(ctx, host)
 	txt := textsForLocale(p.currentLocale(host))
 	msg := txt.msgApprovalRejected
 	if req.Approved {
@@ -470,7 +481,8 @@ func (p *sshPlugin) rpcAction(
 		}, nil
 
 	case viewActionAskAI:
-		draft := buildAskAIDraft(txt, req.ConnectionID, req.Text)
+		hostName, user, addr := p.resolveAskAITarget(ctx, host, req)
+		draft := buildAskAIDraft(txt, req.ConnectionID, hostName, user, addr, req.Text)
 		return pluginapi.TerminalSessionActionResponse{
 			OK:        true,
 			DraftText: draft,
@@ -527,17 +539,65 @@ func selectActiveConnection(preferred, current string, sessions []pluginapi.SSHC
 	return ""
 }
 
-func buildAskAIDraft(txt sshTexts, connID, excerpt string) string {
+func (p *sshPlugin) resolveAskAITarget(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	req pluginapi.TerminalSessionActionRequest,
+) (hostName, user, addr string) {
+	cid := strings.TrimSpace(req.ConnectionID)
+	if cid != "" && host != nil {
+		if resp, err := host.SSH().ListSessions(ctx); err == nil {
+			for _, s := range resp.Sessions {
+				if s.ConnectionID == cid {
+					hostName = strings.TrimSpace(s.HostName)
+					user = strings.TrimSpace(s.User)
+					addr = strings.TrimSpace(s.Addr)
+					break
+				}
+			}
+		}
+	}
+	if req.Params != nil {
+		hostName = firstNonEmpty(hostName, req.Params["hostName"])
+		user = firstNonEmpty(user, req.Params["user"])
+		addr = firstNonEmpty(addr, req.Params["addr"])
+	}
+	return hostName, user, addr
+}
+
+func buildAskAIDraft(txt sshTexts, connID, hostName, user, addr, excerpt string) string {
 	var b strings.Builder
-	if cid := strings.TrimSpace(connID); cid != "" {
+	cid := strings.TrimSpace(connID)
+	hn := strings.TrimSpace(hostName)
+	endpoint := ""
+	if u, a := strings.TrimSpace(user), strings.TrimSpace(addr); u != "" && a != "" {
+		endpoint = u + "@" + a
+	} else if a := strings.TrimSpace(addr); a != "" {
+		endpoint = a
+	}
+	switch {
+	case cid != "" && (hn != "" || endpoint != ""):
+		target := strings.TrimSpace(strings.Join([]string{hn, endpoint}, " "))
+		if hn != "" && endpoint != "" {
+			target = fmt.Sprintf("%s，%s", hn, endpoint)
+			if txt.english {
+				target = fmt.Sprintf("%s, %s", hn, endpoint)
+			}
+		}
+		if txt.english {
+			fmt.Fprintf(&b, "Please analyze the following sanitized SSH terminal output (host %s, session_id=%s):\n\n", target, cid)
+		} else {
+			fmt.Fprintf(&b, "请结合当前 SSH 终端上下文（主机 %s，session_id=%s）帮我分析以下脱敏输出：\n\n", target, cid)
+		}
+	case cid != "":
 		if txt.english {
 			fmt.Fprintf(&b, "Please analyze the following sanitized SSH terminal output (session_id=%s):\n\n", cid)
 		} else {
 			fmt.Fprintf(&b, "请结合当前 SSH 终端会话（session_id=%s）分析以下脱敏输出：\n\n", cid)
 		}
-	} else if txt.english {
+	case txt.english:
 		b.WriteString("Please analyze the following sanitized SSH terminal output:\n\n")
-	} else {
+	default:
 		b.WriteString("请分析以下脱敏后的 SSH 终端输出：\n\n")
 	}
 	clean := sanitizeMultiline(excerpt, pluginapi.MaxViewTextBytes-512)

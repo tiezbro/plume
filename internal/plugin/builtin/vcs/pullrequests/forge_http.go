@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
@@ -33,8 +32,10 @@ const (
 	// MaxDiffLinesPerFile 为单个变更文件 Diff 最多保留的行数。
 	MaxDiffLinesPerFile = 4000
 
-	netFetchMaxTimeoutMs = 30000
+	netFetchMaxTimeoutMs = 60000
 	maxFetchReqBodyBytes = 192 * 1024
+	netFetchFirstChunk   = 140 * 1024
+	netFetchNextChunk    = 176 * 1024
 )
 
 // NewForgeClient 根据账号所属平台构造对应的安全网络客户端。
@@ -56,83 +57,6 @@ func NewForgeClient(opts ClientOptions) (ForgeClient, error) {
 	default:
 		return nil, fmt.Errorf("不支持的代码托管平台：%q", opts.Account.Platform)
 	}
-}
-
-// netFetchRoundTripper 将标准 net/http 请求代理至宿主 CapNetFetch 能力，避免外置沙箱二进制直连外网 Socket。
-type netFetchRoundTripper struct {
-	host *pluginsdk.Host
-}
-
-func newNetFetchRoundTripper(host *pluginsdk.Host) http.RoundTripper {
-	return &netFetchRoundTripper{host: host}
-}
-
-func (rt *netFetchRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if rt == nil || rt.host == nil {
-		return nil, pluginapi.NewError(pluginapi.CodeProcessExited, "net.fetch host transport is not initialized")
-	}
-	if req == nil || req.URL == nil {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "missing http request url")
-	}
-	var bodyStr string
-	if req.Body != nil {
-		rawBody, err := readAllLimited(req.Body, maxFetchReqBodyBytes)
-		_ = req.Body.Close() // 请求体已读取完毕，忽略关闭错误。
-		if err != nil {
-			return nil, err
-		}
-		bodyStr = string(rawBody)
-	}
-	hdrs := make(map[string]string, len(req.Header))
-	for k, vals := range req.Header {
-		if len(vals) > 0 {
-			hdrs[k] = strings.Join(vals, ", ")
-		}
-	}
-	timeoutMs := netFetchMaxTimeoutMs
-	if dl, ok := req.Context().Deadline(); ok {
-		rem := int(time.Until(dl).Milliseconds())
-		if rem <= 0 {
-			return nil, context.DeadlineExceeded
-		}
-		if rem < timeoutMs {
-			timeoutMs = rem
-		}
-	}
-	fetchReq := pluginsdk.FetchRequest{
-		Method:    req.Method,
-		URL:       req.URL.String(),
-		Headers:   hdrs,
-		Body:      bodyStr,
-		TimeoutMs: timeoutMs,
-	}
-	rawPayload, err := json.Marshal(fetchReq)
-	if err != nil {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "failed to encode net.fetch request")
-	}
-	capRes, err := rt.host.Capability(req.Context(), pluginapi.CapNetFetch, "fetch", "", "", rawPayload)
-	if err != nil {
-		return nil, err
-	}
-	var out pluginsdk.FetchResult
-	if err := json.Unmarshal(capRes.Data, &out); err != nil {
-		return nil, pluginapi.NewError(pluginapi.CodeProtocolError, "failed to decode net.fetch response")
-	}
-	respHdr := make(http.Header, len(out.Headers))
-	for k, v := range out.Headers {
-		respHdr.Set(k, v)
-	}
-	status := out.Status
-	if status <= 0 {
-		status = http.StatusBadGateway
-	}
-	return &http.Response{
-		StatusCode: status,
-		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
-		Header:     respHdr,
-		Body:       io.NopCloser(strings.NewReader(out.Body)),
-		Request:    req,
-	}, nil
 }
 
 type safeHTTP struct {
@@ -194,6 +118,7 @@ func (h *safeHTTP) doBytes(
 	}
 	reqCtx, cancel := ensureTimeout(ctx, timeout)
 	defer cancel()
+	reqCtx = context.WithValue(reqCtx, fetchLimitCtxKey{}, limit)
 
 	req, err := http.NewRequestWithContext(reqCtx, method, rawURL, bodyReader)
 	if err != nil {
@@ -574,55 +499,4 @@ func cleanPatchHeaderPath(raw string) string {
 	s = strings.TrimPrefix(s, "a/")
 	s = strings.TrimPrefix(s, "b/")
 	return s
-}
-
-// PatchToOldNewTexts 将单文件 unified patch 拆解为旧/新两段近似文本，供差异工作台双栏高亮展示。
-func PatchToOldNewTexts(patch string) (oldText, newText string) {
-	if strings.TrimSpace(patch) == "" {
-		return "", ""
-	}
-	var oldLines, newLines []string
-	hunkCount := 0
-	for _, line := range strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
-		switch {
-		case strings.HasPrefix(line, "@@"):
-			hunkCount++
-			if hunkCount > 1 {
-				oldLines = append(oldLines, line)
-				newLines = append(newLines, line)
-			}
-		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-			newLines = append(newLines, line[1:])
-		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-			oldLines = append(oldLines, line[1:])
-		case strings.HasPrefix(line, " "):
-			body := line[1:]
-			oldLines = append(oldLines, body)
-			newLines = append(newLines, body)
-		case strings.HasPrefix(line, `\ No newline`):
-			continue
-		default:
-			if line != "" {
-				oldLines = append(oldLines, line)
-				newLines = append(newLines, line)
-			}
-		}
-	}
-	if len(oldLines) > 0 {
-		oldText = strings.Join(oldLines, "\n") + "\n"
-	}
-	if len(newLines) > 0 {
-		newText = strings.Join(newLines, "\n") + "\n"
-	}
-	return oldText, newText
-}
-
-func findDiffFileByPath(files []DiffFile, targetPath string) (DiffFile, bool) {
-	want := strings.TrimPrefix(strings.TrimSpace(targetPath), "./")
-	for _, f := range files {
-		if f.Path == want || f.OldPath == want {
-			return f, true
-		}
-	}
-	return DiffFile{}, false
 }

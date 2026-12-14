@@ -407,17 +407,17 @@ func (b *externalCommandMentionBridge) DollarCommands(_ locales.Messages) []comm
 }
 
 func (b *externalCommandMentionBridge) CmdKEntries(sessionID string, _ locales.Messages) (out []stateplugins.PluginCmdKEntry) {
+	names := map[string]string{}
+	if b.pluginRT != nil {
+		for _, cat := range b.pluginRT.CatalogSnapshot() {
+			names[cat.ID] = cmp.Or(strings.TrimSpace(cat.Name), cat.ID)
+		}
+	}
 	for _, e := range b.listCommands() {
 		item := e
-		out = append(out, stateplugins.PluginCmdKEntry{
-			ID:       "ext-cmd:" + item.PluginID + ":" + item.FullName(),
-			Group:    item.PluginID,
-			Title:    cmp.Or(item.Title, item.FullName()),
-			Subtitle: cmp.Or(item.Description, item.Usage, item.PluginID),
-			Keywords: []string{item.Name, item.FullName(), item.PluginID},
-			Icon:     icons.Terminal,
-			Run:      func() { b.executeExternalCommand(sessionID, item.FullName(), "") },
-		})
+		out = append(out, buildExternalCmdKEntry(item, names[item.PluginID], func() {
+			b.executeExternalCommand(sessionID, item.FullName(), "")
+		}))
 	}
 	return out
 }
@@ -455,13 +455,27 @@ func (b *externalCommandMentionBridge) executeExternalCommand(sessionID, fullNam
 				b.app.PushToast(ui.Toast{Title: fmt.Sprintf("%s: %v", fullName, err), Type: "error"})
 				return
 			}
+			var cmdMeta struct {
+				AutoSubmit bool   `json:"autoSubmit"`
+				ToastType  string `json:"toastType"`
+			}
+			if len(resp.Data) > 0 {
+				_ = json.Unmarshal(resp.Data, &cmdMeta)
+			}
 			if p := strings.TrimSpace(resp.Prompt); p != "" {
-				b.app.sessions.ApplyComposerDraft(sid, p, false, nil)
+				if cmdMeta.AutoSubmit && b.isBuiltinPlugin(execPluginID) {
+					if _, sendErr := b.app.sendToSessionOnUI(sid, p, commands.DeliveryDefault); sendErr != nil {
+						b.app.PushToast(ui.Toast{Title: fmt.Sprintf("%s: %v", fullName, sendErr), Type: "error"})
+						return
+					}
+				} else {
+					b.app.sessions.ApplyComposerDraft(sid, p, false, nil)
+				}
 			}
 			b.app.applyExternalCommandData(execPluginID, resp.Data)
 			b.app.applyExternalCommandOpenPage(execPluginID, resp.Data)
 			if out := strings.TrimSpace(resp.Output); out != "" {
-				b.app.PushToast(ui.Toast{Title: out, Type: "info"})
+				b.app.PushToast(ui.Toast{Title: out, Type: normalizeCommandToastType(cmdMeta.ToastType)})
 			}
 		})
 	})
@@ -612,10 +626,25 @@ func (a *app) installedPluginMetaMap() map[string]turnhost.InstalledPluginMeta {
 			ID: e.ID, Dir: e.Dir, Origin: e.Origin, Runtime: e.Runtime,
 			Status: e.Status, DesiredEnabled: e.DesiredEnabled, Phase: e.Phase,
 			Reason: e.Reason, Observe: e.Observe, Manage: e.Manage,
-			Capabilities: append([]string(nil), e.Capabilities...),
-			HasSettings:  e.HasSettings, LocalTrustPending: e.LocalTrustPending,
-			ServiceConflicts: conflicts,
+			Capabilities: append([]string(nil), e.Capabilities...), HasSettings: e.HasSettings,
+			LocalTrustPending: e.LocalTrustPending, ServiceConflicts: conflicts,
 		}
 	}
 	return out
+}
+
+type sendViewSnap struct {
+	msgs, queue int
+	queueGen    uint64
+	active      bool
+}
+
+func snapshotSendView(v *state.SessionView) sendViewSnap {
+	if v == nil {
+		return sendViewSnap{}
+	}
+	return sendViewSnap{msgs: len(v.Messages), queue: len(v.Queue), queueGen: v.QueueOpGen, active: v.Cancel != nil}
+}
+func (s sendViewSnap) accepted(v *state.SessionView) bool {
+	return v != nil && (len(v.Messages) > s.msgs || len(v.Queue) > s.queue || v.QueueOpGen != s.queueGen || (!s.active && v.Cancel != nil))
 }

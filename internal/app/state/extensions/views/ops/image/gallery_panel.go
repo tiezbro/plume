@@ -135,8 +135,13 @@ func (st *galleryState) buildGallerySessionSection(
 		if !hasDrawing {
 			return
 		}
+		targetMeta := st.detailMetaFor(openTargetID)
+		targetCallID := firstNonEmpty(targetMeta.ToolCallID, meta.ToolCallID)
+		targetMediaRef := firstNonEmpty(targetMeta.MediaRef, drawing.MediaRef, item.MediaRef)
 		st.runGalleryAction(openTargetID, actionGalleryOpenSession, nil, func(resp pluginapi.MediaGalleryActionResponse) {
-			st.applyHostResult(resp)
+			if _, ok := st.applyHostResult(resp); ok && st.deps.LocateInSession != nil && strings.TrimSpace(resp.OpenSessionID) != "" {
+				st.deps.LocateInSession(strings.TrimSpace(resp.OpenSessionID), targetCallID, targetMediaRef)
+			}
 		})
 	}
 
@@ -380,7 +385,13 @@ func (st *galleryState) buildGalleryEditBar(item pluginapi.MediaGalleryItem) {
 		})
 
 		inp := ui.TextInputBase(st.editDraftSig).Placeholder(placeholderFn).
-			OnChange(func() { st.editDraft = st.editDraftSig.Peek() })
+			OnChange(func() {
+				next := st.editDraftSig.Peek()
+				if next != st.editDraft {
+					st.editDraft = next
+					st.editDraftVer++
+				}
+			})
 		inp.Key("gallery-edit-words").Ref(&st.editEl).
 			Label(placeholderFn).
 			FocusBind(st.editFocusedSig, true).
@@ -559,20 +570,31 @@ func (st *galleryState) submitEdit(item pluginapi.MediaGalleryItem, rawWords str
 	sourceID := item.ID
 	markedID := st.markedItemID
 	sendAt := st.now()
+	submitDraftVer := st.editDraftVer
+	submitMarkedVer := st.markedVer
 
 	st.editSubmitting = true
 	st.runGalleryAction(targetID, actionGalleryAttach, params, func(resp pluginapi.MediaGalleryActionResponse) {
 		if resp.OpenSessionID == "" && strings.TrimSpace(item.SessionID) != "" {
 			resp.OpenSessionID = strings.TrimSpace(item.SessionID)
 		}
-		if !st.applyHostResult(resp) {
+		outcome, ok := st.applyHostResult(resp)
+		if !ok {
 			return
 		}
-		st.awaitEditFromID = sourceID
-		st.awaitEditMarkedID = markedID
-		st.awaitEditSince = sendAt
-		st.setEditDraft("")
-		st.clearMarkedMedia()
+		// 仅在实际直发给来源会话模型时才登记自动切图等待态；仅追加草稿时不进入等待态。
+		if outcome == ActionOutcomeDirectSent {
+			st.awaitEditFromID = sourceID
+			st.awaitEditMarkedID = markedID
+			st.awaitEditSince = sendAt
+		}
+		// 仅清除本次提交冻结版本对应的草稿与涂鸦，防止异步回调误删用户在途新输入。
+		if st.editDraftVer == submitDraftVer {
+			st.setEditDraft("")
+		}
+		if st.markedVer == submitMarkedVer {
+			st.clearMarkedMedia()
+		}
 	}, func() {
 		st.editSubmitting = false
 	})
@@ -585,7 +607,7 @@ func (st *galleryState) stopSession(item pluginapi.MediaGalleryItem) {
 		return
 	}
 	st.runGalleryAction(item.ID, actionGalleryStopSession, map[string]string{"sessionId": sid}, func(resp pluginapi.MediaGalleryActionResponse) {
-		st.applyHostResult(resp)
+		_, _ = st.applyHostResult(resp)
 	})
 }
 
@@ -594,7 +616,7 @@ func (st *galleryState) downloadItem(item pluginapi.MediaGalleryItem) {
 		return
 	}
 	st.runGalleryAction(item.ID, actionGalleryDownload, nil, func(resp pluginapi.MediaGalleryActionResponse) {
-		if !st.applyHostResult(resp) {
+		if _, ok := st.applyHostResult(resp); !ok {
 			return
 		}
 		if st.deps.SaveMedia != nil && strings.TrimSpace(item.MediaRef) != "" {

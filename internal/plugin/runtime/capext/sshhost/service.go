@@ -25,6 +25,7 @@ type ServiceOptions struct {
 	OnMetricsUpdate          func(connectionID string, snap MetricsSnapshot)
 	OnTransferUpdate         TransferProgressCallback
 	OnTerminalUnbind         func(connectionID string, lease Lease)
+	OnSessionDisconnect      func(connectionID string, lease Lease, exitCode int)
 	Clock                    func() time.Time
 }
 
@@ -47,13 +48,14 @@ type Service struct {
 	authFiles map[string]map[string]struct{}
 	authDirs  map[string]map[string]struct{}
 
-	transferMu       sync.RWMutex
-	transfers        map[string]*transferTask
-	transferOrder    []string
-	progressInterval time.Duration
-	onTransferUpdate TransferProgressCallback
-	onTerminalUnbind func(connectionID string, lease Lease)
-	clock            func() time.Time
+	transferMu          sync.RWMutex
+	transfers           map[string]*transferTask
+	transferOrder       []string
+	progressInterval    time.Duration
+	onTransferUpdate    TransferProgressCallback
+	onTerminalUnbind    func(connectionID string, lease Lease)
+	onSessionDisconnect func(connectionID string, lease Lease, exitCode int)
+	clock               func() time.Time
 }
 
 // NewService 创建并初始化特权 SSH 宿主引擎；若未传入 Store 则按 DataDir 打开加密主机库。
@@ -84,17 +86,18 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 
 	svc := &Service{
-		revokedLeases:    map[Lease]struct{}{},
-		store:            st,
-		pool:             pool,
-		gate:             gate,
-		authFiles:        map[string]map[string]struct{}{},
-		authDirs:         map[string]map[string]struct{}{},
-		transfers:        map[string]*transferTask{},
-		progressInterval: progressInterval,
-		onTransferUpdate: opts.OnTransferUpdate,
-		onTerminalUnbind: opts.OnTerminalUnbind,
-		clock:            clock,
+		revokedLeases:       map[Lease]struct{}{},
+		store:               st,
+		pool:                pool,
+		gate:                gate,
+		authFiles:           map[string]map[string]struct{}{},
+		authDirs:            map[string]map[string]struct{}{},
+		transfers:           map[string]*transferTask{},
+		progressInterval:    progressInterval,
+		onTransferUpdate:    opts.OnTransferUpdate,
+		onTerminalUnbind:    opts.OnTerminalUnbind,
+		onSessionDisconnect: opts.OnSessionDisconnect,
+		clock:               clock,
 	}
 	svc.metrics = NewMetricsPoller(opts.MetricsInterval, func(connID string, snap MetricsSnapshot) {
 		if ls, ok := svc.pool.Get(connID); ok {
@@ -146,7 +149,43 @@ func (s *Service) Connect(ctx context.Context, lease Lease, hostID string, opts 
 		_ = s.pool.Disconnect(ls.ID)
 		return nil, ErrLeaseRevoked
 	}
+	ls.SetOnRemoteExit(func(exitCode int) {
+		s.handleRemoteSessionDisconnect(ls.ID, normLease, exitCode)
+	})
 	return ls, nil
+}
+
+// MarkSessionDisconnected 将指定连接标记为远端断连，清理该连接指标、传输与挂起审批并触发断连事件回调。
+func (s *Service) MarkSessionDisconnected(connectionID string, exitCode int) {
+	if s == nil {
+		return
+	}
+	ls, ok := s.pool.Get(connectionID)
+	if !ok || ls == nil {
+		return
+	}
+	ls.MarkDisconnected(exitCode)
+}
+
+func (s *Service) handleRemoteSessionDisconnect(connectionID string, lease Lease, exitCode int) {
+	if s == nil || s.IsLeaseRevoked(lease) {
+		return
+	}
+	// 若连接已被主动 Disconnect 或租约回收摘表，则不再重复派发远端异常断连事件。
+	if _, exists := s.pool.Get(connectionID); !exists {
+		return
+	}
+	s.gate.DenyForConnection(connectionID, "target SSH session disconnected")
+	s.cancelTransfersMatching(func(snap TransferSnapshot) bool {
+		return snap.ConnectionID == connectionID
+	})
+	s.metrics.ForgetSession(connectionID)
+	if s.metrics.CurrentTargetID() == connectionID {
+		s.metrics.SetTarget(nil)
+	}
+	if s.onSessionDisconnect != nil {
+		s.onSessionDisconnect(connectionID, lease, exitCode)
+	}
 }
 
 // Disconnect 断开指定连接，并同步拒绝该连接滞留审批、取消在途 SFTP 传输、清理指标监控与解绑终端。
@@ -425,10 +464,33 @@ func (s *Service) ImportXLSXFromFile(lease Lease, absPath string, selectedRowNum
 
 // ImportStructuredRows 校验租约后将结构化主机行批量写入加密主机库（零明文返回）。
 func (s *Service) ImportStructuredRows(lease Lease, rows []HostInput) (ImportCommitResult, error) {
+	return s.ImportStructuredRowsSelected(lease, rows, nil)
+}
+
+// ImportStructuredRowsSelected 校验租约后按可选 1-based 行号集合批量写入结构化主机行（零明文返回）。
+func (s *Service) ImportStructuredRowsSelected(lease Lease, rows []HostInput, selectedRowNums []int) (ImportCommitResult, error) {
 	if _, err := s.requireActiveLease(lease); err != nil {
 		return ImportCommitResult{}, err
 	}
-	return CommitStructuredImport(s.store, rows)
+	if len(selectedRowNums) == 0 {
+		return CommitStructuredImport(s.store, rows)
+	}
+	wanted := make(map[int]bool, len(selectedRowNums))
+	for _, num := range selectedRowNums {
+		wanted[num] = true
+	}
+	filtered := make([]HostInput, 0, len(rows))
+	deselected := 0
+	for i, row := range rows {
+		if wanted[i+1] {
+			filtered = append(filtered, row)
+		} else {
+			deselected++
+		}
+	}
+	res, err := CommitStructuredImport(s.store, filtered)
+	res.Skipped += deselected
+	return res, err
 }
 
 // ExportTemplateToAuthorizedDir 校验租约与目标目录手势授权后原子写出标准 .xlsx 模板文件。

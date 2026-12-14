@@ -236,8 +236,8 @@ func TestSSHDTORoundtrip(t *testing.T) {
 	}, &SSHHostSaveRequest{}, "password", "favorite")
 	assertDTOValidRoundtrip(t, "SSHHostListRequest", SSHHostListRequest{Group: "prod", Query: "api", Offset: 0, Limit: 50}, &SSHHostListRequest{}, "group", "limit")
 	assertDTOValidRoundtrip(t, "SSHHostListResponse", SSHHostListResponse{
-		Items: []SSHHostView{host}, Groups: []string{"prod"}, Total: 1, Offset: 0, Limit: 50, HasMore: false,
-	}, &SSHHostListResponse{}, "items", "groups", "hasMore")
+		Items: []SSHHostView{host}, Groups: []string{"prod"}, Total: 1, Offset: 0, Limit: 50, HasMore: false, RecoveredNotice: "ssh-hosts.vault.bad-1",
+	}, &SSHHostListResponse{}, "items", "groups", "hasMore", "recoveredNotice")
 	assertDTOValidRoundtrip(t, "SSHHostRemoveRequest", SSHHostRemoveRequest{HostID: "host-1"}, &SSHHostRemoveRequest{}, "hostId")
 	assertDTOValidRoundtrip(t, "SSHHostFavoriteRequest", SSHHostFavoriteRequest{HostID: "host-1"}, &SSHHostFavoriteRequest{}, "hostId")
 	assertDTOValidRoundtrip(t, "SSHHostImportRow", SSHHostImportRow{
@@ -248,8 +248,8 @@ func TestSSHDTORoundtrip(t *testing.T) {
 		HasFormula: false, Duplicate: false, Selectable: true, Selected: true, Reason: "ok",
 	}, &SSHHostImportResultRow{}, "rowNum", "selectable", "selected")
 	assertDTOValidRoundtrip(t, "SSHHostImportRequest.File", SSHHostImportRequest{
-		FilePath: "/tmp/hosts.xlsx", GestureToken: "gest-1", Commit: false,
-	}, &SSHHostImportRequest{}, "filePath", "gestureToken")
+		FilePath: "/tmp/hosts.xlsx", GestureToken: "gest-1", SelectedRowNums: []int{2, 4}, Commit: false,
+	}, &SSHHostImportRequest{}, "filePath", "gestureToken", "selectedRowNums")
 	assertDTOValidRoundtrip(t, "SSHHostImportRequest.Rows", SSHHostImportRequest{
 		Rows: []SSHHostImportRow{{Name: "web-1", Address: "example.com", User: "deploy"}}, Commit: true,
 	}, &SSHHostImportRequest{}, "rows", "commit")
@@ -340,6 +340,10 @@ func TestSSHValidationNegativeBounds(t *testing.T) {
 		{"import empty request", SSHHostImportRequest{}},
 		{"import local traversal", SSHHostImportRequest{FilePath: "/tmp/../etc/passwd"}},
 		{"import windows traversal", SSHHostImportRequest{FilePath: `C:\tmp\..\secret.xlsx`}},
+		{"import zero selected row", SSHHostImportRequest{FilePath: "/tmp/hosts.xlsx", SelectedRowNums: []int{0}}},
+		{"import negative selected row", SSHHostImportRequest{FilePath: "/tmp/hosts.xlsx", SelectedRowNums: []int{-1}}},
+		{"import too many selected rows", SSHHostImportRequest{FilePath: "/tmp/hosts.xlsx", SelectedRowNums: make([]int, 1001)}},
+		{"host list control recoveredNotice", SSHHostListResponse{RecoveredNotice: "bad\nnotice"}},
 		{"import result negative row", SSHHostImportResultRow{RowNum: -1}},
 		{"import resp negative count", SSHHostImportResponse{ErrorCount: -1}},
 		{"trust key missing fingerprint", SSHTrustHostKeyRequest{Addr: "example.com:22", KeyType: "ssh-ed25519"}},

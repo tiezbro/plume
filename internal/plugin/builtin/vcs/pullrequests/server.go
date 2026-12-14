@@ -33,6 +33,8 @@ type pluginServer struct {
 	lastCWD            string
 	envMounted         bool
 	startPanePublished bool
+	lastBadgeCount     int
+	badgeSynced        bool
 	revs               map[string]uint64
 	mountedSurfaces    map[string]mountedSurface
 	unmountCount       uint64
@@ -207,6 +209,33 @@ func (s *pluginServer) publishAllSurfacesLocked(ctx context.Context, host *plugi
 	}
 	_ = s.publishStartPaneLocked(ctx, host)
 	return nil
+}
+
+// syncWaitingReviewBadge 将当前快照的待审 PR 数量经 HostActionSetBadge 同步至宿主左侧活动栏角标。
+func (s *pluginServer) syncWaitingReviewBadge(ctx context.Context, host *pluginsdk.Host) {
+	if host == nil {
+		return
+	}
+	count := s.service.Snapshot().WaitingReviewCount()
+	s.opMu.Lock()
+	if s.lastBadgeCount == count && (s.badgeSynced || count == 0) {
+		s.opMu.Unlock()
+		return
+	}
+	s.opMu.Unlock()
+	if err := host.HostAction(ctx, uischema.HostAction{
+		Kind:   uischema.HostActionSetBadge,
+		Target: RailPageID,
+		Payload: map[string]any{
+			"count": count,
+		},
+	}); err != nil {
+		return
+	}
+	s.opMu.Lock()
+	s.lastBadgeCount = count
+	s.badgeSynced = true
+	s.opMu.Unlock()
 }
 
 func (s *pluginServer) publishEnvSectionLocked(ctx context.Context, host *pluginsdk.Host) error {

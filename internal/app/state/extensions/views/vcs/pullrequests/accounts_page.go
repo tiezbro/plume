@@ -25,9 +25,15 @@ import (
 // 覆盖账户列表、添加/编辑弹窗、平台与 BaseURL 配置、连接验证保存、启停开关与删除确认，
 // 凭据零回显并在关闭、取消、保存成功或视图卸载时立即清空内存秘密草稿。
 func BuildAccounts(v pluginsurface.View) {
+	BuildAccountsWithDeps(v, AccountsDeps{})
+}
+
+// BuildAccountsWithDeps 渲染「设置 › 代码托管」原生账户管理视图，并注入受控企业实例验证域名临时放行钩子。
+func BuildAccountsWithDeps(v pluginsurface.View, deps AccountsDeps) {
 	c := ui.Current()
 	r := theme.Reader()
 	st := newAccountsViewState(v)
+	st.deps = deps
 
 	var unsub func()
 	if v.Subscribe != nil {

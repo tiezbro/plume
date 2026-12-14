@@ -507,41 +507,24 @@ func (st *sidebarState) buildSearchBox(snapMemo *ui.Memo[*sidebarHostsSnap]) {
 }
 
 func (st *sidebarState) buildOpsBar() {
-	r := theme.Reader()
 	kp := st.keyPrefix
+	batchLbl := func() string { return sidebarMessages(st.ctx).SshHostsBatch() }
 	importLbl := func() string { return sidebarMessages(st.ctx).SshHostsImport() }
+	expLbl := func() string { return sidebarMessages(st.ctx).SshHostsExportTemplate() }
 	refLbl := func() string { return sidebarMessages(st.ctx).SshSftpRefresh() }
 	ui.Row().Key(kp+"ssh-left-actions").Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center)).Children(func() {
-		primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key:              kp + "ssh-import-xlsx-btn",
-			Label:            importLbl,
-			Tooltip:          importLbl,
+		st.buildOpsButton(kp+"ssh-batch-open-btn", batchLbl, icons.Terminal, func() { st.ws.RequestBatchModal() })
+		st.buildOpsButton(kp+"ssh-import-xlsx-btn", importLbl, icons.FileSpreadsheet, func() { st.ws.RequestImportModal() })
+		action.IconButton(action.IconSpec{
+			Key:              kp + "ssh-export-tpl-btn",
+			Icon:             icons.Download,
+			Label:            expLbl,
+			Tooltip:          expLbl,
 			TooltipPlacement: theme.TooltipBottom,
-			Tone:             primitive.ToneBare,
-			Radius:           primitive.RadiusBtn,
-			Height:           28,
-			Padding:          s.Padding(0, 6),
-			ExtraStyle: []s.Attr{
-				s.Grow(1), s.MinWidth(0),
-				s.Dynamic(func() s.Attr {
-					cur := r.Get()
-					return s.Of(
-						s.Background(cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))),
-						s.TextColor(cur.InkMuted),
-						s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
-						s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
-						theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
-					)
-				}),
-				theme.LivePressMotionState(),
-			},
-			OnClick: func() { st.ws.RequestImportModal() },
-			Children: func(_ primitive.InteractiveState) {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					action.AnimatedIconGroup(kp+"ssh-import-xlsx-btn-ic", icons.FileSpreadsheet, 13.5, s.Color{})
-					ui.Text(importLbl).Style(s.FontSize(12), s.FontWeight(theme.WeightRegular), s.SingleLine(true), s.MinWidth(0))
-				})
-			},
+			Size:             28,
+			IconSize:         14,
+			ShrinkZero:       true,
+			OnClick:          func() { st.ws.RequestExportTemplate() },
 		})
 		action.IconButton(action.IconSpec{
 			Key:              kp + "ssh-refresh-hosts-btn",
@@ -554,6 +537,41 @@ func (st *sidebarState) buildOpsBar() {
 			ShrinkZero:       true,
 			OnClick:          func() { st.triggerManualRefresh() },
 		})
+	})
+}
+
+func (st *sidebarState) buildOpsButton(key string, labelFn func() string, icon *ui.SVG, onClick func()) {
+	r := theme.Reader()
+	primitive.ClickableBox(primitive.ClickableBoxSpec{
+		Key:              key,
+		Label:            labelFn,
+		Tooltip:          labelFn,
+		TooltipPlacement: theme.TooltipBottom,
+		Tone:             primitive.ToneBare,
+		Radius:           primitive.RadiusBtn,
+		Height:           28,
+		Padding:          s.Padding(0, 6),
+		ExtraStyle: []s.Attr{
+			s.Grow(1), s.MinWidth(0),
+			s.Dynamic(func() s.Attr {
+				cur := r.Get()
+				return s.Of(
+					s.Background(cur.Ink.Alpha(theme.Lerp(0.025, 0.065, cur.DarkMix))),
+					s.TextColor(cur.InkMuted),
+					s.Hover(s.Background(cur.CardHover), s.TextColor(cur.Ink)),
+					s.Pressed(s.Background(cur.Elevated), s.TextColor(cur.Ink)),
+					theme.HoverWithAttr(motion.ButtonTransitionSpec(), cur.Animating),
+				)
+			}),
+			theme.LivePressMotionState(),
+		},
+		OnClick: onClick,
+		Children: func(_ primitive.InteractiveState) {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(5), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				action.AnimatedIconGroup(key+"-ic", icon, 13.5, s.Color{})
+				ui.Text(labelFn).Style(s.FontSize(12), s.FontWeight(theme.WeightRegular), s.SingleLine(true), s.MinWidth(0))
+			})
+		},
 	})
 }
 

@@ -301,16 +301,19 @@ type settingsState struct {
 	defaultThinking string
 	tools           []settingsToolOpt
 
-	scopeMode         string
-	projectPath       string
-	query             string
-	notice            string
-	errText           string
-	highlightName     string
-	modelMenuAgent    string
-	thinkingMenuAgent string
-	scopeMenuOpen     bool
-	deleteFromEditor  bool
+	scopeMode           string
+	projectPath         string
+	activeCWD           string
+	query               string
+	notice              string
+	errText             string
+	highlightName       string
+	modelMenuAgent      string
+	thinkingMenuAgent   string
+	scopeMenuOpen       bool
+	hostModelPickerOpen bool
+	lastChildOverlay    bool
+	deleteFromEditor    bool
 
 	revSig        *ui.Signal[uint64]
 	overlaySig    *ui.Signal[uint64]
@@ -365,14 +368,37 @@ func newSettingsState(v pluginsurface.View, deps Deps, c *ui.Context) *settingsS
 			st.tools = initCtx.Tools
 		}
 	}
+	st.syncHostCatalog()
 	return st
 }
 
 func (st *settingsState) cleanup() {
 	st.alive = false
+	st.hostModelPickerOpen = false
+	st.syncChildOverlay()
 	if st.unsub != nil {
 		st.unsub()
 		st.unsub = nil
+	}
+}
+
+func (st *settingsState) hasChildOverlay() bool {
+	return st.editor != nil ||
+		st.deleteTarget != nil ||
+		st.scopeMenuOpen ||
+		st.modelMenuAgent != "" ||
+		st.thinkingMenuAgent != "" ||
+		st.hostModelPickerOpen
+}
+
+func (st *settingsState) syncChildOverlay() {
+	open := st.alive && st.hasChildOverlay()
+	if open == st.lastChildOverlay {
+		return
+	}
+	st.lastChildOverlay = open
+	if st.deps.OnChildOverlayChange != nil {
+		st.deps.OnChildOverlayChange(open)
 	}
 }
 
@@ -383,6 +409,7 @@ func (st *settingsState) bumpData() {
 }
 
 func (st *settingsState) bumpOverlay() {
+	st.syncChildOverlay()
 	if st.alive && st.overlaySig != nil {
 		st.overlaySig.Update(func(v uint64) uint64 { return v + 1 })
 	}
@@ -413,6 +440,7 @@ func (st *settingsState) closeAllMenus() {
 func (st *settingsState) closeTransientOverlays() {
 	st.stashEditorDraft()
 	st.editor = nil
+	st.hostModelPickerOpen = false
 	st.closeAllMenus()
 	st.clearDeleteTarget()
 	st.bumpOverlay()
@@ -458,15 +486,22 @@ func (st *settingsState) clearEditorDraft(key string) {
 }
 
 func (st *settingsState) activeProject() *settingsProjectChoice {
-	if st.scopeMode != settingsSourceWorkspace || st.projectPath == "" {
+	if st.scopeMode != settingsSourceWorkspace {
+		return nil
+	}
+	target := strings.TrimSpace(st.projectPath)
+	if target == "" {
+		target = strings.TrimSpace(st.activeCWD)
+	}
+	if target == "" {
 		return nil
 	}
 	for i := range st.projects {
-		if st.projects[i].Path == st.projectPath {
+		if st.projects[i].Path == target {
 			return &st.projects[i]
 		}
 	}
-	return nil
+	return &settingsProjectChoice{Name: settingsPathBaseName(target), Path: target}
 }
 
 func (st *settingsState) availableTools() []settingsToolOpt {
@@ -499,6 +534,15 @@ func (st *settingsState) openEditor(role *settingsRoleSpec, copyMode bool, avata
 	if ap := st.activeProject(); ap != nil {
 		projPath = ap.Path
 		projName = ap.Name
+	} else if st.activeCWD != "" {
+		projPath = st.activeCWD
+		projName = settingsPathBaseName(st.activeCWD)
+		for i := range st.projects {
+			if st.projects[i].Path == st.activeCWD {
+				projName = st.projects[i].Name
+				break
+			}
+		}
 	}
 	initScope := settingsSourceUser
 	if role != nil && role.Source == settingsSourceWorkspace && !copyMode {

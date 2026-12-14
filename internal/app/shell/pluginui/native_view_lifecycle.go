@@ -550,7 +550,7 @@ func (m *Manager) UnmountNativeView(surfaceID string, mountSeq uint64, reason st
 	if inst := m.st.nativeInstances[surfaceID]; inst != nil && inst.mountSeq == mountSeq {
 		removed = inst
 		inst.uiRefs = 0
-		detachNativeViewLocked(m.st, surfaceID, inst, &m.slotMetaVer)
+		detachNativeViewLocked(m.st, surfaceID, inst, &m.slotMetaVer, true)
 	}
 	m.mu.Unlock()
 	if removed == nil {

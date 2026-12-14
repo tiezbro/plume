@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/wJiaaa/plume/pkg/pluginapi"
 
 	chatcomposer "plume/internal/app/chat/composer"
 	chatfilelink "plume/internal/app/chat/filelink"
@@ -531,73 +532,74 @@ func (a *app) cancelAllWebInspectPollers() {
 	}
 }
 
+func (a *app) pushErrorToast(msg string) {
+	if msg = strings.TrimSpace(msg); msg == "" || a == nil || a.RT == nil || !a.RT.HasDispatch() {
+		return
+	}
+	a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) })
+}
+
 func (a *app) pickUsageExportDir(done func(string, error)) {
 	if done == nil {
 		return
 	}
-	dlg := a.Host.OpenDirDialog
+	dlg, screenHost, rt := a.Host.OpenDirDialog, a.screenHost, a.RT
 	if dlg == nil {
-		done("", errors.New("directory dialog unavailable"))
+		err := errors.New("directory dialog unavailable")
+		a.pushErrorToast(err.Error())
+		done("", err)
 		return
 	}
-	title, screenHost, rt := cmp.Or(strings.TrimSpace(locales.UsageExportCSV()), "Select Directory"), a.screenHost, a.RT
 	run := func() {
-		paths, err := dlg(mygo.OpenDialogOptions{Title: title, Directory: true})
-		if err != nil {
-			done("", err)
-			return
-		}
-		var picked string
-		if len(paths) > 0 {
+		paths, err := dlg(mygo.OpenDialogOptions{Title: cmp.Or(strings.TrimSpace(locales.UsageExportCSV()), "Select Directory"), Directory: true})
+		picked := ""
+		if err == nil && len(paths) > 0 {
 			picked = strings.TrimSpace(paths[0])
 		}
-		if picked != "" && screenHost != nil {
-			if allowErr := screenHost.AllowExportDir(opsusage.PluginID, picked); allowErr != nil {
-				done("", allowErr)
-				return
-			}
+		if err == nil && picked != "" && screenHost != nil {
+			err = screenHost.AllowExportDir(opsusage.PluginID, picked)
 		}
-		done(picked, nil)
+		if err != nil {
+			picked = ""
+			a.pushErrorToast(err.Error())
+		}
+		done(picked, err)
 	}
 	if rt != nil {
 		rt.Spawn(run)
-		return
+	} else {
+		go run()
 	}
-	go run()
 }
 
-func (a *app) isScheduledSessionBusyOnUI(sid string) bool {
+func (a *app) scheduledSessionLiveStateOnUI(sid string) (running, waiting bool) {
 	if a == nil || sid == "" {
-		return false
+		return false, false
 	}
 	hasApproval := func(target string) bool {
-		if chattools.HasPendingApprovalForSession(&a.App, target) {
-			return true
-		}
-		return slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
+		return chattools.HasPendingApprovalForSession(&a.App, target) || slices.ContainsFunc(a.AgentRuntime.Approvals, func(pa *state.PendingApproval) bool {
 			return pa != nil && (pa.Req.SessionID == target || (pa.HumanReq != nil && pa.HumanReq.SessionID == target))
 		})
 	}
-	if a.IsRunning(sid) || hasApproval(sid) {
-		return true
+	waiting, running = hasApproval(sid), a.IsRunning(sid)
+	for _, s := range a.Sessions {
+		if s.ParentSessionID == sid && strings.TrimSpace(s.Owner) == "plume.subagents" {
+			_, tracked := a.scheduledRunning.Load(s.ID)
+			waiting, running = waiting || hasApproval(s.ID), running || a.IsRunning(s.ID) || tracked
+		}
+	}
+	if running || waiting {
+		return running, waiting
 	}
 	if a.RT != nil && a.RT.Collab != nil {
 		if ct := a.RT.Collab.ChildTasks(); ct != nil {
 			if cnt, _ := ct.PendingSummary(sid); cnt > 0 {
-				return true
+				return true, false
 			}
 		}
 		if a.RT.Collab.Waiters != nil {
 			if cnt, _ := a.RT.Collab.Waiters.PendingSummary(sid); cnt > 0 {
-				return true
-			}
-		}
-	}
-	for _, s := range a.Sessions {
-		if s.ParentSessionID == sid && strings.TrimSpace(s.Owner) == "plume.subagents" {
-			_, tracked := a.scheduledRunning.Load(s.ID)
-			if a.IsRunning(s.ID) || tracked || hasApproval(s.ID) {
-				return true
+				return true, false
 			}
 		}
 	}
@@ -607,9 +609,37 @@ func (a *app) isScheduledSessionBusyOnUI(sid string) bool {
 			if job.FinishedAt == nil && (st == "running" || st == "stopping") &&
 				!job.Standing && !strings.EqualFold(strings.TrimSpace(string(job.Kind)), "monitor") &&
 				len(job.Advertised) == 0 && !strings.Contains(strings.ToLower(job.Command), "schedule_wakeup") {
-				return true
+				return true, false
 			}
 		}
 	}
-	return false
+	return false, false
+}
+
+func (a *app) inspectScheduledTaskSessions(ctx context.Context, sessionIDs []string) map[string]pluginapi.ScheduledTaskSessionStatus {
+	if a == nil || a.RT == nil || len(sessionIDs) == 0 {
+		return nil
+	}
+	out := make(map[string]pluginapi.ScheduledTaskSessionStatus, len(sessionIDs))
+	for _, sid := range sessionIDs {
+		_, tracked := a.scheduledRunning.Load(sid)
+		exists := false
+		if a.RT.Data != nil && a.RT.Data.Store != nil {
+			_, err := a.RT.Data.Store.Get(ctx, sid)
+			exists = err == nil
+		}
+		out[sid] = pluginapi.ScheduledTaskSessionStatus{Exists: exists, Running: tracked}
+	}
+	_ = a.RT.CallUI(ctx, func() {
+		for _, sid := range sessionIDs {
+			st := out[sid]
+			_, found := a.FindSession(sid)
+			running, waiting := a.scheduledSessionLiveStateOnUI(sid)
+			st.Exists = st.Exists || found || (a.Views != nil && a.Views[sid] != nil)
+			st.Running = st.Running || running
+			st.WaitingApproval = waiting
+			out[sid] = st
+		}
+	})
+	return out
 }

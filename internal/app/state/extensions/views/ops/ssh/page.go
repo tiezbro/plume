@@ -83,19 +83,18 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 		s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		s.Background(shellBg), s.Align(s.Stretch), s.Overflow(s.Clip),
 	).Children(func() {
-		// 中栏主舞台：多连接终端 + 5s 资源监控条 + 待批命令卡 + 可展开 SFTP 抽屉（零重复主机侧栏）
+		// 中栏主舞台：多连接终端 + 5s 资源监控条 + 可展开 SFTP 抽屉（零重复主机侧栏；审批卡归属右侧助手输入框上方）
 		ui.Column().Key("ssh-center-col").Style(
 			s.Grow(1), s.MinWidth(260), s.Height(s.Fill),
 			s.Background(shellBg), s.Overflow(s.Clip),
 		).Children(func() {
 			buildCenterTerminalPane(ctrl)
-			buildRunApprovalCards(ctrl)
 			ui.Show(ctrl.sftpOpenSig, func() {
 				buildSFTPDrawer(ctrl, heightFn)
 			})
 		})
 
-		// 右栏：可折叠独立 AI 运维助手（1:1 复刻 c9e681b7，宽 340 / 窄屏 290）
+		// 右栏：可折叠独立 AI 运维助手（1:1 复刻 c9e681b7，宽 340 / 窄屏 290；输入框正上方挂强制审批卡）
 		ui.Show(ctrl.assistantOpenSig, func() {
 			buildRightAssistantPane(ctrl, widthFn)
 		})
@@ -106,6 +105,7 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 		buildTofuModal(ctrl)
 	})
 	buildImportModalOverlay(ctrl)
+	buildBatchModalOverlay(ctrl)
 	ui.Show(func() bool {
 		_ = ctrl.sftp.rev.Get()
 		return ctrl.sftp.pendingDelete != nil
@@ -137,6 +137,28 @@ func watchCrossViewRequests(ctrl *pageCtrl) {
 		}
 	})
 
+	firstBatch := true
+	ui.Watch(ctrl.ws.batchReqRev.Get, func(_, _ uint64) {
+		if firstBatch {
+			firstBatch = false
+			return
+		}
+		if !ctrl.disposed && ctrl.ws.ConsumeBatchModalRequest() {
+			ctrl.openBatchModal()
+		}
+	})
+
+	firstExport := true
+	ui.Watch(ctrl.ws.exportTplReqRev.Get, func(_, _ uint64) {
+		if firstExport {
+			firstExport = false
+			return
+		}
+		if !ctrl.disposed && ctrl.ws.ConsumeExportTemplateRequest() {
+			ctrl.exportTemplate()
+		}
+	})
+
 	firstConnect := true
 	ui.Watch(ctrl.ws.connectReqRev.Get, func(_, _ uint64) {
 		if firstConnect {
@@ -155,6 +177,12 @@ func watchCrossViewRequests(ctrl *pageCtrl) {
 func (ctrl *pageCtrl) flushPendingWorkspaceRequests() {
 	if ctrl.ws.ConsumeImportModalRequest() {
 		ctrl.openImportModal()
+	}
+	if ctrl.ws.ConsumeBatchModalRequest() {
+		ctrl.openBatchModal()
+	}
+	if ctrl.ws.ConsumeExportTemplateRequest() {
+		ctrl.exportTemplate()
 	}
 	if hid, forceNew, ok := ctrl.ws.ConsumeConnectRequest(); ok {
 		ctrl.selectOrConnectHost(hid, forceNew)
@@ -250,16 +278,21 @@ func buildRightAssistantPane(ctrl *pageCtrl, widthFn func() float32) {
 		})
 	}
 
+	aboveComposerSlot := func() {
+		buildRunApprovalCards(ctrl)
+	}
+
 	ui.Column().Key("ssh-right-col").Style(
 		s.Width(rightWidth), s.Height(s.Fill), s.NoShrink(true),
 		s.BorderWidth(0, 0, 0, 1), s.BorderColor(themeLineSoft(r)),
 		s.Background(shellBg), s.Overflow(s.Clip),
 	).Children(func() {
 		if ctrl.deps.BuildAssistant != nil {
-			ctrl.deps.BuildAssistant(headerSlot, emptySlot)
+			ctrl.deps.BuildAssistant(headerSlot, emptySlot, aboveComposerSlot)
 			return
 		}
 		headerSlot()
 		emptySlot()
+		aboveComposerSlot()
 	})
 }

@@ -26,7 +26,7 @@ func buildDonutChartsRow(st *usageViewState, c *ui.Context) {
 func buildTokenPartsDonut(st *usageViewState, c *ui.Context) {
 	r := theme.Reader()
 	ui.Column().Key("usage-token-donut-card").Style(
-		s.Grow(1), s.Basis(300), s.MinWidth(260),
+		s.Grow(1), s.Basis(280), s.MinWidth(280),
 		s.Padding(theme.Space16), s.Gap(theme.Space12), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
@@ -87,7 +87,7 @@ func buildTokenPartsDonut(st *usageViewState, c *ui.Context) {
 			}
 
 			ui.Row().Key("usage-token-donut-body").Style(
-				s.Width(s.Fill), s.Gap(theme.Space12), s.Align(s.Center),
+				s.Width(s.Fill), s.Gap(14), s.Align(s.Center),
 			).Children(func() {
 				drawDonut(r, "usage-token-ring", values, colorFns, formatCompactFloat(visibleTotal))
 				ui.Column().Key("usage-token-legend").Style(
@@ -117,7 +117,7 @@ func buildTimingDonut(st *usageViewState, c *ui.Context) {
 	stageCols := [4]s.Color{theme.AccentAmber, theme.AccentViolet, theme.AccentBlue, theme.AccentEmerald}
 
 	ui.Column().Key("usage-timing-donut-card").Style(
-		s.Grow(1), s.Basis(300), s.MinWidth(260),
+		s.Grow(1), s.Basis(280), s.MinWidth(280),
 		s.Padding(theme.Space16), s.Gap(theme.Space12), s.BorderWidth(1),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))
@@ -144,7 +144,7 @@ func buildTimingDonut(st *usageViewState, c *ui.Context) {
 			}
 
 			ui.Row().Key("usage-timing-donut-body").Style(
-				s.Width(s.Fill), s.Gap(theme.Space12), s.Align(s.Center),
+				s.Width(s.Fill), s.Gap(14), s.Align(s.Center),
 			).Children(func() {
 				drawDonut(r, "usage-timing-ring", values, colorFns, formatDurationMS(int64(math.Round(visibleTotal))))
 				ui.Column().Key("usage-timing-legend").Style(
@@ -211,11 +211,13 @@ func drawDonut(
 	colorFns []func(theme.Palette) s.Color,
 	centerText string,
 ) {
-	padAngle := 0.03
+	// 对齐 6dc16f93：124px 环图半径 r=46、线宽 18（内径 37 / 外径 55），多段间留 1.5px 间隙并始终绘制完整底轨。
+	padAngle := 1.5 / 46.0
 	if len(values) <= 1 {
 		padAngle = 0
 	}
 	slices := chart.Pie(values, padAngle)
+	fullTrack := chart.Pie([]float64{1}, 0)
 	box := ui.Box().Key(key).Style(
 		s.Width(124), s.Height(124), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center),
@@ -225,13 +227,10 @@ func drawDonut(
 		cur := r.Peek()
 		trackCol := cur.Ink.Alpha(0.08)
 		cx, cy := rect.X+rect.W/2, rect.Y+rect.H/2
-		outer := min(rect.W, rect.H) * 0.46
-		inner := outer * 0.62
-		if len(slices) == 0 {
-			full := chart.Pie([]float64{1}, 0)
-			pt.FillPath(chart.Sector(cx, cy, inner, outer, full[0]), trackCol)
-			return
-		}
+		scale := min(rect.W, rect.H) / 124.0
+		inner := 37.0 * scale
+		outer := 55.0 * scale
+		pt.FillPath(chart.Sector(cx, cy, inner, outer, fullTrack[0]), trackCol)
 		for i, sl := range slices {
 			if sl.End <= sl.Start {
 				continue

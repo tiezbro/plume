@@ -263,11 +263,14 @@ func TestOfferTwoStepFlowAndHandOffLaunch(t *testing.T) {
 		plugintest.WithSessionID("sess-main"),
 		plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 			raw, _ := json.Marshal(map[string]any{
-				"session": map[string]any{"id": "sess-main", "title": "Main", "cwd": "/repo", "isTopLevel": true},
+				"session": map[string]any{"id": "sess-main", "title": "Main", "cwd": "/repo", "isTopLevel": true, "canAutoSpawn": true},
 			})
 			return pluginapi.CapabilityResult{Data: raw}, nil
 		}),
 		plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			if req.Action == "offer_pending" || req.Action == "offer_resolved" {
+				return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+			}
 			var lr pluginapi.SubsessionLaunchRequest
 			_ = json.Unmarshal(req.Payload, &lr)
 			mu.Lock()
@@ -361,14 +364,17 @@ func TestOfferTwoStepFlowAndHandOffLaunch(t *testing.T) {
 	}
 }
 
+type sentReportBackReq struct {
+	SessionID      string `json:"sessionId"`
+	Outcome        string `json:"outcome"`
+	Summary        string `json:"summary"`
+	PeerReadOrigin bool   `json:"peerReadOrigin"`
+}
+
 func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 	srv, _ := NewServer(pluginapi.Identity{ID: PluginID})
 
-	type sentPeerMsg struct {
-		callerSessionID string
-		req             pluginapi.PeerSendRequest
-	}
-	peerSentCh := make(chan sentPeerMsg, 4)
+	reportBackCh := make(chan sentReportBackReq, 4)
 	archivedCh := make(chan string, 4)
 
 	longReply := "结论：已完成全部索引重构与基准校验。" + strings.Repeat("详细变更记录与性能对比数据，", 45)
@@ -394,9 +400,10 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 			_ = json.Unmarshal(req.Payload, &in)
 			raw, _ := json.Marshal(map[string]any{
 				"session": map[string]any{
-					"id":         firstNonEmpty(in.SessionID, req.SessionID),
-					"title":      "Session " + firstNonEmpty(in.SessionID, req.SessionID),
-					"isTopLevel": true,
+					"id":           firstNonEmpty(in.SessionID, req.SessionID),
+					"title":        "Session " + firstNonEmpty(in.SessionID, req.SessionID),
+					"isTopLevel":   true,
+					"canAutoSpawn": true,
 				},
 			})
 			return pluginapi.CapabilityResult{Data: raw}, nil
@@ -415,24 +422,17 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 				return pluginapi.CapabilityResult{Data: raw}, nil
 			case pluginapi.SubsessionActionReport:
 				return pluginapi.CapabilityResult{}, errors.New("fallback to session messages")
+			case "report_back":
+				var rb sentReportBackReq
+				_ = json.Unmarshal(req.Payload, &rb)
+				reportBackCh <- rb
+				return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true,"reported":true}`)}, nil
 			default:
 				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported")
 			}
 		}),
-		plugintest.WithCapabilityHandler(pluginapi.CapSessionPeer, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
-			if req.Action == "send" {
-				var sr pluginapi.PeerSendRequest
-				_ = json.Unmarshal(req.Payload, &sr)
-				peerSentCh <- sentPeerMsg{callerSessionID: req.SessionID, req: sr}
-				raw, _ := json.Marshal(pluginapi.PeerSendResponse{
-					LetterID:    "let-1",
-					FromSession: req.SessionID,
-					ToSession:   sr.To,
-					Fate:        "queued",
-				})
-				return pluginapi.CapabilityResult{Data: raw}, nil
-			}
-			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported peer action")
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionPeer, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "report_back must not use PeerSessions().Send")
 		}),
 		plugintest.WithCapabilityHandler(pluginapi.CapSessionsWrite, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 			if req.Action == "archive" {
@@ -462,7 +462,7 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 		t.Fatalf("user_asked spawn failed: res=%+v err=%v", spawnOut.Result, err)
 	}
 
-	// 2. 派生会话调用 archive_session 登记本轮正常完成后自动归档。
+	// 2. 派生会话调用 archive_session 仅登记当轮归档，绝不污染 link.AutoArchive。
 	rawArchive, _ := json.Marshal(map[string]any{"reason": "index rebuilt"})
 	archOut, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
 		Tool:      ToolArchiveSession,
@@ -473,7 +473,7 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 		t.Fatalf("archive_session failed: res=%+v err=%v", archOut.Result, err)
 	}
 
-	// 3. 取消回合：既不向源会话回传也不归档。
+	// 3. 取消回合：既不向源会话回传也不归档，且消耗当轮 pendingArchive 不污染后续轮次。
 	if err := h.EmitHook(pluginapi.HookEvent{
 		Name:      pluginapi.EventTurnFinished,
 		EventID:   "ev-cancel",
@@ -487,7 +487,7 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 		t.Fatalf("Ping barrier after cancel failed: %v", err)
 	}
 	select {
-	case msg := <-peerSentCh:
+	case msg := <-reportBackCh:
 		t.Fatalf("cancelled turn must not send report, got %+v", msg)
 	default:
 	}
@@ -497,7 +497,7 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 	default:
 	}
 
-	// 4. 失败回合：仍回传 failed 摘要（截断至 <= 400 字），但不触发归档。
+	// 4. 失败回合：经专用 report_back 回传 failed 摘要（截断至 <= 400 字），且不触发归档。
 	if err := h.EmitHook(pluginapi.HookEvent{
 		Name:      pluginapi.EventTurnFinished,
 		EventID:   "ev-fail",
@@ -508,21 +508,16 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 		t.Fatalf("EmitHook failed turn error: %v", err)
 	}
 	select {
-	case msg := <-peerSentCh:
-		if msg.callerSessionID != "sess-derived-1" || msg.req.To != "sess-src" {
-			t.Fatalf("unexpected report routing: %+v", msg)
+	case rb := <-reportBackCh:
+		if rb.SessionID != "sess-derived-1" || rb.Outcome != string(pluginapi.OutcomeFailed) {
+			t.Fatalf("unexpected failed report_back request: %+v", rb)
 		}
-		if !strings.Contains(msg.req.Message, "status=failed") {
-			t.Fatalf("expected failed report status, got %q", msg.req.Message)
-		}
-		lines := strings.SplitN(msg.req.Message, "\n", 2)
-		if len(lines) < 2 || utf8.RuneCountInString(lines[1]) > ReportMaxRunes {
-			t.Fatalf("report summary must be <= %d runes, got %d: %q", ReportMaxRunes, utf8.RuneCountInString(lines[1]), msg.req.Message)
+		if utf8.RuneCountInString(rb.Summary) > ReportMaxRunes {
+			t.Fatalf("report summary must be <= %d runes, got %d: %q", ReportMaxRunes, utf8.RuneCountInString(rb.Summary), rb.Summary)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for failed turn peer report")
+		t.Fatal("timed out waiting for failed turn report_back")
 	}
-	// 用同步 Ping 屏障确认失败回合处理完毕，且未误触发归档。
 	if err := h.Ping(context.Background()); err != nil {
 		t.Fatalf("Ping barrier failed: %v", err)
 	}
@@ -532,7 +527,14 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 	default:
 	}
 
-	// 5. 正常完成回合：回传精炼摘要（<= 400 字）并按 AutoArchive 触发归档。
+	// 5. 下一轮重新调用 archive_session 后正常完成：回传精炼摘要（<= 400 字）并触发当轮归档。
+	if _, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		Tool:      ToolArchiveSession,
+		SessionID: "sess-derived-1",
+		Input:     rawArchive,
+	}); err != nil {
+		t.Fatalf("second archive_session failed: %v", err)
+	}
 	if err := h.EmitHook(pluginapi.HookEvent{
 		Name:      pluginapi.EventTurnFinished,
 		EventID:   "ev-done",
@@ -543,19 +545,15 @@ func TestTurnFinishedReportBack400RunesAndAutoArchive(t *testing.T) {
 		t.Fatalf("EmitHook completed turn error: %v", err)
 	}
 	select {
-	case msg := <-peerSentCh:
-		if msg.callerSessionID != "sess-derived-1" || msg.req.To != "sess-src" {
-			t.Fatalf("unexpected completed report routing: %+v", msg)
+	case rb := <-reportBackCh:
+		if rb.SessionID != "sess-derived-1" || rb.Outcome != string(pluginapi.OutcomeCompleted) {
+			t.Fatalf("unexpected completed report_back request: %+v", rb)
 		}
-		if !strings.Contains(msg.req.Message, "status=done") {
-			t.Fatalf("expected done report status, got %q", msg.req.Message)
-		}
-		lines := strings.SplitN(msg.req.Message, "\n", 2)
-		if len(lines) < 2 || utf8.RuneCountInString(lines[1]) > ReportMaxRunes || !strings.HasPrefix(lines[1], "结论：已完成") {
-			t.Fatalf("completed report body invalid (runes=%d): %q", utf8.RuneCountInString(lines[1]), msg.req.Message)
+		if utf8.RuneCountInString(rb.Summary) > ReportMaxRunes || !strings.HasPrefix(rb.Summary, "结论：已完成") {
+			t.Fatalf("completed report body invalid (runes=%d): %q", utf8.RuneCountInString(rb.Summary), rb.Summary)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for completed turn peer report")
+		t.Fatal("timed out waiting for completed turn report_back")
 	}
 	select {
 	case archivedSID := <-archivedCh:
@@ -576,6 +574,15 @@ func TestOfferTimeoutExpiresCleanly(t *testing.T) {
 	h := plugintest.New(t, srv,
 		plugintest.WithAllCapabilities(),
 		plugintest.WithSessionID("sess-timeout"),
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			raw, _ := json.Marshal(map[string]any{
+				"session": map[string]any{"id": "sess-timeout", "isTopLevel": true, "canAutoSpawn": true},
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true}`)}, nil
+		}),
 	)
 	out, err := h.CallTool(ToolSpawnSession, map[string]any{
 		"initiation": "offer",
@@ -591,7 +598,7 @@ func TestOfferTimeoutExpiresCleanly(t *testing.T) {
 
 func TestSessionMetaParentIDAndSpawnedFromMetaCompat(t *testing.T) {
 	srv, _ := NewServer(pluginapi.Identity{ID: PluginID})
-	peerSentCh := make(chan pluginapi.PeerSendRequest, 2)
+	reportBackCh := make(chan sentReportBackReq, 2)
 
 	h := plugintest.New(t, srv,
 		plugintest.WithAllCapabilities(),
@@ -633,18 +640,12 @@ func TestSessionMetaParentIDAndSpawnedFromMetaCompat(t *testing.T) {
 				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "unknown session")
 			}
 		}),
-		plugintest.WithCapabilityHandler(pluginapi.CapSessionPeer, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
-			if req.Action == "send" {
-				var sr pluginapi.PeerSendRequest
-				_ = json.Unmarshal(req.Payload, &sr)
-				peerSentCh <- sr
-				raw, _ := json.Marshal(pluginapi.PeerSendResponse{
-					LetterID:    "let-wire-1",
-					FromSession: req.SessionID,
-					ToSession:   sr.To,
-					Fate:        "queued",
-				})
-				return pluginapi.CapabilityResult{Data: raw}, nil
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			if req.Action == "report_back" {
+				var rb sentReportBackReq
+				_ = json.Unmarshal(req.Payload, &rb)
+				reportBackCh <- rb
+				return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true,"reported":true}`)}, nil
 			}
 			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported")
 		}),
@@ -664,7 +665,7 @@ func TestSessionMetaParentIDAndSpawnedFromMetaCompat(t *testing.T) {
 		t.Fatalf("expected parentId child session rejected, got %+v", subOut.Result)
 	}
 
-	// 2. 无内存链路缓存时，turn.finished 通过 sessions.read/get 的 spawnedFromMeta 主路径恢复并回传源会话。
+	// 2. 无内存链路缓存时，turn.finished 通过 sessions.read/get 的 spawnedFromMeta 主路径恢复并经 report_back 回传源会话。
 	payload, _ := json.Marshal(map[string]any{"summary": "Recovered report via spawnedFromMeta."})
 	if err := h.EmitHook(pluginapi.HookEvent{
 		Name:      pluginapi.EventTurnFinished,
@@ -678,9 +679,9 @@ func TestSessionMetaParentIDAndSpawnedFromMetaCompat(t *testing.T) {
 	}
 
 	select {
-	case msg := <-peerSentCh:
-		if msg.To != "sess-origin-wire" || !strings.Contains(msg.Message, "Recovered report via spawnedFromMeta.") {
-			t.Fatalf("unexpected recovered report: %+v", msg)
+	case rb := <-reportBackCh:
+		if rb.SessionID != "sess-recovered-wire" || !strings.Contains(rb.Summary, "Recovered report via spawnedFromMeta.") {
+			t.Fatalf("unexpected recovered report_back: %+v", rb)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for recovered report from spawnedFromMeta")
@@ -705,7 +706,7 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 			peerReads   []pluginapi.PeerReadRequest
 			msgReadHits int
 		)
-		sentCh := make(chan pluginapi.PeerSendRequest, 2)
+		sentCh := make(chan sentReportBackReq, 2)
 
 		h := plugintest.New(t, srv,
 			plugintest.WithAllCapabilities(),
@@ -730,12 +731,17 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 				})
 				return pluginapi.CapabilityResult{Data: raw}, nil
 			}),
-			plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+				if req.Action == "report_back" {
+					var rb sentReportBackReq
+					_ = json.Unmarshal(req.Payload, &rb)
+					sentCh <- rb
+					return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true,"reported":true}`)}, nil
+				}
 				return pluginapi.CapabilityResult{}, errors.New("force tail fallback")
 			}),
 			plugintest.WithCapabilityHandler(pluginapi.CapSessionPeer, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
-				switch req.Action {
-				case "read":
+				if req.Action == "read" {
 					var rr pluginapi.PeerReadRequest
 					_ = json.Unmarshal(req.Payload, &rr)
 					mu.Lock()
@@ -747,15 +753,8 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 						},
 					})
 					return pluginapi.CapabilityResult{Data: raw}, nil
-				case "send":
-					var sr pluginapi.PeerSendRequest
-					_ = json.Unmarshal(req.Payload, &sr)
-					sentCh <- sr
-					raw, _ := json.Marshal(pluginapi.PeerSendResponse{LetterID: "let-tail-1", ToSession: sr.To})
-					return pluginapi.CapabilityResult{Data: raw}, nil
-				default:
-					return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported")
 				}
+				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "unsupported")
 			}),
 		)
 
@@ -770,12 +769,12 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 		}
 
 		select {
-		case sr := <-sentCh:
-			if !strings.Contains(sr.Message, latestReply) {
-				t.Fatalf("expected latest tail reply %q, got %q", latestReply, sr.Message)
+		case rb := <-sentCh:
+			if !strings.Contains(rb.Summary, latestReply) {
+				t.Fatalf("expected latest tail reply %q, got %q", latestReply, rb.Summary)
 			}
 		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for peer report")
+			t.Fatal("timed out waiting for report_back")
 		}
 
 		mu.Lock()
@@ -791,7 +790,7 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 			mu      sync.Mutex
 			offsets []int
 		)
-		sentCh := make(chan pluginapi.PeerSendRequest, 2)
+		sentCh := make(chan sentReportBackReq, 2)
 
 		h := plugintest.New(t, srv,
 			plugintest.WithAllCapabilities(),
@@ -833,17 +832,16 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 				})
 				return pluginapi.CapabilityResult{Data: raw}, nil
 			}),
-			plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+				if req.Action == "report_back" {
+					var rb sentReportBackReq
+					_ = json.Unmarshal(req.Payload, &rb)
+					sentCh <- rb
+					return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true,"reported":true}`)}, nil
+				}
 				return pluginapi.CapabilityResult{}, errors.New("force messages fallback")
 			}),
-			plugintest.WithCapabilityHandler(pluginapi.CapSessionPeer, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
-				if req.Action == "send" {
-					var sr pluginapi.PeerSendRequest
-					_ = json.Unmarshal(req.Payload, &sr)
-					sentCh <- sr
-					raw, _ := json.Marshal(pluginapi.PeerSendResponse{LetterID: "let-page-1", ToSession: sr.To})
-					return pluginapi.CapabilityResult{Data: raw}, nil
-				}
+			plugintest.WithCapabilityHandler(pluginapi.CapSessionPeer, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "peer read unavailable")
 			}),
 		)
@@ -859,12 +857,12 @@ func TestReportBackLongHistoryOver20MessagesTailExtraction(t *testing.T) {
 		}
 
 		select {
-		case sr := <-sentCh:
-			if !strings.Contains(sr.Message, latestReply) {
-				t.Fatalf("expected tail-page latest reply %q (not stale head reply), got %q", latestReply, sr.Message)
+		case rb := <-sentCh:
+			if !strings.Contains(rb.Summary, latestReply) {
+				t.Fatalf("expected tail-page latest reply %q (not stale head reply), got %q", latestReply, rb.Summary)
 			}
 		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for paged fallback peer report")
+			t.Fatal("timed out waiting for paged fallback report_back")
 		}
 
 		mu.Lock()

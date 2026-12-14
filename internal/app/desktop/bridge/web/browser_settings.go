@@ -4,9 +4,11 @@ package web
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -570,4 +572,69 @@ func pickActiveChromeProfile(lastUsed string, lastActive []string, profiles []Ch
 		return lastUsed
 	}
 	return "Default"
+}
+
+func (s *Service) initChromeCleanupIndex() {
+	if s == nil || s.browserSettings == nil || s.browserSyncer == nil {
+		return
+	}
+	settingsPath := s.browserSettings.Path()
+	if settingsPath == "" {
+		return
+	}
+	if err := s.browserSyncer.LoadCleanupIndex(filepath.Join(filepath.Dir(settingsPath), "chrome-cleanup.json")); err != nil {
+		log.Printf("browser chrome cleanup index load error: %v", err)
+		errCopy := err
+		s.cleanupIndexErr.Store(&errCopy)
+	}
+}
+
+// CleanupIndexError 返回启动加载 Chrome 清理索引时捕获的脱敏错误（无错为 nil）。
+func (s *Service) CleanupIndexError() error {
+	if s == nil {
+		return nil
+	}
+	if ptr := s.cleanupIndexErr.Load(); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// ConsumeCleanupIndexError 原子读取并清除一次启动期清理索引异常，供宿主展示单次告警提示。
+func (s *Service) ConsumeCleanupIndexError() error {
+	if s == nil {
+		return nil
+	}
+	if ptr := s.cleanupIndexErr.Swap(nil); ptr != nil {
+		return *ptr
+	}
+	return nil
+}
+
+// LifeCtx 返回受桌面 WebView 宿主服务生命周期约束的根上下文。
+func (s *Service) LifeCtx() context.Context {
+	if s == nil || s.lifeCtx == nil {
+		return context.Background()
+	}
+	return s.lifeCtx
+}
+
+// ReconcileChromeSyncOnStartup 按持久化设置与清理索引状态准备启动自恢复或残留项清理动作。
+func (s *Service) ReconcileChromeSyncOnStartup() func(context.Context) error {
+	if s == nil || s.closed.Load() || s.browserSettings == nil || s.browserSyncer == nil {
+		return nil
+	}
+	cur := s.browserSettings.Get()
+	st := s.browserSyncer.Status()
+	switch {
+	case cur.ChromeCookieSync && cur.ChromeSyncConfirmed && !st.Paused:
+		if s.browserSyncer.IsPolling() {
+			return nil
+		}
+		return s.browserSyncer.RequestConfiguration(true, cur.ChromeProfile)
+	case !cur.ChromeCookieSync && st.SyncedCount > 0:
+		return s.browserSyncer.RequestConfiguration(false, cur.ChromeProfile)
+	default:
+		return nil
+	}
 }

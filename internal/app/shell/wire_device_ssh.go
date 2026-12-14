@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -26,7 +27,6 @@ import (
 	"plume/internal/core/commands"
 	"plume/internal/core/session"
 	"plume/internal/infra/locales"
-	"plume/internal/infra/redact"
 	opsssh "plume/internal/plugin/builtin/ops/ssh"
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/capext/sshhost"
@@ -34,7 +34,10 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-const sshAssistantPaneID = "ssh-ops-assistant"
+const (
+	sshAssistantPaneID = "ssh-ops-assistant"
+	sshRailBadgeTarget = "ext:" + opsssh.PluginID + ":" + opsssh.RailPageID
+)
 
 // registerSSHContractPlugin 将 plume.ssh 纯契约内置插件注册进微内核运行时。
 func registerSSHContractPlugin(rt *pluginruntime.Runtime) error {
@@ -45,7 +48,7 @@ func registerSSHContractPlugin(rt *pluginruntime.Runtime) error {
 	return rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: manifest, RunStream: run})
 }
 
-// ensureSSHHost 幂等初始化主壳特权 SSH 宿主服务，并按租约向活跃挂载的原生视图定向投递审批、指标与传输实时事件（I32）。
+// ensureSSHHost 幂等初始化主壳特权 SSH 宿主服务，并按租约向活跃挂载的原生视图定向投递审批、指标、传输与断连实时事件（I32）。
 // 使用 atomic.Pointer.CompareAndSwap 发布单例，零互斥锁、零后台惰性写竞态，未挂载时绝不缓存待执行指令。
 func (a *app) ensureSSHHost(dataDir string) *sshhost.Service {
 	if a == nil {
@@ -55,52 +58,18 @@ func (a *app) ensureSSHHost(dataDir string) *sshhost.Service {
 		return existing
 	}
 	dir := cmp.Or(strings.TrimSpace(dataDir), resolveAppDataDir(&a.App))
-
-	var svc *sshhost.Service
-	var err error
-	svc, err = sshhost.NewService(sshhost.ServiceOptions{
-		DataDir: dir,
-		OnApprovalChange: func() {
-			if svc == nil {
-				return
-			}
-			leases := collectSSHApprovalEventLeases(svc)
-			if len(leases) == 0 {
-				// 最后一个待批命令消解且当前无活跃连接时，仍须向已挂载页面下发清空事件以消除残留审批横幅。
-				a.dispatchSSHHostEvent(sshhost.Lease{PluginID: opsssh.PluginID}, "approvals", map[string]any{
-					"approvals": []pluginapi.SSHApprovalView{},
-					"refresh":   true,
-				})
-				return
-			}
-			for _, lease := range leases {
-				a.dispatchSSHHostEvent(lease, "approvals", map[string]any{
-					"refresh": true,
-				})
+	svc, err := sshhost.NewServiceWithHostEvents(dir, sshhost.HostEventSink{
+		DefaultPluginID: opsssh.PluginID,
+		Emit:            a.dispatchSSHHostEvent,
+		OnBadgeChange: func(pending int) {
+			if a.pluginUIMgr != nil {
+				a.pluginUIMgr.SetSlotBadge(opsssh.PluginID, sshRailBadgeTarget, pending)
 			}
 		},
-		OnMetricsUpdate: func(connectionID string, snap sshhost.MetricsSnapshot) {
-			if svc == nil {
-				return
+		OnReleaseRelay: func(pluginID, connectionID string) {
+			if a.pluginUIMgr != nil {
+				a.pluginUIMgr.ReleaseTerminalRelay(pluginID, connectionID)
 			}
-			ls, ok := svc.Pool().Get(connectionID)
-			if !ok || ls == nil {
-				return
-			}
-			a.dispatchSSHHostEvent(ls.Lease, "metrics", map[string]any{
-				"connectionId": connectionID,
-				"metrics":      sshMetricsSnapToView(snap),
-			})
-		},
-		OnTransferUpdate: func(snap sshhost.TransferSnapshot) {
-			payload := map[string]any{
-				"transfer": sshTransferSnapToView(snap),
-			}
-			if snap.State == sshhost.TransferCompleted && snap.Direction == sshhost.TransferUpload {
-				payload["connectionId"] = snap.ConnectionID
-				payload["sftpRefresh"] = true
-			}
-			a.dispatchSSHHostEvent(snap.Lease, "transfer", payload)
 		},
 	})
 	if err != nil {
@@ -118,15 +87,12 @@ func (a *app) ensureSSHHost(dataDir string) *sshhost.Service {
 // dispatchSSHHostEvent 将 SSH 宿主实时事件定向投递到匹配当前租约与实例代际的活跃原生页表面；
 // 未挂载或实例已换代时直接丢弃，严禁广播或离线缓存待执行指令。
 func (a *app) dispatchSSHHostEvent(lease sshhost.Lease, event string, payload any) {
-	if a == nil {
+	norm := lease.Normalized()
+	pid := norm.PluginID
+	if a == nil || a.pluginUIMgr == nil || pid == "" {
 		return
 	}
 	mgr := a.pluginUIMgr
-	norm := lease.Normalized()
-	pid := norm.PluginID
-	if mgr == nil || pid == "" {
-		return
-	}
 	if norm.InstanceGen > 0 {
 		if rt := a.pluginRT.Load(); rt != nil && rt.InstanceGen(pid) != norm.InstanceGen {
 			return
@@ -136,10 +102,7 @@ func (a *app) dispatchSSHHostEvent(lease sshhost.Lease, event string, payload an
 	if err != nil {
 		return
 	}
-	wantGenTag := ""
-	if norm.InstanceGen > 0 {
-		wantGenTag = fmt.Sprintf("inst:%s:%d", pid, norm.InstanceGen)
-	}
+	wantGenTag := norm.InstanceTag()
 	for _, surf := range mgr.ActiveNativeSurfaces(pid) {
 		if surf.Slot != pluginapi.UISlotPage {
 			continue
@@ -148,70 +111,6 @@ func (a *app) dispatchSSHHostEvent(lease sshhost.Lease, event string, payload an
 			continue
 		}
 		mgr.DispatchHostNativeViewEvent(surf.SurfaceID, surf.SlotID, event, raw)
-	}
-}
-
-func collectSSHApprovalEventLeases(svc *sshhost.Service) []sshhost.Lease {
-	if svc == nil {
-		return nil
-	}
-	type leaseKey struct {
-		pluginID    string
-		instanceGen uint64
-	}
-	seen := make(map[leaseKey]struct{})
-	var leases []sshhost.Lease
-	add := func(lease sshhost.Lease) {
-		norm := lease.Normalized()
-		if norm.PluginID == "" {
-			return
-		}
-		k := leaseKey{pluginID: norm.PluginID, instanceGen: norm.InstanceGen}
-		if _, dup := seen[k]; dup {
-			return
-		}
-		seen[k] = struct{}{}
-		leases = append(leases, norm)
-	}
-	if gate := svc.Gate(); gate != nil {
-		for _, req := range gate.Pending() {
-			add(req.Lease)
-		}
-	}
-	if pool := svc.Pool(); pool != nil {
-		for _, snap := range pool.ListSnapshots() {
-			add(snap.Lease)
-		}
-	}
-	return leases
-}
-
-func sshMetricsSnapToView(snap sshhost.MetricsSnapshot) pluginapi.SSHMetricsSnapshot {
-	return pluginapi.SSHMetricsSnapshot{
-		CPUPercent:     snap.CPUPercent,
-		MemUsedBytes:   snap.MemUsedBytes,
-		MemTotalBytes:  snap.MemTotalBytes,
-		DiskUsedBytes:  snap.DiskUsedBytes,
-		DiskTotalBytes: snap.DiskTotalBytes,
-		NetRxBps:       snap.NetRxBps,
-		NetTxBps:       snap.NetTxBps,
-		UpdatedAt:      snap.UpdatedAt,
-		Err:            snap.Err,
-	}
-}
-
-func sshTransferSnapToView(snap sshhost.TransferSnapshot) pluginapi.SSHTransferView {
-	return pluginapi.SSHTransferView{
-		TransferID:    snap.TransferID,
-		ConnectionID:  snap.ConnectionID,
-		Direction:     string(snap.Direction),
-		RemotePath:    snap.RemotePath,
-		LocalPath:     snap.LocalPath,
-		BytesDone:     max(int64(0), snap.BytesDone),
-		TotalBytes:    max(int64(0), snap.TotalBytes),
-		State:         string(snap.State),
-		Error:         snap.Error,
-		UpdatedAtUnix: max(int64(0), snap.UpdatedAtUnix),
 	}
 }
 
@@ -234,37 +133,123 @@ func (a *app) sshNativeDeps(mgr *pluginui.Manager, v pluginsurface.View) viewsss
 	// activeTerms 与 assistantPane 均由当前挂载页在 UI 主线程独占访问，卸载时随 OnCleanup 自动回收。
 	activeTerms := map[string]*terminal.Terminal{}
 	assistantPane := chattranscript.NewChildPane(&a.chat.transcript)
+	settingsRev := ui.NewSignal(uint64(0))
+	var unsubSettings func()
+	if v.Subscribe != nil {
+		unsubSettings = v.Subscribe(func(topic string, _ json.RawMessage) {
+			if topic == "terminal_session.settings_updated" {
+				settingsRev.Set(settingsRev.Peek() + 1)
+			}
+		})
+	}
 	ui.OnCleanup(func() {
+		if unsubSettings != nil {
+			unsubSettings()
+		}
 		clear(activeTerms)
 		assistantPane.ReleaseAll()
 	})
 	return viewsssh.Deps{
 		BuildTerminal: func(connectionID string) {
-			a.buildSSHNativeTerminal(mgr, v, pluginID, connectionID, activeTerms)
+			a.buildSSHNativeTerminal(mgr, v, pluginID, connectionID, activeTerms, settingsRev)
 		},
-		BuildAssistant: func(headerSlot, emptySlot func()) {
+		BuildAssistant: func(headerSlot, emptySlot, aboveComposerSlot func()) {
 			sid := a.ensureSSHAssistantSession()
 			if sid == "" {
 				return
 			}
 			assistantPane.Build(&a.App, chattranscript.ChildPaneOptions{
-				PaneID:         sshAssistantPaneID,
-				SessionID:      sid,
-				Popout:         v.Popout,
-				Placeholder:    locales.SshAssistantPlaceholder(),
-				HeaderSlot:     headerSlot,
-				EmptySlot:      emptySlot,
-				ClaimApprovals: true,
+				PaneID:            sshAssistantPaneID,
+				SessionID:         sid,
+				Popout:            v.Popout,
+				Placeholder:       locales.SshAssistantPlaceholder(),
+				HeaderSlot:        headerSlot,
+				EmptySlot:         emptySlot,
+				AboveComposerSlot: aboveComposerSlot,
+				ClaimApprovals:    true,
 			})
 		},
 		CaptureTerminalTail: func(connectionID string, maxLines int) string {
-			return a.captureSSHTerminalTailRedacted(activeTerms[strings.TrimSpace(connectionID)], maxLines)
+			curTerm := activeTerms[strings.TrimSpace(connectionID)]
+			if curTerm == nil {
+				return ""
+			}
+			var store *sshhost.Store
+			if svc := a.sshHost.Load(); svc != nil {
+				store = svc.Store()
+			}
+			return sshhost.TrimAndRedactTerminalTail(store, curTerm.Text(), maxLines)
 		},
 		SendAssistantPrompt: func(text string) bool {
 			return a.sendSSHAssistantPrompt(assistantPane, text)
 		},
-		PickLocalPath: func(directory bool, done func(string, error)) {
-			a.pickSSHLocalPathAsyncWithCtx(pageCtx, pluginID, directory, done)
+		PickLocalPaths: func(opts viewsssh.LocalPathPickOptions, done func([]string, error)) {
+			a.pickSSHLocalPathsAsyncWithCtx(pageCtx, pluginID, opts, done)
+		},
+		AuthorizeDroppedFiles: func(paths []string) ([]string, error) {
+			svc, err := a.requireSSHHost()
+			if err != nil {
+				return nil, err
+			}
+			return svc.AuthorizeLocalFiles(pluginID, paths)
+		},
+		ExportTemplate: func(absDir string, done func(string, error)) {
+			if done == nil {
+				return
+			}
+			svc, err := a.requireSSHHost()
+			if err != nil {
+				done("", err)
+				return
+			}
+			lease, appRT := a.sshLease(pluginID), a.RT
+			spawnSSH(appRT, func() {
+				out, exportErr := svc.ExportTemplateToAuthorizedDir(lease, absDir, "ssh-hosts-template.xlsx")
+				postToUI(pageCtx, appRT, true, func() { done(out, exportErr) })
+			})
+		},
+		PrepareBatch: func(hostIDs []string, command string) (viewsssh.BatchSnapshot, error) {
+			svc, err := a.requireSSHHost()
+			if err != nil {
+				return viewsssh.BatchSnapshot{}, err
+			}
+			raw, err := svc.PrepareBatchJSON(a.sshLease(pluginID), hostIDs, command)
+			if err != nil {
+				return viewsssh.BatchSnapshot{}, err
+			}
+			var dst viewsssh.BatchSnapshot
+			return dst, json.Unmarshal(raw, &dst)
+		},
+		ExecuteBatch: func(snap viewsssh.BatchSnapshot, done func([]viewsssh.BatchResult, error)) {
+			if done == nil {
+				return
+			}
+			svc, err := a.requireSSHHost()
+			if err != nil {
+				done(nil, err)
+				return
+			}
+			rawSnap, err := json.Marshal(snap)
+			if err != nil {
+				done(nil, err)
+				return
+			}
+			lease, lifeCtx, appRT := a.sshLease(pluginID), a.sshLifeCtx(), a.RT
+			spawnSSH(appRT, func() {
+				rawRes, execErr := svc.ExecuteBatchJSON(lifeCtx, lease, rawSnap)
+				var out []viewsssh.BatchResult
+				if len(rawRes) > 0 {
+					_ = json.Unmarshal(rawRes, &out)
+				}
+				postToUI(pageCtx, appRT, true, func() { done(out, execErr) })
+			})
+		},
+		NotifyToast: func(text string, isError bool) {
+			kind := ""
+			if isError {
+				kind = "error"
+			}
+			a.PushToast(ui.Toast{Title: text, Type: kind})
 		},
 		CopyText: func(text string) error {
 			if a.Host.WriteClipboardText == nil {
@@ -277,29 +262,41 @@ func (a *app) sshNativeDeps(mgr *pluginui.Manager, v pluginsurface.View) viewsss
 }
 
 // buildSSHNativeTerminal 在视图容器内绑定受管直连 SSH 终端。
-// 显隐切换与控件卸载仅关闭本地管道读端以保活唯一 PTY 读泵；仅在连接断开或租约撤销时释放托管读泵。
-func (a *app) buildSSHNativeTerminal(mgr *pluginui.Manager, v pluginsurface.View, pluginID, connectionID string, activeTerms map[string]*terminal.Terminal) {
+// 显隐切换与控件卸载仅关闭本地管道读端以保活唯一 PTY 读泵；主题与字号通过 ui.Watch 增量热同步（零重建终端）。
+func (a *app) buildSSHNativeTerminal(
+	mgr *pluginui.Manager, v pluginsurface.View, pluginID, connectionID string,
+	activeTerms map[string]*terminal.Terminal, settingsRev *ui.Signal[uint64],
+) {
 	c := ui.Current()
 	r := theme.Reader()
 	termSig := ui.NewSignal[*terminal.Terminal](nil)
 	errSig := ui.NewSignal[string]("")
+	fontMemo := ui.NewMemo(func() sshFontSpec {
+		_ = a.Signals.Watch(kit.DomainSettings)
+		_ = a.Signals.Watch(kit.DomainPlugins)
+		if settingsRev != nil {
+			_ = settingsRev.Get()
+		}
+		return a.sshTerminalFont(pluginID)
+	})
 
 	var (
-		att         *sshhost.TerminalAttachment
-		term        *terminal.Terminal
-		unsubDetach func()
-		attachGen   uint64
-		unmounted   bool
+		att           *sshhost.TerminalAttachment
+		term          *terminal.Terminal
+		unsubDetach   func()
+		localDetached *atomic.Bool
+		attachGen     uint64
+		unmounted     bool
 	)
 
-	isShown := func() bool {
-		return v.Shown == nil || v.Shown.Peek()
-	}
-
+	isShown := func() bool { return v.Shown == nil || v.Shown.Peek() }
 	detachLocal := func(notify bool) {
 		attachGen++
-		curAtt, curTerm, curUnsub := att, term, unsubDetach
-		att, term, unsubDetach = nil, nil, nil
+		curAtt, curTerm, curUnsub, curFlag := att, term, unsubDetach, localDetached
+		att, term, unsubDetach, localDetached = nil, nil, nil, nil
+		if curFlag != nil {
+			curFlag.Store(true)
+		}
 		if curTerm != nil && activeTerms[connectionID] == curTerm {
 			delete(activeTerms, connectionID)
 		}
@@ -310,9 +307,7 @@ func (a *app) buildSSHNativeTerminal(mgr *pluginui.Manager, v pluginsurface.View
 			// 仅关闭本地中继管道读端，绝不关闭底层 SSH PTY。
 			_ = curTerm.Close()
 		}
-		if curAtt != nil && curAtt.Detach != nil {
-			curAtt.Detach()
-		}
+		curAtt.SafeDetach()
 		if notify && !unmounted {
 			termSig.Set(nil)
 			errSig.Set("")
@@ -332,30 +327,21 @@ func (a *app) buildSSHNativeTerminal(mgr *pluginui.Manager, v pluginsurface.View
 			errSig.Set("ssh host service unavailable")
 			return
 		}
-		rt := a.pluginRT.Load()
-		appRT := a.RT
-		lifeCtx := a.sshLifeCtx()
-		th := buildSSHTerminalTheme(r)
-		font := a.sshTerminalFont()
+		if svc.IsSessionDisconnected(connectionID) {
+			return
+		}
+		lease, appRT, lifeCtx := a.sshLease(pluginID), a.RT, a.sshLifeCtx()
 
 		go func() {
-			lease := sshhost.Lease{PluginID: pluginID}
-			if rt != nil {
-				lease.InstanceGen = rt.InstanceGen(pluginID)
-			}
 			nextAtt, err := svc.AttachTerminal(lifeCtx, lease, connectionID)
 			postToUI(c, appRT, false, func() {
 				if unmounted || attachGen != gen || !isShown() {
-					if nextAtt != nil && nextAtt.Detach != nil {
-						nextAtt.Detach()
-					}
+					nextAtt.SafeDetach()
 					return
 				}
 				if err != nil || nextAtt == nil || nextAtt.PTY == nil {
-					if nextAtt != nil && nextAtt.Detach != nil {
-						nextAtt.Detach()
-					}
-					if err != nil {
+					nextAtt.SafeDetach()
+					if err != nil && !svc.IsSessionDisconnected(connectionID) {
 						errSig.Set(err.Error())
 					}
 					return
@@ -368,30 +354,38 @@ func (a *app) buildSSHNativeTerminal(mgr *pluginui.Manager, v pluginsurface.View
 						}
 					})
 				}
+				detachedFlag := &atomic.Bool{}
+				th := buildSSHTerminalTheme(r)
 				relayConn := mgr.BorrowTerminalRelay(pluginID, connectionID, nextAtt.PTY)
 				nextTerm, termErr := terminal.New(terminal.Options{
 					Conn:          relayConn,
-					Font:          font,
+					Font:          fontMemo.Peek().terminalFont(),
 					Theme:         th,
 					DarkTheme:     th,
 					Padding:       terminal.Padding{X: 8, Y: 6},
 					PaddingColor:  terminal.PaddingExtend,
 					NoExitMessage: true,
-					OnExit:        func(_ int) { onRemoteDetach() },
+					OnExit: func(code int) {
+						if detachedFlag.Load() {
+							return
+						}
+						if ec, ok := nextAtt.PTY.ExitCode(); ok {
+							code = ec
+						}
+						svc.MarkSessionDisconnected(connectionID, code)
+						mgr.ReleaseTerminalRelay(pluginID, connectionID)
+					},
 				})
 				if termErr != nil {
 					if relayConn != nil {
 						// 显式关闭借出的管道读端，避免 runPTYRelay 向无消费读端的管道阻塞或泄漏。
 						_ = relayConn.Close()
 					}
-					if nextAtt.Detach != nil {
-						nextAtt.Detach()
-					}
+					nextAtt.SafeDetach()
 					errSig.Set(termErr.Error())
 					return
 				}
-				att = nextAtt
-				term = nextTerm
+				att, term, localDetached = nextAtt, nextTerm, detachedFlag
 				activeTerms[connectionID] = nextTerm
 				unsubDetach = nextAtt.OnDetach(onRemoteDetach)
 				errSig.Set("")
@@ -412,6 +406,17 @@ func (a *app) buildSSHNativeTerminal(mgr *pluginui.Manager, v pluginsurface.View
 			detachLocal(true)
 		})
 	}
+	ui.Watch(r.Get, func(_, _ theme.Palette) {
+		if term != nil {
+			th := buildSSHTerminalTheme(r)
+			term.SetTheme(th, th)
+		}
+	})
+	ui.Watch(fontMemo.Get, func(next, _ sshFontSpec) {
+		if term != nil {
+			term.SetFont(next.terminalFont())
+		}
+	})
 	ui.OnCleanup(func() {
 		unmounted = true
 		detachLocal(false)
@@ -443,6 +448,22 @@ func (a *app) sshLifeCtx() context.Context {
 	return context.Background()
 }
 
+func (a *app) sshLease(pluginID string) sshhost.Lease {
+	lease := sshhost.Lease{PluginID: pluginID}
+	if rt := a.pluginRT.Load(); rt != nil {
+		lease.InstanceGen = rt.InstanceGen(pluginID)
+	}
+	return lease
+}
+
+func spawnSSH(appRT *state.Runtime, fn func()) {
+	if appRT != nil {
+		appRT.Spawn(fn)
+		return
+	}
+	go fn()
+}
+
 // ensureSSHAssistantSession 惰性创建或复用 plume.ssh 专属独立 AI 运维助手隐藏会话（Owner="plume.ssh"，绝不进主侧栏）。
 func (a *app) ensureSSHAssistantSession() string {
 	if a == nil {
@@ -461,9 +482,7 @@ func (a *app) ensureSSHAssistantSession() string {
 	var created session.Summary
 	if a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
 		if sum, err := a.RT.Data.Store.CreateWithOptions(a.sshLifeCtx(), session.CreateOptions{
-			Owner: opsssh.AssistantOwnerID,
-			Model: modelID,
-			Title: "SSH Ops Assistant",
+			Owner: opsssh.AssistantOwnerID, Model: modelID, Title: "SSH Ops Assistant",
 		}); err == nil {
 			created = sum
 		}
@@ -471,17 +490,24 @@ func (a *app) ensureSSHAssistantSession() string {
 	if created.ID == "" {
 		now := time.Now().UnixMilli()
 		created = session.Summary{
-			ID:        fmt.Sprintf("ssh-ops-%d", now),
-			Owner:     opsssh.AssistantOwnerID,
-			Model:     modelID,
-			Title:     "SSH Ops Assistant",
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID: fmt.Sprintf("ssh-ops-%d", now), Owner: opsssh.AssistantOwnerID,
+			Model: modelID, Title: "SSH Ops Assistant", CreatedAt: now, UpdatedAt: now,
 		}
 	}
 	a.Sessions = append(a.Sessions, created)
 	a.ensureSSHAssistantView(created.ID)
 	return created.ID
+}
+
+func (a *app) requireSSHHost() (*sshhost.Service, error) {
+	if a == nil {
+		return nil, errors.New("host app unavailable")
+	}
+	svc := a.sshHost.Load()
+	if svc == nil {
+		return nil, errors.New("ssh host service unavailable")
+	}
+	return svc, nil
 }
 
 func (a *app) ensureSSHAssistantView(sid string) *state.SessionView {
@@ -491,35 +517,12 @@ func (a *app) ensureSSHAssistantView(sid string) *state.SessionView {
 	if a.Views == nil {
 		a.Views = map[string]*state.SessionView{}
 	}
-	if v := a.Views[sid]; v != nil {
-		return v
+	v := a.Views[sid]
+	if v == nil {
+		v = &state.SessionView{Id: sid}
+		a.Views[sid] = v
 	}
-	v := &state.SessionView{Id: sid}
-	a.Views[sid] = v
 	return v
-}
-
-// captureSSHTerminalTailRedacted 采集当前活跃终端末 maxLines 行文本，并依次执行 SSH 主机密文库与通用凭据脱敏。
-func (a *app) captureSSHTerminalTailRedacted(term *terminal.Terminal, maxLines int) string {
-	if term == nil {
-		return ""
-	}
-	raw := strings.ReplaceAll(term.Text(), "\r\n", "\n")
-	lines := strings.Split(raw, "\n")
-	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
-		lines = lines[:len(lines)-1]
-	}
-	if maxLines > 0 && len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	excerpt := strings.TrimSpace(strings.Join(lines, "\n"))
-	if excerpt == "" {
-		return ""
-	}
-	if svc := a.sshHost.Load(); svc != nil && svc.Store() != nil {
-		excerpt = svc.Store().RedactHostSecrets(excerpt)
-	}
-	return redact.Text(excerpt)
 }
 
 func (a *app) sendSSHAssistantPrompt(cp *chattranscript.ChildPane, msgText string) bool {
@@ -561,89 +564,85 @@ func postToUI(c *ui.Context, rt *state.Runtime, fallbackDirect bool, fn func()) 
 	}
 }
 
-func (a *app) sshTerminalFont() terminal.Font {
+type sshFontSpec struct {
+	family string
+	size   float32
+}
+
+func (f sshFontSpec) terminalFont() terminal.Font {
+	return terminal.Font{Family: f.family, Size: f.size, LineHeight: 1.2}
+}
+
+func (a *app) sshTerminalFont(pluginID string) sshFontSpec {
 	fam := cmp.Or(strings.TrimSpace(a.ResolvedCodeFont()), "monospace")
 	sz := a.Prefs.CodeFontSizeValue()
-	if sz <= 0 {
-		sz = 13
+	if rt := a.pluginRT.Load(); rt != nil {
+		if raw, ok, err := rt.ReadPluginStoreKey(pluginID, opsssh.SettingsKVKey); err == nil && ok {
+			if kvSz, valid := opsssh.ParseSettingsFontSize(raw); valid {
+				sz = kvSz
+			}
+		}
 	}
-	return terminal.Font{Family: fam, Size: sz, LineHeight: 1.2}
+	if sz <= 0 {
+		sz = float32(opsssh.DefaultTerminalFontSize)
+	}
+	return sshFontSpec{family: fam, size: sz}
 }
 
 // buildSSHTerminalTheme 按 theme.Reader() 与连续 DarkMix 派生 16 色终端色板。
 func buildSSHTerminalTheme(r ui.Reader[theme.Palette]) *terminal.Theme {
-	p := r.Peek()
-	mix := kit.QuantizedDarkMix(p.DarkMix)
-	cyan := theme.AccentBlue.MixOklab(theme.AccentEmerald, 0.50)
-	bright := func(c s.Color) s.Color { return c.MixOklab(p.Ink, theme.Lerp(0.14, 0.22, mix)) }
+	c := viewsssh.BuildTerminalPaletteColors(r)
 	return &terminal.Theme{
-		Background: p.Shell,
-		Foreground: p.Ink,
-		Cursor:     p.Ink,
-		CursorText: p.Shell,
-		Selection:  p.Ink.Alpha(theme.Lerp(0.12, 0.16, mix)),
-		Palette: [16]s.Color{
-			p.Shell.MixOklab(p.Ink, 0.22), p.Danger, p.Ok, p.Warning,
-			theme.AccentBlue, theme.AccentViolet, cyan, p.InkMuted,
-			p.InkFaint, bright(p.Danger), bright(p.Ok), bright(p.Warning),
-			bright(theme.AccentBlue), bright(theme.AccentViolet), bright(cyan), p.Ink,
-		},
+		Background: c.Background, Foreground: c.Foreground,
+		Cursor: c.Cursor, CursorText: c.CursorText, Selection: c.Selection,
+		Palette: c.Palette,
 	}
 }
 
 // pickSSHLocalPathAsync 在后台协程弹出系统选择器并登记单次手势授权路径，经 RT.Dispatch 回主线程回调（严禁调 ui.Current()）。
 func (a *app) pickSSHLocalPathAsync(pluginID string, directory bool, done func(string, error)) {
-	a.pickSSHLocalPathAsyncWithCtx(nil, pluginID, directory, done)
+	a.pickSSHLocalPathsAsyncWithCtx(nil, pluginID, viewsssh.LocalPathPickOptions{Directory: directory}, func(paths []string, err error) {
+		if len(paths) == 0 {
+			done("", err)
+			return
+		}
+		done(paths[0], err)
+	})
 }
 
-func (a *app) pickSSHLocalPathAsyncWithCtx(c *ui.Context, pluginID string, directory bool, done func(string, error)) {
+func (a *app) pickSSHLocalPathsAsyncWithCtx(c *ui.Context, pluginID string, opts viewsssh.LocalPathPickOptions, done func([]string, error)) {
 	if done == nil {
 		return
 	}
-	if a == nil {
-		done("", errors.New("host app unavailable"))
-		return
-	}
-	svc := a.sshHost.Load()
-	if svc == nil {
-		done("", errors.New("ssh host service unavailable"))
+	svc, err := a.requireSSHHost()
+	if err != nil {
+		done(nil, err)
 		return
 	}
 	dlg := a.Host.OpenFileDialog
-	title := locales.SshSftpUpload()
+	title := cmp.Or(strings.TrimSpace(opts.Title), locales.SshSftpUpload())
 	missingErr := "file dialog unavailable"
-	authPath := svc.AuthorizeLocalFile
-	if directory {
+	if opts.Directory {
 		dlg = a.Host.OpenDirDialog
-		title = locales.SshSftpDownload()
+		title = cmp.Or(strings.TrimSpace(opts.Title), locales.SshSftpDownload())
 		missingErr = "directory dialog unavailable"
-		authPath = svc.AuthorizeLocalDir
 	}
 	if dlg == nil {
-		done("", errors.New(missingErr))
+		done(nil, errors.New(missingErr))
 		return
 	}
+	dlgOpts := mygo.OpenDialogOptions{Title: title, Directory: opts.Directory, Multiple: !opts.Directory && opts.Multiple}
+	if !opts.Directory && len(opts.Extensions) > 0 {
+		dlgOpts.Filters = []mygo.FileFilter{{Name: cmp.Or(strings.TrimSpace(opts.FilterName), "Files"), Extensions: opts.Extensions}}
+	}
 	appRT := a.RT
-	runPick := func() {
-		paths, err := dlg(mygo.OpenDialogOptions{Title: title, Directory: directory})
+	spawnSSH(appRT, func() {
+		paths, err := dlg(dlgOpts)
 		if err != nil {
-			postToUI(c, appRT, true, func() { done("", err) })
+			postToUI(c, appRT, true, func() { done(nil, err) })
 			return
 		}
-		if len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
-			postToUI(c, appRT, true, func() { done("", nil) })
-			return
-		}
-		picked := paths[0]
-		if authErr := authPath(pluginID, picked); authErr != nil {
-			postToUI(c, appRT, true, func() { done("", authErr) })
-			return
-		}
-		postToUI(c, appRT, true, func() { done(picked, nil) })
-	}
-	if appRT != nil {
-		appRT.Spawn(runPick)
-	} else {
-		go runPick()
-	}
+		authorized, authErr := svc.AuthorizeLocalPaths(pluginID, opts.Directory, paths)
+		postToUI(c, appRT, true, func() { done(authorized, authErr) })
+	})
 }

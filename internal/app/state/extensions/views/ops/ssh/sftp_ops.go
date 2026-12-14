@@ -206,32 +206,43 @@ func (ctrl *pageCtrl) pickAndUploadSFTP() {
 			cid = ss.ConnectionID
 		}
 	}
-	if cid == "" || ctrl.disposed || ctrl.deps.PickLocalPath == nil {
+	if cid == "" || ctrl.disposed || ctrl.deps.PickLocalPaths == nil {
 		return
 	}
 	remoteDir := firstNonEmpty(ctrl.sftp.cwd, "/")
-	token := ctrl.issueGesture(gestureActionUpload, cid)
-	ctrl.deps.PickLocalPath(false, func(localPath string, err error) {
+	opts := LocalPathPickOptions{
+		Multiple: true,
+		Title:    peekMessages(ctrl.ctx).SshSftpUpload(),
+	}
+	ctrl.deps.PickLocalPaths(opts, func(paths []string, err error) {
 		if ctrl.disposed {
 			return
 		}
 		if err != nil {
 			ctrl.sftp.errText = err.Error()
 			ctrl.sftp.bump()
-			return
 		}
-		trimmed := strings.TrimSpace(localPath)
-		if trimmed == "" {
-			return
+		for _, lp := range paths {
+			if trimmed := strings.TrimSpace(lp); trimmed != "" {
+				token := ctrl.issueGesture(gestureActionUpload, cid)
+				ctrl.startUploadPath(cid, trimmed, remoteDir, token)
+			}
 		}
-		ctrl.startUploadPath(cid, trimmed, remoteDir, token)
 	})
 }
 
 func (ctrl *pageCtrl) uploadDroppedPaths(paths []string) {
 	cid := ctrl.sftp.connID
-	if cid == "" || ctrl.disposed {
+	if cid == "" || ctrl.disposed || len(paths) == 0 {
 		return
+	}
+	if ctrl.deps.AuthorizeDroppedFiles != nil {
+		authorized, err := ctrl.deps.AuthorizeDroppedFiles(paths)
+		if err != nil {
+			ctrl.sftp.errText = err.Error()
+			ctrl.sftp.bump()
+		}
+		paths = authorized
 	}
 	remoteDir := firstNonEmpty(ctrl.sftp.cwd, "/")
 	for _, lp := range paths {
@@ -273,11 +284,15 @@ func (ctrl *pageCtrl) startUploadPath(connID, localPath, remoteDir, gestureToken
 
 func (ctrl *pageCtrl) downloadSFTPEntry(ent pluginapi.SSHFileEntry) {
 	cid := ctrl.sftp.connID
-	if cid == "" || ent.IsDir || ctrl.disposed || ctrl.deps.PickLocalPath == nil {
+	if cid == "" || ent.IsDir || ctrl.disposed || ctrl.deps.PickLocalPaths == nil {
 		return
 	}
 	token := ctrl.issueGesture(gestureActionDownload, ent.Path)
-	ctrl.deps.PickLocalPath(true, func(localDir string, err error) {
+	opts := LocalPathPickOptions{
+		Directory: true,
+		Title:     peekMessages(ctrl.ctx).SshSftpDownload(),
+	}
+	ctrl.deps.PickLocalPaths(opts, func(paths []string, err error) {
 		if ctrl.disposed {
 			return
 		}
@@ -286,7 +301,10 @@ func (ctrl *pageCtrl) downloadSFTPEntry(ent pluginapi.SSHFileEntry) {
 			ctrl.sftp.bump()
 			return
 		}
-		trimmed := strings.TrimSpace(localDir)
+		if len(paths) == 0 {
+			return
+		}
+		trimmed := strings.TrimSpace(paths[0])
 		if trimmed == "" || ctrl.v.Call == nil {
 			return
 		}

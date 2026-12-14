@@ -38,6 +38,10 @@ type sideChatTestEnv struct {
 	deletedSessions              []string
 	peerSendReqs                 []recordedPeerSend
 	failSendFor                  map[string]error
+	failSendNow                  error
+	failClearQueue               error
+	transferUnsupported          bool
+	reports                      map[string]map[string]any
 	pumpOnEnqueue                bool
 	ignoreOwnerFilterInListTasks bool
 	nextSideSeq                  int
@@ -57,6 +61,7 @@ func newSideChatTestEnv() *sideChatTestEnv {
 		approvals:   make(map[string][]map[string]any),
 		tasks:       make(map[string]pluginapi.CollabTaskSnapshot),
 		failSendFor: make(map[string]error),
+		reports:     make(map[string]map[string]any),
 	}
 }
 
@@ -103,11 +108,35 @@ func (e *sideChatTestEnv) handleSessionsRead(_ context.Context, req pluginapi.Ca
 	case "messages":
 		var in struct {
 			SessionID string `json:"sessionId"`
+			Offset    int    `json:"offset"`
+			Limit     int    `json:"limit"`
 		}
 		_ = json.Unmarshal(req.Payload, &in)
 		sid := firstNonEmpty(in.SessionID, req.SessionID)
 		msgs := e.messages[sid]
-		return mustCapJSON(map[string]any{"sessionId": sid, "messages": msgs, "total": len(msgs), "hasMore": false}), nil
+		total := len(msgs)
+		start := in.Offset
+		if start < 0 {
+			start = 0
+		}
+		if start > total {
+			start = total
+		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = maxMessagesPerReq
+		}
+		end := start + limit
+		if end > total {
+			end = total
+		}
+		page := msgs[start:end]
+		return mustCapJSON(map[string]any{
+			"sessionId": sid,
+			"messages":  page,
+			"total":     total,
+			"hasMore":   end < total,
+		}), nil
 	case "models":
 		return mustCapJSON(map[string]any{"models": e.models}), nil
 	case "approval":
@@ -175,8 +204,14 @@ func (e *sideChatTestEnv) handleSubsessions(_ context.Context, req pluginapi.Cap
 		var in pluginapi.SubsessionLaunchRequest
 		_ = json.Unmarshal(req.Payload, &in)
 		e.launchReqs = append(e.launchReqs, in)
-		e.nextSideSeq++
-		sid := fmt.Sprintf("side-%d", e.nextSideSeq)
+		var sid string
+		for {
+			e.nextSideSeq++
+			sid = fmt.Sprintf("side-%d", e.nextSideSeq)
+			if _, exists := e.sessions[sid]; !exists {
+				break
+			}
+		}
 		e.sessions[sid] = sessionMeta{
 			ID:        sid,
 			Title:     firstNonEmpty(in.Title, "Side "+sid),
@@ -289,6 +324,30 @@ func (e *sideChatTestEnv) handleSubsessions(_ context.Context, req pluginapi.Cap
 			Task:         lastTask,
 			CancelledIDs: cancelledIDs,
 		}), nil
+	case pluginapi.SubsessionActionReport:
+		var in pluginapi.SubsessionReportRequest
+		_ = json.Unmarshal(req.Payload, &in)
+		sid := firstNonEmpty(in.SessionID, req.SessionID)
+		repMap := e.reports[sid]
+		if repMap == nil {
+			if m, ok := e.sessions[sid]; ok {
+				repMap = map[string]any{
+					"status":   m.Status,
+					"running":  m.Running || m.Status == "running",
+					"planMode": m.PlanMode,
+				}
+			}
+		}
+		rawRep, _ := json.Marshal(repMap)
+		st := pluginapi.CollabTaskStateDone
+		if m, ok := e.sessions[sid]; ok && (m.Running || m.Status == "running") {
+			st = pluginapi.CollabTaskStateRunning
+		}
+		return mustCapJSON(pluginapi.SubsessionReportResponse{
+			SessionID: sid,
+			State:     st,
+			Report:    rawRep,
+		}), nil
 	default:
 		return mustCapJSON(map[string]any{"ok": true}), nil
 	}
@@ -338,7 +397,51 @@ func (e *sideChatTestEnv) handleParentEnqueue(_ context.Context, req pluginapi.C
 		_ = json.Unmarshal(req.Payload, &in)
 		e.sendParentReqs = append(e.sendParentReqs, in)
 		pid := firstNonEmpty(in.ParentSessionID, in.SessionID)
-		return mustCapJSON(pluginapi.ParentEnqueueResponse{OK: true, ParentSessionID: pid, SessionID: pid, TurnID: "turn-now"}), nil
+		switch in.Origin {
+		case parentOriginTransferToChild:
+			if e.transferUnsupported {
+				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeUnsupported, "transfer_to_child unsupported")
+			}
+			if err := e.failSendFor[in.ChildID]; err != nil {
+				return pluginapi.CapabilityResult{}, err
+			}
+			var movedText string
+			var kept []pluginapi.ParentEnqueueItem
+			found := false
+			for _, it := range e.parentQueue[pid] {
+				if !found && it.QueueItemID == in.TaskID {
+					found = true
+					movedText = firstNonEmpty(it.DisplayText, it.Text, in.DisplayText, in.Text)
+					continue
+				}
+				kept = append(kept, it)
+			}
+			if !found {
+				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "queue item not found: "+in.TaskID)
+			}
+			e.parentQueue[pid] = kept
+			e.sentWrites = append(e.sentWrites, pluginsdk.SessionSendRequest{
+				SessionID: in.ChildID,
+				Text:      movedText,
+			})
+			e.messages[in.ChildID] = append(e.messages[in.ChildID], chatMessage{Role: "user", TextField: movedText})
+			return mustCapJSON(pluginapi.ParentEnqueueResponse{OK: true, ParentSessionID: pid, SessionID: pid, QueueItemID: in.TaskID, TurnID: "turn-transfer"}), nil
+		case parentOriginSendNow:
+			if e.failSendNow != nil {
+				return pluginapi.CapabilityResult{}, e.failSendNow
+			}
+			var kept []pluginapi.ParentEnqueueItem
+			for _, it := range e.parentQueue[pid] {
+				if it.QueueItemID == in.TaskID {
+					continue
+				}
+				kept = append(kept, it)
+			}
+			e.parentQueue[pid] = kept
+			return mustCapJSON(pluginapi.ParentEnqueueResponse{OK: true, ParentSessionID: pid, SessionID: pid, QueueItemID: in.TaskID, TurnID: "turn-send-now"}), nil
+		default:
+			return mustCapJSON(pluginapi.ParentEnqueueResponse{OK: true, ParentSessionID: pid, SessionID: pid, TurnID: "turn-now"}), nil
+		}
 	case pluginapi.ParentEnqueueActionList:
 		var in pluginapi.ParentEnqueueListRequest
 		_ = json.Unmarshal(req.Payload, &in)
@@ -346,6 +449,9 @@ func (e *sideChatTestEnv) handleParentEnqueue(_ context.Context, req pluginapi.C
 		items := append([]pluginapi.ParentEnqueueItem(nil), e.parentQueue[pid]...)
 		return mustCapJSON(pluginapi.ParentEnqueueListResponse{ParentSessionID: pid, SessionID: pid, Items: items, QueueLen: len(items)}), nil
 	case pluginapi.ParentEnqueueActionClear:
+		if e.failClearQueue != nil {
+			return pluginapi.CapabilityResult{}, e.failClearQueue
+		}
 		var in pluginapi.ParentEnqueueClearRequest
 		_ = json.Unmarshal(req.Payload, &in)
 		e.clearQueueReqs = append(e.clearQueueReqs, in)

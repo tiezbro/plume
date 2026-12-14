@@ -76,6 +76,7 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 	finalTitle := firstNonEmpty(resp.Title, in.Title)
 	finalName := firstNonEmpty(resp.Name, name)
 	det := HandOffToolDetails{
+		ProposalID:       run.Call.CallID,
 		Title:            finalTitle,
 		Prompt:           plan,
 		Name:             finalName,
@@ -85,6 +86,7 @@ func (s *spawnService) handleHandOffToSession(ctx context.Context, run pluginsdk
 		WorktreePath:     resp.WorktreePath,
 		WorktreeBranch:   resp.WorktreeBranch,
 		CreatedAt:        s.now().UnixMilli(),
+		StartedStatus:    "running",
 	}
 	detRaw, _ := json.Marshal(det)
 
@@ -116,6 +118,10 @@ func (s *spawnService) handleDismissTask(ctx context.Context, run pluginsdk.Tool
 	}
 
 	prop, found := s.lookupOwnedProposal(sid, pid)
+	if !found && run.Host != nil {
+		s.recoverSessionHistory(ctx, run.Host, sid)
+		prop, found = s.lookupOwnedProposal(sid, pid)
+	}
 	if !found {
 		return toolErrResult("spawnsession: proposal not found in current session"), nil
 	}
@@ -188,12 +194,9 @@ func (s *spawnService) handleArchiveSession(ctx context.Context, run pluginsdk.T
 		}
 	}
 
+	// archive_session 仅标记本轮正常收尾后自动归档，绝不覆写 link.AutoArchive 长期配置。
 	s.mu.Lock()
 	s.pendingArchive[sid] = true
-	if link, ok := s.links[sid]; ok {
-		link.AutoArchive = true
-		s.links[sid] = link
-	}
 	s.mu.Unlock()
 
 	det := map[string]any{
@@ -377,7 +380,8 @@ func (s *spawnService) startedSessionForProposal(pid string) string {
 
 func (s *spawnService) effectiveProposalStatus(prop Proposal, currentSessionID string) ProposalStatus {
 	curSID := strings.TrimSpace(currentSessionID)
-	if prop.OriginSessionID != "" && curSID != "" && prop.OriginSessionID != curSID {
+	// 来自 fork 源会话的继承态优先级严格高于 started，防止在子会话误把原会话已启动或未启动卡当成当前会话提案。
+	if prop.Status == ProposalInherited || (prop.OriginSessionID != "" && curSID != "" && prop.OriginSessionID != curSID) {
 		return ProposalInherited
 	}
 	if prop.StartedSessionID != "" || s.startedSessionForProposal(prop.ID) != "" || s.startedSessionForProposal(prop.ToolCallID) != "" {

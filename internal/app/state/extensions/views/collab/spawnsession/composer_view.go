@@ -184,8 +184,8 @@ func BuildComposer(v pluginsurface.View, deps Deps) {
 		if method == rpcOfferAccept {
 			wt := offer.UseWorktree
 			meta.UseWorktree = &wt
-			meta.Model = strings.TrimSpace(st.offerModelSig.Peek())
-			meta.ThinkingEffort = normalizeEffort(st.offerEffortSig.Peek())
+			meta.Model = strPtr(strings.TrimSpace(st.offerModelSig.Peek()))
+			meta.ThinkingEffort = strPtr(normalizeEffort(st.offerEffortSig.Peek()))
 		}
 
 		v.Call(method, marshalArgs(meta), func(_ json.RawMessage, err error) {
@@ -222,6 +222,7 @@ func BuildComposer(v pluginsurface.View, deps Deps) {
 			}, func() {
 				renderFrostedOfferCard(r, frostedOfferCardSpec{
 					key:               stripKey + "-offer",
+					sessionID:         v.SessionID,
 					hostManagedMotion: false,
 					titleFn:           func() string { return strings.TrimSpace(st.offerSig.Get().Title) },
 					collapsedSig:      st.offerCollapsedSig,
@@ -233,13 +234,17 @@ func BuildComposer(v pluginsurface.View, deps Deps) {
 					expiryMemo:        expiryMemo,
 					disabledFn:        offerDisabled,
 					reducedFn:         reducedFn,
-					modelPicker:       deps.ModelPicker,
+					deps:              deps,
 					onModelChoose: func(chosen string) {
 						if st.disposed || st.busyOfferIDSig.Peek() != "" || st.offerExpiredSig.Peek() {
 							return
 						}
+						next := strings.TrimSpace(chosen)
 						st.offerModelDirty = true
-						st.offerModelSig.Set(strings.TrimSpace(chosen))
+						st.offerModelSig.Set(next)
+						if clamped, changed := clampEffortForModel(st.offerEffortSig.Peek(), deps.ResolveThinking, v.SessionID, next); changed {
+							st.offerEffortSig.Set(clamped)
+						}
 					},
 					onDecision: submitOffer,
 				})
@@ -514,6 +519,15 @@ func hasOriginTarget(viewSessionID string, link spawnLinkPayload) bool {
 	return origin != vSID && (link.ChildSessionID == "" || link.ChildSessionID == vSID)
 }
 
+func isHostHandedOffActiveStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "working", "active", "waiting", "waiting_approval":
+		return true
+	default:
+		return false
+	}
+}
+
 func collectVisibleChildren(viewSessionID string, link spawnLinkPayload, children []spawnLinkPayload) []spawnLinkPayload {
 	vSID := strings.TrimSpace(viewSessionID)
 	seen := make(map[string]struct{}, len(children)+1)
@@ -522,6 +536,11 @@ func collectVisibleChildren(viewSessionID string, link spawnLinkPayload, childre
 	add := func(item spawnLinkPayload) {
 		cid := strings.TrimSpace(item.ChildSessionID)
 		if cid == "" || (vSID != "" && cid == vSID) {
+			return
+		}
+		// 运行中或等待审批的派生子会话已由宿主 HandedOffStrip 在待办卡片上方统一渲染，
+		// 此处主动去重跳过，避免主输入框上方双条叠现。
+		if isHostHandedOffActiveStatus(item.Status) {
 			return
 		}
 		if _, dup := seen[cid]; dup {

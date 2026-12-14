@@ -390,10 +390,10 @@ Validate strictly.`
 		t.Fatalf("expected persisted Yielded + YieldWarnings on task ledger, got %+v", revSnap)
 	}
 
-	// 2. Strict 模式：连续 3 次非法均拒收，第 4 次合规提交通过且零告警。
+	// 2. Strict 模式：前 2 次非法拒收且不终止，第 3 次耗尽重试直接以 failed(yield_rejected) 与 terminate=stop 终止。
 	stOut, err := h.CallTool(ToolTask, map[string]any{
 		"agent":       "strict-checker",
-		"description": "Strict check",
+		"description": "Strict check fail",
 		"prompt":      "Check",
 	})
 	if err != nil || stOut.Result.IsError {
@@ -402,27 +402,52 @@ Validate strictly.`
 	var stDet TaskToolDetails
 	_ = json.Unmarshal(stOut.Result.Details, &stDet)
 
-	for attempt := 1; attempt <= 3; attempt++ {
+	for attempt := 1; attempt <= 2; attempt++ {
 		yOut, err := h.CallToolContext(t.Context(), pluginapi.ToolCall{
 			Tool:      ToolYield,
 			SessionID: stDet.SessionID,
 			Input:     json.RawMessage(`{"verdict":"maybe"}`),
 		})
-		if err != nil || !yOut.Result.IsError {
-			t.Fatalf("strict attempt %d must reject invalid enum, got %+v err=%v", attempt, yOut.Result, err)
+		if err != nil || !yOut.Result.IsError || yOut.Result.Terminate != "" {
+			t.Fatalf("strict attempt %d must reject without terminating, got %+v err=%v", attempt, yOut.Result, err)
 		}
 	}
-	yValid, err := h.CallToolContext(t.Context(), pluginapi.ToolCall{
+	yExhausted, err := h.CallToolContext(t.Context(), pluginapi.ToolCall{
 		Tool:      ToolYield,
 		SessionID: stDet.SessionID,
+		Input:     json.RawMessage(`{"verdict":"maybe"}`),
+	})
+	if err != nil || !yExhausted.Result.IsError || yExhausted.Result.Terminate != "stop" {
+		t.Fatalf("strict attempt 3 must reject and terminate=stop, got %+v err=%v", yExhausted.Result, err)
+	}
+	stSnap, _ := fake.getTask(stDet.TaskID)
+	if stSnap.State != pluginapi.CollabTaskStateFailed || stSnap.StopReason != "yield_rejected" {
+		t.Fatalf("expected failed(yield_rejected) on strict exhaustion, got %+v", stSnap)
+	}
+
+	// 3. Strict 模式：重试上限内提交合规载荷通过且零告警。
+	stOKOut, err := h.CallTool(ToolTask, map[string]any{
+		"agent":       "strict-checker",
+		"description": "Strict check ok",
+		"prompt":      "Check",
+	})
+	if err != nil || stOKOut.Result.IsError {
+		t.Fatalf("dispatch second strict-checker failed: %+v %v", stOKOut, err)
+	}
+	var stOKDet TaskToolDetails
+	_ = json.Unmarshal(stOKOut.Result.Details, &stOKDet)
+
+	yValid, err := h.CallToolContext(t.Context(), pluginapi.ToolCall{
+		Tool:      ToolYield,
+		SessionID: stOKDet.SessionID,
 		Input:     json.RawMessage(`{"verdict":"pass"}`),
 	})
 	if err != nil || yValid.Result.IsError || yValid.Result.Terminate != "done" {
 		t.Fatalf("valid strict yield must succeed with terminate=done, got %+v err=%v", yValid.Result, err)
 	}
-	stSnap, _ := fake.getTask(stDet.TaskID)
-	if len(stSnap.YieldWarnings) != 0 || string(stSnap.Yielded) != `{"verdict":"pass"}` {
-		t.Fatalf("unexpected strict task ledger state: %+v", stSnap)
+	stOKSnap, _ := fake.getTask(stOKDet.TaskID)
+	if len(stOKSnap.YieldWarnings) != 0 || string(stOKSnap.Yielded) != `{"verdict":"pass"}` {
+		t.Fatalf("unexpected strict task ledger state: %+v", stOKSnap)
 	}
 	_ = plugintest.WithTimeout(0) // keep import clear if needed
 }

@@ -24,6 +24,7 @@ import (
 	deskweb "plume/internal/app/desktop/bridge/web"
 	deskonboarding "plume/internal/app/desktop/onboarding"
 	"plume/internal/app/shell/turnhost"
+	"plume/internal/app/shell/turnhost/sessionops"
 	"plume/internal/app/state/kit"
 	"plume/internal/core/commands/market"
 	"plume/internal/core/providers/magpie"
@@ -35,6 +36,7 @@ import (
 	"plume/internal/infra/platform"
 	"plume/internal/infra/storage/applog"
 	"plume/internal/plugin/runtime"
+	"plume/internal/plugin/runtime/capext"
 
 	deskmedia "plume/internal/app/desktop/media"
 	panelskinstudio "plume/internal/app/panel/skinstudio"
@@ -429,6 +431,13 @@ func (a *app) resolveHostFilePreviewPath(sessionID, rawPath string) (string, err
 		return "", errors.New("file_preview path must not traverse parent directories")
 	}
 	sid := cmp.Or(strings.TrimSpace(sessionID), a.ActiveSessionID(), a.CurrentID)
+	if strings.HasPrefix(trimmed, "media://") {
+		if _, _, err := capext.ValidateAuthorizedMediaRef(sid, trimmed); err != nil {
+			return "", err
+		}
+		absPath, _, err := (sessionops.PluginMediaStore{DataDir: resolveAppDataDir(&a.App)}).ResolveMediaFile(trimmed)
+		return absPath, err
+	}
 	scratchBase := a.hostScratchBaseDir()
 	scratchDir := ""
 	if scratchBase != "" && sid != "" && !strings.ContainsAny(sid, `/\`) && sid != "." && sid != ".." {

@@ -25,6 +25,7 @@ type importModalState struct {
 	Gen        uint64
 	Loaded     bool
 	Submitting bool
+	SelRev     uint64
 	FilePath   string
 	Preview    pluginapi.SSHHostImportResponse
 	ErrText    string
@@ -49,11 +50,16 @@ func (ctrl *pageCtrl) closeImportModal() {
 }
 
 func (ctrl *pageCtrl) pickImportFileForGen(gen uint64) {
-	if ctrl.disposed || ctrl.deps.PickLocalPath == nil {
+	if ctrl.disposed || ctrl.deps.PickLocalPaths == nil {
 		return
 	}
 	token := ctrl.issueGesture(gestureActionImportHosts, "file")
-	ctrl.deps.PickLocalPath(false, func(picked string, err error) {
+	opts := LocalPathPickOptions{
+		Title:      peekMessages(ctrl.ctx).SshImportPickFile(),
+		FilterName: "Excel (.xlsx)",
+		Extensions: []string{"xlsx"},
+	}
+	ctrl.deps.PickLocalPaths(opts, func(paths []string, err error) {
 		// 严格校验世代号与挂载态：关闭弹窗后迟到的文件选择或解析回调绝不可复活弹窗。
 		if ctrl.disposed || ctrl.importModal == nil || ctrl.importModal.Gen != gen {
 			return
@@ -63,7 +69,10 @@ func (ctrl *pageCtrl) pickImportFileForGen(gen uint64) {
 			bumpRev(ctrl.importRev)
 			return
 		}
-		trimmed := strings.TrimSpace(picked)
+		if len(paths) == 0 {
+			return
+		}
+		trimmed := strings.TrimSpace(paths[0])
 		if trimmed == "" {
 			return
 		}
@@ -102,13 +111,15 @@ func (ctrl *pageCtrl) commitImportModal(gen uint64) {
 	if ctrl.disposed || d == nil || d.Gen != gen || d.Submitting || ctrl.v.Call == nil {
 		return
 	}
-	if d.FilePath == "" || countImportableRows(d) == 0 {
+	selectedNums := collectSelectedImportRowNums(d)
+	if d.FilePath == "" || len(selectedNums) == 0 {
 		return
 	}
 	req := pluginapi.SSHHostImportRequest{
-		FilePath:     d.FilePath,
-		Commit:       true,
-		GestureToken: ctrl.issueGesture(gestureActionImportHosts, "commit"),
+		FilePath:        d.FilePath,
+		SelectedRowNums: selectedNums,
+		Commit:          true,
+		GestureToken:    ctrl.issueGesture(gestureActionImportHosts, "commit"),
 	}
 
 	d.Submitting = true
@@ -151,12 +162,40 @@ func countImportableRows(d *importModalState) int {
 	return n
 }
 
+func collectSelectedImportRowNums(d *importModalState) []int {
+	if d == nil {
+		return nil
+	}
+	out := make([]int, 0, len(d.Preview.Rows))
+	for _, row := range d.Preview.Rows {
+		if isImportableRow(row) && row.RowNum >= 1 {
+			out = append(out, row.RowNum)
+		}
+	}
+	return out
+}
+
+func (ctrl *pageCtrl) toggleImportRowSelection(gen uint64, idx int) {
+	d := ctrl.importModal
+	if ctrl.disposed || d == nil || d.Gen != gen || d.Submitting || idx < 0 || idx >= len(d.Preview.Rows) {
+		return
+	}
+	row := &d.Preview.Rows[idx]
+	if !row.Selectable || row.HasFormula {
+		return
+	}
+	row.Selected = !row.Selected
+	d.SelRev++
+	bumpRev(ctrl.importRev)
+}
+
 func buildImportModalOverlay(ctrl *pageCtrl) {
 	c := ui.Current()
 	type importModalKey struct {
 		gen        uint64
 		loaded     bool
 		submitting bool
+		selRev     uint64
 		rowCount   int
 		errText    string
 		loc        string
@@ -175,6 +214,7 @@ func buildImportModalOverlay(ctrl *pageCtrl) {
 			gen:        d.Gen,
 			loaded:     d.Loaded,
 			submitting: d.Submitting,
+			selRev:     d.SelRev,
 			rowCount:   len(d.Preview.Rows),
 			errText:    d.ErrText,
 			loc:        loc,
@@ -244,7 +284,7 @@ func buildImportModal(ctrl *pageCtrl, lm locales.Messages, d *importModalState) 
 						layout.NativeScroll("ssh-import-scroll", ensureScroll(&d.Scroll), layout.NativeScrollOptions{}, func() {
 							ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space6), s.Gap(theme.Space4)).Children(func() {
 								for i := range d.Preview.Rows {
-									buildImportPreviewRow(i, d.Preview.Rows[i])
+									buildImportPreviewRow(ctrl, gen, i, d.Preview.Rows[i], d.Submitting)
 								}
 							})
 						})
@@ -266,32 +306,33 @@ func buildImportModal(ctrl *pageCtrl, lm locales.Messages, d *importModalState) 
 	})
 }
 
-func buildImportPreviewRow(idx int, row pluginapi.SSHHostImportResultRow) {
+func buildImportPreviewRow(ctrl *pageCtrl, gen uint64, idx int, row pluginapi.SSHHostImportResultRow, submitting bool) {
 	r := theme.Reader()
-	importable := isImportableRow(row)
+	canToggle := row.Selectable && !row.HasFormula && !submitting
+	selected := isImportableRow(row)
 	attrs := []s.Attr{
 		s.Width(s.Fill), s.Padding(theme.Space6, theme.Space8), s.Gap(theme.Space8), s.Align(s.Center),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(s.Radius(cur.RSM), s.Background(cur.Card))
 		}),
 	}
-	if !importable {
+	if !row.Selectable || row.HasFormula {
 		attrs = append(attrs, s.Opacity(0.55))
 	}
 	checkIcon := icons.Square
-	if importable {
+	if selected {
 		checkIcon = icons.CheckSquare
 	}
+	rowIdx := idx
 	ui.Row().Key(fmt.Sprintf("ssh-imp-r-%d", idx)).Style(attrs...).Children(func() {
-		// 因为后端按 FilePath 全量提交所有合法行而不接收前端勾选掩码，
-		// 所以此处复选框保持只读禁用，避免误导用户取消勾选却被导入。
 		action.IconButton(action.IconSpec{
 			Key:      fmt.Sprintf("ssh-imp-chk-%d", idx),
 			Icon:     checkIcon,
 			Label:    func() string { return row.Name },
 			Size:     20,
 			IconSize: 14,
-			Disabled: func() bool { return true },
+			Disabled: func() bool { return !canToggle },
+			OnClick:  func() { ctrl.toggleImportRowSelection(gen, rowIdx) },
 		})
 		ui.Text(fmt.Sprintf("#%d %s (%s@%s)", row.RowNum, row.Name, row.User, formatEndpoint(row.Address, row.Port))).Style(
 			s.FontSize(theme.FontCaption), s.Grow(1), s.MinWidth(0), s.SingleLine(true),

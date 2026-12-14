@@ -152,8 +152,16 @@ func (sc *surfaceController) applyStateResponse(out pluginapi.WebSurfaceStateRes
 	if art := sc.activeArtifact(); art != nil && art.Tweak != nil {
 		sc.captureTweakDefaults(art.SnapshotID, art.Tweak, false)
 		sc.syncTweakSignals(art.SnapshotID, art.Tweak, false)
+		if out.TweakDirty || art.TweakDirty {
+			sc.tweakDirtySig.Set(true)
+		}
+	} else if out.TweakDirty {
+		sc.tweakDirtySig.Set(true)
 	}
 	sc.bump()
+	if sc.isPanel {
+		sc.maybeAutoActivatePanel()
+	}
 }
 
 func (sc *surfaceController) sendAction(
@@ -283,6 +291,11 @@ func (sc *surfaceController) applyActionSuccess(
 			sc.pausedByBlur = false
 			sc.setArtifactInPanel(targetID, true)
 			sc.commitWidthImmediate(sc.peekWidth())
+		} else {
+			sc.returnedToChat = false
+			sc.returnedSnapID = ""
+			sc.panelAutoActSnapID = ""
+			sc.viewportGen++
 		}
 	case actionReturnFromPanel:
 		sc.setArtifactInPanel(targetID, false)

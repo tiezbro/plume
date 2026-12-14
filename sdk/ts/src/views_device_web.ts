@@ -175,6 +175,8 @@ export interface PreviewArtifactView {
   tweak?: PreviewTweakSchema;
   stateVersion?: number;
   dirtyForModel?: boolean;
+  tweakDirty?: boolean;
+  readOnly?: boolean;
   posterMediaRef?: string;
   inPanel?: boolean;
   updatedAtUnix?: number;
@@ -217,6 +219,7 @@ export interface WebPreviewListResponse {
   offset: number;
   limit: number;
   hasMore: boolean;
+  readOnly?: boolean;
 }
 
 export interface WebPreviewSetTweaksRequest {
@@ -226,6 +229,7 @@ export interface WebPreviewSetTweaksRequest {
   state?: unknown;
   reset?: boolean;
   markDirty?: boolean;
+  sendText?: string;
 }
 
 export interface WebPreviewCaptureRequest {
@@ -273,6 +277,16 @@ export interface BrowserViewportSpec {
   zoom?: number;
 }
 
+/** 登录弹窗关闭后回写来源页与登录墙校验的脱敏视图。 */
+export interface BrowserPopupLoginView {
+  popupUrl?: string;
+  openerUrl?: string;
+  openerTitle?: string;
+  wall?: BrowserWallKind | string;
+  wallCleared?: boolean;
+  completedAtUnix?: number;
+}
+
 /** 受控浏览器标签页脱敏视图（绝不含原生页面句柄或私有路径）。 */
 export interface BrowserTabView {
   id: string;
@@ -283,9 +297,12 @@ export interface BrowserTabView {
   activeForAgent?: boolean;
   loaded?: boolean;
   loading?: boolean;
+  creating?: boolean;
+  isCrashed?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
   viewport?: BrowserViewportSpec;
+  lastPopupLogin?: BrowserPopupLoginView;
 }
 
 export interface BrowserElementView {
@@ -418,6 +435,7 @@ export interface WebBrowserActRequest {
   label?: string;
   steps?: WebBrowserActRequest[];
   read?: boolean;
+  userInitiated?: boolean;
   offset?: number;
   maxChars?: number;
 }
@@ -532,6 +550,8 @@ export interface WebSurfaceStateResponse {
   wall?: BrowserWallInfo;
   inspectActive?: boolean;
   tweakOpen?: boolean;
+  tweakDirty?: boolean;
+  readOnly?: boolean;
   blurred?: boolean;
   notice?: string;
 }
@@ -553,6 +573,7 @@ export interface WebSurfaceActionResponse {
   openUrl?: string;
   openSessionId?: string;
   draftText?: string;
+  appendDraft?: boolean;
   attachMediaRefs?: string[];
 }
 
@@ -867,7 +888,8 @@ export function validateWebPreviewSetTweaksRequest(req: WebPreviewSetTweaksReque
   ok(
     isObj(req) &&
       isValidWebPreviewSnapshotId(req.snapshotId) &&
-      isWebStateJSON(req.state, MAX_WEB_PREVIEW_STATE_BYTES),
+      isWebStateJSON(req.state, MAX_WEB_PREVIEW_STATE_BYTES) &&
+      isOptText(req.sendText, MAX_VIEW_TEXT_BYTES),
     "invalid set_tweaks request",
   );
   if (req.schema !== undefined) validatePreviewTweakSchema(req.schema);
@@ -938,6 +960,18 @@ export function validateBrowserViewportSpec(v: BrowserViewportSpec): void {
   );
 }
 
+export function validateBrowserPopupLoginView(p: BrowserPopupLoginView): void {
+  ok(
+    isObj(p) &&
+      isWebURL(p.popupUrl, false) &&
+      isWebURL(p.openerUrl, false) &&
+      isOptDisp(p.openerTitle, MAX_VIEW_TITLE_RUNES) &&
+      WALL_KINDS.has(p.wall ?? "") &&
+      isOptNonNegInt(p.completedAtUnix),
+    "invalid popup login",
+  );
+}
+
 export function validateBrowserTabView(t: BrowserTabView): void {
   ok(
     isObj(t) &&
@@ -948,6 +982,7 @@ export function validateBrowserTabView(t: BrowserTabView): void {
     "invalid browser tab",
   );
   if (t.viewport !== undefined) validateBrowserViewportSpec(t.viewport);
+  if (t.lastPopupLogin !== undefined) validateBrowserPopupLoginView(t.lastPopupLogin);
 }
 
 export function validateBrowserElementView(e: BrowserElementView): void {
@@ -1136,12 +1171,16 @@ export function validateWebBrowserActRequest(req: WebBrowserActRequest): void {
   const hasSteps = Array.isArray(req.steps) && req.steps.length > 0;
   ok(hasAction !== hasSteps, "specify either action or steps");
   if (hasAction) {
+    if (req.userInitiated) {
+      ok(req.action === "back" || req.action === "forward" || req.action === "reload", "userInitiated only allows back/forward/reload");
+    }
     validateActStepFields(req);
     return;
   }
+  ok(!req.userInitiated, "userInitiated does not allow batched steps");
   ok((req.steps?.length ?? 0) <= MAX_WEB_BROWSER_STEPS, "steps exceeds max limit");
   for (const step of req.steps ?? []) {
-    ok(isObj(step) && (!step.steps || step.steps.length === 0), "nested steps are not allowed");
+    ok(isObj(step) && (!step.steps || step.steps.length === 0) && !step.userInitiated, "nested steps or userInitiated steps are not allowed");
     validateActStepFields(step);
   }
 }

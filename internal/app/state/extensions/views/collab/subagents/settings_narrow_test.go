@@ -133,17 +133,27 @@ func TestSettingsAgentRowsNoOverlapOnNarrowWidth(t *testing.T) {
 			DefaultThinking: "medium",
 		})
 		deps := Deps{
-			ModelPicker: func(key, selected string, choose func(string)) {
-				lbl := selected
-				if lbl == "" {
-					lbl = "跟随主会话"
-				}
+			ModelPicker: func(opts ModelPickerOptions) {
 				action.Button(action.ButtonSpec{
-					Key:     key,
-					Label:   func() string { return lbl },
-					Tone:    action.ToneOutline,
-					Size:    action.SizeSM,
-					OnClick: func() { choose("openai/gpt-5") },
+					Key: opts.Key,
+					Label: func() string {
+						if opts.Selected != "" {
+							return opts.Selected
+						}
+						if opts.FollowDefaultLabel != nil {
+							if lbl := opts.FollowDefaultLabel(); lbl != "" {
+								return lbl
+							}
+						}
+						return "跟随主会话"
+					},
+					Tone: action.ToneOutline,
+					Size: action.SizeSM,
+					OnClick: func() {
+						if opts.OnSelect != nil {
+							opts.OnSelect("openai/gpt-5")
+						}
+					},
 				})
 			},
 			EngineMeta: func(provider string) (string, string, bool) {

@@ -76,6 +76,7 @@ func (s *scheduledService) notifyMountedPagesChanged(ctx context.Context, host *
 		s.mu.Unlock()
 		return
 	}
+	focusID := strings.TrimSpace(s.focusTaskID)
 	targets := make([]mountedPageSurface, 0, len(s.mountedPages))
 	for _, item := range s.mountedPages {
 		if item.surfaceID == "" || item.mountSeq == 0 {
@@ -84,6 +85,13 @@ func (s *scheduledService) notifyMountedPagesChanged(ctx context.Context, host *
 		targets = append(targets, item)
 	}
 	s.mu.Unlock()
+
+	payload := json.RawMessage(`{}`)
+	if focusID != "" {
+		if enc, err := json.Marshal(map[string]string{"focusTaskId": focusID}); err == nil {
+			payload = enc
+		}
+	}
 
 	for _, target := range targets {
 		s.mu.Lock()
@@ -104,7 +112,7 @@ func (s *scheduledService) notifyMountedPagesChanged(ctx context.Context, host *
 			MountSeq:  target.mountSeq,
 			Revision:  rev,
 			Event:     eventScheduledChanged,
-			Payload:   json.RawMessage(`{}`),
+			Payload:   payload,
 		})
 	}
 }

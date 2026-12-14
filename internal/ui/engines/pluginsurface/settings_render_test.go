@@ -395,6 +395,67 @@ func TestSimpleNativeSettingsCompat(t *testing.T) {
 	assertCleanReactive(t, tester)
 }
 
+func TestNativeSettingsSegmentedShowsCurrentValueBadgeAndFillsWidth(t *testing.T) {
+	st := NewState(nil)
+	st.SetSurfaces([]Surface{{
+		Owner: "plume.review", OwnerName: "代码审阅", Generation: "g1", Revision: 1,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotNativeSettings,
+			ID:            "review_settings",
+			Title:         "代码审阅",
+			Nodes: []uischema.Node{{
+				Kind:    uischema.NodeSelect,
+				ID:      "defaultEffort",
+				Label:   "默认审阅力度",
+				Tooltip: "控制审查深度",
+				Value:   "medium",
+				Options: []uischema.Option{
+					{ID: "low", Label: "轻量"},
+					{ID: "medium", Label: "标准"},
+					{ID: "high", Label: "深度"},
+				},
+			}},
+		},
+	}})
+
+	p := testPalette(false)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(p))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			st.BuildNativeSettings("plume.review")
+		})
+	}, 640, 420)
+	defer tester.Close()
+	tester.Frame()
+
+	// 当前值徽标「标准」应与分段选项并存展示。
+	stdCount := 0
+	for _, txt := range tester.Texts() {
+		if txt == "标准" {
+			stdCount++
+		}
+	}
+	if stdCount < 2 {
+		t.Fatalf("expected current-value badge plus segmented option for 标准, got count=%d texts=%q", stdCount, tester.Texts())
+	}
+	if err := tester.Click("深度"); err != nil {
+		t.Fatalf("click 深度 failed: %v", err)
+	}
+	tester.Frame()
+	deepCount := 0
+	for _, txt := range tester.Texts() {
+		if txt == "深度" {
+			deepCount++
+		}
+	}
+	if deepCount < 2 {
+		t.Fatalf("expected current-value badge to update to 深度, got count=%d texts=%q", deepCount, tester.Texts())
+	}
+	assertCleanReactive(t, tester)
+}
+
 func TestNativeSettingsVisualSnapshots(t *testing.T) {
 	outDir := strings.TrimSpace(os.Getenv("PLUME_PLUGINSURFACE_SNAPSHOT_DIR"))
 	if outDir == "" {

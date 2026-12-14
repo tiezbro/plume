@@ -38,6 +38,7 @@ type settingsController struct {
 	lastCustomModelSig *ui.Signal[string]
 	followMainSig      *ui.Signal[bool]
 	confirmCloseSig    *ui.Signal[bool]
+	modelPickerOpenSig *ui.Signal[uint64]
 	busySig            *ui.Signal[bool]
 	feedbackKindSig    *ui.Signal[uint8]
 	feedbackMsgSig     *ui.Signal[string]
@@ -65,6 +66,7 @@ func BuildSettings(v pluginsurface.View, deps Deps) {
 		lastCustomModelSig: ui.NewSignal(initModel),
 		followMainSig:      ui.NewSignal(initModel == ""),
 		confirmCloseSig:    ui.NewSignal(initConfirm),
+		modelPickerOpenSig: ui.NewSignal[uint64](0),
 		busySig:            ui.NewSignal(false),
 		feedbackKindSig:    ui.NewSignal(settingsFeedbackNone),
 		feedbackMsgSig:     ui.NewSignal(""),
@@ -279,9 +281,16 @@ func (c *settingsController) buildRoot() {
 					c.saveDefaultModel("", prevModel)
 					return
 				}
-				c.followMainSig.Set(false)
 				if savedCustom := strings.TrimSpace(c.lastCustomModelSig.Peek()); savedCustom != "" {
+					c.followMainSig.Set(false)
 					c.saveDefaultModel(savedCustom, prevModel)
+					return
+				}
+				// 尚无已选自定义模型时绝不落入「关闭但无自定义模型」的无效空态：
+				// 立即回弹开关至开启态并程序化展开模型选择器，待用户真正选定模型后再由 OnSelect 切为关闭态。
+				c.followMainSig.Set(true)
+				if c.deps.ModelPicker != nil {
+					c.modelPickerOpenSig.Update(func(v uint64) uint64 { return v + 1 })
 				}
 			})
 		})
@@ -339,9 +348,18 @@ func (c *settingsController) buildRoot() {
 func (c *settingsController) buildSettingsModelControl() {
 	if c.deps.ModelPicker != nil {
 		ui.DynamicOn(c.defaultModelSig.Get, func(sel string) {
-			c.deps.ModelPicker(c.viewKey+"-model-picker", sel, func(picked string) {
-				prev := strings.TrimSpace(c.defaultModelSig.Peek())
-				c.saveDefaultModel(picked, prev)
+			c.deps.ModelPicker(ModelPickerOptions{
+				Key:                c.viewKey + "-model-picker",
+				Selected:           sel,
+				Width:              168,
+				FollowDefaultLabel: textSettingsFollowMainLabel,
+				FollowDefaultHint:  textSettingsFollowMainHint,
+				Disabled:           c.busySig.Get,
+				OpenNow:            c.modelPickerOpenSig,
+				OnSelect: func(picked string) {
+					prev := strings.TrimSpace(c.defaultModelSig.Peek())
+					c.saveDefaultModel(picked, prev)
+				},
 			})
 		})
 		return

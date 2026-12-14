@@ -49,6 +49,10 @@ func (s *sideChatService) handleUIRPC(
 		return s.handleChildSessionStateRPC(ctx, req, h)
 	case rpcMethodOpenSession:
 		return s.handleOpenSessionRPC(ctx, req, h)
+	case RPCOpenMainSession:
+		return s.handleOpenMainSessionRPC(ctx, req, h)
+	case RPCSessionTruncated:
+		return s.handleSessionTruncatedRPC(ctx, req, h)
 	case rpcMethodGetSettings:
 		return s.handleGetSettingsRPC()
 	case rpcMethodSetDefaultModel:
@@ -69,6 +73,47 @@ func (s *sideChatService) handleUIRPC(
 		}
 		return encodeRPCJSON(res)
 	}
+}
+
+// handleOpenMainSessionRPC 在校验手势令牌后经 HostActionOpenSession 切到目标主会话，
+// 严禁调用 restoreOrSelectSideTab 或写入 s.bindings，杜绝将顶层目标会话误绑成侧聊子会话。
+func (s *sideChatService) handleOpenMainSessionRPC(
+	ctx context.Context,
+	req pluginapi.UIRPCRequest,
+	host *pluginsdk.Host,
+) (pluginapi.UIRPCResponse, error) {
+	var args struct {
+		TargetSessionID string `json:"targetSessionId"`
+		SessionID       string `json:"sessionId"`
+		GestureToken    string `json:"gestureToken"`
+	}
+	if raw := bytes.TrimSpace(req.Args); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid sidechat.open_main_session args")
+		}
+	}
+	targetSID := firstNonEmpty(args.TargetSessionID, args.SessionID)
+	if targetSID == "" {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "sidechat.open_main_session requires sessionId")
+	}
+	tok := strings.TrimSpace(args.GestureToken)
+	if tok == "" {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "sidechat.open_main_session requires non-empty gestureToken")
+	}
+	if host == nil {
+		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+	}
+	if err := host.HostAction(ctx, uischema.HostAction{
+		Kind:         uischema.HostActionOpenSession,
+		Target:       targetSID,
+		GestureToken: tok,
+	}); err != nil {
+		return pluginapi.UIRPCResponse{}, err
+	}
+	return encodeRPCJSON(map[string]any{
+		"ok":        true,
+		"sessionId": targetSID,
+	})
 }
 
 func (s *sideChatService) handleGetSettingsRPC() (pluginapi.UIRPCResponse, error) {
@@ -206,6 +251,11 @@ func (s *sideChatService) handlePanelBeforeCloseRPC(
 	host *pluginsdk.Host,
 ) (pluginapi.UIRPCResponse, error) {
 	var args struct {
+		Phase         string          `json:"phase,omitempty"`
+		Confirmed     bool            `json:"confirmed,omitempty"`
+		Delete        bool            `json:"delete,omitempty"`
+		DontAskAgain  bool            `json:"dontAskAgain,omitempty"`
+		SurfaceID     string          `json:"surfaceId,omitempty"`
 		SideSessionID string          `json:"sideSessionId,omitempty"`
 		SessionID     string          `json:"sessionId,omitempty"`
 		TabID         json.RawMessage `json:"tabId,omitempty"`
@@ -214,65 +264,102 @@ func (s *sideChatService) handlePanelBeforeCloseRPC(
 		_ = json.Unmarshal(raw, &args)
 	}
 
-	surfID := strings.TrimSpace(req.SurfaceID)
+	surfID := firstNonEmpty(args.SurfaceID, req.SurfaceID)
 	s.mu.Lock()
 	confirmEnabled := s.settings.ConfirmCloseEnabled()
 	panel, isMounted := s.mountedPanels[surfID]
 	activeParent := s.activeParentID
-	s.mu.Unlock()
-
-	if !confirmEnabled {
-		return encodeRPCJSON(map[string]any{"preventClose": false, "allow": true})
-	}
-
-	// 按顶层面板 req.SurfaceID 精确解析该实例 1:1 绑定的单一侧聊子会话，绝不跨标签误判。
-	var sideID string
+	var sideID, bindingTabID string
 	if isMounted {
 		sideID = strings.TrimSpace(panel.SideSessionID)
-		if sideID == "" && panel.BindingTabID != "" {
-			s.mu.Lock()
-			if ent, ok := s.bindings.get(panel.BindingTabID); ok {
-				sideID = ent.SideID
-			}
-			s.mu.Unlock()
-		}
-	} else {
-		bindingTabID, _ := decodeFlexibleTabID(args.TabID)
-		s.mu.Lock()
-		switch {
-		case strings.TrimSpace(args.SideSessionID) != "":
-			sideID = strings.TrimSpace(args.SideSessionID)
-		case bindingTabID != "":
+		bindingTabID = strings.TrimSpace(panel.BindingTabID)
+		if sideID == "" && bindingTabID != "" {
 			if ent, ok := s.bindings.get(bindingTabID); ok {
 				sideID = ent.SideID
 			}
-		case strings.TrimSpace(args.SessionID) != "":
-			if ent, ok := s.bindings.tabForSide(args.SessionID); ok {
-				sideID = ent.SideID
+		}
+	} else {
+		// 后台未挂载的顶层侧聊标签点击 × 关闭时，按最近登记的 surfaceId 精确反查绑定子会话。
+		for sid, lastSurf := range s.sideSurfaceBySide {
+			if surfID != "" && lastSurf == surfID {
+				sideID = sid
+				if ent, ok := s.bindings.tabForSide(sid); ok {
+					bindingTabID = ent.TabID
+				}
+				break
 			}
 		}
-		s.mu.Unlock()
+		rawTabID, _ := decodeFlexibleTabID(args.TabID)
 		if sideID == "" {
-			parentID := s.resolveTopParentID(ctx, host, firstNonEmpty(req.SessionID, activeParent))
-			if parentID != "" {
-				s.mu.Lock()
-				if active, ok := s.bindings.activeTab(parentID); ok {
-					sideID = active.SideID
+			switch {
+			case strings.TrimSpace(args.SideSessionID) != "":
+				sideID = strings.TrimSpace(args.SideSessionID)
+			case rawTabID != "":
+				if ent, ok := s.bindings.get(rawTabID); ok {
+					sideID = ent.SideID
+					bindingTabID = ent.TabID
 				}
-				s.mu.Unlock()
+			case strings.TrimSpace(args.SessionID) != "":
+				if ent, ok := s.bindings.tabForSide(args.SessionID); ok {
+					sideID = ent.SideID
+					bindingTabID = ent.TabID
+				}
 			}
 		}
 	}
+	if bindingTabID == "" && sideID != "" {
+		if ent, ok := s.bindings.tabForSide(sideID); ok {
+			bindingTabID = ent.TabID
+		}
+	}
+	s.mu.Unlock()
 
-	if sideID == "" {
+	if sideID == "" && !isMounted {
+		parentID := s.resolveTopParentID(ctx, host, firstNonEmpty(req.SessionID, activeParent))
+		if parentID != "" {
+			s.mu.Lock()
+			if active, ok := s.bindings.activeTab(parentID); ok {
+				sideID = active.SideID
+				bindingTabID = active.TabID
+			}
+			s.mu.Unlock()
+		}
+	}
+
+	// 第二阶段（宿主确认框点确认后回调）：持久化「不再询问」并按需删除侧聊子会话，放行宿主关页。
+	if strings.EqualFold(strings.TrimSpace(args.Phase), "confirm") || args.Confirmed {
+		if args.DontAskAgain {
+			s.mu.Lock()
+			f := false
+			s.settings.ConfirmCloseTab = &f
+			s.mu.Unlock()
+			_ = s.persistSettings(ctx, host)
+			s.publishSettingsEvent(ctx, host)
+			s.refreshAllMountedPanels(ctx, host)
+		}
+		if args.Delete {
+			if bindingTabID != "" {
+				_, _ = s.finalizeCloseTab(ctx, host, bindingTabID, closePanelOpts{sendClosePanel: false})
+			} else if sideID != "" {
+				_ = deleteSessionTree(ctx, host, s.ownerID(), sideID)
+			}
+		}
+		return encodeRPCJSON(map[string]any{"ok": true, "preventClose": false, "allow": true})
+	}
+
+	if !confirmEnabled || sideID == "" {
 		return encodeRPCJSON(map[string]any{"preventClose": false, "allow": true})
 	}
 	if s.sideSessionHasMessages(ctx, host, sideID) {
 		txt := textsForLocale(s.currentLocale(host))
 		return encodeRPCJSON(map[string]any{
-			"preventClose": true,
-			"allow":        false,
-			"message":      txt.closeConfirmDetail,
+			"preventClose":     true,
+			"allow":            false,
+			"title":            txt.closeConfirmTitle,
+			"message":          txt.closeConfirmDetail,
+			"confirmLabel":     txt.closeConfirmButton,
+			"dontAskLabel":     txt.closeDontAskButton,
+			"showDontAskAgain": true,
 		})
 	}
 	return encodeRPCJSON(map[string]any{"preventClose": false, "allow": true})
@@ -330,145 +417,6 @@ func (s *sideChatService) dispatchUIAction(ctx context.Context, inv uiInvocation
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "unknown sidechat action "+act)
 	}
-}
-
-func (s *sideChatService) execQuoteAction(ctx context.Context, inv uiInvocation, host *pluginsdk.Host) (any, error) {
-	rawText, _, err := readStringValue(inv.values, "text", "selectedText", "quote")
-	if err != nil {
-		return nil, err
-	}
-	quote := strings.TrimSpace(rawText)
-	if quote == "" {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "quote action requires non-empty selected text")
-	}
-	quote = truncateRunes(quote, maxQuoteRunes)
-	autoSend, _, _ := readBoolValue(inv.values, "autoSend")
-
-	parentID := s.resolveTopParentID(ctx, host, inv.sessionID)
-	if parentID == "" {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "quote action requires an active parent session")
-	}
-
-	tab, err := s.activateOrCreateTab(ctx, host, activateTabOpts{
-		parentID:     parentID,
-		allowReuse:   true,
-		preferActive: true,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	draft := formatQuoteDraft(quote)
-	if autoSend {
-		if _, err := sendToSession(ctx, host, tab.SideID, draft); err != nil {
-			return nil, err
-		}
-	} else {
-		if _, err := draftToSession(ctx, host, tab.SideID, draft); err != nil {
-			return nil, err
-		}
-	}
-
-	s.bindTabToMountedPanel("", tab, false)
-	_ = s.publishPanelsForParent(ctx, host, parentID)
-	_ = s.publishStartPaneForParent(ctx, host, parentID)
-	if inv.gestureToken != "" && host != nil {
-		_ = host.HostAction(ctx, uischema.HostAction{
-			Kind:         uischema.HostActionOpenPanel,
-			Target:       PanelSlotID,
-			Payload:      map[string]any{"parentSessionId": parentID, "sessionId": tab.SideID, "tabId": tab.TabID},
-			GestureToken: inv.gestureToken,
-		})
-	}
-	return map[string]any{
-		"ok":              true,
-		"parentSessionId": parentID,
-		"tabId":           tab.TabID,
-		"sessionId":       tab.SideID,
-		"draft":           draft,
-		"panelSlotId":     PanelSlotID,
-	}, nil
-}
-
-func formatQuoteDraft(quote string) string {
-	lines := strings.Split(strings.ReplaceAll(quote, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		lines[i] = "> " + line
-	}
-	return strings.Join(lines, "\n") + "\n\n"
-}
-
-func (s *sideChatService) execQueueAction(ctx context.Context, inv uiInvocation, host *pluginsdk.Host) (any, error) {
-	parentID := s.resolveTopParentID(ctx, host, inv.sessionID)
-	if parentID == "" {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "queue action requires an active parent session")
-	}
-	itemID, _, _ := readStringValue(inv.values, "itemId", "queueItemId", "id")
-	text, _, _ := readStringValue(inv.values, "text", "displayText")
-	itemID = strings.TrimSpace(itemID)
-	text = strings.TrimSpace(text)
-
-	if text == "" && itemID != "" && host != nil {
-		if listResp, err := host.ParentQueue().List(ctx, pluginapi.ParentEnqueueListRequest{
-			ParentSessionID: parentID,
-			SessionID:       parentID,
-		}); err == nil {
-			for _, it := range listResp.Items {
-				if it.QueueItemID == itemID {
-					text = firstNonEmpty(it.DisplayText, it.Text)
-					break
-				}
-			}
-		}
-	}
-	if text == "" {
-		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "queue action requires non-empty queue item text")
-	}
-
-	// 对齐旧版语义：排队条转侧聊优先复用最早打开的侧聊标签，无标签时新建。
-	tab, err := s.activateOrCreateTab(ctx, host, activateTabOpts{
-		parentID:     parentID,
-		allowReuse:   true,
-		preferActive: false,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// 因为只有目标侧聊成功受理后才可删除源队列项，防止目标拒发时永久丢消息，所以先发后清。
-	if _, err := sendToSession(ctx, host, tab.SideID, text); err != nil {
-		return nil, err
-	}
-	removed := 0
-	if itemID != "" && host != nil {
-		if clearResp, cErr := host.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
-			ParentSessionID: parentID,
-			SessionID:       parentID,
-			QueueItemID:     itemID,
-		}); cErr == nil {
-			removed = clearResp.Cleared
-		}
-	}
-
-	s.bindTabToMountedPanel("", tab, false)
-	_ = s.publishPanelsForParent(ctx, host, parentID)
-	_ = s.publishStartPaneForParent(ctx, host, parentID)
-	if inv.gestureToken != "" && host != nil {
-		_ = host.HostAction(ctx, uischema.HostAction{
-			Kind:         uischema.HostActionOpenPanel,
-			Target:       PanelSlotID,
-			Payload:      map[string]any{"parentSessionId": parentID, "sessionId": tab.SideID, "tabId": tab.TabID},
-			GestureToken: inv.gestureToken,
-		})
-	}
-	return map[string]any{
-		"ok":              true,
-		"parentSessionId": parentID,
-		"tabId":           tab.TabID,
-		"sessionId":       tab.SideID,
-		"removedItemId":   itemID,
-		"cleared":         removed,
-	}, nil
 }
 
 func (s *sideChatService) execToggleConfirmClose(ctx context.Context, host *pluginsdk.Host) (any, error) {

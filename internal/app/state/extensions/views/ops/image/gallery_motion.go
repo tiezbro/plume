@@ -3,6 +3,7 @@
 package image
 
 import (
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -538,6 +539,23 @@ func (st *galleryState) buildGalleryFlightLayer(item pluginapi.MediaGalleryItem)
 			})
 		})
 	})
+}
+
+func (st *galleryState) bitmapState(ref string, maxSide int) (*ui.Bitmap, bool) {
+	if st.deps.Bitmap == nil || strings.TrimSpace(ref) == "" {
+		return nil, false
+	}
+	return st.deps.Bitmap(ref, maxSide)
+}
+
+func (st *galleryState) thumbBitmap(ref string, maxSide int) *ui.Bitmap {
+	bmp, _ := st.bitmapState(ref, maxSide)
+	return bmp
+}
+
+func (st *galleryState) fullBitmap(ref string) *ui.Bitmap {
+	bmp, _ := st.bitmapState(ref, 0)
+	return bmp
 }
 
 func (st *galleryState) flightBitmap(item pluginapi.MediaGalleryItem) *ui.Bitmap {

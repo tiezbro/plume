@@ -22,7 +22,6 @@ import (
 	"plume/internal/ui/atoms/feedback"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/mascot"
-	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
@@ -36,26 +35,30 @@ const (
 )
 
 type panelEnvelope struct {
-	ChildSession *pluginapi.ChildSessionViewState `json:"childSession,omitempty"`
-	State        json.RawMessage                  `json:"state,omitempty"`
-	Tasks        []pluginapi.CollabTaskSnapshot   `json:"tasks,omitempty"`
-	Rounds       []RoundWindow                    `json:"rounds,omitempty"`
-	Resumable    bool                             `json:"resumable,omitempty"`
-	ResumedCount int                              `json:"resumedCount,omitempty"`
-	StopReason   string                           `json:"stopReason,omitempty"`
-	Incomplete   bool                             `json:"incomplete,omitempty"`
-	FinishedAt   int64                            `json:"finishedAt,omitempty"`
+	ChildSession    *pluginapi.ChildSessionViewState `json:"childSession,omitempty"`
+	State           json.RawMessage                  `json:"state,omitempty"`
+	Tasks           []pluginapi.CollabTaskSnapshot   `json:"tasks,omitempty"`
+	Rounds          []RoundWindow                    `json:"rounds,omitempty"`
+	Resumable       bool                             `json:"resumable,omitempty"`
+	ResumedCount    int                              `json:"resumedCount,omitempty"`
+	StopReason      string                           `json:"stopReason,omitempty"`
+	Incomplete      bool                             `json:"incomplete,omitempty"`
+	WaitingApproval bool                             `json:"waitingApproval,omitempty"`
+	Reconnecting    bool                             `json:"reconnecting,omitempty"`
+	FinishedAt      int64                            `json:"finishedAt,omitempty"`
 }
 
 type panelStateModel struct {
-	View         pluginapi.ChildSessionViewState
-	Tasks        []pluginapi.CollabTaskSnapshot
-	Rounds       []RoundWindow
-	Resumable    bool
-	ResumedCount int
-	StopReason   string
-	Incomplete   bool
-	FinishedAt   int64
+	View            pluginapi.ChildSessionViewState
+	Tasks           []pluginapi.CollabTaskSnapshot
+	Rounds          []RoundWindow
+	Resumable       bool
+	ResumedCount    int
+	StopReason      string
+	Incomplete      bool
+	WaitingApproval bool
+	Reconnecting    bool
+	FinishedAt      int64
 }
 
 type panelBodyKey struct {
@@ -65,31 +68,33 @@ type panelBodyKey struct {
 }
 
 type panelHeaderSnap struct {
-	TaskID, ParentID, Agent, Title, Badge string
-	MetaText, LiveAct, ColorName          string
-	Variant                               mascot.Variant
-	State                                 pluginapi.CollabTaskState
-	MascotSt                              mascot.State
-	Waiting, CanStop, Stopping            bool
+	TaskID, ParentID, Agent, Title, Badge    string
+	MetaText, LiveAct, ColorName             string
+	Variant                                  mascot.Variant
+	State                                    pluginapi.CollabTaskState
+	MascotSt                                 mascot.State
+	Waiting, Reconnecting, CanStop, Stopping bool
 }
 
 type panelController struct {
-	v              pluginsurface.View
-	deps           Deps
-	r              ui.Reader[theme.Palette]
-	c              *ui.Context
-	alive          bool
-	viewKey        string
-	stateSig       *ui.Signal[*panelStateModel]
-	stateMemo      *ui.Memo[*panelStateModel]
-	stoppingSig    *ui.Signal[string]
-	errorSig       *ui.Signal[string]
-	scroll         *ui.ScrollState
-	briefOpen      map[string]bool
-	copiedUntil    map[string]time.Time
-	wayBackDrafted map[string]bool
-	autoOpen       *AutoOpenTracker
-	lastSelected   string
+	v                  pluginsurface.View
+	deps               Deps
+	r                  ui.Reader[theme.Palette]
+	c                  *ui.Context
+	alive              bool
+	viewKey            string
+	stateSig           *ui.Signal[*panelStateModel]
+	stateMemo          *ui.Memo[*panelStateModel]
+	stoppingSig        *ui.Signal[string]
+	errorSig           *ui.Signal[string]
+	scroll             *ui.ScrollState
+	briefOpen          map[string]bool
+	copiedUntil        map[string]time.Time
+	wayBackDrafted     map[string]bool
+	autoOpen           *AutoOpenTracker
+	lastSelected       string
+	lastNotifiedParent string
+	lastNotifiedTask   string
 }
 
 // BuildPanel 渲染内置子智能体插件的右侧面板（V12）。
@@ -164,7 +169,29 @@ func (p *panelController) bindLifecycle() {
 				}
 			})
 		})
+	} else {
+		postToUI(p.c, &p.alive, func() {
+			p.notifySelectedTask(*p.stateSig.Peek())
+		})
 	}
+}
+
+func (p *panelController) notifySelectedTask(m panelStateModel) {
+	if p.deps.OnSelectedTask == nil {
+		return
+	}
+	det := selectedTaskDetail(m)
+	parentID := firstNonEmpty(det.ParentSessionID, m.View.ParentSessionID, p.v.SessionID)
+	taskID := strings.TrimSpace(det.ID)
+	if isPanelModelEmpty(m) {
+		taskID = ""
+	}
+	if parentID == p.lastNotifiedParent && taskID == p.lastNotifiedTask {
+		return
+	}
+	p.lastNotifiedParent = parentID
+	p.lastNotifiedTask = taskID
+	p.deps.OnSelectedTask(parentID, taskID)
 }
 
 func (p *panelController) applyIncomingState(next panelStateModel) {
@@ -181,6 +208,7 @@ func (p *panelController) applyIncomingState(next panelStateModel) {
 	}
 	copyVal := next
 	p.stateSig.Set(&copyVal)
+	p.notifySelectedTask(copyVal)
 }
 
 func dynamicDimAttr(rd ui.Reader[float32], apply func(float32) s.Attr) s.Attr {
@@ -256,7 +284,7 @@ func (p *panelController) buildSingleAgentHeader() {
 				buildTintedPill(p.r, hdrKey+"-badge", nil, theme.FontMicro, func() string { return snapMemo.Get().Badge },
 					func(cur theme.Palette) (s.Color, s.Color) {
 						sn := snapMemo.Get()
-						return headerBadgeColors(sn.State, sn.Waiting, cur)
+						return headerBadgeColors(sn.State, sn.Waiting, sn.Reconnecting, cur)
 					})
 			})
 			p.buildHeaderSubline(snapMemo)
@@ -308,22 +336,39 @@ func (p *panelController) computeHeaderSnap(m panelStateModel, stopID string, no
 	detail := selectedTaskDetail(m)
 	agent := normalizeAgentName(detail.Agent)
 	av := TaskAvatarFor(panelTaskList(m), detail.ID, agent, nil)
+
+	var liveMeta ChildLiveMeta
+	if p.deps.ChildLiveMeta != nil && !detail.isReadOnlyTask() && strings.TrimSpace(detail.ChildSessionID) != "" {
+		liveMeta = p.deps.ChildLiveMeta(strings.TrimSpace(detail.ChildSessionID))
+	}
+	waiting := detail.WaitingApproval || liveMeta.WaitingApproval
+	reconnecting := detail.State.IsActive() && (detail.Reconnecting || liveMeta.Reconnecting)
+
 	badge := taskStateLabel(detail.State)
-	if detail.WaitingApproval {
+	if waiting {
 		badge = locales.NotifyStatusApproval()
+	} else if reconnecting {
+		badge = localeText("重连中", "Reconnecting")
 	}
 	liveAct := ""
-	if detail.State == pluginapi.CollabTaskStateRunning && !detail.WaitingApproval {
-		liveAct = strings.TrimSpace(detail.CurrentActivity)
+	if detail.State == pluginapi.CollabTaskStateRunning && !waiting && !reconnecting {
+		liveAct = strings.TrimSpace(firstNonEmpty(liveMeta.CurrentActivity, detail.CurrentActivity))
+	}
+	mascotHint := detail.MascotHint
+	if detail.State == pluginapi.CollabTaskStateRunning && !waiting && liveMeta.Writing {
+		mascotHint = string(mascot.StateWriting)
 	}
 	return panelHeaderSnap{
 		TaskID: detail.ID, ParentID: firstNonEmpty(detail.ParentSessionID, m.View.ParentSessionID, p.v.SessionID),
 		Agent: agent, Title: firstNonEmpty(detail.Description, "@"+agent, localeText("子任务", "Subtask")),
 		Badge: badge, MetaText: headerMetaText(detail.CollabTaskSnapshot, now), LiveAct: liveAct,
 		ColorName: firstNonEmpty(string(av.Color), "blue"), Variant: display.MascotVariantForAvatar(av),
-		State:    detail.State,
-		MascotSt: MascotStateForTask(detail.State, detail.MascotHint, detail.WaitingApproval, liveAct),
-		Waiting:  detail.WaitingApproval, CanStop: detail.canStop(), Stopping: stopID != "" && stopID == detail.ID,
+		State:        detail.State,
+		MascotSt:     MascotStateForTask(detail.State, mascotHint, waiting, liveAct),
+		Waiting:      waiting,
+		Reconnecting: reconnecting,
+		CanStop:      detail.canStop(),
+		Stopping:     stopID != "" && stopID == detail.ID,
 	}
 }
 
@@ -411,80 +456,6 @@ func (p *panelController) buildBodyRegion() {
 				return
 			}
 			p.buildScrollableDetail(bk.TaskID)
-		})
-	})
-}
-
-// buildWayBackRow 1:1 还原 c9e681b7 在失败/停止/可续跑未完成任务底部的续跑或重派按钮；
-// 点击通过 deps.DraftInParent 填入父会话草稿（不自动发送）并原地切为禁用「已放入输入框」。
-func buildWayBackRow(
-	r ui.Reader[theme.Palette], deps Deps, key, parentID string, detail panelTaskDetail, draftedMap map[string]bool,
-) {
-	draftKey := fmt.Sprintf("%s:%d:%d", detail.ID, detail.ResumedCount, detail.FinishedAt)
-	draftedSig, baseIcon := ui.NewSignal(draftedMap[draftKey]), icons.RotateCcw
-	if detail.Resumable {
-		baseIcon = icons.Play
-	}
-	labelFn := func() string {
-		if draftedSig.Get() {
-			return localeText("已放入输入框", "Placed in composer")
-		}
-		if detail.Resumable {
-			return localeText("接着跑", "Continue")
-		}
-		return localeText("重新派发", "Re-dispatch")
-	}
-	tipFn := func() string {
-		return localeText("填入主对话输入框，你可以修改后再发", "Places draft in main composer so you can edit before sending")
-	}
-	ui.Row().Key(key).Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
-		primitive.ClickableBox(primitive.ClickableBoxSpec{
-			Key: key + "-btn", Label: labelFn, Tooltip: tipFn, Tone: primitive.ToneSecondary,
-			Radius: primitive.RadiusSM, Height: theme.HeightSM, Padding: s.Padding(0, theme.Space8),
-			Justify: s.Center, Disabled: draftedSig.Get, ExtraStyle: []s.Attr{s.Disabled(s.Opacity(0.42))},
-			OnClick: func() {
-				if draftedSig.Peek() {
-					return
-				}
-				draftedMap[draftKey] = true
-				draftedSig.Set(true)
-				if deps.DraftInParent != nil {
-					deps.DraftInParent(strings.TrimSpace(parentID), wayBackDraftText(detail),
-						localeText("已放入父会话输入框，确认后手动发送", "Draft placed in parent composer (press Enter to send)"))
-				}
-			},
-			Children: func(_ primitive.InteractiveState) {
-				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-					ui.Show(draftedSig.Get, func() { buildSmallIcon(icons.Check, 12, palInk(r)) })
-					ui.Show(func() bool { return !draftedSig.Get() }, func() { buildSmallIcon(baseIcon, 12, palInk(r)) })
-					ui.Text(labelFn).Style(s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightRegular), s.SingleLine(true))
-				})
-			},
-		})
-	})
-}
-
-func (p *panelController) buildEmptyState() {
-	hasSess := func() bool {
-		return strings.TrimSpace(firstNonEmpty(p.stateMemo.Get().View.ParentSessionID, p.v.SessionID)) != ""
-	}
-	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-		feedback.EmptyState(feedback.EmptySpec{
-			Key: p.viewKey + "-empty", Icon: icons.Bot,
-			Title: func() string {
-				if !hasSess() {
-					return localeText("先打开一个对话", "Open a conversation first")
-				}
-				return firstNonEmpty(p.stateMemo.Get().View.EmptyTitle, localeText("还没有派出子 Agent", "No sub-agents yet"))
-			},
-			Subtitle: func() string {
-				if !hasSess() {
-					return ""
-				}
-				return firstNonEmpty(p.stateMemo.Get().View.EmptyDescription,
-					localeText("可在输入框输入 @explore / @review 提及角色，或让助手并行派发后台子任务。",
-						"Mention @explore, @review, or ask the assistant to delegate tasks in parallel."))
-			},
 		})
 	})
 }
@@ -599,7 +570,9 @@ func parsePanelPayload(raw json.RawMessage, fallbackSessionID string) (panelStat
 	return panelStateModel{
 		View: st, Tasks: env.Tasks, Rounds: env.Rounds,
 		Resumable: env.Resumable, ResumedCount: env.ResumedCount,
-		StopReason: env.StopReason, Incomplete: env.Incomplete, FinishedAt: env.FinishedAt,
+		StopReason: env.StopReason, Incomplete: env.Incomplete,
+		WaitingApproval: env.WaitingApproval, Reconnecting: env.Reconnecting,
+		FinishedAt: env.FinishedAt,
 	}, true
 }
 
@@ -614,7 +587,9 @@ func isPanelModelEmpty(m panelStateModel) bool {
 
 func panelStateEqual(a, b panelStateModel) bool {
 	return a.Resumable == b.Resumable && a.ResumedCount == b.ResumedCount &&
-		a.StopReason == b.StopReason && a.Incomplete == b.Incomplete && a.FinishedAt == b.FinishedAt &&
+		a.StopReason == b.StopReason && a.Incomplete == b.Incomplete &&
+		a.WaitingApproval == b.WaitingApproval && a.Reconnecting == b.Reconnecting &&
+		a.FinishedAt == b.FinishedAt &&
 		reflect.DeepEqual(a.View, b.View) &&
 		slices.EqualFunc(a.Tasks, b.Tasks, func(x, y pluginapi.CollabTaskSnapshot) bool { return reflect.DeepEqual(x, y) }) &&
 		slices.EqualFunc(a.Rounds, b.Rounds, func(x, y RoundWindow) bool {

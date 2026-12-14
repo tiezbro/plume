@@ -569,6 +569,7 @@ func (st *galleryState) openLightboxFromStage(
 	st.lb.slide.Reset()
 	st.lb.slidingSig.Set(false)
 	st.lb.ownedIDSig.Set(item.ID)
+	st.syncLightboxOwner(item.MediaRef)
 	st.lb.animSig.Set(st.lb.flight.Animating())
 	st.lb.openSig.Set(true)
 	if reduced && st.deps.Flight != nil && originRect.W > 0 && originRect.H > 0 {
@@ -584,6 +585,7 @@ func (st *galleryState) closeLightboxImmediate() {
 	st.lb.slidingSig.Set(false)
 	st.lb.openSig.Set(false)
 	st.lb.ownedIDSig.Set("")
+	st.syncLightboxOwner("")
 }
 
 func (st *galleryState) closeLightboxAnimated(curItem pluginapi.MediaGalleryItem, stageRadius float32, reduced bool) {
@@ -615,6 +617,7 @@ func (st *galleryState) closeLightboxAnimated(curItem pluginapi.MediaGalleryItem
 	st.lb.openSig.Set(false)
 	if !st.lb.flight.Animating() {
 		st.lb.ownedIDSig.Set("")
+		st.syncLightboxOwner("")
 	}
 }
 

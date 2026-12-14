@@ -85,7 +85,7 @@ func buildPanelRoot(sc *surfaceController, panelKey string) {
 		vis := sc.readVisible()
 		foc := sc.readFocused()
 		blurred := sc.lastState.Blurred || !foc
-		hasVP := sc.deps.BuildViewport != nil
+		hasVP := sc.hasViewport()
 		showLive := vis && !blurred && hasVP
 		var posterBmp *ui.Bitmap
 		if !showLive && sc.deps.Poster != nil {

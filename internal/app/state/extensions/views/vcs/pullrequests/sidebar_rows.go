@@ -135,6 +135,7 @@ func buildPRGroupSection(
 	ws *prWorkspaceState,
 	callFn func(string, json.RawMessage, func(json.RawMessage, error)),
 	isDisposed func() bool,
+	onRowSelected func(),
 	group prWSGroup,
 	titleFn func() string,
 	emphasize bool,
@@ -251,7 +252,7 @@ func buildPRGroupSection(
 		display.CollapseDynamic(kp+"pr-col-"+string(group), openMemo, reducedFn, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 				ui.For(keysMemo, func(id string) string { return id }, func(itemID string) {
-					buildSidebarPRRow(r, c, kp, ws, callFn, isDisposed, group, itemID, lookupItem, emphasize)
+					buildSidebarPRRow(r, c, kp, ws, callFn, isDisposed, onRowSelected, group, itemID, lookupItem, emphasize)
 				})
 			})
 		})
@@ -265,6 +266,7 @@ func buildSidebarPRRow(
 	ws *prWorkspaceState,
 	callFn func(string, json.RawMessage, func(json.RawMessage, error)),
 	isDisposed func() bool,
+	onRowSelected func(),
 	group prWSGroup,
 	itemID string,
 	lookupFn func(string) (pluginapi.DiffWorkspaceItem, bool),
@@ -398,6 +400,9 @@ func buildSidebarPRRow(
 			},
 			OnClick: func() {
 				ws.selectPR(itemID, true, callFn, isDisposed)
+				if onRowSelected != nil {
+					onRowSelected()
+				}
 			},
 			Children: func(_ primitive.InteractiveState) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {

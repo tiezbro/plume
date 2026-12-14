@@ -94,7 +94,7 @@ func buildKPIGrid(c *ui.Context, k kpiStats) {
 		for _, item := range cards {
 			card := item
 			ui.Column().Key("usage-kpi-"+card.key).Style(
-				s.Grow(1), s.Basis(126), s.MinWidth(120),
+				s.Grow(1), s.Basis(136), s.MinWidth(136),
 				s.Padding(theme.Space12), s.Gap(theme.Space4), s.BorderWidth(1),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RCard), s.Background(cur.Card), s.BorderColor(cur.LineSoft))

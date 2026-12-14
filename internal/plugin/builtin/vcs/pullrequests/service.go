@@ -92,6 +92,17 @@ func (s *Service) LastRepoHead() RepoHeadInfo {
 	return s.repoHead
 }
 
+// CachedDetail 返回已缓存的 PR 详情快照（不触发网络请求）。
+func (s *Service) CachedDetail(itemID string) (PRDetail, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ent := s.detailCache[strings.TrimSpace(itemID)]
+	if ent == nil {
+		return PRDetail{}, false
+	}
+	return ent.detail, true
+}
+
 // VerifyAndSaveAccount 强制先调用平台 API 验证凭据有效后再经 secrets.seal 封存落盘。
 func (s *Service) VerifyAndSaveAccount(ctx context.Context, host *pluginsdk.Host, draft AccountDraft) (Account, error) {
 	return s.verifyAndSaveAccount(ctx, host, draft, false)

@@ -129,7 +129,7 @@ func (st *settingsViewState) buildManagedWorktreeRow(
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Text(func() string {
 					it := readItem()
-					return projectDisplayName(it.ProjectID, it.RepoRoot)
+					return projectDisplayName(it.ProjectName, it.ProjectID, it.RepoRoot)
 				}).Style(
 					s.FontSize(12.5), s.FontWeight(theme.WeightMedium), s.TextColor(ink), s.SingleLine(true), s.NoShrink(true),
 				)
@@ -186,7 +186,8 @@ func (st *settingsViewState) buildManagedRowActions(
 			ShrinkZero: true,
 			Disabled: func() bool {
 				it := readItem()
-				return st.deps.Reveal == nil || !it.Exists || firstNonEmpty(it.Root, it.CWD) == ""
+				hasReveal := st.deps.RevealRoot != nil || st.deps.Reveal != nil
+				return !hasReveal || !it.Exists || firstNonEmpty(it.Root, it.CWD) == ""
 			},
 			OnClick: func() {
 				st.runRowReveal(sessionID)

@@ -166,6 +166,7 @@ func (m *Manager) UnmountSurface(surfaceID, reason string) {
 	removed := detachSurfaceLocked(m.st, surfaceID)
 	if removed != nil {
 		clearSurfaceGesturesLocked(m.st, surfaceID)
+		clearSurfaceOverlaysLocked(m.st, surfaceID)
 		if clearSurfaceSlotMetaLocked(m.st, surfaceID) {
 			m.slotMetaVer.Add(1)
 		}
@@ -218,6 +219,7 @@ func (m *Manager) UnmountMatching(pred func(SurfaceDescriptor) bool, reason stri
 		if cur := m.st.instances[c.id]; cur == c.inst {
 			removed = append(removed, detachSurfaceLocked(m.st, c.id))
 			clearSurfaceGesturesLocked(m.st, c.id)
+			clearSurfaceOverlaysLocked(m.st, c.id)
 			if clearSurfaceSlotMetaLocked(m.st, c.id) {
 				metaChanged = true
 			}
@@ -267,6 +269,7 @@ func (m *Manager) UnmountPlugin(pluginID string) {
 		}
 	}
 	clearPluginGesturesLocked(m.st, pluginID)
+	clearPluginOverlaysLocked(m.st, pluginID)
 	if clearPluginSlotMetaLocked(m.st, pluginID) {
 		m.slotMetaVer.Add(1)
 	}
@@ -330,6 +333,7 @@ func (m *Manager) Close() {
 			m.st.heights, m.st.slotMeta, m.st.nativeMounts = map[string]float32{}, map[string]SlotMeta{}, map[string]string{}
 			m.st.gestures, m.st.gestureRates = map[string]gestureRecord{}, map[string][]time.Time{}
 			m.st.nativeInstances = map[string]*nativeViewInstance{}
+			m.st.surfaceOverlays, m.st.surfaceOverlayGuards = map[string]surfaceOverlayState{}, map[string][]surfaceOverlayGuard{}
 		}
 		m.mu.Unlock()
 	}

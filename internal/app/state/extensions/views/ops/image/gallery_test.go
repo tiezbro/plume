@@ -33,32 +33,43 @@ type recordedActionCall struct {
 	Params   map[string]string
 }
 
+type recordedLocateCall struct {
+	SessionID string
+	CallID    string
+	MediaRef  string
+}
+
 type galleryTestHarness struct {
-	items           []pluginapi.MediaGalleryItem
-	details         map[string]pluginapi.MediaGalleryDetailResponse
-	detailMetas     map[string]galleryDetailMeta
-	detailMetaCalls []string
-	panelWidth      float32
-	panelWidthErr   error
-	listErr         error
-	actionErr       error
-	applyResultErr  error
-	saveMediaErr    error
-	savedMediaRefs  []string
-	setWidthCalls   []float32
-	actionCalls     []recordedActionCall
-	appliedResults  []pluginapi.MediaGalleryActionResponse
-	flights         []recordedFlight
-	annotateRef     string
-	annotateSavedCB func(string)
-	actionHandler   func(pluginapi.MediaGalleryActionRequest) (pluginapi.MediaGalleryActionResponse, error)
-	bitmaps         map[string]*ui.Bitmap
-	bitmapVer       *ui.Signal[uint64]
-	subscribers     []func(string, json.RawMessage)
-	widthSig        *ui.Signal[float32]
-	heightSig       *ui.Signal[float32]
-	shownSig        *ui.Signal[bool]
-	initialCtx      json.RawMessage
+	items             []pluginapi.MediaGalleryItem
+	details           map[string]pluginapi.MediaGalleryDetailResponse
+	detailMetas       map[string]galleryDetailMeta
+	detailMetaCalls   []string
+	panelWidth        float32
+	panelWidthErr     error
+	listErr           error
+	actionErr         error
+	applyResultErr    error
+	saveMediaErr      error
+	savedMediaRefs    []string
+	setWidthCalls     []float32
+	actionCalls       []recordedActionCall
+	appliedResults    []pluginapi.MediaGalleryActionResponse
+	flights           []recordedFlight
+	lightboxOwned     []string
+	locateCalls       []recordedLocateCall
+	forceOutcome      *ActionOutcome
+	delayAction       bool
+	pendingActionDone func()
+	annotateRef       string
+	annotateSavedCB   func(string)
+	actionHandler     func(pluginapi.MediaGalleryActionRequest) (pluginapi.MediaGalleryActionResponse, error)
+	bitmaps           map[string]*ui.Bitmap
+	bitmapVer         *ui.Signal[uint64]
+	subscribers       []func(string, json.RawMessage)
+	widthSig          *ui.Signal[float32]
+	heightSig         *ui.Signal[float32]
+	shownSig          *ui.Signal[bool]
+	initialCtx        json.RawMessage
 }
 
 func newGalleryTestHarness(w, h float32) *galleryTestHarness {
@@ -114,21 +125,42 @@ func (h *galleryTestHarness) view() pluginsurface.View {
 
 func (h *galleryTestHarness) deps() Deps {
 	return Deps{
-		Bitmap: func(mediaRef string, _ int) *ui.Bitmap {
+		Bitmap: func(mediaRef string, _ int) (*ui.Bitmap, bool) {
 			_ = h.bitmapVer.Get()
-			return h.bitmaps[mediaRef]
+			bmp := h.bitmaps[mediaRef]
+			return bmp, false
 		},
 		Annotate: func(mediaRef string, saved func(string)) {
 			h.annotateRef = mediaRef
 			h.annotateSavedCB = saved
 		},
-		ApplyResult: func(resp pluginapi.MediaGalleryActionResponse) error {
+		ApplyResult: func(resp pluginapi.MediaGalleryActionResponse) (ActionOutcome, error) {
 			h.appliedResults = append(h.appliedResults, resp)
-			return h.applyResultErr
+			if h.applyResultErr != nil {
+				return ActionOutcomeApplied, h.applyResultErr
+			}
+			if h.forceOutcome != nil {
+				return *h.forceOutcome, nil
+			}
+			if strings.TrimSpace(resp.DraftText) != "" {
+				return ActionOutcomeDirectSent, nil
+			}
+			if len(resp.AttachMediaRefs) > 0 {
+				return ActionOutcomeDrafted, nil
+			}
+			return ActionOutcomeApplied, nil
 		},
 		Flight: func(key, mediaRef string, from, to ui.Rect, opening bool) {
 			h.flights = append(h.flights, recordedFlight{
 				Key: key, MediaRef: mediaRef, From: from, To: to, Opening: opening,
+			})
+		},
+		SetLightboxOwned: func(mediaRef string) {
+			h.lightboxOwned = append(h.lightboxOwned, mediaRef)
+		},
+		LocateInSession: func(sessionID, callID, mediaRef string) {
+			h.locateCalls = append(h.locateCalls, recordedLocateCall{
+				SessionID: sessionID, CallID: callID, MediaRef: mediaRef,
 			})
 		},
 		SaveMedia: func(mediaRef string) error {
@@ -209,6 +241,13 @@ func (h *galleryTestHarness) handleRPC(method string, args json.RawMessage, done
 		if h.actionHandler != nil {
 			resp, err := h.actionHandler(req)
 			done(marshalJSON(resp), err)
+			return
+		}
+		if h.delayAction {
+			resp := h.defaultActionResp(req)
+			h.pendingActionDone = func() {
+				done(marshalJSON(resp), nil)
+			}
 			return
 		}
 		done(marshalJSON(h.defaultActionResp(req)), nil)

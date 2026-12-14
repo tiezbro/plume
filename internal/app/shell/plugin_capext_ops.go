@@ -484,29 +484,19 @@ func (h *capextHost) Complete(ctx context.Context, req capext.ModelCompleteReque
 	return capext.ModelCompleteResponse{Text: text, Model: modelID, InputTokens: inTok, OutputTokens: outTok}, err
 }
 func (h *capextHost) GenerateImage(ctx context.Context, req capext.ModelImageRequest) (capext.ModelImageResponse, error) {
-	client, cfg := (*images.Client)(nil), images.Request{}
+	var (
+		client                   *images.Client
+		baseURL, apiKey, modelID string
+	)
 	if err := h.runUI(ctx, func() {
-		if baseURL, apiKey, modelID := setproviders.ResolveImageModelEndpoint(&h.app.App, &h.app.settings.providers, req.Model); baseURL != "" && modelID != "" {
+		if baseURL, apiKey, modelID = setproviders.ResolveImageModelEndpoint(&h.app.App, &h.app.settings.providers, req.Model); baseURL != "" && modelID != "" {
 			client = images.NewClient(h.app.ProviderHTTPClient)
-			cfg = images.Request{
-				BaseURL:     baseURL,
-				APIKey:      apiKey,
-				ModelID:     modelID,
-				Prompt:      req.Prompt,
-				Count:       1,
-				AspectRatio: req.Size,
-			}
 		}
 	}); err != nil || client == nil {
 		return capext.ModelImageResponse{}, cmp.Or(err, errors.New("no image generation model configured"))
 	}
-	res, err := client.Generate(ctx, cfg)
-	if err != nil || len(res.Images) == 0 {
-		return capext.ModelImageResponse{}, cmp.Or(err, errors.New("image generation returned no images"))
-	}
-	mt, sid := cmp.Or(strings.TrimSpace(res.Images[0].MediaType), "image/png"), cmp.Or(strings.TrimSpace(req.SessionID), sessionops.ImageGenMediaSessionID)
-	ref, err := (sessionops.PluginMediaStore{DataDir: h.dataDir}).Save(ctx, sid, mt, res.Images[0].Data)
-	return capext.ModelImageResponse{Images: []capext.ImageResult{{Ref: ref, MIME: mt}}, MediaRef: ref, MIME: mt}, err
+	store := sessionops.PluginMediaStore{DataDir: h.dataDir}
+	return capext.ExecuteImageGeneration(ctx, req, client, baseURL, apiKey, modelID, sessionops.ImageGenMediaSessionID, store)
 }
 
 type capextStewardOps struct{ *capextHost }
@@ -612,6 +602,16 @@ func (a *app) handleDraftInSessionHostAction(sid, text string, act uischema.Host
 	}
 }
 
+func resolveAuthorizedAttachMediaPaths(dataDir, sessionID string, rawRefs []any) []string {
+	refs := make([]string, 0, len(rawRefs))
+	for _, item := range rawRefs {
+		if ref, ok := item.(string); ok {
+			refs = append(refs, ref)
+		}
+	}
+	return capext.ResolveAuthorizedAttachMediaPaths(sessionID, refs, (sessionops.PluginMediaStore{DataDir: strings.TrimSpace(dataDir)}).ResolveMediaFile)
+}
+
 // applyWebSurfaceActionEffects 在 UI 主线程安全回流预览/浏览器 RPC 响应的草稿、受权媒体附加、受控外链与 Toast 副作用。
 func (a *app) applyWebSurfaceActionEffects(sessionID, mode, actionID string, out pluginapi.WebSurfaceActionResponse) {
 	if a == nil {
@@ -627,7 +627,7 @@ func (a *app) applyWebSurfaceActionEffects(sessionID, mode, actionID string, out
 	}
 	if (draft != "" || len(anyRefs) > 0) && a.sessions != nil {
 		attachPaths := resolveAuthorizedAttachMediaPaths(a.DataDir, targetSID, anyRefs)
-		a.sessions.ApplyComposerDraft(targetSID, draft, false, attachPaths)
+		a.sessions.ApplyComposerDraft(targetSID, draft, out.AppendDraft, attachPaths)
 	}
 	if u := strings.TrimSpace(out.OpenURL); u != "" {
 		_ = a.openURL(u, targetSID, true)

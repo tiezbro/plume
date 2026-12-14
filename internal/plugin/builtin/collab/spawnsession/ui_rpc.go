@@ -16,12 +16,12 @@ import (
 )
 
 type cardActionMeta struct {
-	ProposalID     string `json:"proposalId,omitempty"`
-	OfferID        string `json:"offerId,omitempty"`
-	SessionID      string `json:"sessionId,omitempty"`
-	UseWorktree    *bool  `json:"useWorktree,omitempty"`
-	Model          string `json:"model,omitempty"`
-	ThinkingEffort string `json:"thinkingEffort,omitempty"`
+	ProposalID     string  `json:"proposalId,omitempty"`
+	OfferID        string  `json:"offerId,omitempty"`
+	SessionID      string  `json:"sessionId,omitempty"`
+	UseWorktree    *bool   `json:"useWorktree,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	ThinkingEffort *string `json:"thinkingEffort,omitempty"`
 }
 
 func (s *spawnService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequest, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
@@ -68,6 +68,10 @@ func (s *spawnService) handleProposalApproveRPC(
 	}
 
 	prop, ok := s.lookupProposalAny(pid)
+	if !ok && host != nil && sid != "" {
+		s.recoverSessionHistory(ctx, host, sid)
+		prop, ok = s.lookupProposalAny(pid)
+	}
 	if !ok {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("proposal %q not found", pid))
 	}
@@ -101,8 +105,20 @@ func (s *spawnService) handleProposalApproveRPC(
 	if args.UseWorktree != nil {
 		useWT = *args.UseWorktree
 	}
-	model := firstNonEmpty(args.Model, draft.Model, prop.Model)
-	effort := firstNonEmpty(args.ThinkingEffort, draft.ThinkingEffort, prop.ThinkingEffort)
+	model := prop.Model
+	if draft.HasModelSet {
+		model = draft.Model
+	}
+	if args.Model != nil {
+		model = strings.TrimSpace(*args.Model)
+	}
+	effort := prop.ThinkingEffort
+	if draft.HasEffortSet {
+		effort = draft.ThinkingEffort
+	}
+	if args.ThinkingEffort != nil {
+		effort = normalizeEffortValue(*args.ThinkingEffort)
+	}
 
 	var promptText string
 	switch {
@@ -169,6 +185,10 @@ func (s *spawnService) handleProposalDismissRPC(
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "proposalId is required")
 	}
 	prop, ok := s.lookupProposalAny(pid)
+	if !ok && host != nil && sid != "" {
+		s.recoverSessionHistory(ctx, host, sid)
+		prop, ok = s.lookupProposalAny(pid)
+	}
 	if !ok {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("proposal %q not found", pid))
 	}
@@ -227,21 +247,23 @@ func (s *spawnService) handleProposalOptionsRPC(
 		draft.UseWorktree = *args.UseWorktree
 		draft.HasWorktreeSet = true
 	}
-	if args.Model != "" {
-		draft.Model = strings.TrimSpace(args.Model)
+	if args.Model != nil {
+		draft.Model = strings.TrimSpace(*args.Model)
+		draft.HasModelSet = true
 	}
-	if args.ThinkingEffort != "" {
-		draft.ThinkingEffort = normalizeEffortValue(args.ThinkingEffort)
+	if args.ThinkingEffort != nil {
+		draft.ThinkingEffort = normalizeEffortValue(*args.ThinkingEffort)
+		draft.HasEffortSet = true
 	}
 	s.proposalDrafts[pid] = draft
 	if prop, ok := s.proposals[pid]; ok && prop.Status == ProposalPending {
 		if draft.HasWorktreeSet {
 			prop.UseWorktree = draft.UseWorktree
 		}
-		if draft.Model != "" {
+		if draft.HasModelSet {
 			prop.Model = draft.Model
 		}
-		if draft.ThinkingEffort != "" {
+		if draft.HasEffortSet {
 			prop.ThinkingEffort = draft.ThinkingEffort
 		}
 		s.proposals[pid] = prop
@@ -289,10 +311,18 @@ func (s *spawnService) handleOfferDecisionRPC(
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "no pending offer found")
 	}
 
+	modelVal := ""
+	if args.Model != nil {
+		modelVal = strings.TrimSpace(*args.Model)
+	}
+	effortVal := ""
+	if args.ThinkingEffort != nil {
+		effortVal = normalizeEffortValue(*args.ThinkingEffort)
+	}
 	dec := OfferDecision{
 		Action:         action,
-		Model:          strings.TrimSpace(args.Model),
-		ThinkingEffort: normalizeEffortValue(args.ThinkingEffort),
+		Model:          modelVal,
+		ThinkingEffort: effortVal,
 		UseWorktree:    args.UseWorktree,
 	}
 	offer, resolved := s.resolveOffer(offerID, dec)

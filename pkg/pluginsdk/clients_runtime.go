@@ -20,8 +20,11 @@ type SessionSummary struct {
 	UserUtterances    []string `json:"userUtterances,omitempty"`
 	ApprovedPlanTitle string   `json:"approvedPlanTitle,omitempty"`
 	ApprovedPlanFile  string   `json:"approvedPlanFile,omitempty"`
+	ApprovedPlanBody  string   `json:"approvedPlanBody,omitempty"`
+	ApprovedPlanNotes string   `json:"approvedPlanNotes,omitempty"`
 	IsTopLevel        bool     `json:"isTopLevel,omitempty"`
 	ProjectID         string   `json:"projectId,omitempty"`
+	ProjectName       string   `json:"projectName,omitempty"`
 }
 
 // SessionSendRequest 描述向目标会话写入消息或草稿的请求（sessions.write）。
@@ -111,25 +114,32 @@ type ModelCompleteResult struct {
 
 // ImageGenRequest 描述经宿主生图管线发起的图像生成请求（model.image）。
 type ImageGenRequest struct {
-	Prompt    string `json:"prompt"`
-	Size      string `json:"size,omitempty"`
-	Quality   string `json:"quality,omitempty"`
-	Count     int    `json:"count,omitempty"`
-	SessionID string `json:"sessionId,omitempty"`
+	Prompt             string   `json:"prompt"`
+	ReferenceMediaRefs []string `json:"referenceMediaRefs,omitempty"`
+	Count              int      `json:"count,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	AspectRatio        string   `json:"aspectRatio,omitempty"`
+	Size               string   `json:"size,omitempty"`
+	Quality            string   `json:"quality,omitempty"`
+	Background         string   `json:"background,omitempty"`
+	SessionID          string   `json:"sessionId,omitempty"`
 }
 
 // GeneratedImage 描述 model.image 返回的单张生成图像媒体引用（ref 形如 media://<sid>/<file>）。
 type GeneratedImage struct {
-	Ref     string `json:"ref"`
-	Mime    string `json:"mime"`
-	Width   int    `json:"width,omitempty"`
-	Height  int    `json:"height,omitempty"`
-	Caption string `json:"caption,omitempty"`
+	Ref           string `json:"ref"`
+	Mime          string `json:"mime"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
+	RevisedPrompt string `json:"revisedPrompt,omitempty"`
+	Caption       string `json:"caption,omitempty"`
 }
 
-// ImageGenResult 是宿主生图管线返回的媒体引用列表。
+// ImageGenResult 是宿主生图管线返回的媒体引用列表与实际生效的模型元数据。
 type ImageGenResult struct {
-	Images []GeneratedImage `json:"images"`
+	Images   []GeneratedImage `json:"images"`
+	Model    string           `json:"model,omitempty"`
+	Protocol string           `json:"protocol,omitempty"`
 }
 
 // UsageScanRequest 描述用量统计扫描的时间窗口、会话过滤与游标分页条件（usage.scan）。

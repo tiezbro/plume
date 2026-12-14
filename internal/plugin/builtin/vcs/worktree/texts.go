@@ -181,6 +181,15 @@ func (t worktreeTexts) toastMergeConflict(base string, files []string) string {
 	return fmt.Sprintf("合并到 %s 发生冲突：%s", b, names)
 }
 
+func (t worktreeTexts) toastMergeElsewhere(base, path string) string {
+	b := firstNonEmpty(base, "main")
+	p := strings.TrimSpace(path)
+	if t.english {
+		return fmt.Sprintf("Cannot merge: %s is checked out in %s", b, p)
+	}
+	return fmt.Sprintf("无法合并：%s 当前已在 %s 中检出", b, p)
+}
+
 func (t worktreeTexts) toastSynced(commits int, base string) string {
 	b := firstNonEmpty(base, "main")
 	n := max(commits, 1)

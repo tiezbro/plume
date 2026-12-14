@@ -169,6 +169,7 @@ func (h *sshCapHandler) listHosts(raw json.RawMessage) (json.RawMessage, error) 
 		return marshalValidatedSSH(pluginapi.SSHHostListResponse{
 			Items: items, Groups: capSlice(h.svc.Store().Groups(), pluginapi.MaxViewListLimit),
 			Total: len(all), Offset: offset, Limit: limit, HasMore: offset+len(items) < len(all),
+			RecoveredNotice: h.svc.Store().RecoveredNotice(),
 		})
 	})
 }
@@ -185,7 +186,7 @@ func (h *sshCapHandler) importHosts(ctx context.Context, lease sshhost.Lease, ra
 			}
 			resp := publicPreviewToResp(preview)
 			if in.Commit {
-				res, err := h.svc.ImportXLSXFromFile(lease, in.FilePath, nil)
+				res, err := h.svc.ImportXLSXFromFile(lease, in.FilePath, in.SelectedRowNums)
 				if err != nil {
 					return nil, h.mapErr(ctx, err)
 				}
@@ -195,7 +196,7 @@ func (h *sshCapHandler) importHosts(ctx context.Context, lease sshhost.Lease, ra
 		}
 		resp, inputs := h.previewStructuredImport(in.Rows)
 		if in.Commit {
-			res, err := h.svc.ImportStructuredRows(lease, inputs)
+			res, err := h.svc.ImportStructuredRowsSelected(lease, inputs, in.SelectedRowNums)
 			if err != nil {
 				return nil, h.mapErr(ctx, err)
 			}

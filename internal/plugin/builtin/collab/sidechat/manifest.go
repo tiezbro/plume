@@ -40,6 +40,15 @@ const (
 	SlashCommandSide = "side"
 	// SlashCommandBtw 为保留兼容的侧边聊天斜杠命令别名（/btw）。
 	SlashCommandBtw = "btw"
+	// CommandToggleSideChat 为 Cmd+K 打开或收起侧边聊天面板的命令名。
+	CommandToggleSideChat = "sidechat-toggle"
+	// CommandNewSideChatTab 为 Cmd+K 新建侧边聊天顶层标签的命令名。
+	CommandNewSideChatTab = "sidechat-new-tab"
+
+	// RPCSessionTruncated 是宿主向侧聊插件投递会话截断通知的 UI RPC 方法名。
+	RPCSessionTruncated = "sidechat.session_truncated"
+	// RPCOpenMainSession 是派单卡点击已落定目标行在主对话区打开会话的 UI RPC 方法名。
+	RPCOpenMainSession = "sidechat.open_main_session"
 
 	// DefaultPageChars 是 read_main_chat 单页最大 Unicode 字符预算。
 	DefaultPageChars = 12000
@@ -60,14 +69,17 @@ const (
 	kvKeyMarks    = "marks"
 
 	// 提示词注入段 ID 常量。
-	sectionIdentityID = "sidechat:identity"
-	sectionDeltaID    = "sidechat:main_delta"
-	sectionChangesID  = "sidechat:changes"
+	sectionIdentityID     = "sidechat:identity"
+	sectionDeltaID        = "sidechat:main_delta"
+	sectionReadOnlyID     = "sidechat:readonly_sync"
+	sectionChangesID      = "sidechat:changes"
+	sectionCancelNoticeID = "sidechat:cancel_notice"
 
 	// 面板、卡片与设置页实时 ui.publish 事件主题。
 	eventChildSessionState = "child_session.state"
 	eventCardUpdated       = "card.updated"
 	eventSettingsUpdated   = "settings.updated"
+	eventSideChatQuote     = "sidechat.quote"
 
 	// UI RPC 方法名常量。
 	rpcMethodChildSessionState = "child_session.state"
@@ -78,6 +90,10 @@ const (
 	rpcMethodDispatchAction    = "sidechat.dispatch_action"
 	rpcMethodSlotInvoke        = "slot.invoke"
 	rpcMethodPanelBeforeClose  = "panel.beforeClose"
+
+	// 父队列受控投递来源标识（用于经合法 DeliverMode="send" 区分立即执行与原子转发）。
+	parentOriginSendNow         = "send_now"
+	parentOriginTransferToChild = "transfer_to_child"
 
 	// UI 动作 ID 常量（均满足 uischema ^[a-z][a-z0-9_-]{0,63}$ 约束）。
 	actionTabNew          = "tab_new"
@@ -94,10 +110,12 @@ const (
 )
 
 // Settings 描述侧边聊天插件的可持久化设置（默认模型与关闭标签前确认开关），
-// 同时用于在启动阶段承接旧版 PluginPrefs 一次性迁移写入插件 KV。
+// 同时用于在启动阶段承接旧版 PluginPrefs、bindings.json 与 marks.json 一次性迁移写入插件 KV。
 type Settings struct {
-	DefaultModelID  string `json:"defaultModelId,omitempty"`
-	ConfirmCloseTab *bool  `json:"confirmCloseTab,omitempty"`
+	DefaultModelID   string `json:"defaultModelId,omitempty"`
+	ConfirmCloseTab  *bool  `json:"confirmCloseTab,omitempty"`
+	SeedBindingsJSON []byte `json:"-"`
+	SeedMarksJSON    []byte `json:"-"`
 }
 
 // ConfirmCloseEnabled 返回关闭非空侧聊标签前是否需要确认（未显式配置时默认开启）。
@@ -119,6 +137,12 @@ func (s *Settings) Clone() *Settings {
 	if s.ConfirmCloseTab != nil {
 		v := *s.ConfirmCloseTab
 		cp.ConfirmCloseTab = &v
+	}
+	if s.SeedBindingsJSON != nil {
+		cp.SeedBindingsJSON = append([]byte(nil), s.SeedBindingsJSON...)
+	}
+	if s.SeedMarksJSON != nil {
+		cp.SeedMarksJSON = append([]byte(nil), s.SeedMarksJSON...)
 	}
 	return &cp
 }
@@ -327,10 +351,27 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Description: zhTexts.slashSideDesc,
 				Usage:       "/btw [question]",
 			},
+			{
+				Name:        CommandToggleSideChat,
+				Prefix:      "/",
+				Title:       zhTexts.cmdToggleTitle,
+				Description: zhTexts.cmdToggleDesc,
+			},
+			{
+				Name:        CommandNewSideChatTab,
+				Prefix:      "/",
+				Title:       zhTexts.cmdNewTabTitle,
+				Description: zhTexts.cmdNewTabDesc,
+			},
 		},
 		Interceptors: []pluginapi.InterceptorDecl{
 			{
 				Hook:  pluginapi.InterceptModelContext,
+				Phase: pluginapi.PhaseBefore,
+				Order: modelContextOrder,
+			},
+			{
+				Hook:  pluginapi.InterceptToolExecute,
 				Phase: pluginapi.PhaseBefore,
 				Order: modelContextOrder,
 			},

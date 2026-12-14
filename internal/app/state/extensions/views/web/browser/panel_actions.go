@@ -350,6 +350,7 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 		MountSeq         uint64                               `json:"mountSeq,omitempty"`
 		SessionID        string                               `json:"sessionId,omitempty"`
 		ActiveTabID      string                               `json:"activeTabId,omitempty"`
+		StartNewBlankTab bool                                 `json:"startNewBlankTab,omitempty"`
 		Refresh          bool                                 `json:"refresh,omitempty"`
 		ClearInspect     bool                                 `json:"clearInspect,omitempty"`
 		InspectActive    *bool                                `json:"inspectActive,omitempty"`
@@ -389,6 +390,9 @@ func (st *browserPanelState) handleEvent(topic string, payload json.RawMessage) 
 		if env.ActiveTabID != "" {
 			st.surfaceState.ActiveID = env.ActiveTabID
 			st.bumpPanel()
+		}
+		if env.StartNewBlankTab {
+			st.startNewBlankTab()
 		}
 		if env.Refresh || len(payload) == 0 {
 			st.loadState()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -18,8 +19,14 @@ import (
 
 // Deps 定义工作树原生视图所需的受控宿主能力回调（仅暴露最小动作边界，不透传后端或全局状态对象）。
 type Deps struct {
-	// Reveal 在系统文件管理器中定位指定会话关联的受管工作树目录。
+	// Reveal 在系统文件管理器中定位指定会话关联的受管工作树工作目录（芯片优先打开 CWD）。
 	Reveal func(sessionID string) error
+	// RevealRoot 在系统文件管理器中定位工作树根目录（设置页列表优先打开 Root，缺失时回退 Reveal）。
+	RevealRoot func(sessionID string) error
+	// NotifyError 将设置页等无页顶内联横幅区域的错误消息经宿主 Toast 提示给用户。
+	NotifyError func(msg string)
+	// UIFontSize 读取宿主当前正文基准字号，未配置时回退 theme.FontTitle。
+	UIFontSize func() float32
 	// ApplyDiffComments 将冲突解决提示或 Diff 评论回填至目标会话的输入草稿（目标与权限由宿主回调校验）。
 	ApplyDiffComments func(sessionID, text string) error
 	// PickRootDir 打开系统目录选择器供用户选择工作树存放目录，并在 UI 线程回调结果。
@@ -160,7 +167,10 @@ func baseNameFromPath(raw string) string {
 	return trimmed[idx+1:]
 }
 
-func projectDisplayName(projectID, repoRoot string) string {
+func projectDisplayName(projectName, projectID, repoRoot string) string {
+	if name := strings.TrimSpace(projectName); name != "" {
+		return name
+	}
 	if base := baseNameFromPath(repoRoot); base != "" {
 		return base
 	}
@@ -192,10 +202,63 @@ func formatWorktreeRefusal(m locales.Messages, err error, base, elsewherePath st
 	case strings.Contains(lower, "main repository has a merge in progress"):
 		return m.WtRefusedBusy()
 	case strings.Contains(lower, "checked out in another worktree"):
-		return m.WtRefusedElsewhere(base, elsewherePath)
+		path := strings.TrimSpace(elsewherePath)
+		if path == "" {
+			path = parseRefusalSuffix(msg, "checked out in another worktree")
+		}
+		if path != "" {
+			return m.WtRefusedElsewhere(base, path)
+		}
+		return m.WtRefusedFailed(msg)
+	case strings.Contains(lower, "merge conflict"):
+		if files := parseConflictFilesFromMsg(msg); len(files) > 0 {
+			return m.WtNoteMergeConflict(formatNamedFiles(files, m), base)
+		}
+		return m.WtRefusedFailed(msg)
 	case strings.Contains(lower, "worktree has uncommitted changes"):
-		return m.WtWhyUncommitted(1)
+		return m.WtWhyUncommitted(parseUncommittedCountFromMsg(msg))
 	default:
 		return m.WtRefusedFailed(msg)
 	}
+}
+
+func parseUncommittedCountFromMsg(msg string) int {
+	lower := strings.ToLower(msg)
+	if idx := strings.LastIndex(lower, " uncommitted"); idx > 0 {
+		prefix := strings.TrimSpace(msg[:idx])
+		if open := strings.LastIndex(prefix, "("); open >= 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(prefix[open+1:])); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 1
+}
+
+func parseRefusalSuffix(msg, marker string) string {
+	lower := strings.ToLower(msg)
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := msg[idx+len(marker):]
+	if colon := strings.Index(rest, ":"); colon >= 0 {
+		return strings.TrimSpace(rest[colon+1:])
+	}
+	return ""
+}
+
+func parseConflictFilesFromMsg(msg string) []string {
+	tail := parseRefusalSuffix(msg, "merge conflict")
+	if tail == "" {
+		return nil
+	}
+	parts := strings.Split(tail, ",")
+	files := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if f := strings.TrimSpace(p); f != "" {
+			files = append(files, f)
+		}
+	}
+	return files
 }

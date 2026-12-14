@@ -95,6 +95,13 @@ func newCardController(
 func (ctrl *cardController) dispose() {
 	ctrl.disposed = true
 	ctrl.cancelCopyTimer()
+	ctrl.syncLightboxOwner("")
+}
+
+func (ctrl *cardController) syncLightboxOwner(mediaRef string) {
+	if ctrl != nil && ctrl.deps.SetLightboxOwned != nil {
+		ctrl.deps.SetLightboxOwned(strings.TrimSpace(mediaRef))
+	}
 }
 
 func (ctrl *cardController) cancelCopyTimer() {
@@ -132,7 +139,7 @@ func (ctrl *cardController) applyResult(resp pluginapi.MediaGalleryActionRespons
 		ctrl.clearActionError()
 		return true
 	}
-	if err := ctrl.deps.ApplyResult(resp); err != nil {
+	if _, err := ctrl.deps.ApplyResult(resp); err != nil {
 		ctrl.setActionError(err.Error())
 		return false
 	}
@@ -436,6 +443,7 @@ func (ctrl *cardController) openLightboxAt(idx int, originRect ui.Rect, originRa
 	ctrl.lbOpenRect = originRect
 	ctrl.lbOpenSent = false
 	ctrl.lbHiddenRef.Set(sh.MediaRef)
+	ctrl.syncLightboxOwner(sh.MediaRef)
 	origin := lightbox.OriginFromRect(originRect, ui.Rect{}, originRadius)
 	ctrl.lbFlight.StartOpen(ctrl.c.Now(), origin, ui.Untrack(ctrl.reducedOf))
 	ctrl.lbAnimSig.Set(ctrl.lbFlight.Animating())
@@ -474,6 +482,7 @@ func (ctrl *cardController) closeLightbox() {
 	ctrl.lbAnimSig.Set(ctrl.lbFlight.Animating())
 	if !ctrl.lbFlight.Animating() {
 		ctrl.lbHiddenRef.Set("")
+		ctrl.syncLightboxOwner("")
 	}
 }
 
@@ -498,6 +507,7 @@ func (ctrl *cardController) stepLightbox(delta int) {
 	ctrl.lbIdxSig.Set(next)
 	ctrl.resetLightboxTransform()
 	ctrl.lbHiddenRef.Set(st.shots[next].MediaRef)
+	ctrl.syncLightboxOwner(st.shots[next].MediaRef)
 }
 
 func (ctrl *cardController) setLightboxScale(next float32) {
@@ -542,13 +552,15 @@ func (ctrl *cardController) buildCardLightbox() {
 			if !sh.ValidMedia || ctrl.deps.Bitmap == nil {
 				return nil, false, title
 			}
-			if bmp := ctrl.deps.Bitmap(sh.MediaRef, 0); bmp != nil {
-				return bmp, false, title
+			fullBmp, fullLoading := ctrl.deps.Bitmap(sh.MediaRef, 0)
+			if fullBmp != nil {
+				return fullBmp, false, title
 			}
-			if bmp := ctrl.deps.Bitmap(sh.MediaRef, 800); bmp != nil {
-				return bmp, false, title
+			thumbBmp, thumbLoading := ctrl.deps.Bitmap(sh.MediaRef, 800)
+			if thumbBmp != nil {
+				return thumbBmp, false, title
 			}
-			return nil, true, title
+			return nil, fullLoading || thumbLoading, title
 		},
 		FallbackView: func(loading bool, title string) {
 			ui.Box().Style(s.Padding(24, 32), theme.StyleOf(ctrl.r, func(cur theme.Palette) s.Attr {
@@ -602,6 +614,7 @@ func (ctrl *cardController) buildCardLightbox() {
 			if !ctrl.disposed {
 				ctrl.lbHiddenRef.Set("")
 			}
+			ctrl.syncLightboxOwner("")
 		},
 		AnimatingSig: ctrl.lbAnimSig,
 		SlidingSig:   ctrl.lbSlideSig,

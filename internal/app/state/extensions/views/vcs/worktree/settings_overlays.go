@@ -4,6 +4,8 @@ package worktree
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -75,8 +77,17 @@ func (st *settingsViewState) buildSettingsConfirmDialogs(r ui.Reader[theme.Palet
 						}).Style(s.FontSize(12), s.TextColor(danger))
 					} else if item.UnmergedCount > 0 {
 						ui.Text(func() string {
-							m := locales.In(locales.ActiveLocale())
-							return m.WtSettingsStatusUnmerged(item.UnmergedCount) + " · " + m.WtStatusTakenBack()
+							branch := firstNonEmpty(item.Branch, item.SessionID)
+							if strings.HasPrefix(strings.ToLower(locales.ActiveLocale()), "en") {
+								return fmt.Sprintf(
+									"Branch %s has %d unmerged commits; only the worktree directory will be removed and the branch will be kept.",
+									branch, item.UnmergedCount,
+								)
+							}
+							return fmt.Sprintf(
+								"分支 %s 还有 %d 个未合并提交；本次仅移除工作树目录，分支将保留。",
+								branch, item.UnmergedCount,
+							)
 						}).Style(s.FontSize(12), s.TextColor(warn))
 					}
 
@@ -139,7 +150,10 @@ func (st *settingsViewState) buildSettingsConfirmDialogs(r ui.Reader[theme.Palet
 					)
 					if snap.dirty > 0 {
 						ui.Text(func() string {
-							return locales.In(locales.ActiveLocale()).WtSettingsStatusDirty(snap.dirty)
+							if strings.HasPrefix(strings.ToLower(locales.ActiveLocale()), "en") {
+								return fmt.Sprintf("%d worktree(s) with uncommitted changes will be skipped.", snap.dirty)
+							}
+							return fmt.Sprintf("将跳过 %d 个存在未提交改动的工作树。", snap.dirty)
 						}).Style(s.FontSize(12), s.TextColor(warn))
 					}
 					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
@@ -220,11 +234,17 @@ func (st *settingsViewState) runRemoveManaged(item pluginapi.WorktreeManagedItem
 }
 
 func (st *settingsViewState) runRowReveal(sessionID string) {
-	if st.deps.Reveal == nil || sessionID == "" {
+	if sessionID == "" {
 		return
 	}
-	if err := st.deps.Reveal(sessionID); err != nil {
-		// 设置页按 c9e681b7 不设页顶内联横幅，目录打开失败由宿主 Reveal 回调或通知链路反馈。
-		_ = err
+	reveal := st.deps.RevealRoot
+	if reveal == nil {
+		reveal = st.deps.Reveal
+	}
+	if reveal == nil {
+		return
+	}
+	if err := reveal(sessionID); err != nil && st.deps.NotifyError != nil {
+		st.deps.NotifyError(wtLocNow().WtRevealFailed(err.Error()))
 	}
 }

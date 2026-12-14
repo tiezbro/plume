@@ -12,20 +12,22 @@ import (
 	"plume/internal/core/agent/workflow"
 	"plume/internal/core/llm"
 	"plume/internal/core/session"
+	"plume/internal/core/workspace/gitutil"
 	"plume/internal/plugin/host/capgate"
 	"plume/internal/plugin/runtime/capimpl"
 )
 
 const (
-	sessDefaultListLimit  = 200
-	sessMaxListLimit      = 500
-	sessDefaultMsgLimit   = 200
-	sessMaxMsgLimit       = 500
-	sessMaxTitleRunes     = 256
-	sessMaxCompactBytes   = 64 * 1024
-	sessMaxUtterancesKept = 12
-	sessMaxUtteranceRunes = 800
-	sessMaxTotalUttRunes  = 6000
+	sessDefaultListLimit    = 200
+	sessMaxListLimit        = 500
+	sessDefaultMsgLimit     = 200
+	sessMaxMsgLimit         = 500
+	sessMaxTitleRunes       = 256
+	sessMaxCompactBytes     = 64 * 1024
+	sessMaxUtterancesKept   = 12
+	sessMaxUtteranceRunes   = 800
+	sessMaxTotalUttRunes    = 6000
+	sessMaxApprovedPlanBody = 4000
 )
 
 type sessionHandler struct {
@@ -146,10 +148,18 @@ func (h *sessionHandler) readList(ctx context.Context, req capgate.Request) (jso
 
 type sessionGetDetail struct {
 	session.Summary
+	ProjectName       string   `json:"projectName,omitempty"`
 	UpdatedAtUnix     int64    `json:"updatedAtUnix,omitempty"`
 	UserUtterances    []string `json:"userUtterances,omitempty"`
 	ApprovedPlanTitle string   `json:"approvedPlanTitle,omitempty"`
 	ApprovedPlanFile  string   `json:"approvedPlanFile,omitempty"`
+	ApprovedPlanBody  string   `json:"approvedPlanBody,omitempty"`
+	ApprovedPlanNotes string   `json:"approvedPlanNotes,omitempty"`
+	CanAutoSpawn      *bool    `json:"canAutoSpawn,omitempty"`
+	TurnCause         string   `json:"turnCause,omitempty"`
+	WorktreeSupported *bool    `json:"worktreeSupported,omitempty"`
+	PlanMode          bool     `json:"planMode,omitempty"`
+	Running           bool     `json:"running,omitempty"`
 	IsTopLevel        bool     `json:"isTopLevel"`
 }
 
@@ -173,14 +183,86 @@ func (h *sessionHandler) readGet(ctx context.Context, req capgate.Request) (json
 	if sum.UpdatedAt > 0 {
 		detail.UpdatedAtUnix = sum.UpdatedAt / 1000
 	}
+	if pid := strings.TrimSpace(sum.ProjectID); pid != "" && h.deps.SessionOps != nil {
+		detail.ProjectName = resolveSessionProjectName(ctx, h.deps.SessionOps, pid)
+	}
 	if msgs, mErr := store.Messages(ctx, sid); mErr == nil && len(msgs) > 0 {
 		detail.UserUtterances = extractSessionUserUtterances(msgs)
 		if plan, ok := workflow.ExtractLastApprovedPlan(msgs); ok {
 			detail.ApprovedPlanTitle = strings.TrimSpace(plan.Title)
 			detail.ApprovedPlanFile = filepath.ToSlash(strings.TrimSpace(plan.File))
+			detail.ApprovedPlanBody = clipSessionTextRunes(strings.TrimSpace(plan.Plan), sessMaxApprovedPlanBody)
+			detail.ApprovedPlanNotes = strings.TrimSpace(plan.Notes)
 		}
 	}
+	if rec, cErr := store.Context(ctx, sid); cErr == nil {
+		detail.PlanMode = rec.PlanMode
+	}
+	if h.deps.CauseTracker != nil {
+		canAuto := h.deps.CauseTracker.CanAutoSpawn(sid)
+		detail.CanAutoSpawn = &canAuto
+		if cause, ok := h.deps.CauseTracker.Current(sid); ok {
+			detail.TurnCause = strings.TrimSpace(string(cause.By))
+		}
+	}
+	if h.deps.PeerOps != nil {
+		if statuses := h.deps.PeerOps.LiveStatuses(ctx, []string{sid}); len(statuses) > 0 {
+			detail.Running = statuses[sid].Running
+		}
+	}
+	if h.deps.WorktreeOps != nil {
+		isGit := false
+		if cwd := strings.TrimSpace(sum.CWD); cwd != "" {
+			commonDirFn := h.deps.CommonDirFn
+			if commonDirFn == nil {
+				commonDirFn = gitutil.CommonDir
+			}
+			if dir, gErr := commonDirFn(ctx, cwd); gErr == nil && strings.TrimSpace(dir) != "" {
+				isGit = true
+			}
+		}
+		wtSupported := strings.TrimSpace(sum.ProjectID) != "" && isGit
+		detail.WorktreeSupported = &wtSupported
+	}
 	return MarshalJSON(map[string]any{"session": detail})
+}
+
+func clipSessionTextRunes(raw string, maxRunes int) string {
+	if maxRunes <= 0 || raw == "" {
+		return ""
+	}
+	runes := []rune(raw)
+	if len(runes) <= maxRunes {
+		return raw
+	}
+	return string(runes[:maxRunes])
+}
+
+func resolveSessionProjectName(ctx context.Context, ops SessionOps, projectID string) string {
+	if ops == nil || projectID == "" {
+		return ""
+	}
+	raw, err := ops.ListProjects(ctx)
+	if err != nil || raw == nil {
+		return ""
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return ""
+	}
+	var projects []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(encoded, &projects); err != nil {
+		return ""
+	}
+	for _, p := range projects {
+		if strings.TrimSpace(p.ID) == projectID {
+			return strings.TrimSpace(p.Name)
+		}
+	}
+	return ""
 }
 
 func (h *sessionHandler) handleToolsList(ctx context.Context, req capgate.Request) (json.RawMessage, error) {

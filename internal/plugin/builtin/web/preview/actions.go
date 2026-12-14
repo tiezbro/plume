@@ -81,6 +81,13 @@ func (p *previewPlugin) runControlAction(
 		return pluginapi.WebSurfaceActionResponse{}, err
 	}
 	owner := firstNonEmpty(art.SessionID, sid)
+	if op == actionActivate || op == actionClose {
+		p.mu.Lock()
+		if p.panelActive[owner] == snapID {
+			delete(p.panelActive, owner)
+		}
+		p.mu.Unlock()
+	}
 	p.rememberArtifact(owner, art)
 	_ = p.broadcastSurfaceEvent(ctx, host, owner, eventSurfaceUpdated, map[string]any{
 		"reason":     op,
@@ -138,6 +145,7 @@ func (p *previewPlugin) runOpenPanelAction(
 			return pluginapi.WebSurfaceActionResponse{}, err
 		}
 	}
+	p.syncPanelTitle(ctx, host, firstNonEmpty(art.Title, snapID, txt.displayName))
 
 	_ = p.broadcastSurfaceEvent(ctx, host, owner, eventSurfaceUpdated, map[string]any{
 		"reason":     actionMoveToPanel,
@@ -179,6 +187,7 @@ func (p *previewPlugin) runReturnFromPanelAction(
 		delete(p.panelActive, owner)
 	}
 	p.mu.Unlock()
+	p.syncPanelTitle(ctx, host, "")
 	_ = p.broadcastSurfaceEvent(ctx, host, owner, eventSurfaceUpdated, map[string]any{
 		"reason":     actionReturnFromPanel,
 		"snapshotId": snapID,

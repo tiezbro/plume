@@ -346,7 +346,21 @@ func (s *scheduledService) handleSlotInvokeRPC(ctx context.Context, req pluginap
 		}
 		rawTaskID, _ := json.Marshal(map[string]string{"taskId": taskID})
 		return s.handleRunNowRPC(ctx, rawTaskID, host)
+	case "focus":
+		focusID := firstNonEmpty(payloadString(args.Payload, "focusTaskId", "taskId", "id"), taskID)
+		if focusID != "" {
+			s.mu.Lock()
+			s.focusTaskID = focusID
+			s.mu.Unlock()
+			s.notifyMountedPagesChanged(ctx, host)
+		}
+		return encodeJSONResult(map[string]any{"ok": true, "actionId": actionID, "focusTaskId": focusID})
 	case "refresh", "":
+		if focusID := payloadString(args.Payload, "focusTaskId"); focusID != "" {
+			s.mu.Lock()
+			s.focusTaskID = focusID
+			s.mu.Unlock()
+		}
 		tasks, _, err := s.refreshAndSync(ctx, host, false)
 		if err != nil {
 			return pluginapi.UIRPCResponse{}, err
@@ -370,6 +384,13 @@ func (s *scheduledService) encodeSnapshotResponse(
 	if consumeFocus {
 		s.focusTaskID = ""
 	}
+	var hostStatuses map[string]pluginapi.ScheduledTaskSessionStatus
+	if len(s.hostSessionStatuses) > 0 {
+		hostStatuses = make(map[string]pluginapi.ScheduledTaskSessionStatus, len(s.hostSessionStatuses))
+		for k, v := range s.hostSessionStatuses {
+			hostStatuses[k] = v
+		}
+	}
 	s.mu.Unlock()
 
 	resp := listRPCResponse{
@@ -378,7 +399,7 @@ func (s *scheduledService) encodeSnapshotResponse(
 		UnseenFailureCount: unseen,
 		ServerNowUnixMs:    nowMs,
 		FocusTaskID:        focusID,
-		SessionStatus:      fetchTaskSessionStatus(ctx, host, tasks),
+		SessionStatus:      fetchTaskSessionStatus(ctx, host, tasks, hostStatuses),
 	}
 	return encodeJSONResult(resp)
 }
@@ -440,8 +461,13 @@ func parseTaskIDArg(raw json.RawMessage) (string, error) {
 	return id, nil
 }
 
-func fetchTaskSessionStatus(ctx context.Context, host *pluginsdk.Host, tasks []pluginapi.ScheduledTask) map[string]sessionInfoSnapshot {
-	if host == nil || len(tasks) == 0 {
+func fetchTaskSessionStatus(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	tasks []pluginapi.ScheduledTask,
+	hostStatuses map[string]pluginapi.ScheduledTaskSessionStatus,
+) map[string]sessionInfoSnapshot {
+	if len(tasks) == 0 {
 		return nil
 	}
 	needed := make(map[string]struct{})
@@ -453,12 +479,42 @@ func fetchTaskSessionStatus(ctx context.Context, host *pluginsdk.Host, tasks []p
 	if len(needed) == 0 {
 		return nil
 	}
+
+	out := make(map[string]sessionInfoSnapshot, len(needed))
+	missing := make(map[string]struct{})
+	for sid := range needed {
+		if hs, ok := hostStatuses[sid]; ok {
+			status := ""
+			switch {
+			case hs.WaitingApproval:
+				status = "waiting_approval"
+			case hs.Running:
+				status = pluginapi.ScheduledTaskStatusRunning
+			}
+			out[sid] = sessionInfoSnapshot{Exists: hs.Exists, Status: status}
+		} else {
+			missing[sid] = struct{}{}
+		}
+	}
+	if len(missing) == 0 || host == nil {
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+
+	// 兼容未回传 SessionStatuses 的轻量测试桩，仅对未命中宿主精确投影的会话回退查询 sessions.read。
 	list, err := host.Sessions().List(ctx)
 	if err != nil {
 		var apiErr *pluginapi.Error
-		// 部分轻量测试桩未授予或未实现 sessions.read，此时跳过会话状态标注而不阻塞任务列表渲染。
 		if errors.As(err, &apiErr) && (apiErr.Code == pluginapi.CodeUnsupported || apiErr.Code == pluginapi.CodePermissionDenied) {
+			if len(out) > 0 {
+				return out
+			}
 			return nil
+		}
+		if len(out) > 0 {
+			return out
 		}
 		return nil
 	}
@@ -466,8 +522,7 @@ func fetchTaskSessionStatus(ctx context.Context, host *pluginsdk.Host, tasks []p
 	for _, sess := range list {
 		byID[sess.ID] = sess
 	}
-	out := make(map[string]sessionInfoSnapshot, len(needed))
-	for sid := range needed {
+	for sid := range missing {
 		if sess, ok := byID[sid]; ok {
 			out[sid] = sessionInfoSnapshot{Exists: true, Status: strings.TrimSpace(sess.Status)}
 		} else {

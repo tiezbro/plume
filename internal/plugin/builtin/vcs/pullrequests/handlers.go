@@ -139,8 +139,16 @@ func (s *pluginServer) handleDiffList(
 			break
 		}
 	}
-	if req.Refresh || (len(snap.Items) == 0 && hasEnabled) {
+	offset := max(0, req.Offset)
+	if offset == 0 && strings.TrimSpace(req.Cursor) != "" {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(req.Cursor)); err == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+	refreshed := false
+	if (req.Refresh && offset == 0) || (len(snap.Items) == 0 && hasEnabled && offset == 0) {
 		snap = s.service.RefreshAll(ctx, host)
+		refreshed = true
 	}
 
 	s.opMu.Lock()
@@ -198,7 +206,6 @@ func (s *pluginServer) handleDiffList(
 	if limit > pluginapi.MaxViewListLimit {
 		limit = pluginapi.MaxViewListLimit
 	}
-	offset := max(0, req.Offset)
 	total := len(filtered)
 	if offset > total {
 		offset = total
@@ -232,6 +239,9 @@ func (s *pluginServer) handleDiffList(
 	}
 	_ = s.publishStartPaneLocked(ctx, host)
 	s.opMu.Unlock()
+	if refreshed || !hasEnabled {
+		s.syncWaitingReviewBadge(ctx, host)
+	}
 
 	return pluginapi.DiffWorkspaceListResponse{
 		Items:      items,

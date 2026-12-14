@@ -42,6 +42,7 @@ import {
   validateBrowserDialogRecord,
   validateBrowserElementView,
   validateBrowserInspectCaptureView,
+  validateBrowserPopupLoginView,
   validateBrowserSettingsView,
   validateBrowserTabView,
   validateBrowserViewportSpec,
@@ -115,6 +116,8 @@ const sampleArtifact = () => ({
   tweak: sampleTweakSchema(),
   stateVersion: 2,
   dirtyForModel: true,
+  tweakDirty: true,
+  readOnly: true,
   posterMediaRef: "media://sess-1/poster.png",
   inPanel: true,
   updatedAtUnix: 1700000100,
@@ -128,8 +131,18 @@ const sampleTab = () => ({
   activeForUser: true,
   activeForAgent: true,
   loaded: true,
+  creating: false,
+  isCrashed: true,
   canGoBack: true,
   viewport: { preset: "desktop", width: 1280, height: 800, zoom: 1.25 },
+  lastPopupLogin: {
+    popupUrl: "https://auth.example.com/oauth",
+    openerUrl: "https://example.com/docs",
+    openerTitle: "Docs",
+    wall: "sign-in",
+    wallCleared: true,
+    completedAtUnix: 1700000105,
+  },
 });
 
 const sampleSettings = () => ({
@@ -227,8 +240,8 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   validateWebPreviewCreateResponse({ artifact: sampleArtifact(), ok: true, screenshotRef: "media://sess-1/c.png", width: 640 });
   validateWebPreviewGetRequest({ snapshotId: "snap-1" });
   validateWebPreviewListRequest({ sessionId: "sess-1", offset: 0, limit: 20 });
-  validateWebPreviewListResponse({ items: [sampleArtifact()], total: 1, offset: 0, limit: 20, hasMore: false });
-  validateWebPreviewSetTweaksRequest({ snapshotId: "snap-1", schema: tweak, values: { speed: 2 }, markDirty: true });
+  validateWebPreviewListResponse({ items: [sampleArtifact()], total: 1, offset: 0, limit: 20, hasMore: false, readOnly: true });
+  validateWebPreviewSetTweaksRequest({ snapshotId: "snap-1", schema: tweak, values: { speed: 2 }, markDirty: true, sendText: "apply tweaks" });
   validateWebPreviewCaptureRequest({ snapshotId: "snap-1", fullPage: true, width: 800, height: 1200 });
   validateWebPreviewCaptureResponse({ snapshotId: "snap-1", mediaRef: "media://sess-1/p.png", width: 800, height: 1200, bytes: 1024 });
   validateWebPreviewDrainDirtyRequest({ sessionId: "sess-1" });
@@ -237,6 +250,7 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   validateWebPreviewDeleteSessionRequest({ sessionId: "sess-1" });
 
   validateBrowserViewportSpec({ preset: "desktop", width: 1280, height: 800, zoom: 1.25 });
+  validateBrowserPopupLoginView(sampleTab().lastPopupLogin);
   validateBrowserTabView(sampleTab());
   validateBrowserElementView({ index: 0, ref: "e1", tag: "button", selector: "button.ok" });
   validateBrowserDialogRecord({ type: "alert", message: "ok" });
@@ -250,6 +264,7 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   validateWebBrowserOpenRequest({ sessionId: "sess-1", url: "https://example.com", newTab: true });
   validateWebBrowserOpenResponse({ tab: sampleTab(), text: "hello", totalChars: 5, offset: 0 });
   validateWebBrowserActRequest({ tabId: "tab-1", action: "click", ref: "e1", read: true });
+  validateWebBrowserActRequest({ tabId: "tab-1", action: "back", userInitiated: true });
   validateWebBrowserActRequest({ tabId: "tab-1", steps: [{ action: "type", ref: "e1", text: "hi" }, { action: "click", ref: "e2" }] });
   validateWebBrowserActResponse({ tabId: "tab-1", ok: true, completedSteps: 2, totalSteps: 2 });
   validateWebBrowserTabsRequest({ op: "switch", tabId: "tab-1" });
@@ -264,9 +279,9 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
 
   validateWebSurfaceApprovalView({ approvalId: "a1", kind: "navigation", title: "Open site", allowAlways: true });
   validateWebSurfaceStateRequest({ resourceId: "tab-1", mountSeq: 1, offset: 0, limit: 50 });
-  validateWebSurfaceStateResponse({ mode: "browser", mountSeq: 1, tabs: [sampleTab()], settings: sampleSettings() });
+  validateWebSurfaceStateResponse({ mode: "browser", mountSeq: 1, tabs: [sampleTab()], settings: sampleSettings(), tweakDirty: true, readOnly: true });
   validateWebSurfaceActionRequest({ actionId: "reload", resourceId: "tab-1", params: { force: "1" } });
-  validateWebSurfaceActionResponse({ ok: true, openUrl: "https://example.com", attachMediaRefs: ["media://sess-1/a.png"] });
+  validateWebSurfaceActionResponse({ ok: true, openUrl: "https://example.com", draftText: "hi", appendDraft: true, attachMediaRefs: ["media://sess-1/a.png"] });
   validateWebSurfaceSyncMountRequest({ resourceId: "tab-1", mountSeq: 2, popout: true, width: 1000, height: 700 });
   validateWebSurfaceSyncMountResponse({ ok: true, mountSeq: 2, resourceId: "tab-1" });
   validateWebSurfaceTweaksRequest({ resourceId: "snap-1", mountSeq: 2, values: { speed: 2 }, send: true });
@@ -304,12 +319,23 @@ test("web.preview & web.browser capabilities, constants, quotas and DTO validato
   assertInvalid(() => validateWebPreviewControlRequest({ snapshotId: "snap-1", op: "shell" }));
   assertInvalid(() => validateBrowserViewportSpec({ zoom: 0.1 }));
   assertInvalid(() => validateBrowserTabView({ id: "t1", url: "javascript:alert(1)" }));
+  assertInvalid(() => validateBrowserPopupLoginView({ popupUrl: "javascript:alert(1)" }));
+  assertInvalid(() => validateBrowserPopupLoginView({ popupUrl: "https://a.test", wall: "paywall" }));
   assertInvalid(() => validateBrowserChromeProfileView({ dir: "../Default", displayName: "Bad" }));
   assertInvalid(() => validateWebBrowserOpenRequest({ url: "javascript:alert(1)" }));
   assertInvalid(() => validateWebBrowserOpenRequest({ url: "\\\\host\\share\\a.html" }));
   assertInvalid(() => validateWebBrowserActRequest({ tabId: "t1" }));
   assertInvalid(() =>
     validateWebBrowserActRequest({ steps: [{ action: "click", steps: [{ action: "read" }] }] }),
+  );
+  assertInvalid(() =>
+    validateWebBrowserActRequest({ tabId: "t1", action: "click", ref: "e1", userInitiated: true }),
+  );
+  assertInvalid(() =>
+    validateWebBrowserActRequest({ tabId: "t1", userInitiated: true, steps: [{ action: "reload" }] }),
+  );
+  assertInvalid(() =>
+    validateWebBrowserActRequest({ tabId: "t1", steps: [{ action: "reload", userInitiated: true }] }),
   );
   assertInvalid(() => validateWebBrowserTabsRequest({ op: "close" }));
   assertInvalid(() => validateWebBrowserSettingsRequest({ op: "update" }));

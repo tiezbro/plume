@@ -51,6 +51,7 @@ type pageCtrl struct {
 
 	approvalDrafts map[string]*ui.Signal[string]
 	approvalBusy   map[string]bool
+	seenApprovals  map[string]bool
 	approvalRev    *ui.Signal[uint64]
 	tofuBusySig    *ui.Signal[bool]
 
@@ -61,6 +62,10 @@ type pageCtrl struct {
 	importGen   uint64
 	importModal *importModalState
 	importRev   *ui.Signal[uint64]
+
+	batchGen   uint64
+	batchModal *batchModalState
+	batchRev   *ui.Signal[uint64]
 }
 
 func newPageCtrl(v pluginsurface.View, deps Deps, c *ui.Context, ws *sshWorkspace) *pageCtrl {
@@ -78,12 +83,14 @@ func newPageCtrl(v pluginsurface.View, deps Deps, c *ui.Context, ws *sshWorkspac
 		infoNoticeSig:    ui.NewSignal(""),
 		approvalDrafts:   map[string]*ui.Signal[string]{},
 		approvalBusy:     map[string]bool{},
+		seenApprovals:    map[string]bool{},
 		approvalRev:      ui.NewSignal(uint64(0)),
 		tofuBusySig:      ui.NewSignal(false),
 		sftpOpenSig:      ui.NewSignal(false),
 		assistantOpenSig: ui.NewSignal(deps.BuildAssistant != nil),
 		sftp:             newSFTPState(),
 		importRev:        ui.NewSignal(uint64(0)),
+		batchRev:         ui.NewSignal(uint64(0)),
 	}
 	if ctrl.initConnID != "" {
 		ws.SetActiveConnection(ctrl.initConnID)
@@ -100,9 +107,12 @@ func (ctrl *pageCtrl) dispose() {
 	ctrl.disposed = true
 	ctrl.importGen++
 	ctrl.importModal = nil
+	ctrl.batchGen++
+	ctrl.batchModal = nil
 	ctrl.sftp.reset()
 	clear(ctrl.approvalDrafts)
 	clear(ctrl.approvalBusy)
+	clear(ctrl.seenApprovals)
 	ctrl.ws.SetPendingTofu(nil)
 	ctrl.ws.pageMounted = false
 
@@ -142,6 +152,22 @@ func (ctrl *pageCtrl) setInfoNotice(msg string) {
 	}
 }
 
+func (ctrl *pageCtrl) notifyToast(msg string, isError bool) {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" || ctrl.disposed {
+		return
+	}
+	if ctrl.deps.NotifyToast != nil {
+		ctrl.deps.NotifyToast(trimmed, isError)
+		return
+	}
+	if isError {
+		ctrl.setConnectError("", trimmed)
+		return
+	}
+	ctrl.setInfoNotice(trimmed)
+}
+
 // loadState 经共享工作区翻页拉取权威 terminal_session.state 快照，并同步审批草稿与初始目标。
 func (ctrl *pageCtrl) loadState() {
 	if ctrl.disposed || ctrl.v.Call == nil {
@@ -156,6 +182,9 @@ func (ctrl *pageCtrl) loadState() {
 			return
 		}
 		ctrl.syncApprovalDrafts()
+		if notice := ctrl.ws.ConsumeRecoveredNotice(); notice != "" {
+			ctrl.notifyToast(notice, true)
+		}
 		ctrl.applyInitialTargets()
 		if ctrl.sftpOpenSig.Peek() && ctrl.ws.activeConnID != "" && ctrl.sftp.connID != ctrl.ws.activeConnID {
 			ctrl.openSFTPForActive()
@@ -335,10 +364,15 @@ func (ctrl *pageCtrl) syncVisibility(visible, focused bool, connID string) {
 
 func (ctrl *pageCtrl) syncApprovalDrafts() {
 	alive := make(map[string]bool, len(ctrl.ws.approvals))
+	hasNew := false
 	for _, apr := range ctrl.ws.approvals {
 		alive[apr.ApprovalID] = true
 		if ctrl.approvalDrafts[apr.ApprovalID] == nil {
 			ctrl.approvalDrafts[apr.ApprovalID] = ui.NewSignal(apr.Command)
+		}
+		if !ctrl.seenApprovals[apr.ApprovalID] {
+			ctrl.seenApprovals[apr.ApprovalID] = true
+			hasNew = true
 		}
 	}
 	for id := range ctrl.approvalDrafts {
@@ -346,6 +380,15 @@ func (ctrl *pageCtrl) syncApprovalDrafts() {
 			delete(ctrl.approvalDrafts, id)
 			delete(ctrl.approvalBusy, id)
 		}
+	}
+	for id := range ctrl.seenApprovals {
+		if !alive[id] {
+			delete(ctrl.seenApprovals, id)
+		}
+	}
+	// 新审批单到来时若右侧 AI 助手处于折叠态，自动展开以免操作员漏看输入框上方的强制审批卡。
+	if hasNew && !ctrl.assistantOpenSig.Peek() {
+		ctrl.assistantOpenSig.Set(true)
 	}
 	bumpRev(ctrl.approvalRev)
 }
@@ -395,10 +438,19 @@ func (ctrl *pageCtrl) askAI() {
 	if ctrl.deps.CaptureTerminalTail != nil {
 		excerpt = ctrl.deps.CaptureTerminalTail(cid, askAIMaxLines)
 	}
+	var params map[string]string
+	if ss, ok := ctrl.ws.FindSession(cid); ok {
+		params = map[string]string{
+			"hostName": ss.HostName,
+			"user":     ss.User,
+			"addr":     ss.Addr,
+		}
+	}
 	callRPC(ctrl.v, pluginapi.TerminalSessionRPCAction, pluginapi.TerminalSessionActionRequest{
 		ActionID:     actionAskAI,
 		ConnectionID: cid,
 		Text:         excerpt,
+		Params:       params,
 	}, func(raw json.RawMessage, err error) {
 		if ctrl.disposed {
 			return

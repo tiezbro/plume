@@ -22,6 +22,10 @@ type sideTexts struct {
 	selectionAskLabel string
 	queueOpenLabel    string
 	slashSideDesc     string
+	cmdToggleTitle    string
+	cmdToggleDesc     string
+	cmdNewTabTitle    string
+	cmdNewTabDesc     string
 
 	closeConfirmTitle  string
 	closeConfirmDetail string
@@ -69,6 +73,10 @@ var zhTexts = sideTexts{
 	selectionAskLabel: "在侧边聊天中提问",
 	queueOpenLabel:    "在侧边聊天中打开",
 	slashSideDesc:     "在侧边聊天中开启或提问，不打断当前主会话",
+	cmdToggleTitle:    "打开或收起侧边聊天",
+	cmdToggleDesc:     "在右侧面板打开或收起当前主会话的侧边聊天",
+	cmdNewTabTitle:    "新建侧边聊天标签",
+	cmdNewTabDesc:     "围绕当前主会话新建一个独立的侧边聊天标签",
 
 	closeConfirmTitle:  "关闭侧边聊天？",
 	closeConfirmDetail: "该侧边聊天已有消息，关闭后将删除此子会话且无法恢复。",
@@ -116,6 +124,10 @@ var enTexts = sideTexts{
 	selectionAskLabel: "Ask in side chat",
 	queueOpenLabel:    "Open in side chat",
 	slashSideDesc:     "Open or ask in a side chat without interrupting the main session",
+	cmdToggleTitle:    "Open or collapse side chat",
+	cmdToggleDesc:     "Toggle the side chat panel for the active main session",
+	cmdNewTabTitle:    "New side chat tab",
+	cmdNewTabDesc:     "Open a new side chat tab for the active main session",
 
 	closeConfirmTitle:  "Close side chat?",
 	closeConfirmDetail: "This side chat has messages. Closing it deletes the child session permanently.",

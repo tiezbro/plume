@@ -220,7 +220,7 @@ func buildPublishedCard(sc *surfaceController, cardKey, snapID string) {
 		blurred := sc.lastState.Blurred || !foc
 		art := sc.activeArtifact()
 		moved := art != nil && art.InPanel
-		hasVP := sc.deps.BuildViewport != nil
+		hasVP := sc.hasViewport()
 		showLive := !moved && sc.activeInChat && vis && !blurred && hasVP
 		var posterBmp *ui.Bitmap
 		if !showLive && !moved && sc.deps.Poster != nil {

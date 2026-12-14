@@ -14,19 +14,69 @@ import (
 	"plume/internal/ui/engines/pluginsurface"
 )
 
+// LocalPathPickOptions 描述宿主原生文件或目录选择器的模式、多选与扩展名过滤选项。
+type LocalPathPickOptions struct {
+	Directory  bool
+	Multiple   bool
+	FilterName string
+	Extensions []string
+	Title      string
+}
+
+// BatchTargetSnapshot 冻结单台目标主机在多机批量二次确认弹窗时的脱敏身份、指纹与命令快照。
+type BatchTargetSnapshot struct {
+	HostID      string `json:"hostId"`
+	Name        string `json:"name"`
+	User        string `json:"user"`
+	Addr        string `json:"addr"`
+	Fingerprint string `json:"fingerprint"`
+	Command     string `json:"command"`
+}
+
+// BatchSnapshot 描述一次多机批量命令执行前冻结的不可变目标集合与命令快照。
+type BatchSnapshot struct {
+	ID        string                `json:"id"`
+	Command   string                `json:"command"`
+	Targets   []BatchTargetSnapshot `json:"targets"`
+	CreatedAt int64                 `json:"createdAt"`
+}
+
+// BatchResult 描述单台目标主机的批量命令执行结果（仅用于弹窗展示，绝不写入 AI 对话历史）。
+type BatchResult struct {
+	HostID     string `json:"hostId"`
+	Name       string `json:"name"`
+	Addr       string `json:"addr"`
+	Status     string `json:"status"`
+	ExitCode   int    `json:"exitCode"`
+	Output     string `json:"output"`
+	Err        string `json:"err,omitempty"`
+	DurationMS int64  `json:"durationMs"`
+}
+
 // Deps 封装宿主向 SSH 主页（BuildPage）注入的受控终端绘制、右侧 AI 运维助手、本地路径拾取与剪贴板回调。
 // 所有回调均绑定当前挂载视图与已验证连接租约，视图包不直接持有底层 PTY、核心会话存储或文件系统句柄。
 type Deps struct {
 	// BuildTerminal 按已验证的 connectionID 在当前容器内渲染受管原生终端视图。
 	BuildTerminal func(connectionID string)
-	// BuildAssistant 在右侧 AI 运维助手栏内渲染独立隐藏子会话窗格（Owner="plume.ssh"，绝不进主侧栏）。
-	BuildAssistant func(headerSlot, emptySlot func())
+	// BuildAssistant 在右侧 AI 运维助手栏内渲染独立隐藏子会话窗格（Owner="plume.ssh"，绝不进主侧栏），
+	// 并通过 aboveComposerSlot 在输入框正上方挂载强制人工审批卡。
+	BuildAssistant func(headerSlot, emptySlot, aboveComposerSlot func())
 	// CaptureTerminalTail 采集指定活跃连接终端末 maxLines 行文本，并在宿主侧完成主机密钥与通用凭据脱敏。
 	CaptureTerminalTail func(connectionID string, maxLines int) string
 	// SendAssistantPrompt 确保独立 SSH 运维助手会话就绪，并将组装好的排障提示投递至右侧助手（成功返回 true）。
 	SendAssistantPrompt func(text string) bool
-	// PickLocalPath 唤起宿主受控文件或目录选择器并在用户确认后异步回调已授权路径（取消时返回空串与 nil）。
-	PickLocalPath func(directory bool, done func(string, error))
+	// PickLocalPaths 唤起宿主受控文件或目录选择器并在用户确认后逐项手势授权并异步回调（取消时返回空切片与 nil）。
+	PickLocalPaths func(opts LocalPathPickOptions, done func([]string, error))
+	// AuthorizeDroppedFiles 对真实 OS 拖入 SFTP 抽屉的本地文件路径逐项校验并登记宿主手势授权。
+	AuthorizeDroppedFiles func(paths []string) ([]string, error)
+	// ExportTemplate 将标准主机导入 Excel 模板文件原子写入已授权的本地目标目录，完成后异步回调导出路径或错误。
+	ExportTemplate func(absDir string, done func(string, error))
+	// PrepareBatch 冻结多机批量命令二次确认快照（零密码，含目标主机最新指纹）。
+	PrepareBatch func(hostIDs []string, command string) (BatchSnapshot, error)
+	// ExecuteBatch 依据二次确认快照在宿主侧并行执行多机命令并异步回传脱敏结果（绝不写入 AI 历史）。
+	ExecuteBatch func(snap BatchSnapshot, done func([]BatchResult, error))
+	// NotifyToast 弹出宿主全局轻量提示 Toast（用于损坏主机库恢复提示与模板导出反馈）。
+	NotifyToast func(text string, isError bool)
 	// CopyText 将文本写入系统剪贴板。
 	CopyText func(string) error
 }
@@ -52,6 +102,7 @@ const (
 	topicHostApprovals    = "approvals"
 	topicHostMetrics      = "metrics"
 	topicHostTransfer     = "transfer"
+	topicHostDisconnected = "disconnected"
 
 	actionSelectSession = "select_session"
 	actionFocusSession  = "focus_session"
@@ -76,6 +127,7 @@ type sshPublishEvent struct {
 	Session                  *pluginapi.SSHConnectionRef       `json:"session,omitempty"`
 	ActiveConnectionID       string                            `json:"activeConnectionId,omitempty"`
 	DisconnectedConnectionID string                            `json:"disconnectedConnectionId,omitempty"`
+	ExitCode                 *int                              `json:"exitCode,omitempty"`
 	ConnectionID             string                            `json:"connectionId,omitempty"`
 	ApprovalID               string                            `json:"approvalId,omitempty"`
 	TransferID               string                            `json:"transferId,omitempty"`

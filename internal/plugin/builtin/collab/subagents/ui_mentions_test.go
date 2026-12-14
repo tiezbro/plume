@@ -478,6 +478,9 @@ func TestSingleInstancePanelRebindsOnSessionSwitchAndSelectTask(t *testing.T) {
 			SessionID string `json:"sessionId"`
 		}
 		_ = json.Unmarshal(req.Payload, &in)
+		if req.Action == "approval" {
+			return encodeCapResult(map[string]any{"sessionId": in.SessionID, "approval": []any{}})
+		}
 		select {
 		case readCh <- in.SessionID:
 		default:

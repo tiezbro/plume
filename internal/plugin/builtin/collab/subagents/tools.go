@@ -14,12 +14,13 @@ import (
 )
 
 type taskToolInput struct {
-	Agent       string `json:"agent"`
-	Description string `json:"description"`
-	Prompt      string `json:"prompt"`
-	Resume      string `json:"resume"`
-	Model       string `json:"model"`
-	Thinking    string `json:"thinking"`
+	Agent        string `json:"agent"`
+	SubagentType string `json:"subagent_type"`
+	Description  string `json:"description"`
+	Prompt       string `json:"prompt"`
+	Resume       string `json:"resume"`
+	Model        string `json:"model"`
+	Thinking     string `json:"thinking"`
 }
 
 type stopSubagentInput struct {
@@ -62,16 +63,17 @@ func (s *subagentsService) handleTaskDispatch(
 	parentID, cwd string,
 	in taskToolInput,
 ) (pluginapi.ToolResult, error) {
-	roleName := normalizeRoleName(firstNonEmpty(in.Agent, "general"))
+	rawAgent := firstNonEmpty(in.Agent, in.SubagentType)
+	roleName := normalizeRoleName(firstNonEmpty(rawAgent, "general"))
 	if s.isRoleDisabled(roleName) {
 		return errorToolResult(fmt.Sprintf("subagent role @%s is currently disabled", roleName)), nil
 	}
 	role, found := s.resolveRole(ctx, host, run.Call.CallID, parentID, cwd, roleName)
 	if !found {
-		return errorToolResult(fmt.Sprintf("unknown subagent role %q; inspect agent://roles for available roles", in.Agent)), nil
+		return errorToolResult(fmt.Sprintf("unknown subagent role %q; inspect agent://roles for available roles", rawAgent)), nil
 	}
 
-	taskID := "task-" + randomHex(6)
+	taskID := "sa-" + randomHex(6)
 	desc := firstNonEmpty(in.Description, firstSummaryLine(in.Prompt, 72), "@"+role.Name)
 	model, thinking := s.effectiveModelAndThinking(role, in.Model, in.Thinking)
 	nowMs := s.nowMs()
@@ -285,7 +287,7 @@ func (s *subagentsService) handleYieldTool(ctx context.Context, run pluginsdk.To
 
 		var b strings.Builder
 		if verdict.Exhausted {
-			fmt.Fprintf(&b, "Strict yield schema validation failed after %d/%d attempts. Fix every error below:\n", verdict.RetryNum, YieldMaxRetries)
+			fmt.Fprintf(&b, "Strict yield schema validation failed after %d/%d attempts and task was terminated. Errors:\n", verdict.RetryNum, YieldMaxRetries)
 		} else {
 			fmt.Fprintf(&b, "Yield payload failed schema validation (attempt %d/%d). Fix the following errors and call `yield` again:\n", verdict.RetryNum, YieldMaxRetries)
 		}
@@ -294,7 +296,17 @@ func (s *subagentsService) handleYieldTool(ctx context.Context, run pluginsdk.To
 			b.WriteString(msg)
 			b.WriteByte('\n')
 		}
-		return errorToolResult(strings.TrimSpace(b.String())), nil
+		errMsg := strings.TrimSpace(b.String())
+		if verdict.Exhausted && role.EffectiveYieldMode() == YieldStrict {
+			s.finalizeYieldRejected(ctx, host, active, snap, errMsg)
+			return pluginapi.ToolResult{
+				Content:   errMsg,
+				Summary:   firstSummaryLine(errMsg, 80),
+				IsError:   true,
+				Terminate: "stop",
+			}, nil
+		}
+		return errorToolResult(errMsg), nil
 	}
 
 	var compacted bytes.Buffer
@@ -312,7 +324,7 @@ func (s *subagentsService) handleYieldTool(ctx context.Context, run pluginsdk.To
 
 	s.mu.Lock()
 	active.YieldAccepted = true
-	active.YieldRetries = nextRetries
+	active.YieldRetries = 0
 	active.Yielded = payload
 	active.YieldWarnings = slices.Clone(verdict.Warnings)
 	s.taskSnapshot[snap.ID] = snap

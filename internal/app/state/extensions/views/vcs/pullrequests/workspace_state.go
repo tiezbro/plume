@@ -65,13 +65,18 @@ type prWorkspaceState struct {
 	draftsByPR        map[string]*prWSReviewDraft
 	pendingConfirm    *prWSReviewSnapshot
 	settingsErr       string
+	lastNetworkErr    bool
 	pageMountSeq      uint64
 	sidebarMountSeq   uint64
+	periodicSeq       uint64
+	periodicCancel    func()
+	periodicSources   map[uint64]prPeriodicSource
 
-	applyResult func(pluginapi.DiffWorkspaceActionResponse) error
-	editorTheme func(theme.Palette) *editor.Theme
-	pageCall    func(method string, args json.RawMessage, done func(json.RawMessage, error))
-	sidebarCall func(method string, args json.RawMessage, done func(json.RawMessage, error))
+	applyResult    func(pluginapi.DiffWorkspaceActionResponse) error
+	handoffToAgent func(HandoffRequest)
+	editorTheme    func(theme.Palette) *editor.Theme
+	pageCall       func(method string, args json.RawMessage, done func(json.RawMessage, error))
+	sidebarCall    func(method string, args json.RawMessage, done func(json.RawMessage, error))
 }
 
 // prWorkspaces 按窗口键字符串索引活动工作区实例（仅在 UI 主线程读写，refs 归零时由 ui.OnCleanup 立即回收）。
@@ -135,6 +140,8 @@ func releasePRWorkspace(ws *prWorkspaceState) {
 	if ws.refs > 0 {
 		return
 	}
+	ws.stopPeriodicTimer()
+	clear(ws.periodicSources)
 	if ws.diffCache != nil {
 		ws.diffCache.Clear()
 		ws.diffCache = nil
@@ -313,6 +320,19 @@ func (ws *prWorkspaceState) loadAccounts(
 		}
 		ws.accounts = resp.Accounts
 		ws.accountsKnown = true
+		clear(ws.accountErrors)
+		for k, v := range resp.AccountErrors {
+			if msg := strings.TrimSpace(v); msg != "" {
+				ws.accountErrors[k] = msg
+			}
+		}
+		if resp.FetchedAtUnix > 0 {
+			fetched := time.Unix(resp.FetchedAtUnix, 0)
+			if fetched.After(ws.lastFetchedAt) {
+				ws.lastFetchedAt = fetched
+			}
+		}
+		ws.lastNetworkErr = ws.listErr != "" || len(ws.accountErrors) > 0
 		ws.bump()
 	})
 }
@@ -323,74 +343,7 @@ func (ws *prWorkspaceState) loadList(
 	callFn func(string, json.RawMessage, func(json.RawMessage, error)),
 	disposed func() bool,
 ) {
-	if callFn == nil {
-		return
-	}
-	ws.listGen++
-	gen := ws.listGen
-	ws.listLoading = true
-	ws.listErr = ""
-	ws.bump()
-
-	req := pluginapi.DiffWorkspaceListRequest{
-		Repo:    strings.TrimSpace(ws.filterRepo),
-		State:   strings.TrimSpace(ws.filterState),
-		Limit:   pluginapi.MaxViewListLimit,
-		Refresh: refresh,
-	}
-	callFn(pluginapi.DiffWorkspaceRPCList, prWSMarshalArgs(req), func(raw json.RawMessage, err error) {
-		if (disposed != nil && disposed()) || gen != ws.listGen {
-			return
-		}
-		ws.listLoading = false
-		if err != nil {
-			ws.listErr = err.Error()
-			ws.bump()
-			return
-		}
-		resp, decErr := prWSDecodeJSON[pluginapi.DiffWorkspaceListResponse](raw)
-		if decErr != nil {
-			ws.listErr = decErr.Error()
-			ws.bump()
-			return
-		}
-		prevItems := ws.items
-		ws.items = append([]pluginapi.DiffWorkspaceItem(nil), resp.Items...)
-		ws.emptyHint = strings.TrimSpace(resp.EmptyHint)
-		ws.listLoaded = true
-		ws.listErr = ""
-		ws.settingsErr = ""
-		ws.lastFetchedAt = now
-
-		// 记录刷新后新变更条目 3 秒短暂高亮，清理已过期高亮条目。
-		if len(prevItems) > 0 && len(ws.items) > 0 {
-			for _, id := range prWSDiffUpdatedIDs(prevItems, ws.items) {
-				ws.highlightUntil[id] = now.Add(prRowHighlightDuration)
-			}
-		}
-		for k, exp := range ws.highlightUntil {
-			if !now.Before(exp) {
-				delete(ws.highlightUntil, k)
-			}
-		}
-
-		// 若尚未选中 PR 或原选中已不在列表中，自动选中首个可见 PR（markRead=false，绝不消耗未读）。
-		if ws.selectedID != "" {
-			if _, ok := ws.itemByID(ws.selectedID); !ok {
-				ws.selectedID = ""
-			}
-		}
-		if ws.selectedID == "" {
-			if firstID := ws.firstVisibleID(ws.filterQuerySig.Peek()); firstID != "" {
-				ws.selectPR(firstID, false, nil, disposed)
-			}
-		}
-		if refresh && ws.selectedID != "" {
-			delete(ws.details, ws.selectedID)
-			ws.reloadDetailSig.Set(ws.reloadDetailSig.Peek() + 1)
-		}
-		ws.bump()
-	})
+	ws.loadListPages(refresh, now, callFn, disposed)
 }
 
 func (ws *prWorkspaceState) loadDetail(

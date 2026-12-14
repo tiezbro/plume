@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
@@ -47,6 +48,9 @@ type previewPlugin struct {
 	tweakDirty     map[string]bool
 	snapSessions   map[string]string
 	publishedItems map[string]map[string]pluginapi.PreviewArtifactView
+	lastPanelTitle string
+	hasPanelTitle  bool
+	titleCh        chan string
 
 	// pubMu 串行化 revision 单调递增与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
@@ -69,6 +73,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 		tweakDirty:     make(map[string]bool),
 		snapSessions:   make(map[string]string),
 		publishedItems: make(map[string]map[string]pluginapi.PreviewArtifactView),
+		titleCh:        make(chan string, 1),
 		revs:           make(map[string]uint64),
 	}
 
@@ -99,7 +104,7 @@ func ContractSpec(id pluginapi.Identity) (pluginapi.Manifest, func(context.Conte
 	}
 }
 
-func (p *previewPlugin) handleStarted(_ context.Context, host *pluginsdk.Host) {
+func (p *previewPlugin) handleStarted(ctx context.Context, host *pluginsdk.Host) {
 	p.readyOnce.Do(func() {
 		defer close(p.readyCh)
 
@@ -110,6 +115,7 @@ func (p *previewPlugin) handleStarted(_ context.Context, host *pluginsdk.Host) {
 		}
 		p.mu.Unlock()
 	})
+	p.runPanelTitleLoop(ctx, host)
 }
 
 func (p *previewPlugin) waitReady(ctx context.Context) error {
@@ -274,6 +280,55 @@ func (p *previewPlugin) hasOtherMountedSurfaceLocked(snapshotID string, isPanel 
 		}
 	}
 	return false
+}
+
+const panelTitleSyncTimeout = 2 * time.Second
+
+func (p *previewPlugin) runPanelTitleLoop(ctx context.Context, host *pluginsdk.Host) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case clean := <-p.titleCh:
+			targetHost := p.resolveHost(host)
+			if targetHost == nil {
+				continue
+			}
+			// HostActionSetTitle 经宿主 RT.CallUI 同步回切主线程；在 OnStarted 托管协程中串行派发，避免阻塞 ui.rpc 重入死锁。
+			callCtx, cancel := context.WithTimeout(ctx, panelTitleSyncTimeout)
+			_ = targetHost.HostAction(callCtx, uischema.HostAction{
+				Kind:    uischema.HostActionSetTitle,
+				Target:  PanelSlotID,
+				Payload: map[string]any{"title": clean},
+			})
+			cancel()
+		}
+	}
+}
+
+// syncPanelTitle 通过 HostActionSetTitle 异步合并同步右侧交互预览面板顶栏标题（空串清除覆写以恢复默认标题）。
+func (p *previewPlugin) syncPanelTitle(_ context.Context, host *pluginsdk.Host, title string) {
+	if p.resolveHost(host) == nil || p.titleCh == nil {
+		return
+	}
+	clean := sanitizeSingleLine(title, uischema.MaxLabelRunes)
+	p.mu.Lock()
+	if p.hasPanelTitle && p.lastPanelTitle == clean {
+		p.mu.Unlock()
+		return
+	}
+	p.hasPanelTitle = true
+	p.lastPanelTitle = clean
+	// 持 mu 替换单槽缓冲，确保最新标题严格覆盖旧值且绝不阻塞 ui.rpc / 工具调用返回。
+	select {
+	case <-p.titleCh:
+	default:
+	}
+	select {
+	case p.titleCh <- clean:
+	default:
+	}
+	p.mu.Unlock()
 }
 
 func (p *previewPlugin) handleLocaleChanged(ctx context.Context, locale string, host *pluginsdk.Host) error {

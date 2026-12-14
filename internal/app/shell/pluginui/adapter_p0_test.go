@@ -712,7 +712,7 @@ func TestPanelCloseOverlayAndOcclusionReactive(t *testing.T) {
 		t.Fatal("expected second InterceptClosePanelTab true")
 	}
 	tt.Frame()
-	if err := tt.Click("仍然关闭"); err != nil {
+	if err := tt.Click(locales.In("zh-Hans").BrowserCloseTab()); err != nil {
 		t.Fatalf("click confirm failed: %v", err)
 	}
 	tt.Frame()

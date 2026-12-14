@@ -44,6 +44,9 @@ func (s *spawnService) handlePromptSubmitIntercept(
 		}
 		s.mu.Lock()
 		s.turnCauses[sid] = cause
+		s.activeTurnID[sid] = newShortID("turn")
+		delete(s.turnProposals, sid)
+		delete(s.peerReadOrigin, sid)
 		s.mu.Unlock()
 	}
 	return pluginapi.HookInterceptResponse{}, nil

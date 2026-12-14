@@ -654,3 +654,42 @@ func TestPluginSlotsNavEntriesToggleAndSideChatFallback(t *testing.T) {
 		t.Fatalf("未注入 SetSideChatDefaultModel 时应返回 nil，got=%v", err)
 	}
 }
+
+func TestPluginNativeSettingsChildOverlayGuardBlocksSettingsClose(t *testing.T) {
+	cases := []struct {
+		sec     state.SettingsSectionID
+		wantPID string
+	}{
+		{sec: state.SecWorktree, wantPID: "plume.worktree"},
+		{sec: state.SecUsage, wantPID: "plume.usage"},
+		{sec: state.SecAgents, wantPID: "plume.subagents"},
+		{sec: state.SecHosting, wantPID: "plume.pull-requests"},
+		{sec: state.SecBrowser, wantPID: "plume.browser"},
+		{sec: state.SecPlugins, wantPID: ""},
+		{sec: state.SettingsSectionID(externalSettingsSectionPrefix + "vendor.custom"), wantPID: "vendor.custom"},
+	}
+	for _, tc := range cases {
+		activeOverlay := true
+		var gotPID string
+		app := newNarrowSettingsApp(t)
+		app.Settings.SettingsOpen = true
+		app.Settings.SettingsSection = tc.sec
+		host := newNarrowSettingsHost()
+		host.Plugins = &PluginSlotsHost{
+			HasChildOverlay: func(pluginID string) bool {
+				gotPID = pluginID
+				return activeOverlay
+			},
+		}
+		if !HasSettingsChildOverlay(app, host) {
+			t.Fatalf("section %q 存在原生设置子弹层时 HasSettingsChildOverlay 必须返回 true", tc.sec)
+		}
+		if gotPID != tc.wantPID {
+			t.Fatalf("section %q 查询插件 ID 错误: got=%q want=%q", tc.sec, gotPID, tc.wantPID)
+		}
+		activeOverlay = false
+		if HasSettingsChildOverlay(app, host) {
+			t.Fatalf("section %q 子弹层关闭后 HasSettingsChildOverlay 应返回 false", tc.sec)
+		}
+	}
+}

@@ -38,8 +38,8 @@ type panelLiveMetrics struct {
 	fullyMaximized, maxMoving, collapsed, compact           bool
 }
 
-// buildPanelLive 按响应式几何源渲染右侧并排面板：常规展开与拖拽改宽期间壳层与正文子树零重建，
-// 仅通过响应式样式实时同步宽度、边框透明度与淡隐遮罩，并冻结终端/大文件重排至松手提交。
+// buildPanelLive 按响应式几何源渲染右侧并排面板：展开、折叠与拖拽改宽期间壳层与正文子树零重建，
+// 正文容器实时跟随面板宽度排布，仅对终端等重排敏感视图按需冻结至过渡结束。
 func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 	pal := theme.Reader()
 	shellBg := theme.ColorOf(pal, func(cur theme.Palette) s.Color { return cur.Shell })
@@ -86,6 +86,15 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 	modeMemo := ui.NewMemo(func() panelShellMode {
 		m := metricsMemo.Get()
 		return panelShellMode{collapsed: m.collapsed, compact: m.compact}
+	})
+	// 将实时 maxMoving 读取器挂到 Controller，供超大软换行代码编辑器在不冻结 panel-content 的前提下按需局部防重排。
+	c.maxMovingSeq++
+	maxSeq := c.maxMovingSeq
+	c.maxMovingFn = func() bool { return metricsMemo.Get().maxMoving }
+	ui.OnCleanup(func() {
+		if c.maxMovingSeq == maxSeq {
+			c.maxMovingFn = nil
+		}
 	})
 
 	ui.DynamicOn(modeMemo.Get, func(mode panelShellMode) {
@@ -138,15 +147,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 		})
 
 		bodyWFn := func() float32 {
-			m := metricsMemo.Get()
-			// 插件聊天窗格按当前宽度布置输入框与发送按钮，冻结会裁掉原内容和交互区。
-			if tab, ok := c.ActiveTab(); ok && !isBuiltinPanelKind(state.PanelTabKind(tab.Kind)) {
-				return m.bodyW
-			}
-			if m.maxMoving && c.panelLastBodyW > 0 {
-				return c.panelLastBodyW
-			}
-			return m.bodyW
+			return metricsMemo.Get().bodyW
 		}
 		frozenTermWFn := func() float32 {
 			m := metricsMemo.Get()
@@ -210,8 +211,7 @@ func (c *Controller) buildPanelLive(live PanelLiveLayout) {
 					})
 				}
 				ui.Column().Key("panel-content").Style(
-					s.Grow(1), s.MinHeight(0), s.NoShrink(true),
-					s.Width(func() s.Length { return s.Px(bodyWFn()) }),
+					s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
 				).Children(func() { c.buildPanelPane(bodyWFn, frozenTermWFn) })
 			})
 		})

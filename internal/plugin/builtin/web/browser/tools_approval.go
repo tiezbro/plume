@@ -34,7 +34,7 @@ func (p *browserPlugin) requestTargetApproval(
 		risk = "high"
 	}
 	title := fmt.Sprintf("在内置浏览器中打开 %s", target.label)
-	approvalID := p.recordBlockedApproval(ctx, sessionID, kind, title, firstNonEmpty(reason, target.normalizedURL), target.origin, allowAlways)
+	approvalID := p.recordBlockedApproval(ctx, sessionID, kind, title, firstNonEmpty(reason, target.normalizedURL), target.origin, target.subject, allowAlways)
 	res, err := run.Approve(ctx, pluginsdk.ApproveRequest{
 		Title:       title,
 		Description: target.normalizedURL,
@@ -45,6 +45,13 @@ func (p *browserPlugin) requestTargetApproval(
 		Subject:     target.subject,
 	})
 	p.removePendingApproval(sessionID, approvalID)
+	_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
+		"sessionId":  sessionID,
+		"approvalId": approvalID,
+		"approved":   err == nil && res.Approved,
+		"fromTool":   true,
+		"refresh":    true,
+	})
 	if err != nil {
 		p.recordShortCircuit(sessionID, err.Error())
 		return false, pluginapi.ToolResult{Content: "approval error: " + err.Error(), IsError: true}
@@ -82,7 +89,8 @@ func (p *browserPlugin) approveEvalIfNeeded(
 		reason = "目标页面命中云元数据/SSRF 黑名单，禁止自动放行或永久授权，必须人工显式确认。"
 	}
 	title := fmt.Sprintf("在 %s 执行页面脚本 (eval)", siteLabel)
-	approvalID := p.recordBlockedApproval(ctx, sessionID, "eval", title, preview, siteLabel, allowAlways)
+	subject := "browser:eval:" + siteLabel
+	approvalID := p.recordBlockedApproval(ctx, sessionID, "eval", title, preview, siteLabel, subject, allowAlways)
 	res, err := run.Approve(ctx, pluginsdk.ApproveRequest{
 		Title:       title,
 		Description: fmt.Sprintf("目标页面：%s\n\n脚本预览：%s", firstNonEmpty(curURL, siteLabel), preview),
@@ -90,9 +98,16 @@ func (p *browserPlugin) approveEvalIfNeeded(
 		Action:      "browser_eval",
 		Risk:        "high",
 		AllowAlways: allowAlways,
-		Subject:     "browser:eval:" + siteLabel,
+		Subject:     subject,
 	})
 	p.removePendingApproval(sessionID, approvalID)
+	_ = p.publishPanelEvent(ctx, run.Host, eventSurfaceApprovalResolved, map[string]any{
+		"sessionId":  sessionID,
+		"approvalId": approvalID,
+		"approved":   err == nil && res.Approved,
+		"fromTool":   true,
+		"refresh":    true,
+	})
 	if err != nil {
 		p.recordShortCircuit(sessionID, err.Error())
 		return false, pluginapi.ToolResult{Content: "approval error: " + err.Error(), IsError: true}
@@ -331,6 +346,9 @@ func formatOpenSnapshotResult(resp pluginapi.WebBrowserOpenResponse, summary str
 		payload["wallReason"] = resp.Wall.Reason
 		payload["wallHint"] = resp.Wall.Hint
 	}
+	if resp.Tab.LastPopupLogin != nil {
+		payload["popupLogin"] = resp.Tab.LastPopupLogin
+	}
 	raw, _ := json.Marshal(payload)
 	return pluginapi.ToolResult{Content: string(raw), Details: raw, Summary: summary}
 }
@@ -406,7 +424,7 @@ func (p *browserPlugin) markEvalOriginApproved(sessionID, siteLabel string) {
 
 func (p *browserPlugin) recordBlockedApproval(
 	ctx context.Context,
-	sessionID, kind, title, summary, origin string,
+	sessionID, kind, title, summary, origin, subject string,
 	allowAlways bool,
 ) string {
 	p.mu.Lock()
@@ -423,7 +441,14 @@ func (p *browserPlugin) recordBlockedApproval(
 		CreatedAt:   time.Now().Unix(),
 	}
 	st.pendingApprovals = append(st.pendingApprovals, entry)
+	if subj := strings.TrimSpace(subject); subj != "" {
+		st.pendingSubjects[id] = subj
+	}
 	if len(st.pendingApprovals) > 32 {
+		dropped := st.pendingApprovals[:len(st.pendingApprovals)-32]
+		for _, item := range dropped {
+			delete(st.pendingSubjects, item.ApprovalID)
+		}
 		st.pendingApprovals = st.pendingApprovals[len(st.pendingApprovals)-32:]
 	}
 	host := p.host
@@ -443,6 +468,7 @@ func (p *browserPlugin) removePendingApproval(sessionID, approvalID string) {
 	}
 	p.mu.Lock()
 	if st, ok := p.sessions[normalizeSessionKey(sessionID)]; ok {
+		delete(st.pendingSubjects, approvalID)
 		kept := st.pendingApprovals[:0]
 		for _, item := range st.pendingApprovals {
 			if item.ApprovalID != approvalID {

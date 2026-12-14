@@ -82,6 +82,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 		Description:     "为会话管理隔离的 Git 工作树，提供分支状态芯片、同步合并、脏树删除提示与闲置目录清理。",
 		API:             id.API,
 		Runtime:         pluginapi.RuntimeNativeBin,
+		Observe:         pluginapi.StewardObserveAll,
 		Activation: pluginapi.ActivationSpec{
 			Mode:   pluginapi.ActivationOnDemand,
 			Reason: "Activate when worktree settings, composer chips, session events, or delete notes are invoked",

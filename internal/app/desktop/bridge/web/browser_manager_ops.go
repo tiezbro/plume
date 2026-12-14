@@ -550,3 +550,99 @@ func PaceBatchVisualStep(ctx context.Context, h BrowserPageHandle, curAction, ne
 		return nil
 	}
 }
+
+// ResolveSessionForTab 根据首选会话与目标 tabID 解析实际归属会话（优先首选会话，再扫描温会话）。
+func (m *BrowserManager) ResolveSessionForTab(preferredSID, tabID string) string {
+	sid, tid := strings.TrimSpace(preferredSID), strings.TrimSpace(tabID)
+	if tid == "" || m == nil {
+		return sid
+	}
+	if sid != "" {
+		if _, ok := m.TabInfoByID(sid, tid); ok {
+			return sid
+		}
+	}
+	for _, cand := range m.WarmSessionIDs() {
+		if _, ok := m.TabInfoByID(cand, tid); ok {
+			return cand
+		}
+	}
+	return sid
+}
+
+// ResolveControlHandle 非阻塞解析指定标签或活跃标签的原生页面句柄（供 DevTools / StopLoading / Inspect 等控制调用）。
+func (m *BrowserManager) ResolveControlHandle(sid, tabID string) (BrowserPageHandle, string) {
+	if m == nil {
+		return nil, ""
+	}
+	if tid := strings.TrimSpace(tabID); tid != "" {
+		if h := m.HandleByID(sid, tid); h != nil {
+			return h, tid
+		}
+	}
+	if info, h, _, ok := m.TryResolveHandle(sid, tabID); ok && h != nil {
+		return h, info.ID
+	}
+	return nil, ""
+}
+
+// UserNavigate 为用户主动触发的后退/前进/刷新/崩溃恢复/休眠唤醒提供非阻塞路径，
+// 绝不加 Agent 锁、绝不触发跨源审批或 MarkTurnUsingBrowser。
+func (m *BrowserManager) UserNavigate(ctx context.Context, sessionID, tabID, action string) (TabInfo, BrowserPageHandle, error) {
+	_, _, wasLoaded, _ := m.TryResolveHandle(sessionID, tabID)
+	info, handle, err := m.ResolveHandle(ctx, sessionID, tabID, false)
+	if err != nil {
+		return TabInfo{}, nil, err
+	}
+	switch action {
+	case "back":
+		if nb, ok := handle.(interface{ GoBackNonBlocking() }); ok {
+			nb.GoBackNonBlocking()
+		} else if _, err := handle.Act(ctx, ActRequest{Action: "back"}); err != nil {
+			return TabInfo{}, nil, err
+		}
+	case "forward":
+		if nb, ok := handle.(interface{ GoForwardNonBlocking() }); ok {
+			nb.GoForwardNonBlocking()
+		} else if _, err := handle.Act(ctx, ActRequest{Action: "forward"}); err != nil {
+			return TabInfo{}, nil, err
+		}
+	case "reload":
+		if cp, ok := handle.(interface {
+			IsCrashed() bool
+			RecoverCrash()
+		}); ok && cp.IsCrashed() {
+			cp.RecoverCrash()
+		} else if !wasLoaded {
+			// 休眠标签已由 ResolveHandle 完成重建加载，避免二次刷新。
+		} else if nb, ok := handle.(interface{ ReloadNonBlocking() }); ok {
+			nb.ReloadNonBlocking()
+		} else if _, err := handle.Act(ctx, ActRequest{Action: "reload"}); err != nil {
+			return TabInfo{}, nil, err
+		}
+	}
+	return info, handle, nil
+}
+
+// ApproveByKind 按风险维度（eval / local_file / navigation）回写对应会话白名单，避免不同权限维度串台。
+func (m *BrowserManager) ApproveByKind(sid, origin, kind string, polOpts PolicyOptions) {
+	if m == nil || strings.TrimSpace(origin) == "" {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "eval":
+		m.ApproveEvalOrigin(sid, origin)
+	case "local_file":
+		if tgt, err := ResolveTarget(origin, polOpts); err == nil && tgt.LocalPath != "" {
+			m.ApproveFile(sid, tgt.LocalPath)
+			return
+		}
+		m.ApproveFile(sid, origin)
+	default:
+		if tgt, err := ResolveTarget(origin, polOpts); err == nil && tgt.Kind == TargetLocalHTML && tgt.LocalPath != "" {
+			m.ApproveFile(sid, tgt.LocalPath)
+			return
+		}
+		m.ApproveOrigin(sid, origin)
+	}
+}

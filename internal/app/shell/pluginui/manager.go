@@ -50,25 +50,30 @@ type managerState struct {
 	nativeViews                                                                     map[NativeViewKey]NativeViewRenderer
 	nativeInstances                                                                 map[string]*nativeViewInstance
 	termRelays                                                                      map[termRelayKey]*ptyRelay
+	surfaceOverlays                                                                 map[string]surfaceOverlayState
+	surfaceOverlayGuards                                                            map[string][]surfaceOverlayGuard
+	overlayGuardSeq                                                                 uint64
 }
 
 func newManagerState() *managerState {
 	initialPal := theme.Compute(false, s.Color{}, 0.5)
 	initialCSS := BuildPaletteCSS(initialPal)
 	return &managerState{
-		themeCSS:        initialCSS,
-		themeHash:       hashThemeCSS(initialCSS),
-		bgColor:         strings.ToLower(theme.ColorToHex(initialPal.Shell)),
-		instances:       map[string]*surfaceInstance{},
-		boundPages:      map[*mygo.Page]pageBinding{},
-		heights:         map[string]float32{},
-		gestures:        map[string]gestureRecord{},
-		gestureRates:    map[string][]time.Time{},
-		slotMeta:        map[string]SlotMeta{},
-		nativeMounts:    map[string]string{},
-		nativeViews:     map[NativeViewKey]NativeViewRenderer{},
-		nativeInstances: map[string]*nativeViewInstance{},
-		termRelays:      map[termRelayKey]*ptyRelay{},
+		themeCSS:             initialCSS,
+		themeHash:            hashThemeCSS(initialCSS),
+		bgColor:              strings.ToLower(theme.ColorToHex(initialPal.Shell)),
+		instances:            map[string]*surfaceInstance{},
+		boundPages:           map[*mygo.Page]pageBinding{},
+		heights:              map[string]float32{},
+		gestures:             map[string]gestureRecord{},
+		gestureRates:         map[string][]time.Time{},
+		slotMeta:             map[string]SlotMeta{},
+		nativeMounts:         map[string]string{},
+		nativeViews:          map[NativeViewKey]NativeViewRenderer{},
+		nativeInstances:      map[string]*nativeViewInstance{},
+		termRelays:           map[termRelayKey]*ptyRelay{},
+		surfaceOverlays:      map[string]surfaceOverlayState{},
+		surfaceOverlayGuards: map[string][]surfaceOverlayGuard{},
 	}
 }
 
@@ -132,6 +137,9 @@ func (m *Manager) ClearNativeMounts(pluginID string) {
 			clearSurfaceGesturesLocked(m.st, id)
 			changed = true
 		}
+	}
+	if clearPluginOverlaysLocked(m.st, pluginID) {
+		changed = true
 	}
 	stoppedRelays = detachPluginTermRelaysLocked(m.st, pluginID)
 	m.mu.Unlock()
@@ -591,19 +599,21 @@ func (m *Manager) DispatchHostNativeViewEvent(surfaceID, slotID, event string, p
 	return accepted
 }
 
-func detachNativeViewLocked(st *managerState, surfaceID string, inst *nativeViewInstance, slotMetaVer *atomic.Uint64) {
+func detachNativeViewLocked(st *managerState, surfaceID string, inst *nativeViewInstance, slotMetaVer *atomic.Uint64, clearSlotMeta bool) {
 	closeNativeSubscribersLocked(inst)
 	inst.pendingEvents = nil
 	inst.readyEvents = nil
 	delete(st.nativeInstances, surfaceID)
 	clearSurfaceGesturesLocked(st, surfaceID)
-	if clearSurfaceSlotMetaLocked(st, surfaceID) {
+	clearSurfaceOverlaysLocked(st, surfaceID)
+	if clearSlotMeta && clearSurfaceSlotMetaLocked(st, surfaceID) {
 		slotMetaVer.Add(1)
 	}
 }
 
 // ReleaseNativeViewMount 递减指定 (surfaceID, mountSeq) 原生视图的 UI 作用域引用计数；
 // 当父级 DynamicOn 先建新域再清旧域复用同一实例时仅减计数保持存活，仅在引用归零时拆除实例并发送 UnmountUI。
+// 普通切标签卸载不清理 SlotMeta，以保留后台侧聊/预览/浏览器的动态标题与未读圆点。
 func (m *Manager) ReleaseNativeViewMount(surfaceID string, mountSeq uint64, reason string) bool {
 	surfaceID = strings.TrimSpace(surfaceID)
 	if m == nil || m.st == nil || surfaceID == "" || mountSeq == 0 {
@@ -619,7 +629,7 @@ func (m *Manager) ReleaseNativeViewMount(surfaceID string, mountSeq uint64, reas
 		} else {
 			inst.uiRefs = 0
 			removed = inst
-			detachNativeViewLocked(m.st, surfaceID, inst, &m.slotMetaVer)
+			detachNativeViewLocked(m.st, surfaceID, inst, &m.slotMetaVer, false)
 		}
 	}
 	m.mu.Unlock()

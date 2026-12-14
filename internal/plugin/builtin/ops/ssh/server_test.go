@@ -24,6 +24,7 @@ import (
 func allSSHCapabilities() []pluginapi.Capability {
 	return []pluginapi.Capability{
 		pluginapi.CapSSH,
+		pluginapi.CapSessionsRead,
 		pluginapi.CapStoreRead,
 		pluginapi.CapStoreWrite,
 		pluginapi.CapSettingsRead,
@@ -201,7 +202,7 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 		t.Fatalf("unexpected exported contract constants")
 	}
 
-	// 严格核验能力集：仅声明规定的 7 项能力，严禁包含 CapNetFetch。
+	// 严格核验能力集：仅声明规定的 8 项能力（含 CapSessionsRead 用于会话归属隔离），严禁包含 CapNetFetch。
 	wantCaps := make(map[pluginapi.Capability]bool)
 	for _, c := range allSSHCapabilities() {
 		wantCaps[c] = false
@@ -333,15 +334,42 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 		},
 	}
 
+	const (
+		sshAssistantSessID = "sess-ssh-assistant"
+		normalChatSessID   = "sess-normal-chat"
+	)
+
 	srv, _ := NewServer(pluginapi.Identity{})
 	h := plugintest.New(t, srv,
 		plugintest.WithCapabilities(allSSHCapabilities()...),
 		plugintest.WithStore(map[string]any{
-			settingsKVKey: Settings{
+			SettingsKVKey: Settings{
 				DefaultTimeoutSec:      120,
 				AutoPauseMetricsOnBlur: true,
 				TerminalFontSize:       15,
 			},
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			var in struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(req.Payload, &in)
+			sid := strings.TrimSpace(in.SessionID)
+			if sid == "" {
+				sid = strings.TrimSpace(req.SessionID)
+			}
+			switch sid {
+			case sshAssistantSessID:
+				return marshalCapData(t, map[string]any{
+					"session": map[string]any{"id": sid, "owner": AssistantOwnerID},
+				}), nil
+			case normalChatSessID:
+				return marshalCapData(t, map[string]any{
+					"session": map[string]any{"id": sid, "owner": ""},
+				}), nil
+			default:
+				return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeNotFound, "session not found")
+			}
 		}),
 		plugintest.WithCapabilityHandler(pluginapi.CapSSH, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 			mu.Lock()
@@ -395,8 +423,59 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 		t.Fatalf("startup must not invoke CapSSH network/engine actions, got %d calls", callsAtStartup)
 	}
 
-	// 2. 测试 ssh_sessions 工具：返回脱敏活跃会话与主机摘要，绝不含密码。
-	sessOutcome, err := h.CallTool(ToolNameSessions, map[string]any{"group": "prod", "limit": 20})
+	// 1b. 普通聊天会话与空会话严禁执行 ssh_sessions / ssh_run，也不得触发 CapSSH。
+	for _, tc := range []struct {
+		name string
+		sid  string
+	}{
+		{"empty_session", ""},
+		{"normal_chat_session", normalChatSessID},
+	} {
+		outSess, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+			CallID:    "call-deny-sess-" + tc.name,
+			Tool:      ToolNameSessions,
+			SessionID: tc.sid,
+			Input:     json.RawMessage(`{}`),
+		})
+		if err != nil || !outSess.Result.IsError {
+			t.Fatalf("%s: expected ssh_sessions rejected for non-SSH session, err=%v res=%+v", tc.name, err, outSess.Result)
+		}
+		outRun, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+			CallID:    "call-deny-run-" + tc.name,
+			Tool:      ToolNameRun,
+			SessionID: tc.sid,
+			Input:     json.RawMessage(`{"session_id":"conn-prod-1","command":"uptime"}`),
+		})
+		if err != nil || !outRun.Result.IsError {
+			t.Fatalf("%s: expected ssh_run rejected for non-SSH session, err=%v res=%+v", tc.name, err, outRun.Result)
+		}
+		icDenied, err := h.Intercept(pluginapi.HookInterceptRequest{
+			Hook:      pluginapi.InterceptModelContext,
+			Phase:     pluginapi.PhaseBefore,
+			SessionID: tc.sid,
+			Payload:   json.RawMessage(`{"sections":[]}`),
+		})
+		if err != nil {
+			t.Fatalf("%s: InterceptModelContext failed: %v", tc.name, err)
+		}
+		if len(icDenied.Patch) != 0 {
+			t.Fatalf("%s: non-SSH session must receive empty InterceptModelContext patch, got %s", tc.name, string(icDenied.Patch))
+		}
+	}
+	mu.Lock()
+	callsAfterDenied := sshCallCount
+	mu.Unlock()
+	if callsAfterDenied != 0 {
+		t.Fatalf("denied normal/empty session calls must not touch CapSSH, got %d calls", callsAfterDenied)
+	}
+
+	// 2. 测试 ssh_sessions 工具：仅 plume.ssh 专属会话放行，返回脱敏活跃会话与主机摘要，绝不含密码。
+	sessOutcome, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-ssh-sessions-1",
+		Tool:      ToolNameSessions,
+		SessionID: sshAssistantSessID,
+		Input:     json.RawMessage(`{"group":"prod","limit":20}`),
+	})
 	if err != nil {
 		t.Fatalf("CallTool ssh_sessions failed: %v", err)
 	}
@@ -432,9 +511,11 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 	}
 	mu.Unlock()
 
-	runOutcome, err := h.CallTool(ToolNameRun, map[string]any{
-		"session_id": "conn-prod-1",
-		"command":    "systemctl restart nginx",
+	runOutcome, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-ssh-run-1",
+		Tool:      ToolNameRun,
+		SessionID: sshAssistantSessID,
+		Input:     json.RawMessage(`{"session_id":"conn-prod-1","command":"systemctl restart nginx"}`),
 	})
 	if err != nil || runOutcome.Result.IsError {
 		t.Fatalf("ssh_run edited command failed: err=%v res=%+v", err, runOutcome.Result)
@@ -469,10 +550,11 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 	}
 	mu.Unlock()
 
-	deniedOutcome, err := h.CallTool(ToolNameRun, map[string]any{
-		"connection_id": "conn-prod-1",
-		"command":       "rm -rf /tmp/cache",
-		"timeout_sec":   30,
+	deniedOutcome, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-ssh-run-2",
+		Tool:      ToolNameRun,
+		SessionID: sshAssistantSessID,
+		Input:     json.RawMessage(`{"connection_id":"conn-prod-1","command":"rm -rf /tmp/cache","timeout_sec":30}`),
 	})
 	if err != nil {
 		t.Fatalf("ssh_run denied call failed: %v", err)
@@ -505,9 +587,11 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 	}
 	mu.Unlock()
 
-	unkOutcome, err := h.CallTool(ToolNameRun, map[string]any{
-		"session_id": "conn-prod-1",
-		"command":    "deploy.sh",
+	unkOutcome, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-ssh-run-3",
+		Tool:      ToolNameRun,
+		SessionID: sshAssistantSessID,
+		Input:     json.RawMessage(`{"session_id":"conn-prod-1","command":"deploy.sh"}`),
 	})
 	if err != nil {
 		t.Fatalf("ssh_run unknown call failed: %v", err)
@@ -525,11 +609,12 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 		t.Fatalf("unexpected unknown ssh_run output: %+v", unkOut)
 	}
 
-	// 6. 测试 InterceptModelContext：注入运维角色约束与脱敏活跃会话列表，绝不含密码。
+	// 6. 测试 InterceptModelContext：仅 plume.ssh 会话注入运维角色约束与脱敏活跃会话列表，绝不含密码。
 	icResp, err := h.Intercept(pluginapi.HookInterceptRequest{
-		Hook:    pluginapi.InterceptModelContext,
-		Phase:   pluginapi.PhaseBefore,
-		Payload: json.RawMessage(`{"sections":[]}`),
+		Hook:      pluginapi.InterceptModelContext,
+		Phase:     pluginapi.PhaseBefore,
+		SessionID: sshAssistantSessID,
+		Payload:   json.RawMessage(`{"sections":[]}`),
 	})
 	if err != nil {
 		t.Fatalf("InterceptModelContext failed: %v", err)
@@ -558,9 +643,10 @@ func TestStartupNoNetworkAndToolsAndModelContext(t *testing.T) {
 	sessionsReturn = nil
 	mu.Unlock()
 	icEmpty, err := h.Intercept(pluginapi.HookInterceptRequest{
-		Hook:    pluginapi.InterceptModelContext,
-		Phase:   pluginapi.PhaseBefore,
-		Payload: json.RawMessage(`{"sections":[]}`),
+		Hook:      pluginapi.InterceptModelContext,
+		Phase:     pluginapi.PhaseBefore,
+		SessionID: sshAssistantSessID,
+		Payload:   json.RawMessage(`{"sections":[]}`),
 	})
 	if err != nil {
 		t.Fatalf("InterceptModelContext (empty) failed: %v", err)
@@ -639,7 +725,7 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("TriggerUIAction save settings: %v", err)
 	}
-	rawStored, found := h.StoreValue(settingsKVKey)
+	rawStored, found := h.StoreValue(SettingsKVKey)
 	if !found {
 		t.Fatal("expected settings persisted in plugin KV store")
 	}
@@ -692,7 +778,7 @@ func TestNativeSettingsPersistenceAndLocaleSwitch(t *testing.T) {
 	if err := h.TriggerUIAction(makeUIActionReq(t, docCur, pubCur.Revision, actionResetSettings, nil)); err != nil {
 		t.Fatalf("TriggerUIAction reset settings: %v", err)
 	}
-	rawReset, ok := h.StoreValue(settingsKVKey)
+	rawReset, ok := h.StoreValue(SettingsKVKey)
 	if !ok {
 		t.Fatal("expected reset settings in KV")
 	}

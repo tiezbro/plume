@@ -105,6 +105,8 @@ export interface WorktreeStatusResponse {
   currentBranch?: string;
   branchExists?: boolean;
   baseExists?: boolean;
+  running?: boolean;
+  archived?: boolean;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -112,6 +114,7 @@ export interface WorktreeStatusResponse {
 export interface WorktreeManagedItem {
   sessionId: string;
   projectId?: string;
+  projectName?: string;
   hasActiveWorktree?: boolean;
   branch?: string;
   base?: string;
@@ -246,10 +249,17 @@ export interface ScheduledTaskListRequest {
   scope?: typeof WAKEUP_SCOPE_TASKS;
 }
 
+export interface ScheduledTaskSessionStatus {
+  exists: boolean;
+  running?: boolean;
+  waitingApproval?: boolean;
+}
+
 export interface ScheduledTaskListResponse {
   tasks: ScheduledTask[];
   unseenFailureCount: number;
   serverNowUnixMs: number;
+  sessionStatuses?: Record<string, ScheduledTaskSessionStatus>;
 }
 
 export interface ScheduledTaskSaveRequest {

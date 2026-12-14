@@ -83,8 +83,16 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 			})
 			ui.DynamicOn(ctrl.assistantOpenSig.Get, func(rightOpen bool) {
 				action.Button(action.ButtonSpec{
-					Key:     "ssh-assistant-toggle-btn",
-					Label:   locales.SshTermAssistant,
+					Key: "ssh-assistant-toggle-btn",
+					Label: func() string {
+						base := liveMessages(c).SshTermAssistant()
+						if !rightOpen {
+							if n := len(ctrl.ws.ApprovalsSnapshot()); n > 0 {
+								return fmt.Sprintf("%s (%d)", base, n)
+							}
+						}
+						return base
+					},
 					Icon:    icons.Bot,
 					Tone:    toggleTone(rightOpen),
 					Size:    action.SizeSM,
@@ -163,6 +171,9 @@ func buildCenterTerminalPane(ctrl *pageCtrl) {
 					ui.Text(func() string {
 						_ = ctrl.ws.sessionsRev.Get()
 						if ss, ok := ctrl.ws.FindSession(connID); ok {
+							if code, hasCode := ctrl.ws.DisconnectedExitCode(connID); hasCode {
+								return fmt.Sprintf("%s@%s %s (code %d)", ss.User, ss.Addr, liveMessages(c).SshHostDisconnect(), code)
+							}
 							return fmt.Sprintf("%s@%s %s", ss.User, ss.Addr, liveMessages(c).SshHostDisconnect())
 						}
 						return liveMessages(c).SshHostDisconnect()

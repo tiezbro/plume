@@ -98,6 +98,37 @@ func isHostKeyMismatchError(msg string) bool {
 		strings.Contains(msg, "公钥")
 }
 
+// TerminalPaletteColors 描述按当前主题色板与连续 DarkMix 派生的 16 色原生终端配色。
+type TerminalPaletteColors struct {
+	Background s.Color
+	Foreground s.Color
+	Cursor     s.Color
+	CursorText s.Color
+	Selection  s.Color
+	Palette    [16]s.Color
+}
+
+// BuildTerminalPaletteColors 按 theme.Reader() 与连续 DarkMix 派生 16 色终端配色，供宿主壳层零重建同步终端色板。
+func BuildTerminalPaletteColors(r ui.Reader[theme.Palette]) TerminalPaletteColors {
+	p := r.Peek()
+	mix := quantizedDarkMix(p.DarkMix)
+	cyan := theme.AccentBlue.MixOklab(theme.AccentEmerald, 0.50)
+	bright := func(c s.Color) s.Color { return c.MixOklab(p.Ink, theme.Lerp(0.14, 0.22, mix)) }
+	return TerminalPaletteColors{
+		Background: p.Shell,
+		Foreground: p.Ink,
+		Cursor:     p.Ink,
+		CursorText: p.Shell,
+		Selection:  p.Ink.Alpha(theme.Lerp(0.12, 0.16, mix)),
+		Palette: [16]s.Color{
+			p.Shell.MixOklab(p.Ink, 0.22), p.Danger, p.Ok, p.Warning,
+			theme.AccentBlue, theme.AccentViolet, cyan, p.InkMuted,
+			p.InkFaint, bright(p.Danger), bright(p.Ok), bright(p.Warning),
+			bright(theme.AccentBlue), bright(theme.AccentViolet), bright(cyan), p.Ink,
+		},
+	}
+}
+
 func themeInk(r ui.Reader[theme.Palette]) func() s.Color {
 	return theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 }

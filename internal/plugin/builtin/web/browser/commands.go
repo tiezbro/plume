@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
@@ -36,6 +37,39 @@ func (p *browserPlugin) handleNewTabCommand(
 	host *pluginsdk.Host,
 ) (pluginapi.CommandExecResponse, error) {
 	return p.runBrowserCommand(ctx, req, host, true)
+}
+
+func (p *browserPlugin) handleDevToolsCommand(
+	ctx context.Context,
+	req pluginapi.CommandExecRequest,
+	host *pluginsdk.Host,
+) (pluginapi.CommandExecResponse, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.CommandExecResponse{}, err
+	}
+	targetHost := p.resolveHost(host)
+	txt := textsForLocale(p.currentLocale(targetHost))
+	_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceOpenDevTools, map[string]any{
+		"sessionId": strings.TrimSpace(req.SessionID),
+	})
+	return pluginapi.CommandExecResponse{Handled: true, Output: txt.msgDevToolsToggled}, nil
+}
+
+func (p *browserPlugin) handleSettingsCommand(
+	ctx context.Context,
+	_ pluginapi.CommandExecRequest,
+	host *pluginsdk.Host,
+) (pluginapi.CommandExecResponse, error) {
+	if err := p.waitReady(ctx); err != nil {
+		return pluginapi.CommandExecResponse{}, err
+	}
+	targetHost := p.resolveHost(host)
+	txt := textsForLocale(p.currentLocale(targetHost))
+	p.refreshSettingsCache(ctx, targetHost, false)
+	_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceOpenSettings, map[string]any{
+		"section": "browser",
+	})
+	return pluginapi.CommandExecResponse{Handled: true, Output: txt.msgSettingsOpened}, nil
 }
 
 func (p *browserPlugin) runBrowserCommand(
@@ -77,21 +111,13 @@ func (p *browserPlugin) runBrowserCommand(
 	}
 
 	if newTab {
-		tabsResp, err := targetHost.WebBrowser().WithSession(sid).Tabs(ctx, pluginapi.WebBrowserTabsRequest{
-			SessionID: sid,
-			Op:        "new",
-			FromAgent: false,
+		_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceUpdated, map[string]any{
+			"sessionId":        sid,
+			"revealPanel":      true,
+			"startNewBlankTab": true,
+			"refresh":          true,
 		})
-		if err != nil {
-			return pluginapi.CommandExecResponse{}, err
-		}
-		activeID := ""
-		if tabsResp.ActiveTab != nil {
-			activeID = tabsResp.ActiveTab.ID
-		}
-		p.recordSessionTabsAndPublish(ctx, targetHost, sid, tabsResp.Tabs, activeID, true)
-		data, _ := json.Marshal(map[string]any{"tabId": activeID, "count": len(tabsResp.Tabs)})
-		return pluginapi.CommandExecResponse{Handled: true, Output: txt.msgNewTabOpened, Data: data}, nil
+		return pluginapi.CommandExecResponse{Handled: true, Output: txt.msgNewTabOpened}, nil
 	}
 
 	_ = p.publishPanelEvent(ctx, targetHost, eventSurfaceUpdated, map[string]any{
@@ -370,6 +396,7 @@ func (p *browserPlugin) recordSessionTabsAndPublish(
 	st.lastTabs = append([]pluginapi.BrowserTabView(nil), tabs...)
 	p.mu.Unlock()
 
+	p.syncPanelTitle(ctx, host, resolveActiveTabTitle(tabs, activeTabID))
 	_ = p.syncSessionStartPaneItem(ctx, host, sessionID, tabs)
 	_ = p.publishPanelEvent(ctx, host, eventSurfaceUpdated, map[string]any{
 		"sessionId":   sessionID,
@@ -378,6 +405,72 @@ func (p *browserPlugin) recordSessionTabsAndPublish(
 		"revealPanel": revealPanel,
 		"refresh":     true,
 	})
+}
+
+func resolveActiveTabTitle(tabs []pluginapi.BrowserTabView, activeTabID string) string {
+	if len(tabs) == 0 {
+		return ""
+	}
+	if id := strings.TrimSpace(activeTabID); id != "" {
+		for _, t := range tabs {
+			if t.ID == id {
+				return firstNonEmpty(t.Title, t.URL)
+			}
+		}
+	}
+	for _, t := range tabs {
+		if t.ActiveForUser {
+			return firstNonEmpty(t.Title, t.URL)
+		}
+	}
+	return firstNonEmpty(tabs[0].Title, tabs[0].URL)
+}
+
+const panelTitleSyncTimeout = 2 * time.Second
+
+func (p *browserPlugin) runPanelTitleLoop(ctx context.Context, host *pluginsdk.Host) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case clean := <-p.titleCh:
+			targetHost := p.resolveHost(host)
+			if targetHost == nil {
+				continue
+			}
+			// HostActionSetTitle 经宿主 RT.CallUI 同步回切主线程；在 OnStarted 托管协程中串行派发，避免阻塞 link.open/ui.rpc 重入死锁。
+			callCtx, cancel := context.WithTimeout(ctx, panelTitleSyncTimeout)
+			_ = targetHost.HostAction(callCtx, uischema.HostAction{
+				Kind:    uischema.HostActionSetTitle,
+				Target:  PanelSlotID,
+				Payload: map[string]any{"title": clean},
+			})
+			cancel()
+		}
+	}
+}
+
+func (p *browserPlugin) syncPanelTitle(_ context.Context, host *pluginsdk.Host, title string) {
+	if p.resolveHost(host) == nil || p.titleCh == nil {
+		return
+	}
+	clean := sanitizeSingleLine(title, uischema.MaxLabelRunes)
+	p.mu.Lock()
+	if len(p.mountedPanels) == 0 || (p.hasPanelTitle && p.lastPanelTitle == clean) {
+		p.mu.Unlock()
+		return
+	}
+	p.hasPanelTitle = true
+	p.lastPanelTitle = clean
+	select {
+	case <-p.titleCh:
+	default:
+	}
+	select {
+	case p.titleCh <- clean:
+	default:
+	}
+	p.mu.Unlock()
 }
 
 func (p *browserPlugin) handleUIAction(

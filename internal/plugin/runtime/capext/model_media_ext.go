@@ -122,15 +122,67 @@ func (g *extGateway) handleModelImage(ctx context.Context, req capgate.Request) 
 	if err := DecodePayload(req.Payload, &in); err != nil {
 		return nil, err
 	}
-	in.Prompt, in.Model, in.Size = strings.TrimSpace(in.Prompt), strings.TrimSpace(in.Model), strings.TrimSpace(in.Size)
+	in.Prompt = strings.TrimSpace(in.Prompt)
+	in.Model = strings.TrimSpace(in.Model)
+	in.AspectRatio = strings.TrimSpace(in.AspectRatio)
+	in.Size = strings.TrimSpace(in.Size)
+	in.Quality = strings.TrimSpace(in.Quality)
+	in.Background = strings.TrimSpace(in.Background)
 	if in.Prompt == "" || len(in.Prompt) > extMaxPromptBytes {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "model.image requires valid prompt")
+	}
+	if in.Count < 0 {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "model.image count must be non-negative")
+	}
+	if in.Count > 4 {
+		in.Count = 4
 	}
 	sid := g.boundSessionID(req, in.SessionID)
 	if sid != "" && !IsSafeID(sid) {
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid model.image sessionId")
 	}
 	in.SessionID = sid
+	if len(in.ReferenceMediaRefs) > 10 {
+		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, "model.image accepts at most 10 reference media refs")
+	}
+	if len(in.ReferenceMediaRefs) > 0 {
+		cleanedRefs := make([]string, 0, len(in.ReferenceMediaRefs))
+		for _, rawRef := range in.ReferenceMediaRefs {
+			ref := strings.TrimSpace(rawRef)
+			if ref == "" {
+				continue
+			}
+			if _, _, err := ValidateAuthorizedMediaRef(sid, ref); err != nil {
+				return nil, err
+			}
+			cleanedRefs = append(cleanedRefs, ref)
+		}
+		in.ReferenceMediaRefs = cleanedRefs
+	}
+	if tc, ok := g.r.LookupCall(req.CallID); ok && tc.OnOutput != nil {
+		startedAtMs := time.Now().UnixMilli()
+		in.OnRetry = func(attempt int, delayMs int64, reason string) {
+			line, mErr := json.Marshal(map[string]any{
+				"stage":       "retrying",
+				"model":       in.Model,
+				"modelName":   in.Model,
+				"aspectRatio": in.AspectRatio,
+				"quality":     in.Quality,
+				"count":       max(1, in.Count),
+				"edit":        len(in.ReferenceMediaRefs) > 0,
+				"startedAt":   startedAtMs,
+				"prompt":      in.Prompt,
+				"retry": map[string]any{
+					"attempt": attempt,
+					"delayMs": delayMs,
+					"reason":  strings.TrimSpace(reason),
+				},
+			})
+			if mErr == nil {
+				tc.OnOutput(string(line) + "\n")
+			}
+		}
+	}
 	resp, err := g.deps.ModelOps.GenerateImage(ctx, in)
 	if err != nil {
 		return nil, MapErr(ctx, err)
@@ -148,6 +200,7 @@ func normalizeModelImageResponse(resp ModelImageResponse, sessionID string) (jso
 			}
 			img.Ref = ref
 			img.MIME = strings.TrimSpace(img.MIME)
+			img.RevisedPrompt = strings.TrimSpace(img.RevisedPrompt)
 			img.Caption = strings.TrimSpace(img.Caption)
 			items = append(items, img)
 		}
@@ -157,7 +210,14 @@ func normalizeModelImageResponse(resp ModelImageResponse, sessionID string) (jso
 			MIME: strings.TrimSpace(resp.MIME),
 		})
 	}
-	return MarshalJSON(map[string]any{"images": items})
+	out := map[string]any{"images": items}
+	if m := strings.TrimSpace(resp.Model); m != "" {
+		out["model"] = m
+	}
+	if p := strings.TrimSpace(resp.Protocol); p != "" {
+		out["protocol"] = p
+	}
+	return MarshalJSON(out)
 }
 
 func ensureSessionMediaRef(rawRef, sessionID string) string {
@@ -560,4 +620,25 @@ func (g *extGateway) handleSystemTrash(ctx context.Context, req capgate.Request)
 		return nil, err
 	}
 	return marshalResult(ctx, map[string]any{"trashed": true, "path": abs}, "{}", g.deps.TrashFn(ctx, abs))
+}
+
+// ResolveAuthorizedAttachMediaPaths 对草稿附加的 media:// 引用批量执行跨会话授权校验并解析为本地路径列表。
+func ResolveAuthorizedAttachMediaPaths(sessionID string, rawRefs []string, resolve func(string) (string, string, error)) []string {
+	refs := make([]string, 0, len(rawRefs))
+	for _, item := range rawRefs {
+		if t := strings.TrimSpace(item); t != "" {
+			refs = append(refs, t)
+		}
+	}
+	validated, err := ValidateAttachMediaRefs(strings.TrimSpace(sessionID), refs, 0)
+	if len(refs) == 0 || err != nil || resolve == nil {
+		return nil
+	}
+	paths := make([]string, 0, len(validated))
+	for _, ref := range validated {
+		if absPath, _, resolveErr := resolve(ref); resolveErr == nil && absPath != "" {
+			paths = append(paths, absPath)
+		}
+	}
+	return paths
 }

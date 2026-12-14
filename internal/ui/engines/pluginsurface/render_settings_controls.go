@@ -228,9 +228,8 @@ func (st *State) renderSettingsSegmentedSelectReactive(
 	fieldKey := draftFieldKey{id: initNode.ID, kind: uischema.NodeSelect}
 	commitField := st.fieldChangeCommitter(ms, fieldKey, nodeFn)
 
-	ui.Row().Key(key+"-sel-row-"+initNode.ID).Style(
-		s.Width(s.Fill), s.Padding(13, theme.Space16), s.Align(s.Center), s.Justify(s.SpaceBetween),
-		s.GapX(theme.Space12), s.GapY(theme.Space8), s.Wrap(true),
+	ui.Column().Key(key+"-sel-row-"+initNode.ID).Style(
+		s.Width(s.Fill), s.Padding(13, theme.Space16), s.Gap(theme.Space8),
 		s.Dynamic(func() s.Attr {
 			if disabledFn() {
 				return s.Opacity(0.50)
@@ -238,28 +237,37 @@ func (st *State) renderSettingsSegmentedSelectReactive(
 			return s.Of()
 		}),
 	).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space2)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true)).Children(func() {
 				ui.Text(func() string { return nodeFn().Label }).Style(
 					s.FontSize(theme.FontControl), s.FontWeight(theme.WeightMedium), s.TextColor(theme.ColorOf(r, colorInk)),
 				)
 				ui.Show(func() bool { return nodeFn().Required }, func() {
 					ui.Text("*").Style(s.FontSize(theme.FontControl), s.TextColor(theme.ColorOf(r, colorDanger)))
 				})
+				ui.Show(func() bool { return findIdx(valSig.Get()) >= 0 }, func() {
+					display.Badge(display.BadgeSpec{
+						Key: stableKey + "-seg-cur-" + initNode.ID,
+						Text: func() string {
+							if i := findIdx(valSig.Get()); i >= 0 {
+								return opts[i].Label
+							}
+							return ""
+						},
+						Tone:     display.BadgeNeutral,
+						FontSize: theme.FontMicro,
+					})
+				})
 			})
-			ui.Text(func() string {
-				if tip := strings.TrimSpace(nodeFn().Tooltip); tip != "" {
-					return tip
-				}
-				if i := findIdx(valSig.Get()); i >= 0 {
-					return opts[i].Label
-				}
-				return ""
-			}).Style(s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(r, colorInkMuted)))
+			ui.Show(func() bool { return strings.TrimSpace(nodeFn().Tooltip) != "" }, func() {
+				ui.Text(func() string { return strings.TrimSpace(nodeFn().Tooltip) }).Style(
+					s.FontSize(theme.FontCaption), s.LineHeight(1.4), s.TextColor(theme.ColorOf(r, colorInkMuted)),
+				)
+			})
 			renderInlineFieldError(errSig)
 		})
 
-		form.Segmented(stableKey+"-seg-"+initNode.ID, segSig, labels, false, func(next int) {
+		seg := form.Segmented(stableKey+"-seg-"+initNode.ID, segSig, labels, false, func(next int) {
 			if ui.Untrack(disabledFn) || ms.draft == nil || next < 0 || next >= len(opts) {
 				if prev := findIdx(valSig.Peek()); segSig.Peek() != prev {
 					segSig.Set(prev)
@@ -269,6 +277,7 @@ func (st *State) renderSettingsSegmentedSelectReactive(
 			valSig.Set(opts[next].ID)
 			commitField()
 		})
+		seg.Style(s.Width(s.Fill), s.Justify(s.SpaceBetween))
 	})
 }
 

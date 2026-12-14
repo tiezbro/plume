@@ -48,6 +48,9 @@ func BuildCard(v pluginsurface.View, deps Deps) {
 				if next.sessionDeleted && ctrl.lbOpenSig.Peek() {
 					ctrl.closeLightbox()
 				}
+				if !flash && next.phase() == cardPhaseCompleted && consumePendingCardLocate(next, c.Now()) {
+					flash = true
+				}
 			}
 			if flash {
 				ctrl.triggerFlash(c.Now())
@@ -56,6 +59,13 @@ func BuildCard(v pluginsurface.View, deps Deps) {
 		if unsub != nil {
 			ui.OnCleanup(unsub)
 		}
+	}
+	if c != nil && initState.phase() == cardPhaseCompleted {
+		c.Post(func() {
+			if !ctrl.disposed && consumePendingCardLocate(*ctrl.stateSig.Peek(), c.Now()) {
+				ctrl.triggerFlash(c.Now())
+			}
+		})
 	}
 
 	ui.Column().Key(ctrl.cardKey).Style(
@@ -325,12 +335,17 @@ func (ctrl *cardController) buildCompletedShot(idx int, shot cardShot, fallbackR
 	ratio := cardShotAspectRatio(shot, fallbackRatio)
 	targetW, targetH := cardCanvasDims(ratio, maxW)
 
+	type shotBitmapState struct {
+		bmp     *ui.Bitmap
+		loading bool
+	}
 	timedOutSig := ui.NewSignal(false)
-	bmpMemo := ui.NewMemo(func() *ui.Bitmap {
+	bmpMemo := ui.NewMemo(func() shotBitmapState {
 		if !shot.ValidMedia || ctrl.deps.Bitmap == nil {
-			return nil
+			return shotBitmapState{}
 		}
-		return ctrl.deps.Bitmap(shot.MediaRef, 800)
+		bmp, loading := ctrl.deps.Bitmap(shot.MediaRef, 800)
+		return shotBitmapState{bmp: bmp, loading: loading}
 	})
 	var cancelTimeout func()
 	stopTimeout := func() {
@@ -339,20 +354,20 @@ func (ctrl *cardController) buildCompletedShot(idx int, shot cardShot, fallbackR
 			cancelTimeout = nil
 		}
 	}
-	if shot.ValidMedia && ctrl.deps.Bitmap != nil && ui.Untrack(bmpMemo.Get) == nil {
-		// 位图未命中时由宿主异步解码并通知重绘；若远端/磁盘缺失导致超时未返回，则收敛至显式加载失败态。
+	if initBmp := ui.Untrack(bmpMemo.Get); shot.ValidMedia && ctrl.deps.Bitmap != nil && initBmp.bmp == nil && initBmp.loading {
+		// 位图仍在异步解码时启动兜底超时；若宿主明确回报 loading=false 且位图为空，立即收敛至失败态而不空转 8 秒。
 		cancelTimeout = c.After(cardBitmapLoadTimeout, func() {
 			cancelTimeout = nil
 			if ctrl.disposed {
 				return
 			}
-			if bmpMemo.Peek() == nil {
+			if bmpMemo.Peek().bmp == nil {
 				timedOutSig.Set(true)
 			}
 		})
 	}
-	ui.Watch(bmpMemo.Get, func(bmp, _ *ui.Bitmap) {
-		if bmp != nil {
+	ui.Watch(bmpMemo.Get, func(cur, _ shotBitmapState) {
+		if cur.bmp != nil || !cur.loading {
 			stopTimeout()
 		}
 	})
@@ -362,10 +377,11 @@ func (ctrl *cardController) buildCompletedShot(idx int, shot cardShot, fallbackR
 		if !shot.ValidMedia || ctrl.deps.Bitmap == nil {
 			return 2 // failed
 		}
-		if bmpMemo.Get() != nil {
+		cur := bmpMemo.Get()
+		if cur.bmp != nil {
 			return 1 // loaded
 		}
-		if timedOutSig.Get() {
+		if !cur.loading || timedOutSig.Get() {
 			return 2 // failed
 		}
 		return 0 // loading
@@ -448,7 +464,7 @@ func (ctrl *cardController) buildCompletedShot(idx int, shot cardShot, fallbackR
 				return
 			}
 
-			bmp := bmpMemo.Peek()
+			bmp := bmpMemo.Peek().bmp
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
 				Key:   "imggen-open-" + shot.ID,
 				Label: func() string { return cardLiveMessages(c).ImgGenMenuView() },

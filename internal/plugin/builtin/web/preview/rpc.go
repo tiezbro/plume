@@ -118,6 +118,7 @@ func (p *previewPlugin) rpcState(
 
 	cli := host.WebPreview().WithSession(sid)
 	artifacts := make([]pluginapi.PreviewArtifactView, 0)
+	readOnly := false
 
 	if sid != "" || req.ResourceID == "" {
 		listResp, err := cli.List(ctx, pluginapi.WebPreviewListRequest{
@@ -128,6 +129,7 @@ func (p *previewPlugin) rpcState(
 		if err != nil {
 			return pluginapi.WebSurfaceStateResponse{}, err
 		}
+		readOnly = listResp.ReadOnly
 		artifacts = append(artifacts, listResp.Items...)
 	}
 
@@ -139,6 +141,9 @@ func (p *previewPlugin) rpcState(
 				return pluginapi.WebSurfaceStateResponse{}, err
 			}
 		} else {
+			if art.ReadOnly {
+				readOnly = true
+			}
 			artifacts = append(artifacts, art)
 		}
 	}
@@ -149,27 +154,68 @@ func (p *previewPlugin) rpcState(
 
 	activeID := selectActiveArtifactID(reqRes, surf.ResourceID, panelSnap, artifacts)
 
+	var (
+		tweakOpen       bool
+		tweakDirty      bool
+		shouldSyncTitle bool
+		panelTitle      string
+	)
 	p.mu.Lock()
 	curSeq := p.surfaces[surfID].MountSeq
 	if curSeq == 0 {
 		curSeq = req.MountSeq
 	}
-	tweakOpen := p.tweakOpen[activeID]
+	isPanelSurf := p.surfaces[surfID].IsPanel || surfID == PanelSlotID
+	tweakOpen = p.tweakOpen[activeID]
+	tweakDirty = p.tweakDirty[activeID]
 	for i := range artifacts {
-		if vals := p.tweakValues[artifacts[i].SnapshotID]; len(vals) > 0 && artifacts[i].Tweak != nil {
+		snapID := artifacts[i].SnapshotID
+		if panelSnap != "" && snapID == panelSnap {
+			artifacts[i].InPanel = true
+		} else if artifacts[i].InPanel && sid != "" {
+			p.panelActive[sid] = snapID
+		}
+		if p.tweakDirty[snapID] {
+			artifacts[i].TweakDirty = true
+		}
+		if readOnly {
+			artifacts[i].ReadOnly = true
+		} else if artifacts[i].ReadOnly {
+			readOnly = true
+		}
+		if vals := p.tweakValues[snapID]; len(vals) > 0 && artifacts[i].Tweak != nil {
 			artifacts[i].Tweak = overlayTweakSchemaValues(artifacts[i].Tweak, vals)
 		}
+		if snapID == activeID {
+			if artifacts[i].TweakDirty {
+				tweakDirty = true
+			}
+			if isPanelSurf {
+				shouldSyncTitle = true
+				panelTitle = firstNonEmpty(artifacts[i].Title, artifacts[i].SnapshotID)
+			}
+		}
+	}
+	if isPanelSurf && activeID == "" {
+		shouldSyncTitle = true
+		panelTitle = ""
 	}
 	p.mu.Unlock()
 
+	if shouldSyncTitle {
+		p.syncPanelTitle(ctx, host, panelTitle)
+	}
+
 	return pluginapi.WebSurfaceStateResponse{
-		Mode:      "preview",
-		MountSeq:  curSeq,
-		ActiveID:  activeID,
-		Artifacts: artifacts,
-		Tabs:      []pluginapi.BrowserTabView{},
-		Approvals: []pluginapi.WebSurfaceApprovalView{},
-		TweakOpen: tweakOpen,
+		Mode:       "preview",
+		MountSeq:   curSeq,
+		ActiveID:   activeID,
+		Artifacts:  artifacts,
+		Tabs:       []pluginapi.BrowserTabView{},
+		Approvals:  []pluginapi.WebSurfaceApprovalView{},
+		TweakOpen:  tweakOpen,
+		TweakDirty: tweakDirty,
+		ReadOnly:   readOnly,
 	}, nil
 }
 
@@ -332,12 +378,25 @@ func (p *previewPlugin) rpcTweaks(
 	}
 	p.mu.Unlock()
 
-	var mergedState json.RawMessage
-	if req.Send && len(merged) > 0 {
+	var (
+		mergedState json.RawMessage
+		sendText    string
+	)
+	if req.Send {
+		artForMsg := pluginapi.PreviewArtifactView{SnapshotID: snapID}
 		if existing, getErr := cli.Get(ctx, pluginapi.WebPreviewGetRequest{SnapshotID: snapID}); getErr == nil {
-			if raw, mErr := mergeTweakValuesIntoState(existing.State, merged); mErr == nil {
-				mergedState = raw
+			if existing.ReadOnly {
+				return pluginapi.WebSurfaceActionResponse{}, pluginapi.NewError(pluginapi.CodePermissionDenied, "session is read-only")
 			}
+			artForMsg = existing
+			if len(merged) > 0 {
+				if raw, mErr := mergeTweakValuesIntoState(existing.State, merged); mErr == nil {
+					mergedState = raw
+				}
+			}
+		}
+		if len(merged) > 0 {
+			sendText = buildTweakDraftText(txt, artForMsg, merged)
 		}
 	}
 
@@ -346,6 +405,7 @@ func (p *previewPlugin) rpcTweaks(
 		Values:     merged,
 		State:      mergedState,
 		MarkDirty:  false,
+		SendText:   sendText,
 	})
 	if err != nil {
 		return pluginapi.WebSurfaceActionResponse{}, err
@@ -363,7 +423,6 @@ func (p *previewPlugin) rpcTweaks(
 		p.mu.Lock()
 		p.tweakDirty[snapID] = false
 		p.mu.Unlock()
-		resp.DraftText = buildTweakDraftText(txt, art, merged)
 		resp.Message = txt.msgTweaksSent
 	}
 

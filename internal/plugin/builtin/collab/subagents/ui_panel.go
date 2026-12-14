@@ -72,6 +72,31 @@ func (s *subagentsService) handleUIMount(ctx context.Context, req pluginapi.UIMo
 		s.publishStartPaneItems(ctx, targetHost, strings.TrimSpace(req.SessionID))
 		return nil
 
+	case req.Kind == pluginapi.UISlotEnvironmentSection || req.SlotID == EnvSectionSlotID:
+		sid := strings.TrimSpace(req.SessionID)
+		if sid == "" {
+			if parsed, ok := parseSessionSurface(req.SurfaceID, EnvSectionSlotID); ok {
+				sid = parsed
+			}
+		}
+		if sid != "" {
+			s.mu.Lock()
+			s.mountedEnv[sid] = true
+			s.mu.Unlock()
+		}
+		return s.publishEnvironmentSection(ctx, targetHost, sid)
+
+	case req.Kind == pluginapi.UISlotAgentDelivery || req.SlotID == DeliverySlotID:
+		deliv := parseMountedDelivery(req)
+		s.mu.Lock()
+		if prev, ok := s.mountedDeliveries[req.SurfaceID]; ok && req.MountSeq > 0 && prev.MountSeq > req.MountSeq {
+			s.mu.Unlock()
+			return nil
+		}
+		s.mountedDeliveries[req.SurfaceID] = deliv
+		s.mu.Unlock()
+		return s.publishDeliverySurface(ctx, targetHost, deliv)
+
 	default:
 		return nil
 	}
@@ -91,6 +116,13 @@ func (s *subagentsService) handleUIUnmount(_ context.Context, body pluginapi.UIU
 	}
 	if prev, ok := s.mountedSettings[sid]; ok && (body.MountSeq == 0 || body.MountSeq >= prev.MountSeq) {
 		delete(s.mountedSettings, sid)
+	}
+	if prev, ok := s.mountedDeliveries[sid]; ok && (body.MountSeq == 0 || body.MountSeq >= prev.MountSeq) {
+		delete(s.mountedDeliveries, sid)
+	}
+	delete(s.envBindings, sid)
+	if parsedSID, ok := parseSessionSurface(sid, EnvSectionSlotID); ok {
+		delete(s.mountedEnv, parsedSID)
 	}
 	s.mu.Unlock()
 	return nil
@@ -399,6 +431,14 @@ func (s *subagentsService) handleUIAction(ctx context.Context, req pluginapi.UIA
 
 	actionID := strings.TrimSpace(req.ActionID)
 	parentID := strings.TrimSpace(req.SessionID)
+	gesture := ""
+	if ev, err := pluginsdk.DecodeUIActionEvent(req); err == nil {
+		actionID = firstNonEmpty(actionID, ev.ActionID)
+		gesture = strings.TrimSpace(ev.GestureToken)
+	}
+	if handled, err := s.handleEnvAction(ctx, targetHost, req, actionID, gesture); handled {
+		return err
+	}
 	switch {
 	case strings.HasPrefix(actionID, "stop_task:"):
 		taskID := strings.TrimPrefix(actionID, "stop_task:")
@@ -450,6 +490,7 @@ func (s *subagentsService) refreshSessionSurfaces(ctx context.Context, host *plu
 	s.refreshPanelsForParent(ctx, host, parentSessionID)
 	s.publishStartPaneItems(ctx, host, parentSessionID)
 	s.refreshToolCardsForParent(ctx, host, parentSessionID)
+	s.refreshEnvironmentSections(ctx, host, parentSessionID)
 }
 
 func (s *subagentsService) refreshAllPanels(ctx context.Context, host *pluginsdk.Host) {

@@ -180,13 +180,15 @@ type composerStatePayload struct {
 }
 
 type cardActionMeta struct {
-	ProposalID     string `json:"proposalId,omitempty"`
-	OfferID        string `json:"offerId,omitempty"`
-	SessionID      string `json:"sessionId,omitempty"`
-	UseWorktree    *bool  `json:"useWorktree,omitempty"`
-	Model          string `json:"model,omitempty"`
-	ThinkingEffort string `json:"thinkingEffort,omitempty"`
+	ProposalID     string  `json:"proposalId,omitempty"`
+	OfferID        string  `json:"offerId,omitempty"`
+	SessionID      string  `json:"sessionId,omitempty"`
+	UseWorktree    *bool   `json:"useWorktree,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	ThinkingEffort *string `json:"thinkingEffort,omitempty"`
 }
+
+func strPtr(v string) *string { return &v }
 
 type openSessionArgs struct {
 	SessionID       string `json:"sessionId,omitempty"`
@@ -245,13 +247,14 @@ func normalizeEffort(raw string) string {
 
 func resolveEffectiveProposalStatus(det spawnToolDetails, viewSessionID string, now time.Time) string {
 	st := normalizeProposalStatus(det.Status)
-	if st == statusStarted || strings.TrimSpace(det.StartedSessionID) != "" {
-		return statusStarted
-	}
 	curSID := strings.TrimSpace(viewSessionID)
 	originSID := strings.TrimSpace(det.OriginSessionID)
+	// 继承态（fork 自源会话的历史提案）优先级严格高于 started，防止在子会话误把原会话卡片标为本会话已开启。
 	if st == statusInherited || (originSID != "" && curSID != "" && originSID != curSID) {
 		return statusInherited
+	}
+	if st == statusStarted || strings.TrimSpace(det.StartedSessionID) != "" {
+		return statusStarted
 	}
 	switch st {
 	case statusOfferAccepted, statusOfferDeclined, statusWithdrawn, statusDismissed, statusExpired:

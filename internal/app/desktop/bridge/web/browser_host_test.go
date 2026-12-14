@@ -438,3 +438,116 @@ func TestBrowserAgentModeOrderingAndSizedPopupGuard(t *testing.T) {
 		}
 	}
 }
+
+type fakeChromeSyncReader struct {
+	mu      sync.Mutex
+	err     error
+	cookies []SyncCookie
+	reads   int
+}
+
+func (r *fakeChromeSyncReader) CheckAccess(_ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+func (r *fakeChromeSyncReader) ReadCookies(_ context.Context, _ string) ([]SyncCookie, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reads++
+	if r.err != nil {
+		return nil, r.err
+	}
+	return append([]SyncCookie(nil), r.cookies...), nil
+}
+
+func TestBrowserUserNavigateNonBlockingAndChromeSyncRecovery(t *testing.T) {
+	drv := newFakePageDriver()
+	reader := &fakeChromeSyncReader{
+		cookies: []SyncCookie{{Domain: ".example.com", Path: "/", Name: "sid", Value: "secret-val"}},
+	}
+	dataDir := t.TempDir()
+	// 1. 损坏的清理索引必须暴露错误并将同步置为 Paused，不再静默吞错。
+	corruptDir := filepath.Join(dataDir, "plugins-data", "plume.browser")
+	if err := os.MkdirAll(corruptDir, 0o755); err != nil {
+		t.Fatalf("mkdir corruptDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptDir, "chrome-cleanup.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatalf("write corrupt cleanup index: %v", err)
+	}
+	svcCorrupt := NewService(ServiceOptions{DataDir: dataDir, PageDriver: drv, ChromeCookieReader: reader})
+	if svcCorrupt.CleanupIndexError() == nil {
+		t.Fatal("expected CleanupIndexError non-nil for corrupted chrome-cleanup.json")
+	}
+	if !svcCorrupt.ChromeSyncer().Status().Paused {
+		t.Fatalf("expected Paused=true on corrupted cleanup index, got %+v", svcCorrupt.ChromeSyncer().Status())
+	}
+	if svcCorrupt.ConsumeCleanupIndexError() == nil || svcCorrupt.ConsumeCleanupIndexError() != nil {
+		t.Fatal("ConsumeCleanupIndexError must return error exactly once")
+	}
+	svcCorrupt.Close()
+
+	// 2. 用户主动导航 UserNavigate 绝不加 Agent 锁、绝不要求来源审批或标记 TurnUsingBrowser。
+	cleanDir := t.TempDir()
+	svc := NewService(ServiceOptions{DataDir: cleanDir, PageDriver: drv, ChromeCookieReader: reader})
+	defer svc.Close()
+
+	lease := Lease{PluginID: BrowserPluginID, InstanceGen: 1}
+	svc.RegisterLease(lease)
+	tgt, err := ResolveTarget("https://unapproved.example.com/page", PolicyOptions{DataDir: cleanDir})
+	if err != nil {
+		t.Fatalf("ResolveTarget: %v", err)
+	}
+	info, _, err := svc.BrowserManager().OpenTabWithLease(context.Background(), lease, "s-nav", "ext:plume.browser:browser-panel", tgt, true, false)
+	if err != nil {
+		t.Fatalf("OpenTabWithLease: %v", err)
+	}
+	for _, op := range []string{"back", "forward", "reload"} {
+		if _, _, err := svc.BrowserManager().UserNavigate(context.Background(), "s-nav", info.ID, op); err != nil {
+			t.Fatalf("UserNavigate(%s) failed: %v", op, err)
+		}
+		if lock := svc.BrowserManager().AgentLock("s-nav"); lock.Locked {
+			t.Fatalf("UserNavigate(%s) must never acquire AgentLock: %+v", op, lock)
+		}
+	}
+
+	// 3. 启动自恢复与 Paused 重试重建 15s 轮询。
+	if _, err := svc.BrowserSettings().Update(func(st *BrowserSettings) {
+		st.ChromeCookieSync = true
+		st.ChromeSyncConfirmed = true
+		st.ChromeProfile = "Default"
+	}); err != nil {
+		t.Fatalf("update browser settings: %v", err)
+	}
+	svc.ChromeSyncer().SetInterval(20 * time.Millisecond)
+	apply := svc.ReconcileChromeSyncOnStartup()
+	if apply == nil {
+		t.Fatal("expected ReconcileChromeSyncOnStartup to return configure closure when enabled & confirmed")
+	}
+	if err := apply(svc.LifeCtx()); err != nil {
+		t.Fatalf("startup reconcile configure failed: %v", err)
+	}
+	if !svc.ChromeSyncer().IsPolling() {
+		t.Fatal("expected ChromeSyncer.IsPolling() == true after startup reconcile")
+	}
+
+	// 模拟失败进入 Paused 并停止轮询后，RetryOrSync 必须重建 15s 周期轮询。
+	svc.ChromeSyncer().Stop()
+	reader.mu.Lock()
+	reader.err = ErrFDARequired
+	reader.mu.Unlock()
+	_ = svc.ChromeSyncer().SyncOnce(context.Background())
+	if !svc.ChromeSyncer().Status().Paused || svc.ChromeSyncer().IsPolling() {
+		t.Fatalf("expected Paused=true and IsPolling=false after failure, got %+v", svc.ChromeSyncer().Status())
+	}
+	reader.mu.Lock()
+	reader.err = nil
+	reader.mu.Unlock()
+	if err := svc.ChromeSyncer().RetryOrSync(context.Background(), svc.LifeCtx(), true, "Default"); err != nil {
+		t.Fatalf("RetryOrSync failed: %v", err)
+	}
+	if svc.ChromeSyncer().Status().Paused || !svc.ChromeSyncer().IsPolling() {
+		t.Fatalf("expected RetryOrSync to clear Paused and restart polling, status=%+v polling=%v", svc.ChromeSyncer().Status(), svc.ChromeSyncer().IsPolling())
+	}
+}

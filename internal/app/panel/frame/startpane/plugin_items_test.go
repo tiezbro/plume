@@ -15,6 +15,7 @@ import (
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
 	"plume/internal/app/state/prefs"
+	"plume/internal/core/session"
 	"plume/internal/ui/engines/pluginsurface"
 	"plume/internal/ui/tokens/theme"
 )
@@ -398,5 +399,56 @@ func TestStartPanePluginItemsRejectSymlinkEscapes(t *testing.T) {
 	}
 	if len(triggeredIDs) != 0 {
 		t.Fatalf("blocked symlink escape items must not fall through to ActionID, got triggeredIDs=%v", triggeredIDs)
+	}
+}
+
+func TestStartPaneDedupSubagentAndSideChatAndRouteSideSession(t *testing.T) {
+	const parentSID = "sess-main-1"
+	a := &state.App{
+		PluginSurfaces: pluginsurface.NewState(nil),
+		Views:          map[string]*state.SessionView{},
+		Sessions: []session.Summary{
+			{ID: "side-child-1", Title: "已有侧聊追问", Owner: "plume.side-chat", ParentSessionID: parentSID},
+		},
+	}
+	var openedSide, openedSub []string
+	cb := startpane.CollectCallbacks{
+		OpenSideChatSession: func(pID, sID string) { openedSide = append(openedSide, pID+":"+sID) },
+		OpenSubagentTask:    func(pID, tID string) { openedSub = append(openedSub, pID+":"+tID) },
+		PluginStartItems: []pluginsurface.StartPaneEntry{
+			// 与 snap.Subagents(sa-1) 重复的插件条目（sub_sa-1 / select_sa-1）应被去重。
+			{Owner: "plume.subagents", ID: "sub_sa-1", Kind: "subagent", Title: "代码检查重复", TargetSessionID: parentSID, ActionID: "select_sa-1"},
+			// 新的子代理条目应保留且点击路由到 OpenSubagentTask。
+			{Owner: "plume.subagents", ID: "sub_sa-2", Kind: "subagent", Title: "独立子代理", TargetSessionID: parentSID, ActionID: "select_sa-2"},
+			// 与宿主展开侧聊重复的汇总项与同 ID 项应被去重。
+			{Owner: "plume.side-chat", ID: "side-chat-start", Kind: "side_chat", Title: "侧边聊天汇总", TargetSessionID: parentSID},
+			{Owner: "plume.side-chat", ID: "side-side-child-1", Kind: "side_chat", Title: "重复侧聊", TargetSessionID: "side-child-1"},
+			// 新侧聊条目点击应走 OpenSideChatSession 携带 sideSessionId，而非 OpenSession。
+			{Owner: "plume.side-chat", ID: "side-side-child-2", Kind: "side_chat", Title: "新侧聊追问", TargetSessionID: "side-child-2"},
+		},
+	}
+	plug := state.StartPanePluginSnapshot{
+		Subagents: []state.StartPaneSubagentItem{
+			{TaskID: "sa-1", SessionID: "sub-sess-1", Agent: "reviewer", Title: "代码检查"},
+		},
+	}
+
+	sections := startpane.CollectAllSections(a, nil, nil, parentSID, t.TempDir(), plug, cb)
+	subSec := findSectionByID(t, sections, startpane.SectionSubagents)
+	if len(subSec.Items) != 2 {
+		t.Fatalf("SectionSubagents dedup failed: want 2 items, got %d (%+v)", len(subSec.Items), subSec.Items)
+	}
+	subSec.Items[1].OnClick()
+	if len(openedSub) != 1 || openedSub[0] != parentSID+":sa-2" {
+		t.Fatalf("expected OpenSubagentTask(%s, sa-2), got %v", parentSID, openedSub)
+	}
+
+	sideSec := findSectionByID(t, sections, startpane.SectionSideQuestions)
+	if len(sideSec.Items) != 2 {
+		t.Fatalf("SectionSideQuestions dedup failed: want 2 items, got %d (%+v)", len(sideSec.Items), sideSec.Items)
+	}
+	sideSec.Items[1].OnClick()
+	if len(openedSide) != 1 || openedSide[0] != parentSID+":side-child-2" {
+		t.Fatalf("expected OpenSideChatSession(%s, side-child-2), got %v", parentSID, openedSide)
 	}
 }

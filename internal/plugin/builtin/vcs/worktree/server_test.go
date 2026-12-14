@@ -305,6 +305,9 @@ func TestManifestDefaultsAndExternalPortabilityValidation(t *testing.T) {
 	if m.API != pluginapi.V2_2Range || m.Runtime != pluginapi.RuntimeNativeBin || m.Activation.Mode != pluginapi.ActivationOnDemand {
 		t.Fatalf("unexpected api/runtime/activation: api=%+v rt=%q act=%+v", m.API, m.Runtime, m.Activation)
 	}
+	if m.Observe != pluginapi.StewardObserveAll {
+		t.Fatalf("expected Observe=%q to receive live turn/archive events, got %q", pluginapi.StewardObserveAll, m.Observe)
+	}
 
 	wantCaps := map[pluginapi.Capability]bool{
 		pluginapi.CapWorktree:     false,
@@ -551,5 +554,129 @@ func TestStartupMountSettingsSaveCleanAndErrorPropagation(t *testing.T) {
 	}
 	if !seenSuccess || !seenError {
 		t.Fatalf("expected both success and error HostActionNotify toasts, got %+v", acts)
+	}
+}
+
+func TestWorktreeMustFixLifecycleRunningArchivedAndStructuredMergeSyncToasts(t *testing.T) {
+	fb := newFakeWorktreeBackend()
+	fb.statuses["s-live"] = pluginapi.WorktreeStatusResponse{
+		SessionID:         "s-live",
+		ProjectID:         "p-1",
+		HasActiveWorktree: true,
+		Branch:            "plume/live",
+		Base:              "main",
+		Root:              "/tmp/wt-live",
+		Exists:            true,
+		UnmergedCount:     1,
+	}
+
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(allWorktreeCaps...),
+		plugintest.WithSessionID("s-live"),
+		plugintest.WithCapabilityHandler(pluginapi.CapWorktree, fb.handle),
+	)
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "session:s-live:worktree_chip",
+		SlotID:    ComposerChipSlotID,
+		Kind:      pluginapi.UISlotComposerChip,
+		SessionID: "s-live",
+		MountSeq:  1,
+	}); err != nil {
+		t.Fatalf("MountUI failed: %v", err)
+	}
+
+	// 1. turn.started / turn.finished / session.archived 同步缓存态并下发带 running/archived 的 worktree.changed。
+	mark := len(h.PublishedUIs())
+	if err := h.EmitSessionEvent(pluginapi.SessionEventBody{Event: "turn.started", SessionID: "s-live"}); err != nil {
+		t.Fatalf("EmitSessionEvent turn.started: %v", err)
+	}
+	if err := h.EmitHook(pluginapi.HookEvent{
+		Name:      pluginapi.EventSessionArchived,
+		SessionID: "s-live",
+		Payload:   json.RawMessage(`{"archived":true}`),
+	}); err != nil {
+		t.Fatalf("EmitHook session.archived: %v", err)
+	}
+	var sawRunningTrue, sawArchivedTrue bool
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for !sawRunningTrue || !sawArchivedTrue {
+		for _, ev := range collectChangedEvents(h.PublishedUIs(), mark) {
+			var body struct {
+				Running  *bool `json:"running"`
+				Archived *bool `json:"archived"`
+			}
+			_ = json.Unmarshal(ev.Payload, &body)
+			if body.Running != nil && *body.Running {
+				sawRunningTrue = true
+			}
+			if body.Archived != nil && *body.Archived {
+				sawArchivedTrue = true
+			}
+		}
+		if sawRunningTrue && sawArchivedTrue {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			t.Fatalf("expected worktree.changed with running=true and archived=true, got %+v", collectChangedEvents(h.PublishedUIs(), mark))
+		}
+	}
+
+	// 2. merge ElsewherePath 与脏树精确文件数、sync 脏树结构化 UncommittedCount 均弹出精确 warning Toast。
+	fb.mergeRespFn = func(_ pluginapi.WorktreeMergeRequest) (pluginapi.WorktreeMergeResponse, error) {
+		return pluginapi.WorktreeMergeResponse{BaseBranch: "main", ElsewherePath: "/tmp/other-wt"}, nil
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "session:s-live:worktree_chip",
+		Method:    rpcMethodMerge,
+		Args:      mustMarshalJSON(t, pluginapi.WorktreeMergeRequest{SessionID: "s-live"}),
+	}); err != nil {
+		t.Fatalf("merge elsewhere rpc: %v", err)
+	}
+	fb.mergeRespFn = func(_ pluginapi.WorktreeMergeRequest) (pluginapi.WorktreeMergeResponse, error) {
+		return pluginapi.WorktreeMergeResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "worktree has uncommitted changes (3 uncommitted files)")
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "session:s-live:worktree_chip",
+		Method:    rpcMethodMerge,
+		Args:      mustMarshalJSON(t, pluginapi.WorktreeMergeRequest{SessionID: "s-live"}),
+	}); err == nil {
+		t.Fatal("dirty merge should propagate error")
+	}
+	fb.syncRespFn = func(_ pluginapi.WorktreeSyncRequest) (pluginapi.WorktreeSyncResponse, error) {
+		return pluginapi.WorktreeSyncResponse{BaseBranch: "main", UncommittedCount: 4}, nil
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "session:s-live:worktree_chip",
+		Method:    rpcMethodSync,
+		Args:      mustMarshalJSON(t, pluginapi.WorktreeSyncRequest{SessionID: "s-live"}),
+	}); err != nil {
+		t.Fatalf("dirty sync rpc: %v", err)
+	}
+
+	var sawElsewhere, sawMergeDirty3, sawSyncDirty4 bool
+	for _, a := range h.HostActions() {
+		if a.Kind != uischema.HostActionNotify || a.Payload["type"] != "warning" {
+			continue
+		}
+		title, _ := a.Payload["title"].(string)
+		if strings.Contains(title, "/tmp/other-wt") {
+			sawElsewhere = true
+		}
+		if strings.Contains(title, "3") {
+			sawMergeDirty3 = true
+		}
+		if strings.Contains(title, "4") {
+			sawSyncDirty4 = true
+		}
+	}
+	if !sawElsewhere || !sawMergeDirty3 || !sawSyncDirty4 {
+		t.Fatalf("expected structured warning toasts (elsewhere=%v mergeDirty3=%v syncDirty4=%v), acts=%+v",
+			sawElsewhere, sawMergeDirty3, sawSyncDirty4, h.HostActions())
 	}
 }

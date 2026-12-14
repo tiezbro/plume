@@ -186,7 +186,9 @@ func (sc *surfaceController) flushPendingTweaks(snapID string, gen uint64) {
 		Reset:      false,
 		Send:       false,
 	}
+	sc.tweakSyncInFlight = true
 	sc.callRPC(pluginapi.WebSurfaceRPCTweaks, req, func(res json.RawMessage, err error) {
+		sc.tweakSyncInFlight = false
 		if err != nil {
 			sc.setErrorMessage(err.Error())
 			sc.bump()
@@ -203,6 +205,38 @@ func (sc *surfaceController) flushPendingTweaks(snapID string, gen uint64) {
 			sc.bump()
 		}
 	})
+}
+
+// flushPendingTweaksOnCleanup 在 Popout 移窗或卸载前立即把尚未发出的 80ms 防抖参数提交给插件，防止参数改动丢失。
+func (sc *surfaceController) flushPendingTweaksOnCleanup() {
+	if sc.disposed || sc.tweakSnapID == "" || len(sc.tweakPending) == 0 || sc.view.Call == nil {
+		return
+	}
+	sc.cancelTweakTimer()
+	sc.tweakFlushGen++
+	patch := cloneAnyMap(sc.tweakPending)
+	clear(sc.tweakPending)
+	raw, err := json.Marshal(pluginapi.WebSurfaceTweaksRequest{
+		ResourceID: sc.tweakSnapID,
+		MountSeq:   sc.mountSeq,
+		Values:     patch,
+		Reset:      false,
+		Send:       false,
+	})
+	if err != nil {
+		return
+	}
+	sc.view.Call(pluginapi.WebSurfaceRPCTweaks, raw, nil)
+}
+
+func (sc *surfaceController) isSessionReadOnly() bool {
+	if sc.lastState.ReadOnly {
+		return true
+	}
+	if art := sc.activeArtifact(); art != nil && art.ReadOnly {
+		return true
+	}
+	return false
 }
 
 func (sc *surfaceController) resetTweaks(snapID string) {
@@ -264,7 +298,7 @@ func (sc *surfaceController) resetTweaks(snapID string) {
 }
 
 func (sc *surfaceController) sendTweaks(snapID string) {
-	if sc.disposed || snapID == "" || sc.tweakBusySig.Peek() || !sc.tweakDirtySig.Peek() {
+	if sc.disposed || snapID == "" || sc.tweakBusySig.Peek() || !sc.tweakDirtySig.Peek() || sc.isSessionReadOnly() {
 		return
 	}
 	// 发送前立刻合入尚未触发防抖定时器的末段修改，确保一次完整提交不丢任何参数。
@@ -382,7 +416,8 @@ func (sc *surfaceController) buildTweakBar(
 				Tone:  action.ToneGhost,
 				Size:  action.SizeXS,
 				Disabled: func() bool {
-					return !sc.tweakDirtySig.Get() || sc.tweakBusySig.Get()
+					_ = sc.revSig.Get()
+					return sc.isSessionReadOnly() || !sc.tweakDirtySig.Get() || sc.tweakBusySig.Get()
 				},
 				OnClick: func() { sc.resetTweaks(snapID) },
 			})
@@ -393,7 +428,8 @@ func (sc *surfaceController) buildTweakBar(
 				Tone:  action.TonePrimary,
 				Size:  action.SizeXS,
 				Disabled: func() bool {
-					return !sc.tweakDirtySig.Get() || sc.tweakBusySig.Get()
+					_ = sc.revSig.Get()
+					return sc.isSessionReadOnly() || !sc.tweakDirtySig.Get() || sc.tweakBusySig.Get()
 				},
 				OnClick: func() { sc.sendTweaks(snapID) },
 			})

@@ -63,6 +63,7 @@ func (s *worktreeService) handleLifecycleEvent(ctx context.Context, eventName, s
 		return nil
 
 	case "turn.started":
+		s.updateCachedSessionFlags(sid, ptrBool(true), nil)
 		running := true
 		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid, running: &running})
 		return nil
@@ -74,11 +75,13 @@ func (s *worktreeService) handleLifecycleEvent(ctx context.Context, eventName, s
 		if err := s.refreshSessionState(ctx, h, sid, sessionRefreshOpts{refresh: true, publishDeleteNote: noteMounted}); err != nil {
 			return err
 		}
+		s.updateCachedSessionFlags(sid, ptrBool(false), nil)
 		running := false
 		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, running: &running})
 		return nil
 
 	case string(pluginapi.EventSessionStopped):
+		s.updateCachedSessionFlags(sid, ptrBool(false), nil)
 		running := false
 		s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{sessionID: sid, running: &running})
 		return nil
@@ -118,6 +121,7 @@ func (s *worktreeService) handleArchivedEvent(ctx context.Context, h *pluginsdk.
 	}); err != nil {
 		return err
 	}
+	s.updateCachedSessionFlags(sid, nil, &archived)
 	if archived && noteMounted {
 		_ = s.clearSessionDeleteNote(ctx, h, sid)
 	}
@@ -163,6 +167,24 @@ func (s *worktreeService) handleDeletedEvent(ctx context.Context, h *pluginsdk.H
 	running := false
 	s.emitWorktreeChanged(ctx, h, worktreeChangedOpts{notifySettings: true, sessionID: sid, running: &running})
 	return nil
+}
+
+func ptrBool(v bool) *bool { return &v }
+
+func (s *worktreeService) updateCachedSessionFlags(sid string, running, archived *bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.statuses[sid]
+	if !ok {
+		return
+	}
+	if running != nil {
+		st.Running = *running
+	}
+	if archived != nil {
+		st.Archived = *archived
+	}
+	s.statuses[sid] = st
 }
 
 func removeManagedItemBySession(items []pluginapi.WorktreeManagedItem, sid string) []pluginapi.WorktreeManagedItem {

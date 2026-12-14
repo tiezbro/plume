@@ -179,6 +179,8 @@ type imageDetailMetaResponse struct {
 	DurationMs    int64  `json:"durationMs"`
 	BatchIndex    int    `json:"batchIndex"`
 	BatchCount    int    `json:"batchCount"`
+	ToolCallID    string `json:"toolCallId,omitempty"`
+	MediaRef      string `json:"mediaRef,omitempty"`
 }
 
 // handleDetailMeta 处理私有只读 RPC image.detail_meta，回传公共 MediaGalleryItem 未承载的
@@ -199,7 +201,7 @@ func (s *imageService) handleDetailMeta(ctx context.Context, rawArgs json.RawMes
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "gallery item not found")
 	}
 
-	meta := buildDetailMetaResponse(entry, records)
+	meta := buildDetailMetaResponse(entry, idx, records)
 	encoded, err := json.Marshal(meta)
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "encode detail meta failed")
@@ -230,9 +232,19 @@ func decodeDetailMetaIDArg(raw json.RawMessage) (string, error) {
 	return id, nil
 }
 
-func buildDetailMetaResponse(entry GalleryEntry, allRecords []Record) imageDetailMetaResponse {
+func buildDetailMetaResponse(entry GalleryEntry, idx GalleryIndex, allRecords []Record) imageDetailMetaResponse {
 	rec := entry.Record
 	batchIndex, batchCount := resolveRecordBatchPosition(entry, allRecords)
+	callID := strings.TrimSpace(rec.ToolCallID)
+	mediaRef := RecordMediaRef(rec)
+	if callID == "" && !entry.IsDrawn() {
+		if drawn, ok := DrawingFor(entry, idx); ok {
+			callID = strings.TrimSpace(drawn.Record.ToolCallID)
+			if mediaRef == "" {
+				mediaRef = RecordMediaRef(drawn.Record)
+			}
+		}
+	}
 	return imageDetailMetaResponse{
 		ProjectName:   sanitizeSingleLine(rec.ProjectName, pluginapi.MaxViewShortTextRunes),
 		RevisedPrompt: sanitizeMultiLine(rec.RevisedPrompt, pluginapi.MaxViewTextBytes),
@@ -240,6 +252,8 @@ func buildDetailMetaResponse(entry GalleryEntry, allRecords []Record) imageDetai
 		DurationMs:    max(int64(0), rec.DurationMs),
 		BatchIndex:    batchIndex,
 		BatchCount:    batchCount,
+		ToolCallID:    sanitizeOpaqueRef(callID),
+		MediaRef:      mediaRef,
 	}
 }
 

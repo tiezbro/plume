@@ -12,28 +12,16 @@ import (
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	chattools "plume/internal/app/chat/tools"
 	deskweb "plume/internal/app/desktop/bridge/web"
+	"plume/internal/app/state"
+	"plume/internal/core/agent"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
 	"plume/internal/plugin/runtime/capext"
 )
 
 func (h *capextWebHost) resolveBrowserSession(ctx context.Context, mgr *deskweb.BrowserManager, tabID string) string {
-	sid := h.activeSessionID(capext.WebSessionIDFromContext(ctx))
-	tid := strings.TrimSpace(tabID)
-	if tid == "" || mgr == nil {
-		return sid
-	}
-	if sid != "" {
-		if _, ok := mgr.TabInfoByID(sid, tid); ok {
-			return sid
-		}
-	}
-	for _, cand := range mgr.WarmSessionIDs() {
-		if _, ok := mgr.TabInfoByID(cand, tid); ok {
-			return cand
-		}
-	}
-	return sid
+	return mgr.ResolveSessionForTab(h.activeSessionID(capext.WebSessionIDFromContext(ctx)), tabID)
 }
 
 func (h *capextWebHost) BrowserOpen(ctx context.Context, lease capext.WebLease, req pluginapi.WebBrowserOpenRequest) (pluginapi.WebBrowserOpenResponse, error) {
@@ -53,6 +41,7 @@ func (h *capextWebHost) BrowserOpen(ctx context.Context, lease capext.WebLease, 
 		mgr.ApproveOrigin(sid, target.URL)
 	}
 	if req.FromAgent {
+		h.app.stopBrowserInspectForAgent(mgr, sid)
 		mgr.MarkTurnUsingBrowser(sid)
 		mgr.SetAgentLock(sid, "", "打开页面", 1, 1)
 		defer mgr.ReleaseAgentLock(sid, "done")
@@ -75,7 +64,11 @@ func (h *capextWebHost) BrowserOpen(ctx context.Context, lease capext.WebLease, 
 			return pluginapi.WebBrowserOpenResponse{Tab: tab, Denied: true, DenyReason: reason}, nil
 		}
 	}
-	return toAPIBrowserOpenResp(info, handle, snap), nil
+	out := toAPIBrowserOpenResp(info, handle, snap)
+	if req.FromAgent && out.Tab.LastPopupLogin != nil {
+		mgr.ClearPopupLoginResult(sid, info.ID)
+	}
+	return out, nil
 }
 
 func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req pluginapi.WebBrowserActRequest) (pluginapi.WebBrowserActResponse, error) {
@@ -85,6 +78,16 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 	}
 	mgr := svc.BrowserManager()
 	sid := h.resolveBrowserSession(ctx, mgr, req.TabID)
+	if req.UserInitiated {
+		info, handle, err := mgr.UserNavigate(ctx, sid, req.TabID, req.Action)
+		if err != nil {
+			return pluginapi.WebBrowserActResponse{}, mapWebHostErr(err)
+		}
+		return pluginapi.WebBrowserActResponse{
+			TabID: info.ID, URL: cmp.Or(handle.URL(), info.URL), Title: cmp.Or(handle.Title(), info.Title),
+			Action: req.Action, OK: true, CompletedSteps: 1, TotalSteps: 1,
+		}, nil
+	}
 	isSingleRead := len(req.Steps) == 0 && req.Action == "read"
 	info, handle, err := mgr.ResolveHandle(ctx, sid, req.TabID, !isSingleRead)
 	if err != nil {
@@ -103,6 +106,9 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 			return pluginapi.WebBrowserActResponse{}, mapWebHostErr(rErr)
 		}
 		page := toAPIBrowserOpenResp(info, handle, snap)
+		if page.Tab.LastPopupLogin != nil {
+			mgr.ClearPopupLoginResult(sid, info.ID)
+		}
 		return pluginapi.WebBrowserActResponse{
 			TabID: info.ID, URL: page.Tab.URL, Title: page.Tab.Title, Action: "read", OK: true, Dialogs: page.Dialogs, Page: &page,
 		}, nil
@@ -111,6 +117,7 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 	if len(req.Steps) > 0 {
 		steps = req.Steps
 	}
+	h.app.stopBrowserInspectForAgent(mgr, sid)
 	mgr.MarkTurnUsingBrowser(sid)
 	defer mgr.ReleaseAgentLock(sid, "done")
 	var dialogs []deskweb.DialogRecord
@@ -146,6 +153,10 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 		}
 		navSnap, _, navErr := deskweb.SettleNavigationAfterAct(ctx, mgr, handle, actReq.Action, beforeURL, out.MayNavigate)
 		afterURL := cmp.Or(strings.TrimSpace(navSnap.URL), strings.TrimSpace(handle.URL()))
+		if navErr == nil && afterURL != "" && afterURL != beforeURL {
+			mgr.ClearPopupLoginResult(sid, info.ID)
+			info.LastPopupLogin = nil
+		}
 		if navErr == nil && afterURL != "" {
 			if allowed, reason := deskweb.CheckAgentNavigation(beforeURL, afterURL, func(o string) bool { return mgr.IsOriginApproved(sid, o) }); !allowed {
 				return pluginapi.WebBrowserActResponse{
@@ -173,6 +184,9 @@ func (h *capextWebHost) BrowserAct(ctx context.Context, _ capext.WebLease, req p
 	if req.Read {
 		if snap, rErr := handle.ReadSnapshot(ctx, deskweb.PageReadRequest{Selector: req.Selector, Offset: req.Offset, MaxChars: req.MaxChars}); rErr == nil {
 			page := toAPIBrowserOpenResp(info, handle, snap)
+			if page.Tab.LastPopupLogin != nil {
+				mgr.ClearPopupLoginResult(sid, info.ID)
+			}
 			resp.Page = &page
 		}
 	}
@@ -329,7 +343,8 @@ func (h *capextWebHost) BrowserSettings(ctx context.Context, _ capext.WebLease, 
 			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
 		}
 	case "sync_chrome":
-		if err := svc.ChromeSyncer().SyncOnce(ctx); err != nil {
+		cur := store.Get()
+		if err := svc.ChromeSyncer().RetryOrSync(ctx, svc.LifeCtx(), cur.ChromeCookieSync, cur.ChromeProfile); err != nil {
 			return pluginapi.WebBrowserSettingsResponse{}, mapWebHostErr(err)
 		}
 	case "clear_site_data":
@@ -388,7 +403,7 @@ func (h *capextWebHost) BrowserLinkRoute(ctx context.Context, lease capext.WebLe
 	return pluginapi.WebBrowserLinkRouteResponse{Route: "in_app", Scheme: scheme, Tab: &tv, Handled: true}, nil
 }
 
-func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string, payload any) {
+func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string, payload json.RawMessage) {
 	svc := a.webHost.Load()
 	if svc == nil {
 		return
@@ -403,29 +418,43 @@ func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string
 
 	switch topic {
 	case "web_surface.approval_resolved":
-		if !webPayloadBool(m, "approved") {
-			return
+		approved := webPayloadBool(m, "approved")
+		if approved {
+			var dataDir string
+			if a.RT != nil && a.RT.Data != nil {
+				dataDir = strings.TrimSpace(a.RT.Data.DataDir)
+			}
+			mgr.ApproveByKind(sid, webPayloadStr(m, "origin"), webPayloadStr(m, "kind"), deskweb.PolicyOptions{
+				CWD: a.resolveWebSessionCWD(sid), DataDir: dataDir,
+			})
 		}
-		a.applyBrowserApprovalWriteback(mgr, sid, webPayloadStr(m, "origin"), strings.ToLower(webPayloadStr(m, "kind")))
+		if !webPayloadBool(m, "fromTool") {
+			a.resolveBrowserPendingApproval(pluginID, sid, webPayloadStr(m, "subject"), webPayloadStr(m, "title"), approved, webPayloadBool(m, "always"))
+		}
 	case "web_surface.stop_takeover":
 		mgr.ReleaseAgentLock(sid, cmp.Or(webPayloadStr(m, "reason"), "user_stop"))
+		if sid != "" && a.turns != nil {
+			a.callWebUISync(func() { a.turns.StopSession(sid) })
+		}
 	case "web_surface.turn_finished":
 		mgr.OnTurnFinished(sid)
 	case "web_surface.open_devtools":
-		if h, _ := resolveBrowserControlHandle(mgr, sid, tabID); h != nil {
+		if h, _ := mgr.ResolveControlHandle(sid, tabID); h != nil {
 			if dt, ok := h.(interface{ ToggleDevTools() }); ok && dt != nil {
 				a.runWebControlUI(dt.ToggleDevTools)
 			}
 		}
+	case "web_surface.open_settings":
+		a.runWebControlUI(func() { a.OpenSettings(state.SecBrowser) })
 	case "web_surface.stop_loading":
-		if h, _ := resolveBrowserControlHandle(mgr, sid, tabID); h != nil {
+		if h, _ := mgr.ResolveControlHandle(sid, tabID); h != nil {
 			if sl, ok := h.(interface{ StopLoading() }); ok && sl != nil {
 				a.runWebControlUI(sl.StopLoading)
 			}
 		}
 	case "web_surface.inspect_changed":
 		active := webPayloadBool(m, "inspectActive")
-		if h, _ := resolveBrowserControlHandle(mgr, sid, tabID); h != nil {
+		if h, _ := mgr.ResolveControlHandle(sid, tabID); h != nil {
 			if im, ok := h.(interface{ SetInspectMode(bool) }); ok && im != nil {
 				a.runWebControlUI(func() { im.SetInspectMode(active) })
 			}
@@ -437,51 +466,61 @@ func (a *app) handleBrowserSurfacePublishEvent(pluginID, surfaceID, topic string
 		}
 	case "web_surface.updated":
 		if webPayloadBool(m, "revealPanel") && a.RT != nil {
+			startBlank := webPayloadBool(m, "startNewBlankTab")
 			a.RT.Dispatch(func() { a.openBrowserPanel(sid) })
+			if startBlank && !a.hasMountedPluginSurface(pluginID, surfaceID, webbrowser.PanelSlotID) {
+				a.dispatchWebSurfaceActionAsync(pluginID, a.webPanelSurfaceID(pluginID, webbrowser.PanelSlotID), sid, pluginapi.WebSurfaceActionRequest{
+					ActionID: "new_blank_tab",
+				})
+			}
 		}
 	}
 }
 
-func (a *app) applyBrowserApprovalWriteback(mgr *deskweb.BrowserManager, sid, origin, kind string) {
-	if mgr == nil || strings.TrimSpace(origin) == "" {
+func (a *app) stopBrowserInspectForAgent(mgr *deskweb.BrowserManager, sid string) {
+	if a == nil {
 		return
 	}
-	dataDir := ""
-	if a.RT != nil && a.RT.Data != nil {
-		dataDir = strings.TrimSpace(a.RT.Data.DataDir)
-	}
-	polOpts := deskweb.PolicyOptions{CWD: a.resolveWebSessionCWD(sid), DataDir: dataDir}
-	switch kind {
-	case "eval":
-		mgr.ApproveEvalOrigin(sid, origin)
-	case "local_file":
-		if tgt, err := deskweb.ResolveTarget(origin, polOpts); err == nil && tgt.LocalPath != "" {
-			mgr.ApproveFile(sid, tgt.LocalPath)
-			return
+	a.cancelWebInspectPoller(sid)
+	if h, _ := mgr.ResolveControlHandle(sid, ""); h != nil {
+		if im, ok := h.(interface{ SetInspectMode(bool) }); ok && im != nil {
+			a.runWebControlUI(func() { im.SetInspectMode(false) })
 		}
-		mgr.ApproveFile(sid, origin)
-	default:
-		if tgt, err := deskweb.ResolveTarget(origin, polOpts); err == nil && tgt.Kind == deskweb.TargetLocalHTML && tgt.LocalPath != "" {
-			mgr.ApproveFile(sid, tgt.LocalPath)
-			return
-		}
-		mgr.ApproveOrigin(sid, origin)
 	}
 }
 
-func resolveBrowserControlHandle(mgr *deskweb.BrowserManager, sid, tabID string) (deskweb.BrowserPageHandle, string) {
-	if mgr == nil {
-		return nil, ""
+func (a *app) resolveBrowserPendingApproval(pluginID, sid, subject, title string, approved, always bool) {
+	if a == nil || sid == "" {
+		return
 	}
-	if tid := strings.TrimSpace(tabID); tid != "" {
-		if h := mgr.HandleByID(sid, tid); h != nil {
-			return h, tid
+	pid, subj, ttl := strings.TrimSpace(pluginID), strings.TrimSpace(subject), strings.TrimSpace(title)
+	a.callWebUISync(func() {
+		var target *state.PendingApproval
+		for _, pa := range a.AgentRuntime.Approvals {
+			if pa == nil || pa.Req.SessionID != sid || (pid != "" && pa.Req.Plugin != pid) {
+				continue
+			}
+			if subj != "" && strings.TrimSpace(pa.Req.Subject) == subj {
+				target = pa
+				break
+			}
+			if ttl != "" && strings.TrimSpace(pa.Req.Title) == ttl {
+				target = pa
+			}
 		}
-	}
-	if info, h, _, ok := mgr.TryResolveHandle(sid, tabID); ok && h != nil {
-		return h, info.ID
-	}
-	return nil, ""
+		if target == nil {
+			return
+		}
+		dec := agent.DecisionDeny
+		if approved {
+			if always && target.Req.AllowAlways {
+				dec = agent.DecisionAlwaysAllow
+			} else {
+				dec = agent.DecisionAllowOnce
+			}
+		}
+		chattools.ResolveApprovalWithHost(&a.App, &a.chat.tools, target.Req.ID, dec)
+	})
 }
 
 func (a *app) runWebControlUI(fn func()) {
@@ -530,7 +569,7 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 				return true
 			}
 		}
-		h, resolvedTab := resolveBrowserControlHandle(mgr, sid, tabID)
+		h, resolvedTab := mgr.ResolveControlHandle(sid, tabID)
 		if h == nil {
 			return false
 		}
@@ -602,36 +641,4 @@ func (a *app) startWebInspectPoller(pluginID, surfaceID, sid, tabID string) {
 			}
 		}
 	})
-}
-
-func webPayloadMap(payload any) map[string]any {
-	switch v := payload.(type) {
-	case map[string]any:
-		return v
-	case json.RawMessage:
-		var out map[string]any
-		_ = json.Unmarshal(v, &out)
-		return out
-	case []byte:
-		var out map[string]any
-		_ = json.Unmarshal(v, &out)
-		return out
-	default:
-		if raw, err := json.Marshal(v); err == nil {
-			var out map[string]any
-			_ = json.Unmarshal(raw, &out)
-			return out
-		}
-		return nil
-	}
-}
-
-func webPayloadStr(m map[string]any, key string) string {
-	s, _ := m[key].(string)
-	return strings.TrimSpace(s)
-}
-
-func webPayloadBool(m map[string]any, key string) bool {
-	b, _ := m[key].(bool)
-	return b
 }

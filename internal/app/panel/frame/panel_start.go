@@ -10,6 +10,7 @@ import (
 	"plume/internal/app/panel/frame/startpane"
 	"plume/internal/app/state"
 	"plume/internal/app/state/kit"
+	stateprefs "plume/internal/app/state/prefs"
 	statewf "plume/internal/app/state/workflow"
 	"plume/internal/infra/locales"
 )
@@ -19,7 +20,11 @@ func isCoreFlatPanelKind(kind state.PanelTabKind) bool {
 	switch kind {
 	case state.PanelGit, state.PanelFiles, state.PanelTerminal, state.PanelTasks, state.PanelTrace,
 		state.PanelTabKind("browser"), state.PanelTabKind("side-chat"),
-		state.PanelTabKind("subagents"), state.PanelTabKind("preview"):
+		state.PanelTabKind("subagents"), state.PanelTabKind("preview"),
+		state.PanelTabKind(stateprefs.CanonicalPanelKindSideChat),
+		state.PanelTabKind(stateprefs.CanonicalPanelKindSubagents),
+		state.PanelTabKind("ext:plume.browser:browser-panel"),
+		state.PanelTabKind("ext:plume.preview:preview-panel"):
 		return true
 	default:
 		return false

@@ -17,6 +17,7 @@ const (
 	sectionIDIdentity    = "identity"
 	sectionIDRoster      = "subagents:roster"
 	sectionIDInflight    = "subagents:inflight"
+	sectionIDAwaitWatch  = "subagents:await-watch"
 	sectionIDWorkingNote = "subagents:working-note"
 	sectionIDSalvage     = "subagents:salvage"
 )
@@ -67,7 +68,8 @@ func (s *subagentsService) handleModelContextIntercept(
 
 	roles := s.enabledRoles(ctx, targetHost, "", sid, cwd)
 	inflightCount, inflightSummary := s.pendingSummary(ctx, targetHost, sid)
-	patch, changed := buildParentModelContextPatch(roles, inflightCount, inflightSummary)
+	awaitReminder := s.observeParentAwait(sid, inflightCount, inflightSummary)
+	patch, changed := buildParentModelContextPatch(roles, inflightCount, inflightSummary, awaitReminder)
 	if !changed {
 		return pluginapi.HookInterceptResponse{}, nil
 	}
@@ -78,7 +80,7 @@ func (s *subagentsService) handleModelContextIntercept(
 	return pluginapi.HookInterceptResponse{Patch: rawPatch}, nil
 }
 
-func buildParentModelContextPatch(roles []RoleSpec, inflightCount int, inflightSummary string) (modelContextPatch, bool) {
+func buildParentModelContextPatch(roles []RoleSpec, inflightCount int, inflightSummary, awaitReminder string) (modelContextPatch, bool) {
 	var patch modelContextPatch
 	if len(roles) > 0 {
 		var b strings.Builder
@@ -105,7 +107,7 @@ func buildParentModelContextPatch(roles []RoleSpec, inflightCount int, inflightS
 		})
 	}
 	if inflightCount > 0 {
-		patch.RemoveSections = append(patch.RemoveSections, sectionIDInflight)
+		patch.RemoveSections = append(patch.RemoveSections, sectionIDInflight, sectionIDAwaitWatch)
 		patch.AddSections = append(patch.AddSections, promptSectionPatch{
 			ID:       sectionIDInflight,
 			Category: "subagents",
@@ -114,6 +116,15 @@ func buildParentModelContextPatch(roles []RoleSpec, inflightCount int, inflightS
 				inflightCount, inflightSummary,
 			),
 		})
+		if reminder := strings.TrimSpace(awaitReminder); reminder != "" {
+			patch.AddSections = append(patch.AddSections, promptSectionPatch{
+				ID:       sectionIDAwaitWatch,
+				Category: "subagents",
+				Text:     reminder,
+			})
+		}
+	} else if len(patch.AddSections) > 0 {
+		patch.RemoveSections = append(patch.RemoveSections, sectionIDInflight, sectionIDAwaitWatch)
 	}
 	return patch, len(patch.AddSections) > 0
 }
@@ -182,6 +193,7 @@ func (s *subagentsService) handleToolExecuteIntercept(
 
 	role, salvage, isChild := s.lookupChildRole(ctx, s.currentHost(host), sid)
 	if !isChild {
+		s.noteParentToolStepWhileActive(sid)
 		return pluginapi.HookInterceptResponse{}, nil
 	}
 	return evaluateToolExecuteIntercept(role, salvage, toolName), nil

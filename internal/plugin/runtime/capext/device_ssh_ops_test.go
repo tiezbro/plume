@@ -1299,3 +1299,96 @@ func TestCapSSHAsyncTransferSurvivesRequestCancelAndMapErrRedactsSecrets(t *test
 		}
 	}
 }
+
+func TestDeviceSSHOpsImportSelectedRowNumsAndRecoveredNotice(t *testing.T) {
+	dataDir := t.TempDir()
+	// 1. 构造损坏的主机密文库文件，验证自动恢复后 list_hosts 仅回传脱敏文件名 RecoveredNotice（不含本机绝对路径）。
+	corruptPath := filepath.Join(dataDir, "ssh-hosts.vault")
+	if err := os.WriteFile(corruptPath, []byte("not-valid-ciphertext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := sshhost.NewService(sshhost.ServiceOptions{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	r := capimpl.New(capimpl.Config{})
+	RegisterAll(r, Deps{SSHHost: svc})
+	caller := capgate.CallerIdentity{PluginID: sshhost.PluginID, InstanceGen: 1}
+
+	listRaw, err := invokeSSH(t, r, caller, pluginapi.SSHActionListHosts, map[string]any{})
+	if err != nil {
+		t.Fatalf("list_hosts failed: %v", err)
+	}
+	var listResp pluginapi.SSHHostListResponse
+	if err := json.Unmarshal(listRaw, &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.RecoveredNotice == "" || strings.Contains(listResp.RecoveredNotice, dataDir) || !strings.Contains(listResp.RecoveredNotice, ".bad-") {
+		t.Fatalf("RecoveredNotice must be non-empty .bad-* basename without local dir: got %q", listResp.RecoveredNotice)
+	}
+
+	// 2. 验证结构化导入透传 SelectedRowNums 只导入已勾选行。
+	impRaw, err := invokeSSH(t, r, caller, pluginapi.SSHActionImportHosts, pluginapi.SSHHostImportRequest{
+		SelectedRowNums: []int{2},
+		Commit:          true,
+		Rows: []pluginapi.SSHHostImportRow{
+			{Name: "skip-node", Address: "10.0.1.1", Port: 22, User: "ops", Password: "pw1"},
+			{Name: "keep-node", Address: "10.0.1.2", Port: 22, User: "ops", Password: "pw2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("structured import with SelectedRowNums failed: %v", err)
+	}
+	var impResp pluginapi.SSHHostImportResponse
+	if err := json.Unmarshal(impRaw, &impResp); err != nil {
+		t.Fatal(err)
+	}
+	if impResp.Imported != 1 || impResp.Skipped != 1 {
+		t.Fatalf("expected imported=1 skipped=1, got %+v", impResp)
+	}
+	hosts := svc.Store().ListPublic("", "")
+	if len(hosts) != 1 || hosts[0].Name != "keep-node" {
+		t.Fatalf("expected only keep-node persisted, got %+v", hosts)
+	}
+
+	// 3. 验证 .xlsx 模板导出并按 SelectedRowNums 仅导入勾选行。
+	tplDir := t.TempDir()
+	if err := svc.AuthorizeLocalDir(caller.PluginID, tplDir); err != nil {
+		t.Fatal(err)
+	}
+	tplPath, err := svc.ExportTemplateToAuthorizedDir(sshhost.Lease{PluginID: caller.PluginID, InstanceGen: 1}, tplDir, "hosts.xlsx")
+	if err != nil {
+		t.Fatalf("ExportTemplateToAuthorizedDir failed: %v", err)
+	}
+	if err := svc.AuthorizeLocalFile(caller.PluginID, tplPath); err != nil {
+		t.Fatal(err)
+	}
+	prevRaw, err := invokeSSH(t, r, caller, pluginapi.SSHActionImportHosts, pluginapi.SSHHostImportRequest{
+		FilePath: tplPath, Commit: false,
+	})
+	if err != nil {
+		t.Fatalf("preview import failed: %v", err)
+	}
+	var prev pluginapi.SSHHostImportResponse
+	if err := json.Unmarshal(prevRaw, &prev); err != nil || len(prev.Rows) == 0 {
+		t.Fatalf("unexpected template preview: %+v err=%v", prev, err)
+	}
+	firstRowNum := prev.Rows[0].RowNum
+	xlsxRaw, err := invokeSSH(t, r, caller, pluginapi.SSHActionImportHosts, pluginapi.SSHHostImportRequest{
+		FilePath:        tplPath,
+		SelectedRowNums: []int{firstRowNum},
+		Commit:          true,
+	})
+	if err != nil {
+		t.Fatalf("xlsx import with SelectedRowNums failed: %v", err)
+	}
+	var xlsxResp pluginapi.SSHHostImportResponse
+	if err := json.Unmarshal(xlsxRaw, &xlsxResp); err != nil {
+		t.Fatal(err)
+	}
+	if xlsxResp.Imported != 1 {
+		t.Fatalf("expected 1 selected xlsx row imported, got %+v", xlsxResp)
+	}
+}

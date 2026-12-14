@@ -126,9 +126,9 @@ func TestPanelSingleTabZeroSecondaryHeaderAndSurfaceTabBinding(t *testing.T) {
 	tt := ui.NewTester(func() {
 		theme.Bind(palSig)
 		BuildPanel(view1, Deps{
-			ModelPicker: func(key, selected string, _ func(string)) {
+			ModelPicker: func(opts ModelPickerOptions) {
 				modelPickerCalls++
-				ui.Text("UNEXPECTED_PICKER:" + key + ":" + selected)
+				ui.Text("UNEXPECTED_PICKER:" + opts.Key + ":" + opts.Selected)
 			},
 			BuildChild: func(childSessionID string, aboveComposer func()) {
 				builtChildren = append(builtChildren, childSessionID)

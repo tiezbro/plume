@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -16,6 +17,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -39,6 +41,8 @@ type taskToolDetailsDTO struct {
 	ResultText      string                     `json:"resultText,omitempty"`
 	Error           string                     `json:"error,omitempty"`
 	ToolCallCount   int                        `json:"toolCallCount,omitempty"`
+	WaitingApproval bool                       `json:"waitingApproval,omitempty"`
+	RoleSlot        int                        `json:"roleSlot,omitempty"`
 }
 
 type taskToolContextEnvelope struct {
@@ -78,6 +82,8 @@ type TaskCardSnapshot struct {
 	Provider, Model, CurrentActivity        string
 	ErrorText                               string
 	IsError                                 bool
+	WaitingApproval                         bool
+	RoleSlot                                int
 }
 
 // IsProviderNativeOrReadOnly 报告任务是否属于无本地子会话的只读/外部引擎原生任务。
@@ -164,7 +170,10 @@ func ParseTaskCardInitialContext(raw json.RawMessage, fallbackSessionID string) 
 		Agent: agent, Description: desc, State: st, Origin: origin,
 		Provider: provider, Model: firstNonEmpty(det.Model, inp.Model),
 		CurrentActivity: firstNonEmpty(det.CurrentActivity, inp.Activity),
-		ErrorText:       errText, IsError: env.IsError || st == pluginapi.CollabTaskStateFailed,
+		ErrorText:       errText,
+		IsError:         env.IsError || st == pluginapi.CollabTaskStateFailed,
+		WaitingApproval: det.WaitingApproval,
+		RoleSlot:        det.RoleSlot,
 	}
 }
 
@@ -259,22 +268,30 @@ func mergeTaskCardUpdate(cur TaskCardSnapshot, payload json.RawMessage) (TaskCar
 		next.ErrorText = ""
 		next.IsError = false
 	}
+	next.WaitingApproval = inc.WaitingApproval
+	if inc.RoleSlot >= 0 && (inc.RoleSlot > 0 || incTaskID != "") {
+		next.RoleSlot = inc.RoleSlot
+	}
 	return next, next != cur
 }
 
 func sanitizeCardSummary(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.HasPrefix(trimmed, "sa-") {
+	if trimmed == "" || strings.HasPrefix(trimmed, "sa-") || strings.HasPrefix(trimmed, "task-") {
 		return ""
 	}
 	return trimmed
 }
 
+func isTaskCardFallbackError(sn TaskCardSnapshot) bool {
+	return sn.IsError && strings.TrimSpace(sn.TaskID) == "" && !IsNativeSubagentTool(sn.ToolName)
+}
+
 // BuildTask 渲染对话流中的子智能体任务卡（V13）。
 // 1:1 对齐 c9e681b7 极简无边框 24px 单行：[16px AgentAvatarAnimated] 智能体名字 · 做了啥；
 // 直接消费 TaskToolDetails 与按 TaskID 过滤的 card.updated 事件，点击直达右侧面板，
-// 零停止按钮、零引擎胶囊、零错误子行，无本地子会话与 provider_native 任务严格只读。
-func BuildTask(v pluginsurface.View, _ Deps) {
+// 零停止按钮、零引擎胶囊、零错误子行；若派发前即报错且无任务 ID，降级为不可点击的单行错误提示。
+func BuildTask(v pluginsurface.View, deps Deps) {
 	r := theme.Reader()
 	c := currentUIContext()
 	alive := true
@@ -331,11 +348,39 @@ func BuildTask(v pluginsurface.View, _ Deps) {
 		v.Call(rpcSubagentsSelectTask, args, func(_ json.RawMessage, _ error) {})
 	}
 
-	buildTaskCardMainButton(r, cardKey, snapMemo, cardHover, openTask)
+	ui.DynamicOn(func() bool { return isTaskCardFallbackError(snapMemo.Get()) }, func(fallback bool) {
+		if fallback {
+			buildTaskCardErrorFallback(r, cardKey+"-err", snapMemo)
+			return
+		}
+		buildTaskCardMainButton(r, deps, cardKey, snapMemo, cardHover, openTask)
+	})
+}
+
+func buildTaskCardErrorFallback(r ui.Reader[theme.Palette], key string, snapMemo *ui.Memo[TaskCardSnapshot]) {
+	ui.Row().Key(key).Style(
+		s.Height(24), s.Align(s.Center), s.Gap(theme.Space6), s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)),
+	).Children(func() {
+		buildSmallIcon(icons.TriangleAlert, 13, palDanger(r))
+		ui.Text(func() string {
+			sn := snapMemo.Get()
+			return firstNonEmpty(sn.ToolName, "task")
+		}).Style(
+			s.Font("monospace"), s.FontSize(theme.FontCaption), s.FontWeight(theme.WeightMedium),
+			s.TextColor(palDanger(r)), s.SingleLine(true), s.NoShrink(true),
+		)
+		ui.Text(func() string {
+			sn := snapMemo.Get()
+			return firstNonEmpty(sn.ErrorText, sn.Description, localeText("子任务派发失败", "Subagent dispatch failed"))
+		}).Style(
+			s.FontSize(theme.FontCaption), s.TextColor(palDanger(r)),
+			s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
+		)
+	})
 }
 
 func buildTaskCardMainButton(
-	r ui.Reader[theme.Palette], cardKey string,
+	r ui.Reader[theme.Palette], deps Deps, cardKey string,
 	snapMemo *ui.Memo[TaskCardSnapshot], cardHover *ui.Signal[bool], onOpen func(),
 ) {
 	labelFn := func() string {
@@ -361,12 +406,19 @@ func buildTaskCardMainButton(
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.MaxWidth(s.Percent(100))).Children(func() {
 				ui.DynamicOn(func() string {
 					sn := snapMemo.Get()
-					return sn.TaskID + "|" + sn.Agent
+					return sn.TaskID + "|" + sn.Agent + "|" + strconv.Itoa(sn.RoleSlot)
 				}, func(_ string) {
 					sn := snapMemo.Peek()
-					av := display.HashedAvatar(normalizeAgentName(sn.Agent), nil)
+					base := display.HashedAvatar(normalizeAgentName(sn.Agent), nil)
+					av := display.DistinctAvatarVariant(base, sn.RoleSlot)
 					display.AgentAvatarAnimated(cardKey+"-av", av, 16, func() display.AvatarMood {
-						return AvatarMoodForTask(snapMemo.Get().State, false)
+						cur := snapMemo.Get()
+						waiting := cur.WaitingApproval
+						if !waiting && cur.State.IsActive() && !cur.IsProviderNativeOrReadOnly() &&
+							deps.ChildLiveMeta != nil && strings.TrimSpace(cur.ChildSessionID) != "" {
+							waiting = deps.ChildLiveMeta(strings.TrimSpace(cur.ChildSessionID)).WaitingApproval
+						}
+						return AvatarMoodForTask(cur.State, waiting)
 					}, cardHover)
 				})
 

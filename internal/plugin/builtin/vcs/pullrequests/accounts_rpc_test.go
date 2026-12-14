@@ -224,10 +224,24 @@ func TestAccountsRPCFullLifecycleJSONTagsAndCacheConsistency(t *testing.T) {
 		t.Fatalf("pr.accounts.open_token_url failed: %v", err)
 	}
 	acts := h.HostActions()
-	if len(acts) != 2 ||
-		acts[0].Kind != uischema.HostActionOpenPanel || acts[0].Target != RailPageID ||
-		acts[1].Kind != uischema.HostActionOpenExternal || !strings.HasPrefix(acts[1].Target, "https://github.com/settings/tokens/new") {
-		t.Fatalf("unexpected host actions from open_page/open_token_url: %+v", acts)
+	var navActs []uischema.HostAction
+	var badgeCounts []float64
+	for _, act := range acts {
+		if act.Kind == uischema.HostActionSetBadge && act.Target == RailPageID {
+			if c, ok := act.Payload["count"].(float64); ok {
+				badgeCounts = append(badgeCounts, c)
+			}
+			continue
+		}
+		navActs = append(navActs, act)
+	}
+	if len(badgeCounts) < 2 || badgeCounts[0] != 1 || badgeCounts[len(badgeCounts)-1] != 0 {
+		t.Fatalf("expected waiting review badge to sync 1 -> 0 across refresh and disable/delete, got %v (all=%+v)", badgeCounts, acts)
+	}
+	if len(navActs) != 2 ||
+		navActs[0].Kind != uischema.HostActionOpenPanel || navActs[0].Target != RailPageID ||
+		navActs[1].Kind != uischema.HostActionOpenExternal || !strings.HasPrefix(navActs[1].Target, "https://github.com/settings/tokens/new") {
+		t.Fatalf("unexpected host actions from open_page/open_token_url: %+v", navActs)
 	}
 }
 

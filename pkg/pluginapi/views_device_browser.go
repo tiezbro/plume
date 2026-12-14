@@ -33,19 +33,31 @@ type (
 		Height int     `json:"height,omitempty"`
 		Zoom   float64 `json:"zoom,omitempty"`
 	}
+	// BrowserPopupLoginView 描述登录弹窗关闭后自动回写并重新校验来源页登录墙的脱敏结果。
+	BrowserPopupLoginView struct {
+		PopupURL        string `json:"popupUrl,omitempty"`
+		OpenerURL       string `json:"openerUrl,omitempty"`
+		OpenerTitle     string `json:"openerTitle,omitempty"`
+		Wall            string `json:"wall,omitempty"`
+		WallCleared     bool   `json:"wallCleared,omitempty"`
+		CompletedAtUnix int64  `json:"completedAtUnix,omitempty"`
+	}
 	// BrowserTabView 描述单个浏览器标签页的脱敏元信息快照（绝不含原生页面句柄或私有路径）。
 	BrowserTabView struct {
-		ID             string              `json:"id"`
-		SessionID      string              `json:"sessionId,omitempty"`
-		URL            string              `json:"url,omitempty"`
-		Title          string              `json:"title,omitempty"`
-		ActiveForUser  bool                `json:"activeForUser,omitempty"`
-		ActiveForAgent bool                `json:"activeForAgent,omitempty"`
-		Loaded         bool                `json:"loaded,omitempty"`
-		Loading        bool                `json:"loading,omitempty"`
-		CanGoBack      bool                `json:"canGoBack,omitempty"`
-		CanGoForward   bool                `json:"canGoForward,omitempty"`
-		Viewport       BrowserViewportSpec `json:"viewport,omitempty"`
+		ID             string                 `json:"id"`
+		SessionID      string                 `json:"sessionId,omitempty"`
+		URL            string                 `json:"url,omitempty"`
+		Title          string                 `json:"title,omitempty"`
+		ActiveForUser  bool                   `json:"activeForUser,omitempty"`
+		ActiveForAgent bool                   `json:"activeForAgent,omitempty"`
+		Loaded         bool                   `json:"loaded,omitempty"`
+		Loading        bool                   `json:"loading,omitempty"`
+		Creating       bool                   `json:"creating,omitempty"`
+		IsCrashed      bool                   `json:"isCrashed,omitempty"`
+		CanGoBack      bool                   `json:"canGoBack,omitempty"`
+		CanGoForward   bool                   `json:"canGoForward,omitempty"`
+		Viewport       BrowserViewportSpec    `json:"viewport,omitempty"`
+		LastPopupLogin *BrowserPopupLoginView `json:"lastPopupLogin,omitempty"`
 	}
 	// BrowserElementView 描述页面上可被自动化交互的单个 DOM 元素脱敏摘要。
 	BrowserElementView struct {
@@ -155,29 +167,30 @@ type (
 	}
 	// WebBrowserActRequest 描述对指定浏览器标签页执行单步或批量动作流水线的请求载荷。
 	WebBrowserActRequest struct {
-		TabID      string                 `json:"tabId,omitempty"`
-		Action     string                 `json:"action,omitempty"`
-		Ref        string                 `json:"ref,omitempty"`
-		Selector   string                 `json:"selector,omitempty"`
-		Text       string                 `json:"text,omitempty"`
-		X          int                    `json:"x,omitempty"`
-		Y          int                    `json:"y,omitempty"`
-		ToX        int                    `json:"toX,omitempty"`
-		ToY        int                    `json:"toY,omitempty"`
-		ToRef      string                 `json:"toRef,omitempty"`
-		ToSelector string                 `json:"toSelector,omitempty"`
-		DX         int                    `json:"dx,omitempty"`
-		DY         int                    `json:"dy,omitempty"`
-		Key        string                 `json:"key,omitempty"`
-		Script     string                 `json:"script,omitempty"`
-		WaitMs     int                    `json:"waitMs,omitempty"`
-		TimeoutMs  int                    `json:"timeoutMs,omitempty"`
-		State      string                 `json:"state,omitempty"`
-		Label      string                 `json:"label,omitempty"`
-		Steps      []WebBrowserActRequest `json:"steps,omitempty"`
-		Read       bool                   `json:"read,omitempty"`
-		Offset     int                    `json:"offset,omitempty"`
-		MaxChars   int                    `json:"maxChars,omitempty"`
+		TabID         string                 `json:"tabId,omitempty"`
+		Action        string                 `json:"action,omitempty"`
+		Ref           string                 `json:"ref,omitempty"`
+		Selector      string                 `json:"selector,omitempty"`
+		Text          string                 `json:"text,omitempty"`
+		X             int                    `json:"x,omitempty"`
+		Y             int                    `json:"y,omitempty"`
+		ToX           int                    `json:"toX,omitempty"`
+		ToY           int                    `json:"toY,omitempty"`
+		ToRef         string                 `json:"toRef,omitempty"`
+		ToSelector    string                 `json:"toSelector,omitempty"`
+		DX            int                    `json:"dx,omitempty"`
+		DY            int                    `json:"dy,omitempty"`
+		Key           string                 `json:"key,omitempty"`
+		Script        string                 `json:"script,omitempty"`
+		WaitMs        int                    `json:"waitMs,omitempty"`
+		TimeoutMs     int                    `json:"timeoutMs,omitempty"`
+		State         string                 `json:"state,omitempty"`
+		Label         string                 `json:"label,omitempty"`
+		Steps         []WebBrowserActRequest `json:"steps,omitempty"`
+		Read          bool                   `json:"read,omitempty"`
+		UserInitiated bool                   `json:"userInitiated,omitempty"`
+		Offset        int                    `json:"offset,omitempty"`
+		MaxChars      int                    `json:"maxChars,omitempty"`
 	}
 	// WebBrowserActResponse 描述浏览器单步或批量交互动作的执行回执与可选页快照。
 	WebBrowserActResponse struct {
@@ -294,10 +307,20 @@ func (v BrowserViewportSpec) Validate() error {
 	return sshOK(okPreset && okSize && isWebZoom(v.Zoom, 0.25, 3.0), "bad viewport")
 }
 
-// Validate 校验浏览器标签页脱敏视图的标识、安全地址、标题与视口规格。
+// Validate 校验登录弹窗回写脱敏视图的地址、标题、墙类型与时间戳边界。
+func (p BrowserPopupLoginView) Validate() error {
+	okWall := slices.Contains([]string{"", "sign-in", "verification"}, p.Wall)
+	okMeta := isWebURL(p.PopupURL, false) && isWebURL(p.OpenerURL, false) &&
+		isOptDisp(p.OpenerTitle, MaxViewTitleRunes) && okWall && isSafeNonNeg(p.CompletedAtUnix)
+	return sshOK(okMeta, "bad popup login")
+}
+
+// Validate 校验浏览器标签页脱敏视图的标识、安全地址、标题、视口规格与弹窗登录回写视图。
 func (t BrowserTabView) Validate() error {
 	okTab := isRef(t.ID) && isOptID(t.SessionID) && isWebURL(t.URL, false) && isOptDisp(t.Title, MaxViewTitleRunes)
-	return noSSHV.ok(okTab, "bad browser tab").sub(true, t.Viewport).err
+	return noSSHV.ok(okTab, "bad browser tab").
+		sub(true, t.Viewport).
+		sub(t.LastPopupLogin != nil, t.LastPopupLogin).err
 }
 
 // Validate 校验页面可交互 DOM 元素摘要的索引、选择器与文本边界。
@@ -391,14 +414,20 @@ func (r WebBrowserActRequest) Validate() error {
 		return err
 	}
 	if hasAction {
+		if r.UserInitiated && !slices.Contains([]string{"back", "forward", "reload"}, r.Action) {
+			return NewError(CodeInvalidArgument, "userInitiated only allows back/forward/reload")
+		}
 		return validateBrowserActStep(r)
+	}
+	if r.UserInitiated {
+		return NewError(CodeInvalidArgument, "userInitiated does not allow batched steps")
 	}
 	if len(r.Steps) > MaxWebBrowserSteps {
 		return NewError(CodeInvalidArgument, "steps exceeds max limit")
 	}
 	for _, step := range r.Steps {
-		if len(step.Steps) > 0 {
-			return NewError(CodeInvalidArgument, "nested steps are not allowed")
+		if len(step.Steps) > 0 || step.UserInitiated {
+			return NewError(CodeInvalidArgument, "nested steps or userInitiated steps are not allowed")
 		}
 		if err := validateBrowserActStep(step); err != nil {
 			return err

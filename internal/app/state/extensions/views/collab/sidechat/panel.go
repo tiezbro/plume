@@ -52,6 +52,8 @@ type panelController struct {
 	errTextSig      *ui.Signal[string]
 	busyActionSig   *ui.Signal[string]
 	perChild        map[string]*childSessionLocal
+	seenQuoteIDs    map[string]bool
+	lastOverlayOpen bool
 }
 
 // BuildEmptyState 绘制对齐 c9e681b7 PanelPlaceholder 的居中侧边聊天空态，供宿主 ChildPane EmptySlot 复用。
@@ -87,10 +89,11 @@ func extractInitialTabKey(raw json.RawMessage) string {
 // 子对话流（含 aboveComposer 插槽承载的轻量化 TaskStrip）、错误横幅与关闭确认弹窗，
 // 不绘制内嵌次级标签栏、大页头或底栏模型选择器。
 func BuildPanel(v pluginsurface.View, deps Deps) {
-	initState, initMeta, initDraft, ok := decodePanelPayload(v.InitialContext)
+	initState, initMeta, initDraft, initPendingQuotes, ok := decodePanelPayload(v.InitialContext)
 	if ok && !matchesPanelInstance(v, initMeta) {
 		initState = pluginapi.ChildSessionViewState{}
 		initDraft = panelInjectedDraft{}
+		initPendingQuotes = nil
 	}
 	initChildID, initBindingTabID := resolvePanelSingleBinding(v, initState, "")
 	initPending := extractCloseConfirmBanner(initState, initBindingTabID, initChildID)
@@ -112,13 +115,18 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		errTextSig:      ui.NewSignal(""),
 		busyActionSig:   ui.NewSignal(""),
 		perChild:        make(map[string]*childSessionLocal),
+		seenQuoteIDs:    make(map[string]bool),
 	}
 	if initChildID != "" {
 		ctrl.childLocal(initChildID)
 	}
-	if initDraft.Quote != "" || initDraft.Draft != "" || initDraft.Text != "" {
+	hasInitQuote := initDraft.Quote != "" || len(initPendingQuotes) > 0
+	if initDraft.Draft != "" || initDraft.Text != "" || (initDraft.Quote != "" && deps.AddChildQuote == nil) {
 		targetSID := firstNonEmpty(initDraft.SessionID, initDraft.SideID, initChildID)
 		ctrl.applyInjectedDraft(targetSID, initDraft)
+	}
+	if len(initPendingQuotes) > 0 && deps.AddChildQuote == nil {
+		ctrl.applyPendingQuotes(initChildID, initPendingQuotes)
 	}
 
 	unsub := func() {}
@@ -127,15 +135,24 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 	}
 	ui.OnCleanup(func() {
 		ctrl.mounted = false
+		ctrl.syncOverlayState(false)
 		unsub()
 	})
 
-	// 因为构建期内直接写信号会触发 OwnedWrites，所以挂载后经 uiCtx.Post 异步发起权威状态拉取。
+	// 因为构建期内直接写信号（含宿主 AddChildQuote）会触发 OwnedWrites，所以挂载后经 uiCtx.Post 异步投递并拉取权威状态。
 	if uiCtx := ui.Current(); uiCtx != nil {
 		uiCtx.Post(func() {
-			if ctrl.mounted {
-				ctrl.fetchInitialState()
+			if !ctrl.mounted {
+				return
 			}
+			if hasInitQuote && deps.AddChildQuote != nil {
+				if initDraft.Quote != "" {
+					targetSID := firstNonEmpty(initDraft.SessionID, initDraft.SideID, initChildID)
+					ctrl.applyStructuredQuote(targetSID, initDraft.QuoteID, initDraft.Quote, firstNonEmpty(initDraft.FromLabel, initDraft.From))
+				}
+				ctrl.applyPendingQuotes(initChildID, initPendingQuotes)
+			}
+			ctrl.fetchInitialState()
 		})
 	}
 
@@ -170,11 +187,11 @@ func (c *panelController) fetchInitialState() {
 			}
 			return
 		}
-		st, meta, injected, ok := decodePanelPayload(res)
+		st, meta, injected, pendingQuotes, ok := decodePanelPayload(res)
 		if !ok || !matchesPanelInstance(c.view, meta) {
 			return
 		}
-		c.applyStateSnapshot(st, injected)
+		c.applyStateSnapshot(st, injected, pendingQuotes)
 	})
 }
 
@@ -185,12 +202,12 @@ func (c *panelController) handleEvent(topic string, payload json.RawMessage) {
 	normTopic := strings.TrimSpace(topic)
 	switch normTopic {
 	case topicChildSessionState, topicChildSessionUpdated:
-		st, meta, injected, ok := decodePanelPayload(payload)
+		st, meta, injected, pendingQuotes, ok := decodePanelPayload(payload)
 		if !ok || !matchesPanelInstance(c.view, meta) {
 			return
 		}
 		c.eventSeq++
-		c.applyStateSnapshot(st, injected)
+		c.applyStateSnapshot(st, injected, pendingQuotes)
 	case topicSideChatQuote, topicSideChatQueue:
 		var inj panelInjectedDraft
 		if !decodeJSON(payload, &inj) {
@@ -208,7 +225,11 @@ func (c *panelController) handleEvent(topic string, payload json.RawMessage) {
 	}
 }
 
-func (c *panelController) applyStateSnapshot(st pluginapi.ChildSessionViewState, injected panelInjectedDraft) {
+func (c *panelController) applyStateSnapshot(
+	st pluginapi.ChildSessionViewState,
+	injected panelInjectedDraft,
+	pendingQuotes []panelPendingQuote,
+) {
 	c.initDoneSig.Set(true)
 	c.errTextSig.Set("")
 	childID, bindingTabID := resolvePanelSingleBinding(c.view, st, c.boundTabID)
@@ -219,13 +240,29 @@ func (c *panelController) applyStateSnapshot(st pluginapi.ChildSessionViewState,
 
 	c.stateSig.Set(st)
 	c.boundChildSig.Set(childID)
-	c.pendingCloseSig.Set(extractCloseConfirmBanner(st, bindingTabID, childID))
+	c.setPendingClose(extractCloseConfirmBanner(st, bindingTabID, childID))
 	if injected.Quote != "" || injected.Draft != "" || injected.Text != "" {
 		targetSID := firstNonEmpty(injected.SessionID, injected.SideID, childID)
 		if childID == "" || targetSID == childID {
 			c.applyInjectedDraft(targetSID, injected)
 		}
 	}
+	if len(pendingQuotes) > 0 {
+		c.applyPendingQuotes(childID, pendingQuotes)
+	}
+}
+
+func (c *panelController) setPendingClose(dlg pendingCloseDialog) {
+	c.pendingCloseSig.Set(dlg)
+	c.syncOverlayState(dlg.Open)
+}
+
+func (c *panelController) syncOverlayState(open bool) {
+	if open == c.lastOverlayOpen {
+		return
+	}
+	c.lastOverlayOpen = open
+	notifyHostOverlayState(c.view, open)
 }
 
 func (c *panelController) boundChildID() string {
@@ -249,17 +286,51 @@ func (c *panelController) childLocal(childSessionID string) *childSessionLocal {
 	return st
 }
 
-func (c *panelController) applyInjectedDraft(childSessionID string, inj panelInjectedDraft) {
-	cs := c.childLocal(childSessionID)
+func (c *panelController) applyPendingQuotes(boundChildID string, quotes []panelPendingQuote) {
+	for _, pq := range quotes {
+		targetSID := firstNonEmpty(pq.SessionID, boundChildID)
+		if boundChildID != "" && targetSID != "" && targetSID != boundChildID {
+			continue
+		}
+		c.applyStructuredQuote(targetSID, pq.QuoteID, pq.Quote, pq.FromLabel)
+	}
+}
+
+func (c *panelController) applyStructuredQuote(childSessionID, quoteID, quote, fromLabel string) {
+	q := strings.TrimSpace(quote)
+	sid := strings.TrimSpace(childSessionID)
+	if q == "" || sid == "" {
+		return
+	}
+	qid := strings.TrimSpace(quoteID)
+	if qid != "" {
+		if c.seenQuoteIDs[qid] {
+			return
+		}
+		c.seenQuoteIDs[qid] = true
+	}
+	from := normalizeQuoteFromLabel(fromLabel)
+	if c.deps.AddChildQuote != nil && c.deps.AddChildQuote(sid, q, from) {
+		return
+	}
+	cs := c.childLocal(sid)
 	if cs == nil {
 		return
 	}
+	cur := slices.Clone(cs.quotes.Peek())
+	if !slices.Contains(cur, q) {
+		cur = append(cur, q)
+		cs.quotes.Set(cur)
+	}
+}
+
+func (c *panelController) applyInjectedDraft(childSessionID string, inj panelInjectedDraft) {
 	if q := strings.TrimSpace(inj.Quote); q != "" {
-		cur := slices.Clone(cs.quotes.Peek())
-		if !slices.Contains(cur, q) {
-			cur = append(cur, q)
-			cs.quotes.Set(cur)
-		}
+		c.applyStructuredQuote(childSessionID, inj.QuoteID, q, firstNonEmpty(inj.FromLabel, inj.From))
+	}
+	cs := c.childLocal(childSessionID)
+	if cs == nil {
+		return
 	}
 	draftText := firstNonEmpty(inj.Draft, inj.Text)
 	if draftText != "" {

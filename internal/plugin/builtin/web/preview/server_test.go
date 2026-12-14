@@ -440,6 +440,34 @@ func waitForPublishedEvent(
 	}
 }
 
+func waitForHostAction(
+	t *testing.T,
+	h *plugintest.Harness,
+	desc string,
+	match func(uischema.HostAction) bool,
+) uischema.HostAction {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		acts := h.HostActions()
+		for i := len(acts) - 1; i >= 0; i-- {
+			if match(acts[i]) {
+				return acts[i]
+			}
+		}
+		select {
+		case <-timer.C:
+			t.Fatalf("timed out waiting for host action (%s), got=%+v", desc, h.HostActions())
+			return uischema.HostAction{}
+		case <-ticker.C:
+		}
+	}
+}
+
 func assertPluginErrorCode(t *testing.T, err error, want pluginapi.Code) {
 	t.Helper()
 	if err == nil {
@@ -705,9 +733,17 @@ func TestSessionLifecycleRestoreLocaleSwitchAndDeleteCleanup(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ui.action with valid gestureToken failed: %v", err)
 	}
+	waitForHostAction(t, h, "HostActionSetTitle(Digit Prefixed Card)", func(act uischema.HostAction) bool {
+		return act.Kind == uischema.HostActionSetTitle && act.Target == PanelSlotID && act.Payload["title"] == "Digit Prefixed Card"
+	})
 	actions := h.HostActions()
-	if len(actions) != 1 || actions[0].Kind != uischema.HostActionOpenPanel ||
-		actions[0].Target != PanelSlotID || actions[0].Payload["snapshotId"] != "2026-card" {
+	var hasOpen bool
+	for _, act := range actions {
+		if act.Kind == uischema.HostActionOpenPanel && act.Target == PanelSlotID && act.Payload["snapshotId"] == "2026-card" {
+			hasOpen = true
+		}
+	}
+	if !hasOpen {
 		t.Fatalf("expected HostActionOpenPanel(%s) for 2026-card, got %+v", PanelSlotID, actions)
 	}
 

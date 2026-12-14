@@ -277,7 +277,6 @@ func buildAlertDocument(locale string, tasks []pluginapi.ScheduledTask) uischema
 			SchemaVersion: uischema.SchemaVersion,
 			Slot:          uischema.SlotComposerAbove,
 			ID:            AlertSlotID,
-			Title:         txt.alertTitle,
 			Priority:      pageOrder,
 			Icon:          "clock",
 			Disabled:      true,
@@ -285,15 +284,21 @@ func buildAlertDocument(locale string, tasks []pluginapi.ScheduledTask) uischema
 	}
 
 	latest := unseen[0]
+	failureLine := txt.formatFailureLine(latest)
 	rowChildren := []uischema.Node{
 		{
-			Kind: uischema.NodeText,
-			Text: txt.formatFailureLine(latest),
-			Tone: uischema.ToneDanger,
+			Kind:    uischema.NodeText,
+			Text:    failureLine,
+			Muted:   true,
+			Tooltip: failureLine,
 		},
 	}
 	if len(unseen) > 1 {
-		rowChildren = append(rowChildren, makeBadgeNode(txt.formatOtherFailures(len(unseen)-1), uischema.ToneDanger))
+		rowChildren = append(rowChildren, uischema.Node{
+			Kind:  uischema.NodeText,
+			Text:  txt.formatOtherFailures(len(unseen) - 1),
+			Muted: true,
+		})
 	}
 	rowChildren = append(rowChildren,
 		uischema.Node{
@@ -304,10 +309,11 @@ func buildAlertDocument(locale string, tasks []pluginapi.ScheduledTask) uischema
 			RequiresGesture: true,
 		},
 		uischema.Node{
-			Kind:  uischema.NodeButton,
-			ID:    actionAlertDismiss,
-			Label: txt.dismissBtn,
-			Style: uischema.StyleGhost,
+			Kind:    uischema.NodeButton,
+			ID:      actionAlertDismiss,
+			Label:   txt.dismissBtn,
+			Tooltip: txt.dismissBtn,
+			Style:   uischema.StyleGhost,
 		},
 	)
 
@@ -315,17 +321,17 @@ func buildAlertDocument(locale string, tasks []pluginapi.ScheduledTask) uischema
 		SchemaVersion: uischema.SchemaVersion,
 		Slot:          uischema.SlotComposerAbove,
 		ID:            AlertSlotID,
-		Title:         txt.alertTitle,
 		Badge:         fmt.Sprintf("%d", len(unseen)),
 		Priority:      pageOrder,
 		Icon:          "clock",
+		Tooltip:       failureLine,
 		Disabled:      false,
 		Nodes: []uischema.Node{
 			{
 				Kind:     uischema.NodeRow,
 				Gap:      8,
 				Align:    "center",
-				Wrap:     true,
+				Wrap:     false,
 				Children: rowChildren,
 			},
 		},

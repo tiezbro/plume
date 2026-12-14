@@ -184,6 +184,7 @@ func TestMediaGalleryDetailLineageAndAllActions(t *testing.T) {
 			Kind:          RecordKindDrawn,
 			SessionID:     "sess-art",
 			SessionTitle:  "插画草稿",
+			ToolCallID:    "call-v2",
 			Prompt:        "a corgi on a hill wearing a red scarf",
 			Model:         "gpt-image-1",
 			MediaPath:     "media://sess-art/v2.png",
@@ -256,8 +257,24 @@ func TestMediaGalleryDetailLineageAndAllActions(t *testing.T) {
 		ItemID:   "img-v2",
 		ActionID: galleryActionAttach,
 	})
-	if !attResp.OK || len(attResp.AttachMediaRefs) != 1 || attResp.AttachMediaRefs[0] != "media://sess-art/v2.png" || attResp.DraftText == "" {
-		t.Fatalf("unexpected attach response: %+v", attResp)
+	if !attResp.OK || len(attResp.AttachMediaRefs) != 1 || attResp.AttachMediaRefs[0] != "media://sess-art/v2.png" || attResp.DraftText != "" {
+		t.Fatalf("plain attach must keep DraftText empty, got: %+v", attResp)
+	}
+	editMarkOnly := callGalleryAction(t, h, pluginapi.MediaGalleryActionRequest{
+		ItemID:   "img-v2",
+		ActionID: galleryActionAttach,
+		Params:   map[string]string{"mode": "edit", "extraMediaRef": "media://sess-art/doodle.png"},
+	})
+	if !editMarkOnly.OK || len(editMarkOnly.AttachMediaRefs) != 1 || editMarkOnly.AttachMediaRefs[0] != "media://sess-art/doodle.png" || editMarkOnly.DraftText != "" {
+		t.Fatalf("edit with doodle only must replace original and keep DraftText empty, got: %+v", editMarkOnly)
+	}
+	editWithWords := callGalleryAction(t, h, pluginapi.MediaGalleryActionRequest{
+		ItemID:   "img-v2",
+		ActionID: galleryActionAttach,
+		Params:   map[string]string{"mode": "edit", "extraMediaRef": "media://sess-art/doodle.png", "draftText": "调亮天空"},
+	})
+	if !editWithWords.OK || len(editWithWords.AttachMediaRefs) != 1 || editWithWords.AttachMediaRefs[0] != "media://sess-art/doodle.png" || editWithWords.DraftText != "调亮天空" {
+		t.Fatalf("edit with doodle and words failed: %+v", editWithWords)
 	}
 
 	cpResp := callGalleryAction(t, h, pluginapi.MediaGalleryActionRequest{
@@ -330,8 +347,24 @@ func TestMediaGalleryDetailLineageAndAllActions(t *testing.T) {
 		ItemID:   recResp.SelectItemID,
 		ActionID: galleryActionOpenSession,
 	})
-	if !openResp.OK || openResp.OpenSessionID != "sess-art" {
-		t.Fatalf("unexpected open_session response: %+v", openResp)
+	if !openResp.OK || openResp.OpenSessionID != "sess-art" || openResp.SelectItemID != "img-v2" {
+		t.Fatalf("unexpected open_session response (expected target drawn SelectItemID=img-v2): %+v", openResp)
+	}
+
+	metaResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: gallerySlotID,
+		Method:    "image.detail_meta",
+		Args:      json.RawMessage(`{"id":"img-v2"}`),
+	})
+	if err != nil {
+		t.Fatalf("image.detail_meta failed: %v", err)
+	}
+	var meta struct {
+		ToolCallID string `json:"toolCallId"`
+		MediaRef   string `json:"mediaRef"`
+	}
+	if err := json.Unmarshal(metaResp.Result, &meta); err != nil || meta.ToolCallID != "call-v2" || meta.MediaRef != "media://sess-art/v2.png" {
+		t.Fatalf("expected image.detail_meta to return toolCallId and mediaRef, got %s err=%v", metaResp.Result, err)
 	}
 }
 

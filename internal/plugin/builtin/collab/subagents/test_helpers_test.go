@@ -38,6 +38,7 @@ type fakeSubsessionHost struct {
 	workspaceReqs []pluginapi.CapabilityRequest
 
 	launchCh    chan pluginapi.SubsessionLaunchRequest
+	startCh     chan pluginapi.SubsessionStartRequest
 	updateCh    chan pluginapi.SubsessionUpdateTaskRequest
 	cancelCh    chan pluginapi.SubsessionCancelTaskRequest
 	parentEnqCh chan pluginapi.ParentEnqueueRequest
@@ -67,6 +68,7 @@ func newFakeSubsessionHost() *fakeSubsessionHost {
 			{Name: "stop_subagent", ReadOnly: false, Mutating: true, Category: "job"},
 		},
 		launchCh:    make(chan pluginapi.SubsessionLaunchRequest, 32),
+		startCh:     make(chan pluginapi.SubsessionStartRequest, 32),
 		updateCh:    make(chan pluginapi.SubsessionUpdateTaskRequest, 64),
 		cancelCh:    make(chan pluginapi.SubsessionCancelTaskRequest, 32),
 		parentEnqCh: make(chan pluginapi.ParentEnqueueRequest, 32),
@@ -164,6 +166,10 @@ func (f *fakeSubsessionHost) handleSubsession(_ context.Context, req pluginapi.C
 		f.mu.Lock()
 		f.startReqs = append(f.startReqs, in)
 		f.mu.Unlock()
+		select {
+		case f.startCh <- in:
+		default:
+		}
 		return encodeCapResult(pluginapi.SubsessionStartResponse{
 			OK:        true,
 			SessionID: in.SessionID,

@@ -43,8 +43,10 @@ type usageViewState struct {
 	querySeq uint64
 
 	searchTimerCancel  func()
+	dateTimerCancel    func()
 	refreshTimerCancel func()
 	exportBannerCancel func()
+	errorFromExport    bool
 
 	rangeSig            *ui.Signal[int]
 	metricSig           *ui.Signal[int]
@@ -253,6 +255,57 @@ func (st *usageViewState) scheduleSearchQuery(query string) {
 	})
 }
 
+const customDateDebounceDelay = 300 * time.Millisecond
+
+func (st *usageViewState) cancelCustomDateDebounce() {
+	if st.dateTimerCancel != nil {
+		st.dateTimerCancel()
+		st.dateTimerCancel = nil
+	}
+}
+
+func isStrictISODate(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) != len("2006-01-02") {
+		return false
+	}
+	parsed, err := time.Parse("2006-01-02", trimmed)
+	return err == nil && parsed.Format("2006-01-02") == trimmed
+}
+
+func (st *usageViewState) isCustomDateRangeValid() bool {
+	start := strings.TrimSpace(st.startDateSig.Peek())
+	end := strings.TrimSpace(st.endDateSig.Peek())
+	return isStrictISODate(start) && isStrictISODate(end) && start <= end
+}
+
+// scheduleCustomDateChange 仅在起止日期均为完整合法 YYYY-MM-DD 且 start <= end 时即时重查；
+// 键盘输入中间态防抖校验并展示格式提示，避免逐键全量扫账本闪烁。
+func (st *usageViewState) scheduleCustomDateChange() {
+	st.cancelCustomDateDebounce()
+	if st.isCustomDateRangeValid() {
+		st.rangeValidSig.Set(true)
+		st.loadReport()
+		return
+	}
+	if st.ctx == nil {
+		st.rangeValidSig.Set(false)
+		return
+	}
+	st.dateTimerCancel = st.ctx.After(customDateDebounceDelay, func() {
+		st.dateTimerCancel = nil
+		if st.disposed || st.rangeSig.Peek() != rangeIdxCustom {
+			return
+		}
+		if st.isCustomDateRangeValid() {
+			st.rangeValidSig.Set(true)
+			st.loadReport()
+			return
+		}
+		st.rangeValidSig.Set(false)
+	})
+}
+
 func (st *usageViewState) loadReport() {
 	if st.disposed || st.view.Call == nil {
 		return
@@ -260,12 +313,14 @@ func (st *usageViewState) loadReport() {
 	st.querySeq++
 	seq := st.querySeq
 	st.loadingSig.Set(true)
+	st.errorFromExport = false
 	st.errorSig.Set("")
 	st.clearExportSuccess()
 
 	payload, err := json.Marshal(queryRPCRequest{Filter: st.currentFilter()})
 	if err != nil {
 		st.loadingSig.Set(false)
+		st.errorFromExport = false
 		st.errorSig.Set(err.Error())
 		return
 	}
@@ -276,11 +331,13 @@ func (st *usageViewState) loadReport() {
 		}
 		st.loadingSig.Set(false)
 		if callErr != nil {
+			st.errorFromExport = false
 			st.errorSig.Set(callErr.Error())
 			return
 		}
 		var resp queryRPCResponse
 		if decErr := json.Unmarshal(raw, &resp); decErr != nil {
+			st.errorFromExport = false
 			st.errorSig.Set(decErr.Error())
 			return
 		}
@@ -321,6 +378,7 @@ func (st *usageViewState) triggerExportCSV() {
 	}
 	filter := st.currentFilter()
 	st.exportBusySig.Set(true)
+	st.errorFromExport = false
 	st.errorSig.Set("")
 	st.clearExportSuccess()
 
@@ -339,6 +397,7 @@ func (st *usageViewState) triggerExportCSV() {
 			}
 			if pickErr != nil {
 				st.exportBusySig.Set(false)
+				st.errorFromExport = true
 				st.errorSig.Set(pickErr.Error())
 				return
 			}
@@ -354,6 +413,7 @@ func (st *usageViewState) triggerExportCSV() {
 			})
 			if err != nil {
 				st.exportBusySig.Set(false)
+				st.errorFromExport = true
 				st.errorSig.Set(err.Error())
 				return
 			}
@@ -363,6 +423,7 @@ func (st *usageViewState) triggerExportCSV() {
 				}
 				st.exportBusySig.Set(false)
 				if callErr != nil {
+					st.errorFromExport = true
 					st.errorSig.Set(callErr.Error())
 					return
 				}
@@ -389,6 +450,7 @@ func (st *usageViewState) cleanup() {
 	st.disposed = true
 	st.querySeq++
 	st.cancelSearchDebounce()
+	st.cancelCustomDateDebounce()
 	st.stopAutoRefresh()
 	if st.exportBannerCancel != nil {
 		st.exportBannerCancel()
@@ -480,7 +542,13 @@ func BuildSettings(v pluginsurface.View, deps Deps) {
 				Text:        st.errorSig.Get,
 				ActionLabel: func() string { return liveMsgs(c).CommonRetry() },
 				ActionIcon:  icons.RefreshCw,
-				OnAction:    func() { st.loadReport() },
+				OnAction: func() {
+					if st.errorFromExport {
+						st.triggerExportCSV()
+						return
+					}
+					st.loadReport()
+				},
 			})
 		})
 

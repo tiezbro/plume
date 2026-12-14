@@ -31,7 +31,9 @@ const (
 )
 
 type accountsListResponse struct {
-	Accounts []AccountView `json:"accounts"`
+	Accounts      []AccountView     `json:"accounts"`
+	AccountErrors map[string]string `json:"accountErrors,omitempty"`
+	FetchedAtUnix int64             `json:"fetchedAtUnix,omitempty"`
 }
 
 type accountSaveRequest struct {
@@ -155,6 +157,9 @@ func (s *pluginServer) dispatchAccountsRPC(
 	case rpcDetailMeta:
 		resp, err := s.handlePRDetailMeta(ctx, req.Args, host)
 		return resp, true, err
+	case rpcHandoffContext:
+		resp, err := s.handlePRHandoffContext(req.Args)
+		return resp, true, err
 	default:
 		return pluginapi.UIRPCResponse{}, false, nil
 	}
@@ -165,7 +170,7 @@ func (s *pluginServer) handleAccountsList(raw json.RawMessage) (pluginapi.UIRPCR
 	if err := decodeStrictAccountsArgs(raw, true, &empty); err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	return encodeAccountsListResponse(s.service.Store().List())
+	return s.encodeAccountsListResponse(s.service.Store().List())
 }
 
 func (s *pluginServer) handleAccountsSave(
@@ -226,7 +231,7 @@ func (s *pluginServer) handleAccountsSave(
 	}
 
 	s.syncSurfacesAfterAccountMutation(ctx, host)
-	return encodeAccountsListResponse(s.service.Store().List())
+	return s.encodeAccountsListResponse(s.service.Store().List())
 }
 
 func (s *pluginServer) handleAccountsSetEnabled(
@@ -253,7 +258,7 @@ func (s *pluginServer) handleAccountsSetEnabled(
 		s.service.InvalidateAccountCache(id)
 	}
 	s.syncSurfacesAfterAccountMutation(ctx, host)
-	return encodeAccountsListResponse(s.service.Store().List())
+	return s.encodeAccountsListResponse(s.service.Store().List())
 }
 
 func (s *pluginServer) handleAccountsDelete(
@@ -278,7 +283,7 @@ func (s *pluginServer) handleAccountsDelete(
 	}
 	s.service.InvalidateAccountCache(id)
 	s.syncSurfacesAfterAccountMutation(ctx, host)
-	return encodeAccountsListResponse(s.service.Store().List())
+	return s.encodeAccountsListResponse(s.service.Store().List())
 }
 
 func (s *pluginServer) handleAccountsOpenPage(
@@ -513,6 +518,7 @@ func (s *pluginServer) syncSurfacesAfterAccountMutation(ctx context.Context, hos
 	_ = s.publishAllSurfacesLocked(ctx, host)
 	s.publishAccountsChangedLocked(ctx, host, nativeTargets)
 	s.opMu.Unlock()
+	s.syncWaitingReviewBadge(ctx, host)
 }
 
 func (s *pluginServer) publishAccountsChangedLocked(
@@ -538,11 +544,29 @@ func (s *pluginServer) publishAccountsChangedLocked(
 	}
 }
 
-func encodeAccountsListResponse(list []AccountView) (pluginapi.UIRPCResponse, error) {
+func (s *pluginServer) encodeAccountsListResponse(list []AccountView) (pluginapi.UIRPCResponse, error) {
 	if list == nil {
 		list = []AccountView{}
 	}
-	raw, err := json.Marshal(accountsListResponse{Accounts: list})
+	snap := s.service.Snapshot()
+	var acctErrs map[string]string
+	if len(snap.AccountErrors) > 0 {
+		acctErrs = make(map[string]string, len(snap.AccountErrors))
+		for k, v := range snap.AccountErrors {
+			if clean := sanitizeUILine(RedactText(v), 240); clean != "" {
+				acctErrs[k] = clean
+			}
+		}
+	}
+	var fetchedUnix int64
+	if len(list) > 0 && !snap.FetchedAt.IsZero() && snap.FetchedAt.UTC().Unix() > 0 {
+		fetchedUnix = snap.FetchedAt.UTC().Unix()
+	}
+	raw, err := json.Marshal(accountsListResponse{
+		Accounts:      list,
+		AccountErrors: acctErrs,
+		FetchedAtUnix: fetchedUnix,
+	})
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, err.Error())
 	}

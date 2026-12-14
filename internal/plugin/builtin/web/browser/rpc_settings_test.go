@@ -421,9 +421,9 @@ func TestSecBrowserNativeSettingsCommandsAndLifecycle(t *testing.T) {
 		t.Fatalf("settings rpc must never contain plaintext cookies: %s", string(rawGot))
 	}
 
-	// 3. 斜杠命令 /open 与 /new-tab。
+	// 3. 斜杠命令 /open、/new-tab、/browser-devtools 与 /browser-settings。
 	cmdList, err := h.ListCommands()
-	if err != nil || len(cmdList.Commands) != 2 {
+	if err != nil || len(cmdList.Commands) != 4 {
 		t.Fatalf("ListCommands failed: err=%v cmds=%+v", err, cmdList.Commands)
 	}
 	openCmdRes, err := h.ExecCommand(pluginapi.CommandExecRequest{
@@ -439,6 +439,21 @@ func TestSecBrowserNativeSettingsCommandsAndLifecycle(t *testing.T) {
 	if err != nil || !newTabCmdRes.Handled {
 		t.Fatalf("/new-tab failed: err=%v res=%+v", err, newTabCmdRes)
 	}
+	waitForPublishedEvent(t, h, "new-tab startNewBlankTab", func(pub pluginapi.UIPublishBody) bool {
+		return pub.Event == eventSurfaceUpdated && strings.Contains(string(pub.Payload), `"startNewBlankTab":true`)
+	})
+	if devRes, err := h.ExecCommand(pluginapi.CommandExecRequest{Command: cmdDevToolsName}); err != nil || !devRes.Handled {
+		t.Fatalf("/browser-devtools failed: err=%v res=%+v", err, devRes)
+	}
+	waitForPublishedEvent(t, h, "devtools cmd", func(pub pluginapi.UIPublishBody) bool {
+		return pub.Event == eventSurfaceOpenDevTools
+	})
+	if setRes, err := h.ExecCommand(pluginapi.CommandExecRequest{Command: cmdSettingsName}); err != nil || !setRes.Handled {
+		t.Fatalf("/browser-settings failed: err=%v res=%+v", err, setRes)
+	}
+	waitForPublishedEvent(t, h, "settings cmd", func(pub pluginapi.UIPublishBody) bool {
+		return pub.Event == eventSurfaceOpenSettings
+	})
 
 	// 4. 切换语言至 en，验证命令文案切换为英文且不发布旧 native_settings 表单文档。
 	if err := h.EmitStateSync(pluginapi.StateSyncBody{
@@ -453,7 +468,7 @@ func TestSecBrowserNativeSettingsCommandsAndLifecycle(t *testing.T) {
 	defer ticker.Stop()
 	for {
 		enCmds, err = h.ListCommands()
-		if err == nil && len(enCmds.Commands) == 2 && enCmds.Commands[0].Title == "Open Browser" {
+		if err == nil && len(enCmds.Commands) == 4 && enCmds.Commands[0].Title == "Open Browser" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -709,5 +724,130 @@ func TestOmniboxDeniedAndApprovalKindIsolation(t *testing.T) {
 	_ = json.Unmarshal(evMeta.Payload, &metaPayload)
 	if metaPayload.Always {
 		t.Fatalf("cloud metadata must force always=false, got %s", string(evMeta.Payload))
+	}
+}
+
+func TestBrowserStage35MustFixRegressions(t *testing.T) {
+	backend := newFakeBrowserBackend()
+	backend.tabsBySession["sess-m"] = []pluginapi.BrowserTabView{{
+		ID: "tab-crash", SessionID: "sess-m", URL: "https://docs.example.com/guide",
+		Title: "Crash Guide", ActiveForUser: true, Loaded: true, IsCrashed: true,
+		LastPopupLogin: &pluginapi.BrowserPopupLoginView{
+			PopupURL: "https://auth.example.com/login", OpenerURL: "https://docs.example.com/guide",
+			OpenerTitle: "Crash Guide", Wall: "sign-in", WallCleared: true, CompletedAtUnix: 1700000100,
+		},
+	}}
+	backend.activeBySession["sess-m"] = "tab-crash"
+
+	var actionMu sync.Mutex
+	var hostActions []uischema.HostAction
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithSessionID("sess-m"),
+		plugintest.WithCapabilities(allBrowserCapabilities()...),
+		plugintest.WithCapabilityHandler(pluginapi.CapBrowser, backend.capabilityHandler(t)),
+		plugintest.WithHostActionHandler(func(_ context.Context, act uischema.HostAction) (json.RawMessage, error) {
+			actionMu.Lock()
+			hostActions = append(hostActions, act)
+			actionMu.Unlock()
+			return json.RawMessage(`{"ok":true}`), nil
+		}),
+	)
+
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: PanelSlotID, SlotID: PanelSlotID, Kind: pluginapi.UISlotPanel, SessionID: "sess-m", MountSeq: 1,
+	}); err != nil {
+		t.Fatalf("MountUI panel failed: %v", err)
+	}
+
+	// 1. 崩溃标签触发 Notice="renderer_crashed"，并经 HostActionSetTitle 同步面板标题。
+	stateRaw, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: PanelSlotID, Method: pluginapi.WebSurfaceRPCState, SessionID: "sess-m",
+		Args: json.RawMessage(`{"mountSeq":1}`),
+	})
+	if err != nil {
+		t.Fatalf("web_surface.state failed: %v", err)
+	}
+	var st pluginapi.WebSurfaceStateResponse
+	if err := json.Unmarshal(stateRaw.Result, &st); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	if st.Notice != "renderer_crashed" {
+		t.Fatalf("expected Notice=renderer_crashed for crashed tab, got %q", st.Notice)
+	}
+	titleDeadline := time.NewTimer(3 * time.Second)
+	defer titleDeadline.Stop()
+	titleTicker := time.NewTicker(time.Millisecond)
+	defer titleTicker.Stop()
+	sawTitle := false
+	for !sawTitle {
+		actionMu.Lock()
+		for _, act := range hostActions {
+			if act.Kind == uischema.HostActionSetTitle && act.Target == PanelSlotID && act.Payload["title"] == "Crash Guide" {
+				sawTitle = true
+				break
+			}
+		}
+		actionMu.Unlock()
+		if sawTitle {
+			break
+		}
+		select {
+		case <-titleDeadline.C:
+			actionMu.Lock()
+			got := append([]uischema.HostAction(nil), hostActions...)
+			actionMu.Unlock()
+			t.Fatalf("expected HostActionSetTitle(Crash Guide), got %+v", got)
+		case <-titleTicker.C:
+		}
+	}
+
+	// 2. 用户工具栏 back/forward/reload 与 recover_crash 全部携带 UserInitiated=true。
+	for _, op := range []string{"back", "forward", "reload"} {
+		if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+			SurfaceID: PanelSlotID, Method: pluginapi.WebSurfaceRPCNavigate, SessionID: "sess-m",
+			Args: json.RawMessage(`{"resourceId":"tab-crash","mountSeq":1,"op":"` + op + `"}`),
+		}); err != nil {
+			t.Fatalf("navigate %s failed: %v", op, err)
+		}
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: PanelSlotID, Method: pluginapi.WebSurfaceRPCAction, SessionID: "sess-m",
+		Args: json.RawMessage(`{"actionId":"recover_crash","resourceId":"tab-crash","mountSeq":1}`),
+	}); err != nil {
+		t.Fatalf("recover_crash failed: %v", err)
+	}
+	backend.mu.Lock()
+	acts := append([]pluginapi.WebBrowserActRequest(nil), backend.actCalls...)
+	backend.mu.Unlock()
+	if len(acts) < 4 {
+		t.Fatalf("expected 4 user navigation act calls, got %d", len(acts))
+	}
+	for i := len(acts) - 4; i < len(acts); i++ {
+		if !acts[i].UserInitiated {
+			t.Fatalf("user nav act[%d]=%+v must set UserInitiated=true", i, acts[i])
+		}
+	}
+
+	// 3. inspect_send 置 AppendDraft=true 且带本地化提示文案。
+	sendRaw, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: PanelSlotID, Method: pluginapi.WebSurfaceRPCAction, SessionID: "sess-m",
+		Args: json.RawMessage(`{"actionId":"inspect_send","resourceId":"tab-crash","mountSeq":1,"params":{"selector":"h1","tag":"h1","text":"Title","url":"https://docs.example.com/guide"}}`),
+	})
+	if err != nil {
+		t.Fatalf("inspect_send failed: %v", err)
+	}
+	var sendResp pluginapi.WebSurfaceActionResponse
+	if err := json.Unmarshal(sendRaw.Result, &sendResp); err != nil || !sendResp.OK || !sendResp.AppendDraft || strings.TrimSpace(sendResp.Message) == "" {
+		t.Fatalf("expected AppendDraft=true and localized Message, got %+v err=%v", sendResp, err)
+	}
+
+	// 4. formatOpenSnapshotResult 透传 popupLogin 脱敏字段。
+	res := formatOpenSnapshotResult(pluginapi.WebBrowserOpenResponse{
+		Tab:  backend.tabsBySession["sess-m"][0],
+		Text: "ok",
+	}, "ok")
+	if !strings.Contains(res.Content, `"popupLogin"`) || !strings.Contains(res.Content, `"wallCleared":true`) {
+		t.Fatalf("expected popupLogin serialized in tool payload, got %s", res.Content)
 	}
 }

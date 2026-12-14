@@ -28,6 +28,7 @@ type browserPanelSnap struct {
 	canFwd    bool
 	loading   bool
 	loaded    bool
+	creating  bool
 	crashed   bool
 	notice    string
 	lastErr   string
@@ -116,6 +117,11 @@ func newBrowserPanelState(v pluginsurface.View, deps Deps, ctx *ui.Context, r ui
 	st.crashed = isCrashNotice(initState.Notice)
 	for _, tab := range initState.Tabs {
 		st.recordHistory(tab.Title, tab.URL)
+	}
+	if active := st.resolveActiveTab(); active != nil {
+		if active.IsCrashed {
+			st.crashed = true
+		}
 	}
 	if active := st.resolveActiveTab(); active != nil && !st.pendingNewTab {
 		st.addrDraftSig = ui.NewSignal(active.URL)
@@ -264,6 +270,7 @@ func (st *browserPanelState) samplePanelSnap() *browserPanelSnap {
 		snap.canFwd = active.CanGoForward
 		snap.loading = active.Loading
 		snap.loaded = active.Loaded
+		snap.creating = active.Creating
 	} else {
 		snap.curVP = panelNormalizeViewport(pluginapi.BrowserViewportSpec{})
 	}
@@ -484,7 +491,8 @@ func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateRe
 	}
 	st.lastErr = ""
 	st.surfaceState = next
-	st.crashed = isCrashNotice(next.Notice)
+	active := st.resolveActiveTab()
+	st.crashed = isCrashNotice(next.Notice) || (active != nil && active.IsCrashed)
 
 	for _, tab := range next.Tabs {
 		if tab.Loaded {
@@ -494,12 +502,18 @@ func (st *browserPanelState) applyStateSnapshot(next pluginapi.WebSurfaceStateRe
 	}
 
 	curLocked := st.isLocked()
-	// 刚进入 Agent 锁定时强制把地址栏对齐为当前页，并收起冲突的视口浮层。
+	// 刚进入 Agent 锁定时强制把地址栏对齐为当前页，收起冲突的视口浮层并退出元素检视模式。
 	if !prevLocked && curLocked {
 		st.syncAddrFromState(true)
 		if st.viewportMenuOpen {
 			st.viewportMenuOpen = false
 			st.bumpOverlay()
+		}
+		if st.surfaceState.InspectActive || st.surfaceState.Inspect != nil {
+			st.surfaceState.InspectActive = false
+			st.surfaceState.Inspect = nil
+			st.bumpInspect()
+			st.sendAction("toggle_inspect", "", "", map[string]string{"active": "false"}, false, nil)
 		}
 	} else {
 		st.syncAddrFromState(false)
@@ -520,8 +534,11 @@ func (st *browserPanelState) ensureDormantActiveTabWakeup() {
 	if st.disposed || st.view.Call == nil || !panelPeekShown(st.view) || st.crashed {
 		return
 	}
+	if st.deps.WebViewAvailable != nil && !st.deps.WebViewAvailable() {
+		return
+	}
 	active := st.resolveActiveTab()
-	if active == nil || active.Loaded || active.Loading {
+	if active == nil || active.Loaded || active.Loading || active.Creating {
 		return
 	}
 	if st.reloadingTabs[active.ID] {

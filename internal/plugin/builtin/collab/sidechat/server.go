@@ -4,8 +4,6 @@ package sidechat
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -15,6 +13,13 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
+
+type bgMetaSyncState struct {
+	LastTitle       string
+	HasSyncedTitle  bool
+	LastUnread      bool
+	HasSyncedUnread bool
+}
 
 type mountedPanelState struct {
 	SurfaceID       string
@@ -57,21 +62,26 @@ type sideChatService struct {
 	publishMu sync.Mutex
 	mu        sync.Mutex
 
-	host            *pluginsdk.Host
-	locale          string
-	settings        Settings
-	activeParentID  string
-	bindings        *bindingStore
-	marks           map[string]ReadMark
-	changes         *changeTracker
-	dispatches      map[string]dispatchRecord
-	dispatchOrder   []string
-	pendingClose    map[string]*pendingClosePrompt
-	mountedPanels   map[string]mountedPanelState
-	mountedCards    map[string]mountedCardState
-	mountedSettings map[string]mountedSettingsSurface
-	publishedStart  map[string]bool
-	revs            map[string]uint64
+	host              *pluginsdk.Host
+	locale            string
+	settings          Settings
+	activeParentID    string
+	bindings          *bindingStore
+	marks             map[string]ReadMark
+	changes           *changeTracker
+	dispatches        map[string]dispatchRecord
+	dispatchOrder     []string
+	pendingClose      map[string]*pendingClosePrompt
+	mountedPanels     map[string]mountedPanelState
+	mountedCards      map[string]mountedCardState
+	mountedSettings   map[string]mountedSettingsSurface
+	sideSurfaceBySide map[string]string
+	bgSyncedMeta      map[string]bgMetaSyncState
+	pendingQuotes     map[string][]pendingQuote
+	spawnedBySide     map[string][]string
+	parentCancelNotes map[string]string
+	publishedStart    map[string]bool
+	revs              map[string]uint64
 }
 
 // NewServer 构造发行身份参数化的 plume.side-chat 纯契约插件服务端与对应 v2 清单。
@@ -90,20 +100,25 @@ func NewServer(id pluginapi.Identity, seed ...*Settings) (*pluginsdk.Server, plu
 	}
 
 	svc := &sideChatService{
-		identity:        normID,
-		seed:            clonedSeed,
-		readyCh:         make(chan struct{}),
-		locale:          srv.Locale(),
-		bindings:        newBindingStore(),
-		marks:           make(map[string]ReadMark),
-		changes:         newChangeTracker(),
-		dispatches:      make(map[string]dispatchRecord),
-		pendingClose:    make(map[string]*pendingClosePrompt),
-		mountedPanels:   make(map[string]mountedPanelState),
-		mountedCards:    make(map[string]mountedCardState),
-		mountedSettings: make(map[string]mountedSettingsSurface),
-		publishedStart:  make(map[string]bool),
-		revs:            make(map[string]uint64),
+		identity:          normID,
+		seed:              clonedSeed,
+		readyCh:           make(chan struct{}),
+		locale:            srv.Locale(),
+		bindings:          newBindingStore(),
+		marks:             make(map[string]ReadMark),
+		changes:           newChangeTracker(),
+		dispatches:        make(map[string]dispatchRecord),
+		pendingClose:      make(map[string]*pendingClosePrompt),
+		mountedPanels:     make(map[string]mountedPanelState),
+		mountedCards:      make(map[string]mountedCardState),
+		mountedSettings:   make(map[string]mountedSettingsSurface),
+		sideSurfaceBySide: make(map[string]string),
+		bgSyncedMeta:      make(map[string]bgMetaSyncState),
+		pendingQuotes:     make(map[string][]pendingQuote),
+		spawnedBySide:     make(map[string][]string),
+		parentCancelNotes: make(map[string]string),
+		publishedStart:    make(map[string]bool),
+		revs:              make(map[string]uint64),
 	}
 
 	// 以下注册均采用静态合法标识与非空处理器，在未启动的新 Server 上恒定成功。
@@ -113,9 +128,12 @@ func NewServer(id pluginapi.Identity, seed ...*Settings) (*pluginsdk.Server, plu
 	_ = srv.Tool(ToolDispatchTask, dispatchTaskSchema, svc.handleDispatchTask)
 	_ = srv.Tool(ToolSendToSession, sendToSessionSchema, svc.handleSendToSession)
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, svc.handleModelContextIntercept)
+	_ = srv.OnIntercept(pluginapi.InterceptToolExecute, pluginapi.PhaseBefore, svc.handleToolExecuteBefore)
 	_ = srv.OnCommandList(svc.handleCommandList)
 	_ = srv.OnCommand(SlashCommandSide, svc.handleSlashCommand)
 	_ = srv.OnCommand(SlashCommandBtw, svc.handleSlashCommand)
+	_ = srv.OnCommand(CommandToggleSideChat, svc.handleToggleCommand)
+	_ = srv.OnCommand(CommandNewSideChatTab, svc.handleNewTabCommand)
 	_ = srv.OnUIMount(svc.handleUIMount)
 	_ = srv.OnUIUnmount(svc.handleUIUnmount)
 	_ = srv.OnUIAction(svc.handleUIAction)
@@ -174,52 +192,6 @@ func (s *sideChatService) handleStarted(ctx context.Context, host *pluginsdk.Hos
 		s.loadOrMigrateSettings(qCtx, host)
 		s.restorePersistedState(qCtx, host)
 	})
-}
-
-func (s *sideChatService) loadOrMigrateSettings(ctx context.Context, host *pluginsdk.Host) {
-	var stored Settings
-	found, err := loadKVJSON(ctx, host, kvKeySettings, &stored)
-	if err == nil && found {
-		stored.DefaultModelID = strings.TrimSpace(stored.DefaultModelID)
-		s.mu.Lock()
-		s.settings = stored
-		s.mu.Unlock()
-		return
-	}
-
-	var migrated Settings
-	shouldPersist := false
-	if s.seed != nil {
-		migrated = *s.seed.Clone()
-		shouldPersist = true
-	}
-	s.mu.Lock()
-	s.settings = migrated
-	s.mu.Unlock()
-
-	if shouldPersist && err == nil {
-		// 首次启动且 KV 尚无设置记录时，将旧 PluginPrefs 种子一次性写入插件持久化 KV。
-		_ = saveKVJSON(ctx, host, kvKeySettings, migrated)
-	}
-}
-
-func (s *sideChatService) restorePersistedState(ctx context.Context, host *pluginsdk.Host) {
-	var bindSnap persistedBindings
-	if found, err := loadKVJSON(ctx, host, kvKeyBindings, &bindSnap); err == nil && found {
-		s.mu.Lock()
-		s.bindings.restore(bindSnap)
-		s.mu.Unlock()
-	}
-	var markSnap map[string]ReadMark
-	if found, err := loadKVJSON(ctx, host, kvKeyMarks, &markSnap); err == nil && found && len(markSnap) > 0 {
-		s.mu.Lock()
-		for sid, mk := range markSnap {
-			if strings.TrimSpace(sid) != "" && strings.TrimSpace(mk.ParentID) != "" {
-				s.marks[strings.TrimSpace(sid)] = mk
-			}
-		}
-		s.mu.Unlock()
-	}
 }
 
 func (s *sideChatService) waitReady(ctx context.Context) error {
@@ -389,16 +361,40 @@ func (s *sideChatService) handleUIMount(ctx context.Context, req pluginapi.UIMou
 	}
 }
 
-func (s *sideChatService) handleUIUnmount(_ context.Context, body pluginapi.UIUnmountBody, _ *pluginsdk.Host) error {
+func (s *sideChatService) handleUIUnmount(ctx context.Context, body pluginapi.UIUnmountBody, host *pluginsdk.Host) error {
 	sid := strings.TrimSpace(body.SurfaceID)
 	if sid == "" {
 		return nil
 	}
+	panelClosed := strings.EqualFold(strings.TrimSpace(body.Reason), "panel_closed")
+
+	var closeTabID, closeSideID string
 	s.mu.Lock()
 	if cur, ok := s.mountedPanels[sid]; ok {
 		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
 			delete(s.mountedPanels, sid)
+			delete(s.bgSyncedMeta, sid)
+			if panelClosed {
+				closeTabID = cur.BindingTabID
+				closeSideID = cur.SideSessionID
+				if closeSideID != "" && s.sideSurfaceBySide[closeSideID] == sid {
+					delete(s.sideSurfaceBySide, closeSideID)
+				}
+			} else if cur.SideSessionID != "" {
+				// 切走标签或收起面板时保留最近顶层 SurfaceID 映射，以便后台回合结束继续推送标题与未读圆点。
+				s.sideSurfaceBySide[cur.SideSessionID] = sid
+			}
 		}
+	} else if panelClosed {
+		// 后台未挂载标签直接被用户点 × 关闭时，按最近记录的 SurfaceID 反查对应侧聊绑定并删除子会话。
+		for sideID, lastSurf := range s.sideSurfaceBySide {
+			if lastSurf == sid {
+				closeSideID = sideID
+				delete(s.sideSurfaceBySide, sideID)
+				break
+			}
+		}
+		delete(s.bgSyncedMeta, sid)
 	}
 	if cur, ok := s.mountedCards[sid]; ok {
 		if body.MountSeq == 0 || cur.MountSeq == 0 || body.MountSeq >= cur.MountSeq {
@@ -410,7 +406,21 @@ func (s *sideChatService) handleUIUnmount(_ context.Context, body pluginapi.UIUn
 			delete(s.mountedSettings, sid)
 		}
 	}
+	if panelClosed && closeTabID == "" && closeSideID != "" {
+		if ent, ok := s.bindings.tabForSide(closeSideID); ok {
+			closeTabID = ent.TabID
+		}
+	}
 	s.mu.Unlock()
+
+	if panelClosed && (closeTabID != "" || closeSideID != "") {
+		h := s.resolveHost(host)
+		if closeTabID != "" {
+			_, _ = s.finalizeCloseTab(ctx, h, closeTabID, closePanelOpts{sendClosePanel: false})
+		} else if closeSideID != "" {
+			_ = deleteSessionTree(ctx, h, s.ownerID(), closeSideID)
+		}
+	}
 	return nil
 }
 
@@ -447,101 +457,6 @@ func (s *sideChatService) handleLocaleChanged(ctx context.Context, locale string
 		_ = s.publishStartPaneForParent(ctx, h, pid)
 	}
 	return nil
-}
-
-func (s *sideChatService) handleCommandList(_ context.Context, host *pluginsdk.Host) ([]pluginapi.CommandDecl, error) {
-	txt := textsForLocale(s.currentLocale(host))
-	return []pluginapi.CommandDecl{
-		{
-			Name:        SlashCommandSide,
-			Prefix:      "/",
-			Title:       txt.panelTitle,
-			Description: txt.slashSideDesc,
-			Usage:       "/side [question]",
-		},
-		{
-			Name:        SlashCommandBtw,
-			Prefix:      "/",
-			Title:       txt.panelTitle,
-			Description: txt.slashSideDesc,
-			Usage:       "/btw [question]",
-		},
-	}, nil
-}
-
-func (s *sideChatService) handleSlashCommand(
-	ctx context.Context,
-	req pluginapi.CommandExecRequest,
-	host *pluginsdk.Host,
-) (pluginapi.CommandExecResponse, error) {
-	if err := s.waitReady(ctx); err != nil {
-		return pluginapi.CommandExecResponse{}, err
-	}
-	h := s.resolveHost(host)
-	parentID := s.resolveTopParentID(ctx, h, req.SessionID)
-	if parentID == "" {
-		return pluginapi.CommandExecResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "side-chat command requires an active session")
-	}
-
-	question := strings.TrimSpace(req.Args)
-	var (
-		tab tabBinding
-		err error
-	)
-	if question == "" {
-		tab, err = s.activateOrCreateTab(ctx, h, activateTabOpts{
-			parentID:     parentID,
-			allowReuse:   true,
-			preferActive: true,
-		})
-	} else {
-		// 若当前父会话已有尚无消息的空白侧聊标签（如刚展开侧聊面板自动建好的空会话），直接复用并发送问题，避免遗留孤立空标签。
-		var reusedEmpty tabBinding
-		s.mu.Lock()
-		if cand, ok := s.bindings.activeTab(parentID); ok && cand.SideID != "" {
-			reusedEmpty = cand
-		}
-		s.mu.Unlock()
-		if reusedEmpty.SideID != "" && !s.sideSessionHasMessages(ctx, h, reusedEmpty.SideID) {
-			if _, startErr := h.Subsessions().Start(ctx, pluginapi.SubsessionStartRequest{
-				SessionID: reusedEmpty.SideID,
-				Prompt:    question,
-			}); startErr != nil {
-				return pluginapi.CommandExecResponse{}, startErr
-			}
-			tab = reusedEmpty
-		} else {
-			tab, err = s.activateOrCreateTab(ctx, h, activateTabOpts{
-				parentID:      parentID,
-				allowReuse:    false,
-				initialPrompt: question,
-			})
-		}
-	}
-	if err != nil {
-		return pluginapi.CommandExecResponse{}, err
-	}
-
-	s.bindTabToMountedPanel("", tab, false)
-	_ = s.publishPanelsForParent(ctx, h, parentID)
-	_ = s.publishStartPaneForParent(ctx, h, parentID)
-
-	data, _ := json.Marshal(map[string]any{
-		"parentSessionId": parentID,
-		"tabId":           tab.TabID,
-		"sessionId":       tab.SideID,
-		"panelSlotId":     PanelSlotID,
-	})
-	txt := textsForLocale(s.currentLocale(h))
-	output := fmt.Sprintf("%s (%s)", txt.panelTitle, tab.SideID)
-	if question != "" {
-		output = fmt.Sprintf("%s: %s", txt.panelTitle, truncateRunes(question, 80))
-	}
-	return pluginapi.CommandExecResponse{
-		Handled: true,
-		Output:  output,
-		Data:    data,
-	}, nil
 }
 
 func (s *sideChatService) recordDispatch(rec dispatchRecord) {
@@ -608,7 +523,7 @@ func (s *sideChatService) visibleDispatchesForChild(childID string) []dispatchRe
 			continue
 		}
 		switch rec.Status {
-		case "queued", "running", "steered", "pending":
+		case "queued", "running", "steered":
 			active = append(active, rec)
 		case "done", "sent", "failed", "stopped":
 			terminal = append(terminal, rec)

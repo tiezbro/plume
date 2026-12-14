@@ -4,6 +4,7 @@ package usage
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,7 @@ import (
 
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/molecules/form"
+	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -112,7 +114,7 @@ func buildStackedChartBody(st *usageViewState, c *ui.Context, sc stackedChart) {
 		matrix[si] = row
 	}
 	stacked := chart.Stack(matrix, chart.StackStandard)
-	maxY := 1.0
+	maxY := 0.0
 	for _, ser := range stacked {
 		for _, seg := range ser {
 			if seg.Hi > maxY {
@@ -120,16 +122,41 @@ func buildStackedChartBody(st *usageViewState, c *ui.Context, sc stackedChart) {
 			}
 		}
 	}
+	if maxY <= 0 {
+		maxY = 1.0
+	}
 
-	xScale := chart.NewBand(labels...).Padding(0.26, 0.12)
-	yScale := chart.NewLinear(0, maxY).Nice(4)
+	xScale := chart.NewBand(labels...).Padding(0.28, 0.12)
+	yScale := chart.NewLinear(0, maxY)
 	yScale.Format = func(v float64) string { return formatMetricValue(sc.Metric, v) }
 	xTicks := sparseBandTicks(xScale.Ticks(), 8)
-	yTicks := yScale.Ticks(4)
+	yTicks := make([]chart.Tick, 5)
+	for ti := 0; ti <= 4; ti++ {
+		frac := float64(ti) / 4.0
+		val := maxY * frac
+		yTicks[ti] = chart.Tick{
+			At:    yScale.At(val),
+			Label: formatMetricValue(sc.Metric, val),
+		}
+	}
 	xs := make([]float32, len(sc.Buckets))
 	for i := range sc.Buckets {
 		xs[i] = xScale.At(i)
 	}
+
+	// 悬停非目标柱 120ms cubic-bezier(.25,.1,.25,1) 透明度过渡（对齐 6dc16f93 .bar-rect，ReduceMotion 时瞬切）。
+	barFadeSpec := motion.Spec{
+		Transition: ui.Transition{
+			Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.CubicBezier(0.25, 0.1, 0.25, 1)},
+			Opacity:   true,
+		},
+	}
+	barFadeAttr := theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+		if cur.Reduced {
+			return ui.Animate(nil)
+		}
+		return theme.MotionAttr(barFadeSpec)
+	})
 
 	// 悬停桶读数条（对齐 app.js stacked-tip，显示可见系列合计与请求数）
 	ui.Row().Key("usage-stacked-tip").Style(s.Width(s.Fill), s.MinHeight(18), s.Align(s.Center)).Children(func() {
@@ -182,38 +209,32 @@ func buildStackedChartBody(st *usageViewState, c *ui.Context, sc stackedChart) {
 				bucketIdx := bi
 				chart.Rect(xScale.Band(bi), yScale.Span(seg.Lo, seg.Hi)).
 					Key(fmt.Sprintf("usage-bar-%d-%d", si, bi)).
-					Style(s.Radius(2), s.Dynamic(func() s.Attr {
-						sel := st.hoveredBucketSig.Get()
-						barCol := seriesColorAt(r.Get(), colorIdx)
-						if sel >= 0 && sel != bucketIdx {
-							barCol = barCol.Alpha(0.35)
-						}
-						return s.Background(barCol)
-					}))
+					Style(s.Align(s.Center), s.Justify(s.Center), s.MinHeight(1)).
+					Children(func() {
+						ui.Box().Key(fmt.Sprintf("usage-bar-fill-%d-%d", si, bi)).Style(
+							s.Width(s.Fill), s.MinWidth(3), s.MaxWidth(28),
+							s.Height(s.Fill), s.MinHeight(1), s.Radius(1.5),
+							s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return seriesColorAt(cur, colorIdx) })),
+							s.Opacity(func() float32 {
+								sel := st.hoveredBucketSig.Get()
+								if sel >= 0 && sel != bucketIdx {
+									return 0.35
+								}
+								return 1
+							}),
+							barFadeAttr,
+						)
+					})
 			}
 		}
+		// 仅保留顶栏单一读数（usage-stacked-tip）与竖向参考线，移除柱上重复浮动读数避免遮挡 Y 轴刻度。
 		ui.DynamicOn(st.hoveredBucketSig.Get, func(idx int) {
 			if idx < 0 || idx >= len(sc.Buckets) {
 				return
 			}
-			b := sc.Buckets[idx]
 			chart.RuleX(xs[idx], 1).Key("usage-bar-rule").Style(
 				s.Background(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint.Alpha(0.4) })),
 			)
-			tipText := fmt.Sprintf("%s · %s (%d req)", b.Label, formatMetricValue(sc.Metric, visibleTotals[idx]), b.Requests)
-			chart.Anchor(xs[idx], 0.96, s.Center, s.Start, func() {
-				ui.Row().Style(
-					s.Padding(theme.Space4, theme.Space8), s.BorderWidth(1),
-					theme.StyleOf(r, func(cur theme.Palette) s.Attr {
-						return s.Of(s.Radius(cur.RSM), s.Background(cur.Float), s.BorderColor(cur.LineFloat))
-					}),
-				).Children(func() {
-					ui.Text(tipText).Style(
-						s.FontSize(theme.FontMicro), s.FontFeatures("tnum"), s.NoWrap(true),
-						s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })),
-					)
-				})
-			}).Key("usage-bar-tip")
 		})
 	}).Key("usage-stacked-plot").Style(s.Width(s.Fill), s.Height(196))
 

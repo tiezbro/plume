@@ -348,6 +348,25 @@ func (s *usageService) handleQuery(ctx context.Context, rawArgs json.RawMessage,
 	return pluginapi.UIRPCResponse{Result: encoded}, nil
 }
 
+func (s *usageService) notifyExportError(ctx context.Context, host *pluginsdk.Host, err error) {
+	if host == nil || err == nil {
+		return
+	}
+	title := "导出使用统计 CSV 失败。"
+	if pluginapi.NormalizeLocale(host.Locale()) == pluginapi.LocaleEn {
+		title = "Failed to export usage CSV."
+	}
+	// 错误提示通知为尽力投递，绝不覆盖原始导出失败错误。
+	_ = host.HostAction(ctx, uischema.HostAction{
+		Kind: uischema.HostActionNotify,
+		Payload: map[string]any{
+			"type":  "error",
+			"title": title,
+			"body":  err.Error(),
+		},
+	})
+}
+
 func (s *usageService) handleExportCSV(ctx context.Context, rawArgs json.RawMessage, host *pluginsdk.Host) (pluginapi.UIRPCResponse, error) {
 	var in exportCSVRPCRequest
 	if trimmed := bytes.TrimSpace(rawArgs); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
@@ -365,6 +384,7 @@ func (s *usageService) handleExportCSV(ctx context.Context, rawArgs json.RawMess
 
 	records, err := fetchAllUsageRecords(ctx, host)
 	if err != nil {
+		s.notifyExportError(ctx, host, err)
 		return pluginapi.UIRPCResponse{}, err
 	}
 	now := s.nowFn()
@@ -377,11 +397,15 @@ func (s *usageService) handleExportCSV(ctx context.Context, rawArgs json.RawMess
 
 	rep := Aggregate(records, nil, filter)
 	if !rep.RangeValid {
-		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid custom date range")
+		apiErr := pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid custom date range")
+		s.notifyExportError(ctx, host, apiErr)
+		return pluginapi.UIRPCResponse{}, apiErr
 	}
 	csvBytes, err := ExportCSV(rep.FilteredRows, s.loc)
 	if err != nil {
-		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, fmt.Sprintf("build csv failed: %v", err))
+		apiErr := pluginapi.NewError(pluginapi.CodeHandlerError, fmt.Sprintf("build csv failed: %v", err))
+		s.notifyExportError(ctx, host, apiErr)
+		return pluginapi.UIRPCResponse{}, apiErr
 	}
 
 	filename := resolveExportFilename(in.Filename, now.In(s.loc))
@@ -391,6 +415,7 @@ func (s *usageService) handleExportCSV(ctx context.Context, rawArgs json.RawMess
 		Filename:      filename,
 	})
 	if err != nil {
+		s.notifyExportError(ctx, host, err)
 		return pluginapi.UIRPCResponse{}, err
 	}
 

@@ -77,20 +77,26 @@ func boolPtr(v bool) *bool { return &v }
 
 func makeStubModelPicker(nextModel, nextLabel string) Deps {
 	return Deps{
-		ModelPicker: func(key, selected string, choose func(string)) {
+		ModelPicker: func(opts ModelPickerOptions) {
 			label := "默认模型"
-			switch selected {
+			switch opts.Selected {
 			case nextModel:
 				label = nextLabel
 			case "p/beta":
 				label = "Model Beta"
 			}
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
-				Key:   key,
-				Label: func() string { return "选择模型" },
-				Tone:  primitive.ToneGhost,
+				Key:      opts.Key,
+				Label:    func() string { return "选择模型" },
+				Tone:     primitive.ToneGhost,
+				Disabled: opts.Disabled,
 				OnClick: func() {
-					choose(nextModel)
+					if opts.OnBeforeOpen != nil {
+						opts.OnBeforeOpen()
+					}
+					if opts.OnSelect != nil {
+						opts.OnSelect(nextModel)
+					}
 				},
 				Children: func(_ primitive.InteractiveState) {
 					ui.Text(label).Style(s.FontSize(theme.FontControl))
@@ -354,7 +360,9 @@ func TestOfferCardCollapseModelPickerEffortBusyGuardExpiryAndWithdraw(t *testing
 		t.Fatalf("解析 offer.accept 参数失败: %v", err)
 	}
 	if calls[0].method != rpcOfferAccept || meta.OfferID != "offer-1" ||
-		meta.Model != "p/gamma" || meta.ThinkingEffort != "high" || meta.UseWorktree == nil || !*meta.UseWorktree {
+		meta.Model == nil || *meta.Model != "p/gamma" ||
+		meta.ThinkingEffort == nil || *meta.ThinkingEffort != "high" ||
+		meta.UseWorktree == nil || !*meta.UseWorktree {
 		t.Fatalf("offer.accept 参数不符：method=%q meta=%+v", calls[0].method, meta)
 	}
 

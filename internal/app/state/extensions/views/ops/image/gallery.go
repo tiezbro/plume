@@ -414,6 +414,7 @@ func (st *galleryState) buildGalleryLightbox(shownMemo *ui.Memo[*[]pluginapi.Med
 		st.lb.itemID = nextItem.ID
 		st.lb.indexSig.Set(nextIdx)
 		st.lb.ownedIDSig.Set(nextItem.ID)
+		st.syncLightboxOwner(nextItem.MediaRef)
 		resetTransform()
 		if st.openItemID != "" {
 			st.openDetailSettled(nextItem.ID)
@@ -446,8 +447,23 @@ func (st *galleryState) buildGalleryLightbox(shownMemo *ui.Memo[*[]pluginapi.Med
 		ResolveSource: func(idx int) (ui.ImageSource, bool, string) {
 			cur := resolveItem(idx)
 			title := firstNonEmpty(itemDisplayWords(cur), itemFallbackFilename(cur.MediaRef), cur.ID)
-			bmp := ui.Untrack(func() *ui.Bitmap { return st.flightBitmap(cur) })
-			return bmp, bmp == nil && cur.MediaRef != "", title
+			if cur.MediaRef == "" {
+				return nil, false, title
+			}
+			type lbBmpRes struct {
+				bmp     *ui.Bitmap
+				loading bool
+			}
+			res := ui.Untrack(func() lbBmpRes {
+				if full, fullLoading := st.bitmapState(cur.MediaRef, 0); full != nil {
+					return lbBmpRes{bmp: full}
+				} else if thumb, thumbLoading := st.bitmapState(firstNonEmpty(cur.ThumbRef, cur.MediaRef), galleryTileThumb); thumb != nil {
+					return lbBmpRes{bmp: thumb}
+				} else {
+					return lbBmpRes{loading: fullLoading || thumbLoading}
+				}
+			})
+			return res.bmp, res.loading, title
 		},
 		FallbackView: func(loading bool, title string) {
 			ui.Box().Style(s.Padding(24, 32), theme.StyleOf(r, func(cur theme.Palette) s.Attr {
@@ -480,11 +496,14 @@ func (st *galleryState) buildGalleryLightbox(shownMemo *ui.Memo[*[]pluginapi.Med
 		OnPanDelta:       panBy,
 		OnResetTransform: resetTransform,
 		OnStepIndex:      stepIndex,
-		OnCloseComplete:  func() { st.lb.ownedIDSig.Set("") },
-		AnimatingSig:     st.lb.animSig,
-		SlidingSig:       st.lb.slidingSig,
-		LastSource:       &st.lb.lastSource,
-		LastRest:         &st.lb.lastRest,
+		OnCloseComplete: func() {
+			st.lb.ownedIDSig.Set("")
+			st.syncLightboxOwner("")
+		},
+		AnimatingSig: st.lb.animSig,
+		SlidingSig:   st.lb.slidingSig,
+		LastSource:   &st.lb.lastSource,
+		LastRest:     &st.lb.lastRest,
 		Labels: lightbox.Labels{
 			DialogLabel: func() string {
 				cur := resolveItem(st.lb.indexSig.Get())
@@ -550,7 +569,7 @@ func (st *galleryState) buildGalleryLightboxChrome(
 				OnClick: func() {
 					cur := resolveItem(st.lb.indexSig.Peek())
 					st.runGalleryAction(cur.ID, actionGalleryCopy, nil, func(resp pluginapi.MediaGalleryActionResponse) {
-						if st.applyHostResult(resp) {
+						if _, ok := st.applyHostResult(resp); ok {
 							st.markLightboxCopied()
 						}
 					})

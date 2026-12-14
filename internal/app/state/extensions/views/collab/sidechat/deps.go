@@ -23,10 +23,12 @@ const (
 	rpcChildSessionState = "child_session.state"
 	rpcDispatchAction    = "sidechat.dispatch_action"
 	rpcOpenSession       = "sidechat.open_session"
+	rpcOpenMainSession   = "sidechat.open_main_session"
 	rpcGetSettings       = "sidechat.get_settings"
 	rpcSetSettings       = "sidechat.set_settings"
 	rpcSetDefaultModel   = "sidechat.set_default_model"
 	rpcSlotInvoke        = "slot.invoke"
+	rpcHostOverlayState  = "host.overlay_state"
 
 	// 面板与卡片事件主题常量。
 	topicChildSessionState   = "child_session.state"
@@ -51,16 +53,36 @@ const (
 	dispatchBannerPrefix     = "dispatch-"
 	quoteSlotID              = "ask-side-chat"
 	queueSlotID              = "open-in-side-chat"
+
+	// chatMaxWidth 与主对话栏内容区最大宽度（kit.ContentMaxWidth = 760）对齐，供 TaskStrip 居中约束使用。
+	chatMaxWidth float32 = 760
 )
+
+// ModelPickerOptions 描述侧聊原生视图向宿主共享模型选择器传入的样式、文案、禁用态与弹层互斥选项。
+type ModelPickerOptions struct {
+	Key                string
+	Selected           string
+	Compact            bool
+	Width              float32
+	FollowDefaultLabel func() string
+	FollowDefaultHint  func() string
+	Disabled           func() bool
+	PreferTop          bool
+	OnBeforeOpen       func()
+	OpenNow            *ui.Signal[uint64]
+	OnSelect           func(string)
+}
 
 // Deps 封装宿主在装配期向 sidechat 原生视图注入的受控交互回调。
 // 所有回调均绑定当前挂载视图与已校验父会话，视图包不持有宿主运行时或全局状态。
 type Deps struct {
-	// ModelPicker 渲染按视图与控件键隔离状态的模型选择器，并在用户选定模型时回调 choose（供 V10 派单卡与 V11 设置页使用）。
-	ModelPicker func(key, selected string, choose func(string))
+	// ModelPicker 渲染共享模型选择器（支持紧凑态、指定宽度、弹层互斥及程序化展开），供 V10 派单卡与 V11 设置页使用。
+	ModelPicker func(ModelPickerOptions)
 	// BuildChild 渲染经宿主父子归属校验后的子会话对话流与输入区；
 	// aboveComposer 非空时由宿主挂载于消息列表与输入框之间（对齐 c9e681b7 AboveComposerSlot），承载 TaskStrip。
 	BuildChild func(childSessionID string, aboveComposer func())
+	// AddChildQuote 将结构化引用（正文与来源角色 "user"/"assistant"）注入指定侧聊子会话输入框的原生引用芯片。
+	AddChildQuote func(childSessionID, quoteText, fromLabel string) bool
 }
 
 type dispatchPeer struct {
@@ -213,13 +235,38 @@ type panelActionResult struct {
 }
 
 type panelInjectedDraft struct {
+	QuoteID   string `json:"quoteId,omitempty"`
 	SessionID string `json:"sessionId,omitempty"`
 	SideID    string `json:"sideSessionId,omitempty"`
 	SurfaceID string `json:"surfaceId,omitempty"`
 	TabID     string `json:"tabId,omitempty"`
 	Quote     string `json:"quote,omitempty"`
+	FromLabel string `json:"fromLabel,omitempty"`
+	From      string `json:"from,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Draft     string `json:"draft,omitempty"`
+}
+
+type panelPendingQuote struct {
+	QuoteID   string `json:"quoteId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Quote     string `json:"quote,omitempty"`
+	FromLabel string `json:"fromLabel,omitempty"`
+}
+
+func normalizeQuoteFromLabel(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "user") {
+		return "user"
+	}
+	return "assistant"
+}
+
+// notifyHostOverlayState 同步通知宿主当前原生视图是否存在打开的子弹层，接入面板/全局 Escape 守卫。
+func notifyHostOverlayState(v pluginsurface.View, open bool) {
+	if v.Call == nil {
+		return
+	}
+	v.Call(rpcHostOverlayState, marshalJSON(map[string]any{"open": open}), func(json.RawMessage, error) {})
 }
 
 type panelEnvelopeMeta struct {

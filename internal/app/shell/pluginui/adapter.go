@@ -5,7 +5,6 @@ package pluginui
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync/atomic"
 
@@ -35,6 +34,7 @@ var (
 		"server": icons.Server, "images": icons.Images, "rotate-ccw": icons.RotateCcw, "send": icons.Send, "arrow-up-right": icons.ArrowUpRight,
 		"eye": icons.Eye, "circle-alert": icons.CircleAlert, "check": icons.Check, "check-circle": icons.CheckCircle, "link": icons.Link2,
 		"bot": icons.Bot, "messages-square": icons.MessagesSquare, "git-pull-request": icons.GitPullRequest, "list-checks": icons.ListChecks,
+		"compass": icons.Compass,
 	}
 	envPositionMap = map[uischema.EnvPosition]environment.Place{
 		uischema.EnvPositionTop: environment.PlaceHead, uischema.EnvPositionBeforeTools: environment.PlaceVCS,
@@ -55,6 +55,8 @@ type ExternalUIAdapterConfig struct {
 
 type panelClosePrompt struct {
 	pluginID, surfaceID, kind, title, message string
+	confirmLabel, dontAskLabel                string
+	showDontAsk, isNative                     bool
 	tabID                                     int
 	confirmClose                              func()
 }
@@ -338,26 +340,9 @@ func (a *ExternalUIAdapter) BuildPanelBody(_ locales.Messages, req stateplugins.
 	}
 }
 
-// CleanupPanelTab 在关闭外部插件面板标签页时立即销毁对应 WebView、清理关闭守卫状态并通知 UnmountUI。
+// CleanupPanelTab 在关闭外部插件面板标签页时立即销毁对应 WebView、清理关闭守卫状态与 SlotMeta 并通知 UnmountUI。
 func (a *ExternalUIAdapter) CleanupPanelTab(tabID int, kind string) {
-	if a == nil || !strings.HasPrefix(kind, externalSlotPrefix) {
-		return
-	}
-	if cur := a.closePrompt.Load(); cur != nil && cur.tabID == tabID && cur.kind == kind && a.closePrompt.CompareAndSwap(cur, nil) {
-		a.promptNotif.Notify()
-	}
-	if a.cfg.Manager != nil {
-		tabSID := fmt.Sprintf("%s:%d", kind, tabID)
-		a.cfg.Manager.UnmountSurface(tabSID, "panel_closed")
-		a.cfg.Manager.UnmountSurface(kind, "panel_closed")
-		// 同步按当前 MountSeq 精确清理内置原生面板实例与实时载荷，防止关闭标签后残留挂载状态。
-		if seq := a.cfg.Manager.NativeViewMountSeq(tabSID); seq > 0 {
-			a.cfg.Manager.UnmountNativeView(tabSID, seq, "panel_closed")
-		}
-		if seq := a.cfg.Manager.NativeViewMountSeq(kind); seq > 0 {
-			a.cfg.Manager.UnmountNativeView(kind, seq, "panel_closed")
-		}
-	}
+	a.cleanupPanelTab(tabID, kind)
 }
 
 // SyncPanelMountSeq 将外部插件面板对应的原生视图窗口归属与 MountSeq 推进至至少 mountSeq，返回插件 ID、SurfaceID 与同步后世代号。
@@ -387,13 +372,9 @@ func (a *ExternalUIAdapter) resolveWindowID(explicit string, popout bool) string
 	return ""
 }
 
-// PanelConsumesEscape 在存在挂起关闭确认框时优先消费 Escape，避免直接关窗。
+// PanelConsumesEscape 在存在挂起关闭确认框或面板内部活跃子弹层（检视/视口菜单/确认弹窗）时优先消费 Escape。
 func (a *ExternalUIAdapter) PanelConsumesEscape(tabID int, kind string) bool {
-	if a == nil || !strings.HasPrefix(kind, externalSlotPrefix) {
-		return false
-	}
-	cur := a.closePrompt.Load()
-	return cur != nil && cur.tabID == tabID && cur.kind == kind
+	return a.hasPanelEscapeOverlay(tabID, kind)
 }
 
 func (a *ExternalUIAdapter) mountPane(key string, desc SurfaceDescriptor, w, h float32) {
@@ -533,9 +514,19 @@ func (a *ExternalUIAdapter) matchToolCard(toolName string) (ExternalSlotEntry, b
 			if e, ok := snap.toolIndex[toolName]; ok {
 				return e, true
 			}
+			if lower := strings.ToLower(toolName); lower != toolName {
+				if e, ok := snap.toolIndex[lower]; ok {
+					return e, true
+				}
+			}
 			if pid, local, hasSlash := strings.Cut(toolName, "/"); hasSlash && pid != "" && local != "" {
 				if e, ok := snap.toolIndex[local]; ok && e.PluginID == pid {
 					return e, true
+				}
+				if lowerLocal := strings.ToLower(local); lowerLocal != local {
+					if e, ok := snap.toolIndex[lowerLocal]; ok && e.PluginID == pid {
+						return e, true
+					}
 				}
 			}
 		}

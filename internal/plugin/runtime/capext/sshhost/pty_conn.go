@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,16 +16,40 @@ import (
 	"plume/internal/infra/redact"
 )
 
-// PTYConn 包装交互式 SSH PTY 通道，实现 io.ReadWriteCloser 与 Resize(cols, rows int) error，
-// 直接契合 mygo/plugins/terminal.Options.Conn 契约。
+// TrimAndRedactTerminalTail 截取终端末 maxLines 行非空文本，并依次执行主机密文库与通用凭据脱敏。
+func TrimAndRedactTerminalTail(store *Store, rawText string, maxLines int) string {
+	raw := strings.ReplaceAll(rawText, "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	excerpt := strings.TrimSpace(strings.Join(lines, "\n"))
+	if excerpt == "" {
+		return ""
+	}
+	if store != nil {
+		excerpt = store.RedactHostSecrets(excerpt)
+	}
+	return redact.Text(excerpt)
+}
+
+// PTYConn 包装交互式 SSH PTY 通道与合并后的 stdout/stderr 流，
+// 直接契合 mygo/plugins/terminal.Options.Conn 契约，并捕获远端 shell 真实退出码。
 type PTYConn struct {
-	mu      sync.Mutex
-	session *ssh.Session
-	stdin   io.WriteCloser
-	reader  io.Reader
-	pr      *io.PipeReader
-	pw      *io.PipeWriter
-	closed  bool
+	mu       sync.Mutex
+	session  *ssh.Session
+	stdin    io.WriteCloser
+	reader   io.Reader
+	pr       *io.PipeReader
+	pw       *io.PipeWriter
+	closed   bool
+	exited   bool
+	exitCode int
+	onExit   func(int)
+	exitOnce sync.Once
 }
 
 // Read 读取远端 PTY 合并后的标准输出与标准错误流。
@@ -63,6 +88,54 @@ func (p *PTYConn) Closed() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.closed
+}
+
+// ExitCode 返回远端 PTY 会话已捕获的退出码及是否已退出（未退出时返回 0, false）。
+func (p *PTYConn) ExitCode() (int, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.exitCode, p.exited
+}
+
+// SetOnExit 注册远端 PTY 退出时的退出码回调；若远端已退出则立即在锁外触发一次。
+func (p *PTYConn) SetOnExit(fn func(int)) {
+	if p == nil || fn == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.exited {
+		code := p.exitCode
+		p.mu.Unlock()
+		fn(code)
+		return
+	}
+	p.onExit = fn
+	p.mu.Unlock()
+}
+
+func (p *PTYConn) notifyExit(code int) {
+	p.exitOnce.Do(func() {
+		p.mu.Lock()
+		p.exited = true
+		p.exitCode = code
+		cb := p.onExit
+		p.onExit = nil
+		p.mu.Unlock()
+		if cb != nil {
+			cb(code)
+		}
+	})
+}
+
+func extractPTYExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *ssh.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitStatus()
+	}
+	return -1
 }
 
 // Close 关闭远端 PTY 会话及本地管道，确保底层读协程立即退出。
@@ -123,17 +196,19 @@ func openPTYConn(client *ssh.Client, cols, rows int) (*PTYConn, error) {
 		_ = sess.Close()
 		return nil, fmt.Errorf("sshhost: start shell: %w", err)
 	}
-	go func() {
-		_ = sess.Wait()
-		_ = pw.Close()
-	}()
-	return &PTYConn{
+	conn := &PTYConn{
 		session: sess,
 		stdin:   stdin,
 		reader:  pr,
 		pr:      pr,
 		pw:      pw,
-	}, nil
+	}
+	go func() {
+		waitErr := sess.Wait()
+		conn.notifyExit(extractPTYExitCode(waitErr))
+		_ = pw.Close()
+	}()
+	return conn, nil
 }
 
 // Exec 在活跃 SSH 连接上开独立子通道执行单条命令，带超时、取消、输出上限、双层脱敏与「未知」状态判定。
@@ -280,6 +355,13 @@ type TerminalAttachment struct {
 	unbindSeq   uint64
 	unbindHooks map[uint64]func()
 	unbound     bool
+}
+
+// SafeDetach 安全调用终端解绑钩子，空句柄与空回调自动空操作。
+func (a *TerminalAttachment) SafeDetach() {
+	if a != nil && a.Detach != nil {
+		a.Detach()
+	}
 }
 
 // OnDetach 注册该终端绑定解绑时触发的回调并返回取消注册函数；若已解绑则立即在锁外触发一次。

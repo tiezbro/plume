@@ -84,6 +84,8 @@ type WorktreeStatusResponse struct {
 	CurrentBranch     string   `json:"currentBranch,omitempty"`
 	BranchExists      bool     `json:"branchExists,omitempty"`
 	BaseExists        bool     `json:"baseExists,omitempty"`
+	Running           bool     `json:"running,omitempty"`
+	Archived          bool     `json:"archived,omitempty"`
 	CreatedAt         int64    `json:"createdAt,omitempty"`
 	UpdatedAt         int64    `json:"updatedAt,omitempty"`
 }
@@ -92,6 +94,7 @@ type WorktreeStatusResponse struct {
 type WorktreeManagedItem struct {
 	SessionID         string   `json:"sessionId"`
 	ProjectID         string   `json:"projectId,omitempty"`
+	ProjectName       string   `json:"projectName,omitempty"`
 	HasActiveWorktree bool     `json:"hasActiveWorktree,omitempty"`
 	Branch            string   `json:"branch,omitempty"`
 	Base              string   `json:"base,omitempty"`
@@ -244,11 +247,19 @@ type ScheduledTaskListRequest struct {
 	Scope string `json:"scope"`
 }
 
-// ScheduledTaskListResponse 描述持久化定时任务列表、未查看失败数与宿主当前毫秒时间戳（wakeups.schedule/list）。
+// ScheduledTaskSessionStatus 描述定时任务最近运行会话在宿主侧的实时存在性、运行忙碌态与待审批状态。
+type ScheduledTaskSessionStatus struct {
+	Exists          bool `json:"exists"`
+	Running         bool `json:"running,omitempty"`
+	WaitingApproval bool `json:"waitingApproval,omitempty"`
+}
+
+// ScheduledTaskListResponse 描述持久化定时任务列表、未查看失败数、宿主毫秒时间戳及关联会话实时状态（wakeups.schedule/list）。
 type ScheduledTaskListResponse struct {
-	Tasks              []ScheduledTask `json:"tasks"`
-	UnseenFailureCount int             `json:"unseenFailureCount"`
-	ServerNowUnixMs    int64           `json:"serverNowUnixMs"`
+	Tasks              []ScheduledTask                       `json:"tasks"`
+	UnseenFailureCount int                                   `json:"unseenFailureCount"`
+	ServerNowUnixMs    int64                                 `json:"serverNowUnixMs"`
+	SessionStatuses    map[string]ScheduledTaskSessionStatus `json:"sessionStatuses,omitempty"`
 }
 
 // ScheduledTaskSaveRequest 描述创建/更新定时任务、切换启停或标记失败已查看的请求载荷（wakeups.schedule/save）。

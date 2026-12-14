@@ -34,11 +34,18 @@ func BuildPage(v pluginsurface.View) {
 
 	var unsub func()
 	if v.Subscribe != nil {
-		unsub = v.Subscribe(func(topic string, _ json.RawMessage) {
+		unsub = v.Subscribe(func(topic string, payload json.RawMessage) {
 			if st.disposed {
 				return
 			}
 			if strings.TrimSpace(topic) == topicScheduledChanged {
+				if fid := parseInitialFocusTaskID(payload); fid != "" {
+					if _, ok := st.taskByID(fid); ok {
+						st.activateFocusHighlight(fid)
+					} else {
+						st.focusTaskID = fid
+					}
+				}
 				st.loadTasks(false)
 			}
 		})

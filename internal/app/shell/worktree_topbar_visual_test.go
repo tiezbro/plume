@@ -1,4 +1,4 @@
-// worktree_topbar_visual_test.go 真渲染全链路回归验证输入框顶栏工作树 UI（新对话开关关/开态几何尺寸、首轮消费复位、分支签互斥、纯契约 SlotComposerChip ↑↓ 与建树失败芯片）。
+// worktree_topbar_visual_test.go 真渲染全链路回归验证输入框顶栏工作树 UI（新对话开关关/开态几何尺寸、首轮消费复位、分支签互斥、原生工作树芯片 ↑↓ 与操作菜单、建树失败图标与清错 Popover）。
 package shell
 
 import (
@@ -19,12 +19,12 @@ import (
 
 	panelskinstudio "plume/internal/app/panel/skinstudio"
 	sidebarproj "plume/internal/app/sidebar/projects"
-	"plume/internal/app/state/kit"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/core/workspace/project"
 	"plume/internal/infra/locales"
+	"plume/internal/ui/tokens/theme"
 )
 
 func initTopbarTestRepo(t *testing.T) string {
@@ -97,21 +97,22 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	}
 
 	barTester := ui.NewTester(func() {
-		ui.DynamicOn(func() [3]uint64 {
-			return [3]uint64{
-				h.app.Signals.Watch(kit.DomainComposer),
-				h.app.Signals.Watch(kit.DomainTheme),
-				h.app.Signals.Watch(kit.DomainPlugins),
-			}
-		}, func([3]uint64) {
-			p := panelskinstudio.ResolvedThemePalette(&h.app.App, &h.app.panels.skinstudio)
-			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Shell), s.Padding(16)).Children(func() {
-				ui.Box().Style(s.Grow(1))
-				sidebarproj.BuildComposerWorkspaceBarFor(&h.app.App, &h.app.sidebar.projects, h.app.ActivePane())
-			})
+		// 因为主壳通过 theme.Bind 响应明暗切换而不会重建顶栏子树，所以这里同样绑定 ThemeResolver
+		// 并传 nil 窗格（由 BuildComposerWorkspaceBarFor 内部按信号读取 ActivePane），避免切暗黑时重建销毁 Popover 状态。
+		palRes := panelskinstudio.NewThemeResolver(&h.app.App, &h.app.panels.skinstudio)
+		theme.Bind(palRes)
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(theme.ColorOf(palRes, func(cur theme.Palette) s.Color { return cur.Shell })),
+			s.Padding(16),
+		).Children(func() {
+			ui.Box().Style(s.Grow(1))
+			sidebarproj.BuildComposerWorkspaceBarFor(&h.app.App, &h.app.sidebar.projects, nil)
 		})
 	}, 860, 480)
 	barTester.SetDark(false)
+	t.Cleanup(barTester.Close)
 	drainUpdates := func() {
 		for {
 			select {
@@ -190,7 +191,7 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	}
 	saveTopbarCropPNG(t, outDir, "02_light_toggle_on", barTester.Image())
 
-	// 3. 首轮建树并进入工作树会话：开关自动复位、分支签互斥隐藏、纯契约 SlotComposerChip 展示 ↑1 ↓1 与动作按钮。
+	// 3. 首轮建树并进入工作树会话：开关自动复位、分支签互斥隐藏、原生工作树芯片展示 ↑1 ↓1，点击芯片展开菜单后合并/同步项真实可达。
 	wtSID := "wt-sess-12345678"
 	h.app.Sessions = []session.Summary{{ID: wtSID, ProjectID: proj.ID, CWD: repo, Title: "Worktree demo"}}
 	wsRes, err := h.app.worktreeCoord.PrepareTurnWorkspace(t.Context(), wt.TurnWorkspaceRequest{
@@ -237,28 +238,50 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	h.app.Signals.Notify()
 	h.app.publishSessionOpened(wtSID)
 
-	waitBar("纯契约工作树芯片展示 ↑1 ↓1 与合并/同步按钮", func() bool {
+	waitBar("原生工作树芯片展示分支与 ↑1 ↓1", func() bool {
 		joined := strings.Join(barTester.Texts(), "\n")
 		return strings.Contains(joined, wtBranch) &&
 			strings.Contains(joined, "↑1") &&
-			strings.Contains(joined, "↓1") &&
-			strings.Contains(joined, "合并")
+			strings.Contains(joined, "↓1")
 	})
 	if slices.Contains(barTester.Texts(), "main") {
 		t.Fatalf("工作树会话顶栏不应同时渲染常规 Git 分支签 main，texts=%v", barTester.Texts())
 	}
-	saveTopbarCropPNG(t, outDir, "03_light_wt_chip", barTester.Image())
 
-	// 切换暗黑模式再采一帧，确认无硬切/无暗黑破损。
+	// 点击原生工作树芯片展开 Popover 操作菜单，验证状态摘要与合并/同步入口可达。
+	if err := barTester.Click(wtBranch); err != nil {
+		t.Fatalf("点击工作树芯片展开操作菜单失败：%v (texts=%v)", err, barTester.Texts())
+	}
+	mergeLabel := locales.WtMenuMergeToBase("main")
+	syncLabel := locales.WtMenuSyncFromBase("main")
+	waitBar("工作树操作菜单展开并展示状态摘要与合并/同步入口", func() bool {
+		joined := strings.Join(barTester.Texts(), "\n")
+		return strings.Contains(joined, locales.WtStatusCutFrom("main")) &&
+			strings.Contains(joined, mergeLabel) &&
+			strings.Contains(joined, syncLabel)
+	})
+	if _, ok := barTester.Find(mergeLabel); !ok {
+		t.Fatalf("工作树操作菜单中未找到可点击的合并入口 %q，texts=%v", mergeLabel, barTester.Texts())
+	}
+	if slices.Contains(barTester.Texts(), "main") {
+		t.Fatalf("工作树菜单展开后顶栏仍不应渲染常规 Git 分支签 main，texts=%v", barTester.Texts())
+	}
+	saveTopbarCropPNG(t, outDir, "03_light_wt_menu", barTester.Image())
+
+	// 切换暗黑模式再采一帧，确认无硬切/无暗黑破损且菜单保持可见。
 	h.app.setThemeSource(mygo.ThemeDark)
 	barTester.SetDark(true)
 	for range 25 {
+		drainUpdates()
 		barTester.Advance(16 * time.Millisecond)
 		barTester.Frame()
 	}
-	saveTopbarCropPNG(t, outDir, "04_dark_wt_chip", barTester.Image())
+	if _, ok := barTester.Find(mergeLabel); !ok {
+		t.Fatalf("切换暗黑模式后工作树菜单与合并入口应保持可见，texts=%v", barTester.Texts())
+	}
+	saveTopbarCropPNG(t, outDir, "04_dark_wt_menu", barTester.Image())
 
-	// 4. 建树失败态：保留常规分支签 main，同时纯契约 SlotComposerChip 展示失败芯片与清除/设置动作。
+	// 4. 建树失败态：保留常规分支签 main，同时原生单图标失败芯片点击后展开详情与清错按钮。
 	failSID := "wt-fail-12345678"
 	h.app.Sessions = append(h.app.Sessions, session.Summary{ID: failSID, ProjectID: proj.ID, CWD: repo, Title: "Failed WT"})
 	if err := h.app.worktreeCoord.Engine().Store().PutSession(failSID, wt.SessionRecord{
@@ -278,11 +301,51 @@ func TestWorktreeTopbarVisualParity(t *testing.T) {
 	barTester.SetDark(false)
 	h.app.publishSessionOpened(failSID)
 
+	failTitle := locales.WtFailedTitle()
 	waitBar("建树失败芯片与常规分支签并存", func() bool {
-		joined := strings.Join(barTester.Texts(), "\n")
-		return slices.Contains(barTester.Texts(), "main") &&
-			strings.Contains(joined, "工作树建树失败") &&
-			strings.Contains(joined, "忽略错误")
+		if !slices.Contains(barTester.Texts(), "main") {
+			return false
+		}
+		_, ok := barTester.Find(failTitle)
+		return ok
 	})
-	saveTopbarCropPNG(t, outDir, "05_light_failed_chip", barTester.Image())
+	for range 25 {
+		drainUpdates()
+		barTester.Advance(16 * time.Millisecond)
+		barTester.Frame()
+	}
+	failRect, ok := barTester.Find(failTitle)
+	if !ok {
+		t.Fatalf("建树失败会话应展示单图标失败芯片，texts=%v", barTester.Texts())
+	}
+	if math.Abs(float64(failRect.H-24)) > 1.5 || failRect.W > 40 {
+		t.Fatalf("建树失败芯片应为 24px 高单图标按钮，实际 rect=%+v", failRect)
+	}
+
+	if err := barTester.Click(failTitle); err != nil {
+		t.Fatalf("点击建树失败芯片展开详情 Popover 失败：%v (texts=%v)", err, barTester.Texts())
+	}
+	dismissLabel := locales.WtCreateFailedDismiss()
+	waitBar("建树失败 Popover 展示说明、git 原话与清错按钮", func() bool {
+		joined := strings.Join(barTester.Texts(), "\n")
+		return strings.Contains(joined, locales.WtFailedDetail()) &&
+			strings.Contains(joined, "broken-base-branch") &&
+			strings.Contains(joined, dismissLabel)
+	})
+	if _, ok := barTester.Find(dismissLabel); !ok {
+		t.Fatalf("建树失败 Popover 中未找到可点击的清错按钮 %q，texts=%v", dismissLabel, barTester.Texts())
+	}
+	saveTopbarCropPNG(t, outDir, "05_light_failed_popover", barTester.Image())
+
+	// 点击清错按钮验证错误记录被清除、Popover 关闭且失败芯片消失，同时保留常规分支签。
+	if err := barTester.Click(dismissLabel); err != nil {
+		t.Fatalf("点击建树失败清错按钮失败：%v (texts=%v)", err, barTester.Texts())
+	}
+	waitBar("清错后关闭失败 Popover 并隐藏失败芯片", func() bool {
+		if !slices.Contains(barTester.Texts(), "main") {
+			return false
+		}
+		_, stillHasFail := barTester.Find(failTitle)
+		return !stillHasFail && !strings.Contains(strings.Join(barTester.Texts(), "\n"), "broken-base-branch")
+	})
 }

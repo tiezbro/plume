@@ -70,11 +70,12 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 		return
 	}
 	winID := a.resolveWindowID("", false)
+	sessionID := a.cfg.Manager.CurrentSessionID()
 	a.ensureNativeSettingsMounted(declarativeNative)
 	ui.Column().Key("ext-settings-"+pluginID).Style(s.Width(s.Fill), s.Gap(theme.Space12)).Children(func() {
 		for _, e := range registeredNative {
 			sid := externalSlotKey(e.PluginID, e.Slot.ID)
-			nvCtx := a.nativeViewCtxFromEntry(e, sid, "", "", nil, 0, 0)
+			nvCtx := a.nativeViewCtxFromEntry(e, sid, sessionID, "", nil, 0, 0)
 			nvCtx.WindowID = winID
 			nvCtx.Shown = true
 			a.mountNativeView(e, nvCtx)
@@ -82,7 +83,7 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 		a.renderNativeSettingsSection(pluginID, declarativeNative, nativeDocs)
 		for _, e := range settingsSlots {
 			sid := externalSlotKey(e.PluginID, e.Slot.ID)
-			nvCtx := a.nativeViewCtxFromEntry(e, sid, "", "", nil, 0, 0)
+			nvCtx := a.nativeViewCtxFromEntry(e, sid, sessionID, "", nil, 0, 0)
 			nvCtx.WindowID = winID
 			nvCtx.Shown = true
 			if a.mountNativeView(e, nvCtx) {
@@ -91,7 +92,7 @@ func (a *ExternalUIAdapter) BuildPluginSettingsBody(pluginID string) {
 			if strings.TrimSpace(e.Origin) == "builtin" {
 				continue
 			}
-			desc := descriptorFromEntry(e, sid, uischema.SlotSettings, "")
+			desc := descriptorFromEntry(e, sid, uischema.SlotSettings, sessionID)
 			desc.WindowID = winID
 			a.buildHTMLSurface(desc, 0, 0, defaultSettingsHeight, true, nil)
 		}

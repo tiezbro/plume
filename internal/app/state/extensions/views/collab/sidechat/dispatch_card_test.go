@@ -89,7 +89,7 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 	}
 	assertCleanReactive(t, tt1)
 
-	// 去向 2：交给派生会话接着做（peer）+ open_session 跳转。
+	// 去向 2：交给派生会话接着做（peer）+ open_main_session 跳转（绝不误调 sidechat.open_session）。
 	h2 := newMockViewHarness()
 	h2.callHandler = func(method string, _ json.RawMessage, done func(json.RawMessage, error)) {
 		switch method {
@@ -98,7 +98,7 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 				"ok": true, "action": "peer", "taskId": "tk-peer", "status": "sent",
 				"destination": "existing", "targetSessionId": "peer-ok", "targetTitle": "派生会话A",
 			}), nil)
-		case rpcOpenSession:
+		case rpcOpenMainSession:
 			done(json.RawMessage(`{"ok":true}`), nil)
 		}
 	}
@@ -126,15 +126,15 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 		t.Fatalf("点击过程行跳转失败: %v", err)
 	}
 	tt2.Frame()
-	if len(h2.calls) != 2 || h2.calls[1].Method != "sidechat.open_session" || h2.calls[1].Args["sessionId"] != "peer-ok" {
-		t.Fatalf("点击跳转应调用 sidechat.open_session(peer-ok)，got=%+v", h2.calls)
+	if len(h2.calls) != 2 || h2.calls[1].Method != rpcOpenMainSession || h2.calls[1].Args["sessionId"] != "peer-ok" {
+		t.Fatalf("点击跳转应调用 sidechat.open_main_session(peer-ok)，got=%+v", h2.calls)
 	}
-	if len(h2.gestures) == 0 || h2.gestures[len(h2.gestures)-1] != "openPanel:side-chat" {
-		t.Fatalf("点击跳转应申请 openPanel:side-chat 手势令牌，got=%v", h2.gestures)
+	if len(h2.gestures) == 0 || h2.gestures[len(h2.gestures)-1] != "openSession:peer-ok" {
+		t.Fatalf("点击跳转应申请 openSession:peer-ok 手势令牌，got=%v", h2.gestures)
 	}
 	assertCleanReactive(t, tt2)
 
-	// 去向 3：开新会话（new）— 验证 ModelPicker + 思考档位 + 做完送回开关 + 运行态无「运行中」字样 + 失败「没跑完」跳转。
+	// 去向 3：开新会话（new）— 验证 ModelPickerOptions（Compact+OnBeforeOpen 互斥）+ 思考档位 + 做完送回开关 + 运行态无「运行中」字样 + 失败「没跑完」跳转。
 	h3 := newMockViewHarness()
 	h3.callHandler = func(method string, _ json.RawMessage, done func(json.RawMessage, error)) {
 		switch method {
@@ -143,11 +143,11 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 				"ok": true, "action": "new", "taskId": "tk-new", "status": "running",
 				"destination": "new", "targetSessionId": "spawn-99", "targetTitle": "任务三：开新会话",
 			}), nil)
-		case rpcOpenSession:
+		case rpcOpenMainSession:
 			done(json.RawMessage(`{"ok":true}`), nil)
 		}
 	}
-	var seenPickerKey string
+	var seenPickerOpts ModelPickerOptions
 	v3 := h3.makeView(pluginsurface.View{
 		SurfaceID:      "card-new",
 		PaneID:         "pane-left",
@@ -159,18 +159,25 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 		theme.Bind(palSig)
 		ui.Column().Style(s.Width(s.Fill), s.Padding(12)).Children(func() {
 			BuildDispatch(v3, Deps{
-				ModelPicker: func(key, selected string, choose func(string)) {
-					seenPickerKey = key
+				ModelPicker: func(opts ModelPickerOptions) {
+					seenPickerOpts = opts
 					lbl := "默认模型"
-					if selected != "" {
-						lbl = selected
+					if opts.Selected != "" {
+						lbl = opts.Selected
 					}
 					action.Button(action.ButtonSpec{
-						Key:     key + "-btn",
-						Label:   func() string { return lbl },
-						Size:    action.SizeSM,
-						Tone:    action.ToneGhost,
-						OnClick: func() { choose("gpt-5") },
+						Key:   opts.Key + "-btn",
+						Label: func() string { return lbl },
+						Size:  action.SizeSM,
+						Tone:  action.ToneGhost,
+						OnClick: func() {
+							if opts.OnBeforeOpen != nil {
+								opts.OnBeforeOpen()
+							}
+							if opts.OnSelect != nil {
+								opts.OnSelect("gpt-5")
+							}
+						},
 					})
 				},
 			})
@@ -179,16 +186,24 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 	tt3.SetLocale("zh-Hans")
 	tt3.Frame()
 
-	if seenPickerKey == "" {
-		t.Fatal("开新会话行必须渲染 deps.ModelPicker")
+	if seenPickerOpts.Key == "" || !seenPickerOpts.Compact || seenPickerOpts.OnBeforeOpen == nil {
+		t.Fatalf("开新会话行 ModelPickerOptions 须声明 Key/Compact=true/OnBeforeOpen，got=%+v", seenPickerOpts)
 	}
-	// 选模型 gpt-5。
+	// 先打开思考档位弹层，再触发模型选择器 OnBeforeOpen，验证弹层互斥关闭。
+	if err := tt3.Click("默认档位"); err != nil {
+		t.Fatalf("打开思考档位弹层失败: %v", err)
+	}
+	tt3.Frame()
+	if !tt3.HasText("高") {
+		t.Fatalf("思考档位弹层应已展开，texts=%q", tt3.Texts())
+	}
+	// 选模型 gpt-5（触发 OnBeforeOpen 自动收起思考档位弹层）。
 	if err := tt3.Click("默认模型"); err != nil {
 		t.Fatalf("点击模型选择器失败: %v", err)
 	}
 	tt3.Frame()
-	if !tt3.HasText("gpt-5") {
-		t.Fatalf("选择模型后按钮应显示 gpt-5，texts=%q", tt3.Texts())
+	if !tt3.HasText("gpt-5") || tt3.HasExactText("高") {
+		t.Fatalf("选择模型后应显示 gpt-5 且互斥收起思考档位弹层，texts=%q", tt3.Texts())
 	}
 	// 选思考档位「高」。
 	if err := tt3.Click("默认档位"); err != nil {
@@ -214,10 +229,24 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 	}
 	tt3.Frame()
 
-	if len(h3.calls) != 1 {
-		t.Fatalf("应发出 1 次派单 RPC，got=%+v", h3.calls)
+	var dispatchCalls3 []recordedRPC
+	var overlayEvents3 []bool
+	for _, call := range h3.calls {
+		if call.Method == rpcHostOverlayState {
+			if open, ok := call.Args["open"].(bool); ok {
+				overlayEvents3 = append(overlayEvents3, open)
+			}
+			continue
+		}
+		dispatchCalls3 = append(dispatchCalls3, call)
 	}
-	args3 := h3.calls[0].Args
+	if len(dispatchCalls3) != 1 {
+		t.Fatalf("应发出 1 次派单 RPC，got=%+v", dispatchCalls3)
+	}
+	if len(overlayEvents3) < 2 || !overlayEvents3[0] || overlayEvents3[len(overlayEvents3)-1] {
+		t.Fatalf("思考档位弹层开关应同步上报 host.overlay_state(true -> false)，got=%v", overlayEvents3)
+	}
+	args3 := dispatchCalls3[0].Args
 	if args3["action"] != "new" || args3["model"] != "gpt-5" || args3["thinkingEffort"] != "high" || args3["reportBack"] != true {
 		t.Fatalf("开新会话参数不符预期: %+v", args3)
 	}
@@ -238,8 +267,17 @@ func TestDispatchCardFourDestinationsPeersModelEffortAndOpenSessionJump(t *testi
 		t.Fatalf("点击失败过程行跳转失败: %v", err)
 	}
 	tt3.Frame()
-	if len(h3.calls) != 2 || h3.calls[1].Method != rpcOpenSession || h3.calls[1].Args["sessionId"] != "spawn-99" {
-		t.Fatalf("失败态跳转应调用 open_session(spawn-99)，got=%+v", h3.calls)
+	var openMainCall3 *recordedRPC
+	for i := range h3.calls {
+		if h3.calls[i].Method == rpcOpenMainSession {
+			openMainCall3 = &h3.calls[i]
+		}
+	}
+	if openMainCall3 == nil || openMainCall3.Args["sessionId"] != "spawn-99" {
+		t.Fatalf("失败态跳转应调用 sidechat.open_main_session(spawn-99)，got=%+v", h3.calls)
+	}
+	if len(h3.gestures) == 0 || h3.gestures[len(h3.gestures)-1] != "openSession:spawn-99" {
+		t.Fatalf("失败态跳转应申请 openSession:spawn-99 手势令牌，got=%v", h3.gestures)
 	}
 	assertCleanReactive(t, tt3)
 
@@ -356,10 +394,16 @@ func TestDispatchCardBusyGuardAndFailureRecovery(t *testing.T) {
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 
-	// 首次点击进入 busy 态，RPC 未返回前重复点击其他去向必须严格忽略。
+	// 首次点击进入 busy 态（绘制旋转 spinner），验证正常动效与减弱动效两帧渲染干净且重复点击被忽略。
 	if err := tt.Click("交给主会话"); err != nil {
 		t.Fatalf("首次点击交给主会话失败: %v", err)
 	}
+	tt.Frame()
+	animPal := testLightPalette()
+	animPal.Reduced = false
+	palSig.Set(animPal)
+	tt.Frame()
+	palSig.Set(testLightPalette())
 	tt.Frame()
 	_ = tt.Click("在这里做")
 	_ = tt.Click("开新会话")

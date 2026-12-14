@@ -28,7 +28,9 @@ func (s *spawnService) handleHookEvent(ctx context.Context, ev pluginapi.HookEve
 	case pluginapi.EventSessionOpened:
 		s.refreshSessionSurfaces(ctx, host, sid)
 		return nil
-	case pluginapi.EventSessionClosed, pluginapi.EventSessionDeleted:
+	case pluginapi.EventSessionClosed:
+		return s.handleSessionClosed(sid)
+	case pluginapi.EventSessionDeleted:
 		return s.handleSessionRemoved(ctx, host, sid)
 	case pluginapi.EventSessionArchived:
 		return s.handleSessionArchived(ctx, host, sid, ev.Payload)
@@ -52,7 +54,7 @@ func (s *spawnService) handleSessionEvent(ctx context.Context, ev pluginapi.Sess
 
 	switch strings.ToLower(strings.TrimSpace(ev.Event)) {
 	case "turn.started":
-		s.recordTurnCauseFromPayload(sid, ev.Payload)
+		s.recordTurnStartFromPayload(sid, ev.Payload)
 		s.updateLinkStatusAndRefresh(ctx, host, sid, "running")
 	case "turn.finished":
 		var payload struct {
@@ -73,7 +75,9 @@ func (s *spawnService) handleSessionEvent(ctx context.Context, ev pluginapi.Sess
 		return s.handleTurnFinished(ctx, host, hookEv)
 	case "session.status":
 		s.handleSessionStatusObservation(ctx, host, sid, ev.Payload)
-	case string(pluginapi.EventSessionDeleted), string(pluginapi.EventSessionClosed):
+	case string(pluginapi.EventSessionClosed):
+		return s.handleSessionClosed(sid)
+	case string(pluginapi.EventSessionDeleted):
 		return s.handleSessionRemoved(ctx, host, sid)
 	case string(pluginapi.EventSessionArchived):
 		return s.handleSessionArchived(ctx, host, sid, ev.Payload)
@@ -105,8 +109,30 @@ func (s *spawnService) handleSessionStatusObservation(ctx context.Context, host 
 		nextStatus = "done"
 	}
 	if nextStatus != "" {
-		s.updateLinkStatusAndRefresh(ctx, host, sid, nextStatus)
+		s.updateLinkStatusWaitingAndRefresh(ctx, host, sid, nextStatus, st.WaitingCount > 0)
 	}
+}
+
+// handleSessionClosed 仅在切换会话/关闭视图时释放本会话的已挂载视图态，
+// 绝不取消在途 Offer，也绝不删除 s.links、pendingArchive 或提案状态。
+func (s *spawnService) handleSessionClosed(sid string) error {
+	s.mu.Lock()
+	for surfID, mc := range s.mountedComposer {
+		if mc.SessionID == sid {
+			delete(s.mountedComposer, surfID)
+			delete(s.slotBindings, surfID)
+		}
+	}
+	for surfID, mc := range s.mountedCards {
+		if mc.SessionID == sid {
+			delete(s.mountedCards, surfID)
+			delete(s.slotBindings, surfID)
+		}
+	}
+	delete(s.mountedEnv, sid)
+	delete(s.slotBindings, sessionScopedSurfaceID(sid, EnvSectionSlotID))
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *spawnService) handleSessionRemoved(ctx context.Context, host *pluginsdk.Host, sid string) error {
@@ -117,7 +143,10 @@ func (s *spawnService) handleSessionRemoved(ctx context.Context, host *pluginsdk
 	s.mu.Lock()
 	delete(s.pendingArchive, sid)
 	delete(s.turnProposals, sid)
+	delete(s.activeTurnID, sid)
 	delete(s.turnCauses, sid)
+	delete(s.peerReadOrigin, sid)
+	delete(s.worktreeSupport, sid)
 	for surfID, mc := range s.mountedComposer {
 		if mc.SessionID == sid {
 			composerTargets = append(composerTargets, mc)
@@ -166,9 +195,12 @@ func (s *spawnService) handleSessionArchived(ctx context.Context, host *pluginsd
 	s.mu.Lock()
 	delete(s.pendingArchive, sid)
 	delete(s.turnProposals, sid)
+	delete(s.activeTurnID, sid)
 	delete(s.turnCauses, sid)
+	delete(s.peerReadOrigin, sid)
 	if link, ok := s.links[sid]; ok {
 		link.Status = "archived"
+		link.WaitingApproval = false
 		s.links[sid] = link
 		originID = link.OriginSessionID
 	}
@@ -179,21 +211,32 @@ func (s *spawnService) handleSessionArchived(ctx context.Context, host *pluginsd
 		s.refreshSessionSurfaces(ctx, host, originID)
 	}
 	s.refreshSessionSurfaces(ctx, host, sid)
+	s.refreshLinkMountedCards(ctx, host, sid)
 	return nil
 }
 
 func (s *spawnService) updateLinkStatusAndRefresh(ctx context.Context, host *pluginsdk.Host, sid, status string) {
+	s.updateLinkStatusWaitingAndRefresh(ctx, host, sid, status, status == "waiting")
+}
+
+func (s *spawnService) updateLinkStatusWaitingAndRefresh(ctx context.Context, host *pluginsdk.Host, sid, status string, waiting bool) {
 	var originID string
+	changed := false
 	s.mu.Lock()
-	if link, ok := s.links[sid]; ok && link.Status != status {
+	if link, ok := s.links[sid]; ok && (link.Status != status || link.WaitingApproval != waiting) {
 		link.Status = status
+		link.WaitingApproval = waiting
 		s.links[sid] = link
 		originID = link.OriginSessionID
+		changed = true
 	}
 	s.mu.Unlock()
 
-	if originID != "" {
-		s.refreshSessionSurfaces(ctx, host, originID)
+	if changed {
+		if originID != "" {
+			s.refreshSessionSurfaces(ctx, host, originID)
+		}
+		s.refreshLinkMountedCards(ctx, host, sid)
 	}
 }
 
@@ -238,13 +281,27 @@ func (s *spawnService) handleLocaleChanged(ctx context.Context, locale string, h
 	return nil
 }
 
-func (s *spawnService) recordTurnCauseFromPayload(sid string, raw json.RawMessage) {
+func (s *spawnService) recordTurnStartFromPayload(sid string, raw json.RawMessage) {
 	cause := parseTurnCauseFromPayload(raw)
-	if cause == turnCauseUnknown {
-		return
+	var p struct {
+		TurnID         string `json:"turnId,omitempty"`
+		PeerReadOrigin bool   `json:"peerReadOrigin,omitempty"`
 	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	turnID := strings.TrimSpace(p.TurnID)
 	s.mu.Lock()
-	s.turnCauses[sid] = cause
+	if cause != turnCauseUnknown {
+		s.turnCauses[sid] = cause
+	}
+	if turnID != "" && s.activeTurnID[sid] != turnID {
+		s.activeTurnID[sid] = turnID
+		delete(s.turnProposals, sid)
+	}
+	if p.PeerReadOrigin {
+		s.peerReadOrigin[sid] = true
+	}
 	s.mu.Unlock()
 }
 

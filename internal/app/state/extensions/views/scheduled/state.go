@@ -63,6 +63,11 @@ type snapshotPayload struct {
 	SessionID          string                       `json:"sessionId,omitempty"`
 }
 
+type queuedTaskEdit struct {
+	apply func(cur pluginapi.ScheduledTask) (next pluginapi.ScheduledTask, changed bool, errMsg string)
+	done  func(saved pluginapi.ScheduledTask, ok bool)
+}
+
 type taskCardDraft struct {
 	taskID string
 
@@ -86,6 +91,8 @@ type taskCardDraft struct {
 	promptFocused bool
 	nameDirty     bool
 	promptDirty   bool
+	saveInFlight  bool
+	pendingEdits  []queuedTaskEdit
 
 	syncedUpdatedAt int64
 	startingUntil   time.Time

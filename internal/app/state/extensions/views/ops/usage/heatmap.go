@@ -16,6 +16,45 @@ type shapedMonthLabel struct {
 	draw func(pt *ui.Painter, x, y float32, col s.Color)
 }
 
+type heatmapGeom struct {
+	topMonthH float32
+	cellSize  float32
+	gap       float32
+	step      float32
+	originX   float32
+	originY   float32
+}
+
+// computeHeatmapGeom 按 6dc16f93 的 10×10 格子与 2.5px 间隙比例（cell:gap = 4:1）统一计算绘制与命中几何，
+// 确保格子严格正方形且悬停命中与真实格框像素级对齐。
+func computeHeatmapGeom(rect ui.Rect, weeks int) (heatmapGeom, bool) {
+	const (
+		topMonthH    = float32(16)
+		refCell      = float32(10)
+		refGap       = float32(2.5)
+		cellFraction = refCell / (refCell + refGap)
+	)
+	if weeks <= 0 || rect.W <= 0 || rect.H <= topMonthH {
+		return heatmapGeom{}, false
+	}
+	availH := max(float32(14), rect.H-topMonthH)
+	stepW := rect.W / (float32(weeks-1) + cellFraction)
+	stepH := availH / (6 + cellFraction)
+	step := min(stepW, stepH)
+	if step < 3 {
+		step = 3
+	}
+	cellSize := step * cellFraction
+	return heatmapGeom{
+		topMonthH: topMonthH,
+		cellSize:  cellSize,
+		gap:       step - cellSize,
+		step:      step,
+		originX:   rect.X,
+		originY:   rect.Y + topMonthH,
+	}, true
+}
+
 func buildHeatmapCard(st *usageViewState, c *ui.Context) {
 	r := theme.Reader()
 
@@ -125,7 +164,11 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 	}
 
 	canvas.Draw(func(pt *ui.Painter, rect ui.Rect) {
-		if weeks <= 0 || len(hm.Cells) == 0 || rect.W <= 0 || rect.H <= 0 {
+		if len(hm.Cells) == 0 {
+			return
+		}
+		g, ok := computeHeatmapGeom(rect, weeks)
+		if !ok {
 			return
 		}
 		cur := r.Peek()
@@ -133,20 +176,8 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 		monthInk := cur.InkFaint
 		hoverRing := cur.Ink
 
-		const topMonthH = float32(16)
-		const gap = float32(2)
-		gridH := max(float32(14), rect.H-topMonthH)
-		cellW := max(float32(3), (rect.W-float32(weeks-1)*gap)/float32(weeks))
-		cellH := max(float32(3), (gridH-6*gap)/7)
-		cellSize := min(cellW, cellH)
-		stepX := (rect.W - cellSize) / max(float32(1), float32(weeks-1))
-		if cellW <= cellH {
-			stepX = cellW + gap
-		}
-		stepY := cellSize + gap
-
 		for _, ml := range monthLayouts {
-			mx := rect.X + float32(ml.week)*stepX
+			mx := g.originX + float32(ml.week)*g.step
 			ml.draw(pt, mx, rect.Y+1, monthInk)
 		}
 
@@ -155,9 +186,9 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 			if cell.InFuture {
 				continue
 			}
-			cx := rect.X + float32(cell.Week)*stepX
-			cy := rect.Y + topMonthH + float32(cell.Weekday)*stepY
-			cr := ui.Rect{X: cx, Y: cy, W: cellSize, H: cellSize}
+			cx := g.originX + float32(cell.Week)*g.step
+			cy := g.originY + float32(cell.Weekday)*g.step
+			cr := ui.Rect{X: cx, Y: cy, W: g.cellSize, H: g.cellSize}
 			col := lvlCols[0]
 			if cell.Level >= 0 && cell.Level < len(lvlCols) && !hiddenLevels[cell.Level] {
 				col = lvlCols[cell.Level]
@@ -213,24 +244,23 @@ func buildHeatmapBody(st *usageViewState, c *ui.Context, hm heatmapData) {
 }
 
 func hitTestHeatmapCell(px, py float32, b ui.Rect, weeks, cellCount int) int {
-	const topMonthH = float32(16)
-	const gap = float32(2)
-	if py < topMonthH || weeks <= 0 || b.W <= 0 || b.H <= topMonthH {
+	g, ok := computeHeatmapGeom(ui.Rect{W: b.W, H: b.H}, weeks)
+	if !ok {
 		return -1
 	}
-	gridH := max(float32(14), b.H-topMonthH)
-	cellW := max(float32(3), (b.W-float32(weeks-1)*gap)/float32(weeks))
-	cellH := max(float32(3), (gridH-6*gap)/7)
-	cellSize := min(cellW, cellH)
-	stepX := (b.W - cellSize) / max(float32(1), float32(weeks-1))
-	if cellW <= cellH {
-		stepX = cellW + gap
+	rx, ry := px-g.originX, py-g.originY
+	if rx < 0 || ry < 0 {
+		return -1
 	}
-	stepY := cellSize + gap
-
-	w := int(px / max(float32(1), stepX))
-	wd := int((py - topMonthH) / max(float32(1), stepY))
+	w := int(rx / g.step)
+	wd := int(ry / g.step)
 	if w < 0 || w >= weeks || wd < 0 || wd >= 7 {
+		return -1
+	}
+	// 命中格子间隙时返回 -1，避免偏移错选相邻日期。
+	localX := rx - float32(w)*g.step
+	localY := ry - float32(wd)*g.step
+	if localX < 0 || localX > g.cellSize || localY < 0 || localY > g.cellSize {
 		return -1
 	}
 	idx := w*7 + wd

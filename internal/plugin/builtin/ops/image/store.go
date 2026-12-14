@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math"
 	"sort"
@@ -545,4 +546,22 @@ func newImageRecordID() string {
 	// crypto/rand 读取失败仅在系统熵源异常时发生，Go 1.22 下标准库保证可安全调用。
 	_, _ = rand.Read(b[:])
 	return "img-" + hex.EncodeToString(b[:])
+}
+
+// ParseLegacyGallerySeed 解析旧版 `<DataDir>/image-gallery/index.json` 纯字节，兼容对象包裹与裸数组两种格式。
+func ParseLegacyGallerySeed(raw []byte) []Record {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var wrapped struct {
+		Records []Record `json:"records"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && len(wrapped.Records) > 0 {
+		return wrapped.Records
+	}
+	var direct []Record
+	if json.Unmarshal(raw, &direct) == nil && len(direct) > 0 {
+		return direct
+	}
+	return nil
 }

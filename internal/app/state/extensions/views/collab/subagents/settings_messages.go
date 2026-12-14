@@ -4,7 +4,6 @@ package subagents
 import (
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -112,13 +111,6 @@ func settingsReadLocales(c *ui.Context) func() locales.Messages {
 }
 
 func settingsTextFor(m locales.Messages) settingsTextSet {
-	binZH := "回收站"
-	binEN := "the Trash"
-	if runtime.GOOS == "darwin" {
-		binZH = "废纸篓"
-	} else if runtime.GOOS == "windows" {
-		binEN = "the Recycle Bin"
-	}
 	if strings.HasPrefix(m.MenuAboutApp(), "About") {
 		return settingsTextSet{
 			en:                      true,
@@ -157,7 +149,7 @@ func settingsTextFor(m locales.Messages) settingsTextSet {
 			currentWS:               "Current workspace",
 			projectScope:            "Project shown",
 			removeConfirm:           "Delete the subagent “%s”?",
-			removeDetail:            "The custom role will be removed (or moved to " + binEN + " if file-backed).",
+			removeDetail:            "This custom subagent definition will be permanently deleted.",
 			moveToTrash:             "Delete",
 			cancel:                  "Cancel",
 			deleteBtn:               "Delete",
@@ -235,8 +227,8 @@ func settingsTextFor(m locales.Messages) settingsTextSet {
 		currentWS:               "当前工作区",
 		projectScope:            "查看的项目",
 		removeConfirm:           "删除子智能体「%s」？",
-		removeDetail:            "自定义角色将被移除（若来自文件定义则会移入系统" + binZH + "）。",
-		moveToTrash:             "移到" + binZH,
+		removeDetail:            "该自定义角色定义将被永久删除，操作不可撤销。",
+		moveToTrash:             "确认删除",
 		cancel:                  "取消",
 		deleteBtn:               "删除",
 		save:                    "保存",

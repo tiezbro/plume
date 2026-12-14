@@ -171,6 +171,7 @@ func NewWithConfig(cfg pluginhost.Config, update func(fn func())) *Runtime {
 		cfg.CapabilityRouter = rt.capRouter
 	}
 	rt.capGate = capgate.NewGate(cfg.CapabilityRouter, cfg.CapabilityQuota)
+	rt.capGate.SetDynamicNetFetchDomains(rt.capRouter.DynamicNetFetchDomains)
 	if cfg.UIBatch == nil {
 		cfg.UIBatch = pluginhost.NewUIBatch(pluginhost.UIBatchConfig{
 			Deliver: update,
@@ -182,6 +183,7 @@ func NewWithConfig(cfg pluginhost.Config, update func(fn func())) *Runtime {
 	}
 	rt.initSubsystems(&cfg)
 	rt.host = pluginhost.New(cfg)
+	rt.host.SetDynamicNetFetchDomains(rt.capRouter.DynamicNetFetchDomains)
 	rt.wireHostCallbacks()
 	rt.host.SetToolsSyncCallback(func(pluginID string, instanceGen uint64, tools []pluginapi.ToolDef) {
 		rt.handleToolsSync(pluginID, instanceGen, tools)

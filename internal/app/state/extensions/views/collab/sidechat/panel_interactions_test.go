@@ -279,9 +279,9 @@ func TestPanelShortcutsFollowActivePaneAndNoExtraModelFooter(t *testing.T) {
 	palSig := ui.NewSignal(testLightPalette())
 
 	modelPickerCalls := 0
-	unexpectedPicker := func(key, selected string, _ func(string)) {
+	unexpectedPicker := func(opts ModelPickerOptions) {
 		modelPickerCalls++
-		ui.Text("UNEXPECTED:" + key + ":" + selected)
+		ui.Text("UNEXPECTED:" + opts.Key + ":" + opts.Selected)
 	}
 
 	viewA := hA.makeView(pluginsurface.View{
@@ -393,6 +393,118 @@ func TestPanelShortcutsFollowActivePaneAndNoExtraModelFooter(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("engine missing") {
 		t.Fatalf("动作失败应呈现错误提示，texts=%q", tt.Texts())
+	}
+	assertCleanReactive(t, tt)
+}
+
+func TestPanelStructuredQuoteHostDeliveryDedupTaskStripCenterAndGestures(t *testing.T) {
+	palSig := ui.NewSignal(testLightPalette())
+	h := newMockViewHarness()
+	h.callHandler = func(method string, _ json.RawMessage, done func(json.RawMessage, error)) {
+		if method == rpcChildSessionState {
+			done(marshalJSON(map[string]any{
+				"surfaceId": "ext:plume.side-chat:side-chat:31",
+				"childSession": pluginapi.ChildSessionViewState{
+					ParentSessionID: "parent-1",
+					ActiveTabID:     "sc-31",
+					SessionID:       "child-31",
+					AboveComposerBanners: []pluginapi.ChildSessionBanner{
+						{ID: "dispatch-tk-w", Title: "居中最大宽任务条", Text: "执行中", Tone: "info"},
+					},
+				},
+				"pendingQuotes": []map[string]any{
+					{"quoteId": "scq-1", "sessionId": "child-31", "quote": "首条待消费引用", "fromLabel": "user"},
+				},
+			}), nil)
+			return
+		}
+		done(json.RawMessage(`{"ok":true}`), nil)
+	}
+
+	type deliveredQuote struct {
+		sid, text, from string
+	}
+	var gotQuotes []deliveredQuote
+
+	view := h.makeView(pluginsurface.View{
+		SurfaceID:      "ext:plume.side-chat:side-chat:31",
+		TabID:          31,
+		OwnerSessionID: "parent-1",
+		Shown:          ui.NewSignal(true),
+	})
+	tt := ui.NewTester(func() {
+		theme.Bind(palSig)
+		BuildPanel(view, Deps{
+			BuildChild: func(sid string, aboveComposer func()) {
+				ui.Column().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					ui.Text("BODY:" + sid)
+					if aboveComposer != nil {
+						aboveComposer()
+					}
+					ui.Text("COMPOSER:" + sid)
+				})
+			},
+			AddChildQuote: func(childSessionID, quoteText, fromLabel string) bool {
+				gotQuotes = append(gotQuotes, deliveredQuote{sid: childSessionID, text: quoteText, from: fromLabel})
+				return true
+			},
+		})
+	}, 1000, 520)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	if len(gotQuotes) != 1 || gotQuotes[0] != (deliveredQuote{sid: "child-31", text: "首条待消费引用", from: "user"}) {
+		t.Fatalf("pendingQuotes 应经 AddChildQuote 投递给宿主芯片，got=%+v", gotQuotes)
+	}
+	// 同 quoteId 重复经 sidechat.quote 推送必须去重，且本地回退引用栏不得重复渲染。
+	h.emit(topicSideChatQuote, map[string]any{
+		"quoteId":   "scq-1",
+		"surfaceId": "ext:plume.side-chat:side-chat:31",
+		"sessionId": "child-31",
+		"quote":     "首条待消费引用",
+		"fromLabel": "user",
+	})
+	h.emit(topicSideChatQuote, map[string]any{
+		"quoteId":   "scq-2",
+		"surfaceId": "ext:plume.side-chat:side-chat:31",
+		"sessionId": "child-31",
+		"quote":     "第二条结构化引用",
+		"fromLabel": "model",
+	})
+	tt.Frame()
+	if len(gotQuotes) != 2 || gotQuotes[1] != (deliveredQuote{sid: "child-31", text: "第二条结构化引用", from: "assistant"}) {
+		t.Fatalf("应按 quoteId 去重并归一化非 user 来源为 assistant，got=%+v", gotQuotes)
+	}
+	if tt.HasText("首条待消费引用") || tt.HasText("第二条结构化引用") {
+		t.Fatalf("AddChildQuote 返回 true 后不得在本地回退引用条重复渲染，texts=%q", tt.Texts())
+	}
+
+	// 验证宽容器下 TaskStrip 居中且最大宽不超 chatMaxWidth（760）。
+	taskRect, okTask := tt.Find("居中最大宽任务条")
+	if !okTask {
+		t.Fatalf("未找到 TaskStrip 文本，texts=%q", tt.Texts())
+	}
+	if taskRect.W > chatMaxWidth || taskRect.X < 100 {
+		t.Fatalf("宽容器下 TaskStrip 应居中且受 760px 上限约束，rect=%+v", taskRect)
+	}
+
+	// 验证 ⌥⌘N 申请 openPanel:side-chat 手势，⌥⌘W 申请 closePanel:side-chat 手势。
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyN)
+	tt.Frame()
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyW)
+	tt.Frame()
+	sawOpenPanel, sawClosePanel := false, false
+	for _, g := range h.gestures {
+		if g == "openPanel:side-chat" {
+			sawOpenPanel = true
+		}
+		if g == "closePanel:side-chat" {
+			sawClosePanel = true
+		}
+	}
+	if !sawOpenPanel || !sawClosePanel {
+		t.Fatalf("新建/关闭标签快捷键应分别申请 openPanel/closePanel 手势，got=%v", h.gestures)
 	}
 	assertCleanReactive(t, tt)
 }

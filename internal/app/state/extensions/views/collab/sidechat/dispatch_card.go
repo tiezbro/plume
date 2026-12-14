@@ -40,15 +40,16 @@ type dispatchController struct {
 	toolIsError   bool
 	toolResult    string
 
-	detailsSig    *ui.Signal[dispatchDetails]
-	busyDestSig   *ui.Signal[string]
-	reportBackSig *ui.Signal[bool]
-	modelIDSig    *ui.Signal[string]
-	effortSig     *ui.Signal[string]
-	effortOpenSig *ui.Signal[bool]
-	effortAnchor  ui.Element
-	errTextSig    *ui.Signal[string]
-	lastAttempt   *dispatchAttempt
+	detailsSig      *ui.Signal[dispatchDetails]
+	busyDestSig     *ui.Signal[string]
+	reportBackSig   *ui.Signal[bool]
+	modelIDSig      *ui.Signal[string]
+	effortSig       *ui.Signal[string]
+	effortOpenSig   *ui.Signal[bool]
+	effortAnchor    ui.Element
+	errTextSig      *ui.Signal[string]
+	lastAttempt     *dispatchAttempt
+	lastOverlayOpen bool
 }
 
 // BuildDispatch 渲染侧边聊天 dispatch_task 工具调用卡片的原生视图（V10）。
@@ -86,10 +87,24 @@ func BuildDispatch(v pluginsurface.View, deps Deps) {
 	}
 	ui.OnCleanup(func() {
 		ctrl.mounted = false
+		ctrl.syncOverlayState(false)
 		unsub()
 	})
 
 	ctrl.buildRoot()
+}
+
+func (c *dispatchController) setEffortOpen(open bool) {
+	c.effortOpenSig.Set(open)
+	c.syncOverlayState(open)
+}
+
+func (c *dispatchController) syncOverlayState(open bool) {
+	if open == c.lastOverlayOpen {
+		return
+	}
+	c.lastOverlayOpen = open
+	notifyHostOverlayState(c.view, open)
 }
 
 func (c *dispatchController) handleEvent(topic string, payload json.RawMessage) {

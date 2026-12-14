@@ -201,6 +201,15 @@ func (p *browserPlugin) rpcState(
 	curMountSeq := p.mountedPanels[surfaceID].mountSeq
 	p.mu.Unlock()
 
+	var notice string
+	for _, t := range tabsResp.Tabs {
+		if t.ID == activeID && t.IsCrashed {
+			notice = "renderer_crashed"
+			break
+		}
+	}
+	p.syncPanelTitle(ctx, host, resolveActiveTabTitle(tabsResp.Tabs, activeID))
+
 	if approvals == nil {
 		approvals = []pluginapi.WebSurfaceApprovalView{}
 	}
@@ -217,6 +226,7 @@ func (p *browserPlugin) rpcState(
 		Settings:      &settingsCopy,
 		Wall:          wallCopy,
 		InspectActive: inspectActive,
+		Notice:        notice,
 	}, nil
 }
 
@@ -313,8 +323,9 @@ func (p *browserPlugin) rpcNavigate(
 
 	case "back", "forward", "reload":
 		actResp, err := cli.Act(ctx, pluginapi.WebBrowserActRequest{
-			TabID:  strings.TrimSpace(req.ResourceID),
-			Action: req.Op,
+			TabID:         strings.TrimSpace(req.ResourceID),
+			Action:        req.Op,
+			UserInitiated: true,
 		})
 		if err != nil {
 			return pluginapi.WebSurfaceActionResponse{}, err

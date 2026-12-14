@@ -322,7 +322,7 @@ func TestBriefToolWritesIntentSummaryCardStartPaneAndRejectsNonTopLevel(t *testi
 		t.Fatalf("unexpected StartPaneItem publish: pub=%+v doc=%+v", pub, doc)
 	}
 	item := doc.StartPaneItem
-	if item.Kind != "review" || item.Icon != "search" || item.Tone != uischema.ToneInfo ||
+	if item.Kind != "review" || item.Icon != "file-search" || item.Tone != uischema.ToneInfo ||
 		item.TargetPath != IntentRelPath || item.SessionID != "s-top" || item.ActionID != openIntentActionID ||
 		item.Badge != "2 个文件" {
 		t.Fatalf("unexpected StartPaneItem fields: %+v", item)
@@ -943,5 +943,118 @@ func TestBriefToolPublishesCardUpdatedWithMountSeq(t *testing.T) {
 	ev2 := waitCardEvent("card-brief-2", 9)
 	if !ev2.Done || ev2.SessionID != "s-card" || ev2.Implementation != "add guard" || ev2.FileCount != 2 {
 		t.Fatalf("unexpected cached card.updated payload on mount: %+v", ev2)
+	}
+}
+
+func TestReviewMustFixPlanBodyAutoSubmitPreviewSIDAndCallIsolation(t *testing.T) {
+	var writtenMarkdown string
+	srv, manifest := NewServer(pluginapi.Identity{ID: PluginID, Version: "1.0.0"}, &Settings{DefaultEffort: EffortHigh})
+	for _, slot := range manifest.UISlots {
+		if slot.Icon != "file-search" {
+			t.Fatalf("expected file-search icon on slot %s, got %q", slot.ID, slot.Icon)
+		}
+	}
+
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(allReviewCaps...),
+		plugintest.WithSessionID("s-fix"),
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			if strings.EqualFold(req.Action, "scratchDir") {
+				return pluginapi.CapabilityResult{Data: mustMarshalJSON(t, map[string]any{"scratchDir": "scratch/s-fix"})}, nil
+			}
+			return pluginapi.CapabilityResult{Data: mustMarshalJSON(t, map[string]any{
+				"session": map[string]any{
+					"id":                "s-fix",
+					"isTopLevel":        true,
+					"projectName":       "Plume",
+					"approvedPlanTitle": "Refactor Auth",
+					"approvedPlanFile":  "plans/auth.md",
+					"approvedPlanBody":  "Step 1: validate token\nStep 2: rotate keys",
+					"approvedPlanNotes": "Keep zero downtime",
+				},
+			})}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapScratchWrite, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			var in struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(req.Payload, &in)
+			writtenMarkdown = in.Content
+			return pluginapi.CapabilityResult{Data: mustMarshalJSON(t, map[string]any{"path": "scratch/s-fix/review/intent.md"})}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapToolsList, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			return pluginapi.CapabilityResult{Data: mustMarshalJSON(t, map[string]any{
+				"tools": []ToolMetaLite{{Name: "task", Kind: DelegateToolKind}},
+			})}, nil
+		}),
+	)
+
+	// 1. 设置页文档应带当前默认力度徽标，命令列表副标题应带动态档位与中英文关键词。
+	waitForPublishedUI(t, h, "settings badge high", func(_ pluginapi.UIPublishBody, doc uischema.Document) bool {
+		return doc.Slot == uischema.SlotNativeSettings && doc.Badge == "深度"
+	})
+	cmds, err := h.ListCommands()
+	if err != nil || len(cmds.Commands) != 1 || !strings.Contains(cmds.Commands[0].Description, "深度") || !strings.Contains(cmds.Commands[0].Description, "审阅") {
+		t.Fatalf("expected dynamic effort & keywords in command decl, got %+v err=%v", cmds, err)
+	}
+
+	// 2. /review 成功响应 Data 包含 autoSubmit=true；阻塞响应 Data 包含 toastType=error。
+	execResp, err := h.ExecCommand(pluginapi.CommandExecRequest{
+		Command:   reviewCommandName,
+		Prefix:    "/",
+		Args:      "HEAD~1",
+		SessionID: "s-fix",
+	})
+	if err != nil || !execResp.Handled || execResp.Prompt == "" {
+		t.Fatalf("ExecCommand(/review) failed: resp=%+v err=%v", execResp, err)
+	}
+	var execData map[string]any
+	if err := json.Unmarshal(execResp.Data, &execData); err != nil || execData["autoSubmit"] != true {
+		t.Fatalf("expected autoSubmit=true in /review response data, got %s err=%v", string(execResp.Data), err)
+	}
+
+	// 3. review_brief 回填 ApprovedPlanBody 与 Notes 至 intent.md。
+	if _, err := h.CallToolContext(context.Background(), pluginapi.ToolCall{
+		CallID:    "call-ok-1",
+		Tool:      BriefToolName,
+		SessionID: "s-fix",
+		Input:     json.RawMessage(`{"background":"bg","implementation":"impl","files":["auth.go"]}`),
+	}); err != nil {
+		t.Fatalf("CallTool(review_brief) failed: %v", err)
+	}
+	if !strings.Contains(writtenMarkdown, "Step 1: validate token") || !strings.Contains(writtenMarkdown, "Keep zero downtime") {
+		t.Fatalf("expected approved plan body and notes in intent.md, got:\n%s", writtenMarkdown)
+	}
+
+	// 4. 挂载不同 callId（如早期失败卡）时，绝不能用 call-ok-1 的成功简报覆盖它。
+	beforePubs := len(h.PublishedUIs())
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: "card-failed-old",
+		SlotID:    toolCardSlotID,
+		Kind:      pluginapi.UISlotToolCard,
+		SessionID: "s-fix",
+		MountSeq:  1,
+		Context:   json.RawMessage(`{"callId":"call-failed-0"}`),
+	}); err != nil {
+		t.Fatalf("MountUI(card-failed-old) failed: %v", err)
+	}
+	for _, pub := range h.PublishedUIs()[beforePubs:] {
+		if pub.SurfaceID == "card-failed-old" {
+			t.Fatalf("mismatched callId surface must not receive another call's brief: %+v", pub)
+		}
+	}
+
+	// 5. openFilePreview 必须透传 sessionId。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "card-ok-1",
+		Method:    openPreviewActionID,
+		SessionID: "s-fix",
+		Args:      json.RawMessage(`{"gestureToken":"tok-sid-1"}`),
+	}); err != nil {
+		t.Fatalf("CallUIRPC(open_preview) failed: %v", err)
+	}
+	actions := h.HostActions()
+	if len(actions) == 0 || actions[len(actions)-1].Payload["sessionId"] != "s-fix" {
+		t.Fatalf("expected sessionId in HostActionOpenPanel payload, got %+v", actions)
 	}
 }

@@ -20,14 +20,12 @@ import (
 
 	deskweb "plume/internal/app/desktop/bridge/web"
 	"plume/internal/app/shell/pluginui"
-	"plume/internal/app/shell/turnhost"
 	"plume/internal/app/state"
 	viewsusage "plume/internal/app/state/extensions/views/ops/usage"
 	viewsbrowser "plume/internal/app/state/extensions/views/web/browser"
 	viewspreview "plume/internal/app/state/extensions/views/web/preview"
 	"plume/internal/app/state/kit"
-	"plume/internal/core/commands"
-	"plume/internal/core/session"
+	"plume/internal/infra/locales"
 	opsusage "plume/internal/plugin/builtin/ops/usage"
 	webbrowser "plume/internal/plugin/builtin/web/browser"
 	webpreview "plume/internal/plugin/builtin/web/preview"
@@ -152,90 +150,6 @@ func (a *app) ensureWebHostWithDriver(dataDir string, driver deskweb.PageDriver)
 	return svc
 }
 
-// resolveWebSessionCWD 通过线程安全的 SQLite 会话存储解析会话工作目录，避免在同步 link.open 路径中重入 RT.CallUI 导致死锁。
-func (a *app) resolveWebSessionCWD(sessionID string) string {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" || a == nil || a.RT == nil || a.RT.Data == nil || a.RT.Data.Store == nil {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), webReadOnlyTimeout)
-	defer cancel()
-	sess, err := a.RT.Data.Store.Get(ctx, sid)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(sess.CWD)
-}
-
-// isWebSessionReadOnly 遵循 fail-closed 原则判定目标会话是否只读：任意上下文缺失、归档、调度失败或处于 PlanMode 均按只读拦截。
-func (a *app) isWebSessionReadOnly(sessionID string) bool {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" || a == nil || a.RT == nil {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(cmp.Or(a.RT.LifeCtx, context.Background()), webReadOnlyTimeout)
-	defer cancel()
-	if a.RT.Data != nil && a.RT.Data.Store != nil {
-		if sess, err := a.RT.Data.Store.Get(ctx, sid); err == nil && sess.Archived {
-			return true
-		}
-	}
-	readOnly := true
-	ok := a.RT.CallUI(ctx, func() {
-		if a.Views[sid] == nil || turnhost.IsSessionPlanMode(&a.App, sid) || a.isSessionArchivedOnUI(sid) {
-			return
-		}
-		readOnly = false
-	})
-	if !ok {
-		return true
-	}
-	return readOnly
-}
-
-func (a *app) isSessionArchivedOnUI(sessionID string) bool {
-	return slices.ContainsFunc(a.Sessions, func(sum session.Summary) bool { return sum.ID == sessionID && sum.Archived })
-}
-
-func (a *app) sendWebPreviewMessage(ctx context.Context, sessionID, text string) error {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" || a == nil || a.RT == nil || a.turns == nil {
-		return deskweb.ErrSendReadOnly
-	}
-	var sendErr error
-	if !a.RT.CallUI(ctx, func() {
-		v := a.Views[sid]
-		if v == nil || turnhost.IsSessionPlanMode(&a.App, sid) || a.isSessionArchivedOnUI(sid) {
-			sendErr = deskweb.ErrSendReadOnly
-			return
-		}
-		a.turns.SendMessageToViewWithDelivery(v, false, text, nil, nil, commands.DeliveryDefault, false)
-	}) {
-		return uiDispatchErr(ctx)
-	}
-	return sendErr
-}
-
-func (a *app) writeWebClipboardImage(pngBytes []byte) error {
-	if a == nil || len(pngBytes) == 0 {
-		return nil
-	}
-	var writeImg func([]byte) error
-	if a.RT != nil && a.RT.HasDispatch() {
-		ctx, cancel := context.WithTimeout(cmp.Or(a.RT.LifeCtx, context.Background()), clipboardLookupTimeout)
-		defer cancel()
-		if !a.RT.CallUI(ctx, func() { writeImg = a.Host.WriteClipboardImage }) {
-			return uiDispatchErr(ctx)
-		}
-	} else {
-		writeImg = a.Host.WriteClipboardImage
-	}
-	if writeImg == nil {
-		return errors.New("clipboard image writer unavailable")
-	}
-	return writeImg(pngBytes)
-}
-
 // hasEnabledPluginCapability 基于运行时目录快照执行最小权限校验，避免在事件桥接中硬编码具体插件 ID。
 func (a *app) hasEnabledPluginCapability(pluginID string, cap pluginapi.Capability) bool {
 	pid := strings.TrimSpace(pluginID)
@@ -351,7 +265,7 @@ func (a *app) handlePluginHTMLPublishEvent(pluginID, instanceGeneration string, 
 		}
 	}
 	trimmedTopic := strings.TrimSpace(body.Event)
-	if !strings.HasPrefix(trimmedTopic, "web_surface.") || !nativeMatched || !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) {
+	if !strings.HasPrefix(trimmedTopic, "web_surface.") || !a.hasEnabledPluginCapability(pluginID, pluginapi.CapBrowser) {
 		return
 	}
 	if rt := a.pluginRT.Load(); rt != nil {
@@ -359,7 +273,59 @@ func (a *app) handlePluginHTMLPublishEvent(pluginID, instanceGeneration string, 
 			return
 		}
 	}
+	if !nativeMatched && !a.allowUnmountedBrowserControlEvent(pluginID, trimmedTopic, body) {
+		return
+	}
 	a.handleBrowserSurfacePublishEvent(pluginID, body.SurfaceID, trimmedTopic, body.Payload)
+}
+
+func (a *app) hasMountedPluginSurface(pluginID, surfaceID, slotID string) bool {
+	if a == nil || a.pluginUIMgr == nil {
+		return false
+	}
+	wantSurf, wantSlot := strings.TrimSpace(surfaceID), strings.TrimSpace(slotID)
+	for _, surf := range a.pluginUIMgr.ActiveNativeSurfaces(pluginID) {
+		if (wantSurf != "" && surf.SurfaceID == wantSurf) || (wantSlot != "" && surf.SlotID == wantSlot) {
+			return true
+		}
+	}
+	return false
+}
+
+// allowUnmountedBrowserControlEvent 仅在面板尚未挂载且无过期 MountSeq 时放行会话级控制事件
+// （如轮次结束清理 LRU、展开面板、Cmd+K 打开设置或 DevTools），仍严拦旧代际与错 MountSeq 的已挂载事件。
+func (a *app) allowUnmountedBrowserControlEvent(pluginID, topic string, body pluginapi.UIPublishBody) bool {
+	if body.MountSeq > 0 || a.hasMountedPluginSurface(pluginID, body.SurfaceID, body.SlotID) {
+		return false
+	}
+	switch topic {
+	case "web_surface.turn_finished", "web_surface.open_settings", "web_surface.open_devtools":
+		return true
+	case "web_surface.updated":
+		m := webPayloadMap(body.Payload)
+		return webPayloadBool(m, "revealPanel") || webPayloadBool(m, "startNewBlankTab")
+	default:
+		return false
+	}
+}
+
+func webPayloadMap(raw json.RawMessage) map[string]any {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func webPayloadStr(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+func webPayloadBool(m map[string]any, key string) bool {
+	b, _ := m[key].(bool)
+	return b
 }
 
 func (a *app) revokeWebPlugin(pluginID string) {
@@ -394,6 +360,22 @@ func (a *app) syncBrowserSearchRunner() {
 	}
 	if a.RT.Ext.ExtBundle.Fetcher != nil {
 		a.RT.Ext.ExtBundle.Fetcher.SetBrowserRenderer(runner)
+	}
+	if svc == nil {
+		return
+	}
+	if enabled {
+		if svc.ConsumeCleanupIndexError() != nil {
+			a.RT.Dispatch(func() {
+				a.PushToast(ui.Toast{Title: locales.BrowserSettingsChromeCleanupFailed(), Type: "warning"})
+			})
+		}
+		if apply := svc.ReconcileChromeSyncOnStartup(); apply != nil {
+			life := svc.LifeCtx()
+			a.RT.Spawn(func() { _ = apply(life) })
+		}
+	} else if svc.ChromeSyncer().IsPolling() {
+		a.RT.Spawn(func() { svc.ChromeSyncer().Stop() })
 	}
 }
 
@@ -432,9 +414,18 @@ func (a *app) registerWebAndUsageNativeViews(mgr *pluginui.Manager) error {
 	}
 	previewDeps := func(v pluginsurface.View) viewspreview.Deps {
 		return viewspreview.Deps{
-			BuildViewport: func(resID string) { a.buildWebViewport("preview", v, resID) },
-			Focused:       a.hasAnyWindowFocused,
-			Poster:        a.webPreviewPosterBitmap,
+			BuildViewport:    func(resID string) { a.buildWebViewport("preview", v, resID) },
+			WebViewAvailable: mygo.WebViewAvailable,
+			HasLiveHandle: func(snapID string) bool {
+				svc := a.webHost.Load()
+				if svc == nil {
+					return false
+				}
+				h := svc.PreviewHost().LiveHandle(snapID)
+				return h != nil && !h.IsDestroyed()
+			},
+			Focused: a.hasAnyWindowFocused,
+			Poster:  a.webPreviewPosterBitmap,
 			MarkGesture: func(snapID string) {
 				if svc := a.webHost.Load(); svc != nil {
 					svc.PreviewHost().MarkUserGesture(snapID)
@@ -454,8 +445,9 @@ func (a *app) registerWebAndUsageNativeViews(mgr *pluginui.Manager) error {
 		mgr.RegisterNativeView(pluginui.NativeViewKey{PluginID: webbrowser.PluginID, Slot: pluginapi.UISlotPanel, SlotID: webbrowser.PanelSlotID}, func(v pluginsurface.View) {
 			a.syncWebSurfaceMount(v, true)
 			viewsbrowser.BuildPanel(a.wrapWebSurfaceView(v, "browser"), viewsbrowser.Deps{
-				BuildViewport: func(resID string) { a.buildWebViewport("browser", v, resID) },
-				Focused:       a.hasAnyWindowFocused,
+				BuildViewport:    func(resID string) { a.buildWebViewport("browser", v, resID) },
+				WebViewAvailable: mygo.WebViewAvailable,
+				Focused:          a.hasAnyWindowFocused,
 			})
 		}),
 		mgr.RegisterNativeView(

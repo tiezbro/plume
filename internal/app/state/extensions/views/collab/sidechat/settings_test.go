@@ -64,7 +64,7 @@ func TestSettingsLoadModelPickerFollowMainConfirmAndErrorRecovery(t *testing.T) 
 		}
 	}
 
-	var pickerKey string
+	var pickerOpts ModelPickerOptions
 	v := h.makeView(pluginsurface.View{
 		PluginID:  "plume.side-chat",
 		SlotID:    "settings",
@@ -75,18 +75,22 @@ func TestSettingsLoadModelPickerFollowMainConfirmAndErrorRecovery(t *testing.T) 
 	tt := ui.NewTester(func() {
 		theme.Bind(palSig)
 		BuildSettings(v, Deps{
-			ModelPicker: func(key, selected string, choose func(string)) {
-				pickerKey = key
+			ModelPicker: func(opts ModelPickerOptions) {
+				pickerOpts = opts
 				lbl := "跟随主会话"
-				if selected != "" {
-					lbl = selected
+				if opts.Selected != "" {
+					lbl = opts.Selected
 				}
 				action.Button(action.ButtonSpec{
-					Key:     key + "-trigger",
-					Label:   func() string { return "MODEL:" + lbl },
-					Size:    action.SizeMD,
-					Tone:    action.ToneOutline,
-					OnClick: func() { choose("gpt-5") },
+					Key:   opts.Key + "-trigger",
+					Label: func() string { return "MODEL:" + lbl },
+					Size:  action.SizeMD,
+					Tone:  action.ToneOutline,
+					OnClick: func() {
+						if opts.OnSelect != nil {
+							opts.OnSelect("gpt-5")
+						}
+					},
 				})
 			},
 		})
@@ -96,8 +100,8 @@ func TestSettingsLoadModelPickerFollowMainConfirmAndErrorRecovery(t *testing.T) 
 	tt.Frame()
 
 	// 1. 挂载期调用 sidechat.get_settings 加载并回显初始模型。
-	if pickerKey == "" || !tt.HasText("MODEL:claude-sonnet") {
-		t.Fatalf("应加载并回显默认模型 claude-sonnet，key=%q texts=%q", pickerKey, tt.Texts())
+	if pickerOpts.Key == "" || pickerOpts.Width != 168 || pickerOpts.OpenNow == nil || !tt.HasText("MODEL:claude-sonnet") {
+		t.Fatalf("应加载并回显默认模型 claude-sonnet 且传递 Width=168/OpenNow，opts=%+v texts=%q", pickerOpts, tt.Texts())
 	}
 
 	// 2. 通过 deps.ModelPicker 切换模型 -> 调用 sidechat.set_default_model 并提示已保存。
@@ -205,6 +209,89 @@ func TestSettingsInitialLoadFailureAndRetry(t *testing.T) {
 	tt.Frame()
 	if loads != 2 || !tt.HasText("o3-mini") || tt.HasText("backend starting") {
 		t.Fatalf("重载成功后应显示 o3-mini 并清除错误，loads=%d texts=%q", loads, tt.Texts())
+	}
+	assertCleanReactive(t, tt)
+}
+
+func TestSettingsFollowMainOffWithNoCustomModelBouncesAndOpensPicker(t *testing.T) {
+	palSig := ui.NewSignal(testLightPalette())
+	h := newMockViewHarness()
+	storedModel := ""
+	setModelCalls := 0
+	h.callHandler = func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+		var req map[string]any
+		_ = decodeJSON(args, &req)
+		switch method {
+		case rpcGetSettings:
+			done(marshalJSON(map[string]any{"defaultModelId": storedModel, "confirmCloseTab": true}), nil)
+		case rpcSetDefaultModel:
+			setModelCalls++
+			if m, ok := req["defaultModelId"].(string); ok {
+				storedModel = m
+			}
+			done(marshalJSON(map[string]any{"ok": true, "defaultModelId": storedModel, "confirmCloseTab": true}), nil)
+		default:
+			done(json.RawMessage(`{"ok":true}`), nil)
+		}
+	}
+
+	var capturedOpts ModelPickerOptions
+	v := h.makeView(pluginsurface.View{SurfaceID: "settings-bounce"})
+	tt := ui.NewTester(func() {
+		theme.Bind(palSig)
+		BuildSettings(v, Deps{
+			ModelPicker: func(opts ModelPickerOptions) {
+				capturedOpts = opts
+				lbl := "跟随主会话"
+				if opts.Selected != "" {
+					lbl = opts.Selected
+				}
+				action.Button(action.ButtonSpec{
+					Key:   opts.Key + "-pick",
+					Label: func() string { return "PICK:" + lbl },
+					Size:  action.SizeMD,
+					Tone:  action.ToneOutline,
+					OnClick: func() {
+						if opts.OnSelect != nil {
+							opts.OnSelect("claude-opus")
+						}
+					},
+				})
+			},
+		})
+	}, 520, 480)
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	tt.Frame()
+
+	if capturedOpts.OpenNow == nil || capturedOpts.OpenNow.Peek() != 0 {
+		t.Fatalf("初始 OpenNow 应为 0，got=%v", capturedOpts.OpenNow)
+	}
+	// 无自定义模型时尝试关掉「跟随主会话模型」：立即回弹保持开启态、不发空保存 RPC、并递增 OpenNow 弹出模型选择器。
+	if err := tt.Click("跟随主会话模型"); err != nil {
+		t.Fatalf("点击跟随主会话开关失败: %v", err)
+	}
+	tt.Frame()
+	if setModelCalls != 0 {
+		t.Fatalf("无自定义模型时关闭跟随开关不应写入空模型 RPC，got=%d", setModelCalls)
+	}
+	if capturedOpts.OpenNow.Peek() != 1 {
+		t.Fatalf("关闭跟随开关后应递增 OpenNow 触发展开模型选择器，got=%d", capturedOpts.OpenNow.Peek())
+	}
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, "跟随主会话模型"); !ok || !sw.Checked {
+		t.Fatalf("未选定自定义模型前开关必须保持开启态，ok=%v checked=%v", ok, sw.Checked)
+	}
+
+	// 随后用户真正选定模型 claude-opus：持久化并切换开关至关闭态。
+	if err := tt.Click("PICK:跟随主会话"); err != nil {
+		t.Fatalf("在模型选择器中选定模型失败: %v", err)
+	}
+	tt.Frame()
+	if setModelCalls != 1 || storedModel != "claude-opus" {
+		t.Fatalf("选定模型后应保存 claude-opus，calls=%d stored=%q", setModelCalls, storedModel)
+	}
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, "跟随主会话模型"); !ok || sw.Checked {
+		t.Fatalf("选定自定义模型后跟随开关应切为关闭态，ok=%v checked=%v", ok, sw.Checked)
 	}
 	assertCleanReactive(t, tt)
 }

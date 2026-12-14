@@ -343,3 +343,86 @@ func TestExternalIdentityServerHandshakeAndSettingsAction(t *testing.T) {
 		t.Fatalf("期望触发 HostActionOpenPanel(scheduled)，actions=%+v", h.HostActions())
 	}
 }
+
+func TestScheduledHostSessionStatusesFocusInvokeAndCompactAlertDoc(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 6, 10, 10, 0, 0, 0, loc)
+	tWait := pluginapi.ScheduledTask{
+		ID: "t-wait", Name: "等待审批任务", Prompt: "p", Enabled: true,
+		Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00",
+		LastRunAt: now.Add(-5 * time.Minute).UnixMilli(), LastSessionID: "sess-over-200-wait",
+		LastStatus: pluginapi.ScheduledTaskStatusRunning,
+	}
+	tDone := pluginapi.ScheduledTask{
+		ID: "t-done", Name: "超200已完成", Prompt: "p", Enabled: true,
+		Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "08:00",
+		LastRunAt: now.Add(-2 * time.Hour).UnixMilli(), LastSessionID: "sess-over-200-done",
+		LastStatus: pluginapi.ScheduledTaskStatusFailed, LastError: "err", UnseenFailure: true,
+	}
+	backend := newFakeWakeupsBackend(now, tWait, tDone)
+	backend.sessionStatuses = map[string]pluginapi.ScheduledTaskSessionStatus{
+		"sess-over-200-wait": {Exists: true, Running: true, WaitingApproval: true},
+		"sess-over-200-done": {Exists: true, Running: false, WaitingApproval: false},
+	}
+	// 故意不向 Sessions().List() 注册任何会话，模拟超出 200 条分页窗口的场景。
+	h := newTestHarness(t, now, backend)
+
+	// 1. scheduled.list 优先采用宿主精确投影，还原 waiting_approval 与超 200 条存在态。
+	listResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{SurfaceID: RailPageID, Method: rpcMethodList})
+	if err != nil {
+		t.Fatalf("scheduled.list 失败: %v", err)
+	}
+	var listData listRPCResponse
+	if err := json.Unmarshal(listResp.Result, &listData); err != nil {
+		t.Fatalf("解码 scheduled.list 失败: %v", err)
+	}
+	waitSnap := listData.SessionStatus["sess-over-200-wait"]
+	if !waitSnap.Exists || waitSnap.Status != "waiting_approval" {
+		t.Fatalf("等待审批态应由宿主投影直接映射为 waiting_approval，got=%+v", waitSnap)
+	}
+	doneSnap := listData.SessionStatus["sess-over-200-done"]
+	if !doneSnap.Exists || doneSnap.Status != "" {
+		t.Fatalf("超 200 分页非运行会话应由宿主投影确认 Exists=true 且状态为空，got=%+v", doneSnap)
+	}
+
+	// 2. 挂载独立页后通过 slot.invoke(actionId="focus") 透传 focusTaskId 到 scheduled.changed 载荷。
+	const surfID = "page:plume.scheduled:focus-test"
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: surfID, SlotID: RailPageID, Kind: pluginapi.UISlotPage, MountSeq: 1,
+	}); err != nil {
+		t.Fatalf("MountUI page 失败: %v", err)
+	}
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: RailPageID,
+		Method:    rpcMethodSlotInvoke,
+		Args:      json.RawMessage(`{"actionId":"focus","payload":{"focusTaskId":"t-done"}}`),
+	}); err != nil {
+		t.Fatalf("slot.invoke focus 失败: %v", err)
+	}
+	var foundFocus bool
+	for _, pub := range h.PublishedUIs() {
+		if pub.Event != eventScheduledChanged || pub.SurfaceID != surfID {
+			continue
+		}
+		var payload struct {
+			FocusTaskID string `json:"focusTaskId"`
+		}
+		if json.Unmarshal(pub.Payload, &payload) == nil && payload.FocusTaskID == "t-done" {
+			foundFocus = true
+		}
+	}
+	if !foundFocus {
+		t.Fatalf("slot.invoke focus 应向已挂载独立页广播带 focusTaskId=t-done 的 scheduled.changed")
+	}
+
+	// 3. 失败提醒条为紧凑单行结构：无大标题、时钟图标、Wrap=false。
+	if err := h.MountUI(pluginapi.UIMountRequest{
+		SurfaceID: AlertSlotID, SlotID: AlertSlotID, Kind: pluginapi.UISlotComposerAbove,
+	}); err != nil {
+		t.Fatalf("MountUI composer_above 失败: %v", err)
+	}
+	alertDoc, ok := latestDocBySlot(t, h, uischema.SlotComposerAbove)
+	if !ok || alertDoc.Disabled || alertDoc.Title != "" || alertDoc.Icon != "clock" || len(alertDoc.Nodes) != 1 || alertDoc.Nodes[0].Wrap {
+		t.Fatalf("失败提醒条应为紧凑单行结构(Title=\"\", Icon=\"clock\", Wrap=false)，got=%+v", alertDoc)
+	}
+}

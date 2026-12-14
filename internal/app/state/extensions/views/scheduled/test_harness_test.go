@@ -97,9 +97,13 @@ func (b *fakeScheduledBridge) subscribe(fn func(topic string, payload json.RawMe
 }
 
 func (b *fakeScheduledBridge) emitChanged() {
+	b.emitChangedPayload(json.RawMessage(`{}`))
+}
+
+func (b *fakeScheduledBridge) emitChangedPayload(payload json.RawMessage) {
 	for _, fn := range b.subscribers {
 		if fn != nil {
-			fn(topicScheduledChanged, json.RawMessage(`{}`))
+			fn(topicScheduledChanged, payload)
 		}
 	}
 }

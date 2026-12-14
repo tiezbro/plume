@@ -331,7 +331,7 @@ func (st *settingsState) buildScopePopover(sm settingsTextSet) {
 					"",
 					icons.Folder,
 					st.scopeMode == settingsSourceWorkspace,
-					func() { choose(settingsSourceWorkspace, "") },
+					func() { choose(settingsSourceWorkspace, st.activeCWD) },
 				)
 			}
 		},

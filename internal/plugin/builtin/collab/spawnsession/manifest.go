@@ -35,6 +35,13 @@ const (
 	// SettingsSlotID 是常规设置项（UISlotNativeSettings）的槽位与文档标识。
 	SettingsSlotID = "settings"
 
+	// CmdViewLinked 是 Cmd+K 跳转到最高优先级关联会话的命令标识。
+	CmdViewLinked = "spawnsession-view-linked"
+	// CmdOpenSession 是按参数打开指定关联会话的命令标识。
+	CmdOpenSession = "spawnsession-open"
+	// CmdOpenPrefix 是 Cmd+K 动态活跃子会话快捷打开命令槽位前缀（spawnsession-open-1..8）。
+	CmdOpenPrefix = "spawnsession-open-"
+
 	// SpawnedPromptSectionID 是注入派生会话的静态协作引导段 ID，参与首轮前缀冻结以保住缓存。
 	SpawnedPromptSectionID = "plugin:plume.spawn-session:child"
 	// OriginPromptSectionID 是注入源会话的静态协作引导段 ID，不写入易变运行态以保住缓存。
@@ -71,6 +78,7 @@ const (
 	maxOpaqueSurfaceLen   = 128
 	maxPersistedProposals = 120
 	maxPersistedLinks     = 200
+	maxDynamicCmdChildren = 8
 	cardEventUpdated      = "card.updated"
 	composerEventUpdated  = "composer.updated"
 
@@ -340,6 +348,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				InputSchema:  archiveSessionSchema,
 			},
 		},
+		Commands: buildBaseCommandDecls(pluginapi.LocaleZhHans),
 		Interceptors: []pluginapi.InterceptorDecl{
 			{
 				Hook:  pluginapi.InterceptModelContext,

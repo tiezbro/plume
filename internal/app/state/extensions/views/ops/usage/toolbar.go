@@ -47,6 +47,7 @@ func buildToolbar(st *usageViewState, c *ui.Context) {
 				st.lastRangeIdx = idx
 				st.hoveredBucketSig.Set(-1)
 				if idx != rangeIdxCustom {
+					st.cancelCustomDateDebounce()
 					st.datePickerOpenSig.Set(false)
 				}
 				st.loadReport()
@@ -134,16 +135,15 @@ func buildToolbar(st *usageViewState, c *ui.Context) {
 			})
 
 			overlay.Dropdown(overlay.DropdownSpec{
-				Key:          "usage-provider-dropdown",
-				Open:         st.providerMenuOpenSig.Get,
-				Anchor:       provBtn,
-				Placement:    overlay.PlacementBottom,
-				Align:        overlay.AlignStart,
-				Width:        overlay.PopoverWidthDefault,
-				MaxHeight:    280,
-				Surface:      overlay.SurfaceMenu,
-				ClosePolicy:  overlay.CloseOnSelect,
-				HandleEscape: true,
+				Key:         "usage-provider-dropdown",
+				Open:        st.providerMenuOpenSig.Get,
+				Anchor:      provBtn,
+				Placement:   overlay.PlacementBottom,
+				Align:       overlay.AlignStart,
+				Width:       overlay.PopoverWidthDefault,
+				MaxHeight:   280,
+				Surface:     overlay.SurfaceMenu,
+				ClosePolicy: overlay.CloseOnSelect,
 				OnClose: func() {
 					st.providerMenuOpenSig.Set(false)
 				},
@@ -210,7 +210,7 @@ func buildToolbar(st *usageViewState, c *ui.Context) {
 				},
 				OnChange: func() {
 					st.hoveredBucketSig.Set(-1)
-					st.loadReport()
+					st.scheduleCustomDateChange()
 				},
 			})
 		})

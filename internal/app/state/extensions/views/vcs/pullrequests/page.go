@@ -44,8 +44,10 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 	ws.pageMountSeq++
 	pageMountSeq := ws.pageMountSeq
 	ws.applyResult = deps.ApplyResult
+	ws.handoffToAgent = deps.HandoffToAgent
 	ws.editorTheme = deps.EditorTheme
 	ws.pageCall = v.Call
+	stopPeriodic := ws.registerPeriodicSource(c, v.Shown, v.Call, isDisposed)
 
 	var unsub func()
 	if v.Subscribe != nil {
@@ -58,12 +60,14 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 	}
 	ui.OnCleanup(func() {
 		disposed = true
+		stopPeriodic()
 		if unsub != nil {
 			unsub()
 		}
 		if ws.pageMountSeq == pageMountSeq {
 			ws.pageCall = nil
 			ws.applyResult = nil
+			ws.handoffToAgent = nil
 			ws.editorTheme = nil
 		}
 		releasePRWorkspace(ws)
@@ -107,10 +111,20 @@ func BuildPage(v pluginsurface.View, deps Deps) {
 			if disposed || !shown || prev {
 				return
 			}
-			now := prWSWallNow(c)
-			if !ws.listLoading && (ws.lastFetchedAt.IsZero() || now.Sub(ws.lastFetchedAt) >= prStaleRefreshWindow) {
-				ws.loadList(false, now, v.Call, isDisposed)
+			ws.maybeStaleOrOfflineRefresh(c, v.Call, isDisposed)
+		})
+	}
+	if deps.WindowFocused != nil {
+		firstFocus := true
+		ui.Watch(deps.WindowFocused, func(focused, prev bool) {
+			if firstFocus {
+				firstFocus = false
+				return
 			}
+			if disposed || !focused || prev || (v.Shown != nil && !v.Shown.Peek()) {
+				return
+			}
+			ws.maybeStaleOrOfflineRefresh(c, v.Call, isDisposed)
 		})
 	}
 
@@ -261,6 +275,10 @@ func (ws *prWorkspaceState) handleSubscribeEvent(
 		ws.lastFetchedAt = time.Time{}
 		ws.loadAccounts(callFn, disposed)
 		ws.loadList(true, now, callFn, disposed)
+	case "host.window_focused":
+		if !ws.listLoading && ws.hasAccounts() && (ws.lastNetworkErr || ws.lastFetchedAt.IsZero() || now.Sub(ws.lastFetchedAt) >= prStaleRefreshWindow) {
+			ws.loadList(true, now, callFn, disposed)
+		}
 	}
 }
 
@@ -405,7 +423,7 @@ func (ws *prWorkspaceState) handoffPRToAgent(
 		if resp.OK && strings.TrimSpace(resp.Message) == "" {
 			resp.Message = prWSLocNow().PrDraftFilledToast()
 		}
-		ws.applyActionResponse(resp)
+		ws.dispatchAgentHandoff(itemID, actionID, resp, callFn, disposed)
 	})
 }
 

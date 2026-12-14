@@ -144,6 +144,17 @@ func textsForLocale(locale string) reviewTexts {
 	}
 }
 
+func effortLabelForLocale(txt reviewTexts, eff Effort) string {
+	switch NormalizeEffort(string(eff)) {
+	case EffortLow:
+		return txt.effortLow
+	case EffortHigh:
+		return txt.effortHigh
+	default:
+		return txt.effortMedium
+	}
+}
+
 func effortDescForLocale(txt reviewTexts, eff Effort) string {
 	switch NormalizeEffort(string(eff)) {
 	case EffortLow:
@@ -259,7 +270,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Name:        reviewCommandName,
 				Prefix:      "/",
 				Title:       "代码审阅",
-				Description: "审阅本地改动、PR、分支或指定文件",
+				Description: "/review · 标准 — 审阅本地改动、PR、分支或指定文件（审阅/审查/评审/pr/diff/audit）",
 				Usage:       reviewCommandUsage,
 			},
 		},
@@ -272,7 +283,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Kind:  pluginapi.UISlotToolCard,
 				ID:    toolCardSlotID,
 				Title: "审阅简报",
-				Icon:  "search",
+				Icon:  "file-search",
 				Tools: []string{BriefToolName},
 				Order: pluginPriority,
 			},
@@ -280,28 +291,33 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Kind:  pluginapi.UISlotNativeSettings,
 				ID:    settingsDocID,
 				Title: "代码审阅",
-				Icon:  "search",
+				Icon:  "file-search",
 				Order: pluginPriority,
 			},
 			{
 				Kind:  pluginapi.UISlotStartPaneItem,
 				ID:    startPaneSlotID,
 				Title: "审阅简报",
-				Icon:  "search",
+				Icon:  "file-search",
 				Order: pluginPriority,
 			},
 		},
 	}
 }
 
-func buildCommandDecls(locale string) []pluginapi.CommandDecl {
+func buildCommandDecls(locale string, effort Effort) []pluginapi.CommandDecl {
 	txt := textsForLocale(locale)
+	effLabel := effortLabelForLocale(txt, effort)
+	desc := fmt.Sprintf("/review · %s — %s（审阅/审查/评审/pr/diff/audit）", effLabel, txt.slashDesc)
+	if txt.english {
+		desc = fmt.Sprintf("/review · %s — %s (review/pr/diff/audit/审阅/审查/评审)", effLabel, txt.slashDesc)
+	}
 	return []pluginapi.CommandDecl{
 		{
 			Name:        reviewCommandName,
 			Prefix:      "/",
 			Title:       txt.pluginName,
-			Description: txt.slashDesc,
+			Description: desc,
 			Usage:       reviewCommandUsage,
 		},
 	}
@@ -316,6 +332,8 @@ func buildSettingsDocument(locale string, cfg Settings) uischema.Document {
 		Slot:          uischema.SlotNativeSettings,
 		ID:            settingsDocID,
 		Title:         txt.pluginName,
+		Badge:         effortLabelForLocale(txt, eff),
+		Icon:          "file-search",
 		Priority:      pluginPriority,
 		Nodes: []uischema.Node{
 			{
@@ -397,7 +415,7 @@ func buildStartPaneItem(locale, sessionID string, det BriefDetails) uischema.Sta
 		Title:      txt.briefTitle,
 		Subtitle:   sanitizeSingleLine(subtitleSource, startPaneSubMaxRunes),
 		Badge:      badge,
-		Icon:       "search",
+		Icon:       "file-search",
 		Tone:       uischema.ToneInfo,
 		TargetPath: IntentRelPath,
 		SessionID:  strings.TrimSpace(sessionID),

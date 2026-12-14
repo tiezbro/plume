@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"plume/internal/infra/locales"
-	"plume/internal/ui/atoms/action"
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/pluginsurface"
@@ -40,6 +39,7 @@ type offerViewState struct {
 // frostedOfferCardSpec 描述 V06 与 V08 回退态共用的磨砂可折叠 OfferCard 渲染输入。
 type frostedOfferCardSpec struct {
 	key               string
+	sessionID         string
 	hostManagedMotion bool
 	extraCount        func() int
 	titleFn           func() string
@@ -52,7 +52,7 @@ type frostedOfferCardSpec struct {
 	expiryMemo        *ui.Memo[string]
 	disabledFn        func() bool
 	reducedFn         func() bool
-	modelPicker       func(key, selected string, choose func(string))
+	deps              Deps
 	onModelChoose     func(string)
 	onDecision        func(method string)
 }
@@ -169,8 +169,8 @@ func BuildOffer(v pluginsurface.View, deps Deps) {
 		if method == rpcOfferAccept {
 			wt := cur.UseWorktree
 			meta.UseWorktree = &wt
-			meta.Model = strings.TrimSpace(st.modelSig.Peek())
-			meta.ThinkingEffort = normalizeEffort(st.effortSig.Peek())
+			meta.Model = strPtr(strings.TrimSpace(st.modelSig.Peek()))
+			meta.ThinkingEffort = strPtr(normalizeEffort(st.effortSig.Peek()))
 		}
 
 		v.Call(method, marshalArgs(meta), func(_ json.RawMessage, err error) {
@@ -196,6 +196,7 @@ func BuildOffer(v pluginsurface.View, deps Deps) {
 	renderCard := func() {
 		renderFrostedOfferCard(r, frostedOfferCardSpec{
 			key:               barKey,
+			sessionID:         firstNonEmpty(initOffer.SessionID, v.SessionID),
 			hostManagedMotion: v.HostManagedMotion,
 			extraCount:        v.ExtraCount,
 			titleFn:           func() string { return strings.TrimSpace(st.offerSig.Get().Title) },
@@ -208,13 +209,17 @@ func BuildOffer(v pluginsurface.View, deps Deps) {
 			expiryMemo:        expiryMemo,
 			disabledFn:        controlsDisabled,
 			reducedFn:         reducedFn,
-			modelPicker:       deps.ModelPicker,
+			deps:              deps,
 			onModelChoose: func(chosen string) {
 				if st.disposed || st.busySig.Peek() || st.settledSig.Peek() || st.expiredSig.Peek() {
 					return
 				}
+				next := strings.TrimSpace(chosen)
 				st.modelDirty = true
-				st.modelSig.Set(strings.TrimSpace(chosen))
+				st.modelSig.Set(next)
+				if clamped, changed := clampEffortForModel(st.effortSig.Peek(), deps.ResolveThinking, firstNonEmpty(st.offerSig.Peek().SessionID, v.SessionID), next); changed {
+					st.effortSig.Set(clamped)
+				}
 			},
 			onDecision: submitDecision,
 		})
@@ -316,7 +321,7 @@ func renderFrostedOfferCard(r ui.Reader[theme.Palette], spec frostedOfferCardSpe
 					ui.Box().Style(
 						s.Width(26), s.Height(26), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 					).Children(func() {
-						action.DropdownChevron(spec.key+"-chev", func() bool { return !spec.collapsedSig.Get() }, 15, faintCol)
+						buildOfferChevron(r, spec.key+"-chev", func() bool { return !spec.collapsedSig.Get() }, spec.reducedFn)
 					})
 				})
 			},
@@ -360,16 +365,16 @@ func renderFrostedOfferCard(r ui.Reader[theme.Palette], spec frostedOfferCardSpe
 					onClick:  func() { spec.onDecision(rpcOfferDecline) },
 				})
 				ui.Row().Style(s.Margin(0, 0, 0, theme.Space6), s.MinWidth(0), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
-					if spec.modelPicker != nil && spec.modelSig != nil {
+					if spec.deps.ModelPicker != nil && spec.modelSig != nil {
 						ui.DynamicOn(spec.modelSig.Get, func(sel string) {
-							spec.modelPicker(spec.key+"-model", sel, func(chosen string) {
+							buildSpawnModelPicker(spec.deps, spec.key+"-model", spec.sessionID, sel, spec.disabledFn, true, spec.effortOpen, func(chosen string) {
 								if spec.onModelChoose != nil {
 									spec.onModelChoose(chosen)
 								}
 							})
 						})
 					}
-					buildEffortSelector(r, spec.key, spec.effortSig, spec.effortOpen, spec.disabledFn, true, nil)
+					buildEffortSelector(r, spec.key, spec.sessionID, spec.modelSig, spec.effortSig, spec.effortOpen, spec.disabledFn, true, spec.deps.ResolveThinking, nil)
 					buildSpawnActionBtn(r, spawnBtnSpec{
 						key:      spec.key + "-open",
 						label:    textOfferOpenNew,

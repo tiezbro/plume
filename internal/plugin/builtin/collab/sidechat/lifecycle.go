@@ -123,6 +123,13 @@ func (s *sideChatService) onSessionDeleted(ctx context.Context, host *pluginsdk.
 	}
 	s.changes.forgetSession(sessionID)
 	delete(s.pendingClose, sessionID)
+	delete(s.pendingQuotes, sessionID)
+	delete(s.spawnedBySide, sessionID)
+	delete(s.parentCancelNotes, sessionID)
+	if lastSurf, ok := s.sideSurfaceBySide[sessionID]; ok {
+		delete(s.sideSurfaceBySide, sessionID)
+		delete(s.bgSyncedMeta, lastSurf)
+	}
 	for k, rec := range s.dispatches {
 		if rec.ParentID == sessionID || rec.ChildID == sessionID {
 			delete(s.dispatches, k)
@@ -159,12 +166,24 @@ func (s *sideChatService) onSessionDeleted(ctx context.Context, host *pluginsdk.
 	return nil
 }
 
+func dispatchTargetSessionID(rec dispatchRecord) string {
+	switch strings.ToLower(strings.TrimSpace(rec.Destination)) {
+	case "here":
+		return firstNonEmpty(rec.TargetSessionID, rec.ChildID)
+	case "new", "existing":
+		return strings.TrimSpace(rec.TargetSessionID)
+	default:
+		return firstNonEmpty(rec.TargetSessionID, rec.ParentID)
+	}
+}
+
 func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Host, ev pluginapi.HookEvent) error {
 	sid := strings.TrimSpace(ev.SessionID)
 	s.mu.Lock()
 	tab, isBoundSide := s.bindings.tabForSide(sid)
 	s.mu.Unlock()
 
+	affectedParents := make(map[string]bool)
 	if isBoundSide {
 		if meta, err := fetchSessionMeta(ctx, host, sid); err == nil && strings.TrimSpace(meta.Title) != "" {
 			s.mu.Lock()
@@ -182,12 +201,11 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 		}
 		s.mu.Unlock()
 
-		_ = s.publishPanelsForParent(ctx, host, tab.ParentID)
-		_ = s.publishStartPaneForParent(ctx, host, tab.ParentID)
-		return nil
+		affectedParents[tab.ParentID] = true
 	}
 
-	// 父会话回合结束时，将本插件登记的直排/交办任务收敛到对应终态并同步写回宿主 TaskLedger。
+	// 按目标会话精确收敛 dispatch 终态（兼容主会话、"here" 侧聊子会话与 "new"/"existing" 派生会话），
+	// 不对 boundSide 早退，亦不再按 rec.ParentID 批量误杀其他去向任务。
 	nextStatus := "done"
 	nextLedgerState := pluginapi.CollabTaskStateDone
 	stopReason := "completed"
@@ -202,13 +220,16 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 		stopReason = "parent_turn_cancelled"
 	}
 
-	// 先在无锁状态下探测父队列现状，用于判断 queued 直排项是否已被推泵进入运行或随取消被清空。
 	s.mu.Lock()
 	hasQueued := false
+	knownOtherTargetTasks := make(map[string]bool)
 	for _, rec := range s.dispatches {
-		if rec.ParentID == sid && rec.Status == "queued" {
+		tgt := dispatchTargetSessionID(rec)
+		if tgt == sid && rec.ParentID == sid && rec.Status == "queued" {
 			hasQueued = true
-			break
+		}
+		if rec.ParentID == sid && tgt != "" && tgt != sid && strings.TrimSpace(rec.TaskID) != "" {
+			knownOtherTargetTasks[strings.TrimSpace(rec.TaskID)] = true
 		}
 	}
 	s.mu.Unlock()
@@ -234,6 +255,7 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 
 	type ledgerSyncItem struct {
 		taskID     string
+		parentID   string
 		childID    string
 		state      pluginapi.CollabTaskState
 		stopReason string
@@ -244,7 +266,7 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 
 	s.mu.Lock()
 	for k, rec := range s.dispatches {
-		if rec.ParentID != sid {
+		if dispatchTargetSessionID(rec) != sid {
 			continue
 		}
 		switch rec.Status {
@@ -252,12 +274,16 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 			rec.Status = nextStatus
 			s.dispatches[k] = rec
 			updatedRecs = append(updatedRecs, rec)
+			if rec.ParentID != "" {
+				affectedParents[rec.ParentID] = true
+			}
 			if (rec.LedgerRegistered || rec.Mode == "direct") && strings.TrimSpace(rec.TaskID) != "" {
 				tid := strings.TrimSpace(rec.TaskID)
 				if !syncedTaskIDs[tid] {
 					syncedTaskIDs[tid] = true
 					syncItems = append(syncItems, ledgerSyncItem{
 						taskID:     tid,
+						parentID:   firstNonEmpty(rec.ParentID, sid),
 						childID:    rec.ChildID,
 						state:      nextLedgerState,
 						stopReason: stopReason,
@@ -265,7 +291,7 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 				}
 			}
 		case "queued":
-			if !queueListed {
+			if rec.ParentID != sid || !queueListed {
 				continue
 			}
 			qid := firstNonEmpty(rec.QueueItemID, rec.TaskID)
@@ -283,12 +309,16 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 			}
 			s.dispatches[k] = rec
 			updatedRecs = append(updatedRecs, rec)
+			if rec.ParentID != "" {
+				affectedParents[rec.ParentID] = true
+			}
 			if (rec.LedgerRegistered || rec.Mode == "direct") && strings.TrimSpace(rec.TaskID) != "" {
 				tid := strings.TrimSpace(rec.TaskID)
 				if !syncedTaskIDs[tid] {
 					syncedTaskIDs[tid] = true
 					syncItems = append(syncItems, ledgerSyncItem{
 						taskID:     tid,
+						parentID:   firstNonEmpty(rec.ParentID, sid),
 						childID:    rec.ChildID,
 						state:      targetState,
 						stopReason: targetReason,
@@ -299,8 +329,8 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 	}
 	s.mu.Unlock()
 
-	// 兜底覆盖进程重启后内存中已无记录、但宿主 TaskLedger 中仍处于 running 的本插件直排任务（严禁越权更新他插件任务）。
-	if host != nil {
+	// 兜底覆盖进程重启后内存中已无记录、但宿主 TaskLedger 中仍处于 running 的本插件主会话派单任务（严禁越权或误杀其他去向任务）。
+	if host != nil && !isBoundSide {
 		owner := s.ownerID()
 		if listResp, err := host.Subsessions().ListTasks(ctx, pluginapi.SubsessionListTasksRequest{
 			ParentSessionID: sid,
@@ -316,22 +346,26 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 					continue
 				}
 				tid := strings.TrimSpace(task.ID)
-				if tid == "" || syncedTaskIDs[tid] {
+				if tid == "" || syncedTaskIDs[tid] || knownOtherTargetTasks[tid] {
 					continue
 				}
 				syncedTaskIDs[tid] = true
 				syncItems = append(syncItems, ledgerSyncItem{
 					taskID:     tid,
+					parentID:   sid,
 					childID:    task.ChildSessionID,
 					state:      nextLedgerState,
 					stopReason: stopReason,
 				})
 			}
 		}
+	}
+
+	if host != nil {
 		for _, item := range syncItems {
 			_, _ = host.Subsessions().UpdateTask(ctx, pluginapi.SubsessionUpdateTaskRequest{
 				TaskID:          item.taskID,
-				ParentSessionID: sid,
+				ParentSessionID: item.parentID,
 				ChildSessionID:  item.childID,
 				State:           item.state,
 				StopReason:      item.stopReason,
@@ -339,11 +373,21 @@ func (s *sideChatService) onTurnFinished(ctx context.Context, host *pluginsdk.Ho
 		}
 	}
 
-	if len(updatedRecs) > 0 {
-		_ = s.publishPanelsForParent(ctx, host, sid)
-		for _, rec := range updatedRecs {
-			s.refreshMountedCardsForDispatch(ctx, host, rec)
+	parentIDs := make([]string, 0, len(affectedParents))
+	for pid := range affectedParents {
+		if pid != "" {
+			parentIDs = append(parentIDs, pid)
 		}
+	}
+	slices.Sort(parentIDs)
+	for _, pid := range parentIDs {
+		_ = s.publishPanelsForParent(ctx, host, pid)
+		if isBoundSide && pid == tab.ParentID {
+			_ = s.publishStartPaneForParent(ctx, host, pid)
+		}
+	}
+	for _, rec := range updatedRecs {
+		s.refreshMountedCardsForDispatch(ctx, host, rec)
 	}
 	return nil
 }

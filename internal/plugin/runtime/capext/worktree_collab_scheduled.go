@@ -32,7 +32,7 @@ type ScheduledTurnHost interface {
 	OnTasksChanged()
 }
 
-// ScheduledSchedulerOptions 配置 ScheduledTaskScheduler 的时钟、扫描周期、启动补跑延迟与测试钩子。
+// ScheduledSchedulerOptions 配置 ScheduledTaskScheduler 的时钟、扫描周期、启动补跑延迟、新建环境捕获与实时会话态探测。
 type ScheduledSchedulerOptions struct {
 	Clock               func() time.Time
 	TickInterval        time.Duration
@@ -40,15 +40,16 @@ type ScheduledSchedulerOptions struct {
 	AfterFunc           func(d time.Duration, fn func()) ScheduledTimerStopper
 	TickCh              <-chan time.Time
 	OnCheckDone         func(int)
+	CaptureNewTaskEnv   func() (projectID, cwd, agentID string)
+	InspectTaskSessions func(ctx context.Context, sessionIDs []string) map[string]pluginapi.ScheduledTaskSessionStatus
 }
 
 // ScheduledTasksStorePath 返回持久化定时任务文件的规范路径（<dataDir>/plugins/plume.scheduled/tasks.json）。
 func ScheduledTasksStorePath(dataDir string) string {
-	dir := strings.TrimSpace(dataDir)
-	if dir == "" {
-		return ""
+	if dir := strings.TrimSpace(dataDir); dir != "" {
+		return filepath.Join(filepath.Clean(dir), "plugins", ScheduledPluginID, "tasks.json")
 	}
-	return filepath.Join(filepath.Clean(dir), "plugins", ScheduledPluginID, "tasks.json")
+	return ""
 }
 
 // ScheduledTaskStore 并发安全地管理持久化定时任务，经 jsonstore 原子落盘并在写盘失败时回滚内存。
@@ -59,8 +60,7 @@ type ScheduledTaskStore struct {
 	tasks map[string]pluginapi.ScheduledTask
 }
 
-// NewScheduledTaskStore 打开或初始化位于 <dataDir>/plugins/plume.scheduled/tasks.json 的任务存储。
-// dataDir 为空时以纯内存模式运行；加载时忽略损坏条目而不崩溃。
+// NewScheduledTaskStore 打开或初始化 <dataDir>/plugins/plume.scheduled/tasks.json（空目录为纯内存，忽略损坏条目）。
 func NewScheduledTaskStore(dataDir string, clock func() time.Time) (*ScheduledTaskStore, error) {
 	if clock == nil {
 		clock = time.Now
@@ -178,36 +178,28 @@ func (s *ScheduledTaskStore) applySaveRequest(req pluginapi.ScheduledTaskSaveReq
 	if err := ValidateScheduledTask(&task); err != nil {
 		return pluginapi.ScheduledTaskSaveResponse{}, false, err
 	}
-	err := s.transact(now, func(tasks map[string]pluginapi.ScheduledTask, nowMs int64) (bool, error) {
+	if err := s.transact(now, func(tasks map[string]pluginapi.ScheduledTask, nowMs int64) (bool, error) {
 		if prev, exists := tasks[task.ID]; task.ID != "" && exists {
-			task.CreatedAt, task.LastRunAt = prev.CreatedAt, prev.LastRunAt
-			task.LastSessionID, task.LastStatus = prev.LastSessionID, prev.LastStatus
-			task.LastError, task.UnseenFailure = prev.LastError, prev.UnseenFailure
-			if task.AgentID == "" {
-				task.AgentID = prev.AgentID
-			}
+			task.CreatedAt, task.LastRunAt, task.LastSessionID = prev.CreatedAt, prev.LastRunAt, prev.LastSessionID
+			task.LastStatus, task.LastError, task.UnseenFailure = prev.LastStatus, prev.LastError, prev.UnseenFailure
+			task.AgentID = cmp.Or(task.AgentID, prev.AgentID)
 			if task.ProjectID == "" && task.CWD == prev.CWD {
 				task.ProjectID = prev.ProjectID
 			}
 		} else if task.ID == "" {
 			task.ID = s.newUniqueIDLocked()
 		}
-		if task.CreatedAt <= 0 {
-			task.CreatedAt = nowMs
-		}
-		task.UpdatedAt, task.NextRunAt = nowMs, 0
+		task.CreatedAt, task.UpdatedAt, task.NextRunAt = cmp.Or(task.CreatedAt, nowMs), nowMs, 0
 		tasks[task.ID] = task
 		return true, nil
-	})
-	if err != nil {
+	}); err != nil {
 		return pluginapi.ScheduledTaskSaveResponse{}, false, err
 	}
 	return pluginapi.ScheduledTaskSaveResponse{Task: withScheduledNextRunAt(task, now)}, true, nil
 }
 
 func (s *ScheduledTaskStore) updateOne(id string, at time.Time, fn func(*pluginapi.ScheduledTask, int64) bool) (pluginapi.ScheduledTask, bool, error) {
-	key, changed := strings.TrimSpace(id), false
-	var res pluginapi.ScheduledTask
+	key, changed, res := strings.TrimSpace(id), false, pluginapi.ScheduledTask{}
 	err := s.transact(at, func(tasks map[string]pluginapi.ScheduledTask, ts int64) (bool, error) {
 		cur, ok := tasks[key]
 		if key == "" || !ok {
@@ -224,16 +216,14 @@ func (s *ScheduledTaskStore) updateOne(id string, at time.Time, fn func(*plugina
 }
 
 func (s *ScheduledTaskStore) mutateMatching(at time.Time, firstOnly bool, fn func(*pluginapi.ScheduledTask) bool) (pluginapi.ScheduledTask, int, error) {
-	var last pluginapi.ScheduledTask
-	count := 0
+	last, count := pluginapi.ScheduledTask{}, 0
 	err := s.transact(at, func(tasks map[string]pluginapi.ScheduledTask, ts int64) (bool, error) {
 		for id, t := range tasks {
 			if !fn(&t) {
 				continue
 			}
 			t.UpdatedAt, t.NextRunAt = ts, 0
-			tasks[id], last = t, t
-			count++
+			tasks[id], last, count = t, t, count+1
 			if firstOnly {
 				break
 			}
@@ -324,8 +314,7 @@ func (s *ScheduledTaskStore) newUniqueIDLocked() string {
 	}
 }
 
-// ScheduledTaskScheduler 是宿主常驻的持久化定时唤醒调度器（实现 ScheduledTaskOps），
-// 内嵌 *ScheduledTaskStore 并独立于插件冷启动运行，保证同 TaskID 单飞互斥与零泄漏退出。
+// ScheduledTaskScheduler 是宿主常驻的持久化定时唤醒调度器（实现 ScheduledTaskOps，独立于插件冷启动运行）。
 type ScheduledTaskScheduler struct {
 	*ScheduledTaskStore
 	host ScheduledTurnHost
@@ -349,9 +338,7 @@ func NewScheduledTaskScheduler(dataDir string, host ScheduledTurnHost, opts Sche
 	if opts.TickInterval <= 0 {
 		opts.TickInterval = DefaultScheduledTickInterval
 	}
-	if opts.StartupCatchupDelay == 0 {
-		opts.StartupCatchupDelay = DefaultScheduledStartupCatchupDelay
-	}
+	opts.StartupCatchupDelay = cmp.Or(opts.StartupCatchupDelay, DefaultScheduledStartupCatchupDelay)
 	if opts.AfterFunc == nil {
 		opts.AfterFunc = func(d time.Duration, fn func()) ScheduledTimerStopper { return time.AfterFunc(d, fn) }
 	}
@@ -378,7 +365,7 @@ func (s *ScheduledTaskScheduler) Start(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
-	runCtx, cancel := context.WithCancel(nonNilContext(ctx))
+	runCtx, cancel := context.WithCancel(cmp.Or(ctx, context.Background()))
 	done := make(chan struct{})
 	s.running, s.cancel, s.done = true, cancel, done
 	s.mu.Unlock()
@@ -448,21 +435,42 @@ func (s *ScheduledTaskScheduler) StopContext(ctx context.Context) {
 	if done != nil {
 		select {
 		case <-done:
-		case <-nonNilContext(ctx).Done():
+		case <-cmp.Or(ctx, context.Background()).Done():
 		}
 	}
 }
 
-// SaveTask 执行新建/编辑、ToggleEnabled、MarkSeen 或 MarkAllSeen，并在变更后通知宿主。
+// SaveTask 执行新建/编辑、ToggleEnabled、MarkSeen 或 MarkAllSeen，新任务缺省环境字段时自动捕获宿主当前会话上下文。
 func (s *ScheduledTaskScheduler) SaveTask(req pluginapi.ScheduledTaskSaveRequest) (pluginapi.ScheduledTaskSaveResponse, error) {
 	if s == nil || s.ScheduledTaskStore == nil {
 		return pluginapi.ScheduledTaskSaveResponse{}, ErrScheduledHostUnavailable
+	}
+	if !req.MarkAllSeen && !req.MarkSeen && req.ToggleEnabled == nil && s.opts.CaptureNewTaskEnv != nil &&
+		strings.TrimSpace(req.Task.ID+req.Task.ProjectID+req.Task.CWD+req.Task.AgentID) == "" {
+		req.Task.ProjectID, req.Task.CWD, req.Task.AgentID = s.opts.CaptureNewTaskEnv()
 	}
 	res, changed, err := s.applySaveRequest(req, s.Now())
 	if err == nil && changed {
 		s.notifyChanged()
 	}
 	return res, err
+}
+
+// InspectTaskSessions 批量查询任务最近运行会话的存在性、实时忙碌态与待审批状态（不受 200 条分页截断）。
+func (s *ScheduledTaskScheduler) InspectTaskSessions(ctx context.Context, tasks []pluginapi.ScheduledTask) map[string]pluginapi.ScheduledTaskSessionStatus {
+	if s == nil || s.opts.InspectTaskSessions == nil || len(tasks) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(tasks))
+	for _, t := range tasks {
+		if sid := strings.TrimSpace(t.LastSessionID); sid != "" && !slices.Contains(ids, sid) {
+			ids = append(ids, sid)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.opts.InspectTaskSessions(cmp.Or(ctx, context.Background()), ids)
 }
 
 // RemoveTask 删除指定 ID 的定时任务并在成功后通知宿主刷新。
@@ -482,7 +490,7 @@ func (s *ScheduledTaskScheduler) CheckDue(ctx context.Context) int {
 	if s == nil || s.ScheduledTaskStore == nil || s.host == nil {
 		return 0
 	}
-	ctx, now, triggered := nonNilContext(ctx), s.Now(), 0
+	ctx, now, triggered := cmp.Or(ctx, context.Background()), s.Now(), 0
 	for _, task := range s.ListTasks() {
 		if ctx.Err() != nil {
 			break
@@ -501,7 +509,7 @@ func (s *ScheduledTaskScheduler) RunNow(ctx context.Context, taskID string) (plu
 	if s == nil || s.ScheduledTaskStore == nil || s.host == nil {
 		return pluginapi.ScheduledTask{}, ErrScheduledHostUnavailable
 	}
-	return s.triggerTask(nonNilContext(ctx), taskID, s.Now(), false)
+	return s.triggerTask(cmp.Or(ctx, context.Background()), taskID, s.Now(), false)
 }
 
 // RecordRunStarted 允许宿主在启动 Turn 前原子预登记本次运行会话与引擎 ID，防止快失败回写竞态。
@@ -523,8 +531,7 @@ func (s *ScheduledTaskScheduler) OnTurnFinished(sessionID string, failed bool, e
 		if t.LastSessionID != sid {
 			return false
 		}
-		t.LastStatus, t.LastError = pluginapi.ScheduledTaskStatusDone, ""
-		t.UnseenFailure = failed
+		t.LastStatus, t.LastError, t.UnseenFailure = pluginapi.ScheduledTaskStatusDone, "", failed
 		if failed {
 			t.LastStatus, t.LastError = pluginapi.ScheduledTaskStatusFailed, strings.TrimSpace(errMsg)
 		}
@@ -564,17 +571,15 @@ func (s *ScheduledTaskScheduler) commitRunStarted(taskID, sessionID, agentID str
 	updated, _, err := s.updateOne(taskID, at, func(t *pluginapi.ScheduledTask, ts int64) bool {
 		// 若宿主已在启动 Turn 前预登记本轮新会话，避免覆写快失败已结算的状态，仅补齐新增 AgentID。
 		if keepPreRecorded && sid != "" && t.LastSessionID == sid {
-			if aid != "" && t.AgentID != aid {
+			changed := aid != "" && t.AgentID != aid
+			if changed {
 				t.AgentID = aid
-				return true
 			}
-			return false
+			return changed
 		}
 		t.LastRunAt, t.LastSessionID = ts, sid
-		if aid != "" {
-			t.AgentID = aid
-		}
 		t.LastStatus, t.LastError = pluginapi.ScheduledTaskStatusRunning, ""
+		t.AgentID = cmp.Or(aid, t.AgentID)
 		return true
 	})
 	if err != nil {
@@ -639,11 +644,4 @@ func (s *ScheduledTaskScheduler) notifyChanged() {
 	if s != nil && s.host != nil {
 		s.host.OnTasksChanged()
 	}
-}
-
-func nonNilContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		return context.Background()
-	}
-	return ctx
 }

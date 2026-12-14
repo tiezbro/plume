@@ -62,9 +62,12 @@ func (p *browserPlugin) rpcAction(
 		approvalID := firstNonEmpty(req.Params["approvalId"], req.ResourceID)
 		origin := firstNonEmpty(req.Params["origin"], req.Text)
 		kind := strings.ToLower(strings.TrimSpace(req.Params["kind"]))
-		if pending, ok := p.findPendingApproval(sessionID, approvalID); ok {
+		var title, subject string
+		if pending, subj, ok := p.findPendingApprovalMeta(sessionID, approvalID); ok {
 			origin = firstNonEmpty(origin, pending.Origin)
 			kind = firstNonEmpty(kind, strings.ToLower(strings.TrimSpace(pending.Kind)))
+			title = pending.Title
+			subject = subj
 		}
 		p.removePendingApproval(sessionID, approvalID)
 		_ = p.publishPanelEvent(ctx, host, eventSurfaceApprovalResolved, map[string]any{
@@ -72,6 +75,8 @@ func (p *browserPlugin) rpcAction(
 			"approvalId": approvalID,
 			"origin":     origin,
 			"kind":       kind,
+			"title":      title,
+			"subject":    subject,
 			"always":     false,
 			"approved":   false,
 			"refresh":    true,
@@ -154,8 +159,9 @@ func (p *browserPlugin) rpcAction(
 
 	case "recover_crash":
 		actResp, err := cli.Act(ctx, pluginapi.WebBrowserActRequest{
-			TabID:  strings.TrimSpace(req.ResourceID),
-			Action: "reload",
+			TabID:         strings.TrimSpace(req.ResourceID),
+			Action:        "reload",
+			UserInitiated: true,
 		})
 		if err != nil {
 			return pluginapi.WebSurfaceActionResponse{}, err
@@ -163,6 +169,13 @@ func (p *browserPlugin) rpcAction(
 		p.updateSessionWall(sessionID, nil)
 		p.afterTabsMutated(ctx, host, sessionID, actResp.TabID, false)
 		return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true, ActiveID: actResp.TabID}, nil
+
+	case "new_blank_tab":
+		_ = p.publishPanelEvent(ctx, host, eventSurfaceUpdated, map[string]any{
+			"sessionId":        sessionID,
+			"startNewBlankTab": true,
+		})
+		return pluginapi.WebSurfaceActionResponse{OK: true}, nil
 
 	case "open_external":
 		targetURL := firstNonEmpty(req.Params["url"], p.resolveTabURL(ctx, host, sessionID, req.ResourceID))
@@ -210,11 +223,14 @@ func (p *browserPlugin) handleApproveOriginAction(
 
 	p.mu.Lock()
 	st := p.getOrCreateSessionLocked(sessionID)
+	var title, subject string
 	if approvalID != "" {
+		subject = st.pendingSubjects[approvalID]
 		for _, item := range st.pendingApprovals {
 			if item.ApprovalID == approvalID {
 				origin = firstNonEmpty(origin, item.Origin)
 				kind = firstNonEmpty(kind, strings.ToLower(strings.TrimSpace(item.Kind)))
+				title = item.Title
 				if !item.AllowAlways {
 					always = false
 				}
@@ -279,6 +295,8 @@ func (p *browserPlugin) handleApproveOriginAction(
 		"approvalId": approvalID,
 		"origin":     origin,
 		"kind":       kind,
+		"title":      title,
+		"subject":    subject,
 		"always":     always,
 		"approved":   true,
 		"refresh":    true,
@@ -286,22 +304,22 @@ func (p *browserPlugin) handleApproveOriginAction(
 	return pluginapi.WebSurfaceActionResponse{OK: true, Refresh: true, ActiveID: activeID}, nil
 }
 
-func (p *browserPlugin) findPendingApproval(sessionID, approvalID string) (pluginapi.WebSurfaceApprovalView, bool) {
+func (p *browserPlugin) findPendingApprovalMeta(sessionID, approvalID string) (pluginapi.WebSurfaceApprovalView, string, bool) {
 	if approvalID == "" {
-		return pluginapi.WebSurfaceApprovalView{}, false
+		return pluginapi.WebSurfaceApprovalView{}, "", false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.sessions[normalizeSessionKey(sessionID)]
 	if st == nil {
-		return pluginapi.WebSurfaceApprovalView{}, false
+		return pluginapi.WebSurfaceApprovalView{}, "", false
 	}
 	for _, item := range st.pendingApprovals {
 		if item.ApprovalID == approvalID {
-			return item, true
+			return item, st.pendingSubjects[approvalID], true
 		}
 	}
-	return pluginapi.WebSurfaceApprovalView{}, false
+	return pluginapi.WebSurfaceApprovalView{}, "", false
 }
 
 func (p *browserPlugin) handleToggleBookmarkAction(
@@ -398,10 +416,13 @@ func (p *browserPlugin) handleInspectSendAction(
 		"clearInspect":  true,
 		"refresh":       true,
 	})
+	txt := textsForLocale(p.currentLocale(host))
 	return pluginapi.WebSurfaceActionResponse{
 		OK:              true,
+		Message:         txt.msgInspectSent,
 		Refresh:         true,
 		DraftText:       draft,
+		AppendDraft:     true,
 		AttachMediaRefs: attachRefs,
 	}, nil
 }

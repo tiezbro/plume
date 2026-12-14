@@ -152,10 +152,8 @@ func TestSettingsEditorCreateEditRestoreDeleteAndDrafts(t *testing.T) {
 	if !tester.HasText("删除子智能体「doc-auditor」？") {
 		t.Fatalf("expected delete confirm dialog; texts=%q", tester.Texts())
 	}
-	if err := tester.Click("移到废纸篓"); err != nil {
-		if err2 := tester.Click("移到回收站"); err2 != nil {
-			t.Fatalf("confirm delete failed: %v / %v", err, err2)
-		}
+	if err := tester.Click("确认删除"); err != nil {
+		t.Fatalf("confirm delete failed: %v", err)
 	}
 	tester.Frame()
 	if be.lastDeleteReq == nil || be.lastDeleteReq.Name != "doc-auditor" ||
@@ -263,10 +261,8 @@ func TestSettingsEditorCreateEditRestoreDeleteAndDrafts(t *testing.T) {
 		t.Fatalf("click delete ws-checker (error path) failed: %v", err)
 	}
 	tester.Frame()
-	if err := tester.Click("移到废纸篓"); err != nil {
-		if err2 := tester.Click("移到回收站"); err2 != nil {
-			t.Fatalf("confirm workspace delete (error path) failed: %v / %v", err, err2)
-		}
+	if err := tester.Click("确认删除"); err != nil {
+		t.Fatalf("confirm workspace delete (error path) failed: %v", err)
 	}
 	tester.Frame()
 	if !tester.HasText("workspace delete denied") || !tester.HasText("ws-checker") {
@@ -278,10 +274,8 @@ func TestSettingsEditorCreateEditRestoreDeleteAndDrafts(t *testing.T) {
 		t.Fatalf("click delete ws-checker failed: %v", err)
 	}
 	tester.Frame()
-	if err := tester.Click("移到废纸篓"); err != nil {
-		if err2 := tester.Click("移到回收站"); err2 != nil {
-			t.Fatalf("confirm workspace delete failed: %v / %v", err, err2)
-		}
+	if err := tester.Click("确认删除"); err != nil {
+		t.Fatalf("confirm workspace delete failed: %v", err)
 	}
 	tester.Frame()
 	if be.lastDeleteReq == nil || be.lastDeleteReq.Name != "ws-checker" ||

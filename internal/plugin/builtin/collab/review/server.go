@@ -38,7 +38,8 @@ type reviewService struct {
 	locale          string
 	settings        Settings
 	briefs          map[string]BriefDetails
-	publishedItems  map[string]string // sessionID -> StartPaneItem ID
+	briefsByCall    map[string]BriefDetails // sid + "\x00" + callID -> BriefDetails
+	publishedItems  map[string]string       // sessionID -> StartPaneItem ID
 	revs            map[string]uint64
 	mountedSurfaces map[string]mountedSurface
 	unmountCount    uint64
@@ -62,6 +63,7 @@ func newServerWithService(id pluginapi.Identity, legacySeed *Settings) (*plugins
 		locale:          srv.Locale(),
 		settings:        Settings{DefaultEffort: DefaultEffort},
 		briefs:          make(map[string]BriefDetails),
+		briefsByCall:    make(map[string]BriefDetails),
 		publishedItems:  make(map[string]string),
 		revs:            make(map[string]uint64),
 		mountedSurfaces: make(map[string]mountedSurface),
@@ -215,7 +217,7 @@ func (s *reviewService) handleUIAction(ctx context.Context, req pluginapi.UIActi
 		}
 		sid := firstNonEmpty(explicitSID, req.SessionID)
 		targetPath := s.resolvePreviewPath(sid, explicitPath)
-		return s.openFilePreview(ctx, host, targetPath, strings.TrimSpace(rawToken))
+		return s.openFilePreview(ctx, host, sid, targetPath, strings.TrimSpace(rawToken))
 	}
 	return nil
 }
@@ -270,7 +272,7 @@ func (s *reviewService) handleUIRPC(ctx context.Context, req pluginapi.UIRPCRequ
 		}
 		sid := firstNonEmpty(args.SessionID, req.SessionID)
 		targetPath := s.resolvePreviewPath(sid, firstNonEmpty(args.Path, args.TargetPath))
-		if err := s.openFilePreview(ctx, host, targetPath, strings.TrimSpace(args.GestureToken)); err != nil {
+		if err := s.openFilePreview(ctx, host, sid, targetPath, strings.TrimSpace(args.GestureToken)); err != nil {
 			return pluginapi.UIRPCResponse{}, err
 		}
 		encoded, err := json.Marshal(map[string]any{"ok": true, "path": targetPath})
@@ -325,6 +327,12 @@ func (s *reviewService) clearSessionState(ctx context.Context, sid string) {
 	defer s.opMu.Unlock()
 
 	delete(s.briefs, sid)
+	prefix := sid + "\x00"
+	for k := range s.briefsByCall {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.briefsByCall, k)
+		}
+	}
 	itemID, published := s.publishedItems[sid]
 	if !published {
 		return
@@ -350,7 +358,7 @@ func (s *reviewService) resolvePreviewPath(sessionID, explicitPath string) strin
 	return IntentRelPath
 }
 
-func (s *reviewService) openFilePreview(ctx context.Context, host *pluginsdk.Host, targetPath, gestureToken string) error {
+func (s *reviewService) openFilePreview(ctx context.Context, host *pluginsdk.Host, sessionID, targetPath, gestureToken string) error {
 	// 因为 HostActionOpenPanel 属于敏感宿主导航动作（RequiresGesture()==true），
 	// 所以此处严禁伪造手势令牌，缺失真实 gestureToken 时直接返回 CodeInvalidArgument。
 	token := strings.TrimSpace(gestureToken)
@@ -366,12 +374,20 @@ func (s *reviewService) openFilePreview(ctx context.Context, host *pluginsdk.Hos
 	if targetHost == nil {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
+	payload := map[string]any{"path": targetPath}
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		payload["sessionId"] = sid
+	}
 	return targetHost.HostAction(ctx, uischema.HostAction{
 		Kind:         uischema.HostActionOpenPanel,
 		Target:       filePreviewTarget,
-		Payload:      map[string]any{"path": targetPath},
+		Payload:      payload,
 		GestureToken: token,
 	})
+}
+
+func briefCallKey(sessionID, callID string) string {
+	return strings.TrimSpace(sessionID) + "\x00" + strings.TrimSpace(callID)
 }
 
 func (s *reviewService) publishSettingsLocked(ctx context.Context, host *pluginsdk.Host) error {

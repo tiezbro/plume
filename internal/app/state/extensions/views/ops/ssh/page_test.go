@@ -31,10 +31,15 @@ type fakeSSHPageHarness struct {
 	rpcHandler func(method string, args json.RawMessage) (json.RawMessage, error)
 	sub        func(topic string, payload json.RawMessage)
 
-	termMounts map[string]int
-	copied     []string
-	pickQueue  []func(directory bool, done func(string, error))
-	gestures   []string
+	termMounts      map[string]int
+	copied          []string
+	toasts          []string
+	pickQueue       []func(opts LocalPathPickOptions, done func([]string, error))
+	authorizeDropFn func(paths []string) ([]string, error)
+	exportTplFn     func(absDir string, done func(string, error))
+	prepareBatchFn  func(hostIDs []string, command string) (BatchSnapshot, error)
+	executeBatchFn  func(snap BatchSnapshot, done func([]BatchResult, error))
+	gestures        []string
 }
 
 func newFakeSSHPageHarness(windowID string) *fakeSSHPageHarness {
@@ -83,16 +88,41 @@ func (h *fakeSSHPageHarness) deps() Deps {
 				ui.Text("TERM:" + connectionID).Style(s.FontSize(theme.FontCaption))
 			})
 		},
-		PickLocalPath: func(directory bool, done func(string, error)) {
+		PickLocalPaths: func(opts LocalPathPickOptions, done func([]string, error)) {
 			if len(h.pickQueue) == 0 {
 				if done != nil {
-					done("", nil)
+					done(nil, nil)
 				}
 				return
 			}
 			fn := h.pickQueue[0]
 			h.pickQueue = h.pickQueue[1:]
-			fn(directory, done)
+			fn(opts, done)
+		},
+		AuthorizeDroppedFiles: func(paths []string) ([]string, error) {
+			if h.authorizeDropFn != nil {
+				return h.authorizeDropFn(paths)
+			}
+			return paths, nil
+		},
+		ExportTemplate: func(absDir string, done func(string, error)) {
+			if h.exportTplFn != nil {
+				h.exportTplFn(absDir, done)
+			}
+		},
+		PrepareBatch: func(hostIDs []string, command string) (BatchSnapshot, error) {
+			if h.prepareBatchFn != nil {
+				return h.prepareBatchFn(hostIDs, command)
+			}
+			return BatchSnapshot{}, errors.New("prepareBatch unset")
+		},
+		ExecuteBatch: func(snap BatchSnapshot, done func([]BatchResult, error)) {
+			if h.executeBatchFn != nil {
+				h.executeBatchFn(snap, done)
+			}
+		},
+		NotifyToast: func(text string, _ bool) {
+			h.toasts = append(h.toasts, text)
 		},
 		CopyText: func(text string) error {
 			h.copied = append(h.copied, text)
@@ -276,12 +306,12 @@ func TestSSHTerminalMultiSessionTabsMetricsIsolationAndReconnect(t *testing.T) {
 		t.Fatalf("切换标签后工作区选中态未同步: ws=%+v", ws)
 	}
 
-	// 推送断连事件 -> 显示重连按钮 -> 点击重连发起 terminal_session.connect。
-	h.emit(topicDisconnected, map[string]any{"disconnectedConnectionId": "conn-2"})
+	// 推送含退出码的断连事件 -> 显示带退出码的断连横幅与重连按钮 -> 点击重连发起 terminal_session.connect。
+	h.emit(topicHostDisconnected, map[string]any{"disconnectedConnectionId": "conn-2", "exitCode": 42})
 	tt.Frame()
 	m := locales.In("zh-Hans")
-	if !tt.HasText(m.SshHostReconnect()) {
-		t.Fatalf("断连后应展示重连恢复按钮，texts=%v", tt.Texts())
+	if !tt.HasText(m.SshHostReconnect()) || !tt.HasText("(code 42)") {
+		t.Fatalf("断连后应展示带退出码的断连横幅与重连恢复按钮，texts=%v", tt.Texts())
 	}
 	if err := tt.Click(m.SshHostReconnect()); err != nil {
 		t.Fatalf("点击重连按钮失败: %v", err)
@@ -449,13 +479,16 @@ func TestSSHApprovalEditApproveRejectTofuAndConnectFailureRecovery(t *testing.T)
 
 func TestSSHImportDialogExcelFormulaGuardAndAntiResurrection(t *testing.T) {
 	h := newFakeSSHPageHarness("win-imp")
-	var pendingPickDone func(string, error)
+	var pendingPickDone func([]string, error)
+	var pickedOpts []LocalPathPickOptions
 	h.pickQueue = append(h.pickQueue,
-		func(_ bool, done func(string, error)) {
+		func(opts LocalPathPickOptions, done func([]string, error)) {
+			pickedOpts = append(pickedOpts, opts)
 			pendingPickDone = done
 		},
-		func(_ bool, done func(string, error)) {
-			done("/tmp/hosts.xlsx", nil)
+		func(opts LocalPathPickOptions, done func([]string, error)) {
+			pickedOpts = append(pickedOpts, opts)
+			done([]string{"/tmp/hosts.xlsx"}, nil)
 		},
 	)
 
@@ -463,22 +496,25 @@ func TestSSHImportDialogExcelFormulaGuardAndAntiResurrection(t *testing.T) {
 	h.rpcHandler = func(method string, args json.RawMessage) (json.RawMessage, error) {
 		switch method {
 		case pluginapi.TerminalSessionRPCState:
-			return marshalJSON(pluginapi.TerminalSessionStateResponse{}), nil
+			return marshalJSON(pluginapi.TerminalSessionStateResponse{
+				RecoveredNotice: "检测到旧主机库密钥失效，已挪旁备份并重开空库。",
+			}), nil
 		case pluginapi.TerminalSessionRPCImportHosts:
 			var req pluginapi.SSHHostImportRequest
 			_ = json.Unmarshal(args, &req)
 			importCalls = append(importCalls, req)
 			if req.Commit {
-				return marshalJSON(pluginapi.SSHHostImportResponse{Imported: 1, ValidCount: 1}), nil
+				return marshalJSON(pluginapi.SSHHostImportResponse{Imported: len(req.SelectedRowNums), ValidCount: 2}), nil
 			}
 			return marshalJSON(pluginapi.SSHHostImportResponse{
-				ValidCount:     1,
+				ValidCount:     2,
 				FormulaCount:   1,
 				DuplicateCount: 1,
 				Rows: []pluginapi.SSHHostImportResultRow{
-					{RowNum: 1, Name: "prod-web", Address: "10.0.0.10", Port: 2222, User: "ops", Selectable: true, Selected: true},
-					{RowNum: 2, Name: "=CMD()", Address: "10.0.0.11", Port: 22, User: "ops", HasFormula: true, Selectable: false, Reason: "formula risk detected"},
-					{RowNum: 3, Name: "dup-box", Address: "10.0.0.12", Port: 22, User: "ops", Duplicate: true, Selectable: false, Reason: "duplicate endpoint"},
+					{RowNum: 2, Name: "prod-web", Address: "10.0.0.10", Port: 2222, User: "ops", Selectable: true, Selected: true},
+					{RowNum: 3, Name: "prod-api", Address: "10.0.0.13", Port: 22, User: "ops", Selectable: true, Selected: true},
+					{RowNum: 4, Name: "=CMD()", Address: "10.0.0.11", Port: 22, User: "ops", HasFormula: true, Selectable: false, Reason: "formula risk detected"},
+					{RowNum: 5, Name: "dup-box", Address: "10.0.0.12", Port: 22, User: "ops", Duplicate: true, Selectable: false, Reason: "duplicate endpoint"},
 				},
 			}), nil
 		default:
@@ -495,12 +531,20 @@ func TestSSHImportDialogExcelFormulaGuardAndAntiResurrection(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
+	// 验证 RecoveredNotice 仅弹一次 Toast。
+	if len(h.toasts) != 1 || !strings.Contains(h.toasts[0], "旧主机库密钥失效") {
+		t.Fatalf("加载含 RecoveredNotice 的状态后应弹一次 Toast，got=%v", h.toasts)
+	}
+
 	// 1. 触发导入弹窗 -> 在文件选择器尚未返回前关闭弹窗 -> 迟到回调绝不可复活弹窗或发起预览 RPC。
 	ws := sshWorkspaces["win:win-imp"]
 	ws.RequestImportModal()
 	tt.Frame()
 	if !tt.HasText(m.SshImportTitle()) || pendingPickDone == nil {
 		t.Fatalf("应打开导入弹窗并触发本地文件拾取，texts=%v", tt.Texts())
+	}
+	if len(pickedOpts) != 1 || len(pickedOpts[0].Extensions) != 1 || pickedOpts[0].Extensions[0] != "xlsx" {
+		t.Fatalf("导入文件选择必须设置 .xlsx 过滤，got=%+v", pickedOpts)
 	}
 	if tt.HasText("SSH Config") {
 		t.Fatalf("导入弹窗不得出现老版不存在的 SSH Config 粘贴区，texts=%v", tt.Texts())
@@ -509,13 +553,13 @@ func TestSSHImportDialogExcelFormulaGuardAndAntiResurrection(t *testing.T) {
 		t.Fatalf("点击取消关闭导入弹窗失败: %v", err)
 	}
 	tt.Frame()
-	pendingPickDone("/tmp/late-hosts.xlsx", nil)
+	pendingPickDone([]string{"/tmp/late-hosts.xlsx"}, nil)
 	tt.Frame()
 	if tt.HasText(m.SshImportTitle()) || len(importCalls) != 0 {
 		t.Fatalf("关闭弹窗后迟到文件回调绝不可复活弹窗或发 RPC: calls=%d texts=%v", len(importCalls), tt.Texts())
 	}
 
-	// 2. 重新打开导入弹窗 -> 选择 Excel 文件预览 -> 确认公式警告与复选框只读禁用 -> 按真实全量合法行数提交。
+	// 2. 重新打开导入弹窗 -> 勾选/取消勾选合法行（公式行仍禁用）-> 提交时透传 SelectedRowNums=[3]。
 	ws.RequestImportModal()
 	tt.Frame()
 	if len(importCalls) != 1 || importCalls[0].Commit || importCalls[0].FilePath != "/tmp/hosts.xlsx" || len(importCalls[0].Rows) != 0 {
@@ -524,20 +568,24 @@ func TestSSHImportDialogExcelFormulaGuardAndAntiResurrection(t *testing.T) {
 	if !tt.HasText(m.SshImportFormulaWarn()) || !tt.HasText("formula risk detected") {
 		t.Fatalf("含公式行时应渲染公式警告与禁用原因，texts=%v", tt.Texts())
 	}
-	// 预览行复选框为只读禁用，点击合法行与公式行均不得改变真实将导入计数 (1)。
-	_ = tt.Click("prod-web")
+	// 点击取消勾选第一条合法行 prod-web，再点公式行（保持禁用不可选），计数从 2 变为 1。
+	if err := tt.Click("prod-web"); err != nil {
+		t.Fatalf("点击切换 prod-web 复选框失败: %v", err)
+	}
 	_ = tt.Click("=CMD()")
 	tt.Frame()
 	confirmLabel := m.SshImportConfirm() + " (1)"
 	if !tt.HasText(confirmLabel) {
-		t.Fatalf("预览行复选框只读禁用，确认按钮应保持真实可导计数 %q，texts=%v", confirmLabel, tt.Texts())
+		t.Fatalf("取消勾选 prod-web 后确认按钮计数应更新为 %q，texts=%v", confirmLabel, tt.Texts())
 	}
 	if err := tt.Click(confirmLabel); err != nil {
 		t.Fatalf("点击确认导入按钮失败: %v", err)
 	}
 	tt.Frame()
-	if len(importCalls) != 2 || !importCalls[1].Commit || importCalls[1].FilePath != "/tmp/hosts.xlsx" || !strings.HasPrefix(importCalls[1].GestureToken, "gtok-") {
-		t.Fatalf("提交导入应携带 FilePath 与手势令牌: %+v", importCalls)
+	if len(importCalls) != 2 || !importCalls[1].Commit || importCalls[1].FilePath != "/tmp/hosts.xlsx" ||
+		!strings.HasPrefix(importCalls[1].GestureToken, "gtok-") ||
+		len(importCalls[1].SelectedRowNums) != 1 || importCalls[1].SelectedRowNums[0] != 3 {
+		t.Fatalf("提交导入应携带 FilePath、手势令牌与精确 SelectedRowNums=[3]: %+v", importCalls)
 	}
 	if tt.HasText(m.SshImportTitle()) {
 		t.Fatalf("导入提交成功后应关闭弹窗，texts=%v", tt.Texts())
@@ -704,7 +752,8 @@ func TestSSHWorkspacePaginatedLoadAndEventPreservesDisconnectedAndMetrics(t *tes
 
 	// 标记 c-disc 断连，随后推送仅含 c-live（且 Metrics 为 nil）的 sessions 广播事件：
 	// 必须保留 c-disc 断连标签以及 c-live 已缓存的 33.3% 监控快照。
-	ws.MarkSessionDisconnected("c-disc")
+	code := 137
+	ws.MarkSessionDisconnected("c-disc", &code)
 	ws.ApplyEvent(topicConnected, marshalJSON(map[string]any{
 		"sessions": []pluginapi.SSHConnectionRef{
 			{

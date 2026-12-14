@@ -31,12 +31,13 @@ func TestSSHRightAssistantColumnToggleAndResponsiveWidth(t *testing.T) {
 	}
 
 	buildAssistantCalls := 0
+	aboveComposerCalls := 0
 	var assistantBoxEl ui.Element
 	widthSig := ui.NewSignal(float32(1280))
 	v := h.view()
 	v.Width = widthSig
 	deps := h.deps()
-	deps.BuildAssistant = func(headerSlot, emptySlot func()) {
+	deps.BuildAssistant = func(headerSlot, emptySlot, aboveComposerSlot func()) {
 		buildAssistantCalls++
 		ui.Column().Ref(&assistantBoxEl).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			if headerSlot != nil {
@@ -44,6 +45,10 @@ func TestSSHRightAssistantColumnToggleAndResponsiveWidth(t *testing.T) {
 			}
 			if emptySlot != nil {
 				emptySlot()
+			}
+			if aboveComposerSlot != nil {
+				aboveComposerCalls++
+				aboveComposerSlot()
 			}
 		})
 	}
@@ -57,8 +62,8 @@ func TestSSHRightAssistantColumnToggleAndResponsiveWidth(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if buildAssistantCalls == 0 || !tt.HasText(m.SshAssistantTitle()) {
-		t.Fatalf("expected right AI assistant column open by default when BuildAssistant is wired, texts=%v", tt.Texts())
+	if buildAssistantCalls == 0 || aboveComposerCalls == 0 || !tt.HasText(m.SshAssistantTitle()) {
+		t.Fatalf("expected right AI assistant column with AboveComposerSlot open by default, calls=%d/%d texts=%v", buildAssistantCalls, aboveComposerCalls, tt.Texts())
 	}
 	if w := assistantBoxEl.Bounds().W; w < 334 || w > 342 {
 		t.Fatalf("expected wide right assistant column width ~339-340, got %.1f", w)
@@ -85,6 +90,26 @@ func TestSSHRightAssistantColumnToggleAndResponsiveWidth(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(m.SshAssistantTitle()) {
 		t.Fatalf("expected right assistant column reopened after toggle, texts=%v", tt.Texts())
+	}
+
+	// 折叠助手后收到新待批命令：必须自动展开右侧助手并在 AboveComposerSlot 中渲染审批卡。
+	if err := tt.Click(m.SshTermAssistant()); err != nil {
+		t.Fatalf("collapse assistant before approval failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(m.SshAssistantTitle()) {
+		t.Fatalf("expected assistant collapsed before approval arrival, texts=%v", tt.Texts())
+	}
+	h.emit(topicHostApprovals, map[string]any{
+		"approvals": []pluginapi.SSHApprovalView{{
+			ApprovalID: "apr-auto-open", ConnectionID: "conn-1", HostID: "h-1",
+			HostName: "prod-1", User: "ops", Addr: "10.0.0.1:22",
+			Fingerprint: "SHA256:autoopen", Command: "systemctl status nginx",
+		}},
+	})
+	tt.Frame()
+	if !tt.HasText(m.SshAssistantTitle()) || !tt.HasText(m.SshApprovalTitle()) {
+		t.Fatalf("new approval arrival should auto-expand assistant and render approval card in AboveComposerSlot, texts=%v", tt.Texts())
 	}
 	assertCleanPageSignals(t, tt)
 }
@@ -121,12 +146,15 @@ func TestSSHAskAICaptures200LinesAndDeliversToAssistant(t *testing.T) {
 	}
 
 	deps := h.deps()
-	deps.BuildAssistant = func(headerSlot, emptySlot func()) {
+	deps.BuildAssistant = func(headerSlot, emptySlot, aboveComposerSlot func()) {
 		if headerSlot != nil {
 			headerSlot()
 		}
 		if emptySlot != nil {
 			emptySlot()
+		}
+		if aboveComposerSlot != nil {
+			aboveComposerSlot()
 		}
 	}
 	deps.CaptureTerminalTail = func(connectionID string, maxLines int) string {

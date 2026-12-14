@@ -40,6 +40,7 @@ type activeRun struct {
 	YieldAccepted   bool
 	Yielded         json.RawMessage
 	YieldWarnings   []string
+	Guard           *checkpointGuard
 	CreatedAt       int64
 }
 
@@ -59,10 +60,12 @@ type queuedTask struct {
 }
 
 type mountedPanel struct {
-	SurfaceID string
-	SlotID    string
-	SessionID string
-	MountSeq  uint64
+	SurfaceID       string
+	SlotID          string
+	SessionID       string
+	MountSeq        uint64
+	HasSyncedUnread bool
+	LastUnread      bool
 }
 
 type mountedToolCard struct {
@@ -114,11 +117,15 @@ type subagentsService struct {
 	sessionCWD    map[string]string
 	selectedTasks map[string]string
 
-	mountedPanels   map[string]mountedPanel
-	mountedCards    map[string]mountedToolCard
-	mountedSettings map[string]mountedSettingsSurface
-	startItems      map[string]map[string]string // sessionID -> itemID -> title
-	revs            map[string]uint64
+	mountedPanels     map[string]mountedPanel
+	mountedCards      map[string]mountedToolCard
+	mountedSettings   map[string]mountedSettingsSurface
+	mountedDeliveries map[string]mountedDelivery
+	mountedEnv        map[string]bool
+	envBindings       map[string]map[string]string
+	awaitWatches      map[string]*awaitWatch
+	startItems        map[string]map[string]string // sessionID -> itemID -> title
+	revs              map[string]uint64
 }
 
 // NewServer 构造发行身份参数化的 plume.subagents 纯契约插件服务端与对应 v2 清单。
@@ -128,26 +135,30 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	srv := pluginsdk.New(normID)
 
 	svc := &subagentsService{
-		readyCh:         make(chan struct{}),
-		locale:          srv.Locale(),
-		nowFn:           time.Now,
-		choices:         make(map[string]AgentChoice),
-		disabled:        make(map[string]bool),
-		customRoles:     make(map[string]CustomRoleRecord),
-		wsCache:         make(map[string]workspaceRoleCache),
-		parentEpoch:     make(map[string]uint64),
-		runningByPar:    make(map[string][]string),
-		queueByPar:      make(map[string][]*queuedTask),
-		runsByTask:      make(map[string]*activeRun),
-		runBySession:    make(map[string]*activeRun),
-		taskSnapshot:    make(map[string]pluginapi.CollabTaskSnapshot),
-		sessionCWD:      make(map[string]string),
-		selectedTasks:   make(map[string]string),
-		mountedPanels:   make(map[string]mountedPanel),
-		mountedCards:    make(map[string]mountedToolCard),
-		mountedSettings: make(map[string]mountedSettingsSurface),
-		startItems:      make(map[string]map[string]string),
-		revs:            make(map[string]uint64),
+		readyCh:           make(chan struct{}),
+		locale:            srv.Locale(),
+		nowFn:             time.Now,
+		choices:           make(map[string]AgentChoice),
+		disabled:          make(map[string]bool),
+		customRoles:       make(map[string]CustomRoleRecord),
+		wsCache:           make(map[string]workspaceRoleCache),
+		parentEpoch:       make(map[string]uint64),
+		runningByPar:      make(map[string][]string),
+		queueByPar:        make(map[string][]*queuedTask),
+		runsByTask:        make(map[string]*activeRun),
+		runBySession:      make(map[string]*activeRun),
+		taskSnapshot:      make(map[string]pluginapi.CollabTaskSnapshot),
+		sessionCWD:        make(map[string]string),
+		selectedTasks:     make(map[string]string),
+		mountedPanels:     make(map[string]mountedPanel),
+		mountedCards:      make(map[string]mountedToolCard),
+		mountedSettings:   make(map[string]mountedSettingsSurface),
+		mountedDeliveries: make(map[string]mountedDelivery),
+		mountedEnv:        make(map[string]bool),
+		envBindings:       make(map[string]map[string]string),
+		awaitWatches:      make(map[string]*awaitWatch),
+		startItems:        make(map[string]map[string]string),
+		revs:              make(map[string]uint64),
 	}
 
 	// 以下全部使用静态合法标识与非空处理器，在未启动的新 Server 上恒定成功。
@@ -155,6 +166,9 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	_ = srv.Tool(ToolTask, taskToolSchema, svc.handleTaskTool)
 	_ = srv.Tool(ToolStopSubagent, stopSubagentToolSchema, svc.handleStopSubagentTool)
 	_ = srv.Tool(ToolYield, yieldToolSchema, svc.handleYieldTool)
+	_ = srv.OnCommandList(svc.handleCommandList)
+	_ = srv.OnCommand(CommandTogglePanel, svc.handleTogglePanelCommand)
+	_ = srv.OnCommand(CommandStopAll, svc.handleStopAllCommand)
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, svc.handleModelContextIntercept)
 	_ = srv.OnIntercept(pluginapi.InterceptToolExecute, pluginapi.PhaseBefore, svc.handleToolExecuteIntercept)
 	_ = srv.OnMention(svc.handleMentionQuery)
@@ -615,21 +629,6 @@ func (s *subagentsService) handleLocaleChanged(ctx context.Context, locale strin
 	s.notifySettingsUpdated(ctx, targetHost)
 	s.refreshAllPanels(ctx, targetHost)
 	s.refreshAllToolCards(ctx, targetHost)
+	s.refreshEnvironmentSections(ctx, targetHost, "")
 	return nil
-}
-
-func detachedContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	qCtx, cancel := context.WithTimeout(context.Background(), timeout)
-	if parent == nil {
-		return qCtx, cancel
-	}
-	if parent.Err() != nil {
-		cancel()
-		return qCtx, cancel
-	}
-	stop := context.AfterFunc(parent, cancel)
-	return qCtx, func() {
-		stop()
-		cancel()
-	}
 }

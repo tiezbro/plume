@@ -63,6 +63,9 @@ func (p *sshPlugin) handleSettingsAction(ctx context.Context, ev uischema.Action
 
 		if hasPages {
 			_ = p.applyMetricsVisibility(ctx, host, vis)
+			_ = p.publishTerminalEvent(ctx, host, eventSettingsUpdated, map[string]any{
+				"terminalFontSize": next.TerminalFontSize,
+			})
 		}
 		return p.publishSettings(ctx, host)
 
@@ -102,6 +105,9 @@ func (p *sshPlugin) handleSettingsAction(ctx context.Context, ev uischema.Action
 
 		if hasPages {
 			_ = p.applyMetricsVisibility(ctx, host, vis)
+			_ = p.publishTerminalEvent(ctx, host, eventSettingsUpdated, map[string]any{
+				"terminalFontSize": next.TerminalFontSize,
+			})
 		}
 		return p.publishSettings(ctx, host)
 

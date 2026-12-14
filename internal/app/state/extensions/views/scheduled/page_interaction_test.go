@@ -4,6 +4,7 @@
 package scheduled
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -443,5 +444,68 @@ func TestScheduledPageScheduleUpdateRollbackAndDirtyTextIsolation(t *testing.T) 
 		t.Fatalf("非法间隔校验失败应回滚草稿并展错且不发 RPC: saves=%d interval=%v err=%q",
 			b.callCount(rpcSave), d.intervalSig.Peek(), d.errSig.Peek())
 	}
+	assertReactiveClean(t, tt)
+}
+
+func TestScheduledPageSerialEditsLocalizedRunNowErrorAndChangedFocus(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
+	b := newFakeBridge(now,
+		pluginapi.ScheduledTask{
+			ID: "t-serial", Name: "原任务", Prompt: "原提示词", Enabled: true,
+			Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00", IntervalMinutes: 60,
+		},
+		pluginapi.ScheduledTask{
+			ID: "t-focus", Name: "待聚焦失败", Prompt: "检查", Enabled: true,
+			Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "10:00",
+		},
+	)
+	tt := newTestPageTester(t, b.view(nil, nil, nil), nil, nil)
+
+	// 1. S4 连续编辑串行合并：Name 失焦提交在途期间点击「每隔」，两步顺序落盘且保留新名称与新调度模式。
+	b.deferMethod = rpcSave
+	if err := tt.Click(zhCopy.NameAriaLabel); err != nil {
+		t.Fatalf("聚焦名称输入框失败: %v", err)
+	}
+	tt.Frame()
+	tt.Type("改名")
+	if err := tt.Click(zhCopy.Every); err != nil {
+		t.Fatalf("点击每隔按钮失败: %v", err)
+	}
+	tt.Frame()
+	if len(b.pendingDone) != 1 {
+		t.Fatalf("同任务并发编辑必须串行排队（一次仅 1 个在途 save），got pending=%d", len(b.pendingDone))
+	}
+	b.flushPending()
+	tt.Frame()
+	if len(b.pendingDone) != 1 {
+		t.Fatalf("首笔 save 完成后应自动派发第 2 笔合并后的 save，got pending=%d", len(b.pendingDone))
+	}
+	b.flushPending()
+	tt.Frame()
+	b.deferMethod = ""
+	if b.tasks[0].Name != "原任务改名" || b.tasks[0].Kind != pluginapi.ScheduledTaskKindInterval {
+		t.Fatalf("串行合并应同时保留名称修改与调度模式切换，got=%+v", b.tasks[0])
+	}
+
+	// 2. S5 runTaskNow 错误码本地化映射（CodeBusy -> ToastAlreadyRunning，其余 -> ToastRunFailed）。
+	st := newPageState(b.view(nil, nil, nil), nil)
+	st.tasks = append([]pluginapi.ScheduledTask(nil), b.tasks...)
+	d := st.ensureDraft(st.tasks[0])
+	b.errByMethod[rpcRunNow] = pluginapi.NewError(pluginapi.CodeBusy, "task already running")
+	st.runTaskNow("t-serial", d)
+	if got := st.errorBannerSig.Peek(); got != zhCopy.ToastAlreadyRunning {
+		t.Fatalf("CodeBusy 应映射为 ToastAlreadyRunning=%q，got=%q", zhCopy.ToastAlreadyRunning, got)
+	}
+	b.errByMethod[rpcRunNow] = errors.New("provider timeout")
+	st.runTaskNow("t-serial", d)
+	if got := st.errorBannerSig.Peek(); !strings.Contains(got, zhCopy.ToastRunFailed) || !strings.Contains(got, "provider timeout") {
+		t.Fatalf("普通运行失败应映射为 ToastRunFailed 前缀，got=%q", got)
+	}
+	delete(b.errByMethod, rpcRunNow)
+
+	// 3. 已挂载独立页收到 scheduled.changed{focusTaskId:"t-focus"} 时立即设置待高亮聚焦目标。
+	b.emitChangedPayload(json.RawMessage(`{"focusTaskId":"t-focus"}`))
+	tt.Frame()
 	assertReactiveClean(t, tt)
 }

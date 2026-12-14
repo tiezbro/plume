@@ -4,9 +4,11 @@ package usage
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -207,22 +209,15 @@ func TestUsageHeatmapHoverFutureSkipAndStackedHiddenSeriesHoverRecalc(t *testing
 		W: 960 - 32,
 		H: 112,
 	}
-	const topMonthH = float32(16)
-	const gap = float32(2)
-	gridH := max(float32(14), canvasRect.H-topMonthH)
-	cellW := max(float32(3), (canvasRect.W-float32(defaultHeatmapWeeks-1)*gap)/float32(defaultHeatmapWeeks))
-	cellH := max(float32(3), (gridH-6*gap)/7)
-	cellSize := min(cellW, cellH)
-	stepX := (canvasRect.W - cellSize) / max(float32(1), float32(defaultHeatmapWeeks-1))
-	if cellW <= cellH {
-		stepX = cellW + gap
+	g, okGeom := computeHeatmapGeom(canvasRect, defaultHeatmapWeeks)
+	if !okGeom {
+		t.Fatal("computeHeatmapGeom 返回无效几何")
 	}
-	stepY := cellSize + gap
 
 	// 1. 悬停活跃日（week=10, weekday=2）显示精确单日读数。
 	tester.MoveTo(ui.Point{
-		X: canvasRect.X + 10*stepX + cellSize/2,
-		Y: canvasRect.Y + topMonthH + 2*stepY + cellSize/2,
+		X: g.originX + 10*g.step + g.cellSize/2,
+		Y: g.originY + 2*g.step + g.cellSize/2,
 	})
 	tester.Frame()
 	wantReadout := "2026-03-11 · 4.2K tok · $0.42 · 6 req"
@@ -230,10 +225,20 @@ func TestUsageHeatmapHoverFutureSkipAndStackedHiddenSeriesHoverRecalc(t *testing
 		t.Fatalf("悬停热力图活跃格后未展示单日读数 %q，texts=%v", wantReadout, tester.Texts())
 	}
 
+	// 1b. 悬停在格子间隙中必须命中 -1 并清空读数。
+	tester.MoveTo(ui.Point{
+		X: g.originX + 10*g.step + g.cellSize + g.gap/2,
+		Y: g.originY + 2*g.step + g.cellSize/2,
+	})
+	tester.Frame()
+	if tester.HasText(wantReadout) {
+		t.Fatalf("悬停热力图格子间隙不得误命中活跃日，texts=%v", tester.Texts())
+	}
+
 	// 2. 悬停未来格（week=52, weekday=6, inFuture=true）必须跳过且清空读数。
 	tester.MoveTo(ui.Point{
-		X: canvasRect.X + 52*stepX + cellSize/2,
-		Y: canvasRect.Y + topMonthH + 6*stepY + cellSize/2,
+		X: g.originX + 52*g.step + g.cellSize/2,
+		Y: g.originY + 6*g.step + g.cellSize/2,
 	})
 	tester.Frame()
 	if tester.HasText("2026-12-31") || tester.HasText(wantReadout) {
@@ -286,4 +291,162 @@ func TestUsageAllEightCacheMissCausesBilingualMapping(t *testing.T) {
 			t.Fatalf("locale=%s 8 类缓存未命中归因存在重复或回退: %v", loc, seen)
 		}
 	}
+}
+
+func TestUsageMustFixSmallCostMaxYSingleReadoutCustomDateDebounceAndExportRetry(t *testing.T) {
+	smallCostRep := makeRichReport(filterPayload{Range: range7D, Metric: metricCost, GroupBy: groupModel})
+	smallCostRep.Stacked.Series = []string{"claude-4", "gpt-5"}
+	smallCostRep.Stacked.Totals = map[string]float64{"claude-4": 0.03, "gpt-5": 0.02}
+	smallCostRep.Stacked.Shares = map[string]float64{"claude-4": 0.6, "gpt-5": 0.4}
+	smallCostRep.Stacked.Buckets = []stackedBucket{
+		{Key: "2026-12-04", Label: "12-04", Values: map[string]float64{"claude-4": 0.03, "gpt-5": 0.02}, Total: 0.05, Requests: 2},
+		{Key: "2026-12-05", Label: "12-05", Values: map[string]float64{"claude-4": 0.01}, Total: 0.01, Requests: 1},
+	}
+
+	var (
+		queryCalls  int
+		pickCalls   int
+		pickErr     error
+		exportCalls int
+	)
+	view := pluginsurface.View{
+		PluginID:  "plume.usage",
+		SlotID:    "usage",
+		SurfaceID: "ext:plume.usage:usage",
+		MountSeq:  11,
+		Call: func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+			switch method {
+			case rpcMethodQuery:
+				queryCalls++
+				var req queryRPCRequest
+				_ = json.Unmarshal(args, &req)
+				rep := smallCostRep
+				rep.Filter = req.Filter
+				rep.Stacked.Metric = req.Filter.Metric
+				done(encodeQueryResponse(t, rep), nil)
+			case rpcMethodExportCSV:
+				exportCalls++
+				raw, _ := json.Marshal(exportCSVRPCResponse{
+					Path: "/authorized/out.csv", Filename: "out.csv", Rows: 2, Size: 64,
+				})
+				done(raw, nil)
+			}
+		},
+	}
+	deps := Deps{
+		PickExportDir: func(done func(string, error)) {
+			pickCalls++
+			if pickErr != nil {
+				done("", pickErr)
+				return
+			}
+			done("/authorized", nil)
+		},
+	}
+
+	tester, _, _ := mountUsageTester(t, view, deps, 960, 1600)
+	defer tester.Close()
+	m := locales.In("zh-Hans")
+	tester.Frame()
+	tester.Frame()
+
+	// 1. 切换费用指标（小额 $0.05）：Y 轴上界保持 $0.05 而非被 1.0 压扁，悬停仅出现单一顶栏读数（无柱上重复读数）。
+	if err := tester.Click(m.UsageMetricCost()); err != nil {
+		t.Fatalf("切换费用指标失败: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("$0.05") || tester.HasText("$1.00") {
+		t.Fatalf("小额费用柱图 maxY 不得被兜底 1.0 压扁，texts=%v", tester.Texts())
+	}
+	legRect, okLeg := tester.Find("claude-4")
+	if !okLeg {
+		t.Fatal("未定位到堆叠图例 claude-4")
+	}
+	tester.MoveTo(ui.Point{X: 300, Y: legRect.Y - 12 - 98})
+	tester.Frame()
+	readout := "12-04 · $0.05 (2 req)"
+	readoutHits := 0
+	for _, txt := range tester.Texts() {
+		if txt == readout {
+			readoutHits++
+		}
+	}
+	if readoutHits != 1 {
+		t.Fatalf("悬停柱图读数应仅在顶栏展示 1 次（禁止柱上重复浮标），want=1 got=%d texts=%v", readoutHits, tester.Texts())
+	}
+
+	// 2. 供应商下拉按 Esc 关闭自身，恢复默认 Esc 处理。
+	if err := tester.Click(m.UsageProviderAll()); err != nil {
+		t.Fatalf("打开供应商下拉失败: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("anthropic") {
+		t.Fatalf("供应商下拉应展示 anthropic")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if tester.HasText("anthropic") {
+		t.Fatalf("按 Esc 应关闭供应商下拉菜单，texts=%v", tester.Texts())
+	}
+
+	// 3. 导出失败后点击重试按钮重新触发导出流程（PickExportDir），不误走 usage.query。
+	pickErr = errors.New("picker failed")
+	if err := tester.Click(m.UsageExportCSV()); err != nil {
+		t.Fatalf("点击导出 CSV 失败: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("picker failed") || !tester.HasText(m.CommonRetry()) {
+		t.Fatalf("导出失败应显示错误与重试按钮，texts=%v", tester.Texts())
+	}
+	queriesBeforeRetry := queryCalls
+	pickErr = nil
+	if err := tester.Click(m.CommonRetry()); err != nil {
+		t.Fatalf("点击导出重试按钮失败: %v", err)
+	}
+	tester.Frame()
+	if pickCalls != 2 || exportCalls != 1 || queryCalls != queriesBeforeRetry {
+		t.Fatalf("导出失败的重试按钮必须重试导出而非重查统计: pick=%d export=%d queries=%d/%d",
+			pickCalls, exportCalls, queryCalls, queriesBeforeRetry)
+	}
+
+	// 4. 手输不完整自定义日期不逐键触发 usage.query，防抖后仅本地标非法；补齐合法日期后立即触发重查。
+	if err := tester.Click(m.UsageRangeCustom()); err != nil {
+		t.Fatalf("切到自定义日期失败: %v", err)
+	}
+	tester.Frame()
+	queriesBeforeType := queryCalls
+	if err := tester.Click("Start (YYYY-MM-DD)"); err != nil {
+		t.Fatalf("聚焦开始日期输入框失败: %v", err)
+	}
+	tester.Frame()
+	tester.Key(0, ui.KeyEnd)
+	for range 10 {
+		tester.Key(0, ui.KeyBackspace)
+	}
+	tester.Type("1960-01-0")
+	tester.Frame()
+	if queryCalls != queriesBeforeType {
+		t.Fatalf("输入不完整日期 1960-01-0 时不得立即触发 usage.query，got=%d want=%d", queryCalls, queriesBeforeType)
+	}
+	tester.Advance(350 * time.Millisecond)
+	tester.Frame()
+	if queryCalls != queriesBeforeType {
+		t.Fatalf("不完整日期防抖到期后也不得扫账本发无效 usage.query，got=%d want=%d", queryCalls, queriesBeforeType)
+	}
+	foundRangeErr := false
+	for _, txt := range tester.Texts() {
+		if strings.Contains(txt, "YYYY-MM-DD") {
+			foundRangeErr = true
+			break
+		}
+	}
+	if !foundRangeErr {
+		t.Fatalf("不完整日期防抖到期后应展示本地 YYYY-MM-DD 格式提示，texts=%v", tester.Texts())
+	}
+	tester.Type("1")
+	tester.Frame()
+	if queryCalls != queriesBeforeType+1 {
+		t.Fatalf("补齐完整合法日期 1960-01-01 后应立即触发 1 次 usage.query，got=%d want=%d", queryCalls, queriesBeforeType+1)
+	}
+	assertCleanReactive(t, tester)
 }

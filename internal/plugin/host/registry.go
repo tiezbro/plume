@@ -386,6 +386,13 @@ func New(cfg Config) *Host {
 // UIBatch 返回宿主关联的纯 Go 按帧 UI 合批器。
 func (h *Host) UIBatch() *UIBatch { return h.uiBatch }
 
+// SetDynamicNetFetchDomains 绑定宿主受控的按插件 ID 隔离动态 net.fetch 域名白名单查询，仅叠加于已声明 CapNetFetch 的插件清单之上。
+func (h *Host) SetDynamicNetFetchDomains(lookup func(pluginID string) []string) {
+	if h != nil && h.capGate != nil {
+		h.capGate.SetDynamicNetFetchDomains(lookup)
+	}
+}
+
 func (h *Host) reportDiagnostic(op, pluginID string, err error) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return

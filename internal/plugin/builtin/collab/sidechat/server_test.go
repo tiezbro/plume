@@ -273,11 +273,24 @@ func TestQuoteActionCreatesSideChatAndPublishesSingleSessionState(t *testing.T) 
 	}
 	env.mu.Unlock()
 
-	if launched.Owner != PluginID || launched.ParentSessionID != "parent-1" || launched.Model != "side-fast-model" {
-		t.Fatalf("unexpected launch request: %+v", launched)
+	if launched.Owner != PluginID || launched.ParentSessionID != "parent-1" || launched.Model != "side-fast-model" || launched.Title != "" {
+		t.Fatalf("unexpected launch request (title must stay empty for auto-naming): %+v", launched)
 	}
-	if draftCount != 1 || !strings.Contains(draftText, "> Explain how mutex lock ordering") {
-		t.Fatalf("expected quoted draft in side-chat, got count=%d text=%q", draftCount, draftText)
+	if draftCount != 0 {
+		t.Fatalf("structured quote must not write markdown '> ' via draftToSession, got count=%d text=%q", draftCount, draftText)
+	}
+	quotePub := waitForPublishedUI(t, h, "structured sidechat.quote event", func(pub pluginapi.UIPublishBody) bool {
+		return pub.SurfaceID == surf1 && pub.Event == eventSideChatQuote
+	})
+	var qEv struct {
+		QuoteID   string `json:"quoteId"`
+		SessionID string `json:"sessionId"`
+		Quote     string `json:"quote"`
+		FromLabel string `json:"fromLabel"`
+	}
+	if err := json.Unmarshal(quotePub.Payload, &qEv); err != nil || qEv.QuoteID == "" || qEv.SessionID != out.SessionID ||
+		!strings.Contains(qEv.Quote, "Explain how mutex lock ordering") || qEv.FromLabel != "assistant" {
+		t.Fatalf("unexpected structured quote event: %s", string(quotePub.Payload))
 	}
 
 	// 验证向 surf1 推送单子会话快照（Mode==single、无 Tabs/AllowAddTab/HeaderActions、带匹配 MountSeq 与路由信封）。

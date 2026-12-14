@@ -80,6 +80,11 @@ func (st *chipViewState) buildWorktreeMenuPopover(r ui.Reader[theme.Palette]) {
 					overlay.MenuSeparator()
 				}
 
+				curP := ui.Untrack(r.Get)
+				mergeIconCol := s.Color{}
+				if k.busy == "merge" {
+					mergeIconCol = curP.Accent
+				}
 				overlay.MenuItem(overlay.MenuItemSpec{
 					Key:           "wt-act-merge-" + st.slotKey,
 					Title:         curM.WtMenuMergeToBase(baseLabel),
@@ -89,11 +94,16 @@ func (st *chipViewState) buildWorktreeMenuPopover(r ui.Reader[theme.Palette]) {
 					Icon:          icons.GitMerge,
 					IconSize:      13,
 					IconSlotWidth: 18,
+					IconColor:     mergeIconCol,
 					Disabled:      mergeWhy != "" || busy,
 					OnClick:       st.runMerge,
 				})
 
 				if !conflicted {
+					syncIconCol := s.Color{}
+					if k.busy == "sync" {
+						syncIconCol = curP.Accent
+					}
 					overlay.MenuItem(overlay.MenuItemSpec{
 						Key:           "wt-act-sync-" + st.slotKey,
 						Title:         curM.WtMenuSyncFromBase(baseLabel),
@@ -103,6 +113,7 @@ func (st *chipViewState) buildWorktreeMenuPopover(r ui.Reader[theme.Palette]) {
 						Icon:          icons.RefreshCw,
 						IconSize:      13,
 						IconSlotWidth: 18,
+						IconColor:     syncIconCol,
 						Disabled:      syncWhy != "" || busy,
 						OnClick:       st.runSync,
 					})

@@ -78,6 +78,15 @@ func (s *Store) RecoveredFrom() string {
 	return s.recoveredFrom
 }
 
+// RecoveredNotice 返回不含本机绝对路径的脱敏损坏库恢复标识（仅文件 basename；未触发恢复时为空）。
+func (s *Store) RecoveredNotice() string {
+	rf := strings.TrimSpace(s.RecoveredFrom())
+	if rf == "" {
+		return ""
+	}
+	return filepath.Base(rf)
+}
+
 func (s *Store) load() error {
 	raw, err := os.ReadFile(s.filePath)
 	if err != nil {

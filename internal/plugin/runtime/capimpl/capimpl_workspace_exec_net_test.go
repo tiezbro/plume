@@ -3,10 +3,12 @@ package capimpl
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -466,4 +468,236 @@ func TestNetFetchSSRFBlockingControlledClientAndExtras(t *testing.T) {
 	if err != nil || string(extraRaw) != `{"sessions":[]}` {
 		t.Fatalf("RegisterExtra dispatch failed: %s err=%v", extraRaw, err)
 	}
+}
+
+func TestNetFetchNoRedirectCrossOriginStripChunkedAndDynamicEnterpriseDomains(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. 跨源重定向必须剥离 PRIVATE-TOKEN / X-Api-Key / Authorization / Proxy-Authorization / Cookie，同时保留普通请求头。
+	var destHeaders http.Header
+	destSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		destHeaders = req.Header.Clone()
+		_, _ = w.Write([]byte("landed"))
+	}))
+	defer destSrv.Close()
+
+	largeBody := strings.Repeat("diff-line-0123456789abcdef\n", 800) // ~21.6 KiB
+	srcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/redir":
+			http.Redirect(w, req, destSrv.URL+"/target", http.StatusFound)
+		case "/big":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(largeBody))
+		default:
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	defer srcSrv.Close()
+
+	dataDir := t.TempDir()
+	r := New(Config{DataDir: dataDir, HTTPClient: srcSrv.Client()})
+	caller := capgate.CallerIdentity{PluginID: pullRequestsPluginID}
+
+	// followRedirects=false 直接返回 302 与 Location，不跟随重定向。
+	noFollow := false
+	rawNoRedir, err := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{
+			URL:             srcSrv.URL + "/redir",
+			FollowRedirects: &noFollow,
+			Headers:         map[string]string{"PRIVATE-TOKEN": "glpat-secret"},
+		}),
+	})
+	if err != nil {
+		t.Fatalf("followRedirects=false failed: %v", err)
+	}
+	var noRedirRes fetchResult
+	if err := json.Unmarshal(rawNoRedir, &noRedirRes); err != nil || noRedirRes.Status != http.StatusFound || noRedirRes.Headers["Location"] != destSrv.URL+"/target" {
+		t.Fatalf("unexpected followRedirects=false result: %s err=%v", rawNoRedir, err)
+	}
+
+	// 默认 followRedirects=true 跨源跳转时剥离全部敏感认证头。
+	rawCross, err := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{
+			URL: srcSrv.URL + "/redir",
+			Headers: map[string]string{
+				"Authorization":       "Bearer tok",
+				"Proxy-Authorization": "Basic abc",
+				"Cookie":              "sid=1",
+				"PRIVATE-TOKEN":       "glpat-secret",
+				"X-Api-Key":           "ak-secret",
+				"X-Custom":            "keep-me",
+			},
+		}),
+	})
+	if err != nil {
+		t.Fatalf("cross-origin redirect failed: %v", err)
+	}
+	var crossRes fetchResult
+	if err := json.Unmarshal(rawCross, &crossRes); err != nil || crossRes.Body != "landed" {
+		t.Fatalf("unexpected cross-origin body: %s err=%v", rawCross, err)
+	}
+	for _, stripped := range []string{"Authorization", "Proxy-Authorization", "Cookie", "PRIVATE-TOKEN", "X-Api-Key"} {
+		if got := destHeaders.Get(stripped); got != "" {
+			t.Fatalf("header %s leaked across origin redirect: %q", stripped, got)
+		}
+	}
+	if destHeaders.Get("X-Custom") != "keep-me" {
+		t.Fatalf("expected non-sensitive X-Custom preserved, got %q", destHeaders.Get("X-Custom"))
+	}
+
+	// 2. 大响应体分块读取（fetch + read_chunk）、跨插件隔离与末块后自动清理 token。
+	firstRaw, err := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{
+			URL:              srcSrv.URL + "/big",
+			MaxResponseBytes: 64 * 1024,
+			ChunkBytes:       4096,
+		}),
+	})
+	if err != nil {
+		t.Fatalf("chunked fetch failed: %v", err)
+	}
+	var chunkRes fetchResult
+	if err := json.Unmarshal(firstRaw, &chunkRes); err != nil || !chunkRes.HasMore || chunkRes.BodyToken == "" || chunkRes.BodyBase64 == "" {
+		t.Fatalf("expected chunked response, got %s err=%v", firstRaw, err)
+	}
+	// 其他插件不得借用该 bodyToken。
+	_, stealErr := r.Invoke(ctx, capgate.Request{
+		Caller:     capgate.CallerIdentity{PluginID: "com.other.plugin"},
+		Capability: pluginapi.CapNetFetch, Action: "read_chunk",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/big", BodyToken: chunkRes.BodyToken, Offset: chunkRes.NextOffset, ChunkBytes: 4096}),
+	})
+	assertPluginErrCode(t, stealErr, pluginapi.CodeNotFound)
+
+	var assembled strings.Builder
+	b0, err := base64.StdEncoding.DecodeString(chunkRes.BodyBase64)
+	if err != nil {
+		t.Fatalf("decode chunk 0: %v", err)
+	}
+	assembled.Write(b0)
+	tok := chunkRes.BodyToken
+	off := chunkRes.NextOffset
+	for chunkRes.HasMore {
+		nextRaw, err := r.Invoke(ctx, capgate.Request{
+			Caller: caller, Capability: pluginapi.CapNetFetch, Action: "read_chunk",
+			Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/big", BodyToken: tok, Offset: off, ChunkBytes: 4096}),
+		})
+		if err != nil {
+			t.Fatalf("read_chunk at %d failed: %v", off, err)
+		}
+		var next fetchResult
+		if err := json.Unmarshal(nextRaw, &next); err != nil {
+			t.Fatalf("decode read_chunk: %v", err)
+		}
+		part, err := base64.StdEncoding.DecodeString(next.BodyBase64)
+		if err != nil {
+			t.Fatalf("decode chunk base64: %v", err)
+		}
+		assembled.Write(part)
+		off = next.NextOffset
+		chunkRes = next
+	}
+	if assembled.String() != largeBody {
+		t.Fatalf("chunk reassembly mismatch: got %d bytes want %d bytes", assembled.Len(), len(largeBody))
+	}
+	// 读完末块后 token 必须自动销毁。
+	_, rereadErr := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapNetFetch, Action: "read_chunk",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/big", BodyToken: tok, Offset: 0, ChunkBytes: 4096}),
+	})
+	assertPluginErrCode(t, rereadErr, pluginapi.CodeNotFound)
+
+	// 3. 动态企业域名授权（通过 capgate.Gate 叠加）：按插件隔离、禁通配符、不授予无静态 CapNetFetch 的插件、支持持久化账号并叠加 SSRF 防护。
+	srcURL, err := url.Parse(srcSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcHost := srcURL.Hostname()
+	gate := capgate.NewGate(r, capgate.QuotaConfig{})
+	gate.SetDynamicNetFetchDomains(r.DynamicNetFetchDomains)
+
+	prCaller := capgate.CallerIdentity{
+		PluginID: pullRequestsPluginID,
+		Capabilities: []pluginapi.CapabilityGrant{
+			{Name: pluginapi.CapNetFetch, Domains: []string{"github.com"}},
+		},
+	}
+	otherCaller := capgate.CallerIdentity{
+		PluginID: "com.other.net",
+		Capabilities: []pluginapi.CapabilityGrant{
+			{Name: pluginapi.CapNetFetch, Domains: []string{"github.com"}},
+		},
+	}
+	noGrantCaller := capgate.CallerIdentity{PluginID: pullRequestsPluginID}
+
+	if _, ok := r.AuthorizeNetFetchDomain(pullRequestsPluginID, "*.corp.example"); ok {
+		t.Fatal("wildcard enterprise host must be rejected")
+	}
+	// 未放行前禁止访问动态主机。
+	_, deniedBefore := gate.Invoke(ctx, capgate.Request{
+		Caller: prCaller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/ok"}),
+	})
+	assertPluginErrCode(t, deniedBefore, pluginapi.CodePermissionDenied)
+
+	release, ok := r.AuthorizeNetFetchDomain(pullRequestsPluginID, srcSrv.URL+"/api/v3")
+	if !ok {
+		t.Fatalf("expected AuthorizeNetFetchDomain ok for %s", srcHost)
+	}
+	if _, err := gate.Invoke(ctx, capgate.Request{
+		Caller: prCaller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/ok"}),
+	}); err != nil {
+		t.Fatalf("authorized enterprise domain should succeed: %v", err)
+	}
+	// 其他插件或无静态 CapNetFetch 声明的调用方不得蹭用授权。
+	_, deniedOther := gate.Invoke(ctx, capgate.Request{
+		Caller: otherCaller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/ok"}),
+	})
+	assertPluginErrCode(t, deniedOther, pluginapi.CodePermissionDenied)
+	_, deniedNoGrant := gate.Invoke(ctx, capgate.Request{
+		Caller: noGrantCaller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/ok"}),
+	})
+	assertPluginErrCode(t, deniedNoGrant, pluginapi.CodePermissionDenied)
+
+	// 幂等释放后立即收回放行。
+	release()
+	release()
+	_, deniedAfter := gate.Invoke(ctx, capgate.Request{
+		Caller: prCaller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{URL: srcSrv.URL + "/ok"}),
+	})
+	assertPluginErrCode(t, deniedAfter, pluginapi.CodePermissionDenied)
+
+	// 持久化 plume.pull-requests/store.json 中仅 enabled=true 的账号域名自动进入动态白名单，但 SSRF 校验仍强制生效。
+	storeFile := filepath.Join(dataDir, pluginDataDirName, pullRequestsPluginID, "store.json")
+	if err := os.MkdirAll(filepath.Dir(storeFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	storeJSON := `{"accounts":{"version":1,"accounts":[{"id":"a1","baseUrl":"https://gitlab.corp.example/gitlab","enabled":true},{"id":"a2","baseUrl":"https://disabled.corp.example","enabled":false}]}}`
+	if err := os.WriteFile(storeFile, []byte(storeJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dynHosts := r.DynamicNetFetchDomains(pullRequestsPluginID)
+	if len(dynHosts) != 1 || dynHosts[0] != "gitlab.corp.example" {
+		t.Fatalf("expected only enabled persisted enterprise host, got %v", dynHosts)
+	}
+	rStrict := New(Config{DataDir: dataDir})
+	relLoop, ok := rStrict.AuthorizeNetFetchDomain(pullRequestsPluginID, "http://127.0.0.1:8080")
+	if !ok {
+		t.Fatal("expected syntactically valid IP host accepted by AuthorizeNetFetchDomain")
+	}
+	defer relLoop()
+	strictGate := capgate.NewGate(rStrict, capgate.QuotaConfig{})
+	strictGate.SetDynamicNetFetchDomains(rStrict.DynamicNetFetchDomains)
+	_, ssrfErr := strictGate.Invoke(ctx, capgate.Request{
+		Caller: prCaller, Capability: pluginapi.CapNetFetch, Action: "fetch",
+		Payload: mustRaw(t, fetchRequest{URL: "http://127.0.0.1:8080/internal"}),
+	})
+	assertPluginErrCode(t, ssrfErr, pluginapi.CodePermissionDenied)
 }

@@ -81,7 +81,7 @@ func buildTaskCard(r ui.Reader[theme.Palette], st *pageState, initialTask plugin
 			return cur.Accent
 		}
 		return cur.Line
-	}, ui.Animation{Duration: 300 * time.Millisecond, Ease: motion.EaseOpen})
+	}, ui.Animation{Duration: 300 * time.Millisecond, Ease: ui.CubicBezier(0.4, 0, 0.2, 1)})
 
 	card := ui.Column().Key(keyPrefix).Style(
 		s.Width(s.Fill), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(borderAnim.Get),
@@ -242,7 +242,7 @@ func buildCardHeader(
 			Size:    theme.HeightCompact, IconSize: 12,
 			Tone: action.IconToneGhost, ShrinkZero: true,
 			Disabled: func() bool {
-				return busyMemo.Get() || draft.startingSig.Get() || statusMemo.Get() == cardStatusRunning
+				return busyMemo.Get() || draft.startingSig.Get() || statusMemo.Get() != cardStatusIdle
 			},
 			OnClick: func() {
 				st.runTaskNow(taskID, draft)
@@ -284,6 +284,22 @@ func buildCardHeader(
 	})
 }
 
+func easeSineInOut(t float32) float32 {
+	return float32(0.5 - 0.5*math.Cos(math.Pi*float64(t)))
+}
+
+// plumeBreatheHueMix 1:1 复刻 c9e681b7 DrawPlumeBreathe 色相曲线：0%/33% accent -> 66% violet -> 100% accent。
+func plumeBreatheHueMix(t float32) float32 {
+	switch {
+	case t <= 0.33:
+		return 0
+	case t <= 0.66:
+		return easeSineInOut((t - 0.33) / 0.33)
+	default:
+		return 1 - easeSineInOut((t-0.66)/0.34)
+	}
+}
+
 func buildBreatheDot(size float32, accentFn, violetFn func() s.Color, reducedFn func() bool) {
 	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	theme.RepaintOnTheme(box)
@@ -296,20 +312,38 @@ func buildBreatheDot(size float32, accentFn, violetFn func() s.Color, reducedFn 
 			painter.Fill(ui.Rect{X: cx - coreR, Y: cy - coreR, W: coreR * 2, H: coreR * 2}, accent, coreR)
 			return
 		}
-		painter.AnimationFrameRate(30)
+		painter.AnimationFrameRate(60)
 		t := float32(math.Mod(float64(painter.Now().UnixMilli()), 2400.0) / 2400.0)
-		hueMix := float32(0.5 - 0.5*math.Cos(2*math.Pi*float64(t)))
-		col := accent.MixOklab(violet, hueMix)
-		waveR := (size * 0.5) * (0.35 + 0.65*t)
-		waveAlpha := 0.55 * (1.0 - t)
-		if waveAlpha > 0.01 {
-			painter.Border(
-				ui.Rect{X: cx - waveR, Y: cy - waveR, W: waveR * 2, H: waveR * 2},
-				col.Alpha(waveAlpha), 1.25, waveR,
-			)
+		col := accent.MixOklab(violet, plumeBreatheHueMix(t))
+
+		offsets := [2]float32{0, 0.5}
+		for _, offset := range offsets {
+			wt := t + offset
+			if wt >= 1 {
+				wt -= 1
+			}
+			k := easeSineInOut(wt)
+			waveR := (size * 0.5) * (0.30 + 0.70*k)
+			waveAlpha := 0.55 * (1.0 - k)
+			if waveAlpha > 0.01 {
+				waveCol := accent.MixOklab(violet, plumeBreatheHueMix(wt))
+				painter.Border(
+					ui.Rect{X: cx - waveR, Y: cy - waveR, W: waveR * 2, H: waveR * 2},
+					waveCol.Alpha(waveAlpha), 1.35, waveR,
+				)
+			}
 		}
-		coreR := size * (0.28 + 0.05*hueMix)
+
+		var coreScale float32
+		switch {
+		case t < 0.33:
+			coreScale = 0.58 + 0.04*easeSineInOut(t/0.33)
+		case t < 0.66:
+			coreScale = 0.62 - 0.02*easeSineInOut((t-0.33)/0.33)
+		default:
+			coreScale = 0.60 - 0.02*easeSineInOut((t-0.66)/0.34)
+		}
+		coreR := (size * 0.5) * coreScale
 		painter.Fill(ui.Rect{X: cx - coreR, Y: cy - coreR, W: coreR * 2, H: coreR * 2}, col, coreR)
-		painter.RepaintNext()
 	})
 }

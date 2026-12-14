@@ -131,9 +131,11 @@ func (a *app) initPluginUIManager(pluginRT *pluginruntime.Runtime, dataDir strin
 		Runtime: pluginRT, HostActionFn: a.handlePluginHostAction, ResolveRequestFn: a.resolvePluginUIRequest,
 		ResolveMediaFileFn: func(_, _, mediaRef string) (string, string, error) { return mediaStore.ResolveMediaFile(mediaRef) },
 		SessionIDFn:        a.RT.CurrentSessionID,
-		OnInvalidate:       func() { a.RT.Dispatch(func() { a.Signals.Notify(kit.DomainPlugins, kit.DomainPanel, kit.DomainChat) }) },
-		OnError:            func(pluginID string, err error) { log.Printf("pluginui %s error: %v", pluginID, err) },
-		OnErrorToast:       func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
+		OnInvalidate: func() {
+			a.RT.Dispatch(func() { a.Signals.Notify(kit.DomainPlugins, kit.DomainPanel, kit.DomainChat, kit.DomainOverlays) })
+		},
+		OnError:      func(pluginID string, err error) { log.Printf("pluginui %s error: %v", pluginID, err) },
+		OnErrorToast: func(msg string) { a.RT.Dispatch(func() { a.PushToast(ui.Toast{Title: msg, Type: "error"}) }) },
 	})
 	a.ensureSSHHost(dataDir)
 	a.ensureWebHost(dataDir)
@@ -544,7 +546,7 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 			panelframe.LaunchPanelKind(&a.App, &a.panels.frame, kind)
 			res["panel"] = string(kind)
 		case uischema.HostActionClosePanel:
-			a.closeHostPanelTarget(pluginID, cmp.Or(target, pstr("panel", "kind")))
+			a.closeHostPanelTargetWithPayload(pluginID, cmp.Or(target, pstr("panel", "kind")), act.Payload)
 		case uischema.HostActionDraftInSession:
 			a.handleDraftInSessionHostAction(sid, pstr("text"), act)
 			res["sessionId"] = sid
@@ -588,8 +590,11 @@ func (a *app) handlePluginHostAction(ctx context.Context, pluginID string, act u
 	return marshalHostActionJSON(res)
 }
 func (a *app) sendToSessionOnUI(sessionID, text string, deliver commands.Delivery) (string, error) {
-	if a == nil || a.turns == nil {
+	if a == nil || a.turns == nil || a.RT == nil || a.RT.Agent == nil {
 		return "", errors.New("turn controller unavailable")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("message text must not be empty")
 	}
 	sid := strings.TrimSpace(sessionID)
 	v, allowCreate := a.CurrentView(), sid == ""
@@ -605,11 +610,21 @@ func (a *app) sendToSessionOnUI(sessionID, text string, deliver commands.Deliver
 	if _, ok := a.ModelForSession(sid); !ok {
 		return "", errors.New("no available model for target session")
 	}
+	if fc := a.AgentRuntime.Workflow.FileChanges; (v != nil && (v.Loading || v.Truncating || v.Compacting)) || (fc != nil && fc.Lock.IsUndoing()) {
+		return "", errors.New("target session is busy and cannot accept message")
+	}
+	before := snapshotSendView(v)
 	a.turns.SendMessageToViewWithDelivery(v, allowCreate, text, nil, nil, deliver, deliver == commands.DeliveryFollowUp)
-	if v != nil && len(v.Messages) > 0 {
+	if v == nil && allowCreate {
+		v = a.Draft
+	}
+	if !before.accepted(v) {
+		return "", errors.New("target session rejected message delivery")
+	}
+	if len(v.Messages) > 0 {
 		return fmt.Sprintf("turn-%s-%d", cmp.Or(v.Id, sid), v.Messages[len(v.Messages)-1].Id), nil
 	}
-	return fmt.Sprintf("turn-%s-%d", sid, time.Now().UnixNano()), nil
+	return fmt.Sprintf("turn-%s-%d", cmp.Or(v.Id, sid), time.Now().UnixNano()), nil
 }
 
 // resolveHostPanelKind 仅放行归属当前 pluginID 且已在启用目录注册的面板槽位，杜绝跨插件伪造或越权拉起核心面板。
@@ -630,11 +645,4 @@ func (a *app) resolveHostPanelKind(pluginID, target string) state.PanelTabKind {
 		return state.PanelTabKind(ext)
 	}
 	return ""
-}
-func (a *app) closeHostPanelTarget(pluginID, target string) {
-	if kind := a.resolveHostPanelKind(pluginID, target); kind != "" {
-		for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
-			panelframe.ClosePanelTab(&a.App, &a.panels.frame, id)
-		}
-	}
 }

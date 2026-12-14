@@ -134,9 +134,24 @@ test("createWorktreeClient validates required IDs and forwards all 9 actions", a
     calls.push({ capability, action, payload });
     switch (action) {
       case "status":
-        return { data: { sessionId: "s1", projectPicked: true, hasActiveWorktree: true, branch: "plume/session-s1" } };
+        return {
+          data: {
+            sessionId: "s1",
+            projectPicked: true,
+            hasActiveWorktree: true,
+            branch: "plume/session-s1",
+            running: true,
+            archived: false,
+          },
+        };
       case "list":
-        return { data: { items: [{ sessionId: "s1", active: true }], config: { rootDir: "", fetchFirst: false, autoClean: false, keepLimit: 15 }, resolvedRootDir: "/wt" } };
+        return {
+          data: {
+            items: [{ sessionId: "s1", projectId: "proj-1", projectName: "Plume App", active: true }],
+            config: { rootDir: "", fetchFirst: false, autoClean: false, keepLimit: 15 },
+            resolvedRootDir: "/wt",
+          },
+        };
       case "get_config":
         return { data: { config: { rootDir: "", fetchFirst: false, autoClean: false, keepLimit: 15 }, resolvedRootDir: "/wt" } };
       case "save_config":
@@ -188,7 +203,10 @@ test("createWorktreeClient validates required IDs and forwards all 9 actions", a
     WORKTREE_ACTIONS.map((a) => ["workspace.worktree", a]),
   );
   assert.equal(st.branch, "plume/session-s1");
+  assert.equal(st.running, true);
+  assert.equal(st.archived, false);
   assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].projectName, "Plume App");
   assert.equal(cfg.config.keepLimit, 15);
   assert.equal(savedCfg.config.keepLimit, 10);
   assert.deepEqual(pick, { projectId: "proj-1", enabled: false });
@@ -215,7 +233,16 @@ test("createWakeupsClient validates required fields, forces scope=tasks, and for
     calls.push({ capability, action, payload });
     switch (action) {
       case "list":
-        return { data: { tasks: [sampleTask], unseenFailureCount: 1, serverNowUnixMs: 1700000010000 } };
+        return {
+          data: {
+            tasks: [sampleTask],
+            unseenFailureCount: 1,
+            serverNowUnixMs: 1700000010000,
+            sessionStatuses: {
+              "sess-1": { exists: true, running: true, waitingApproval: true },
+            },
+          },
+        };
       case "save":
         if (payload.markAllSeen) {
           return { data: { task: sampleTask, markedCount: 3 } };

@@ -602,8 +602,8 @@ func TestManifestValidationAndContractSpec(t *testing.T) {
 			t.Fatalf("tool %q invalid schema: %v", td.Name, err)
 		}
 	}
-	if len(m.Commands) != 2 {
-		t.Fatalf("want 2 commands, got %d", len(m.Commands))
+	if len(m.Commands) != 4 {
+		t.Fatalf("want 4 commands, got %d", len(m.Commands))
 	}
 	if len(m.Events) != 3 {
 		t.Fatalf("want 3 events, got %d", len(m.Events))

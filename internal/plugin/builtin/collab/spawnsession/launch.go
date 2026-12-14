@@ -42,26 +42,27 @@ type launchRequestSpec struct {
 }
 
 type sessionMeta struct {
-	ID              string
-	Title           string
-	CWD             string
-	ProjectID       string
-	Status          string
-	Archived        bool
-	ParentSessionID string
-	Owner           string
-	Kind            string
-	IsTopLevel      *bool
-	ForkedFrom      string
-	CreatedAt       int64
-	UpdatedAt       int64
-	CanAutoSpawn    *bool
-	TurnCause       string
-	OriginID        string
-	ReportBack      bool
-	AutoArchive     bool
-	CallIn          string
-	SpawnName       string
+	ID                string
+	Title             string
+	CWD               string
+	ProjectID         string
+	Status            string
+	Archived          bool
+	ParentSessionID   string
+	Owner             string
+	Kind              string
+	IsTopLevel        *bool
+	ForkedFrom        string
+	CreatedAt         int64
+	UpdatedAt         int64
+	CanAutoSpawn      *bool
+	TurnCause         string
+	WorktreeSupported *bool
+	OriginID          string
+	ReportBack        bool
+	AutoArchive       bool
+	CallIn            string
+	SpawnName         string
 }
 
 type spawnedFromWire struct {
@@ -105,24 +106,25 @@ func (s *spawnService) fetchSessionMeta(ctx context.Context, host *pluginsdk.Hos
 	}
 	var env struct {
 		Session struct {
-			ID              string           `json:"id"`
-			Title           string           `json:"title,omitempty"`
-			CWD             string           `json:"cwd,omitempty"`
-			ProjectID       string           `json:"projectId,omitempty"`
-			Status          string           `json:"status,omitempty"`
-			Archived        bool             `json:"archived,omitempty"`
-			ParentID        string           `json:"parentId,omitempty"`
-			ParentSessionID string           `json:"parentSessionId,omitempty"`
-			Owner           string           `json:"owner,omitempty"`
-			Kind            string           `json:"kind,omitempty"`
-			IsTopLevel      *bool            `json:"isTopLevel,omitempty"`
-			ForkedFrom      string           `json:"forkedFrom,omitempty"`
-			CreatedAt       int64            `json:"createdAt,omitempty"`
-			UpdatedAt       int64            `json:"updatedAt,omitempty"`
-			CanAutoSpawn    *bool            `json:"canAutoSpawn,omitempty"`
-			TurnCause       string           `json:"turnCause,omitempty"`
-			SpawnedFromMeta *spawnedFromWire `json:"spawnedFromMeta,omitempty"`
-			SpawnedFrom     *spawnedFromWire `json:"spawnedFrom,omitempty"`
+			ID                string           `json:"id"`
+			Title             string           `json:"title,omitempty"`
+			CWD               string           `json:"cwd,omitempty"`
+			ProjectID         string           `json:"projectId,omitempty"`
+			Status            string           `json:"status,omitempty"`
+			Archived          bool             `json:"archived,omitempty"`
+			ParentID          string           `json:"parentId,omitempty"`
+			ParentSessionID   string           `json:"parentSessionId,omitempty"`
+			Owner             string           `json:"owner,omitempty"`
+			Kind              string           `json:"kind,omitempty"`
+			IsTopLevel        *bool            `json:"isTopLevel,omitempty"`
+			ForkedFrom        string           `json:"forkedFrom,omitempty"`
+			CreatedAt         int64            `json:"createdAt,omitempty"`
+			UpdatedAt         int64            `json:"updatedAt,omitempty"`
+			CanAutoSpawn      *bool            `json:"canAutoSpawn,omitempty"`
+			TurnCause         string           `json:"turnCause,omitempty"`
+			WorktreeSupported *bool            `json:"worktreeSupported,omitempty"`
+			SpawnedFromMeta   *spawnedFromWire `json:"spawnedFromMeta,omitempty"`
+			SpawnedFrom       *spawnedFromWire `json:"spawnedFrom,omitempty"`
 		} `json:"session"`
 	}
 	if err := json.Unmarshal(res.Data, &env); err != nil {
@@ -130,21 +132,28 @@ func (s *spawnService) fetchSessionMeta(ctx context.Context, host *pluginsdk.Hos
 	}
 	got := env.Session
 	meta := sessionMeta{
-		ID:              firstNonEmpty(got.ID, sid),
-		Title:           strings.TrimSpace(got.Title),
-		CWD:             strings.TrimSpace(got.CWD),
-		ProjectID:       strings.TrimSpace(got.ProjectID),
-		Status:          strings.TrimSpace(got.Status),
-		Archived:        got.Archived,
-		ParentSessionID: firstNonEmpty(got.ParentID, got.ParentSessionID),
-		Owner:           strings.TrimSpace(got.Owner),
-		Kind:            strings.TrimSpace(got.Kind),
-		IsTopLevel:      got.IsTopLevel,
-		ForkedFrom:      strings.TrimSpace(got.ForkedFrom),
-		CreatedAt:       got.CreatedAt,
-		UpdatedAt:       got.UpdatedAt,
-		CanAutoSpawn:    got.CanAutoSpawn,
-		TurnCause:       strings.TrimSpace(got.TurnCause),
+		ID:                firstNonEmpty(got.ID, sid),
+		Title:             strings.TrimSpace(got.Title),
+		CWD:               strings.TrimSpace(got.CWD),
+		ProjectID:         strings.TrimSpace(got.ProjectID),
+		Status:            strings.TrimSpace(got.Status),
+		Archived:          got.Archived,
+		ParentSessionID:   firstNonEmpty(got.ParentID, got.ParentSessionID),
+		Owner:             strings.TrimSpace(got.Owner),
+		Kind:              strings.TrimSpace(got.Kind),
+		IsTopLevel:        got.IsTopLevel,
+		ForkedFrom:        strings.TrimSpace(got.ForkedFrom),
+		CreatedAt:         got.CreatedAt,
+		UpdatedAt:         got.UpdatedAt,
+		CanAutoSpawn:      got.CanAutoSpawn,
+		TurnCause:         strings.TrimSpace(got.TurnCause),
+		WorktreeSupported: got.WorktreeSupported,
+	}
+	if got.WorktreeSupported != nil {
+		b := *got.WorktreeSupported
+		s.mu.Lock()
+		s.worktreeSupport[meta.ID] = &b
+		s.mu.Unlock()
 	}
 	sf := got.SpawnedFromMeta
 	if sf == nil {
@@ -160,20 +169,20 @@ func (s *spawnService) fetchSessionMeta(ctx context.Context, host *pluginsdk.Hos
 	return meta, nil
 }
 
+// checkCanAutoSpawn 严格执行 fail-closed 防提权门禁：仅明确的人类触发回合放行自动派生或发起 Offer，
+// 未知来源或非人类（同伴来信/汇报/定时/派生首轮）回合一律拒绝。
 func (s *spawnService) checkCanAutoSpawn(sessionID string, meta sessionMeta) bool {
 	if meta.CanAutoSpawn != nil {
 		return *meta.CanAutoSpawn
 	}
 	if meta.TurnCause != "" {
 		raw, _ := json.Marshal(map[string]string{"cause": meta.TurnCause})
-		if parsed := parseTurnCauseFromPayload(raw); parsed != turnCauseUnknown {
-			return parsed == turnCauseHuman
-		}
+		return parseTurnCauseFromPayload(raw) == turnCauseHuman
 	}
 	s.mu.Lock()
 	cause := s.turnCauses[strings.TrimSpace(sessionID)]
 	s.mu.Unlock()
-	return cause != turnCauseNonHuman
+	return cause == turnCauseHuman
 }
 
 func (s *spawnService) launchSpawnedSession(
@@ -394,12 +403,14 @@ func (s *spawnService) awaitOffer(ctx context.Context, host *pluginsdk.Host, off
 	s.sessionOfferID[offer.SessionID] = offer.ID
 	s.mu.Unlock()
 
+	s.notifyHostOfferPending(ctx, host, offer)
 	_ = s.publishComposerAbove(ctx, host, offer.SessionID)
 	s.refreshOfferMountedCards(ctx, host, offer.ID, offer.SessionID)
 	if s.onOfferPending != nil {
 		s.onOfferPending(offer)
 	}
 
+	resolveReason := "settled"
 	defer func() {
 		s.mu.Lock()
 		if cur := s.pendingOffers[offer.ID]; cur == waiter {
@@ -409,14 +420,17 @@ func (s *spawnService) awaitOffer(ctx context.Context, host *pluginsdk.Host, off
 			delete(s.sessionOfferID, offer.SessionID)
 		}
 		s.mu.Unlock()
-		_ = s.publishComposerAbove(context.WithoutCancel(ctx), host, offer.SessionID)
-		s.refreshOfferMountedCards(context.WithoutCancel(ctx), host, offer.ID, offer.SessionID)
+		cleanCtx := context.WithoutCancel(ctx)
+		s.notifyHostOfferResolved(cleanCtx, host, offer, resolveReason)
+		_ = s.publishComposerAbove(cleanCtx, host, offer.SessionID)
+		s.refreshOfferMountedCards(cleanCtx, host, offer.ID, offer.SessionID)
 	}()
 
 	var timerCh <-chan time.Time
 	if offer.ExpiresAt > 0 {
 		rem := time.Duration(offer.ExpiresAt-s.now().UnixMilli()) * time.Millisecond
 		if rem <= 0 {
+			resolveReason = "expired"
 			return OfferDecision{Action: OfferDecline}, errOfferExpired
 		}
 		tm := time.NewTimer(rem)
@@ -427,14 +441,55 @@ func (s *spawnService) awaitOffer(ctx context.Context, host *pluginsdk.Host, off
 	select {
 	case dec := <-waiter.respCh:
 		if dec.Action == OfferDismiss {
+			resolveReason = "dismissed"
 			return OfferDecision{Action: OfferDecline}, errOfferDismissed
 		}
+		resolveReason = string(dec.Action)
 		return dec, nil
 	case <-timerCh:
+		resolveReason = "expired"
 		return OfferDecision{Action: OfferDecline}, errOfferExpired
 	case <-ctx.Done():
+		resolveReason = "cancelled"
 		return OfferDecision{Action: OfferDecline}, ctx.Err()
 	}
+}
+
+func (s *spawnService) notifyHostOfferPending(ctx context.Context, host *pluginsdk.Host, offer PendingOffer) {
+	targetHost := s.resolveHost(host)
+	if targetHost == nil || strings.TrimSpace(offer.ID) == "" || strings.TrimSpace(offer.SessionID) == "" {
+		return
+	}
+	txt := textsForLocale(s.currentLocale(targetHost))
+	rawReq, err := json.Marshal(map[string]any{
+		"offerId":         offer.ID,
+		"toolCallId":      offer.ToolCallID,
+		"sessionId":       offer.SessionID,
+		"title":           offer.Title,
+		"waitingText":     txt.offerWaitingText,
+		"expiresAtUnixMs": offer.ExpiresAt,
+	})
+	if err != nil {
+		return
+	}
+	// 将 Offer 登记入宿主统一审批队列（AgentRuntime.Approvals）；纯后端无 UI 宿主不支持时静默跳过。
+	_, _ = targetHost.Capability(ctx, pluginapi.CapSessionsSubsession, "offer_pending", offer.ToolCallID, offer.SessionID, rawReq)
+}
+
+func (s *spawnService) notifyHostOfferResolved(ctx context.Context, host *pluginsdk.Host, offer PendingOffer, reason string) {
+	targetHost := s.resolveHost(host)
+	if targetHost == nil || strings.TrimSpace(offer.ID) == "" {
+		return
+	}
+	rawReq, err := json.Marshal(map[string]any{
+		"offerId":   offer.ID,
+		"sessionId": offer.SessionID,
+		"reason":    strings.TrimSpace(reason),
+	})
+	if err != nil {
+		return
+	}
+	_, _ = targetHost.Capability(ctx, pluginapi.CapSessionsSubsession, "offer_resolved", offer.ToolCallID, offer.SessionID, rawReq)
 }
 
 func (s *spawnService) resolveOffer(offerID string, dec OfferDecision) (PendingOffer, bool) {

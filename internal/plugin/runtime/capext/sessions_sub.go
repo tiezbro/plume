@@ -49,6 +49,9 @@ func (h *sessionHandler) resolveCollabSubsessionOps() CollabSubsessionOps {
 		Store:          h.deps.Store,
 		TaskLedger:     h.deps.TaskLedger,
 		SpawnedReports: h.deps.SpawnedReports,
+		CollabHub:      h.deps.CollabHub,
+		CauseTracker:   h.deps.CauseTracker,
+		LetterLedger:   h.deps.LetterLedger,
 		SessionOps:     h.deps.SessionOps,
 		ListTools:      listFn,
 	})
@@ -116,6 +119,12 @@ func (h *sessionHandler) handleSubsession(ctx context.Context, req capgate.Reque
 			return nil, pluginapi.NewError(pluginapi.CodeUnsupported, "collab subsession operations are not configured")
 		}
 		return h.handleCollabSubsessionTaskOrTool(ctx, ops, action, req)
+	case SubsessionActionReportBack:
+		return h.handleCollabSubsessionReportBack(ctx, req)
+	case SubsessionActionOfferPending:
+		return h.handleCollabSubsessionOfferPending(ctx, req)
+	case SubsessionActionOfferResolved:
+		return h.handleCollabSubsessionOfferResolved(ctx, req)
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown sessions.subsession action %q", req.Action))
 	}

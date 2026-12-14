@@ -254,18 +254,24 @@ func buildPendingSpawnCard(
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 					if deps.ModelPicker != nil {
 						ui.DynamicOn(st.modelSig.Get, func(sel string) {
-							deps.ModelPicker(cardKey+"-model", sel, func(chosen string) {
+							buildSpawnModelPicker(deps, cardKey+"-model", st.originOrViewSession(v), sel, st.busySig.Get, false, st.effortOpen, func(chosen string) {
 								if st.disposed || st.busySig.Peek() || st.statusSig.Peek() != statusPending {
 									return
 								}
 								next := strings.TrimSpace(chosen)
 								st.modelDirty = true
 								st.modelSig.Set(next)
-								sendProposalOptions(v, st, cardActionMeta{
+								meta := cardActionMeta{
 									ProposalID: st.proposalID(),
 									SessionID:  st.originOrViewSession(v),
-									Model:      next,
-								})
+									Model:      strPtr(next),
+								}
+								if clamped, changed := clampEffortForModel(st.effortSig.Peek(), deps.ResolveThinking, st.originOrViewSession(v), next); changed {
+									st.effortDirty = true
+									st.effortSig.Set(clamped)
+									meta.ThinkingEffort = strPtr(clamped)
+								}
+								sendProposalOptions(v, st, meta)
 							})
 						})
 					} else {
@@ -280,7 +286,7 @@ func buildPendingSpawnCard(
 						)
 					}
 
-					buildEffortSelector(r, cardKey, st.effortSig, st.effortOpen, st.busySig.Get, false, func(val string) {
+					buildEffortSelector(r, cardKey, st.originOrViewSession(v), st.modelSig, st.effortSig, st.effortOpen, st.busySig.Get, false, deps.ResolveThinking, func(val string) {
 						if st.disposed || st.busySig.Peek() || st.statusSig.Peek() != statusPending {
 							return
 						}
@@ -288,7 +294,7 @@ func buildPendingSpawnCard(
 						sendProposalOptions(v, st, cardActionMeta{
 							ProposalID:     st.proposalID(),
 							SessionID:      st.originOrViewSession(v),
-							ThinkingEffort: val,
+							ThinkingEffort: strPtr(val),
 						})
 					})
 
@@ -366,8 +372,8 @@ func approveProposal(v pluginsurface.View, st *spawnCardViewState) {
 		ProposalID:     pid,
 		SessionID:      st.originOrViewSession(v),
 		UseWorktree:    &wt,
-		Model:          strings.TrimSpace(st.modelSig.Peek()),
-		ThinkingEffort: normalizeEffort(st.effortSig.Peek()),
+		Model:          strPtr(strings.TrimSpace(st.modelSig.Peek())),
+		ThinkingEffort: strPtr(normalizeEffort(st.effortSig.Peek())),
 	}
 	v.Call(rpcProposalApprove, marshalArgs(meta), func(raw json.RawMessage, err error) {
 		if st.disposed {

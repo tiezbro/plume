@@ -263,8 +263,8 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
   validateSSHHostView(sampleHost());
   validateSSHHostSaveRequest({ name: "prod-1", address: "198.51.100.10", port: 2222, user: "ops", password: "placeholder-value" });
   validateSSHHostListRequest({ group: "prod", query: "api", offset: 0, limit: 50 });
-  validateSSHHostListResponse({ items: [sampleHost()], groups: ["prod"], total: 1, offset: 0, limit: 50, hasMore: false });
-  validateSSHHostImportRequest({ filePath: "C:\\imports\\hosts.xlsx", gestureToken: "gest-1", commit: false });
+  validateSSHHostListResponse({ items: [sampleHost()], groups: ["prod"], total: 1, offset: 0, limit: 50, hasMore: false, recoveredNotice: "ssh-hosts.vault.bad-1" });
+  validateSSHHostImportRequest({ filePath: "C:\\imports\\hosts.xlsx", gestureToken: "gest-1", selectedRowNums: [2, 4], commit: false });
   validateSSHHostImportResultRow({ rowNum: 2, name: "web-1", selectable: true, selected: true });
   validateSSHHostImportResponse({
     rows: [{ rowNum: 2, name: "web-1", selectable: true }],
@@ -326,6 +326,10 @@ test("ops.ssh capability, terminal_session RPC constants, path guard and validat
   assertInvalid(() => validateSSHHostListRequest({ limit: MAX_VIEW_LIST_LIMIT + 1 }));
   assertInvalid(() => validateSSHHostImportRequest({}));
   assertInvalid(() => validateSSHHostImportRequest({ filePath: "/tmp/../etc/passwd" }));
+  assertInvalid(() => validateSSHHostImportRequest({ filePath: "/tmp/hosts.xlsx", selectedRowNums: [0] }));
+  assertInvalid(() => validateSSHHostImportRequest({ filePath: "/tmp/hosts.xlsx", selectedRowNums: [-1] }));
+  assertInvalid(() => validateSSHHostImportRequest({ filePath: "/tmp/hosts.xlsx", selectedRowNums: [1.5] }));
+  assertInvalid(() => validateSSHHostListResponse({ items: [], total: 0, offset: 0, limit: 50, hasMore: false, recoveredNotice: "bad\nnotice" }));
   assertInvalid(() => validateSSHConnectResponse({ hostKeyUnknown: true, addr: "198.51.100.10:22" }));
   assertInvalid(() => validateSSHConnectResponse({ hostKeyUnknown: false }));
   assertInvalid(() => validateSSHRunRequest({ connectionId: "conn-1", command: "   " }));

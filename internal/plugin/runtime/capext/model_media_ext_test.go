@@ -7,6 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stdimage "image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +20,7 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 	"plume/internal/core/agent"
 	"plume/internal/core/llm"
+	"plume/internal/core/llm/images"
 	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	"plume/internal/core/workspace/resources"
@@ -866,4 +872,190 @@ func TestChangesManageAndSystemTrashGuards(t *testing.T) {
 	if len(trashedPaths) != 1 {
 		t.Fatalf("rejected system.trash calls must never invoke TrashFn, got %v", trashedPaths)
 	}
+}
+
+func makeCapextTestPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
+	t.Helper()
+	img := stdimage.NewNRGBA(stdimage.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestModelImageFullParamsRetryProgressExecuteAndReadOnlyWorkspace(t *testing.T) {
+	ctx := context.Background()
+	r := capimpl.New(capimpl.Config{})
+	var retryEmitted []string
+	r.BindCall("call-img-1", &agent.ToolContext{
+		SessionID: "sess-a",
+		CallID:    "call-img-1",
+		OnOutput: func(chunk string) {
+			retryEmitted = append(retryEmitted, chunk)
+		},
+	})
+	defer r.UnbindCall("call-img-1")
+
+	var capturedReq ModelImageRequest
+	modelOps := &extFakeModelOps{}
+	retryModelOps := &capextImageHookOps{
+		fn: func(_ context.Context, req ModelImageRequest) (ModelImageResponse, error) {
+			capturedReq = req
+			if req.OnRetry != nil {
+				req.OnRetry(2, 1500, "502 bad gateway")
+			}
+			return ModelImageResponse{
+				Model:    "gpt-image-1.5",
+				Protocol: "openai-images",
+				Images: []ImageResult{
+					{Ref: "media://sess-a/out-1.png", MIME: "image/png", Width: 1536, Height: 1024, RevisedPrompt: "cinematic fox 1"},
+					{Ref: "media://sess-a/out-2.png", MIME: "image/png", Width: 1536, Height: 1024, RevisedPrompt: "cinematic fox 2"},
+				},
+			}, nil
+		},
+	}
+	_ = modelOps
+	registerModelMediaExtHandlers(r, Deps{ModelOps: retryModelOps})
+	caller := capgate.CallerIdentity{PluginID: "plume.image"}
+
+	// 1. 跨会话参考图必须返回 CodePermissionDenied。
+	_, crossErr := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapModelImage, Action: "generate",
+		SessionID: "sess-a", CallID: "call-img-1",
+		Payload: extMustJSON(t, ModelImageRequest{
+			Prompt:             "edit fox",
+			ReferenceMediaRefs: []string{"media://sess-other/ref.png"},
+		}),
+	})
+	extAssertErrCode(t, crossErr, pluginapi.CodePermissionDenied)
+
+	// 2. 完整参数透传、Count 夹紧至 4、OnRetry 写入 ToolContext.OnOutput 与多图元信息回传。
+	raw, err := r.Invoke(ctx, capgate.Request{
+		Caller: caller, Capability: pluginapi.CapModelImage, Action: "generate",
+		SessionID: "sess-a", CallID: "call-img-1",
+		Payload: extMustJSON(t, ModelImageRequest{
+			Prompt:             "edit fox",
+			ReferenceMediaRefs: []string{"media://sess-a/ref.png"},
+			Count:              9,
+			Model:              "gpt-image-1",
+			AspectRatio:        "16:9",
+			Size:               "1536x1024",
+			Quality:            "high",
+			Background:         "transparent",
+		}),
+	})
+	if err != nil {
+		t.Fatalf("handleModelImage failed: %v", err)
+	}
+	if capturedReq.Count != 4 || capturedReq.Model != "gpt-image-1" || capturedReq.AspectRatio != "16:9" ||
+		capturedReq.Quality != "high" || capturedReq.Background != "transparent" ||
+		len(capturedReq.ReferenceMediaRefs) != 1 || capturedReq.ReferenceMediaRefs[0] != "media://sess-a/ref.png" {
+		t.Fatalf("unexpected forwarded ModelImageRequest: %+v", capturedReq)
+	}
+	if len(retryEmitted) != 1 || !strings.Contains(retryEmitted[0], `"stage":"retrying"`) || !strings.Contains(retryEmitted[0], `"delayMs":1500`) {
+		t.Fatalf("expected retry ProgressPayload written to OnOutput, got %v", retryEmitted)
+	}
+	var resp ModelImageResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("decode model.image response: %v", err)
+	}
+	if resp.Model != "gpt-image-1.5" || resp.Protocol != "openai-images" || len(resp.Images) != 2 ||
+		resp.Images[0].RevisedPrompt != "cinematic fox 1" || resp.Images[1].RevisedPrompt != "cinematic fox 2" {
+		t.Fatalf("unexpected model.image response: %+v", resp)
+	}
+
+	// 3. ExecuteImageGeneration 端到端桥接：读取授权参考图字节、调用 images.Client、落盘全部返回图并解码真实宽高。
+	refPNG := makeCapextTestPNG(t, 12, 10, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	outPNG1 := makeCapextTestPNG(t, 16, 12, color.NRGBA{R: 200, G: 60, B: 40, A: 255})
+	outPNG2 := makeCapextTestPNG(t, 20, 14, color.NRGBA{R: 40, G: 180, B: 90, A: 255})
+	var sawMultipartEdit bool
+	var sawQuality, sawBackground, sawCount string
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/images/edits") {
+			sawMultipartEdit = true
+			if err := req.ParseMultipartForm(4 << 20); err == nil {
+				sawQuality = req.FormValue("quality")
+				sawBackground = req.FormValue("background")
+				sawCount = req.FormValue("n")
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"b64_json": base64.StdEncoding.EncodeToString(outPNG1), "revised_prompt": "first edit"},
+				{"b64_json": base64.StdEncoding.EncodeToString(outPNG2), "revised_prompt": "second edit"},
+			},
+		})
+	}))
+	defer imgSrv.Close()
+
+	media := &extFakeMediaOps{
+		items: map[string]extFakeMediaItem{
+			"media://sess-exec/ref.png": {mime: "image/png", data: refPNG},
+		},
+	}
+	imgClient := images.NewClient(imgSrv.Client())
+	imgClient.SetAllowPrivateDownloadForTest(true)
+	execRes, err := ExecuteImageGeneration(ctx, ModelImageRequest{
+		SessionID:          "sess-exec",
+		Prompt:             "add golden lighting",
+		ReferenceMediaRefs: []string{"media://sess-exec/ref.png"},
+		Count:              2,
+		AspectRatio:        "16:9",
+		Quality:            "high",
+		Background:         "transparent",
+	}, imgClient, imgSrv.URL+"/v1", "sk-test", "gpt-image-1", "sess-exec", media)
+	if err != nil {
+		t.Fatalf("ExecuteImageGeneration failed: %v", err)
+	}
+	if !sawMultipartEdit || sawQuality != "high" || sawBackground != "transparent" || sawCount != "2" {
+		t.Fatalf("expected /images/edits with full params, edit=%v quality=%q bg=%q n=%q", sawMultipartEdit, sawQuality, sawBackground, sawCount)
+	}
+	if len(execRes.Images) != 2 || execRes.Images[0].Width != 16 || execRes.Images[0].Height != 12 ||
+		execRes.Images[1].Width != 20 || execRes.Images[1].Height != 14 ||
+		execRes.Images[0].RevisedPrompt != "first edit" || execRes.Images[1].RevisedPrompt != "second edit" {
+		t.Fatalf("unexpected ExecuteImageGeneration output: %+v", execRes)
+	}
+
+	// 4. PrepareReadOnlyWorkspaceFile 拒绝非法 slug，且隔离目录仅保留单一只读文件（清理残留文件）。
+	wsBase := t.TempDir()
+	if _, err := PrepareReadOnlyWorkspaceFile(wsBase, "pr-workspaces", "../escape", "PR.md", []byte("x")); err == nil {
+		t.Fatal("expected traversal slug rejected")
+	}
+	dirPath, err := PrepareReadOnlyWorkspaceFile(wsBase, "pr-workspaces", "github-acme-pr-1", "PR.md", []byte("# PR #1\n"))
+	if err != nil {
+		t.Fatalf("PrepareReadOnlyWorkspaceFile first write failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirPath, "stale.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareReadOnlyWorkspaceFile(wsBase, "pr-workspaces", "github-acme-pr-1", "PR.md", []byte("# PR #1 v2\n")); err != nil {
+		t.Fatalf("PrepareReadOnlyWorkspaceFile second write failed: %v", err)
+	}
+	ents, err := os.ReadDir(dirPath)
+	if err != nil || len(ents) != 1 || ents[0].Name() != "PR.md" {
+		t.Fatalf("expected only PR.md in temp workspace, got ents=%v err=%v", ents, err)
+	}
+}
+
+type capextImageHookOps struct {
+	fn func(context.Context, ModelImageRequest) (ModelImageResponse, error)
+}
+
+func (h *capextImageHookOps) Complete(context.Context, ModelCompleteRequest) (ModelCompleteResponse, error) {
+	return ModelCompleteResponse{}, nil
+}
+
+func (h *capextImageHookOps) GenerateImage(ctx context.Context, req ModelImageRequest) (ModelImageResponse, error) {
+	return h.fn(ctx, req)
+}
+
+func (h *capextImageHookOps) ScanUsage(context.Context, UsageScanRequest) (json.RawMessage, error) {
+	return nil, nil
 }

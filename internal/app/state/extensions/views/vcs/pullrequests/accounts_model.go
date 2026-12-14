@@ -206,6 +206,7 @@ type acctListResp struct {
 
 type accountsViewState struct {
 	view pluginsurface.View
+	deps AccountsDeps
 
 	// 以下均为 UI 主线程独占状态（严禁加锁）。
 	disposed     bool
@@ -228,6 +229,16 @@ func newAccountsViewState(v pluginsurface.View) *accountsViewState {
 		overlayRev: ui.NewSignal[uint64](0),
 		errSig:     ui.NewSignal(""),
 	}
+}
+
+func (st *accountsViewState) authorizeVerifyHost(baseURL string) func() {
+	if st == nil || st.deps.AuthorizeVerifyHost == nil {
+		return func() {}
+	}
+	if rel := st.deps.AuthorizeVerifyHost(baseURL); rel != nil {
+		return rel
+	}
+	return func() {}
 }
 
 func (st *accountsViewState) dispose() {

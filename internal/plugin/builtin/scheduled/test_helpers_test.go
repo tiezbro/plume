@@ -17,13 +17,14 @@ import (
 )
 
 type fakeWakeupsBackend struct {
-	mu      sync.Mutex
-	now     time.Time
-	seq     int
-	sessSeq int
-	tasks   map[string]pluginapi.ScheduledTask
-	order   []string
-	onCall  chan string
+	mu              sync.Mutex
+	now             time.Time
+	seq             int
+	sessSeq         int
+	tasks           map[string]pluginapi.ScheduledTask
+	sessionStatuses map[string]pluginapi.ScheduledTaskSessionStatus
+	order           []string
+	onCall          chan string
 }
 
 func newFakeWakeupsBackend(now time.Time, initial ...pluginapi.ScheduledTask) *fakeWakeupsBackend {
@@ -82,10 +83,18 @@ func (b *fakeWakeupsBackend) handle(_ context.Context, req pluginapi.CapabilityR
 			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "list requires scope=tasks")
 		}
 		list, unseen := b.snapshotLocked()
+		var statuses map[string]pluginapi.ScheduledTaskSessionStatus
+		if len(b.sessionStatuses) > 0 {
+			statuses = make(map[string]pluginapi.ScheduledTaskSessionStatus, len(b.sessionStatuses))
+			for k, v := range b.sessionStatuses {
+				statuses[k] = v
+			}
+		}
 		return encodeCapJSON(pluginapi.ScheduledTaskListResponse{
 			Tasks:              list,
 			UnseenFailureCount: unseen,
 			ServerNowUnixMs:    b.now.UnixMilli(),
+			SessionStatuses:    statuses,
 		})
 
 	case pluginapi.WakeupActionSave:

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -44,7 +45,9 @@ type proposalDraft struct {
 	UseWorktree    bool
 	HasWorktreeSet bool
 	Model          string
+	HasModelSet    bool
 	ThinkingEffort string
+	HasEffortSet   bool
 }
 
 type mountedCard struct {
@@ -121,9 +124,13 @@ type spawnService struct {
 	sessionOfferID map[string]string
 	acceptedOffers map[string]acceptedOffer
 
-	turnProposals  map[string]int
-	turnCauses     map[string]turnCauseKind
-	pendingArchive map[string]bool
+	turnProposals   map[string]map[string]int // sessionID -> turnKey -> count
+	activeTurnID    map[string]string
+	turnCauses      map[string]turnCauseKind
+	peerReadOrigin  map[string]bool
+	pendingArchive  map[string]bool
+	worktreeSupport map[string]*bool
+	cmdChildTargets map[string]string // dynamic Cmd+K command name -> childSessionID
 
 	mountedCards     map[string]mountedCard
 	mountedComposer  map[string]mountedComposerSurface
@@ -174,9 +181,13 @@ func newServerWithOptions(id pluginapi.Identity, legacySeed *Settings, opts ...s
 		pendingOffers:     make(map[string]*offerWaiter),
 		sessionOfferID:    make(map[string]string),
 		acceptedOffers:    make(map[string]acceptedOffer),
-		turnProposals:     make(map[string]int),
+		turnProposals:     make(map[string]map[string]int),
+		activeTurnID:      make(map[string]string),
 		turnCauses:        make(map[string]turnCauseKind),
+		peerReadOrigin:    make(map[string]bool),
 		pendingArchive:    make(map[string]bool),
+		worktreeSupport:   make(map[string]*bool),
+		cmdChildTargets:   make(map[string]string),
 		mountedCards:      make(map[string]mountedCard),
 		mountedComposer:   make(map[string]mountedComposerSurface),
 		mountedEnv:        make(map[string]bool),
@@ -196,6 +207,13 @@ func newServerWithOptions(id pluginapi.Identity, legacySeed *Settings, opts ...s
 	_ = srv.Tool(ToolHandOffToSession, handOffSchema, svc.handleHandOffToSession)
 	_ = srv.Tool(ToolDismissTask, dismissTaskSchema, svc.handleDismissTask)
 	_ = srv.Tool(ToolArchiveSession, archiveSessionSchema, svc.handleArchiveSession)
+	_ = srv.OnCommandList(svc.handleCommandList)
+	_ = srv.OnCommand(CmdViewLinked, svc.handleViewLinkedCommand)
+	_ = srv.OnCommand(CmdOpenSession, svc.handleOpenLinkedCommand)
+	for i := 1; i <= maxDynamicCmdChildren; i++ {
+		slotName := fmt.Sprintf("%s%d", CmdOpenPrefix, i)
+		_ = srv.OnCommand(slotName, svc.handleOpenLinkedCommand)
+	}
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, svc.handleModelContextIntercept)
 	_ = srv.OnIntercept(pluginapi.InterceptPromptSubmit, pluginapi.PhaseBefore, svc.handlePromptSubmitIntercept)
 	_ = srv.OnHook(string(pluginapi.EventSessionOpened), svc.handleHookEvent)

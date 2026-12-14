@@ -29,17 +29,18 @@ type scheduledService struct {
 	pubMu sync.Mutex
 	mu    sync.Mutex
 
-	host             *pluginsdk.Host
-	locale           string
-	tasks            []pluginapi.ScheduledTask
-	unseenCount      int
-	serverNowMs      int64
-	focusTaskID      string
-	notifiedFailures map[string]string // taskID -> 失败指纹，防止重复弹窗提醒
-	revs             map[string]uint64
-	mountedPages     map[string]mountedPageSurface // surfaceID -> 已挂载 UISlotPage 身份
-	lastBadgeCount   int
-	hasBadgeSynced   bool
+	host                *pluginsdk.Host
+	locale              string
+	tasks               []pluginapi.ScheduledTask
+	hostSessionStatuses map[string]pluginapi.ScheduledTaskSessionStatus
+	unseenCount         int
+	serverNowMs         int64
+	focusTaskID         string
+	notifiedFailures    map[string]string // taskID -> 失败指纹，防止重复弹窗提醒
+	revs                map[string]uint64
+	mountedPages        map[string]mountedPageSurface // surfaceID -> 已挂载 UISlotPage 身份
+	lastBadgeCount      int
+	hasBadgeSynced      bool
 }
 
 // NewServer 构造发行身份参数化的定时任务纯契约服务端与对应 v2 清单。
@@ -149,13 +150,14 @@ func (s *scheduledService) handleStarted(ctx context.Context, host *pluginsdk.Ho
 
 		targetHost := s.bindHost(host)
 		// 启动期拉取快照以初始化已存在失败指纹并首推轻槽位与页面角标；能力未就绪时回落空列表不阻塞启动。
-		tasks, unseen, nowMs, err := s.fetchTasks(ctx, targetHost)
+		tasks, unseen, nowMs, statuses, err := s.fetchTasks(ctx, targetHost)
 		if err != nil {
 			tasks = nil
 			unseen = 0
 			nowMs = s.now().UnixMilli()
+			statuses = nil
 		}
-		_, _ = s.replaceSnapshot(tasks, unseen, nowMs, true)
+		_, _ = s.replaceSnapshot(tasks, unseen, nowMs, statuses, true, true)
 		_ = s.syncNativeUIAndBadge(ctx, targetHost, false)
 	})
 }
@@ -169,8 +171,8 @@ func (s *scheduledService) handleUIMount(ctx context.Context, req pluginapi.UIMo
 		s.registerMountedPage(req)
 	}
 	changed := false
-	if tasks, unseen, nowMs, err := s.fetchTasks(ctx, targetHost); err == nil {
-		_, changed = s.replaceSnapshot(tasks, unseen, nowMs, false)
+	if tasks, unseen, nowMs, statuses, err := s.fetchTasks(ctx, targetHost); err == nil {
+		_, changed = s.replaceSnapshot(tasks, unseen, nowMs, statuses, true, false)
 	}
 	switch req.Kind {
 	case pluginapi.UISlotNativeSettings, pluginapi.UISlotComposerAbove:
@@ -204,8 +206,8 @@ func (s *scheduledService) handleCommandList(ctx context.Context, host *pluginsd
 		return nil, err
 	}
 	targetHost := s.bindHost(host)
-	if tasks, unseen, nowMs, err := s.fetchTasks(ctx, targetHost); err == nil {
-		_, _ = s.replaceSnapshot(tasks, unseen, nowMs, false)
+	if tasks, unseen, nowMs, statuses, err := s.fetchTasks(ctx, targetHost); err == nil {
+		_, _ = s.replaceSnapshot(tasks, unseen, nowMs, statuses, true, false)
 	}
 	s.mu.Lock()
 	snap := append([]pluginapi.ScheduledTask(nil), s.tasks...)
@@ -373,7 +375,7 @@ func (s *scheduledService) handleLifecycleEvent(ctx context.Context, eventName, 
 	markedAny := false
 	if eventName == string(pluginapi.EventSessionOpened) {
 		if sid := strings.TrimSpace(sessionID); sid != "" {
-			if tasks, _, _, err := s.fetchTasks(ctx, targetHost); err == nil {
+			if tasks, _, _, _, err := s.fetchTasks(ctx, targetHost); err == nil {
 				for _, item := range tasks {
 					if item.UnseenFailure && strings.TrimSpace(item.LastSessionID) == sid {
 						if res, err := targetHost.Wakeups().SaveTask(ctx, pluginapi.ScheduledTaskSaveRequest{
@@ -415,7 +417,7 @@ func (s *scheduledService) runCheckDue(ctx context.Context, host *pluginsdk.Host
 		_, _, unseen = countTaskStats(enriched)
 		res.UnseenFailureCount = unseen
 	}
-	newFailures, changed := s.replaceSnapshot(enriched, unseen, now.UnixMilli(), false)
+	newFailures, changed := s.replaceSnapshot(enriched, unseen, now.UnixMilli(), nil, false, false)
 	if err := s.syncNativeUIAndBadge(ctx, host, false); err != nil {
 		return pluginapi.ScheduledTaskCheckDueResponse{}, err
 	}
@@ -440,13 +442,16 @@ func (s *scheduledService) runCheckDue(ctx context.Context, host *pluginsdk.Host
 	return res, nil
 }
 
-func (s *scheduledService) fetchTasks(ctx context.Context, host *pluginsdk.Host) ([]pluginapi.ScheduledTask, int, int64, error) {
+func (s *scheduledService) fetchTasks(
+	ctx context.Context,
+	host *pluginsdk.Host,
+) ([]pluginapi.ScheduledTask, int, int64, map[string]pluginapi.ScheduledTaskSessionStatus, error) {
 	if host == nil {
-		return nil, 0, s.now().UnixMilli(), pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
+		return nil, 0, s.now().UnixMilli(), nil, pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
 	resp, err := host.Wakeups().ListTasks(ctx)
 	if err != nil {
-		return nil, 0, s.now().UnixMilli(), err
+		return nil, 0, s.now().UnixMilli(), nil, err
 	}
 	now := s.now()
 	nowMs := resp.ServerNowUnixMs
@@ -460,15 +465,15 @@ func (s *scheduledService) fetchTasks(ctx context.Context, host *pluginsdk.Host)
 	if _, _, computed := countTaskStats(tasks); computed != unseen {
 		unseen = computed
 	}
-	return tasks, unseen, nowMs, nil
+	return tasks, unseen, nowMs, resp.SessionStatuses, nil
 }
 
 func (s *scheduledService) refreshAndSync(ctx context.Context, host *pluginsdk.Host, notifyNewFailures bool) ([]pluginapi.ScheduledTask, bool, error) {
-	tasks, unseen, nowMs, err := s.fetchTasks(ctx, host)
+	tasks, unseen, nowMs, statuses, err := s.fetchTasks(ctx, host)
 	if err != nil {
 		return nil, false, err
 	}
-	newFailures, changed := s.replaceSnapshot(tasks, unseen, nowMs, !notifyNewFailures)
+	newFailures, changed := s.replaceSnapshot(tasks, unseen, nowMs, statuses, true, !notifyNewFailures)
 	if err := s.syncNativeUIAndBadge(ctx, host, false); err != nil {
 		return tasks, changed, err
 	}
@@ -478,7 +483,14 @@ func (s *scheduledService) refreshAndSync(ctx context.Context, host *pluginsdk.H
 	return tasks, changed, nil
 }
 
-func (s *scheduledService) replaceSnapshot(tasks []pluginapi.ScheduledTask, unseen int, nowMs int64, suppressNotify bool) ([]pluginapi.ScheduledTask, bool) {
+func (s *scheduledService) replaceSnapshot(
+	tasks []pluginapi.ScheduledTask,
+	unseen int,
+	nowMs int64,
+	hostStatuses map[string]pluginapi.ScheduledTaskSessionStatus,
+	updateHostStatuses bool,
+	suppressNotify bool,
+) ([]pluginapi.ScheduledTask, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -489,6 +501,17 @@ func (s *scheduledService) replaceSnapshot(tasks []pluginapi.ScheduledTask, unse
 	s.tasks = cp
 	s.unseenCount = unseen
 	s.serverNowMs = nowMs
+	if updateHostStatuses {
+		if hostStatuses == nil {
+			s.hostSessionStatuses = nil
+		} else {
+			cloned := make(map[string]pluginapi.ScheduledTaskSessionStatus, len(hostStatuses))
+			for k, v := range hostStatuses {
+				cloned[k] = v
+			}
+			s.hostSessionStatuses = cloned
+		}
+	}
 
 	activeUnseen := make(map[string]string)
 	var newlyFailed []pluginapi.ScheduledTask

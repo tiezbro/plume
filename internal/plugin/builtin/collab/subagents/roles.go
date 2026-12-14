@@ -555,9 +555,10 @@ func normalizeRoleName(raw string) string {
 }
 
 func normalizeThinking(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "low", "medium", "high", "xhigh":
-		return strings.ToLower(strings.TrimSpace(raw))
+	val := strings.ToLower(strings.TrimSpace(raw))
+	switch val {
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return val
 	default:
 		return ""
 	}

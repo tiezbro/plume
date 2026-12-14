@@ -83,6 +83,8 @@ type (
 		Tweak           *PreviewTweakSchema `json:"tweak,omitempty"`
 		StateVersion    int64               `json:"stateVersion,omitempty"`
 		DirtyForModel   bool                `json:"dirtyForModel,omitempty"`
+		TweakDirty      bool                `json:"tweakDirty,omitempty"`
+		ReadOnly        bool                `json:"readOnly,omitempty"`
 		PosterMediaRef  string              `json:"posterMediaRef,omitempty"`
 		InPanel         bool                `json:"inPanel,omitempty"`
 		UpdatedAtUnix   int64               `json:"updatedAtUnix,omitempty"`
@@ -120,11 +122,12 @@ type (
 	}
 	// WebPreviewListResponse 描述交互网页快照分页检索响应载荷。
 	WebPreviewListResponse struct {
-		Items   []PreviewArtifactView `json:"items"`
-		Total   int                   `json:"total"`
-		Offset  int                   `json:"offset"`
-		Limit   int                   `json:"limit"`
-		HasMore bool                  `json:"hasMore"`
+		Items    []PreviewArtifactView `json:"items"`
+		Total    int                   `json:"total"`
+		Offset   int                   `json:"offset"`
+		Limit    int                   `json:"limit"`
+		HasMore  bool                  `json:"hasMore"`
+		ReadOnly bool                  `json:"readOnly,omitempty"`
 	}
 	// WebPreviewSetTweaksRequest 描述更新交互网页调参定义、实时参数值或持久化状态的请求载荷。
 	WebPreviewSetTweaksRequest struct {
@@ -134,6 +137,7 @@ type (
 		State      json.RawMessage     `json:"state,omitempty"`
 		Reset      bool                `json:"reset,omitempty"`
 		MarkDirty  bool                `json:"markDirty,omitempty"`
+		SendText   string              `json:"sendText,omitempty"`
 	}
 	// WebPreviewCaptureRequest 描述对指定交互网页执行海报或整页拼接截图的请求载荷。
 	WebPreviewCaptureRequest struct {
@@ -204,6 +208,8 @@ type (
 		Wall          *BrowserWallInfo           `json:"wall,omitempty"`
 		InspectActive bool                       `json:"inspectActive,omitempty"`
 		TweakOpen     bool                       `json:"tweakOpen,omitempty"`
+		TweakDirty    bool                       `json:"tweakDirty,omitempty"`
+		ReadOnly      bool                       `json:"readOnly,omitempty"`
 		Blurred       bool                       `json:"blurred,omitempty"`
 		Notice        string                     `json:"notice,omitempty"`
 	}
@@ -225,6 +231,7 @@ type (
 		OpenURL         string   `json:"openUrl,omitempty"`
 		OpenSessionID   string   `json:"openSessionId,omitempty"`
 		DraftText       string   `json:"draftText,omitempty"`
+		AppendDraft     bool     `json:"appendDraft,omitempty"`
 		AttachMediaRefs []string `json:"attachMediaRefs,omitempty"`
 	}
 	// WebSurfaceSyncMountRequest 描述 web_surface.sync_mount 挂载、移窗与可见性同步请求载荷。
@@ -481,9 +488,10 @@ func (r WebPreviewListResponse) Validate() error {
 	return validateListResp(r.Offset, r.Limit, r.Total, 0, "", "", "", nil, r.Items)
 }
 
-// Validate 校验更新调参请求的目标快照、12×12×12 定义、参数值映射与 16 KiB 状态。
+// Validate 校验更新调参请求的目标快照、12×12×12 定义、参数值映射、发送文案与 16 KiB 状态。
 func (r WebPreviewSetTweaksRequest) Validate() error {
-	okReq := IsValidWebPreviewSnapshotID(r.SnapshotID) && isWebTweakMap(r.Values) && isWebState(r.State, MaxWebPreviewStateBytes)
+	okReq := IsValidWebPreviewSnapshotID(r.SnapshotID) && isWebTweakMap(r.Values) &&
+		isWebState(r.State, MaxWebPreviewStateBytes) && isOptText(r.SendText, MaxViewTextBytes)
 	return noSSHV.ok(okReq, "bad set_tweaks").sub(r.Schema != nil, r.Schema).err
 }
 

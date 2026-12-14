@@ -194,9 +194,17 @@ func TestSidebarSingleColumnTreeSectionsCollapseAndNoDuplicateColumn(t *testing.
 	sideH.emit(topicRefresh, map[string]any{"refresh": true})
 	tt.Frame()
 
-	for _, want := range []string{mZH.SidebarSectionPinned(), "prod-web-01", "1/1", "生产", "prod-db-01", mZH.SshHostsTitle(), "dev-box"} {
+	for _, want := range []string{mZH.SidebarSectionPinned(), "prod-web-01", "1/1", "生产", "prod-db-01", "未分组", "dev-box"} {
 		if !tt.HasText(want) {
 			t.Fatalf("主机侧栏缺少预期分组/主机/在线统计 %q，texts=%v", want, tt.Texts())
+		}
+	}
+	// 悬停已连主机 prod-web-01 时，新建连接图标提示必须显示「新建连接」。
+	if pinRect, ok := tt.Find("prod-web-01"); ok {
+		tt.MoveTo(ui.Point{X: pinRect.X + pinRect.W/2, Y: pinRect.Y + pinRect.H/2})
+		tt.Frame()
+		if _, found := tt.AccessNamed("新建连接"); !found {
+			t.Fatalf("已连主机悬停图标文案应为「新建连接」")
 		}
 	}
 

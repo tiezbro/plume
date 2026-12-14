@@ -23,7 +23,14 @@ type spawnTexts struct {
 	settingsActiveLinks string
 	settingsClearedMsg  string
 
-	btnOpenSession string
+	btnOpenSession       string
+	waitingApprovalBadge string
+	offerWaitingText     string
+	cmdViewLinkedTitle   string
+	cmdViewLinkedDesc    string
+	cmdOpenLinkedTitle   string
+	cmdOpenLinkedDesc    string
+	cmdNoLinkedMsg       string
 
 	statusRunning  string
 	statusWaiting  string
@@ -55,7 +62,14 @@ var zhTexts = spawnTexts{
 	settingsActiveLinks: "已绑定回传会话",
 	settingsClearedMsg:  "已清空忽略的会话建议记录。",
 
-	btnOpenSession: "打开会话",
+	btnOpenSession:       "打开会话",
+	waitingApprovalBadge: "等待审批",
+	offerWaitingText:     "等你选要不要另开会话",
+	cmdViewLinkedTitle:   "跳转到关联会话",
+	cmdViewLinkedDesc:    "打开当前对话派生出的最高优先级关联会话（等待审批优先于运行中）",
+	cmdOpenLinkedTitle:   "打开关联会话",
+	cmdOpenLinkedDesc:    "按会话 ID 或短名跳转到指定关联会话",
+	cmdNoLinkedMsg:       "当前会话暂无关联会话。",
 
 	statusRunning:  "进行中",
 	statusWaiting:  "等待审批",
@@ -87,7 +101,14 @@ var enTexts = spawnTexts{
 	settingsActiveLinks: "Linked report-back chats",
 	settingsClearedMsg:  "Cleared dismissed session suggestions.",
 
-	btnOpenSession: "Open chat",
+	btnOpenSession:       "Open chat",
+	waitingApprovalBadge: "Waiting approval",
+	offerWaitingText:     "Waiting for your choice on a separate chat",
+	cmdViewLinkedTitle:   "Jump to Linked Chat",
+	cmdViewLinkedDesc:    "Open the highest-priority linked session (waiting approval > running > latest)",
+	cmdOpenLinkedTitle:   "Open Linked Chat",
+	cmdOpenLinkedDesc:    "Jump to a specific linked session by ID or handle",
+	cmdNoLinkedMsg:       "No linked sessions for this chat.",
 
 	statusRunning:  "Running",
 	statusWaiting:  "Waiting",

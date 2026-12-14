@@ -48,7 +48,7 @@ type RoleAvatarSpec struct {
 	Avatar string
 }
 
-var taskIDInTextPattern = regexp.MustCompile(`\bsa-[A-Za-z0-9_-]+\b`)
+var taskIDInTextPattern = regexp.MustCompile(`\b(?:sa|task)-[A-Za-z0-9_-]+\b`)
 
 var iconByName = map[string]*ui.SVG{
 	"terminal": icons.Terminal, "square-terminal": icons.SquareTerminal,
@@ -491,6 +491,8 @@ func AvatarMoodForTask(state pluginapi.CollabTaskState, waiting bool) display.Av
 		return display.AvatarMoodWaiting
 	}
 	switch state {
+	case pluginapi.CollabTaskStateQueued:
+		return display.AvatarMoodWaiting
 	case pluginapi.CollabTaskStateRunning:
 		return display.AvatarMoodWorking
 	case pluginapi.CollabTaskStateDone:
@@ -594,7 +596,7 @@ func headerMetaText(snap pluginapi.CollabTaskSnapshot, now time.Time) string {
 			parts = append(parts, localeText(zhPfx+dur, dur))
 		}
 	}
-	if snap.ToolCallCount > 0 {
+	if snap.State != pluginapi.CollabTaskStateQueued {
 		enCalls := fmt.Sprintf("%d calls", snap.ToolCallCount)
 		if snap.ToolCallCount == 1 {
 			enCalls = "1 call"

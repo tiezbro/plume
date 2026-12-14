@@ -34,6 +34,14 @@ type pendingClosePrompt struct {
 	Title    string
 }
 
+// pendingQuote 记录划选提问产生、等待 V09 面板写入宿主 DraftQuote 的结构化引文。
+type pendingQuote struct {
+	QuoteID   string `json:"quoteId"`
+	SessionID string `json:"sessionId"`
+	Quote     string `json:"quote"`
+	FromLabel string `json:"fromLabel"`
+}
+
 // dispatchRecord 记录单次 dispatch_task（直排或确认卡）的生命周期状态与目标回执。
 type dispatchRecord struct {
 	CallID           string `json:"callId,omitempty"`
@@ -311,6 +319,56 @@ func (b *bindingStore) updateSideTitle(sideID, title string) (string, bool) {
 	return "", false
 }
 
+func (b *bindingStore) tabIndexFor(parentID, tabID, sideID string) int {
+	tabs := b.tabsForParent(parentID)
+	for i, ent := range tabs {
+		if (tabID != "" && ent.TabID == tabID) || (sideID != "" && ent.SideID == sideID) {
+			return i + 1
+		}
+	}
+	return 1
+}
+
+// keepOnly 按当前存活会话映射对账清理父会话或侧聊子会话已失效的孤儿绑定。
+func (b *bindingStore) keepOnly(live map[string]sessionMeta, ownerID string) int {
+	pruned := 0
+	kept := b.order[:0]
+	for _, tid := range b.order {
+		ent, ok := b.items[tid]
+		if !ok {
+			continue
+		}
+		_, parentAlive := live[ent.ParentID]
+		sideValid := ent.SideID == ""
+		if ent.SideID != "" {
+			if sm, ok := live[ent.SideID]; ok && sm.isSideChatChild(ownerID) && sm.resolvedParentID() == ent.ParentID {
+				sideValid = true
+			}
+		}
+		if !parentAlive || !sideValid {
+			delete(b.items, tid)
+			if ent.SideID != "" {
+				delete(b.unreadBySide, ent.SideID)
+			}
+			pruned++
+			continue
+		}
+		kept = append(kept, tid)
+	}
+	b.order = kept
+	for pid, tid := range b.activeByParent {
+		if _, still := b.items[tid]; !still {
+			tabs := b.tabsForParent(pid)
+			if len(tabs) > 0 {
+				b.activeByParent[pid] = tabs[len(tabs)-1].TabID
+			} else {
+				delete(b.activeByParent, pid)
+			}
+		}
+	}
+	return pruned
+}
+
 func (b *bindingStore) removeOrder(tabID string) {
 	for i, id := range b.order {
 		if id == tabID {
@@ -321,7 +379,9 @@ func (b *bindingStore) removeOrder(tabID string) {
 }
 
 type parentNotifiedState struct {
-	BySide map[string]sideChangeState
+	BySide     map[string]sideChangeState
+	ForceAlert bool
+	ForcePaths []string
 }
 
 type changeTracker struct {
@@ -330,6 +390,26 @@ type changeTracker struct {
 
 func newChangeTracker() *changeTracker {
 	return &changeTracker{notified: make(map[string]*parentNotifiedState)}
+}
+
+// onSideTruncated 在侧聊子会话被撤回或编辑截断时显式标记，确保主会话下轮收到文件重读提醒。
+func (t *changeTracker) onSideTruncated(parentID, sideID string) {
+	if t == nil {
+		return
+	}
+	pid := strings.TrimSpace(parentID)
+	sid := strings.TrimSpace(sideID)
+	if pid == "" || sid == "" {
+		return
+	}
+	st := t.notified[pid]
+	if st == nil {
+		return
+	}
+	if prev, ok := st.BySide[sid]; ok && len(prev.Paths) > 0 {
+		st.ForceAlert = true
+		st.ForcePaths = mergeUniqueStrings(st.ForcePaths, prev.Paths)
+	}
 }
 
 func (t *changeTracker) forgetSession(sessionID string) {
@@ -353,7 +433,10 @@ func (t *changeTracker) buildNotice(parentID string, current map[string]sideChan
 	}
 	var newPaths []string
 	var revertedPaths []string
-	rewound := false
+	rewound := st.ForceAlert
+	if len(st.ForcePaths) > 0 {
+		revertedPaths = mergeUniqueStrings(revertedPaths, st.ForcePaths)
+	}
 
 	for sideID, cur := range current {
 		prev, existed := st.BySide[sideID]
@@ -382,6 +465,8 @@ func (t *changeTracker) buildNotice(parentID string, current map[string]sideChan
 	}
 
 	st.BySide = current
+	st.ForceAlert = false
+	st.ForcePaths = nil
 	if len(newPaths) == 0 && !rewound {
 		return ""
 	}

@@ -400,3 +400,51 @@ func TestServerQueryDuplicateCursorProtection(t *testing.T) {
 		t.Fatal("重复游标应立即报错中止，防止死循环")
 	}
 }
+
+func TestServerExportCSVFailureEmitsErrorToast(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 5, 15, 30, 0, 0, loc)
+	srv, _ := newServerWithClock(pluginapi.Identity{}, func() time.Time { return now }, loc)
+	h := plugintest.New(t, srv,
+		plugintest.WithCapabilities(
+			pluginapi.CapUsageScan,
+			pluginapi.CapSessionsRead,
+			pluginapi.CapFilesExport,
+			pluginapi.CapUIHostAction,
+		),
+		plugintest.WithUsageScanHandler(func(_ context.Context, _ pluginsdk.UsageScanRequest) (pluginsdk.UsageScanResult, error) {
+			return pluginsdk.UsageScanResult{
+				Records: []pluginsdk.UsageSpendRecord{{
+					ID:           1,
+					CreatedAtMS:  now.UnixMilli(),
+					SessionID:    "s-1",
+					Provider:     "anthropic",
+					Model:        "claude-4",
+					InputTokens:  80,
+					OutputTokens: 20,
+				}},
+			}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapFilesExport, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			return pluginapi.CapabilityResult{}, pluginapi.NewError(pluginapi.CodeHandlerError, "disk full")
+		}),
+	)
+
+	args, _ := json.Marshal(map[string]any{"dir": "/authorized/exports", "filter": map[string]any{"range": "today"}})
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "ext:plume.usage:usage",
+		Method:    "usage.exportCsv",
+		Args:      args,
+	}); err == nil {
+		t.Fatal("CapFilesExport 失败时 usage.exportCsv 必须返回错误")
+	}
+	var sawErrToast bool
+	for _, a := range h.HostActions() {
+		if a.Kind == uischema.HostActionNotify && a.Payload["type"] == "error" {
+			sawErrToast = true
+		}
+	}
+	if !sawErrToast {
+		t.Fatalf("CSV 写盘失败应推送 type=error 的 HostActionNotify Toast，got=%+v", h.HostActions())
+	}
+}

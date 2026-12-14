@@ -63,6 +63,24 @@ func (c *Controller) Open(req OpenRequest) (statewf.PanelTabRef, bool) {
 		return existing, true
 	}
 
+	// 1.5 单实例或显式 Key 的插件面板若已弹出独立副窗，再次打开时优先聚焦已有副窗而非在主窗克隆重复标签。
+	if dt := c.findReusableDetachedTab(sid, kindStr, explicitKey, multiple); dt != nil {
+		if trimmed := strings.TrimSpace(req.Title); trimmed != "" {
+			dt.Title = trimmed
+		}
+		if req.Icon != nil {
+			dt.Icon = req.Icon
+		}
+		c.updateTabShellMeta(dt.Ref.ID, req.Title, req.Icon)
+		if !req.Background && c.host != nil && c.host.FocusPopoutWindowByTabID != nil {
+			c.host.FocusPopoutWindowByTabID(dt.Ref.ID)
+		}
+		if !req.SkipNotify {
+			c.notifyPanelLayout()
+		}
+		return dt.Ref, true
+	}
+
 	// 2. 分配新 ID 与稳定不重复 Key，并对注册叶子执行 Restore（失败则不挂坏标签）。
 	tabID := c.allocTabID()
 	key := c.allocateUniqueTabKey(layout, kindStr, explicitKey, req.InitialBlob)

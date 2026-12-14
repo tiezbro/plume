@@ -178,7 +178,7 @@ func (p *browserPlugin) handleOpenTool(ctx context.Context, run pluginsdk.ToolRu
 		}
 		if resp.Denied {
 			reason := firstNonEmpty(resp.DenyReason, fmt.Sprintf("目标站点 %s 未获审批，已被内置浏览器拦截。", retryTarget.label))
-			p.recordBlockedApproval(ctx, sid, "navigation", "需要审批："+retryTarget.label, reason, retryTarget.origin, !retryTarget.isMetadata)
+			p.recordBlockedApproval(ctx, sid, "navigation", "需要审批："+retryTarget.label, reason, retryTarget.origin, retryTarget.subject, !retryTarget.isMetadata)
 			p.recordShortCircuit(sid, reason)
 			return pluginapi.ToolResult{Content: reason, IsError: true, Summary: "browser_open 已拒绝"}, nil
 		}
@@ -223,7 +223,7 @@ func (p *browserPlugin) handleReadTool(ctx context.Context, run pluginsdk.ToolRu
 	sid := strings.TrimSpace(run.Call.SessionID)
 	if resp.Denied {
 		msg := firstNonEmpty(resp.Message, "当前页面未获审批，请先通过 browser_open 审批后再读取。")
-		p.recordBlockedApproval(ctx, sid, "navigation", "页面读取受阻", msg, resp.URL, true)
+		p.recordBlockedApproval(ctx, sid, "navigation", "页面读取受阻", msg, resp.URL, "", true)
 		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "未获批页面读取已拦截"}, nil
 	}
 	if resp.Page != nil {
@@ -281,7 +281,7 @@ func (p *browserPlugin) handleActTool(ctx context.Context, run pluginsdk.ToolRun
 		if !isSingleRead {
 			p.recordShortCircuit(sid, msg)
 		}
-		p.recordBlockedApproval(ctx, sid, "navigation", "页面操作受阻", msg, resp.URL, true)
+		p.recordBlockedApproval(ctx, sid, "navigation", "页面操作受阻", msg, resp.URL, "", true)
 		return pluginapi.ToolResult{Content: msg, IsError: true, Summary: "未获批页面操作已拦截"}, nil
 	}
 	if !resp.OK {

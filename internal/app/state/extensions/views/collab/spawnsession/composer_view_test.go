@@ -119,7 +119,7 @@ func TestComposerEmptyHidesSessionIsolationLinksAndWorktree(t *testing.T) {
 		t.Fatalf("空对象 composer.updated 应清理并隐藏，h=%.1f texts=%q", hostEl.Bounds().H, tt.Texts())
 	}
 
-	// 5. 作为源会话收到关联子任务 link，支持跳转到子会话。
+	// 5. 作为源会话收到运行中与已完成关联子任务：运行中子会话与宿主 HandedOffStrip 去重跳过，已完成子会话可点击跳转。
 	parentBus := &viewEventBus{}
 	var parentCalls []recordedRPC
 	parentTT := ui.NewTester(func() {
@@ -139,16 +139,28 @@ func TestComposerEmptyHidesSessionIsolationLinksAndWorktree(t *testing.T) {
 	parentTT.SetLocale("zh-Hans")
 	parentTT.Frame()
 	parentBus.emit(topicComposerUpdated, composerStatePayload{
-		Link: &spawnLinkPayload{
-			ChildSessionID:  "sess-sub-1",
-			OriginSessionID: "sess-origin",
-			ProposalID:      "prop-sub-1",
-			Title:           "重构测试夹具",
-			Status:          "running",
+		Children: []spawnLinkPayload{
+			{
+				ChildSessionID:  "sess-sub-active",
+				OriginSessionID: "sess-origin",
+				ProposalID:      "prop-sub-active",
+				Title:           "运行中子任务",
+				Status:          "running",
+			},
+			{
+				ChildSessionID:  "sess-sub-1",
+				OriginSessionID: "sess-origin",
+				ProposalID:      "prop-sub-1",
+				Title:           "重构测试夹具",
+				Status:          "done",
+			},
 		},
 	})
 	parentTT.Frame()
-	if err := parentTT.Click("重构测试夹具 · 进行中"); err != nil {
+	if parentTT.HasText("运行中子任务 · 进行中") {
+		t.Fatalf("运行中子会话应与宿主 HandedOffStrip 去重避免双条叠现，texts=%q", parentTT.Texts())
+	}
+	if err := parentTT.Click("重构测试夹具 · 已完成"); err != nil {
 		t.Fatalf("点击关联子任务跳转失败: %v (texts=%q)", err, parentTT.Texts())
 	}
 	parentTT.Frame()
@@ -327,7 +339,8 @@ func TestComposerOfferFallbackFrostedCardCleanupAndV06Exclusivity(t *testing.T) 
 	}
 	var meta cardActionMeta
 	_ = json.Unmarshal(soloCalls[0].args, &meta)
-	if meta.OfferID != "offer-solo-2" || meta.ProposalID != "prop-solo-2" || meta.SessionID != "sess-solo" || meta.Model != "p/delta" {
+	if meta.OfferID != "offer-solo-2" || meta.ProposalID != "prop-solo-2" || meta.SessionID != "sess-solo" ||
+		meta.Model == nil || *meta.Model != "p/delta" {
 		t.Fatalf("V08 offer.accept 必须带显式 offerId/proposalId/sessionId/model，got=%+v", meta)
 	}
 

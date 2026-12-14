@@ -25,6 +25,15 @@ const (
 	ToolCardSlotID = "subagent-task-card"
 	// MentionsSlotID 是 @角色提及槽位标识（mentions）。
 	MentionsSlotID = "subagents-mentions"
+	// EnvSectionSlotID 是会话环境区子智能体分区槽位标识（environment_section，Order=20）。
+	EnvSectionSlotID = "subagents-env"
+	// DeliverySlotID 是对话流子智能体回报投递行槽位标识（agent_delivery）。
+	DeliverySlotID = "subagent-delivery"
+
+	// CommandTogglePanel 是 Cmd+K 开关子智能体右侧面板命令名。
+	CommandTogglePanel = "subagents-panel"
+	// CommandStopAll 是 Cmd+K 停止当前会话全部活跃子智能体任务的命令名。
+	CommandStopAll = "subagents-stop-all"
 
 	// ToolTask 是派发或续跑子智能体任务的工具名。
 	ToolTask = "task"
@@ -58,8 +67,10 @@ const (
 	rpcChildSessionState = "child_session.state"
 	childSessionEvt      = "child_session.updated"
 	cardUpdatedEvt       = "card.updated"
+	deliveryUpdatedEvt   = "delivery.updated"
 	settingsUpdatedEvt   = "settings.updated"
 	workspaceAgentsDir   = ".plume/agents"
+	maxOpaqueSurfaceLen  = 160
 
 	kvKeyChoices     = "choices"
 	kvKeyDisabled    = "disabled"
@@ -73,6 +84,10 @@ var (
 			"agent": {
 				"type": "string",
 				"description": "Subagent role name (e.g. explore, review, verify, plan, plan-review, general, simple, reason, or a custom role). Defaults to general when creating a new task."
+			},
+			"subagent_type": {
+				"type": "string",
+				"description": "Alias for agent (role name)."
 			},
 			"description": {
 				"type": "string",
@@ -92,7 +107,7 @@ var (
 			},
 			"thinking": {
 				"type": "string",
-				"enum": ["low", "medium", "high", "xhigh"],
+				"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
 				"description": "Optional thinking effort override for this task."
 			}
 		},
@@ -118,66 +133,99 @@ var (
 )
 
 type uiTexts struct {
-	pluginName string
-	pluginDesc string
-	panelTitle string
-	cardTitle  string
-	startTitle string
+	pluginName    string
+	pluginDesc    string
+	panelTitle    string
+	cardTitle     string
+	startTitle    string
+	deliveryTitle string
+	envTitle      string
 
 	stateQueued  string
 	stateRunning string
 	stateDone    string
 	stateFailed  string
 	stateStopped string
+	stateWaiting string
 
-	stopTask         string
-	readOnlyBadge    string
-	providerNative   string
-	steerPlaceholder string
-	emptyTitle       string
-	emptyDesc        string
+	stopTask          string
+	openPanel         string
+	readOnlyBadge     string
+	providerNative    string
+	steerPlaceholder  string
+	emptyTitle        string
+	emptyDesc         string
+	cmdToggleTitle    string
+	cmdToggleDesc     string
+	cmdStopAllTitle   string
+	cmdStopAllDesc    string
+	cmdPanelToggled   string
+	cmdStoppedAllFmt  string
+	cmdNoActiveToStop string
 }
 
 var zhTexts = uiTexts{
-	pluginName: "子智能体",
-	pluginDesc: "委派独立上下文的子智能体并行探索、审阅、规划与验证，并统一在任务中心与右侧面板追踪进度与结构化汇报。",
-	panelTitle: "子智能体",
-	cardTitle:  "子智能体任务",
-	startTitle: "子智能体任务",
+	pluginName:    "子智能体",
+	pluginDesc:    "委派独立上下文的子智能体并行探索、审阅、规划与验证，并统一在任务中心与右侧面板追踪进度与结构化汇报。",
+	panelTitle:    "子智能体",
+	cardTitle:     "子智能体任务",
+	startTitle:    "子智能体任务",
+	deliveryTitle: "子智能体回报",
+	envTitle:      "子智能体",
 
 	stateQueued:  "排队中",
 	stateRunning: "运行中",
 	stateDone:    "已完成",
 	stateFailed:  "失败",
 	stateStopped: "已停止",
+	stateWaiting: "等待审批",
 
-	stopTask:         "停止任务",
-	readOnlyBadge:    "只读",
-	providerNative:   "外部引擎原生",
-	steerPlaceholder: "向运行中的子智能体追加引导…",
-	emptyTitle:       "暂无子智能体任务",
-	emptyDesc:        "主会话通过 task 工具派发子任务后，可在此实时查看子对话流、工具活动与结构化汇报。",
+	stopTask:          "停止任务",
+	openPanel:         "查看",
+	readOnlyBadge:     "只读",
+	providerNative:    "外部引擎原生",
+	steerPlaceholder:  "向运行中的子智能体追加引导…",
+	emptyTitle:        "暂无子智能体任务",
+	emptyDesc:         "主会话通过 task 工具派发子任务后，可在此实时查看子对话流、工具活动与结构化汇报。",
+	cmdToggleTitle:    "打开 / 收起子 Agent 面板",
+	cmdToggleDesc:     "切换右侧子智能体详情面板",
+	cmdStopAllTitle:   "停止当前会话全部运行中子 Agent",
+	cmdStopAllDesc:    "停止当前主会话下全部排队或运行中的子智能体任务",
+	cmdPanelToggled:   "已切换子智能体面板",
+	cmdStoppedAllFmt:  "已停止 %d 个子智能体任务",
+	cmdNoActiveToStop: "当前会话没有运行中的子智能体任务",
 }
 
 var enTexts = uiTexts{
-	pluginName: "Subagents",
-	pluginDesc: "Delegate isolated subagent tasks for parallel exploration, code review, planning, and verification with structured yield handoffs.",
-	panelTitle: "Subagents",
-	cardTitle:  "Subagent Task",
-	startTitle: "Subagent Tasks",
+	pluginName:    "Subagents",
+	pluginDesc:    "Delegate isolated subagent tasks for parallel exploration, code review, planning, and verification with structured yield handoffs.",
+	panelTitle:    "Subagents",
+	cardTitle:     "Subagent Task",
+	startTitle:    "Subagent Tasks",
+	deliveryTitle: "Subagent Delivery",
+	envTitle:      "Sub-agents",
 
 	stateQueued:  "Queued",
 	stateRunning: "Running",
 	stateDone:    "Done",
 	stateFailed:  "Failed",
 	stateStopped: "Stopped",
+	stateWaiting: "Waiting approval",
 
-	stopTask:         "Stop Task",
-	readOnlyBadge:    "Read-only",
-	providerNative:   "Provider Native",
-	steerPlaceholder: "Steer running subagent…",
-	emptyTitle:       "No subagent tasks yet",
-	emptyDesc:        "Dispatch a subagent via the task tool to inspect its live conversation, tool activity, and structured report here.",
+	stopTask:          "Stop Task",
+	openPanel:         "View",
+	readOnlyBadge:     "Read-only",
+	providerNative:    "Provider Native",
+	steerPlaceholder:  "Steer running subagent…",
+	emptyTitle:        "No subagent tasks yet",
+	emptyDesc:         "Dispatch a subagent via the task tool to inspect its live conversation, tool activity, and structured report here.",
+	cmdToggleTitle:    "Toggle Sub-agents Panel",
+	cmdToggleDesc:     "Open or close the sub-agents side panel",
+	cmdStopAllTitle:   "Stop All Running Sub-agents",
+	cmdStopAllDesc:    "Cancel all queued and running sub-agents in the current session",
+	cmdPanelToggled:   "Toggled sub-agents panel",
+	cmdStoppedAllFmt:  "Stopped %d sub-agent task(s)",
+	cmdNoActiveToStop: "No active sub-agent tasks in this session",
 }
 
 func textsForLocale(locale string) uiTexts {
@@ -307,6 +355,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 			pluginapi.EventTurnFinished,
 			pluginapi.EventContextReset,
 		},
+		Commands: buildSubagentCommands(pluginapi.LocaleZhHans),
 		Resources: []pluginapi.ResourceSchemeDecl{
 			{
 				Scheme:      ResourceSchemeAgent,
@@ -334,7 +383,14 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				ID:    ToolCardSlotID,
 				Title: zhTexts.cardTitle,
 				Icon:  "bot",
-				Tools: []string{ToolTask, "subagent"},
+				Tools: []string{
+					ToolTask,
+					"subagent",
+					"agent",
+					"mcp__plume__task",
+					"mcp__plume_direct__task",
+					"mcp__plume-direct__task",
+				},
 				Order: pluginPriority,
 			},
 			{
@@ -348,6 +404,20 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Kind:  pluginapi.UISlotMentions,
 				ID:    MentionsSlotID,
 				Title: zhTexts.pluginName,
+				Icon:  "bot",
+				Order: pluginPriority,
+			},
+			{
+				Kind:  pluginapi.UISlotEnvironmentSection,
+				ID:    EnvSectionSlotID,
+				Title: zhTexts.envTitle,
+				Icon:  "bot",
+				Order: pluginPriority,
+			},
+			{
+				Kind:  pluginapi.UISlotAgentDelivery,
+				ID:    DeliverySlotID,
+				Title: zhTexts.deliveryTitle,
 				Icon:  "bot",
 				Order: pluginPriority,
 			},

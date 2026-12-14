@@ -88,6 +88,10 @@ func (h *panelTestHarness) deps() Deps {
 			h.builtIDs = append(h.builtIDs, childSessionID)
 			h.lastChildCfg = cfg
 			ui.Column().Key("test-child-wrap-" + childSessionID).Children(func() {
+				if childSessionID == "" && cfg.EmptySlot != nil {
+					cfg.EmptySlot()
+					return
+				}
 				ui.Text("CHILD_STREAM:" + childSessionID).Key("test-child-" + childSessionID)
 				if cfg.RenderTurnFooter != nil {
 					cfg.RenderTurnFooter(480)

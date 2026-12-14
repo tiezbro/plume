@@ -101,6 +101,7 @@ func TestWebOutboundDTOsStructurallyExcludeSecretsAndHandles(t *testing.T) {
 		reflect.TypeOf(WebPreviewCaptureResponse{}),
 		reflect.TypeOf(WebPreviewDrainDirtyResponse{}),
 		reflect.TypeOf(BrowserViewportSpec{}),
+		reflect.TypeOf(BrowserPopupLoginView{}),
 		reflect.TypeOf(BrowserTabView{}),
 		reflect.TypeOf(BrowserElementView{}),
 		reflect.TypeOf(BrowserDialogRecord{}),
@@ -226,6 +227,8 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 		Tweak:          &tweak,
 		StateVersion:   2,
 		DirtyForModel:  true,
+		TweakDirty:     true,
+		ReadOnly:       true,
 		PosterMediaRef: "media://sess-1/poster.png",
 		InPanel:        true,
 		UpdatedAtUnix:  1700000100,
@@ -237,10 +240,15 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 		Version:    3,
 	}
 	vp := BrowserViewportSpec{Preset: "desktop", Width: 1280, Height: 800, Zoom: 1.25}
+	popupLogin := BrowserPopupLoginView{
+		PopupURL: "https://auth.example.com/oauth", OpenerURL: "https://example.com/docs",
+		OpenerTitle: "Docs", Wall: "sign-in", WallCleared: true, CompletedAtUnix: 1700000105,
+	}
 	tab := BrowserTabView{
 		ID: "tab-1", SessionID: "sess-1", URL: "https://example.com/docs",
 		Title: "Docs", ActiveForUser: true, ActiveForAgent: true,
-		Loaded: true, CanGoBack: true, Viewport: vp,
+		Loaded: true, Creating: false, IsCrashed: true, CanGoBack: true,
+		Viewport: vp, LastPopupLogin: &popupLogin,
 	}
 	elem := BrowserElementView{
 		Index: 1, Ref: "e1", Tag: "button", Role: "button", Text: "Submit",
@@ -299,11 +307,11 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 	assertDTOValidRoundtrip(t, "WebPreviewGetRequest", WebPreviewGetRequest{SnapshotID: "demo-card-1"}, &WebPreviewGetRequest{}, "snapshotId")
 	assertDTOValidRoundtrip(t, "WebPreviewListRequest", WebPreviewListRequest{SessionID: "sess-1", Offset: 0, Limit: 20}, &WebPreviewListRequest{}, "sessionId", "limit")
 	assertDTOValidRoundtrip(t, "WebPreviewListResponse", WebPreviewListResponse{
-		Items: []PreviewArtifactView{artifact}, Total: 1, Offset: 0, Limit: 20, HasMore: false,
-	}, &WebPreviewListResponse{}, "items", "total", "hasMore")
+		Items: []PreviewArtifactView{artifact}, Total: 1, Offset: 0, Limit: 20, HasMore: false, ReadOnly: true,
+	}, &WebPreviewListResponse{}, "items", "total", "hasMore", "readOnly")
 	assertDTOValidRoundtrip(t, "WebPreviewSetTweaksRequest", WebPreviewSetTweaksRequest{
-		SnapshotID: "demo-card-1", Schema: &tweak, Values: map[string]any{"speed": 2.0}, State: json.RawMessage(`{"speed":2}`), MarkDirty: true,
-	}, &WebPreviewSetTweaksRequest{}, "snapshotId", "schema", "values", "markDirty")
+		SnapshotID: "demo-card-1", Schema: &tweak, Values: map[string]any{"speed": 2.0}, State: json.RawMessage(`{"speed":2}`), MarkDirty: true, SendText: "Apply speed=2",
+	}, &WebPreviewSetTweaksRequest{}, "snapshotId", "schema", "values", "markDirty", "sendText")
 	assertDTOValidRoundtrip(t, "WebPreviewCaptureRequest", WebPreviewCaptureRequest{
 		SnapshotID: "demo-card-1", FullPage: true, Width: 800, Height: 1200,
 	}, &WebPreviewCaptureRequest{}, "snapshotId", "fullPage")
@@ -319,7 +327,8 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 	}, &WebPreviewControlRequest{}, "snapshotId", "mountSeq", "op")
 	assertDTOValidRoundtrip(t, "WebPreviewDeleteSessionRequest", WebPreviewDeleteSessionRequest{SessionID: "sess-1"}, &WebPreviewDeleteSessionRequest{}, "sessionId")
 	assertDTOValidRoundtrip(t, "BrowserViewportSpec", vp, &BrowserViewportSpec{}, "preset", "zoom")
-	assertDTOValidRoundtrip(t, "BrowserTabView", tab, &BrowserTabView{}, "id", "activeForUser", "viewport")
+	assertDTOValidRoundtrip(t, "BrowserPopupLoginView", popupLogin, &BrowserPopupLoginView{}, "popupUrl", "openerUrl", "wallCleared")
+	assertDTOValidRoundtrip(t, "BrowserTabView", tab, &BrowserTabView{}, "id", "activeForUser", "isCrashed", "viewport", "lastPopupLogin")
 	assertDTOValidRoundtrip(t, "BrowserElementView", elem, &BrowserElementView{}, "ref", "selector")
 	assertDTOValidRoundtrip(t, "BrowserDialogRecord", dialog, &BrowserDialogRecord{}, "type", "message")
 	assertDTOValidRoundtrip(t, "BrowserWallInfo", wall, &BrowserWallInfo{}, "kind", "provider")
@@ -336,6 +345,9 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 	assertDTOValidRoundtrip(t, "WebBrowserActRequest.Single", WebBrowserActRequest{
 		TabID: "tab-1", Action: "click", Ref: "e1", Read: true, Offset: 0, MaxChars: 8000,
 	}, &WebBrowserActRequest{}, "tabId", "action", "ref", "read")
+	assertDTOValidRoundtrip(t, "WebBrowserActRequest.UserNav", WebBrowserActRequest{
+		TabID: "tab-1", Action: "reload", UserInitiated: true,
+	}, &WebBrowserActRequest{}, "tabId", "action", "userInitiated")
 	assertDTOValidRoundtrip(t, "WebBrowserActRequest.Batch", WebBrowserActRequest{
 		TabID: "tab-1",
 		Steps: []WebBrowserActRequest{
@@ -382,17 +394,17 @@ func TestWebPreviewBrowserAndSurfaceDTORoundtrip(t *testing.T) {
 		Artifacts: []PreviewArtifactView{artifact}, Tabs: []BrowserTabView{tab},
 		Approvals: []WebSurfaceApprovalView{approval}, AgentLock: &lock,
 		Inspect: &inspect, Settings: &settings, Wall: &wall,
-		InspectActive: true, TweakOpen: true, Notice: "synced",
-	}, &WebSurfaceStateResponse{}, "mode", "mountSeq", "artifacts", "tabs", "approvals")
+		InspectActive: true, TweakOpen: true, TweakDirty: true, ReadOnly: true, Notice: "synced",
+	}, &WebSurfaceStateResponse{}, "mode", "mountSeq", "artifacts", "tabs", "approvals", "tweakDirty", "readOnly")
 	assertDTOValidRoundtrip(t, "WebSurfaceActionRequest", WebSurfaceActionRequest{
 		ActionID: "copy_poster", ResourceID: "demo-card-1", MountSeq: 4,
 		Text: "note", GestureToken: "gest-2", Params: map[string]string{"mode": "full"},
 	}, &WebSurfaceActionRequest{}, "actionId", "mountSeq", "params")
 	assertDTOValidRoundtrip(t, "WebSurfaceActionResponse", WebSurfaceActionResponse{
 		OK: true, Message: "copied", Refresh: true, ActiveID: "demo-card-1",
-		OpenURL: "https://example.com", OpenSessionID: "sess-1", DraftText: "draft",
+		OpenURL: "https://example.com", OpenSessionID: "sess-1", DraftText: "draft", AppendDraft: true,
 		AttachMediaRefs: []string{"media://sess-1/poster.png"},
-	}, &WebSurfaceActionResponse{}, "ok", "openUrl", "attachMediaRefs")
+	}, &WebSurfaceActionResponse{}, "ok", "openUrl", "appendDraft", "attachMediaRefs")
 	assertDTOValidRoundtrip(t, "WebSurfaceSyncMountRequest", WebSurfaceSyncMountRequest{
 		ResourceID: "tab-1", MountSeq: 5, WindowID: "win-2", Popout: true, IsPanel: true,
 		Visible: true, Focused: true, Width: 1024, Height: 768,
@@ -444,6 +456,9 @@ func TestWebValidationNegativeBounds(t *testing.T) {
 		{"viewport zoom Inf", BrowserViewportSpec{Zoom: math.Inf(1)}},
 		{"tab javascript url", BrowserTabView{ID: "t1", URL: "javascript:alert(1)"}},
 		{"tab file non-html", BrowserTabView{ID: "t1", URL: "file:///etc/passwd"}},
+		{"tab popup login bad url", BrowserTabView{ID: "t1", LastPopupLogin: &BrowserPopupLoginView{PopupURL: "javascript:alert(1)"}}},
+		{"popup login bad wall", BrowserPopupLoginView{PopupURL: "https://a.test", Wall: "paywall"}},
+		{"set_tweaks sendText overflow", WebPreviewSetTweaksRequest{SnapshotID: "snap-1", SendText: strings.Repeat("a", MaxViewTextBytes+1)}},
 		{"element missing selector", BrowserElementView{Index: 0, Tag: "button"}},
 		{"dialog invalid type", BrowserDialogRecord{Type: "modal"}},
 		{"wall invalid kind", BrowserWallInfo{Kind: "paywall"}},
@@ -461,6 +476,9 @@ func TestWebValidationNegativeBounds(t *testing.T) {
 		{"act neither action nor steps", WebBrowserActRequest{TabID: "t1"}},
 		{"act both action and steps", WebBrowserActRequest{Action: "click", Steps: []WebBrowserActRequest{{Action: "read"}}}},
 		{"act nested steps", WebBrowserActRequest{Steps: []WebBrowserActRequest{{Action: "click", Steps: []WebBrowserActRequest{{Action: "read"}}}}}},
+		{"act userInitiated click rejected", WebBrowserActRequest{TabID: "t1", Action: "click", Ref: "e1", UserInitiated: true}},
+		{"act userInitiated batch rejected", WebBrowserActRequest{TabID: "t1", UserInitiated: true, Steps: []WebBrowserActRequest{{Action: "reload"}}}},
+		{"act userInitiated step rejected", WebBrowserActRequest{TabID: "t1", Steps: []WebBrowserActRequest{{Action: "reload", UserInitiated: true}}}},
 		{"act timeout overflow", WebBrowserActRequest{Action: "wait_for", TimeoutMs: 10001}},
 		{"act resp bad tabId", WebBrowserActResponse{OK: true}},
 		{"tabs switch missing tabId", WebBrowserTabsRequest{Op: "switch"}},

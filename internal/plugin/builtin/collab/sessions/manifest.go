@@ -31,6 +31,10 @@ const (
 	SendMessageCardSlotID = "send-message-card"
 	// SettingsSlotID 是会话互通原生设置页槽位与文档标识。
 	SettingsSlotID = "settings"
+	// InspectStatusCommandName 是 Cmd+K 检查会话互通状态的命令名。
+	InspectStatusCommandName = "sessions-inspect-status"
+	// RPCReceiptsChanged 是宿主在 LetterLedger 状态变更后推送实时回执刷新的 UI RPC 方法名。
+	RPCReceiptsChanged = "receipts.changed"
 
 	// DefaultMaxChars 是 read_session 单页默认最大 Unicode 字符预算。
 	DefaultMaxChars = 12000
@@ -139,7 +143,7 @@ type ListedSession struct {
 	CurrentTodo   string        `json:"currentTodo,omitempty"`
 }
 
-// ReceiptStats 汇总当前回执账本中的五态回执计数。
+// ReceiptStats 汇总当前回执账本中的五态回执计数与活跃限流定向会话对计数。
 type ReceiptStats struct {
 	Total       int `json:"total"`
 	Queued      int `json:"queued"`
@@ -147,6 +151,8 @@ type ReceiptStats struct {
 	Delivered   int `json:"delivered"`
 	Replied     int `json:"replied"`
 	Undelivered int `json:"undelivered"`
+	ActivePairs int `json:"activePairs"`
+	MaxPairs    int `json:"maxPairs"`
 }
 
 var (
@@ -237,6 +243,9 @@ type uiTexts struct {
 
 	settingsStatsTitle      string
 	settingsTotalFmt        string
+	settingsPairsFmt        string
+	inspectCmdTitle         string
+	inspectCmdDesc          string
 	settingsVisibilityTitle string
 	settingsVisibilityRules []string
 	settingsLimitsTitle     string
@@ -255,6 +264,9 @@ var zhTexts = uiTexts{
 
 	settingsStatsTitle:      "活跃回执统计",
 	settingsTotalFmt:        "回执 %d / %d",
+	settingsPairsFmt:        "限流对 %d / %d",
+	inspectCmdTitle:         "查看会话互通状态",
+	inspectCmdDesc:          "查看可见同级会话、关联组、回执统计与限流配额对（sessions/peers/status）",
 	settingsVisibilityTitle: "可见性隔离规则",
 	settingsVisibilityRules: []string{
 		"仅允许未归档的顶层会话互通（自动排除子智能体、侧边聊天与已归档会话）。",
@@ -283,6 +295,9 @@ var enTexts = uiTexts{
 
 	settingsStatsTitle:      "Active Receipt Statistics",
 	settingsTotalFmt:        "Receipts %d / %d",
+	settingsPairsFmt:        "Active pairs %d / %d",
+	inspectCmdTitle:         "Inspect Session Messaging Status",
+	inspectCmdDesc:          "Inspect visible peer sessions, linked group, receipt stats, and rate-limit pairs",
 	settingsVisibilityTitle: "Visibility Isolation Rules",
 	settingsVisibilityRules: []string{
 		"Restricted to unarchived top-level sessions (excludes subagents, side chats, and archived sessions).",
@@ -381,6 +396,7 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				InputSchema:  sendMessageSchema,
 			},
 		},
+		Commands: buildCommandDecls(pluginapi.LocaleZhHans),
 		Interceptors: []pluginapi.InterceptorDecl{
 			{
 				Hook:  pluginapi.InterceptModelContext,
@@ -413,8 +429,24 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 	}
 }
 
+func buildCommandDecls(locale string) []pluginapi.CommandDecl {
+	txt := textsForLocale(locale)
+	return []pluginapi.CommandDecl{
+		{
+			Name:        InspectStatusCommandName,
+			Prefix:      "",
+			Title:       txt.inspectCmdTitle,
+			Description: txt.inspectCmdDesc,
+		},
+	}
+}
+
 func buildSettingsDocument(locale string, stats ReceiptStats) uischema.Document {
 	txt := textsForLocale(locale)
+	maxPairs := stats.MaxPairs
+	if maxPairs <= 0 {
+		maxPairs = PeerPairLRULimit
+	}
 
 	ruleNodes := make([]uischema.Node, 0, len(txt.settingsVisibilityRules))
 	for _, rule := range txt.settingsVisibilityRules {
@@ -457,6 +489,11 @@ func buildSettingsDocument(locale string, stats ReceiptStats) uischema.Document 
 							{
 								Kind: uischema.NodeBadge,
 								Text: fmt.Sprintf(txt.settingsTotalFmt, stats.Total, FatesKept),
+								Tone: uischema.ToneNeutral,
+							},
+							{
+								Kind: uischema.NodeBadge,
+								Text: fmt.Sprintf(txt.settingsPairsFmt, stats.ActivePairs, maxPairs),
 								Tone: uischema.ToneNeutral,
 							},
 						},

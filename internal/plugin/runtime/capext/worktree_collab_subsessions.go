@@ -77,6 +77,9 @@ type CollabSubsessionConfig struct {
 	Store            *session.Store
 	TaskLedger       *delivery.TaskLedger
 	SpawnedReports   *delivery.SpawnedReportTracker
+	CollabHub        *delivery.CollabHub
+	CauseTracker     *delivery.CauseTracker
+	LetterLedger     *delivery.LetterLedger
 	WorktreeCoord    *wt.Coordinator
 	SessionOps       SessionOps
 	ListTools        func(ctx context.Context, sessionID string) ([]pluginapi.SubsessionToolInfo, error)
@@ -89,6 +92,8 @@ type CollabSubsessionConfig struct {
 	StopSession      func(ctx context.Context, sessionID string) error
 	OnSessionCreated func(ctx context.Context, sum session.Summary)
 	OnSessionDeleted func(ctx context.Context, sessionID string)
+	OnOfferPending   func(ctx context.Context, req SubsessionOfferPendingRequest) error
+	OnOfferResolved  func(ctx context.Context, req SubsessionOfferResolvedRequest) error
 	Clock            func() time.Time
 }
 
@@ -143,9 +148,9 @@ func (c *DefaultCollabSubsessionCoordinator) Launch(
 		}
 	})
 
-	// 2. 可选从来源会话复制截至 ForkUpToSeq 的历史记录与上下文快照。
+	// 2. 可选从来源会话复制截至 ForkUpToSeq（或 ToolCallID 之前）的历史记录与上下文快照，并剥离末尾未配对 tool_use。
 	if req.ForkFromSessionID != "" {
-		if err := forkRecordsIntoSession(ctx, c.cfg.Store, req.ForkFromSessionID, created.ID, req.ForkUpToSeq); err != nil {
+		if err := forkRecordsIntoSession(ctx, c.cfg.Store, req.ForkFromSessionID, created.ID, req.ForkUpToSeq, req.ToolCallID); err != nil {
 			return fail(err)
 		}
 	}
@@ -538,7 +543,7 @@ func normalizeLaunchRequest(req pluginapi.SubsessionLaunchRequest) (pluginapi.Su
 	return req, nil
 }
 
-func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, dstID string, upToSeq int) error {
+func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, dstID string, upToSeq int, excludeToolCallID string) error {
 	if _, err := store.Get(ctx, srcID); err != nil {
 		return err
 	}
@@ -547,11 +552,28 @@ func forkRecordsIntoSession(ctx context.Context, store *session.Store, srcID, ds
 		return err
 	}
 	copied := make([]session.Record, 0, len(recs))
-	for _, r := range recs {
-		if upToSeq > 0 && r.Seq > upToSeq {
-			break
+	if upToSeq > 0 {
+		for _, r := range recs {
+			if r.Seq > upToSeq {
+				break
+			}
+			copied = append(copied, r)
 		}
-		copied = append(copied, r)
+	} else {
+		limit := len(recs)
+		if excludeToolCallID != "" {
+			for i, r := range recs {
+				if messageHasToolUseID(r.Message, excludeToolCallID) {
+					limit = i
+					break
+				}
+			}
+		}
+		copied = append(copied, recs[:limit]...)
+	}
+	// 剥离末尾悬空的 assistant tool_use，避免新会话缺少配对 tool_result 触发模型 API 校验失败。
+	for len(copied) > 0 && hasUnmatchedToolUse(copied) {
+		copied = copied[:len(copied)-1]
 	}
 	if len(copied) > 0 {
 		if _, err := store.AppendRecords(ctx, dstID, copied); err != nil {

@@ -4,6 +4,7 @@ package worktree
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
@@ -275,8 +276,12 @@ func (s *worktreeService) execMerge(
 
 	resp, err := h.Worktree().Merge(ctx, pluginapi.WorktreeMergeRequest{SessionID: sid})
 	if err != nil {
-		// 保留 Merge 根因错误，通知结果不覆盖原错。
-		_ = s.notifyHost(ctx, h, "error", txt.toastMergeFailed, err.Error())
+		// 保留 Merge 根因错误，通知结果不覆盖原错；脏工作树拒收时给出准确计数的警告提示。
+		if n, ok := parseUncommittedCountFromErr(err); ok {
+			_ = s.notifyHost(ctx, h, "warning", txt.toastUncommittedWarn(n), "")
+		} else {
+			_ = s.notifyHost(ctx, h, "error", txt.toastMergeFailed, err.Error())
+		}
 		return pluginapi.WorktreeMergeResponse{}, err
 	}
 
@@ -486,6 +491,8 @@ func (s *worktreeService) isSettingsSurface(surfaceOrSlotID string) bool {
 
 func describeMergeToast(txt worktreeTexts, resp pluginapi.WorktreeMergeResponse) (level, title string) {
 	switch {
+	case strings.TrimSpace(resp.ElsewherePath) != "":
+		return "warning", txt.toastMergeElsewhere(resp.BaseBranch, resp.ElsewherePath)
 	case len(resp.ConflictFiles) > 0:
 		return "warning", txt.toastMergeConflict(resp.BaseBranch, resp.ConflictFiles)
 	case resp.UncommittedCount > 0:
@@ -495,6 +502,27 @@ func describeMergeToast(txt worktreeTexts, resp pluginapi.WorktreeMergeResponse)
 	default:
 		return "success", txt.toastMerged(resp.Commits, resp.BaseBranch)
 	}
+}
+
+func parseUncommittedCountFromErr(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	if !strings.Contains(lower, "uncommitted changes") {
+		return 0, false
+	}
+	idx := strings.LastIndex(lower, " uncommitted")
+	if idx > 0 {
+		prefix := strings.TrimSpace(msg[:idx])
+		if open := strings.LastIndex(prefix, "("); open >= 0 {
+			if n, convErr := strconv.Atoi(strings.TrimSpace(prefix[open+1:])); convErr == nil && n > 0 {
+				return n, true
+			}
+		}
+	}
+	return 1, true
 }
 
 func describeSyncToast(txt worktreeTexts, resp pluginapi.WorktreeSyncResponse) (level, title string) {

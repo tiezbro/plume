@@ -115,6 +115,10 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 	}
 
 	prop, found := s.lookupOwnedProposal(sid, in.ProposalID)
+	if !found && run.Host != nil {
+		s.recoverSessionHistory(ctx, run.Host, sid)
+		prop, found = s.lookupOwnedProposal(sid, in.ProposalID)
+	}
 	if !found {
 		if in.Initiation == InitiationUserAsked && in.Title != "" && in.Prompt != "" {
 			if bad := validateBriefing(in, false); bad != nil {
@@ -144,6 +148,7 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 			Model:          prop.Model,
 			ThinkingEffort: prop.ThinkingEffort,
 			UseWorktree:    in.UseWorktree || prop.UseWorktree,
+			ToolCallID:     firstNonEmpty(prop.ToolCallID, prop.ID),
 		})
 	case ProposalOfferAccepted:
 		if in.Prompt == "" {
@@ -157,6 +162,7 @@ func (s *spawnService) execProposalContinue(ctx context.Context, run pluginsdk.T
 			Model:          prop.Model,
 			ThinkingEffort: prop.ThinkingEffort,
 			UseWorktree:    in.UseWorktree || prop.UseWorktree,
+			ToolCallID:     firstNonEmpty(prop.ToolCallID, prop.ID),
 		})
 	default:
 		return toolErrResult(fmt.Sprintf("That proposal is closed (%s).", status))
@@ -168,13 +174,19 @@ func (s *spawnService) execOwnInitiative(ctx context.Context, run pluginsdk.Tool
 		return *bad
 	}
 	sid := strings.TrimSpace(run.Call.SessionID)
+	persistedCount := s.countCurrentTurnOwnInitiatives(ctx, run.Host, sid, run.Call.CallID)
 
 	s.mu.Lock()
-	if s.turnProposals[sid] >= MaxProposalsPerTurn {
+	turnKey := firstNonEmpty(s.activeTurnID[sid], "current")
+	if s.turnProposals[sid] == nil {
+		s.turnProposals[sid] = make(map[string]int)
+	}
+	effectiveCount := max(s.turnProposals[sid][turnKey], persistedCount)
+	if effectiveCount >= MaxProposalsPerTurn {
 		s.mu.Unlock()
 		return toolErrResult(fmt.Sprintf("You already suggested %d sessions this turn. Mention any further ideas in your reply instead.", MaxProposalsPerTurn))
 	}
-	s.turnProposals[sid]++
+	s.turnProposals[sid][turnKey] = effectiveCount + 1
 	s.mu.Unlock()
 
 	// 绝不信任模型传入的 proposal_id 作为新提案主键，防跨会话 ID 碰撞与远程撤回。
@@ -355,6 +367,7 @@ type launchOverrides struct {
 	Model          string
 	ThinkingEffort string
 	UseWorktree    bool
+	ToolCallID     string
 }
 
 func (s *spawnService) launchFromTool(
@@ -374,7 +387,7 @@ func (s *spawnService) launchFromTool(
 		OriginSessionID: run.Call.SessionID,
 		OriginInfo:      meta,
 		ProposalID:      in.ProposalID,
-		ToolCallID:      firstNonEmpty(in.ProposalID, run.Call.CallID),
+		ToolCallID:      firstNonEmpty(ov.ToolCallID, in.ProposalID, run.Call.CallID),
 		Initiation:      in.Initiation,
 		Title:           in.Title,
 		Prompt:          promptText,

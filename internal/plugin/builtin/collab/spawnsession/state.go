@@ -136,33 +136,37 @@ type SpawnLink struct {
 	ThinkingEffort  string `json:"thinkingEffort,omitempty"`
 	CreatedAt       int64  `json:"createdAt,omitempty"`
 	Status          string `json:"status,omitempty"`
+	WaitingApproval bool   `json:"waitingApproval,omitempty"`
 	LastReportAt    int64  `json:"lastReportAt,omitempty"`
 }
 
 // SpawnToolDetails 序列化写入 spawn_session 的 ToolResult.Details 与 card.updated 实时业务载荷。
 type SpawnToolDetails struct {
-	ProposalID       string         `json:"proposalId,omitempty"`
-	Initiation       InitiationKind `json:"initiation,omitempty"`
-	Title            string         `json:"title,omitempty"`
-	Prompt           string         `json:"prompt,omitempty"`
-	Background       string         `json:"background,omitempty"`
-	Summary          string         `json:"summary,omitempty"`
-	Context          ContextMode    `json:"context,omitempty"`
-	Name             string         `json:"name,omitempty"`
-	UseWorktree      bool           `json:"useWorktree,omitempty"`
-	Model            string         `json:"model,omitempty"`
-	ThinkingEffort   string         `json:"thinkingEffort,omitempty"`
-	OriginSessionID  string         `json:"originSessionId,omitempty"`
-	StartedSessionID string         `json:"startedSessionId,omitempty"`
-	WorktreePath     string         `json:"worktreePath,omitempty"`
-	WorktreeBranch   string         `json:"worktreeBranch,omitempty"`
-	CreatedAt        int64          `json:"createdAt,omitempty"`
-	Status           string         `json:"status,omitempty"`
-	ErrorText        string         `json:"errorText,omitempty"`
+	ProposalID        string         `json:"proposalId,omitempty"`
+	Initiation        InitiationKind `json:"initiation,omitempty"`
+	Title             string         `json:"title,omitempty"`
+	Prompt            string         `json:"prompt,omitempty"`
+	Background        string         `json:"background,omitempty"`
+	Summary           string         `json:"summary,omitempty"`
+	Context           ContextMode    `json:"context,omitempty"`
+	Name              string         `json:"name,omitempty"`
+	UseWorktree       bool           `json:"useWorktree,omitempty"`
+	Model             string         `json:"model,omitempty"`
+	ThinkingEffort    string         `json:"thinkingEffort,omitempty"`
+	OriginSessionID   string         `json:"originSessionId,omitempty"`
+	StartedSessionID  string         `json:"startedSessionId,omitempty"`
+	WorktreePath      string         `json:"worktreePath,omitempty"`
+	WorktreeBranch    string         `json:"worktreeBranch,omitempty"`
+	CreatedAt         int64          `json:"createdAt,omitempty"`
+	Status            string         `json:"status,omitempty"`
+	ErrorText         string         `json:"errorText,omitempty"`
+	WorktreeSupported *bool          `json:"worktreeSupported,omitempty"`
+	StartedStatus     string         `json:"startedStatus,omitempty"`
 }
 
 // HandOffToolDetails 序列化写入 hand_off_to_session 的 ToolResult.Details 与卡片载荷。
 type HandOffToolDetails struct {
+	ProposalID       string `json:"proposalId,omitempty"`
 	Title            string `json:"title,omitempty"`
 	Prompt           string `json:"prompt,omitempty"`
 	Name             string `json:"name,omitempty"`
@@ -172,6 +176,7 @@ type HandOffToolDetails struct {
 	WorktreePath     string `json:"worktreePath,omitempty"`
 	WorktreeBranch   string `json:"worktreeBranch,omitempty"`
 	CreatedAt        int64  `json:"createdAt,omitempty"`
+	StartedStatus    string `json:"startedStatus,omitempty"`
 }
 
 // persistedState 落盘至插件 KV（kvKeyState），在重启后恢复提案状态、防重启动映射与派生回传关系。

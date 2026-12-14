@@ -433,3 +433,67 @@ func TestBrowserPanelEdgeCasesSchemeBlockSessionDeleteStaleEventAndFallback(t *t
 	}
 	assertPanelCleanSignals(t, tt)
 }
+
+func TestBrowserPanelStage35UnavailableCrashBlankTabAndAgentLockInspect(t *testing.T) {
+	mZH := locales.In("zh-Hans")
+	pal := theme.Compute(false, theme.AccentBlue, 0.5)
+	pal.Reduced = true
+
+	// 1. WebViewAvailable()==false 时降级展示 BrowserWebViewUnavailable。
+	h1 := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{
+		Mode: "browser", ActiveID: "tab-1",
+		Tabs: []pluginapi.BrowserTabView{{ID: "tab-1", URL: "https://example.com", Title: "Example", ActiveForUser: true, Loaded: true}},
+	})
+	v1, deps1 := h1.buildView("ext:plume.browser:browser-panel", "sess-u", "main", 1, false, nil, nil)
+	deps1.WebViewAvailable = func() bool { return false }
+	tt1 := ui.NewTester(func() { theme.With(pal, func() { BuildPanel(v1, deps1) }) }, 680, 720)
+	tt1.SetLocale("zh-Hans")
+	tt1.Frame()
+	tt1.Frame()
+	if !strings.Contains(strings.Join(tt1.Texts(), " "), mZH.BrowserWebViewUnavailable()) {
+		t.Fatalf("WebViewAvailable=false 应展示不可用降级文案，texts=%v", tt1.Texts())
+	}
+
+	// 2. 标签页 IsCrashed=true 直接呈现崩溃恢复页。
+	h2 := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{
+		Mode: "browser", ActiveID: "tab-c",
+		Tabs: []pluginapi.BrowserTabView{{ID: "tab-c", URL: "https://example.com", Title: "Crashed", ActiveForUser: true, Loaded: true, IsCrashed: true}},
+	})
+	v2, deps2 := h2.buildView("ext:plume.browser:browser-panel", "sess-c", "main", 1, false, nil, nil)
+	tt2 := ui.NewTester(func() { theme.With(pal, func() { BuildPanel(v2, deps2) }) }, 680, 720)
+	tt2.SetLocale("zh-Hans")
+	tt2.Frame()
+	tt2.Frame()
+	if !tt2.HasText(mZH.BrowserCrashTitle()) || !tt2.HasText(mZH.BrowserCrashReload()) {
+		t.Fatalf("IsCrashed=true 应直接渲染崩溃恢复页，texts=%v", tt2.Texts())
+	}
+
+	// 3. startNewBlankTab 广播清空地址栏草稿；进入 AgentLock 自动退出检视并下发 toggle_inspect(false)。
+	h3 := newPanelTestHarness(pluginapi.WebSurfaceStateResponse{
+		Mode: "browser", ActiveID: "tab-i", InspectActive: true,
+		Tabs: []pluginapi.BrowserTabView{{ID: "tab-i", URL: "https://example.com/a", Title: "Page A", ActiveForUser: true, Loaded: true}},
+	})
+	v3, deps3 := h3.buildView("ext:plume.browser:browser-panel", "sess-i", "main", 1, false, nil, nil)
+	tt3 := ui.NewTester(func() { theme.With(pal, func() { BuildPanel(v3, deps3) }) }, 680, 720)
+	tt3.SetLocale("zh-Hans")
+	tt3.Frame()
+	tt3.Frame()
+
+	h3.emit(panelTopicUpdated, panelMarshalJSON(map[string]any{"startNewBlankTab": true}))
+	tt3.Frame()
+	if tt3.HasText("https://example.com/a") {
+		t.Fatalf("startNewBlankTab 应清空地址栏进入空白新标签输入态，texts=%v", tt3.Texts())
+	}
+
+	h3.emit(panelTopicUpdated, panelMarshalJSON(pluginapi.WebSurfaceStateResponse{
+		Mode: "browser", ActiveID: "tab-i", InspectActive: true,
+		AgentLock: &pluginapi.BrowserAgentLockView{Locked: true, Phase: "acting", TabID: "tab-i"},
+		Tabs:      []pluginapi.BrowserTabView{{ID: "tab-i", URL: "https://example.com/a", Title: "Page A", ActiveForUser: true, Loaded: true}},
+	}))
+	tt3.Frame()
+	act, ok := h3.lastActionReq("toggle_inspect")
+	if !ok || act.Params["active"] != "false" {
+		t.Fatalf("进入 AgentLock 应下发 toggle_inspect(active=false)，got ok=%v act=%+v", ok, act)
+	}
+	assertPanelCleanSignals(t, tt3)
+}

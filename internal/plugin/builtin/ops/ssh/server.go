@@ -44,6 +44,8 @@ type sshPlugin struct {
 	pageFocused     bool
 	metricsActive   bool
 	activeConnID    string
+	lastBadgeCount  int
+	hasBadgeSynced  bool
 
 	// pubMu 串行化 revision 单调递增与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
@@ -292,6 +294,42 @@ func (p *sshPlugin) setMetricsActive(ctx context.Context, host *pluginsdk.Host, 
 		Active:       active,
 		ConnectionID: strings.TrimSpace(connID),
 	})
+}
+
+func (p *sshPlugin) syncApprovalBadge(ctx context.Context, host *pluginsdk.Host, count int) {
+	if host == nil {
+		return
+	}
+	if count < 0 {
+		count = 0
+	}
+	p.mu.Lock()
+	unchanged := p.hasBadgeSynced && p.lastBadgeCount == count
+	p.mu.Unlock()
+	if unchanged {
+		return
+	}
+	if err := host.HostAction(ctx, uischema.HostAction{
+		Kind:   uischema.HostActionSetBadge,
+		Target: RailPageID,
+		Payload: map[string]any{
+			"count": count,
+		},
+	}); err == nil {
+		p.mu.Lock()
+		p.lastBadgeCount = count
+		p.hasBadgeSynced = true
+		p.mu.Unlock()
+	}
+}
+
+func (p *sshPlugin) refreshApprovalBadge(ctx context.Context, host *pluginsdk.Host) {
+	if host == nil {
+		return
+	}
+	if resp, err := host.SSH().ListApprovals(ctx); err == nil {
+		p.syncApprovalBadge(ctx, host, len(resp.Approvals))
+	}
 }
 
 func (p *sshPlugin) publishSettings(ctx context.Context, host *pluginsdk.Host) error {

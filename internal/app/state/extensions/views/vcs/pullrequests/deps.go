@@ -32,6 +32,10 @@ type Deps struct {
 	EditorTheme func(theme.Palette) *editor.Theme
 	// ApplyResult 将 diff_workspace.action 响应（打开外链、草稿回填、会话跳转、提示文案等）交由宿主执行。
 	ApplyResult func(pluginapi.DiffWorkspaceActionResponse) error
+	// WindowFocused 响应式报告主窗口是否聚焦，用于在窗口失焦回焦时触发陈旧/断网列表静默刷新。
+	WindowFocused func() bool
+	// HandoffToAgent 将 PR 仓库上下文与审查/提问草稿交由宿主匹配本地项目或制备只读 PR.md 临时工作区。
+	HandoffToAgent func(HandoffRequest)
 }
 
 type prWSGroup string
@@ -99,7 +103,9 @@ func (a prWSAccountView) displayTitle() string {
 }
 
 type prWSAccountsListResp struct {
-	Accounts []prWSAccountView `json:"accounts"`
+	Accounts      []prWSAccountView `json:"accounts"`
+	AccountErrors map[string]string `json:"accountErrors,omitempty"`
+	FetchedAtUnix int64             `json:"fetchedAtUnix,omitempty"`
 }
 
 type prWSGroupedItems struct {

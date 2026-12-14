@@ -3,7 +3,6 @@
 package ssh
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
@@ -31,53 +30,62 @@ type sshWorkspace struct {
 	stateReloadView    pluginsurface.View
 	stateDoneCbs       []func(error)
 
-	hosts           []pluginapi.SSHHostView
-	groups          []string
-	totalHosts      int
-	sessions        []pluginapi.SSHConnectionRef
-	disconnected    map[string]pluginapi.SSHConnectionRef
-	approvals       []pluginapi.SSHApprovalView
-	transfers       []pluginapi.SSHTransferView
-	terminalXferSt  map[string]string
-	selectedHostID  string
-	activeConnID    string
-	metricsPaused   bool
-	recoveredNotice string
+	hosts                []pluginapi.SSHHostView
+	groups               []string
+	totalHosts           int
+	sessions             []pluginapi.SSHConnectionRef
+	disconnected         map[string]pluginapi.SSHConnectionRef
+	disconnectedExitCode map[string]int
+	approvals            []pluginapi.SSHApprovalView
+	transfers            []pluginapi.SSHTransferView
+	terminalXferSt       map[string]string
+	selectedHostID       string
+	activeConnID         string
+	metricsPaused        bool
+	recoveredNotice      string
+	recoveredNoticeShown string
 
-	hostForm         hostFormRequest
-	pendingTofu      *pluginapi.SSHTrustHostKeyRequest
-	importReqPending bool
-	connectReq       *connectHostRequest
+	hostForm            hostFormRequest
+	pendingTofu         *pluginapi.SSHTrustHostKeyRequest
+	importReqPending    bool
+	batchReqPending     bool
+	exportTplReqPending bool
+	connectReq          *connectHostRequest
 
-	hostsRev      *ui.Signal[uint64]
-	sessionsRev   *ui.Signal[uint64]
-	metricsRev    *ui.Signal[uint64]
-	approvalsRev  *ui.Signal[uint64]
-	transfersRev  *ui.Signal[uint64]
-	selectionRev  *ui.Signal[uint64]
-	modalRev      *ui.Signal[uint64]
-	refreshReqRev *ui.Signal[uint64]
-	importReqRev  *ui.Signal[uint64]
-	connectReqRev *ui.Signal[uint64]
-	errorSig      *ui.Signal[string]
+	hostsRev        *ui.Signal[uint64]
+	sessionsRev     *ui.Signal[uint64]
+	metricsRev      *ui.Signal[uint64]
+	approvalsRev    *ui.Signal[uint64]
+	transfersRev    *ui.Signal[uint64]
+	selectionRev    *ui.Signal[uint64]
+	modalRev        *ui.Signal[uint64]
+	refreshReqRev   *ui.Signal[uint64]
+	importReqRev    *ui.Signal[uint64]
+	batchReqRev     *ui.Signal[uint64]
+	exportTplReqRev *ui.Signal[uint64]
+	connectReqRev   *ui.Signal[uint64]
+	errorSig        *ui.Signal[string]
 }
 
 func newSSHWorkspace(key string) *sshWorkspace {
 	return &sshWorkspace{
-		key:            key,
-		disconnected:   map[string]pluginapi.SSHConnectionRef{},
-		terminalXferSt: map[string]string{},
-		hostsRev:       ui.NewSignal(uint64(0)),
-		sessionsRev:    ui.NewSignal(uint64(0)),
-		metricsRev:     ui.NewSignal(uint64(0)),
-		approvalsRev:   ui.NewSignal(uint64(0)),
-		transfersRev:   ui.NewSignal(uint64(0)),
-		selectionRev:   ui.NewSignal(uint64(0)),
-		modalRev:       ui.NewSignal(uint64(0)),
-		refreshReqRev:  ui.NewSignal(uint64(0)),
-		importReqRev:   ui.NewSignal(uint64(0)),
-		connectReqRev:  ui.NewSignal(uint64(0)),
-		errorSig:       ui.NewSignal(""),
+		key:                  key,
+		disconnected:         map[string]pluginapi.SSHConnectionRef{},
+		disconnectedExitCode: map[string]int{},
+		terminalXferSt:       map[string]string{},
+		hostsRev:             ui.NewSignal(uint64(0)),
+		sessionsRev:          ui.NewSignal(uint64(0)),
+		metricsRev:           ui.NewSignal(uint64(0)),
+		approvalsRev:         ui.NewSignal(uint64(0)),
+		transfersRev:         ui.NewSignal(uint64(0)),
+		selectionRev:         ui.NewSignal(uint64(0)),
+		modalRev:             ui.NewSignal(uint64(0)),
+		refreshReqRev:        ui.NewSignal(uint64(0)),
+		importReqRev:         ui.NewSignal(uint64(0)),
+		batchReqRev:          ui.NewSignal(uint64(0)),
+		exportTplReqRev:      ui.NewSignal(uint64(0)),
+		connectReqRev:        ui.NewSignal(uint64(0)),
+		errorSig:             ui.NewSignal(""),
 	}
 }
 
@@ -106,6 +114,8 @@ func acquireWorkspace(v pluginsurface.View) (*sshWorkspace, func()) {
 			ws.hostForm = hostFormRequest{}
 			ws.pendingTofu = nil
 			ws.importReqPending = false
+			ws.batchReqPending = false
+			ws.exportTplReqPending = false
 			ws.connectReq = nil
 			if sshWorkspaces[key] == ws {
 				delete(sshWorkspaces, key)
@@ -363,6 +373,7 @@ func (ws *sshWorkspace) UpsertSession(ref pluginapi.SSHConnectionRef) {
 	}
 	if ref.Connected {
 		delete(ws.disconnected, cid)
+		delete(ws.disconnectedExitCode, cid)
 	} else {
 		ws.disconnected[cid] = ref
 	}
@@ -379,14 +390,37 @@ func (ws *sshWorkspace) UpsertSession(ref pluginapi.SSHConnectionRef) {
 	bumpRev(ws.metricsRev)
 }
 
-func (ws *sshWorkspace) MarkSessionDisconnected(connID string) {
+func (ws *sshWorkspace) MarkSessionDisconnected(connID string, exitCode *int) {
 	cid := strings.TrimSpace(connID)
+	if cid == "" {
+		return
+	}
+	if exitCode != nil {
+		ws.disconnectedExitCode[cid] = *exitCode
+	}
 	if i := slices.IndexFunc(ws.sessions, func(cur pluginapi.SSHConnectionRef) bool { return cur.ConnectionID == cid }); i >= 0 {
 		ws.sessions[i].Connected = false
 		ws.disconnected[cid] = ws.sessions[i]
+		ws.approvals = slices.DeleteFunc(ws.approvals, func(a pluginapi.SSHApprovalView) bool { return a.ConnectionID == cid })
 		bumpRev(ws.sessionsRev)
 		bumpRev(ws.metricsRev)
+		bumpRev(ws.approvalsRev)
 	}
+}
+
+func (ws *sshWorkspace) DisconnectedExitCode(connID string) (int, bool) {
+	code, ok := ws.disconnectedExitCode[strings.TrimSpace(connID)]
+	return code, ok
+}
+
+// ConsumeRecoveredNotice 一次性消费尚未弹出提示的损坏主机库恢复通知文案，避免重复弹 Toast。
+func (ws *sshWorkspace) ConsumeRecoveredNotice() string {
+	notice := strings.TrimSpace(ws.recoveredNotice)
+	if notice == "" || notice == ws.recoveredNoticeShown {
+		return ""
+	}
+	ws.recoveredNoticeShown = notice
+	return notice
 }
 
 func (ws *sshWorkspace) RemoveSession(connID string) {
@@ -395,6 +429,7 @@ func (ws *sshWorkspace) RemoveSession(connID string) {
 		return
 	}
 	delete(ws.disconnected, cid)
+	delete(ws.disconnectedExitCode, cid)
 	idx := slices.IndexFunc(ws.sessions, func(cur pluginapi.SSHConnectionRef) bool { return cur.ConnectionID == cid })
 	if idx >= 0 {
 		ws.sessions = slices.Delete(ws.sessions, idx, idx+1)
@@ -472,162 +507,4 @@ func (ws *sshWorkspace) MarkTransferCancelled(transferID string) {
 		ws.transfers[i].State = transferStateCancelled
 	}
 	bumpRev(ws.transfersRev)
-}
-
-// ApplyEvent 统一消费 terminal_session.* 与宿主推送事件，返回是否需拉取权威快照及需刷新的 SFTP 连接 ID。
-func (ws *sshWorkspace) ApplyEvent(topic string, payload json.RawMessage) (needStateRefresh bool, sftpRefreshConnID string) {
-	var ev sshPublishEvent
-	if !decodeJSON(payload, &ev) {
-		t := strings.TrimSpace(topic)
-		return t == topicRefresh || t == topicHostApprovals || t == topicHostMetrics, ""
-	}
-	if ev.HostKeyUnknown != nil {
-		ws.SetPendingTofu(ev.HostKeyUnknown)
-	} else if ev.ClearTofu {
-		ws.SetPendingTofu(nil)
-	}
-	if ev.Hosts != nil {
-		ws.hosts = slices.Clone(*ev.Hosts)
-		ws.totalHosts = max(ws.totalHosts, len(ws.hosts))
-		bumpRev(ws.hostsRev)
-	}
-	if ev.Host != nil {
-		ws.ApplyHostSaved(*ev.Host)
-	}
-	if ev.RemovedHostID != "" {
-		ws.ApplyHostRemoved(ev.RemovedHostID)
-	}
-	if ev.Sessions != nil {
-		ws.sessions = mergeSessionsWithDisconnected(ws.sessions, *ev.Sessions, ws.disconnected)
-		bumpRev(ws.sessionsRev)
-		bumpRev(ws.metricsRev)
-	}
-	if ev.Session != nil {
-		ws.UpsertSession(*ev.Session)
-	}
-	if ev.DisconnectedConnectionID != "" {
-		ws.MarkSessionDisconnected(ev.DisconnectedConnectionID)
-	}
-	if ev.ActiveConnectionID != "" {
-		ws.SetActiveConnection(ev.ActiveConnectionID)
-	}
-	if ev.Approvals != nil {
-		ws.SetApprovals(*ev.Approvals)
-	} else if ev.ApprovalID != "" && strings.TrimSpace(topic) == topicApprovalResolved {
-		ws.RemoveApproval(ev.ApprovalID)
-	}
-	if ev.Transfers != nil {
-		ws.transfers = mergeTransferList(ws.transfers, *ev.Transfers, ws.terminalXferSt)
-		bumpRev(ws.transfersRev)
-	} else if ev.Transfer != nil {
-		ws.UpsertTransfer(*ev.Transfer)
-	}
-	if ev.TransferID != "" && strings.TrimSpace(topic) == topicTransferCanceled {
-		ws.MarkTransferCancelled(ev.TransferID)
-	}
-	if ev.Metrics != nil && strings.TrimSpace(ev.ConnectionID) != "" {
-		ws.ApplyMetrics(ev.ConnectionID, ev.Metrics)
-	}
-	if ev.MetricsPaused != nil {
-		ws.SetMetricsPaused(*ev.MetricsPaused)
-	}
-	if ev.SFTPRefresh {
-		sftpRefreshConnID = firstNonEmpty(ev.ConnectionID, ws.activeConnID)
-	}
-	return ev.Refresh, sftpRefreshConnID
-}
-
-// OpenNewHostForm 请求打开「新建主机」模态表单，group 作为默认分组预填提示。
-func (ws *sshWorkspace) OpenNewHostForm(group string) {
-	ws.hostForm = hostFormRequest{Open: true, GroupHint: strings.TrimSpace(group)}
-	bumpRev(ws.modalRev)
-}
-
-// OpenEditHostForm 请求打开「编辑主机」模态表单（输入为脱敏 SSHHostView，绝不含明文密码/私钥）。
-func (ws *sshWorkspace) OpenEditHostForm(host pluginapi.SSHHostView) {
-	ws.hostForm = hostFormRequest{Open: true, EditingID: host.ID, Initial: host}
-	bumpRev(ws.modalRev)
-}
-
-// CloseHostForm 关闭主机新建/编辑模态表单并清空草稿请求。
-func (ws *sshWorkspace) CloseHostForm() {
-	if !ws.hostForm.Open && ws.hostForm.EditingID == "" {
-		return
-	}
-	ws.hostForm = hostFormRequest{}
-	bumpRev(ws.modalRev)
-}
-
-func (ws *sshWorkspace) HostForm() hostFormRequest {
-	_ = ws.modalRev.Get()
-	return ws.hostForm
-}
-
-func (ws *sshWorkspace) SetPendingTofu(req *pluginapi.SSHTrustHostKeyRequest) {
-	if req == nil {
-		if ws.pendingTofu != nil {
-			ws.pendingTofu = nil
-			bumpRev(ws.modalRev)
-		}
-		return
-	}
-	cp := *req
-	ws.pendingTofu = &cp
-	bumpRev(ws.modalRev)
-}
-
-func (ws *sshWorkspace) PendingTofu() *pluginapi.SSHTrustHostKeyRequest {
-	_ = ws.modalRev.Get()
-	return ws.pendingTofu
-}
-
-// RequestImportModal 请求主舞台打开「批量导入主机」弹窗。
-func (ws *sshWorkspace) RequestImportModal() {
-	ws.importReqPending = true
-	bumpRev(ws.importReqRev)
-	bumpRev(ws.modalRev)
-}
-
-func (ws *sshWorkspace) ConsumeImportModalRequest() bool {
-	if !ws.importReqPending {
-		return false
-	}
-	ws.importReqPending = false
-	return true
-}
-
-// RequestConnectHost 请求主舞台连接指定主机（forceNew=false 时优先聚焦已连会话）。
-func (ws *sshWorkspace) RequestConnectHost(hostID string, forceNew bool) {
-	hid := strings.TrimSpace(hostID)
-	if hid == "" {
-		return
-	}
-	ws.SetSelectedHostID(hid)
-	if !forceNew {
-		if _, focused := ws.SelectHostOrFocusConnection(hid); focused {
-			return
-		}
-	}
-	ws.connectReq = &connectHostRequest{HostID: hid, ForceNew: forceNew}
-	bumpRev(ws.connectReqRev)
-}
-
-func (ws *sshWorkspace) ConsumeConnectRequest() (hostID string, forceNew bool, ok bool) {
-	if ws.connectReq == nil {
-		return "", false, false
-	}
-	req := *ws.connectReq
-	ws.connectReq = nil
-	return req.HostID, req.ForceNew, true
-}
-
-// RequestRefresh 通知同工作区内已挂载视图重新拉取权威 terminal_session.state 快照。
-func (ws *sshWorkspace) RequestRefresh() {
-	bumpRev(ws.refreshReqRev)
-}
-
-func (ws *sshWorkspace) ReportError(msg string) {
-	if trimmed := strings.TrimSpace(msg); ws.errorSig.Peek() != trimmed {
-		ws.errorSig.Set(trimmed)
-	}
 }

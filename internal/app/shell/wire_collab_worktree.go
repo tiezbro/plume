@@ -39,10 +39,8 @@ import (
 	"plume/internal/ui/tokens/theme"
 )
 
-const (
-	scheduledRailPageKey    = "ext:" + scheduledplugin.PluginID + ":" + scheduledplugin.RailPageID
-	worktreeProbeRefreshTTL = 10 * time.Second
-)
+const scheduledRailPageKey = "ext:" + scheduledplugin.PluginID + ":" + scheduledplugin.RailPageID
+const worktreeProbeRefreshTTL = 10 * time.Second
 
 var errScheduledBoundEngineMissing = errors.New("scheduled: bound engine/model unavailable; refusing silent fallback")
 
@@ -58,9 +56,22 @@ func (a *app) initCollabWorktreeServices() {
 	}
 	a.worktreeCoord = wt.NewCoordinator(a.DataDir)
 	logCollabErr("worktree coordinator reload", "", a.worktreeCoord.ReloadFromStore())
+	if a.RT != nil && a.RT.Data != nil && a.RT.Data.Store != nil {
+		coord, store := a.worktreeCoord, a.RT.Data.Store
+		a.spawnWorktreeOp(20*time.Second, func(ctx context.Context, rt *state.Runtime) {
+			changed, err := capext.StartupMaintainWorktrees(ctx, coord, store)
+			logCollabErr("worktree startup maintain", "", err)
+			if changed {
+				rt.Dispatch(func() {
+					a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays, kit.DomainSettings, kit.DomainPlugins)
+				})
+			}
+		})
+	}
 	enabled := a.Prefs.PluginEnabled(capext.ScheduledPluginID, true)
 	a.scheduledEnabled.Store(enabled)
-	sched, err := capext.NewScheduledTaskScheduler(a.DataDir, &shellScheduledTurnHost{app: a}, capext.ScheduledSchedulerOptions{})
+	schedOpts := capext.ScheduledSchedulerOptions{CaptureNewTaskEnv: a.captureScheduledNewTaskEnv, InspectTaskSessions: a.inspectScheduledTaskSessions}
+	sched, err := capext.NewScheduledTaskScheduler(a.DataDir, &shellScheduledTurnHost{app: a}, schedOpts)
 	if err != nil {
 		logCollabErr("scheduled task scheduler init", "", err)
 		return
@@ -71,24 +82,43 @@ func (a *app) initCollabWorktreeServices() {
 	}
 }
 
-func (a *app) closeCollabWorktreeServices() {
-	if a == nil || a.scheduledSched == nil {
-		return
+func (a *app) captureScheduledNewTaskEnv() (projectID, cwd, agentID string) {
+	if a == nil || a.RT == nil {
+		return "", "", ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(cmp.Or(a.RT.LifeCtx, context.Background()), 2*time.Second)
 	defer cancel()
-	a.scheduledSched.StopContext(ctx)
+	_ = a.RT.CallUI(ctx, func() {
+		sid := a.ActiveSessionID()
+		if proj := a.ProjectForSession(sid); proj != nil {
+			projectID, cwd = proj.ID, proj.Path
+		} else if sid != "" {
+			cwd = strings.TrimSpace(a.SessionCWD(sid))
+		}
+		if active, ok := a.ActiveModel(); ok {
+			agentID = scheduledModelHarnessID(active)
+		}
+	})
+	return projectID, cwd, agentID
+}
+
+func (a *app) closeCollabWorktreeServices() {
+	if a != nil && a.scheduledSched != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		a.scheduledSched.StopContext(ctx)
+	}
 }
 
 func registerCollabWorktreeContractPlugins(rt *pluginruntime.Runtime) error {
 	if rt == nil {
 		return nil
 	}
-	wtManifest, wtRun := vcsworktree.ContractSpec(pluginapi.Identity{ID: vcsworktree.PluginID, Version: vcsworktree.DefaultVersion})
-	schedManifest, schedRun := scheduledplugin.ContractSpec(pluginapi.Identity{ID: scheduledplugin.PluginID, Version: scheduledplugin.DefaultVersion})
+	wtM, wtRun := vcsworktree.ContractSpec(pluginapi.Identity{ID: vcsworktree.PluginID, Version: vcsworktree.DefaultVersion})
+	scM, scRun := scheduledplugin.ContractSpec(pluginapi.Identity{ID: scheduledplugin.PluginID, Version: scheduledplugin.DefaultVersion})
 	return errors.Join(
-		rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: wtManifest, RunStream: wtRun}),
-		rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: schedManifest, RunStream: schedRun}),
+		rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: wtM, RunStream: wtRun}),
+		rt.RegisterBuiltinContractPlugin(pluginruntime.BuiltinContractSpec{Manifest: scM, RunStream: scRun}),
 	)
 }
 
@@ -97,41 +127,44 @@ func (a *app) registerWorktreeScheduledNativeViews(mgr *pluginui.Manager) error 
 		return pluginui.ErrManagerClosed
 	}
 	deps := viewworktree.Deps{
-		Reveal: a.revealWorktreeSession, ApplyDiffComments: a.applyWorktreeDiffComments,
-		PickRootDir: a.pickWorktreeRootDir, ArchiveSession: a.archiveWorktreeSession,
+		Reveal:            func(sid string) error { return a.revealWorktreePath(sid, false) },
+		RevealRoot:        func(sid string) error { return a.revealWorktreePath(sid, true) },
+		NotifyError:       a.pushErrorToast,
+		UIFontSize:        func() float32 { return cmp.Or(a.SettingsSignals().FontSize.Get(), a.Prefs.FontSizeValue()) },
+		ApplyDiffComments: a.applyWorktreeDiffComments, PickRootDir: a.pickWorktreeRootDir, ArchiveSession: a.archiveWorktreeSession,
 	}
-	chipKey := pluginui.NativeViewKey{PluginID: vcsworktree.PluginID, Slot: pluginapi.UISlotComposerChip, SlotID: vcsworktree.ComposerChipSlotID}
-	setKey := pluginui.NativeViewKey{PluginID: vcsworktree.PluginID, Slot: pluginapi.UISlotNativeSettings, SlotID: vcsworktree.SettingsSlotID}
-	pageKey := pluginui.NativeViewKey{PluginID: scheduledplugin.PluginID, Slot: pluginapi.UISlotPage, SlotID: scheduledplugin.RailPageID}
-	return errors.Join(
-		mgr.RegisterNativeView(chipKey, func(v pluginsurface.View) { viewworktree.BuildChip(v, deps) }),
-		mgr.RegisterNativeView(setKey, func(v pluginsurface.View) { viewworktree.BuildSettings(v, deps) }),
-		mgr.RegisterNativeView(pageKey, viewscheduled.BuildPage),
-	)
+	wtChip := pluginui.NativeViewKey{PluginID: vcsworktree.PluginID, Slot: pluginapi.UISlotComposerChip, SlotID: vcsworktree.ComposerChipSlotID}
+	wtSet := pluginui.NativeViewKey{PluginID: vcsworktree.PluginID, Slot: pluginapi.UISlotNativeSettings, SlotID: vcsworktree.SettingsSlotID}
+	scPage := pluginui.NativeViewKey{PluginID: scheduledplugin.PluginID, Slot: pluginapi.UISlotPage, SlotID: scheduledplugin.RailPageID}
+	buildChip := func(v pluginsurface.View) { viewworktree.BuildChip(v, deps) }
+	buildSet := func(v pluginsurface.View) { viewworktree.BuildSettings(v, deps) }
+	return errors.Join(mgr.RegisterNativeView(wtChip, buildChip), mgr.RegisterNativeView(wtSet, buildSet), mgr.RegisterNativeView(scPage, viewscheduled.BuildPage))
 }
 
-func (a *app) revealWorktreeSession(sessionID string) error {
+func (a *app) revealWorktreePath(sessionID string, preferRoot bool) error {
 	if a == nil {
 		return errors.New("worktree unavailable")
 	}
-	rec, ok := lookupWorktreeRecord(a.worktreeCoord, strings.TrimSpace(sessionID))
+	rec, ok := capext.LookupWorktreeRecord(a.worktreeCoord, strings.TrimSpace(sessionID))
 	if !ok {
 		return errors.New("managed worktree not found")
 	}
 	target := cmp.Or(strings.TrimSpace(rec.CWD), strings.TrimSpace(rec.Root))
-	if target == "" {
-		return errors.New("worktree directory unavailable")
+	if preferRoot {
+		target = cmp.Or(strings.TrimSpace(rec.Root), strings.TrimSpace(rec.CWD))
 	}
-	if info, err := os.Stat(target); err != nil {
+	if info, err := os.Stat(target); target == "" {
+		return errors.New("worktree directory unavailable")
+	} else if err != nil {
 		return err
 	} else if !info.IsDir() {
 		return errors.New("worktree path is not a directory")
 	}
 	if a.Host.RevealPathFn != nil {
 		a.Host.RevealPathFn(target)
-		return nil
+	} else {
+		mygo.Shell.ShowItemInFolder(target)
 	}
-	mygo.Shell.ShowItemInFolder(target)
 	return nil
 }
 
@@ -156,9 +189,8 @@ func (a *app) pickWorktreeRootDir(done func(string, error)) {
 		done("", errors.New("directory dialog unavailable"))
 		return
 	}
-	opts := mygo.OpenDialogOptions{Title: locales.WtSettingsRootChoose(), Directory: true}
 	open := func() (string, error) {
-		paths, err := dlg(opts)
+		paths, err := dlg(mygo.OpenDialogOptions{Title: locales.WtSettingsRootChoose(), Directory: true})
 		if len(paths) == 0 {
 			return "", err
 		}
@@ -166,13 +198,13 @@ func (a *app) pickWorktreeRootDir(done func(string, error)) {
 	}
 	if rt == nil || !rt.HasDispatch() {
 		done(open())
-		return
+	} else {
+		// 系统目录选择框在后台阻塞，不访问 *state.App，结果切回 UI 线程回调。
+		rt.Spawn(func() {
+			picked, err := open()
+			rt.Dispatch(func() { done(picked, err) })
+		})
 	}
-	// 系统目录选择框在后台阻塞，不访问 *state.App，结果切回 UI 线程回调。
-	rt.Spawn(func() {
-		picked, err := open()
-		rt.Dispatch(func() { done(picked, err) })
-	})
 }
 
 func (a *app) archiveWorktreeSession(sessionID string) error {
@@ -187,43 +219,47 @@ func (a *app) archiveWorktreeSession(sessionID string) error {
 	return nil
 }
 
-func lookupWorktreeRecord(coord *wt.Coordinator, sid string) (wt.SessionRecord, bool) {
-	if coord == nil || sid == "" {
-		return wt.SessionRecord{}, false
-	}
-	if snap, ok := coord.SnapshotOf(sid); ok {
-		return snap.Record, true
-	}
-	if eng := coord.Engine(); eng != nil {
-		if rec, ok, err := eng.Store().GetSession(sid); err == nil && ok {
-			return rec, true
-		}
-	}
-	return wt.SessionRecord{}, false
-}
-
 func (a *app) bindCollabWorktreeCapextDeps(deps *capext.Deps, store *session.Store) {
 	if a == nil || deps == nil {
 		return
 	}
 	if a.worktreeCoord != nil {
 		deps.WorktreeOps = capext.NewCoordinatorWorktreeOps(a.worktreeCoord, capext.CoordinatorWorktreeHooks{
-			Store: store,
+			Store: store, ActiveSessionIDs: a.activeSessionIDsForWorktree,
 			IsSessionRunning: func(ctx context.Context, sid string) bool {
 				var running bool
 				return sid != "" && a.RT != nil && a.RT.CallUI(ctx, func() { running = a.IsRunning(sid) }) && running
 			},
-			ActiveSessionIDs: a.activeSessionIDsForWorktree,
-			OnChanged: func(_ context.Context, sessionID string) {
-				if a.RT == nil {
-					return
-				}
-				a.RT.Dispatch(func() {
-					if sid := strings.TrimSpace(sessionID); sid != "" {
-						a.onWorktreeCWDChanged(sid, "", a.SessionCWD(sid))
+			IsSessionArchived: func(ctx context.Context, sid string) bool {
+				var archived bool
+				return sid != "" && a.RT != nil && a.RT.CallUI(ctx, func() {
+					if sum, ok := a.FindSession(sid); ok {
+						archived = sum.Archived
 					}
-					a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays, kit.DomainSettings, kit.DomainPlugins)
-				})
+				}) && archived
+			},
+			ProjectNames: func(ctx context.Context) map[string]string {
+				out := map[string]string{}
+				if a.RT != nil {
+					_ = a.RT.CallUI(ctx, func() {
+						for _, p := range a.Projects {
+							if p.ID != "" {
+								out[p.ID] = p.Name
+							}
+						}
+					})
+				}
+				return out
+			},
+			OnChanged: func(_ context.Context, sessionID string) {
+				if a.RT != nil {
+					a.RT.Dispatch(func() {
+						if sid := strings.TrimSpace(sessionID); sid != "" {
+							a.onWorktreeCWDChanged(sid, "", a.SessionCWD(sid))
+						}
+						a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays, kit.DomainSettings, kit.DomainPlugins)
+					})
+				}
 			},
 		})
 	}
@@ -232,39 +268,23 @@ func (a *app) bindCollabWorktreeCapextDeps(deps *capext.Deps, store *session.Sto
 	}
 }
 
-func activeSessionSet(list []session.Summary) map[string]bool {
-	out := make(map[string]bool, len(list))
-	for _, sum := range list {
-		if !sum.Archived && sum.ID != "" {
-			out[sum.ID] = true
-		}
-	}
-	return out
-}
-
-func collectActiveSessionIDsFromStore(ctx context.Context, store *session.Store) (map[string]bool, bool) {
-	if store == nil {
-		return nil, false
-	}
-	list, err := store.List(ctx)
-	if err != nil {
-		logCollabErr("worktree active sessions list", "", err)
-		return nil, false
-	}
-	return activeSessionSet(list), true
-}
-
 func (a *app) activeSessionIDsForWorktree(ctx context.Context) map[string]bool {
 	if a == nil || a.RT == nil {
 		return map[string]bool{}
 	}
-	if a.RT.Data != nil {
-		if out, ok := collectActiveSessionIDsFromStore(ctx, a.RT.Data.Store); ok {
+	if a.RT.Data != nil && a.RT.Data.Store != nil {
+		if _, out, err := capext.CollectWorktreeSessionSets(ctx, a.RT.Data.Store); err == nil {
 			return out
 		}
 	}
 	out := map[string]bool{}
-	_ = a.RT.CallUI(ctx, func() { out = activeSessionSet(a.Sessions) })
+	_ = a.RT.CallUI(ctx, func() {
+		for _, sum := range a.Sessions {
+			if !sum.Archived && sum.ID != "" {
+				out[sum.ID] = true
+			}
+		}
+	})
 	return out
 }
 
@@ -282,14 +302,13 @@ func (a *app) onCollabWorktreePluginDisabled(pluginID string) {
 }
 
 func (a *app) syncScheduledSchedulerState(pluginRT *pluginruntime.Runtime) {
-	if a == nil {
-		return
+	if a != nil {
+		enabled := a.scheduledEnabled.Load()
+		if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok {
+			enabled = entry.Status == "enabled"
+		}
+		a.applyScheduledEnabledState(enabled)
 	}
-	enabled := a.scheduledEnabled.Load()
-	if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok {
-		enabled = entry.Status == "enabled"
-	}
-	a.applyScheduledEnabledState(enabled)
 }
 
 func (a *app) applyScheduledEnabledState(enabled bool) {
@@ -313,9 +332,8 @@ func (a *app) applyScheduledEnabledState(enabled bool) {
 }
 
 func (a *app) probeWorktreeAsync(op, sid string) {
-	coord := a.worktreeCoord
 	a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, rt *state.Runtime) {
-		_, _, err := coord.ProbeAndCache(ctx, sid)
+		_, _, err := a.worktreeCoord.ProbeAndCache(ctx, sid)
 		logCollabErr(op, sid, err)
 		rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
 	})
@@ -333,11 +351,11 @@ func (a *app) onCollabWorktreeTurnFinished(pluginRT *pluginruntime.Runtime, sid,
 		return
 	}
 	out := strings.ToLower(strings.TrimSpace(outcome))
-	failed, errMsg := out == "failed" || out == "error", ""
+	failed, errMsg := out == "failed" || out == "error" || out == "max_turns" || out == "stalled", ""
 	if failed {
 		errMsg = cmp.Or(strings.TrimSpace(outcome), "failed")
-		if a.Views != nil && a.Views[sid] != nil {
-			for _, m := range slices.Backward(a.Views[sid].Messages) {
+		if view := a.Views[sid]; view != nil {
+			for _, m := range slices.Backward(view.Messages) {
 				if m != nil && strings.TrimSpace(m.Failed) != "" {
 					errMsg = strings.TrimSpace(m.Failed)
 					break
@@ -345,10 +363,10 @@ func (a *app) onCollabWorktreeTurnFinished(pluginRT *pluginruntime.Runtime, sid,
 			}
 		}
 	}
-	if _, matched, err := a.scheduledSched.OnTurnFinished(sid, failed, errMsg); err != nil {
-		logCollabErr("scheduled turn finished", sid, err)
-	} else if matched {
-		a.notifyAndSyncScheduled(pluginRT)
+	_, matched, err := a.scheduledSched.OnTurnFinished(sid, failed, errMsg)
+	logCollabErr("scheduled turn finished", sid, err)
+	if matched {
+		a.notifyAndSyncScheduled(pluginRT, "")
 	}
 }
 
@@ -359,22 +377,18 @@ func (a *app) onCollabWorktreeSessionOpened(pluginRT *pluginruntime.Runtime, sid
 	if coord := a.worktreeCoord; coord != nil && coord.HasActiveWorktree(sid) && coord.NeedsProbeRefresh(sid, worktreeProbeRefreshTTL) {
 		a.probeWorktreeAsync("worktree open probe", sid)
 	}
-	if a.scheduledSched == nil {
-		return
-	}
-	marked := false
-	for _, task := range a.scheduledSched.UnseenFailures() {
-		if strings.TrimSpace(task.LastSessionID) != sid {
-			continue
+	if a.scheduledSched != nil {
+		marked := false
+		for _, task := range a.scheduledSched.UnseenFailures() {
+			if strings.TrimSpace(task.LastSessionID) == sid {
+				_, err := a.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{Task: pluginapi.ScheduledTask{ID: task.ID}, MarkSeen: true})
+				logCollabErr("scheduled open mark seen", task.ID, err)
+				marked = marked || err == nil
+			}
 		}
-		if _, err := a.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{Task: pluginapi.ScheduledTask{ID: task.ID}, MarkSeen: true}); err != nil {
-			logCollabErr("scheduled open mark seen", task.ID, err)
-		} else {
-			marked = true
+		if marked {
+			a.notifyAndSyncScheduled(pluginRT, "")
 		}
-	}
-	if marked {
-		a.notifyAndSyncScheduled(pluginRT)
 	}
 }
 
@@ -384,33 +398,30 @@ func (a *app) onCollabWorktreeSessionDeleted(pluginRT *pluginruntime.Runtime, si
 	}
 	if coord := a.worktreeCoord; coord != nil {
 		a.spawnWorktreeOp(15*time.Second, func(ctx context.Context, rt *state.Runtime) {
-			if _, ok := lookupWorktreeRecord(coord, sid); !ok {
-				return
+			if _, ok := capext.LookupWorktreeRecord(coord, sid); ok {
+				logCollabErr("worktree delete cleanup", sid, coord.RemoveOnDelete(ctx, sid))
+				rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
 			}
-			logCollabErr("worktree delete cleanup", sid, coord.RemoveOnDelete(ctx, sid))
-			rt.Dispatch(func() { a.Signals.Notify(kit.DomainSidebar, kit.DomainComposer, kit.DomainOverlays) })
 		})
 	}
 	if a.scheduledSched != nil {
-		if count, err := a.scheduledSched.OnSessionDeleted(sid); err != nil {
-			logCollabErr("scheduled session deleted", sid, err)
-		} else if count > 0 {
-			a.notifyAndSyncScheduled(pluginRT)
+		count, err := a.scheduledSched.OnSessionDeleted(sid)
+		logCollabErr("scheduled session deleted", sid, err)
+		if count > 0 {
+			a.notifyAndSyncScheduled(pluginRT, "")
 		}
 	}
 }
 
 func (a *app) spawnWorktreeOp(timeout time.Duration, fn func(ctx context.Context, rt *state.Runtime)) {
-	if a == nil || a.RT == nil {
-		return
+	if a != nil && a.RT != nil {
+		rt := a.RT
+		rt.Spawn(func() {
+			ctx, cancel := context.WithTimeout(cmp.Or(rt.LifeCtx, context.Background()), timeout)
+			defer cancel()
+			fn(ctx, rt)
+		})
 	}
-	rt := a.RT
-	lifeCtx := cmp.Or(rt.LifeCtx, context.Background())
-	rt.Spawn(func() {
-		ctx, cancel := context.WithTimeout(lifeCtx, timeout)
-		defer cancel()
-		fn(ctx, rt)
-	})
 }
 
 func (a *app) handleWorktreeSessionArchived(sid, projectID, cwd string, archived bool) {
@@ -423,7 +434,7 @@ func (a *app) handleWorktreeSessionArchived(sid, projectID, cwd string, archived
 		a.spawnWorktreeOp(15*time.Second, func(ctx context.Context, rt *state.Runtime) {
 			_, err := coord.DetachOnArchive(ctx, sid)
 			logCollabErr("worktree archive detach", sid, err)
-			if activeIDs, ok := collectActiveSessionIDsFromStore(ctx, store); ok {
+			if _, activeIDs, err := capext.CollectWorktreeSessionSets(ctx, store); err == nil {
 				_, err = coord.AutoClean(ctx, activeIDs, false)
 				logCollabErr("worktree auto clean", sid, err)
 			}
@@ -432,11 +443,10 @@ func (a *app) handleWorktreeSessionArchived(sid, projectID, cwd string, archived
 		return
 	}
 	projID, fallbackCWD := strings.TrimSpace(projectID), strings.TrimSpace(cwd)
-	projRoot := ""
+	projRoot, runInitFn := "", a.turns.RunWorktreeInit
 	if proj, _ := a.FindProject(projID); proj != nil {
 		projRoot = proj.Path
 	}
-	runInitFn := a.turns.RunWorktreeInit
 	a.spawnWorktreeOp(20*time.Second, func(ctx context.Context, rt *state.Runtime) {
 		var runInit wt.WorktreeInitFunc
 		if runInitFn != nil {
@@ -445,16 +455,11 @@ func (a *app) handleWorktreeSessionArchived(sid, projectID, cwd string, archived
 				return err
 			}
 		}
-		res, err := coord.PrepareTurnWorkspace(ctx, wt.TurnWorkspaceRequest{
-			SessionID: sid, ProjectID: projID, ProjectRoot: projRoot, FallbackCWD: fallbackCWD, IsNewSession: false, RunInit: runInit,
-		})
+		res, err := coord.PrepareTurnWorkspace(ctx, wt.TurnWorkspaceRequest{SessionID: sid, ProjectID: projID, ProjectRoot: projRoot, FallbackCWD: fallbackCWD, RunInit: runInit})
 		logCollabErr("worktree unarchive restore", sid, err)
-		var updated session.Summary
-		var hasUpdated bool
-		var targetProj, newCWD string
+		updated, hasUpdated, targetProj, newCWD := session.Summary{}, false, "", ""
 		if (res.Restored || res.FellBack) && strings.TrimSpace(res.CWD) != "" {
-			targetProj = cmp.Or(projID, strings.TrimSpace(res.Record.Project))
-			newCWD = strings.TrimSpace(res.CWD)
+			targetProj, newCWD = cmp.Or(projID, strings.TrimSpace(res.Record.Project)), strings.TrimSpace(res.CWD)
 			updated, hasUpdated = sessionops.PersistTurnWorkspaceCWD(context.WithoutCancel(ctx), store, sid, targetProj, newCWD)
 		}
 		rt.Dispatch(func() {
@@ -477,27 +482,34 @@ func (a *app) onWorktreeCWDChanged(sessionID, _ string, newCWD string) {
 	if cwd != "" {
 		sidebarproj.RefreshGitStatusFor(&a.App, cwd, true)
 	}
+	if rec, ok := capext.LookupWorktreeRecord(a.worktreeCoord, sid); ok {
+		if repoRoot := strings.TrimSpace(rec.RepoRoot); repoRoot != "" && repoRoot != cwd {
+			sidebarproj.RefreshGitStatusFor(&a.App, repoRoot, true)
+		}
+	}
 	if sid != "" && a.CurrentID == sid {
 		sidebarproj.OnWorkspaceChanged(&a.App, &a.sidebar.projects)
 	}
 }
 
-func (a *app) notifyAndSyncScheduled(pluginRT *pluginruntime.Runtime) {
+func (a *app) notifyAndSyncScheduled(pluginRT *pluginruntime.Runtime, focusTaskID string) {
 	a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar)
-	if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok && entry.Phase == "ready" {
+	actionID, payload := "refresh", json.RawMessage(`{}`)
+	if fid := strings.TrimSpace(focusTaskID); fid != "" {
+		actionID, payload = "focus", json.RawMessage(fmt.Sprintf(`{"focusTaskId":%q}`, fid))
+	}
+	if entry, ok := pluginCatalogEntry(pluginRT, capext.ScheduledPluginID); ok && entry.Status == "enabled" && (entry.Phase == "ready" || actionID == "focus") {
+		args, _ := json.Marshal(map[string]any{"slotId": "alert", "slotKind": "composer_above", "actionId": actionID, "payload": json.RawMessage(payload)})
 		a.spawnWorktreeOp(5*time.Second, func(ctx context.Context, _ *state.Runtime) {
-			// 通过静态 slot.invoke(refresh) 同步声明式提醒与角标，不再借重复 MountUI 刷新（D38）。
-			_, err := pluginRT.InvokeUIRPC(ctx, capext.ScheduledPluginID, "", 0, pluginapi.UIRPCRequest{
-				SurfaceID: scheduledplugin.AlertSlotID, Method: "slot.invoke",
-				Args: json.RawMessage(`{"slotId":"alert","slotKind":"composer_above","actionId":"refresh"}`),
-			})
+			// 通过静态 slot.invoke(refresh/focus) 同步声明式提醒与聚焦目标，不再借重复 MountUI 刷新（D38）。
+			_, err := pluginRT.InvokeUIRPC(ctx, capext.ScheduledPluginID, "", 0, pluginapi.UIRPCRequest{SurfaceID: scheduledplugin.AlertSlotID, Method: "slot.invoke", Args: args})
 			logCollabErr("scheduled alert sync", capext.ScheduledPluginID, err)
 		})
 	}
 	if a.pluginUIMgr != nil {
 		for _, surf := range a.pluginUIMgr.ActiveNativeSurfaces(scheduledplugin.PluginID) {
 			if surf.Slot == pluginapi.UISlotPage && surf.SlotID == scheduledplugin.RailPageID {
-				a.pluginUIMgr.DispatchHostNativeViewEvent(surf.SurfaceID, surf.SlotID, "scheduled.changed", json.RawMessage(`{}`))
+				a.pluginUIMgr.DispatchHostNativeViewEvent(surf.SurfaceID, surf.SlotID, "scheduled.changed", payload)
 			}
 		}
 	}
@@ -515,8 +527,8 @@ func (h *shellScheduledTurnHost) IsSessionBusy(ctx context.Context, sessionID st
 	if _, tracked := h.app.scheduledRunning.Load(sid); tracked {
 		return true
 	}
-	var busy bool
-	return h.app.RT.CallUI(ctx, func() { busy = h.app.isScheduledSessionBusyOnUI(sid) }) && busy
+	var running, waiting bool
+	return h.app.RT.CallUI(ctx, func() { running, waiting = h.app.scheduledSessionLiveStateOnUI(sid) }) && (running || waiting)
 }
 
 func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task pluginapi.ScheduledTask) (string, string, error) {
@@ -524,11 +536,8 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 		return "", "", capext.ErrScheduledHostUnavailable
 	}
 	a, store, ctx := h.app, h.app.RT.Data.Store, cmp.Or(ctx, context.Background())
-	var lastSum session.Summary
-	var projectID, cwd string
-	var model state.ComposerModel
-	var modelErr error
-	var hasLastSum, hasTurnFn bool
+	lastSum, hasLastSum, hasTurnFn := session.Summary{}, false, false
+	projectID, cwd, model, modelErr := "", "", state.ComposerModel{}, error(nil)
 	if lastSID := strings.TrimSpace(task.LastSessionID); lastSID != "" {
 		if got, err := store.Get(ctx, lastSID); err == nil {
 			lastSum, hasLastSum = got, true
@@ -548,9 +557,7 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 		return "", "", modelErr
 	}
 	harnessID := scheduledModelHarnessID(model)
-	sum, err := store.CreateWithOptions(ctx, session.CreateOptions{
-		ProjectID: projectID, CWD: cwd, Title: task.Name, TitleEdited: true, Model: model.Id, HarnessID: harnessID,
-	})
+	sum, err := store.CreateWithOptions(ctx, session.CreateOptions{ProjectID: projectID, CWD: cwd, Title: task.Name, TitleEdited: true, Model: model.Id, HarnessID: harnessID})
 	if err != nil {
 		return "", "", fmt.Errorf("create scheduled session: %w", err)
 	}
@@ -578,17 +585,15 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 		if a.Views == nil {
 			a.Views = map[string]*state.SessionView{}
 		}
-		view := a.Views[sum.ID]
-		if view == nil {
-			view = &state.SessionView{Id: sum.ID, GroupExpanded: map[string]bool{}, QnavHovered: -1}
-			a.Views[sum.ID] = view
+		if a.Views[sum.ID] == nil {
+			a.Views[sum.ID] = &state.SessionView{Id: sum.ID, GroupExpanded: map[string]bool{}, QnavHovered: -1}
 		}
 		if idx := slices.IndexFunc(a.Sessions, func(s session.Summary) bool { return s.ID == sum.ID }); idx >= 0 {
 			a.Sessions[idx] = sum
 		} else {
 			a.Sessions = append([]session.Summary{sum}, a.Sessions...)
 		}
-		a.startTurn(view, task.Prompt, nil, false, model)
+		a.startTurn(a.Views[sum.ID], task.Prompt, nil, false, model)
 	}) || startErr != nil {
 		rollback()
 		return "", "", cmp.Or(startErr, ctx.Err(), capext.ErrScheduledHostUnavailable)
@@ -598,8 +603,7 @@ func (h *shellScheduledTurnHost) LaunchScheduledTask(ctx context.Context, task p
 
 func (h *shellScheduledTurnHost) OnTasksChanged() {
 	if h != nil && h.app != nil && h.app.RT != nil {
-		a := h.app
-		a.RT.Dispatch(func() { a.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar) })
+		h.app.RT.Dispatch(func() { h.app.Signals.Notify(kit.DomainPlugins, kit.DomainOverlays, kit.DomainSidebar) })
 	}
 }
 
@@ -608,9 +612,6 @@ func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.Noti
 		return nil
 	}
 	unseen := a.scheduledSched.UnseenFailures()
-	if len(unseen) == 0 {
-		return nil
-	}
 	items := make([]stateplugins.NotificationItem, 0, len(unseen))
 	for _, task := range unseen {
 		items = append(items, stateplugins.NotificationItem{
@@ -620,15 +621,17 @@ func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.Noti
 				_, err := a.scheduledSched.SaveTask(pluginapi.ScheduledTaskSaveRequest{Task: pluginapi.ScheduledTask{ID: task.ID}, MarkSeen: true})
 				logCollabErr("scheduled notify mark seen", task.ID, err)
 				a.MainWindow().NotifyOpen = false
+				focusID := ""
 				if targetSID := strings.TrimSpace(task.LastSessionID); targetSID != "" {
 					a.sessions.OpenSession(targetSID)
 				} else {
+					focusID = task.ID
 					a.CloseSettings()
 					a.MainWindow().CmdK.Open = false
 					a.MainWindow().CloseTransientPopovers()
 					a.openRailPage(scheduledRailPageKey)
 				}
-				a.notifyAndSyncScheduled(a.pluginRT.Load())
+				a.notifyAndSyncScheduled(a.pluginRT.Load(), focusID)
 			},
 		})
 	}
@@ -636,12 +639,10 @@ func (a *app) scheduledNotificationItems(m locales.Messages) []stateplugins.Noti
 }
 
 func pluginCatalogEntry(pluginRT *pluginruntime.Runtime, pluginID string) (pluginruntime.PluginEntry, bool) {
-	if pluginRT == nil || pluginID == "" {
-		return pluginruntime.PluginEntry{}, false
-	}
-	for _, e := range pluginRT.CatalogSnapshot() {
-		if e.ID == pluginID {
-			return e, true
+	if pluginRT != nil && pluginID != "" {
+		snap := pluginRT.CatalogSnapshot()
+		if idx := slices.IndexFunc(snap, func(e pluginruntime.PluginEntry) bool { return e.ID == pluginID }); idx >= 0 {
+			return snap[idx], true
 		}
 	}
 	return pluginruntime.PluginEntry{}, false

@@ -23,17 +23,19 @@ import (
 )
 
 type settingsRowCtrlSnap struct {
-	selectedModel string
-	modelLabel    string
-	thinkLabel    string
-	engineIcon    string
-	modelMuted    bool
-	thinkMuted    bool
-	hasThinking   bool
-	invalid       bool
-	disabled      bool
-	customized    bool
-	source        string
+	selectedModel  string
+	modelLabel     string
+	followDefLabel string
+	followDefHint  string
+	thinkLabel     string
+	engineIcon     string
+	modelMuted     bool
+	thinkMuted     bool
+	hasThinking    bool
+	invalid        bool
+	disabled       bool
+	customized     bool
+	source         string
 }
 
 // BuildSettings 渲染子智能体角色设置页（V14），涵盖内置/用户/工作区三类角色作用域浏览与筛选、
@@ -59,6 +61,7 @@ func BuildSettings(v pluginsurface.View, deps Deps) {
 			if prev && !cur {
 				st.closeTransientOverlays()
 			} else if !prev && cur {
+				st.syncHostCatalog()
 				st.fetchRoles(false)
 			}
 		})
@@ -453,18 +456,30 @@ func (st *settingsState) buildAgentRowControls(
 		if len(mt.thinkingLevels) > 0 {
 			tLabel = settingsRowThinkingTriggerLabel(ch, mt, m, sm)
 		}
+		followLabel := sm.followMain
+		if mt.definedModel != nil || strings.TrimSpace(mt.definedModelID) != "" {
+			followLabel = sm.followDef
+		}
+		followHint := ""
+		if mt.inheritedModel != nil && strings.TrimSpace(mt.inheritedModel.Name) != "" {
+			followHint = mt.inheritedModel.Name
+		} else if mt.definedModelID != "" {
+			followHint = mt.definedModelID
+		}
 		return settingsRowCtrlSnap{
-			selectedModel: ch.Model,
-			modelLabel:    settingsRowModelTriggerLabel(ch, mt, sm),
-			thinkLabel:    tLabel,
-			engineIcon:    mt.engineIcon,
-			modelMuted:    ch.Model == "",
-			thinkMuted:    ch.Thinking == "",
-			hasThinking:   len(mt.thinkingLevels) > 0,
-			invalid:       mt.invalidModel || mt.invalidThinking,
-			disabled:      st.disabled[name],
-			customized:    rec.isCustomized(),
-			source:        rec.Source,
+			selectedModel:  ch.Model,
+			modelLabel:     settingsRowModelTriggerLabel(ch, mt, sm),
+			followDefLabel: followLabel,
+			followDefHint:  followHint,
+			thinkLabel:     tLabel,
+			engineIcon:     mt.engineIcon,
+			modelMuted:     ch.Model == "",
+			thinkMuted:     ch.Thinking == "",
+			hasThinking:    len(mt.thinkingLevels) > 0,
+			invalid:        mt.invalidModel || mt.invalidThinking,
+			disabled:       st.disabled[name],
+			customized:     rec.isCustomized(),
+			source:         rec.Source,
 		}
 	})
 
@@ -545,9 +560,25 @@ func (st *settingsState) buildRowModelControl(
 	if st.deps.ModelPicker != nil {
 		ui.Box().Key("subagents-model-host-"+name).Style(s.MaxWidth(168), s.NoShrink(true)).Children(func() {
 			ui.DynamicOn(func() string { return ctrlMemo.Get().selectedModel }, func(sel string) {
-				st.deps.ModelPicker("subagents-model-"+name, sel, func(modelID string) {
-					// 切换模型时清空思考强度覆盖，防止不兼容档位残留。
-					st.setChoice(name, strings.TrimSpace(modelID), "")
+				st.deps.ModelPicker(ModelPickerOptions{
+					Key:                "subagents-model-" + name,
+					Selected:           sel,
+					Compact:            true,
+					Width:              168,
+					FollowDefaultLabel: func() string { return ctrlMemo.Get().followDefLabel },
+					FollowDefaultHint:  func() string { return ctrlMemo.Get().followDefHint },
+					OnBeforeOpen: func() {
+						st.closeAllMenus()
+						st.bumpOverlay()
+					},
+					OnOpenChange: func(open bool) {
+						st.hostModelPickerOpen = open
+						st.syncChildOverlay()
+					},
+					OnSelect: func(modelID string) {
+						// 切换模型时清空思考强度覆盖，防止不兼容档位残留。
+						st.setChoice(name, strings.TrimSpace(modelID), "")
+					},
 				})
 			})
 		})

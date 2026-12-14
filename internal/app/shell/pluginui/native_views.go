@@ -425,6 +425,10 @@ func (m *Manager) buildNativeView(nvCtx NativeViewContext, mountSeq uint64, uiCt
 			})
 			return
 		}
+		if cleanMethod == hostOverlayStateMethod {
+			m.handleHostOverlayStateCall(pluginID, nvCtx.Slot, surfaceID, cleanArgs, postUI, done)
+			return
+		}
 		if m == nil || m.cfg.Runtime == nil {
 			postUI(func() {
 				if done != nil {
@@ -579,6 +583,10 @@ type instanceGenerationProvider interface {
 	InstanceGeneration(pluginID string) (string, bool)
 }
 
+type instanceGenerationStringProvider interface {
+	InstanceGeneration(pluginID string) string
+}
+
 // activePluginGeneration 在冷启动 MountUI 尚未回填实例代际时，先查询运行态当前活跃实例代际，
 // 无运行时查询能力时再回退检索同插件已提交的活跃表面代际，避免首击瞬时误拒。
 func (m *Manager) activePluginGeneration(pluginID string) string {
@@ -592,6 +600,10 @@ func (m *Manager) activePluginGeneration(pluginID string) string {
 				if clean := strings.TrimSpace(gen); clean != "" {
 					return clean
 				}
+			}
+		} else if sp, ok := m.cfg.Runtime.(instanceGenerationStringProvider); ok {
+			if clean := strings.TrimSpace(sp.InstanceGeneration(pid)); clean != "" {
+				return clean
 			}
 		}
 	}

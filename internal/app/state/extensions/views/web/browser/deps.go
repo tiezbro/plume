@@ -58,6 +58,8 @@ const (
 type Deps struct {
 	// BuildViewport 在受控容器内挂载指定 resourceID 对应的网页视口；为 nil 时面板自动展示占位态。
 	BuildViewport func(resourceID string)
+	// WebViewAvailable 返回宿主当前平台 WebView 引擎是否可用；为 nil 时默认视为可用。
+	WebViewAvailable func() bool
 	// Focused 返回当前浏览器面板或其独立弹出窗是否处于活跃聚焦状态（用于门控 ⌘T / Ctrl+T 新建标签快捷键）。
 	Focused func() bool
 }

@@ -1,5 +1,4 @@
-// tools.go 实现 plume.side-chat 的 4 个仅侧聊子会话放行工具（read_main_chat / control_main / dispatch_task / send_to_session）
-// 及 InterceptModelContext 提示词注入（旁路身份、主会话 12,000 字增量与主会话 <side-chat-changes> 净改动提醒）。
+// tools.go 实现 plume.side-chat 的 4 个仅侧聊子会话放行工具（read_main_chat / control_main / dispatch_task / send_to_session）。
 package sidechat
 
 import (
@@ -13,18 +12,10 @@ import (
 	"github.com/wJiaaa/plume/pkg/pluginsdk"
 )
 
-const errSideChatOnlyTool = "sidechat: tool is only available inside side-chat child sessions (owner must be plume.side-chat)"
-
-type promptSection struct {
-	ID       string `json:"id"`
-	Category string `json:"category,omitempty"`
-	Text     string `json:"text"`
-}
-
-type modelContextPatch struct {
-	RemoveSections []string        `json:"removeSections,omitempty"`
-	AddSections    []promptSection `json:"addSections,omitempty"`
-}
+const (
+	errSideChatOnlyTool    = "sidechat: tool is only available inside side-chat child sessions (owner must be plume.side-chat)"
+	sideChatCancelPlanNote = "[Side-chat cancelled previous dispatched plan/tasks. Queued child-dispatched instructions were discarded; await fresh instructions before continuing prior tasks.]"
+)
 
 // resolveSideAndParent 严格校验调用方必须为 Owner 归属侧边聊天的真子会话，拒绝顶层与其他插件子会话。
 func (s *sideChatService) resolveSideAndParent(ctx context.Context, run pluginsdk.ToolRun) (side, parent sessionMeta, errMsg string) {
@@ -136,16 +127,63 @@ func (s *sideChatService) execControlStatus(
 		}
 	}
 	pendingApprovals := fetchPendingApprovalsCount(ctx, run.Host, parent.ID)
-	running := strings.EqualFold(parent.Status, "running") || strings.EqualFold(parent.Status, "working")
+	running := parent.Running || strings.EqualFold(parent.Status, "running") || strings.EqualFold(parent.Status, "working")
+	planMode := parent.PlanMode
+	statusStr := strings.TrimSpace(parent.Status)
+	if !running || !planMode {
+		if rep, ok := fetchParentReportMeta(ctx, run.Host, parent.ID); ok {
+			if rep.Running {
+				running = true
+			}
+			if rep.PlanMode {
+				planMode = true
+			}
+			if statusStr == "" && rep.Status != "" {
+				statusStr = rep.Status
+			}
+		}
+	}
+	if statusStr == "" {
+		if running {
+			statusStr = "running"
+		} else {
+			statusStr = "idle"
+		}
+	}
+
+	seenTasks := make(map[string]bool)
+	var pendingTitles []string
+	ledgerTasks := 0
+	if listResp, err := run.Subsessions().ListTasks(ctx, pluginapi.SubsessionListTasksRequest{
+		ParentSessionID: parent.ID,
+		ActiveOnly:      true,
+	}); err == nil {
+		for _, task := range listResp.Tasks {
+			if !task.State.IsActive() {
+				continue
+			}
+			ledgerTasks++
+			if task.Owner == s.ownerID() && (task.Origin == "" || task.Origin == pluginapi.CollabTaskOriginSideChat) {
+				tid := strings.TrimSpace(task.ID)
+				if tid != "" && !seenTasks[tid] {
+					seenTasks[tid] = true
+					if desc := strings.TrimSpace(task.Description); desc != "" {
+						pendingTitles = append(pendingTitles, desc)
+					}
+				}
+			}
+		}
+	}
 
 	s.mu.Lock()
-	pendingTasks := 0
-	var pendingTitles []string
 	for _, k := range s.dispatchOrder {
 		if rec, ok := s.dispatches[k]; ok && rec.ParentID == parent.ID && !rec.Dismissed && (rec.Status == "queued" || rec.Status == "running") {
-			pendingTasks++
-			if rec.Title != "" {
-				pendingTitles = append(pendingTitles, rec.Title)
+			tid := firstNonEmpty(rec.TaskID, rec.CallID)
+			if tid != "" && !seenTasks[tid] {
+				seenTasks[tid] = true
+				if rec.Title != "" {
+					pendingTitles = append(pendingTitles, rec.Title)
+				}
 			}
 		}
 	}
@@ -154,12 +192,14 @@ func (s *sideChatService) execControlStatus(
 	raw, _ := json.Marshal(map[string]any{
 		"parentId":           parent.ID,
 		"title":              parent.Title,
-		"status":             firstNonEmpty(parent.Status, "idle"),
+		"status":             statusStr,
 		"running":            running,
+		"planMode":           planMode,
 		"queuedCount":        queuedCount,
 		"sideChatQueued":     sideQueuedCount,
 		"pendingApprovals":   pendingApprovals,
-		"pendingChildTasks":  pendingTasks,
+		"ledgerActiveTasks":  ledgerTasks,
+		"pendingChildTasks":  len(seenTasks),
 		"pendingChildTitles": strings.Join(pendingTitles, "; "),
 	})
 	return pluginapi.ToolResult{
@@ -179,6 +219,7 @@ func (s *sideChatService) execControlPause(
 		return pluginapi.ToolResult{Content: "failed to pause main session: " + err.Error(), IsError: true}, nil
 	}
 	clearedQueue := 0
+	cancelledTasks := 0
 	if discardPlan {
 		clearResp, cErr := run.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
 			ParentSessionID: parent.ID,
@@ -190,14 +231,22 @@ func (s *sideChatService) execControlPause(
 		}
 		clearedQueue = clearResp.Cleared
 		stoppedIDs := s.markParentDispatchesStopped(parent.ID, "queued", "running", "steered")
-		s.cancelOwnedParentTasks(ctx, run.Subsessions(), parent.ID, "", stoppedIDs, "sidechat_pause_discard")
+		cancelledTasks = s.cancelOwnedParentTasks(ctx, run.Subsessions(), parent.ID, "", stoppedIDs, "sidechat_pause_discard")
+		if len(stoppedIDs) > cancelledTasks {
+			cancelledTasks = len(stoppedIDs)
+		}
+		// 登记一次性取消说明，在父会话下轮推理前的 InterceptModelContext 注入，提醒其勿沿用旧计划。
+		s.mu.Lock()
+		s.parentCancelNotes[parent.ID] = sideChatCancelPlanNote
+		s.mu.Unlock()
 		_ = s.publishPanelsForParent(ctx, run.Host, parent.ID)
 	}
 	raw, _ := json.Marshal(map[string]any{
-		"action":       "pause",
-		"parentId":     parent.ID,
-		"discardPlan":  discardPlan,
-		"clearedQueue": clearedQueue,
+		"action":         "pause",
+		"parentId":       parent.ID,
+		"discardPlan":    discardPlan,
+		"clearedQueue":   clearedQueue,
+		"cancelledTasks": cancelledTasks,
 	})
 	return pluginapi.ToolResult{
 		Content: string(raw),
@@ -291,9 +340,9 @@ func (s *sideChatService) cancelOwnedParentTasks(
 	stateFilter pluginapi.CollabTaskState,
 	knownTaskIDs []string,
 	reason string,
-) {
+) int {
 	if sub == nil || strings.TrimSpace(parentID) == "" {
-		return
+		return 0
 	}
 	owner := s.ownerID()
 	seen := make(map[string]bool, len(knownTaskIDs))
@@ -332,15 +381,19 @@ func (s *sideChatService) cancelOwnedParentTasks(
 	for _, id := range knownTaskIDs {
 		addID(id)
 	}
+	cancelled := 0
 	for _, taskID := range targetIDs {
-		_, _ = sub.CancelTask(ctx, pluginapi.SubsessionCancelTaskRequest{
+		if resp, err := sub.CancelTask(ctx, pluginapi.SubsessionCancelTaskRequest{
 			TaskID:          taskID,
 			ParentSessionID: parentID,
 			Reason:          reason,
 			StopSession:     false,
 			CancelAll:       false,
-		})
+		}); err == nil {
+			cancelled += max(resp.Cancelled, 1)
+		}
 	}
+	return cancelled
 }
 
 // --- 3. dispatch_task ---
@@ -411,30 +464,13 @@ func (s *sideChatService) handleDispatchTask(ctx context.Context, run pluginsdk.
 		}
 		// 将直排任务登记到宿主协作账本，显式绑定 Owner=s.ownerID() 供后续隔离取消与终态同步；
 		// 若最小测试宿主未挂载账本能力则不阻断主链路。
-		if regResp, regErr := run.Subsessions().RegisterTask(ctx, pluginapi.SubsessionRegisterTaskRequest{
-			Task: pluginapi.CollabTaskSnapshot{
-				ID:              rec.TaskID,
-				ParentSessionID: parent.ID,
-				ChildSessionID:  side.ID,
-				ToolCallID:      run.Call.CallID,
-				Owner:           s.ownerID(),
-				Origin:          pluginapi.CollabTaskOriginSideChat,
-				Description:     title,
-				Prompt:          inst,
-				State:           taskState,
-			},
-		}); regErr == nil {
-			rec.LedgerRegistered = true
-			if id := strings.TrimSpace(regResp.Task.ID); id != "" {
-				rec.TaskID = id
-			}
-		}
+		s.registerDispatchTask(ctx, run.Subsessions(), &rec, taskState)
 	}
 
 	s.recordDispatch(rec)
 	_ = s.publishPanelsForParent(ctx, run.Host, parent.ID)
 
-	det := buildDispatchCardDetails(s.currentLocale(run.Host), rec)
+	det := s.buildDispatchCardDetailsWithPeers(ctx, run.Host, rec)
 	rawDetails, _ := json.Marshal(det)
 	content := fmt.Sprintf("Dispatch card prepared for %q (taskId=%s); awaiting user action (enqueue/steer/send/dismiss).", title, rec.TaskID)
 	if args.Direct {
@@ -481,10 +517,12 @@ func (s *sideChatService) handleSendToSession(ctx context.Context, run pluginsdk
 
 	targetID := firstNonEmpty(resp.ToSession, to)
 	targetLabel := firstNonEmpty(resp.ToLabel, resp.ToName, targetID)
+	fromLabel := FormatSideChatSenderLabel(parent.Title, parent.ID)
 	fate := firstNonEmpty(resp.Fate, "queued")
 	raw, _ := json.Marshal(map[string]any{
 		"letterId":  resp.LetterID,
 		"from":      firstNonEmpty(resp.FromSession, parent.ID),
+		"fromLabel": fromLabel,
 		"to":        targetID,
 		"toLabel":   targetLabel,
 		"toAddress": resp.ToAddress,
@@ -492,126 +530,8 @@ func (s *sideChatService) handleSendToSession(ctx context.Context, run pluginsdk
 		"reason":    resp.Reason,
 	})
 	return pluginapi.ToolResult{
-		Content: fmt.Sprintf("Sent one-way letter %s to session %s (%s).", resp.LetterID, targetLabel, fate),
+		Content: fmt.Sprintf("Sent one-way letter %s from %s to session %s (%s).", resp.LetterID, fromLabel, targetLabel, fate),
 		Summary: fmt.Sprintf("sent letter to %s", targetLabel),
 		Details: raw,
 	}, nil
-}
-
-// --- InterceptModelContext ---
-
-func (s *sideChatService) handleModelContextIntercept(
-	ctx context.Context,
-	req pluginapi.HookInterceptRequest,
-	host *pluginsdk.Host,
-) (pluginapi.HookInterceptResponse, error) {
-	if host == nil || strings.TrimSpace(req.SessionID) == "" {
-		return pluginapi.HookInterceptResponse{}, nil
-	}
-	meta, err := fetchSessionMeta(ctx, host, req.SessionID)
-	if err != nil {
-		return pluginapi.HookInterceptResponse{}, nil
-	}
-
-	if meta.isSideChatChild(s.ownerID()) {
-		return s.buildSideChildContextPatch(ctx, host, meta)
-	}
-	if meta.isTopLevelSession() {
-		return s.buildParentChangesPatch(ctx, host, meta)
-	}
-	return pluginapi.HookInterceptResponse{}, nil
-}
-
-func (s *sideChatService) buildSideChildContextPatch(
-	ctx context.Context,
-	host *pluginsdk.Host,
-	side sessionMeta,
-) (pluginapi.HookInterceptResponse, error) {
-	parentID := side.resolvedParentID()
-	sections := []promptSection{{
-		ID:       sectionIdentityID,
-		Category: "identity",
-		Text: "Side Chat Role:\n" +
-			"You are a side-chat assistant attached alongside the user's main conversation without polluting the main transcript or interrupting its flow.\n" +
-			"- Main-chat updates since your last turn are automatically supplied in <main-chat-delta>; call `read_main_chat` when you need older main-chat context.\n" +
-			"- Call `control_main` only when the user asks to inspect, pause (optionally discarding side-chat queued tasks), clear the side-chat parent queue, or resume the main session.\n" +
-			"- Call `dispatch_task` to hand off work: pass `direct: true` only when the user explicitly asks to queue straight to the main chat; otherwise omit `direct` so the user can choose enqueue, steer, send now, or dismiss.\n" +
-			"- Call `send_to_session` to send a one-way peer letter to another visible top-level session.",
-	}}
-
-	if msgs, err := fetchSessionMessages(ctx, host, parentID); err == nil {
-		s.mu.Lock()
-		mark, ok := s.marks[side.ID]
-		if !ok {
-			mark = ReadMark{ParentID: parentID, LastSeq: -1}
-		}
-		s.mu.Unlock()
-
-		delta := extractMainDelta(msgs, mark, MaxDeltaChars)
-		s.mu.Lock()
-		s.marks[side.ID] = delta.NextMark
-		s.mu.Unlock()
-		// 水位持久化失败仅导致下轮重注同一段增量，绝不阻断推理。
-		_ = s.persistMarks(ctx, host)
-
-		if delta.HasDelta {
-			sections = append(sections, promptSection{
-				ID:   sectionDeltaID,
-				Text: "<main-chat-delta>\n" + delta.Text + "\n</main-chat-delta>",
-			})
-		}
-	}
-
-	raw, err := json.Marshal(modelContextPatch{
-		RemoveSections: []string{sectionIdentityID, sectionDeltaID},
-		AddSections:    sections,
-	})
-	if err != nil {
-		return pluginapi.HookInterceptResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "marshal sidechat model.context patch failed")
-	}
-	return pluginapi.HookInterceptResponse{Patch: raw}, nil
-}
-
-func (s *sideChatService) buildParentChangesPatch(
-	ctx context.Context,
-	host *pluginsdk.Host,
-	parent sessionMeta,
-) (pluginapi.HookInterceptResponse, error) {
-	s.mu.Lock()
-	tabs := s.bindings.tabsForParent(parent.ID)
-	s.mu.Unlock()
-	if len(tabs) == 0 {
-		return pluginapi.HookInterceptResponse{}, nil
-	}
-
-	current := make(map[string]sideChangeState, len(tabs))
-	for _, tab := range tabs {
-		if tab.SideID == "" {
-			continue
-		}
-		msgs, err := fetchSessionMessages(ctx, host, tab.SideID)
-		if err != nil {
-			continue
-		}
-		current[tab.SideID] = collectSideFileChanges(msgs)
-	}
-
-	s.mu.Lock()
-	notice := s.changes.buildNotice(parent.ID, current)
-	s.mu.Unlock()
-	if notice == "" {
-		return pluginapi.HookInterceptResponse{}, nil
-	}
-
-	raw, err := json.Marshal(modelContextPatch{
-		RemoveSections: []string{sectionChangesID},
-		AddSections: []promptSection{{
-			ID:   sectionChangesID,
-			Text: notice,
-		}},
-	})
-	if err != nil {
-		return pluginapi.HookInterceptResponse{}, pluginapi.NewError(pluginapi.CodeHandlerError, "marshal sidechat changes patch failed")
-	}
-	return pluginapi.HookInterceptResponse{Patch: raw}, nil
 }

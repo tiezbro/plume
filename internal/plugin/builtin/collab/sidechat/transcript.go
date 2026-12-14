@@ -12,23 +12,36 @@ import (
 	"strings"
 )
 
+type spawnedFromMeta struct {
+	SessionID  string `json:"sessionId,omitempty"`
+	ToolCallID string `json:"toolCallId,omitempty"`
+	CallIn     string `json:"callIn,omitempty"`
+	Name       string `json:"name,omitempty"`
+	ReportBack bool   `json:"reportBack,omitempty"`
+}
+
 // sessionMeta 镜像宿主 sessions.read/{get,list} 返回的会话摘要关键字段，零 plume/internal 依赖。
 type sessionMeta struct {
-	ID              string `json:"id"`
-	Title           string `json:"title,omitempty"`
-	ProjectID       string `json:"projectId,omitempty"`
-	CWD             string `json:"cwd,omitempty"`
-	ParentID        string `json:"parentId,omitempty"`
-	ParentSessionID string `json:"parentSessionId,omitempty"`
-	Owner           string `json:"owner,omitempty"`
-	Archived        bool   `json:"archived,omitempty"`
-	Model           string `json:"model,omitempty"`
-	ThinkingEffort  string `json:"thinkingEffort,omitempty"`
-	Status          string `json:"status,omitempty"`
-	MessageCount    int    `json:"messageCount,omitempty"`
-	IsTopLevel      bool   `json:"isTopLevel,omitempty"`
-	CreatedAt       int64  `json:"createdAt,omitempty"`
-	UpdatedAt       int64  `json:"updatedAt,omitempty"`
+	ID              string           `json:"id"`
+	Title           string           `json:"title,omitempty"`
+	ProjectID       string           `json:"projectId,omitempty"`
+	CWD             string           `json:"cwd,omitempty"`
+	ParentID        string           `json:"parentId,omitempty"`
+	ParentSessionID string           `json:"parentSessionId,omitempty"`
+	Owner           string           `json:"owner,omitempty"`
+	SpawnedFrom     string           `json:"spawnedFrom,omitempty"`
+	SpawnedFromMeta *spawnedFromMeta `json:"spawnedFromMeta,omitempty"`
+	Archived        bool             `json:"archived,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	HarnessID       string           `json:"harnessId,omitempty"`
+	ThinkingEffort  string           `json:"thinkingEffort,omitempty"`
+	Status          string           `json:"status,omitempty"`
+	PlanMode        bool             `json:"planMode,omitempty"`
+	Running         bool             `json:"running,omitempty"`
+	MessageCount    int              `json:"messageCount,omitempty"`
+	IsTopLevel      bool             `json:"isTopLevel,omitempty"`
+	CreatedAt       int64            `json:"createdAt,omitempty"`
+	UpdatedAt       int64            `json:"updatedAt,omitempty"`
 }
 
 func (m sessionMeta) resolvedParentID() string {
@@ -38,15 +51,30 @@ func (m sessionMeta) resolvedParentID() string {
 	return strings.TrimSpace(m.ParentSessionID)
 }
 
+func (m sessionMeta) spawnOriginID() string {
+	if m.SpawnedFromMeta != nil && strings.TrimSpace(m.SpawnedFromMeta.SessionID) != "" {
+		return strings.TrimSpace(m.SpawnedFromMeta.SessionID)
+	}
+	return strings.TrimSpace(m.SpawnedFrom)
+}
+
+func (m sessionMeta) spawnCallIn() string {
+	if m.SpawnedFromMeta != nil {
+		return strings.TrimSpace(m.SpawnedFromMeta.CallIn)
+	}
+	return ""
+}
+
 func (m sessionMeta) isSideChatChild(ownerID string) bool {
 	if m.resolvedParentID() == "" {
 		return false
 	}
 	owner := strings.TrimSpace(m.Owner)
-	if owner == "" {
+	want := strings.TrimSpace(ownerID)
+	if owner == "" || want == "" {
 		return false
 	}
-	return owner == ownerID || owner == PluginID
+	return owner == want
 }
 
 func (m sessionMeta) isTopLevelSession() bool {

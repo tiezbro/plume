@@ -483,3 +483,54 @@ func mapDomainErrToPluginErr(err error) error {
 		return pluginapi.NewError(pluginapi.CodeHandlerError, RedactText(err.Error()))
 	}
 }
+
+// PatchToOldNewTexts 将单文件 unified patch 拆解为旧/新两段近似文本，供差异工作台双栏高亮展示。
+func PatchToOldNewTexts(patch string) (oldText, newText string) {
+	if strings.TrimSpace(patch) == "" {
+		return "", ""
+	}
+	var oldLines, newLines []string
+	hunkCount := 0
+	for _, line := range strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
+		switch {
+		case strings.HasPrefix(line, "@@"):
+			hunkCount++
+			if hunkCount > 1 {
+				oldLines = append(oldLines, line)
+				newLines = append(newLines, line)
+			}
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			newLines = append(newLines, line[1:])
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+			oldLines = append(oldLines, line[1:])
+		case strings.HasPrefix(line, " "):
+			body := line[1:]
+			oldLines = append(oldLines, body)
+			newLines = append(newLines, body)
+		case strings.HasPrefix(line, `\ No newline`):
+			continue
+		default:
+			if line != "" {
+				oldLines = append(oldLines, line)
+				newLines = append(newLines, line)
+			}
+		}
+	}
+	if len(oldLines) > 0 {
+		oldText = strings.Join(oldLines, "\n") + "\n"
+	}
+	if len(newLines) > 0 {
+		newText = strings.Join(newLines, "\n") + "\n"
+	}
+	return oldText, newText
+}
+
+func findDiffFileByPath(files []DiffFile, targetPath string) (DiffFile, bool) {
+	want := strings.TrimPrefix(strings.TrimSpace(targetPath), "./")
+	for _, f := range files {
+		if f.Path == want || f.OldPath == want {
+			return f, true
+		}
+	}
+	return DiffFile{}, false
+}

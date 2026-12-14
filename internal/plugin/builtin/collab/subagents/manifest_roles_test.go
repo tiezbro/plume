@@ -22,13 +22,15 @@ func TestManifestAndExternalPortability(t *testing.T) {
 		t.Fatalf("ContractSpec must return valid manifest and non-nil runner")
 	}
 
-	// 验证全部 5 个 UI 槽位与关键工具/拦截器/自定义资源均已声明。
+	// 验证全部 7 个 UI 槽位与关键工具/拦截器/自定义资源/Cmd+K 命令均已声明。
 	wantSlots := map[string]pluginapi.UISlotKind{
-		PanelSlotID:     pluginapi.UISlotPanel,
-		StartPaneSlotID: pluginapi.UISlotStartPaneItem,
-		ToolCardSlotID:  pluginapi.UISlotToolCard,
-		SettingsSlotID:  pluginapi.UISlotNativeSettings,
-		MentionsSlotID:  pluginapi.UISlotMentions,
+		PanelSlotID:      pluginapi.UISlotPanel,
+		StartPaneSlotID:  pluginapi.UISlotStartPaneItem,
+		ToolCardSlotID:   pluginapi.UISlotToolCard,
+		SettingsSlotID:   pluginapi.UISlotNativeSettings,
+		MentionsSlotID:   pluginapi.UISlotMentions,
+		EnvSectionSlotID: pluginapi.UISlotEnvironmentSection,
+		DeliverySlotID:   pluginapi.UISlotAgentDelivery,
 	}
 	for _, s := range builtinManifest.UISlots {
 		if wantKind, ok := wantSlots[s.ID]; ok {
@@ -37,12 +39,15 @@ func TestManifestAndExternalPortability(t *testing.T) {
 			}
 			delete(wantSlots, s.ID)
 		}
-		if (s.ID == PanelSlotID || s.ID == ToolCardSlotID) && s.Presentation != "" {
+		if (s.ID == PanelSlotID || s.ID == ToolCardSlotID || s.ID == DeliverySlotID) && s.Presentation != "" {
 			t.Fatalf("slot %q must not declare legacy presentation, got %q", s.ID, s.Presentation)
 		}
 	}
 	if len(wantSlots) > 0 {
 		t.Fatalf("missing manifest ui slots: %v", wantSlots)
+	}
+	if len(builtinManifest.Commands) != 2 {
+		t.Fatalf("expected 2 commands, got %+v", builtinManifest.Commands)
 	}
 
 	// 验证外部可移植性：外部插件空 Entry 的可挂载槽位必须被 ParseManifest 拒绝，补齐 HTML Entry 与 UIAssets 后通过。
@@ -67,7 +72,9 @@ func TestManifestAndExternalPortability(t *testing.T) {
 	}
 
 	for i := range portable.UISlots {
-		if portable.UISlots[i].Kind == pluginapi.UISlotPanel || portable.UISlots[i].Kind == pluginapi.UISlotToolCard {
+		if portable.UISlots[i].Kind == pluginapi.UISlotPanel ||
+			portable.UISlots[i].Kind == pluginapi.UISlotToolCard ||
+			portable.UISlots[i].Kind == pluginapi.UISlotAgentDelivery {
 			entry := "ui/" + portable.UISlots[i].ID + ".html"
 			portable.UISlots[i].Entry = entry
 			portable.UIAssets = append(portable.UIAssets, pluginapi.AssetDigest{

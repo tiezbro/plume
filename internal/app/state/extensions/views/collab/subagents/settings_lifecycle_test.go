@@ -30,18 +30,25 @@ func TestSettingsDepsModelPickerEngineMetaAndDisableSwitch(t *testing.T) {
 
 	var pickerKeys []string
 	deps := Deps{
-		ModelPicker: func(key, selected string, choose func(string)) {
-			pickerKeys = append(pickerKeys, key+"="+selected)
-			label := "选择模型:" + key
-			if selected != "" {
-				label = "已选:" + selected
+		ModelPicker: func(opts ModelPickerOptions) {
+			pickerKeys = append(pickerKeys, opts.Key+"="+opts.Selected)
+			label := "选择模型:" + opts.Key
+			if opts.Selected != "" {
+				label = "已选:" + opts.Selected
 			}
 			action.Button(action.ButtonSpec{
-				Key:     key,
-				Label:   func() string { return label },
-				Tone:    action.ToneOutline,
-				Size:    action.SizeSM,
-				OnClick: func() { choose("openai/gpt-5") },
+				Key:   opts.Key,
+				Label: func() string { return label },
+				Tone:  action.ToneOutline,
+				Size:  action.SizeSM,
+				OnClick: func() {
+					if opts.OnBeforeOpen != nil {
+						opts.OnBeforeOpen()
+					}
+					if opts.OnSelect != nil {
+						opts.OnSelect("openai/gpt-5")
+					}
+				},
 			})
 		},
 		EngineMeta: func(provider string) (string, string, bool) {

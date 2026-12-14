@@ -20,10 +20,16 @@ import (
 
 type prPageTestRPC struct {
 	accounts         []prWSAccountView
+	accountErrors    map[string]string
+	fetchedAtUnix    int64
 	items            []pluginapi.DiffWorkspaceItem
 	details          map[string]pluginapi.DiffWorkspaceDetailResponse
 	detailMetas      map[string]prWSDetailMetaResp
 	patches          map[string]pluginapi.DiffWorkspacePatchResponse
+	handoffCtx       *prWSHandoffContextResp
+	listPageSize     int
+	listErr          error
+	listReqs         []pluginapi.DiffWorkspaceListRequest
 	listCalls        int
 	listRefreshCalls int
 	accountsCalls    int
@@ -108,8 +114,19 @@ func (f *prPageTestRPC) call(method string, args json.RawMessage, done func(json
 	switch method {
 	case prRPCAccountsList:
 		f.accountsCalls++
-		raw, _ := json.Marshal(prWSAccountsListResp{Accounts: f.accounts})
+		raw, _ := json.Marshal(prWSAccountsListResp{
+			Accounts:      f.accounts,
+			AccountErrors: f.accountErrors,
+			FetchedAtUnix: f.fetchedAtUnix,
+		})
 		done(raw, nil)
+	case prRPCHandoffContext:
+		if f.handoffCtx != nil {
+			raw, _ := json.Marshal(*f.handoffCtx)
+			done(raw, nil)
+			return
+		}
+		done(nil, errors.New("handoff context not configured"))
 	case prRPCOpenSettings:
 		var req struct {
 			GestureToken string `json:"gestureToken"`
@@ -141,19 +158,57 @@ func (f *prPageTestRPC) call(method string, args json.RawMessage, done func(json
 	case pluginapi.DiffWorkspaceRPCList:
 		var req pluginapi.DiffWorkspaceListRequest
 		_ = json.Unmarshal(args, &req)
+		f.listReqs = append(f.listReqs, req)
 		f.listCalls++
 		if req.Refresh {
 			f.listRefreshCalls++
+		}
+		if f.listErr != nil {
+			done(nil, f.listErr)
+			return
 		}
 		hint := ""
 		if len(f.items) == 0 && len(f.accounts) == 0 {
 			hint = "尚未连接代码托管账号"
 		}
+		pageItems := append([]pluginapi.DiffWorkspaceItem(nil), f.items...)
+		hasMore := false
+		nextCursor := ""
+		if f.listPageSize > 0 && len(pageItems) > f.listPageSize {
+			start := req.Offset
+			if req.Cursor != "" {
+				var cur int
+				for _, ch := range req.Cursor {
+					if ch >= '0' && ch <= '9' {
+						cur = cur*10 + int(ch-'0')
+					}
+				}
+				start = cur
+			}
+			if start > len(pageItems) {
+				start = len(pageItems)
+			}
+			end := start + f.listPageSize
+			if end > len(pageItems) {
+				end = len(pageItems)
+			}
+			pageItems = pageItems[start:end]
+			if end < len(f.items) {
+				hasMore = true
+				nextCursor = string(rune('0'+end/10)) + string(rune('0'+end%10))
+				if end < 10 {
+					nextCursor = string(rune('0' + end))
+				}
+			}
+		}
 		raw, _ := json.Marshal(pluginapi.DiffWorkspaceListResponse{
-			Items:     append([]pluginapi.DiffWorkspaceItem(nil), f.items...),
-			Total:     len(f.items),
-			Limit:     pluginapi.MaxViewListLimit,
-			EmptyHint: hint,
+			Items:      pageItems,
+			Total:      len(f.items),
+			Offset:     req.Offset,
+			Limit:      pluginapi.MaxViewListLimit,
+			HasMore:    hasMore,
+			NextCursor: nextCursor,
+			EmptyHint:  hint,
 		})
 		done(raw, nil)
 	case pluginapi.DiffWorkspaceRPCDetail:

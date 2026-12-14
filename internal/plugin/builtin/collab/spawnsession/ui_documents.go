@@ -91,17 +91,27 @@ func buildEnvironmentSectionDocument(locale string, children []SpawnLink) (uisch
 
 	bindings := make(map[string]string, len(children))
 	rows := make([]uischema.Node, 0, len(children))
-	limit := min(len(children), 16)
-	for i := 0; i < limit; i++ {
-		ch := children[i]
+	for i, ch := range children {
 		actID := fmt.Sprintf("%s%d", actionOpenPrefix, i)
 		bindings[actID] = ch.ChildSessionID
 		title := sanitizeSingleLine(firstNonEmpty(ch.Title, ch.Name, ch.ChildSessionID), 64)
-		statusText := txt.linkStatusLabel(ch.Status)
+		effectiveStatus := ch.Status
+		if ch.WaitingApproval {
+			effectiveStatus = "waiting"
+		}
+		statusText := txt.linkStatusLabel(effectiveStatus)
 
 		childrenNodes := []uischema.Node{
 			{Kind: uischema.NodeText, Text: title},
-			{Kind: uischema.NodeBadge, Text: statusText, Tone: linkStatusTone(ch.Status)},
+			{Kind: uischema.NodeBadge, Text: statusText, Tone: linkStatusTone(effectiveStatus)},
+		}
+		if ch.WaitingApproval {
+			childrenNodes = append(childrenNodes, uischema.Node{
+				Kind: uischema.NodeBadge,
+				Text: txt.waitingApprovalBadge,
+				Tone: uischema.ToneWarning,
+				Icon: "alert-circle",
+			})
 		}
 		if br := strings.TrimSpace(ch.WorktreeBranch); br != "" {
 			childrenNodes = append(childrenNodes, uischema.Node{

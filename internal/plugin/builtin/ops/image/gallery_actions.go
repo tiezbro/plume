@@ -48,7 +48,7 @@ func (s *imageService) handleGalleryAction(
 		}, nil
 
 	case galleryActionAttach:
-		entry, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
+		_, mediaRef, err := requireGalleryMediaRef(idx, req.ItemID)
 		if err != nil {
 			return pluginapi.MediaGalleryActionResponse{}, err
 		}
@@ -57,13 +57,18 @@ func (s *imageService) handleGalleryAction(
 			if !pluginapi.IsSafeMediaRef(extra) {
 				return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "invalid extraMediaRef")
 			}
-			attachRefs = append(attachRefs, extra)
+			if strings.EqualFold(strings.TrimSpace(req.Params["mode"]), "edit") {
+				// 画廊改图携带涂鸦副本时以涂鸦图替换原图，避免双图叠加。
+				attachRefs = []string{extra}
+			} else {
+				attachRefs = append(attachRefs, extra)
+			}
 		}
 		return pluginapi.MediaGalleryActionResponse{
 			OK:              true,
 			Message:         txt.msgAttached,
 			AttachMediaRefs: attachRefs,
-			DraftText:       buildAttachDraftText(txt, entry.Record, req.Params),
+			DraftText:       buildAttachDraftText(req.Params),
 		}, nil
 
 	case galleryActionCopy:
@@ -104,9 +109,20 @@ func (s *imageService) handleGalleryAction(
 		if sid == "" {
 			return pluginapi.MediaGalleryActionResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, "gallery item has no associated session")
 		}
+		target := entry
+		if !target.IsDrawn() {
+			if drawn, found := DrawingFor(target, idx); found {
+				target = drawn
+			} else if from := strings.TrimSpace(target.Record.FromMedia); from != "" {
+				if _, parent, okParent := findGalleryEntry(idx, from); okParent && parent.IsDrawn() {
+					target = parent
+				}
+			}
+		}
 		return pluginapi.MediaGalleryActionResponse{
 			OK:            true,
 			OpenSessionID: sid,
+			SelectItemID:  galleryItemID(target.Record, normalizeMediaName(target.Record.MediaPath)),
 		}, nil
 
 	case galleryActionDownload:
@@ -306,18 +322,12 @@ func requireGalleryMediaRef(idx GalleryIndex, itemID string) (GalleryEntry, stri
 	return entry, mediaRef, nil
 }
 
-func buildAttachDraftText(txt imageTexts, rec Record, params map[string]string) string {
+func buildAttachDraftText(params map[string]string) string {
+	// 严禁在用户未输入文字时伪造默认改图文案，防止普通附加或仅涂鸦被误判为直发指令。
 	if custom := strings.TrimSpace(firstNonEmpty(params["draftText"], params["instruction"])); custom != "" {
 		return sanitizeMultiLine(custom, pluginapi.MaxViewTextBytes)
 	}
-	base := strings.TrimSpace(rec.Prompt)
-	if base == "" {
-		base = strings.TrimSpace(rec.AskText)
-	}
-	if base == "" {
-		return txt.draftEditFallback
-	}
-	return sanitizeMultiLine(txt.draftEditPrefix+truncateRunes(base, 240), pluginapi.MaxViewTextBytes)
+	return ""
 }
 
 func parseNonNegInt(raw string) int {

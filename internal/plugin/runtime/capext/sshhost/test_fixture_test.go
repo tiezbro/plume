@@ -195,7 +195,16 @@ func (s *testSSHServer) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) 
 				for {
 					n, err := ch.Read(buf)
 					if n > 0 {
-						_, _ = ch.Write([]byte("echo:" + string(buf[:n])))
+						chunk := string(buf[:n])
+						if rawCode, ok := strings.CutPrefix(strings.TrimSpace(chunk), "__exit:"); ok {
+							code, _ := strconv.Atoi(rawCode)
+							var status [4]byte
+							binary.BigEndian.PutUint32(status[:], uint32(code))
+							_, _ = ch.SendRequest("exit-status", false, status[:])
+							_ = ch.Close()
+							return
+						}
+						_, _ = ch.Write([]byte("echo:" + chunk))
 					}
 					if err != nil {
 						return

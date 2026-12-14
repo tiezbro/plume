@@ -122,30 +122,51 @@ func (s *spawnService) handleUIUnmount(_ context.Context, body pluginapi.UIUnmou
 }
 
 func (s *spawnService) buildProposalDetails(prop Proposal) SpawnToolDetails {
-	status := s.effectiveProposalStatus(prop, prop.OriginSessionID)
+	return s.buildProposalDetailsForView(prop, prop.OriginSessionID)
+}
+
+func (s *spawnService) buildProposalDetailsForView(prop Proposal, viewSessionID string) SpawnToolDetails {
+	viewSID := firstNonEmpty(viewSessionID, prop.OriginSessionID)
+	status := s.effectiveProposalStatus(prop, viewSID)
 	startedID := firstNonEmpty(prop.StartedSessionID, s.startedSessionForProposal(prop.ID), s.startedSessionForProposal(prop.ToolCallID))
-	if startedID != "" {
+	if status != ProposalInherited && startedID != "" {
 		status = ProposalStarted
 	}
+	var wtSup *bool
+	var startedStatus string
+	s.mu.Lock()
+	if sup, ok := s.worktreeSupport[prop.OriginSessionID]; ok && sup != nil {
+		b := *sup
+		wtSup = &b
+	}
+	if startedID != "" {
+		if link, ok := s.links[startedID]; ok {
+			startedStatus = strings.TrimSpace(link.Status)
+		}
+	}
+	s.mu.Unlock()
+
 	return SpawnToolDetails{
-		ProposalID:       prop.ID,
-		Initiation:       prop.Initiation,
-		Title:            prop.Title,
-		Prompt:           prop.Prompt,
-		Background:       prop.Background,
-		Summary:          prop.Summary,
-		Context:          prop.Context,
-		Name:             prop.Name,
-		UseWorktree:      prop.UseWorktree,
-		Model:            prop.Model,
-		ThinkingEffort:   prop.ThinkingEffort,
-		OriginSessionID:  prop.OriginSessionID,
-		StartedSessionID: startedID,
-		WorktreePath:     prop.WorktreePath,
-		WorktreeBranch:   prop.WorktreeBranch,
-		CreatedAt:        prop.CreatedAt,
-		Status:           string(status),
-		ErrorText:        prop.LastError,
+		ProposalID:        prop.ID,
+		Initiation:        prop.Initiation,
+		Title:             prop.Title,
+		Prompt:            prop.Prompt,
+		Background:        prop.Background,
+		Summary:           prop.Summary,
+		Context:           prop.Context,
+		Name:              prop.Name,
+		UseWorktree:       prop.UseWorktree,
+		Model:             prop.Model,
+		ThinkingEffort:    prop.ThinkingEffort,
+		OriginSessionID:   prop.OriginSessionID,
+		StartedSessionID:  startedID,
+		WorktreePath:      prop.WorktreePath,
+		WorktreeBranch:    prop.WorktreeBranch,
+		CreatedAt:         prop.CreatedAt,
+		Status:            string(status),
+		ErrorText:         prop.LastError,
+		WorktreeSupported: wtSup,
+		StartedStatus:     startedStatus,
 	}
 }
 
@@ -200,12 +221,27 @@ func (s *spawnService) republishMountedCard(ctx context.Context, host *pluginsdk
 		payload = s.buildOfferCardPayload(offer, isPending)
 
 	case pluginapi.UISlotToolCard:
-		// 仅对插件内已知的实时提案推送 card.updated；无提案记录时交由宿主直接按 ToolResult.Details 渲染，不伪造空白待审批卡。
+		if isHandOffToolName(mc.ToolName) {
+			det, ok := s.resolveHandOffDetailsForMount(ctx, targetHost, mc)
+			if !ok {
+				return nil
+			}
+			payload = det
+			break
+		}
+		// 优先命中内存提案；缺失时按需从会话消息与会话列表懒恢复历史提案/撤回/派生记录。
 		prop, found := s.lookupProposalAny(mc.ProposalID)
+		if !found && mc.SessionID != "" {
+			s.recoverSessionHistory(ctx, targetHost, mc.SessionID)
+			prop, found = s.lookupProposalAny(mc.ProposalID)
+		}
 		if !found {
 			return nil
 		}
-		payload = s.buildProposalDetails(prop)
+		if prop.OriginSessionID != "" {
+			s.ensureWorktreeSupportCached(ctx, targetHost, prop.OriginSessionID)
+		}
+		payload = s.buildProposalDetailsForView(prop, mc.SessionID)
 
 	default:
 		return nil
@@ -254,6 +290,94 @@ func (s *spawnService) refreshOfferMountedCards(ctx context.Context, host *plugi
 	for _, surfID := range targets {
 		_ = s.republishMountedCard(ctx, host, surfID)
 	}
+}
+
+func (s *spawnService) refreshLinkMountedCards(ctx context.Context, host *pluginsdk.Host, childSessionID string) {
+	cid := strings.TrimSpace(childSessionID)
+	if cid == "" {
+		return
+	}
+	s.mu.Lock()
+	link, hasLink := s.links[cid]
+	var targets []string
+	for surfID, mc := range s.mountedCards {
+		if mc.Kind != pluginapi.UISlotToolCard {
+			continue
+		}
+		matched := false
+		if hasLink && ((link.ProposalID != "" && mc.ProposalID == link.ProposalID) || (link.ToolCallID != "" && mc.ProposalID == link.ToolCallID)) {
+			matched = true
+		}
+		if !matched && mc.ProposalID != "" && s.startedByProposal[mc.ProposalID] == cid {
+			matched = true
+		}
+		if matched {
+			targets = append(targets, surfID)
+		}
+	}
+	s.mu.Unlock()
+	slices.Sort(targets)
+	for _, surfID := range targets {
+		_ = s.republishMountedCard(ctx, host, surfID)
+	}
+}
+
+func (s *spawnService) ensureWorktreeSupportCached(ctx context.Context, host *pluginsdk.Host, sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || host == nil {
+		return
+	}
+	s.mu.Lock()
+	_, cached := s.worktreeSupport[sid]
+	s.mu.Unlock()
+	if cached {
+		return
+	}
+	_, _ = s.fetchSessionMeta(ctx, host, sid)
+}
+
+func isHandOffToolName(raw string) bool {
+	name := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	return strings.EqualFold(strings.TrimSpace(name), ToolHandOffToSession)
+}
+
+func (s *spawnService) resolveHandOffDetailsForMount(ctx context.Context, host *pluginsdk.Host, mc mountedCard) (HandOffToolDetails, bool) {
+	var det HandOffToolDetails
+	if len(mc.RawContext) > 0 {
+		var env struct {
+			Details json.RawMessage `json:"details,omitempty"`
+		}
+		if json.Unmarshal(mc.RawContext, &env) == nil && len(bytes.TrimSpace(env.Details)) > 0 {
+			_ = json.Unmarshal(env.Details, &det)
+		}
+	}
+	det.ProposalID = firstNonEmpty(det.ProposalID, mc.ProposalID)
+	startedID := firstNonEmpty(det.StartedSessionID, s.startedSessionForProposal(det.ProposalID))
+	if startedID == "" && host != nil && mc.SessionID != "" {
+		s.recoverSessionHistory(ctx, host, mc.SessionID)
+		startedID = firstNonEmpty(det.StartedSessionID, s.startedSessionForProposal(det.ProposalID))
+	}
+	if startedID == "" {
+		return HandOffToolDetails{}, false
+	}
+	det.StartedSessionID = startedID
+	s.mu.Lock()
+	if link, ok := s.links[startedID]; ok {
+		det.Title = firstNonEmpty(det.Title, link.Title)
+		det.Name = firstNonEmpty(det.Name, link.Name)
+		det.OriginSessionID = firstNonEmpty(det.OriginSessionID, link.OriginSessionID, mc.SessionID)
+		det.WorktreePath = firstNonEmpty(det.WorktreePath, link.WorktreePath)
+		det.WorktreeBranch = firstNonEmpty(det.WorktreeBranch, link.WorktreeBranch)
+		det.StartedStatus = strings.TrimSpace(link.Status)
+		if det.CreatedAt == 0 {
+			det.CreatedAt = link.CreatedAt
+		}
+	}
+	s.mu.Unlock()
+	return det, true
 }
 
 func parseMountedCard(req pluginapi.UIMountRequest) mountedCard {

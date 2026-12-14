@@ -340,10 +340,16 @@ func TestWebSurfaceRPCMountSeqGuardTweaksActionsAndPanelClosePreservesSnapshot(t
 	if err := json.Unmarshal(sendRaw.Result, &sendResp); err != nil || !sendResp.OK {
 		t.Fatalf("unexpected tweaks send resp: %+v err=%v", sendResp, err)
 	}
-	if !strings.Contains(sendResp.DraftText, "wave-sim") ||
-		!strings.Contains(sendResp.DraftText, "speed = 2.5") ||
-		!strings.Contains(sendResp.DraftText, "wireframe = true") {
-		t.Fatalf("unexpected tweak draft text: %q", sendResp.DraftText)
+	if sendResp.DraftText != "" {
+		t.Fatalf("tweaks send must not overwrite composer draft, got DraftText=%q", sendResp.DraftText)
+	}
+	fake.mu.Lock()
+	lastTweakCall := fake.tweakCalls[len(fake.tweakCalls)-1]
+	fake.mu.Unlock()
+	if !strings.Contains(lastTweakCall.SendText, "wave-sim") ||
+		!strings.Contains(lastTweakCall.SendText, "speed = 2.5") ||
+		!strings.Contains(lastTweakCall.SendText, "wireframe = true") {
+		t.Fatalf("unexpected tweak SendText forwarded to host: %q", lastTweakCall.SendText)
 	}
 
 	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
@@ -392,8 +398,17 @@ func TestWebSurfaceRPCMountSeqGuardTweaksActionsAndPanelClosePreservesSnapshot(t
 	}); err != nil {
 		t.Fatalf("move_to_panel failed: %v", err)
 	}
+	waitForHostAction(t, h, "HostActionSetTitle(Wave Simulator)", func(act uischema.HostAction) bool {
+		return act.Kind == uischema.HostActionSetTitle && act.Target == PanelSlotID && act.Payload["title"] == "Wave Simulator"
+	})
 	actions := h.HostActions()
-	if len(actions) != 1 || actions[0].Kind != uischema.HostActionOpenPanel || actions[0].Target != PanelSlotID {
+	var openCount int
+	for _, act := range actions {
+		if act.Kind == uischema.HostActionOpenPanel && act.Target == PanelSlotID {
+			openCount++
+		}
+	}
+	if openCount != 1 {
 		t.Fatalf("expected HostActionOpenPanel(%s), got %+v", PanelSlotID, actions)
 	}
 
@@ -474,8 +489,15 @@ func TestWebSurfaceRPCMountSeqGuardTweaksActionsAndPanelClosePreservesSnapshot(t
 	if !strings.Contains(string(invokeRaw.Result), `"wave-sim"`) {
 		t.Fatalf("unexpected slot.invoke result: %s", string(invokeRaw.Result))
 	}
-	if gotActions := h.HostActions(); len(gotActions) != 2 || gotActions[1].Target != PanelSlotID {
-		t.Fatalf("expected slot.invoke to trigger HostActionOpenPanel(%s), got %+v", PanelSlotID, gotActions)
+	gotActions := h.HostActions()
+	openCount = 0
+	for _, act := range gotActions {
+		if act.Kind == uischema.HostActionOpenPanel && act.Target == PanelSlotID {
+			openCount++
+		}
+	}
+	if openCount != 2 {
+		t.Fatalf("expected slot.invoke to trigger second HostActionOpenPanel(%s), got %+v", PanelSlotID, gotActions)
 	}
 
 	// 8. 不支持的动作返回 CodeUnsupported。
@@ -486,4 +508,103 @@ func TestWebSurfaceRPCMountSeqGuardTweaksActionsAndPanelClosePreservesSnapshot(t
 		Args:      json.RawMessage(`{"actionId":"unknown_op","resourceId":"wave-sim"}`),
 	})
 	assertPluginErrorCode(t, err, pluginapi.CodeUnsupported)
+}
+
+func TestPreviewStage35InPanelReadOnlyAndPopoutDirty(t *testing.T) {
+	fake := newFakePreviewHost()
+	srv, _ := NewServer(pluginapi.Identity{})
+	h := plugintest.New(t, srv,
+		plugintest.WithSessionID("sess-s35"),
+		plugintest.WithCapabilities(allPreviewCapabilities()...),
+		plugintest.WithCapabilityHandler(pluginapi.CapWebPreview, fake.handleCapability),
+	)
+
+	if _, err := h.CallTool(ToolName, map[string]any{
+		"id": "card-s35", "title": "Stage 3.5 Card", "html": "<div>ok</div>",
+	}); err != nil {
+		t.Fatalf("publish card-s35 failed: %v", err)
+	}
+	fake.seedTweakSchema("card-s35", pluginapi.PreviewTweakSchema{
+		Groups: []pluginapi.PreviewTweakGroup{{
+			ID: "g1", Title: "G1",
+			Controls: []pluginapi.PreviewTweakControl{{Key: "speed", Label: "Speed", Type: "slider", Value: 1.0, Min: 0, Max: 5, Step: 0.5}},
+		}},
+	})
+
+	// 1. move_to_panel 后刷新 state 保持 InPanel=true；return_from_panel 后清除 InPanel 并清空标题覆写。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "card-surf", Method: pluginapi.WebSurfaceRPCAction, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"actionId":"move_to_panel","resourceId":"card-s35"}`),
+	}); err != nil {
+		t.Fatalf("move_to_panel failed: %v", err)
+	}
+	stRaw, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "card-surf", Method: pluginapi.WebSurfaceRPCState, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"resourceId":"card-s35"}`),
+	})
+	if err != nil {
+		t.Fatalf("state after move_to_panel failed: %v", err)
+	}
+	var st pluginapi.WebSurfaceStateResponse
+	if err := json.Unmarshal(stRaw.Result, &st); err != nil || len(st.Artifacts) != 1 || !st.Artifacts[0].InPanel {
+		t.Fatalf("expected InPanel=true preserved across refresh, got %+v err=%v", st, err)
+	}
+
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "panel-surf", Method: pluginapi.WebSurfaceRPCAction, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"actionId":"return_from_panel","resourceId":"card-s35"}`),
+	}); err != nil {
+		t.Fatalf("return_from_panel failed: %v", err)
+	}
+	stRaw2, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "card-surf", Method: pluginapi.WebSurfaceRPCState, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"resourceId":"card-s35"}`),
+	})
+	if err != nil {
+		t.Fatalf("state after return_from_panel failed: %v", err)
+	}
+	var st2 pluginapi.WebSurfaceStateResponse
+	if err := json.Unmarshal(stRaw2.Result, &st2); err != nil || len(st2.Artifacts) != 1 || st2.Artifacts[0].InPanel {
+		t.Fatalf("expected InPanel=false after return_from_panel, got %+v err=%v", st2, err)
+	}
+
+	// 2. 调参后 state 下发 TweakDirty=true（供 Popout 重挂恢复）；只读会话拒绝发送且保留 TweakDirty=true。
+	if _, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "panel-surf", Method: pluginapi.WebSurfaceRPCTweaks, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"resourceId":"card-s35","values":{"speed":3.5}}`),
+	}); err != nil {
+		t.Fatalf("tweaks update failed: %v", err)
+	}
+	fake.mu.Lock()
+	art := fake.artifacts["card-s35"]
+	art.ReadOnly = true
+	fake.artifacts["card-s35"] = art
+	fake.mu.Unlock()
+
+	stRaw3, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "panel-surf", Method: pluginapi.WebSurfaceRPCState, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"resourceId":"card-s35"}`),
+	})
+	if err != nil {
+		t.Fatalf("state with dirty+readonly failed: %v", err)
+	}
+	var st3 pluginapi.WebSurfaceStateResponse
+	if err := json.Unmarshal(stRaw3.Result, &st3); err != nil || !st3.TweakDirty || !st3.ReadOnly {
+		t.Fatalf("expected TweakDirty=true and ReadOnly=true, got %+v err=%v", st3, err)
+	}
+	_, err = h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "panel-surf", Method: pluginapi.WebSurfaceRPCTweaks, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"resourceId":"card-s35","send":true}`),
+	})
+	assertPluginErrorCode(t, err, pluginapi.CodePermissionDenied)
+
+	// 发送失败后 TweakDirty 必须仍保留为 true。
+	stRaw4, _ := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: "panel-surf", Method: pluginapi.WebSurfaceRPCState, SessionID: "sess-s35",
+		Args: json.RawMessage(`{"resourceId":"card-s35"}`),
+	})
+	var st4 pluginapi.WebSurfaceStateResponse
+	if err := json.Unmarshal(stRaw4.Result, &st4); err != nil || !st4.TweakDirty {
+		t.Fatalf("failed send must preserve TweakDirty=true, got %+v err=%v", st4, err)
+	}
 }

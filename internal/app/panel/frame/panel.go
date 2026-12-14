@@ -494,6 +494,62 @@ func isMultiInstanceBuiltinKind(kind state.PanelTabKind) bool {
 	return kind == state.PanelTerminal || kind == state.PanelPreview
 }
 
+// RebindTabKey 将指定停靠或弹出标签的稳定 Key 原地更新为 newKey（若不与同作用域已有标签冲突），
+// 供空侧聊标签首次绑定 sideSessionId 后复用既有 ref.ID 而不再克隆重复标签。
+func (c *Controller) RebindTabKey(tabID int, newKey string) bool {
+	trimmed := strings.TrimSpace(newKey)
+	if c == nil || tabID <= 0 || trimmed == "" {
+		return false
+	}
+	if sid, layout, idx := c.findDockedTab(tabID); layout != nil && idx >= 0 {
+		for i, ref := range layout.Tabs {
+			if i != idx && ref.Key == trimmed {
+				return false
+			}
+		}
+		if layout.Tabs[idx].Key == trimmed {
+			return true
+		}
+		layout.Tabs[idx].Key = trimmed
+		c.PersistScope(sid)
+		return true
+	}
+	if dt := c.detached[tabID]; dt != nil {
+		for id, other := range c.detached {
+			if id != tabID && other != nil && other.Ref.Key == trimmed {
+				return false
+			}
+		}
+		dt.Ref.Key = trimmed
+		return true
+	}
+	return false
+}
+
+func (c *Controller) findReusableDetachedTab(sid, kindStr, explicitKey string, multiple bool) *detachedTab {
+	if c == nil || len(c.detached) == 0 || !c.isContractPluginKind(state.PanelTabKind(kindStr)) {
+		return nil
+	}
+	globalSingleton := kindStr == "browser" || kindStr == "ext:plume.browser:browser-panel"
+	if explicitKey != "" {
+		for _, id := range c.sortedDetachedIDs() {
+			dt := c.detached[id]
+			if dt != nil && dt.Ref.Key == explicitKey && (globalSingleton || dt.OriginOwner.SessionID == sid) {
+				return dt
+			}
+		}
+	}
+	if !multiple {
+		for _, id := range c.sortedDetachedIDs() {
+			dt := c.detached[id]
+			if dt != nil && dt.Ref.Kind == kindStr && (globalSingleton || dt.OriginOwner.SessionID == sid) {
+				return dt
+			}
+		}
+	}
+	return nil
+}
+
 func inferPanelOwner(kind string) string {
 	if strings.HasPrefix(kind, externalPluginPanelPrefix) {
 		rest := strings.TrimPrefix(kind, externalPluginPanelPrefix)

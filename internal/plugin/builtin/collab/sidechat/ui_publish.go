@@ -1,9 +1,8 @@
 // ui_publish.go 构建并发布单实例侧聊 child_session.state 快照、宿主顶层标签动态标题/未读同步、
-// dispatch_task 业务卡片 card.updated 事件、设置变更 settings.updated 事件与 start_pane_item 摘要。
+// 结构化引用推送、设置变更 settings.updated 事件与 start_pane_item 摘要。
 package sidechat
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,76 +16,12 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 )
 
-// DispatchCardAction 描述 dispatch_task 确认卡可供用户触发的动作按钮（排队/插话/立即发送/忽略）。
-type DispatchCardAction struct {
-	ID        string         `json:"id"`
-	Label     string         `json:"label"`
-	Tone      string         `json:"tone,omitempty"`
-	RPCMethod string         `json:"rpcMethod,omitempty"`
-	RPCArgs   map[string]any `json:"rpcArgs,omitempty"`
-}
-
-// DispatchCardDetails 序列化写入 dispatch_task 的 ToolResult.Details 与 card.updated 实时业务载荷。
-type DispatchCardDetails struct {
-	Mode            string               `json:"mode"`
-	CallID          string               `json:"callId,omitempty"`
-	TaskID          string               `json:"taskId"`
-	QueueItemID     string               `json:"queueItemId,omitempty"`
-	ParentID        string               `json:"parentId"`
-	ChildID         string               `json:"childId"`
-	Title           string               `json:"title"`
-	Instruction     string               `json:"instruction"`
-	Status          string               `json:"status"`
-	Destination     string               `json:"destination,omitempty"`
-	TargetSessionID string               `json:"targetSessionId,omitempty"`
-	TargetTitle     string               `json:"targetTitle,omitempty"`
-	ErrorText       string               `json:"errorText,omitempty"`
-	Actions         []DispatchCardAction `json:"actions,omitempty"`
-}
-
 // panelViewStateEnvelope 封装单实例侧聊快照与实例路由信封，供宿主按顶层标签 1:1 过滤消费。
 type panelViewStateEnvelope struct {
 	pluginapi.ChildSessionViewState
-	SurfaceID  string `json:"surfaceId,omitempty"`
-	PanelTabID int    `json:"panelTabId,omitempty"`
-}
-
-func buildDispatchCardDetails(locale string, rec dispatchRecord) DispatchCardDetails {
-	txt := textsForLocale(locale)
-	det := DispatchCardDetails{
-		Mode:            rec.Mode,
-		CallID:          rec.CallID,
-		TaskID:          rec.TaskID,
-		QueueItemID:     rec.QueueItemID,
-		ParentID:        rec.ParentID,
-		ChildID:         rec.ChildID,
-		Title:           rec.Title,
-		Instruction:     rec.Instruction,
-		Status:          rec.Status,
-		Destination:     rec.Destination,
-		TargetSessionID: rec.TargetSessionID,
-		TargetTitle:     rec.TargetTitle,
-		ErrorText:       rec.ErrorText,
-	}
-
-	if rec.Status == "pending" {
-		makeArgs := func(act string) map[string]any {
-			return map[string]any{
-				"action":          act,
-				"callId":          rec.CallID,
-				"taskId":          rec.TaskID,
-				"parentSessionId": rec.ParentID,
-				"childSessionId":  rec.ChildID,
-			}
-		}
-		det.Actions = []DispatchCardAction{
-			{ID: "enqueue", Label: txt.dispatchActionQueue, Tone: "primary", RPCMethod: rpcMethodDispatchAction, RPCArgs: makeArgs("enqueue")},
-			{ID: "steer", Label: txt.dispatchActionSteer, Tone: "secondary", RPCMethod: rpcMethodDispatchAction, RPCArgs: makeArgs("steer")},
-			{ID: "send", Label: txt.dispatchActionSend, Tone: "secondary", RPCMethod: rpcMethodDispatchAction, RPCArgs: makeArgs("send")},
-			{ID: "dismiss", Label: txt.dispatchActionDrop, Tone: "ghost", RPCMethod: rpcMethodDispatchAction, RPCArgs: makeArgs("dismiss")},
-		}
-	}
-	return det
+	SurfaceID     string         `json:"surfaceId,omitempty"`
+	PanelTabID    int            `json:"panelTabId,omitempty"`
+	PendingQuotes []pendingQuote `json:"pendingQuotes,omitempty"`
 }
 
 // --- Single-Session ChildSessionViewState Builder & Publisher ---
@@ -94,6 +29,7 @@ func buildDispatchCardDetails(locale string, rec dispatchRecord) DispatchCardDet
 func (s *sideChatService) buildPanelEnvelope(
 	locale string,
 	panel mountedPanelState,
+	drainQuotes bool,
 ) (env panelViewStateEnvelope, hostTitle string, hostUnread bool) {
 	txt := textsForLocale(locale)
 
@@ -108,8 +44,19 @@ func (s *sideChatService) buildPanelEnvelope(
 	}
 	parentID := firstNonEmpty(bound.ParentID, panel.ParentSessionID)
 	pending := s.pendingClose[parentID]
-	if hasBound && bound.SideID != "" {
-		hostUnread = s.bindings.unreadBySide[bound.SideID]
+	tabIndex := 1
+	var queuedQuotes []pendingQuote
+	if hasBound {
+		tabIndex = s.bindings.tabIndexFor(parentID, bound.TabID, bound.SideID)
+		if bound.SideID != "" {
+			hostUnread = s.bindings.unreadBySide[bound.SideID]
+			if len(s.pendingQuotes[bound.SideID]) > 0 {
+				queuedQuotes = append([]pendingQuote(nil), s.pendingQuotes[bound.SideID]...)
+				if drainQuotes {
+					delete(s.pendingQuotes, bound.SideID)
+				}
+			}
+		}
 	}
 	s.mu.Unlock()
 
@@ -135,7 +82,7 @@ func (s *sideChatService) buildPanelEnvelope(
 	if hasBound {
 		sideID = bound.SideID
 		tabID = bound.TabID
-		hostTitle = firstNonEmpty(bound.Title, txt.panelTitle)
+		hostTitle = firstNonEmpty(bound.Title, txt.defaultTabTitle(tabIndex))
 		if sideID != "" {
 			aboveBanners = s.buildDispatchBanners(txt, sideID)
 		}
@@ -166,6 +113,7 @@ func (s *sideChatService) buildPanelEnvelope(
 		ChildSessionViewState: state,
 		SurfaceID:             panel.SurfaceID,
 		PanelTabID:            panel.PanelTabID,
+		PendingQuotes:         queuedQuotes,
 	}
 	return env, hostTitle, hostUnread
 }
@@ -183,14 +131,17 @@ func (s *sideChatService) buildDispatchBanners(txt sideTexts, sideID string) []p
 			text = text + ": " + errStr
 		}
 		var actions []pluginapi.ChildSessionAction
+		var dismissID string
 		switch rec.Status {
 		case "queued":
+			dismissID = actionDispatchPrefix + "dismiss:" + rec.TaskID
 			actions = []pluginapi.ChildSessionAction{
 				{ID: actionDispatchPrefix + "run_now:" + rec.TaskID, Label: txt.bannerRunNow, Tone: "primary"},
 				{ID: actionDispatchPrefix + "withdraw:" + rec.TaskID, Label: txt.bannerWithdraw, Tone: "secondary"},
 				{ID: actionDispatchPrefix + "cancel:" + rec.TaskID, Label: txt.bannerCancel, Tone: "ghost"},
 			}
-		case "failed", "stopped":
+		case "failed", "stopped", "interrupted":
+			dismissID = actionDispatchPrefix + "dismiss:" + rec.TaskID
 			actions = []pluginapi.ChildSessionAction{
 				{ID: actionDispatchPrefix + "retry:" + rec.TaskID, Label: txt.bannerRetry, Tone: "secondary"},
 				{ID: actionDispatchPrefix + "dismiss:" + rec.TaskID, Label: txt.bannerDismiss, Tone: "ghost"},
@@ -202,7 +153,7 @@ func (s *sideChatService) buildDispatchBanners(txt sideTexts, sideID string) []p
 			Icon:      "send",
 			Title:     firstNonEmpty(rec.Title, truncateRunes(rec.Instruction, 60)),
 			Text:      text,
-			DismissID: actionDispatchPrefix + "dismiss:" + rec.TaskID,
+			DismissID: dismissID,
 			Actions:   actions,
 		})
 	}
@@ -256,6 +207,110 @@ func (s *sideChatService) syncPanelHostMeta(
 	}
 }
 
+func (s *sideChatService) syncBackgroundTabHostMeta(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	surfaceID, title string,
+	unread bool,
+) {
+	surfID := strings.TrimSpace(surfaceID)
+	if host == nil || surfID == "" {
+		return
+	}
+	trimmedTitle := strings.TrimSpace(title)
+
+	s.mu.Lock()
+	if _, mounted := s.mountedPanels[surfID]; mounted {
+		s.mu.Unlock()
+		return
+	}
+	cur := s.bgSyncedMeta[surfID]
+	needTitle := !cur.HasSyncedTitle || cur.LastTitle != trimmedTitle
+	needUnread := !cur.HasSyncedUnread || cur.LastUnread != unread
+	if needTitle {
+		cur.LastTitle = trimmedTitle
+		cur.HasSyncedTitle = true
+	}
+	if needUnread {
+		cur.LastUnread = unread
+		cur.HasSyncedUnread = true
+	}
+	s.bgSyncedMeta[surfID] = cur
+	s.mu.Unlock()
+
+	if needTitle {
+		_ = host.HostAction(ctx, uischema.HostAction{
+			Kind:    uischema.HostActionSetTitle,
+			Target:  surfID,
+			Payload: map[string]any{"title": trimmedTitle},
+		})
+	}
+	if needUnread {
+		_ = host.HostAction(ctx, uischema.HostAction{
+			Kind:    uischema.HostActionSetUnread,
+			Target:  surfID,
+			Payload: map[string]any{"unread": unread},
+		})
+	}
+}
+
+func (s *sideChatService) deliverStructuredQuote(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sideID string,
+	pq pendingQuote,
+) bool {
+	if host == nil || strings.TrimSpace(sideID) == "" {
+		return false
+	}
+	s.mu.Lock()
+	var targets []mountedPanelState
+	for _, p := range s.mountedPanels {
+		if p.SideSessionID == sideID {
+			targets = append(targets, p)
+		}
+	}
+	s.mu.Unlock()
+	if len(targets) == 0 {
+		return false
+	}
+	slices.SortFunc(targets, func(a, b mountedPanelState) int {
+		return strings.Compare(a.SurfaceID, b.SurfaceID)
+	})
+	delivered := false
+	for _, panel := range targets {
+		raw, err := json.Marshal(map[string]any{
+			"quoteId":       pq.QuoteID,
+			"surfaceId":     panel.SurfaceID,
+			"sessionId":     sideID,
+			"sideSessionId": sideID,
+			"quote":         pq.Quote,
+			"fromLabel":     pq.FromLabel,
+		})
+		if err != nil {
+			continue
+		}
+		s.publishMu.Lock()
+		s.mu.Lock()
+		s.revs[panel.SurfaceID]++
+		rev := s.revs[panel.SurfaceID]
+		s.mu.Unlock()
+		pubErr := host.PublishUI(ctx, pluginapi.UIPublishBody{
+			SurfaceID: panel.SurfaceID,
+			SlotID:    firstNonEmpty(panel.SlotID, PanelSlotID),
+			MountSeq:  panel.MountSeq,
+			Revision:  rev,
+			Event:     eventSideChatQuote,
+			Payload:   raw,
+		})
+		s.publishMu.Unlock()
+		if pubErr == nil {
+			delivered = true
+		}
+	}
+	return delivered
+}
+
 func (s *sideChatService) publishPanelSurface(
 	ctx context.Context,
 	host *pluginsdk.Host,
@@ -264,7 +319,9 @@ func (s *sideChatService) publishPanelSurface(
 	if host == nil {
 		return nil
 	}
-	env, hostTitle, hostUnread := s.buildPanelEnvelope(s.currentLocale(host), panel)
+	// 保留待消费引用队列，交由挂载后首轮 child_session.state RPC 正式摘除，
+	// 防止早期 Mount 推送早于视图订阅注册导致结构化引用丢失；两端去重由 QuoteID 保证。
+	env, hostTitle, hostUnread := s.buildPanelEnvelope(s.currentLocale(host), panel, false)
 	rawPayload, err := json.Marshal(env)
 	if err != nil {
 		return err
@@ -296,20 +353,45 @@ func (s *sideChatService) publishPanelsForParent(ctx context.Context, host *plug
 	if host == nil {
 		return nil
 	}
+	txt := textsForLocale(s.currentLocale(host))
+
+	type bgTabSync struct {
+		surfaceID string
+		title     string
+		unread    bool
+	}
 	s.mu.Lock()
 	var targets []mountedPanelState
+	mountedSides := make(map[string]bool)
 	for _, p := range s.mountedPanels {
 		if p.ParentSessionID == parentID || p.ParentSessionID == "" {
 			targets = append(targets, p)
+			if p.SideSessionID != "" {
+				mountedSides[p.SideSessionID] = true
+			}
 		}
 	}
 	active, hasActive := s.bindings.activeTab(parentID)
+	var bgTabs []bgTabSync
+	for idx, tab := range s.bindings.tabsForParent(parentID) {
+		if tab.SideID == "" || mountedSides[tab.SideID] {
+			continue
+		}
+		if bgSurf := strings.TrimSpace(s.sideSurfaceBySide[tab.SideID]); bgSurf != "" {
+			bgTabs = append(bgTabs, bgTabSync{
+				surfaceID: bgSurf,
+				title:     firstNonEmpty(tab.Title, txt.defaultTabTitle(idx+1)),
+				unread:    s.bindings.unreadBySide[tab.SideID],
+			})
+		}
+	}
 	s.mu.Unlock()
 
 	slices.SortFunc(targets, func(a, b mountedPanelState) int {
 		return strings.Compare(a.SurfaceID, b.SurfaceID)
 	})
 
+	var firstErr error
 	if len(targets) == 0 {
 		// 面板尚未挂载时兜底发布当前活跃标签的单子会话快照，便于外部调用方和单测直接观测状态收敛。
 		fallback := mountedPanelState{
@@ -321,13 +403,17 @@ func (s *sideChatService) publishPanelsForParent(ctx context.Context, host *plug
 			fallback.BindingTabID = active.TabID
 			fallback.SideSessionID = active.SideID
 		}
-		return s.publishPanelSurface(ctx, host, fallback)
-	}
-	var firstErr error
-	for _, p := range targets {
-		if err := s.publishPanelSurface(ctx, host, p); err != nil && firstErr == nil {
-			firstErr = err
+		firstErr = s.publishPanelSurface(ctx, host, fallback)
+	} else {
+		for _, p := range targets {
+			if err := s.publishPanelSurface(ctx, host, p); err != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
+	}
+	// 同步后台未挂载侧聊标签的动态标题与未读圆点，保证切走标签后回合结束仍可即时点亮未读与刷新标题。
+	for _, bg := range bgTabs {
+		s.syncBackgroundTabHostMeta(ctx, host, bg.surfaceID, bg.title, bg.unread)
 	}
 	return firstErr
 }
@@ -402,87 +488,6 @@ func (s *sideChatService) publishSettingsSurface(ctx context.Context, host *plug
 		Event:     eventSettingsUpdated,
 		Payload:   raw,
 	})
-}
-
-// --- Dispatch Card Surface Publishing ---
-
-func (s *sideChatService) parseMountedDispatchCard(req pluginapi.UIMountRequest) mountedCardState {
-	st := mountedCardState{
-		SurfaceID: req.SurfaceID,
-		SlotID:    firstNonEmpty(req.SlotID, DispatchCardSlotID),
-		SessionID: strings.TrimSpace(req.SessionID),
-		MountSeq:  req.MountSeq,
-	}
-	trimmed := bytes.TrimSpace(req.Context)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return st
-	}
-	var env struct {
-		CallID  string          `json:"callId"`
-		Details json.RawMessage `json:"details"`
-	}
-	if json.Unmarshal(trimmed, &env) == nil {
-		st.CallID = strings.TrimSpace(env.CallID)
-		if len(bytes.TrimSpace(env.Details)) > 0 {
-			var det DispatchCardDetails
-			if json.Unmarshal(env.Details, &det) == nil {
-				st.TaskID = strings.TrimSpace(det.TaskID)
-				if st.CallID == "" {
-					st.CallID = strings.TrimSpace(det.CallID)
-				}
-			}
-		}
-	}
-	return st
-}
-
-func (s *sideChatService) publishDispatchCardSurface(ctx context.Context, host *pluginsdk.Host, st mountedCardState) error {
-	if host == nil {
-		return nil
-	}
-	rec, ok := s.findDispatch(st.TaskID, st.CallID)
-	if !ok {
-		return nil
-	}
-	det := buildDispatchCardDetails(s.currentLocale(host), rec)
-	raw, err := json.Marshal(det)
-	if err != nil {
-		return err
-	}
-
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-
-	s.mu.Lock()
-	s.revs[st.SurfaceID]++
-	rev := s.revs[st.SurfaceID]
-	s.mu.Unlock()
-
-	return host.PublishUI(ctx, pluginapi.UIPublishBody{
-		SurfaceID: st.SurfaceID,
-		SlotID:    st.SlotID,
-		MountSeq:  st.MountSeq,
-		Revision:  rev,
-		Event:     eventCardUpdated,
-		Payload:   raw,
-	})
-}
-
-func (s *sideChatService) refreshMountedCardsForDispatch(ctx context.Context, host *pluginsdk.Host, rec dispatchRecord) {
-	if host == nil {
-		return
-	}
-	s.mu.Lock()
-	var targets []mountedCardState
-	for _, c := range s.mountedCards {
-		if (rec.TaskID != "" && c.TaskID == rec.TaskID) || (rec.CallID != "" && c.CallID == rec.CallID) {
-			targets = append(targets, c)
-		}
-	}
-	s.mu.Unlock()
-	for _, c := range targets {
-		_ = s.publishDispatchCardSurface(ctx, host, c)
-	}
 }
 
 // --- StartPaneItem Publisher ---

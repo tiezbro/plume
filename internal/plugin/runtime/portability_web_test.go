@@ -185,10 +185,11 @@ type portabilityWebHost struct {
 	reclaimedBrowser map[capext.WebLease]int
 	reclaimedTokens  map[capext.WebLease]int
 
-	previewSeq     int
-	previewRecords map[string]*portabilityPreviewRecord
-	previewHandles map[string]*portabilityPreviewHandle
-	previewMaxSeq  map[string]uint64
+	previewSeq       int
+	previewRecords   map[string]*portabilityPreviewRecord
+	previewHandles   map[string]*portabilityPreviewHandle
+	previewMaxSeq    map[string]uint64
+	previewSentTexts map[string][]string
 
 	tabSeq          int
 	localTokSeq     int
@@ -219,6 +220,7 @@ func newPortabilityWebHost(fixtureRoot string, media *portabilityTempMediaOps) *
 		previewRecords:   make(map[string]*portabilityPreviewRecord),
 		previewHandles:   make(map[string]*portabilityPreviewHandle),
 		previewMaxSeq:    make(map[string]uint64),
+		previewSentTexts: make(map[string][]string),
 		browserTabs:      make(map[string][]*portabilityBrowserTab),
 		browserHandles:   make(map[string]*portabilityBrowserHandle),
 		localTokens:      make(map[string]portabilityLocalToken),
@@ -743,9 +745,22 @@ func (h *portabilityWebHost) PreviewSetTweaks(
 		rec.dirty = true
 		rec.artifact.DirtyForModel = true
 	}
+	if sendText := strings.TrimSpace(req.SendText); sendText != "" {
+		h.previewSentTexts[req.SnapshotID] = append(h.previewSentTexts[req.SnapshotID], sendText)
+	}
 	h.clock++
 	rec.artifact.UpdatedAtUnix = h.clock
 	return clonePreviewArtifact(rec.artifact), nil
+}
+
+func (h *portabilityWebHost) LastPreviewSentText(snapID string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	msgs := h.previewSentTexts[snapID]
+	if len(msgs) == 0 {
+		return ""
+	}
+	return msgs[len(msgs)-1]
 }
 
 func (h *portabilityWebHost) PreviewCapture(
@@ -1977,7 +1992,7 @@ func assertPreviewWorkflowEndToEnd(
 			MountSeq:   p.baseMountSeq,
 		}, p.stage+" preview stale action")
 
-	// 当前有效 MountSeq 下实时调参（Send=true 生成修改草稿）并从 web_surface.state 读回覆盖值。
+	// 当前有效 MountSeq 下实时调参（Send=true 经宿主直接发送给模型，不覆写用户草稿）并从 web_surface.state 读回覆盖值。
 	tweakResp := invokeUIRPCJSON[pluginapi.WebSurfaceTweaksRequest, pluginapi.WebSurfaceActionResponse](
 		t, ctx, rt, webpreview.PluginID, webPreviewCardSurfID, p.sessID, pluginapi.WebSurfaceRPCTweaks,
 		pluginapi.WebSurfaceTweaksRequest{
@@ -1987,8 +2002,10 @@ func assertPreviewWorkflowEndToEnd(
 			Send:       true,
 		},
 	)
-	if !tweakResp.OK || !tweakResp.Refresh || !strings.Contains(tweakResp.DraftText, "density = 1.75") || !strings.Contains(tweakResp.DraftText, "theme = ocean") {
-		t.Fatalf("%s unexpected preview web_surface.tweaks response: %+v", p.stage, tweakResp)
+	sentTweakText := webHost.LastPreviewSentText(publishedSnapID)
+	if !tweakResp.OK || !tweakResp.Refresh || tweakResp.DraftText != "" || strings.TrimSpace(tweakResp.Message) == "" ||
+		!strings.Contains(sentTweakText, "density = 1.75") || !strings.Contains(sentTweakText, "theme = ocean") {
+		t.Fatalf("%s unexpected preview web_surface.tweaks response=%+v sentText=%q", p.stage, tweakResp, sentTweakText)
 	}
 
 	stateResp := invokeUIRPCJSON[pluginapi.WebSurfaceStateRequest, pluginapi.WebSurfaceStateResponse](

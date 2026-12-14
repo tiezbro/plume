@@ -501,5 +501,36 @@ type TransferSnapshot struct {
 	UpdatedAtUnix int64             `json:"updatedAtUnix"`
 }
 
-// TransferProgressCallback 接收经有界节流的传输进度及立即发布的终态快照。
+// TransferProgressCallback 在后台 SFTP 传输状态变更或达到节流周期时回调通知宿主。
 type TransferProgressCallback func(TransferSnapshot)
+
+// ToPluginAPI 将主机监控快照转换为 pluginapi 线协议脱敏视图。
+func (m MetricsSnapshot) ToPluginAPI() pluginapi.SSHMetricsSnapshot {
+	return pluginapi.SSHMetricsSnapshot{
+		CPUPercent:     m.CPUPercent,
+		MemUsedBytes:   m.MemUsedBytes,
+		MemTotalBytes:  m.MemTotalBytes,
+		DiskUsedBytes:  m.DiskUsedBytes,
+		DiskTotalBytes: m.DiskTotalBytes,
+		NetRxBps:       m.NetRxBps,
+		NetTxBps:       m.NetTxBps,
+		UpdatedAt:      m.UpdatedAt,
+		Err:            m.Err,
+	}
+}
+
+// ToPluginAPI 将传输任务快照转换为 pluginapi 线协议脱敏视图。
+func (t TransferSnapshot) ToPluginAPI() pluginapi.SSHTransferView {
+	return pluginapi.SSHTransferView{
+		TransferID:    t.TransferID,
+		ConnectionID:  t.ConnectionID,
+		Direction:     string(t.Direction),
+		RemotePath:    t.RemotePath,
+		LocalPath:     t.LocalPath,
+		BytesDone:     max(int64(0), t.BytesDone),
+		TotalBytes:    max(int64(0), t.TotalBytes),
+		State:         string(t.State),
+		Error:         t.Error,
+		UpdatedAtUnix: max(int64(0), t.UpdatedAtUnix),
+	}
+}

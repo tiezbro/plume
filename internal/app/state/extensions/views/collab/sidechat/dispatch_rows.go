@@ -3,6 +3,7 @@
 package sidechat
 
 import (
+	"math"
 	"slices"
 	"strings"
 
@@ -154,12 +155,22 @@ func (c *dispatchController) buildNewSessionDestRow(busyFn, disabledFn func() bo
 func (c *dispatchController) buildModelPickerControl(disabledFn func() bool) {
 	if c.deps.ModelPicker != nil {
 		ui.DynamicOn(c.modelIDSig.Get, func(sel string) {
-			c.deps.ModelPicker(c.cardKey+"-model", sel, func(picked string) {
-				if c.busyDestSig.Peek() != "" {
-					return
-				}
-				c.effortOpenSig.Set(false)
-				c.modelIDSig.Set(strings.TrimSpace(picked))
+			c.deps.ModelPicker(ModelPickerOptions{
+				Key:                c.cardKey + "-model",
+				Selected:           sel,
+				Compact:            true,
+				FollowDefaultLabel: textDispatchModelInherit,
+				Disabled:           disabledFn,
+				OnBeforeOpen: func() {
+					c.setEffortOpen(false)
+				},
+				OnSelect: func(picked string) {
+					if c.busyDestSig.Peek() != "" {
+						return
+					}
+					c.setEffortOpen(false)
+					c.modelIDSig.Set(strings.TrimSpace(picked))
+				},
 			})
 		})
 		return
@@ -210,7 +221,7 @@ func (c *dispatchController) buildEffortTriggerControl(disabledFn func() bool) {
 		Ref:        &c.effortAnchor,
 		ExtraStyle: []s.Attr{s.Disabled(s.Opacity(0.42))},
 		OnClick: func() {
-			c.effortOpenSig.Set(!c.effortOpenSig.Peek())
+			c.setEffortOpen(!c.effortOpenSig.Peek())
 		},
 		Children: func(_ primitive.InteractiveState) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
@@ -231,7 +242,7 @@ func (c *dispatchController) buildEffortPopover() {
 			Width:     176,
 			MaxHeight: 240,
 			Label:     textDispatchEffortLabel,
-			OnClose:   func() { c.effortOpenSig.Set(false) },
+			OnClose:   func() { c.setEffortOpen(false) },
 			Body: func(_ ui.Element) {
 				for _, item := range thinkingEffortOptions {
 					opt := item
@@ -247,7 +258,7 @@ func (c *dispatchController) buildEffortPopover() {
 						},
 						OnClick: func() {
 							c.effortSig.Set(opt.value)
-							c.effortOpenSig.Set(false)
+							c.setEffortOpen(false)
 						},
 					})
 				}
@@ -302,9 +313,7 @@ func (c *dispatchController) buildDestRow(
 			Children: func(_ primitive.InteractiveState) {
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
 					ui.Show(busyFn, func() {
-						ui.Icon(icons.RefreshCw).Style(
-							s.Width(15), s.Height(15), s.TextColor(mutedCol), s.NoShrink(true),
-						)
+						buildStatusSpinner(c.r, 15, palMuted)
 					}, func() {
 						ui.Icon(icon).Style(
 							s.Width(15), s.Height(15), s.TextColor(mutedCol), s.NoShrink(true),
@@ -333,6 +342,36 @@ func (c *dispatchController) buildDestRow(
 				s.Width(13), s.Height(13), s.TextColor(theme.ColorOf(c.r, palFaint)),
 			)
 		})
+	})
+}
+
+// buildStatusSpinner 绘制与原版 StatusSpinner 一致的 6 段圆头虚线旋转指示器（1100ms 匀速旋转）；
+// 减少动效开启时退化为半透明静态圆环，不在视图层引入 internal/app/state/anim。
+func buildStatusSpinner(r ui.Reader[theme.Palette], size float32, pickCol func(theme.Palette) s.Color) {
+	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	theme.RepaintOnTheme(box)
+	box.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		cur := r.Peek()
+		col := pickCol(cur)
+		cx, cy := rect.X+rect.W/2, rect.Y+rect.H/2
+		boxSize := min(rect.W, rect.H)
+		strokeW := max(float32(1.2), boxSize*(2.0/24.0))
+		rad := max(float32(1), boxSize*(10.0/24.0))
+		if cur.Reduced {
+			trackRect := ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}
+			painter.Border(trackRect, col.Alpha(0.5), strokeW, rad)
+			return
+		}
+		painter.AnimationFrameRate(60)
+		ms := math.Mod(float64(painter.Now().UnixMilli()), 1100.0)
+		if ms < 0 {
+			ms += 1100.0
+		}
+		progress := float32(ms / 1100.0)
+		circum := float32(2 * math.Pi * float64(rad))
+		dash := circum / 12.0
+		ring := (&ui.Path{}).Circle(cx, cy, rad).Cap(ui.RoundCap).Dash(-progress*circum, dash, dash)
+		painter.StrokePath(ring, strokeW, col)
 	})
 }
 

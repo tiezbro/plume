@@ -35,10 +35,11 @@ type accountsEditorState struct {
 	verifyingSig *ui.Signal[bool]
 	errTextSig   *ui.Signal[string]
 
-	platAnchor ui.Element
-	urlEl      ui.Element
-	tokenEl    ui.Element
-	labelEl    ui.Element
+	platAnchor    ui.Element
+	urlEl         ui.Element
+	tokenEl       ui.Element
+	labelEl       ui.Element
+	releaseVerify func()
 }
 
 func (ed *accountsEditorState) clearSecretDraft() {
@@ -48,6 +49,11 @@ func (ed *accountsEditorState) clearSecretDraft() {
 	ed.token = ""
 	if ed.tokenSig != nil && ed.tokenSig.Peek() != "" {
 		ed.tokenSig.Set("")
+	}
+	if ed.releaseVerify != nil {
+		rel := ed.releaseVerify
+		ed.releaseVerify = nil
+		rel()
 	}
 }
 
@@ -432,8 +438,17 @@ func (st *accountsViewState) submitAccountEditor(ed *accountsEditorState) {
 	ed.errTextSig.Set("")
 	ed.platOpenSig.Set(false)
 	st.listGen++
+	if ed.releaseVerify != nil {
+		ed.releaseVerify()
+	}
+	releaseVerify := st.authorizeVerifyHost(baseURL)
+	ed.releaseVerify = releaseVerify
 
 	st.view.Call(acctRPCSave, acctMarshalArgs(req), func(raw json.RawMessage, err error) {
+		releaseVerify()
+		if ed.releaseVerify != nil {
+			ed.releaseVerify = nil
+		}
 		if st.disposed {
 			ed.clearSecretDraft()
 			return

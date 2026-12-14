@@ -100,11 +100,15 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 
 	sid := strings.TrimSpace(run.Call.SessionID)
 	genReq := pluginsdk.ImageGenRequest{
-		Prompt:    prompt,
-		Size:      AspectRatioToSize(aspectRatio),
-		Quality:   quality,
-		Count:     count,
-		SessionID: sid,
+		Prompt:             prompt,
+		ReferenceMediaRefs: append([]string(nil), resolvedRefs.SourceMedias...),
+		Count:              count,
+		Model:              modelID,
+		AspectRatio:        aspectRatio,
+		Size:               AspectRatioToSize(aspectRatio),
+		Quality:            quality,
+		Background:         background,
+		SessionID:          sid,
 	}
 	genRes, genErr := run.Model().GenerateImage(ctx, genReq)
 	if genErr != nil {
@@ -113,11 +117,13 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 	if len(genRes.Images) == 0 {
 		return errorToolResult(prompt, modelID, aspectRatio, count, errors.New("image generation returned no images"), txt), nil
 	}
+	effectiveModel := firstNonEmpty(genRes.Model, modelID)
+	protocol := strings.TrimSpace(genRes.Protocol)
 
 	emitToolProgress(ctx, run, ProgressPayload{
 		Stage:       "saving",
-		Model:       modelID,
-		ModelName:   modelID,
+		Model:       effectiveModel,
+		ModelName:   effectiveModel,
 		AspectRatio: aspectRatio,
 		Quality:     quality,
 		Count:       len(genRes.Images),
@@ -127,7 +133,7 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 		Prompt:      prompt,
 	}, txt.savingStage, 85)
 
-	sessTitle, parentSessionID, askText := fetchSessionContext(ctx, run, sid)
+	sessTitle, parentSessionID, projectName, askText := fetchSessionContext(ctx, run, sid)
 	durationMs := time.Since(startedAt).Milliseconds()
 	if durationMs < 1 {
 		durationMs = 1
@@ -138,6 +144,7 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 		g.SessionID = sid
 		g.ParentSessionID = parentSessionID
 		g.SessionTitle = sessTitle
+		g.ProjectName = projectName
 		if g.CreatedAt.IsZero() {
 			g.CreatedAt = startedAt
 		}
@@ -154,15 +161,15 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 	for i, img := range genRes.Images {
 		mediaRef, ok := NormalizeMediaRef(img.Ref, sid)
 		if !ok {
-			return errorToolResult(prompt, modelID, aspectRatio, count, fmt.Errorf("unsafe generated media ref %q", img.Ref), txt), nil
+			return errorToolResult(prompt, effectiveModel, aspectRatio, count, fmt.Errorf("unsafe generated media ref %q", img.Ref), txt), nil
 		}
 		w, h, mimeType, verifyErr := verifyGeneratedImage(ctx, run, mediaRef, img)
 		if verifyErr != nil {
-			return errorToolResult(prompt, modelID, aspectRatio, count, verifyErr, txt), nil
+			return errorToolResult(prompt, effectiveModel, aspectRatio, count, verifyErr, txt), nil
 		}
-		caption := strings.TrimSpace(img.Caption)
-		if revisedPrompt == "" && caption != "" {
-			revisedPrompt = caption
+		rev := firstNonEmpty(img.RevisedPrompt, img.Caption)
+		if revisedPrompt == "" && rev != "" {
+			revisedPrompt = rev
 		}
 		rec := Record{
 			ID:              newImageRecordID(),
@@ -170,12 +177,14 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 			SessionID:       sid,
 			ParentSessionID: parentSessionID,
 			SessionTitle:    sessTitle,
+			ProjectName:     projectName,
 			ToolCallID:      strings.TrimSpace(run.Call.CallID),
 			AskText:         askText,
 			Prompt:          prompt,
-			RevisedPrompt:   caption,
-			Model:           modelID,
-			ModelName:       modelID,
+			RevisedPrompt:   rev,
+			Model:           effectiveModel,
+			ModelName:       effectiveModel,
+			Protocol:        protocol,
 			AspectRatio:     aspectRatio,
 			Quality:         quality,
 			Background:      background,
@@ -217,8 +226,8 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 
 	emitToolProgress(ctx, run, ProgressPayload{
 		Stage:       "completed",
-		Model:       modelID,
-		ModelName:   modelID,
+		Model:       effectiveModel,
+		ModelName:   effectiveModel,
 		AspectRatio: aspectRatio,
 		Quality:     quality,
 		Count:       len(records),
@@ -253,8 +262,9 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 	detailsBytes, err := json.Marshal(ToolOutputDetails{
 		Title:          txt.startPaneTitle,
 		Prompt:         prompt,
-		Model:          modelID,
-		ModelName:      modelID,
+		Model:          effectiveModel,
+		ModelName:      effectiveModel,
+		Protocol:       protocol,
 		AspectRatio:    aspectRatio,
 		Quality:        quality,
 		Background:     background,
@@ -276,7 +286,7 @@ func (s *imageService) handleGenerateTool(ctx context.Context, run pluginsdk.Too
 		return pluginapi.ToolResult{}, pluginapi.NewError(pluginapi.CodeInvalidResult, "failed to encode image_generate details")
 	}
 
-	summary := generatedSummaryText(txt, len(records), modelID)
+	summary := generatedSummaryText(txt, len(records), effectiveModel)
 	content := summary + "\n" + strings.Join(refStrings, "\n")
 	return pluginapi.ToolResult{
 		Content:     content,
@@ -347,15 +357,16 @@ func verifyGeneratedImage(
 	return width, height, mimeType, nil
 }
 
-func fetchSessionContext(ctx context.Context, run pluginsdk.ToolRun, sessionID string) (title, parentSessionID, askText string) {
+func fetchSessionContext(ctx context.Context, run pluginsdk.ToolRun, sessionID string) (title, parentSessionID, projectName, askText string) {
 	if run.Host == nil || sessionID == "" {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	sess, err := run.Sessions().Get(ctx, sessionID)
 	if err != nil {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	title = strings.TrimSpace(sess.Title)
+	projectName = strings.TrimSpace(sess.ProjectName)
 	// 若宿主明确标注会话为非顶层子会话，写入标记以供画廊主页按既有规则过滤。
 	if strings.TrimSpace(sess.ID) != "" && !sess.IsTopLevel {
 		parentSessionID = "subsession"
@@ -366,7 +377,7 @@ func fetchSessionContext(ctx context.Context, run pluginsdk.ToolRun, sessionID s
 			break
 		}
 	}
-	return title, parentSessionID, askText
+	return title, parentSessionID, projectName, askText
 }
 
 func deniedToolResult(prompt, model, ratio string, count int, txt imageTexts) pluginapi.ToolResult {

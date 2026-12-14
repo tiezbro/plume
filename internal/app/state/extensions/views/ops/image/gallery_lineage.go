@@ -554,6 +554,8 @@ type galleryDetailMeta struct {
 	DurationMs    int64  `json:"durationMs"`
 	BatchIndex    int    `json:"batchIndex"`
 	BatchCount    int    `json:"batchCount"`
+	ToolCallID    string `json:"toolCallId,omitempty"`
+	MediaRef      string `json:"mediaRef,omitempty"`
 }
 
 func (st *galleryState) detailMetaFor(itemID string) galleryDetailMeta {

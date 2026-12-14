@@ -78,9 +78,47 @@ type sshRunToolOutput struct {
 	DurationMs      int64  `json:"durationMs"`
 }
 
+func (p *sshPlugin) isSSHAssistantSession(ctx context.Context, host *pluginsdk.Host, callID, sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || host == nil {
+		return false
+	}
+	payload, err := json.Marshal(map[string]string{"sessionId": sid})
+	if err != nil {
+		return false
+	}
+	// 因为 SSH 运维提示词与远端命令工具仅允许在专属隐藏助手会话内生效，所以查询失败一律按拒绝处理（fail-closed）。
+	res, err := host.Capability(ctx, pluginapi.CapSessionsRead, "get", callID, sid, payload)
+	if err != nil || len(bytes.TrimSpace(res.Data)) == 0 {
+		return false
+	}
+	var env struct {
+		Owner   string `json:"owner"`
+		Session *struct {
+			Owner string `json:"owner"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(res.Data, &env); err != nil {
+		return false
+	}
+	owner := strings.TrimSpace(env.Owner)
+	if env.Session != nil && strings.TrimSpace(env.Session.Owner) != "" {
+		owner = strings.TrimSpace(env.Session.Owner)
+	}
+	return owner == AssistantOwnerID
+}
+
 func (p *sshPlugin) handleSessionsTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
 	if err := p.waitReady(ctx); err != nil {
 		return pluginapi.ToolResult{}, err
+	}
+	targetHost := p.resolveHost(run.Host)
+	if !p.isSSHAssistantSession(ctx, targetHost, run.Call.CallID, run.Call.SessionID) {
+		return pluginapi.ToolResult{
+			Content:    "ssh_sessions is restricted to the dedicated SSH Ops Assistant session (owner=plume.ssh)",
+			IsError:    true,
+			Uneventful: true,
+		}, nil
 	}
 	var in sshSessionsInput
 	if len(bytes.TrimSpace(run.Call.Input)) > 0 {
@@ -162,6 +200,14 @@ func (p *sshPlugin) handleRunTool(ctx context.Context, run pluginsdk.ToolRun) (p
 	if err := p.waitReady(ctx); err != nil {
 		return pluginapi.ToolResult{}, err
 	}
+	targetHost := p.resolveHost(run.Host)
+	if !p.isSSHAssistantSession(ctx, targetHost, run.Call.CallID, run.Call.SessionID) {
+		return pluginapi.ToolResult{
+			Content:    "ssh_run is restricted to the dedicated SSH Ops Assistant session (owner=plume.ssh)",
+			IsError:    true,
+			Uneventful: true,
+		}, nil
+	}
 	var in sshRunInput
 	if err := json.Unmarshal(run.Call.Input, &in); err != nil {
 		return pluginapi.ToolResult{
@@ -195,6 +241,7 @@ func (p *sshPlugin) handleRunTool(ctx context.Context, run pluginsdk.ToolRun) (p
 		TimeoutSec:   timeoutSec,
 		CallID:       run.Call.CallID,
 	})
+	p.refreshApprovalBadge(ctx, targetHost)
 	if err != nil {
 		return pluginapi.ToolResult{
 			Content: "ssh_run failed: " + err.Error(),
@@ -292,13 +339,17 @@ func formatSSHRunSummary(out sshRunToolOutput) string {
 
 func (p *sshPlugin) handleModelContextIntercept(
 	ctx context.Context,
-	_ pluginapi.HookInterceptRequest,
+	req pluginapi.HookInterceptRequest,
 	host *pluginsdk.Host,
 ) (pluginapi.HookInterceptResponse, error) {
 	if err := p.waitReady(ctx); err != nil {
 		return pluginapi.HookInterceptResponse{}, err
 	}
 	targetHost := p.resolveHost(host)
+	// 严格核验当前会话归属 plume.ssh；普通聊天会话或空会话直接返回空补丁，绝不泄露运维提示词与主机摘要。
+	if !p.isSSHAssistantSession(ctx, targetHost, "", req.SessionID) {
+		return pluginapi.HookInterceptResponse{}, nil
+	}
 
 	var sessions []pluginapi.SSHConnectionRef
 	if targetHost != nil {

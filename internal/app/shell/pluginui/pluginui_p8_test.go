@@ -57,7 +57,8 @@ func TestPluginUIP8ReactiveThemeSyncAndCloseOverlayCleanSignals(t *testing.T) {
 	adapter.promptNotif.Notify()
 	tester.Frame()
 
-	if !tester.HasText("未保存修改") || !tester.HasText("仍然关闭") {
+	confirmText := locales.In("zh-Hans").BrowserCloseTab()
+	if !tester.HasText("未保存修改") || !tester.HasText(confirmText) {
 		t.Fatalf("expected panel close confirm dialog texts, got %q", tester.Texts())
 	}
 
@@ -72,7 +73,7 @@ func TestPluginUIP8ReactiveThemeSyncAndCloseOverlayCleanSignals(t *testing.T) {
 		t.Fatalf("expected reactive dark CSS theme sync, got:\n%s", mgr.ResolveThemeCSS("com.demo.p8", "ext:com.demo.p8:page"))
 	}
 
-	if err := tester.Click("仍然关闭"); err != nil {
+	if err := tester.Click(confirmText); err != nil {
 		t.Fatalf("click confirm close failed: %v", err)
 	}
 	tester.Frame()

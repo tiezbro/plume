@@ -135,6 +135,7 @@ export interface SSHHostListResponse {
   offset: number;
   limit: number;
   hasMore: boolean;
+  recoveredNotice?: string;
 }
 
 export interface SSHHostRemoveRequest {
@@ -177,6 +178,7 @@ export interface SSHHostImportRequest {
   filePath?: string;
   gestureToken?: string;
   rows?: SSHHostImportRow[];
+  selectedRowNums?: number[];
   commit?: boolean;
 }
 
@@ -540,7 +542,7 @@ export function validateSSHHostListRequest(req: SSHHostListRequest): void {
 }
 
 export function validateSSHHostListResponse(resp: SSHHostListResponse): void {
-  ok(isObj(resp) && isNonNegInt(resp.total), "invalid host list response");
+  ok(isObj(resp) && isNonNegInt(resp.total) && isOptDisp(resp.recoveredNotice, MAX_VIEW_SHORT_TEXT_RUNES), "invalid host list response");
   validateViewPage(resp.offset, resp.limit);
   checkStrs(resp.groups, MAX_VIEW_LIST_LIMIT, MAX_VIEW_SHORT_TEXT_RUNES, "invalid groups");
   ok(Array.isArray(resp.items) && resp.items.length <= MAX_VIEW_LIST_LIMIT, "invalid items");
@@ -584,6 +586,12 @@ export function validateSSHHostImportRequest(req: SSHHostImportRequest): void {
   ok(hasFile || hasRows, "import requires filePath or rows");
   ok(!hasFile || isSafeSSHPath(req.filePath, MAX_SSH_LOCAL_PATH_BYTES, true), "unsafe import filePath");
   ok(isOptId(req.gestureToken), "invalid gestureToken");
+  if (req.selectedRowNums !== undefined) {
+    ok(Array.isArray(req.selectedRowNums) && req.selectedRowNums.length <= MAX_SSH_IMPORT_ROWS, "invalid selectedRowNums");
+    for (const num of req.selectedRowNums) {
+      ok(typeof num === "number" && Number.isSafeInteger(num) && num >= 1, "invalid selectedRowNum");
+    }
+  }
   if (req.rows !== undefined) {
     ok(Array.isArray(req.rows) && req.rows.length <= MAX_SSH_IMPORT_ROWS, "invalid import rows");
     for (const row of req.rows) validateSSHHostImportRow(row);

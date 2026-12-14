@@ -88,6 +88,8 @@ func newServerWithService(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.M
 	_ = srv.Tool(ToolListSessions, listSessionsSchema, svc.handleListSessions)
 	_ = srv.Tool(ToolReadSession, readSessionSchema, svc.handleReadSession)
 	_ = srv.Tool(ToolSendMessage, sendMessageSchema, svc.handleSendMessage)
+	_ = srv.OnCommandList(svc.handleCommandList)
+	_ = srv.OnCommand(InspectStatusCommandName, svc.handleInspectStatusCommand)
 	_ = srv.OnIntercept(pluginapi.InterceptModelContext, pluginapi.PhaseBefore, svc.handleModelContextIntercept)
 	_ = srv.OnUIMount(svc.handleUIMount)
 	_ = srv.OnUIUnmount(svc.handleUIUnmount)
@@ -222,7 +224,7 @@ func (s *sessionsService) handleModelContextIntercept(
 		}
 	}
 
-	resp, err := host.PeerSessions().List(ctx, pluginapi.PeerListRequest{Linked: true})
+	resp, err := fetchAllLinkedPeers(ctx, host)
 	if err != nil {
 		// 子会话或已归档会话被宿主拒绝 CapSessionPeer 时静默让渡，绝不阻断正常对话回合。
 		return pluginapi.HookInterceptResponse{}, nil
@@ -252,6 +254,8 @@ func (s *sessionsService) handleUIRPC(
 	switch strings.TrimSpace(req.Method) {
 	case rpcMethodOpenSession:
 		return s.handleOpenSessionRPC(ctx, req, s.currentHost(host))
+	case RPCReceiptsChanged:
+		return s.handleReceiptsChangedRPC(ctx, req, s.currentHost(host))
 	default:
 		return pluginapi.UIRPCResponse{}, pluginapi.NewError(pluginapi.CodeNotFound, fmt.Sprintf("unknown ui rpc method %q", req.Method))
 	}
@@ -312,13 +316,16 @@ func (s *sessionsService) handleOpenSessionRPC(
 	return pluginapi.UIRPCResponse{Result: encoded}, nil
 }
 
-func (s *sessionsService) handleLifecycleHook(ctx context.Context, _ pluginapi.HookEvent) error {
+func (s *sessionsService) handleLifecycleHook(ctx context.Context, ev pluginapi.HookEvent) error {
 	if err := s.waitReady(ctx); err != nil {
 		return err
 	}
 	host := s.currentHost(nil)
 	if host == nil {
 		return nil
+	}
+	if ev.Name == pluginapi.EventTurnFinished {
+		s.markRepliedOnTurnFinished(ctx, host, ev)
 	}
 	s.refreshAllMountedCards(ctx, host)
 
@@ -487,6 +494,7 @@ func (s *sessionsService) refreshAndPublishSettings(ctx context.Context, host *p
 	if res, err := host.PeerSessions().Receipts(qCtx, pluginapi.PeerReceiptsRequest{Limit: FatesKept}); err == nil {
 		stats = computeReceiptStats(res.Receipts)
 	}
+	stats.ActivePairs, stats.MaxPairs = fetchPeerPairStats(qCtx, host)
 
 	locale := s.currentLocale(host)
 	doc := buildSettingsDocument(locale, stats)

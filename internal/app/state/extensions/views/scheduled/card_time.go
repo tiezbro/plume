@@ -178,7 +178,7 @@ func buildTimeMenuOverlay(st *pageState) {
 								nextTime = curHour + ":" + val
 							}
 							st.openTimeMenuSig.Set(nil)
-							st.updateCardSchedule(target.ID, draft, pluginapi.ScheduledTaskKindDaily, nextTime, target.IntervalMinutes)
+							st.updateCardSchedule(target.ID, draft, pluginapi.ScheduledTaskKindDaily, nextTime, 0)
 						},
 					})
 					if scrollSelected && val == selected {

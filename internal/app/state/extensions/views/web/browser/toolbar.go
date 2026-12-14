@@ -81,9 +81,18 @@ func (st *browserPanelState) buildToolbar(stateMemo *ui.Memo[*browserPanelSnap])
 				st.addrDraftSig.Set(cur)
 			}
 		}
+		if !stateMemo.Peek().agentLock.Locked {
+			return
+		}
 		if st.viewportMenuOpen {
 			st.viewportMenuOpen = false
 			st.bumpOverlay()
+		}
+		if st.surfaceState.InspectActive || st.surfaceState.Inspect != nil {
+			st.surfaceState.InspectActive = false
+			st.surfaceState.Inspect = nil
+			st.bumpInspect()
+			st.sendAction("toggle_inspect", "", "", map[string]string{"active": "false"}, false, nil)
 		}
 	})
 

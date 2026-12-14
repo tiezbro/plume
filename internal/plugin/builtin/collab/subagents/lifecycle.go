@@ -166,6 +166,7 @@ func (s *subagentsService) registerActiveRun(item *queuedTask, snap pluginapi.Co
 		Thinking:        firstNonEmpty(snap.Thinking, item.Thinking),
 		Epoch:           item.Epoch,
 		CreatedAt:       snap.CreatedAt,
+		Guard:           newCheckpointGuard(item.Role.EffectiveCheckpointTurns()),
 	}
 
 	s.mu.Lock()
@@ -243,10 +244,15 @@ func (s *subagentsService) handleLifecycleHook(ctx context.Context, ev pluginapi
 		delete(s.selectedTasks, sid)
 		delete(s.parentEpoch, sid)
 		delete(s.sessionCWD, sid)
+		delete(s.awaitWatches, sid)
+		delete(s.mountedEnv, sid)
 		s.mu.Unlock()
 		s.refreshAllPanels(ctx, host)
 	case pluginapi.EventContextReset:
 		s.cancelParentTasks(ctx, host, sid, "context_reset")
+		s.mu.Lock()
+		delete(s.awaitWatches, sid)
+		s.mu.Unlock()
 	case pluginapi.EventSessionOpened:
 		// 仅在切换到主会话时重绑单实例右侧面板的归属会话，排除子智能体与侧聊等子会话。
 		if !s.isChildSession(ctx, host, sid) {
@@ -259,20 +265,33 @@ func (s *subagentsService) handleLifecycleHook(ctx context.Context, ev pluginapi
 
 func (s *subagentsService) handleTurnFinished(ctx context.Context, host *pluginsdk.Host, ev pluginapi.HookEvent) {
 	sid := strings.TrimSpace(ev.SessionID)
+
+	var payload struct {
+		Text       string        `json:"text"`
+		ResultText string        `json:"resultText"`
+		Error      string        `json:"error"`
+		StopReason string        `json:"stopReason"`
+		Outcome    string        `json:"outcome"`
+		Todos      *todoProgress `json:"todos"`
+	}
+	if len(bytes.TrimSpace(ev.Payload)) > 0 {
+		_ = json.Unmarshal(ev.Payload, &payload)
+	}
+
+	handled, forcedStopReason := s.tryHandleCheckpointTurn(ctx, host, sid, ev.Outcome, payload.StopReason, payload.Outcome, payload.Todos)
+	if handled {
+		return
+	}
+
 	run, snap, isChild := s.detachRunForSession(ctx, host, sid)
 	if !isChild {
 		s.refreshSessionSurfaces(ctx, host, sid)
 		return
 	}
-
-	var payload struct {
-		Text       string `json:"text"`
-		ResultText string `json:"resultText"`
-		Error      string `json:"error"`
-		StopReason string `json:"stopReason"`
-	}
-	if len(bytes.TrimSpace(ev.Payload)) > 0 {
-		_ = json.Unmarshal(ev.Payload, &payload)
+	// 防止 strict yield_rejected 或手动停止后的晚到 turn.finished 事件覆写既有终态。
+	if run == nil && !snap.State.IsActive() {
+		s.refreshSessionSurfaces(ctx, host, snap.ParentSessionID)
+		return
 	}
 
 	resultText := firstNonEmpty(payload.ResultText, payload.Text, snap.ResultText)
@@ -295,7 +314,7 @@ func (s *subagentsService) handleTurnFinished(ctx context.Context, host *plugins
 
 	state := pluginapi.CollabTaskStateDone
 	errText := strings.TrimSpace(payload.Error)
-	stopReason := strings.TrimSpace(payload.StopReason)
+	stopReason := firstNonEmpty(forcedStopReason, payload.StopReason)
 	switch ev.Outcome {
 	case pluginapi.OutcomeCancelled:
 		state = pluginapi.CollabTaskStateStopped
@@ -303,6 +322,10 @@ func (s *subagentsService) handleTurnFinished(ctx context.Context, host *plugins
 	case pluginapi.OutcomeFailed:
 		state = pluginapi.CollabTaskStateFailed
 		errText = firstNonEmpty(errText, "subagent turn failed")
+	default:
+		if forcedStopReason != "" {
+			state = pluginapi.CollabTaskStateStopped
+		}
 	}
 
 	parentEpochValid := run == nil || s.epochMatches(snap.ParentSessionID, run.Epoch)
@@ -614,6 +637,8 @@ func buildLaunchSystemPromptAppend(role RoleSpec) string {
 	if isReadOnlyRole(role) {
 		b.WriteString(" (strict read-only)")
 	}
+	fmt.Fprintf(&b, "\nCheckpoint budget: %d steps per segment (hard cap %d). Maintain a concise `todo_write` checklist and mark completed items.",
+		role.EffectiveCheckpointTurns(), HardCheckpointTurnsCap)
 	if strings.TrimSpace(role.Prompt) != "" {
 		b.WriteString("\n")
 		b.WriteString(strings.TrimSpace(role.Prompt))

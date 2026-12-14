@@ -78,12 +78,132 @@ func (s *subagentsService) handleListRolesRPC(ctx context.Context, host *plugins
 	}
 	s.mu.Unlock()
 
-	raw, _ := json.Marshal(map[string]any{
+	result := map[string]any{
 		"roles":    roles,
 		"disabled": disabledSnap,
 		"choices":  choicesSnap,
-	})
+	}
+	if projects, models, tools := s.fetchSettingsCatalogForRPC(ctx, host, req.SessionID); len(projects) > 0 || len(models) > 0 || len(tools) > 0 {
+		if len(projects) > 0 {
+			result["projects"] = projects
+		}
+		if len(models) > 0 {
+			result["models"] = models
+		}
+		if len(tools) > 0 {
+			result["tools"] = tools
+		}
+	}
+
+	raw, _ := json.Marshal(result)
 	return pluginapi.UIRPCResponse{Result: raw}, nil
+}
+
+type settingsRPCProject struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type settingsRPCThinking struct {
+	ID        string `json:"id"`
+	Label     string `json:"label,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	IsDefault bool   `json:"isDefault,omitempty"`
+}
+
+type settingsRPCModel struct {
+	ID               string                `json:"id"`
+	ModelID          string                `json:"modelId,omitempty"`
+	Name             string                `json:"name,omitempty"`
+	Provider         string                `json:"provider,omitempty"`
+	ProviderID       string                `json:"providerId,omitempty"`
+	Window           string                `json:"window,omitempty"`
+	SupportsThinking bool                  `json:"supportsThinking,omitempty"`
+	ThinkingOptions  []settingsRPCThinking `json:"thinkingOptions,omitempty"`
+}
+
+type settingsRPCTool struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind,omitempty"`
+	Description string `json:"description,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+	Risky       bool   `json:"risky,omitempty"`
+}
+
+func (s *subagentsService) fetchSettingsCatalogForRPC(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sessionID string,
+) ([]settingsRPCProject, []settingsRPCModel, []settingsRPCTool) {
+	if host == nil {
+		return nil, nil, nil
+	}
+
+	var projects []settingsRPCProject
+	if res, err := host.Capability(ctx, pluginapi.CapSessionsRead, "projects", "", "", nil); err == nil && len(bytes.TrimSpace(res.Data)) > 0 {
+		var env struct {
+			Projects []struct {
+				ID   string `json:"id,omitempty"`
+				Name string `json:"name,omitempty"`
+				Path string `json:"path,omitempty"`
+				Root string `json:"root,omitempty"`
+			} `json:"projects,omitempty"`
+		}
+		if json.Unmarshal(res.Data, &env) == nil {
+			for _, p := range env.Projects {
+				dir := firstNonEmpty(p.Path, p.Root)
+				if dir == "" {
+					continue
+				}
+				projects = append(projects, settingsRPCProject{
+					ID:   strings.TrimSpace(p.ID),
+					Name: firstNonEmpty(p.Name, dir),
+					Path: dir,
+				})
+			}
+		}
+	}
+
+	var models []settingsRPCModel
+	if res, err := host.Capability(ctx, pluginapi.CapSessionsRead, "models", "", "", nil); err == nil && len(bytes.TrimSpace(res.Data)) > 0 {
+		var env struct {
+			Models []settingsRPCModel `json:"models,omitempty"`
+		}
+		if json.Unmarshal(res.Data, &env) == nil {
+			for _, m := range env.Models {
+				if strings.TrimSpace(m.ID) == "" && strings.TrimSpace(m.ModelID) == "" {
+					continue
+				}
+				if strings.TrimSpace(m.ID) == "" {
+					m.ID = strings.TrimSpace(m.ModelID)
+				}
+				models = append(models, m)
+			}
+		}
+	}
+
+	var tools []settingsRPCTool
+	if resp, err := host.Subsessions().ListTools(ctx, pluginapi.SubsessionListToolsRequest{
+		SessionID:  strings.TrimSpace(sessionID),
+		ReadOnly:   false,
+		IncludeMCP: true,
+	}); err == nil && len(resp.Tools) > 0 {
+		for _, t := range resp.Tools {
+			name := strings.TrimSpace(t.Name)
+			if name == "" || isNestedDelegationTool(name) || name == ToolYield {
+				continue
+			}
+			tools = append(tools, settingsRPCTool{
+				Name:        name,
+				Kind:        strings.TrimSpace(t.Category),
+				Description: strings.TrimSpace(t.Description),
+				ReadOnly:    t.ReadOnly && !t.Mutating,
+				Risky:       t.Mutating || isMutatingOrExecTool(name),
+			})
+		}
+	}
+	return projects, models, tools
 }
 
 func (s *subagentsService) handleSaveRoleRPC(ctx context.Context, host *pluginsdk.Host, req pluginapi.UIRPCRequest) (pluginapi.UIRPCResponse, error) {

@@ -543,3 +543,159 @@ func TestPageDetailMetaAccountsChangedAndMountOwnership(t *testing.T) {
 	}
 	prPageTestAssertCleanSignals(t, tt)
 }
+
+func TestPageStaleShownWindowFocusPeriodicMultiPageErrorsDrawerAndHandoff(t *testing.T) {
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	rpc := newPRPageTestRPC()
+	rpc.accounts, rpc.items, rpc.details = prPageTestSampleItems(now)
+	// 追加第 3 条 PR 并将分页大小设为 2，验证跨页连续拉齐（仅首页带 Refresh=true）。
+	pr12 := pluginapi.DiffWorkspaceItem{
+		ID: "acct-1::acme/api#12", Title: "Page2 Item", Repo: "acme/api", Number: 12, State: "open",
+		Author: "carol", BranchHead: "feat/p2", BranchBase: "main",
+		UpdatedAtUnix: now.Add(-2 * time.Minute).Unix(), URL: "https://github.com/acme/api/pull/12",
+		Meta: map[string]string{"accountId": "acct-1", "accountLabel": "公司 GitHub", "platform": "github", "groups": "waiting_review"},
+	}
+	rpc.items = append(rpc.items, pr12)
+	rpc.listPageSize = 2
+	rpc.accountErrors = map[string]string{"acct-1": "rate limit exceeded"}
+	rpc.handoffCtx = &prWSHandoffContextResp{
+		ItemID:        rpc.items[0].ID,
+		AccountID:     "acct-1",
+		Platform:      "github",
+		BaseURL:       "https://github.com",
+		RepoFullName:  "acme/core",
+		Number:        10,
+		Title:         "Fix deadlock",
+		WorkspaceSlug: "github-acme-core-pr-10-abcd1234",
+		Markdown:      "# Pull Request #10: Fix deadlock\n",
+	}
+
+	msg := locales.In("zh-Hans")
+	pal := theme.Compute(false, theme.AccentBlue, 0.5)
+	pal.Reduced = true
+	palSig := ui.NewSignal(pal)
+	shownSig := ui.NewSignal(true)
+	focusedSig := ui.NewSignal(true)
+	mountedSig := ui.NewSignal(true)
+
+	var drawerClosed int
+	var handoffs []HandoffRequest
+	winID := "win-page-refresh-multipage"
+
+	tt := ui.NewTester(func() {
+		theme.Bind(palSig)
+		ui.Show(mountedSig.Get, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(248), s.NoShrink(true), s.Height(s.Fill)).Children(func() {
+					vSide := rpc.view(winID, "pull-requests-sidebar", "pr-side", map[string]any{"reducedMotion": true, "drawer": true}, nil)
+					vSide.Shown = shownSig
+					BuildSidebarWithDeps(vSide, SidebarDeps{
+						CloseDrawer: func() { drawerClosed++ },
+					})
+				})
+				ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+					vPage := rpc.view(winID, "pull-requests", "pr-page", map[string]any{"reducedMotion": true}, nil)
+					vPage.Shown = shownSig
+					BuildPage(vPage, Deps{
+						WindowFocused: focusedSig.Get,
+						HandoffToAgent: func(req HandoffRequest) {
+							handoffs = append(handoffs, req)
+						},
+					})
+				})
+			})
+		})
+	}, 1100, 740)
+	t.Cleanup(tt.Close)
+	tt.SetLocale("zh-Hans")
+	prPageTestStepFrames(tt, 4)
+
+	// 1. 多页连续拉齐（3 条分 2 页）且后续页不再带 Refresh=true，并透传 AccountErrors 展示单账号错误。
+	if !tt.HasText("Page2 Item") {
+		t.Fatalf("跨页连续拉取后应展示第 2 页 PR，texts=%q", tt.Texts())
+	}
+	if len(rpc.listReqs) < 2 || rpc.listReqs[1].Refresh {
+		t.Fatalf("多页续拉后续页不得重复携带 Refresh=true，reqs=%+v", rpc.listReqs)
+	}
+	if !tt.HasText("rate limit exceeded") {
+		t.Fatalf("侧栏应展示透传的 AccountErrors 单账号错误横幅，texts=%q", tt.Texts())
+	}
+
+	// 2. 抽屉态点选 PR 须回调 CloseDrawer 收起宿主抽屉。
+	if err := tt.Click("Page2 Item"); err != nil {
+		t.Fatalf("点击第 2 页 PR 失败: %v", err)
+	}
+	prPageTestStepFrames(tt, 2)
+	if drawerClosed != 1 {
+		t.Fatalf("抽屉态点选 PR 应调用 CloseDrawer 1 次，got=%d", drawerClosed)
+	}
+
+	// 3. v.Shown false->true 且超过 45s 时应触发 Refresh=true；主窗失焦回焦超 45s 同样触发 Refresh=true。
+	rpc.accountErrors = nil
+	ws := prWorkspaces[winID]
+	ws.lastFetchedAt = time.Now().Add(-prStaleRefreshWindow - time.Second)
+	beforeRefresh := rpc.listRefreshCalls
+	shownSig.Set(false)
+	prPageTestStepFrames(tt, 1)
+	shownSig.Set(true)
+	prPageTestStepFrames(tt, 3)
+	if rpc.listRefreshCalls <= beforeRefresh {
+		t.Fatalf("v.Shown 切回且已过期应触发 Refresh=true，before=%d after=%d", beforeRefresh, rpc.listRefreshCalls)
+	}
+
+	ws.lastFetchedAt = time.Now().Add(-prStaleRefreshWindow - time.Second)
+	beforeFocus := rpc.listRefreshCalls
+	focusedSig.Set(false)
+	prPageTestStepFrames(tt, 1)
+	focusedSig.Set(true)
+	prPageTestStepFrames(tt, 3)
+	if rpc.listRefreshCalls <= beforeFocus {
+		t.Fatalf("WindowFocused 回焦且已过期应触发 Refresh=true，before=%d after=%d", beforeFocus, rpc.listRefreshCalls)
+	}
+	ws.lastFetchedAt = time.Now().Add(-prStaleRefreshWindow - time.Second)
+	beforeHostFocus := rpc.listRefreshCalls
+	rpc.emit("host.window_focused", nil)
+	prPageTestStepFrames(tt, 2)
+	if rpc.listRefreshCalls <= beforeHostFocus {
+		t.Fatalf("host.window_focused 宿主事件回焦且已过期应触发 Refresh=true，before=%d after=%d", beforeHostFocus, rpc.listRefreshCalls)
+	}
+
+	// 4. 45s 周期定时器自动刷新与断网失败自动重试，卸载后定时器彻底停止。
+	rpc.listErr = errors.New("network offline")
+	ws.lastFetchedAt = time.Now().Add(-prStaleRefreshWindow - time.Second)
+	tt.Advance(prStaleRefreshWindow + time.Second)
+	tt.Frame()
+	if !ws.lastNetworkErr {
+		t.Fatal("网络拉取失败应标记 lastNetworkErr=true 以便自动重试")
+	}
+	rpc.listErr = nil
+	beforeRetry := rpc.listRefreshCalls
+	tt.Advance(prStaleRefreshWindow + time.Second)
+	tt.Frame()
+	if rpc.listRefreshCalls <= beforeRetry || ws.lastNetworkErr {
+		t.Fatalf("45s 周期应自动重试并恢复网络错误状态，before=%d after=%d err=%v", beforeRetry, rpc.listRefreshCalls, ws.lastNetworkErr)
+	}
+
+	// 5. 「让 Agent 审查」走 pr.handoff_context 并通过 Deps.HandoffToAgent 传递完整仓库与 PR.md 载荷。
+	ws.selectPR(rpc.items[0].ID, false, rpc.call, func() bool { return false })
+	prPageTestStepFrames(tt, 2)
+	if err := tt.Click(msg.PrReviewWithAgent()); err != nil {
+		t.Fatalf("点击「让 Agent 审查」失败: %v", err)
+	}
+	prPageTestStepFrames(tt, 2)
+	if len(handoffs) != 1 || handoffs[0].BaseURL != "https://github.com" || handoffs[0].RepoFullName != "acme/core" ||
+		handoffs[0].WorkspaceSlug != "github-acme-core-pr-10-abcd1234" || !strings.Contains(handoffs[0].Markdown, "Pull Request #10") {
+		t.Fatalf("unexpected HandoffToAgent payload: %+v", handoffs)
+	}
+
+	// 卸载页面与侧栏后，推进多个 45s 周期不得再触发任何刷新。
+	mountedSig.Set(false)
+	prPageTestStepFrames(tt, 2)
+	callsAfterUnmount := rpc.listCalls
+	tt.Advance(2 * prStaleRefreshWindow)
+	tt.Frame()
+	if rpc.listCalls != callsAfterUnmount {
+		t.Fatalf("卸载后 45s 周期定时器应取消，before=%d after=%d", callsAfterUnmount, rpc.listCalls)
+	}
+	prPageTestAssertCleanSignals(t, tt)
+}

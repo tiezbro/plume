@@ -10,6 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/wJiaaa/plume/pkg/pluginapi"
 
+	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
 
@@ -135,4 +138,96 @@ func (p *panelController) buildChildTurnFooter(taskID string) {
 			}
 		})
 	})
+}
+
+// buildWayBackRow 1:1 还原 c9e681b7 在失败/停止/可续跑未完成任务底部的续跑或重派按钮；
+// 点击通过 deps.DraftInParent 填入父会话草稿（不自动发送）并原地切为禁用「已放入输入框」。
+func buildWayBackRow(
+	r ui.Reader[theme.Palette], deps Deps, key, parentID string, detail panelTaskDetail, draftedMap map[string]bool,
+) {
+	draftKey := fmt.Sprintf("%s:%d:%d", detail.ID, detail.ResumedCount, detail.FinishedAt)
+	draftedSig, baseIcon := ui.NewSignal(draftedMap[draftKey]), icons.RotateCcw
+	if detail.Resumable {
+		baseIcon = icons.Play
+	}
+	labelFn := func() string {
+		if draftedSig.Get() {
+			return localeText("已放入输入框", "Placed in composer")
+		}
+		if detail.Resumable {
+			return localeText("接着跑", "Continue")
+		}
+		return localeText("重新派发", "Re-dispatch")
+	}
+	tipFn := func() string {
+		return localeText("填入主对话输入框，你可以修改后再发", "Places draft in main composer so you can edit before sending")
+	}
+	ui.Row().Key(key).Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+		primitive.ClickableBox(primitive.ClickableBoxSpec{
+			Key: key + "-btn", Label: labelFn, Tooltip: tipFn, Tone: primitive.ToneSecondary,
+			Radius: primitive.RadiusSM, Height: theme.HeightSM, Padding: s.Padding(0, theme.Space8),
+			Justify: s.Center, Disabled: draftedSig.Get, ExtraStyle: []s.Attr{s.Disabled(s.Opacity(0.42))},
+			OnClick: func() {
+				if draftedSig.Peek() {
+					return
+				}
+				draftedMap[draftKey] = true
+				draftedSig.Set(true)
+				if deps.DraftInParent != nil {
+					deps.DraftInParent(strings.TrimSpace(parentID), wayBackDraftText(detail),
+						localeText("已放入父会话输入框，确认后手动发送", "Draft placed in parent composer (press Enter to send)"))
+				}
+			},
+			Children: func(_ primitive.InteractiveState) {
+				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
+					ui.Show(draftedSig.Get, func() { buildSmallIcon(icons.Check, 12, palInk(r)) })
+					ui.Show(func() bool { return !draftedSig.Get() }, func() { buildSmallIcon(baseIcon, 12, palInk(r)) })
+					ui.Text(labelFn).Style(s.FontSize(theme.FontLabel), s.FontWeight(theme.WeightRegular), s.SingleLine(true))
+				})
+			},
+		})
+	})
+}
+
+// buildEmptyState 在尚无子任务时优先通过 deps.BuildChild("", ...) 保持一致的禁用态子会话窗格底壳（对齐 c9e681b7）。
+func (p *panelController) buildEmptyState() {
+	hasSess := func() bool {
+		return strings.TrimSpace(firstNonEmpty(p.stateMemo.Get().View.ParentSessionID, p.v.SessionID)) != ""
+	}
+	emptySlot := func() {
+		ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			feedback.EmptyState(feedback.EmptySpec{
+				Key: p.viewKey + "-empty", Icon: icons.Bot,
+				Title: func() string {
+					if !hasSess() {
+						return localeText("先打开一个对话", "Open a conversation first")
+					}
+					return firstNonEmpty(p.stateMemo.Get().View.EmptyTitle, localeText("还没有派出子 Agent", "No sub-agents yet"))
+				},
+				Subtitle: func() string {
+					if !hasSess() {
+						return ""
+					}
+					return firstNonEmpty(p.stateMemo.Get().View.EmptyDescription,
+						localeText("可在输入框输入 @explore / @review 提及角色，或让助手并行派发后台子任务。",
+							"Mention @explore, @review, or ask the assistant to delegate tasks in parallel."))
+				},
+			})
+		})
+	}
+	if p.deps.BuildChild != nil {
+		placeholder := ui.Untrack(func() string {
+			if !hasSess() {
+				return localeText("先打开一个对话", "Open a conversation first")
+			}
+			return localeText("派出子智能体后可在此查看并与运行中的任务插话", "Sub-agents will appear here once dispatched")
+		})
+		p.deps.BuildChild("", ChildPaneConfig{
+			ComposerDisabled: true,
+			Placeholder:      placeholder,
+			EmptySlot:        emptySlot,
+		})
+		return
+	}
+	emptySlot()
 }

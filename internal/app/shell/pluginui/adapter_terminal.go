@@ -583,14 +583,16 @@ func indexCompiledSlotKind(cache *slotCatalogCache, kind pluginapi.UISlotKind, l
 		kindSet := make(map[string]struct{}, len(list))
 		for _, e := range list {
 			kindID := externalSlotKey(e.PluginID, e.Slot.ID)
-			specs = append(specs, stateplugins.PluginPanelSpec{
+			spec := stateplugins.PluginPanelSpec{
 				Kind:        kindID,
 				Title:       firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
 				Description: e.DisplayName,
 				Icon:        resolveSlotIcon(e.Slot.Icon),
 				Multiple:    e.Slot.MultiInstance,
 				Order:       e.Slot.Order,
-			})
+			}
+			applyBuiltinPanelSpecMetadata(e, &spec)
+			specs = append(specs, spec)
 			kindSet[kindID] = struct{}{}
 		}
 		cache.panelSpecs = slices.Clip(specs)

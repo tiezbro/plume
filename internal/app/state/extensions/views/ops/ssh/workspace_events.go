@@ -1,0 +1,198 @@
+// workspace_events.go 实现 SSH 共享工作区对 terminal_session.*/宿主实时事件的消费，
+// 以及 BuildSidebar 与 BuildPage 之间的跨视图弹窗/导入/导出/批量执行/建连协调请求。
+package ssh
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+)
+
+// ApplyEvent 统一消费 terminal_session.* 与宿主推送事件，返回是否需拉取权威快照及需刷新的 SFTP 连接 ID。
+func (ws *sshWorkspace) ApplyEvent(topic string, payload json.RawMessage) (needStateRefresh bool, sftpRefreshConnID string) {
+	var ev sshPublishEvent
+	if !decodeJSON(payload, &ev) {
+		t := strings.TrimSpace(topic)
+		return t == topicRefresh || t == topicHostApprovals || t == topicHostMetrics || t == topicHostDisconnected, ""
+	}
+	if ev.HostKeyUnknown != nil {
+		ws.SetPendingTofu(ev.HostKeyUnknown)
+	} else if ev.ClearTofu {
+		ws.SetPendingTofu(nil)
+	}
+	if ev.Hosts != nil {
+		ws.hosts = slices.Clone(*ev.Hosts)
+		ws.totalHosts = max(ws.totalHosts, len(ws.hosts))
+		bumpRev(ws.hostsRev)
+	}
+	if ev.Host != nil {
+		ws.ApplyHostSaved(*ev.Host)
+	}
+	if ev.RemovedHostID != "" {
+		ws.ApplyHostRemoved(ev.RemovedHostID)
+	}
+	if ev.Sessions != nil {
+		ws.sessions = mergeSessionsWithDisconnected(ws.sessions, *ev.Sessions, ws.disconnected)
+		bumpRev(ws.sessionsRev)
+		bumpRev(ws.metricsRev)
+	}
+	if ev.Session != nil {
+		ws.UpsertSession(*ev.Session)
+	}
+	if ev.DisconnectedConnectionID != "" {
+		ws.MarkSessionDisconnected(ev.DisconnectedConnectionID, ev.ExitCode)
+	}
+	if ev.ActiveConnectionID != "" {
+		ws.SetActiveConnection(ev.ActiveConnectionID)
+	}
+	if ev.Approvals != nil {
+		ws.SetApprovals(*ev.Approvals)
+	} else if ev.ApprovalID != "" && strings.TrimSpace(topic) == topicApprovalResolved {
+		ws.RemoveApproval(ev.ApprovalID)
+	}
+	if ev.Transfers != nil {
+		ws.transfers = mergeTransferList(ws.transfers, *ev.Transfers, ws.terminalXferSt)
+		bumpRev(ws.transfersRev)
+	} else if ev.Transfer != nil {
+		ws.UpsertTransfer(*ev.Transfer)
+	}
+	if ev.TransferID != "" && strings.TrimSpace(topic) == topicTransferCanceled {
+		ws.MarkTransferCancelled(ev.TransferID)
+	}
+	if ev.Metrics != nil && strings.TrimSpace(ev.ConnectionID) != "" {
+		ws.ApplyMetrics(ev.ConnectionID, ev.Metrics)
+	}
+	if ev.MetricsPaused != nil {
+		ws.SetMetricsPaused(*ev.MetricsPaused)
+	}
+	if ev.SFTPRefresh {
+		sftpRefreshConnID = firstNonEmpty(ev.ConnectionID, ws.activeConnID)
+	}
+	return ev.Refresh, sftpRefreshConnID
+}
+
+// OpenNewHostForm 请求打开「新建主机」模态表单，group 作为默认分组预填提示。
+func (ws *sshWorkspace) OpenNewHostForm(group string) {
+	ws.hostForm = hostFormRequest{Open: true, GroupHint: strings.TrimSpace(group)}
+	bumpRev(ws.modalRev)
+}
+
+// OpenEditHostForm 请求打开「编辑主机」模态表单（输入为脱敏 SSHHostView，绝不含明文密码/私钥）。
+func (ws *sshWorkspace) OpenEditHostForm(host pluginapi.SSHHostView) {
+	ws.hostForm = hostFormRequest{Open: true, EditingID: host.ID, Initial: host}
+	bumpRev(ws.modalRev)
+}
+
+// CloseHostForm 关闭主机新建/编辑模态表单并清空草稿请求。
+func (ws *sshWorkspace) CloseHostForm() {
+	if !ws.hostForm.Open && ws.hostForm.EditingID == "" {
+		return
+	}
+	ws.hostForm = hostFormRequest{}
+	bumpRev(ws.modalRev)
+}
+
+func (ws *sshWorkspace) HostForm() hostFormRequest {
+	_ = ws.modalRev.Get()
+	return ws.hostForm
+}
+
+func (ws *sshWorkspace) SetPendingTofu(req *pluginapi.SSHTrustHostKeyRequest) {
+	if req == nil {
+		if ws.pendingTofu != nil {
+			ws.pendingTofu = nil
+			bumpRev(ws.modalRev)
+		}
+		return
+	}
+	cp := *req
+	ws.pendingTofu = &cp
+	bumpRev(ws.modalRev)
+}
+
+func (ws *sshWorkspace) PendingTofu() *pluginapi.SSHTrustHostKeyRequest {
+	_ = ws.modalRev.Get()
+	return ws.pendingTofu
+}
+
+// RequestImportModal 请求主舞台打开「批量导入主机」弹窗。
+func (ws *sshWorkspace) RequestImportModal() {
+	ws.importReqPending = true
+	bumpRev(ws.importReqRev)
+	bumpRev(ws.modalRev)
+}
+
+func (ws *sshWorkspace) ConsumeImportModalRequest() bool {
+	if !ws.importReqPending {
+		return false
+	}
+	ws.importReqPending = false
+	return true
+}
+
+// RequestBatchModal 请求主舞台打开「多机批量命令」二次确认弹窗。
+func (ws *sshWorkspace) RequestBatchModal() {
+	ws.batchReqPending = true
+	bumpRev(ws.batchReqRev)
+	bumpRev(ws.modalRev)
+}
+
+func (ws *sshWorkspace) ConsumeBatchModalRequest() bool {
+	if !ws.batchReqPending {
+		return false
+	}
+	ws.batchReqPending = false
+	return true
+}
+
+// RequestExportTemplate 请求主舞台触发受控 Excel 主机导入模板导出。
+func (ws *sshWorkspace) RequestExportTemplate() {
+	ws.exportTplReqPending = true
+	bumpRev(ws.exportTplReqRev)
+}
+
+func (ws *sshWorkspace) ConsumeExportTemplateRequest() bool {
+	if !ws.exportTplReqPending {
+		return false
+	}
+	ws.exportTplReqPending = false
+	return true
+}
+
+// RequestConnectHost 请求主舞台连接指定主机（forceNew=false 时优先聚焦已连会话）。
+func (ws *sshWorkspace) RequestConnectHost(hostID string, forceNew bool) {
+	hid := strings.TrimSpace(hostID)
+	if hid == "" {
+		return
+	}
+	ws.SetSelectedHostID(hid)
+	if !forceNew {
+		if _, focused := ws.SelectHostOrFocusConnection(hid); focused {
+			return
+		}
+	}
+	ws.connectReq = &connectHostRequest{HostID: hid, ForceNew: forceNew}
+	bumpRev(ws.connectReqRev)
+}
+
+func (ws *sshWorkspace) ConsumeConnectRequest() (hostID string, forceNew bool, ok bool) {
+	if ws.connectReq == nil {
+		return "", false, false
+	}
+	req := *ws.connectReq
+	ws.connectReq = nil
+	return req.HostID, req.ForceNew, true
+}
+
+// RequestRefresh 通知同工作区内已挂载视图重新拉取权威 terminal_session.state 快照。
+func (ws *sshWorkspace) RequestRefresh() {
+	bumpRev(ws.refreshReqRev)
+}
+
+func (ws *sshWorkspace) ReportError(msg string) {
+	if trimmed := strings.TrimSpace(msg); ws.errorSig.Peek() != trimmed {
+		ws.errorSig.Set(trimmed)
+	}
+}

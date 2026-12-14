@@ -395,3 +395,117 @@ func TestPreviewTweakBarDebounceAllControlsResetAndSend(t *testing.T) {
 	}
 	assertCleanReactive(t, tt)
 }
+
+func TestPreviewStage35AvailabilityAutoActivateReadOnlyAndPopoutFlush(t *testing.T) {
+	mZH := locales.In("zh-Hans")
+	snapID := "snap-s35"
+	schema := &pluginapi.PreviewTweakSchema{
+		Groups: []pluginapi.PreviewTweakGroup{{
+			ID: "g1", Title: "参数",
+			Controls: []pluginapi.PreviewTweakControl{
+				{Key: "grid", Label: "显示网格", Type: "toggle", Value: false},
+			},
+		}},
+	}
+	art := pluginapi.PreviewArtifactView{
+		SnapshotID: snapID, SessionID: "sess-s35", Title: "Stage 3.5 Panel",
+		Published: true, InPanel: true, Tweak: schema,
+	}
+
+	// 1. WebViewAvailable()==false 时即使 BuildViewport 非空也应降级展示不可用提示。
+	rpc1 := newMockPreviewRPC(pluginapi.WebSurfaceStateResponse{
+		Mode: "preview", MountSeq: 1, ActiveID: snapID, Artifacts: []pluginapi.PreviewArtifactView{art},
+	})
+	tt1, _ := newThemedTester(520, 480, false, func() {
+		BuildPanel(pluginsurface.View{
+			PluginID: "plume.preview", SlotID: "preview-panel", SurfaceID: "p-unavail",
+			SessionID: "sess-s35", MountSeq: 1, Call: rpc1.call,
+		}, Deps{
+			BuildViewport:    func(resID string) { ui.Text("SHOULD_NOT_MOUNT_" + resID) },
+			WebViewAvailable: func() bool { return false },
+		})
+	})
+	tt1.Frame()
+	tt1.Frame()
+	if tt1.HasText("SHOULD_NOT_MOUNT_"+snapID) || !tt1.HasText(mZH.PreviewWebUnavailable()) {
+		t.Fatalf("WebView 不可用时应渲染不可用占位，texts=%v", tt1.Texts())
+	}
+
+	// 2. 面板可见且无活句柄时自动触发 move_to_panel；只读会话下禁用发送按钮；卸载前 flush 80ms 待发修改；Popout 重挂恢复脏态。
+	rpc2 := newMockPreviewRPC(pluginapi.WebSurfaceStateResponse{
+		Mode: "preview", MountSeq: 2, ActiveID: snapID, Artifacts: []pluginapi.PreviewArtifactView{art},
+		TweakOpen: true, ReadOnly: true,
+	})
+	mountedSig := ui.NewSignal(true)
+	live := false
+	tt2, _ := newThemedTester(520, 620, false, func() {
+		ui.Show(mountedSig.Get, func() {
+			BuildPanel(pluginsurface.View{
+				PluginID: "plume.preview", SlotID: "preview-panel", SurfaceID: "p-popout",
+				SessionID: "sess-s35", MountSeq: 2, Call: rpc2.call,
+			}, Deps{
+				BuildViewport:    func(resID string) { ui.Text("LIVE_" + resID) },
+				WebViewAvailable: func() bool { return true },
+				HasLiveHandle:    func(string) bool { return live },
+			})
+		})
+	})
+	tt2.Frame()
+	tt2.Frame()
+	acts := rpc2.actionRequests()
+	hasAutoMove := false
+	for _, a := range acts {
+		if a.ActionID == actionMoveToPanel && a.ResourceID == snapID && a.GestureToken == "" {
+			hasAutoMove = true
+		}
+	}
+	if !hasAutoMove {
+		t.Fatalf("无活句柄可见面板应自动触发 move_to_panel，实际动作=%+v", acts)
+	}
+
+	// 改动开关后在 80ms 内点击只读发送应被禁用，且卸载前自动 flush 未发出防抖参数。
+	if err := tt2.Click("显示网格"); err != nil {
+		t.Fatalf("点击显示网格失败：%v", err)
+	}
+	tt2.Frame()
+	_ = tt2.Click(mZH.PreviewWebTweakSend())
+	tt2.Frame()
+	for _, tw := range rpc2.tweaksRequests() {
+		if tw.Send {
+			t.Fatalf("只读会话下禁止发出 Send=true 调参请求：%+v", tw)
+		}
+	}
+	mountedSig.Set(false)
+	tt2.Frame()
+	twReqs := rpc2.tweaksRequests()
+	if len(twReqs) == 0 || twReqs[len(twReqs)-1].Values["grid"] != true || twReqs[len(twReqs)-1].Send {
+		t.Fatalf("Popout 卸载前应立即 flush 80ms 内待发参数：%+v", twReqs)
+	}
+
+	// 新 Popout 挂载从 state 恢复 TweakDirty=true，非只读态下发送按钮立即可点。
+	rpc3 := newMockPreviewRPC(pluginapi.WebSurfaceStateResponse{
+		Mode: "preview", MountSeq: 3, ActiveID: snapID, Artifacts: []pluginapi.PreviewArtifactView{art},
+		TweakOpen: true, TweakDirty: true, ReadOnly: false,
+	})
+	tt3, _ := newThemedTester(520, 620, false, func() {
+		BuildPanel(pluginsurface.View{
+			PluginID: "plume.preview", SlotID: "preview-panel", SurfaceID: "p-popout-2",
+			SessionID: "sess-s35", MountSeq: 3, Popout: true, Call: rpc3.call,
+		}, Deps{
+			BuildViewport:    func(resID string) { ui.Text("LIVE_" + resID) },
+			WebViewAvailable: func() bool { return true },
+			HasLiveHandle:    func(string) bool { return true },
+		})
+	})
+	tt3.Frame()
+	tt3.Frame()
+	if err := tt3.Click(mZH.PreviewWebTweakSend()); err != nil {
+		t.Fatalf("Popout 重挂恢复 TweakDirty 后点击发送修改失败：%v", err)
+	}
+	tt3.Frame()
+	tw3 := rpc3.tweaksRequests()
+	if len(tw3) == 0 || !tw3[len(tw3)-1].Send {
+		t.Fatalf("Popout 重挂恢复脏态后应允许发送修改：%+v", tw3)
+	}
+	assertCleanReactive(t, tt3)
+}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace/gitutil"
 	wt "plume/internal/core/workspace/gitutil/worktree"
 	"plume/internal/plugin/host/capgate"
@@ -897,5 +898,191 @@ func TestScheduledTaskCheckDueTOCTOUAndEditPreservesProjectID(t *testing.T) {
 	defer countsMu.Unlock()
 	if launchCounts[idGate] != 1 || launchCounts[idFastFail] != 1 || launchCounts[idFastDone] != 1 || launchCounts[idDisabled] != 0 {
 		t.Fatalf("TOCTOU violation: expected gate=1 fastFail=1 fastDone=1 disabled=0, got %v", launchCounts)
+	}
+}
+
+func TestWorktreeMustFixStatusHooksStartupCleanDirtyPayloadAndScheduledEnvSessionStatus(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestGitRepo(t)
+	dataDir := t.TempDir()
+	coord := wt.NewCoordinator(dataDir)
+
+	ops := NewCoordinatorWorktreeOps(coord, CoordinatorWorktreeHooks{
+		IsSessionRunning:  func(_ context.Context, sid string) bool { return sid == "s-active" },
+		IsSessionArchived: func(_ context.Context, sid string) bool { return sid == "s-active" },
+		ProjectNames:      func(_ context.Context) map[string]string { return map[string]string{"proj-custom": "Plume Core"} },
+		ActiveSessionIDs:  func(_ context.Context) map[string]bool { return map[string]bool{"s-active": true} },
+	})
+	router := capimpl.New(capimpl.Config{})
+	RegisterAll(router, Deps{WorktreeOps: ops})
+	caller := testWorktreeCollabCaller("plume.worktree")
+
+	sel := true
+	wsAct, err := coord.PrepareTurnWorkspace(ctx, wt.TurnWorkspaceRequest{
+		SessionID: "s-active", ProjectID: "proj-custom", ProjectRoot: repo,
+		FallbackCWD: repo, IsNewSession: true, WorktreeSelected: &sel,
+	})
+	if err != nil || !wsAct.Created {
+		t.Fatalf("PrepareTurnWorkspace s-active: %+v err=%v", wsAct, err)
+	}
+	wsOrphan, err := coord.PrepareTurnWorkspace(ctx, wt.TurnWorkspaceRequest{
+		SessionID: "s-orphan", ProjectID: "proj-custom", ProjectRoot: repo,
+		FallbackCWD: repo, IsNewSession: true, WorktreeSelected: &sel,
+	})
+	if err != nil || !wsOrphan.Created {
+		t.Fatalf("PrepareTurnWorkspace s-orphan: %+v err=%v", wsOrphan, err)
+	}
+
+	// 1. Status 回填 Running/Archived，List 回填自定义 ProjectName。
+	raw, err := invokeSess(t, router, caller, pluginapi.CapWorktree, pluginapi.WorktreeActionStatus, "s-active", pluginapi.WorktreeStatusRequest{})
+	if err != nil {
+		t.Fatalf("status s-active: %v", err)
+	}
+	var stResp pluginapi.WorktreeStatusResponse
+	if err := json.Unmarshal(raw, &stResp); err != nil || !stResp.Running || !stResp.Archived {
+		t.Fatalf("expected Running=true Archived=true, got %+v err=%v", stResp, err)
+	}
+	raw, err = invokeSess(t, router, caller, pluginapi.CapWorktree, pluginapi.WorktreeActionList, "", pluginapi.WorktreeListRequest{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	var listResp pluginapi.WorktreeListResponse
+	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Items) < 2 {
+		t.Fatalf("unexpected list resp: %+v err=%v", listResp, err)
+	}
+	foundName := false
+	for _, it := range listResp.Items {
+		if it.SessionID == "s-active" && it.ProjectName == "Plume Core" {
+			foundName = true
+		}
+	}
+	if !foundName {
+		t.Fatalf("expected ProjectName=Plume Core in list items, got %+v", listResp.Items)
+	}
+
+	// 2. 脏工作树 Sync 返回结构化 UncommittedCount=2；Merge 返回带精确文件数的错误。
+	if err := os.WriteFile(filepath.Join(wsOrphan.CWD, "d1.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsOrphan.CWD, "d2.txt"), []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = invokeSess(t, router, caller, pluginapi.CapWorktree, pluginapi.WorktreeActionSync, "s-orphan", pluginapi.WorktreeSyncRequest{})
+	if err != nil {
+		t.Fatalf("dirty sync should return structured response, got err=%v", err)
+	}
+	var syncResp pluginapi.WorktreeSyncResponse
+	if err := json.Unmarshal(raw, &syncResp); err != nil || syncResp.UncommittedCount != 2 {
+		t.Fatalf("expected structured UncommittedCount=2, got %+v err=%v", syncResp, err)
+	}
+	if _, err := invokeSess(t, router, caller, pluginapi.CapWorktree, pluginapi.WorktreeActionMerge, "s-orphan", pluginapi.WorktreeMergeRequest{}); err == nil || !strings.Contains(err.Error(), "(2 uncommitted files)") {
+		t.Fatalf("dirty merge error should include exact uncommitted count, got %v", err)
+	}
+
+	// 3. 启动维护：传入真实 session.Store（仅含 s-kept），验证清理干净孤儿 s-dead-clean 且保留现存会话。
+	sessStore, err := session.Open(ctx, filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatalf("session.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = sessStore.Close() })
+	keptSess, err := sessStore.Create(ctx)
+	if err != nil {
+		t.Fatalf("Create kept session: %v", err)
+	}
+	wsKept, err := coord.PrepareTurnWorkspace(ctx, wt.TurnWorkspaceRequest{
+		SessionID: keptSess.ID, ProjectID: "proj-custom", ProjectRoot: repo,
+		FallbackCWD: repo, IsNewSession: true, WorktreeSelected: &sel,
+	})
+	if err != nil || !wsKept.Created {
+		t.Fatalf("PrepareTurnWorkspace kept: %+v err=%v", wsKept, err)
+	}
+	wsCleanOrphan, err := coord.PrepareTurnWorkspace(ctx, wt.TurnWorkspaceRequest{
+		SessionID: "s-dead-clean", ProjectID: "proj-custom", ProjectRoot: repo,
+		FallbackCWD: repo, IsNewSession: true, WorktreeSelected: &sel,
+	})
+	if err != nil || !wsCleanOrphan.Created {
+		t.Fatalf("PrepareTurnWorkspace s-dead-clean: %+v err=%v", wsCleanOrphan, err)
+	}
+	if _, err := StartupMaintainWorktrees(ctx, coord, sessStore); err != nil {
+		t.Fatalf("StartupMaintainWorktrees: %v", err)
+	}
+	if _, ok := LookupWorktreeRecord(coord, "s-dead-clean"); ok {
+		t.Fatal("StartupMaintainWorktrees should prune clean orphan session s-dead-clean")
+	}
+	if _, ok := LookupWorktreeRecord(coord, keptSess.ID); !ok {
+		t.Fatalf("StartupMaintainWorktrees must keep existing session %s", keptSess.ID)
+	}
+
+	// 4. 定时任务：新建空环境任务捕获当前会话环境，且 List 透传宿主精确 SessionStatuses。
+	captureCalls := 0
+	now := time.Date(2026, 6, 10, 9, 0, 0, 0, time.Local)
+	host := &stubScheduledHost{busy: map[string]bool{}}
+	sched, err := NewScheduledTaskScheduler(t.TempDir(), host, ScheduledSchedulerOptions{
+		Clock: func() time.Time { return now },
+		CaptureNewTaskEnv: func() (string, string, string) {
+			captureCalls++
+			return "proj-live", "/workspace/live-repo", "claude-code"
+		},
+		InspectTaskSessions: func(_ context.Context, ids []string) map[string]pluginapi.ScheduledTaskSessionStatus {
+			out := make(map[string]pluginapi.ScheduledTaskSessionStatus, len(ids))
+			for _, id := range ids {
+				out[id] = pluginapi.ScheduledTaskSessionStatus{Exists: true, Running: true, WaitingApproval: true}
+			}
+			return out
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedRouter := capimpl.New(capimpl.Config{})
+	RegisterAll(schedRouter, Deps{ScheduledOps: sched})
+	schedCaller := testWorktreeCollabCaller(ScheduledPluginID)
+
+	created, err := sched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		Task: pluginapi.ScheduledTask{
+			Name: "新任务", Prompt: "check", Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00",
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveTask create: %v", err)
+	}
+	if created.Task.ProjectID != "proj-live" || created.Task.CWD != "/workspace/live-repo" || created.Task.AgentID != "claude-code" || captureCalls != 1 {
+		t.Fatalf("new empty-env task should capture active session env once, got task=%+v calls=%d", created.Task, captureCalls)
+	}
+	// 编辑已有任务或显式指定 CWD 时不再调用 CaptureNewTaskEnv。
+	if _, err := sched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		Task: pluginapi.ScheduledTask{
+			ID: created.Task.ID, Name: "改名", Prompt: "check", Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00",
+		},
+	}); err != nil {
+		t.Fatalf("SaveTask edit: %v", err)
+	}
+	if _, err := sched.SaveTask(pluginapi.ScheduledTaskSaveRequest{
+		Task: pluginapi.ScheduledTask{
+			Name: "显式目录", Prompt: "check", CWD: "/custom/dir", Kind: pluginapi.ScheduledTaskKindDaily, DailyTime: "09:00",
+		},
+	}); err != nil {
+		t.Fatalf("SaveTask explicit CWD: %v", err)
+	}
+	if captureCalls != 1 {
+		t.Fatalf("CaptureNewTaskEnv should only run for new tasks with empty env, calls=%d", captureCalls)
+	}
+
+	if _, err := sched.RecordRunStarted(created.Task.ID, "sess-beyond-200", "claude-code"); err != nil {
+		t.Fatalf("RecordRunStarted: %v", err)
+	}
+	raw, err = invokeSess(t, schedRouter, schedCaller, pluginapi.CapWakeupsSchedule, pluginapi.WakeupActionList, "", pluginapi.ScheduledTaskListRequest{
+		Scope: pluginapi.WakeupScopeTasks,
+	})
+	if err != nil {
+		t.Fatalf("wakeups.schedule list: %v", err)
+	}
+	var schedList pluginapi.ScheduledTaskListResponse
+	if err := json.Unmarshal(raw, &schedList); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	st := schedList.SessionStatuses["sess-beyond-200"]
+	if !st.Exists || !st.Running || !st.WaitingApproval {
+		t.Fatalf("expected host-projected SessionStatuses for sess-beyond-200, got %+v", schedList.SessionStatuses)
 	}
 }

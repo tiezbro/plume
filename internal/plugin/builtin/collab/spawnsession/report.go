@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -20,7 +21,10 @@ func (s *spawnService) handleTurnFinished(ctx context.Context, host *pluginsdk.H
 
 	s.mu.Lock()
 	delete(s.turnProposals, sid)
+	delete(s.activeTurnID, sid)
 	delete(s.turnCauses, sid)
+	readOrigin := s.peerReadOrigin[sid]
+	delete(s.peerReadOrigin, sid)
 	wantArchive := s.pendingArchive[sid]
 	delete(s.pendingArchive, sid)
 	link, hasLink := s.links[sid]
@@ -40,17 +44,20 @@ func (s *spawnService) handleTurnFinished(ctx context.Context, host *pluginsdk.H
 		wantArchive = true
 	}
 
+	var reportErr error
 	reportSent := false
 	if hasLink && link.ReportBack && ev.Outcome != pluginapi.OutcomeCancelled {
 		destID := firstNonEmpty(link.CallIn, link.OriginSessionID)
 		if destID != "" && destID != sid && host != nil {
 			summary := s.extractTurnReportSummary(ctx, host, sid, ev)
-			msg := s.formatReportMessage(host, link, ev.Outcome, summary)
-			if _, sendErr := scopedRun(host, sid).PeerSessions().Send(ctx, pluginapi.PeerSendRequest{
-				To:      destID,
-				Message: msg,
-			}); sendErr == nil {
-				reportSent = true
+			if !readOrigin {
+				readOrigin = extractPeerReadOriginFromPayload(ev.Payload)
+			}
+			sent, err := s.dispatchReportBack(ctx, host, sid, ev.Outcome, summary, readOrigin)
+			if err != nil {
+				reportErr = err
+			} else {
+				reportSent = sent
 			}
 		}
 	}
@@ -75,6 +82,7 @@ func (s *spawnService) handleTurnFinished(ctx context.Context, host *pluginsdk.H
 		s.mu.Lock()
 		cur := s.links[sid]
 		cur.Status = nextStatus
+		cur.WaitingApproval = false
 		if reportSent {
 			cur.LastReportAt = s.now().UnixMilli()
 		}
@@ -89,8 +97,57 @@ func (s *spawnService) handleTurnFinished(ctx context.Context, host *pluginsdk.H
 		if !archived {
 			s.refreshSessionSurfaces(ctx, host, sid)
 		}
+		s.refreshLinkMountedCards(ctx, host, sid)
 	}
-	return nil
+	return reportErr
+}
+
+func (s *spawnService) dispatchReportBack(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	sid string,
+	outcome pluginapi.HookOutcome,
+	summary string,
+	peerReadOrigin bool,
+) (bool, error) {
+	rawReq, err := json.Marshal(map[string]any{
+		"sessionId":      sid,
+		"outcome":        string(outcome),
+		"summary":        summary,
+		"peerReadOrigin": peerReadOrigin,
+	})
+	if err != nil {
+		return false, err
+	}
+	res, err := host.Capability(ctx, pluginapi.CapSessionsSubsession, "report_back", "", sid, rawReq)
+	if err != nil {
+		var perr *pluginapi.Error
+		if errors.As(err, &perr) && perr.Code == pluginapi.CodeUnsupported {
+			return false, err
+		}
+		return false, err
+	}
+	var out struct {
+		OK       bool `json:"ok"`
+		Reported bool `json:"reported"`
+	}
+	if len(bytes.TrimSpace(res.Data)) > 0 {
+		if uErr := json.Unmarshal(res.Data, &out); uErr == nil {
+			return out.Reported, nil
+		}
+	}
+	return true, nil
+}
+
+func extractPeerReadOriginFromPayload(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var p struct {
+		PeerReadOrigin bool `json:"peerReadOrigin,omitempty"`
+	}
+	return json.Unmarshal(trimmed, &p) == nil && p.PeerReadOrigin
 }
 
 func (s *spawnService) recoverSpawnLink(ctx context.Context, host *pluginsdk.Host, sid string) (SpawnLink, bool) {

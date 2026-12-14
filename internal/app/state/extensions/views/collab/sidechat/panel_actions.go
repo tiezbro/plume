@@ -59,7 +59,7 @@ func (c *panelController) requestCloseBoundTab() {
 	}
 	c.invokePanelAction(actID, payload, func(res panelActionResult) {
 		if res.NeedsConfirm {
-			c.pendingCloseSig.Set(pendingCloseDialog{
+			c.setPendingClose(pendingCloseDialog{
 				Open:      true,
 				TabID:     firstNonEmpty(res.TabID, c.boundTabID),
 				SessionID: firstNonEmpty(res.SessionID, childID),
@@ -74,7 +74,7 @@ func (c *panelController) requestCloseBoundTab() {
 
 func (c *panelController) cancelCloseConfirm() {
 	dlg := c.pendingCloseSig.Peek()
-	c.pendingCloseSig.Set(pendingCloseDialog{})
+	c.setPendingClose(pendingCloseDialog{})
 	if !dlg.Open {
 		return
 	}
@@ -93,7 +93,7 @@ func (c *panelController) confirmClosePending(dlg pendingCloseDialog, dontAsk bo
 	if !dlg.Open {
 		return
 	}
-	c.pendingCloseSig.Set(pendingCloseDialog{})
+	c.setPendingClose(pendingCloseDialog{})
 	actID := defaultActionTabCloseConfirm
 	if dontAsk {
 		actID = defaultActionTabCloseDontAsk
@@ -143,7 +143,8 @@ func (c *panelController) invokePanelAction(actionID string, payload map[string]
 		}
 	}
 	if c.view.Gesture != nil {
-		if tok, err := c.view.Gesture(actID, firstNonEmpty(c.view.SurfaceID, c.view.SlotID)); err == nil && tok != "" {
+		gAct, gTarget := c.gestureForPanelAction(actID)
+		if tok, err := c.view.Gesture(gAct, gTarget); err == nil && tok != "" {
 			payload["gestureToken"] = tok
 		}
 	}
@@ -169,18 +170,33 @@ func (c *panelController) invokePanelAction(actionID string, payload map[string]
 	})
 }
 
-func decodePanelPayload(raw json.RawMessage) (pluginapi.ChildSessionViewState, panelEnvelopeMeta, panelInjectedDraft, bool) {
+func (c *panelController) gestureForPanelAction(actID string) (string, string) {
+	st := c.stateSig.Peek()
+	addAct := firstNonEmpty(st.AddTabActionID, defaultActionTabNew)
+	closeAct := firstNonEmpty(st.CloseTabActionID, defaultActionTabClose)
+	switch actID {
+	case defaultActionTabNew, addAct:
+		return "openPanel", "side-chat"
+	case defaultActionTabClose, defaultActionTabCloseConfirm, defaultActionTabCloseDontAsk, closeAct:
+		return "closePanel", "side-chat"
+	default:
+		return actID, firstNonEmpty(c.view.SurfaceID, c.view.SlotID)
+	}
+}
+
+func decodePanelPayload(raw json.RawMessage) (pluginapi.ChildSessionViewState, panelEnvelopeMeta, panelInjectedDraft, []panelPendingQuote, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return pluginapi.ChildSessionViewState{}, panelEnvelopeMeta{}, panelInjectedDraft{}, false
+		return pluginapi.ChildSessionViewState{}, panelEnvelopeMeta{}, panelInjectedDraft{}, nil, false
 	}
 	var st pluginapi.ChildSessionViewState
 	var inj panelInjectedDraft
 	var meta struct {
-		SurfaceID  string `json:"surfaceId,omitempty"`
-		PanelTabID int    `json:"panelTabId,omitempty"`
+		SurfaceID     string              `json:"surfaceId,omitempty"`
+		PanelTabID    int                 `json:"panelTabId,omitempty"`
+		PendingQuotes []panelPendingQuote `json:"pendingQuotes,omitempty"`
 	}
-	// 注入草稿与实例路由信封字段均为可选附加项，非草稿或扁平快照解析失败属正常情况。
+	// 注入草稿、待消费结构化引用与实例路由信封字段均为可选附加项，缺省时按零值处理。
 	_ = json.Unmarshal(trimmed, &inj)
 	_ = json.Unmarshal(trimmed, &meta)
 	envMeta := panelEnvelopeMeta{
@@ -191,7 +207,7 @@ func decodePanelPayload(raw json.RawMessage) (pluginapi.ChildSessionViewState, p
 	decoded := false
 	var env map[string]json.RawMessage
 	if json.Unmarshal(trimmed, &env) != nil || len(env) == 0 {
-		return pluginapi.ChildSessionViewState{}, envMeta, inj, false
+		return pluginapi.ChildSessionViewState{}, envMeta, inj, meta.PendingQuotes, false
 	}
 	for _, key := range [2]string{"childSession", "state"} {
 		if sub := bytes.TrimSpace(env[key]); len(sub) > 0 && sub[0] == '{' && json.Unmarshal(sub, &st) == nil {
@@ -203,9 +219,9 @@ func decodePanelPayload(raw json.RawMessage) (pluginapi.ChildSessionViewState, p
 		decoded = true
 	}
 	if !decoded {
-		return pluginapi.ChildSessionViewState{}, envMeta, inj, false
+		return pluginapi.ChildSessionViewState{}, envMeta, inj, meta.PendingQuotes, false
 	}
-	return st, envMeta, inj, true
+	return st, envMeta, inj, meta.PendingQuotes, true
 }
 
 // matchesPanelInstance 校验事件/快照信封是否归属当前顶层面板实例，防止多实例侧聊面板相互串台。

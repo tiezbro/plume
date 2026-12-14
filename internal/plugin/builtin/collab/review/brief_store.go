@@ -42,6 +42,7 @@ type ApprovedPlanSummary struct {
 // BriefDetails 是 review_brief 序列化到 ToolResult.Details 的结构化业务摘要，
 // 供宿主原生视图 review-brief-card 直接消费渲染。
 type BriefDetails struct {
+	CallID            string   `json:"callId,omitempty"`
 	Path              string   `json:"path"`
 	RelPath           string   `json:"relPath"`
 	SessionID         string   `json:"sessionId,omitempty"`

@@ -31,12 +31,17 @@ func mergePluginStartPaneItems(
 	for i, sec := range sections {
 		idxByID[sec.ID] = i
 	}
+	subSeen := collectExistingSubagentIDs(sections, idxByID)
+	sideSeen, hasHostSideItems := collectExistingSideChatIDs(sections, idxByID)
 
 	for _, raw := range entries {
 		entry := raw
 		secID := sectionIDForStartPaneKind(entry.Kind)
 		idx, ok := idxByID[secID]
 		if !ok {
+			continue
+		}
+		if isDuplicateMergedStartPaneEntry(entry, secID, sid, subSeen, sideSeen, hasHostSideItems) {
 			continue
 		}
 		item := buildPluginStartPaneSectionItem(a, entry, secID, sid, cwd, scratchRoot, cb)
@@ -49,6 +54,145 @@ func mergePluginStartPaneItems(
 		}
 	}
 	return sections
+}
+
+func collectExistingSubagentIDs(sections []SectionSnapshot, idxByID map[SectionID]int) map[string]struct{} {
+	seen := map[string]struct{}{}
+	idx, ok := idxByID[SectionSubagents]
+	if !ok {
+		return seen
+	}
+	for _, it := range sections[idx].Items {
+		if id, cut := strings.CutPrefix(it.Key, "sub-sess-"); cut && id != "" {
+			seen[normalizeDedupToken(id)] = struct{}{}
+			continue
+		}
+		if id, cut := strings.CutPrefix(it.Key, "sub-"); cut && id != "" {
+			seen[normalizeDedupToken(id)] = struct{}{}
+		}
+	}
+	return seen
+}
+
+func collectExistingSideChatIDs(sections []SectionSnapshot, idxByID map[SectionID]int) (map[string]struct{}, bool) {
+	seen := map[string]struct{}{}
+	idx, ok := idxByID[SectionSideQuestions]
+	if !ok {
+		return seen, false
+	}
+	for _, it := range sections[idx].Items {
+		if id, cut := strings.CutPrefix(it.Key, "side-"); cut && id != "" {
+			seen[normalizeDedupToken(id)] = struct{}{}
+		}
+	}
+	return seen, len(seen) > 0
+}
+
+func isDuplicateMergedStartPaneEntry(
+	entry pluginsurface.StartPaneEntry,
+	secID SectionID,
+	currentSID string,
+	subSeen, sideSeen map[string]struct{},
+	hasHostSideItems bool,
+) bool {
+	switch secID {
+	case SectionSubagents:
+		cands := subagentEntryDedupTokens(entry, currentSID)
+		for _, tok := range cands {
+			if _, dup := subSeen[tok]; dup {
+				return true
+			}
+		}
+		for _, tok := range cands {
+			subSeen[tok] = struct{}{}
+		}
+	case SectionSideQuestions:
+		// 宿主已从会话索引展开全部 side-chat 子会话时，跳过内置插件的汇总占位卡防止重复。
+		if hasHostSideItems && entry.Owner == "plume.side-chat" && strings.TrimSpace(entry.ID) == "side-chat-start" {
+			return true
+		}
+		cands := sideChatEntryDedupTokens(entry, currentSID)
+		for _, tok := range cands {
+			if _, dup := sideSeen[tok]; dup {
+				return true
+			}
+		}
+		for _, tok := range cands {
+			sideSeen[tok] = struct{}{}
+		}
+	}
+	return false
+}
+
+func subagentEntryDedupTokens(entry pluginsurface.StartPaneEntry, currentSID string) []string {
+	var out []string
+	add := func(raw string) {
+		if tok := normalizeDedupToken(raw); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	if id := strings.TrimSpace(entry.ID); id != "" {
+		add(id)
+		for _, pfx := range []string{"sub_", "sub-", "sub-sess-", "sub_sess_"} {
+			if stripped, ok := strings.CutPrefix(id, pfx); ok {
+				add(stripped)
+			}
+		}
+	}
+	if act := strings.TrimSpace(entry.ActionID); act != "" {
+		if stripped, ok := strings.CutPrefix(act, "select_"); ok {
+			add(stripped)
+		}
+	}
+	if tsid := strings.TrimSpace(entry.TargetSessionID); tsid != "" && tsid != strings.TrimSpace(currentSID) {
+		add(tsid)
+	}
+	return out
+}
+
+func sideChatEntryDedupTokens(entry pluginsurface.StartPaneEntry, currentSID string) []string {
+	var out []string
+	add := func(raw string) {
+		if tok := normalizeDedupToken(raw); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	if tsid := strings.TrimSpace(entry.TargetSessionID); tsid != "" && tsid != strings.TrimSpace(currentSID) {
+		add(tsid)
+	}
+	if id := strings.TrimSpace(entry.ID); id != "" {
+		add(id)
+		for _, pfx := range []string{"side-", "side_"} {
+			if stripped, ok := strings.CutPrefix(id, pfx); ok {
+				add(stripped)
+			}
+		}
+	}
+	return out
+}
+
+func normalizeDedupToken(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	return strings.NewReplacer("-", "", "_", "").Replace(s)
+}
+
+func extractSubagentTaskID(entry pluginsurface.StartPaneEntry) string {
+	if act := strings.TrimSpace(entry.ActionID); act != "" {
+		if tid, ok := strings.CutPrefix(act, "select_"); ok && strings.TrimSpace(tid) != "" {
+			return strings.TrimSpace(tid)
+		}
+	}
+	if id := strings.TrimSpace(entry.ID); id != "" {
+		for _, pfx := range []string{"sub_", "sub-"} {
+			if tid, ok := strings.CutPrefix(id, pfx); ok && strings.TrimSpace(tid) != "" {
+				return strings.TrimSpace(tid)
+			}
+		}
+	}
+	return ""
 }
 
 func collectStartPaneEntries(a *state.App, sid string, cb CollectCallbacks) []pluginsurface.StartPaneEntry {
@@ -212,9 +356,23 @@ func routeStartPaneEntryClick(
 			}
 		}
 	}
-	if targetSID := strings.TrimSpace(entry.TargetSessionID); targetSID != "" && cb.OpenSession != nil {
+	kindLower := strings.ToLower(strings.TrimSpace(entry.Kind))
+	targetSID := strings.TrimSpace(entry.TargetSessionID)
+	curSID := strings.TrimSpace(currentSID)
+	if kindLower == "side_chat" && targetSID != "" && targetSID != curSID && cb.OpenSideChatSession != nil {
+		// 侧聊条目携带子会话 ID 时必须打开右侧侧聊面板并定位该 sideSessionId，绝不劫持主对话区。
+		cb.OpenSideChatSession(curSID, targetSID)
+		return
+	}
+	if (kindLower == "subagent" || kindLower == "task") && (targetSID == "" || targetSID == curSID) && cb.OpenSubagentTask != nil {
+		if tid := extractSubagentTaskID(entry); tid != "" {
+			cb.OpenSubagentTask(curSID, tid)
+			return
+		}
+	}
+	if targetSID != "" && cb.OpenSession != nil {
 		// 当条目仅将 SessionID 用于当前会话作用域隔离且声明了专属 ActionID 时，让渡给插件动作而非重复打开当前会话。
-		if actionID == "" || targetSID != strings.TrimSpace(currentSID) {
+		if actionID == "" || targetSID != curSID {
 			cb.OpenSession(targetSID)
 			return
 		}

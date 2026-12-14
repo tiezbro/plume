@@ -31,6 +31,7 @@ import (
 	pluginruntime "plume/internal/plugin/runtime"
 	"plume/internal/plugin/runtime/extproviders"
 	"plume/internal/ui/tokens/icons"
+	"plume/internal/ui/tokens/theme"
 )
 
 type builtinPluginPresentation struct {
@@ -261,29 +262,12 @@ func (a *app) mergedCmdKEntries(sessionID string, m locales.Messages) []stateplu
 
 func (a *app) chatComposerPluginSlots() chatcomposer.PluginSlotsHost {
 	return chatcomposer.PluginSlotsHost{
-		ComposerAboveSignature: func() string {
-			if a.extUI == nil {
-				return ""
-			}
-			return a.extUI.ComposerAboveSignature()
-		},
-		BuildComposerAbove: func(m locales.Messages, req stateplugins.ComposerAboveReq) {
-			if a.extUI != nil {
-				a.extUI.BuildComposerAbove(m, req)
-			}
-		},
-		BuildComposerItems: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.BuildComposerItems(sessionID)
-		},
-		HasComposerHint: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.HasComposerHint(sessionID)
-		},
-		BuildComposerHint: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.BuildComposerHint(sessionID)
-		},
-		HasMentionProviders: func() bool {
-			return a.cmdBridge != nil && a.cmdBridge.hasMentionProviders()
-		},
+		ComposerAboveSignature: func() string { return a.extUI.ComposerAboveSignature() },
+		BuildComposerAbove:     func(m locales.Messages, req stateplugins.ComposerAboveReq) { a.extUI.BuildComposerAbove(m, req) },
+		BuildComposerItems:     func(sessionID string) bool { return a.extUI.BuildComposerItems(sessionID) },
+		HasComposerHint:        func(sessionID string) bool { return a.extUI.HasComposerHint(sessionID) },
+		BuildComposerHint:      func(sessionID string) bool { return a.extUI.BuildComposerHint(sessionID) },
+		HasMentionProviders:    func() bool { return a.cmdBridge != nil && a.cmdBridge.hasMentionProviders() },
 		MentionRevision: func() uint64 {
 			if a.cmdBridge == nil {
 				return 0
@@ -296,9 +280,7 @@ func (a *app) chatComposerPluginSlots() chatcomposer.PluginSlotsHost {
 			}
 			return a.cmdBridge.MentionItems(req, m)
 		},
-		HasCommandProviders: func() bool {
-			return a.cmdBridge != nil && a.cmdBridge.hasCommandProviders()
-		},
+		HasCommandProviders: func() bool { return a.cmdBridge != nil && a.cmdBridge.hasCommandProviders() },
 		SlashCommands: func(m locales.Messages) []commands.Entry {
 			if a.cmdBridge == nil {
 				return nil
@@ -314,269 +296,174 @@ func (a *app) chatComposerPluginSlots() chatcomposer.PluginSlotsHost {
 		},
 		ExecuteDollarCommand: a.executePluginDollarCommand,
 		QueueActions: func(req stateplugins.QueueActionReq, m locales.Messages) []stateplugins.QueueActionItem {
-			if a.extUI == nil {
-				return nil
-			}
 			return a.extUI.QueueActions(req, m)
 		},
 	}
 }
 
 func (a *app) sidebarSessionMenuItems(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarMenuItem {
-	if a.extUI == nil {
-		return nil
-	}
 	return a.extUI.SessionMenuItems(req, m)
 }
 
-func (a *app) matchToolCard(req stateplugins.ToolCardReq) bool {
-	return a.extUI != nil && a.extUI.MatchToolCard(req)
-}
-
+func (a *app) matchToolCard(req stateplugins.ToolCardReq) bool { return a.extUI.MatchToolCard(req) }
 func (a *app) buildToolCard(m locales.Messages, req stateplugins.ToolCardReq) {
-	if a.extUI != nil {
-		a.extUI.BuildToolCard(m, req)
-	}
+	a.extUI.BuildToolCard(m, req)
 }
-
 func (a *app) matchDeliveryRow(req stateplugins.DeliveryRowReq) bool {
-	return a.extUI != nil && a.extUI.MatchDeliveryRow(req)
+	return a.extUI.MatchDeliveryRow(req)
 }
-
 func (a *app) buildDeliveryRow(m locales.Messages, req stateplugins.DeliveryRowReq) {
-	if a.extUI != nil {
-		a.extUI.BuildDeliveryRow(m, req)
-	}
+	a.extUI.BuildDeliveryRow(m, req)
 }
-
 func (a *app) matchRequestCard(req stateplugins.RequestCardReq) bool {
-	return a.extUI != nil && a.extUI.MatchRequestCard(req)
+	return a.extUI.MatchRequestCard(req)
 }
-
 func (a *app) buildRequestCard(req stateplugins.RequestCardReq) bool {
-	return a.extUI != nil && a.extUI.BuildRequestCard(req)
+	return a.extUI.BuildRequestCard(req)
 }
-
-func (a *app) cleanupRequestCard(id string) {
-	if a.extUI != nil {
-		a.extUI.CleanupRequestCard(id)
-	}
-}
-
-func (a *app) hasWelcomeLine() bool {
-	return a.extUI != nil && a.extUI.HasWelcomeLine()
-}
-
+func (a *app) cleanupRequestCard(id string) { a.extUI.CleanupRequestCard(id) }
+func (a *app) hasWelcomeLine() bool         { return a.extUI.HasWelcomeLine() }
 func (a *app) currentWelcomeLine(locale string) (string, bool) {
-	if a.extUI == nil {
-		return "", false
-	}
 	return a.extUI.CurrentWelcomeLine(locale)
 }
-
-func (a *app) refreshWelcomeLine(ctx context.Context, locale string) {
-	if a.extUI != nil {
-		a.extUI.RefreshWelcomeLine(ctx, locale)
-	}
-}
+func (a *app) refreshWelcomeLine(ctx context.Context, l string) { a.extUI.RefreshWelcomeLine(ctx, l) }
 
 func (a *app) chatTranscriptPluginSlots() chattranscript.PluginSlotsHost {
 	return chattranscript.PluginSlotsHost{
-		MatchToolCard:    a.matchToolCard,
-		BuildToolCard:    a.buildToolCard,
-		MatchDeliveryRow: a.matchDeliveryRow,
-		BuildDeliveryRow: a.buildDeliveryRow,
-		HasTurnFooter: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.HasTurnFooter(sessionID)
-		},
-		BuildTurnFooter: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.BuildTurnFooter(sessionID)
-		},
-		BuildReplyActions: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.BuildReplyActions(sessionID)
-		},
-		HasConversationCards: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.HasConversationCards(sessionID)
-		},
+		MatchToolCard:        a.matchToolCard,
+		BuildToolCard:        a.buildToolCard,
+		MatchDeliveryRow:     a.matchDeliveryRow,
+		BuildDeliveryRow:     a.buildDeliveryRow,
+		HasTurnFooter:        func(sessionID string) bool { return a.extUI.HasTurnFooter(sessionID) },
+		BuildTurnFooter:      func(sessionID string) bool { return a.extUI.BuildTurnFooter(sessionID) },
+		BuildReplyActions:    func(sessionID string) bool { return a.extUI.BuildReplyActions(sessionID) },
+		HasConversationCards: func(sessionID string) bool { return a.extUI.HasConversationCards(sessionID) },
 		BuildConversationCards: func(req stateplugins.ConversationCardReq) bool {
-			return a.extUI != nil && a.extUI.BuildConversationCards(req)
+			return a.extUI.BuildConversationCards(req)
 		},
 		TranscriptStatusGroups: func(string, bool, []stateplugins.TranscriptRoundRef) []stateplugins.TranscriptStatusGroup {
 			return nil
 		},
 		BuildTranscriptStatus: func(locales.Messages, stateplugins.TranscriptStatusReq) {},
 		SelectionActions: func(req stateplugins.SelectionActionReq, m locales.Messages) []stateplugins.SelectionActionItem {
-			if a.extUI == nil {
-				return nil
-			}
 			return a.extUI.SelectionActions(req, m)
 		},
 	}
 }
 
+func (a *app) pluginPanelSpecs(m locales.Messages) []stateplugins.PluginPanelSpec {
+	return a.extUI.PanelSpecs(m)
+}
+func (a *app) hasPluginPanelKind(kind string) bool         { return a.extUI.HasPanelKind(kind) }
+func (a *app) buildPluginPanelOverlays(m locales.Messages) { a.extUI.BuildPanelTabOverlay(m) }
+func (a *app) pluginRailPages(m locales.Messages) []stateplugins.RailPageSpec {
+	return a.extUI.RailPages(m)
+}
+func (a *app) pluginSettingsNavEntries(m locales.Messages) []stateplugins.SettingsNavEntry {
+	return a.extUI.SettingsNavEntries(m)
+}
+
+func (a *app) mergedNotificationItems(m locales.Messages) []stateplugins.NotificationItem {
+	items := a.scheduledNotificationItems(m)
+	if !a.isPluginEnabled("plume.ssh") {
+		return items
+	}
+	svc := a.sshHost.Load()
+	if svc == nil || svc.Gate() == nil {
+		return items
+	}
+	pending := svc.Gate().Pending()
+	if len(pending) == 0 {
+		return items
+	}
+	const sshPageID = "ext:plume.ssh:ssh"
+	onSSHPage := a.MainWindow().ActivePluginRailPage == sshPageID
+	for _, req := range pending {
+		r := req
+		cmd := strings.TrimSpace(r.ProposedCommand)
+		if runes := []rune(cmd); len(runes) > 48 {
+			cmd = string(runes[:47]) + "…"
+		}
+		items = append(items, stateplugins.NotificationItem{
+			ID: "ssh-apr-" + r.ApprovalID, SessionID: r.SessionID, Title: cmp.Or(strings.TrimSpace(r.HostName), r.HostID) + ": " + cmd,
+			Status: m.SshNotifyPendingStatus(), Color: theme.Peek().Danger, Unread: !onSSHPage, Priority: 1,
+			OnClick: func() {
+				a.MainWindow().NotifyOpen = false
+				a.openRailPage(sshPageID)
+				a.Signals.Notify(kit.DomainOverlays, kit.DomainPlugins, kit.DomainSidebar)
+			},
+		})
+	}
+	return items
+}
+
 func (a *app) desktopOverlaysPluginSlots() deskoverlays.PluginSlotsHost {
 	return deskoverlays.PluginSlotsHost{
-		PluginSnapshotVersion: func() uint64 {
-			if a.extUI == nil {
-				return 0
-			}
-			return a.extUI.SlotSnapshotVersion()
-		},
-		PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.PanelSpecs(m)
-		},
+		PluginSnapshotVersion: func() uint64 { return a.extUI.SlotSnapshotVersion() },
+		PluginPanelSpecs:      a.pluginPanelSpecs,
 		EnvironmentSections: func(req stateplugins.EnvironmentSectionReq, m locales.Messages) []environment.SectionSnapshot {
-			if a.extUI == nil {
-				return nil
-			}
 			return a.extUI.EnvironmentSections(req, m)
 		},
-		CmdKEntries: a.mergedCmdKEntries,
-		RailPages: func(m locales.Messages) []stateplugins.RailPageSpec {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.RailPages(m)
-		},
-		SettingsNavEntries: func(m locales.Messages) []stateplugins.SettingsNavEntry {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.SettingsNavEntries(m)
-		},
-		NotificationItems: a.scheduledNotificationItems,
+		CmdKEntries:        a.mergedCmdKEntries,
+		RailPages:          a.pluginRailPages,
+		SettingsNavEntries: a.pluginSettingsNavEntries,
+		NotificationItems:  a.mergedNotificationItems,
 	}
 }
 
 func (a *app) desktopWindowsPluginSlots() deskwin.PluginSlotsHost {
 	return deskwin.PluginSlotsHost{
-		PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.PanelSpecs(m)
-		},
-		HasPluginPanelKind: func(kind string) bool {
-			return a.extUI != nil && a.extUI.HasPanelKind(kind)
-		},
+		PluginPanelSpecs:           a.pluginPanelSpecs,
+		HasPluginPanelKind:         a.hasPluginPanelKind,
 		HandlePluginGlobalShortcut: a.handleCollabPanelShortcuts,
-		BuildPluginPanelOverlays: func(m locales.Messages) {
-			if a.extUI != nil {
-				a.extUI.BuildPanelTabOverlay(m)
-			}
-		},
-		BuildSessionToolbar: func(sessionID string) bool {
-			return a.extUI != nil && a.extUI.BuildSessionToolbar(sessionID)
-		},
-		ExecutePluginSlashCommand: a.executePluginSlashCommand,
+		BuildPluginPanelOverlays:   a.buildPluginPanelOverlays,
+		BuildSessionToolbar:        func(sessionID string) bool { return a.extUI.BuildSessionToolbar(sessionID) },
+		ExecutePluginSlashCommand:  a.executePluginSlashCommand,
 	}
 }
 
 func (a *app) sidebarRailPluginSlots() sidebarrail.PluginSlotsHost {
 	return sidebarrail.PluginSlotsHost{
-		RailPages: func(m locales.Messages) []stateplugins.RailPageSpec {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.RailPages(m)
-		},
-		HasRailPageSidebar: func(pageID string) bool {
-			return a.extUI != nil && a.extUI.HasRailPageSidebar(pageID)
-		},
-		BuildRailPageSidebar: func(m locales.Messages, req stateplugins.PageSidebarReq) {
-			if a.extUI != nil {
-				a.extUI.BuildRailPageSidebar(m, req)
-			}
-		},
+		RailPages:            a.pluginRailPages,
+		HasRailPageSidebar:   func(pageID string) bool { return a.extUI.HasRailPageSidebar(pageID) },
+		BuildRailPageSidebar: func(m locales.Messages, req stateplugins.PageSidebarReq) { a.extUI.BuildRailPageSidebar(m, req) },
 		SidebarBadges: func(req stateplugins.SidebarSessionReq, m locales.Messages) []stateplugins.SidebarBadge {
-			if a.extUI == nil {
-				return nil
-			}
 			return a.extUI.SessionBadges(req, m)
 		},
-		InterceptSidebarClick: func(sessionID string, mods ui.Modifiers) bool {
-			return a.extUI != nil && a.extUI.InterceptSessionClick(sessionID, mods)
-		},
-		RailMeters: func() []state.RailMeterItem {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.RailMeters()
-		},
+		InterceptSidebarClick: func(sessionID string, mods ui.Modifiers) bool { return a.extUI.InterceptSessionClick(sessionID, mods) },
+		RailMeters:            func() []state.RailMeterItem { return a.extUI.RailMeters() },
 	}
 }
 
 func (a *app) panelFramePluginSlots() panelframe.PluginSlotsHost {
 	return panelframe.PluginSlotsHost{
-		PluginPanelSpecs: func(m locales.Messages) []stateplugins.PluginPanelSpec {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.PanelSpecs(m)
-		},
-		HasPluginPanelKind: func(kind string) bool {
-			return a.extUI != nil && a.extUI.HasPanelKind(kind)
-		},
-		BuildPluginPanelBody: func(m locales.Messages, req stateplugins.PanelBodyReq) {
-			if a.extUI != nil {
-				a.extUI.BuildPanelBody(m, req)
-			}
-		},
+		PluginPanelSpecs:     a.pluginPanelSpecs,
+		HasPluginPanelKind:   a.hasPluginPanelKind,
+		BuildPluginPanelBody: func(m locales.Messages, req stateplugins.PanelBodyReq) { a.extUI.BuildPanelBody(m, req) },
 		PanelTabMeta: func(tabID int, kind string, m locales.Messages) (stateplugins.PanelTabMeta, bool) {
-			if a.extUI == nil {
-				return stateplugins.PanelTabMeta{}, false
-			}
 			return a.extUI.PanelTabMeta(tabID, kind, m)
 		},
 		InterceptClosePanelTab: func(tabID int, kind string, confirmClose func()) bool {
-			return a.extUI != nil && a.extUI.InterceptClosePanelTab(tabID, kind, confirmClose)
+			return a.extUI.InterceptClosePanelTab(tabID, kind, confirmClose)
 		},
-		BuildPluginPanelOverlays: func(m locales.Messages) {
-			if a.extUI != nil {
-				a.extUI.BuildPanelTabOverlay(m)
-			}
-		},
-		PanelConsumesEscape: func(tabID int, kind string) bool {
-			return a.extUI != nil && a.extUI.PanelConsumesEscape(tabID, kind)
-		},
-		CleanupPanelTab: func(tabID int, kind string) {
-			if a.extUI != nil {
-				a.extUI.CleanupPanelTab(tabID, kind)
-			}
-		},
-		CleanupDocumentViewer: func(viewerID string) {
-			if a.extUI != nil {
-				a.extUI.CleanupDocumentViewer(viewerID)
-			}
-		},
-		OpenTerminal: func(req stateplugins.TerminalOpenReq) (bool, error) {
-			if a.extUI == nil {
-				return false, nil
-			}
-			return a.extUI.OpenTerminal(req)
-		},
-		HasRailPage: func(pageID string) bool {
-			return a.extUI != nil && a.extUI.HasRailPage(pageID)
-		},
+		BuildPluginPanelOverlays: a.buildPluginPanelOverlays,
+		PanelConsumesEscape:      func(tabID int, kind string) bool { return a.extUI.PanelConsumesEscape(tabID, kind) },
+		CleanupPanelTab:          func(tabID int, kind string) { a.extUI.CleanupPanelTab(tabID, kind) },
+		CleanupDocumentViewer:    func(viewerID string) { a.extUI.CleanupDocumentViewer(viewerID) },
+		OpenTerminal:             func(req stateplugins.TerminalOpenReq) (bool, error) { return a.extUI.OpenTerminal(req) },
+		HasRailPage:              func(pageID string) bool { return a.extUI.HasRailPage(pageID) },
 	}
 }
 
 func (a *app) settingsDialogPluginSlots() *setdialog.PluginSlotsHost {
 	return &setdialog.PluginSlotsHost{
-		Catalog:       a.pluginCatalog,
-		SetEnabled:    a.setPluginEnabled,
-		IsEnabled:     a.isPluginEnabled,
-		HasSettings:   a.hasPluginSettings,
-		BuildSettings: a.buildPluginSettings,
-		SettingsNavEntries: func(m locales.Messages) []stateplugins.SettingsNavEntry {
-			if a.extUI == nil {
-				return nil
-			}
-			return a.extUI.SettingsNavEntries(m)
-		},
+		Catalog:            a.pluginCatalog,
+		SetEnabled:         a.setPluginEnabled,
+		IsEnabled:          a.isPluginEnabled,
+		HasSettings:        a.hasPluginSettings,
+		HasChildOverlay:    func(pluginID string) bool { return a.extUI.HasSettingsChildOverlay(pluginID) },
+		BuildSettings:      a.buildPluginSettings,
+		SettingsNavEntries: a.pluginSettingsNavEntries,
 	}
 }
 
@@ -609,11 +496,31 @@ func (a *app) handleSideChatOpenPanelAction(pluginID, panelTarget string, payloa
 	if logicalTabID != "" {
 		tabKey = kindStr + ":" + logicalTabID
 	}
-	for _, ref := range a.panelCtrl.LayoutSnapshot(parentSID).Tabs {
-		if ref.Kind == kindStr && ((wantTabID > 0 && ref.ID == wantTabID) ||
-			(sideKey != "" && ref.Key == sideKey) || (tabKey != "" && ref.Key == tabKey)) {
+	snap := a.panelCtrl.LayoutSnapshot(parentSID)
+	var bareTab statewf.PanelTabRef
+	for _, ref := range snap.Tabs {
+		if ref.Kind != kindStr {
+			continue
+		}
+		if (wantTabID > 0 && ref.ID == wantTabID) || (sideKey != "" && ref.Key == sideKey) || (tabKey != "" && ref.Key == tabKey) {
 			explicitKey = ref.Key
 			break
+		}
+		if bareTab.ID == 0 && isBareSideChatTabKey(kindStr, ref.Key) {
+			bareTab = ref
+		} else if bareTab.ID > 0 && ref.ID == snap.ActiveTabID && isBareSideChatTabKey(kindStr, ref.Key) {
+			bareTab = ref
+		}
+	}
+	allowReuse, _ := payload["allowReuse"].(bool)
+	_, hasAllowReuse := payload["allowReuse"]
+	newTab, _ := payload["newTab"].(bool)
+	if explicitKey == "" && bareTab.ID > 0 && sideKey != "" && !newTab && (!hasAllowReuse || allowReuse) {
+		// 空侧聊标签首次绑定 sideSID 时原地复用既有 ref.ID 并补齐稳定键，防止克隆重复标签。
+		if a.panelCtrl.RebindTabKey(bareTab.ID, sideKey) {
+			explicitKey = sideKey
+		} else {
+			explicitKey = bareTab.Key
 		}
 	}
 	ref, ok := a.panelCtrl.Open(panelframe.OpenRequest{
@@ -630,6 +537,18 @@ func (a *app) handleSideChatOpenPanelAction(pluginID, panelTarget string, payloa
 	return true
 }
 
+func isBareSideChatTabKey(kindStr, key string) bool {
+	if key == "" || key == kindStr {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(key, kindStr+":")
+	if !ok || suffix == "" {
+		return false
+	}
+	_, err := strconv.Atoi(suffix)
+	return err == nil
+}
+
 func parseSideChatPanelTabID(kindStr, surfaceID string, payload map[string]any) int {
 	if suffix, ok := strings.CutPrefix(surfaceID, kindStr+":"); ok {
 		if id, err := strconv.Atoi(strings.TrimSpace(suffix)); err == nil && id > 0 {
@@ -644,4 +563,78 @@ func parseSideChatPanelTabID(kindStr, surfaceID string, payload map[string]any) 
 		}
 	}
 	return 0
+}
+
+func (a *app) closeHostPanelTarget(pluginID, target string) {
+	a.closeHostPanelTargetWithPayload(pluginID, target, nil)
+}
+
+func (a *app) closeHostPanelTargetWithPayload(pluginID, target string, payload map[string]any) {
+	kind := a.resolveHostPanelKind(pluginID, target)
+	if kind == "" {
+		return
+	}
+	force := parseHostBool(payload, "force")
+	closeTab := func(id int) {
+		if force {
+			panelframe.ForceClosePanelTab(&a.App, &a.panels.frame, id)
+		} else {
+			panelframe.ClosePanelTab(&a.App, &a.panels.frame, id)
+		}
+	}
+	surfID, _ := payload["surfaceId"].(string)
+	if wantID := parseSideChatPanelTabID(string(kind), strings.TrimSpace(surfID), payload); wantID > 0 {
+		// 指定精确 tabId/surfaceId 时必须校验归属同 kind，防止误关闭兄弟标签或越权跨插件关闭。
+		if ref, ok := a.panelCtrl.TabByID(wantID); ok && ref.Kind == string(kind) {
+			closeTab(wantID)
+		}
+		return
+	}
+	for _, id := range a.panelCtrl.MainTabIDsByKind(kind) {
+		closeTab(id)
+	}
+}
+
+func buildExternalCmdKEntry(item extproviders.CommandEntry, pluginName string, run func()) stateplugins.PluginCmdKEntry {
+	group := cmp.Or(strings.TrimSpace(pluginName), item.PluginID)
+	ic := icons.Terminal
+	if meta, ok := builtinPluginMeta[item.PluginID]; ok && meta.icon != nil {
+		ic = meta.icon
+	}
+	seen := map[string]struct{}{}
+	kws := make([]string, 0, 7)
+	for _, raw := range []string{item.Name, item.FullName(), item.Title, item.Description, item.Usage, group, item.PluginID} {
+		if v := strings.TrimSpace(raw); v != "" {
+			if _, dup := seen[v]; !dup {
+				seen[v] = struct{}{}
+				kws = append(kws, v)
+			}
+		}
+	}
+	return stateplugins.PluginCmdKEntry{
+		ID:       "ext-cmd:" + item.PluginID + ":" + item.FullName(),
+		Group:    group,
+		Title:    cmp.Or(item.Title, item.FullName()),
+		Subtitle: cmp.Or(item.Description, item.Usage, group),
+		Keywords: kws,
+		Icon:     ic,
+		Run:      run,
+	}
+}
+
+func normalizeCommandToastType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "error", "warning", "success":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "info"
+	}
+}
+
+func (b *externalCommandMentionBridge) isBuiltinPlugin(pluginID string) bool {
+	if b == nil || b.pluginRT == nil || strings.TrimSpace(pluginID) == "" {
+		return false
+	}
+	e, ok := pluginCatalogEntry(b.pluginRT, strings.TrimSpace(pluginID))
+	return ok && strings.TrimSpace(e.Origin) == "builtin"
 }

@@ -34,6 +34,8 @@ type settingsViewState struct {
 	cfgReqGen     uint64
 	listReqGen    uint64
 	cfg           pluginapi.WorktreeConfig
+	committedCfg  pluginapi.WorktreeConfig
+	pendingMuts   []func(*pluginapi.WorktreeConfig)
 	resolvedRoot  string
 	items         []pluginapi.WorktreeManagedItem
 	rootFocused   bool
@@ -106,6 +108,7 @@ func newSettingsViewState(v pluginsurface.View, deps Deps) *settingsViewState {
 		view:            v,
 		deps:            deps,
 		cfg:             initCfg,
+		committedCfg:    initCfg,
 		revSig:          ui.NewSignal[uint64](0),
 		overlayRev:      ui.NewSignal[uint64](0),
 		rootSig:         ui.NewSignal(""),
@@ -132,13 +135,25 @@ func (st *settingsViewState) applyConfig(cfg pluginapi.WorktreeConfig, resolvedR
 	if cfg.KeepLimit <= 0 {
 		cfg.KeepLimit = defaultKeepLimit
 	}
-	st.cfg = cfg
+	st.committedCfg = cfg
 	if rr := strings.TrimSpace(resolvedRoot); rr != "" {
 		st.resolvedRoot = rr
 		if st.resolvedRootSig.Peek() != rr {
 			st.resolvedRootSig.Set(rr)
 		}
 	}
+	// 保存进行中或尚有待提交队列时保留用户已触发的乐观状态，防止后台 worktree.changed 覆盖未落盘切换。
+	if st.savingSig.Peek() || len(st.pendingMuts) > 0 {
+		return
+	}
+	st.syncConfigUI(cfg)
+}
+
+func (st *settingsViewState) syncConfigUI(cfg pluginapi.WorktreeConfig) {
+	if cfg.KeepLimit <= 0 {
+		cfg.KeepLimit = defaultKeepLimit
+	}
+	st.cfg = cfg
 	// 合批刷新时严格保护当前聚焦输入草稿，避免后台刷新覆盖用户正在编辑的文本。
 	if !st.rootFocused && st.rootSig.Peek() != cfg.RootDir {
 		st.rootSig.Set(cfg.RootDir)
@@ -204,17 +219,43 @@ func (st *settingsViewState) loadList(refresh bool) {
 	})
 }
 
-func (st *settingsViewState) saveConfig(next pluginapi.WorktreeConfig) {
-	if st.disposed || st.view.Call == nil || st.savingSig.Peek() {
+func clampKeepLimit(v int) int {
+	if v < minKeepLimit {
+		return minKeepLimit
+	}
+	if v > maxKeepLimit {
+		return maxKeepLimit
+	}
+	return v
+}
+
+// mutateConfig 乐观更新界面并串行合批提交配置变更，确保连续切换多个开关时不会因前一次 RPC 未完成而丢弃后一次修改。
+func (st *settingsViewState) mutateConfig(mut func(*pluginapi.WorktreeConfig)) {
+	if st.disposed || st.view.Call == nil || mut == nil {
 		return
 	}
-	if next.KeepLimit < minKeepLimit {
-		next.KeepLimit = minKeepLimit
+	next := st.cfg
+	mut(&next)
+	next.KeepLimit = clampKeepLimit(next.KeepLimit)
+	st.syncConfigUI(next)
+	st.pendingMuts = append(st.pendingMuts, mut)
+	if st.savingSig.Peek() {
+		return
 	}
-	if next.KeepLimit > maxKeepLimit {
-		next.KeepLimit = maxKeepLimit
+	st.flushPendingSaves()
+}
+
+func (st *settingsViewState) flushPendingSaves() {
+	if st.disposed || st.view.Call == nil || st.savingSig.Peek() || len(st.pendingMuts) == 0 {
+		return
 	}
-	prev := st.cfg
+	batch := st.pendingMuts
+	st.pendingMuts = nil
+	next := st.committedCfg
+	for _, mut := range batch {
+		mut(&next)
+	}
+	next.KeepLimit = clampKeepLimit(next.KeepLimit)
 	st.savingSig.Set(true)
 	req := pluginapi.WorktreeSaveConfigRequest{Config: next}
 	st.view.Call(rpcWorktreeSaveConfig, marshalArgs(req), func(raw json.RawMessage, err error) {
@@ -223,34 +264,43 @@ func (st *settingsViewState) saveConfig(next pluginapi.WorktreeConfig) {
 		}
 		st.savingSig.Set(false)
 		if err != nil {
-			// 保存失败由后端推送 Toast 反馈，前端回滚未提交开关并保留聚焦草稿。
-			st.applyConfig(prev, st.resolvedRoot)
+			// 保存失败由后端推送 Toast 反馈；若尚有后续变更继续合批提交，否则回滚到已提交快照并保留聚焦草稿。
+			if len(st.pendingMuts) > 0 {
+				st.flushPendingSaves()
+				return
+			}
+			st.syncConfigUI(st.committedCfg)
 			return
 		}
 		resp, decErr := decodeJSON[pluginapi.WorktreeConfigResponse](raw)
-		if decErr != nil {
+		if decErr == nil {
+			if resp.Config.KeepLimit <= 0 {
+				resp.Config.KeepLimit = defaultKeepLimit
+			}
+			st.committedCfg = resp.Config
+			if rr := strings.TrimSpace(resp.ResolvedRootDir); rr != "" {
+				st.resolvedRoot = rr
+				if st.resolvedRootSig.Peek() != rr {
+					st.resolvedRootSig.Set(rr)
+				}
+			}
+		}
+		if len(st.pendingMuts) > 0 {
+			st.flushPendingSaves()
 			return
 		}
-		st.applyConfig(resp.Config, resp.ResolvedRootDir)
+		st.syncConfigUI(st.committedCfg)
 	})
 }
 
 func (st *settingsViewState) saveConfigRootDir(raw string) {
-	next := st.cfg
-	next.RootDir = strings.TrimSpace(raw)
-	st.saveConfig(next)
+	dir := strings.TrimSpace(raw)
+	st.mutateConfig(func(c *pluginapi.WorktreeConfig) { c.RootDir = dir })
 }
 
 func (st *settingsViewState) saveConfigKeepLimit(val int) {
-	if val < minKeepLimit {
-		val = minKeepLimit
-	}
-	if val > maxKeepLimit {
-		val = maxKeepLimit
-	}
-	next := st.cfg
-	next.KeepLimit = val
-	st.saveConfig(next)
+	clamped := clampKeepLimit(val)
+	st.mutateConfig(func(c *pluginapi.WorktreeConfig) { c.KeepLimit = clamped })
 }
 
 func (st *settingsViewState) commitKeepDraft(raw string) {
@@ -367,9 +417,7 @@ func (st *settingsViewState) buildSettingsConfigCard(r ui.Reader[theme.Palette])
 				)
 			})
 			form.Switch("wt-cfg-fetch-switch", wtLocFn(locales.Messages.WtSettingsFetchLabel), st.fetchSig, func(next bool) {
-				updated := st.cfg
-				updated.FetchFirst = next
-				st.saveConfig(updated)
+				st.mutateConfig(func(c *pluginapi.WorktreeConfig) { c.FetchFirst = next })
 			})
 		})
 
@@ -390,9 +438,7 @@ func (st *settingsViewState) buildSettingsConfigCard(r ui.Reader[theme.Palette])
 				wtLocFn(locales.Messages.WtSettingsAutoCleanLabel),
 				st.autoCleanSig,
 				func(next bool) {
-					updated := st.cfg
-					updated.AutoClean = next
-					st.saveConfig(updated)
+					st.mutateConfig(func(c *pluginapi.WorktreeConfig) { c.AutoClean = next })
 				},
 			)
 		})

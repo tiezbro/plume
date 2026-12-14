@@ -100,7 +100,11 @@ func groupHostsForSidebar(hosts []pluginapi.SSHHostView, query, loc string) []ho
 		out = append(out, hostSection{Key: "grp-" + g, Title: g, GroupToAdd: g, Collapsible: true, Hosts: byGroup[g]})
 	}
 	if len(ungrouped) > 0 {
-		out = append(out, hostSection{Key: sshSecUngrouped, Title: m.SshHostsTitle(), Collapsible: true, Hosts: ungrouped})
+		title := m.SshHostsTitle()
+		if len(groupOrder) > 0 {
+			title = "未分组"
+		}
+		out = append(out, hostSection{Key: sshSecUngrouped, Title: title, Collapsible: true, Hosts: ungrouped})
 	}
 	return out
 }
@@ -452,7 +456,12 @@ func (st *sidebarState) buildHostRow(hostID string, snapMemo *ui.Memo[*sidebarHo
 				),
 				sidebarHoverRevealSpec(),
 			).Children(func() {
-				connLbl := func() string { return sidebarMessages(st.ctx).SshHostConnect() }
+				connLbl := func() string {
+					if isConnected() {
+						return "新建连接"
+					}
+					return sidebarMessages(st.ctx).SshHostConnect()
+				}
 				action.IconButton(action.IconSpec{
 					Key:      kp + "ssh-conn-" + hostID,
 					Icon:     icons.Terminal,
@@ -549,6 +558,9 @@ func (st *sidebarState) buildHostContextMenu(snapMemo *ui.Memo[*sidebarHostsSnap
 		m := locales.In(mk.loc)
 		connected := st.ws.IsHostConnected(host.ID)
 		connTitle := m.SshHostConnect()
+		if connected {
+			connTitle = "新建连接"
+		}
 		favIcon := icons.Star
 		if host.Favorite {
 			favIcon = icons.StarFilled

@@ -134,7 +134,7 @@ func TestSSHCustomSidebarFullShellE2EAndVisual(t *testing.T) {
 		"prod-api-01",
 		"预发环境",
 		"staging-worker",
-		m.SshHostsTitle(),
+		"未分组",
 		"sandbox-lab",
 	}
 	h.applyUntil("page_sidebar 与 terminal_session 同步渲染主机树", func() bool {

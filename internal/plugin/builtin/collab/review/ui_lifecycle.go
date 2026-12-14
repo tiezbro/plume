@@ -153,8 +153,21 @@ func (s *reviewService) handleUIMount(ctx context.Context, req pluginapi.UIMount
 
 	if req.Kind == pluginapi.UISlotToolCard {
 		sid := strings.TrimSpace(req.SessionID)
+		callID := extractMountCallID(req.Context)
 		s.opMu.Lock()
-		det, hasBrief := s.briefs[sid]
+		var (
+			det      BriefDetails
+			hasBrief bool
+		)
+		if callID != "" {
+			// 按 (sessionId, callId) 严格匹配，避免最新成功简报覆写旧卡或失败卡的 isError 态。
+			det, hasBrief = s.briefsByCall[briefCallKey(sid, callID)]
+			if hasBrief && strings.TrimSpace(det.CallID) != callID {
+				hasBrief = false
+			}
+		} else {
+			det, hasBrief = s.briefs[sid]
+		}
 		s.opMu.Unlock()
 		if !hasBrief {
 			return nil
@@ -166,10 +179,10 @@ func (s *reviewService) handleUIMount(ctx context.Context, req pluginapi.UIMount
 			SlotID:    firstNonEmpty(req.SlotID, toolCardSlotID),
 			Kind:      req.Kind,
 			SessionID: sid,
-			CallID:    extractMountCallID(req.Context),
+			CallID:    callID,
 			MountSeq:  req.MountSeq,
 		}
-		return s.publishBriefCardUpdate(pubCtx, targetHost, surf, det, surf.CallID)
+		return s.publishBriefCardUpdate(pubCtx, targetHost, surf, det, firstNonEmpty(det.CallID, surf.CallID))
 	}
 
 	if req.Kind != pluginapi.UISlotNativeSettings {

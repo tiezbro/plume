@@ -755,7 +755,7 @@ func TestComposerAboveHiddenDisabledAndReactiveBanner(t *testing.T) {
 		t.Fatalf("composer_above banner must not render heavy plugin card meta header, got %q", tester.Texts())
 	}
 
-	// 再次清空回 Disabled + 空 Nodes 时立即消失。
+	// 再次清空回 Disabled + 空 Nodes：非减动效下先保留最近快照平稳折叠，260ms 收起完成后完全卸载。
 	st.SetSurfaces([]Surface{{
 		Owner: "plume.scheduled", OwnerName: "定时任务", Generation: "g1", SurfaceID: "alert", Revision: 3,
 		Document: uischema.Document{
@@ -768,9 +768,58 @@ func TestComposerAboveHiddenDisabledAndReactiveBanner(t *testing.T) {
 		},
 	}})
 	tester.Frame()
+	if !tester.HasText("定时任务失败：每日构建 — timeout") {
+		t.Fatalf("collapsing composer_above should preserve last snapshot before animation ends, got %q", tester.Texts())
+	}
+	tester.Advance(260 * time.Millisecond)
+	tester.Frame()
 	if tester.HasText("定时任务状态") || tester.HasText("定时任务失败：每日构建 — timeout") {
-		t.Fatalf("cleared composer_above must disappear immediately, got %q", tester.Texts())
+		t.Fatalf("cleared composer_above must disappear after collapse finishes, got %q", tester.Texts())
 	}
 
+	assertCleanReactive(t, tester)
+}
+
+func TestComposerAboveReduceMotionCollapsesImmediately(t *testing.T) {
+	st := NewState(nil)
+	st.SetSurfaces([]Surface{{
+		Owner: "plume.scheduled", OwnerName: "定时任务", Generation: "g1", SurfaceID: "alert", Revision: 1,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotComposerAbove,
+			ID:            "alert",
+			Icon:          "clock",
+			Nodes:         []uischema.Node{{Kind: uischema.NodeText, Text: "定时任务失败：每日巡检", Tone: uischema.ToneDanger}},
+		},
+	}})
+
+	p := theme.Compute(false, theme.AccentBlue, 0.5)
+	p.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.Bind(ui.NewSignal(p))
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			st.BuildSlot(uischema.SlotComposerAbove)
+		})
+	}, 640, 320)
+	defer tester.Close()
+	tester.Frame()
+	if !tester.HasText("定时任务失败：每日巡检") {
+		t.Fatalf("expected active composer_above banner, got %q", tester.Texts())
+	}
+
+	st.SetSurfaces([]Surface{{
+		Owner: "plume.scheduled", OwnerName: "定时任务", Generation: "g1", SurfaceID: "alert", Revision: 2,
+		Document: uischema.Document{
+			SchemaVersion: uischema.SchemaVersion,
+			Slot:          uischema.SlotComposerAbove,
+			ID:            "alert",
+			Icon:          "clock",
+			Disabled:      true,
+		},
+	}})
+	tester.Frame()
+	if tester.HasText("定时任务失败：每日巡检") {
+		t.Fatalf("ReduceMotion composer_above must disappear immediately in 1 frame, got %q", tester.Texts())
+	}
 	assertCleanReactive(t, tester)
 }

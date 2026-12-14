@@ -47,6 +47,7 @@ type sessionState struct {
 	approvedFiles       map[string]bool
 	approvedEvalOrigins map[string]bool
 	pendingApprovals    []pluginapi.WebSurfaceApprovalView
+	pendingSubjects     map[string]string
 	inspectActive       bool
 	inspectCapture      *pluginapi.BrowserInspectCaptureView
 	lastWall            *pluginapi.BrowserWallInfo
@@ -61,6 +62,7 @@ func newSessionState() *sessionState {
 		approvedOrigins:     make(map[string]bool),
 		approvedFiles:       make(map[string]bool),
 		approvedEvalOrigins: make(map[string]bool),
+		pendingSubjects:     make(map[string]string),
 	}
 }
 
@@ -78,6 +80,9 @@ type browserPlugin struct {
 	settings        pluginapi.BrowserSettingsView
 	settingsLoaded  bool
 	approvalSeq     uint64
+	lastPanelTitle  string
+	hasPanelTitle   bool
+	titleCh         chan string
 
 	// pubMu 串行化单调递增 revision 与 ui.publish 发送，避免与 mu 嵌套持锁。
 	pubMu sync.Mutex
@@ -97,6 +102,7 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 		mountedPanels:   make(map[string]surfaceMountState),
 		mountedSettings: make(map[string]surfaceMountState),
 		settings:        defaultSettingsView(),
+		titleCh:         make(chan string, 1),
 		revs:            make(map[string]uint64),
 	}
 
@@ -111,6 +117,8 @@ func NewServer(id pluginapi.Identity) (*pluginsdk.Server, pluginapi.Manifest) {
 	_ = srv.OnCommandList(p.handleCommandList)
 	_ = srv.OnCommand(cmdOpenName, p.handleOpenCommand)
 	_ = srv.OnCommand(cmdNewTabName, p.handleNewTabCommand)
+	_ = srv.OnCommand(cmdDevToolsName, p.handleDevToolsCommand)
+	_ = srv.OnCommand(cmdSettingsName, p.handleSettingsCommand)
 	_ = srv.OnHook(string(pluginapi.EventSessionOpened), p.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventSessionDeleted), p.handleHookEvent)
 	_ = srv.OnHook(string(pluginapi.EventTurnFinished), p.handleHookEvent)
@@ -149,6 +157,7 @@ func (p *browserPlugin) handleStarted(ctx context.Context, host *pluginsdk.Host)
 		// 启动期尽力预热持久化浏览器设置缓存；若宿主尚未就绪则在 ui.mount / browser.settings 重试。
 		p.refreshSettingsCache(ctx, host, false)
 	})
+	p.runPanelTitleLoop(ctx, host)
 }
 
 func (p *browserPlugin) waitReady(ctx context.Context) error {

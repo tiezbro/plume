@@ -33,16 +33,41 @@ type TaskToolDetails struct {
 	ResultText      string                     `json:"resultText,omitempty"`
 	Error           string                     `json:"error,omitempty"`
 	ToolCallCount   int                        `json:"toolCallCount,omitempty"`
+	WaitingApproval bool                       `json:"waitingApproval,omitempty"`
+	RoleSlot        int                        `json:"roleSlot,omitempty"`
 }
 
 func (s *subagentsService) buildTaskToolResult(_ *pluginsdk.Host, snap pluginapi.CollabTaskSnapshot, content string) pluginapi.ToolResult {
 	details := buildTaskDetails(snap)
+	details.RoleSlot = s.cachedTaskRoleSlot(snap.ParentSessionID, snap.ID, snap.Agent)
 	rawDetails, _ := json.Marshal(details)
 	return pluginapi.ToolResult{
 		Content: content,
 		Summary: fmt.Sprintf("@%s · %s", firstNonEmpty(snap.Agent, "agent"), firstNonEmpty(snap.Description, snap.ID)),
 		Details: rawDetails,
 	}
+}
+
+func (s *subagentsService) cachedTaskRoleSlot(parentID, taskID, agent string) int {
+	pid := strings.TrimSpace(parentID)
+	s.mu.Lock()
+	var list []pluginapi.CollabTaskSnapshot
+	for _, t := range s.taskSnapshot {
+		if pid == "" || t.ParentSessionID == pid {
+			list = append(list, t)
+		}
+	}
+	s.mu.Unlock()
+	slices.SortFunc(list, func(a, b pluginapi.CollabTaskSnapshot) int {
+		if a.CreatedAt != b.CreatedAt {
+			if a.CreatedAt < b.CreatedAt {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return computeTaskRoleSlot(list, taskID, agent)
 }
 
 func buildTaskDetails(snap pluginapi.CollabTaskSnapshot) TaskToolDetails {
@@ -236,7 +261,7 @@ func (s *subagentsService) publishStartPaneItems(ctx context.Context, host *plug
 		title := truncateRunes(sanitizeSingleLine(firstNonEmpty(t.Description, "@"+t.Agent, t.ID)), 80)
 		item := uischema.StartPaneItem{
 			ID:           itemID,
-			Kind:         "subagent_task",
+			Kind:         "subagent",
 			Title:        title,
 			Subtitle:     truncateRunes(sanitizeSingleLine("@"+firstNonEmpty(t.Agent, "agent")), 120),
 			Badge:        truncateRunes(sanitizeSingleLine(stateLabel), 40),
@@ -285,7 +310,7 @@ func (s *subagentsService) clearSessionStartPaneItems(ctx context.Context, host 
 func (s *subagentsService) publishDisabledStartPaneItem(ctx context.Context, host *pluginsdk.Host, sessionID, itemID, title string) {
 	item := &uischema.StartPaneItem{
 		ID:        itemID,
-		Kind:      "subagent_task",
+		Kind:      "subagent",
 		Title:     firstNonEmpty(title, itemID),
 		Icon:      "bot",
 		SessionID: sessionID,
@@ -353,6 +378,14 @@ func (s *subagentsService) publishToolCard(ctx context.Context, host *pluginsdk.
 		}
 	}
 	det := buildTaskDetails(snap)
+	if snap.State.IsActive() && !snap.IsProviderNative() && strings.TrimSpace(snap.ChildSessionID) != "" {
+		if appr, ok := s.queryChildPendingApproval(ctx, host, snap.ChildSessionID); ok && appr.Waiting {
+			det.WaitingApproval = true
+		}
+	}
+	if parentID := firstNonEmpty(snap.ParentSessionID, card.SessionID); parentID != "" && snap.ID != "" {
+		det.RoleSlot = computeTaskRoleSlot(s.listTasksForSession(ctx, host, parentID), snap.ID, snap.Agent)
+	}
 	raw, err := json.Marshal(det)
 	if err != nil {
 		return err

@@ -441,8 +441,19 @@ func verifySpawnSessionFlow(
 	})
 	e2eMust(t, err, "marshal spawn_session input")
 
+	spawnCallID := "call-spawn-" + phaseTag
+	e2eMust(t, h.store.Append(ctx, parentSID, llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.Content{{
+			Type:  "tool_use",
+			ID:    spawnCallID,
+			Name:  toolName,
+			Input: spawnIn,
+		}},
+	}), "append parent spawn_session tool_use")
+
 	out := tool.Execute(ctx, &agent.ToolContext{
-		CallID:     "call-spawn-" + phaseTag,
+		CallID:     spawnCallID,
 		SessionID:  parentSID,
 		IsTopLevel: true,
 		Scope:      workspace.Scope{CWD: h.repoDir},
@@ -549,7 +560,7 @@ func verifySpawnSessionFlow(
 		t.Fatalf("[%s] worktree store mismatch: hasWT=%v rec=%+v wantBranch=%s", phaseTag, hasWT, wtRec, approveResp.WorktreeBranch)
 	}
 
-	// 写入派生会话最终回复并触发 turn.finished，验证自动回传精简报告到达源会话 CollabHub + LetterLedger。
+	// 写入派生会话最终回复并触发 turn.finished，验证自动回传经 report_back 直达源会话 CollabHub SpawnedReportItem。
 	marker := "spawn-report-marker-" + phaseTag
 	e2eMust(t, h.store.Append(ctx, childSID, llm.Message{
 		Role:    llm.RoleAssistant,
@@ -576,19 +587,17 @@ func verifySpawnSessionFlow(
 		}
 	}
 	batch, hasBatch := h.deliveryCoord.Hub().ConsumeBoundary(parentSID, true, nil, false)
-	if !hasBatch || len(batch.Items) == 0 || batch.Items[0].Letter == nil {
-		t.Fatalf("[%s] expected spawn report letter in CollabHub, got ok=%v batch=%+v", phaseTag, hasBatch, batch)
+	if !hasBatch || len(batch.Items) == 0 || batch.Items[0].Spawned == nil {
+		t.Fatalf("[%s] expected spawned report item in CollabHub, got ok=%v batch=%+v", phaseTag, hasBatch, batch)
 	}
-	letter := batch.Items[0].Letter
-	if letter.FromSessionID != childSID ||
-		letter.ToSessionID != parentSID ||
-		!strings.Contains(letter.Text, "[spawn-report status=done") ||
-		!strings.Contains(letter.Text, marker) {
-		t.Fatalf("[%s] unexpected spawn report letter: %+v", phaseTag, letter)
-	}
-	rec, foundRec := h.deliveryCoord.Ledger().Get(letter.ID)
-	if !foundRec || rec.Letter.ToSessionID != parentSID || rec.Letter.FromSessionID != childSID {
-		t.Fatalf("[%s] LetterLedger missing spawn report receipt: found=%v rec=%+v", phaseTag, foundRec, rec)
+	rep := batch.Items[0].Spawned
+	if rep.SpawnedID != childSID ||
+		rep.OriginID != parentSID ||
+		rep.Status != "done" ||
+		rep.Incomplete ||
+		!rep.Wake ||
+		!strings.Contains(rep.Body, marker) {
+		t.Fatalf("[%s] unexpected spawned report item: %+v", phaseTag, rep)
 	}
 }
 

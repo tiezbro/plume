@@ -148,6 +148,8 @@ func TestWorktreeDTOJSONRoundtrip(t *testing.T) {
 		CurrentBranch:     "plume/session-sess-1",
 		BranchExists:      true,
 		BaseExists:        true,
+		Running:           true,
+		Archived:          true,
 		CreatedAt:         1700000100,
 		UpdatedAt:         1700000200,
 	}
@@ -159,7 +161,7 @@ func TestWorktreeDTOJSONRoundtrip(t *testing.T) {
 		"sessionId", "projectId", "projectPicked", "hasActiveWorktree", "branch", "base",
 		"root", "cwd", "repoRoot", "subDir", "detached", "error", "exists", "dirty",
 		"uncommitted", "unmergedCount", "behindCount", "conflicted", "conflictFiles",
-		"currentBranch", "branchExists", "baseExists", "createdAt", "updatedAt",
+		"currentBranch", "branchExists", "baseExists", "running", "archived", "createdAt", "updatedAt",
 	)
 	if !reflect.DeepEqual(gotStatusResp, statusResp) {
 		t.Fatalf("WorktreeStatusResponse mismatch:\ngot:  %+v\nwant: %+v", gotStatusResp, statusResp)
@@ -176,6 +178,7 @@ func TestWorktreeDTOJSONRoundtrip(t *testing.T) {
 		Items: []WorktreeManagedItem{{
 			SessionID:         "sess-1",
 			ProjectID:         "proj-1",
+			ProjectName:       "Plume Workspace",
 			HasActiveWorktree: true,
 			Branch:            "plume/session-sess-1",
 			Base:              "main",
@@ -200,7 +203,7 @@ func TestWorktreeDTOJSONRoundtrip(t *testing.T) {
 		ResolvedRootDir: "/var/tmp/worktrees",
 	}
 	var gotListResp WorktreeListResponse
-	assertRoundtrip("WorktreeListResponse", listResp, &gotListResp, "items", "config", "resolvedRootDir", "active")
+	assertRoundtrip("WorktreeListResponse", listResp, &gotListResp, "items", "config", "resolvedRootDir", "active", "projectName")
 	if !reflect.DeepEqual(gotListResp, listResp) {
 		t.Fatalf("WorktreeListResponse mismatch:\ngot:  %+v\nwant: %+v", gotListResp, listResp)
 	}
@@ -379,6 +382,9 @@ func TestScheduledTaskDTOJSONRoundtripAndTasksJSONCompat(t *testing.T) {
 		Tasks:              []ScheduledTask{fromDisk},
 		UnseenFailureCount: 1,
 		ServerNowUnixMs:    1700000200000,
+		SessionStatuses: map[string]ScheduledTaskSessionStatus{
+			"sess-99": {Exists: true, Running: true, WaitingApproval: true},
+		},
 	}
 	listRespBytes, err := json.Marshal(listResp)
 	if err != nil {

@@ -182,22 +182,27 @@ func TestSFTPUploadDownloadPickLocalPathAndCancelLateProgressGuard(t *testing.T)
 	var uploadReqs []pluginapi.SSHUploadRequest
 	var downloadReqs []pluginapi.SSHDownloadRequest
 	var cancelReqs []pluginapi.SSHCancelTransferRequest
-	var pickDirs []bool
+	var pickOpts []LocalPathPickOptions
+	var dropAuthCalls [][]string
 
-	// 依次模拟：上传取消（空串）、上传选定文件、下载选定目录。
-	h.pickQueue = []func(bool, func(string, error)){
-		func(dir bool, done func(string, error)) {
-			pickDirs = append(pickDirs, dir)
-			done("", nil)
+	// 依次模拟：上传取消（空切片）、上传多选两个文件、下载选定目录。
+	h.pickQueue = []func(LocalPathPickOptions, func([]string, error)){
+		func(opts LocalPathPickOptions, done func([]string, error)) {
+			pickOpts = append(pickOpts, opts)
+			done(nil, nil)
 		},
-		func(dir bool, done func(string, error)) {
-			pickDirs = append(pickDirs, dir)
-			done("/tmp/deploy.tar.gz", nil)
+		func(opts LocalPathPickOptions, done func([]string, error)) {
+			pickOpts = append(pickOpts, opts)
+			done([]string{"/tmp/deploy.tar.gz", "/tmp/config.yaml"}, nil)
 		},
-		func(dir bool, done func(string, error)) {
-			pickDirs = append(pickDirs, dir)
-			done("/tmp/downloads", nil)
+		func(opts LocalPathPickOptions, done func([]string, error)) {
+			pickOpts = append(pickOpts, opts)
+			done([]string{"/tmp/downloads"}, nil)
 		},
+	}
+	h.authorizeDropFn = func(paths []string) ([]string, error) {
+		dropAuthCalls = append(dropAuthCalls, append([]string(nil), paths...))
+		return paths, nil
 	}
 
 	h.rpcHandler = func(method string, args json.RawMessage) (json.RawMessage, error) {
@@ -287,13 +292,14 @@ func TestSFTPUploadDownloadPickLocalPathAndCancelLateProgressGuard(t *testing.T)
 		t.Fatalf("取消路径拾取不得触发上传 RPC，got=%+v", uploadReqs)
 	}
 
-	// 2. 第二次点击上传选定本地文件，携带手势令牌并发起定向进度任务 xf-up-1。
+	// 2. 第二次点击上传多选两个本地文件，验证 Multiple=true 与逐个携带手势令牌发起上传。
 	if err := tt.Click(m.SshSftpUpload()); err != nil {
 		t.Fatalf("第二次点击上传失败: %v", err)
 	}
 	tt.Frame()
-	if len(uploadReqs) != 1 || uploadReqs[0].LocalPath != "/tmp/deploy.tar.gz" || !strings.HasPrefix(uploadReqs[0].GestureToken, "gtok-") {
-		t.Fatalf("上传 RPC 参数或手势令牌不符: %+v", uploadReqs)
+	if len(uploadReqs) != 2 || uploadReqs[0].LocalPath != "/tmp/deploy.tar.gz" || uploadReqs[1].LocalPath != "/tmp/config.yaml" ||
+		!strings.HasPrefix(uploadReqs[0].GestureToken, "gtok-") || !strings.HasPrefix(uploadReqs[1].GestureToken, "gtok-") {
+		t.Fatalf("多文件上传 RPC 参数或手势令牌不符: %+v", uploadReqs)
 	}
 	if !tt.HasText("deploy.tar.gz") || !tt.HasText("50%") || !tt.HasText(m.NotifyStatusRunning()) || tt.HasText(transferStateRunning) {
 		t.Fatalf("SFTP 传输进度条应显示 xf-up-1 50%% 进度与本地化运行状态，texts=%v", tt.Texts())
@@ -368,11 +374,12 @@ func TestSFTPUploadDownloadPickLocalPathAndCancelLateProgressGuard(t *testing.T)
 		t.Fatalf("点击下载按钮失败: %v", err)
 	}
 	tt.Frame()
-	if len(pickDirs) != 3 || pickDirs[0] || pickDirs[1] || !pickDirs[2] {
-		t.Fatalf("PickLocalPath directory 参数序列应为 [false, false, true]，got=%v", pickDirs)
+	if len(pickOpts) != 3 || pickOpts[0].Directory || !pickOpts[0].Multiple || pickOpts[1].Directory || !pickOpts[1].Multiple || !pickOpts[2].Directory {
+		t.Fatalf("PickLocalPaths 选项序列不符，got=%+v", pickOpts)
 	}
 	if len(downloadReqs) != 1 || downloadReqs[0].RemotePath != "/srv/release.bin" || downloadReqs[0].LocalDir != "/tmp/downloads" {
 		t.Fatalf("下载请求参数不符: %+v", downloadReqs)
 	}
+	_ = dropAuthCalls
 	assertCleanPageSignals(t, tt)
 }

@@ -4,12 +4,19 @@ package pullrequests
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/wJiaaa/plume/pkg/pluginapi"
+	"github.com/wJiaaa/plume/pkg/pluginsdk"
+	"github.com/wJiaaa/plume/pkg/pluginsdk/plugintest"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -326,5 +333,261 @@ func TestFourPlatformsFullFlows(t *testing.T) {
 	gtPatch, err := gt.GetFilePatch(ctx, "acme/core", 5, "c.go")
 	if err != nil || !strings.Contains(gtPatch.Patch, "+2") {
 		t.Fatalf("gitea GetFilePatch failed: %+v err=%v", gtPatch, err)
+	}
+}
+
+func TestNetFetchTransportNoRedirectChunkReassemblyPaginationAndHandoff(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. netFetchRoundTripper 校验：必须传 followRedirects=false，Diff 请求传 MaxDiffBytes，302 返 ErrRedirectBlocked，分块响应（含限流重试）完整拼装。
+	var sawNoRedirect atomic.Bool
+	var sawMaxDiffBytes atomic.Bool
+	var chunkAttempt atomic.Int32
+	fullDiff := "diff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -1 +1 @@\n-old\n+" + strings.Repeat("x", 1200) + "\n"
+	part1 := fullDiff[:600]
+	part2 := fullDiff[600:]
+
+	var capturedHost *pluginsdk.Host
+	hostSrv := pluginsdk.New(pluginapi.Identity{ID: "test.host.capture", Version: "1.0.0"})
+	_ = hostSrv.OnStarted(func(_ context.Context, h *pluginsdk.Host) {
+		capturedHost = h
+	})
+	_ = plugintest.New(t, hostSrv,
+		plugintest.WithAllCapabilities(),
+		plugintest.WithCapabilityHandler(pluginapi.CapNetFetch, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			var p netFetchPayload
+			if err := json.Unmarshal(req.Payload, &p); err != nil {
+				return pluginapi.CapabilityResult{}, err
+			}
+			if req.Action == "read_chunk" {
+				if chunkAttempt.Add(1) == 1 {
+					return pluginapi.CapabilityResult{}, pluginapi.NewRetryableError(pluginapi.CodeQuotaExceeded, "slow down", 1)
+				}
+				raw, _ := json.Marshal(netFetchReply{
+					Status:     http.StatusOK,
+					BodyBase64: base64.StdEncoding.EncodeToString([]byte(part2)),
+					BodyToken:  p.BodyToken,
+					HasMore:    false,
+					NextOffset: len(fullDiff),
+				})
+				return pluginapi.CapabilityResult{Data: raw}, nil
+			}
+			if p.FollowRedirects != nil && !*p.FollowRedirects {
+				sawNoRedirect.Store(true)
+			}
+			if strings.Contains(p.URL, "/redir") {
+				raw, _ := json.Marshal(netFetchReply{
+					Status:  http.StatusFound,
+					Headers: map[string]string{"Location": "https://evil.example/steal"},
+				})
+				return pluginapi.CapabilityResult{Data: raw}, nil
+			}
+			if p.MaxResponseBytes == MaxDiffBytes {
+				sawMaxDiffBytes.Store(true)
+			}
+			if strings.HasSuffix(p.URL, "/pulls/11") && p.Headers["Accept"] == "application/vnd.github.v3.diff" {
+				raw, _ := json.Marshal(netFetchReply{
+					Status:     http.StatusOK,
+					BodyBase64: base64.StdEncoding.EncodeToString([]byte(part1)),
+					BodyToken:  "tok-diff-1",
+					HasMore:    true,
+					NextOffset: len(part1),
+				})
+				return pluginapi.CapabilityResult{Data: raw}, nil
+			}
+			return pluginapi.CapabilityResult{Data: json.RawMessage(`{"status":404,"body":"{}"}`)}, nil
+		}),
+	)
+
+	clRedir, err := NewForgeClient(ClientOptions{
+		Account: Account{ID: "a-redir", Platform: PlatformGitHub, BaseURL: "https://ghe.corp.example/redir"},
+		Token:   "ghp_test1234567890",
+		Host:    capturedHost,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clRedir.Verify(ctx); !errors.Is(err, ErrRedirectBlocked) {
+		t.Fatalf("expected ErrRedirectBlocked over net.fetch, got %v", err)
+	}
+	if !sawNoRedirect.Load() {
+		t.Fatal("expected netFetchRoundTripper to send followRedirects=false")
+	}
+
+	clDiff, err := NewForgeClient(ClientOptions{
+		Account: Account{ID: "a-diff", Platform: PlatformGitHub, BaseURL: "https://ghe.corp.example"},
+		Token:   "ghp_test1234567890",
+		Host:    capturedHost,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPatch, err := clDiff.GetFilePatch(ctx, "org/app", 11, "big.go")
+	if err != nil || !strings.Contains(gotPatch.Patch, strings.Repeat("x", 1200)) {
+		t.Fatalf("expected chunked diff patch reassembled, got %+v err=%v", gotPatch, err)
+	}
+	if !sawMaxDiffBytes.Load() || chunkAttempt.Load() < 2 {
+		t.Fatalf("expected MaxDiffBytes and read_chunk retry-after backoff, maxDiff=%v attempts=%d", sawMaxDiffBytes.Load(), chunkAttempt.Load())
+	}
+
+	// 2. 端到端验证：超 200 条列表连续翻页（Cursor）+ AccountErrors 透传 + pr.handoff_context 只读 PR.md。
+	makeSearchJSON := func(startNum, count int) string {
+		var sb strings.Builder
+		sb.WriteString(`{"items":[`)
+		for i := 0; i < count; i++ {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			n := startNum + i
+			fmt.Fprintf(&sb,
+				`{"number":%d,"title":"Enterprise PR #%d","state":"open","updated_at":"2026-12-15T00:00:00Z","html_url":"https://ghe.corp.example/acme/core/pull/%d","repository_url":"https://ghe.corp.example/api/v3/repos/acme/core","user":{"login":"alice"}}`,
+				n, n, n)
+		}
+		sb.WriteString(`]}`)
+		return sb.String()
+	}
+	var failSecondAcct atomic.Bool
+	var sealCnt, unsealCnt atomic.Int32
+	srv, _ := NewServer(pluginapi.Identity{})
+	opts := []plugintest.Option{
+		plugintest.WithAllCapabilities(),
+		plugintest.WithFetchHandler(func(_ context.Context, req pluginsdk.FetchRequest) (pluginsdk.FetchResult, error) {
+			switch {
+			case strings.Contains(req.URL, "ghe-err.corp.example") && strings.HasSuffix(req.URL, "/user"):
+				return pluginsdk.FetchResult{Status: http.StatusOK, Body: `{"login":"bob","name":"Bob"}`}, nil
+			case strings.Contains(req.URL, "ghe-err.corp.example") && strings.Contains(req.URL, "/search/issues"):
+				if failSecondAcct.Load() {
+					return pluginsdk.FetchResult{Status: http.StatusInternalServerError, Body: `{"message":"upstream down"}`}, nil
+				}
+				return pluginsdk.FetchResult{Status: http.StatusOK, Body: `{"items":[]}`}, nil
+			case strings.HasSuffix(req.URL, "/user"):
+				return pluginsdk.FetchResult{Status: http.StatusOK, Body: `{"login":"alice","name":"Alice"}`}, nil
+			case strings.Contains(req.URL, "/search/issues") && strings.Contains(req.URL, "review-requested"):
+				return pluginsdk.FetchResult{Status: http.StatusOK, Body: makeSearchJSON(1, 100)}, nil
+			case strings.Contains(req.URL, "/search/issues") && strings.Contains(req.URL, "reviewed-by"):
+				return pluginsdk.FetchResult{Status: http.StatusOK, Body: makeSearchJSON(201, 10)}, nil
+			case strings.Contains(req.URL, "/search/issues") && strings.Contains(req.URL, "author"):
+				return pluginsdk.FetchResult{Status: http.StatusOK, Body: makeSearchJSON(101, 100)}, nil
+			default:
+				return pluginsdk.FetchResult{Status: http.StatusNotFound, Body: `{}`}, nil
+			}
+		}),
+	}
+	opts = append(opts, newTrackedSecretHandlers(&sealCnt, &unsealCnt)...)
+	h := plugintest.New(t, srv, opts...)
+
+	save1, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsSave,
+		Args:      json.RawMessage(`{"platform":"github","baseUrl":"https://ghe.corp.example","token":"ghp_ent_1234567890","label":"Corp GHE","enabled":true}`),
+	})
+	if err != nil {
+		t.Fatalf("save primary enterprise account failed: %v", err)
+	}
+	var saved1 struct {
+		Accounts []struct {
+			ID      string `json:"id"`
+			BaseURL string `json:"baseUrl"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(save1.Result, &saved1); err != nil || len(saved1.Accounts) == 0 || saved1.Accounts[0].ID == "" {
+		t.Fatalf("decode saved primary account: %s err=%v", save1.Result, err)
+	}
+	acct1ID := saved1.Accounts[0].ID
+	save2, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsSave,
+		Args:      json.RawMessage(`{"platform":"github","baseUrl":"https://ghe-err.corp.example","token":"ghp_err_1234567890","label":"Err GHE","enabled":true}`),
+	})
+	if err != nil {
+		t.Fatalf("save failing enterprise account failed: %v", err)
+	}
+	var saved2 struct {
+		Accounts []struct {
+			ID      string `json:"id"`
+			BaseURL string `json:"baseUrl"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(save2.Result, &saved2); err != nil {
+		t.Fatalf("decode saved secondary account: %s err=%v", save2.Result, err)
+	}
+	acct2ID := ""
+	for _, a := range saved2.Accounts {
+		if a.BaseURL == "https://ghe-err.corp.example" {
+			acct2ID = a.ID
+		}
+	}
+	if acct2ID == "" {
+		t.Fatalf("missing secondary account ID in %s", save2.Result)
+	}
+
+	failSecondAcct.Store(true)
+	page0Resp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: RailPageID,
+		Method:    pluginapi.DiffWorkspaceRPCList,
+		Args:      json.RawMessage(`{"limit":200,"refresh":true}`),
+	})
+	if err != nil {
+		t.Fatalf("list page 0 failed: %v", err)
+	}
+	var p0 pluginapi.DiffWorkspaceListResponse
+	if err := json.Unmarshal(page0Resp.Result, &p0); err != nil {
+		t.Fatalf("decode page 0: %v", err)
+	}
+	if len(p0.Items) != 200 || !p0.HasMore || p0.NextCursor != "200" || p0.Total != 210 {
+		t.Fatalf("unexpected page 0 pagination: len=%d hasMore=%v cursor=%q total=%d", len(p0.Items), p0.HasMore, p0.NextCursor, p0.Total)
+	}
+
+	page1Resp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: RailPageID,
+		Method:    pluginapi.DiffWorkspaceRPCList,
+		Args:      json.RawMessage(`{"limit":200,"cursor":"200"}`),
+	})
+	if err != nil {
+		t.Fatalf("list page 1 failed: %v", err)
+	}
+	var p1 pluginapi.DiffWorkspaceListResponse
+	if err := json.Unmarshal(page1Resp.Result, &p1); err != nil {
+		t.Fatalf("decode page 1: %v", err)
+	}
+	if len(p1.Items) != 10 || p1.HasMore {
+		t.Fatalf("unexpected page 1 pagination: len=%d hasMore=%v", len(p1.Items), p1.HasMore)
+	}
+
+	acctResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: settingsSlotID,
+		Method:    rpcAccountsList,
+		Args:      json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("pr.accounts.list failed: %v", err)
+	}
+	var acctList struct {
+		AccountErrors map[string]string `json:"accountErrors"`
+		FetchedAtUnix int64             `json:"fetchedAtUnix"`
+	}
+	if err := json.Unmarshal(acctResp.Result, &acctList); err != nil {
+		t.Fatalf("decode accounts list: %v", err)
+	}
+	if acctList.AccountErrors[acct2ID] == "" || acctList.FetchedAtUnix <= 0 {
+		t.Fatalf("expected accountErrors & fetchedAtUnix propagated, got %+v", acctList)
+	}
+
+	handoffResp, err := h.CallUIRPC(pluginapi.UIRPCRequest{
+		SurfaceID: RailPageID,
+		Method:    rpcHandoffContext,
+		Args:      json.RawMessage(fmt.Sprintf(`{"itemId":"%s::acme/core#1"}`, acct1ID)),
+	})
+	if err != nil {
+		t.Fatalf("pr.handoff_context failed: %v", err)
+	}
+	var hc HandoffContext
+	if err := json.Unmarshal(handoffResp.Result, &hc); err != nil {
+		t.Fatalf("decode handoff context: %v", err)
+	}
+	if hc.BaseURL != "https://ghe.corp.example" || hc.RepoFullName != "acme/core" || hc.Number != 1 ||
+		hc.WorkspaceSlug == "" || strings.ContainsAny(hc.WorkspaceSlug, `/\.`) ||
+		!strings.Contains(hc.Markdown, "Read-only PR snapshot workspace") || !strings.Contains(hc.Markdown, "Enterprise PR #1") {
+		t.Fatalf("unexpected handoff context: %+v", hc)
 	}
 }

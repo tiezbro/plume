@@ -116,7 +116,15 @@ func TestLegacySettingsOneTimeMigrationToKV(t *testing.T) {
 	}
 
 	srv, _ := NewServer(pluginapi.Identity{ID: PluginID}, seed)
-	h := plugintest.New(t, srv, plugintest.WithAllCapabilities())
+	h := plugintest.New(t, srv,
+		plugintest.WithAllCapabilities(),
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, req pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			raw, _ := json.Marshal(map[string]any{
+				"session": map[string]any{"id": firstNonEmpty(req.SessionID, "sess-mig"), "isTopLevel": true, "canAutoSpawn": true},
+			})
+			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+	)
 
 	// 经同步 Ping 与挂载确认 OnStarted 已执行完 KV 迁入。
 	if err := h.MountUI(pluginapi.UIMountRequest{

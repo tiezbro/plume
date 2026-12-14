@@ -223,16 +223,7 @@ func (s *spawnService) publishEnvironmentSection(ctx context.Context, host *plug
 		return nil
 	}
 
-	s.mu.Lock()
-	var children []SpawnLink
-	for _, item := range s.links {
-		if item.OriginSessionID == sid {
-			children = append(children, item)
-		}
-	}
-	s.mu.Unlock()
-
-	slices.SortFunc(children, compareSpawnLinks)
+	children := s.collectEnvironmentChildren(ctx, targetHost, sid)
 	locale := s.currentLocale(targetHost)
 	surfID := sessionScopedSurfaceID(sid, EnvSectionSlotID)
 	doc, bindings := buildEnvironmentSectionDocument(locale, children)

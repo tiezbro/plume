@@ -1004,14 +1004,20 @@ func runUsagePortabilityFlow(
 	notifyMu.Lock()
 	notifs := append([]uischema.HostAction(nil), (*notifyLog)...)
 	notifyMu.Unlock()
-	if len(notifs) != 1 || notifs[0].Kind != uischema.HostActionNotify {
-		t.Fatalf("%s expected 1 HostActionNotify after csv export, got %+v", pluginID, notifs)
+	if len(notifs) != 2 || notifs[0].Kind != uischema.HostActionNotify || notifs[1].Kind != uischema.HostActionNotify {
+		t.Fatalf("%s expected 2 HostActionNotify (error then success) after csv exports, got %+v", pluginID, notifs)
 	}
-	if gotType, _ := notifs[0].Payload["type"].(string); gotType != "success" {
-		t.Fatalf("%s expected notify type=success, got %+v", pluginID, notifs[0].Payload)
+	if gotType, _ := notifs[0].Payload["type"].(string); gotType != "error" {
+		t.Fatalf("%s expected first notify type=error for unauthorized export, got %+v", pluginID, notifs[0].Payload)
 	}
-	if gotBody, _ := notifs[0].Payload["body"].(string); gotBody != wantPath {
-		t.Fatalf("%s expected notify body=%q, got %q", pluginID, wantPath, gotBody)
+	if gotBody, _ := notifs[0].Payload["body"].(string); strings.TrimSpace(gotBody) == "" {
+		t.Fatalf("%s expected non-empty error notify body, got %+v", pluginID, notifs[0].Payload)
+	}
+	if gotType, _ := notifs[1].Payload["type"].(string); gotType != "success" {
+		t.Fatalf("%s expected second notify type=success, got %+v", pluginID, notifs[1].Payload)
+	}
+	if gotBody, _ := notifs[1].Payload["body"].(string); gotBody != wantPath {
+		t.Fatalf("%s expected second notify body=%q, got %q", pluginID, wantPath, gotBody)
 	}
 
 	return usagePortabilityFlowResult{
@@ -1264,8 +1270,11 @@ func main() {
 	if !bytes.Equal(builtinRes.csvBytes, extRes.csvBytes) {
 		t.Fatalf("exported CSV bytes mismatch across transports:\nbuiltin =%q\nexternal=%q", string(builtinRes.csvBytes), string(extRes.csvBytes))
 	}
-	if builtinRes.notifyActions[0].Payload["title"] != extRes.notifyActions[0].Payload["title"] {
-		t.Fatalf("HostActionNotify title mismatch: builtin=%v external=%v", builtinRes.notifyActions[0].Payload, extRes.notifyActions[0].Payload)
+	for i := range builtinRes.notifyActions {
+		if builtinRes.notifyActions[i].Payload["type"] != extRes.notifyActions[i].Payload["type"] ||
+			builtinRes.notifyActions[i].Payload["title"] != extRes.notifyActions[i].Payload["title"] {
+			t.Fatalf("HostActionNotify[%d] mismatch: builtin=%v external=%v", i, builtinRes.notifyActions[i].Payload, extRes.notifyActions[i].Payload)
+		}
 	}
 
 	// 7. 核验内置 plume.usage 零嵌入式 HTML 资产，且外置 official.usage 合成 ui/index.html 正确暂存到 extStagingDir。

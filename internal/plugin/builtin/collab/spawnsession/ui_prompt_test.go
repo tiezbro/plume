@@ -62,11 +62,12 @@ func TestComposerAboveEnvSectionSettingsAndLocaleSync(t *testing.T) {
 			_ = json.Unmarshal(req.Payload, &in)
 			raw, _ := json.Marshal(map[string]any{
 				"session": map[string]any{
-					"id":         firstNonEmpty(in.SessionID, "sess-src"),
-					"title":      "Origin Session",
-					"cwd":        "/repo",
-					"projectId":  "proj-ui",
-					"isTopLevel": true,
+					"id":           firstNonEmpty(in.SessionID, "sess-src"),
+					"title":        "Origin Session",
+					"cwd":          "/repo",
+					"projectId":    "proj-ui",
+					"isTopLevel":   true,
+					"canAutoSpawn": true,
 				},
 			})
 			return pluginapi.CapabilityResult{Data: raw}, nil
@@ -310,9 +311,12 @@ func TestComposerOfferEventRPCAndProposalDismissClear(t *testing.T) {
 		plugintest.WithSessionID("sess-a"),
 		plugintest.WithCapabilityHandler(pluginapi.CapSessionsRead, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
 			raw, _ := json.Marshal(map[string]any{
-				"session": map[string]any{"id": "sess-a", "title": "Session A", "isTopLevel": true},
+				"session": map[string]any{"id": "sess-a", "title": "Session A", "isTopLevel": true, "canAutoSpawn": true},
 			})
 			return pluginapi.CapabilityResult{Data: raw}, nil
+		}),
+		plugintest.WithCapabilityHandler(pluginapi.CapSessionsSubsession, func(_ context.Context, _ pluginapi.CapabilityRequest) (pluginapi.CapabilityResult, error) {
+			return pluginapi.CapabilityResult{Data: json.RawMessage(`{"ok":true}`)}, nil
 		}),
 	)
 

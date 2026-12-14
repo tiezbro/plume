@@ -596,10 +596,16 @@ func (a *app) handleCollabOpenPanelAction(pluginID, panelTarget string, payload,
 		return true, nil
 	}
 	if strings.EqualFold(panelTarget, "settings") {
-		if strings.EqualFold(strField("section"), "worktree") {
+		switch strings.ToLower(strField("section")) {
+		case "worktree":
 			a.OpenSettings(state.SecWorktree)
 			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
 			res["panel"], res["section"] = "settings", string(state.SecWorktree)
+			return true, nil
+		case "hosting":
+			a.OpenSettings(state.SecHosting)
+			a.Signals.Notify(kit.DomainSettings, kit.DomainOverlays)
+			res["panel"], res["section"] = "settings", string(state.SecHosting)
 			return true, nil
 		}
 		if pid := strings.TrimSpace(pluginID); pid != "" {

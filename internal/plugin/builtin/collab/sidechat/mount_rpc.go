@@ -212,6 +212,9 @@ func (s *sideChatService) bindMountedPanelLocked(
 		panel.BindingTabID = chosen.TabID
 		panel.SideSessionID = chosen.SideID
 		s.bindings.setActiveTab(panel.ParentSessionID, chosen.TabID)
+		if chosen.SideID != "" {
+			s.sideSurfaceBySide[chosen.SideID] = surfID
+		}
 	}
 	if panel.ParentSessionID != "" {
 		s.activeParentID = panel.ParentSessionID
@@ -238,7 +241,7 @@ func (s *sideChatService) ensureMountedPanelBinding(
 	case reqSideID != "":
 		created, _, err = s.restoreOrSelectSideTab(ctx, host, panel.ParentSessionID, reqSideID, reqTabID, fallbackSessionID)
 	case tabKeyToken != "":
-		if meta, mErr := fetchSessionMeta(ctx, host, tabKeyToken); mErr == nil && strings.TrimSpace(meta.ID) != "" {
+		if meta, mErr := fetchSessionMeta(ctx, host, tabKeyToken); mErr == nil && meta.isSideChatChild(s.ownerID()) {
 			created, _, err = s.restoreOrSelectSideTab(ctx, host, panel.ParentSessionID, tabKeyToken, reqTabID, fallbackSessionID)
 		} else {
 			created, err = s.activateOrCreateTab(ctx, host, activateTabOpts{
@@ -263,6 +266,9 @@ func (s *sideChatService) ensureMountedPanelBinding(
 		cur.BindingTabID = created.TabID
 		cur.SideSessionID = created.SideID
 		s.mountedPanels[panel.SurfaceID] = cur
+		if created.SideID != "" {
+			s.sideSurfaceBySide[created.SideID] = panel.SurfaceID
+		}
 		panel = cur
 	}
 	s.mu.Unlock()
@@ -335,12 +341,13 @@ func (s *sideChatService) handleChildSessionStateRPC(
 		if panel.SideSessionID != "" {
 			s.mu.Lock()
 			delete(s.bindings.unreadBySide, panel.SideSessionID)
+			s.sideSurfaceBySide[panel.SideSessionID] = panel.SurfaceID
 			if panel.BindingTabID != "" {
 				s.bindings.setActiveTab(panel.ParentSessionID, panel.BindingTabID)
 			}
 			s.mu.Unlock()
 		}
-		env, title, unread := s.buildPanelEnvelope(s.currentLocale(host), panel)
+		env, title, unread := s.buildPanelEnvelope(s.currentLocale(host), panel, true)
 		s.syncPanelHostMeta(ctx, host, panel.SurfaceID, title, unread)
 		return encodeRPCJSON(env)
 	}
@@ -383,6 +390,6 @@ func (s *sideChatService) handleChildSessionStateRPC(
 	}
 	s.mu.Unlock()
 
-	env, _, _ := s.buildPanelEnvelope(s.currentLocale(host), virtualPanel)
+	env, _, _ := s.buildPanelEnvelope(s.currentLocale(host), virtualPanel, false)
 	return encodeRPCJSON(env)
 }

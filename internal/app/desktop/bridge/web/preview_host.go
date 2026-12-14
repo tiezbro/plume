@@ -166,6 +166,67 @@ func (h *PreviewHost) PoolStats() PoolStats {
 	return stats
 }
 
+// IsMovedToPanel 报告指定预览快照当前是否处于右侧面板承载态。
+func (h *PreviewHost) IsMovedToPanel(snapID string) bool {
+	if h == nil {
+		return false
+	}
+	rt, ok := h.loadState().cards[strings.TrimSpace(snapID)]
+	return ok && rt.movedToPanel
+}
+
+// TweakDirty 报告指定预览快照是否存在尚未发送给模型的旋钮参数修改。
+func (h *PreviewHost) TweakDirty(snapID string) bool {
+	if h == nil {
+		return false
+	}
+	rt, ok := h.loadState().cards[strings.TrimSpace(snapID)]
+	return ok && rt.tweakDirty
+}
+
+// ClearTweakDirty 清除指定预览快照尚未发送的旋钮脏标记。
+func (h *PreviewHost) ClearTweakDirty(snapID string) {
+	if h == nil {
+		return
+	}
+	id := strings.TrimSpace(snapID)
+	if id == "" {
+		return
+	}
+	h.mutate(func(next *previewHostState) bool {
+		rt, ok := next.cards[id]
+		if !ok || !rt.tweakDirty {
+			return false
+		}
+		rt.tweakDirty = false
+		next.cards[id] = rt
+		return true
+	})
+}
+
+// ResetTweaks 将指定预览快照的旋钮值重置为默认值、清零脏标记并下发给活跃预览页。
+func (h *PreviewHost) ResetTweaks(snapID string, defaults map[string]any) {
+	if h == nil {
+		return
+	}
+	id := strings.TrimSpace(snapID)
+	if id == "" {
+		return
+	}
+	cp := maps.Clone(defaults)
+	if cp == nil {
+		cp = map[string]any{}
+	}
+	h.mutate(func(next *previewHostState) bool {
+		rt := next.ensureCard(id)
+		rt.tweakValues = maps.Clone(cp)
+		rt.tweakDirty = false
+		next.cards[id] = rt
+		return true
+	})
+	h.ApplyTweaksToLiveWebView(id, cp)
+}
+
 // BindPage 将原生 *mygo.Page 与五元组强绑定（在 LoadURL 前调用，阻断首帧竞态 403）。
 func (h *PreviewHost) BindPage(pg *mygo.Page, binding PageBinding, isCheck bool) {
 	norm := binding.Normalize()

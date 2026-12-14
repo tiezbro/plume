@@ -63,6 +63,10 @@ func (h *peerSessionHandler) handlePeer(ctx context.Context, req capgate.Request
 		return h.peerSend(ctx, req)
 	case "receipts":
 		return h.peerReceipts(ctx, req)
+	case PeerActionMarkReplied:
+		return h.peerMarkReplied(ctx, req)
+	case PeerActionStats:
+		return h.peerStats(ctx, req)
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown sessions.peer action %q", req.Action))
 	}
@@ -280,10 +284,14 @@ func (h *peerSessionHandler) peerSend(ctx context.Context, req capgate.Request) 
 		}
 	}
 
+	fromLabel := peerSessionLabel(self)
+	if strings.TrimSpace(req.Caller.PluginID) == "plume.side-chat" {
+		fromLabel += "（侧边聊天）"
+	}
 	letter := delivery.PeerLetter{
 		ID:            newPeerLetterID(),
 		FromSessionID: self.ID,
-		FromLabel:     peerSessionLabel(self),
+		FromLabel:     fromLabel,
 		ToSessionID:   target.ID,
 		Text:          in.Message,
 		CWD:           self.CWD,

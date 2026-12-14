@@ -17,7 +17,6 @@ import (
 	"github.com/wJiaaa/plume/pkg/uischema"
 
 	stateplugins "plume/internal/app/state/extensions/plugins"
-	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 )
 
@@ -39,7 +38,8 @@ func (a *ExternalUIAdapter) PanelTabMeta(tabID int, kind string, _ locales.Messa
 	return stateplugins.PanelTabMeta{Title: meta.Title, Unread: meta.Unread}, true
 }
 
-// InterceptClosePanelTab 向运行中的外部插件面板（同时覆盖 HTML 与宿主原生实例）触发 ui.rpc "panel.beforeClose"，按其返回决定拦截或放行关闭。
+// InterceptClosePanelTab 向运行中的外部插件面板（同时覆盖 HTML、宿主原生实例及已切后台的活跃内置面板）
+// 触发 ui.rpc "panel.beforeClose"，按其返回决定拦截或放行关闭。
 func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confirmClose func()) bool {
 	if a == nil || a.cfg.Manager == nil || !a.cfg.Manager.HasRuntime() || !strings.HasPrefix(kind, externalSlotPrefix) {
 		return false
@@ -50,17 +50,24 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 	}
 	sid := panelSurfaceID(kind, tabID, e.Slot.MultiInstance)
 	instPluginID, _, _, _, active := a.cfg.Manager.ActiveSurfaceIdentity(sid)
-	if !active || instPluginID != e.PluginID {
-		return false
-	}
-	args, err := marshalRaw(map[string]any{"tabId": tabID, "kind": kind, "surfaceId": sid})
-	if err != nil {
-		return false
-	}
+	var instGen string
+	var mountSeq uint64
+	isNative := strings.TrimSpace(e.Origin) == "builtin"
 	ctx, cancel := context.WithTimeout(context.Background(), panelCloseGuardTimeout)
 	defer cancel()
-	instGen, mountSeq, isNative, waitErr := a.cfg.Manager.WaitSurfaceIdentity(ctx, e.PluginID, sid)
-	if waitErr != nil {
+	if active && instPluginID == e.PluginID {
+		var waitErr error
+		instGen, mountSeq, isNative, waitErr = a.cfg.Manager.WaitSurfaceIdentity(ctx, e.PluginID, sid)
+		if waitErr != nil {
+			return false
+		}
+	} else if !active && strings.TrimSpace(e.Origin) == "builtin" && a.cfg.Manager.activePluginGeneration(e.PluginID) != "" {
+		// 后台标签因切页释放了 UI 挂载，但内置插件实例仍在运行；携带空代际/0 序号走已放行的静态 panel.beforeClose RPC。
+	} else {
+		return false
+	}
+	args, err := marshalRaw(map[string]any{"tabId": tabID, "kind": kind, "surfaceId": sid, "phase": "check"})
+	if err != nil {
 		return false
 	}
 	resp, rpcErr := a.cfg.Manager.InvokeUIRPCSync(ctx, e.PluginID, instGen, mountSeq, pluginapi.UIRPCRequest{
@@ -70,11 +77,15 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 		return false
 	}
 	var res struct {
-		PreventClose bool   `json:"preventClose"`
-		Cancel       bool   `json:"cancel"`
-		Allow        *bool  `json:"allow"`
-		Message      string `json:"message"`
-		Reason       string `json:"reason"`
+		PreventClose     bool   `json:"preventClose"`
+		Cancel           bool   `json:"cancel"`
+		Allow            *bool  `json:"allow"`
+		Title            string `json:"title"`
+		Message          string `json:"message"`
+		Reason           string `json:"reason"`
+		ConfirmLabel     string `json:"confirmLabel"`
+		DontAskLabel     string `json:"dontAskLabel"`
+		ShowDontAskAgain *bool  `json:"showDontAskAgain"`
 	}
 	if len(bytes.TrimSpace(resp.Result)) == 0 || json.Unmarshal(resp.Result, &res) != nil {
 		return false
@@ -82,10 +93,15 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 	if !res.PreventClose && !res.Cancel && (res.Allow == nil || *res.Allow) {
 		return false
 	}
+	showDontAsk := res.ShowDontAskAgain == nil || *res.ShowDontAskAgain
 	a.closePrompt.Store(&panelClosePrompt{
 		pluginID: e.PluginID, surfaceID: sid, tabID: tabID, kind: kind,
-		title:        firstNonEmptyStr(e.Slot.Title, e.DisplayName, e.PluginID),
-		message:      firstNonEmptyStr(res.Message, res.Reason, "该插件面板存在未保存更改，确认关闭吗？"),
+		title:        firstNonEmptyStr(res.Title, e.Slot.Title, e.DisplayName, e.PluginID),
+		message:      firstNonEmptyStr(res.Message, res.Reason),
+		confirmLabel: strings.TrimSpace(res.ConfirmLabel),
+		dontAskLabel: strings.TrimSpace(res.DontAskLabel),
+		showDontAsk:  showDontAsk,
+		isNative:     isNative,
 		confirmClose: confirmClose,
 	})
 	a.promptNotif.Notify()
@@ -96,7 +112,7 @@ func (a *ExternalUIAdapter) InterceptClosePanelTab(tabID int, kind string, confi
 }
 
 // BuildPanelTabOverlay 挂载外部插件面板关闭守卫的响应式原生确认对话框，遵循主题四红线与暗幕防误关契约。
-func (a *ExternalUIAdapter) BuildPanelTabOverlay(_ locales.Messages) {
+func (a *ExternalUIAdapter) BuildPanelTabOverlay(m locales.Messages) {
 	if a == nil {
 		return
 	}
@@ -107,37 +123,8 @@ func (a *ExternalUIAdapter) BuildPanelTabOverlay(_ locales.Messages) {
 		return a.closePrompt.Load()
 	}, func(prompt *panelClosePrompt) {
 		if prompt != nil {
-			a.renderPanelCloseOverlay(prompt)
+			a.renderPanelCloseOverlayModal(m, prompt)
 		}
-	})
-}
-
-func (a *ExternalUIAdapter) renderPanelCloseOverlay(prompt *panelClosePrompt) {
-	dismiss := func() {
-		if a.closePrompt.CompareAndSwap(prompt, nil) {
-			a.promptNotif.Notify()
-		}
-	}
-	kit.ConfirmDialog(kit.ConfirmDialogSpec{
-		BackdropKey:  "ext-panel-close-backdrop",
-		DialogKey:    "ext-panel-close-dialog",
-		Label:        prompt.title,
-		Width:        380,
-		MinWidth:     280,
-		Title:        prompt.title,
-		Detail:       prompt.message,
-		CancelKey:    "ext-panel-close-cancel",
-		CancelLabel:  func() string { return "取消" },
-		ConfirmKey:   "ext-panel-close-confirm",
-		ConfirmLabel: "仍然关闭",
-		ConfirmTone:  kit.DialogToneDanger,
-		OnCancel:     dismiss,
-		OnConfirm: func() {
-			dismiss()
-			if prompt.confirmClose != nil {
-				prompt.confirmClose()
-			}
-		},
 	})
 }
 
@@ -405,26 +392,36 @@ func (a *ExternalUIAdapter) BuildDeliveryRow(_ locales.Messages, req stateplugin
 	}
 }
 
-// SelectionActions 返回外部插件声明的划选悬浮动作按钮，点击经 ui.rpc "slot.invoke" 路由。
+// SelectionActions 返回外部插件声明的划选悬浮动作按钮，点击经 ui.rpc "slot.invoke" 路由；子窗格阻断透传防止泄露。
 func (a *ExternalUIAdapter) SelectionActions(req stateplugins.SelectionActionReq, _ locales.Messages) (out []stateplugins.SelectionActionItem) {
+	if req.IsChild {
+		return nil
+	}
 	snap := a.catalogSnapshot()
 	if snap == nil || snap.selectionSlotCount == 0 {
 		return nil
 	}
 	for _, e := range snap.byKind[pluginapi.UISlotQuoteAction] {
 		entry, t := e, firstNonEmptyStr(e.Slot.Title, e.Slot.ID)
+		payload := map[string]any{"text": req.SelectedText}
+		if from := strings.TrimSpace(req.FromLabel); from != "" {
+			payload["fromLabel"] = from
+		}
 		out = append(out, stateplugins.SelectionActionItem{
 			Key: externalSlotKey(entry.PluginID, entry.Slot.ID), Label: t, Tooltip: t, Icon: resolveSlotIcon(entry.Slot.Icon),
 			OnClick: func() {
-				a.fireAction(entry, "quote", req.SessionID, map[string]any{"text": req.SelectedText})
+				a.fireAction(entry, "quote", req.SessionID, payload)
 			},
 		})
 	}
 	return out
 }
 
-// QueueActions 返回外部插件声明的排队条扩展动作，点击经 ui.rpc "slot.invoke" 路由。
+// QueueActions 返回外部插件声明的排队条扩展动作，点击经 ui.rpc "slot.invoke" 路由；子窗格阻断透传防止泄露。
 func (a *ExternalUIAdapter) QueueActions(req stateplugins.QueueActionReq, _ locales.Messages) (out []stateplugins.QueueActionItem) {
+	if req.IsChild {
+		return nil
+	}
 	snap := a.catalogSnapshot()
 	if snap == nil || snap.queueSlotCount == 0 {
 		return nil
@@ -497,6 +494,9 @@ func buildToolCardContext(req stateplugins.ToolCardReq) json.RawMessage {
 		"paneId": req.PaneID, "sessionId": req.SessionID, "callId": req.CallID, "toolName": req.ToolName,
 		"status": req.Status, "summary": req.Summary, "result": req.Result, "partial": req.Partial,
 		"liveOutput": req.LiveOutput, "pending": req.Pending, "done": req.Done, "isError": req.IsError, "durationMs": req.DurationMs,
+	}
+	if !req.StartedAt.IsZero() {
+		obj["startedAt"] = req.StartedAt.UnixMilli()
 	}
 	if in := bytes.TrimSpace(req.Input); len(in) > 0 && json.Valid(in) {
 		obj["input"] = json.RawMessage(in)

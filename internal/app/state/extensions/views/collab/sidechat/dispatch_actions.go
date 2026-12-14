@@ -1,5 +1,5 @@
 // dispatch_actions.go 实现任务交办确认卡的派单提交（sidechat.dispatch_action）、
-// 目标会话跳转（sidechat.open_session）、初始载荷解码、增量合并与去向默认态映射。
+// 目标会话跳转（sidechat.open_main_session）、初始载荷解码、增量合并与去向默认态映射。
 package sidechat
 
 import (
@@ -27,7 +27,7 @@ func (c *dispatchController) submitDispatch(att dispatchAttempt) {
 	}
 	c.busyDestSig.Set(att.destKey)
 	c.errTextSig.Set("")
-	c.effortOpenSig.Set(false)
+	c.setEffortOpen(false)
 	attCopy := att
 	c.lastAttempt = &attCopy
 
@@ -123,7 +123,7 @@ func (c *dispatchController) openTargetSession(targetSessionID string) {
 		"parentSessionId": firstNonEmpty(c.detailsSig.Peek().ParentID, c.view.OwnerSessionID),
 	}
 	if c.view.Gesture != nil {
-		tok, err := c.view.Gesture("openPanel", "side-chat")
+		tok, err := c.view.Gesture("openSession", sid)
 		if err != nil {
 			c.errTextSig.Set(fmt.Sprintf("%v", err))
 			return
@@ -133,7 +133,7 @@ func (c *dispatchController) openTargetSession(targetSessionID string) {
 		}
 	}
 	c.errTextSig.Set("")
-	c.view.Call(rpcOpenSession, marshalJSON(payload), func(_ json.RawMessage, err error) {
+	c.view.Call(rpcOpenMainSession, marshalJSON(payload), func(_ json.RawMessage, err error) {
 		if !c.mounted {
 			return
 		}

@@ -31,6 +31,7 @@ type sshTexts struct {
 	msgDeleted           string
 	msgTransferCancelled string
 	msgRefreshed         string
+	msgVaultRecovered    string
 }
 
 func textsForLocale(locale string) sshTexts {
@@ -57,6 +58,7 @@ func textsForLocale(locale string) sshTexts {
 			msgDeleted:           "Remote path deleted.",
 			msgTransferCancelled: "SFTP transfer cancelled.",
 			msgRefreshed:         "SSH state refreshed.",
+			msgVaultRecovered:    "Corrupted host vault detected; backed up and opened a fresh vault.",
 		}
 	}
 	return sshTexts{
@@ -81,6 +83,7 @@ func textsForLocale(locale string) sshTexts {
 		msgDeleted:           "已删除远端路径。",
 		msgTransferCancelled: "已取消 SFTP 传输任务。",
 		msgRefreshed:         "已刷新 SSH 状态。",
+		msgVaultRecovered:    "检测到旧主机库密钥失效，已挪旁备份并重开空库。",
 	}
 }
 

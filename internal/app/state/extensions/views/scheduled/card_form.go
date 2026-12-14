@@ -105,13 +105,12 @@ func buildScheduleRow(
 			if menu := st.openTimeMenuSig.Peek(); menu != nil && menu.taskID == taskID {
 				st.openTimeMenuSig.Set(nil)
 			}
-			cur := ui.Untrack(latestTask)
 			if kindIdx == 1 {
 				draft.intervalSig.Set(float64(defaultIntervalMinutes))
-				st.updateCardSchedule(taskID, draft, pluginapi.ScheduledTaskKindInterval, cur.DailyTime, defaultIntervalMinutes)
+				st.updateCardSchedule(taskID, draft, pluginapi.ScheduledTaskKindInterval, "", defaultIntervalMinutes)
 				return
 			}
-			st.updateCardSchedule(taskID, draft, pluginapi.ScheduledTaskKindDaily, defaultDailyTime, cur.IntervalMinutes)
+			st.updateCardSchedule(taskID, draft, pluginapi.ScheduledTaskKindDaily, defaultDailyTime, 0)
 		})
 
 		type kindFieldKey struct {
@@ -140,8 +139,7 @@ func buildScheduleRow(
 					Unit:   cp.Minutes,
 					OnChange: func(v float64) {
 						clamped := max(1, min(maxIntervalMinutes, int(v)))
-						cur := ui.Untrack(latestTask)
-						st.updateCardSchedule(taskID, draft, pluginapi.ScheduledTaskKindInterval, cur.DailyTime, clamped)
+						st.updateCardSchedule(taskID, draft, pluginapi.ScheduledTaskKindInterval, "", clamped)
 					},
 				})
 				return

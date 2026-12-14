@@ -22,6 +22,13 @@ type activateTabOpts struct {
 	initialPrompt string
 }
 
+type closePanelOpts struct {
+	surfaceID      string
+	panelTabID     int
+	gestureToken   string
+	sendClosePanel bool
+}
+
 type closeDecision int
 
 const (
@@ -48,6 +55,9 @@ func (s *sideChatService) bindTabToMountedPanel(preferredSurfaceID string, tab t
 			p.BindingTabID = tab.TabID
 			p.SideSessionID = tab.SideID
 			s.mountedPanels[surfID] = p
+			if tab.SideID != "" {
+				s.sideSurfaceBySide[tab.SideID] = surfID
+			}
 			return
 		}
 	}
@@ -59,6 +69,9 @@ func (s *sideChatService) bindTabToMountedPanel(preferredSurfaceID string, tab t
 				p.BindingTabID = tab.TabID
 				p.SideSessionID = tab.SideID
 				s.mountedPanels[pref] = p
+				if tab.SideID != "" {
+					s.sideSurfaceBySide[tab.SideID] = pref
+				}
 				return
 			}
 		}
@@ -79,6 +92,9 @@ func (s *sideChatService) bindTabToMountedPanel(preferredSurfaceID string, tab t
 		p.BindingTabID = tab.TabID
 		p.SideSessionID = tab.SideID
 		s.mountedPanels[surfID] = p
+		if tab.SideID != "" {
+			s.sideSurfaceBySide[tab.SideID] = surfID
+		}
 	}
 }
 
@@ -105,23 +121,10 @@ func (s *sideChatService) handleOpenSessionRPC(
 	parentID := firstNonEmpty(args.ParentSessionID, args.ParentID)
 	sideID := firstNonEmpty(args.SideSessionID, args.SideID)
 	argSID := strings.TrimSpace(args.SessionID)
-	if sideID == "" && parentID != "" && argSID != "" && argSID != parentID {
+	// 显式传入的 args.SessionID 若不等于 parentID，一律视为目标侧聊子会话 ID，
+	// 交由 restoreOrSelectSideTab 强校验 Owner 归属，严禁将顶层或异插件会话降级为 parentID。
+	if sideID == "" && argSID != "" && argSID != parentID {
 		sideID = argSID
-	}
-	if sideID == "" && args.TabID == "" && argSID != "" {
-		s.mu.Lock()
-		_, isSide := s.bindings.tabForSide(argSID)
-		s.mu.Unlock()
-		if isSide {
-			sideID = argSID
-		} else if meta, err := fetchSessionMeta(ctx, host, argSID); err == nil && meta.resolvedParentID() != "" {
-			sideID = argSID
-			if parentID == "" {
-				parentID = meta.resolvedParentID()
-			}
-		} else if parentID == "" {
-			parentID = argSID
-		}
 	}
 
 	tab, resolvedParent, err := s.restoreOrSelectSideTab(ctx, host, parentID, sideID, strings.TrimSpace(args.TabID), req.SessionID)
@@ -175,14 +178,20 @@ func (s *sideChatService) restoreOrSelectSideTab(
 		}
 		s.mu.Unlock()
 
-		// 恢复尚未登记在本地 bindings 中的既有侧聊子会话标签。
+		// 恢复尚未登记在本地 bindings 中的既有侧聊子会话标签；严禁绑定顶层会话或其他插件子会话。
 		meta, mErr := fetchSessionMeta(ctx, host, sideID)
-		pid := firstNonEmpty(parentID, meta.resolvedParentID(), fallbackSessionID)
-		if mErr == nil && meta.resolvedParentID() != "" {
-			pid = meta.resolvedParentID()
+		if mErr != nil {
+			return tabBinding{}, "", mErr
 		}
+		if !meta.isSideChatChild(s.ownerID()) {
+			return tabBinding{}, "", pluginapi.NewError(
+				pluginapi.CodePermissionDenied,
+				"sidechat: refusing to bind non-sidechat session "+sideID,
+			)
+		}
+		pid := meta.resolvedParentID()
 		if pid == "" {
-			return tabBinding{}, "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "sidechat.open_session requires parentSessionId or bound sideSessionId")
+			return tabBinding{}, "", pluginapi.NewError(pluginapi.CodeInvalidArgument, "sidechat.open_session requires bound sideSessionId with parent")
 		}
 		now := time.Now().UnixMilli()
 		s.mu.Lock()
@@ -191,7 +200,7 @@ func (s *sideChatService) restoreOrSelectSideTab(
 			TabID:     tid,
 			ParentID:  pid,
 			SideID:    sideID,
-			Title:     firstNonEmpty(meta.Title, textsForLocale(s.locale).defaultTabTitle(len(s.bindings.tabsForParent(pid))+1)),
+			Title:     strings.TrimSpace(meta.Title),
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
@@ -230,6 +239,20 @@ func (s *sideChatService) execNewTabAction(ctx context.Context, inv uiInvocation
 	s.bindTabToMountedPanel(inv.surfaceID, tab, false)
 	_ = s.publishPanelsForParent(ctx, host, parentID)
 	_ = s.publishStartPaneForParent(ctx, host, parentID)
+	if inv.gestureToken != "" && host != nil {
+		_ = host.HostAction(ctx, uischema.HostAction{
+			Kind:   uischema.HostActionOpenPanel,
+			Target: PanelSlotID,
+			Payload: map[string]any{
+				"parentSessionId": parentID,
+				"sideSessionId":   tab.SideID,
+				"sessionId":       tab.SideID,
+				"tabId":           tab.TabID,
+				"focusComposer":   true,
+			},
+			GestureToken: inv.gestureToken,
+		})
+	}
 	return map[string]any{"ok": true, "parentSessionId": parentID, "tabId": tab.TabID, "sessionId": tab.SideID}, nil
 }
 
@@ -302,7 +325,12 @@ func (s *sideChatService) execCloseTabAction(ctx context.Context, inv uiInvocati
 		_ = s.publishPanelsForParent(ctx, host, target.ParentID)
 		return map[string]any{"ok": true, "closed": false, "needsConfirm": true, "tabId": target.TabID, "sessionId": target.SideID}, nil
 	}
-	return s.finalizeCloseTab(ctx, host, target.TabID)
+	return s.finalizeCloseTab(ctx, host, target.TabID, closePanelOpts{
+		surfaceID:      inv.surfaceID,
+		panelTabID:     readPanelTabID(inv),
+		gestureToken:   inv.gestureToken,
+		sendClosePanel: true,
+	})
 }
 
 func (s *sideChatService) execPendingCloseDecision(
@@ -329,20 +357,52 @@ func (s *sideChatService) execPendingCloseDecision(
 		_ = s.publishPanelsForParent(ctx, host, parentID)
 		return map[string]any{"ok": true, "closed": false}, nil
 	}
-	return s.finalizeCloseTab(ctx, host, prompt.TabID)
+	return s.finalizeCloseTab(ctx, host, prompt.TabID, closePanelOpts{
+		surfaceID:      inv.surfaceID,
+		panelTabID:     readPanelTabID(inv),
+		gestureToken:   inv.gestureToken,
+		sendClosePanel: true,
+	})
 }
 
-func (s *sideChatService) finalizeCloseTab(ctx context.Context, host *pluginsdk.Host, tabID string) (any, error) {
+func readPanelTabID(inv uiInvocation) int {
+	if raw, ok := inv.values["panelTabId"]; ok {
+		if _, n := decodeFlexibleTabID(raw); n > 0 {
+			return n
+		}
+	}
+	return parseTrailingTabID(inv.surfaceID)
+}
+
+func (s *sideChatService) finalizeCloseTab(ctx context.Context, host *pluginsdk.Host, tabID string, opts closePanelOpts) (any, error) {
+	closedSurfID := strings.TrimSpace(opts.surfaceID)
+	closedPanelTabID := opts.panelTabID
+
 	s.mu.Lock()
 	removed, ok := s.bindings.closeTab(tabID)
 	if ok {
 		delete(s.pendingClose, removed.ParentID)
 		if removed.SideID != "" {
 			delete(s.marks, removed.SideID)
+			delete(s.pendingQuotes, removed.SideID)
+			delete(s.spawnedBySide, removed.SideID)
 			s.changes.forgetSession(removed.SideID)
+			if lastSurf := s.sideSurfaceBySide[removed.SideID]; lastSurf != "" {
+				if closedSurfID == "" {
+					closedSurfID = lastSurf
+				}
+				delete(s.sideSurfaceBySide, removed.SideID)
+				delete(s.bgSyncedMeta, lastSurf)
+			}
 		}
 		for surfID, p := range s.mountedPanels {
 			if p.BindingTabID == removed.TabID || (removed.SideID != "" && p.SideSessionID == removed.SideID) {
+				if closedSurfID == "" {
+					closedSurfID = surfID
+				}
+				if closedPanelTabID == 0 && p.PanelTabID > 0 {
+					closedPanelTabID = p.PanelTabID
+				}
 				p.BindingTabID = ""
 				p.SideSessionID = ""
 				s.mountedPanels[surfID] = p
@@ -353,21 +413,41 @@ func (s *sideChatService) finalizeCloseTab(ctx context.Context, host *pluginsdk.
 	if !ok {
 		return map[string]any{"ok": true, "closed": false}, nil
 	}
+	if closedPanelTabID == 0 && closedSurfID != "" {
+		closedPanelTabID = parseTrailingTabID(closedSurfID)
+	}
 
 	_ = s.persistBindings(ctx, host)
 	_ = s.persistMarks(ctx, host)
+	var delErr error
 	if removed.SideID != "" {
-		_ = deleteSessionTree(ctx, host, removed.SideID)
+		delErr = deleteSessionTree(ctx, host, s.ownerID(), removed.SideID)
+	}
+	if delErr == nil && opts.sendClosePanel && host != nil {
+		payload := map[string]any{"force": true}
+		if closedSurfID != "" {
+			payload["surfaceId"] = closedSurfID
+		}
+		if closedPanelTabID > 0 {
+			payload["tabId"] = closedPanelTabID
+			payload["panelTabId"] = closedPanelTabID
+		}
+		_ = host.HostAction(ctx, uischema.HostAction{
+			Kind:         uischema.HostActionClosePanel,
+			Target:       PanelSlotID,
+			Payload:      payload,
+			GestureToken: strings.TrimSpace(opts.gestureToken),
+		})
 	}
 	_ = s.publishPanelsForParent(ctx, host, removed.ParentID)
 	_ = s.publishStartPaneForParent(ctx, host, removed.ParentID)
 	return map[string]any{
-		"ok":              true,
-		"closed":          true,
+		"ok":              delErr == nil,
+		"closed":          delErr == nil,
 		"parentSessionId": removed.ParentID,
 		"tabId":           removed.TabID,
 		"sessionId":       removed.SideID,
-	}, nil
+	}, delErr
 }
 
 func (s *sideChatService) activateOrCreateTab(ctx context.Context, host *pluginsdk.Host, opts activateTabOpts) (tabBinding, error) {
@@ -402,24 +482,19 @@ func (s *sideChatService) activateOrCreateTab(ctx context.Context, host *plugins
 	}
 
 	parentMeta, _ := fetchSessionMeta(ctx, host, pid)
-	s.mu.Lock()
-	defaultModel := strings.TrimSpace(s.settings.DefaultModelID)
-	tabNum := len(s.bindings.tabsForParent(pid)) + 1
-	loc := s.locale
-	s.mu.Unlock()
-
-	model := defaultModel
-	if model == "" {
-		model = strings.TrimSpace(parentMeta.Model)
+	model, err := s.resolveModelForLaunch(ctx, host, "", parentMeta)
+	if err != nil {
+		return tabBinding{}, err
 	}
-	title := textsForLocale(loc).defaultTabTitle(tabNum)
+	// 自动新建侧聊子会话时 Title 传空串，避免宿主置 TitleEdited=true 永久关闭首轮自动命名；
+	// 展示层在真实标题未生成前自动回退显示「侧聊 N」。
 	launchReq := pluginapi.SubsessionLaunchRequest{
 		ParentSessionID: pid,
 		ProjectID:       parentMeta.ProjectID,
 		CWD:             parentMeta.CWD,
 		Owner:           s.ownerID(),
 		Kind:            "sidechat",
-		Title:           title,
+		Title:           "",
 		Model:           model,
 		ThinkingEffort:  parentMeta.ThinkingEffort,
 	}
@@ -444,7 +519,7 @@ func (s *sideChatService) activateOrCreateTab(ctx context.Context, host *plugins
 		TabID:     tid,
 		ParentID:  pid,
 		SideID:    sideID,
-		Title:     firstNonEmpty(launchResp.Title, title),
+		Title:     strings.TrimSpace(launchResp.Title),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}

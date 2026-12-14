@@ -23,8 +23,9 @@ func (s *reviewService) handleCommandList(ctx context.Context, host *pluginsdk.H
 	if locale == "" && host != nil {
 		locale = host.Locale()
 	}
+	effort := s.settings.EffectiveDefaultEffort()
 	s.opMu.Unlock()
-	return buildCommandDecls(locale), nil
+	return buildCommandDecls(locale, effort), nil
 }
 
 func (s *reviewService) handleBriefTool(ctx context.Context, run pluginsdk.ToolRun) (pluginapi.ToolResult, error) {
@@ -76,10 +77,15 @@ func (s *reviewService) handleBriefTool(ctx context.Context, run pluginsdk.ToolR
 
 	utterances := NormalizeUtterances(sess.UserUtterances)
 	var approvedPlan *ApprovedPlanSummary
-	if strings.TrimSpace(sess.ApprovedPlanTitle) != "" || strings.TrimSpace(sess.ApprovedPlanFile) != "" {
+	if strings.TrimSpace(sess.ApprovedPlanTitle) != "" ||
+		strings.TrimSpace(sess.ApprovedPlanFile) != "" ||
+		strings.TrimSpace(sess.ApprovedPlanBody) != "" ||
+		strings.TrimSpace(sess.ApprovedPlanNotes) != "" {
 		approvedPlan = &ApprovedPlanSummary{
 			Title: strings.TrimSpace(sess.ApprovedPlanTitle),
 			File:  strings.TrimSpace(sess.ApprovedPlanFile),
+			Plan:  strings.TrimSpace(sess.ApprovedPlanBody),
+			Notes: strings.TrimSpace(sess.ApprovedPlanNotes),
 		}
 	}
 
@@ -93,7 +99,9 @@ func (s *reviewService) handleBriefTool(ctx context.Context, run pluginsdk.ToolR
 		}, nil
 	}
 
+	callID := strings.TrimSpace(run.Call.CallID)
 	det := BriefDetails{
+		CallID:         callID,
 		Path:           writtenPath,
 		RelPath:        IntentRelPath,
 		SessionID:      sid,
@@ -123,6 +131,9 @@ func (s *reviewService) handleBriefTool(ctx context.Context, run pluginsdk.ToolR
 		s.host = run.Host
 	}
 	s.briefs[sid] = det
+	if callID != "" {
+		s.briefsByCall[briefCallKey(sid, callID)] = det
+	}
 	// 因为 review/intent.md 已原子写盘成功，开始页条目发布失败仅降级跳过缓存标记，不阻断工具主链路返回。
 	if pubErr := s.publishStartPaneItemLocked(ctx, run.Host, sid, det); pubErr == nil {
 		s.publishedItems[sid] = startPaneItemID(sid)
@@ -199,11 +210,13 @@ func (s *reviewService) handleReviewCommand(ctx context.Context, cmdReq pluginap
 			notice = txt.subagentSessionRejected
 		}
 		blockedData, err := json.Marshal(struct {
-			Blocked bool   `json:"blocked"`
-			Reason  string `json:"reason"`
+			Blocked   bool   `json:"blocked"`
+			Reason    string `json:"reason"`
+			ToastType string `json:"toastType"`
 		}{
-			Blocked: true,
-			Reason:  plan.Reason,
+			Blocked:   true,
+			Reason:    plan.Reason,
+			ToastType: "error",
 		})
 		if err != nil {
 			return pluginapi.CommandExecResponse{}, pluginapi.NewError(pluginapi.CodeInvalidResult, "failed to encode blocked review result")
@@ -215,9 +228,20 @@ func (s *reviewService) handleReviewCommand(ctx context.Context, cmdReq pluginap
 		}, nil
 	}
 
+	execData, err := json.Marshal(struct {
+		AutoSubmit bool   `json:"autoSubmit"`
+		Effort     string `json:"effort,omitempty"`
+	}{
+		AutoSubmit: true,
+		Effort:     string(req.Effort),
+	})
+	if err != nil {
+		return pluginapi.CommandExecResponse{}, pluginapi.NewError(pluginapi.CodeInvalidResult, "failed to encode review command result")
+	}
 	return pluginapi.CommandExecResponse{
 		Handled: true,
 		Prompt:  plan.Prompt,
+		Data:    execData,
 	}, nil
 }
 

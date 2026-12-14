@@ -101,10 +101,12 @@ type galleryState struct {
 	detailBackEl        ui.Element
 	stageEl             ui.Element
 	editDraft           string
+	editDraftVer        uint64
 	editEl              ui.Element
 	editSubmitting      bool
 	markedMediaRef      string
 	markedItemID        string
+	markedVer           uint64
 	awaitEditFromID     string
 	awaitEditMarkedID   string
 	awaitEditSince      time.Time
@@ -195,6 +197,13 @@ func (st *galleryState) dispose() {
 	st.detailMotion.reset()
 	st.lb.flight.Reset()
 	st.lb.slide.Reset()
+	st.syncLightboxOwner("")
+}
+
+func (st *galleryState) syncLightboxOwner(mediaRef string) {
+	if st != nil && st.deps.SetLightboxOwned != nil {
+		st.deps.SetLightboxOwned(strings.TrimSpace(mediaRef))
+	}
 }
 
 func (st *galleryState) now() time.Time {
@@ -234,6 +243,7 @@ func (st *galleryState) setSearchQuery(q string) {
 
 func (st *galleryState) setEditDraft(text string) {
 	st.editDraft = text
+	st.editDraftVer++
 	setSignalIfChanged(st.editDraftSig, text)
 }
 
@@ -246,6 +256,7 @@ func (st *galleryState) setOpenItemID(id string) {
 func (st *galleryState) setMarkedMedia(mediaRef, itemID string) {
 	st.markedMediaRef = strings.TrimSpace(mediaRef)
 	st.markedItemID = strings.TrimSpace(itemID)
+	st.markedVer++
 	bumpRev(st.markedRevSig)
 }
 
@@ -255,6 +266,7 @@ func (st *galleryState) clearMarkedMedia() {
 	}
 	st.markedMediaRef = ""
 	st.markedItemID = ""
+	st.markedVer++
 	bumpRev(st.markedRevSig)
 }
 
@@ -266,20 +278,6 @@ func (st *galleryState) clearDetailTransient() {
 func (st *galleryState) isSessionRunning(sessionID string) bool {
 	sid := strings.TrimSpace(sessionID)
 	return sid != "" && st.runningSessions[sid]
-}
-
-func (st *galleryState) thumbBitmap(ref string, maxSide int) *ui.Bitmap {
-	if st.deps.Bitmap == nil || strings.TrimSpace(ref) == "" {
-		return nil
-	}
-	return st.deps.Bitmap(ref, maxSide)
-}
-
-func (st *galleryState) fullBitmap(ref string) *ui.Bitmap {
-	if st.deps.Bitmap == nil || strings.TrimSpace(ref) == "" {
-		return nil
-	}
-	return st.deps.Bitmap(ref, 0)
 }
 
 func (st *galleryState) findItemByID(id string) (pluginapi.MediaGalleryItem, bool) {
@@ -553,15 +551,16 @@ func (st *galleryState) runGalleryAction(
 	})
 }
 
-func (st *galleryState) applyHostResult(resp pluginapi.MediaGalleryActionResponse) bool {
+func (st *galleryState) applyHostResult(resp pluginapi.MediaGalleryActionResponse) (ActionOutcome, bool) {
 	if st.deps.ApplyResult == nil {
-		return true
+		return ActionOutcomeApplied, true
 	}
-	if err := st.deps.ApplyResult(resp); err != nil {
+	outcome, err := st.deps.ApplyResult(resp)
+	if err != nil {
 		st.setError(err.Error())
-		return false
+		return ActionOutcomeApplied, false
 	}
-	return true
+	return outcome, true
 }
 
 func (st *galleryState) handleEvent(topic string, payload json.RawMessage) {

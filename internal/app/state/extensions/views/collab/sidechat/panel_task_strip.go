@@ -39,12 +39,16 @@ func (c *panelController) buildTaskStrip() {
 	}, slices.Equal)
 
 	ui.Show(func() bool { return len(bannerIDsMemo.Get()) > 0 }, func() {
-		ui.Column().Key(c.viewKey+"-taskstrip").Style(
-			s.Width(s.Fill), s.NoShrink(true),
-			s.Padding(0, theme.Space8, theme.Space4, theme.Space8), s.Gap(1),
+		ui.Row().Key(c.viewKey+"-taskstrip-wrap").Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Justify(s.Center),
 		).Children(func() {
-			ui.For(bannerIDsMemo, func(id string) string { return id }, func(bannerID string) {
-				c.buildTaskStripRow(bannerID)
+			ui.Column().Key(c.viewKey+"-taskstrip").Style(
+				s.Grow(1), s.MinWidth(0), s.MaxWidth(chatMaxWidth),
+				s.Padding(0, theme.Space8, theme.Space4, theme.Space8), s.Gap(1),
+			).Children(func() {
+				ui.For(bannerIDsMemo, func(id string) string { return id }, func(bannerID string) {
+					c.buildTaskStripRow(bannerID)
+				})
 			})
 		})
 	})

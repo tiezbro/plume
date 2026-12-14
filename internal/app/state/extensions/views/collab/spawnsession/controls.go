@@ -21,6 +21,7 @@ import (
 const (
 	floatCardEnterDuration = 200 * time.Millisecond
 	floatCardExitDuration  = 150 * time.Millisecond
+	offerChevronAnimDur    = 200 * time.Millisecond
 )
 
 // floatCardTransition 返回浮动询问卡独立模式下的底部轻浮入场与轻落退场规格；
@@ -38,7 +39,7 @@ func floatCardTransition(reduced bool) motion.Spec {
 	}
 	return motion.Spec{
 		Transition: ui.Transition{
-			Animation:    ui.Animation{Duration: floatCardEnterDuration, Ease: motion.EaseOutStrong},
+			Animation:    ui.Animation{Duration: floatCardEnterDuration, Ease: theme.EasePlumeOut},
 			Opacity:      true,
 			Pose:         true,
 			ExitDuration: floatCardExitDuration,
@@ -49,6 +50,30 @@ func floatCardTransition(reduced bool) motion.Spec {
 		HasEnter: true,
 		HasExit:  true,
 	}
+}
+
+// buildOfferChevron 1:1 还原基线 OfferCard 的 15×15 折叠箭头（0°↔90°、200ms EasePlumeOut、GroupHover/GroupFocusWithin 提亮）。
+func buildOfferChevron(r ui.Reader[theme.Palette], key string, openFn, reducedFn func() bool) {
+	rot := theme.AnimateToOrJump(func() float32 {
+		if openFn() {
+			return 90
+		}
+		return 0
+	}, ui.Animation{Duration: offerChevronAnimDur, Ease: theme.EasePlumeOut}, reducedFn)
+	ui.Icon(icons.Chevron).Key(key).Style(
+		s.Width(15), s.Height(15), s.NoShrink(true),
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			return s.Of(
+				s.TextColor(cur.InkFaint),
+				s.GroupHover(s.TextColor(cur.Ink)),
+				s.GroupFocusWithin(s.TextColor(cur.Ink)),
+			)
+		}),
+		theme.HoverOf(r),
+		ui.LivePose(func() s.Transform {
+			return s.Transform{Rotate: rot.Get()}
+		}),
+	)
 }
 
 type spawnBtnSpec struct {
@@ -228,25 +253,137 @@ func buildWorktreeIconToggle(
 	})
 }
 
+func buildSpawnModelPicker(
+	deps Deps,
+	key, sessionID, selected string,
+	disabledFn func() bool,
+	preferTop bool,
+	effortOpen *ui.Signal[bool],
+	onChoose func(string),
+) {
+	if deps.ModelPicker == nil {
+		return
+	}
+	var defaultHint func() string
+	if deps.ResolveThinking != nil {
+		defaultHint = func() string {
+			return strings.TrimSpace(deps.ResolveThinking(sessionID, "").DefaultModelName)
+		}
+	}
+	deps.ModelPicker(ModelPickerOptions{
+		Key:                key,
+		Selected:           strings.TrimSpace(selected),
+		Compact:            true,
+		FollowDefaultLabel: textModelDefault,
+		FollowDefaultHint:  defaultHint,
+		Disabled:           disabledFn,
+		PreferTop:          preferTop,
+		OnBeforeOpen: func() {
+			if effortOpen != nil {
+				effortOpen.Set(false)
+			}
+		},
+		OnSelect: onChoose,
+	})
+}
+
+func resolveThinkingOptionsForModel(
+	resolveThinking func(sessionID, modelID string) ModelThinkingInfo,
+	sessionID, modelID string,
+) (supports bool, defaultEffort string, opts []ThinkingOption) {
+	if resolveThinking == nil {
+		out := make([]ThinkingOption, 0, len(thinkingEffortOptions))
+		for _, opt := range thinkingEffortOptions {
+			out = append(out, ThinkingOption{ID: opt.value, Label: ui.Untrack(opt.label)})
+		}
+		return true, "", out
+	}
+	info := resolveThinking(sessionID, strings.TrimSpace(modelID))
+	defEff := normalizeEffort(info.DefaultEffort)
+	if !info.SupportsThinking {
+		return false, "off", []ThinkingOption{{ID: "off", Label: effortLabel("off")}}
+	}
+	if len(info.Options) == 0 {
+		out := make([]ThinkingOption, 0, len(thinkingEffortOptions))
+		for _, opt := range thinkingEffortOptions {
+			out = append(out, ThinkingOption{ID: opt.value, Label: ui.Untrack(opt.label)})
+		}
+		return true, defEff, out
+	}
+	return true, defEff, info.Options
+}
+
+func clampEffortForModel(
+	currentEffort string,
+	resolveThinking func(sessionID, modelID string) ModelThinkingInfo,
+	sessionID, modelID string,
+) (string, bool) {
+	cur := normalizeEffort(currentEffort)
+	if resolveThinking == nil || cur == "" {
+		return cur, false
+	}
+	supports, _, opts := resolveThinkingOptionsForModel(resolveThinking, sessionID, modelID)
+	if !supports {
+		return "", cur != ""
+	}
+	for _, opt := range opts {
+		if strings.EqualFold(strings.TrimSpace(opt.ID), cur) {
+			return cur, false
+		}
+	}
+	return "", true
+}
+
 func buildEffortSelector(
 	r ui.Reader[theme.Palette],
-	keyPrefix string,
-	effortSig *ui.Signal[string],
+	keyPrefix, sessionID string,
+	modelSig, effortSig *ui.Signal[string],
 	openSig *ui.Signal[bool],
 	disabledFn func() bool,
 	preferTop bool,
+	resolveThinking func(sessionID, modelID string) ModelThinkingInfo,
 	onChoose func(string),
 ) {
 	inkCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Ink })
 	mutedCol := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkMuted })
-	isDisabled := func() bool { return disabledFn != nil && disabledFn() }
+	readModel := func() string {
+		if modelSig == nil {
+			return ""
+		}
+		return strings.TrimSpace(modelSig.Get())
+	}
+	isUnsupported := func() bool {
+		if resolveThinking == nil {
+			return false
+		}
+		supports, _, opts := resolveThinkingOptionsForModel(resolveThinking, sessionID, readModel())
+		return !supports || len(opts) <= 1
+	}
+	isDisabled := func() bool {
+		return (disabledFn != nil && disabledFn()) || isUnsupported()
+	}
+	shownEffortValue := func() string {
+		if eff := normalizeEffort(effortSig.Get()); eff != "" {
+			return eff
+		}
+		if resolveThinking != nil {
+			supports, defEff, _ := resolveThinkingOptionsForModel(resolveThinking, sessionID, readModel())
+			if !supports {
+				return "off"
+			}
+			if defEff != "" {
+				return defEff
+			}
+		}
+		return ""
+	}
 
 	var anchorEl ui.Element
 	primitive.ClickableBox(primitive.ClickableBoxSpec{
 		Key:   keyPrefix + "-effort-sel",
 		Label: textEffortLabel,
 		Tooltip: func() string {
-			return textEffortLabel() + ": " + effortLabel(effortSig.Get())
+			return textEffortLabel() + ": " + effortLabel(shownEffortValue())
 		},
 		Tone:       primitive.ToneGhost,
 		Radius:     primitive.RadiusBtn,
@@ -275,7 +412,7 @@ func buildEffortSelector(
 		Children: func(_ primitive.InteractiveState) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 				ui.Icon(icons.Brain).Style(s.Width(15), s.Height(15), s.TextColor(inkCol), s.NoShrink(true))
-				ui.Text(func() string { return effortLabel(effortSig.Get()) }).Style(
+				ui.Text(func() string { return effortLabel(shownEffortValue()) }).Style(
 					s.FontSize(theme.FontBody), s.TextColor(inkCol), s.SingleLine(true),
 				)
 				ui.Icon(icons.ChevronDown).Style(s.Width(14), s.Height(14), s.TextColor(mutedCol), s.NoShrink(true))
@@ -288,9 +425,21 @@ func buildEffortSelector(
 		place = overlay.PlacementTop
 	}
 	overlay.PopoverHost(openSig.Get, overlay.PopoverHostOptions{}, func() {
+		selModel := ""
+		if modelSig != nil {
+			selModel = strings.TrimSpace(ui.Untrack(modelSig.Get))
+		}
+		supports, defEff, opts := resolveThinkingOptionsForModel(resolveThinking, sessionID, selModel)
+		if !supports || len(opts) <= 1 {
+			return
+		}
 		shownEffort := ui.Untrack(effortSig.Get)
 		if shownEffort == "" {
-			shownEffort = "off"
+			if defEff != "" {
+				shownEffort = defEff
+			} else {
+				shownEffort = "off"
+			}
 		}
 		overlay.Popover(overlay.PopoverSpec{
 			Key:       keyPrefix + "-effort-pop",
@@ -302,9 +451,12 @@ func buildEffortSelector(
 				openSig.Set(false)
 			},
 			Body: func(_ ui.Element) {
-				for _, opt := range thinkingEffortOptions {
-					val := opt.value
-					title := ui.Untrack(opt.label)
+				for _, opt := range opts {
+					val := strings.TrimSpace(opt.ID)
+					title := strings.TrimSpace(opt.Label)
+					if title == "" {
+						title = effortLabel(val)
+					}
 					overlay.MenuItem(overlay.MenuItemSpec{
 						Key:              keyPrefix + "-e-" + val,
 						Title:            title,

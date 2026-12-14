@@ -62,10 +62,16 @@ type ScheduledTaskOps interface {
 
 // CoordinatorWorktreeHooks 配置基于 *wt.Coordinator 的默认 WorktreeOps 适配器所需的运行态回调。
 type CoordinatorWorktreeHooks struct {
-	Store            *session.Store
-	IsSessionRunning func(ctx context.Context, sessionID string) bool
-	ActiveSessionIDs func(ctx context.Context) map[string]bool
-	OnChanged        func(ctx context.Context, sessionID string)
+	Store             *session.Store
+	IsSessionRunning  func(ctx context.Context, sessionID string) bool
+	IsSessionArchived func(ctx context.Context, sessionID string) bool
+	ActiveSessionIDs  func(ctx context.Context) map[string]bool
+	ProjectNames      func(ctx context.Context) map[string]string
+	OnChanged         func(ctx context.Context, sessionID string)
+}
+
+type scheduledSessionStatusProvider interface {
+	InspectTaskSessions(ctx context.Context, tasks []pluginapi.ScheduledTask) map[string]pluginapi.ScheduledTaskSessionStatus
 }
 
 type coordinatorWorktreeOps struct {
@@ -82,26 +88,31 @@ func NewCoordinatorWorktreeOps(coord *wt.Coordinator, hooks CoordinatorWorktreeH
 }
 
 func registerWorktreeCollabHandlers(r *capimpl.Router, deps Deps) {
-	if r == nil {
-		return
+	if r != nil {
+		registerAudited(r, deps, pluginapi.CapWorktree, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
+			return handleWorktreeAction(ctx, deps.WorktreeOps, req)
+		})
 	}
-	ops := deps.WorktreeOps
-	registerAudited(r, deps, pluginapi.CapWorktree, func(ctx context.Context, req capgate.Request) (json.RawMessage, error) {
-		return handleWorktreeAction(ctx, ops, req)
-	})
 }
 
-func invokeWorktreeOp[Req any, Resp any](
-	ctx context.Context,
-	raw json.RawMessage,
-	fn func(context.Context, Req) (Resp, error),
-) (json.RawMessage, error) {
+func invokeWorktreeOp[Req any, Resp any](ctx context.Context, raw json.RawMessage, fn func(context.Context, Req) (Resp, error)) (json.RawMessage, error) {
 	var in Req
 	if err := DecodePayload(raw, &in); err != nil {
 		return nil, err
 	}
 	res, err := fn(ctx, in)
-	return marshalWorktreeCollabResult(ctx, res, err)
+	if err != nil {
+		return nil, mapWorktreeCollabErr(ctx, err)
+	}
+	return MarshalJSON(res)
+}
+
+func resolveWorktreeSID(explicit, fallback, action string) (string, error) {
+	sid := pickFirst(explicit, fallback)
+	if !IsSafeID(sid) {
+		return "", pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("workspace.worktree %s requires valid sessionId", action))
+	}
+	return sid, nil
 }
 
 func handleWorktreeAction(ctx context.Context, ops WorktreeOps, req capgate.Request) (json.RawMessage, error) {
@@ -136,54 +147,40 @@ func handleWorktreeAction(ctx context.Context, ops WorktreeOps, req capgate.Requ
 		return invokeWorktreeOp(ctx, req.Payload, ops.SaveConfig)
 	case pluginapi.WorktreeActionSetProjectPick:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.WorktreeSetProjectPickRequest) (pluginapi.WorktreeSetProjectPickResponse, error) {
-			in.ProjectID = strings.TrimSpace(in.ProjectID)
-			if !IsSafeID(in.ProjectID) {
+			if in.ProjectID = strings.TrimSpace(in.ProjectID); !IsSafeID(in.ProjectID) {
 				return pluginapi.WorktreeSetProjectPickResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "workspace.worktree set_project_pick requires valid projectId")
 			}
 			return ops.SetProjectPick(c, in)
 		})
 	case pluginapi.WorktreeActionSync:
-		return invokeWorktreeSessionOp(ctx, req, "sync", func(in *pluginapi.WorktreeSyncRequest, sid string) string {
-			prev := in.SessionID
-			in.SessionID = sid
-			return prev
-		}, ops.Sync)
+		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.WorktreeSyncRequest) (pluginapi.WorktreeSyncResponse, error) {
+			var err error
+			if in.SessionID, err = resolveWorktreeSID(in.SessionID, req.SessionID, "sync"); err != nil {
+				return pluginapi.WorktreeSyncResponse{}, err
+			}
+			return ops.Sync(c, in)
+		})
 	case pluginapi.WorktreeActionMerge:
-		return invokeWorktreeSessionOp(ctx, req, "merge", func(in *pluginapi.WorktreeMergeRequest, sid string) string {
-			prev := in.SessionID
-			in.SessionID = sid
-			return prev
-		}, ops.Merge)
+		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.WorktreeMergeRequest) (pluginapi.WorktreeMergeResponse, error) {
+			var err error
+			if in.SessionID, err = resolveWorktreeSID(in.SessionID, req.SessionID, "merge"); err != nil {
+				return pluginapi.WorktreeMergeResponse{}, err
+			}
+			return ops.Merge(c, in)
+		})
 	case pluginapi.WorktreeActionRemove:
-		return invokeWorktreeSessionOp(ctx, req, "remove", func(in *pluginapi.WorktreeRemoveRequest, sid string) string {
-			prev := in.SessionID
-			in.SessionID = sid
-			return prev
-		}, ops.Remove)
+		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.WorktreeRemoveRequest) (pluginapi.WorktreeRemoveResponse, error) {
+			var err error
+			if in.SessionID, err = resolveWorktreeSID(in.SessionID, req.SessionID, "remove"); err != nil {
+				return pluginapi.WorktreeRemoveResponse{}, err
+			}
+			return ops.Remove(c, in)
+		})
 	case pluginapi.WorktreeActionClean:
 		return invokeWorktreeOp(ctx, req.Payload, ops.Clean)
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown workspace.worktree action %q", req.Action))
 	}
-}
-
-func invokeWorktreeSessionOp[Req any, Resp any](
-	ctx context.Context,
-	req capgate.Request,
-	action string,
-	bindSID func(*Req, string) string,
-	fn func(context.Context, Req) (Resp, error),
-) (json.RawMessage, error) {
-	return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in Req) (Resp, error) {
-		var zero Resp
-		explicit := bindSID(&in, "")
-		sid := pickFirst(explicit, req.SessionID)
-		if !IsSafeID(sid) {
-			return zero, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("workspace.worktree %s requires valid sessionId", action))
-		}
-		bindSID(&in, sid)
-		return fn(c, in)
-	})
 }
 
 func isScheduledTasksListPayload(raw json.RawMessage) bool {
@@ -202,16 +199,15 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 	}
 	switch action {
 	case pluginapi.WakeupActionList:
-		return invokeWorktreeOp(ctx, req.Payload, func(_ context.Context, in pluginapi.ScheduledTaskListRequest) (pluginapi.ScheduledTaskListResponse, error) {
+		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ScheduledTaskListRequest) (pluginapi.ScheduledTaskListResponse, error) {
 			if !strings.EqualFold(strings.TrimSpace(in.Scope), pluginapi.WakeupScopeTasks) {
 				return pluginapi.ScheduledTaskListResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, `wakeups.schedule tasks list requires scope "tasks"`)
 			}
-			tasks := nonNilScheduledTasks(ops.ListTasks())
-			return pluginapi.ScheduledTaskListResponse{
-				Tasks:              tasks,
-				UnseenFailureCount: len(ops.UnseenFailures()),
-				ServerNowUnixMs:    ops.Now().UnixMilli(),
-			}, nil
+			tasks, statuses := nonNilScheduledTasks(ops.ListTasks()), map[string]pluginapi.ScheduledTaskSessionStatus(nil)
+			if p, ok := ops.(scheduledSessionStatusProvider); ok {
+				statuses = p.InspectTaskSessions(c, tasks)
+			}
+			return pluginapi.ScheduledTaskListResponse{Tasks: tasks, UnseenFailureCount: len(ops.UnseenFailures()), ServerNowUnixMs: ops.Now().UnixMilli(), SessionStatuses: statuses}, nil
 		})
 	case pluginapi.WakeupActionSave:
 		return invokeWorktreeOp(ctx, req.Payload, func(_ context.Context, in pluginapi.ScheduledTaskSaveRequest) (pluginapi.ScheduledTaskSaveResponse, error) {
@@ -229,10 +225,7 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 			if !IsSafeID(tid) {
 				return pluginapi.ScheduledTaskRemoveResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "wakeups.schedule remove requires valid taskId")
 			}
-			if err := ops.RemoveTask(tid); err != nil {
-				return pluginapi.ScheduledTaskRemoveResponse{}, err
-			}
-			return pluginapi.ScheduledTaskRemoveResponse{OK: true, TaskID: tid}, nil
+			return pluginapi.ScheduledTaskRemoveResponse{OK: true, TaskID: tid}, ops.RemoveTask(tid)
 		})
 	case pluginapi.WakeupActionRunNow:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, in pluginapi.ScheduledTaskRunNowRequest) (pluginapi.ScheduledTaskRunNowResponse, error) {
@@ -241,19 +234,11 @@ func handleScheduledWakeupAction(ctx context.Context, ops ScheduledTaskOps, acti
 				return pluginapi.ScheduledTaskRunNowResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "wakeups.schedule run_now requires valid taskId")
 			}
 			task, err := ops.RunNow(c, tid)
-			if err != nil {
-				return pluginapi.ScheduledTaskRunNowResponse{}, err
-			}
-			return pluginapi.ScheduledTaskRunNowResponse{Task: task, SessionID: task.LastSessionID}, nil
+			return pluginapi.ScheduledTaskRunNowResponse{Task: task, SessionID: task.LastSessionID}, err
 		})
 	case pluginapi.WakeupActionCheckDue:
 		return invokeWorktreeOp(ctx, req.Payload, func(c context.Context, _ pluginapi.ScheduledTaskCheckDueRequest) (pluginapi.ScheduledTaskCheckDueResponse, error) {
-			triggered := ops.CheckDue(c)
-			return pluginapi.ScheduledTaskCheckDueResponse{
-				Triggered:          triggered,
-				Tasks:              nonNilScheduledTasks(ops.ListTasks()),
-				UnseenFailureCount: len(ops.UnseenFailures()),
-			}, nil
+			return pluginapi.ScheduledTaskCheckDueResponse{Triggered: ops.CheckDue(c), Tasks: nonNilScheduledTasks(ops.ListTasks()), UnseenFailureCount: len(ops.UnseenFailures())}, nil
 		})
 	default:
 		return nil, pluginapi.NewError(pluginapi.CodeInvalidArgument, fmt.Sprintf("unknown wakeups.schedule action %q", action))
@@ -267,18 +252,10 @@ func nonNilScheduledTasks(tasks []pluginapi.ScheduledTask) []pluginapi.Scheduled
 	return tasks
 }
 
-func marshalWorktreeCollabResult(ctx context.Context, res any, err error) (json.RawMessage, error) {
-	if err != nil {
-		return nil, mapWorktreeCollabErr(ctx, err)
-	}
-	return MarshalJSON(res)
-}
-
 func mapWorktreeCollabErr(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
-	}
 	switch {
+	case err == nil:
+		return nil
 	case errors.Is(err, ErrScheduledEmptyName), errors.Is(err, ErrScheduledEmptyPrompt),
 		errors.Is(err, ErrScheduledInvalidKind), errors.Is(err, ErrScheduledInvalidDailyTime),
 		errors.Is(err, ErrScheduledInvalidInterval):
@@ -302,45 +279,37 @@ func (o *coordinatorWorktreeOps) Status(ctx context.Context, req pluginapi.Workt
 	if req.SessionID == "" {
 		return resp, nil
 	}
-	var snap wt.WorktreeRiskSnapshot
-	var ok bool
-	var err error
+	resp.Running = o.isSessionRunning(ctx, req.SessionID)
+	resp.Archived = o.isSessionArchived(ctx, req.SessionID)
+	snap, ok, err := wt.WorktreeRiskSnapshot{}, false, error(nil)
 	if req.Refresh {
-		snap, ok, err = o.coord.ProbeAndCache(ctx, req.SessionID)
-		if err != nil {
+		if snap, ok, err = o.coord.ProbeAndCache(ctx, req.SessionID); err != nil {
 			return pluginapi.WorktreeStatusResponse{}, err
 		}
 		// 建树失败记录没有活跃工作树，ProbeAndCache 会写入快照但返回 ok=false，补读快照保留错误详情。
 		if !ok {
 			snap, ok = o.coord.SnapshotOf(req.SessionID)
 		}
-	} else {
-		snap, ok = o.coord.SnapshotOf(req.SessionID)
-		if !ok && o.coord.Engine() != nil {
-			if rec, exists, gErr := o.coord.Engine().Store().GetSession(req.SessionID); gErr == nil && exists {
-				o.coord.SetRecordSnapshot(req.SessionID, rec, nil)
-				snap, ok = o.coord.SnapshotOf(req.SessionID)
-			}
+	} else if snap, ok = o.coord.SnapshotOf(req.SessionID); !ok {
+		if rec, exists := LookupWorktreeRecord(o.coord, req.SessionID); exists {
+			o.coord.SetRecordSnapshot(req.SessionID, rec, nil)
+			snap, ok = o.coord.SnapshotOf(req.SessionID)
 		}
 	}
 	if !ok {
 		return resp, nil
 	}
 	rec, st := snap.Record, snap.Probe
-	projID, picked := resp.ProjectID, resp.ProjectPicked
-	if projID == "" && rec.Project != "" {
-		projID, picked = rec.Project, o.coord.PickForProject(rec.Project)
+	if resp.ProjectID == "" && rec.Project != "" {
+		resp.ProjectID, resp.ProjectPicked = rec.Project, o.coord.PickForProject(rec.Project)
 	}
 	return pluginapi.WorktreeStatusResponse{
-		SessionID: req.SessionID, ProjectID: projID, ProjectPicked: picked,
-		HasActiveWorktree: rec.HasActiveWorktree(), Branch: rec.Branch, Base: rec.Base,
-		Root: rec.Root, CWD: rec.CWD, RepoRoot: rec.RepoRoot, SubDir: rec.SubDir,
-		Detached: snap.Detached, Error: rec.Error, Exists: st.Exists, Dirty: snap.Dirty,
-		Uncommitted: append([]string(nil), snap.Uncommitted...), UnmergedCount: snap.UnmergedCount,
-		BehindCount: snap.BehindCount, Conflicted: snap.Conflicted,
-		ConflictFiles: append([]string(nil), st.ConflictFiles...), CurrentBranch: st.CurrentBranch,
-		BranchExists: st.BranchExists, BaseExists: st.BaseExists,
-		CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
+		SessionID: req.SessionID, ProjectID: resp.ProjectID, ProjectPicked: resp.ProjectPicked, HasActiveWorktree: rec.HasActiveWorktree(),
+		Branch: rec.Branch, Base: rec.Base, Root: rec.Root, CWD: rec.CWD, RepoRoot: rec.RepoRoot, SubDir: rec.SubDir,
+		Detached: snap.Detached, Error: rec.Error, Exists: st.Exists, Dirty: snap.Dirty, Uncommitted: append([]string(nil), snap.Uncommitted...),
+		UnmergedCount: snap.UnmergedCount, BehindCount: snap.BehindCount, Conflicted: snap.Conflicted, ConflictFiles: append([]string(nil), st.ConflictFiles...),
+		CurrentBranch: st.CurrentBranch, BranchExists: st.BranchExists, BaseExists: st.BaseExists,
+		Running: resp.Running, Archived: resp.Archived, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
 	}, nil
 }
 
@@ -356,24 +325,24 @@ func (o *coordinatorWorktreeOps) List(ctx context.Context, req pluginapi.Worktre
 			return pluginapi.WorktreeListResponse{}, err
 		}
 	}
+	var projNames map[string]string
+	if o.hooks.ProjectNames != nil && len(list) > 0 {
+		projNames = o.hooks.ProjectNames(ctx)
+	}
 	items := make([]pluginapi.WorktreeManagedItem, 0, len(list))
 	for _, it := range list {
 		rec, st := it.Record, it.Probe
 		items = append(items, pluginapi.WorktreeManagedItem{
-			SessionID: it.SessionID, ProjectID: rec.Project, HasActiveWorktree: rec.HasActiveWorktree(),
-			Branch: rec.Branch, Base: rec.Base, Root: rec.Root, CWD: rec.CWD, RepoRoot: rec.RepoRoot,
-			SubDir: rec.SubDir, Detached: rec.Detached, Error: rec.Error, Exists: st.Exists, Dirty: st.Dirty,
-			Uncommitted: append([]string(nil), st.Uncommitted...), UnmergedCount: st.UnmergedCount,
+			SessionID: it.SessionID, ProjectID: rec.Project, ProjectName: strings.TrimSpace(projNames[rec.Project]),
+			HasActiveWorktree: rec.HasActiveWorktree(), Branch: rec.Branch, Base: rec.Base, Root: rec.Root, CWD: rec.CWD,
+			RepoRoot: rec.RepoRoot, SubDir: rec.SubDir, Detached: rec.Detached, Error: rec.Error, Exists: st.Exists,
+			Dirty: st.Dirty, Uncommitted: append([]string(nil), st.Uncommitted...), UnmergedCount: st.UnmergedCount,
 			BehindCount: st.BehindCount, Conflicted: st.Conflicted, ConflictFiles: append([]string(nil), st.ConflictFiles...),
 			CurrentBranch: st.CurrentBranch, BranchExists: st.BranchExists, BaseExists: st.BaseExists,
 			CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, Active: it.Active,
 		})
 	}
-	return pluginapi.WorktreeListResponse{
-		Items:           items,
-		Config:          pluginapi.WorktreeConfig(cfg),
-		ResolvedRootDir: o.coord.ResolvedRootDir(cfg),
-	}, nil
+	return pluginapi.WorktreeListResponse{Items: items, Config: pluginapi.WorktreeConfig(cfg), ResolvedRootDir: o.coord.ResolvedRootDir(cfg)}, nil
 }
 
 func (o *coordinatorWorktreeOps) GetConfig(_ context.Context) (pluginapi.WorktreeConfigResponse, error) {
@@ -418,8 +387,8 @@ func (o *coordinatorWorktreeOps) Sync(ctx context.Context, req pluginapi.Worktre
 	res, err := o.coord.SyncFromBase(ctx, req.SessionID, running)
 	o.notifyChanged(ctx, req.SessionID)
 	if err != nil {
-		if errors.Is(err, wt.ErrWorktreeDirty) && res.UncommittedCount > 0 {
-			return pluginapi.WorktreeSyncResponse{}, fmt.Errorf("%w (%d uncommitted files)", err, res.UncommittedCount)
+		if errors.Is(err, wt.ErrWorktreeDirty) {
+			return pluginapi.WorktreeSyncResponse{UncommittedCount: max(res.UncommittedCount, 1), BaseBranch: res.BaseBranch}, nil
 		}
 		return pluginapi.WorktreeSyncResponse{}, err
 	}
@@ -434,30 +403,23 @@ func (o *coordinatorWorktreeOps) Merge(ctx context.Context, req pluginapi.Worktr
 	o.notifyChanged(ctx, req.SessionID)
 	if err != nil {
 		switch {
-		case errors.Is(err, wt.ErrWorktreeDirty) && res.UncommittedCount > 0:
-			return pluginapi.WorktreeMergeResponse{}, fmt.Errorf("%w (%d uncommitted files)", err, res.UncommittedCount)
-		case errors.Is(err, wt.ErrMergeConflict) && len(res.ConflictFiles) > 0 && !strings.Contains(err.Error(), res.ConflictFiles[0]):
-			return pluginapi.WorktreeMergeResponse{}, fmt.Errorf("%w (%s)", err, strings.Join(res.ConflictFiles, ", "))
-		default:
-			return pluginapi.WorktreeMergeResponse{}, err
+		case errors.Is(err, wt.ErrWorktreeDirty):
+			return pluginapi.WorktreeMergeResponse{}, fmt.Errorf("%w (%d uncommitted files)", err, max(res.UncommittedCount, 1))
+		case errors.Is(err, wt.ErrMergeConflict) && len(res.ConflictFiles) > 0:
+			return pluginapi.WorktreeMergeResponse{ConflictFiles: append([]string(nil), res.ConflictFiles...), BaseBranch: res.BaseBranch, SourceBranch: res.SourceBranch}, nil
+		case errors.Is(err, wt.ErrBaseCheckedOutElsewhere) && strings.TrimSpace(res.ElsewherePath) != "":
+			return pluginapi.WorktreeMergeResponse{ElsewherePath: strings.TrimSpace(res.ElsewherePath), BaseBranch: res.BaseBranch, SourceBranch: res.SourceBranch}, nil
 		}
+		return pluginapi.WorktreeMergeResponse{}, err
 	}
 	return pluginapi.WorktreeMergeResponse{
-		AlreadyUpToDate: res.AlreadyUpToDate, Commits: res.Commits, UncommittedCount: res.UncommittedCount,
-		ConflictFiles: append([]string(nil), res.ConflictFiles...), ElsewherePath: res.ElsewherePath,
-		MergedCommit: res.MergedCommit, Method: res.Method, BaseBranch: res.BaseBranch, SourceBranch: res.SourceBranch,
+		AlreadyUpToDate: res.AlreadyUpToDate, Commits: res.Commits, UncommittedCount: res.UncommittedCount, ConflictFiles: append([]string(nil), res.ConflictFiles...),
+		ElsewherePath: res.ElsewherePath, MergedCommit: res.MergedCommit, Method: res.Method, BaseBranch: res.BaseBranch, SourceBranch: res.SourceBranch,
 	}, nil
 }
 
 func (o *coordinatorWorktreeOps) Remove(ctx context.Context, req pluginapi.WorktreeRemoveRequest) (pluginapi.WorktreeRemoveResponse, error) {
-	branch := ""
-	if snap, ok := o.coord.SnapshotOf(req.SessionID); ok {
-		branch = snap.Record.Branch
-	} else if o.coord.Engine() != nil {
-		if rec, exists, gErr := o.coord.Engine().Store().GetSession(req.SessionID); gErr == nil && exists {
-			branch = rec.Branch
-		}
-	}
+	rec, _ := LookupWorktreeRecord(o.coord, req.SessionID)
 	if !req.ClearErrorOnly && o.isSessionRunning(ctx, req.SessionID) {
 		return pluginapi.WorktreeRemoveResponse{}, wt.ErrSessionRunning
 	}
@@ -474,7 +436,7 @@ func (o *coordinatorWorktreeOps) Remove(ctx context.Context, req pluginapi.Workt
 		return pluginapi.WorktreeRemoveResponse{}, err
 	}
 	o.notifyChanged(ctx, req.SessionID)
-	return pluginapi.WorktreeRemoveResponse{OK: true, SessionID: req.SessionID, Branch: branch}, nil
+	return pluginapi.WorktreeRemoveResponse{OK: true, SessionID: req.SessionID, Branch: rec.Branch}, nil
 }
 
 func (o *coordinatorWorktreeOps) Clean(ctx context.Context, req pluginapi.WorktreeCleanRequest) (pluginapi.WorktreeCleanResponse, error) {
@@ -483,32 +445,83 @@ func (o *coordinatorWorktreeOps) Clean(ctx context.Context, req pluginapi.Worktr
 		return pluginapi.WorktreeCleanResponse{}, err
 	}
 	o.notifyChanged(ctx, "")
-	return pluginapi.WorktreeCleanResponse{
-		CleanedSessionIDs: append([]string(nil), res.CleanedSessionIDs...),
-		SkippedDirty:      res.SkippedDirty,
-		SkippedActive:     res.SkippedActive,
-	}, nil
+	return pluginapi.WorktreeCleanResponse{CleanedSessionIDs: append([]string(nil), res.CleanedSessionIDs...), SkippedDirty: res.SkippedDirty, SkippedActive: res.SkippedActive}, nil
+}
+
+// LookupWorktreeRecord 优先从协调器快照、其次从持久化工作树索引查询指定会话的工作树记录。
+func LookupWorktreeRecord(coord *wt.Coordinator, sid string) (wt.SessionRecord, bool) {
+	if coord == nil || sid == "" {
+		return wt.SessionRecord{}, false
+	}
+	if snap, ok := coord.SnapshotOf(sid); ok {
+		return snap.Record, true
+	}
+	if eng := coord.Engine(); eng != nil {
+		rec, ok, err := eng.Store().GetSession(sid)
+		return rec, err == nil && ok
+	}
+	return wt.SessionRecord{}, false
+}
+
+// CollectWorktreeSessionSets 从会话存储收集全部现存会话集合与未归档活跃会话集合。
+func CollectWorktreeSessionSets(ctx context.Context, store *session.Store) (existing, active map[string]bool, err error) {
+	existing, active = map[string]bool{}, map[string]bool{}
+	if store == nil {
+		return existing, active, nil
+	}
+	list, err := store.List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, s := range list {
+		if s.ID != "" {
+			existing[s.ID] = true
+			if !s.Archived {
+				active[s.ID] = true
+			}
+		}
+	}
+	return existing, active, nil
+}
+
+// StartupMaintainWorktrees 执行启动期工作树孤儿裁剪（仅现存会话集非空时执行）与自动清理，返回是否发生变更。
+func StartupMaintainWorktrees(ctx context.Context, coord *wt.Coordinator, store *session.Store) (bool, error) {
+	if coord == nil || store == nil {
+		return false, nil
+	}
+	existing, active, err := CollectWorktreeSessionSets(ctx, store)
+	if err != nil {
+		return false, err
+	}
+	pruned, pruneErr := 0, error(nil)
+	if len(existing) > 0 {
+		pruned, pruneErr = coord.PruneOrphans(ctx, existing)
+	}
+	cleanRes, cleanErr := coord.AutoClean(ctx, active, false)
+	return pruned > 0 || len(cleanRes.CleanedSessionIDs) > 0, errors.Join(pruneErr, cleanErr)
 }
 
 func (o *coordinatorWorktreeOps) isSessionRunning(ctx context.Context, sessionID string) bool {
 	return o.hooks.IsSessionRunning != nil && o.hooks.IsSessionRunning(ctx, sessionID)
 }
 
+func (o *coordinatorWorktreeOps) isSessionArchived(ctx context.Context, sessionID string) bool {
+	if o.hooks.Store != nil && sessionID != "" {
+		if sum, err := o.hooks.Store.Get(ctx, sessionID); err == nil {
+			return sum.Archived
+		}
+	}
+	return sessionID != "" && o.hooks.IsSessionArchived != nil && o.hooks.IsSessionArchived(ctx, sessionID)
+}
+
 func (o *coordinatorWorktreeOps) activeSessionIDs(ctx context.Context) map[string]bool {
 	if o.hooks.ActiveSessionIDs != nil {
 		return o.hooks.ActiveSessionIDs(ctx)
 	}
-	out := map[string]bool{}
-	if o.hooks.Store != nil {
-		if list, err := o.hooks.Store.List(ctx); err == nil {
-			for _, s := range list {
-				if !s.Archived {
-					out[s.ID] = true
-				}
-			}
-		}
+	if _, active, err := CollectWorktreeSessionSets(ctx, o.hooks.Store); err == nil {
+		return active
 	}
-	return out
+	return map[string]bool{}
 }
 
 func (o *coordinatorWorktreeOps) notifyChanged(ctx context.Context, sessionID string) {
@@ -532,10 +545,7 @@ func ValidateScheduledTask(task *pluginapi.ScheduledTask) error {
 	if task == nil {
 		return ErrScheduledEmptyName
 	}
-	for _, f := range []*string{
-		&task.ID, &task.Name, &task.Prompt, &task.ProjectID, &task.CWD,
-		&task.AgentID, &task.Kind, &task.DailyTime, &task.LastSessionID, &task.LastError,
-	} {
+	for _, f := range []*string{&task.ID, &task.Name, &task.Prompt, &task.ProjectID, &task.CWD, &task.AgentID, &task.Kind, &task.DailyTime, &task.LastSessionID, &task.LastError} {
 		*f = strings.TrimSpace(*f)
 	}
 	if task.Name == "" {
@@ -559,8 +569,7 @@ func ValidateScheduledTask(task *pluginapi.ScheduledTask) error {
 		return fmt.Errorf("%w: %q", ErrScheduledInvalidKind, task.Kind)
 	}
 	switch task.LastStatus {
-	case pluginapi.ScheduledTaskStatusIdle, pluginapi.ScheduledTaskStatusRunning,
-		pluginapi.ScheduledTaskStatusDone, pluginapi.ScheduledTaskStatusFailed:
+	case pluginapi.ScheduledTaskStatusIdle, pluginapi.ScheduledTaskStatusRunning, pluginapi.ScheduledTaskStatusDone, pluginapi.ScheduledTaskStatusFailed:
 	default:
 		task.LastStatus = pluginapi.ScheduledTaskStatusIdle
 	}
@@ -584,26 +593,20 @@ func ScheduledNextRunAt(task pluginapi.ScheduledTask, from time.Time) (time.Time
 		}
 		return cand, true
 	case pluginapi.ScheduledTaskKindInterval:
-		if task.IntervalMinutes < 1 {
-			return time.Time{}, false
+		if task.IntervalMinutes >= 1 {
+			return from.Add(time.Duration(task.IntervalMinutes) * time.Minute), true
 		}
-		return from.Add(time.Duration(task.IntervalMinutes) * time.Minute), true
-	default:
-		return time.Time{}, false
 	}
+	return time.Time{}, false
 }
 
 // ScheduledWasMissedSince 判断启用中的任务在当前时刻 now 是否已到达或错过触发周期。
 func ScheduledWasMissedSince(task pluginapi.ScheduledTask, now time.Time) bool {
-	if !task.Enabled || now.IsZero() {
-		return false
+	if anchor, ok := scheduledTaskAnchor(task, now.Location()); task.Enabled && !now.IsZero() && ok {
+		due, ok := ScheduledNextRunAt(task, anchor)
+		return ok && !now.Before(due)
 	}
-	anchor, ok := scheduledTaskAnchor(task, now.Location())
-	if !ok {
-		return false
-	}
-	due, ok := ScheduledNextRunAt(task, anchor)
-	return ok && !now.Before(due)
+	return false
 }
 
 // ComputeScheduledNextRunAt 返回启用任务相对当前时刻 now 的下一次计划运行时间。
@@ -620,16 +623,17 @@ func ComputeScheduledNextRunAt(task pluginapi.ScheduledTask, now time.Time) (tim
 }
 
 func scheduledTaskAnchor(task pluginapi.ScheduledTask, loc *time.Location) (time.Time, bool) {
+	ts := task.LastRunAt
+	if ts <= 0 {
+		ts = task.CreatedAt
+	}
+	if ts <= 0 {
+		return time.Time{}, false
+	}
 	if loc == nil {
 		loc = time.Local
 	}
-	if task.LastRunAt > 0 {
-		return time.UnixMilli(task.LastRunAt).In(loc), true
-	}
-	if task.CreatedAt > 0 {
-		return time.UnixMilli(task.CreatedAt).In(loc), true
-	}
-	return time.Time{}, false
+	return time.UnixMilli(ts).In(loc), true
 }
 
 func withScheduledNextRunAt(task pluginapi.ScheduledTask, now time.Time) pluginapi.ScheduledTask {

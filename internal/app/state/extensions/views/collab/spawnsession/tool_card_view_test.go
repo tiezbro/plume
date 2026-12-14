@@ -319,17 +319,23 @@ func TestToolCardWorktreeModelEffortBusyRetryAndHandOff(t *testing.T) {
 	}
 
 	deps := Deps{
-		ModelPicker: func(key, selected string, choose func(string)) {
+		ModelPicker: func(opts ModelPickerOptions) {
 			label := "Model Alpha"
-			if selected == "p/beta" {
+			if opts.Selected == "p/beta" {
 				label = "Model Beta"
 			}
 			primitive.ClickableBox(primitive.ClickableBoxSpec{
-				Key:   key,
-				Label: func() string { return "选择模型" },
-				Tone:  primitive.ToneGhost,
+				Key:      opts.Key,
+				Label:    func() string { return "选择模型" },
+				Tone:     primitive.ToneGhost,
+				Disabled: opts.Disabled,
 				OnClick: func() {
-					choose("p/beta")
+					if opts.OnBeforeOpen != nil {
+						opts.OnBeforeOpen()
+					}
+					if opts.OnSelect != nil {
+						opts.OnSelect("p/beta")
+					}
 				},
 				Children: func(_ primitive.InteractiveState) {
 					ui.Text(label).Style(s.FontSize(theme.FontControl))
@@ -402,7 +408,8 @@ func TestToolCardWorktreeModelEffortBusyRetryAndHandOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	if approveMeta.ProposalID != "prop-1" || approveMeta.UseWorktree == nil || !*approveMeta.UseWorktree ||
-		approveMeta.Model != "p/beta" || approveMeta.ThinkingEffort != "high" {
+		approveMeta.Model == nil || *approveMeta.Model != "p/beta" ||
+		approveMeta.ThinkingEffort == nil || *approveMeta.ThinkingEffort != "high" {
 		t.Fatalf("proposal.approve 载荷不符：%#v", approveMeta)
 	}
 

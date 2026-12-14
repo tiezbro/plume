@@ -56,6 +56,8 @@ const (
 	browserIconName         = "globe"
 	cmdOpenName             = "open"
 	cmdNewTabName           = "new-tab"
+	cmdDevToolsName         = "browser-devtools"
+	cmdSettingsName         = "browser-settings"
 )
 
 //go:embed skill_browser.md
@@ -386,6 +388,18 @@ func buildCommandDecls(locale string) []pluginapi.CommandDecl {
 			Title:       txt.cmdNewTabTitle,
 			Description: txt.cmdNewTabDesc,
 			Usage:       "[url]",
+		},
+		{
+			Name:        cmdDevToolsName,
+			Prefix:      "/",
+			Title:       txt.cmdDevToolsTitle,
+			Description: txt.cmdDevToolsDesc,
+		},
+		{
+			Name:        cmdSettingsName,
+			Prefix:      "/",
+			Title:       txt.cmdSettingsTitle,
+			Description: txt.cmdSettingsDesc,
 		},
 	}
 }

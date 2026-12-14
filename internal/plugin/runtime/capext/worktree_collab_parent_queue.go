@@ -4,6 +4,7 @@ package capext
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +13,14 @@ import (
 	"plume/internal/core/session"
 )
 
-// ParentQueueOps 抽象宿主侧 parent.enqueue 能力的全部 5 个父队列投递/管理动作与父会话截断/删除级联清理事务。
+const (
+	// ParentDeliverModeSendNow 表示立刻中断/发出父会话中已排队的指定条目（走 SendQueueItemNow）。
+	ParentDeliverModeSendNow = "send_now"
+	// ParentDeliverModeTransferToChild 表示将父会话排队项（含完整附件与文件引用）原子转发到侧聊子会话并在受理后清除源项。
+	ParentDeliverModeTransferToChild = "transfer_to_child"
+)
+
+// ParentQueueOps 抽象宿主侧 parent.enqueue 能力的全部 5 个父队列投递/管理动作与父/侧聊会话截断/删除级联清理事务。
 type ParentQueueOps interface {
 	Enqueue(ctx context.Context, fromPlugin string, req pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error)
 	Send(ctx context.Context, fromPlugin string, req pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error)
@@ -20,6 +28,7 @@ type ParentQueueOps interface {
 	Clear(ctx context.Context, req pluginapi.ParentEnqueueClearRequest) (pluginapi.ParentEnqueueClearResponse, error)
 	List(ctx context.Context, req pluginapi.ParentEnqueueListRequest) (pluginapi.ParentEnqueueListResponse, error)
 	CascadeParentTruncated(ctx context.Context, parentID string) (ParentCascadeResult, error)
+	CascadeSideChatTruncated(ctx context.Context, parentID, childID string, removedToolCallIDs []string) (ParentCascadeResult, error)
 	CascadeParentDeleted(ctx context.Context, sessionID string) (ParentCascadeResult, error)
 }
 
@@ -41,6 +50,8 @@ type ParentQueueConfig struct {
 	IsParentIdle      func(ctx context.Context, parentID string) bool
 	PumpIdleQueueHead func(ctx context.Context, parentID string) (startedItemID string, pumped bool)
 	SendSession       func(ctx context.Context, parentID, text string) (turnID string, err error)
+	SendQueueItemNow  func(ctx context.Context, parentID, itemID string) error
+	TransferQueueItem func(ctx context.Context, parentID, childID, itemID string) error
 	SteerSession      func(ctx context.Context, parentID, text string) error
 	StopSession       func(ctx context.Context, sessionID string) error
 	Clock             func() time.Time
@@ -66,11 +77,7 @@ func (p *DefaultParentQueueOps) now() time.Time {
 }
 
 // Enqueue 一次完成父会话 SQLite 队列落盘、UI SessionView.Queue 同步回调以及空闲时 PumpIdleQueueHead 推泵。
-func (p *DefaultParentQueueOps) Enqueue(
-	ctx context.Context,
-	fromPlugin string,
-	req pluginapi.ParentEnqueueRequest,
-) (pluginapi.ParentEnqueueResponse, error) {
+func (p *DefaultParentQueueOps) Enqueue(ctx context.Context, fromPlugin string, req pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error) {
 	if p == nil {
 		return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "parent queue ops not configured")
 	}
@@ -92,14 +99,8 @@ func (p *DefaultParentQueueOps) Enqueue(
 	if err != nil {
 		return pluginapi.ParentEnqueueResponse{}, MapErr(ctx, err)
 	}
-	if p.cfg.SyncQueueAppend != nil {
-		if sErr := p.cfg.SyncQueueAppend(ctx, parentID, saved); sErr != nil {
-			// UI 同步失败时立即回滚 SQLite 排队条目，防止磁盘与内存队列分裂。
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = p.cfg.Store.RemoveQueueItem(cleanCtx, parentID, saved.ID)
-			cancel()
-			return pluginapi.ParentEnqueueResponse{}, MapErr(ctx, sErr)
-		}
+	if err := p.syncQueueAppendOrRollback(ctx, parentID, saved); err != nil {
+		return pluginapi.ParentEnqueueResponse{}, err
 	}
 	pumped := false
 	if req.PumpIfIdle && p.cfg.PumpIdleQueueHead != nil && (p.cfg.IsParentIdle == nil || p.cfg.IsParentIdle(ctx, parentID)) {
@@ -115,14 +116,54 @@ func (p *DefaultParentQueueOps) Enqueue(
 	}, nil
 }
 
-// Send 向目标父会话立即发送一条新消息并启动回合。
-func (p *DefaultParentQueueOps) Send(
-	ctx context.Context,
-	_ string,
-	req pluginapi.ParentEnqueueRequest,
-) (pluginapi.ParentEnqueueResponse, error) {
+func (p *DefaultParentQueueOps) syncQueueAppendOrRollback(ctx context.Context, parentID string, saved session.QueueItem) error {
+	if p.cfg.SyncQueueAppend == nil {
+		return nil
+	}
+	if err := p.cfg.SyncQueueAppend(ctx, parentID, saved); err != nil {
+		// UI 同步失败时立即回滚 SQLite 排队条目，防止磁盘与内存队列分裂。
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = p.cfg.Store.RemoveQueueItem(cleanCtx, parentID, saved.ID)
+		cancel()
+		return MapErr(ctx, err)
+	}
+	return nil
+}
+
+// Send 向目标父会话立即发送一条新消息，或按 DeliverMode 执行排队项立即发出（send_now）/原子转发至子会话（transfer_to_child）。
+func (p *DefaultParentQueueOps) Send(ctx context.Context, _ string, req pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error) {
 	if p == nil {
 		return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "parent queue ops not configured")
+	}
+	origin := strings.ToLower(strings.TrimSpace(req.Origin))
+	mode := strings.ToLower(strings.TrimSpace(req.DeliverMode))
+	switch {
+	case origin == ParentDeliverModeSendNow || mode == ParentDeliverModeSendNow:
+		parentID, itemID := pickFirst(req.ParentSessionID, req.SessionID), pickFirst(req.TaskID, req.DisplayText)
+		if !IsSafeID(parentID) || strings.TrimSpace(itemID) == "" {
+			return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "send_now requires valid parentSessionId and itemId")
+		}
+		if p.cfg.SendQueueItemNow == nil {
+			return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "send_now handler is not configured")
+		}
+		if err := p.cfg.SendQueueItemNow(ctx, parentID, itemID); err != nil {
+			return pluginapi.ParentEnqueueResponse{}, MapErr(ctx, err)
+		}
+		return pluginapi.ParentEnqueueResponse{OK: true, ParentSessionID: parentID, SessionID: parentID, QueueItemID: itemID}, nil
+	case origin == ParentDeliverModeTransferToChild || mode == ParentDeliverModeTransferToChild:
+		parentID := pickFirst(req.ParentSessionID, req.SessionID)
+		childID := strings.TrimSpace(req.ChildID)
+		itemID := pickFirst(req.TaskID, req.DisplayText)
+		if !IsSafeID(parentID) || !IsSafeID(childID) || strings.TrimSpace(itemID) == "" {
+			return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeInvalidArgument, "transfer_to_child requires parentSessionId, childId, and itemId")
+		}
+		if p.cfg.TransferQueueItem == nil {
+			return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "transfer_to_child handler is not configured")
+		}
+		if err := p.cfg.TransferQueueItem(ctx, parentID, childID, itemID); err != nil {
+			return pluginapi.ParentEnqueueResponse{}, MapErr(ctx, err)
+		}
+		return pluginapi.ParentEnqueueResponse{OK: true, ParentSessionID: parentID, SessionID: parentID, QueueItemID: itemID}, nil
 	}
 	parentID, text, err := validateParentEnqueueRequest(req, "send")
 	if err != nil {
@@ -144,11 +185,7 @@ func (p *DefaultParentQueueOps) Send(
 }
 
 // Steer 向运行中的父会话发起插话纠偏；未提供即时插话回调时回落写入 SQLite Steered 队列并同步 UI。
-func (p *DefaultParentQueueOps) Steer(
-	ctx context.Context,
-	fromPlugin string,
-	req pluginapi.ParentEnqueueRequest,
-) (pluginapi.ParentEnqueueResponse, error) {
+func (p *DefaultParentQueueOps) Steer(ctx context.Context, fromPlugin string, req pluginapi.ParentEnqueueRequest) (pluginapi.ParentEnqueueResponse, error) {
 	if p == nil {
 		return pluginapi.ParentEnqueueResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "parent queue ops not configured")
 	}
@@ -174,13 +211,8 @@ func (p *DefaultParentQueueOps) Steer(
 		if err != nil {
 			return pluginapi.ParentEnqueueResponse{}, MapErr(ctx, err)
 		}
-		if p.cfg.SyncQueueAppend != nil {
-			if sErr := p.cfg.SyncQueueAppend(ctx, parentID, saved); sErr != nil {
-				cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = p.cfg.Store.RemoveQueueItem(cleanCtx, parentID, saved.ID)
-				cancel()
-				return pluginapi.ParentEnqueueResponse{}, MapErr(ctx, sErr)
-			}
+		if err := p.syncQueueAppendOrRollback(ctx, parentID, saved); err != nil {
+			return pluginapi.ParentEnqueueResponse{}, err
 		}
 		items, _ := p.cfg.Store.ListQueue(ctx, parentID)
 		return pluginapi.ParentEnqueueResponse{
@@ -193,10 +225,7 @@ func (p *DefaultParentQueueOps) Steer(
 }
 
 // Clear 按父会话与可选条目/子会话/任务/来源维度的过滤条件清理 SQLite 队列条目并同步 UI。
-func (p *DefaultParentQueueOps) Clear(
-	ctx context.Context,
-	req pluginapi.ParentEnqueueClearRequest,
-) (pluginapi.ParentEnqueueClearResponse, error) {
+func (p *DefaultParentQueueOps) Clear(ctx context.Context, req pluginapi.ParentEnqueueClearRequest) (pluginapi.ParentEnqueueClearResponse, error) {
 	if p == nil || p.cfg.Store == nil {
 		return pluginapi.ParentEnqueueClearResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "session store is not configured")
 	}
@@ -217,10 +246,7 @@ func (p *DefaultParentQueueOps) Clear(
 }
 
 // List 列举父会话待执行队列条目并支持按 ChildID/Origin 过滤。
-func (p *DefaultParentQueueOps) List(
-	ctx context.Context,
-	req pluginapi.ParentEnqueueListRequest,
-) (pluginapi.ParentEnqueueListResponse, error) {
+func (p *DefaultParentQueueOps) List(ctx context.Context, req pluginapi.ParentEnqueueListRequest) (pluginapi.ParentEnqueueListResponse, error) {
 	if p == nil || p.cfg.Store == nil {
 		return pluginapi.ParentEnqueueListResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "session store is not configured")
 	}
@@ -258,6 +284,38 @@ func (p *DefaultParentQueueOps) CascadeParentTruncated(ctx context.Context, pare
 	}
 	if p.cfg.Store != nil {
 		removed, _, err := p.removeMatchingQueueItems(ctx, pid, isCollabQueueItem)
+		if err != nil {
+			return res, err
+		}
+		res.ClearedQueueIDs = removed
+	}
+	return res, nil
+}
+
+// CascadeSideChatTruncated 在侧聊子会话撤回/编辑截断时仅精准取消关联工具调用的任务与父队列项，不误伤其他子会话或无关任务。
+func (p *DefaultParentQueueOps) CascadeSideChatTruncated(ctx context.Context, parentID, childID string, removedToolCallIDs []string) (ParentCascadeResult, error) {
+	pid, cid := strings.TrimSpace(parentID), strings.TrimSpace(childID)
+	res := ParentCascadeResult{SessionID: cid}
+	if p == nil || pid == "" || cid == "" || len(removedToolCallIDs) == 0 {
+		return res, nil
+	}
+	cancelledTaskIDs := map[string]bool{}
+	if p.cfg.TaskLedger != nil {
+		for _, rec := range p.cfg.TaskLedger.ListForParent(pid) {
+			if rec.ChildSessionID != cid || !slices.Contains(removedToolCallIDs, rec.ToolCallID) {
+				continue
+			}
+			if _, changed := p.cfg.TaskLedger.Cancel(rec.ID, delivery.TaskStopParentTruncated); changed {
+				res.CancelledTaskIDs = append(res.CancelledTaskIDs, rec.ID)
+			}
+			cancelledTaskIDs[rec.ID] = true
+		}
+	}
+	if p.cfg.Store != nil {
+		removed, _, err := p.removeMatchingQueueItems(ctx, pid, func(it session.QueueItem) bool {
+			tid := queueItemTaskID(it)
+			return it.ChildID == cid && (cancelledTaskIDs[tid] || cancelledTaskIDs[it.ID] || slices.Contains(removedToolCallIDs, tid))
+		})
 		if err != nil {
 			return res, err
 		}
@@ -308,11 +366,7 @@ func (p *DefaultParentQueueOps) CascadeParentDeleted(ctx context.Context, sessio
 	return res, nil
 }
 
-func (p *DefaultParentQueueOps) removeMatchingQueueItems(
-	ctx context.Context,
-	parentID string,
-	match func(session.QueueItem) bool,
-) ([]string, int, error) {
+func (p *DefaultParentQueueOps) removeMatchingQueueItems(ctx context.Context, parentID string, match func(session.QueueItem) bool) ([]string, int, error) {
 	items, err := p.cfg.Store.ListQueue(ctx, parentID)
 	if err != nil {
 		return nil, 0, err
@@ -337,11 +391,7 @@ func (p *DefaultParentQueueOps) removeMatchingQueueItems(
 	return removed, remaining, nil
 }
 
-func (p *DefaultParentQueueOps) stopTasksChildren(
-	ctx context.Context,
-	tasks []delivery.TaskRecord,
-	skipSessionID string,
-) ([]string, []string) {
+func (p *DefaultParentQueueOps) stopTasksChildren(ctx context.Context, tasks []delivery.TaskRecord, skipSessionID string) ([]string, []string) {
 	var taskIDs, stopped []string
 	seen := map[string]bool{}
 	for _, rec := range tasks {
@@ -363,10 +413,7 @@ func (p *DefaultParentQueueOps) stopTasksChildren(
 }
 
 // RegisterTask 向宿主 TaskLedger 登记一条协作任务（允许 ChildSessionID 为空以兼容 provider_native 任务）。
-func (c *DefaultCollabSubsessionCoordinator) RegisterTask(
-	ctx context.Context,
-	req pluginapi.SubsessionRegisterTaskRequest,
-) (pluginapi.SubsessionRegisterTaskResponse, error) {
+func (c *DefaultCollabSubsessionCoordinator) RegisterTask(ctx context.Context, req pluginapi.SubsessionRegisterTaskRequest) (pluginapi.SubsessionRegisterTaskResponse, error) {
 	if c == nil || c.cfg.TaskLedger == nil {
 		return pluginapi.SubsessionRegisterTaskResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "task ledger is not configured")
 	}
@@ -394,10 +441,7 @@ func (c *DefaultCollabSubsessionCoordinator) RegisterTask(
 }
 
 // UpdateTask 增量更新已登记协作任务的状态、活动日志、结构化产出或终态摘要（支持 MemoryOnly 高频流式增量写）。
-func (c *DefaultCollabSubsessionCoordinator) UpdateTask(
-	ctx context.Context,
-	req pluginapi.SubsessionUpdateTaskRequest,
-) (pluginapi.SubsessionUpdateTaskResponse, error) {
+func (c *DefaultCollabSubsessionCoordinator) UpdateTask(ctx context.Context, req pluginapi.SubsessionUpdateTaskRequest) (pluginapi.SubsessionUpdateTaskResponse, error) {
 	if c == nil || c.cfg.TaskLedger == nil {
 		return pluginapi.SubsessionUpdateTaskResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "task ledger is not configured")
 	}
@@ -429,10 +473,7 @@ func (c *DefaultCollabSubsessionCoordinator) UpdateTask(
 }
 
 // GetTask 按 TaskID > ChildSessionID > ToolCallID > Query 优先级查询单条协作任务快照。
-func (c *DefaultCollabSubsessionCoordinator) GetTask(
-	_ context.Context,
-	req pluginapi.SubsessionGetTaskRequest,
-) (pluginapi.SubsessionGetTaskResponse, error) {
+func (c *DefaultCollabSubsessionCoordinator) GetTask(_ context.Context, req pluginapi.SubsessionGetTaskRequest) (pluginapi.SubsessionGetTaskResponse, error) {
 	if c == nil || c.cfg.TaskLedger == nil {
 		return pluginapi.SubsessionGetTaskResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "task ledger is not configured")
 	}
@@ -470,10 +511,7 @@ func (c *DefaultCollabSubsessionCoordinator) GetTask(
 }
 
 // ListTasks 按父会话、归属插件、来源与状态筛选协作任务列表并返回账本版本号。
-func (c *DefaultCollabSubsessionCoordinator) ListTasks(
-	_ context.Context,
-	req pluginapi.SubsessionListTasksRequest,
-) (pluginapi.SubsessionListTasksResponse, error) {
+func (c *DefaultCollabSubsessionCoordinator) ListTasks(_ context.Context, req pluginapi.SubsessionListTasksRequest) (pluginapi.SubsessionListTasksResponse, error) {
 	if c == nil || c.cfg.TaskLedger == nil {
 		return pluginapi.SubsessionListTasksResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "task ledger is not configured")
 	}
@@ -505,10 +543,7 @@ func (c *DefaultCollabSubsessionCoordinator) ListTasks(
 
 // CancelTask 取消单条协作任务或批量取消父会话下活跃任务，并在 StopSession 为真时停跑关联子会话。
 // 当上下文携带调用方插件身份时严格按 Owner 隔离，禁止跨插件取消其他插件任务或误停其子会话。
-func (c *DefaultCollabSubsessionCoordinator) CancelTask(
-	ctx context.Context,
-	req pluginapi.SubsessionCancelTaskRequest,
-) (pluginapi.SubsessionCancelTaskResponse, error) {
+func (c *DefaultCollabSubsessionCoordinator) CancelTask(ctx context.Context, req pluginapi.SubsessionCancelTaskRequest) (pluginapi.SubsessionCancelTaskResponse, error) {
 	if c == nil || c.cfg.TaskLedger == nil {
 		return pluginapi.SubsessionCancelTaskResponse{}, pluginapi.NewError(pluginapi.CodeUnsupported, "task ledger is not configured")
 	}

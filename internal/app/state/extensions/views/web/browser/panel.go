@@ -142,8 +142,9 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		if snap.activeTab == nil {
 			return browserViewportKey{shown: shown}
 		}
-		canMountLive := deps.BuildViewport != nil && snap.loaded && shown && !snap.crashed
-		loadingStage := !snap.crashed && !snap.loaded && (snap.loading || shown)
+		wvAvail := deps.BuildViewport != nil && (deps.WebViewAvailable == nil || deps.WebViewAvailable())
+		canMountLive := wvAvail && snap.loaded && shown && !snap.crashed
+		loadingStage := wvAvail && !snap.crashed && !snap.loaded && (snap.loading || snap.creating || shown)
 		vk := browserViewportKey{
 			hasTab:       true,
 			crashed:      snap.crashed,
@@ -174,7 +175,8 @@ func BuildPanel(v pluginsurface.View, deps Deps) {
 		// 跳转/建页/休眠懒重载中展示顶部 2px 细进度条。
 		ui.Show(func() bool {
 			snap := stateMemo.Get()
-			return snap.activeTab != nil && (snap.loading || (!snap.loaded && panelReadShown(v)))
+			wvAvail := deps.BuildViewport != nil && (deps.WebViewAvailable == nil || deps.WebViewAvailable())
+			return wvAvail && snap.activeTab != nil && (snap.loading || snap.creating || (!snap.loaded && panelReadShown(v)))
 		}, func() {
 			ui.Row().Key(st.kp+"-loading").Style(
 				s.Width(s.Fill), s.Height(2), s.NoShrink(true),
@@ -231,7 +233,7 @@ func (st *browserPanelState) buildInnerTabStrip(stateMemo *ui.Memo[*browserPanel
 			})
 			isDormantMemo := ui.NewMemo(func() bool {
 				if t, ok := findTab(stateMemo.Get().tabs); ok {
-					return !t.Loaded && !t.Loading
+					return !t.Loaded && !t.Loading && !t.Creating
 				}
 				return false
 			})

@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -100,6 +102,90 @@ func listChildSessions(ctx context.Context, host *pluginsdk.Host, parentID strin
 	return resp.Sessions, nil
 }
 
+// listAllSessions 按 HasMore 翻页拉取全部可见会话摘要，供启动对账与派单去向筛选使用。
+func listAllSessions(ctx context.Context, host *pluginsdk.Host) ([]sessionMeta, error) {
+	var all []sessionMeta
+	offset := 0
+	for {
+		var resp struct {
+			Sessions []sessionMeta `json:"sessions"`
+			Total    int           `json:"total,omitempty"`
+			HasMore  bool          `json:"hasMore"`
+		}
+		err := callHostJSON(ctx, host, pluginapi.CapSessionsRead, "list", "", "", map[string]any{
+			"limit":  200,
+			"offset": offset,
+		}, &resp)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, resp.Sessions...)
+		if !resp.HasMore || len(resp.Sessions) == 0 {
+			break
+		}
+		nextOffset := offset + len(resp.Sessions)
+		if nextOffset <= offset || (resp.Total > 0 && nextOffset >= resp.Total) {
+			break
+		}
+		offset = nextOffset
+	}
+	return all, nil
+}
+
+type hostModelEntry struct {
+	ID         string `json:"id"`
+	ModelID    string `json:"modelId,omitempty"`
+	ProviderID string `json:"providerId,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	PluginID   string `json:"pluginId,omitempty"`
+	HarnessID  string `json:"harnessId,omitempty"`
+	Name       string `json:"name,omitempty"`
+}
+
+func (m hostModelEntry) resolvedHarnessID() string {
+	return firstNonEmpty(m.HarnessID, m.AgentID, m.PluginID, m.ProviderID)
+}
+
+func fetchAvailableModels(ctx context.Context, host *pluginsdk.Host) ([]hostModelEntry, error) {
+	var resp struct {
+		Models []hostModelEntry `json:"models"`
+	}
+	if err := callHostJSON(ctx, host, pluginapi.CapSessionsRead, "models", "", "", nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Models, nil
+}
+
+type parentReportMeta struct {
+	Status   string `json:"status,omitempty"`
+	Running  bool   `json:"running,omitempty"`
+	PlanMode bool   `json:"planMode,omitempty"`
+}
+
+func fetchParentReportMeta(ctx context.Context, host *pluginsdk.Host, parentID string) (parentReportMeta, bool) {
+	pid := strings.TrimSpace(parentID)
+	if host == nil || pid == "" {
+		return parentReportMeta{}, false
+	}
+	rep, err := host.Subsessions().Report(ctx, pluginapi.SubsessionReportRequest{SessionID: pid})
+	if err != nil {
+		return parentReportMeta{}, false
+	}
+	var out parentReportMeta
+	if raw := bytes.TrimSpace(rep.Report); len(raw) > 0 && raw[0] == '{' {
+		_ = json.Unmarshal(raw, &out)
+	}
+	if out.Status == "" && rep.State != "" {
+		out.Status = string(rep.State)
+	}
+	if !out.Running && (rep.State == pluginapi.CollabTaskStateRunning ||
+		strings.EqualFold(out.Status, "running") || strings.EqualFold(out.Status, "working")) {
+		out.Running = true
+	}
+	return out, true
+}
+
 func fetchSessionMessages(ctx context.Context, host *pluginsdk.Host, sessionID string) ([]chatMessage, error) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
@@ -107,9 +193,10 @@ func fetchSessionMessages(ctx context.Context, host *pluginsdk.Host, sessionID s
 	}
 	var all []chatMessage
 	offset := 0
-	for pageIdx := 0; pageIdx < 10; pageIdx++ {
+	for {
 		var resp struct {
 			Messages []chatMessage `json:"messages"`
+			Total    int           `json:"total,omitempty"`
 			HasMore  bool          `json:"hasMore"`
 		}
 		err := callHostJSON(ctx, host, pluginapi.CapSessionsRead, "messages", "", sid, map[string]any{
@@ -124,7 +211,12 @@ func fetchSessionMessages(ctx context.Context, host *pluginsdk.Host, sessionID s
 		if !resp.HasMore || len(resp.Messages) == 0 {
 			break
 		}
-		offset += len(resp.Messages)
+		nextOffset := offset + len(resp.Messages)
+		// 仅当 offset 实际推进且未触及声明总数时继续翻页，突破固定页数上限并防止异常宿主死循环。
+		if nextOffset <= offset || (resp.Total > 0 && nextOffset >= resp.Total) {
+			break
+		}
+		offset = nextOffset
 	}
 	return all, nil
 }
@@ -188,10 +280,37 @@ func stopSession(ctx context.Context, host *pluginsdk.Host, sessionID string) er
 	}, nil)
 }
 
-func deleteSessionTree(ctx context.Context, host *pluginsdk.Host, sessionID string) error {
+// pluginErrorCode 从插件协议结构化错误中提取稳定错误码；非协议错误返回空码。
+func pluginErrorCode(err error) pluginapi.Code {
+	if err == nil {
+		return ""
+	}
+	var pe *pluginapi.Error
+	if errors.As(err, &pe) && pe != nil {
+		return pe.Code
+	}
+	return ""
+}
+
+// deleteSessionTree 在删除前强制核验目标会话必须是归属 ownerID 的真侧聊子会话，
+// 绝不误删顶层会话或其他插件子会话。
+func deleteSessionTree(ctx context.Context, host *pluginsdk.Host, ownerID, sessionID string) error {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
 		return nil
+	}
+	meta, err := fetchSessionMeta(ctx, host, sid)
+	if err != nil {
+		if pluginErrorCode(err) == pluginapi.CodeNotFound {
+			return nil
+		}
+		return err
+	}
+	if !meta.isSideChatChild(ownerID) {
+		return pluginapi.NewError(
+			pluginapi.CodePermissionDenied,
+			"sidechat: refusing to delete non-sidechat session "+sid,
+		)
 	}
 	return callHostJSON(ctx, host, pluginapi.CapSessionsWrite, "delete", "", sid, map[string]any{
 		"sessionId": sid,
@@ -234,4 +353,90 @@ func saveKVJSON(ctx context.Context, host *pluginsdk.Host, key string, val any) 
 		return nil
 	}
 	return host.Store().Set(ctx, key, val)
+}
+
+// resolveModelForLaunch 校验并解析新建侧聊或「开新会话」派单的目标模型：
+// 当宿主返回非空可用模型目录时，严格核验显式模型、默认模型或父会话绑定引擎仍可用，拒绝静默回退到其他收费模型。
+func (s *sideChatService) resolveModelForLaunch(
+	ctx context.Context,
+	host *pluginsdk.Host,
+	chosenModel string,
+	parentMeta sessionMeta,
+) (string, error) {
+	chosen := strings.TrimSpace(chosenModel)
+	s.mu.Lock()
+	defaultModel := strings.TrimSpace(s.settings.DefaultModelID)
+	s.mu.Unlock()
+
+	models, mErr := fetchAvailableModels(ctx, host)
+	hasCatalog := mErr == nil && len(models) > 0
+
+	matchByID := func(want string) (string, bool) {
+		for _, m := range models {
+			if strings.TrimSpace(m.ID) == want || strings.TrimSpace(m.ModelID) == want {
+				return firstNonEmpty(m.ID, m.ModelID), true
+			}
+		}
+		return "", false
+	}
+	matchByHarness := func(wantHarness, wantModel string) (string, bool) {
+		if wantModel != "" {
+			for _, m := range models {
+				if m.resolvedHarnessID() == wantHarness && (strings.TrimSpace(m.ID) == wantModel || strings.TrimSpace(m.ModelID) == wantModel) {
+					return firstNonEmpty(m.ID, m.ModelID), true
+				}
+			}
+		}
+		for _, m := range models {
+			if m.resolvedHarnessID() == wantHarness {
+				return firstNonEmpty(m.ID, m.ModelID), true
+			}
+		}
+		return "", false
+	}
+
+	if chosen != "" {
+		if !hasCatalog {
+			return chosen, nil
+		}
+		if id, ok := matchByID(chosen); ok {
+			return id, nil
+		}
+		return "", pluginapi.NewError(
+			pluginapi.CodeDependencyMissing,
+			fmt.Sprintf("sidechat: selected model/engine %q is unavailable; refusing silent fallback", chosen),
+		)
+	}
+	if defaultModel != "" {
+		if !hasCatalog {
+			return defaultModel, nil
+		}
+		if id, ok := matchByID(defaultModel); ok {
+			return id, nil
+		}
+		return "", pluginapi.NewError(
+			pluginapi.CodeDependencyMissing,
+			fmt.Sprintf("sidechat: default model/engine %q is unavailable; refusing silent fallback", defaultModel),
+		)
+	}
+
+	wantModel := strings.TrimSpace(parentMeta.Model)
+	wantHarness := strings.TrimSpace(parentMeta.HarnessID)
+	if wantHarness != "" || wantModel != "" {
+		if !hasCatalog {
+			return wantModel, nil
+		}
+		if wantHarness != "" {
+			if id, ok := matchByHarness(wantHarness, wantModel); ok {
+				return id, nil
+			}
+		} else if id, ok := matchByID(wantModel); ok {
+			return id, nil
+		}
+		return "", pluginapi.NewError(
+			pluginapi.CodeDependencyMissing,
+			fmt.Sprintf("sidechat: bound engine/model (harness=%q model=%q) is unavailable; refusing silent fallback", wantHarness, wantModel),
+		)
+	}
+	return "", nil
 }

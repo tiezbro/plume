@@ -402,3 +402,46 @@ func TestPreviewCheckPreservesConcurrentBridgeStateAndTweak(t *testing.T) {
 		t.Fatalf("bridge tweak overwritten by Check: got %+v", saved.Tweak)
 	}
 }
+
+func TestPreviewHostPanelAndTweakDirtyState(t *testing.T) {
+	drv := newFakePageDriver()
+	svc := NewService(ServiceOptions{DataDir: t.TempDir(), PageDriver: drv})
+	defer svc.Close()
+
+	lease := Lease{PluginID: PreviewPluginID, InstanceGen: 1}
+	svc.RegisterLease(lease)
+	saved, _, err := svc.PreviewHost().CreateOrUpdate(context.Background(), lease, PreviewCreateRequest{
+		SessionID: "s-panel", ID: "snap-p1", Title: "Panel Card", HTML: "<h1>ok</h1>",
+	})
+	if err != nil {
+		t.Fatalf("CreateOrUpdate failed: %v", err)
+	}
+
+	if svc.PreviewHost().IsMovedToPanel(saved.ID) {
+		t.Fatal("fresh snapshot must not be movedToPanel")
+	}
+	if _, err := svc.PreviewHost().MoveToPanel(context.Background(), lease, "s-panel", "ext:plume.preview:preview-panel", saved.ID); err != nil {
+		t.Fatalf("MoveToPanel failed: %v", err)
+	}
+	if !svc.PreviewHost().IsMovedToPanel(saved.ID) {
+		t.Fatal("MoveToPanel must set IsMovedToPanel=true")
+	}
+	svc.PreviewHost().ReturnFromPanel(saved.ID)
+	if svc.PreviewHost().IsMovedToPanel(saved.ID) {
+		t.Fatal("ReturnFromPanel must clear IsMovedToPanel")
+	}
+
+	svc.PreviewHost().UpdateTweakValue(saved.ID, "speed", 2.5)
+	if !svc.PreviewHost().TweakDirty(saved.ID) {
+		t.Fatal("UpdateTweakValue must set TweakDirty=true")
+	}
+	svc.PreviewHost().ClearTweakDirty(saved.ID)
+	if svc.PreviewHost().TweakDirty(saved.ID) {
+		t.Fatal("ClearTweakDirty must clear TweakDirty")
+	}
+	svc.PreviewHost().UpdateTweakValue(saved.ID, "speed", 4.0)
+	svc.PreviewHost().ResetTweaks(saved.ID, map[string]any{"speed": 1.0})
+	if svc.PreviewHost().TweakDirty(saved.ID) {
+		t.Fatal("ResetTweaks must clear TweakDirty")
+	}
+}

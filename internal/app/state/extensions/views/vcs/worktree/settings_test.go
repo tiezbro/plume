@@ -487,3 +487,160 @@ func TestBuildSettingsReactiveThemeLocaleAndCleanup(t *testing.T) {
 		t.Fatalf("设置页卸载应经 ui.OnCleanup 注销订阅，got=%d", h.unsubscribed)
 	}
 }
+
+func TestBuildSettingsSerialConfigSavesProjectNameRevealRootAndConfirmCopy(t *testing.T) {
+	cfg := pluginapi.WorktreeConfig{RootDir: "/tmp/wt", KeepLimit: 15}
+	items := []pluginapi.WorktreeManagedItem{
+		{
+			SessionID:         "s-1",
+			ProjectID:         "p-custom",
+			ProjectName:       "自定义项目名",
+			HasActiveWorktree: true,
+			Branch:            "plume/unmerged-clean",
+			Base:              "main",
+			Root:              "/tmp/wt/s-1",
+			RepoRoot:          "/tmp/fallback-repo-name",
+			Exists:            true,
+			UnmergedCount:     2,
+		},
+		{
+			SessionID:         "s-2",
+			ProjectID:         "p-custom",
+			ProjectName:       "自定义项目名",
+			HasActiveWorktree: true,
+			Branch:            "plume/dirty-one",
+			Base:              "main",
+			Root:              "/tmp/wt/s-2",
+			RepoRoot:          "/tmp/fallback-repo-name",
+			Exists:            true,
+			Dirty:             true,
+			Uncommitted:       []string{"a.go", "b.go"},
+		},
+		{
+			SessionID:         "s-3",
+			ProjectID:         "p-custom",
+			ProjectName:       "自定义项目名",
+			HasActiveWorktree: true,
+			Branch:            "plume/dirty-two",
+			Base:              "main",
+			Root:              "/tmp/wt/s-3",
+			RepoRoot:          "/tmp/fallback-repo-name",
+			Exists:            true,
+			Dirty:             true,
+			Uncommitted:       []string{"c.go"},
+		},
+	}
+
+	var (
+		savePending []func()
+		savedReqs   []pluginapi.WorktreeConfig
+		revealRoot  string
+		revealCWD   string
+		toastErr    string
+	)
+	h := &mockViewHarness{}
+	h.handler = func(method string, args json.RawMessage, done func(json.RawMessage, error)) {
+		switch method {
+		case rpcWorktreeGetConfig:
+			done(mustJSON(t, pluginapi.WorktreeConfigResponse{Config: cfg, ResolvedRootDir: "/resolved/wt"}), nil)
+		case rpcWorktreeList:
+			done(mustJSON(t, pluginapi.WorktreeListResponse{Items: items, Config: cfg, ResolvedRootDir: "/resolved/wt"}), nil)
+		case rpcWorktreeSaveConfig:
+			var req pluginapi.WorktreeSaveConfigRequest
+			_ = json.Unmarshal(args, &req)
+			savedReqs = append(savedReqs, req.Config)
+			savePending = append(savePending, func() {
+				cfg = req.Config
+				done(mustJSON(t, pluginapi.WorktreeConfigResponse{Config: cfg, ResolvedRootDir: "/resolved/wt"}), nil)
+			})
+		}
+	}
+
+	view := h.makeView(pluginsurface.View{
+		PluginID:  "plume.worktree",
+		SlotID:    "settings",
+		SurfaceID: "plume.worktree:settings",
+	})
+	deps := Deps{
+		Reveal: func(sid string) error {
+			revealCWD = sid
+			return nil
+		},
+		RevealRoot: func(sid string) error {
+			revealRoot = sid
+			return errors.New("finder denied")
+		},
+		NotifyError: func(msg string) {
+			toastErr = msg
+		},
+	}
+	pal := theme.Compute(false, theme.AccentBlue, 0.5)
+	pal.Reduced = true
+	tester := ui.NewTester(func() {
+		theme.With(pal, func() {
+			BuildSettings(view, deps)
+		})
+	}, 900, 760)
+	t.Cleanup(tester.Close)
+	tester.SetLocale("zh-Hans")
+	tester.Frame()
+	tester.Frame()
+
+	m := locales.In("zh-Hans")
+
+	// 1. 连续点击两个开关（首次保存在途时点第二个开关）：串行队列合并两项修改，不吞后一次切换。
+	if err := tester.Click(m.WtSettingsFetchLabel()); err != nil {
+		t.Fatalf("点击先拉取开关失败：%v", err)
+	}
+	tester.Frame()
+	if err := tester.Click(m.WtSettingsAutoCleanLabel()); err != nil {
+		t.Fatalf("点击自动清理开关失败：%v", err)
+	}
+	tester.Frame()
+	if len(savedReqs) != 1 || !savedReqs[0].FetchFirst || savedReqs[0].AutoClean {
+		t.Fatalf("首次在途保存应仅提交 FetchFirst=true，got=%+v", savedReqs)
+	}
+	first := savePending[0]
+	savePending = savePending[1:]
+	first()
+	tester.Frame()
+	if len(savedReqs) != 2 || !savedReqs[1].FetchFirst || !savedReqs[1].AutoClean {
+		t.Fatalf("二次串行保存必须合并保留 FetchFirst=true 与 AutoClean=true，got=%+v", savedReqs)
+	}
+	savePending[0]()
+	tester.Frame()
+	if !cfg.FetchFirst || !cfg.AutoClean {
+		t.Fatalf("最终配置必须同时包含两次开关改动，got=%+v", cfg)
+	}
+
+	// 2. 列表优先展示项目自定义名，打开目录优先 RevealRoot 并将错误透传给 NotifyError。
+	if !tester.HasText("自定义项目名") {
+		t.Fatalf("列表应优先展示项目自定义名，texts=%v", tester.Texts())
+	}
+	clickNthAccessByName(t, tester, revealMenuLabel(m), 0)
+	tester.Frame()
+	if revealRoot != "s-1" || revealCWD != "" || !strings.Contains(toastErr, "finder denied") {
+		t.Fatalf("设置列表打开目录应优先走 RevealRoot 并弹错误 Toast: root=%q cwd=%q err=%q", revealRoot, revealCWD, toastErr)
+	}
+
+	// 3. 删除未合并干净树确认弹窗不得误显 WtStatusTakenBack。
+	clickNthAccessByName(t, tester, m.WtSettingsDeleteConfirmTitle(), 0)
+	tester.Frame()
+	delJoined := strings.Join(tester.Texts(), "\n")
+	if strings.Contains(delJoined, m.WtStatusTakenBack()) || !strings.Contains(delJoined, "分支将保留") {
+		t.Fatalf("未合并干净树删除确认文案异常：%q", delJoined)
+	}
+	_ = tester.Click(m.CommonCancel())
+	tester.Frame()
+
+	// 4. 清理确认弹窗应提示跳过 2 个脏工作树，而不是误套文件改动数文案 WtWhyUncommitted。
+	if err := tester.Click(m.WtSettingsCleanNow()); err != nil {
+		t.Fatalf("打开清理确认框失败：%v", err)
+	}
+	tester.Frame()
+	cleanJoined := strings.Join(tester.Texts(), "\n")
+	if !strings.Contains(cleanJoined, "将跳过 2 个存在未提交改动的工作树") || strings.Contains(cleanJoined, m.WtWhyUncommitted(2)) {
+		t.Fatalf("清理确认弹窗脏工作树文案异常：%q", cleanJoined)
+	}
+	assertCleanSignals(t, tester)
+}

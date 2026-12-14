@@ -101,7 +101,34 @@ func (a *view) hasExtSettingsChildOverlay() bool {
 	case state.SecMemory:
 		return a.host != nil && a.host.memory != nil && a.host.memory.HasChildOverlay()
 	default:
+		if pid, ok := pluginIDForSettingsSection(a.settings.SettingsSection); ok {
+			if p := a.pluginSlots(); p != nil && p.HasChildOverlay != nil && p.HasChildOverlay(pid) {
+				return true
+			}
+		}
 		return false
+	}
+}
+
+func pluginIDForSettingsSection(sec state.SettingsSectionID) (string, bool) {
+	switch sec {
+	case state.SecAgents:
+		return "plume.subagents", true
+	case state.SecWorktree:
+		return "plume.worktree", true
+	case state.SecHosting:
+		return "plume.pull-requests", true
+	case state.SecBrowser:
+		return "plume.browser", true
+	case state.SecUsage:
+		return "plume.usage", true
+	case state.SecPlugins:
+		return "", true
+	default:
+		if pid, ok := strings.CutPrefix(string(sec), externalSettingsSectionPrefix); ok && pid != "" {
+			return pid, true
+		}
+		return "", false
 	}
 }
 

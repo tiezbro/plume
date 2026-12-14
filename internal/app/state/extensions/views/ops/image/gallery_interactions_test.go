@@ -244,7 +244,7 @@ func TestGalleryVisualRenderParity(t *testing.T) {
 	h.setBitmap("media://s1/branchB.png", makeSolidBitmap(256, 170, color.NRGBA{R: 72, G: 146, B: 242, A: 255}))
 	h.setBitmap("media://s1/marked.png", makeSolidBitmap(64, 64, color.NRGBA{R: 250, G: 90, B: 90, A: 255}))
 
-	now := time.Now()
+	now := time.Date(2026, 12, 14, 15, 0, 0, 0, time.Local)
 	r1 := pluginapi.MediaGalleryItem{
 		ID: "r1", Kind: "drawn", SessionID: "s1", SessionTitle: "霓虹海报改稿",
 		Title: "黄昏海边灯塔海报", Prompt: "sunset lighthouse", Model: "GPT Image 1",
@@ -297,15 +297,25 @@ func TestGalleryVisualRenderParity(t *testing.T) {
 		t.Fatalf("expected light detail background, got=%+v", bgPx)
 	}
 
-	// 检查右侧谱系左槽道区确实绘制了连线像素（非纯底色）。
-	if stepRect, okStep := tester.Find("黄昏海边灯塔海报"); okStep {
-		gutter := image.Rect(int(stepRect.X)-28, int(stepRect.Y), int(stepRect.X), int(stepRect.Y+lineageRowH*2))
-		_, nonBg := colorPixelBoundsIn(lightImg, gutter, func(px color.RGBA) bool {
-			return absDiffU8(px.R, bgPx.R) > 10 || absDiffU8(px.G, bgPx.G) > 10 || absDiffU8(px.B, bgPx.B) > 10
-		})
-		if nonBg == 0 {
-			t.Fatalf("expected lineage vector connector pixels in gutter=%v", gutter)
+	// 检查右侧详情信息栏谱系左槽道区确实绘制了连线像素（非纯底色），避免误匹配底层被遮挡的相册网格卡片。
+	var stepRect ui.Rect
+	okStep := false
+	for _, info := range tester.AccessAll() {
+		if info.Name == "黄昏海边灯塔海报" && info.Bounds.X > 600 && info.Bounds.W > 0 {
+			stepRect = info.Bounds
+			okStep = true
+			break
 		}
+	}
+	if !okStep {
+		t.Fatalf("expected lineage step node in right detail panel, access=%+v", tester.AccessAll())
+	}
+	gutter := image.Rect(int(stepRect.X)-24, int(stepRect.Y), int(stepRect.X), int(stepRect.Y+lineageRowH*2))
+	_, nonBg := colorPixelBoundsIn(lightImg, gutter, func(px color.RGBA) bool {
+		return absDiffU8(px.R, bgPx.R) > 10 || absDiffU8(px.G, bgPx.G) > 10 || absDiffU8(px.B, bgPx.B) > 10
+	})
+	if nonBg == 0 {
+		t.Fatalf("expected lineage vector connector pixels in gutter=%v (stepRect=%+v)", gutter, stepRect)
 	}
 
 	// 2. 切换深色详情验证底色响应变化。
@@ -464,6 +474,125 @@ func TestGalleryDetailMetaDownloadSaveAndLightboxAnnotate(t *testing.T) {
 	}
 	if h.annotateRef != "media://s1/b1.png" {
 		t.Fatalf("expected deps.Annotate invoked with media://s1/b1.png, got=%q", h.annotateRef)
+	}
+	assertCleanGallerySignals(t, tester)
+}
+
+func TestGalleryDraftProtectionLightboxOwnershipAndLocateInSession(t *testing.T) {
+	h := newGalleryTestHarness(1100, 720)
+	bmp1 := makeSolidBitmap(160, 120, color.NRGBA{R: 50, G: 130, B: 220, A: 255})
+	bmp2 := makeSolidBitmap(160, 120, color.NRGBA{R: 220, G: 110, B: 60, A: 255})
+	h.setBitmap("media://s1/b1.png", bmp1)
+	h.setBitmap("media://s1/b2.png", bmp2)
+
+	now := time.Now()
+	r1 := pluginapi.MediaGalleryItem{
+		ID: "r1", Kind: "drawn", SessionID: "s1", SessionTitle: "海报合集",
+		Title: "主视觉一", Prompt: "prompt one", Model: "GPT Image 1",
+		Width: 1536, Height: 1024, MediaRef: "media://s1/b1.png", CreatedAtUnix: now.Add(-time.Minute).Unix(), FamilySize: 2,
+	}
+	r2 := pluginapi.MediaGalleryItem{
+		ID: "r2", Kind: "drawn", SessionID: "s1", SessionTitle: "海报合集",
+		Title: "主视觉二", Prompt: "prompt two", Model: "GPT Image 1",
+		Width: 1536, Height: 1024, MediaRef: "media://s1/b2.png", CreatedAtUnix: now.Unix(), FamilySize: 2, ParentIDs: []string{"r1"},
+	}
+	h.items = []pluginapi.MediaGalleryItem{r1, r2}
+	h.details["r1"] = pluginapi.MediaGalleryDetailResponse{
+		Item:   r1,
+		Family: []pluginapi.MediaGalleryItem{r1, r2},
+		Edges:  []pluginapi.MediaGalleryLineageEdge{{ParentID: "r1", ChildID: "r2"}},
+	}
+	h.detailMetas["r1"] = galleryDetailMeta{
+		ToolCallID: "call-r1",
+		MediaRef:   "media://s1/b1.png",
+	}
+	h.detailMetas["r2"] = galleryDetailMeta{
+		ToolCallID: "call-r2",
+		MediaRef:   "media://s1/b2.png",
+	}
+	h.initialCtx = marshalJSON(galleryInitContext{OpenItemID: "r1"})
+
+	m := locales.In("zh-Hans")
+	tester := mountGalleryTester(t, h, 1100, 720, nil, nil, nil)
+	tester.Frame()
+	tester.Frame()
+
+	// 1. 画廊详情层绝不占用全局灯箱所有权（SetLightboxOwned 不应出现非空引用）。
+	for _, ref := range h.lightboxOwned {
+		if ref != "" {
+			t.Fatalf("gallery detail overlay must not claim lightbox ownership, got %v", h.lightboxOwned)
+		}
+	}
+
+	// 打开灯箱 -> 归属 b1.png -> 方向键切图 -> 归属 b2.png -> ESC 关闭 -> 释放 ""。
+	if err := tester.Click(m.GalleryZoom()); err != nil {
+		t.Fatalf("click zoom: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(360 * time.Millisecond)
+	tester.Frame()
+	tester.Key(0, ui.KeyRight)
+	tester.Frame()
+	tester.Key(0, ui.KeyEscape)
+	tester.Advance(360 * time.Millisecond)
+	tester.Frame()
+
+	joinedOwned := strings.Join(h.lightboxOwned, ",")
+	if !strings.Contains(joinedOwned, "media://s1/b1.png") ||
+		!strings.Contains(joinedOwned, "media://s1/b2.png") ||
+		h.lightboxOwned[len(h.lightboxOwned)-1] != "" {
+		t.Fatalf("expected lightbox ownership sync b1 -> b2 -> '', got %v", h.lightboxOwned)
+	}
+
+	// 2. 灯箱已切到 r2 并同步详情，点击「在对话中查看」后经 deps.LocateInSession 透传 r2 的 sessionId/callId/mediaRef。
+	if err := tester.Click(m.GalleryLocateChat()); err != nil {
+		t.Fatalf("click locate in chat: %v", err)
+	}
+	tester.Frame()
+	if len(h.locateCalls) != 1 || h.locateCalls[0].SessionID != "s1" || h.locateCalls[0].CallID != "call-r2" || h.locateCalls[0].MediaRef != "media://s1/b2.png" {
+		t.Fatalf("expected LocateInSession(s1, call-r2, media://s1/b2.png), got %+v", h.locateCalls)
+	}
+
+	// 3. 改图提交结果为 ActionOutcomeDrafted（仅追加草稿未直发）时不得登记 awaitEdit 自动切图；
+	//    同时在异步回调返回前继续输入新草稿，回调返回不得误删后续新输入。
+	drafted := ActionOutcomeDrafted
+	h.forceOutcome = &drafted
+	h.delayAction = true
+	if err := tester.Click(m.GalleryEditPlaceholder()); err != nil {
+		t.Fatalf("focus edit bar: %v", err)
+	}
+	tester.Type("草稿一")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if h.pendingActionDone == nil {
+		t.Fatal("expected delayed attach RPC in flight")
+	}
+	// 在异步回调完成前继续键入新内容，版本号递增。
+	tester.Type("继续补充")
+	tester.Frame()
+	h.pendingActionDone()
+	h.pendingActionDone = nil
+	tester.Frame()
+	// 再次回车提交：若首轮异步回调未误清后续输入，则本次发送的 draftText 必须完整保留「草稿一继续补充」。
+	h.delayAction = false
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if len(h.actionCalls) == 0 || h.actionCalls[len(h.actionCalls)-1].Params["draftText"] != "草稿一继续补充" {
+		t.Fatalf("subsequent user input during in-flight edit submit must not be wiped, calls=%+v", h.actionCalls)
+	}
+
+	// 来了一张新图 r3：由于刚才只是 ActionOutcomeDrafted，不应触发 awaitEdit 自动切到 r3。
+	r3 := pluginapi.MediaGalleryItem{
+		ID: "r3", Kind: "drawn", SessionID: "s1", SessionTitle: "海报合集",
+		Title: "不应自动切入", Prompt: "should not auto switch", Model: "GPT Image 1",
+		Width: 1024, Height: 1024, MediaRef: "media://s1/b2.png",
+		CreatedAtUnix: time.Now().Add(time.Second).Unix(), ParentIDs: []string{"r1"},
+	}
+	h.items = []pluginapi.MediaGalleryItem{r3, r1, r2}
+	h.emit("gallery.updated", nil)
+	tester.Frame()
+	if tester.HasText("should not auto switch") {
+		t.Fatalf("ActionOutcomeDrafted must not trigger awaitEdit auto-switch, texts=%v", tester.Texts())
 	}
 	assertCleanGallerySignals(t, tester)
 }

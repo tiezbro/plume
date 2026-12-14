@@ -66,6 +66,7 @@ func (a *app) hasMainNonSettingsOverlayOpen() bool {
 		mainWin.EnvCard.HasOpenMenu() || mainWin.EnvCard.OverlayOpen ||
 		a.AgentRuntime.Workflow.HasOpenPopover() ||
 		a.hasOpenPreviewTreePopover() || mainWin.EnvRuntime.HasOpenMenu() ||
+		(mainWin.ActivePluginRailPage != "" && a.extUI.HasRailPageOverlay(mainWin.ActivePluginRailPage)) ||
 		panelframe.HasDiagnosticsPopoverOpen(&a.App) ||
 		panelframe.HasDiagnosticsModalOpen(&a.App)
 }
@@ -111,6 +112,11 @@ func (a *app) onMainWindowFocused() {
 			panelpreview.RefreshTabIfChanged(&a.App, &a.panels.preview, ref.ID)
 		}
 	}
+	if a.pluginUIMgr != nil {
+		a.pluginUIMgr.DispatchHostEventToSlot(pluginapi.UISlotPage, "", "host.window_focused", nil)
+		a.pluginUIMgr.DispatchHostEventToSlot(pluginapi.UISlotPageSidebar, "", "host.window_focused", nil)
+	}
+	a.Signals.Notify(kit.DomainPlugins)
 }
 
 func (a *app) onPanelTabMountSeq(tabID int, kind, windowID string, popout bool, mountSeq uint64) {
@@ -388,9 +394,9 @@ func (a *app) initScreenHost(pluginRT *pluginruntime.Runtime, dataDir string) {
 
 func normalizeHookOutcome(raw string) pluginapi.HookOutcome {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case string(pluginapi.OutcomeCancelled):
+	case string(pluginapi.OutcomeCancelled), "canceled":
 		return pluginapi.OutcomeCancelled
-	case string(pluginapi.OutcomeFailed), "error":
+	case string(pluginapi.OutcomeFailed), "error", "max_turns", "stalled":
 		return pluginapi.OutcomeFailed
 	default:
 		return pluginapi.OutcomeCompleted

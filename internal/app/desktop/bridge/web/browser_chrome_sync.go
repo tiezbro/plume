@@ -175,13 +175,16 @@ func (s *ChromeSyncer) LoadCleanupIndex(path string) error {
 	store := jsonstore.New(jsonstore.Options[cleanupIndex]{Path: path})
 	index, err := store.Load()
 	if err != nil {
+		s.markCleanupIndexError(err)
 		return err
 	}
 	entries := make(map[string]SyncCookie, len(index.Keys))
 	for _, key := range index.Keys {
 		parts := strings.Split(key, "\x00")
 		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-			return errors.New("browser: invalid cleanup index")
+			parseErr := errors.New("browser: invalid cleanup index")
+			s.markCleanupIndexError(parseErr)
+			return parseErr
 		}
 		entries[key] = SyncCookie{Domain: parts[0], Path: parts[1], Name: parts[2]}
 	}
@@ -229,6 +232,45 @@ func (s *ChromeSyncer) Status() ChromeSyncStatus {
 		return ChromeSyncStatus{}
 	}
 	return s.loadState().status
+}
+
+// IsPolling 报告后台 15s Chrome Cookie 轮询协程当前是否处于运行状态。
+func (s *ChromeSyncer) IsPolling() bool {
+	if s == nil {
+		return false
+	}
+	cur := s.loadState()
+	if !cur.enabled || cur.doneCh == nil {
+		return false
+	}
+	select {
+	case <-cur.doneCh:
+		return false
+	default:
+		return true
+	}
+}
+
+func (s *ChromeSyncer) markCleanupIndexError(err error) {
+	after := s.mutate(func(next *chromeSyncState) {
+		next.status.Paused = true
+		next.status.LastErrMessage = redactSyncError(err)
+	})
+	if after.onStatus != nil {
+		after.onStatus(after.status)
+	}
+}
+
+// RetryOrSync 在已启用 Chrome 同步且处于暂停态或轮询已停止时重建 15s 周期轮询，否则仅执行单次同步。
+func (s *ChromeSyncer) RetryOrSync(ctx, lifeCtx context.Context, enabled bool, profile string) error {
+	if s == nil {
+		return nil
+	}
+	st := s.Status()
+	if enabled && (st.Paused || !s.IsPolling()) {
+		return s.RequestConfiguration(true, profile)(lifeCtx)
+	}
+	return s.SyncOnce(ctx)
 }
 
 // Configure 按开关启停后台 15s 轮询；从开切到关时立即清除所有曾由 Chrome 同步写入的 Cookie。

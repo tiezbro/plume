@@ -104,14 +104,16 @@ func BuildChip(v pluginsurface.View, deps Deps) {
 		conflicted bool
 		ahead      int
 		behind     int
+		uiSize     float32
 	}
 
 	// 顶栏芯片：仅在核心展示字段变更时切换，开关菜单绝不销毁锚点元素。
 	ui.DynamicOn(func() chipRenderKey {
 		_ = st.statusRev.Get()
+		uiSize := st.uiFontSize()
 		cur := st.status
 		if strings.TrimSpace(cur.Error) != "" && !cur.HasActiveWorktree {
-			return chipRenderKey{kind: 2}
+			return chipRenderKey{kind: 2, uiSize: uiSize}
 		}
 		if cur.HasActiveWorktree {
 			detached := cur.Detached || (st.probed && !cur.Exists)
@@ -124,10 +126,11 @@ func BuildChip(v pluginsurface.View, deps Deps) {
 				conflicted: conflicted,
 				ahead:      cur.UnmergedCount,
 				behind:     cur.BehindCount,
+				uiSize:     uiSize,
 			}
 		}
 		if st.sessionID == "" && st.projectID != "" && st.isGitRepo {
-			return chipRenderKey{kind: 1, picked: cur.ProjectPicked}
+			return chipRenderKey{kind: 1, picked: cur.ProjectPicked, uiSize: uiSize}
 		}
 		return chipRenderKey{}
 	}, func(ck chipRenderKey) {
@@ -137,7 +140,7 @@ func BuildChip(v pluginsurface.View, deps Deps) {
 		case 2:
 			st.buildCreateFailedChip(r)
 		case 3:
-			st.buildWorktreeChip(r, ck.branch, ck.detached, ck.conflicted, ck.ahead, ck.behind)
+			st.buildWorktreeChip(r, ck.branch, ck.detached, ck.conflicted, ck.ahead, ck.behind, ck.uiSize)
 		}
 	})
 
@@ -203,8 +206,8 @@ func newChipViewState(v pluginsurface.View, deps Deps) *chipViewState {
 		isGitRepo: isGit,
 		status:    initStatus,
 		probed:    probed,
-		running:   initCtx.Running || initCtx.SessionRunning,
-		archived:  initCtx.Archived || initCtx.SessionArchived,
+		running:   initCtx.Running || initCtx.SessionRunning || initStatus.Running,
+		archived:  initCtx.Archived || initCtx.SessionArchived || initStatus.Archived,
 		statusRev: ui.NewSignal[uint64](0),
 		menuRev:   ui.NewSignal[uint64](0),
 		menuOpen:  ui.NewSignal(false),
@@ -219,6 +222,15 @@ func hasGitWorktreeEvidence(st pluginapi.WorktreeStatusResponse) bool {
 		st.BranchExists ||
 		st.BaseExists ||
 		strings.TrimSpace(st.RepoRoot) != ""
+}
+
+func (st *chipViewState) uiFontSize() float32 {
+	if st.deps.UIFontSize != nil {
+		if sz := st.deps.UIFontSize(); sz > 0 {
+			return sz
+		}
+	}
+	return theme.FontTitle
 }
 
 func (st *chipViewState) bumpStatus() {
@@ -301,6 +313,8 @@ func (st *chipViewState) loadStatus(refresh bool) {
 			resp.ProjectID = st.projectID
 		}
 		st.status = resp
+		st.running = resp.Running
+		st.archived = resp.Archived
 		if hasGitWorktreeEvidence(resp) {
 			st.isGitRepo = true
 		}
@@ -444,6 +458,7 @@ func (st *chipViewState) buildCreateFailedPopover(r ui.Reader[theme.Palette]) {
 				errNote string
 				busy    string
 				loc     string
+				uiSize  float32
 			}
 			ui.DynamicOn(func() failBodyKey {
 				_ = st.statusRev.Get()
@@ -453,6 +468,7 @@ func (st *chipViewState) buildCreateFailedPopover(r ui.Reader[theme.Palette]) {
 					errNote: st.failErrNote,
 					busy:    st.busyKind.Get(),
 					loc:     locales.ActiveLocale(),
+					uiSize:  st.uiFontSize(),
 				}
 			}, func(k failBodyKey) {
 				if k.errText == "" {
@@ -468,7 +484,7 @@ func (st *chipViewState) buildCreateFailedPopover(r ui.Reader[theme.Palette]) {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 						ui.Icon(icons.CircleAlert).Style(s.Width(13), s.Height(13), s.TextColor(warning), s.NoShrink(true))
 						ui.Text(wtLocFn(locales.Messages.WtFailedTitle)).Style(
-							s.FontSize(theme.FontTitle), s.TextColor(ink), s.SingleLine(true),
+							s.FontSize(k.uiSize), s.TextColor(ink), s.SingleLine(true),
 						)
 					})
 					ui.Text(wtLocFn(locales.Messages.WtFailedDetail)).Style(
@@ -505,7 +521,10 @@ func (st *chipViewState) buildWorktreeChip(
 	branch string,
 	detached, conflicted bool,
 	ahead, behind int,
+	baseFontSize float32,
 ) {
+	chipSize := max(float32(12), baseFontSize-1)
+	markSize := max(float32(11), chipSize-1.5)
 	inkFaint := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.InkFaint })
 	warn := theme.ColorOf(r, func(cur theme.Palette) s.Color { return cur.Warning })
 
@@ -553,7 +572,7 @@ func (st *chipViewState) buildWorktreeChip(
 			ui.Row().Style(s.Align(s.Center), s.Gap(5), s.MinWidth(0)).Children(func() {
 				action.AnimatedIconGroup("wt-chip-ico-"+st.slotKey, icons.GitFork, 14, s.Color{})
 				nameAttrs := []s.Attr{
-					s.FontSize(theme.FontLabel),
+					s.FontSize(chipSize),
 					s.FontWeight(theme.WeightRegular),
 					s.MaxWidth(180),
 					s.SingleLine(true),
@@ -567,7 +586,7 @@ func (st *chipViewState) buildWorktreeChip(
 					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 						if ahead > 0 {
 							ui.Text(fmt.Sprintf("↑%d", ahead)).Style(
-								s.FontSize(theme.FontCaption),
+								s.FontSize(markSize),
 								s.TextColor(inkFaint),
 								s.FontFeatures("tnum"),
 								s.SingleLine(true),
@@ -575,7 +594,7 @@ func (st *chipViewState) buildWorktreeChip(
 						}
 						if behind > 0 {
 							ui.Text(fmt.Sprintf("↓%d", behind)).Style(
-								s.FontSize(theme.FontCaption),
+								s.FontSize(markSize),
 								s.TextColor(inkFaint),
 								s.FontFeatures("tnum"),
 								s.SingleLine(true),

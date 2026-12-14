@@ -40,12 +40,14 @@ const (
 	// MaxTerminalFontSize 为允许配置的最大终端字号（px）。
 	MaxTerminalFontSize = 24
 
+	// SettingsKVKey 为 plume.ssh 轻量偏好配置在插件 KV 中的持久键名。
+	SettingsKVKey = "ssh.settings.v1"
+
 	defaultPluginVersion = "1.0.0"
 	sshSlotOrder         = 40
 	sshInterceptorOrder  = 40
 	settingsSlotID       = "settings"
 	sshIconName          = "server"
-	settingsKVKey        = "ssh.settings.v1"
 )
 
 // Settings 描述 plume.ssh 经插件 KV 持久化的轻量运行时偏好配置（零敏感字段）。
@@ -159,6 +161,10 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 				Reason: "Delegate encrypted host vault, TOFU connections, mandatory command approval, metrics, and SFTP operations to host SSH engine",
 			},
 			{
+				Name:   pluginapi.CapSessionsRead,
+				Reason: "Verify session owner is plume.ssh before injecting SSH ops prompt context or executing SSH tools",
+			},
+			{
 				Name:   pluginapi.CapStoreRead,
 				Reason: "Read persisted SSH runtime preferences from plugin KV store",
 			},
@@ -232,12 +238,27 @@ func buildManifest(id pluginapi.Identity) pluginapi.Manifest {
 	}
 }
 
+// ParseSettingsFontSize 从插件 KV 原始 JSON 中解析合法的终端字号（px）。
+func ParseSettingsFontSize(raw []byte) (float32, bool) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return 0, false
+	}
+	var cfg Settings
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return 0, false
+	}
+	if cfg.TerminalFontSize < MinTerminalFontSize || cfg.TerminalFontSize > MaxTerminalFontSize {
+		return 0, false
+	}
+	return float32(cfg.TerminalFontSize), true
+}
+
 func loadSettings(ctx context.Context, host *pluginsdk.Host) Settings {
 	def := DefaultSettings()
 	if host == nil {
 		return def
 	}
-	raw, found, err := host.Store().Get(ctx, settingsKVKey)
+	raw, found, err := host.Store().Get(ctx, SettingsKVKey)
 	if err != nil || !found || len(bytes.TrimSpace(raw)) == 0 {
 		return def
 	}
@@ -253,5 +274,5 @@ func saveSettings(ctx context.Context, host *pluginsdk.Host, cfg Settings) error
 	if host == nil {
 		return pluginapi.NewError(pluginapi.CodeProcessExited, "host transport is not initialized")
 	}
-	return host.Store().Set(ctx, settingsKVKey, cfg.Normalize())
+	return host.Store().Set(ctx, SettingsKVKey, cfg.Normalize())
 }

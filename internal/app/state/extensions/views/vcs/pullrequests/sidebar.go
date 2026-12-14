@@ -32,6 +32,11 @@ type prSideListSnap struct {
 // BuildSidebar 在宿主左侧主侧栏主体区渲染拉取请求列表（V15b），彻底接管左侧栏以避免双侧边栏。
 // 须在 MyGo UI 主线程调用，与同窗口 BuildPage 通过无锁 prWorkspaceState 共享选中与筛选状态。
 func BuildSidebar(v pluginsurface.View) {
+	BuildSidebarWithDeps(v, SidebarDeps{})
+}
+
+// BuildSidebarWithDeps 在宿主左侧主侧栏主体区渲染拉取请求列表，并接入窄屏抽屉自动收起回调。
+func BuildSidebarWithDeps(v pluginsurface.View, deps SidebarDeps) {
 	c := ui.Current()
 	r := theme.Reader()
 	ic := prWSParseInitContext(v.InitialContext)
@@ -50,6 +55,7 @@ func BuildSidebar(v pluginsurface.View) {
 	ws.sidebarMountSeq++
 	sidebarMountSeq := ws.sidebarMountSeq
 	ws.sidebarCall = v.Call
+	stopPeriodic := ws.registerPeriodicSource(c, v.Shown, v.Call, isDisposed)
 
 	var unsub func()
 	if v.Subscribe != nil {
@@ -62,6 +68,7 @@ func BuildSidebar(v pluginsurface.View) {
 	}
 	ui.OnCleanup(func() {
 		disposed = true
+		stopPeriodic()
 		if unsub != nil {
 			unsub()
 		}
@@ -81,9 +88,7 @@ func BuildSidebar(v pluginsurface.View) {
 			if disposed || !shown || prev {
 				return
 			}
-			now := prWSWallNow(c)
-			if !ws.listLoading && (ws.lastFetchedAt.IsZero() || now.Sub(ws.lastFetchedAt) >= prStaleRefreshWindow) {
-				ws.loadList(false, now, v.Call, isDisposed)
+			if !ws.maybeStaleOrOfflineRefresh(c, v.Call, isDisposed) {
 				ws.loadAccounts(v.Call, isDisposed)
 			}
 		})
@@ -194,10 +199,15 @@ func BuildSidebar(v pluginsurface.View) {
 					})
 				})
 
+				onRowSelected := func() {
+					if ic.Drawer && deps.CloseDrawer != nil {
+						deps.CloseDrawer()
+					}
+				}
 				emitGroup := func(group prWSGroup, titleFn func() string, emphasize bool, isFirstFn func() bool) {
 					ui.Show(func() bool { return len(listSnapMemo.Get().visible.itemsOf(group)) > 0 }, func() {
 						buildPRGroupSection(
-							r, c, kp, ws, v.Call, isDisposed,
+							r, c, kp, ws, v.Call, isDisposed, onRowSelected,
 							group, titleFn, emphasize, isFirstFn,
 							listSnapMemo, ic.VibrantOuter, scroll, scrollTopY, reducedFn,
 						)
@@ -224,11 +234,25 @@ func (ws *prWorkspaceState) sampleSideListSnap(query string) *prSideListSnap {
 		return &prSideListSnap{loading: ws.listLoading, firstErr: ws.settingsErr}
 	}
 	firstErr := prWSFirstNonEmpty(ws.settingsErr, ws.listErr)
+	enabled := ws.enabledAccounts()
 	if firstErr == "" {
-		for _, msg := range ws.accountErrors {
-			if msg != "" {
-				firstErr = msg
-				break
+		if ws.filterAccount != "" {
+			firstErr = strings.TrimSpace(ws.accountErrors[ws.filterAccount])
+		}
+		if firstErr == "" {
+			for _, a := range enabled {
+				if msg := strings.TrimSpace(ws.accountErrors[a.ID]); msg != "" {
+					firstErr = msg
+					break
+				}
+			}
+		}
+		if firstErr == "" {
+			for _, msg := range ws.accountErrors {
+				if msg != "" {
+					firstErr = msg
+					break
+				}
 			}
 		}
 	}
@@ -236,7 +260,7 @@ func (ws *prWorkspaceState) sampleSideListSnap(query string) *prSideListSnap {
 	return &prSideListSnap{
 		hasAccts:     true,
 		loading:      ws.listLoading,
-		enabledAccts: ws.enabledAccounts(),
+		enabledAccts: enabled,
 		acctErrs:     ws.accountErrors,
 		firstErr:     firstErr,
 		visible:      vis,

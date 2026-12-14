@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -119,6 +118,7 @@ type Service struct {
 	browserSettings *BrowserSettingsStore
 	browserMgr      *BrowserManager
 	browserSyncer   *ChromeSyncer
+	cleanupIndexErr atomic.Pointer[error]
 	searchRunner    *SearchRunner
 }
 
@@ -161,9 +161,7 @@ func NewService(opts ServiceOptions) *Service {
 	if opts.OnChromeSyncStatus != nil {
 		svc.browserSyncer.SetOnStatus(opts.OnChromeSyncStatus)
 	}
-	if settingsPath := svc.browserSettings.Path(); settingsPath != "" {
-		_ = svc.browserSyncer.LoadCleanupIndex(filepath.Join(filepath.Dir(settingsPath), "chrome-cleanup.json"))
-	}
+	svc.initChromeCleanupIndex()
 	svc.searchRunner = NewSearchRunner(svc)
 	return svc
 }

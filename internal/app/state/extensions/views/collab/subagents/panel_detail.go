@@ -35,6 +35,7 @@ type panelTaskDetail struct {
 	MascotHint      string
 	ReadOnly        bool
 	WaitingApproval bool
+	Reconnecting    bool
 	Incomplete      bool
 }
 
@@ -47,15 +48,11 @@ func (d panelTaskDetail) canStop() bool {
 }
 
 func (d panelTaskDetail) isIncomplete() bool {
-	if d.Incomplete {
+	if d.Incomplete || d.State == pluginapi.CollabTaskStateStopped || d.State == pluginapi.CollabTaskStateFailed {
 		return true
 	}
-	switch strings.ToLower(strings.TrimSpace(d.StopReason)) {
-	case "max_steps", "max_turns", "budget", "incomplete", "timeout":
-		return true
-	default:
-		return false
-	}
+	reason := strings.ToLower(strings.TrimSpace(d.StopReason))
+	return reason != "" && reason != "done" && reason != "completed"
 }
 
 // showWayBack 严格对齐 c9e681b7：仅非外部引擎、非活跃且失败/停止/可续跑未完成任务显示续跑/重派按钮；正常完成绝不显示。
@@ -94,9 +91,11 @@ func selectedTaskDetail(m panelStateModel) panelTaskDetail {
 			ResultText: st.ResultText, Error: st.ErrorText, Yielded: st.Yielded, YieldWarnings: st.YieldWarnings,
 			Resumable: m.Resumable, ResumedCount: m.ResumedCount, StopReason: m.StopReason, FinishedAt: m.FinishedAt,
 		},
-		MascotHint: st.MascotState,
-		ReadOnly:   st.ReadOnly || strings.EqualFold(strings.TrimSpace(st.Mode), pluginapi.ChildSessionModeReadOnlyDetail),
-		Incomplete: m.Incomplete,
+		MascotHint:      st.MascotState,
+		ReadOnly:        st.ReadOnly || strings.EqualFold(strings.TrimSpace(st.Mode), pluginapi.ChildSessionModeReadOnlyDetail),
+		WaitingApproval: m.WaitingApproval,
+		Reconnecting:    m.Reconnecting,
+		Incomplete:      m.Incomplete,
 	}
 	for _, b := range st.Badges {
 		if b.ID == "model" {
@@ -108,7 +107,7 @@ func selectedTaskDetail(m panelStateModel) panelTaskDetail {
 	}
 	for _, tab := range st.Tabs {
 		if det.ID != "" && (tab.TaskID == det.ID || tab.ID == det.ID) {
-			det.WaitingApproval = tab.WaitingApproval
+			det.WaitingApproval = det.WaitingApproval || tab.WaitingApproval
 			det.Description = firstNonEmpty(det.Description, tab.Title)
 			if det.State == "" {
 				det.State = tab.State

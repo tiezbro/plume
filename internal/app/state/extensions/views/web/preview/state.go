@@ -68,17 +68,19 @@ type surfaceController struct {
 	busyAction         string
 	lastErr            string
 	lastErrUnavailable bool
+	panelAutoActSnapID string
 
 	// 旋钮参数本地编辑态与持久化信号（随挂载销毁，连续编辑零重建零失焦）。
-	tweakSnapID      string
-	tweakValues      map[string]any
-	tweakDefaults    map[string]any
-	tweakPending     map[string]any
-	tweakFlushGen    uint64
-	tweakTimerCancel func()
-	tweakBoolSigs    map[string]*ui.Signal[bool]
-	tweakFloatSigs   map[string]*ui.Signal[float64]
-	tweakTextSigs    map[string]*ui.Signal[string]
+	tweakSnapID       string
+	tweakValues       map[string]any
+	tweakDefaults     map[string]any
+	tweakPending      map[string]any
+	tweakFlushGen     uint64
+	tweakSyncInFlight bool
+	tweakTimerCancel  func()
+	tweakBoolSigs     map[string]*ui.Signal[bool]
+	tweakFloatSigs    map[string]*ui.Signal[float64]
+	tweakTextSigs     map[string]*ui.Signal[string]
 
 	// 140ms 拖宽防抖状态（仅在受控视口存活时生效；静帧与移入面板态即时提交最新宽度）。
 	committedW       float32
@@ -147,6 +149,7 @@ func (sc *surfaceController) bindLifecycle() {
 		unsub = sc.view.Subscribe(sc.handleEvent)
 	}
 	ui.OnCleanup(func() {
+		sc.flushPendingTweaksOnCleanup()
 		sc.disposed = true
 		sc.cancelWidthTimer()
 		sc.cancelTweakTimer()
@@ -317,9 +320,19 @@ func (sc *surfaceController) isMovedToPanel() bool {
 	return art != nil && art.InPanel
 }
 
+func (sc *surfaceController) hasViewport() bool {
+	if sc.deps.BuildViewport == nil {
+		return false
+	}
+	if sc.deps.WebViewAvailable != nil && !sc.deps.WebViewAvailable() {
+		return false
+	}
+	return true
+}
+
 func (sc *surfaceController) isViewportActiveNow() bool {
 	snapID := sc.currentSnapID()
-	if snapID == "" || sc.deps.BuildViewport == nil {
+	if snapID == "" || !sc.hasViewport() {
 		return false
 	}
 	if !sc.peekVisible() || sc.lastState.Blurred || !sc.peekFocused() {
@@ -329,6 +342,31 @@ func (sc *surfaceController) isViewportActiveNow() bool {
 		return !sc.returnedToChat && sc.activeArtifact() != nil
 	}
 	return sc.activeInChat && !sc.isMovedToPanel()
+}
+
+func (sc *surfaceController) maybeAutoActivatePanel() {
+	if !sc.isPanel || sc.disposed || sc.returnedToChat || !sc.hasViewport() || sc.deps.HasLiveHandle == nil {
+		return
+	}
+	vis := sc.peekVisible()
+	foc := sc.peekFocused()
+	if !vis || sc.lastState.Blurred || !foc {
+		return
+	}
+	art := sc.activeArtifact()
+	if art == nil || strings.TrimSpace(art.SnapshotID) == "" {
+		return
+	}
+	snapID := strings.TrimSpace(art.SnapshotID)
+	if sc.deps.HasLiveHandle(snapID) {
+		sc.panelAutoActSnapID = ""
+		return
+	}
+	if sc.panelAutoActSnapID == snapID || sc.busyAction == actionMoveToPanel {
+		return
+	}
+	sc.panelAutoActSnapID = snapID
+	sc.sendAction(actionMoveToPanel, snapID, nil, false)
 }
 
 func (sc *surfaceController) cancelWidthTimer() {
@@ -405,8 +443,12 @@ func (sc *surfaceController) onVisibilityFocusChanged(vis, foc bool) {
 		sc.sendAction(actionActivate, snapID, nil, false)
 	} else if sc.isPanel && sc.pausedByBlur {
 		sc.pausedByBlur = false
+		sc.panelAutoActSnapID = ""
 		sc.viewportGen++
 		sc.loadState()
+	} else if sc.isPanel {
+		sc.panelAutoActSnapID = ""
+		sc.maybeAutoActivatePanel()
 	}
 	sc.bump()
 }

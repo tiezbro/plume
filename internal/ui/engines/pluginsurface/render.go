@@ -94,7 +94,11 @@ func (st *State) BuildSlotForSessionFiltered(slot uischema.SlotKind, sessionID s
 		st.mountScopedSurfaceList(scopeKey, fetch, func(children func()) {
 			ui.Row().Key("pslot-"+string(slot)).Style(s.Wrap(true), s.Align(s.Center), s.Gap(theme.Space4)).Children(children)
 		}, func(ms *mountedSurface) { st.buildMarkSurfaceReactive(ms) })
-	case slot == uischema.SlotComposerAbove || slot == uischema.SlotWelcomeLine || slot == uischema.SlotComposerHint || slot == uischema.SlotDeleteNote:
+	case slot == uischema.SlotComposerAbove:
+		st.mountCollapsibleBannerList(scopeKey, fetch, func(ms *mountedSurface) {
+			st.buildComposerAboveBannerReactive(ms)
+		})
+	case slot == uischema.SlotWelcomeLine || slot == uischema.SlotComposerHint || slot == uischema.SlotDeleteNote:
 		st.mountScopedSurfaceList(scopeKey, fetch, func(children func()) {
 			ui.Column().Key("pslot-"+string(slot)).Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(children)
 		}, func(ms *mountedSurface) { st.buildBannerSurfaceReactive(ms) })
@@ -365,6 +369,143 @@ func (st *State) buildMarkSurfaceReactive(ms *mountedSurface) {
 		st.buildNodesReactive(keyPrefix, ms, func() []uischema.Node { return ms.surf().Document.Nodes }, nodeRenderMode{compact: true})
 	})
 	bindDisplayedSurface(row, ms)
+}
+
+func (st *State) mountCollapsibleBannerList(
+	scopeKey string,
+	fetch func() []Surface,
+	renderOne func(*mountedSurface),
+) {
+	scopeRev := st.watchScope(scopeKey, fetch)
+	var lastSnap []Surface
+	var lastKeys []string
+	syncSnap := func() bool {
+		cur := fetch()
+		if len(cur) > 0 {
+			lastSnap = cur
+			keys := make([]string, len(cur))
+			for i, surf := range cur {
+				keys[i] = surfaceDocKey(surf)
+			}
+			lastKeys = keys
+			return true
+		}
+		return false
+	}
+	openMemo := ui.NewMemo(func() bool {
+		_ = scopeRev.Get()
+		return syncSnap()
+	})
+	docKeys := ui.NewMemoFunc(func() []string {
+		// 直接依赖 scopeRev，保证活跃状态同为 true 时替换文档（card_a -> card_b）立即刷新键切片。
+		_ = scopeRev.Get()
+		syncSnap()
+		return lastKeys
+	}, slices.Equal)
+
+	display.CollapseDynamic("pslot-collapse-"+scopeKey, openMemo.Get, theme.Reduced(), func() {
+		ui.Show(func() bool { return len(docKeys.Get()) > 0 }, func() {
+			ui.Column().Key("pslot-composer_above").Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
+				ui.For(docKeys, func(k string) string { return k }, func(dk string) {
+					lookup := func() (Surface, bool) {
+						if surf, ok := findSurfaceByDocKey(fetch(), dk); ok {
+							return surf, true
+						}
+						// 收起动效完成前保留最近快照，避免横幅内容提前清空导致空白塌陷。
+						return findSurfaceByDocKey(lastSnap, dk)
+					}
+					initial, ok := lookup()
+					if !ok {
+						return
+					}
+					ms := st.mountSurface(scopeKey, initial, lookup)
+					renderOne(ms)
+				})
+			})
+		})
+	})
+}
+
+func hasDangerToneNodes(nodes []uischema.Node) bool {
+	for _, n := range nodes {
+		if n.Tone == uischema.ToneDanger {
+			return true
+		}
+		if len(n.Children) > 0 && hasDangerToneNodes(n.Children) {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *State) buildComposerAboveBannerReactive(ms *mountedSurface) {
+	r := theme.Reader()
+	initSurf := ms.surfPeek()
+	keyPrefix := surfaceKeyPrefix(initSurf)
+
+	banner := ui.Row().Key(keyPrefix).Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(theme.Space8),
+		s.Padding(theme.Space2, theme.Space8),
+		s.BorderWidth(1),
+		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
+			attrs := []s.Attr{
+				s.Radius(cur.RBtn),
+				s.Background(cur.Shell.MixOklab(cur.Card, 0.60)),
+				s.BorderColor(cur.LineSoft),
+			}
+			if ms.surf().Document.Disabled {
+				attrs = append(attrs, s.Opacity(0.55))
+			}
+			return s.Of(attrs...)
+		}),
+	).Tooltip(func() string { return strings.TrimSpace(ms.surf().Document.Tooltip) })
+
+	banner.Children(func() {
+		ui.DynamicOn(func() string { return strings.TrimSpace(ms.surf().Document.Icon) }, func(iconName string) {
+			if iconName == "" {
+				return
+			}
+			ic := resolveSurfaceIcon(iconName)
+			if ic == nil {
+				return
+			}
+			ui.Icon(ic).Style(
+				s.Width(13), s.Height(13), s.NoShrink(true),
+				s.TextColor(theme.ColorOf(r, func(cur theme.Palette) s.Color {
+					if strings.EqualFold(iconName, "clock") || hasDangerToneNodes(ms.surf().Document.Nodes) {
+						return cur.Danger
+					}
+					return cur.InkMuted
+				})),
+			)
+		})
+		ui.Show(func() bool { return strings.TrimSpace(ms.surf().Document.Title) != "" }, func() {
+			ui.Text(func() string { return strings.TrimSpace(ms.surf().Document.Title) }).Style(
+				s.FontSize(theme.FontSmall), s.FontWeight(theme.WeightMedium),
+				s.TextColor(theme.ColorOf(r, colorInk)), s.SingleLine(true), s.NoShrink(true),
+			)
+		})
+		ui.Column().Key(keyPrefix+"-body").Style(s.Grow(1), s.MinWidth(0), s.Gap(theme.Space2), s.Padding(theme.Space2, 0)).Children(func() {
+			ui.Show(func() bool { return strings.TrimSpace(ms.surf().Document.Subtitle) != "" }, func() {
+				ui.Text(func() string { return strings.TrimSpace(ms.surf().Document.Subtitle) }).Style(
+					s.FontSize(theme.FontCaption), s.LineHeight(1.35), s.TextColor(theme.ColorOf(r, colorInkMuted)), s.SingleLine(true),
+				)
+			})
+			st.buildNodesReactive(keyPrefix, ms, func() []uischema.Node { return ms.surf().Document.Nodes }, nodeRenderMode{compact: true})
+			st.buildValidationSummary(ms)
+		})
+		ui.Show(func() bool { return strings.TrimSpace(ms.surf().Document.Badge) != "" }, func() {
+			display.Badge(display.BadgeSpec{
+				Key:      keyPrefix + "-badge",
+				Text:     func() string { return strings.TrimSpace(ms.surf().Document.Badge) },
+				Tone:     display.BadgeNeutral,
+				FontSize: theme.FontMicro,
+			})
+		})
+	})
+	bindDisplayedSurface(banner, ms)
 }
 
 func (st *State) buildBannerSurfaceReactive(ms *mountedSurface) {

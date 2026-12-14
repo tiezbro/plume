@@ -4,6 +4,7 @@ package scheduled
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -115,6 +116,57 @@ func (st *pageState) createTask() {
 	})
 }
 
+func (st *pageState) enqueueTaskEdit(taskID string, d *taskCardDraft, edit queuedTaskEdit) {
+	if st.disposed || d == nil {
+		if edit.done != nil {
+			edit.done(pluginapi.ScheduledTask{}, false)
+		}
+		return
+	}
+	d.pendingEdits = append(d.pendingEdits, edit)
+	if !d.saveInFlight {
+		st.drainTaskEditQueue(taskID, d)
+	}
+}
+
+func (st *pageState) drainTaskEditQueue(taskID string, d *taskCardDraft) {
+	for !st.disposed && d != nil && !d.saveInFlight && len(d.pendingEdits) > 0 {
+		ed := d.pendingEdits[0]
+		d.pendingEdits = d.pendingEdits[1:]
+		cur, ok := st.taskByID(taskID)
+		if !ok {
+			if ed.done != nil {
+				ed.done(pluginapi.ScheduledTask{}, false)
+			}
+			continue
+		}
+		next, changed, errMsg := ed.apply(cur)
+		if errMsg != "" {
+			d.errSig.Set(errMsg)
+			if ed.done != nil {
+				ed.done(cur, false)
+			}
+			continue
+		}
+		d.errSig.Set("")
+		if !changed {
+			if ed.done != nil {
+				ed.done(cur, true)
+			}
+			continue
+		}
+		d.saveInFlight = true
+		st.saveTaskUpdate(taskID, d, next, func(saved pluginapi.ScheduledTask, saveOK bool) {
+			d.saveInFlight = false
+			if ed.done != nil {
+				ed.done(saved, saveOK)
+			}
+			st.drainTaskEditQueue(taskID, d)
+		})
+		return
+	}
+}
+
 func (st *pageState) commitCardDraft(taskID string, d *taskCardDraft, after func(pluginapi.ScheduledTask, bool)) {
 	if st.disposed || d == nil {
 		if after != nil {
@@ -122,76 +174,64 @@ func (st *pageState) commitCardDraft(taskID string, d *taskCardDraft, after func
 		}
 		return
 	}
-	cur, ok := st.taskByID(taskID)
-	if !ok {
-		if after != nil {
-			after(pluginapi.ScheduledTask{}, false)
-		}
-		return
-	}
-	cp := st.currentCopy()
 	rawName := d.nameSig.Peek()
 	rawPrompt := d.promptSig.Peek()
-
-	trimmedName := strings.TrimSpace(rawName)
-	if utf8.RuneCountInString(trimmedName) > maxTaskNameRunes {
-		trimmedName = string([]rune(trimmedName)[:maxTaskNameRunes])
-	}
-	trimmedPrompt := strings.TrimSpace(rawPrompt)
-
-	kind := cur.Kind
-	if kind == "" {
-		kind = pluginapi.ScheduledTaskKindDaily
-	}
-	intervalMins := clampIntervalMinutes(cur.IntervalMinutes)
-	dailyTime := cur.DailyTime
-	if strings.TrimSpace(dailyTime) == "" {
-		dailyTime = defaultDailyTime
-	}
-
-	if errMsg := validateTaskFields(trimmedName, trimmedPrompt, kind, dailyTime, intervalMins, cp); errMsg != "" {
-		d.errSig.Set(errMsg)
-		if after != nil {
-			after(cur, false)
-		}
-		return
-	}
-	d.errSig.Set("")
-
-	if trimmedName == strings.TrimSpace(cur.Name) && trimmedPrompt == strings.TrimSpace(cur.Prompt) {
-		d.nameDirty = false
-		d.promptDirty = false
-		if after != nil {
-			after(cur, true)
-		}
-		return
-	}
-
-	next := cur
-	next.Name = trimmedName
-	next.Prompt = trimmedPrompt
-	next.Kind = kind
-	next.DailyTime = dailyTime
-	next.IntervalMinutes = intervalMins
-
-	st.saveTaskUpdate(taskID, d, next, func(saved pluginapi.ScheduledTask, ok bool) {
-		if ok {
-			if d.nameSig.Peek() == rawName {
-				d.nameDirty = false
-				if d.nameSig.Peek() != saved.Name {
-					d.nameSig.Set(saved.Name)
+	st.enqueueTaskEdit(taskID, d, queuedTaskEdit{
+		apply: func(cur pluginapi.ScheduledTask) (pluginapi.ScheduledTask, bool, string) {
+			cp := st.currentCopy()
+			trimmedName := strings.TrimSpace(rawName)
+			if utf8.RuneCountInString(trimmedName) > maxTaskNameRunes {
+				trimmedName = string([]rune(trimmedName)[:maxTaskNameRunes])
+			}
+			trimmedPrompt := strings.TrimSpace(rawPrompt)
+			kind := cur.Kind
+			if kind == "" {
+				kind = pluginapi.ScheduledTaskKindDaily
+			}
+			intervalMins := clampIntervalMinutes(cur.IntervalMinutes)
+			dailyTime := cur.DailyTime
+			if strings.TrimSpace(dailyTime) == "" {
+				dailyTime = defaultDailyTime
+			}
+			if errMsg := validateTaskFields(trimmedName, trimmedPrompt, kind, dailyTime, intervalMins, cp); errMsg != "" {
+				return cur, false, errMsg
+			}
+			if trimmedName == strings.TrimSpace(cur.Name) && trimmedPrompt == strings.TrimSpace(cur.Prompt) {
+				if d.nameSig.Peek() == rawName {
+					d.nameDirty = false
+				}
+				if d.promptSig.Peek() == rawPrompt {
+					d.promptDirty = false
+				}
+				return cur, false, ""
+			}
+			next := cur
+			next.Name = trimmedName
+			next.Prompt = trimmedPrompt
+			next.Kind = kind
+			next.DailyTime = dailyTime
+			next.IntervalMinutes = intervalMins
+			return next, true, ""
+		},
+		done: func(saved pluginapi.ScheduledTask, ok bool) {
+			if ok {
+				if d.nameSig.Peek() == rawName {
+					d.nameDirty = false
+					if d.nameSig.Peek() != saved.Name {
+						d.nameSig.Set(saved.Name)
+					}
+				}
+				if d.promptSig.Peek() == rawPrompt {
+					d.promptDirty = false
+					if d.promptSig.Peek() != saved.Prompt {
+						d.promptSig.Set(saved.Prompt)
+					}
 				}
 			}
-			if d.promptSig.Peek() == rawPrompt {
-				d.promptDirty = false
-				if d.promptSig.Peek() != saved.Prompt {
-					d.promptSig.Set(saved.Prompt)
-				}
+			if after != nil {
+				after(saved, ok)
 			}
-		}
-		if after != nil {
-			after(saved, ok)
-		}
+		},
 	})
 }
 
@@ -199,33 +239,41 @@ func (st *pageState) updateCardSchedule(taskID string, d *taskCardDraft, kind, d
 	if st.disposed || d == nil {
 		return
 	}
-	cur, ok := st.taskByID(taskID)
-	if !ok {
-		return
-	}
-	cp := st.currentCopy()
-	// 仅基于已落盘的任务名称与提示词校验并提交调度三字段，避免夹带未提交脏草稿或被编辑中的空名阻断。
-	if errMsg := validateTaskFields(strings.TrimSpace(cur.Name), strings.TrimSpace(cur.Prompt), kind, dailyTime, intervalMins, cp); errMsg != "" {
-		rollbackScheduleDraft(d, cur)
-		d.errSig.Set(errMsg)
-		return
-	}
-	d.errSig.Set("")
-
-	next := cur
-	next.Kind = kind
-	next.DailyTime = dailyTime
-	next.IntervalMinutes = intervalMins
-	st.saveTaskUpdate(taskID, d, next, func(_ pluginapi.ScheduledTask, ok bool) {
-		if ok || st.disposed {
-			return
-		}
-		latest, found := st.taskByID(taskID)
-		if !found {
-			latest = cur
-		}
-		rollbackScheduleDraft(d, latest)
-		st.loadTasks(false)
+	st.enqueueTaskEdit(taskID, d, queuedTaskEdit{
+		apply: func(cur pluginapi.ScheduledTask) (pluginapi.ScheduledTask, bool, string) {
+			cp := st.currentCopy()
+			effDaily := strings.TrimSpace(dailyTime)
+			effInterval := intervalMins
+			// 仅对当前未激活的另一调度字段保留最新已落盘值；激活字段严格按调用方入参校验，不静默兜底非法值。
+			if kind == pluginapi.ScheduledTaskKindInterval && effDaily == "" {
+				effDaily = cur.DailyTime
+				if strings.TrimSpace(effDaily) == "" {
+					effDaily = defaultDailyTime
+				}
+			}
+			if kind == pluginapi.ScheduledTaskKindDaily && effInterval <= 0 {
+				effInterval = clampIntervalMinutes(cur.IntervalMinutes)
+			}
+			// 仅基于最新已落盘的任务名称与提示词校验并合并调度字段，防止失焦文本提交与调度切换并发覆盖。
+			if errMsg := validateTaskFields(strings.TrimSpace(cur.Name), strings.TrimSpace(cur.Prompt), kind, effDaily, effInterval, cp); errMsg != "" {
+				rollbackScheduleDraft(d, cur)
+				return cur, false, errMsg
+			}
+			next := cur
+			next.Kind = kind
+			next.DailyTime = effDaily
+			next.IntervalMinutes = effInterval
+			return next, true, ""
+		},
+		done: func(_ pluginapi.ScheduledTask, ok bool) {
+			if ok || st.disposed {
+				return
+			}
+			if latest, found := st.taskByID(taskID); found {
+				rollbackScheduleDraft(d, latest)
+			}
+			st.loadTasks(false)
+		},
 	})
 }
 
@@ -312,7 +360,15 @@ func (st *pageState) runTaskNow(taskID string, d *taskCardDraft) {
 		st.callRPC(rpcRunNow, map[string]string{"taskId": taskID}, func(res json.RawMessage, err error) {
 			st.endTaskBusy(taskID)
 			if err != nil {
-				st.errorBannerSig.Set(err.Error())
+				if d != nil {
+					if d.cancelStart != nil {
+						d.cancelStart()
+						d.cancelStart = nil
+					}
+					d.startingUntil = time.Time{}
+					d.startingSig.Set(false)
+				}
+				st.errorBannerSig.Set(formatRunNowError(err, st.currentCopy()))
 				return
 			}
 			var out snapshotPayload
@@ -383,6 +439,27 @@ func (st *pageState) openTaskSession(taskID, sessionID string) {
 			st.loadTasks(false)
 		}
 	})
+}
+
+func formatRunNowError(err error, cp pageCopy) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	var perr *pluginapi.Error
+	if errors.As(err, &perr) {
+		if perr.Code == pluginapi.CodeBusy {
+			return cp.ToastAlreadyRunning
+		}
+		if strings.TrimSpace(perr.Message) != "" {
+			msg = strings.TrimSpace(perr.Message)
+		}
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "previous run is still active") || strings.Contains(lower, "already running") {
+		return cp.ToastAlreadyRunning
+	}
+	return cp.ToastRunFailed + msg
 }
 
 func (st *pageState) confirmDeleteTask() {

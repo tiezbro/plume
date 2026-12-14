@@ -26,17 +26,21 @@ type LiveSession struct {
 	Fingerprint string
 	ConnectedAt int64
 
-	mu          sync.RWMutex
-	store       *Store
-	client      *ssh.Client
-	pty         *PTYConn
-	connected   bool
-	closed      bool
-	metrics     MetricsSnapshot
-	done        chan struct{}
-	closedOnce  sync.Once
-	nextCloseID uint64
-	onClose     map[uint64]func()
+	mu           sync.RWMutex
+	store        *Store
+	client       *ssh.Client
+	pty          *PTYConn
+	connected    bool
+	closed       bool
+	exitCode     int
+	hasExitCode  bool
+	metrics      MetricsSnapshot
+	done         chan struct{}
+	closedOnce   sync.Once
+	exitOnce     sync.Once
+	onRemoteExit func(int)
+	nextCloseID  uint64
+	onClose      map[uint64]func()
 }
 
 // Snapshot 返回脱敏只读会话快照。
@@ -118,6 +122,49 @@ func (ls *LiveSession) markDisconnected() {
 	ls.mu.Lock()
 	ls.connected = false
 	ls.mu.Unlock()
+}
+
+// SetOnRemoteExit 注册远端 PTY 退出或底层传输意外断开的退出码回调；若已发生远端断开则立即在锁外触发一次。
+func (ls *LiveSession) SetOnRemoteExit(fn func(int)) {
+	if ls == nil || fn == nil {
+		return
+	}
+	ls.mu.Lock()
+	if ls.hasExitCode {
+		code := ls.exitCode
+		ls.mu.Unlock()
+		fn(code)
+		return
+	}
+	ls.onRemoteExit = fn
+	ls.mu.Unlock()
+}
+
+// MarkDisconnected 将会话标记为已断开并幂等触发远端退出回调（主动 Close 后调用不重复触发）。
+func (ls *LiveSession) MarkDisconnected(exitCode int) {
+	if ls == nil {
+		return
+	}
+	ls.notifyRemoteExit(exitCode)
+}
+
+func (ls *LiveSession) notifyRemoteExit(exitCode int) {
+	ls.exitOnce.Do(func() {
+		ls.mu.Lock()
+		if ls.closed {
+			ls.mu.Unlock()
+			return
+		}
+		ls.connected = false
+		ls.exitCode = exitCode
+		ls.hasExitCode = true
+		cb := ls.onRemoteExit
+		ls.onRemoteExit = nil
+		ls.mu.Unlock()
+		if cb != nil {
+			cb(exitCode)
+		}
+	})
 }
 
 // Close 幂等关闭 PTY、底层 SSH TCP 连接与 Done 通道，并在锁外触发全部已注册的 OnClose 回调。
@@ -332,9 +379,17 @@ func (p *Pool) connectHost(ctx context.Context, lease Lease, h Host, opts Connec
 		done:        make(chan struct{}),
 	}
 
-	// 因为远端 TCP 可能主动断连，所以监听 client.Wait 在断连时自动关闭会话并触发解绑回调。
+	// 绑定远端 PTY 退出回调：远端 shell 主动 exit 时立即透传退出码并标为断连。
+	if ptyConn != nil {
+		ptyConn.SetOnExit(func(code int) {
+			ls.notifyRemoteExit(code)
+		})
+	}
+
+	// 因为远端 TCP 可能主动断连，所以监听 client.Wait 在断连时透传断连状态并自动关闭会话触发解绑回调。
 	go func() {
 		_ = client.Wait()
+		ls.notifyRemoteExit(-1)
 		_ = ls.Close()
 	}()
 

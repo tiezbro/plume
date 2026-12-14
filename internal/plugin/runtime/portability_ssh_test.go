@@ -31,6 +31,7 @@ import (
 
 	"plume/internal/core/agent"
 	"plume/internal/core/agent/prompt"
+	"plume/internal/core/session"
 	"plume/internal/core/workspace"
 	opsssh "plume/internal/plugin/builtin/ops/ssh"
 	pluginhost "plume/internal/plugin/host"
@@ -1015,6 +1016,61 @@ func assertSSHModelContextIntercept(
 	}
 }
 
+func assertSSHNonOwnerSessionRejected(
+	t *testing.T,
+	ctx context.Context,
+	rt *Runtime,
+	agentReg *agent.Registry,
+	normalSessID, workDir, connID, stage string,
+) {
+	t.Helper()
+	for _, sid := range []string{normalSessID, ""} {
+		for _, h := range agentReg.Hooks() {
+			if h.TransformModelContext == nil {
+				continue
+			}
+			res, err := h.TransformModelContext(ctx, agent.ModelContextInput{
+				SessionID: sid,
+				CWD:       workDir,
+			})
+			e2eMust(t, err, stage+" non-owner TransformModelContext")
+			if res.ReplacedSections && len(res.Sections) > 0 {
+				t.Fatalf("%s non-ssh session %q must not receive SSH prompt injection, got %+v", stage, sid, res.Sections)
+			}
+		}
+
+		if sessTool, ok := agentReg.LookupFor(sid, opsssh.PluginID+"/"+opsssh.ToolNameSessions, rt.ToolFilter()); ok {
+			out := sessTool.Execute(ctx, &agent.ToolContext{
+				CallID:            "call-ssh-sessions-deny-" + stage,
+				SessionID:         sid,
+				IsTopLevel:        true,
+				EffectiveReadOnly: true,
+				Scope:             workspace.Scope{CWD: workDir},
+			}, json.RawMessage(`{}`))
+			if !out.IsError {
+				t.Fatalf("%s ssh_sessions must reject non-ssh session %q fail-closed, got %+v", stage, sid, out)
+			}
+		}
+
+		if runTool, ok := agentReg.LookupFor(sid, opsssh.PluginID+"/"+opsssh.ToolNameRun, rt.ToolFilter()); ok {
+			rawArgs, err := json.Marshal(map[string]any{
+				"session_id": connID,
+				"command":    "uptime",
+			})
+			e2eMust(t, err, stage+" marshal non-owner ssh_run args")
+			out := runTool.Execute(ctx, &agent.ToolContext{
+				CallID:     "call-ssh-run-deny-" + stage,
+				SessionID:  sid,
+				IsTopLevel: true,
+				Scope:      workspace.Scope{CWD: workDir},
+			}, rawArgs)
+			if !out.IsError {
+				t.Fatalf("%s ssh_run must reject non-ssh session %q fail-closed, got %+v", stage, sid, out)
+			}
+		}
+	}
+}
+
 func assertSFTPEndToEnd(
 	t *testing.T,
 	ctx context.Context,
@@ -1310,7 +1366,20 @@ func main() {
 	pluginsDir := filepath.Join(dataDir, "plugins")
 	stagingDir := filepath.Join(dataDir, ".plugin-staging")
 	workDir := e2eEvalDir(t.TempDir())
-	const testSessID = "sess-portability-ssh"
+	sessStore, err := session.Open(ctx, filepath.Join(dataDir, "sessions.db"))
+	e2eMust(t, err, "open portability ssh session store")
+	t.Cleanup(func() { _ = sessStore.Close() })
+	sshSess, err := sessStore.CreateWithOptions(ctx, session.CreateOptions{
+		Owner: opsssh.AssistantOwnerID,
+		Title: "SSH Ops Assistant",
+	})
+	e2eMust(t, err, "create plume.ssh assistant session")
+	normalSess, err := sessStore.CreateWithOptions(ctx, session.CreateOptions{
+		Title: "Regular Chat Session",
+	})
+	e2eMust(t, err, "create regular chat session")
+	testSessID := sshSess.ID
+	normalSessID := normalSess.ID
 
 	sshSvc, err := sshhost.NewService(sshhost.ServiceOptions{
 		DataDir:                  dataDir,
@@ -1359,6 +1428,7 @@ func main() {
 
 	var hostSSHConnects atomic.Int64
 	capext.RegisterAll(rt.CapRouter(), capext.Deps{
+		Store:   sessStore,
 		SSHHost: sshSvc,
 		DataDir: dataDir,
 		RegisterInstanceCleanup: func(pluginID string, instanceGen uint64, key string, cleanup func()) bool {
@@ -1526,8 +1596,9 @@ func main() {
 			"Path1_Builtin",
 		)
 
-		// InterceptModelContext 注入运维助手指令与脱敏活跃连接摘要。
+		// InterceptModelContext 注入运维助手指令与脱敏活跃连接摘要，并验证普通会话 fail-closed 拒绝。
 		assertSSHModelContextIntercept(t, ctx, agentReg, testSessID, workDir, connID, savedHostID, savedHostName, "Path1_Builtin")
+		assertSSHNonOwnerSessionRejected(t, ctx, rt, agentReg, normalSessID, workDir, connID, "Path1_Builtin")
 
 		// SFTP 未授权拒绝 + 手势授权后上传（Wait=false）、在途取消、列目录、下载。
 		assertSFTPEndToEnd(t, ctx, rt, sshSvc, sshSrv, opsssh.RailPageID, testSessID, connID, "builtin", "Path1_Builtin")
@@ -1693,6 +1764,7 @@ func main() {
 		)
 
 		assertSSHModelContextIntercept(t, ctx, agentReg, testSessID, workDir, connID, savedHostID, savedHostName, "Path2_Sandbox_v1_1_0")
+		assertSSHNonOwnerSessionRejected(t, ctx, rt, agentReg, normalSessID, workDir, connID, "Path2_Sandbox_v1_1_0")
 
 		dlDir := assertSFTPEndToEnd(t, ctx, rt, sshSvc, sshSrv, sshSettingsSlotID, testSessID, connID, "sandbox-v11", "Path2_Sandbox_v1_1_0")
 

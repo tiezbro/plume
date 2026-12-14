@@ -87,7 +87,7 @@ func (s *sideChatService) handleDispatchActionRPC(
 	if err != nil {
 		return pluginapi.UIRPCResponse{}, err
 	}
-	return encodeRPCJSON(map[string]any{
+	res := map[string]any{
 		"ok":              true,
 		"action":          strings.ToLower(strings.TrimSpace(args.Action)),
 		"taskId":          updated.TaskID,
@@ -95,7 +95,12 @@ func (s *sideChatService) handleDispatchActionRPC(
 		"status":          updated.Status,
 		"destination":     updated.Destination,
 		"targetSessionId": updated.TargetSessionID,
-	})
+		"targetTitle":     updated.TargetTitle,
+	}
+	if strings.EqualFold(strings.TrimSpace(args.Action), "withdraw") {
+		res["draft"] = firstNonEmpty(updated.Instruction, updated.Title)
+	}
+	return encodeRPCJSON(res)
 }
 
 func (s *sideChatService) execBannerDispatchAction(ctx context.Context, inv uiInvocation, host *pluginsdk.Host) (any, error) {
@@ -109,15 +114,20 @@ func (s *sideChatService) execBannerDispatchAction(ctx context.Context, inv uiIn
 	if !found {
 		return nil, pluginapi.NewError(pluginapi.CodeNotFound, "dispatched task not found")
 	}
+	normOp := strings.ToLower(strings.TrimSpace(op))
 	updated, err := s.executeDispatchAction(ctx, host, dispatchExecOpts{
-		action:     strings.ToLower(strings.TrimSpace(op)),
+		action:     normOp,
 		record:     rec,
 		reportBack: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "taskId": updated.TaskID, "status": updated.Status}, nil
+	res := map[string]any{"ok": true, "taskId": updated.TaskID, "status": updated.Status}
+	if normOp == "withdraw" {
+		res["draft"] = firstNonEmpty(updated.Instruction, updated.Title)
+	}
+	return res, nil
 }
 
 func (s *sideChatService) executeDispatchAction(
@@ -153,13 +163,21 @@ func (s *sideChatService) executeDispatchAction(
 		}
 		if resp.QueueItemID != "" {
 			rec.QueueItemID = resp.QueueItemID
+			if !rec.LedgerRegistered {
+				rec.TaskID = resp.QueueItemID
+			}
 		}
 		rec.Destination = "main"
 		rec.TargetSessionID = rec.ParentID
 		rec.Dismissed = false
 		rec.Status = "queued"
+		taskState := pluginapi.CollabTaskStateQueued
 		if resp.Pumped {
 			rec.Status = "running"
+			taskState = pluginapi.CollabTaskStateRunning
+		}
+		if !rec.LedgerRegistered {
+			s.registerDispatchTask(ctx, host.Subsessions(), &rec, taskState)
 		}
 
 	case "steer":
@@ -187,35 +205,44 @@ func (s *sideChatService) executeDispatchAction(
 		rec.Destination = "main"
 		rec.TargetSessionID = rec.ParentID
 		rec.Status = "steered"
+		if !rec.LedgerRegistered {
+			s.registerDispatchTask(ctx, host.Subsessions(), &rec, pluginapi.CollabTaskStateRunning)
+		}
 
 	case "send", "send_now", "immediate", "run_now":
 		if rec.ParentID == "" || text == "" {
 			return rec, pluginapi.NewError(pluginapi.CodeInvalidArgument, "send requires parentSessionId and instruction")
 		}
-		if qid := firstNonEmpty(rec.QueueItemID, rec.TaskID); rec.Status == "queued" && qid != "" {
-			_, _ = host.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
-				ParentSessionID: rec.ParentID,
-				SessionID:       rec.ParentID,
-				QueueItemID:     qid,
-			})
-		}
-		_, err := host.ParentQueue().Send(ctx, pluginapi.ParentEnqueueRequest{
+		qid := firstNonEmpty(rec.QueueItemID, rec.TaskID)
+		isRunNow := opts.action != "send" || (rec.Status == "queued" && qid != "")
+		sendReq := pluginapi.ParentEnqueueRequest{
 			ParentSessionID: rec.ParentID,
 			SessionID:       rec.ParentID,
 			ChildID:         rec.ChildID,
-			TaskID:          rec.TaskID,
+			TaskID:          firstNonEmpty(qid, rec.TaskID),
 			Origin:          "child",
 			Title:           rec.Title,
-			Text:            text,
+			Text:            firstNonEmpty(text, qid),
 			DisplayText:     text,
 			DeliverMode:     pluginapi.ParentDeliverModeSend,
-		})
-		if err != nil {
+		}
+		if isRunNow {
+			// 立即执行通过 Origin="send_now" + TaskID 委托宿主原子发走并移除排队项，失败时原排队项完好保留，绝不先清再发。
+			sendReq.Origin = parentOriginSendNow
+		}
+		if _, err := host.ParentQueue().Send(ctx, sendReq); err != nil {
 			return rec, err
 		}
 		rec.Destination = "main"
 		rec.TargetSessionID = rec.ParentID
-		rec.Status = "sent"
+		if isRunNow {
+			rec.Status = "running"
+		} else {
+			rec.Status = "sent"
+		}
+		if !rec.LedgerRegistered {
+			s.registerDispatchTask(ctx, host.Subsessions(), &rec, pluginapi.CollabTaskStateRunning)
+		}
 
 	case "dismiss", "ignore":
 		rec.Dismissed = true
@@ -223,22 +250,27 @@ func (s *sideChatService) executeDispatchAction(
 
 	case "cancel":
 		if rec.ParentID != "" {
-			_, _ = host.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
+			// 清理父队列失败时必须返回错误并保留原记录，避免内存态与父队列脱节。
+			if _, err := host.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
 				ParentSessionID: rec.ParentID,
 				SessionID:       rec.ParentID,
 				QueueItemID:     firstNonEmpty(rec.QueueItemID, rec.TaskID),
-			})
+			}); err != nil {
+				return rec, err
+			}
 		}
 		rec.Status = "stopped"
 		rec.Dismissed = true
 
 	case "withdraw":
 		if rec.ParentID != "" {
-			_, _ = host.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
+			if _, err := host.ParentQueue().Clear(ctx, pluginapi.ParentEnqueueClearRequest{
 				ParentSessionID: rec.ParentID,
 				SessionID:       rec.ParentID,
 				QueueItemID:     firstNonEmpty(rec.QueueItemID, rec.TaskID),
-			})
+			}); err != nil {
+				return rec, err
+			}
 		}
 		if rec.ChildID != "" && text != "" {
 			_, _ = draftToSession(ctx, host, rec.ChildID, text)
@@ -256,18 +288,29 @@ func (s *sideChatService) executeDispatchAction(
 		rec.Destination = "here"
 		rec.TargetSessionID = rec.ChildID
 		rec.Status = "running"
+		if !rec.LedgerRegistered {
+			s.registerDispatchTask(ctx, host.Subsessions(), &rec, pluginapi.CollabTaskStateRunning)
+		}
 
 	case "new", "new_session":
 		if text == "" {
 			return rec, pluginapi.NewError(pluginapi.CodeInvalidArgument, "new_session requires instruction")
 		}
+		parentMeta, _ := fetchSessionMeta(ctx, host, rec.ParentID)
+		resolvedModel, mErr := s.resolveModelForLaunch(ctx, host, opts.model, parentMeta)
+		if mErr != nil {
+			return rec, mErr
+		}
+		effort := firstNonEmpty(opts.thinkingEffort, parentMeta.ThinkingEffort)
 		launchResp, err := host.Subsessions().Launch(ctx, pluginapi.SubsessionLaunchRequest{
 			ParentSessionID: rec.ParentID,
+			ProjectID:       parentMeta.ProjectID,
+			CWD:             parentMeta.CWD,
 			Title:           rec.Title,
 			Prompt:          text,
 			StartTurn:       true,
-			Model:           opts.model,
-			ThinkingEffort:  opts.thinkingEffort,
+			Model:           resolvedModel,
+			ThinkingEffort:  effort,
 			ReportBack:      opts.reportBack,
 			CallIn:          rec.ChildID,
 			ToolCallID:      rec.CallID,
@@ -279,6 +322,10 @@ func (s *sideChatService) executeDispatchAction(
 		rec.TargetSessionID = launchResp.SessionID
 		rec.TargetTitle = firstNonEmpty(launchResp.Title, rec.Title)
 		rec.Status = "running"
+		s.recordSpawnedForSide(rec.ChildID, launchResp.SessionID)
+		if !rec.LedgerRegistered {
+			s.registerDispatchTask(ctx, host.Subsessions(), &rec, pluginapi.CollabTaskStateRunning)
+		}
 
 	case "peer", "existing":
 		if opts.target == "" || rec.ParentID == "" || text == "" {
@@ -302,6 +349,52 @@ func (s *sideChatService) executeDispatchAction(
 	_ = s.publishPanelsForParent(ctx, host, rec.ParentID)
 	s.refreshMountedCardsForDispatch(ctx, host, rec)
 	return rec, nil
+}
+
+func (s *sideChatService) registerDispatchTask(
+	ctx context.Context,
+	sub *pluginsdk.SubsessionsClient,
+	rec *dispatchRecord,
+	state pluginapi.CollabTaskState,
+) {
+	if sub == nil || rec == nil || strings.TrimSpace(rec.TaskID) == "" || strings.TrimSpace(rec.ParentID) == "" {
+		return
+	}
+	regResp, regErr := sub.RegisterTask(ctx, pluginapi.SubsessionRegisterTaskRequest{
+		Task: pluginapi.CollabTaskSnapshot{
+			ID:              rec.TaskID,
+			ParentSessionID: rec.ParentID,
+			ChildSessionID:  rec.ChildID,
+			ToolCallID:      rec.CallID,
+			Owner:           s.ownerID(),
+			Origin:          pluginapi.CollabTaskOriginSideChat,
+			Description:     rec.Title,
+			Prompt:          firstNonEmpty(rec.Instruction, rec.Title),
+			State:           state,
+		},
+	})
+	if regErr == nil {
+		rec.LedgerRegistered = true
+		if id := strings.TrimSpace(regResp.Task.ID); id != "" {
+			rec.TaskID = id
+		}
+	}
+}
+
+func (s *sideChatService) recordSpawnedForSide(childID, spawnedID string) {
+	cid := strings.TrimSpace(childID)
+	sid := strings.TrimSpace(spawnedID)
+	if cid == "" || sid == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.spawnedBySide[cid] {
+		if existing == sid {
+			return
+		}
+	}
+	s.spawnedBySide[cid] = append(s.spawnedBySide[cid], sid)
 }
 
 func (s *sideChatService) syncDispatchToLedger(
