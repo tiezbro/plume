@@ -174,15 +174,10 @@ func (a *ExternalUIAdapter) renderHTMLSurfaceBranch(
 			wAttr = s.Width(width)
 		}
 		// 因为 MyGo 的 scene.OpHole 按绘制序擦除透明度，所以底层挂载真实 WebView 以完成后台加载与测高，
-		// 在其后叠加不透明原生统一骨架屏覆盖层，确保冷启动第 0ms 即呈骨架屏、零白框闪烁，就绪后零重建撤罩。
+		// 在其后叠加不透明原生统一骨架屏覆盖层，就绪后以 180ms Cross-Fade 平滑淡出并零重建撤罩。
 		ui.Box().Key("ext-wv-stage-"+desc.SurfaceID).Style(wAttr, heightAttr, s.Position(s.Relative), s.Overflow(s.Clip)).Children(func() {
 			ui.WebView(inst.WebView()).Key("ext-wv-"+desc.SurfaceID).Style(s.Width(s.Fill), s.Height(s.Fill))
-			ui.Show(func() bool {
-				_ = ver.Get()
-				return !mgr.IsSurfaceReady(desc.SurfaceID)
-			}, func() {
-				renderSurfaceLoadingSkeleton(r, desc)
-			})
+			renderSurfaceLoadingOverlay(r, mgr, ver, desc)
 		})
 		return true
 	}

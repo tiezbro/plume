@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -144,6 +145,82 @@ func TestRenderSurfaceLoadingSkeletonHeadlessPurity(t *testing.T) {
 					})
 				})
 			}, 760, 700)
+			if untracked := tt.Untracked(); len(untracked) > 0 {
+				t.Fatalf("unexpected untracked signals: %v", untracked)
+			}
+			if staticFx := tt.StaticEffects(); len(staticFx) > 0 {
+				t.Fatalf("unexpected static effects: %v", staticFx)
+			}
+		})
+	}
+}
+
+func hasStatusOverlay(tt *ui.Tester) bool {
+	for _, n := range tt.AccessAll() {
+		if n.Role == ui.RoleStatus {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRenderSurfaceLoadingOverlayCrossFadeAndReducedInstantDismiss(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		name := "smooth-fade"
+		if reduced {
+			name = "reduced-instant"
+		}
+		t.Run(name, func(t *testing.T) {
+			mgr, _, _ := newTestHarness(t)
+			desc := SurfaceDescriptor{
+				PluginID: "plume.usage", SurfaceID: "ext:plume.usage:usage",
+				Slot: uischema.SlotSettings, Entry: "ui/index.html",
+			}
+			if _, err := mgr.EnsureMounted(nil, desc); err != nil {
+				t.Fatalf("mount usage surface: %v", err)
+			}
+			pal := theme.Compute(false, s.Color{}, 0.5)
+			pal.Reduced = reduced
+			var verSig *ui.Signal[uint64]
+			tt := ui.NewTester(func() {
+				theme.With(pal, func() {
+					r := theme.Reader()
+					verSig = ui.NewSignal(mgr.UIVersion())
+					ui.Box().Style(s.Width(740), s.Height(700), s.Position(s.Relative)).Children(func() {
+						renderSurfaceLoadingOverlay(r, mgr, verSig, desc)
+					})
+				})
+			}, 760, 740)
+
+			// 未就绪时应存在骨架屏覆盖节点。
+			if !hasStatusOverlay(tt) {
+				t.Fatal("未就绪前应挂载原生骨架屏覆盖层")
+			}
+
+			// 模拟页面完成首帧绘制并上报 surface.ready。
+			mgr.MarkSurfaceReady(desc.SurfaceID)
+			verSig.Set(mgr.UIVersion())
+			tt.Advance(time.Millisecond)
+
+			if reduced {
+				if hasStatusOverlay(tt) {
+					t.Fatal("减弱动效模式下上报 ready 后应立即瞬切卸载原生骨架屏")
+				}
+			} else {
+				// 常规动效下应先启动 180ms 淡出，推进超过 220ms 后完全卸载并 0fps 停钟。
+				if !hasStatusOverlay(tt) {
+					t.Fatal("常规动效下上报 ready 后首帧应进入平滑淡出而非硬切消失")
+				}
+				for range 20 {
+					tt.Advance(15 * time.Millisecond)
+				}
+				if hasStatusOverlay(tt) {
+					t.Fatal("超过 180ms 淡出周期后应彻底卸载原生骨架屏以保持稳态 0fps")
+				}
+			}
+			if tt.Animating() {
+				t.Fatal("原生骨架屏淡出卸载后帧循环必须彻底停钟（0fps）")
+			}
 			if untracked := tt.Untracked(); len(untracked) > 0 {
 				t.Fatalf("unexpected untracked signals: %v", untracked)
 			}

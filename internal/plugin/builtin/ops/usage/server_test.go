@@ -469,6 +469,8 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 		"--plume-surface-card",
 		"--plume-surface-border",
 		"--u-miss-bar:",
+		"overflow: hidden;",
+		"::-webkit-scrollbar",
 		`:root[data-theme="dark"]`,
 		"@media (prefers-reduced-motion: reduce)",
 		"@keyframes barGrowY",
@@ -488,9 +490,10 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 		".refresh-indicator",
 		"refreshSweep",
 		".is-refreshing",
+		"@keyframes kpiFadeIn",
 	} {
 		if strings.Contains(css, forbidden) {
-			t.Fatalf("ui/styles.css 不应包含已废弃配色或多余进度条样式: %q", forbidden)
+			t.Fatalf("ui/styles.css 不应包含已废弃配色、进度条或延迟白洞动画: %q", forbidden)
 		}
 	}
 
@@ -509,6 +512,8 @@ func TestUsageUIPaletteAndChartInteractionsContract(t *testing.T) {
 		"function setSkeletonVisible(",
 		"function signalSurfaceReady(",
 		"window.plume.ready",
+		"minLabelGap",
+		"state.kpiNodes",
 		"loadReport({ silent: true })",
 	} {
 		if !strings.Contains(js, want) {

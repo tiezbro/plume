@@ -222,6 +222,7 @@
     lastHeight: 0,
     report: null,
     providers: [],
+    kpiNodes: [],
     hoveredBucket: -1,
     hoveredSeriesKey: "",
     hiddenStacked: new Set(),
@@ -448,7 +449,8 @@
     if (!window.plume || typeof window.plume.resize !== "function" || !el.root) {
       return Promise.resolve();
     }
-    const raw = Math.ceil(el.root.scrollHeight + 16);
+    const measured = Math.max(el.root.scrollHeight, el.root.getBoundingClientRect().height);
+    const raw = Math.ceil(measured + 12);
     const clamped = Math.max(320, Math.min(2400, raw));
     if (Math.abs(clamped - state.lastHeight) < 2) {
       return Promise.resolve();
@@ -563,7 +565,6 @@
   }
 
   function renderKPI(kpi) {
-    clearNode(el.kpiGrid);
     const costSub = kpi.hasUnpriced
       ? t("kpiUnpricedHint")
       : "avg " + formatCost(kpi.avgCostPerReq, false) + " / req";
@@ -579,26 +580,32 @@
       { label: t("kpiSpeed"), value: speedVal, sub: ttftSub, tone: "tone-accent" },
     ];
 
-    const reduced = prefersReducedMotion();
-    for (let i = 0; i < cards.length; i += 1) {
-      const card = document.createElement("article");
-      card.className = "kpi-card";
-      if (!reduced) {
-        card.style.animationDelay = (i * 28) + "ms";
+    // 复用 5 张 KPI 卡片 DOM 原地更新数值，彻底消除销毁重建与延迟显现造成的白洞闪烁。
+    if (state.kpiNodes.length !== cards.length) {
+      clearNode(el.kpiGrid);
+      state.kpiNodes = [];
+      for (let i = 0; i < cards.length; i += 1) {
+        const card = document.createElement("article");
+        card.className = "kpi-card";
+        const lbl = document.createElement("div");
+        lbl.className = "kpi-label";
+        const val = document.createElement("div");
+        val.className = "kpi-value";
+        const sub = document.createElement("div");
+        sub.className = "kpi-sub";
+        card.appendChild(lbl);
+        card.appendChild(val);
+        card.appendChild(sub);
+        el.kpiGrid.appendChild(card);
+        state.kpiNodes.push({ lbl, val, sub });
       }
-      const lbl = document.createElement("div");
-      lbl.className = "kpi-label";
-      lbl.textContent = cards[i].label;
-      const val = document.createElement("div");
-      val.className = "kpi-value" + (cards[i].tone ? " " + cards[i].tone : "");
-      val.textContent = cards[i].value;
-      const sub = document.createElement("div");
-      sub.className = "kpi-sub";
-      sub.textContent = cards[i].sub;
-      card.appendChild(lbl);
-      card.appendChild(val);
-      card.appendChild(sub);
-      el.kpiGrid.appendChild(card);
+    }
+    for (let i = 0; i < cards.length; i += 1) {
+      const node = state.kpiNodes[i];
+      node.lbl.textContent = cards[i].label;
+      node.val.className = "kpi-value" + (cards[i].tone ? " " + cards[i].tone : "");
+      node.val.textContent = cards[i].value;
+      node.sub.textContent = cards[i].sub;
     }
   }
 
@@ -654,7 +661,7 @@
     popover.style.top = Math.round(top) + "px";
   }
 
-  function renderStackedChart(sc) {
+  function renderStackedChart(sc, instantReveal) {
     state.renderSeq += 1;
     const renderID = state.renderSeq;
     state.hoveredBucket = -1;
@@ -902,7 +909,10 @@
 
     const segGap = 1.5;
     const cornerR = Math.min(4, barW * 0.45);
-    const staggerMs = buckets.length > 1 ? Math.min(22, Math.floor(260 / buckets.length)) : 0;
+    const staggerMs = buckets.length > 1 ? Math.min(6, Math.floor(48 / buckets.length)) : 0;
+    const lastCx = padL + (buckets.length - 1) * slotW + slotW / 2;
+    const minLabelGap = 44;
+    let lastLabelX = -1e9;
 
     for (let bi = 0; bi < buckets.length; bi += 1) {
       const b = buckets[bi];
@@ -954,12 +964,12 @@
         defs.appendChild(clipPath);
 
         const colAnim = svgEl("g", {
-          class: "bar-col-anim",
+          class: "bar-col-anim" + (instantReveal ? " is-instant" : ""),
           "clip-path": "url(#" + clipID + ")",
         });
         colAnim.style.transformOrigin = cx.toFixed(1) + "px " + baseY.toFixed(1) + "px";
-        if (!reduced) {
-          colAnim.style.animationDelay = Math.min(280, bi * staggerMs) + "ms";
+        if (!reduced && !instantReveal) {
+          colAnim.style.animationDelay = Math.min(48, bi * staggerMs) + "ms";
         }
 
         const totalGapH = Math.max(0, (activeSegs.length - 1) * segGap);
@@ -1006,10 +1016,16 @@
       hit.addEventListener("mouseleave", () => setHoverBucket(-1));
       svg.appendChild(hit);
 
-      if (bi % xStep === 0 || bi === buckets.length - 1) {
+      // 防 X 轴末位叠字：首/尾刻度优先保留，中间常规刻度距前一项和末位均需满足 minLabelGap。
+      const isFirst = bi === 0;
+      const isLast = bi === buckets.length - 1;
+      const canDrawMid = !isFirst && !isLast && bi % xStep === 0 && (cx - lastLabelX >= minLabelGap) && (lastCx - cx >= minLabelGap);
+      const canDrawLast = isLast && (isFirst || cx - lastLabelX >= minLabelGap);
+      if (isFirst || canDrawMid || canDrawLast) {
         const xl = svgEl("text", { x: cx.toFixed(1), y: height - 6, "text-anchor": "middle", class: "axis-label" });
         xl.textContent = b.label;
         svg.appendChild(xl);
+        lastLabelX = cx;
       }
     }
 
@@ -1324,7 +1340,7 @@
     el.timingMeta.appendChild(makeBadge(t("statTools") + " " + (tm.totalTools || 0), ""));
   }
 
-  function renderCacheMiss(cm) {
+  function renderCacheMiss(cm, instantReveal) {
     el.missTitle.textContent = t("missTitle");
     clearNode(el.missBadges);
     clearNode(el.missBody);
@@ -1366,10 +1382,10 @@
       const track = document.createElement("div");
       track.className = "miss-track";
       const fill = document.createElement("div");
-      fill.className = "miss-fill";
+      fill.className = "miss-fill" + (instantReveal ? " is-instant" : "");
       fill.style.width = barPct.toFixed(1) + "%";
-      if (!reduced) {
-        fill.style.animationDelay = Math.min(240, rowIdx * 45) + "ms";
+      if (!reduced && !instantReveal) {
+        fill.style.animationDelay = Math.min(72, rowIdx * 24) + "ms";
       }
       track.appendChild(fill);
 
@@ -1484,7 +1500,7 @@
         class: "hm-cell hm-l" + lvl + (shouldEnter ? " is-entering" : "") + (hiddenLvl ? " is-filtered-out" : ""),
       });
       if (shouldEnter) {
-        rect.style.animationDelay = Math.min(200, Math.round((c.week / Math.max(1, weeks)) * 200)) + "ms";
+        rect.style.animationDelay = Math.min(48, Math.round((c.week / Math.max(1, weeks)) * 48)) + "ms";
       }
       rect.addEventListener("mouseenter", () => {
         if (hoveredRect) hoveredRect.classList.remove("is-hovered");
@@ -1552,7 +1568,7 @@
     }
   }
 
-  function renderReport(revealFromSkeleton) {
+  function renderReport(initialReveal) {
     renderToolbar();
     const rep = state.report;
     if (!rep) {
@@ -1575,21 +1591,13 @@
       return;
     }
 
-    if (revealFromSkeleton && !prefersReducedMotion()) {
-      el.contentPanels.classList.remove("is-content-entering");
-      // 触发重排以平稳衔接触发首次内容淡入。
-      void el.contentPanels.offsetWidth;
-      el.contentPanels.classList.add("is-content-entering");
-    } else {
-      el.contentPanels.classList.remove("is-content-entering");
-    }
-
+    // 首次揭幕时直接完整到位（配合宿主 180ms 原生骨架 Cross-Fade 丝滑显影，零空洞零割裂）。
     renderKPI(rep.kpi || {});
-    renderStackedChart(rep.stacked || {});
+    renderStackedChart(rep.stacked || {}, !!initialReveal);
     renderTokenDonut(rep.tokenParts || {});
     renderTimingDonut(rep.timing || {});
-    renderCacheMiss(rep.cacheMiss || {});
-    renderHeatmap(rep.heatmap || {}, true);
+    renderCacheMiss(rep.cacheMiss || {}, !!initialReveal);
+    renderHeatmap(rep.heatmap || {}, !initialReveal);
     scheduleResize();
   }
 
@@ -1616,29 +1624,26 @@
     const seq = ++state.querySeq;
 
     clearRefreshDelay();
-    let showedSkeleton = false;
     if (!silent) {
       state.loading = true;
       updateActionButtons();
       showError("");
       if (isFirstLoad) {
-        showedSkeleton = true;
         setSkeletonVisible(true);
         el.emptyState.classList.add("is-hidden");
         el.contentPanels.classList.add("is-hidden");
         scheduleResize();
       } else {
-        // 已有数据时不画进度条或灰化旧图，仅在慢查询超过 150ms 时平稳切换至统一骨架屏占位。
+        // 已有数据时原地保持 5 张卡片与图表稳定展示，绝不在 150ms 级本地查询中拆页闪骨架造成抖动；
+        // 仅极端慢查询超过 600ms 才温和退回等高统一骨架屏。
         state.refreshDelayTimer = window.setTimeout(() => {
           state.refreshDelayTimer = null;
           if (state.loading && seq === state.querySeq) {
-            showedSkeleton = true;
             setSkeletonVisible(true);
             el.emptyState.classList.add("is-hidden");
             el.contentPanels.classList.add("is-hidden");
-            scheduleResize();
           }
-        }, 150);
+        }, 600);
       }
     }
 
@@ -1656,7 +1661,7 @@
       state.report = resp && resp.report ? resp.report : null;
       const wasFirst = !state.hasLoadedOnce;
       state.hasLoadedOnce = true;
-      renderReport(wasFirst || showedSkeleton);
+      renderReport(wasFirst);
       if (wasFirst) {
         await signalSurfaceReady();
       }

@@ -121,12 +121,20 @@ body {
   padding: 0;
   background: var(--plume-settings-bg, var(--plume-bg, transparent));
   color: var(--plume-ink, #111827);
-  overflow-x: hidden;
+  overflow: hidden;
+  scrollbar-width: none;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   font-variant-numeric: tabular-nums;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .sr-only {
@@ -352,25 +360,11 @@ body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  transition: opacity 180ms var(--u-ease-out);
-}
-
-@keyframes contentRevealIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.panels.is-content-entering {
-  animation: contentRevealIn 220ms var(--u-ease-out) both;
 }
 
 /* 用量统计 1:1 等比例统一骨架屏布局（复用宿主注入的 .plume-skeleton* 基础类） */
 .usage-skeleton .kpi-card {
-  animation: none;
+  min-height: 88px;
 }
 
 .sk-title {
@@ -399,8 +393,8 @@ body {
   align-items: end;
   justify-items: center;
   gap: 14px;
-  height: 196px;
-  padding: 16px 24px 12px 52px;
+  height: 207px;
+  padding: 16px 24px 22px 48px;
 }
 
 .sk-bar {
@@ -561,18 +555,7 @@ body {
   max-width: 420px;
 }
 
-/* KPI 卡片网格与轻盈入场 */
-@keyframes kpiFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
+/* KPI 卡片网格（齐刷刷同步在位，绝不做延迟隐藏白洞） */
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
@@ -584,12 +567,12 @@ body {
   border: 1px solid var(--plume-surface-border, var(--plume-line-soft, rgba(128, 128, 128, 0.14)));
   border-radius: var(--plume-radius-card, 10px);
   padding: 11px 12px;
+  min-height: 88px;
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
   transition: border-color 160ms ease, background-color 160ms ease;
-  animation: kpiFadeIn 260ms var(--u-ease-out) both;
 }
 
 .kpi-card:hover {
@@ -630,11 +613,11 @@ body {
   text-overflow: ellipsis;
 }
 
-/* 堆叠柱状图 + 生长动效 + 跟随毛玻璃浮窗 */
+/* 堆叠柱状图 + 紧凑生长动效 + 跟随毛玻璃浮窗 */
 @keyframes barGrowY {
   from {
-    transform: scaleY(0);
-    opacity: 0.45;
+    transform: scaleY(0.22);
+    opacity: 0.92;
   }
   to {
     transform: scaleY(1);
@@ -679,7 +662,11 @@ body {
 
 .bar-col-anim {
   transform-box: view-box;
-  animation: barGrowY 360ms var(--u-ease-out) both;
+  animation: barGrowY 220ms var(--u-ease-out) both;
+}
+
+.bar-col-anim.is-instant {
+  animation: none;
 }
 
 .bar-col-wrap {
@@ -1002,11 +989,11 @@ body {
   padding-top: 2px;
 }
 
-/* 缓存未命中极简纤细比例条：柔和单色 + 错峰生长 + 行悬停 */
+/* 缓存未命中极简纤细比例条：柔和单色 + 紧凑生长 + 行悬停 */
 @keyframes missBarGrowX {
   from {
-    transform: scaleX(0);
-    opacity: 0.5;
+    transform: scaleX(0.15);
+    opacity: 0.92;
   }
   to {
     transform: scaleX(1);
@@ -1074,8 +1061,12 @@ body {
   border-radius: 999px;
   background: var(--u-miss-bar);
   transform-origin: left center;
-  animation: missBarGrowX 360ms var(--u-ease-out) both;
+  animation: missBarGrowX 220ms var(--u-ease-out) both;
   transition: opacity 150ms ease;
+}
+
+.miss-fill.is-instant {
+  animation: none;
 }
 
 .miss-row:hover .miss-fill {
@@ -1128,7 +1119,7 @@ body {
 }
 
 .hm-cell.is-entering {
-  animation: hmCellFadeIn 220ms var(--u-ease-out) both;
+  animation: hmCellFadeIn 160ms var(--u-ease-out) both;
 }
 
 .hm-cell.is-filtered-out {
@@ -1210,11 +1201,9 @@ body {
 
 /* 完整遵守减少动态效果：所有入场动画与微缩放瞬间收敛 */
 @media (prefers-reduced-motion: reduce) {
-  .kpi-card,
   .bar-col-anim,
   .miss-fill,
-  .hm-cell.is-entering,
-  .panels.is-content-entering {
+  .hm-cell.is-entering {
     animation: none !important;
   }
 
