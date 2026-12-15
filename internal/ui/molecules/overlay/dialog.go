@@ -70,6 +70,15 @@ type ConfirmDialogSpec struct {
 	OnConfirm         func()
 }
 
+// BlockBackdropPointerAttr 返回用于浮层卡片拦截指针穿透至下层暗幕（或底层交互控件）的样式属性。
+// 因为 MyGo 的命中检测 hitIn 仅命中带 flagClickable / flagHovers / flagFocusable / flagTextInput / flagDragWindow 的节点，
+// 普通布局容器默认对指针透明；显式设置 CursorDefault 会稳定置位 flagHovers 拦截卡片空白与静态文本的点击穿透，
+// 同时不置位 flagClickable，确保不会向 RoleDialog / RoleNavigation / RoleStatus 等容器无障碍树误暴露 ActionPress。
+// MyGo 的 Style 按图层叠加，后续 s.Dynamic / theme.StyleOf 仅更新颜色、圆角或阴影时不会清除 Cursor 与 flagHovers。
+func BlockBackdropPointerAttr() s.Attr {
+	return s.Cursor(s.CursorDefault)
+}
+
 // ModalDialog 渲染带半透明暗幕的居中模态卡片，支持暗幕按下与 Escape 关闭。
 // 动效统一消费 tokens/motion（OverlayBackdrop 遮罩 + OverlayDialog 外层非裁切宿主原位微缩淡入/淡出），
 // 零纵向位移与零 CPU ClipMask，整屏暗幕拦截点击穿透并实时遵循应用内三态 ReduceMotion。
@@ -138,8 +147,7 @@ func ModalDialog(spec ModalDialogSpec) {
 			surfaceAttr,
 		).PassThrough(true)
 		host.Children(func() {
-			// 因为 MyGo 的 hitIn 对无交互标志的普通容器透明，所以显式设 CursorDefault 置位 flagHovers 拦截卡片内点击穿透到暗幕，
-			// 且不置位 flagClickable 以免无障碍树给 RoleDialog 误暴露 ActionPress。
+			// 使用统一护盾置位 flagHovers 拦截卡片内点击穿透到暗幕，且不置位 flagClickable 以免给 RoleDialog 误暴露 ActionPress。
 			card := ui.Column().Key(spec.DialogKey).Style(
 				s.Width(func() s.Length {
 					return s.Px(min(targetW, max(minW, winSize.Get().Width-32)))
@@ -152,7 +160,7 @@ func ModalDialog(spec ModalDialogSpec) {
 				s.BorderWidth(1),
 				s.BorderColor(func() s.Color { return pal.Get().LineFloat }),
 				s.Overflow(s.Clip),
-				s.Cursor(s.CursorDefault),
+				BlockBackdropPointerAttr(),
 				s.Dynamic(func() s.Attr { return theme.DialogShadowAttr(pal.Get().DarkMix) }),
 			).Modal().Role(ui.RoleDialog)
 			if spec.Label != nil {
@@ -389,8 +397,8 @@ func (d *DialogHost) Build(spec DialogHostSpec, body func()) {
 // BindCard 将卡片输入、无障碍可见性和微缩淡变效果绑定到宿主。
 func (d *DialogHost) BindCard(card ui.Element) {
 	leaving := func() bool { return !d.Open() }
-	// 因为 MyGo 的 hitIn 对无交互标志容器透明，所以追加 CursorDefault 置位 flagHovers 防止卡片内点击穿透到 backdrop.OnPress。
-	card.Style(s.Cursor(s.CursorDefault)).IgnoreInput(leaving).AccessHidden(leaving)
+	// 独立样式层挂载 BlockBackdropPointerAttr 置位 flagHovers，确保在 Prewarm、深浅主题动态重算或无 DragWindow 标题栏下均不穿透到 backdrop.OnPress。
+	card.Style(BlockBackdropPointerAttr()).IgnoreInput(leaving).AccessHidden(leaving)
 	ui.Effect(func() {
 		if d.Animating.Get() || !d.Open() {
 			card.Effect(theme.DialogScaleFadeEffect(d.Track, theme.DialogEffectMargin))

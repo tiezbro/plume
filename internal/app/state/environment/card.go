@@ -14,6 +14,7 @@ import (
 	"plume/internal/ui/atoms/display"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -143,9 +144,11 @@ func BuildCard(m locales.Messages, st *State, host Host, stageWidth float32, sec
 	})
 
 	renderCard := func() {
+		// 悬浮态环境卡片覆盖在对话流之上，挂防穿透护盾拦截卡片空白与标题区点击穿透到底层交互元素。
 		attrs := []s.Attr{
 			s.Width(s.Fill), s.MaxHeight(s.Percent(100)),
 			s.BorderWidth(1), s.Overflow(s.Clip),
+			overlay.BlockBackdropPointerAttr(),
 			theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 				return s.Of(
 					s.Radius(cur.RCard), s.BorderColor(cur.LineFloat),

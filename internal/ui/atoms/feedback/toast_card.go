@@ -61,12 +61,15 @@ func ToastCard(spec ToastCardSpec) ui.Element {
 	} else {
 		card = ui.Row().Key(spec.Key)
 	}
+	// 因为 Toast 浮在全屏模态暗幕之上的 PassThrough 视口内，所以显式设 CursorDefault 置位 flagHovers
+	// 拦截正文/内边距点击穿透到下层弹窗 backdrop.OnPress，同时不给 RoleStatus 误暴露 ActionPress。
 	card.Style(
 		s.MaxWidth(480),
 		s.Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12),
 		s.Gap(theme.Space8),
 		s.BorderWidth(1),
 		s.Align(s.Center),
+		s.Cursor(s.CursorDefault),
 		theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 			return s.Of(
 				s.Radius(cur.RCard),

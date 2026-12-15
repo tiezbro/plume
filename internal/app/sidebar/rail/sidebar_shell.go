@@ -19,6 +19,7 @@ import (
 	"plume/internal/ui/atoms/edgefade"
 	"plume/internal/ui/atoms/layout"
 	"plume/internal/ui/atoms/primitive"
+	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -266,9 +267,11 @@ func (a *view) buildSidebarDrawer(topInset float32) {
 					closeDrawer()
 				}
 			})
+			// 因为侧栏抽屉叠在 sidebar-drawer-backdrop.OnPress 之上，所以必须挂防穿透护盾拦截空白区点击，且不污染 RoleNavigation 无障碍动作。
 			drawer := ui.Column().Key("sidebar-drawer").Style(
 				s.Position(s.Absolute), s.Left(kit.CardInset), s.Top(topInset),
 				s.Width(drawerW), s.Height(max(float32(0), sz.Height-topInset-kit.CardInset)), s.BorderWidth(1), s.Overflow(s.Clip),
+				overlay.BlockBackdropPointerAttr(),
 				theme.StyleOf(r, func(cur theme.Palette) s.Attr {
 					return s.Of(s.Radius(cur.RCard), s.Background(cur.SidebarSurface), s.BorderColor(cur.LineFloat))
 				}),

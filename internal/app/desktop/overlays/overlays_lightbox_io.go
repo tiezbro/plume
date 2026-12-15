@@ -19,6 +19,7 @@ import (
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/primitive"
 	"plume/internal/ui/engines/markdown"
+	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/theme"
 )
@@ -207,8 +208,10 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 		s.Position(s.Absolute), s.Top(16), s.Right(20), s.Align(s.Center), chromeMotionAttr,
 	).PassThrough(true)
 	topBar.Children(func() {
+		// 挂防穿透护盾拦截按钮间隙与毛玻璃内边距点击，避免穿透到底层 hitBg.OnClick 误关看图器。
 		ui.Row().Key("lightbox-toolbar").Style(
-			s.Padding(4), s.Gap(2), s.Radius(19), s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder), s.Align(s.Center),
+			s.Padding(4), s.Gap(2), s.Radius(19), s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder),
+			s.Align(s.Center), overlay.BlockBackdropPointerAttr(),
 		).Children(func() {
 			host := a.host.orEmpty()
 			openAnnotate := host.OpenLightboxAnnotate
@@ -253,10 +256,11 @@ func (a *view) buildLightboxBars(ctrl *lightboxModalCtrl, zoomIn, zoomOut func()
 		})
 	})
 
-	// 左下角毛玻璃缩放条（- / 真实缩放% / + / 适应）。
+	// 左下角毛玻璃缩放条（- / 真实缩放% / + / 适应），挂防穿透护盾防止按钮间隙与内边距点击误关看图器。
 	zoomBar := ui.Row().Key("lightbox-zoombar").Style(
 		s.Position(s.Absolute), s.Left(20), s.Bottom(20), s.Padding(4, 6), s.Gap(2), s.Radius(19),
-		s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder), s.Align(s.Center), chromeMotionAttr,
+		s.Background(lbGlassBg), s.BorderWidth(1), s.BorderColor(lbGlassBorder), s.Align(s.Center),
+		overlay.BlockBackdropPointerAttr(), chromeMotionAttr,
 	)
 	zoomBar.Children(func() {
 		glassIconBtn("lightbox-zoom-out", icons.ZoomOut, locales.Messages.LightboxZoomOutLabel, locales.Messages.LightboxZoomOutTooltip, theme.TooltipTop, zoomOut)
@@ -300,9 +304,11 @@ func (a *view) buildLightboxPager(ctrl *lightboxModalCtrl, chromeMotionAttr s.At
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(22), s.Justify(s.Center), chromeMotionAttr,
 	).PassThrough(true)
 	pagerWrap.Children(func() {
+		// 页码胶囊为静态文字容器，挂防穿透护盾拦截点击避免穿透到底层 hitBg.OnClick 误关看图器。
 		ui.Row().Key("lightbox-pager").Style(
 			s.Height(30), s.Padding(0, 12), s.Radius(15), s.Background(lbGlassBg),
 			s.BorderWidth(1), s.BorderColor(lbGlassBorder), s.Align(s.Center), s.Justify(s.Center),
+			overlay.BlockBackdropPointerAttr(),
 		).Children(func() {
 			ui.Text(func() string {
 				total := 1

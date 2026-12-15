@@ -16,6 +16,7 @@ import (
 	"plume/internal/app/state/kit"
 	"plume/internal/infra/locales"
 	"plume/internal/ui/atoms/feedback"
+	"plume/internal/ui/molecules/overlay"
 	"plume/internal/ui/tokens/icons"
 	"plume/internal/ui/tokens/motion"
 	"plume/internal/ui/tokens/theme"
@@ -189,6 +190,8 @@ func (a *view) buildToastViewportAt(topPad float32) {
 			s.Gap(8),
 		).PassThrough(true)
 	}, func(t ui.ToastParts) {
+		// Toast 位于所有模态层之上的 PassThrough 视口中，显式挂载遮罩防穿透护盾避免点击提示条空白区穿透误关下层弹窗。
+		t.Root.Style(overlay.BlockBackdropPointerAttr())
 		if !ui.Untrack(reducedOf) && (!a.ready || !a.reduceMotion()) {
 			theme.ApplyMotion(t.Root, motion.ToastSpec())
 		}
